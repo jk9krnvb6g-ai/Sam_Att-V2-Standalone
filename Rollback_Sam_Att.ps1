@@ -191,6 +191,7 @@ try {
     if ($LASTEXITCODE -ge 8) {
         throw "ROLLBACK_ROBOCOPY_FAILED: Robocopy failed with exit code $LASTEXITCODE"
     }
+    $global:LASTEXITCODE = 0
 
     # Verify Config\.env was not altered during rollback
     if ($null -ne $envPreHash -and (Test-Path $envFilePath)) {

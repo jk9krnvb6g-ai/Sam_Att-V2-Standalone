@@ -35,8 +35,9 @@ if ([string]::IsNullOrWhiteSpace($LockFilePath)) {
 }
 
 $isDryRunMode = ($DryRun -or $WhatIfPreference)
-$timestamp = (Get-Date).ToString("yyyyMMdd_HHmmss")
-$snapshotName = "app_snapshot_$timestamp"
+$timestamp = (Get-Date).ToString("yyyyMMdd_HHmmss_fff")
+$shortGuid = [Guid]::NewGuid().ToString("N").Substring(0, 4)
+$snapshotName = "app_snapshot_${timestamp}_${shortGuid}"
 $snapshotDir = Join-Path $BackupRootDir $snapshotName
 
 if ($isDryRunMode) {
@@ -106,6 +107,7 @@ try {
     if ($LASTEXITCODE -ge 8) {
         throw "BACKUP_ROBOCOPY_FAILED: Robocopy failed with exit code $LASTEXITCODE"
     }
+    $global:LASTEXITCODE = 0
 
     $envPath = Join-Path $ConfigDir ".env"
     if (Test-Path $envPath) {

@@ -382,6 +382,7 @@ try {
         if ($LASTEXITCODE -ge 8) {
             throw "ROBOCOPY_STAGE_FAILED: Robocopy exited with error code $LASTEXITCODE"
         }
+        $global:LASTEXITCODE = 0
         Write-Host "  Application files copied to $AppDir" -ForegroundColor Green
     } else {
         Write-Host "  Running directly from target AppDir ($AppDir)" -ForegroundColor Gray
