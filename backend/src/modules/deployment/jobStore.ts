@@ -378,13 +378,20 @@ function isPidAlive(pid: number | null | undefined): boolean {
   }
 }
 
-export function getDeployLockStatus(): DeployLockInfo {
-  const lockFilePath = getDeployLockFilePath();
+interface EvaluatedLockState {
+  exists: boolean;
+  state: 'MISSING' | 'ACTIVE' | 'STALE' | 'CORRUPT';
+  jobId: string | null;
+  pid: number | null;
+  startedAt: string | null;
+  actorUsername: string | null;
+}
+
+function evaluateDeployLockFile(lockFilePath: string): EvaluatedLockState {
   if (!fs.existsSync(lockFilePath)) {
     return {
-      locked: false,
-      staleCleaned: false,
-      lockFilePath,
+      exists: false,
+      state: 'MISSING',
       jobId: null,
       pid: null,
       startedAt: null,
@@ -399,11 +406,22 @@ export function getDeployLockStatus(): DeployLockInfo {
       startedAt?: string;
       actorUsername?: string;
     };
+    if (!raw || typeof raw.jobId !== 'string' || !raw.jobId.trim() || typeof raw.pid !== 'number') {
+      return {
+        exists: true,
+        state: 'CORRUPT',
+        jobId: null,
+        pid: null,
+        startedAt: null,
+        actorUsername: null,
+      };
+    }
+
     const startedMs = raw.startedAt ? new Date(raw.startedAt).getTime() : 0;
     const isExpired = !startedMs || Date.now() - startedMs > DEFAULT_LOCK_STALE_MS;
-    const pid = typeof raw.pid === 'number' ? raw.pid : null;
-    const pidDead = pid !== null && !isPidAlive(pid);
-    const linkedJob = raw.jobId ? readPersistentDeployJob(raw.jobId) : null;
+    const pid = raw.pid;
+    const pidDead = !isPidAlive(pid);
+    const linkedJob = readPersistentDeployJob(raw.jobId);
     const jobAlreadyTerminal =
       linkedJob !== null &&
       (linkedJob.status === 'SUCCESS' ||
@@ -412,69 +430,76 @@ export function getDeployLockStatus(): DeployLockInfo {
         linkedJob.status === 'NO_CHANGES');
 
     if (isExpired || pidDead || jobAlreadyTerminal) {
-      // Atomic rename-to-trash before unlink so concurrent stale recovery never deletes a newly created lock (TASK 3)
-      try {
-        const currentRaw = JSON.parse(fs.readFileSync(lockFilePath, 'utf8').replace(/^\uFEFF/, '')) as {
-          jobId?: string;
-          pid?: number;
-        };
-        if (currentRaw.jobId === raw.jobId && currentRaw.pid === raw.pid) {
-          const trashPath = `${lockFilePath}.stale_${process.pid}_${crypto.randomBytes(4).toString('hex')}`;
-          fs.renameSync(lockFilePath, trashPath);
-          try {
-            fs.unlinkSync(trashPath);
-          } catch {
-            // ignore
-          }
-        }
-      } catch {
-        // ignore if another process already recovered the stale lock
-      }
       return {
-        locked: false,
-        staleCleaned: true,
-        lockFilePath,
+        exists: true,
+        state: 'STALE',
+        jobId: String(raw.jobId),
+        pid,
+        startedAt: raw.startedAt ? String(raw.startedAt) : null,
+        actorUsername: raw.actorUsername ? String(raw.actorUsername) : null,
+      };
+    }
+
+    return {
+      exists: true,
+      state: 'ACTIVE',
+      jobId: String(raw.jobId),
+      pid,
+      startedAt: raw.startedAt ? String(raw.startedAt) : null,
+      actorUsername: raw.actorUsername ? String(raw.actorUsername) : null,
+    };
+  } catch {
+    if (!fs.existsSync(lockFilePath)) {
+      return {
+        exists: false,
+        state: 'MISSING',
         jobId: null,
         pid: null,
         startedAt: null,
         actorUsername: null,
       };
     }
-
     return {
-      locked: true,
+      exists: true,
+      state: 'CORRUPT',
+      jobId: null,
+      pid: null,
+      startedAt: null,
+      actorUsername: null,
+    };
+  }
+}
+
+export function getDeployLockStatus(): DeployLockInfo {
+  const lockFilePath = getDeployLockFilePath();
+  const evaluated = evaluateDeployLockFile(lockFilePath);
+
+  if (evaluated.state === 'MISSING') {
+    return {
+      locked: false,
       staleCleaned: false,
       lockFilePath,
-      jobId: raw.jobId ? String(raw.jobId) : null,
-      pid,
-      startedAt: raw.startedAt ? String(raw.startedAt) : null,
-      actorUsername: raw.actorUsername ? String(raw.actorUsername) : null,
+      jobId: null,
+      pid: null,
+      startedAt: null,
+      actorUsername: null,
     };
-  } catch {
-    // Partial or corrupt lock file: only recover if older than 5000ms (never delete a lock mid-write)
-    try {
-      const stat = fs.statSync(lockFilePath);
-      if (Date.now() - stat.mtimeMs > 5000) {
-        const trashPath = `${lockFilePath}.corrupt_${process.pid}_${crypto.randomBytes(4).toString('hex')}`;
-        fs.renameSync(lockFilePath, trashPath);
-        try {
-          fs.unlinkSync(trashPath);
-        } catch {
-          // ignore
-        }
-        return {
-          locked: false,
-          staleCleaned: true,
-          lockFilePath,
-          jobId: null,
-          pid: null,
-          startedAt: null,
-          actorUsername: null,
-        };
-      }
-    } catch {
-      // ignore
-    }
+  }
+
+  if (evaluated.state === 'STALE') {
+    return {
+      locked: false,
+      staleCleaned: true,
+      lockFilePath,
+      jobId: null,
+      pid: null,
+      startedAt: null,
+      actorUsername: null,
+    };
+  }
+
+  if (evaluated.state === 'CORRUPT') {
+    // Partial or corrupt lock file: always Fail-Closed (never delete a lock file that cannot be positively verified as stale)
     return {
       locked: true,
       staleCleaned: false,
@@ -485,6 +510,16 @@ export function getDeployLockStatus(): DeployLockInfo {
       actorUsername: null,
     };
   }
+
+  return {
+    locked: true,
+    staleCleaned: false,
+    lockFilePath,
+    jobId: evaluated.jobId,
+    pid: evaluated.pid,
+    startedAt: evaluated.startedAt,
+    actorUsername: evaluated.actorUsername,
+  };
 }
 
 export function acquireDeployLock(params: {
@@ -495,59 +530,22 @@ export function acquireDeployLock(params: {
 }): DeployLockInfo {
   const safeJobId = sanitizeSafeJobId(params.jobId);
   const callerPid = params.pid ?? process.pid;
+  const lockFilePath = getDeployLockFilePath();
+  const dir = path.dirname(lockFilePath);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+
+  const payload = {
+    jobId: safeJobId,
+    pid: callerPid,
+    actorUsername: params.actorUsername,
+    startedAt: new Date().toISOString(),
+  };
 
   for (let attempt = 1; attempt <= 3; attempt++) {
-    const status = getDeployLockStatus();
-    if (status.locked) {
-      // Allow same jobId (e.g., parent handing off PID to spawned child) or explicit inheritedJobId
-      if (status.jobId === safeJobId) {
-        const updatedPayload = {
-          jobId: safeJobId,
-          pid: callerPid,
-          actorUsername: params.actorUsername,
-          startedAt: status.startedAt || new Date().toISOString(),
-        };
-        atomicWriteJson(status.lockFilePath, updatedPayload);
-        return {
-          locked: true,
-          acquired: true,
-          staleCleaned: status.staleCleaned,
-          lockFilePath: status.lockFilePath,
-          jobId: updatedPayload.jobId,
-          pid: updatedPayload.pid,
-          startedAt: updatedPayload.startedAt,
-          actorUsername: updatedPayload.actorUsername,
-        };
-      }
-      if (params.inheritedJobId && status.jobId === params.inheritedJobId) {
-        return {
-          ...status,
-          locked: true,
-          acquired: true,
-        };
-      }
-      return {
-        ...status,
-        locked: true,
-        acquired: false,
-      };
-    }
-
-    const lockFilePath = status.lockFilePath;
-    const dir = path.dirname(lockFilePath);
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true });
-    }
-
-    const payload = {
-      jobId: safeJobId,
-      pid: callerPid,
-      actorUsername: params.actorUsername,
-      startedAt: new Date().toISOString(),
-    };
-
+    // 1. Primary Atomic Fast-Path: O_CREAT | O_EXCL via 'wx'
     try {
-      // Atomic exclusive file creation (O_CREAT | O_EXCL via 'wx') -- FIX 02 & TASK 3
       const fd = fs.openSync(lockFilePath, 'wx');
       try {
         fs.writeFileSync(fd, JSON.stringify(payload, null, 2), 'utf8');
@@ -557,7 +555,7 @@ export function acquireDeployLock(params: {
       return {
         locked: true,
         acquired: true,
-        staleCleaned: status.staleCleaned,
+        staleCleaned: false,
         lockFilePath,
         jobId: payload.jobId,
         pid: payload.pid,
@@ -566,23 +564,149 @@ export function acquireDeployLock(params: {
       };
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code;
-      if (code === 'EEXIST') {
-        const active = getDeployLockStatus();
-        if (active.locked) {
-          return {
-            ...active,
-            locked: true,
-            acquired: false,
-          };
-        }
-        continue;
+      if (code !== 'EEXIST') {
+        throw err;
       }
-      throw err;
+    }
+
+    // 2. Lock file exists: inspect its state
+    const evaluated = evaluateDeployLockFile(lockFilePath);
+    if (evaluated.state === 'MISSING') {
+      continue;
+    }
+
+    if (evaluated.state === 'CORRUPT') {
+      // Fail-Closed immediately on partial or corrupt lock files
+      return {
+        locked: true,
+        acquired: false,
+        staleCleaned: false,
+        lockFilePath,
+        jobId: null,
+        pid: null,
+        startedAt: null,
+        actorUsername: null,
+      };
+    }
+
+    if (evaluated.state === 'ACTIVE') {
+      // Allow same jobId (e.g., parent handing off PID to spawned child) or explicit inheritedJobId
+      if (evaluated.jobId === safeJobId) {
+        const updatedPayload = {
+          jobId: safeJobId,
+          pid: callerPid,
+          actorUsername: params.actorUsername,
+          startedAt: evaluated.startedAt || new Date().toISOString(),
+        };
+        atomicWriteJson(lockFilePath, updatedPayload);
+        return {
+          locked: true,
+          acquired: true,
+          staleCleaned: false,
+          lockFilePath,
+          jobId: updatedPayload.jobId,
+          pid: updatedPayload.pid,
+          startedAt: updatedPayload.startedAt,
+          actorUsername: updatedPayload.actorUsername,
+        };
+      }
+      if (params.inheritedJobId && evaluated.jobId === params.inheritedJobId) {
+        return {
+          locked: true,
+          acquired: true,
+          staleCleaned: false,
+          lockFilePath,
+          jobId: evaluated.jobId,
+          pid: evaluated.pid,
+          startedAt: evaluated.startedAt,
+          actorUsername: evaluated.actorUsername,
+        };
+      }
+      return {
+        locked: true,
+        acquired: false,
+        staleCleaned: false,
+        lockFilePath,
+        jobId: evaluated.jobId,
+        pid: evaluated.pid,
+        startedAt: evaluated.startedAt,
+        actorUsername: evaluated.actorUsername,
+      };
+    }
+
+    // 3. Stale Lock Recovery gated by exclusive OS kernel guard file (${lockFilePath}.recovery_guard)
+    // Guarantees zero race condition between Stale Verification, Rename-to-Trash, and New Lock Creation
+    const guardPath = `${lockFilePath}.recovery_guard`;
+    let guardFd: number | null = null;
+    try {
+      guardFd = fs.openSync(guardPath, 'wx');
+    } catch {
+      // Another process is actively recovering the stale lock right now; re-evaluate active status
+      const afterContention = evaluateDeployLockFile(lockFilePath);
+      if (afterContention.state === 'ACTIVE') {
+        return {
+          locked: true,
+          acquired: false,
+          staleCleaned: false,
+          lockFilePath,
+          jobId: afterContention.jobId,
+          pid: afterContention.pid,
+          startedAt: afterContention.startedAt,
+          actorUsername: afterContention.actorUsername,
+        };
+      }
+      continue;
+    }
+
+    try {
+      // Re-verify the lock file while holding the exclusive recovery_guard
+      const rechecked = evaluateDeployLockFile(lockFilePath);
+      if (rechecked.state === 'STALE' && rechecked.jobId === evaluated.jobId) {
+        const trashPath = `${lockFilePath}.stale_${process.pid}_${crypto.randomBytes(4).toString('hex')}`;
+        fs.renameSync(lockFilePath, trashPath);
+        try {
+          fs.unlinkSync(trashPath);
+        } catch {
+          // ignore cleanup error
+        }
+
+        // Immediately create and write the new lock while STILL holding recovery_guard
+        const newFd = fs.openSync(lockFilePath, 'wx');
+        try {
+          fs.writeFileSync(newFd, JSON.stringify(payload, null, 2), 'utf8');
+        } finally {
+          fs.closeSync(newFd);
+        }
+        return {
+          locked: true,
+          acquired: true,
+          staleCleaned: true,
+          lockFilePath,
+          jobId: payload.jobId,
+          pid: payload.pid,
+          startedAt: payload.startedAt,
+          actorUsername: payload.actorUsername,
+        };
+      }
+    } finally {
+      if (guardFd !== null) {
+        try {
+          fs.closeSync(guardFd);
+        } catch {
+          // ignore
+        }
+        try {
+          fs.unlinkSync(guardPath);
+        } catch {
+          // ignore
+        }
+      }
     }
   }
 
   return {
     ...getDeployLockStatus(),
+    locked: true,
     acquired: false,
   };
 }

@@ -2,35 +2,26 @@
 .SYNOPSIS
     Sam_Att V2 Standalone - Shared Atomic Lifecycle Lock Engine (scripts/LifecycleLock.ps1)
 .DESCRIPTION
-    Provides a race-free, OS-atomic file lock mechanism using [System.IO.File]::Open with
-    [System.IO.FileMode]::CreateNew and [System.IO.FileShare]::Read so that concurrent
-    Install, Deploy, Backup, Rollback, and Uninstall operations can never experience a
-    Test-Path + Set-Content check-then-act race condition or an unsafe concurrent delete race.
+    Provides a race-free, OS-atomic file lock mechanism on Windows PowerShell 5.1 using
+    [System.IO.File]::Open with [System.IO.FileMode]::CreateNew so that concurrent
+    Install, Deploy, Backup, Rollback, and Uninstall operations can never run simultaneously.
 
-    Hardened Safety Guarantees (TASK 3):
+    Safety Guarantees:
     1. True Atomic Acquisition: Uses [System.IO.FileMode]::CreateNew (O_CREAT | O_EXCL).
-    2. Dual Parameter Binding: Accepts either -Path <lockFile> or -DeploymentsDir <dir>
-       (resolving Join-Path $DeploymentsDir "lifecycle.lock").
-    3. Unified Lock Handle Properties: Returns a PSCustomObject supporting both camelCase
-       and PascalCase properties (acquiredNew / Acquired, reusedParent / ReusedParent,
-       lockId / LockId, ownerPid / OwnerPid, ownerStartTimeUtc, operation / Operation,
-       path / LockFile, dryRun / DryRun).
-    4. Owner PID + Process StartTime Verification: Records ownerStartTimeUtc in the lock JSON
-       and compares it against the live process StartTime.ToUniversalTime() to prevent PID reuse
-       spoofing.
-    5. Safe Stale Lock Recovery (Atomic Rename-to-Trash Tombstone):
-       - Never deletes a lock file that is still being written (partial/corrupt JSON within
-         a grace window of 5000 ms is treated as active/in-progress, never blindly deleted).
-       - Once a lock is positively verified as stale (owner PID does not exist, or live process
-         StartTime does not match recorded ownerStartTimeUtc), recovery re-reads the lock file
-         to confirm the stale lockId is unchanged, then atomically moves/renames the file to
-         "$Path.stale_$($existing.lockId)_$PID" BEFORE deleting the tombstone and retrying
-         FileMode.CreateNew. This guarantees a recovering process can never delete a newly
-         acquired lock created by another concurrent process.
-    6. Strict Lock Ownership Verification on Release:
-       - Releasing a child handle (ReusedParent = $true / acquiredNew = $false) is a safe no-op.
-       - Releasing a primary handle verifies that the on-disk lock file still has the exact same
-         lockId, pid, and ownerStartTimeUtc before atomically renaming and deleting it.
+    2. Fail-Closed on Corrupt / Unverified Lock: Never deletes a lock file that cannot be
+       parsed or positively verified as stale (throws LIFECYCLE_LOCK_UNVERIFIED_OR_CORRUPT).
+    3. Owner PID + Process StartTime Verification: Compares live process StartTimeUtc against
+       ownerStartTimeUtc recorded in the lock to prevent PID recycling false positives.
+    4. Race-Free Stale Lock Recovery (Exclusive Recovery Guard):
+       When a lock is positively verified as stale (dead PID or mismatched StartTimeUtc),
+       the recovering process must first acquire an exclusive OS kernel guard handle on
+       "$Path.recovery_guard" using FileMode.CreateNew + FileShare.None. While holding
+       that exclusive guard handle, it re-verifies that the on-disk lockId is unchanged,
+       rotates the stale file to a trash tombstone, and creates + flushes the new lock file
+       via FileMode.CreateNew BEFORE releasing the recovery guard.
+    5. Strict Lock Ownership Verification on Release: Verifies lockId, pid, and
+       ownerStartTimeUtc before releasing. Child handles (ReusedParent = $true) never delete
+       the parent's lock file.
 #>
 
 function Get-ProcessStartTimeUtcIso {
@@ -44,7 +35,6 @@ function Get-ProcessStartTimeUtcIso {
         }
         return "ALIVE_NO_STARTTIME"
     } catch {
-        # Access denied on StartTime for elevated/system process means the process IS alive
         return "ALIVE_NO_STARTTIME"
     }
 }
@@ -65,13 +55,12 @@ function Test-LockOwnerProcessAlive {
                 $liveUtc = $proc.StartTime.ToUniversalTime()
                 $recUtc  = [DateTime]::Parse($RecordedStartTimeUtc).ToUniversalTime()
                 $diffSec = [Math]::Abs(($liveUtc - $recUtc).TotalSeconds)
-                # If the live process with the same PID started more than 2 seconds apart, PID was recycled
                 if ($diffSec -gt 2.0) {
                     return $false
                 }
             }
         } catch {
-            # If StartTime cannot be read due to permissions, assume alive (fail-safe: do not delete)
+            # Fail-safe: if StartTime cannot be inspected due to permissions, treat process as alive
             return $true
         }
     }
@@ -90,8 +79,9 @@ function New-LifecycleLockHandleObject {
         [string]$LockFilePath,
         [bool]$DryRun = $false
     )
+    # Note: PowerShell PSCustomObject property access is case-insensitive ($obj.Acquired and $obj.acquired both work).
+    # Do NOT duplicate keys with different casing inside the hashtable literal.
     return [PSCustomObject]@{
-        # PascalCase properties (used by CI & PowerShell callers)
         Acquired          = $Acquired
         AcquiredNew       = $AcquiredNew
         ReusedParent      = $ReusedParent
@@ -102,23 +92,12 @@ function New-LifecycleLockHandleObject {
         LockFile          = $LockFilePath
         Path              = $LockFilePath
         DryRun            = $DryRun
-        # camelCase aliases
-        acquired          = $Acquired
-        acquiredNew       = $AcquiredNew
-        reusedParent      = $ReusedParent
-        lockId            = $LockId
-        ownerPid          = $OwnerPid
-        ownerStartTimeUtc = $OwnerStartTimeUtc
-        operation         = $Operation
-        path              = $LockFilePath
-        lockFile          = $LockFilePath
-        dryRun            = $DryRun
     }
 }
 
 function Read-LifecycleLockMetadataSafe {
     param([string]$LockFilePath)
-    if (-not (Test-Path $LockFilePath)) {
+    if (-not (Test-Path -LiteralPath $LockFilePath)) {
         return @{ status = "MISSING"; data = $null }
     }
     try {
@@ -144,10 +123,30 @@ function Read-LifecycleLockMetadataSafe {
         }
         return @{ status = "VALID"; data = $parsed }
     } catch {
-        if (-not (Test-Path $LockFilePath)) {
+        if (-not (Test-Path -LiteralPath $LockFilePath)) {
             return @{ status = "MISSING"; data = $null }
         }
         return @{ status = "PARTIAL_OR_CORRUPT"; data = $null }
+    }
+}
+
+function Write-NewLifecycleLockFileAtomic {
+    param(
+        [string]$LockFilePath,
+        [byte[]]$JsonBytes
+    )
+    $fs = [System.IO.File]::Open(
+        $LockFilePath,
+        [System.IO.FileMode]::CreateNew,
+        [System.IO.FileAccess]::Write,
+        [System.IO.FileShare]::Read
+    )
+    try {
+        $fs.Write($JsonBytes, 0, $JsonBytes.Length)
+        $fs.Flush($true)
+    } finally {
+        $fs.Close()
+        $fs.Dispose()
     }
 }
 
@@ -170,7 +169,7 @@ function Acquire-AtomicLifecycleLock {
     }
 
     $lockDir = Split-Path -Parent $Path
-    if (-not [string]::IsNullOrWhiteSpace($lockDir) -and -not (Test-Path $lockDir)) {
+    if (-not [string]::IsNullOrWhiteSpace($lockDir) -and -not (Test-Path -LiteralPath $lockDir)) {
         New-Item -ItemType Directory -Path $lockDir -Force | Out-Null
     }
 
@@ -186,22 +185,33 @@ function Acquire-AtomicLifecycleLock {
     }
     $jsonBytes = [System.Text.UTF8Encoding]::new($false).GetBytes(($payloadObj | ConvertTo-Json -Depth 4))
 
-    for ($attempt = 1; $attempt -le 3; $attempt++) {
-        # 1. Attempt OS-atomic exclusive creation first (FileMode.CreateNew)
-        $fs = $null
-        try {
-            $fs = [System.IO.File]::Open(
-                $Path,
-                [System.IO.FileMode]::CreateNew,
-                [System.IO.FileAccess]::Write,
-                [System.IO.FileShare]::Read
-            )
-            $fs.Write($jsonBytes, 0, $jsonBytes.Length)
-            $fs.Flush($true)
-            $fs.Close()
-            $fs.Dispose()
-            $fs = $null
+    # 1. Primary OS-atomic creation attempt (FileMode.CreateNew)
+    try {
+        Write-NewLifecycleLockFileAtomic -LockFilePath $Path -JsonBytes $jsonBytes
+        return New-LifecycleLockHandleObject `
+            -Acquired $true `
+            -AcquiredNew $true `
+            -ReusedParent $false `
+            -LockId $newLockId `
+            -OwnerPid $PID `
+            -OwnerStartTimeUtc $selfStartTimeUtc `
+            -Operation $Operation `
+            -LockFilePath $Path
+    } catch [System.IO.IOException] {
+        # Lock file already exists -> inspect safely
+    }
 
+    # 2. Read existing lock metadata (with a brief 60ms retry if writer is mid-flush)
+    $meta = Read-LifecycleLockMetadataSafe -LockFilePath $Path
+    if ($meta.status -eq "PARTIAL_OR_CORRUPT") {
+        Start-Sleep -Milliseconds 60
+        $meta = Read-LifecycleLockMetadataSafe -LockFilePath $Path
+    }
+
+    if ($meta.status -eq "MISSING") {
+        # Lock was just released cleanly; try atomic creation once more
+        try {
+            Write-NewLifecycleLockFileAtomic -LockFilePath $Path -JsonBytes $jsonBytes
             return New-LifecycleLockHandleObject `
                 -Acquired $true `
                 -AcquiredNew $true `
@@ -212,97 +222,100 @@ function Acquire-AtomicLifecycleLock {
                 -Operation $Operation `
                 -LockFilePath $Path
         } catch [System.IO.IOException] {
-            if ($null -ne $fs) {
-                try { $fs.Dispose() } catch {}
-            }
-
-            # 2. File already exists -> Inspect lock metadata safely
-            $meta = Read-LifecycleLockMetadataSafe -LockFilePath $Path
-            if ($meta.status -eq "MISSING") {
-                continue
-            }
-
-            if ($meta.status -eq "PARTIAL_OR_CORRUPT") {
-                # Wait briefly in case the winning process is currently flushing JSON bytes
-                Start-Sleep -Milliseconds 60
-                $meta = Read-LifecycleLockMetadataSafe -LockFilePath $Path
-                if ($meta.status -eq "MISSING") {
-                    continue
-                }
-            }
-
-            if ($meta.status -eq "PARTIAL_OR_CORRUPT") {
-                # Check file age before deciding whether it is an abandoned corrupt file
-                $ageMs = 0
-                try {
-                    $fi = Get-Item -LiteralPath $Path -ErrorAction Stop
-                    $ageMs = ((Get-Date).ToUniversalTime() - $fi.LastWriteTimeUtc).TotalMilliseconds
-                } catch {
-                    $ageMs = 0
-                }
-                if ($ageMs -lt $CorruptLockMaxAgeMs) {
-                    throw "LIFECYCLE_LOCK_ACTIVE: Lock file '$Path' is currently being initialized or held by another active process (age=$([Math]::Round($ageMs))ms)."
-                }
-                # File is older than CorruptLockMaxAgeMs and still corrupt -> isolate via atomic move
-                $corruptTrash = "$Path.corrupt_$PID`_$([Guid]::NewGuid().ToString('N').Substring(0, 6))"
-                try {
-                    [System.IO.File]::Move($Path, $corruptTrash)
-                    Remove-Item -LiteralPath $corruptTrash -Force -ErrorAction SilentlyContinue
-                } catch {
-                    # Another process already rotated or replaced it
-                }
-                continue
-            }
-
-            # 3. Valid JSON metadata found
-            $existing = $meta.data
-            $existingLockId = [string]$existing.lockId
-            $existingOp     = [string]$existing.operation
-            $existingStart  = [string]$existing.ownerStartTimeUtc
-            $ownerPid       = 0
-            [void][int]::TryParse([string]$existing.pid, [ref]$ownerPid)
-
-            $isOwnerAlive = Test-LockOwnerProcessAlive -OwnerPid $ownerPid -RecordedStartTimeUtc $existingStart
-
-            # Check ParentLockId / InheritedLockId reuse
-            if (-not [string]::IsNullOrWhiteSpace($InheritedLockId) -and $existingLockId -eq $InheritedLockId) {
-                if (-not $isOwnerAlive) {
-                    throw "LIFECYCLE_PARENT_LOCK_STALE: Parent lock '$InheritedLockId' (PID=$ownerPid) is no longer alive."
-                }
-                return New-LifecycleLockHandleObject `
-                    -Acquired $true `
-                    -AcquiredNew $false `
-                    -ReusedParent $true `
-                    -LockId $InheritedLockId `
-                    -OwnerPid $ownerPid `
-                    -OwnerStartTimeUtc $existingStart `
-                    -Operation $existingOp `
-                    -LockFilePath $Path
-            }
-
-            if ($isOwnerAlive) {
-                throw "LIFECYCLE_LOCK_ACTIVE: Another lifecycle operation ($existingOp, lockId=$existingLockId, PID=$ownerPid) is currently running since $($existing.startedAt)."
-            }
-
-            # 4. Positively verified stale lock (owner process is dead or PID was recycled)
-            # Re-verify that the on-disk lock file STILL contains the exact same stale lockId before moving
-            $recheck = Read-LifecycleLockMetadataSafe -LockFilePath $Path
-            if ($recheck.status -eq "VALID" -and [string]$recheck.data.lockId -eq $existingLockId) {
-                $staleTrash = "$Path.stale_$($existingLockId)_$PID`_$([Guid]::NewGuid().ToString('N').Substring(0, 6))"
-                try {
-                    # Atomic rename ensures only ONE recovering process can claim cleanup of this stale file,
-                    # and never deletes a fresh lock created by another process!
-                    [System.IO.File]::Move($Path, $staleTrash)
-                    Remove-Item -LiteralPath $staleTrash -Force -ErrorAction SilentlyContinue
-                } catch {
-                    # Another process beat us to moving the stale lock; retry acquisition in next loop iteration
-                }
-                continue
-            }
+            throw "LIFECYCLE_LOCK_ACTIVE: Another lifecycle operation acquired '$Path' concurrently."
         }
     }
 
-    throw "LIFECYCLE_LOCK_ACTIVE: Cannot acquire atomic lifecycle lock at '$Path' after retry."
+    # Fail-Closed if lock file is partial or corrupt (NEVER delete an unverified lock!)
+    if ($meta.status -ne "VALID") {
+        throw "LIFECYCLE_LOCK_ACTIVE: Lock file '$Path' is unverified, partial, or corrupt (LIFECYCLE_LOCK_UNVERIFIED_OR_CORRUPT). Failing closed without deleting lock."
+    }
+
+    $existing      = $meta.data
+    $existingLockId = [string]$existing.lockId
+    $existingOp     = [string]$existing.operation
+    $existingStart  = [string]$existing.ownerStartTimeUtc
+    $ownerPid       = 0
+    [void][int]::TryParse([string]$existing.pid, [ref]$ownerPid)
+
+    $isOwnerAlive = Test-LockOwnerProcessAlive -OwnerPid $ownerPid -RecordedStartTimeUtc $existingStart
+
+    # 3. ParentLockId / InheritedLockId validation
+    if (-not [string]::IsNullOrWhiteSpace($InheritedLockId) -and $existingLockId -eq $InheritedLockId) {
+        if (-not $isOwnerAlive) {
+            throw "LIFECYCLE_PARENT_LOCK_STALE: Parent lock '$InheritedLockId' (PID=$ownerPid) is no longer alive."
+        }
+        return New-LifecycleLockHandleObject `
+            -Acquired $true `
+            -AcquiredNew $false `
+            -ReusedParent $true `
+            -LockId $InheritedLockId `
+            -OwnerPid $ownerPid `
+            -OwnerStartTimeUtc $existingStart `
+            -Operation $existingOp `
+            -LockFilePath $Path
+    }
+
+    if ($isOwnerAlive) {
+        throw "LIFECYCLE_LOCK_ACTIVE: Another lifecycle operation ($existingOp, lockId=$existingLockId, PID=$ownerPid) is currently running since $($existing.startedAt)."
+    }
+
+    # 4. Race-Free Stale Lock Recovery gated by exclusive OS kernel guard file ($Path.recovery_guard)
+    $guardPath = "$Path.recovery_guard"
+    $guardFs = $null
+    try {
+        $guardFs = [System.IO.File]::Open(
+            $guardPath,
+            [System.IO.FileMode]::CreateNew,
+            [System.IO.FileAccess]::Write,
+            [System.IO.FileShare]::None
+        )
+    } catch [System.IO.IOException] {
+        throw "LIFECYCLE_LOCK_ACTIVE: Another process is concurrently recovering stale lock at '$Path'."
+    }
+
+    try {
+        # While holding the exclusive recovery_guard, re-verify that $Path STILL holds the exact same stale lockId
+        $recheck = Read-LifecycleLockMetadataSafe -LockFilePath $Path
+        if ($recheck.status -ne "VALID") {
+            throw "LIFECYCLE_LOCK_ACTIVE: Lock state changed during recovery verification at '$Path'."
+        }
+        $recheckLockId = [string]$recheck.data.lockId
+        $recheckPid    = 0
+        [void][int]::TryParse([string]$recheck.data.pid, [ref]$recheckPid)
+        $recheckStart  = [string]$recheck.data.ownerStartTimeUtc
+
+        if ($recheckLockId -ne $existingLockId -or (Test-LockOwnerProcessAlive -OwnerPid $recheckPid -RecordedStartTimeUtc $recheckStart)) {
+            throw "LIFECYCLE_LOCK_ACTIVE: Lock '$Path' was already recovered by another live process (PID=$recheckPid)."
+        }
+
+        # Atomically move stale lock to trash tombstone, create new lock via FileMode.CreateNew, and clean tombstone
+        $staleTrash = "$Path.stale_$($existingLockId)_$PID"
+        [System.IO.File]::Move($Path, $staleTrash)
+        try {
+            Write-NewLifecycleLockFileAtomic -LockFilePath $Path -JsonBytes $jsonBytes
+        } finally {
+            Remove-Item -LiteralPath $staleTrash -Force -ErrorAction SilentlyContinue
+        }
+
+        return New-LifecycleLockHandleObject `
+            -Acquired $true `
+            -AcquiredNew $true `
+            -ReusedParent $false `
+            -LockId $newLockId `
+            -OwnerPid $PID `
+            -OwnerStartTimeUtc $selfStartTimeUtc `
+            -Operation $Operation `
+            -LockFilePath $Path
+    } finally {
+        if ($null -ne $guardFs) {
+            try {
+                $guardFs.Close()
+                $guardFs.Dispose()
+            } catch {}
+        }
+        Remove-Item -LiteralPath $guardPath -Force -ErrorAction SilentlyContinue
+    }
 }
 
 function Release-AtomicLifecycleLock {
@@ -316,73 +329,40 @@ function Release-AtomicLifecycleLock {
         return
     }
 
-    # Resolve DryRun / ReusedParent / AcquiredNew flags safely across PSCustomObject or Hashtable
-    $isDryRun = $false
-    $isReusedParent = $false
-    $isAcquired = $false
-    $handleLockId = ""
-    $handlePid = 0
-    $handleStartUtc = ""
-
-    if ($LockHandle -is [hashtable]) {
-        if ($LockHandle.ContainsKey("DryRun")) { $isDryRun = [bool]$LockHandle["DryRun"] }
-        elseif ($LockHandle.ContainsKey("dryRun")) { $isDryRun = [bool]$LockHandle["dryRun"] }
-
-        if ($LockHandle.ContainsKey("ReusedParent")) { $isReusedParent = [bool]$LockHandle["ReusedParent"] }
-        elseif ($LockHandle.ContainsKey("reusedParent")) { $isReusedParent = [bool]$LockHandle["reusedParent"] }
-
-        if ($LockHandle.ContainsKey("AcquiredNew")) { $isAcquired = [bool]$LockHandle["AcquiredNew"] }
-        elseif ($LockHandle.ContainsKey("acquiredNew")) { $isAcquired = [bool]$LockHandle["acquiredNew"] }
-        elseif ($LockHandle.ContainsKey("Acquired")) { $isAcquired = [bool]$LockHandle["Acquired"] -and (-not $isReusedParent) }
-
-        if ($LockHandle.ContainsKey("LockId")) { $handleLockId = [string]$LockHandle["LockId"] }
-        elseif ($LockHandle.ContainsKey("lockId")) { $handleLockId = [string]$LockHandle["lockId"] }
-
-        if ($LockHandle.ContainsKey("OwnerPid")) { $handlePid = [int]$LockHandle["OwnerPid"] }
-        elseif ($LockHandle.ContainsKey("ownerPid")) { $handlePid = [int]$LockHandle["ownerPid"] }
-
-        if ($LockHandle.ContainsKey("OwnerStartTimeUtc")) { $handleStartUtc = [string]$LockHandle["OwnerStartTimeUtc"] }
-        elseif ($LockHandle.ContainsKey("ownerStartTimeUtc")) { $handleStartUtc = [string]$LockHandle["ownerStartTimeUtc"] }
-
-        if ([string]::IsNullOrWhiteSpace($Path)) {
-            if ($LockHandle.ContainsKey("LockFile")) { $Path = [string]$LockHandle["LockFile"] }
-            elseif ($LockHandle.ContainsKey("Path")) { $Path = [string]$LockHandle["Path"] }
-            elseif ($LockHandle.ContainsKey("path")) { $Path = [string]$LockHandle["path"] }
-        }
+    $isDryRun       = [bool]$LockHandle.DryRun
+    $isReusedParent = [bool]$LockHandle.ReusedParent
+    $isAcquiredNew  = if ($null -ne $LockHandle.PSObject.Properties["AcquiredNew"]) {
+        [bool]$LockHandle.AcquiredNew
     } else {
-        if ($null -ne $LockHandle.PSObject.Properties["DryRun"]) { $isDryRun = [bool]$LockHandle.DryRun }
-        if ($null -ne $LockHandle.PSObject.Properties["ReusedParent"]) { $isReusedParent = [bool]$LockHandle.ReusedParent }
-        if ($null -ne $LockHandle.PSObject.Properties["AcquiredNew"]) {
-            $isAcquired = [bool]$LockHandle.AcquiredNew
-        } elseif ($null -ne $LockHandle.PSObject.Properties["Acquired"]) {
-            $isAcquired = ([bool]$LockHandle.Acquired) -and (-not $isReusedParent)
-        }
-        if ($null -ne $LockHandle.PSObject.Properties["LockId"]) { $handleLockId = [string]$LockHandle.LockId }
-        if ($null -ne $LockHandle.PSObject.Properties["OwnerPid"]) { $handlePid = [int]$LockHandle.OwnerPid }
-        if ($null -ne $LockHandle.PSObject.Properties["OwnerStartTimeUtc"]) { $handleStartUtc = [string]$LockHandle.OwnerStartTimeUtc }
-        if ([string]::IsNullOrWhiteSpace($Path)) {
-            if ($null -ne $LockHandle.PSObject.Properties["LockFile"] -and -not [string]::IsNullOrWhiteSpace([string]$LockHandle.LockFile)) {
-                $Path = [string]$LockHandle.LockFile
-            } elseif ($null -ne $LockHandle.PSObject.Properties["Path"] -and -not [string]::IsNullOrWhiteSpace([string]$LockHandle.Path)) {
-                $Path = [string]$LockHandle.Path
-            }
-        }
+        ([bool]$LockHandle.Acquired) -and (-not $isReusedParent)
     }
 
-    if ($isDryRun -or $isReusedParent -or (-not $isAcquired)) {
+    if ($isDryRun -or $isReusedParent -or (-not $isAcquiredNew)) {
         return
     }
-    if ([string]::IsNullOrWhiteSpace($Path) -or (-not (Test-Path $Path))) {
+
+    $handleLockId   = [string]$LockHandle.LockId
+    $handlePid      = [int]$LockHandle.OwnerPid
+    $handleStartUtc = [string]$LockHandle.OwnerStartTimeUtc
+
+    if ([string]::IsNullOrWhiteSpace($Path)) {
+        if (-not [string]::IsNullOrWhiteSpace([string]$LockHandle.LockFile)) {
+            $Path = [string]$LockHandle.LockFile
+        } elseif (-not [string]::IsNullOrWhiteSpace([string]$LockHandle.Path)) {
+            $Path = [string]$LockHandle.Path
+        }
+    }
+
+    if ([string]::IsNullOrWhiteSpace($Path) -or (-not (Test-Path -LiteralPath $Path))) {
         return
     }
 
     try {
         $meta = Read-LifecycleLockMetadataSafe -LockFilePath $Path
         if ($meta.status -ne "VALID") {
-            # Never blindly delete a lock file whose ownership cannot be positively verified
             return
         }
-        $current = $meta.data
+        $current      = $meta.data
         $onDiskLockId = [string]$current.lockId
         $onDiskPid    = 0
         [void][int]::TryParse([string]$current.pid, [ref]$onDiskPid)
@@ -401,6 +381,6 @@ function Release-AtomicLifecycleLock {
         [System.IO.File]::Move($Path, $releaseTrash)
         Remove-Item -LiteralPath $releaseTrash -Force -ErrorAction SilentlyContinue
     } catch {
-        # Ignore cleanup errors if already released
+        # Ignore cleanup errors if already removed
     }
 }

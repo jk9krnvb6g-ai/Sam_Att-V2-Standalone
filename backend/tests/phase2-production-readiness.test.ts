@@ -525,9 +525,10 @@ test('Phase 2 Production Readiness & Hotfix Verification Suite (FIX 01 - FIX 08)
       lockPsContent.includes('[System.IO.FileMode]::CreateNew') &&
         lockPsContent.includes('Test-LockOwnerProcessAlive') &&
         lockPsContent.includes('ownerStartTimeUtc') &&
+        lockPsContent.includes('recovery_guard') &&
         lockPsContent.includes('[System.IO.File]::Move($Path, $staleTrash)') &&
-        lockPsContent.includes('PARTIAL_OR_CORRUPT'),
-      'scripts/LifecycleLock.ps1 must enforce FileMode.CreateNew, PID + StartTime verification, partial/corrupt lock guard, and atomic rename-to-trash stale lock recovery'
+        lockPsContent.includes('LIFECYCLE_LOCK_UNVERIFIED_OR_CORRUPT'),
+      'scripts/LifecycleLock.ps1 must enforce FileMode.CreateNew, PID + StartTime verification, fail-closed corrupt lock guard, and exclusive .recovery_guard atomic stale lock recovery'
     );
 
     const innerDeployContent = fs.readFileSync(path.resolve(process.cwd(), 'deployment/Deploy_Sam_Att.ps1'), 'utf8');
@@ -593,7 +594,7 @@ test('Phase 2 Production Readiness & Hotfix Verification Suite (FIX 01 - FIX 08)
       assert.equal(ownerReleased, true, 'True lock owner must release the lock file');
       assert.equal(fs.existsSync(tmpLockFile), false, 'Lock file must be removed after owner release');
 
-      // (D) Safe Stale Lock Recovery Under Contention: dead PID lock is recovered by exactly ONE contender without deleting the winner's new lock
+      // (D) Safe Stale Lock Recovery Under Contention (gated by .recovery_guard): dead PID lock is recovered by exactly ONE contender without deleting the winner's new lock
       fs.writeFileSync(
         tmpLockFile,
         JSON.stringify({
@@ -618,19 +619,22 @@ test('Phase 2 Production Readiness & Hotfix Verification Suite (FIX 01 - FIX 08)
       const recoveryWinners = recoveryResults.filter((r) => r.acquired === true);
       assert.equal(recoveryWinners.length, 1, 'Exactly ONE contender may win stale lock recovery');
       assert.equal(fs.existsSync(tmpLockFile), true, 'New lock created by recovery winner must remain intact on disk');
+      assert.equal(fs.existsSync(`${tmpLockFile}.recovery_guard`), false, 'recovery_guard file must be removed after stale takeover');
       const onDiskAfterRecovery = JSON.parse(fs.readFileSync(tmpLockFile, 'utf8'));
       assert.equal(onDiskAfterRecovery.jobId, recoveryWinners[0].jobId);
       releaseDeployLock(recoveryWinners[0].jobId!, process.pid);
 
-      // (E) Partial / Corrupt Lock File Guard: freshly created partial file (<5000ms old) must NOT be deleted
+      // (E) Corrupt / Unverified Lock File Guard: ALWAYS Fails-Closed regardless of age (never auto-deleted)
       fs.writeFileSync(tmpLockFile, '{partial_corrupt_json', 'utf8');
-      const blockedByFreshPartial = acquireDeployLock({
-        jobId: 'contender_during_partial_write',
+      const oldTime = new Date(Date.now() - 120_000);
+      fs.utimesSync(tmpLockFile, oldTime, oldTime);
+      const blockedByCorrupt = acquireDeployLock({
+        jobId: 'contender_during_corrupt_lock',
         pid: process.pid,
         actorUsername: 'admin',
       });
-      assert.equal(blockedByFreshPartial.acquired, false, 'Fresh partial/corrupt lock file (<5000ms) must not be deleted');
-      assert.equal(fs.existsSync(tmpLockFile), true);
+      assert.equal(blockedByCorrupt.acquired, false, 'Corrupt or unverified lock file must Fail-Closed even if old');
+      assert.equal(fs.existsSync(tmpLockFile), true, 'Corrupt lock file must not be automatically deleted');
     } finally {
       if (prevLockEnv === undefined) {
         delete process.env.SAM_ATT_DEPLOY_LOCK_FILE;
@@ -645,12 +649,12 @@ test('Phase 2 Production Readiness & Hotfix Verification Suite (FIX 01 - FIX 08)
     }
   });
 
-  await t.test('10. FINAL SAFETY PATCH FIX 03 & FIX 04: Selected Node.js Runtime Binding & Fresh Installation Isolated Test Gate', () => {
+  await t.test('10. FINAL WINDOWS-ONLY PRODUCTION STANDARD: Windows-Only CI (Node.js v26.13.1), Selected Node.js Runtime Binding & Fresh Installation Isolated Test Gate', () => {
     const installerContent = fs.readFileSync(path.resolve(process.cwd(), 'Install_Sam_Att.ps1'), 'utf8');
     const preflightContent = fs.readFileSync(path.resolve(process.cwd(), 'Preflight_Sam_Att.ps1'), 'utf8');
     const ciYml = fs.readFileSync(path.resolve(process.cwd(), '.github/workflows/ci.yml'), 'utf8');
 
-    // FIX 03: Selected NodeExecutablePath binding & Windows CI matrix for Node 22.x and 26.x
+    // Selected NodeExecutablePath binding & Windows-only CI with Node.js v26.13.1
     assert.ok(
       installerContent.includes('$resolvedNodeDir = Split-Path -Parent $resolvedNodeExe') &&
         installerContent.includes('--scripts-prepend-node-path=true') &&
@@ -662,11 +666,13 @@ test('Phase 2 Production Readiness & Hotfix Verification Suite (FIX 01 - FIX 08)
       'Preflight_Sam_Att.ps1 must run cli-preflight.ts directly with $resolvedNodeExe'
     );
     assert.ok(
-      ciYml.includes('node_spec: "22.x"') && ciYml.includes('node_spec: "26.x"'),
-      '.github/workflows/ci.yml must include Windows matrix entries for Node.js 22.x and 26.x'
+      ciYml.includes('runs-on: windows-latest') &&
+        !ciYml.includes('ubuntu-latest') &&
+        ciYml.includes("node-version: '26.13.1'"),
+      '.github/workflows/ci.yml must run exclusively on windows-latest with production Node.js v26.13.1'
     );
 
-    // FIX 04: Fresh Installation Test Gate (typecheck + lint + isolated npm test + build + read-only db:preflight)
+    // Fresh Installation Test Gate (typecheck + lint + isolated npm test + build + read-only db:preflight)
     assert.ok(
       installerContent.includes('run lint --scripts-prepend-node-path=true') &&
         installerContent.includes('LINT_FAILED'),
