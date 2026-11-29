@@ -138,17 +138,33 @@ try {
         } catch {}
     }
 
-    # Generate full SHA-256 File Manifest for every file in AppSnapshot (FIX 05)
-    $allSnapshotFiles = Get-ChildItem -Path $appSnapDir -Recurse -File | Sort-Object FullName
+    # Generate full SHA-256 File Manifest for every file in AppSnapshot (FIX 05 & P0 Canonical Long-Path Resolution)
+    # Important: On Windows Server / GitHub Actions runners, $env:TEMP often contains an 8.3 short path (e.g. RUNNER~1).
+    # Resolve-Path preserves 8.3 short names, whereas Get-ChildItem.FullName expands to long names (e.g. runneradmin).
+    # Using (Get-Item -LiteralPath $appSnapDir -Force).FullName forces Win32 FindFirstFile expansion on BOTH root and children.
+    $canonicalAppSnapRoot = [System.IO.Path]::GetFullPath((Get-Item -LiteralPath $appSnapDir -Force).FullName).TrimEnd('\', '/')
+    $canonicalRootPrefix  = $canonicalAppSnapRoot + [System.IO.Path]::DirectorySeparatorChar
+
+    $allSnapshotFiles = @(Get-ChildItem -LiteralPath $canonicalAppSnapRoot -Recurse -File | Sort-Object FullName)
     if ($allSnapshotFiles.Count -eq 0) {
-        throw "EMPTY_APP_SNAPSHOT: No application files were copied to $appSnapDir"
+        throw "EMPTY_APP_SNAPSHOT: No application files were copied to $canonicalAppSnapRoot"
     }
 
-    $normalizedRoot = (Resolve-Path $appSnapDir).Path.TrimEnd('\', '/')
     $fileManifestList = @()
     foreach ($fileItem in $allSnapshotFiles) {
-        $relPath = $fileItem.FullName.Substring($normalizedRoot.Length).TrimStart('\', '/').Replace('\', '/')
-        $hashVal = (Get-FileHash -Path $fileItem.FullName -Algorithm SHA256).Hash
+        $canonicalFileFull = [System.IO.Path]::GetFullPath($fileItem.FullName)
+        if (-not $canonicalFileFull.StartsWith($canonicalRootPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "SNAPSHOT_PATH_ESCAPE_DETECTED: File '$canonicalFileFull' is outside canonical snapshot root '$canonicalRootPrefix'."
+        }
+        $relPath = $canonicalFileFull.Substring($canonicalRootPrefix.Length).Replace('\', '/')
+        if ([string]::IsNullOrWhiteSpace($relPath) -or
+            [System.IO.Path]::IsPathRooted($relPath) -or
+            $relPath.StartsWith("/") -or
+            $relPath.Contains(":") -or
+            ($relPath -split '/' | Where-Object { $_ -eq ".." -or $_ -eq "." -or $_ -eq "" })) {
+            throw "SNAPSHOT_INVALID_RELATIVE_PATH: Generated relative path '$relPath' is invalid or unsafe."
+        }
+        $hashVal = (Get-FileHash -LiteralPath $canonicalFileFull -Algorithm SHA256).Hash
         $fileManifestList += @{
             relativePath = $relPath
             sizeBytes    = [int64]$fileItem.Length

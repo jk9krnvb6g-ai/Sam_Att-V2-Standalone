@@ -178,13 +178,15 @@ jobs:
           $hcOut = & .\HealthCheck_Sam_Att.ps1 -SkipServiceCheck -Json
           if ($LASTEXITCODE -eq 0) { throw "HealthCheck_Sam_Att.ps1 must fail when -SkipServiceCheck is used without -DiagnosticMode" }
 
-          # 3. Verify Backup & Rollback SHA-256 File Manifest Integrity and Corrupted Snapshot Rejection
-          $mockRoot = Join-Path $testRoot "MockProd"
-          $mockApp  = Join-Path $mockRoot "App"
-          $mockCfg  = Join-Path $mockRoot "Config"
-          $mockSvc  = Join-Path $mockRoot "Service"
-          New-Item -ItemType Directory -Path $mockApp, $mockCfg, $mockSvc, $testBackup, $testDeploy -Force | Out-Null
+          # 3. Verify Backup & Rollback SHA-256 File Manifest Integrity, 8.3 Short Path ($env:TEMP), Spaces in Path, Nested Directories, Tampered File, Missing File & Path Traversal Rejection
+          $mockRoot   = Join-Path $testRoot "MockProd With Spaces"
+          $mockApp    = Join-Path $mockRoot "App"
+          $mockNested = Join-Path $mockApp "nested_dir\sub folder"
+          $mockCfg    = Join-Path $mockRoot "Config"
+          $mockSvc    = Join-Path $mockRoot "Service"
+          New-Item -ItemType Directory -Path $mockApp, $mockNested, $mockCfg, $mockSvc, $testBackup, $testDeploy -Force | Out-Null
           Copy-Item -Path "package.json", "server.ts" -Destination $mockApp -Force
+          Set-Content -Path (Join-Path $mockNested "nested-item.ts") -Value "export const nestedOk = true;" -Encoding UTF8
           Set-Content -Path (Join-Path $mockCfg ".env") -Value 'SAM_ATT_DB_PASSWORD="My#Complex$Pass&Word 123"' -Encoding UTF8
 
           $backupJson = & .\Backup_Sam_Att.ps1 -SamAttRoot $mockRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -Json
@@ -192,20 +194,59 @@ jobs:
           $manifest = $backupJson | ConvertFrom-Json
           $snapDir = Join-Path $testBackup $manifest.snapshotName
 
-          # Verify Rollback DryRun succeeds on intact snapshot
+          # Verify manifest relativePaths are clean (no 8.3 truncation like 'hot/package.json')
+          $relPaths = @($manifest.files | ForEach-Object { [string]$_.relativePath })
+          if ($relPaths -notcontains "package.json" -or $relPaths -notcontains "server.ts" -or $relPaths -notcontains "nested_dir/sub folder/nested-item.ts") {
+            throw "Manifest relativePath mismatch! Got: $($relPaths -join ', ')"
+          }
+          if ($manifest.databaseTouched -ne $false) {
+            throw "Backup_Sam_Att.ps1 must report databaseTouched = false"
+          }
+
+          # Verify Rollback DryRun succeeds on intact snapshot (even when $testRoot is under 8.3 $env:TEMP and contains spaces)
           & .\Rollback_Sam_Att.ps1 -SamAttRoot $mockRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -SnapshotDir $snapDir -DryRun
           if ($LASTEXITCODE -ne 0) { throw "Rollback_Sam_Att.ps1 -DryRun failed on intact snapshot" }
 
-          # Tamper with a file inside AppSnapshot and verify Rollback aborts BEFORE stopping service
-          Set-Content -Path (Join-Path $snapDir "AppSnapshot\server.ts") -Value "// tampered content" -Encoding UTF8
+          # (A) Tamper with a file inside AppSnapshot and verify Rollback aborts BEFORE stopping service
+          $origServerContent = Get-Content -LiteralPath (Join-Path $snapDir "AppSnapshot\server.ts") -Raw -Encoding UTF8
+          Set-Content -LiteralPath (Join-Path $snapDir "AppSnapshot\server.ts") -Value "// tampered content" -Encoding UTF8
           $tamperFailed = $false
           try {
             & .\Rollback_Sam_Att.ps1 -SamAttRoot $mockRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -SnapshotDir $snapDir -SkipServiceRestart
             if ($LASTEXITCODE -ne 0) { $tamperFailed = $true }
           } catch {
-            $tamperFailed = $true
+            if ($_.Exception.Message -match "SNAPSHOT_FILE_HASH_MISMATCH") { $tamperFailed = $true }
           }
-          if (-not $tamperFailed) { throw "Rollback_Sam_Att.ps1 must fail when snapshot file SHA-256 mismatches!" }
+          if (-not $tamperFailed) { throw "Rollback_Sam_Att.ps1 must fail with SNAPSHOT_FILE_HASH_MISMATCH when snapshot file is tampered!" }
+          [System.IO.File]::WriteAllText((Join-Path $snapDir "AppSnapshot\server.ts"), $origServerContent, [System.Text.UTF8Encoding]::new($false))
+
+          # (B) Missing snapshot file listed in manifest must fail closed
+          $nestedSnapFile = Join-Path $snapDir "AppSnapshot\nested_dir\sub folder\nested-item.ts"
+          Remove-Item -LiteralPath $nestedSnapFile -Force
+          $missingFailed = $false
+          try {
+            & .\Rollback_Sam_Att.ps1 -SamAttRoot $mockRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -SnapshotDir $snapDir -DryRun
+            if ($LASTEXITCODE -ne 0) { $missingFailed = $true }
+          } catch {
+            if ($_.Exception.Message -match "SNAPSHOT_FILE_MISSING") { $missingFailed = $true }
+          }
+          if (-not $missingFailed) { throw "Rollback_Sam_Att.ps1 must fail with SNAPSHOT_FILE_MISSING when a manifest file is missing!" }
+
+          # (C) Path traversal ('../evil.txt') in backup-manifest.json must fail closed
+          $manifestFile = Join-Path $snapDir "backup-manifest.json"
+          $manifestObj  = Get-Content -LiteralPath $manifestFile -Raw -Encoding UTF8 | ConvertFrom-Json
+          $manifestObj.files[0].relativePath = "../outside_escape.txt"
+          $manifestObj | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $manifestFile -Encoding UTF8
+          $newManifestHash = (Get-FileHash -LiteralPath $manifestFile -Algorithm SHA256).Hash
+          Set-Content -LiteralPath "$manifestFile.sha256" -Value $newManifestHash -Encoding ASCII
+          $traversalFailed = $false
+          try {
+            & .\Rollback_Sam_Att.ps1 -SamAttRoot $mockRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -SnapshotDir $snapDir -DryRun
+            if ($LASTEXITCODE -ne 0) { $traversalFailed = $true }
+          } catch {
+            if ($_.Exception.Message -match "SNAPSHOT_PATH_TRAVERSAL_REJECTED") { $traversalFailed = $true }
+          }
+          if (-not $traversalFailed) { throw "Rollback_Sam_Att.ps1 must fail with SNAPSHOT_PATH_TRAVERSAL_REJECTED on path traversal!" }
 
           Remove-Item -Path $testRoot -Recurse -Force -ErrorAction SilentlyContinue
           Write-Host "[PASS] All Windows Server PowerShell 5.1 Readiness Checks Succeeded." -ForegroundColor Green

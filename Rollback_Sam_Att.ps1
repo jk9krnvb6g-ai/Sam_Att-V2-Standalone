@@ -68,12 +68,15 @@ function Test-SnapshotIntegrityBeforeStop {
 
     $manifest = Get-Content $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
 
+    $canonicalAppSnapRoot = [System.IO.Path]::GetFullPath((Get-Item -LiteralPath $appSnapDir -Force).FullName).TrimEnd('\', '/')
+    $canonicalRootPrefix  = $canonicalAppSnapRoot + [System.IO.Path]::DirectorySeparatorChar
+
     # Verify core required files exist in snapshot
     $coreRequired = @("package.json", "server.ts")
     foreach ($reqRel in $coreRequired) {
-        $fullReq = Join-Path $appSnapDir ($reqRel.Replace('/', '\'))
-        if (-not (Test-Path $fullReq)) {
-            throw "SNAPSHOT_INCOMPLETE: Missing required core file '$reqRel' in $appSnapDir"
+        $fullReq = Join-Path $canonicalAppSnapRoot ($reqRel.Replace('/', '\'))
+        if (-not (Test-Path -LiteralPath $fullReq)) {
+            throw "SNAPSHOT_INCOMPLETE: Missing required core file '$reqRel' in $canonicalAppSnapRoot"
         }
     }
 
@@ -92,11 +95,21 @@ function Test-SnapshotIntegrityBeforeStop {
         if ([string]::IsNullOrWhiteSpace($rel) -or [string]::IsNullOrWhiteSpace($expectedSha)) {
             throw "SNAPSHOT_MANIFEST_CORRUPT_ENTRY: File entry in backup-manifest.json is missing relativePath or sha256."
         }
-        $candidatePath = Join-Path $appSnapDir ($rel.Replace('/', '\'))
-        if (-not (Test-Path $candidatePath)) {
-            throw "SNAPSHOT_FILE_MISSING: Required file '$rel' listed in manifest is missing from $appSnapDir."
+        $normalizedRel = $rel.Replace('\', '/')
+        if ([System.IO.Path]::IsPathRooted($rel) -or
+            $normalizedRel.StartsWith("/") -or
+            $normalizedRel.Contains(":") -or
+            ($normalizedRel -split '/' | Where-Object { $_ -eq ".." -or $_ -eq "." -or $_ -eq "" })) {
+            throw "SNAPSHOT_PATH_TRAVERSAL_REJECTED: Manifest entry relativePath '$rel' is invalid, rooted, or contains path traversal."
         }
-        $actualSha = (Get-FileHash -Path $candidatePath -Algorithm SHA256).Hash
+        $candidatePath = [System.IO.Path]::GetFullPath((Join-Path $canonicalAppSnapRoot ($normalizedRel.Replace('/', '\'))))
+        if (-not $candidatePath.StartsWith($canonicalRootPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "SNAPSHOT_PATH_TRAVERSAL_REJECTED: Manifest entry '$rel' resolves outside AppSnapshot ('$candidatePath')."
+        }
+        if (-not (Test-Path -LiteralPath $candidatePath -PathType Leaf)) {
+            throw "SNAPSHOT_FILE_MISSING: Required file '$rel' listed in manifest is missing from $canonicalAppSnapRoot."
+        }
+        $actualSha = (Get-FileHash -LiteralPath $candidatePath -Algorithm SHA256).Hash
         if (-not $actualSha.Equals($expectedSha, [System.StringComparison]::OrdinalIgnoreCase)) {
             throw "SNAPSHOT_FILE_HASH_MISMATCH: File '$rel' failed SHA-256 verification (expected $expectedSha, got $actualSha)."
         }
@@ -105,7 +118,7 @@ function Test-SnapshotIntegrityBeforeStop {
 
     return @{
         manifest      = $manifest
-        appSnapDir    = $appSnapDir
+        appSnapDir    = $canonicalAppSnapRoot
         verifiedFiles = $verifiedCount
     }
 }

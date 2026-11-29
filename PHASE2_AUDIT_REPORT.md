@@ -5,19 +5,19 @@
 **มาตรฐานหลักที่อ้างอิง:** `SAM-DEV V1.1` (`https://github.com/jk9krnvb6g-ai/SAM-DEV`, Commit `db74211a8159f7998e58ce29dad7ab51cacc6181`) — หลักการ `SIMPLE FIRST`, `KISS`, `MVP`, `Easy Deployment & Migration Standard V1.1`  
 **เครื่องแม่ข่ายเป้าหมาย:** Windows Server 2025 Standard Evaluation (`10.2.0.23`, พอร์ต HTTPS `4101`, เครื่องเดิม `10.2.0.13`)  
 **ฐานข้อมูลเป้าหมาย:** MySQL (`10.1.0.201:3306` — **Read-Only Startup & Preflight Policy / Zero Auto-Migration**)  
-**Latest Reviewed Project Commit:** `2ec9f9a6bc36d127be1728b1bc05df3ddb38ba37` (GitHub Actions Run `46242762344`)
+**Latest Reviewed Project Commit:** `82a93b47526d0bcb2d3e2b581497d61803c70a0d` (GitHub Actions Run `46243820480`)
 
 ---
 
 ## 1. ตารางจำแนกปัญหาตามมาตรฐาน SAM-DEV V1.1 (`P0` / `P1` / `P2`)
 
-จากการตรวจสอบ Source Code ล่าสุด (`2ec9f9a6bc36d127be1728b1bc05df3ddb38ba37`) และผลรัน GitHub Actions Run `46242762344` (`https://github.com/jk9krnvb6g-ai/Sam_Att-V2-Standalone/actions/runs/46242762344`):
+จากการตรวจสอบ Source Code ล่าสุด (`82a93b47526d0bcb2d3e2b581497d61803c70a0d`) และ Detailed Log ของ GitHub Actions Run `46243820480` (`https://github.com/jk9krnvb6g-ai/Sam_Att-V2-Standalone/actions/runs/46243820480`):
 
-### 1.1 รายการ `P0` — Blocker (ต้องแก้ไขก่อนเข้าสู่ Phase 3)
+### 1.1 รายการ `P0` — Blocker (แก้ไขแล้วในรอบนี้)
 
-| รหัส | ปัญหาที่พบ (Finding & Evidence) | สาเหตุที่แท้จริง (Root Cause) | การแก้ไขตามหลัก KISS & Fail-Closed | สถานะ |
+| รหัส | ปัญหาที่พบจาก Detailed Error Log จริง | สาเหตุที่แท้จริง (Confirmed Root Cause) | การแก้ไขตามหลัก KISS & Fail-Closed | สถานะ |
 | :---: | :--- | :--- | :--- | :---: |
-| **P0-01** | **Robocopy Non-Zero Exit Code (`1`) ตกค้างใน `$LASTEXITCODE` ของ `Backup_Sam_Att.ps1`, `Rollback_Sam_Att.ps1` และ `Install_Sam_Att.ps1`:** ใน GitHub Actions Run `46242762344` (Commit `2ec9f9a6`) ขั้นตอนที่ 1–7 (`npm ci`, `typecheck`, `lint`, `build`, และ `npm test` ทั้ง 154 ข้อบน Windows Runner Node.js `v26.13.1`) รวมถึงการทดสอบ PowerShell AST, Atomic Lifecycle Lock, Installer DryRun และ HealthCheck **ผ่านทั้งหมด** แต่ล้มเหลวที่บรรทัด 198 (`if ($LASTEXITCODE -ne 0) { throw "Backup_Sam_Att.ps1 failed on Windows runner" }`) | คำสั่ง `robocopy` บน Windows คืนค่า Exit Code `1` เมื่อคัดลอกไฟล์สำเร็จ (`0–7` คือสำเร็จ, `>= 8` คือล้มเหลว) เมื่อสคริปต์ PowerShell ไม่มีการเรียกคำสั่ง `.exe` ภายนอกอื่นหลัง `robocopy` (ในสภาพแวดล้อมที่ไม่มี `.git` หรือข้าม `git`) ตัวแปร `$global:LASTEXITCODE` ของ PowerShell จะยังคงค้างเป็น `1` แม้สคริปต์จะจบด้วย `exit 0` ทำให้ผู้เรียกที่ตรวจ `if ($LASTEXITCODE -ne 0)` ตีความว่าล้มเหลว | รีเซ็ต `$global:LASTEXITCODE = 0` ทันทีหลังจากตรวจสอบ `if ($LASTEXITCODE -ge 8) { throw ... }` ใน `Backup_Sam_Att.ps1`, `Rollback_Sam_Att.ps1`, และ `Install_Sam_Att.ps1` พร้อมปรับชื่อ Snapshot ใน `Backup_Sam_Att.ps1` ให้มี `yyyyMMdd_HHmmss_fff` + Random Suffix 4 หลัก ป้องกันชื่อซ้ำเมื่อรันต่อเนื่องในวินาทีเดียวกัน | **FIXED (แก้ไขแล้ว)** |
+| **P0-01** | **`SNAPSHOT_FILE_MISSING: Required file 'hot/package.json' listed in manifest is missing from AppSnapshot` (`Rollback_Sam_Att.ps1:97` ใน GitHub Actions Run `46243820480` Step 8):** บน Windows Runner ตัวแปร `$env:TEMP` คือพาธแบบ 8.3 Short Name (`C:\Users\RUNNER~1\AppData\Local\Temp\...`) ทำให้ `Backup_Sam_Att.ps1` บันทึก `relativePath` ใน `backup-manifest.json` ผิดเป็น `'hot/package.json'` แทนที่จะเป็น `'package.json'` | ใน Windows PowerShell 5.1 คำสั่ง `(Resolve-Path $appSnapDir).Path` **ยังคงรักษาชื่อโฟลเดอร์ 8.3 Short Name (`RUNNER~1`, ยาว 8 ตัวอักษร)** ไว้ใน `$normalizedRoot` (`C:\Users\RUNNER~1\...\AppSnapshot`) แต่คำสั่ง `Get-ChildItem -Path $appSnapDir -Recurse -File` เรียก Win32 `FindFirstFile` ซึ่ง**ขยาย `$fileItem.FullName` เป็นชื่อยาว (`runneradmin`, ยาว 11 ตัวอักษร)** (`C:\Users\runneradmin\...\AppSnapshot\package.json`) เนื่องจาก `"runneradmin".Length - "RUNNER~1".Length = 3` ตัวอักษร เมื่อสั่ง `$fileItem.FullName.Substring($normalizedRoot.Length)` ตำแหน่งการตัดสตริงจึงสั้นไป 3 ตัวอักษร เหลือท้ายคำว่า `AppSnapshot` อยู่ 3 ตัวอักษรคือ **`hot\package.json`** -> **`hot/package.json`**! | 1. เปลี่ยนการหา Canonical Root ทั้งใน `Backup_Sam_Att.ps1` และ `Rollback_Sam_Att.ps1` เป็น `[System.IO.Path]::GetFullPath((Get-Item -LiteralPath $appSnapDir -Force).FullName).TrimEnd('\', '/')` ซึ่งบังคับขยาย 8.3 Short Path ให้เป็น Long Path เดียวกันกับ `Get-ChildItem.FullName` 100%<br>2. ตรวจสอบ Prefix ด้วย `$canonicalFileFull.StartsWith($canonicalRootPrefix, OrdinalIgnoreCase)` ก่อนตัด `Substring($canonicalRootPrefix.Length)`<br>3. เพิ่มการป้องกัน Path Traversal (`..`), Rooted/Absolute Path และ Path Escape ทั้งตอน Backup และก่อนหยุด Service ใน `Rollback_Sam_Att.ps1` | **FIXED (แก้ไขแล้ว)** |
 
 ### 1.2 รายการ `P1` — Fix During Testing (ตรวจสอบและปรับจากผลรันจริงใน Phase 3 / Phase 4)
 

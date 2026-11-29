@@ -425,15 +425,29 @@ test('Phase 2 Production Readiness & Hotfix Verification Suite (FIX 01 - FIX 08)
     assert.equal(scannerRuntimeCfg.runtimeOptions?.framework?.name, 'Microsoft.NETCore.App');
     assert.equal(scannerRuntimeCfg.runtimeOptions?.framework?.version, '10.0.0');
 
-    // FIX 05: Backup & Rollback SHA-256 manifest, robocopy LASTEXITCODE reset, and shared Atomic Lifecycle Lock
+    // FIX 05: Backup & Rollback SHA-256 manifest, canonical 8.3/long-path resolution, path traversal guard, robocopy LASTEXITCODE reset, and shared Atomic Lifecycle Lock
     const backupContent = fs.readFileSync(path.resolve(process.cwd(), 'Backup_Sam_Att.ps1'), 'utf8');
     const rollbackContent = fs.readFileSync(path.resolve(process.cwd(), 'Rollback_Sam_Att.ps1'), 'utf8');
     const lockEngineContent = fs.readFileSync(path.resolve(process.cwd(), 'scripts/LifecycleLock.ps1'), 'utf8');
     assert.ok(backupContent.includes('last_known_good.json'), 'Backup_Sam_Att.ps1 must record last_known_good.json');
     assert.ok(backupContent.includes('Acquire-AtomicLifecycleLock'), 'Backup_Sam_Att.ps1 must use shared Acquire-AtomicLifecycleLock');
     assert.ok(backupContent.includes('$global:LASTEXITCODE = 0'), 'Backup_Sam_Att.ps1 must reset $global:LASTEXITCODE = 0 after robocopy succeeds');
+    assert.ok(
+      backupContent.includes('(Get-Item -LiteralPath $appSnapDir -Force).FullName') &&
+        !backupContent.includes('(Resolve-Path $appSnapDir).Path'),
+      'Backup_Sam_Att.ps1 must expand 8.3 short paths via (Get-Item -LiteralPath $appSnapDir -Force).FullName before calculating relativePath'
+    );
+    assert.ok(
+      backupContent.includes('SNAPSHOT_PATH_ESCAPE_DETECTED') && backupContent.includes('SNAPSHOT_INVALID_RELATIVE_PATH'),
+      'Backup_Sam_Att.ps1 must validate canonical prefix and reject invalid relative paths'
+    );
     assert.ok(rollbackContent.includes('Test-SnapshotIntegrityBeforeStop'), 'Rollback_Sam_Att.ps1 must verify snapshot SHA-256 manifest before stopping service');
     assert.ok(rollbackContent.includes('SNAPSHOT_FILE_HASH_MISMATCH'), 'Rollback_Sam_Att.ps1 must reject mismatched file hashes before stopping service');
+    assert.ok(rollbackContent.includes('SNAPSHOT_PATH_TRAVERSAL_REJECTED'), 'Rollback_Sam_Att.ps1 must reject relativePath traversal or escaping AppSnapshot');
+    assert.ok(
+      rollbackContent.includes('(Get-Item -LiteralPath $appSnapDir -Force).FullName'),
+      'Rollback_Sam_Att.ps1 must canonicalize $appSnapDir via (Get-Item -LiteralPath $appSnapDir -Force).FullName'
+    );
     assert.ok(rollbackContent.includes('Acquire-AtomicLifecycleLock'), 'Rollback_Sam_Att.ps1 must use shared Acquire-AtomicLifecycleLock');
     assert.ok(rollbackContent.includes('$global:LASTEXITCODE = 0'), 'Rollback_Sam_Att.ps1 must reset $global:LASTEXITCODE = 0 after robocopy succeeds');
     assert.ok(installerContent.includes('$global:LASTEXITCODE = 0'), 'Install_Sam_Att.ps1 must reset $global:LASTEXITCODE = 0 after robocopy succeeds');
