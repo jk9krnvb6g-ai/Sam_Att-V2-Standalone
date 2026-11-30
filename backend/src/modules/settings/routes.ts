@@ -2721,6 +2721,36 @@ settingsRouter.post(
         return;
       }
 
+      if (chosenSnapshot) {
+        const policyStatus = loadApprovedReleasePolicy();
+        const requestedReleaseId =
+          typeof req.body?.approvedReleaseId === 'string' ? req.body.approvedReleaseId.trim() : null;
+        try {
+          verifyApprovedRollbackTarget(policyStatus, chosenSnapshot.commitBefore, requestedReleaseId);
+        } catch (rbPolicyErr: unknown) {
+          const errCode = (rbPolicyErr as { code?: string })?.code || 'ROLLBACK_NOT_APPROVED';
+          const errStatus = (rbPolicyErr as { statusCode?: number })?.statusCode || 403;
+          await writeAuditLog({
+            requestId: req.requestId,
+            actorUsername: req.user!.username,
+            actorRole: req.user!.role,
+            ipAddress: req.ip || '127.0.0.1',
+            action: 'DEPLOYMENT_UNAPPROVED_ROLLBACK_REJECTED',
+            targetType: 'DEPLOYMENT',
+            targetId: chosenSnapshot.snapshotName,
+            result: 'DENIED',
+            errorCode: errCode,
+          });
+          res.status(errStatus).json({
+            status: 'FAILED',
+            error: errCode,
+            message: rbPolicyErr instanceof Error ? rbPolicyErr.message : String(rbPolicyErr),
+            requestId: req.requestId,
+          });
+          return;
+        }
+      }
+
       const cfg = loadConfig();
       const primaryProdPs1Path = path.win32.join(cfg.paths.appDir, 'deployment', 'Deploy_Sam_Att.ps1');
       const legacyWindowsPs1Path = 'C:\\inetpub\\wwwroot\\Sam_Att\\deployment\\Deploy_Sam_Att.ps1';

@@ -53,17 +53,21 @@ export function readPackageJsonVersion(cwd: string = process.cwd()): string {
   return '2.0.0';
 }
 
-export function resolveReleaseManifestPath(cwd: string = process.cwd()): string {
+export function resolveReleaseManifestPath(cwdOrFile: string = process.cwd()): string {
+  const trimmed = String(cwdOrFile || '').trim();
+  if (trimmed.toLowerCase().endsWith('.json')) {
+    return path.resolve(trimmed);
+  }
   const custom = process.env.SAM_ATT_RELEASE_MANIFEST_PATH?.trim();
   if (custom) {
     return path.resolve(custom);
   }
-  return path.join(cwd, 'release-manifest.json');
+  return path.join(trimmed || process.cwd(), 'release-manifest.json');
 }
 
-export function readReleaseManifest(cwd: string = process.cwd()): ReleaseManifest | null {
+export function readReleaseManifest(cwdOrFile: string = process.cwd()): ReleaseManifest | null {
   try {
-    const manifestPath = resolveReleaseManifestPath(cwd);
+    const manifestPath = resolveReleaseManifestPath(cwdOrFile);
     if (!fs.existsSync(manifestPath)) {
       return null;
     }
@@ -71,7 +75,10 @@ export function readReleaseManifest(cwd: string = process.cwd()): ReleaseManifes
     if (!raw || typeof raw !== 'object') {
       return null;
     }
-    const pkgVersion = readPackageJsonVersion(cwd);
+    const pkgDir = String(cwdOrFile || '').trim().toLowerCase().endsWith('.json')
+      ? path.dirname(manifestPath)
+      : cwdOrFile;
+    const pkgVersion = readPackageJsonVersion(pkgDir);
     const version =
       typeof raw.version === 'string' && raw.version.trim() ? raw.version.trim() : pkgVersion;
     const commitSha =

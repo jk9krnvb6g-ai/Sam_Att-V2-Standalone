@@ -195,9 +195,55 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "scripts\Register_UpdateWorker.ps1 -DryRun failed" }
           if (Test-Path (Join-Path $testDeploy "lifecycle.lock")) { throw "DryRun must not leave lifecycle.lock on disk" }
 
-          # 2. Verify HealthCheck fails closed when -SkipServiceCheck is passed without -DiagnosticMode
-          $hcOut = & .\HealthCheck_Sam_Att.ps1 -SkipServiceCheck -Json
+          # 2. Verify HealthCheck TLS Protocol Initialization (Enum::IsDefined + Enum::Parse), Strict Production Guard & Diagnostic Mode JSON Contract
+          $hcScriptText = [System.IO.File]::ReadAllText((Join-Path $PWD "HealthCheck_Sam_Att.ps1"), [System.Text.Encoding]::UTF8)
+          if ($hcScriptText -match '\[Enum\]::TryParse') {
+            throw "UNSUPPORTED_PS51_ENUM_TRYPARSE: HealthCheck_Sam_Att.ps1 must use [Enum]::IsDefined + [Enum]::Parse instead of 3-arg [Enum]::TryParse"
+          }
+          Add-Type -TypeDefinition @"
+using System;
+namespace SamAttCiMock {
+    [Flags]
+    public enum LegacySslProtocolsOnly {
+        Tls12 = 3072
+    }
+}
+"@
+          foreach ($enumType in @([System.Security.Authentication.SslProtocols], [Net.SecurityProtocolType], [SamAttCiMock.LegacySslProtocolsOnly])) {
+            $baseProto = [Enum]::Parse($enumType, "Tls12")
+            $resolvedProto = $baseProto
+            if ([Enum]::IsDefined($enumType, "Tls13")) {
+              $t13 = [Enum]::Parse($enumType, "Tls13")
+              $resolvedProto = [Enum]::ToObject($enumType, ([int]$baseProto -bor [int]$t13))
+            }
+            if (([int]$resolvedProto -band [int]$baseProto) -ne [int]$baseProto) {
+              throw "TLS_INIT_FAILED: Tls12 baseline missing for $($enumType.FullName)"
+            }
+          }
+          Write-Host "[PASS] PowerShell 5.1 TLS Enum::IsDefined / Enum::Parse initialization verified (Tls13 available & unavailable paths)." -ForegroundColor Green
+
+          # 2a. Strict Production Guard: -SkipServiceCheck without -DiagnosticMode MUST fail closed with SKIP_SERVICE_CHECK_FORBIDDEN_IN_PRODUCTION
+          $hcOut = (& .\HealthCheck_Sam_Att.ps1 -SkipServiceCheck -Json) | Out-String
           if ($LASTEXITCODE -eq 0) { throw "HealthCheck_Sam_Att.ps1 must fail when -SkipServiceCheck is used without -DiagnosticMode" }
+          $hcObj = $hcOut | ConvertFrom-Json
+          if ($hcObj.ok -ne $false -or $hcObj.errorCode -ne "SKIP_SERVICE_CHECK_FORBIDDEN_IN_PRODUCTION") {
+            throw "Expected ok=false and errorCode=SKIP_SERVICE_CHECK_FORBIDDEN_IN_PRODUCTION, got: $hcOut"
+          }
+
+          # 2b. Diagnostic Mode: -SkipServiceCheck -DiagnosticMode -Json initializes TLS cleanly, skips service check, and still fails closed on closed port
+          $diagOut = (& .\HealthCheck_Sam_Att.ps1 -HostName "127.0.0.1" -Port 41099 -AppDir $PWD -TimeoutSec 2 -SkipServiceCheck -DiagnosticMode -Json) | Out-String
+          if ($LASTEXITCODE -eq 0) { throw "Diagnostic HealthCheck against closed port 41099 must fail closed with non-zero exit code" }
+          $diagObj = $diagOut | ConvertFrom-Json
+          if ($diagObj.ok -ne $false -or $diagObj.serviceStatus -ne "SKIPPED_DIAGNOSTIC" -or $diagObj.diagnosticMode -ne $true) {
+            throw "Diagnostic HealthCheck JSON contract mismatch: $diagOut"
+          }
+          if (($diagObj.tlsProtocols -notmatch "Tls12") -or ($diagObj.securityProtocol -notmatch "Tls12")) {
+            throw "Diagnostic HealthCheck must report Tls12 initialized in tlsProtocols & securityProtocol: $diagOut"
+          }
+          if (($diagObj.errors -join "`n") -match "SKIP_SERVICE_CHECK_FORBIDDEN_IN_PRODUCTION|MethodCountCouldNotFindBest") {
+            throw "Diagnostic HealthCheck failed with unexpected guard/runtime error: $diagOut"
+          }
+          Write-Host "[PASS] HealthCheck Strict Guard & Diagnostic Mode JSON Contract verified." -ForegroundColor Green
 
           # 3. Verify Backup & Rollback SHA-256 File Manifest Integrity, 8.3 Short Path ($env:TEMP), Spaces in Path, Nested Directories, Tampered File, Missing File & Path Traversal Rejection
           $mockRoot   = Join-Path $testRoot "MockProd With Spaces"

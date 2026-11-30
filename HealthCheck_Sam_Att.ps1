@@ -35,17 +35,44 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$tlsProtocols = [System.Security.Authentication.SslProtocols]::Tls12
-$tls13Parsed = $null
-if ([Enum]::TryParse([System.Security.Authentication.SslProtocols], "Tls13", [ref]$tls13Parsed)) {
-    $tlsProtocols = $tlsProtocols -bor $tls13Parsed
+
+function Resolve-TlsProtocolFlags {
+    param(
+        [Parameter(Mandatory = $true)][type]$EnumType
+    )
+    $baseline = [Enum]::Parse($EnumType, "Tls12")
+    $resolved = $baseline
+    $tls13Available = $false
+    if ([Enum]::IsDefined($EnumType, "Tls13")) {
+        try {
+            $tls13Value = [Enum]::Parse($EnumType, "Tls13")
+            $resolved = [Enum]::ToObject($EnumType, ([int]$baseline -bor [int]$tls13Value))
+            $tls13Available = $true
+        } catch {
+            $resolved = $baseline
+            $tls13Available = $false
+        }
+    }
+    return @{
+        Protocols      = $resolved
+        Baseline       = $baseline
+        Tls13Available = $tls13Available
+    }
 }
-$spProtocols = [Net.SecurityProtocolType]::Tls12
-$spTls13Parsed = $null
-if ([Enum]::TryParse([Net.SecurityProtocolType], "Tls13", [ref]$spTls13Parsed)) {
-    $spProtocols = $spProtocols -bor $spTls13Parsed
+
+$sslInit = Resolve-TlsProtocolFlags -EnumType ([System.Security.Authentication.SslProtocols])
+$tlsProtocols = [System.Security.Authentication.SslProtocols]$sslInit.Protocols
+
+$spInit = Resolve-TlsProtocolFlags -EnumType ([Net.SecurityProtocolType])
+$spProtocols = [Net.SecurityProtocolType]$spInit.Protocols
+try {
+    [Net.ServicePointManager]::SecurityProtocol = $spProtocols
+} catch {
+    # Fallback strictly to TLS 1.2 if runtime enum defines Tls13 but OS/Schannel rejects it
+    $spProtocols = [Net.SecurityProtocolType]$spInit.Baseline
+    [Net.ServicePointManager]::SecurityProtocol = $spProtocols
+    $tlsProtocols = [System.Security.Authentication.SslProtocols]$sslInit.Baseline
 }
-[Net.ServicePointManager]::SecurityProtocol = $spProtocols
 
 if ($SkipServiceCheck -and -not $DiagnosticMode) {
     $errMsg = "SKIP_SERVICE_CHECK_FORBIDDEN_IN_PRODUCTION: -SkipServiceCheck is only allowed when -DiagnosticMode is explicitly enabled."
@@ -491,6 +518,10 @@ $report = @{
     servicePid         = $servicePid
     listeningPid       = $listeningPid
     portOwnedByService = $portOwnedByService
+    tlsProtocols       = [string]$tlsProtocols
+    securityProtocol   = [string]$spProtocols
+    diagnosticMode     = [bool]$DiagnosticMode
+    skipServiceCheck   = [bool]$SkipServiceCheck
     tlsCertificate     = $tlsCheck
     frontendStatus     = $frontendRes.statusCode
     faviconStatus      = $faviconRes.statusCode

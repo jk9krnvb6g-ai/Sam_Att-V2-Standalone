@@ -293,12 +293,39 @@ test('Safe Deployment & Database Migration Governance Suite (18 Scenarios)', asy
       const tmpSnapRoot = path.join(os.tmpdir(), `sam_att_snap_root_${TEST_RUN_ID}`);
       const tmpJobsDir = path.join(os.tmpdir(), `sam_att_jobs_dir_${TEST_RUN_ID}`);
       const tmpLockFile = path.join(tmpJobsDir, 'deploy_active.lock');
+      const tmpPolicyFile = path.join(tmpJobsDir, 'approved-releases.json');
       const prevSnapEnv = process.env.SAM_ATT_DEPLOY_SNAPSHOT_DIR;
       const prevJobsEnv = process.env.SAM_ATT_DEPLOY_JOBS_DIR;
       const prevLockEnv = process.env.SAM_ATT_DEPLOY_LOCK_FILE;
+      const prevPolicyEnv = process.env.SAM_ATT_APPROVED_RELEASES_FILE;
       process.env.SAM_ATT_DEPLOY_SNAPSHOT_DIR = tmpSnapRoot;
       process.env.SAM_ATT_DEPLOY_JOBS_DIR = tmpJobsDir;
       process.env.SAM_ATT_DEPLOY_LOCK_FILE = tmpLockFile;
+      process.env.SAM_ATT_APPROVED_RELEASES_FILE = tmpPolicyFile;
+      fs.mkdirSync(tmpJobsDir, { recursive: true });
+      fs.writeFileSync(
+        tmpPolicyFile,
+        JSON.stringify({
+          schemaVersion: 1,
+          autoUpdate: false,
+          allowedRepository: 'jk9krnvb6g-ai/Sam_Att-V2-Standalone',
+          allowedBranch: 'main',
+          approvedReleases: [
+            {
+              id: 'rel-old-approved',
+              version: '2.0.0',
+              releaseTag: 'v2.0.0',
+              commitSha: oldCommit,
+              artifactSha256: 'a'.repeat(64),
+              minSchemaVersion: '003',
+              publishedAt: '2026-11-26T00:00:00.000Z',
+              provenance: 'safe-deployment-migration-test',
+              rollbackAllowed: true,
+            },
+          ],
+        }),
+        'utf8'
+      );
 
       const sampleSnapDir = path.join(tmpSnapRoot, 'app_snapshot_20261126_010101');
       fs.mkdirSync(path.join(sampleSnapDir, 'dist'), { recursive: true });
@@ -481,6 +508,8 @@ test('Safe Deployment & Database Migration Governance Suite (18 Scenarios)', asy
         else delete process.env.SAM_ATT_DEPLOY_JOBS_DIR;
         if (prevLockEnv !== undefined) process.env.SAM_ATT_DEPLOY_LOCK_FILE = prevLockEnv;
         else delete process.env.SAM_ATT_DEPLOY_LOCK_FILE;
+        if (prevPolicyEnv !== undefined) process.env.SAM_ATT_APPROVED_RELEASES_FILE = prevPolicyEnv;
+        else delete process.env.SAM_ATT_APPROVED_RELEASES_FILE;
         fs.rmSync(tmpSnapRoot, { recursive: true, force: true });
         fs.rmSync(tmpJobsDir, { recursive: true, force: true });
       }
