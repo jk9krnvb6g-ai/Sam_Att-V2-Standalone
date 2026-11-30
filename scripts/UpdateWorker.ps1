@@ -324,7 +324,7 @@ function Find-VerifiedStagedReleaseDir {
         [Parameter(Mandatory = $true)][string]$StagingRootDir,
         [Parameter(Mandatory = $true)][string]$ReleaseId,
         [Parameter(Mandatory = $true)][string]$CommitSha,
-        [Parameter(Mandatory = $true)][string]$CliStagePath,
+        [Parameter(Mandatory = $true)]$VerifierRuntime,
         [Parameter(Mandatory = $true)][string]$PolicyPath,
         [Parameter(Mandatory = $true)][string]$NodeExe
     )
@@ -338,10 +338,8 @@ function Find-VerifiedStagedReleaseDir {
         try {
             $verObj = Get-Content -LiteralPath $verFile -Raw -Encoding UTF8 | ConvertFrom-Json
             if ([string]$verObj.approvedReleaseId -eq $ReleaseId -and ([string]$verObj.commitSha).Trim().ToLowerInvariant() -eq $CommitSha.ToLowerInvariant()) {
-                & $NodeExe --import tsx $CliStagePath verify-staged --policy $PolicyPath --staged-dir $dir.FullName --release-id $ReleaseId | Out-Null
-                if ($LASTEXITCODE -eq 0) {
-                    return $dir.FullName
-                }
+                [void](Invoke-SamAttCliStage -NodeExe $NodeExe -VerifierRuntime $VerifierRuntime -CliArgs @("verify-staged", "--policy", $PolicyPath, "--staged-dir", $dir.FullName, "--release-id", $ReleaseId) -FailureCode "STAGED_VERIFICATION_FAILED")
+                return $dir.FullName
             }
         } catch {}
     }
@@ -361,6 +359,18 @@ $pendingFiles = @(Get-ChildItem -LiteralPath $PendingDir -File -Filter "*.json" 
 if ($pendingFiles.Count -eq 0) {
     exit 0
 }
+
+$bootstrapHelper = Join-Path $WorkerDir "scripts\BootstrapRuntime.ps1"
+if (-not (Test-Path -LiteralPath $bootstrapHelper)) {
+    $bootstrapHelper = Join-Path $PSScriptRoot "BootstrapRuntime.ps1"
+}
+if (-not (Test-Path -LiteralPath $bootstrapHelper)) {
+    $bootstrapHelper = Join-Path $AppDir "scripts\BootstrapRuntime.ps1"
+}
+if (-not (Test-Path -LiteralPath $bootstrapHelper)) {
+    throw "BOOTSTRAP_HELPER_MISSING: Could not find scripts\BootstrapRuntime.ps1"
+}
+. $bootstrapHelper
 
 $lifecycleLockModule = Join-Path $WorkerDir "scripts\LifecycleLock.ps1"
 if (-not (Test-Path -LiteralPath $lifecycleLockModule)) {
@@ -382,12 +392,10 @@ $nodeDir = Split-Path -Parent $resolvedNodeExe
 $env:NODE_EXECUTABLE_PATH = $resolvedNodeExe
 $env:PATH = "${nodeDir};$($env:PATH)"
 
-$cliStageScript = Join-Path $AppDir "backend\src\modules\deployment\cli-stage.ts"
-if (-not (Test-Path -LiteralPath $cliStageScript)) {
-    $cliStageScript = Join-Path (Split-Path -Parent $PSScriptRoot) "backend\src\modules\deployment\cli-stage.ts"
-}
-if (-not (Test-Path -LiteralPath $cliStageScript)) {
-    throw "STAGE_CLI_MISSING: Could not find backend\src\modules\deployment\cli-stage.ts"
+$toolkitRoot = Split-Path -Parent $PSScriptRoot
+$verifierRuntime = Resolve-SamAttTrustedVerifierRuntime -SamAttRoot $SamAttRoot -DeploymentsDir $DeploymentsDir -ToolkitRoot $toolkitRoot -PreferWorkerFirst
+if ($null -eq $verifierRuntime) {
+    throw "STAGE_CLI_MISSING: Could not locate a trusted verifier runtime (worker\verifier, bootstrap\runtime, or AppDir)."
 }
 
 $lockHandle = Acquire-AtomicLifecycleLock -Path $LockFilePath -Operation "UPDATE_WORKER"
@@ -469,14 +477,16 @@ try {
 
         if ($op -eq "UPDATE") {
             $relId = [string]$req.approvedReleaseId
-            $verRaw = & $resolvedNodeExe --import tsx $cliStageScript verify-release --policy $ApprovedReleasesPath --release-id $relId 2>&1
-            if ($LASTEXITCODE -ne 0) {
+            $verObj = $null
+            try {
+                $verRaw = Invoke-SamAttCliStage -NodeExe $resolvedNodeExe -VerifierRuntime $verifierRuntime -CliArgs @("verify-release", "--policy", $ApprovedReleasesPath, "--release-id", $relId) -FailureCode "RELEASE_NOT_APPROVED"
+                $verObj = ($verRaw | Out-String) | ConvertFrom-Json
+            } catch {
                 Append-WorkerReplayLedger -RequestId $reqId -Nonce $nonce -Outcome "REJECTED_UNAPPROVED"
                 [void](Move-RequestFileWithReason -SourcePath $claimedPath -TargetDir $RejectedDir -ReasonCode "RELEASE_NOT_APPROVED" -ReasonDetail "Release '$relId' rejected by policy verifier.")
                 Update-DeployJobStateFile -JobId $jobId -Status "FAILED" -ErrorCode "RELEASE_NOT_APPROVED" -ErrorMessage "Release '$relId' is not approved or missing integrity metadata." -ProgressPercent 100
                 continue
             }
-            $verObj = ($verRaw | Out-String) | ConvertFrom-Json
             $matchedRelease = $verObj.approvedEntry
             $targetCommitSha = ([string]$matchedRelease.commitSha).Trim().ToLowerInvariant()
             if (([string]$req.targetCommitSha).Trim().ToLowerInvariant() -ne $targetCommitSha) {
@@ -491,14 +501,16 @@ try {
             }
             Push-Location $AppDir
             try {
-                $preflightJsonRaw = & $resolvedNodeExe --import tsx backend/src/database/cli-preflight.ts --json
-                if ($LASTEXITCODE -ne 0) {
+                $appTsxLoader = Join-Path $AppDir "node_modules\tsx\dist\loader.mjs"
+                $preflightLoader = if (Test-Path -LiteralPath $appTsxLoader -PathType Leaf) { $appTsxLoader } else { $verifierRuntime.TsxLoaderPath }
+                $preflightRes = Invoke-SamAttNativeCommand -Executable $resolvedNodeExe -Arguments @("--import", $preflightLoader, "backend/src/database/cli-preflight.ts", "--json") -WorkingDirectory $AppDir -AllowNonZeroExit -FailureCode "DB_PREFLIGHT_FAILED"
+                if ($preflightRes.ExitCode -ne 0) {
                     Append-WorkerReplayLedger -RequestId $reqId -Nonce $nonce -Outcome "REJECTED_DB_PREFLIGHT"
                     [void](Move-RequestFileWithReason -SourcePath $claimedPath -TargetDir $RejectedDir -ReasonCode "DB_PREFLIGHT_FAILED" -ReasonDetail "Read-only database preflight failed before activation.")
                     Update-DeployJobStateFile -JobId $jobId -Status "FAILED" -ErrorCode "DB_PREFLIGHT_FAILED" -ErrorMessage "Database preflight failed." -ProgressPercent 100
                     continue
                 }
-                $preflightObj = $preflightJsonRaw | ConvertFrom-Json
+                $preflightObj = $preflightRes.StdOut | ConvertFrom-Json
                 if ($preflightObj.pendingMigrations -and $preflightObj.pendingMigrations.Count -gt 0) {
                     Append-WorkerReplayLedger -RequestId $reqId -Nonce $nonce -Outcome "REJECTED_DB_SCHEMA"
                     [void](Move-RequestFileWithReason -SourcePath $claimedPath -TargetDir $RejectedDir -ReasonCode "DB_SCHEMA_CHANGE_BLOCKED" -ReasonDetail "Pending database migrations block app-only activation.")
@@ -509,14 +521,14 @@ try {
                 Pop-Location
             }
 
-            $stagedReleaseDir = Find-VerifiedStagedReleaseDir -StagingRootDir $StagingDir -ReleaseId $relId -CommitSha $targetCommitSha -CliStagePath $cliStageScript -PolicyPath $ApprovedReleasesPath -NodeExe $resolvedNodeExe
+            $stagedReleaseDir = Find-VerifiedStagedReleaseDir -StagingRootDir $StagingDir -ReleaseId $relId -CommitSha $targetCommitSha -VerifierRuntime $verifierRuntime -PolicyPath $ApprovedReleasesPath -NodeExe $resolvedNodeExe
             if ([string]::IsNullOrWhiteSpace($stagedReleaseDir)) {
                 $buildTask = Get-ScheduledTask -TaskName $BuildTaskName -ErrorAction SilentlyContinue
                 if ($null -ne $buildTask) {
                     Start-ScheduledTask -TaskName $BuildTaskName -ErrorAction SilentlyContinue
                     for ($waitIter = 0; $waitIter -lt 60; $waitIter++) {
                         Start-Sleep -Seconds 5
-                        $stagedReleaseDir = Find-VerifiedStagedReleaseDir -StagingRootDir $StagingDir -ReleaseId $relId -CommitSha $targetCommitSha -CliStagePath $cliStageScript -PolicyPath $ApprovedReleasesPath -NodeExe $resolvedNodeExe
+                        $stagedReleaseDir = Find-VerifiedStagedReleaseDir -StagingRootDir $StagingDir -ReleaseId $relId -CommitSha $targetCommitSha -VerifierRuntime $verifierRuntime -PolicyPath $ApprovedReleasesPath -NodeExe $resolvedNodeExe
                         if (-not [string]::IsNullOrWhiteSpace($stagedReleaseDir)) { break }
                     }
                 }
@@ -576,8 +588,9 @@ try {
             }
             Assert-NoReparsePoint -TargetPath $canonicalSnap
 
-            $rbPolicyRaw = & $resolvedNodeExe --import tsx $cliStageScript verify-rollback --policy $ApprovedReleasesPath --snapshot-dir $canonicalSnap 2>&1
-            if ($LASTEXITCODE -ne 0) {
+            try {
+                [void](Invoke-SamAttCliStage -NodeExe $resolvedNodeExe -VerifierRuntime $verifierRuntime -CliArgs @("verify-rollback", "--policy", $ApprovedReleasesPath, "--snapshot-dir", $canonicalSnap) -FailureCode "ROLLBACK_NOT_APPROVED")
+            } catch {
                 Append-WorkerReplayLedger -RequestId $reqId -Nonce $nonce -Outcome "REJECTED_UNAPPROVED_ROLLBACK"
                 [void](Move-RequestFileWithReason -SourcePath $claimedPath -TargetDir $RejectedDir -ReasonCode "ROLLBACK_NOT_APPROVED" -ReasonDetail "Rollback snapshot '$canonicalSnap' is not an approved known-good release.")
                 Update-DeployJobStateFile -JobId $jobId -Status "FAILED" -ErrorCode "ROLLBACK_NOT_APPROVED" -ErrorMessage "Rollback snapshot is not approved for rollback in approved-releases.json." -ProgressPercent 100

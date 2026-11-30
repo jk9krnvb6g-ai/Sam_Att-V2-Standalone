@@ -1,0 +1,292 @@
+/**
+ * ============================================================================
+ * SAM-DEV V1.2 Windows Production Upgrade Remediation Tests
+ * ไฟล์: backend/tests/p0-windows-upgrade-remediation.test.ts
+ * ============================================================================
+ * Covers:
+ * - P0-01: Root-scoped exclusions preserve nested backend/src/config/{env,release}.ts;
+ *          zero bare recursive Config/Certs/Logs /XD exclusions in deployment scripts.
+ * - P0-02: Trusted verifier runtime never falls back to candidate staging dir;
+ *          BootstrapRuntime.ps1 contains zero npm invocations.
+ * - P0-03: Working directory isolation (Push-Location/WorkingDirectory) & module probe.
+ * - P0-04: npm ci --include=dev with NODE_ENV=development & npm_config_omit cleanup.
+ * - P0-05/P0-06: PS 5.1 native ProcessStartInfo runner + secret redaction + ResultJsonPath.
+ * - P0-07: Real artifact SHA-256 computation + releasePolicy HTTPS artifactUrl validation +
+ *          fail-closed REQUIRED_SOURCE_FILE_MISSING in isolatedStaging.ts.
+ */
+import assert from 'node:assert/strict';
+import crypto from 'crypto';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import test from 'node:test';
+
+import { loadApprovedReleasePolicy } from '../src/modules/deployment/releasePolicy.ts';
+import {
+  assertRequiredSourceFilesPresent,
+  collectDirectoryDigests,
+  stageAndVerifyRelease,
+  verifyStagedReleaseIntegrity,
+} from '../src/modules/deployment/isolatedStaging.ts';
+
+function sha256File(filePath: string): string {
+  return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex').toLowerCase();
+}
+
+function stripPowerShellComments(src: string): string {
+  return src
+    .replace(/<#[\s\S]*?#>/g, '')
+    .split(/\r?\n/)
+    .filter((line) => !line.trim().startsWith('#'))
+    .join('\n');
+}
+
+test('SAM-DEV V1.2 Windows Upgrade Remediation', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sam_att_win_upg_'));
+  const prevPolicyEnv = process.env.SAM_ATT_APPROVED_RELEASES_FILE;
+
+  try {
+    await t.test('1. All PowerShell upgrade scripts remain 7-bit ASCII and free of bare recursive Config/Logs exclusions', () => {
+      const psFiles = [
+        'scripts/BootstrapRuntime.ps1',
+        'scripts/Stage_Build_Sam_Att.ps1',
+        'scripts/UpdateWorker.ps1',
+        'scripts/Register_UpdateWorker.ps1',
+        'scripts/Test_Windows_Upgrade_CI.ps1',
+        'Deploy_Sam_Att.ps1',
+        'Update.ps1',
+        'Backup_Sam_Att.ps1',
+        'Rollback_Sam_Att.ps1',
+        'Install_Sam_Att.ps1',
+        'HealthCheck_Sam_Att.ps1',
+      ];
+
+      for (const rel of psFiles) {
+        const fullPath = path.resolve(process.cwd(), rel);
+        assert.equal(fs.existsSync(fullPath), true, `Missing script ${rel}`);
+        const content = fs.readFileSync(fullPath, 'utf8');
+        assert.equal(/[^\x00-\x7F]/.test(content), false, `${rel} must contain strictly 7-bit ASCII characters`);
+        assert.equal(/--scripts-prepend-node-path/.test(content), false, `${rel} must not use deprecated npm flag`);
+        assert.equal(
+          /\/XD[^\r\n]*?(?:^|\s)"(?:Config|Certs|Logs|logs)"/.test(content),
+          false,
+          `${rel} must NEVER pass bare recursive /XD "Config"|"Certs"|"Logs"|"logs"`
+        );
+      }
+
+      const hcText = fs.readFileSync(path.resolve(process.cwd(), 'HealthCheck_Sam_Att.ps1'), 'utf8');
+      assert.equal(/\[Enum\]::TryParse/i.test(hcText), false, 'HealthCheck_Sam_Att.ps1 must use PS 5.1 safe Enum::IsDefined + Enum::Parse');
+    });
+
+    await t.test('2. Deploy_Sam_Att.ps1 and UpdateWorker.ps1 enforce zero npm calls & never fallback verifier to candidate staging', () => {
+      const deployCode = stripPowerShellComments(fs.readFileSync(path.resolve(process.cwd(), 'Deploy_Sam_Att.ps1'), 'utf8'));
+      const workerCode = stripPowerShellComments(fs.readFileSync(path.resolve(process.cwd(), 'scripts/UpdateWorker.ps1'), 'utf8'));
+      const bootstrapCode = fs.readFileSync(path.resolve(process.cwd(), 'scripts/BootstrapRuntime.ps1'), 'utf8');
+
+      assert.equal(/\bnpm(\.cmd)?\b/i.test(deployCode), false, 'Deploy_Sam_Att.ps1 must contain zero npm invocations');
+      assert.equal(/\bnpm(\.cmd)?\b/i.test(workerCode), false, 'UpdateWorker.ps1 must contain zero npm invocations');
+
+      // Ensure candidate staged directory is NEVER used as verifier cli-stage.ts source
+      assert.equal(
+        /canonicalStagedDir[^\r\n]*cli-stage\.ts/i.test(deployCode),
+        false,
+        'Deploy_Sam_Att.ps1 must NEVER fall back to candidate staged cli-stage.ts'
+      );
+      assert.ok(
+        deployCode.includes('Resolve-SamAttTrustedVerifierRuntime') &&
+          workerCode.includes('Resolve-SamAttTrustedVerifierRuntime'),
+        'Both Deploy_Sam_Att.ps1 and UpdateWorker.ps1 must resolve trusted verifier runtimes'
+      );
+      assert.ok(bootstrapCode.includes('Test-SamAttNodeModuleIsolation'));
+    });
+
+    await t.test('3. Stage_Build_Sam_Att.ps1 enforces --include=dev and computes archive SHA-256 without policy pre-fill', () => {
+      const stageSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/Stage_Build_Sam_Att.ps1'), 'utf8');
+      const installSrc = fs.readFileSync(path.resolve(process.cwd(), 'Install_Sam_Att.ps1'), 'utf8');
+
+      assert.ok(stageSrc.includes('--include=dev') && installSrc.includes('--include=dev'));
+      assert.ok(stageSrc.includes('npm_config_omit') && installSrc.includes('npm_config_omit'));
+      assert.ok(stageSrc.includes('$actualArchiveSha   = ""') || stageSrc.includes('$actualArchiveSha = ""'));
+      assert.equal(
+        /\$actualArchiveSha\s*=\s*\(\s*\[string\]\$approvedEntry\.artifactSha256/i.test(stageSrc),
+        false,
+        'Stage_Build_Sam_Att.ps1 must NEVER pre-initialize actualArchiveSha from expected policy'
+      );
+      assert.ok(stageSrc.includes('ARTIFACT_ARCHIVE_REQUIRED'));
+      assert.ok(stageSrc.includes('Protect-SamAttLogText') || fs.readFileSync(path.resolve(process.cwd(), 'scripts/BootstrapRuntime.ps1'), 'utf8').includes('Protect-SamAttLogText'));
+    });
+
+    await t.test('4. releasePolicy.ts validates optional HTTPS artifactUrl and rejects insecure http:// URLs', () => {
+      const policyPath = path.join(tmpDir, 'approved-releases.json');
+      const fakeZip = path.join(tmpDir, 'rel.zip');
+      fs.writeFileSync(fakeZip, 'zip-content-ok', 'utf8');
+      const fakeSha = sha256File(fakeZip);
+
+      fs.writeFileSync(
+        policyPath,
+        JSON.stringify(
+          {
+            schemaVersion: 1,
+            autoUpdate: false,
+            allowedRepository: 'jk9krnvb6g-ai/Sam_Att-V2-Standalone',
+            allowedBranch: 'main',
+            updatedAt: '2026-11-30T00:00:00.000Z',
+            approvedReleases: [
+              {
+                id: 'rel-https-ok',
+                version: '2.0.1',
+                releaseTag: 'v2.0.1',
+                commitSha: 'a'.repeat(40),
+                artifactSha256: fakeSha,
+                minSchemaVersion: '006',
+                publishedAt: '2026-11-30T00:00:00.000Z',
+                provenance: 'github:actions',
+                notesThai: 'https url allowed',
+                rollbackAllowed: true,
+                artifactUrl: 'https://github.com/jk9krnvb6g-ai/Sam_Att-V2-Standalone/releases/download/v2.0.1/app.zip',
+              },
+              {
+                id: 'rel-http-bad',
+                version: '2.0.2',
+                releaseTag: 'v2.0.2',
+                commitSha: 'b'.repeat(40),
+                artifactSha256: fakeSha,
+                minSchemaVersion: '006',
+                publishedAt: '2026-11-30T00:00:00.000Z',
+                provenance: 'github:actions',
+                notesThai: 'http url rejected',
+                rollbackAllowed: true,
+                artifactUrl: 'http://insecure.example.com/app.zip',
+              },
+            ],
+          },
+          null,
+          2
+        ),
+        'utf8'
+      );
+      process.env.SAM_ATT_APPROVED_RELEASES_FILE = policyPath;
+      const status = loadApprovedReleasePolicy();
+      assert.equal(status.policyValid, true);
+      assert.equal(
+        status.policy.approvedReleases[0].artifactUrl,
+        'https://github.com/jk9krnvb6g-ai/Sam_Att-V2-Standalone/releases/download/v2.0.1/app.zip'
+      );
+      assert.equal(status.policy.approvedReleases[1].artifactUrl, null);
+    });
+
+    await t.test('5. isolatedStaging.ts preserves nested backend/src/config and fails closed if missing', async () => {
+      const srcDir = path.join(tmpDir, 'src_ok');
+      const activeDir = path.join(tmpDir, 'active_app');
+      const stagingRoot = path.join(tmpDir, 'staging');
+      const zipPath = path.join(tmpDir, 'release.zip');
+      const policyPath = path.join(tmpDir, 'policy_iso.json');
+      const commitSha = 'c'.repeat(40);
+
+      fs.mkdirSync(path.join(srcDir, 'backend/src/config'), { recursive: true });
+      fs.mkdirSync(path.join(srcDir, 'Config'), { recursive: true });
+      fs.mkdirSync(activeDir, { recursive: true });
+      fs.writeFileSync(path.join(srcDir, 'package.json'), '{"name":"sam-att","version":"2.0.1"}', 'utf8');
+      fs.writeFileSync(path.join(srcDir, 'server.ts'), 'export const srv = 1;', 'utf8');
+      fs.writeFileSync(path.join(srcDir, 'backend/src/config/env.ts'), 'export const cfg = 1;', 'utf8');
+      fs.writeFileSync(path.join(srcDir, 'backend/src/config/release.ts'), 'export const rel = 1;', 'utf8');
+      fs.writeFileSync(path.join(srcDir, 'Config/secret.env'), 'SHOULD_NOT_COPY=1', 'utf8');
+      fs.writeFileSync(zipPath, 'release-archive-bytes', 'utf8');
+      const zipSha = sha256File(zipPath);
+
+      fs.writeFileSync(
+        policyPath,
+        JSON.stringify({
+          schemaVersion: 1,
+          autoUpdate: false,
+          allowedRepository: 'jk9krnvb6g-ai/Sam_Att-V2-Standalone',
+          allowedBranch: 'main',
+          updatedAt: '2026-11-30T00:00:00.000Z',
+          approvedReleases: [
+            {
+              id: 'rel-iso-1',
+              version: '2.0.1',
+              releaseTag: 'v2.0.1',
+              commitSha,
+              artifactSha256: zipSha,
+              minSchemaVersion: '006',
+              publishedAt: '2026-11-30T00:00:00.000Z',
+              provenance: 'ci:test',
+              notesThai: 'test',
+              rollbackAllowed: true,
+            },
+          ],
+        }),
+        'utf8'
+      );
+      process.env.SAM_ATT_APPROVED_RELEASES_FILE = policyPath;
+      const policyStatus = loadApprovedReleasePolicy();
+
+      const digests = collectDirectoryDigests(srcDir);
+      assert.ok(digests.some((d) => d.relativePath === 'backend/src/config/env.ts'));
+      assert.equal(digests.some((d) => d.relativePath.startsWith('Config/')), false);
+
+      const staged = await stageAndVerifyRelease({
+        releaseId: 'rel_iso_ok',
+        policyStatus,
+        approvedReleaseId: 'rel-iso-1',
+        stagingRootDir: stagingRoot,
+        activeAppDir: activeDir,
+        sourceDirectory: srcDir,
+        artifactArchivePath: zipPath,
+        verifiedSourceCommitSha: commitSha,
+        buildIdentity: { username: 'SamAttBuilder' },
+        runCandidateDbPreflight: async () => ({
+          ok: true,
+          pendingMigrations: [],
+          checksumMismatches: [],
+          appliedVersions: ['006'],
+          errors: [],
+        }),
+      });
+      assert.equal(fs.existsSync(path.join(staged.stagedAppDir, 'backend/src/config/env.ts')), true);
+      const verified = verifyStagedReleaseIntegrity({
+        stagedReleaseDir: staged.stagedReleaseDir,
+        policyStatus,
+        approvedReleaseId: 'rel-iso-1',
+      });
+      assert.equal(verified.verification.commitSha, commitSha);
+
+      // Missing backend/src/config/env.ts must fail closed immediately
+      const brokenSrc = path.join(tmpDir, 'src_broken');
+      fs.mkdirSync(brokenSrc, { recursive: true });
+      fs.writeFileSync(path.join(brokenSrc, 'package.json'), '{"name":"broken","version":"2.0.1"}', 'utf8');
+      fs.writeFileSync(path.join(brokenSrc, 'server.ts'), 'export const s = 1;', 'utf8');
+      assert.throws(() => assertRequiredSourceFilesPresent(brokenSrc), (e: any) => e?.code === 'REQUIRED_SOURCE_FILE_MISSING');
+      await assert.rejects(
+        () =>
+          stageAndVerifyRelease({
+            releaseId: 'rel_iso_broken',
+            policyStatus,
+            approvedReleaseId: 'rel-iso-1',
+            stagingRootDir: stagingRoot,
+            activeAppDir: activeDir,
+            sourceDirectory: brokenSrc,
+            artifactArchivePath: zipPath,
+            verifiedSourceCommitSha: commitSha,
+            buildIdentity: { username: 'SamAttBuilder' },
+            runCandidateDbPreflight: async () => ({
+              ok: true,
+              pendingMigrations: [],
+              checksumMismatches: [],
+              appliedVersions: ['006'],
+              errors: [],
+            }),
+          }),
+        (e: any) => e?.code === 'REQUIRED_SOURCE_FILE_MISSING'
+      );
+    });
+  } finally {
+    if (prevPolicyEnv === undefined) {
+      delete process.env.SAM_ATT_APPROVED_RELEASES_FILE;
+    } else {
+      process.env.SAM_ATT_APPROVED_RELEASES_FILE = prevPolicyEnv;
+    }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

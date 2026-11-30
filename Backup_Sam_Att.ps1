@@ -21,6 +21,7 @@ param(
     [string]$ParentLockId = "",
     [int]$RetentionCount = 10,
     [switch]$MarkAsLastKnownGood = $true,
+    [string]$ResultJsonPath = "",
     [switch]$DryRun,
     [switch]$Json
 )
@@ -78,6 +79,15 @@ if ($isDryRunMode) {
     exit 0
 }
 
+$bootstrapHelper = Join-Path $PSScriptRoot "scripts\BootstrapRuntime.ps1"
+if (-not (Test-Path -LiteralPath $bootstrapHelper)) {
+    $bootstrapHelper = Join-Path $AppDir "scripts\BootstrapRuntime.ps1"
+}
+if (-not (Test-Path -LiteralPath $bootstrapHelper)) {
+    throw "BOOTSTRAP_HELPER_MISSING: Could not find scripts\BootstrapRuntime.ps1"
+}
+. $bootstrapHelper
+
 $lifecycleLockModule = Join-Path $PSScriptRoot "scripts\LifecycleLock.ps1"
 if (-not (Test-Path $lifecycleLockModule)) {
     $lifecycleLockModule = Join-Path $AppDir "scripts\LifecycleLock.ps1"
@@ -119,20 +129,10 @@ try {
     New-Item -ItemType Directory -Path $configSnapDir -Force | Out-Null
     New-Item -ItemType Directory -Path $serviceSnapDir -Force | Out-Null
 
-    # Copy application code & compiled dist (exclude node_modules and .git for clean fast snapshots, /XJ skips junctions)
-    $roboArgs = @(
-        $AppDir,
-        $appSnapDir,
-        "/MIR",
-        "/XJ",
-        "/XD", "node_modules", ".git", "logs",
-        "/NFL", "/NDL", "/NJH", "/NJS", "/NC", "/NS"
-    )
-    & robocopy @roboArgs | Out-Null
-    if ($LASTEXITCODE -ge 8) {
-        throw "BACKUP_ROBOCOPY_FAILED: Robocopy failed with exit code $LASTEXITCODE"
-    }
+    # Copy application code & compiled dist using strictly root-scoped exclusions (never strip nested backend/src/config/)
+    Invoke-SamAttRobocopyMirror -SourceDir $AppDir -DestDir $appSnapDir -Mirror -ExcludeNodeModules -FailureCode "BACKUP_ROBOCOPY_FAILED"
     $global:LASTEXITCODE = 0
+    Assert-SamAttSnapshotParity -SourceDir $AppDir -TargetDir $appSnapDir -FailureCode "BACKUP_SNAPSHOT_PARITY_FAILED"
 
     $envPath = Join-Path $ConfigDir ".env"
     if (Test-Path $envPath) {
@@ -251,8 +251,17 @@ try {
         }
     }
 
-    if ($Json) {
-        Write-Output ($manifest | ConvertTo-Json -Depth 6)
+    $manifestJsonText = $manifest | ConvertTo-Json -Depth 6
+    if (-not [string]::IsNullOrWhiteSpace($ResultJsonPath)) {
+        $resDir = Split-Path -Parent $ResultJsonPath
+        if (-not [string]::IsNullOrWhiteSpace($resDir) -and -not (Test-Path -LiteralPath $resDir)) {
+            New-Item -ItemType Directory -Path $resDir -Force | Out-Null
+        }
+        [System.IO.File]::WriteAllText($ResultJsonPath, ($manifestJsonText + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+    }
+
+    if ($Json -and [string]::IsNullOrWhiteSpace($ResultJsonPath)) {
+        Write-Output $manifestJsonText
     } else {
         Write-Host "[OK] Created Application Snapshot: $snapshotDir (Version=$pkgVersion, Commit=$commitHash, Files=$($fileManifestList.Count), ManifestSHA256=$manifestHash)" -ForegroundColor Green
     }

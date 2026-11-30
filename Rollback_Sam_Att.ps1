@@ -209,6 +209,15 @@ if ($isDryRunMode) {
     exit 0
 }
 
+$bootstrapHelper = Join-Path $PSScriptRoot "scripts\BootstrapRuntime.ps1"
+if (-not (Test-Path -LiteralPath $bootstrapHelper)) {
+    $bootstrapHelper = Join-Path $AppDir "scripts\BootstrapRuntime.ps1"
+}
+if (-not (Test-Path -LiteralPath $bootstrapHelper)) {
+    throw "BOOTSTRAP_HELPER_MISSING: Could not find scripts\BootstrapRuntime.ps1"
+}
+. $bootstrapHelper
+
 $lifecycleLockModule = Join-Path $PSScriptRoot "scripts\LifecycleLock.ps1"
 if (-not (Test-Path $lifecycleLockModule)) {
     $lifecycleLockModule = Join-Path $AppDir "scripts\LifecycleLock.ps1"
@@ -247,25 +256,21 @@ try {
         }
     }
 
-    # 2. Restore application files to AppDir (preserve node_modules, Config\.env, and Certs)
+    # 2. Restore application files to AppDir using strictly root-scoped exclusions (preserve node_modules, Config\.env, and Certs)
     Write-Host "[2/4] Restoring verified application files to $AppDir..." -ForegroundColor Cyan
     if (-not (Test-Path $AppDir)) {
         New-Item -ItemType Directory -Path $AppDir -Force | Out-Null
     }
-    $roboArgs = @(
-        $appSnapDir,
-        $AppDir,
-        "/MIR",
-        "/XJ",
-        "/XD", "node_modules", ".git", "logs", "Config", "Certs",
-        "/XF", ".env", ".env.*", "*.key", "*.crt",
-        "/NFL", "/NDL", "/NJH", "/NJS", "/NC", "/NS"
-    )
-    & robocopy @roboArgs | Out-Null
-    if ($LASTEXITCODE -ge 8) {
-        throw "ROLLBACK_ROBOCOPY_FAILED: Robocopy failed with exit code $LASTEXITCODE"
-    }
+    Invoke-SamAttRobocopyMirror -SourceDir $appSnapDir -DestDir $AppDir -Mirror -ExcludeNodeModules -FailureCode "ROLLBACK_ROBOCOPY_FAILED"
     $global:LASTEXITCODE = 0
+    Assert-SamAttSnapshotParity -SourceDir $appSnapDir -TargetDir $AppDir -FailureCode "ROLLBACK_RESTORE_PARITY_FAILED"
+
+    foreach ($entry in $manifest.files) {
+        $restoredPath = Join-Path $AppDir (([string]$entry.relativePath).Replace('/', '\'))
+        if (-not (Test-Path -LiteralPath $restoredPath -PathType Leaf)) {
+            throw "ROLLBACK_FILE_MISSING: Restored application is missing expected file '$($entry.relativePath)'."
+        }
+    }
 
     # Verify Config\.env & Certs were not altered during rollback
     $envPostHash  = Get-FileSha256OrNull -FilePath $envFilePath

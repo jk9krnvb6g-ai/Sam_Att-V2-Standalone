@@ -131,11 +131,39 @@ export function computeFileSha256(filePath: string): string {
   return crypto.createHash('sha256').update(data).digest('hex').toLowerCase();
 }
 
+export const REQUIRED_APPLICATION_SOURCE_FILES = [
+  'package.json',
+  'server.ts',
+  'backend/src/config/env.ts',
+  'backend/src/config/release.ts',
+] as const;
+
+export function assertRequiredSourceFilesPresent(
+  rootDir: string,
+  extraFiles: string[] = []
+): void {
+  const missing: string[] = [];
+  for (const rel of [...REQUIRED_APPLICATION_SOURCE_FILES, ...extraFiles]) {
+    const full = path.join(rootDir, ...rel.split('/'));
+    if (!fs.existsSync(full)) {
+      missing.push(rel);
+    }
+  }
+  if (missing.length > 0) {
+    throw makeError(
+      'REQUIRED_SOURCE_FILE_MISSING',
+      `REQUIRED_SOURCE_FILE_MISSING: ขาดไฟล์ต้นฉบับที่จำเป็นใน '${rootDir}': ${missing.join(', ')}`,
+      422
+    );
+  }
+}
+
 export function collectDirectoryDigests(
   rootDir: string,
   excludeTopDirs: Set<string> = new Set(['node_modules', '.git', 'Config', 'Certs', 'Logs'])
 ): StagedFileDigest[] {
   assertNoReparsePoint(rootDir, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+  const excludeTopLower = new Set(Array.from(excludeTopDirs).map((d) => d.toLowerCase()));
   const results: StagedFileDigest[] = [];
 
   function walk(currentDir: string, relPrefix: string, isTopLevel: boolean): void {
@@ -148,7 +176,7 @@ export function collectDirectoryDigests(
           400
         );
       }
-      if (isTopLevel && excludeTopDirs.has(ent.name)) {
+      if (isTopLevel && excludeTopLower.has(ent.name.toLowerCase())) {
         continue;
       }
       const full = path.join(currentDir, ent.name);
@@ -178,6 +206,7 @@ function copyDirectoryTreeClean(
   assertNoReparsePoint(srcDir, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
   fs.mkdirSync(destDir, { recursive: true });
   assertNoReparsePoint(destDir, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+  const excludeTopLower = new Set(Array.from(excludeTopDirs).map((d) => d.toLowerCase()));
 
   function copyWalk(curSrc: string, curDest: string, isTopLevel: boolean): void {
     const entries = fs.readdirSync(curSrc, { withFileTypes: true });
@@ -189,7 +218,7 @@ function copyDirectoryTreeClean(
           400
         );
       }
-      if (isTopLevel && excludeTopDirs.has(ent.name)) {
+      if (isTopLevel && excludeTopLower.has(ent.name.toLowerCase())) {
         continue;
       }
       const srcPath = path.join(curSrc, ent.name);
@@ -210,13 +239,13 @@ function copyDirectoryTreeClean(
  * ลบเฉพาะไฟล์ Application ใน Active App โดยคง Config\, Certs\, Logs\, node_modules\ ไว้
  */
 function syncVerifiedFilesPreservingProtected(srcAppDir: string, activeAppDir: string): void {
-  const protectedTopLevel = new Set(['Config', 'Certs', 'Logs', 'node_modules']);
+  const protectedTopLower = new Set(['config', 'certs', 'logs', 'node_modules']);
   assertNoReparsePoint(srcAppDir, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
   assertNoReparsePoint(activeAppDir, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
 
   if (fs.existsSync(activeAppDir)) {
     for (const ent of fs.readdirSync(activeAppDir, { withFileTypes: true })) {
-      if (protectedTopLevel.has(ent.name)) continue;
+      if (protectedTopLower.has(ent.name.toLowerCase())) continue;
       const target = path.join(activeAppDir, ent.name);
       fs.rmSync(target, { recursive: true, force: true });
     }
@@ -334,6 +363,7 @@ export async function stageAndVerifyRelease(input: StageReleaseInput): Promise<{
 
   // Copy source files into isolated staging/app (excluding .git and active protected secrets)
   copyDirectoryTreeClean(input.sourceDirectory, stagedAppDir, new Set(['.git', 'Config', 'Certs', 'Logs', 'node_modules']));
+  assertRequiredSourceFilesPresent(stagedAppDir);
 
   // Run build/typecheck/lint/test steps ONLY inside isolated staging directory
   if (input.runBuildSteps) {
@@ -517,6 +547,7 @@ export function verifyStagedReleaseIntegrity(params: {
   if (!manifest || manifest.commitSha.toLowerCase() !== approvedEntry.commitSha.toLowerCase()) {
     throw makeError('MANIFEST_COMMIT_MISMATCH', 'release-manifest.json ใน Staging ไม่ตรงกับ commitSha ที่อนุมัติ', 403);
   }
+  assertRequiredSourceFilesPresent(stagedAppDir);
 
   return { approvedEntry, verification, stagedAppDir };
 }

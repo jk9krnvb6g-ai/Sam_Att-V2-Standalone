@@ -29,6 +29,7 @@ export interface ApprovedReleaseEntry {
   provenance: string;
   notesThai: string;
   rollbackAllowed: boolean;
+  artifactUrl?: string | null;
 }
 
 export interface ApprovedReleasePolicyDocument {
@@ -291,6 +292,10 @@ export function loadApprovedReleasePolicy(cwd: string = process.cwd()): Approved
         provenance,
         notesThai: typeof entry.notesThai === 'string' ? entry.notesThai : '',
         rollbackAllowed: entry.rollbackAllowed !== false,
+        artifactUrl:
+          typeof entry.artifactUrl === 'string' && /^https:\/\//i.test(entry.artifactUrl.trim())
+            ? entry.artifactUrl.trim()
+            : null,
       });
     }
 

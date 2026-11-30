@@ -1,0 +1,526 @@
+<#
+.SYNOPSIS
+    Sam_Att V2 Standalone - Shared Bootstrap Runtime, Root-Scoped Robocopy, Source Completeness & Native Command Helpers
+.DESCRIPTION
+    Implements SAM-DEV V1.2 production upgrade invariants for Windows PowerShell 5.1:
+    - P0-01: Strictly root-scoped Robocopy directory exclusions (never bare "Config", "Certs", "Logs"
+             that accidentally strip nested backend/src/config/) + post-copy source completeness verification.
+    - P0-02: Trusted verification runtime resolution (never falls back to unverified candidate staging code).
+    - P0-03: Working directory isolation via explicit ProcessStartInfo.WorkingDirectory and Push-Location/Pop-Location
+             plus Node module resolution confinement verification (blocks cross-app bleed such as Procurement).
+    - P0-05: Safe PowerShell 5.1 native command execution via System.Diagnostics.Process async stdout/stderr
+             so exit-code-0 stderr warnings never raise NativeCommandError while non-zero exit codes always fail closed.
+    - P0-06: Secret-redacted deployment logging + full command output visibility + isolated structured JSON.
+    Note: Contains ZERO package manager invocations so privileged SYSTEM scripts may safely dot-source this helper.
+#>
+
+function Protect-SamAttLogText {
+    param([string]$Text)
+    if ([string]::IsNullOrEmpty($Text)) { return "" }
+    $s = [string]$Text
+    $s = [regex]::Replace($s, '(?i)(password|pwd|secret|token|apikey|api_key|jwt_secret|authorization)\s*([:=])\s*([^\r\n\s"'']+|"[^"]*"|''[^'']*'')', '$1$2***REDACTED***')
+    $s = [regex]::Replace($s, '(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}', '$1 ***REDACTED***')
+    $s = [regex]::Replace($s, '(?i)\b(ghp|gho|ghu|ghs|github_pat)_[A-Za-z0-9_]{12,}', '***REDACTED***')
+    $s = [regex]::Replace($s, '(?i)(https?://)([^:/\s@]+):([^@/\s]+)@', '$1***:***@')
+    return $s
+}
+
+function Write-SamAttDeployLog {
+    param(
+        [Parameter(Mandatory = $true)][string]$Message,
+        [string]$LogFilePath = "",
+        [ValidateSet("INFO", "WARN", "ERROR", "SUCCESS", "STEP")]
+        [string]$Level = "INFO"
+    )
+    $safeMsg = Protect-SamAttLogText -Text $Message
+    $ts = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
+    $line = "[$ts] [$Level] $safeMsg"
+    if (-not [string]::IsNullOrWhiteSpace($LogFilePath)) {
+        try {
+            $dir = Split-Path -Parent $LogFilePath
+            if (-not [string]::IsNullOrWhiteSpace($dir) -and -not (Test-Path -LiteralPath $dir)) {
+                New-Item -ItemType Directory -Path $dir -Force | Out-Null
+            }
+            [System.IO.File]::AppendAllText($LogFilePath, ($line + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+        } catch {
+            # Best-effort file log write; console output still emitted below
+        }
+    }
+    $color = switch ($Level) {
+        "ERROR"   { "Red" }
+        "WARN"    { "Yellow" }
+        "SUCCESS" { "Green" }
+        "STEP"    { "Cyan" }
+        default   { "Gray" }
+    }
+    Write-Host $safeMsg -ForegroundColor $color
+}
+
+function Format-WindowsArgvString {
+    param([string[]]$Arguments = @())
+    if ($null -eq $Arguments -or $Arguments.Count -eq 0) { return "" }
+    $parts = New-Object System.Collections.Generic.List[string]
+    foreach ($rawArg in $Arguments) {
+        $a = [string]$rawArg
+        if ($a -eq "") {
+            [void]$parts.Add('""')
+        } elseif ($a -notmatch '[\s"]') {
+            [void]$parts.Add($a)
+        } else {
+            $sb = New-Object System.Text.StringBuilder
+            [void]$sb.Append('"')
+            $bsCount = 0
+            for ($i = 0; $i -lt $a.Length; $i++) {
+                $ch = $a[$i]
+                if ($ch -eq '\') {
+                    $bsCount++
+                } elseif ($ch -eq '"') {
+                    [void]$sb.Append(('\' * ($bsCount * 2 + 1)) + '"')
+                    $bsCount = 0
+                } else {
+                    if ($bsCount -gt 0) {
+                        [void]$sb.Append(('\' * $bsCount))
+                        $bsCount = 0
+                    }
+                    [void]$sb.Append($ch)
+                }
+            }
+            if ($bsCount -gt 0) {
+                [void]$sb.Append(('\' * ($bsCount * 2)))
+            }
+            [void]$sb.Append('"')
+            [void]$parts.Add($sb.ToString())
+        }
+    }
+    return ($parts -join ' ')
+}
+
+function Invoke-SamAttNativeCommand {
+    param(
+        [Parameter(Mandatory = $true)][string]$Executable,
+        [string[]]$Arguments = @(),
+        [Parameter(Mandatory = $true)][string]$WorkingDirectory,
+        [string]$LogFilePath = "",
+        [switch]$StreamToConsole,
+        [string]$FailureCode = "CLI_COMMAND_FAILED",
+        [switch]$AllowNonZeroExit
+    )
+    if (-not (Test-Path -LiteralPath $WorkingDirectory)) {
+        throw "WORKING_DIR_NOT_FOUND: WorkingDirectory '$WorkingDirectory' does not exist."
+    }
+    $resolvedWorkDir = [System.IO.Path]::GetFullPath($WorkingDirectory)
+
+    $actualExe = $Executable
+    $actualArgs = @($Arguments)
+    if ($actualExe -match '(?i)(^|\\)[^\\]+\.(cmd|bat)$') {
+        $actualArgs = @("/d", "/c", $Executable) + $Arguments
+        $actualExe = if (-not [string]::IsNullOrWhiteSpace($env:ComSpec)) { $env:ComSpec } else { "cmd.exe" }
+    }
+
+    $formattedArgs = Format-WindowsArgvString -Arguments $actualArgs
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $actualExe
+    $psi.Arguments = $formattedArgs
+    $psi.WorkingDirectory = $resolvedWorkDir
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+
+    $proc = New-Object System.Diagnostics.Process
+    $proc.StartInfo = $psi
+    if (-not $proc.Start()) {
+        throw "${FailureCode}: Failed to start native process '$actualExe'."
+    }
+
+    $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+    $stderrTask = $proc.StandardError.ReadToEndAsync()
+    $proc.WaitForExit()
+    $stdoutText = $stdoutTask.GetAwaiter().GetResult()
+    $stderrText = $stderrTask.GetAwaiter().GetResult()
+    $exitCode = $proc.ExitCode
+    $proc.Dispose()
+
+    $global:LASTEXITCODE = $exitCode
+    $safeStdout = Protect-SamAttLogText -Text $stdoutText
+    $safeStderr = Protect-SamAttLogText -Text $stderrText
+
+    if (-not [string]::IsNullOrWhiteSpace($LogFilePath)) {
+        $logParent = Split-Path -Parent $LogFilePath
+        if (-not [string]::IsNullOrWhiteSpace($logParent) -and -not (Test-Path -LiteralPath $logParent)) {
+            New-Item -ItemType Directory -Path $logParent -Force | Out-Null
+        }
+        $safeCmdLine = Protect-SamAttLogText -Text "$actualExe $formattedArgs"
+        $logBlock = New-Object System.Collections.Generic.List[string]
+        [void]$logBlock.Add("=== [$([DateTime]::UtcNow.ToString('o'))] CMD: $safeCmdLine (CWD=$resolvedWorkDir, EXIT=$exitCode) ===")
+        if (-not [string]::IsNullOrWhiteSpace($safeStdout)) {
+            [void]$logBlock.Add("[STDOUT]")
+            [void]$logBlock.Add($safeStdout.TrimEnd())
+        }
+        if (-not [string]::IsNullOrWhiteSpace($safeStderr)) {
+            [void]$logBlock.Add("[STDERR]")
+            [void]$logBlock.Add($safeStderr.TrimEnd())
+        }
+        [System.IO.File]::AppendAllText($LogFilePath, (($logBlock -join "`r`n") + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+    }
+
+    if ($StreamToConsole) {
+        if (-not [string]::IsNullOrWhiteSpace($safeStdout)) {
+            Write-Host $safeStdout.TrimEnd()
+        }
+        if (-not [string]::IsNullOrWhiteSpace($safeStderr)) {
+            $errColor = if ($exitCode -ne 0) { "Red" } else { "DarkGray" }
+            Write-Host $safeStderr.TrimEnd() -ForegroundColor $errColor
+        }
+    }
+
+    if ($exitCode -ne 0 -and -not $AllowNonZeroExit) {
+        if (-not $StreamToConsole) {
+            if (-not [string]::IsNullOrWhiteSpace($safeStdout)) { Write-Host $safeStdout.TrimEnd() -ForegroundColor Red }
+            if (-not [string]::IsNullOrWhiteSpace($safeStderr)) { Write-Host $safeStderr.TrimEnd() -ForegroundColor Red }
+        }
+        $logHint = if (-not [string]::IsNullOrWhiteSpace($LogFilePath)) { " Detailed log: $LogFilePath" } else { "" }
+        throw "${FailureCode}: Command exited with code $exitCode.${logHint}`n--- STDOUT ---`n$safeStdout`n--- STDERR ---`n$safeStderr"
+    }
+
+    return [PSCustomObject]@{
+        ExitCode = $exitCode
+        StdOut   = $stdoutText
+        StdErr   = $stderrText
+        SafeOut  = $safeStdout
+        SafeErr  = $safeStderr
+    }
+}
+
+function Resolve-SamAttNodeRuntime {
+    param([string]$ExplicitPath = "")
+    $resolvedNode = $null
+    if (-not [string]::IsNullOrWhiteSpace($ExplicitPath)) {
+        if (-not (Test-Path -LiteralPath $ExplicitPath)) {
+            throw "NODE_EXECUTABLE_NOT_FOUND: -NodeExecutablePath '$ExplicitPath' does not exist."
+        }
+        $resolvedNode = (Resolve-Path -LiteralPath $ExplicitPath).Path
+    } elseif (-not [string]::IsNullOrWhiteSpace($env:NODE_EXECUTABLE_PATH) -and (Test-Path -LiteralPath $env:NODE_EXECUTABLE_PATH)) {
+        $resolvedNode = (Resolve-Path -LiteralPath $env:NODE_EXECUTABLE_PATH).Path
+    } else {
+        foreach ($cand in @("C:\Program Files\nodejs\node.exe", "D:\Program Files\nodejs\node.exe")) {
+            if (Test-Path -LiteralPath $cand) {
+                $resolvedNode = $cand
+                break
+            }
+        }
+        if ([string]::IsNullOrWhiteSpace($resolvedNode)) {
+            $cmd = Get-Command node -ErrorAction SilentlyContinue
+            if ($null -ne $cmd) { $resolvedNode = $cmd.Source }
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($resolvedNode) -or -not (Test-Path -LiteralPath $resolvedNode)) {
+        throw "NODE_NOT_FOUND: Node.js executable could not be located."
+    }
+
+    $nodeDir = Split-Path -Parent $resolvedNode
+    $pmCliJs = Join-Path $nodeDir "node_modules\npm\bin\npm-cli.js"
+    $pmCmd = Join-Path $nodeDir "npm.cmd"
+    if (-not (Test-Path -LiteralPath $pmCmd)) {
+        $pmCmdLookup = Get-Command npm.cmd -ErrorAction SilentlyContinue
+        if ($null -ne $pmCmdLookup) {
+            $pmCmd = $pmCmdLookup.Source
+        } else {
+            $pmFallback = Get-Command npm -ErrorAction SilentlyContinue
+            $pmCmd = if ($null -ne $pmFallback) { $pmFallback.Source } else { "" }
+        }
+    }
+
+    return [PSCustomObject]@{
+        NodeExe = $resolvedNode
+        NodeDir = $nodeDir
+        PmCliJs = if (Test-Path -LiteralPath $pmCliJs) { $pmCliJs } else { "" }
+        PmCmd   = $pmCmd
+    }
+}
+
+function Get-SamAttRequiredSourceFiles {
+    return @(
+        "package.json",
+        "package-lock.json",
+        "tsconfig.json",
+        "vite.config.ts",
+        "index.html",
+        "server.ts",
+        "backend/src/app.ts",
+        "backend/src/server.ts",
+        "backend/src/config/env.ts",
+        "backend/src/config/release.ts",
+        "backend/src/database/adapter.ts",
+        "backend/src/database/cli-preflight.ts",
+        "backend/src/modules/deployment/cli-stage.ts",
+        "backend/src/modules/deployment/isolatedStaging.ts",
+        "backend/src/modules/deployment/releasePolicy.ts"
+    )
+}
+
+function Assert-SamAttRequiredFilesComplete {
+    param(
+        [Parameter(Mandatory = $true)][string]$RootDir,
+        [switch]$RequireDist,
+        [string]$FailureCode = "REQUIRED_SOURCE_FILE_MISSING"
+    )
+    if (-not (Test-Path -LiteralPath $RootDir)) {
+        throw "${FailureCode}: Target root '$RootDir' does not exist."
+    }
+    $required = New-Object System.Collections.Generic.List[string]
+    foreach ($item in (Get-SamAttRequiredSourceFiles)) {
+        [void]$required.Add($item)
+    }
+    if ($RequireDist) {
+        [void]$required.Add("dist/index.html")
+        [void]$required.Add("release-manifest.json")
+    }
+
+    $missing = New-Object System.Collections.Generic.List[string]
+    foreach ($rel in $required) {
+        $fullPath = Join-Path $RootDir ($rel.Replace('/', '\'))
+        if (-not (Test-Path -LiteralPath $fullPath -PathType Leaf)) {
+            [void]$missing.Add($rel)
+        }
+    }
+    if ($missing.Count -gt 0) {
+        throw "${FailureCode}: Missing required file(s) in '$RootDir': $($missing -join ', ')"
+    }
+}
+
+function Assert-SamAttSnapshotParity {
+    param(
+        [Parameter(Mandatory = $true)][string]$SourceDir,
+        [Parameter(Mandatory = $true)][string]$TargetDir,
+        [string]$FailureCode = "SNAPSHOT_SOURCE_PARITY_FAILED"
+    )
+    $checkPaths = @(
+        "package.json",
+        "server.ts",
+        "tsconfig.json",
+        "backend/src/app.ts",
+        "backend/src/server.ts",
+        "backend/src/config/env.ts",
+        "backend/src/config/release.ts",
+        "backend/src/database/adapter.ts",
+        "backend/src/database/cli-preflight.ts",
+        "backend/src/modules/deployment/cli-stage.ts",
+        "backend/src/modules/deployment/isolatedStaging.ts",
+        "backend/src/modules/deployment/releasePolicy.ts",
+        "dist/index.html"
+    )
+    $missing = New-Object System.Collections.Generic.List[string]
+    foreach ($rel in $checkPaths) {
+        $srcFile = Join-Path $SourceDir ($rel.Replace('/', '\'))
+        if (Test-Path -LiteralPath $srcFile -PathType Leaf) {
+            $dstFile = Join-Path $TargetDir ($rel.Replace('/', '\'))
+            if (-not (Test-Path -LiteralPath $dstFile -PathType Leaf)) {
+                [void]$missing.Add($rel)
+            }
+        }
+    }
+    if ($missing.Count -gt 0) {
+        throw "${FailureCode}: File(s) present in '$SourceDir' were missing after copy to '$TargetDir': $($missing -join ', ')"
+    }
+}
+
+function Invoke-SamAttRobocopyMirror {
+    param(
+        [Parameter(Mandatory = $true)][string]$SourceDir,
+        [Parameter(Mandatory = $true)][string]$DestDir,
+        [switch]$Mirror,
+        [switch]$ExcludeNodeModules,
+        [string[]]$ExtraExcludeRootDirs = @(),
+        [string[]]$ExcludeFilePatterns = @(".env", ".env.local", ".env.production", "*.key", "*.crt", "*.sqlite", "*.sqlite-wal", "*.sqlite-shm"),
+        [string]$LogFilePath = "",
+        [string]$FailureCode = "ROBOCOPY_FAILED"
+    )
+    if (-not (Test-Path -LiteralPath $SourceDir)) {
+        throw "${FailureCode}: SourceDir '$SourceDir' does not exist."
+    }
+    if (-not (Test-Path -LiteralPath $DestDir)) {
+        New-Item -ItemType Directory -Path $DestDir -Force | Out-Null
+    }
+
+    $srcCanonical = [System.IO.Path]::GetFullPath($SourceDir).TrimEnd('\', '/')
+    $dstCanonical = [System.IO.Path]::GetFullPath($DestDir).TrimEnd('\', '/')
+
+    # Root-scoped absolute directory exclusions ONLY:
+    # Passing bare names like "Config" or "Logs" causes case-insensitive recursive exclusion of backend\src\config\ !
+    $rootExcludedNames = New-Object System.Collections.Generic.List[string]
+    foreach ($name in @(".git", "Config", "Certs", "Logs", "logs")) {
+        [void]$rootExcludedNames.Add($name)
+    }
+    if ($ExcludeNodeModules) {
+        [void]$rootExcludedNames.Add("node_modules")
+    }
+    foreach ($extra in $ExtraExcludeRootDirs) {
+        if (-not [string]::IsNullOrWhiteSpace($extra)) {
+            [void]$rootExcludedNames.Add($extra)
+        }
+    }
+
+    $xdArgs = New-Object System.Collections.Generic.List[string]
+    $seenXd = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($dirName in $rootExcludedNames) {
+        foreach ($rootBase in @($srcCanonical, $dstCanonical)) {
+            $fullExcl = Join-Path $rootBase $dirName
+            if ($seenXd.Add($fullExcl)) {
+                [void]$xdArgs.Add($fullExcl)
+            }
+        }
+    }
+
+    $roboArgs = New-Object System.Collections.Generic.List[string]
+    [void]$roboArgs.Add($srcCanonical)
+    [void]$roboArgs.Add($dstCanonical)
+    [void]$roboArgs.Add($(if ($Mirror) { "/MIR" } else { "/E" }))
+    [void]$roboArgs.Add("/XJ")
+    [void]$roboArgs.Add("/R:2")
+    [void]$roboArgs.Add("/W:1")
+    if ($xdArgs.Count -gt 0) {
+        [void]$roboArgs.Add("/XD")
+        foreach ($x in $xdArgs) { [void]$roboArgs.Add($x) }
+    }
+    if ($null -ne $ExcludeFilePatterns -and $ExcludeFilePatterns.Count -gt 0) {
+        [void]$roboArgs.Add("/XF")
+        foreach ($xf in $ExcludeFilePatterns) { [void]$roboArgs.Add($xf) }
+    }
+    [void]$roboArgs.Add("/NFL")
+    [void]$roboArgs.Add("/NDL")
+    [void]$roboArgs.Add("/NJH")
+    [void]$roboArgs.Add("/NJS")
+    [void]$roboArgs.Add("/NC")
+    [void]$roboArgs.Add("/NS")
+
+    $roboRes = Invoke-SamAttNativeCommand -Executable "robocopy.exe" -Arguments $roboArgs.ToArray() -WorkingDirectory $srcCanonical -LogFilePath $LogFilePath -AllowNonZeroExit -FailureCode $FailureCode
+    if ($roboRes.ExitCode -ge 8) {
+        throw "${FailureCode}: Robocopy failed with exit code $($roboRes.ExitCode).`n$($roboRes.SafeOut)`n$($roboRes.SafeErr)"
+    }
+    $global:LASTEXITCODE = 0
+}
+
+function Test-SamAttNodeModuleIsolation {
+    param(
+        [Parameter(Mandatory = $true)][string]$NodeExe,
+        [Parameter(Mandatory = $true)][string]$ExpectedAppDir,
+        [string[]]$PackagesToCheck = @("tsx", "dotenv"),
+        [string]$LogFilePath = ""
+    )
+    $canonicalApp = [System.IO.Path]::GetFullPath((Get-Item -LiteralPath $ExpectedAppDir -Force).FullName).TrimEnd('\', '/')
+    $expectedNmPrefix = (Join-Path $canonicalApp "node_modules") + [System.IO.Path]::DirectorySeparatorChar
+
+    $probeScript = @'
+const path = require('path');
+const { createRequire } = require('module');
+const appDir = process.argv[1];
+const req = createRequire(path.join(appDir, 'package.json'));
+const out = {};
+for (const pkg of process.argv.slice(2)) {
+  const probeTarget = (pkg === 'tsx' || pkg === 'dotenv' || pkg === 'typescript' || pkg === 'vite' || pkg === 'esbuild')
+    ? `${pkg}/package.json`
+    : pkg;
+  out[pkg] = req.resolve(probeTarget);
+}
+process.stdout.write(JSON.stringify(out));
+'@
+
+    Push-Location $canonicalApp
+    try {
+        $probeArgs = @("-e", $probeScript, $canonicalApp) + $PackagesToCheck
+        $res = Invoke-SamAttNativeCommand -Executable $NodeExe -Arguments $probeArgs -WorkingDirectory $canonicalApp -LogFilePath $LogFilePath -FailureCode "MODULE_ISOLATION_PROBE_FAILED"
+        $resolvedMap = ($res.StdOut | Out-String) | ConvertFrom-Json
+        foreach ($pkg in $PackagesToCheck) {
+            $resolvedPath = [string]$resolvedMap.$pkg
+            if ([string]::IsNullOrWhiteSpace($resolvedPath)) {
+                throw "MODULE_MISSING: Package '$pkg' could not be resolved inside '$canonicalApp'."
+            }
+            $canonicalResolved = [System.IO.Path]::GetFullPath($resolvedPath)
+            if (-not $canonicalResolved.StartsWith($expectedNmPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+                throw "MODULE_RESOLUTION_ESCAPE: Package '$pkg' resolved to '$canonicalResolved' instead of '$expectedNmPrefix'."
+            }
+        }
+    } finally {
+        Pop-Location
+    }
+}
+
+function Test-SamAttRuntimeComplete {
+    param([string]$CandidateDir)
+    if ([string]::IsNullOrWhiteSpace($CandidateDir) -or -not (Test-Path -LiteralPath $CandidateDir)) {
+        return $false
+    }
+    $cliPath    = Join-Path $CandidateDir "backend\src\modules\deployment\cli-stage.ts"
+    $tsxLoader  = Join-Path $CandidateDir "node_modules\tsx\dist\loader.mjs"
+    $dotenvPkg  = Join-Path $CandidateDir "node_modules\dotenv\package.json"
+    $envTs      = Join-Path $CandidateDir "backend\src\config\env.ts"
+    $releaseTs  = Join-Path $CandidateDir "backend\src\config\release.ts"
+    return (
+        (Test-Path -LiteralPath $cliPath -PathType Leaf) -and
+        (Test-Path -LiteralPath $tsxLoader -PathType Leaf) -and
+        (Test-Path -LiteralPath $dotenvPkg -PathType Leaf) -and
+        (Test-Path -LiteralPath $envTs -PathType Leaf) -and
+        (Test-Path -LiteralPath $releaseTs -PathType Leaf)
+    )
+}
+
+function Resolve-SamAttTrustedVerifierRuntime {
+    param(
+        [Parameter(Mandatory = $true)][string]$SamAttRoot,
+        [Parameter(Mandatory = $true)][string]$DeploymentsDir,
+        [string]$ToolkitRoot = "",
+        [switch]$PreferWorkerFirst
+    )
+    $appDir           = Join-Path $SamAttRoot "App"
+    $workerVerifier   = Join-Path $DeploymentsDir "worker\verifier"
+    $bootstrapRuntime = Join-Path $DeploymentsDir "bootstrap\runtime"
+
+    $orderedCandidates = if ($PreferWorkerFirst) {
+        @($workerVerifier, $bootstrapRuntime, $ToolkitRoot, $appDir)
+    } else {
+        @($ToolkitRoot, $bootstrapRuntime, $workerVerifier, $appDir)
+    }
+
+    foreach ($cand in $orderedCandidates) {
+        if ([string]::IsNullOrWhiteSpace($cand)) { continue }
+        if (Test-SamAttRuntimeComplete -CandidateDir $cand) {
+            $canonical = [System.IO.Path]::GetFullPath((Get-Item -LiteralPath $cand -Force).FullName).TrimEnd('\', '/')
+            return [PSCustomObject]@{
+                RuntimeDir    = $canonical
+                CliStagePath  = Join-Path $canonical "backend\src\modules\deployment\cli-stage.ts"
+                TsxLoaderPath = Join-Path $canonical "node_modules\tsx\dist\loader.mjs"
+            }
+        }
+    }
+    return $null
+}
+
+function Invoke-SamAttCliStage {
+    param(
+        [Parameter(Mandatory = $true)][string]$NodeExe,
+        [Parameter(Mandatory = $true)]$VerifierRuntime,
+        [Parameter(Mandatory = $true)][string[]]$CliArgs,
+        [string]$LogFilePath = "",
+        [string]$FailureCode = "STAGE_CLI_FAILED"
+    )
+    $runtimeDir = [string]$VerifierRuntime.RuntimeDir
+    $cliPath    = [string]$VerifierRuntime.CliStagePath
+    $tsxLoader  = [string]$VerifierRuntime.TsxLoaderPath
+    $canonicalLoader = [System.IO.Path]::GetFullPath($tsxLoader)
+    $nmPrefix = (Join-Path $runtimeDir "node_modules") + [System.IO.Path]::DirectorySeparatorChar
+    if (-not $canonicalLoader.StartsWith($nmPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "MODULE_RESOLUTION_ESCAPE: tsx loader '$canonicalLoader' escapes trusted runtime '$runtimeDir'."
+    }
+
+    Push-Location $runtimeDir
+    try {
+        $allArgs = @("--import", $tsxLoader, $cliPath) + $CliArgs
+        $res = Invoke-SamAttNativeCommand -Executable $NodeExe -Arguments $allArgs -WorkingDirectory $runtimeDir -LogFilePath $LogFilePath -FailureCode $FailureCode
+        return ($res.StdOut | Out-String).Trim()
+    } finally {
+        Pop-Location
+    }
+}

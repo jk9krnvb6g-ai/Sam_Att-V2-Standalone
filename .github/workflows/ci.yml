@@ -67,9 +67,11 @@ jobs:
             "Uninstall_Sam_Att.ps1",
             "deployment\Deploy_Sam_Att.ps1",
             "scripts\LifecycleLock.ps1",
+            "scripts\BootstrapRuntime.ps1",
             "scripts\Stage_Build_Sam_Att.ps1",
             "scripts\UpdateWorker.ps1",
             "scripts\Register_UpdateWorker.ps1",
+            "scripts\Test_Windows_Upgrade_CI.ps1",
             "scripts\health-check.ps1",
             "scripts\install-windows.ps1",
             "scripts\backup.ps1",
@@ -317,3 +319,12 @@ jobs:
 
           Remove-Item -Path $testRoot -Recurse -Force -ErrorAction SilentlyContinue
           Write-Host "[PASS] All Windows Server PowerShell 5.1 Readiness Checks Succeeded." -ForegroundColor Green
+
+      - name: Run Real Windows Production Upgrade Pipeline Regression Harness (P0-01 to P0-07)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          & .\scripts\Test_Windows_Upgrade_CI.ps1 -WorkspaceRoot $PWD.Path
+          if ($LASTEXITCODE -ne 0) {
+            throw "Test_Windows_Upgrade_CI.ps1 failed with exit code $LASTEXITCODE"
+          }

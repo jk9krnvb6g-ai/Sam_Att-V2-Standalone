@@ -46,30 +46,34 @@ function Invoke-IcaclsStrict {
 $AppDir                 = Join-Path $SamAttRoot "App"
 $WorkerDir              = Join-Path $DeploymentsDir "worker"
 $WorkerScriptsDir       = Join-Path $WorkerDir "scripts"
-$StagingDir             = Join-Path $DeploymentsDir "staging"
-$RequestsDir            = Join-Path $DeploymentsDir "requests"
-$RequestsPendingDir     = Join-Path $RequestsDir "pending"
-$RequestsProcessingDir  = Join-Path $RequestsDir "processing"
-$RequestsProcessedDir   = Join-Path $RequestsDir "processed"
-$RequestsRejectedDir    = Join-Path $RequestsDir "rejected"
-$RequestsLedgerDir      = Join-Path $RequestsDir "ledger"
-$StateDir               = Join-Path $DeploymentsDir "state"
-$StateJobsDir           = Join-Path $StateDir "deploy_jobs"
-$StateAuditDir          = Join-Path $StateDir "audit"
-$StateWebSubmissionsDir = Join-Path $StateDir "web_submissions"
-$PolicySrc              = Join-Path $AppDir "approved-releases.json"
-$PolicyDst              = Join-Path $DeploymentsDir "approved-releases.json"
-$WorkerScriptDest       = Join-Path $WorkerDir "UpdateWorker.ps1"
-$StageScriptPath        = Join-Path $AppDir "scripts\Stage_Build_Sam_Att.ps1"
+$WorkerVerifierDir       = Join-Path $WorkerDir "verifier"
+$BootstrapDir            = Join-Path $DeploymentsDir "bootstrap"
+$ArtifactsDir            = Join-Path $DeploymentsDir "artifacts"
+$DeployLogsDir           = Join-Path $DeploymentsDir "logs"
+$StagingDir              = Join-Path $DeploymentsDir "staging"
+$RequestsDir             = Join-Path $DeploymentsDir "requests"
+$RequestsPendingDir      = Join-Path $RequestsDir "pending"
+$RequestsProcessingDir   = Join-Path $RequestsDir "processing"
+$RequestsProcessedDir    = Join-Path $RequestsDir "processed"
+$RequestsRejectedDir     = Join-Path $RequestsDir "rejected"
+$RequestsLedgerDir       = Join-Path $RequestsDir "ledger"
+$StateDir                = Join-Path $DeploymentsDir "state"
+$StateJobsDir            = Join-Path $StateDir "deploy_jobs"
+$StateAuditDir           = Join-Path $StateDir "audit"
+$StateWebSubmissionsDir  = Join-Path $StateDir "web_submissions"
+$PolicySrc               = Join-Path $AppDir "approved-releases.json"
+$PolicyDst               = Join-Path $DeploymentsDir "approved-releases.json"
+$WorkerScriptDest        = Join-Path $WorkerDir "UpdateWorker.ps1"
+$StageScriptPath         = Join-Path $AppDir "scripts\Stage_Build_Sam_Att.ps1"
 
 $isDryRunMode = ($DryRun -or $WhatIfPreference)
 if ($isDryRunMode) {
-    Write-Host "[DRY-RUN] Would create P0-04 queue/state/worker/staging folders under $DeploymentsDir, copy privileged scripts to $WorkerDir, apply least-privilege icacls with LASTEXITCODE checks, ensure unprivileged build user '$BuildAccount' + task '$BuildTaskName', and register '$TaskName' as NT AUTHORITY\SYSTEM pointing to '$WorkerScriptDest'." -ForegroundColor Yellow
+    Write-Host "[DRY-RUN] Would create P0-04 queue/state/worker/bootstrap/artifacts/logs/staging folders under $DeploymentsDir, copy privileged scripts & verifier runtime to $WorkerDir, apply least-privilege icacls with LASTEXITCODE checks, ensure unprivileged build user '$BuildAccount' + task '$BuildTaskName', and register '$TaskName' as NT AUTHORITY\SYSTEM pointing to '$WorkerScriptDest'." -ForegroundColor Yellow
     exit 0
 }
 
 foreach ($dir in @(
-    $DeploymentsDir, $WorkerDir, $WorkerScriptsDir, $StagingDir,
+    $DeploymentsDir, $WorkerDir, $WorkerScriptsDir, $WorkerVerifierDir, $BootstrapDir, $ArtifactsDir, $DeployLogsDir, $StagingDir,
     $RequestsDir, $RequestsPendingDir, $RequestsProcessingDir, $RequestsProcessedDir, $RequestsRejectedDir, $RequestsLedgerDir,
     $StateDir, $StateJobsDir, $StateAuditDir, $StateWebSubmissionsDir
 )) {
@@ -88,18 +92,30 @@ if (-not (Test-Path -LiteralPath (Join-Path $sourceRoot "scripts\UpdateWorker.ps
     $sourceRoot = Split-Path -Parent $PSScriptRoot
 }
 $workerFiles = @(
-    @{ Src = (Join-Path $sourceRoot "scripts\UpdateWorker.ps1");     Dst = (Join-Path $WorkerDir "UpdateWorker.ps1") },
-    @{ Src = (Join-Path $sourceRoot "Deploy_Sam_Att.ps1");           Dst = (Join-Path $WorkerDir "Deploy_Sam_Att.ps1") },
-    @{ Src = (Join-Path $sourceRoot "Rollback_Sam_Att.ps1");         Dst = (Join-Path $WorkerDir "Rollback_Sam_Att.ps1") },
-    @{ Src = (Join-Path $sourceRoot "Backup_Sam_Att.ps1");           Dst = (Join-Path $WorkerDir "Backup_Sam_Att.ps1") },
-    @{ Src = (Join-Path $sourceRoot "HealthCheck_Sam_Att.ps1");      Dst = (Join-Path $WorkerDir "HealthCheck_Sam_Att.ps1") },
-    @{ Src = (Join-Path $sourceRoot "scripts\LifecycleLock.ps1");    Dst = (Join-Path $WorkerScriptsDir "LifecycleLock.ps1") }
+    @{ Src = (Join-Path $sourceRoot "scripts\UpdateWorker.ps1");      Dst = (Join-Path $WorkerDir "UpdateWorker.ps1") },
+    @{ Src = (Join-Path $sourceRoot "Deploy_Sam_Att.ps1");            Dst = (Join-Path $WorkerDir "Deploy_Sam_Att.ps1") },
+    @{ Src = (Join-Path $sourceRoot "Rollback_Sam_Att.ps1");          Dst = (Join-Path $WorkerDir "Rollback_Sam_Att.ps1") },
+    @{ Src = (Join-Path $sourceRoot "Backup_Sam_Att.ps1");            Dst = (Join-Path $WorkerDir "Backup_Sam_Att.ps1") },
+    @{ Src = (Join-Path $sourceRoot "HealthCheck_Sam_Att.ps1");       Dst = (Join-Path $WorkerDir "HealthCheck_Sam_Att.ps1") },
+    @{ Src = (Join-Path $sourceRoot "scripts\LifecycleLock.ps1");     Dst = (Join-Path $WorkerScriptsDir "LifecycleLock.ps1") },
+    @{ Src = (Join-Path $sourceRoot "scripts\BootstrapRuntime.ps1");  Dst = (Join-Path $WorkerScriptsDir "BootstrapRuntime.ps1") }
 )
 foreach ($wf in $workerFiles) {
     if (-not (Test-Path -LiteralPath $wf.Src)) {
         throw "WORKER_SOURCE_MISSING: Required worker script '$($wf.Src)' not found."
     }
     Copy-Item -LiteralPath $wf.Src -Destination $wf.Dst -Force
+}
+
+# Populate immutable SYSTEM-owned verifier copy under worker\verifier\ when source has cli-stage.ts & tsx
+$workerBootstrapHelper = Join-Path $WorkerScriptsDir "BootstrapRuntime.ps1"
+if (Test-Path -LiteralPath $workerBootstrapHelper) {
+    . $workerBootstrapHelper
+}
+$srcCliStage = Join-Path $sourceRoot "backend\src\modules\deployment\cli-stage.ts"
+$srcTsxLoader = Join-Path $sourceRoot "node_modules\tsx\dist\loader.mjs"
+if ((Test-Path -LiteralPath $srcCliStage -PathType Leaf) -and (Test-Path -LiteralPath $srcTsxLoader -PathType Leaf)) {
+    Invoke-SamAttRobocopyMirror -SourceDir $sourceRoot -DestDir $WorkerVerifierDir -Mirror -FailureCode "WORKER_VERIFIER_COPY_FAILED"
 }
 
 # Ensure unprivileged local build account SamAttBuilder exists (least privilege, never Administrators/SYSTEM)
@@ -117,6 +133,10 @@ if ($null -eq $buildUserObj) {
 # Enforce P0-04 NTFS ACLs strictly (checking $LASTEXITCODE on every single icacls call)
 Invoke-IcaclsStrict -TargetPath $DeploymentsDir         -ArgsList @("/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "${ServiceAccount}:RX", "${BuildAccount}:RX")
 Invoke-IcaclsStrict -TargetPath $WorkerDir              -ArgsList @("/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F")
+Invoke-IcaclsStrict -TargetPath $WorkerVerifierDir      -ArgsList @("/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F")
+Invoke-IcaclsStrict -TargetPath $BootstrapDir           -ArgsList @("/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "${BuildAccount}:(OI)(CI)M", "${ServiceAccount}:(OI)(CI)RX")
+Invoke-IcaclsStrict -TargetPath $ArtifactsDir           -ArgsList @("/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "${BuildAccount}:(OI)(CI)M")
+Invoke-IcaclsStrict -TargetPath $DeployLogsDir          -ArgsList @("/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "${BuildAccount}:(OI)(CI)M", "${ServiceAccount}:(OI)(CI)RX")
 Invoke-IcaclsStrict -TargetPath $StagingDir             -ArgsList @("/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "${BuildAccount}:(OI)(CI)M")
 Invoke-IcaclsStrict -TargetPath $RequestsDir            -ArgsList @("/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "${ServiceAccount}:RX")
 Invoke-IcaclsStrict -TargetPath $RequestsPendingDir     -ArgsList @("/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "${ServiceAccount}:(OI)(CI)(RX,W)")

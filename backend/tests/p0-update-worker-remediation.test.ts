@@ -159,8 +159,11 @@ test('SAM-DEV V1.2 Critical Update Worker Remediation (P0-01..P0-05) & CI #51 Re
   fs.writeFileSync(path.join(certsDir, 'server.key'), '---BEGIN MOCK KEY BASELINE---', 'utf8');
 
   // Target v2.0.1 source + artifact
+  fs.mkdirSync(path.join(sourceDirV2, 'backend', 'src', 'config'), { recursive: true });
   fs.writeFileSync(path.join(sourceDirV2, 'package.json'), JSON.stringify({ name: 'sam-att', version: '2.0.1' }), 'utf8');
   fs.writeFileSync(path.join(sourceDirV2, 'server.ts'), '// release 2.0.1', 'utf8');
+  fs.writeFileSync(path.join(sourceDirV2, 'backend', 'src', 'config', 'env.ts'), 'export const envConfig = true;\n', 'utf8');
+  fs.writeFileSync(path.join(sourceDirV2, 'backend', 'src', 'config', 'release.ts'), 'export const releaseConfig = true;\n', 'utf8');
   fs.writeFileSync(path.join(sourceDirV2, 'dist', 'index.html'), '<html>v2.0.1</html>', 'utf8');
   fs.writeFileSync(archivePathV2, 'VERIFIED_IMMUTABLE_RELEASE_ARCHIVE_V201', 'utf8');
   const archiveShaV2 = computeFileSha256(archivePathV2);

@@ -190,11 +190,16 @@ function Invoke-NativeCliSafe {
     param(
         [Parameter(Mandatory = $true)][string]$Executable,
         [string[]]$Arguments = @(),
-        [string]$FailureCode = "CLI_COMMAND_FAILED"
+        [string]$FailureCode = "CLI_COMMAND_FAILED",
+        [string]$WorkingDirectory = $PWD.Path
     )
-    & $Executable @Arguments
-    if ($LASTEXITCODE -ne 0) {
-        throw "${FailureCode}: '$Executable $($Arguments -join ' ')' exited with code $LASTEXITCODE."
+    if (Get-Command Invoke-SamAttNativeCommand -ErrorAction SilentlyContinue) {
+        [void](Invoke-SamAttNativeCommand -Executable $Executable -Arguments $Arguments -WorkingDirectory $WorkingDirectory -StreamToConsole -FailureCode $FailureCode)
+    } else {
+        & $Executable @Arguments
+        if ($LASTEXITCODE -ne 0) {
+            throw "${FailureCode}: '$Executable $($Arguments -join ' ')' exited with code $LASTEXITCODE."
+        }
     }
 }
 
@@ -389,6 +394,12 @@ if ($isDryRunMode) {
     exit 0
 }
 
+$bootstrapHelper = Join-Path $PSScriptRoot "scripts\BootstrapRuntime.ps1"
+if (-not (Test-Path -LiteralPath $bootstrapHelper)) {
+    throw "BOOTSTRAP_HELPER_MISSING: Could not find scripts\BootstrapRuntime.ps1"
+}
+. $bootstrapHelper
+
 $lifecycleLockModule = Join-Path $PSScriptRoot "scripts\LifecycleLock.ps1"
 if (-not (Test-Path $lifecycleLockModule)) {
     $lifecycleLockModule = Join-Path $AppDir "scripts\LifecycleLock.ps1"
@@ -454,30 +465,20 @@ try {
     Set-RestrictedFileAcl -TargetPath $StateAuditDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Read"
     Set-RestrictedFileAcl -TargetPath $StateWebSubmissionsDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Modify"
 
-    # Step 3: Stage Application Files into D:\WebApps\Sam_Att\App
+    # Step 3: Stage Application Files into D:\WebApps\Sam_Att\App using strictly root-scoped exclusions
     Write-StepHeader "3/9" "Staging Application Files into $AppDir..."
     $sourceRoot = $PSScriptRoot
     $resolvedSource = (Resolve-Path $sourceRoot).Path.TrimEnd('\')
     $resolvedTarget = (Resolve-Path $AppDir).Path.TrimEnd('\')
 
     if ($resolvedSource -ne $resolvedTarget) {
-        $roboArgs = @(
-            $resolvedSource,
-            $resolvedTarget,
-            "/E",
-            "/XD", "node_modules", "logs",
-            "/XF", ".env", "*.sqlite", "*.sqlite-wal", "*.sqlite-shm", "*.key", "*.crt",
-            "/NFL", "/NDL", "/NJH", "/NJS", "/NC", "/NS"
-        )
-        & robocopy @roboArgs | Out-Null
-        if ($LASTEXITCODE -ge 8) {
-            throw "ROBOCOPY_STAGE_FAILED: Robocopy exited with error code $LASTEXITCODE"
-        }
+        Invoke-SamAttRobocopyMirror -SourceDir $resolvedSource -DestDir $resolvedTarget -ExcludeNodeModules -FailureCode "ROBOCOPY_STAGE_FAILED"
         $global:LASTEXITCODE = 0
         Write-Host "  Application files copied to $AppDir" -ForegroundColor Green
     } else {
         Write-Host "  Running directly from target AppDir ($AppDir)" -ForegroundColor Gray
     }
+    Assert-SamAttRequiredFilesComplete -RootDir $AppDir -FailureCode "INSTALL_SOURCE_INCOMPLETE"
     $approvedPolicySrc = Join-Path $AppDir "approved-releases.json"
     $approvedPolicyDst = Join-Path $DeploymentsDir "approved-releases.json"
     if ((Test-Path $approvedPolicySrc) -and (-not (Test-Path $approvedPolicyDst))) {
@@ -569,35 +570,57 @@ try {
     }
     Set-RestrictedFileAcl -TargetPath $EnvFilePath -ExtraAccount $ServiceAccount -AccessLevel "Read"
 
-    # Step 5: Install Dependencies BEFORE TLS Generation (FIX A1 & A2: tsx required for TLS script, safe PATH binding for npm v11)
+    # Step 5: Install Dependencies BEFORE TLS Generation (enforce devDependencies + module isolation)
     Write-StepHeader "5/9" "Installing Dependencies, Verifying TypeScript/Lint/Sandbox Tests & Building Frontend (using $resolvedNodeExe)..."
     Push-Location $AppDir
     try {
-        if (-not (Test-Path (Join-Path $AppDir "node_modules\tsx"))) {
-            Write-Host "  Running npm ci (via $resolvedNpmCmd)..." -ForegroundColor Cyan
-            Invoke-NativeCliSafe -Executable $resolvedNpmCmd -Arguments @("ci", "--no-audit", "--no-fund") -FailureCode "NPM_CI_FAILED"
+        $hasDevTools = (Test-Path (Join-Path $AppDir "node_modules\tsx\dist\loader.mjs")) -and (Test-Path (Join-Path $AppDir "node_modules\typescript\bin\tsc"))
+        if (-not $hasDevTools) {
+            Write-Host "  Running npm ci --include=dev (via $resolvedNpmCmd)..." -ForegroundColor Cyan
+            $prevNodeEnvInstall = $env:NODE_ENV
+            $prevOmitLower      = $env:npm_config_omit
+            $prevOmitUpper      = $env:NPM_CONFIG_OMIT
+            $prevIncludeLower   = $env:npm_config_include
+            try {
+                $env:NODE_ENV = "development"
+                Remove-Item Env:npm_config_omit -ErrorAction SilentlyContinue
+                Remove-Item Env:NPM_CONFIG_OMIT -ErrorAction SilentlyContinue
+                $env:npm_config_include = "dev"
+                Invoke-NativeCliSafe -Executable $resolvedNpmCmd -Arguments @("ci", "--include=dev", "--no-audit", "--no-fund") -FailureCode "NPM_CI_FAILED" -WorkingDirectory $AppDir
+            } finally {
+                if ($null -eq $prevNodeEnvInstall) { Remove-Item Env:NODE_ENV -ErrorAction SilentlyContinue } else { $env:NODE_ENV = $prevNodeEnvInstall }
+                if ($null -eq $prevOmitLower) { Remove-Item Env:npm_config_omit -ErrorAction SilentlyContinue } else { $env:npm_config_omit = $prevOmitLower }
+                if ($null -eq $prevOmitUpper) { Remove-Item Env:NPM_CONFIG_OMIT -ErrorAction SilentlyContinue } else { $env:NPM_CONFIG_OMIT = $prevOmitUpper }
+                if ($null -eq $prevIncludeLower) { Remove-Item Env:npm_config_include -ErrorAction SilentlyContinue } else { $env:npm_config_include = $prevIncludeLower }
+            }
         }
-        if (-not (Test-Path (Join-Path $AppDir "node_modules\tsx"))) {
-            throw "TSX_DEPENDENCY_MISSING: node_modules\tsx was not found after npm ci."
+        $appTsxLoader = Join-Path $AppDir "node_modules\tsx\dist\loader.mjs"
+        if (-not (Test-Path -LiteralPath $appTsxLoader -PathType Leaf)) {
+            throw "TSX_DEPENDENCY_MISSING: node_modules\tsx\dist\loader.mjs was not found after npm ci."
         }
+        Test-SamAttNodeModuleIsolation -NodeExe $resolvedNodeExe -ExpectedAppDir $AppDir -PackagesToCheck @("tsx", "dotenv", "typescript", "vite", "esbuild")
 
         Write-Host "  Running npm run typecheck..." -ForegroundColor Cyan
-        Invoke-NativeCliSafe -Executable $resolvedNpmCmd -Arguments @("run", "typecheck") -FailureCode "TYPECHECK_FAILED"
+        Invoke-NativeCliSafe -Executable $resolvedNpmCmd -Arguments @("run", "typecheck") -FailureCode "TYPECHECK_FAILED" -WorkingDirectory $AppDir
 
         Write-Host "  Running npm run lint..." -ForegroundColor Cyan
-        Invoke-NativeCliSafe -Executable $resolvedNpmCmd -Arguments @("run", "lint") -FailureCode "LINT_FAILED"
+        Invoke-NativeCliSafe -Executable $resolvedNpmCmd -Arguments @("run", "lint") -FailureCode "LINT_FAILED" -WorkingDirectory $AppDir
 
         if ($Mode -eq "FreshInstall") {
             Write-Host "  Running Fresh Installation Automated Test Gate in 100% Isolated SQLite Sandbox (disconnected from Production .env and MySQL)..." -ForegroundColor Cyan
             $isolatedSqliteFile = Join-Path ([System.IO.Path]::GetTempPath()) "sam_att_freshinstall_test_$PID.sqlite"
             $isolatedEnvFile    = Join-Path ([System.IO.Path]::GetTempPath()) "sam_att_freshinstall_env_$PID.env"
+            $ephemeralJwt       = New-CryptographicHexSecret -ByteLength 32
+            $ephemeralScanner   = New-CryptographicHexSecret -ByteLength 24
             @(
                 "NODE_ENV=test",
                 "SAM_ATT_TEST_ISOLATION=true",
                 "SAM_ATT_DB_ENGINE=sqlite_sandbox",
                 "SAM_ATT_DATA_MODE=REAL",
                 "SAM_ATT_DB_HOST=127.0.0.1",
-                "SAM_ATT_SQLITE_PATH=$isolatedSqliteFile"
+                "SAM_ATT_SQLITE_PATH=$isolatedSqliteFile",
+                "JWT_SECRET=$ephemeralJwt",
+                "SCANNER_INGEST_SHARED_TOKEN=$ephemeralScanner"
             ) -join "`r`n" | Set-Content -Path $isolatedEnvFile -Encoding UTF8
 
             $prevNodeEnv = $env:NODE_ENV
@@ -606,32 +629,44 @@ try {
             $prevDbHost  = $env:SAM_ATT_DB_HOST
             $prevSqlite  = $env:SAM_ATT_SQLITE_PATH
             $prevEnvPath = $env:SAM_ATT_ENV_PATH
+            $prevJwt     = $env:JWT_SECRET
+            $prevScanner = $env:SCANNER_INGEST_SHARED_TOKEN
             try {
-                $env:NODE_ENV               = "test"
-                $env:SAM_ATT_TEST_ISOLATION = "true"
-                $env:SAM_ATT_DB_ENGINE      = "sqlite_sandbox"
-                $env:SAM_ATT_DB_HOST        = "127.0.0.1"
-                $env:SAM_ATT_SQLITE_PATH    = $isolatedSqliteFile
-                $env:SAM_ATT_ENV_PATH       = $isolatedEnvFile
+                $env:NODE_ENV                    = "test"
+                $env:SAM_ATT_TEST_ISOLATION      = "true"
+                $env:SAM_ATT_DB_ENGINE           = "sqlite_sandbox"
+                $env:SAM_ATT_DB_HOST             = "127.0.0.1"
+                $env:SAM_ATT_SQLITE_PATH         = $isolatedSqliteFile
+                $env:SAM_ATT_ENV_PATH            = $isolatedEnvFile
+                $env:JWT_SECRET                  = $ephemeralJwt
+                $env:SCANNER_INGEST_SHARED_TOKEN = $ephemeralScanner
 
-                Invoke-NativeCliSafe -Executable $resolvedNpmCmd -Arguments @("test") -FailureCode "FRESH_INSTALL_TEST_GATE_FAILED"
+                Invoke-NativeCliSafe -Executable $resolvedNpmCmd -Arguments @("test") -FailureCode "FRESH_INSTALL_TEST_GATE_FAILED" -WorkingDirectory $AppDir
             } finally {
-                $env:NODE_ENV               = $prevNodeEnv
-                $env:SAM_ATT_TEST_ISOLATION = $prevTestIso
-                $env:SAM_ATT_DB_ENGINE      = $prevDbEng
-                $env:SAM_ATT_DB_HOST        = $prevDbHost
-                $env:SAM_ATT_SQLITE_PATH    = $prevSqlite
-                $env:SAM_ATT_ENV_PATH       = $prevEnvPath
+                $env:NODE_ENV                    = $prevNodeEnv
+                $env:SAM_ATT_TEST_ISOLATION      = $prevTestIso
+                $env:SAM_ATT_DB_ENGINE           = $prevDbEng
+                $env:SAM_ATT_DB_HOST             = $prevDbHost
+                $env:SAM_ATT_SQLITE_PATH         = $prevSqlite
+                $env:SAM_ATT_ENV_PATH            = $prevEnvPath
+                $env:JWT_SECRET                  = $prevJwt
+                $env:SCANNER_INGEST_SHARED_TOKEN = $prevScanner
                 Remove-Item -Path $isolatedSqliteFile, $isolatedEnvFile -Force -ErrorAction SilentlyContinue
             }
         }
 
         Write-Host "  Running npm run build..." -ForegroundColor Cyan
-        Invoke-NativeCliSafe -Executable $resolvedNpmCmd -Arguments @("run", "build") -FailureCode "VITE_BUILD_FAILED"
+        $prevBuildEnv = $env:NODE_ENV
+        try {
+            $env:NODE_ENV = "production"
+            Invoke-NativeCliSafe -Executable $resolvedNpmCmd -Arguments @("run", "build") -FailureCode "VITE_BUILD_FAILED" -WorkingDirectory $AppDir
+        } finally {
+            if ($null -eq $prevBuildEnv) { Remove-Item Env:NODE_ENV -ErrorAction SilentlyContinue } else { $env:NODE_ENV = $prevBuildEnv }
+        }
 
         Write-Host "  Running Read-Only Database Preflight (using $resolvedNodeExe and $EnvFilePath)..." -ForegroundColor Cyan
         $env:SAM_ATT_ENV_PATH = $EnvFilePath
-        Invoke-NativeCliSafe -Executable $resolvedNodeExe -Arguments @("--import", "tsx", "backend/src/database/cli-preflight.ts") -FailureCode "DATABASE_PREFLIGHT_FAILED"
+        Invoke-NativeCliSafe -Executable $resolvedNodeExe -Arguments @("--import", $appTsxLoader, "backend/src/database/cli-preflight.ts") -FailureCode "DATABASE_PREFLIGHT_FAILED" -WorkingDirectory $AppDir
     } finally {
         Pop-Location
     }
@@ -644,11 +679,9 @@ try {
         Write-Host "  Generating X.509 v3 Certificate with IP SAN ($ServerIpSan)..." -ForegroundColor Cyan
         Push-Location $AppDir
         try {
+            $appTsxLoader = Join-Path $AppDir "node_modules\tsx\dist\loader.mjs"
             $genScript = "import { ensureTlsCertificates } from './backend/src/server.ts'; ensureTlsCertificates(process.argv[1], process.argv[2], 'production', { allowExplicitGenerateInProduction: true, commonName: process.argv[3], extraIpSans: [process.argv[3]] });"
-            & $resolvedNodeExe --import tsx -e $genScript $CertPath $KeyPath $ServerIpSan
-            if ($LASTEXITCODE -ne 0) {
-                throw "TLS_GENERATION_FAILED: Failed to generate X.509 certificate pair."
-            }
+            Invoke-NativeCliSafe -Executable $resolvedNodeExe -Arguments @("--import", $appTsxLoader, "-e", $genScript, $CertPath, $KeyPath, $ServerIpSan) -FailureCode "TLS_GENERATION_FAILED" -WorkingDirectory $AppDir
             Write-Host "  Generated server.crt and server.key at $CertsDir" -ForegroundColor Green
         } finally {
             Pop-Location

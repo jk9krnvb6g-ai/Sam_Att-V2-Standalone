@@ -3,8 +3,9 @@
     Sam_Att V2 Standalone - Operator One-Command Update & Rollback Wrapper (SAM-DEV V1.2)
 .DESCRIPTION
     Provides the canonical single-command CLI entry point (Update.ps1) required by SAM-DEV V1.2:
-    - Update.ps1                         -> Safe non-destructive application upgrade (Deploy_Sam_Att.ps1)
+    - Update.ps1                         -> Safe non-destructive application upgrade of latest approved release
     - Update.ps1 -TargetCommit <40-hex>  -> Deploy exact approved commit SHA
+    - Update.ps1 -SourceArchivePath ...  -> Deploy offline/downloaded release archive verified by SHA-256
     - Update.ps1 -Rollback               -> Pre-stop SHA-256 verified rollback (Rollback_Sam_Att.ps1)
     - Update.ps1 -DryRun                 -> Preview planned actions without touching disk or service
 #>
@@ -17,12 +18,15 @@ param(
     [string]$Branch = "main",
     [string]$TargetCommit = "",
     [string]$ApprovedReleaseId = "",
+    [string]$ApprovedReleasesPath = "",
     [string]$SourceArchivePath = "",
+    [string]$SourceDirectory = "",
     [string]$StagedReleaseDir = "",
     [string]$HostName = "10.2.0.23",
     [int]$HttpsPort = 4101,
     [string]$NodeExecutablePath = "",
     [string]$SnapshotDir = "",
+    [string]$LogFilePath = "",
     [switch]$Rollback,
     [switch]$UseLastKnownGood,
     [switch]$ForceNpmInstall,
@@ -33,56 +37,72 @@ param(
 $ErrorActionPreference = "Stop"
 
 $isDryRunMode = ($DryRun -or $WhatIfPreference)
-$appDir = Join-Path $SamAttRoot "App"
+$appDir       = Join-Path $SamAttRoot "App"
+$logsRootDir  = Join-Path $DeploymentsDir "logs"
 
-if ($Rollback) {
-    $rollbackScript = Join-Path $PSScriptRoot "Rollback_Sam_Att.ps1"
-    if (-not (Test-Path $rollbackScript)) {
-        $rollbackScript = Join-Path $appDir "Rollback_Sam_Att.ps1"
+if ([string]::IsNullOrWhiteSpace($LogFilePath)) {
+    $opTag = if ($Rollback) { "rollback" } else { "upgrade" }
+    $stamp = (Get-Date).ToUniversalTime().ToString("yyyyMMdd_HHmmss")
+    $LogFilePath = Join-Path $logsRootDir "${opTag}_${stamp}_$PID.log"
+}
+
+Push-Location $PSScriptRoot
+try {
+    if ($Rollback) {
+        $rollbackScript = Join-Path $PSScriptRoot "Rollback_Sam_Att.ps1"
+        if (-not (Test-Path -LiteralPath $rollbackScript)) {
+            $rollbackScript = Join-Path $appDir "Rollback_Sam_Att.ps1"
+        }
+        if (-not (Test-Path -LiteralPath $rollbackScript)) {
+            throw "ROLLBACK_SCRIPT_NOT_FOUND: Could not find Rollback_Sam_Att.ps1"
+        }
+        $rbArgs = @{
+            SamAttRoot     = $SamAttRoot
+            BackupRootDir  = $BackupRootDir
+            DeploymentsDir = $DeploymentsDir
+            ServiceName    = $ServiceName
+            HostName       = $HostName
+            HttpsPort      = $HttpsPort
+        }
+        if (-not [string]::IsNullOrWhiteSpace($SnapshotDir)) { $rbArgs["SnapshotDir"] = $SnapshotDir }
+        if (-not [string]::IsNullOrWhiteSpace($ApprovedReleasesPath)) { $rbArgs["ApprovedReleasesPath"] = $ApprovedReleasesPath }
+        if ($UseLastKnownGood) { $rbArgs["UseLastKnownGood"] = $true }
+        if ($isDryRunMode) { $rbArgs["DryRun"] = $true }
+        & $rollbackScript @rbArgs
+        exit $LASTEXITCODE
     }
-    if (-not (Test-Path $rollbackScript)) {
-        throw "ROLLBACK_SCRIPT_NOT_FOUND: Could not find Rollback_Sam_Att.ps1"
+
+    $deployScript = Join-Path $PSScriptRoot "Deploy_Sam_Att.ps1"
+    if (-not (Test-Path -LiteralPath $deployScript)) {
+        $deployScript = Join-Path $appDir "Deploy_Sam_Att.ps1"
     }
-    $rbArgs = @{
+    if (-not (Test-Path -LiteralPath $deployScript)) {
+        throw "DEPLOY_SCRIPT_NOT_FOUND: Could not find Deploy_Sam_Att.ps1"
+    }
+
+    $deployArgs = @{
         SamAttRoot     = $SamAttRoot
         BackupRootDir  = $BackupRootDir
         DeploymentsDir = $DeploymentsDir
         ServiceName    = $ServiceName
+        Branch         = $Branch
         HostName       = $HostName
         HttpsPort      = $HttpsPort
+        LogFilePath    = $LogFilePath
     }
-    if (-not [string]::IsNullOrWhiteSpace($SnapshotDir)) { $rbArgs["SnapshotDir"] = $SnapshotDir }
-    if ($UseLastKnownGood) { $rbArgs["UseLastKnownGood"] = $true }
-    if ($isDryRunMode) { $rbArgs["DryRun"] = $true }
-    & $rollbackScript @rbArgs
+    if (-not [string]::IsNullOrWhiteSpace($TargetCommit)) { $deployArgs["TargetCommit"] = $TargetCommit }
+    if (-not [string]::IsNullOrWhiteSpace($ApprovedReleaseId)) { $deployArgs["ApprovedReleaseId"] = $ApprovedReleaseId }
+    if (-not [string]::IsNullOrWhiteSpace($ApprovedReleasesPath)) { $deployArgs["ApprovedReleasesPath"] = $ApprovedReleasesPath }
+    if (-not [string]::IsNullOrWhiteSpace($SourceArchivePath)) { $deployArgs["SourceArchivePath"] = $SourceArchivePath }
+    if (-not [string]::IsNullOrWhiteSpace($SourceDirectory)) { $deployArgs["SourceDirectory"] = $SourceDirectory }
+    if (-not [string]::IsNullOrWhiteSpace($StagedReleaseDir)) { $deployArgs["StagedReleaseDir"] = $StagedReleaseDir }
+    if (-not [string]::IsNullOrWhiteSpace($NodeExecutablePath)) { $deployArgs["NodeExecutablePath"] = $NodeExecutablePath }
+    if ($ForceNpmInstall) { $deployArgs["ForceNpmInstall"] = $true }
+    if ($SkipGitPull) { $deployArgs["SkipGitPull"] = $true }
+    if ($isDryRunMode) { $deployArgs["DryRun"] = $true }
+
+    & $deployScript @deployArgs
     exit $LASTEXITCODE
+} finally {
+    Pop-Location
 }
-
-$deployScript = Join-Path $PSScriptRoot "Deploy_Sam_Att.ps1"
-if (-not (Test-Path $deployScript)) {
-    $deployScript = Join-Path $appDir "Deploy_Sam_Att.ps1"
-}
-if (-not (Test-Path $deployScript)) {
-    throw "DEPLOY_SCRIPT_NOT_FOUND: Could not find Deploy_Sam_Att.ps1"
-}
-
-$deployArgs = @{
-    SamAttRoot     = $SamAttRoot
-    BackupRootDir  = $BackupRootDir
-    DeploymentsDir = $DeploymentsDir
-    ServiceName    = $ServiceName
-    Branch         = $Branch
-    HostName       = $HostName
-    HttpsPort      = $HttpsPort
-}
-if (-not [string]::IsNullOrWhiteSpace($TargetCommit)) { $deployArgs["TargetCommit"] = $TargetCommit }
-if (-not [string]::IsNullOrWhiteSpace($ApprovedReleaseId)) { $deployArgs["ApprovedReleaseId"] = $ApprovedReleaseId }
-if (-not [string]::IsNullOrWhiteSpace($SourceArchivePath)) { $deployArgs["SourceArchivePath"] = $SourceArchivePath }
-if (-not [string]::IsNullOrWhiteSpace($StagedReleaseDir)) { $deployArgs["StagedReleaseDir"] = $StagedReleaseDir }
-if (-not [string]::IsNullOrWhiteSpace($NodeExecutablePath)) { $deployArgs["NodeExecutablePath"] = $NodeExecutablePath }
-if ($ForceNpmInstall) { $deployArgs["ForceNpmInstall"] = $true }
-if ($SkipGitPull) { $deployArgs["SkipGitPull"] = $true }
-if ($isDryRunMode) { $deployArgs["DryRun"] = $true }
-
-& $deployScript @deployArgs
-exit $LASTEXITCODE
