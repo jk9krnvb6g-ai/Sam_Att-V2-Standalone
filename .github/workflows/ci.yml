@@ -201,14 +201,14 @@ jobs:
             throw "UNSUPPORTED_PS51_ENUM_TRYPARSE: HealthCheck_Sam_Att.ps1 must use [Enum]::IsDefined + [Enum]::Parse instead of 3-arg [Enum]::TryParse"
           }
           Add-Type -TypeDefinition @"
-using System;
-namespace SamAttCiMock {
-    [Flags]
-    public enum LegacySslProtocolsOnly {
-        Tls12 = 3072
-    }
-}
-"@
+          using System;
+          namespace SamAttCiMock {
+              [Flags]
+              public enum LegacySslProtocolsOnly {
+                  Tls12 = 3072
+              }
+          }
+          "@
           foreach ($enumType in @([System.Security.Authentication.SslProtocols], [Net.SecurityProtocolType], [SamAttCiMock.LegacySslProtocolsOnly])) {
             $baseProto = [Enum]::Parse($enumType, "Tls12")
             $resolvedProto = $baseProto
