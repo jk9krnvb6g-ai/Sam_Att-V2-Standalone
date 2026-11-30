@@ -13,8 +13,9 @@ import fs from 'fs';
 import path from 'path';
 import { execFile, spawn } from 'child_process';
 import mysql from 'mysql2/promise';
-import { Router } from 'express';
+import { Router, type Request, type Response } from 'express';
 import {
+  isWebUpdateEnabled,
   loadConfig,
   persistGitHubTokenToEnvFile,
   resolveDotEnvFilePath,
@@ -48,7 +49,6 @@ import {
   failCentralJob,
   type CentralJobType,
 } from '../jobs/tracker.ts';
-import type { Request } from 'express';
 import { getInstalledReleaseMetadata } from '../../config/release.ts';
 import { verifyActorReauthentication } from '../auth/reauth.ts';
 import {
@@ -56,12 +56,15 @@ import {
   enqueueBoundedDeployRequest,
   getDeployQueueSummary,
   loadApprovedReleasePolicy,
+  verifyApprovedReleaseForUpdate,
+  verifyApprovedRollbackTarget,
   type ApprovedReleaseEntry,
 } from '../deployment/releasePolicy.ts';
 import {
   acquireDeployLock,
   createInitialSteps,
   createPersistentDeployJob,
+  createWebSubmissionDeployJob,
   generateDeployJobId,
   getDeployJobsDir,
   getDeployLockFilePath,
@@ -227,6 +230,23 @@ function validateSameOriginForMutation(req: Request): {
       message: 'รูปแบบส่วนหัว Origin/Referer ไม่ถูกต้อง ระบบระงับการดำเนินการเพื่อความปลอดภัย',
     };
   }
+}
+
+function enforceWebUpdateEnabledGate(req: Request, res: Response): boolean {
+  if (isWebUpdateEnabled()) {
+    return true;
+  }
+  res.status(403).json({
+    status: 'FAILED',
+    error: 'WEB_UPDATE_DISABLED_PENDING_ACCEPTANCE',
+    webUpdateEnabled: false,
+    manualUpdateCommand: '.\\Update.ps1',
+    manualRollbackCommand: '.\\Update.ps1 -Rollback',
+    message:
+      'ระงับการสั่งอัปเดตและ Rollback ผ่านหน้าเว็บชั่วคราว (SAM_ATT_WEB_UPDATE_ENABLED=false) จนกว่าจะผ่านการตรวจรับ Security & Recovery Acceptance — กรุณาใช้ .\\Update.ps1 บนเซิร์ฟเวอร์แทน',
+    requestId: req.requestId,
+  });
+  return false;
 }
 
 function triggerWindowsUpdateWorkerNonBlocking(): { triggered: boolean; method: 'schtasks' | 'queue-only' } {
@@ -686,7 +706,16 @@ settingsRouter.get(
         lock: lockInfo,
         activeJob: activeDiskJob || getActiveJobByType('DEPLOYMENT_RUN'),
         latestJob: syncedDiskJob || getLatestJobByType('DEPLOYMENT_RUN'),
-        uiLiveProductionDeployEnabled: process.platform === 'win32' || Boolean(customDeployBatRunner),
+        uiLiveProductionDeployEnabled:
+          isWebUpdateEnabled() && (process.platform === 'win32' || Boolean(customDeployBatRunner)),
+        webUpdateEnabled: isWebUpdateEnabled(),
+        manualUpdateCommand: '.\\Update.ps1',
+        manualRollbackCommand: '.\\Update.ps1 -Rollback',
+        workerIsolation: {
+          queueCreateOnly: true,
+          unprivilegedBuildTask: 'SamAttBuildStage',
+          privilegedWorkerTask: 'SamAttUpdateWorker',
+        },
         snapshotRootPolicy: snapshotRoot,
         backupRootPolicy: `${snapshotRoot} (Application Snapshot นอก Git Repository)`,
         availableSnapshots,
@@ -702,7 +731,7 @@ settingsRouter.get(
         },
         updateWorker: updateWorkerQueue,
         uiDeployNotice:
-          'Application-Only One-Click Deployment (8 ขั้นตอน): ตรวจความพร้อม -> ตรวจนโยบายรุ่นที่อนุมัติ & DB Block -> สำรอง Snapshot dist/ นอก Git Repo -> อัปเดตโค้ด & ตรวจ lockfile ก่อน npm ci -> Typecheck & Build -> รีสตาร์ทเฉพาะ Sam_Att บนพอร์ต 4101 -> Health Check -> สรุปผล (ไม่แตะต้องฐานข้อมูลและ Procurement)',
+          'Application-Only Deployment (Isolated Staging + Worker Isolation): ตรวจนโยบายรุ่นที่อนุมัติ & Schema -> Build/Test/Verify ใน Staging แยกอิสระโดยไม่ใช้ SYSTEM -> Worker สำรอง Snapshot & สลับเวอร์ชัน -> Health Check (ไม่แตะต้องฐานข้อมูลและ Procurement)',
         history,
       });
     } catch (err) {
@@ -955,6 +984,9 @@ settingsRouter.post(
         repository: cfg.github.repo,
         repositoryUrl: `https://github.com/${cfg.github.repo}`,
         checkedAt,
+        webUpdateEnabled: isWebUpdateEnabled(),
+        manualUpdateCommand: '.\\Update.ps1',
+        manualRollbackCommand: '.\\Update.ps1 -Rollback',
         currentVersion: installedVersion,
         installedVersion,
         installedReleaseTag: githubCheck?.installedReleaseTag || null,
@@ -1075,6 +1107,9 @@ settingsRouter.get(
         policyPath: policyStatus.policyPath,
         policyValid: policyStatus.policyValid,
         policyError: policyStatus.policyError,
+        webUpdateEnabled: isWebUpdateEnabled(),
+        manualUpdateCommand: '.\\Update.ps1',
+        manualRollbackCommand: '.\\Update.ps1 -Rollback',
         policy: policyStatus.policy,
         installedRelease: getInstalledReleaseMetadata(),
         updateWorker: getDeployQueueSummary(),
@@ -1566,6 +1601,10 @@ settingsRouter.post(
   requireRoles('ADMIN'),
   async (req, res, next) => {
     try {
+      if (!enforceWebUpdateEnabledGate(req, res)) {
+        return;
+      }
+
       const originCheck = validateSameOriginForMutation(req);
       if (!originCheck.ok) {
         res.status(403).json({
@@ -1615,20 +1654,12 @@ settingsRouter.post(
       }
 
       const policyStatus = loadApprovedReleasePolicy();
-      if (!policyStatus.policyValid) {
-        res.status(409).json({
-          status: 'FAILED',
-          error: 'POLICY_INVALID',
-          message: policyStatus.policyError || 'ไฟล์นโยบาย approved-releases.json ไม่ถูกต้อง',
-          requestId: req.requestId,
-        });
-        return;
-      }
-
-      const approvedEntry: ApprovedReleaseEntry | undefined = policyStatus.policy.approvedReleases.find(
-        (r) => r.id === approvedReleaseId
-      );
-      if (!approvedEntry) {
+      let approvedEntry: ApprovedReleaseEntry;
+      try {
+        approvedEntry = verifyApprovedReleaseForUpdate(policyStatus, approvedReleaseId);
+      } catch (policyErr: unknown) {
+        const errCode = (policyErr as { code?: string })?.code || 'RELEASE_NOT_APPROVED';
+        const errStatus = (policyErr as { statusCode?: number })?.statusCode || 403;
         await writeAuditLog({
           requestId: req.requestId,
           actorUsername: req.user!.username,
@@ -1638,12 +1669,12 @@ settingsRouter.post(
           targetType: 'DEPLOYMENT',
           targetId: approvedReleaseId || 'missing',
           result: 'DENIED',
-          errorCode: 'RELEASE_NOT_APPROVED',
+          errorCode: errCode,
         });
-        res.status(403).json({
+        res.status(errStatus).json({
           status: 'FAILED',
-          error: 'RELEASE_NOT_APPROVED',
-          message: 'ไม่พบรุ่นที่เลือกในรายการรุ่นที่ผ่านการอนุมัติ (approved-releases.json)',
+          error: errCode,
+          message: policyErr instanceof Error ? policyErr.message : String(policyErr),
           requestId: req.requestId,
         });
         return;
@@ -1726,7 +1757,7 @@ settingsRouter.post(
         requestedBy: req.user!.username,
       });
 
-      const initialJob = createPersistentDeployJob({
+      const initialJob = createWebSubmissionDeployJob({
         jobId,
         jobType: 'APP_UPDATE',
         actorUsername: req.user!.username,
@@ -1734,7 +1765,6 @@ settingsRouter.post(
         targetCommit: approvedEntry.commitSha,
         logFilePath: diskLogPath,
       });
-      savePersistentDeployJob(initialJob);
 
       const workerDispatch = triggerWindowsUpdateWorkerNonBlocking();
 
@@ -1770,8 +1800,16 @@ settingsRouter.post(
       });
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code;
-      if (code === 'REPLAY_DETECTED' || code === 'INVALID_REQUEST_ID' || code === 'INVALID_NONCE' || code === 'PATH_TRAVERSAL_BLOCKED') {
-        res.status(code === 'REPLAY_DETECTED' ? 409 : 400).json({
+      if (
+        code === 'REPLAY_DETECTED' ||
+        code === 'CORRUPT_REPLAY_LEDGER' ||
+        code === 'INVALID_REQUEST_ID' ||
+        code === 'INVALID_NONCE' ||
+        code === 'PATH_TRAVERSAL_BLOCKED' ||
+        code === 'SYMLINK_OR_JUNCTION_FORBIDDEN'
+      ) {
+        const status = code === 'REPLAY_DETECTED' || code === 'CORRUPT_REPLAY_LEDGER' ? 409 : 400;
+        res.status(status).json({
           status: 'FAILED',
           error: code,
           message: err instanceof Error ? err.message : String(err),
@@ -1790,6 +1828,10 @@ settingsRouter.post(
   requireRoles('ADMIN'),
   async (req, res, next) => {
     try {
+      if (!enforceWebUpdateEnabledGate(req, res)) {
+        return;
+      }
+
       const originCheck = validateSameOriginForMutation(req);
       if (!originCheck.ok) {
         res.status(403).json({
@@ -1866,26 +1908,35 @@ settingsRouter.post(
       }
 
       const policyStatus = loadApprovedReleasePolicy();
-      const installedMeta = getInstalledReleaseMetadata();
-      const fallbackSha =
-        chosenSnapshot.commitBefore && /^[a-f0-9]{40}$/i.test(chosenSnapshot.commitBefore)
-          ? chosenSnapshot.commitBefore
-          : /^[a-f0-9]{40}$/i.test(installedMeta.commitSha)
-            ? installedMeta.commitSha
-            : '0'.repeat(40);
-      const approvedRelease: ApprovedReleaseEntry = {
-        id: `rollback-${chosenSnapshot.snapshotName}`,
-        version: installedMeta.version,
-        releaseTag: `rollback-${chosenSnapshot.snapshotName}`,
-        commitSha: fallbackSha,
-        artifactSha256: null,
-        minSchemaVersion: '006',
-        publishedAt: chosenSnapshot.createdAt || new Date().toISOString(),
-        provenance: 'local-verified-snapshot',
-        notesThai: 'ย้อนกลับ Application จาก Snapshot ที่ตรวจสอบแล้ว',
-        rollbackAllowed: true,
-      };
+      const requestedReleaseId =
+        typeof req.body?.approvedReleaseId === 'string' ? req.body.approvedReleaseId.trim() : null;
+      let approvedRelease: ApprovedReleaseEntry;
+      try {
+        approvedRelease = verifyApprovedRollbackTarget(policyStatus, chosenSnapshot.commitBefore, requestedReleaseId);
+      } catch (rbPolicyErr: unknown) {
+        const errCode = (rbPolicyErr as { code?: string })?.code || 'ROLLBACK_NOT_APPROVED';
+        const errStatus = (rbPolicyErr as { statusCode?: number })?.statusCode || 403;
+        await writeAuditLog({
+          requestId: req.requestId,
+          actorUsername: req.user!.username,
+          actorRole: req.user!.role,
+          ipAddress: req.ip || '127.0.0.1',
+          action: 'DEPLOYMENT_UNAPPROVED_ROLLBACK_REJECTED',
+          targetType: 'DEPLOYMENT',
+          targetId: chosenSnapshot.snapshotName,
+          result: 'DENIED',
+          errorCode: errCode,
+        });
+        res.status(errStatus).json({
+          status: 'FAILED',
+          error: errCode,
+          message: rbPolicyErr instanceof Error ? rbPolicyErr.message : String(rbPolicyErr),
+          requestId: req.requestId,
+        });
+        return;
+      }
 
+      const installedMeta = getInstalledReleaseMetadata();
       const jobId = generateDeployJobId('worker_rb');
       const diskLogPath = path.join(getDeployJobsDir(), `${jobId}.log`);
       const enqueued = enqueueBoundedDeployRequest({
@@ -1900,7 +1951,7 @@ settingsRouter.post(
         requestedBy: req.user!.username,
       });
 
-      const initialJob = createPersistentDeployJob({
+      const initialJob = createWebSubmissionDeployJob({
         jobId,
         jobType: 'APP_ROLLBACK',
         actorUsername: req.user!.username,
@@ -1908,8 +1959,7 @@ settingsRouter.post(
         targetCommit: chosenSnapshot.commitBefore || null,
         logFilePath: diskLogPath,
       });
-      initialJob.rollbackSnapshotDir = chosenSnapshot.snapshotDir;
-      savePersistentDeployJob(initialJob);
+      const updatedWebJob = { ...initialJob, rollbackSnapshotDir: chosenSnapshot.snapshotDir };
 
       const workerDispatch = triggerWindowsUpdateWorkerNonBlocking();
 
@@ -1925,6 +1975,7 @@ settingsRouter.post(
         detail: {
           jobId,
           queueRequestId: enqueued.request.requestId,
+          approvedReleaseId: approvedRelease.id,
           snapshotDir: chosenSnapshot.snapshotDir,
           workerDispatch,
         },
@@ -1936,7 +1987,7 @@ settingsRouter.post(
         detached: true,
         jobId,
         request: enqueued.request,
-        job: initialJob,
+        job: updatedWebJob,
         workerDispatch,
         queue: getDeployQueueSummary(),
         message: 'ส่งคำขอย้อนกลับ Application ไปยัง Update Worker เรียบร้อยแล้ว (ไม่แตะต้องฐานข้อมูล)',
@@ -1944,8 +1995,16 @@ settingsRouter.post(
       });
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code;
-      if (code === 'REPLAY_DETECTED' || code === 'INVALID_REQUEST_ID' || code === 'INVALID_NONCE' || code === 'PATH_TRAVERSAL_BLOCKED') {
-        res.status(code === 'REPLAY_DETECTED' ? 409 : 400).json({
+      if (
+        code === 'REPLAY_DETECTED' ||
+        code === 'CORRUPT_REPLAY_LEDGER' ||
+        code === 'INVALID_REQUEST_ID' ||
+        code === 'INVALID_NONCE' ||
+        code === 'PATH_TRAVERSAL_BLOCKED' ||
+        code === 'SYMLINK_OR_JUNCTION_FORBIDDEN'
+      ) {
+        const status = code === 'REPLAY_DETECTED' || code === 'CORRUPT_REPLAY_LEDGER' ? 409 : 400;
+        res.status(status).json({
           status: 'FAILED',
           error: code,
           message: err instanceof Error ? err.message : String(err),
@@ -1965,6 +2024,9 @@ settingsRouter.post(
   requireRoles('ADMIN'),
   async (req, res, next) => {
     try {
+      if (!enforceWebUpdateEnabledGate(req, res)) {
+        return;
+      }
       const originCheck = validateSameOriginForMutation(req);
       if (!originCheck.ok) {
         res.status(403).json({
@@ -2569,6 +2631,9 @@ settingsRouter.post(
   requireRoles('ADMIN'),
   async (req, res, next) => {
     try {
+      if (!enforceWebUpdateEnabledGate(req, res)) {
+        return;
+      }
       const originCheck = validateSameOriginForMutation(req);
       if (!originCheck.ok) {
         res.status(403).json({

@@ -114,6 +114,10 @@ test('SAM-DEV V1.2 Compliance Suite (A4, A5, A7, A8 & B2-B6)', async (t) => {
 
   const approvedCommitSha = 'abcdef0123456789abcdef0123456789abcdef01';
   const tooHighSchemaSha = '9999888877776666555544443333222211110000';
+  const baselineSha = '1111222233334444555566667777888899990001';
+  const sampleDigest1 = 'a'.repeat(64);
+  const sampleDigest2 = 'b'.repeat(64);
+  const sampleDigest0 = 'c'.repeat(64);
   fs.writeFileSync(
     TMP_POLICY_PATH,
     JSON.stringify(
@@ -125,11 +129,23 @@ test('SAM-DEV V1.2 Compliance Suite (A4, A5, A7, A8 & B2-B6)', async (t) => {
         updatedAt: '2026-11-29T00:00:00.000Z',
         approvedReleases: [
           {
+            id: 'rel-2.0.0-baseline',
+            version: '2.0.0',
+            releaseTag: 'v2.0.0',
+            commitSha: baselineSha,
+            artifactSha256: sampleDigest0,
+            minSchemaVersion: '006',
+            publishedAt: '2026-11-28T00:00:00.000Z',
+            provenance: 'github-release',
+            notesThai: 'Baseline known-good release',
+            rollbackAllowed: true,
+          },
+          {
             id: 'rel-2.0.1-approved',
             version: '2.0.1',
             releaseTag: 'v2.0.1',
             commitSha: approvedCommitSha,
-            artifactSha256: null,
+            artifactSha256: sampleDigest1,
             minSchemaVersion: '006',
             publishedAt: '2026-11-29T00:00:00.000Z',
             provenance: 'github-release',
@@ -141,7 +157,7 @@ test('SAM-DEV V1.2 Compliance Suite (A4, A5, A7, A8 & B2-B6)', async (t) => {
             version: '2.9.0',
             releaseTag: 'v2.9.0',
             commitSha: tooHighSchemaSha,
-            artifactSha256: null,
+            artifactSha256: sampleDigest2,
             minSchemaVersion: '099',
             publishedAt: '2026-11-29T00:00:00.000Z',
             provenance: 'github-release',
@@ -346,7 +362,7 @@ test('SAM-DEV V1.2 Compliance Suite (A4, A5, A7, A8 & B2-B6)', async (t) => {
               version: '2.0.1',
               releaseTag: 'v2.0.1',
               commitSha: approvedCommitSha,
-              artifactSha256: null,
+              artifactSha256: sampleDigest1,
               minSchemaVersion: '006',
               publishedAt: '2026-11-29T00:00:00.000Z',
               provenance: 'github-release',
@@ -365,8 +381,11 @@ test('SAM-DEV V1.2 Compliance Suite (A4, A5, A7, A8 & B2-B6)', async (t) => {
       assert.equal(policyRes.status, 200);
       assert.equal(policyRes.data.policyValid, true);
       assert.equal(policyRes.data.policy.autoUpdate, false);
-      assert.equal(policyRes.data.policy.approvedReleases.length, 2);
+      assert.equal(policyRes.data.policy.approvedReleases.length, 3);
 
+      const prevWebGate = process.env.SAM_ATT_WEB_UPDATE_ENABLED;
+      process.env.SAM_ATT_WEB_UPDATE_ENABLED = 'true';
+      try {
       // 4. Non-ADMIN RBAC 403
       const staffPolicy = await apiCall('/api/Sam_Att/deployment/policy', { token: staffToken });
       assert.equal(staffPolicy.status, 403);
@@ -475,11 +494,12 @@ test('SAM-DEV V1.2 Compliance Suite (A4, A5, A7, A8 & B2-B6)', async (t) => {
       assert.ok(fs.existsSync(path.join(TMP_REQUESTS_DIR, 'pending', `${fixedReqId}.json`)));
 
       // Clear active job status on disk so replay test checks REPLAY_DETECTED rather than DEPLOYMENT_ALREADY_IN_PROGRESS
-      const jobPath = path.join(TMP_JOBS_DIR, `job_${queuedRes.data.jobId}.json`);
+      const webSubDir = path.join(TMP_WORK_DIR, 'state', 'web_submissions');
+      const jobPath = path.join(webSubDir, `job_${queuedRes.data.jobId}.json`);
       const jobData = JSON.parse(fs.readFileSync(jobPath, 'utf8'));
       jobData.status = 'SUCCESS';
       fs.writeFileSync(jobPath, JSON.stringify(jobData, null, 2), 'utf8');
-      fs.writeFileSync(path.join(TMP_JOBS_DIR, 'latest_job.json'), JSON.stringify(jobData, null, 2), 'utf8');
+      fs.writeFileSync(path.join(webSubDir, 'latest_job.json'), JSON.stringify(jobData, null, 2), 'utf8');
 
       const replayRes = await apiCall('/api/Sam_Att/deployment/request-update', {
         method: 'POST',
@@ -507,6 +527,10 @@ test('SAM-DEV V1.2 Compliance Suite (A4, A5, A7, A8 & B2-B6)', async (t) => {
       assert.equal(rbQueueRes.status, 202);
       assert.equal(rbQueueRes.data.queued, true);
       assert.equal(rbQueueRes.data.request.operation, 'ROLLBACK');
+      } finally {
+        if (prevWebGate !== undefined) process.env.SAM_ATT_WEB_UPDATE_ENABLED = prevWebGate;
+        else delete process.env.SAM_ATT_WEB_UPDATE_ENABLED;
+      }
     });
   } finally {
     setDeploymentGitInspectorForTests(null);

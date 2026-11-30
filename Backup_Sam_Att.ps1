@@ -35,6 +35,27 @@ if ([string]::IsNullOrWhiteSpace($LockFilePath)) {
 }
 
 $isDryRunMode = ($DryRun -or $WhatIfPreference)
+
+function Assert-NoReparsePoint {
+    param(
+        [Parameter(Mandatory = $true)][string]$TargetPath,
+        [string]$FailureCode = "SYMLINK_OR_JUNCTION_FORBIDDEN"
+    )
+    if ([string]::IsNullOrWhiteSpace($TargetPath)) { return }
+    $current = [System.IO.Path]::GetFullPath($TargetPath)
+    while (-not [string]::IsNullOrWhiteSpace($current)) {
+        if (Test-Path -LiteralPath $current) {
+            $item = Get-Item -LiteralPath $current -Force
+            if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                throw "${FailureCode}: Path '$current' is a symbolic link or junction."
+            }
+        }
+        $parent = Split-Path -Parent $current
+        if ($parent -eq $current) { break }
+        $current = $parent
+    }
+}
+
 $timestamp = (Get-Date).ToString("yyyyMMdd_HHmmss_fff")
 $shortGuid = [Guid]::NewGuid().ToString("N").Substring(0, 4)
 $snapshotName = "app_snapshot_${timestamp}_${shortGuid}"
@@ -82,6 +103,9 @@ try {
         }
     }
 
+    Assert-NoReparsePoint -TargetPath $AppDir
+    Assert-NoReparsePoint -TargetPath $BackupRootDir
+
     if (-not (Test-Path $BackupRootDir)) {
         New-Item -ItemType Directory -Path $BackupRootDir -Force | Out-Null
     }
@@ -95,11 +119,12 @@ try {
     New-Item -ItemType Directory -Path $configSnapDir -Force | Out-Null
     New-Item -ItemType Directory -Path $serviceSnapDir -Force | Out-Null
 
-    # Copy application code & compiled dist (exclude node_modules and .git for clean fast snapshots)
+    # Copy application code & compiled dist (exclude node_modules and .git for clean fast snapshots, /XJ skips junctions)
     $roboArgs = @(
         $AppDir,
         $appSnapDir,
         "/MIR",
+        "/XJ",
         "/XD", "node_modules", ".git", "logs",
         "/NFL", "/NDL", "/NJH", "/NJS", "/NC", "/NS"
     )

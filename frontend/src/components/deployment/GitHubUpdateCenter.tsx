@@ -323,7 +323,14 @@ export function GitHubUpdateCenter({
   const blockingReasons: string[] = readiness?.blockingReasons || [];
   const isUpToDate =
     versionStatus === 'UP_TO_DATE' && !hasPendingMigrations && !hasChecksumMismatch;
+  const webUpdateEnabled: boolean = Boolean(
+    updateReport?.webUpdateEnabled ?? deployStatus?.webUpdateEnabled
+  );
+  const manualUpdateCommand: string =
+    updateReport?.manualUpdateCommand || deployStatus?.manualUpdateCommand || '.\\Update.ps1';
+
   const canExecuteUpdate =
+    webUpdateEnabled &&
     Boolean(readiness?.canExecuteUpdate ?? readiness?.canDeploy) &&
     !isUpToDate &&
     !deployRunning &&
@@ -639,6 +646,21 @@ export function GitHubUpdateCenter({
 
       <ErrorBanner error={error} onRetry={() => refreshStatusAndCheck({ showToast: false })} />
       <NotificationBanner message={notice} onClose={() => setNotice(null)} />
+      {deployStatus && !webUpdateEnabled && (
+        <div
+          role="status"
+          className="p-4 rounded-xl bg-[#FEF7EA] border border-[#F2DCBA] text-[#7C4E0E] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-[13px]"
+        >
+          <div className="flex items-start gap-2">
+            <Lock className="w-4.5 h-4.5 shrink-0 mt-0.5 text-[#B87516]" aria-hidden="true" />
+            <span>
+              ปิดการอัปเดตผ่านหน้าเว็บชั่วคราว (ค่าเริ่มต้น <span className="font-mono font-semibold">SAM_ATT_WEB_UPDATE_ENABLED=false</span>) — ใช้ Manual Update Fallback บนเซิร์ฟเวอร์:{' '}
+              <code className="px-1.5 py-0.5 rounded bg-white/80 border border-[#F2DCBA] font-mono text-[12px]">{manualUpdateCommand}</code>
+            </span>
+          </div>
+          <StatusBadge tone="warning">Web Update ปิดอยู่</StatusBadge>
+        </div>
+      )}
       {reconnectingRestart && (
         <div role="status" className="p-4 rounded-xl bg-[#F1ECFA] border border-[#C7B8E8] text-[#4E3978] font-medium text-[13.5px]">
           กำลังเริ่มต้นระบบเวอร์ชันใหม่ กรุณารอสักครู่

@@ -16,6 +16,9 @@ param(
     [string]$ServiceName = "SamAttV2Standalone",
     [string]$Branch = "main",
     [string]$TargetCommit = "",
+    [string]$ApprovedReleaseId = "",
+    [string]$SourceArchivePath = "",
+    [string]$StagedReleaseDir = "",
     [string]$HostName = "10.2.0.23",
     [int]$HttpsPort = 4101,
     [string]$NodeExecutablePath = "",
@@ -73,6 +76,9 @@ $deployArgs = @{
     HttpsPort      = $HttpsPort
 }
 if (-not [string]::IsNullOrWhiteSpace($TargetCommit)) { $deployArgs["TargetCommit"] = $TargetCommit }
+if (-not [string]::IsNullOrWhiteSpace($ApprovedReleaseId)) { $deployArgs["ApprovedReleaseId"] = $ApprovedReleaseId }
+if (-not [string]::IsNullOrWhiteSpace($SourceArchivePath)) { $deployArgs["SourceArchivePath"] = $SourceArchivePath }
+if (-not [string]::IsNullOrWhiteSpace($StagedReleaseDir)) { $deployArgs["StagedReleaseDir"] = $StagedReleaseDir }
 if (-not [string]::IsNullOrWhiteSpace($NodeExecutablePath)) { $deployArgs["NodeExecutablePath"] = $NodeExecutablePath }
 if ($ForceNpmInstall) { $deployArgs["ForceNpmInstall"] = $true }
 if ($SkipGitPull) { $deployArgs["SkipGitPull"] = $true }

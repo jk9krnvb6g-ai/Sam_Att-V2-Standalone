@@ -574,6 +574,8 @@ test('GitHub Update Center, Thai Changelog, RBAC & 422 Diagnostics Suite', async
         durationMs: 125,
       }));
 
+      const prevWebUpdateEnabled = process.env.SAM_ATT_WEB_UPDATE_ENABLED;
+      process.env.SAM_ATT_WEB_UPDATE_ENABLED = 'true';
       try {
         const res = await apiCall('/api/Sam_Att/deployment/run-bat', {
           method: 'POST',
@@ -608,6 +610,8 @@ test('GitHub Update Center, Thai Changelog, RBAC & 422 Diagnostics Suite', async
         assert.ok(!notes.includes(secretGhToken));
         assert.ok(!notes.includes('TopSecretPass123!'));
       } finally {
+        if (prevWebUpdateEnabled !== undefined) process.env.SAM_ATT_WEB_UPDATE_ENABLED = prevWebUpdateEnabled;
+        else delete process.env.SAM_ATT_WEB_UPDATE_ENABLED;
         setDeployBatRunnerForTests(null);
         setDeploymentGitInspectorForTests(null);
       }

@@ -1,22 +1,16 @@
 <#
 .SYNOPSIS
-    Sam_Att V2 Standalone - Privileged Update Worker (SAM-DEV V1.2 Bounded Request Consumer)
+    Sam_Att V2 Standalone - Privileged Activation Worker (SAM-DEV V1.2 P0-02/P0-03/P0-04/P0-05)
 .DESCRIPTION
-    Runs under NT AUTHORITY\SYSTEM (via Windows Scheduled Task SamAttUpdateWorker) so the
-    unprivileged NetworkService web service never needs write access to App\, Service\, Config\,
-    or Windows Service Control Manager.
-
-    Workflow:
-    1. Acquires Shared Lifecycle Lock (D:\Deployments\Sam_Att\lifecycle.lock).
-    2. Reads & strictly validates approved-releases.json (autoUpdate MUST be false).
-    3. Scans D:\Deployments\Sam_Att\requests\pending\*.json in chronological order.
-    4. Validates path confinement, SHA-256 requestHash, replay ledger, allowedRepository,
-       allowedBranch, and approvedReleaseId/snapshotDir before execution.
-    5. Runs pre-check (read-only DB preflight + minSchemaVersion), updates persistent deploy job
-       JSON (D:\Deployments\Sam_Att\state\deploy_jobs\job_<id>.json), delegates to
-       Deploy_Sam_Att.ps1 or Rollback_Sam_Att.ps1 with -ParentLockId, moves request to
-       processed\ or rejected\, and records replay ledger.
-    6. Supports -DryRun / -WhatIf with zero disk, lock, or service mutations.
+    Runs under NT AUTHORITY\SYSTEM (via Scheduled Task SamAttUpdateWorker) ONLY to activate
+    pre-staged verified releases or execute approved rollbacks:
+    - NEVER clones, builds, or runs package manager commands as SYSTEM.
+    - Enforces reparse-point (symlink/junction) rejection and path confinement across queue,
+      staging, ledger, policy, and backup roots.
+    - Fails closed on corrupt replay ledger (CORRUPT_REPLAY_LEDGER).
+    - Moves queued request from pending\ -> processing\ -> processed\ or rejected\.
+    - Verifies staged-verification.json (.sha256) and approved-releases.json before calling
+      Deploy_Sam_Att.ps1 -ActivateOnly or Rollback_Sam_Att.ps1 -RequireApprovedRelease.
 #>
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
@@ -29,26 +23,52 @@ param(
     [string]$NodeExecutablePath = "",
     [string]$ApprovedReleasesPath = "",
     [string]$LockFilePath = "",
+    [string]$BuildTaskName = "SamAttBuildStage",
     [switch]$DryRun
 )
 
 $ErrorActionPreference = "Stop"
 
+function Assert-NoReparsePoint {
+    param(
+        [Parameter(Mandatory = $true)][string]$TargetPath,
+        [string]$FailureCode = "SYMLINK_OR_JUNCTION_FORBIDDEN"
+    )
+    if ([string]::IsNullOrWhiteSpace($TargetPath)) { return }
+    $current = [System.IO.Path]::GetFullPath($TargetPath)
+    while (-not [string]::IsNullOrWhiteSpace($current)) {
+        if (Test-Path -LiteralPath $current) {
+            $item = Get-Item -LiteralPath $current -Force
+            if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                throw "${FailureCode}: Path '$current' is a symbolic link or junction."
+            }
+        }
+        $parent = Split-Path -Parent $current
+        if ($parent -eq $current) { break }
+        $current = $parent
+    }
+}
+
 $AppDir               = Join-Path $SamAttRoot "App"
 $ConfigDir            = Join-Path $SamAttRoot "Config"
 $EnvFile              = Join-Path $ConfigDir ".env"
+$WorkerDir            = Join-Path $DeploymentsDir "worker"
+$StagingDir           = Join-Path $DeploymentsDir "staging"
 $RequestsDir          = Join-Path $DeploymentsDir "requests"
 $PendingDir           = Join-Path $RequestsDir "pending"
+$ProcessingDir        = Join-Path $RequestsDir "processing"
 $ProcessedDir         = Join-Path $RequestsDir "processed"
 $RejectedDir          = Join-Path $RequestsDir "rejected"
-$WorkerLedgerPath     = Join-Path $RequestsDir "worker_executed_ledger.json"
+$LedgerDir            = Join-Path $RequestsDir "ledger"
+$WorkerLedgerPath     = Join-Path $LedgerDir "worker_executed_ledger.json"
+$WebReplayLedgerPath  = Join-Path $LedgerDir "replay_ledger.json"
 $StateJobsDir         = Join-Path $DeploymentsDir "state\deploy_jobs"
 if ([string]::IsNullOrWhiteSpace($LockFilePath)) {
     $LockFilePath = Join-Path $DeploymentsDir "lifecycle.lock"
 }
 if ([string]::IsNullOrWhiteSpace($ApprovedReleasesPath)) {
     $prodPolicy = Join-Path $DeploymentsDir "approved-releases.json"
-    if (Test-Path $prodPolicy) {
+    if (Test-Path -LiteralPath $prodPolicy) {
         $ApprovedReleasesPath = $prodPolicy
     } else {
         $ApprovedReleasesPath = Join-Path $AppDir "approved-releases.json"
@@ -57,20 +77,20 @@ if ([string]::IsNullOrWhiteSpace($ApprovedReleasesPath)) {
 $isDryRunMode = ($DryRun -or $WhatIfPreference)
 
 if ($isDryRunMode) {
-    Write-Host "[DRY-RUN] UpdateWorker would read policy at '$ApprovedReleasesPath', scan '$PendingDir', acquire lock '$LockFilePath', and process approved UPDATE/ROLLBACK requests cleanly with zero disk mutations." -ForegroundColor Yellow
+    Write-Host "[DRY-RUN] UpdateWorker would validate reparse-points & replay ledgers under '$LedgerDir', inspect '$PendingDir', move requests through '$ProcessingDir', verify staged releases in '$StagingDir', and activate via '$WorkerDir\Deploy_Sam_Att.ps1 -ActivateOnly' with zero disk mutations." -ForegroundColor Yellow
     exit 0
 }
 
 function Resolve-NodeExecutableSafe {
     param([string]$ExplicitPath)
-    if (-not [string]::IsNullOrWhiteSpace($ExplicitPath) -and (Test-Path $ExplicitPath)) {
-        return (Resolve-Path $ExplicitPath).Path
+    if (-not [string]::IsNullOrWhiteSpace($ExplicitPath) -and (Test-Path -LiteralPath $ExplicitPath)) {
+        return (Resolve-Path -LiteralPath $ExplicitPath).Path
     }
-    if (-not [string]::IsNullOrWhiteSpace($env:NODE_EXECUTABLE_PATH) -and (Test-Path $env:NODE_EXECUTABLE_PATH)) {
-        return (Resolve-Path $env:NODE_EXECUTABLE_PATH).Path
+    if (-not [string]::IsNullOrWhiteSpace($env:NODE_EXECUTABLE_PATH) -and (Test-Path -LiteralPath $env:NODE_EXECUTABLE_PATH)) {
+        return (Resolve-Path -LiteralPath $env:NODE_EXECUTABLE_PATH).Path
     }
     foreach ($cand in @("C:\Program Files\nodejs\node.exe", "D:\Program Files\nodejs\node.exe")) {
-        if (Test-Path $cand) { return $cand }
+        if (Test-Path -LiteralPath $cand) { return $cand }
     }
     $cmd = Get-Command node -ErrorAction SilentlyContinue
     if ($null -ne $cmd) { return $cmd.Source }
@@ -90,11 +110,14 @@ function Update-DeployJobStateFile {
         [string]$CurrentStepName = ""
     )
     if ([string]::IsNullOrWhiteSpace($JobId)) { return }
-    if (-not (Test-Path $StateJobsDir)) {
+    if (-not (Test-Path -LiteralPath $StateJobsDir)) {
         New-Item -ItemType Directory -Path $StateJobsDir -Force | Out-Null
     }
+    Assert-NoReparsePoint -TargetPath $StateJobsDir
     $jobFile = Join-Path $StateJobsDir ("job_{0}.json" -f $JobId)
     $latestFile = Join-Path $StateJobsDir "latest_job.json"
+    Assert-NoReparsePoint -TargetPath $jobFile
+    Assert-NoReparsePoint -TargetPath $latestFile
     $nowIso = (Get-Date).ToUniversalTime().ToString("o")
 
     $jobObj = $null
@@ -123,8 +146,6 @@ function Update-DeployJobStateFile {
             targetCommit         = $null
             commitAfter          = $null
             snapshotDir          = $null
-            npmCiExecuted        = $null
-            npmCiReason          = $null
             rolledBack           = $false
             rollbackSnapshotDir  = $null
             errorCode            = $null
@@ -164,13 +185,14 @@ function Move-RequestFileWithReason {
         [string]$ReasonCode = "",
         [string]$ReasonDetail = ""
     )
-    if (-not (Test-Path $TargetDir)) {
+    if (-not (Test-Path -LiteralPath $TargetDir)) {
         New-Item -ItemType Directory -Path $TargetDir -Force | Out-Null
     }
+    Assert-NoReparsePoint -TargetPath $TargetDir
     $fileName = [System.IO.Path]::GetFileName($SourcePath)
     $destPath = Join-Path $TargetDir $fileName
     if (Test-Path -LiteralPath $destPath) {
-        $stamp = (Get-Date).ToUniversalTime().ToString("yyyyMMddHHmmss")
+        $stamp = (Get-Date).ToUniversalTime().ToString("yyyyMMddHHmmssfff")
         $destPath = Join-Path $TargetDir ("{0}_{1}.json" -f ([System.IO.Path]::GetFileNameWithoutExtension($fileName)), $stamp)
     }
     Move-Item -LiteralPath $SourcePath -Destination $destPath -Force
@@ -183,19 +205,42 @@ function Move-RequestFileWithReason {
         $errJson = ($errObj | ConvertTo-Json -Depth 4) + "`n"
         [System.IO.File]::WriteAllText("$destPath.result.json", $errJson, [System.Text.UTF8Encoding]::new($false))
     }
+    return $destPath
+}
+
+function Read-LedgerStrict {
+    param([Parameter(Mandatory = $true)][string]$LedgerPath)
+    if (-not (Test-Path -LiteralPath $LedgerPath)) {
+        return @()
+    }
+    Assert-NoReparsePoint -TargetPath $LedgerPath
+    $raw = Get-Content -LiteralPath $LedgerPath -Raw -Encoding UTF8
+    if ([string]::IsNullOrWhiteSpace($raw)) {
+        throw "CORRUPT_REPLAY_LEDGER: Ledger file '$LedgerPath' is empty."
+    }
+    $parsed = $null
+    try {
+        $parsed = $raw | ConvertFrom-Json
+    } catch {
+        throw "CORRUPT_REPLAY_LEDGER: Ledger file '$LedgerPath' contains invalid JSON ($($_.Exception.Message))."
+    }
+    if ($null -eq $parsed -or $null -eq $parsed.entries -or ($parsed.entries -isnot [System.Collections.IEnumerable])) {
+        throw "CORRUPT_REPLAY_LEDGER: Ledger file '$LedgerPath' is missing 'entries' array."
+    }
+    $list = @($parsed.entries)
+    foreach ($entry in $list) {
+        if ([string]::IsNullOrWhiteSpace([string]$entry.requestId) -or [string]::IsNullOrWhiteSpace([string]$entry.nonce)) {
+            throw "CORRUPT_REPLAY_LEDGER: Ledger entry in '$LedgerPath' is missing requestId or nonce."
+        }
+    }
+    return $list
 }
 
 function Read-WorkerReplayLedger {
-    if (-not (Test-Path -LiteralPath $WorkerLedgerPath)) {
-        return @()
-    }
-    try {
-        $parsed = Get-Content -LiteralPath $WorkerLedgerPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($null -ne $parsed -and $null -ne $parsed.entries) {
-            return @($parsed.entries)
-        }
-    } catch {}
-    return @()
+    $all = @()
+    $all += @(Read-LedgerStrict -LedgerPath $WorkerLedgerPath)
+    $all += @(Read-LedgerStrict -LedgerPath $WebReplayLedgerPath)
+    return $all
 }
 
 function Append-WorkerReplayLedger {
@@ -204,26 +249,36 @@ function Append-WorkerReplayLedger {
         [string]$Nonce,
         [string]$Outcome
     )
-    $entries = @(Read-WorkerReplayLedger)
-    $entries += [PSCustomObject]@{
-        requestId  = $RequestId
-        nonce      = $Nonce
-        outcome    = $Outcome
-        executedAt = (Get-Date).ToUniversalTime().ToString("o")
+    if (-not (Test-Path -LiteralPath $LedgerDir)) {
+        New-Item -ItemType Directory -Path $LedgerDir -Force | Out-Null
     }
-    if ($entries.Count -gt 200) {
-        $entries = $entries | Select-Object -Last 200
+    Assert-NoReparsePoint -TargetPath $LedgerDir
+
+    foreach ($targetLedger in @($WorkerLedgerPath, $WebReplayLedgerPath)) {
+        $entries = @(Read-LedgerStrict -LedgerPath $targetLedger)
+        $entries += [PSCustomObject]@{
+            requestId  = $RequestId
+            nonce      = $Nonce
+            outcome    = $Outcome
+            executedAt = (Get-Date).ToUniversalTime().ToString("o")
+        }
+        if ($entries.Count -gt 500) {
+            $entries = $entries | Select-Object -Last 500
+        }
+        $payload = [ordered]@{ entries = $entries }
+        $jsonText = ($payload | ConvertTo-Json -Depth 5) + "`n"
+        [System.IO.File]::WriteAllText($targetLedger, $jsonText, [System.Text.UTF8Encoding]::new($false))
     }
-    $payload = [ordered]@{ entries = $entries }
-    $jsonText = ($payload | ConvertTo-Json -Depth 5) + "`n"
-    [System.IO.File]::WriteAllText($WorkerLedgerPath, $jsonText, [System.Text.UTF8Encoding]::new($false))
 }
 
 function Test-RequestHashValid {
     param(
         [Parameter(Mandatory = $true)]$ReqObj,
-        [string]$NodeExe
+        [Parameter(Mandatory = $true)][string]$NodeExe
     )
+    if ([string]::IsNullOrWhiteSpace($NodeExe) -or -not (Test-Path -LiteralPath $NodeExe)) {
+        throw "NODE_NOT_FOUND: Node.js executable is required to verify SHA-256 requestHash (fail-closed)."
+    }
     if ([string]::IsNullOrWhiteSpace([string]$ReqObj.requestHash)) {
         return $false
     }
@@ -231,8 +286,7 @@ function Test-RequestHashValid {
     if ($expectedHash -notmatch '^[a-f0-9]{64}$') {
         return $false
     }
-    if (-not [string]::IsNullOrWhiteSpace($NodeExe)) {
-        $scriptBody = @'
+    $scriptBody = @'
 const crypto = require('crypto');
 const fs = require('fs');
 const raw = JSON.parse(fs.readFileSync(process.argv[1], 'utf8'));
@@ -255,19 +309,52 @@ const core = {
 const digest = crypto.createHash('sha256').update(JSON.stringify(core)).digest('hex').toLowerCase();
 if (digest !== String(raw.requestHash || '').toLowerCase()) process.exit(2);
 '@
-        $tmpReq = Join-Path ([System.IO.Path]::GetTempPath()) ("sam_att_reqhash_{0}.json" -f $PID)
-        try {
-            [System.IO.File]::WriteAllText($tmpReq, ($ReqObj | ConvertTo-Json -Depth 6), [System.Text.UTF8Encoding]::new($false))
-            & $NodeExe -e $scriptBody $tmpReq
-            return ($LASTEXITCODE -eq 0)
-        } finally {
-            Remove-Item -LiteralPath $tmpReq -Force -ErrorAction SilentlyContinue
-        }
+    $tmpReq = Join-Path ([System.IO.Path]::GetTempPath()) ("sam_att_reqhash_{0}.json" -f $PID)
+    try {
+        [System.IO.File]::WriteAllText($tmpReq, ($ReqObj | ConvertTo-Json -Depth 6), [System.Text.UTF8Encoding]::new($false))
+        & $NodeExe -e $scriptBody $tmpReq
+        return ($LASTEXITCODE -eq 0)
+    } finally {
+        Remove-Item -LiteralPath $tmpReq -Force -ErrorAction SilentlyContinue
     }
-    return $true
 }
 
-if (-not (Test-Path $PendingDir)) {
+function Find-VerifiedStagedReleaseDir {
+    param(
+        [Parameter(Mandatory = $true)][string]$StagingRootDir,
+        [Parameter(Mandatory = $true)][string]$ReleaseId,
+        [Parameter(Mandatory = $true)][string]$CommitSha,
+        [Parameter(Mandatory = $true)][string]$CliStagePath,
+        [Parameter(Mandatory = $true)][string]$PolicyPath,
+        [Parameter(Mandatory = $true)][string]$NodeExe
+    )
+    if (-not (Test-Path -LiteralPath $StagingRootDir)) { return $null }
+    Assert-NoReparsePoint -TargetPath $StagingRootDir
+    $candidates = @(Get-ChildItem -LiteralPath $StagingRootDir -Directory | Sort-Object LastWriteTimeUtc -Descending)
+    foreach ($dir in $candidates) {
+        if (($dir.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+        $verFile = Join-Path $dir.FullName "staged-verification.json"
+        if (-not (Test-Path -LiteralPath $verFile)) { continue }
+        try {
+            $verObj = Get-Content -LiteralPath $verFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ([string]$verObj.approvedReleaseId -eq $ReleaseId -and ([string]$verObj.commitSha).Trim().ToLowerInvariant() -eq $CommitSha.ToLowerInvariant()) {
+                & $NodeExe --import tsx $CliStagePath verify-staged --policy $PolicyPath --staged-dir $dir.FullName --release-id $ReleaseId | Out-Null
+                if ($LASTEXITCODE -eq 0) {
+                    return $dir.FullName
+                }
+            }
+        } catch {}
+    }
+    return $null
+}
+
+Assert-NoReparsePoint -TargetPath $DeploymentsDir
+Assert-NoReparsePoint -TargetPath $RequestsDir
+Assert-NoReparsePoint -TargetPath $PendingDir
+Assert-NoReparsePoint -TargetPath $LedgerDir
+Assert-NoReparsePoint -TargetPath $StagingDir
+
+if (-not (Test-Path -LiteralPath $PendingDir)) {
     exit 0
 }
 $pendingFiles = @(Get-ChildItem -LiteralPath $PendingDir -File -Filter "*.json" | Sort-Object LastWriteTimeUtc, Name)
@@ -275,24 +362,37 @@ if ($pendingFiles.Count -eq 0) {
     exit 0
 }
 
-$lifecycleLockModule = Join-Path $PSScriptRoot "LifecycleLock.ps1"
-if (-not (Test-Path $lifecycleLockModule)) {
+$lifecycleLockModule = Join-Path $WorkerDir "scripts\LifecycleLock.ps1"
+if (-not (Test-Path -LiteralPath $lifecycleLockModule)) {
+    $lifecycleLockModule = Join-Path $PSScriptRoot "LifecycleLock.ps1"
+}
+if (-not (Test-Path -LiteralPath $lifecycleLockModule)) {
     $lifecycleLockModule = Join-Path $AppDir "scripts\LifecycleLock.ps1"
 }
-if (-not (Test-Path $lifecycleLockModule)) {
+if (-not (Test-Path -LiteralPath $lifecycleLockModule)) {
     throw "LIFECYCLE_LOCK_ENGINE_MISSING: Could not find scripts\LifecycleLock.ps1"
 }
 . $lifecycleLockModule
 
 $resolvedNodeExe = Resolve-NodeExecutableSafe -ExplicitPath $NodeExecutablePath
-if (-not [string]::IsNullOrWhiteSpace($resolvedNodeExe)) {
-    $nodeDir = Split-Path -Parent $resolvedNodeExe
-    $env:NODE_EXECUTABLE_PATH = $resolvedNodeExe
-    $env:PATH = "${nodeDir};$($env:PATH)"
+if ([string]::IsNullOrWhiteSpace($resolvedNodeExe)) {
+    throw "NODE_NOT_FOUND: Node.js executable not found for UpdateWorker."
+}
+$nodeDir = Split-Path -Parent $resolvedNodeExe
+$env:NODE_EXECUTABLE_PATH = $resolvedNodeExe
+$env:PATH = "${nodeDir};$($env:PATH)"
+
+$cliStageScript = Join-Path $AppDir "backend\src\modules\deployment\cli-stage.ts"
+if (-not (Test-Path -LiteralPath $cliStageScript)) {
+    $cliStageScript = Join-Path (Split-Path -Parent $PSScriptRoot) "backend\src\modules\deployment\cli-stage.ts"
+}
+if (-not (Test-Path -LiteralPath $cliStageScript)) {
+    throw "STAGE_CLI_MISSING: Could not find backend\src\modules\deployment\cli-stage.ts"
 }
 
 $lockHandle = Acquire-AtomicLifecycleLock -Path $LockFilePath -Operation "UPDATE_WORKER"
 try {
+    Assert-NoReparsePoint -TargetPath $ApprovedReleasesPath
     if (-not (Test-Path -LiteralPath $ApprovedReleasesPath)) {
         throw "POLICY_MISSING: Approved release policy file '$ApprovedReleasesPath' not found."
     }
@@ -302,27 +402,36 @@ try {
     }
     $allowedRepo   = [string]$policyObj.allowedRepository
     $allowedBranch = [string]$policyObj.allowedBranch
-    $approvedList  = @($policyObj.approvedReleases)
+
+    # Fail-closed check on ledger integrity BEFORE claiming any request
+    $existingLedger = @(Read-WorkerReplayLedger)
 
     $canonicalPendingRoot = [System.IO.Path]::GetFullPath((Get-Item -LiteralPath $PendingDir -Force).FullName).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
-    $canonicalBackupRoot  = if (Test-Path $BackupRootDir) {
+    $canonicalBackupRoot  = if (Test-Path -LiteralPath $BackupRootDir) {
+        Assert-NoReparsePoint -TargetPath $BackupRootDir
         [System.IO.Path]::GetFullPath((Get-Item -LiteralPath $BackupRootDir -Force).FullName).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
     } else {
         [System.IO.Path]::GetFullPath($BackupRootDir).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
     }
 
     foreach ($reqFile in $pendingFiles) {
+        if (($reqFile.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "SYMLINK_OR_JUNCTION_FORBIDDEN: Request file '$($reqFile.FullName)' is a reparse point."
+        }
         $fullReqPath = [System.IO.Path]::GetFullPath($reqFile.FullName)
         if (-not $fullReqPath.StartsWith($canonicalPendingRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
-            Move-RequestFileWithReason -SourcePath $reqFile.FullName -TargetDir $RejectedDir -ReasonCode "PATH_TRAVERSAL_BLOCKED" -ReasonDetail "Request outside pending directory."
+            [void](Move-RequestFileWithReason -SourcePath $reqFile.FullName -TargetDir $RejectedDir -ReasonCode "PATH_TRAVERSAL_BLOCKED" -ReasonDetail "Request outside pending directory.")
             continue
         }
 
+        # Atomically claim pending request into Worker-only processing\ folder BEFORE validation/execution
+        $claimedPath = Move-RequestFileWithReason -SourcePath $fullReqPath -TargetDir $ProcessingDir
+
         $req = $null
         try {
-            $req = Get-Content -LiteralPath $fullReqPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            $req = Get-Content -LiteralPath $claimedPath -Raw -Encoding UTF8 | ConvertFrom-Json
         } catch {
-            Move-RequestFileWithReason -SourcePath $fullReqPath -TargetDir $RejectedDir -ReasonCode "INVALID_REQUEST_JSON" -ReasonDetail $_.Exception.Message
+            [void](Move-RequestFileWithReason -SourcePath $claimedPath -TargetDir $RejectedDir -ReasonCode "INVALID_REQUEST_JSON" -ReasonDetail $_.Exception.Message)
             continue
         }
 
@@ -332,83 +441,110 @@ try {
         $nonce  = [string]$req.nonce
 
         if ([string]::IsNullOrWhiteSpace($reqId) -or $reqId -notmatch '^[a-zA-Z0-9_-]{8,80}$' -or $nonce -notmatch '^[a-zA-Z0-9_-]{8,80}$') {
-            Move-RequestFileWithReason -SourcePath $fullReqPath -TargetDir $RejectedDir -ReasonCode "INVALID_REQUEST_IDS" -ReasonDetail "Malformed requestId or nonce."
+            [void](Move-RequestFileWithReason -SourcePath $claimedPath -TargetDir $RejectedDir -ReasonCode "INVALID_REQUEST_IDS" -ReasonDetail "Malformed requestId or nonce.")
             Update-DeployJobStateFile -JobId $jobId -Status "FAILED" -ErrorCode "INVALID_REQUEST_IDS" -ErrorMessage "Malformed requestId or nonce." -ProgressPercent 100
             continue
         }
 
         $existingLedger = @(Read-WorkerReplayLedger)
         if ($existingLedger | Where-Object { $_.requestId -eq $reqId -or $_.nonce -eq $nonce }) {
-            Move-RequestFileWithReason -SourcePath $fullReqPath -TargetDir $RejectedDir -ReasonCode "REPLAY_DETECTED" -ReasonDetail "Duplicate requestId or nonce."
+            [void](Move-RequestFileWithReason -SourcePath $claimedPath -TargetDir $RejectedDir -ReasonCode "REPLAY_DETECTED" -ReasonDetail "Duplicate requestId or nonce.")
             Update-DeployJobStateFile -JobId $jobId -Status "FAILED" -ErrorCode "REPLAY_DETECTED" -ErrorMessage "Duplicate requestId or nonce." -ProgressPercent 100
             continue
         }
 
         if (-not (Test-RequestHashValid -ReqObj $req -NodeExe $resolvedNodeExe)) {
-            Move-RequestFileWithReason -SourcePath $fullReqPath -TargetDir $RejectedDir -ReasonCode "REQUEST_HASH_MISMATCH" -ReasonDetail "SHA-256 requestHash mismatch."
+            Append-WorkerReplayLedger -RequestId $reqId -Nonce $nonce -Outcome "REJECTED_HASH"
+            [void](Move-RequestFileWithReason -SourcePath $claimedPath -TargetDir $RejectedDir -ReasonCode "REQUEST_HASH_MISMATCH" -ReasonDetail "SHA-256 requestHash mismatch.")
             Update-DeployJobStateFile -JobId $jobId -Status "FAILED" -ErrorCode "REQUEST_HASH_MISMATCH" -ErrorMessage "SHA-256 requestHash mismatch." -ProgressPercent 100
             continue
         }
 
         if ([string]$req.repository -ne $allowedRepo -or [string]$req.branch -ne $allowedBranch) {
-            Move-RequestFileWithReason -SourcePath $fullReqPath -TargetDir $RejectedDir -ReasonCode "REPOSITORY_OR_BRANCH_REJECTED" -ReasonDetail "Repository or branch does not match approved-releases.json policy."
+            Append-WorkerReplayLedger -RequestId $reqId -Nonce $nonce -Outcome "REJECTED_POLICY"
+            [void](Move-RequestFileWithReason -SourcePath $claimedPath -TargetDir $RejectedDir -ReasonCode "REPOSITORY_OR_BRANCH_REJECTED" -ReasonDetail "Repository or branch does not match approved-releases.json policy.")
             Update-DeployJobStateFile -JobId $jobId -Status "FAILED" -ErrorCode "REPOSITORY_OR_BRANCH_REJECTED" -ErrorMessage "Repository or branch mismatch." -ProgressPercent 100
             continue
         }
 
         if ($op -eq "UPDATE") {
             $relId = [string]$req.approvedReleaseId
-            $matchedRelease = $approvedList | Where-Object { [string]$_.id -eq $relId } | Select-Object -First 1
-            if ($null -eq $matchedRelease) {
-                Move-RequestFileWithReason -SourcePath $fullReqPath -TargetDir $RejectedDir -ReasonCode "RELEASE_NOT_APPROVED" -ReasonDetail "Release '$relId' is not listed in approved-releases.json."
-                Update-DeployJobStateFile -JobId $jobId -Status "FAILED" -ErrorCode "RELEASE_NOT_APPROVED" -ErrorMessage "Release '$relId' is not approved." -ProgressPercent 100
+            $verRaw = & $resolvedNodeExe --import tsx $cliStageScript verify-release --policy $ApprovedReleasesPath --release-id $relId 2>&1
+            if ($LASTEXITCODE -ne 0) {
+                Append-WorkerReplayLedger -RequestId $reqId -Nonce $nonce -Outcome "REJECTED_UNAPPROVED"
+                [void](Move-RequestFileWithReason -SourcePath $claimedPath -TargetDir $RejectedDir -ReasonCode "RELEASE_NOT_APPROVED" -ReasonDetail "Release '$relId' rejected by policy verifier.")
+                Update-DeployJobStateFile -JobId $jobId -Status "FAILED" -ErrorCode "RELEASE_NOT_APPROVED" -ErrorMessage "Release '$relId' is not approved or missing integrity metadata." -ProgressPercent 100
                 continue
             }
-
-            $targetCommitSha = ([string]$matchedRelease.commitSha).Trim()
-            if ($targetCommitSha -notmatch '^[a-fA-F0-9]{40}$' -or ([string]$req.targetCommitSha).Trim().ToLowerInvariant() -ne $targetCommitSha.ToLowerInvariant()) {
-                Move-RequestFileWithReason -SourcePath $fullReqPath -TargetDir $RejectedDir -ReasonCode "COMMIT_POLICY_MISMATCH" -ReasonDetail "Target commit does not match approved release."
+            $verObj = ($verRaw | Out-String) | ConvertFrom-Json
+            $matchedRelease = $verObj.approvedEntry
+            $targetCommitSha = ([string]$matchedRelease.commitSha).Trim().ToLowerInvariant()
+            if (([string]$req.targetCommitSha).Trim().ToLowerInvariant() -ne $targetCommitSha) {
+                Append-WorkerReplayLedger -RequestId $reqId -Nonce $nonce -Outcome "REJECTED_COMMIT_MISMATCH"
+                [void](Move-RequestFileWithReason -SourcePath $claimedPath -TargetDir $RejectedDir -ReasonCode "COMMIT_POLICY_MISMATCH" -ReasonDetail "Target commit does not match approved release.")
                 Update-DeployJobStateFile -JobId $jobId -Status "FAILED" -ErrorCode "COMMIT_POLICY_MISMATCH" -ErrorMessage "Commit SHA mismatch." -ProgressPercent 100
                 continue
             }
 
-            if (Test-Path $EnvFile) {
+            if (Test-Path -LiteralPath $EnvFile) {
                 $env:SAM_ATT_ENV_PATH = $EnvFile
             }
-            if (-not [string]::IsNullOrWhiteSpace($resolvedNodeExe)) {
-                Push-Location $AppDir
-                try {
-                    $preflightJsonRaw = & $resolvedNodeExe --import tsx backend/src/database/cli-preflight.ts --json
-                    if ($LASTEXITCODE -ne 0) {
-                        Move-RequestFileWithReason -SourcePath $fullReqPath -TargetDir $RejectedDir -ReasonCode "DB_PREFLIGHT_FAILED" -ReasonDetail "Read-only database preflight failed before update."
-                        Update-DeployJobStateFile -JobId $jobId -Status "FAILED" -ErrorCode "DB_PREFLIGHT_FAILED" -ErrorMessage "Database preflight failed." -ProgressPercent 100
-                        continue
-                    }
-                    $preflightObj = $preflightJsonRaw | ConvertFrom-Json
-                    if ($preflightObj.pendingMigrations -and $preflightObj.pendingMigrations.Count -gt 0) {
-                        Move-RequestFileWithReason -SourcePath $fullReqPath -TargetDir $RejectedDir -ReasonCode "DB_SCHEMA_CHANGE_BLOCKED" -ReasonDetail "Pending database migrations block web/worker app-only update."
-                        Update-DeployJobStateFile -JobId $jobId -Status "FAILED" -ErrorCode "DB_SCHEMA_CHANGE_BLOCKED" -ErrorMessage "Pending migrations detected." -ProgressPercent 100
-                        continue
-                    }
-                } finally {
-                    Pop-Location
+            Push-Location $AppDir
+            try {
+                $preflightJsonRaw = & $resolvedNodeExe --import tsx backend/src/database/cli-preflight.ts --json
+                if ($LASTEXITCODE -ne 0) {
+                    Append-WorkerReplayLedger -RequestId $reqId -Nonce $nonce -Outcome "REJECTED_DB_PREFLIGHT"
+                    [void](Move-RequestFileWithReason -SourcePath $claimedPath -TargetDir $RejectedDir -ReasonCode "DB_PREFLIGHT_FAILED" -ReasonDetail "Read-only database preflight failed before activation.")
+                    Update-DeployJobStateFile -JobId $jobId -Status "FAILED" -ErrorCode "DB_PREFLIGHT_FAILED" -ErrorMessage "Database preflight failed." -ProgressPercent 100
+                    continue
                 }
+                $preflightObj = $preflightJsonRaw | ConvertFrom-Json
+                if ($preflightObj.pendingMigrations -and $preflightObj.pendingMigrations.Count -gt 0) {
+                    Append-WorkerReplayLedger -RequestId $reqId -Nonce $nonce -Outcome "REJECTED_DB_SCHEMA"
+                    [void](Move-RequestFileWithReason -SourcePath $claimedPath -TargetDir $RejectedDir -ReasonCode "DB_SCHEMA_CHANGE_BLOCKED" -ReasonDetail "Pending database migrations block app-only activation.")
+                    Update-DeployJobStateFile -JobId $jobId -Status "FAILED" -ErrorCode "DB_SCHEMA_CHANGE_BLOCKED" -ErrorMessage "Pending migrations detected." -ProgressPercent 100
+                    continue
+                }
+            } finally {
+                Pop-Location
             }
 
-            Update-DeployJobStateFile -JobId $jobId -Status "RUNNING" -ProgressPercent 20 -CurrentStepNumber 2 -CurrentStepName "Version Check"
-            $deployScript = Join-Path $AppDir "Deploy_Sam_Att.ps1"
-            if (-not (Test-Path $deployScript)) {
-                $deployScript = Join-Path $PSScriptRoot "..\Deploy_Sam_Att.ps1"
+            $stagedReleaseDir = Find-VerifiedStagedReleaseDir -StagingRootDir $StagingDir -ReleaseId $relId -CommitSha $targetCommitSha -CliStagePath $cliStageScript -PolicyPath $ApprovedReleasesPath -NodeExe $resolvedNodeExe
+            if ([string]::IsNullOrWhiteSpace($stagedReleaseDir)) {
+                $buildTask = Get-ScheduledTask -TaskName $BuildTaskName -ErrorAction SilentlyContinue
+                if ($null -ne $buildTask) {
+                    Start-ScheduledTask -TaskName $BuildTaskName -ErrorAction SilentlyContinue
+                    for ($waitIter = 0; $waitIter -lt 60; $waitIter++) {
+                        Start-Sleep -Seconds 5
+                        $stagedReleaseDir = Find-VerifiedStagedReleaseDir -StagingRootDir $StagingDir -ReleaseId $relId -CommitSha $targetCommitSha -CliStagePath $cliStageScript -PolicyPath $ApprovedReleasesPath -NodeExe $resolvedNodeExe
+                        if (-not [string]::IsNullOrWhiteSpace($stagedReleaseDir)) { break }
+                    }
+                }
+            }
+            if ([string]::IsNullOrWhiteSpace($stagedReleaseDir)) {
+                Append-WorkerReplayLedger -RequestId $reqId -Nonce $nonce -Outcome "REJECTED_NOT_STAGED"
+                [void](Move-RequestFileWithReason -SourcePath $claimedPath -TargetDir $RejectedDir -ReasonCode "STAGED_RELEASE_NOT_READY" -ReasonDetail "No verified staged release found in '$StagingDir' for '$relId'. Run Stage_Build_Sam_Att.ps1 under SamAttBuilder first.")
+                Update-DeployJobStateFile -JobId $jobId -Status "FAILED" -ErrorCode "STAGED_RELEASE_NOT_READY" -ErrorMessage "Staged release not found or unverified. Operator build staging required." -ProgressPercent 100
+                continue
+            }
+
+            Update-DeployJobStateFile -JobId $jobId -Status "RUNNING" -ProgressPercent 40 -CurrentStepNumber 4 -CurrentStepName "Activate Verified Staged Release"
+            $deployScript = Join-Path $WorkerDir "Deploy_Sam_Att.ps1"
+            if (-not (Test-Path -LiteralPath $deployScript)) {
+                $deployScript = Join-Path (Split-Path -Parent $PSScriptRoot) "Deploy_Sam_Att.ps1"
+            }
+            if (-not (Test-Path -LiteralPath $deployScript)) {
+                $deployScript = Join-Path $AppDir "Deploy_Sam_Att.ps1"
             }
 
             $deployOk = $false
             $deployErrMsg = ""
             try {
-                & $deployScript -SamAttRoot $SamAttRoot -BackupRootDir $BackupRootDir -DeploymentsDir $DeploymentsDir -ServiceName $ServiceName -Branch $allowedBranch -TargetCommit $targetCommitSha -HostName $HostName -HttpsPort $HttpsPort -NodeExecutablePath $resolvedNodeExe -LockFilePath $LockFilePath -ParentLockId $lockHandle.LockId
+                & $deployScript -ActivateOnly -StagedReleaseDir $stagedReleaseDir -ApprovedReleaseId $relId -ApprovedReleasesPath $ApprovedReleasesPath -SamAttRoot $SamAttRoot -BackupRootDir $BackupRootDir -DeploymentsDir $DeploymentsDir -ServiceName $ServiceName -Branch $allowedBranch -TargetCommit $targetCommitSha -HostName $HostName -HttpsPort $HttpsPort -NodeExecutablePath $resolvedNodeExe -LockFilePath $LockFilePath -ParentLockId $lockHandle.LockId
                 if ($LASTEXITCODE -eq 0) {
                     $deployOk = $true
                 } else {
-                    $deployErrMsg = "Deploy_Sam_Att.ps1 exited with code $LASTEXITCODE"
+                    $deployErrMsg = "Deploy_Sam_Att.ps1 -ActivateOnly exited with code $LASTEXITCODE"
                 }
             } catch {
                 $deployErrMsg = $_.Exception.Message
@@ -417,36 +553,50 @@ try {
             if ($deployOk) {
                 Append-WorkerReplayLedger -RequestId $reqId -Nonce $nonce -Outcome "SUCCESS"
                 Update-DeployJobStateFile -JobId $jobId -Status "SUCCESS" -CommitAfter $targetCommitSha -ProgressPercent 100 -CurrentStepNumber 8 -CurrentStepName "Final Report"
-                Move-RequestFileWithReason -SourcePath $fullReqPath -TargetDir $ProcessedDir -ReasonCode "SUCCESS" -ReasonDetail "Deployed commit $targetCommitSha safely."
+                [void](Move-RequestFileWithReason -SourcePath $claimedPath -TargetDir $ProcessedDir -ReasonCode "SUCCESS" -ReasonDetail "Activated verified commit $targetCommitSha from $stagedReleaseDir.")
             } else {
                 Append-WorkerReplayLedger -RequestId $reqId -Nonce $nonce -Outcome "FAILED"
                 Update-DeployJobStateFile -JobId $jobId -Status "FAILED" -ErrorCode "WORKER_DEPLOY_FAILED" -ErrorMessage $deployErrMsg -ProgressPercent 100 -CurrentStepNumber 8 -CurrentStepName "Final Report"
-                Move-RequestFileWithReason -SourcePath $fullReqPath -TargetDir $RejectedDir -ReasonCode "WORKER_DEPLOY_FAILED" -ReasonDetail $deployErrMsg
+                [void](Move-RequestFileWithReason -SourcePath $claimedPath -TargetDir $RejectedDir -ReasonCode "WORKER_DEPLOY_FAILED" -ReasonDetail $deployErrMsg)
             }
         } elseif ($op -eq "ROLLBACK") {
             $snapDir = [string]$req.snapshotDir
             if ([string]::IsNullOrWhiteSpace($snapDir)) {
-                Move-RequestFileWithReason -SourcePath $fullReqPath -TargetDir $RejectedDir -ReasonCode "INVALID_SNAPSHOT_DIR" -ReasonDetail "Missing snapshotDir in rollback request."
+                Append-WorkerReplayLedger -RequestId $reqId -Nonce $nonce -Outcome "REJECTED_INVALID_SNAP"
+                [void](Move-RequestFileWithReason -SourcePath $claimedPath -TargetDir $RejectedDir -ReasonCode "INVALID_SNAPSHOT_DIR" -ReasonDetail "Missing snapshotDir in rollback request.")
                 Update-DeployJobStateFile -JobId $jobId -Status "FAILED" -ErrorCode "INVALID_SNAPSHOT_DIR" -ErrorMessage "Missing snapshotDir." -ProgressPercent 100
                 continue
             }
             $canonicalSnap = [System.IO.Path]::GetFullPath($snapDir)
             if (-not $canonicalSnap.StartsWith($canonicalBackupRoot, [System.StringComparison]::OrdinalIgnoreCase) -or -not (Test-Path -LiteralPath $canonicalSnap)) {
-                Move-RequestFileWithReason -SourcePath $fullReqPath -TargetDir $RejectedDir -ReasonCode "SNAPSHOT_PATH_TRAVERSAL_REJECTED" -ReasonDetail "Snapshot directory outside BackupRootDir or missing."
+                Append-WorkerReplayLedger -RequestId $reqId -Nonce $nonce -Outcome "REJECTED_TRAVERSAL"
+                [void](Move-RequestFileWithReason -SourcePath $claimedPath -TargetDir $RejectedDir -ReasonCode "SNAPSHOT_PATH_TRAVERSAL_REJECTED" -ReasonDetail "Snapshot directory outside BackupRootDir or missing.")
                 Update-DeployJobStateFile -JobId $jobId -Status "FAILED" -ErrorCode "SNAPSHOT_PATH_TRAVERSAL_REJECTED" -ErrorMessage "Snapshot outside BackupRootDir." -ProgressPercent 100
+                continue
+            }
+            Assert-NoReparsePoint -TargetPath $canonicalSnap
+
+            $rbPolicyRaw = & $resolvedNodeExe --import tsx $cliStageScript verify-rollback --policy $ApprovedReleasesPath --snapshot-dir $canonicalSnap 2>&1
+            if ($LASTEXITCODE -ne 0) {
+                Append-WorkerReplayLedger -RequestId $reqId -Nonce $nonce -Outcome "REJECTED_UNAPPROVED_ROLLBACK"
+                [void](Move-RequestFileWithReason -SourcePath $claimedPath -TargetDir $RejectedDir -ReasonCode "ROLLBACK_NOT_APPROVED" -ReasonDetail "Rollback snapshot '$canonicalSnap' is not an approved known-good release.")
+                Update-DeployJobStateFile -JobId $jobId -Status "FAILED" -ErrorCode "ROLLBACK_NOT_APPROVED" -ErrorMessage "Rollback snapshot is not approved for rollback in approved-releases.json." -ProgressPercent 100
                 continue
             }
 
             Update-DeployJobStateFile -JobId $jobId -Status "RUNNING" -ProgressPercent 30 -CurrentStepNumber 2 -CurrentStepName "Stop Sam_Att Process" -SnapshotDir $canonicalSnap
-            $rollbackScript = Join-Path $AppDir "Rollback_Sam_Att.ps1"
-            if (-not (Test-Path $rollbackScript)) {
-                $rollbackScript = Join-Path $PSScriptRoot "..\Rollback_Sam_Att.ps1"
+            $rollbackScript = Join-Path $WorkerDir "Rollback_Sam_Att.ps1"
+            if (-not (Test-Path -LiteralPath $rollbackScript)) {
+                $rollbackScript = Join-Path (Split-Path -Parent $PSScriptRoot) "Rollback_Sam_Att.ps1"
+            }
+            if (-not (Test-Path -LiteralPath $rollbackScript)) {
+                $rollbackScript = Join-Path $AppDir "Rollback_Sam_Att.ps1"
             }
 
             $rbOk = $false
             $rbErr = ""
             try {
-                & $rollbackScript -SamAttRoot $SamAttRoot -BackupRootDir $BackupRootDir -DeploymentsDir $DeploymentsDir -SnapshotDir $canonicalSnap -ServiceName $ServiceName -HostName $HostName -HttpsPort $HttpsPort -LockFilePath $LockFilePath -ParentLockId $lockHandle.LockId
+                & $rollbackScript -SamAttRoot $SamAttRoot -BackupRootDir $BackupRootDir -DeploymentsDir $DeploymentsDir -SnapshotDir $canonicalSnap -ServiceName $ServiceName -HostName $HostName -HttpsPort $HttpsPort -LockFilePath $LockFilePath -ParentLockId $lockHandle.LockId -RequireApprovedRelease -ApprovedReleasesPath $ApprovedReleasesPath
                 if ($LASTEXITCODE -eq 0) {
                     $rbOk = $true
                 } else {
@@ -459,14 +609,15 @@ try {
             if ($rbOk) {
                 Append-WorkerReplayLedger -RequestId $reqId -Nonce $nonce -Outcome "SUCCESS"
                 Update-DeployJobStateFile -JobId $jobId -Status "SUCCESS" -SnapshotDir $canonicalSnap -ProgressPercent 100 -CurrentStepNumber 5 -CurrentStepName "Health Check & Report"
-                Move-RequestFileWithReason -SourcePath $fullReqPath -TargetDir $ProcessedDir -ReasonCode "SUCCESS" -ReasonDetail "Rolled back safely to $canonicalSnap."
+                [void](Move-RequestFileWithReason -SourcePath $claimedPath -TargetDir $ProcessedDir -ReasonCode "SUCCESS" -ReasonDetail "Rolled back safely to approved snapshot $canonicalSnap.")
             } else {
                 Append-WorkerReplayLedger -RequestId $reqId -Nonce $nonce -Outcome "FAILED"
                 Update-DeployJobStateFile -JobId $jobId -Status "FAILED" -ErrorCode "WORKER_ROLLBACK_FAILED" -ErrorMessage $rbErr -SnapshotDir $canonicalSnap -ProgressPercent 100 -CurrentStepNumber 5 -CurrentStepName "Health Check & Report"
-                Move-RequestFileWithReason -SourcePath $fullReqPath -TargetDir $RejectedDir -ReasonCode "WORKER_ROLLBACK_FAILED" -ReasonDetail $rbErr
+                [void](Move-RequestFileWithReason -SourcePath $claimedPath -TargetDir $RejectedDir -ReasonCode "WORKER_ROLLBACK_FAILED" -ReasonDetail $rbErr)
             }
         } else {
-            Move-RequestFileWithReason -SourcePath $fullReqPath -TargetDir $RejectedDir -ReasonCode "UNSUPPORTED_OPERATION" -ReasonDetail "Operation '$op' is not allowed."
+            Append-WorkerReplayLedger -RequestId $reqId -Nonce $nonce -Outcome "REJECTED_OP"
+            [void](Move-RequestFileWithReason -SourcePath $claimedPath -TargetDir $RejectedDir -ReasonCode "UNSUPPORTED_OPERATION" -ReasonDetail "Operation '$op' is not allowed.")
             Update-DeployJobStateFile -JobId $jobId -Status "FAILED" -ErrorCode "UNSUPPORTED_OPERATION" -ErrorMessage "Unsupported operation '$op'." -ProgressPercent 100
         }
     }

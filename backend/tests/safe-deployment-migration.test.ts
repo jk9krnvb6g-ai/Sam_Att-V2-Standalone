@@ -348,6 +348,8 @@ test('Safe Deployment & Database Migration Governance Suite (18 Scenarios)', asy
         durationMs: 140,
       }));
 
+      const prevWebUpdateEnabled = process.env.SAM_ATT_WEB_UPDATE_ENABLED;
+      process.env.SAM_ATT_WEB_UPDATE_ENABLED = 'true';
       try {
         // Check-updates blocks deployment readiness when pending migration exists
         const checkRes = await apiCall('/api/Sam_Att/deployment/check-updates', {
@@ -468,6 +470,8 @@ test('Safe Deployment & Database Migration Governance Suite (18 Scenarios)', asy
         assert.equal(okRollback.data.status, 'SUCCESS');
         assert.equal(okRollback.data.databaseTouched, false);
       } finally {
+        if (prevWebUpdateEnabled !== undefined) process.env.SAM_ATT_WEB_UPDATE_ENABLED = prevWebUpdateEnabled;
+        else delete process.env.SAM_ATT_WEB_UPDATE_ENABLED;
         setDeployBatRunnerForTests(null);
         setDeployRollbackRunnerForTests(null);
         setDeploymentGitInspectorForTests(null);

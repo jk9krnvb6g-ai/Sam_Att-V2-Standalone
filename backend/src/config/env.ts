@@ -227,6 +227,9 @@ export interface AppConfig {
     timeoutMs: number;
     cacheTtlMs: number;
   };
+  deployment: {
+    webUpdateEnabled: boolean;
+  };
 }
 
 export class ProductionConfigError extends Error {
@@ -431,6 +434,16 @@ export function parseBoundedPositiveInteger(
     return defaultValue;
   }
   return Math.max(minValue, Math.min(maxValue, Math.floor(parsed)));
+}
+
+/**
+ * ควบคุมการเปิดใช้งาน Web-Triggered Update & Rollback (SAM-DEV V1.2 P0 Security Gate)
+ * - ค่าเริ่มต้นเป็น false (Fail-Closed) จนกว่าจะผ่านการตรวจรับ Security & Recovery Acceptance
+ * - เปิดใช้งานได้เฉพาะเมื่อตั้งค่า SAM_ATT_WEB_UPDATE_ENABLED=true อย่างชัดเจน
+ */
+export function isWebUpdateEnabled(): boolean {
+  const raw = (process.env.SAM_ATT_WEB_UPDATE_ENABLED || '').trim().toLowerCase();
+  return raw === 'true';
 }
 
 /**
@@ -671,6 +684,9 @@ export function loadConfig(): AppConfig {
         ),
       };
     })(),
+    deployment: {
+      webUpdateEnabled: isWebUpdateEnabled(),
+    },
   };
 }
 

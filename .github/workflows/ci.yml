@@ -67,6 +67,7 @@ jobs:
             "Uninstall_Sam_Att.ps1",
             "deployment\Deploy_Sam_Att.ps1",
             "scripts\LifecycleLock.ps1",
+            "scripts\Stage_Build_Sam_Att.ps1",
             "scripts\UpdateWorker.ps1",
             "scripts\Register_UpdateWorker.ps1",
             "scripts\health-check.ps1",
@@ -184,6 +185,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Install_Sam_Att.ps1 -DryRun failed" }
           & .\Update.ps1 -SamAttRoot (Join-Path $testRoot "WebApps") -BackupRootDir $testBackup -DeploymentsDir $testDeploy -DryRun
           if ($LASTEXITCODE -ne 0) { throw "Update.ps1 -DryRun failed" }
+          & .\scripts\Stage_Build_Sam_Att.ps1 -SamAttRoot (Join-Path $testRoot "WebApps") -DeploymentsDir $testDeploy -DryRun
+          if ($LASTEXITCODE -ne 0) { throw "scripts\Stage_Build_Sam_Att.ps1 -DryRun failed" }
+          & .\Deploy_Sam_Att.ps1 -SamAttRoot (Join-Path $testRoot "WebApps") -BackupRootDir $testBackup -DeploymentsDir $testDeploy -DryRun
+          if ($LASTEXITCODE -ne 0) { throw "Deploy_Sam_Att.ps1 -DryRun failed" }
           & .\scripts\UpdateWorker.ps1 -SamAttRoot (Join-Path $testRoot "WebApps") -BackupRootDir $testBackup -DeploymentsDir $testDeploy -DryRun
           if ($LASTEXITCODE -ne 0) { throw "scripts\UpdateWorker.ps1 -DryRun failed" }
           & .\scripts\Register_UpdateWorker.ps1 -SamAttRoot (Join-Path $testRoot "WebApps") -DeploymentsDir $testDeploy -DryRun

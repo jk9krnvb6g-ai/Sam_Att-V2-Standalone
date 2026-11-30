@@ -855,6 +855,8 @@ test('Update Center Loop Protection & GitHub Rate Limit Guard (18 Scenarios)', a
         durationMs: 42,
       }));
 
+      const prevWebUpdateEnabled = process.env.SAM_ATT_WEB_UPDATE_ENABLED;
+      process.env.SAM_ATT_WEB_UPDATE_ENABLED = 'true';
       try {
         const blocked = await apiCall('/api/Sam_Att/deployment/run-bat', {
           method: 'POST',
@@ -913,6 +915,8 @@ test('Update Center Loop Protection & GitHub Rate Limit Guard (18 Scenarios)', a
         assert.equal(okDeploy.status, 200);
         assert.equal(okDeploy.data.status, 'SUCCESS');
       } finally {
+        if (prevWebUpdateEnabled !== undefined) process.env.SAM_ATT_WEB_UPDATE_ENABLED = prevWebUpdateEnabled;
+        else delete process.env.SAM_ATT_WEB_UPDATE_ENABLED;
         setDeployBatRunnerForTests(null);
         setDeploymentGitInspectorForTests(null);
       }

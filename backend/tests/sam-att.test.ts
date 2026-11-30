@@ -2147,6 +2147,8 @@ describe('Sam_Att V2 Standalone — Full Verification Matrix (Phase 0 to Phase 6
     // -------------------------------------------------------------------------
     // Scenario H: One-Button Update System ("อัปเดตระบบ Sam_Att" -> POST /deployment/run-bat)
     // -------------------------------------------------------------------------
+    const prevWebUpdateEnabled = process.env.SAM_ATT_WEB_UPDATE_ENABLED;
+    process.env.SAM_ATT_WEB_UPDATE_ENABLED = 'true';
     // 1. Non-ADMIN must be blocked (403 FORBIDDEN)
     const nonAdminDeploy = await apiCall('/api/Sam_Att/deployment/run-bat', {
       method: 'POST',
@@ -2199,6 +2201,8 @@ describe('Sam_Att V2 Standalone — Full Verification Matrix (Phase 0 to Phase 6
       assert.equal(adminDeploy.data.exitCode, 0);
       assert.ok(adminDeploy.data.output.includes('DEPLOYMENT SUCCESS'));
     } finally {
+      if (prevWebUpdateEnabled !== undefined) process.env.SAM_ATT_WEB_UPDATE_ENABLED = prevWebUpdateEnabled;
+      else delete process.env.SAM_ATT_WEB_UPDATE_ENABLED;
       setDeployBatRunnerForTests(null);
       setDeploymentGitInspectorForTests(null);
     }

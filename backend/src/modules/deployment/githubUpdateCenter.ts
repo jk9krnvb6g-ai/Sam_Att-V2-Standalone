@@ -14,7 +14,7 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { execFile } from 'child_process';
-import { loadConfig } from '../../config/env.ts';
+import { isWebUpdateEnabled, loadConfig } from '../../config/env.ts';
 import { getInstalledReleaseMetadata, readPackageJsonVersion } from '../../config/release.ts';
 import type { DetailedMigrationInspection } from '../../database/adapter.ts';
 
@@ -1706,15 +1706,15 @@ export function evaluateDeploymentReadiness(params: {
         : null,
   });
 
-  // 4. Git Working Tree และ Branch
+  // 4. Git Working Tree และ Branch (P0-01: Active App ไม่จำเป็นต้องมี .git — Staging แยกต่างหาก)
   if (gh && !gh.localGitAvailable) {
     checks.push({
       id: 'GIT_WORKING_TREE',
-      label: 'สถานะ Git Repository และ Working Tree',
-      status: 'FAIL',
-      blocking: true,
-      detail: 'ไม่พบโฟลเดอร์ .git ในไดเรกทอรีรันระบบปัจจุบัน',
-      remediation: 'ตรวจสอบว่าติดตั้งระบบผ่าน git clone บนเครื่อง Windows Server ที่ C:\\inetpub\\wwwroot\\Sam_Att',
+      label: 'สถานะซอร์สโค้ดและ Release Manifest (ไม่ต้องพึ่ง .git ใน Active App)',
+      status: 'PASS',
+      blocking: false,
+      detail: 'Active App ทำงานผ่าน release-manifest.json โดยไม่มี .git — ระบบจะดึงและคอมไพล์ซอร์สโค้ดใน Isolated Staging แยกอิสระ',
+      remediation: null,
     });
   } else if (gh && gh.workingTreeClean === false) {
     checks.push({
@@ -1728,10 +1728,10 @@ export function evaluateDeploymentReadiness(params: {
   } else {
     checks.push({
       id: 'GIT_WORKING_TREE',
-      label: 'สถานะ Git Repository และ Working Tree',
+      label: 'สถานะซอร์สโค้ดและ Release Manifest',
       status: 'PASS',
       blocking: false,
-      detail: `Branch ${gh?.branch || cfg.github.branch} สะอาดพร้อมรับการอัปเดตแบบ fast-forward (--ff-only)`,
+      detail: `Branch ${gh?.branch || cfg.github.branch} พร้อมสำหรับการอัปเดตผ่าน Isolated Staging`,
       remediation: null,
     });
   }
@@ -1798,10 +1798,25 @@ export function evaluateDeploymentReadiness(params: {
     blocking: snapshotInsideRepo,
     detail: snapshotInsideRepo
       ? `พาธสำรอง Application Snapshot (${snapshotRoot}) อยู่ภายใน Git Repository ซึ่งผิดนโยบายความปลอดภัย`
-      : `สำรองไฟล์ dist/ และ Manifest ของ Application ที่ ${snapshotRoot} ก่อน git pull โดยไม่ยุ่งเกี่ยวกับฐานข้อมูล ${cfg.samAttDb.database} และไม่กระทบ Procurement / iisreset`,
+      : `สำรองไฟล์ dist/ และ Manifest ของ Application ที่ ${snapshotRoot} ก่อนสลับเวอร์ชัน โดยไม่ยุ่งเกี่ยวกับฐานข้อมูล ${cfg.samAttDb.database} และไม่กระทบ Procurement / iisreset`,
     remediation: snapshotInsideRepo
       ? 'ตั้งค่า SAM_ATT_DEPLOY_SNAPSHOT_DIR ให้อยู่นอกโฟลเดอร์โปรเจกต์ เช่น C:\\SamAttDeploySnapshots'
       : null,
+  });
+
+  // 8. สถานะ Web Update Gate (SAM-DEV V1.2: Fail-Closed จนกว่าจะผ่าน Security & Recovery Acceptance)
+  const webEnabled = isWebUpdateEnabled();
+  checks.push({
+    id: 'WEB_UPDATE_GATE',
+    label: 'สิทธิ์สั่งอัปเดต/ย้อนกลับผ่านหน้าเว็บ (Security Acceptance Gate)',
+    status: webEnabled ? 'PASS' : 'FAIL',
+    blocking: !webEnabled,
+    detail: webEnabled
+      ? 'เปิดใช้งาน Web Update Queue ที่ผ่าน Isolated Staging & Worker Approval Policy แล้ว'
+      : 'ระงับการสั่งอัปเดตและ Rollback ผ่านหน้าเว็บไว้ชั่วคราว (SAM_ATT_WEB_UPDATE_ENABLED=false) จนกว่าจะผ่านการตรวจรับ Security & Recovery Acceptance — ใช้ Update.ps1 บนเซิร์ฟเวอร์แทน',
+    remediation: webEnabled
+      ? null
+      : 'รัน Manual Update Fallback บน Windows Server: .\\Update.ps1 หรือ .\\Update.ps1 -Rollback (หลังผ่านตรวจรับแล้วจึงตั้ง SAM_ATT_WEB_UPDATE_ENABLED=true)',
   });
 
   const blockingFailures = checks.filter((c) => c.status === 'FAIL' && c.blocking).length;

@@ -25,6 +25,8 @@ param(
     [int]$HttpsPort = 4101,
     [string]$LockFilePath = "",
     [string]$ParentLockId = "",
+    [string]$ApprovedReleasesPath = "",
+    [switch]$RequireApprovedRelease,
     [switch]$UseLastKnownGood,
     [switch]$DryRun,
     [switch]$SkipServiceRestart
@@ -38,7 +40,44 @@ $CertsDir  = Join-Path $SamAttRoot "Certs"
 if ([string]::IsNullOrWhiteSpace($LockFilePath)) {
     $LockFilePath = Join-Path $DeploymentsDir "lifecycle.lock"
 }
+if ([string]::IsNullOrWhiteSpace($ApprovedReleasesPath)) {
+    $prodPolicy = Join-Path $DeploymentsDir "approved-releases.json"
+    if (Test-Path -LiteralPath $prodPolicy) {
+        $ApprovedReleasesPath = $prodPolicy
+    } else {
+        $ApprovedReleasesPath = Join-Path $AppDir "approved-releases.json"
+    }
+}
 $isDryRunMode = ($DryRun -or $WhatIfPreference)
+
+function Assert-NoReparsePoint {
+    param(
+        [Parameter(Mandatory = $true)][string]$TargetPath,
+        [string]$FailureCode = "SYMLINK_OR_JUNCTION_FORBIDDEN"
+    )
+    if ([string]::IsNullOrWhiteSpace($TargetPath)) { return }
+    $current = [System.IO.Path]::GetFullPath($TargetPath)
+    while (-not [string]::IsNullOrWhiteSpace($current)) {
+        if (Test-Path -LiteralPath $current) {
+            $item = Get-Item -LiteralPath $current -Force
+            if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                throw "${FailureCode}: Path '$current' is a symbolic link or junction."
+            }
+        }
+        $parent = Split-Path -Parent $current
+        if ($parent -eq $current) { break }
+        $current = $parent
+    }
+}
+
+function Get-FileSha256OrNull {
+    param([string]$FilePath)
+    if (-not [string]::IsNullOrWhiteSpace($FilePath) -and (Test-Path -LiteralPath $FilePath -PathType Leaf)) {
+        Assert-NoReparsePoint -TargetPath $FilePath
+        return (Get-FileHash -LiteralPath $FilePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+    return $null
+}
 
 function Test-SnapshotIntegrityBeforeStop {
     param([string]$TargetSnapshotDir)
@@ -46,6 +85,7 @@ function Test-SnapshotIntegrityBeforeStop {
     if (-not (Test-Path $TargetSnapshotDir)) {
         throw "SNAPSHOT_NOT_FOUND: Snapshot directory $TargetSnapshotDir does not exist."
     }
+    Assert-NoReparsePoint -TargetPath $TargetSnapshotDir
     $appSnapDir = Join-Path $TargetSnapshotDir "AppSnapshot"
     $manifestPath = Join-Path $TargetSnapshotDir "backup-manifest.json"
     $manifestShaFile = "$manifestPath.sha256"
@@ -53,9 +93,11 @@ function Test-SnapshotIntegrityBeforeStop {
     if (-not (Test-Path $appSnapDir)) {
         throw "INVALID_SNAPSHOT: Missing AppSnapshot directory in $TargetSnapshotDir"
     }
+    Assert-NoReparsePoint -TargetPath $appSnapDir
     if (-not (Test-Path $manifestPath)) {
         throw "INVALID_SNAPSHOT_MANIFEST: Missing backup-manifest.json in $TargetSnapshotDir"
     }
+    Assert-NoReparsePoint -TargetPath $manifestPath
     if (-not (Test-Path $manifestShaFile)) {
         throw "INVALID_SNAPSHOT_CHECKSUM: Missing backup-manifest.json.sha256 in $TargetSnapshotDir"
     }
@@ -149,6 +191,19 @@ $verifiedSnapshot = Test-SnapshotIntegrityBeforeStop -TargetSnapshotDir $Snapsho
 $manifest = $verifiedSnapshot.manifest
 $appSnapDir = $verifiedSnapshot.appSnapDir
 
+if ($RequireApprovedRelease) {
+    if (-not (Test-Path -LiteralPath $ApprovedReleasesPath)) {
+        throw "POLICY_MISSING: Approved releases policy '$ApprovedReleasesPath' not found for rollback verification."
+    }
+    Assert-NoReparsePoint -TargetPath $ApprovedReleasesPath
+    $pol = Get-Content -LiteralPath $ApprovedReleasesPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $snapCommit = ([string]$manifest.commitHash).Trim().ToLowerInvariant()
+    $matchedRel = @($pol.approvedReleases) | Where-Object { ([string]$_.commitSha).Trim().ToLowerInvariant() -eq $snapCommit -and $_.rollbackAllowed -eq $true } | Select-Object -First 1
+    if ($null -eq $matchedRel) {
+        throw "ROLLBACK_NOT_APPROVED: Snapshot commit '$snapCommit' is not marked rollbackAllowed=true in '$ApprovedReleasesPath'."
+    }
+}
+
 if ($isDryRunMode) {
     Write-Host "[DRY-RUN] Verified snapshot integrity ($($verifiedSnapshot.verifiedFiles) files SHA-256 matched) for $SnapshotDir (Version=$($manifest.version), Commit=$($manifest.commitHash)). Would restore to $AppDir without modifying Config\.env, Certs, or MySQL database." -ForegroundColor Yellow
     exit 0
@@ -174,7 +229,11 @@ try {
     Write-Host "=================================================================" -ForegroundColor Yellow
 
     $envFilePath = Join-Path $ConfigDir ".env"
-    $envPreHash = if (Test-Path $envFilePath) { (Get-FileHash -Path $envFilePath -Algorithm SHA256).Hash } else { $null }
+    $certFilePath = Join-Path $CertsDir "server.crt"
+    $keyFilePath  = Join-Path $CertsDir "server.key"
+    $envPreHash  = Get-FileSha256OrNull -FilePath $envFilePath
+    $certPreHash = Get-FileSha256OrNull -FilePath $certFilePath
+    $keyPreHash  = Get-FileSha256OrNull -FilePath $keyFilePath
 
     # 1. Stop only SamAttV2Standalone Service (ONLY AFTER 100% SHA-256 snapshot verification passed)
     if (-not $SkipServiceRestart) {
@@ -188,7 +247,7 @@ try {
         }
     }
 
-    # 2. Restore application files to AppDir (preserve node_modules and .git, never touch Config\.env or Certs)
+    # 2. Restore application files to AppDir (preserve node_modules, Config\.env, and Certs)
     Write-Host "[2/4] Restoring verified application files to $AppDir..." -ForegroundColor Cyan
     if (-not (Test-Path $AppDir)) {
         New-Item -ItemType Directory -Path $AppDir -Force | Out-Null
@@ -197,7 +256,9 @@ try {
         $appSnapDir,
         $AppDir,
         "/MIR",
-        "/XD", "node_modules", ".git", "logs",
+        "/XJ",
+        "/XD", "node_modules", ".git", "logs", "Config", "Certs",
+        "/XF", ".env", ".env.*", "*.key", "*.crt",
         "/NFL", "/NDL", "/NJH", "/NJS", "/NC", "/NS"
     )
     & robocopy @roboArgs | Out-Null
@@ -206,12 +267,15 @@ try {
     }
     $global:LASTEXITCODE = 0
 
-    # Verify Config\.env was not altered during rollback
-    if ($null -ne $envPreHash -and (Test-Path $envFilePath)) {
-        $envPostHash = (Get-FileHash -Path $envFilePath -Algorithm SHA256).Hash
-        if ($envPreHash -ne $envPostHash) {
-            throw "CONFIG_ENV_MUTATION_DETECTED: Production Config\.env hash changed unexpectedly during rollback."
-        }
+    # Verify Config\.env & Certs were not altered during rollback
+    $envPostHash  = Get-FileSha256OrNull -FilePath $envFilePath
+    $certPostHash = Get-FileSha256OrNull -FilePath $certFilePath
+    $keyPostHash  = Get-FileSha256OrNull -FilePath $keyFilePath
+    if ($envPreHash -ne $envPostHash) {
+        throw "CONFIG_ENV_MUTATION_DETECTED: Production Config\.env hash changed unexpectedly during rollback."
+    }
+    if ($certPreHash -ne $certPostHash -or $keyPreHash -ne $keyPostHash) {
+        throw "TLS_CERT_MUTATION_DETECTED: Production Certs\server.crt or server.key hash changed unexpectedly during rollback."
     }
 
     # 3. Start SamAttV2Standalone Service

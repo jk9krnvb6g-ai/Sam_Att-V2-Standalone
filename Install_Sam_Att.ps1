@@ -409,19 +409,26 @@ try {
         throw "PREFLIGHT_FAILED: Pre-flight checks did not pass. Resolve blockers before continuing."
     }
 
-    # Step 2: Create Isolated Drive D Directory Structure & Apply Least-Privilege NTFS ACLs (FIX A3)
+    # Step 2: Create Isolated Drive D Directory Structure & Apply Least-Privilege NTFS ACLs (FIX A3 & P0-04)
     Write-StepHeader "2/9" "Creating Standard Directory Structure on Drive D and Applying Least-Privilege NTFS ACLs ($ServiceAccount)..."
-    $RequestsDir          = Join-Path $DeploymentsDir "requests"
-    $RequestsPendingDir   = Join-Path $RequestsDir "pending"
-    $RequestsProcessedDir = Join-Path $RequestsDir "processed"
-    $RequestsRejectedDir  = Join-Path $RequestsDir "rejected"
-    $StateDir             = Join-Path $DeploymentsDir "state"
-    $StateJobsDir         = Join-Path $StateDir "deploy_jobs"
+    $WorkerDir              = Join-Path $DeploymentsDir "worker"
+    $WorkerScriptsDir       = Join-Path $WorkerDir "scripts"
+    $StagingDir             = Join-Path $DeploymentsDir "staging"
+    $RequestsDir            = Join-Path $DeploymentsDir "requests"
+    $RequestsPendingDir     = Join-Path $RequestsDir "pending"
+    $RequestsProcessingDir  = Join-Path $RequestsDir "processing"
+    $RequestsProcessedDir   = Join-Path $RequestsDir "processed"
+    $RequestsRejectedDir    = Join-Path $RequestsDir "rejected"
+    $RequestsLedgerDir      = Join-Path $RequestsDir "ledger"
+    $StateDir               = Join-Path $DeploymentsDir "state"
+    $StateJobsDir           = Join-Path $StateDir "deploy_jobs"
+    $StateAuditDir          = Join-Path $StateDir "audit"
+    $StateWebSubmissionsDir = Join-Path $StateDir "web_submissions"
     $dirsToCreate = @(
         $SamAttRoot, $AppDir, $ConfigDir, $LogsDir, $ServiceDir, $CertsDir,
-        $BackupDir, $DeploymentsDir,
-        $RequestsDir, $RequestsPendingDir, $RequestsProcessedDir, $RequestsRejectedDir,
-        $StateDir, $StateJobsDir
+        $BackupDir, $DeploymentsDir, $WorkerDir, $WorkerScriptsDir, $StagingDir,
+        $RequestsDir, $RequestsPendingDir, $RequestsProcessingDir, $RequestsProcessedDir, $RequestsRejectedDir, $RequestsLedgerDir,
+        $StateDir, $StateJobsDir, $StateAuditDir, $StateWebSubmissionsDir
     )
     foreach ($d in $dirsToCreate) {
         if (-not (Test-Path $d)) {
@@ -434,8 +441,18 @@ try {
     Set-RestrictedFileAcl -TargetPath $AppDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Read"
     Set-RestrictedFileAcl -TargetPath $ServiceDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Read"
     Set-RestrictedFileAcl -TargetPath $LogsDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Modify"
-    Set-RestrictedFileAcl -TargetPath $RequestsDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Modify"
-    Set-RestrictedFileAcl -TargetPath $StateDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Modify"
+    Set-RestrictedFileAcl -TargetPath $WorkerDir -ExtraAccount "" -IsDirectory -AccessLevel "Read"
+    Set-RestrictedFileAcl -TargetPath $RequestsDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Read"
+    & icacls $RequestsPendingDir /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "${ServiceAccount}:(OI)(CI)(RX,W)" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "ICACLS_PENDING_FAILED: icacls failed on $RequestsPendingDir (ExitCode=$LASTEXITCODE)" }
+    Set-RestrictedFileAcl -TargetPath $RequestsProcessingDir -ExtraAccount "" -IsDirectory -AccessLevel "Read"
+    Set-RestrictedFileAcl -TargetPath $RequestsProcessedDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Read"
+    Set-RestrictedFileAcl -TargetPath $RequestsRejectedDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Read"
+    Set-RestrictedFileAcl -TargetPath $RequestsLedgerDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Read"
+    Set-RestrictedFileAcl -TargetPath $StateDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Read"
+    Set-RestrictedFileAcl -TargetPath $StateJobsDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Read"
+    Set-RestrictedFileAcl -TargetPath $StateAuditDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Read"
+    Set-RestrictedFileAcl -TargetPath $StateWebSubmissionsDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Modify"
 
     # Step 3: Stage Application Files into D:\WebApps\Sam_Att\App
     Write-StepHeader "3/9" "Staging Application Files into $AppDir..."
@@ -542,9 +559,10 @@ try {
             "SCANNER_SYNC_MAX_RANGE_DAYS=90",
             "SCANNER_CLI_PREVIEW_MODE=true",
             "",
-            "# GitHub Update Center",
+            "# GitHub Update Center & Fail-Closed Web Update Gate",
             "GITHUB_REPO=jk9krnvb6g-ai/Sam_Att-V2-Standalone",
-            "GITHUB_BRANCH=main"
+            "GITHUB_BRANCH=main",
+            "SAM_ATT_WEB_UPDATE_ENABLED=false"
         )
         $envLines -join "`r`n" | Set-Content -Path $EnvFilePath -Encoding UTF8
         Write-Host "  Created production configuration at $EnvFilePath" -ForegroundColor Green
@@ -698,6 +716,14 @@ try {
         Start-Sleep -Seconds 5
     } else {
         throw "WINSW_BINARY_MISSING: WinSW binary not found at $targetExePath. Place WinSW-x64.exe as $targetExePath and run Install_Sam_Att.ps1 -Mode Repair."
+    }
+
+    $registerWorkerScript = Join-Path $AppDir "scripts\Register_UpdateWorker.ps1"
+    if (Test-Path $registerWorkerScript) {
+        & $registerWorkerScript -SamAttRoot $SamAttRoot -DeploymentsDir $DeploymentsDir -ServiceAccount $ServiceAccount
+        if ($LASTEXITCODE -ne 0) {
+            throw "REGISTER_UPDATE_WORKER_FAILED: Failed to register protected worker and unprivileged build task."
+        }
     }
 
     # Step 9: Post-Install Strict Health Verification (FIX 01 & FIX 03)

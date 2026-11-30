@@ -1079,7 +1079,16 @@ export function DeploymentUpdateCenter({
     return readiness.checks.filter((c) => c.status === 'FAIL' && c.blocking);
   }, [readiness]);
 
+  const webUpdateEnabled: boolean = Boolean(
+    checkResult?.webUpdateEnabled ?? deployStatus?.webUpdateEnabled
+  );
+  const manualUpdateCommand: string =
+    checkResult?.manualUpdateCommand || deployStatus?.manualUpdateCommand || '.\\Update.ps1';
+  const manualRollbackCommand: string =
+    checkResult?.manualRollbackCommand || deployStatus?.manualRollbackCommand || '.\\Update.ps1 -Rollback';
+
   const canRunUpdate =
+    webUpdateEnabled &&
     Boolean(readiness?.canDeploy) &&
     !isAlreadyUpToDate &&
     !hasDbSchemaBlock &&
@@ -1165,6 +1174,30 @@ export function DeploymentUpdateCenter({
 
       <ErrorBanner error={error} onRetry={handleRecheckVersion} />
       <NotificationBanner message={notice} onClose={() => setNotice(null)} />
+
+      {/* Fail-Closed Web Update Gate Notice + Manual Update Fallback */}
+      {deployStatus && !webUpdateEnabled && (
+        <div
+          role="status"
+          className="p-4 rounded-xl bg-[#FEF7EA] border border-[#F2DCBA] text-[#7C4E0E] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+        >
+          <div className="flex items-start gap-2.5">
+            <Lock className="w-5 h-5 shrink-0 mt-0.5 text-[#B87516]" aria-hidden="true" />
+            <div className="space-y-1 text-[13px]">
+              <div className="font-bold text-[14px] text-[#6B4209]">
+                ปิดการอัปเดตผ่านหน้าเว็บชั่วคราว (รอผ่านเกณฑ์ Security &amp; Recovery Acceptance)
+              </div>
+              <p>
+                ตั้งค่า <span className="font-mono font-semibold">SAM_ATT_WEB_UPDATE_ENABLED=false</span> โดยค่าเริ่มต้นเพื่อความปลอดภัย กรุณาใช้ Manual Update Fallback บนเซิร์ฟเวอร์:{' '}
+                <code className="px-1.5 py-0.5 rounded bg-white/80 border border-[#F2DCBA] font-mono text-[12px]">{manualUpdateCommand}</code>{' '}
+                หรือ{' '}
+                <code className="px-1.5 py-0.5 rounded bg-white/80 border border-[#F2DCBA] font-mono text-[12px]">{manualRollbackCommand}</code>
+              </p>
+            </div>
+          </div>
+          <StatusBadge tone="warning">Web Update ปิดอยู่</StatusBadge>
+        </div>
+      )}
 
       {/* Calm Reconnection Banner while Sam_Att restarts on Port 4101 */}
       {reconnectingRestart && (
@@ -1969,8 +2002,9 @@ export function DeploymentUpdateCenter({
 
             <button
               type="button"
-              disabled={!rollbackAvailable || deployRunning || rollbackRunning || Boolean(deployStatus?.inProgress)}
+              disabled={!webUpdateEnabled || !rollbackAvailable || deployRunning || rollbackRunning || Boolean(deployStatus?.inProgress)}
               onClick={() => setRollbackConfirmOpen(true)}
+              title={!webUpdateEnabled ? `ปิดการสั่ง Rollback ผ่านหน้าเว็บชั่วคราว — ใช้ ${manualRollbackCommand}` : undefined}
               className="ent-btn-secondary w-full justify-center"
             >
               <RotateCcw className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />

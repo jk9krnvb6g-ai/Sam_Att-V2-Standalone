@@ -16,6 +16,7 @@ import { isAutomatedTestRuntime, loadConfig } from '../../config/env.ts';
 import { dbExecute } from '../../database/adapter.ts';
 import { writeAuditLog } from '../audit/service.ts';
 import { sanitizeDeploymentLog } from './githubUpdateCenter.ts';
+import { assertNoReparsePoint, assertPathConfinedInside } from './releasePolicy.ts';
 
 export type PersistentDeployJobType = 'APP_UPDATE' | 'APP_ROLLBACK';
 export type PersistentDeployJobStatus =
@@ -139,6 +140,33 @@ export function getDeployJobsDir(): string {
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
   }
+  assertNoReparsePoint(dir, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+  return dir;
+}
+
+export function resolveWebSubmissionsDir(): string {
+  const custom = process.env.SAM_ATT_WEB_SUBMISSIONS_DIR?.trim();
+  let dir: string;
+  if (custom) {
+    dir = path.resolve(custom);
+  } else {
+    const jobsDir = process.env.SAM_ATT_DEPLOY_JOBS_DIR?.trim();
+    if (jobsDir) {
+      dir = path.join(path.dirname(path.resolve(jobsDir)), 'web_submissions');
+    } else {
+      const cfg = loadConfig();
+      if (!isAutomatedTestRuntime() && (cfg.nodeEnv === 'production' || fs.existsSync(cfg.paths.deploymentsDir))) {
+        const joinFn = /^[A-Za-z]:\\/.test(cfg.paths.deploymentsDir) ? path.win32.join : path.join;
+        dir = joinFn(cfg.paths.deploymentsDir, 'state', 'web_submissions');
+      } else {
+        dir = path.resolve(process.cwd(), 'logs', 'web_submissions');
+      }
+    }
+  }
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  assertNoReparsePoint(dir, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
   return dir;
 }
 
@@ -150,6 +178,7 @@ export function getDeployLockFilePath(): string {
     if (!fs.existsSync(parent)) {
       fs.mkdirSync(parent, { recursive: true });
     }
+    assertNoReparsePoint(parent, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
     return resolved;
   }
   return path.join(getDeployJobsDir(), 'deploy_active.lock');
@@ -166,15 +195,21 @@ function sanitizeSafeJobId(rawId: string): string {
 export function getJobFilePath(jobId: string): string {
   const safeId = sanitizeSafeJobId(jobId);
   const dir = getDeployJobsDir();
-  const candidate = path.resolve(dir, `job_${safeId}.json`);
-  if (!candidate.startsWith(path.resolve(dir) + path.sep)) {
-    throw new Error('PATH_TRAVERSAL_BLOCKED');
-  }
-  return candidate;
+  return assertPathConfinedInside(dir, path.join(dir, `job_${safeId}.json`), 'PATH_TRAVERSAL_BLOCKED');
+}
+
+export function getWebSubmissionJobFilePath(jobId: string): string {
+  const safeId = sanitizeSafeJobId(jobId);
+  const dir = resolveWebSubmissionsDir();
+  return assertPathConfinedInside(dir, path.join(dir, `job_${safeId}.json`), 'PATH_TRAVERSAL_BLOCKED');
 }
 
 export function getLatestJobFilePath(): string {
   return path.join(getDeployJobsDir(), 'latest_job.json');
+}
+
+export function getLatestWebSubmissionJobFilePath(): string {
+  return path.join(resolveWebSubmissionsDir(), 'latest_job.json');
 }
 
 export function generateDeployJobId(prefix = 'appdeploy'): string {
@@ -300,35 +335,91 @@ function normalizeJobFromDisk(raw: Partial<PersistentDeployJob> & Record<string,
   };
 }
 
+export function saveWebSubmissionDeployJob(job: PersistentDeployJob): PersistentDeployJob {
+  const normalized: PersistentDeployJob = {
+    ...job,
+    updatedAt: new Date().toISOString(),
+    errorMessage: job.errorMessage ? sanitizeDeploymentLog(job.errorMessage) : null,
+    logTail: maskLogTail(job.logTail || []),
+  };
+  const filePath = getWebSubmissionJobFilePath(normalized.jobId);
+  atomicWriteJson(filePath, normalized);
+  atomicWriteJson(getLatestWebSubmissionJobFilePath(), normalized);
+  return normalized;
+}
+
 export function readPersistentDeployJob(jobId: string): PersistentDeployJob | null {
   try {
-    const filePath = getJobFilePath(jobId);
-    if (!fs.existsSync(filePath)) return null;
-    const raw = JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '')) as Record<string, unknown>;
-    return normalizeJobFromDisk(raw);
+    const workerFilePath = getJobFilePath(jobId);
+    if (fs.existsSync(workerFilePath)) {
+      assertNoReparsePoint(workerFilePath, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+      const raw = JSON.parse(fs.readFileSync(workerFilePath, 'utf8').replace(/^\uFEFF/, '')) as Record<string, unknown>;
+      return normalizeJobFromDisk(raw);
+    }
+    const webFilePath = getWebSubmissionJobFilePath(jobId);
+    if (fs.existsSync(webFilePath)) {
+      assertNoReparsePoint(webFilePath, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+      const raw = JSON.parse(fs.readFileSync(webFilePath, 'utf8').replace(/^\uFEFF/, '')) as Record<string, unknown>;
+      return normalizeJobFromDisk(raw);
+    }
+    return null;
   } catch {
     return null;
   }
 }
 
 export function readLatestPersistentDeployJob(): PersistentDeployJob | null {
+  let workerLatest: PersistentDeployJob | null = null;
+  let webLatest: PersistentDeployJob | null = null;
+
   try {
     const latestPath = getLatestJobFilePath();
-    if (!fs.existsSync(latestPath)) return null;
-    const raw = JSON.parse(fs.readFileSync(latestPath, 'utf8').replace(/^\uFEFF/, '')) as Record<string, unknown>;
-    const normalized = normalizeJobFromDisk(raw);
-    if (normalized.jobId && normalized.jobId !== 'unknown') {
-      const individual = readPersistentDeployJob(normalized.jobId);
-      if (individual) {
-        return new Date(individual.updatedAt).getTime() >= new Date(normalized.updatedAt).getTime()
-          ? individual
-          : normalized;
+    if (fs.existsSync(latestPath)) {
+      assertNoReparsePoint(latestPath, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+      const raw = JSON.parse(fs.readFileSync(latestPath, 'utf8').replace(/^\uFEFF/, '')) as Record<string, unknown>;
+      const normalized = normalizeJobFromDisk(raw);
+      if (normalized.jobId && normalized.jobId !== 'unknown') {
+        const individual = readPersistentDeployJob(normalized.jobId);
+        if (individual) {
+          workerLatest =
+            new Date(individual.updatedAt).getTime() >= new Date(normalized.updatedAt).getTime()
+              ? individual
+              : normalized;
+        } else {
+          workerLatest = normalized;
+        }
+      } else {
+        workerLatest = normalized;
       }
     }
-    return normalized;
   } catch {
-    return null;
+    workerLatest = null;
   }
+
+  try {
+    const webLatestPath = getLatestWebSubmissionJobFilePath();
+    if (fs.existsSync(webLatestPath)) {
+      assertNoReparsePoint(webLatestPath, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+      const raw = JSON.parse(fs.readFileSync(webLatestPath, 'utf8').replace(/^\uFEFF/, '')) as Record<string, unknown>;
+      const normalized = normalizeJobFromDisk(raw);
+      if (normalized.jobId && normalized.jobId !== 'unknown') {
+        const workerOverride = readPersistentDeployJob(normalized.jobId);
+        webLatest = workerOverride || normalized;
+      } else {
+        webLatest = normalized;
+      }
+    }
+  } catch {
+    webLatest = null;
+  }
+
+  if (workerLatest && webLatest) {
+    if (workerLatest.jobId === webLatest.jobId) return workerLatest;
+    return new Date(workerLatest.updatedAt).getTime() >= new Date(webLatest.updatedAt).getTime()
+      ? workerLatest
+      : webLatest;
+  }
+  return workerLatest || webLatest;
 }
 
 export function createPersistentDeployJob(params: {
@@ -339,6 +430,7 @@ export function createPersistentDeployJob(params: {
   targetCommit?: string | null;
   logFilePath?: string | null;
   pid?: number | null;
+  storageScope?: 'worker' | 'web_submission';
 }): PersistentDeployJob {
   const now = new Date().toISOString();
   const jobId = sanitizeSafeJobId(
@@ -373,7 +465,24 @@ export function createPersistentDeployJob(params: {
     logTail: [],
     steps,
   };
-  return savePersistentDeployJob(job);
+  return params.storageScope === 'web_submission'
+    ? saveWebSubmissionDeployJob(job)
+    : savePersistentDeployJob(job);
+}
+
+export function createWebSubmissionDeployJob(params: {
+  jobId?: string;
+  jobType: PersistentDeployJobType;
+  actorUsername: string;
+  commitBefore?: string | null;
+  targetCommit?: string | null;
+  logFilePath?: string | null;
+  pid?: number | null;
+}): PersistentDeployJob {
+  return createPersistentDeployJob({
+    ...params,
+    storageScope: 'web_submission',
+  });
 }
 
 function isPidAlive(pid: number | null | undefined): boolean {
@@ -773,11 +882,17 @@ export function listAvailableAppSnapshots(snapshotRootDir?: string): AppSnapshot
   if (!fs.existsSync(root)) return [];
 
   try {
+    assertNoReparsePoint(root, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
     const entries = fs.readdirSync(root, { withFileTypes: true });
     const summaries: AppSnapshotSummary[] = [];
     for (const ent of entries) {
-      if (!ent.isDirectory() || !/^app_snapshot_/i.test(ent.name)) continue;
+      if (ent.isSymbolicLink() || !ent.isDirectory() || !/^app_snapshot_/i.test(ent.name)) continue;
       const fullDir = path.join(root, ent.name);
+      try {
+        assertNoReparsePoint(fullDir, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+      } catch {
+        continue;
+      }
       const manifestPath = fs.existsSync(path.join(fullDir, 'snapshot-manifest.json'))
         ? path.join(fullDir, 'snapshot-manifest.json')
         : path.join(fullDir, 'backup-manifest.json');
@@ -786,6 +901,7 @@ export function listAvailableAppSnapshots(snapshotRootDir?: string): AppSnapshot
       let lockfileHash: string | null = null;
       if (fs.existsSync(manifestPath)) {
         try {
+          assertNoReparsePoint(manifestPath, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
           const m = JSON.parse(fs.readFileSync(manifestPath, 'utf8').replace(/^\uFEFF/, '')) as Record<string, unknown>;
           commitBefore = m.commitBefore
             ? String(m.commitBefore)
@@ -823,6 +939,12 @@ export function listAvailableAppSnapshots(snapshotRootDir?: string): AppSnapshot
   }
 }
 
+function getWebHistorySyncedMarkerPath(jobId: string): string {
+  const safeId = sanitizeSafeJobId(jobId);
+  const dir = resolveWebSubmissionsDir();
+  return assertPathConfinedInside(dir, path.join(dir, `history_synced_${safeId}.json`), 'PATH_TRAVERSAL_BLOCKED');
+}
+
 export async function syncFinishedDiskJobToHistory(actorFallback = 'admin'): Promise<PersistentDeployJob | null> {
   const latest = readLatestPersistentDeployJob();
   if (!latest) return null;
@@ -833,12 +955,24 @@ export async function syncFinishedDiskJobToHistory(actorFallback = 'admin'): Pro
     latest.status === 'ROLLED_BACK' ||
     latest.status === 'NO_CHANGES';
 
-  if (!isTerminal || latest.historyRecorded) {
-    return latest;
+  let alreadySyncedMarker = false;
+  try {
+    const markerPath = getWebHistorySyncedMarkerPath(latest.jobId);
+    alreadySyncedMarker = fs.existsSync(markerPath);
+  } catch {
+    alreadySyncedMarker = false;
   }
 
-  // ถ้างานจบแล้วและ lock ยังค้างอยู่ (เช่น โปรเซสเดิมถูกหยุดระหว่าง Deploy) ให้ปลด lock อย่างปลอดภัย
-  releaseDeployLock(latest.jobId);
+  if (!isTerminal || latest.historyRecorded || alreadySyncedMarker) {
+    return alreadySyncedMarker && !latest.historyRecorded ? { ...latest, historyRecorded: true } : latest;
+  }
+
+  // ถ้างานจบแล้วและ lock ยังค้างอยู่ (เช่น โปรเซสเดิมถูกหยุดระหว่าง Deploy) พยายามปลด lock หากสิทธิ์อนุญาต (ไม่พังเมื่อ Worker เป็นเจ้าของ)
+  try {
+    releaseDeployLock(latest.jobId);
+  } catch {
+    // ignore read-only permission on Worker lock dir
+  }
 
   const pkgPath = path.resolve(process.cwd(), 'package.json');
   let releaseVersion = '2.0.0';
@@ -914,8 +1048,20 @@ export async function syncFinishedDiskJobToHistory(actorFallback = 'admin'): Pro
     // อย่าทำให้การอ่าน progress ล้มเหลวถ้าเขียน DB ไม่สำเร็จ
   }
 
-  return savePersistentDeployJob({
-    ...latest,
-    historyRecorded: true,
-  });
+  try {
+    const markerPath = getWebHistorySyncedMarkerPath(latest.jobId);
+    atomicWriteJson(markerPath, { jobId: latest.jobId, syncedAt: new Date().toISOString() });
+  } catch {
+    // ignore
+  }
+
+  // Only update worker job file if writable; otherwise return updated snapshot safely
+  try {
+    if (!fs.existsSync(getJobFilePath(latest.jobId))) {
+      return saveWebSubmissionDeployJob({ ...latest, historyRecorded: true });
+    }
+    return { ...latest, historyRecorded: true };
+  } catch {
+    return { ...latest, historyRecorded: true };
+  }
 }
