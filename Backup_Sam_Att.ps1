@@ -128,6 +128,15 @@ try {
             }
         } catch {}
     }
+    $releaseManifestPath = Join-Path $AppDir "release-manifest.json"
+    if ($commitHash -eq "unknown" -and (Test-Path $releaseManifestPath)) {
+        try {
+            $relManifest = Get-Content $releaseManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($relManifest.commitSha -and $relManifest.commitSha -ne "unknown") {
+                $commitHash = [string]$relManifest.commitSha
+            }
+        } catch {}
+    }
 
     $pkgVersion = "2.0.0"
     $pkgPath = Join-Path $AppDir "package.json"

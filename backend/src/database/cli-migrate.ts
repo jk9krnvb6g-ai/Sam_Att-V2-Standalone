@@ -1,16 +1,18 @@
 import { loadConfig } from '../config/env.ts';
 import {
   inspectMigrationsDetailedReadOnly,
+  reconcileAppliedMigrationsReadOnlyAndRecord,
   runMigrations,
   ensureBaselineSystemCatalog,
   seedDemoSyntheticData,
+  closeDatabaseConnections,
 } from './adapter.ts';
 import { reprocessAttendanceRange } from '../modules/attendance/processor.ts';
 
-function parseApprovedMigrationsArg(argv: string[]): string[] | undefined {
-  const pref = argv.find((a) => a.startsWith('--approved-migrations='));
+function parseCsvArg(argv: string[], prefix: string): string[] | undefined {
+  const pref = argv.find((a) => a.startsWith(prefix));
   if (!pref) return undefined;
-  const raw = pref.slice('--approved-migrations='.length).trim();
+  const raw = pref.slice(prefix.length).trim();
   if (!raw) return [];
   return raw
     .split(',')
@@ -21,11 +23,15 @@ function parseApprovedMigrationsArg(argv: string[]): string[] | undefined {
 async function main() {
   const isCheckOnly = process.argv.includes('--check-only');
   const isVerifySchemaOnly = process.argv.includes('--verify-schema');
-  const approvedFiles = parseApprovedMigrationsArg(process.argv);
+  const isReconcile = process.argv.includes('--reconcile');
+  const isConfirm = process.argv.includes('--confirm');
+  const approvedFiles = parseCsvArg(process.argv, '--approved-migrations=');
+  const reconcileFiles = parseCsvArg(process.argv, '--files=');
 
   if (isCheckOnly) {
     const detailed = await inspectMigrationsDetailedReadOnly();
     console.log(JSON.stringify(detailed));
+    await closeDatabaseConnections();
     if (detailed.checksumMismatches.length > 0) {
       process.exit(2);
     }
@@ -44,8 +50,10 @@ async function main() {
         pendingFiles: detailed.pendingFiles,
         checksumMismatches: detailed.checksumMismatches,
         schemaVerification: detailed.schemaVerification,
+        schemaDrift: detailed.schemaDrift,
       })
     );
+    await closeDatabaseConnections();
     if (
       !detailed.schemaVerification.ok ||
       detailed.checksumMismatches.length > 0 ||
@@ -53,6 +61,30 @@ async function main() {
     ) {
       process.exit(1);
     }
+    process.exit(0);
+  }
+
+  if (isReconcile) {
+    if (!isConfirm) {
+      const preview = await inspectMigrationsDetailedReadOnly();
+      console.log(
+        JSON.stringify({
+          mode: 'RECONCILE_DRY_RUN_PREVIEW',
+          requiresConfirmFlag: true,
+          commandHint: 'npm run db:reconcile -- --confirm',
+          pendingFiles: preview.pendingFiles,
+          schemaDrift: preview.schemaDrift,
+        }, null, 2)
+      );
+      await closeDatabaseConnections();
+      process.exit(preview.pendingFiles.length > 0 ? 1 : 0);
+    }
+    const reconciled = await reconcileAppliedMigrationsReadOnlyAndRecord({
+      confirm: true,
+      targetFiles: reconcileFiles,
+    });
+    console.log('[db:reconcile] Completed:', JSON.stringify(reconciled));
+    await closeDatabaseConnections();
     process.exit(0);
   }
 

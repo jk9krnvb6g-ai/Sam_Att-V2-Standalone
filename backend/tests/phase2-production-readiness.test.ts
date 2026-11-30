@@ -666,17 +666,39 @@ test('Phase 2 Production Readiness & Hotfix Verification Suite (FIX 01 - FIX 08)
     }
   });
 
-  await t.test('10. FINAL WINDOWS-ONLY PRODUCTION STANDARD: Windows-Only CI (Node.js v26.13.1), Selected Node.js Runtime Binding & Fresh Installation Isolated Test Gate', () => {
+  await t.test('10. FINAL WINDOWS-ONLY PRODUCTION STANDARD & SAM-DEV V1.2: Windows-Only CI (Node.js v26.13.1), Safe npm Binding, Pre-TLS npm ci & Least-Privilege NetworkService ACL', () => {
     const installerContent = fs.readFileSync(path.resolve(process.cwd(), 'Install_Sam_Att.ps1'), 'utf8');
     const preflightContent = fs.readFileSync(path.resolve(process.cwd(), 'Preflight_Sam_Att.ps1'), 'utf8');
     const ciYml = fs.readFileSync(path.resolve(process.cwd(), '.github/workflows/ci.yml'), 'utf8');
 
+    // Assert NO .ps1 script uses deprecated npm v11 --scripts-prepend-node-path flag
+    const allPsScripts = [
+      'Install_Sam_Att.ps1',
+      'Preflight_Sam_Att.ps1',
+      'Deploy_Sam_Att.ps1',
+      'Update.ps1',
+      'HealthCheck_Sam_Att.ps1',
+      'Backup_Sam_Att.ps1',
+      'Rollback_Sam_Att.ps1',
+      'Uninstall_Sam_Att.ps1',
+      'scripts/LifecycleLock.ps1',
+      'scripts/UpdateWorker.ps1',
+      'scripts/Register_UpdateWorker.ps1',
+    ];
+    for (const rel of allPsScripts) {
+      const fullPath = path.resolve(process.cwd(), rel);
+      assert.equal(fs.existsSync(fullPath), true, `${rel} must exist`);
+      const text = fs.readFileSync(fullPath, 'utf8');
+      assert.equal(text.includes('--scripts-prepend-node-path'), false, `${rel} must NOT use --scripts-prepend-node-path`);
+      assert.equal(/[^\x00-\x7F]/.test(text), false, `${rel} must remain 100% 7-bit ASCII`);
+    }
+
     // Selected NodeExecutablePath binding & Windows-only CI with Node.js v26.13.1
     assert.ok(
       installerContent.includes('$resolvedNodeDir = Split-Path -Parent $resolvedNodeExe') &&
-        installerContent.includes('--scripts-prepend-node-path=true') &&
-        installerContent.includes('& $resolvedNodeExe --import tsx backend/src/database/cli-preflight.ts'),
-      'Install_Sam_Att.ps1 must bind npm and cli-preflight.ts to the selected $resolvedNodeExe'
+        installerContent.includes('Invoke-NativeCliSafe') &&
+        installerContent.includes('backend/src/database/cli-preflight.ts'),
+      'Install_Sam_Att.ps1 must bind npm and cli-preflight.ts to the selected $resolvedNodeExe safely via $env:PATH and Invoke-NativeCliSafe'
     );
     assert.ok(
       preflightContent.includes('& $resolvedNodeExe --import tsx backend/src/database/cli-preflight.ts --json'),
@@ -689,18 +711,31 @@ test('Phase 2 Production Readiness & Hotfix Verification Suite (FIX 01 - FIX 08)
       '.github/workflows/ci.yml must run exclusively on windows-latest with production Node.js v26.13.1'
     );
 
+    // Step 5 (npm ci + test gate) MUST execute BEFORE Step 6 (TLS generation using --import tsx)
+    const npmCiPos = installerContent.indexOf('node_modules\\tsx');
+    const tlsGenPos = installerContent.indexOf('ensureTlsCertificates');
+    assert.ok(npmCiPos > 0 && tlsGenPos > npmCiPos, 'Install_Sam_Att.ps1 must install node_modules\\tsx (Step 5) before TLS generation (Step 6)');
+
+    // Least-privilege NetworkService default & ACL separation
+    assert.ok(
+      installerContent.includes('$ServiceAccount = "NT AUTHORITY\\NetworkService"') &&
+        installerContent.includes('-AccessLevel "Read"') &&
+        installerContent.includes('-AccessLevel "Modify"'),
+      'Install_Sam_Att.ps1 must default to NT AUTHORITY\\NetworkService with Read/Modify ACL separation'
+    );
+
     // Fresh Installation Test Gate (typecheck + lint + isolated npm test + build + read-only db:preflight)
     assert.ok(
-      installerContent.includes('run lint --scripts-prepend-node-path=true') &&
+      installerContent.includes('Arguments @("run", "lint")') &&
         installerContent.includes('LINT_FAILED'),
-      'Install_Sam_Att.ps1 Step 6 must execute npm run lint and check $LASTEXITCODE'
+      'Install_Sam_Att.ps1 Step 5 must execute npm run lint via Invoke-NativeCliSafe'
     );
     assert.ok(
       installerContent.includes('SAM_ATT_TEST_ISOLATION=true') &&
         installerContent.includes('SAM_ATT_DB_ENGINE=sqlite_sandbox') &&
-        installerContent.includes('test --scripts-prepend-node-path=true') &&
+        installerContent.includes('Arguments @("test")') &&
         installerContent.includes('FRESH_INSTALL_TEST_GATE_FAILED'),
-      'Install_Sam_Att.ps1 Step 6 must run isolated npm test (sqlite_sandbox in TEMP, disconnected from Production MySQL) during FreshInstall'
+      'Install_Sam_Att.ps1 Step 5 must run isolated npm test (sqlite_sandbox in TEMP, disconnected from Production MySQL) during FreshInstall'
     );
   });
 

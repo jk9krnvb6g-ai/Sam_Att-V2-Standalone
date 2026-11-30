@@ -20,6 +20,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { loadConfig } from '../../config/env.ts';
+import { getInstalledReleaseMetadata } from '../../config/release.ts';
 import { dbQuery, dbExecute, dbTransaction } from '../../database/adapter.ts';
 
 let activeOperationInProgress = false;
@@ -341,16 +342,17 @@ export async function ensureBaselineDeploymentWorkspaceInitialized(): Promise<{
   candidateArtifactPath: string;
   candidateArtifactSha256: string;
 }> {
+  const ssotVersion = getInstalledReleaseMetadata().version;
   const baselineArtifact = buildReleaseArtifactFile({
-    releaseVersion: '2.0.0-standalone',
+    releaseVersion: ssotVersion,
     commitSha: '9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b2a1f0e',
-    fileName: 'sam_att_release_2.0.0-standalone.artifact.json',
+    fileName: `sam_att_release_${ssotVersion}.artifact.json`,
   });
 
   const candidateArtifact = buildReleaseArtifactFile({
-    releaseVersion: '2.0.1-standalone',
+    releaseVersion: '2.0.1',
     commitSha: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678',
-    fileName: 'sam_att_release_2.0.1-standalone.artifact.json',
+    fileName: 'sam_att_release_2.0.1.artifact.json',
   });
 
   const currentActive = getActiveReleaseMetadata();
@@ -358,7 +360,7 @@ export async function ensureBaselineDeploymentWorkspaceInitialized(): Promise<{
     installBundleToDirectory(baselineArtifact.bundle, getActiveReleaseDirectory(), 'system_init');
   }
 
-  // หากแถวที่ 1 ใน deployment_history ยังชี้ไปยังพาธจำลอง ให้สร้างไฟล์ Backup จริงของรุ่น 2.0.0-standalone แล้วผูกพาธจริง
+  // หากแถวที่ 1 ใน deployment_history ยังชี้ไปยังพาธจำลอง ให้สร้างไฟล์ Backup จริงของรุ่นปัจจุบัน แล้วผูกพาธจริง
   const row1 = await dbQuery<{ id: number; backup_archive_path: string | null }>(
     'SELECT id, backup_archive_path FROM deployment_history WHERE id = 1 LIMIT 1'
   );
@@ -366,7 +368,7 @@ export async function ensureBaselineDeploymentWorkspaceInitialized(): Promise<{
     const existingPath = row1[0].backup_archive_path;
     if (!existingPath || !fs.existsSync(existingPath)) {
       const realBackup = await createRealSystemBackup({
-        releaseVersion: '2.0.0-standalone',
+        releaseVersion: ssotVersion,
         commitSha: '9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b2a1f0e',
         actorUsername: 'system_init',
       });
@@ -796,7 +798,7 @@ export async function executeStandaloneDeployment(options: {
     // 2. สำรองข้อมูลของรุ่นที่กำลังทำงานอยู่ในปัจจุบันก่อนสลับไปรุ่นใหม่
     const currentActive = getActiveReleaseMetadata();
     const backup = await createRealSystemBackup({
-      releaseVersion: currentActive?.releaseVersion || '2.0.0-standalone',
+      releaseVersion: currentActive?.releaseVersion || getInstalledReleaseMetadata().version,
       commitSha: currentActive?.commitSha || 'HEAD',
       actorUsername: options.actorUsername,
     });

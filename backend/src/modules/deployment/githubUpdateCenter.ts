@@ -15,6 +15,7 @@ import path from 'path';
 import crypto from 'crypto';
 import { execFile } from 'child_process';
 import { loadConfig } from '../../config/env.ts';
+import { getInstalledReleaseMetadata, readPackageJsonVersion } from '../../config/release.ts';
 import type { DetailedMigrationInspection } from '../../database/adapter.ts';
 
 export type UpdateStatus =
@@ -240,18 +241,7 @@ function runGitCmd(args: string[], cwd: string): Promise<{ ok: boolean; stdout: 
 }
 
 export function readPackageVersion(cwd: string = process.cwd()): string {
-  try {
-    const pkgPath = path.join(cwd, 'package.json');
-    if (fs.existsSync(pkgPath)) {
-      const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: string };
-      if (parsed.version && typeof parsed.version === 'string' && parsed.version.trim()) {
-        return parsed.version.trim();
-      }
-    }
-  } catch {
-    // fallback below
-  }
-  return '2.0.0';
+  return readPackageJsonVersion(cwd);
 }
 
 export function isValidCommitSha(value: string | null | undefined): boolean {
@@ -296,19 +286,26 @@ export async function readInstalledVersionInfo(
   ]);
 
   if (!branchRes.ok || !headRes.ok || !isValidCommitSha(headRes.stdout)) {
+    const manifestMeta = getInstalledReleaseMetadata(cwd);
+    const hasVerifiedManifestCommit = manifestMeta.manifestPresent && isValidCommitSha(manifestMeta.commitSha);
     const envCommit = process.env.SAM_ATT_INSTALLED_COMMIT?.trim();
-    const fallbackSha = isValidCommitSha(envCommit) ? envCommit! : null;
+    const fallbackSha = hasVerifiedManifestCommit
+      ? manifestMeta.commitSha
+      : isValidCommitSha(envCommit)
+        ? envCommit!
+        : null;
     return {
-      packageVersion,
+      packageVersion: manifestMeta.version,
       localGitAvailable: false,
       branch: loadConfig().github.branch,
       currentCommit: fallbackSha,
       currentCommitShort: fallbackSha ? fallbackSha.slice(0, 8) : null,
-      installedReleaseTag: null,
+      installedReleaseTag: hasVerifiedManifestCommit ? manifestMeta.releaseId : null,
       workingTreeClean: null,
       dirtyFiles: [],
-      gitWarning:
-        'ไม่พบโฟลเดอร์ .git ในสภาพแวดล้อมปัจจุบัน (ไม่สามารถตรวจสอบ Commit SHA ของเครื่องนี้จาก Git โดยตรงได้)',
+      gitWarning: hasVerifiedManifestCommit
+        ? `อ่านข้อมูลรุ่นที่ติดตั้งจาก release-manifest.json (${manifestMeta.releaseId}) เนื่องจากสภาพแวดล้อม Production ไม่มีโฟลเดอร์ .git`
+        : 'ไม่พบโฟลเดอร์ .git และไม่พบ release-manifest.json ในสภาพแวดล้อมปัจจุบัน (ไม่สามารถตรวจสอบ Commit SHA ของเครื่องนี้ได้)',
     };
   }
 

@@ -8,13 +8,13 @@
 SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 -- 1. Auth & Password Reset Governance (Phase A3 / B5)
-ALTER TABLE users ADD COLUMN must_change_password TINYINT(1) NOT NULL DEFAULT 0;
-ALTER TABLE users ADD COLUMN password_updated_at DATETIME NULL;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password TINYINT(1) NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS password_updated_at DATETIME NULL;
 
 -- 2. Optimistic Locking & Monthly Closing Locks on Attendance (Phase B7 / B8)
-ALTER TABLE attendance ADD COLUMN record_version INT NOT NULL DEFAULT 1;
-ALTER TABLE attendance ADD COLUMN is_locked_period TINYINT(1) NOT NULL DEFAULT 0;
-ALTER TABLE attendance ADD COLUMN late_scan_review_required TINYINT(1) NOT NULL DEFAULT 0;
+ALTER TABLE attendance ADD COLUMN IF NOT EXISTS record_version INT NOT NULL DEFAULT 1;
+ALTER TABLE attendance ADD COLUMN IF NOT EXISTS is_locked_period TINYINT(1) NOT NULL DEFAULT 0;
+ALTER TABLE attendance ADD COLUMN IF NOT EXISTS late_scan_review_required TINYINT(1) NOT NULL DEFAULT 0;
 
 -- 3. Hospital Holiday Calendar (Phase B1: multi-scope holiday rules)
 CREATE TABLE IF NOT EXISTS hospital_holidays (

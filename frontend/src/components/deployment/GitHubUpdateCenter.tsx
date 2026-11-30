@@ -110,8 +110,10 @@ export function GitHubUpdateCenter({
   const [historyPage, setHistoryPage] = useState(1);
   const [historyPageSize, setHistoryPageSize] = useState<PageSizeOption>(10);
 
-  // Safe Update Execution (Application-Only 8 Steps)
+  // Safe Update Execution (Application-Only 8 Steps + Re-Auth)
   const [confirmDeployOpen, setConfirmDeployOpen] = useState(false);
+  const [deployImpactAck, setDeployImpactAck] = useState(false);
+  const [deployConfirmPassword, setDeployConfirmPassword] = useState('');
 
   const [deployProgressOpen, setDeployProgressOpen] = useState(false);
   const [deployRunning, setDeployRunning] = useState(false);
@@ -441,6 +443,17 @@ export function GitHubUpdateCenter({
   }
 
   async function handleExecuteSafeUpdate() {
+    if (!deployImpactAck || !deployConfirmPassword.trim()) {
+      setError({
+        code: 'PASSWORD_CONFIRMATION_REQUIRED',
+        message: 'กรุณายืนยันการรับทราบผลกระทบและกรอกรหัสผ่าน ADMIN ก่อนเริ่มอัปเดต',
+      });
+      return;
+    }
+    const submittedPassword = deployConfirmPassword;
+    const submittedImpactAck = deployImpactAck;
+    setDeployConfirmPassword('');
+    setDeployImpactAck(false);
     setConfirmDeployOpen(false);
     setError(null);
     setNotice(null);
@@ -458,7 +471,11 @@ export function GitHubUpdateCenter({
     try {
       const res = await apiRequest<any>('/deployment/run-bat', {
         method: 'POST',
-        body: JSON.stringify({ confirmRun: true }),
+        body: JSON.stringify({
+          confirmRun: true,
+          confirmPassword: submittedPassword,
+          impactAcknowledged: submittedImpactAck,
+        }),
       });
 
       if (res.detached || res.status === 'RUNNING') {
@@ -1365,24 +1382,58 @@ export function GitHubUpdateCenter({
         )}
       </SlideOverDrawer>
 
-      {/* ConfirmDialog ก่อนอัปเดต Application */}
+      {/* ConfirmDialog ก่อนอัปเดต Application พร้อม Re-Auth */}
       <ConfirmDialog
         open={confirmDeployOpen}
-        onCancel={() => setConfirmDeployOpen(false)}
+        onCancel={() => {
+          setConfirmDeployOpen(false);
+          setDeployConfirmPassword('');
+          setDeployImpactAck(false);
+        }}
         onConfirm={handleExecuteSafeUpdate}
         title="ยืนยันการอัปเดตระบบ Sam_Att (Application Only)"
         description="ระบบจะสำรอง Application Snapshot (dist/ และ config) นอก Git Repo ก่อนดึงโค้ดล่าสุด ตรวจสอบ TypeScript + Build และรีสตาร์ทเฉพาะ Sam_Att โดยไม่แตะต้องฐานข้อมูล MySQL หรือไฟล์ .env"
         confirmLabel="ยืนยันอัปเดตระบบทันที"
         loading={deployRunning}
+        confirmDisabled={!deployImpactAck || !deployConfirmPassword.trim()}
       >
-        <div className="p-4 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] space-y-2 text-[13px] text-[#292638]">
-          <div className="font-bold text-[#4E3978]">ขั้นตอน Application-Only 8 ขั้นตอน:</div>
-          <ul className="list-disc pl-5 space-y-1 text-[#5B556B]">
-            <li>ตรวจความพร้อมและยืนยันว่าไม่มี Database Migration ค้างอยู่</li>
-            <li>สำรอง Application Snapshot ไว้นอก Git Repo ก่อน git pull</li>
-            <li>ตรวจสอบ lockfile (ข้าม npm ci หากไม่เปลี่ยน) · Typecheck · Build</li>
-            <li>รีสตาร์ทเฉพาะเซอร์วิส Sam_Att บนพอร์ต 4101 โดยไม่กระทบ Procurement และไม่รัน iisreset</li>
-          </ul>
+        <div className="space-y-3 text-[13px] text-[#292638]">
+          <div className="p-4 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] space-y-2">
+            <div className="font-bold text-[#4E3978]">ขั้นตอน Application-Only 8 ขั้นตอน:</div>
+            <ul className="list-disc pl-5 space-y-1 text-[#5B556B]">
+              <li>ตรวจความพร้อมและยืนยันว่าไม่มี Database Migration ค้างอยู่</li>
+              <li>สำรอง Application Snapshot ไว้นอก Git Repo ก่อน git pull</li>
+              <li>ตรวจสอบ lockfile (ข้าม npm ci หากไม่เปลี่ยน) · Typecheck · Build</li>
+              <li>รีสตาร์ทเฉพาะเซอร์วิส Sam_Att บนพอร์ต 4101 โดยไม่กระทบ Procurement และไม่รัน iisreset</li>
+            </ul>
+          </div>
+
+          <label className="flex items-start gap-2.5 p-3 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={deployImpactAck}
+              onChange={(e) => setDeployImpactAck(e.target.checked)}
+              className="mt-1 h-4 w-4 rounded border-[#C7B8E8] text-[#8066B5]"
+            />
+            <span className="text-[12.5px] leading-relaxed text-[#292638]">
+              ข้าพเจ้ารับทราบว่าบริการ Sam_Att บนพอร์ต 4101 จะรีสตาร์ทชั่วคราว และฐานข้อมูลจะไม่ถูกแก้ไข
+            </span>
+          </label>
+
+          <div className="space-y-1">
+            <label htmlFor="gh-deploy-confirm-password" className="ent-label">
+              รหัสผ่านบัญชี ADMIN ปัจจุบัน (Re-Authentication)
+            </label>
+            <input
+              id="gh-deploy-confirm-password"
+              type="password"
+              autoComplete="current-password"
+              value={deployConfirmPassword}
+              onChange={(e) => setDeployConfirmPassword(e.target.value)}
+              placeholder="กรอกรหัสผ่าน ADMIN เพื่อยืนยันคำสั่งอัปเดต"
+              className="ent-input w-full text-[13px]"
+            />
+          </div>
         </div>
       </ConfirmDialog>
 

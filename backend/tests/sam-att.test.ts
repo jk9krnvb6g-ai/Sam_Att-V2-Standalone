@@ -1116,7 +1116,7 @@ describe('Sam_Att V2 Standalone — Full Verification Matrix (Phase 0 to Phase 6
 
     // 4. Deploy real artifact 2.0.2-standalone -> verifies Staging, Backup creation, Active Release switch, and Version change
     const beforeMeta = getActiveReleaseMetadata();
-    assert.equal(beforeMeta?.releaseVersion, '2.0.0-standalone');
+    assert.equal(beforeMeta?.releaseVersion, '2.0.0');
 
     const goodApprove = await apiCall('/api/Sam_Att/deployment/approve', {
       method: 'POST',
@@ -1189,7 +1189,7 @@ describe('Sam_Att V2 Standalone — Full Verification Matrix (Phase 0 to Phase 6
     assert.equal(afterFailedRestoreSchedule[0].cron_time, '05:55', 'Pre-restore safety recovery must restore mutated state on midway error');
     assert.equal(getActiveReleaseMetadata()?.releaseVersion, '2.0.2-standalone');
 
-    // Now execute real Rollback to goodApprove's backup (which backed up 2.0.0-standalone and cron_time = '00:00')
+    // Now execute real Rollback to goodApprove's backup (which backed up 2.0.0 and cron_time = '00:00')
     const rollbackRes = await apiCall('/api/Sam_Att/deployment/rollback', {
       method: 'POST',
       token: adminToken,
@@ -1200,8 +1200,8 @@ describe('Sam_Att V2 Standalone — Full Verification Matrix (Phase 0 to Phase 6
     });
     assert.equal(rollbackRes.status, 200);
     assert.equal(rollbackRes.data.status, 'SUCCESS');
-    assert.equal(rollbackRes.data.targetVersion, '2.0.0-standalone');
-    assert.equal(getActiveReleaseMetadata()?.releaseVersion, '2.0.0-standalone', 'Active release version must roll back to 2.0.0-standalone');
+    assert.equal(rollbackRes.data.targetVersion, '2.0.0');
+    assert.equal(getActiveReleaseMetadata()?.releaseVersion, '2.0.0', 'Active release version must roll back to 2.0.0');
 
     const restoredSchedule = await dbQuery<{ cron_time: string }>('SELECT cron_time FROM sync_schedules WHERE id = 1');
     assert.equal(restoredSchedule[0].cron_time, '00:00', 'Database table sync_schedules must be restored to 00:00 from backup');
@@ -2168,7 +2168,7 @@ describe('Sam_Att V2 Standalone — Full Verification Matrix (Phase 0 to Phase 6
     const noUpdateDeploy = await apiCall('/api/Sam_Att/deployment/run-bat', {
       method: 'POST',
       token,
-      body: { confirmRun: true },
+      body: { confirmRun: true, confirmPassword: 'Admin@SamAtt2026', impactAcknowledged: true },
     });
     assert.equal(noUpdateDeploy.status, 409);
     assert.equal(noUpdateDeploy.data.error, 'NO_UPDATE_AVAILABLE');
@@ -2192,7 +2192,7 @@ describe('Sam_Att V2 Standalone — Full Verification Matrix (Phase 0 to Phase 6
       const adminDeploy = await apiCall('/api/Sam_Att/deployment/run-bat', {
         method: 'POST',
         token,
-        body: { confirmRun: true },
+        body: { confirmRun: true, confirmPassword: 'Admin@SamAtt2026', impactAcknowledged: true },
       });
       assert.equal(adminDeploy.status, 200);
       assert.equal(adminDeploy.data.status, 'SUCCESS');

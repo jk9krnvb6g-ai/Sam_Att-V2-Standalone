@@ -397,7 +397,7 @@ test('Safe Deployment & Database Migration Governance Suite (18 Scenarios)', asy
         const noUpdateRes = await apiCall('/api/Sam_Att/deployment/run-bat', {
           method: 'POST',
           token: adminToken,
-          body: { confirmRun: true },
+          body: { confirmRun: true, confirmPassword: ADMIN_PASS, impactAcknowledged: true },
         });
         assert.equal(noUpdateRes.status, 409);
         assert.equal(noUpdateRes.data.error, 'NO_UPDATE_AVAILABLE');
@@ -417,7 +417,7 @@ test('Safe Deployment & Database Migration Governance Suite (18 Scenarios)', asy
           const lockedRes = await apiCall('/api/Sam_Att/deployment/run-bat', {
             method: 'POST',
             token: adminToken,
-            body: { confirmRun: true },
+            body: { confirmRun: true, confirmPassword: ADMIN_PASS, impactAcknowledged: true },
           });
           assert.equal(lockedRes.status, 409);
           assert.equal(lockedRes.data.error, 'DEPLOYMENT_ALREADY_IN_PROGRESS');
@@ -429,7 +429,7 @@ test('Safe Deployment & Database Migration Governance Suite (18 Scenarios)', asy
         const deployRes = await apiCall('/api/Sam_Att/deployment/run-bat', {
           method: 'POST',
           token: adminToken,
-          body: { confirmRun: true },
+          body: { confirmRun: true, confirmPassword: ADMIN_PASS, impactAcknowledged: true },
         });
         assert.equal(deployRes.status, 200);
         assert.equal(deployRes.data.status, 'SUCCESS');
@@ -444,7 +444,12 @@ test('Safe Deployment & Database Migration Governance Suite (18 Scenarios)', asy
         const badSnapRollback = await apiCall('/api/Sam_Att/deployment/rollback-app', {
           method: 'POST',
           token: adminToken,
-          body: { confirmRollback: true, snapshotDir: 'C:\\Windows\\System32' },
+          body: {
+            confirmRollback: true,
+            snapshotDir: 'C:\\Windows\\System32',
+            confirmPassword: ADMIN_PASS,
+            impactAcknowledged: true,
+          },
         });
         assert.equal(badSnapRollback.status, 400);
         assert.equal(badSnapRollback.data.error, 'INVALID_SNAPSHOT_DIR');
@@ -452,7 +457,12 @@ test('Safe Deployment & Database Migration Governance Suite (18 Scenarios)', asy
         const okRollback = await apiCall('/api/Sam_Att/deployment/rollback-app', {
           method: 'POST',
           token: adminToken,
-          body: { confirmRollback: true, snapshotDir: sampleSnapDir },
+          body: {
+            confirmRollback: true,
+            snapshotDir: sampleSnapDir,
+            confirmPassword: ADMIN_PASS,
+            impactAcknowledged: true,
+          },
         });
         assert.equal(okRollback.status, 200);
         assert.equal(okRollback.data.status, 'SUCCESS');

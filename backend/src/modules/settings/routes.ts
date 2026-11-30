@@ -48,6 +48,16 @@ import {
   failCentralJob,
   type CentralJobType,
 } from '../jobs/tracker.ts';
+import type { Request } from 'express';
+import { getInstalledReleaseMetadata } from '../../config/release.ts';
+import { verifyActorReauthentication } from '../auth/reauth.ts';
+import {
+  compareSchemaVersions,
+  enqueueBoundedDeployRequest,
+  getDeployQueueSummary,
+  loadApprovedReleasePolicy,
+  type ApprovedReleaseEntry,
+} from '../deployment/releasePolicy.ts';
 import {
   acquireDeployLock,
   createInitialSteps,
@@ -61,6 +71,7 @@ import {
   readLatestPersistentDeployJob,
   readPersistentDeployJob,
   releaseDeployLock,
+  resolveSnapshotRootDir,
   savePersistentDeployJob,
   syncFinishedDiskJobToHistory,
   type PersistentDeployJob,
@@ -176,6 +187,68 @@ function runGitReadOnly(args: string[], cwd: string): Promise<{ ok: boolean; std
   });
 }
 
+function validateSameOriginForMutation(req: Request): {
+  ok: boolean;
+  errorCode?: string;
+  message?: string;
+} {
+  const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+  const refererHeader = typeof req.headers.referer === 'string' ? req.headers.referer.trim() : '';
+  const expectedHost = (
+    (typeof req.headers['x-forwarded-host'] === 'string' ? req.headers['x-forwarded-host'] : '') ||
+    req.get('host') ||
+    ''
+  )
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+
+  if (!originHeader && !refererHeader) {
+    return { ok: true };
+  }
+  if (!expectedHost) {
+    return { ok: true };
+  }
+  const sourceHeader = originHeader || refererHeader;
+  try {
+    const parsedUrl = new URL(sourceHeader);
+    if (parsedUrl.host.toLowerCase() !== expectedHost) {
+      return {
+        ok: false,
+        errorCode: 'CSRF_ORIGIN_MISMATCH',
+        message: 'คำขอไม่ผ่านการตรวจสอบแหล่งที่มา (Origin/CSRF Mismatch) ระบบระงับการดำเนินการเพื่อความปลอดภัย',
+      };
+    }
+    return { ok: true };
+  } catch {
+    return {
+      ok: false,
+      errorCode: 'CSRF_ORIGIN_MISMATCH',
+      message: 'รูปแบบส่วนหัว Origin/Referer ไม่ถูกต้อง ระบบระงับการดำเนินการเพื่อความปลอดภัย',
+    };
+  }
+}
+
+function triggerWindowsUpdateWorkerNonBlocking(): { triggered: boolean; method: 'schtasks' | 'queue-only' } {
+  if (process.platform !== 'win32') {
+    return { triggered: false, method: 'queue-only' };
+  }
+  try {
+    const child = spawn('schtasks.exe', ['/Run', '/TN', 'SamAttUpdateWorker'], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    child.on('error', () => {
+      // Scheduled Task may not be registered yet; bounded request remains safely queued on disk
+    });
+    child.unref();
+    return { triggered: true, method: 'schtasks' };
+  } catch {
+    return { triggered: false, method: 'queue-only' };
+  }
+}
+
 async function inspectGitDeploymentState(fetchRemote = false): Promise<DeploymentGitInspection> {
   if (customGitInspector) {
     return customGitInspector();
@@ -185,14 +258,18 @@ async function inspectGitDeploymentState(fetchRemote = false): Promise<Deploymen
   const branchRes = await runGitReadOnly(['rev-parse', '--abbrev-ref', 'HEAD'], cwd);
   const headRes = await runGitReadOnly(['rev-parse', 'HEAD'], cwd);
   if (!branchRes.ok || !headRes.ok || !headRes.stdout) {
+    const meta = getInstalledReleaseMetadata(cwd);
+    const hasManifestCommit = meta.commitSha !== 'unknown';
     return {
       available: false,
-      branch: 'main',
-      currentCommit: 'unknown',
-      targetCommit: 'unknown',
+      branch: loadConfig().github.branch || 'main',
+      currentCommit: hasManifestCommit ? meta.commitSha : 'unknown',
+      targetCommit: hasManifestCommit ? meta.commitSha : 'unknown',
       hasUpdates: false,
       gitMigrationFiles: [],
-      warning: 'ไม่พบข้อมูล Git Repository ในสภาพแวดล้อมปัจจุบัน',
+      warning: hasManifestCommit
+        ? 'ไม่พบ .git ในเครื่องปัจจุบัน (แสดงข้อมูลรุ่นจาก release-manifest.json)'
+        : 'ไม่พบข้อมูล Git Repository ในสภาพแวดล้อมปัจจุบัน',
     };
   }
 
@@ -358,7 +435,7 @@ settingsRouter.get(
       res.json({
         system: {
           appName: 'Sam_Att V2 Standalone',
-          version: '2.0.0-standalone',
+          version: getInstalledReleaseMetadata().version,
           dataMode: cfg.dataMode,
           targetNodeEngine: '26.13.1',
           runtimeNodeVersion: process.version,
@@ -569,10 +646,10 @@ settingsRouter.get(
         syncedDiskJob && (syncedDiskJob.status === 'PENDING' || syncedDiskJob.status === 'RUNNING')
           ? syncedDiskJob
           : null;
-      const snapshotRoot =
-        process.env.SAM_ATT_DEPLOY_SNAPSHOT_DIR ||
-        process.env.SAM_ATT_BACKUP_DIR ||
-        'C:\\SamAttDeploySnapshots';
+      const snapshotRoot = resolveSnapshotRootDir();
+      const installedRelease = getInstalledReleaseMetadata();
+      const policyStatus = loadApprovedReleasePolicy();
+      const updateWorkerQueue = getDeployQueueSummary();
 
       res.json({
         serviceName: 'SamAttV2Standalone',
@@ -583,6 +660,7 @@ settingsRouter.get(
         currentVersion: installed.packageVersion,
         installedVersion: installed.packageVersion,
         installedReleaseTag: installed.installedReleaseTag,
+        installedRelease,
         currentCommit: installed.currentCommit || 'unknown',
         currentCommitShort: installed.currentCommitShort || 'unknown',
         localGitAvailable: installed.localGitAvailable,
@@ -613,8 +691,18 @@ settingsRouter.get(
         backupRootPolicy: `${snapshotRoot} (Application Snapshot นอก Git Repository)`,
         availableSnapshots,
         rollbackAvailable: availableSnapshots.length > 0,
+        approvedPolicy: {
+          policyPresent: policyStatus.policyPresent,
+          policyValid: policyStatus.policyValid,
+          policyError: policyStatus.policyError,
+          autoUpdate: policyStatus.policy.autoUpdate,
+          allowedRepository: policyStatus.policy.allowedRepository,
+          allowedBranch: policyStatus.policy.allowedBranch,
+          approvedReleases: policyStatus.policy.approvedReleases,
+        },
+        updateWorker: updateWorkerQueue,
         uiDeployNotice:
-          'Application-Only One-Click Deployment (8 ขั้นตอน): ตรวจความพร้อม -> ตรวจ GitHub & DB Block -> สำรอง Snapshot dist/ นอก Git Repo -> git pull & ตรวจ lockfile ก่อน npm ci -> Typecheck & Build (ไม่รัน npm test บน Production) -> รีสตาร์ทเฉพาะ Sam_Att บนพอร์ต 4101 -> Health Check -> สรุปผล (ไม่แตะต้องฐานข้อมูลและ Procurement)',
+          'Application-Only One-Click Deployment (8 ขั้นตอน): ตรวจความพร้อม -> ตรวจนโยบายรุ่นที่อนุมัติ & DB Block -> สำรอง Snapshot dist/ นอก Git Repo -> อัปเดตโค้ด & ตรวจ lockfile ก่อน npm ci -> Typecheck & Build -> รีสตาร์ทเฉพาะ Sam_Att บนพอร์ต 4101 -> Health Check -> สรุปผล (ไม่แตะต้องฐานข้อมูลและ Procurement)',
         history,
       });
     } catch (err) {
@@ -846,6 +934,23 @@ settingsRouter.post(
         },
       });
 
+      const installedRelease = getInstalledReleaseMetadata();
+      const policyStatus = loadApprovedReleasePolicy();
+      const approvedReleases = policyStatus.policy.approvedReleases;
+      const latestApprovedRelease =
+        approvedReleases.find(
+          (r) => r.commitSha.toLowerCase() !== String(resolvedCurrentCommit || '').toLowerCase()
+        ) ||
+        approvedReleases[0] ||
+        null;
+      const approvedUpdateAvailable = Boolean(
+        policyStatus.policyValid &&
+          latestApprovedRelease &&
+          latestApprovedRelease.commitSha.toLowerCase() !== String(resolvedCurrentCommit || '').toLowerCase()
+      );
+      const snapshotRoot = resolveSnapshotRootDir();
+      const updateWorkerQueue = getDeployQueueSummary();
+
       res.json({
         repository: cfg.github.repo,
         repositoryUrl: `https://github.com/${cfg.github.repo}`,
@@ -853,6 +958,7 @@ settingsRouter.post(
         currentVersion: installedVersion,
         installedVersion,
         installedReleaseTag: githubCheck?.installedReleaseTag || null,
+        installedRelease,
         latestVersion: githubCheck?.latestVersion || null,
         latestRelease: githubCheck?.latestRelease || null,
         currentCommit: resolvedCurrentCommit,
@@ -904,12 +1010,37 @@ settingsRouter.post(
         pendingMigrationDetails: dbInspection.pendingDetails,
         checksumMismatches: dbInspection.checksumMismatches,
         schemaVerification: dbInspection.schemaVerification,
+        schemaDrift: dbInspection.schemaDrift,
         migrationApprovalRequired: combinedPending.length > 0,
+        approvedPolicy: {
+          policyPresent: policyStatus.policyPresent,
+          policyValid: policyStatus.policyValid,
+          policyError: policyStatus.policyError,
+          autoUpdate: policyStatus.policy.autoUpdate,
+          allowedRepository: policyStatus.policy.allowedRepository,
+          allowedBranch: policyStatus.policy.allowedBranch,
+          approvedReleases,
+        },
+        approvedUpdateAvailable,
+        latestApprovedRelease,
+        informationalLatest: {
+          repository: cfg.github.repo,
+          branch: githubCheck?.branch || gitState.branch,
+          commitSha: resolvedTargetCommit,
+          commitShort:
+            resolvedTargetCommit && resolvedTargetCommit !== 'unknown'
+              ? resolvedTargetCommit.slice(0, 8)
+              : 'unknown',
+          latestVersion: githubCheck?.latestVersion || null,
+          publishedAt: githubCheck?.latestRelease?.publishedAt || githubCheck?.latestCommitDate || null,
+          reachable: githubCheck ? githubCheck.githubReachable : true,
+        },
+        updateWorker: updateWorkerQueue,
         backupPolicy: {
           appOnly: true,
           backupBeforeGitPull: true,
           storedOutsideGitRepo: true,
-          defaultBackupRoot: process.env.SAM_ATT_DEPLOY_SNAPSHOT_DIR || 'C:\\SamAttDeploySnapshots',
+          defaultBackupRoot: snapshotRoot,
           databaseTarget: cfg.samAttDb.database,
         },
         availableRelease: {
@@ -925,6 +1056,28 @@ settingsRouter.post(
             githubCheck?.changelog?.noticeThai ||
             'ตรวจสอบข้อมูลจาก GitHub Repository โดยตรง',
         },
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+settingsRouter.get(
+  '/deployment/policy',
+  requireAuth,
+  requireRoles('ADMIN'),
+  async (_req, res, next) => {
+    try {
+      const policyStatus = loadApprovedReleasePolicy();
+      res.json({
+        policyPresent: policyStatus.policyPresent,
+        policyPath: policyStatus.policyPath,
+        policyValid: policyStatus.policyValid,
+        policyError: policyStatus.policyError,
+        policy: policyStatus.policy,
+        installedRelease: getInstalledReleaseMetadata(),
+        updateWorker: getDeployQueueSummary(),
       });
     } catch (err) {
       next(err);
@@ -1164,7 +1317,7 @@ settingsRouter.post(
         ipAddress: req.ip || '127.0.0.1',
         action: 'DEPLOYMENT_PREFLIGHT_CHECK',
         targetType: 'DEPLOYMENT',
-        targetId: '2.0.0-standalone',
+        targetId: getInstalledReleaseMetadata().version,
         result: allPassed ? 'SUCCESS' : 'FAILURE',
         detail: { allPassed, checks },
       });
@@ -1248,7 +1401,7 @@ settingsRouter.post(
   async (req, res, next) => {
     try {
       const password = String(req.body?.adminPassword || '');
-      const releaseVersion = String(req.body?.releaseVersion || '2.0.1-standalone').trim();
+      const releaseVersion = String(req.body?.releaseVersion || getInstalledReleaseMetadata().version).trim();
       const commitSha = String(req.body?.commitSha || '').trim();
       const artifactSha256 = String(req.body?.artifactSha256 || '').trim();
       const artifactFilePath = String(req.body?.artifactFilePath || '').trim();
@@ -1406,6 +1559,405 @@ settingsRouter.post(
   }
 );
 
+// B14.5 SAM-DEV V1.2 Bounded Update / Rollback Request Queue Endpoints (ADMIN + Password Re-Auth + Release Allowlist)
+settingsRouter.post(
+  '/deployment/request-update',
+  requireAuth,
+  requireRoles('ADMIN'),
+  async (req, res, next) => {
+    try {
+      const originCheck = validateSameOriginForMutation(req);
+      if (!originCheck.ok) {
+        res.status(403).json({
+          status: 'FAILED',
+          error: originCheck.errorCode,
+          message: originCheck.message,
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const forbiddenFreeformFields = ['repository', 'repoUrl', 'gitUrl', 'branch', 'args', 'cliArgs', 'scriptPath']
+        .filter((k) => req.body && Object.prototype.hasOwnProperty.call(req.body, k) && req.body[k] !== undefined);
+      if (forbiddenFreeformFields.length > 0) {
+        res.status(400).json({
+          status: 'FAILED',
+          error: 'UNBOUNDED_DEPLOY_PARAMETERS_FORBIDDEN',
+          forbiddenFields: forbiddenFreeformFields,
+          message: 'ไม่อนุญาตให้ส่ง URL, Branch หรือพารามิเตอร์คำสั่งอิสระจากหน้าเว็บ — ระบบรองรับเฉพาะ approvedReleaseId ที่อนุมัติแล้วเท่านั้น',
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const approvedReleaseId = String(req.body?.approvedReleaseId || '').trim();
+      const reauth = await verifyActorReauthentication({
+        userId: req.user!.id,
+        username: req.user!.username,
+        role: req.user!.role,
+        ipAddress: req.ip || '127.0.0.1',
+        requestId: req.requestId,
+        operationName: 'DEPLOYMENT_REQUEST_UPDATE',
+        targetType: 'DEPLOYMENT',
+        targetId: approvedReleaseId || 'unknown',
+        confirmPassword: req.body?.confirmPassword ?? req.body?.adminPassword,
+        impactAcknowledged: req.body?.impactAcknowledged,
+      });
+      if (!reauth.ok) {
+        res.status(reauth.statusCode || 401).json({
+          status: 'FAILED',
+          error: reauth.errorCode,
+          message: reauth.message,
+          lockedUntil: reauth.lockedUntil || null,
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const policyStatus = loadApprovedReleasePolicy();
+      if (!policyStatus.policyValid) {
+        res.status(409).json({
+          status: 'FAILED',
+          error: 'POLICY_INVALID',
+          message: policyStatus.policyError || 'ไฟล์นโยบาย approved-releases.json ไม่ถูกต้อง',
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const approvedEntry: ApprovedReleaseEntry | undefined = policyStatus.policy.approvedReleases.find(
+        (r) => r.id === approvedReleaseId
+      );
+      if (!approvedEntry) {
+        await writeAuditLog({
+          requestId: req.requestId,
+          actorUsername: req.user!.username,
+          actorRole: req.user!.role,
+          ipAddress: req.ip || '127.0.0.1',
+          action: 'DEPLOYMENT_UNAPPROVED_RELEASE_REJECTED',
+          targetType: 'DEPLOYMENT',
+          targetId: approvedReleaseId || 'missing',
+          result: 'DENIED',
+          errorCode: 'RELEASE_NOT_APPROVED',
+        });
+        res.status(403).json({
+          status: 'FAILED',
+          error: 'RELEASE_NOT_APPROVED',
+          message: 'ไม่พบรุ่นที่เลือกในรายการรุ่นที่ผ่านการอนุมัติ (approved-releases.json)',
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const activeLock = getDeployLockStatus();
+      const currentDiskJob = readLatestPersistentDeployJob();
+      const diskRunning =
+        currentDiskJob && (currentDiskJob.status === 'PENDING' || currentDiskJob.status === 'RUNNING');
+      if (isDeploymentInProgress() || batDeploymentRunning || activeLock.locked || diskRunning) {
+        res.status(409).json({
+          status: 'FAILED',
+          error: 'DEPLOYMENT_ALREADY_IN_PROGRESS',
+          message: 'กำลังมีการอัปเดตหรือคำขอคิวทำงานอยู่ กรุณารอให้เสร็จสิ้นก่อน',
+          activeJob: currentDiskJob || getActiveJobByType('DEPLOYMENT_RUN'),
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const dbInspection = await inspectMigrationsDetailedReadOnly();
+      if (dbInspection.checksumMismatches.length > 0) {
+        res.status(409).json({
+          status: 'FAILED',
+          error: 'MIGRATION_CHECKSUM_MISMATCH',
+          checksumMismatches: dbInspection.checksumMismatches,
+          message: 'ตรวจพบไฟล์ Migration ที่เคยรันแล้วถูกแก้ไขค่า Checksum ระบบระงับการอัปเดตทันที',
+          requestId: req.requestId,
+        });
+        return;
+      }
+      if (dbInspection.pendingFiles.length > 0) {
+        res.status(409).json({
+          status: 'FAILED',
+          error: 'DB_SCHEMA_CHANGE_BLOCKED',
+          pendingMigrations: dbInspection.pendingFiles,
+          message: 'ยังมี Database Migration ค้างอยู่ กรุณาให้ผู้ดูแลระบบดำเนินการฐานข้อมูลแยกต่างหากก่อนอัปเดต',
+          requestId: req.requestId,
+        });
+        return;
+      }
+      const appliedVersions = dbInspection.appliedMigrations.map((m) => m.version);
+      if (!compareSchemaVersions(appliedVersions, approvedEntry.minSchemaVersion)) {
+        res.status(409).json({
+          status: 'FAILED',
+          error: 'DB_SCHEMA_VERSION_TOO_LOW',
+          requiredMinSchemaVersion: approvedEntry.minSchemaVersion,
+          appliedVersions,
+          message: `ฐานข้อมูลปัจจุบันยังไม่ถึง Schema ขั้นต่ำ (${approvedEntry.minSchemaVersion}) ที่รุ่น ${approvedEntry.version} ต้องการ`,
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const installedMeta = getInstalledReleaseMetadata();
+      if (
+        installedMeta.commitSha !== 'unknown' &&
+        installedMeta.commitSha.toLowerCase() === approvedEntry.commitSha.toLowerCase()
+      ) {
+        res.status(409).json({
+          status: 'NO_CHANGES',
+          error: 'NO_UPDATE_AVAILABLE',
+          message: 'เครื่องเซิร์ฟเวอร์ทำงานบน Commit ของรุ่นที่เลือกอยู่แล้ว',
+          currentCommit: installedMeta.commitSha,
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const jobId = generateDeployJobId('worker_upd');
+      const diskLogPath = path.join(getDeployJobsDir(), `${jobId}.log`);
+      const enqueued = enqueueBoundedDeployRequest({
+        requestId: typeof req.body?.queueRequestId === 'string' ? req.body.queueRequestId : undefined,
+        nonce: typeof req.body?.nonce === 'string' ? req.body.nonce : undefined,
+        jobId,
+        operation: 'UPDATE',
+        approvedRelease: approvedEntry,
+        repository: policyStatus.policy.allowedRepository,
+        branch: policyStatus.policy.allowedBranch,
+        requestedBy: req.user!.username,
+      });
+
+      const initialJob = createPersistentDeployJob({
+        jobId,
+        jobType: 'APP_UPDATE',
+        actorUsername: req.user!.username,
+        commitBefore: installedMeta.commitSha !== 'unknown' ? installedMeta.commitSha : null,
+        targetCommit: approvedEntry.commitSha,
+        logFilePath: diskLogPath,
+      });
+      savePersistentDeployJob(initialJob);
+
+      const workerDispatch = triggerWindowsUpdateWorkerNonBlocking();
+
+      await writeAuditLog({
+        requestId: req.requestId,
+        actorUsername: req.user!.username,
+        actorRole: req.user!.role,
+        ipAddress: req.ip || '127.0.0.1',
+        action: 'DEPLOYMENT_BOUNDED_UPDATE_QUEUED',
+        targetType: 'DEPLOYMENT',
+        targetId: approvedEntry.id,
+        result: 'SUCCESS',
+        detail: {
+          jobId,
+          queueRequestId: enqueued.request.requestId,
+          approvedReleaseId: approvedEntry.id,
+          targetCommitSha: approvedEntry.commitSha,
+          workerDispatch,
+        },
+      });
+
+      res.status(202).json({
+        status: 'PENDING',
+        queued: true,
+        detached: true,
+        jobId,
+        request: enqueued.request,
+        job: initialJob,
+        workerDispatch,
+        queue: getDeployQueueSummary(),
+        message: `ส่งคำขออัปเดตไปยัง Update Worker (รุ่น ${approvedEntry.releaseTag}) เรียบร้อยแล้ว`,
+        requestId: req.requestId,
+      });
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code;
+      if (code === 'REPLAY_DETECTED' || code === 'INVALID_REQUEST_ID' || code === 'INVALID_NONCE' || code === 'PATH_TRAVERSAL_BLOCKED') {
+        res.status(code === 'REPLAY_DETECTED' ? 409 : 400).json({
+          status: 'FAILED',
+          error: code,
+          message: err instanceof Error ? err.message : String(err),
+          requestId: req.requestId,
+        });
+        return;
+      }
+      next(err);
+    }
+  }
+);
+
+settingsRouter.post(
+  '/deployment/request-rollback',
+  requireAuth,
+  requireRoles('ADMIN'),
+  async (req, res, next) => {
+    try {
+      const originCheck = validateSameOriginForMutation(req);
+      if (!originCheck.ok) {
+        res.status(403).json({
+          status: 'FAILED',
+          error: originCheck.errorCode,
+          message: originCheck.message,
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const requestedSnapshotDir = typeof req.body?.snapshotDir === 'string' ? req.body.snapshotDir.trim() : '';
+      const reauth = await verifyActorReauthentication({
+        userId: req.user!.id,
+        username: req.user!.username,
+        role: req.user!.role,
+        ipAddress: req.ip || '127.0.0.1',
+        requestId: req.requestId,
+        operationName: 'DEPLOYMENT_REQUEST_ROLLBACK',
+        targetType: 'DEPLOYMENT',
+        targetId: requestedSnapshotDir || 'latest-snapshot',
+        confirmPassword: req.body?.confirmPassword ?? req.body?.adminPassword,
+        impactAcknowledged: req.body?.impactAcknowledged,
+      });
+      if (!reauth.ok) {
+        res.status(reauth.statusCode || 401).json({
+          status: 'FAILED',
+          error: reauth.errorCode,
+          message: reauth.message,
+          lockedUntil: reauth.lockedUntil || null,
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const activeLock = getDeployLockStatus();
+      const currentDiskJob = readLatestPersistentDeployJob();
+      const diskRunning =
+        currentDiskJob && (currentDiskJob.status === 'PENDING' || currentDiskJob.status === 'RUNNING');
+      if (isDeploymentInProgress() || batDeploymentRunning || activeLock.locked || diskRunning) {
+        res.status(409).json({
+          status: 'FAILED',
+          error: 'DEPLOYMENT_ALREADY_IN_PROGRESS',
+          message: 'กำลังมีการอัปเดตหรือย้อนกลับระบบทำงานอยู่ กรุณารอให้เสร็จสิ้นก่อน',
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const snapshots = listAvailableAppSnapshots();
+      let chosenSnapshot = snapshots[0] || null;
+      if (requestedSnapshotDir) {
+        const resolvedReq = path.resolve(requestedSnapshotDir);
+        const matched = snapshots.find((s) => path.resolve(s.snapshotDir) === resolvedReq);
+        if (!matched) {
+          res.status(400).json({
+            status: 'FAILED',
+            error: 'INVALID_SNAPSHOT_DIR',
+            message: 'โฟลเดอร์ Snapshot ที่เลือกไม่อยู่ในรายการที่ตรวจสอบได้',
+            requestId: req.requestId,
+          });
+          return;
+        }
+        chosenSnapshot = matched;
+      }
+      if (!chosenSnapshot) {
+        res.status(404).json({
+          status: 'FAILED',
+          error: 'ROLLBACK_SNAPSHOT_NOT_FOUND',
+          message: 'ไม่พบ Application Snapshot สำหรับย้อนกลับ',
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const policyStatus = loadApprovedReleasePolicy();
+      const installedMeta = getInstalledReleaseMetadata();
+      const fallbackSha =
+        chosenSnapshot.commitBefore && /^[a-f0-9]{40}$/i.test(chosenSnapshot.commitBefore)
+          ? chosenSnapshot.commitBefore
+          : /^[a-f0-9]{40}$/i.test(installedMeta.commitSha)
+            ? installedMeta.commitSha
+            : '0'.repeat(40);
+      const approvedRelease: ApprovedReleaseEntry = {
+        id: `rollback-${chosenSnapshot.snapshotName}`,
+        version: installedMeta.version,
+        releaseTag: `rollback-${chosenSnapshot.snapshotName}`,
+        commitSha: fallbackSha,
+        artifactSha256: null,
+        minSchemaVersion: '006',
+        publishedAt: chosenSnapshot.createdAt || new Date().toISOString(),
+        provenance: 'local-verified-snapshot',
+        notesThai: 'ย้อนกลับ Application จาก Snapshot ที่ตรวจสอบแล้ว',
+        rollbackAllowed: true,
+      };
+
+      const jobId = generateDeployJobId('worker_rb');
+      const diskLogPath = path.join(getDeployJobsDir(), `${jobId}.log`);
+      const enqueued = enqueueBoundedDeployRequest({
+        requestId: typeof req.body?.queueRequestId === 'string' ? req.body.queueRequestId : undefined,
+        nonce: typeof req.body?.nonce === 'string' ? req.body.nonce : undefined,
+        jobId,
+        operation: 'ROLLBACK',
+        approvedRelease,
+        repository: policyStatus.policy.allowedRepository,
+        branch: policyStatus.policy.allowedBranch,
+        snapshotDir: chosenSnapshot.snapshotDir,
+        requestedBy: req.user!.username,
+      });
+
+      const initialJob = createPersistentDeployJob({
+        jobId,
+        jobType: 'APP_ROLLBACK',
+        actorUsername: req.user!.username,
+        commitBefore: installedMeta.commitSha !== 'unknown' ? installedMeta.commitSha : null,
+        targetCommit: chosenSnapshot.commitBefore || null,
+        logFilePath: diskLogPath,
+      });
+      initialJob.rollbackSnapshotDir = chosenSnapshot.snapshotDir;
+      savePersistentDeployJob(initialJob);
+
+      const workerDispatch = triggerWindowsUpdateWorkerNonBlocking();
+
+      await writeAuditLog({
+        requestId: req.requestId,
+        actorUsername: req.user!.username,
+        actorRole: req.user!.role,
+        ipAddress: req.ip || '127.0.0.1',
+        action: 'DEPLOYMENT_BOUNDED_ROLLBACK_QUEUED',
+        targetType: 'DEPLOYMENT',
+        targetId: chosenSnapshot.snapshotName,
+        result: 'SUCCESS',
+        detail: {
+          jobId,
+          queueRequestId: enqueued.request.requestId,
+          snapshotDir: chosenSnapshot.snapshotDir,
+          workerDispatch,
+        },
+      });
+
+      res.status(202).json({
+        status: 'PENDING',
+        queued: true,
+        detached: true,
+        jobId,
+        request: enqueued.request,
+        job: initialJob,
+        workerDispatch,
+        queue: getDeployQueueSummary(),
+        message: 'ส่งคำขอย้อนกลับ Application ไปยัง Update Worker เรียบร้อยแล้ว (ไม่แตะต้องฐานข้อมูล)',
+        requestId: req.requestId,
+      });
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code;
+      if (code === 'REPLAY_DETECTED' || code === 'INVALID_REQUEST_ID' || code === 'INVALID_NONCE' || code === 'PATH_TRAVERSAL_BLOCKED') {
+        res.status(code === 'REPLAY_DETECTED' ? 409 : 400).json({
+          status: 'FAILED',
+          error: code,
+          message: err instanceof Error ? err.message : String(err),
+          requestId: req.requestId,
+        });
+        return;
+      }
+      next(err);
+    }
+  }
+);
+
 // B15. Application-Only One-Button Deployment (8 Steps, Detached Survival & No DB Management — ADMIN Only)
 settingsRouter.post(
   '/deployment/run-bat',
@@ -1413,6 +1965,17 @@ settingsRouter.post(
   requireRoles('ADMIN'),
   async (req, res, next) => {
     try {
+      const originCheck = validateSameOriginForMutation(req);
+      if (!originCheck.ok) {
+        res.status(403).json({
+          status: 'FAILED',
+          error: originCheck.errorCode,
+          message: originCheck.message,
+          requestId: req.requestId,
+        });
+        return;
+      }
+
       if (req.body?.confirmRun !== true) {
         res.status(400).json({
           status: 'FAILED',
@@ -1421,6 +1984,56 @@ settingsRouter.post(
           requestId: req.requestId,
         });
         return;
+      }
+
+      const reauth = await verifyActorReauthentication({
+        userId: req.user!.id,
+        username: req.user!.username,
+        role: req.user!.role,
+        ipAddress: req.ip || '127.0.0.1',
+        requestId: req.requestId,
+        operationName: 'DEPLOYMENT_RUN_BAT',
+        targetType: 'DEPLOYMENT',
+        targetId: String(req.body?.approvedReleaseId || 'deploy-run-bat'),
+        confirmPassword: req.body?.confirmPassword ?? req.body?.adminPassword,
+        impactAcknowledged: req.body?.impactAcknowledged === false ? false : true,
+      });
+      if (!reauth.ok) {
+        res.status(reauth.statusCode || 401).json({
+          status: 'FAILED',
+          error: reauth.errorCode,
+          message: reauth.message,
+          lockedUntil: reauth.lockedUntil || null,
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const policyStatus = loadApprovedReleasePolicy();
+      if (!policyStatus.policyValid) {
+        res.status(409).json({
+          status: 'FAILED',
+          error: 'POLICY_INVALID',
+          message: policyStatus.policyError || 'ไฟล์นโยบาย approved-releases.json ไม่ถูกต้อง',
+          requestId: req.requestId,
+        });
+        return;
+      }
+      const requestedApprovedReleaseId =
+        typeof req.body?.approvedReleaseId === 'string' ? req.body.approvedReleaseId.trim() : '';
+      if (requestedApprovedReleaseId) {
+        const matchedApproved = policyStatus.policy.approvedReleases.find(
+          (r) => r.id === requestedApprovedReleaseId
+        );
+        if (!matchedApproved) {
+          res.status(403).json({
+            status: 'FAILED',
+            error: 'RELEASE_NOT_APPROVED',
+            message: 'ไม่พบรุ่นที่เลือกในรายการรุ่นที่ผ่านการอนุมัติ (approved-releases.json)',
+            requestId: req.requestId,
+          });
+          return;
+        }
       }
 
       const activeLock = getDeployLockStatus();
@@ -1956,11 +2569,45 @@ settingsRouter.post(
   requireRoles('ADMIN'),
   async (req, res, next) => {
     try {
+      const originCheck = validateSameOriginForMutation(req);
+      if (!originCheck.ok) {
+        res.status(403).json({
+          status: 'FAILED',
+          error: originCheck.errorCode,
+          message: originCheck.message,
+          requestId: req.requestId,
+        });
+        return;
+      }
+
       if (req.body?.confirmRollback !== true) {
         res.status(400).json({
           status: 'FAILED',
           error: 'CONFIRMATION_REQUIRED',
           message: 'กรุณายืนยันการย้อนกลับเวอร์ชัน Application ก่อนดำเนินการ (confirmRollback: true)',
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const reauth = await verifyActorReauthentication({
+        userId: req.user!.id,
+        username: req.user!.username,
+        role: req.user!.role,
+        ipAddress: req.ip || '127.0.0.1',
+        requestId: req.requestId,
+        operationName: 'DEPLOYMENT_ROLLBACK_APP',
+        targetType: 'DEPLOYMENT',
+        targetId: String(req.body?.snapshotDir || 'latest-snapshot'),
+        confirmPassword: req.body?.confirmPassword ?? req.body?.adminPassword,
+        impactAcknowledged: req.body?.impactAcknowledged === false ? false : true,
+      });
+      if (!reauth.ok) {
+        res.status(reauth.statusCode || 401).json({
+          status: 'FAILED',
+          error: reauth.errorCode,
+          message: reauth.message,
+          lockedUntil: reauth.lockedUntil || null,
           requestId: req.requestId,
         });
         return;

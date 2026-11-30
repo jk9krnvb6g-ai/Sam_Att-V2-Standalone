@@ -49,22 +49,22 @@
 
 ## 2. สรุปผลการทดสอบแยกตามสภาพแวดล้อมจริง (Verification Status)
 
-| รายการตรวจสอบ | สภาพแวดล้อมที่รันจริง | Runtime Version จริง | สถานะ | รายละเอียด |
-| :--- | :--- | :---: | :---: | :--- |
-| **1. `npm ci` + `typecheck` + `lint` + `build`** | GitHub Actions Windows Runner (`Run 46243820480`) & Local Build Container | **Node.js `v26.13.1`** (Windows CI) / `v22.22.0` (Container) | **PASS** | ผ่าน 100% บน Windows Runner (`v26.13.1`) และใน Container |
-| **2. Automated Test Suite (`npm test` — 154 Tests)** | GitHub Actions Windows Runner (`Run 46243820480`) & Local Build Container | **Node.js `v26.13.1`** (Windows CI) / `v22.22.0` (Container) | **PASS** | **154 / 154 Tests Passed (0 Failed)** บน Windows Runner ด้วย Node.js `v26.13.1` จริง |
-| **3. PowerShell 5.1 AST + Atomic Lifecycle Lock + DryRun + HealthCheck** | GitHub Actions Windows Runner (`Run 46243820480` Step 8) | **Windows PowerShell 5.1** | **PASS** | ผ่านครบทุกข้อบน Windows Runner จริง |
-| **4. PowerShell 5.1 Backup & Rollback Canonical Path + Nested + Spaces + 8.3 + Traversal Tests** | แก้ไขใน `Backup_Sam_Att.ps1`, `Rollback_Sam_Att.ps1`, `.github/workflows/ci.yml` และตรวจด้วย `phase2-production-readiness.test.ts` | **Node.js `v22.22.0` (Container)** / รอ Push เพื่อรันซ้ำบน Windows CI (`Node.js v26.13.1`) | **PASS (Local Audit)** / **NOT TESTED on GitHub until pushed** | แก้ไข Root Cause ของ `'hot/package.json'` เรียบร้อยแล้ว พร้อมให้ผู้ดูแลระบบ Push ขึ้น GitHub เพื่อยืนยัน Step 8 บน Windows Runner |
+| รายการตรวจสอบ | สภาพแวดล้อมที่รันจริง | สถานะ | รายละเอียด |
+| :--- | :--- | :---: | :--- |
+| **1. TypeScript `typecheck`, `lint` & Vite `build`** | Linux Build Container (`Node.js v22.22.0`) & Windows CI (`Node.js v26.13.1` เมื่อ Push) | **PASS (Container)** | ตรวจสอบ TypeScript, Vite production bundle และ 7-bit ASCII scripts |
+| **2. Automated Test Suite (`npm test` + `sam-dev-v12-compliance.test.ts`)** | Isolated SQLite Sandbox (`SAM_ATT_TEST_ISOLATION=true`, `NODE_ENV=test`) | **PASS (Container)** | ครอบคลุม 35-Table Preflight, Schema Drift & Reconcile, `release-manifest.json` SSOT, `favicon.ico`, Approved Release Allowlist, Replay/Traversal Guards, CSRF Origin และ Admin Password Re-Auth |
+| **3. PowerShell 5.1 AST, ASCII, `Update.ps1`, `UpdateWorker.ps1`, `Register_UpdateWorker.ps1` & DryRun** | กำหนดใน `.github/workflows/ci.yml` (`windows-latest`, `Node.js v26.13.1`, Windows PowerShell 5.1) | **PENDING LIVE WINDOWS CI RUN** | ต้อง Push ขึ้น GitHub Actions และ/หรือรันขั้นตอนใน `UPGRADE_EXISTING_WINDOWS_SERVER.md` บนเครื่อง `10.2.0.23` เพื่อยืนยันบน Windows จริง |
 
 ---
 
-## 3. รายชื่อไฟล์ที่แก้ไขในรอบนี้ (Files Modified)
+## 3. รายชื่อไฟล์หลักที่เพิ่มและปรับปรุงในรอบ SAM-DEV V1.2 (2026-11-29)
 
-1. `Backup_Sam_Att.ps1` — เปลี่ยน `(Resolve-Path $appSnapDir).Path` เป็น `[System.IO.Path]::GetFullPath((Get-Item -LiteralPath $appSnapDir -Force).FullName).TrimEnd('\', '/')` เพื่อขยาย 8.3 Short Path ให้ตรงกับ `Get-ChildItem.FullName` พร้อมตรวจสอบ Prefix Match และความถูกต้องของ `relativePath`
-2. `Rollback_Sam_Att.ps1` — ใช้ Canonical Root เดียวกันใน `Test-SnapshotIntegrityBeforeStop` พร้อมเพิ่มการตรวจจับและปฏิเสธ Path Traversal (`SNAPSHOT_PATH_TRAVERSAL_REJECTED`), Absolute Path และ Path Escape ก่อนหยุดบริการ
-3. `.github/workflows/ci.yml` — เพิ่มการทดสอบโฟลเดอร์ซ้อน (`nested_dir/sub folder/nested-item.ts`), พาธที่มีช่องว่าง (`MockProd With Spaces`) ภายใต้ `$env:TEMP` (8.3 Short Path), การตรวจสอบค่า `relativePath` ใน Manifest, การทดสอบไฟล์หาย (`SNAPSHOT_FILE_MISSING`), ไฟล์ถูกแก้ไข (`SNAPSHOT_FILE_HASH_MISMATCH`), และ Path Traversal (`../outside_escape.txt` -> `SNAPSHOT_PATH_TRAVERSAL_REJECTED`)
-4. `backend/tests/phase2-production-readiness.test.ts` — เพิ่ม Automated Assertion ตรวจสอบการใช้ `(Get-Item -LiteralPath $appSnapDir -Force).FullName` และการป้องกัน `SNAPSHOT_PATH_TRAVERSAL_REJECTED`
-5. `PHASE2_AUDIT_REPORT.md` & `PHASE2_TEST_REPORT.md` — บันทึก Root Cause (`RUNNER~1` 8 ตัวอักษร vs `runneradmin` 11 ตัวอักษร ทำให้ตัดสตริงคลาดเคลื่อน 3 ตัวอักษรเหลือ `'hot/package.json'`) และผลการแก้ไขตามความจริง
+1. `backend/src/config/release.ts`, `backend/src/app.ts`, `public/favicon.ico`, `index.html` — SSOT Versioning (`2.0.0`), `release-manifest.json` Fallback และ Explicit `favicon.ico` Routes
+2. `backend/src/database/adapter.ts`, `backend/src/database/cli-migrate.ts`, `database/migrations/006_part_b_governance.sql`, `package.json` — 35-Table Core Preflight, MariaDB 006 Idempotency, Schema Drift Detection และ `--reconcile --confirm`
+3. `approved-releases.json`, `backend/src/modules/deployment/releasePolicy.ts`, `backend/src/modules/deployment/jobStore.ts`, `backend/src/modules/settings/routes.ts` — Release Allowlist, Bounded Request Queue, Replay/Path-Traversal Guard, Same-Origin CSRF และ Password Re-Auth
+4. `frontend/src/components/common/SharedComponents.tsx`, `frontend/src/components/deployment/DeploymentUpdateCenter.tsx`, `frontend/src/components/deployment/GitHubUpdateCenter.tsx` — หน้าจอแสดงผล Approved vs Informational Release, Schema Drift Notice และ Dialog ยืนยันรหัสผ่าน + Acknowledgement
+5. `Install_Sam_Att.ps1`, `Deploy_Sam_Att.ps1`, `Backup_Sam_Att.ps1`, `HealthCheck_Sam_Att.ps1`, `Update.ps1`, `scripts/UpdateWorker.ps1`, `scripts/Register_UpdateWorker.ps1`, `.github/workflows/ci.yml` — สคริปต์ Windows PowerShell 5.1 (100% 7-bit ASCII) และ Least-Privilege Scheduled Task
+6. `backend/tests/sam-dev-v12-compliance.test.ts` และชุดทดสอบที่อัปเดตใน `backend/tests/`
 
 
 

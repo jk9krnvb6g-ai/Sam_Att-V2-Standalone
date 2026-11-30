@@ -12,6 +12,7 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { isAutomatedTestRuntime, loadConfig } from '../../config/env.ts';
 import { dbExecute } from '../../database/adapter.ts';
 import { writeAuditLog } from '../audit/service.ts';
 import { sanitizeDeploymentLog } from './githubUpdateCenter.ts';
@@ -123,9 +124,18 @@ export function createInitialSteps(jobType: PersistentDeployJobType = 'APP_UPDAT
 
 export function getDeployJobsDir(): string {
   const custom = process.env.SAM_ATT_DEPLOY_JOBS_DIR?.trim();
-  const dir = custom
-    ? path.resolve(custom)
-    : path.resolve(process.cwd(), 'logs', 'deploy_jobs');
+  let dir: string;
+  if (custom) {
+    dir = path.resolve(custom);
+  } else {
+    const cfg = loadConfig();
+    if (!isAutomatedTestRuntime() && (cfg.nodeEnv === 'production' || fs.existsSync(cfg.paths.deploymentsDir))) {
+      const joinFn = /^[A-Za-z]:\\/.test(cfg.paths.deploymentsDir) ? path.win32.join : path.join;
+      dir = joinFn(cfg.paths.deploymentsDir, 'state', 'deploy_jobs');
+    } else {
+      dir = path.resolve(process.cwd(), 'logs', 'deploy_jobs');
+    }
+  }
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
   }
@@ -741,12 +751,25 @@ export function releaseDeployLock(expectedJobId?: string, expectedPid?: number):
   }
 }
 
+export function resolveSnapshotRootDir(snapshotRootDir?: string): string {
+  const explicit =
+    snapshotRootDir?.trim() ||
+    process.env.SAM_ATT_DEPLOY_SNAPSHOT_DIR?.trim() ||
+    process.env.SAM_ATT_BACKUP_DIR?.trim();
+  if (explicit) {
+    return path.resolve(explicit);
+  }
+  if (process.platform === 'win32') {
+    if (fs.existsSync('D:\\Backups\\Sam_Att')) {
+      return 'D:\\Backups\\Sam_Att';
+    }
+    return 'C:\\SamAttDeploySnapshots';
+  }
+  return path.join(getDeployJobsDir(), '_snapshots');
+}
+
 export function listAvailableAppSnapshots(snapshotRootDir?: string): AppSnapshotSummary[] {
-  const root = path.resolve(
-    snapshotRootDir ||
-      process.env.SAM_ATT_DEPLOY_SNAPSHOT_DIR ||
-      (process.platform === 'win32' ? 'C:\\SamAttDeploySnapshots' : path.join(getDeployJobsDir(), '_snapshots'))
-  );
+  const root = resolveSnapshotRootDir(snapshotRootDir);
   if (!fs.existsSync(root)) return [];
 
   try {
@@ -755,14 +778,20 @@ export function listAvailableAppSnapshots(snapshotRootDir?: string): AppSnapshot
     for (const ent of entries) {
       if (!ent.isDirectory() || !/^app_snapshot_/i.test(ent.name)) continue;
       const fullDir = path.join(root, ent.name);
-      const manifestPath = path.join(fullDir, 'snapshot-manifest.json');
+      const manifestPath = fs.existsSync(path.join(fullDir, 'snapshot-manifest.json'))
+        ? path.join(fullDir, 'snapshot-manifest.json')
+        : path.join(fullDir, 'backup-manifest.json');
       let commitBefore: string | null = null;
       let createdAt: string | null = null;
       let lockfileHash: string | null = null;
       if (fs.existsSync(manifestPath)) {
         try {
           const m = JSON.parse(fs.readFileSync(manifestPath, 'utf8').replace(/^\uFEFF/, '')) as Record<string, unknown>;
-          commitBefore = m.commitBefore ? String(m.commitBefore) : null;
+          commitBefore = m.commitBefore
+            ? String(m.commitBefore)
+            : m.commitHash
+              ? String(m.commitHash)
+              : null;
           createdAt = m.createdAt ? String(m.createdAt) : null;
           lockfileHash = m.lockfileHash ? String(m.lockfileHash) : null;
         } catch {
@@ -776,7 +805,9 @@ export function listAvailableAppSnapshots(snapshotRootDir?: string): AppSnapshot
           createdAt = null;
         }
       }
-      const hasDist = fs.existsSync(path.join(fullDir, 'dist', 'index.html'));
+      const hasDist =
+        fs.existsSync(path.join(fullDir, 'dist', 'index.html')) ||
+        fs.existsSync(path.join(fullDir, 'AppSnapshot', 'dist', 'index.html'));
       summaries.push({
         snapshotName: ent.name,
         snapshotDir: fullDir,

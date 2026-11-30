@@ -2431,8 +2431,8 @@ function AdminUsersAndAuditViews({
             value:
               currentCommitSha && currentCommitSha !== 'unknown'
                 ? currentCommitSha.slice(0, 8)
-                : deployStatus?.currentVersion || '2.0.0-standalone',
-            subtext: `พอร์ต HTTPS ${deployStatus?.httpsPort || 4101} · ${deployStatus?.currentVersion || '2.0.0-standalone'}`,
+                : deployStatus?.currentVersion || '2.0.0',
+            subtext: `พอร์ต HTTPS ${deployStatus?.httpsPort || 4101} · ${deployStatus?.currentVersion || '2.0.0'}`,
             tone: 'primary',
           },
           {

@@ -859,7 +859,7 @@ test('Update Center Loop Protection & GitHub Rate Limit Guard (18 Scenarios)', a
         const blocked = await apiCall('/api/Sam_Att/deployment/run-bat', {
           method: 'POST',
           token: adminToken,
-          body: { confirmRun: true },
+          body: { confirmRun: true, confirmPassword: 'Admin@SamAtt2026', impactAcknowledged: true },
         });
         assert.equal(blocked.status, 409);
         assert.equal(blocked.data.error, 'DB_SCHEMA_CHANGE_BLOCKED');
@@ -891,7 +891,7 @@ test('Update Center Loop Protection & GitHub Rate Limit Guard (18 Scenarios)', a
         const upToDateBlock = await apiCall('/api/Sam_Att/deployment/run-bat', {
           method: 'POST',
           token: adminToken,
-          body: { confirmRun: true },
+          body: { confirmRun: true, confirmPassword: 'Admin@SamAtt2026', impactAcknowledged: true },
         });
         assert.equal(upToDateBlock.status, 409);
         assert.equal(upToDateBlock.data.error, 'NO_UPDATE_AVAILABLE');
@@ -908,7 +908,7 @@ test('Update Center Loop Protection & GitHub Rate Limit Guard (18 Scenarios)', a
         const okDeploy = await apiCall('/api/Sam_Att/deployment/run-bat', {
           method: 'POST',
           token: adminToken,
-          body: { confirmRun: true },
+          body: { confirmRun: true, confirmPassword: 'Admin@SamAtt2026', impactAcknowledged: true },
         });
         assert.equal(okDeploy.status, 200);
         assert.equal(okDeploy.data.status, 'SUCCESS');

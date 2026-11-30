@@ -1214,6 +1214,7 @@ export function ConfirmDialog({
   cancelLabel = 'ยกเลิก',
   variant = 'primary',
   loading = false,
+  confirmDisabled = false,
   onConfirm,
   onCancel,
   children,
@@ -1225,6 +1226,7 @@ export function ConfirmDialog({
   cancelLabel?: string;
   variant?: 'primary' | 'danger' | 'warning';
   loading?: boolean;
+  confirmDisabled?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
   children?: React.ReactNode;
@@ -1260,7 +1262,7 @@ export function ConfirmDialog({
           </button>
           <button
             type="button"
-            disabled={loading}
+            disabled={loading || confirmDisabled}
             onClick={onConfirm}
             className={`${btnClass} w-full sm:w-auto`}
           >

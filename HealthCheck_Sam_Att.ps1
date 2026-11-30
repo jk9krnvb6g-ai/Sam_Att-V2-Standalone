@@ -35,7 +35,17 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$tlsProtocols = [System.Security.Authentication.SslProtocols]::Tls12
+$tls13Parsed = $null
+if ([Enum]::TryParse([System.Security.Authentication.SslProtocols], "Tls13", [ref]$tls13Parsed)) {
+    $tlsProtocols = $tlsProtocols -bor $tls13Parsed
+}
+$spProtocols = [Net.SecurityProtocolType]::Tls12
+$spTls13Parsed = $null
+if ([Enum]::TryParse([Net.SecurityProtocolType], "Tls13", [ref]$spTls13Parsed)) {
+    $spProtocols = $spProtocols -bor $spTls13Parsed
+}
+[Net.ServicePointManager]::SecurityProtocol = $spProtocols
 
 if ($SkipServiceCheck -and -not $DiagnosticMode) {
     $errMsg = "SKIP_SERVICE_CHECK_FORBIDDEN_IN_PRODUCTION: -SkipServiceCheck is only allowed when -DiagnosticMode is explicitly enabled."
@@ -138,9 +148,26 @@ function Test-StrictTlsEndpointHandshake {
 
         $sslStream = New-Object System.Net.Security.SslStream($tcpClient.GetStream(), $false, $callback)
         try {
-            $sslStream.AuthenticateAsClient($TargetHost)
+            $sslStream.AuthenticateAsClient($TargetHost, $null, $tlsProtocols, $false)
         } catch {
-            $errList = @("TLS_HANDSHAKE_FAILED: $($_.Exception.Message)")
+            $exceptionMsgs = @()
+            $curEx = $_.Exception
+            while ($null -ne $curEx) {
+                $exceptionMsgs += $curEx.Message
+                $curEx = $curEx.InnerException
+            }
+            $joinedEx = $exceptionMsgs -join " -> "
+            $diagCode = "TLS_HANDSHAKE_FAILED"
+            if ($validationState.chainErrors -match "UntrustedRoot|PartialChain") {
+                $diagCode = "TLS_UNTRUSTED_ROOT"
+            } elseif ($validationState.policyErrors -band [System.Net.Security.SslPolicyErrors]::RemoteCertificateNameMismatch) {
+                $diagCode = "TLS_IP_SAN_MISMATCH"
+            } elseif ($validationState.chainErrors -match "NotTimeValid") {
+                $diagCode = "TLS_CERT_EXPIRED"
+            } elseif ($validationState.chainErrors -match "RevocationStatusUnknown|OfflineRevocation") {
+                $diagCode = "TLS_REVOCATION_OFFLINE"
+            }
+            $errList = @("${diagCode}: $joinedEx")
             if ($validationState.policyErrors -ne [System.Net.Security.SslPolicyErrors]::None) {
                 $errList += "TLS_POLICY_ERROR: $($validationState.policyErrors)"
             }
@@ -294,6 +321,17 @@ if ([string]::IsNullOrWhiteSpace($resolvedExpectedVersion) -and (Test-Path (Join
 }
 
 $resolvedExpectedCommit = $ExpectedCommit
+if ([string]::IsNullOrWhiteSpace($resolvedExpectedCommit)) {
+    $manifestPath = Join-Path $AppDir "release-manifest.json"
+    if (Test-Path $manifestPath) {
+        try {
+            $relManifest = Get-Content $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($relManifest.commitSha -and $relManifest.commitSha -ne "unknown") {
+                $resolvedExpectedCommit = [string]$relManifest.commitSha
+            }
+        } catch {}
+    }
+}
 if ([string]::IsNullOrWhiteSpace($resolvedExpectedCommit) -and (Test-Path (Join-Path $AppDir ".git"))) {
     try {
         $gitOut = & git -C $AppDir rev-parse --short HEAD 2>$null
@@ -353,15 +391,19 @@ if (-not $tlsCheck.ok) {
     }
 }
 
-# 4. HTTPS Application & API Readiness Checks (FIX 01 & FIX 03)
+# 4. HTTPS Application, Favicon & API Readiness Checks (FIX A6 & A8)
 $baseUrl = "https://${HostName}:${Port}"
 $frontendRes = Invoke-StrictHttpsEndpoint -Url "$baseUrl/Sam_Att/" -TimeoutSeconds $TimeoutSec
+$faviconRes  = Invoke-StrictHttpsEndpoint -Url "$baseUrl/Sam_Att/favicon.ico" -TimeoutSeconds $TimeoutSec
 $liveRes     = Invoke-StrictHttpsEndpoint -Url "$baseUrl/api/Sam_Att/health/live" -TimeoutSeconds $TimeoutSec
 $readyRes    = Invoke-StrictHttpsEndpoint -Url "$baseUrl/api/Sam_Att/health/ready" -TimeoutSeconds $TimeoutSec
 $healthRes   = Invoke-StrictHttpsEndpoint -Url "$baseUrl/api/Sam_Att/health" -TimeoutSeconds $TimeoutSec
 
 if (-not $frontendRes.ok) {
     $errors += "FRONTEND_CHECK_FAILED: GET $baseUrl/Sam_Att/ failed ($($frontendRes.error))"
+}
+if (-not $faviconRes.ok) {
+    $errors += "FAVICON_CHECK_FAILED: GET $baseUrl/Sam_Att/favicon.ico failed (HTTP $($faviconRes.statusCode): $($faviconRes.error))"
 }
 if (-not $liveRes.ok) {
     $errors += "LIVENESS_CHECK_FAILED: GET $baseUrl/api/Sam_Att/health/live failed ($($liveRes.error))"
@@ -451,6 +493,7 @@ $report = @{
     portOwnedByService = $portOwnedByService
     tlsCertificate     = $tlsCheck
     frontendStatus     = $frontendRes.statusCode
+    faviconStatus      = $faviconRes.statusCode
     livenessStatus     = $liveRes.statusCode
     readinessStatus    = $readyRes.statusCode
     mainHealthStatus   = $healthRes.statusCode
@@ -472,6 +515,7 @@ if ($Json) {
     Write-Host "Windows Service    : $ServiceName ($serviceStatus, ServicePID=$servicePid, PortPID=$listeningPid, Owned=$portOwnedByService)"
     Write-Host "TLS Certificate    : $(if ($tlsCheck.ok) { 'TRUSTED & VALID' } else { 'FAILED' }) (Subject=$($tlsCheck.subject), ValidUntil=$($tlsCheck.notAfter))"
     Write-Host "Frontend (/Sam_Att): HTTP $($frontendRes.statusCode)"
+    Write-Host "Favicon (/favicon) : HTTP $($faviconRes.statusCode)"
     Write-Host "Liveness (/live)   : HTTP $($liveRes.statusCode)"
     Write-Host "Readiness (/ready) : HTTP $($readyRes.statusCode)"
     Write-Host "Main Health        : HTTP $($healthRes.statusCode) (DatabaseConnected=$dbConnected)"

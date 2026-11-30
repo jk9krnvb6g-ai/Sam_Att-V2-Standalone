@@ -47,7 +47,7 @@ param(
     [string]$HosOfficeUser = "hosoffice_readonly",
     [string]$HosOfficePassword = "",
     [string]$FirewallRemoteAddress = "",
-    [string]$ServiceAccount = "",
+    [string]$ServiceAccount = "NT AUTHORITY\NetworkService",
     [string]$TrustInternalCaCertPath = "",
     [switch]$GenerateSelfSignedCertIfMissing,
     [switch]$TrustGeneratedCertInLocalMachineRoot,
@@ -55,6 +55,10 @@ param(
     [switch]$NonInteractive,
     [switch]$DryRun
 )
+
+if ([string]::IsNullOrWhiteSpace($ServiceAccount)) {
+    $ServiceAccount = "NT AUTHORITY\NetworkService"
+}
 
 $ErrorActionPreference = "Stop"
 
@@ -154,11 +158,17 @@ function Set-RestrictedFileAcl {
     param(
         [string]$TargetPath,
         [string]$ExtraAccount,
-        [switch]$IsDirectory
+        [switch]$IsDirectory,
+        [ValidateSet("Read", "Modify")]
+        [string]$AccessLevel = "Read"
     )
     if (-not (Test-Path $TargetPath)) { return }
     $grantSuffix = if ($IsDirectory) { "(OI)(CI)F" } else { "F" }
-    $readSuffix  = if ($IsDirectory) { "(OI)(CI)RX" } else { "R" }
+    if ($AccessLevel -eq "Modify") {
+        $extraSuffix = if ($IsDirectory) { "(OI)(CI)M" } else { "M" }
+    } else {
+        $extraSuffix = if ($IsDirectory) { "(OI)(CI)RX" } else { "R" }
+    }
 
     & icacls $TargetPath /inheritance:r | Out-Null
     if ($LASTEXITCODE -ne 0) {
@@ -169,11 +179,59 @@ function Set-RestrictedFileAcl {
         throw "ICACLS_GRANT_FAILED: icacls failed granting SYSTEM/Administrators on $TargetPath (ExitCode=$LASTEXITCODE)"
     }
     if (-not [string]::IsNullOrWhiteSpace($ExtraAccount)) {
-        & icacls $TargetPath /grant:r "${ExtraAccount}:${readSuffix}" | Out-Null
+        & icacls $TargetPath /grant:r "${ExtraAccount}:${extraSuffix}" | Out-Null
         if ($LASTEXITCODE -ne 0) {
-            throw "ICACLS_SERVICE_ACCOUNT_FAILED: icacls failed granting $ExtraAccount on $TargetPath (ExitCode=$LASTEXITCODE)"
+            throw "ICACLS_SERVICE_ACCOUNT_FAILED: icacls failed granting $ExtraAccount (${extraSuffix}) on $TargetPath (ExitCode=$LASTEXITCODE)"
         }
     }
+}
+
+function Invoke-NativeCliSafe {
+    param(
+        [Parameter(Mandatory = $true)][string]$Executable,
+        [string[]]$Arguments = @(),
+        [string]$FailureCode = "CLI_COMMAND_FAILED"
+    )
+    & $Executable @Arguments
+    if ($LASTEXITCODE -ne 0) {
+        throw "${FailureCode}: '$Executable $($Arguments -join ' ')' exited with code $LASTEXITCODE."
+    }
+}
+
+function Write-SamAttReleaseManifest {
+    param(
+        [Parameter(Mandatory = $true)][string]$TargetAppDir,
+        [string]$Provenance = "Install_Sam_Att.ps1"
+    )
+    $pkgVersion = "2.0.0"
+    $pkgPath = Join-Path $TargetAppDir "package.json"
+    if (Test-Path $pkgPath) {
+        try {
+            $pkgObj = Get-Content -Path $pkgPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($pkgObj.version) { $pkgVersion = [string]$pkgObj.version }
+        } catch {}
+    }
+    $commitSha = "unknown"
+    if (Test-Path (Join-Path $TargetAppDir ".git")) {
+        try {
+            $gitOut = & git -C $TargetAppDir rev-parse HEAD 2>$null
+            if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($gitOut)) {
+                $commitSha = ($gitOut | Select-Object -First 1).Trim()
+            }
+        } catch {}
+    }
+    $shortSha = if ($commitSha -ne "unknown" -and $commitSha.Length -ge 8) { $commitSha.Substring(0, 8) } else { "nogit" }
+    $manifestObj = [ordered]@{
+        serviceName    = "Sam_Att V2 Standalone"
+        version        = $pkgVersion
+        releaseId      = "v$pkgVersion-$shortSha"
+        commitSha      = $commitSha
+        buildTimestamp = (Get-Date).ToUniversalTime().ToString("o")
+        provenance     = $Provenance
+    }
+    $manifestPath = Join-Path $TargetAppDir "release-manifest.json"
+    $manifestJson = ($manifestObj | ConvertTo-Json -Depth 4) + "`n"
+    [System.IO.File]::WriteAllText($manifestPath, $manifestJson, [System.Text.UTF8Encoding]::new($false))
 }
 
 function Import-InternalRootCaSafely {
@@ -351,17 +409,33 @@ try {
         throw "PREFLIGHT_FAILED: Pre-flight checks did not pass. Resolve blockers before continuing."
     }
 
-    # Step 2: Create Isolated Drive D Directory Structure & Restrict NTFS ACLs (FIX 06)
-    Write-StepHeader "2/9" "Creating Standard Directory Structure on Drive D and Applying NTFS ACLs..."
-    $dirsToCreate = @($SamAttRoot, $AppDir, $ConfigDir, $LogsDir, $ServiceDir, $CertsDir, $BackupDir, $DeploymentsDir)
+    # Step 2: Create Isolated Drive D Directory Structure & Apply Least-Privilege NTFS ACLs (FIX A3)
+    Write-StepHeader "2/9" "Creating Standard Directory Structure on Drive D and Applying Least-Privilege NTFS ACLs ($ServiceAccount)..."
+    $RequestsDir          = Join-Path $DeploymentsDir "requests"
+    $RequestsPendingDir   = Join-Path $RequestsDir "pending"
+    $RequestsProcessedDir = Join-Path $RequestsDir "processed"
+    $RequestsRejectedDir  = Join-Path $RequestsDir "rejected"
+    $StateDir             = Join-Path $DeploymentsDir "state"
+    $StateJobsDir         = Join-Path $StateDir "deploy_jobs"
+    $dirsToCreate = @(
+        $SamAttRoot, $AppDir, $ConfigDir, $LogsDir, $ServiceDir, $CertsDir,
+        $BackupDir, $DeploymentsDir,
+        $RequestsDir, $RequestsPendingDir, $RequestsProcessedDir, $RequestsRejectedDir,
+        $StateDir, $StateJobsDir
+    )
     foreach ($d in $dirsToCreate) {
         if (-not (Test-Path $d)) {
             New-Item -ItemType Directory -Path $d -Force | Out-Null
             Write-Host "  Created directory: $d" -ForegroundColor Green
         }
     }
-    Set-RestrictedFileAcl -TargetPath $ConfigDir -ExtraAccount $ServiceAccount -IsDirectory
-    Set-RestrictedFileAcl -TargetPath $CertsDir -ExtraAccount $ServiceAccount -IsDirectory
+    Set-RestrictedFileAcl -TargetPath $ConfigDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Read"
+    Set-RestrictedFileAcl -TargetPath $CertsDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Read"
+    Set-RestrictedFileAcl -TargetPath $AppDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Read"
+    Set-RestrictedFileAcl -TargetPath $ServiceDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Read"
+    Set-RestrictedFileAcl -TargetPath $LogsDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Modify"
+    Set-RestrictedFileAcl -TargetPath $RequestsDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Modify"
+    Set-RestrictedFileAcl -TargetPath $StateDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Modify"
 
     # Step 3: Stage Application Files into D:\WebApps\Sam_Att\App
     Write-StepHeader "3/9" "Staging Application Files into $AppDir..."
@@ -387,6 +461,13 @@ try {
     } else {
         Write-Host "  Running directly from target AppDir ($AppDir)" -ForegroundColor Gray
     }
+    $approvedPolicySrc = Join-Path $AppDir "approved-releases.json"
+    $approvedPolicyDst = Join-Path $DeploymentsDir "approved-releases.json"
+    if ((Test-Path $approvedPolicySrc) -and (-not (Test-Path $approvedPolicyDst))) {
+        Copy-Item -Path $approvedPolicySrc -Destination $approvedPolicyDst -Force
+        Set-RestrictedFileAcl -TargetPath $approvedPolicyDst -ExtraAccount $ServiceAccount -AccessLevel "Read"
+    }
+    Write-SamAttReleaseManifest -TargetAppDir $AppDir -Provenance "Install_Sam_Att.ps1"
 
     # Step 4: Configure External Production .env (D:\WebApps\Sam_Att\Config\.env) with Lossless Quoting & Strict ACL
     Write-StepHeader "4/9" "Configuring External Production Environment ($EnvFilePath)..."
@@ -468,54 +549,25 @@ try {
         $envLines -join "`r`n" | Set-Content -Path $EnvFilePath -Encoding UTF8
         Write-Host "  Created production configuration at $EnvFilePath" -ForegroundColor Green
     }
-    Set-RestrictedFileAcl -TargetPath $EnvFilePath -ExtraAccount $ServiceAccount
+    Set-RestrictedFileAcl -TargetPath $EnvFilePath -ExtraAccount $ServiceAccount -AccessLevel "Read"
 
-    # Step 5: Configure TLS Certificates & Strict Private Key ACL (FIX 01 & FIX 06)
-    Write-StepHeader "5/9" "Verifying TLS Certificates in $CertsDir..."
-    if ((Test-Path $CertPath) -and (Test-Path $KeyPath)) {
-        Write-Host "  Existing TLS certificate pair found at $CertsDir" -ForegroundColor Green
-    } elseif ($GenerateSelfSignedCertIfMissing) {
-        Write-Host "  Generating X.509 v3 Certificate with IP SAN ($ServerIpSan)..." -ForegroundColor Cyan
-        Push-Location $AppDir
-        try {
-            $genScript = "import { ensureTlsCertificates } from './backend/src/server.ts'; ensureTlsCertificates(process.argv[1], process.argv[2], 'production', { allowExplicitGenerateInProduction: true, commonName: process.argv[3], extraIpSans: [process.argv[3]] });"
-            & $resolvedNodeExe --import tsx -e $genScript $CertPath $KeyPath $ServerIpSan
-            if ($LASTEXITCODE -ne 0) {
-                throw "TLS_GENERATION_FAILED: Failed to generate X.509 certificate pair."
-            }
-            Write-Host "  Generated server.crt and server.key at $CertsDir" -ForegroundColor Green
-        } finally {
-            Pop-Location
-        }
-    } else {
-        throw "MISSING_TLS_CERTIFICATES: Please place server.crt and server.key in $CertsDir, or re-run with -GenerateSelfSignedCertIfMissing."
-    }
-    Set-RestrictedFileAcl -TargetPath $KeyPath -ExtraAccount $ServiceAccount
-
-    if (-not [string]::IsNullOrWhiteSpace($TrustInternalCaCertPath)) {
-        $thumb = Import-InternalRootCaSafely -CertFilePath $TrustInternalCaCertPath
-        Write-Host "  Trusted Internal CA Certificate in Cert:\LocalMachine\Root (Thumbprint: $thumb)" -ForegroundColor Green
-    } elseif ($TrustGeneratedCertInLocalMachineRoot -and (Test-Path $CertPath)) {
-        $thumb = Import-InternalRootCaSafely -CertFilePath $CertPath
-        Write-Host "  Trusted generated Server Certificate in Cert:\LocalMachine\Root (Thumbprint: $thumb)" -ForegroundColor Green
-    }
-
-    # Step 6: Install Dependencies, TypeCheck, Lint, Isolated Automated Test Gate, Build Frontend, and Read-Only DB Preflight (FIX 03 & FIX 04)
-    Write-StepHeader "6/9" "Running TypeCheck, Lint, Isolated Sandbox Test Gate, Production Build, and Read-Only DB Preflight (using $resolvedNodeExe)..."
+    # Step 5: Install Dependencies BEFORE TLS Generation (FIX A1 & A2: tsx required for TLS script, safe PATH binding for npm v11)
+    Write-StepHeader "5/9" "Installing Dependencies, Verifying TypeScript/Lint/Sandbox Tests & Building Frontend (using $resolvedNodeExe)..."
     Push-Location $AppDir
     try {
-        if (-not (Test-Path (Join-Path $AppDir "node_modules"))) {
+        if (-not (Test-Path (Join-Path $AppDir "node_modules\tsx"))) {
             Write-Host "  Running npm ci (via $resolvedNpmCmd)..." -ForegroundColor Cyan
-            & $resolvedNpmCmd ci --scripts-prepend-node-path=true
-            if ($LASTEXITCODE -ne 0) { throw "NPM_CI_FAILED: npm ci exited with code $LASTEXITCODE" }
+            Invoke-NativeCliSafe -Executable $resolvedNpmCmd -Arguments @("ci", "--no-audit", "--no-fund") -FailureCode "NPM_CI_FAILED"
         }
+        if (-not (Test-Path (Join-Path $AppDir "node_modules\tsx"))) {
+            throw "TSX_DEPENDENCY_MISSING: node_modules\tsx was not found after npm ci."
+        }
+
         Write-Host "  Running npm run typecheck..." -ForegroundColor Cyan
-        & $resolvedNpmCmd run typecheck --scripts-prepend-node-path=true
-        if ($LASTEXITCODE -ne 0) { throw "TYPECHECK_FAILED: TypeScript verification failed (ExitCode=$LASTEXITCODE)." }
+        Invoke-NativeCliSafe -Executable $resolvedNpmCmd -Arguments @("run", "typecheck") -FailureCode "TYPECHECK_FAILED"
 
         Write-Host "  Running npm run lint..." -ForegroundColor Cyan
-        & $resolvedNpmCmd run lint --scripts-prepend-node-path=true
-        if ($LASTEXITCODE -ne 0) { throw "LINT_FAILED: Lint verification failed (ExitCode=$LASTEXITCODE)." }
+        Invoke-NativeCliSafe -Executable $resolvedNpmCmd -Arguments @("run", "lint") -FailureCode "LINT_FAILED"
 
         if ($Mode -eq "FreshInstall") {
             Write-Host "  Running Fresh Installation Automated Test Gate in 100% Isolated SQLite Sandbox (disconnected from Production .env and MySQL)..." -ForegroundColor Cyan
@@ -544,10 +596,7 @@ try {
                 $env:SAM_ATT_SQLITE_PATH    = $isolatedSqliteFile
                 $env:SAM_ATT_ENV_PATH       = $isolatedEnvFile
 
-                & $resolvedNpmCmd test --scripts-prepend-node-path=true
-                if ($LASTEXITCODE -ne 0) {
-                    throw "FRESH_INSTALL_TEST_GATE_FAILED: Automated test gate failed with exit code $LASTEXITCODE. Installation aborted before service registration."
-                }
+                Invoke-NativeCliSafe -Executable $resolvedNpmCmd -Arguments @("test") -FailureCode "FRESH_INSTALL_TEST_GATE_FAILED"
             } finally {
                 $env:NODE_ENV               = $prevNodeEnv
                 $env:SAM_ATT_TEST_ISOLATION = $prevTestIso
@@ -560,17 +609,44 @@ try {
         }
 
         Write-Host "  Running npm run build..." -ForegroundColor Cyan
-        & $resolvedNpmCmd run build --scripts-prepend-node-path=true
-        if ($LASTEXITCODE -ne 0) { throw "VITE_BUILD_FAILED: Frontend production build failed (ExitCode=$LASTEXITCODE)." }
+        Invoke-NativeCliSafe -Executable $resolvedNpmCmd -Arguments @("run", "build") -FailureCode "VITE_BUILD_FAILED"
 
         Write-Host "  Running Read-Only Database Preflight (using $resolvedNodeExe and $EnvFilePath)..." -ForegroundColor Cyan
         $env:SAM_ATT_ENV_PATH = $EnvFilePath
-        & $resolvedNodeExe --import tsx backend/src/database/cli-preflight.ts
-        if ($LASTEXITCODE -ne 0) {
-            throw "DATABASE_PREFLIGHT_FAILED: Production MySQL database schema check failed (ExitCode=$LASTEXITCODE). No changes were made to the database."
-        }
+        Invoke-NativeCliSafe -Executable $resolvedNodeExe -Arguments @("--import", "tsx", "backend/src/database/cli-preflight.ts") -FailureCode "DATABASE_PREFLIGHT_FAILED"
     } finally {
         Pop-Location
+    }
+
+    # Step 6: Configure TLS Certificates & Strict Private Key ACL (FIX A1 & A3: runs AFTER npm ci installed tsx)
+    Write-StepHeader "6/9" "Verifying TLS Certificates in $CertsDir..."
+    if ((Test-Path $CertPath) -and (Test-Path $KeyPath)) {
+        Write-Host "  Existing TLS certificate pair found at $CertsDir" -ForegroundColor Green
+    } elseif ($GenerateSelfSignedCertIfMissing) {
+        Write-Host "  Generating X.509 v3 Certificate with IP SAN ($ServerIpSan)..." -ForegroundColor Cyan
+        Push-Location $AppDir
+        try {
+            $genScript = "import { ensureTlsCertificates } from './backend/src/server.ts'; ensureTlsCertificates(process.argv[1], process.argv[2], 'production', { allowExplicitGenerateInProduction: true, commonName: process.argv[3], extraIpSans: [process.argv[3]] });"
+            & $resolvedNodeExe --import tsx -e $genScript $CertPath $KeyPath $ServerIpSan
+            if ($LASTEXITCODE -ne 0) {
+                throw "TLS_GENERATION_FAILED: Failed to generate X.509 certificate pair."
+            }
+            Write-Host "  Generated server.crt and server.key at $CertsDir" -ForegroundColor Green
+        } finally {
+            Pop-Location
+        }
+    } else {
+        throw "MISSING_TLS_CERTIFICATES: Please place server.crt and server.key in $CertsDir, or re-run with -GenerateSelfSignedCertIfMissing."
+    }
+    Set-RestrictedFileAcl -TargetPath $KeyPath -ExtraAccount $ServiceAccount -AccessLevel "Read"
+    Set-RestrictedFileAcl -TargetPath $CertPath -ExtraAccount $ServiceAccount -AccessLevel "Read"
+
+    if (-not [string]::IsNullOrWhiteSpace($TrustInternalCaCertPath)) {
+        $thumb = Import-InternalRootCaSafely -CertFilePath $TrustInternalCaCertPath
+        Write-Host "  Trusted Internal CA Certificate in Cert:\LocalMachine\Root (Thumbprint: $thumb)" -ForegroundColor Green
+    } elseif ($TrustGeneratedCertInLocalMachineRoot -and (Test-Path $CertPath)) {
+        $thumb = Import-InternalRootCaSafely -CertFilePath $CertPath
+        Write-Host "  Trusted generated Server Certificate in Cert:\LocalMachine\Root (Thumbprint: $thumb)" -ForegroundColor Green
     }
 
     # Step 7: Configure Scoped Windows Firewall Rule for TCP Port 4101 ONLY (FIX 02)

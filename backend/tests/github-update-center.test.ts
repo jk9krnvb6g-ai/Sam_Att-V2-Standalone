@@ -578,7 +578,7 @@ test('GitHub Update Center, Thai Changelog, RBAC & 422 Diagnostics Suite', async
         const res = await apiCall('/api/Sam_Att/deployment/run-bat', {
           method: 'POST',
           token: adminToken,
-          body: { confirmRun: true },
+          body: { confirmRun: true, confirmPassword: 'Admin@SamAtt2026', impactAcknowledged: true },
         });
         assert.equal(res.status, 422);
         assert.equal(res.data.status, 'FAILED');

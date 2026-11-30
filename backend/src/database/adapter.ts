@@ -25,6 +25,7 @@ import {
   TestIsolationViolationError,
   assertTestEnvironmentIsolated,
 } from '../config/env.ts';
+import { readPackageJsonVersion } from '../config/release.ts';
 import {
   hashPassword,
   computeRawScanDedupKey,
@@ -226,6 +227,7 @@ function convertMysqlDdlToSqliteStatements(sql: string): string[] {
       converted.push(`CREATE TABLE IF NOT EXISTS ${tableName} (\n  ${keepLines.join(',\n  ')}\n);`);
     } else if (/^ALTER\s+TABLE\b/i.test(stmt)) {
       const cleanedAlter = stmt
+        .replace(/\bADD\s+(?:COLUMN\s+)?IF\s+NOT\s+EXISTS\s+/gi, 'ADD COLUMN ')
         .replace(/\bTINYINT\(1\)/gi, 'INTEGER')
         .replace(/\bDATETIME\b/gi, 'TEXT')
         .replace(/\bDATE\b/gi, 'TEXT')
@@ -408,7 +410,13 @@ export interface MigrationColumnSpec {
   column: string;
   expectedType: string;
   expectedNullable: boolean;
+  expectedDefault: string | null;
   rawDefinition: string;
+}
+
+export interface MigrationIndexSpec {
+  table: string;
+  indexName: string;
 }
 
 export interface ParsedMigrationImpact {
@@ -417,6 +425,7 @@ export interface ParsedMigrationImpact {
   checksum: string;
   tablesCreated: string[];
   columnsAdded: MigrationColumnSpec[];
+  indexesExpected: MigrationIndexSpec[];
   affectedTables: string[];
   statementCount: number;
   hasDestructiveStatements: boolean;
@@ -429,6 +438,7 @@ export interface LiveColumnMetadata {
   dataType: string;
   columnType: string;
   isNullable: boolean;
+  defaultValue: string | null;
 }
 
 export interface ColumnVerificationItem {
@@ -446,6 +456,17 @@ export interface SchemaVerificationResult {
   missingTables: string[];
   verifiedColumns: ColumnVerificationItem[];
   errors: string[];
+}
+
+export interface SchemaDriftCandidate {
+  version: string;
+  filename: string;
+  checksum: string;
+  tablesVerified: boolean;
+  columnsVerified: boolean;
+  indexesVerified: boolean;
+  exactSchemaMatch: boolean;
+  issues: string[];
 }
 
 export interface DetailedMigrationInspection {
@@ -473,6 +494,11 @@ export interface DetailedMigrationInspection {
     currentFileChecksum: string;
   }>;
   schemaVerification: SchemaVerificationResult;
+  schemaDrift: {
+    detected: boolean;
+    exactMatchFiles: string[];
+    candidates: SchemaDriftCandidate[];
+  };
   hasPendingMigrations: boolean;
   migrationApprovalRequired: boolean;
 }
@@ -577,6 +603,7 @@ export function parseMigrationSqlFile(filePath: string, filename: string): Parse
   const statements = splitSqlStatements(rawSql);
   const tablesCreated: string[] = [];
   const columnsAdded: MigrationColumnSpec[] = [];
+  const indexesExpected: MigrationIndexSpec[] = [];
   const affectedTableSet = new Set<string>();
   const destructiveWarnings: string[] = [];
 
@@ -591,16 +618,32 @@ export function parseMigrationSqlFile(filePath: string, filename: string): Parse
       destructiveWarnings.push(`ตรวจพบคำสั่งลบข้อมูล raw_scans ที่ต้องห้าม: ${stmt.slice(0, 120)}`);
     }
 
-    const createMatch = stmt.match(/^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?`?([a-zA-Z0-9_]+)`?/i);
+    const createMatch = stmt.match(/^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?`?([a-zA-Z0-9_]+)`?\s*\(([\s\S]*)\)/i);
     if (createMatch) {
       const tbl = createMatch[1];
       if (!tablesCreated.includes(tbl)) tablesCreated.push(tbl);
       affectedTableSet.add(tbl);
+      const bodyLines = createMatch[2].split('\n');
+      for (const line of bodyLines) {
+        const idxMatch = line.trim().match(/^(?:INDEX|KEY|UNIQUE\s+KEY)\s+`?([a-zA-Z0-9_]+)`?\s*\(/i);
+        if (idxMatch) {
+          indexesExpected.push({ table: tbl, indexName: idxMatch[1] });
+        }
+      }
+      continue;
+    }
+
+    const createIndexMatch = stmt.match(
+      /^CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?`?([a-zA-Z0-9_]+)`?\s+ON\s+`?([a-zA-Z0-9_]+)`?/i
+    );
+    if (createIndexMatch) {
+      indexesExpected.push({ table: createIndexMatch[2], indexName: createIndexMatch[1] });
+      affectedTableSet.add(createIndexMatch[2]);
       continue;
     }
 
     const alterAddMatch = stmt.match(
-      /^ALTER\s+TABLE\s+`?([a-zA-Z0-9_]+)`?\s+ADD\s+(?:COLUMN\s+)?`?([a-zA-Z0-9_]+)`?\s+(.+)$/i
+      /^ALTER\s+TABLE\s+`?([a-zA-Z0-9_]+)`?\s+ADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?`?([a-zA-Z0-9_]+)`?\s+(.+)$/i
     );
     if (alterAddMatch) {
       const table = alterAddMatch[1];
@@ -609,11 +652,14 @@ export function parseMigrationSqlFile(filePath: string, filename: string): Parse
       const typeMatch = rawDefinition.match(/^([a-zA-Z]+(?:\s*\([^)]+\))?)/);
       const expectedType = typeMatch ? typeMatch[1].toUpperCase().replace(/\s+/g, '') : 'UNKNOWN';
       const expectedNullable = !/\bNOT\s+NULL\b/i.test(rawDefinition);
+      const defMatch = rawDefinition.match(/\bDEFAULT\s+('(?:[^'\\]|\\.)*'|NULL|CURRENT_TIMESTAMP|[+-]?\d+(?:\.\d+)?)/i);
+      const expectedDefault = defMatch ? defMatch[1].replace(/^'|'$/g, '') : null;
       columnsAdded.push({
         table,
         column,
         expectedType,
         expectedNullable,
+        expectedDefault,
         rawDefinition,
       });
       affectedTableSet.add(table);
@@ -636,6 +682,7 @@ export function parseMigrationSqlFile(filePath: string, filename: string): Parse
     checksum,
     tablesCreated,
     columnsAdded,
+    indexesExpected,
     affectedTables,
     statementCount: statements.length,
     hasDestructiveStatements: destructiveWarnings.length > 0,
@@ -654,7 +701,7 @@ export async function getTableColumnsMetadata(tableName: string): Promise<Map<st
   if (cfg.dbEngine === 'mysql') {
     const pool = await getMysqlPool();
     const [rows] = await pool.execute(
-      `SELECT COLUMN_NAME, DATA_TYPE, COLUMN_TYPE, IS_NULLABLE
+      `SELECT COLUMN_NAME, DATA_TYPE, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT
        FROM INFORMATION_SCHEMA.COLUMNS
        WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?`,
       [cfg.samAttDb.database, tableName]
@@ -664,12 +711,14 @@ export async function getTableColumnsMetadata(tableName: string): Promise<Map<st
       DATA_TYPE: string;
       COLUMN_TYPE: string;
       IS_NULLABLE: string;
+      COLUMN_DEFAULT: string | null;
     }>) {
       result.set(String(r.COLUMN_NAME).toLowerCase(), {
         name: String(r.COLUMN_NAME),
         dataType: String(r.DATA_TYPE || ''),
         columnType: String(r.COLUMN_TYPE || r.DATA_TYPE || ''),
         isNullable: String(r.IS_NULLABLE || '').toUpperCase() === 'YES',
+        defaultValue: r.COLUMN_DEFAULT !== undefined && r.COLUMN_DEFAULT !== null ? String(r.COLUMN_DEFAULT) : null,
       });
     }
     return result;
@@ -680,6 +729,7 @@ export async function getTableColumnsMetadata(tableName: string): Promise<Map<st
     name: string;
     type: string;
     notnull: number;
+    dflt_value: string | null;
   }>;
   for (const r of rows) {
     result.set(String(r.name).toLowerCase(), {
@@ -687,9 +737,36 @@ export async function getTableColumnsMetadata(tableName: string): Promise<Map<st
       dataType: String(r.type || ''),
       columnType: String(r.type || ''),
       isNullable: Number(r.notnull) === 0,
+      defaultValue: r.dflt_value !== undefined && r.dflt_value !== null ? String(r.dflt_value).replace(/^'|'$/g, '') : null,
     });
   }
   return result;
+}
+
+export async function listTableIndexNames(tableName: string): Promise<Set<string>> {
+  const indexes = new Set<string>();
+  if (!/^[a-zA-Z0-9_]+$/.test(tableName)) {
+    return indexes;
+  }
+  const cfg = loadConfig();
+  if (cfg.dbEngine === 'mysql') {
+    const pool = await getMysqlPool();
+    const [rows] = await pool.execute(
+      `SELECT DISTINCT INDEX_NAME FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?`,
+      [cfg.samAttDb.database, tableName]
+    );
+    for (const r of rows as Array<{ INDEX_NAME: string }>) {
+      indexes.add(String(r.INDEX_NAME).toLowerCase());
+    }
+    return indexes;
+  }
+
+  const db = getSqliteInstance();
+  const rows = db.prepare(`PRAGMA index_list("${tableName}")`).all() as Array<{ name: string }>;
+  for (const r of rows) {
+    indexes.add(String(r.name).toLowerCase());
+  }
+  return indexes;
 }
 
 async function listExistingTableNames(): Promise<Set<string>> {
@@ -910,13 +987,27 @@ export async function inspectMigrationsDetailedReadOnly(options?: {
   });
 
   const pendingDetails: DetailedMigrationInspection['pendingDetails'] = [];
+  const driftCandidates: SchemaDriftCandidate[] = [];
+  const exactMatchFiles: string[] = [];
   const colCache = new Map<string, Map<string, LiveColumnMetadata>>();
+  const idxCache = new Map<string, Set<string>>();
+  const existingTablesLive = await listExistingTableNames();
 
   for (const file of pendingFiles) {
     const parsed = parsedByFile.get(file)!;
     let existingColumnsCount = 0;
     const schemaConflicts: string[] = [];
+    const driftIssues: string[] = [];
 
+    let tablesVerified = true;
+    for (const tbl of parsed.tablesCreated) {
+      if (!existingTablesLive.has(tbl.toLowerCase())) {
+        tablesVerified = false;
+        driftIssues.push(`ไม่พบตาราง ${tbl}`);
+      }
+    }
+
+    let columnsVerified = true;
     for (const colSpec of parsed.columnsAdded) {
       const tblLower = colSpec.table.toLowerCase();
       if (!colCache.has(tblLower)) {
@@ -937,8 +1028,71 @@ export async function inspectMigrationsDetailedReadOnly(options?: {
           engine
         );
         if (!compat.compatible) {
+          columnsVerified = false;
           schemaConflicts.push(`${colSpec.table}.${colSpec.column}: ${compat.reason}`);
+          driftIssues.push(`${colSpec.table}.${colSpec.column}: ${compat.reason}`);
+        } else if (!colSpec.expectedNullable && live.isNullable) {
+          columnsVerified = false;
+          const nullIssue = `${colSpec.table}.${colSpec.column}: คาดหวัง NOT NULL แต่พบ NULL`;
+          schemaConflicts.push(nullIssue);
+          driftIssues.push(nullIssue);
+        } else if (colSpec.expectedDefault !== null && colSpec.expectedDefault.toUpperCase() !== 'NULL') {
+          const liveDef = live.defaultValue !== null ? live.defaultValue.toUpperCase() : null;
+          if (liveDef === null) {
+            columnsVerified = false;
+            driftIssues.push(`${colSpec.table}.${colSpec.column}: ไม่พบค่า DEFAULT '${colSpec.expectedDefault}'`);
+          }
         }
+      } else {
+        columnsVerified = false;
+        driftIssues.push(`ไม่พบคอลัมน์ ${colSpec.table}.${colSpec.column}`);
+      }
+    }
+
+    let indexesVerified = true;
+    for (const idxSpec of parsed.indexesExpected) {
+      const tblLower = idxSpec.table.toLowerCase();
+      if (!existingTablesLive.has(tblLower)) {
+        indexesVerified = false;
+        continue;
+      }
+      if (!idxCache.has(tblLower)) {
+        try {
+          idxCache.set(tblLower, await listTableIndexNames(idxSpec.table));
+        } catch {
+          idxCache.set(tblLower, new Set());
+        }
+      }
+      const tblIndexes = idxCache.get(tblLower)!;
+      if (!tblIndexes.has(idxSpec.indexName.toLowerCase())) {
+        indexesVerified = false;
+        driftIssues.push(`ไม่พบ Index '${idxSpec.indexName}' บนตาราง ${idxSpec.table}`);
+      }
+    }
+
+    const hasAnyAppliedEvidence =
+      existingColumnsCount > 0 ||
+      parsed.tablesCreated.some((tbl) => existingTablesLive.has(tbl.toLowerCase()));
+    const exactSchemaMatch =
+      (parsed.tablesCreated.length > 0 || parsed.columnsAdded.length > 0) &&
+      tablesVerified &&
+      columnsVerified &&
+      indexesVerified &&
+      driftIssues.length === 0;
+
+    if (hasAnyAppliedEvidence) {
+      driftCandidates.push({
+        version: parsed.version,
+        filename: parsed.filename,
+        checksum: parsed.checksum,
+        tablesVerified,
+        columnsVerified,
+        indexesVerified,
+        exactSchemaMatch,
+        issues: driftIssues,
+      });
+      if (exactSchemaMatch) {
+        exactMatchFiles.push(parsed.filename);
       }
     }
 
@@ -962,6 +1116,11 @@ export async function inspectMigrationsDetailedReadOnly(options?: {
     pendingDetails,
     checksumMismatches,
     schemaVerification,
+    schemaDrift: {
+      detected: driftCandidates.length > 0,
+      exactMatchFiles,
+      candidates: driftCandidates,
+    },
     hasPendingMigrations: pendingFiles.length > 0,
     migrationApprovalRequired: pendingFiles.length > 0,
   };
@@ -1069,7 +1228,7 @@ export async function runMigrations(
     engine: 'mysql' | 'sqlite'
   ): Promise<boolean> => {
     const alterAddMatch = stmt.match(
-      /^ALTER\s+TABLE\s+`?([a-zA-Z0-9_]+)`?\s+ADD\s+(?:COLUMN\s+)?`?([a-zA-Z0-9_]+)`?\s+(.+)$/i
+      /^ALTER\s+TABLE\s+`?([a-zA-Z0-9_]+)`?\s+ADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?`?([a-zA-Z0-9_]+)`?\s+(.+)$/i
     );
     if (!alterAddMatch) return false;
     const table = alterAddMatch[1];
@@ -1254,6 +1413,143 @@ export async function runMigrations(
   return { applied, skipped, totalTables: tables.length, schemaVerification: finalVerification };
 }
 
+export interface ReconcileMigrationsResult {
+  ok: boolean;
+  reconciled: Array<{ version: string; filename: string; checksum: string }>;
+  skippedAlreadyRecorded: string[];
+  failed: Array<{ filename: string; issues: string[] }>;
+}
+
+/**
+ * ปรับสมดุลประวัติ schema_migrations เมื่อ Admin รัน SQL Migration บนฐานข้อมูลแล้ว (เช่น ผ่าน Navicat)
+ * ความปลอดภัย:
+ * - ต้องยืนยัน confirm: true เท่านั้น (Fail-Closed)
+ * - ห้ามรัน DDL หรือแก้ไขข้อมูลผู้ใช้เด็ดขาด (ตรวจสอบ Schema จริงแบบ Read-Only แล้ว INSERT ลง schema_migrations เท่านั้น)
+ * - ตรวจครบทั้ง Table, Column, Type, Nullability, Default, Index และ SHA-256 Checksum ก่อนบันทึก
+ */
+export async function reconcileAppliedMigrationsReadOnlyAndRecord(options: {
+  targetFiles?: string[];
+  migrationsDir?: string;
+  confirm?: boolean;
+} = {}): Promise<ReconcileMigrationsResult> {
+  if (simulatedDown) {
+    throw new DatabaseUnavailableError('Database unavailable during migration reconcile.');
+  }
+  if (options.confirm !== true) {
+    const err = new Error(
+      'RECONCILE_CONFIRMATION_REQUIRED: การ Reconcile schema_migrations ต้องระบุ --confirm เพื่อยืนยันการอนุมัติจากผู้ดูแลระบบ'
+    ) as Error & { code?: string };
+    err.code = 'RECONCILE_CONFIRMATION_REQUIRED';
+    throw err;
+  }
+
+  const migrationsDir = options.migrationsDir
+    ? path.resolve(options.migrationsDir)
+    : path.resolve(process.cwd(), 'database/migrations');
+
+  const inspection = await inspectMigrationsDetailedReadOnly({ migrationsDir });
+  if (inspection.checksumMismatches.length > 0) {
+    const first = inspection.checksumMismatches[0];
+    const err = new Error(
+      `MIGRATION_CHECKSUM_MISMATCH: ไฟล์ '${first.filename}' มีค่า Checksum ไม่ตรงกับ schema_migrations`
+    ) as Error & { code?: string };
+    err.code = 'MIGRATION_CHECKSUM_MISMATCH';
+    throw err;
+  }
+
+  const targetFilter =
+    options.targetFiles && options.targetFiles.length > 0
+      ? new Set(options.targetFiles.map((f) => path.basename(f.trim())))
+      : null;
+
+  const skippedAlreadyRecorded: string[] = [];
+  for (const app of inspection.appliedMigrations) {
+    if (!targetFilter || targetFilter.has(app.filename)) {
+      skippedAlreadyRecorded.push(app.filename);
+    }
+  }
+
+  const candidateFiles = inspection.pendingFiles.filter(
+    (file) => !targetFilter || targetFilter.has(path.basename(file))
+  );
+
+  if (targetFilter) {
+    for (const reqFile of targetFilter) {
+      if (!fs.existsSync(path.join(migrationsDir, reqFile))) {
+        const err = new Error(`RECONCILE_FILE_NOT_FOUND: ไม่พบไฟล์ Migration '${reqFile}'`) as Error & {
+          code?: string;
+        };
+        err.code = 'RECONCILE_FILE_NOT_FOUND';
+        throw err;
+      }
+    }
+  }
+
+  const reconciled: Array<{ version: string; filename: string; checksum: string }> = [];
+  const failed: Array<{ filename: string; issues: string[] }> = [];
+
+  for (const file of candidateFiles) {
+    const candidate = inspection.schemaDrift.candidates.find((c) => c.filename === file);
+    if (!candidate || !candidate.exactSchemaMatch) {
+      const issues =
+        candidate?.issues && candidate.issues.length > 0
+          ? candidate.issues
+          : [`ไม่พบโครงสร้างตาราง/คอลัมน์ของ ${file} ในฐานข้อมูลจริง (ยังไม่ได้รัน Migration นี้)`];
+      failed.push({ filename: file, issues });
+    }
+  }
+
+  if (failed.length > 0) {
+    const detail = failed.map((f) => `${f.filename}: ${f.issues.join('; ')}`).join(' | ');
+    const err = new Error(
+      `RECONCILE_DRIFT_MISMATCH: ปฏิเสธการ Reconcile เนื่องจากโครงสร้างจริงในฐานข้อมูลไม่ตรงกับไฟล์ Migration (${detail})`
+    ) as Error & { code?: string };
+    err.code = 'RECONCILE_DRIFT_MISMATCH';
+    throw err;
+  }
+
+  const cfg = loadConfig();
+  for (const file of candidateFiles) {
+    const candidate = inspection.schemaDrift.candidates.find((c) => c.filename === file)!;
+    if (cfg.dbEngine === 'mysql') {
+      const pool = await getMysqlPool();
+      const [existing] = await pool.execute(
+        'SELECT version FROM schema_migrations WHERE version = ?',
+        [candidate.version]
+      );
+      if ((existing as unknown[]).length === 0) {
+        await pool.execute(
+          'INSERT INTO schema_migrations (version, filename, checksum) VALUES (?, ?, ?)',
+          [candidate.version, candidate.filename, candidate.checksum]
+        );
+      }
+    } else {
+      const existing = await dbQuery<{ version: string }>(
+        'SELECT version FROM schema_migrations WHERE version = ?',
+        [candidate.version]
+      );
+      if (existing.length === 0) {
+        await dbExecute(
+          'INSERT INTO schema_migrations (version, filename, checksum) VALUES (?, ?, ?)',
+          [candidate.version, candidate.filename, candidate.checksum]
+        );
+      }
+    }
+    reconciled.push({
+      version: candidate.version,
+      filename: candidate.filename,
+      checksum: candidate.checksum,
+    });
+  }
+
+  return {
+    ok: true,
+    reconciled,
+    skippedAlreadyRecorded,
+    failed: [],
+  };
+}
+
 /**
  * ฟังก์ชันเตรียมข้อมูลตั้งต้นที่จำเป็นของระบบ (System Baseline Catalog):
  * - ปลอดภัยสำหรับทั้งโหมด REAL และโหมด DEMO (Idempotent 100%)
@@ -1284,8 +1580,7 @@ export async function ensureBaselineSystemCatalog(
   const readOnlyMysqlOrProdStartup =
     !isExplicitMigrateCli &&
     (cfg.nodeEnv === 'production' ||
-      options.startupReadOnlyOnMysql === true ||
-      (cfg.dbEngine === 'mysql' && !isAutoMigrateEnabled));
+      (cfg.dbEngine === 'mysql' && (options.startupReadOnlyOnMysql === true || !isAutoMigrateEnabled)));
 
   if (readOnlyMysqlOrProdStartup) {
     console.log(
@@ -2103,12 +2398,13 @@ export async function seedDemoSyntheticData(): Promise<{
       release_version, commit_sha, artifact_sha256, action_type, status,
       backup_archive_path, preflight_passed, notes, executed_by
     ) VALUES (
-      '2.0.0-standalone', 'initial-standalone-build',
+      ?, 'initial-standalone-build',
       'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
       'INITIAL_INSTALL', 'SUCCESS',
       'C:\\inetpub\\wwwroot\\Sam_Att\\backups\\sam_att_v2_initial_20261113.bak',
       1, 'ติดตั้งระบบ Sam_Att V2 Standalone เบื้องต้น (HTTPS Port 4101)', 'admin'
-    )`
+    )`,
+    [readPackageJsonVersion()]
   );
 
   return { seeded: true };
@@ -2337,15 +2633,56 @@ export interface ProductionDatabasePreflightReport {
   missingColumns: string[];
   tableRowCounts: Record<string, number>;
   pendingMigrations: string[];
+  schemaDriftDetected: boolean;
+  driftFiles: string[];
+  categories: {
+    databaseConnection: {
+      status: 'PASS' | 'FAIL';
+      detail: string;
+    };
+    schemaReadiness: {
+      status: 'PASS' | 'WARN' | 'FAIL';
+      appliedMigrationsCount: number;
+      pendingMigrations: string[];
+      checksumMismatchesCount: number;
+      schemaDriftDetected: boolean;
+      driftFiles: string[];
+      detail: string;
+    };
+    coreApplicationReadiness: {
+      status: 'PASS' | 'FAIL';
+      expectedTablesCount: number;
+      existingCoreTablesCount: number;
+      missingTables: string[];
+      missingColumns: string[];
+    };
+    optionalIntegrationReadiness: {
+      status: 'READY' | 'STANDBY' | 'NOT_CONFIGURED';
+      fingleScanTablePresent: boolean;
+      hosofficeConfigured: boolean;
+      scannerExePresent: boolean;
+      scannerExePath: string;
+      scannerSyncEnabled: boolean;
+      scannerAutoSchedulerEnabled: boolean;
+    };
+  };
   errors: string[];
 }
 
 export const REQUIRED_PRODUCTION_TABLES = [
+  'schema_migrations',
   'users',
+  'auth_rate_limits',
+  'revoked_sessions',
   'personnel',
   'personnel_type_rules',
+  'personnel_type_rule_history',
+  'personnel_type_default_shifts',
   'shifts',
   'shift_assignments',
+  'shift_daily_overrides',
+  'shift_import_logs',
+  'shift_cancellation_logs',
   'scanner_devices',
   'sync_schedules',
   'sync_runs',
@@ -2354,34 +2691,83 @@ export const REQUIRED_PRODUCTION_TABLES = [
   'fingerprint_mappings',
   'attendance',
   'attendance_notes',
+  'attendance_leaves',
+  'attendance_raw_scan_usage',
+  'attendance_matching_history',
   'hr_review_history',
+  'hospital_holidays',
+  'public_holidays',
+  'attendance_periods',
+  'attendance_period_history',
+  'completeness_runs',
+  'attendance_settings',
+  'hosoffice_sync_logs',
+  'push_history',
   'deployment_history',
   'audit_logs',
 ] as const;
 
+export const OPTIONAL_INTEGRATION_TABLES = ['fingle_scan'] as const;
+
 export const REQUIRED_PRODUCTION_COLUMNS: Array<{ table: string; column: string }> = [
+  { table: 'schema_migrations', column: 'version' },
+  { table: 'schema_migrations', column: 'filename' },
+  { table: 'schema_migrations', column: 'checksum' },
   { table: 'users', column: 'username' },
   { table: 'users', column: 'password_hash' },
   { table: 'users', column: 'role' },
+  { table: 'users', column: 'must_change_password' },
+  { table: 'users', column: 'password_updated_at' },
+  { table: 'users', column: 'is_active' },
   { table: 'personnel', column: 'person_id' },
   { table: 'personnel', column: 'fingle_id' },
   { table: 'personnel', column: 'personnel_type_code' },
+  { table: 'personnel_type_rules', column: 'personnel_type_code' },
+  { table: 'personnel_type_rules', column: 'default_shift_id' },
+  { table: 'personnel_type_rules', column: 'default_workdays' },
+  { table: 'personnel_type_rule_history', column: 'default_shift_id' },
+  { table: 'personnel_type_rule_history', column: 'default_workdays' },
+  { table: 'shifts', column: 'shift_code' },
+  { table: 'shifts', column: 'checkin_window_after_min' },
+  { table: 'shifts', column: 'checkout_window_before_min' },
   { table: 'raw_scans', column: 'event_dedup_key' },
   { table: 'raw_scans', column: 'machine_no' },
   { table: 'raw_scans', column: 'enroll_number' },
   { table: 'raw_scans', column: 'scan_date_time' },
   { table: 'raw_scan_mappings', column: 'raw_scan_id' },
   { table: 'raw_scan_mappings', column: 'matched_person_id' },
+  { table: 'fingerprint_mappings', column: 'person_id' },
+  { table: 'fingerprint_mappings', column: 'fingle_id' },
+  { table: 'fingerprint_mappings', column: 'original_effective_from' },
+  { table: 'fingerprint_mappings', column: 'retroactive_adjusted_by' },
+  { table: 'fingerprint_mappings', column: 'updated_at' },
+  { table: 'sync_runs', column: 'sync_scope_mode' },
+  { table: 'sync_runs', column: 'matched_scans_count' },
+  { table: 'sync_runs', column: 'conflict_scans_count' },
+  { table: 'sync_runs', column: 'attendance_created_count' },
+  { table: 'sync_runs', column: 'attendance_updated_count' },
+  { table: 'sync_runs', column: 'import_year_month' },
   { table: 'attendance', column: 'person_id' },
   { table: 'attendance', column: 'work_date' },
   { table: 'attendance', column: 'status' },
+  { table: 'attendance', column: 'attendance_status' },
+  { table: 'attendance', column: 'early_checkout_indicator' },
+  { table: 'attendance', column: 'leave_id' },
+  { table: 'attendance', column: 'record_version' },
+  { table: 'attendance', column: 'is_locked_period' },
+  { table: 'attendance', column: 'late_scan_review_required' },
+  { table: 'attendance_notes', column: 'attendance_id' },
+  { table: 'attendance_notes', column: 'needs_re_review' },
+  { table: 'attendance_periods', column: 'period_ym' },
+  { table: 'attendance_periods', column: 'status' },
+  { table: 'hospital_holidays', column: 'holiday_date' },
+  { table: 'hospital_holidays', column: 'holiday_name' },
 ];
 
 /**
- * ตรวจสอบความพร้อมของฐานข้อมูล Production แบบ Read-Only 100% (Phase 2.3 — Database Production Safety)
+ * ตรวจสอบความพร้อมของฐานข้อมูล Production แบบ Read-Only 100% (Phase 2.3 & SAM-DEV V1.2)
  * - ใช้เฉพาะคำสั่ง SELECT เท่านั้น ห้ามรัน CREATE, ALTER, DROP, TRUNCATE, INSERT, UPDATE หรือ DELETE เด็ดขาด
- * - ตรวจสอบ Network, Authentication, ชื่อฐานข้อมูล, เวอร์ชัน MySQL, Character Set/Collation, Timezone,
- *   ตารางหลักที่จำเป็น, คอลัมน์สำคัญ และจำนวนข้อมูลเบื้องต้น
+ * - แบ่งหมวดการตรวจสอบชัดเจน: Database Connection, Schema Readiness, Core Application Readiness, Optional Integration Readiness
  */
 export async function runProductionDatabasePreflightReadOnly(): Promise<ProductionDatabasePreflightReport> {
   const cfg = loadConfig();
@@ -2395,13 +2781,22 @@ export async function runProductionDatabasePreflightReadOnly(): Promise<Producti
   let collation: string | null = null;
   let timezone: string | null = null;
   let existingTablesCount = 0;
+  let existingCoreTablesCount = 0;
   let pendingMigrations: string[] = [];
+  let appliedMigrationsCount = 0;
+  let checksumMismatchesCount = 0;
+  let schemaDriftDetected = false;
+  let driftFiles: string[] = [];
+  let connectionOk = false;
+  let fingleScanTablePresent = false;
 
   try {
     // 1. Connectivity & Auth Check
     const pingRows = await dbQuery<{ ok: number }>('SELECT 1 AS ok');
     if (!pingRows || Number(pingRows[0]?.ok) !== 1) {
       errors.push('DB_PING_FAILED: คำสั่ง SELECT 1 ไม่ส่งค่ากลับตามปกติ');
+    } else {
+      connectionOk = true;
     }
 
     // 2. Engine Metadata Check
@@ -2423,6 +2818,7 @@ export async function runProductionDatabasePreflightReadOnly(): Promise<Producti
         timezone = metaRows[0].tz ? String(metaRows[0].tz) : null;
       }
       if (connectedDatabase && connectedDatabase !== cfg.samAttDb.database) {
+        connectionOk = false;
         errors.push(
           `DB_NAME_MISMATCH: เชื่อมต่อกับฐานข้อมูล '${connectedDatabase}' แต่คาดหวัง '${cfg.samAttDb.database}'`
         );
@@ -2436,11 +2832,14 @@ export async function runProductionDatabasePreflightReadOnly(): Promise<Producti
       timezone = '+07:00';
     }
 
-    // 3. Required Tables Check
+    // 3. Core Application Tables Check
     const existingTables = await listExistingTableNames();
     existingTablesCount = existingTables.size;
+    fingleScanTablePresent = existingTables.has('fingle_scan');
     for (const reqTbl of REQUIRED_PRODUCTION_TABLES) {
-      if (!existingTables.has(reqTbl.toLowerCase())) {
+      if (existingTables.has(reqTbl.toLowerCase())) {
+        existingCoreTablesCount++;
+      } else {
         missingTables.push(reqTbl);
       }
     }
@@ -2448,7 +2847,7 @@ export async function runProductionDatabasePreflightReadOnly(): Promise<Producti
       errors.push(`MISSING_REQUIRED_TABLES: ไม่พบตารางหลักที่จำเป็น (${missingTables.join(', ')})`);
     }
 
-    // 4. Required Columns Check
+    // 4. Core Application Columns Check
     const colMetaCache = new Map<string, Map<string, LiveColumnMetadata>>();
     for (const reqCol of REQUIRED_PRODUCTION_COLUMNS) {
       if (!existingTables.has(reqCol.table.toLowerCase())) {
@@ -2474,13 +2873,36 @@ export async function runProductionDatabasePreflightReadOnly(): Promise<Producti
       }
     }
 
-    // 6. Pending Migrations Inspection (Read-Only)
+    // 6. Pending Migrations & Schema Drift Inspection (Read-Only)
     const migInspection = await inspectMigrationsDetailedReadOnly();
     pendingMigrations = migInspection.pendingFiles;
+    appliedMigrationsCount = migInspection.appliedMigrations.length;
+    checksumMismatchesCount = migInspection.checksumMismatches.length;
+    schemaDriftDetected = migInspection.schemaDrift.detected;
+    driftFiles = migInspection.schemaDrift.exactMatchFiles;
+    if (checksumMismatchesCount > 0) {
+      errors.push(
+        `MIGRATION_CHECKSUM_MISMATCH: พบไฟล์ Migration ที่แก้ไขหลังการบันทึก (${migInspection.checksumMismatches
+          .map((m) => m.filename)
+          .join(', ')})`
+      );
+    }
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     errors.push(`DB_PREFLIGHT_CONNECTION_ERROR: ${msg}`);
   }
+
+  const schemaStatus: 'PASS' | 'WARN' | 'FAIL' =
+    checksumMismatchesCount > 0 || missingTables.length > 0 || missingColumns.length > 0
+      ? 'FAIL'
+      : pendingMigrations.length > 0
+        ? 'WARN'
+        : 'PASS';
+
+  const hosHost = String(cfg.hosofficeDb.host || '').trim();
+  const hosofficeConfigured =
+    Boolean(hosHost) && hosHost !== 'CHANGE_ME' && hosHost.toLowerCase() !== 'disabled';
+  const scannerExePresent = fs.existsSync(cfg.scanner.readerExePath);
 
   return {
     ok: errors.length === 0,
@@ -2501,6 +2923,51 @@ export async function runProductionDatabasePreflightReadOnly(): Promise<Producti
     missingColumns,
     tableRowCounts,
     pendingMigrations,
+    schemaDriftDetected,
+    driftFiles,
+    categories: {
+      databaseConnection: {
+        status: connectionOk ? 'PASS' : 'FAIL',
+        detail: connectionOk
+          ? `เชื่อมต่อ ${connectedDatabase || cfg.samAttDb.database} สำเร็จ (${serverVersion || cfg.dbEngine})`
+          : 'การเชื่อมต่อฐานข้อมูลไม่สำเร็จ',
+      },
+      schemaReadiness: {
+        status: schemaStatus,
+        appliedMigrationsCount,
+        pendingMigrations,
+        checksumMismatchesCount,
+        schemaDriftDetected,
+        driftFiles,
+        detail:
+          schemaStatus === 'PASS'
+            ? `บันทึก schema_migrations ครบ ${appliedMigrationsCount} ฉบับ`
+            : schemaStatus === 'WARN' && schemaDriftDetected
+              ? `ตรวจพบ Schema Drift (${driftFiles.join(', ') || pendingMigrations.join(', ')}) — โครงสร้างตารางมีอยู่แล้วแต่ยังไม่มีแถวใน schema_migrations (แนะนำ npm run db:reconcile -- --confirm)`
+              : `สถานะ Schema ไม่สมบูรณ์ (${pendingMigrations.length} pending, ${checksumMismatchesCount} checksum mismatch)`,
+      },
+      coreApplicationReadiness: {
+        status: missingTables.length === 0 && missingColumns.length === 0 ? 'PASS' : 'FAIL',
+        expectedTablesCount: REQUIRED_PRODUCTION_TABLES.length,
+        existingCoreTablesCount,
+        missingTables,
+        missingColumns,
+      },
+      optionalIntegrationReadiness: {
+        status:
+          cfg.scanner.syncEnabled || hosofficeConfigured
+            ? cfg.scanner.autoSchedulerEnabled
+              ? 'READY'
+              : 'STANDBY'
+            : 'NOT_CONFIGURED',
+        fingleScanTablePresent,
+        hosofficeConfigured,
+        scannerExePresent,
+        scannerExePath: cfg.scanner.readerExePath,
+        scannerSyncEnabled: cfg.scanner.syncEnabled,
+        scannerAutoSchedulerEnabled: cfg.scanner.autoSchedulerEnabled,
+      },
+    },
     errors,
   };
 }

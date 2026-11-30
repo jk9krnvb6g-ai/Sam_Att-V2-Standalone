@@ -17,6 +17,7 @@ import fs from 'fs';
 import path from 'path';
 import express, { type Express, type Request, type Response, type NextFunction } from 'express';
 import { loadConfig } from './config/env.ts';
+import { getInstalledReleaseMetadata } from './config/release.ts';
 import { dbQuery, DatabaseUnavailableError, ImmutableTableViolationError } from './database/adapter.ts';
 import { attachRequestId } from './middleware/auth.ts';
 import { authRouter } from './modules/auth/routes.ts';
@@ -75,26 +76,7 @@ export function createExpressApp(options?: { serveStaticBuild?: boolean }): Expr
     next();
   });
 
-  const resolveInstalledCommitShort = (): string => {
-    try {
-      const gitHeadPath = path.resolve(process.cwd(), '.git', 'HEAD');
-      if (fs.existsSync(gitHeadPath)) {
-        const headText = fs.readFileSync(gitHeadPath, 'utf8').trim();
-        if (headText.startsWith('ref:')) {
-          const refRel = headText.replace(/^ref:\s*/, '').trim();
-          const refFile = path.resolve(process.cwd(), '.git', refRel);
-          if (fs.existsSync(refFile)) {
-            return fs.readFileSync(refFile, 'utf8').trim().slice(0, 8);
-          }
-        } else if (/^[0-9a-f]{7,40}$/i.test(headText)) {
-          return headText.slice(0, 8);
-        }
-      }
-    } catch {
-      // ignore git read failure
-    }
-    return process.env.SAM_ATT_COMMIT_SHA?.trim() || 'v2.0.0-standalone';
-  };
+  const resolveInstalledRelease = () => getInstalledReleaseMetadata(process.cwd());
 
   const buildScannerHealthPayload = () => {
     const exeExists = fs.existsSync(cfg.scanner.readerExePath);
@@ -118,13 +100,17 @@ export function createExpressApp(options?: { serveStaticBuild?: boolean }): Expr
    * ยืนยันว่าโปรเซส Node.js ของ Sam_Att V2 Standalone ทำงานอยู่
    */
   app.get(`${cfg.apiBasePath}/health/live`, (req: Request, res: Response) => {
+    const releaseMeta = resolveInstalledRelease();
     res.status(200).json({
       status: 'OK',
       liveness: 'ALIVE',
       service: 'Sam_Att V2 Standalone',
       applicationName: 'Sam_Att V2 Standalone',
-      version: '2.0.0-standalone',
-      commitHash: resolveInstalledCommitShort(),
+      version: releaseMeta.version,
+      releaseId: releaseMeta.releaseId,
+      commitHash: releaseMeta.commitShort,
+      commitSha: releaseMeta.commitSha,
+      releaseSource: releaseMeta.source,
       uptimeSeconds: Math.floor(process.uptime()),
       timestamp: new Date().toISOString(),
       runtimeNodeVersion: process.version,
@@ -140,6 +126,7 @@ export function createExpressApp(options?: { serveStaticBuild?: boolean }): Expr
    * โดยหาก Scanner อยู่ในโหมด Standby (SCANNER_AUTO_SCHEDULER_ENABLED=false) ระบบหลักยังคงถือว่าพร้อมใช้งาน (OK)
    */
   const handleReadinessAndHealth = async (req: Request, res: Response) => {
+    const releaseMeta = resolveInstalledRelease();
     try {
       const check = await dbQuery<{ ok: number }>('SELECT 1 AS ok');
       const dbConnected = check.length > 0;
@@ -149,8 +136,11 @@ export function createExpressApp(options?: { serveStaticBuild?: boolean }): Expr
         readiness: 'READY',
         service: 'Sam_Att V2 Standalone',
         applicationName: 'Sam_Att V2 Standalone',
-        version: '2.0.0-standalone',
-        commitHash: resolveInstalledCommitShort(),
+        version: releaseMeta.version,
+        releaseId: releaseMeta.releaseId,
+        commitHash: releaseMeta.commitShort,
+        commitSha: releaseMeta.commitSha,
+        releaseSource: releaseMeta.source,
         uptimeSeconds: Math.floor(process.uptime()),
         timestamp: new Date().toISOString(),
         dataMode: cfg.dataMode,
@@ -182,8 +172,10 @@ export function createExpressApp(options?: { serveStaticBuild?: boolean }): Expr
         readiness: 'NOT_READY',
         service: 'Sam_Att V2 Standalone',
         applicationName: 'Sam_Att V2 Standalone',
-        version: '2.0.0-standalone',
-        commitHash: resolveInstalledCommitShort(),
+        version: releaseMeta.version,
+        releaseId: releaseMeta.releaseId,
+        commitHash: releaseMeta.commitShort,
+        commitSha: releaseMeta.commitSha,
         uptimeSeconds: Math.floor(process.uptime()),
         timestamp: new Date().toISOString(),
         error: 'DB_UNAVAILABLE',
@@ -222,8 +214,24 @@ export function createExpressApp(options?: { serveStaticBuild?: boolean }): Expr
     });
   });
 
-  // เสิร์ฟไฟล์หน้าเว็บ Frontend ที่คอมไพล์แล้ว (โฟลเดอร์ dist/) ที่พาธ /Sam_Att/
+  // เสิร์ฟ favicon.ico แบบ Explicit ทั้ง /favicon.ico และ /Sam_Att/favicon.ico (ไม่ติด Auth และไม่เกิด 404)
   const distDir = path.resolve(process.cwd(), 'dist');
+  const sendFavicon = (_req: Request, res: Response) => {
+    const distFavicon = path.join(distDir, 'favicon.ico');
+    const publicFavicon = path.resolve(process.cwd(), 'public', 'favicon.ico');
+    const targetFavicon = fs.existsSync(distFavicon) ? distFavicon : publicFavicon;
+    if (!fs.existsSync(targetFavicon)) {
+      res.status(404).end();
+      return;
+    }
+    res.setHeader('Content-Type', 'image/x-icon');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.sendFile(targetFavicon);
+  };
+  app.get('/favicon.ico', sendFavicon);
+  app.get('/Sam_Att/favicon.ico', sendFavicon);
+
+  // เสิร์ฟไฟล์หน้าเว็บ Frontend ที่คอมไพล์แล้ว (โฟลเดอร์ dist/) ที่พาธ /Sam_Att/
   if (options?.serveStaticBuild !== false && fs.existsSync(path.join(distDir, 'index.html'))) {
     app.use('/Sam_Att', express.static(distDir, { index: 'index.html' }));
     app.use('/', express.static(distDir, { index: 'index.html' }));

@@ -34,10 +34,17 @@ async function main(): Promise<void> {
       console.log(`Server Version    : ${report.serverVersion || 'N/A'}`);
       console.log(`Charset/Collation : ${report.characterSet || 'N/A'} / ${report.collation || 'N/A'}`);
       console.log(`Timezone          : ${report.timezone || 'N/A'}`);
-      console.log(`Existing Tables   : ${report.existingTablesCount} (Required: ${report.requiredTablesExpected.length})`);
+      console.log('--- Categorized Readiness ---');
+      console.log(`1. DB Connection  : ${report.categories.databaseConnection.status} (${report.categories.databaseConnection.detail})`);
+      console.log(`2. Schema State   : ${report.categories.schemaReadiness.status} (${report.categories.schemaReadiness.detail})`);
+      console.log(`3. Core App Schema: ${report.categories.coreApplicationReadiness.status} (${report.categories.coreApplicationReadiness.existingCoreTablesCount}/${report.categories.coreApplicationReadiness.expectedTablesCount} tables)`);
+      console.log(`4. Optional Integ : ${report.categories.optionalIntegrationReadiness.status} (fingle_scan=${report.categories.optionalIntegrationReadiness.fingleScanTablePresent}, HOSOffice=${report.categories.optionalIntegrationReadiness.hosofficeConfigured}, ScannerExe=${report.categories.optionalIntegrationReadiness.scannerExePresent})`);
+      console.log('--- Details ---');
+      console.log(`Existing Tables   : ${report.existingTablesCount} (Required Core: ${report.requiredTablesExpected.length})`);
       console.log(`Missing Tables    : ${report.missingTables.length === 0 ? 'NONE' : report.missingTables.join(', ')}`);
       console.log(`Missing Columns   : ${report.missingColumns.length === 0 ? 'NONE' : report.missingColumns.join(', ')}`);
       console.log(`Pending Migrations: ${report.pendingMigrations.length === 0 ? 'NONE' : report.pendingMigrations.join(', ')}`);
+      console.log(`Schema Drift      : ${report.schemaDriftDetected ? `DETECTED (${report.driftFiles.join(', ')})` : 'NONE'}`);
       if (report.errors.length > 0) {
         console.error('Errors:');
         for (const err of report.errors) {

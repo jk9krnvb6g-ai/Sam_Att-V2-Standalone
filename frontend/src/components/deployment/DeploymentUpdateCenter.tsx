@@ -281,10 +281,15 @@ export function DeploymentUpdateCenter({
   const [deployProgressPercent, setDeployProgressPercent] = useState<number | null>(null);
   const [deployProgressError, setDeployProgressError] = useState<string | null>(null);
 
-  // Application-Only Manual Rollback state
+  // Application-Only Manual Rollback & SAM-DEV V1.2 Re-Authentication state
   const [rollbackConfirmOpen, setRollbackConfirmOpen] = useState(false);
   const [selectedSnapshotDir, setSelectedSnapshotDir] = useState<string>('');
   const [rollbackRunning, setRollbackRunning] = useState(false);
+  const [selectedApprovedReleaseId, setSelectedApprovedReleaseId] = useState<string>('');
+  const [deployImpactAck, setDeployImpactAck] = useState(false);
+  const [deployConfirmPassword, setDeployConfirmPassword] = useState('');
+  const [rollbackImpactAck, setRollbackImpactAck] = useState(false);
+  const [rollbackConfirmPassword, setRollbackConfirmPassword] = useState('');
 
   // GitHub Token configuration state (Admin-only .env persistence)
   const [tokenPanelOpen, setTokenPanelOpen] = useState(false);
@@ -398,6 +403,9 @@ export function DeploymentUpdateCenter({
 
           if (checkRes) {
             setCheckResult(checkRes);
+            if (checkRes.latestApprovedRelease?.id && !selectedApprovedReleaseId) {
+              setSelectedApprovedReleaseId(checkRes.latestApprovedRelease.id);
+            }
             if (checkRes.readiness) {
               setReadiness(checkRes.readiness);
             }
@@ -796,6 +804,24 @@ export function DeploymentUpdateCenter({
   }
 
   async function executeSafeDeployment() {
+    if (!deployImpactAck || !deployConfirmPassword.trim()) {
+      setError({
+        code: 'PASSWORD_CONFIRMATION_REQUIRED',
+        message: 'กรุณายืนยันการรับทราบผลกระทบและกรอกรหัสผ่าน ADMIN ก่อนเริ่มอัปเดต',
+      });
+      return;
+    }
+
+    const submittedPassword = deployConfirmPassword;
+    const submittedImpactAck = deployImpactAck;
+    const useApprovedWorkerQueue = Boolean(
+      selectedApprovedReleaseId &&
+        Array.isArray(approvedPolicy?.approvedReleases) &&
+        approvedPolicy.approvedReleases.some((r: any) => r.id === selectedApprovedReleaseId)
+    );
+
+    setDeployConfirmPassword('');
+    setDeployImpactAck(false);
     setDeployRunning(true);
     setDeployConfirmOpen(false);
     setDeployProgressOpen(true);
@@ -803,24 +829,41 @@ export function DeploymentUpdateCenter({
     setDeployProgressPercent(5);
     setDeployProgressError(null);
     setReconnectingRestart(false);
-    setDeployProgressStep('กำลังเริ่มต้นการอัปเดต Application 8 ขั้นตอน (ไม่แตะต้องฐานข้อมูลและ .env)...');
+    setDeployProgressStep(
+      useApprovedWorkerQueue
+        ? 'กำลังส่งคำขออัปเดตไปยัง Update Worker (รุ่นที่ผ่านการอนุมัติแล้ว)...'
+        : 'กำลังเริ่มต้นการอัปเดต Application 8 ขั้นตอน (ไม่แตะต้องฐานข้อมูลและ .env)...'
+    );
     setError(null);
     setNotice(null);
 
     try {
-      const res = await apiRequest<any>('/deployment/run-bat', {
-        method: 'POST',
-        body: JSON.stringify({
-          confirmRun: true,
-        }),
-      });
+      const res = await apiRequest<any>(
+        useApprovedWorkerQueue ? '/deployment/request-update' : '/deployment/run-bat',
+        {
+          method: 'POST',
+          body: JSON.stringify(
+            useApprovedWorkerQueue
+              ? {
+                  approvedReleaseId: selectedApprovedReleaseId,
+                  confirmPassword: submittedPassword,
+                  impactAcknowledged: submittedImpactAck,
+                }
+              : {
+                  confirmRun: true,
+                  confirmPassword: submittedPassword,
+                  impactAcknowledged: submittedImpactAck,
+                }
+          ),
+        }
+      );
 
       if (res.job) {
         setActiveJob(res.job);
       }
 
       // Detached Windows execution (HTTP 202) -> survive Sam_Att restart via polling!
-      if (res.detached || res.status === 'RUNNING') {
+      if (res.detached || res.status === 'RUNNING' || res.status === 'PENDING') {
         const jobId = res.jobId || res.job?.jobId;
         if (jobId) {
           startDetachedJobPolling(jobId, false);
@@ -880,6 +923,18 @@ export function DeploymentUpdateCenter({
   }
 
   async function executeAppRollback() {
+    if (!rollbackImpactAck || !rollbackConfirmPassword.trim()) {
+      setError({
+        code: 'PASSWORD_CONFIRMATION_REQUIRED',
+        message: 'กรุณายืนยันการรับทราบผลกระทบและกรอกรหัสผ่าน ADMIN ก่อนย้อนกลับเวอร์ชัน',
+      });
+      return;
+    }
+
+    const submittedPassword = rollbackConfirmPassword;
+    const submittedImpactAck = rollbackImpactAck;
+    setRollbackConfirmPassword('');
+    setRollbackImpactAck(false);
     setRollbackRunning(true);
     setDeployRunning(true);
     setRollbackConfirmOpen(false);
@@ -898,6 +953,8 @@ export function DeploymentUpdateCenter({
         body: JSON.stringify({
           confirmRollback: true,
           snapshotDir: selectedSnapshotDir || undefined,
+          confirmPassword: submittedPassword,
+          impactAcknowledged: submittedImpactAck,
         }),
       });
 
@@ -905,7 +962,7 @@ export function DeploymentUpdateCenter({
         setActiveJob(res.job);
       }
 
-      if (res.detached || res.status === 'RUNNING') {
+      if (res.detached || res.status === 'RUNNING' || res.status === 'PENDING') {
         const jobId = res.jobId || res.job?.jobId;
         if (jobId) {
           startDetachedJobPolling(jobId, true);
@@ -968,10 +1025,18 @@ export function DeploymentUpdateCenter({
   const repository = checkResult?.repository || deployStatus?.repository || 'jk9krnvb6g-ai/Sam_Att-V2-Standalone';
   const repositoryUrl = checkResult?.repositoryUrl || deployStatus?.repositoryUrl || `https://github.com/${repository}`;
   const branch = checkResult?.branch || deployStatus?.branch || 'main';
-  const installedVersion = checkResult?.installedVersion || deployStatus?.installedVersion || '2.0.0';
+  const installedRelease = checkResult?.installedRelease || deployStatus?.installedRelease || null;
+  const installedVersion =
+    installedRelease?.version || checkResult?.installedVersion || deployStatus?.installedVersion || '2.0.0';
   const latestVersion = checkResult?.latestVersion || null;
-  const currentCommitSha = checkResult?.currentCommit || deployStatus?.currentCommit || 'unknown';
-  const currentCommitShort = checkResult?.currentCommitShort || deployStatus?.currentCommitShort || 'unknown';
+  const currentCommitSha =
+    installedRelease?.commitSha && installedRelease.commitSha !== 'unknown'
+      ? installedRelease.commitSha
+      : checkResult?.currentCommit || deployStatus?.currentCommit || 'unknown';
+  const currentCommitShort =
+    installedRelease?.commitShort && installedRelease.commitShort !== 'unknown'
+      ? installedRelease.commitShort
+      : checkResult?.currentCommitShort || deployStatus?.currentCommitShort || 'unknown';
   const targetCommitSha = checkResult?.targetCommit || currentCommitSha;
   const targetCommitShort = checkResult?.targetCommitShort || currentCommitShort;
   const updateStatus: string | undefined = checkResult?.status;
@@ -980,6 +1045,13 @@ export function DeploymentUpdateCenter({
   const pendingMigrations: string[] = checkResult?.pendingMigrations || [];
   const pendingMigrationDetails: any[] = checkResult?.pendingMigrationDetails || [];
   const checksumMismatches: any[] = checkResult?.checksumMismatches || [];
+  const schemaDrift = checkResult?.schemaDrift || null;
+  const approvedPolicy = checkResult?.approvedPolicy || deployStatus?.approvedPolicy || null;
+  const approvedReleases: any[] = Array.isArray(approvedPolicy?.approvedReleases)
+    ? approvedPolicy.approvedReleases
+    : [];
+  const latestApprovedRelease = checkResult?.latestApprovedRelease || approvedReleases[0] || null;
+  const updateWorkerQueue = checkResult?.updateWorker || deployStatus?.updateWorker || null;
   const hasChecksumMismatch = checksumMismatches.length > 0;
   const hasDbSchemaBlock = pendingMigrations.length > 0 || hasChecksumMismatch;
   const historyRows: any[] = deployStatus?.history || [];
@@ -988,7 +1060,7 @@ export function DeploymentUpdateCenter({
   const snapshotRoot =
     checkResult?.backupPolicy?.defaultBackupRoot ||
     deployStatus?.snapshotRootPolicy ||
-    'C:\\SamAttDeploySnapshots';
+    'D:\\Backups\\Sam_Att';
 
   const isAlreadyUpToDate =
     updateStatus === 'UP_TO_DATE' ||
@@ -1334,18 +1406,20 @@ export function DeploymentUpdateCenter({
         <MetricStrip
           items={[
             {
-              label: 'เวอร์ชันที่ติดตั้งปัจจุบัน',
-              value: checkResult?.installedReleaseTag
-                ? `${checkResult.installedReleaseTag} (v${installedVersion})`
-                : `v${installedVersion}`,
+              label: 'เวอร์ชันที่ติดตั้งปัจจุบัน (SSOT)',
+              value: installedRelease?.releaseId
+                ? `${installedRelease.releaseId} (v${installedVersion})`
+                : checkResult?.installedReleaseTag
+                  ? `${checkResult.installedReleaseTag} (v${installedVersion})`
+                  : `v${installedVersion}`,
               subtext:
                 currentCommitShort !== 'unknown'
-                  ? `Commit ปัจจุบัน: ${currentCommitShort}`
-                  : 'ไม่พบ .git ในเครื่องปัจจุบัน',
+                  ? `Commit: ${currentCommitShort} (${installedRelease?.source || 'manifest/git'})`
+                  : 'ไม่พบ .git หรือ release-manifest.json',
               tone: 'primary',
             },
             {
-              label: 'เวอร์ชันล่าสุดบน GitHub',
+              label: 'ข้อมูลล่าสุดบน GitHub (อ้างอิง)',
               value: checkResult?.githubReachable
                 ? latestVersion || targetCommitShort
                 : 'เชื่อมต่อไม่ได้',
@@ -1363,37 +1437,30 @@ export function DeploymentUpdateCenter({
                   : 'success',
             },
             {
-              label: 'การเปรียบเทียบ Commit',
+              label: 'รุ่นที่ผ่านการอนุมัติ (Approved Policy)',
               value:
-                currentCommitShort !== 'unknown' && targetCommitShort !== 'unknown'
-                  ? `${currentCommitShort} → ${targetCommitShort}`
-                  : targetCommitShort !== 'unknown'
-                    ? `เป้าหมาย: ${targetCommitShort}`
-                    : 'รอตรวจสอบ',
-              subtext:
-                checkResult?.commitsBehind > 0
-                  ? `ตามหลัง GitHub ${checkResult.commitsBehind} Commit`
-                  : isAlreadyUpToDate
-                    ? 'ตรงกับ GitHub Branch ล่าสุด'
-                    : checkResult?.statusLabelThai || '—',
-              tone:
-                checkResult?.commitsBehind > 0
+                approvedReleases.length > 0 && latestApprovedRelease
+                  ? `${latestApprovedRelease.releaseTag}`
+                  : 'ยังไม่มีรุ่นอนุมัติใหม่',
+              subtext: approvedPolicy?.policyError
+                ? approvedPolicy.policyError
+                : `autoUpdate: false · อนุมัติแล้ว ${approvedReleases.length} รุ่น`,
+              tone: approvedPolicy?.policyValid === false
+                ? 'danger'
+                : checkResult?.approvedUpdateAvailable
                   ? 'info'
-                  : checkResult?.status === 'HISTORY_DIVERGED'
-                    ? 'warning'
-                    : 'success',
+                  : 'success',
             },
             {
-              label: 'นโยบายฐานข้อมูล (Application-Only)',
+              label: 'Update Worker & นโยบายฐานข้อมูล',
               value: hasChecksumMismatch
                 ? 'Checksum ไม่ตรงกัน'
                 : pendingMigrations.length > 0
                   ? `พบ Migration ใหม่ (${pendingMigrations.length} ไฟล์)`
                   : `ไม่แตะต้องฐานข้อมูล`,
-              subtext:
-                pendingMigrations.length > 0
-                  ? 'ระงับการอัปเดตหน้าเว็บ — กรุณาติดต่อผู้ดูแลระบบ'
-                  : 'MySQL และ .env ไม่ถูกแก้ไขระหว่างอัปเดต',
+              subtext: updateWorkerQueue
+                ? `คิว Worker: รอ ${updateWorkerQueue.pendingCount} · สำเร็จ ${updateWorkerQueue.processedCount} · ปฏิเสธ ${updateWorkerQueue.rejectedCount}`
+                : 'MySQL และ .env ไม่ถูกแก้ไขระหว่างอัปเดต',
               tone: hasChecksumMismatch || pendingMigrations.length > 0 ? 'danger' : 'success',
             },
           ]}
@@ -1657,6 +1724,25 @@ export function DeploymentUpdateCenter({
               );
             })}
           </div>
+        </div>
+      )}
+
+      {/* Schema Drift Banner (Live MariaDB matches migration schema, but schema_migrations is missing records) */}
+      {schemaDrift?.detected && (
+        <div
+          role="status"
+          className="rounded-xl bg-[#FEF7EA] border border-[#F2DCBA] p-4 sm:p-5 space-y-2 text-[#7C4E0E]"
+        >
+          <div className="flex items-center gap-2 font-bold text-[14.5px]">
+            <AlertTriangle className="w-5 h-5 shrink-0" aria-hidden="true" />
+            <span>ตรวจพบ Schema Drift ระหว่างไฟล์ Migration กับประวัติ schema_migrations</span>
+          </div>
+          <p className="text-[13px] leading-relaxed">
+            ฐานข้อมูลจริงมีตารางและคอลัมน์ตรงตามไฟล์ Migration แล้ว แต่ยังไม่มีการบันทึกประวัติในตาราง{' '}
+            <span className="font-mono font-semibold">schema_migrations</span> ({(schemaDrift.exactMatchFiles || []).join(', ')}){' '}
+            — กรุณาให้ผู้ดูแลระบบตรวจสอบฐานข้อมูลและรันคำสั่ง{' '}
+            <span className="font-mono font-semibold">npm run db:reconcile -- --confirm</span> บนเครื่องเซิร์ฟเวอร์ (ห้ามแก้ไขฐานข้อมูลผ่านหน้าเว็บ)
+          </p>
         </div>
       )}
 
@@ -2022,31 +2108,123 @@ export function DeploymentUpdateCenter({
         )}
       </section>
 
-      {/* Confirm Application-Only Update Dialog */}
+      {/* Confirm Application-Only Update Dialog with SAM-DEV V1.2 Password Re-Auth */}
       <ConfirmDialog
         open={deployConfirmOpen}
-        onCancel={() => !deployRunning && setDeployConfirmOpen(false)}
+        onCancel={() => {
+          if (!deployRunning) {
+            setDeployConfirmOpen(false);
+            setDeployConfirmPassword('');
+            setDeployImpactAck(false);
+          }
+        }}
         onConfirm={executeSafeDeployment}
         title="ยืนยันการอัปเดต Application Sam_Att V2 Standalone"
-        description={`ระบบจะสร้าง Application Snapshot (dist/ และ config) นอก Git Repository (${snapshotRoot}) ก่อนดึงโค้ด Commit ${targetCommitShort} จาก GitHub และรีสตาร์ทเฉพาะบริการ Sam_Att บนพอร์ต 4101 — ไม่แตะต้องฐานข้อมูล MySQL, ไฟล์ .env, Procurement และไม่รัน iisreset`}
+        description={`ระบบจะสร้าง Application Snapshot (dist/ และ config) นอก Git Repository (${snapshotRoot}) ก่อนอัปเดตไปยัง Commit ${targetCommitShort} และรีสตาร์ทเฉพาะบริการ Sam_Att บนพอร์ต 4101 — ไม่แตะต้องฐานข้อมูล MariaDB, ไฟล์ .env, Procurement และไม่รัน iisreset`}
         confirmLabel={deployRunning ? 'กำลังดำเนินการ...' : 'ยืนยันอัปเดตระบบ'}
         cancelLabel="ยกเลิก"
         variant="primary"
         loading={deployRunning}
-      />
+        confirmDisabled={!deployImpactAck || !deployConfirmPassword.trim()}
+      >
+        <div className="space-y-3 text-[13px] text-[#292638]">
+          {approvedReleases.length > 0 && (
+            <div className="space-y-1">
+              <label htmlFor="approved-release-select" className="ent-label">
+                เลือกรุ่นที่ผ่านการอนุมัติ (approved-releases.json)
+              </label>
+              <select
+                id="approved-release-select"
+                value={selectedApprovedReleaseId}
+                onChange={(e) => setSelectedApprovedReleaseId(e.target.value)}
+                className="ent-input w-full font-mono text-[12.5px]"
+              >
+                {approvedReleases.map((rel: any) => (
+                  <option key={rel.id} value={rel.id}>
+                    {rel.releaseTag} · {String(rel.commitSha || '').slice(0, 8)} (minSchema {rel.minSchemaVersion})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
-      {/* Confirm Application-Only Rollback Dialog */}
+          <label className="flex items-start gap-2.5 p-3 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={deployImpactAck}
+              onChange={(e) => setDeployImpactAck(e.target.checked)}
+              className="mt-1 h-4 w-4 rounded border-[#C7B8E8] text-[#8066B5]"
+            />
+            <span className="text-[12.5px] leading-relaxed text-[#292638]">
+              ข้าพเจ้ารับทราบว่าบริการ <span className="font-mono font-semibold">SamAttV2Standalone</span> บนพอร์ต 4101 จะรีสตาร์ทชั่วคราวประมาณ 15–60 วินาที และฐานข้อมูลจะไม่ถูกแก้ไข
+            </span>
+          </label>
+
+          <div className="space-y-1">
+            <label htmlFor="deploy-confirm-password" className="ent-label">
+              รหัสผ่านบัญชี ADMIN ปัจจุบัน (Re-Authentication)
+            </label>
+            <input
+              id="deploy-confirm-password"
+              type="password"
+              autoComplete="current-password"
+              value={deployConfirmPassword}
+              onChange={(e) => setDeployConfirmPassword(e.target.value)}
+              placeholder="กรอกรหัสผ่าน ADMIN เพื่อยืนยันคำสั่งอัปเดต"
+              className="ent-input w-full text-[13px]"
+            />
+          </div>
+        </div>
+      </ConfirmDialog>
+
+      {/* Confirm Application-Only Rollback Dialog with SAM-DEV V1.2 Password Re-Auth */}
       <ConfirmDialog
         open={rollbackConfirmOpen}
-        onCancel={() => !rollbackRunning && setRollbackConfirmOpen(false)}
+        onCancel={() => {
+          if (!rollbackRunning) {
+            setRollbackConfirmOpen(false);
+            setRollbackConfirmPassword('');
+            setRollbackImpactAck(false);
+          }
+        }}
         onConfirm={executeAppRollback}
         title="ยืนยันการย้อนกลับเวอร์ชัน Application (Application Only)"
-        description={`ระบบจะคืนค่าซอร์สโค้ดและโฟลเดอร์ dist/ จาก Snapshot (${selectedSnapshotDir || 'ล่าสุด'}) และรีสตาร์ทเฉพาะบริการ Sam_Att บนพอร์ต 4101 — ฐานข้อมูล MySQL samchuk_attendance_v2 และไฟล์ .env จะไม่ถูกแก้ไข`}
+        description={`ระบบจะคืนค่าซอร์สโค้ดและโฟลเดอร์ dist/ จาก Snapshot (${selectedSnapshotDir || 'ล่าสุด'}) และรีสตาร์ทเฉพาะบริการ Sam_Att บนพอร์ต 4101 — ฐานข้อมูล MariaDB samchuk_attendance_v2 และไฟล์ .env จะไม่ถูกแก้ไข`}
         confirmLabel={rollbackRunning ? 'กำลังย้อนกลับ...' : 'ยืนยันย้อนกลับ Application'}
         cancelLabel="ยกเลิก"
         variant="danger"
         loading={rollbackRunning}
-      />
+        confirmDisabled={!rollbackImpactAck || !rollbackConfirmPassword.trim()}
+      >
+        <div className="space-y-3 text-[13px] text-[#292638]">
+          <label className="flex items-start gap-2.5 p-3 rounded-xl bg-[#FDF2F4] border border-[#E5B8BF] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={rollbackImpactAck}
+              onChange={(e) => setRollbackImpactAck(e.target.checked)}
+              className="mt-1 h-4 w-4 rounded border-[#E5B8BF] text-[#C74455]"
+            />
+            <span className="text-[12.5px] leading-relaxed text-[#292638]">
+              ข้าพเจ้ารับทราบว่าจะคืนค่าเฉพาะ Application จาก Snapshot ที่เลือกและรีสตาร์ทบริการ Sam_Att โดยไม่แตะต้องฐานข้อมูล
+            </span>
+          </label>
+
+          <div className="space-y-1">
+            <label htmlFor="rollback-confirm-password" className="ent-label">
+              รหัสผ่านบัญชี ADMIN ปัจจุบัน (Re-Authentication)
+            </label>
+            <input
+              id="rollback-confirm-password"
+              type="password"
+              autoComplete="current-password"
+              value={rollbackConfirmPassword}
+              onChange={(e) => setRollbackConfirmPassword(e.target.value)}
+              placeholder="กรอกรหัสผ่าน ADMIN เพื่อยืนยันการย้อนกลับ"
+              className="ent-input w-full text-[13px]"
+            />
+          </div>
+        </div>
+      </ConfirmDialog>
 
       {/* Live 8-Step Progress Dialog (Detached Survival) */}
       <ProgressDialog

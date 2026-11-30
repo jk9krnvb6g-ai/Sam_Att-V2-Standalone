@@ -2,10 +2,12 @@
 
 **โครงการ:** ระบบบันทึกเวลาปฏิบัติงานและประมวลผลเวร (Sam_Att V2 Standalone)  
 **หน่วยงาน:** โรงพยาบาลสามชุก  
-**มาตรฐานหลักที่อ้างอิง:** `SAM-DEV V1.1` (`https://github.com/jk9krnvb6g-ai/SAM-DEV`, Commit `db74211a8159f7998e58ce29dad7ab51cacc6181`) — หลักการ `SIMPLE FIRST`, `KISS`, `MVP`, `Easy Deployment & Migration Standard V1.1`  
-**เครื่องแม่ข่ายเป้าหมาย:** Windows Server 2025 Standard Evaluation (`10.2.0.23`, พอร์ต HTTPS `4101`, เครื่องเดิม `10.2.0.13`)  
-**ฐานข้อมูลเป้าหมาย:** MySQL (`10.1.0.201:3306` — **Read-Only Startup & Preflight Policy / Zero Auto-Migration**)  
-**Latest Reviewed Project Commit:** `82a93b47526d0bcb2d3e2b581497d61803c70a0d` (GitHub Actions Run `46243820480`)
+**มาตรฐานหลักที่อ้างอิง:** `SAM-DEV V1.2` (`https://github.com/jk9krnvb6g-ai/SAM-DEV`) — หลักการ `SIMPLE FIRST`, `KISS`, `MVP`, `Production Safety`, `Least-Privilege Bounded Updates`  
+**เครื่องแม่ข่ายเป้าหมาย:** Windows Server 2025 Standard (`10.2.0.23`, พอร์ต HTTPS `4101`, เครื่องเดิม `10.2.0.13`)  
+**ฐานข้อมูลเป้าหมาย:** MariaDB `10.11.10` (`10.1.0.201:3306`, `samchuk_attendance_v2` — **Read-Only Startup & Preflight Policy / Zero Auto-Migration**)  
+**อัปเดตล่าสุด:** 2026-11-29 (SAM-DEV V1.2 Production Fix A1–A8 & Bounded Update Architecture B1–C5)
+
+> ดูรายละเอียดรายการแก้ไขทั้งหมดและตารางความสอดคล้อง SAM-DEV V1.2 เพิ่มเติมได้ใน [`PRODUCTION_FIX_REPORT.md`](./PRODUCTION_FIX_REPORT.md), [`SAM_DEV_V1_2_COMPLIANCE.md`](./SAM_DEV_V1_2_COMPLIANCE.md) และ [`UPGRADE_EXISTING_WINDOWS_SERVER.md`](./UPGRADE_EXISTING_WINDOWS_SERVER.md)
 
 ---
 
