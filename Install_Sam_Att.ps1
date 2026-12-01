@@ -603,10 +603,7 @@ try {
         $hasDevTools = (Test-Path (Join-Path $AppDir "node_modules\tsx\dist\loader.mjs")) -and (Test-Path (Join-Path $AppDir "node_modules\typescript\bin\tsc"))
         if (-not $hasDevTools) {
             Write-Host "  Running npm ci --include=dev (via $resolvedNpmCmd)..." -ForegroundColor Cyan
-            $prevNodeEnvInstall = $env:NODE_ENV
-            $prevOmitLower      = $env:npm_config_omit
-            $prevOmitUpper      = $env:NPM_CONFIG_OMIT
-            $prevIncludeLower   = $env:npm_config_include
+            $installEnvSnap = Save-SamAttProcessEnvSnapshot -Names @("NODE_ENV", "npm_config_omit", "NPM_CONFIG_OMIT", "npm_config_include")
             try {
                 $env:NODE_ENV = "development"
                 Remove-Item Env:npm_config_omit -ErrorAction SilentlyContinue
@@ -614,10 +611,7 @@ try {
                 $env:npm_config_include = "dev"
                 Invoke-NativeCliSafe -Executable $resolvedNpmCmd -Arguments @("ci", "--include=dev", "--no-audit", "--no-fund") -FailureCode "NPM_CI_FAILED" -WorkingDirectory $AppDir
             } finally {
-                if ($null -eq $prevNodeEnvInstall) { Remove-Item Env:NODE_ENV -ErrorAction SilentlyContinue } else { $env:NODE_ENV = $prevNodeEnvInstall }
-                if ($null -eq $prevOmitLower) { Remove-Item Env:npm_config_omit -ErrorAction SilentlyContinue } else { $env:npm_config_omit = $prevOmitLower }
-                if ($null -eq $prevOmitUpper) { Remove-Item Env:NPM_CONFIG_OMIT -ErrorAction SilentlyContinue } else { $env:NPM_CONFIG_OMIT = $prevOmitUpper }
-                if ($null -eq $prevIncludeLower) { Remove-Item Env:npm_config_include -ErrorAction SilentlyContinue } else { $env:npm_config_include = $prevIncludeLower }
+                Restore-SamAttProcessEnvSnapshot -Snapshot $installEnvSnap
             }
         }
         $appTsxLoader = Join-Path $AppDir "node_modules\tsx\dist\loader.mjs"
@@ -643,22 +637,22 @@ try {
         }
 
         Write-Host "  Running npm run build..." -ForegroundColor Cyan
-        $prevBuildEnv = $env:NODE_ENV
+        $buildEnvSnap = Save-SamAttProcessEnvSnapshot -Names @("NODE_ENV")
         try {
             $env:NODE_ENV = "production"
             Invoke-NativeCliSafe -Executable $resolvedNpmCmd -Arguments @("run", "build") -FailureCode "VITE_BUILD_FAILED" -WorkingDirectory $AppDir
         } finally {
-            if ($null -eq $prevBuildEnv) { Remove-Item Env:NODE_ENV -ErrorAction SilentlyContinue } else { $env:NODE_ENV = $prevBuildEnv }
+            Restore-SamAttProcessEnvSnapshot -Snapshot $buildEnvSnap
         }
 
         Write-Host "  Running Read-Only Database Preflight (using $resolvedNodeExe and $EnvFilePath)..." -ForegroundColor Cyan
-        $prevPreflightEnvPath = [System.Environment]::GetEnvironmentVariable("SAM_ATT_ENV_PATH", "Process")
+        $preflightEnvSnap = Save-SamAttProcessEnvSnapshot -Names @("SAM_ATT_ENV_PATH")
         try {
             $env:SAM_ATT_ENV_PATH = $EnvFilePath
             $appTsxLoaderUri = ConvertTo-SamAttNodeFileUri -Path $appTsxLoader
             Invoke-NativeCliSafe -Executable $resolvedNodeExe -Arguments @("--import", $appTsxLoaderUri, "backend/src/database/cli-preflight.ts") -FailureCode "DATABASE_PREFLIGHT_FAILED" -WorkingDirectory $AppDir
         } finally {
-            [System.Environment]::SetEnvironmentVariable("SAM_ATT_ENV_PATH", $prevPreflightEnvPath, "Process")
+            Restore-SamAttProcessEnvSnapshot -Snapshot $preflightEnvSnap
         }
     } finally {
         Pop-Location

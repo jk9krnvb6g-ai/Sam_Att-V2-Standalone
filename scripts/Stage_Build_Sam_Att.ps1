@@ -109,10 +109,7 @@ function Invoke-SamAttCleanDevInstall {
         [string]$LogFilePath = "",
         [string]$FailureCode = "STAGING_NPM_CI_FAILED"
     )
-    $prevNodeEnv      = $env:NODE_ENV
-    $prevOmitLower    = $env:npm_config_omit
-    $prevOmitUpper    = $env:NPM_CONFIG_OMIT
-    $prevIncludeLower = $env:npm_config_include
+    $envSnapshot = Save-SamAttProcessEnvSnapshot -Names @("NODE_ENV", "npm_config_omit", "NPM_CONFIG_OMIT", "npm_config_include")
     Push-Location $TargetAppDir
     try {
         # Ensure Windows Server NODE_ENV=production or npm_config_omit=dev NEVER strips TypeScript/Vite devDependencies
@@ -125,10 +122,7 @@ function Invoke-SamAttCleanDevInstall {
         [void](Invoke-SamAttPackageCommand -NodeRuntime $NodeRuntime -Arguments @("ci", "--include=dev", "--no-audit", "--no-fund") -WorkingDirectory $TargetAppDir -LogFilePath $LogFilePath -StreamToConsole -FailureCode $FailureCode)
     } finally {
         Pop-Location
-        if ($null -eq $prevNodeEnv) { Remove-Item Env:NODE_ENV -ErrorAction SilentlyContinue } else { $env:NODE_ENV = $prevNodeEnv }
-        if ($null -eq $prevOmitLower) { Remove-Item Env:npm_config_omit -ErrorAction SilentlyContinue } else { $env:npm_config_omit = $prevOmitLower }
-        if ($null -eq $prevOmitUpper) { Remove-Item Env:NPM_CONFIG_OMIT -ErrorAction SilentlyContinue } else { $env:NPM_CONFIG_OMIT = $prevOmitUpper }
-        if ($null -eq $prevIncludeLower) { Remove-Item Env:npm_config_include -ErrorAction SilentlyContinue } else { $env:npm_config_include = $prevIncludeLower }
+        Restore-SamAttProcessEnvSnapshot -Snapshot $envSnapshot
     }
 }
 
@@ -474,12 +468,12 @@ try {
     }
 
     Write-SamAttDeployLog -Message "[Stage 4c/6] Running Production Vite Build in Staging..." -LogFilePath $LogFilePath -Level "STEP"
-    $prevBuildEnv = $env:NODE_ENV
+    $buildEnvSnap = Save-SamAttProcessEnvSnapshot -Names @("NODE_ENV")
     try {
         $env:NODE_ENV = "production"
         [void](Invoke-SamAttPackageCommand -NodeRuntime $nodeRuntime -Arguments @("run", "build") -WorkingDirectory $stagedAppDir -LogFilePath $LogFilePath -StreamToConsole -FailureCode "STAGING_BUILD_FAILED")
     } finally {
-        if ($null -eq $prevBuildEnv) { Remove-Item Env:NODE_ENV -ErrorAction SilentlyContinue } else { $env:NODE_ENV = $prevBuildEnv }
+        Restore-SamAttProcessEnvSnapshot -Snapshot $buildEnvSnap
     }
     if (-not (Test-Path -LiteralPath (Join-Path $stagedAppDir "dist\index.html") -PathType Leaf)) {
         throw "STAGING_BUILD_INCOMPLETE: dist\index.html was not produced by Vite build in '$stagedAppDir'."
@@ -487,11 +481,7 @@ try {
 
     Write-SamAttDeployLog -Message "[Stage 5/6] Running Candidate Read-Only DB Compatibility Preflight (no DDL)..." -LogFilePath $LogFilePath -Level "STEP"
     if (Test-Path -LiteralPath $EnvFile) {
-        $prevEnvPath2 = $env:SAM_ATT_ENV_PATH
-        $prevNodeEnv2 = $env:NODE_ENV
-        $prevDbEng2   = $env:SAM_ATT_DB_ENGINE
-        $prevSqlite2  = $env:SAM_ATT_SQLITE_PATH
-        $prevTestIso2 = $env:SAM_ATT_TEST_ISOLATION
+        $preflightEnvSnap = Save-SamAttProcessEnvSnapshot -Names @("SAM_ATT_ENV_PATH", "NODE_ENV", "SAM_ATT_DB_ENGINE", "SAM_ATT_SQLITE_PATH", "SAM_ATT_TEST_ISOLATION")
         try {
             $env:SAM_ATT_ENV_PATH = $EnvFile
             $rawEnvContent = [System.IO.File]::ReadAllText($EnvFile, [System.Text.Encoding]::UTF8)
@@ -515,11 +505,7 @@ try {
                 throw "STAGING_DB_PREFLIGHT_FAILED: Candidate database preflight failed (ExitCode=$($preflightRes.ExitCode)). Log: $LogFilePath"
             }
         } finally {
-            if ($null -eq $prevEnvPath2) { Remove-Item Env:SAM_ATT_ENV_PATH -ErrorAction SilentlyContinue } else { $env:SAM_ATT_ENV_PATH = $prevEnvPath2 }
-            if ($null -eq $prevNodeEnv2) { Remove-Item Env:NODE_ENV -ErrorAction SilentlyContinue } else { $env:NODE_ENV = $prevNodeEnv2 }
-            if ($null -eq $prevDbEng2) { Remove-Item Env:SAM_ATT_DB_ENGINE -ErrorAction SilentlyContinue } else { $env:SAM_ATT_DB_ENGINE = $prevDbEng2 }
-            if ($null -eq $prevSqlite2) { Remove-Item Env:SAM_ATT_SQLITE_PATH -ErrorAction SilentlyContinue } else { $env:SAM_ATT_SQLITE_PATH = $prevSqlite2 }
-            if ($null -eq $prevTestIso2) { Remove-Item Env:SAM_ATT_TEST_ISOLATION -ErrorAction SilentlyContinue } else { $env:SAM_ATT_TEST_ISOLATION = $prevTestIso2 }
+            Restore-SamAttProcessEnvSnapshot -Snapshot $preflightEnvSnap
         }
     }
 

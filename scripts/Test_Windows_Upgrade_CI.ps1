@@ -198,11 +198,7 @@ try {
     # Pre-initialize the mock SQLite database so Stage 5/6 candidate read-only cli-preflight.ts succeeds with 0 pending migrations
     $wsTsxLoader    = Join-Path $WorkspaceRoot "node_modules\tsx\dist\loader.mjs"
     $wsTsxLoaderUri = ConvertTo-SamAttNodeFileUri -Path $wsTsxLoader
-    $prevInitEnv = $env:SAM_ATT_ENV_PATH
-    $prevInitNodeEnv = $env:NODE_ENV
-    $prevInitDbEng = $env:SAM_ATT_DB_ENGINE
-    $prevInitSqlite = $env:SAM_ATT_SQLITE_PATH
-    $prevInitIso = $env:SAM_ATT_TEST_ISOLATION
+    $ciMockDbEnvSnap = Save-SamAttProcessEnvSnapshot -Names @("SAM_ATT_ENV_PATH", "NODE_ENV", "SAM_ATT_DB_ENGINE", "SAM_ATT_SQLITE_PATH", "SAM_ATT_TEST_ISOLATION")
     try {
         $env:SAM_ATT_ENV_PATH = $prodEnvFilePath
         Remove-Item Env:NODE_ENV -ErrorAction SilentlyContinue
@@ -211,11 +207,7 @@ try {
         Remove-Item Env:SAM_ATT_TEST_ISOLATION -ErrorAction SilentlyContinue
         [void](Invoke-SamAttNativeCommand -Executable $nodeInfo.NodeExe -Arguments @("--import", $wsTsxLoaderUri, "backend/src/database/cli-migrate.ts") -WorkingDirectory $WorkspaceRoot -FailureCode "CI_MOCK_DB_INIT_FAILED")
     } finally {
-        if ($null -eq $prevInitEnv) { Remove-Item Env:SAM_ATT_ENV_PATH -ErrorAction SilentlyContinue } else { $env:SAM_ATT_ENV_PATH = $prevInitEnv }
-        if ($null -eq $prevInitNodeEnv) { Remove-Item Env:NODE_ENV -ErrorAction SilentlyContinue } else { $env:NODE_ENV = $prevInitNodeEnv }
-        if ($null -eq $prevInitDbEng) { Remove-Item Env:SAM_ATT_DB_ENGINE -ErrorAction SilentlyContinue } else { $env:SAM_ATT_DB_ENGINE = $prevInitDbEng }
-        if ($null -eq $prevInitSqlite) { Remove-Item Env:SAM_ATT_SQLITE_PATH -ErrorAction SilentlyContinue } else { $env:SAM_ATT_SQLITE_PATH = $prevInitSqlite }
-        if ($null -eq $prevInitIso) { Remove-Item Env:SAM_ATT_TEST_ISOLATION -ErrorAction SilentlyContinue } else { $env:SAM_ATT_TEST_ISOLATION = $prevInitIso }
+        Restore-SamAttProcessEnvSnapshot -Snapshot $ciMockDbEnvSnap
     }
 
     Set-Content -Path (Join-Path $prodApp "package.json") -Value '{"name":"sam-att-v2-standalone","version":"2.0.0"}' -Encoding ASCII
@@ -232,8 +224,7 @@ try {
     [System.IO.File]::WriteAllText($tamperedZip, "MALICIOUS_TAMPERED_BYTES", [System.Text.UTF8Encoding]::new($false))
 
     $stageScriptClean = Join-Path $cleanToolkitDir "scripts\Stage_Build_Sam_Att.ps1"
-    $prevNodeEnv = $env:NODE_ENV
-    $prevOmit    = $env:npm_config_omit
+    $stageOuterEnvSnap = Save-SamAttProcessEnvSnapshot -Names @("NODE_ENV", "npm_config_omit", "NPM_CONFIG_OMIT")
     $env:NODE_ENV        = "production"
     $env:npm_config_omit = "dev"
     Push-Location $decoyRoot
@@ -375,12 +366,12 @@ try {
         Assert-Condition $missingUriRejected "ConvertTo-SamAttNodeFileUri must fail closed when target loader file is missing"
 
         # 8d. Node.js runtime precedence: PATH (actions/setup-node) over C:\Program Files\nodejs\node.exe, plus explicit override & fail-closed checks
-        $prevEnvNodeExe = $env:NODE_EXECUTABLE_PATH
-        $prevPathEnv    = $env:PATH
-        $decoyBinDir    = Join-Path $ciTemp "decoy_node_bin"
+        $nodePathEnvSnap = Save-SamAttProcessEnvSnapshot -Names @("NODE_EXECUTABLE_PATH", "PATH")
+        $decoyBinDir     = Join-Path $ciTemp "decoy_node_bin"
         New-Item -ItemType Directory -Path $decoyBinDir -Force | Out-Null
         Set-Content -LiteralPath (Join-Path $decoyBinDir "node.exe") -Value "DECOY_NOT_EXECUTABLE" -Encoding ASCII
         try {
+            $origPathVal = [System.Environment]::GetEnvironmentVariable("PATH", "Process")
             Remove-Item Env:NODE_EXECUTABLE_PATH -ErrorAction SilentlyContinue
             $pathResolved = Resolve-SamAttNodeRuntime
             Assert-Condition ([string]::Equals($pathResolved.NodeExe, $nodeInfo.NodeExe, [System.StringComparison]::OrdinalIgnoreCase)) "Default Resolve-SamAttNodeRuntime must pick active PATH Node ($($nodeInfo.NodeExe)), not stale Program Files (picked: $($pathResolved.NodeExe))"
@@ -389,12 +380,11 @@ try {
             }
 
             # ExplicitPath must take precedence even when decoy node.exe is first in PATH
-            $env:PATH = "$decoyBinDir;$prevPathEnv"
+            $env:PATH = "$decoyBinDir;$origPathVal"
             $explicitResolved = Resolve-SamAttNodeRuntime -ExplicitPath $nodeInfo.NodeExe
             Assert-Condition ([string]::Equals($explicitResolved.NodeExe, $nodeInfo.NodeExe, [System.StringComparison]::OrdinalIgnoreCase)) "Explicit -ExplicitPath must take precedence over decoy PATH"
         } finally {
-            $env:PATH = $prevPathEnv
-            if ($null -eq $prevEnvNodeExe) { Remove-Item Env:NODE_EXECUTABLE_PATH -ErrorAction SilentlyContinue } else { $env:NODE_EXECUTABLE_PATH = $prevEnvNodeExe }
+            Restore-SamAttProcessEnvSnapshot -Snapshot $nodePathEnvSnap
         }
 
         $missingNodeRejected = $false
@@ -442,17 +432,15 @@ try {
         Assert-Condition (-not $extRoot.StartsWith($tmpPrefix, [System.StringComparison]::OrdinalIgnoreCase)) "External root '$extRoot' must reside strictly outside os.tmpdir() '$nodeTmpRoot'"
 
         $sentinelFile   = Join-Path $nodeTmpRoot ("sam_att_unrelated_sentinel_" + [Guid]::NewGuid().ToString("N").Substring(0, 8) + ".txt")
-        $envNamesToTrack = @(
+        $envNamesToTrack = Resolve-SamAttDistinctEnvVarNames -Names @(
             "NODE_ENV", "SAM_ATT_TEST_ISOLATION", "SAM_ATT_DB_ENGINE", "SAM_ATT_DATA_MODE",
             "SAM_ATT_DB_HOST", "SAM_ATT_DB_PORT", "SAM_ATT_DB_NAME", "SAM_ATT_DB_USER", "SAM_ATT_DB_PASSWORD",
             "SAM_ATT_ENV_PATH", "SAM_ATT_SQLITE_PATH", "HOSOFFICE_DB_HOST", "HOSOFFICE_DB_PASSWORD",
-            "SAM_ATT_ROOT", "npm_config_omit", "NPM_CONFIG_OMIT"
+            "SAM_ATT_ROOT", "GITHUB_TOKEN", "SAM_ATT_APPROVED_RELEASES_FILE",
+            "SAM_ATT_UNRELATED_CI_MARKER", "SAM_ATT_ABSENT_CI_VAR", "Sam_Att_Case_Test", "SAM_ATT_CASE_TEST",
+            "npm_config_omit", "NPM_CONFIG_OMIT"
         )
-        $origRunnerEnv = @{}
-        foreach ($vn in $envNamesToTrack) {
-            $cv = [System.Environment]::GetEnvironmentVariable($vn, "Process")
-            $origRunnerEnv[$vn] = [PSCustomObject]@{ WasPresent = ($null -ne $cv); Value = $cv }
-        }
+        $origRunnerEnvSnap = Save-SamAttProcessEnvSnapshot -Names $envNamesToTrack
 
         try {
             [System.IO.File]::WriteAllText($sentinelFile, "DO_NOT_DELETE_UNRELATED_TMP_FILE`r`n", [System.Text.UTF8Encoding]::new($false))
@@ -526,21 +514,13 @@ try {
                 'SAM_ATT_DB_PASSWORD="Ext#Protected$Password2026"'
             ) -join "`r`n" | Set-Content -Path $extCfgEnv -Encoding ASCII
 
-            $prevDbInitEnv    = [System.Environment]::GetEnvironmentVariable("SAM_ATT_ENV_PATH", "Process")
-            $prevDbInitNode   = [System.Environment]::GetEnvironmentVariable("NODE_ENV", "Process")
-            $prevDbInitEng    = [System.Environment]::GetEnvironmentVariable("SAM_ATT_DB_ENGINE", "Process")
-            $prevDbInitSql    = [System.Environment]::GetEnvironmentVariable("SAM_ATT_SQLITE_PATH", "Process")
-            $prevDbInitIso    = [System.Environment]::GetEnvironmentVariable("SAM_ATT_TEST_ISOLATION", "Process")
+            $extDbInitSnap = Save-SamAttProcessEnvSnapshot -Names @("SAM_ATT_ENV_PATH", "NODE_ENV", "SAM_ATT_DB_ENGINE", "SAM_ATT_SQLITE_PATH", "SAM_ATT_TEST_ISOLATION")
             try {
                 $env:SAM_ATT_ENV_PATH = $extCfgEnv
                 Remove-Item Env:NODE_ENV, Env:SAM_ATT_DB_ENGINE, Env:SAM_ATT_SQLITE_PATH, Env:SAM_ATT_TEST_ISOLATION -ErrorAction SilentlyContinue
                 [void](Invoke-SamAttNativeCommand -Executable $nodeInfo.NodeExe -Arguments @("--import", $wsTsxLoaderUri, "backend/src/database/cli-migrate.ts") -WorkingDirectory $WorkspaceRoot -FailureCode "CI_EXT_DB_INIT_FAILED")
             } finally {
-                [System.Environment]::SetEnvironmentVariable("SAM_ATT_ENV_PATH", $prevDbInitEnv, "Process")
-                [System.Environment]::SetEnvironmentVariable("NODE_ENV", $prevDbInitNode, "Process")
-                [System.Environment]::SetEnvironmentVariable("SAM_ATT_DB_ENGINE", $prevDbInitEng, "Process")
-                [System.Environment]::SetEnvironmentVariable("SAM_ATT_SQLITE_PATH", $prevDbInitSql, "Process")
-                [System.Environment]::SetEnvironmentVariable("SAM_ATT_TEST_ISOLATION", $prevDbInitIso, "Process")
+                Restore-SamAttProcessEnvSnapshot -Snapshot $extDbInitSnap
             }
 
             Set-Content -Path (Join-Path $extProdApp "package.json") -Value '{"name":"sam-att-v2-standalone","version":"1.9.9"}' -Encoding ASCII
@@ -552,7 +532,35 @@ try {
             $extAppSrvPreHash  = (Get-FileHash -LiteralPath (Join-Path $extProdApp "server.ts") -Algorithm SHA256).Hash
             $extAppManPreHash  = (Get-FileHash -LiteralPath (Join-Path $extProdApp "release-manifest.json") -Algorithm SHA256).Hash
 
-            # Pollute parent PowerShell session to simulate real Windows Server 2025 Production Shell
+            # Clear potentially pre-existing absent markers & verify Resolve-SamAttDistinctEnvVarNames / Save-SamAttProcessEnvSnapshot deduplication (FIX #9 scenario 3 & 4)
+            [System.Environment]::SetEnvironmentVariable("GITHUB_TOKEN", $null, "Process")
+            [System.Environment]::SetEnvironmentVariable("SAM_ATT_APPROVED_RELEASES_FILE", $null, "Process")
+            [System.Environment]::SetEnvironmentVariable("SAM_ATT_ABSENT_CI_VAR", $null, "Process")
+            [System.Environment]::SetEnvironmentVariable("SAM_ATT_CASE_TEST", $null, "Process")
+            $caseTestVal = '  MixedCase#Special$Val & Tabs' + "`t" + 'End  '
+            [System.Environment]::SetEnvironmentVariable("Sam_Att_Case_Test", $caseTestVal, "Process")
+
+            $dedupedNames = Resolve-SamAttDistinctEnvVarNames -Names @("npm_config_omit", "NPM_CONFIG_OMIT", "Sam_Att_Case_Test", "SAM_ATT_CASE_TEST")
+            Assert-Condition ($dedupedNames.Count -eq 2) "Resolve-SamAttDistinctEnvVarNames must deduplicate case-variant env names on Windows (got $($dedupedNames.Count))"
+
+            $caseDupSnap = Save-SamAttProcessEnvSnapshot -Names @("Sam_Att_Case_Test", "SAM_ATT_CASE_TEST", "SAM_ATT_ABSENT_CI_VAR")
+            [System.Environment]::SetEnvironmentVariable("SAM_ATT_CASE_TEST", $null, "Process")
+            [System.Environment]::SetEnvironmentVariable("SAM_ATT_ABSENT_CI_VAR", "MUTATED_TEMP", "Process")
+            Restore-SamAttProcessEnvSnapshot -Snapshot $caseDupSnap
+            Assert-Condition (([System.Environment]::GetEnvironmentVariable("Sam_Att_Case_Test", "Process")) -ceq $caseTestVal) "Case-insensitive snapshot restore must preserve whitespace/special-char values byte-for-byte"
+            Assert-Condition ($null -eq [System.Environment]::GetEnvironmentVariable("SAM_ATT_ABSENT_CI_VAR", "Process")) "Originally absent variable must remain absent after restore"
+            # Verify repeated restore is strictly idempotent even if caller subsequently mutates env
+            [System.Environment]::SetEnvironmentVariable("SAM_ATT_CASE_TEST", "CALLER_POST_RESTORE_VAL", "Process")
+            Restore-SamAttProcessEnvSnapshot -Snapshot $caseDupSnap
+            Assert-Condition (([System.Environment]::GetEnvironmentVariable("SAM_ATT_CASE_TEST", "Process")) -ceq "CALLER_POST_RESTORE_VAL") "Restore-SamAttProcessEnvSnapshot must be strictly idempotent"
+            [System.Environment]::SetEnvironmentVariable("SAM_ATT_CASE_TEST", $null, "Process")
+
+            # Unrelated caller env var (FIX #9 scenario 9)
+            $unrelatedMarkerVal = '  Keep Unrelated #1 $Value & Quotes"Ok"\End  '
+            [System.Environment]::SetEnvironmentVariable("SAM_ATT_UNRELATED_CI_MARKER", $unrelatedMarkerVal, "Process")
+
+            # Pollute parent PowerShell session to simulate real Windows Server 2025 Production Shell (FIX #9 scenarios 1 & 5)
+            [System.Environment]::SetEnvironmentVariable("npm_config_omit", $null, "Process")
             $pollutedEnv = [ordered]@{
                 NODE_ENV               = "production"
                 SAM_ATT_DB_ENGINE      = "mysql"
@@ -560,12 +568,12 @@ try {
                 SAM_ATT_DB_HOST        = "10.1.0.201"
                 SAM_ATT_DB_PORT        = "3306"
                 SAM_ATT_DB_NAME        = "samchuk_attendance_v2"
-                SAM_ATT_DB_USER        = "prod_user"
-                SAM_ATT_DB_PASSWORD    = "Prod#Secret$2026"
+                SAM_ATT_DB_USER        = "  prod_user_ws  "
+                SAM_ATT_DB_PASSWORD    = '  Prod#Secret$2026 & Spaces!  '
                 SAM_ATT_ENV_PATH       = $extCfgEnv
                 SAM_ATT_SQLITE_PATH    = (Join-Path $extRoot "forbidden_prod_sqlite.sqlite")
                 HOSOFFICE_DB_HOST      = "10.1.0.201"
-                HOSOFFICE_DB_PASSWORD  = "Hos#Secret$2026"
+                HOSOFFICE_DB_PASSWORD  = '  Hos#Quote"Inside\Slash  '
                 SAM_ATT_ROOT           = $extProdRoot
                 npm_config_omit        = "dev"
             }
@@ -573,27 +581,78 @@ try {
                 [System.Environment]::SetEnvironmentVariable($pk, [string]$pollutedEnv[$pk], "Process")
             }
 
-            # 9a. Helper-level sandbox test: verifies os.tmpdir() confinement, MySQL var scrubbing, selective cleanup & env restoration
+            # 9a-1. Helper-level sandbox test (Success + Idempotent Double-Close + lowercase npm_config_omit=dev + whitespace/special chars + absent + unrelated vars)
             $unitSandbox = New-SamAttIsolatedTestSandbox -NodeExe $nodeInfo.NodeExe -Prefix "sam_att_ci_unit_sb"
             try {
                 Assert-Condition ($unitSandbox.SandboxDir.StartsWith($tmpPrefix, [System.StringComparison]::OrdinalIgnoreCase)) "SandboxDir must reside inside os.tmpdir()"
                 Assert-Condition ($env:SAM_ATT_ENV_PATH -eq $unitSandbox.SandboxEnv -and $env:SAM_ATT_ENV_PATH.StartsWith($tmpPrefix, [System.StringComparison]::OrdinalIgnoreCase)) "SAM_ATT_ENV_PATH inside sandbox must point into os.tmpdir()"
                 Assert-Condition ($env:SAM_ATT_SQLITE_PATH -eq $unitSandbox.SandboxSqlite -and $env:SAM_ATT_SQLITE_PATH.StartsWith($tmpPrefix, [System.StringComparison]::OrdinalIgnoreCase)) "SAM_ATT_SQLITE_PATH inside sandbox must point into os.tmpdir()"
                 Assert-Condition ($env:NODE_ENV -eq "test" -and $env:SAM_ATT_DB_ENGINE -eq "sqlite_sandbox" -and $env:SAM_ATT_DB_HOST -eq "127.0.0.1") "Sandbox must force NODE_ENV=test, sqlite_sandbox, 127.0.0.1"
-                Assert-Condition ($null -eq $env:SAM_ATT_DB_NAME -and $null -eq $env:SAM_ATT_DB_USER -and $null -eq $env:SAM_ATT_DB_PASSWORD -and $null -eq $env:HOSOFFICE_DB_HOST -and $null -eq $env:SAM_ATT_ROOT -and $null -eq $env:npm_config_omit) "Sandbox must scrub inherited production MySQL/HOSOffice/Root/omit env vars"
+                Assert-Condition ($null -eq $env:SAM_ATT_DB_NAME -and $null -eq $env:SAM_ATT_DB_USER -and $null -eq $env:SAM_ATT_DB_PASSWORD -and $null -eq $env:HOSOFFICE_DB_HOST -and $null -eq $env:SAM_ATT_ROOT -and $null -eq $env:npm_config_omit -and $null -eq $env:NPM_CONFIG_OMIT) "Sandbox must scrub inherited production MySQL/HOSOffice/Root/omit env vars"
+                Assert-Condition (([System.Environment]::GetEnvironmentVariable("SAM_ATT_UNRELATED_CI_MARKER", "Process")) -ceq $unrelatedMarkerVal) "Unrelated caller env var must remain untouched inside sandbox"
+                # Mutate absent var inside sandbox to ensure cleanup restores it as absent
+                [System.Environment]::SetEnvironmentVariable("GITHUB_TOKEN", "TEMP_MUTATED_TOKEN", "Process")
             } finally {
+                Close-SamAttIsolatedTestSandbox -Sandbox $unitSandbox
                 Close-SamAttIsolatedTestSandbox -Sandbox $unitSandbox
             }
             Assert-Condition (-not (Test-Path -LiteralPath $unitSandbox.SandboxDir)) "Close-SamAttIsolatedTestSandbox must delete the sandbox directory"
             Assert-Condition (Test-Path -LiteralPath $sentinelFile -PathType Leaf) "Close-SamAttIsolatedTestSandbox must NEVER delete unrelated files in os.tmpdir()"
+            Assert-Condition ($null -eq [System.Environment]::GetEnvironmentVariable("GITHUB_TOKEN", "Process")) "Originally absent GITHUB_TOKEN must remain absent after sandbox close"
+            Assert-Condition ($null -eq [System.Environment]::GetEnvironmentVariable("SAM_ATT_APPROVED_RELEASES_FILE", "Process")) "Originally absent SAM_ATT_APPROVED_RELEASES_FILE must remain absent after sandbox close"
+            Assert-Condition (([System.Environment]::GetEnvironmentVariable("SAM_ATT_UNRELATED_CI_MARKER", "Process")) -ceq $unrelatedMarkerVal) "Unrelated caller env var must remain preserved after sandbox close"
             foreach ($pk in $pollutedEnv.Keys) {
-                Assert-Condition (([System.Environment]::GetEnvironmentVariable($pk, "Process")) -eq $pollutedEnv[$pk]) "Helper cleanup must restore caller env '$pk' byte-for-byte"
+                Assert-Condition (([System.Environment]::GetEnvironmentVariable($pk, "Process")) -ceq $pollutedEnv[$pk]) "Helper cleanup must restore caller env '$pk' byte-for-byte"
             }
+
+            # 9a-2. Uppercase NPM_CONFIG_OMIT=dev + failed sandbox execution path (FIX #9 scenario 2 & 7)
+            [System.Environment]::SetEnvironmentVariable("npm_config_omit", $null, "Process")
+            [System.Environment]::SetEnvironmentVariable("NPM_CONFIG_OMIT", "dev", "Process")
+            $failedUnitSandbox = $null
+            $simFailCaught = $false
+            try {
+                $failedUnitSandbox = New-SamAttIsolatedTestSandbox -NodeExe $nodeInfo.NodeExe -Prefix "sam_att_ci_fail_sb"
+                try {
+                    Assert-Condition ($null -eq [System.Environment]::GetEnvironmentVariable("NPM_CONFIG_OMIT", "Process")) "Sandbox must scrub uppercase NPM_CONFIG_OMIT"
+                    throw "SIMULATED_SANDBOX_EXEC_FAILURE"
+                } finally {
+                    Close-SamAttIsolatedTestSandbox -Sandbox $failedUnitSandbox
+                }
+            } catch {
+                if ($_.Exception.Message -match "SIMULATED_SANDBOX_EXEC_FAILURE") { $simFailCaught = $true }
+            }
+            Assert-Condition $simFailCaught "Simulated failed sandbox execution should surface test error"
+            Assert-Condition (-not (Test-Path -LiteralPath $failedUnitSandbox.SandboxDir)) "Failed sandbox execution cleanup must remove sandbox directory"
+            Assert-Condition (Test-Path -LiteralPath $sentinelFile -PathType Leaf) "Failed sandbox cleanup must preserve unrelated files in os.tmpdir()"
+            Assert-Condition (([System.Environment]::GetEnvironmentVariable("NPM_CONFIG_OMIT", "Process")) -ceq "dev") "Failed sandbox cleanup must restore uppercase NPM_CONFIG_OMIT=dev byte-for-byte"
+            $procEnvKeysAfterUpper = @(([System.Environment]::GetEnvironmentVariables("Process")).Keys | ForEach-Object { [string]$_ })
+            Assert-Condition (($procEnvKeysAfterUpper -ccontains "NPM_CONFIG_OMIT")) "Failed sandbox cleanup must preserve exact original NPM_CONFIG_OMIT casing"
+
+            # 9a-3. Partial initialization failure rollback test (FIX #9 scenario 8)
+            $partialHookHit = $false
+            $prePartialCount = @(Get-ChildItem -LiteralPath $nodeTmpRoot -Filter "sam_att_partial_init_*" -Directory -ErrorAction SilentlyContinue).Count
+            try {
+                [void](New-SamAttIsolatedTestSandbox -NodeExe $nodeInfo.NodeExe -Prefix "sam_att_partial_init" -PreReturnValidationHook {
+                    throw "SIMULATED_PARTIAL_INIT_FAILURE"
+                })
+            } catch {
+                if ($_.Exception.Message -match "SIMULATED_PARTIAL_INIT_FAILURE") { $partialHookHit = $true }
+            }
+            Assert-Condition $partialHookHit "Partial initialization failure hook should trigger rollback error"
+            $postPartialCount = @(Get-ChildItem -LiteralPath $nodeTmpRoot -Filter "sam_att_partial_init_*" -Directory -ErrorAction SilentlyContinue).Count
+            Assert-Condition ($postPartialCount -eq $prePartialCount) "Partial initialization failure must remove newly created sandbox directory"
+            Assert-Condition (Test-Path -LiteralPath $sentinelFile -PathType Leaf) "Partial init failure cleanup must preserve unrelated files in os.tmpdir()"
+            Assert-Condition (([System.Environment]::GetEnvironmentVariable("NPM_CONFIG_OMIT", "Process")) -ceq "dev") "Partial init failure must restore uppercase NPM_CONFIG_OMIT=dev byte-for-byte"
+            Assert-Condition (([System.Environment]::GetEnvironmentVariable("SAM_ATT_UNRELATED_CI_MARKER", "Process")) -ceq $unrelatedMarkerVal) "Partial init failure must preserve unrelated env vars"
+            Assert-Condition ($null -eq [System.Environment]::GetEnvironmentVariable("GITHUB_TOKEN", "Process")) "Partial init failure must restore absent env vars as absent"
+
+            # Reset lowercase npm_config_omit="dev" for full Stage_Build_Sam_Att.ps1 tests below
+            [System.Environment]::SetEnvironmentVariable("NPM_CONFIG_OMIT", $null, "Process")
+            [System.Environment]::SetEnvironmentVariable("npm_config_omit", "dev", "Process")
 
             # 9b. Verify UNSAFE_TEST_ENV_PATH still rejects SAM_ATT_ENV_PATH outside os.tmpdir() in test runtime (no guard bypass)
             $envTsUri = ConvertTo-SamAttNodeFileUri -Path (Join-Path $WorkspaceRoot "backend\src\config\env.ts")
-            $savedTestEnvPath = $env:SAM_ATT_ENV_PATH
-            $savedTestNodeEnv = $env:NODE_ENV
+            $unsafeProbeSnap = Save-SamAttProcessEnvSnapshot -Names @("SAM_ATT_ENV_PATH", "NODE_ENV")
             try {
                 $env:NODE_ENV = "test"
                 $env:SAM_ATT_ENV_PATH = $extCfgEnv
@@ -604,8 +663,7 @@ try {
                 ) -WorkingDirectory $WorkspaceRoot -AllowNonZeroExit -FailureCode "UNSAFE_GUARD_PROBE_FAILED"
                 Assert-Condition ($unsafeProbe.ExitCode -eq 0 -and ($unsafeProbe.StdOut -match "GUARD_OK")) "UNSAFE_TEST_ENV_PATH security guard must remain strictly enforced"
             } finally {
-                [System.Environment]::SetEnvironmentVariable("SAM_ATT_ENV_PATH", $savedTestEnvPath, "Process")
-                [System.Environment]::SetEnvironmentVariable("NODE_ENV", $savedTestNodeEnv, "Process")
+                Restore-SamAttProcessEnvSnapshot -Snapshot $unsafeProbeSnap
             }
 
             # 9c. Execute REAL Stage_Build_Sam_Att.ps1 WITHOUT -SkipTests against non-temp external directories & polluted production shell
@@ -629,8 +687,10 @@ try {
             }
             Assert-Condition (Test-Path -LiteralPath $sentinelFile -PathType Leaf) "Stage 4b cleanup must NOT remove unrelated sentinel file in os.tmpdir()"
             Assert-Condition (((Get-FileHash -LiteralPath $extCfgEnv -Algorithm SHA256).Hash) -eq $extEnvPreHash) "External production Config\.env SHA-256 must remain unchanged after Stage 4b + Stage 5"
+            Assert-Condition (([System.Environment]::GetEnvironmentVariable("SAM_ATT_UNRELATED_CI_MARKER", "Process")) -ceq $unrelatedMarkerVal) "Stage_Build_Sam_Att.ps1 must preserve unrelated caller env vars"
+            Assert-Condition ($null -eq [System.Environment]::GetEnvironmentVariable("GITHUB_TOKEN", "Process")) "Stage_Build_Sam_Att.ps1 must leave originally absent env vars absent"
             foreach ($pk in $pollutedEnv.Keys) {
-                Assert-Condition (([System.Environment]::GetEnvironmentVariable($pk, "Process")) -eq $pollutedEnv[$pk]) "Stage_Build_Sam_Att.ps1 must restore caller env '$pk' byte-for-byte on success"
+                Assert-Condition (([System.Environment]::GetEnvironmentVariable($pk, "Process")) -ceq $pollutedEnv[$pk]) "Stage_Build_Sam_Att.ps1 must restore caller env '$pk' byte-for-byte on success"
             }
 
             # 9d. Simulated Failing Stage 4b Test: fail closed BEFORE Stage 4c/5/6, clean temp sandbox, restore caller env, leave Active App untouched
@@ -652,30 +712,23 @@ try {
                 Assert-Condition (-not (Test-Path -LiteralPath $failedSandboxPath)) "Failed Stage 4b sandbox '$failedSandboxPath' must still be cleaned up in finally block"
             }
             Assert-Condition (Test-Path -LiteralPath $sentinelFile -PathType Leaf) "Failure cleanup must NOT remove unrelated sentinel file in os.tmpdir()"
+            Assert-Condition (([System.Environment]::GetEnvironmentVariable("SAM_ATT_UNRELATED_CI_MARKER", "Process")) -ceq $unrelatedMarkerVal) "Stage_Build_Sam_Att.ps1 failure must preserve unrelated caller env vars"
             foreach ($pk in $pollutedEnv.Keys) {
-                Assert-Condition (([System.Environment]::GetEnvironmentVariable($pk, "Process")) -eq $pollutedEnv[$pk]) "Stage_Build_Sam_Att.ps1 must restore caller env '$pk' byte-for-byte even when Stage 4b fails"
+                Assert-Condition (([System.Environment]::GetEnvironmentVariable($pk, "Process")) -ceq $pollutedEnv[$pk]) "Stage_Build_Sam_Att.ps1 must restore caller env '$pk' byte-for-byte even when Stage 4b fails"
             }
             Assert-Condition (((Get-FileHash -LiteralPath (Join-Path $extProdApp "package.json") -Algorithm SHA256).Hash) -eq $extAppPkgPreHash) "Active App package.json must remain untouched on Stage 4b failure"
             Assert-Condition (((Get-FileHash -LiteralPath (Join-Path $extProdApp "server.ts") -Algorithm SHA256).Hash) -eq $extAppSrvPreHash) "Active App server.ts must remain untouched on Stage 4b failure"
             Assert-Condition (((Get-FileHash -LiteralPath (Join-Path $extProdApp "release-manifest.json") -Algorithm SHA256).Hash) -eq $extAppManPreHash) "Active App release-manifest.json must remain untouched on Stage 4b failure"
 
-            Write-Host "[PASS] Test 9/9: Production Test Environment Isolation, Guard Preservation, Env Restoration & Selective Cleanup Verified!" -ForegroundColor Green
+            Write-Host "[PASS] Test 9/9: Production Test Environment Isolation, Case-Safe Env Restoration (10/10 FIX #9 Cases) & Selective Cleanup Verified!" -ForegroundColor Green
         } finally {
-            foreach ($vn in $origRunnerEnv.Keys) {
-                $entry = $origRunnerEnv[$vn]
-                if ($null -ne $entry -and $entry.WasPresent) {
-                    [System.Environment]::SetEnvironmentVariable($vn, [string]$entry.Value, "Process")
-                } else {
-                    [System.Environment]::SetEnvironmentVariable($vn, $null, "Process")
-                }
-            }
+            Restore-SamAttProcessEnvSnapshot -Snapshot $origRunnerEnvSnap
             Remove-Item -LiteralPath $sentinelFile -Force -ErrorAction SilentlyContinue
             Remove-Item -LiteralPath $extRoot -Recurse -Force -ErrorAction SilentlyContinue
         }
     } finally {
         Pop-Location
-        if ($null -eq $prevNodeEnv) { Remove-Item Env:NODE_ENV -ErrorAction SilentlyContinue } else { $env:NODE_ENV = $prevNodeEnv }
-        if ($null -eq $prevOmit) { Remove-Item Env:npm_config_omit -ErrorAction SilentlyContinue } else { $env:npm_config_omit = $prevOmit }
+        Restore-SamAttProcessEnvSnapshot -Snapshot $stageOuterEnvSnap
     }
 } finally {
     Remove-Item -LiteralPath $ciTemp -Recurse -Force -ErrorAction SilentlyContinue

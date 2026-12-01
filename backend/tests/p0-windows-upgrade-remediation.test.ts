@@ -345,10 +345,11 @@ test('SAM-DEV V1.2 Windows Upgrade Remediation', async (t) => {
       assert.ok(stageSrc.includes('New-SamAttIsolatedTestSandbox'));
       assert.ok(stageSrc.includes('Close-SamAttIsolatedTestSandbox'));
 
-      // Install_Sam_Att.ps1 must also use shared os.tmpdir() sandbox helper & restore SAM_ATT_ENV_PATH after DB preflight
+      // Install_Sam_Att.ps1 must also use shared os.tmpdir() sandbox helper & two-phase case-safe env snapshot/restore
       assert.ok(installSrc.includes('New-SamAttIsolatedTestSandbox'));
       assert.ok(installSrc.includes('Close-SamAttIsolatedTestSandbox'));
-      assert.ok(installSrc.includes('$prevPreflightEnvPath'));
+      assert.ok(installSrc.includes('Save-SamAttProcessEnvSnapshot'));
+      assert.ok(installSrc.includes('Restore-SamAttProcessEnvSnapshot'));
 
       // BootstrapRuntime.ps1 must query Node os.tmpdir() and scrub production DB/HOSOffice/Root/omit env vars
       assert.ok(bootstrapSrc.includes('function Get-SamAttNodeTempRoot'));
@@ -392,6 +393,70 @@ test('SAM-DEV V1.2 Windows Upgrade Remediation', async (t) => {
         } else {
           process.env.SAM_ATT_ENV_PATH = prevEnvPath;
         }
+      }
+    });
+
+    await t.test('8. FIX #9: Windows case-insensitive two-phase env snapshot/restore invariants & full regression matrix', () => {
+      const bootstrapSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/BootstrapRuntime.ps1'), 'utf8');
+      const stageSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/Stage_Build_Sam_Att.ps1'), 'utf8');
+      const installSrc = fs.readFileSync(path.resolve(process.cwd(), 'Install_Sam_Att.ps1'), 'utf8');
+      const upgradeCiSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/Test_Windows_Upgrade_CI.ps1'), 'utf8');
+
+      // Two-phase snapshot + deduplication helpers must exist
+      for (const fn of [
+        'function Test-SamAttIsWindowsPlatform',
+        'function Resolve-SamAttDistinctEnvVarNames',
+        'function Save-SamAttProcessEnvSnapshot',
+        'function Restore-SamAttProcessEnvSnapshot',
+      ]) {
+        assert.ok(bootstrapSrc.includes(fn), `BootstrapRuntime.ps1 missing ${fn}`);
+      }
+      assert.ok(bootstrapSrc.includes('[System.StringComparer]::OrdinalIgnoreCase'));
+      assert.ok(bootstrapSrc.includes('PreReturnValidationHook'));
+      assert.ok(bootstrapSrc.includes('if ($Snapshot.Restored) { return }'));
+      assert.ok(bootstrapSrc.includes('if ($Sandbox.Closed) { return }'));
+
+      // Phase 1 snapshot MUST occur BEFORE Phase 3 scrub inside New-SamAttIsolatedTestSandbox
+      const newSandboxStart = bootstrapSrc.indexOf('function New-SamAttIsolatedTestSandbox');
+      const closeSandboxStart = bootstrapSrc.indexOf('function Close-SamAttIsolatedTestSandbox');
+      assert.ok(newSandboxStart >= 0 && closeSandboxStart > newSandboxStart);
+      const newSandboxBody = bootstrapSrc.slice(newSandboxStart, closeSandboxStart);
+      const snapIdx = newSandboxBody.indexOf('Save-SamAttProcessEnvSnapshot -Names $managedVarNames');
+      const scrubIdx = newSandboxBody.indexOf('foreach ($entry in $envSnapshot.Items)');
+      assert.ok(snapIdx >= 0 && scrubIdx > snapIdx, 'Phase 1 read-only snapshot must execute strictly BEFORE Phase 3 env scrub');
+
+      // On Windows, Get-SamAttTestSandboxEnvVarNames must not list duplicate NPM_CONFIG_OMIT
+      assert.ok(
+        bootstrapSrc.includes('if (-not (Test-SamAttIsWindowsPlatform))') &&
+          bootstrapSrc.includes('$rawVars += "NPM_CONFIG_OMIT"'),
+        'Get-SamAttTestSandboxEnvVarNames must guard duplicate NPM_CONFIG_OMIT on Windows'
+      );
+
+      // All callers in Stage_Build_Sam_Att.ps1, Install_Sam_Att.ps1, and Test_Windows_Upgrade_CI.ps1 must use two-phase snapshot helpers
+      for (const [name, src] of [
+        ['scripts/Stage_Build_Sam_Att.ps1', stageSrc],
+        ['Install_Sam_Att.ps1', installSrc],
+        ['scripts/Test_Windows_Upgrade_CI.ps1', upgradeCiSrc],
+      ] as const) {
+        assert.ok(src.includes('Save-SamAttProcessEnvSnapshot'), `${name} must use Save-SamAttProcessEnvSnapshot`);
+        assert.ok(src.includes('Restore-SamAttProcessEnvSnapshot'), `${name} must use Restore-SamAttProcessEnvSnapshot`);
+        assert.equal(/\$prevOmitLower\b/i.test(src), false, `${name} must not use legacy duplicate $prevOmitLower/$prevOmitUpper vars`);
+      }
+
+      // Verify Test_Windows_Upgrade_CI.ps1 explicitly covers all 10 FIX #9 regression scenarios
+      for (const marker of [
+        'npm_config_omit',
+        'NPM_CONFIG_OMIT',
+        'Resolve-SamAttDistinctEnvVarNames',
+        'GITHUB_TOKEN',
+        'SAM_ATT_ABSENT_CI_VAR',
+        'SAM_ATT_UNRELATED_CI_MARKER',
+        'SIMULATED_SANDBOX_EXEC_FAILURE',
+        'SIMULATED_PARTIAL_INIT_FAILURE',
+        'PreReturnValidationHook',
+        'STAGING_TEST_FAILED',
+      ]) {
+        assert.ok(upgradeCiSrc.includes(marker), `Test_Windows_Upgrade_CI.ps1 must assert scenario marker '${marker}'`);
       }
     });
   } finally {

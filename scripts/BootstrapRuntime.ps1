@@ -668,8 +668,93 @@ function Get-SamAttNodeTempRoot {
     return $resolvedTmp
 }
 
+function Test-SamAttIsWindowsPlatform {
+    if ($PSVersionTable.PSVersion.Major -le 5) { return $true }
+    if ($env:OS -eq "Windows_NT") { return $true }
+    return ([System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT)
+}
+
+function Resolve-SamAttDistinctEnvVarNames {
+    param(
+        [Parameter(Mandatory = $true)][string[]]$Names
+    )
+    $comparer = if (Test-SamAttIsWindowsPlatform) {
+        [System.StringComparer]::OrdinalIgnoreCase
+    } else {
+        [System.StringComparer]::Ordinal
+    }
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ($comparer)
+    $distinct = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($rawName in $Names) {
+        if ([string]::IsNullOrWhiteSpace($rawName)) { continue }
+        $trimmed = $rawName.Trim()
+        if ($seen.Add($trimmed)) {
+            [void]$distinct.Add($trimmed)
+        }
+    }
+    return $distinct.ToArray()
+}
+
+function Save-SamAttProcessEnvSnapshot {
+    param(
+        [Parameter(Mandatory = $true)][string[]]$Names
+    )
+    $comparer = if (Test-SamAttIsWindowsPlatform) {
+        [System.StringComparer]::OrdinalIgnoreCase
+    } else {
+        [System.StringComparer]::Ordinal
+    }
+    $rawEnvDict = [System.Environment]::GetEnvironmentVariables("Process")
+    $existingKeys = New-Object 'System.Collections.Generic.Dictionary[string,string]' ($comparer)
+    foreach ($entryKey in $rawEnvDict.Keys) {
+        $kStr = [string]$entryKey
+        if (-not $existingKeys.ContainsKey($kStr)) {
+            $existingKeys[$kStr] = $kStr
+        }
+    }
+
+    $distinctNames = Resolve-SamAttDistinctEnvVarNames -Names $Names
+    $items = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($varName in $distinctNames) {
+        $actualName = if ($existingKeys.ContainsKey($varName)) { $existingKeys[$varName] } else { $varName }
+        $curVal = [System.Environment]::GetEnvironmentVariable($actualName, "Process")
+        $wasPresent = ($null -ne $curVal) -or ($existingKeys.ContainsKey($varName))
+        [void]$items.Add([PSCustomObject]@{
+            Name       = $actualName
+            WasPresent = $wasPresent
+            Value      = $curVal
+        })
+    }
+
+    return [PSCustomObject]@{
+        Items    = $items.ToArray()
+        Restored = $false
+    }
+}
+
+function Restore-SamAttProcessEnvSnapshot {
+    param(
+        $Snapshot
+    )
+    if ($null -eq $Snapshot) { return }
+    if ($Snapshot.Restored) { return }
+    if ($null -ne $Snapshot.Items) {
+        foreach ($entry in $Snapshot.Items) {
+            if ($null -eq $entry -or [string]::IsNullOrWhiteSpace([string]$entry.Name)) { continue }
+            $targetName = [string]$entry.Name
+            if ($entry.WasPresent) {
+                [System.Environment]::SetEnvironmentVariable($targetName, $null, "Process")
+                [System.Environment]::SetEnvironmentVariable($targetName, [string]$entry.Value, "Process")
+            } else {
+                [System.Environment]::SetEnvironmentVariable($targetName, $null, "Process")
+            }
+        }
+    }
+    $Snapshot.Restored = $true
+}
+
 function Get-SamAttTestSandboxEnvVarNames {
-    return @(
+    $rawVars = @(
         "NODE_ENV",
         "SAM_ATT_TEST_ISOLATION",
         "SAM_ATT_DB_ENGINE",
@@ -718,16 +803,40 @@ function Get-SamAttTestSandboxEnvVarNames {
         "SAM_ATT_COMMIT_SHA",
         "SAM_ATT_INSTALLED_COMMIT",
         "GITHUB_TOKEN",
-        "npm_config_omit",
-        "NPM_CONFIG_OMIT"
+        "npm_config_omit"
     )
+    if (-not (Test-SamAttIsWindowsPlatform)) {
+        $rawVars += "NPM_CONFIG_OMIT"
+    }
+    return (Resolve-SamAttDistinctEnvVarNames -Names $rawVars)
+}
+
+function Remove-SamAttSandboxTempDirectorySafe {
+    param(
+        [string]$SandboxDir,
+        [string]$NodeTempRoot,
+        [string]$MarkerFile
+    )
+    if ([string]::IsNullOrWhiteSpace($SandboxDir) -or [string]::IsNullOrWhiteSpace($NodeTempRoot) -or [string]::IsNullOrWhiteSpace($MarkerFile)) {
+        return
+    }
+    $tmpPrefix = $NodeTempRoot.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+    $resolvedDir = [System.IO.Path]::GetFullPath($SandboxDir)
+    if ($resolvedDir.StartsWith($tmpPrefix, [System.StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $MarkerFile -PathType Leaf)) {
+        Remove-Item -LiteralPath $resolvedDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
 
 function New-SamAttIsolatedTestSandbox {
     param(
         [Parameter(Mandatory = $true)][string]$NodeExe,
-        [string]$Prefix = "sam_att_test_sandbox"
+        [string]$Prefix = "sam_att_test_sandbox",
+        [scriptblock]$PreReturnValidationHook = $null
     )
+    # Phase 1: Capture ALL original environment variable values BEFORE any filesystem or environment mutation
+    $managedVarNames = Get-SamAttTestSandboxEnvVarNames
+    $envSnapshot = Save-SamAttProcessEnvSnapshot -Names $managedVarNames
+
     $nodeTmpRoot = Get-SamAttNodeTempRoot -NodeExe $NodeExe
     $tmpPrefix   = $nodeTmpRoot.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
     $safePrefix  = ($Prefix -replace '[^a-zA-Z0-9._-]', '_')
@@ -738,72 +847,87 @@ function New-SamAttIsolatedTestSandbox {
         throw "UNSAFE_TEST_SANDBOX_PATH: Resolved test sandbox dir '$sandboxDir' escapes os.tmpdir() '$nodeTmpRoot'."
     }
 
-    New-Item -ItemType Directory -Path $sandboxDir -Force | Out-Null
     $markerFile    = Join-Path $sandboxDir ".sam-att-test-sandbox"
     $sandboxSqlite = [System.IO.Path]::GetFullPath((Join-Path $sandboxDir "sandbox.sqlite"))
     $sandboxEnv    = [System.IO.Path]::GetFullPath((Join-Path $sandboxDir ".env"))
-    if (-not $sandboxEnv.StartsWith($tmpPrefix, [System.StringComparison]::OrdinalIgnoreCase) -or -not $sandboxSqlite.StartsWith($tmpPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
-        Remove-Item -LiteralPath $sandboxDir -Recurse -Force -ErrorAction SilentlyContinue
-        throw "UNSAFE_TEST_ENV_PATH: Sandbox files must reside inside os.tmpdir() '$nodeTmpRoot'."
-    }
+    $dirCreated    = $false
 
-    [System.IO.File]::WriteAllText($markerFile, "SAM_ATT_TEST_SANDBOX=$runId`r`n", [System.Text.UTF8Encoding]::new($false))
-
-    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
     try {
-        $jwtBytes = New-Object byte[] 32
-        $rng.GetBytes($jwtBytes)
-        $ephemeralJwt = ([System.BitConverter]::ToString($jwtBytes)).Replace("-", "").ToLowerInvariant()
-        $scanBytes = New-Object byte[] 24
-        $rng.GetBytes($scanBytes)
-        $ephemeralScanner = ([System.BitConverter]::ToString($scanBytes)).Replace("-", "").ToLowerInvariant()
-    } finally {
-        $rng.Dispose()
-    }
+        # Phase 2: Create confined temporary sandbox directory, marker & ephemeral .env inside os.tmpdir()
+        New-Item -ItemType Directory -Path $sandboxDir -Force | Out-Null
+        $dirCreated = $true
 
-    $envBody = @(
-        "NODE_ENV=test",
-        "SAM_ATT_TEST_ISOLATION=true",
-        "SAM_ATT_DB_ENGINE=sqlite_sandbox",
-        "SAM_ATT_DATA_MODE=REAL",
-        "SAM_ATT_DB_HOST=127.0.0.1",
-        "SAM_ATT_SQLITE_PATH=$sandboxSqlite",
-        "JWT_SECRET=$ephemeralJwt",
-        "SCANNER_INGEST_SHARED_TOKEN=$ephemeralScanner",
-        "SAM_ATT_WEB_UPDATE_ENABLED=false",
-        "SAM_ATT_AUTO_MIGRATE=false"
-    ) -join "`r`n"
-    [System.IO.File]::WriteAllText($sandboxEnv, ($envBody + "`r`n"), [System.Text.UTF8Encoding]::new($false))
-
-    $savedEnv = @{}
-    foreach ($varName in (Get-SamAttTestSandboxEnvVarNames)) {
-        $curVal = [System.Environment]::GetEnvironmentVariable($varName, "Process")
-        $savedEnv[$varName] = [PSCustomObject]@{
-            WasPresent = ($null -ne $curVal)
-            Value      = $curVal
+        if (-not $sandboxEnv.StartsWith($tmpPrefix, [System.StringComparison]::OrdinalIgnoreCase) -or -not $sandboxSqlite.StartsWith($tmpPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "UNSAFE_TEST_ENV_PATH: Sandbox files must reside inside os.tmpdir() '$nodeTmpRoot'."
         }
-        [System.Environment]::SetEnvironmentVariable($varName, $null, "Process")
-    }
 
-    [System.Environment]::SetEnvironmentVariable("NODE_ENV", "test", "Process")
-    [System.Environment]::SetEnvironmentVariable("SAM_ATT_TEST_ISOLATION", "true", "Process")
-    [System.Environment]::SetEnvironmentVariable("SAM_ATT_DB_ENGINE", "sqlite_sandbox", "Process")
-    [System.Environment]::SetEnvironmentVariable("SAM_ATT_DATA_MODE", "REAL", "Process")
-    [System.Environment]::SetEnvironmentVariable("SAM_ATT_DB_HOST", "127.0.0.1", "Process")
-    [System.Environment]::SetEnvironmentVariable("SAM_ATT_SQLITE_PATH", $sandboxSqlite, "Process")
-    [System.Environment]::SetEnvironmentVariable("SAM_ATT_ENV_PATH", $sandboxEnv, "Process")
-    [System.Environment]::SetEnvironmentVariable("JWT_SECRET", $ephemeralJwt, "Process")
-    [System.Environment]::SetEnvironmentVariable("SCANNER_INGEST_SHARED_TOKEN", $ephemeralScanner, "Process")
-    [System.Environment]::SetEnvironmentVariable("SAM_ATT_WEB_UPDATE_ENABLED", "false", "Process")
-    [System.Environment]::SetEnvironmentVariable("SAM_ATT_AUTO_MIGRATE", "false", "Process")
+        [System.IO.File]::WriteAllText($markerFile, "SAM_ATT_TEST_SANDBOX=$runId`r`n", [System.Text.UTF8Encoding]::new($false))
 
-    return [PSCustomObject]@{
-        NodeTempRoot  = $nodeTmpRoot
-        SandboxDir    = $sandboxDir
-        MarkerFile    = $markerFile
-        SandboxEnv    = $sandboxEnv
-        SandboxSqlite = $sandboxSqlite
-        SavedEnv      = $savedEnv
+        $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+        try {
+            $jwtBytes = New-Object byte[] 32
+            $rng.GetBytes($jwtBytes)
+            $ephemeralJwt = ([System.BitConverter]::ToString($jwtBytes)).Replace("-", "").ToLowerInvariant()
+            $scanBytes = New-Object byte[] 24
+            $rng.GetBytes($scanBytes)
+            $ephemeralScanner = ([System.BitConverter]::ToString($scanBytes)).Replace("-", "").ToLowerInvariant()
+        } finally {
+            $rng.Dispose()
+        }
+
+        $envBody = @(
+            "NODE_ENV=test",
+            "SAM_ATT_TEST_ISOLATION=true",
+            "SAM_ATT_DB_ENGINE=sqlite_sandbox",
+            "SAM_ATT_DATA_MODE=REAL",
+            "SAM_ATT_DB_HOST=127.0.0.1",
+            "SAM_ATT_SQLITE_PATH=$sandboxSqlite",
+            "JWT_SECRET=$ephemeralJwt",
+            "SCANNER_INGEST_SHARED_TOKEN=$ephemeralScanner",
+            "SAM_ATT_WEB_UPDATE_ENABLED=false",
+            "SAM_ATT_AUTO_MIGRATE=false"
+        ) -join "`r`n"
+        [System.IO.File]::WriteAllText($sandboxEnv, ($envBody + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+
+        # Phase 3: Scrub managed variables & apply strict sandbox configuration (after snapshot is finalized)
+        foreach ($entry in $envSnapshot.Items) {
+            [System.Environment]::SetEnvironmentVariable([string]$entry.Name, $null, "Process")
+        }
+
+        [System.Environment]::SetEnvironmentVariable("NODE_ENV", "test", "Process")
+        [System.Environment]::SetEnvironmentVariable("SAM_ATT_TEST_ISOLATION", "true", "Process")
+        [System.Environment]::SetEnvironmentVariable("SAM_ATT_DB_ENGINE", "sqlite_sandbox", "Process")
+        [System.Environment]::SetEnvironmentVariable("SAM_ATT_DATA_MODE", "REAL", "Process")
+        [System.Environment]::SetEnvironmentVariable("SAM_ATT_DB_HOST", "127.0.0.1", "Process")
+        [System.Environment]::SetEnvironmentVariable("SAM_ATT_SQLITE_PATH", $sandboxSqlite, "Process")
+        [System.Environment]::SetEnvironmentVariable("SAM_ATT_ENV_PATH", $sandboxEnv, "Process")
+        [System.Environment]::SetEnvironmentVariable("JWT_SECRET", $ephemeralJwt, "Process")
+        [System.Environment]::SetEnvironmentVariable("SCANNER_INGEST_SHARED_TOKEN", $ephemeralScanner, "Process")
+        [System.Environment]::SetEnvironmentVariable("SAM_ATT_WEB_UPDATE_ENABLED", "false", "Process")
+        [System.Environment]::SetEnvironmentVariable("SAM_ATT_AUTO_MIGRATE", "false", "Process")
+
+        if ($null -ne $PreReturnValidationHook) {
+            & $PreReturnValidationHook
+        }
+
+        return [PSCustomObject]@{
+            NodeTempRoot  = $nodeTmpRoot
+            SandboxDir    = $sandboxDir
+            MarkerFile    = $markerFile
+            SandboxEnv    = $sandboxEnv
+            SandboxSqlite = $sandboxSqlite
+            EnvSnapshot   = $envSnapshot
+            Closed        = $false
+        }
+    } catch {
+        try {
+            Restore-SamAttProcessEnvSnapshot -Snapshot $envSnapshot
+        } finally {
+            if ($dirCreated) {
+                Remove-SamAttSandboxTempDirectorySafe -SandboxDir $sandboxDir -NodeTempRoot $nodeTmpRoot -MarkerFile $markerFile
+            }
+        }
+        throw
     }
 }
 
@@ -812,28 +936,16 @@ function Close-SamAttIsolatedTestSandbox {
         $Sandbox
     )
     if ($null -eq $Sandbox) { return }
+    if ($Sandbox.Closed) { return }
     try {
-        if ($null -ne $Sandbox.SavedEnv) {
-            foreach ($varName in $Sandbox.SavedEnv.Keys) {
-                $entry = $Sandbox.SavedEnv[$varName]
-                if ($null -ne $entry -and $entry.WasPresent) {
-                    [System.Environment]::SetEnvironmentVariable($varName, [string]$entry.Value, "Process")
-                } else {
-                    [System.Environment]::SetEnvironmentVariable($varName, $null, "Process")
-                }
-            }
-        }
+        Restore-SamAttProcessEnvSnapshot -Snapshot $Sandbox.EnvSnapshot
     } finally {
-        $dir = [string]$Sandbox.SandboxDir
-        $tmpRoot = [string]$Sandbox.NodeTempRoot
-        $marker = [string]$Sandbox.MarkerFile
-        if (-not [string]::IsNullOrWhiteSpace($dir) -and -not [string]::IsNullOrWhiteSpace($tmpRoot)) {
-            $tmpPrefix = $tmpRoot.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
-            $resolvedDir = [System.IO.Path]::GetFullPath($dir)
-            if ($resolvedDir.StartsWith($tmpPrefix, [System.StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $marker -PathType Leaf)) {
-                Remove-Item -LiteralPath $resolvedDir -Recurse -Force -ErrorAction SilentlyContinue
-            }
+        try {
+            Remove-SamAttSandboxTempDirectorySafe -SandboxDir ([string]$Sandbox.SandboxDir) -NodeTempRoot ([string]$Sandbox.NodeTempRoot) -MarkerFile ([string]$Sandbox.MarkerFile)
+        } finally {
+            $Sandbox.Closed = $true
         }
     }
 }
+
 
