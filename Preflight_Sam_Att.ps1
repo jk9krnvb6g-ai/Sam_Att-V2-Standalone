@@ -64,21 +64,25 @@ function Add-CheckResult {
 function Resolve-NodeExecutable {
     param([string]$ExplicitPath)
     if (-not [string]::IsNullOrWhiteSpace($ExplicitPath)) {
-        if (Test-Path $ExplicitPath) { return (Resolve-Path $ExplicitPath).Path }
+        if (Test-Path -LiteralPath $ExplicitPath -PathType Leaf) { return (Resolve-Path -LiteralPath $ExplicitPath).ProviderPath }
         return $null
     }
-    if (-not [string]::IsNullOrWhiteSpace($env:NODE_EXECUTABLE_PATH) -and (Test-Path $env:NODE_EXECUTABLE_PATH)) {
-        return (Resolve-Path $env:NODE_EXECUTABLE_PATH).Path
+    if (-not [string]::IsNullOrWhiteSpace($env:NODE_EXECUTABLE_PATH)) {
+        if (Test-Path -LiteralPath $env:NODE_EXECUTABLE_PATH -PathType Leaf) { return (Resolve-Path -LiteralPath $env:NODE_EXECUTABLE_PATH).ProviderPath }
+        return $null
+    }
+    $cmd = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -eq $cmd) { $cmd = Get-Command node -ErrorAction SilentlyContinue | Select-Object -First 1 }
+    if ($null -ne $cmd -and -not [string]::IsNullOrWhiteSpace($cmd.Source) -and (Test-Path -LiteralPath $cmd.Source -PathType Leaf)) {
+        return (Resolve-Path -LiteralPath $cmd.Source).ProviderPath
     }
     $candidates = @(
         "C:\Program Files\nodejs\node.exe",
         "D:\Program Files\nodejs\node.exe"
     )
     foreach ($cand in $candidates) {
-        if (Test-Path $cand) { return $cand }
+        if (Test-Path -LiteralPath $cand -PathType Leaf) { return $cand }
     }
-    $cmd = Get-Command node -ErrorAction SilentlyContinue
-    if ($null -ne $cmd) { return $cmd.Source }
     return $null
 }
 

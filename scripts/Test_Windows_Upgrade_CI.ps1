@@ -13,14 +13,25 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$WorkspaceRoot = (Split-Path -Parent $PSScriptRoot)
+    [string]$WorkspaceRoot = (Split-Path -Parent $PSScriptRoot),
+    [string]$NodeExecutablePath = "",
+    [string]$ExpectedNodeVersion = ""
 )
 
 $ErrorActionPreference = "Stop"
 
 . (Join-Path $PSScriptRoot "BootstrapRuntime.ps1")
 
-$nodeInfo = Resolve-SamAttNodeRuntime
+if (-not [string]::IsNullOrWhiteSpace($ExpectedNodeVersion)) {
+    $env:SAM_ATT_EXPECTED_NODE_VERSION = $ExpectedNodeVersion
+}
+$nodeInfo = Resolve-SamAttNodeRuntime -ExplicitPath $NodeExecutablePath -ExpectedVersion $ExpectedNodeVersion
+$env:NODE_EXECUTABLE_PATH = $nodeInfo.NodeExe
+if (-not [string]::IsNullOrWhiteSpace($nodeInfo.NodeDir) -and (Test-Path -LiteralPath $nodeInfo.NodeDir)) {
+    $env:PATH = "$($nodeInfo.NodeDir);$($env:PATH)"
+}
+Write-Host "[WIN CI RUNTIME] NodeExe='$($nodeInfo.NodeExe)', NodeVersion='$($nodeInfo.NodeVersion)', npmVersion='$($nodeInfo.NpmVersion)'" -ForegroundColor Cyan
+
 $ciTemp   = Join-Path $env:TEMP ("sam_att_win_upg_ci_" + [Guid]::NewGuid().ToString("N").Substring(0, 8))
 New-Item -ItemType Directory -Path $ciTemp -Force | Out-Null
 
@@ -185,7 +196,8 @@ try {
     ) -join "`r`n" | Set-Content -Path $prodEnvFilePath -Encoding ASCII
 
     # Pre-initialize the mock SQLite database so Stage 5/6 candidate read-only cli-preflight.ts succeeds with 0 pending migrations
-    $wsTsxLoader = Join-Path $WorkspaceRoot "node_modules\tsx\dist\loader.mjs"
+    $wsTsxLoader    = Join-Path $WorkspaceRoot "node_modules\tsx\dist\loader.mjs"
+    $wsTsxLoaderUri = ConvertTo-SamAttNodeFileUri -Path $wsTsxLoader
     $prevInitEnv = $env:SAM_ATT_ENV_PATH
     $prevInitNodeEnv = $env:NODE_ENV
     $prevInitDbEng = $env:SAM_ATT_DB_ENGINE
@@ -197,7 +209,7 @@ try {
         Remove-Item Env:SAM_ATT_DB_ENGINE -ErrorAction SilentlyContinue
         Remove-Item Env:SAM_ATT_SQLITE_PATH -ErrorAction SilentlyContinue
         Remove-Item Env:SAM_ATT_TEST_ISOLATION -ErrorAction SilentlyContinue
-        [void](Invoke-SamAttNativeCommand -Executable $nodeInfo.NodeExe -Arguments @("--import", $wsTsxLoader, "backend/src/database/cli-migrate.ts") -WorkingDirectory $WorkspaceRoot -FailureCode "CI_MOCK_DB_INIT_FAILED")
+        [void](Invoke-SamAttNativeCommand -Executable $nodeInfo.NodeExe -Arguments @("--import", $wsTsxLoaderUri, "backend/src/database/cli-migrate.ts") -WorkingDirectory $WorkspaceRoot -FailureCode "CI_MOCK_DB_INIT_FAILED")
     } finally {
         if ($null -eq $prevInitEnv) { Remove-Item Env:SAM_ATT_ENV_PATH -ErrorAction SilentlyContinue } else { $env:SAM_ATT_ENV_PATH = $prevInitEnv }
         if ($null -eq $prevInitNodeEnv) { Remove-Item Env:NODE_ENV -ErrorAction SilentlyContinue } else { $env:NODE_ENV = $prevInitNodeEnv }
@@ -333,6 +345,79 @@ try {
         Assert-Condition $emptyPolRejected "Zero-arg Update/Deploy must fail closed when approvedReleases is empty"
 
         Write-Host "[PASS] Test 7/7: Full Windows Upgrade Pipeline, Backup/Rollback Nested Parity & Fail-Closed Gates Verified!" -ForegroundColor Green
+
+        Write-Host "=== [Win CI Upgrade Test 8/8] Windows ESM file:/// URI Conversion (Spaces, Unicode, #, %) & Node Runtime Consistency (P0-08/P0-09) ===" -ForegroundColor Cyan
+        # 8a. Drive-letter tsx loader URI format & real Node --import execution
+        $wsUriCheck = ConvertTo-SamAttNodeFileUri -Path $wsTsxLoader
+        Assert-Condition ($wsUriCheck.StartsWith("file:///")) "Drive-letter loader path must convert to file:/// URI (got: $wsUriCheck)"
+
+        # 8b. Special-character path (spaces, Unicode Thai, #, %) real Node.js --import execution
+        $thaiLabel = ([string][char]0x0E17) + ([string][char]0x0E14) + ([string][char]0x0E2A) + ([string][char]0x0E2D) + ([string][char]0x0E1A)
+        $specialDir = Join-Path $ciTemp "esm uri space\$thaiLabel\hash#dir\pct%20dir"
+        New-Item -ItemType Directory -Path $specialDir -Force | Out-Null
+        $specialLoader = Join-Path $specialDir "preload#100%.mjs"
+        Set-Content -LiteralPath $specialLoader -Value "globalThis.__samAttEsmPreloadOk = 'OK_SPECIAL_URI';" -Encoding ASCII
+        $specialUri = ConvertTo-SamAttNodeFileUri -Path $specialLoader
+        Assert-Condition ($specialUri.StartsWith("file:///")) "Special path URI must start with file:///"
+        Assert-Condition ($specialUri.Contains("%23") -and $specialUri.Contains("%2520")) "Special path URI must percent-encode # and %"
+        $esmExecRes = Invoke-SamAttNativeCommand -Executable $nodeInfo.NodeExe -Arguments @("--import", $specialUri, "-e", "process.stdout.write(String(globalThis.__samAttEsmPreloadOk || 'MISSING'));") -WorkingDirectory $WorkspaceRoot -FailureCode "WIN_ESM_SPECIAL_URI_EXEC_FAILED"
+        Assert-Condition ($esmExecRes.StdOut -eq "OK_SPECIAL_URI") "Node.js --import must load module across space, Unicode, #, and % path segments"
+
+        # 8c. Missing module file must fail closed
+        $missingUriRejected = $false
+        try {
+            [void](ConvertTo-SamAttNodeFileUri -Path (Join-Path $ciTemp "missing_loader_dir\loader.mjs"))
+        } catch {
+            if ($_.Exception.Message -match "NODE_IMPORT_FILE_NOT_FOUND") {
+                $missingUriRejected = $true
+            }
+        }
+        Assert-Condition $missingUriRejected "ConvertTo-SamAttNodeFileUri must fail closed when target loader file is missing"
+
+        # 8d. Node.js runtime precedence: PATH (actions/setup-node) over C:\Program Files\nodejs\node.exe, plus explicit override & fail-closed checks
+        $prevEnvNodeExe = $env:NODE_EXECUTABLE_PATH
+        $prevPathEnv    = $env:PATH
+        $decoyBinDir    = Join-Path $ciTemp "decoy_node_bin"
+        New-Item -ItemType Directory -Path $decoyBinDir -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $decoyBinDir "node.exe") -Value "DECOY_NOT_EXECUTABLE" -Encoding ASCII
+        try {
+            Remove-Item Env:NODE_EXECUTABLE_PATH -ErrorAction SilentlyContinue
+            $pathResolved = Resolve-SamAttNodeRuntime
+            Assert-Condition ([string]::Equals($pathResolved.NodeExe, $nodeInfo.NodeExe, [System.StringComparison]::OrdinalIgnoreCase)) "Default Resolve-SamAttNodeRuntime must pick active PATH Node ($($nodeInfo.NodeExe)), not stale Program Files (picked: $($pathResolved.NodeExe))"
+            if (-not [string]::IsNullOrWhiteSpace($ExpectedNodeVersion)) {
+                Assert-Condition ($pathResolved.NodeVersion -eq $ExpectedNodeVersion) "Default PATH NodeVersion must equal ExpectedNodeVersion '$ExpectedNodeVersion' (got '$($pathResolved.NodeVersion)')"
+            }
+
+            # ExplicitPath must take precedence even when decoy node.exe is first in PATH
+            $env:PATH = "$decoyBinDir;$prevPathEnv"
+            $explicitResolved = Resolve-SamAttNodeRuntime -ExplicitPath $nodeInfo.NodeExe
+            Assert-Condition ([string]::Equals($explicitResolved.NodeExe, $nodeInfo.NodeExe, [System.StringComparison]::OrdinalIgnoreCase)) "Explicit -ExplicitPath must take precedence over decoy PATH"
+        } finally {
+            $env:PATH = $prevPathEnv
+            if ($null -eq $prevEnvNodeExe) { Remove-Item Env:NODE_EXECUTABLE_PATH -ErrorAction SilentlyContinue } else { $env:NODE_EXECUTABLE_PATH = $prevEnvNodeExe }
+        }
+
+        $missingNodeRejected = $false
+        try {
+            [void](Resolve-SamAttNodeRuntime -ExplicitPath (Join-Path $ciTemp "nonexistent\node.exe"))
+        } catch {
+            if ($_.Exception.Message -match "NODE_EXECUTABLE_NOT_FOUND") {
+                $missingNodeRejected = $true
+            }
+        }
+        Assert-Condition $missingNodeRejected "Resolve-SamAttNodeRuntime must fail closed when -ExplicitPath does not exist"
+
+        $mismatchVersionRejected = $false
+        try {
+            [void](Resolve-SamAttNodeRuntime -ExplicitPath $nodeInfo.NodeExe -ExpectedVersion "v99.0.0")
+        } catch {
+            if ($_.Exception.Message -match "NODE_VERSION_MISMATCH") {
+                $mismatchVersionRejected = $true
+            }
+        }
+        Assert-Condition $mismatchVersionRejected "Resolve-SamAttNodeRuntime must fail closed when NodeVersion mismatches ExpectedVersion"
+
+        Write-Host "[PASS] Test 8/8: Windows ESM file:/// URI Conversion & Node Runtime Consistency Verified!" -ForegroundColor Green
     } finally {
         Pop-Location
         if ($null -eq $prevNodeEnv) { Remove-Item Env:NODE_ENV -ErrorAction SilentlyContinue } else { $env:NODE_ENV = $prevNodeEnv }

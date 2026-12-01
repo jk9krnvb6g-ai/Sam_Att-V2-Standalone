@@ -87,22 +87,30 @@ function Write-StepHeader {
 function Resolve-NodeExecutable {
     param([string]$ExplicitPath)
     if (-not [string]::IsNullOrWhiteSpace($ExplicitPath)) {
-        if (Test-Path $ExplicitPath) { return (Resolve-Path $ExplicitPath).Path }
-        return $ExplicitPath
+        if (-not (Test-Path -LiteralPath $ExplicitPath -PathType Leaf)) {
+            throw "NODE_EXECUTABLE_NOT_FOUND: -NodeExecutablePath '$ExplicitPath' does not exist."
+        }
+        return (Resolve-Path -LiteralPath $ExplicitPath).ProviderPath
     }
-    if (-not [string]::IsNullOrWhiteSpace($env:NODE_EXECUTABLE_PATH) -and (Test-Path $env:NODE_EXECUTABLE_PATH)) {
-        return (Resolve-Path $env:NODE_EXECUTABLE_PATH).Path
+    if (-not [string]::IsNullOrWhiteSpace($env:NODE_EXECUTABLE_PATH)) {
+        if (-not (Test-Path -LiteralPath $env:NODE_EXECUTABLE_PATH -PathType Leaf)) {
+            throw "NODE_EXECUTABLE_NOT_FOUND: NODE_EXECUTABLE_PATH '$($env:NODE_EXECUTABLE_PATH)' does not exist."
+        }
+        return (Resolve-Path -LiteralPath $env:NODE_EXECUTABLE_PATH).ProviderPath
+    }
+    $cmd = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -eq $cmd) { $cmd = Get-Command node -ErrorAction SilentlyContinue | Select-Object -First 1 }
+    if ($null -ne $cmd -and -not [string]::IsNullOrWhiteSpace($cmd.Source) -and (Test-Path -LiteralPath $cmd.Source -PathType Leaf)) {
+        return (Resolve-Path -LiteralPath $cmd.Source).ProviderPath
     }
     $candidates = @(
         "C:\Program Files\nodejs\node.exe",
         "D:\Program Files\nodejs\node.exe"
     )
     foreach ($cand in $candidates) {
-        if (Test-Path $cand) { return $cand }
+        if (Test-Path -LiteralPath $cand -PathType Leaf) { return $cand }
     }
-    $cmd = Get-Command node -ErrorAction SilentlyContinue
-    if ($null -ne $cmd) { return $cmd.Source }
-    return "C:\Program Files\nodejs\node.exe"
+    throw "NODE_NOT_FOUND: Node.js executable could not be located."
 }
 
 function New-CryptographicHexSecret {
@@ -366,14 +374,32 @@ if ($Mode -eq "FreshInstall") {
 $resolvedNodeExe = Resolve-NodeExecutable -ExplicitPath $NodeExecutablePath
 $resolvedNodeDir = Split-Path -Parent $resolvedNodeExe
 $resolvedNpmCmd  = Join-Path $resolvedNodeDir "npm.cmd"
-if (-not (Test-Path $resolvedNpmCmd)) {
-    $npmInPath = Get-Command npm -ErrorAction SilentlyContinue
+if (-not (Test-Path -LiteralPath $resolvedNpmCmd -PathType Leaf)) {
+    $npmInPath = Get-Command npm.cmd -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -eq $npmInPath) { $npmInPath = Get-Command npm -ErrorAction SilentlyContinue | Select-Object -First 1 }
     $resolvedNpmCmd = if ($null -ne $npmInPath) { $npmInPath.Source } else { "npm" }
 }
+$resolvedNodeVer = (& $resolvedNodeExe -v 2>$null | Out-String).Trim()
+if ($LASTEXITCODE -ne 0 -or $resolvedNodeVer -notmatch '^v(\d+)\.(\d+)\.(\d+)$') {
+    throw "NODE_VERSION_INVALID: Node.js at '$resolvedNodeExe' returned invalid version '$resolvedNodeVer'."
+}
+$resolvedNodeMajor = [int]$Matches[1]
+if ($resolvedNodeMajor -lt 22 -or $resolvedNodeMajor -gt 26) {
+    throw "NODE_VERSION_UNSUPPORTED: Node.js $resolvedNodeVer at '$resolvedNodeExe' is outside supported range (>=22.0.0 <27.0.0)."
+}
+if (-not [string]::IsNullOrWhiteSpace($env:SAM_ATT_EXPECTED_NODE_VERSION)) {
+    $expNodeVer = $env:SAM_ATT_EXPECTED_NODE_VERSION.Trim()
+    if ($expNodeVer -notmatch '^v') { $expNodeVer = "v$expNodeVer" }
+    if ($resolvedNodeVer -ne $expNodeVer) {
+        throw "NODE_VERSION_MISMATCH: Expected Node.js '$expNodeVer' but resolved '$resolvedNodeVer' at '$resolvedNodeExe'."
+    }
+}
+$resolvedNpmVer = (& $resolvedNpmCmd -v 2>$null | Out-String).Trim()
 $env:NODE_EXECUTABLE_PATH = $resolvedNodeExe
 if (-not [string]::IsNullOrWhiteSpace($resolvedNodeDir) -and (Test-Path $resolvedNodeDir)) {
     $env:PATH = "${resolvedNodeDir};$($env:PATH)"
 }
+Write-Host "  [RUNTIME] NodeExe='$resolvedNodeExe', NodeVersion='$resolvedNodeVer', npmVersion='$resolvedNpmVer'" -ForegroundColor Gray
 
 if ($isDryRunMode) {
     Write-Host "=================================================================" -ForegroundColor Yellow
@@ -666,7 +692,8 @@ try {
 
         Write-Host "  Running Read-Only Database Preflight (using $resolvedNodeExe and $EnvFilePath)..." -ForegroundColor Cyan
         $env:SAM_ATT_ENV_PATH = $EnvFilePath
-        Invoke-NativeCliSafe -Executable $resolvedNodeExe -Arguments @("--import", $appTsxLoader, "backend/src/database/cli-preflight.ts") -FailureCode "DATABASE_PREFLIGHT_FAILED" -WorkingDirectory $AppDir
+        $appTsxLoaderUri = ConvertTo-SamAttNodeFileUri -Path $appTsxLoader
+        Invoke-NativeCliSafe -Executable $resolvedNodeExe -Arguments @("--import", $appTsxLoaderUri, "backend/src/database/cli-preflight.ts") -FailureCode "DATABASE_PREFLIGHT_FAILED" -WorkingDirectory $AppDir
     } finally {
         Pop-Location
     }
@@ -680,8 +707,9 @@ try {
         Push-Location $AppDir
         try {
             $appTsxLoader = Join-Path $AppDir "node_modules\tsx\dist\loader.mjs"
+            $appTsxLoaderUri = ConvertTo-SamAttNodeFileUri -Path $appTsxLoader
             $genScript = "import { ensureTlsCertificates } from './backend/src/server.ts'; ensureTlsCertificates(process.argv[1], process.argv[2], 'production', { allowExplicitGenerateInProduction: true, commonName: process.argv[3], extraIpSans: [process.argv[3]] });"
-            Invoke-NativeCliSafe -Executable $resolvedNodeExe -Arguments @("--import", $appTsxLoader, "-e", $genScript, $CertPath, $KeyPath, $ServerIpSan) -FailureCode "TLS_GENERATION_FAILED" -WorkingDirectory $AppDir
+            Invoke-NativeCliSafe -Executable $resolvedNodeExe -Arguments @("--import", $appTsxLoaderUri, "-e", $genScript, $CertPath, $KeyPath, $ServerIpSan) -FailureCode "TLS_GENERATION_FAILED" -WorkingDirectory $AppDir
             Write-Host "  Generated server.crt and server.key at $CertsDir" -ForegroundColor Green
         } finally {
             Pop-Location
@@ -753,7 +781,7 @@ try {
 
     $registerWorkerScript = Join-Path $AppDir "scripts\Register_UpdateWorker.ps1"
     if (Test-Path $registerWorkerScript) {
-        & $registerWorkerScript -SamAttRoot $SamAttRoot -DeploymentsDir $DeploymentsDir -ServiceAccount $ServiceAccount
+        & $registerWorkerScript -SamAttRoot $SamAttRoot -DeploymentsDir $DeploymentsDir -ServiceAccount $ServiceAccount -NodeExecutablePath $resolvedNodeExe
         if ($LASTEXITCODE -ne 0) {
             throw "REGISTER_UPDATE_WORKER_FAILED: Failed to register protected worker and unprivileged build task."
         }

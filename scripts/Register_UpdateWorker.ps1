@@ -27,6 +27,7 @@ param(
     [string]$BuildAccount = "SamAttBuilder",
     [string]$TaskName = "SamAttUpdateWorker",
     [string]$BuildTaskName = "SamAttBuildStage",
+    [string]$NodeExecutablePath = "",
     [switch]$DryRun
 )
 
@@ -159,7 +160,8 @@ if (Test-Path -LiteralPath $AppDir) {
 }
 
 # Register Scheduled Task 1: SamAttUpdateWorker (NT AUTHORITY\SYSTEM -> protected worker\UpdateWorker.ps1)
-$workerActionArgs = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$WorkerScriptDest`""
+$nodeArgSuffix = if (-not [string]::IsNullOrWhiteSpace($NodeExecutablePath)) { " -NodeExecutablePath `"$NodeExecutablePath`"" } else { "" }
+$workerActionArgs = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$WorkerScriptDest`"$nodeArgSuffix"
 $workerAction = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $workerActionArgs
 $triggerStartup = New-ScheduledTaskTrigger -AtStartup
 $triggerRepeat  = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1) -RepetitionDuration (New-TimeSpan -Days 3650)
@@ -170,7 +172,7 @@ Register-ScheduledTask -TaskName $TaskName -Action $workerAction -Trigger @($tri
 
 # Register Scheduled Task 2: SamAttBuildStage (Unprivileged SamAttBuilder -> Stage_Build_Sam_Att.ps1)
 if (Test-Path -LiteralPath $StageScriptPath) {
-    $buildActionArgs = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$StageScriptPath`""
+    $buildActionArgs = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$StageScriptPath`"$nodeArgSuffix"
     $buildAction = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $buildActionArgs
     $buildPrincipal = New-ScheduledTaskPrincipal -UserId $BuildAccount -LogonType S4U -RunLevel Limited
     $buildSettings  = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 30)

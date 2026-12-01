@@ -152,6 +152,7 @@ $env:NODE_EXECUTABLE_PATH = $resolvedNodeExe
 if (-not [string]::IsNullOrWhiteSpace($resolvedNodeDir) -and (Test-Path -LiteralPath $resolvedNodeDir)) {
     $env:PATH = "${resolvedNodeDir};$($env:PATH)"
 }
+Write-SamAttNodeRuntimeSummary -NodeRuntime $nodeRuntime -Context "Deploy" -LogFilePath $LogFilePath
 
 Assert-NoReparsePoint -TargetPath $DeploymentsDir
 Assert-NoReparsePoint -TargetPath $AppDir

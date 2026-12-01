@@ -333,11 +333,22 @@ jobs:
           Remove-Item -Path $testRoot -Recurse -Force -ErrorAction SilentlyContinue
           Write-Host "[PASS] All Windows Server PowerShell 5.1 Readiness Checks Succeeded." -ForegroundColor Green
 
-      - name: Run Real Windows Production Upgrade Pipeline Regression Harness (P0-01 to P0-07)
+      - name: Run Real Windows Production Upgrade Pipeline Regression Harness (P0-01 to P0-09)
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
-          & .\scripts\Test_Windows_Upgrade_CI.ps1 -WorkspaceRoot $PWD.Path
+          $ciNodeExe = (Get-Command node).Source
+          $ciNodeVer = (& $ciNodeExe -v).Trim()
+          $ciNpmVer = (& npm -v).Trim()
+          Write-Host "Upgrade Harness Node.js Path    : $ciNodeExe"
+          Write-Host "Upgrade Harness Node.js Version : $ciNodeVer"
+          Write-Host "Upgrade Harness npm Version     : $ciNpmVer"
+          if ($ciNodeVer -ne "v26.13.1") {
+            throw "Expected CI Node.js v26.13.1 from actions/setup-node, got $ciNodeVer"
+          }
+          $env:NODE_EXECUTABLE_PATH = $ciNodeExe
+          $env:SAM_ATT_EXPECTED_NODE_VERSION = "v26.13.1"
+          & .\scripts\Test_Windows_Upgrade_CI.ps1 -WorkspaceRoot $PWD.Path -NodeExecutablePath $ciNodeExe -ExpectedNodeVersion "v26.13.1"
           if ($LASTEXITCODE -ne 0) {
             throw "Test_Windows_Upgrade_CI.ps1 failed with exit code $LASTEXITCODE"
           }

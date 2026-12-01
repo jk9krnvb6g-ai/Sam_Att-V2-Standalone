@@ -83,17 +83,26 @@ if ($isDryRunMode) {
 
 function Resolve-NodeExecutableSafe {
     param([string]$ExplicitPath)
-    if (-not [string]::IsNullOrWhiteSpace($ExplicitPath) -and (Test-Path -LiteralPath $ExplicitPath)) {
-        return (Resolve-Path -LiteralPath $ExplicitPath).Path
+    if (-not [string]::IsNullOrWhiteSpace($ExplicitPath)) {
+        if (-not (Test-Path -LiteralPath $ExplicitPath -PathType Leaf)) {
+            throw "NODE_EXECUTABLE_NOT_FOUND: -NodeExecutablePath '$ExplicitPath' does not exist."
+        }
+        return (Resolve-Path -LiteralPath $ExplicitPath).ProviderPath
     }
-    if (-not [string]::IsNullOrWhiteSpace($env:NODE_EXECUTABLE_PATH) -and (Test-Path -LiteralPath $env:NODE_EXECUTABLE_PATH)) {
-        return (Resolve-Path -LiteralPath $env:NODE_EXECUTABLE_PATH).Path
+    if (-not [string]::IsNullOrWhiteSpace($env:NODE_EXECUTABLE_PATH)) {
+        if (-not (Test-Path -LiteralPath $env:NODE_EXECUTABLE_PATH -PathType Leaf)) {
+            throw "NODE_EXECUTABLE_NOT_FOUND: NODE_EXECUTABLE_PATH '$($env:NODE_EXECUTABLE_PATH)' does not exist."
+        }
+        return (Resolve-Path -LiteralPath $env:NODE_EXECUTABLE_PATH).ProviderPath
+    }
+    $cmd = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -eq $cmd) { $cmd = Get-Command node -ErrorAction SilentlyContinue | Select-Object -First 1 }
+    if ($null -ne $cmd -and -not [string]::IsNullOrWhiteSpace($cmd.Source) -and (Test-Path -LiteralPath $cmd.Source -PathType Leaf)) {
+        return (Resolve-Path -LiteralPath $cmd.Source).ProviderPath
     }
     foreach ($cand in @("C:\Program Files\nodejs\node.exe", "D:\Program Files\nodejs\node.exe")) {
-        if (Test-Path -LiteralPath $cand) { return $cand }
+        if (Test-Path -LiteralPath $cand -PathType Leaf) { return $cand }
     }
-    $cmd = Get-Command node -ErrorAction SilentlyContinue
-    if ($null -ne $cmd) { return $cmd.Source }
     return $null
 }
 
@@ -384,13 +393,12 @@ if (-not (Test-Path -LiteralPath $lifecycleLockModule)) {
 }
 . $lifecycleLockModule
 
-$resolvedNodeExe = Resolve-NodeExecutableSafe -ExplicitPath $NodeExecutablePath
-if ([string]::IsNullOrWhiteSpace($resolvedNodeExe)) {
-    throw "NODE_NOT_FOUND: Node.js executable not found for UpdateWorker."
-}
-$nodeDir = Split-Path -Parent $resolvedNodeExe
+$nodeRuntime = Resolve-SamAttNodeRuntime -ExplicitPath $NodeExecutablePath
+$resolvedNodeExe = $nodeRuntime.NodeExe
+$nodeDir = $nodeRuntime.NodeDir
 $env:NODE_EXECUTABLE_PATH = $resolvedNodeExe
 $env:PATH = "${nodeDir};$($env:PATH)"
+Write-SamAttNodeRuntimeSummary -NodeRuntime $nodeRuntime -Context "UpdateWorker"
 
 $toolkitRoot = Split-Path -Parent $PSScriptRoot
 $verifierRuntime = Resolve-SamAttTrustedVerifierRuntime -SamAttRoot $SamAttRoot -DeploymentsDir $DeploymentsDir -ToolkitRoot $toolkitRoot -PreferWorkerFirst
@@ -503,7 +511,8 @@ try {
             try {
                 $appTsxLoader = Join-Path $AppDir "node_modules\tsx\dist\loader.mjs"
                 $preflightLoader = if (Test-Path -LiteralPath $appTsxLoader -PathType Leaf) { $appTsxLoader } else { $verifierRuntime.TsxLoaderPath }
-                $preflightRes = Invoke-SamAttNativeCommand -Executable $resolvedNodeExe -Arguments @("--import", $preflightLoader, "backend/src/database/cli-preflight.ts", "--json") -WorkingDirectory $AppDir -AllowNonZeroExit -FailureCode "DB_PREFLIGHT_FAILED"
+                $preflightLoaderUri = ConvertTo-SamAttNodeFileUri -Path $preflightLoader
+                $preflightRes = Invoke-SamAttNativeCommand -Executable $resolvedNodeExe -Arguments @("--import", $preflightLoaderUri, "backend/src/database/cli-preflight.ts", "--json") -WorkingDirectory $AppDir -AllowNonZeroExit -FailureCode "DB_PREFLIGHT_FAILED"
                 if ($preflightRes.ExitCode -ne 0) {
                     Append-WorkerReplayLedger -RequestId $reqId -Nonce $nonce -Outcome "REJECTED_DB_PREFLIGHT"
                     [void](Move-RequestFileWithReason -SourcePath $claimedPath -TargetDir $RejectedDir -ReasonCode "DB_PREFLIGHT_FAILED" -ReasonDetail "Read-only database preflight failed before activation.")

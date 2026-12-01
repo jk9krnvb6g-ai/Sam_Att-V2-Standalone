@@ -288,6 +288,7 @@ $env:NODE_EXECUTABLE_PATH = $nodeRuntime.NodeExe
 if (-not [string]::IsNullOrWhiteSpace($nodeRuntime.NodeDir) -and (Test-Path -LiteralPath $nodeRuntime.NodeDir)) {
     $env:PATH = "$($nodeRuntime.NodeDir);$($env:PATH)"
 }
+Write-SamAttNodeRuntimeSummary -NodeRuntime $nodeRuntime -Context "Stage_Build" -LogFilePath $LogFilePath
 
 if (-not (Test-Path -LiteralPath $ApprovedReleasesPath)) {
     throw "POLICY_MISSING: Approved release policy '$ApprovedReleasesPath' not found."
@@ -454,8 +455,9 @@ try {
     Invoke-SamAttCleanDevInstall -NodeRuntime $nodeRuntime -TargetAppDir $stagedAppDir -LogFilePath $LogFilePath -FailureCode "STAGING_NPM_CI_FAILED"
     Assert-BuildToolchainPresent -NodeExe $nodeRuntime.NodeExe -AppRootDir $stagedAppDir -LogFilePath $LogFilePath
 
-    $stagedTsxLoader = Join-Path $stagedAppDir "node_modules\tsx\dist\loader.mjs"
-    $stagedCli       = Join-Path $stagedAppDir "backend\src\modules\deployment\cli-stage.ts"
+    $stagedTsxLoader    = Join-Path $stagedAppDir "node_modules\tsx\dist\loader.mjs"
+    $stagedTsxLoaderUri = ConvertTo-SamAttNodeFileUri -Path $stagedTsxLoader
+    $stagedCli          = Join-Path $stagedAppDir "backend\src\modules\deployment\cli-stage.ts"
 
     Write-SamAttDeployLog -Message "[Stage 4/6] Running TypeScript Typecheck & Lint in Staging..." -LogFilePath $LogFilePath -Level "STEP"
     [void](Invoke-SamAttPackageCommand -NodeRuntime $nodeRuntime -Arguments @("run", "typecheck") -WorkingDirectory $stagedAppDir -LogFilePath $LogFilePath -StreamToConsole -FailureCode "STAGING_TYPECHECK_FAILED")
@@ -544,7 +546,7 @@ try {
             Remove-Item Env:SAM_ATT_DB_ENGINE -ErrorAction SilentlyContinue
             Remove-Item Env:SAM_ATT_SQLITE_PATH -ErrorAction SilentlyContinue
             Remove-Item Env:SAM_ATT_TEST_ISOLATION -ErrorAction SilentlyContinue
-            $preflightRes = Invoke-SamAttNativeCommand -Executable $nodeRuntime.NodeExe -Arguments @("--import", $stagedTsxLoader, "backend/src/database/cli-preflight.ts", "--json") -WorkingDirectory $stagedAppDir -LogFilePath $LogFilePath -AllowNonZeroExit -FailureCode "STAGING_DB_PREFLIGHT_FAILED"
+            $preflightRes = Invoke-SamAttNativeCommand -Executable $nodeRuntime.NodeExe -Arguments @("--import", $stagedTsxLoaderUri, "backend/src/database/cli-preflight.ts", "--json") -WorkingDirectory $stagedAppDir -LogFilePath $LogFilePath -AllowNonZeroExit -FailureCode "STAGING_DB_PREFLIGHT_FAILED"
             $preflightObj = $null
             if (-not [string]::IsNullOrWhiteSpace($preflightRes.StdOut)) {
                 try { $preflightObj = ($preflightRes.StdOut | Out-String) | ConvertFrom-Json } catch {}
@@ -570,7 +572,7 @@ try {
     $builderSid  = if ($null -ne $currentUser -and $currentUser.User) { $currentUser.User.Value } else { "" }
 
     $writeArgs = @(
-        "--import", $stagedTsxLoader,
+        "--import", $stagedTsxLoaderUri,
         $stagedCli,
         "write-staged",
         "--policy", $ApprovedReleasesPath,

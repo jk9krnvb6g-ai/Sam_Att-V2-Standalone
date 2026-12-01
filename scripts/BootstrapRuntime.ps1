@@ -194,50 +194,172 @@ function Invoke-SamAttNativeCommand {
     }
 }
 
+function ConvertTo-SamAttNodeFileUri {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path
+    )
+    if ([string]::IsNullOrWhiteSpace($Path)) {
+        throw "NODE_IMPORT_PATH_EMPTY: Module path for Node.js --import cannot be empty."
+    }
+    try {
+        $resolvedObj = Resolve-Path -LiteralPath $Path -ErrorAction Stop
+        $resolvedPath = $resolvedObj.ProviderPath
+    } catch {
+        throw "NODE_IMPORT_FILE_NOT_FOUND: Resolved --import module file '$Path' does not exist."
+    }
+    if ([string]::IsNullOrWhiteSpace($resolvedPath) -or -not [System.IO.File]::Exists($resolvedPath)) {
+        throw "NODE_IMPORT_FILE_NOT_FOUND: Resolved --import module file '$resolvedPath' does not exist."
+    }
+
+    $normalized = [System.IO.Path]::GetFullPath($resolvedPath)
+    $encodedUri = ""
+    if ($normalized -match '^\\\\([^\\]+)\\(.+)$') {
+        $uncHost = $Matches[1]
+        $uncRest = $Matches[2] -replace '\\', '/'
+        $segs = @($uncRest.Split('/') | Where-Object { $_ -ne "" }) | ForEach-Object { [System.Uri]::EscapeDataString($_) }
+        $encodedUri = "file://$uncHost/" + ($segs -join "/")
+    } elseif ($normalized -match '^([A-Za-z]:)[\\/](.*)$') {
+        $drive = $Matches[1]
+        $rest = $Matches[2] -replace '\\', '/'
+        $segs = @($rest.Split('/') | Where-Object { $_ -ne "" }) | ForEach-Object { [System.Uri]::EscapeDataString($_) }
+        $encodedUri = "file:///$drive/" + ($segs -join "/")
+    } elseif ($normalized.StartsWith('/')) {
+        $segs = @($normalized.TrimStart('/').Split('/') | Where-Object { $_ -ne "" }) | ForEach-Object { [System.Uri]::EscapeDataString($_) }
+        $encodedUri = "file:///" + ($segs -join "/")
+    } else {
+        $encodedUri = ([System.Uri]::new($normalized)).AbsoluteUri
+    }
+
+    $uri = [System.Uri]::new($encodedUri)
+    if (-not $uri.IsAbsoluteUri -or -not $uri.IsFile -or -not [string]::IsNullOrEmpty($uri.Fragment) -or -not [string]::IsNullOrEmpty($uri.Query)) {
+        throw "NODE_IMPORT_INVALID_URI: Failed to build valid file:// URI for '$normalized' (got '$encodedUri')."
+    }
+
+    $roundTripLocal = [System.IO.Path]::GetFullPath($uri.LocalPath)
+    if (-not [string]::Equals($roundTripLocal, $normalized, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "NODE_IMPORT_URI_ROUNDTRIP_MISMATCH: URI '$($uri.AbsoluteUri)' decoded to '$roundTripLocal' instead of '$normalized'."
+    }
+    return $uri.AbsoluteUri
+}
+
+function Write-SamAttNodeRuntimeSummary {
+    param(
+        [Parameter(Mandatory = $true)]$NodeRuntime,
+        [string]$Context = "Runtime",
+        [string]$LogFilePath = ""
+    )
+    $pmVerStr = if (-not [string]::IsNullOrWhiteSpace($NodeRuntime.NpmVersion)) { $NodeRuntime.NpmVersion } else { "unknown" }
+    Write-SamAttDeployLog -Message "[$Context] NodeExe='$($NodeRuntime.NodeExe)', NodeVersion='$($NodeRuntime.NodeVersion)', PackageManagerVersion='$pmVerStr'" -LogFilePath $LogFilePath -Level "INFO"
+}
+
 function Resolve-SamAttNodeRuntime {
-    param([string]$ExplicitPath = "")
+    param(
+        [string]$ExplicitPath = "",
+        [string]$ExpectedVersion = ""
+    )
     $resolvedNode = $null
     if (-not [string]::IsNullOrWhiteSpace($ExplicitPath)) {
-        if (-not (Test-Path -LiteralPath $ExplicitPath)) {
+        if (-not (Test-Path -LiteralPath $ExplicitPath -PathType Leaf)) {
             throw "NODE_EXECUTABLE_NOT_FOUND: -NodeExecutablePath '$ExplicitPath' does not exist."
         }
-        $resolvedNode = (Resolve-Path -LiteralPath $ExplicitPath).Path
-    } elseif (-not [string]::IsNullOrWhiteSpace($env:NODE_EXECUTABLE_PATH) -and (Test-Path -LiteralPath $env:NODE_EXECUTABLE_PATH)) {
-        $resolvedNode = (Resolve-Path -LiteralPath $env:NODE_EXECUTABLE_PATH).Path
+        $resolvedNode = (Resolve-Path -LiteralPath $ExplicitPath -ErrorAction Stop).ProviderPath
+    } elseif (-not [string]::IsNullOrWhiteSpace($env:NODE_EXECUTABLE_PATH)) {
+        if (-not (Test-Path -LiteralPath $env:NODE_EXECUTABLE_PATH -PathType Leaf)) {
+            throw "NODE_EXECUTABLE_NOT_FOUND: NODE_EXECUTABLE_PATH '$($env:NODE_EXECUTABLE_PATH)' does not exist."
+        }
+        $resolvedNode = (Resolve-Path -LiteralPath $env:NODE_EXECUTABLE_PATH -ErrorAction Stop).ProviderPath
     } else {
-        foreach ($cand in @("C:\Program Files\nodejs\node.exe", "D:\Program Files\nodejs\node.exe")) {
-            if (Test-Path -LiteralPath $cand) {
-                $resolvedNode = $cand
-                break
+        $cmd = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($null -eq $cmd) {
+            $cmd = Get-Command node -ErrorAction SilentlyContinue | Select-Object -First 1
+        }
+        if ($null -ne $cmd -and -not [string]::IsNullOrWhiteSpace($cmd.Source) -and (Test-Path -LiteralPath $cmd.Source -PathType Leaf)) {
+            $resolvedNode = (Resolve-Path -LiteralPath $cmd.Source -ErrorAction Stop).ProviderPath
+        } else {
+            foreach ($cand in @("C:\Program Files\nodejs\node.exe", "D:\Program Files\nodejs\node.exe")) {
+                if (Test-Path -LiteralPath $cand -PathType Leaf) {
+                    $resolvedNode = $cand
+                    break
+                }
             }
         }
-        if ([string]::IsNullOrWhiteSpace($resolvedNode)) {
-            $cmd = Get-Command node -ErrorAction SilentlyContinue
-            if ($null -ne $cmd) { $resolvedNode = $cmd.Source }
-        }
     }
-    if ([string]::IsNullOrWhiteSpace($resolvedNode) -or -not (Test-Path -LiteralPath $resolvedNode)) {
+    if ([string]::IsNullOrWhiteSpace($resolvedNode) -or -not (Test-Path -LiteralPath $resolvedNode -PathType Leaf)) {
         throw "NODE_NOT_FOUND: Node.js executable could not be located."
     }
 
     $nodeDir = Split-Path -Parent $resolvedNode
-    $pmCliJs = Join-Path $nodeDir "node_modules\npm\bin\npm-cli.js"
+    $verRes = Invoke-SamAttNativeCommand -Executable $resolvedNode -Arguments @("-v") -WorkingDirectory $nodeDir -AllowNonZeroExit -FailureCode "NODE_VERSION_QUERY_FAILED"
+    $nodeVersion = ($verRes.StdOut | Out-String).Trim()
+    if ($verRes.ExitCode -ne 0 -or $nodeVersion -notmatch '^v(\d+)\.(\d+)\.(\d+)$') {
+        throw "NODE_VERSION_INVALID: Node.js at '$resolvedNode' returned invalid version '$nodeVersion' (exit $($verRes.ExitCode))."
+    }
+    $nodeMajor = [int]$Matches[1]
+    if ($nodeMajor -lt 22 -or $nodeMajor -gt 26) {
+        throw "NODE_VERSION_UNSUPPORTED: Node.js $nodeVersion at '$resolvedNode' is outside supported range (>=22.0.0 <27.0.0)."
+    }
+
+    $effectiveExpected = if (-not [string]::IsNullOrWhiteSpace($ExpectedVersion)) {
+        $ExpectedVersion.Trim()
+    } elseif (-not [string]::IsNullOrWhiteSpace($env:SAM_ATT_EXPECTED_NODE_VERSION)) {
+        $env:SAM_ATT_EXPECTED_NODE_VERSION.Trim()
+    } else {
+        ""
+    }
+    if (-not [string]::IsNullOrWhiteSpace($effectiveExpected)) {
+        if ($effectiveExpected -notmatch '^v') {
+            $effectiveExpected = "v$effectiveExpected"
+        }
+        if ($nodeVersion -ne $effectiveExpected) {
+            throw "NODE_VERSION_MISMATCH: Expected Node.js '$effectiveExpected' but resolved '$nodeVersion' at '$resolvedNode'."
+        }
+    }
+
+    $pmCliJs = ""
+    foreach ($pmCliCandidate in @(
+        (Join-Path $nodeDir "node_modules\npm\bin\npm-cli.js"),
+        (Join-Path (Split-Path -Parent $nodeDir) "lib\node_modules\npm\bin\npm-cli.js")
+    )) {
+        if (Test-Path -LiteralPath $pmCliCandidate -PathType Leaf) {
+            $pmCliJs = $pmCliCandidate
+            break
+        }
+    }
+
     $pmCmd = Join-Path $nodeDir "npm.cmd"
-    if (-not (Test-Path -LiteralPath $pmCmd)) {
-        $pmCmdLookup = Get-Command npm.cmd -ErrorAction SilentlyContinue
-        if ($null -ne $pmCmdLookup) {
-            $pmCmd = $pmCmdLookup.Source
-        } else {
-            $pmFallback = Get-Command npm -ErrorAction SilentlyContinue
-            $pmCmd = if ($null -ne $pmFallback) { $pmFallback.Source } else { "" }
+    if (-not (Test-Path -LiteralPath $pmCmd -PathType Leaf)) {
+        $pmCmd = ""
+        if ([string]::IsNullOrWhiteSpace($pmCliJs)) {
+            $pmCmdLookup = Get-Command npm.cmd -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($null -ne $pmCmdLookup -and -not [string]::IsNullOrWhiteSpace($pmCmdLookup.Source)) {
+                $pmCmd = $pmCmdLookup.Source
+            } else {
+                $pmFallback = Get-Command npm -ErrorAction SilentlyContinue | Select-Object -First 1
+                $pmCmd = if ($null -ne $pmFallback) { $pmFallback.Source } else { "" }
+            }
+        }
+    }
+
+    $pmVersion = ""
+    if (-not [string]::IsNullOrWhiteSpace($pmCliJs)) {
+        $pmVerRes = Invoke-SamAttNativeCommand -Executable $resolvedNode -Arguments @($pmCliJs, "-v") -WorkingDirectory $nodeDir -AllowNonZeroExit
+        if ($pmVerRes.ExitCode -eq 0) {
+            $pmVersion = ($pmVerRes.StdOut | Out-String).Trim()
+        }
+    } elseif (-not [string]::IsNullOrWhiteSpace($pmCmd)) {
+        $pmVerRes = Invoke-SamAttNativeCommand -Executable $pmCmd -Arguments @("-v") -WorkingDirectory $nodeDir -AllowNonZeroExit
+        if ($pmVerRes.ExitCode -eq 0) {
+            $pmVersion = ($pmVerRes.StdOut | Out-String).Trim()
         }
     }
 
     return [PSCustomObject]@{
-        NodeExe = $resolvedNode
-        NodeDir = $nodeDir
-        PmCliJs = if (Test-Path -LiteralPath $pmCliJs) { $pmCliJs } else { "" }
-        PmCmd   = $pmCmd
+        NodeExe     = $resolvedNode
+        NodeDir     = $nodeDir
+        NodeVersion = $nodeVersion
+        PmCliJs     = $pmCliJs
+        PmCmd       = $pmCmd
+        NpmVersion  = $pmVersion
     }
 }
 
@@ -514,10 +636,11 @@ function Invoke-SamAttCliStage {
     if (-not $canonicalLoader.StartsWith($nmPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
         throw "MODULE_RESOLUTION_ESCAPE: tsx loader '$canonicalLoader' escapes trusted runtime '$runtimeDir'."
     }
+    $tsxLoaderUri = ConvertTo-SamAttNodeFileUri -Path $canonicalLoader
 
     Push-Location $runtimeDir
     try {
-        $allArgs = @("--import", $tsxLoader, $cliPath) + $CliArgs
+        $allArgs = @("--import", $tsxLoaderUri, $cliPath) + $CliArgs
         $res = Invoke-SamAttNativeCommand -Executable $NodeExe -Arguments $allArgs -WorkingDirectory $runtimeDir -LogFilePath $LogFilePath -FailureCode $FailureCode
         return ($res.StdOut | Out-String).Trim()
     } finally {

@@ -281,6 +281,56 @@ test('SAM-DEV V1.2 Windows Upgrade Remediation', async (t) => {
         (e: any) => e?.code === 'REQUIRED_SOURCE_FILE_MISSING'
       );
     });
+
+    await t.test('6. P0-08 & P0-09: Windows ESM file:/// URI conversion at all loader --import sites & PATH-first Node runtime precedence', () => {
+      const bootstrapSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/BootstrapRuntime.ps1'), 'utf8');
+      const stageSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/Stage_Build_Sam_Att.ps1'), 'utf8');
+      const workerSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/UpdateWorker.ps1'), 'utf8');
+      const installSrc = fs.readFileSync(path.resolve(process.cwd(), 'Install_Sam_Att.ps1'), 'utf8');
+      const preflightSrc = fs.readFileSync(path.resolve(process.cwd(), 'Preflight_Sam_Att.ps1'), 'utf8');
+      const upgradeCiSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/Test_Windows_Upgrade_CI.ps1'), 'utf8');
+
+      // P0-08: ConvertTo-SamAttNodeFileUri exists and is used at all absolute loader --import call sites
+      assert.ok(bootstrapSrc.includes('function ConvertTo-SamAttNodeFileUri'));
+      assert.ok(bootstrapSrc.includes('[System.Uri]::EscapeDataString'));
+      assert.ok(bootstrapSrc.includes('NODE_IMPORT_FILE_NOT_FOUND'));
+
+      for (const [name, src] of [
+        ['scripts/BootstrapRuntime.ps1', bootstrapSrc],
+        ['scripts/Stage_Build_Sam_Att.ps1', stageSrc],
+        ['scripts/UpdateWorker.ps1', workerSrc],
+        ['Install_Sam_Att.ps1', installSrc],
+        ['scripts/Test_Windows_Upgrade_CI.ps1', upgradeCiSrc],
+      ] as const) {
+        assert.ok(src.includes('ConvertTo-SamAttNodeFileUri'), `${name} must convert loader.mjs paths via ConvertTo-SamAttNodeFileUri`);
+        assert.equal(
+          /"--import"\s*,\s*\$(?:tsxLoader|stagedTsxLoader|wsTsxLoader|preflightLoader|appTsxLoader)\b(?!Uri)/.test(src),
+          false,
+          `${name} must NEVER pass raw filesystem variable directly to --import`
+        );
+      }
+
+      // P0-09: Every Node resolver must prioritize Get-Command node (active PATH) BEFORE fixed C:\Program Files\nodejs\node.exe
+      for (const [name, src, fnMarker] of [
+        ['scripts/BootstrapRuntime.ps1', bootstrapSrc, 'function Resolve-SamAttNodeRuntime'],
+        ['scripts/UpdateWorker.ps1', workerSrc, 'function Resolve-NodeExecutableSafe'],
+        ['Install_Sam_Att.ps1', installSrc, 'function Resolve-NodeExecutable'],
+        ['Preflight_Sam_Att.ps1', preflightSrc, 'function Resolve-NodeExecutable'],
+      ] as const) {
+        const fnStart = src.indexOf(fnMarker);
+        assert.ok(fnStart >= 0, `${name} missing ${fnMarker}`);
+        const fnBody = src.slice(fnStart, fnStart + 2500);
+        const pathLookupIdx = fnBody.indexOf('Get-Command node');
+        const fixedProgIdx = fnBody.indexOf('C:\\Program Files\\nodejs\\node.exe');
+        assert.ok(
+          pathLookupIdx >= 0 && fixedProgIdx > pathLookupIdx,
+          `${name} ${fnMarker} must check Get-Command node (PATH) BEFORE C:\\Program Files\\nodejs\\node.exe`
+        );
+      }
+
+      assert.ok(bootstrapSrc.includes('NODE_VERSION_MISMATCH'));
+      assert.ok(upgradeCiSrc.includes('WIN_ESM_SPECIAL_URI_EXEC_FAILED'));
+    });
   } finally {
     if (prevPolicyEnv === undefined) {
       delete process.env.SAM_ATT_APPROVED_RELEASES_FILE;
