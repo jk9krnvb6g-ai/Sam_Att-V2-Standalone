@@ -132,7 +132,11 @@ try {
     $artifactsDir = Join-Path $ciTemp "Deployments\artifacts"
     New-Item -ItemType Directory -Path $artifactsDir -Force | Out-Null
     $releaseZip = Join-Path $artifactsDir "rel-ci-upgrade.zip"
-    Compress-Archive -Path (Join-Path $cleanToolkitDir "*") -DestinationPath $releaseZip -Force
+    if (Test-Path -LiteralPath $releaseZip) {
+        Remove-Item -LiteralPath $releaseZip -Force
+    }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::CreateFromDirectory($cleanToolkitDir, $releaseZip)
     $releaseZipSha = (Get-FileHash -LiteralPath $releaseZip -Algorithm SHA256).Hash.ToLowerInvariant()
     $targetCommit  = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
 
@@ -170,9 +174,40 @@ try {
     $prodBackup     = Join-Path $ciTemp "Backups"
     New-Item -ItemType Directory -Path $prodApp, $prodCfg, $prodCerts, $prodBackup -Force | Out-Null
 
+    $ciPreMigratedSqlite = (Join-Path $ciTemp "prod_preflight_mock.sqlite").Replace('\', '/')
+    $prodEnvFilePath = Join-Path $prodCfg ".env"
+    @(
+        "NODE_ENV=development",
+        "SAM_ATT_DB_ENGINE=sqlite_sandbox",
+        "SAM_ATT_DATA_MODE=DEMO",
+        "SAM_ATT_SQLITE_PATH=$ciPreMigratedSqlite",
+        'SAM_ATT_DB_PASSWORD="Keep#Protected$Password123"'
+    ) -join "`r`n" | Set-Content -Path $prodEnvFilePath -Encoding ASCII
+
+    # Pre-initialize the mock SQLite database so Stage 5/6 candidate read-only cli-preflight.ts succeeds with 0 pending migrations
+    $wsTsxLoader = Join-Path $WorkspaceRoot "node_modules\tsx\dist\loader.mjs"
+    $prevInitEnv = $env:SAM_ATT_ENV_PATH
+    $prevInitNodeEnv = $env:NODE_ENV
+    $prevInitDbEng = $env:SAM_ATT_DB_ENGINE
+    $prevInitSqlite = $env:SAM_ATT_SQLITE_PATH
+    $prevInitIso = $env:SAM_ATT_TEST_ISOLATION
+    try {
+        $env:SAM_ATT_ENV_PATH = $prodEnvFilePath
+        Remove-Item Env:NODE_ENV -ErrorAction SilentlyContinue
+        Remove-Item Env:SAM_ATT_DB_ENGINE -ErrorAction SilentlyContinue
+        Remove-Item Env:SAM_ATT_SQLITE_PATH -ErrorAction SilentlyContinue
+        Remove-Item Env:SAM_ATT_TEST_ISOLATION -ErrorAction SilentlyContinue
+        [void](Invoke-SamAttNativeCommand -Executable $nodeInfo.NodeExe -Arguments @("--import", $wsTsxLoader, "backend/src/database/cli-migrate.ts") -WorkingDirectory $WorkspaceRoot -FailureCode "CI_MOCK_DB_INIT_FAILED")
+    } finally {
+        if ($null -eq $prevInitEnv) { Remove-Item Env:SAM_ATT_ENV_PATH -ErrorAction SilentlyContinue } else { $env:SAM_ATT_ENV_PATH = $prevInitEnv }
+        if ($null -eq $prevInitNodeEnv) { Remove-Item Env:NODE_ENV -ErrorAction SilentlyContinue } else { $env:NODE_ENV = $prevInitNodeEnv }
+        if ($null -eq $prevInitDbEng) { Remove-Item Env:SAM_ATT_DB_ENGINE -ErrorAction SilentlyContinue } else { $env:SAM_ATT_DB_ENGINE = $prevInitDbEng }
+        if ($null -eq $prevInitSqlite) { Remove-Item Env:SAM_ATT_SQLITE_PATH -ErrorAction SilentlyContinue } else { $env:SAM_ATT_SQLITE_PATH = $prevInitSqlite }
+        if ($null -eq $prevInitIso) { Remove-Item Env:SAM_ATT_TEST_ISOLATION -ErrorAction SilentlyContinue } else { $env:SAM_ATT_TEST_ISOLATION = $prevInitIso }
+    }
+
     Set-Content -Path (Join-Path $prodApp "package.json") -Value '{"name":"sam-att-v2-standalone","version":"2.0.0"}' -Encoding ASCII
     Set-Content -Path (Join-Path $prodApp "server.ts") -Value '// legacy app without cli-stage.ts' -Encoding ASCII
-    Set-Content -Path (Join-Path $prodCfg ".env") -Value 'SAM_ATT_DB_PASSWORD="Keep#Protected$Password123"' -Encoding ASCII
     Set-Content -Path (Join-Path $prodCerts "server.crt") -Value '---CERT-SENTINEL---' -Encoding ASCII
     Set-Content -Path (Join-Path $prodCerts "server.key") -Value '---KEY-SENTINEL---' -Encoding ASCII
 

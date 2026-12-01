@@ -408,7 +408,13 @@ if (-not [string]::IsNullOrWhiteSpace($SourceDirectory)) {
     Invoke-SamAttRobocopyMirror -SourceDir $SourceDirectory -DestDir $stagedSrcDir -ExcludeNodeModules -LogFilePath $LogFilePath -FailureCode "SOURCE_COPY_FAILED"
 } else {
     if ($resolvedArchivePath -match '\.zip$') {
-        Expand-Archive -LiteralPath $resolvedArchivePath -DestinationPath $stagedSrcDir -Force
+        $prevProg = $ProgressPreference
+        try {
+            $ProgressPreference = "SilentlyContinue"
+            Expand-Archive -LiteralPath $resolvedArchivePath -DestinationPath $stagedSrcDir -Force
+        } finally {
+            $ProgressPreference = $prevProg
+        }
     } else {
         [void](Invoke-SamAttNativeCommand -Executable "tar" -Arguments @("-xf", $resolvedArchivePath, "-C", $stagedSrcDir) -WorkingDirectory $stagedSrcDir -LogFilePath $LogFilePath -FailureCode "ARCHIVE_EXTRACT_FAILED")
     }
@@ -523,8 +529,21 @@ try {
     Write-SamAttDeployLog -Message "[Stage 5/6] Running Candidate Read-Only DB Compatibility Preflight (no DDL)..." -LogFilePath $LogFilePath -Level "STEP"
     if (Test-Path -LiteralPath $EnvFile) {
         $prevEnvPath2 = $env:SAM_ATT_ENV_PATH
+        $prevNodeEnv2 = $env:NODE_ENV
+        $prevDbEng2   = $env:SAM_ATT_DB_ENGINE
+        $prevSqlite2  = $env:SAM_ATT_SQLITE_PATH
+        $prevTestIso2 = $env:SAM_ATT_TEST_ISOLATION
         try {
             $env:SAM_ATT_ENV_PATH = $EnvFile
+            $rawEnvContent = [System.IO.File]::ReadAllText($EnvFile, [System.Text.Encoding]::UTF8)
+            if ($rawEnvContent -match '(?m)^\s*NODE_ENV\s*=') {
+                Remove-Item Env:NODE_ENV -ErrorAction SilentlyContinue
+            } else {
+                $env:NODE_ENV = "production"
+            }
+            Remove-Item Env:SAM_ATT_DB_ENGINE -ErrorAction SilentlyContinue
+            Remove-Item Env:SAM_ATT_SQLITE_PATH -ErrorAction SilentlyContinue
+            Remove-Item Env:SAM_ATT_TEST_ISOLATION -ErrorAction SilentlyContinue
             $preflightRes = Invoke-SamAttNativeCommand -Executable $nodeRuntime.NodeExe -Arguments @("--import", $stagedTsxLoader, "backend/src/database/cli-preflight.ts", "--json") -WorkingDirectory $stagedAppDir -LogFilePath $LogFilePath -AllowNonZeroExit -FailureCode "STAGING_DB_PREFLIGHT_FAILED"
             $preflightObj = $null
             if (-not [string]::IsNullOrWhiteSpace($preflightRes.StdOut)) {
@@ -537,7 +556,11 @@ try {
                 throw "STAGING_DB_PREFLIGHT_FAILED: Candidate database preflight failed (ExitCode=$($preflightRes.ExitCode)). Log: $LogFilePath"
             }
         } finally {
-            $env:SAM_ATT_ENV_PATH = $prevEnvPath2
+            if ($null -eq $prevEnvPath2) { Remove-Item Env:SAM_ATT_ENV_PATH -ErrorAction SilentlyContinue } else { $env:SAM_ATT_ENV_PATH = $prevEnvPath2 }
+            if ($null -eq $prevNodeEnv2) { Remove-Item Env:NODE_ENV -ErrorAction SilentlyContinue } else { $env:NODE_ENV = $prevNodeEnv2 }
+            if ($null -eq $prevDbEng2) { Remove-Item Env:SAM_ATT_DB_ENGINE -ErrorAction SilentlyContinue } else { $env:SAM_ATT_DB_ENGINE = $prevDbEng2 }
+            if ($null -eq $prevSqlite2) { Remove-Item Env:SAM_ATT_SQLITE_PATH -ErrorAction SilentlyContinue } else { $env:SAM_ATT_SQLITE_PATH = $prevSqlite2 }
+            if ($null -eq $prevTestIso2) { Remove-Item Env:SAM_ATT_TEST_ISOLATION -ErrorAction SilentlyContinue } else { $env:SAM_ATT_TEST_ISOLATION = $prevTestIso2 }
         }
     }
 

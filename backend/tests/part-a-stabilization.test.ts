@@ -26,11 +26,13 @@ process.env.SCANNER_INGEST_SHARED_TOKEN = 'part_a_test_scanner_token_min_24_char
 
 import {
   resetSqliteInstanceForTests,
+  closeDatabaseConnections,
   runMigrations,
   ensureBaselineSystemCatalog,
   seedDemoSyntheticData,
   dbQuery,
   dbExecute,
+  dbTransaction,
 } from '../src/database/adapter.ts';
 import { createExpressApp } from '../src/app.ts';
 import { evaluateAttendanceLifecycle } from '../src/modules/attendance/lifecycle.ts';
@@ -43,21 +45,41 @@ async function apiCall(
   endpoint: string,
   options: { method?: string; token?: string; body?: unknown } = {}
 ): Promise<{ status: number; data: any }> {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  const method = options.method || 'GET';
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Connection: 'close',
+  };
   if (options.token) headers.Authorization = `Bearer ${options.token}`;
-  const res = await fetch(`${serverUrl}${endpoint}`, {
-    method: options.method || 'GET',
-    headers,
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-  });
-  const text = await res.text();
+  let status = 0;
+  let text = '';
+  try {
+    const res = await fetch(`${serverUrl}${endpoint}`, {
+      method,
+      headers,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    });
+    status = res.status;
+    text = await res.text();
+  } catch (err: unknown) {
+    const cause = err instanceof Error && 'cause' in err ? (err as any).cause : undefined;
+    const causeCode =
+      cause && typeof cause === 'object' && 'code' in cause ? String(cause.code) : '';
+    const causeMsg = cause instanceof Error ? cause.message : String(cause ?? '');
+    throw new Error(
+      `[part-a apiCall] HTTP ${method} ${endpoint} transport failed: ${
+        err instanceof Error ? err.message : String(err)
+      }${causeCode || causeMsg ? ` (cause: ${causeCode} ${causeMsg})` : ''}`,
+      { cause: err }
+    );
+  }
   let data: any = null;
   try {
     data = JSON.parse(text);
   } catch {
     data = text;
   }
-  return { status: res.status, data };
+  return { status, data };
 }
 
 test('Part A Stabilization Suite (A1–A5)', async (t) => {
@@ -67,8 +89,9 @@ test('Part A Stabilization Suite (A1–A5)', async (t) => {
   await seedDemoSyntheticData();
 
   const app = createExpressApp();
-  const srv = await new Promise<import('http').Server>((resolve) => {
+  const srv = await new Promise<import('http').Server>((resolve, reject) => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    s.once('error', reject);
   });
   const addr = srv.address() as AddressInfo;
   serverUrl = `http://127.0.0.1:${addr.port}`;
@@ -441,19 +464,21 @@ test('Part A Stabilization Suite (A1–A5)', async (t) => {
     // A4: Raw Scans Server Pagination (> 200 records)
     // -----------------------------------------------------------------------
     await t.test('A4.1 GET /raw-scans supports true server pagination beyond 200 rows', async () => {
-      for (let i = 0; i < 215; i++) {
-        const hh = String(Math.floor(i / 60) + 6).padStart(2, '0');
-        const mm = String(i % 60).padStart(2, '0');
-        const ts = `2026-05-01 ${hh}:${mm}:00`;
-        const key = `part_a_pag_${i}_${TEST_RUN_ID}`;
-        await dbExecute(
-          `INSERT INTO raw_scans (
-             event_dedup_key, machine_no, enroll_number, scan_date_time, canonical_bkk_time,
-             verify_mode, in_out_mode, work_code, raw_payload_json, matched_person_id, mapping_state
-           ) VALUES (?, 1, '99100', ?, ?, 1, 0, 0, '{}', NULL, 'IMMUTABLE_RAW')`,
-          [key, ts, ts]
-        );
-      }
+      await dbTransaction(async (tx) => {
+        for (let i = 0; i < 215; i++) {
+          const hh = String(Math.floor(i / 60) + 6).padStart(2, '0');
+          const mm = String(i % 60).padStart(2, '0');
+          const ts = `2026-05-01 ${hh}:${mm}:00`;
+          const key = `part_a_pag_${i}_${TEST_RUN_ID}`;
+          await tx.execute(
+            `INSERT INTO raw_scans (
+               event_dedup_key, machine_no, enroll_number, scan_date_time, canonical_bkk_time,
+               verify_mode, in_out_mode, work_code, raw_payload_json, matched_person_id, mapping_state
+             ) VALUES (?, 1, '99100', ?, ?, 1, 0, 0, '{}', NULL, 'IMMUTABLE_RAW')`,
+            [key, ts, ts]
+          );
+        }
+      });
 
       const page3 = await apiCall(
         '/api/Sam_Att/raw-scans?dateFrom=2026-05-01&dateTo=2026-05-01&search=99100&page=3&pageSize=50',
@@ -511,11 +536,15 @@ test('Part A Stabilization Suite (A1–A5)', async (t) => {
       }
       srv.close(() => resolve());
     });
+    await closeDatabaseConnections();
     resetSqliteInstanceForTests(':memory:');
-    try {
-      if (fs.existsSync(TEST_DB_PATH)) fs.unlinkSync(TEST_DB_PATH);
-    } catch {
-      // ignore cleanup error
+    for (const suffix of ['', '-wal', '-shm']) {
+      const candidatePath = `${TEST_DB_PATH}${suffix}`;
+      try {
+        if (fs.existsSync(candidatePath)) fs.unlinkSync(candidatePath);
+      } catch {
+        // ignore cleanup error
+      }
     }
   }
 });

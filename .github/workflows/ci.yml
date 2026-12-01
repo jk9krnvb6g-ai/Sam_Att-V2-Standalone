@@ -43,6 +43,7 @@ jobs:
           npm run build
 
       - name: Run automated test suite on Windows Runner (Isolated SQLite Sandbox)
+        shell: powershell
         env:
           NODE_ENV: test
           SAM_ATT_TEST_ISOLATION: 'true'
@@ -50,7 +51,19 @@ jobs:
           SAM_ATT_DATA_MODE: REAL
           JWT_SECRET: ci-win-ephemeral-jwt-secret-key-for-isolated-sandbox-testing-99887766
           SCANNER_INGEST_SHARED_TOKEN: ci-win-ephemeral-scanner-ingest-token-isolated-998877
-        run: npm test
+        run: |
+          $ErrorActionPreference = "Stop"
+          for ($iter = 1; $iter -le 5; $iter++) {
+            Write-Host "=== [Targeted Stability Check $iter/5] backend/tests/part-a-stabilization.test.ts ===" -ForegroundColor Cyan
+            node --import tsx --test backend/tests/part-a-stabilization.test.ts
+            if ($LASTEXITCODE -ne 0) {
+              throw "part-a-stabilization.test.ts failed on iteration $iter/5 (exit code $LASTEXITCODE)"
+            }
+          }
+          npm test
+          if ($LASTEXITCODE -ne 0) {
+            throw "Full automated test suite (npm test) failed with exit code $LASTEXITCODE"
+          }
 
       - name: Validate Windows PowerShell 5.1 AST Parsing, Atomic Lifecycle Lock Concurrency, Stale Recovery, Fail-Closed Corrupt Guard, DryRun, HealthCheck & Backup/Rollback Integrity
         shell: powershell
