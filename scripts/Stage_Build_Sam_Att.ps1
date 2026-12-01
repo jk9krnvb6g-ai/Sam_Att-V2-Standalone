@@ -464,55 +464,12 @@ try {
     [void](Invoke-SamAttPackageCommand -NodeRuntime $nodeRuntime -Arguments @("run", "lint") -WorkingDirectory $stagedAppDir -LogFilePath $LogFilePath -StreamToConsole -FailureCode "STAGING_LINT_FAILED")
 
     if (-not $SkipTests) {
-        Write-SamAttDeployLog -Message "[Stage 4b/6] Running Automated Tests in Isolated SQLite Sandbox..." -LogFilePath $LogFilePath -Level "STEP"
-        $tmpSqlite = Join-Path $canonicalStagedDir "stage_test_sandbox.sqlite"
-        $tmpEnv    = Join-Path $canonicalStagedDir "stage_test_sandbox.env"
-        $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
-        $secretBytes = New-Object byte[] 32
-        $rng.GetBytes($secretBytes)
-        $ephemeralJwt = ([System.BitConverter]::ToString($secretBytes)).Replace("-", "").ToLowerInvariant()
-        $rng.GetBytes($secretBytes)
-        $ephemeralScanner = ([System.BitConverter]::ToString($secretBytes)).Replace("-", "").ToLowerInvariant()
-        $rng.Dispose()
-        @(
-            "NODE_ENV=test",
-            "SAM_ATT_TEST_ISOLATION=true",
-            "SAM_ATT_DB_ENGINE=sqlite_sandbox",
-            "SAM_ATT_DATA_MODE=REAL",
-            "SAM_ATT_DB_HOST=127.0.0.1",
-            "SAM_ATT_SQLITE_PATH=$tmpSqlite",
-            "JWT_SECRET=$ephemeralJwt",
-            "SCANNER_INGEST_SHARED_TOKEN=$ephemeralScanner"
-        ) -join "`r`n" | Set-Content -LiteralPath $tmpEnv -Encoding ASCII
-
-        $prevNodeEnv = $env:NODE_ENV
-        $prevTestIso = $env:SAM_ATT_TEST_ISOLATION
-        $prevDbEng   = $env:SAM_ATT_DB_ENGINE
-        $prevDbHost  = $env:SAM_ATT_DB_HOST
-        $prevSqlite  = $env:SAM_ATT_SQLITE_PATH
-        $prevEnvPath = $env:SAM_ATT_ENV_PATH
-        $prevJwt     = $env:JWT_SECRET
-        $prevScanner = $env:SCANNER_INGEST_SHARED_TOKEN
+        $testSandbox = New-SamAttIsolatedTestSandbox -NodeExe $nodeRuntime.NodeExe -Prefix "sam_att_stage_test"
+        Write-SamAttDeployLog -Message "[Stage 4b/6] Running Automated Tests in Isolated OS Temp Sandbox ($($testSandbox.SandboxDir))..." -LogFilePath $LogFilePath -Level "STEP"
         try {
-            $env:NODE_ENV                    = "test"
-            $env:SAM_ATT_TEST_ISOLATION      = "true"
-            $env:SAM_ATT_DB_ENGINE           = "sqlite_sandbox"
-            $env:SAM_ATT_DB_HOST             = "127.0.0.1"
-            $env:SAM_ATT_SQLITE_PATH         = $tmpSqlite
-            $env:SAM_ATT_ENV_PATH            = $tmpEnv
-            $env:JWT_SECRET                  = $ephemeralJwt
-            $env:SCANNER_INGEST_SHARED_TOKEN = $ephemeralScanner
             [void](Invoke-SamAttPackageCommand -NodeRuntime $nodeRuntime -Arguments @("test") -WorkingDirectory $stagedAppDir -LogFilePath $LogFilePath -StreamToConsole -FailureCode "STAGING_TEST_FAILED")
         } finally {
-            $env:NODE_ENV                    = $prevNodeEnv
-            $env:SAM_ATT_TEST_ISOLATION      = $prevTestIso
-            $env:SAM_ATT_DB_ENGINE           = $prevDbEng
-            $env:SAM_ATT_DB_HOST             = $prevDbHost
-            $env:SAM_ATT_SQLITE_PATH         = $prevSqlite
-            $env:SAM_ATT_ENV_PATH            = $prevEnvPath
-            $env:JWT_SECRET                  = $prevJwt
-            $env:SCANNER_INGEST_SHARED_TOKEN = $prevScanner
-            Remove-Item -LiteralPath $tmpSqlite, $tmpEnv -Force -ErrorAction SilentlyContinue
+            Close-SamAttIsolatedTestSandbox -Sandbox $testSandbox
         }
     }
 

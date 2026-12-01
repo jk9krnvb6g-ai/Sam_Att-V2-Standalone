@@ -331,6 +331,69 @@ test('SAM-DEV V1.2 Windows Upgrade Remediation', async (t) => {
       assert.ok(bootstrapSrc.includes('NODE_VERSION_MISMATCH'));
       assert.ok(upgradeCiSrc.includes('WIN_ESM_SPECIAL_URI_EXEC_FAILED'));
     });
+
+    await t.test('7. Final Production Test Isolation: Stage 4b/FreshInstall run inside os.tmpdir(), scrub prod env, & preserve UNSAFE_TEST_ENV_PATH guard', async () => {
+      const bootstrapSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/BootstrapRuntime.ps1'), 'utf8');
+      const stageSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/Stage_Build_Sam_Att.ps1'), 'utf8');
+      const installSrc = fs.readFileSync(path.resolve(process.cwd(), 'Install_Sam_Att.ps1'), 'utf8');
+      const upgradeCiSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/Test_Windows_Upgrade_CI.ps1'), 'utf8');
+      const { resolveDotEnvFilePath } = await import('../src/config/env.ts');
+
+      // Stage_Build_Sam_Att.ps1 must NEVER write stage_test_sandbox.env inside canonicalStagedDir
+      assert.equal(/canonicalStagedDir[^\r\n]*stage_test_sandbox\.env/i.test(stageSrc), false);
+      assert.equal(/canonicalStagedDir[^\r\n]*stage_test_sandbox\.sqlite/i.test(stageSrc), false);
+      assert.ok(stageSrc.includes('New-SamAttIsolatedTestSandbox'));
+      assert.ok(stageSrc.includes('Close-SamAttIsolatedTestSandbox'));
+
+      // Install_Sam_Att.ps1 must also use shared os.tmpdir() sandbox helper & restore SAM_ATT_ENV_PATH after DB preflight
+      assert.ok(installSrc.includes('New-SamAttIsolatedTestSandbox'));
+      assert.ok(installSrc.includes('Close-SamAttIsolatedTestSandbox'));
+      assert.ok(installSrc.includes('$prevPreflightEnvPath'));
+
+      // BootstrapRuntime.ps1 must query Node os.tmpdir() and scrub production DB/HOSOffice/Root/omit env vars
+      assert.ok(bootstrapSrc.includes('function Get-SamAttNodeTempRoot'));
+      assert.ok(bootstrapSrc.includes('function New-SamAttIsolatedTestSandbox'));
+      assert.ok(bootstrapSrc.includes('function Close-SamAttIsolatedTestSandbox'));
+      assert.ok(bootstrapSrc.includes("require('os').tmpdir()"));
+      assert.ok(bootstrapSrc.includes('UNSAFE_TEST_SANDBOX_PATH'));
+      assert.ok(bootstrapSrc.includes('.sam-att-test-sandbox'));
+      for (const reqVar of [
+        'SAM_ATT_DB_PASSWORD',
+        'SAM_ATT_DB_NAME',
+        'SAM_ATT_DB_USER',
+        'HOSOFFICE_DB_HOST',
+        'HOSOFFICE_DB_PASSWORD',
+        'SAM_ATT_ROOT',
+        'npm_config_omit',
+      ]) {
+        assert.ok(bootstrapSrc.includes(`"${reqVar}"`), `BootstrapRuntime.ps1 must scrub/restore ${reqVar}`);
+      }
+
+      // Windows CI regression suite must cover non-tmpdir Stage 4b execution without -SkipTests and failure-safe cleanup
+      assert.ok(upgradeCiSrc.includes('Win CI Upgrade Test 9/9'));
+      assert.ok(upgradeCiSrc.includes('UNSAFE_GUARD_PROBE_FAILED'));
+      assert.ok(upgradeCiSrc.includes('STAGING_TEST_FAILED'));
+
+      // UNSAFE_TEST_ENV_PATH in env.ts must reject external/non-tmpdir paths and allow os.tmpdir() paths
+      const prevEnvPath = process.env.SAM_ATT_ENV_PATH;
+      try {
+        process.env.SAM_ATT_ENV_PATH = path.resolve('D:\\WebApps\\Sam_Att\\Config\\.env');
+        assert.throws(
+          () => resolveDotEnvFilePath(),
+          (err: any) => String(err?.message || '').includes('UNSAFE_TEST_ENV_PATH')
+        );
+
+        const safeSandboxEnv = path.join(tmpDir, '.env');
+        process.env.SAM_ATT_ENV_PATH = safeSandboxEnv;
+        assert.equal(resolveDotEnvFilePath(), path.resolve(safeSandboxEnv));
+      } finally {
+        if (prevEnvPath === undefined) {
+          delete process.env.SAM_ATT_ENV_PATH;
+        } else {
+          process.env.SAM_ATT_ENV_PATH = prevEnvPath;
+        }
+      }
+    });
   } finally {
     if (prevPolicyEnv === undefined) {
       delete process.env.SAM_ATT_APPROVED_RELEASES_FILE;

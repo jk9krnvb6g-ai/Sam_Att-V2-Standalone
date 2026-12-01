@@ -647,3 +647,193 @@ function Invoke-SamAttCliStage {
         Pop-Location
     }
 }
+
+function Get-SamAttNodeTempRoot {
+    param(
+        [Parameter(Mandatory = $true)][string]$NodeExe
+    )
+    if ([string]::IsNullOrWhiteSpace($NodeExe) -or -not (Test-Path -LiteralPath $NodeExe -PathType Leaf)) {
+        throw "NODE_NOT_FOUND: Cannot query os.tmpdir() because Node.js executable '$NodeExe' does not exist."
+    }
+    $nodeDir = Split-Path -Parent $NodeExe
+    $tmpRes = Invoke-SamAttNativeCommand -Executable $NodeExe -Arguments @("-e", "process.stdout.write(require('path').resolve(require('os').tmpdir()))") -WorkingDirectory $nodeDir -FailureCode "NODE_TMPDIR_QUERY_FAILED"
+    $rawTmp = ($tmpRes.StdOut | Out-String).Trim()
+    if ([string]::IsNullOrWhiteSpace($rawTmp)) {
+        throw "NODE_TMPDIR_EMPTY: Node.js os.tmpdir() returned an empty path."
+    }
+    $resolvedTmp = [System.IO.Path]::GetFullPath($rawTmp).TrimEnd('\', '/')
+    if (-not (Test-Path -LiteralPath $resolvedTmp -PathType Container)) {
+        New-Item -ItemType Directory -Path $resolvedTmp -Force | Out-Null
+    }
+    return $resolvedTmp
+}
+
+function Get-SamAttTestSandboxEnvVarNames {
+    return @(
+        "NODE_ENV",
+        "SAM_ATT_TEST_ISOLATION",
+        "SAM_ATT_DB_ENGINE",
+        "SAM_ATT_DATA_MODE",
+        "SAM_ATT_DB_HOST",
+        "SAM_ATT_DB_PORT",
+        "SAM_ATT_DB_NAME",
+        "SAM_ATT_DB_USER",
+        "SAM_ATT_DB_PASSWORD",
+        "SAM_ATT_SQLITE_PATH",
+        "SAM_ATT_ENV_PATH",
+        "JWT_SECRET",
+        "SCANNER_INGEST_SHARED_TOKEN",
+        "SAM_ATT_ROOT",
+        "SAM_ATT_APP_DIR",
+        "SAM_ATT_CONFIG_DIR",
+        "SAM_ATT_LOGS_DIR",
+        "SAM_ATT_SERVICE_DIR",
+        "SAM_ATT_CERTS_DIR",
+        "SAM_ATT_BACKUP_DIR",
+        "SAM_ATT_DEPLOYMENTS_DIR",
+        "SAM_ATT_DEPLOY_ROOT_DIR",
+        "TLS_CERT_PATH",
+        "TLS_KEY_PATH",
+        "HOSOFFICE_DB_HOST",
+        "HOSOFFICE_DB_PORT",
+        "HOSOFFICE_DB_NAME",
+        "HOSOFFICE_DB_USER",
+        "HOSOFFICE_DB_PASSWORD",
+        "HOSOFFICE_HR_PERSON_TABLE",
+        "HOSOFFICE_PUSH_WRITE_USER",
+        "HOSOFFICE_PUSH_WRITE_PASSWORD",
+        "HOSOFFICE_LIVE_PUSH_ENABLED",
+        "HOSOFFICE_PUSH_TARGET_TABLE",
+        "SCANNER_MYSQL_CONNECTION_STRING",
+        "SCANNER_SYNC_ENABLED",
+        "SCANNER_AUTO_SCHEDULER_ENABLED",
+        "SAM_ATT_AUTO_MIGRATE",
+        "SAM_ATT_WEB_UPDATE_ENABLED",
+        "SAM_ATT_APPROVED_RELEASES_FILE",
+        "SAM_ATT_RELEASE_MANIFEST_PATH",
+        "SAM_ATT_DEPLOY_REQUESTS_DIR",
+        "SAM_ATT_DEPLOY_JOBS_DIR",
+        "SAM_ATT_DEPLOY_LOCK_FILE",
+        "SAM_ATT_DEPLOY_SNAPSHOT_DIR",
+        "SAM_ATT_COMMIT_SHA",
+        "SAM_ATT_INSTALLED_COMMIT",
+        "GITHUB_TOKEN",
+        "npm_config_omit",
+        "NPM_CONFIG_OMIT"
+    )
+}
+
+function New-SamAttIsolatedTestSandbox {
+    param(
+        [Parameter(Mandatory = $true)][string]$NodeExe,
+        [string]$Prefix = "sam_att_test_sandbox"
+    )
+    $nodeTmpRoot = Get-SamAttNodeTempRoot -NodeExe $NodeExe
+    $tmpPrefix   = $nodeTmpRoot.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+    $safePrefix  = ($Prefix -replace '[^a-zA-Z0-9._-]', '_')
+    if ([string]::IsNullOrWhiteSpace($safePrefix)) { $safePrefix = "sam_att_test_sandbox" }
+    $runId       = (Get-Date).ToUniversalTime().ToString("yyyyMMdd_HHmmssfff") + "_" + $PID + "_" + ([Guid]::NewGuid().ToString("N").Substring(0, 8))
+    $sandboxDir  = [System.IO.Path]::GetFullPath((Join-Path $nodeTmpRoot ("{0}_{1}" -f $safePrefix, $runId)))
+    if (-not $sandboxDir.StartsWith($tmpPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "UNSAFE_TEST_SANDBOX_PATH: Resolved test sandbox dir '$sandboxDir' escapes os.tmpdir() '$nodeTmpRoot'."
+    }
+
+    New-Item -ItemType Directory -Path $sandboxDir -Force | Out-Null
+    $markerFile    = Join-Path $sandboxDir ".sam-att-test-sandbox"
+    $sandboxSqlite = [System.IO.Path]::GetFullPath((Join-Path $sandboxDir "sandbox.sqlite"))
+    $sandboxEnv    = [System.IO.Path]::GetFullPath((Join-Path $sandboxDir ".env"))
+    if (-not $sandboxEnv.StartsWith($tmpPrefix, [System.StringComparison]::OrdinalIgnoreCase) -or -not $sandboxSqlite.StartsWith($tmpPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+        Remove-Item -LiteralPath $sandboxDir -Recurse -Force -ErrorAction SilentlyContinue
+        throw "UNSAFE_TEST_ENV_PATH: Sandbox files must reside inside os.tmpdir() '$nodeTmpRoot'."
+    }
+
+    [System.IO.File]::WriteAllText($markerFile, "SAM_ATT_TEST_SANDBOX=$runId`r`n", [System.Text.UTF8Encoding]::new($false))
+
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try {
+        $jwtBytes = New-Object byte[] 32
+        $rng.GetBytes($jwtBytes)
+        $ephemeralJwt = ([System.BitConverter]::ToString($jwtBytes)).Replace("-", "").ToLowerInvariant()
+        $scanBytes = New-Object byte[] 24
+        $rng.GetBytes($scanBytes)
+        $ephemeralScanner = ([System.BitConverter]::ToString($scanBytes)).Replace("-", "").ToLowerInvariant()
+    } finally {
+        $rng.Dispose()
+    }
+
+    $envBody = @(
+        "NODE_ENV=test",
+        "SAM_ATT_TEST_ISOLATION=true",
+        "SAM_ATT_DB_ENGINE=sqlite_sandbox",
+        "SAM_ATT_DATA_MODE=REAL",
+        "SAM_ATT_DB_HOST=127.0.0.1",
+        "SAM_ATT_SQLITE_PATH=$sandboxSqlite",
+        "JWT_SECRET=$ephemeralJwt",
+        "SCANNER_INGEST_SHARED_TOKEN=$ephemeralScanner",
+        "SAM_ATT_WEB_UPDATE_ENABLED=false",
+        "SAM_ATT_AUTO_MIGRATE=false"
+    ) -join "`r`n"
+    [System.IO.File]::WriteAllText($sandboxEnv, ($envBody + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+
+    $savedEnv = @{}
+    foreach ($varName in (Get-SamAttTestSandboxEnvVarNames)) {
+        $curVal = [System.Environment]::GetEnvironmentVariable($varName, "Process")
+        $savedEnv[$varName] = [PSCustomObject]@{
+            WasPresent = ($null -ne $curVal)
+            Value      = $curVal
+        }
+        [System.Environment]::SetEnvironmentVariable($varName, $null, "Process")
+    }
+
+    [System.Environment]::SetEnvironmentVariable("NODE_ENV", "test", "Process")
+    [System.Environment]::SetEnvironmentVariable("SAM_ATT_TEST_ISOLATION", "true", "Process")
+    [System.Environment]::SetEnvironmentVariable("SAM_ATT_DB_ENGINE", "sqlite_sandbox", "Process")
+    [System.Environment]::SetEnvironmentVariable("SAM_ATT_DATA_MODE", "REAL", "Process")
+    [System.Environment]::SetEnvironmentVariable("SAM_ATT_DB_HOST", "127.0.0.1", "Process")
+    [System.Environment]::SetEnvironmentVariable("SAM_ATT_SQLITE_PATH", $sandboxSqlite, "Process")
+    [System.Environment]::SetEnvironmentVariable("SAM_ATT_ENV_PATH", $sandboxEnv, "Process")
+    [System.Environment]::SetEnvironmentVariable("JWT_SECRET", $ephemeralJwt, "Process")
+    [System.Environment]::SetEnvironmentVariable("SCANNER_INGEST_SHARED_TOKEN", $ephemeralScanner, "Process")
+    [System.Environment]::SetEnvironmentVariable("SAM_ATT_WEB_UPDATE_ENABLED", "false", "Process")
+    [System.Environment]::SetEnvironmentVariable("SAM_ATT_AUTO_MIGRATE", "false", "Process")
+
+    return [PSCustomObject]@{
+        NodeTempRoot  = $nodeTmpRoot
+        SandboxDir    = $sandboxDir
+        MarkerFile    = $markerFile
+        SandboxEnv    = $sandboxEnv
+        SandboxSqlite = $sandboxSqlite
+        SavedEnv      = $savedEnv
+    }
+}
+
+function Close-SamAttIsolatedTestSandbox {
+    param(
+        $Sandbox
+    )
+    if ($null -eq $Sandbox) { return }
+    try {
+        if ($null -ne $Sandbox.SavedEnv) {
+            foreach ($varName in $Sandbox.SavedEnv.Keys) {
+                $entry = $Sandbox.SavedEnv[$varName]
+                if ($null -ne $entry -and $entry.WasPresent) {
+                    [System.Environment]::SetEnvironmentVariable($varName, [string]$entry.Value, "Process")
+                } else {
+                    [System.Environment]::SetEnvironmentVariable($varName, $null, "Process")
+                }
+            }
+        }
+    } finally {
+        $dir = [string]$Sandbox.SandboxDir
+        $tmpRoot = [string]$Sandbox.NodeTempRoot
+        $marker = [string]$Sandbox.MarkerFile
+        if (-not [string]::IsNullOrWhiteSpace($dir) -and -not [string]::IsNullOrWhiteSpace($tmpRoot)) {
+            $tmpPrefix = $tmpRoot.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+            $resolvedDir = [System.IO.Path]::GetFullPath($dir)
+            if ($resolvedDir.StartsWith($tmpPrefix, [System.StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $marker -PathType Leaf)) {
+                Remove-Item -LiteralPath $resolvedDir -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+}
+

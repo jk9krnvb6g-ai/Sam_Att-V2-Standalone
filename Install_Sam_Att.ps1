@@ -633,51 +633,12 @@ try {
         Invoke-NativeCliSafe -Executable $resolvedNpmCmd -Arguments @("run", "lint") -FailureCode "LINT_FAILED" -WorkingDirectory $AppDir
 
         if ($Mode -eq "FreshInstall") {
-            Write-Host "  Running Fresh Installation Automated Test Gate in 100% Isolated SQLite Sandbox (disconnected from Production .env and MySQL)..." -ForegroundColor Cyan
-            $isolatedSqliteFile = Join-Path ([System.IO.Path]::GetTempPath()) "sam_att_freshinstall_test_$PID.sqlite"
-            $isolatedEnvFile    = Join-Path ([System.IO.Path]::GetTempPath()) "sam_att_freshinstall_env_$PID.env"
-            $ephemeralJwt       = New-CryptographicHexSecret -ByteLength 32
-            $ephemeralScanner   = New-CryptographicHexSecret -ByteLength 24
-            @(
-                "NODE_ENV=test",
-                "SAM_ATT_TEST_ISOLATION=true",
-                "SAM_ATT_DB_ENGINE=sqlite_sandbox",
-                "SAM_ATT_DATA_MODE=REAL",
-                "SAM_ATT_DB_HOST=127.0.0.1",
-                "SAM_ATT_SQLITE_PATH=$isolatedSqliteFile",
-                "JWT_SECRET=$ephemeralJwt",
-                "SCANNER_INGEST_SHARED_TOKEN=$ephemeralScanner"
-            ) -join "`r`n" | Set-Content -Path $isolatedEnvFile -Encoding UTF8
-
-            $prevNodeEnv = $env:NODE_ENV
-            $prevTestIso = $env:SAM_ATT_TEST_ISOLATION
-            $prevDbEng   = $env:SAM_ATT_DB_ENGINE
-            $prevDbHost  = $env:SAM_ATT_DB_HOST
-            $prevSqlite  = $env:SAM_ATT_SQLITE_PATH
-            $prevEnvPath = $env:SAM_ATT_ENV_PATH
-            $prevJwt     = $env:JWT_SECRET
-            $prevScanner = $env:SCANNER_INGEST_SHARED_TOKEN
+            $freshTestSandbox = New-SamAttIsolatedTestSandbox -NodeExe $resolvedNodeExe -Prefix "sam_att_freshinstall_test"
+            Write-Host "  Running Fresh Installation Automated Test Gate in 100% Isolated OS Temp Sandbox ($($freshTestSandbox.SandboxDir))..." -ForegroundColor Cyan
             try {
-                $env:NODE_ENV                    = "test"
-                $env:SAM_ATT_TEST_ISOLATION      = "true"
-                $env:SAM_ATT_DB_ENGINE           = "sqlite_sandbox"
-                $env:SAM_ATT_DB_HOST             = "127.0.0.1"
-                $env:SAM_ATT_SQLITE_PATH         = $isolatedSqliteFile
-                $env:SAM_ATT_ENV_PATH            = $isolatedEnvFile
-                $env:JWT_SECRET                  = $ephemeralJwt
-                $env:SCANNER_INGEST_SHARED_TOKEN = $ephemeralScanner
-
                 Invoke-NativeCliSafe -Executable $resolvedNpmCmd -Arguments @("test") -FailureCode "FRESH_INSTALL_TEST_GATE_FAILED" -WorkingDirectory $AppDir
             } finally {
-                $env:NODE_ENV                    = $prevNodeEnv
-                $env:SAM_ATT_TEST_ISOLATION      = $prevTestIso
-                $env:SAM_ATT_DB_ENGINE           = $prevDbEng
-                $env:SAM_ATT_DB_HOST             = $prevDbHost
-                $env:SAM_ATT_SQLITE_PATH         = $prevSqlite
-                $env:SAM_ATT_ENV_PATH            = $prevEnvPath
-                $env:JWT_SECRET                  = $prevJwt
-                $env:SCANNER_INGEST_SHARED_TOKEN = $prevScanner
-                Remove-Item -Path $isolatedSqliteFile, $isolatedEnvFile -Force -ErrorAction SilentlyContinue
+                Close-SamAttIsolatedTestSandbox -Sandbox $freshTestSandbox
             }
         }
 
@@ -691,9 +652,14 @@ try {
         }
 
         Write-Host "  Running Read-Only Database Preflight (using $resolvedNodeExe and $EnvFilePath)..." -ForegroundColor Cyan
-        $env:SAM_ATT_ENV_PATH = $EnvFilePath
-        $appTsxLoaderUri = ConvertTo-SamAttNodeFileUri -Path $appTsxLoader
-        Invoke-NativeCliSafe -Executable $resolvedNodeExe -Arguments @("--import", $appTsxLoaderUri, "backend/src/database/cli-preflight.ts") -FailureCode "DATABASE_PREFLIGHT_FAILED" -WorkingDirectory $AppDir
+        $prevPreflightEnvPath = [System.Environment]::GetEnvironmentVariable("SAM_ATT_ENV_PATH", "Process")
+        try {
+            $env:SAM_ATT_ENV_PATH = $EnvFilePath
+            $appTsxLoaderUri = ConvertTo-SamAttNodeFileUri -Path $appTsxLoader
+            Invoke-NativeCliSafe -Executable $resolvedNodeExe -Arguments @("--import", $appTsxLoaderUri, "backend/src/database/cli-preflight.ts") -FailureCode "DATABASE_PREFLIGHT_FAILED" -WorkingDirectory $AppDir
+        } finally {
+            [System.Environment]::SetEnvironmentVariable("SAM_ATT_ENV_PATH", $prevPreflightEnvPath, "Process")
+        }
     } finally {
         Pop-Location
     }

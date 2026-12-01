@@ -668,6 +668,7 @@ test('Phase 2 Production Readiness & Hotfix Verification Suite (FIX 01 - FIX 08)
 
   await t.test('10. FINAL WINDOWS-ONLY PRODUCTION STANDARD & SAM-DEV V1.2: Windows-Only CI (Node.js v26.13.1), Safe npm Binding, Pre-TLS npm ci & Least-Privilege NetworkService ACL', () => {
     const installerContent = fs.readFileSync(path.resolve(process.cwd(), 'Install_Sam_Att.ps1'), 'utf8');
+    const bootstrapContent = fs.readFileSync(path.resolve(process.cwd(), 'scripts/BootstrapRuntime.ps1'), 'utf8');
     const preflightContent = fs.readFileSync(path.resolve(process.cwd(), 'Preflight_Sam_Att.ps1'), 'utf8');
     const ciYml = fs.readFileSync(path.resolve(process.cwd(), '.github/workflows/ci.yml'), 'utf8');
 
@@ -731,11 +732,13 @@ test('Phase 2 Production Readiness & Hotfix Verification Suite (FIX 01 - FIX 08)
       'Install_Sam_Att.ps1 Step 5 must execute npm run lint via Invoke-NativeCliSafe'
     );
     assert.ok(
-      installerContent.includes('SAM_ATT_TEST_ISOLATION=true') &&
-        installerContent.includes('SAM_ATT_DB_ENGINE=sqlite_sandbox') &&
+      installerContent.includes('New-SamAttIsolatedTestSandbox') &&
+        installerContent.includes('Close-SamAttIsolatedTestSandbox') &&
+        bootstrapContent.includes('SAM_ATT_TEST_ISOLATION=true') &&
+        bootstrapContent.includes('SAM_ATT_DB_ENGINE=sqlite_sandbox') &&
         installerContent.includes('Arguments @("test")') &&
         installerContent.includes('FRESH_INSTALL_TEST_GATE_FAILED'),
-      'Install_Sam_Att.ps1 Step 5 must run isolated npm test (sqlite_sandbox in TEMP, disconnected from Production MySQL) during FreshInstall'
+      'Install_Sam_Att.ps1 Step 5 must run isolated npm test (sqlite_sandbox in os.tmpdir(), disconnected from Production MySQL) during FreshInstall'
     );
   });
 

@@ -418,6 +418,260 @@ try {
         Assert-Condition $mismatchVersionRejected "Resolve-SamAttNodeRuntime must fail closed when NodeVersion mismatches ExpectedVersion"
 
         Write-Host "[PASS] Test 8/8: Windows ESM file:/// URI Conversion & Node Runtime Consistency Verified!" -ForegroundColor Green
+
+        Write-Host "=== [Win CI Upgrade Test 9/9] Production Test Environment Isolation Outside os.tmpdir() Under Polluted Production Shell (P0-01 to P0-04) ===" -ForegroundColor Cyan
+        $nodeTmpRoot = Get-SamAttNodeTempRoot -NodeExe $nodeInfo.NodeExe
+        $tmpPrefix   = $nodeTmpRoot.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+
+        $extBaseCandidates = @(
+            (Split-Path -Parent $WorkspaceRoot),
+            ([System.IO.Path]::GetPathRoot($WorkspaceRoot))
+        )
+        $extParentDir = ""
+        foreach ($candBase in $extBaseCandidates) {
+            if ([string]::IsNullOrWhiteSpace($candBase) -or -not (Test-Path -LiteralPath $candBase -PathType Container)) { continue }
+            $fullCand = [System.IO.Path]::GetFullPath($candBase).TrimEnd('\', '/')
+            if (-not $fullCand.StartsWith($tmpPrefix, [System.StringComparison]::OrdinalIgnoreCase) -and -not [string]::Equals($fullCand, $nodeTmpRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $extParentDir = $fullCand
+                break
+            }
+        }
+        Assert-Condition (-not [string]::IsNullOrWhiteSpace($extParentDir)) "Failed to resolve external test directory outside os.tmpdir() '$nodeTmpRoot'"
+
+        $extRoot        = [System.IO.Path]::GetFullPath((Join-Path $extParentDir ("sam_att_ext_isolation_" + [Guid]::NewGuid().ToString("N").Substring(0, 8))))
+        Assert-Condition (-not $extRoot.StartsWith($tmpPrefix, [System.StringComparison]::OrdinalIgnoreCase)) "External root '$extRoot' must reside strictly outside os.tmpdir() '$nodeTmpRoot'"
+
+        $sentinelFile   = Join-Path $nodeTmpRoot ("sam_att_unrelated_sentinel_" + [Guid]::NewGuid().ToString("N").Substring(0, 8) + ".txt")
+        $envNamesToTrack = @(
+            "NODE_ENV", "SAM_ATT_TEST_ISOLATION", "SAM_ATT_DB_ENGINE", "SAM_ATT_DATA_MODE",
+            "SAM_ATT_DB_HOST", "SAM_ATT_DB_PORT", "SAM_ATT_DB_NAME", "SAM_ATT_DB_USER", "SAM_ATT_DB_PASSWORD",
+            "SAM_ATT_ENV_PATH", "SAM_ATT_SQLITE_PATH", "HOSOFFICE_DB_HOST", "HOSOFFICE_DB_PASSWORD",
+            "SAM_ATT_ROOT", "npm_config_omit", "NPM_CONFIG_OMIT"
+        )
+        $origRunnerEnv = @{}
+        foreach ($vn in $envNamesToTrack) {
+            $cv = [System.Environment]::GetEnvironmentVariable($vn, "Process")
+            $origRunnerEnv[$vn] = [PSCustomObject]@{ WasPresent = ($null -ne $cv); Value = $cv }
+        }
+
+        try {
+            [System.IO.File]::WriteAllText($sentinelFile, "DO_NOT_DELETE_UNRELATED_TMP_FILE`r`n", [System.Text.UTF8Encoding]::new($false))
+
+            $extProdRoot    = Join-Path $extRoot "WebApps\Sam_Att"
+            $extProdApp     = Join-Path $extProdRoot "App"
+            $extProdCfg     = Join-Path $extProdRoot "Config"
+            $extProdCerts   = Join-Path $extProdRoot "Certs"
+            $extDeploy      = Join-Path $extRoot "Deployments"
+            $extArtifacts   = Join-Path $extDeploy "artifacts"
+            $extCfgEnv      = Join-Path $extProdCfg ".env"
+            $extPreSqlite   = (Join-Path $extRoot "ext_prod_preflight.sqlite").Replace('\', '/')
+            New-Item -ItemType Directory -Path $extProdApp, $extProdCfg, $extProdCerts, $extArtifacts -Force | Out-Null
+
+            # Copy clean release zip + failing Stage 4b test zip into external artifacts outside os.tmpdir()
+            $extOkZip = Join-Path $extArtifacts "rel-ext-ok.zip"
+            Copy-Item -LiteralPath $releaseZip -Destination $extOkZip -Force
+            $extOkZipSha = (Get-FileHash -LiteralPath $extOkZip -Algorithm SHA256).Hash.ToLowerInvariant()
+
+            $failToolkitDir = Join-Path $extRoot "FailStageToolkit"
+            Invoke-SamAttRobocopyMirror -SourceDir $cleanToolkitDir -DestDir $failToolkitDir -Mirror -ExcludeNodeModules
+            $failPkgObj = (Get-Content -LiteralPath (Join-Path $failToolkitDir "package.json") -Raw -Encoding UTF8) | ConvertFrom-Json
+            $failPkgObj.scripts.test = "node -e `"console.error('INTENTIONAL_STAGE_4B_FAILURE'); process.exit(1);`""
+            [System.IO.File]::WriteAllText((Join-Path $failToolkitDir "package.json"), (($failPkgObj | ConvertTo-Json -Depth 10) + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+            $extFailZip = Join-Path $extArtifacts "rel-ext-fail.zip"
+            [System.IO.Compression.ZipFile]::CreateFromDirectory($failToolkitDir, $extFailZip)
+            $extFailZipSha = (Get-FileHash -LiteralPath $extFailZip -Algorithm SHA256).Hash.ToLowerInvariant()
+
+            $extPolicyPath = Join-Path $extDeploy "approved-releases.json"
+            $extPolicyObj = [ordered]@{
+                schemaVersion     = 1
+                autoUpdate        = $false
+                allowedRepository = "jk9krnvb6g-ai/Sam_Att-V2-Standalone"
+                allowedBranch     = "main"
+                updatedAt         = "2026-11-30T00:00:00.000Z"
+                approvedReleases  = @(
+                    [ordered]@{
+                        id               = "rel-ext-ok"
+                        version          = "2.0.0"
+                        releaseTag       = "v2.0.0-ext"
+                        commitSha        = $targetCommit
+                        artifactSha256   = $extOkZipSha
+                        minSchemaVersion = "006"
+                        publishedAt      = "2026-11-30T00:00:00.000Z"
+                        provenance       = "github-actions:ci-ext-isolation"
+                        notesThai        = "External Non-Temp Isolation Test"
+                        rollbackAllowed  = $true
+                    },
+                    [ordered]@{
+                        id               = "rel-ext-fail"
+                        version          = "2.0.0"
+                        releaseTag       = "v2.0.0-ext-fail"
+                        commitSha        = $targetCommit
+                        artifactSha256   = $extFailZipSha
+                        minSchemaVersion = "006"
+                        publishedAt      = "2026-11-30T00:00:00.000Z"
+                        provenance       = "github-actions:ci-ext-fail-test"
+                        notesThai        = "Simulated Stage 4b Failure Test"
+                        rollbackAllowed  = $true
+                    }
+                )
+            }
+            [System.IO.File]::WriteAllText($extPolicyPath, (($extPolicyObj | ConvertTo-Json -Depth 6) + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+
+            # Pre-seed external production Config\.env & SQLite DB outside os.tmpdir()
+            @(
+                "NODE_ENV=development",
+                "SAM_ATT_DB_ENGINE=sqlite_sandbox",
+                "SAM_ATT_DATA_MODE=DEMO",
+                "SAM_ATT_SQLITE_PATH=$extPreSqlite",
+                'SAM_ATT_DB_PASSWORD="Ext#Protected$Password2026"'
+            ) -join "`r`n" | Set-Content -Path $extCfgEnv -Encoding ASCII
+
+            $prevDbInitEnv    = [System.Environment]::GetEnvironmentVariable("SAM_ATT_ENV_PATH", "Process")
+            $prevDbInitNode   = [System.Environment]::GetEnvironmentVariable("NODE_ENV", "Process")
+            $prevDbInitEng    = [System.Environment]::GetEnvironmentVariable("SAM_ATT_DB_ENGINE", "Process")
+            $prevDbInitSql    = [System.Environment]::GetEnvironmentVariable("SAM_ATT_SQLITE_PATH", "Process")
+            $prevDbInitIso    = [System.Environment]::GetEnvironmentVariable("SAM_ATT_TEST_ISOLATION", "Process")
+            try {
+                $env:SAM_ATT_ENV_PATH = $extCfgEnv
+                Remove-Item Env:NODE_ENV, Env:SAM_ATT_DB_ENGINE, Env:SAM_ATT_SQLITE_PATH, Env:SAM_ATT_TEST_ISOLATION -ErrorAction SilentlyContinue
+                [void](Invoke-SamAttNativeCommand -Executable $nodeInfo.NodeExe -Arguments @("--import", $wsTsxLoaderUri, "backend/src/database/cli-migrate.ts") -WorkingDirectory $WorkspaceRoot -FailureCode "CI_EXT_DB_INIT_FAILED")
+            } finally {
+                [System.Environment]::SetEnvironmentVariable("SAM_ATT_ENV_PATH", $prevDbInitEnv, "Process")
+                [System.Environment]::SetEnvironmentVariable("NODE_ENV", $prevDbInitNode, "Process")
+                [System.Environment]::SetEnvironmentVariable("SAM_ATT_DB_ENGINE", $prevDbInitEng, "Process")
+                [System.Environment]::SetEnvironmentVariable("SAM_ATT_SQLITE_PATH", $prevDbInitSql, "Process")
+                [System.Environment]::SetEnvironmentVariable("SAM_ATT_TEST_ISOLATION", $prevDbInitIso, "Process")
+            }
+
+            Set-Content -Path (Join-Path $extProdApp "package.json") -Value '{"name":"sam-att-v2-standalone","version":"1.9.9"}' -Encoding ASCII
+            Set-Content -Path (Join-Path $extProdApp "server.ts") -Value '// active app baseline' -Encoding ASCII
+            [System.IO.File]::WriteAllText((Join-Path $extProdApp "release-manifest.json"), ('{"commitSha":"' + $targetCommit + '","version":"1.9.9"}' + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+
+            $extEnvPreHash     = (Get-FileHash -LiteralPath $extCfgEnv -Algorithm SHA256).Hash
+            $extAppPkgPreHash  = (Get-FileHash -LiteralPath (Join-Path $extProdApp "package.json") -Algorithm SHA256).Hash
+            $extAppSrvPreHash  = (Get-FileHash -LiteralPath (Join-Path $extProdApp "server.ts") -Algorithm SHA256).Hash
+            $extAppManPreHash  = (Get-FileHash -LiteralPath (Join-Path $extProdApp "release-manifest.json") -Algorithm SHA256).Hash
+
+            # Pollute parent PowerShell session to simulate real Windows Server 2025 Production Shell
+            $pollutedEnv = [ordered]@{
+                NODE_ENV               = "production"
+                SAM_ATT_DB_ENGINE      = "mysql"
+                SAM_ATT_DATA_MODE      = "REAL"
+                SAM_ATT_DB_HOST        = "10.1.0.201"
+                SAM_ATT_DB_PORT        = "3306"
+                SAM_ATT_DB_NAME        = "samchuk_attendance_v2"
+                SAM_ATT_DB_USER        = "prod_user"
+                SAM_ATT_DB_PASSWORD    = "Prod#Secret$2026"
+                SAM_ATT_ENV_PATH       = $extCfgEnv
+                SAM_ATT_SQLITE_PATH    = (Join-Path $extRoot "forbidden_prod_sqlite.sqlite")
+                HOSOFFICE_DB_HOST      = "10.1.0.201"
+                HOSOFFICE_DB_PASSWORD  = "Hos#Secret$2026"
+                SAM_ATT_ROOT           = $extProdRoot
+                npm_config_omit        = "dev"
+            }
+            foreach ($pk in $pollutedEnv.Keys) {
+                [System.Environment]::SetEnvironmentVariable($pk, [string]$pollutedEnv[$pk], "Process")
+            }
+
+            # 9a. Helper-level sandbox test: verifies os.tmpdir() confinement, MySQL var scrubbing, selective cleanup & env restoration
+            $unitSandbox = New-SamAttIsolatedTestSandbox -NodeExe $nodeInfo.NodeExe -Prefix "sam_att_ci_unit_sb"
+            try {
+                Assert-Condition ($unitSandbox.SandboxDir.StartsWith($tmpPrefix, [System.StringComparison]::OrdinalIgnoreCase)) "SandboxDir must reside inside os.tmpdir()"
+                Assert-Condition ($env:SAM_ATT_ENV_PATH -eq $unitSandbox.SandboxEnv -and $env:SAM_ATT_ENV_PATH.StartsWith($tmpPrefix, [System.StringComparison]::OrdinalIgnoreCase)) "SAM_ATT_ENV_PATH inside sandbox must point into os.tmpdir()"
+                Assert-Condition ($env:SAM_ATT_SQLITE_PATH -eq $unitSandbox.SandboxSqlite -and $env:SAM_ATT_SQLITE_PATH.StartsWith($tmpPrefix, [System.StringComparison]::OrdinalIgnoreCase)) "SAM_ATT_SQLITE_PATH inside sandbox must point into os.tmpdir()"
+                Assert-Condition ($env:NODE_ENV -eq "test" -and $env:SAM_ATT_DB_ENGINE -eq "sqlite_sandbox" -and $env:SAM_ATT_DB_HOST -eq "127.0.0.1") "Sandbox must force NODE_ENV=test, sqlite_sandbox, 127.0.0.1"
+                Assert-Condition ($null -eq $env:SAM_ATT_DB_NAME -and $null -eq $env:SAM_ATT_DB_USER -and $null -eq $env:SAM_ATT_DB_PASSWORD -and $null -eq $env:HOSOFFICE_DB_HOST -and $null -eq $env:SAM_ATT_ROOT -and $null -eq $env:npm_config_omit) "Sandbox must scrub inherited production MySQL/HOSOffice/Root/omit env vars"
+            } finally {
+                Close-SamAttIsolatedTestSandbox -Sandbox $unitSandbox
+            }
+            Assert-Condition (-not (Test-Path -LiteralPath $unitSandbox.SandboxDir)) "Close-SamAttIsolatedTestSandbox must delete the sandbox directory"
+            Assert-Condition (Test-Path -LiteralPath $sentinelFile -PathType Leaf) "Close-SamAttIsolatedTestSandbox must NEVER delete unrelated files in os.tmpdir()"
+            foreach ($pk in $pollutedEnv.Keys) {
+                Assert-Condition (([System.Environment]::GetEnvironmentVariable($pk, "Process")) -eq $pollutedEnv[$pk]) "Helper cleanup must restore caller env '$pk' byte-for-byte"
+            }
+
+            # 9b. Verify UNSAFE_TEST_ENV_PATH still rejects SAM_ATT_ENV_PATH outside os.tmpdir() in test runtime (no guard bypass)
+            $envTsUri = ConvertTo-SamAttNodeFileUri -Path (Join-Path $WorkspaceRoot "backend\src\config\env.ts")
+            $savedTestEnvPath = $env:SAM_ATT_ENV_PATH
+            $savedTestNodeEnv = $env:NODE_ENV
+            try {
+                $env:NODE_ENV = "test"
+                $env:SAM_ATT_ENV_PATH = $extCfgEnv
+                $unsafeProbe = Invoke-SamAttNativeCommand -Executable $nodeInfo.NodeExe -Arguments @(
+                    "--import", $wsTsxLoaderUri,
+                    "--input-type=module",
+                    "-e", "import('$envTsUri').then((m) => { try { m.resolveDotEnvFilePath(); process.exit(2); } catch (e) { if (String(e.message).includes('UNSAFE_TEST_ENV_PATH')) { process.stdout.write('GUARD_OK'); process.exit(0); } console.error(e); process.exit(3); } });"
+                ) -WorkingDirectory $WorkspaceRoot -AllowNonZeroExit -FailureCode "UNSAFE_GUARD_PROBE_FAILED"
+                Assert-Condition ($unsafeProbe.ExitCode -eq 0 -and ($unsafeProbe.StdOut -match "GUARD_OK")) "UNSAFE_TEST_ENV_PATH security guard must remain strictly enforced"
+            } finally {
+                [System.Environment]::SetEnvironmentVariable("SAM_ATT_ENV_PATH", $savedTestEnvPath, "Process")
+                [System.Environment]::SetEnvironmentVariable("NODE_ENV", $savedTestNodeEnv, "Process")
+            }
+
+            # 9c. Execute REAL Stage_Build_Sam_Att.ps1 WITHOUT -SkipTests against non-temp external directories & polluted production shell
+            $extStageLog = Join-Path $extDeploy "logs\ci_ext_stage_full_tests.log"
+            $extStageRes = Join-Path $extRoot "ext_stage_res.json"
+            & $stageScriptClean -SamAttRoot $extProdRoot -DeploymentsDir $extDeploy -ApprovedReleasesPath $extPolicyPath -ApprovedReleaseId "rel-ext-ok" -SourceArchivePath $extOkZip -NodeExecutablePath $nodeInfo.NodeExe -LogFilePath $extStageLog -ResultJsonPath $extStageRes
+            Assert-Condition ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $extStageRes)) "Stage_Build_Sam_Att.ps1 WITHOUT -SkipTests must PASS when DeploymentsDir & parent SAM_ATT_ENV_PATH are outside os.tmpdir()"
+
+            $extLogText = Get-Content -LiteralPath $extStageLog -Raw -Encoding UTF8
+            $idx4b = $extLogText.IndexOf("[Stage 4b/6]")
+            $idx4c = $extLogText.IndexOf("[Stage 4c/6]")
+            $idx5  = $extLogText.IndexOf("[Stage 5/6]")
+            $idx6  = $extLogText.IndexOf("[Stage 6/6]")
+            Assert-Condition ($idx4b -ge 0 -and $idx4c -gt $idx4b -and $idx5 -gt $idx4c -and $idx6 -gt $idx5) "Stage order must execute strictly [Stage 4b/6] -> [Stage 4c/6] -> [Stage 5/6] -> [Stage 6/6]"
+            if ($extLogText -match '\[Stage 4b/6\][^\r\n]*\(([^)]+)\)') {
+                $loggedSandboxPath = [System.IO.Path]::GetFullPath($Matches[1])
+                Assert-Condition ($loggedSandboxPath.StartsWith($tmpPrefix, [System.StringComparison]::OrdinalIgnoreCase)) "Logged Stage 4b sandbox '$loggedSandboxPath' must reside inside os.tmpdir() '$nodeTmpRoot'"
+                Assert-Condition (-not (Test-Path -LiteralPath $loggedSandboxPath)) "Stage 4b sandbox '$loggedSandboxPath' must be removed after tests pass"
+            } else {
+                Assert-Condition $false "Expected Stage 4b log line to report os.tmpdir() sandbox path"
+            }
+            Assert-Condition (Test-Path -LiteralPath $sentinelFile -PathType Leaf) "Stage 4b cleanup must NOT remove unrelated sentinel file in os.tmpdir()"
+            Assert-Condition (((Get-FileHash -LiteralPath $extCfgEnv -Algorithm SHA256).Hash) -eq $extEnvPreHash) "External production Config\.env SHA-256 must remain unchanged after Stage 4b + Stage 5"
+            foreach ($pk in $pollutedEnv.Keys) {
+                Assert-Condition (([System.Environment]::GetEnvironmentVariable($pk, "Process")) -eq $pollutedEnv[$pk]) "Stage_Build_Sam_Att.ps1 must restore caller env '$pk' byte-for-byte on success"
+            }
+
+            # 9d. Simulated Failing Stage 4b Test: fail closed BEFORE Stage 4c/5/6, clean temp sandbox, restore caller env, leave Active App untouched
+            $extFailLog = Join-Path $extDeploy "logs\ci_ext_stage_fail_test.log"
+            $stage4bFailedProperly = $false
+            try {
+                & $stageScriptClean -SamAttRoot $extProdRoot -DeploymentsDir $extDeploy -ApprovedReleasesPath $extPolicyPath -ApprovedReleaseId "rel-ext-fail" -SourceArchivePath $extFailZip -NodeExecutablePath $nodeInfo.NodeExe -LogFilePath $extFailLog
+            } catch {
+                if ($_.Exception.Message -match "STAGING_TEST_FAILED") {
+                    $stage4bFailedProperly = $true
+                }
+            }
+            Assert-Condition $stage4bFailedProperly "Simulated Stage 4b test failure must fail closed with STAGING_TEST_FAILED"
+            $failLogText = Get-Content -LiteralPath $extFailLog -Raw -Encoding UTF8
+            Assert-Condition ($failLogText.IndexOf("[Stage 4b/6]") -ge 0) "Failure log must record [Stage 4b/6] execution"
+            Assert-Condition ($failLogText.IndexOf("[Stage 4c/6]") -lt 0 -and $failLogText.IndexOf("[Stage 5/6]") -lt 0 -and $failLogText.IndexOf("[Stage 6/6]") -lt 0) "Read-Only DB preflight [Stage 5/6] and Build/Manifest MUST NOT run when Stage 4b tests fail"
+            if ($failLogText -match '\[Stage 4b/6\][^\r\n]*\(([^)]+)\)') {
+                $failedSandboxPath = [System.IO.Path]::GetFullPath($Matches[1])
+                Assert-Condition (-not (Test-Path -LiteralPath $failedSandboxPath)) "Failed Stage 4b sandbox '$failedSandboxPath' must still be cleaned up in finally block"
+            }
+            Assert-Condition (Test-Path -LiteralPath $sentinelFile -PathType Leaf) "Failure cleanup must NOT remove unrelated sentinel file in os.tmpdir()"
+            foreach ($pk in $pollutedEnv.Keys) {
+                Assert-Condition (([System.Environment]::GetEnvironmentVariable($pk, "Process")) -eq $pollutedEnv[$pk]) "Stage_Build_Sam_Att.ps1 must restore caller env '$pk' byte-for-byte even when Stage 4b fails"
+            }
+            Assert-Condition (((Get-FileHash -LiteralPath (Join-Path $extProdApp "package.json") -Algorithm SHA256).Hash) -eq $extAppPkgPreHash) "Active App package.json must remain untouched on Stage 4b failure"
+            Assert-Condition (((Get-FileHash -LiteralPath (Join-Path $extProdApp "server.ts") -Algorithm SHA256).Hash) -eq $extAppSrvPreHash) "Active App server.ts must remain untouched on Stage 4b failure"
+            Assert-Condition (((Get-FileHash -LiteralPath (Join-Path $extProdApp "release-manifest.json") -Algorithm SHA256).Hash) -eq $extAppManPreHash) "Active App release-manifest.json must remain untouched on Stage 4b failure"
+
+            Write-Host "[PASS] Test 9/9: Production Test Environment Isolation, Guard Preservation, Env Restoration & Selective Cleanup Verified!" -ForegroundColor Green
+        } finally {
+            foreach ($vn in $origRunnerEnv.Keys) {
+                $entry = $origRunnerEnv[$vn]
+                if ($null -ne $entry -and $entry.WasPresent) {
+                    [System.Environment]::SetEnvironmentVariable($vn, [string]$entry.Value, "Process")
+                } else {
+                    [System.Environment]::SetEnvironmentVariable($vn, $null, "Process")
+                }
+            }
+            Remove-Item -LiteralPath $sentinelFile -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $extRoot -Recurse -Force -ErrorAction SilentlyContinue
+        }
     } finally {
         Pop-Location
         if ($null -eq $prevNodeEnv) { Remove-Item Env:NODE_ENV -ErrorAction SilentlyContinue } else { $env:NODE_ENV = $prevNodeEnv }

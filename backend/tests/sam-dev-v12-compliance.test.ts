@@ -23,6 +23,7 @@ import type { AddressInfo } from 'node:net';
 const TEST_RUN_ID = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 const TEST_DB_PATH = path.join(os.tmpdir(), `sam_att_v12_${TEST_RUN_ID}.sqlite`);
 const TMP_WORK_DIR = path.join(os.tmpdir(), `sam_att_v12_work_${TEST_RUN_ID}`);
+const TMP_ENV_PATH = path.join(TMP_WORK_DIR, '.env');
 const TMP_POLICY_PATH = path.join(TMP_WORK_DIR, 'approved-releases.json');
 const TMP_MANIFEST_PATH = path.join(TMP_WORK_DIR, 'release-manifest.json');
 const TMP_REQUESTS_DIR = path.join(TMP_WORK_DIR, 'requests');
@@ -30,11 +31,60 @@ const TMP_JOBS_DIR = path.join(TMP_WORK_DIR, 'state', 'deploy_jobs');
 const TMP_LOCK_FILE = path.join(TMP_WORK_DIR, 'lifecycle.lock');
 const TMP_SNAPSHOT_ROOT = path.join(TMP_WORK_DIR, 'backups');
 
+const SAVED_PROCESS_ENV_KEYS = [
+  'NODE_ENV',
+  'SAM_ATT_TEST_ISOLATION',
+  'SAM_ATT_DATA_MODE',
+  'SAM_ATT_DB_ENGINE',
+  'SAM_ATT_DB_HOST',
+  'SAM_ATT_DB_PORT',
+  'SAM_ATT_DB_NAME',
+  'SAM_ATT_DB_USER',
+  'SAM_ATT_DB_PASSWORD',
+  'SAM_ATT_SQLITE_PATH',
+  'SAM_ATT_ENV_PATH',
+  'SAM_ATT_ROOT',
+  'HOSOFFICE_DB_HOST',
+  'HOSOFFICE_DB_PORT',
+  'HOSOFFICE_DB_NAME',
+  'HOSOFFICE_DB_USER',
+  'HOSOFFICE_DB_PASSWORD',
+  'JWT_SECRET',
+  'SCANNER_INGEST_SHARED_TOKEN',
+  'SAM_ATT_APPROVED_RELEASES_FILE',
+  'SAM_ATT_RELEASE_MANIFEST_PATH',
+  'SAM_ATT_DEPLOY_REQUESTS_DIR',
+  'SAM_ATT_DEPLOY_JOBS_DIR',
+  'SAM_ATT_DEPLOY_LOCK_FILE',
+  'SAM_ATT_DEPLOY_SNAPSHOT_DIR',
+] as const;
+
+const SAVED_ENV_SNAPSHOT: Record<string, string | undefined> = Object.fromEntries(
+  SAVED_PROCESS_ENV_KEYS.map((k) => [k, process.env[k]])
+);
+
+for (const k of [
+  'SAM_ATT_DB_PORT',
+  'SAM_ATT_DB_NAME',
+  'SAM_ATT_DB_USER',
+  'SAM_ATT_DB_PASSWORD',
+  'SAM_ATT_ROOT',
+  'HOSOFFICE_DB_HOST',
+  'HOSOFFICE_DB_PORT',
+  'HOSOFFICE_DB_NAME',
+  'HOSOFFICE_DB_USER',
+  'HOSOFFICE_DB_PASSWORD',
+] as const) {
+  delete process.env[k];
+}
+
 process.env.NODE_ENV = 'test';
 process.env.SAM_ATT_TEST_ISOLATION = 'true';
 process.env.SAM_ATT_DATA_MODE = 'REAL';
 process.env.SAM_ATT_DB_ENGINE = 'sqlite_sandbox';
+process.env.SAM_ATT_DB_HOST = '127.0.0.1';
 process.env.SAM_ATT_SQLITE_PATH = TEST_DB_PATH;
+process.env.SAM_ATT_ENV_PATH = TMP_ENV_PATH;
 process.env.JWT_SECRET = 'sam_dev_v12_test_jwt_secret_key_min_32_chars_2026';
 process.env.SCANNER_INGEST_SHARED_TOKEN = 'sam_dev_v12_test_scanner_token_24chars';
 process.env.SAM_ATT_APPROVED_RELEASES_FILE = TMP_POLICY_PATH;
@@ -44,6 +94,7 @@ process.env.SAM_ATT_DEPLOY_JOBS_DIR = TMP_JOBS_DIR;
 process.env.SAM_ATT_DEPLOY_LOCK_FILE = TMP_LOCK_FILE;
 process.env.SAM_ATT_DEPLOY_SNAPSHOT_DIR = TMP_SNAPSHOT_ROOT;
 
+import { resolveDotEnvFilePath } from '../src/config/env.ts';
 import {
   resetSqliteInstanceForTests,
   runMigrations,
@@ -94,6 +145,7 @@ async function apiCall(
 
 test('SAM-DEV V1.2 Compliance Suite (A4, A5, A7, A8 & B2-B6)', async (t) => {
   fs.mkdirSync(TMP_WORK_DIR, { recursive: true });
+  fs.writeFileSync(TMP_ENV_PATH, 'NODE_ENV=test\nSAM_ATT_DB_ENGINE=sqlite_sandbox\n', 'utf8');
   fs.mkdirSync(path.join(TMP_SNAPSHOT_ROOT, 'app_snapshot_20261129_010000', 'AppSnapshot', 'dist'), {
     recursive: true,
   });
@@ -314,6 +366,19 @@ test('SAM-DEV V1.2 Compliance Suite (A4, A5, A7, A8 & B2-B6)', async (t) => {
       assert.equal(statusRes.data.currentVersion, '2.0.0');
       assert.equal(statusRes.data.installedRelease.commitSha, installedSha);
       assert.equal(statusRes.data.installedRelease.source, 'release-manifest');
+      assert.equal(statusRes.data.envFileExists, true);
+
+      // Verify UNSAFE_TEST_ENV_PATH security guard remains strictly enforced (zero bypass)
+      const prevTmpEnv = process.env.SAM_ATT_ENV_PATH;
+      process.env.SAM_ATT_ENV_PATH = path.resolve(process.cwd(), 'unsafe_non_tmpdir.env');
+      try {
+        assert.throws(
+          () => resolveDotEnvFilePath(),
+          (err: any) => String(err?.message || '').includes('UNSAFE_TEST_ENV_PATH')
+        );
+      } finally {
+        process.env.SAM_ATT_ENV_PATH = prevTmpEnv;
+      }
 
       const favRoot = await apiCall('/favicon.ico');
       assert.equal(favRoot.status, 200);
@@ -535,6 +600,14 @@ test('SAM-DEV V1.2 Compliance Suite (A4, A5, A7, A8 & B2-B6)', async (t) => {
   } finally {
     setDeploymentGitInspectorForTests(null);
     await new Promise<void>((resolve) => srv.close(() => resolve()));
+    for (const k of SAVED_PROCESS_ENV_KEYS) {
+      const prevVal = SAVED_ENV_SNAPSHOT[k];
+      if (prevVal === undefined) {
+        delete process.env[k];
+      } else {
+        process.env[k] = prevVal;
+      }
+    }
     try {
       fs.rmSync(TEST_DB_PATH, { force: true });
       fs.rmSync(TMP_WORK_DIR, { recursive: true, force: true });
