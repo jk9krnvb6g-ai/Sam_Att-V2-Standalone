@@ -1470,3 +1470,11 @@ export function ProgressDialog({
     </div>
   );
 }
+
+export {
+  SearchableComboBox,
+  filterComboBoxOptions,
+  type ComboBoxOption,
+  type SearchableComboBoxProps,
+} from './SearchableComboBox.tsx';
+

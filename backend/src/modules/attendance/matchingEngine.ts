@@ -100,6 +100,8 @@ export interface MatchedShiftOutcome {
   secondaryFlags: string | null;
   isLate: number;
   lateMinutes: number;
+  actualLateMinutes?: number;
+  graceMinutes?: number;
   earlyCheckoutIndicator: number;
   earlyCheckoutMinutes: number;
   matchingRule: string;
@@ -705,13 +707,16 @@ export function matchPersonShiftsGlobally(params: {
         });
       }
 
-      // Compute Lateness (ATT-06, ATT-15)
+      // Compute Lateness (ATT-06, ATT-15, Deductible Grace Period)
       let isLate = 0;
+      let actualLateMinutes = 0;
       let lateMinutes = 0;
+      const graceMin = Math.max(0, Number(sh.input.graceMinutes || 0));
       if (inScan) {
         const rawDiffMin = inScan.epochMin - sh.evaluatedStartMin;
-        isLate = rawDiffMin > Number(sh.input.graceMinutes) ? 1 : 0;
-        lateMinutes = isLate ? Math.max(0, rawDiffMin) : 0;
+        actualLateMinutes = Math.max(0, rawDiffMin);
+        isLate = rawDiffMin > graceMin ? 1 : 0;
+        lateMinutes = isLate ? Math.max(0, rawDiffMin - graceMin) : 0;
       }
 
       // Compute Early Checkout (ATT-10, ATT-15)
@@ -751,6 +756,8 @@ export function matchPersonShiftsGlobally(params: {
           secondaryFlags: null,
           isLate: 0,
           lateMinutes: 0,
+          actualLateMinutes: 0,
+          graceMinutes: graceMin,
           earlyCheckoutIndicator: 0,
           earlyCheckoutMinutes: 0,
           matchingRule: ruleNote,
@@ -784,6 +791,8 @@ export function matchPersonShiftsGlobally(params: {
           secondaryFlags: earlyCheckoutIndicator ? 'EARLY_CHECKOUT' : null,
           isLate: 0,
           lateMinutes: 0,
+          actualLateMinutes: 0,
+          graceMinutes: graceMin,
           earlyCheckoutIndicator,
           earlyCheckoutMinutes,
           matchingRule: ruleNote,
@@ -828,6 +837,8 @@ export function matchPersonShiftsGlobally(params: {
           secondaryFlags: isPastEnd && isLate ? 'LATE_AND_MISSING_CHECKOUT' : null,
           isLate,
           lateMinutes,
+          actualLateMinutes,
+          graceMinutes: graceMin,
           earlyCheckoutIndicator: 0,
           earlyCheckoutMinutes: 0,
           matchingRule: ruleNote,
@@ -867,6 +878,8 @@ export function matchPersonShiftsGlobally(params: {
         secondaryFlags,
         isLate,
         lateMinutes,
+        actualLateMinutes,
+        graceMinutes: graceMin,
         earlyCheckoutIndicator,
         earlyCheckoutMinutes,
         matchingRule: ruleNote,

@@ -74,6 +74,7 @@ import {
   ConfirmDialog,
   TableEmptyState,
   RequiredMark,
+  SearchableComboBox,
   type FloatingToastData,
   type PageSizeOption,
 } from '../components/common/SharedComponents.tsx';
@@ -2581,43 +2582,46 @@ export function ShiftsView({
               </div>
 
               <div className="lg:col-span-3">
-                <select
-                  aria-label="กรองตามกลุ่มงานหรือแผนก"
+                <SearchableComboBox
+                  ariaLabel="กรองตามกลุ่มงานหรือแผนก"
                   value={departmentFilter}
-                  onChange={(e) => {
-                    setDepartmentFilter(e.target.value);
+                  allowClear={false}
+                  onChange={(val) => {
+                    setDepartmentFilter(val || 'ALL');
                     setPage(1);
                     setRosterPersonPage(1);
                   }}
-                  className="w-full h-10 px-3 rounded-lg border border-[#D8D1E6] bg-white text-[13.5px] text-[#292638] focus:outline-none focus:border-[#8066B5]"
-                >
-                  <option value="ALL">ทุกกลุ่มงาน / แผนก ({personnel.length} คน)</option>
-                  {departments.map((dept) => (
-                    <option key={dept} value={dept}>
-                      {dept}
-                    </option>
-                  ))}
-                </select>
+                  placeholder={`ทุกกลุ่มงาน / แผนก (${personnel.length} คน)`}
+                  searchPlaceholder="พิมพ์ค้นหากลุ่มงาน..."
+                  options={[
+                    { value: 'ALL', label: `ทุกกลุ่มงาน / แผนก (${personnel.length} คน)` },
+                    ...departments.map((dept) => ({ value: dept, label: dept })),
+                  ]}
+                />
               </div>
 
               <div className="lg:col-span-3">
-                <select
-                  aria-label="กรองตามแม่แบบกะทำงาน"
+                <SearchableComboBox
+                  ariaLabel="กรองตามแม่แบบกะทำงาน"
                   value={shiftFilter}
-                  onChange={(e) => {
-                    setShiftFilter(e.target.value);
+                  allowClear={false}
+                  onChange={(val) => {
+                    setShiftFilter(val || 'ALL');
                     setPage(1);
                     setRosterPersonPage(1);
                   }}
-                  className="w-full h-10 px-3 rounded-lg border border-[#D8D1E6] bg-white text-[13.5px] text-[#292638] focus:outline-none focus:border-[#8066B5]"
-                >
-                  <option value="ALL">ทุกแม่แบบกะทำงาน ({shifts.length} แม่แบบ)</option>
-                  {shifts.map((s) => (
-                    <option key={s.id} value={String(s.id)}>
-                      {formatCleanShiftName(s.shift_name)} · {s.start_time}–{s.end_time} น. ({s.shift_code})
-                    </option>
-                  ))}
-                </select>
+                  placeholder={`ทุกแม่แบบกะทำงาน (${shifts.length} แม่แบบ)`}
+                  searchPlaceholder="พิมพ์ค้นหาชื่อกะ หรือ รหัสกะ..."
+                  options={[
+                    { value: 'ALL', label: `ทุกแม่แบบกะทำงาน (${shifts.length} แม่แบบ)` },
+                    ...shifts.map((s) => ({
+                      value: String(s.id),
+                      label: `${formatCleanShiftName(s.shift_name)} · ${s.start_time}–${s.end_time} น.`,
+                      badge: s.shift_code,
+                      keywords: `${s.shift_name} ${s.shift_code} ${s.start_time} ${s.end_time}`,
+                    })),
+                  ]}
+                />
               </div>
 
               <div className="lg:col-span-2 flex items-center gap-2">
@@ -3716,22 +3720,21 @@ export function ShiftsView({
                       <label className="block text-[12px] font-semibold text-[#292638] mb-1">
                         กลุ่มงาน / แผนก
                       </label>
-                      <select
-                        aria-label="กรองกลุ่มงานในการเลือกบุคลากร"
+                      <SearchableComboBox
+                        ariaLabel="กรองกลุ่มงานในการเลือกบุคลากร"
                         value={assignPersonDeptFilter}
-                        onChange={(e) => {
-                          setAssignPersonDeptFilter(e.target.value);
+                        allowClear={false}
+                        onChange={(val) => {
+                          setAssignPersonDeptFilter(val || 'ALL');
                           setAssignPersonnelRenderLimit(80);
                         }}
-                        className="w-full h-9.5 px-3 rounded-lg border border-[#E8E4EF] bg-white text-[13px] text-[#292638] focus:outline-none focus:border-[#8066B5]"
-                      >
-                        <option value="ALL">ทุกกลุ่มงาน/แผนก ({personnel.length} คน)</option>
-                        {departments.map((dept) => (
-                          <option key={dept} value={dept}>
-                            {dept}
-                          </option>
-                        ))}
-                      </select>
+                        placeholder={`ทุกกลุ่มงาน/แผนก (${personnel.length} คน)`}
+                        searchPlaceholder="พิมพ์ค้นหากลุ่มงาน..."
+                        options={[
+                          { value: 'ALL', label: `ทุกกลุ่มงาน/แผนก (${personnel.length} คน)` },
+                          ...departments.map((dept) => ({ value: dept, label: dept })),
+                        ]}
+                      />
                     </div>
 
                     <div className="min-w-0">

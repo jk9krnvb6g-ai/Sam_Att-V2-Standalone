@@ -1199,8 +1199,67 @@ attendanceRouter.get('/attendance/:id/scans', requireAuth, async (req, res, next
             [attendanceId]
           );
 
+    // Compute lateness breakdown for detail inspection (actualLateMinutes vs graceMinutes vs netLateMinutes)
+    const evalStartStr = att.evaluated_start_time || att.scheduled_start || null;
+    const checkInStr = (att as Record<string, unknown>).check_in_time as string | null;
+    const netLateMin = Number((att as Record<string, unknown>).late_minutes || 0);
+    let actualLateMin = netLateMin;
+    if (evalStartStr && checkInStr) {
+      try {
+        const sMs = Date.parse(`${String(evalStartStr).replace(' ', 'T')}+07:00`);
+        const cMs = Date.parse(`${String(checkInStr).replace(' ', 'T')}+07:00`);
+        if (!Number.isNaN(sMs) && !Number.isNaN(cMs)) {
+          actualLateMin = Math.max(0, Math.floor(cMs / 60000) - Math.floor(sMs / 60000));
+        }
+      } catch {
+        // fallback to netLateMin
+      }
+    }
+    let resolvedGraceMin = Math.max(0, actualLateMin - netLateMin);
+    const shiftAssignId = (att as Record<string, unknown>).shift_assignment_id as number | null;
+    if (shiftAssignId) {
+      const saRows = await dbQuery<{ snapshot_grace_minutes: number }>(
+        'SELECT snapshot_grace_minutes FROM shift_assignments WHERE id = ? LIMIT 1',
+        [shiftAssignId]
+      );
+      if (saRows.length > 0 && saRows[0].snapshot_grace_minutes !== undefined) {
+        resolvedGraceMin = Math.max(0, Number(saRows[0].snapshot_grace_minutes || 0));
+      }
+    } else if (att.shift_code) {
+      const shRows = await dbQuery<{ grace_minutes: number }>(
+        'SELECT grace_minutes FROM shifts WHERE shift_code = ? LIMIT 1',
+        [att.shift_code]
+      );
+      if (shRows.length > 0 && shRows[0].grace_minutes !== undefined) {
+        resolvedGraceMin = Math.max(0, Number(shRows[0].grace_minutes || 0));
+      } else {
+        const ptRows = await dbQuery<{ default_grace_minutes: number }>(
+          `SELECT r.default_grace_minutes
+           FROM personnel p
+           INNER JOIN personnel_type_rules r ON r.personnel_type_code = p.personnel_type_code
+           WHERE p.person_id = ? LIMIT 1`,
+          [att.person_id]
+        );
+        if (ptRows.length > 0 && ptRows[0].default_grace_minutes !== undefined) {
+          resolvedGraceMin = Math.max(0, Number(ptRows[0].default_grace_minutes || 0));
+        }
+      }
+    }
+
     res.json({
-      attendance: att,
+      attendance: {
+        ...att,
+        actual_late_minutes: actualLateMin,
+        grace_minutes: resolvedGraceMin,
+        net_late_minutes: netLateMin,
+      },
+      lateBreakdown: {
+        evaluatedStartTime: evalStartStr,
+        checkInTime: checkInStr || null,
+        actualLateMinutes: actualLateMin,
+        graceMinutes: resolvedGraceMin,
+        netLateMinutes: netLateMin,
+      },
       scans,
       usedScansCount: scans.filter(
         (s) =>

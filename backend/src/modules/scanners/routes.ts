@@ -25,7 +25,14 @@ import { requireAuth, requireRoles, enforceOwnPersonMapping } from '../../middle
 import { resolveRawScanPersonnelMappings, reprocessAttendanceRange } from '../attendance/processor.ts';
 import { addDaysYmd } from '../attendance/matchingEngine.ts';
 import { writeAuditLog } from '../audit/service.ts';
-import { evaluateDueSyncSchedules, getScannerSchedulerStatus } from './scheduler.ts';
+import {
+  ALLOWED_AUTO_SYNC_INTERVALS,
+  evaluateDueSyncSchedules,
+  getScannerSchedulerStatus,
+  recordScannerSyncCompletionForScheduler,
+  refreshScannerAutoSyncConfigFromDb,
+  updateScannerAutoSyncConfig,
+} from './scheduler.ts';
 import {
   startCentralJob,
   updateCentralJobStep,
@@ -656,6 +663,11 @@ export async function executeScannerReaderSync(options: {
       detail: result,
     });
 
+    recordScannerSyncCompletionForScheduler({
+      finishedAtBkk: getCurrentBangkokDateParts().nowDateTimeBkk,
+      success: result.status === 'SUCCESS' || result.status === 'PARTIAL_SUCCESS',
+    });
+
     return result;
   } catch (err: unknown) {
     const code = (err as { code?: string })?.code || 'SCANNER_SYNC_FAILED';
@@ -735,6 +747,11 @@ export async function executeScannerReaderSync(options: {
       },
     });
 
+    recordScannerSyncCompletionForScheduler({
+      finishedAtBkk: getCurrentBangkokDateParts().nowDateTimeBkk,
+      success: false,
+    });
+
     throw err;
   } finally {
     scannerSyncMutexLocked = false;
@@ -756,6 +773,8 @@ scannersRouter.get(
       const isScannerSyncCli = /ScannerSyncCli\.exe$/i.test(cfg.scanner.readerExePath);
       const staffWindow = getResponsibleStaffMonthWindow();
       const isAdmin = req.user!.role === 'ADMIN';
+
+      await refreshScannerAutoSyncConfigFromDb();
 
       res.json({
         devices,
@@ -810,7 +829,59 @@ scannersRouter.get(
   requireAuth,
   requireRoles('ADMIN', 'RESPONSIBLE_STAFF'),
   async (_req, res) => {
+    await refreshScannerAutoSyncConfigFromDb();
     res.json(getScannerSchedulerStatus());
+  }
+);
+
+scannersRouter.put(
+  '/scanners/scheduler/config',
+  requireAuth,
+  requireRoles('ADMIN'),
+  async (req, res, next) => {
+    try {
+      const autoSyncEnabled =
+        req.body?.autoSyncEnabled === undefined ? true : Boolean(req.body.autoSyncEnabled);
+      const intervalMinutes = Number(req.body?.intervalMinutes ?? 60);
+
+      if (!ALLOWED_AUTO_SYNC_INTERVALS.includes(intervalMinutes as 30 | 60 | 120 | 240)) {
+        res.status(400).json({
+          error: 'VALIDATION_ERROR',
+          message: `รอบการซิงก์อัตโนมัติต้องเป็น ${ALLOWED_AUTO_SYNC_INTERVALS.join(', ')} นาทีเท่านั้น`,
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const updatedStatus = await updateScannerAutoSyncConfig({
+        autoSyncEnabled,
+        intervalMinutes,
+        actorUsername: req.user!.username,
+      });
+
+      await writeAuditLog({
+        requestId: req.requestId,
+        actorUsername: req.user!.username,
+        actorRole: req.user!.role,
+        ipAddress: req.ip || '127.0.0.1',
+        action: 'SCANNER_SCHEDULER_CONFIG_UPDATED',
+        targetType: 'SCANNER_SCHEDULER',
+        targetId: 'AUTO_SYNC_INTERVAL',
+        result: 'SUCCESS',
+        detail: {
+          autoSyncEnabled,
+          intervalMinutes,
+          nextSyncAt: updatedStatus.nextSyncAt,
+        },
+      });
+
+      res.json({
+        status: 'UPDATED',
+        schedulerStatus: updatedStatus,
+      });
+    } catch (err) {
+      next(err);
+    }
   }
 );
 
@@ -1536,15 +1607,21 @@ scannersRouter.get(
         params.push(mappingState);
       }
       if (search) {
-        conditions.push('(rs.enroll_number LIKE ? OR rsm.matched_person_id LIKE ? OR p.full_name LIKE ?)');
-        params.push(`%${search}%`, `%${search}%`, `%${search}%`);
+        conditions.push(
+          `(rs.enroll_number LIKE ? OR rsm.matched_person_id LIKE ? OR p.full_name LIKE ? OR EXISTS (
+             SELECT 1 FROM personnel p2
+             WHERE p2.fingle_id = rs.enroll_number
+               AND (p2.person_id LIKE ? OR p2.full_name LIKE ?)
+           ))`
+        );
+        params.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
       }
       if (onlyMultiScan) {
         conditions.push(
           `EXISTS (
              SELECT 1 FROM raw_scans rs2
              WHERE rs2.enroll_number = rs.enroll_number
-               AND SUBSTR(rs2.canonical_bkk_time, 1, 10) = SUBSTR(rs.canonical_bkk_time, 1, 10)
+               AND SUBSTR(rs2.canonical_bkk_time, 1, 10) = SUBSTR(rs2.canonical_bkk_time, 1, 10)
                AND rs2.id <> rs.id
            )`
         );
@@ -1568,12 +1645,13 @@ scannersRouter.get(
       const unmatchedCount = Number(countRows[0]?.unmatchedCount || 0);
       const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
 
-      const items = await dbQuery(
+      const rawItems = await dbQuery<Record<string, unknown>>(
         `SELECT rs.id, rs.event_dedup_key, rs.machine_no, rs.enroll_number,
                 rs.scan_date_time, rs.canonical_bkk_time, rs.verify_mode,
                 rs.in_out_mode, rs.work_code, rs.raw_payload_json, rs.sync_run_id, rs.imported_at,
                 rsm.matched_person_id,
                 COALESCE(rsm.mapping_state, 'UNMATCHED') AS mapping_state,
+                rsm.mapping_rule_note,
                 p.full_name, p.department_name,
                 u.usage_role,
                 u.attendance_id AS used_attendance_id,
@@ -1584,6 +1662,114 @@ scannersRouter.get(
          LIMIT ? OFFSET ?`,
         [...params, pageSize, offset]
       );
+
+      // Enrich unmatched scans with clear Thai diagnostic reasons and candidate owner info
+      const unmatchedEnrolls = Array.from(
+        new Set(
+          rawItems
+            .filter((it) => !it.matched_person_id && it.enroll_number)
+            .map((it) => String(it.enroll_number).trim())
+        )
+      );
+      const mappingByEnroll = new Map<
+        string,
+        Array<{
+          person_id: string;
+          full_name: string;
+          department_name: string;
+          effective_from: string;
+          effective_to: string | null;
+        }>
+      >();
+
+      if (unmatchedEnrolls.length > 0) {
+        const placeholders = unmatchedEnrolls.map(() => '?').join(', ');
+        const fmRows = await dbQuery<{
+          fingle_id: string;
+          person_id: string;
+          full_name: string;
+          department_name: string;
+          effective_from: string;
+          effective_to: string | null;
+        }>(
+          `SELECT fm.fingle_id, fm.person_id, COALESCE(p.full_name, fm.person_id) AS full_name,
+                  COALESCE(p.department_name, '') AS department_name,
+                  fm.effective_from, fm.effective_to
+           FROM fingerprint_mappings fm
+           LEFT JOIN personnel p ON p.person_id = fm.person_id
+           WHERE fm.fingle_id IN (${placeholders})
+           ORDER BY fm.effective_from ASC`,
+          unmatchedEnrolls
+        );
+        for (const fm of fmRows) {
+          const list = mappingByEnroll.get(fm.fingle_id) || [];
+          list.push(fm);
+          mappingByEnroll.set(fm.fingle_id, list);
+        }
+      }
+
+      const items = rawItems.map((it) => {
+        if (it.matched_person_id) {
+          return {
+            ...it,
+            unmatched_reason_code: null,
+            unmatched_reason_thai: null,
+            candidate_person_id: null,
+            candidate_full_name: null,
+            candidate_effective_from: null,
+          };
+        }
+        const enroll = String(it.enroll_number || '').trim();
+        const scanYmd = String(it.canonical_bkk_time || it.scan_date_time || '').slice(0, 10);
+        const candidates = mappingByEnroll.get(enroll) || [];
+        const ruleNote = String(it.mapping_rule_note || '');
+
+        if (ruleNote.includes('DUPLICATE_ACTIVE_MAPPING') || candidates.length > 1) {
+          return {
+            ...it,
+            unmatched_reason_code: 'DUPLICATE_MAPPING_CONFLICT',
+            unmatched_reason_thai: `รหัสสแกน ${enroll} ผูกซ้ำหลายคน (${candidates.map((c) => `${c.full_name} [${c.person_id}]`).join(', ')})`,
+            candidate_person_id: candidates[0]?.person_id || null,
+            candidate_full_name: candidates[0]?.full_name || null,
+            candidate_effective_from: candidates[0]?.effective_from || null,
+          };
+        }
+
+        if (candidates.length === 1) {
+          const c = candidates[0];
+          const effFrom = String(c.effective_from || '').slice(0, 10);
+          const effTo = c.effective_to ? String(c.effective_to).slice(0, 10) : null;
+          if (scanYmd && effFrom && scanYmd < effFrom) {
+            return {
+              ...it,
+              unmatched_reason_code: 'BEFORE_EFFECTIVE_FROM',
+              unmatched_reason_thai: `สแกนเกิดก่อนวันที่มีผลของรหัสสแกน (${c.full_name} · มีผลตั้งแต่ ${effFrom} — สามารถเปิดโหมดขึ้นระบบครั้งแรกเพื่อจับคู่ย้อนหลังได้)`,
+              candidate_person_id: c.person_id,
+              candidate_full_name: c.full_name,
+              candidate_effective_from: effFrom,
+            };
+          }
+          if (scanYmd && effTo && scanYmd > effTo) {
+            return {
+              ...it,
+              unmatched_reason_code: 'AFTER_EFFECTIVE_TO',
+              unmatched_reason_thai: `สแกนเกิดหลังวันสิ้นสุดการถือครองรหัสสแกน (${c.full_name} · สิ้นสุด ${effTo})`,
+              candidate_person_id: c.person_id,
+              candidate_full_name: c.full_name,
+              candidate_effective_from: effFrom,
+            };
+          }
+        }
+
+        return {
+          ...it,
+          unmatched_reason_code: 'NO_FINGERPRINT_MAPPING',
+          unmatched_reason_thai: `ยังไม่มีบุคลากรที่ผูกรหัสสแกน ${enroll} ในทะเบียนบุคลากร`,
+          candidate_person_id: null,
+          candidate_full_name: null,
+          candidate_effective_from: null,
+        };
+      });
 
       res.json({
         items,

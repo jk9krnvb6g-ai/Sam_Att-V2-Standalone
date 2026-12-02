@@ -44,6 +44,7 @@ import {
   TableLoadingSkeleton,
   ConfirmDialog,
   ProgressDialog,
+  SearchableComboBox,
   type PageSizeOption,
 } from '../components/common/SharedComponents.tsx';
 import { useToast } from '../components/common/ToastContext.tsx';
@@ -913,24 +914,22 @@ export function ReportsView({
             <label htmlFor="report-type-select" className="sr-only">
               เลือกประเภทรายงาน
             </label>
-            <select
-              id="report-type-select"
-              aria-label="เลือกประเภทรายงาน"
+            <SearchableComboBox
+              ariaLabel="เลือกประเภทรายงาน"
               value={userRole === 'GENERAL_USER' ? 'OWN_ATTENDANCE' : reportType}
               disabled={userRole === 'GENERAL_USER'}
-              onChange={(e) => {
-                setReportType(e.target.value);
+              allowClear={false}
+              searchPlaceholder="พิมพ์ค้นหาประเภทรายงาน..."
+              onChange={(val) => {
+                setReportType(val);
                 setSortColIdx(null);
                 setPage(1);
               }}
-              className="ent-input w-full font-semibold"
-            >
-              {availableReportTypes.map((t) => (
-                <option key={t.key} value={t.key}>
-                  {t.labelThai}
-                </option>
-              ))}
-            </select>
+              options={availableReportTypes.map((t) => ({
+                value: t.key,
+                label: t.labelThai,
+              }))}
+            />
           </div>
         </div>
 
@@ -981,39 +980,44 @@ export function ReportsView({
         extraFilters={
           userRole !== 'GENERAL_USER' ? (
             <>
-              <select
-                aria-label="กรองตามประเภทบุคลากร"
+              <SearchableComboBox
+                ariaLabel="กรองตามประเภทบุคลากร"
                 value={personnelType}
-                onChange={(e) => {
-                  setPersonnelType(e.target.value);
+                onChange={(val) => {
+                  setPersonnelType(val);
                   setPage(1);
                 }}
-                className="ent-input w-full sm:w-auto"
-              >
-                <option value="">ทุกประเภทบุคลากร</option>
-                {filterOptions.personnelTypes.map((pt) => (
-                  <option key={pt.code} value={pt.code}>
-                    {pt.name}
-                  </option>
-                ))}
-              </select>
+                placeholder="ทุกประเภทบุคลากร"
+                searchPlaceholder="พิมพ์ค้นหาประเภทบุคลากร..."
+                className="w-full sm:w-56"
+                options={[
+                  { value: '', label: 'ทุกประเภทบุคลากร' },
+                  ...filterOptions.personnelTypes.map((pt) => ({
+                    value: pt.code,
+                    label: pt.name,
+                    badge: pt.code,
+                  })),
+                ]}
+              />
 
-              <select
-                aria-label="กรองตามกลุ่มงาน"
+              <SearchableComboBox
+                ariaLabel="กรองตามกลุ่มงาน"
                 value={departmentFilter}
-                onChange={(e) => {
-                  setDepartmentFilter(e.target.value);
+                onChange={(val) => {
+                  setDepartmentFilter(val);
                   setPage(1);
                 }}
-                className="ent-input w-full sm:w-auto"
-              >
-                <option value="">ทุกกลุ่มงาน / หน่วยงาน</option>
-                {filterOptions.departments.map((dept) => (
-                  <option key={dept} value={dept}>
-                    {dept}
-                  </option>
-                ))}
-              </select>
+                placeholder="ทุกกลุ่มงาน / หน่วยงาน"
+                searchPlaceholder="พิมพ์ค้นหากลุ่มงาน..."
+                className="w-full sm:w-56"
+                options={[
+                  { value: '', label: 'ทุกกลุ่มงาน / หน่วยงาน' },
+                  ...filterOptions.departments.map((dept) => ({
+                    value: dept,
+                    label: dept,
+                  })),
+                ]}
+              />
             </>
           ) : undefined
         }

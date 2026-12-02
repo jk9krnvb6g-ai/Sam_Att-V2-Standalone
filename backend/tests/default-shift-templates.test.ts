@@ -480,7 +480,7 @@ describe('Default Shift Template Governance & Resolution (DEF-01..DEF-09)', () =
     assert.ok(attBDefault);
     assert.equal(attBDefault.shift_code, 'DEF-TECH-B');
     assert.equal(attBDefault.status, 'LATE');
-    assert.equal(Number(attBDefault.late_minutes), 15);
+    assert.equal(Number(attBDefault.late_minutes), 10);
 
     const attAOverride = attRows.find(
       (r) => r.person_id === 'P-DEF-A' && r.work_date === overrideDate

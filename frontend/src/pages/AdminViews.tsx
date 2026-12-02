@@ -51,6 +51,7 @@ import {
   RequiredMark,
   ConfirmDialog,
   ProgressDialog,
+  SearchableComboBox,
   type PageSizeOption,
 } from '../components/common/SharedComponents.tsx';
 import { useToast } from '../components/common/ToastContext.tsx';
@@ -1243,18 +1244,39 @@ function AdminUsersAndAuditViews({
                 </div>
                 <div>
                   <label className="ent-label">เชื่อมโยงชื่อบุคลากร (HOSOffice)</label>
-                  <select
+                  <SearchableComboBox
+                    ariaLabel="เชื่อมโยงชื่อบุคลากร (HOSOffice)"
                     value={newPersonId}
-                    onChange={(e) => setNewPersonId(e.target.value)}
-                    className="ent-input w-full"
-                  >
-                    <option value="">-- ยังไม่เชื่อมโยง --</option>
-                    {personnel.map((p) => (
-                      <option key={p.person_id} value={p.person_id}>
-                        {p.full_name} ({p.person_id})
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(val) => {
+                      setNewPersonId(val);
+                      if (val && !newDisplayName.trim()) {
+                        const matched = personnel.find((p) => String(p.person_id) === val);
+                        if (matched?.full_name) {
+                          setNewDisplayName(String(matched.full_name));
+                        }
+                      }
+                    }}
+                    placeholder="-- ยังไม่เชื่อมโยง --"
+                    searchPlaceholder="พิมพ์ชื่อ, นามสกุล, รหัสบุคลากร หรือรหัสสแกน..."
+                    options={[
+                      { value: '', label: '-- ยังไม่เชื่อมโยง --' },
+                      ...personnel.map((p) => ({
+                        value: String(p.person_id),
+                        label: `${p.full_name} (${p.person_id})`,
+                        subLabel: [
+                          p.department_name,
+                          p.position_name,
+                          p.fingle_id ? `สแกน: ${p.fingle_id}` : null,
+                        ]
+                          .filter(Boolean)
+                          .join(' · '),
+                        badge: String(p.person_id),
+                        keywords: [p.full_name, p.person_id, p.fingle_id, p.department_name]
+                          .filter(Boolean)
+                          .join(' '),
+                      })),
+                    ]}
+                  />
                 </div>
               </div>
             </div>
@@ -1336,19 +1358,32 @@ function AdminUsersAndAuditViews({
               </div>
               <div>
                 <label className="ent-label">เชื่อมโยงชื่อบุคลากร (HOSOffice)</label>
-                <select
+                <SearchableComboBox
+                  ariaLabel="เชื่อมโยงชื่อบุคลากร (HOSOffice)"
                   disabled={savingEditUser}
                   value={editPersonId}
-                  onChange={(e) => setEditPersonId(e.target.value)}
-                  className="ent-input w-full"
-                >
-                  <option value="">-- ยังไม่เชื่อมโยง --</option>
-                  {personnel.map((p) => (
-                    <option key={p.person_id} value={p.person_id}>
-                      {p.full_name} ({p.person_id})
-                    </option>
-                  ))}
-                </select>
+                  onChange={setEditPersonId}
+                  placeholder="-- ยังไม่เชื่อมโยง --"
+                  searchPlaceholder="พิมพ์ชื่อ, นามสกุล, รหัสบุคลากร หรือรหัสสแกน..."
+                  options={[
+                    { value: '', label: '-- ยังไม่เชื่อมโยง --' },
+                    ...personnel.map((p) => ({
+                      value: String(p.person_id),
+                      label: `${p.full_name} (${p.person_id})`,
+                      subLabel: [
+                        p.department_name,
+                        p.position_name,
+                        p.fingle_id ? `สแกน: ${p.fingle_id}` : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · '),
+                      badge: String(p.person_id),
+                      keywords: [p.full_name, p.person_id, p.fingle_id, p.department_name]
+                        .filter(Boolean)
+                        .join(' '),
+                    })),
+                  ]}
+                />
               </div>
             </div>
             <label className="flex items-center gap-2.5 p-3 rounded-xl border border-[#E8E4EF] bg-[#F8F7FC] cursor-pointer">

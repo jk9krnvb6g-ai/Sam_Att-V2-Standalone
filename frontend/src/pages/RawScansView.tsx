@@ -44,6 +44,7 @@ import {
   SharedModal,
   ConfirmDialog,
   ProgressDialog,
+  SearchableComboBox,
   type PageSizeOption,
 } from '../components/common/SharedComponents.tsx';
 import { useToast } from '../components/common/ToastContext.tsx';
@@ -163,11 +164,18 @@ function formatFilterStrategyLabel(strategy?: string | null): string {
 function renderUsageStatus(rs: any) {
   if (!rs.matched_person_id) {
     return (
-      <StatusBadge
-        tone="danger"
-        label={`ยังไม่ถูกจับคู่ (${rs.mapping_state || 'UNMATCHED'})`}
-        compact
-      />
+      <div className="space-y-1">
+        <StatusBadge
+          tone="danger"
+          label={`ยังไม่ถูกจับคู่ (${rs.mapping_state || 'UNMATCHED'})`}
+          compact
+        />
+        {rs.unmatched_reason_thai && (
+          <div className="text-[12px] text-[#C74455] leading-snug font-medium">
+            สาเหตุ: {rs.unmatched_reason_thai}
+          </div>
+        )}
+      </div>
     );
   }
   if (rs.usage_role === 'CHECK_IN') {
@@ -798,6 +806,49 @@ export function RawScansView({
   const [scheduleModalError, setScheduleModalError] = useState<string | null>(null);
   const [confirmToggleScheduleTarget, setConfirmToggleScheduleTarget] = useState<any | null>(null);
   const [togglingSchedule, setTogglingSchedule] = useState(false);
+  const [savingAutoSyncConfig, setSavingAutoSyncConfig] = useState(false);
+
+  const schedulerStatus = scannerData?.schedulerStatus || null;
+  const autoSyncEnabled = Boolean(schedulerStatus?.autoSyncEnabled ?? true);
+  const autoSyncIntervalMinutes = Number(schedulerStatus?.intervalMinutes ?? 60);
+
+  async function handleUpdateAutoSyncConfig(nextEnabled: boolean, nextInterval: number) {
+    setSavingAutoSyncConfig(true);
+    setError(null);
+    try {
+      const res = await apiRequest('/scanners/scheduler/config', {
+        method: 'PUT',
+        body: JSON.stringify({
+          autoSyncEnabled: nextEnabled,
+          intervalMinutes: nextInterval,
+        }),
+      });
+      setScannerData((prev: any) =>
+        prev
+          ? {
+              ...prev,
+              schedulerStatus: res.schedulerStatus || prev.schedulerStatus,
+            }
+          : prev
+      );
+      toast.showSuccess(
+        'บันทึกตั้งค่าซิงก์เครื่องสแกนอัตโนมัติแล้ว',
+        nextEnabled
+          ? `เปิดซิงก์และประมวลผลอัตโนมัติทุก ${nextInterval} นาที`
+          : 'ปิดการซิงก์ตามรอบเวลาชั่วคราว'
+      );
+      await loadData(false);
+    } catch (err) {
+      const msg =
+        err instanceof ApiClientError
+          ? err.message
+          : 'ไม่สามารถบันทึกการตั้งค่ารอบซิงก์อัตโนมัติได้';
+      setError({ code: err instanceof ApiClientError ? err.code : undefined, message: msg });
+      toast.showError('บันทึกตั้งค่าซิงก์อัตโนมัติไม่สำเร็จ', msg);
+    } finally {
+      setSavingAutoSyncConfig(false);
+    }
+  }
 
   async function handleIngestContractJson(e: React.FormEvent) {
     e.preventDefault();
@@ -1028,14 +1079,16 @@ export function RawScansView({
               },
               {
                 id: 'active-schedules',
-                label: 'รอบดึงข้อมูลอัตโนมัติ',
-                value: activeSchedulesCount,
-                unit: 'รอบ/วัน',
-                sublabel: `ทั้งหมด ${schedules.length} รอบที่ตั้งค่าไว้`,
+                label: 'ซิงก์อัตโนมัติตามช่วงเวลา',
+                value: autoSyncEnabled ? `ทุก ${autoSyncIntervalMinutes}` : 'ปิดชั่วคราว',
+                unit: autoSyncEnabled ? 'นาที' : undefined,
+                sublabel: schedulerStatus?.nextSyncAt
+                  ? `รอบถัดไป: ${formatThaiDateTime(schedulerStatus.nextSyncAt)}`
+                  : `พร้อมรอบเวลาคงที่ ${activeSchedulesCount} รอบ/วัน`,
                 tone: 'brand',
                 icon: <Clock className="w-4 h-4 text-[#8066B5]" />,
                 onClick: () => setActiveScannerTab('SCHEDULES'),
-                actionHint: 'จัดการรอบ',
+                actionHint: 'ตั้งค่ารอบ',
               },
               {
                 id: 'last-sync',
@@ -1839,14 +1892,85 @@ export function RawScansView({
             )}
 
             {/* =================================================================
-                แท็บ 3: รอบอัตโนมัติ (Automated Sync Schedules + Modal Add)
+                แท็บ 3: รอบอัตโนมัติ (Automated Sync Schedules + 60-Min Interval Config)
                ================================================================= */}
             {activeScannerTab === 'SCHEDULES' && (
               <div className="divide-y divide-[#E8E4EF]">
+                {/* PHASE 4: Interval-Based Automatic Scanner Sync Configuration (Default 60 Minutes) */}
+                <div className="px-5 sm:px-6 py-5 bg-[#F8F7FC] space-y-4">
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[12px] font-bold uppercase tracking-wider text-[#4E3978]">
+                          ระบบซิงก์และประมวลผลอัตโนมัติ (Automatic Interval Sync)
+                        </span>
+                        <StatusBadge
+                          tone={autoSyncEnabled ? 'success' : 'neutral'}
+                          label={
+                            autoSyncEnabled
+                              ? `เปิดทำงานอัตโนมัติ (ทุก ${autoSyncIntervalMinutes} นาที)`
+                              : 'ปิดการทำงานอัตโนมัติชั่วคราว'
+                          }
+                          compact
+                        />
+                      </div>
+                      <h3 className="text-[15.5px] font-bold text-[#292638]">
+                        ดึงข้อมูลจากเครื่องสแกน จับคู่บุคลากร และคำนวณเวลาปฏิบัติงานอัตโนมัติ
+                      </h3>
+                      <p className="text-[13px] text-[#777287]">
+                        ซิงก์สำเร็จล่าสุด:{' '}
+                        <strong className="font-mono text-[#292638]">
+                          {schedulerStatus?.lastSuccessAt
+                            ? formatThaiDateTime(schedulerStatus.lastSuccessAt)
+                            : 'รอการทำงานรอบแรก'}
+                        </strong>{' '}
+                        · รอบซิงก์อัตโนมัติถัดไป:{' '}
+                        <strong className="font-mono text-[#4E3978]">
+                          {autoSyncEnabled && schedulerStatus?.nextSyncAt
+                            ? formatThaiDateTime(schedulerStatus.nextSyncAt)
+                            : '—'}
+                        </strong>
+                      </p>
+                    </div>
+
+                    {user.role === 'ADMIN' && (
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <div className="inline-flex items-center p-1 bg-white border border-[#D8D1E6] rounded-lg">
+                          {[30, 60, 120, 240].map((mins) => (
+                            <button
+                              key={mins}
+                              type="button"
+                              disabled={savingAutoSyncConfig}
+                              onClick={() => handleUpdateAutoSyncConfig(true, mins)}
+                              className={`px-3 py-1.5 rounded-md text-[12.5px] font-semibold font-mono transition-colors cursor-pointer ${
+                                autoSyncEnabled && autoSyncIntervalMinutes === mins
+                                  ? 'bg-[#8066B5] text-white'
+                                  : 'text-[#292638] hover:bg-[#F1ECFA]'
+                              }`}
+                            >
+                              ทุก {mins} นาที
+                            </button>
+                          ))}
+                        </div>
+                        <button
+                          type="button"
+                          disabled={savingAutoSyncConfig}
+                          onClick={() =>
+                            handleUpdateAutoSyncConfig(!autoSyncEnabled, autoSyncIntervalMinutes)
+                          }
+                          className="ent-btn-secondary h-9 px-3 text-[12.5px]"
+                        >
+                          {autoSyncEnabled ? 'ปิดซิงก์ตามช่วงเวลา' : 'เปิดซิงก์ตามช่วงเวลา'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
                 <div className="px-5 sm:px-6 py-4 bg-white">
                   <SectionHeader
-                    title={`ตารางเวลาดึงข้อมูลอัตโนมัติ (${schedules.length} รอบ/วัน)`}
-                    subtitle="ระบบจะดึงข้อมูลจากทุกเครื่องสแกนที่เปิดใช้งานและคำนวณเวลาปฏิบัติงานให้อัตโนมัติตามเวลาที่กำหนด"
+                    title={`ตารางเวลาดึงข้อมูลประจำวัน (${schedules.length} รอบ/วัน)`}
+                    subtitle="รอบเวลาคงที่เพิ่มเติมที่ทำงานควบคู่กับการซิงก์ตามช่วงเวลา (Interval Sync)"
                     actions={
                       user.role === 'ADMIN' ? (
                         <button
@@ -2205,39 +2329,44 @@ export function RawScansView({
               </div>
 
               <div className="lg:col-span-2">
-                <select
-                  aria-label="กรองตามหมายเลขเครื่องสแกน"
+                <SearchableComboBox
+                  ariaLabel="กรองตามหมายเลขเครื่องสแกน"
                   value={machineFilter}
-                  onChange={(e) => {
-                    setMachineFilter(e.target.value);
+                  onChange={(val) => {
+                    setMachineFilter(val);
                     setPage(1);
                   }}
-                  className="ent-input w-full"
-                >
-                  <option value="">ทุกเครื่องสแกน</option>
-                  {devices.map((d: any) => (
-                    <option key={d.id} value={String(d.machine_no)}>
-                      เครื่อง #{d.machine_no} ({d.device_name})
-                    </option>
-                  ))}
-                </select>
+                  placeholder="ทุกเครื่องสแกน"
+                  searchPlaceholder="พิมพ์ค้นหาเครื่องสแกน..."
+                  options={[
+                    { value: '', label: 'ทุกเครื่องสแกน' },
+                    ...devices.map((d: any) => ({
+                      value: String(d.machine_no),
+                      label: `เครื่อง #${d.machine_no} (${d.device_name})`,
+                      subLabel: d.location_name,
+                      badge: `#${d.machine_no}`,
+                    })),
+                  ]}
+                />
               </div>
 
               <div className="lg:col-span-2">
-                <select
-                  aria-label="กรองตามสถานะการเชื่อมโยงบุคลากร"
+                <SearchableComboBox
+                  ariaLabel="กรองตามสถานะการเชื่อมโยงบุคลากร"
                   value={mappingState}
-                  onChange={(e) => {
-                    setMappingState(e.target.value);
+                  onChange={(val) => {
+                    setMappingState(val);
                     setPage(1);
                   }}
-                  className="ent-input w-full"
-                >
-                  <option value="">ทุกสถานะการเชื่อมโยง</option>
-                  <option value="MATCHED">เชื่อมโยงบุคลากรสำเร็จ</option>
-                  <option value="UNMATCHED">ยังไม่พบรหัสสแกนในทะเบียน</option>
-                  <option value="CONFLICT">รหัสสแกนซ้ำซ้อน</option>
-                </select>
+                  placeholder="ทุกสถานะการเชื่อมโยง"
+                  searchPlaceholder="พิมพ์ค้นหาสถานะ..."
+                  options={[
+                    { value: '', label: 'ทุกสถานะการเชื่อมโยง' },
+                    { value: 'MATCHED', label: 'เชื่อมโยงบุคลากรสำเร็จ' },
+                    { value: 'UNMATCHED', label: 'ยังไม่พบรหัสสแกนในทะเบียน' },
+                    { value: 'CONFLICT', label: 'รหัสสแกนซ้ำซ้อน' },
+                  ]}
+                />
               </div>
             </div>
 

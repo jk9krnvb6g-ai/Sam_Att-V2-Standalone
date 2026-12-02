@@ -872,7 +872,7 @@ describe('Sam_Att V2 Standalone — Full Verification Matrix (Phase 0 to Phase 6
     assert.equal(dash.status, 200);
     assert.equal(dash.data.kpi.latePeople, 2);
     assert.equal(dash.data.kpi.lateOccurrences, 3);
-    assert.equal(dash.data.kpi.totalLateMinutes, 85);
+    assert.equal(dash.data.kpi.totalLateMinutes, 40);
 
     assert.equal(sanitizeCsvCell('=CMD|\' /C calc\'!A0'), '"\'=CMD|\' /C calc\'!A0"');
     assert.equal(sanitizeCsvCell('+SUM(A1:A10)'), '"\'+SUM(A1:A10)"');

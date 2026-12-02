@@ -2,6 +2,31 @@
 
 ---
 
+## [v2.1.0 — SAM-DEV V1.2] — 2026-12-02 (UAT Improvement & Production Workflow Optimization)
+
+### 1. Searchable ComboBox & UX/UI Simplification (Phases 1 & 3)
+- **Searchable ComboBox มาตรฐานกลาง (`SearchableComboBox.tsx`):** รองรับการพิมพ์ค้นหาบางส่วนทั้งภาษาไทยและภาษาอังกฤษ (ชื่อ, นามสกุล, รหัสบุคลากร `person_id`, รหัสสแกน `fingle_id`, กลุ่มงาน/แผนก, ประเภทบุคลากร, แม่แบบกะการทำงาน, เครื่องสแกน, สถานะการลงเวลา, ประเภทรายงาน และเหตุผลการรับรอง HR) พร้อม Keyboard Navigation (`ArrowDown`, `ArrowUp`, `Enter`, `Escape`), ปุ่มล้างค่า และข้อความ `"ไม่พบข้อมูลที่ค้นหา"`
+- **เมนูหลัก 6 หมวดหมู่ (`Sidebar.tsx`):** จัดระเบียบเมนูเป็น 6 กลุ่มหลักที่เข้าใจง่าย (`ภาพรวม`, `บุคลากร`, `ตารางเวร`, `ตรวจสอบเวลาทำงาน`, `รายงาน`, `ตั้งค่าระบบ`) โดยคงสิทธิ์ RBAC และความสามารถเดิมครบทั้ง 19 หน้าจอ
+- **ลดความซับซ้อนหน้าตรวจสอบเวลาทำงาน (`HrAttendanceView.tsx`) & แดชบอร์ด (`DashboardView.tsx`):**
+  - แยกตัวกรองหลักและปุ่ม `"ตัวกรองขั้นสูง"`, เพิ่มแท็บ `"กำลังปฏิบัติงาน"` คู่กับ `"ต้องตรวจสอบ"`, `"ตรวจสอบแล้ว"` และ `"ทั้งหมด"`
+  - ตารางหลักแสดงเฉพาะคอลัมน์สำคัญสำหรับ HR และย้ายข้อมูลเทคนิค (`เวร #id`, `เวอร์ชัน #record_version`, `#check_in_raw_scan_id`, `#check_out_raw_scan_id`, ประวัติการจับคู่ และตารางเปรียบเทียบนาทีสายจริง vs นาทีผ่อนผัน vs นาทีสายสุทธิ) เข้าสู่ลิ้นชักรายละเอียด (Slide-Over Detail Drawer)
+  - เปลี่ยนชื่อปุ่ม Reprocess เป็น `"คำนวณเวลาใหม่"`
+
+### 2. Net Late Minutes & Deductible Grace Period (Phase 2)
+- **สูตรคำนวณนาทีสายสุทธิ (`matchingEngine.ts` & `processor.ts`):** หักลบเวลาผ่อนผัน (`graceMinutes`) ของกะหรือประเภทบุคลากรออกจากนาทีสายจริง (`actualLateMinutes = MAX(0, checkInMin - evaluatedStartMin)`, `netLateMinutes = MAX(0, actualLateMinutes - graceMinutes)`) เช่น เข้างาน `08:00` ผ่อนผัน `15` นาที สแกน `08:21` คิดสายสุทธิ `6` นาที (สแกน `08:15` = `0` นาที, สแกน `08:16` = `1` นาที)
+- **Single Source of Truth:** ใช้ค่า `attendance.late_minutes` เดียวกันทุกจุดทั้งหน้าแดชบอร์ด, ตรวจสอบเวลาทำงาน, รายงานการมาสาย, ส่งออก Excel/CSV และส่งข้อมูล HOSOffice พร้อมแสดง `lateBreakdown` (`actualLateMinutes`, `graceMinutes`, `netLateMinutes`) ในลิ้นชักรายละเอียด (`GET /attendance/:id/scans`)
+
+### 3. Automatic Scanner Sync (60-Minute Default Interval) & Scoped Auto-Processing (Phases 4, 5 & 6)
+- **ซิงก์เครื่องสแกนอัตโนมัติตามรอบเวลา (`scheduler.ts` & `scanners/routes.ts`):** ค่าเริ่มต้นดึงข้อมูลอัตโนมัติทุก **60 นาที** (ปรับตั้งค่าได้ 30, 60, 120, 240 นาที หรือเปิด/ปิดผ่าน `PUT /scanners/scheduler/config` เก็บใน `attendance_settings`) พร้อมป้องกันการทำงานชนกัน (`scannerSyncMutexLocked`), แยกความล้มเหลวรายเครื่อง และประมวลผลเวลาเข้า-ออกงานเฉพาะบุคลากรและช่วงวันที่ที่ได้รับผลกระทบโดยไม่ทับรายการที่ HR รับรองแล้ว (`VERIFIED_APPROVED`)
+- **คงการซิงก์บุคลากรจาก HOSOffice เป็นแบบ Manual เท่านั้น** ตามมาตรฐานความปลอดภัยของข้อมูลต้นทาง
+
+### 4. Initial Go-Live Mode, Raw Scans Search & HOSOffice Lookup Hardening (Phases 7, 8 & 9)
+- **โหมดขึ้นระบบครั้งแรก (`Initial Go-Live Mode`):** เพิ่ม Endpoint สำหรับผู้ดูแลระบบ (`GET /personnel/go-live/status`, `POST /personnel/go-live/preview`, `POST /personnel/go-live/execute`, `POST /personnel/go-live/complete`) และหน้าต่างจัดการใน `PersonnelView.tsx` เพื่ออนุมัติปรับวันที่มีผลย้อนหลัง (เช่น กรณีจริง `enroll_number = '57'`, `person_id = '3'`, `effective_from = '2026-12-01'` ให้ครอบคลุมสแกนเดือน พ.ย. `2026-11-01`) โดยตรวจสอบรหัสสแกนชนซ้ำ เก็บค่า `original_effective_from` บันทึก Audit Log และล็อกปิดโหมดเมื่อขึ้นระบบเสร็จสิ้น
+- **ค้นหาข้อมูลสแกนต้นฉบับครบทุกสถานะ (`GET /raw-scans`):** ค้นหาด้วยรหัสสแกน (`enroll_number`), รหัสบุคลากร (`person_id`) หรือชื่อ-สกุล (`full_name`) ได้ทั้งรายการที่ `MATCHED` และ `UNMATCHED` พร้อมแสดงสาเหตุภาษาไทยที่ชัดเจน (`BEFORE_EFFECTIVE_FROM`, `AFTER_EFFECTIVE_TO`, `DUPLICATE_MAPPING_CONFLICT`, `NO_FINGERPRINT_MAPPING`)
+- **ปรับปรุงการจับคู่ตารางอ้างอิง HOSOffice (`hr_position`, `hr_department`, `hr_department_sub`):** รองรับรหัสทั้งแบบตัดศูนย์นำหน้า, เติมศูนย์ 2 หลัก และ 3 หลัก พร้อมบันทึกคำเตือนเมื่อตารางอ้างอิงว่างหรืออ่านไม่ได้
+
+---
+
 ## [v2.0.0 — SAM-DEV V1.2] — 2026-11-29 (Windows Production Fix & SAM-DEV V1.2 Compliance)
 
 ### Production Installer & Operational Fixes (Phase A)

@@ -408,7 +408,9 @@ test('TC-10: Late AND Early Checkout simultaneously -> both indicators accuratel
   assert.equal(o.attendanceStatus, 'COMPLETE');
   assert.equal(o.status, 'LATE');
   assert.equal(o.isLate, 1);
-  assert.equal(o.lateMinutes, 25);
+  assert.equal(o.actualLateMinutes, 25);
+  assert.equal(o.graceMinutes, 15);
+  assert.equal(o.lateMinutes, 10);
   assert.equal(o.earlyCheckoutIndicator, 1);
   assert.equal(o.earlyCheckoutMinutes, 30);
   assert.equal(o.secondaryFlags, 'LATE_AND_EARLY_CHECKOUT');
@@ -586,7 +588,8 @@ test('TC-27: Late check-in 3.5 hours after shift start (11:30) still accepted as
   });
   assert.equal(res.outcomes[0].attendanceStatus, 'COMPLETE');
   assert.equal(res.outcomes[0].status, 'LATE');
-  assert.equal(res.outcomes[0].lateMinutes, 210);
+  assert.equal(res.outcomes[0].actualLateMinutes, 210);
+  assert.equal(res.outcomes[0].lateMinutes, 195);
   assert.equal(res.outcomes[0].checkInRawScanId, 1);
   assert.equal(res.outcomes[0].checkOutRawScanId, 2);
 });

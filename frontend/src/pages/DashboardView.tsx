@@ -28,6 +28,7 @@ import {
   SortableHeader,
   TablePaginationBar,
   TableEmptyState,
+  SearchableComboBox,
   type PageSizeOption,
   type MetricStripItem,
 } from '../components/common/SharedComponents.tsx';
@@ -475,33 +476,35 @@ export function DashboardView({
         onCustomToChange={setCustomTo}
         extraFilters={
           <>
-            <select
-              aria-label="กรองตามกลุ่มงานหรือหน่วยงาน"
+            <SearchableComboBox
+              ariaLabel="กรองตามกลุ่มงานหรือหน่วยงาน"
               value={department}
-              onChange={(e) => setDepartment(e.target.value)}
-              className="ent-input w-full sm:w-auto"
-            >
-              <option value="">ทุกกลุ่มงาน / หน่วยงาน</option>
-              {availableDepartments.map((dept) => (
-                <option key={dept} value={dept}>
-                  {dept}
-                </option>
-              ))}
-            </select>
+              onChange={setDepartment}
+              placeholder="ทุกกลุ่มงาน / หน่วยงาน"
+              searchPlaceholder="พิมพ์ค้นหากลุ่มงาน..."
+              className="w-full sm:w-56"
+              options={[
+                { value: '', label: 'ทุกกลุ่มงาน / หน่วยงาน' },
+                ...availableDepartments.map((dept) => ({ value: dept, label: dept })),
+              ]}
+            />
 
-            <select
-              aria-label="กรองตามประเภทบุคลากร"
+            <SearchableComboBox
+              ariaLabel="กรองตามประเภทบุคลากร"
               value={personnelType}
-              onChange={(e) => setPersonnelType(e.target.value)}
-              className="ent-input w-full sm:w-auto"
-            >
-              <option value="">ทุกประเภทบุคลากร</option>
-              {availablePersonnelTypes.map((pt) => (
-                <option key={pt.code} value={pt.code}>
-                  {pt.name}
-                </option>
-              ))}
-            </select>
+              onChange={setPersonnelType}
+              placeholder="ทุกประเภทบุคลากร"
+              searchPlaceholder="พิมพ์ค้นหาประเภทบุคลากร..."
+              className="w-full sm:w-56"
+              options={[
+                { value: '', label: 'ทุกประเภทบุคลากร' },
+                ...availablePersonnelTypes.map((pt) => ({
+                  value: pt.code,
+                  label: pt.name,
+                  badge: pt.code,
+                })),
+              ]}
+            />
 
             <button
               type="button"
@@ -558,22 +561,22 @@ export function DashboardView({
             >
               <div className="space-y-0.5 min-w-0">
                 <div className="text-[12px] font-semibold text-[#8066B5]">
-                  สรุปสถานะวันนี้ ({formatThaiDate(data.todaySummary.workDate)})
+                  สรุปสถานะวันนี้ ({formatThaiDate(data.todaySummary.workDate)}) · ระบบซิงก์และประมวลผลอัตโนมัติทุก 60 นาที
                 </div>
                 <div className="text-[14.5px] font-bold text-[#292638]">
-                  จัดเวรวันนี้ {data.todaySummary.scheduled} เวร · สแกนเข้าแล้ว {data.todaySummary.checkedIn} · กำลังปฏิบัติงาน{' '}
-                  {Number(data.todaySummary.inProgress || 0) + Number(data.todaySummary.lateInProgress || 0)}
+                  มีเวรวันนี้ {data.todaySummary.scheduled} เวร · ลงเวลาปกติ {data.todaySummary.completed} · กำลังปฏิบัติงาน{' '}
+                  {Number(data.todaySummary.inProgress || 0) + Number(data.todaySummary.lateInProgress || 0)} · ออกก่อนเวลา {earlyCheckoutCount}
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-4 text-[13px] font-mono tabular-nums">
                 <span className="text-[#198568] font-semibold">
-                  ครบเข้า–ออก: {data.todaySummary.completed}
+                  HR รับรองแล้ว: {Math.max(0, totalShiftsCount - Number(kpi?.pendingReviewCount || 0))}
                 </span>
-                <span className="text-[#5879BC] font-semibold">
-                  รอสแกนเข้า: {data.todaySummary.awaitingCheckin}
+                <span className="text-[#B87516] font-semibold">
+                  มาสาย: {kpi?.lateOccurrences ?? 0} ครั้ง ({kpi?.totalLateMinutes ?? 0} นาทีสุทธิ)
                 </span>
                 <span className="text-[#C74455] font-semibold">
-                  แจ้งเตือน/ขาดสแกน: {data.todaySummary.missingOrAlert}
+                  รายการที่ต้องตรวจสอบ: {kpi?.pendingReviewCount ?? data.todaySummary.missingOrAlert}
                 </span>
                 {onNavigate && (
                   <button

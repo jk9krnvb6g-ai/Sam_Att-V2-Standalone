@@ -44,6 +44,7 @@ import {
   ConfirmDialog,
   SharedModal,
   RequiredMark,
+  SearchableComboBox,
   type PageSizeOption,
 } from '../components/common/SharedComponents.tsx';
 import { useToast } from '../components/common/ToastContext.tsx';
@@ -88,9 +89,10 @@ export function HrAttendanceView({
   const [customTo, setCustomTo] = useState(initialBkk.monthEndYmd);
 
   const [statusFilter, setStatusFilter] = useState('');
-  const [reviewQueueFilter, setReviewQueueFilter] = useState<'ALL' | 'PENDING' | 'VERIFIED'>(
-    mode === 'review' ? 'PENDING' : 'ALL'
-  );
+  const [reviewQueueFilter, setReviewQueueFilter] = useState<
+    'ALL' | 'PENDING' | 'IN_PROGRESS' | 'VERIFIED'
+  >(mode === 'review' ? 'PENDING' : 'ALL');
+  const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
   const [departmentFilter, setDepartmentFilter] = useState('');
   const [personnelTypeFilter, setPersonnelTypeFilter] = useState('');
   const [search, setSearch] = useState('');
@@ -110,6 +112,7 @@ export function HrAttendanceView({
   const [selectedRow, setSelectedRow] = useState<any | null>(null);
   const [selectedRowScans, setSelectedRowScans] = useState<any[]>([]);
   const [selectedRowHistory, setSelectedRowHistory] = useState<any[]>([]);
+  const [selectedRowLateBreakdown, setSelectedRowLateBreakdown] = useState<any | null>(null);
   const [loadingDrawerScans, setLoadingDrawerScans] = useState(false);
   const [reasonType, setReasonType] = useState('OFFICIAL_DUTY');
   const [noteText, setNoteText] = useState('');
@@ -218,6 +221,7 @@ export function HrAttendanceView({
     if (!selectedRow?.id) {
       setSelectedRowScans([]);
       setSelectedRowHistory([]);
+      setSelectedRowLateBreakdown(null);
       return;
     }
     let cancelled = false;
@@ -227,12 +231,14 @@ export function HrAttendanceView({
         if (!cancelled) {
           setSelectedRowScans(res.scans || []);
           setSelectedRowHistory(res.matchingHistory || []);
+          setSelectedRowLateBreakdown(res.lateBreakdown || null);
         }
       })
       .catch(() => {
         if (!cancelled) {
           setSelectedRowScans([]);
           setSelectedRowHistory([]);
+          setSelectedRowLateBreakdown(null);
         }
       })
       .finally(() => {
@@ -300,6 +306,10 @@ export function HrAttendanceView({
           r.status === 'NEEDS_RE_REVIEW' ||
           !r.review_status
       );
+    } else if (reviewQueueFilter === 'IN_PROGRESS') {
+      list = list.filter(
+        (r) => r.status === 'IN_PROGRESS' || r.status === 'LATE_IN_PROGRESS'
+      );
     } else if (reviewQueueFilter === 'VERIFIED') {
       list = list.filter(
         (r) =>
@@ -321,8 +331,12 @@ export function HrAttendanceView({
       );
     }
     let pending = 0;
+    let inProgress = 0;
     let verified = 0;
     for (const r of base) {
+      if (r.status === 'IN_PROGRESS' || r.status === 'LATE_IN_PROGRESS') {
+        inProgress += 1;
+      }
       if (
         r.review_status === 'VERIFIED_APPROVED' ||
         r.review_status === 'REVIEWED' ||
@@ -334,7 +348,7 @@ export function HrAttendanceView({
         pending += 1;
       }
     }
-    return { all: base.length, pending, verified };
+    return { all: base.length, pending, inProgress, verified };
   }, [items, departmentFilter, personnelTypeFilter]);
 
   const pagedItems = useMemo(() => {
@@ -699,67 +713,7 @@ export function HrAttendanceView({
         onCustomToChange={setCustomTo}
         extraFilters={
           <>
-            <select
-              aria-label="กรองตามสถานะการลงเวลา"
-              value={statusFilter}
-              onChange={(e) => {
-                setStatusFilter(e.target.value);
-                setPage(1);
-              }}
-              className="ent-input w-full sm:w-auto"
-            >
-              <option value="">ทุกสถานะการลงเวลา</option>
-              <option value="NORMAL">ลงเวลาปกติ</option>
-              <option value="IN_PROGRESS">กำลังปฏิบัติงาน (ยังไม่ถึงเวลาออก)</option>
-              <option value="LATE_IN_PROGRESS">เข้าสาย (กำลังปฏิบัติงาน)</option>
-              <option value="LATE">มาสาย</option>
-              <option value="EARLY_CHECKOUT">ออกก่อนเวลา</option>
-              <option value="NO_SCAN">ไม่พบข้อมูลสแกน</option>
-              <option value="MISSING_CHECKIN">ไม่สแกนเข้างาน</option>
-              <option value="MISSING_CHECKOUT">ไม่สแกนออกงาน</option>
-              <option value="NEEDS_RE_REVIEW">ต้องตรวจสอบซ้ำ (หลัง Reprocess)</option>
-              <option value="PENDING_MAPPING">รอเชื่อมโยงรหัสสแกน</option>
-            </select>
-
-            {availableDepartments.length > 0 && (
-              <select
-                aria-label="กรองตามกลุ่มงาน"
-                value={departmentFilter}
-                onChange={(e) => {
-                  setDepartmentFilter(e.target.value);
-                  setPage(1);
-                }}
-                className="ent-input w-full sm:w-auto"
-              >
-                <option value="">ทุกกลุ่มงาน</option>
-                {availableDepartments.map((dept) => (
-                  <option key={dept} value={dept}>
-                    {dept}
-                  </option>
-                ))}
-              </select>
-            )}
-
-            {availablePersonnelTypes.length > 0 && (
-              <select
-                aria-label="กรองตามประเภทบุคลากร"
-                value={personnelTypeFilter}
-                onChange={(e) => {
-                  setPersonnelTypeFilter(e.target.value);
-                  setPage(1);
-                }}
-                className="ent-input w-full sm:w-auto"
-              >
-                <option value="">ทุกประเภทบุคลากร</option>
-                {availablePersonnelTypes.map((pt) => (
-                  <option key={pt} value={pt}>
-                    {pt}
-                  </option>
-                ))}
-              </select>
-            )}
-
-            <div className="relative w-full sm:w-60">
+            <div className="relative w-full sm:w-64">
               <Search
                 className="w-4 h-4 text-[#777287] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
                 aria-hidden="true"
@@ -776,6 +730,80 @@ export function HrAttendanceView({
                 className="ent-input pl-10 pr-4 w-full"
               />
             </div>
+
+            {availableDepartments.length > 0 && (
+              <SearchableComboBox
+                ariaLabel="กรองตามกลุ่มงาน"
+                value={departmentFilter}
+                onChange={(val) => {
+                  setDepartmentFilter(val);
+                  setPage(1);
+                }}
+                placeholder="ทุกกลุ่มงาน"
+                searchPlaceholder="พิมพ์ค้นหากลุ่มงาน..."
+                className="w-full sm:w-52"
+                options={[
+                  { value: '', label: 'ทุกกลุ่มงาน' },
+                  ...availableDepartments.map((dept) => ({ value: dept, label: dept })),
+                ]}
+              />
+            )}
+
+            <SearchableComboBox
+              ariaLabel="กรองตามสถานะการลงเวลา"
+              value={statusFilter}
+              onChange={(val) => {
+                setStatusFilter(val);
+                setPage(1);
+              }}
+              placeholder="ทุกสถานะการลงเวลา"
+              searchPlaceholder="พิมพ์ค้นหาสถานะ..."
+              className="w-full sm:w-56"
+              options={[
+                { value: '', label: 'ทุกสถานะการลงเวลา' },
+                { value: 'NORMAL', label: 'ลงเวลาปกติ' },
+                { value: 'IN_PROGRESS', label: 'กำลังปฏิบัติงาน (ยังไม่ถึงเวลาออก)' },
+                { value: 'LATE_IN_PROGRESS', label: 'เข้าสาย (กำลังปฏิบัติงาน)' },
+                { value: 'LATE', label: 'มาสาย' },
+                { value: 'EARLY_CHECKOUT', label: 'ออกก่อนเวลา' },
+                { value: 'NO_SCAN', label: 'ไม่พบข้อมูลสแกน' },
+                { value: 'MISSING_CHECKIN', label: 'ไม่สแกนเข้างาน' },
+                { value: 'MISSING_CHECKOUT', label: 'ไม่สแกนออกงาน' },
+                { value: 'NEEDS_RE_REVIEW', label: 'ต้องตรวจสอบซ้ำ (หลังคำนวณเวลาใหม่)' },
+                { value: 'PENDING_MAPPING', label: 'รอเชื่อมโยงรหัสสแกน' },
+              ]}
+            />
+
+            <button
+              type="button"
+              onClick={() => setShowAdvancedFilters((v) => !v)}
+              className="ent-btn-secondary w-full sm:w-auto text-[12.5px] px-3"
+            >
+              <span>ตัวกรองขั้นสูง</span>
+              {showAdvancedFilters ? (
+                <ChevronUp className="w-3.5 h-3.5 text-[#777287]" aria-hidden="true" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5 text-[#777287]" aria-hidden="true" />
+              )}
+            </button>
+
+            {showAdvancedFilters && availablePersonnelTypes.length > 0 && (
+              <SearchableComboBox
+                ariaLabel="กรองตามประเภทบุคลากร"
+                value={personnelTypeFilter}
+                onChange={(val) => {
+                  setPersonnelTypeFilter(val);
+                  setPage(1);
+                }}
+                placeholder="ทุกประเภทบุคลากร"
+                searchPlaceholder="พิมพ์ค้นหาประเภทบุคลากร..."
+                className="w-full sm:w-56"
+                options={[
+                  { value: '', label: 'ทุกประเภทบุคลากร' },
+                  ...availablePersonnelTypes.map((pt) => ({ value: pt, label: pt })),
+                ]}
+              />
+            )}
           </>
         }
       />
@@ -834,9 +862,24 @@ export function HrAttendanceView({
             }}
             className={`ent-tab-btn ${reviewQueueFilter === 'PENDING' ? 'ent-tab-btn-active' : ''}`}
           >
-            <span>รอตรวจ / ต้องตรวจซ้ำ</span>
+            <span>ต้องตรวจสอบ</span>
             <span className="font-mono text-[12px] tabular-nums opacity-85">
               ({queueCounts.pending})
+            </span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={reviewQueueFilter === 'IN_PROGRESS'}
+            onClick={() => {
+              setReviewQueueFilter('IN_PROGRESS');
+              setPage(1);
+            }}
+            className={`ent-tab-btn ${reviewQueueFilter === 'IN_PROGRESS' ? 'ent-tab-btn-active' : ''}`}
+          >
+            <span>กำลังปฏิบัติงาน</span>
+            <span className="font-mono text-[12px] tabular-nums opacity-85">
+              ({queueCounts.inProgress})
             </span>
           </button>
           <button
@@ -878,7 +921,7 @@ export function HrAttendanceView({
             className="ent-btn-secondary self-start sm:self-auto"
           >
             <RefreshCw className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
-            <span>คำนวณเวลาซ้ำ (Reprocess)</span>
+            <span>คำนวณเวลาใหม่</span>
             {reprocessExpanded ? (
               <ChevronUp className="w-4 h-4 text-[#777287]" aria-hidden="true" />
             ) : (
@@ -1159,10 +1202,10 @@ export function HrAttendanceView({
                       sortDir={sortDir}
                       onSort={handleSort}
                     />
-                    <th>สแกนเข้า</th>
-                    <th>สแกนออก</th>
+                    <th>เวลาเข้า</th>
+                    <th>เวลาออก</th>
                     <SortableHeader
-                      label="นาทีสาย"
+                      label="นาทีสายสุทธิ"
                       sortKey="late_minutes"
                       activeSortKey={sortKey}
                       sortDir={sortDir}
@@ -1170,7 +1213,7 @@ export function HrAttendanceView({
                       align="right"
                     />
                     <SortableHeader
-                      label="ออกก่อนเวลา"
+                      label="นาทีออกก่อนเวลา"
                       sortKey="early_checkout_minutes"
                       activeSortKey={sortKey}
                       sortDir={sortDir}
@@ -1191,7 +1234,7 @@ export function HrAttendanceView({
                       sortDir={sortDir}
                       onSort={handleSort}
                     />
-                    <th className="text-right">รายละเอียด</th>
+                    <th className="text-right">ตรวจสอบ</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1217,20 +1260,16 @@ export function HrAttendanceView({
                             <div className="font-semibold text-[#292638]">
                               {formatThaiDate(row.work_date)}
                             </div>
-                            <div className="text-[12px] font-mono text-[#777287] tabular-nums mt-0.5">
-                              เวร #{row.id}
-                              {Number(row.is_locked_period || 0) === 1 && (
-                                <span className="ml-1.5 text-[#C74455] font-sans font-semibold">
-                                  (ปิดงวดแล้ว)
-                                </span>
-                              )}
-                            </div>
+                            {Number(row.is_locked_period || 0) === 1 && (
+                              <div className="text-[11.5px] text-[#C74455] font-semibold mt-0.5">
+                                ปิดงวดบัญชีแล้ว
+                              </div>
+                            )}
                           </td>
                           <td>
                             <div className="font-semibold text-[14px] text-[#292638]">{row.full_name}</div>
                             <div className="text-[12px] text-[#777287] mt-0.5">
-                              <span className="font-mono">{row.person_id}</span> · สแกน{' '}
-                              <span className="font-mono">{row.fingle_id || '—'}</span> · {row.department_name}
+                              {row.department_name}
                             </div>
                           </td>
                           <td>
@@ -1241,13 +1280,8 @@ export function HrAttendanceView({
                           </td>
                           <td className="font-mono tabular-nums">
                             {row.check_in_time ? (
-                              <div>
-                                <div className="font-semibold text-[#292638]">
-                                  {row.check_in_time.slice(11, 16)} น.
-                                </div>
-                                <div className="text-[11.5px] text-[#777287]">
-                                  #{row.check_in_raw_scan_id}
-                                </div>
+                              <div className="font-semibold text-[#292638]">
+                                {row.check_in_time.slice(11, 16)} น.
                               </div>
                             ) : (
                               <span className="text-[#C74455] font-sans text-[13px] font-medium">
@@ -1257,13 +1291,8 @@ export function HrAttendanceView({
                           </td>
                           <td className="font-mono tabular-nums">
                             {row.check_out_time ? (
-                              <div>
-                                <div className="font-semibold text-[#292638]">
-                                  {row.check_out_time.slice(11, 16)} น.
-                                </div>
-                                <div className="text-[11.5px] text-[#777287]">
-                                  #{row.check_out_raw_scan_id}
-                                </div>
+                              <div className="font-semibold text-[#292638]">
+                                {row.check_out_time.slice(11, 16)} น.
                               </div>
                             ) : (
                               <span className="text-[#B87516] font-sans text-[13px] font-medium">
@@ -1442,6 +1471,59 @@ export function HrAttendanceView({
                   </div>
                 </div>
               </div>
+
+              {/* Net Late Minutes & Deductible Grace Period Calculation Breakdown */}
+              <div className="p-4 bg-white space-y-2 text-[13px]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold text-[#4E3978]">
+                    รายละเอียดการคำนวณนาทีสายสุทธิ (หักเวลาผ่อนผันตามกะ)
+                  </span>
+                  <span className="text-[11.5px] font-mono text-[#777287]">
+                    เวร #{selectedRow.id} · เวอร์ชัน #{selectedRow.record_version ?? 1}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1">
+                  <div className="p-2.5 rounded-lg bg-[#F8F7FC] border border-[#E8E4EF]">
+                    <div className="text-[11.5px] text-[#777287]">เวลาเริ่มงานที่ประเมิน</div>
+                    <div className="font-mono font-bold text-[#292638] mt-0.5">
+                      {(
+                        selectedRowLateBreakdown?.evaluatedStartTime ||
+                        selectedRow.evaluated_start_time ||
+                        selectedRow.scheduled_start ||
+                        ''
+                      ).slice(11, 16) || '—'}{' '}
+                      น.
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-[#F8F7FC] border border-[#E8E4EF]">
+                    <div className="text-[11.5px] text-[#777287]">สายก่อนหักผ่อนผัน</div>
+                    <div className="font-mono font-bold text-[#292638] mt-0.5">
+                      {selectedRowLateBreakdown?.actualLateMinutes ??
+                        (Number(selectedRow.late_minutes || 0) > 0
+                          ? Number(selectedRow.late_minutes || 0) +
+                            Number(selectedRow.grace_minutes || 0)
+                          : 0)}{' '}
+                      นาที
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-[#F8F7FC] border border-[#E8E4EF]">
+                    <div className="text-[11.5px] text-[#777287]">ระยะเวลาผ่อนผัน</div>
+                    <div className="font-mono font-bold text-[#198568] mt-0.5">
+                      {selectedRowLateBreakdown?.graceMinutes ??
+                        Number(selectedRow.grace_minutes ?? 15)}{' '}
+                      นาที
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-[#F1ECFA] border border-[#8066B5]/30">
+                    <div className="text-[11.5px] font-semibold text-[#4E3978]">นาทีสายสุทธิ</div>
+                    <div className="font-mono font-bold text-[#4E3978] mt-0.5">
+                      {selectedRowLateBreakdown?.netLateMinutes ??
+                        Number(selectedRow.late_minutes || 0)}{' '}
+                      นาที
+                    </div>
+                  </div>
+                </div>
+              </div>
             </div>
 
             {/* Raw Scan Usage Trace (ATT-09: Used vs Extra Unused Scans) */}
@@ -1582,21 +1664,31 @@ export function HrAttendanceView({
                 <label className="ent-label">
                   ประเภทเหตุผลประกอบการตรวจสอบ <RequiredMark />
                 </label>
-                <select
+                <SearchableComboBox
+                  ariaLabel="ประเภทเหตุผลประกอบการตรวจสอบ"
                   value={reasonType}
-                  onChange={(e) => setReasonType(e.target.value)}
-                  className="ent-input w-full"
-                >
-                  <option value="OFFICIAL_DUTY">ไปราชการ / อบรมภายนอก</option>
-                  <option value="ANNUAL_LEAVE">ลาพักผ่อน / ลากิจ / ลาป่วย</option>
-                  <option value="HALF_DAY_LEAVE">ลาครึ่งวัน (เช้า / บ่าย)</option>
-                  <option value="EARLY_CHECKOUT_OFFICIAL">ออกก่อนเวลา (ไปราชการ / ภารกิจหน่วยงาน)</option>
-                  <option value="EARLY_CHECKOUT_EMERGENCY">ออกก่อนเวลา (เหตุฉุกเฉิน / ได้รับอนุญาต)</option>
-                  <option value="FORGOT_CHECKOUT_VERIFIED">
-                    ลืมสแกนออกงาน (มีหลักฐานปฏิบัติงานจริง)
-                  </option>
-                  <option value="SCANNER_ISSUE">เครื่องสแกนขัดข้องชั่วคราว</option>
-                </select>
+                  onChange={setReasonType}
+                  allowClear={false}
+                  searchPlaceholder="พิมพ์ค้นหาประเภทเหตุผล..."
+                  options={[
+                    { value: 'OFFICIAL_DUTY', label: 'ไปราชการ / อบรมภายนอก' },
+                    { value: 'ANNUAL_LEAVE', label: 'ลาพักผ่อน / ลากิจ / ลาป่วย' },
+                    { value: 'HALF_DAY_LEAVE', label: 'ลาครึ่งวัน (เช้า / บ่าย)' },
+                    {
+                      value: 'EARLY_CHECKOUT_OFFICIAL',
+                      label: 'ออกก่อนเวลา (ไปราชการ / ภารกิจหน่วยงาน)',
+                    },
+                    {
+                      value: 'EARLY_CHECKOUT_EMERGENCY',
+                      label: 'ออกก่อนเวลา (เหตุฉุกเฉิน / ได้รับอนุญาต)',
+                    },
+                    {
+                      value: 'FORGOT_CHECKOUT_VERIFIED',
+                      label: 'ลืมสแกนออกงาน (มีหลักฐานปฏิบัติงานจริง)',
+                    },
+                    { value: 'SCANNER_ISSUE', label: 'เครื่องสแกนขัดข้องชั่วคราว' },
+                  ]}
+                />
               </div>
 
               <div>

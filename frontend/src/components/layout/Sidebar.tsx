@@ -63,8 +63,8 @@ interface SidebarNavGroup {
 
 export const SIDEBAR_GROUPS: SidebarNavGroup[] = [
   {
-    id: 'group_dashboard',
-    title: 'หน้าหลัก',
+    id: 'group_overview',
+    title: 'ภาพรวม',
     items: [
       {
         key: 'dashboard',
@@ -80,12 +80,6 @@ export const SIDEBAR_GROUPS: SidebarNavGroup[] = [
         roles: ['RESPONSIBLE_STAFF', 'ADMIN'],
         icon: Briefcase,
       },
-    ],
-  },
-  {
-    id: 'group_my_data',
-    title: 'ข้อมูลของฉัน',
-    items: [
       {
         key: 'myAttendance',
         label: 'เวลาปฏิบัติงานของฉัน',
@@ -96,9 +90,42 @@ export const SIDEBAR_GROUPS: SidebarNavGroup[] = [
     ],
   },
   {
-    id: 'group_hr',
-    title: 'บริหารจัดการบุคลากร',
+    id: 'group_personnel',
+    title: 'บุคลากร',
     items: [
+      {
+        key: 'personnel',
+        label: 'ทะเบียนบุคลากรและรหัสสแกน',
+        subLabel: 'รายชื่อจาก HOSOffice และการจับคู่รหัสสแกน',
+        roles: ['RESPONSIBLE_STAFF', 'ADMIN'],
+        icon: Users,
+      },
+    ],
+  },
+  {
+    id: 'group_shifts',
+    title: 'ตารางเวร',
+    items: [
+      {
+        key: 'shifts',
+        label: 'ตารางเวร กะ และวันหยุด',
+        subLabel: 'ตารางเวร แม่แบบกะ และปฏิทินวันหยุดโรงพยาบาล',
+        roles: ['RESPONSIBLE_STAFF', 'ADMIN'],
+        icon: CalendarDays,
+      },
+    ],
+  },
+  {
+    id: 'group_attendance_review',
+    title: 'ตรวจสอบเวลาทำงาน',
+    items: [
+      {
+        key: 'attendanceReview',
+        label: 'ตรวจสอบเวลาและหมายเหตุ',
+        subLabel: 'รับรองผล HR (เดี่ยว/กลุ่ม) และคำนวณเวลาใหม่',
+        roles: ['RESPONSIBLE_STAFF', 'ADMIN'],
+        icon: UserCheck,
+      },
       {
         key: 'hrAttendance',
         label: 'รายการลงเวลาทั้งหมด',
@@ -107,11 +134,11 @@ export const SIDEBAR_GROUPS: SidebarNavGroup[] = [
         icon: FileBarChart2,
       },
       {
-        key: 'attendanceReview',
-        label: 'ตรวจสอบเวลาและหมายเหตุ',
-        subLabel: 'รับรองผล HR (เดี่ยว/กลุ่ม) และ Reprocess',
+        key: 'rawScans',
+        label: 'ข้อมูลสแกนต้นฉบับ',
+        subLabel: 'ประวัติสแกนลายนิ้วมือต้นฉบับ (Immutable)',
         roles: ['RESPONSIBLE_STAFF', 'ADMIN'],
-        icon: UserCheck,
+        icon: Fingerprint,
       },
       {
         key: 'completeness',
@@ -119,20 +146,6 @@ export const SIDEBAR_GROUPS: SidebarNavGroup[] = [
         subLabel: 'หาเวรที่ขาดบันทึกและเติมข้อมูลอย่างปลอดภัย',
         roles: ['RESPONSIBLE_STAFF', 'ADMIN'],
         icon: Layers,
-      },
-      {
-        key: 'personnel',
-        label: 'ทะเบียนบุคลากร',
-        subLabel: 'รายชื่อจาก HOSOffice และรหัสสแกน',
-        roles: ['RESPONSIBLE_STAFF', 'ADMIN'],
-        icon: Users,
-      },
-      {
-        key: 'shifts',
-        label: 'ตารางเวร กะ และวันหยุด',
-        subLabel: 'ตารางเวร แม่แบบกะ และปฏิทินวันหยุดโรงพยาบาล',
-        roles: ['RESPONSIBLE_STAFF', 'ADMIN'],
-        icon: CalendarDays,
       },
       {
         key: 'monthlyClosing',
@@ -144,28 +157,8 @@ export const SIDEBAR_GROUPS: SidebarNavGroup[] = [
     ],
   },
   {
-    id: 'group_scanners',
-    title: 'เครื่องสแกน',
-    items: [
-      {
-        key: 'scanners',
-        label: 'เครื่องสแกนและการดึงข้อมูล',
-        subLabel: 'ดึงข้อมูลจากเครื่องสแกนและรอบอัตโนมัติ',
-        roles: ['RESPONSIBLE_STAFF', 'ADMIN'],
-        icon: Radio,
-      },
-      {
-        key: 'rawScans',
-        label: 'ข้อมูลสแกนต้นฉบับ',
-        subLabel: 'ประวัติสแกนลายนิ้วมือต้นฉบับ (Immutable)',
-        roles: ['RESPONSIBLE_STAFF', 'ADMIN'],
-        icon: Fingerprint,
-      },
-    ],
-  },
-  {
-    id: 'group_reports_hosoffice',
-    title: 'รายงานและ HOSOffice',
+    id: 'group_reports',
+    title: 'รายงาน',
     items: [
       {
         key: 'reports',
@@ -181,12 +174,33 @@ export const SIDEBAR_GROUPS: SidebarNavGroup[] = [
         roles: ['RESPONSIBLE_STAFF', 'ADMIN'],
         icon: Send,
       },
+      {
+        key: 'workflowGuide',
+        label: 'ผังขั้นตอนการทำงาน',
+        subLabel: 'ภาพรวมลำดับงานและผังขั้นตอนทั้งระบบ',
+        roles: ['GENERAL_USER', 'RESPONSIBLE_STAFF', 'ADMIN'],
+        icon: Workflow,
+      },
+      {
+        key: 'userManual',
+        label: 'คู่มือการใช้งาน',
+        subLabel: 'คู่มือแบบทีละขั้นตอนและคำถามที่พบบ่อย',
+        roles: ['GENERAL_USER', 'RESPONSIBLE_STAFF', 'ADMIN'],
+        icon: BookOpen,
+      },
     ],
   },
   {
-    id: 'group_system',
-    title: 'ระบบและความปลอดภัย',
+    id: 'group_settings',
+    title: 'ตั้งค่าระบบ',
     items: [
+      {
+        key: 'scanners',
+        label: 'เครื่องสแกนและซิงก์อัตโนมัติ',
+        subLabel: 'ดึงข้อมูลจากเครื่องสแกนและตั้งค่ารอบอัตโนมัติ 60 นาที',
+        roles: ['RESPONSIBLE_STAFF', 'ADMIN'],
+        icon: Radio,
+      },
       {
         key: 'adminUsers',
         label: 'ผู้ใช้และสิทธิ์',
@@ -214,26 +228,6 @@ export const SIDEBAR_GROUPS: SidebarNavGroup[] = [
         subLabel: 'ตรวจสอบสถานะและอัปเดตระบบ Sam_Att',
         roles: ['ADMIN'],
         icon: Rocket,
-      },
-    ],
-  },
-  {
-    id: 'group_help',
-    title: 'ช่วยเหลือ',
-    items: [
-      {
-        key: 'workflowGuide',
-        label: 'ผังขั้นตอนการทำงาน',
-        subLabel: 'ภาพรวมลำดับงานและผังขั้นตอนทั้งระบบ',
-        roles: ['GENERAL_USER', 'RESPONSIBLE_STAFF', 'ADMIN'],
-        icon: Workflow,
-      },
-      {
-        key: 'userManual',
-        label: 'คู่มือการใช้งาน',
-        subLabel: 'คู่มือแบบทีละขั้นตอนและคำถามที่พบบ่อย',
-        roles: ['GENERAL_USER', 'RESPONSIBLE_STAFF', 'ADMIN'],
-        icon: BookOpen,
       },
     ],
   },

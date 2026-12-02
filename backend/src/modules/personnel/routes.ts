@@ -234,8 +234,15 @@ function pickField(raw: Record<string, unknown>, candidates: string[], fallback 
 function lookupByCode(map: Map<string, string> | undefined, code: string): string {
   if (!map || !code) return '';
   const trimmed = code.trim();
+  if (!trimmed || trimmed === '-') return '';
   const stripped = trimmed.replace(/^0+/, '') || '0';
-  return map.get(trimmed) || map.get(stripped) || map.get(stripped.padStart(2, '0')) || '';
+  return (
+    map.get(trimmed) ||
+    map.get(stripped) ||
+    map.get(stripped.padStart(2, '0')) ||
+    map.get(stripped.padStart(3, '0')) ||
+    ''
+  );
 }
 
 export function normalizeHosOfficeRow(
@@ -341,7 +348,8 @@ async function loadOptionalLookupTable(
   conn: mysql.Connection,
   tableName: string,
   idCandidates: string[],
-  nameCandidates: string[]
+  nameCandidates: string[],
+  warnings?: string[]
 ): Promise<Map<string, string>> {
   const map = new Map<string, string>();
   try {
@@ -352,13 +360,26 @@ async function loadOptionalLookupTable(
         const nameVal = pickField(r, nameCandidates);
         if (idVal && nameVal) {
           map.set(idVal, nameVal);
-          map.set(idVal.replace(/^0+/, '') || '0', nameVal);
-          map.set(idVal.padStart(2, '0'), nameVal);
+          const stripped = idVal.replace(/^0+/, '') || '0';
+          map.set(stripped, nameVal);
+          map.set(stripped.padStart(2, '0'), nameVal);
+          map.set(stripped.padStart(3, '0'), nameVal);
         }
       }
+      if (rows.length > 0 && map.size === 0 && warnings) {
+        warnings.push(
+          `ตารางอ้างอิง ${tableName} มีข้อมูล ${rows.length} แถว แต่ไม่พบคอลัมน์รหัส/ชื่อที่ตรงกับรูปแบบมาตรฐาน`
+        );
+      }
     }
-  } catch {
-    // Ignore if optional lookup table does not exist or user only has SELECT on hr_person
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code || 'LOOKUP_QUERY_ERROR';
+    const msg = err instanceof Error ? err.message : String(err);
+    const warnMsg = `ไม่สามารถอ่านตารางอ้างอิง HOSOffice ${tableName} (${code}: ${msg})`;
+    console.warn(`[HOSOffice Lookup Warning] ${warnMsg}`);
+    if (warnings) {
+      warnings.push(warnMsg);
+    }
   }
   return map;
 }
@@ -536,12 +557,43 @@ export async function fetchFromHosOfficeReadOnly(
     }
 
     // โหลดตารางอ้างอิง (Lookup Tables) ของ HOSOffice หากมีสิทธิ์อ่าน เพื่อแปลงรหัสตัวเลขเป็นชื่อภาษาไทยจริง
+    const lookupWarnings: string[] = [];
     const [prefixes, departments, departmentSubs, personTypes, positions] = await Promise.all([
-      loadOptionalLookupTable(conn, 'hr_prefix', ['HR_PREFIX_ID', 'PREFIX_ID', 'ID'], ['HR_PREFIX_NAME', 'PREFIX_NAME', 'NAME']),
-      loadOptionalLookupTable(conn, 'hr_department', ['HR_DEPARTMENT_ID', 'DEPARTMENT_ID', 'ID'], ['HR_DEPARTMENT_NAME', 'DEPARTMENT_NAME', 'NAME']),
-      loadOptionalLookupTable(conn, 'hr_department_sub', ['HR_DEPARTMENT_SUB_ID', 'DEPARTMENT_SUB_ID', 'ID'], ['HR_DEPARTMENT_SUB_NAME', 'DEPARTMENT_SUB_NAME', 'NAME']),
-      loadOptionalLookupTable(conn, 'hr_person_type', ['HR_PERSON_TYPE_ID', 'PERSON_TYPE_ID', 'ID'], ['HR_PERSON_TYPE_NAME', 'PERSON_TYPE_NAME', 'NAME']),
-      loadOptionalLookupTable(conn, 'hr_position', ['HR_POSITION_ID', 'POSITION_ID', 'ID'], ['HR_POSITION_NAME', 'POSITION_NAME', 'NAME']),
+      loadOptionalLookupTable(
+        conn,
+        'hr_prefix',
+        ['HR_PREFIX_ID', 'PREFIX_ID', 'ID', 'PREFIX_CODE'],
+        ['HR_PREFIX_NAME', 'PREFIX_NAME', 'NAME', 'TITLE_NAME'],
+        lookupWarnings
+      ),
+      loadOptionalLookupTable(
+        conn,
+        'hr_department',
+        ['HR_DEPARTMENT_ID', 'DEPARTMENT_ID', 'ID', 'DEPT_ID', 'DEPARTMENT_CODE'],
+        ['HR_DEPARTMENT_NAME', 'DEPARTMENT_NAME', 'NAME', 'DEPT_NAME'],
+        lookupWarnings
+      ),
+      loadOptionalLookupTable(
+        conn,
+        'hr_department_sub',
+        ['HR_DEPARTMENT_SUB_ID', 'DEPARTMENT_SUB_ID', 'ID', 'HR_DEPARTMENT_SUB_SUB_ID'],
+        ['HR_DEPARTMENT_SUB_NAME', 'DEPARTMENT_SUB_NAME', 'NAME', 'WORK_GROUP_NAME'],
+        lookupWarnings
+      ),
+      loadOptionalLookupTable(
+        conn,
+        'hr_person_type',
+        ['HR_PERSON_TYPE_ID', 'PERSON_TYPE_ID', 'ID', 'PERSONNEL_TYPE_CODE'],
+        ['HR_PERSON_TYPE_NAME', 'PERSON_TYPE_NAME', 'NAME', 'PERSONNEL_TYPE_NAME'],
+        lookupWarnings
+      ),
+      loadOptionalLookupTable(
+        conn,
+        'hr_position',
+        ['HR_POSITION_ID', 'POSITION_ID', 'ID', 'POSITION_CODE'],
+        ['HR_POSITION_NAME', 'POSITION_NAME', 'NAME', 'POSITION_IN_WORK'],
+        lookupWarnings
+      ),
     ]);
 
     const lookups: HosOfficeLookupDictionaries = {
@@ -1284,6 +1336,531 @@ personnelRouter.post(
         reason,
         mappingResolution,
         reprocessResult,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// ============================================================================
+// PHASE 7 — INITIAL GO-LIVE MODE (RETROACTIVE HISTORICAL MAPPING & ONBOARDING)
+// ============================================================================
+let goLiveExecutionLocked = false;
+
+async function getInitialGoLiveModeSettings(): Promise<{
+  modeStatus: 'AVAILABLE' | 'ACTIVE' | 'COMPLETED';
+  completedAt: string | null;
+  completedBy: string | null;
+}> {
+  const rows = await dbQuery<{
+    setting_key: string;
+    setting_value: string;
+    updated_by: string | null;
+    updated_at: string | null;
+  }>(
+    `SELECT setting_key, setting_value, updated_by, updated_at
+     FROM attendance_settings
+     WHERE setting_key IN ('initial_go_live_mode_status', 'initial_go_live_completed_at', 'initial_go_live_completed_by')`
+  );
+  let modeStatus: 'AVAILABLE' | 'ACTIVE' | 'COMPLETED' = 'AVAILABLE';
+  let completedAt: string | null = null;
+  let completedBy: string | null = null;
+  for (const r of rows) {
+    if (r.setting_key === 'initial_go_live_mode_status') {
+      const val = String(r.setting_value || '').toUpperCase();
+      if (val === 'COMPLETED' || val === 'ACTIVE' || val === 'AVAILABLE') {
+        modeStatus = val;
+      }
+    } else if (r.setting_key === 'initial_go_live_completed_at') {
+      completedAt = r.setting_value || null;
+    } else if (r.setting_key === 'initial_go_live_completed_by') {
+      completedBy = r.setting_value || null;
+    }
+  }
+  return { modeStatus, completedAt, completedBy };
+}
+
+async function upsertAttendanceSetting(
+  key: string,
+  value: string,
+  description: string,
+  actorUsername: string
+): Promise<void> {
+  const existing = await dbQuery<{ setting_key: string }>(
+    'SELECT setting_key FROM attendance_settings WHERE setting_key = ? LIMIT 1',
+    [key]
+  );
+  if (existing.length === 0) {
+    await dbExecute(
+      `INSERT INTO attendance_settings (setting_key, setting_value, description, updated_by)
+       VALUES (?, ?, ?, ?)`,
+      [key, value, description, actorUsername]
+    );
+  } else {
+    await dbExecute(
+      `UPDATE attendance_settings
+       SET setting_value = ?, updated_by = ?, updated_at = CURRENT_TIMESTAMP
+       WHERE setting_key = ?`,
+      [value, actorUsername, key]
+    );
+  }
+}
+
+personnelRouter.get(
+  '/personnel/go-live/status',
+  requireAuth,
+  requireRoles('ADMIN', 'RESPONSIBLE_STAFF'),
+  async (_req, res, next) => {
+    try {
+      const goLiveState = await getInitialGoLiveModeSettings();
+      const mappingHistory = await loadMappingHistoryWithUnmatchedStats();
+      const candidateMappings = mappingHistory.filter(
+        (m) => Number(m.unmatched_before_effective_count || 0) > 0
+      );
+      let earliestHistoricalScanDate: string | null = null;
+      let totalHistoricalUnmatchedScans = 0;
+      for (const m of candidateMappings) {
+        totalHistoricalUnmatchedScans += Number(m.unmatched_before_effective_count || 0);
+        if (
+          m.earliest_unmatched_date &&
+          (!earliestHistoricalScanDate || m.earliest_unmatched_date < earliestHistoricalScanDate)
+        ) {
+          earliestHistoricalScanDate = m.earliest_unmatched_date;
+        }
+      }
+
+      res.json({
+        modeStatus: goLiveState.modeStatus,
+        modeState: goLiveState.modeStatus,
+        completedAt: goLiveState.completedAt,
+        completedBy: goLiveState.completedBy,
+        candidateMappingsCount: candidateMappings.length,
+        totalHistoricalUnmatchedScans,
+        earliestHistoricalScanDate,
+        earliestUnmatchedDate: earliestHistoricalScanDate,
+        suggestedEffectiveFrom: earliestHistoricalScanDate
+          ? `${earliestHistoricalScanDate.slice(0, 7)}-01`
+          : '2026-11-01',
+        candidateMappings,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+personnelRouter.post(
+  '/personnel/go-live/preview',
+  requireAuth,
+  requireRoles('ADMIN'),
+  async (req, res, next) => {
+    try {
+      const proposedEffectiveFrom = String(req.body?.proposedEffectiveFrom || '').trim();
+      if (!isValidYmdDate(proposedEffectiveFrom)) {
+        res.status(400).json({
+          error: 'VALIDATION_ERROR',
+          message: 'กรุณาระบุวันที่มีผลย้อนหลังเริ่มต้น (proposedEffectiveFrom) ในรูปแบบ YYYY-MM-DD ที่ถูกต้อง',
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const rawMappingIds = Array.isArray(req.body?.mappingIds)
+        ? (req.body.mappingIds as unknown[]).map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0)
+        : [];
+      const rawPersonIds = Array.isArray(req.body?.personIds)
+        ? (req.body.personIds as unknown[]).map((id) => String(id).trim()).filter(Boolean)
+        : [];
+
+      const allMappings = await loadMappingHistoryWithUnmatchedStats();
+      const targetMappings = allMappings.filter((m) => {
+        if (rawMappingIds.length > 0) return rawMappingIds.includes(Number(m.id));
+        if (rawPersonIds.length > 0) return rawPersonIds.includes(String(m.person_id).trim());
+        return Number(m.unmatched_before_effective_count || 0) > 0;
+      });
+
+      const items = [];
+      const flatConflicts: Array<{
+        fingleId: string;
+        personId: string;
+        conflictingPersonId: string;
+        conflictingFullName: string | null;
+      }> = [];
+      let totalWillBecomeMatched = 0;
+      let totalAlreadyMatched = 0;
+      let totalBlockedByConflict = 0;
+      let approvableCount = 0;
+      let conflictMappingCount = 0;
+      let earliestAffectedDate: string | null = null;
+      let latestAffectedDate: string | null = null;
+
+      for (const tm of targetMappings) {
+        const analysis = await analyzeRetroactiveMappingImpact(
+          Number(tm.id),
+          proposedEffectiveFrom,
+          tm.effective_to
+        );
+        if (!analysis) continue;
+        items.push(analysis);
+        totalWillBecomeMatched += analysis.willBecomeMatchedCount;
+        totalAlreadyMatched += analysis.alreadyMatchedCount;
+        totalBlockedByConflict += analysis.blockedByConflictCount;
+        if (analysis.canApprove) {
+          approvableCount++;
+        } else {
+          conflictMappingCount++;
+          for (const c of analysis.conflicts) {
+            flatConflicts.push({
+              fingleId: analysis.mapping.fingleId,
+              personId: analysis.mapping.personId,
+              conflictingPersonId: c.personId,
+              conflictingFullName: c.fullName,
+            });
+          }
+        }
+        if (
+          analysis.affectedDateFrom &&
+          (!earliestAffectedDate || analysis.affectedDateFrom < earliestAffectedDate)
+        ) {
+          earliestAffectedDate = analysis.affectedDateFrom;
+        }
+        if (
+          analysis.affectedDateTo &&
+          (!latestAffectedDate || analysis.affectedDateTo > latestAffectedDate)
+        ) {
+          latestAffectedDate = analysis.affectedDateTo;
+        }
+      }
+
+      const canExecute = items.length > 0 && conflictMappingCount === 0;
+      res.json({
+        proposedEffectiveFrom,
+        totalSelectedMappings: items.length,
+        approvableCount,
+        eligibleMappingsCount: approvableCount,
+        conflictMappingCount,
+        conflictCount: conflictMappingCount,
+        totalConflictCount: conflictMappingCount,
+        canApproveAll: canExecute,
+        canExecute,
+        totalWillBecomeMatched,
+        totalWillMatchScans: totalWillBecomeMatched,
+        totalUnmatchedToResolve: totalWillBecomeMatched,
+        totalAlreadyMatched,
+        totalBlockedByConflict,
+        earliestAffectedDate,
+        latestAffectedDate,
+        conflicts: flatConflicts,
+        items,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+personnelRouter.post(
+  '/personnel/go-live/execute',
+  requireAuth,
+  requireRoles('ADMIN'),
+  async (req, res, next) => {
+    try {
+      if (goLiveExecutionLocked) {
+        res.status(409).json({
+          error: 'GO_LIVE_ALREADY_RUNNING',
+          errorCode: 'GO_LIVE_ALREADY_RUNNING',
+          message: 'กำลังประมวลผลโหมดขึ้นระบบครั้งแรกอยู่ กรุณารอสักครู่',
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const goLiveState = await getInitialGoLiveModeSettings();
+      if (goLiveState.modeStatus === 'COMPLETED' && req.body?.allowReopen !== true) {
+        res.status(409).json({
+          error: 'INITIAL_GO_LIVE_MODE_ALREADY_COMPLETED',
+          errorCode: 'GOLIVE_MODE_ALREADY_COMPLETED',
+          message:
+            'โหมดขึ้นระบบครั้งแรก (Initial Go-Live Mode) ถูกปิดและล็อกเข้าสู่โหมดใช้งานปกติแล้ว',
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const proposedEffectiveFrom = String(req.body?.proposedEffectiveFrom || '').trim();
+      const reason = String(
+        req.body?.reason || 'อนุมัติปรับวันที่มีผลย้อนหลังในโหมดขึ้นระบบครั้งแรก (Initial Go-Live Mode)'
+      ).trim();
+      const reprocessAttendance = req.body?.reprocessAttendance !== false;
+
+      if (!isValidYmdDate(proposedEffectiveFrom)) {
+        res.status(400).json({
+          error: 'VALIDATION_ERROR',
+          errorCode: 'VALIDATION_ERROR',
+          message: 'กรุณาระบุวันที่มีผลย้อนหลังเริ่มต้น (proposedEffectiveFrom) ในรูปแบบ YYYY-MM-DD ที่ถูกต้อง',
+          requestId: req.requestId,
+        });
+        return;
+      }
+      if (reason.length < 5) {
+        res.status(400).json({
+          error: 'VALIDATION_ERROR',
+          errorCode: 'VALIDATION_ERROR',
+          message: 'กรุณาระบุเหตุผลการอนุมัติโหมดขึ้นระบบครั้งแรกอย่างน้อย 5 ตัวอักษร',
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const reauth = await verifyActorReauthentication({
+        userId: req.user!.id,
+        username: req.user!.username,
+        role: req.user!.role,
+        ipAddress: req.ip || '127.0.0.1',
+        requestId: req.requestId,
+        operationName: 'INITIAL_GO_LIVE_RETROACTIVE_EXECUTE',
+        targetType: 'FINGERPRINT_MAPPING',
+        targetId: proposedEffectiveFrom,
+        confirmPassword: req.body?.confirmPassword ?? req.body?.adminPassword,
+        impactAcknowledged: req.body?.impactAcknowledged ?? true,
+      });
+
+      if (!reauth.ok) {
+        res.status(reauth.statusCode || 401).json({
+          error: reauth.errorCode,
+          errorCode: reauth.errorCode,
+          message: reauth.message,
+          lockedUntil: reauth.lockedUntil ?? undefined,
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const rawMappingIds = Array.isArray(req.body?.mappingIds)
+        ? (req.body.mappingIds as unknown[]).map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0)
+        : [];
+      const rawPersonIds = Array.isArray(req.body?.personIds)
+        ? (req.body.personIds as unknown[]).map((id) => String(id).trim()).filter(Boolean)
+        : [];
+
+      const allMappings = await loadMappingHistoryWithUnmatchedStats();
+      const targetMappings = allMappings.filter((m) => {
+        if (rawMappingIds.length > 0) return rawMappingIds.includes(Number(m.id));
+        if (rawPersonIds.length > 0) return rawPersonIds.includes(String(m.person_id).trim());
+        return (
+          Number(m.unmatched_before_effective_count || 0) > 0 ||
+          String(m.effective_from || '') > proposedEffectiveFrom
+        );
+      });
+
+      goLiveExecutionLocked = true;
+      try {
+        const analyses = [];
+        const blockedItems = [];
+        for (const tm of targetMappings) {
+          const analysis = await analyzeRetroactiveMappingImpact(
+            Number(tm.id),
+            proposedEffectiveFrom,
+            tm.effective_to
+          );
+          if (!analysis) continue;
+          if (!analysis.canApprove) {
+            blockedItems.push(analysis);
+          } else {
+            analyses.push(analysis);
+          }
+        }
+
+        if (blockedItems.length > 0) {
+          res.status(409).json({
+            error: 'HISTORICAL_MAPPING_CONFLICT',
+            errorCode: 'HISTORICAL_MAPPING_CONFLICT',
+            message: `พบรหัสสแกนซ้ำซ้อนหรือทับซ้อนช่วงเวลากับบุคลากรท่านอื่นจำนวน ${blockedItems.length} รายการ ระบบระงับการอนุมัติเพื่อป้องกันการจับคู่ผิดคน`,
+            blockedItems,
+            requestId: req.requestId,
+          });
+          return;
+        }
+
+        const bkkToday = getCurrentBangkokDateParts().todayYmd;
+        const approvedItems = [];
+        let totalMatchedScans = 0;
+        let totalNewlyMatchedScans = 0;
+
+        for (const analysis of analyses) {
+          // Only update effective_from if proposedEffectiveFrom is earlier than or equal to currentEffectiveFrom
+          const nextEffFrom =
+            proposedEffectiveFrom < analysis.mapping.currentEffectiveFrom
+              ? proposedEffectiveFrom
+              : analysis.mapping.currentEffectiveFrom;
+
+          await dbExecute(
+            `UPDATE fingerprint_mappings
+             SET original_effective_from = COALESCE(original_effective_from, effective_from),
+                 effective_from = ?,
+                 retroactive_adjusted_by = ?,
+                 retroactive_adjusted_at = CURRENT_TIMESTAMP,
+                 retroactive_reason = ?
+             WHERE id = ?`,
+            [nextEffFrom, req.user!.username, reason, analysis.mapping.id]
+          );
+
+          const resolveFrom =
+            analysis.impactSummary.earliestScanDate &&
+            analysis.impactSummary.earliestScanDate < nextEffFrom
+              ? analysis.impactSummary.earliestScanDate
+              : nextEffFrom;
+          const resolveTo =
+            analysis.impactSummary.latestScanDate &&
+            analysis.impactSummary.latestScanDate > bkkToday
+              ? analysis.impactSummary.latestScanDate
+              : bkkToday;
+
+          const mappingResolution = await resolveRawScanPersonnelMappings(resolveFrom, resolveTo, {
+            fingleId: analysis.mapping.fingleId,
+          });
+          totalMatchedScans += mappingResolution.matchedCount;
+          totalNewlyMatchedScans += mappingResolution.newlyMatched;
+
+          let reprocessResult: unknown = null;
+          const reprocessFromDate =
+            analysis.impactSummary.affectedDateFrom ||
+            analysis.impactSummary.earliestScanDate ||
+            nextEffFrom;
+          const reprocessToDate =
+            analysis.impactSummary.affectedDateTo ||
+            analysis.impactSummary.latestScanDate ||
+            bkkToday;
+
+          if (reprocessAttendance && reprocessFromDate && reprocessToDate) {
+            reprocessResult = await reprocessAttendanceRange({
+              dateFrom: addDaysYmd(reprocessFromDate, -1),
+              dateTo: reprocessToDate,
+              personId: analysis.mapping.personId,
+              actorUsername: req.user!.username,
+              actorRole: req.user!.role,
+              requestId: req.requestId,
+              ipAddress: req.ip || '127.0.0.1',
+            });
+          }
+
+          approvedItems.push({
+            mappingId: analysis.mapping.id,
+            personId: analysis.mapping.personId,
+            fullName: analysis.mapping.fullName,
+            fingleId: analysis.mapping.fingleId,
+            originalEffectiveFrom: analysis.mapping.originalEffectiveFrom,
+            previousEffectiveFrom: analysis.mapping.currentEffectiveFrom,
+            newEffectiveFrom: nextEffFrom,
+            mappingResolution,
+            reprocessResult,
+          });
+        }
+
+        await upsertAttendanceSetting(
+          'initial_go_live_mode_status',
+          'ACTIVE',
+          'สถานะโหมดขึ้นระบบครั้งแรก (AVAILABLE | ACTIVE | COMPLETED)',
+          req.user!.username
+        );
+
+        await writeAuditLog({
+          requestId: req.requestId,
+          actorUsername: req.user!.username,
+          actorRole: req.user!.role,
+          ipAddress: req.ip || '127.0.0.1',
+          action: 'INITIAL_GO_LIVE_RETROACTIVE_EXECUTED',
+          targetType: 'FINGERPRINT_MAPPING',
+          targetId: proposedEffectiveFrom,
+          result: 'SUCCESS',
+          detail: {
+            proposedEffectiveFrom,
+            reason,
+            approvedMappingsCount: approvedItems.length,
+            totalMatchedScans,
+            totalNewlyMatchedScans,
+            approvedItems: approvedItems.map((it) => ({
+              mappingId: it.mappingId,
+              personId: it.personId,
+              fingleId: it.fingleId,
+              originalEffectiveFrom: it.originalEffectiveFrom,
+              newEffectiveFrom: it.newEffectiveFrom,
+            })),
+          },
+        });
+
+        res.json({
+          status: 'EXECUTED',
+          proposedEffectiveFrom,
+          reason,
+          approvedMappingsCount: approvedItems.length,
+          updatedMappingsCount: approvedItems.length,
+          totalMatchedScans,
+          totalResolvedScans: totalNewlyMatchedScans,
+          mappingResolution: {
+            newlyMatched: totalNewlyMatchedScans,
+            matchedCount: totalMatchedScans,
+          },
+          approvedItems,
+        });
+      } finally {
+        goLiveExecutionLocked = false;
+      }
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+personnelRouter.post(
+  '/personnel/go-live/complete',
+  requireAuth,
+  requireRoles('ADMIN'),
+  async (req, res, next) => {
+    try {
+      const completedAt = getCurrentBangkokDateParts().nowDateTimeBkk;
+      await upsertAttendanceSetting(
+        'initial_go_live_mode_status',
+        'COMPLETED',
+        'สถานะโหมดขึ้นระบบครั้งแรก (AVAILABLE | ACTIVE | COMPLETED)',
+        req.user!.username
+      );
+      await upsertAttendanceSetting(
+        'initial_go_live_completed_at',
+        completedAt,
+        'วันเวลาที่ปิดโหมดขึ้นระบบครั้งแรกเข้าสู่โหมดใช้งานปกติ',
+        req.user!.username
+      );
+      await upsertAttendanceSetting(
+        'initial_go_live_completed_by',
+        req.user!.username,
+        'ผู้ดูแลระบบที่ยืนยันปิดโหมดขึ้นระบบครั้งแรก',
+        req.user!.username
+      );
+
+      await writeAuditLog({
+        requestId: req.requestId,
+        actorUsername: req.user!.username,
+        actorRole: req.user!.role,
+        ipAddress: req.ip || '127.0.0.1',
+        action: 'INITIAL_GO_LIVE_MODE_COMPLETED',
+        targetType: 'ATTENDANCE_SETTINGS',
+        targetId: 'initial_go_live_mode_status',
+        result: 'SUCCESS',
+        detail: {
+          modeStatus: 'COMPLETED',
+          completedAt,
+          completedBy: req.user!.username,
+        },
+      });
+
+      res.json({
+        status: 'COMPLETED',
+        modeStatus: 'COMPLETED',
+        modeState: 'COMPLETED',
+        completedAt,
+        completedBy: req.user!.username,
       });
     } catch (err) {
       next(err);

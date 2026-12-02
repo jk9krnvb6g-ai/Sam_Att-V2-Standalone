@@ -27,6 +27,7 @@ import {
   ProgressDialog,
   SharedModal,
   RequiredMark,
+  SearchableComboBox,
   type PageSizeOption,
 } from '../components/common/SharedComponents.tsx';
 import { useToast } from '../components/common/ToastContext.tsx';
@@ -47,6 +48,7 @@ export function PersonnelView({
 }) {
   const [search, setSearch] = useState('');
   const [mappingStatus, setMappingStatus] = useState('');
+  const [departmentFilter, setDepartmentFilter] = useState('');
   const [tab, setTab] = useState<'list' | 'issues' | 'syncHistory'>('list');
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
@@ -97,6 +99,21 @@ export function PersonnelView({
   const [retroSubmitting, setRetroSubmitting] = useState(false);
   const [retroError, setRetroError] = useState<string | null>(null);
 
+  // ADMIN-only Initial Go-Live Mode state (PHASE 7)
+  const [goLiveStatus, setGoLiveStatus] = useState<any | null>(null);
+  const [goLiveModalOpen, setGoLiveModalOpen] = useState(false);
+  const [goLiveStartDate, setGoLiveStartDate] = useState('2026-11-01');
+  const [goLivePreview, setGoLivePreview] = useState<any | null>(null);
+  const [goLivePreviewLoading, setGoLivePreviewLoading] = useState(false);
+  const [goLiveReason, setGoLiveReason] = useState(
+    'ขึ้นระบบใหม่ครั้งแรก: ปรับวันที่มีผลเริ่มต้นให้ครอบคลุมข้อมูลสแกนย้อนหลัง'
+  );
+  const [goLivePassword, setGoLivePassword] = useState('');
+  const [goLiveAck, setGoLiveAck] = useState(false);
+  const [goLiveSubmitting, setGoLiveSubmitting] = useState(false);
+  const [goLiveCompleting, setGoLiveCompleting] = useState(false);
+  const [goLiveError, setGoLiveError] = useState<string | null>(null);
+
   const loadPersonnel = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -105,13 +122,22 @@ export function PersonnelView({
         ...(search ? { search } : {}),
         ...(mappingStatus ? { mappingStatus } : {}),
       });
-      const [listRes, issuesRes] = await Promise.all([
+      const [listRes, issuesRes, goLiveRes] = await Promise.all([
         apiRequest(`/personnel?${qs.toString()}`),
         apiRequest('/personnel/mapping-issues'),
+        userRole === 'ADMIN'
+          ? apiRequest('/personnel/go-live/status').catch(() => null)
+          : Promise.resolve(null),
       ]);
       setItems(listRes.items || []);
       setSyncLogs(listRes.syncLogs || []);
       setIssuesData(issuesRes);
+      if (goLiveRes) {
+        setGoLiveStatus(goLiveRes);
+        if (goLiveRes.earliestUnmatchedDate) {
+          setGoLiveStartDate(goLiveRes.earliestUnmatchedDate);
+        }
+      }
     } catch (err) {
       if (err instanceof ApiClientError) {
         setError({ code: err.code, message: err.message });
@@ -121,7 +147,7 @@ export function PersonnelView({
     } finally {
       setLoading(false);
     }
-  }, [search, mappingStatus]);
+  }, [search, mappingStatus, userRole]);
 
   useEffect(() => {
     loadPersonnel();
@@ -369,7 +395,120 @@ export function PersonnelView({
     }
   }
 
-  const sortedItems = [...items].sort((a, b) => {
+  async function handlePreviewGoLive() {
+    if (!goLiveStartDate) return;
+    setGoLivePreviewLoading(true);
+    setGoLiveError(null);
+    setGoLivePreview(null);
+    try {
+      const res = await apiRequest('/personnel/go-live/preview', {
+        method: 'POST',
+        body: JSON.stringify({
+          proposedEffectiveFrom: goLiveStartDate,
+        }),
+      });
+      setGoLivePreview(res);
+    } catch (err) {
+      setGoLiveError(
+        err instanceof ApiClientError
+          ? err.message
+          : 'ไม่สามารถจำลองผลกระทบโหมดขึ้นระบบครั้งแรกได้'
+      );
+    } finally {
+      setGoLivePreviewLoading(false);
+    }
+  }
+
+  async function handleExecuteGoLive(e: React.FormEvent) {
+    e.preventDefault();
+    if (!goLivePreview?.canExecute) return;
+    if (goLiveReason.trim().length < 5) {
+      setGoLiveError('กรุณาระบุเหตุผลการเปิดใช้งานย้อนหลังอย่างน้อย 5 ตัวอักษร');
+      return;
+    }
+    if (!goLiveAck) {
+      setGoLiveError('กรุณาทำเครื่องหมายรับทราบผลกระทบก่อนดำเนินการ');
+      return;
+    }
+    if (!goLivePassword.trim()) {
+      setGoLiveError('กรุณากรอกรหัสผ่านผู้ดูแลระบบปัจจุบัน');
+      return;
+    }
+    const pwd = goLivePassword;
+    setGoLivePassword('');
+    setGoLiveSubmitting(true);
+    setGoLiveError(null);
+    try {
+      const res = await apiRequest('/personnel/go-live/execute', {
+        method: 'POST',
+        body: JSON.stringify({
+          proposedEffectiveFrom: goLiveStartDate,
+          reason: goLiveReason.trim(),
+          reprocessAttendance: true,
+          impactAcknowledged: true,
+          confirmPassword: pwd,
+        }),
+      });
+      const newlyMatched = Number(res.mappingResolution?.newlyMatched || 0);
+      const processed = Number(res.reprocess?.processedCount || 0);
+      const msg = `ดำเนินการโหมดขึ้นระบบครั้งแรกสำเร็จ (ตั้งแต่วันที่ ${formatThaiDate(goLiveStartDate)}): ปรับวันที่มีผล ${res.updatedMappingsCount} รายการ · จับคู่สแกนย้อนหลังเพิ่ม ${newlyMatched} รายการ${processed > 0 ? ` · คำนวณเวลาปฏิบัติงานใหม่ ${processed} เวร` : ''}`;
+      setSyncNotice(msg);
+      toast.showSuccess('จับคู่ข้อมูลย้อนหลังสำหรับขึ้นระบบครั้งแรกสำเร็จ', msg);
+      setGoLiveModalOpen(false);
+      setGoLivePreview(null);
+      setGoLiveAck(false);
+      await loadPersonnel();
+    } catch (err) {
+      setGoLiveError(
+        err instanceof ApiClientError
+          ? err.message
+          : 'ไม่สามารถดำเนินการโหมดขึ้นระบบครั้งแรกได้'
+      );
+    } finally {
+      setGoLiveSubmitting(false);
+    }
+  }
+
+  async function handleCompleteGoLiveMode() {
+    setGoLiveCompleting(true);
+    setError(null);
+    try {
+      await apiRequest('/personnel/go-live/complete', {
+        method: 'POST',
+        body: JSON.stringify({
+          reason: 'ยืนยันปิดโหมดขึ้นระบบครั้งแรกและเข้าสู่โหมดใช้งานปกติ (Normal Operation Mode)',
+        }),
+      });
+      const msg = 'ปิดโหมดขึ้นระบบครั้งแรกเรียบร้อยแล้ว ระบบเข้าสู่โหมดควบคุมวันที่มีผลตามปกติ';
+      setSyncNotice(msg);
+      toast.showSuccess('ปิดโหมดขึ้นระบบครั้งแรกแล้ว', msg);
+      await loadPersonnel();
+    } catch (err) {
+      const msg =
+        err instanceof ApiClientError
+          ? err.message
+          : 'ไม่สามารถปิดโหมดขึ้นระบบครั้งแรกได้';
+      setError({ code: err instanceof ApiClientError ? err.code : undefined, message: msg });
+      toast.showError('ปิดโหมดขึ้นระบบไม่สำเร็จ', msg);
+    } finally {
+      setGoLiveCompleting(false);
+    }
+  }
+
+  const availableDepartments = useMemo(() => {
+    const set = new Set<string>();
+    items.forEach((p) => {
+      if (p.department_name) set.add(String(p.department_name));
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'th'));
+  }, [items]);
+
+  const filteredByDeptItems = useMemo(() => {
+    if (!departmentFilter) return items;
+    return items.filter((p) => String(p.department_name || '') === departmentFilter);
+  }, [items, departmentFilter]);
+
+  const sortedItems = [...filteredByDeptItems].sort((a, b) => {
     const valA = a[sortKey];
     const valB = b[sortKey];
     return sortDir === 'ASC'
@@ -519,20 +658,40 @@ export function PersonnelView({
               className="ent-input pl-10 pr-4 w-full"
             />
           </div>
-          <select
-            aria-label="กรองตามสถานะการจับคู่รหัสสแกน"
+          {availableDepartments.length > 0 && (
+            <SearchableComboBox
+              ariaLabel="กรองตามกลุ่มงาน"
+              value={departmentFilter}
+              onChange={(val) => {
+                setDepartmentFilter(val);
+                setPage(1);
+              }}
+              placeholder="ทุกกลุ่มงาน / หน่วยงาน"
+              searchPlaceholder="พิมพ์ค้นหากลุ่มงาน..."
+              className="w-full sm:w-56"
+              options={[
+                { value: '', label: 'ทุกกลุ่มงาน / หน่วยงาน' },
+                ...availableDepartments.map((dept) => ({ value: dept, label: dept })),
+              ]}
+            />
+          )}
+          <SearchableComboBox
+            ariaLabel="กรองตามสถานะการจับคู่รหัสสแกน"
             value={mappingStatus}
-            onChange={(e) => {
-              setMappingStatus(e.target.value);
+            onChange={(val) => {
+              setMappingStatus(val);
               setPage(1);
             }}
-            className="ent-input w-full sm:w-64"
-          >
-            <option value="">ทุกสถานะรหัสสแกน</option>
-            <option value="VALID">พร้อมใช้งาน (เชื่อมโยงสมบูรณ์)</option>
-            <option value="EMPTY_FINGLE_ID">ยังไม่มีรหัสสแกนลายนิ้วมือ</option>
-            <option value="DUPLICATE_FINGLE_ID">รหัสสแกนซ้ำซ้อนกัน</option>
-          </select>
+            placeholder="ทุกสถานะรหัสสแกน"
+            searchPlaceholder="พิมพ์ค้นหาสถานะ..."
+            className="w-full sm:w-64"
+            options={[
+              { value: '', label: 'ทุกสถานะรหัสสแกน' },
+              { value: 'VALID', label: 'พร้อมใช้งาน (เชื่อมโยงสมบูรณ์)' },
+              { value: 'EMPTY_FINGLE_ID', label: 'ยังไม่มีรหัสสแกนลายนิ้วมือ' },
+              { value: 'DUPLICATE_FINGLE_ID', label: 'รหัสสแกนซ้ำซ้อนกัน' },
+            ]}
+          />
         </FilterBar>
       )}
 
@@ -718,6 +877,72 @@ export function PersonnelView({
         </div>
       ) : tab === 'issues' ? (
         <div className="space-y-6">
+          {/* PHASE 7: Admin-Only Initial Go-Live Mode Panel */}
+          {userRole === 'ADMIN' && goLiveStatus && (
+            <div className="his-surface p-5 border-[#8066B5]/35 bg-[#F1ECFA]/60 space-y-3">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[12px] font-bold uppercase tracking-wider text-[#4E3978]">
+                      โหมดขึ้นระบบครั้งแรก (Initial Go-Live Mode · เฉพาะ Admin)
+                    </span>
+                    <StatusBadge
+                      tone={goLiveStatus.modeState === 'COMPLETED' ? 'success' : 'brand'}
+                      compact
+                    >
+                      {goLiveStatus.modeState === 'COMPLETED'
+                        ? 'ปิดโหมดขึ้นระบบแล้ว (Normal Operation)'
+                        : 'พร้อมปรับวันที่มีผลย้อนหลัง'}
+                    </StatusBadge>
+                  </div>
+                  <h2 className="text-[15.5px] font-bold text-[#292638]">
+                    จับคู่ข้อมูลสแกนย้อนหลังสำหรับบุคลากรที่มีวันเริ่มต้นมีผล (effective_from) หลังวันสแกนจริง
+                  </h2>
+                  <p className="text-[13px] text-[#777287]">
+                    พบข้อมูลสแกนค้างก่อนวันที่มีผลเริ่มต้น{' '}
+                    <strong className="text-[#C74455]">
+                      {goLiveStatus.totalUnmatchedBeforeEffective ?? 0} รายการ
+                    </strong>{' '}
+                    ({goLiveStatus.affectedPersonnelCount ?? 0} คน)
+                    {goLiveStatus.earliestUnmatchedDate
+                      ? ` · สแกนย้อนหลังเก่าสุดวันที่ ${formatThaiDate(goLiveStatus.earliestUnmatchedDate)}`
+                      : ''}{' '}
+                    — ระบบจะตรวจสอบรหัสซ้ำซ้อน เก็บค่าเดิมไว้ในประวัติ และคำนวณเวลาปฏิบัติงานใหม่โดยไม่แก้ไข raw_scans
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {goLiveStatus.modeState !== 'COMPLETED' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setGoLiveError(null);
+                          setGoLivePreview(null);
+                          setGoLiveModalOpen(true);
+                        }}
+                        className="ent-btn-primary h-9 px-4 text-[13px]"
+                      >
+                        <History className="w-4 h-4" />
+                        <span>เปิดโหมดจับคู่ข้อมูลย้อนหลัง (Go-Live)</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={goLiveCompleting}
+                        onClick={handleCompleteGoLiveMode}
+                        className="ent-btn-secondary h-9 px-3 text-[12.5px]"
+                      >
+                        <CheckCircle2 className="w-4 h-4 text-[#198568]" />
+                        <span>
+                          {goLiveCompleting ? 'กำลังปิดโหมด...' : 'ยืนยันเสร็จสิ้นการขึ้นระบบ'}
+                        </span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
           <div className="his-surface overflow-hidden">
             <div className="px-5 py-4 border-b border-[#E8E4EF] bg-[#F8F7FC] flex flex-wrap items-center justify-between gap-3">
               <div>
@@ -1235,6 +1460,175 @@ export function PersonnelView({
               )}
             </div>
           )}
+        </SharedModal>
+      )}
+
+      {/* ADMIN-only Initial Go-Live Batch Retroactive Onboarding Modal (PHASE 7) */}
+      {userRole === 'ADMIN' && (
+        <SharedModal
+          open={goLiveModalOpen}
+          onClose={() => !goLiveSubmitting && setGoLiveModalOpen(false)}
+          kickerText="โหมดขึ้นระบบครั้งแรก (Initial Go-Live Mode · เฉพาะผู้ดูแลระบบ)"
+          title="กำหนดวันเริ่มต้นใช้งานย้อนหลังและจับคู่ข้อมูลสแกนค้าง"
+          subtitle="ระบบจะตรวจสอบความขัดแย้งของรหัสสแกน เก็บวันที่มีผลเดิมไว้ใน original_effective_from จับคู่สแกนย้อนหลัง และคำนวณตารางเวรใหม่โดยอัตโนมัติ"
+          maxWidthClass="max-w-2xl"
+        >
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 items-end">
+              <div>
+                <label htmlFor="golive-start-date" className="ent-label">
+                  วันเริ่มต้นที่มีผลย้อนหลัง (Historical Start Date) <RequiredMark />
+                </label>
+                <input
+                  id="golive-start-date"
+                  type="date"
+                  value={goLiveStartDate}
+                  onChange={(e) => {
+                    setGoLiveStartDate(e.target.value);
+                    setGoLivePreview(null);
+                  }}
+                  className="ent-input w-full font-mono"
+                />
+              </div>
+              <button
+                type="button"
+                disabled={goLivePreviewLoading || !goLiveStartDate}
+                onClick={handlePreviewGoLive}
+                className="ent-btn-secondary h-10"
+              >
+                <ShieldCheck className="w-4 h-4 text-[#8066B5]" />
+                <span>
+                  {goLivePreviewLoading
+                    ? 'กำลังจำลองผลกระทบ...'
+                    : '1. ตรวจสอบผลกระทบและรหัสชนซ้ำ (Preview)'}
+                </span>
+              </button>
+            </div>
+
+            {goLivePreview && (
+              <div className="space-y-4 border-t border-[#E8E4EF] pt-4">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                  <div className="p-3 rounded-lg bg-[#F1ECFA] border border-[#8066B5]/25">
+                    <div className="text-[11.5px] text-[#4E3978]">บุคลากรที่จะปรับวันที่มีผล</div>
+                    <div className="font-mono font-bold text-[18px] text-[#4E3978]">
+                      {goLivePreview.eligibleMappingsCount ?? 0} คน
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-lg bg-[#EEF8F4] border border-[#198568]/20">
+                    <div className="text-[11.5px] text-[#777287]">สแกนย้อนหลังที่จะจับคู่ได้</div>
+                    <div className="font-mono font-bold text-[18px] text-[#198568]">
+                      {goLivePreview.totalWillMatchScans ?? 0} รายการ
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-lg bg-[#FDF2F4] border border-[#C74455]/20">
+                    <div className="text-[11.5px] text-[#777287]">รหัสสแกนชนซ้ำ</div>
+                    <div className="font-mono font-bold text-[18px] text-[#C74455]">
+                      {goLivePreview.conflictCount ?? 0} รายการ
+                    </div>
+                  </div>
+                </div>
+
+                {!goLivePreview.canExecute ? (
+                  <div
+                    role="alert"
+                    className="p-4 rounded-xl bg-[#FDF2F4] border border-[#C74455]/30 text-[13px] text-[#C74455] space-y-1"
+                  >
+                    <div className="font-bold">
+                      ไม่สามารถดำเนินการได้: พบรหัสสแกนชนซ้ำหรือไม่มีรายการที่ต้องปรับย้อนหลัง
+                    </div>
+                    {(goLivePreview.conflicts || []).map((c: any, idx: number) => (
+                      <div key={idx} className="font-mono text-[#292638]">
+                        • FINGLE_ID {c.fingleId}: {c.personId} ชนกับ {c.conflictingPersonId} (
+                        {c.conflictingFullName})
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <form onSubmit={handleExecuteGoLive} className="space-y-3.5">
+                    <div>
+                      <label htmlFor="golive-reason" className="ent-label">
+                        เหตุผลการอนุมัติโหมดขึ้นระบบครั้งแรก <RequiredMark />
+                      </label>
+                      <input
+                        id="golive-reason"
+                        type="text"
+                        required
+                        value={goLiveReason}
+                        onChange={(e) => setGoLiveReason(e.target.value)}
+                        className="ent-input w-full"
+                      />
+                    </div>
+
+                    <label className="flex items-start gap-2.5 p-3 rounded-xl border border-[#D8D1E6] bg-[#F8F7FC] cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={goLiveAck}
+                        onChange={(e) => setGoLiveAck(e.target.checked)}
+                        className="w-4 h-4 mt-0.5 accent-[#8066B5]"
+                      />
+                      <span className="text-[13px] font-medium text-[#292638]">
+                        ข้าพเจ้ารับทราบว่าระบบจะปรับวันที่มีผลเริ่มต้นเป็น {formatThaiDate(goLiveStartDate)}{' '}
+                        จับคู่ข้อมูลสแกนย้อนหลัง และประมวลผลตารางเวรใหม่โดยเก็บบันทึก Audit Log ครบถ้วน
+                      </span>
+                    </label>
+
+                    <div>
+                      <label htmlFor="golive-password" className="ent-label">
+                        รหัสผ่านผู้ดูแลระบบปัจจุบัน <RequiredMark />
+                      </label>
+                      <input
+                        id="golive-password"
+                        type="password"
+                        autoComplete="current-password"
+                        value={goLivePassword}
+                        onChange={(e) => setGoLivePassword(e.target.value)}
+                        placeholder="กรอกรหัสผ่านบัญชี ADMIN..."
+                        className="ent-input w-full"
+                      />
+                    </div>
+
+                    <div className="flex justify-end gap-2 pt-2 border-t border-[#E8E4EF]">
+                      <button
+                        type="button"
+                        disabled={goLiveSubmitting}
+                        onClick={() => setGoLiveModalOpen(false)}
+                        className="ent-btn-secondary"
+                      >
+                        ยกเลิก
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={
+                          goLiveSubmitting ||
+                          goLiveReason.trim().length < 5 ||
+                          !goLiveAck ||
+                          !goLivePassword.trim()
+                        }
+                        className="ent-btn-primary"
+                      >
+                        <Lock className="w-4 h-4" />
+                        <span>
+                          {goLiveSubmitting
+                            ? 'กำลังจับคู่ย้อนหลังและประมวลผล...'
+                            : '2. ยืนยันจับคู่ย้อนหลังและคำนวณเวลาใหม่'}
+                        </span>
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
+            )}
+
+            {goLiveError && (
+              <div
+                role="alert"
+                className="p-3 rounded-lg bg-[#FDF2F4] border border-[#C74455]/25 text-[#C74455] text-[13px] font-medium flex items-start gap-2"
+              >
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{goLiveError}</span>
+              </div>
+            )}
+          </div>
         </SharedModal>
       )}
     </div>
