@@ -67,6 +67,7 @@ $ConfigDir  = Join-Path $SamAttRoot "Config"
 $LogsDir    = Join-Path $SamAttRoot "Logs"
 $ServiceDir = Join-Path $SamAttRoot "Service"
 $CertsDir   = Join-Path $SamAttRoot "Certs"
+$ToolsDir   = Join-Path $SamAttRoot "Tools"
 $EnvFilePath = Join-Path $ConfigDir ".env"
 $CertPath    = Join-Path $CertsDir "server.crt"
 $KeyPath     = Join-Path $CertsDir "server.key"
@@ -446,8 +447,9 @@ try {
         throw "PREFLIGHT_FAILED: Pre-flight checks did not pass. Resolve blockers before continuing."
     }
 
-    # Step 2: Create Isolated Drive D Directory Structure & Apply Least-Privilege NTFS ACLs (FIX A3 & P0-04)
+    # Step 2: Create Isolated Drive D Directory Structure & Apply Least-Privilege NTFS ACLs (FIX A3, P0-04 & SAM-DEV V1.3 Tools ACL)
     Write-StepHeader "2/9" "Creating Standard Directory Structure on Drive D and Applying Least-Privilege NTFS ACLs ($ServiceAccount)..."
+    $DeployToolsDir         = Join-Path $DeploymentsDir "Tools"
     $WorkerDir              = Join-Path $DeploymentsDir "worker"
     $WorkerScriptsDir       = Join-Path $WorkerDir "scripts"
     $StagingDir             = Join-Path $DeploymentsDir "staging"
@@ -462,8 +464,8 @@ try {
     $StateAuditDir          = Join-Path $StateDir "audit"
     $StateWebSubmissionsDir = Join-Path $StateDir "web_submissions"
     $dirsToCreate = @(
-        $SamAttRoot, $AppDir, $ConfigDir, $LogsDir, $ServiceDir, $CertsDir,
-        $BackupDir, $DeploymentsDir, $WorkerDir, $WorkerScriptsDir, $StagingDir,
+        $SamAttRoot, $AppDir, $ConfigDir, $LogsDir, $ServiceDir, $CertsDir, $ToolsDir,
+        $BackupDir, $DeploymentsDir, $DeployToolsDir, $WorkerDir, $WorkerScriptsDir, $StagingDir,
         $RequestsDir, $RequestsPendingDir, $RequestsProcessingDir, $RequestsProcessedDir, $RequestsRejectedDir, $RequestsLedgerDir,
         $StateDir, $StateJobsDir, $StateAuditDir, $StateWebSubmissionsDir
     )
@@ -477,6 +479,8 @@ try {
     Set-RestrictedFileAcl -TargetPath $CertsDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Read"
     Set-RestrictedFileAcl -TargetPath $AppDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Read"
     Set-RestrictedFileAcl -TargetPath $ServiceDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Read"
+    Set-RestrictedFileAcl -TargetPath $ToolsDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Read"
+    Set-RestrictedFileAcl -TargetPath $DeployToolsDir -ExtraAccount "" -IsDirectory -AccessLevel "Read"
     Set-RestrictedFileAcl -TargetPath $LogsDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Modify"
     Set-RestrictedFileAcl -TargetPath $WorkerDir -ExtraAccount "" -IsDirectory -AccessLevel "Read"
     Set-RestrictedFileAcl -TargetPath $RequestsDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Read"
@@ -546,6 +550,7 @@ try {
             "SAM_ATT_LOGS_DIR=$(Format-EnvValueSafe $LogsDir)",
             "SAM_ATT_SERVICE_DIR=$(Format-EnvValueSafe $ServiceDir)",
             "SAM_ATT_CERTS_DIR=$(Format-EnvValueSafe $CertsDir)",
+            "SAM_ATT_TOOLS_DIR=$(Format-EnvValueSafe $ToolsDir)",
             "SAM_ATT_BACKUP_DIR=$(Format-EnvValueSafe $BackupDir)",
             "SAM_ATT_DEPLOYMENTS_DIR=$(Format-EnvValueSafe $DeploymentsDir)",
             "",

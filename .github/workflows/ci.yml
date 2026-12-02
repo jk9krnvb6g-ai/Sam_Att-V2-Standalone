@@ -74,10 +74,23 @@ jobs:
             "Preflight_Sam_Att.ps1",
             "Deploy_Sam_Att.ps1",
             "Update.ps1",
+            "Update_Sam_Att.ps1",
+            "Check_Sam_Att.ps1",
+            "Restart_Sam_Att.ps1",
             "HealthCheck_Sam_Att.ps1",
             "Backup_Sam_Att.ps1",
             "Rollback_Sam_Att.ps1",
             "Uninstall_Sam_Att.ps1",
+            "PowerShell\Install_Sam_Att.ps1",
+            "PowerShell\Update_Sam_Att.ps1",
+            "PowerShell\Deploy_Sam_Att.ps1",
+            "PowerShell\Rollback_Sam_Att.ps1",
+            "PowerShell\Backup_Sam_Att.ps1",
+            "PowerShell\Check_Sam_Att.ps1",
+            "PowerShell\Restart_Sam_Att.ps1",
+            "PowerShell\HealthCheck_Sam_Att.ps1",
+            "PowerShell\Preflight_Sam_Att.ps1",
+            "PowerShell\Uninstall_Sam_Att.ps1",
             "deployment\Deploy_Sam_Att.ps1",
             "scripts\LifecycleLock.ps1",
             "scripts\BootstrapRuntime.ps1",
@@ -195,11 +208,17 @@ jobs:
           Remove-Item -Path (Join-Path $testDeploy "lifecycle.lock") -Force
           Write-Host "[PASS] Atomic Lifecycle Lock Concurrency, Race-Free Stale Recovery, Fail-Closed Corrupt Guard & Ownership verified." -ForegroundColor Green
 
-          # 1. Verify Installer & SAM-DEV V1.2 Worker/Wrapper DryRun make zero disk/lock mutations
+          # 1. Verify Installer & SAM-DEV V1.2/V1.3 Worker/Wrapper DryRun make zero disk/lock mutations
           & .\Install_Sam_Att.ps1 -Mode FreshInstall -SamAttRoot (Join-Path $testRoot "WebApps") -BackupDir $testBackup -DeploymentsDir $testDeploy -FirewallRemoteAddress "10.2.0.0/24" -ConfirmDatabaseTarget -DbPassword "Complex#Pass`$123&456" -NonInteractive -DryRun
           if ($LASTEXITCODE -ne 0) { throw "Install_Sam_Att.ps1 -DryRun failed" }
           & .\Update.ps1 -SamAttRoot (Join-Path $testRoot "WebApps") -BackupRootDir $testBackup -DeploymentsDir $testDeploy -DryRun
           if ($LASTEXITCODE -ne 0) { throw "Update.ps1 -DryRun failed" }
+          & .\Update_Sam_Att.ps1 -SamAttRoot (Join-Path $testRoot "WebApps") -BackupRootDir $testBackup -DeploymentsDir $testDeploy -DryRun
+          if ($LASTEXITCODE -ne 0) { throw "Update_Sam_Att.ps1 -DryRun failed" }
+          & .\Check_Sam_Att.ps1 -SamAttRoot $PWD.Path -BackupDir $testBackup -DeploymentsDir $PWD.Path -DryRun
+          if ($LASTEXITCODE -ne 0) { throw "Check_Sam_Att.ps1 -DryRun failed" }
+          & .\Restart_Sam_Att.ps1 -SamAttRoot (Join-Path $testRoot "WebApps") -DeploymentsDir $testDeploy -DryRun
+          if ($LASTEXITCODE -ne 0) { throw "Restart_Sam_Att.ps1 -DryRun failed" }
           & .\scripts\Stage_Build_Sam_Att.ps1 -SamAttRoot (Join-Path $testRoot "WebApps") -DeploymentsDir $testDeploy -DryRun
           if ($LASTEXITCODE -ne 0) { throw "scripts\Stage_Build_Sam_Att.ps1 -DryRun failed" }
           & .\Deploy_Sam_Att.ps1 -SamAttRoot (Join-Path $testRoot "WebApps") -BackupRootDir $testBackup -DeploymentsDir $testDeploy -DryRun

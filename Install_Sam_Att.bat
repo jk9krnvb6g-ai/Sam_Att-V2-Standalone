@@ -1,42 +1,39 @@
 @echo off
 setlocal EnableExtensions
 
-REM ============================================================================
-REM Sam_Att V2 Standalone - One-Click Windows Server 2025 Installer Entry Point
-REM Target Server : 10.2.0.23 (HTTPS Port 4101)
-REM Service ID    : SamAttV2Standalone (WinSW)
-REM Root Directory: D:\WebApps\Sam_Att
-REM ============================================================================
-
-set "SCRIPT_DIR=%~dp0"
-if "%SCRIPT_DIR:~-1%"=="\" set "SCRIPT_DIR=%SCRIPT_DIR:~0,-1%"
-set "PS_SCRIPT=%SCRIPT_DIR%\Install_Sam_Att.ps1"
-
 echo ============================================================================
-echo  Sam_Att V2 Standalone - Windows Server 2025 One-Click Installer
+echo  Sam_Att V2 Standalone - Windows Server 2025 Production Installer Launcher
+echo  Hospital: Samchuk Hospital (Standard: SAM-DEV V1.3 FINAL EDITION)
+echo  Target Root: D:\WebApps\Sam_Att
+echo  HTTPS Port : 4101
 echo ============================================================================
 
 net session >nul 2>&1
-if not "%errorLevel%"=="0" (
-  echo [ERROR] PREFLIGHT_ADMIN_PRIVILEGE_REQUIRED: Administrator privilege required.
-  echo [HINT]  Please right-click Install_Sam_Att.bat and select "Run as administrator".
-  exit /b 1
+if %errorLevel% neq 0 (
+    echo [ERROR] Administrator privileges are required.
+    echo Please right-click Install_Sam_Att.bat and select "Run as administrator".
+    exit /b 1
 )
+
+set "PS_SCRIPT=%~dp0..\PowerShell\Install_Sam_Att.ps1"
+if not exist "%PS_SCRIPT%" set "PS_SCRIPT=%~dp0PowerShell\Install_Sam_Att.ps1"
+if not exist "%PS_SCRIPT%" set "PS_SCRIPT=%~dp0..\Install_Sam_Att.ps1"
+if not exist "%PS_SCRIPT%" set "PS_SCRIPT=%~dp0Install_Sam_Att.ps1"
 
 if not exist "%PS_SCRIPT%" (
-  echo [ERROR] Installer script not found at "%PS_SCRIPT%"
-  exit /b 1
+    echo [ERROR] Could not locate Install_Sam_Att.ps1
+    exit /b 1
 )
 
-powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%PS_SCRIPT%" %*
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%PS_SCRIPT%" %*
 set "EXIT_CODE=%ERRORLEVEL%"
 
-if not "%EXIT_CODE%"=="0" (
-  echo.
-  echo [FAILED] Installation exited with error code %EXIT_CODE%.
-  exit /b %EXIT_CODE%
+if %EXIT_CODE% neq 0 (
+    echo.
+    echo [FAILED] Install_Sam_Att.ps1 exited with error code %EXIT_CODE%.
+    exit /b %EXIT_CODE%
 )
 
 echo.
-echo [SUCCESS] Sam_Att V2 Standalone installation workflow finished cleanly.
+echo [SUCCESS] Install_Sam_Att.ps1 completed successfully.
 exit /b 0

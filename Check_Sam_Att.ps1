@@ -1,0 +1,284 @@
+<#
+.SYNOPSIS
+    Sam_Att V2 Standalone - Read-Only System Readiness, Commit Policy & Health Verification (SAM-DEV V1.3 FINAL EDITION)
+.DESCRIPTION
+    Strictly Read-Only verification tool invoked by Check_Sam_Att.bat.
+    Performs zero modifications to files, lock files, Windows Services, or MySQL database.
+    Checks and displays:
+    1. Current Installed Release (Version, ReleaseId, Commit SHA from release-manifest.json)
+    2. Approved Release Policy (approved-releases.json) and optional TargetCommit verification
+       (explicitly rejects floating branch/tag names like main, master, latest, HEAD)
+    3. Git Working Tree cleanliness status (read-only git status --porcelain)
+    4. Active Lifecycle Lock status (D:\Deployments\Sam_Att\lifecycle.lock)
+    5. Latest Verified Backup Snapshot & SHA-256 Manifest status (D:\Backups\Sam_Att\last_known_good.json)
+    6. Pre-Flight Readiness Verification (Preflight_Sam_Att.ps1 - Read-Only)
+    7. Live Windows Service, Port 4101 Ownership, HTTPS TLS & Database Readiness (HealthCheck_Sam_Att.ps1)
+#>
+[CmdletBinding()]
+param(
+    [string]$SamAttRoot = "D:\WebApps\Sam_Att",
+    [string]$BackupDir = "D:\Backups\Sam_Att",
+    [string]$DeploymentsDir = "D:\Deployments\Sam_Att",
+    [string]$ServiceName = "SamAttV2Standalone",
+    [string]$HostName = "10.2.0.23",
+    [int]$HttpsPort = 4101,
+    [string]$MysqlHost = "10.1.0.201",
+    [int]$MysqlPort = 3306,
+    [string]$NodeExecutablePath = "",
+    [string]$TargetCommit = "",
+    [switch]$SkipPreflight,
+    [switch]$SkipHealthCheck,
+    [switch]$SkipScannerPing,
+    [switch]$DiagnosticMode,
+    [switch]$DryRun,
+    [switch]$Json
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = "Stop"
+
+$AppDir       = Join-Path $SamAttRoot "App"
+$ConfigDir    = Join-Path $SamAttRoot "Config"
+$LockFilePath = Join-Path $DeploymentsDir "lifecycle.lock"
+$LkgPath      = Join-Path $BackupDir "last_known_good.json"
+
+$toolkitRoot = if (Test-Path -LiteralPath (Join-Path $PSScriptRoot "Preflight_Sam_Att.ps1")) {
+    $PSScriptRoot
+} elseif (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) "Preflight_Sam_Att.ps1")) {
+    Split-Path -Parent $PSScriptRoot
+} else {
+    $AppDir
+}
+
+$activeAppDir = if (Test-Path -LiteralPath (Join-Path $AppDir "package.json")) { $AppDir } else { $toolkitRoot }
+
+# 1. Inspect Current Installed Release & Commit
+$currentVersion   = "unknown"
+$currentCommit    = "unknown"
+$currentReleaseId = "unknown"
+$manifestPath     = Join-Path $activeAppDir "release-manifest.json"
+if (Test-Path -LiteralPath $manifestPath) {
+    try {
+        $mObj = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($mObj.version)   { $currentVersion   = [string]$mObj.version }
+        if ($mObj.commitSha) { $currentCommit    = [string]$mObj.commitSha }
+        if ($mObj.releaseId) { $currentReleaseId = [string]$mObj.releaseId }
+    } catch {}
+}
+if ($currentVersion -eq "unknown") {
+    $pkgPath = Join-Path $activeAppDir "package.json"
+    if (Test-Path -LiteralPath $pkgPath) {
+        try {
+            $pObj = Get-Content -LiteralPath $pkgPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($pObj.version) { $currentVersion = [string]$pObj.version }
+        } catch {}
+    }
+}
+if ($currentCommit -eq "unknown" -and (Test-Path -LiteralPath (Join-Path $activeAppDir ".git"))) {
+    try {
+        $gitSha = (& git -C $activeAppDir rev-parse HEAD 2>$null | Out-String).Trim()
+        if ($LASTEXITCODE -eq 0 -and $gitSha -match '^[0-9a-fA-F]{40}$') {
+            $currentCommit = $gitSha.ToLowerInvariant()
+        }
+    } catch {}
+}
+
+# 2. Inspect Git Working Tree Cleanliness (Read-Only)
+$workingTreeStatus = "NO_GIT_WORKTREE"
+$workingTreeClean  = $true
+if (Test-Path -LiteralPath (Join-Path $activeAppDir ".git")) {
+    try {
+        $porcelain = (& git -C $activeAppDir status --porcelain 2>$null | Out-String).Trim()
+        if ($LASTEXITCODE -eq 0) {
+            if ([string]::IsNullOrWhiteSpace($porcelain)) {
+                $workingTreeStatus = "CLEAN"
+                $workingTreeClean  = $true
+            } else {
+                $workingTreeStatus = "DIRTY"
+                $workingTreeClean  = $false
+            }
+        }
+    } catch {}
+}
+
+# 3. Inspect Approved Release Policy & TargetCommit (SAM-DEV V1.3 Exact Commit Rule)
+$policyPath = if (Test-Path -LiteralPath (Join-Path $DeploymentsDir "approved-releases.json")) {
+    Join-Path $DeploymentsDir "approved-releases.json"
+} elseif (Test-Path -LiteralPath (Join-Path $activeAppDir "approved-releases.json")) {
+    Join-Path $activeAppDir "approved-releases.json"
+} else {
+    Join-Path $toolkitRoot "approved-releases.json"
+}
+
+$approvedCount        = 0
+$autoUpdateEnabled    = $false
+$targetCommitApproved = $null
+$targetReleaseId      = ""
+$policyError          = ""
+
+if (Test-Path -LiteralPath $policyPath) {
+    try {
+        $polObj = Get-Content -LiteralPath $policyPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $autoUpdateEnabled = [bool]$polObj.autoUpdate
+        $relArray = @($polObj.approvedReleases)
+        $approvedCount = $relArray.Count
+        if (-not [string]::IsNullOrWhiteSpace($TargetCommit)) {
+            $trimmedTarget = $TargetCommit.Trim()
+            if ($trimmedTarget -match '^(?i)(main|master|latest|head|prod|production|develop|dev)$') {
+                $targetCommitApproved = $false
+                $policyError = "FLOATING_REF_FORBIDDEN: '$trimmedTarget' is a floating branch/tag reference. SAM-DEV V1.3 requires an exact 40-character approved Git commit SHA."
+            } elseif ($trimmedTarget -notmatch '^[0-9a-fA-F]{40}$') {
+                $targetCommitApproved = $false
+                $policyError = "INVALID_TARGET_COMMIT_FORMAT: '$trimmedTarget' is not a 40-character hexadecimal Git commit SHA."
+            } else {
+                $matched = $relArray | Where-Object { ([string]$_.commitSha).ToLowerInvariant() -eq $trimmedTarget.ToLowerInvariant() } | Select-Object -First 1
+                if ($null -ne $matched) {
+                    $targetCommitApproved = $true
+                    $targetReleaseId = [string]$matched.id
+                } else {
+                    $targetCommitApproved = $false
+                    $policyError = "TARGET_COMMIT_NOT_APPROVED: Commit '$trimmedTarget' is not listed in approved-releases.json."
+                }
+            }
+        }
+    } catch {
+        $policyError = "APPROVED_POLICY_PARSE_ERROR: $($_.Exception.Message)"
+    }
+} else {
+    $policyError = "APPROVED_POLICY_FILE_MISSING: $policyPath not found."
+}
+
+# 4. Inspect Active Lifecycle Lock (Read-Only)
+$lockActive = $false
+$lockDetail = "UNLOCKED"
+if (Test-Path -LiteralPath $LockFilePath) {
+    $lockActive = $true
+    try {
+        $lockObj = Get-Content -LiteralPath $LockFilePath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $lockDetail = "LOCKED (Operation=$($lockObj.operation), LockId=$($lockObj.lockId), PID=$($lockObj.pid), StartedAt=$($lockObj.startedAt))"
+    } catch {
+        $lockDetail = "LOCKED_OR_CORRUPT ($LockFilePath exists)"
+    }
+}
+
+# 5. Inspect Latest Backup Snapshot (Read-Only)
+$latestBackupSnapshot = "NONE"
+if (Test-Path -LiteralPath $LkgPath) {
+    try {
+        $lkgObj = Get-Content -LiteralPath $LkgPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $latestBackupSnapshot = "$($lkgObj.snapshotName) (Commit=$($lkgObj.commitSha), UpdatedAt=$($lkgObj.updatedAt))"
+    } catch {
+        $latestBackupSnapshot = "UNREADABLE ($LkgPath)"
+    }
+}
+
+$preflightPassed = $true
+$healthPassed    = $true
+
+if (-not $Json) {
+    Write-Host "=================================================================" -ForegroundColor Cyan
+    Write-Host " Sam_Att V2 Standalone - System Check & Readiness (SAM-DEV V1.3)" -ForegroundColor Cyan
+    Write-Host " Mode: 100% Read-Only Verification" -ForegroundColor Cyan
+    Write-Host "=================================================================" -ForegroundColor Cyan
+    Write-Host " Current Version       : $currentVersion"
+    Write-Host " Current Release ID    : $currentReleaseId"
+    Write-Host " Current Commit SHA    : $currentCommit"
+    Write-Host " Git Working Tree      : $workingTreeStatus"
+    Write-Host " Approved Policy File  : $policyPath ($approvedCount approved release(s), autoUpdate=$autoUpdateEnabled)"
+    if (-not [string]::IsNullOrWhiteSpace($TargetCommit)) {
+        $tcColor = if ($targetCommitApproved -eq $true) { "Green" } else { "Red" }
+        Write-Host " Target Commit Check   : $TargetCommit -> Approved=$targetCommitApproved $(if ($targetReleaseId) { "($targetReleaseId)" } else { $policyError })" -ForegroundColor $tcColor
+    }
+    Write-Host " Lifecycle Lock Status : $lockDetail"
+    Write-Host " Last Known Good Backup: $latestBackupSnapshot"
+    Write-Host "-----------------------------------------------------------------" -ForegroundColor Cyan
+}
+
+if (-not $DryRun) {
+    if (-not $SkipPreflight) {
+        $preflightScript = Join-Path $toolkitRoot "Preflight_Sam_Att.ps1"
+        if (Test-Path -LiteralPath $preflightScript) {
+            if ($Json) {
+                $pfOut = (& $preflightScript -SamAttRoot $SamAttRoot -BackupDir $BackupDir -DeploymentsDir $DeploymentsDir -NodeExecutablePath $NodeExecutablePath -HttpsPort $HttpsPort -MysqlHost $MysqlHost -MysqlPort $MysqlPort -AllowPortOccupiedBySamAtt -SkipScannerPing:$SkipScannerPing -Json) | Out-String
+                $pfExit = $LASTEXITCODE
+            } else {
+                & $preflightScript -SamAttRoot $SamAttRoot -BackupDir $BackupDir -DeploymentsDir $DeploymentsDir -NodeExecutablePath $NodeExecutablePath -HttpsPort $HttpsPort -MysqlHost $MysqlHost -MysqlPort $MysqlPort -AllowPortOccupiedBySamAtt -SkipScannerPing:$SkipScannerPing
+                $pfExit = $LASTEXITCODE
+            }
+            if ($pfExit -ne 0) { $preflightPassed = $false }
+        }
+    }
+
+    if (-not $SkipHealthCheck) {
+        $healthScript = Join-Path $toolkitRoot "HealthCheck_Sam_Att.ps1"
+        if (Test-Path -LiteralPath $healthScript) {
+            $hcArgs = @{
+                HostName    = $HostName
+                Port        = $HttpsPort
+                ServiceName = $ServiceName
+                AppDir      = $activeAppDir
+            }
+            if ($DiagnosticMode) {
+                $hcArgs["DiagnosticMode"]   = $true
+                $hcArgs["SkipServiceCheck"] = $true
+            }
+            if ($Json) {
+                $hcArgs["Json"] = $true
+                $hcOut = (& $healthScript @hcArgs) | Out-String
+                $hcExit = $LASTEXITCODE
+            } else {
+                & $healthScript @hcArgs
+                $hcExit = $LASTEXITCODE
+            }
+            if ($hcExit -ne 0) { $healthPassed = $false }
+        }
+    }
+}
+
+$overallOk = $preflightPassed -and $healthPassed -and (-not $autoUpdateEnabled) -and ([string]::IsNullOrWhiteSpace($policyError))
+if (-not [string]::IsNullOrWhiteSpace($TargetCommit) -and ($targetCommitApproved -ne $true)) {
+    $overallOk = $false
+}
+
+$summaryObj = [ordered]@{
+    ok                   = $overallOk
+    readOnlyMode         = $true
+    dryRun               = [bool]$DryRun
+    currentVersion       = $currentVersion
+    currentReleaseId     = $currentReleaseId
+    currentCommit        = $currentCommit
+    workingTreeStatus    = $workingTreeStatus
+    workingTreeClean     = $workingTreeClean
+    approvedPolicyPath   = $policyPath
+    approvedReleaseCount = $approvedCount
+    autoUpdateEnabled    = $autoUpdateEnabled
+    targetCommit         = $TargetCommit
+    targetCommitApproved = $targetCommitApproved
+    targetReleaseId      = $targetReleaseId
+    policyError          = $policyError
+    lifecycleLockActive  = $lockActive
+    lifecycleLockDetail  = $lockDetail
+    lastKnownGoodBackup  = $latestBackupSnapshot
+    preflightPassed      = $preflightPassed
+    healthCheckPassed    = $healthPassed
+    databaseTouched      = $false
+    timestamp            = (Get-Date).ToUniversalTime().ToString("o")
+}
+
+if ($Json) {
+    Write-Output ($summaryObj | ConvertTo-Json -Depth 6)
+} else {
+    if (-not [string]::IsNullOrWhiteSpace($policyError)) {
+        Write-Host " [FAIL] Policy/Commit Check: $policyError" -ForegroundColor Red
+    }
+    if ($overallOk) {
+        Write-Host " [PASS] Check_Sam_Att completed (Read-Only). System is ready." -ForegroundColor Green
+    } else {
+        Write-Host " [FAIL] Check_Sam_Att reported one or more readiness/health blockers." -ForegroundColor Red
+    }
+}
+
+if (-not $overallOk) {
+    exit 1
+}
+exit 0

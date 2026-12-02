@@ -10,49 +10,53 @@
 | :--- | :--- |
 | **ชื่อระบบ** | Sam_Att V2 Standalone |
 | **หน่วยงาน** | โรงพยาบาลสามชุก |
-| **เวอร์ชัน** | v2.0.0 (Phase 2 Production Readiness) |
+| **มาตรฐานการพัฒนา** | **SAM-DEV V1.3 FINAL EDITION** (Easy Deployment Kit & UAT Workflow Optimization) |
 | **Windows Server (ใหม่)** | Windows Server 2025 Standard Evaluation (`10.2.0.23`) |
 | **Windows Server (เดิม)** | `10.2.0.13` |
-| **Runtime Mode** | Independent Standalone Node.js Application (ไม่พึ่งพา IIS) |
+| **Runtime Mode** | Independent Standalone Node.js Application (`v26.13.1`, ไม่พึ่งพา IIS) |
 | **Windows Service ID** | `SamAttV2Standalone` (`Sam_Att V2 Standalone` — WinSW, Automatic Delayed Start) |
 | **HTTPS Port** | `4101` |
 | **Frontend URL** | `https://10.2.0.23:4101/Sam_Att/` |
 | **API Base URL** | `https://10.2.0.23:4101/api/Sam_Att/` |
 | **Health Check Endpoints** | `/api/Sam_Att/health`, `/api/Sam_Att/health/live`, `/api/Sam_Att/health/ready`, `/Sam_Att/health` |
-| **MySQL Server** | `10.1.0.201:3306` (Database: `samchuk_attendance_v2`, Engine: `InnoDB`, Charset: `utf8mb4`) |
-| **Scanner Bridge** | `ScannerReader.exe` (.NET Framework 4.8, 32-bit x86, COM ProgID `zkemkeeper.ZKEM.1`) |
+| **MySQL Server** | `10.1.0.201:3306` (Database: `samchuk_attendance_v2`, HOSOffice: `hosoffice`, Read-Only Startup) |
+| **Scanner Bridge** | `ScannerSyncCli.exe` (.NET 10.0 Runtime x86 / 32-bit, Native SDK DLLs) |
 | **Timezone** | `Asia/Bangkok` (UTC+07:00) |
 
 ---
 
-## 2. โครงสร้างโฟลเดอร์มาตรฐานบน Drive D (Production Standard Layout)
+## 2. โครงสร้างโฟลเดอร์มาตรฐานบน Drive D และการจัดระเบียบไฟล์ (SAM-DEV V1.3 Standard Layout)
 
 ```text
 D:\WebApps\Sam_Att\
-├── App\            # Source Code, Production Build (dist/), node_modules, ScannerReader
+├── App\            # Source Code, Production Build (dist/), node_modules, BAT/, PowerShell/, Docs/
 ├── Config\         # Production .env (แยกนอก Git Working Tree เพื่อความปลอดภัยในการ Deploy)
 ├── Logs\           # application.log, error.log, scanner.log, security-audit.log, deployment.log, service logs
 ├── Service\        # SamAttV2Standalone.exe (WinSW) และ SamAttV2Standalone.xml
-└── Certs\          # cert.pem, key.pem, ca.pem (HTTPS TLS Certificate & Private Key)
+├── Certs\          # server.crt, server.key (HTTPS TLS Certificate & Private Key, IP SAN 10.2.0.23)
+└── Tools\          # เครื่องมือที่ได้รับอนุมัติภายนอก App (จำกัดสิทธิ์แก้ไขเฉพาะ OS Administrators และ SYSTEM)
 
-D:\Backups\Sam_Att\      # Application Release Snapshots & backup-manifest.json (เก็บอย่างน้อย 5 Releases / 30 วัน)
-D:\Deployments\Sam_Att\  # Staging Workspace สำหรับ Build & Test ก่อนสลับเข้า Production
-D:\Installers\           # ไฟล์ติดตั้งพื้นฐานของเครื่องแม่ข่าย
+D:\Backups\Sam_Att\      # Application Release Snapshots, last_known_good.json & backup-manifest.json (SHA-256)
+D:\Deployments\Sam_Att\  # Staging Workspace, approved-releases.json, Tools\ และ lifecycle.lock
 ```
+
+การจัดระเบียบไฟล์ชุดปฏิบัติการตามมาตรฐาน **SAM-DEV V1.3 FINAL EDITION**:
+- `BAT/` — ชุดคำสั่ง Batch Launchers 6 ไฟล์ พร้อม `BAT/README.txt` (UTF-8 ภาษาไทยและอังกฤษ)
+- `PowerShell/` — ชุดสคริปต์ PowerShell 5.1 ที่ผ่านการตรวจสอบแล้ว พร้อม `PowerShell/README.txt` (UTF-8 ภาษาไทยและอังกฤษ)
+- `Docs/` — เอกสารคู่มือระบบและรายงานความสอดคล้อง พร้อม `Docs/README.txt` (UTF-8 ภาษาไทยและอังกฤษ)
 
 ---
 
-## 3. สคริปต์ติดตั้งและบริหารจัดการอัตโนมัติ (PowerShell 5.1 Automation)
+## 3. ชุดคำสั่ง Easy Deployment Kit (SAM-DEV V1.3 — 6 BAT Launchers & PowerShell 5.1)
 
-| ไฟล์สคริปต์ | หน้าที่ |
-| :--- | :--- |
-| `Install_Sam_Att.bat` / `Install_Sam_Att.ps1` | ตัวติดตั้งแบบ One-Click บน Windows Server 2025 รองรับโหมด `Preflight`, `FreshInstall`, `Repair`, `Upgrade`, `Uninstall` และ `-DryRun` |
-| `Preflight_Sam_Att.ps1` | ตรวจสอบความพร้อมของเครื่องแม่ข่ายและฐานข้อมูล MySQL (`10.1.0.201:3306`) แบบ **Read-Only 100%** |
-| `Deploy_Sam_Att.ps1` | อัปเดตระบบจาก GitHub แบบ **Zero-Breakage Staging Build** (Build และ Test ใน `D:\Deployments\Sam_Att` ก่อนหยุด Service) พร้อม Auto-Rollback |
-| `Backup_Sam_Att.ps1` | สำรอง Application Release, WinSW Config และ Metadata พร้อมตรวจสอบ SHA-256 และนโยบายเก็บย้อนหลัง |
-| `Rollback_Sam_Att.ps1` | ย้อนกลับ Application ไปยัง Snapshot ก่อนหน้าอย่างปลอดภัยโดยไม่กระทบฐานข้อมูลหรือ `.env` |
-| `HealthCheck_Sam_Att.ps1` | ตรวจสอบสถานะ Windows Service `SamAttV2Standalone`, HTTPS 4101, Frontend, API, MySQL และ Scanner Standby Mode |
-| `Uninstall_Sam_Att.ps1` | ถอนการติดตั้งเฉพาะ Windows Service `SamAttV2Standalone` โดยรักษาข้อมูลฐานข้อมูล, Config, Certs, Logs และ Backups |
+| ไฟล์ BAT Launcher (`BAT/` และ Root) | สคริปต์ PowerShell (`PowerShell/` และ Root) | หน้าที่ |
+| :--- | :--- | :--- |
+| `Install_Sam_Att.bat` | `Install_Sam_Att.ps1` | ติดตั้งระบบ ซ่อมแซม (`Repair`) หรือตรวจความพร้อม (`PreflightOnly`) สร้างโฟลเดอร์บนไดรฟ์ D: (รวมถึง `Tools/` ที่จำกัดสิทธิ์แก้ไขเฉพาะ OS Administrators) ตั้งค่า NTFS ACL ลงทะเบียนบริการ `SamAttV2Standalone` และเปิด Firewall เฉพาะ TCP 4101 |
+| `Update_Sam_Att.bat` | `Update_Sam_Att.ps1` / `Update.ps1` / `Deploy_Sam_Att.ps1` | อัปเดตระบบด้วย **Exact Approved Git Commit (40-hex)** เท่านั้น แสดง `Current Commit` และ `Target Commit` ปฏิเสธ `main`/`latest` ตรวจสอบ Working Tree สำรองข้อมูลพร้อมตรวจ SHA-256 แยกขั้นตอน Build สิทธิ์ต่ำ (`SamAttBuilder`) หยุดเฉพาะ `SamAttV2Standalone` ตรวจ HTTPS Health/DB/Commit และ Auto-Rollback เฉพาะ App หากล้มเหลว |
+| `Rollback_Sam_Att.bat` | `Rollback_Sam_Att.ps1` | ย้อนกลับเฉพาะไฟล์ Application ไปยัง Snapshot ล่าสุดที่ผ่านการตรวจสอบ SHA-256 Manifest ก่อนหยุดบริการ โดยไม่กู้คืนหรือแก้ไขฐานข้อมูลอัตโนมัติ |
+| `Backup_Sam_Att.bat` | `Backup_Sam_Att.ps1` | สำรองไฟล์ Application, `Config\.env`, Service XML และ `release-manifest.json` ไปยัง `D:\Backups\Sam_Att` พร้อมสร้าง `backup-manifest.json` (SHA-256 ทุกไฟล์) |
+| `Check_Sam_Att.bat` | `Check_Sam_Att.ps1` / `Preflight_Sam_Att.ps1` / `HealthCheck_Sam_Att.ps1` | ตรวจสอบความพร้อมและสถานะระบบแบบ **Read-Only 100%** (Current Commit, Approved Releases, Working Tree, Lifecycle Lock, Preflight 14 ข้อ และ HTTPS Health 4101) |
+| `Restart_Sam_Att.bat` | `Restart_Sam_Att.ps1` | รีสตาร์ทเฉพาะบริการ `SamAttV2Standalone` ภายใต้ `Shared Atomic Lifecycle Lock` พร้อมตรวจสอบ HTTPS Health, Database และ Actual Commit หลังรีสตาร์ท |
 
 ---
 

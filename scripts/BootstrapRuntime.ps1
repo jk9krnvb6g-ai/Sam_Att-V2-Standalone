@@ -473,7 +473,7 @@ function Invoke-SamAttRobocopyMirror {
     # Root-scoped absolute directory exclusions ONLY:
     # Passing bare names like "Config" or "Logs" causes case-insensitive recursive exclusion of backend\src\config\ !
     $rootExcludedNames = New-Object System.Collections.Generic.List[string]
-    foreach ($name in @(".git", "Config", "Certs", "Logs", "logs")) {
+    foreach ($name in @(".git", "Config", "Certs", "Logs", "logs", "Tools")) {
         [void]$rootExcludedNames.Add($name)
     }
     if ($ExcludeNodeModules) {
@@ -774,6 +774,7 @@ function Get-SamAttTestSandboxEnvVarNames {
         "SAM_ATT_LOGS_DIR",
         "SAM_ATT_SERVICE_DIR",
         "SAM_ATT_CERTS_DIR",
+        "SAM_ATT_TOOLS_DIR",
         "SAM_ATT_BACKUP_DIR",
         "SAM_ATT_DEPLOYMENTS_DIR",
         "SAM_ATT_DEPLOY_ROOT_DIR",

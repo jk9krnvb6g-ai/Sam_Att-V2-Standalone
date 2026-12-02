@@ -1,0 +1,32 @@
+# รายงานความสอดคล้องตามมาตรฐาน SAM-DEV V1.3 FINAL EDITION
+## โครงการ: Sam_Att V2 Standalone — โรงพยาบาลสามชุก
+
+---
+
+## 1. ข้อมูลสภาพแวดล้อม Production (Production Environment)
+- **Server IP**: `10.2.0.23`
+- **HTTPS Port**: `4101`
+- **Windows Service**: `SamAttV2Standalone`
+- **Runtime**: Node.js `v26.13.1` (รองรับช่วง `>=22.0.0 <27.0.0`)
+- **Application Root**: `D:\WebApps\Sam_Att`
+- **External Approved Tools**: `D:\WebApps\Sam_Att\Tools` และ `D:\Deployments\Sam_Att\Tools` (จำกัดสิทธิ์แก้ไขเฉพาะ OS Administrators และ SYSTEM)
+- **Backup Root**: `D:\Backups\Sam_Att`
+- **Deployment Root**: `D:\Deployments\Sam_Att`
+- **Database Host**: `10.1.0.201` (`samchuk_attendance_v2` และ `hosoffice` แบบ Read-Only Startup)
+
+---
+
+## 2. ตารางตรวจสอบความสอดคล้องตามข้อกำหนด SAM-DEV V1.3 FINAL EDITION
+
+| หมวดข้อกำหนด SAM-DEV V1.3 | รายละเอียดการดำเนินงานใน Sam_Att V2 Standalone | สถานะ |
+| :--- | :--- | :---: |
+| **Easy Deployment Kit (6 BAT Launchers)** | จัดทำ `Install_Sam_Att.bat`, `Update_Sam_Att.bat`, `Rollback_Sam_Att.bat`, `Backup_Sam_Att.bat`, `Check_Sam_Att.bat`, `Restart_Sam_Att.bat` ทั้งใน `BAT/` และที่ Root โดยเรียก PowerShell Script ที่ผ่านการตรวจสอบแล้วและคืนค่า Exit Code ตามจริง | ครบถ้วน |
+| **Reuse Existing Deployment Engine (KISS)** | สคริปต์ใน `PowerShell/` และ `Update_Sam_Att.ps1` เรียกใช้ Engine เดิม (`Update.ps1`, `Stage_Build_Sam_Att.ps1`, `Deploy_Sam_Att.ps1`, `Backup_Sam_Att.ps1`, `Rollback_Sam_Att.ps1`, `HealthCheck_Sam_Att.ps1`, `Preflight_Sam_Att.ps1`) โดยไม่มีการเขียน Logic ซ้ำซ้อน | ครบถ้วน |
+| **Exact Approved Git Commit Only** | บังคับระบุ Commit SHA 40 หลักที่อยู่ใน `approved-releases.json` แสดง `Current Commit` และ `Target Commit` และปฏิเสธ `main`, `master`, `latest`, `HEAD` ทันทีด้วย `FLOATING_REF_FORBIDDEN` | ครบถ้วน |
+| **Pre-Update Readiness & Backup SHA-256** | ตรวจสอบ Git Working Tree และความพร้อมระบบ สำรองข้อมูล Application + Config + Version พร้อมตรวจสอบ `backup-manifest.json` และ SHA-256 Checksum ก่อนสลับเวอร์ชัน | ครบถ้วน |
+| **Low-Privilege Build & Scoped Service Control** | แยกขั้นตอน `npm ci` / `build` / `test` ภายใต้บัญชีสิทธิ์ต่ำ (`SamAttBuilder`) และหยุดเฉพาะบริการ `SamAttV2Standalone` เท่านั้น | ครบถ้วน |
+| **Post-Update Verification & Auto App-Only Rollback** | ตรวจสอบ Build, Runtime Import (`Test-SamAttNodeModuleIsolation`), HTTPS Health พอร์ต 4101, Database Readiness และ Actual Commit หากล้มเหลวจะ Rollback เฉพาะ Application อัตโนมัติ (ห้าม Restore Database อัตโนมัติ) | ครบถ้วน |
+| **Shared Atomic Operation Lock** | `Update`, `Rollback`, `Backup`, `Restart`, `Install` และ `Uninstall` ใช้ `scripts/LifecycleLock.ps1` (`D:\Deployments\Sam_Att\lifecycle.lock`) ร่วมกัน ป้องกันการทำงานซ้อนกัน 100% | ครบถ้วน |
+| **File & Folder Organization + Bilingual UTF-8 README.txt** | จัดระเบียบโฟลเดอร์ `BAT/`, `PowerShell/`, `Docs/` พร้อมไฟล์ `README.txt` (UTF-8 ภาษาไทยและอังกฤษ) อธิบายครบทั้ง 6 หัวข้อ (ชื่อไฟล์, หน้าที่, วิธีใช้งาน, สิทธิ์ที่ต้องใช้, ผลกระทบ, ข้อควรระวัง) | ครบถ้วน |
+| **External Tools Directory ACL (`Tools/`)** | `Install_Sam_Att.ps1` สร้างโฟลเดอร์ `D:\WebApps\Sam_Att\Tools` และ `D:\Deployments\Sam_Att\Tools` พร้อมจำกัดสิทธิ์แก้ไข (Modify/Full) เฉพาะ `BUILTIN\Administrators` และ `NT AUTHORITY\SYSTEM` | ครบถ้วน |
+| **Preservation of All UAT Improvements** | รักษาความสามารถทั้งหมดจาก UAT Improvement (Searchable ComboBox, เมนู 6 กลุ่ม, Net Late Minutes & Grace Period, Auto Scanner Sync 60 นาที, Scoped Auto Attendance Processing, HR Exception Review, Initial Go-Live Mode, Raw Scans Search, Manual HOSOffice Sync) | ครบถ้วน |

@@ -1,0 +1,344 @@
+/**
+ * ============================================================================
+ * SAM-DEV V1.3 FINAL EDITION Adaptation Test Suite
+ * ไฟล์: backend/tests/sam-dev-v13-adaptation.test.ts
+ * ============================================================================
+ * Covers:
+ * 1. Easy Deployment Kit: 6 BAT Launchers in BAT/ and root (7-bit ASCII, Admin check, exit codes)
+ * 2. Organized PowerShell/ directory & zero duplicate business logic
+ * 3. Update & Rollback V1.3 invariants:
+ *    - Exact Approved 40-char Git Commit SHA only (rejects main/master/latest/HEAD)
+ *    - Displays Current Commit & Target Commit
+ *    - Working tree cleanliness check & pre-update readiness
+ *    - Pre-update Backup + SHA-256 manifest verification
+ *    - Low-privilege build staging & SamAttV2Standalone-only service control
+ *    - Post-update HTTPS/DB/Actual Commit check & automatic Application-Only Rollback
+ *    - Zero automatic database restore or migration
+ * 4. Shared Atomic Operation Lock across Update, Rollback, Backup, and Restart
+ * 5. Read-Only Check_Sam_Att.ps1 verification
+ * 6. File & Folder Organization (BAT/, PowerShell/, Docs/), bilingual UTF-8 README.txt
+ *    with all 6 required fields, and Production Tools/ directory OS Administrators-only ACLs
+ */
+import assert from 'node:assert/strict';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import test from 'node:test';
+
+import {
+  loadApprovedReleasePolicy,
+  verifyApprovedReleaseForUpdate,
+} from '../src/modules/deployment/releasePolicy.ts';
+
+const REQUIRED_BAT_FILES = [
+  'Install_Sam_Att.bat',
+  'Update_Sam_Att.bat',
+  'Rollback_Sam_Att.bat',
+  'Backup_Sam_Att.bat',
+  'Check_Sam_Att.bat',
+  'Restart_Sam_Att.bat',
+] as const;
+
+const REQUIRED_POWERSHELL_FILES = [
+  'Install_Sam_Att.ps1',
+  'Update_Sam_Att.ps1',
+  'Deploy_Sam_Att.ps1',
+  'Rollback_Sam_Att.ps1',
+  'Backup_Sam_Att.ps1',
+  'Check_Sam_Att.ps1',
+  'Restart_Sam_Att.ps1',
+  'HealthCheck_Sam_Att.ps1',
+  'Preflight_Sam_Att.ps1',
+  'Uninstall_Sam_Att.ps1',
+] as const;
+
+function stripPowerShellComments(src: string): string {
+  return src
+    .replace(/<#[\s\S]*?#>/g, '')
+    .split(/\r?\n/)
+    .filter((line) => !line.trim().startsWith('#'))
+    .join('\n');
+}
+
+test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
+  await t.test('1. Easy Deployment Kit: All 6 BAT Launchers exist in BAT/ and root, enforce 7-bit ASCII, call verified PowerShell scripts, and propagate Exit Codes', () => {
+    for (const batName of REQUIRED_BAT_FILES) {
+      const expectedPsName = batName.replace(/\.bat$/i, '.ps1');
+      for (const dirRel of ['BAT', '.']) {
+        const fullPath = path.resolve(process.cwd(), dirRel, batName);
+        assert.equal(fs.existsSync(fullPath), true, `Missing BAT launcher: ${path.join(dirRel, batName)}`);
+        const content = fs.readFileSync(fullPath, 'utf8');
+
+        // Must be strictly 7-bit ASCII
+        assert.equal(/[^\x00-\x7F]/.test(content), false, `${dirRel}/${batName} must be 100% 7-bit ASCII`);
+
+        // Must invoke its verified PowerShell counterpart
+        assert.ok(
+          content.includes(`PowerShell\\${expectedPsName}`) && content.includes(expectedPsName),
+          `${dirRel}/${batName} must resolve PowerShell\\${expectedPsName}`
+        );
+        assert.ok(
+          content.includes('powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%PS_SCRIPT%" %*'),
+          `${dirRel}/${batName} must invoke powershell.exe with -NoProfile -ExecutionPolicy Bypass and forward %*`
+        );
+
+        // Must enforce and return exact exit codes
+        assert.ok(
+          content.includes('set "EXIT_CODE=%ERRORLEVEL%"') && content.includes('exit /b %EXIT_CODE%'),
+          `${dirRel}/${batName} must capture %ERRORLEVEL% and exit /b %EXIT_CODE%`
+        );
+
+        // All mutating launchers (except read-only Check_Sam_Att.bat) must verify Administrator privilege
+        if (batName !== 'Check_Sam_Att.bat') {
+          assert.ok(
+            content.includes('net session >nul 2>&1'),
+            `${dirRel}/${batName} must verify Administrator privileges via net session`
+          );
+        }
+      }
+    }
+  });
+
+  await t.test('2. Organized PowerShell/ directory delegates cleanly to canonical root scripts without duplicating business logic', () => {
+    for (const psName of REQUIRED_POWERSHELL_FILES) {
+      const rootPsPath = path.resolve(process.cwd(), psName);
+      const organizedPsPath = path.resolve(process.cwd(), 'PowerShell', psName);
+
+      assert.equal(fs.existsSync(rootPsPath), true, `Missing canonical root script: ${psName}`);
+      assert.equal(fs.existsSync(organizedPsPath), true, `Missing organized PowerShell/${psName}`);
+
+      const rootContent = fs.readFileSync(rootPsPath, 'utf8');
+      const orgContent = fs.readFileSync(organizedPsPath, 'utf8');
+
+      assert.equal(/[^\x00-\x7F]/.test(rootContent), false, `${psName} must be 100% 7-bit ASCII`);
+      assert.equal(/[^\x00-\x7F]/.test(orgContent), false, `PowerShell/${psName} must be 100% 7-bit ASCII`);
+
+      // PowerShell/*.ps1 must delegate to canonical root script with zero duplicate business logic
+      assert.ok(
+        orgContent.includes(`Join-Path $repoRoot "${psName}"`) &&
+          orgContent.includes('& $canonicalScript @args') &&
+          orgContent.includes('exit $LASTEXITCODE'),
+        `PowerShell/${psName} must delegate cleanly to canonical root ${psName} and propagate $LASTEXITCODE`
+      );
+
+      // Verify zero forbidden global process kill / server reboot commands
+      const codeOnly = stripPowerShellComments(rootContent);
+      assert.equal(/taskkill\s+\/F\s+\/IM\s+node\.exe/i.test(codeOnly), false, `${psName} must never kill all node.exe processes`);
+      assert.equal(/Stop-Process\s+-Name\s+node\b/i.test(codeOnly), false, `${psName} must never Stop-Process -Name node`);
+      assert.equal(/\biisreset\b/i.test(codeOnly), false, `${psName} must never run iisreset`);
+      assert.equal(/\bRestart-Computer\b/i.test(codeOnly), false, `${psName} must never restart Windows Server`);
+    }
+  });
+
+  await t.test('3. Update_Sam_Att.ps1 enforces Exact Approved Git Commit, rejects main/latest floating refs, displays Current & Target Commit, checks working tree, and delegates to Update.ps1', () => {
+    const updateSamAttSrc = fs.readFileSync(path.resolve(process.cwd(), 'Update_Sam_Att.ps1'), 'utf8');
+    const deploySrc = fs.readFileSync(path.resolve(process.cwd(), 'Deploy_Sam_Att.ps1'), 'utf8');
+    const rollbackSrc = fs.readFileSync(path.resolve(process.cwd(), 'Rollback_Sam_Att.ps1'), 'utf8');
+
+    // 1. Rejects main, master, latest, HEAD floating references immediately
+    assert.ok(updateSamAttSrc.includes('FLOATING_REF_FORBIDDEN'), 'Update_Sam_Att.ps1 must reject floating refs with FLOATING_REF_FORBIDDEN');
+    assert.ok(updateSamAttSrc.includes('main|master|latest|head'), 'Update_Sam_Att.ps1 must block main, master, latest, and head');
+    assert.ok(updateSamAttSrc.includes('INVALID_TARGET_COMMIT_FORMAT'), 'Update_Sam_Att.ps1 must validate 40-char hex commit format');
+    assert.ok(updateSamAttSrc.includes('UNAPPROVED_TARGET_COMMIT'), 'Update_Sam_Att.ps1 must reject commits not in approved-releases.json');
+    assert.ok(updateSamAttSrc.includes('AUTO_UPDATE_POLICY_FORBIDDEN'), 'Update_Sam_Att.ps1 must reject autoUpdate=true');
+
+    // 2. Displays Current Commit and Target Commit
+    assert.ok(updateSamAttSrc.includes('Current Commit') && updateSamAttSrc.includes('Target Commit'));
+
+    // 3. Checks Git Working Tree cleanliness before update
+    assert.ok(
+      updateSamAttSrc.includes('status --porcelain') && updateSamAttSrc.includes('DIRTY_WORKING_TREE_REJECTED'),
+      'Update_Sam_Att.ps1 must verify working tree cleanliness before updating'
+    );
+
+    // 4. Reuses Update.ps1 -> Stage_Build_Sam_Att.ps1 + Deploy_Sam_Att.ps1 without duplicating logic
+    assert.ok(updateSamAttSrc.includes('Join-Path $toolkitRoot "Update.ps1"') && updateSamAttSrc.includes('& $updateEngineScript @forwardArgs'));
+
+    // 5. Deploy_Sam_Att.ps1 backs up before stopping service, stops ONLY SamAttV2Standalone, verifies HealthCheck & Commit, and auto-rollbacks app-only on failure
+    assert.ok(deploySrc.includes('Backup_Sam_Att.ps1'), 'Deploy_Sam_Att.ps1 must invoke Backup_Sam_Att.ps1 before deployment');
+    assert.ok(deploySrc.includes('[string]$ServiceName = "SamAttV2Standalone"'), 'Deploy_Sam_Att.ps1 must target only SamAttV2Standalone');
+    assert.ok(deploySrc.includes('HealthCheck_Sam_Att.ps1'), 'Deploy_Sam_Att.ps1 must verify HTTPS Health, DB, and Actual Commit');
+    assert.ok(deploySrc.includes('Rollback_Sam_Att.ps1'), 'Deploy_Sam_Att.ps1 must automatically rollback Application-only on failure');
+    const backupSrc = fs.readFileSync(path.resolve(process.cwd(), 'Backup_Sam_Att.ps1'), 'utf8');
+    assert.ok(rollbackSrc.includes('Test-SnapshotIntegrityBeforeStop'), 'Rollback_Sam_Att.ps1 must verify backup-manifest.json and SHA-256 hashes before service stop');
+    assert.ok(
+      rollbackSrc.includes('NEVER restores or modifies any database') &&
+        /databaseTouched\s*=\s*\$false/i.test(backupSrc),
+      'Rollback_Sam_Att.ps1 and Backup_Sam_Att.ps1 must never restore or mutate the database'
+    );
+
+    // 6. Verify releasePolicy.ts rejects floating refs and unapproved commits in code
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sam_att_v13_pol_'));
+    const prevPolicyEnv = process.env.SAM_ATT_APPROVED_RELEASES_FILE;
+    try {
+      const policyFile = path.join(tmpDir, 'approved-releases.json');
+      const approvedSha = '1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b';
+      fs.writeFileSync(
+        policyFile,
+        JSON.stringify({
+          schemaVersion: 1,
+          autoUpdate: false,
+          allowedRepository: 'jk9krnvb6g-ai/Sam_Att-V2-Standalone',
+          allowedBranch: 'main',
+          updatedAt: '2026-12-02T00:00:00.000Z',
+          approvedReleases: [
+            {
+              id: 'rel-v2.1.0',
+              version: '2.1.0',
+              releaseTag: 'v2.1.0',
+              commitSha: approvedSha,
+              artifactSha256: 'e'.repeat(64),
+              minSchemaVersion: '006',
+              publishedAt: '2026-12-02T00:00:00.000Z',
+              provenance: 'github:release',
+              notesThai: 'Approved V1.3 release',
+              rollbackAllowed: true,
+            },
+          ],
+        }),
+        'utf8'
+      );
+      process.env.SAM_ATT_APPROVED_RELEASES_FILE = policyFile;
+      const status = loadApprovedReleasePolicy();
+      assert.equal(status.policyValid, true);
+      assert.equal(status.policy.autoUpdate, false);
+
+      assert.throws(
+        () => verifyApprovedReleaseForUpdate(status, 'main'),
+        (err: any) => err?.code === 'RELEASE_NOT_APPROVED',
+        'Floating ref main must be rejected with RELEASE_NOT_APPROVED'
+      );
+      assert.throws(
+        () => verifyApprovedReleaseForUpdate(status, 'latest'),
+        (err: any) => err?.code === 'RELEASE_NOT_APPROVED',
+        'Floating ref latest must be rejected with RELEASE_NOT_APPROVED'
+      );
+      assert.throws(
+        () => verifyApprovedReleaseForUpdate(status, 'unapproved-release-id'),
+        (err: any) => err?.code === 'RELEASE_NOT_APPROVED',
+        'Unapproved release ID must be rejected with RELEASE_NOT_APPROVED'
+      );
+
+      const matched = verifyApprovedReleaseForUpdate(status, 'rel-v2.1.0');
+      assert.ok(matched, 'Exact approved release entry must match');
+      assert.equal(matched.commitSha, approvedSha);
+    } finally {
+      if (prevPolicyEnv === undefined) delete process.env.SAM_ATT_APPROVED_RELEASES_FILE;
+      else process.env.SAM_ATT_APPROVED_RELEASES_FILE = prevPolicyEnv;
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('4. Shared Atomic Operation Lock prevents Update, Rollback, Backup, and Restart from running concurrently', () => {
+    const lockProtectedScripts: Array<[string, string]> = [
+      ['Deploy_Sam_Att.ps1', 'DEPLOY'],
+      ['Rollback_Sam_Att.ps1', 'ROLLBACK'],
+      ['Backup_Sam_Att.ps1', 'BACKUP'],
+      ['Restart_Sam_Att.ps1', 'RESTART'],
+      ['Install_Sam_Att.ps1', 'INSTALL_'],
+      ['Uninstall_Sam_Att.ps1', 'UNINSTALL'],
+    ];
+
+    for (const [scriptName, expectedOp] of lockProtectedScripts) {
+      const content = fs.readFileSync(path.resolve(process.cwd(), scriptName), 'utf8');
+      assert.ok(
+        content.includes('scripts\\LifecycleLock.ps1') &&
+          content.includes('Acquire-AtomicLifecycleLock') &&
+          content.includes(`-Operation "${expectedOp}`) &&
+          content.includes('Release-AtomicLifecycleLock'),
+        `${scriptName} must acquire and release Shared Atomic Lifecycle Lock with Operation '${expectedOp}'`
+      );
+    }
+
+    const restartSrc = fs.readFileSync(path.resolve(process.cwd(), 'Restart_Sam_Att.ps1'), 'utf8');
+    assert.ok(restartSrc.includes('[string]$ServiceName = "SamAttV2Standalone"'), 'Restart_Sam_Att.ps1 must default strictly to SamAttV2Standalone');
+    assert.ok(restartSrc.includes('Stop-Service -Name $ServiceName'), 'Restart_Sam_Att.ps1 must stop only $ServiceName');
+    assert.ok(restartSrc.includes('Start-Service -Name $ServiceName'), 'Restart_Sam_Att.ps1 must start only $ServiceName');
+    assert.ok(restartSrc.includes('HealthCheck_Sam_Att.ps1'), 'Restart_Sam_Att.ps1 must verify post-restart health via HealthCheck_Sam_Att.ps1');
+  });
+
+  await t.test('5. Check_Sam_Att.ps1 is strictly Read-Only and verifies Current Commit, Policy, Working Tree, Lock, Backup, Preflight, and HealthCheck', () => {
+    const checkSrc = fs.readFileSync(path.resolve(process.cwd(), 'Check_Sam_Att.ps1'), 'utf8');
+    assert.ok(checkSrc.includes('readOnlyMode         = $true'), 'Check_Sam_Att.ps1 must enforce readOnlyMode = $true');
+    assert.ok(checkSrc.includes('databaseTouched      = $false'), 'Check_Sam_Att.ps1 must report databaseTouched = $false');
+    assert.ok(checkSrc.includes('FLOATING_REF_FORBIDDEN'), 'Check_Sam_Att.ps1 must reject floating refs when verifying -TargetCommit');
+    assert.ok(checkSrc.includes('Preflight_Sam_Att.ps1'), 'Check_Sam_Att.ps1 must run Preflight_Sam_Att.ps1');
+    assert.ok(checkSrc.includes('HealthCheck_Sam_Att.ps1'), 'Check_Sam_Att.ps1 must run HealthCheck_Sam_Att.ps1');
+    assert.equal(/Acquire-AtomicLifecycleLock|Stop-Service|Start-Service|Remove-Item/i.test(stripPowerShellComments(checkSrc)), false, 'Check_Sam_Att.ps1 must never acquire locks, stop/start services, or delete files');
+  });
+
+  await t.test('6. File & Folder Organization (BAT/, PowerShell/, Docs/), Bilingual UTF-8 README.txt files, and Production Tools/ OS Administrators-only ACLs', () => {
+    const readmeGroups: Array<{ folder: string; expectedFiles: readonly string[] }> = [
+      {
+        folder: 'BAT',
+        expectedFiles: REQUIRED_BAT_FILES,
+      },
+      {
+        folder: 'PowerShell',
+        expectedFiles: REQUIRED_POWERSHELL_FILES,
+      },
+      {
+        folder: 'Docs',
+        expectedFiles: [
+          'EASY_DEPLOYMENT_KIT_GUIDE.md',
+          'SAM_DEV_V1_3_COMPLIANCE.md',
+          'DEPLOYMENT_GUIDE.md',
+          'BACKUP_ROLLBACK.md',
+          'DATABASE_SAFETY.md',
+          'HTTPS_SETUP.md',
+          'INSTALLATION_WINDOWS_SERVER.md',
+          'PRODUCTION_CHECKLIST.md',
+        ],
+      },
+    ];
+
+    const requiredBilingualSections = [
+      'ชื่อไฟล์ (File Name)',
+      'หน้าที่ (Purpose / Role)',
+      'วิธีใช้งาน (How to Use)',
+      'สิทธิ์ที่ต้องใช้ (Required Permissions / Privileges)',
+      'ผลกระทบ (System Impact)',
+      'ข้อควรระวัง (Precautions / Warnings)',
+    ];
+
+    for (const group of readmeGroups) {
+      const readmePath = path.resolve(process.cwd(), group.folder, 'README.txt');
+      assert.equal(fs.existsSync(readmePath), true, `Missing ${group.folder}/README.txt`);
+      const text = fs.readFileSync(readmePath, 'utf8');
+
+      // Must contain both Thai characters and English characters in UTF-8
+      assert.equal(/[\u0E00-\u0E7F]/.test(text), true, `${group.folder}/README.txt must contain Thai documentation`);
+      assert.equal(/[A-Za-z]/.test(text), true, `${group.folder}/README.txt must contain English documentation`);
+
+      // Must contain all 6 required explanatory fields
+      for (const sec of requiredBilingualSections) {
+        assert.ok(text.includes(sec), `${group.folder}/README.txt must include section '${sec}'`);
+      }
+
+      // Every file in the group must exist on disk and be documented in its README.txt
+      for (const fileName of group.expectedFiles) {
+        const memberPath = path.resolve(process.cwd(), group.folder, fileName);
+        assert.equal(fs.existsSync(memberPath), true, `Missing file ${group.folder}/${fileName}`);
+        assert.ok(text.includes(fileName), `${group.folder}/README.txt must document ${fileName}`);
+      }
+    }
+
+    // Verify Production Tools/ directory creation & OS Administrators-only Modify ACL in Install_Sam_Att.ps1
+    const installerSrc = fs.readFileSync(path.resolve(process.cwd(), 'Install_Sam_Att.ps1'), 'utf8');
+    const bootstrapSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/BootstrapRuntime.ps1'), 'utf8');
+
+    assert.ok(
+      installerSrc.includes('$ToolsDir   = Join-Path $SamAttRoot "Tools"') &&
+        installerSrc.includes('$DeployToolsDir         = Join-Path $DeploymentsDir "Tools"') &&
+        installerSrc.includes('Set-RestrictedFileAcl -TargetPath $ToolsDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Read"') &&
+        installerSrc.includes('Set-RestrictedFileAcl -TargetPath $DeployToolsDir -ExtraAccount "" -IsDirectory -AccessLevel "Read"') &&
+        installerSrc.includes('"*S-1-5-18:${grantSuffix}" "*S-1-5-32-544:${grantSuffix}"'),
+      'Install_Sam_Att.ps1 must create Tools/ directories outside App and restrict modify/write permissions strictly to OS Administrators (*S-1-5-32-544) and SYSTEM (*S-1-5-18)'
+    );
+
+    assert.ok(
+      bootstrapSrc.includes('@(".git", "Config", "Certs", "Logs", "logs", "Tools")'),
+      'Invoke-SamAttRobocopyMirror in scripts/BootstrapRuntime.ps1 must exclude root Tools directory from overwrite'
+    );
+  });
+});

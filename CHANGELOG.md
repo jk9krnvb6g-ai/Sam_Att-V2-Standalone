@@ -2,6 +2,23 @@
 
 ---
 
+## [v2.1.0 — SAM-DEV V1.3 FINAL EDITION] — 2026-12-02 (Easy Deployment Kit & File Organization Adaptation)
+
+### 1. Easy Deployment Kit (6 BAT Launchers & Verified PowerShell Scripts)
+- **BAT Launchers มาตรฐาน 6 ไฟล์ (`BAT/` และ Root):** จัดทำ `Install_Sam_Att.bat`, `Update_Sam_Att.bat`, `Rollback_Sam_Att.bat`, `Backup_Sam_Att.bat`, `Check_Sam_Att.bat` และ `Restart_Sam_Att.bat` (100% 7-bit ASCII) โดยตรวจสอบสิทธิ์ Administrator, เรียกใช้สคริปต์ PowerShell ที่ผ่านการตรวจสอบแล้ว, บันทึก Log และคืนค่า Exit Code ตามผลการทำงานจริง
+- **Reuse Existing Deployment Engine (Zero Duplicate Logic):** จัดทำสคริปต์ใน `PowerShell/` (`Install_Sam_Att.ps1`, `Update_Sam_Att.ps1`, `Deploy_Sam_Att.ps1`, `Rollback_Sam_Att.ps1`, `Backup_Sam_Att.ps1`, `Check_Sam_Att.ps1`, `Restart_Sam_Att.ps1`, `HealthCheck_Sam_Att.ps1`, `Preflight_Sam_Att.ps1`, `Uninstall_Sam_Att.ps1`) ที่เชื่อมต่อเข้ากับ Engine หลักของระบบโดยตรงโดยไม่มีการเขียน Business Logic ซ้ำซ้อน
+
+### 2. Controlled Update, Rollback, Check & Restart (SAM-DEV V1.3 Compliance)
+- **Exact Approved Git Commit Only (`Update_Sam_Att.ps1`):** รองรับการอัปเดตด้วยหมายเลข Commit 40 หลักที่ได้รับอนุมัติใน `approved-releases.json` เท่านั้น แสดง `Current Commit` และ `Target Commit` อย่างชัดเจน ปฏิเสธ `main`/`master`/`latest`/`HEAD` ทันทีด้วย `FLOATING_REF_FORBIDDEN` และตรวจสอบความสะอาดของ Git Working Tree ก่อนอัปเดต
+- **Shared Atomic Operation Lock (`scripts/LifecycleLock.ps1`):** เพิ่มการคุ้มครองด้วย `Acquire-AtomicLifecycleLock` ใน `Restart_Sam_Att.ps1` ร่วมกับ `Update`, `Rollback`, `Backup`, `Install` และ `Uninstall` เพื่อป้องกันการทำงานซ้อนกัน 100%
+- **Read-Only System Check (`Check_Sam_Att.ps1`):** เพิ่มสคริปต์ตรวจสอบความพร้อมแบบอ่านอย่างเดียว 100% ครอบคลุม Current Commit, Approved Releases, Git Working Tree, Lifecycle Lock, Last Known Good Backup, `Preflight_Sam_Att.ps1` และ `HealthCheck_Sam_Att.ps1`
+
+### 3. File & Folder Organization, Bilingual UTF-8 `README.txt` & External `Tools/` ACL
+- **จัดระเบียบโฟลเดอร์ `BAT/`, `PowerShell/`, `Docs/`:** เพิ่มไฟล์ `README.txt` (UTF-8 ภาษาไทยและอังกฤษ) ในทั้ง 3 โฟลเดอร์ อธิบายครบทั้ง 6 หัวข้อ (ชื่อไฟล์, หน้าที่, วิธีใช้งาน, สิทธิ์ที่ต้องใช้, ผลกระทบ, ข้อควรระวัง) พร้อมคงไฟล์ระดับ Root และ `scripts/` ไว้เพื่อความเข้ากันได้ย้อนหลัง 100%
+- **External Approved Tools Directory (`D:\WebApps\Sam_Att\Tools` & `D:\Deployments\Sam_Att\Tools`):** ปรับ `Install_Sam_Att.ps1` ให้สร้างโฟลเดอร์ `Tools/` ภายนอก `App` และจำกัดสิทธิ์แก้ไข (Modify/Full) เฉพาะ `BUILTIN\Administrators` และ `NT AUTHORITY\SYSTEM` เท่านั้น พร้อมแยกโฟลเดอร์ `Tools` ออกจาก Root-Scoped Robocopy ใน `scripts/BootstrapRuntime.ps1`
+
+---
+
 ## [v2.1.0 — SAM-DEV V1.2] — 2026-12-02 (UAT Improvement & Production Workflow Optimization)
 
 ### 1. Searchable ComboBox & UX/UI Simplification (Phases 1 & 3)
