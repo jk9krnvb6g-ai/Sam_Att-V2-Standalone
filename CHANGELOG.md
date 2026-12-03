@@ -2,6 +2,24 @@
 
 ---
 
+## [v2.1.2 — HOTFIX #11 — CI APPROVED RELEASE TEST FIXTURE] — 2026-12-02
+
+### 1. Root Cause Analysis (`UNAPPROVED_TARGET_COMMIT` at `Update_Sam_Att.ps1:145`)
+- **สาเหตุที่แท้จริง:** ใน GitHub Actions Run `47048607610` (Commit `99076d7f497398cd454420e54fbabe45efdf8735`) ขั้นตอนทดสอบ DryRun ใน `.github/workflows/ci.yml` เรียก `Update_Sam_Att.ps1` และ `Check_Sam_Att.ps1` ด้วย `-TargetCommit 1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b -ReleaseId "rel-v2.0.0-phase-b"` โดย **ไม่ได้สร้าง Temporary Test Fixture และไม่ได้ส่ง `-ApprovedReleasesPath`** ทำให้สคริปต์โหลดไฟล์ Production `approved-releases.json` ใน Repo Root (ซึ่งกำหนด `"approvedReleases": []` ไว้อย่างถูกต้อง) และระบบ Approved Release Security Guard ได้ปฏิเสธ Commit จำลองดังกล่าวด้วย `UNAPPROVED_TARGET_COMMIT` ตามนโยบายความปลอดภัย
+
+### 2. CI Approved Release Test Fixture & Security Guard Hardening
+- **Temporary Approved Release Fixture (`.github/workflows/ci.yml`):**
+  - สร้างไฟล์ Policy ชั่วคราวในโฟลเดอร์แยก (`CiApprovedPolicyFixture\approved-releases.json`) ด้วย Schema มาตรฐาน (`schemaVersion = 1`, `autoUpdate = false`, `allowedRepository`, `allowedBranch`, `approvedReleases`) พร้อมกำหนด Test Commit (`1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b`) และ Test Release ID (`rel-ci-fixture-v2.1.1`) แยกจาก Production Policy 100%
+  - ส่ง `-ApprovedReleasesPath $testPolicyPath` ไปยัง `Update_Sam_Att.ps1`, `Deploy_Sam_Att.ps1`, `scripts\Stage_Build_Sam_Att.ps1`, `Check_Sam_Att.ps1`, `PowerShell\*.ps1` Wrappers และการเรียกผ่าน `powershell.exe -NoProfile -ExecutionPolicy Bypass -File`
+  - ตรวจ SHA-256 Hash ของ Production Policy + Test Fixture และ Directory Baseline ก่อนและหลัง DryRun เพื่อยืนยันว่าไม่มี Side Effects และลบเฉพาะโฟลเดอร์ Test Fixture ชั่วคราวหลังทดสอบเสร็จ
+  - เพิ่มการทดสอบ Negative Guards ครบทุกกรณี: Unapproved Commit (`UNAPPROVED_TARGET_COMMIT`), Production Policy Isolation (ไม่ส่ง `-ApprovedReleasesPath` ต้องถูกปฏิเสธ), Commit/Release Mismatch (`TARGET_COMMIT_RELEASE_MISMATCH`), Floating Reference `main`/`latest` (`FLOATING_REF_FORBIDDEN`), Invalid Policy (Malformed JSON, Invalid Schema `INVALID_POLICY_SCHEMA`, `autoUpdate = true` -> `AUTO_UPDATE_POLICY_FORBIDDEN`, Missing Explicit Policy Path -> `POLICY_MISSING`)
+- **Schema & Policy Guard Hardening (`Update_Sam_Att.ps1` & `Check_Sam_Att.ps1`):**
+  - เพิ่มการตรวจสอบ JSON Parsing (`INVALID_APPROVED_POLICY_JSON`), โครงสร้าง Schema (`INVALID_POLICY_SCHEMA` / `APPROVED_POLICY_SCHEMA_INVALID`) และตรวจสอบไฟล์ Policy เมื่อระบุ `-ApprovedReleasesPath`, `-TargetCommit` หรือ `-ApprovedReleaseId` โดยไม่ลดทอนหรือเพิ่ม Security Bypass ใดๆ
+- **Regression Test (`backend/tests/sam-dev-v13-adaptation.test.ts` Test 8):**
+  - เพิ่ม Test Guard ยืนยันว่า `approved-releases.json` ระดับ Root ปราศจาก Test/Dummy Commits และ `.github/workflows/ci.yml` ใช้ Test Fixture แยก พร้อมตรวจ Baseline และ Negative Cases ครบถ้วน
+
+---
+
 ## [v2.1.1 — HOTFIX #10 — SAM-DEV V1.3 UPDATE PARAMETER CONTRACT] — 2026-12-02
 
 ### 1. Root Cause Analysis (`NamedParameterNotFound,Update_Sam_Att.ps1`)

@@ -490,4 +490,79 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
       );
     }
   });
+
+  await t.test('8. CI Approved Release Test Fixture is isolated from Production approved-releases.json and enforces strict Policy Schema & Security Guards', () => {
+    const prodPolicyPath = path.resolve(process.cwd(), 'approved-releases.json');
+    assert.equal(fs.existsSync(prodPolicyPath), true, 'Missing root approved-releases.json');
+    const prodPolicy = JSON.parse(fs.readFileSync(prodPolicyPath, 'utf8'));
+    assert.equal(prodPolicy.schemaVersion, 1, 'Production approved-releases.json must have schemaVersion = 1');
+    assert.equal(prodPolicy.autoUpdate, false, 'Production approved-releases.json must have autoUpdate = false');
+    assert.equal(
+      Array.isArray(prodPolicy.approvedReleases),
+      true,
+      'Production approved-releases.json must have an approvedReleases array'
+    );
+
+    const forbiddenCiFixtureIds = new Set(['rel-v2.0.0-phase-b', 'rel-ci-fixture-v2.1.1', 'rel-ci-upgrade']);
+    const forbiddenCiCommits = new Set([
+      '1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b',
+      'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678',
+    ]);
+    for (const entry of prodPolicy.approvedReleases) {
+      assert.equal(
+        forbiddenCiFixtureIds.has(String(entry.id || '')),
+        false,
+        `Production approved-releases.json must NOT contain CI/test fixture release id '${entry.id}'`
+      );
+      assert.equal(
+        forbiddenCiCommits.has(String(entry.commitSha || '').toLowerCase()),
+        false,
+        `Production approved-releases.json must NOT contain CI/test fixture commit '${entry.commitSha}'`
+      );
+    }
+
+    const ciYaml = fs.readFileSync(path.resolve(process.cwd(), '.github/workflows/ci.yml'), 'utf8');
+    assert.ok(
+      ciYaml.includes('CiApprovedPolicyFixture') &&
+        ciYaml.includes('$testPolicyPath') &&
+        ciYaml.includes('-ApprovedReleasesPath $testPolicyPath'),
+      '.github/workflows/ci.yml must create a temporary approved-releases.json fixture and pass -ApprovedReleasesPath to Update/Deploy/Check scripts'
+    );
+    assert.ok(
+      ciYaml.includes('$preProdPolicyHash') &&
+        ciYaml.includes('$postProdPolicyHash') &&
+        ciYaml.includes('$preFixturePolicyHash') &&
+        ciYaml.includes('$postFixturePolicyHash'),
+      '.github/workflows/ci.yml must verify SHA-256 hash & directory baselines before and after DryRun'
+    );
+    assert.ok(
+      ciYaml.includes('UNAPPROVED_TARGET_COMMIT') &&
+        ciYaml.includes('TARGET_COMMIT_RELEASE_MISMATCH') &&
+        ciYaml.includes('FLOATING_REF_FORBIDDEN') &&
+        ciYaml.includes('INVALID_POLICY_SCHEMA') &&
+        ciYaml.includes('AUTO_UPDATE_POLICY_FORBIDDEN') &&
+        ciYaml.includes('POLICY_MISSING'),
+      '.github/workflows/ci.yml must test all negative Approved Release Security Guard & Invalid Policy cases'
+    );
+    assert.ok(
+      ciYaml.includes('Remove-Item -LiteralPath $testFixtureDir -Recurse -Force'),
+      '.github/workflows/ci.yml must clean up the temporary approved release fixture directory after testing'
+    );
+
+    const updateSamAttSrc = fs.readFileSync(path.resolve(process.cwd(), 'Update_Sam_Att.ps1'), 'utf8');
+    const checkSamAttSrc = fs.readFileSync(path.resolve(process.cwd(), 'Check_Sam_Att.ps1'), 'utf8');
+    assert.ok(
+      updateSamAttSrc.includes('INVALID_POLICY_SCHEMA') &&
+        updateSamAttSrc.includes('INVALID_APPROVED_POLICY_JSON') &&
+        updateSamAttSrc.includes('POLICY_MISSING') &&
+        updateSamAttSrc.includes('TARGET_COMMIT_RELEASE_MISMATCH'),
+      'Update_Sam_Att.ps1 must fail closed on invalid policy JSON/schema, missing explicit policy path, and commit/release mismatch'
+    );
+    assert.ok(
+      checkSamAttSrc.includes('APPROVED_POLICY_SCHEMA_INVALID') &&
+        checkSamAttSrc.includes('AUTO_UPDATE_POLICY_FORBIDDEN') &&
+        checkSamAttSrc.includes('TARGET_COMMIT_RELEASE_MISMATCH'),
+      'Check_Sam_Att.ps1 must fail closed on invalid policy schema, autoUpdate=true, and commit/release mismatch'
+    );
+  });
 });

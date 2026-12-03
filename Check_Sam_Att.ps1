@@ -140,36 +140,47 @@ if ([string]::IsNullOrWhiteSpace($policyError) -and (-not [string]::IsNullOrWhit
 if (Test-Path -LiteralPath $policyPath) {
     try {
         $polObj = Get-Content -LiteralPath $policyPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        $autoUpdateEnabled = [bool]$polObj.autoUpdate
-        $relArray = @($polObj.approvedReleases)
-        $approvedCount = $relArray.Count
-        if ([string]::IsNullOrWhiteSpace($policyError)) {
-            if (-not [string]::IsNullOrWhiteSpace($ApprovedReleaseId)) {
-                $matched = $relArray | Where-Object { [string]$_.id -eq $ApprovedReleaseId.Trim() -or [string]$_.releaseTag -eq $ApprovedReleaseId.Trim() -or [string]$_.version -eq $ApprovedReleaseId.Trim() } | Select-Object -First 1
-                if ($null -ne $matched) {
-                    if (-not [string]::IsNullOrWhiteSpace($TargetCommit) -and (([string]$matched.commitSha).ToLowerInvariant() -ne $TargetCommit.Trim().ToLowerInvariant())) {
-                        $targetCommitApproved = $false
-                        $policyError = "TARGET_COMMIT_RELEASE_MISMATCH: ApprovedReleaseId '$ApprovedReleaseId' has commit '$($matched.commitSha)', which does not match TargetCommit '$TargetCommit'."
+        if ($null -eq $polObj -or
+            $null -eq $polObj.PSObject.Properties['schemaVersion'] -or
+            [int]$polObj.schemaVersion -ne 1 -or
+            $null -eq $polObj.PSObject.Properties['autoUpdate'] -or
+            $null -eq $polObj.PSObject.Properties['approvedReleases']) {
+            $policyError = "APPROVED_POLICY_SCHEMA_INVALID: '$policyPath' must define schemaVersion=1, autoUpdate, and approvedReleases."
+        } else {
+            $autoUpdateEnabled = [bool]$polObj.autoUpdate
+            if ($autoUpdateEnabled) {
+                $policyError = "AUTO_UPDATE_POLICY_FORBIDDEN: approved-releases.json has autoUpdate=true."
+            }
+            $relArray = @($polObj.approvedReleases)
+            $approvedCount = $relArray.Count
+            if ([string]::IsNullOrWhiteSpace($policyError)) {
+                if (-not [string]::IsNullOrWhiteSpace($ApprovedReleaseId)) {
+                    $matched = $relArray | Where-Object { [string]$_.id -eq $ApprovedReleaseId.Trim() -or [string]$_.releaseTag -eq $ApprovedReleaseId.Trim() -or [string]$_.version -eq $ApprovedReleaseId.Trim() } | Select-Object -First 1
+                    if ($null -ne $matched) {
+                        if (-not [string]::IsNullOrWhiteSpace($TargetCommit) -and (([string]$matched.commitSha).ToLowerInvariant() -ne $TargetCommit.Trim().ToLowerInvariant())) {
+                            $targetCommitApproved = $false
+                            $policyError = "TARGET_COMMIT_RELEASE_MISMATCH: ApprovedReleaseId '$ApprovedReleaseId' has commit '$($matched.commitSha)', which does not match TargetCommit '$TargetCommit'."
+                        } else {
+                            $targetCommitApproved = $true
+                            $targetReleaseId = [string]$matched.id
+                            if ([string]::IsNullOrWhiteSpace($TargetCommit)) {
+                                $TargetCommit = ([string]$matched.commitSha).ToLowerInvariant()
+                            }
+                        }
                     } else {
+                        $targetCommitApproved = $false
+                        $policyError = "TARGET_RELEASE_NOT_APPROVED: Release '$ApprovedReleaseId' is not listed in approved-releases.json."
+                    }
+                } elseif (-not [string]::IsNullOrWhiteSpace($TargetCommit)) {
+                    $trimmedTarget = $TargetCommit.Trim()
+                    $matched = $relArray | Where-Object { ([string]$_.commitSha).ToLowerInvariant() -eq $trimmedTarget.ToLowerInvariant() } | Select-Object -First 1
+                    if ($null -ne $matched) {
                         $targetCommitApproved = $true
                         $targetReleaseId = [string]$matched.id
-                        if ([string]::IsNullOrWhiteSpace($TargetCommit)) {
-                            $TargetCommit = ([string]$matched.commitSha).ToLowerInvariant()
-                        }
+                    } else {
+                        $targetCommitApproved = $false
+                        $policyError = "TARGET_COMMIT_NOT_APPROVED: Commit '$trimmedTarget' is not listed in approved-releases.json."
                     }
-                } else {
-                    $targetCommitApproved = $false
-                    $policyError = "TARGET_RELEASE_NOT_APPROVED: Release '$ApprovedReleaseId' is not listed in approved-releases.json."
-                }
-            } elseif (-not [string]::IsNullOrWhiteSpace($TargetCommit)) {
-                $trimmedTarget = $TargetCommit.Trim()
-                $matched = $relArray | Where-Object { ([string]$_.commitSha).ToLowerInvariant() -eq $trimmedTarget.ToLowerInvariant() } | Select-Object -First 1
-                if ($null -ne $matched) {
-                    $targetCommitApproved = $true
-                    $targetReleaseId = [string]$matched.id
-                } else {
-                    $targetCommitApproved = $false
-                    $policyError = "TARGET_COMMIT_NOT_APPROVED: Commit '$trimmedTarget' is not listed in approved-releases.json."
                 }
             }
         }

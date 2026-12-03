@@ -117,7 +117,18 @@ $resolvedTargetRelease = if (-not [string]::IsNullOrWhiteSpace($ApprovedReleaseI
 $resolvedTargetVersion = "unknown"
 
 if (Test-Path -LiteralPath $policyPath) {
-    $polObj = Get-Content -LiteralPath $policyPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    try {
+        $polObj = Get-Content -LiteralPath $policyPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    } catch {
+        throw "INVALID_APPROVED_POLICY_JSON: Failed to parse approved release policy '$policyPath': $($_.Exception.Message)"
+    }
+    if ($null -eq $polObj -or
+        $null -eq $polObj.PSObject.Properties['schemaVersion'] -or
+        [int]$polObj.schemaVersion -ne 1 -or
+        $null -eq $polObj.PSObject.Properties['autoUpdate'] -or
+        $null -eq $polObj.PSObject.Properties['approvedReleases']) {
+        throw "INVALID_POLICY_SCHEMA: Approved release policy '$policyPath' must define schemaVersion=1, autoUpdate, and approvedReleases."
+    }
     if ([bool]$polObj.autoUpdate -eq $true) {
         throw "AUTO_UPDATE_POLICY_FORBIDDEN: approved-releases.json has autoUpdate=true. SAM-DEV V1.3 requires autoUpdate=false."
     }
@@ -144,7 +155,7 @@ if (Test-Path -LiteralPath $policyPath) {
     } elseif (-not [string]::IsNullOrWhiteSpace($TargetCommit) -or -not [string]::IsNullOrWhiteSpace($ApprovedReleaseId)) {
         throw "UNAPPROVED_TARGET_COMMIT: Requested TargetCommit='$TargetCommit' / ApprovedReleaseId='$ApprovedReleaseId' is not approved in '$policyPath'."
     }
-} elseif ((-not $isDryRunMode) -and (-not [string]::IsNullOrWhiteSpace($TargetCommit) -or -not [string]::IsNullOrWhiteSpace($ApprovedReleaseId))) {
+} elseif ((-not $isDryRunMode) -or (-not [string]::IsNullOrWhiteSpace($ApprovedReleasesPath)) -or (-not [string]::IsNullOrWhiteSpace($TargetCommit)) -or (-not [string]::IsNullOrWhiteSpace($ApprovedReleaseId))) {
     throw "POLICY_MISSING: Approved release policy '$policyPath' not found."
 }
 
