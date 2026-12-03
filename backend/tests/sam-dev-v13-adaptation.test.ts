@@ -719,5 +719,38 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
         ciYaml.includes('pre_stop_canary.txt'),
       '.github/workflows/ci.yml must parse new scripts and run full HOTFIX #12 + Final Completion + HOTFIX #13 split size/hash rollback integrity Windows regression tests'
     );
+
+    // HOTFIX #14: Windows PowerShell 5.1 Encoding & .NET Constructor Compatibility Guard
+    const repoRoot = process.cwd();
+    const ps1AndWorkflowFiles: string[] = [
+      path.join(repoRoot, '.github', 'workflows', 'ci.yml'),
+    ];
+    for (const dirPath of [
+      repoRoot,
+      path.join(repoRoot, 'PowerShell'),
+      path.join(repoRoot, 'scripts'),
+      path.join(repoRoot, 'deployment'),
+    ]) {
+      if (fs.existsSync(dirPath)) {
+        for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+          if (entry.isFile() && entry.name.toLowerCase().endsWith('.ps1')) {
+            ps1AndWorkflowFiles.push(path.join(dirPath, entry.name));
+          }
+        }
+      }
+    }
+    for (const targetFile of ps1AndWorkflowFiles) {
+      const content = fs.readFileSync(targetFile, 'utf8');
+      assert.equal(
+        /\[System\.Text\.Encoding\]::new\s*\(/i.test(content),
+        false,
+        `${path.relative(repoRoot, targetFile)} must never invoke abstract [System.Text.Encoding]::new(...) in Windows PowerShell 5.1 — use [System.Text.UTF8Encoding]::new($false)`
+      );
+    }
+    assert.ok(
+      ciYaml.includes('[System.IO.File]::WriteAllText($extraFile, "extra", [System.Text.UTF8Encoding]::new($false))') &&
+        ciYaml.includes('[DateTime]::new(2025, 3, 15, 8, 30, 0, [DateTimeKind]::Utc)'),
+      '.github/workflows/ci.yml must use concrete [System.Text.UTF8Encoding]::new($false) and deterministic [DateTime]::new(..., [DateTimeKind]::Utc) for PowerShell 5.1 compatibility'
+    );
   });
 });

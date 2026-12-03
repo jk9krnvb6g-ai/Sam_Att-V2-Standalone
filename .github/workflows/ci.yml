@@ -825,7 +825,7 @@ jobs:
 
           # Extra unexpected file in AppSnapshot must be rejected by Reconcile
           $extraFile = Join-Path $hf12SnapDir "AppSnapshot\unexpected_extra.txt"
-          [System.IO.File]::WriteAllText($extraFile, "extra", [System.Text.Encoding]::new($false))
+          [System.IO.File]::WriteAllText($extraFile, "extra", [System.Text.UTF8Encoding]::new($false))
           $extraRejected = $false
           try {
             & .\Reconcile_BackupMetadata_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupRootDir $hf12Backup -DeploymentsDir $hf12Deploy -SnapshotDir $hf12SnapDir -ApprovedReleasesPath $hf12PolicyPath | Out-Null
@@ -913,7 +913,7 @@ jobs:
           $atomicTarget = Join-Path $atomicTestDir "target-metadata.json"
           $origAtomicContent = '{"version":1,"commitSha":"' + $authoritativeCommit + '"}' + "`r`n"
           [System.IO.File]::WriteAllText($atomicTarget, $origAtomicContent, [System.Text.UTF8Encoding]::new($false))
-          $fixedCreationUtc = [DateTime]::SpecifyKind([DateTime]::Parse("2025-03-15T08:30:00Z"), [DateTimeKind]::Utc)
+          $fixedCreationUtc = [DateTime]::new(2025, 3, 15, 8, 30, 0, [DateTimeKind]::Utc)
           (Get-Item -LiteralPath $atomicTarget -Force).CreationTimeUtc = $fixedCreationUtc
           $customRule = New-Object System.Security.AccessControl.FileSystemAccessRule("NT AUTHORITY\Authenticated Users", "Read", "Allow")
           $aclInit = Get-Acl -LiteralPath $atomicTarget

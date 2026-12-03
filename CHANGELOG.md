@@ -2,6 +2,24 @@
 
 ---
 
+## [v2.1.5 — HOTFIX #14 — WINDOWS POWERSHELL 5.1 ENCODING COMPATIBILITY] — 2026-12-03
+
+### 1. Root Cause Investigation
+- **สาเหตุที่ CI ล้มเหลว (`MethodCountCouldNotFindBest: Cannot find an overload for "new" and the argument count: "1".` ที่ `.github/workflows/ci.yml` บรรทัดที่ 828):**
+  - ชุดทดสอบใน `.github/workflows/ci.yml` เรียก `[System.Text.Encoding]::new($false)` ใน `WriteAllText($extraFile, "extra", ...)` ซึ่ง `[System.Text.Encoding]` เป็น Abstract Class ใน .NET Framework 4.x / Windows PowerShell 5.1 และไม่มี Constructor ที่รับ Boolean (`encoderShouldEmitUTF8Identifier`)
+
+### 2. Targeted Fixes & Full PS 5.1 / .NET Constructor Audit
+- **แก้ไข `.github/workflows/ci.yml` (จุดที่ผิดพลาดและการทำงานข้าม Timezone):**
+  - เปลี่ยน `[System.Text.Encoding]::new($false)` เป็น `[System.Text.UTF8Encoding]::new($false)` เพื่อสร้าง UTF-8 โดยไม่มี BOM อย่างถูกต้องบน Windows PowerShell 5.1
+  - ปรับ `$fixedCreationUtc` ในชุดทดสอบ Atomic Replacement เป็น `[DateTime]::new(2025, 3, 15, 8, 30, 0, [DateTimeKind]::Utc)` เพื่อป้องกันผลกระทบจาก Local Timezone ของ Windows Runner
+- **Audit สคริปต์ `.ps1` และ `.yml` ทั้งระบบ:**
+  - ตรวจสอบการเรียก `.NET` Constructor (`::new(...)`), `[System.Text.Encoding]`, `[Enum]`, `[System.IO.File]::Replace`, `[DateTime]`, `Get-Acl`/`Set-Acl` และ `New-Object` ทั่วทั้งสคริปต์ Production (`*.ps1`, `PowerShell/*.ps1`, `scripts/*.ps1`, `deployment/*.ps1`) และ `.github/workflows/ci.yml` ไม่พบจุดผิดพลาดอื่นเพิ่มเติม
+- **เพิ่ม Static Regression Guard ใน `backend/tests/sam-dev-v13-adaptation.test.ts`:**
+  - ตรวจสอบทุกไฟล์ `.ps1` และ `.github/workflows/ci.yml` เพื่อป้องกันไม่ให้มีการใช้ `[System.Text.Encoding]::new(...)` ซ้ำในอนาคต
+  - คงการตรวจสอบความปลอดภัย, Negative Assertions และชุดทดสอบ Backup/Rollback จาก HOTFIX #12 และ #13 ไว้ครบถ้วน
+
+---
+
 ## [v2.1.4 — HOTFIX #13 — ROLLBACK INTEGRITY CI REGRESSION] — 2026-12-03
 
 ### 1. Root Cause Investigation
