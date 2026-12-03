@@ -1047,6 +1047,7 @@ jobs:
 
           Remove-Item -Path $testRoot -Recurse -Force -ErrorAction SilentlyContinue
           Write-Host "[PASS] All Windows Server PowerShell 5.1 Readiness & HOTFIX #12 Checks Succeeded." -ForegroundColor Green
+          exit 0
 
       - name: Run Real Windows Production Upgrade Pipeline Regression Harness (P0-01 to P0-09)
         shell: powershell

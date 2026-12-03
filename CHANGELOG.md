@@ -2,6 +2,22 @@
 
 ---
 
+## [v2.1.10 — HOTFIX #19 — CI FINAL EXIT CODE PROPAGATION] — 2026-12-03
+
+### 1. Confirmed Root Cause (Base Commit `049f4ac3dcb21931b1ad03cfe44a16f53e1f779a`)
+- ขั้นตอน `Validate Windows PowerShell 5.1 AST Parsing, Atomic Lifecycle Lock Concurrency, Stale Recovery, Fail-Closed Corrupt Guard, DryRun, HealthCheck & Backup/Rollback Integrity` ใน `.github/workflows/ci.yml` รันการทดสอบ Negative Case สุดท้าย (`$rMissingPs = & $invokeCmdBat (Join-Path $isolatedEmptyTools "Check_Sam_Att.bat") '-DryRun'`) ซึ่งตั้งใจให้ `cmd.exe` คืนค่า `$LASTEXITCODE = 1`
+- คำสั่งถัดมาจนจบ Step มีเฉพาะ PowerShell Cmdlets (`if`/`throw`/`Write-Host`/`Remove-Item`) ซึ่งไม่รีเซ็ต `$LASTEXITCODE` ใน Windows PowerShell 5.1 ทำให้ Epilogue ของ GitHub Actions (`shell: powershell`) ปิดท้ายด้วย `exit $LASTEXITCODE` ส่งผลให้รายงาน `Error: Process completed with exit code 1.` ทั้งที่ผลตรวจสอบ `[PASS]` ครบทุกข้อ
+
+### 2. Targeted CI Exit-Code Fix & Multi-Step Audit
+- **`.github/workflows/ci.yml`:** เพิ่ม `exit 0` เฉพาะตอนท้ายสุดของ Step Readiness **หลัง** คำสั่งตรวจสอบความถูกต้องทั้งหมดและการล้างโฟลเดอร์ชั่วคราว (`Remove-Item -Path $testRoot ...` และ `Write-Host "[PASS] All Windows Server PowerShell 5.1 Readiness & HOTFIX #12 Checks Succeeded."`) เพื่อคงการแพร่กระจายข้อผิดพลาดเมื่อเกิด `throw` จริงและไม่ใช้ `continue-on-error`
+- **Audit CI Steps อื่นๆ ทั้งหมด:**
+  - Step `Verify Exact Production Node.js Runtime (v26.13.1)`: จบหลัง `node -v` / `npm -v` (`$LASTEXITCODE = 0`) และตรวจเงื่อนไขเวอร์ชัน
+  - Step `Run automated test suite on Windows Runner`: จบหลัง `npm test` พร้อมตรวจ `if ($LASTEXITCODE -ne 0) { throw ... }`
+  - `tests/ci/Test_Reconcile_Recovery_CI.ps1` และ `scripts/Test_Windows_Upgrade_CI.ps1` (และ Step `Run Real Windows Production Upgrade Pipeline Regression Harness`): ต่างมี `exit 0` ปิดท้ายก่อน `finally` และตรวจ `if ($LASTEXITCODE -ne 0) { throw ... }` ครบถ้วน
+- **`backend/tests/sam-dev-v13-adaptation.test.ts`:** เพิ่ม Regression Guard ตรวจว่า `.github/workflows/ci.yml` ไม่ใช้ `continue-on-error` และวาง `exit 0` ไว้ท้าย Readiness Step หลัง Cleanup/Assertion จริง
+
+---
+
 ## [v2.1.9 — HOTFIX #18 — POWERSHELL COLLECTION SAFETY & TEST ISOLATION] — 2026-12-03
 
 ### 1. Root Cause Investigation (CI Run `47075085779`)

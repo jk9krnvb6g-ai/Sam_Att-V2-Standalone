@@ -858,6 +858,24 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
       'HOTFIX #17/#18: tests/ci/Test_Reconcile_Recovery_CI.ps1 must cover collection safety (0/1/N/retention), drive-agnostic & junction isolation negative gates, Scenarios A-H, and .github/workflows/ci.yml must retain stderr Continue guard'
     );
 
+    // HOTFIX #19: CI Final Exit Code Propagation Guard (clear stale native $LASTEXITCODE = 1 strictly after all assertions & cleanup)
+    assert.equal(
+      /^\s*continue-on-error\s*:/m.test(ciYaml),
+      false,
+      '.github/workflows/ci.yml must NEVER use continue-on-error to mask failing steps'
+    );
+    const hf19ReadinessTail =
+      '          Remove-Item -Path $testRoot -Recurse -Force -ErrorAction SilentlyContinue\n' +
+      '          Write-Host "[PASS] All Windows Server PowerShell 5.1 Readiness & HOTFIX #12 Checks Succeeded." -ForegroundColor Green\n' +
+      '          exit 0\n\n' +
+      '      - name: Run Real Windows Production Upgrade Pipeline Regression Harness';
+    const ciYamlLf = ciYaml.replace(/\r\n/g, '\n');
+    assert.ok(
+      ciYamlLf.includes('if ($rMissingPs.ExitCode -ne 1 -or ($rMissingPs.Output -notmatch \'Could not locate Check_Sam_Att\\.ps1\'))') &&
+        ciYamlLf.includes(hf19ReadinessTail),
+      'HOTFIX #19: Windows PowerShell 5.1 readiness step must assert Check_Sam_Att.bat missing-script ExitCode 1 and execute explicit exit 0 strictly after final cleanup and PASS log'
+    );
+
     // Ensure test fault-injection hooks are NEVER exposed in backend web endpoints or runtime configuration
     const backendSrcDir = path.join(repoRoot, 'backend', 'src');
     const walkTsFiles = (dir: string): string[] => {
