@@ -121,7 +121,7 @@ function Get-SamAttFileSecuritySnapshot {
     return [PSCustomObject]@{
         OwnerSid               = $ownerSidObj.Value
         GroupSid               = if ($null -ne $groupSidObj) { $groupSidObj.Value } else { "" }
-        AreAccessRuleProtected = [bool]$sec.AreAccessRuleProtected
+        AreAccessRuleProtected = [bool]$sec.AreAccessRulesProtected
         AccessSddl             = $accessSddl
         ExplicitRules          = @($explicitList)
         ExplicitSignatures     = @($explicitSigs | Sort-Object)

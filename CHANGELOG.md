@@ -2,6 +2,23 @@
 
 ---
 
+## [v2.1.7 — HOTFIX #16 — WINDOWS POWERSHELL 5.1 NTFS API COMPATIBILITY] — 2026-12-03
+
+### 1. Root Cause Investigation
+- **สาเหตุที่ CI ล้มเหลว (`PropertyNotFoundStrict` ที่ `Reconcile_BackupMetadata_Sam_Att.ps1` บรรทัดที่ 124 ใน `Get-SamAttFileSecuritySnapshot`):**
+  - คลาสพื้นฐาน `System.Security.AccessControl.ObjectSecurity` (`FileSecurity`) ของ .NET Framework ใช้ชื่อ Property ว่า `AreAccessRulesProtected` (พหูพจน์มี `s`) แต่โค้ดเรียก `$sec.AreAccessRuleProtected` ภายใต้ `Set-StrictMode -Version Latest` จึงเกิด `PropertyNotFoundStrict` ทันที
+
+### 2. Targeted Fix & Complete HOTFIX #15 .NET / PS 5.1 API Audit
+- **แก้ไข `Reconcile_BackupMetadata_Sam_Att.ps1` (บรรทัดที่ 124):**
+  - เปลี่ยนเป็น `AreAccessRuleProtected = [bool]$sec.AreAccessRulesProtected` โดยคง Contract Property `AreAccessRuleProtected` ของอ็อบเจกต์ Snapshot เดิมไว้ทั้งหมดโดยไม่แก้แบบ Blanket Replacement
+- **Audit API ของ .NET Framework / Windows PowerShell 5.1 ทั้งชุดของ HOTFIX #15:**
+  - ตรวจสอบ `FileSecurity` (`GetOwner`, `GetGroup`, `GetSecurityDescriptorSddlForm`, `GetAccessRules`, `SetOwner`, `SetGroup`, `SetSecurityDescriptorSddlForm`, `SetAccessRuleProtection`, `AddAccessRule`, `AreAccessRulesProtected`), `[System.IO.File]::GetAccessControl`/`SetAccessControl`/`Replace`/`Copy`/`Delete`/`ReadAllText`, `[System.Security.Principal.SecurityIdentifier]`, `[System.Security.AccessControl.FileSystemAccessRule]` (3-arg และ 5-arg) และ `[System.IO.FileStream]` (`CreateNew`/`Truncate` + `Flush($true)`) ไม่พบชื่อ Property/Method หรือ Overload ที่ไม่เข้ากันเพิ่มเติม
+- **ยกระดับการทดสอบและการป้องกันซ้ำ:**
+  - เปิด `Set-StrictMode -Version Latest` ครอบชุดทดสอบ Security Snapshot, Atomic Replacement, Recovery และ Reconciliation Rollback ใน `.github/workflows/ci.yml` พร้อมเพิ่มการตรวจยืนยัน `OwnerSid` และ `GroupSid`
+  - เพิ่ม Targeted Guard ใน `.github/workflows/ci.yml` และ `backend/tests/sam-dev-v13-adaptation.test.ts` ห้ามเรียก `.AreAccessRuleProtected` บน .NET `FileSecurity`/`ObjectSecurity` อีกในอนาคต
+
+---
+
 ## [v2.1.6 — HOTFIX #15 — ATOMIC REPLACEMENT & NTFS ACL PRESERVATION] — 2026-12-03
 
 ### 1. Root Cause Investigation

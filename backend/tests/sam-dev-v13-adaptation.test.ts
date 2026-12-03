@@ -772,15 +772,23 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
         `${path.relative(repoRoot, targetFile)} must never invoke abstract [System.Text.Encoding]::new(...) in Windows PowerShell 5.1 — use [System.Text.UTF8Encoding]::new($false)`
       );
       assert.equal(
+        /\$(?:sec|acl|dacl|curOwnerSec|ownerSec|groupSec|aclInit|afterSuccessAcl|afterRecoverAcl|inhExpAcl|unrecAcl|manSecAcl)\.AreAccessRuleProtected\b/.test(content),
+        false,
+        `${path.relative(repoRoot, targetFile)} must never access singular .AreAccessRuleProtected on native .NET ObjectSecurity/FileSecurity — use .AreAccessRulesProtected`
+      );
+      assert.equal(
         /[^\x00-\x7F]/.test(content),
         targetFile.endsWith('.yml') ? /[^\x00-\x7F]/.test(content) : false,
         `${path.relative(repoRoot, targetFile)} must remain 100% 7-bit ASCII`
       );
     }
     assert.ok(
-      ciYaml.includes('[System.IO.File]::WriteAllText($extraFile, "extra", [System.Text.UTF8Encoding]::new($false))') &&
+      reconcileSrc.includes('AreAccessRuleProtected = [bool]$sec.AreAccessRulesProtected') &&
+        ciYaml.includes('Set-StrictMode -Version Latest') &&
+        ciYaml.includes('$sec.AreAccessRulesProtected') &&
+        ciYaml.includes('[System.IO.File]::WriteAllText($extraFile, "extra", [System.Text.UTF8Encoding]::new($false))') &&
         ciYaml.includes('[DateTime]::new(2025, 3, 15, 8, 30, 0, [DateTimeKind]::Utc)'),
-      '.github/workflows/ci.yml must use concrete [System.Text.UTF8Encoding]::new($false) and deterministic [DateTime]::new(..., [DateTimeKind]::Utc) for PowerShell 5.1 compatibility'
+      'HOTFIX #14/#16: Reconcile_BackupMetadata_Sam_Att.ps1 must use native $sec.AreAccessRulesProtected while preserving snapshot property contract, and .github/workflows/ci.yml must enforce StrictMode + PS5.1 .NET compatibility'
     );
   });
 });

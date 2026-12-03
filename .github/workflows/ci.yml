@@ -888,13 +888,19 @@ jobs:
           & .\Rollback_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupRootDir $hf12Backup -DeploymentsDir $hf12Deploy -UseLastKnownGood -RequireApprovedRelease -DryRun
           if ($LASTEXITCODE -ne 0) { throw "Rollback_Sam_Att.ps1 must PASS after safe backup metadata reconciliation!" }
 
-          # 5. HOTFIX #12 FINAL COMPLETION (FIX B) + HOTFIX #15: PS 5.1 Atomic Replacement, SID-Based NTFS ACL Preservation, Verified Recovery & Artifact Retention
+          # 5. HOTFIX #12 FINAL COMPLETION (FIX B) + HOTFIX #15/#16: PS 5.1 Atomic Replacement, StrictMode-Safe SID NTFS ACL Preservation, Verified Recovery & Artifact Retention
           $reconcileText = [System.IO.File]::ReadAllText((Join-Path $PWD "Reconcile_BackupMetadata_Sam_Att.ps1"), [System.Text.Encoding]::UTF8)
           if ($reconcileText -match '\[System\.IO\.File\]::Replace\s*\([^,]+,[^,]+,\s*\$null') {
             throw "UNSAFE_PS51_FILE_REPLACE: Reconcile_BackupMetadata_Sam_Att.ps1 must never pass `$null to [System.IO.File]::Replace"
           }
           if ($reconcileText -match '\[System\.IO\.File\]::Replace\s*\([^,]+,[^,]+,[^,]+,\s*\$true\s*\)') {
             throw "UNSAFE_IGNORE_METADATA_ERRORS: Reconcile_BackupMetadata_Sam_Att.ps1 must not set ignoreMetadataErrors=`$true in [System.IO.File]::Replace"
+          }
+          if ($reconcileText -match '\$(?:sec|acl|dacl|curOwnerSec|ownerSec|groupSec)\.AreAccessRuleProtected\b') {
+            throw "INVALID_DOTNET_ACL_PROPERTY: Native .NET ObjectSecurity exposes AreAccessRulesProtected (plural Rules), not AreAccessRuleProtected!"
+          }
+          if ($reconcileText -notmatch '\$sec\.AreAccessRulesProtected\b') {
+            throw "MISSING_DOTNET_ACL_PROPERTY: Get-SamAttFileSecuritySnapshot must read native `$sec.AreAccessRulesProtected!"
           }
           $recTokens = $null
           $recErrors = $null
@@ -913,6 +919,8 @@ jobs:
             throw "POST_LOCK_REVALIDATION_ORDER_INVALID: Reconcile_BackupMetadata_Sam_Att.ps1 must revalidate full state after acquiring lifecycle lock and before creating originals/mutating metadata"
           }
 
+          Set-StrictMode -Version Latest
+          try {
           $sidAuthUsers = [System.Security.Principal.SecurityIdentifier]::new("S-1-5-11")
           $sidGuests    = [System.Security.Principal.SecurityIdentifier]::new("S-1-5-32-546")
 
@@ -949,8 +957,8 @@ jobs:
           Assert-SamAttFileSecuritySnapshotEqual -Expected $expectedProtectedSec -Actual $actualProtectedSec -Context "CI protected Allow+Deny DACL test"
           $hasExplicitAllowAuth = @($actualProtectedSec.ExplicitRules | Where-Object { $_.Sid -eq "S-1-5-11" -and $_.Type -eq "Allow" }).Count -gt 0
           $hasExplicitDenyGuest = @($actualProtectedSec.ExplicitRules | Where-Object { $_.Sid -eq "S-1-5-32-546" -and $_.Type -eq "Deny" }).Count -gt 0
-          if (-not $actualProtectedSec.AreAccessRuleProtected -or -not $hasExplicitAllowAuth -or -not $hasExplicitDenyGuest) {
-            throw "Write-SamAttAtomicUtf8File failed to preserve protected explicit Allow+Deny NTFS ACL rules (SDDL=$($actualProtectedSec.AccessSddl))"
+          if (-not $actualProtectedSec.AreAccessRuleProtected -or -not $hasExplicitAllowAuth -or -not $hasExplicitDenyGuest -or ($actualProtectedSec.OwnerSid -ne $expectedProtectedSec.OwnerSid) -or ($actualProtectedSec.GroupSid -ne $expectedProtectedSec.GroupSid)) {
+            throw "Write-SamAttAtomicUtf8File failed to preserve protected explicit Allow+Deny NTFS ACL rules or Owner/Group SID (SDDL=$($actualProtectedSec.AccessSddl))"
           }
           $leftoversSuccess = @(Get-ChildItem -LiteralPath $atomicTestDir -Force | Where-Object { $_.Name -match '\.(tmp|atomicbak)_' })
           if ($leftoversSuccess.Count -gt 0) {
@@ -1106,7 +1114,10 @@ jobs:
           if (-not $contendedReconcileBlocked) {
             throw "Reconcile_BackupMetadata_Sam_Att.ps1 -Apply must block with LIFECYCLE_LOCK_ACTIVE while another lock is active"
           }
-          Write-Host "[PASS] FIX B + HOTFIX #15: PowerShell 5.1 Atomic Replacement, SID-Based NTFS ACL Preservation, Recovery & Artifact Retention verified." -ForegroundColor Green
+          } finally {
+            Set-StrictMode -Off
+          }
+          Write-Host "[PASS] FIX B + HOTFIX #15/#16: PowerShell 5.1 StrictMode-Safe Atomic Replacement, SID-Based NTFS ACL Preservation, Recovery & Artifact Retention verified." -ForegroundColor Green
 
           # 6. HOTFIX #12 FINAL COMPLETION (FIX A): Real CMD.exe Execution Regression Tests for All 6 BAT Launchers, Parameter Forwarding, Exit Codes & External Tools/ Execution
           foreach ($batRel in @(
