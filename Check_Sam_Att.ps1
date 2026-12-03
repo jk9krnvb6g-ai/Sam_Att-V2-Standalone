@@ -2,11 +2,11 @@
 .SYNOPSIS
     Sam_Att V2 Standalone - Read-Only System Readiness, Commit Policy & Health Verification (SAM-DEV V1.3 FINAL EDITION)
 .DESCRIPTION
-    Strictly Read-Only verification tool invoked by Check_Sam_Att.bat.
+    Strictly Read-Only verification tool invoked by Check_Sam_Att.bat and PowerShell\Check_Sam_Att.ps1.
     Performs zero modifications to files, lock files, Windows Services, or MySQL database.
     Checks and displays:
     1. Current Installed Release (Version, ReleaseId, Commit SHA from release-manifest.json)
-    2. Approved Release Policy (approved-releases.json) and optional TargetCommit verification
+    2. Approved Release Policy (approved-releases.json) and optional TargetCommit / ApprovedReleaseId verification
        (explicitly rejects floating branch/tag names like main, master, latest, HEAD)
     3. Git Working Tree cleanliness status (read-only git status --porcelain)
     4. Active Lifecycle Lock status (D:\Deployments\Sam_Att\lifecycle.lock)
@@ -26,8 +26,9 @@ param(
     [int]$MysqlPort = 3306,
     [string]$NodeExecutablePath = "",
     [string]$TargetCommit = "",
-    [switch]$SkipPreflight,
-    [switch]$SkipHealthCheck,
+    [Alias("ReleaseId")]
+    [string]$ApprovedReleaseId = "",
+    [string]$ApprovedReleasesPath = "",
     [switch]$SkipScannerPing,
     [switch]$DiagnosticMode,
     [switch]$DryRun,
@@ -101,8 +102,10 @@ if (Test-Path -LiteralPath (Join-Path $activeAppDir ".git")) {
     } catch {}
 }
 
-# 3. Inspect Approved Release Policy & TargetCommit (SAM-DEV V1.3 Exact Commit Rule)
-$policyPath = if (Test-Path -LiteralPath (Join-Path $DeploymentsDir "approved-releases.json")) {
+# 3. Inspect Approved Release Policy & TargetCommit / ApprovedReleaseId (SAM-DEV V1.3 Exact Commit Rule)
+$policyPath = if (-not [string]::IsNullOrWhiteSpace($ApprovedReleasesPath)) {
+    $ApprovedReleasesPath
+} elseif (Test-Path -LiteralPath (Join-Path $DeploymentsDir "approved-releases.json")) {
     Join-Path $DeploymentsDir "approved-releases.json"
 } elseif (Test-Path -LiteralPath (Join-Path $activeAppDir "approved-releases.json")) {
     Join-Path $activeAppDir "approved-releases.json"
@@ -116,21 +119,50 @@ $targetCommitApproved = $null
 $targetReleaseId      = ""
 $policyError          = ""
 
+foreach ($candidateRef in @($TargetCommit, $ApprovedReleaseId)) {
+    if (-not [string]::IsNullOrWhiteSpace($candidateRef)) {
+        $trimmed = $candidateRef.Trim()
+        if ($trimmed -match '^(?i)(main|master|latest|head|origin/main|origin/master|prod|production|develop|dev)$') {
+            $targetCommitApproved = $false
+            $policyError = "FLOATING_REF_FORBIDDEN: '$trimmed' is a floating branch/tag reference. SAM-DEV V1.3 requires an exact 40-character approved Git commit SHA."
+        }
+    }
+}
+
+if ([string]::IsNullOrWhiteSpace($policyError) -and (-not [string]::IsNullOrWhiteSpace($TargetCommit))) {
+    $trimmedTarget = $TargetCommit.Trim()
+    if ($trimmedTarget -notmatch '^[0-9a-fA-F]{40}$') {
+        $targetCommitApproved = $false
+        $policyError = "INVALID_TARGET_COMMIT_FORMAT: '$trimmedTarget' is not a 40-character hexadecimal Git commit SHA."
+    }
+}
+
 if (Test-Path -LiteralPath $policyPath) {
     try {
         $polObj = Get-Content -LiteralPath $policyPath -Raw -Encoding UTF8 | ConvertFrom-Json
         $autoUpdateEnabled = [bool]$polObj.autoUpdate
         $relArray = @($polObj.approvedReleases)
         $approvedCount = $relArray.Count
-        if (-not [string]::IsNullOrWhiteSpace($TargetCommit)) {
-            $trimmedTarget = $TargetCommit.Trim()
-            if ($trimmedTarget -match '^(?i)(main|master|latest|head|prod|production|develop|dev)$') {
-                $targetCommitApproved = $false
-                $policyError = "FLOATING_REF_FORBIDDEN: '$trimmedTarget' is a floating branch/tag reference. SAM-DEV V1.3 requires an exact 40-character approved Git commit SHA."
-            } elseif ($trimmedTarget -notmatch '^[0-9a-fA-F]{40}$') {
-                $targetCommitApproved = $false
-                $policyError = "INVALID_TARGET_COMMIT_FORMAT: '$trimmedTarget' is not a 40-character hexadecimal Git commit SHA."
-            } else {
+        if ([string]::IsNullOrWhiteSpace($policyError)) {
+            if (-not [string]::IsNullOrWhiteSpace($ApprovedReleaseId)) {
+                $matched = $relArray | Where-Object { [string]$_.id -eq $ApprovedReleaseId.Trim() -or [string]$_.releaseTag -eq $ApprovedReleaseId.Trim() -or [string]$_.version -eq $ApprovedReleaseId.Trim() } | Select-Object -First 1
+                if ($null -ne $matched) {
+                    if (-not [string]::IsNullOrWhiteSpace($TargetCommit) -and (([string]$matched.commitSha).ToLowerInvariant() -ne $TargetCommit.Trim().ToLowerInvariant())) {
+                        $targetCommitApproved = $false
+                        $policyError = "TARGET_COMMIT_RELEASE_MISMATCH: ApprovedReleaseId '$ApprovedReleaseId' has commit '$($matched.commitSha)', which does not match TargetCommit '$TargetCommit'."
+                    } else {
+                        $targetCommitApproved = $true
+                        $targetReleaseId = [string]$matched.id
+                        if ([string]::IsNullOrWhiteSpace($TargetCommit)) {
+                            $TargetCommit = ([string]$matched.commitSha).ToLowerInvariant()
+                        }
+                    }
+                } else {
+                    $targetCommitApproved = $false
+                    $policyError = "TARGET_RELEASE_NOT_APPROVED: Release '$ApprovedReleaseId' is not listed in approved-releases.json."
+                }
+            } elseif (-not [string]::IsNullOrWhiteSpace($TargetCommit)) {
+                $trimmedTarget = $TargetCommit.Trim()
                 $matched = $relArray | Where-Object { ([string]$_.commitSha).ToLowerInvariant() -eq $trimmedTarget.ToLowerInvariant() } | Select-Object -First 1
                 if ($null -ne $matched) {
                     $targetCommitApproved = $true
@@ -144,7 +176,7 @@ if (Test-Path -LiteralPath $policyPath) {
     } catch {
         $policyError = "APPROVED_POLICY_PARSE_ERROR: $($_.Exception.Message)"
     }
-} else {
+} elseif ([string]::IsNullOrWhiteSpace($policyError)) {
     $policyError = "APPROVED_POLICY_FILE_MISSING: $policyPath not found."
 }
 
@@ -185,7 +217,7 @@ if (-not $Json) {
     Write-Host " Current Commit SHA    : $currentCommit"
     Write-Host " Git Working Tree      : $workingTreeStatus"
     Write-Host " Approved Policy File  : $policyPath ($approvedCount approved release(s), autoUpdate=$autoUpdateEnabled)"
-    if (-not [string]::IsNullOrWhiteSpace($TargetCommit)) {
+    if (-not [string]::IsNullOrWhiteSpace($TargetCommit) -or -not [string]::IsNullOrWhiteSpace($ApprovedReleaseId)) {
         $tcColor = if ($targetCommitApproved -eq $true) { "Green" } else { "Red" }
         Write-Host " Target Commit Check   : $TargetCommit -> Approved=$targetCommitApproved $(if ($targetReleaseId) { "($targetReleaseId)" } else { $policyError })" -ForegroundColor $tcColor
     }
@@ -195,48 +227,44 @@ if (-not $Json) {
 }
 
 if (-not $DryRun) {
-    if (-not $SkipPreflight) {
-        $preflightScript = Join-Path $toolkitRoot "Preflight_Sam_Att.ps1"
-        if (Test-Path -LiteralPath $preflightScript) {
-            if ($Json) {
-                $pfOut = (& $preflightScript -SamAttRoot $SamAttRoot -BackupDir $BackupDir -DeploymentsDir $DeploymentsDir -NodeExecutablePath $NodeExecutablePath -HttpsPort $HttpsPort -MysqlHost $MysqlHost -MysqlPort $MysqlPort -AllowPortOccupiedBySamAtt -SkipScannerPing:$SkipScannerPing -Json) | Out-String
-                $pfExit = $LASTEXITCODE
-            } else {
-                & $preflightScript -SamAttRoot $SamAttRoot -BackupDir $BackupDir -DeploymentsDir $DeploymentsDir -NodeExecutablePath $NodeExecutablePath -HttpsPort $HttpsPort -MysqlHost $MysqlHost -MysqlPort $MysqlPort -AllowPortOccupiedBySamAtt -SkipScannerPing:$SkipScannerPing
-                $pfExit = $LASTEXITCODE
-            }
-            if ($pfExit -ne 0) { $preflightPassed = $false }
+    $preflightScript = Join-Path $toolkitRoot "Preflight_Sam_Att.ps1"
+    if (Test-Path -LiteralPath $preflightScript) {
+        if ($Json) {
+            $pfOut = (& $preflightScript -SamAttRoot $SamAttRoot -BackupDir $BackupDir -DeploymentsDir $DeploymentsDir -NodeExecutablePath $NodeExecutablePath -HttpsPort $HttpsPort -MysqlHost $MysqlHost -MysqlPort $MysqlPort -AllowPortOccupiedBySamAtt -SkipScannerPing:$SkipScannerPing -Json) | Out-String
+            $pfExit = $LASTEXITCODE
+        } else {
+            & $preflightScript -SamAttRoot $SamAttRoot -BackupDir $BackupDir -DeploymentsDir $DeploymentsDir -NodeExecutablePath $NodeExecutablePath -HttpsPort $HttpsPort -MysqlHost $MysqlHost -MysqlPort $MysqlPort -AllowPortOccupiedBySamAtt -SkipScannerPing:$SkipScannerPing
+            $pfExit = $LASTEXITCODE
         }
+        if ($pfExit -ne 0) { $preflightPassed = $false }
     }
 
-    if (-not $SkipHealthCheck) {
-        $healthScript = Join-Path $toolkitRoot "HealthCheck_Sam_Att.ps1"
-        if (Test-Path -LiteralPath $healthScript) {
-            $hcArgs = @{
-                HostName    = $HostName
-                Port        = $HttpsPort
-                ServiceName = $ServiceName
-                AppDir      = $activeAppDir
-            }
-            if ($DiagnosticMode) {
-                $hcArgs["DiagnosticMode"]   = $true
-                $hcArgs["SkipServiceCheck"] = $true
-            }
-            if ($Json) {
-                $hcArgs["Json"] = $true
-                $hcOut = (& $healthScript @hcArgs) | Out-String
-                $hcExit = $LASTEXITCODE
-            } else {
-                & $healthScript @hcArgs
-                $hcExit = $LASTEXITCODE
-            }
-            if ($hcExit -ne 0) { $healthPassed = $false }
+    $healthScript = Join-Path $toolkitRoot "HealthCheck_Sam_Att.ps1"
+    if (Test-Path -LiteralPath $healthScript) {
+        $hcArgs = @{
+            HostName    = $HostName
+            Port        = $HttpsPort
+            ServiceName = $ServiceName
+            AppDir      = $activeAppDir
         }
+        if ($DiagnosticMode) {
+            $hcArgs["DiagnosticMode"]   = $true
+            $hcArgs["SkipServiceCheck"] = $true
+        }
+        if ($Json) {
+            $hcArgs["Json"] = $true
+            $hcOut = (& $healthScript @hcArgs) | Out-String
+            $hcExit = $LASTEXITCODE
+        } else {
+            & $healthScript @hcArgs
+            $hcExit = $LASTEXITCODE
+        }
+        if ($hcExit -ne 0) { $healthPassed = $false }
     }
 }
 
 $overallOk = $preflightPassed -and $healthPassed -and (-not $autoUpdateEnabled) -and ([string]::IsNullOrWhiteSpace($policyError))
-if (-not [string]::IsNullOrWhiteSpace($TargetCommit) -and ($targetCommitApproved -ne $true)) {
+if ((-not [string]::IsNullOrWhiteSpace($TargetCommit) -or -not [string]::IsNullOrWhiteSpace($ApprovedReleaseId)) -and ($targetCommitApproved -ne $true)) {
     $overallOk = $false
 }
 
@@ -253,6 +281,7 @@ $summaryObj = [ordered]@{
     approvedReleaseCount = $approvedCount
     autoUpdateEnabled    = $autoUpdateEnabled
     targetCommit         = $TargetCommit
+    approvedReleaseId    = $ApprovedReleaseId
     targetCommitApproved = $targetCommitApproved
     targetReleaseId      = $targetReleaseId
     policyError          = $policyError

@@ -19,10 +19,12 @@ param(
     [string]$SamAttRoot = "D:\WebApps\Sam_Att",
     [string]$DeploymentsDir = "D:\Deployments\Sam_Att",
     [string]$ApprovedReleasesPath = "",
+    [Alias("ReleaseId")]
     [string]$ApprovedReleaseId = "",
     [string]$TargetCommit = "",
     [string]$Branch = "main",
     [string]$RepositoryUrl = "",
+    [Alias("ArtifactArchivePath")]
     [string]$SourceArchivePath = "",
     [string]$SourceDirectory = "",
     [string]$NodeExecutablePath = "",

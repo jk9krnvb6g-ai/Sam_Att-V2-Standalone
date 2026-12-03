@@ -17,8 +17,10 @@ param(
     [string]$ServiceName = "SamAttV2Standalone",
     [string]$Branch = "main",
     [string]$TargetCommit = "",
+    [Alias("ReleaseId")]
     [string]$ApprovedReleaseId = "",
     [string]$ApprovedReleasesPath = "",
+    [Alias("ArtifactArchivePath")]
     [string]$SourceArchivePath = "",
     [string]$SourceDirectory = "",
     [string]$StagedReleaseDir = "",
@@ -35,6 +37,15 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+foreach ($candidateRef in @($TargetCommit, $ApprovedReleaseId)) {
+    if (-not [string]::IsNullOrWhiteSpace($candidateRef)) {
+        $trimmedRef = $candidateRef.Trim()
+        if ($trimmedRef -match '^(?i)(main|master|latest|head|origin/main|origin/master|prod|production|develop|dev)$') {
+            throw "FLOATING_REF_FORBIDDEN: SAM-DEV V1.3 strictly prohibits updating from floating reference '$trimmedRef'. Specify an exact 40-character approved Git commit SHA (-TargetCommit <40-hex>) or approved ReleaseId."
+        }
+    }
+}
 
 $isDryRunMode = ($DryRun -or $WhatIfPreference)
 $appDir       = Join-Path $SamAttRoot "App"

@@ -2,6 +2,25 @@
 
 ---
 
+## [v2.1.1 — HOTFIX #10 — SAM-DEV V1.3 UPDATE PARAMETER CONTRACT] — 2026-12-02
+
+### 1. Root Cause Analysis (`NamedParameterNotFound,Update_Sam_Att.ps1`)
+- **สาเหตุที่ 1 (Direct CI Failure ใน `Update_Sam_Att.ps1` -> `Update.ps1`):** `Update_Sam_Att.ps1` เดิมประกาศพารามิเตอร์ `-SkipServiceRestart`, `-SkipHealthCheck`, `-SkipTests`, `-AllowDirtyWorkingTree`, `-ReleaseId` และ `-ArtifactArchivePath` แล้วใส่คีย์เหล่านี้ลงใน Hashtable `$forwardArgs` เพื่อส่งต่อแบบ Splatting (`& $updateEngineScript @forwardArgs`) ไปยัง `Update.ps1` โดยตรง ใน Windows PowerShell 5.1 การ Splatting Hashtable จะผูกชื่อคีย์ทุกตัวเข้ากับ `param(...)` ของสคริปต์ปลายทางเสมอแม้ค่าจะเป็น `$false` หรือ `""` และเนื่องจาก `Update.ps1` และ `Deploy_Sam_Att.ps1` ไม่รองรับพารามิเตอร์ `SkipServiceRestart`, `SkipHealthCheck`, `SkipTests` (เพราะการรีสตาร์ท Service, การตรวจ HealthCheck หลังอัปเดต และการรัน Staging Tests เป็น Mandatory Production Safety Gates ที่ห้ามข้าม) จึงเกิดข้อผิดพลาด `A parameter cannot be found that matches parameter name 'SkipServiceRestart' (NamedParameterNotFound,Update_Sam_Att.ps1)`
+- **สาเหตุที่ 2 (Windows PowerShell 5.1 Wrapper Forwarding ใน `PowerShell/*.ps1`):** สคริปต์ Wrapper ในโฟลเดอร์ `PowerShell/*.ps1` เดิมไม่มีบล็อก `param(...)` และส่งต่อพารามิเตอร์ด้วย Array Splatting (`@args`) ซึ่งเมื่อถูกเรียกผ่าน `powershell.exe -File` จากไฟล์ `BAT/*.bat` จะทำให้ PowerShell 5.1 จับคู่พารามิเตอร์ตามลำดับตำแหน่ง (Positional Binding) แทนการจับคู่ตามชื่อพารามิเตอร์ (Named Binding)
+
+### 2. Parameter Contract & Forwarding Fix (Windows PowerShell 5.1)
+- **ปรับปรุง `Update_Sam_Att.ps1`, `Update.ps1`, `Deploy_Sam_Att.ps1` และ `scripts/Stage_Build_Sam_Att.ps1`:**
+  - ลบพารามิเตอร์ Skip ที่ไม่ปลอดภัย (`SkipServiceRestart`, `SkipHealthCheck`, `SkipTests`, `AllowDirtyWorkingTree`) ออกจากเส้นทางการอัปเดตและรีสตาร์ท (`Update_Sam_Att.ps1`, `Restart_Sam_Att.ps1`, `Check_Sam_Att.ps1`) เพื่อบังคับใช้ Production Safety Gates ครบทุกขั้นตอนโดยไม่เพิ่ม Dummy/No-op Parameters
+  - ปรับชื่อพารามิเตอร์ให้ตรงกันตลอดเส้นทาง (`ApprovedReleaseId` พร้อม `[Alias("ReleaseId")]` และ `SourceArchivePath` พร้อม `[Alias("ArtifactArchivePath")]`)
+  - ปรับการสร้าง `$forwardArgs` ใน `Update_Sam_Att.ps1` ให้ส่งต่อเฉพาะพารามิเตอร์ที่ `Update.ps1` รองรับจริงเท่านั้น และส่งเฉพาะค่าที่มีการระบุจริง (`-not [string]::IsNullOrWhiteSpace(...)` หรือ `[switch]` ที่เป็น `$true`)
+- **ปรับปรุง `PowerShell/*.ps1` ทั้ง 10 ไฟล์:**
+  - ประกาศ `[CmdletBinding(SupportsShouldProcess = $true)] param(...)` ให้ตรงกับสคริปต์หลักแบบ 1:1 และส่งต่อพารามิเตอร์ด้วย Dictionary Splatting (`& $canonicalScript @PSBoundParameters`) รองรับการเรียกผ่าน `BAT/*.bat` (`powershell.exe -File`) บน Windows PowerShell 5.1 อย่างสมบูรณ์
+- **เพิ่ม Regression Tests & CI Checks (`backend/tests/sam-dev-v13-adaptation.test.ts` & `.github/workflows/ci.yml`):**
+  - เพิ่มการตรวจสอบ Parameter Contract แบบอัตโนมัติ (AST/Regex Parameter & Forwarding Key Verification) ระหว่าง `PowerShell/*.ps1`, `Update_Sam_Att.ps1`, `Update.ps1`, `Deploy_Sam_Att.ps1`, `Stage_Build_Sam_Att.ps1`, `Rollback_Sam_Att.ps1` และ `HealthCheck_Sam_Att.ps1`
+  - เพิ่มการทดสอบรันจริงบน Windows PowerShell 5.1 ใน `.github/workflows/ci.yml` ทั้งการเรียก Canonical Script, `PowerShell\Update_Sam_Att.ps1` และการเรียกผ่าน `powershell.exe -File` พร้อมยืนยันว่า `-DryRun` ไม่มีผลกระทบใดๆ ต่อไฟล์, Lock, Service, Firewall หรือฐานข้อมูล
+
+---
+
 ## [v2.1.0 — SAM-DEV V1.3 FINAL EDITION] — 2026-12-02 (Easy Deployment Kit & File Organization Adaptation)
 
 ### 1. Easy Deployment Kit (6 BAT Launchers & Verified PowerShell Scripts)

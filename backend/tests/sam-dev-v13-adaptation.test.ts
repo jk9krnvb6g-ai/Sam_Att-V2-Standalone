@@ -99,7 +99,7 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
     }
   });
 
-  await t.test('2. Organized PowerShell/ directory delegates cleanly to canonical root scripts without duplicating business logic', () => {
+  await t.test('2. Organized PowerShell/ directory delegates cleanly to canonical root scripts via formal param(...) and @PSBoundParameters without duplicating business logic', () => {
     for (const psName of REQUIRED_POWERSHELL_FILES) {
       const rootPsPath = path.resolve(process.cwd(), psName);
       const organizedPsPath = path.resolve(process.cwd(), 'PowerShell', psName);
@@ -113,12 +113,21 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
       assert.equal(/[^\x00-\x7F]/.test(rootContent), false, `${psName} must be 100% 7-bit ASCII`);
       assert.equal(/[^\x00-\x7F]/.test(orgContent), false, `PowerShell/${psName} must be 100% 7-bit ASCII`);
 
-      // PowerShell/*.ps1 must delegate to canonical root script with zero duplicate business logic
+      // PowerShell/*.ps1 must declare [CmdletBinding] + param(...) and delegate via @PSBoundParameters (never positional @args)
+      assert.ok(
+        orgContent.includes('[CmdletBinding(') && orgContent.includes('param('),
+        `PowerShell/${psName} must declare formal [CmdletBinding] and param(...) block for Windows PowerShell 5.1 -File invocation`
+      );
       assert.ok(
         orgContent.includes(`Join-Path $repoRoot "${psName}"`) &&
-          orgContent.includes('& $canonicalScript @args') &&
+          orgContent.includes('& $canonicalScript @PSBoundParameters') &&
           orgContent.includes('exit $LASTEXITCODE'),
-        `PowerShell/${psName} must delegate cleanly to canonical root ${psName} and propagate $LASTEXITCODE`
+        `PowerShell/${psName} must delegate cleanly to canonical root ${psName} via @PSBoundParameters and propagate $LASTEXITCODE`
+      );
+      assert.equal(
+        /& \$canonicalScript @args\b/.test(orgContent),
+        false,
+        `PowerShell/${psName} must never use positional @args splatting`
       );
 
       // Verify zero forbidden global process kill / server reboot commands
@@ -340,5 +349,145 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
       bootstrapSrc.includes('@(".git", "Config", "Certs", "Logs", "logs", "Tools")'),
       'Invoke-SamAttRobocopyMirror in scripts/BootstrapRuntime.ps1 must exclude root Tools directory from overwrite'
     );
+  });
+
+  await t.test('7. Windows PowerShell 5.1 Parameter Contract & Forwarding Integrity (BAT -> PowerShell/Wrapper -> Update_Sam_Att.ps1 -> Update.ps1 -> Deploy_Sam_Att.ps1 -> Stage_Build_Sam_Att.ps1)', () => {
+    function extractDeclaredParams(scriptRelPath: string): { names: Set<string>; aliases: Set<string>; allAccepted: Set<string> } {
+      const fullPath = path.resolve(process.cwd(), scriptRelPath);
+      const raw = stripPowerShellComments(fs.readFileSync(fullPath, 'utf8'));
+      const paramBlockMatch = raw.match(/param\s*\(([\s\S]*?)\n\)/);
+      assert.ok(paramBlockMatch, `Missing param(...) block in ${scriptRelPath}`);
+      const block = paramBlockMatch[1];
+
+      const names = new Set<string>();
+      const aliases = new Set<string>();
+      for (const m of block.matchAll(/\[(?:string|int|switch|string\[\])\]\s*\$([A-Za-z0-9_]+)/g)) {
+        names.add(m[1]);
+      }
+      for (const m of block.matchAll(/\[Alias\(([^)]+)\)\]/g)) {
+        for (const q of m[1].matchAll(/"([^"]+)"/g)) {
+          aliases.add(q[1]);
+        }
+      }
+      return {
+        names,
+        aliases,
+        allAccepted: new Set<string>([...names, ...aliases]),
+      };
+    }
+
+    function extractForwardedKeys(scriptRelPath: string, hashVarName: string): Set<string> {
+      const fullPath = path.resolve(process.cwd(), scriptRelPath);
+      const raw = stripPowerShellComments(fs.readFileSync(fullPath, 'utf8'));
+      const keys = new Set<string>();
+
+      const initRegex = new RegExp(`\\$${hashVarName}\\s*=\\s*@\\{([\\s\\S]*?)\\}`, 'm');
+      const initMatch = raw.match(initRegex);
+      if (initMatch) {
+        for (const m of initMatch[1].matchAll(/^\s*([A-Za-z0-9_]+)\s*=/gm)) {
+          keys.add(m[1]);
+        }
+      }
+
+      const indexRegex = new RegExp(`\\$${hashVarName}\\[["']([A-Za-z0-9_]+)["']\\]\\s*=`, 'g');
+      for (const m of raw.matchAll(indexRegex)) {
+        keys.add(m[1]);
+      }
+      return keys;
+    }
+
+    // 1. Every PowerShell/<Script>.ps1 wrapper must declare the exact same parameter names & aliases as root <Script>.ps1
+    for (const psName of REQUIRED_POWERSHELL_FILES) {
+      const rootParams = extractDeclaredParams(psName);
+      const wrapperParams = extractDeclaredParams(path.join('PowerShell', psName));
+      assert.deepEqual(
+        [...wrapperParams.names].sort(),
+        [...rootParams.names].sort(),
+        `PowerShell/${psName} parameter names must match canonical ${psName} 1-to-1`
+      );
+      assert.deepEqual(
+        [...wrapperParams.aliases].sort(),
+        [...rootParams.aliases].sort(),
+        `PowerShell/${psName} parameter aliases must match canonical ${psName} 1-to-1`
+      );
+    }
+
+    // 2. Verify Update_Sam_Att.ps1 -> Update.ps1 -> Deploy_Sam_Att.ps1 -> Stage_Build_Sam_Att.ps1 parameter contracts
+    const updateSamAttParams = extractDeclaredParams('Update_Sam_Att.ps1');
+    const updateEngineParams = extractDeclaredParams('Update.ps1');
+    const deployParams = extractDeclaredParams('Deploy_Sam_Att.ps1');
+    const stageParams = extractDeclaredParams('scripts/Stage_Build_Sam_Att.ps1');
+    const rollbackParams = extractDeclaredParams('Rollback_Sam_Att.ps1');
+    const healthCheckParams = extractDeclaredParams('HealthCheck_Sam_Att.ps1');
+    const restartParams = extractDeclaredParams('Restart_Sam_Att.ps1');
+    const checkParams = extractDeclaredParams('Check_Sam_Att.ps1');
+
+    // Supported core update parameters & aliases must be present across Update_Sam_Att.ps1, Update.ps1, Deploy_Sam_Att.ps1, and Stage_Build_Sam_Att.ps1
+    for (const requiredKey of ['DryRun', 'TargetCommit', 'ApprovedReleaseId', 'ReleaseId', 'SourceArchivePath', 'ArtifactArchivePath']) {
+      assert.equal(updateSamAttParams.allAccepted.has(requiredKey), true, `Update_Sam_Att.ps1 must support -${requiredKey}`);
+      assert.equal(updateEngineParams.allAccepted.has(requiredKey), true, `Update.ps1 must support -${requiredKey}`);
+      assert.equal(deployParams.allAccepted.has(requiredKey), true, `Deploy_Sam_Att.ps1 must support -${requiredKey}`);
+      assert.equal(stageParams.allAccepted.has(requiredKey), true, `scripts/Stage_Build_Sam_Att.ps1 must support -${requiredKey}`);
+    }
+
+    // 3. Forbidden unsafe skip parameters must NOT exist in Update_Sam_Att.ps1, Update.ps1, Deploy_Sam_Att.ps1, or Restart_Sam_Att.ps1
+    const forbiddenUpdateSkipFlags = ['SkipServiceRestart', 'SkipHealthCheck', 'SkipTests', 'AllowDirtyWorkingTree'];
+    for (const flag of forbiddenUpdateSkipFlags) {
+      assert.equal(updateSamAttParams.allAccepted.has(flag), false, `Update_Sam_Att.ps1 must NOT accept unsafe skip flag -${flag}`);
+      assert.equal(updateEngineParams.allAccepted.has(flag), false, `Update.ps1 must NOT accept unsafe skip flag -${flag}`);
+      assert.equal(deployParams.allAccepted.has(flag), false, `Deploy_Sam_Att.ps1 must NOT accept unsafe skip flag -${flag}`);
+      assert.equal(restartParams.allAccepted.has(flag), false, `Restart_Sam_Att.ps1 must NOT accept unsafe skip flag -${flag}`);
+      assert.equal(checkParams.allAccepted.has(flag), false, `Check_Sam_Att.ps1 must NOT accept unsafe skip flag -${flag}`);
+    }
+
+    // 4. Every key placed into $forwardArgs in Update_Sam_Att.ps1 MUST be a valid parameter in Update.ps1
+    const updateSamAttForwardKeys = extractForwardedKeys('Update_Sam_Att.ps1', 'forwardArgs');
+    assert.ok(updateSamAttForwardKeys.size > 0, 'Update_Sam_Att.ps1 must construct $forwardArgs');
+    for (const key of updateSamAttForwardKeys) {
+      assert.equal(
+        updateEngineParams.allAccepted.has(key),
+        true,
+        `Update_Sam_Att.ps1 forwards -$forwardArgs[${key}] to Update.ps1, which does not accept -${key}`
+      );
+    }
+
+    // 5. Every key placed into $deployArgs in Update.ps1 MUST be a valid parameter in Deploy_Sam_Att.ps1
+    const updateToDeployKeys = extractForwardedKeys('Update.ps1', 'deployArgs');
+    assert.ok(updateToDeployKeys.size > 0, 'Update.ps1 must construct $deployArgs');
+    for (const key of updateToDeployKeys) {
+      assert.equal(
+        deployParams.allAccepted.has(key),
+        true,
+        `Update.ps1 forwards -$deployArgs[${key}] to Deploy_Sam_Att.ps1, which does not accept -${key}`
+      );
+    }
+
+    // 6. Every key placed into $rbArgs in Update.ps1 MUST be a valid parameter in Rollback_Sam_Att.ps1
+    const updateToRollbackKeys = extractForwardedKeys('Update.ps1', 'rbArgs');
+    for (const key of updateToRollbackKeys) {
+      assert.equal(
+        rollbackParams.allAccepted.has(key),
+        true,
+        `Update.ps1 forwards -$rbArgs[${key}] to Rollback_Sam_Att.ps1, which does not accept -${key}`
+      );
+    }
+
+    // 7. Every key placed into $stageArgs and $hcParams in Deploy_Sam_Att.ps1 MUST exist in Stage_Build_Sam_Att.ps1 and HealthCheck_Sam_Att.ps1
+    const deployToStageKeys = extractForwardedKeys('Deploy_Sam_Att.ps1', 'stageArgs');
+    for (const key of deployToStageKeys) {
+      assert.equal(
+        stageParams.allAccepted.has(key),
+        true,
+        `Deploy_Sam_Att.ps1 forwards -$stageArgs[${key}] to Stage_Build_Sam_Att.ps1, which does not accept -${key}`
+      );
+    }
+    const deployToHcKeys = extractForwardedKeys('Deploy_Sam_Att.ps1', 'hcParams');
+    for (const key of deployToHcKeys) {
+      assert.equal(
+        healthCheckParams.allAccepted.has(key),
+        true,
+        `Deploy_Sam_Att.ps1 forwards -$hcParams[${key}] to HealthCheck_Sam_Att.ps1, which does not accept -${key}`
+      );
+    }
   });
 });

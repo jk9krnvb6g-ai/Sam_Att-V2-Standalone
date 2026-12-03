@@ -5,12 +5,13 @@
     Safely restarts ONLY the SamAttV2Standalone Windows Service under the Shared Atomic
     Lifecycle Lock (D:\Deployments\Sam_Att\lifecycle.lock), preventing concurrent Restart
     during an active Update, Rollback, or Backup.
-    After restarting SamAttV2Standalone, runs strict HealthCheck_Sam_Att.ps1 to verify:
+    After restarting SamAttV2Standalone, runs mandatory strict HealthCheck_Sam_Att.ps1 to verify:
     - Windows Service status is Running
     - TCP Port 4101 is bound by SamAttV2Standalone process tree
     - HTTPS /api/Sam_Att/health/live and /api/Sam_Att/health/ready return 200 OK
     - Database connectivity and actual installed Commit SHA match release-manifest.json
     Safety Invariants:
+    - No skip flags are permitted to bypass mandatory post-restart HealthCheck
     - Never touches ProcurementStandalone, IIS, or global node.exe processes
     - Never modifies Config\.env, Certs, or MySQL database
 #>
@@ -23,7 +24,6 @@ param(
     [int]$HttpsPort = 4101,
     [int]$TimeoutSec = 30,
     [string]$ParentLockId = "",
-    [switch]$SkipHealthCheck,
     [switch]$DryRun,
     [switch]$Json
 )
@@ -150,32 +150,28 @@ try {
     }
     Write-RestartLog -Message "  Windows Service '$ServiceName' is Running." -Level "SUCCESS"
 
-    if (-not $SkipHealthCheck) {
-        Write-RestartLog -Message "[3/3] Running Strict Post-Restart Health Check (HTTPS ${HostName}:${HttpsPort})..." -Level "STEP"
-        $healthScript = Join-Path $toolkitRoot "HealthCheck_Sam_Att.ps1"
-        if (-not (Test-Path -LiteralPath $healthScript)) {
-            $healthScript = Join-Path $AppDir "HealthCheck_Sam_Att.ps1"
-        }
-        if (-not (Test-Path -LiteralPath $healthScript)) {
-            throw "HEALTHCHECK_SCRIPT_MISSING: HealthCheck_Sam_Att.ps1 not found."
-        }
-        $hcArgs = @{
-            HostName        = $HostName
-            Port            = $HttpsPort
-            ServiceName     = $ServiceName
-            AppDir          = $(if (Test-Path -LiteralPath $AppDir) { $AppDir } else { $toolkitRoot })
-            ExpectedVersion = $expectedVersion
-            ExpectedCommit  = $expectedCommit
-            TimeoutSec      = $TimeoutSec
-        }
-        & $healthScript @hcArgs
-        if ($LASTEXITCODE -ne 0) {
-            throw "POST_RESTART_HEALTHCHECK_FAILED: Service '$ServiceName' restarted, but strict HTTPS/Database/Commit HealthCheck failed (ExitCode=$LASTEXITCODE)."
-        }
-        Write-RestartLog -Message "  Post-Restart Health Check PASSED." -Level "SUCCESS"
-    } else {
-        Write-RestartLog -Message "[3/3] Post-Restart Health Check skipped (-SkipHealthCheck)." -Level "WARN"
+    Write-RestartLog -Message "[3/3] Running Mandatory Post-Restart Health Check (HTTPS ${HostName}:${HttpsPort})..." -Level "STEP"
+    $healthScript = Join-Path $toolkitRoot "HealthCheck_Sam_Att.ps1"
+    if (-not (Test-Path -LiteralPath $healthScript)) {
+        $healthScript = Join-Path $AppDir "HealthCheck_Sam_Att.ps1"
     }
+    if (-not (Test-Path -LiteralPath $healthScript)) {
+        throw "HEALTHCHECK_SCRIPT_MISSING: HealthCheck_Sam_Att.ps1 not found."
+    }
+    $hcArgs = @{
+        HostName        = $HostName
+        Port            = $HttpsPort
+        ServiceName     = $ServiceName
+        AppDir          = $(if (Test-Path -LiteralPath $AppDir) { $AppDir } else { $toolkitRoot })
+        ExpectedVersion = $expectedVersion
+        ExpectedCommit  = $expectedCommit
+        TimeoutSec      = $TimeoutSec
+    }
+    & $healthScript @hcArgs
+    if ($LASTEXITCODE -ne 0) {
+        throw "POST_RESTART_HEALTHCHECK_FAILED: Service '$ServiceName' restarted, but strict HTTPS/Database/Commit HealthCheck failed (ExitCode=$LASTEXITCODE)."
+    }
+    Write-RestartLog -Message "  Post-Restart Health Check PASSED." -Level "SUCCESS"
 
     $resultObj = [ordered]@{
         ok              = $true

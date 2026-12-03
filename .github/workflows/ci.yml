@@ -208,26 +208,83 @@ jobs:
           Remove-Item -Path (Join-Path $testDeploy "lifecycle.lock") -Force
           Write-Host "[PASS] Atomic Lifecycle Lock Concurrency, Race-Free Stale Recovery, Fail-Closed Corrupt Guard & Ownership verified." -ForegroundColor Green
 
-          # 1. Verify Installer & SAM-DEV V1.2/V1.3 Worker/Wrapper DryRun make zero disk/lock mutations
-          & .\Install_Sam_Att.ps1 -Mode FreshInstall -SamAttRoot (Join-Path $testRoot "WebApps") -BackupDir $testBackup -DeploymentsDir $testDeploy -FirewallRemoteAddress "10.2.0.0/24" -ConfirmDatabaseTarget -DbPassword "Complex#Pass`$123&456" -NonInteractive -DryRun
+          # 1. Verify Installer & SAM-DEV V1.2/V1.3 Canonical + PowerShell Wrapper DryRun & Parameter Contract make zero disk/lock mutations
+          $dryRunWebRoot = Join-Path $testRoot "WebApps"
+          $approvedSha = "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b"
+
+          # 1a. Canonical root scripts DryRun
+          & .\Install_Sam_Att.ps1 -Mode FreshInstall -SamAttRoot $dryRunWebRoot -BackupDir $testBackup -DeploymentsDir $testDeploy -FirewallRemoteAddress "10.2.0.0/24" -ConfirmDatabaseTarget -DbPassword "Complex#Pass`$123&456" -NonInteractive -DryRun
           if ($LASTEXITCODE -ne 0) { throw "Install_Sam_Att.ps1 -DryRun failed" }
-          & .\Update.ps1 -SamAttRoot (Join-Path $testRoot "WebApps") -BackupRootDir $testBackup -DeploymentsDir $testDeploy -DryRun
+          & .\Update.ps1 -SamAttRoot $dryRunWebRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -DryRun
           if ($LASTEXITCODE -ne 0) { throw "Update.ps1 -DryRun failed" }
-          & .\Update_Sam_Att.ps1 -SamAttRoot (Join-Path $testRoot "WebApps") -BackupRootDir $testBackup -DeploymentsDir $testDeploy -DryRun
+          & .\Update_Sam_Att.ps1 -SamAttRoot $dryRunWebRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -DryRun
           if ($LASTEXITCODE -ne 0) { throw "Update_Sam_Att.ps1 -DryRun failed" }
-          & .\Check_Sam_Att.ps1 -SamAttRoot $PWD.Path -BackupDir $testBackup -DeploymentsDir $PWD.Path -DryRun
+          & .\Update_Sam_Att.ps1 -SamAttRoot $dryRunWebRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -TargetCommit $approvedSha -ReleaseId "rel-v2.0.0-phase-b" -DryRun
+          if ($LASTEXITCODE -ne 0) { throw "Update_Sam_Att.ps1 -TargetCommit -ReleaseId -DryRun failed" }
+          & .\Check_Sam_Att.ps1 -SamAttRoot $PWD.Path -BackupDir $testBackup -DeploymentsDir $PWD.Path -TargetCommit $approvedSha -ReleaseId "rel-v2.0.0-phase-b" -DryRun
           if ($LASTEXITCODE -ne 0) { throw "Check_Sam_Att.ps1 -DryRun failed" }
-          & .\Restart_Sam_Att.ps1 -SamAttRoot (Join-Path $testRoot "WebApps") -DeploymentsDir $testDeploy -DryRun
+          & .\Restart_Sam_Att.ps1 -SamAttRoot $dryRunWebRoot -DeploymentsDir $testDeploy -DryRun
           if ($LASTEXITCODE -ne 0) { throw "Restart_Sam_Att.ps1 -DryRun failed" }
-          & .\scripts\Stage_Build_Sam_Att.ps1 -SamAttRoot (Join-Path $testRoot "WebApps") -DeploymentsDir $testDeploy -DryRun
+          & .\scripts\Stage_Build_Sam_Att.ps1 -SamAttRoot $dryRunWebRoot -DeploymentsDir $testDeploy -DryRun
           if ($LASTEXITCODE -ne 0) { throw "scripts\Stage_Build_Sam_Att.ps1 -DryRun failed" }
-          & .\Deploy_Sam_Att.ps1 -SamAttRoot (Join-Path $testRoot "WebApps") -BackupRootDir $testBackup -DeploymentsDir $testDeploy -DryRun
+          & .\Deploy_Sam_Att.ps1 -SamAttRoot $dryRunWebRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -DryRun
           if ($LASTEXITCODE -ne 0) { throw "Deploy_Sam_Att.ps1 -DryRun failed" }
-          & .\scripts\UpdateWorker.ps1 -SamAttRoot (Join-Path $testRoot "WebApps") -BackupRootDir $testBackup -DeploymentsDir $testDeploy -DryRun
+          & .\scripts\UpdateWorker.ps1 -SamAttRoot $dryRunWebRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -DryRun
           if ($LASTEXITCODE -ne 0) { throw "scripts\UpdateWorker.ps1 -DryRun failed" }
-          & .\scripts\Register_UpdateWorker.ps1 -SamAttRoot (Join-Path $testRoot "WebApps") -DeploymentsDir $testDeploy -DryRun
+          & .\scripts\Register_UpdateWorker.ps1 -SamAttRoot $dryRunWebRoot -DeploymentsDir $testDeploy -DryRun
           if ($LASTEXITCODE -ne 0) { throw "scripts\Register_UpdateWorker.ps1 -DryRun failed" }
-          if (Test-Path (Join-Path $testDeploy "lifecycle.lock")) { throw "DryRun must not leave lifecycle.lock on disk" }
+
+          # 1b. PowerShell\*.ps1 Wrapper Scripts DryRun (direct & powershell.exe -File as invoked by BAT\*.bat)
+          & .\PowerShell\Install_Sam_Att.ps1 -Mode FreshInstall -SamAttRoot $dryRunWebRoot -BackupDir $testBackup -DeploymentsDir $testDeploy -FirewallRemoteAddress "10.2.0.0/24" -ConfirmDatabaseTarget -DbPassword "Complex#Pass`$123&456" -NonInteractive -DryRun
+          if ($LASTEXITCODE -ne 0) { throw "PowerShell\Install_Sam_Att.ps1 -DryRun failed" }
+          & .\PowerShell\Update_Sam_Att.ps1 -SamAttRoot $dryRunWebRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -TargetCommit $approvedSha -ReleaseId "rel-v2.0.0-phase-b" -DryRun
+          if ($LASTEXITCODE -ne 0) { throw "PowerShell\Update_Sam_Att.ps1 -DryRun failed" }
+          & .\PowerShell\Deploy_Sam_Att.ps1 -SamAttRoot $dryRunWebRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -TargetCommit $approvedSha -ReleaseId "rel-v2.0.0-phase-b" -DryRun
+          if ($LASTEXITCODE -ne 0) { throw "PowerShell\Deploy_Sam_Att.ps1 -DryRun failed" }
+          & .\PowerShell\Check_Sam_Att.ps1 -SamAttRoot $PWD.Path -BackupDir $testBackup -DeploymentsDir $PWD.Path -TargetCommit $approvedSha -ReleaseId "rel-v2.0.0-phase-b" -DryRun
+          if ($LASTEXITCODE -ne 0) { throw "PowerShell\Check_Sam_Att.ps1 -DryRun failed" }
+          & .\PowerShell\Restart_Sam_Att.ps1 -SamAttRoot $dryRunWebRoot -DeploymentsDir $testDeploy -DryRun
+          if ($LASTEXITCODE -ne 0) { throw "PowerShell\Restart_Sam_Att.ps1 -DryRun failed" }
+
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PWD "PowerShell\Update_Sam_Att.ps1") -SamAttRoot $dryRunWebRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -TargetCommit $approvedSha -ReleaseId "rel-v2.0.0-phase-b" -DryRun
+          if ($LASTEXITCODE -ne 0) { throw "powershell.exe -File PowerShell\Update_Sam_Att.ps1 -DryRun failed" }
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PWD "Update_Sam_Att.ps1") -SamAttRoot $dryRunWebRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -TargetCommit $approvedSha -ReleaseId "rel-v2.0.0-phase-b" -DryRun
+          if ($LASTEXITCODE -ne 0) { throw "powershell.exe -File Update_Sam_Att.ps1 -DryRun failed" }
+
+          # 1c. Verify DryRun produced zero side effects (no WebApps dir, no backup files, no deployment files, no lifecycle.lock)
+          if (Test-Path $dryRunWebRoot) { throw "DryRun must not create $dryRunWebRoot on disk" }
+          if (@(Get-ChildItem -LiteralPath $testBackup -Force -ErrorAction SilentlyContinue).Count -gt 0) {
+            throw "DryRun must not write any files into Backup directory $testBackup"
+          }
+          if (@(Get-ChildItem -LiteralPath $testDeploy -Force -ErrorAction SilentlyContinue).Count -gt 0) {
+            throw "DryRun must not write any files or lifecycle.lock into Deployments directory $testDeploy"
+          }
+
+          # 1d. Verify Parameter Contract Negative Guards (reject floating refs & forbid removed skip flags)
+          $floatingBlocked = $false
+          try {
+            & .\PowerShell\Update_Sam_Att.ps1 -SamAttRoot $dryRunWebRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -TargetCommit "main" -DryRun
+          } catch {
+            if ($_.Exception.Message -match "FLOATING_REF_FORBIDDEN") { $floatingBlocked = $true }
+          }
+          if (-not $floatingBlocked) { throw "PowerShell\Update_Sam_Att.ps1 must reject floating ref -TargetCommit main with FLOATING_REF_FORBIDDEN" }
+
+          foreach ($forbiddenFlag in @("-SkipServiceRestart", "-SkipHealthCheck", "-SkipTests", "-AllowDirtyWorkingTree")) {
+            $flagRejected = $false
+            try {
+              $cmd = Get-Command .\Update_Sam_Att.ps1
+              $paramName = $forbiddenFlag.TrimStart('-')
+              if (-not $cmd.Parameters.ContainsKey($paramName)) {
+                $flagRejected = $true
+              }
+            } catch {
+              $flagRejected = $true
+            }
+            if (-not $flagRejected) {
+              throw "Update_Sam_Att.ps1 must NOT expose unsafe skip parameter $forbiddenFlag"
+            }
+          }
+          Write-Host "[PASS] Canonical & Wrapper DryRun (zero side effects) and Parameter Contract verified." -ForegroundColor Green
 
           # 2. Verify HealthCheck TLS Protocol Initialization (Enum::IsDefined + Enum::Parse), Strict Production Guard & Diagnostic Mode JSON Contract
           $hcScriptText = [System.IO.File]::ReadAllText((Join-Path $PWD "HealthCheck_Sam_Att.ps1"), [System.Text.Encoding]::UTF8)
