@@ -533,6 +533,7 @@ try {
         Invoke-SamAttRobocopyMirror -SourceDir $resolvedSource -DestDir $resolvedTarget -ExcludeNodeModules -FailureCode "ROBOCOPY_STAGE_FAILED"
         $global:LASTEXITCODE = 0
         Write-Host "  Application files copied to $AppDir" -ForegroundColor Green
+        Assert-SamAttNoForbiddenRepoArtifacts -RootDir $AppDir -FailureCode "FORBIDDEN_CI_ARTIFACT_IN_INSTALL"
     } else {
         Write-Host "  Running directly from target AppDir ($AppDir)" -ForegroundColor Gray
     }

@@ -436,6 +436,7 @@ if (Test-Path -LiteralPath $srcManifestPath) {
 Write-SamAttDeployLog -Message "[Stage 2/6] Mirroring clean application source into $stagedAppDir (root-scoped exclusions)..." -LogFilePath $LogFilePath -Level "STEP"
 Invoke-SamAttRobocopyMirror -SourceDir $stagedSrcDir -DestDir $stagedAppDir -Mirror -ExcludeNodeModules -LogFilePath $LogFilePath -FailureCode "STAGE_MIRROR_FAILED"
 Assert-SamAttRequiredFilesComplete -RootDir $stagedAppDir -FailureCode "REQUIRED_SOURCE_FILE_MISSING"
+Assert-SamAttNoForbiddenRepoArtifacts -RootDir $stagedAppDir -FailureCode "FORBIDDEN_CI_ARTIFACT_IN_STAGING"
 Assert-SamAttSnapshotParity -SourceDir $stagedSrcDir -TargetDir $stagedAppDir -FailureCode "STAGE_SOURCE_PARITY_FAILED"
 
 $stagedVersion = [string]$approvedEntry.version
@@ -512,6 +513,7 @@ try {
         }
     }
 
+    Assert-SamAttNoForbiddenRepoArtifacts -RootDir $stagedAppDir -FailureCode "FORBIDDEN_CI_ARTIFACT_IN_STAGING"
     Write-SamAttDeployLog -Message "[Stage 6/6] Writing Verified release-manifest.json and staged-verification.json..." -LogFilePath $LogFilePath -Level "STEP"
     $currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent()
     $builderName = if ($null -ne $currentUser -and $currentUser.Name) { $currentUser.Name } else { $env:USERNAME }

@@ -138,6 +138,7 @@ try {
     Invoke-SamAttRobocopyMirror -SourceDir $WorkspaceRoot -DestDir $cleanToolkitDir -Mirror -ExcludeNodeModules
     Assert-Condition (-not (Test-Path (Join-Path $cleanToolkitDir "node_modules"))) "Clean toolkit must start WITHOUT node_modules"
     Assert-Condition (Test-Path (Join-Path $cleanToolkitDir "backend\src\config\env.ts")) "Clean toolkit must preserve backend\src\config\env.ts"
+    Assert-SamAttNoForbiddenRepoArtifacts -RootDir $cleanToolkitDir -FailureCode "FORBIDDEN_CI_ARTIFACT_IN_CLEAN_TOOLKIT"
 
     # Build real release archive zip from CleanToolkit
     $artifactsDir = Join-Path $ciTemp "Deployments\artifacts"
@@ -267,6 +268,7 @@ try {
         Assert-Condition ($stageMeta.artifactSha256 -eq $releaseZipSha) "Staged artifactSha256 mismatch"
         Assert-Condition (Test-Path (Join-Path $stageMeta.stagedAppDir "backend\src\config\env.ts")) "Staged app missing backend\src\config\env.ts"
         Assert-Condition (Test-Path (Join-Path $stageMeta.stagedAppDir "dist\index.html")) "Staged app missing dist\index.html"
+        Assert-SamAttNoForbiddenRepoArtifacts -RootDir $stageMeta.stagedAppDir -FailureCode "FORBIDDEN_CI_ARTIFACT_IN_STAGING"
         Assert-Condition (Test-Path (Join-Path $stageMeta.stagedAppDir "node_modules\typescript\bin\tsc")) "Staged app missing devDependency typescript under NODE_ENV=production"
         Assert-Condition (Test-Path (Join-Path $prodDeploy "bootstrap\runtime\backend\src\modules\deployment\cli-stage.ts")) "Bootstrap runtime must be populated automatically"
         Write-Host "[PASS] Test 6/7: Clean bootstrap, devDependencies install, typecheck/lint/build & staged verification succeeded." -ForegroundColor Green
@@ -288,6 +290,7 @@ try {
 
         Invoke-SamAttRobocopyMirror -SourceDir $stageMeta.stagedAppDir -DestDir $prodApp -Mirror
         Assert-SamAttRequiredFilesComplete -RootDir $prodApp -RequireDist
+        Assert-SamAttNoForbiddenRepoArtifacts -RootDir $prodApp -FailureCode "FORBIDDEN_CI_ARTIFACT_IN_PRODUCTION"
 
         # Verify Config\.env & Certs preserved byte-for-byte + installed manifest commit matches
         Assert-Condition (((Get-FileHash -LiteralPath (Join-Path $prodCfg ".env") -Algorithm SHA256).Hash) -eq $preEnvHash) "Config\.env SHA-256 mutated!"
@@ -672,6 +675,8 @@ try {
             $extStageRes = Join-Path $extRoot "ext_stage_res.json"
             & $stageScriptClean -SamAttRoot $extProdRoot -DeploymentsDir $extDeploy -ApprovedReleasesPath $extPolicyPath -ApprovedReleaseId "rel-ext-ok" -SourceArchivePath $extOkZip -NodeExecutablePath $nodeInfo.NodeExe -LogFilePath $extStageLog -ResultJsonPath $extStageRes
             Assert-Condition ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $extStageRes)) "Stage_Build_Sam_Att.ps1 WITHOUT -SkipTests must PASS when DeploymentsDir & parent SAM_ATT_ENV_PATH are outside os.tmpdir()"
+            $extStageMeta = (Get-Content -LiteralPath $extStageRes -Raw -Encoding UTF8) | ConvertFrom-Json
+            Assert-SamAttNoForbiddenRepoArtifacts -RootDir ([string]$extStageMeta.stagedAppDir) -FailureCode "FORBIDDEN_CI_ARTIFACT_IN_STAGING"
 
             $extLogText = Get-Content -LiteralPath $extStageLog -Raw -Encoding UTF8
             $idx4b = $extLogText.IndexOf("[Stage 4b/6]")

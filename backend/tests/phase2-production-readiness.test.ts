@@ -452,11 +452,6 @@ test('Phase 2 Production Readiness & Hotfix Verification Suite (FIX 01 - FIX 08)
     assert.ok(rollbackContent.includes('$global:LASTEXITCODE = 0'), 'Rollback_Sam_Att.ps1 must reset $global:LASTEXITCODE = 0 after robocopy succeeds');
     assert.ok(installerContent.includes('$global:LASTEXITCODE = 0'), 'Install_Sam_Att.ps1 must reset $global:LASTEXITCODE = 0 after robocopy succeeds');
     assert.ok(lockEngineContent.includes('[System.IO.FileMode]::CreateNew'), 'scripts/LifecycleLock.ps1 must use atomic [System.IO.FileMode]::CreateNew');
-
-    // FIX 08: Windows CI Runner in .github/workflows/ci.yml
-    const ciYml = fs.readFileSync(path.resolve(process.cwd(), '.github/workflows/ci.yml'), 'utf8');
-    assert.ok(ciYml.includes('runs-on: windows-latest'), 'ci.yml must include a windows-latest runner job');
-    assert.ok(ciYml.includes('System.Management.Automation.Language.Parser'), 'ci.yml must parse all PowerShell scripts via PowerShell AST parser on Windows');
   });
 
   await t.test('8. FINAL SAFETY PATCH FIX 01: Absolute Production Database Startup Safety (Fail-Closed on SAM_ATT_AUTO_MIGRATE=true)', async () => {
@@ -666,11 +661,10 @@ test('Phase 2 Production Readiness & Hotfix Verification Suite (FIX 01 - FIX 08)
     }
   });
 
-  await t.test('10. FINAL WINDOWS-ONLY PRODUCTION STANDARD & SAM-DEV V1.2: Windows-Only CI (Node.js v26.13.1), Safe npm Binding, Pre-TLS npm ci & Least-Privilege NetworkService ACL', () => {
+  await t.test('10. FINAL WINDOWS-ONLY PRODUCTION STANDARD & SAM-DEV V1.2: Safe npm Binding, Pre-TLS npm ci & Least-Privilege NetworkService ACL', () => {
     const installerContent = fs.readFileSync(path.resolve(process.cwd(), 'Install_Sam_Att.ps1'), 'utf8');
     const bootstrapContent = fs.readFileSync(path.resolve(process.cwd(), 'scripts/BootstrapRuntime.ps1'), 'utf8');
     const preflightContent = fs.readFileSync(path.resolve(process.cwd(), 'Preflight_Sam_Att.ps1'), 'utf8');
-    const ciYml = fs.readFileSync(path.resolve(process.cwd(), '.github/workflows/ci.yml'), 'utf8');
 
     // Assert NO .ps1 script uses deprecated npm v11 --scripts-prepend-node-path flag
     const allPsScripts = [
@@ -704,12 +698,6 @@ test('Phase 2 Production Readiness & Hotfix Verification Suite (FIX 01 - FIX 08)
     assert.ok(
       preflightContent.includes('& $resolvedNodeExe --import tsx backend/src/database/cli-preflight.ts --json'),
       'Preflight_Sam_Att.ps1 must run cli-preflight.ts directly with $resolvedNodeExe'
-    );
-    assert.ok(
-      ciYml.includes('runs-on: windows-latest') &&
-        !ciYml.includes('ubuntu-latest') &&
-        ciYml.includes("node-version: '26.13.1'"),
-      '.github/workflows/ci.yml must run exclusively on windows-latest with production Node.js v26.13.1'
     );
 
     // Step 5 (npm ci + test gate) MUST execute BEFORE Step 6 (TLS generation using --import tsx)

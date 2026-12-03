@@ -62,7 +62,11 @@ jobs:
           }
           npm test
           if ($LASTEXITCODE -ne 0) {
-            throw "Full automated test suite (npm test) failed with exit code $LASTEXITCODE"
+            throw "Staged application test suite (npm test) failed with exit code $LASTEXITCODE"
+          }
+          npm run test:ci
+          if ($LASTEXITCODE -ne 0) {
+            throw "Repository CI compliance test suite (npm run test:ci) failed with exit code $LASTEXITCODE"
           }
 
       - name: Validate Windows PowerShell 5.1 AST Parsing, Atomic Lifecycle Lock Concurrency, Stale Recovery, Fail-Closed Corrupt Guard, DryRun, HealthCheck & Backup/Rollback Integrity

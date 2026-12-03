@@ -1,0 +1,206 @@
+/**
+ * ============================================================================
+ * Repository-Level CI Compliance & HOTFIX #12-#20 Test Suite
+ * ไฟล์: tests/ci/repository-ci-compliance.test.ts
+ * ============================================================================
+ * Executed explicitly via `npm run test:ci` in full repository checkouts and
+ * GitHub Actions CI. Excluded cleanly from staged/production app directories
+ * (`tests/` root exclusion in Invoke-SamAttRobocopyMirror & isolatedStaging.ts).
+ */
+import assert from 'node:assert/strict';
+import fs from 'fs';
+import path from 'path';
+import test from 'node:test';
+
+test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFIX #12-#20)', async (t) => {
+  const repoRoot = process.cwd();
+  const ciYamlPath = path.resolve(repoRoot, '.github', 'workflows', 'ci.yml');
+  const ciHarnessPath = path.resolve(repoRoot, 'tests', 'ci', 'Test_Reconcile_Recovery_CI.ps1');
+  const pkgPath = path.resolve(repoRoot, 'package.json');
+
+  assert.equal(fs.existsSync(ciYamlPath), true, 'Missing repository workflow .github/workflows/ci.yml');
+  assert.equal(fs.existsSync(ciHarnessPath), true, 'Missing CI-only harness tests/ci/Test_Reconcile_Recovery_CI.ps1');
+
+  const ciYaml = fs.readFileSync(ciYamlPath, 'utf8');
+  const ciYamlLf = ciYaml.replace(/\r\n/g, '\n');
+  const ciHarnessSrc = fs.readFileSync(ciHarnessPath, 'utf8');
+  const pkgJson = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+
+  await t.test('1. CI-Only Reconcile & Transaction Recovery Harness Integrity (HOTFIX #15-#18)', () => {
+    assert.equal(/[^\x00-\x7F]/.test(ciHarnessSrc), false, 'tests/ci/Test_Reconcile_Recovery_CI.ps1 must be 100% 7-bit ASCII');
+    assert.ok(
+      ciHarnessSrc.includes('Set-StrictMode -Version Latest') &&
+        ciHarnessSrc.includes('[DateTime]::new(2025, 3, 15, 8, 30, 0, [DateTimeKind]::Utc)') &&
+        ciHarnessSrc.includes('Write-SamAttAtomicUtf8File') &&
+        ciHarnessSrc.includes('Get-SamAttFileSecuritySnapshot') &&
+        ciHarnessSrc.includes('Assert-SamAttFileSecuritySnapshotEqual') &&
+        ciHarnessSrc.includes('S-1-5-11') &&
+        ciHarnessSrc.includes('S-1-5-32-546') &&
+        ciHarnessSrc.includes('SIMULATED_ATOMIC_REPLACE_FAILURE') &&
+        ciHarnessSrc.includes('ATOMIC_ACL_RESTORATION_FAILED') &&
+        ciHarnessSrc.includes('ATOMIC_RECOVERY_FAILED'),
+      'tests/ci/Test_Reconcile_Recovery_CI.ps1 must retain SID-based ACL 5a-5e, StrictMode, and PS 5.1 .NET compatibility coverage'
+    );
+
+    assert.ok(
+      ciHarnessSrc.includes('Scenario A') &&
+        ciHarnessSrc.includes('FullyQualifiedErrorId') &&
+        ciHarnessSrc.includes('ScriptStackTrace') &&
+        ciHarnessSrc.includes('FAULT_INJECTION_FORBIDDEN_IN_PRODUCTION') &&
+        ciHarnessSrc.includes('ATOMIC_REPLACE_PRE_MUTATION_FAULT') &&
+        ciHarnessSrc.includes('AfterManifestBeforeSha256') &&
+        ciHarnessSrc.includes('DuringLastKnownGood') &&
+        ciHarnessSrc.includes('PostWriteVerification') &&
+        ciHarnessSrc.includes('AuditLogWrite') &&
+        ciHarnessSrc.includes('RecoveryRestoration') &&
+        ciHarnessSrc.includes('RetentionCount 2') &&
+        ciHarnessSrc.includes('mklink /J') &&
+        ciHarnessSrc.includes('C:\\WebApps\\Sam_Att') &&
+        ciHarnessSrc.includes('exit 0'),
+      'tests/ci/Test_Reconcile_Recovery_CI.ps1 must cover collection safety (0/1/N/retention), drive-agnostic & junction isolation negative gates, Scenarios A-H, and exit 0'
+    );
+  });
+
+  await t.test('2. GitHub Actions Workflow Enforces Windows-Only Runner, Node v26.13.1, Separated Test Suites & Zero Bypass Guards', () => {
+    assert.ok(
+      ciYaml.includes('runs-on: windows-latest') &&
+        !ciYaml.includes('ubuntu-latest') &&
+        ciYaml.includes("node-version: '26.13.1'") &&
+        ciYaml.includes('System.Management.Automation.Language.Parser'),
+      '.github/workflows/ci.yml must run exclusively on windows-latest with Node.js v26.13.1 and PowerShell AST parser'
+    );
+
+    assert.ok(
+      ciYaml.includes('npm test') &&
+        ciYaml.includes('npm run test:ci') &&
+        pkgJson.scripts?.test &&
+        pkgJson.scripts?.['test:ci'] &&
+        String(pkgJson.scripts['test:ci']).includes('tests/ci/repository-ci-compliance.test.ts'),
+      '.github/workflows/ci.yml and package.json must explicitly execute both staged application tests (npm test) and repository CI tests (npm run test:ci)'
+    );
+
+    // P0 HealthCheck CI #51 Workflow Checks
+    assert.ok(
+      ciYaml.includes('SKIP_SERVICE_CHECK_FORBIDDEN_IN_PRODUCTION') &&
+        ciYaml.includes('-SkipServiceCheck -DiagnosticMode -Json') &&
+        ciYaml.includes('LegacySslProtocolsOnly'),
+      '.github/workflows/ci.yml must verify HealthCheck_Sam_Att.ps1 strict service check, diagnostic JSON, and TLS contracts'
+    );
+
+    // Approved Release Test Fixture Isolation & Negative Guard Cases
+    assert.ok(
+      ciYaml.includes('CiApprovedPolicyFixture') &&
+        ciYaml.includes('$testPolicyPath') &&
+        ciYaml.includes('-ApprovedReleasesPath $testPolicyPath') &&
+        ciYaml.includes('$preProdPolicyHash') &&
+        ciYaml.includes('$postProdPolicyHash') &&
+        ciYaml.includes('$preFixturePolicyHash') &&
+        ciYaml.includes('$postFixturePolicyHash') &&
+        ciYaml.includes('UNAPPROVED_TARGET_COMMIT') &&
+        ciYaml.includes('TARGET_COMMIT_RELEASE_MISMATCH') &&
+        ciYaml.includes('FLOATING_REF_FORBIDDEN') &&
+        ciYaml.includes('INVALID_POLICY_SCHEMA') &&
+        ciYaml.includes('AUTO_UPDATE_POLICY_FORBIDDEN') &&
+        ciYaml.includes('POLICY_MISSING') &&
+        ciYaml.includes('Remove-Item -LiteralPath $testFixtureDir -Recurse -Force'),
+      '.github/workflows/ci.yml must isolate temporary Approved Release fixtures, verify SHA-256 baselines, test all negative security cases, and clean up'
+    );
+
+    // HOTFIX #12-#18 Runtime Checks in CI
+    assert.ok(
+      ciYaml.includes('"Reconcile_BackupMetadata_Sam_Att.ps1"') &&
+        ciYaml.includes('"PowerShell\\Reconcile_BackupMetadata_Sam_Att.ps1"') &&
+        ciYaml.includes('"scripts\\ReleaseIdentity.ps1"') &&
+        ciYaml.includes('"tests\\ci\\Test_Reconcile_Recovery_CI.ps1"') &&
+        ciYaml.includes('CONFLICTING_COMMIT_METADATA') &&
+        ciYaml.includes('SNAPSHOT_IDENTITY_MISMATCH') &&
+        ciYaml.includes('INDEPENDENT_EVIDENCE_REQUIRED') &&
+        ciYaml.includes('RECONCILE_BACKUP_METADATA') &&
+        ciYaml.includes('cmd.exe /d /c') &&
+        ciYaml.includes('$ErrorActionPreference = "Continue"') &&
+        ciYaml.includes('External Tools\\Check_Sam_Att.bat') &&
+        ciYaml.includes('SNAPSHOT_FILE_SIZE_MISMATCH') &&
+        ciYaml.includes('SNAPSHOT_FILE_HASH_MISMATCH') &&
+        ciYaml.includes('[System.IO.File]::ReadAllBytes') &&
+        ciYaml.includes('[System.IO.File]::WriteAllBytes') &&
+        ciYaml.includes('pre_stop_canary.txt'),
+      '.github/workflows/ci.yml must parse all scripts and execute full HOTFIX #12-#18 Windows regression checks'
+    );
+
+    // HOTFIX #19: Strict Exit Code Propagation & Zero continue-on-error
+    assert.equal(
+      /^\s*continue-on-error\s*:/m.test(ciYaml),
+      false,
+      '.github/workflows/ci.yml must NEVER use continue-on-error to mask failing steps'
+    );
+    const hf19ReadinessTail =
+      '          Remove-Item -Path $testRoot -Recurse -Force -ErrorAction SilentlyContinue\n' +
+      '          Write-Host "[PASS] All Windows Server PowerShell 5.1 Readiness & HOTFIX #12 Checks Succeeded." -ForegroundColor Green\n' +
+      '          exit 0\n\n' +
+      '      - name: Run Real Windows Production Upgrade Pipeline Regression Harness';
+    assert.ok(
+      ciYamlLf.includes("if ($rMissingPs.ExitCode -ne 1 -or ($rMissingPs.Output -notmatch 'Could not locate Check_Sam_Att\\.ps1'))") &&
+        ciYamlLf.includes(hf19ReadinessTail),
+      'HOTFIX #19: Windows PowerShell 5.1 readiness step must assert Check_Sam_Att.bat missing-script ExitCode 1 and execute explicit exit 0 strictly after final cleanup and PASS log'
+    );
+  });
+
+  await t.test('3. Windows PowerShell 5.1 Encoding & .NET API Compatibility Across All Repo PS1 Files and Workflow', () => {
+    const ps1AndWorkflowFiles: string[] = [ciYamlPath];
+    for (const dirPath of [
+      repoRoot,
+      path.join(repoRoot, 'PowerShell'),
+      path.join(repoRoot, 'scripts'),
+      path.join(repoRoot, 'deployment'),
+      path.join(repoRoot, 'tests', 'ci'),
+    ]) {
+      assert.equal(fs.existsSync(dirPath), true, `Expected directory missing in repo: ${dirPath}`);
+      for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+        if (entry.isFile() && entry.name.toLowerCase().endsWith('.ps1')) {
+          ps1AndWorkflowFiles.push(path.join(dirPath, entry.name));
+        }
+      }
+    }
+
+    for (const targetFile of ps1AndWorkflowFiles) {
+      const content = fs.readFileSync(targetFile, 'utf8');
+      assert.equal(
+        /\[System\.Text\.Encoding\]::new\s*\(/i.test(content),
+        false,
+        `${path.relative(repoRoot, targetFile)} must never invoke abstract [System.Text.Encoding]::new(...) in Windows PowerShell 5.1`
+      );
+      assert.equal(
+        /\$(?:sec|acl|dacl|curOwnerSec|ownerSec|groupSec|aclInit|afterSuccessAcl|afterRecoverAcl|inhExpAcl|unrecAcl|manSecAcl)\.AreAccessRuleProtected\b/.test(content),
+        false,
+        `${path.relative(repoRoot, targetFile)} must never access singular .AreAccessRuleProtected on native .NET ObjectSecurity/FileSecurity`
+      );
+      if (!targetFile.endsWith('.yml')) {
+        assert.equal(
+          /[^\x00-\x7F]/.test(content),
+          false,
+          `${path.relative(repoRoot, targetFile)} must remain 100% 7-bit ASCII`
+        );
+      }
+    }
+
+    assert.ok(
+      ciYaml.includes('[System.IO.File]::WriteAllText($extraFile, "extra", [System.Text.UTF8Encoding]::new($false))'),
+      '.github/workflows/ci.yml must use concrete [System.Text.UTF8Encoding]::new($false)'
+    );
+  });
+
+  await t.test('4. Repository-Only Tests Are Confined Under tests/ci/ and Excluded From Production Staging', () => {
+    const bootstrapSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts', 'BootstrapRuntime.ps1'), 'utf8');
+    const stageSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts', 'Stage_Build_Sam_Att.ps1'), 'utf8');
+    const upgradeCiSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts', 'Test_Windows_Upgrade_CI.ps1'), 'utf8');
+
+    assert.ok(
+      bootstrapSrc.includes('"tests"') &&
+        bootstrapSrc.includes('".github"') &&
+        bootstrapSrc.includes('function Assert-SamAttNoForbiddenRepoArtifacts') &&
+        stageSrc.includes('Assert-SamAttNoForbiddenRepoArtifacts') &&
+        upgradeCiSrc.includes('Assert-SamAttNoForbiddenRepoArtifacts'),
+      'BootstrapRuntime.ps1, Stage_Build_Sam_Att.ps1, and Test_Windows_Upgrade_CI.ps1 must enforce exclusion and absence checks for tests/ and .github/'
+    );
+  });
+});

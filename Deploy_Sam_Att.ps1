@@ -300,6 +300,7 @@ try {
         throw "COMMIT_MISMATCH: Verified staged commit '$verifiedCommit' != expected '$TargetCommit'."
     }
     Assert-SamAttRequiredFilesComplete -RootDir $verifiedAppDir -RequireDist -FailureCode "REQUIRED_SOURCE_FILE_MISSING"
+    Assert-SamAttNoForbiddenRepoArtifacts -RootDir $verifiedAppDir -FailureCode "FORBIDDEN_CI_ARTIFACT_IN_STAGING"
 
     $lifecycleLockModule = Join-Path $PSScriptRoot "scripts\LifecycleLock.ps1"
     if (-not (Test-Path -LiteralPath $lifecycleLockModule)) {
@@ -352,6 +353,7 @@ try {
         Write-SamAttDeployLog -Message "[4/6] Activating verified release '$verifiedReleaseId' ($verifiedCommit) into $AppDir..." -LogFilePath $LogFilePath -Level "STEP"
         Invoke-SamAttRobocopyMirror -SourceDir $verifiedAppDir -DestDir $AppDir -Mirror -LogFilePath $LogFilePath -FailureCode "ACTIVATION_ROBOCOPY_FAILED"
         Assert-SamAttRequiredFilesComplete -RootDir $AppDir -RequireDist -FailureCode "ACTIVATION_SOURCE_INCOMPLETE"
+        Assert-SamAttNoForbiddenRepoArtifacts -RootDir $AppDir -FailureCode "FORBIDDEN_CI_ARTIFACT_IN_PRODUCTION"
 
         # Verify Config\.env & Certs preserved byte-for-byte
         $postEnvSha  = Get-FileSha256OrNull -FilePath $EnvFile

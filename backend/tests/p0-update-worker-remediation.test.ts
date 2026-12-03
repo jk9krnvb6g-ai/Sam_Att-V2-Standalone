@@ -816,10 +816,5 @@ test('SAM-DEV V1.2 Critical Update Worker Remediation (P0-01..P0-05) & CI #51 Re
     assert.ok(hcPs1.includes('Tls12') && hcPs1.includes('Tls13'));
     assert.ok(hcPs1.includes('SKIP_SERVICE_CHECK_FORBIDDEN_IN_PRODUCTION'));
     assert.equal(/SkipCertificateCheck/i.test(hcPs1.replace(/<#[\s\S]*?#>/g, '')), false);
-
-    const ciYml = fs.readFileSync(path.resolve(process.cwd(), '.github/workflows/ci.yml'), 'utf8');
-    assert.ok(ciYml.includes('SKIP_SERVICE_CHECK_FORBIDDEN_IN_PRODUCTION'));
-    assert.ok(ciYml.includes('-SkipServiceCheck -DiagnosticMode -Json'));
-    assert.ok(ciYml.includes('LegacySslProtocolsOnly'));
   });
 });

@@ -23,6 +23,7 @@ import {
   assertNonSystemBuildIdentity,
   collectDirectoryDigests,
   computeFileSha256,
+  DEFAULT_EXCLUDED_STAGE_TOP_DIRS,
   verifyRollbackCandidateAgainstPolicy,
   verifyStagedReleaseIntegrity,
   type StagedVerificationRecord,
@@ -129,7 +130,7 @@ function main(): void {
         path.join(stagedAppDir, 'release-manifest.json')
       );
 
-      const files = collectDirectoryDigests(stagedAppDir, new Set(['node_modules', '.git', 'Config', 'Certs', 'Logs']));
+      const files = collectDirectoryDigests(stagedAppDir, new Set(DEFAULT_EXCLUDED_STAGE_TOP_DIRS));
       const verification: StagedVerificationRecord = {
         schemaVersion: 1,
         releaseId: path.basename(stagedReleaseDir),

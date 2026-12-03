@@ -158,9 +158,20 @@ export function assertRequiredSourceFilesPresent(
   }
 }
 
+export const DEFAULT_EXCLUDED_STAGE_TOP_DIRS = [
+  'node_modules',
+  '.git',
+  '.github',
+  'Config',
+  'Certs',
+  'Logs',
+  'Tools',
+  'tests',
+] as const;
+
 export function collectDirectoryDigests(
   rootDir: string,
-  excludeTopDirs: Set<string> = new Set(['node_modules', '.git', 'Config', 'Certs', 'Logs'])
+  excludeTopDirs: Set<string> = new Set(DEFAULT_EXCLUDED_STAGE_TOP_DIRS)
 ): StagedFileDigest[] {
   assertNoReparsePoint(rootDir, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
   const excludeTopLower = new Set(Array.from(excludeTopDirs).map((d) => d.toLowerCase()));
@@ -201,7 +212,7 @@ export function collectDirectoryDigests(
 function copyDirectoryTreeClean(
   srcDir: string,
   destDir: string,
-  excludeTopDirs: Set<string> = new Set(['node_modules', '.git', 'Config', 'Certs', 'Logs'])
+  excludeTopDirs: Set<string> = new Set(DEFAULT_EXCLUDED_STAGE_TOP_DIRS)
 ): void {
   assertNoReparsePoint(srcDir, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
   fs.mkdirSync(destDir, { recursive: true });
@@ -253,7 +264,7 @@ function syncVerifiedFilesPreservingProtected(srcAppDir: string, activeAppDir: s
     fs.mkdirSync(activeAppDir, { recursive: true });
   }
 
-  copyDirectoryTreeClean(srcAppDir, activeAppDir, new Set(['.git', 'Config', 'Certs', 'Logs', 'node_modules']));
+  copyDirectoryTreeClean(srcAppDir, activeAppDir, new Set(DEFAULT_EXCLUDED_STAGE_TOP_DIRS));
 }
 
 function readSourceCommitSha(sourceDirectory: string, explicitCommit?: string): string {
@@ -361,8 +372,8 @@ export async function stageAndVerifyRelease(input: StageReleaseInput): Promise<{
   }
   fs.mkdirSync(stagedAppDir, { recursive: true });
 
-  // Copy source files into isolated staging/app (excluding .git and active protected secrets)
-  copyDirectoryTreeClean(input.sourceDirectory, stagedAppDir, new Set(['.git', 'Config', 'Certs', 'Logs', 'node_modules']));
+  // Copy source files into isolated staging/app (excluding .git, .github, Tools, tests, node_modules, and active protected secrets)
+  copyDirectoryTreeClean(input.sourceDirectory, stagedAppDir, new Set(DEFAULT_EXCLUDED_STAGE_TOP_DIRS));
   assertRequiredSourceFilesPresent(stagedAppDir);
 
   // Run build/typecheck/lint/test steps ONLY inside isolated staging directory
@@ -433,7 +444,7 @@ export async function stageAndVerifyRelease(input: StageReleaseInput): Promise<{
     path.join(stagedAppDir, 'release-manifest.json')
   );
 
-  const fileDigests = collectDirectoryDigests(stagedAppDir, new Set(['node_modules', '.git', 'Config', 'Certs', 'Logs']));
+  const fileDigests = collectDirectoryDigests(stagedAppDir, new Set(DEFAULT_EXCLUDED_STAGE_TOP_DIRS));
   const verification: StagedVerificationRecord = {
     schemaVersion: 1,
     releaseId: releaseFolderName,

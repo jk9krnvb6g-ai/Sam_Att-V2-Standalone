@@ -449,6 +449,35 @@ function Assert-SamAttSnapshotParity {
     }
 }
 
+function Assert-SamAttNoForbiddenRepoArtifacts {
+    param(
+        [Parameter(Mandatory = $true)][string]$RootDir,
+        [string]$FailureCode = "FORBIDDEN_CI_ARTIFACT_IN_STAGING"
+    )
+    if ([string]::IsNullOrWhiteSpace($RootDir) -or -not (Test-Path -LiteralPath $RootDir)) {
+        throw "${FailureCode}: Target root '$RootDir' does not exist."
+    }
+    $forbiddenPaths = @(
+        "tests",
+        "tests\ci\Test_Reconcile_Recovery_CI.ps1",
+        "tests\ci\repository-ci-compliance.test.ts",
+        ".github",
+        ".github\workflows\ci.yml",
+        ".git",
+        "Tools"
+    )
+    $found = New-Object System.Collections.Generic.List[string]
+    foreach ($rel in $forbiddenPaths) {
+        $fullPath = Join-Path $RootDir $rel
+        if (Test-Path -LiteralPath $fullPath) {
+            [void]$found.Add($rel)
+        }
+    }
+    if ($found.Count -gt 0) {
+        throw "${FailureCode}: Repository-only or CI-only artifact(s) found inside production/staged directory '$RootDir': $($found -join ', ')"
+    }
+}
+
 function Invoke-SamAttRobocopyMirror {
     param(
         [Parameter(Mandatory = $true)][string]$SourceDir,
@@ -473,7 +502,7 @@ function Invoke-SamAttRobocopyMirror {
     # Root-scoped absolute directory exclusions ONLY:
     # Passing bare names like "Config" or "Logs" causes case-insensitive recursive exclusion of backend\src\config\ !
     $rootExcludedNames = New-Object System.Collections.Generic.List[string]
-    foreach ($name in @(".git", "Config", "Certs", "Logs", "logs", "Tools", "tests")) {
+    foreach ($name in @(".git", ".github", "Config", "Certs", "Logs", "logs", "Tools", "tests")) {
         [void]$rootExcludedNames.Add($name)
     }
     if ($ExcludeNodeModules) {

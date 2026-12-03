@@ -2,6 +2,24 @@
 
 ---
 
+## [v2.1.11 — HOTFIX #20 — CI-ONLY TEST CONTRACT & PRODUCTION STAGING ISOLATION] — 2026-12-03
+
+### 1. Confirmed Failure Root Cause (CI Run `47079593236`)
+- ขั้นตอน `Win CI Upgrade Test 9/9` (`Stage 4b Automated Tests` บน Staging App ที่คัดลอกโดยไม่มีโฟลเดอร์ `tests/` ตาม HOTFIX #18) ล้มเหลวด้วย `Missing CI-only harness tests/ci/Test_Reconcile_Recovery_CI.ps1` ที่ `backend/tests/sam-dev-v13-adaptation.test.ts:696` (ผ่าน 196 / ล้มเหลว 2 จาก 198)
+- จากการ Audit ไฟล์ทดสอบ `backend/tests/*.test.ts` ทั้งหมด 19 ไฟล์ พบการพึ่งพาไฟล์เฉพาะ Repository ได้แก่ `tests/ci/Test_Reconcile_Recovery_CI.ps1` (ใน `sam-dev-v13-adaptation.test.ts`) และ `.github/workflows/ci.yml` (ใน `sam-dev-v13-adaptation.test.ts`, `p0-update-worker-remediation.test.ts` และ `phase2-production-readiness.test.ts`)
+
+### 2. Explicit Test Suite Separation (`package.json`, `tests/ci/`, `backend/tests/`)
+- **Staged Application Runtime Suite (`npm test` -> `backend/tests/*.test.ts`):**
+  - คงการตรวจสอบการทำงานของแอปพลิเคชัน, ความปลอดภัย Production (7-bit ASCII, ACLs, Lifecycle Lock, Approved Release Guard, ReleaseIdentity, Atomic Reconcile, Sandbox DB Isolation) และเพิ่ม **Subtest 10** ใน `backend/tests/sam-dev-v13-adaptation.test.ts` ตรวจสอบว่าไฟล์ `backend/tests/*.test.ts` ไม่พึ่งพา `.github/workflows/` หรือ `tests/ci/` และจำลองการ Stage เพื่อยืนยันว่าไฟล์ CI Harness ไม่ถูกคัดลอกเข้าสู่ Production Artifacts (โดยไม่ใช้เงื่อนไข `if (existsSync)` ข้าม Test แบบเงียบ)
+- **Repository CI Compliance Suite (`npm run test:ci` -> `tests/ci/repository-ci-compliance.test.ts`):**
+  - แยกการตรวจสอบเฉพาะระดับ Repository (`tests/ci/Test_Reconcile_Recovery_CI.ps1`, `.github/workflows/ci.yml`, HOTFIX #12–20 Workflow & Recovery Harness Assertions, PowerShell 5.1 Compatibility Audit รวม `tests/ci/*.ps1`) มาไว้ใต้ `tests/ci/` และเรียก `npm run test:ci` ใน `.github/workflows/ci.yml` อย่างชัดเจน
+
+### 3. Production Staging Exclusion & Guardrail (`BootstrapRuntime.ps1`, `Stage_Build_Sam_Att.ps1`, `Deploy_Sam_Att.ps1`, `Install_Sam_Att.ps1`, `isolatedStaging.ts`)
+- เพิ่ม `.github` ร่วมกับ `@(".git", ".github", "Config", "Certs", "Logs", "logs", "Tools", "tests")` ใน `Invoke-SamAttRobocopyMirror` และ `DEFAULT_EXCLUDED_STAGE_TOP_DIRS` (`isolatedStaging.ts` + `cli-stage.ts`)
+- เพิ่ม `Assert-SamAttNoForbiddenRepoArtifacts` ตรวจสอบ Fail-Closed หลังคัดลอกใน `Stage_Build_Sam_Att.ps1`, `Deploy_Sam_Att.ps1`, `Install_Sam_Att.ps1` และใน `scripts/Test_Windows_Upgrade_CI.ps1` Tests 4/6/7/9c เพื่อรับประกันว่า Clean Toolkit, Staged App และ Active App ปราศจาก `tests/`, `.github/`, `.git/` และ `Tools/` 100%
+
+---
+
 ## [v2.1.10 — HOTFIX #19 — CI FINAL EXIT CODE PROPAGATION] — 2026-12-03
 
 ### 1. Confirmed Root Cause (Base Commit `049f4ac3dcb21931b1ad03cfe44a16f53e1f779a`)

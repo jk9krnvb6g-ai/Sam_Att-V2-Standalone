@@ -20,11 +20,17 @@
  *    with all 6 required fields, and Production Tools/ directory OS Administrators-only ACLs
  */
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import test from 'node:test';
 
+import {
+  collectDirectoryDigests,
+  DEFAULT_EXCLUDED_STAGE_TOP_DIRS,
+  stageAndVerifyRelease,
+} from '../src/modules/deployment/isolatedStaging.ts';
 import {
   loadApprovedReleasePolicy,
   verifyApprovedReleaseForUpdate,
@@ -372,8 +378,8 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
     );
 
     assert.ok(
-      bootstrapSrc.includes('@(".git", "Config", "Certs", "Logs", "logs", "Tools", "tests")'),
-      'Invoke-SamAttRobocopyMirror in scripts/BootstrapRuntime.ps1 must exclude root Tools and CI tests directories from production copies'
+      bootstrapSrc.includes('@(".git", ".github", "Config", "Certs", "Logs", "logs", "Tools", "tests")'),
+      'Invoke-SamAttRobocopyMirror in scripts/BootstrapRuntime.ps1 must exclude root .git, .github, Config, Certs, Logs, Tools, and CI tests directories from production copies'
     );
   });
 
@@ -517,7 +523,7 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
     }
   });
 
-  await t.test('8. CI Approved Release Test Fixture is isolated from Production approved-releases.json and enforces strict Policy Schema & Security Guards', () => {
+  await t.test('8. Production approved-releases.json is isolated from CI Fixtures and Scripts Enforce Strict Policy Security Guards', () => {
     const prodPolicyPath = path.resolve(process.cwd(), 'approved-releases.json');
     assert.equal(fs.existsSync(prodPolicyPath), true, 'Missing root approved-releases.json');
     const prodPolicy = JSON.parse(fs.readFileSync(prodPolicyPath, 'utf8'));
@@ -547,34 +553,6 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
       );
     }
 
-    const ciYaml = fs.readFileSync(path.resolve(process.cwd(), '.github/workflows/ci.yml'), 'utf8');
-    assert.ok(
-      ciYaml.includes('CiApprovedPolicyFixture') &&
-        ciYaml.includes('$testPolicyPath') &&
-        ciYaml.includes('-ApprovedReleasesPath $testPolicyPath'),
-      '.github/workflows/ci.yml must create a temporary approved-releases.json fixture and pass -ApprovedReleasesPath to Update/Deploy/Check scripts'
-    );
-    assert.ok(
-      ciYaml.includes('$preProdPolicyHash') &&
-        ciYaml.includes('$postProdPolicyHash') &&
-        ciYaml.includes('$preFixturePolicyHash') &&
-        ciYaml.includes('$postFixturePolicyHash'),
-      '.github/workflows/ci.yml must verify SHA-256 hash & directory baselines before and after DryRun'
-    );
-    assert.ok(
-      ciYaml.includes('UNAPPROVED_TARGET_COMMIT') &&
-        ciYaml.includes('TARGET_COMMIT_RELEASE_MISMATCH') &&
-        ciYaml.includes('FLOATING_REF_FORBIDDEN') &&
-        ciYaml.includes('INVALID_POLICY_SCHEMA') &&
-        ciYaml.includes('AUTO_UPDATE_POLICY_FORBIDDEN') &&
-        ciYaml.includes('POLICY_MISSING'),
-      '.github/workflows/ci.yml must test all negative Approved Release Security Guard & Invalid Policy cases'
-    );
-    assert.ok(
-      ciYaml.includes('Remove-Item -LiteralPath $testFixtureDir -Recurse -Force'),
-      '.github/workflows/ci.yml must clean up the temporary approved release fixture directory after testing'
-    );
-
     const updateSamAttSrc = fs.readFileSync(path.resolve(process.cwd(), 'Update_Sam_Att.ps1'), 'utf8');
     const checkSamAttSrc = fs.readFileSync(path.resolve(process.cwd(), 'Check_Sam_Att.ps1'), 'utf8');
     assert.ok(
@@ -592,7 +570,7 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
     );
   });
 
-  await t.test('9. HOTFIX #12: Authoritative Backup Release Identity, Canonical LKG Compatibility & Safe Metadata Reconciliation', () => {
+  await t.test('9. HOTFIX #12-#18: Authoritative Backup Release Identity, Canonical LKG Compatibility, Safe Metadata Reconciliation & PS 5.1 Production Safety', () => {
     const releaseIdHelperPath = path.resolve(process.cwd(), 'scripts/ReleaseIdentity.ps1');
     const backupSrc = fs.readFileSync(path.resolve(process.cwd(), 'Backup_Sam_Att.ps1'), 'utf8');
     const checkSrc = fs.readFileSync(path.resolve(process.cwd(), 'Check_Sam_Att.ps1'), 'utf8');
@@ -600,7 +578,6 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
     const reconcileSrc = fs.readFileSync(path.resolve(process.cwd(), 'Reconcile_BackupMetadata_Sam_Att.ps1'), 'utf8');
     const installSrc = fs.readFileSync(path.resolve(process.cwd(), 'Install_Sam_Att.ps1'), 'utf8');
     const healthSrc = fs.readFileSync(path.resolve(process.cwd(), 'HealthCheck_Sam_Att.ps1'), 'utf8');
-    const ciYaml = fs.readFileSync(path.resolve(process.cwd(), '.github/workflows/ci.yml'), 'utf8');
 
     assert.equal(fs.existsSync(releaseIdHelperPath), true, 'Missing scripts/ReleaseIdentity.ps1');
     const helperSrc = fs.readFileSync(releaseIdHelperPath, 'utf8');
@@ -692,9 +669,6 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
       false,
       'Reconcile_BackupMetadata_Sam_Att.ps1 must never silently swallow ACL or timestamp errors in empty catch blocks'
     );
-    const ciHarnessPath = path.resolve(process.cwd(), 'tests', 'ci', 'Test_Reconcile_Recovery_CI.ps1');
-    assert.equal(fs.existsSync(ciHarnessPath), true, 'Missing CI-only harness tests/ci/Test_Reconcile_Recovery_CI.ps1');
-    const ciHarnessSrc = fs.readFileSync(ciHarnessPath, 'utf8');
 
     assert.ok(
       reconcileSrc.includes('.atomicbak_') &&
@@ -710,8 +684,7 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
         reconcileSrc.includes('ATOMIC_RECOVERY_FAILED') &&
         reconcileSrc.includes('retainRecoveryArtifacts') &&
         reconcileSrc.includes('RECONCILIATION_WRITE_FAILED') &&
-        reconcileSrc.includes('RECONCILIATION_ROLLBACK_FAILED') &&
-        ciHarnessSrc.includes('ATOMIC_ACL_RESTORATION_FAILED'),
+        reconcileSrc.includes('RECONCILIATION_ROLLBACK_FAILED'),
       'Reconcile_BackupMetadata_Sam_Att.ps1 must enforce SID-based NTFS ACL/owner/CreationTimeUtc preservation, temp pre-ACL hardening, ignoreMetadataErrors=$false, verified recovery, and artifact retention on recovery failure'
     );
     const lockAcquirePos = reconcileSrc.indexOf('Acquire-AtomicLifecycleLock');
@@ -722,55 +695,23 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
       'Reconcile_BackupMetadata_Sam_Att.ps1 must revalidate full snapshot/policy/evidence/LKG state AFTER acquiring lifecycle lock and BEFORE modifying metadata'
     );
 
-    // CI coverage for HOTFIX #12-#18
-    assert.ok(
-      ciYaml.includes('"Reconcile_BackupMetadata_Sam_Att.ps1"') &&
-        ciYaml.includes('"PowerShell\\Reconcile_BackupMetadata_Sam_Att.ps1"') &&
-        ciYaml.includes('"scripts\\ReleaseIdentity.ps1"') &&
-        ciYaml.includes('"tests\\ci\\Test_Reconcile_Recovery_CI.ps1"') &&
-        ciYaml.includes('CONFLICTING_COMMIT_METADATA') &&
-        ciYaml.includes('SNAPSHOT_IDENTITY_MISMATCH') &&
-        ciYaml.includes('INDEPENDENT_EVIDENCE_REQUIRED') &&
-        ciYaml.includes('RECONCILE_BACKUP_METADATA') &&
-        ciYaml.includes('cmd.exe /d /c') &&
-        ciYaml.includes('External Tools\\Check_Sam_Att.bat') &&
-        ciYaml.includes('SNAPSHOT_FILE_SIZE_MISMATCH') &&
-        ciYaml.includes('SNAPSHOT_FILE_HASH_MISMATCH') &&
-        ciYaml.includes('[System.IO.File]::ReadAllBytes') &&
-        ciYaml.includes('[System.IO.File]::WriteAllBytes') &&
-        ciYaml.includes('pre_stop_canary.txt') &&
-        ciHarnessSrc.includes('Write-SamAttAtomicUtf8File') &&
-        ciHarnessSrc.includes('Get-SamAttFileSecuritySnapshot') &&
-        ciHarnessSrc.includes('Assert-SamAttFileSecuritySnapshotEqual') &&
-        ciHarnessSrc.includes('S-1-5-11') &&
-        ciHarnessSrc.includes('S-1-5-32-546') &&
-        ciHarnessSrc.includes('SIMULATED_ATOMIC_REPLACE_FAILURE') &&
-        ciHarnessSrc.includes('ATOMIC_ACL_RESTORATION_FAILED') &&
-        ciHarnessSrc.includes('ATOMIC_RECOVERY_FAILED'),
-      '.github/workflows/ci.yml and tests/ci/Test_Reconcile_Recovery_CI.ps1 must parse all scripts and run full HOTFIX #12-#18 Windows regression tests'
-    );
-
-    // HOTFIX #14: Windows PowerShell 5.1 Encoding & .NET Constructor Compatibility Guard
+    // HOTFIX #14/#16: Windows PowerShell 5.1 Encoding & .NET Constructor Compatibility Guard across Production PS1 Files
     const repoRoot = process.cwd();
-    const ps1AndWorkflowFiles: string[] = [
-      path.join(repoRoot, '.github', 'workflows', 'ci.yml'),
-    ];
+    const prodPs1Files: string[] = [];
     for (const dirPath of [
       repoRoot,
       path.join(repoRoot, 'PowerShell'),
       path.join(repoRoot, 'scripts'),
       path.join(repoRoot, 'deployment'),
-      path.join(repoRoot, 'tests', 'ci'),
     ]) {
-      if (fs.existsSync(dirPath)) {
-        for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
-          if (entry.isFile() && entry.name.toLowerCase().endsWith('.ps1')) {
-            ps1AndWorkflowFiles.push(path.join(dirPath, entry.name));
-          }
+      assert.equal(fs.existsSync(dirPath), true, `Expected staged directory missing: ${dirPath}`);
+      for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+        if (entry.isFile() && entry.name.toLowerCase().endsWith('.ps1')) {
+          prodPs1Files.push(path.join(dirPath, entry.name));
         }
       }
     }
-    for (const targetFile of ps1AndWorkflowFiles) {
+    for (const targetFile of prodPs1Files) {
       const content = fs.readFileSync(targetFile, 'utf8');
       assert.equal(
         /\[System\.Text\.Encoding\]::new\s*\(/i.test(content),
@@ -784,19 +725,16 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
       );
       assert.equal(
         /[^\x00-\x7F]/.test(content),
-        targetFile.endsWith('.yml') ? /[^\x00-\x7F]/.test(content) : false,
+        false,
         `${path.relative(repoRoot, targetFile)} must remain 100% 7-bit ASCII`
       );
     }
     assert.ok(
-      reconcileSrc.includes('AreAccessRuleProtected = [bool]$sec.AreAccessRulesProtected') &&
-        ciHarnessSrc.includes('Set-StrictMode -Version Latest') &&
-        ciYaml.includes('[System.IO.File]::WriteAllText($extraFile, "extra", [System.Text.UTF8Encoding]::new($false))') &&
-        ciHarnessSrc.includes('[DateTime]::new(2025, 3, 15, 8, 30, 0, [DateTimeKind]::Utc)'),
-      'HOTFIX #14/#16: Reconcile_BackupMetadata_Sam_Att.ps1 must use native $sec.AreAccessRulesProtected while preserving snapshot property contract, and CI harness/workflow must enforce StrictMode + PS5.1 .NET compatibility'
+      reconcileSrc.includes('AreAccessRuleProtected = [bool]$sec.AreAccessRulesProtected'),
+      'HOTFIX #16: Reconcile_BackupMetadata_Sam_Att.ps1 must use native $sec.AreAccessRulesProtected while preserving snapshot property contract'
     );
 
-    // HOTFIX #17/#18: Transaction Recovery Audit, StrictMode Collection Safety, Production Fault-Injection Isolation & Scenarios A-H
+    // HOTFIX #17/#18: Transaction Recovery Audit, StrictMode Collection Safety & Production Fault-Injection Isolation
     const reconcileWrapperSrc = fs.readFileSync(path.resolve(process.cwd(), 'PowerShell', 'Reconcile_BackupMetadata_Sam_Att.ps1'), 'utf8');
     const stageBuildSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts', 'Stage_Build_Sam_Att.ps1'), 'utf8');
     const updateWorkerSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts', 'UpdateWorker.ps1'), 'utf8');
@@ -840,42 +778,6 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
       'HOTFIX #18: PowerShell scripts must wrap dynamic collections in @(...) to stay safe for 0, 1, and N elements under Set-StrictMode -Version Latest'
     );
 
-    assert.ok(
-      ciHarnessSrc.includes('Scenario A') &&
-        ciHarnessSrc.includes('FullyQualifiedErrorId') &&
-        ciHarnessSrc.includes('ScriptStackTrace') &&
-        ciHarnessSrc.includes('FAULT_INJECTION_FORBIDDEN_IN_PRODUCTION') &&
-        ciHarnessSrc.includes('ATOMIC_REPLACE_PRE_MUTATION_FAULT') &&
-        ciHarnessSrc.includes('AfterManifestBeforeSha256') &&
-        ciHarnessSrc.includes('DuringLastKnownGood') &&
-        ciHarnessSrc.includes('PostWriteVerification') &&
-        ciHarnessSrc.includes('AuditLogWrite') &&
-        ciHarnessSrc.includes('RecoveryRestoration') &&
-        ciHarnessSrc.includes('RetentionCount 2') &&
-        ciHarnessSrc.includes('mklink /J') &&
-        ciHarnessSrc.includes('C:\\WebApps\\Sam_Att') &&
-        ciYaml.includes('$ErrorActionPreference = "Continue"'),
-      'HOTFIX #17/#18: tests/ci/Test_Reconcile_Recovery_CI.ps1 must cover collection safety (0/1/N/retention), drive-agnostic & junction isolation negative gates, Scenarios A-H, and .github/workflows/ci.yml must retain stderr Continue guard'
-    );
-
-    // HOTFIX #19: CI Final Exit Code Propagation Guard (clear stale native $LASTEXITCODE = 1 strictly after all assertions & cleanup)
-    assert.equal(
-      /^\s*continue-on-error\s*:/m.test(ciYaml),
-      false,
-      '.github/workflows/ci.yml must NEVER use continue-on-error to mask failing steps'
-    );
-    const hf19ReadinessTail =
-      '          Remove-Item -Path $testRoot -Recurse -Force -ErrorAction SilentlyContinue\n' +
-      '          Write-Host "[PASS] All Windows Server PowerShell 5.1 Readiness & HOTFIX #12 Checks Succeeded." -ForegroundColor Green\n' +
-      '          exit 0\n\n' +
-      '      - name: Run Real Windows Production Upgrade Pipeline Regression Harness';
-    const ciYamlLf = ciYaml.replace(/\r\n/g, '\n');
-    assert.ok(
-      ciYamlLf.includes('if ($rMissingPs.ExitCode -ne 1 -or ($rMissingPs.Output -notmatch \'Could not locate Check_Sam_Att\\.ps1\'))') &&
-        ciYamlLf.includes(hf19ReadinessTail),
-      'HOTFIX #19: Windows PowerShell 5.1 readiness step must assert Check_Sam_Att.bat missing-script ExitCode 1 and execute explicit exit 0 strictly after final cleanup and PASS log'
-    );
-
     // Ensure test fault-injection hooks are NEVER exposed in backend web endpoints or runtime configuration
     const backendSrcDir = path.join(repoRoot, 'backend', 'src');
     const walkTsFiles = (dir: string): string[] => {
@@ -899,6 +801,159 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
         false,
         `${path.relative(repoRoot, srcFile)} must never reference test fault-injection hooks`
       );
+    }
+  });
+
+  await t.test('10. HOTFIX #20: Production Staging Excludes CI-Only Harness & Workflow Files and Staged Tests Have Zero Repo-Only Dependencies', async () => {
+    const repoRoot = process.cwd();
+    const bootstrapSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts', 'BootstrapRuntime.ps1'), 'utf8');
+    const stageSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts', 'Stage_Build_Sam_Att.ps1'), 'utf8');
+    const deploySrc = fs.readFileSync(path.resolve(repoRoot, 'Deploy_Sam_Att.ps1'), 'utf8');
+    const installSrc = fs.readFileSync(path.resolve(repoRoot, 'Install_Sam_Att.ps1'), 'utf8');
+
+    // 1. PowerShell & Node staging layers must consistently exclude repo/CI-only root directories
+    for (const reqDir of ['.git', '.github', 'Config', 'Certs', 'Logs', 'Tools', 'tests']) {
+      assert.equal(
+        DEFAULT_EXCLUDED_STAGE_TOP_DIRS.includes(reqDir as any),
+        true,
+        `DEFAULT_EXCLUDED_STAGE_TOP_DIRS in isolatedStaging.ts must exclude '${reqDir}'`
+      );
+    }
+    assert.ok(
+      bootstrapSrc.includes('function Assert-SamAttNoForbiddenRepoArtifacts') &&
+        stageSrc.includes('Assert-SamAttNoForbiddenRepoArtifacts') &&
+        deploySrc.includes('Assert-SamAttNoForbiddenRepoArtifacts') &&
+        installSrc.includes('Assert-SamAttNoForbiddenRepoArtifacts'),
+      'BootstrapRuntime.ps1, Stage_Build_Sam_Att.ps1, Deploy_Sam_Att.ps1, and Install_Sam_Att.ps1 must fail closed if CI-only artifacts enter staging or production'
+    );
+
+    // 2. Stage-from-source simulation proves tests/ci/, .github/, .git/, and Tools/ are never copied into stagedAppDir or manifest
+    const tmpIso = fs.mkdtempSync(path.join(os.tmpdir(), 'sam_att_hf20_stage_iso_'));
+    const prevPolicy = process.env.SAM_ATT_APPROVED_RELEASES_FILE;
+    try {
+      const srcRepo = path.join(tmpIso, 'repo_src');
+      const activeApp = path.join(tmpIso, 'active_app');
+      const stagingRoot = path.join(tmpIso, 'staging');
+      const archivePath = path.join(tmpIso, 'rel.zip');
+      const policyPath = path.join(tmpIso, 'approved-releases.json');
+      const commitSha = 'f'.repeat(40);
+
+      fs.mkdirSync(path.join(srcRepo, 'backend', 'src', 'config'), { recursive: true });
+      fs.mkdirSync(path.join(srcRepo, 'tests', 'ci'), { recursive: true });
+      fs.mkdirSync(path.join(srcRepo, '.github', 'workflows'), { recursive: true });
+      fs.mkdirSync(path.join(srcRepo, '.git'), { recursive: true });
+      fs.mkdirSync(path.join(srcRepo, 'Tools'), { recursive: true });
+      fs.mkdirSync(activeApp, { recursive: true });
+
+      fs.writeFileSync(path.join(srcRepo, 'package.json'), '{"name":"sam-att","version":"2.0.0"}', 'utf8');
+      fs.writeFileSync(path.join(srcRepo, 'server.ts'), 'export const srv = true;', 'utf8');
+      fs.writeFileSync(path.join(srcRepo, 'backend', 'src', 'config', 'env.ts'), 'export const envOk = true;', 'utf8');
+      fs.writeFileSync(path.join(srcRepo, 'backend', 'src', 'config', 'release.ts'), 'export const relOk = true;', 'utf8');
+      fs.writeFileSync(path.join(srcRepo, 'tests', 'ci', 'Test_Reconcile_Recovery_CI.ps1'), '# CI ONLY HARNESS', 'utf8');
+      fs.writeFileSync(path.join(srcRepo, 'tests', 'ci', 'repository-ci-compliance.test.ts'), '// CI ONLY TEST', 'utf8');
+      fs.writeFileSync(path.join(srcRepo, '.github', 'workflows', 'ci.yml'), 'name: CI', 'utf8');
+      fs.writeFileSync(path.join(srcRepo, '.git', 'HEAD'), 'ref: refs/heads/main', 'utf8');
+      fs.writeFileSync(path.join(srcRepo, 'Tools', 'Check_Sam_Att.bat'), '@echo off', 'utf8');
+
+      const digests = collectDirectoryDigests(srcRepo);
+      assert.equal(digests.some((d) => d.relativePath.startsWith('tests/')), false, 'collectDirectoryDigests must exclude tests/');
+      assert.equal(digests.some((d) => d.relativePath.startsWith('.github/')), false, 'collectDirectoryDigests must exclude .github/');
+      assert.equal(digests.some((d) => d.relativePath.startsWith('.git/')), false, 'collectDirectoryDigests must exclude .git/');
+      assert.equal(digests.some((d) => d.relativePath.startsWith('Tools/')), false, 'collectDirectoryDigests must exclude Tools/');
+      assert.equal(digests.some((d) => d.relativePath === 'backend/src/config/env.ts'), true, 'collectDirectoryDigests must preserve backend/src/config/env.ts');
+
+      fs.writeFileSync(archivePath, 'VERIFIED_ARCHIVE_FOR_ISO_TEST', 'utf8');
+      const archiveSha = crypto.createHash('sha256').update(fs.readFileSync(archivePath)).digest('hex').toLowerCase();
+      fs.writeFileSync(
+        policyPath,
+        JSON.stringify({
+          schemaVersion: 1,
+          autoUpdate: false,
+          allowedRepository: 'jk9krnvb6g-ai/Sam_Att-V2-Standalone',
+          allowedBranch: 'main',
+          updatedAt: '2026-12-03T00:00:00.000Z',
+          approvedReleases: [
+            {
+              id: 'rel-hf20-iso',
+              version: '2.0.0',
+              releaseTag: 'v2.0.0-hf20',
+              commitSha,
+              artifactSha256: archiveSha,
+              minSchemaVersion: '006',
+              publishedAt: '2026-12-03T00:00:00.000Z',
+              provenance: 'ci:hf20',
+              notesThai: 'HF20 Isolation Test',
+              rollbackAllowed: true,
+            },
+          ],
+        }),
+        'utf8'
+      );
+      process.env.SAM_ATT_APPROVED_RELEASES_FILE = policyPath;
+      const policyStatus = loadApprovedReleasePolicy();
+
+      const staged = await stageAndVerifyRelease({
+        releaseId: 'stage_hf20_iso',
+        policyStatus,
+        approvedReleaseId: 'rel-hf20-iso',
+        stagingRootDir: stagingRoot,
+        activeAppDir: activeApp,
+        sourceDirectory: srcRepo,
+        artifactArchivePath: archivePath,
+        verifiedSourceCommitSha: commitSha,
+        buildIdentity: { username: 'SamAttBuilder' },
+        runCandidateDbPreflight: async () => ({
+          ok: true,
+          pendingMigrations: [],
+          checksumMismatches: [],
+          appliedVersions: ['006'],
+          errors: [],
+        }),
+      });
+
+      assert.equal(fs.existsSync(path.join(staged.stagedAppDir, 'tests')), false, 'stagedAppDir must NOT contain tests/');
+      assert.equal(fs.existsSync(path.join(staged.stagedAppDir, '.github')), false, 'stagedAppDir must NOT contain .github/');
+      assert.equal(fs.existsSync(path.join(staged.stagedAppDir, '.git')), false, 'stagedAppDir must NOT contain .git/');
+      assert.equal(fs.existsSync(path.join(staged.stagedAppDir, 'Tools')), false, 'stagedAppDir must NOT contain Tools/');
+      assert.equal(fs.existsSync(path.join(staged.stagedAppDir, 'backend', 'src', 'config', 'env.ts')), true);
+    } finally {
+      if (prevPolicy === undefined) delete process.env.SAM_ATT_APPROVED_RELEASES_FILE;
+      else process.env.SAM_ATT_APPROVED_RELEASES_FILE = prevPolicy;
+      fs.rmSync(tmpIso, { recursive: true, force: true });
+    }
+
+    // 3. Every staged test file under backend/tests/ must be 100% independent of repo-only .github/workflows/ and tests/ci/
+    const backendTestsDir = path.join(repoRoot, 'backend', 'tests');
+    const ciDirToken = ['tests', 'ci'].join('/');
+    const ghDirToken = ['.github', 'workflows'].join('/');
+    const ciHarnessName = ['Test_Reconcile', '_Recovery_CI.ps1'].join('');
+    const ciSuiteName = ['repository-ci-', 'compliance.test.ts'].join('');
+    const forbiddenRepoTargets = [ciHarnessName, ciSuiteName, ciDirToken, ghDirToken];
+
+    for (const entry of fs.readdirSync(backendTestsDir, { withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.endsWith('.test.ts')) continue;
+      const lines = fs.readFileSync(path.join(backendTestsDir, entry.name), 'utf8').split(/\r?\n/);
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const trimmed = line.trim();
+        if (trimmed.startsWith('*') || trimmed.startsWith('//') || trimmed.startsWith('/*')) {
+          continue;
+        }
+        // Ignore temp-dir fixture creation (srcRepo) and negative assertion checking stagedAppDir lacks excluded dirs
+        if (line.includes('srcRepo') || line.includes('staged.stagedAppDir') || line.includes('collectDirectoryDigests')) {
+          continue;
+        }
+        const touchesRepoOnlyName =
+          forbiddenRepoTargets.some((tok) => line.includes(tok)) ||
+          /(?:path\.(?:resolve|join)|readFileSync|existsSync|statSync|accessSync|require|import)\s*\([^)]*(?:\.github|workflows|['"]tests['"]\s*,\s*['"]ci['"])/.test(
+            line
+          );
+        assert.equal(
+          touchesRepoOnlyName,
+          false,
+          `Staged test backend/tests/${entry.name}:${i + 1} must NOT depend on repository-only CI workflow or CI harness files`
+        );
+      }
     }
   });
 });
