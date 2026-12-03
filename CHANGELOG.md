@@ -2,6 +2,34 @@
 
 ---
 
+## [v2.1.9 — HOTFIX #18 — POWERSHELL COLLECTION SAFETY & TEST ISOLATION] — 2026-12-03
+
+### 1. Root Cause Investigation (CI Run `47075085779`)
+- **สาเหตุที่ CI ล้มเหลว (`PropertyNotFoundStrict,Backup_Sam_Att.ps1: The property 'Count' cannot be found on this object`):**
+  - เมื่อ `Set-StrictMode -Version Latest` เปิดทำงานอยู่ระหว่างสร้าง Snapshot แรกใน Fixture `HF17TxTest` (มีผลลัพธ์ 1 รายการ) คำสั่ง `$allSnapshots = Get-ChildItem -Path $BackupRootDir -Directory -Filter "app_snapshot_*" | Sort-Object CreationTime -Descending` ใน `Backup_Sam_Att.ps1` คืนค่าเป็น Scalar `DirectoryInfo` แทน `DirectoryInfo[]` ทำให้การเข้าถึง `$allSnapshots.Count` โยน `PropertyNotFoundStrict` ทันที
+- **ผลลัพธ์การ Audit สคริปต์ PowerShell ทั้งหมดภายใต้ `Set-StrictMode -Version Latest`:**
+  - `Backup_Sam_Att.ps1`: ห่อ `$allSnapshots = @(...)` และ `$toRemove = @($allSnapshots | Select-Object -Skip $RetentionCount)`
+  - `Install_Sam_Att.ps1`: ห่อ `$remoteAddresses = @(($FirewallRemoteAddress -split ",") | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" })` เพื่อป้องกัน Scalar `[string]` เมื่อส่ง CIDR เดียว
+  - `scripts/Stage_Build_Sam_Att.ps1` และ `scripts/UpdateWorker.ps1`: ตรวจสอบ `$null -ne $preflightObj.PSObject.Properties["pendingMigrations"]` ก่อนเข้าถึงและห่อ `@($preflightObj.pendingMigrations).Count` รวมถึง `$entries = @($entries | Select-Object -Last 500)`
+
+### 2. Fault-Injection Isolation & CI-Only Harness Separation
+- **ถอด Fault-Injection CLI Flag / Env Var และ Path Hardcode (`D:\...`) ออกจาก Production Scripts:**
+  - ลบพารามิเตอร์ `-TestFaultInjectionPhase`, `-Simulate*`, ฟังก์ชัน `Test-SamAttFaultInjectionGate` และตัวแปร `SAM_ATT_CI_FAULT_INJECTION` ออกจาก `Reconcile_BackupMetadata_Sam_Att.ps1` และ `PowerShell/Reconcile_BackupMetadata_Sam_Att.ps1`
+  - แยกตรรกะ Fault Injection ทั้งหมดไปไว้ใน CI Harness เฉพาะกิจ `tests/ci/Test_Reconcile_Recovery_CI.ps1` และเพิ่ม `"tests"` เข้าใน Root-Scoped Exclusion ของ `Invoke-SamAttRobocopyMirror` (`scripts/BootstrapRuntime.ps1`) เพื่อไม่ให้คัดลอกไฟล์ CI Test Harness ไปยังระบบ Production (โดยคง `backend/tests/` ไว้ตามเดิม)
+- **ยกระดับ Isolation Guard แบบ Drive-Agnostic (`Assert-SamAttIsolatedCiHookTarget`):**
+  - ฟังก์ชันภายใน `Write-SamAttAtomicUtf8File` และ `Invoke-SamAttBackupReconciliation` ยอมรับ `[scriptblock]$CiCheckpointHook` (ไม่เปิดเป็น CLI Parameter) โดยบังคับผ่าน `Assert-SamAttIsolatedCiHookTarget` ซึ่งตรวจ:
+    1. Path ต้องเป็น Absolute ใน OS Temp Canonical Root (`[System.IO.Path]::GetTempPath()`) ภายใต้ไดเรกทอรี `sam_att_ci_*` เท่านั้น (ปฏิเสธ Relative/UNC/Workspace Path)
+    2. ต้องพบไฟล์ Regular File Marker `.sam_att_ci_isolated_fixture.marker` ที่มีเนื้อหาตรงตามสัญญา `SAM_ATT_CI_ISOLATED_TEST_FIXTURE_ONLY`
+    3. ป้องกัน Reparse Point / NTFS Junction / Symlink ตลอดทั้งห่วงโซ่ Path
+    4. ปฏิเสธ Path ของระบบ Production แบบไม่ผูกติดตัวอักษรไดรฟ์ (`C:\`, `D:\`, `E:\`, Custom Env `SAM_ATT_*`, Service Binary ImagePath, หรือ Artifact เช่น `Service\SamAttV2Standalone.xml`)
+
+### 3. Comprehensive Regression Tests (`tests/ci/Test_Reconcile_Recovery_CI.ps1` & `.github/workflows/ci.yml`)
+- ทดสอบ Zero/Single/Multiple Collections และการตัด Snapshot เก่าตาม `-RetentionCount` ภายใต้ `Set-StrictMode -Version Latest`
+- ทดสอบ Negative Cases ของ Isolation Gate รวมถึง `mklink /J` (NTFS Junction), Multi-Drive Production Rejection และยืนยันการยกเว้น `tests\` ใน `Invoke-SamAttRobocopyMirror`
+- คงชุดทดสอบ ACL Preservation (`5a`–`5e`) และ Transactional Recovery Scenarios **A–H** บน Isolated CI Fixture ครบถ้วน
+
+---
+
 ## [v2.1.8 — HOTFIX #17 — FINAL STABILIZATION & END-TO-END RECOVERY AUDIT] — 2026-12-03
 
 ### 1. Root Cause Investigation (CI Run `47073094284`)

@@ -500,8 +500,9 @@ try {
             if (-not [string]::IsNullOrWhiteSpace($preflightRes.StdOut)) {
                 try { $preflightObj = ($preflightRes.StdOut | Out-String) | ConvertFrom-Json } catch {}
             }
-            if ($null -ne $preflightObj -and $preflightObj.pendingMigrations -and $preflightObj.pendingMigrations.Count -gt 0) {
-                throw "DB_SCHEMA_CHANGE_BLOCKED: Candidate release introduces pending migrations ($($preflightObj.pendingMigrations -join ', ')). Log: $LogFilePath"
+            $hasPendingMigrations = ($null -ne $preflightObj) -and ($null -ne $preflightObj.PSObject.Properties["pendingMigrations"]) -and ($null -ne $preflightObj.pendingMigrations) -and (@($preflightObj.pendingMigrations).Count -gt 0)
+            if ($hasPendingMigrations) {
+                throw "DB_SCHEMA_CHANGE_BLOCKED: Candidate release introduces pending migrations ($(@($preflightObj.pendingMigrations) -join ', ')). Log: $LogFilePath"
             }
             if ($preflightRes.ExitCode -ne 0 -or $null -eq $preflightObj -or -not $preflightObj.ok) {
                 throw "STAGING_DB_PREFLIGHT_FAILED: Candidate database preflight failed (ExitCode=$($preflightRes.ExitCode)). Log: $LogFilePath"

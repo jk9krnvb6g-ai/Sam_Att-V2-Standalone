@@ -372,8 +372,8 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
     );
 
     assert.ok(
-      bootstrapSrc.includes('@(".git", "Config", "Certs", "Logs", "logs", "Tools")'),
-      'Invoke-SamAttRobocopyMirror in scripts/BootstrapRuntime.ps1 must exclude root Tools directory from overwrite'
+      bootstrapSrc.includes('@(".git", "Config", "Certs", "Logs", "logs", "Tools", "tests")'),
+      'Invoke-SamAttRobocopyMirror in scripts/BootstrapRuntime.ps1 must exclude root Tools and CI tests directories from production copies'
     );
   });
 
@@ -692,6 +692,10 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
       false,
       'Reconcile_BackupMetadata_Sam_Att.ps1 must never silently swallow ACL or timestamp errors in empty catch blocks'
     );
+    const ciHarnessPath = path.resolve(process.cwd(), 'tests', 'ci', 'Test_Reconcile_Recovery_CI.ps1');
+    assert.equal(fs.existsSync(ciHarnessPath), true, 'Missing CI-only harness tests/ci/Test_Reconcile_Recovery_CI.ps1');
+    const ciHarnessSrc = fs.readFileSync(ciHarnessPath, 'utf8');
+
     assert.ok(
       reconcileSrc.includes('.atomicbak_') &&
         reconcileSrc.includes('Get-SamAttFileSecuritySnapshot') &&
@@ -703,11 +707,11 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
         reconcileSrc.includes('[System.IO.File]::Replace($tmpPath, $DestinationPath, $atomicBackupPath, $false)') &&
         reconcileSrc.includes('CreationTimeUtc') &&
         reconcileSrc.includes('[System.IO.File]::Delete($atomicBackupPath)') &&
-        reconcileSrc.includes('ATOMIC_ACL_RESTORATION_FAILED') &&
         reconcileSrc.includes('ATOMIC_RECOVERY_FAILED') &&
         reconcileSrc.includes('retainRecoveryArtifacts') &&
         reconcileSrc.includes('RECONCILIATION_WRITE_FAILED') &&
-        reconcileSrc.includes('RECONCILIATION_ROLLBACK_FAILED'),
+        reconcileSrc.includes('RECONCILIATION_ROLLBACK_FAILED') &&
+        ciHarnessSrc.includes('ATOMIC_ACL_RESTORATION_FAILED'),
       'Reconcile_BackupMetadata_Sam_Att.ps1 must enforce SID-based NTFS ACL/owner/CreationTimeUtc preservation, temp pre-ACL hardening, ignoreMetadataErrors=$false, verified recovery, and artifact retention on recovery failure'
     );
     const lockAcquirePos = reconcileSrc.indexOf('Acquire-AtomicLifecycleLock');
@@ -718,31 +722,32 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
       'Reconcile_BackupMetadata_Sam_Att.ps1 must revalidate full snapshot/policy/evidence/LKG state AFTER acquiring lifecycle lock and BEFORE modifying metadata'
     );
 
-    // CI coverage for HOTFIX #12, #13, #14 & #15
+    // CI coverage for HOTFIX #12-#18
     assert.ok(
       ciYaml.includes('"Reconcile_BackupMetadata_Sam_Att.ps1"') &&
         ciYaml.includes('"PowerShell\\Reconcile_BackupMetadata_Sam_Att.ps1"') &&
         ciYaml.includes('"scripts\\ReleaseIdentity.ps1"') &&
+        ciYaml.includes('"tests\\ci\\Test_Reconcile_Recovery_CI.ps1"') &&
         ciYaml.includes('CONFLICTING_COMMIT_METADATA') &&
         ciYaml.includes('SNAPSHOT_IDENTITY_MISMATCH') &&
         ciYaml.includes('INDEPENDENT_EVIDENCE_REQUIRED') &&
         ciYaml.includes('RECONCILE_BACKUP_METADATA') &&
-        ciYaml.includes('Write-SamAttAtomicUtf8File') &&
-        ciYaml.includes('Get-SamAttFileSecuritySnapshot') &&
-        ciYaml.includes('Assert-SamAttFileSecuritySnapshotEqual') &&
-        ciYaml.includes('S-1-5-11') &&
-        ciYaml.includes('S-1-5-32-546') &&
-        ciYaml.includes('SIMULATED_ATOMIC_REPLACE_FAILURE') &&
-        ciYaml.includes('ATOMIC_ACL_RESTORATION_FAILED') &&
-        ciYaml.includes('ATOMIC_RECOVERY_FAILED') &&
         ciYaml.includes('cmd.exe /d /c') &&
         ciYaml.includes('External Tools\\Check_Sam_Att.bat') &&
         ciYaml.includes('SNAPSHOT_FILE_SIZE_MISMATCH') &&
         ciYaml.includes('SNAPSHOT_FILE_HASH_MISMATCH') &&
         ciYaml.includes('[System.IO.File]::ReadAllBytes') &&
         ciYaml.includes('[System.IO.File]::WriteAllBytes') &&
-        ciYaml.includes('pre_stop_canary.txt'),
-      '.github/workflows/ci.yml must parse new scripts and run full HOTFIX #12-#15 Windows regression tests'
+        ciYaml.includes('pre_stop_canary.txt') &&
+        ciHarnessSrc.includes('Write-SamAttAtomicUtf8File') &&
+        ciHarnessSrc.includes('Get-SamAttFileSecuritySnapshot') &&
+        ciHarnessSrc.includes('Assert-SamAttFileSecuritySnapshotEqual') &&
+        ciHarnessSrc.includes('S-1-5-11') &&
+        ciHarnessSrc.includes('S-1-5-32-546') &&
+        ciHarnessSrc.includes('SIMULATED_ATOMIC_REPLACE_FAILURE') &&
+        ciHarnessSrc.includes('ATOMIC_ACL_RESTORATION_FAILED') &&
+        ciHarnessSrc.includes('ATOMIC_RECOVERY_FAILED'),
+      '.github/workflows/ci.yml and tests/ci/Test_Reconcile_Recovery_CI.ps1 must parse all scripts and run full HOTFIX #12-#18 Windows regression tests'
     );
 
     // HOTFIX #14: Windows PowerShell 5.1 Encoding & .NET Constructor Compatibility Guard
@@ -755,6 +760,7 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
       path.join(repoRoot, 'PowerShell'),
       path.join(repoRoot, 'scripts'),
       path.join(repoRoot, 'deployment'),
+      path.join(repoRoot, 'tests', 'ci'),
     ]) {
       if (fs.existsSync(dirPath)) {
         for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
@@ -784,39 +790,72 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
     }
     assert.ok(
       reconcileSrc.includes('AreAccessRuleProtected = [bool]$sec.AreAccessRulesProtected') &&
-        ciYaml.includes('Set-StrictMode -Version Latest') &&
-        ciYaml.includes('$sec.AreAccessRulesProtected') &&
+        ciHarnessSrc.includes('Set-StrictMode -Version Latest') &&
         ciYaml.includes('[System.IO.File]::WriteAllText($extraFile, "extra", [System.Text.UTF8Encoding]::new($false))') &&
-        ciYaml.includes('[DateTime]::new(2025, 3, 15, 8, 30, 0, [DateTimeKind]::Utc)'),
-      'HOTFIX #14/#16: Reconcile_BackupMetadata_Sam_Att.ps1 must use native $sec.AreAccessRulesProtected while preserving snapshot property contract, and .github/workflows/ci.yml must enforce StrictMode + PS5.1 .NET compatibility'
+        ciHarnessSrc.includes('[DateTime]::new(2025, 3, 15, 8, 30, 0, [DateTimeKind]::Utc)'),
+      'HOTFIX #14/#16: Reconcile_BackupMetadata_Sam_Att.ps1 must use native $sec.AreAccessRulesProtected while preserving snapshot property contract, and CI harness/workflow must enforce StrictMode + PS5.1 .NET compatibility'
     );
 
-    // HOTFIX #17: Transaction Recovery Audit, Production Fault-Injection Isolation, CI Scenarios A-H & BAT Stderr Handling
+    // HOTFIX #17/#18: Transaction Recovery Audit, StrictMode Collection Safety, Production Fault-Injection Isolation & Scenarios A-H
+    const reconcileWrapperSrc = fs.readFileSync(path.resolve(process.cwd(), 'PowerShell', 'Reconcile_BackupMetadata_Sam_Att.ps1'), 'utf8');
+    const stageBuildSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts', 'Stage_Build_Sam_Att.ps1'), 'utf8');
+    const updateWorkerSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts', 'UpdateWorker.ps1'), 'utf8');
+
     assert.ok(
-      reconcileSrc.includes('Test-SamAttFaultInjectionGate') &&
+      reconcileSrc.includes('Assert-SamAttIsolatedCiHookTarget') &&
+        reconcileSrc.includes('SAM_ATT_CI_ISOLATED_TEST_FIXTURE_ONLY') &&
+        reconcileSrc.includes('ReparsePoint') &&
         reconcileSrc.includes('FAULT_INJECTION_FORBIDDEN_IN_PRODUCTION') &&
         reconcileSrc.includes('ORIGINALS_PRESERVATION_FAILED') &&
-        reconcileSrc.includes('ATOMIC_REPLACE_PRE_MUTATION_FAULT') &&
         reconcileSrc.includes('RECONCILIATION_POST_VERIFY_FAILED') &&
         reconcileSrc.includes('RECONCILIATION_AUDIT_LOG_FAILED') &&
         reconcileSrc.includes('RECOVERY_FAILED_ARTIFACTS_RETAINED') &&
         reconcileSrc.includes('ExistedOriginally') &&
         reconcileSrc.includes('Attempted'),
-      'HOTFIX #17: Reconcile_BackupMetadata_Sam_Att.ps1 must enforce production fault-injection guard, per-file transaction ledger (Attempted/ExistedOriginally), absent-sidecar cleanup, post-verify/audit rollback, and artifact retention'
+      'HOTFIX #17/#18: Reconcile_BackupMetadata_Sam_Att.ps1 must enforce canonical/temp/marker/reparse/drive-agnostic isolation gate, per-file transaction ledger, absent-sidecar cleanup, post-verify/audit rollback, and artifact retention'
     );
+
+    for (const forbiddenCliHook of [
+      'TestFaultInjectionPhase',
+      'SAM_ATT_CI_FAULT_INJECTION',
+      'SimulateFailureAfterBackup',
+      'SimulateAclRestorationFailure',
+      'SimulateRecoveryFailure',
+      'SimulatePreReplaceFailure',
+    ]) {
+      assert.equal(
+        reconcileSrc.includes(forbiddenCliHook) || reconcileWrapperSrc.includes(forbiddenCliHook),
+        false,
+        `Production reconciliation scripts must NEVER expose fault-injection flag/env '${forbiddenCliHook}'`
+      );
+    }
+
     assert.ok(
-      ciYaml.includes('Scenario A') &&
-        ciYaml.includes('FullyQualifiedErrorId') &&
-        ciYaml.includes('ScriptStackTrace') &&
-        ciYaml.includes('FAULT_INJECTION_FORBIDDEN_IN_PRODUCTION') &&
-        ciYaml.includes('AtomicReplaceBeforeMutation') &&
-        ciYaml.includes('AfterManifestBeforeSha256') &&
-        ciYaml.includes('DuringLastKnownGood') &&
-        ciYaml.includes('PostWriteVerification') &&
-        ciYaml.includes('AuditLogWrite') &&
-        ciYaml.includes('UnrecoverableRecovery') &&
+      backupSrc.includes('$allSnapshots = @(Get-ChildItem -Path $BackupRootDir -Directory -Filter "app_snapshot_*" | Sort-Object CreationTime -Descending)') &&
+        backupSrc.includes('$toRemove = @($allSnapshots | Select-Object -Skip $RetentionCount)') &&
+        installSrc.includes('$remoteAddresses = @(($FirewallRemoteAddress -split ",")') &&
+        stageBuildSrc.includes('@($preflightObj.pendingMigrations).Count') &&
+        updateWorkerSrc.includes('$entries = @($entries | Select-Object -Last 500)') &&
+        updateWorkerSrc.includes('@($preflightObj.pendingMigrations).Count'),
+      'HOTFIX #18: PowerShell scripts must wrap dynamic collections in @(...) to stay safe for 0, 1, and N elements under Set-StrictMode -Version Latest'
+    );
+
+    assert.ok(
+      ciHarnessSrc.includes('Scenario A') &&
+        ciHarnessSrc.includes('FullyQualifiedErrorId') &&
+        ciHarnessSrc.includes('ScriptStackTrace') &&
+        ciHarnessSrc.includes('FAULT_INJECTION_FORBIDDEN_IN_PRODUCTION') &&
+        ciHarnessSrc.includes('ATOMIC_REPLACE_PRE_MUTATION_FAULT') &&
+        ciHarnessSrc.includes('AfterManifestBeforeSha256') &&
+        ciHarnessSrc.includes('DuringLastKnownGood') &&
+        ciHarnessSrc.includes('PostWriteVerification') &&
+        ciHarnessSrc.includes('AuditLogWrite') &&
+        ciHarnessSrc.includes('RecoveryRestoration') &&
+        ciHarnessSrc.includes('RetentionCount 2') &&
+        ciHarnessSrc.includes('mklink /J') &&
+        ciHarnessSrc.includes('C:\\WebApps\\Sam_Att') &&
         ciYaml.includes('$ErrorActionPreference = "Continue"'),
-      'HOTFIX #17: .github/workflows/ci.yml must cover isolated Scenarios A-H (including real pre-validation IOException diagnostics) and PS 5.1 stderr Continue guard in $invokeCmdBat'
+      'HOTFIX #17/#18: tests/ci/Test_Reconcile_Recovery_CI.ps1 must cover collection safety (0/1/N/retention), drive-agnostic & junction isolation negative gates, Scenarios A-H, and .github/workflows/ci.yml must retain stderr Continue guard'
     );
 
     // Ensure test fault-injection hooks are NEVER exposed in backend web endpoints or runtime configuration
@@ -836,7 +875,9 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
     for (const srcFile of walkTsFiles(backendSrcDir)) {
       const srcContent = fs.readFileSync(srcFile, 'utf8');
       assert.equal(
-        srcContent.includes('TestFaultInjectionPhase') || srcContent.includes('SAM_ATT_CI_FAULT_INJECTION'),
+        srcContent.includes('TestFaultInjectionPhase') ||
+          srcContent.includes('SAM_ATT_CI_FAULT_INJECTION') ||
+          srcContent.includes('CiCheckpointHook'),
         false,
         `${path.relative(repoRoot, srcFile)} must never reference test fault-injection hooks`
       );

@@ -272,9 +272,9 @@ function Append-WorkerReplayLedger {
             executedAt = (Get-Date).ToUniversalTime().ToString("o")
         }
         if ($entries.Count -gt 500) {
-            $entries = $entries | Select-Object -Last 500
+            $entries = @($entries | Select-Object -Last 500)
         }
-        $payload = [ordered]@{ entries = $entries }
+        $payload = [ordered]@{ entries = @($entries) }
         $jsonText = ($payload | ConvertTo-Json -Depth 5) + "`n"
         [System.IO.File]::WriteAllText($targetLedger, $jsonText, [System.Text.UTF8Encoding]::new($false))
     }
@@ -520,7 +520,8 @@ try {
                     continue
                 }
                 $preflightObj = $preflightRes.StdOut | ConvertFrom-Json
-                if ($preflightObj.pendingMigrations -and $preflightObj.pendingMigrations.Count -gt 0) {
+                $hasWorkerPending = ($null -ne $preflightObj) -and ($null -ne $preflightObj.PSObject.Properties["pendingMigrations"]) -and ($null -ne $preflightObj.pendingMigrations) -and (@($preflightObj.pendingMigrations).Count -gt 0)
+                if ($hasWorkerPending) {
                     Append-WorkerReplayLedger -RequestId $reqId -Nonce $nonce -Outcome "REJECTED_DB_SCHEMA"
                     [void](Move-RequestFileWithReason -SourcePath $claimedPath -TargetDir $RejectedDir -ReasonCode "DB_SCHEMA_CHANGE_BLOCKED" -ReasonDetail "Pending database migrations block app-only activation.")
                     Update-DeployJobStateFile -JobId $jobId -Status "FAILED" -ErrorCode "DB_SCHEMA_CHANGE_BLOCKED" -ErrorMessage "Pending migrations detected." -ProgressPercent 100

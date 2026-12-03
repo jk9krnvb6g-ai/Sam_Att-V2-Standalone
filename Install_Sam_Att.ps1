@@ -724,7 +724,7 @@ try {
     # Step 7: Configure Scoped Windows Firewall Rule for TCP Port 4101 ONLY (FIX 02)
     Write-StepHeader "7/9" "Configuring Scoped Windows Firewall Rule (TCP Port $HttpsPort Only)..."
     $ruleName = "Sam_Att V2 HTTPS $HttpsPort"
-    $remoteAddresses = ($FirewallRemoteAddress -split ",") | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" }
+    $remoteAddresses = @(($FirewallRemoteAddress -split ",") | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" })
     if ($remoteAddresses.Count -eq 0) {
         throw "INVALID_FIREWALL_SCOPE: FirewallRemoteAddress resolved to an empty address list."
     }

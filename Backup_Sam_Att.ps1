@@ -253,10 +253,10 @@ try {
         [System.IO.File]::WriteAllText("$lkgPath.sha256", ($lkgHash + "`r`n"), [System.Text.Encoding]::ASCII)
     }
 
-    # Prune old snapshots beyond RetentionCount
-    $allSnapshots = Get-ChildItem -Path $BackupRootDir -Directory -Filter "app_snapshot_*" | Sort-Object CreationTime -Descending
+    # Prune old snapshots beyond RetentionCount (array-wrapped for StrictMode safety across 0, 1, or N snapshots)
+    $allSnapshots = @(Get-ChildItem -Path $BackupRootDir -Directory -Filter "app_snapshot_*" | Sort-Object CreationTime -Descending)
     if ($allSnapshots.Count -gt $RetentionCount) {
-        $toRemove = $allSnapshots | Select-Object -Skip $RetentionCount
+        $toRemove = @($allSnapshots | Select-Object -Skip $RetentionCount)
         foreach ($old in $toRemove) {
             Remove-Item -Path $old.FullName -Recurse -Force -ErrorAction SilentlyContinue
         }

@@ -16,8 +16,6 @@ param(
     [string]$LockFilePath = "",
     [string]$AuditLogPath = "",
     [string]$ConfirmReconciliation = "",
-    [ValidateSet("", "PreValidationRead", "OriginalPreservation", "AtomicReplaceBeforeMutation", "AfterManifestBeforeSha256", "DuringLastKnownGood", "PostWriteVerification", "UnrecoverableRecovery", "AuditLogWrite")]
-    [string]$TestFaultInjectionPhase = "",
     [switch]$Apply,
     [switch]$UpdateLastKnownGood,
     [switch]$NonInteractive,
