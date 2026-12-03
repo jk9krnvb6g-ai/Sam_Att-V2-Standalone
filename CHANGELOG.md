@@ -2,6 +2,29 @@
 
 ---
 
+## [v2.1.6 — HOTFIX #15 — ATOMIC REPLACEMENT & NTFS ACL PRESERVATION] — 2026-12-03
+
+### 1. Root Cause Investigation
+- **สาเหตุที่ `Write-SamAttAtomicUtf8File` ไม่รักษา Protected Explicit NTFS ACL Rules บน Windows PowerShell 5.1:**
+  1. `Get-Acl` คืนค่า `FileSecurity` ที่ไม่ได้ตั้ง Flag `AccessRulesModified = $true` ดังนั้นการส่งอ็อบเจกต์เดิมตรงๆ ให้ `Set-Acl` หลัง `[System.IO.File]::Replace(..., $true)` อาจไม่เขียน DACL กลับลงดิสก์ (หรือติดสิทธิ์ `Owner`) และ `catch {}` แบบเงียบใน `Write-SamAttAtomicUtf8File` รวมถึง `$capturePreservePair`/`$restorePreservedPairs` ซ่อน Error ทั้งหมดไว้
+  2. `[System.IO.File]::Replace($tmpPath, $DestinationPath, $atomicBackupPath, $true)` ใช้ `ignoreMetadataErrors=$true` และสร้าง `$tmpPath` ด้วย Inherited ACL ก่อนเขียนข้อมูล ทำให้มีโอกาสหลุดสิทธิ์เดิม
+  3. ชุดทดสอบใน `.github/workflows/ci.yml` อ้างอิงชื่อบัญชีภาษาอังกฤษ (`"NT AUTHORITY\Authenticated Users"`) แทน SID มาตรฐาน (`S-1-5-11`, `S-1-5-32-546`)
+
+### 2. Security & Atomic Recovery Hardening (`Reconcile_BackupMetadata_Sam_Att.ps1`)
+- **SID-Based NTFS Security Snapshot (`Get-SamAttFileSecuritySnapshot`, `Set-SamAttFileSecuritySnapshot`, `Assert-SamAttFileSecuritySnapshotEqual`):**
+  - จับค่าและตรวจสอบ Owner SID, Group SID, `AreAccessRuleProtected`, SDDL ของ DACL และกฎ `Allow`/`Deny` ทั้งแบบ Explicit และ Inherited ด้วย `SecurityIdentifier` (ไม่ผูกกับภาษาเครื่อง)
+  - กำหนดสิทธิ์จากไฟล์ต้นฉบับให้ไฟล์ชั่วคราว (`.tmp_*`) **ก่อน** เขียนเนื้อหา (Pre-Content Hardening via `FileMode.Truncate` + `Flush($true)`)
+  - เปลี่ยน `[System.IO.File]::Replace(..., $atomicBackupPath, $false)` (`ignoreMetadataErrors=$false`) พร้อมลบ `catch {}` แบบเงียบทั้งหมด
+- **Post-Replace Verification & Verified Recovery + Artifact Retention:**
+  - ตรวจสอบเนื้อหา, `CreationTimeUtc`, Owner SID, `AreAccessRuleProtected` และกฎ ACL ทั้งหมดหลัง Replace — หากคืนค่า ACL หรือการตรวจสอบล้มเหลว จะไม่รายงาน Success เด็ดขาด
+  - เมื่อเกิดข้อผิดพลาดหลังสร้าง `.atomicbak_*` ระบบจะกู้คืนไฟล์ต้นฉบับพร้อมตรวจสอบ SHA-256 + `CreationTimeUtc` + SID-based ACL และ **เก็บไฟล์ `.atomicbak_*` ไว้บนดิสก์หากไม่สามารถยืนยันการกู้คืนได้**
+  - ปรับปรุง `$capturePreservePair` และ `$restorePreservedPairs` ใน Transaction Rollback ของ `Reconcile_BackupMetadata_Sam_Att.ps1` ให้รักษาและตรวจสอบทั้ง SHA-256 และ NTFS ACL โดยไม่กลืน Error
+
+### 3. Windows PowerShell 5.1 & Static CI Coverage
+- ขยายชุดทดสอบใน `.github/workflows/ci.yml` ด้วย SID (`S-1-5-11`, `S-1-5-32-546`) ครอบคลุม Protected DACL (`Allow` + `Deny`), Pure Inherited & Inherited+Explicit ACL, Exclusive Lock, Post-Replace Fault Recovery, Injected ACL Restoration Failure (`-SimulateAclRestorationFailure`), Retention ของ `.atomicbak_*` เมื่อ Recovery ล้มเหลว (`-SimulateRecoveryFailure`) และ End-to-End Reconciliation Rollback พร้อม Protected ACL
+
+---
+
 ## [v2.1.5 — HOTFIX #14 — WINDOWS POWERSHELL 5.1 ENCODING COMPATIBILITY] — 2026-12-03
 
 ### 1. Root Cause Investigation

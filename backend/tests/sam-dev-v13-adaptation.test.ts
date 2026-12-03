@@ -676,20 +676,39 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
       'Reconcile_BackupMetadata_Sam_Att.ps1 must enforce DryRun by default, admin + explicit confirmation, full snapshot/policy/evidence verification, original backup preservation, and audit logging'
     );
 
-    // HOTFIX #12 Final Completion FIX B: PS 5.1 Atomic Replacement + ACL Preservation + Post-Lock Revalidation
+    // HOTFIX #12 Final Completion FIX B + HOTFIX #15: PS 5.1 Atomic Replacement + SID-Based NTFS ACL Preservation + Verified Recovery
     assert.equal(
       /\[System\.IO\.File\]::Replace\s*\([^,]+,[^,]+,\s*\$null/i.test(reconcileSrc),
       false,
       'Reconcile_BackupMetadata_Sam_Att.ps1 must never pass $null to [System.IO.File]::Replace on Windows PowerShell 5.1'
     );
+    assert.equal(
+      /\[System\.IO\.File\]::Replace\s*\([^,]+,[^,]+,[^,]+,\s*\$true\s*\)/i.test(reconcileSrc),
+      false,
+      'Reconcile_BackupMetadata_Sam_Att.ps1 must set ignoreMetadataErrors=$false in [System.IO.File]::Replace'
+    );
+    assert.equal(
+      /(?:Get-Acl|Set-Acl|GetAccessControl|SetAccessControl|CreationTimeUtc)[^\n\r]*catch\s*\{\s*\}/i.test(reconcileSrc),
+      false,
+      'Reconcile_BackupMetadata_Sam_Att.ps1 must never silently swallow ACL or timestamp errors in empty catch blocks'
+    );
     assert.ok(
       reconcileSrc.includes('.atomicbak_') &&
-        reconcileSrc.includes('Get-Acl -LiteralPath $DestinationPath') &&
-        reconcileSrc.includes('Set-Acl -LiteralPath $DestinationPath -AclObject $origAcl') &&
+        reconcileSrc.includes('Get-SamAttFileSecuritySnapshot') &&
+        reconcileSrc.includes('Set-SamAttFileSecuritySnapshot') &&
+        reconcileSrc.includes('Assert-SamAttFileSecuritySnapshotEqual') &&
+        reconcileSrc.includes('[System.IO.File]::GetAccessControl') &&
+        reconcileSrc.includes('[System.IO.File]::SetAccessControl') &&
+        reconcileSrc.includes('[System.Security.Principal.SecurityIdentifier]') &&
+        reconcileSrc.includes('[System.IO.File]::Replace($tmpPath, $DestinationPath, $atomicBackupPath, $false)') &&
         reconcileSrc.includes('CreationTimeUtc') &&
         reconcileSrc.includes('[System.IO.File]::Delete($atomicBackupPath)') &&
-        reconcileSrc.includes('RECONCILIATION_WRITE_FAILED'),
-      'Reconcile_BackupMetadata_Sam_Att.ps1 must perform atomic replacement with an explicit unique backup path, preserve ACL & CreationTimeUtc, recover on failure, and clean up temp/backup files'
+        reconcileSrc.includes('ATOMIC_ACL_RESTORATION_FAILED') &&
+        reconcileSrc.includes('ATOMIC_RECOVERY_FAILED') &&
+        reconcileSrc.includes('retainRecoveryArtifacts') &&
+        reconcileSrc.includes('RECONCILIATION_WRITE_FAILED') &&
+        reconcileSrc.includes('RECONCILIATION_ROLLBACK_FAILED'),
+      'Reconcile_BackupMetadata_Sam_Att.ps1 must enforce SID-based NTFS ACL/owner/CreationTimeUtc preservation, temp pre-ACL hardening, ignoreMetadataErrors=$false, verified recovery, and artifact retention on recovery failure'
     );
     const lockAcquirePos = reconcileSrc.indexOf('Acquire-AtomicLifecycleLock');
     const postLockRevalPos = reconcileSrc.indexOf('$lockedState = Invoke-SamAttReconciliationVerification', lockAcquirePos);
@@ -699,7 +718,7 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
       'Reconcile_BackupMetadata_Sam_Att.ps1 must revalidate full snapshot/policy/evidence/LKG state AFTER acquiring lifecycle lock and BEFORE modifying metadata'
     );
 
-    // CI coverage for HOTFIX #12 & Final Completion (FIX A + FIX B)
+    // CI coverage for HOTFIX #12, #13, #14 & #15
     assert.ok(
       ciYaml.includes('"Reconcile_BackupMetadata_Sam_Att.ps1"') &&
         ciYaml.includes('"PowerShell\\Reconcile_BackupMetadata_Sam_Att.ps1"') &&
@@ -709,7 +728,13 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
         ciYaml.includes('INDEPENDENT_EVIDENCE_REQUIRED') &&
         ciYaml.includes('RECONCILE_BACKUP_METADATA') &&
         ciYaml.includes('Write-SamAttAtomicUtf8File') &&
+        ciYaml.includes('Get-SamAttFileSecuritySnapshot') &&
+        ciYaml.includes('Assert-SamAttFileSecuritySnapshotEqual') &&
+        ciYaml.includes('S-1-5-11') &&
+        ciYaml.includes('S-1-5-32-546') &&
         ciYaml.includes('SIMULATED_ATOMIC_REPLACE_FAILURE') &&
+        ciYaml.includes('ATOMIC_ACL_RESTORATION_FAILED') &&
+        ciYaml.includes('ATOMIC_RECOVERY_FAILED') &&
         ciYaml.includes('cmd.exe /d /c') &&
         ciYaml.includes('External Tools\\Check_Sam_Att.bat') &&
         ciYaml.includes('SNAPSHOT_FILE_SIZE_MISMATCH') &&
@@ -717,7 +742,7 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
         ciYaml.includes('[System.IO.File]::ReadAllBytes') &&
         ciYaml.includes('[System.IO.File]::WriteAllBytes') &&
         ciYaml.includes('pre_stop_canary.txt'),
-      '.github/workflows/ci.yml must parse new scripts and run full HOTFIX #12 + Final Completion + HOTFIX #13 split size/hash rollback integrity Windows regression tests'
+      '.github/workflows/ci.yml must parse new scripts and run full HOTFIX #12-#15 Windows regression tests'
     );
 
     // HOTFIX #14: Windows PowerShell 5.1 Encoding & .NET Constructor Compatibility Guard
@@ -745,6 +770,11 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
         /\[System\.Text\.Encoding\]::new\s*\(/i.test(content),
         false,
         `${path.relative(repoRoot, targetFile)} must never invoke abstract [System.Text.Encoding]::new(...) in Windows PowerShell 5.1 — use [System.Text.UTF8Encoding]::new($false)`
+      );
+      assert.equal(
+        /[^\x00-\x7F]/.test(content),
+        targetFile.endsWith('.yml') ? /[^\x00-\x7F]/.test(content) : false,
+        `${path.relative(repoRoot, targetFile)} must remain 100% 7-bit ASCII`
       );
     }
     assert.ok(

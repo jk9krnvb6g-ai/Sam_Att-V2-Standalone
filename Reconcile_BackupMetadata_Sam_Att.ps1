@@ -70,13 +70,141 @@ if (-not (Test-Path -LiteralPath $releaseIdentityModule -PathType Leaf)) {
 }
 . $releaseIdentityModule
 
+function Get-SamAttFileSecuritySnapshot {
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][string]$Path)
+
+    $sections = [System.Security.AccessControl.AccessControlSections]'Access, Owner, Group'
+    $sec = [System.IO.File]::GetAccessControl($Path, $sections)
+    if ($null -eq $sec) {
+        throw "ACL_CAPTURE_FAILED: GetAccessControl returned null for '$Path'."
+    }
+    $ownerSidObj = $sec.GetOwner([System.Security.Principal.SecurityIdentifier])
+    if ($null -eq $ownerSidObj -or [string]::IsNullOrWhiteSpace($ownerSidObj.Value)) {
+        throw "ACL_CAPTURE_FAILED: Owner SID could not be resolved for '$Path'."
+    }
+    $groupSidObj = $sec.GetGroup([System.Security.Principal.SecurityIdentifier])
+    $accessSddl = $sec.GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
+    if ([string]::IsNullOrWhiteSpace($accessSddl) -or (-not $accessSddl.StartsWith("D:"))) {
+        throw "ACL_CAPTURE_FAILED: Invalid DACL SDDL '$accessSddl' captured for '$Path'."
+    }
+
+    $explicitList = @()
+    $explicitSigs = @()
+    foreach ($rule in $sec.GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier])) {
+        $rightsInt = [int]$rule.FileSystemRights
+        $inhInt = [int]$rule.InheritanceFlags
+        $propInt = [int]$rule.PropagationFlags
+        $typeStr = $rule.AccessControlType.ToString()
+        $sidVal = $rule.IdentityReference.Value
+        $explicitList += [PSCustomObject]@{
+            Sid              = $sidVal
+            Type             = $typeStr
+            Rights           = $rightsInt
+            InheritanceFlags = $inhInt
+            PropagationFlags = $propInt
+            IsInherited      = [bool]$rule.IsInherited
+        }
+        $explicitSigs += ("{0}|{1}|0x{2:X8}|{3}|{4}|{5}" -f $sidVal, $typeStr, ([uint32]$rightsInt), $inhInt, $propInt, [bool]$rule.IsInherited)
+    }
+
+    $inheritedSigs = @()
+    foreach ($rule in $sec.GetAccessRules($false, $true, [System.Security.Principal.SecurityIdentifier])) {
+        $inheritedSigs += ("{0}|{1}|0x{2:X8}|{3}|{4}|{5}" -f $rule.IdentityReference.Value, $rule.AccessControlType.ToString(), ([uint32]([int]$rule.FileSystemRights)), ([int]$rule.InheritanceFlags), ([int]$rule.PropagationFlags), [bool]$rule.IsInherited)
+    }
+
+    $allSigs = @()
+    foreach ($rule in $sec.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+        $allSigs += ("{0}|{1}|0x{2:X8}|{3}|{4}|{5}" -f $rule.IdentityReference.Value, $rule.AccessControlType.ToString(), ([uint32]([int]$rule.FileSystemRights)), ([int]$rule.InheritanceFlags), ([int]$rule.PropagationFlags), [bool]$rule.IsInherited)
+    }
+
+    return [PSCustomObject]@{
+        OwnerSid               = $ownerSidObj.Value
+        GroupSid               = if ($null -ne $groupSidObj) { $groupSidObj.Value } else { "" }
+        AreAccessRuleProtected = [bool]$sec.AreAccessRuleProtected
+        AccessSddl             = $accessSddl
+        ExplicitRules          = @($explicitList)
+        ExplicitSignatures     = @($explicitSigs | Sort-Object)
+        InheritedSignatures    = @($inheritedSigs | Sort-Object)
+        AllSignatures          = @($allSigs | Sort-Object)
+    }
+}
+
+function Assert-SamAttFileSecuritySnapshotEqual {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][psobject]$Expected,
+        [Parameter(Mandatory = $true)][psobject]$Actual,
+        [string]$Context = "security metadata verification"
+    )
+
+    if ($Actual.OwnerSid -ne $Expected.OwnerSid) {
+        throw "ATOMIC_ACL_MISMATCH: Owner SID mismatch during $Context (expected=$($Expected.OwnerSid), actual=$($Actual.OwnerSid))."
+    }
+    if ((-not [string]::IsNullOrWhiteSpace($Expected.GroupSid)) -and ($Actual.GroupSid -ne $Expected.GroupSid)) {
+        throw "ATOMIC_ACL_MISMATCH: Group SID mismatch during $Context (expected=$($Expected.GroupSid), actual=$($Actual.GroupSid))."
+    }
+    if ([bool]$Actual.AreAccessRuleProtected -ne [bool]$Expected.AreAccessRuleProtected) {
+        throw "ATOMIC_ACL_MISMATCH: DACL protection flag mismatch during $Context (expected=$($Expected.AreAccessRuleProtected), actual=$($Actual.AreAccessRuleProtected))."
+    }
+
+    $expAll = @($Expected.AllSignatures) -join ';'
+    $actAll = @($Actual.AllSignatures) -join ';'
+    if ($actAll -ne $expAll) {
+        throw "ATOMIC_ACL_MISMATCH: NTFS access rules mismatch during $Context (expected=[$expAll], actual=[$actAll])."
+    }
+}
+
+function Set-SamAttFileSecuritySnapshot {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][psobject]$Snapshot
+    )
+
+    $curOwnerSec = [System.IO.File]::GetAccessControl($Path, [System.Security.AccessControl.AccessControlSections]'Owner, Group')
+    $curOwnerSidObj = $curOwnerSec.GetOwner([System.Security.Principal.SecurityIdentifier])
+    $curGroupSidObj = $curOwnerSec.GetGroup([System.Security.Principal.SecurityIdentifier])
+    if ($null -eq $curOwnerSidObj -or $curOwnerSidObj.Value -ne $Snapshot.OwnerSid) {
+        $ownerSec = [System.Security.AccessControl.FileSecurity]::new()
+        $ownerSec.SetOwner([System.Security.Principal.SecurityIdentifier]::new($Snapshot.OwnerSid))
+        [System.IO.File]::SetAccessControl($Path, $ownerSec)
+    }
+    if (-not [string]::IsNullOrWhiteSpace($Snapshot.GroupSid) -and ($null -eq $curGroupSidObj -or $curGroupSidObj.Value -ne $Snapshot.GroupSid)) {
+        $groupSec = [System.Security.AccessControl.FileSecurity]::new()
+        $groupSec.SetGroup([System.Security.Principal.SecurityIdentifier]::new($Snapshot.GroupSid))
+        [System.IO.File]::SetAccessControl($Path, $groupSec)
+    }
+
+    $daclSec = [System.Security.AccessControl.FileSecurity]::new()
+    if ($Snapshot.AreAccessRuleProtected) {
+        $daclSec.SetSecurityDescriptorSddlForm($Snapshot.AccessSddl, [System.Security.AccessControl.AccessControlSections]::Access)
+    } else {
+        $daclSec.SetAccessRuleProtection($true, $false)
+        $daclSec.SetAccessRuleProtection($false, $false)
+        foreach ($r in @($Snapshot.ExplicitRules)) {
+            $ruleObj = [System.Security.AccessControl.FileSystemAccessRule]::new(
+                [System.Security.Principal.SecurityIdentifier]::new($r.Sid),
+                [System.Security.AccessControl.FileSystemRights]$r.Rights,
+                [System.Security.AccessControl.InheritanceFlags]$r.InheritanceFlags,
+                [System.Security.AccessControl.PropagationFlags]$r.PropagationFlags,
+                [System.Security.AccessControl.AccessControlType]$r.Type
+            )
+            $daclSec.AddAccessRule($ruleObj)
+        }
+    }
+    [System.IO.File]::SetAccessControl($Path, $daclSec)
+}
+
 function Write-SamAttAtomicUtf8File {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)][string]$DestinationPath,
         [Parameter(Mandatory = $true)][string]$Content,
         [switch]$Ascii,
-        [switch]$SimulateFailureAfterBackup
+        [switch]$SimulateFailureAfterBackup,
+        [switch]$SimulateAclRestorationFailure,
+        [switch]$SimulateRecoveryFailure
     )
     $parentDir = Split-Path -Parent $DestinationPath
     if (-not [string]::IsNullOrWhiteSpace($parentDir) -and -not (Test-Path -LiteralPath $parentDir)) {
@@ -88,72 +216,118 @@ function Write-SamAttAtomicUtf8File {
     $enc = if ($Ascii) { [System.Text.Encoding]::ASCII } else { [System.Text.UTF8Encoding]::new($false) }
 
     $destExists = Test-Path -LiteralPath $DestinationPath -PathType Leaf
-    $origAcl = $null
+    $origSecurity = $null
     $origCreationUtc = $null
+    $origContentSha256 = $null
     if ($destExists) {
-        try {
-            $origItem = Get-Item -LiteralPath $DestinationPath -Force -ErrorAction Stop
-            $origCreationUtc = $origItem.CreationTimeUtc
-        } catch {
-            $origCreationUtc = $null
-        }
-        try {
-            $origAcl = Get-Acl -LiteralPath $DestinationPath -ErrorAction Stop
-        } catch {
-            $origAcl = $null
+        $origItem = Get-Item -LiteralPath $DestinationPath -Force -ErrorAction Stop
+        $origCreationUtc = $origItem.CreationTimeUtc
+        $origSecurity = Get-SamAttFileSecuritySnapshot -Path $DestinationPath
+        $origContentSha256 = (Get-FileHash -LiteralPath $DestinationPath -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+        if ([string]::IsNullOrWhiteSpace($origContentSha256)) {
+            throw "PRE_REPLACE_HASH_FAILED: Could not capture SHA-256 of '$DestinationPath'."
         }
     }
 
+    $succeeded = $false
+    $postVerified = $false
+    $recoveryVerified = $false
+
     try {
-        [System.IO.File]::WriteAllText($tmpPath, $Content, $enc)
+        $initStream = [System.IO.FileStream]::new($tmpPath, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+        $initStream.Dispose()
+
         if ($destExists) {
-            [System.IO.File]::Replace($tmpPath, $DestinationPath, $atomicBackupPath, $true)
+            Set-SamAttFileSecuritySnapshot -Path $tmpPath -Snapshot $origSecurity
+            $tmpAppliedSec = Get-SamAttFileSecuritySnapshot -Path $tmpPath
+            Assert-SamAttFileSecuritySnapshotEqual -Expected $origSecurity -Actual $tmpAppliedSec -Context "pre-write temp ACL hardening '$tmpPath'"
+        }
+
+        $contentBytes = $enc.GetBytes($Content)
+        $writeStream = [System.IO.FileStream]::new($tmpPath, [System.IO.FileMode]::Truncate, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+        try {
+            $writeStream.Write($contentBytes, 0, $contentBytes.Length)
+            $writeStream.Flush($true)
+        } finally {
+            $writeStream.Dispose()
+        }
+
+        if ($destExists) {
+            [System.IO.File]::Replace($tmpPath, $DestinationPath, $atomicBackupPath, $false)
             if ($SimulateFailureAfterBackup) {
                 throw "SIMULATED_ATOMIC_REPLACE_FAILURE: Post-replace verification fault injected."
             }
-            if ($null -ne $origCreationUtc) {
-                try {
-                    (Get-Item -LiteralPath $DestinationPath -Force -ErrorAction Stop).CreationTimeUtc = $origCreationUtc
-                } catch {}
+
+            (Get-Item -LiteralPath $DestinationPath -Force -ErrorAction Stop).CreationTimeUtc = $origCreationUtc
+
+            if ($SimulateAclRestorationFailure) {
+                throw "ATOMIC_ACL_RESTORATION_FAILED: Simulated ACL restoration failure injected."
             }
-            if ($null -ne $origAcl) {
-                try {
-                    Set-Acl -LiteralPath $DestinationPath -AclObject $origAcl -ErrorAction Stop
-                } catch {}
+            Set-SamAttFileSecuritySnapshot -Path $DestinationPath -Snapshot $origSecurity
+
+            $postReadText = [System.IO.File]::ReadAllText($DestinationPath, $enc)
+            if ($postReadText -cne $Content) {
+                throw "ATOMIC_CONTENT_VERIFICATION_FAILED: Replaced file content mismatch at '$DestinationPath'."
             }
+            $postCtUtc = (Get-Item -LiteralPath $DestinationPath -Force -ErrorAction Stop).CreationTimeUtc
+            if ([Math]::Abs(($postCtUtc - $origCreationUtc).TotalSeconds) -gt 2.0) {
+                throw "ATOMIC_TIMESTAMP_VERIFICATION_FAILED: CreationTimeUtc mismatch at '$DestinationPath' (expected=$origCreationUtc, actual=$postCtUtc)."
+            }
+            $postSecurity = Get-SamAttFileSecuritySnapshot -Path $DestinationPath
+            Assert-SamAttFileSecuritySnapshotEqual -Expected $origSecurity -Actual $postSecurity -Context "post-replace verification of '$DestinationPath'"
+
+            $postVerified = $true
+            $succeeded = $true
         } else {
             if ($SimulateFailureAfterBackup) {
                 throw "SIMULATED_ATOMIC_REPLACE_FAILURE: New-file write fault injected."
             }
             [System.IO.File]::Move($tmpPath, $DestinationPath)
+            $postReadText = [System.IO.File]::ReadAllText($DestinationPath, $enc)
+            if ($postReadText -cne $Content) {
+                throw "ATOMIC_CONTENT_VERIFICATION_FAILED: New file content mismatch at '$DestinationPath'."
+            }
+            $postVerified = $true
+            $succeeded = $true
         }
     } catch {
+        $primaryError = $_
         if ($destExists -and (Test-Path -LiteralPath $atomicBackupPath -PathType Leaf)) {
             try {
-                if (-not (Test-Path -LiteralPath $DestinationPath -PathType Leaf)) {
-                    [System.IO.File]::Move($atomicBackupPath, $DestinationPath)
-                } else {
-                    [System.IO.File]::Copy($atomicBackupPath, $DestinationPath, $true)
+                if ($SimulateRecoveryFailure) {
+                    throw "SIMULATED_RECOVERY_FAILURE: Injected unrecoverable failure during backup restoration."
                 }
-                if ($null -ne $origCreationUtc) {
-                    try {
-                        (Get-Item -LiteralPath $DestinationPath -Force -ErrorAction Stop).CreationTimeUtc = $origCreationUtc
-                    } catch {}
+                [System.IO.File]::Copy($atomicBackupPath, $DestinationPath, $true)
+                (Get-Item -LiteralPath $DestinationPath -Force -ErrorAction Stop).CreationTimeUtc = $origCreationUtc
+                Set-SamAttFileSecuritySnapshot -Path $DestinationPath -Snapshot $origSecurity
+
+                $recSha = (Get-FileHash -LiteralPath $DestinationPath -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+                if ($recSha -ne $origContentSha256) {
+                    throw "RECOVERY_CONTENT_MISMATCH: Expected sha256 '$origContentSha256', got '$recSha'."
                 }
-                if ($null -ne $origAcl) {
-                    try {
-                        Set-Acl -LiteralPath $DestinationPath -AclObject $origAcl -ErrorAction Stop
-                    } catch {}
+                $recCtUtc = (Get-Item -LiteralPath $DestinationPath -Force -ErrorAction Stop).CreationTimeUtc
+                if ([Math]::Abs(($recCtUtc - $origCreationUtc).TotalSeconds) -gt 2.0) {
+                    throw "RECOVERY_TIMESTAMP_MISMATCH: Expected CreationTimeUtc '$origCreationUtc', got '$recCtUtc'."
                 }
-            } catch {}
+                $recSecurity = Get-SamAttFileSecuritySnapshot -Path $DestinationPath
+                Assert-SamAttFileSecuritySnapshotEqual -Expected $origSecurity -Actual $recSecurity -Context "recovery verification of '$DestinationPath'"
+                $recoveryVerified = $true
+            } catch {
+                $recoveryVerified = $false
+                throw "ATOMIC_RECOVERY_FAILED: Primary='$($primaryError.Exception.Message)'; Recovery='$($_.Exception.Message)'; Recovery artifact retained at '$atomicBackupPath'."
+            }
         }
         throw
     } finally {
-        if (Test-Path -LiteralPath $tmpPath -PathType Leaf) {
-            try { [System.IO.File]::Delete($tmpPath) } catch {}
-        }
-        if (Test-Path -LiteralPath $atomicBackupPath -PathType Leaf) {
-            try { [System.IO.File]::Delete($atomicBackupPath) } catch {}
+        $backupExistsAfter = Test-Path -LiteralPath $atomicBackupPath -PathType Leaf
+        $retainRecoveryArtifacts = $destExists -and $backupExistsAfter -and (-not ($succeeded -and $postVerified)) -and (-not $recoveryVerified)
+        if (-not $retainRecoveryArtifacts) {
+            if (Test-Path -LiteralPath $tmpPath -PathType Leaf) {
+                [System.IO.File]::Delete($tmpPath)
+            }
+            if ($backupExistsAfter -and (($succeeded -and $postVerified) -or $recoveryVerified -or (-not $destExists))) {
+                [System.IO.File]::Delete($atomicBackupPath)
+            }
         }
     }
 }
@@ -496,26 +670,40 @@ try {
     $capturePreservePair = {
         param([string]$TargetFile, [string]$BackupFileName)
         $destBak = Join-Path $originalsDir $BackupFileName
-        Copy-Item -LiteralPath $TargetFile -Destination $destBak -Force
-        $aclObj = $null
-        $ctUtc = $null
-        try { $aclObj = Get-Acl -LiteralPath $TargetFile -ErrorAction Stop } catch {}
-        try { $ctUtc = (Get-Item -LiteralPath $TargetFile -Force -ErrorAction Stop).CreationTimeUtc } catch {}
-        return @{ Orig = $destBak; Target = $TargetFile; Acl = $aclObj; CreationTimeUtc = $ctUtc }
+        $origSha = (Get-FileHash -LiteralPath $TargetFile -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+        $secSnap = Get-SamAttFileSecuritySnapshot -Path $TargetFile
+        $ctUtc = (Get-Item -LiteralPath $TargetFile -Force -ErrorAction Stop).CreationTimeUtc
+        [System.IO.File]::Copy($TargetFile, $destBak, $true)
+        $bakSha = (Get-FileHash -LiteralPath $destBak -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+        if ($bakSha -ne $origSha) {
+            throw "ORIGINALS_PRESERVATION_HASH_MISMATCH: Preserved copy '$destBak' hash mismatch."
+        }
+        Set-SamAttFileSecuritySnapshot -Path $destBak -Snapshot $secSnap
+        return @{ Orig = $destBak; Target = $TargetFile; Security = $secSnap; CreationTimeUtc = $ctUtc; Sha256 = $origSha }
     }
     $restorePreservedPairs = {
+        $restoreErrors = @()
         foreach ($pair in $preservedPairs) {
-            if (Test-Path -LiteralPath $pair.Orig -PathType Leaf) {
-                try {
-                    [System.IO.File]::Copy($pair.Orig, $pair.Target, $true)
-                    if ($null -ne $pair.CreationTimeUtc) {
-                        (Get-Item -LiteralPath $pair.Target -Force -ErrorAction Stop).CreationTimeUtc = $pair.CreationTimeUtc
-                    }
-                    if ($null -ne $pair.Acl) {
-                        Set-Acl -LiteralPath $pair.Target -AclObject $pair.Acl -ErrorAction Stop
-                    }
-                } catch {}
+            if (-not (Test-Path -LiteralPath $pair.Orig -PathType Leaf)) {
+                $restoreErrors += "Missing preserved original '$($pair.Orig)' for '$($pair.Target)'"
+                continue
             }
+            try {
+                [System.IO.File]::Copy($pair.Orig, $pair.Target, $true)
+                (Get-Item -LiteralPath $pair.Target -Force -ErrorAction Stop).CreationTimeUtc = $pair.CreationTimeUtc
+                Set-SamAttFileSecuritySnapshot -Path $pair.Target -Snapshot $pair.Security
+                $restoredSha = (Get-FileHash -LiteralPath $pair.Target -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+                if ($restoredSha -ne $pair.Sha256) {
+                    throw "SHA-256 mismatch after restore (expected=$($pair.Sha256), actual=$restoredSha)"
+                }
+                $restoredSec = Get-SamAttFileSecuritySnapshot -Path $pair.Target
+                Assert-SamAttFileSecuritySnapshotEqual -Expected $pair.Security -Actual $restoredSec -Context "reconciliation rollback verification of '$($pair.Target)'"
+            } catch {
+                $restoreErrors += "$($pair.Target): $($_.Exception.Message)"
+            }
+        }
+        if ($restoreErrors.Count -gt 0) {
+            throw "RECONCILIATION_ROLLBACK_FAILED: Originals retained in '$originalsDir': $($restoreErrors -join '; ')"
         }
     }
 
