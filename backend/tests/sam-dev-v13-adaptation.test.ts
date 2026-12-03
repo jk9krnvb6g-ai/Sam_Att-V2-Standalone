@@ -89,6 +89,29 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
           `${dirRel}/${batName} must capture %ERRORLEVEL% and exit /b %EXIT_CODE%`
         );
 
+        // Must escape CMD metacharacters in echo lines and resolve external Tools/ App paths
+        if (batName === 'Check_Sam_Att.bat') {
+          assert.ok(
+            content.includes('System Readiness ^& Health Check'),
+            `${dirRel}/${batName} must escape '&' as '^&' in echo banner for real cmd.exe execution`
+          );
+        }
+        const echoLines = content.split(/\r?\n/).filter((line) => /^\s*echo\b/i.test(line));
+        for (const echoLine of echoLines) {
+          const strippedEscapes = echoLine.replace(/\^[&|<>^]/g, '');
+          assert.equal(
+            /[&|<>]/.test(strippedEscapes),
+            false,
+            `${dirRel}/${batName} echo line contains unescaped CMD metacharacter: ${echoLine}`
+          );
+        }
+        assert.ok(
+          content.includes(`..\\App\\PowerShell\\${expectedPsName}`) &&
+            content.includes(`SAM_ATT_APP_DIR`) &&
+            content.includes(`SAM_ATT_ROOT`),
+          `${dirRel}/${batName} must support external Tools/ resolution via ..\\App\\PowerShell\\${expectedPsName}, SAM_ATT_APP_DIR, and SAM_ATT_ROOT`
+        );
+
         // All mutating launchers (except read-only Check_Sam_Att.bat) must verify Administrator privilege
         if (batName !== 'Check_Sam_Att.bat') {
           assert.ok(
@@ -653,7 +676,30 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
       'Reconcile_BackupMetadata_Sam_Att.ps1 must enforce DryRun by default, admin + explicit confirmation, full snapshot/policy/evidence verification, original backup preservation, and audit logging'
     );
 
-    // CI coverage for HOTFIX #12
+    // HOTFIX #12 Final Completion FIX B: PS 5.1 Atomic Replacement + ACL Preservation + Post-Lock Revalidation
+    assert.equal(
+      /\[System\.IO\.File\]::Replace\s*\([^,]+,[^,]+,\s*\$null/i.test(reconcileSrc),
+      false,
+      'Reconcile_BackupMetadata_Sam_Att.ps1 must never pass $null to [System.IO.File]::Replace on Windows PowerShell 5.1'
+    );
+    assert.ok(
+      reconcileSrc.includes('.atomicbak_') &&
+        reconcileSrc.includes('Get-Acl -LiteralPath $DestinationPath') &&
+        reconcileSrc.includes('Set-Acl -LiteralPath $DestinationPath -AclObject $origAcl') &&
+        reconcileSrc.includes('CreationTimeUtc') &&
+        reconcileSrc.includes('[System.IO.File]::Delete($atomicBackupPath)') &&
+        reconcileSrc.includes('RECONCILIATION_WRITE_FAILED'),
+      'Reconcile_BackupMetadata_Sam_Att.ps1 must perform atomic replacement with an explicit unique backup path, preserve ACL & CreationTimeUtc, recover on failure, and clean up temp/backup files'
+    );
+    const lockAcquirePos = reconcileSrc.indexOf('Acquire-AtomicLifecycleLock');
+    const postLockRevalPos = reconcileSrc.indexOf('$lockedState = Invoke-SamAttReconciliationVerification', lockAcquirePos);
+    const origBackupPos = reconcileSrc.indexOf('reconciliation_originals_$stamp', lockAcquirePos);
+    assert.ok(
+      lockAcquirePos > 0 && postLockRevalPos > lockAcquirePos && origBackupPos > postLockRevalPos,
+      'Reconcile_BackupMetadata_Sam_Att.ps1 must revalidate full snapshot/policy/evidence/LKG state AFTER acquiring lifecycle lock and BEFORE modifying metadata'
+    );
+
+    // CI coverage for HOTFIX #12 & Final Completion (FIX A + FIX B)
     assert.ok(
       ciYaml.includes('"Reconcile_BackupMetadata_Sam_Att.ps1"') &&
         ciYaml.includes('"PowerShell\\Reconcile_BackupMetadata_Sam_Att.ps1"') &&
@@ -661,8 +707,12 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
         ciYaml.includes('CONFLICTING_COMMIT_METADATA') &&
         ciYaml.includes('SNAPSHOT_IDENTITY_MISMATCH') &&
         ciYaml.includes('INDEPENDENT_EVIDENCE_REQUIRED') &&
-        ciYaml.includes('RECONCILE_BACKUP_METADATA'),
-      '.github/workflows/ci.yml must parse new scripts and run full HOTFIX #12 Windows PowerShell 5.1 regression tests'
+        ciYaml.includes('RECONCILE_BACKUP_METADATA') &&
+        ciYaml.includes('Write-SamAttAtomicUtf8File') &&
+        ciYaml.includes('SIMULATED_ATOMIC_REPLACE_FAILURE') &&
+        ciYaml.includes('cmd.exe /d /c') &&
+        ciYaml.includes('External Tools\\Check_Sam_Att.bat'),
+      '.github/workflows/ci.yml must parse new scripts and run full HOTFIX #12 + Final Completion (CMD.exe BAT & PS 5.1 atomic replacement) Windows regression tests'
     );
   });
 });

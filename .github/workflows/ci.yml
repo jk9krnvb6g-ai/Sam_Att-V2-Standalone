@@ -820,6 +820,246 @@ jobs:
           & .\Rollback_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupRootDir $hf12Backup -DeploymentsDir $hf12Deploy -UseLastKnownGood -RequireApprovedRelease -DryRun
           if ($LASTEXITCODE -ne 0) { throw "Rollback_Sam_Att.ps1 must PASS after safe backup metadata reconciliation!" }
 
+          # 5. HOTFIX #12 FINAL COMPLETION (FIX B): PS 5.1 Atomic Replacement, ACL/Metadata Preservation, Failure Recovery, Cleanup & Post-Lock Revalidation
+          $reconcileText = [System.IO.File]::ReadAllText((Join-Path $PWD "Reconcile_BackupMetadata_Sam_Att.ps1"), [System.Text.Encoding]::UTF8)
+          if ($reconcileText -match '\[System\.IO\.File\]::Replace\s*\([^,]+,[^,]+,\s*\$null') {
+            throw "UNSAFE_PS51_FILE_REPLACE: Reconcile_BackupMetadata_Sam_Att.ps1 must never pass `$null to [System.IO.File]::Replace"
+          }
+          $recTokens = $null
+          $recErrors = $null
+          $recAst = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD "Reconcile_BackupMetadata_Sam_Att.ps1"), [ref]$recTokens, [ref]$recErrors)
+          $writeFnAst = $recAst.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq "Write-SamAttAtomicUtf8File" }, $true)
+          if ($null -eq $writeFnAst) { throw "Missing Write-SamAttAtomicUtf8File function AST in Reconcile_BackupMetadata_Sam_Att.ps1" }
+          . ([scriptblock]::Create($writeFnAst.Extent.Text))
+
+          # Verify post-lock revalidation occurs AFTER Acquire-AtomicLifecycleLock and BEFORE creating reconciliation_originals_
+          $lockCallIdx = $reconcileText.IndexOf('Acquire-AtomicLifecycleLock')
+          $postLockIdx = $reconcileText.IndexOf('$lockedState = Invoke-SamAttReconciliationVerification', $lockCallIdx)
+          $origDirIdx  = $reconcileText.IndexOf('reconciliation_originals_$stamp', $lockCallIdx)
+          if ($lockCallIdx -lt 0 -or $postLockIdx -lt $lockCallIdx -or $origDirIdx -lt $postLockIdx) {
+            throw "POST_LOCK_REVALIDATION_ORDER_INVALID: Reconcile_BackupMetadata_Sam_Att.ps1 must revalidate full state after acquiring lifecycle lock and before creating originals/mutating metadata"
+          }
+
+          $atomicTestDir = Join-Path $testRoot "AtomicReplaceTest"
+          New-Item -ItemType Directory -Path $atomicTestDir -Force | Out-Null
+          $atomicTarget = Join-Path $atomicTestDir "target-metadata.json"
+          $origAtomicContent = '{"version":1,"commitSha":"' + $authoritativeCommit + '"}' + "`r`n"
+          [System.IO.File]::WriteAllText($atomicTarget, $origAtomicContent, [System.Text.UTF8Encoding]::new($false))
+          $fixedCreationUtc = [DateTime]::SpecifyKind([DateTime]::Parse("2025-03-15T08:30:00Z"), [DateTimeKind]::Utc)
+          (Get-Item -LiteralPath $atomicTarget -Force).CreationTimeUtc = $fixedCreationUtc
+          $customRule = New-Object System.Security.AccessControl.FileSystemAccessRule("NT AUTHORITY\Authenticated Users", "Read", "Allow")
+          $aclInit = Get-Acl -LiteralPath $atomicTarget
+          $aclInit.SetAccessRuleProtection($true, $true)
+          $aclInit.AddAccessRule($customRule)
+          Set-Acl -LiteralPath $atomicTarget -AclObject $aclInit
+
+          # (5a) Successful atomic replacement must preserve explicit ACL, DACL protection, CreationTimeUtc & clean up temp/backup files
+          $updatedAtomicContent = '{"version":2,"commitSha":"' + $authoritativeCommit + '"}' + "`r`n"
+          Write-SamAttAtomicUtf8File -DestinationPath $atomicTarget -Content $updatedAtomicContent
+          if ([System.IO.File]::ReadAllText($atomicTarget, [System.Text.UTF8Encoding]::new($false)) -ne $updatedAtomicContent) {
+            throw "Write-SamAttAtomicUtf8File failed to persist updated content"
+          }
+          $afterSuccessCreationUtc = (Get-Item -LiteralPath $atomicTarget -Force).CreationTimeUtc
+          if ([Math]::Abs(($afterSuccessCreationUtc - $fixedCreationUtc).TotalSeconds) -gt 2.0) {
+            throw "Write-SamAttAtomicUtf8File did not preserve CreationTimeUtc (expected=$fixedCreationUtc, actual=$afterSuccessCreationUtc)"
+          }
+          $afterSuccessAcl = Get-Acl -LiteralPath $atomicTarget
+          $hasExplicitAuthRule = @($afterSuccessAcl.Access | Where-Object { $_.IdentityReference.Value -match 'Authenticated Users$' -and -not $_.IsInherited }).Count -gt 0
+          if (-not $afterSuccessAcl.AreAccessRuleProtected -or -not $hasExplicitAuthRule) {
+            throw "Write-SamAttAtomicUtf8File failed to preserve protected explicit NTFS ACL rules"
+          }
+          $leftoversSuccess = @(Get-ChildItem -LiteralPath $atomicTestDir -Force | Where-Object { $_.Name -match '\.(tmp|atomicbak)_' })
+          if ($leftoversSuccess.Count -gt 0) {
+            throw "Write-SamAttAtomicUtf8File left orphan files after success: $($leftoversSuccess.Name -join ', ')"
+          }
+
+          # (5b) Replacement failure due to exclusive lock MUST throw, preserve original content/ACL, and clean up .tmp_* / .atomicbak_*
+          $lockStream = [System.IO.File]::Open($atomicTarget, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+          $lockFailureCaught = $false
+          try {
+            Write-SamAttAtomicUtf8File -DestinationPath $atomicTarget -Content '{"shouldNotWrite":true}'
+          } catch {
+            $lockFailureCaught = $true
+          } finally {
+            $lockStream.Dispose()
+          }
+          if (-not $lockFailureCaught) { throw "Write-SamAttAtomicUtf8File must fail when destination is exclusively locked" }
+          if ([System.IO.File]::ReadAllText($atomicTarget, [System.Text.UTF8Encoding]::new($false)) -ne $updatedAtomicContent) {
+            throw "Failed atomic write corrupted destination content"
+          }
+          $leftoversLockFail = @(Get-ChildItem -LiteralPath $atomicTestDir -Force | Where-Object { $_.Name -match '\.(tmp|atomicbak)_' })
+          if ($leftoversLockFail.Count -gt 0) {
+            throw "Write-SamAttAtomicUtf8File left orphan files after lock failure: $($leftoversLockFail.Name -join ', ')"
+          }
+
+          # (5c) Post-replace failure recovery MUST restore original content + ACL from unique backup path & clean up all temp/backup files
+          $simFailCaught = $false
+          try {
+            Write-SamAttAtomicUtf8File -DestinationPath $atomicTarget -Content '{"faultInjected":true}' -SimulateFailureAfterBackup
+          } catch {
+            if ($_.Exception.Message -match "SIMULATED_ATOMIC_REPLACE_FAILURE") { $simFailCaught = $true }
+          }
+          if (-not $simFailCaught) { throw "Expected SIMULATED_ATOMIC_REPLACE_FAILURE" }
+          if ([System.IO.File]::ReadAllText($atomicTarget, [System.Text.UTF8Encoding]::new($false)) -ne $updatedAtomicContent) {
+            throw "Write-SamAttAtomicUtf8File failed to recover original destination content from atomic backup"
+          }
+          $afterRecoverAcl = Get-Acl -LiteralPath $atomicTarget
+          $hasRecoverAuthRule = @($afterRecoverAcl.Access | Where-Object { $_.IdentityReference.Value -match 'Authenticated Users$' -and -not $_.IsInherited }).Count -gt 0
+          if (-not $afterRecoverAcl.AreAccessRuleProtected -or -not $hasRecoverAuthRule) {
+            throw "Write-SamAttAtomicUtf8File recovery did not preserve original ACL"
+          }
+          $leftoversSimFail = @(Get-ChildItem -LiteralPath $atomicTestDir -Force | Where-Object { $_.Name -match '\.(tmp|atomicbak)_' })
+          if ($leftoversSimFail.Count -gt 0) {
+            throw "Write-SamAttAtomicUtf8File left orphan files after post-replace recovery: $($leftoversSimFail.Name -join ', ')"
+          }
+
+          # (5d) End-to-end Reconcile -Apply write failure + rollback + lifecycle.lock release
+          $preFailManBytes = [System.IO.File]::ReadAllText($hf12ManifestFile, [System.Text.UTF8Encoding]::new($false))
+          $shaLockStream = [System.IO.File]::Open("$hf12ManifestFile.sha256", [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+          $reconcileWriteFailCaught = $false
+          try {
+            & .\Reconcile_BackupMetadata_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupRootDir $hf12Backup -DeploymentsDir $hf12Deploy -SnapshotDir $hf12SnapDir -ApprovedReleasesPath $hf12PolicyPath -Apply -ConfirmReconciliation "RECONCILE_BACKUP_METADATA" -NonInteractive | Out-Null
+          } catch {
+            if ($_.Exception.Message -match "RECONCILIATION_WRITE_FAILED") { $reconcileWriteFailCaught = $true }
+          } finally {
+            $shaLockStream.Dispose()
+          }
+          if (-not $reconcileWriteFailCaught) { throw "Reconcile -Apply must throw RECONCILIATION_WRITE_FAILED and roll back when sha256 replacement fails" }
+          if ([System.IO.File]::ReadAllText($hf12ManifestFile, [System.Text.UTF8Encoding]::new($false)) -ne $preFailManBytes) {
+            throw "Reconcile -Apply failed to roll back backup-manifest.json on write failure!"
+          }
+          if (Test-Path -LiteralPath (Join-Path $hf12Deploy "lifecycle.lock")) {
+            throw "Reconcile -Apply left lifecycle.lock behind after failure!"
+          }
+          $snapLeftovers = @(Get-ChildItem -LiteralPath $hf12SnapDir -Force | Where-Object { $_.Name -match '\.(tmp|atomicbak)_' })
+          if ($snapLeftovers.Count -gt 0) {
+            throw "Reconcile -Apply left orphan temp/backup files after failure: $($snapLeftovers.Name -join ', ')"
+          }
+
+          # (5e) Post-lock contention check: live lifecycle.lock must block Reconcile -Apply cleanly
+          $extLock = Acquire-AtomicLifecycleLock -Path (Join-Path $hf12Deploy "lifecycle.lock") -Operation "ExternalLockHolder"
+          $contendedReconcileBlocked = $false
+          try {
+            & .\Reconcile_BackupMetadata_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupRootDir $hf12Backup -DeploymentsDir $hf12Deploy -SnapshotDir $hf12SnapDir -ApprovedReleasesPath $hf12PolicyPath -Apply -ConfirmReconciliation "RECONCILE_BACKUP_METADATA" -NonInteractive | Out-Null
+          } catch {
+            if ($_.Exception.Message -match "LIFECYCLE_LOCK_ACTIVE") { $contendedReconcileBlocked = $true }
+          } finally {
+            Release-AtomicLifecycleLock -LockHandle $extLock
+          }
+          if (-not $contendedReconcileBlocked) {
+            throw "Reconcile_BackupMetadata_Sam_Att.ps1 -Apply must block with LIFECYCLE_LOCK_ACTIVE while another lock is active"
+          }
+          Write-Host "[PASS] FIX B: PowerShell 5.1 Atomic File Replacement, ACL Preservation, Recovery, Cleanup & Post-Lock Revalidation verified." -ForegroundColor Green
+
+          # 6. HOTFIX #12 FINAL COMPLETION (FIX A): Real CMD.exe Execution Regression Tests for All 6 BAT Launchers, Parameter Forwarding, Exit Codes & External Tools/ Execution
+          foreach ($batRel in @(
+            "BAT\Check_Sam_Att.bat", "BAT\Install_Sam_Att.bat", "BAT\Update_Sam_Att.bat", "BAT\Rollback_Sam_Att.bat", "BAT\Backup_Sam_Att.bat", "BAT\Restart_Sam_Att.bat",
+            "Check_Sam_Att.bat", "Install_Sam_Att.bat", "Update_Sam_Att.bat", "Rollback_Sam_Att.bat", "Backup_Sam_Att.bat", "Restart_Sam_Att.bat"
+          )) {
+            $batText = [System.IO.File]::ReadAllText((Join-Path $PWD $batRel), [System.Text.Encoding]::UTF8)
+            if ($batText -match '[^\x00-\x7F]') { throw "NON_ASCII_BAT_REJECTED: $batRel contains non-ASCII chars" }
+            foreach ($echoLine in ($batText -split "`r?`n" | Where-Object { $_ -match '^\s*echo\b' })) {
+              $unescaped = $echoLine -replace '\^[&|<>^]', ''
+              if ($unescaped -match '[&|<>]') {
+                throw "UNESCAPED_CMD_METACHAR_IN_BAT: $batRel echo line contains unescaped metacharacter: $echoLine"
+              }
+            }
+          }
+
+          $invokeCmdBat = {
+            param([string]$BatPath, [string]$ArgString)
+            $cmdLine = 'call "' + $BatPath + '"'
+            if (-not [string]::IsNullOrWhiteSpace($ArgString)) { $cmdLine += ' ' + $ArgString }
+            $outLines = & cmd.exe /d /c $cmdLine 2>&1
+            return [PSCustomObject]@{
+              ExitCode = $LASTEXITCODE
+              Output   = ($outLines | Out-String)
+            }
+          }
+
+          # (6a) Test all 6 BAT launchers in BAT\ and Check_Sam_Att.bat in repo root via real cmd.exe
+          $rCheckBat = & $invokeCmdBat (Join-Path $PWD "BAT\Check_Sam_Att.bat") ('-SamAttRoot "' + $hf12Root + '" -BackupDir "' + $hf12Backup + '" -DeploymentsDir "' + $hf12Deploy + '" -ApprovedReleasesPath "' + $hf12PolicyPath + '" -DiagnosticMode -DryRun -Json')
+          if ($rCheckBat.ExitCode -ne 0 -or ($rCheckBat.Output -match 'is not recognized') -or ($rCheckBat.Output -notmatch '"ok":\s*true') -or ($rCheckBat.Output -notmatch '"readOnlyMode":\s*true')) {
+            throw "BAT\Check_Sam_Att.bat real CMD execution failed (Exit=$($rCheckBat.ExitCode)): $($rCheckBat.Output)"
+          }
+          $rRootCheckBat = & $invokeCmdBat (Join-Path $PWD "Check_Sam_Att.bat") ('-SamAttRoot "' + $hf12Root + '" -BackupDir "' + $hf12Backup + '" -DeploymentsDir "' + $hf12Deploy + '" -ApprovedReleasesPath "' + $hf12PolicyPath + '" -DiagnosticMode -DryRun')
+          if ($rRootCheckBat.ExitCode -ne 0 -or ($rRootCheckBat.Output -match 'is not recognized')) {
+            throw "Root Check_Sam_Att.bat real CMD execution failed (Exit=$($rRootCheckBat.ExitCode)): $($rRootCheckBat.Output)"
+          }
+          $rCheckFailBat = & $invokeCmdBat (Join-Path $PWD "BAT\Check_Sam_Att.bat") ('-SamAttRoot "' + $hf12Root + '" -BackupDir "' + $hf12Backup + '" -DeploymentsDir "' + $hf12Deploy + '" -TargetCommit main -DiagnosticMode -DryRun')
+          if ($rCheckFailBat.ExitCode -eq 0) {
+            throw "BAT\Check_Sam_Att.bat must propagate non-zero exit code for invalid -TargetCommit main"
+          }
+
+          $cmdDryWebRoot = Join-Path $testRoot "CmdDryWebRoot"
+          $rInstallBat = & $invokeCmdBat (Join-Path $PWD "BAT\Install_Sam_Att.bat") ('-Mode FreshInstall -SamAttRoot "' + $cmdDryWebRoot + '" -BackupDir "' + $testBackup + '" -DeploymentsDir "' + $testDeploy + '" -FirewallRemoteAddress "10.2.0.0/24" -ConfirmDatabaseTarget -DbPassword "CmdTestPassword123" -NonInteractive -DryRun')
+          if ($rInstallBat.ExitCode -ne 0 -or (Test-Path $cmdDryWebRoot)) {
+            throw "BAT\Install_Sam_Att.bat -DryRun failed or created files (Exit=$($rInstallBat.ExitCode)): $($rInstallBat.Output)"
+          }
+
+          $rUpdateBat = & $invokeCmdBat (Join-Path $PWD "BAT\Update_Sam_Att.bat") ('-SamAttRoot "' + $hf12Root + '" -BackupRootDir "' + $hf12Backup + '" -DeploymentsDir "' + $hf12Deploy + '" -TargetCommit "' + $authoritativeCommit + '" -ReleaseId "' + $authoritativeRelId + '" -ApprovedReleasesPath "' + $hf12PolicyPath + '" -DryRun')
+          if ($rUpdateBat.ExitCode -ne 0 -or ($rUpdateBat.Output -notmatch $authoritativeCommit)) {
+            throw "BAT\Update_Sam_Att.bat -DryRun failed or did not forward parameters (Exit=$($rUpdateBat.ExitCode)): $($rUpdateBat.Output)"
+          }
+          $rUpdateFailBat = & $invokeCmdBat (Join-Path $PWD "BAT\Update_Sam_Att.bat") ('-SamAttRoot "' + $hf12Root + '" -BackupRootDir "' + $hf12Backup + '" -DeploymentsDir "' + $hf12Deploy + '" -TargetCommit main -DryRun')
+          if ($rUpdateFailBat.ExitCode -eq 0) {
+            throw "BAT\Update_Sam_Att.bat must propagate non-zero exit code on floating ref main"
+          }
+
+          $rRollbackBat = & $invokeCmdBat (Join-Path $PWD "BAT\Rollback_Sam_Att.bat") ('-SamAttRoot "' + $hf12Root + '" -BackupRootDir "' + $hf12Backup + '" -DeploymentsDir "' + $hf12Deploy + '" -UseLastKnownGood -RequireApprovedRelease -DryRun')
+          if ($rRollbackBat.ExitCode -ne 0) {
+            throw "BAT\Rollback_Sam_Att.bat -DryRun failed (Exit=$($rRollbackBat.ExitCode)): $($rRollbackBat.Output)"
+          }
+
+          $rBackupBat = & $invokeCmdBat (Join-Path $PWD "BAT\Backup_Sam_Att.bat") ('-SamAttRoot "' + $hf12Root + '" -BackupRootDir "' + $hf12Backup + '" -DeploymentsDir "' + $hf12Deploy + '" -DryRun')
+          if ($rBackupBat.ExitCode -ne 0) {
+            throw "BAT\Backup_Sam_Att.bat -DryRun failed (Exit=$($rBackupBat.ExitCode)): $($rBackupBat.Output)"
+          }
+
+          $rRestartBat = & $invokeCmdBat (Join-Path $PWD "BAT\Restart_Sam_Att.bat") ('-SamAttRoot "' + $hf12Root + '" -DeploymentsDir "' + $hf12Deploy + '" -DryRun')
+          if ($rRestartBat.ExitCode -ne 0) {
+            throw "BAT\Restart_Sam_Att.bat -DryRun failed (Exit=$($rRestartBat.ExitCode)): $($rRestartBat.Output)"
+          }
+
+          # (6b) External Tools/ directory execution (both <Root>\Tools\ and custom Tools\ via SAM_ATT_APP_DIR) & missing-script exit 1
+          $extRoot = Join-Path $testRoot "ExtSamAttRoot"
+          $extApp  = Join-Path $extRoot "App"
+          $extTools = Join-Path $extRoot "Tools"
+          $customExtTools = Join-Path $testRoot "ExternalDeployTools"
+          $isolatedEmptyTools = Join-Path $testRoot "EmptyToolsOnly"
+          New-Item -ItemType Directory -Path $extApp, (Join-Path $extApp "PowerShell"), (Join-Path $extApp "scripts"), $extTools, $customExtTools, $isolatedEmptyTools -Force | Out-Null
+          Copy-Item -Path "*.ps1", "package.json", "approved-releases.json" -Destination $extApp -Force
+          Copy-Item -Path "PowerShell\*.ps1" -Destination (Join-Path $extApp "PowerShell") -Force
+          Copy-Item -Path "scripts\*.ps1" -Destination (Join-Path $extApp "scripts") -Force
+          Copy-Item -Path "BAT\*.bat" -Destination $extTools -Force
+          Copy-Item -Path "BAT\Check_Sam_Att.bat" -Destination $customExtTools -Force
+          Copy-Item -Path "BAT\Check_Sam_Att.bat" -Destination $isolatedEmptyTools -Force
+
+          $rToolsCheck = & $invokeCmdBat (Join-Path $extTools "Check_Sam_Att.bat") ('-SamAttRoot "' + $hf12Root + '" -BackupDir "' + $hf12Backup + '" -DeploymentsDir "' + $hf12Deploy + '" -ApprovedReleasesPath "' + $hf12PolicyPath + '" -DiagnosticMode -DryRun')
+          if ($rToolsCheck.ExitCode -ne 0 -or ($rToolsCheck.Output -match 'is not recognized')) {
+            throw "External Tools\Check_Sam_Att.bat execution failed (Exit=$($rToolsCheck.ExitCode)): $($rToolsCheck.Output)"
+          }
+          $rToolsBackup = & $invokeCmdBat (Join-Path $extTools "Backup_Sam_Att.bat") ('-SamAttRoot "' + $hf12Root + '" -BackupRootDir "' + $hf12Backup + '" -DeploymentsDir "' + $hf12Deploy + '" -DryRun')
+          if ($rToolsBackup.ExitCode -ne 0) {
+            throw "External Tools\Backup_Sam_Att.bat execution failed (Exit=$($rToolsBackup.ExitCode)): $($rToolsBackup.Output)"
+          }
+
+          $env:SAM_ATT_APP_DIR = $extApp
+          try {
+            $rEnvToolsCheck = & $invokeCmdBat (Join-Path $customExtTools "Check_Sam_Att.bat") ('-SamAttRoot "' + $hf12Root + '" -BackupDir "' + $hf12Backup + '" -DeploymentsDir "' + $hf12Deploy + '" -ApprovedReleasesPath "' + $hf12PolicyPath + '" -DiagnosticMode -DryRun')
+            if ($rEnvToolsCheck.ExitCode -ne 0) {
+              throw "External Tools\Check_Sam_Att.bat with SAM_ATT_APP_DIR failed (Exit=$($rEnvToolsCheck.ExitCode)): $($rEnvToolsCheck.Output)"
+            }
+          } finally {
+            Remove-Item Env:SAM_ATT_APP_DIR -ErrorAction SilentlyContinue
+          }
+
+          $rMissingPs = & $invokeCmdBat (Join-Path $isolatedEmptyTools "Check_Sam_Att.bat") '-DryRun'
+          if ($rMissingPs.ExitCode -ne 1 -or ($rMissingPs.Output -notmatch 'Could not locate Check_Sam_Att\.ps1')) {
+            throw "Empty external Tools\Check_Sam_Att.bat must return exit code 1 when Check_Sam_Att.ps1 is missing (Exit=$($rMissingPs.ExitCode)): $($rMissingPs.Output)"
+          }
+          Write-Host "[PASS] FIX A: All 6 BAT Launchers real CMD.exe execution, parameter forwarding, exit codes & external Tools/ resolution verified." -ForegroundColor Green
+
           Remove-Item -Path $testRoot -Recurse -Force -ErrorAction SilentlyContinue
           Write-Host "[PASS] All Windows Server PowerShell 5.1 Readiness & HOTFIX #12 Checks Succeeded." -ForegroundColor Green
 

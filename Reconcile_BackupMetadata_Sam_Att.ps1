@@ -71,184 +71,311 @@ if (-not (Test-Path -LiteralPath $releaseIdentityModule -PathType Leaf)) {
 . $releaseIdentityModule
 
 function Write-SamAttAtomicUtf8File {
+    [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)][string]$DestinationPath,
         [Parameter(Mandatory = $true)][string]$Content,
-        [switch]$Ascii
+        [switch]$Ascii,
+        [switch]$SimulateFailureAfterBackup
     )
     $parentDir = Split-Path -Parent $DestinationPath
     if (-not [string]::IsNullOrWhiteSpace($parentDir) -and -not (Test-Path -LiteralPath $parentDir)) {
         New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
     }
-    $tmpPath = "$DestinationPath.tmp_$([Guid]::NewGuid().ToString('N').Substring(0, 8))"
+    $uniqueSuffix = [Guid]::NewGuid().ToString("N").Substring(0, 8)
+    $tmpPath = "$DestinationPath.tmp_$uniqueSuffix"
+    $atomicBackupPath = "$DestinationPath.atomicbak_$uniqueSuffix"
     $enc = if ($Ascii) { [System.Text.Encoding]::ASCII } else { [System.Text.UTF8Encoding]::new($false) }
-    [System.IO.File]::WriteAllText($tmpPath, $Content, $enc)
-    if (Test-Path -LiteralPath $DestinationPath -PathType Leaf) {
-        [System.IO.File]::Replace($tmpPath, $DestinationPath, $null)
-    } else {
-        [System.IO.File]::Move($tmpPath, $DestinationPath)
-    }
-}
 
-# 1. Resolve target SnapshotDir
-$lkgPath = Join-Path $BackupRootDir "last_known_good.json"
-if ([string]::IsNullOrWhiteSpace($SnapshotDir)) {
-    if (Test-Path -LiteralPath $lkgPath -PathType Leaf) {
-        $lkgProbe = Get-Content -LiteralPath $lkgPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        $lkgSnapDirProp = Get-SamAttObjectPropertyString -Object $lkgProbe -PropertyName "snapshotDir"
-        $lkgSnapNameProp = Get-SamAttObjectPropertyString -Object $lkgProbe -PropertyName "snapshotName"
-        if (-not [string]::IsNullOrWhiteSpace($lkgSnapDirProp) -and (Test-Path -LiteralPath $lkgSnapDirProp -PathType Container)) {
-            $SnapshotDir = $lkgSnapDirProp
-        } elseif (-not [string]::IsNullOrWhiteSpace($lkgSnapNameProp) -and (Test-Path -LiteralPath (Join-Path $BackupRootDir $lkgSnapNameProp) -PathType Container)) {
-            $SnapshotDir = Join-Path $BackupRootDir $lkgSnapNameProp
-        }
-    }
-    if ([string]::IsNullOrWhiteSpace($SnapshotDir)) {
-        if (-not (Test-Path -LiteralPath $BackupRootDir -PathType Container)) {
-            throw "BACKUP_ROOT_NOT_FOUND: $BackupRootDir does not exist."
-        }
-        $latest = Get-ChildItem -LiteralPath $BackupRootDir -Directory -Filter "app_snapshot_*" | Sort-Object CreationTime -Descending | Select-Object -First 1
-        if ($null -eq $latest) {
-            throw "NO_SNAPSHOTS_AVAILABLE: No application snapshots found in $BackupRootDir"
-        }
-        $SnapshotDir = $latest.FullName
-    }
-}
-
-if (-not (Test-Path -LiteralPath $SnapshotDir -PathType Container)) {
-    throw "SNAPSHOT_NOT_FOUND: Snapshot directory '$SnapshotDir' does not exist."
-}
-$canonicalSnapshotDir = [System.IO.Path]::GetFullPath((Get-Item -LiteralPath $SnapshotDir -Force).FullName).TrimEnd('\', '/')
-$snapshotLeafName = Split-Path -Leaf $canonicalSnapshotDir
-
-# 2. Mandatory Read-Only Integrity Verification (Checksum + All Files SHA-256 & Size + Exact File Set + Embedded Manifest)
-$snapCheck = Test-SamAttSnapshotDirectorySafety `
-    -SnapshotDir $canonicalSnapshotDir `
-    -VerifyFileHashes `
-    -VerifyExactFileSet `
-    -AllowMetadataCommitMismatchForReconciliation
-
-$origManifest = $snapCheck.manifest
-$embIdentity  = $snapCheck.embeddedIdentity
-if ($null -eq $embIdentity -or (-not $embIdentity.ok)) {
-    throw "SNAPSHOT_EMBEDDED_MANIFEST_INVALID: Embedded AppSnapshot\release-manifest.json commit identity could not be verified."
-}
-$correctedCommit = $embIdentity.commitSha
-
-# 3. Validate Approved Release Policy & Rollback Approval for Embedded Release
-if (-not (Test-Path -LiteralPath $ApprovedReleasesPath -PathType Leaf)) {
-    throw "POLICY_MISSING: Approved release policy '$ApprovedReleasesPath' not found."
-}
-Test-SamAttPathNoReparsePoint -TargetPath $ApprovedReleasesPath
-$polObj = Get-Content -LiteralPath $ApprovedReleasesPath -Raw -Encoding UTF8 | ConvertFrom-Json
-if ($null -eq $polObj -or
-    $null -eq $polObj.PSObject.Properties["schemaVersion"] -or
-    [int]$polObj.schemaVersion -ne 1 -or
-    $null -eq $polObj.PSObject.Properties["autoUpdate"] -or
-    [bool]$polObj.autoUpdate -eq $true -or
-    $null -eq $polObj.PSObject.Properties["approvedReleases"]) {
-    throw "APPROVED_POLICY_SCHEMA_INVALID: '$ApprovedReleasesPath' is invalid or has autoUpdate=true."
-}
-
-$matchedRelease = @($polObj.approvedReleases) | Where-Object {
-    $sha = Get-SamAttObjectPropertyString -Object $_ -PropertyName "commitSha"
-    $rb  = $_.PSObject.Properties["rollbackAllowed"]
-    (Compare-SamAttCommitSha -CommitA $sha -CommitB $correctedCommit) -and ($null -ne $rb) -and ([bool]$rb.Value -eq $true)
-} | Select-Object -First 1
-
-if ($null -eq $matchedRelease) {
-    throw "ROLLBACK_NOT_APPROVED: Embedded release commit '$correctedCommit' is not listed with rollbackAllowed=true in '$ApprovedReleasesPath'."
-}
-
-$resolvedReleaseId = if (-not [string]::IsNullOrWhiteSpace($embIdentity.releaseId)) {
-    $embIdentity.releaseId
-} else {
-    Get-SamAttObjectPropertyString -Object $matchedRelease -PropertyName "id"
-}
-if ([string]::IsNullOrWhiteSpace($resolvedReleaseId)) {
-    $resolvedReleaseId = Get-SamAttObjectPropertyString -Object $matchedRelease -PropertyName "id"
-}
-$resolvedVersion = if (-not [string]::IsNullOrWhiteSpace($embIdentity.version)) {
-    $embIdentity.version
-} else {
-    Get-SamAttObjectPropertyString -Object $matchedRelease -PropertyName "version"
-}
-
-# 4. Verify Independent Deployment Evidence & Check for Conflicting Staged Verification
-$stagingRootDir = Join-Path $DeploymentsDir "staging"
-if (Test-Path -LiteralPath $stagingRootDir -PathType Container) {
-    $svFiles = @(Get-ChildItem -LiteralPath $stagingRootDir -Filter "staged-verification.json" -Recurse -File -ErrorAction SilentlyContinue)
-    foreach ($svf in $svFiles) {
+    $destExists = Test-Path -LiteralPath $DestinationPath -PathType Leaf
+    $origAcl = $null
+    $origCreationUtc = $null
+    if ($destExists) {
         try {
-            $sidecar = "$($svf.FullName).sha256"
-            if (Test-Path -LiteralPath $sidecar -PathType Leaf) {
-                $expSha = Read-SamAttSha256SidecarValue -SidecarPath $sidecar
-                $actSha = (Get-FileHash -LiteralPath $svf.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-                if ([string]::IsNullOrWhiteSpace($expSha) -or ($expSha -ne $actSha)) { continue }
-            }
-            $svObj = Get-Content -LiteralPath $svf.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
-            $svRelId = Get-SamAttObjectPropertyString -Object $svObj -PropertyName "approvedReleaseId"
-            $svSha   = Get-SamAttObjectPropertyString -Object $svObj -PropertyName "commitSha"
-            $polRelId = Get-SamAttObjectPropertyString -Object $matchedRelease -PropertyName "id"
-            if ((-not [string]::IsNullOrWhiteSpace($svRelId)) -and
-                ((-not [string]::IsNullOrWhiteSpace($polRelId) -and $svRelId -eq $polRelId) -or ($svRelId -eq $resolvedReleaseId)) -and
-                (-not [string]::IsNullOrWhiteSpace($svSha)) -and
-                (-not (Compare-SamAttCommitSha -CommitA $svSha -CommitB $correctedCommit))) {
-                throw "INDEPENDENT_EVIDENCE_CONFLICT: Verified staged-verification '$($svf.FullName)' for release '$svRelId' specifies commit '$svSha', conflicting with embedded commit '$correctedCommit'."
-            }
+            $origItem = Get-Item -LiteralPath $DestinationPath -Force -ErrorAction Stop
+            $origCreationUtc = $origItem.CreationTimeUtc
         } catch {
-            if ($_.Exception.Message -match '^INDEPENDENT_EVIDENCE_CONFLICT:') { throw }
+            $origCreationUtc = $null
+        }
+        try {
+            $origAcl = Get-Acl -LiteralPath $DestinationPath -ErrorAction Stop
+        } catch {
+            $origAcl = $null
+        }
+    }
+
+    try {
+        [System.IO.File]::WriteAllText($tmpPath, $Content, $enc)
+        if ($destExists) {
+            [System.IO.File]::Replace($tmpPath, $DestinationPath, $atomicBackupPath, $true)
+            if ($SimulateFailureAfterBackup) {
+                throw "SIMULATED_ATOMIC_REPLACE_FAILURE: Post-replace verification fault injected."
+            }
+            if ($null -ne $origCreationUtc) {
+                try {
+                    (Get-Item -LiteralPath $DestinationPath -Force -ErrorAction Stop).CreationTimeUtc = $origCreationUtc
+                } catch {}
+            }
+            if ($null -ne $origAcl) {
+                try {
+                    Set-Acl -LiteralPath $DestinationPath -AclObject $origAcl -ErrorAction Stop
+                } catch {}
+            }
+        } else {
+            if ($SimulateFailureAfterBackup) {
+                throw "SIMULATED_ATOMIC_REPLACE_FAILURE: New-file write fault injected."
+            }
+            [System.IO.File]::Move($tmpPath, $DestinationPath)
+        }
+    } catch {
+        if ($destExists -and (Test-Path -LiteralPath $atomicBackupPath -PathType Leaf)) {
+            try {
+                if (-not (Test-Path -LiteralPath $DestinationPath -PathType Leaf)) {
+                    [System.IO.File]::Move($atomicBackupPath, $DestinationPath)
+                } else {
+                    [System.IO.File]::Copy($atomicBackupPath, $DestinationPath, $true)
+                }
+                if ($null -ne $origCreationUtc) {
+                    try {
+                        (Get-Item -LiteralPath $DestinationPath -Force -ErrorAction Stop).CreationTimeUtc = $origCreationUtc
+                    } catch {}
+                }
+                if ($null -ne $origAcl) {
+                    try {
+                        Set-Acl -LiteralPath $DestinationPath -AclObject $origAcl -ErrorAction Stop
+                    } catch {}
+                }
+            } catch {}
+        }
+        throw
+    } finally {
+        if (Test-Path -LiteralPath $tmpPath -PathType Leaf) {
+            try { [System.IO.File]::Delete($tmpPath) } catch {}
+        }
+        if (Test-Path -LiteralPath $atomicBackupPath -PathType Leaf) {
+            try { [System.IO.File]::Delete($atomicBackupPath) } catch {}
         }
     }
 }
 
-$evidence = Find-SamAttIndependentDeploymentEvidence `
-    -DeploymentsDir $DeploymentsDir `
-    -CandidateCommitSha $correctedCommit `
-    -CandidateVersion $resolvedVersion `
-    -ApprovedReleasesPath $ApprovedReleasesPath
+function Invoke-SamAttReconciliationVerification {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$BackupRootDir,
+        [Parameter(Mandatory = $true)][string]$DeploymentsDir,
+        [Parameter(Mandatory = $true)][string]$ApprovedReleasesPath,
+        [string]$RequestedSnapshotDir = "",
+        [switch]$UpdateLastKnownGood
+    )
 
-if (-not $evidence.corroborated) {
-    throw "INDEPENDENT_EVIDENCE_REQUIRED: Cannot reconcile commit '$correctedCommit' without independent deployment evidence (staged-verification.json, processed request, deploy job, verified artifact, or deploy log) in '$DeploymentsDir'."
-}
-
-# 5. Inspect Old Metadata & LKG Target State
-$oldCommitShaProp  = Get-SamAttObjectPropertyString -Object $origManifest -PropertyName "commitSha"
-$oldCommitHashProp = Get-SamAttObjectPropertyString -Object $origManifest -PropertyName "commitHash"
-$oldVersionProp    = Get-SamAttObjectPropertyString -Object $origManifest -PropertyName "version"
-$oldReleaseIdProp  = Get-SamAttObjectPropertyString -Object $origManifest -PropertyName "releaseId"
-$oldManifestCommit = if (-not [string]::IsNullOrWhiteSpace($oldCommitShaProp)) { $oldCommitShaProp.Trim() } elseif (-not [string]::IsNullOrWhiteSpace($oldCommitHashProp)) { $oldCommitHashProp.Trim() } else { "" }
-
-$lkgExists           = Test-Path -LiteralPath $lkgPath -PathType Leaf
-$lkgPointsToSnapshot = $false
-$lkgOldObj           = $null
-$lkgOldCommit        = ""
-if ($lkgExists) {
-    Test-SamAttPathNoReparsePoint -TargetPath $lkgPath
-    $lkgShaFile = "$lkgPath.sha256"
-    if (Test-Path -LiteralPath $lkgShaFile -PathType Leaf) {
-        $expLkgSha = Read-SamAttSha256SidecarValue -SidecarPath $lkgShaFile
-        $actLkgSha = (Get-FileHash -LiteralPath $lkgPath -Algorithm SHA256).Hash.ToLowerInvariant()
-        if ([string]::IsNullOrWhiteSpace($expLkgSha) -or ($expLkgSha -ne $actLkgSha)) {
-            throw "LKG_CHECKSUM_MISMATCH: Original last_known_good.json failed SHA-256 verification before reconciliation."
+    $lkgPath = Join-Path $BackupRootDir "last_known_good.json"
+    $resolvedSnapDir = $RequestedSnapshotDir
+    if ([string]::IsNullOrWhiteSpace($resolvedSnapDir)) {
+        if (Test-Path -LiteralPath $lkgPath -PathType Leaf) {
+            $lkgProbe = Get-Content -LiteralPath $lkgPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            $lkgSnapDirProp = Get-SamAttObjectPropertyString -Object $lkgProbe -PropertyName "snapshotDir"
+            $lkgSnapNameProp = Get-SamAttObjectPropertyString -Object $lkgProbe -PropertyName "snapshotName"
+            if (-not [string]::IsNullOrWhiteSpace($lkgSnapDirProp) -and (Test-Path -LiteralPath $lkgSnapDirProp -PathType Container)) {
+                $resolvedSnapDir = $lkgSnapDirProp
+            } elseif (-not [string]::IsNullOrWhiteSpace($lkgSnapNameProp) -and (Test-Path -LiteralPath (Join-Path $BackupRootDir $lkgSnapNameProp) -PathType Container)) {
+                $resolvedSnapDir = Join-Path $BackupRootDir $lkgSnapNameProp
+            }
+        }
+        if ([string]::IsNullOrWhiteSpace($resolvedSnapDir)) {
+            if (-not (Test-Path -LiteralPath $BackupRootDir -PathType Container)) {
+                throw "BACKUP_ROOT_NOT_FOUND: $BackupRootDir does not exist."
+            }
+            $latest = Get-ChildItem -LiteralPath $BackupRootDir -Directory -Filter "app_snapshot_*" | Sort-Object CreationTime -Descending | Select-Object -First 1
+            if ($null -eq $latest) {
+                throw "NO_SNAPSHOTS_AVAILABLE: No application snapshots found in $BackupRootDir"
+            }
+            $resolvedSnapDir = $latest.FullName
         }
     }
-    $lkgOldObj = Get-Content -LiteralPath $lkgPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    $lkgSnapDirVal  = Get-SamAttObjectPropertyString -Object $lkgOldObj -PropertyName "snapshotDir"
-    $lkgSnapNameVal = Get-SamAttObjectPropertyString -Object $lkgOldObj -PropertyName "snapshotName"
-    if (-not [string]::IsNullOrWhiteSpace($lkgSnapDirVal) -and (Test-Path -LiteralPath $lkgSnapDirVal -PathType Container)) {
-        $lkgCandFull = [System.IO.Path]::GetFullPath((Get-Item -LiteralPath $lkgSnapDirVal -Force).FullName).TrimEnd('\', '/')
-        if ($lkgCandFull.Equals($canonicalSnapshotDir, [System.StringComparison]::OrdinalIgnoreCase)) {
+
+    if (-not (Test-Path -LiteralPath $resolvedSnapDir -PathType Container)) {
+        throw "SNAPSHOT_NOT_FOUND: Snapshot directory '$resolvedSnapDir' does not exist."
+    }
+    $canonicalSnapshotDir = [System.IO.Path]::GetFullPath((Get-Item -LiteralPath $resolvedSnapDir -Force).FullName).TrimEnd('\', '/')
+    $snapshotLeafName = Split-Path -Leaf $canonicalSnapshotDir
+
+    # Mandatory Read-Only Integrity Verification (Checksum + All Files SHA-256 & Size + Exact File Set + Embedded Manifest)
+    $snapCheck = Test-SamAttSnapshotDirectorySafety `
+        -SnapshotDir $canonicalSnapshotDir `
+        -VerifyFileHashes `
+        -VerifyExactFileSet `
+        -AllowMetadataCommitMismatchForReconciliation
+
+    $origManifest = $snapCheck.manifest
+    $embIdentity  = $snapCheck.embeddedIdentity
+    if ($null -eq $embIdentity -or (-not $embIdentity.ok)) {
+        throw "SNAPSHOT_EMBEDDED_MANIFEST_INVALID: Embedded AppSnapshot\release-manifest.json commit identity could not be verified."
+    }
+    $correctedCommit = $embIdentity.commitSha
+
+    # Validate Approved Release Policy & Rollback Approval for Embedded Release
+    if (-not (Test-Path -LiteralPath $ApprovedReleasesPath -PathType Leaf)) {
+        throw "POLICY_MISSING: Approved release policy '$ApprovedReleasesPath' not found."
+    }
+    Test-SamAttPathNoReparsePoint -TargetPath $ApprovedReleasesPath
+    $polObj = Get-Content -LiteralPath $ApprovedReleasesPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($null -eq $polObj -or
+        $null -eq $polObj.PSObject.Properties["schemaVersion"] -or
+        [int]$polObj.schemaVersion -ne 1 -or
+        $null -eq $polObj.PSObject.Properties["autoUpdate"] -or
+        [bool]$polObj.autoUpdate -eq $true -or
+        $null -eq $polObj.PSObject.Properties["approvedReleases"]) {
+        throw "APPROVED_POLICY_SCHEMA_INVALID: '$ApprovedReleasesPath' is invalid or has autoUpdate=true."
+    }
+
+    $matchedRelease = @($polObj.approvedReleases) | Where-Object {
+        $sha = Get-SamAttObjectPropertyString -Object $_ -PropertyName "commitSha"
+        $rb  = $_.PSObject.Properties["rollbackAllowed"]
+        (Compare-SamAttCommitSha -CommitA $sha -CommitB $correctedCommit) -and ($null -ne $rb) -and ([bool]$rb.Value -eq $true)
+    } | Select-Object -First 1
+
+    if ($null -eq $matchedRelease) {
+        throw "ROLLBACK_NOT_APPROVED: Embedded release commit '$correctedCommit' is not listed with rollbackAllowed=true in '$ApprovedReleasesPath'."
+    }
+
+    $resolvedReleaseId = if (-not [string]::IsNullOrWhiteSpace($embIdentity.releaseId)) {
+        $embIdentity.releaseId
+    } else {
+        Get-SamAttObjectPropertyString -Object $matchedRelease -PropertyName "id"
+    }
+    if ([string]::IsNullOrWhiteSpace($resolvedReleaseId)) {
+        $resolvedReleaseId = Get-SamAttObjectPropertyString -Object $matchedRelease -PropertyName "id"
+    }
+    $resolvedVersion = if (-not [string]::IsNullOrWhiteSpace($embIdentity.version)) {
+        $embIdentity.version
+    } else {
+        Get-SamAttObjectPropertyString -Object $matchedRelease -PropertyName "version"
+    }
+
+    # Verify Independent Deployment Evidence & Check for Conflicting Staged Verification
+    $stagingRootDir = Join-Path $DeploymentsDir "staging"
+    if (Test-Path -LiteralPath $stagingRootDir -PathType Container) {
+        $svFiles = @(Get-ChildItem -LiteralPath $stagingRootDir -Filter "staged-verification.json" -Recurse -File -ErrorAction SilentlyContinue)
+        foreach ($svf in $svFiles) {
+            try {
+                $sidecar = "$($svf.FullName).sha256"
+                if (Test-Path -LiteralPath $sidecar -PathType Leaf) {
+                    $expSha = Read-SamAttSha256SidecarValue -SidecarPath $sidecar
+                    $actSha = (Get-FileHash -LiteralPath $svf.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+                    if ([string]::IsNullOrWhiteSpace($expSha) -or ($expSha -ne $actSha)) { continue }
+                }
+                $svObj = Get-Content -LiteralPath $svf.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+                $svRelId = Get-SamAttObjectPropertyString -Object $svObj -PropertyName "approvedReleaseId"
+                $svSha   = Get-SamAttObjectPropertyString -Object $svObj -PropertyName "commitSha"
+                $polRelId = Get-SamAttObjectPropertyString -Object $matchedRelease -PropertyName "id"
+                if ((-not [string]::IsNullOrWhiteSpace($svRelId)) -and
+                    ((-not [string]::IsNullOrWhiteSpace($polRelId) -and $svRelId -eq $polRelId) -or ($svRelId -eq $resolvedReleaseId)) -and
+                    (-not [string]::IsNullOrWhiteSpace($svSha)) -and
+                    (-not (Compare-SamAttCommitSha -CommitA $svSha -CommitB $correctedCommit))) {
+                    throw "INDEPENDENT_EVIDENCE_CONFLICT: Verified staged-verification '$($svf.FullName)' for release '$svRelId' specifies commit '$svSha', conflicting with embedded commit '$correctedCommit'."
+                }
+            } catch {
+                if ($_.Exception.Message -match '^INDEPENDENT_EVIDENCE_CONFLICT:') { throw }
+            }
+        }
+    }
+
+    $evidence = Find-SamAttIndependentDeploymentEvidence `
+        -DeploymentsDir $DeploymentsDir `
+        -CandidateCommitSha $correctedCommit `
+        -CandidateVersion $resolvedVersion `
+        -ApprovedReleasesPath $ApprovedReleasesPath
+
+    if (-not $evidence.corroborated) {
+        throw "INDEPENDENT_EVIDENCE_REQUIRED: Cannot reconcile commit '$correctedCommit' without independent deployment evidence (staged-verification.json, processed request, deploy job, verified artifact, or deploy log) in '$DeploymentsDir'."
+    }
+
+    # Inspect Old Metadata & LKG Target State
+    $oldCommitShaProp  = Get-SamAttObjectPropertyString -Object $origManifest -PropertyName "commitSha"
+    $oldCommitHashProp = Get-SamAttObjectPropertyString -Object $origManifest -PropertyName "commitHash"
+    $oldVersionProp    = Get-SamAttObjectPropertyString -Object $origManifest -PropertyName "version"
+    $oldReleaseIdProp  = Get-SamAttObjectPropertyString -Object $origManifest -PropertyName "releaseId"
+    $oldManifestCommit = if (-not [string]::IsNullOrWhiteSpace($oldCommitShaProp)) { $oldCommitShaProp.Trim() } elseif (-not [string]::IsNullOrWhiteSpace($oldCommitHashProp)) { $oldCommitHashProp.Trim() } else { "" }
+
+    $lkgExists           = Test-Path -LiteralPath $lkgPath -PathType Leaf
+    $lkgPointsToSnapshot = $false
+    $lkgOldObj           = $null
+    $lkgOldCommit        = ""
+    if ($lkgExists) {
+        Test-SamAttPathNoReparsePoint -TargetPath $lkgPath
+        $lkgShaFile = "$lkgPath.sha256"
+        if (Test-Path -LiteralPath $lkgShaFile -PathType Leaf) {
+            $expLkgSha = Read-SamAttSha256SidecarValue -SidecarPath $lkgShaFile
+            $actLkgSha = (Get-FileHash -LiteralPath $lkgPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ([string]::IsNullOrWhiteSpace($expLkgSha) -or ($expLkgSha -ne $actLkgSha)) {
+                throw "LKG_CHECKSUM_MISMATCH: Original last_known_good.json failed SHA-256 verification before reconciliation."
+            }
+        }
+        $lkgOldObj = Get-Content -LiteralPath $lkgPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $lkgSnapDirVal  = Get-SamAttObjectPropertyString -Object $lkgOldObj -PropertyName "snapshotDir"
+        $lkgSnapNameVal = Get-SamAttObjectPropertyString -Object $lkgOldObj -PropertyName "snapshotName"
+        if (-not [string]::IsNullOrWhiteSpace($lkgSnapDirVal) -and (Test-Path -LiteralPath $lkgSnapDirVal -PathType Container)) {
+            $lkgCandFull = [System.IO.Path]::GetFullPath((Get-Item -LiteralPath $lkgSnapDirVal -Force).FullName).TrimEnd('\', '/')
+            if ($lkgCandFull.Equals($canonicalSnapshotDir, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $lkgPointsToSnapshot = $true
+            }
+        } elseif (-not [string]::IsNullOrWhiteSpace($lkgSnapNameVal) -and $lkgSnapNameVal.Equals($snapshotLeafName, [System.StringComparison]::OrdinalIgnoreCase)) {
             $lkgPointsToSnapshot = $true
         }
-    } elseif (-not [string]::IsNullOrWhiteSpace($lkgSnapNameVal) -and $lkgSnapNameVal.Equals($snapshotLeafName, [System.StringComparison]::OrdinalIgnoreCase)) {
-        $lkgPointsToSnapshot = $true
+        $lkgOldSha  = Get-SamAttObjectPropertyString -Object $lkgOldObj -PropertyName "commitSha"
+        $lkgOldHash = Get-SamAttObjectPropertyString -Object $lkgOldObj -PropertyName "commitHash"
+        $lkgOldCommit = if (-not [string]::IsNullOrWhiteSpace($lkgOldSha)) { $lkgOldSha.Trim() } elseif (-not [string]::IsNullOrWhiteSpace($lkgOldHash)) { $lkgOldHash.Trim() } else { "" }
     }
-    $lkgOldSha  = Get-SamAttObjectPropertyString -Object $lkgOldObj -PropertyName "commitSha"
-    $lkgOldHash = Get-SamAttObjectPropertyString -Object $lkgOldObj -PropertyName "commitHash"
-    $lkgOldCommit = if (-not [string]::IsNullOrWhiteSpace($lkgOldSha)) { $lkgOldSha.Trim() } elseif (-not [string]::IsNullOrWhiteSpace($lkgOldHash)) { $lkgOldHash.Trim() } else { "" }
+    $lkgWillUpdate = $lkgPointsToSnapshot -or ([bool]$UpdateLastKnownGood)
+
+    return [PSCustomObject]@{
+        canonicalSnapshotDir = $canonicalSnapshotDir
+        snapshotLeafName     = $snapshotLeafName
+        snapCheck            = $snapCheck
+        origManifest         = $origManifest
+        correctedCommit      = $correctedCommit
+        resolvedReleaseId    = $resolvedReleaseId
+        resolvedVersion      = $resolvedVersion
+        evidence             = $evidence
+        oldCommitShaProp     = $oldCommitShaProp
+        oldCommitHashProp    = $oldCommitHashProp
+        oldVersionProp       = $oldVersionProp
+        oldReleaseIdProp     = $oldReleaseIdProp
+        oldManifestCommit    = $oldManifestCommit
+        lkgPath              = $lkgPath
+        lkgExists            = $lkgExists
+        lkgPointsToSnapshot  = $lkgPointsToSnapshot
+        lkgOldCommit         = $lkgOldCommit
+        lkgWillUpdate        = $lkgWillUpdate
+    }
 }
-$lkgWillUpdate = $lkgPointsToSnapshot -or ([bool]$UpdateLastKnownGood)
+
+# 1-5. Pre-Lock Read-Only Integrity, Policy, Evidence & LKG Verification
+$preState = Invoke-SamAttReconciliationVerification `
+    -BackupRootDir $BackupRootDir `
+    -DeploymentsDir $DeploymentsDir `
+    -ApprovedReleasesPath $ApprovedReleasesPath `
+    -RequestedSnapshotDir $SnapshotDir `
+    -UpdateLastKnownGood:$UpdateLastKnownGood
+
+$canonicalSnapshotDir = $preState.canonicalSnapshotDir
+$snapshotLeafName     = $preState.snapshotLeafName
+$snapCheck            = $preState.snapCheck
+$origManifest         = $preState.origManifest
+$correctedCommit      = $preState.correctedCommit
+$resolvedReleaseId    = $preState.resolvedReleaseId
+$resolvedVersion      = $preState.resolvedVersion
+$evidence             = $preState.evidence
+$oldCommitShaProp     = $preState.oldCommitShaProp
+$oldCommitHashProp    = $preState.oldCommitHashProp
+$oldVersionProp       = $preState.oldVersionProp
+$oldReleaseIdProp     = $preState.oldReleaseIdProp
+$oldManifestCommit    = $preState.oldManifestCommit
+$lkgPath              = $preState.lkgPath
+$lkgExists            = $preState.lkgExists
+$lkgPointsToSnapshot  = $preState.lkgPointsToSnapshot
+$lkgOldCommit         = $preState.lkgOldCommit
+$lkgWillUpdate        = $preState.lkgWillUpdate
 
 if ($isDryRunMode) {
     $dryResult = [ordered]@{
@@ -330,6 +457,33 @@ if (-not (Test-Path -LiteralPath $lifecycleLockModule -PathType Leaf)) {
 $lockHandle = Acquire-AtomicLifecycleLock -Path $LockFilePath -Operation "RECONCILE_BACKUP_METADATA"
 
 try {
+    # 7. Mandatory Post-Lock Revalidation BEFORE creating originals backup or modifying any metadata
+    $lockedState = Invoke-SamAttReconciliationVerification `
+        -BackupRootDir $BackupRootDir `
+        -DeploymentsDir $DeploymentsDir `
+        -ApprovedReleasesPath $ApprovedReleasesPath `
+        -RequestedSnapshotDir $canonicalSnapshotDir `
+        -UpdateLastKnownGood:$UpdateLastKnownGood
+
+    $canonicalSnapshotDir = $lockedState.canonicalSnapshotDir
+    $snapshotLeafName     = $lockedState.snapshotLeafName
+    $snapCheck            = $lockedState.snapCheck
+    $origManifest         = $lockedState.origManifest
+    $correctedCommit      = $lockedState.correctedCommit
+    $resolvedReleaseId    = $lockedState.resolvedReleaseId
+    $resolvedVersion      = $lockedState.resolvedVersion
+    $evidence             = $lockedState.evidence
+    $oldCommitShaProp     = $lockedState.oldCommitShaProp
+    $oldCommitHashProp    = $lockedState.oldCommitHashProp
+    $oldVersionProp       = $lockedState.oldVersionProp
+    $oldReleaseIdProp     = $lockedState.oldReleaseIdProp
+    $oldManifestCommit    = $lockedState.oldManifestCommit
+    $lkgPath              = $lockedState.lkgPath
+    $lkgExists            = $lockedState.lkgExists
+    $lkgPointsToSnapshot  = $lockedState.lkgPointsToSnapshot
+    $lkgOldCommit         = $lockedState.lkgOldCommit
+    $lkgWillUpdate        = $lockedState.lkgWillUpdate
+
     $manifestPath    = $snapCheck.manifestPath
     $manifestShaPath = "$manifestPath.sha256"
     $lkgShaPath      = "$lkgPath.sha256"
@@ -339,17 +493,39 @@ try {
     New-Item -ItemType Directory -Path $originalsDir -Force | Out-Null
 
     $preservedPairs = @()
-    Copy-Item -LiteralPath $manifestPath -Destination (Join-Path $originalsDir "backup-manifest.json") -Force
-    $preservedPairs += @{ Orig = (Join-Path $originalsDir "backup-manifest.json"); Target = $manifestPath }
-    Copy-Item -LiteralPath $manifestShaPath -Destination (Join-Path $originalsDir "backup-manifest.json.sha256") -Force
-    $preservedPairs += @{ Orig = (Join-Path $originalsDir "backup-manifest.json.sha256"); Target = $manifestShaPath }
+    $capturePreservePair = {
+        param([string]$TargetFile, [string]$BackupFileName)
+        $destBak = Join-Path $originalsDir $BackupFileName
+        Copy-Item -LiteralPath $TargetFile -Destination $destBak -Force
+        $aclObj = $null
+        $ctUtc = $null
+        try { $aclObj = Get-Acl -LiteralPath $TargetFile -ErrorAction Stop } catch {}
+        try { $ctUtc = (Get-Item -LiteralPath $TargetFile -Force -ErrorAction Stop).CreationTimeUtc } catch {}
+        return @{ Orig = $destBak; Target = $TargetFile; Acl = $aclObj; CreationTimeUtc = $ctUtc }
+    }
+    $restorePreservedPairs = {
+        foreach ($pair in $preservedPairs) {
+            if (Test-Path -LiteralPath $pair.Orig -PathType Leaf) {
+                try {
+                    [System.IO.File]::Copy($pair.Orig, $pair.Target, $true)
+                    if ($null -ne $pair.CreationTimeUtc) {
+                        (Get-Item -LiteralPath $pair.Target -Force -ErrorAction Stop).CreationTimeUtc = $pair.CreationTimeUtc
+                    }
+                    if ($null -ne $pair.Acl) {
+                        Set-Acl -LiteralPath $pair.Target -AclObject $pair.Acl -ErrorAction Stop
+                    }
+                } catch {}
+            }
+        }
+    }
+
+    $preservedPairs += (& $capturePreservePair $manifestPath "backup-manifest.json")
+    $preservedPairs += (& $capturePreservePair $manifestShaPath "backup-manifest.json.sha256")
 
     if ($lkgWillUpdate -and $lkgExists) {
-        Copy-Item -LiteralPath $lkgPath -Destination (Join-Path $originalsDir "last_known_good.json") -Force
-        $preservedPairs += @{ Orig = (Join-Path $originalsDir "last_known_good.json"); Target = $lkgPath }
+        $preservedPairs += (& $capturePreservePair $lkgPath "last_known_good.json")
         if (Test-Path -LiteralPath $lkgShaPath -PathType Leaf) {
-            Copy-Item -LiteralPath $lkgShaPath -Destination (Join-Path $originalsDir "last_known_good.json.sha256") -Force
-            $preservedPairs += @{ Orig = (Join-Path $originalsDir "last_known_good.json.sha256"); Target = $lkgShaPath }
+            $preservedPairs += (& $capturePreservePair $lkgShaPath "last_known_good.json.sha256")
         }
     }
 
@@ -425,22 +601,14 @@ try {
             Write-SamAttAtomicUtf8File -DestinationPath $lkgShaPath -Content ($newLkgHash + "`r`n") -Ascii
         }
     } catch {
-        foreach ($pair in $preservedPairs) {
-            if (Test-Path -LiteralPath $pair.Orig -PathType Leaf) {
-                Copy-Item -LiteralPath $pair.Orig -Destination $pair.Target -Force -ErrorAction SilentlyContinue
-            }
-        }
+        & $restorePreservedPairs
         throw "RECONCILIATION_WRITE_FAILED: Rolled back metadata edits from '$originalsDir': $($_.Exception.Message)"
     }
 
     # Verify reconciled snapshot passes standard strict rollback safety check
     $postVerify = Test-SamAttSnapshotDirectorySafety -SnapshotDir $canonicalSnapshotDir -VerifyFileHashes
     if (-not $postVerify.ok -or -not (Compare-SamAttCommitSha -CommitA $postVerify.commitSha -CommitB $correctedCommit)) {
-        foreach ($pair in $preservedPairs) {
-            if (Test-Path -LiteralPath $pair.Orig -PathType Leaf) {
-                Copy-Item -LiteralPath $pair.Orig -Destination $pair.Target -Force -ErrorAction SilentlyContinue
-            }
-        }
+        & $restorePreservedPairs
         throw "RECONCILIATION_POST_VERIFY_FAILED: Reconciled metadata failed strict post-verification; restored originals."
     }
 

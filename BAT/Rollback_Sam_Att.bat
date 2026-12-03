@@ -19,6 +19,14 @@ set "PS_SCRIPT=%~dp0..\PowerShell\Rollback_Sam_Att.ps1"
 if not exist "%PS_SCRIPT%" set "PS_SCRIPT=%~dp0PowerShell\Rollback_Sam_Att.ps1"
 if not exist "%PS_SCRIPT%" set "PS_SCRIPT=%~dp0..\Rollback_Sam_Att.ps1"
 if not exist "%PS_SCRIPT%" set "PS_SCRIPT=%~dp0Rollback_Sam_Att.ps1"
+if not exist "%PS_SCRIPT%" set "PS_SCRIPT=%~dp0..\App\PowerShell\Rollback_Sam_Att.ps1"
+if not exist "%PS_SCRIPT%" set "PS_SCRIPT=%~dp0..\App\Rollback_Sam_Att.ps1"
+if not exist "%PS_SCRIPT%" set "PS_SCRIPT=%~dp0..\..\WebApps\Sam_Att\App\PowerShell\Rollback_Sam_Att.ps1"
+if not exist "%PS_SCRIPT%" set "PS_SCRIPT=%~dp0..\..\WebApps\Sam_Att\App\Rollback_Sam_Att.ps1"
+if not exist "%PS_SCRIPT%" if defined SAM_ATT_APP_DIR set "PS_SCRIPT=%SAM_ATT_APP_DIR%\PowerShell\Rollback_Sam_Att.ps1"
+if not exist "%PS_SCRIPT%" if defined SAM_ATT_APP_DIR set "PS_SCRIPT=%SAM_ATT_APP_DIR%\Rollback_Sam_Att.ps1"
+if not exist "%PS_SCRIPT%" if defined SAM_ATT_ROOT set "PS_SCRIPT=%SAM_ATT_ROOT%\App\PowerShell\Rollback_Sam_Att.ps1"
+if not exist "%PS_SCRIPT%" if defined SAM_ATT_ROOT set "PS_SCRIPT=%SAM_ATT_ROOT%\App\Rollback_Sam_Att.ps1"
 
 if not exist "%PS_SCRIPT%" (
     echo [ERROR] Could not locate Rollback_Sam_Att.ps1

@@ -19,6 +19,14 @@ set "PS_SCRIPT=%~dp0..\PowerShell\Update_Sam_Att.ps1"
 if not exist "%PS_SCRIPT%" set "PS_SCRIPT=%~dp0PowerShell\Update_Sam_Att.ps1"
 if not exist "%PS_SCRIPT%" set "PS_SCRIPT=%~dp0..\Update_Sam_Att.ps1"
 if not exist "%PS_SCRIPT%" set "PS_SCRIPT=%~dp0Update_Sam_Att.ps1"
+if not exist "%PS_SCRIPT%" set "PS_SCRIPT=%~dp0..\App\PowerShell\Update_Sam_Att.ps1"
+if not exist "%PS_SCRIPT%" set "PS_SCRIPT=%~dp0..\App\Update_Sam_Att.ps1"
+if not exist "%PS_SCRIPT%" set "PS_SCRIPT=%~dp0..\..\WebApps\Sam_Att\App\PowerShell\Update_Sam_Att.ps1"
+if not exist "%PS_SCRIPT%" set "PS_SCRIPT=%~dp0..\..\WebApps\Sam_Att\App\Update_Sam_Att.ps1"
+if not exist "%PS_SCRIPT%" if defined SAM_ATT_APP_DIR set "PS_SCRIPT=%SAM_ATT_APP_DIR%\PowerShell\Update_Sam_Att.ps1"
+if not exist "%PS_SCRIPT%" if defined SAM_ATT_APP_DIR set "PS_SCRIPT=%SAM_ATT_APP_DIR%\Update_Sam_Att.ps1"
+if not exist "%PS_SCRIPT%" if defined SAM_ATT_ROOT set "PS_SCRIPT=%SAM_ATT_ROOT%\App\PowerShell\Update_Sam_Att.ps1"
+if not exist "%PS_SCRIPT%" if defined SAM_ATT_ROOT set "PS_SCRIPT=%SAM_ATT_ROOT%\App\Update_Sam_Att.ps1"
 
 if not exist "%PS_SCRIPT%" (
     echo [ERROR] Could not locate Update_Sam_Att.ps1

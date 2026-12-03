@@ -18,6 +18,14 @@ set "PS_SCRIPT=%~dp0..\PowerShell\Backup_Sam_Att.ps1"
 if not exist "%PS_SCRIPT%" set "PS_SCRIPT=%~dp0PowerShell\Backup_Sam_Att.ps1"
 if not exist "%PS_SCRIPT%" set "PS_SCRIPT=%~dp0..\Backup_Sam_Att.ps1"
 if not exist "%PS_SCRIPT%" set "PS_SCRIPT=%~dp0Backup_Sam_Att.ps1"
+if not exist "%PS_SCRIPT%" set "PS_SCRIPT=%~dp0..\App\PowerShell\Backup_Sam_Att.ps1"
+if not exist "%PS_SCRIPT%" set "PS_SCRIPT=%~dp0..\App\Backup_Sam_Att.ps1"
+if not exist "%PS_SCRIPT%" set "PS_SCRIPT=%~dp0..\..\WebApps\Sam_Att\App\PowerShell\Backup_Sam_Att.ps1"
+if not exist "%PS_SCRIPT%" set "PS_SCRIPT=%~dp0..\..\WebApps\Sam_Att\App\Backup_Sam_Att.ps1"
+if not exist "%PS_SCRIPT%" if defined SAM_ATT_APP_DIR set "PS_SCRIPT=%SAM_ATT_APP_DIR%\PowerShell\Backup_Sam_Att.ps1"
+if not exist "%PS_SCRIPT%" if defined SAM_ATT_APP_DIR set "PS_SCRIPT=%SAM_ATT_APP_DIR%\Backup_Sam_Att.ps1"
+if not exist "%PS_SCRIPT%" if defined SAM_ATT_ROOT set "PS_SCRIPT=%SAM_ATT_ROOT%\App\PowerShell\Backup_Sam_Att.ps1"
+if not exist "%PS_SCRIPT%" if defined SAM_ATT_ROOT set "PS_SCRIPT=%SAM_ATT_ROOT%\App\Backup_Sam_Att.ps1"
 
 if not exist "%PS_SCRIPT%" (
     echo [ERROR] Could not locate Backup_Sam_Att.ps1

@@ -21,6 +21,14 @@
 - ก่อนปรับเทียบ Metadata ต้องผ่านการตรวจ: Checksum ของ Manifest เดิม, SHA-256 + ขนาดของทุกไฟล์ใน `AppSnapshot`, ไม่มีไฟล์แปลกปลอม (`VerifyExactFileSet`), `AppSnapshot\release-manifest.json`, `approved-releases.json` (`rollbackAllowed = true`) และหลักฐานการ Deploy อิสระ (`INDEPENDENT_EVIDENCE_REQUIRED` / `INDEPENDENT_EVIDENCE_CONFLICT`)
 - โหมด `-Apply` บังคับสิทธิ์ OS Administrator และ Token ยืนยัน `-ConfirmReconciliation "RECONCILE_BACKUP_METADATA"` สำรอง Metadata เดิมไว้นอก `AppSnapshot` (`reconciliation_originals_*`), อัปเดตแบบ Atomic พร้อม `.sha256`, บันทึก Audit Log ลงใน `backup_reconciliation_audit.log` และไม่แตะต้อง Payload ใน `AppSnapshot`, Windows Service หรือฐานข้อมูล MySQL
 
+### 4. Final Completion Hardening (FIX A & FIX B)
+- **FIX A (BAT Launcher Compatibility & External `Tools/` Execution):**
+  - แก้ไขอักขระพิเศษ `&` ใน `BAT/Check_Sam_Att.bat` และ `Check_Sam_Att.bat` (`System Readiness ^& Health Check`) และตรวจสอบ `echo` ทุกบรรทัดในไฟล์ `.bat` ทั้ง 12 ไฟล์ให้ปลอดภัยสำหรับ `cmd.exe` พร้อมรองรับการค้นหาสคริปต์เมื่อรันจากโฟลเดอร์ `Tools/` ภายนอก (`..\App\PowerShell\`, `SAM_ATT_APP_DIR`, `SAM_ATT_ROOT`)
+  - เพิ่มการทดสอบรันจริงผ่าน `cmd.exe /d /c` บน Windows Runner ใน `.github/workflows/ci.yml` ครอบคลุมทั้ง 6 BAT Launchers, การส่งต่อพารามิเตอร์, การส่งคืน Exit Code และการทำงานจากโฟลเดอร์ `Tools/` ภายนอก
+- **FIX B (PowerShell 5.1 Atomic File Replacement & Post-Lock Revalidation):**
+  - แก้ไข `Write-SamAttAtomicUtf8File` ใน `Reconcile_BackupMetadata_Sam_Att.ps1` จาก `[System.IO.File]::Replace(..., $null)` (ซึ่งอาจ Error บน Windows PowerShell 5.1 / .NET 4.x) มาใช้ Backup Path เฉพาะตัวแบบ Unique (`.atomicbak_*`) รักษา NTFS ACL และ `CreationTimeUtc` เดิม พร้อมกู้คืนอัตโนมัติเมื่อเกิดความล้มเหลวและลบไฟล์ชั่วคราวทั้งหมดใน `finally`
+  - เพิ่มการตรวจซ้ำ Post-Lock Revalidation (`Invoke-SamAttReconciliationVerification`) หลังถือ `lifecycle.lock` และก่อนแก้ไข Metadata ใดๆ พร้อมชุดทดสอบ Atomic Replacement, Recovery, Cleanup และ Lock Contention บน Windows PowerShell 5.1
+
 ---
 
 ## [v2.1.2 — HOTFIX #11 — CI APPROVED RELEASE TEST FIXTURE] — 2026-12-02

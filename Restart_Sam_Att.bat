@@ -18,6 +18,14 @@ set "PS_SCRIPT=%~dp0..\PowerShell\Restart_Sam_Att.ps1"
 if not exist "%PS_SCRIPT%" set "PS_SCRIPT=%~dp0PowerShell\Restart_Sam_Att.ps1"
 if not exist "%PS_SCRIPT%" set "PS_SCRIPT=%~dp0..\Restart_Sam_Att.ps1"
 if not exist "%PS_SCRIPT%" set "PS_SCRIPT=%~dp0Restart_Sam_Att.ps1"
+if not exist "%PS_SCRIPT%" set "PS_SCRIPT=%~dp0..\App\PowerShell\Restart_Sam_Att.ps1"
+if not exist "%PS_SCRIPT%" set "PS_SCRIPT=%~dp0..\App\Restart_Sam_Att.ps1"
+if not exist "%PS_SCRIPT%" set "PS_SCRIPT=%~dp0..\..\WebApps\Sam_Att\App\PowerShell\Restart_Sam_Att.ps1"
+if not exist "%PS_SCRIPT%" set "PS_SCRIPT=%~dp0..\..\WebApps\Sam_Att\App\Restart_Sam_Att.ps1"
+if not exist "%PS_SCRIPT%" if defined SAM_ATT_APP_DIR set "PS_SCRIPT=%SAM_ATT_APP_DIR%\PowerShell\Restart_Sam_Att.ps1"
+if not exist "%PS_SCRIPT%" if defined SAM_ATT_APP_DIR set "PS_SCRIPT=%SAM_ATT_APP_DIR%\Restart_Sam_Att.ps1"
+if not exist "%PS_SCRIPT%" if defined SAM_ATT_ROOT set "PS_SCRIPT=%SAM_ATT_ROOT%\App\PowerShell\Restart_Sam_Att.ps1"
+if not exist "%PS_SCRIPT%" if defined SAM_ATT_ROOT set "PS_SCRIPT=%SAM_ATT_ROOT%\App\Restart_Sam_Att.ps1"
 
 if not exist "%PS_SCRIPT%" (
     echo [ERROR] Could not locate Restart_Sam_Att.ps1
