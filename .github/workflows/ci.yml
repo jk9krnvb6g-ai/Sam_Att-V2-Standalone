@@ -520,28 +520,92 @@ jobs:
           & .\Rollback_Sam_Att.ps1 -SamAttRoot $mockRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -SnapshotDir $snapDir -DryRun
           if ($LASTEXITCODE -ne 0) { throw "Rollback_Sam_Att.ps1 -DryRun failed on intact snapshot" }
 
-          # (A) Tamper with a file inside AppSnapshot and verify Rollback aborts BEFORE stopping service
-          $origServerContent = Get-Content -LiteralPath (Join-Path $snapDir "AppSnapshot\server.ts") -Raw -Encoding UTF8
-          Set-Content -LiteralPath (Join-Path $snapDir "AppSnapshot\server.ts") -Value "// tampered content" -Encoding UTF8
-          $tamperFailed = $false
+          $snapServerPath = Join-Path $snapDir "AppSnapshot\server.ts"
+          $origServerBytes = [System.IO.File]::ReadAllBytes($snapServerPath)
+          $appCanaryPath = Join-Path $mockApp "pre_stop_canary.txt"
+          [System.IO.File]::WriteAllText($appCanaryPath, "DO_NOT_RESTORE_BEFORE_VERIFICATION", [System.Text.Encoding]::ASCII)
+          $preMockAppServerHash = (Get-FileHash -LiteralPath (Join-Path $mockApp "server.ts") -Algorithm SHA256).Hash
+          $preMockCfgEnvHash    = (Get-FileHash -LiteralPath (Join-Path $mockCfg ".env") -Algorithm SHA256).Hash
+
+          # (A1) File size mismatch: deliberately alter file length -> must fail with SNAPSHOT_FILE_SIZE_MISMATCH before lock/service stop/restore/DB changes
+          $sizeTamperCaught = $false
           try {
-            & .\Rollback_Sam_Att.ps1 -SamAttRoot $mockRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -SnapshotDir $snapDir -SkipServiceRestart
-            if ($LASTEXITCODE -ne 0) { $tamperFailed = $true }
-          } catch {
-            if ($_.Exception.Message -match "SNAPSHOT_FILE_HASH_MISMATCH") { $tamperFailed = $true }
+            $sizeTamperedBytes = New-Object byte[] ($origServerBytes.Length + 1)
+            [Array]::Copy($origServerBytes, $sizeTamperedBytes, $origServerBytes.Length)
+            $sizeTamperedBytes[$origServerBytes.Length] = [byte]0x20
+            [System.IO.File]::WriteAllBytes($snapServerPath, $sizeTamperedBytes)
+            if (([System.IO.File]::ReadAllBytes($snapServerPath)).Length -eq $origServerBytes.Length) {
+              throw "Size tampering precondition failed: file length remained $($origServerBytes.Length)"
+            }
+            try {
+              & .\Rollback_Sam_Att.ps1 -SamAttRoot $mockRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -SnapshotDir $snapDir -SkipServiceRestart | Out-Null
+              throw "Rollback_Sam_Att.ps1 completed instead of failing with SNAPSHOT_FILE_SIZE_MISMATCH"
+            } catch {
+              if ($_.Exception.Message -match '^SNAPSHOT_FILE_SIZE_MISMATCH:') {
+                $sizeTamperCaught = $true
+              } else {
+                throw "Unexpected exception in size-mismatch test (expected SNAPSHOT_FILE_SIZE_MISMATCH): $($_.Exception.Message)"
+              }
+            }
+          } finally {
+            [System.IO.File]::WriteAllBytes($snapServerPath, $origServerBytes)
           }
-          if (-not $tamperFailed) { throw "Rollback_Sam_Att.ps1 must fail with SNAPSHOT_FILE_HASH_MISMATCH when snapshot file is tampered!" }
-          [System.IO.File]::WriteAllText((Join-Path $snapDir "AppSnapshot\server.ts"), $origServerContent, [System.Text.UTF8Encoding]::new($false))
+          if (-not $sizeTamperCaught) { throw "Rollback_Sam_Att.ps1 must fail with SNAPSHOT_FILE_SIZE_MISMATCH when snapshot file size changes!" }
+          if (-not (Test-Path -LiteralPath $appCanaryPath -PathType Leaf) -or
+              ((Get-FileHash -LiteralPath (Join-Path $mockApp "server.ts") -Algorithm SHA256).Hash -ne $preMockAppServerHash) -or
+              ((Get-FileHash -LiteralPath (Join-Path $mockCfg ".env") -Algorithm SHA256).Hash -ne $preMockCfgEnvHash) -or
+              (Test-Path -LiteralPath (Join-Path $testDeploy "lifecycle.lock"))) {
+            throw "Size-mismatch rejection must abort BEFORE acquiring lock, stopping service, or restoring files!"
+          }
+          & .\Rollback_Sam_Att.ps1 -SamAttRoot $mockRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -SnapshotDir $snapDir -DryRun
+          if ($LASTEXITCODE -ne 0) { throw "Rollback_Sam_Att.ps1 -DryRun failed after restoring original bytes in size-mismatch test" }
+
+          # (A2) SHA-256 mismatch with exact original byte length -> must fail with SNAPSHOT_FILE_HASH_MISMATCH before lock/service stop/restore/DB changes
+          $hashTamperCaught = $false
+          try {
+            $sameLenTamperedBytes = [byte[]]$origServerBytes.Clone()
+            $sameLenTamperedBytes[0] = [byte]($sameLenTamperedBytes[0] -bxor 0x01)
+            [System.IO.File]::WriteAllBytes($snapServerPath, $sameLenTamperedBytes)
+            if (([System.IO.File]::ReadAllBytes($snapServerPath)).Length -ne $origServerBytes.Length) {
+              throw "Hash tampering precondition failed: file length changed from $($origServerBytes.Length)"
+            }
+            try {
+              & .\Rollback_Sam_Att.ps1 -SamAttRoot $mockRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -SnapshotDir $snapDir -SkipServiceRestart | Out-Null
+              throw "Rollback_Sam_Att.ps1 completed instead of failing with SNAPSHOT_FILE_HASH_MISMATCH"
+            } catch {
+              if ($_.Exception.Message -match '^SNAPSHOT_FILE_HASH_MISMATCH:') {
+                $hashTamperCaught = $true
+              } else {
+                throw "Unexpected exception in hash-mismatch test (expected SNAPSHOT_FILE_HASH_MISMATCH): $($_.Exception.Message)"
+              }
+            }
+          } finally {
+            [System.IO.File]::WriteAllBytes($snapServerPath, $origServerBytes)
+          }
+          if (-not $hashTamperCaught) { throw "Rollback_Sam_Att.ps1 must fail with SNAPSHOT_FILE_HASH_MISMATCH when snapshot file byte is modified with exact same length!" }
+          if (-not (Test-Path -LiteralPath $appCanaryPath -PathType Leaf) -or
+              ((Get-FileHash -LiteralPath (Join-Path $mockApp "server.ts") -Algorithm SHA256).Hash -ne $preMockAppServerHash) -or
+              ((Get-FileHash -LiteralPath (Join-Path $mockCfg ".env") -Algorithm SHA256).Hash -ne $preMockCfgEnvHash) -or
+              (Test-Path -LiteralPath (Join-Path $testDeploy "lifecycle.lock"))) {
+            throw "Hash-mismatch rejection must abort BEFORE acquiring lock, stopping service, or restoring files!"
+          }
+          Remove-Item -LiteralPath $appCanaryPath -Force
+          & .\Rollback_Sam_Att.ps1 -SamAttRoot $mockRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -SnapshotDir $snapDir -DryRun
+          if ($LASTEXITCODE -ne 0) { throw "Rollback_Sam_Att.ps1 -DryRun failed after restoring original bytes in hash-mismatch test" }
 
           # (B) Missing snapshot file listed in manifest must fail closed
           $nestedSnapFile = Join-Path $snapDir "AppSnapshot\nested_dir\sub folder\nested-item.ts"
           Remove-Item -LiteralPath $nestedSnapFile -Force
           $missingFailed = $false
           try {
-            & .\Rollback_Sam_Att.ps1 -SamAttRoot $mockRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -SnapshotDir $snapDir -DryRun
-            if ($LASTEXITCODE -ne 0) { $missingFailed = $true }
+            & .\Rollback_Sam_Att.ps1 -SamAttRoot $mockRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -SnapshotDir $snapDir -DryRun | Out-Null
+            throw "Rollback_Sam_Att.ps1 completed instead of failing with SNAPSHOT_FILE_MISSING"
           } catch {
-            if ($_.Exception.Message -match "SNAPSHOT_FILE_MISSING") { $missingFailed = $true }
+            if ($_.Exception.Message -match '^SNAPSHOT_FILE_MISSING:') {
+              $missingFailed = $true
+            } else {
+              throw "Unexpected exception in missing-file test (expected SNAPSHOT_FILE_MISSING): $($_.Exception.Message)"
+            }
           }
           if (-not $missingFailed) { throw "Rollback_Sam_Att.ps1 must fail with SNAPSHOT_FILE_MISSING when a manifest file is missing!" }
 
@@ -554,10 +618,14 @@ jobs:
           Set-Content -LiteralPath "$manifestFile.sha256" -Value $newManifestHash -Encoding ASCII
           $traversalFailed = $false
           try {
-            & .\Rollback_Sam_Att.ps1 -SamAttRoot $mockRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -SnapshotDir $snapDir -DryRun
-            if ($LASTEXITCODE -ne 0) { $traversalFailed = $true }
+            & .\Rollback_Sam_Att.ps1 -SamAttRoot $mockRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -SnapshotDir $snapDir -DryRun | Out-Null
+            throw "Rollback_Sam_Att.ps1 completed instead of failing with SNAPSHOT_PATH_TRAVERSAL_REJECTED"
           } catch {
-            if ($_.Exception.Message -match "SNAPSHOT_PATH_TRAVERSAL_REJECTED") { $traversalFailed = $true }
+            if ($_.Exception.Message -match '^SNAPSHOT_PATH_TRAVERSAL_REJECTED:') {
+              $traversalFailed = $true
+            } else {
+              throw "Unexpected exception in path-traversal test (expected SNAPSHOT_PATH_TRAVERSAL_REJECTED): $($_.Exception.Message)"
+            }
           }
           if (-not $traversalFailed) { throw "Rollback_Sam_Att.ps1 must fail with SNAPSHOT_PATH_TRAVERSAL_REJECTED on path traversal!" }
 

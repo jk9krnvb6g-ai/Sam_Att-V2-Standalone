@@ -2,6 +2,21 @@
 
 ---
 
+## [v2.1.4 — HOTFIX #13 — ROLLBACK INTEGRITY CI REGRESSION] — 2026-12-03
+
+### 1. Root Cause Investigation
+- **สาเหตุที่ CI ล้มเหลว (`Rollback_Sam_Att.ps1 must fail with SNAPSHOT_FILE_HASH_MISMATCH`):** `scripts/ReleaseIdentity.ps1` (`Test-SamAttSnapshotDirectorySafety`) ตรวจสอบขนาดไฟล์ (`sizeBytes` -> `SNAPSHOT_FILE_SIZE_MISMATCH`) **ก่อน** ตรวจสอบค่า Hash (`sha256` -> `SNAPSHOT_FILE_HASH_MISMATCH`) ตามลำดับ Fail-Closed ที่ถูกต้อง
+- ชุดทดสอบเดิมใน `.github/workflows/ci.yml` แก้ไฟล์ `AppSnapshot\server.ts` ด้วย `Set-Content -Value "// tampered content"` ซึ่งทำให้ความยาวไบต์ของไฟล์เปลี่ยนไปด้วย ระบบจึงโยน `SNAPSHOT_FILE_SIZE_MISMATCH` ก่อนถึงขั้นตรวจ SHA-256 และบล็อก `catch` ใน CI ยอมรับเฉพาะ `SNAPSHOT_FILE_HASH_MISMATCH`
+
+### 2. Narrow CI Test Fix (Zero Changes to Production Integrity Verification)
+- **ไม่มีการแก้ไขหรือลดทอน Logic ตรวจสอบความปลอดภัยของสคริปต์ Production (`scripts/ReleaseIdentity.ps1`, `Rollback_Sam_Att.ps1`):** คงการตรวจทั้งขนาดไฟล์และ SHA-256 แบบ Fail-Closed ไว้ครบถ้วน
+- **แยกการทดสอบไฟล์ปลอมแปลงออกเป็น 2 กรณีอิสระใน `.github/workflows/ci.yml`:**
+  1. **กรณีขนาดไฟล์ไม่ตรง (`(A1)`):** ใช้ `[System.IO.File]::ReadAllBytes` / `WriteAllBytes` เพิ่มความยาวไฟล์ 1 ไบต์ และตรวจรับเฉพาะ `SNAPSHOT_FILE_SIZE_MISMATCH`
+  2. **กรณี SHA-256 ไม่ตรงโดยคงขนาดไฟล์เท่าเดิม (`(A2)`):** แก้ 1 ไบต์ (`-bxor 0x01`) โดยรักษาความยาวไบต์เท่าเดิมทุกประการ และตรวจรับเฉพาะ `SNAPSHOT_FILE_HASH_MISMATCH`
+- **รักษาสภาพและการคืนค่า:** คืนค่าไบต์ต้นฉบับใน `finally` หลังแต่ละกรณี, ตรวจสอบการ Abort ก่อน Lock / หยุด Service / กู้คืนไฟล์ (`pre_stop_canary.txt`, `Config\.env`, `lifecycle.lock`) และยืนยันว่า `Rollback_Sam_Att.ps1 -DryRun` ผ่านบน Snapshot ปกติหลังคืนค่าแล้ว
+
+---
+
 ## [v2.1.3 — HOTFIX #12 — BACKUP RELEASE IDENTITY & LAST KNOWN GOOD COMPATIBILITY] — 2026-12-03
 
 ### 1. Root Cause Analysis (Production Bugs A & B)

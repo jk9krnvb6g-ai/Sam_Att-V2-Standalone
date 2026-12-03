@@ -711,8 +711,13 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
         ciYaml.includes('Write-SamAttAtomicUtf8File') &&
         ciYaml.includes('SIMULATED_ATOMIC_REPLACE_FAILURE') &&
         ciYaml.includes('cmd.exe /d /c') &&
-        ciYaml.includes('External Tools\\Check_Sam_Att.bat'),
-      '.github/workflows/ci.yml must parse new scripts and run full HOTFIX #12 + Final Completion (CMD.exe BAT & PS 5.1 atomic replacement) Windows regression tests'
+        ciYaml.includes('External Tools\\Check_Sam_Att.bat') &&
+        ciYaml.includes('SNAPSHOT_FILE_SIZE_MISMATCH') &&
+        ciYaml.includes('SNAPSHOT_FILE_HASH_MISMATCH') &&
+        ciYaml.includes('[System.IO.File]::ReadAllBytes') &&
+        ciYaml.includes('[System.IO.File]::WriteAllBytes') &&
+        ciYaml.includes('pre_stop_canary.txt'),
+      '.github/workflows/ci.yml must parse new scripts and run full HOTFIX #12 + Final Completion + HOTFIX #13 split size/hash rollback integrity Windows regression tests'
     );
   });
 });
