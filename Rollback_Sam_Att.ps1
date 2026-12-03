@@ -79,99 +79,75 @@ function Get-FileSha256OrNull {
     return $null
 }
 
+$releaseIdentityModule = Join-Path $PSScriptRoot "scripts\ReleaseIdentity.ps1"
+if (-not (Test-Path -LiteralPath $releaseIdentityModule -PathType Leaf)) {
+    $releaseIdentityModule = Join-Path $AppDir "scripts\ReleaseIdentity.ps1"
+}
+if (-not (Test-Path -LiteralPath $releaseIdentityModule -PathType Leaf)) {
+    throw "RELEASE_IDENTITY_HELPER_MISSING: Could not find scripts\ReleaseIdentity.ps1"
+}
+. $releaseIdentityModule
+
 function Test-SnapshotIntegrityBeforeStop {
-    param([string]$TargetSnapshotDir)
+    param(
+        [string]$TargetSnapshotDir,
+        [string]$LkgMetadataPath = ""
+    )
 
-    if (-not (Test-Path $TargetSnapshotDir)) {
-        throw "SNAPSHOT_NOT_FOUND: Snapshot directory $TargetSnapshotDir does not exist."
-    }
-    Assert-NoReparsePoint -TargetPath $TargetSnapshotDir
     $appSnapDir = Join-Path $TargetSnapshotDir "AppSnapshot"
-    $manifestPath = Join-Path $TargetSnapshotDir "backup-manifest.json"
-    $manifestShaFile = "$manifestPath.sha256"
-
-    if (-not (Test-Path $appSnapDir)) {
-        throw "INVALID_SNAPSHOT: Missing AppSnapshot directory in $TargetSnapshotDir"
+    $snapRes = Test-SamAttSnapshotDirectorySafety -SnapshotDir $TargetSnapshotDir -VerifyFileHashes
+    $canonicalAppSnapDir = [System.IO.Path]::GetFullPath((Get-Item -LiteralPath $appSnapDir -Force).FullName).TrimEnd('\', '/')
+    if ($canonicalAppSnapDir -ne $snapRes.appSnapDir) {
+        throw "SNAPSHOT_PATH_TRAVERSAL_REJECTED: Canonical AppSnapshot path mismatch ('$canonicalAppSnapDir' vs '$($snapRes.appSnapDir)')."
     }
-    Assert-NoReparsePoint -TargetPath $appSnapDir
-    if (-not (Test-Path $manifestPath)) {
-        throw "INVALID_SNAPSHOT_MANIFEST: Missing backup-manifest.json in $TargetSnapshotDir"
-    }
-    Assert-NoReparsePoint -TargetPath $manifestPath
-    if (-not (Test-Path $manifestShaFile)) {
-        throw "INVALID_SNAPSHOT_CHECKSUM: Missing backup-manifest.json.sha256 in $TargetSnapshotDir"
+    if ($snapRes.verifiedFiles -le 0) {
+        throw "SNAPSHOT_FILE_HASH_MISMATCH: Snapshot verified file count was zero."
     }
 
-    $expectedManifestHash = (Get-Content $manifestShaFile -Raw).Trim()
-    $actualManifestHash = (Get-FileHash -Path $manifestPath -Algorithm SHA256).Hash
-    if ($expectedManifestHash -ne $actualManifestHash) {
-        throw "SNAPSHOT_MANIFEST_CHECKSUM_MISMATCH: Snapshot manifest hash mismatch (expected $expectedManifestHash, got $actualManifestHash)."
-    }
-
-    $manifest = Get-Content $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
-
-    $canonicalAppSnapRoot = [System.IO.Path]::GetFullPath((Get-Item -LiteralPath $appSnapDir -Force).FullName).TrimEnd('\', '/')
-    $canonicalRootPrefix  = $canonicalAppSnapRoot + [System.IO.Path]::DirectorySeparatorChar
-
-    # Verify core required files exist in snapshot
-    $coreRequired = @("package.json", "server.ts")
-    foreach ($reqRel in $coreRequired) {
-        $fullReq = Join-Path $canonicalAppSnapRoot ($reqRel.Replace('/', '\'))
-        if (-not (Test-Path -LiteralPath $fullReq)) {
-            throw "SNAPSHOT_INCOMPLETE: Missing required core file '$reqRel' in $canonicalAppSnapRoot"
+    if (-not [string]::IsNullOrWhiteSpace($LkgMetadataPath) -and (Test-Path -LiteralPath $LkgMetadataPath -PathType Leaf)) {
+        Test-SamAttPathNoReparsePoint -TargetPath $LkgMetadataPath
+        $lkgShaFile = "$LkgMetadataPath.sha256"
+        if (Test-Path -LiteralPath $lkgShaFile -PathType Leaf) {
+            $expLkgSha = Read-SamAttSha256SidecarValue -SidecarPath $lkgShaFile
+            $actLkgSha = (Get-FileHash -LiteralPath $LkgMetadataPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ([string]::IsNullOrWhiteSpace($expLkgSha) -or ($expLkgSha -ne $actLkgSha)) {
+                throw "LKG_CHECKSUM_MISMATCH: last_known_good.json checksum mismatch (expected '$expLkgSha', got '$actLkgSha')."
+            }
         }
-    }
-
-    if ($null -eq $manifest.files -or $manifest.files.Count -eq 0) {
-        throw "SNAPSHOT_MANIFEST_FILES_EMPTY: backup-manifest.json does not contain a valid 'files' SHA-256 manifest array."
-    }
-
-    if ($manifest.requiredFilesCount -and ($manifest.files.Count -ne [int]$manifest.requiredFilesCount)) {
-        throw "SNAPSHOT_FILE_COUNT_MISMATCH: Manifest declares requiredFilesCount=$($manifest.requiredFilesCount) but lists $($manifest.files.Count) files."
-    }
-
-    $verifiedCount = 0
-    foreach ($entry in $manifest.files) {
-        $rel = [string]$entry.relativePath
-        $expectedSha = [string]$entry.sha256
-        if ([string]::IsNullOrWhiteSpace($rel) -or [string]::IsNullOrWhiteSpace($expectedSha)) {
-            throw "SNAPSHOT_MANIFEST_CORRUPT_ENTRY: File entry in backup-manifest.json is missing relativePath or sha256."
+        $lkgObj = Get-Content -LiteralPath $LkgMetadataPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $lkgCommitCheck = Resolve-SamAttMetadataCommitIdentity -MetadataObject $lkgObj -ContextName "last_known_good.json"
+        if (-not $lkgCommitCheck.ok) {
+            throw "$($lkgCommitCheck.errorCode): $($lkgCommitCheck.message)"
         }
-        $normalizedRel = $rel.Replace('\', '/')
-        if ([System.IO.Path]::IsPathRooted($rel) -or
-            $normalizedRel.StartsWith("/") -or
-            $normalizedRel.Contains(":") -or
-            ($normalizedRel -split '/' | Where-Object { $_ -eq ".." -or $_ -eq "." -or $_ -eq "" })) {
-            throw "SNAPSHOT_PATH_TRAVERSAL_REJECTED: Manifest entry relativePath '$rel' is invalid, rooted, or contains path traversal."
+        $lkgManifestSha = Get-SamAttObjectPropertyString -Object $lkgObj -PropertyName "manifestSha256"
+        if (-not [string]::IsNullOrWhiteSpace($lkgManifestSha) -and (-not $lkgManifestSha.Trim().Equals($snapRes.manifestSha256, [System.StringComparison]::OrdinalIgnoreCase))) {
+            throw "LKG_MANIFEST_SHA256_MISMATCH: last_known_good.json manifestSha256 '$lkgManifestSha' does not match snapshot manifest '$($snapRes.manifestSha256)'."
         }
-        $candidatePath = [System.IO.Path]::GetFullPath((Join-Path $canonicalAppSnapRoot ($normalizedRel.Replace('/', '\'))))
-        if (-not $candidatePath.StartsWith($canonicalRootPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
-            throw "SNAPSHOT_PATH_TRAVERSAL_REJECTED: Manifest entry '$rel' resolves outside AppSnapshot ('$candidatePath')."
+        if (-not (Compare-SamAttCommitSha -CommitA $lkgCommitCheck.commitSha -CommitB $snapRes.commitSha)) {
+            throw "LKG_SNAPSHOT_COMMIT_MISMATCH: last_known_good.json commit '$($lkgCommitCheck.commitSha)' does not match snapshot commit '$($snapRes.commitSha)'."
         }
-        if (-not (Test-Path -LiteralPath $candidatePath -PathType Leaf)) {
-            throw "SNAPSHOT_FILE_MISSING: Required file '$rel' listed in manifest is missing from $canonicalAppSnapRoot."
-        }
-        $actualSha = (Get-FileHash -LiteralPath $candidatePath -Algorithm SHA256).Hash
-        if (-not $actualSha.Equals($expectedSha, [System.StringComparison]::OrdinalIgnoreCase)) {
-            throw "SNAPSHOT_FILE_HASH_MISMATCH: File '$rel' failed SHA-256 verification (expected $expectedSha, got $actualSha)."
-        }
-        $verifiedCount++
     }
 
     return @{
-        manifest      = $manifest
-        appSnapDir    = $canonicalAppSnapRoot
-        verifiedFiles = $verifiedCount
+        manifest      = $snapRes.manifest
+        appSnapDir    = $snapRes.appSnapDir
+        verifiedFiles = $snapRes.verifiedFiles
+        commitSha     = $snapRes.commitSha
+        version       = $snapRes.version
+        releaseId     = $snapRes.releaseId
     }
 }
 
 # Resolve target snapshot directory
+$selectedLkgPath = ""
 if ([string]::IsNullOrWhiteSpace($SnapshotDir)) {
     $lkgPath = Join-Path $BackupRootDir "last_known_good.json"
-    if ($UseLastKnownGood -and (Test-Path $lkgPath)) {
-        $lkg = Get-Content $lkgPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($lkg.snapshotDir -and (Test-Path $lkg.snapshotDir)) {
-            $SnapshotDir = [string]$lkg.snapshotDir
+    if ($UseLastKnownGood -and (Test-Path -LiteralPath $lkgPath -PathType Leaf)) {
+        $lkg = Get-Content -LiteralPath $lkgPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $lkgSnapDir = Get-SamAttObjectPropertyString -Object $lkg -PropertyName "snapshotDir"
+        if (-not [string]::IsNullOrWhiteSpace($lkgSnapDir) -and (Test-Path -LiteralPath $lkgSnapDir -PathType Container)) {
+            $SnapshotDir = $lkgSnapDir
+            $selectedLkgPath = $lkgPath
         }
     }
     if ([string]::IsNullOrWhiteSpace($SnapshotDir)) {
@@ -187,9 +163,11 @@ if ([string]::IsNullOrWhiteSpace($SnapshotDir)) {
 }
 
 # Verify snapshot integrity BEFORE acquiring lock or stopping service in DryRun, and before stopping service in real run
-$verifiedSnapshot = Test-SnapshotIntegrityBeforeStop -TargetSnapshotDir $SnapshotDir
+$verifiedSnapshot = Test-SnapshotIntegrityBeforeStop -TargetSnapshotDir $SnapshotDir -LkgMetadataPath $selectedLkgPath
 $manifest = $verifiedSnapshot.manifest
 $appSnapDir = $verifiedSnapshot.appSnapDir
+$snapCommit = [string]$verifiedSnapshot.commitSha
+$snapVersion = if (-not [string]::IsNullOrWhiteSpace($verifiedSnapshot.version)) { [string]$verifiedSnapshot.version } else { Get-SamAttObjectPropertyString -Object $manifest -PropertyName "version" }
 
 if ($RequireApprovedRelease) {
     if (-not (Test-Path -LiteralPath $ApprovedReleasesPath)) {
@@ -197,15 +175,18 @@ if ($RequireApprovedRelease) {
     }
     Assert-NoReparsePoint -TargetPath $ApprovedReleasesPath
     $pol = Get-Content -LiteralPath $ApprovedReleasesPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    $snapCommit = ([string]$manifest.commitHash).Trim().ToLowerInvariant()
-    $matchedRel = @($pol.approvedReleases) | Where-Object { ([string]$_.commitSha).Trim().ToLowerInvariant() -eq $snapCommit -and $_.rollbackAllowed -eq $true } | Select-Object -First 1
+    $matchedRel = @($pol.approvedReleases) | Where-Object {
+        $entrySha = Get-SamAttObjectPropertyString -Object $_ -PropertyName "commitSha"
+        $rbProp   = $_.PSObject.Properties["rollbackAllowed"]
+        (Compare-SamAttCommitSha -CommitA $entrySha -CommitB $snapCommit) -and ($null -ne $rbProp) -and ([bool]$rbProp.Value -eq $true)
+    } | Select-Object -First 1
     if ($null -eq $matchedRel) {
         throw "ROLLBACK_NOT_APPROVED: Snapshot commit '$snapCommit' is not marked rollbackAllowed=true in '$ApprovedReleasesPath'."
     }
 }
 
 if ($isDryRunMode) {
-    Write-Host "[DRY-RUN] Verified snapshot integrity ($($verifiedSnapshot.verifiedFiles) files SHA-256 matched) for $SnapshotDir (Version=$($manifest.version), Commit=$($manifest.commitHash)). Would restore to $AppDir without modifying Config\.env, Certs, or MySQL database." -ForegroundColor Yellow
+    Write-Host "[DRY-RUN] Verified snapshot integrity ($($verifiedSnapshot.verifiedFiles) files SHA-256 matched) for $SnapshotDir (Version=$snapVersion, Commit=$snapCommit). Would restore to $AppDir without modifying Config\.env, Certs, or MySQL database." -ForegroundColor Yellow
     exit 0
 }
 
@@ -233,7 +214,7 @@ try {
     Write-Host "=================================================================" -ForegroundColor Yellow
     Write-Host " Sam_Att V2 Standalone - Application-Only Rollback" -ForegroundColor Yellow
     Write-Host " Snapshot : $SnapshotDir" -ForegroundColor Yellow
-    Write-Host " Version  : $($manifest.version) (Commit: $($manifest.commitHash))" -ForegroundColor Yellow
+    Write-Host " Version  : $snapVersion (Commit: $snapCommit)" -ForegroundColor Yellow
     Write-Host " Verified : $($verifiedSnapshot.verifiedFiles) files passed SHA-256 integrity check" -ForegroundColor Green
     Write-Host "=================================================================" -ForegroundColor Yellow
 
@@ -306,8 +287,8 @@ try {
             ServiceName = $ServiceName
             AppDir      = $AppDir
         }
-        if ($manifest.version) { $hcParams["ExpectedVersion"] = [string]$manifest.version }
-        if ($manifest.commitHash -and $manifest.commitHash -ne "unknown") { $hcParams["ExpectedCommit"] = [string]$manifest.commitHash }
+        if (-not [string]::IsNullOrWhiteSpace($snapVersion)) { $hcParams["ExpectedVersion"] = $snapVersion }
+        if (Test-SamAttValidCommitHex -Value $snapCommit) { $hcParams["ExpectedCommit"] = $snapCommit }
         & $healthScript @hcParams
         if ($LASTEXITCODE -ne 0) {
             throw "ROLLBACK_HEALTHCHECK_FAILED: Health check failed after restoring snapshot $SnapshotDir"

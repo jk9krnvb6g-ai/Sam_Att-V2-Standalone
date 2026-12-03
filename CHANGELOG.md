@@ -2,6 +2,27 @@
 
 ---
 
+## [v2.1.3 — HOTFIX #12 — BACKUP RELEASE IDENTITY & LAST KNOWN GOOD COMPATIBILITY] — 2026-12-03
+
+### 1. Root Cause Analysis (Production Bugs A & B)
+- **BUG A (Incorrect Backup Commit Metadata):** `Backup_Sam_Att.ps1` เดิมอ่านค่า `.git HEAD` ก่อน `release-manifest.json` ทำให้เครื่อง Production ที่มี `.git HEAD` ค้างอยู่รุ่นเก่า (`1beb26d623e6db3bb78c51be22b4eed179eb7b0c`) บันทึก Commit ผิดลงใน `backup-manifest.json` และ `last_known_good.json` ทั้งที่ไฟล์ `AppSnapshot\release-manifest.json` และไฟล์ทั้ง 271 ไฟล์ใน Snapshot เป็นเวอร์ชันจริงที่ถูกต้อง (`47d25d09755d508c5165796bdcc4493d18414dd5`)
+- **BUG B (Last Known Good Schema Mismatch under StrictMode):** `Backup_Sam_Att.ps1` เดิมเขียนเฉพาะคีย์ `commitHash` แต่ `Check_Sam_Att.ps1` (ที่เปิด `Set-StrictMode -Version Latest`) อ่าน `$lkgObj.commitSha` ทำให้เกิด Error `UNREADABLE` และยังคืนค่า readiness PASS แม้การตรวจ Backup/Identity ล้มเหลว
+
+### 2. Authoritative Release Identity & Canonical Metadata Fixes
+- **โมดูลกลาง `scripts/ReleaseIdentity.ps1` (Read-Only, StrictMode-Safe, 7-bit ASCII):**
+  - จัดลำดับความน่าเชื่อถือให้ `release-manifest.json` เป็น Authoritative Source สำหรับ Production (`PRODUCTION_ARTIFACT`) โดยไม่ยอมให้ `.git HEAD` ที่ล้าสมัยมาทับค่า และ Fail-Closed ทันที (`INVALID_RELEASE_MANIFEST` / `RELEASE_IDENTITY_UNESTABLISHED`) หาก Identity เสียหายหรือไม่ชัดเจน โดยยังคงรองรับ Dev Git Worktree (`DEV_CLEAN_GIT_WORKTREE` / `DEV_DIRTY_GIT_WORKTREE`) เมื่อไม่มี `release-manifest.json`
+  - กำหนด Canonical Schema v2 (`schemaVersion = 2`, `commitSha` + `commitHash` ตรงกัน และ `last_known_good.json.sha256`) พร้อมรองรับไฟล์ Legacy `commitHash`-only / `commitSha`-only และปฏิเสธทันทีเมื่อ `commitHash != commitSha` (`CONFLICTING_COMMIT_METADATA`)
+- **ปรับปรุง `Backup_Sam_Att.ps1`, `Check_Sam_Att.ps1`, `Rollback_Sam_Att.ps1`, `Install_Sam_Att.ps1`, `HealthCheck_Sam_Att.ps1`, `Update_Sam_Att.ps1`:**
+  - `Check_Sam_Att.ps1` ตรวจสอบ Backup, Checksum (`backup-manifest.json.sha256` & `last_known_good.json.sha256`), Embedded Manifest และ `approved-releases.json` (`rollbackAllowed = true`) และไม่อนุญาตให้รายงาน `[PASS]` หากเกิดความล้มเหลววิกฤต
+  - `Rollback_Sam_Att.ps1` ปฏิเสธ `SNAPSHOT_IDENTITY_MISMATCH`, `CONFLICTING_COMMIT_METADATA`, `LKG_SNAPSHOT_COMMIT_MISMATCH` และ `SNAPSHOT_EMBEDDED_MANIFEST_MISSING` ในขั้นตอน Pre-Stop ก่อนหยุดบริการ `SamAttV2Standalone`
+
+### 3. Safe Administrator-Only Backup Metadata Reconciliation (`Reconcile_BackupMetadata_Sam_Att.ps1`)
+- เพิ่มยูทิลิตี้ `Reconcile_BackupMetadata_Sam_Att.ps1` และ `PowerShell\Reconcile_BackupMetadata_Sam_Att.ps1` ที่ทำงานแบบ **DryRun เป็นค่าเริ่มต้น**
+- ก่อนปรับเทียบ Metadata ต้องผ่านการตรวจ: Checksum ของ Manifest เดิม, SHA-256 + ขนาดของทุกไฟล์ใน `AppSnapshot`, ไม่มีไฟล์แปลกปลอม (`VerifyExactFileSet`), `AppSnapshot\release-manifest.json`, `approved-releases.json` (`rollbackAllowed = true`) และหลักฐานการ Deploy อิสระ (`INDEPENDENT_EVIDENCE_REQUIRED` / `INDEPENDENT_EVIDENCE_CONFLICT`)
+- โหมด `-Apply` บังคับสิทธิ์ OS Administrator และ Token ยืนยัน `-ConfirmReconciliation "RECONCILE_BACKUP_METADATA"` สำรอง Metadata เดิมไว้นอก `AppSnapshot` (`reconciliation_originals_*`), อัปเดตแบบ Atomic พร้อม `.sha256`, บันทึก Audit Log ลงใน `backup_reconciliation_audit.log` และไม่แตะต้อง Payload ใน `AppSnapshot`, Windows Service หรือฐานข้อมูล MySQL
+
+---
+
 ## [v2.1.2 — HOTFIX #11 — CI APPROVED RELEASE TEST FIXTURE] — 2026-12-02
 
 ### 1. Root Cause Analysis (`UNAPPROVED_TARGET_COMMIT` at `Update_Sam_Att.ps1:145`)

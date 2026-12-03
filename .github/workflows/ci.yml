@@ -80,12 +80,14 @@ jobs:
             "HealthCheck_Sam_Att.ps1",
             "Backup_Sam_Att.ps1",
             "Rollback_Sam_Att.ps1",
+            "Reconcile_BackupMetadata_Sam_Att.ps1",
             "Uninstall_Sam_Att.ps1",
             "PowerShell\Install_Sam_Att.ps1",
             "PowerShell\Update_Sam_Att.ps1",
             "PowerShell\Deploy_Sam_Att.ps1",
             "PowerShell\Rollback_Sam_Att.ps1",
             "PowerShell\Backup_Sam_Att.ps1",
+            "PowerShell\Reconcile_BackupMetadata_Sam_Att.ps1",
             "PowerShell\Check_Sam_Att.ps1",
             "PowerShell\Restart_Sam_Att.ps1",
             "PowerShell\HealthCheck_Sam_Att.ps1",
@@ -94,6 +96,7 @@ jobs:
             "deployment\Deploy_Sam_Att.ps1",
             "scripts\LifecycleLock.ps1",
             "scripts\BootstrapRuntime.ps1",
+            "scripts\ReleaseIdentity.ps1",
             "scripts\Stage_Build_Sam_Att.ps1",
             "scripts\UpdateWorker.ps1",
             "scripts\Register_UpdateWorker.ps1",
@@ -484,10 +487,25 @@ jobs:
           Set-Content -Path (Join-Path $mockNested "nested-item.ts") -Value "export const nestedOk = true;" -Encoding UTF8
           Set-Content -Path (Join-Path $mockCfg ".env") -Value 'SAM_ATT_DB_PASSWORD="My#Complex$Pass&Word 123"' -Encoding UTF8
 
+          # Fail closed when neither release-manifest.json nor .git exists
+          $unestablishedBlocked = $false
+          try {
+            & .\Backup_Sam_Att.ps1 -SamAttRoot $mockRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -Json | Out-Null
+          } catch {
+            if ($_.Exception.Message -match "RELEASE_IDENTITY_UNESTABLISHED") { $unestablishedBlocked = $true }
+          }
+          if (-not $unestablishedBlocked) { throw "Backup_Sam_Att.ps1 must fail closed with RELEASE_IDENTITY_UNESTABLISHED when neither release-manifest.json nor .git exists!" }
+
+          $mockProdCommit = "47d25d09755d508c5165796bdcc4493d18414dd5"
+          [System.IO.File]::WriteAllText((Join-Path $mockApp "release-manifest.json"), ('{"serviceName":"Sam_Att V2 Standalone","version":"2.0.0","releaseId":"v2.0.0-47d25d09","commitSha":"' + $mockProdCommit + '"}' + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+
           $backupJson = & .\Backup_Sam_Att.ps1 -SamAttRoot $mockRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -Json
           if ($LASTEXITCODE -ne 0) { throw "Backup_Sam_Att.ps1 failed on Windows runner" }
           $manifest = $backupJson | ConvertFrom-Json
           $snapDir = Join-Path $testBackup $manifest.snapshotName
+          if ($manifest.commitSha -ne $mockProdCommit -or $manifest.commitHash -ne $mockProdCommit -or [int]$manifest.schemaVersion -ne 2) {
+            throw "Backup_Sam_Att.ps1 must emit canonical v2 commitSha and commitHash matching release-manifest.json"
+          }
 
           # Verify manifest relativePaths are clean (no 8.3 truncation like 'hot/package.json')
           $relPaths = @($manifest.files | ForEach-Object { [string]$_.relativePath })
@@ -543,8 +561,267 @@ jobs:
           }
           if (-not $traversalFailed) { throw "Rollback_Sam_Att.ps1 must fail with SNAPSHOT_PATH_TRAVERSAL_REJECTED on path traversal!" }
 
+          # 4. HOTFIX #12: Authoritative Backup Release Identity, Last Known Good Compatibility & Safe Reconciliation
+          $hf12Root      = Join-Path $testRoot "HF12Prod"
+          $hf12App       = Join-Path $hf12Root "App"
+          $hf12Cfg       = Join-Path $hf12Root "Config"
+          $hf12Backup    = Join-Path $hf12Root "Backups"
+          $hf12Deploy    = Join-Path $hf12Root "Deployments"
+          $hf12DecoySvc  = Join-Path $testRoot "ProcurementStandalone"
+          New-Item -ItemType Directory -Path $hf12App, $hf12Cfg, $hf12Backup, $hf12Deploy, $hf12DecoySvc -Force | Out-Null
+          Copy-Item -Path "package.json", "server.ts" -Destination $hf12App -Force
+          Set-Content -LiteralPath (Join-Path $hf12Cfg ".env") -Value 'SAM_ATT_DB_PASSWORD="HF12#Secret$2026"' -Encoding ASCII
+          $decoyMarkerPath = Join-Path $hf12DecoySvc "decoy_marker.txt"
+          [System.IO.File]::WriteAllText($decoyMarkerPath, "DO_NOT_TOUCH_PROCUREMENT`r`n", [System.Text.UTF8Encoding]::new($false))
+          $decoyPreHash = (Get-FileHash -LiteralPath $decoyMarkerPath -Algorithm SHA256).Hash
+
+          # Create a real stale .git repo in $hf12App
+          git -C $hf12App init | Out-Null
+          git -C $hf12App config user.email "ci@samchuk.local"
+          git -C $hf12App config user.name "CI Runner"
+          git -C $hf12App add package.json server.ts | Out-Null
+          git -C $hf12App commit -m "stale git baseline" | Out-Null
+          $staleGitCommit = (git -C $hf12App rev-parse HEAD).Trim().ToLowerInvariant()
+          $authoritativeCommit = "47d25d09755d508c5165796bdcc4493d18414dd5"
+          $authoritativeRelId  = "rel-hf12-prev"
+
+          $hf12PolicyPath = Join-Path $hf12Deploy "approved-releases.json"
+          $hf12PolicyObj = [ordered]@{
+            schemaVersion     = 1
+            autoUpdate        = $false
+            allowedRepository = "jk9krnvb6g-ai/Sam_Att-V2-Standalone"
+            allowedBranch     = "main"
+            updatedAt         = "2026-12-03T00:00:00.000Z"
+            approvedReleases  = @(
+              [ordered]@{
+                id               = $authoritativeRelId
+                version          = "2.0.0"
+                releaseTag       = "v2.0.0-hf12"
+                commitSha        = $authoritativeCommit
+                artifactSha256   = ("d" * 64)
+                minSchemaVersion = "006"
+                publishedAt      = "2026-12-01T00:00:00.000Z"
+                provenance       = "github-actions:hf12"
+                notesThai        = "HF12 Approved Rollback Release"
+                rollbackAllowed  = $true
+              }
+            )
+          }
+          [System.IO.File]::WriteAllText($hf12PolicyPath, (($hf12PolicyObj | ConvertTo-Json -Depth 6) + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+
+          # Dev git worktree without release-manifest.json must classify DEV_CLEAN_GIT_WORKTREE vs DEV_DIRTY_GIT_WORKTREE
+          $devCleanJson = (& .\Check_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupDir $hf12Backup -DeploymentsDir $hf12Deploy -ApprovedReleasesPath $hf12PolicyPath -DiagnosticMode -DryRun -Json) | Out-String
+          if ($LASTEXITCODE -ne 0) { throw "Check_Sam_Att.ps1 failed on DEV_CLEAN_GIT_WORKTREE: $devCleanJson" }
+          $devCleanObj = $devCleanJson | ConvertFrom-Json
+          if ($devCleanObj.installClassification -ne "DEV_CLEAN_GIT_WORKTREE" -or $devCleanObj.currentCommit -ne $staleGitCommit) {
+            throw "Expected DEV_CLEAN_GIT_WORKTREE with commit $staleGitCommit, got: $devCleanJson"
+          }
+
+          Set-Content -LiteralPath (Join-Path $hf12App "untracked_dev_note.txt") -Value "dev" -Encoding ASCII
+          $devDirtyJson = (& .\Check_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupDir $hf12Backup -DeploymentsDir $hf12Deploy -ApprovedReleasesPath $hf12PolicyPath -DiagnosticMode -DryRun -Json) | Out-String
+          if ($LASTEXITCODE -ne 0) { throw "Check_Sam_Att.ps1 failed on DEV_DIRTY_GIT_WORKTREE: $devDirtyJson" }
+          $devDirtyObj = $devDirtyJson | ConvertFrom-Json
+          if ($devDirtyObj.installClassification -ne "DEV_DIRTY_GIT_WORKTREE") {
+            throw "Expected DEV_DIRTY_GIT_WORKTREE, got: $devDirtyJson"
+          }
+          Remove-Item -LiteralPath (Join-Path $hf12App "untracked_dev_note.txt") -Force
+
+          # Write authoritative release-manifest.json (BUG A: stale .git HEAD must NEVER override manifest!)
+          $appManifestPath = Join-Path $hf12App "release-manifest.json"
+          [System.IO.File]::WriteAllText($appManifestPath, ('{"serviceName":"Sam_Att V2 Standalone","version":"2.0.0","releaseId":"' + $authoritativeRelId + '","commitSha":"' + $authoritativeCommit + '"}' + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+
+          $hf12BackupOut = (& .\Backup_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupRootDir $hf12Backup -DeploymentsDir $hf12Deploy -Json) | Out-String
+          if ($LASTEXITCODE -ne 0) { throw "Backup_Sam_Att.ps1 failed on stale .git + release-manifest.json test: $hf12BackupOut" }
+          $hf12Man = $hf12BackupOut | ConvertFrom-Json
+          if ($hf12Man.commitSha -ne $authoritativeCommit -or $hf12Man.commitHash -ne $authoritativeCommit -or $hf12Man.installClassification -ne "PRODUCTION_ARTIFACT" -or $hf12Man.releaseIdentitySource -ne "release-manifest" -or $hf12Man.staleGitHeadIgnored -ne $true -or $hf12Man.gitHeadCommit -ne $staleGitCommit) {
+            throw "Backup_Sam_Att.ps1 did not enforce authoritative release-manifest.json over stale .git HEAD: $hf12BackupOut"
+          }
+          $hf12SnapDir = Join-Path $hf12Backup $hf12Man.snapshotName
+          $hf12LkgPath = Join-Path $hf12Backup "last_known_good.json"
+          if (-not (Test-Path -LiteralPath "$hf12LkgPath.sha256" -PathType Leaf)) {
+            throw "Backup_Sam_Att.ps1 must write last_known_good.json.sha256"
+          }
+
+          # BUG A fail-closed check: corrupt release-manifest.json even WITH .git present MUST fail closed
+          $savedAppManifest = [System.IO.File]::ReadAllText($appManifestPath, [System.Text.UTF8Encoding]::new($false))
+          [System.IO.File]::WriteAllText($appManifestPath, '{"version":"2.0.0","commitSha":"unknown"}', [System.Text.UTF8Encoding]::new($false))
+          $corruptAppManBlocked = $false
+          try {
+            & .\Backup_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupRootDir $hf12Backup -DeploymentsDir $hf12Deploy -Json | Out-Null
+          } catch {
+            if ($_.Exception.Message -match "INVALID_RELEASE_MANIFEST") { $corruptAppManBlocked = $true }
+          }
+          if (-not $corruptAppManBlocked) { throw "Backup_Sam_Att.ps1 must fail closed with INVALID_RELEASE_MANIFEST when release-manifest.json is invalid even if .git exists" }
+          & .\Check_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupDir $hf12Backup -DeploymentsDir $hf12Deploy -ApprovedReleasesPath $hf12PolicyPath -DiagnosticMode -DryRun | Out-Null
+          if ($LASTEXITCODE -eq 0) { throw "Check_Sam_Att.ps1 must fail non-zero when release-manifest.json is invalid!" }
+          [System.IO.File]::WriteAllText($appManifestPath, $savedAppManifest, [System.Text.UTF8Encoding]::new($false))
+
+          # BUG B: LKG schema compatibility (commitHash-only, commitSha-only, conflicting commitHash vs commitSha)
+          $origLkgText = [System.IO.File]::ReadAllText($hf12LkgPath, [System.Text.UTF8Encoding]::new($false))
+          $origLkgShaText = [System.IO.File]::ReadAllText("$hf12LkgPath.sha256", [System.Text.UTF8Encoding]::new($false))
+          $lkgBaseObj = $origLkgText | ConvertFrom-Json
+
+          # (B1) Legacy commitHash-only LKG (no .sha256 sidecar)
+          Remove-Item -LiteralPath "$hf12LkgPath.sha256" -Force
+          $legacyHashOnly = [ordered]@{ snapshotName = $lkgBaseObj.snapshotName; snapshotDir = $lkgBaseObj.snapshotDir; version = "2.0.0"; commitHash = $authoritativeCommit; updatedAt = $lkgBaseObj.updatedAt }
+          [System.IO.File]::WriteAllText($hf12LkgPath, ($legacyHashOnly | ConvertTo-Json -Depth 4), [System.Text.UTF8Encoding]::new($false))
+          $chkHashJson = (& .\Check_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupDir $hf12Backup -DeploymentsDir $hf12Deploy -ApprovedReleasesPath $hf12PolicyPath -DiagnosticMode -DryRun -Json) | Out-String
+          if ($LASTEXITCODE -ne 0) { throw "Check_Sam_Att.ps1 must accept legacy commitHash-only last_known_good.json: $chkHashJson" }
+          $chkHashObj = $chkHashJson | ConvertFrom-Json
+          if ($chkHashObj.lkgMetadataFormat -ne "commitHash-only" -or $chkHashObj.installClassification -ne "PRODUCTION_ARTIFACT") {
+            throw "Unexpected Check_Sam_Att classification/format for legacy commitHash-only LKG: $chkHashJson"
+          }
+          & .\Rollback_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupRootDir $hf12Backup -DeploymentsDir $hf12Deploy -UseLastKnownGood -RequireApprovedRelease -DryRun
+          if ($LASTEXITCODE -ne 0) { throw "Rollback_Sam_Att.ps1 must support legacy commitHash-only LKG" }
+
+          # (B2) commitSha-only LKG
+          $shaOnlyObj = [ordered]@{ snapshotName = $lkgBaseObj.snapshotName; snapshotDir = $lkgBaseObj.snapshotDir; version = "2.0.0"; commitSha = $authoritativeCommit; updatedAt = $lkgBaseObj.updatedAt }
+          [System.IO.File]::WriteAllText($hf12LkgPath, ($shaOnlyObj | ConvertTo-Json -Depth 4), [System.Text.UTF8Encoding]::new($false))
+          $chkShaJson = (& .\Check_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupDir $hf12Backup -DeploymentsDir $hf12Deploy -ApprovedReleasesPath $hf12PolicyPath -DiagnosticMode -DryRun -Json) | Out-String
+          if ($LASTEXITCODE -ne 0) { throw "Check_Sam_Att.ps1 must accept commitSha-only last_known_good.json: $chkShaJson" }
+          if ((($chkShaJson | ConvertFrom-Json).lkgMetadataFormat) -ne "commitSha-only") {
+            throw "Expected lkgMetadataFormat=commitSha-only: $chkShaJson"
+          }
+
+          # (B3) Conflicting commitHash vs commitSha MUST fail closed
+          $conflictObj = [ordered]@{ snapshotName = $lkgBaseObj.snapshotName; snapshotDir = $lkgBaseObj.snapshotDir; version = "2.0.0"; commitSha = $authoritativeCommit; commitHash = $staleGitCommit; updatedAt = $lkgBaseObj.updatedAt }
+          [System.IO.File]::WriteAllText($hf12LkgPath, ($conflictObj | ConvertTo-Json -Depth 4), [System.Text.UTF8Encoding]::new($false))
+          $conflictCheckJson = (& .\Check_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupDir $hf12Backup -DeploymentsDir $hf12Deploy -ApprovedReleasesPath $hf12PolicyPath -DiagnosticMode -DryRun -Json) | Out-String
+          if ($LASTEXITCODE -eq 0 -or (($conflictCheckJson | ConvertFrom-Json).backupValidationError -notmatch "CONFLICTING_COMMIT_METADATA")) {
+            throw "Check_Sam_Att.ps1 must fail closed with CONFLICTING_COMMIT_METADATA when commitSha != commitHash: $conflictCheckJson"
+          }
+          $conflictRbBlocked = $false
+          try {
+            & .\Rollback_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupRootDir $hf12Backup -DeploymentsDir $hf12Deploy -UseLastKnownGood -DryRun | Out-Null
+          } catch {
+            if ($_.Exception.Message -match "CONFLICTING_COMMIT_METADATA") { $conflictRbBlocked = $true }
+          }
+          if (-not $conflictRbBlocked) { throw "Rollback_Sam_Att.ps1 must reject conflicting LKG commitHash vs commitSha BEFORE stop" }
+
+          # Restore canonical LKG + .sha256 and test unapproved rollback policy
+          [System.IO.File]::WriteAllText($hf12LkgPath, $origLkgText, [System.Text.UTF8Encoding]::new($false))
+          [System.IO.File]::WriteAllText("$hf12LkgPath.sha256", $origLkgShaText, [System.Text.Encoding]::ASCII)
+          $unapprovedRbPol = Join-Path $hf12Deploy "approved-no-rollback.json"
+          $noRbObj = [ordered]@{ schemaVersion = 1; autoUpdate = $false; allowedRepository = "jk9krnvb6g-ai/Sam_Att-V2-Standalone"; allowedBranch = "main"; updatedAt = "2026-12-03T00:00:00.000Z"; approvedReleases = @([ordered]@{ id = $authoritativeRelId; version = "2.0.0"; releaseTag = "v2.0.0"; commitSha = $authoritativeCommit; artifactSha256 = ("d" * 64); minSchemaVersion = "006"; publishedAt = "2026-12-01T00:00:00.000Z"; provenance = "ci"; notesThai = "NoRB"; rollbackAllowed = $false }) }
+          [System.IO.File]::WriteAllText($unapprovedRbPol, ($noRbObj | ConvertTo-Json -Depth 6), [System.Text.UTF8Encoding]::new($false))
+          $noRbChkJson = (& .\Check_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupDir $hf12Backup -DeploymentsDir $hf12Deploy -ApprovedReleasesPath $unapprovedRbPol -DiagnosticMode -DryRun -Json) | Out-String
+          if ($LASTEXITCODE -eq 0 -or (($noRbChkJson | ConvertFrom-Json).backupValidationError -notmatch "ROLLBACK_NOT_APPROVED")) {
+            throw "Check_Sam_Att.ps1 must fail non-zero with ROLLBACK_NOT_APPROVED when backup commit rollbackAllowed=false: $noRbChkJson"
+          }
+
+          # Safe Backup Metadata Reconciliation (Exact production stale-git bug reproduction)
+          $hf12ManifestFile = Join-Path $hf12SnapDir "backup-manifest.json"
+          $bugManObj = [System.IO.File]::ReadAllText($hf12ManifestFile, [System.Text.UTF8Encoding]::new($false)) | ConvertFrom-Json
+          $bugManObj.commitSha  = $staleGitCommit
+          $bugManObj.commitHash = $staleGitCommit
+          [System.IO.File]::WriteAllText($hf12ManifestFile, (($bugManObj | ConvertTo-Json -Depth 6) + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+          $bugManSha = (Get-FileHash -LiteralPath $hf12ManifestFile -Algorithm SHA256).Hash.ToLowerInvariant()
+          [System.IO.File]::WriteAllText("$hf12ManifestFile.sha256", ($bugManSha + "`r`n"), [System.Text.Encoding]::ASCII)
+
+          $bugLkgObj = $origLkgText | ConvertFrom-Json
+          $bugLkgObj.commitSha = $staleGitCommit
+          $bugLkgObj.commitHash = $staleGitCommit
+          $bugLkgObj.manifestSha256 = $bugManSha
+          [System.IO.File]::WriteAllText($hf12LkgPath, (($bugLkgObj | ConvertTo-Json -Depth 4) + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+          $bugLkgSha = (Get-FileHash -LiteralPath $hf12LkgPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          [System.IO.File]::WriteAllText("$hf12LkgPath.sha256", ($bugLkgSha + "`r`n"), [System.Text.Encoding]::ASCII)
+
+          # Rollback and Check MUST reject SNAPSHOT_IDENTITY_MISMATCH before reconciliation!
+          $mismatchChk = (& .\Check_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupDir $hf12Backup -DeploymentsDir $hf12Deploy -ApprovedReleasesPath $hf12PolicyPath -DiagnosticMode -DryRun -Json) | Out-String
+          if ($LASTEXITCODE -eq 0 -or (($mismatchChk | ConvertFrom-Json).backupValidationError -notmatch "SNAPSHOT_IDENTITY_MISMATCH")) {
+            throw "Check_Sam_Att.ps1 must fail with SNAPSHOT_IDENTITY_MISMATCH when backup-manifest.json disagrees with AppSnapshot\release-manifest.json: $mismatchChk"
+          }
+          $mismatchRbBlocked = $false
+          try {
+            & .\Rollback_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupRootDir $hf12Backup -DeploymentsDir $hf12Deploy -SnapshotDir $hf12SnapDir -DryRun | Out-Null
+          } catch {
+            if ($_.Exception.Message -match "SNAPSHOT_IDENTITY_MISMATCH") { $mismatchRbBlocked = $true }
+          }
+          if (-not $mismatchRbBlocked) { throw "Rollback_Sam_Att.ps1 must reject SNAPSHOT_IDENTITY_MISMATCH before stopping service!" }
+
+          # Reconcile must require independent evidence first
+          $noEvidenceBlocked = $false
+          try {
+            & .\Reconcile_BackupMetadata_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupRootDir $hf12Backup -DeploymentsDir $hf12Deploy -SnapshotDir $hf12SnapDir -ApprovedReleasesPath $hf12PolicyPath | Out-Null
+          } catch {
+            if ($_.Exception.Message -match "INDEPENDENT_EVIDENCE_REQUIRED") { $noEvidenceBlocked = $true }
+          }
+          if (-not $noEvidenceBlocked) { throw "Reconcile_BackupMetadata_Sam_Att.ps1 must require independent deployment evidence!" }
+
+          # Supply valid staged-verification.json + .sha256 evidence
+          $evStageDir = Join-Path $hf12Deploy "staging\$authoritativeRelId"
+          New-Item -ItemType Directory -Path $evStageDir -Force | Out-Null
+          $svFile = Join-Path $evStageDir "staged-verification.json"
+          [System.IO.File]::WriteAllText($svFile, ('{"approvedReleaseId":"' + $authoritativeRelId + '","commitSha":"' + $authoritativeCommit + '","verifiedAt":"2026-12-01T00:00:00.000Z"}' + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+          [System.IO.File]::WriteAllText("$svFile.sha256", ((Get-FileHash -LiteralPath $svFile -Algorithm SHA256).Hash.ToLowerInvariant() + "`r`n"), [System.Text.Encoding]::ASCII)
+
+          # Extra unexpected file in AppSnapshot must be rejected by Reconcile
+          $extraFile = Join-Path $hf12SnapDir "AppSnapshot\unexpected_extra.txt"
+          [System.IO.File]::WriteAllText($extraFile, "extra", [System.Text.Encoding]::new($false))
+          $extraRejected = $false
+          try {
+            & .\Reconcile_BackupMetadata_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupRootDir $hf12Backup -DeploymentsDir $hf12Deploy -SnapshotDir $hf12SnapDir -ApprovedReleasesPath $hf12PolicyPath | Out-Null
+          } catch {
+            if ($_.Exception.Message -match "SNAPSHOT_UNEXPECTED_EXTRA_FILES|SNAPSHOT_FILE_COUNT_MISMATCH") { $extraRejected = $true }
+          }
+          if (-not $extraRejected) { throw "Reconcile_BackupMetadata_Sam_Att.ps1 must reject unexpected extra files in AppSnapshot" }
+          Remove-Item -LiteralPath $extraFile -Force
+
+          # Default DryRun via root + PowerShell wrapper must make ZERO disk/lock/LKG changes
+          $preDryManHash = (Get-FileHash -LiteralPath $hf12ManifestFile -Algorithm SHA256).Hash
+          $preDryLkgHash = (Get-FileHash -LiteralPath $hf12LkgPath -Algorithm SHA256).Hash
+          $dryRecOut = (& .\PowerShell\Reconcile_BackupMetadata_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupRootDir $hf12Backup -DeploymentsDir $hf12Deploy -SnapshotDir $hf12SnapDir -ApprovedReleasesPath $hf12PolicyPath -Json) | Out-String
+          if ($LASTEXITCODE -ne 0) { throw "Reconcile DryRun failed: $dryRecOut" }
+          $dryRecObj = $dryRecOut | ConvertFrom-Json
+          if ($dryRecObj.applied -ne $false -or $dryRecObj.correctedCommitSha -ne $authoritativeCommit -or $dryRecObj.databaseTouched -ne $false -or $dryRecObj.serviceStopped -ne $false) {
+            throw "Unexpected Reconcile DryRun output: $dryRecOut"
+          }
+          if ((Get-FileHash -LiteralPath $hf12ManifestFile -Algorithm SHA256).Hash -ne $preDryManHash -or (Get-FileHash -LiteralPath $hf12LkgPath -Algorithm SHA256).Hash -ne $preDryLkgHash -or (Test-Path (Join-Path $hf12Deploy "lifecycle.lock"))) {
+            throw "Reconcile DryRun mutated metadata files or lifecycle.lock!"
+          }
+
+          # -Apply without confirmation must reject CONFIRMATION_REQUIRED
+          $confirmBlocked = $false
+          try {
+            & .\Reconcile_BackupMetadata_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupRootDir $hf12Backup -DeploymentsDir $hf12Deploy -SnapshotDir $hf12SnapDir -ApprovedReleasesPath $hf12PolicyPath -Apply -NonInteractive | Out-Null
+          } catch {
+            if ($_.Exception.Message -match "CONFIRMATION_REQUIRED") { $confirmBlocked = $true }
+          }
+          if (-not $confirmBlocked) { throw "Reconcile -Apply must fail with CONFIRMATION_REQUIRED when confirmation token is missing" }
+
+          # Record AppSnapshot payload hashes BEFORE Apply
+          $prePayloadHashes = @{}
+          foreach ($pf in @(Get-ChildItem -LiteralPath (Join-Path $hf12SnapDir "AppSnapshot") -Recurse -File | Sort-Object FullName)) {
+            $prePayloadHashes[$pf.FullName] = (Get-FileHash -LiteralPath $pf.FullName -Algorithm SHA256).Hash
+          }
+
+          # Apply Reconciliation
+          $applyOut = (& .\Reconcile_BackupMetadata_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupRootDir $hf12Backup -DeploymentsDir $hf12Deploy -SnapshotDir $hf12SnapDir -ApprovedReleasesPath $hf12PolicyPath -Apply -ConfirmReconciliation "RECONCILE_BACKUP_METADATA" -NonInteractive -Json) | Out-String
+          if ($LASTEXITCODE -ne 0) { throw "Reconcile -Apply failed: $applyOut" }
+          $applyObj = $applyOut | ConvertFrom-Json
+          if ($applyObj.correctedCommitSha -ne $authoritativeCommit -or $applyObj.lkgUpdated -ne $true -or -not (Test-Path -LiteralPath $applyObj.originalsBackupDir -PathType Container)) {
+            throw "Reconcile -Apply output invalid: $applyOut"
+          }
+          if (-not (Test-Path -LiteralPath (Join-Path $hf12Deploy "logs\backup_reconciliation_audit.log") -PathType Leaf)) {
+            throw "Reconcile -Apply must append backup_reconciliation_audit.log"
+          }
+          foreach ($k in $prePayloadHashes.Keys) {
+            if ((Get-FileHash -LiteralPath $k -Algorithm SHA256).Hash -ne $prePayloadHashes[$k]) {
+              throw "Reconcile -Apply modified AppSnapshot payload file '$k'!"
+            }
+          }
+          if ((Get-FileHash -LiteralPath $decoyMarkerPath -Algorithm SHA256).Hash -ne $decoyPreHash) {
+            throw "Reconcile -Apply touched unrelated ProcurementStandalone decoy!"
+          }
+
+          # After Reconciliation, Check_Sam_Att and Rollback_Sam_Att MUST PASS!
+          & .\Check_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupDir $hf12Backup -DeploymentsDir $hf12Deploy -ApprovedReleasesPath $hf12PolicyPath -DiagnosticMode -DryRun
+          if ($LASTEXITCODE -ne 0) { throw "Check_Sam_Att.ps1 must PASS after safe backup metadata reconciliation!" }
+          & .\Rollback_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupRootDir $hf12Backup -DeploymentsDir $hf12Deploy -UseLastKnownGood -RequireApprovedRelease -DryRun
+          if ($LASTEXITCODE -ne 0) { throw "Rollback_Sam_Att.ps1 must PASS after safe backup metadata reconciliation!" }
+
           Remove-Item -Path $testRoot -Recurse -Force -ErrorAction SilentlyContinue
-          Write-Host "[PASS] All Windows Server PowerShell 5.1 Readiness Checks Succeeded." -ForegroundColor Green
+          Write-Host "[PASS] All Windows Server PowerShell 5.1 Readiness & HOTFIX #12 Checks Succeeded." -ForegroundColor Green
 
       - name: Run Real Windows Production Upgrade Pipeline Regression Harness (P0-01 to P0-09)
         shell: powershell

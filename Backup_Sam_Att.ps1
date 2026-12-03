@@ -97,6 +97,15 @@ if (-not (Test-Path $lifecycleLockModule)) {
 }
 . $lifecycleLockModule
 
+$releaseIdentityModule = Join-Path $PSScriptRoot "scripts\ReleaseIdentity.ps1"
+if (-not (Test-Path -LiteralPath $releaseIdentityModule)) {
+    $releaseIdentityModule = Join-Path $AppDir "scripts\ReleaseIdentity.ps1"
+}
+if (-not (Test-Path -LiteralPath $releaseIdentityModule)) {
+    throw "RELEASE_IDENTITY_HELPER_MISSING: Could not find scripts\ReleaseIdentity.ps1"
+}
+. $releaseIdentityModule
+
 $lockHandle = Acquire-AtomicLifecycleLock -Path $LockFilePath -Operation "BACKUP" -InheritedLockId $ParentLockId
 
 try {
@@ -115,6 +124,20 @@ try {
 
     Assert-NoReparsePoint -TargetPath $AppDir
     Assert-NoReparsePoint -TargetPath $BackupRootDir
+
+    # BUG A Fix: Resolve authoritative release identity BEFORE creating snapshot.
+    # release-manifest.json is authoritative; stale .git HEAD never overrides it; fail closed if unestablished.
+    $installedIdentity = Resolve-SamAttInstalledReleaseIdentity -AppDir $AppDir
+    if (-not $installedIdentity.ok) {
+        throw "$($installedIdentity.errorCode): $($installedIdentity.errorMessage)"
+    }
+    if ($installedIdentity.staleGitHeadIgnored -and (-not $Json)) {
+        Write-Host "[WARN] Ignoring stale .git HEAD '$($installedIdentity.gitHeadCommit)'; using authoritative release-manifest.json commit '$($installedIdentity.commitSha)'." -ForegroundColor Yellow
+    }
+
+    $commitSha  = $installedIdentity.commitSha
+    $pkgVersion = $installedIdentity.version
+    $releaseId  = $installedIdentity.releaseId
 
     if (-not (Test-Path $BackupRootDir)) {
         New-Item -ItemType Directory -Path $BackupRootDir -Force | Out-Null
@@ -144,34 +167,6 @@ try {
         Copy-Item -Path $xmlPath -Destination (Join-Path $serviceSnapDir "SamAttV2Standalone.xml") -Force
     }
 
-    $commitHash = "unknown"
-    if (Test-Path (Join-Path $AppDir ".git")) {
-        try {
-            $gitOut = & git -C $AppDir rev-parse HEAD 2>$null
-            if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($gitOut)) {
-                $commitHash = ($gitOut | Select-Object -First 1).Trim()
-            }
-        } catch {}
-    }
-    $releaseManifestPath = Join-Path $AppDir "release-manifest.json"
-    if ($commitHash -eq "unknown" -and (Test-Path $releaseManifestPath)) {
-        try {
-            $relManifest = Get-Content $releaseManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
-            if ($relManifest.commitSha -and $relManifest.commitSha -ne "unknown") {
-                $commitHash = [string]$relManifest.commitSha
-            }
-        } catch {}
-    }
-
-    $pkgVersion = "2.0.0"
-    $pkgPath = Join-Path $AppDir "package.json"
-    if (Test-Path $pkgPath) {
-        try {
-            $pkg = Get-Content $pkgPath -Raw -Encoding UTF8 | ConvertFrom-Json
-            if ($pkg.version) { $pkgVersion = [string]$pkg.version }
-        } catch {}
-    }
-
     # Generate full SHA-256 File Manifest for every file in AppSnapshot (FIX 05 & P0 Canonical Long-Path Resolution)
     # Important: On Windows Server / GitHub Actions runners, $env:TEMP often contains an 8.3 short path (e.g. RUNNER~1).
     # Resolve-Path preserves 8.3 short names, whereas Get-ChildItem.FullName expands to long names (e.g. runneradmin).
@@ -199,7 +194,7 @@ try {
             throw "SNAPSHOT_INVALID_RELATIVE_PATH: Generated relative path '$relPath' is invalid or unsafe."
         }
         $hashVal = (Get-FileHash -LiteralPath $canonicalFileFull -Algorithm SHA256).Hash
-        $fileManifestList += @{
+        $fileManifestList += [ordered]@{
             relativePath = $relPath
             sizeBytes    = [int64]$fileItem.Length
             sha256       = $hashVal
@@ -209,37 +204,53 @@ try {
     $envBackupPath = Join-Path $configSnapDir ".env.backup"
     $envSha256 = if (Test-Path $envBackupPath) { (Get-FileHash -Path $envBackupPath -Algorithm SHA256).Hash } else { $null }
 
-    $manifest = @{
-        snapshotName       = $snapshotName
-        createdAt          = (Get-Date).ToString("o")
-        samAttRoot         = $SamAttRoot
-        appDir             = $AppDir
-        version            = $pkgVersion
-        commitHash         = $commitHash
-        databaseTouched    = $false
-        requiredFilesCount = $fileManifestList.Count
-        envBackupSha256    = $envSha256
-        files              = $fileManifestList
+    $manifest = [ordered]@{
+        schemaVersion         = 2
+        snapshotName          = $snapshotName
+        createdAt             = (Get-Date).ToString("o")
+        samAttRoot            = $SamAttRoot
+        appDir                = $AppDir
+        version               = $pkgVersion
+        releaseId             = $releaseId
+        commitSha             = $commitSha
+        commitHash            = $commitSha
+        releaseIdentitySource = $installedIdentity.releaseIdentitySource
+        installClassification = $installedIdentity.installClassification
+        staleGitHeadIgnored   = [bool]$installedIdentity.staleGitHeadIgnored
+        gitHeadCommit         = $installedIdentity.gitHeadCommit
+        databaseTouched       = $false
+        requiredFilesCount    = $fileManifestList.Count
+        envBackupSha256       = $envSha256
+        files                 = $fileManifestList
     }
     $manifestPath = Join-Path $snapshotDir "backup-manifest.json"
-    $manifest | ConvertTo-Json -Depth 6 | Set-Content -Path $manifestPath -Encoding UTF8
+    $manifestJsonText = $manifest | ConvertTo-Json -Depth 6
+    [System.IO.File]::WriteAllText($manifestPath, ($manifestJsonText + "`r`n"), [System.Text.UTF8Encoding]::new($false))
 
-    $manifestHash = (Get-FileHash -Path $manifestPath -Algorithm SHA256).Hash
-    Set-Content -Path "$manifestPath.sha256" -Value $manifestHash -Encoding ASCII
+    $manifestHash = (Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    [System.IO.File]::WriteAllText("$manifestPath.sha256", ($manifestHash + "`r`n"), [System.Text.Encoding]::ASCII)
 
-    # Update Last Known Good Release pointer (FIX 05)
+    # Update Last Known Good Release pointer (FIX 05 & HOTFIX #12 Canonical Schema v2)
     if ($MarkAsLastKnownGood) {
         $lkgPath = Join-Path $BackupRootDir "last_known_good.json"
-        $lkgPayload = @{
-            snapshotName       = $snapshotName
-            snapshotDir        = $snapshotDir
-            version            = $pkgVersion
-            commitHash         = $commitHash
-            manifestSha256     = $manifestHash
-            requiredFilesCount = $fileManifestList.Count
-            updatedAt          = (Get-Date).ToString("o")
+        $lkgPayload = [ordered]@{
+            schemaVersion         = 2
+            snapshotName          = $snapshotName
+            snapshotDir           = $snapshotDir
+            version               = $pkgVersion
+            releaseId             = $releaseId
+            commitSha             = $commitSha
+            commitHash            = $commitSha
+            releaseIdentitySource = $installedIdentity.releaseIdentitySource
+            installClassification = $installedIdentity.installClassification
+            manifestSha256        = $manifestHash
+            requiredFilesCount    = $fileManifestList.Count
+            updatedAt             = (Get-Date).ToString("o")
         }
-        $lkgPayload | ConvertTo-Json -Depth 4 | Set-Content -Path $lkgPath -Encoding UTF8
+        $lkgJsonText = $lkgPayload | ConvertTo-Json -Depth 4
+        [System.IO.File]::WriteAllText($lkgPath, ($lkgJsonText + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+        $lkgHash = (Get-FileHash -LiteralPath $lkgPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        [System.IO.File]::WriteAllText("$lkgPath.sha256", ($lkgHash + "`r`n"), [System.Text.Encoding]::ASCII)
     }
 
     # Prune old snapshots beyond RetentionCount
@@ -251,7 +262,6 @@ try {
         }
     }
 
-    $manifestJsonText = $manifest | ConvertTo-Json -Depth 6
     if (-not [string]::IsNullOrWhiteSpace($ResultJsonPath)) {
         $resDir = Split-Path -Parent $ResultJsonPath
         if (-not [string]::IsNullOrWhiteSpace($resDir) -and -not (Test-Path -LiteralPath $resDir)) {
@@ -263,7 +273,7 @@ try {
     if ($Json -and [string]::IsNullOrWhiteSpace($ResultJsonPath)) {
         Write-Output $manifestJsonText
     } else {
-        Write-Host "[OK] Created Application Snapshot: $snapshotDir (Version=$pkgVersion, Commit=$commitHash, Files=$($fileManifestList.Count), ManifestSHA256=$manifestHash)" -ForegroundColor Green
+        Write-Host "[OK] Created Application Snapshot: $snapshotDir (Version=$pkgVersion, ReleaseId=$releaseId, Commit=$commitSha, Source=$($installedIdentity.releaseIdentitySource), Files=$($fileManifestList.Count), ManifestSHA256=$manifestHash)" -ForegroundColor Green
     }
     exit 0
 } finally {

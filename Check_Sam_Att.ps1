@@ -51,56 +51,36 @@ $toolkitRoot = if (Test-Path -LiteralPath (Join-Path $PSScriptRoot "Preflight_Sa
     $AppDir
 }
 
+$releaseIdentityModule = Join-Path $toolkitRoot "scripts\ReleaseIdentity.ps1"
+if (-not (Test-Path -LiteralPath $releaseIdentityModule -PathType Leaf)) {
+    $releaseIdentityModule = Join-Path $PSScriptRoot "scripts\ReleaseIdentity.ps1"
+}
+if (-not (Test-Path -LiteralPath $releaseIdentityModule -PathType Leaf)) {
+    $releaseIdentityModule = Join-Path (Split-Path -Parent $PSScriptRoot) "scripts\ReleaseIdentity.ps1"
+}
+if (-not (Test-Path -LiteralPath $releaseIdentityModule -PathType Leaf)) {
+    $releaseIdentityModule = Join-Path $AppDir "scripts\ReleaseIdentity.ps1"
+}
+if (-not (Test-Path -LiteralPath $releaseIdentityModule -PathType Leaf)) {
+    throw "RELEASE_IDENTITY_HELPER_MISSING: Could not find scripts\ReleaseIdentity.ps1"
+}
+. $releaseIdentityModule
+
 $activeAppDir = if (Test-Path -LiteralPath (Join-Path $AppDir "package.json")) { $AppDir } else { $toolkitRoot }
 
-# 1. Inspect Current Installed Release & Commit
-$currentVersion   = "unknown"
-$currentCommit    = "unknown"
-$currentReleaseId = "unknown"
-$manifestPath     = Join-Path $activeAppDir "release-manifest.json"
-if (Test-Path -LiteralPath $manifestPath) {
-    try {
-        $mObj = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($mObj.version)   { $currentVersion   = [string]$mObj.version }
-        if ($mObj.commitSha) { $currentCommit    = [string]$mObj.commitSha }
-        if ($mObj.releaseId) { $currentReleaseId = [string]$mObj.releaseId }
-    } catch {}
-}
-if ($currentVersion -eq "unknown") {
-    $pkgPath = Join-Path $activeAppDir "package.json"
-    if (Test-Path -LiteralPath $pkgPath) {
-        try {
-            $pObj = Get-Content -LiteralPath $pkgPath -Raw -Encoding UTF8 | ConvertFrom-Json
-            if ($pObj.version) { $currentVersion = [string]$pObj.version }
-        } catch {}
-    }
-}
-if ($currentCommit -eq "unknown" -and (Test-Path -LiteralPath (Join-Path $activeAppDir ".git"))) {
-    try {
-        $gitSha = (& git -C $activeAppDir rev-parse HEAD 2>$null | Out-String).Trim()
-        if ($LASTEXITCODE -eq 0 -and $gitSha -match '^[0-9a-fA-F]{40}$') {
-            $currentCommit = $gitSha.ToLowerInvariant()
-        }
-    } catch {}
-}
-
-# 2. Inspect Git Working Tree Cleanliness (Read-Only)
-$workingTreeStatus = "NO_GIT_WORKTREE"
-$workingTreeClean  = $true
-if (Test-Path -LiteralPath (Join-Path $activeAppDir ".git")) {
-    try {
-        $porcelain = (& git -C $activeAppDir status --porcelain 2>$null | Out-String).Trim()
-        if ($LASTEXITCODE -eq 0) {
-            if ([string]::IsNullOrWhiteSpace($porcelain)) {
-                $workingTreeStatus = "CLEAN"
-                $workingTreeClean  = $true
-            } else {
-                $workingTreeStatus = "DIRTY"
-                $workingTreeClean  = $false
-            }
-        }
-    } catch {}
-}
+# 1 & 2. Inspect Current Installed Release & Git Working Tree Cleanliness (Authoritative manifest-first, Read-Only)
+$installedIdentity     = Resolve-SamAttInstalledReleaseIdentity -AppDir $activeAppDir
+$currentVersion        = $installedIdentity.version
+$currentReleaseId      = $installedIdentity.releaseId
+$currentCommit         = if (-not [string]::IsNullOrWhiteSpace($installedIdentity.commitSha)) { $installedIdentity.commitSha } else { "unknown" }
+$installClassification = $installedIdentity.installClassification
+$releaseIdentitySource = $installedIdentity.releaseIdentitySource
+$staleGitHeadIgnored   = [bool]$installedIdentity.staleGitHeadIgnored
+$gitHeadCommit         = $installedIdentity.gitHeadCommit
+$workingTreeStatus     = $installedIdentity.workingTreeStatus
+$workingTreeClean      = [bool]$installedIdentity.workingTreeClean
+$identityValid         = [bool]$installedIdentity.ok
+$identityError         = $installedIdentity.errorMessage
 
 # 3. Inspect Approved Release Policy & TargetCommit / ApprovedReleaseId (SAM-DEV V1.3 Exact Commit Rule)
 $policyPath = if (-not [string]::IsNullOrWhiteSpace($ApprovedReleasesPath)) {
@@ -204,16 +184,17 @@ if (Test-Path -LiteralPath $LockFilePath) {
     }
 }
 
-# 5. Inspect Latest Backup Snapshot (Read-Only)
-$latestBackupSnapshot = "NONE"
-if (Test-Path -LiteralPath $LkgPath) {
-    try {
-        $lkgObj = Get-Content -LiteralPath $LkgPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        $latestBackupSnapshot = "$($lkgObj.snapshotName) (Commit=$($lkgObj.commitSha), UpdatedAt=$($lkgObj.updatedAt))"
-    } catch {
-        $latestBackupSnapshot = "UNREADABLE ($LkgPath)"
-    }
+# 5. Inspect Latest Backup Snapshot & LKG Compatibility (Read-Only, Canonical + Legacy Schema Safe)
+$lkgPolicyToCheck = if ([string]::IsNullOrWhiteSpace($policyError) -and (Test-Path -LiteralPath $policyPath -PathType Leaf)) {
+    $policyPath
+} else {
+    ""
 }
+$lkgCheck = Test-SamAttBackupAndLkgIntegrity -BackupDir $BackupDir -LkgPath $LkgPath -ApprovedReleasesPath $lkgPolicyToCheck -VerifyFileHashes
+$latestBackupSnapshot  = $lkgCheck.summaryText
+$backupIdentityValid   = [bool]$lkgCheck.ok
+$backupValidationError = if ($backupIdentityValid) { "" } else { $lkgCheck.message }
+$lkgMetadataFormat     = $lkgCheck.lkgMetadataFormat
 
 $preflightPassed = $true
 $healthPassed    = $true
@@ -223,17 +204,29 @@ if (-not $Json) {
     Write-Host " Sam_Att V2 Standalone - System Check & Readiness (SAM-DEV V1.3)" -ForegroundColor Cyan
     Write-Host " Mode: 100% Read-Only Verification" -ForegroundColor Cyan
     Write-Host "=================================================================" -ForegroundColor Cyan
+    Write-Host " Install Class         : $installClassification (Source=$releaseIdentitySource)"
     Write-Host " Current Version       : $currentVersion"
     Write-Host " Current Release ID    : $currentReleaseId"
     Write-Host " Current Commit SHA    : $currentCommit"
-    Write-Host " Git Working Tree      : $workingTreeStatus"
+    if ($staleGitHeadIgnored) {
+        Write-Host " Stale Git HEAD Ignored: $gitHeadCommit (authoritative manifest commit preserved)" -ForegroundColor Yellow
+    }
+    if (-not $identityValid) {
+        Write-Host " [FAIL] Release Identity: $identityError" -ForegroundColor Red
+    }
+    if ($installClassification -eq "DEV_DIRTY_GIT_WORKTREE") {
+        Write-Host " [WARN] Git Working Tree is DIRTY ($workingTreeStatus)" -ForegroundColor Yellow
+    } else {
+        Write-Host " Git Working Tree      : $workingTreeStatus"
+    }
     Write-Host " Approved Policy File  : $policyPath ($approvedCount approved release(s), autoUpdate=$autoUpdateEnabled)"
     if (-not [string]::IsNullOrWhiteSpace($TargetCommit) -or -not [string]::IsNullOrWhiteSpace($ApprovedReleaseId)) {
         $tcColor = if ($targetCommitApproved -eq $true) { "Green" } else { "Red" }
         Write-Host " Target Commit Check   : $TargetCommit -> Approved=$targetCommitApproved $(if ($targetReleaseId) { "($targetReleaseId)" } else { $policyError })" -ForegroundColor $tcColor
     }
     Write-Host " Lifecycle Lock Status : $lockDetail"
-    Write-Host " Last Known Good Backup: $latestBackupSnapshot"
+    $lkgColor = if ($backupIdentityValid) { "Gray" } else { "Red" }
+    Write-Host " Last Known Good Backup: $latestBackupSnapshot" -ForegroundColor $lkgColor
     Write-Host "-----------------------------------------------------------------" -ForegroundColor Cyan
 }
 
@@ -274,40 +267,55 @@ if (-not $DryRun) {
     }
 }
 
-$overallOk = $preflightPassed -and $healthPassed -and (-not $autoUpdateEnabled) -and ([string]::IsNullOrWhiteSpace($policyError))
+$overallOk = $preflightPassed -and $healthPassed -and $identityValid -and $backupIdentityValid -and (-not $autoUpdateEnabled) -and ([string]::IsNullOrWhiteSpace($policyError))
 if ((-not [string]::IsNullOrWhiteSpace($TargetCommit) -or -not [string]::IsNullOrWhiteSpace($ApprovedReleaseId)) -and ($targetCommitApproved -ne $true)) {
     $overallOk = $false
 }
 
 $summaryObj = [ordered]@{
-    ok                   = $overallOk
+    ok                    = $overallOk
     readOnlyMode         = $true
-    dryRun               = [bool]$DryRun
-    currentVersion       = $currentVersion
-    currentReleaseId     = $currentReleaseId
-    currentCommit        = $currentCommit
-    workingTreeStatus    = $workingTreeStatus
-    workingTreeClean     = $workingTreeClean
-    approvedPolicyPath   = $policyPath
-    approvedReleaseCount = $approvedCount
-    autoUpdateEnabled    = $autoUpdateEnabled
-    targetCommit         = $TargetCommit
-    approvedReleaseId    = $ApprovedReleaseId
-    targetCommitApproved = $targetCommitApproved
-    targetReleaseId      = $targetReleaseId
-    policyError          = $policyError
-    lifecycleLockActive  = $lockActive
-    lifecycleLockDetail  = $lockDetail
-    lastKnownGoodBackup  = $latestBackupSnapshot
-    preflightPassed      = $preflightPassed
-    healthCheckPassed    = $healthPassed
+    dryRun                = [bool]$DryRun
+    installClassification = $installClassification
+    releaseIdentitySource = $releaseIdentitySource
+    staleGitHeadIgnored   = $staleGitHeadIgnored
+    gitHeadCommit         = $gitHeadCommit
+    identityValid         = $identityValid
+    identityError         = $identityError
+    currentVersion        = $currentVersion
+    currentReleaseId      = $currentReleaseId
+    currentCommit         = $currentCommit
+    workingTreeStatus     = $workingTreeStatus
+    workingTreeClean      = $workingTreeClean
+    approvedPolicyPath    = $policyPath
+    approvedReleaseCount  = $approvedCount
+    autoUpdateEnabled     = $autoUpdateEnabled
+    targetCommit          = $TargetCommit
+    approvedReleaseId     = $ApprovedReleaseId
+    targetCommitApproved  = $targetCommitApproved
+    targetReleaseId       = $targetReleaseId
+    policyError           = $policyError
+    lifecycleLockActive   = $lockActive
+    lifecycleLockDetail   = $lockDetail
+    lastKnownGoodBackup   = $latestBackupSnapshot
+    backupIdentityValid   = $backupIdentityValid
+    backupValidationError = $backupValidationError
+    lkgMetadataFormat     = $lkgMetadataFormat
+    preflightPassed       = $preflightPassed
+    healthCheckPassed     = $healthPassed
     databaseTouched      = $false
-    timestamp            = (Get-Date).ToUniversalTime().ToString("o")
+    timestamp             = (Get-Date).ToUniversalTime().ToString("o")
 }
 
 if ($Json) {
     Write-Output ($summaryObj | ConvertTo-Json -Depth 6)
 } else {
+    if (-not $identityValid) {
+        Write-Host " [FAIL] Release Identity Check: $identityError" -ForegroundColor Red
+    }
+    if (-not $backupIdentityValid) {
+        Write-Host " [FAIL] Backup / LKG Validation: $backupValidationError" -ForegroundColor Red
+    }
     if (-not [string]::IsNullOrWhiteSpace($policyError)) {
         Write-Host " [FAIL] Policy/Commit Check: $policyError" -ForegroundColor Red
     }

@@ -334,4 +334,47 @@ engine without duplicate business logic.
        เพียงรีสตาร์ทบริการ ให้ใช้ BAT\Restart_Sam_Att.bat แทน
   [EN] Use only when unregistering the Windows Service. For normal service
        restarts, use BAT\Restart_Sam_Att.bat instead.
+
+--------------------------------------------------------------------------------
+11. Reconcile_BackupMetadata_Sam_Att.ps1
+--------------------------------------------------------------------------------
+- ชื่อไฟล์ (File Name):
+  PowerShell\Reconcile_BackupMetadata_Sam_Att.ps1 (เชื่อมต่อไปยัง Reconcile_BackupMetadata_Sam_Att.ps1)
+
+- หน้าที่ (Purpose / Role):
+  [TH] เครื่องมือปรับเทียบข้อมูลเมตาของ Snapshot สำรอง (backup-manifest.json และ
+       last_known_good.json) สำหรับผู้ดูแลระบบเท่านั้น โดยทำงานแบบ DryRun เป็นค่าเริ่มต้น
+       ตรวจสอบ checksum เดิม ค่า SHA-256 และขนาดของไฟล์ใน AppSnapshot ทุกไฟล์
+       ตรวจสอบความครบถ้วนของชุดไฟล์ ตรวจสอบ AppSnapshot\release-manifest.json
+       ตรวจสอบ approved-releases.json (rollbackAllowed=true) และตรวจสอบหลักฐาน
+       การ Deploy อิสระ ก่อนอัปเดต Metadata ให้ตรงกับ Canonical Schema v2
+       (commitSha และ commitHash)
+  [EN] Administrator-only backup metadata reconciliation utility (DryRun by default)
+       that verifies original manifest checksum, every AppSnapshot file SHA-256
+       and size, exact file set, embedded AppSnapshot\release-manifest.json,
+       approved rollback policy, and independent deployment evidence before
+       atomically reconciling backup-manifest.json and last_known_good.json.
+
+- วิธีใช้งาน (How to Use):
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File PowerShell\Reconcile_BackupMetadata_Sam_Att.ps1
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File PowerShell\Reconcile_BackupMetadata_Sam_Att.ps1 -Apply -ConfirmReconciliation RECONCILE_BACKUP_METADATA
+
+- สิทธิ์ที่ต้องใช้ (Required Permissions / Privileges):
+  [TH] สิทธิ์ผู้ดูแลระบบ (OS Administrator) พร้อมการยืนยัน RECONCILE_BACKUP_METADATA เมื่อใช้ -Apply
+  [EN] OS Administrator with explicit RECONCILE_BACKUP_METADATA confirmation for -Apply
+
+- ผลกระทบ (System Impact):
+  [TH] สำรองไฟล์ Metadata เดิมไว้ภายนอก AppSnapshot แล้วอัปเดตเฉพาะไฟล์ Metadata
+       และค่า .sha256 พร้อมบันทึก Log ใน backup_reconciliation_audit.log โดยไม่แก้ไข
+       ไฟล์โปรแกรมใน AppSnapshot ไม่หยุดบริการ และไม่แตะต้องฐานข้อมูล MySQL
+  [EN] Preserves original metadata files outside AppSnapshot, atomically updates
+       metadata and .sha256 sidecars, and appends backup_reconciliation_audit.log.
+       Never modifies AppSnapshot payloads, never stops services, and never
+       touches any database.
+
+- ข้อควรระวัง (Precautions / Warnings):
+  [TH] ค่าเริ่มต้นเป็น DryRun เสมอ หากต้องการแก้ไขไฟล์จริงต้องระบุ -Apply ร่วมกับ
+       รหัสยืนยัน RECONCILE_BACKUP_METADATA และห้ามแก้ไฟล์ใน AppSnapshot ด้วยมือ
+  [EN] Defaults to DryRun. Requires -Apply and RECONCILE_BACKUP_METADATA token
+       to apply changes; rejects any tampered or uncorroborated snapshot.
 ================================================================================

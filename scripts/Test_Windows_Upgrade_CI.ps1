@@ -212,6 +212,7 @@ try {
 
     Set-Content -Path (Join-Path $prodApp "package.json") -Value '{"name":"sam-att-v2-standalone","version":"2.0.0"}' -Encoding ASCII
     Set-Content -Path (Join-Path $prodApp "server.ts") -Value '// legacy app without cli-stage.ts' -Encoding ASCII
+    [System.IO.File]::WriteAllText((Join-Path $prodApp "release-manifest.json"), ('{"serviceName":"Sam_Att V2 Standalone","version":"2.0.0","releaseId":"v2.0.0-47d25d09","commitSha":"47d25d09755d508c5165796bdcc4493d18414dd5"}' + "`r`n"), [System.Text.UTF8Encoding]::new($false))
     Set-Content -Path (Join-Path $prodCerts "server.crt") -Value '---CERT-SENTINEL---' -Encoding ASCII
     Set-Content -Path (Join-Path $prodCerts "server.key") -Value '---KEY-SENTINEL---' -Encoding ASCII
 

@@ -80,26 +80,27 @@ if (-not [string]::IsNullOrWhiteSpace($TargetCommit)) {
     $TargetCommit = $trimmedCommit.ToLowerInvariant()
 }
 
-# 2. Resolve Current Installed Commit & Version
-$currentVersion = "unknown"
-$currentCommit  = "unknown"
-$activeAppDir   = if (Test-Path -LiteralPath (Join-Path $AppDir "package.json")) { $AppDir } else { $toolkitRoot }
-$manifestPath   = Join-Path $activeAppDir "release-manifest.json"
-if (Test-Path -LiteralPath $manifestPath) {
-    try {
-        $mObj = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($mObj.version)   { $currentVersion = [string]$mObj.version }
-        if ($mObj.commitSha) { $currentCommit  = [string]$mObj.commitSha }
-    } catch {}
+$releaseIdentityModule = Join-Path $toolkitRoot "scripts\ReleaseIdentity.ps1"
+if (-not (Test-Path -LiteralPath $releaseIdentityModule -PathType Leaf)) {
+    $releaseIdentityModule = Join-Path $PSScriptRoot "scripts\ReleaseIdentity.ps1"
 }
-if ($currentCommit -eq "unknown" -and (Test-Path -LiteralPath (Join-Path $activeAppDir ".git"))) {
-    try {
-        $gitSha = (& git -C $activeAppDir rev-parse HEAD 2>$null | Out-String).Trim()
-        if ($LASTEXITCODE -eq 0 -and $gitSha -match '^[0-9a-fA-F]{40}$') {
-            $currentCommit = $gitSha.ToLowerInvariant()
-        }
-    } catch {}
+if (-not (Test-Path -LiteralPath $releaseIdentityModule -PathType Leaf)) {
+    $releaseIdentityModule = Join-Path (Split-Path -Parent $PSScriptRoot) "scripts\ReleaseIdentity.ps1"
 }
+if (-not (Test-Path -LiteralPath $releaseIdentityModule -PathType Leaf)) {
+    $releaseIdentityModule = Join-Path $AppDir "scripts\ReleaseIdentity.ps1"
+}
+if (-not (Test-Path -LiteralPath $releaseIdentityModule -PathType Leaf)) {
+    throw "RELEASE_IDENTITY_HELPER_MISSING: Could not find scripts\ReleaseIdentity.ps1"
+}
+. $releaseIdentityModule
+
+# 2. Resolve Current Installed Commit & Version (Authoritative release-manifest.json first)
+$activeAppDir      = if (Test-Path -LiteralPath (Join-Path $AppDir "package.json")) { $AppDir } else { $toolkitRoot }
+$installedIdentity = Resolve-SamAttInstalledReleaseIdentity -AppDir $activeAppDir
+$currentVersion    = $installedIdentity.version
+$currentCommit     = if (-not [string]::IsNullOrWhiteSpace($installedIdentity.commitSha)) { $installedIdentity.commitSha } else { "unknown" }
+$currentClass      = $installedIdentity.installClassification
 
 # 3. Resolve Target Commit from approved-releases.json to display Current vs Target Commit
 $policyPath = if (-not [string]::IsNullOrWhiteSpace($ApprovedReleasesPath)) {
@@ -162,7 +163,11 @@ if (Test-Path -LiteralPath $policyPath) {
 Write-Host "=================================================================" -ForegroundColor Cyan
 Write-Host " Sam_Att V2 Standalone - Controlled Update (SAM-DEV V1.3)" -ForegroundColor Cyan
 Write-Host "=================================================================" -ForegroundColor Cyan
+Write-Host " Install Class   : $currentClass (Source=$($installedIdentity.releaseIdentitySource))" -ForegroundColor Gray
 Write-Host " Current Commit  : $currentCommit (Version: $currentVersion)" -ForegroundColor Yellow
+if ($installedIdentity.staleGitHeadIgnored) {
+    Write-Host " [WARN] Ignoring stale .git HEAD '$($installedIdentity.gitHeadCommit)' in favor of installed release-manifest.json." -ForegroundColor Yellow
+}
 Write-Host " Target Commit   : $resolvedTargetCommit (Release: $resolvedTargetRelease, Version: $resolvedTargetVersion)" -ForegroundColor Green
 Write-Host " Approved Policy : $policyPath" -ForegroundColor Gray
 Write-Host "=================================================================" -ForegroundColor Cyan
@@ -174,8 +179,8 @@ $workTreeToInspect = if (-not [string]::IsNullOrWhiteSpace($SourceDirectory) -an
     $activeAppDir
 }
 if ((-not $isDryRunMode) -and [string]::IsNullOrWhiteSpace($SourceArchivePath) -and [string]::IsNullOrWhiteSpace($StagedReleaseDir) -and (Test-Path -LiteralPath (Join-Path $workTreeToInspect ".git"))) {
-    $dirtyOut = (& git -C $workTreeToInspect status --porcelain 2>$null | Out-String).Trim()
-    if ($LASTEXITCODE -eq 0 -and (-not [string]::IsNullOrWhiteSpace($dirtyOut))) {
+    $statusRes = Invoke-SamAttGitQuerySafe -RepoDir $workTreeToInspect -Arguments @("status", "--porcelain")
+    if ($statusRes.ok -and (-not [string]::IsNullOrWhiteSpace($statusRes.output))) {
         throw "DIRTY_WORKING_TREE_REJECTED: Working tree at '$workTreeToInspect' has uncommitted changes. Commit/clean changes or stage from a verified immutable release archive."
     }
 }

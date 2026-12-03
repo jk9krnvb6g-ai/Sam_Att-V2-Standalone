@@ -215,25 +215,54 @@ function Invoke-NativeCliSafe {
 function Write-SamAttReleaseManifest {
     param(
         [Parameter(Mandatory = $true)][string]$TargetAppDir,
+        [string]$SourceRootDir = "",
         [string]$Provenance = "Install_Sam_Att.ps1"
     )
-    $pkgVersion = "2.0.0"
-    $pkgPath = Join-Path $TargetAppDir "package.json"
-    if (Test-Path $pkgPath) {
+    $manifestPath = Join-Path $TargetAppDir "release-manifest.json"
+    if (Test-Path -LiteralPath $manifestPath -PathType Leaf) {
         try {
-            $pkgObj = Get-Content -Path $pkgPath -Raw -Encoding UTF8 | ConvertFrom-Json
-            if ($pkgObj.version) { $pkgVersion = [string]$pkgObj.version }
-        } catch {}
-    }
-    $commitSha = "unknown"
-    if (Test-Path (Join-Path $TargetAppDir ".git")) {
-        try {
-            $gitOut = & git -C $TargetAppDir rev-parse HEAD 2>$null
-            if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($gitOut)) {
-                $commitSha = ($gitOut | Select-Object -First 1).Trim()
+            $existingObj = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            $existingShaProp = if ($null -ne $existingObj) { $existingObj.PSObject.Properties["commitSha"] } else { $null }
+            $existingSha = if ($null -ne $existingShaProp -and $null -ne $existingShaProp.Value) { ([string]$existingShaProp.Value).Trim() } else { "" }
+            if ($existingSha -match '^[0-9a-fA-F]{7,40}$' -and ($existingSha -ine "unknown")) {
+                Write-Host "  Preserving existing valid release-manifest.json (Commit=$existingSha)" -ForegroundColor Green
+                return
             }
         } catch {}
     }
+
+    $pkgVersion = "2.0.0"
+    $pkgPath = Join-Path $TargetAppDir "package.json"
+    if (Test-Path -LiteralPath $pkgPath -PathType Leaf) {
+        try {
+            $pkgObj = Get-Content -LiteralPath $pkgPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($pkgObj.version) { $pkgVersion = [string]$pkgObj.version }
+        } catch {}
+    }
+
+    $commitSha = "unknown"
+    $gitProbeDirs = @($TargetAppDir)
+    if (-not [string]::IsNullOrWhiteSpace($SourceRootDir)) {
+        $gitProbeDirs += $SourceRootDir
+    }
+    foreach ($probeDir in $gitProbeDirs) {
+        if (-not (Test-Path -LiteralPath (Join-Path $probeDir ".git"))) { continue }
+        $prevPref = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = "Continue"
+            $gitOut = & git -C $probeDir rev-parse HEAD 2>&1
+            if ($LASTEXITCODE -eq 0 -and $null -ne $gitOut) {
+                $cand = (($gitOut | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | Select-Object -First 1) | Out-String).Trim()
+                if ($cand -match '^[0-9a-fA-F]{40}$') {
+                    $commitSha = $cand.ToLowerInvariant()
+                    break
+                }
+            }
+        } catch {} finally {
+            $ErrorActionPreference = $prevPref
+        }
+    }
+
     $shortSha = if ($commitSha -ne "unknown" -and $commitSha.Length -ge 8) { $commitSha.Substring(0, 8) } else { "nogit" }
     $manifestObj = [ordered]@{
         serviceName    = "Sam_Att V2 Standalone"
@@ -243,7 +272,6 @@ function Write-SamAttReleaseManifest {
         buildTimestamp = (Get-Date).ToUniversalTime().ToString("o")
         provenance     = $Provenance
     }
-    $manifestPath = Join-Path $TargetAppDir "release-manifest.json"
     $manifestJson = ($manifestObj | ConvertTo-Json -Depth 4) + "`n"
     [System.IO.File]::WriteAllText($manifestPath, $manifestJson, [System.Text.UTF8Encoding]::new($false))
 }
@@ -515,7 +543,7 @@ try {
         Copy-Item -Path $approvedPolicySrc -Destination $approvedPolicyDst -Force
         Set-RestrictedFileAcl -TargetPath $approvedPolicyDst -ExtraAccount $ServiceAccount -AccessLevel "Read"
     }
-    Write-SamAttReleaseManifest -TargetAppDir $AppDir -Provenance "Install_Sam_Att.ps1"
+    Write-SamAttReleaseManifest -TargetAppDir $AppDir -SourceRootDir $resolvedSource -Provenance "Install_Sam_Att.ps1"
 
     # Step 4: Configure External Production .env (D:\WebApps\Sam_Att\Config\.env) with Lossless Quoting & Strict ACL
     Write-StepHeader "4/9" "Configuring External Production Environment ($EnvFilePath)..."

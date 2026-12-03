@@ -350,22 +350,34 @@ if ([string]::IsNullOrWhiteSpace($resolvedExpectedVersion) -and (Test-Path (Join
 $resolvedExpectedCommit = $ExpectedCommit
 if ([string]::IsNullOrWhiteSpace($resolvedExpectedCommit)) {
     $manifestPath = Join-Path $AppDir "release-manifest.json"
-    if (Test-Path $manifestPath) {
+    if (Test-Path -LiteralPath $manifestPath -PathType Leaf) {
         try {
-            $relManifest = Get-Content $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
-            if ($relManifest.commitSha -and $relManifest.commitSha -ne "unknown") {
-                $resolvedExpectedCommit = [string]$relManifest.commitSha
+            $relManifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            $shaProp = if ($null -ne $relManifest) { $relManifest.PSObject.Properties["commitSha"] } else { $null }
+            $rawSha = if ($null -ne $shaProp -and $null -ne $shaProp.Value) { ([string]$shaProp.Value).Trim() } else { "" }
+            if ($rawSha -match '^[0-9a-fA-F]{7,40}$' -and ($rawSha -ine "unknown")) {
+                $resolvedExpectedCommit = $rawSha.ToLowerInvariant()
+            } else {
+                $errors += "INVALID_RELEASE_MANIFEST: '$manifestPath' has missing or invalid commitSha '$rawSha'."
             }
-        } catch {}
-    }
-}
-if ([string]::IsNullOrWhiteSpace($resolvedExpectedCommit) -and (Test-Path (Join-Path $AppDir ".git"))) {
-    try {
-        $gitOut = & git -C $AppDir rev-parse --short HEAD 2>$null
-        if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($gitOut)) {
-            $resolvedExpectedCommit = ($gitOut | Select-Object -First 1).Trim()
+        } catch {
+            $errors += "INVALID_RELEASE_MANIFEST: Failed to parse '$manifestPath': $($_.Exception.Message)"
         }
-    } catch {}
+    } elseif (Test-Path -LiteralPath (Join-Path $AppDir ".git")) {
+        $prevPref = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = "Continue"
+            $gitOut = & git -C $AppDir rev-parse --short HEAD 2>&1
+            if ($LASTEXITCODE -eq 0 -and $null -ne $gitOut) {
+                $cand = (($gitOut | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | Select-Object -First 1) | Out-String).Trim()
+                if ($cand -match '^[0-9a-fA-F]{7,40}$') {
+                    $resolvedExpectedCommit = $cand.ToLowerInvariant()
+                }
+            }
+        } catch {} finally {
+            $ErrorActionPreference = $prevPref
+        }
+    }
 }
 
 # 2. Strict Windows Service & Port Ownership Check (FIX 03)

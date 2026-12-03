@@ -61,3 +61,20 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force; .\Rollback_Sa
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force; .\Rollback_Sam_Att.ps1 -SamAttRoot "D:\WebApps\Sam_Att" -BackupRootDir "D:\Backups\Sam_Att" -DeploymentsDir "D:\Deployments\Sam_Att" -SnapshotDir "D:\Backups\Sam_Att\app_snapshot_20261129_143000_123_a1b2"
 ```
 
+---
+
+## 4. ข้อมูลเมตาเวอร์ชันมาตรฐาน (Canonical v2) และการปรับเทียบ Metadata (`Reconcile_BackupMetadata_Sam_Att.ps1`)
+
+- `Backup_Sam_Att.ps1` ใช้ไฟล์ `release-manifest.json` ของแอปที่ติดตั้งจริงเป็นแหล่งอ้างอิงหลัก (Authoritative Identity) เสมอ โดยไม่ให้ `.git HEAD` ที่ล้าสมัยทับซ้อน และจะปฏิเสธแบบ Fail-Closed หากไม่พบ Identity ที่เชื่อถือได้
+- ไฟล์ `backup-manifest.json` และ `last_known_good.json` บันทึกแบบ Canonical Schema v2 (`commitSha` และ `commitHash` ตรงกัน พร้อม `last_known_good.json.sha256`) โดย `Check_Sam_Att.ps1` และ `Rollback_Sam_Att.ps1` รองรับทั้งไฟล์แบบเก่า (`commitHash` อย่างเดียว) และปฏิเสธทันทีหากพบค่าขัดแย้งหรือ Identity ไม่ตรงกับ `AppSnapshot\release-manifest.json`
+
+**ตรวจสอบและจำลองการปรับเทียบ Metadata (ค่าเริ่มต้นเป็น `-DryRun` ไม่แก้ไฟล์):**
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\PowerShell\Reconcile_BackupMetadata_Sam_Att.ps1
+```
+
+**สั่งปรับเทียบ Metadata จริง (สำหรับผู้ดูแลระบบเท่านั้น หลังตรวจสอบผล DryRun และหลักฐานครบถ้วน):**
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\PowerShell\Reconcile_BackupMetadata_Sam_Att.ps1 -Apply -ConfirmReconciliation "RECONCILE_BACKUP_METADATA"
+```
+

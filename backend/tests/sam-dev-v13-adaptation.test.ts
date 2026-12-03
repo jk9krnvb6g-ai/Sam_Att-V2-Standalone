@@ -45,6 +45,7 @@ const REQUIRED_POWERSHELL_FILES = [
   'Deploy_Sam_Att.ps1',
   'Rollback_Sam_Att.ps1',
   'Backup_Sam_Att.ps1',
+  'Reconcile_BackupMetadata_Sam_Att.ps1',
   'Check_Sam_Att.ps1',
   'Restart_Sam_Att.ps1',
   'HealthCheck_Sam_Att.ps1',
@@ -156,7 +157,9 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
 
     // 3. Checks Git Working Tree cleanliness before update
     assert.ok(
-      updateSamAttSrc.includes('status --porcelain') && updateSamAttSrc.includes('DIRTY_WORKING_TREE_REJECTED'),
+      (updateSamAttSrc.includes('status --porcelain') ||
+        (updateSamAttSrc.includes('"status"') && updateSamAttSrc.includes('"--porcelain"'))) &&
+        updateSamAttSrc.includes('DIRTY_WORKING_TREE_REJECTED'),
       'Update_Sam_Att.ps1 must verify working tree cleanliness before updating'
     );
 
@@ -563,6 +566,103 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
         checkSamAttSrc.includes('AUTO_UPDATE_POLICY_FORBIDDEN') &&
         checkSamAttSrc.includes('TARGET_COMMIT_RELEASE_MISMATCH'),
       'Check_Sam_Att.ps1 must fail closed on invalid policy schema, autoUpdate=true, and commit/release mismatch'
+    );
+  });
+
+  await t.test('9. HOTFIX #12: Authoritative Backup Release Identity, Canonical LKG Compatibility & Safe Metadata Reconciliation', () => {
+    const releaseIdHelperPath = path.resolve(process.cwd(), 'scripts/ReleaseIdentity.ps1');
+    const backupSrc = fs.readFileSync(path.resolve(process.cwd(), 'Backup_Sam_Att.ps1'), 'utf8');
+    const checkSrc = fs.readFileSync(path.resolve(process.cwd(), 'Check_Sam_Att.ps1'), 'utf8');
+    const rollbackSrc = fs.readFileSync(path.resolve(process.cwd(), 'Rollback_Sam_Att.ps1'), 'utf8');
+    const reconcileSrc = fs.readFileSync(path.resolve(process.cwd(), 'Reconcile_BackupMetadata_Sam_Att.ps1'), 'utf8');
+    const installSrc = fs.readFileSync(path.resolve(process.cwd(), 'Install_Sam_Att.ps1'), 'utf8');
+    const healthSrc = fs.readFileSync(path.resolve(process.cwd(), 'HealthCheck_Sam_Att.ps1'), 'utf8');
+    const ciYaml = fs.readFileSync(path.resolve(process.cwd(), '.github/workflows/ci.yml'), 'utf8');
+
+    assert.equal(fs.existsSync(releaseIdHelperPath), true, 'Missing scripts/ReleaseIdentity.ps1');
+    const helperSrc = fs.readFileSync(releaseIdHelperPath, 'utf8');
+    assert.equal(/[^\x00-\x7F]/.test(helperSrc), false, 'scripts/ReleaseIdentity.ps1 must be 100% 7-bit ASCII');
+    assert.equal(/[^\x00-\x7F]/.test(reconcileSrc), false, 'Reconcile_BackupMetadata_Sam_Att.ps1 must be 100% 7-bit ASCII');
+
+    // Read-only helper must never touch locks, services, or files
+    const helperCode = stripPowerShellComments(helperSrc);
+    assert.equal(
+      /Acquire-AtomicLifecycleLock|Stop-Service|Start-Service|Remove-Item/i.test(helperCode),
+      false,
+      'scripts/ReleaseIdentity.ps1 must be strictly read-only so Check_Sam_Att.ps1 remains read-only'
+    );
+
+    // BUG A: Authoritative release-manifest.json priority & canonical v2 schema
+    assert.ok(
+      helperSrc.includes('Resolve-SamAttInstalledReleaseIdentity') &&
+        helperSrc.includes('INVALID_RELEASE_MANIFEST') &&
+        helperSrc.includes('RELEASE_IDENTITY_UNESTABLISHED') &&
+        helperSrc.includes('staleGitHeadIgnored'),
+      'ReleaseIdentity.ps1 must prioritize release-manifest.json, reject stale .git overrides, and fail closed when unestablished'
+    );
+    assert.ok(
+      backupSrc.includes('Resolve-SamAttInstalledReleaseIdentity') &&
+        backupSrc.includes('schemaVersion         = 2') &&
+        backupSrc.includes('commitSha             = $commitSha') &&
+        backupSrc.includes('commitHash            = $commitSha') &&
+        backupSrc.includes('last_known_good.json.sha256') || backupSrc.includes('"$lkgPath.sha256"'),
+      'Backup_Sam_Att.ps1 must write canonical v2 commitSha + commitHash and LKG sha256 sidecar'
+    );
+    assert.ok(
+      installSrc.includes('Preserving existing valid release-manifest.json') &&
+        healthSrc.includes('INVALID_RELEASE_MANIFEST'),
+      'Install_Sam_Att.ps1 must preserve valid installed manifest and HealthCheck_Sam_Att.ps1 must fail closed on invalid manifest'
+    );
+
+    // BUG B: LKG Schema Compatibility, Conflict Rejection & Readiness Gating
+    assert.ok(
+      helperSrc.includes('Resolve-SamAttMetadataCommitIdentity') &&
+        helperSrc.includes('CONFLICTING_COMMIT_METADATA') &&
+        helperSrc.includes('Test-SamAttBackupAndLkgIntegrity') &&
+        helperSrc.includes('PRODUCTION_ARTIFACT') &&
+        helperSrc.includes('DEV_CLEAN_GIT_WORKTREE') &&
+        helperSrc.includes('DEV_DIRTY_GIT_WORKTREE'),
+      'ReleaseIdentity.ps1 must handle canonical/legacy commit metadata, reject conflicts, and distinguish production artifacts from dev git worktrees'
+    );
+    assert.ok(
+      checkSrc.includes('Test-SamAttBackupAndLkgIntegrity') &&
+        checkSrc.includes('$overallOk = $preflightPassed -and $healthPassed -and $identityValid -and $backupIdentityValid'),
+      'Check_Sam_Att.ps1 must gate readiness PASS on backup & release identity validation'
+    );
+    assert.ok(
+      rollbackSrc.includes('Test-SamAttSnapshotDirectorySafety') &&
+        rollbackSrc.includes('LKG_SNAPSHOT_COMMIT_MISMATCH') &&
+        helperSrc.includes('SNAPSHOT_IDENTITY_MISMATCH'),
+      'Rollback_Sam_Att.ps1 must reject snapshot and LKG commit identity mismatches BEFORE stopping SamAttV2Standalone'
+    );
+
+    // Safe Backup Metadata Reconciliation Guards
+    assert.ok(
+      reconcileSrc.includes('$isDryRunMode = (-not $Apply) -or $DryRun -or $WhatIfPreference') &&
+        reconcileSrc.includes('-VerifyFileHashes') &&
+        reconcileSrc.includes('-VerifyExactFileSet') &&
+        reconcileSrc.includes('ADMINISTRATOR_REQUIRED') &&
+        reconcileSrc.includes('CONFIRMATION_REQUIRED') &&
+        reconcileSrc.includes('RECONCILE_BACKUP_METADATA') &&
+        reconcileSrc.includes('INDEPENDENT_EVIDENCE_REQUIRED') &&
+        reconcileSrc.includes('INDEPENDENT_EVIDENCE_CONFLICT') &&
+        reconcileSrc.includes('reconciliation_originals_') &&
+        reconcileSrc.includes('backup_reconciliation_audit.log') &&
+        reconcileSrc.includes('databaseTouched     = $false') &&
+        reconcileSrc.includes('serviceStopped      = $false'),
+      'Reconcile_BackupMetadata_Sam_Att.ps1 must enforce DryRun by default, admin + explicit confirmation, full snapshot/policy/evidence verification, original backup preservation, and audit logging'
+    );
+
+    // CI coverage for HOTFIX #12
+    assert.ok(
+      ciYaml.includes('"Reconcile_BackupMetadata_Sam_Att.ps1"') &&
+        ciYaml.includes('"PowerShell\\Reconcile_BackupMetadata_Sam_Att.ps1"') &&
+        ciYaml.includes('"scripts\\ReleaseIdentity.ps1"') &&
+        ciYaml.includes('CONFLICTING_COMMIT_METADATA') &&
+        ciYaml.includes('SNAPSHOT_IDENTITY_MISMATCH') &&
+        ciYaml.includes('INDEPENDENT_EVIDENCE_REQUIRED') &&
+        ciYaml.includes('RECONCILE_BACKUP_METADATA'),
+      '.github/workflows/ci.yml must parse new scripts and run full HOTFIX #12 Windows PowerShell 5.1 regression tests'
     );
   });
 });
