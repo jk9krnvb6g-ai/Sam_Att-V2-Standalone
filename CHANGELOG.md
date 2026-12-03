@@ -2,6 +2,32 @@
 
 ---
 
+## [v2.1.8 — HOTFIX #17 — FINAL STABILIZATION & END-TO-END RECOVERY AUDIT] — 2026-12-03
+
+### 1. Root Cause Investigation (CI Run `47073094284`)
+- **สาเหตุที่ชุดทดสอบ `(5f)` ใน CI ล้มเหลว (`Reconcile -Apply must throw RECONCILIATION_WRITE_FAILED`):**
+  - ชุดทดสอบเดิมเปิด `backup-manifest.json.sha256` ด้วย `FileShare.None` **ก่อน** เรียก `Reconcile_BackupMetadata_Sam_Att.ps1 -Apply` ส่งผลให้ Phase 1 (Pre-Validation Read ที่ `Read-SamAttSha256SidecarValue` ใน `scripts/ReleaseIdentity.ps1`) เกิด `System.IO.IOException` (`MethodInvocationException`) ก่อนจะเข้าสู่ขั้น `Acquire-AtomicLifecycleLock` และการเขียนไฟล์ จึงไม่เคยไปถึงขั้น Atomic Replacement และไม่ควรโยน `RECONCILIATION_WRITE_FAILED`
+- **จุดเสี่ยงเชิงธุรกรรมและ Windows PowerShell 5.1 ที่พบจากการ Audit เพิ่มเติม:**
+  1. กรณี `last_known_good.json.sha256` ไม่เคยมีอยู่ก่อนหน้า (Legacy LKG) แล้วยกเลิกระหว่างทาง ยังขาด Ledger ระดับไฟล์สำหรับลบไฟล์ที่เพิ่งสร้างใหม่และข้ามไฟล์ที่ยังไม่ถูกแตะ (`Untouched`/`Skipped`)
+  2. การตรวจสอบความถูกต้องหลังเขียน (`PostWriteVerification`) และการบันทึก Audit Log (`backup_reconciliation_audit.log`) ยังไม่ได้ทำ Transactional Rollback ครบวงจร
+  3. ฟังก์ชัน `$invokeCmdBat` ใน `.github/workflows/ci.yml` Section `# 6` เรียก `cmd.exe /d /c ... 2>&1` ภายใต้ `$ErrorActionPreference = "Stop"` ซึ่งใน Windows PowerShell 5.1 จะโยน `NativeCommandError` ทันทีเมื่อคำสั่งทดสอบ Negative Case เขียน stderr
+
+### 2. Transactional Recovery Hardening (`Reconcile_BackupMetadata_Sam_Att.ps1`)
+- **Per-File Transaction Ledger & Verified Rollback:**
+  - ติดตามสถานะรายไฟล์ (`Role`, `Target`, `Orig`, `ExistedOriginally`, `Security`, `CreationTimeUtc`, `Sha256`, `Attempted`) ข้ามไฟล์ที่ยังไม่ได้เขียนจริง และไม่เขียนทับไฟล์ที่เนื้อหา/เวลา/NTFS ACL ยังตรงกับต้นฉบับ
+  - ลบ `last_known_good.json.sha256` หรือ `last_known_good.json` ที่สร้างขึ้นใหม่โดยอัตโนมัติเมื่อ Rollback หากไม่เคยมีอยู่เดิม พร้อมตรวจสอบความสอดคล้องของ `backup-manifest.json` + `.sha256` + LKG หลังกู้คืน
+  - แยกสถานะ `RecoveryStatus=VERIFIED_ROLLBACK` กับ `RECONCILIATION_ROLLBACK_FAILED` (`RECOVERY_FAILED_ARTIFACTS_RETAINED`) โดยคงไดเรกทอรี `reconciliation_originals_*` ไว้เมื่อกู้คืนไม่สำเร็จ และปล่อย `lifecycle.lock` เสมอในบล็อก `finally`
+  - ครอบ Post-Write Verification และ Audit Log Write ไว้ใต้ Transactional Rollback (`RECONCILIATION_POST_VERIFY_FAILED`, `RECONCILIATION_AUDIT_LOG_FAILED`)
+- **Production-Gated Deterministic Test Hooks (`Test-SamAttFaultInjectionGate`):**
+  - รองรับพารามิเตอร์ `-TestFaultInjectionPhase` (`OriginalPreservation`, `AtomicReplaceBeforeMutation`, `AfterManifestBeforeSha256`, `DuringLastKnownGood`, `PostWriteVerification`, `AuditLogWrite`, `UnrecoverableRecovery`, `PreValidationRead`) เฉพาะเมื่อ `SAM_ATT_CI_FAULT_INJECTION=1` และไม่ใช่ Path Production (`D:\WebApps\Sam_Att`, `D:\Backups\Sam_Att`, `D:\Deployments\Sam_Att`) มิฉะนั้นโยน `FAULT_INJECTION_FORBIDDEN_IN_PRODUCTION` ทันที
+
+### 3. CI Verification & PS 5.1 Runtime Audit (`.github/workflows/ci.yml` & `backend/tests/sam-dev-v13-adaptation.test.ts`)
+- แยกชุดทดสอบ `(5f)` บน Fixture อิสระ `HF17TxTest` ออกเป็น **Scenarios A–H** (Pre-Validation Read Lock + Diagnostics, Production Fault-Injection Gate, Original Preservation Failure, Atomic Pre-Mutation Failure, After-Manifest-Before-SHA256, Legacy & Canonical LKG Replacement, Post-Write Verify & Audit Log Rollback, Unrecoverable Artifact Retention และ Lifecycle Lock Contention)
+- แก้ไข `$invokeCmdBat` ใน `.github/workflows/ci.yml` ให้สลับ `$ErrorActionPreference = "Continue"` เฉพาะรอบเรียก `cmd.exe /d /c ... 2>&1` บน Windows PowerShell 5.1 เพื่อไม่ให้ชน Negative Exit Code ของการทดสอบ 6 `.bat` Launchers
+- เพิ่ม Static Guard ใน `backend/tests/sam-dev-v13-adaptation.test.ts` ตรวจความครบถ้วนของ Transaction Recovery, Scenarios A–H และการห้ามหลุด Test Fault-Injection Hooks เข้าไปใน Backend Web Endpoints
+
+---
+
 ## [v2.1.7 — HOTFIX #16 — WINDOWS POWERSHELL 5.1 NTFS API COMPATIBILITY] — 2026-12-03
 
 ### 1. Root Cause Investigation

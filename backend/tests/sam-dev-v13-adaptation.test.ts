@@ -790,5 +790,56 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
         ciYaml.includes('[DateTime]::new(2025, 3, 15, 8, 30, 0, [DateTimeKind]::Utc)'),
       'HOTFIX #14/#16: Reconcile_BackupMetadata_Sam_Att.ps1 must use native $sec.AreAccessRulesProtected while preserving snapshot property contract, and .github/workflows/ci.yml must enforce StrictMode + PS5.1 .NET compatibility'
     );
+
+    // HOTFIX #17: Transaction Recovery Audit, Production Fault-Injection Isolation, CI Scenarios A-H & BAT Stderr Handling
+    assert.ok(
+      reconcileSrc.includes('Test-SamAttFaultInjectionGate') &&
+        reconcileSrc.includes('FAULT_INJECTION_FORBIDDEN_IN_PRODUCTION') &&
+        reconcileSrc.includes('ORIGINALS_PRESERVATION_FAILED') &&
+        reconcileSrc.includes('ATOMIC_REPLACE_PRE_MUTATION_FAULT') &&
+        reconcileSrc.includes('RECONCILIATION_POST_VERIFY_FAILED') &&
+        reconcileSrc.includes('RECONCILIATION_AUDIT_LOG_FAILED') &&
+        reconcileSrc.includes('RECOVERY_FAILED_ARTIFACTS_RETAINED') &&
+        reconcileSrc.includes('ExistedOriginally') &&
+        reconcileSrc.includes('Attempted'),
+      'HOTFIX #17: Reconcile_BackupMetadata_Sam_Att.ps1 must enforce production fault-injection guard, per-file transaction ledger (Attempted/ExistedOriginally), absent-sidecar cleanup, post-verify/audit rollback, and artifact retention'
+    );
+    assert.ok(
+      ciYaml.includes('Scenario A') &&
+        ciYaml.includes('FullyQualifiedErrorId') &&
+        ciYaml.includes('ScriptStackTrace') &&
+        ciYaml.includes('FAULT_INJECTION_FORBIDDEN_IN_PRODUCTION') &&
+        ciYaml.includes('AtomicReplaceBeforeMutation') &&
+        ciYaml.includes('AfterManifestBeforeSha256') &&
+        ciYaml.includes('DuringLastKnownGood') &&
+        ciYaml.includes('PostWriteVerification') &&
+        ciYaml.includes('AuditLogWrite') &&
+        ciYaml.includes('UnrecoverableRecovery') &&
+        ciYaml.includes('$ErrorActionPreference = "Continue"'),
+      'HOTFIX #17: .github/workflows/ci.yml must cover isolated Scenarios A-H (including real pre-validation IOException diagnostics) and PS 5.1 stderr Continue guard in $invokeCmdBat'
+    );
+
+    // Ensure test fault-injection hooks are NEVER exposed in backend web endpoints or runtime configuration
+    const backendSrcDir = path.join(repoRoot, 'backend', 'src');
+    const walkTsFiles = (dir: string): string[] => {
+      const results: string[] = [];
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          results.push(...walkTsFiles(full));
+        } else if (entry.isFile() && /\.(ts|tsx|js|mjs)$/i.test(entry.name)) {
+          results.push(full);
+        }
+      }
+      return results;
+    };
+    for (const srcFile of walkTsFiles(backendSrcDir)) {
+      const srcContent = fs.readFileSync(srcFile, 'utf8');
+      assert.equal(
+        srcContent.includes('TestFaultInjectionPhase') || srcContent.includes('SAM_ATT_CI_FAULT_INJECTION'),
+        false,
+        `${path.relative(repoRoot, srcFile)} must never reference test fault-injection hooks`
+      );
+    }
   });
 });

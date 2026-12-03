@@ -28,6 +28,8 @@ param(
     [string]$LockFilePath = "",
     [string]$AuditLogPath = "",
     [string]$ConfirmReconciliation = "",
+    [ValidateSet("", "PreValidationRead", "OriginalPreservation", "AtomicReplaceBeforeMutation", "AfterManifestBeforeSha256", "DuringLastKnownGood", "PostWriteVerification", "UnrecoverableRecovery", "AuditLogWrite")]
+    [string]$TestFaultInjectionPhase = "",
     [switch]$Apply,
     [switch]$UpdateLastKnownGood,
     [switch]$NonInteractive,
@@ -37,6 +39,30 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+
+function Test-SamAttFaultInjectionGate {
+    param(
+        [string]$RequestedPhase,
+        [string]$ExpectedPhase,
+        [string]$RootPath,
+        [string]$BackupPath,
+        [string]$DeployPath
+    )
+    if ([string]::IsNullOrWhiteSpace($RequestedPhase)) {
+        return $false
+    }
+    if ($env:SAM_ATT_CI_FAULT_INJECTION -ne "1") {
+        throw "FAULT_INJECTION_FORBIDDEN_IN_PRODUCTION: TestFaultInjectionPhase requires isolated test environment (SAM_ATT_CI_FAULT_INJECTION=1)."
+    }
+    foreach ($p in @($RootPath, $BackupPath, $DeployPath)) {
+        if ([string]::IsNullOrWhiteSpace($p)) { continue }
+        $norm = $p.Trim().TrimEnd('\', '/')
+        if ($norm -ieq "D:\WebApps\Sam_Att" -or $norm -ieq "D:\Backups\Sam_Att" -or $norm -ieq "D:\Deployments\Sam_Att") {
+            throw "FAULT_INJECTION_FORBIDDEN_IN_PRODUCTION: TestFaultInjectionPhase cannot target production path '$p'."
+        }
+    }
+    return ($RequestedPhase -ceq $ExpectedPhase)
+}
 
 $AppDir = Join-Path $SamAttRoot "App"
 if ([string]::IsNullOrWhiteSpace($LockFilePath)) {
@@ -204,7 +230,8 @@ function Write-SamAttAtomicUtf8File {
         [switch]$Ascii,
         [switch]$SimulateFailureAfterBackup,
         [switch]$SimulateAclRestorationFailure,
-        [switch]$SimulateRecoveryFailure
+        [switch]$SimulateRecoveryFailure,
+        [switch]$SimulatePreReplaceFailure
     )
     $parentDir = Split-Path -Parent $DestinationPath
     if (-not [string]::IsNullOrWhiteSpace($parentDir) -and -not (Test-Path -LiteralPath $parentDir)) {
@@ -250,6 +277,10 @@ function Write-SamAttAtomicUtf8File {
             $writeStream.Flush($true)
         } finally {
             $writeStream.Dispose()
+        }
+
+        if ($SimulatePreReplaceFailure) {
+            throw "ATOMIC_REPLACE_PRE_MUTATION_FAULT: Fault injected before replacing '$DestinationPath'."
         }
 
         if ($destExists) {
@@ -524,6 +555,10 @@ function Invoke-SamAttReconciliationVerification {
     }
 }
 
+if (Test-SamAttFaultInjectionGate -RequestedPhase $TestFaultInjectionPhase -ExpectedPhase "PreValidationRead" -RootPath $SamAttRoot -BackupPath $BackupRootDir -DeployPath $DeploymentsDir) {
+    throw "PRE_VALIDATION_READ_FAILED: Injected pre-validation read fault before snapshot verification."
+}
+
 # 1-5. Pre-Lock Read-Only Integrity, Policy, Evidence & LKG Verification
 $preState = Invoke-SamAttReconciliationVerification `
     -BackupRootDir $BackupRootDir `
@@ -666,55 +701,198 @@ try {
     $originalsDir = Join-Path $canonicalSnapshotDir "reconciliation_originals_$stamp"
     New-Item -ItemType Directory -Path $originalsDir -Force | Out-Null
 
-    $preservedPairs = @()
-    $capturePreservePair = {
-        param([string]$TargetFile, [string]$BackupFileName)
-        $destBak = Join-Path $originalsDir $BackupFileName
-        $origSha = (Get-FileHash -LiteralPath $TargetFile -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
-        $secSnap = Get-SamAttFileSecuritySnapshot -Path $TargetFile
-        $ctUtc = (Get-Item -LiteralPath $TargetFile -Force -ErrorAction Stop).CreationTimeUtc
-        [System.IO.File]::Copy($TargetFile, $destBak, $true)
-        $bakSha = (Get-FileHash -LiteralPath $destBak -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
-        if ($bakSha -ne $origSha) {
-            throw "ORIGINALS_PRESERVATION_HASH_MISMATCH: Preserved copy '$destBak' hash mismatch."
+    $transactionEntries = New-Object System.Collections.Generic.List[object]
+    $registerTransactionTarget = {
+        param(
+            [string]$Role,
+            [string]$TargetFile,
+            [string]$BackupFileName,
+            [switch]$InjectPreservationFailure
+        )
+        if ($InjectPreservationFailure) {
+            throw "ORIGINALS_PRESERVATION_FAILED: Injected failure while capturing original metadata for '$TargetFile'."
         }
-        Set-SamAttFileSecuritySnapshot -Path $destBak -Snapshot $secSnap
-        return @{ Orig = $destBak; Target = $TargetFile; Security = $secSnap; CreationTimeUtc = $ctUtc; Sha256 = $origSha }
+        $exists = Test-Path -LiteralPath $TargetFile -PathType Leaf
+        if (-not $exists) {
+            $entry = [ordered]@{
+                Role              = $Role
+                Target            = $TargetFile
+                Orig              = $null
+                ExistedOriginally = $false
+                Security          = $null
+                CreationTimeUtc   = $null
+                Sha256            = ""
+                Attempted         = $false
+            }
+            [void]$transactionEntries.Add($entry)
+            return $entry
+        }
+
+        $destBak = Join-Path $originalsDir $BackupFileName
+        try {
+            $origSha = (Get-FileHash -LiteralPath $TargetFile -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+            $secSnap = Get-SamAttFileSecuritySnapshot -Path $TargetFile
+            $ctUtc = (Get-Item -LiteralPath $TargetFile -Force -ErrorAction Stop).CreationTimeUtc
+            [System.IO.File]::Copy($TargetFile, $destBak, $true)
+            $bakSha = (Get-FileHash -LiteralPath $destBak -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+            if ($bakSha -ne $origSha) {
+                throw "HASH_MISMATCH: Preserved copy '$destBak' hash '$bakSha' differs from '$origSha'."
+            }
+            Set-SamAttFileSecuritySnapshot -Path $destBak -Snapshot $secSnap
+            $bakSec = Get-SamAttFileSecuritySnapshot -Path $destBak
+            Assert-SamAttFileSecuritySnapshotEqual -Expected $secSnap -Actual $bakSec -Context "originals backup security verification of '$destBak'"
+        } catch {
+            throw "ORIGINALS_PRESERVATION_FAILED: Failed to preserve original '$TargetFile' to '$destBak': $($_.Exception.Message)"
+        }
+
+        $entry = [ordered]@{
+            Role              = $Role
+            Target            = $TargetFile
+            Orig              = $destBak
+            ExistedOriginally = $true
+            Security          = $secSnap
+            CreationTimeUtc   = $ctUtc
+            Sha256            = $origSha
+            Attempted         = $false
+        }
+        [void]$transactionEntries.Add($entry)
+        return $entry
     }
-    $restorePreservedPairs = {
+
+    $restoreTransactionEntries = {
+        param([switch]$ForceRecoveryFailure)
         $restoreErrors = @()
-        foreach ($pair in $preservedPairs) {
-            if (-not (Test-Path -LiteralPath $pair.Orig -PathType Leaf)) {
-                $restoreErrors += "Missing preserved original '$($pair.Orig)' for '$($pair.Target)'"
+        $restoredRoles = @()
+        $removedRoles  = @()
+        $skippedRoles  = @()
+        $untouchedRoles = @()
+
+        if ($ForceRecoveryFailure) {
+            throw "RECONCILIATION_ROLLBACK_FAILED: RecoveryStatus=RECOVERY_FAILED_ARTIFACTS_RETAINED; OriginalsDir='$originalsDir'; Detail=Injected unrecoverable transaction recovery failure."
+        }
+
+        $entryList = @($transactionEntries.ToArray())
+        for ($idx = $entryList.Count - 1; $idx -ge 0; $idx--) {
+            $entry = $entryList[$idx]
+            if (-not [bool]$entry.Attempted) {
+                $skippedRoles += $entry.Role
                 continue
             }
+
             try {
-                [System.IO.File]::Copy($pair.Orig, $pair.Target, $true)
-                (Get-Item -LiteralPath $pair.Target -Force -ErrorAction Stop).CreationTimeUtc = $pair.CreationTimeUtc
-                Set-SamAttFileSecuritySnapshot -Path $pair.Target -Snapshot $pair.Security
-                $restoredSha = (Get-FileHash -LiteralPath $pair.Target -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
-                if ($restoredSha -ne $pair.Sha256) {
-                    throw "SHA-256 mismatch after restore (expected=$($pair.Sha256), actual=$restoredSha)"
+                if (-not [bool]$entry.ExistedOriginally) {
+                    if (Test-Path -LiteralPath $entry.Target -PathType Leaf) {
+                        [System.IO.File]::Delete($entry.Target)
+                        if (Test-Path -LiteralPath $entry.Target -PathType Leaf) {
+                            throw "Failed to delete originally-absent file '$($entry.Target)' during rollback."
+                        }
+                        $removedRoles += $entry.Role
+                    } else {
+                        $untouchedRoles += $entry.Role
+                    }
+                    continue
                 }
-                $restoredSec = Get-SamAttFileSecuritySnapshot -Path $pair.Target
-                Assert-SamAttFileSecuritySnapshotEqual -Expected $pair.Security -Actual $restoredSec -Context "reconciliation rollback verification of '$($pair.Target)'"
+
+                if (-not (Test-Path -LiteralPath $entry.Orig -PathType Leaf)) {
+                    throw "Missing preserved original '$($entry.Orig)' for '$($entry.Target)'."
+                }
+
+                $alreadyMatches = $false
+                if (Test-Path -LiteralPath $entry.Target -PathType Leaf) {
+                    $curSha = (Get-FileHash -LiteralPath $entry.Target -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+                    $curCt  = (Get-Item -LiteralPath $entry.Target -Force -ErrorAction Stop).CreationTimeUtc
+                    $curSec = Get-SamAttFileSecuritySnapshot -Path $entry.Target
+                    $secMatch = $true
+                    try {
+                        Assert-SamAttFileSecuritySnapshotEqual -Expected $entry.Security -Actual $curSec -Context "pre-restore delta check"
+                    } catch {
+                        $secMatch = $false
+                    }
+                    if (($curSha -eq $entry.Sha256) -and ([Math]::Abs(($curCt - $entry.CreationTimeUtc).TotalSeconds) -le 2.0) -and $secMatch) {
+                        $alreadyMatches = $true
+                    }
+                }
+
+                if ($alreadyMatches) {
+                    $untouchedRoles += $entry.Role
+                    continue
+                }
+
+                [System.IO.File]::Copy($entry.Orig, $entry.Target, $true)
+                (Get-Item -LiteralPath $entry.Target -Force -ErrorAction Stop).CreationTimeUtc = $entry.CreationTimeUtc
+                Set-SamAttFileSecuritySnapshot -Path $entry.Target -Snapshot $entry.Security
+
+                $restoredSha = (Get-FileHash -LiteralPath $entry.Target -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+                if ($restoredSha -ne $entry.Sha256) {
+                    throw "SHA-256 mismatch after restore (expected=$($entry.Sha256), actual=$restoredSha)."
+                }
+                $restoredCt = (Get-Item -LiteralPath $entry.Target -Force -ErrorAction Stop).CreationTimeUtc
+                if ([Math]::Abs(($restoredCt - $entry.CreationTimeUtc).TotalSeconds) -gt 2.0) {
+                    throw "CreationTimeUtc mismatch after restore (expected=$($entry.CreationTimeUtc), actual=$restoredCt)."
+                }
+                $restoredSec = Get-SamAttFileSecuritySnapshot -Path $entry.Target
+                Assert-SamAttFileSecuritySnapshotEqual -Expected $entry.Security -Actual $restoredSec -Context "reconciliation rollback verification of '$($entry.Target)'"
+                $restoredRoles += $entry.Role
             } catch {
-                $restoreErrors += "$($pair.Target): $($_.Exception.Message)"
+                $restoreErrors += "$($entry.Role)($($entry.Target)): $($_.Exception.Message)"
             }
         }
+
+        if ($restoreErrors.Count -eq 0) {
+            try {
+                $recSnap = Test-SamAttSnapshotDirectorySafety -SnapshotDir $canonicalSnapshotDir -VerifyFileHashes -VerifyExactFileSet -AllowMetadataCommitMismatchForReconciliation
+                if ($recSnap.manifestSha256 -ne $manifestEntry.Sha256) {
+                    throw "Recovered manifest SHA-256 '$($recSnap.manifestSha256)' does not match original '$($manifestEntry.Sha256)'."
+                }
+                if ($lkgWillUpdate) {
+                    if (-not [bool]$lkgEntry.ExistedOriginally) {
+                        if ((Test-Path -LiteralPath $lkgPath -PathType Leaf) -or (Test-Path -LiteralPath $lkgShaPath -PathType Leaf)) {
+                            throw "Originally absent last_known_good files remained on disk after rollback."
+                        }
+                    } else {
+                        $recLkgSha = (Get-FileHash -LiteralPath $lkgPath -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+                        if ($recLkgSha -ne $lkgEntry.Sha256) {
+                            throw "Recovered last_known_good.json SHA-256 '$recLkgSha' does not match original '$($lkgEntry.Sha256)'."
+                        }
+                        if (-not [bool]$lkgShaEntry.ExistedOriginally) {
+                            if (Test-Path -LiteralPath $lkgShaPath -PathType Leaf) {
+                                throw "Originally absent last_known_good.json.sha256 remained on disk after rollback."
+                            }
+                        } else {
+                            $recLkgSidecarVal = Read-SamAttSha256SidecarValue -SidecarPath $lkgShaPath
+                            if ($recLkgSidecarVal -ne $recLkgSha) {
+                                throw "Recovered last_known_good.json.sha256 '$recLkgSidecarVal' does not match recovered last_known_good.json '$recLkgSha'."
+                            }
+                        }
+                    }
+                }
+            } catch {
+                $restoreErrors += "ConsistencyCheck: $($_.Exception.Message)"
+            }
+        }
+
         if ($restoreErrors.Count -gt 0) {
-            throw "RECONCILIATION_ROLLBACK_FAILED: Originals retained in '$originalsDir': $($restoreErrors -join '; ')"
+            throw "RECONCILIATION_ROLLBACK_FAILED: RecoveryStatus=RECOVERY_FAILED_ARTIFACTS_RETAINED; OriginalsDir='$originalsDir'; Errors=[$($restoreErrors -join '; ')]"
+        }
+
+        return [PSCustomObject]@{
+            Status    = "VERIFIED_ROLLBACK"
+            Restored  = @($restoredRoles)
+            Removed   = @($removedRoles)
+            Untouched = @($untouchedRoles)
+            Skipped   = @($skippedRoles)
         }
     }
 
-    $preservedPairs += (& $capturePreservePair $manifestPath "backup-manifest.json")
-    $preservedPairs += (& $capturePreservePair $manifestShaPath "backup-manifest.json.sha256")
+    $injectOrigFail = Test-SamAttFaultInjectionGate -RequestedPhase $TestFaultInjectionPhase -ExpectedPhase "OriginalPreservation" -RootPath $SamAttRoot -BackupPath $BackupRootDir -DeployPath $DeploymentsDir
+    $manifestEntry    = & $registerTransactionTarget "manifest" $manifestPath "backup-manifest.json"
+    $manifestShaEntry = & $registerTransactionTarget "manifestSha" $manifestShaPath "backup-manifest.json.sha256" -InjectPreservationFailure:$injectOrigFail
 
-    if ($lkgWillUpdate -and $lkgExists) {
-        $preservedPairs += (& $capturePreservePair $lkgPath "last_known_good.json")
-        if (Test-Path -LiteralPath $lkgShaPath -PathType Leaf) {
-            $preservedPairs += (& $capturePreservePair $lkgShaPath "last_known_good.json.sha256")
-        }
+    $lkgEntry    = $null
+    $lkgShaEntry = $null
+    if ($lkgWillUpdate) {
+        $lkgEntry    = & $registerTransactionTarget "lkg" $lkgPath "last_known_good.json"
+        $lkgShaEntry = & $registerTransactionTarget "lkgSha" $lkgShaPath "last_known_good.json.sha256"
     }
 
     $actorName = "$($env:USERDOMAIN)\$($env:USERNAME)".Trim('\')
@@ -760,11 +938,20 @@ try {
     }
 
     $newManifestJson = ($newManifestObj | ConvertTo-Json -Depth 8) + "`r`n"
-
     $newManifestHash = ""
+    $forceRecFail = Test-SamAttFaultInjectionGate -RequestedPhase $TestFaultInjectionPhase -ExpectedPhase "UnrecoverableRecovery" -RootPath $SamAttRoot -BackupPath $BackupRootDir -DeployPath $DeploymentsDir
+    $preMutFail   = Test-SamAttFaultInjectionGate -RequestedPhase $TestFaultInjectionPhase -ExpectedPhase "AtomicReplaceBeforeMutation" -RootPath $SamAttRoot -BackupPath $BackupRootDir -DeployPath $DeploymentsDir
+
     try {
-        Write-SamAttAtomicUtf8File -DestinationPath $manifestPath -Content $newManifestJson
-        $newManifestHash = (Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        $manifestEntry.Attempted = $true
+        Write-SamAttAtomicUtf8File -DestinationPath $manifestPath -Content $newManifestJson -SimulatePreReplaceFailure:$preMutFail
+        $newManifestHash = (Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+
+        if ((Test-SamAttFaultInjectionGate -RequestedPhase $TestFaultInjectionPhase -ExpectedPhase "AfterManifestBeforeSha256" -RootPath $SamAttRoot -BackupPath $BackupRootDir -DeployPath $DeploymentsDir) -or $forceRecFail) {
+            throw "SIMULATED_SHA256_REPLACE_FAILURE: Injected fault after manifest replacement but before SHA-256 replacement."
+        }
+
+        $manifestShaEntry.Attempted = $true
         Write-SamAttAtomicUtf8File -DestinationPath $manifestShaPath -Content ($newManifestHash + "`r`n") -Ascii
 
         if ($lkgWillUpdate) {
@@ -784,20 +971,40 @@ try {
                 reconciledAt          = $nowUtc
             }
             $newLkgJson = ($newLkgObj | ConvertTo-Json -Depth 4) + "`r`n"
+            $lkgEntry.Attempted = $true
             Write-SamAttAtomicUtf8File -DestinationPath $lkgPath -Content $newLkgJson
-            $newLkgHash = (Get-FileHash -LiteralPath $lkgPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            if (Test-SamAttFaultInjectionGate -RequestedPhase $TestFaultInjectionPhase -ExpectedPhase "DuringLastKnownGood" -RootPath $SamAttRoot -BackupPath $BackupRootDir -DeployPath $DeploymentsDir) {
+                throw "SIMULATED_LKG_REPLACE_FAILURE: Injected fault after last_known_good.json replacement before LKG SHA-256 update."
+            }
+            $newLkgHash = (Get-FileHash -LiteralPath $lkgPath -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+            $lkgShaEntry.Attempted = $true
             Write-SamAttAtomicUtf8File -DestinationPath $lkgShaPath -Content ($newLkgHash + "`r`n") -Ascii
         }
     } catch {
-        & $restorePreservedPairs
-        throw "RECONCILIATION_WRITE_FAILED: Rolled back metadata edits from '$originalsDir': $($_.Exception.Message)"
+        $primaryWriteErr = $_
+        $rbRes = & $restoreTransactionEntries -ForceRecoveryFailure:$forceRecFail
+        throw "RECONCILIATION_WRITE_FAILED: RecoveryStatus=$($rbRes.Status); Restored=[$($rbRes.Restored -join ',')]; Removed=[$($rbRes.Removed -join ',')]; Untouched=[$($rbRes.Untouched -join ',')]; Skipped=[$($rbRes.Skipped -join ',')]; OriginalsDir='$originalsDir'; Primary=$($primaryWriteErr.Exception.Message)"
     }
 
-    # Verify reconciled snapshot passes standard strict rollback safety check
-    $postVerify = Test-SamAttSnapshotDirectorySafety -SnapshotDir $canonicalSnapshotDir -VerifyFileHashes
-    if (-not $postVerify.ok -or -not (Compare-SamAttCommitSha -CommitA $postVerify.commitSha -CommitB $correctedCommit)) {
-        & $restorePreservedPairs
-        throw "RECONCILIATION_POST_VERIFY_FAILED: Reconciled metadata failed strict post-verification; restored originals."
+    # Verify reconciled snapshot and LKG pass strict rollback safety checks
+    try {
+        if (Test-SamAttFaultInjectionGate -RequestedPhase $TestFaultInjectionPhase -ExpectedPhase "PostWriteVerification" -RootPath $SamAttRoot -BackupPath $BackupRootDir -DeployPath $DeploymentsDir) {
+            throw "Post-write strict verification fault injected."
+        }
+        $postVerify = Test-SamAttSnapshotDirectorySafety -SnapshotDir $canonicalSnapshotDir -VerifyFileHashes -VerifyExactFileSet
+        if (-not $postVerify.ok -or -not (Compare-SamAttCommitSha -CommitA $postVerify.commitSha -CommitB $correctedCommit)) {
+            throw "Reconciled snapshot metadata failed strict commit identity verification."
+        }
+        if ($lkgWillUpdate -or (Test-Path -LiteralPath $lkgPath -PathType Leaf)) {
+            $postLkg = Test-SamAttBackupAndLkgIntegrity -BackupDir $BackupRootDir -LkgPath $lkgPath -ApprovedReleasesPath $ApprovedReleasesPath -VerifyFileHashes
+            if (-not $postLkg.ok) {
+                throw "Reconciled LKG failed strict integrity verification ($($postLkg.errorCode): $($postLkg.message))."
+            }
+        }
+    } catch {
+        $postVerifyErr = $_
+        $rbRes = & $restoreTransactionEntries -ForceRecoveryFailure:$forceRecFail
+        throw "RECONCILIATION_POST_VERIFY_FAILED: RecoveryStatus=$($rbRes.Status); Restored=[$($rbRes.Restored -join ',')]; Removed=[$($rbRes.Removed -join ',')]; Skipped=[$($rbRes.Skipped -join ',')]; OriginalsDir='$originalsDir'; Detail=$($postVerifyErr.Exception.Message)"
     }
 
     $auditEntry = [ordered]@{
@@ -819,11 +1026,20 @@ try {
         databaseTouched     = $false
         serviceStopped      = $false
     }
-    $auditParent = Split-Path -Parent $AuditLogPath
-    if (-not [string]::IsNullOrWhiteSpace($auditParent) -and -not (Test-Path -LiteralPath $auditParent)) {
-        New-Item -ItemType Directory -Path $auditParent -Force | Out-Null
+    try {
+        if (Test-SamAttFaultInjectionGate -RequestedPhase $TestFaultInjectionPhase -ExpectedPhase "AuditLogWrite" -RootPath $SamAttRoot -BackupPath $BackupRootDir -DeployPath $DeploymentsDir) {
+            throw "Injected failure writing backup_reconciliation_audit.log."
+        }
+        $auditParent = Split-Path -Parent $AuditLogPath
+        if (-not [string]::IsNullOrWhiteSpace($auditParent) -and -not (Test-Path -LiteralPath $auditParent)) {
+            New-Item -ItemType Directory -Path $auditParent -Force | Out-Null
+        }
+        [System.IO.File]::AppendAllText($AuditLogPath, (($auditEntry | ConvertTo-Json -Compress -Depth 6) + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+    } catch {
+        $auditErr = $_
+        $rbRes = & $restoreTransactionEntries -ForceRecoveryFailure:$forceRecFail
+        throw "RECONCILIATION_AUDIT_LOG_FAILED: Rolled back metadata edits safely (RecoveryStatus=$($rbRes.Status), Restored=[$($rbRes.Restored -join ',')], Removed=[$($rbRes.Removed -join ',')], OriginalsDir='$originalsDir'): $($auditErr.Exception.Message)"
     }
-    [System.IO.File]::AppendAllText($AuditLogPath, (($auditEntry | ConvertTo-Json -Compress -Depth 6) + "`r`n"), [System.Text.UTF8Encoding]::new($false))
 
     if ($Json) {
         Write-Output ($auditEntry | ConvertTo-Json -Depth 6)

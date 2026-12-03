@@ -1071,53 +1071,310 @@ jobs:
           }
           $retainedArtifacts | Remove-Item -Force
 
-          # (5f) End-to-end Reconcile -Apply write failure + protected ACL & content rollback + lifecycle.lock release
-          $manSecAcl = [System.IO.File]::GetAccessControl($hf12ManifestFile)
-          $manSecAcl.SetAccessRuleProtection($true, $true)
-          $manSecAcl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($sidAuthUsers, [System.Security.AccessControl.FileSystemRights]::Read, [System.Security.AccessControl.AccessControlType]::Allow))
-          $manSecAcl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($sidGuests, [System.Security.AccessControl.FileSystemRights]::Write, [System.Security.AccessControl.AccessControlType]::Deny))
-          [System.IO.File]::SetAccessControl($hf12ManifestFile, $manSecAcl)
-          $preFailManSec = Get-SamAttFileSecuritySnapshot -Path $hf12ManifestFile
-          $preFailManBytes = [System.IO.File]::ReadAllText($hf12ManifestFile, [System.Text.UTF8Encoding]::new($false))
-          $shaLockStream = [System.IO.File]::Open("$hf12ManifestFile.sha256", [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
-          $reconcileWriteFailCaught = $false
-          try {
-            & .\Reconcile_BackupMetadata_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupRootDir $hf12Backup -DeploymentsDir $hf12Deploy -SnapshotDir $hf12SnapDir -ApprovedReleasesPath $hf12PolicyPath -Apply -ConfirmReconciliation "RECONCILE_BACKUP_METADATA" -NonInteractive | Out-Null
-          } catch {
-            if ($_.Exception.Message -match "RECONCILIATION_WRITE_FAILED") { $reconcileWriteFailCaught = $true }
-          } finally {
-            $shaLockStream.Dispose()
-          }
-          if (-not $reconcileWriteFailCaught) { throw "Reconcile -Apply must throw RECONCILIATION_WRITE_FAILED and roll back when sha256 replacement fails" }
-          if ([System.IO.File]::ReadAllText($hf12ManifestFile, [System.Text.UTF8Encoding]::new($false)) -cne $preFailManBytes) {
-            throw "Reconcile -Apply failed to roll back backup-manifest.json on write failure!"
-          }
-          Assert-SamAttFileSecuritySnapshotEqual -Expected $preFailManSec -Actual (Get-SamAttFileSecuritySnapshot -Path $hf12ManifestFile) -Context "end-to-end Reconcile rollback ACL verification"
-          if (Test-Path -LiteralPath (Join-Path $hf12Deploy "lifecycle.lock")) {
-            throw "Reconcile -Apply left lifecycle.lock behind after failure!"
-          }
-          $snapLeftovers = @(Get-ChildItem -LiteralPath $hf12SnapDir -Force | Where-Object { $_.Name -match '\.(tmp|atomicbak)_' })
-          if ($snapLeftovers.Count -gt 0) {
-            throw "Reconcile -Apply left orphan temp/backup files after failure: $($snapLeftovers.Name -join ', ')"
+          # (5f / HOTFIX #17) Comprehensive Transaction Recovery Audit Suite (Scenarios A-H on Isolated HF17TxTest Fixture)
+          $hf17Root   = Join-Path $testRoot "HF17TxTest"
+          $hf17App    = Join-Path $hf17Root "App"
+          $hf17Cfg    = Join-Path $hf17Root "Config"
+          $hf17Backup = Join-Path $hf17Root "Backups"
+          $hf17Deploy = Join-Path $hf17Root "Deployments"
+          $hf17Policy = Join-Path $hf17Deploy "approved-releases.json"
+          New-Item -ItemType Directory -Path $hf17App, $hf17Cfg, $hf17Backup, $hf17Deploy -Force | Out-Null
+          Copy-Item -Path "package.json", "server.ts" -Destination $hf17App -Force
+          Set-Content -LiteralPath (Join-Path $hf17Cfg ".env") -Value 'SAM_ATT_DB_PASSWORD="HF17#Secret$2026"' -Encoding ASCII
+          [System.IO.File]::WriteAllText($hf17Policy, (($hf12PolicyObj | ConvertTo-Json -Depth 6) + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+          [System.IO.File]::WriteAllText((Join-Path $hf17App "release-manifest.json"), ('{"serviceName":"Sam_Att V2 Standalone","version":"2.0.0","releaseId":"' + $authoritativeRelId + '","commitSha":"' + $authoritativeCommit + '"}' + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+
+          $hf17BkpOut = (& .\Backup_Sam_Att.ps1 -SamAttRoot $hf17Root -BackupRootDir $hf17Backup -DeploymentsDir $hf17Deploy -Json) | Out-String
+          if ($LASTEXITCODE -ne 0) { throw "HF17 fixture Backup_Sam_Att.ps1 failed: $hf17BkpOut" }
+          $hf17BkpObj  = $hf17BkpOut | ConvertFrom-Json
+          $hf17SnapDir = Join-Path $hf17Backup $hf17BkpObj.snapshotName
+          $hf17ManFile = Join-Path $hf17SnapDir "backup-manifest.json"
+          $hf17ManSha  = "$hf17ManFile.sha256"
+          $hf17LkgFile = Join-Path $hf17Backup "last_known_good.json"
+          $hf17LkgSha  = "$hf17LkgFile.sha256"
+          $hf17Audit   = Join-Path $hf17Deploy "logs\backup_reconciliation_audit.log"
+
+          # Provide valid independent deployment evidence for HF17TxTest
+          $hf17StageDir = Join-Path $hf17Deploy "staging\$authoritativeRelId"
+          New-Item -ItemType Directory -Path $hf17StageDir -Force | Out-Null
+          $hf17SvFile = Join-Path $hf17StageDir "staged-verification.json"
+          [System.IO.File]::WriteAllText($hf17SvFile, ('{"approvedReleaseId":"' + $authoritativeRelId + '","commitSha":"' + $authoritativeCommit + '","verifiedAt":"2026-12-01T00:00:00.000Z"}' + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+          [System.IO.File]::WriteAllText("$hf17SvFile.sha256", ((Get-FileHash -LiteralPath $hf17SvFile -Algorithm SHA256).Hash.ToLowerInvariant() + "`r`n"), [System.Text.Encoding]::ASCII)
+
+          # Reproduce stale-git metadata mismatch + legacy commitHash-only LKG without .sha256 initially
+          $hf17ManObj = [System.IO.File]::ReadAllText($hf17ManFile, [System.Text.UTF8Encoding]::new($false)) | ConvertFrom-Json
+          $hf17ManObj.commitSha  = $staleGitCommit
+          $hf17ManObj.commitHash = $staleGitCommit
+          [System.IO.File]::WriteAllText($hf17ManFile, (($hf17ManObj | ConvertTo-Json -Depth 6) + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+          $hf17OrigManHash = (Get-FileHash -LiteralPath $hf17ManFile -Algorithm SHA256).Hash.ToLowerInvariant()
+          [System.IO.File]::WriteAllText($hf17ManSha, ($hf17OrigManHash + "`r`n"), [System.Text.Encoding]::ASCII)
+
+          $hf17OrigLkgObj = [ordered]@{ snapshotName = $hf17BkpObj.snapshotName; snapshotDir = $hf17SnapDir; version = "2.0.0"; commitHash = $staleGitCommit; updatedAt = "2026-12-01T00:00:00.000Z" }
+          [System.IO.File]::WriteAllText($hf17LkgFile, (($hf17OrigLkgObj | ConvertTo-Json -Depth 4) + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+          Remove-Item -LiteralPath $hf17LkgSha -Force -ErrorAction SilentlyContinue
+
+          foreach ($metaTarget in @($hf17ManFile, $hf17ManSha, $hf17LkgFile)) {
+            (Get-Item -LiteralPath $metaTarget -Force).CreationTimeUtc = $fixedCreationUtc
+            $metaAcl = [System.IO.File]::GetAccessControl($metaTarget)
+            $metaAcl.SetAccessRuleProtection($true, $true)
+            $metaAcl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($sidAuthUsers, [System.Security.AccessControl.FileSystemRights]::Read, [System.Security.AccessControl.AccessControlType]::Allow))
+            $metaAcl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($sidGuests, [System.Security.AccessControl.FileSystemRights]::Write, [System.Security.AccessControl.AccessControlType]::Deny))
+            [System.IO.File]::SetAccessControl($metaTarget, $metaAcl)
           }
 
-          # (5g) Post-lock contention check: live lifecycle.lock must block Reconcile -Apply cleanly
-          $extLock = Acquire-AtomicLifecycleLock -Path (Join-Path $hf12Deploy "lifecycle.lock") -Operation "ExternalLockHolder"
+          $hf17Baseline = [ordered]@{
+            ManBytes = [System.IO.File]::ReadAllText($hf17ManFile, [System.Text.UTF8Encoding]::new($false))
+            ManHash  = (Get-FileHash -LiteralPath $hf17ManFile -Algorithm SHA256).Hash.ToLowerInvariant()
+            ManSec   = Get-SamAttFileSecuritySnapshot -Path $hf17ManFile
+            ManCt    = (Get-Item -LiteralPath $hf17ManFile -Force).CreationTimeUtc
+            ShaBytes = [System.IO.File]::ReadAllText($hf17ManSha, [System.Text.Encoding]::ASCII)
+            ShaHash  = (Get-FileHash -LiteralPath $hf17ManSha -Algorithm SHA256).Hash.ToLowerInvariant()
+            ShaSec   = Get-SamAttFileSecuritySnapshot -Path $hf17ManSha
+            ShaCt    = (Get-Item -LiteralPath $hf17ManSha -Force).CreationTimeUtc
+            LkgBytes = [System.IO.File]::ReadAllText($hf17LkgFile, [System.Text.UTF8Encoding]::new($false))
+            LkgHash  = (Get-FileHash -LiteralPath $hf17LkgFile -Algorithm SHA256).Hash.ToLowerInvariant()
+            LkgSec   = Get-SamAttFileSecuritySnapshot -Path $hf17LkgFile
+            LkgCt    = (Get-Item -LiteralPath $hf17LkgFile -Force).CreationTimeUtc
+          }
+
+          $assertHf17BaselineUnchanged = {
+            param([string]$Ctx, [bool]$AllowLkgShaPresent = $false)
+            if ([System.IO.File]::ReadAllText($hf17ManFile, [System.Text.UTF8Encoding]::new($false)) -cne $hf17Baseline.ManBytes) { throw "${Ctx}: backup-manifest.json bytes changed!" }
+            if ((Get-FileHash -LiteralPath $hf17ManFile -Algorithm SHA256).Hash.ToLowerInvariant() -ne $hf17Baseline.ManHash) { throw "${Ctx}: backup-manifest.json hash changed!" }
+            Assert-SamAttFileSecuritySnapshotEqual -Expected $hf17Baseline.ManSec -Actual (Get-SamAttFileSecuritySnapshot -Path $hf17ManFile) -Context "$Ctx manifest ACL"
+            if ([Math]::Abs(((Get-Item -LiteralPath $hf17ManFile -Force).CreationTimeUtc - $hf17Baseline.ManCt).TotalSeconds) -gt 2.0) { throw "${Ctx}: manifest CreationTimeUtc changed!" }
+
+            if ([System.IO.File]::ReadAllText($hf17ManSha, [System.Text.Encoding]::ASCII) -cne $hf17Baseline.ShaBytes) { throw "${Ctx}: backup-manifest.json.sha256 bytes changed!" }
+            if ((Get-FileHash -LiteralPath $hf17ManSha -Algorithm SHA256).Hash.ToLowerInvariant() -ne $hf17Baseline.ShaHash) { throw "${Ctx}: backup-manifest.json.sha256 hash changed!" }
+            Assert-SamAttFileSecuritySnapshotEqual -Expected $hf17Baseline.ShaSec -Actual (Get-SamAttFileSecuritySnapshot -Path $hf17ManSha) -Context "$Ctx manifestSha ACL"
+            if ([Math]::Abs(((Get-Item -LiteralPath $hf17ManSha -Force).CreationTimeUtc - $hf17Baseline.ShaCt).TotalSeconds) -gt 2.0) { throw "${Ctx}: manifestSha CreationTimeUtc changed!" }
+
+            if ([System.IO.File]::ReadAllText($hf17LkgFile, [System.Text.UTF8Encoding]::new($false)) -cne $hf17Baseline.LkgBytes) { throw "${Ctx}: last_known_good.json bytes changed!" }
+            if ((Get-FileHash -LiteralPath $hf17LkgFile -Algorithm SHA256).Hash.ToLowerInvariant() -ne $hf17Baseline.LkgHash) { throw "${Ctx}: last_known_good.json hash changed!" }
+            Assert-SamAttFileSecuritySnapshotEqual -Expected $hf17Baseline.LkgSec -Actual (Get-SamAttFileSecuritySnapshot -Path $hf17LkgFile) -Context "$Ctx LKG ACL"
+            if ([Math]::Abs(((Get-Item -LiteralPath $hf17LkgFile -Force).CreationTimeUtc - $hf17Baseline.LkgCt).TotalSeconds) -gt 2.0) { throw "${Ctx}: LKG CreationTimeUtc changed!" }
+
+            if ((-not $AllowLkgShaPresent) -and (Test-Path -LiteralPath $hf17LkgSha -PathType Leaf)) {
+              throw "${Ctx}: originally absent last_known_good.json.sha256 remained on disk!"
+            }
+            if (Test-Path -LiteralPath (Join-Path $hf17Deploy "lifecycle.lock")) {
+              throw "${Ctx}: lifecycle.lock remained behind!"
+            }
+            $orphans = @(Get-ChildItem -LiteralPath $hf17SnapDir -Force | Where-Object { $_.Name -match '\.(tmp|atomicbak)_' })
+            if ($orphans.Count -gt 0) {
+              throw "${Ctx}: orphan temp/atomicbak files left in snapshot dir: $($orphans.Name -join ', ')"
+            }
+            $bakOrphans = @(Get-ChildItem -LiteralPath $hf17Backup -Force | Where-Object { $_.Name -match '\.(tmp|atomicbak)_' })
+            if ($bakOrphans.Count -gt 0) {
+              throw "${Ctx}: orphan temp/atomicbak files left in backup dir: $($bakOrphans.Name -join ', ')"
+            }
+          }
+
+          # (5f-A) Real Pre-Validation FileShare.None Lock Failure (Root cause of Run 47073094284): verify exact phase & zero mutations before lock/originals
+          $preLockStream = [System.IO.File]::Open($hf17ManSha, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+          $preValErrRecord = $null
+          try {
+            & .\Reconcile_BackupMetadata_Sam_Att.ps1 -SamAttRoot $hf17Root -BackupRootDir $hf17Backup -DeploymentsDir $hf17Deploy -SnapshotDir $hf17SnapDir -ApprovedReleasesPath $hf17Policy -AuditLogPath $hf17Audit -Apply -ConfirmReconciliation "RECONCILE_BACKUP_METADATA" -NonInteractive | Out-Null
+          } catch {
+            $preValErrRecord = $_
+          } finally {
+            $preLockStream.Dispose()
+          }
+          if ($null -eq $preValErrRecord) { throw "Scenario A: Expected pre-validation IOException when backup-manifest.json.sha256 is exclusively locked!" }
+          $preValMsg   = [string]$preValErrRecord.Exception.Message
+          $preValFqid  = [string]$preValErrRecord.FullyQualifiedErrorId
+          $preValStack = [string]$preValErrRecord.ScriptStackTrace
+          Write-Host "[DIAG Scenario A] Exception='$preValMsg' | FullyQualifiedErrorId='$preValFqid' | Stack='$preValStack'" -ForegroundColor Cyan
+          if (($preValMsg -match 'RECONCILIATION_WRITE_FAILED') -or (($preValMsg -notmatch 'being used by another process') -and ($preValFqid -notmatch 'MethodInvocationException'))) {
+            throw "Scenario A: Expected pre-validation file-in-use IOException/MethodInvocationException before write phase (got Msg='$preValMsg', FQID='$preValFqid')"
+          }
+          $preOrigDirs = @(Get-ChildItem -LiteralPath $hf17SnapDir -Directory -Filter "reconciliation_originals_*" -Force)
+          if ($preOrigDirs.Count -ne 0) {
+            throw "Scenario A: Pre-validation read failure must fail BEFORE creating reconciliation_originals_*!"
+          }
+          & $assertHf17BaselineUnchanged "Scenario A (pre-validation lock)" $false
+
+          # Security Gate Verification: Fault injection MUST be strictly blocked without CI opt-in env var or when targeting production paths
+          Remove-Item Env:SAM_ATT_CI_FAULT_INJECTION -ErrorAction SilentlyContinue
+          $prodGuardNoEnv = $false
+          try {
+            & .\Reconcile_BackupMetadata_Sam_Att.ps1 -SamAttRoot $hf17Root -BackupRootDir $hf17Backup -DeploymentsDir $hf17Deploy -SnapshotDir $hf17SnapDir -ApprovedReleasesPath $hf17Policy -AuditLogPath $hf17Audit -Apply -ConfirmReconciliation "RECONCILE_BACKUP_METADATA" -NonInteractive -TestFaultInjectionPhase OriginalPreservation | Out-Null
+          } catch {
+            if ($_.Exception.Message -match 'FAULT_INJECTION_FORBIDDEN_IN_PRODUCTION') { $prodGuardNoEnv = $true }
+          }
+          if (-not $prodGuardNoEnv) { throw "Fault injection must throw FAULT_INJECTION_FORBIDDEN_IN_PRODUCTION when SAM_ATT_CI_FAULT_INJECTION!=1!" }
+
+          $env:SAM_ATT_CI_FAULT_INJECTION = "1"
+          try {
+            $prodGuardProdPath = $false
+            try {
+              & .\Reconcile_BackupMetadata_Sam_Att.ps1 -SamAttRoot "D:\WebApps\Sam_Att" -BackupRootDir $hf17Backup -DeploymentsDir $hf17Deploy -SnapshotDir $hf17SnapDir -ApprovedReleasesPath $hf17Policy -AuditLogPath $hf17Audit -Apply -ConfirmReconciliation "RECONCILE_BACKUP_METADATA" -NonInteractive -TestFaultInjectionPhase OriginalPreservation | Out-Null
+            } catch {
+              if ($_.Exception.Message -match 'FAULT_INJECTION_FORBIDDEN_IN_PRODUCTION') { $prodGuardProdPath = $true }
+            }
+            if (-not $prodGuardProdPath) { throw "Fault injection must throw FAULT_INJECTION_FORBIDDEN_IN_PRODUCTION when targeting D:\WebApps\Sam_Att!" }
+
+            # (5f-B) Original metadata preservation failure -> zero mutations, clean lock release
+            $origFailMsg = ""
+            try {
+              & .\Reconcile_BackupMetadata_Sam_Att.ps1 -SamAttRoot $hf17Root -BackupRootDir $hf17Backup -DeploymentsDir $hf17Deploy -SnapshotDir $hf17SnapDir -ApprovedReleasesPath $hf17Policy -AuditLogPath $hf17Audit -Apply -ConfirmReconciliation "RECONCILE_BACKUP_METADATA" -NonInteractive -TestFaultInjectionPhase OriginalPreservation | Out-Null
+            } catch {
+              $origFailMsg = [string]$_.Exception.Message
+            }
+            if ($origFailMsg -notmatch 'ORIGINALS_PRESERVATION_FAILED') {
+              throw "Scenario B: Expected ORIGINALS_PRESERVATION_FAILED (got: $origFailMsg)"
+            }
+            & $assertHf17BaselineUnchanged "Scenario B (original preservation failure)" $false
+
+            # (5f-C) Atomic replacement pre-mutation failure -> Untouched=[manifest], zero mutation, verified rollback
+            $preMutMsg = ""
+            try {
+              & .\Reconcile_BackupMetadata_Sam_Att.ps1 -SamAttRoot $hf17Root -BackupRootDir $hf17Backup -DeploymentsDir $hf17Deploy -SnapshotDir $hf17SnapDir -ApprovedReleasesPath $hf17Policy -AuditLogPath $hf17Audit -Apply -ConfirmReconciliation "RECONCILE_BACKUP_METADATA" -NonInteractive -TestFaultInjectionPhase AtomicReplaceBeforeMutation | Out-Null
+            } catch {
+              $preMutMsg = [string]$_.Exception.Message
+            }
+            if ($preMutMsg -notmatch 'RECONCILIATION_WRITE_FAILED.*RecoveryStatus=VERIFIED_ROLLBACK.*ATOMIC_REPLACE_PRE_MUTATION_FAULT') {
+              throw "Scenario C: Expected RECONCILIATION_WRITE_FAILED + VERIFIED_ROLLBACK + ATOMIC_REPLACE_PRE_MUTATION_FAULT (got: $preMutMsg)"
+            }
+            & $assertHf17BaselineUnchanged "Scenario C (atomic pre-mutation failure)" $false
+
+            # (5f-D) Failure AFTER backup-manifest.json replacement BEFORE backup-manifest.json.sha256 replacement
+            $afterManMsg = ""
+            try {
+              & .\Reconcile_BackupMetadata_Sam_Att.ps1 -SamAttRoot $hf17Root -BackupRootDir $hf17Backup -DeploymentsDir $hf17Deploy -SnapshotDir $hf17SnapDir -ApprovedReleasesPath $hf17Policy -AuditLogPath $hf17Audit -Apply -ConfirmReconciliation "RECONCILE_BACKUP_METADATA" -NonInteractive -TestFaultInjectionPhase AfterManifestBeforeSha256 | Out-Null
+            } catch {
+              $afterManMsg = [string]$_.Exception.Message
+            }
+            if ($afterManMsg -notmatch 'RECONCILIATION_WRITE_FAILED.*RecoveryStatus=VERIFIED_ROLLBACK.*Restored=\[manifest\].*SIMULATED_SHA256_REPLACE_FAILURE') {
+              throw "Scenario D: Expected RECONCILIATION_WRITE_FAILED + VERIFIED_ROLLBACK + Restored=[manifest] (got: $afterManMsg)"
+            }
+            & $assertHf17BaselineUnchanged "Scenario D (after manifest before sha256)" $false
+
+            # (5f-E1) Failure during Last Known Good update on legacy LKG (originally-absent .sha256)
+            $lkgFailMsg = ""
+            try {
+              & .\Reconcile_BackupMetadata_Sam_Att.ps1 -SamAttRoot $hf17Root -BackupRootDir $hf17Backup -DeploymentsDir $hf17Deploy -SnapshotDir $hf17SnapDir -ApprovedReleasesPath $hf17Policy -AuditLogPath $hf17Audit -Apply -ConfirmReconciliation "RECONCILE_BACKUP_METADATA" -NonInteractive -TestFaultInjectionPhase DuringLastKnownGood | Out-Null
+            } catch {
+              $lkgFailMsg = [string]$_.Exception.Message
+            }
+            if ($lkgFailMsg -notmatch 'RECONCILIATION_WRITE_FAILED.*RecoveryStatus=VERIFIED_ROLLBACK.*SIMULATED_LKG_REPLACE_FAILURE') {
+              throw "Scenario E1: Expected RECONCILIATION_WRITE_FAILED + VERIFIED_ROLLBACK + SIMULATED_LKG_REPLACE_FAILURE (got: $lkgFailMsg)"
+            }
+            & $assertHf17BaselineUnchanged "Scenario E1 (legacy LKG without sidecar)" $false
+
+            # (5f-F1) Post-write verification failure on legacy LKG MUST also delete newly-created last_known_good.json.sha256 & roll back all metadata
+            $postVerifyMsg = ""
+            try {
+              & .\Reconcile_BackupMetadata_Sam_Att.ps1 -SamAttRoot $hf17Root -BackupRootDir $hf17Backup -DeploymentsDir $hf17Deploy -SnapshotDir $hf17SnapDir -ApprovedReleasesPath $hf17Policy -AuditLogPath $hf17Audit -Apply -ConfirmReconciliation "RECONCILE_BACKUP_METADATA" -NonInteractive -TestFaultInjectionPhase PostWriteVerification | Out-Null
+            } catch {
+              $postVerifyMsg = [string]$_.Exception.Message
+            }
+            if ($postVerifyMsg -notmatch 'RECONCILIATION_POST_VERIFY_FAILED.*RecoveryStatus=VERIFIED_ROLLBACK.*Removed=\[lkgSha\]') {
+              throw "Scenario F1: Expected RECONCILIATION_POST_VERIFY_FAILED + VERIFIED_ROLLBACK + Removed=[lkgSha] (got: $postVerifyMsg)"
+            }
+            & $assertHf17BaselineUnchanged "Scenario F1 (post-write verify failure + absent lkgSha cleanup)" $false
+
+            # (5f-F2) Audit log write failure MUST roll back ALL metadata + absent lkgSha safely & write zero audit entries
+            $auditFailMsg = ""
+            try {
+              & .\Reconcile_BackupMetadata_Sam_Att.ps1 -SamAttRoot $hf17Root -BackupRootDir $hf17Backup -DeploymentsDir $hf17Deploy -SnapshotDir $hf17SnapDir -ApprovedReleasesPath $hf17Policy -AuditLogPath $hf17Audit -Apply -ConfirmReconciliation "RECONCILE_BACKUP_METADATA" -NonInteractive -TestFaultInjectionPhase AuditLogWrite | Out-Null
+            } catch {
+              $auditFailMsg = [string]$_.Exception.Message
+            }
+            if ($auditFailMsg -notmatch 'RECONCILIATION_AUDIT_LOG_FAILED.*RecoveryStatus=VERIFIED_ROLLBACK.*Removed=\[lkgSha\]') {
+              throw "Scenario F2: Expected RECONCILIATION_AUDIT_LOG_FAILED + VERIFIED_ROLLBACK + Removed=[lkgSha] (got: $auditFailMsg)"
+            }
+            if (Test-Path -LiteralPath $hf17Audit -PathType Leaf) {
+              throw "Scenario F2: audit log must not exist after AuditLogWrite rollback!"
+            }
+            & $assertHf17BaselineUnchanged "Scenario F2 (audit log write failure rollback)" $false
+
+            # (5f-E2) Repeat DuringLastKnownGood with pre-existing protected last_known_good.json.sha256 sidecar
+            $hf17OrigLkgShaBytes = ($hf17Baseline.LkgHash + "`r`n")
+            [System.IO.File]::WriteAllText($hf17LkgSha, $hf17OrigLkgShaBytes, [System.Text.Encoding]::ASCII)
+            (Get-Item -LiteralPath $hf17LkgSha -Force).CreationTimeUtc = $fixedCreationUtc
+            $lkgShaAcl = [System.IO.File]::GetAccessControl($hf17LkgSha)
+            $lkgShaAcl.SetAccessRuleProtection($true, $true)
+            $lkgShaAcl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($sidAuthUsers, [System.Security.AccessControl.FileSystemRights]::Read, [System.Security.AccessControl.AccessControlType]::Allow))
+            $lkgShaAcl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($sidGuests, [System.Security.AccessControl.FileSystemRights]::Write, [System.Security.AccessControl.AccessControlType]::Deny))
+            [System.IO.File]::SetAccessControl($hf17LkgSha, $lkgShaAcl)
+            $hf17OrigLkgShaSec = Get-SamAttFileSecuritySnapshot -Path $hf17LkgSha
+
+            $e2Msg = ""
+            try {
+              & .\Reconcile_BackupMetadata_Sam_Att.ps1 -SamAttRoot $hf17Root -BackupRootDir $hf17Backup -DeploymentsDir $hf17Deploy -SnapshotDir $hf17SnapDir -ApprovedReleasesPath $hf17Policy -AuditLogPath $hf17Audit -Apply -ConfirmReconciliation "RECONCILE_BACKUP_METADATA" -NonInteractive -TestFaultInjectionPhase DuringLastKnownGood | Out-Null
+            } catch {
+              $e2Msg = [string]$_.Exception.Message
+            }
+            if ($e2Msg -notmatch 'RECONCILIATION_WRITE_FAILED.*RecoveryStatus=VERIFIED_ROLLBACK') {
+              throw "Scenario E2: Expected RECONCILIATION_WRITE_FAILED + VERIFIED_ROLLBACK with canonical LKG sidecar (got: $e2Msg)"
+            }
+            & $assertHf17BaselineUnchanged "Scenario E2 (canonical LKG with sidecar)" $true
+            if ([System.IO.File]::ReadAllText($hf17LkgSha, [System.Text.Encoding]::ASCII) -cne $hf17OrigLkgShaBytes) {
+              throw "Scenario E2: pre-existing last_known_good.json.sha256 bytes altered!"
+            }
+            Assert-SamAttFileSecuritySnapshotEqual -Expected $hf17OrigLkgShaSec -Actual (Get-SamAttFileSecuritySnapshot -Path $hf17LkgSha) -Context "Scenario E2 lkgSha ACL"
+
+            # (5f-G) Unrecoverable transaction recovery failure MUST fail loudly, retain reconciliation_originals_* artifacts, AND still release lifecycle.lock
+            Get-ChildItem -LiteralPath $hf17SnapDir -Directory -Filter "reconciliation_originals_*" -Force | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+            $unrecTxMsg = ""
+            try {
+              & .\Reconcile_BackupMetadata_Sam_Att.ps1 -SamAttRoot $hf17Root -BackupRootDir $hf17Backup -DeploymentsDir $hf17Deploy -SnapshotDir $hf17SnapDir -ApprovedReleasesPath $hf17Policy -AuditLogPath $hf17Audit -Apply -ConfirmReconciliation "RECONCILE_BACKUP_METADATA" -NonInteractive -TestFaultInjectionPhase UnrecoverableRecovery | Out-Null
+            } catch {
+              $unrecTxMsg = [string]$_.Exception.Message
+            }
+            if (($unrecTxMsg -notmatch 'RECONCILIATION_ROLLBACK_FAILED') -or ($unrecTxMsg -notmatch 'RECOVERY_FAILED_ARTIFACTS_RETAINED')) {
+              throw "Scenario G: Expected RECONCILIATION_ROLLBACK_FAILED + RECOVERY_FAILED_ARTIFACTS_RETAINED (got: $unrecTxMsg)"
+            }
+            if (Test-Path -LiteralPath (Join-Path $hf17Deploy "lifecycle.lock")) {
+              throw "Scenario G: lifecycle.lock MUST still be released even after unrecoverable recovery failure!"
+            }
+            $retainedOrigDirs = @(Get-ChildItem -LiteralPath $hf17SnapDir -Directory -Filter "reconciliation_originals_*" -Force | Sort-Object Name -Descending)
+            if ($retainedOrigDirs.Count -ne 1) {
+              throw "Scenario G: Unrecoverable recovery failure must retain exactly 1 reconciliation_originals_* dir on disk (found $($retainedOrigDirs.Count))!"
+            }
+            $latestOrigBak = Join-Path $retainedOrigDirs[0].FullName "backup-manifest.json"
+            if ((-not (Test-Path -LiteralPath $latestOrigBak -PathType Leaf)) -or ([System.IO.File]::ReadAllText($latestOrigBak, [System.Text.UTF8Encoding]::new($false)) -cne $hf17Baseline.ManBytes)) {
+              throw "Scenario G: Retained reconciliation_originals_*\backup-manifest.json missing or corrupted!"
+            }
+            # Manually restore manifest + CreationTimeUtc + ACL from baseline before Scenario H
+            [System.IO.File]::WriteAllText($hf17ManFile, $hf17Baseline.ManBytes, [System.Text.UTF8Encoding]::new($false))
+            (Get-Item -LiteralPath $hf17ManFile -Force).CreationTimeUtc = $hf17Baseline.ManCt
+            Set-SamAttFileSecuritySnapshot -Path $hf17ManFile -Snapshot $hf17Baseline.ManSec
+          } finally {
+            Remove-Item Env:SAM_ATT_CI_FAULT_INJECTION -ErrorAction SilentlyContinue
+          }
+
+          # (5f-H) Live lifecycle.lock contention must block Reconcile -Apply cleanly without creating originals or touching files
+          $preHOrigCount = @(Get-ChildItem -LiteralPath $hf17SnapDir -Directory -Filter "reconciliation_originals_*" -Force).Count
+          $extLock = Acquire-AtomicLifecycleLock -Path (Join-Path $hf17Deploy "lifecycle.lock") -Operation "ExternalLockHolder"
           $contendedReconcileBlocked = $false
           try {
-            & .\Reconcile_BackupMetadata_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupRootDir $hf12Backup -DeploymentsDir $hf12Deploy -SnapshotDir $hf12SnapDir -ApprovedReleasesPath $hf12PolicyPath -Apply -ConfirmReconciliation "RECONCILE_BACKUP_METADATA" -NonInteractive | Out-Null
+            & .\Reconcile_BackupMetadata_Sam_Att.ps1 -SamAttRoot $hf17Root -BackupRootDir $hf17Backup -DeploymentsDir $hf17Deploy -SnapshotDir $hf17SnapDir -ApprovedReleasesPath $hf17Policy -AuditLogPath $hf17Audit -Apply -ConfirmReconciliation "RECONCILE_BACKUP_METADATA" -NonInteractive | Out-Null
           } catch {
             if ($_.Exception.Message -match "LIFECYCLE_LOCK_ACTIVE") { $contendedReconcileBlocked = $true }
           } finally {
             Release-AtomicLifecycleLock -LockHandle $extLock
           }
           if (-not $contendedReconcileBlocked) {
-            throw "Reconcile_BackupMetadata_Sam_Att.ps1 -Apply must block with LIFECYCLE_LOCK_ACTIVE while another lock is active"
+            throw "Scenario H: Reconcile_BackupMetadata_Sam_Att.ps1 -Apply must block with LIFECYCLE_LOCK_ACTIVE while another lock is active"
+          }
+          $postHOrigCount = @(Get-ChildItem -LiteralPath $hf17SnapDir -Directory -Filter "reconciliation_originals_*" -Force).Count
+          if ($postHOrigCount -ne $preHOrigCount) {
+            throw "Scenario H: Lock contention must block BEFORE creating any reconciliation_originals_* directory!"
+          }
+          & $assertHf17BaselineUnchanged "Scenario H (lifecycle lock contention)" $true
+
+          # Verify clean end-to-end Reconcile -Apply succeeds after all rollback drills
+          $cleanApplyOut = (& .\Reconcile_BackupMetadata_Sam_Att.ps1 -SamAttRoot $hf17Root -BackupRootDir $hf17Backup -DeploymentsDir $hf17Deploy -SnapshotDir $hf17SnapDir -ApprovedReleasesPath $hf17Policy -AuditLogPath $hf17Audit -Apply -ConfirmReconciliation "RECONCILE_BACKUP_METADATA" -NonInteractive -Json) | Out-String
+          if ($LASTEXITCODE -ne 0) { throw "Scenario H follow-up clean Reconcile -Apply failed: $cleanApplyOut" }
+          if (-not (Test-Path -LiteralPath $hf17Audit -PathType Leaf)) {
+            throw "Clean HF17 Reconcile -Apply did not append audit log!"
           }
           } finally {
             Set-StrictMode -Off
           }
-          Write-Host "[PASS] FIX B + HOTFIX #15/#16: PowerShell 5.1 StrictMode-Safe Atomic Replacement, SID-Based NTFS ACL Preservation, Recovery & Artifact Retention verified." -ForegroundColor Green
+          Write-Host "[PASS] FIX B + HOTFIX #15/#16/#17: PowerShell 5.1 StrictMode-Safe Atomic Replacement, SID-Based NTFS ACL Preservation, Transactional Rollback (Scenarios A-H) & Artifact Retention verified." -ForegroundColor Green
 
           # 6. HOTFIX #12 FINAL COMPLETION (FIX A): Real CMD.exe Execution Regression Tests for All 6 BAT Launchers, Parameter Forwarding, Exit Codes & External Tools/ Execution
           foreach ($batRel in @(
@@ -1138,10 +1395,18 @@ jobs:
             param([string]$BatPath, [string]$ArgString)
             $cmdLine = 'call "' + $BatPath + '"'
             if (-not [string]::IsNullOrWhiteSpace($ArgString)) { $cmdLine += ' ' + $ArgString }
-            $outLines = & cmd.exe /d /c $cmdLine 2>&1
+            $prevErrPref = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            try {
+              $outLines = & cmd.exe /d /c $cmdLine 2>&1
+              $cmdExitCode = $LASTEXITCODE
+            } finally {
+              $ErrorActionPreference = $prevErrPref
+            }
+            $joinedOutput = if ($null -eq $outLines) { "" } else { (($outLines | ForEach-Object { [string]$_ }) -join "`n") }
             return [PSCustomObject]@{
-              ExitCode = $LASTEXITCODE
-              Output   = ($outLines | Out-String)
+              ExitCode = $cmdExitCode
+              Output   = $joinedOutput
             }
           }
 
