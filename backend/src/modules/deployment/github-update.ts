@@ -17,6 +17,7 @@ import fs from 'fs';
 import path from 'path';
 import { execFile } from 'child_process';
 import { loadConfig } from '../../config/env.ts';
+import { inspectInstalledReleaseIdentity } from '../../config/release.ts';
 import type { DetailedMigrationInspection } from '../../database/adapter.ts';
 
 export type VersionCheckStatus =
@@ -339,12 +340,51 @@ export async function readLocalInstalledState(cwd = process.cwd()): Promise<Loca
   }
 
   const packageVersion = readInstalledPackageVersion(cwd);
+  const inspected = inspectInstalledReleaseIdentity(cwd);
   const [branchRes, headRes, tagRes, dirtyRes] = await Promise.all([
     runGitSafe(['rev-parse', '--abbrev-ref', 'HEAD'], cwd),
     runGitSafe(['rev-parse', 'HEAD'], cwd),
     runGitSafe(['describe', '--tags', '--exact-match', 'HEAD'], cwd),
     runGitSafe(['status', '--porcelain', '--untracked-files=no'], cwd),
   ]);
+
+  if (inspected.manifestPresent) {
+    if (!inspected.identityValid) {
+      return {
+        packageVersion,
+        gitAvailable: false,
+        branch: getGitHubRepoConfig().branch,
+        currentCommit: 'unknown',
+        currentShortCommit: 'unknown',
+        currentTag: null,
+        workingTreeClean: true,
+        dirtyFiles: [],
+        warning:
+          inspected.errorMessage ||
+          'Invalid Installation Identity: ไฟล์ release-manifest.json เสียหายหรือไม่ถูกต้อง',
+      };
+    }
+    const dirtyFiles =
+      dirtyRes.ok && dirtyRes.stdout
+        ? dirtyRes.stdout
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .filter((line) => Boolean(line) && !line.endsWith('package-lock.json'))
+        : [];
+    return {
+      packageVersion: inspected.version || packageVersion,
+      gitAvailable: Boolean(branchRes.ok && headRes.ok),
+      branch: (branchRes.ok && branchRes.stdout) || getGitHubRepoConfig().branch,
+      currentCommit: inspected.commitSha,
+      currentShortCommit: inspected.commitShort,
+      currentTag: inspected.releaseId || (tagRes.ok && tagRes.stdout ? tagRes.stdout : null),
+      workingTreeClean: dirtyFiles.length === 0,
+      dirtyFiles,
+      warning: inspected.staleGitHeadIgnored
+        ? 'อ้างอิง Commit จาก release-manifest.json เป็นหลัก (เพิกเฉย .git/HEAD ที่ล้าสมัย)'
+        : null,
+    };
+  }
 
   if (!branchRes.ok || !headRes.ok || !headRes.stdout) {
     return {

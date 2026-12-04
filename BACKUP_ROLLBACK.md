@@ -78,3 +78,17 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\PowerShell\Reconcile_B
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\PowerShell\Reconcile_BackupMetadata_Sam_Att.ps1 -Apply -ConfirmReconciliation "RECONCILE_BACKUP_METADATA"
 ```
 
+---
+
+## 5. การย้อนกลับอัตโนมัติ (Automatic Application Rollback) และ Manual Web Rollback (HOTFIX #23)
+
+1. **Pre-Activation Backup Integrity Verification:**
+   - ก่อนหยุดบริการ `SamAttV2Standalone` ทุกครั้ง ระบบจะสร้าง `backup-manifest.json` พร้อมไฟล์คู่ขนาน `backup-manifest.json.sha256` และตรวจสอบค่า SHA-256 ของทุกไฟล์ใน Snapshot (`verifyBackupSnapshotIntegrity`) หากไม่สมบูรณ์จะยกเลิกทันทีโดยไม่แตะต้อง Active App
+2. **Automatic Application Rollback & Loop Guard:**
+   - หากหลังสลับเวอร์ชันแล้วไม่ผ่าน Post-Update Health Check (HTTPS `4101`, `/api/Sam_Att/health/ready`, หรือ Commit ใน `release-manifest.json` ไม่ตรง) ระบบจะย้อนกลับเฉพาะ Application จาก Snapshot ที่เพิ่งสำรองไว้โดยอัตโนมัติ (`UPDATE_FAILED_ROLLBACK_SUCCESS`) โดย**ไม่เขียนทับ** `last_known_good.json` ด้วยรุ่นที่ล้มเหลว
+   - หากการย้อนกลับอัตโนมัติล้มเหลว ระบบจะเข้าสู่สถานะ `RECOVERY_REQUIRED` และแจ้งคำสั่งกู้คืนผ่าน `.\Rollback.bat`
+   - ระบบป้องกันการวนลูปอัปเดตซ้ำบน Commit ที่เพิ่งล้มเหลวและย้อนกลับเกิน 2 ครั้งติดต่อกัน (`UPDATE_ROLLBACK_LOOP_BLOCKED`)
+3. **Verified Manual Web Rollback:**
+   - การสั่ง Rollback ผ่านหน้าเว็บ (`/api/Sam_Att/deployment/request-rollback` และ `/api/Sam_Att/deployment/rollback-app`) อนุญาตเฉพาะ Snapshot ที่อยู่ใน `D:\Backups\Sam_Att`, ผ่านการตรวจ `backup-manifest.json` + SHA-256 ทุกไฟล์ (`VERIFIED`), อยู่ใน `approved-releases.json` ที่ `rollbackAllowed: true`, และเข้ากันได้กับ Database Schema ปัจจุบัน
+
+

@@ -779,14 +779,57 @@ workPoliciesRouter.put(
         return;
       }
 
+      const hasExpectedUpdatedAtKey =
+        Boolean(req.body) && Object.prototype.hasOwnProperty.call(req.body, 'expectedUpdatedAt');
+      const hasPreviewDigestKey =
+        Boolean(req.body) && Object.prototype.hasOwnProperty.call(req.body, 'previewDigest');
+      const requireOptimisticConcurrency =
+        req.body?.requireOptimisticConcurrency === true ||
+        req.headers['x-require-optimistic-concurrency'] === '1';
+
+      if (
+        hasExpectedUpdatedAtKey &&
+        (typeof req.body.expectedUpdatedAt !== 'string' || !req.body.expectedUpdatedAt.trim())
+      ) {
+        res.status(400).json({
+          error: 'OPTIMISTIC_CONCURRENCY_TOKEN_REQUIRED',
+          message: 'ค่า expectedUpdatedAt สำหรับตรวจสอบ Optimistic Concurrency ห้ามเป็นค่าว่างหรือ null',
+          requestId: req.requestId,
+        });
+        return;
+      }
+      if (
+        hasPreviewDigestKey &&
+        req.body.previewDigest !== undefined &&
+        (typeof req.body.previewDigest !== 'string' || !req.body.previewDigest.trim())
+      ) {
+        res.status(400).json({
+          error: 'OPTIMISTIC_CONCURRENCY_TOKEN_REQUIRED',
+          message: 'ค่า previewDigest สำหรับตรวจสอบ Optimistic Concurrency ห้ามเป็นค่าว่างหรือ null',
+          requestId: req.requestId,
+        });
+        return;
+      }
+
       const expectedPreviewDigest =
         typeof req.body?.previewDigest === 'string' && req.body.previewDigest.trim()
           ? req.body.previewDigest.trim()
           : null;
       const expectedUpdatedAt =
-        req.body?.expectedUpdatedAt !== undefined && req.body.expectedUpdatedAt !== null
-          ? String(req.body.expectedUpdatedAt)
+        typeof req.body?.expectedUpdatedAt === 'string' && req.body.expectedUpdatedAt.trim()
+          ? req.body.expectedUpdatedAt.trim()
           : null;
+
+      if (requireOptimisticConcurrency && !expectedUpdatedAt && !expectedPreviewDigest) {
+        res.status(400).json({
+          error: 'OPTIMISTIC_CONCURRENCY_TOKEN_REQUIRED',
+          message: 'ต้องระบุ expectedUpdatedAt หรือ previewDigest เพื่อป้องกันการเขียนทับข้อมูลพร้อมกัน (Optimistic Concurrency)',
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const initialReadUpdatedAt = String(prev.updated_at || '');
 
       const txResult = await dbTransaction(async (tx: DbTransactionContext) => {
         const freshPrevRows = await tx.query<WorkSchedulePolicyRow>(
@@ -797,7 +840,11 @@ workPoliciesRouter.put(
           return { status: 'NOT_FOUND' as const };
         }
         const freshPrev = freshPrevRows[0];
-        if (expectedUpdatedAt !== null && String(freshPrev.updated_at || '') !== expectedUpdatedAt) {
+        const freshUpdatedAt = String(freshPrev.updated_at || '');
+        if (
+          (expectedUpdatedAt !== null && freshUpdatedAt !== expectedUpdatedAt) ||
+          freshUpdatedAt !== initialReadUpdatedAt
+        ) {
           return { status: 'CONCURRENT_MODIFICATION' as const };
         }
 
@@ -876,12 +923,13 @@ workPoliciesRouter.put(
           queryRunner: tx.query,
         });
 
-        await tx.execute(
+        const casUpdatedAt = expectedUpdatedAt !== null ? expectedUpdatedAt : freshUpdatedAt;
+        const updRes = await tx.execute(
           `UPDATE work_schedule_policies
            SET scope_level = ?, department_name = ?, person_id = ?, schedule_mode = ?,
                default_shift_id = ?, workdays = ?, respect_hospital_holidays = ?,
                effective_from = ?, effective_to = ?, notes = ?, updated_by = ?, updated_at = CURRENT_TIMESTAMP
-           WHERE id = ?`,
+           WHERE id = ? AND is_active = 1 AND COALESCE(CAST(updated_at AS TEXT), '') = ?`,
           [
             parsed.scopeLevel,
             parsed.departmentName,
@@ -895,8 +943,12 @@ workPoliciesRouter.put(
             parsed.notes,
             req.user!.username,
             policyId,
+            casUpdatedAt,
           ]
         );
+        if (Number(updRes.affectedRows || 0) === 0) {
+          return { status: 'CONCURRENT_MODIFICATION' as const };
+        }
 
         await tx.execute(
           `INSERT INTO work_schedule_policy_history (
@@ -1003,9 +1055,22 @@ workPoliciesRouter.post(
         return;
       }
       const reason = String(req.body?.reason || 'ปิดการใช้งานนโยบาย').trim();
+      const hasExpectedUpdatedAtKey =
+        Boolean(req.body) && Object.prototype.hasOwnProperty.call(req.body, 'expectedUpdatedAt');
+      if (
+        hasExpectedUpdatedAtKey &&
+        (typeof req.body.expectedUpdatedAt !== 'string' || !req.body.expectedUpdatedAt.trim())
+      ) {
+        res.status(400).json({
+          error: 'OPTIMISTIC_CONCURRENCY_TOKEN_REQUIRED',
+          message: 'ค่า expectedUpdatedAt สำหรับตรวจสอบ Optimistic Concurrency ห้ามเป็นค่าว่างหรือ null',
+          requestId: req.requestId,
+        });
+        return;
+      }
       const expectedUpdatedAt =
-        req.body?.expectedUpdatedAt !== undefined && req.body.expectedUpdatedAt !== null
-          ? String(req.body.expectedUpdatedAt)
+        typeof req.body?.expectedUpdatedAt === 'string' && req.body.expectedUpdatedAt.trim()
+          ? req.body.expectedUpdatedAt.trim()
           : null;
 
       const txOutcome = await dbTransaction(async (tx: DbTransactionContext) => {
@@ -1020,7 +1085,8 @@ workPoliciesRouter.post(
         if (Number(policy.is_active) !== 1) {
           return { status: 'ALREADY_INACTIVE' as const };
         }
-        if (expectedUpdatedAt !== null && String(policy.updated_at || '') !== expectedUpdatedAt) {
+        const currentUpdatedAt = String(policy.updated_at || '');
+        if (expectedUpdatedAt !== null && currentUpdatedAt !== expectedUpdatedAt) {
           return { status: 'CONCURRENT_MODIFICATION' as const };
         }
 
@@ -1033,9 +1099,12 @@ workPoliciesRouter.post(
           return { status: 'PERIOD_CLOSED' as const, closedPeriods: closedCheck.overlapping };
         }
 
+        const casUpdatedAt = expectedUpdatedAt !== null ? expectedUpdatedAt : currentUpdatedAt;
         const upd = await tx.execute(
-          'UPDATE work_schedule_policies SET is_active = 0, updated_by = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND is_active = 1',
-          [req.user!.username, policyId]
+          `UPDATE work_schedule_policies
+           SET is_active = 0, updated_by = ?, updated_at = CURRENT_TIMESTAMP
+           WHERE id = ? AND is_active = 1 AND COALESCE(CAST(updated_at AS TEXT), '') = ?`,
+          [req.user!.username, policyId, casUpdatedAt]
         );
         if (Number(upd.affectedRows || 0) === 0) {
           return { status: 'CONCURRENT_MODIFICATION' as const };

@@ -49,19 +49,29 @@ import {
   failCentralJob,
   type CentralJobType,
 } from '../jobs/tracker.ts';
-import { getInstalledReleaseMetadata } from '../../config/release.ts';
+import {
+  getInstalledReleaseMetadata,
+  inspectInstalledReleaseIdentity,
+} from '../../config/release.ts';
 import { verifyActorReauthentication } from '../auth/reauth.ts';
 import {
+  assertApprovedReleasePolicyReadOnlyForWeb,
   compareSchemaVersions,
   enqueueBoundedDeployRequest,
   getDeployQueueSummary,
+  getUpdateWorkerHeartbeatStatus,
   loadApprovedReleasePolicy,
   verifyApprovedReleaseForUpdate,
   verifyApprovedRollbackTarget,
   type ApprovedReleaseEntry,
 } from '../deployment/releasePolicy.ts';
 import {
+  assertNoInfiniteUpdateRollbackLoop,
+  verifyRollbackCandidateAgainstPolicy,
+} from '../deployment/isolatedStaging.ts';
+import {
   acquireDeployLock,
+  CANONICAL_9_STAGES_THAI,
   createInitialSteps,
   createPersistentDeployJob,
   createWebSubmissionDeployJob,
@@ -71,6 +81,8 @@ import {
   getDeployLockStatus,
   getJobFilePath,
   listAvailableAppSnapshots,
+  mapJobToCanonical9Stages,
+  readLastKnownGoodSnapshotInfo,
   readLatestPersistentDeployJob,
   readPersistentDeployJob,
   releaseDeployLock,
@@ -275,8 +287,68 @@ async function inspectGitDeploymentState(fetchRemote = false): Promise<Deploymen
   }
 
   const cwd = process.cwd();
+  const inspectedIdentity = inspectInstalledReleaseIdentity(cwd);
   const branchRes = await runGitReadOnly(['rev-parse', '--abbrev-ref', 'HEAD'], cwd);
   const headRes = await runGitReadOnly(['rev-parse', 'HEAD'], cwd);
+
+  if (inspectedIdentity.manifestPresent) {
+    if (!inspectedIdentity.identityValid) {
+      return {
+        available: false,
+        branch: loadConfig().github.branch || 'main',
+        currentCommit: 'unknown',
+        targetCommit: 'unknown',
+        hasUpdates: false,
+        gitMigrationFiles: [],
+        warning:
+          inspectedIdentity.errorMessage ||
+          'Invalid Installation Identity: ไฟล์ release-manifest.json เสียหายหรือสูญหาย',
+      };
+    }
+    const branch = (branchRes.ok && branchRes.stdout) || loadConfig().github.branch || 'main';
+    const currentCommit = inspectedIdentity.commitSha;
+    let targetCommit = currentCommit;
+    let warning: string | null = inspectedIdentity.staleGitHeadIgnored
+      ? 'อ้างอิง Commit จาก release-manifest.json เป็นหลัก (เพิกเฉย .git/HEAD ที่ล้าสมัย)'
+      : null;
+    let gitMigrationFiles: string[] = [];
+
+    if (branchRes.ok && headRes.ok) {
+      if (fetchRemote) {
+        const fetchRes = await runGitReadOnly(['fetch', 'origin', branch], cwd);
+        if (!fetchRes.ok && !warning) {
+          warning = 'ไม่สามารถเชื่อมต่อ GitHub เพื่อตรวจสอบ Commit ล่าสุดได้ในขณะนี้ (แสดงข้อมูล Local ล่าสุด)';
+        }
+      }
+      const remoteRes = await runGitReadOnly(['rev-parse', `origin/${branch}`], cwd);
+      if (remoteRes.ok && remoteRes.stdout) {
+        targetCommit = remoteRes.stdout;
+        if (targetCommit !== currentCommit) {
+          const diffRes = await runGitReadOnly(
+            ['diff', '--name-only', `${currentCommit}..${targetCommit}`, '--', 'database/migrations/'],
+            cwd
+          );
+          if (diffRes.ok && diffRes.stdout) {
+            gitMigrationFiles = diffRes.stdout
+              .split(/\r?\n/)
+              .map((l) => path.basename(l.trim()))
+              .filter((f) => f.endsWith('.sql'));
+          }
+        }
+      }
+    }
+
+    return {
+      available: Boolean(branchRes.ok && headRes.ok),
+      branch,
+      currentCommit,
+      targetCommit,
+      hasUpdates: targetCommit !== currentCommit,
+      gitMigrationFiles,
+      warning,
+    };
+  }
+
   if (!branchRes.ok || !headRes.ok || !headRes.stdout) {
     const meta = getInstalledReleaseMetadata(cwd);
     const hasManifestCommit = meta.commitSha !== 'unknown';
@@ -657,19 +729,29 @@ settingsRouter.get(
       const cfg = loadConfig();
       const syncedDiskJob = await syncFinishedDiskJobToHistory(req.user?.username || 'admin');
       const lockInfo = getDeployLockStatus();
-      const [history, installed] = await Promise.all([
+      const [history, installed, dbInspection] = await Promise.all([
         dbQuery('SELECT * FROM deployment_history ORDER BY id DESC LIMIT 20'),
         readInstalledVersionInfo(),
+        inspectMigrationsDetailedReadOnly(),
       ]);
-      const availableSnapshots = listAvailableAppSnapshots();
+      const policyStatus = loadApprovedReleasePolicy();
+      const appliedSchemaVersions = dbInspection.appliedMigrations.map((m) => m.version);
+      const snapshotRoot = resolveSnapshotRootDir();
+      const availableSnapshots = listAvailableAppSnapshots(snapshotRoot, {
+        policyStatus,
+        appliedSchemaVersions,
+      });
+      const lastKnownGood = readLastKnownGoodSnapshotInfo(snapshotRoot);
       const activeDiskJob =
         syncedDiskJob && (syncedDiskJob.status === 'PENDING' || syncedDiskJob.status === 'RUNNING')
           ? syncedDiskJob
           : null;
-      const snapshotRoot = resolveSnapshotRootDir();
       const installedRelease = getInstalledReleaseMetadata();
-      const policyStatus = loadApprovedReleasePolicy();
+      const installationIdentity = inspectInstalledReleaseIdentity();
       const updateWorkerQueue = getDeployQueueSummary();
+      const workerHeartbeat = getUpdateWorkerHeartbeatStatus();
+      const resolvedLatestJob = syncedDiskJob || getLatestJobByType('DEPLOYMENT_RUN');
+      const canonical9Stages = mapJobToCanonical9Stages(syncedDiskJob);
 
       res.json({
         serviceName: 'SamAttV2Standalone',
@@ -681,6 +763,9 @@ settingsRouter.get(
         installedVersion: installed.packageVersion,
         installedReleaseTag: installed.installedReleaseTag,
         installedRelease,
+        installationIdentity,
+        manifestStatus: installationIdentity.manifestStatus,
+        identityValid: installationIdentity.identityValid,
         currentCommit: installed.currentCommit || 'unknown',
         currentCommitShort: installed.currentCommitShort || 'unknown',
         localGitAvailable: installed.localGitAvailable,
@@ -705,9 +790,13 @@ settingsRouter.get(
           Boolean(activeDiskJob),
         lock: lockInfo,
         activeJob: activeDiskJob || getActiveJobByType('DEPLOYMENT_RUN'),
-        latestJob: syncedDiskJob || getLatestJobByType('DEPLOYMENT_RUN'),
+        latestJob: resolvedLatestJob,
+        canonical9Stages,
+        canonical9StageDefinitions: CANONICAL_9_STAGES_THAI,
         uiLiveProductionDeployEnabled:
-          isWebUpdateEnabled() && (process.platform === 'win32' || Boolean(customDeployBatRunner)),
+          isWebUpdateEnabled() &&
+          installationIdentity.identityValid &&
+          (process.platform === 'win32' || Boolean(customDeployBatRunner)),
         webUpdateEnabled: isWebUpdateEnabled(),
         manualUpdateCommand: '.\\Update.ps1',
         manualRollbackCommand: '.\\Update.ps1 -Rollback',
@@ -716,10 +805,12 @@ settingsRouter.get(
           unprivilegedBuildTask: 'SamAttBuildStage',
           privilegedWorkerTask: 'SamAttUpdateWorker',
         },
+        workerHeartbeat,
         snapshotRootPolicy: snapshotRoot,
         backupRootPolicy: `${snapshotRoot} (Application Snapshot นอก Git Repository)`,
         availableSnapshots,
-        rollbackAvailable: availableSnapshots.length > 0,
+        lastKnownGood,
+        rollbackAvailable: availableSnapshots.some((s) => s.rollbackEligible !== false),
         approvedPolicy: {
           policyPresent: policyStatus.policyPresent,
           policyValid: policyStatus.policyValid,
@@ -964,6 +1055,7 @@ settingsRouter.post(
       });
 
       const installedRelease = getInstalledReleaseMetadata();
+      const installationIdentity = inspectInstalledReleaseIdentity();
       const policyStatus = loadApprovedReleasePolicy();
       const approvedReleases = policyStatus.policy.approvedReleases;
       const latestApprovedRelease =
@@ -978,7 +1070,14 @@ settingsRouter.post(
           latestApprovedRelease.commitSha.toLowerCase() !== String(resolvedCurrentCommit || '').toLowerCase()
       );
       const snapshotRoot = resolveSnapshotRootDir();
+      const appliedSchemaVersions = dbInspection.appliedMigrations.map((m) => m.version);
+      const availableSnapshots = listAvailableAppSnapshots(snapshotRoot, {
+        policyStatus,
+        appliedSchemaVersions,
+      });
+      const lastKnownGood = readLastKnownGoodSnapshotInfo(snapshotRoot);
       const updateWorkerQueue = getDeployQueueSummary();
+      const workerHeartbeat = getUpdateWorkerHeartbeatStatus();
 
       res.json({
         repository: cfg.github.repo,
@@ -991,6 +1090,9 @@ settingsRouter.post(
         installedVersion,
         installedReleaseTag: githubCheck?.installedReleaseTag || null,
         installedRelease,
+        installationIdentity,
+        manifestStatus: installationIdentity.manifestStatus,
+        identityValid: installationIdentity.identityValid,
         latestVersion: githubCheck?.latestVersion || null,
         latestRelease: githubCheck?.latestRelease || null,
         currentCommit: resolvedCurrentCommit,
@@ -1067,6 +1169,66 @@ settingsRouter.post(
           publishedAt: githubCheck?.latestRelease?.publishedAt || githubCheck?.latestCommitDate || null,
           reachable: githubCheck ? githubCheck.githubReachable : true,
         },
+        releaseComparison: {
+          githubLatest: {
+            labelThai: 'GitHub Latest (สำหรับตรวจสอบข้อมูลเท่านั้น)',
+            version: githubCheck?.latestVersion || null,
+            releaseTag: githubCheck?.latestRelease?.tagName || null,
+            commitSha: resolvedTargetCommit,
+            commitShort:
+              resolvedTargetCommit && resolvedTargetCommit !== 'unknown'
+                ? resolvedTargetCommit.slice(0, 8)
+                : 'unknown',
+            publishedAt: githubCheck?.latestRelease?.publishedAt || githubCheck?.latestCommitDate || null,
+            informationalOnly: true,
+          },
+          approvedRelease: latestApprovedRelease
+            ? {
+                labelThai: 'Approved Release (อนุญาตให้อัปเดต)',
+                releaseId: latestApprovedRelease.id,
+                version: latestApprovedRelease.version,
+                releaseTag: latestApprovedRelease.releaseTag,
+                commitSha: latestApprovedRelease.commitSha,
+                commitShort: latestApprovedRelease.commitSha.slice(0, 8),
+                artifactSha256: latestApprovedRelease.artifactSha256,
+                minSchemaVersion: latestApprovedRelease.minSchemaVersion,
+                rollbackAllowed: latestApprovedRelease.rollbackAllowed,
+                approvedAt: latestApprovedRelease.approvedAt,
+                approvedBy: latestApprovedRelease.approvedBy,
+              }
+            : null,
+          installedRelease: {
+            labelThai: 'Installed Release (รุ่นที่ทำงานอยู่ปัจจุบัน)',
+            releaseId: installedRelease.releaseId,
+            version: installedRelease.version,
+            commitSha: resolvedCurrentCommit,
+            commitShort:
+              resolvedCurrentCommit && resolvedCurrentCommit !== 'unknown'
+                ? resolvedCurrentCommit.slice(0, 8)
+                : 'unknown',
+            builtAt: installedRelease.buildTimestamp,
+            source: installedRelease.source,
+            manifestStatus: installationIdentity.manifestStatus,
+            identityValid: installationIdentity.identityValid,
+          },
+          lastKnownGoodRelease: lastKnownGood.present
+            ? {
+                labelThai: 'Last Known Good Release (รุ่นเสถียรล่าสุดพร้อม Rollback)',
+                snapshotName: lastKnownGood.snapshotName,
+                snapshotDir: lastKnownGood.snapshotDir,
+                releaseId: lastKnownGood.releaseId,
+                version: lastKnownGood.version,
+                commitSha: lastKnownGood.commitSha,
+                commitShort: lastKnownGood.commitSha ? lastKnownGood.commitSha.slice(0, 8) : 'unknown',
+                recordedAt: lastKnownGood.recordedAt,
+                integrityVerified: lastKnownGood.integrityVerified,
+                integrityError: lastKnownGood.integrityError,
+              }
+            : null,
+        },
+        availableSnapshots,
+        lastKnownGood,
+        workerHeartbeat,
         updateWorker: updateWorkerQueue,
         backupPolicy: {
           appOnly: true,
@@ -1107,11 +1269,14 @@ settingsRouter.get(
         policyPath: policyStatus.policyPath,
         policyValid: policyStatus.policyValid,
         policyError: policyStatus.policyError,
+        readOnlyForWebApp: true,
         webUpdateEnabled: isWebUpdateEnabled(),
         manualUpdateCommand: '.\\Update.ps1',
         manualRollbackCommand: '.\\Update.ps1 -Rollback',
         policy: policyStatus.policy,
         installedRelease: getInstalledReleaseMetadata(),
+        installationIdentity: inspectInstalledReleaseIdentity(),
+        workerHeartbeat: getUpdateWorkerHeartbeatStatus(),
         updateWorker: getDeployQueueSummary(),
       });
     } catch (err) {
@@ -1119,6 +1284,22 @@ settingsRouter.get(
     }
   }
 );
+
+// HF23-08: Approved Release Policy is strictly read-only to Web Application
+settingsRouter.all('/deployment/policy', requireAuth, requireRoles('ADMIN'), (req, res) => {
+  try {
+    assertApprovedReleasePolicyReadOnlyForWeb();
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code || 'POLICY_MUTATION_FORBIDDEN';
+    const statusCode = (err as { statusCode?: number })?.statusCode || 403;
+    res.status(statusCode).json({
+      status: 'FAILED',
+      error: code,
+      message: err instanceof Error ? err.message : String(err),
+      requestId: req.requestId,
+    });
+  }
+});
 
 settingsRouter.post(
   '/deployment/github-token',
@@ -1419,6 +1600,9 @@ settingsRouter.get(
           Boolean(diskActive),
         lock: lockInfo,
         job: diskJob,
+        canonical9Stages: mapJobToCanonical9Stages(diskJob),
+        canonical9StageDefinitions: CANONICAL_9_STAGES_THAI,
+        workerHeartbeat: getUpdateWorkerHeartbeatStatus(),
         activeJob: diskActive || getActiveJobByType('DEPLOYMENT_RUN'),
         latestJob: diskJob || getLatestJobByType('DEPLOYMENT_RUN'),
         latestOperation: latest[0] || null,
@@ -1729,6 +1913,60 @@ settingsRouter.post(
         return;
       }
 
+      const installationIdentity = inspectInstalledReleaseIdentity();
+      if (!installationIdentity.identityValid) {
+        res.status(409).json({
+          status: 'FAILED',
+          error: installationIdentity.errorCode || 'INVALID_INSTALLATION_IDENTITY',
+          manifestStatus: installationIdentity.manifestStatus,
+          message:
+            installationIdentity.errorMessage ||
+            'Invalid Installation Identity: ไฟล์ release-manifest.json เสียหายหรือสูญหาย ระบบระงับการอัปเดตผ่านหน้าเว็บ',
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const workerHb = getUpdateWorkerHeartbeatStatus();
+      const requireOnlineWorker =
+        process.platform === 'win32' ||
+        process.env.SAM_ATT_REQUIRE_WORKER_HEARTBEAT === 'true' ||
+        fs.existsSync(workerHb.heartbeatPath) ||
+        workerHb.interruptedProcessingCount > 0;
+      if (workerHb.interruptedProcessingCount > 0) {
+        res.status(409).json({
+          status: 'FAILED',
+          error: 'WORKER_INTERRUPTED_RECOVERY_REQUIRED',
+          workerHeartbeat: workerHb,
+          message: `ตรวจพบคำขอที่ถูกขัดจังหวะค้างอยู่ใน processing/ (${workerHb.interruptedProcessingCount} รายการ) กรุณาให้ Worker หรือผู้ดูแลระบบกู้คืนก่อน`,
+          requestId: req.requestId,
+        });
+        return;
+      }
+      if (requireOnlineWorker && !workerHb.workerOnline) {
+        res.status(409).json({
+          status: 'FAILED',
+          error: 'UPDATE_WORKER_OFFLINE',
+          workerHeartbeat: workerHb,
+          message: `Update Worker (SamAttUpdateWorker) ไม่พร้อมทำงาน (${workerHb.reasonCode}: ${workerHb.messageThai})`,
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      try {
+        assertNoInfiniteUpdateRollbackLoop(resolveSnapshotRootDir(), approvedEntry.commitSha);
+      } catch (loopErr: unknown) {
+        const loopCode = (loopErr as { code?: string })?.code || 'UPDATE_ROLLBACK_LOOP_BLOCKED';
+        res.status(409).json({
+          status: 'FAILED',
+          error: loopCode,
+          message: loopErr instanceof Error ? loopErr.message : String(loopErr),
+          requestId: req.requestId,
+        });
+        return;
+      }
+
       const installedMeta = getInstalledReleaseMetadata();
       if (
         installedMeta.commitSha !== 'unknown' &&
@@ -1793,6 +2031,7 @@ settingsRouter.post(
         jobId,
         request: enqueued.request,
         job: initialJob,
+        canonical9Stages: mapJobToCanonical9Stages(initialJob),
         workerDispatch,
         queue: getDeployQueueSummary(),
         message: `ส่งคำขออัปเดตไปยัง Update Worker (รุ่น ${approvedEntry.releaseTag}) เรียบร้อยแล้ว`,
@@ -1800,15 +2039,27 @@ settingsRouter.post(
       });
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code;
+      const errStatusCode = (err as { statusCode?: number })?.statusCode;
       if (
         code === 'REPLAY_DETECTED' ||
         code === 'CORRUPT_REPLAY_LEDGER' ||
         code === 'INVALID_REQUEST_ID' ||
         code === 'INVALID_NONCE' ||
         code === 'PATH_TRAVERSAL_BLOCKED' ||
-        code === 'SYMLINK_OR_JUNCTION_FORBIDDEN'
+        code === 'SYMLINK_OR_JUNCTION_FORBIDDEN' ||
+        code === 'QUEUE_FULL' ||
+        code === 'REQUEST_PAYLOAD_TOO_LARGE' ||
+        code === 'SHELL_INJECTION_REJECTED' ||
+        code === 'REQUEST_EXPIRED' ||
+        code === 'REQUEST_HASH_MISMATCH'
       ) {
-        const status = code === 'REPLAY_DETECTED' || code === 'CORRUPT_REPLAY_LEDGER' ? 409 : 400;
+        const status =
+          errStatusCode ||
+          (code === 'QUEUE_FULL'
+            ? 429
+            : code === 'REPLAY_DETECTED' || code === 'CORRUPT_REPLAY_LEDGER'
+              ? 409
+              : 400);
         res.status(status).json({
           status: 'FAILED',
           error: code,
@@ -1867,6 +2118,47 @@ settingsRouter.post(
         return;
       }
 
+      const installationIdentity = inspectInstalledReleaseIdentity();
+      if (!installationIdentity.identityValid) {
+        res.status(409).json({
+          status: 'FAILED',
+          error: installationIdentity.errorCode || 'INVALID_INSTALLATION_IDENTITY',
+          manifestStatus: installationIdentity.manifestStatus,
+          message:
+            installationIdentity.errorMessage ||
+            'Invalid Installation Identity: ไฟล์ release-manifest.json เสียหายหรือสูญหาย ระบบระงับการย้อนกลับผ่านหน้าเว็บ',
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const workerHb = getUpdateWorkerHeartbeatStatus();
+      const requireOnlineWorker =
+        process.platform === 'win32' ||
+        process.env.SAM_ATT_REQUIRE_WORKER_HEARTBEAT === 'true' ||
+        fs.existsSync(workerHb.heartbeatPath) ||
+        workerHb.interruptedProcessingCount > 0;
+      if (workerHb.interruptedProcessingCount > 0) {
+        res.status(409).json({
+          status: 'FAILED',
+          error: 'WORKER_INTERRUPTED_RECOVERY_REQUIRED',
+          workerHeartbeat: workerHb,
+          message: `ตรวจพบคำขอที่ถูกขัดจังหวะค้างอยู่ใน processing/ (${workerHb.interruptedProcessingCount} รายการ) กรุณาให้ Worker หรือผู้ดูแลระบบกู้คืนก่อน`,
+          requestId: req.requestId,
+        });
+        return;
+      }
+      if (requireOnlineWorker && !workerHb.workerOnline) {
+        res.status(409).json({
+          status: 'FAILED',
+          error: 'UPDATE_WORKER_OFFLINE',
+          workerHeartbeat: workerHb,
+          message: `Update Worker (SamAttUpdateWorker) ไม่พร้อมทำงาน (${workerHb.reasonCode}: ${workerHb.messageThai})`,
+          requestId: req.requestId,
+        });
+        return;
+      }
+
       const activeLock = getDeployLockStatus();
       const currentDiskJob = readLatestPersistentDeployJob();
       const diskRunning =
@@ -1881,7 +2173,13 @@ settingsRouter.post(
         return;
       }
 
-      const snapshots = listAvailableAppSnapshots();
+      const dbInspection = await inspectMigrationsDetailedReadOnly();
+      const appliedSchemaVersions = dbInspection.appliedMigrations.map((m) => m.version);
+      const policyStatus = loadApprovedReleasePolicy();
+      const snapshots = listAvailableAppSnapshots(resolveSnapshotRootDir(), {
+        policyStatus,
+        appliedSchemaVersions,
+      });
       let chosenSnapshot = snapshots[0] || null;
       if (requestedSnapshotDir) {
         const resolvedReq = path.resolve(requestedSnapshotDir);
@@ -1907,12 +2205,17 @@ settingsRouter.post(
         return;
       }
 
-      const policyStatus = loadApprovedReleasePolicy();
       const requestedReleaseId =
         typeof req.body?.approvedReleaseId === 'string' ? req.body.approvedReleaseId.trim() : null;
       let approvedRelease: ApprovedReleaseEntry;
       try {
-        approvedRelease = verifyApprovedRollbackTarget(policyStatus, chosenSnapshot.commitBefore, requestedReleaseId);
+        const verifiedRb = verifyRollbackCandidateAgainstPolicy({
+          policyStatus,
+          snapshotDir: chosenSnapshot.snapshotDir,
+          requestedReleaseId,
+          appliedSchemaVersions,
+        });
+        approvedRelease = verifiedRb.approvedRelease;
       } catch (rbPolicyErr: unknown) {
         const errCode = (rbPolicyErr as { code?: string })?.code || 'ROLLBACK_NOT_APPROVED';
         const errStatus = (rbPolicyErr as { statusCode?: number })?.statusCode || 403;
@@ -1988,6 +2291,7 @@ settingsRouter.post(
         jobId,
         request: enqueued.request,
         job: updatedWebJob,
+        canonical9Stages: mapJobToCanonical9Stages(updatedWebJob),
         workerDispatch,
         queue: getDeployQueueSummary(),
         message: 'ส่งคำขอย้อนกลับ Application ไปยัง Update Worker เรียบร้อยแล้ว (ไม่แตะต้องฐานข้อมูล)',
@@ -1995,15 +2299,27 @@ settingsRouter.post(
       });
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code;
+      const errStatusCode = (err as { statusCode?: number })?.statusCode;
       if (
         code === 'REPLAY_DETECTED' ||
         code === 'CORRUPT_REPLAY_LEDGER' ||
         code === 'INVALID_REQUEST_ID' ||
         code === 'INVALID_NONCE' ||
         code === 'PATH_TRAVERSAL_BLOCKED' ||
-        code === 'SYMLINK_OR_JUNCTION_FORBIDDEN'
+        code === 'SYMLINK_OR_JUNCTION_FORBIDDEN' ||
+        code === 'QUEUE_FULL' ||
+        code === 'REQUEST_PAYLOAD_TOO_LARGE' ||
+        code === 'SHELL_INJECTION_REJECTED' ||
+        code === 'REQUEST_EXPIRED' ||
+        code === 'REQUEST_HASH_MISMATCH'
       ) {
-        const status = code === 'REPLAY_DETECTED' || code === 'CORRUPT_REPLAY_LEDGER' ? 409 : 400;
+        const status =
+          errStatusCode ||
+          (code === 'QUEUE_FULL'
+            ? 429
+            : code === 'REPLAY_DETECTED' || code === 'CORRUPT_REPLAY_LEDGER'
+              ? 409
+              : 400);
         res.status(status).json({
           status: 'FAILED',
           error: code,
@@ -2722,11 +3038,18 @@ settingsRouter.post(
       }
 
       if (chosenSnapshot) {
+        const dbInspection = await inspectMigrationsDetailedReadOnly();
+        const appliedSchemaVersions = dbInspection.appliedMigrations.map((m) => m.version);
         const policyStatus = loadApprovedReleasePolicy();
         const requestedReleaseId =
           typeof req.body?.approvedReleaseId === 'string' ? req.body.approvedReleaseId.trim() : null;
         try {
-          verifyApprovedRollbackTarget(policyStatus, chosenSnapshot.commitBefore, requestedReleaseId);
+          verifyRollbackCandidateAgainstPolicy({
+            policyStatus,
+            snapshotDir: chosenSnapshot.snapshotDir,
+            requestedReleaseId,
+            appliedSchemaVersions,
+          });
         } catch (rbPolicyErr: unknown) {
           const errCode = (rbPolicyErr as { code?: string })?.code || 'ROLLBACK_NOT_APPROVED';
           const errStatus = (rbPolicyErr as { statusCode?: number })?.statusCode || 403;

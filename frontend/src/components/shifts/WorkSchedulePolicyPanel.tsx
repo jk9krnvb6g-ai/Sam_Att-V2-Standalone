@@ -222,6 +222,12 @@ export function WorkSchedulePolicyPanel({
       effectiveTo: effectiveTo.trim() || null,
       notes: notes.trim() || null,
       confirmPolicyChange,
+      ...(editingPolicy && editingPolicy.updated_at
+        ? { expectedUpdatedAt: String(editingPolicy.updated_at) }
+        : {}),
+      ...(confirmPolicyChange && previewData?.previewDigest
+        ? { previewDigest: String(previewData.previewDigest) }
+        : {}),
     };
   }
 
@@ -286,7 +292,12 @@ export function WorkSchedulePolicyPanel({
     try {
       await apiRequest(`/shifts/work-policies/${deactivateTarget.id}/deactivate`, {
         method: 'POST',
-        body: JSON.stringify({ reason: 'ปิดการใช้งานนโยบายจากหน้าจัดการแม่แบบกะ' }),
+        body: JSON.stringify({
+          reason: 'ปิดการใช้งานนโยบายจากหน้าจัดการแม่แบบกะ',
+          ...(deactivateTarget.updated_at
+            ? { expectedUpdatedAt: String(deactivateTarget.updated_at) }
+            : {}),
+        }),
       });
       toast.showSuccess('ปิดการใช้งานนโยบายเรียบร้อยแล้ว');
       setDeactivateTarget(null);

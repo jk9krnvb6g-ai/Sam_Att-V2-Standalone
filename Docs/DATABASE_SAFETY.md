@@ -71,9 +71,12 @@ npm run db:preflight -- --json
    - ห้ามลบ/แทนที่กะงานที่มี `attendance.review_status = 'VERIFIED_APPROVED'` หรือ `is_locked_period = 1` (`409 VERIFIED_ATTENDANCE_PROTECTED`)
    - `processor.ts` จะไม่แก้ไขข้อมูลผลลงเวลาที่ `is_locked_period = 1` แม้เป็นรายแถว แต่จะแจ้งเตือน `late_scan_review_required = 1` และยังคงความไม่เปลี่ยนแปลงของ `raw_scans` (Append-Only)
 
-### ตารางความเข้ากันได้ของ Schema (`006` vs `007`)
+### ตารางความเข้ากันได้ของ Schema (`006` vs `007`) สำหรับ Update & Rollback (HOTFIX #23)
 
-| เวอร์ชันแอปพลิเคชัน | Schema `006` | Schema `007` | พฤติกรรมระบบ |
+| เวอร์ชันแอปพลิเคชัน | Schema `006` | Schema `007` | พฤติกรรม Web Update & Rollback |
 | :--- | :---: | :---: | :--- |
 | **HOTFIX #20 / #21** | ใช้งานได้ | ใช้งานได้ (Rollback App) | ยอมรับ `schema_migrations` ที่มี `007` เกินมาใน Read-Only Inspection |
-| **HOTFIX #22.1** | ใช้งานได้ (Fallback อัตโนมัติ) | ใช้งานได้เต็มรูปแบบ | ตรวจคอลัมน์ `approval_status` แบบ Dynamic; หากเป็น Schema 006 จะอ่านวันหยุดเดิมได้โดยไม่คิวรีคอลัมน์ที่ไม่มี และยัง Fail-Closed เมื่อตารางหาย/DB ล่ม |
+| **HOTFIX #22** | บล็อก Web Update จนกว่าจะ Migrate `007` | ใช้งานได้เต็มรูปแบบ | ต้องการตาราง `work_schedule_policies`, `hospital_holiday_import_batches` ใน Schema `007` |
+| **HOTFIX #22.1** | ใช้งานได้ (Fallback อัตโนมัติ) | ใช้งานได้เต็มรูปแบบ | ตรวจคอลัมน์ `approval_status` แบบ Dynamic; หากเป็น Schema `006` จะอ่านวันหยุดเดิมได้โดยไม่คิวรีคอลัมน์ที่ไม่มี และยัง Fail-Closed เมื่อตารางหาย/DB ล่ม |
+| **HOTFIX #23** | ใช้งานได้ (Fallback อัตโนมัติ) / บล็อก Web Update หาก `minSchemaVersion: "007"` | ใช้งานได้เต็มรูปแบบ (`minSchemaVersion: "007"`) | ตรวจสอบ `minSchemaVersion` ของทั้ง Target Release และ Rollback Snapshot เทียบกับ `schema_migrations` จริงก่อนอนุญาตให้อัปเดตหรือ Rollback (`DB_SCHEMA_VERSION_TOO_LOW` / `ROLLBACK_DB_INCOMPATIBLE`) |
+

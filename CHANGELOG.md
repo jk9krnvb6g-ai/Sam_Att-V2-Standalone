@@ -2,6 +2,29 @@
 
 ---
 
+## [v2.1.15 — HOTFIX #23 FINAL — SECURE WEB UPDATE & ROLLBACK (SAM-DEV V1.3 FINAL EDITION)] — 2026-12-04
+
+ฐาน Release ต่อเนื่องจาก HOTFIX #22.1 FINAL (`3d02a1494dab99f65d7191e0f68577ce92f0dedf`, CI Run #75) เพื่อพัฒนาระบบ Update Center ให้รองรับ **Secure Web Update & Secure Web Rollback** ครบวงจรตามมาตรฐาน **SAM-DEV V1.3 FINAL EDITION** โดยไม่กระทบ Business Rules เดิม:
+
+1. **Module 01 — Secure Update Center & Authoritative Installation Identity (`release.ts`, `githubUpdateCenter.ts`, `github-update.ts`, `settings/routes.ts`, `DeploymentUpdateCenter.tsx`):**
+   - บังคับใช้ `release-manifest.json` เป็นแหล่งอ้างอิงหลัก (Authoritative Single Source of Truth) ในสภาพแวดล้อม Production โดยไม่ใช้ `.git/HEAD` ที่ล้าสมัยทับซ้อน (`staleGitHeadIgnored: true`) และบล็อกการอัปเดต/Rollback ทันทีด้วย `INVALID_INSTALLATION_IDENTITY` (`409`) หาก `release-manifest.json` สูญหายหรือเสียหาย
+   - แยกแสดง 4 แนวคิดเวอร์ชันอย่างชัดเจน (`1. Installed Release`, `2. Approved Release`, `3. GitHub Latest (Informational Only)`, `4. Last Known Good Release`) พร้อมสถานะ `SamAttUpdateWorker` Heartbeat และความพร้อมของระบบ (Readiness Gate)
+2. **Module 02 — Approved Release & Artifact Security (`releasePolicy.ts`, `isolatedStaging.ts`):**
+   - บังคับ 40-char Commit SHA และ 64-char `artifactSha256` (`autoUpdate: false` เสมอ), ป้องกันการแก้ไขไฟล์นโยบายผ่าน Web API (`assertApprovedReleasePolicyReadOnlyForWeb()` -> `403 POLICY_MUTATION_FORBIDDEN`)
+   - ตรวจสอบ Archive Safety ก่อนแตกไฟล์ (`verifyArchiveEntriesSafety`: ป้องกัน Path Traversal `../`/`..\`, Symlink/Junction, Zip Bomb/Resource Exhaustion) และตรวจห้ามไฟล์ความลับติดมากับ Artifact (`assertNoForbiddenUnexpectedFilesInSource`: `.env`, `.key`, `.pem`, `.pfx`, `.p12`, `id_rsa`) รวมถึงตรวจ SHA-256 ซ้ำก่อน Activation (`STAGED_FILE_TAMPERED`)
+3. **Module 03 & 04 — Independent Background Update Worker & Secure Request Queue (`scripts/UpdateWorker.ps1`, `releasePolicy.ts`):**
+   - เพิ่ม Worker Heartbeat (`state/worker_heartbeat.json`), การกู้คืนคำขอที่ค้างใน `processing/*.json` เมื่อ Worker เริ่มทำงาน (`WORKER_INTERRUPTED_RECOVERY_REQUIRED` -> ย้ายไป `rejected/` และบันทึกสถานะ `RECOVERY_REQUIRED`), และการตรวจสอบอายุคำขอ (`expiresAt` -> `REQUEST_EXPIRED`)
+   - จำกัดขนาด Payload คำขอสูงสุด `16 KB` (`REQUEST_PAYLOAD_TOO_LARGE`), จำกัดคิวรอสูงสุด `5` รายการ (`429 QUEUE_FULL`), ป้องกัน Shell Metacharacter Injection (`SHELL_INJECTION_REJECTED`), Path Traversal และ Replay Attack (`requestId` + `nonce` + `requestHash`)
+4. **Module 05, 06 & 07 — Pre-Activation Backup Integrity, Automatic Application Rollback & Manual Web Rollback (`isolatedStaging.ts`, `jobStore.ts`, `settings/routes.ts`):**
+   - สร้างและตรวจสอบ `backup-manifest.json` + `.sha256` sidecar ของทุกไฟล์ก่อนหยุดบริการ (`verifyBackupSnapshotIntegrity`), สงวนค่า `last_known_good.json` เดิมไว้หากอัปเดตไม่สำเร็จ, และแยกผลลัพธ์ `UPDATE_FAILED_ROLLBACK_SUCCESS` ออกจาก `RECOVERY_REQUIRED` พร้อมป้องกัน Infinite Update-Rollback Loop (`UPDATE_ROLLBACK_LOOP_BLOCKED`)
+   - ตรวจสอบความสมบูรณ์ของ Snapshot, การอนุมัติ Rollback (`rollbackAllowed: true`) และความเข้ากันได้ของ Schema ฐานข้อมูล (`ROLLBACK_DB_INCOMPATIBLE`) ก่อนอนุญาตให้สั่ง Manual Rollback ผ่านหน้าเว็บ
+5. **Module 08..13 & Regression Suite (`workPolicyService.ts`, `backend/tests/secure-web-update-hf23.test.ts`):**
+   - แสดงความคืบหน้า 9 ขั้นตอนภาษาไทยมาตรฐาน (`CANONICAL_9_STAGES_THAI`) พร้อมการรอเชื่อมต่อใหม่ระหว่าง `SamAttV2Standalone` รีสตาร์ทพอร์ต `4101`
+   - ปิดช่องโหว่ Optimistic Concurrency บน `PUT /shifts/work-policies/:id` และ `POST /shifts/work-policies/:id/deactivate` (`OPTIMISTIC_CONCURRENCY_TOKEN_REQUIRED` + Atomic SQL Compare-and-Swap บน `updated_at`)
+   - เพิ่มชุดทดสอบ `backend/tests/secure-web-update-hf23.test.ts` ครอบคลุมครบทั้ง 54 กรณีทดสอบ (`HF23-01 .. HF23-54`)
+
+---
+
 ## [v2.1.14 — HOTFIX #22.1 FINAL — SECURITY & DATA INTEGRITY HARDENING] — 2026-12-04
 
 ฐาน Release ต่อเนื่องจาก HOTFIX #22 FINAL (`2101f00109e8d9d61726157993904158f243894d`, CI Run #74) เพื่อยกระดับความปลอดภัยและความถูกต้องของข้อมูล 7 ประเด็น (**HF22-R01 .. HF22-R07**) โดยไม่เปลี่ยน Sidebar, Design System หรือ Business Rules เดิม:

@@ -34,11 +34,27 @@
 3. กดปุ่ม **ตรวจสอบอัปเดตล่าสุด** เพื่อดูรายการ Commit ที่เปลี่ยนแปลง
 4. กดปุ่ม **อัปเดตระบบทันที (One-Click Update)**
 
-### ช่องทางที่ 2: อัปเดตผ่าน PowerShell (Run as Administrator)
+### ช่องทางที่ 2: อัปเดตผ่าน Easy Deployment Kit / PowerShell (Run as Administrator)
 ```powershell
-# ตรวจสอบการอัปเดตแบบจำลอง (Dry Run)
-.\Deploy_Sam_Att.ps1 -Branch main -DryRun
+# 1. ตรวจสอบความพร้อมของระบบแบบ Read-Only
+.\BAT\Check_Sam_Att.bat
 
-# อัปเดตระบบจริงจาก Branch main
-.\Deploy_Sam_Att.ps1 -Branch main
+# 2. ลงทะเบียน Independent Background Update Worker (SamAttUpdateWorker + SamAttBuildStage)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Register_UpdateWorker.ps1
+
+# 3. อัปเดตระบบไปยัง Commit 40 หลักที่ผ่านการอนุมัติใน approved-releases.json
+.\BAT\Update_Sam_Att.bat -TargetCommit "<40-char-approved-commit-sha>"
+
+# 4. ย้อนกลับไปยัง Last Known Good Snapshot กรณีฉุกเฉิน
+.\BAT\Rollback_Sam_Att.bat
 ```
+
+---
+
+## 3. มาตรการความปลอดภัย Secure Web Update & Rollback (HOTFIX #23 / SAM-DEV V1.3)
+
+- **Fail-Closed Default Gate:** ค่าเริ่มต้น `SAM_ATT_WEB_UPDATE_ENABLED=false` ปิดการสั่งอัปเดตและ Rollback ผ่านหน้าเว็บจนกว่าผู้ดูแลระบบจะตรวจรับความพร้อมครบทุกข้อ
+- **Authoritative Installation Identity:** ระบบใช้ `release-manifest.json` เป็นแหล่งอ้างอิงหลักเสมอ ไม่ใช้ `.git/HEAD` ที่ล้าสมัยทับซ้อน และบล็อกการอัปเดตทันทีหาก `release-manifest.json` เสียหาย (`INVALID_INSTALLATION_IDENTITY`)
+- **4-Way Release Separation:** หน้าเว็บแยกแสดง `Installed Release`, `Approved Release` (`approved-releases.json` แบบ Read-Only), `GitHub Latest` (Informational Only) และ `Last Known Good Release`
+- **Bounded Queue & Worker Heartbeat:** คำขอจากหน้าเว็บถูกจำกัดขนาดไม่เกิน `16 KB`, คิวรอสูงสุด `5` รายการ, มีวันหมดอายุ (`expiresAt` 15 นาที), ป้องกัน Replay Attack (`replay_ledger.json`) และประมวลผลโดย `SamAttUpdateWorker` พร้อมตรวจ Heartbeat (`state/worker_heartbeat.json`) และการกู้คืนคำขอที่ค้างใน `processing/` อัตโนมัติ
+

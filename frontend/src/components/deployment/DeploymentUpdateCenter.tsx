@@ -173,6 +173,26 @@ interface AppSnapshotInfo {
   createdAt: string;
   commitBefore: string | null;
   targetCommit: string | null;
+  commitSha?: string | null;
+  version?: string | null;
+  releaseId?: string | null;
+  fileCount?: number;
+  integrityStatus?: 'VERIFIED' | 'INVALID';
+  integrityError?: string | null;
+  isLastKnownGood?: boolean;
+  rollbackApproved?: boolean;
+  minSchemaVersion?: string | null;
+  dbCompatible?: boolean;
+  rollbackEligible?: boolean;
+  ineligibleReason?: string | null;
+}
+
+interface Canonical9StageItem {
+  stageNumber: number;
+  stageCode: string;
+  labelThai: string;
+  status: 'PENDING' | 'RUNNING' | 'PASS' | 'FAIL' | 'SKIP';
+  detail?: string | null;
 }
 
 const CHANGELOG_CATEGORY_META: Array<{
@@ -197,6 +217,18 @@ const DEFAULT_8_STEPS_DISPLAY: PersistentDeployStep[] = [
   { stepNumber: 6, stepName: 'Deploy Application', stepLabelThai: '6. อัปเดตและเริ่มระบบ Sam_Att ใหม่ (Port 4101)', status: 'PENDING' },
   { stepNumber: 7, stepName: 'Health Check', stepLabelThai: '7. ตรวจสอบสถานะการทำงานหลังอัปเดต', status: 'PENDING' },
   { stepNumber: 8, stepName: 'Final Report', stepLabelThai: '8. สรุปผลการอัปเดตระบบ', status: 'PENDING' },
+];
+
+const DEFAULT_CANONICAL_9_STAGES_THAI: Canonical9StageItem[] = [
+  { stageNumber: 1, stageCode: 'CHECK_READINESS', labelThai: '1. ตรวจสอบความพร้อม', status: 'PENDING' },
+  { stageNumber: 2, stageCode: 'VERIFY_RELEASE_ARTIFACT', labelThai: '2. ตรวจสอบรุ่นและ Artifact', status: 'PENDING' },
+  { stageNumber: 3, stageCode: 'PREPARE_STAGING', labelThai: '3. เตรียม Staging', status: 'PENDING' },
+  { stageNumber: 4, stageCode: 'BUILD_AND_TEST', labelThai: '4. ทดสอบและ Build', status: 'PENDING' },
+  { stageNumber: 5, stageCode: 'BACKUP_BEFORE_UPDATE', labelThai: '5. สำรองข้อมูลก่อนอัปเดต', status: 'PENDING' },
+  { stageNumber: 6, stageCode: 'ACTIVATE_NEW_VERSION', labelThai: '6. สลับเวอร์ชันและรีสตาร์ทบริการ', status: 'PENDING' },
+  { stageNumber: 7, stageCode: 'VERIFY_POST_UPDATE_HEALTH', labelThai: '7. ตรวจสอบสุขภาพระบบหลังอัปเดต', status: 'PENDING' },
+  { stageNumber: 8, stageCode: 'COMPLETE', labelThai: '8. เสร็จสมบูรณ์', status: 'PENDING' },
+  { stageNumber: 9, stageCode: 'AUTOMATIC_ROLLBACK', labelThai: '9. ย้อนกลับอัตโนมัติ (กรณีล้มเหลว)', status: 'SKIP' },
 ];
 
 function getStatusBadgeProps(status: string | undefined): {
@@ -1087,8 +1119,24 @@ export function DeploymentUpdateCenter({
   const manualRollbackCommand: string =
     checkResult?.manualRollbackCommand || deployStatus?.manualRollbackCommand || '.\\Update.ps1 -Rollback';
 
+  const installationIdentity =
+    checkResult?.installationIdentity || deployStatus?.installationIdentity || null;
+  const manifestStatus: string =
+    installationIdentity?.manifestStatus ||
+    checkResult?.manifestStatus ||
+    deployStatus?.manifestStatus ||
+    'VALID';
+  const identityValid: boolean =
+    installationIdentity?.identityValid !== undefined
+      ? Boolean(installationIdentity.identityValid)
+      : true;
+  const workerHeartbeat = checkResult?.workerHeartbeat || deployStatus?.workerHeartbeat || null;
+  const lastKnownGood = checkResult?.lastKnownGood || deployStatus?.lastKnownGood || null;
+  const releaseComparison = checkResult?.releaseComparison || null;
+
   const canRunUpdate =
     webUpdateEnabled &&
+    identityValid &&
     Boolean(readiness?.canDeploy) &&
     !isAlreadyUpToDate &&
     !hasDbSchemaBlock &&
@@ -1106,6 +1154,11 @@ export function DeploymentUpdateCenter({
 
   const displayedSteps: PersistentDeployStep[] =
     activeJob?.steps && activeJob.steps.length > 0 ? activeJob.steps : DEFAULT_8_STEPS_DISPLAY;
+
+  const canonical9Stages: Canonical9StageItem[] =
+    (deployStatus?.canonical9Stages && deployStatus.canonical9Stages.length === 9
+      ? deployStatus.canonical9Stages
+      : DEFAULT_CANONICAL_9_STAGES_THAI) as Canonical9StageItem[];
 
   const displayedLogText = useMemo(() => {
     if (activeJob?.logTail && activeJob.logTail.length > 0) {
@@ -1174,6 +1227,26 @@ export function DeploymentUpdateCenter({
 
       <ErrorBanner error={error} onRetry={handleRecheckVersion} />
       <NotificationBanner message={notice} onClose={() => setNotice(null)} />
+
+      {/* Invalid Installation Identity Alert (HF23-06: Corrupt/Missing release-manifest.json blocks update & rollback) */}
+      {!identityValid && (
+        <div
+          role="alert"
+          className="p-4 sm:p-5 rounded-xl bg-[#FDF2F4] border border-[#E5B8BF] text-[#8E2837] space-y-2"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-bold text-[15px]">
+              <ShieldAlert className="w-5 h-5 shrink-0" aria-hidden="true" />
+              <span>Invalid Installation Identity ({manifestStatus}) — ระงับการอัปเดตและ Rollback ผ่านหน้าเว็บ</span>
+            </div>
+            <StatusBadge tone="danger">Invalid Installation Identity</StatusBadge>
+          </div>
+          <p className="text-[13.5px] leading-relaxed">
+            {installationIdentity?.errorMessage ||
+              'ไฟล์ release-manifest.json เสียหายหรือสูญหาย ระบบจะไม่อ้างอิง .git/HEAD ที่ล้าสมัยแทน กรุณากู้คืนผ่าน Manual Rollback (.\\Rollback.bat) บนเซิร์ฟเวอร์'}
+          </p>
+        </div>
+      )}
 
       {/* Fail-Closed Web Update Gate Notice + Manual Update Fallback */}
       {deployStatus && !webUpdateEnabled && (
@@ -1439,26 +1512,29 @@ export function DeploymentUpdateCenter({
         <MetricStrip
           items={[
             {
-              label: 'เวอร์ชันที่ติดตั้งปัจจุบัน (SSOT)',
-              value: installedRelease?.releaseId
-                ? `${installedRelease.releaseId} (v${installedVersion})`
-                : checkResult?.installedReleaseTag
-                  ? `${checkResult.installedReleaseTag} (v${installedVersion})`
-                  : `v${installedVersion}`,
-              subtext:
-                currentCommitShort !== 'unknown'
-                  ? `Commit: ${currentCommitShort} (${installedRelease?.source || 'manifest/git'})`
+              label: 'Installed Release (รุ่นที่ทำงานอยู่)',
+              value: !identityValid
+                ? 'Invalid Installation Identity'
+                : installedRelease?.releaseId
+                  ? `${installedRelease.releaseId} (v${installedVersion})`
+                  : checkResult?.installedReleaseTag
+                    ? `${checkResult.installedReleaseTag} (v${installedVersion})`
+                    : `v${installedVersion}`,
+              subtext: !identityValid
+                ? `Manifest: ${manifestStatus} (บล็อกการอัปเดต)`
+                : currentCommitShort !== 'unknown'
+                  ? `Commit: ${currentCommitShort} (${installedRelease?.source || 'release-manifest.json'} · ${manifestStatus})`
                   : 'ไม่พบ .git หรือ release-manifest.json',
-              tone: 'primary',
+              tone: !identityValid ? 'danger' : 'primary',
             },
             {
-              label: 'ข้อมูลล่าสุดบน GitHub (อ้างอิง)',
+              label: 'GitHub Latest (ข้อมูลอ้างอิงเท่านั้น)',
               value: checkResult?.githubReachable
                 ? latestVersion || targetCommitShort
                 : 'เชื่อมต่อไม่ได้',
               subtext: checkResult?.githubReachable
                 ? checkResult?.latestRelease?.publishedAt
-                  ? `Release เมื่อ ${formatThaiDateTime(checkResult.latestRelease.publishedAt)}`
+                  ? `Release เมื่อ ${formatThaiDateTime(checkResult.latestRelease.publishedAt)} (ไม่อัปเดตอัตโนมัติ)`
                   : checkResult?.latestCommitDate
                     ? `Commit ล่าสุด ${formatThaiDateTime(checkResult.latestCommitDate)}`
                     : `Branch ${branch}`
@@ -1470,14 +1546,14 @@ export function DeploymentUpdateCenter({
                   : 'success',
             },
             {
-              label: 'รุ่นที่ผ่านการอนุมัติ (Approved Policy)',
+              label: 'Approved Release (อนุญาตให้อัปเดต)',
               value:
                 approvedReleases.length > 0 && latestApprovedRelease
                   ? `${latestApprovedRelease.releaseTag}`
                   : 'ยังไม่มีรุ่นอนุมัติใหม่',
               subtext: approvedPolicy?.policyError
                 ? approvedPolicy.policyError
-                : `autoUpdate: false · อนุมัติแล้ว ${approvedReleases.length} รุ่น`,
+                : `autoUpdate: false · อนุมัติแล้ว ${approvedReleases.length} รุ่น (Read-Only)`,
               tone: approvedPolicy?.policyValid === false
                 ? 'danger'
                 : checkResult?.approvedUpdateAvailable
@@ -1485,19 +1561,116 @@ export function DeploymentUpdateCenter({
                   : 'success',
             },
             {
-              label: 'Update Worker & นโยบายฐานข้อมูล',
-              value: hasChecksumMismatch
-                ? 'Checksum ไม่ตรงกัน'
-                : pendingMigrations.length > 0
-                  ? `พบ Migration ใหม่ (${pendingMigrations.length} ไฟล์)`
+              label: 'Last Known Good & Update Worker',
+              value: lastKnownGood?.present
+                ? `${lastKnownGood.releaseId || lastKnownGood.snapshotName || 'Verified Backup'}`
+                : workerHeartbeat?.workerOnline
+                  ? `Worker ออนไลน์`
                   : `ไม่แตะต้องฐานข้อมูล`,
-              subtext: updateWorkerQueue
-                ? `คิว Worker: รอ ${updateWorkerQueue.pendingCount} · สำเร็จ ${updateWorkerQueue.processedCount} · ปฏิเสธ ${updateWorkerQueue.rejectedCount}`
-                : 'MySQL และ .env ไม่ถูกแก้ไขระหว่างอัปเดต',
-              tone: hasChecksumMismatch || pendingMigrations.length > 0 ? 'danger' : 'success',
+              subtext: [
+                lastKnownGood?.present
+                  ? `LKG: ${lastKnownGood.integrityVerified ? 'VERIFIED' : 'INVALID'}`
+                  : 'LKG: รอสร้าง Snapshot แรก',
+                workerHeartbeat
+                  ? `Worker: ${workerHeartbeat.workerOnline ? 'ONLINE' : workerHeartbeat.reasonCode}`
+                  : null,
+                updateWorkerQueue
+                  ? `คิว: รอ ${updateWorkerQueue.pendingCount} · สำเร็จ ${updateWorkerQueue.processedCount}`
+                  : null,
+              ]
+                .filter(Boolean)
+                .join(' · '),
+              tone:
+                hasChecksumMismatch ||
+                pendingMigrations.length > 0 ||
+                (lastKnownGood?.present && !lastKnownGood?.integrityVerified)
+                  ? 'danger'
+                  : 'success',
             },
           ]}
         />
+
+        {/* Module 01.2: 4-Way Release Separation Summary Bar */}
+        {releaseComparison && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-[12.5px]">
+            <div className="p-3 rounded-xl bg-white border border-[#E8E4EF] space-y-1">
+              <div className="font-bold text-[#292638] flex items-center justify-between gap-1">
+                <span>1. Installed Release</span>
+                <StatusBadge tone={identityValid ? 'primary' : 'danger'}>
+                  {manifestStatus}
+                </StatusBadge>
+              </div>
+              <div className="font-mono text-[#4E3978]">
+                {releaseComparison.installedRelease?.releaseId || installedVersion} ·{' '}
+                {releaseComparison.installedRelease?.commitShort || currentCommitShort}
+              </div>
+              <div className="text-[11.5px] text-[#777287]">
+                แหล่งอ้างอิง: {releaseComparison.installedRelease?.source || 'release-manifest.json'}
+              </div>
+            </div>
+
+            <div className="p-3 rounded-xl bg-white border border-[#E8E4EF] space-y-1">
+              <div className="font-bold text-[#292638] flex items-center justify-between gap-1">
+                <span>2. Approved Release</span>
+                <StatusBadge tone={releaseComparison.approvedRelease ? 'success' : 'neutral'}>
+                  {releaseComparison.approvedRelease ? 'อนุมัติแล้ว' : 'ไม่มี'}
+                </StatusBadge>
+              </div>
+              <div className="font-mono text-[#4E3978]">
+                {releaseComparison.approvedRelease
+                  ? `${releaseComparison.approvedRelease.releaseTag} · ${releaseComparison.approvedRelease.commitShort}`
+                  : 'ยังไม่มีรุ่นที่อนุมัติ'}
+              </div>
+              <div className="text-[11.5px] text-[#777287]">
+                {releaseComparison.approvedRelease
+                  ? `minSchema: ${releaseComparison.approvedRelease.minSchemaVersion} · SHA-256 64-hex`
+                  : 'ตรวจจาก approved-releases.json'}
+              </div>
+            </div>
+
+            <div className="p-3 rounded-xl bg-white border border-[#E8E4EF] space-y-1">
+              <div className="font-bold text-[#292638] flex items-center justify-between gap-1">
+                <span>3. GitHub Latest</span>
+                <StatusBadge tone="info">Informational Only</StatusBadge>
+              </div>
+              <div className="font-mono text-[#4E3978]">
+                {releaseComparison.githubLatest?.version || releaseComparison.githubLatest?.commitShort || targetCommitShort}
+              </div>
+              <div className="text-[11.5px] text-[#777287]">
+                แสดงเพื่อตรวจสอบข้อมูลเท่านั้น (ไม่อัปเดตหากไม่อยู่ใน Approved Policy)
+              </div>
+            </div>
+
+            <div className="p-3 rounded-xl bg-white border border-[#E8E4EF] space-y-1">
+              <div className="font-bold text-[#292638] flex items-center justify-between gap-1">
+                <span>4. Last Known Good</span>
+                <StatusBadge
+                  tone={
+                    releaseComparison.lastKnownGoodRelease?.integrityVerified
+                      ? 'success'
+                      : releaseComparison.lastKnownGoodRelease
+                        ? 'danger'
+                        : 'neutral'
+                  }
+                >
+                  {releaseComparison.lastKnownGoodRelease
+                    ? releaseComparison.lastKnownGoodRelease.integrityVerified
+                      ? 'VERIFIED'
+                      : 'INVALID'
+                    : 'ยังไม่มี'}
+                </StatusBadge>
+              </div>
+              <div className="font-mono text-[#4E3978] truncate">
+                {releaseComparison.lastKnownGoodRelease
+                  ? `${releaseComparison.lastKnownGoodRelease.snapshotName} (${releaseComparison.lastKnownGoodRelease.commitShort})`
+                  : 'รอสำรอง Snapshot แรกก่อนอัปเดต'}
+              </div>
+              <div className="text-[11.5px] text-[#777287]">
+                ใช้สำหรับ Automatic &amp; Manual Rollback ที่ตรวจสอบ SHA-256 แล้ว
+              </div>
+            </div>
+          </div>
+        )}
       </section>
 
       {/* ===================================================================
@@ -1898,6 +2071,27 @@ export function DeploymentUpdateCenter({
                 );
               })}
             </div>
+
+            {/* Module 09: Canonical 9-Stage Thai Update Progress Summary */}
+            <div className="pt-2 border-t border-[#E8E4EF] space-y-1.5">
+              <div className="text-[12px] font-bold text-[#4E3978]">
+                ลำดับความคืบหน้ามาตรฐาน SAM-DEV V1.3 (9 ขั้นตอน):
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                {canonical9Stages.map((stg) => {
+                  const stgBadge = getStepStatusLabelThai(stg.status);
+                  return (
+                    <div
+                      key={stg.stageNumber}
+                      className="px-2.5 py-1.5 rounded bg-white/90 border border-[#E8E4EF] flex items-center justify-between gap-1.5 text-[11.5px]"
+                    >
+                      <span className="truncate font-medium text-[#292638]">{stg.labelThai}</span>
+                      <StatusBadge tone={stgBadge.tone}>{stgBadge.label}</StatusBadge>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
           </div>
         )}
 
@@ -1981,7 +2175,7 @@ export function DeploymentUpdateCenter({
               <strong>ไม่แตะต้องฐานข้อมูล MySQL หรือไฟล์ .env</strong>
             </p>
 
-            {rollbackAvailable && (
+            {availableSnapshots.length > 0 && (
               <div className="space-y-2">
                 <select
                   aria-label="เลือก Application Snapshot สำหรับย้อนกลับ"
@@ -1991,9 +2185,19 @@ export function DeploymentUpdateCenter({
                   className="ent-input w-full text-[12.5px] font-mono"
                 >
                   {availableSnapshots.map((snap) => (
-                    <option key={snap.snapshotDir} value={snap.snapshotDir}>
+                    <option
+                      key={snap.snapshotDir}
+                      value={snap.snapshotDir}
+                      disabled={snap.rollbackEligible === false}
+                    >
                       {snap.snapshotName}
                       {snap.commitBefore ? ` (${snap.commitBefore.slice(0, 8)})` : ''}
+                      {snap.isLastKnownGood ? ' [Last Known Good]' : ''}
+                      {snap.integrityStatus === 'VERIFIED' ? ' [SHA-256 Verified]' : ''}
+                      {snap.integrityStatus === 'INVALID' ? ' [CORRUPT]' : ''}
+                      {snap.rollbackEligible === false && snap.ineligibleReason
+                        ? ` — ${snap.ineligibleReason}`
+                        : ''}
                     </option>
                   ))}
                 </select>
@@ -2002,9 +2206,22 @@ export function DeploymentUpdateCenter({
 
             <button
               type="button"
-              disabled={!webUpdateEnabled || !rollbackAvailable || deployRunning || rollbackRunning || Boolean(deployStatus?.inProgress)}
+              disabled={
+                !webUpdateEnabled ||
+                !identityValid ||
+                !rollbackAvailable ||
+                deployRunning ||
+                rollbackRunning ||
+                Boolean(deployStatus?.inProgress)
+              }
               onClick={() => setRollbackConfirmOpen(true)}
-              title={!webUpdateEnabled ? `ปิดการสั่ง Rollback ผ่านหน้าเว็บชั่วคราว — ใช้ ${manualRollbackCommand}` : undefined}
+              title={
+                !webUpdateEnabled
+                  ? `ปิดการสั่ง Rollback ผ่านหน้าเว็บชั่วคราว — ใช้ ${manualRollbackCommand}`
+                  : !identityValid
+                    ? 'Invalid Installation Identity: กรุณาใช้ Manual Rollback บนเซิร์ฟเวอร์'
+                    : undefined
+              }
               className="ent-btn-secondary w-full justify-center"
             >
               <RotateCcw className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />

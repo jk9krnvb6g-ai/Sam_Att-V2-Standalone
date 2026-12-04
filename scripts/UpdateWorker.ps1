@@ -63,6 +63,7 @@ $LedgerDir            = Join-Path $RequestsDir "ledger"
 $WorkerLedgerPath     = Join-Path $LedgerDir "worker_executed_ledger.json"
 $WebReplayLedgerPath  = Join-Path $LedgerDir "replay_ledger.json"
 $StateJobsDir         = Join-Path $DeploymentsDir "state\deploy_jobs"
+$WorkerHeartbeatPath  = Join-Path $DeploymentsDir "state\worker_heartbeat.json"
 if ([string]::IsNullOrWhiteSpace($LockFilePath)) {
     $LockFilePath = Join-Path $DeploymentsDir "lifecycle.lock"
 }
@@ -79,6 +80,36 @@ $isDryRunMode = ($DryRun -or $WhatIfPreference)
 if ($isDryRunMode) {
     Write-Host "[DRY-RUN] UpdateWorker would validate reparse-points & replay ledgers under '$LedgerDir', inspect '$PendingDir', move requests through '$ProcessingDir', verify staged releases in '$StagingDir', and activate via '$WorkerDir\Deploy_Sam_Att.ps1 -ActivateOnly' with zero disk mutations." -ForegroundColor Yellow
     exit 0
+}
+
+function Write-WorkerHeartbeatFile {
+    param(
+        [string]$Status = "ONLINE",
+        [string]$ActiveJobId = "",
+        [string]$ActiveRequestId = "",
+        [string]$Message = ""
+    )
+    try {
+        $hbDir = Split-Path -Parent $WorkerHeartbeatPath
+        if (-not (Test-Path -LiteralPath $hbDir)) {
+            New-Item -ItemType Directory -Path $hbDir -Force | Out-Null
+        }
+        Assert-NoReparsePoint -TargetPath $hbDir
+        $hbObj = [ordered]@{
+            schemaVersion   = 1
+            serviceName     = "SamAttUpdateWorker"
+            workerStatus    = $Status
+            lastHeartbeatAt = (Get-Date).ToUniversalTime().ToString("o")
+            pid             = $PID
+            activeJobId     = if ([string]::IsNullOrWhiteSpace($ActiveJobId)) { $null } else { $ActiveJobId }
+            activeRequestId = if ([string]::IsNullOrWhiteSpace($ActiveRequestId)) { $null } else { $ActiveRequestId }
+            message         = if ([string]::IsNullOrWhiteSpace($Message)) { $null } else { $Message }
+        }
+        $hbJson = ($hbObj | ConvertTo-Json -Depth 4) + "`n"
+        [System.IO.File]::WriteAllText($WorkerHeartbeatPath, $hbJson, [System.Text.UTF8Encoding]::new($false))
+    } catch {
+        # Best-effort heartbeat write
+    }
 }
 
 function Resolve-NodeExecutableSafe {
@@ -313,8 +344,11 @@ const core = {
   snapshotDir: raw.snapshotDir ?? null,
   requestedBy: raw.requestedBy,
   requestedAt: raw.requestedAt,
-  nonce: raw.nonce,
 };
+if (typeof raw.expiresAt === 'string' && raw.expiresAt.trim()) {
+  core.expiresAt = raw.expiresAt;
+}
+core.nonce = raw.nonce;
 const digest = crypto.createHash('sha256').update(JSON.stringify(core)).digest('hex').toLowerCase();
 if (digest !== String(raw.requestHash || '').toLowerCase()) process.exit(2);
 '@
@@ -361,11 +395,25 @@ Assert-NoReparsePoint -TargetPath $PendingDir
 Assert-NoReparsePoint -TargetPath $LedgerDir
 Assert-NoReparsePoint -TargetPath $StagingDir
 
-if (-not (Test-Path -LiteralPath $PendingDir)) {
-    exit 0
+Write-WorkerHeartbeatFile -Status "ONLINE" -Message "SamAttUpdateWorker polling queue"
+
+$orphanedFiles = @()
+if (Test-Path -LiteralPath $ProcessingDir) {
+    Assert-NoReparsePoint -TargetPath $ProcessingDir
+    $orphanedFiles = @(Get-ChildItem -LiteralPath $ProcessingDir -File -Filter "*.json" | Where-Object { $_.Name -notlike "*.result.json" })
 }
-$pendingFiles = @(Get-ChildItem -LiteralPath $PendingDir -File -Filter "*.json" | Sort-Object LastWriteTimeUtc, Name)
-if ($pendingFiles.Count -eq 0) {
+
+if (-not (Test-Path -LiteralPath $PendingDir)) {
+    if ($orphanedFiles.Count -eq 0) {
+        exit 0
+    }
+}
+$pendingFiles = if (Test-Path -LiteralPath $PendingDir) {
+    @(Get-ChildItem -LiteralPath $PendingDir -File -Filter "*.json" | Where-Object { $_.Name -notlike "*.result.json" } | Sort-Object LastWriteTimeUtc, Name)
+} else {
+    @()
+}
+if ($pendingFiles.Count -eq 0 -and $orphanedFiles.Count -eq 0) {
     exit 0
 }
 
@@ -408,6 +456,27 @@ if ($null -eq $verifierRuntime) {
 
 $lockHandle = Acquire-AtomicLifecycleLock -Path $LockFilePath -Operation "UPDATE_WORKER"
 try {
+    # Recover any orphaned requests left in processing\ from an interrupted worker crash (HF23-22, HF23-24)
+    if (Test-Path -LiteralPath $ProcessingDir) {
+        $orphansInLock = @(Get-ChildItem -LiteralPath $ProcessingDir -File -Filter "*.json" | Where-Object { $_.Name -notlike "*.result.json" })
+        foreach ($orphan in $orphansInLock) {
+            $orphanJobId = ""
+            try {
+                $orphanObj = Get-Content -LiteralPath $orphan.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+                $orphanJobId = [string]$orphanObj.jobId
+            } catch {}
+            [void](Move-RequestFileWithReason -SourcePath $orphan.FullName -TargetDir $RejectedDir -ReasonCode "WORKER_INTERRUPTED_RECOVERY_REQUIRED" -ReasonDetail "Recovered orphaned request from processing directory after previous worker interruption.")
+            if (-not [string]::IsNullOrWhiteSpace($orphanJobId)) {
+                Update-DeployJobStateFile -JobId $orphanJobId -Status "FAILED" -ErrorCode "RECOVERY_REQUIRED" -ErrorMessage "Previous worker execution was interrupted. Verify system health before retrying." -ProgressPercent 100
+            }
+        }
+    }
+
+    if ($pendingFiles.Count -eq 0) {
+        Write-WorkerHeartbeatFile -Status "ONLINE" -Message "Recovered interrupted requests; queue empty"
+        exit 0
+    }
+
     Assert-NoReparsePoint -TargetPath $ApprovedReleasesPath
     if (-not (Test-Path -LiteralPath $ApprovedReleasesPath)) {
         throw "POLICY_MISSING: Approved release policy file '$ApprovedReleasesPath' not found."
@@ -455,6 +524,7 @@ try {
         $jobId  = [string]$req.jobId
         $op     = ([string]$req.operation).Trim().ToUpperInvariant()
         $nonce  = [string]$req.nonce
+        Write-WorkerHeartbeatFile -Status "BUSY" -ActiveJobId $jobId -ActiveRequestId $reqId -Message "Processing $op request $reqId"
 
         if ([string]::IsNullOrWhiteSpace($reqId) -or $reqId -notmatch '^[a-zA-Z0-9_-]{8,80}$' -or $nonce -notmatch '^[a-zA-Z0-9_-]{8,80}$') {
             [void](Move-RequestFileWithReason -SourcePath $claimedPath -TargetDir $RejectedDir -ReasonCode "INVALID_REQUEST_IDS" -ReasonDetail "Malformed requestId or nonce.")
@@ -474,6 +544,16 @@ try {
             [void](Move-RequestFileWithReason -SourcePath $claimedPath -TargetDir $RejectedDir -ReasonCode "REQUEST_HASH_MISMATCH" -ReasonDetail "SHA-256 requestHash mismatch.")
             Update-DeployJobStateFile -JobId $jobId -Status "FAILED" -ErrorCode "REQUEST_HASH_MISMATCH" -ErrorMessage "SHA-256 requestHash mismatch." -ProgressPercent 100
             continue
+        }
+
+        if ($null -ne $req.PSObject.Properties["expiresAt"] -and -not [string]::IsNullOrWhiteSpace([string]$req.expiresAt)) {
+            $expTime = [datetimeoffset]::MinValue
+            if (-not [datetimeoffset]::TryParse([string]$req.expiresAt, [ref]$expTime) -or $expTime.UtcDateTime -le (Get-Date).ToUniversalTime()) {
+                Append-WorkerReplayLedger -RequestId $reqId -Nonce $nonce -Outcome "REJECTED_EXPIRED"
+                [void](Move-RequestFileWithReason -SourcePath $claimedPath -TargetDir $RejectedDir -ReasonCode "REQUEST_EXPIRED" -ReasonDetail "Request '$reqId' expired at $($req.expiresAt).")
+                Update-DeployJobStateFile -JobId $jobId -Status "FAILED" -ErrorCode "REQUEST_EXPIRED" -ErrorMessage "Request expired before worker execution." -ProgressPercent 100
+                continue
+            }
         }
 
         if ([string]$req.repository -ne $allowedRepo -or [string]$req.branch -ne $allowedBranch) {
@@ -646,5 +726,6 @@ try {
     }
     exit 0
 } finally {
+    Write-WorkerHeartbeatFile -Status "ONLINE" -Message "SamAttUpdateWorker idle"
     Release-AtomicLifecycleLock -Path $LockFilePath -LockHandle $lockHandle
 }

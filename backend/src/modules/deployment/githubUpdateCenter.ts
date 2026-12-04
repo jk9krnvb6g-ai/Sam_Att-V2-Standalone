@@ -15,8 +15,14 @@ import path from 'path';
 import crypto from 'crypto';
 import { execFile } from 'child_process';
 import { isWebUpdateEnabled, loadConfig } from '../../config/env.ts';
-import { getInstalledReleaseMetadata, readPackageJsonVersion } from '../../config/release.ts';
+import {
+  getInstalledReleaseMetadata,
+  inspectInstalledReleaseIdentity,
+  readPackageJsonVersion,
+  type ReleaseManifestStatus,
+} from '../../config/release.ts';
 import type { DetailedMigrationInspection } from '../../database/adapter.ts';
+import { getUpdateWorkerHeartbeatStatus } from './releasePolicy.ts';
 
 export type UpdateStatus =
   | 'UP_TO_DATE'
@@ -86,6 +92,11 @@ export interface InstalledVersionInfo {
   workingTreeClean: boolean | null;
   dirtyFiles: string[];
   gitWarning: string | null;
+  manifestStatus?: ReleaseManifestStatus;
+  identityValid?: boolean;
+  identityErrorCode?: string | null;
+  identityErrorMessage?: string | null;
+  staleGitHeadIgnored?: boolean;
 }
 
 export interface GitHubRateLimitInfo {
@@ -275,6 +286,53 @@ export async function readInstalledVersionInfo(
       workingTreeClean: overrideGit.workingTreeClean ?? (overrideGit.available ? true : null),
       dirtyFiles: overrideGit.dirtyFiles ?? [],
       gitWarning: overrideGit.warning ?? null,
+      manifestStatus: 'VALID',
+      identityValid: Boolean(validSha),
+      identityErrorCode: validSha ? null : 'INVALID_INSTALLATION_IDENTITY',
+      identityErrorMessage: validSha ? null : 'Invalid Installation Identity',
+      staleGitHeadIgnored: false,
+    };
+  }
+
+  // HF23-06: Authoritative release-manifest.json precedence over .git/HEAD
+  const inspectedIdentity = inspectInstalledReleaseIdentity(cwd);
+  if (inspectedIdentity.manifestPresent) {
+    if (!inspectedIdentity.identityValid) {
+      return {
+        packageVersion: inspectedIdentity.version,
+        localGitAvailable: false,
+        branch: loadConfig().github.branch,
+        currentCommit: null,
+        currentCommitShort: null,
+        installedReleaseTag: null,
+        workingTreeClean: null,
+        dirtyFiles: [],
+        gitWarning: inspectedIdentity.errorMessage || 'Invalid Installation Identity: release-manifest.json เสียหาย',
+        manifestStatus: 'INVALID',
+        identityValid: false,
+        identityErrorCode: inspectedIdentity.errorCode || 'INVALID_INSTALLATION_IDENTITY',
+        identityErrorMessage: inspectedIdentity.errorMessage,
+        staleGitHeadIgnored: false,
+      };
+    }
+
+    return {
+      packageVersion: inspectedIdentity.version,
+      localGitAvailable: false,
+      branch: loadConfig().github.branch,
+      currentCommit: inspectedIdentity.commitSha,
+      currentCommitShort: inspectedIdentity.commitShort,
+      installedReleaseTag: inspectedIdentity.releaseId,
+      workingTreeClean: true,
+      dirtyFiles: [],
+      gitWarning: inspectedIdentity.staleGitHeadIgnored
+        ? `ใช้ข้อมูลรุ่นจาก release-manifest.json (${inspectedIdentity.releaseId}) เป็นหลัก และเพิกเฉยต่อ .git/HEAD ที่ล้าสมัย`
+        : null,
+      manifestStatus: 'VALID',
+      identityValid: true,
+      identityErrorCode: null,
+      identityErrorMessage: null,
+      staleGitHeadIgnored: inspectedIdentity.staleGitHeadIgnored,
     };
   }
 
@@ -306,6 +364,13 @@ export async function readInstalledVersionInfo(
       gitWarning: hasVerifiedManifestCommit
         ? `อ่านข้อมูลรุ่นที่ติดตั้งจาก release-manifest.json (${manifestMeta.releaseId}) เนื่องจากสภาพแวดล้อม Production ไม่มีโฟลเดอร์ .git`
         : 'ไม่พบโฟลเดอร์ .git และไม่พบ release-manifest.json ในสภาพแวดล้อมปัจจุบัน (ไม่สามารถตรวจสอบ Commit SHA ของเครื่องนี้ได้)',
+      manifestStatus: hasVerifiedManifestCommit ? 'VALID' : 'MISSING',
+      identityValid: Boolean(fallbackSha),
+      identityErrorCode: fallbackSha ? null : 'INVALID_INSTALLATION_IDENTITY',
+      identityErrorMessage: fallbackSha
+        ? null
+        : 'Invalid Installation Identity: ไม่พบ release-manifest.json และไม่พบ .git/HEAD',
+      staleGitHeadIgnored: false,
     };
   }
 
@@ -326,6 +391,11 @@ export async function readInstalledVersionInfo(
     workingTreeClean: statusRes.ok ? dirtyFiles.length === 0 : null,
     dirtyFiles,
     gitWarning: null,
+    manifestStatus: inspectedIdentity.manifestStatus,
+    identityValid: inspectedIdentity.identityValid,
+    identityErrorCode: inspectedIdentity.errorCode,
+    identityErrorMessage: inspectedIdentity.errorMessage,
+    staleGitHeadIgnored: false,
   };
 }
 
@@ -1706,7 +1776,35 @@ export function evaluateDeploymentReadiness(params: {
         : null,
   });
 
-  // 4. Git Working Tree และ Branch (P0-01: Active App ไม่จำเป็นต้องมี .git — Staging แยกต่างหาก)
+  // 4. Git Working Tree และ Release Manifest Identity (HF23-06: release-manifest.json is authoritative; corrupt/missing in prod blocks update)
+  const inspectedIdentity = inspectInstalledReleaseIdentity(cwd);
+  if (!inspectedIdentity.identityValid) {
+    checks.push({
+      id: 'INSTALLATION_IDENTITY',
+      label: 'ความถูกต้องของ Release Manifest (Installation Identity)',
+      status: 'FAIL',
+      blocking: true,
+      detail:
+        inspectedIdentity.errorMessage ||
+        'Invalid Installation Identity: ไฟล์ release-manifest.json เสียหายหรือสูญหาย',
+      remediation:
+        'กู้คืนไฟล์ release-manifest.json จาก Backup ล่าสุดด้วย Rollback.bat หรือรัน Update.bat เพื่อสร้าง Release Manifest ใหม่',
+    });
+  } else {
+    checks.push({
+      id: 'INSTALLATION_IDENTITY',
+      label: 'ความถูกต้องของ Release Manifest (Installation Identity)',
+      status: 'PASS',
+      blocking: false,
+      detail: inspectedIdentity.manifestPresent
+        ? `ยืนยันรุ่นที่ติดตั้งจาก release-manifest.json (${inspectedIdentity.releaseId} · ${inspectedIdentity.commitShort})${
+            inspectedIdentity.staleGitHeadIgnored ? ' [เพิกเฉย .git/HEAD ที่ล้าสมัย]' : ''
+          }`
+        : `ยืนยันรุ่นที่ติดตั้งจาก ${inspectedIdentity.source} (${inspectedIdentity.releaseId})`,
+      remediation: null,
+    });
+  }
+
   if (gh && !gh.localGitAvailable) {
     checks.push({
       id: 'GIT_WORKING_TREE',
@@ -1818,6 +1916,47 @@ export function evaluateDeploymentReadiness(params: {
       ? null
       : 'รัน Manual Update Fallback บน Windows Server: .\\Update.ps1 หรือ .\\Update.ps1 -Rollback (หลังผ่านตรวจรับแล้วจึงตั้ง SAM_ATT_WEB_UPDATE_ENABLED=true)',
   });
+
+  // 9. สถานะ Independent Update Worker Heartbeat (HF23-13: SamAttUpdateWorker availability & interrupted job check)
+  const workerHb = getUpdateWorkerHeartbeatStatus();
+  const requireOnlineWorker =
+    webEnabled &&
+    (process.platform === 'win32' ||
+      process.env.SAM_ATT_REQUIRE_WORKER_HEARTBEAT === 'true' ||
+      fs.existsSync(workerHb.heartbeatPath) ||
+      workerHb.interruptedProcessingCount > 0);
+  if (workerHb.interruptedProcessingCount > 0) {
+    checks.push({
+      id: 'UPDATE_WORKER_STATUS',
+      label: 'ความพร้อมของ Independent Update Worker (SamAttUpdateWorker)',
+      status: 'FAIL',
+      blocking: true,
+      detail: `ตรวจพบคำขอที่ถูกขัดจังหวะค้างอยู่ใน processing/ (${workerHb.interruptedProcessingCount} รายการ) — ต้องให้ Worker หรือผู้ดูแลระบบกู้คืนก่อน`,
+      remediation:
+        'รันสคริปต์ .\\scripts\\UpdateWorker.ps1 -SingleRun หรือตรวจสอบสถานะด้วย .\\Check.bat เพื่อกู้คืนคำขอที่ค้าง',
+    });
+  } else if (requireOnlineWorker && !workerHb.workerOnline) {
+    checks.push({
+      id: 'UPDATE_WORKER_STATUS',
+      label: 'ความพร้อมของ Independent Update Worker (SamAttUpdateWorker)',
+      status: 'FAIL',
+      blocking: true,
+      detail: `Update Worker (SamAttUpdateWorker) ไม่พร้อมทำงาน (${workerHb.reasonCode}: ${workerHb.messageThai})`,
+      remediation:
+        'ลงทะเบียนและเริ่มการทำงานของ Worker บน Windows Server ด้วย .\\scripts\\Register_UpdateWorker.ps1 หรือใช้วิธี Manual Update (.\\Update.bat)',
+    });
+  } else {
+    checks.push({
+      id: 'UPDATE_WORKER_STATUS',
+      label: 'ความพร้อมของ Independent Update Worker (SamAttUpdateWorker)',
+      status: workerHb.workerOnline ? 'PASS' : 'WARN',
+      blocking: false,
+      detail: workerHb.workerOnline
+        ? `Update Worker ออนไลน์ (${workerHb.taskName} · Heartbeat ล่าสุด ${workerHb.ageSeconds ?? 0} วินาทีก่อน)`
+        : 'ทำงานในโหมด Manual / Queue-Only (Worker จะประมวลผลตามรอบ Scheduled Task หรือเมื่อสั่งรัน)',
+      remediation: null,
+    });
+  }
 
   const blockingFailures = checks.filter((c) => c.status === 'FAIL' && c.blocking).length;
   const warnings = checks.filter((c) => c.status === 'WARN').length;

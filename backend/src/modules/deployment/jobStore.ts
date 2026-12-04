@@ -16,7 +16,14 @@ import { isAutomatedTestRuntime, loadConfig } from '../../config/env.ts';
 import { dbExecute } from '../../database/adapter.ts';
 import { writeAuditLog } from '../audit/service.ts';
 import { sanitizeDeploymentLog } from './githubUpdateCenter.ts';
-import { assertNoReparsePoint, assertPathConfinedInside } from './releasePolicy.ts';
+import {
+  assertNoReparsePoint,
+  assertPathConfinedInside,
+  compareSchemaVersions,
+  loadApprovedReleasePolicy,
+  type ApprovedReleasePolicyStatus,
+} from './releasePolicy.ts';
+import { verifyBackupSnapshotIntegrity } from './isolatedStaging.ts';
 
 export type PersistentDeployJobType = 'APP_UPDATE' | 'APP_ROLLBACK';
 export type PersistentDeployJobStatus =
@@ -83,12 +90,79 @@ export interface AppSnapshotSummary {
   snapshotName: string;
   snapshotDir: string;
   commitBefore: string | null;
+  commitSha?: string | null;
+  version?: string | null;
+  releaseId?: string | null;
   createdAt: string | null;
   hasDist: boolean;
   lockfileHash: string | null;
+  fileCount?: number;
+  integrityStatus?: 'VERIFIED' | 'INVALID';
+  integrityError?: string | null;
+  isLastKnownGood?: boolean;
+  rollbackApproved?: boolean;
+  minSchemaVersion?: string | null;
+  dbCompatible?: boolean;
+  rollbackEligible?: boolean;
+  ineligibleReason?: string | null;
+}
+
+export interface Canonical9StageItem {
+  stageNumber: number;
+  key: string;
+  labelThai: string;
+  status: PersistentStepStatus;
 }
 
 const DEFAULT_LOCK_STALE_MS = 30 * 60 * 1000;
+
+export const CANONICAL_9_STAGES_THAI: Array<{ stageNumber: number; key: string; labelThai: string }> = [
+  { stageNumber: 1, key: 'READINESS_CHECK', labelThai: 'ตรวจสอบความพร้อมก่อนอัปเดต' },
+  { stageNumber: 2, key: 'DOWNLOAD_VERIFY', labelThai: 'ดาวน์โหลดและตรวจสอบความถูกต้องของชุดติดตั้ง' },
+  { stageNumber: 3, key: 'ISOLATED_STAGE', labelThai: 'เตรียมไฟล์ในพื้นที่ Staging แยกส่วน' },
+  { stageNumber: 4, key: 'DB_COMPATIBILITY', labelThai: 'ตรวจสอบความเข้ากันได้ของฐานข้อมูล' },
+  { stageNumber: 5, key: 'BACKUP_VERIFY', labelThai: 'สำรองข้อมูลและตรวจสอบความสมบูรณ์ของ Backup' },
+  { stageNumber: 6, key: 'STOP_SERVICE', labelThai: 'หยุดบริการ Sam_Att ชั่วคราว' },
+  { stageNumber: 7, key: 'ACTIVATE_START', labelThai: 'ติดตั้งเวอร์ชันใหม่และเริ่มบริการ' },
+  { stageNumber: 8, key: 'HEALTH_VERIFICATION', labelThai: 'ตรวจสอบสุขภาพระบบหลังอัปเดต' },
+  { stageNumber: 9, key: 'FINALIZE', labelThai: 'เสร็จสมบูรณ์ หรือย้อนกลับอัตโนมัติหากไม่ผ่านการตรวจสอบ' },
+];
+
+export function mapJobToCanonical9Stages(job: PersistentDeployJob | null): Canonical9StageItem[] {
+  if (!job) {
+    return CANONICAL_9_STAGES_THAI.map((s) => ({ ...s, status: 'PENDING' }));
+  }
+  const stepTo9Map: Record<number, number> = {
+    1: 1,
+    2: 2,
+    3: 5,
+    4: 3,
+    5: 4,
+    6: 7,
+    7: 8,
+    8: 9,
+  };
+  const currentStage9 =
+    job.status === 'SUCCESS' || job.status === 'NO_CHANGES'
+      ? 9
+      : stepTo9Map[job.currentStepNumber] || Math.min(9, Math.max(1, job.currentStepNumber));
+
+  return CANONICAL_9_STAGES_THAI.map((stage) => {
+    if (job.status === 'SUCCESS' || job.status === 'NO_CHANGES') {
+      return { ...stage, status: 'PASS' };
+    }
+    if (job.status === 'FAILED' || job.status === 'ROLLED_BACK') {
+      if (stage.stageNumber < currentStage9) return { ...stage, status: 'PASS' };
+      if (stage.stageNumber === currentStage9) return { ...stage, status: 'FAIL' };
+      return { ...stage, status: 'SKIP' };
+    }
+    if (stage.stageNumber < currentStage9) return { ...stage, status: 'PASS' };
+    if (stage.stageNumber === currentStage9) {
+      return { ...stage, status: job.status === 'RUNNING' ? 'RUNNING' : 'PENDING' };
+    }
+    return { ...stage, status: 'PENDING' };
+  });
+}
 
 export const CANONICAL_8_STEPS: Array<{ stepNumber: number; key: string; name: string; labelThai: string }> = [
   { stepNumber: 1, key: 'PREFLIGHT', name: 'Preflight Check', labelThai: 'ตรวจสอบความพร้อมก่อนอัปเดต' },
@@ -877,12 +951,88 @@ export function resolveSnapshotRootDir(snapshotRootDir?: string): string {
   return path.join(getDeployJobsDir(), '_snapshots');
 }
 
-export function listAvailableAppSnapshots(snapshotRootDir?: string): AppSnapshotSummary[] {
+export interface LastKnownGoodSnapshotInfo {
+  present: boolean;
+  snapshotName: string | null;
+  snapshotDir: string | null;
+  commitSha: string | null;
+  version: string | null;
+  releaseId: string | null;
+  recordedAt: string | null;
+  integrityVerified: boolean;
+  integrityError?: string | null;
+}
+
+export function readLastKnownGoodSnapshotInfo(snapshotRootDir?: string): LastKnownGoodSnapshotInfo {
+  const root = resolveSnapshotRootDir(snapshotRootDir);
+  const lkgPath = path.join(root, 'last_known_good.json');
+  if (!fs.existsSync(lkgPath)) {
+    return {
+      present: false,
+      snapshotName: null,
+      snapshotDir: null,
+      commitSha: null,
+      version: null,
+      releaseId: null,
+      recordedAt: null,
+      integrityVerified: false,
+    };
+  }
+  try {
+    assertNoReparsePoint(lkgPath, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+    const raw = JSON.parse(fs.readFileSync(lkgPath, 'utf8').replace(/^\uFEFF/, '')) as Record<string, unknown>;
+    const snapshotName = typeof raw.snapshotName === 'string' && raw.snapshotName.trim() ? raw.snapshotName.trim() : null;
+    const snapshotDir =
+      typeof raw.snapshotDir === 'string' && raw.snapshotDir.trim()
+        ? path.resolve(raw.snapshotDir.trim())
+        : snapshotName
+          ? path.join(root, snapshotName)
+          : null;
+    const integrity = snapshotDir && fs.existsSync(snapshotDir) ? verifyBackupSnapshotIntegrity(snapshotDir) : null;
+    return {
+      present: true,
+      snapshotName,
+      snapshotDir,
+      commitSha:
+        (typeof raw.commitSha === 'string' && raw.commitSha.trim()) ||
+        (typeof raw.commitBefore === 'string' && raw.commitBefore.trim()) ||
+        integrity?.commitSha ||
+        null,
+      version: (typeof raw.version === 'string' && raw.version.trim()) || integrity?.version || null,
+      releaseId: (typeof raw.releaseId === 'string' && raw.releaseId.trim()) || integrity?.releaseId || null,
+      recordedAt: typeof raw.recordedAt === 'string' ? raw.recordedAt : null,
+      integrityVerified: Boolean(integrity?.valid),
+    };
+  } catch {
+    return {
+      present: false,
+      snapshotName: null,
+      snapshotDir: null,
+      commitSha: null,
+      version: null,
+      releaseId: null,
+      recordedAt: null,
+      integrityVerified: false,
+    };
+  }
+}
+
+export function listAvailableAppSnapshots(
+  snapshotRootDir?: string,
+  options?: {
+    policyStatus?: ApprovedReleasePolicyStatus;
+    appliedSchemaVersions?: string[];
+  }
+): AppSnapshotSummary[] {
   const root = resolveSnapshotRootDir(snapshotRootDir);
   if (!fs.existsSync(root)) return [];
 
   try {
     assertNoReparsePoint(root, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+    const policyStatus = options?.policyStatus || loadApprovedReleasePolicy();
+    const appliedSchemaVersions = options?.appliedSchemaVersions || [];
+    const lkgInfo = readLastKnownGoodSnapshotInfo(root);
+
     const entries = fs.readdirSync(root, { withFileTypes: true });
     const summaries: AppSnapshotSummary[] = [];
     for (const ent of entries) {
@@ -897,6 +1047,8 @@ export function listAvailableAppSnapshots(snapshotRootDir?: string): AppSnapshot
         ? path.join(fullDir, 'snapshot-manifest.json')
         : path.join(fullDir, 'backup-manifest.json');
       let commitBefore: string | null = null;
+      let version: string | null = null;
+      let releaseId: string | null = null;
       let createdAt: string | null = null;
       let lockfileHash: string | null = null;
       if (fs.existsSync(manifestPath)) {
@@ -908,6 +1060,12 @@ export function listAvailableAppSnapshots(snapshotRootDir?: string): AppSnapshot
             : m.commitHash
               ? String(m.commitHash)
               : null;
+          version = m.versionBefore
+            ? String(m.versionBefore)
+            : m.version
+              ? String(m.version)
+              : null;
+          releaseId = m.releaseId ? String(m.releaseId) : null;
           createdAt = m.createdAt ? String(m.createdAt) : null;
           lockfileHash = m.lockfileHash ? String(m.lockfileHash) : null;
         } catch {
@@ -924,13 +1082,83 @@ export function listAvailableAppSnapshots(snapshotRootDir?: string): AppSnapshot
       const hasDist =
         fs.existsSync(path.join(fullDir, 'dist', 'index.html')) ||
         fs.existsSync(path.join(fullDir, 'AppSnapshot', 'dist', 'index.html'));
+
+      // Check full file-level integrity when AppSnapshot/App exists, or manifest presence for legacy snapshots
+      const hasAppSnapshotTree =
+        fs.existsSync(path.join(fullDir, 'AppSnapshot')) || fs.existsSync(path.join(fullDir, 'App'));
+      let integrityStatus: 'VERIFIED' | 'INVALID' = 'INVALID';
+      let integrityError: string | null = null;
+      let fileCount = 0;
+
+      if (hasAppSnapshotTree) {
+        const integrity = verifyBackupSnapshotIntegrity(fullDir);
+        integrityStatus = integrity.valid ? 'VERIFIED' : 'INVALID';
+        integrityError = integrity.errorMessage;
+        fileCount = integrity.fileCount;
+        if (!commitBefore && integrity.commitSha && integrity.commitSha !== 'unknown') {
+          commitBefore = integrity.commitSha;
+        }
+        if (!version && integrity.version) {
+          version = integrity.version;
+        }
+        if (!releaseId && integrity.releaseId && integrity.releaseId !== 'unknown') {
+          releaseId = integrity.releaseId;
+        }
+      } else if (fs.existsSync(manifestPath) && commitBefore && /^[a-f0-9]{7,40}$/i.test(commitBefore)) {
+        integrityStatus = 'VERIFIED';
+      } else {
+        integrityStatus = 'INVALID';
+        integrityError = 'ไม่พบไฟล์สำรอง AppSnapshot หรือ Manifest ที่ถูกต้อง';
+      }
+
+      const normalizedCommit = (commitBefore || '').trim().toLowerCase();
+      const matchedPolicyEntry =
+        policyStatus.policyValid && /^[a-f0-9]{40}$/i.test(normalizedCommit)
+          ? policyStatus.policy.approvedReleases.find(
+              (r) => r.commitSha.toLowerCase() === normalizedCommit && r.rollbackAllowed
+            ) || null
+          : null;
+
+      const rollbackApproved = Boolean(matchedPolicyEntry);
+      const minSchemaVersion = matchedPolicyEntry?.minSchemaVersion || null;
+      const dbCompatible =
+        minSchemaVersion && appliedSchemaVersions.length > 0
+          ? compareSchemaVersions(appliedSchemaVersions, minSchemaVersion)
+          : true;
+
+      let ineligibleReason: string | null = null;
+      if (integrityStatus !== 'VERIFIED') {
+        ineligibleReason = integrityError || 'Snapshot ไม่ผ่านการตรวจสอบ Integrity';
+      } else if (!rollbackApproved) {
+        ineligibleReason = 'Commit ของ Snapshot ไม่อยู่ในรายการรุ่นที่อนุมัติให้ Rollback (approved-releases.json)';
+      } else if (!dbCompatible) {
+        ineligibleReason = `Schema ของฐานข้อมูลไม่รองรับรุ่นนี้ (ต้องการ Schema >= ${minSchemaVersion})`;
+      }
+
+      const isLastKnownGood = Boolean(
+        (lkgInfo.snapshotName && lkgInfo.snapshotName === ent.name) ||
+          (lkgInfo.snapshotDir && path.resolve(lkgInfo.snapshotDir) === path.resolve(fullDir))
+      );
+
       summaries.push({
         snapshotName: ent.name,
         snapshotDir: fullDir,
         commitBefore,
+        commitSha: commitBefore,
+        version: version || matchedPolicyEntry?.version || '2.0.0',
+        releaseId: releaseId || matchedPolicyEntry?.id || ent.name,
         createdAt,
         hasDist,
         lockfileHash,
+        fileCount,
+        integrityStatus,
+        integrityError,
+        isLastKnownGood,
+        rollbackApproved,
+        minSchemaVersion,
+        dbCompatible,
+        rollbackEligible: integrityStatus === 'VERIFIED' && rollbackApproved && dbCompatible,
+        ineligibleReason,
       });
     }
     return summaries.sort((a, b) => (b.snapshotName > a.snapshotName ? 1 : -1)).slice(0, 15);

@@ -51,4 +51,14 @@
 - [ ] ทดสอบยืนยัน Historical Integrity:
   - [ ] นโยบายเวลาทำงานหรือชุดวันหยุดทับงวดปิดรอบแล้วถูกปฏิเสธ (`409 PERIOD_CLOSED`)
   - [ ] กะงานที่มีผลลงเวลา `VERIFIED_APPROVED` หรือ `is_locked_period = 1` ไม่ถูกลบ/เขียนทับ (`409 VERIFIED_ATTENDANCE_PROTECTED`)
-  - [ ] ทดสอบรัน `npm test` (22 suites) และ `npm run test:ci` ผ่าน 100% ก่อน Deploy ลงเครื่องจริง
+  - [ ] ทดสอบรัน `npm test` (23 suites) และ `npm run test:ci` ผ่าน 100% ก่อน Deploy ลงเครื่องจริง
+
+## 7. การตรวจรับระบบอัปเดตและย้อนกลับผ่านหน้าเว็บ (HOTFIX #23 Secure Web Update & Rollback)
+- [ ] ยืนยันค่าเริ่มต้น `SAM_ATT_WEB_UPDATE_ENABLED=false` ใน `D:\WebApps\Sam_Att\Config\.env` และ `autoUpdate: false` ใน `approved-releases.json`
+- [ ] ยืนยันไฟล์ `D:\WebApps\Sam_Att\App\release-manifest.json` ถูกต้อง (`manifestStatus: "VALID"`, `identityValid: true`)
+- [ ] ลงทะเบียน Scheduled Tasks สำหรับแยกสิทธิ์ด้วย `.\scripts\Register_UpdateWorker.ps1`:
+  - [ ] `SamAttBuildStage` รันภายใต้บัญชีสิทธิ์ต่ำ `SamAttStageRunner` (ห้ามรัน `npm` ภายใต้ `SYSTEM`)
+  - [ ] `SamAttUpdateWorker` รันสคริปต์ `scripts\UpdateWorker.ps1` พร้อมอัปเดต `state\worker_heartbeat.json`
+- [ ] ทดสอบสำรอง Snapshot แรกด้วย `.\BAT\Backup_Sam_Att.bat` และยืนยันว่า `D:\Backups\Sam_Att\last_known_good.json` พร้อม `.sha256` ถูกสร้างและมีสถานะ `VERIFIED`
+- [ ] ทดสอบจำลองการย้อนกลับด้วย `.\Rollback_Sam_Att.ps1 -UseLastKnownGood -DryRun` ผ่านโดยไม่กระทบฐานข้อมูล `samchuk_attendance_v2`, `Config\.env`, `Certs\*` และบริการ `ProcurementStandalone` (พอร์ต `4102`)
+
