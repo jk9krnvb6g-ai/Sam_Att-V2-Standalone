@@ -54,3 +54,26 @@ npm run db:preflight -- --json
 - `hr_review_history`
 - `deployment_history`
 - `audit_logs`
+
+---
+
+## 4. มาตรการความถูกต้องของข้อมูลและ Fail-Closed (HOTFIX #22.1)
+
+1. **Migration Immutability & Manual MySQL Migration:**
+   - ไฟล์ SQL ที่ออก Release แล้ว (`database/migrations/001..007`) เป็น Immutable ห้ามแก้ไขย้อนหลัง (Checksum ตรวจเข้มงวดใน `schema_migrations`)
+   - การปรับโครงสร้างฐานข้อมูล Production จาก Schema `006` เป็น `007` ต้องทำผ่าน CLI โดยตรงนอก Startup เท่านั้น:
+     `npm run db:preflight` -> สำรองฐานข้อมูล -> `npm run db:migrate` -> `npm run db:preflight`
+2. **Fail-Closed Holiday & Period Lock Queries:**
+   - หากฐานข้อมูลขัดข้อง, `listExistingTableNames` / `getTableColumnsMetadata` ล้มเหลว หรือไม่พบตาราง `hospital_holidays` / `attendance_periods` ทั้งที่ Migration ถูกบันทึกแล้ว ระบบจะคืนค่า HTTP `503` (`HOLIDAY_DATA_UNAVAILABLE`, `PERIOD_LOCK_UNAVAILABLE`, `DB_UNAVAILABLE`) ทันที — ห้ามตีความ Error เป็น "ไม่มีวันหยุด" หรือ "งวดเปิดอยู่"
+   - ใน Schema `007+` ข้อมูลวันหยุดที่ใช้ประมวลผลและแสดงผลต้องมี `approval_status = 'APPROVED'` เท่านั้น (ไม่อนุญาต `NULL`, `PENDING` หรือ `REJECTED`)
+3. **Historical Integrity & Optimistic Concurrency:**
+   - ห้ามแก้ไข/ยกเลิกนโยบายเวลาทำงานหรืออนุมัติชุดวันหยุดทับงวดที่ปิดรอบแล้ว (`409 PERIOD_CLOSED`)
+   - ห้ามลบ/แทนที่กะงานที่มี `attendance.review_status = 'VERIFIED_APPROVED'` หรือ `is_locked_period = 1` (`409 VERIFIED_ATTENDANCE_PROTECTED`)
+   - `processor.ts` จะไม่แก้ไขข้อมูลผลลงเวลาที่ `is_locked_period = 1` แม้เป็นรายแถว แต่จะแจ้งเตือน `late_scan_review_required = 1` และยังคงความไม่เปลี่ยนแปลงของ `raw_scans` (Append-Only)
+
+### ตารางความเข้ากันได้ของ Schema (`006` vs `007`)
+
+| เวอร์ชันแอปพลิเคชัน | Schema `006` | Schema `007` | พฤติกรรมระบบ |
+| :--- | :---: | :---: | :--- |
+| **HOTFIX #20 / #21** | ใช้งานได้ | ใช้งานได้ (Rollback App) | ยอมรับ `schema_migrations` ที่มี `007` เกินมาใน Read-Only Inspection |
+| **HOTFIX #22.1** | ใช้งานได้ (Fallback อัตโนมัติ) | ใช้งานได้เต็มรูปแบบ | ตรวจคอลัมน์ `approval_status` แบบ Dynamic; หากเป็น Schema 006 จะอ่านวันหยุดเดิมได้โดยไม่คิวรีคอลัมน์ที่ไม่มี และยัง Fail-Closed เมื่อตารางหาย/DB ล่ม |

@@ -1,5 +1,24 @@
-import { dbQuery } from '../../database/adapter.ts';
+import {
+  DatabaseUnavailableError,
+  dbQuery,
+  getTableColumnsMetadata,
+  listExistingTableNames,
+} from '../../database/adapter.ts';
 import type { PublicHolidayRow } from '../shifts/routes.ts';
+
+export class HolidayDataUnavailableError extends Error {
+  statusCode = 503;
+  code = 'HOLIDAY_DATA_UNAVAILABLE';
+  PublicSafeMessage =
+    'ไม่สามารถอ่านข้อมูลปฏิทินวันหยุดโรงพยาบาลได้ในขณะนี้ ระบบปฏิเสธการประมวลผลอัตโนมัติ (Fail-Closed)';
+  internalDiagnosticMessage: string;
+
+  constructor(internalDiagnosticMessage: string) {
+    super('ไม่สามารถอ่านข้อมูลปฏิทินวันหยุดโรงพยาบาลได้ในขณะนี้ (Fail-Closed)');
+    this.name = 'HolidayDataUnavailableError';
+    this.internalDiagnosticMessage = internalDiagnosticMessage;
+  }
+}
 
 export interface HospitalHolidayRow {
   id: number;
@@ -73,7 +92,10 @@ export function mapLegacyHolidayTypeToCategory(holidayType: string): string {
 
 /**
  * โหลดข้อมูลวันหยุดแบบรวม (hospital_holidays + public_holidays) สำหรับช่วงวันที่ที่กำหนด
- * ใช้ร่วมกันระหว่างระบบตารางเวร, ประมวลผลเวลาปฏิบัติงาน และปฏิทินวันหยุดโรงพยาบาล
+ * Fail-Closed (HF22-R03):
+ * - หากมีคอลัมน์ approval_status (Schema 007+) บังคับเฉพาะ approval_status = 'APPROVED' เท่านั้น (ห้ามตีความ NULL เป็น APPROVED)
+ * - หากตาราง hospital_holidays ไม่มีคอลัมน์ approval_status (Schema 006 compatibility) จะอ่านเฉพาะคอลัมน์ของ Schema 006
+ * - หากเกิดข้อผิดพลาดในการอ่านข้อมูลหรือตารางวันหยุดหายไปหลังรัน Migration 006/007 จะโยน HolidayDataUnavailableError (HTTP 503) ทันที
  */
 export async function loadHospitalHolidaysForRange(
   dateFrom: string,
@@ -86,33 +108,56 @@ export async function loadHospitalHolidaysForRange(
   const rows: HospitalHolidayRow[] = [];
   const seenAllKeys = new Set<string>();
 
+  let existingTables: Set<string>;
+  let hhCols: Map<string, unknown>;
   try {
+    [existingTables, hhCols] = await Promise.all([
+      listExistingTableNames(),
+      getTableColumnsMetadata('hospital_holidays'),
+    ]);
+  } catch (err) {
+    if (err instanceof DatabaseUnavailableError) throw err;
+    throw new HolidayDataUnavailableError(
+      `Failed to inspect holiday schema metadata: ${(err as Error).message}`
+    );
+  }
+
+  if (existingTables.has('hospital_holidays')) {
+    const hasApprovalColumn = hhCols.has('approval_status');
     let hhRows: HospitalHolidayRow[] = [];
     try {
-      hhRows = await dbQuery<HospitalHolidayRow>(
-        `SELECT id, holiday_date, holiday_name, category, scope_type, department_name,
-                person_id, override_policy, is_active, notes,
-                source_name, source_url, announcement_ref, published_date, retrieved_date,
-                import_batch_id, approval_status, approved_by, approved_at, source_hash,
-                created_by, updated_by, created_at, updated_at
-         FROM hospital_holidays
-         WHERE ${activeClause}
-           AND (approval_status IS NULL OR approval_status = 'APPROVED')
-           AND holiday_date >= ? AND holiday_date <= ?
-         ORDER BY holiday_date ASC, id ASC`,
-        [fromStr, toStr]
-      );
-    } catch {
-      hhRows = await dbQuery<HospitalHolidayRow>(
-        `SELECT id, holiday_date, holiday_name, category, scope_type, department_name,
-                person_id, override_policy, is_active, notes, created_by, updated_by,
-                created_at, updated_at
-         FROM hospital_holidays
-         WHERE ${activeClause} AND holiday_date >= ? AND holiday_date <= ?
-         ORDER BY holiday_date ASC, id ASC`,
-        [fromStr, toStr]
+      if (hasApprovalColumn) {
+        hhRows = await dbQuery<HospitalHolidayRow>(
+          `SELECT id, holiday_date, holiday_name, category, scope_type, department_name,
+                  person_id, override_policy, is_active, notes,
+                  source_name, source_url, announcement_ref, published_date, retrieved_date,
+                  import_batch_id, approval_status, approved_by, approved_at, source_hash,
+                  created_by, updated_by, created_at, updated_at
+           FROM hospital_holidays
+           WHERE ${activeClause}
+             AND approval_status = 'APPROVED'
+             AND holiday_date >= ? AND holiday_date <= ?
+           ORDER BY holiday_date ASC, id ASC`,
+          [fromStr, toStr]
+        );
+      } else {
+        hhRows = await dbQuery<HospitalHolidayRow>(
+          `SELECT id, holiday_date, holiday_name, category, scope_type, department_name,
+                  person_id, override_policy, is_active, notes, created_by, updated_by,
+                  created_at, updated_at
+           FROM hospital_holidays
+           WHERE ${activeClause} AND holiday_date >= ? AND holiday_date <= ?
+           ORDER BY holiday_date ASC, id ASC`,
+          [fromStr, toStr]
+        );
+      }
+    } catch (err) {
+      if (err instanceof DatabaseUnavailableError) throw err;
+      throw new HolidayDataUnavailableError(
+        `Failed querying hospital_holidays: ${(err as Error).message}`
       );
     }
+
     for (const r of hhRows) {
       const dateStr = normalizeHolidayDateYmd(r.holiday_date);
       const scopeType = String(r.scope_type || 'ALL').trim().toUpperCase();
@@ -132,18 +177,39 @@ export async function loadHospitalHolidaysForRange(
         sourceTable: 'hospital_holidays',
       });
     }
-  } catch {
-    // Safe fallback if migration 006/007 is not applied yet
+  } else if (existingTables.has('schema_migrations')) {
+    const appliedHolidayMigrations = await dbQuery<{ version: string }>(
+      "SELECT version FROM schema_migrations WHERE version IN ('006', '007') LIMIT 1"
+    ).catch((err) => {
+      if (err instanceof DatabaseUnavailableError) throw err;
+      throw new HolidayDataUnavailableError(
+        `Failed checking schema_migrations for holiday schema: ${(err as Error).message}`
+      );
+    });
+    if (appliedHolidayMigrations.length > 0) {
+      throw new HolidayDataUnavailableError(
+        'hospital_holidays table is missing despite applied migration 006/007'
+      );
+    }
   }
 
-  try {
-    const phRows = await dbQuery<PublicHolidayRow>(
-      `SELECT id, holiday_date, holiday_name, holiday_type, is_active, created_by, created_at
-       FROM public_holidays
-       WHERE ${activeClause} AND holiday_date >= ? AND holiday_date <= ?
-       ORDER BY holiday_date ASC`,
-      [fromStr, toStr]
-    );
+  if (existingTables.has('public_holidays')) {
+    let phRows: PublicHolidayRow[] = [];
+    try {
+      phRows = await dbQuery<PublicHolidayRow>(
+        `SELECT id, holiday_date, holiday_name, holiday_type, is_active, created_by, created_at
+         FROM public_holidays
+         WHERE ${activeClause} AND holiday_date >= ? AND holiday_date <= ?
+         ORDER BY holiday_date ASC`,
+        [fromStr, toStr]
+      );
+    } catch (err) {
+      if (err instanceof DatabaseUnavailableError) throw err;
+      throw new HolidayDataUnavailableError(
+        `Failed querying public_holidays: ${(err as Error).message}`
+      );
+    }
+
     for (const r of phRows) {
       const dateStr = normalizeHolidayDateYmd(r.holiday_date);
       if (seenAllKeys.has(dateStr)) continue;
@@ -164,8 +230,6 @@ export async function loadHospitalHolidaysForRange(
         sourceTable: 'public_holidays',
       });
     }
-  } catch {
-    // Ignore if table absent
   }
 
   rows.sort((a, b) => a.holiday_date.localeCompare(b.holiday_date) || a.id - b.id);

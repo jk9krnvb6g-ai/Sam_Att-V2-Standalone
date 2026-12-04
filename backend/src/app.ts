@@ -29,7 +29,9 @@ import { reportsRouter } from './modules/reports/routes.ts';
 import { hosofficeRouter } from './modules/hosoffice/routes.ts';
 import { settingsRouter } from './modules/settings/routes.ts';
 import { holidaysRouter } from './modules/holidays/routes.ts';
+import { HolidayDataUnavailableError } from './modules/holidays/service.ts';
 import { periodsRouter } from './modules/periods/routes.ts';
+import { PeriodLockUnavailableError } from './modules/periods/lock.ts';
 import { completenessRouter } from './modules/attendance/completeness.ts';
 import { hrWorkCenterRouter } from './modules/hr/workCenter.ts';
 
@@ -246,8 +248,12 @@ export function createExpressApp(options?: { serveStaticBuild?: boolean }): Expr
    * บันทึกรายละเอียดจริงและ Stack Trace ลง Server Log เท่านั้น ห้ามส่งออกไปให้ Client (แก้ไข P1 ข้อ 14)
    */
   app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
-    if (err instanceof DatabaseUnavailableError) {
-      console.error(`[DB Unavailable][Ref:${req.requestId}] ${err.internalDiagnosticMessage}`);
+    if (
+      err instanceof DatabaseUnavailableError ||
+      err instanceof HolidayDataUnavailableError ||
+      err instanceof PeriodLockUnavailableError
+    ) {
+      console.error(`[Fail-Closed 503][Ref:${req.requestId}] ${err.internalDiagnosticMessage}`);
       res.status(503).json({
         error: err.code,
         message: err.PublicSafeMessage,

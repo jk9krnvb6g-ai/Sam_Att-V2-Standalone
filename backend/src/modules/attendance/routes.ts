@@ -122,24 +122,18 @@ attendanceRouter.get(
         [personId, dateFrom, dateTo]
       );
 
-      let holidays: HospitalHolidayRow[] = [];
-      let deptName = '';
-      try {
-        const personRows = await dbQuery<{ department_name: string }>(
-          'SELECT department_name FROM personnel WHERE person_id = ? LIMIT 1',
-          [personId]
-        );
-        deptName = personRows[0]?.department_name || '';
-        const allHolidays = await loadHospitalHolidaysForRange(dateFrom, dateTo);
-        holidays = allHolidays.filter(
-          (h) =>
-            h.scope_type === 'ALL' ||
-            (h.scope_type === 'DEPARTMENT' && Boolean(deptName && h.department_name === deptName)) ||
-            (h.scope_type === 'PERSON' && h.person_id === personId)
-        );
-      } catch {
-        holidays = [];
-      }
+      const personRows = await dbQuery<{ department_name: string }>(
+        'SELECT department_name FROM personnel WHERE person_id = ? LIMIT 1',
+        [personId]
+      );
+      const deptName = personRows[0]?.department_name || '';
+      const allHolidays = await loadHospitalHolidaysForRange(dateFrom, dateTo);
+      const holidays: HospitalHolidayRow[] = allHolidays.filter(
+        (h) =>
+          h.scope_type === 'ALL' ||
+          (h.scope_type === 'DEPARTMENT' && Boolean(deptName && h.department_name === deptName)) ||
+          (h.scope_type === 'PERSON' && h.person_id === personId)
+      );
 
       const items = rawItems.map((row) => {
         const wDate = String(row.work_date).slice(0, 10);

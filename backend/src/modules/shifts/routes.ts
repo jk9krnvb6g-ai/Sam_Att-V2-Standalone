@@ -58,6 +58,35 @@ import { workPoliciesRouter } from './workPolicyService.ts';
 import { smartSchedulingRouter } from './smartScheduling.ts';
 
 export const shiftsRouter = Router();
+
+class VerifiedAttendanceProtectedError extends Error {
+  personId: string;
+  workDate: string;
+  constructor(personId: string, workDate: string) {
+    super(
+      `ไม่สามารถยกเลิกหรือแทนที่กะของ ${personId} วันที่ ${workDate} ได้ เนื่องจากผลการลงเวลาได้รับอนุมัติแล้วหรือถูกล็อกงวด`
+    );
+    this.personId = personId;
+    this.workDate = workDate;
+  }
+}
+
+async function isAttendanceProtectedForShiftCancelInTx(
+  tx: DbTransactionContext,
+  personId: string,
+  workDate: string
+): Promise<boolean> {
+  const rows = await tx.query<{ id: number }>(
+    `SELECT id
+     FROM attendance
+     WHERE person_id = ?
+       AND work_date = ?
+       AND (review_status = 'VERIFIED_APPROVED' OR COALESCE(is_locked_period, 0) = 1)
+     LIMIT 1`,
+    [personId, workDate]
+  );
+  return rows.length > 0;
+}
 shiftsRouter.use(workPoliciesRouter);
 shiftsRouter.use(smartSchedulingRouter);
 
@@ -4931,6 +4960,33 @@ shiftsRouter.post(
           }
 
           // 1. ยกเลิกเฉพาะ Assignment ที่เอาออก (ไม่แตะกะเดิมที่ยังคงไว้ เพื่อรักษา Assignment ID และประวัติ)
+          const willCancelExistingAssignment = evalResult.shiftsToRemove.some(
+            (rem) => rem.source === 'ASSIGNMENT' && rem.assignmentId !== null
+          );
+          if (
+            willCancelExistingAssignment &&
+            (await isAttendanceProtectedForShiftCancelInTx(tx, personId, workDate))
+          ) {
+            return {
+              notFoundShift: false as const,
+              conflictError: {
+                code: 'VERIFIED_ATTENDANCE_PROTECTED',
+                message: `ไม่สามารถยกเลิกหรือแทนที่กะของ ${personId} วันที่ ${workDate} ได้ เนื่องจากผลการลงเวลาได้รับอนุมัติแล้วหรือถูกล็อกงวด`,
+                conflicts: [] as DailyCellConflict[],
+              },
+              changed: false,
+              overrideState: evalResult.effectiveState,
+              addedCount: 0,
+              removedCount: 0,
+              keptCount: evalResult.shiftsToKeep.length,
+              previousShiftsSummary: [] as string[],
+              newShiftsSummary: [] as string[],
+              addedSummary: [] as string[],
+              removedSummary: [] as string[],
+              keptSummary: [] as string[],
+            };
+          }
+
           let removedCount = 0;
           for (const rem of evalResult.shiftsToRemove) {
             if (rem.source === 'ASSIGNMENT' && rem.assignmentId !== null) {
@@ -5442,6 +5498,21 @@ shiftsRouter.post(
           const adjacentDaysActive = normalizedNearby.filter((a) => a.work_date !== workDate);
 
           if (action === 'CLEAR_ALL_SHIFTS') {
+            if (
+              sameDayActive.length > 0 &&
+              (await isAttendanceProtectedForShiftCancelInTx(tx, personId, workDate))
+            ) {
+              return {
+                overrideState: 'CUSTOM_ASSIGNED' as const,
+                cancelledCount: 0,
+                insertedCount: 0,
+                conflictError: {
+                  code: 'VERIFIED_ATTENDANCE_PROTECTED',
+                  message: `ไม่สามารถยกเลิกกะของ ${personId} วันที่ ${workDate} ได้ เนื่องจากผลการลงเวลาได้รับอนุมัติแล้วหรือถูกล็อกงวด`,
+                  conflicts: [] as DailyCellConflict[],
+                },
+              };
+            }
             for (const ex of sameDayActive) {
               await tx.execute(
                 "UPDATE shift_assignments SET status = 'CANCELLED', updated_at = CURRENT_TIMESTAMP WHERE id = ?",
@@ -5476,6 +5547,21 @@ shiftsRouter.post(
           }
 
           if (action === 'RESTORE_DEFAULT') {
+            if (
+              sameDayActive.length > 0 &&
+              (await isAttendanceProtectedForShiftCancelInTx(tx, personId, workDate))
+            ) {
+              return {
+                overrideState: 'CUSTOM_ASSIGNED' as const,
+                cancelledCount: 0,
+                insertedCount: 0,
+                conflictError: {
+                  code: 'VERIFIED_ATTENDANCE_PROTECTED',
+                  message: `ไม่สามารถยกเลิกกะเดิมของ ${personId} วันที่ ${workDate} ได้ เนื่องจากผลการลงเวลาได้รับอนุมัติแล้วหรือถูกล็อกงวด`,
+                  conflicts: [] as DailyCellConflict[],
+                },
+              };
+            }
             for (const ex of sameDayActive) {
               await tx.execute(
                 "UPDATE shift_assignments SET status = 'CANCELLED', updated_at = CURRENT_TIMESTAMP WHERE id = ?",
@@ -5523,6 +5609,21 @@ shiftsRouter.post(
 
             const toCancel = sameDayActive.filter(isTargetShift);
             const remaining = sameDayActive.filter((a) => !isTargetShift(a));
+            if (
+              toCancel.length > 0 &&
+              (await isAttendanceProtectedForShiftCancelInTx(tx, personId, workDate))
+            ) {
+              return {
+                overrideState: 'CUSTOM_ASSIGNED' as const,
+                cancelledCount: 0,
+                insertedCount: 0,
+                conflictError: {
+                  code: 'VERIFIED_ATTENDANCE_PROTECTED',
+                  message: `ไม่สามารถลบกะของ ${personId} วันที่ ${workDate} ได้ เนื่องจากผลการลงเวลาได้รับอนุมัติแล้วหรือถูกล็อกงวด`,
+                  conflicts: [] as DailyCellConflict[],
+                },
+              };
+            }
 
             for (const ex of toCancel) {
               await tx.execute(
@@ -5609,6 +5710,21 @@ shiftsRouter.post(
           }
 
           if (action === 'REPLACE_SHIFTS') {
+            if (
+              sameDayActive.length > 0 &&
+              (await isAttendanceProtectedForShiftCancelInTx(tx, personId, workDate))
+            ) {
+              return {
+                overrideState: 'CUSTOM_ASSIGNED' as const,
+                cancelledCount: 0,
+                insertedCount: 0,
+                conflictError: {
+                  code: 'VERIFIED_ATTENDANCE_PROTECTED',
+                  message: `ไม่สามารถแทนที่กะเดิมของ ${personId} วันที่ ${workDate} ได้ เนื่องจากผลการลงเวลาได้รับอนุมัติแล้วหรือถูกล็อกงวด`,
+                  conflicts: [] as DailyCellConflict[],
+                },
+              };
+            }
             for (const ex of sameDayActive) {
               await tx.execute(
                 "UPDATE shift_assignments SET status = 'CANCELLED', updated_at = CURRENT_TIMESTAMP WHERE id = ?",
@@ -7004,198 +7120,229 @@ shiftsRouter.post(
         return;
       }
 
-      const txOutcome = await dbTransaction(async (tx: DbTransactionContext) => {
-        const evaluation = await evaluateBulkShiftAssignments(tx.query, {
-          personIds,
-          shifts: selectedShifts,
-          workDates,
-          operationMode,
-        });
+      let txOutcome: {
+        abortedDueToConflict: boolean;
+        insertedIds: number[];
+        cancelledCount: number;
+        clearedCellsCount: number;
+        readyItems: Awaited<ReturnType<typeof evaluateBulkShiftAssignments>>['items'];
+        conflicts: Awaited<ReturnType<typeof evaluateBulkShiftAssignments>>['items'];
+        summary: Awaited<ReturnType<typeof evaluateBulkShiftAssignments>>['summary'];
+      };
 
-        const conflicts = evaluation.items.filter(
-          (item) => item.status !== 'READY' && item.status !== 'NOT_ASSIGNED'
-        );
-        const readyItems = evaluation.items.filter((item) => item.status === 'READY');
+      try {
+        txOutcome = await dbTransaction(async (tx: DbTransactionContext) => {
+          const evaluation = await evaluateBulkShiftAssignments(tx.query, {
+            personIds,
+            shifts: selectedShifts,
+            workDates,
+            operationMode,
+          });
 
-        if (conflictStrategy === 'ABORT_ON_CONFLICT' && conflicts.length > 0) {
+          const conflicts = evaluation.items.filter(
+            (item) => item.status !== 'READY' && item.status !== 'NOT_ASSIGNED'
+          );
+          const readyItems = evaluation.items.filter((item) => item.status === 'READY');
+
+          if (conflictStrategy === 'ABORT_ON_CONFLICT' && conflicts.length > 0) {
+            return {
+              abortedDueToConflict: true,
+              insertedIds: [] as number[],
+              cancelledCount: 0,
+              clearedCellsCount: 0,
+              readyItems,
+              conflicts,
+              summary: evaluation.summary,
+            };
+          }
+
+          const insertedIds: number[] = [];
+          let cancelledCount = 0;
+          let clearedCellsCount = 0;
+
+          const cancelActiveForPersonDate = async (
+            personId: string,
+            workDate: string,
+            cancelReasonText: string,
+            onlyShiftId?: number | null
+          ): Promise<number> => {
+            const existingActive = onlyShiftId
+              ? await tx.query<ExistingAssignmentRow>(
+                  `SELECT id, person_id, shift_id, work_date, snapshot_shift_code, snapshot_shift_name,
+                          snapshot_start_time, snapshot_end_time, snapshot_is_cross_midnight, status
+                   FROM shift_assignments
+                   WHERE person_id = ? AND work_date = ? AND shift_id = ? AND status = 'ACTIVE'`,
+                  [personId, workDate, onlyShiftId]
+                )
+              : await tx.query<ExistingAssignmentRow>(
+                  `SELECT id, person_id, shift_id, work_date, snapshot_shift_code, snapshot_shift_name,
+                          snapshot_start_time, snapshot_end_time, snapshot_is_cross_midnight, status
+                   FROM shift_assignments
+                   WHERE person_id = ? AND work_date = ? AND status = 'ACTIVE'`,
+                  [personId, workDate]
+                );
+
+            if (
+              existingActive.length > 0 &&
+              (await isAttendanceProtectedForShiftCancelInTx(tx, personId, workDate))
+            ) {
+              throw new VerifiedAttendanceProtectedError(personId, workDate);
+            }
+
+            for (const ex of existingActive) {
+              await tx.execute(
+                "UPDATE shift_assignments SET status = 'CANCELLED', updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                [ex.id]
+              );
+              await tx.execute(
+                `INSERT INTO shift_cancellation_logs (
+                  shift_assignment_id, person_id, work_date, shift_code, cancel_reason, cancelled_by
+                ) VALUES (?, ?, ?, ?, ?, ?)`,
+                [
+                  ex.id,
+                  personId,
+                  workDate,
+                  ex.snapshot_shift_code,
+                  cancelReasonText,
+                  req.user!.username,
+                ]
+              );
+            }
+            return existingActive.length;
+          };
+
+          if (operationMode === 'CLEAR_ALL_SHIFTS') {
+            for (const item of readyItems) {
+              const c = await cancelActiveForPersonDate(
+                item.personId,
+                item.workDate,
+                reason || 'ลบกะทั้งหมดแบบกลุ่ม (ตั้งเป็นไม่มีเวร)'
+              );
+              cancelledCount += c;
+              clearedCellsCount++;
+              await upsertDailyOverrideRecord(tx.execute, tx.query, {
+                personId: item.personId,
+                workDate: item.workDate,
+                overrideState: 'CLEARED_ALL_SHIFTS',
+                reason: reason || 'ลบกะทั้งหมดแบบกลุ่ม (ตั้งเป็นไม่มีเวร)',
+                actorUsername: req.user!.username,
+              });
+            }
+          } else if (operationMode === 'REMOVE_SELECTED_SHIFTS') {
+            const touchedPersonDates = new Set<string>();
+            for (const item of readyItems) {
+              if (!item.shiftId) continue;
+              const c = await cancelActiveForPersonDate(
+                item.personId,
+                item.workDate,
+                reason || `ลบกะที่เลือกแบบกลุ่ม (${item.shiftCode || item.shiftId})`,
+                item.shiftId
+              );
+              cancelledCount += c;
+              touchedPersonDates.add(`${item.personId}|${item.workDate}`);
+            }
+
+            // ตรวจแต่ละ (personId, workDate) ที่ลบกะแล้ว: หากไม่เหลือกะ ACTIVE ให้คงสถานะ CLEARED_ALL_SHIFTS (ห้ามสร้างกะเริ่มต้นกลับมาเอง)
+            for (const key of touchedPersonDates) {
+              const [pid, wDate] = key.split('|');
+              const remaining = await tx.query<{ id: number }>(
+                "SELECT id FROM shift_assignments WHERE person_id = ? AND work_date = ? AND status = 'ACTIVE' LIMIT 1",
+                [pid, wDate]
+              );
+              const nextState =
+                remaining.length > 0 ? ('CUSTOM_ASSIGNED' as const) : ('CLEARED_ALL_SHIFTS' as const);
+              if (nextState === 'CLEARED_ALL_SHIFTS') {
+                clearedCellsCount++;
+              }
+              await upsertDailyOverrideRecord(tx.execute, tx.query, {
+                personId: pid,
+                workDate: wDate,
+                overrideState: nextState,
+                reason: reason || 'ลบกะที่เลือกแบบกลุ่ม',
+                actorUsername: req.user!.username,
+              });
+            }
+          } else {
+            // ADD_SHIFTS หรือ REPLACE_SHIFTS
+            const replacedKeys = new Set<string>();
+            for (const item of readyItems) {
+              const shift = item.shiftId ? shiftById.get(Number(item.shiftId)) : undefined;
+              if (!shift) continue;
+
+              if (operationMode === 'REPLACE_SHIFTS') {
+                const key = `${item.personId}|${item.workDate}`;
+                if (!replacedKeys.has(key)) {
+                  replacedKeys.add(key);
+                  const c = await cancelActiveForPersonDate(
+                    item.personId,
+                    item.workDate,
+                    reason || `แทนที่กะเดิมแบบกลุ่ม (${selectedShifts.map((s) => s.shift_code).join(', ')})`
+                  );
+                  cancelledCount += c;
+                }
+              }
+
+              const ins = await tx.execute(
+                `INSERT INTO shift_assignments (
+                  person_id, shift_id, work_date, snapshot_shift_code, snapshot_shift_name,
+                  snapshot_start_time, snapshot_end_time, snapshot_grace_minutes, snapshot_cutoff_time,
+                  snapshot_is_cross_midnight, status, assigned_by
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?)`,
+                [
+                  item.personId,
+                  shift.id,
+                  item.workDate,
+                  shift.shift_code,
+                  shift.shift_name,
+                  shift.start_time,
+                  shift.end_time,
+                  shift.grace_minutes,
+                  shift.cutoff_time,
+                  shift.is_cross_midnight,
+                  req.user!.username,
+                ]
+              );
+              if (ins.insertId) {
+                insertedIds.push(ins.insertId);
+              }
+
+              await upsertDailyOverrideRecord(tx.execute, tx.query, {
+                personId: item.personId,
+                workDate: item.workDate,
+                overrideState: 'CUSTOM_ASSIGNED',
+                reason:
+                  reason ||
+                  (operationMode === 'REPLACE_SHIFTS'
+                    ? `แทนที่กะแบบกลุ่ม (${shift.shift_code})`
+                    : `มอบหมายเวรแบบกลุ่ม (${shift.shift_code})`),
+                actorUsername: req.user!.username,
+              });
+            }
+          }
+
           return {
-            abortedDueToConflict: true,
-            insertedIds: [] as number[],
-            cancelledCount: 0,
-            clearedCellsCount: 0,
+            abortedDueToConflict: false,
+            insertedIds,
+            cancelledCount,
+            clearedCellsCount,
             readyItems,
             conflicts,
             summary: evaluation.summary,
           };
+        });
+      } catch (err) {
+        if (err instanceof VerifiedAttendanceProtectedError) {
+          res.status(409).json({
+            error: 'VERIFIED_ATTENDANCE_PROTECTED',
+            message: err.message,
+            personId: err.personId,
+            workDate: err.workDate,
+            requestId: req.requestId,
+          });
+          return;
         }
-
-        const insertedIds: number[] = [];
-        let cancelledCount = 0;
-        let clearedCellsCount = 0;
-
-        const cancelActiveForPersonDate = async (
-          personId: string,
-          workDate: string,
-          cancelReasonText: string,
-          onlyShiftId?: number | null
-        ): Promise<number> => {
-          const existingActive = onlyShiftId
-            ? await tx.query<ExistingAssignmentRow>(
-                `SELECT id, person_id, shift_id, work_date, snapshot_shift_code, snapshot_shift_name,
-                        snapshot_start_time, snapshot_end_time, snapshot_is_cross_midnight, status
-                 FROM shift_assignments
-                 WHERE person_id = ? AND work_date = ? AND shift_id = ? AND status = 'ACTIVE'`,
-                [personId, workDate, onlyShiftId]
-              )
-            : await tx.query<ExistingAssignmentRow>(
-                `SELECT id, person_id, shift_id, work_date, snapshot_shift_code, snapshot_shift_name,
-                        snapshot_start_time, snapshot_end_time, snapshot_is_cross_midnight, status
-                 FROM shift_assignments
-                 WHERE person_id = ? AND work_date = ? AND status = 'ACTIVE'`,
-                [personId, workDate]
-              );
-
-          for (const ex of existingActive) {
-            await tx.execute(
-              "UPDATE shift_assignments SET status = 'CANCELLED', updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-              [ex.id]
-            );
-            await tx.execute(
-              `INSERT INTO shift_cancellation_logs (
-                shift_assignment_id, person_id, work_date, shift_code, cancel_reason, cancelled_by
-              ) VALUES (?, ?, ?, ?, ?, ?)`,
-              [
-                ex.id,
-                personId,
-                workDate,
-                ex.snapshot_shift_code,
-                cancelReasonText,
-                req.user!.username,
-              ]
-            );
-          }
-          return existingActive.length;
-        };
-
-        if (operationMode === 'CLEAR_ALL_SHIFTS') {
-          for (const item of readyItems) {
-            const c = await cancelActiveForPersonDate(
-              item.personId,
-              item.workDate,
-              reason || 'ลบกะทั้งหมดแบบกลุ่ม (ตั้งเป็นไม่มีเวร)'
-            );
-            cancelledCount += c;
-            clearedCellsCount++;
-            await upsertDailyOverrideRecord(tx.execute, tx.query, {
-              personId: item.personId,
-              workDate: item.workDate,
-              overrideState: 'CLEARED_ALL_SHIFTS',
-              reason: reason || 'ลบกะทั้งหมดแบบกลุ่ม (ตั้งเป็นไม่มีเวร)',
-              actorUsername: req.user!.username,
-            });
-          }
-        } else if (operationMode === 'REMOVE_SELECTED_SHIFTS') {
-          const touchedPersonDates = new Set<string>();
-          for (const item of readyItems) {
-            if (!item.shiftId) continue;
-            const c = await cancelActiveForPersonDate(
-              item.personId,
-              item.workDate,
-              reason || `ลบกะที่เลือกแบบกลุ่ม (${item.shiftCode || item.shiftId})`,
-              item.shiftId
-            );
-            cancelledCount += c;
-            touchedPersonDates.add(`${item.personId}|${item.workDate}`);
-          }
-
-          // ตรวจแต่ละ (personId, workDate) ที่ลบกะแล้ว: หากไม่เหลือกะ ACTIVE ให้คงสถานะ CLEARED_ALL_SHIFTS (ห้ามสร้างกะเริ่มต้นกลับมาเอง)
-          for (const key of touchedPersonDates) {
-            const [pid, wDate] = key.split('|');
-            const remaining = await tx.query<{ id: number }>(
-              "SELECT id FROM shift_assignments WHERE person_id = ? AND work_date = ? AND status = 'ACTIVE' LIMIT 1",
-              [pid, wDate]
-            );
-            const nextState =
-              remaining.length > 0 ? ('CUSTOM_ASSIGNED' as const) : ('CLEARED_ALL_SHIFTS' as const);
-            if (nextState === 'CLEARED_ALL_SHIFTS') {
-              clearedCellsCount++;
-            }
-            await upsertDailyOverrideRecord(tx.execute, tx.query, {
-              personId: pid,
-              workDate: wDate,
-              overrideState: nextState,
-              reason: reason || 'ลบกะที่เลือกแบบกลุ่ม',
-              actorUsername: req.user!.username,
-            });
-          }
-        } else {
-          // ADD_SHIFTS หรือ REPLACE_SHIFTS
-          const replacedKeys = new Set<string>();
-          for (const item of readyItems) {
-            const shift = item.shiftId ? shiftById.get(Number(item.shiftId)) : undefined;
-            if (!shift) continue;
-
-            if (operationMode === 'REPLACE_SHIFTS') {
-              const key = `${item.personId}|${item.workDate}`;
-              if (!replacedKeys.has(key)) {
-                replacedKeys.add(key);
-                const c = await cancelActiveForPersonDate(
-                  item.personId,
-                  item.workDate,
-                  reason || `แทนที่กะเดิมแบบกลุ่ม (${selectedShifts.map((s) => s.shift_code).join(', ')})`
-                );
-                cancelledCount += c;
-              }
-            }
-
-            const ins = await tx.execute(
-              `INSERT INTO shift_assignments (
-                person_id, shift_id, work_date, snapshot_shift_code, snapshot_shift_name,
-                snapshot_start_time, snapshot_end_time, snapshot_grace_minutes, snapshot_cutoff_time,
-                snapshot_is_cross_midnight, status, assigned_by
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?)`,
-              [
-                item.personId,
-                shift.id,
-                item.workDate,
-                shift.shift_code,
-                shift.shift_name,
-                shift.start_time,
-                shift.end_time,
-                shift.grace_minutes,
-                shift.cutoff_time,
-                shift.is_cross_midnight,
-                req.user!.username,
-              ]
-            );
-            if (ins.insertId) {
-              insertedIds.push(ins.insertId);
-            }
-
-            await upsertDailyOverrideRecord(tx.execute, tx.query, {
-              personId: item.personId,
-              workDate: item.workDate,
-              overrideState: 'CUSTOM_ASSIGNED',
-              reason:
-                reason ||
-                (operationMode === 'REPLACE_SHIFTS'
-                  ? `แทนที่กะแบบกลุ่ม (${shift.shift_code})`
-                  : `มอบหมายเวรแบบกลุ่ม (${shift.shift_code})`),
-              actorUsername: req.user!.username,
-            });
-          }
-        }
-
-        return {
-          abortedDueToConflict: false,
-          insertedIds,
-          cancelledCount,
-          clearedCellsCount,
-          readyItems,
-          conflicts,
-          summary: evaluation.summary,
-        };
-      });
+        throw err;
+      }
 
       if (txOutcome.abortedDueToConflict) {
         res.status(409).json({
@@ -7437,55 +7584,79 @@ shiftsRouter.delete(
       const personId = String(row.person_id).trim();
       const normalizedWorkDate = normalizeWorkDateString(row.work_date);
 
-      const periodLock = await isPeriodClosed(normalizedWorkDate);
-      if (periodLock.closed) {
+      const deleteOutcome = await dbTransaction(async (tx: DbTransactionContext) => {
+        const periodLock = await isPeriodClosed(normalizedWorkDate, tx);
+        if (periodLock.closed) {
+          return { status: 'PERIOD_CLOSED' as const, periodYm: periodLock.periodYm };
+        }
+
+        if (await isAttendanceProtectedForShiftCancelInTx(tx, personId, normalizedWorkDate)) {
+          return { status: 'VERIFIED_ATTENDANCE_PROTECTED' as const };
+        }
+
+        await tx.execute(
+          "UPDATE shift_assignments SET status = 'CANCELLED', updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+          [assignmentId]
+        );
+
+        await tx.execute(
+          `INSERT INTO shift_cancellation_logs (
+            shift_assignment_id, person_id, work_date, shift_code, cancel_reason, cancelled_by
+          ) VALUES (?, ?, ?, ?, ?, ?)`,
+          [
+            assignmentId,
+            personId,
+            normalizedWorkDate,
+            row.snapshot_shift_code,
+            cancelReason,
+            req.user!.username,
+          ]
+        );
+
+        // ตรวจว่าในวันนั้นยังมีเวร ACTIVE เหลืออยู่หรือไม่
+        const remainingActive = await tx.query<{ id: number }>(
+          "SELECT id FROM shift_assignments WHERE person_id = ? AND work_date = ? AND status = 'ACTIVE'",
+          [personId, normalizedWorkDate]
+        );
+        const nextOverrideState =
+          remainingActive.length > 0
+            ? 'CUSTOM_ASSIGNED'
+            : restoreDefault
+              ? 'RESTORED_DEFAULT'
+              : 'CLEARED_ALL_SHIFTS';
+
+        await upsertDailyOverrideRecord(tx.execute, tx.query, {
+          personId,
+          workDate: normalizedWorkDate,
+          overrideState: nextOverrideState,
+          reason: cancelReason,
+          actorUsername: req.user!.username,
+        });
+
+        return { status: 'OK' as const, nextOverrideState };
+      });
+
+      if (deleteOutcome.status === 'PERIOD_CLOSED') {
         res.status(409).json({
           error: 'PERIOD_CLOSED',
-          message: `ไม่สามารถยกเลิกตารางเวรในงวดเดือน ${periodLock.periodYm} ได้เนื่องจากปิดรอบบัญชีเวลาแล้ว`,
-          periodYm: periodLock.periodYm,
+          message: `ไม่สามารถยกเลิกตารางเวรในงวดเดือน ${deleteOutcome.periodYm} ได้เนื่องจากปิดรอบบัญชีเวลาแล้ว`,
+          periodYm: deleteOutcome.periodYm,
+          requestId: req.requestId,
+        });
+        return;
+      }
+      if (deleteOutcome.status === 'VERIFIED_ATTENDANCE_PROTECTED') {
+        res.status(409).json({
+          error: 'VERIFIED_ATTENDANCE_PROTECTED',
+          message: `ไม่สามารถยกเลิกตารางเวรของ ${personId} วันที่ ${normalizedWorkDate} ได้ เนื่องจากผลการลงเวลาได้รับอนุมัติแล้วหรือถูกล็อกงวด`,
+          personId,
+          workDate: normalizedWorkDate,
           requestId: req.requestId,
         });
         return;
       }
 
-      await dbExecute(
-        "UPDATE shift_assignments SET status = 'CANCELLED', updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-        [assignmentId]
-      );
-
-      await dbExecute(
-        `INSERT INTO shift_cancellation_logs (
-          shift_assignment_id, person_id, work_date, shift_code, cancel_reason, cancelled_by
-        ) VALUES (?, ?, ?, ?, ?, ?)`,
-        [
-          assignmentId,
-          personId,
-          normalizedWorkDate,
-          row.snapshot_shift_code,
-          cancelReason,
-          req.user!.username,
-        ]
-      );
-
-      // ตรวจว่าในวันนั้นยังมีเวร ACTIVE เหลืออยู่หรือไม่
-      const remainingActive = await dbQuery<{ id: number }>(
-        "SELECT id FROM shift_assignments WHERE person_id = ? AND work_date = ? AND status = 'ACTIVE'",
-        [personId, normalizedWorkDate]
-      );
-      const nextOverrideState =
-        remainingActive.length > 0
-          ? 'CUSTOM_ASSIGNED'
-          : restoreDefault
-            ? 'RESTORED_DEFAULT'
-            : 'CLEARED_ALL_SHIFTS';
-
-      await upsertDailyOverrideRecord(dbExecute, dbQuery, {
-        personId,
-        workDate: normalizedWorkDate,
-        overrideState: nextOverrideState,
-        reason: cancelReason,
-        actorUsername: req.user!.username,
-      });
+      const nextOverrideState = deleteOutcome.nextOverrideState;
 
       await writeAuditLog({
         requestId: req.requestId,

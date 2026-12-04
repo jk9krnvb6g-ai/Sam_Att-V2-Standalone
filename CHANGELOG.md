@@ -2,6 +2,33 @@
 
 ---
 
+## [v2.1.14 — HOTFIX #22.1 FINAL — SECURITY & DATA INTEGRITY HARDENING] — 2026-12-04
+
+ฐาน Release ต่อเนื่องจาก HOTFIX #22 FINAL (`2101f00109e8d9d61726157993904158f243894d`, CI Run #74) เพื่อยกระดับความปลอดภัยและความถูกต้องของข้อมูล 7 ประเด็น (**HF22-R01 .. HF22-R07**) โดยไม่เปลี่ยน Sidebar, Design System หรือ Business Rules เดิม:
+
+1. **HF22-R01 — SSRF & DNS Rebinding Protection (`backend/src/modules/holidays/syncService.ts`):**
+   - บังคับ HTTPS พอร์ต `443` เท่านั้น, Allowlist ระดับโดเมน/Subdomain Boundary (`soc.go.th`, `thaigov.go.th`, `ratchakitcha.soc.go.th`, `data.go.th`) พร้อม Unicode/Punycode Canonicalization, ปฏิเสธ IP Literal / Userinfo / Non-443 Port / Private & Reserved IPv4+IPv6+IPv4-mapped+Zone-ID
+   - Pin IP ที่ผ่านการตรวจสอบใน `https.Agent({ keepAlive: false })` + custom `lookup` + `servername` (SNI) + `rejectUnauthorized: true`, ตรวจสอบ `socket.remoteAddress` ซ้ำหลังเชื่อมต่อ, ปิด Proxy (`agent` ตรง) และ Max 3 Redirect Hops แบบ Manual (`TOO_MANY_REDIRECTS`) โดย Revalidate ทุก Hop และไม่มี Auto-Retry
+2. **HF22-R02 — Streaming Size Limit, Decompression Guard & Strict MIME (`backend/src/modules/holidays/syncService.ts`):**
+   - จำกัดขนาดไฟล์สูงสุด `2 MB` ทั้งระดับ `Content-Length`, Wire Bytes และ Decompressed Bytes (`zlib` gunzip/inflate/brotliDecompress) พร้อมทำลาย Socket/Request/Stream ทันทีเมื่อเกินขนาด
+   - Timeout สูงสุด `8 วินาที` เคลียร์ Timer ใน `finally` เสมอ, Allowlist เฉพาะ MIME `application/json`, `text/csv`, `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (แยก HTML เป็น `HONEST_UPSTREAM_LIMITATION` และ XML/ชนิดอื่นเป็น `UNSUPPORTED_CONTENT_TYPE`), และจำกัดขนาดตารางในหน่วยความจำระหว่าง Parse
+3. **HF22-R03 — Fail-Closed Holiday & Period Lock Loading (`adapter.ts`, `holidays/service.ts`, `periods/lock.ts`, `app.ts`):**
+   - เมื่อตาราง `hospital_holidays` มีคอลัมน์ `approval_status` (Schema 007+) บังคับ `approval_status = 'APPROVED'` เท่านั้น (ไม่ตีความ `NULL`, `PENDING`, `REJECTED` เป็น `APPROVED` และยังคงความเข้ากันได้กับ Schema 006)
+   - ยกเลิก Fallback ที่คืน `[]` หรือถือว่างวดเปิดเมื่อ Query ล้มเหลว/ตารางหาย; โยน `HolidayDataUnavailableError`, `PeriodLockUnavailableError` และ `DatabaseUnavailableError` เป็น HTTP `503`
+4. **HF22-R04 — Migration 007 & Production Startup Safety:**
+   - คงไฟล์ Migration `database/migrations/001..007` แบบ Immutable (ไม่แก้ไขไฟล์ Migration ที่ Release แล้ว), ยืนยัน Read-Only Startup บน MySQL/Production (`startupReadOnlyOnMysql: true`) และความเข้ากันได้ Schema `006`/`007`
+5. **HF22-R05 — Government Holiday Source Verification (`syncService.ts`, `adapter.ts`, `HospitalHolidaysTab.tsx`):**
+   - ปฏิเสธ URL หน้าแรกของหน่วยงานรัฐ (เช่น `https://data.go.th`, `https://soc.go.th`, `https://www.thaigov.go.th`, `https://ratchakitcha.soc.go.th`) ด้วย `INVALID_HOMEPAGE_ENDPOINT`, ถอดค่าเริ่มต้น `'https://data.go.th'` ออกจาก Runtime, คงค่าเริ่มต้นเป็น `NULL` (`SOURCE_NOT_CONFIGURED`) และปิด Auto-Sync (`autoSyncSupported: false`) พร้อมแนะนำการใช้ CSV/XLSX + HR Approval
+6. **HF22-R06 — Historical Shift, Policy & Attendance Integrity (`workPolicyService.ts`, `smartScheduling.ts`, `shifts/routes.ts`, `processor.ts`, `syncService.ts`):**
+   - ป้องกันการสร้าง/แก้ไข/ปิดใช้งาน/Revert นโยบายเวลาทำงานหรือ Legacy Transition ทับงวดที่ปิดรอบแล้ว (`409 PERIOD_CLOSED`, ยกเว้นเฉพาะการกำหนด `effectiveTo >= lastClosedMonthEnd` โดยไม่แก้กติกาย้อนหลัง)
+   - บังคับ `previewDigest` (`409 STALE_PREVIEW`) และ Optimistic Concurrency (`expectedUpdatedAt` / `CONCURRENT_MODIFICATION`), ครอบ Atomic `dbTransaction` บน Holiday Batch Approve/Reject และตรวจงวดปิดซ้ำก่อนอนุมัติ
+   - ห้ามยกเลิก/เขียนทับกะงาน (`DELETE`, `daily-cell-sync`, `daily-cell-action`, `bulk`, `copy-month`, `rotating-pattern`) ที่มี `attendance.review_status = 'VERIFIED_APPROVED'` หรือ `is_locked_period = 1` (`409 VERIFIED_ATTENDANCE_PROTECTED`)
+   - ปกป้องแถว `attendance` ที่ `is_locked_period = 1` ใน `processor.ts` (ตั้งค่า `late_scan_review_required = 1` เมื่อพบการเปลี่ยนแปลงสำคัญ โดยไม่แก้ข้อมูลเดิม และคงพฤติกรรม `ATT-13 NEEDS_RE_REVIEW` บนงวดเปิด + `raw_scans` Append-Only)
+7. **HF22-R07 — Documentation & Regression Suite (`HF221-01..HF221-37`):**
+   - อัปเดต Runbook, Matrix และเพิ่มชุดทดสอบ `backend/tests/security-integrity-hf221.test.ts` (22 ไฟล์ทดสอบใน `npm test` + `npm run test:ci`)
+
+---
+
 ## [v2.1.12 — HOTFIX #21 — HR WORK CENTER COUNT & FILTER CONSISTENCY] — 2026-12-03
 
 ### 1. Root Cause Analysis (UAT Issue: Tab Badges vs Table Totals Mismatch)

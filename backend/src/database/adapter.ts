@@ -692,6 +692,9 @@ export function parseMigrationSqlFile(filePath: string, filename: string): Parse
 }
 
 export async function getTableColumnsMetadata(tableName: string): Promise<Map<string, LiveColumnMetadata>> {
+  if (simulatedDown) {
+    throw new DatabaseUnavailableError('Simulated database outage');
+  }
   const result = new Map<string, LiveColumnMetadata>();
   if (!/^[a-zA-Z0-9_]+$/.test(tableName)) {
     return result;
@@ -769,7 +772,10 @@ export async function listTableIndexNames(tableName: string): Promise<Set<string
   return indexes;
 }
 
-async function listExistingTableNames(): Promise<Set<string>> {
+export async function listExistingTableNames(): Promise<Set<string>> {
+  if (simulatedDown) {
+    throw new DatabaseUnavailableError('Simulated database outage');
+  }
   const cfg = loadConfig();
   const set = new Set<string>();
   if (cfg.dbEngine === 'mysql') {
@@ -1912,8 +1918,8 @@ export async function ensureBaselineSystemCatalog(
         id INT PRIMARY KEY,
         is_enabled TINYINT(1) NOT NULL DEFAULT 0,
         frequency VARCHAR(24) NOT NULL DEFAULT 'MANUAL',
-        official_source_url VARCHAR(500) NULL DEFAULT 'https://data.go.th',
-        source_name VARCHAR(200) NOT NULL DEFAULT 'สำนักงานขับเคลื่อนการปฏิรูปประเทศ/ข้อมูลเปิดภาครัฐ',
+        official_source_url VARCHAR(500) NULL DEFAULT NULL,
+        source_name VARCHAR(200) NOT NULL DEFAULT 'แหล่งข้อมูลวันหยุดราชการ (ยังไม่ได้ตั้งค่า Endpoint)',
         is_running TINYINT(1) NOT NULL DEFAULT 0,
         last_run_at DATETIME NULL,
         last_status VARCHAR(64) NULL,
@@ -1949,8 +1955,8 @@ export async function ensureBaselineSystemCatalog(
       `INSERT IGNORE INTO holiday_sync_settings (
          id, is_enabled, frequency, official_source_url, source_name, is_running, last_message, updated_by
        ) VALUES (
-         1, 0, 'MANUAL', 'https://data.go.th', 'สำนักงานขับเคลื่อนการปฏิรูปประเทศ/ข้อมูลเปิดภาครัฐ', 0,
-         'ซิงค์อัตโนมัติปิดอยู่เป็นค่าเริ่มต้น (นำเข้าแบบตรวจสอบก่อนอนุมัติ)', 'system'
+         1, 0, 'MANUAL', NULL, 'แหล่งข้อมูลวันหยุดราชการ (ยังไม่ได้ตั้งค่า Endpoint)', 0,
+         'ยังไม่ได้ตั้งค่า Endpoint ข้อมูลวันหยุดราชการ (ซิงค์อัตโนมัติปิดอยู่เป็นค่าเริ่มต้น — นำเข้าผ่าน CSV/XLSX เพื่อตรวจสอบก่อนอนุมัติ)', 'system'
        )`
     );
   } catch {

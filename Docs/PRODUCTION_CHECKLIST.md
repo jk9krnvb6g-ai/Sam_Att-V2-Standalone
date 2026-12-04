@@ -40,3 +40,15 @@
   - [ ] `GET https://10.2.0.23:4101/api/Sam_Att/health/ready` -> HTTP 200 (`"status": "ready"`)
   - [ ] `GET https://10.2.0.23:4101/api/Sam_Att/health` -> HTTP 200 (`"status": "ok"`)
   - [ ] `GET https://10.2.0.23:4101/Sam_Att/` -> HTTP 200 (โหลดหน้าเว็บ SPA สำเร็จ)
+
+## 6. การตรวจสอบความปลอดภัยและความถูกต้องของข้อมูล (HOTFIX #22.1 Security & Integrity)
+- [ ] ยืนยัน `SAM_ATT_WEB_UPDATE_ENABLED=false` ในสภาพแวดล้อม Production ปกติ
+- [ ] ยืนยันไฟล์ `database/migrations/001..007` ไม่ถูกแก้ไข และ `npm run db:preflight` ผ่านรวมถึง Migration `007_smart_shift_and_holiday_management.sql`
+- [ ] ตรวจสอบ `GET /api/Sam_Att/holidays/sync-settings`:
+  - [ ] ค่าเริ่มต้น `official_source_url` เป็น `NULL` (`"sourceStatus": "SOURCE_NOT_CONFIGURED"`, `"autoSyncSupported": false`)
+  - [ ] ระบบปฏิเสธ URL หน้าแรกของหน่วยงานรัฐ (`INVALID_HOMEPAGE_ENDPOINT`) และจำกัดเฉพาะ HTTPS + Allowlist + 2MB + 8s Timeout
+  - [ ] การนำเข้าวันหยุดใช้งานผ่าน CSV/XLSX Preview + HR Approval Workflow ได้ครบถ้วน
+- [ ] ทดสอบยืนยัน Historical Integrity:
+  - [ ] นโยบายเวลาทำงานหรือชุดวันหยุดทับงวดปิดรอบแล้วถูกปฏิเสธ (`409 PERIOD_CLOSED`)
+  - [ ] กะงานที่มีผลลงเวลา `VERIFIED_APPROVED` หรือ `is_locked_period = 1` ไม่ถูกลบ/เขียนทับ (`409 VERIFIED_ATTENDANCE_PROTECTED`)
+  - [ ] ทดสอบรัน `npm test` (22 suites) และ `npm run test:ci` ผ่าน 100% ก่อน Deploy ลงเครื่องจริง

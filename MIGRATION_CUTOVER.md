@@ -56,3 +56,30 @@
 หากพบปัญหาด้านเครือข่ายระหว่าง `10.2.0.23` กับเครื่องสแกนลายนิ้วมือในช่วง Cutover:
 1. ตั้งค่า `SCANNER_AUTO_SCHEDULER_ENABLED=false` บน `10.2.0.23` แล้วรัน `Restart-Service -Name SamAttV2Standalone`
 2. เปิดบริการ Sam_Att บนเครื่องเดิม `10.2.0.13` กลับมาทำงานได้ทันที เนื่องจากโครงสร้างฐานข้อมูล MySQL บน `10.1.0.201` ไม่มีการเปลี่ยนแปลงใด ๆ ทั้งสิ้น
+
+---
+
+## ระยะที่ 4: ขั้นตอนการอัปเกรด Schema `006 -> 007` และแผน Rollback (HOTFIX #22 / #22.1)
+
+เนื่องจาก MySQL Production ทำงานด้วยนโยบาย **Read-Only Startup** (`startupReadOnlyOnMysql: true`) การนำ Migration `007_smart_shift_and_holiday_management.sql` ขึ้นใช้งานจริงต้องดำเนินการตามลำดับดังนี้:
+
+1. **ก่อนเริ่มดำเนินการ (Pre-Cutover):**
+   - สำรองฐานข้อมูล `samchuk_attendance_v2` บน `10.1.0.201` และสำรองแอปพลิเคชันด้วย `.\Backup_Sam_Att.bat`
+   - ตรวจสอบสถานะฐานข้อมูลแบบ Read-Only:
+     ```powershell
+     npm run db:preflight
+     ```
+2. **รัน Migration 007 ผ่าน Administrative CLI (Maintenance Window):**
+   - หยุดบริการ `SamAttV2Standalone` ชั่วคราวหรืออยู่ในสถานะ Standby
+   - รันคำสั่ง:
+     ```powershell
+     npm run db:migrate
+     ```
+   - หากมีกรณี Schema ถูกสร้างไว้แล้วบางส่วน ให้ตรวจด้วย `npm run db:reconcile` (ไม่แก้ Checksum อัตโนมัติโดยไม่ตรวจสอบ)
+3. **ตรวจสอบหลัง Migration (`Post-Migration Verification`):**
+   - รัน `npm run db:preflight -- --json` ยืนยัน `"ok": true` และ `007_smart_shift_and_holiday_management.sql` อยู่ใน `schema_migrations`
+   - ยืนยันตาราง `work_schedule_policies`, `holiday_import_batches`, `holiday_sync_settings` และคอลัมน์ `hospital_holidays.approval_status`
+   - ตรวจสอบหน้าปฏิทินวันหยุดว่าไม่มีรายการเดิมสูญหาย และตั้งค่าแหล่งข้อมูลวันหยุดทางการเฉพาะ URL ปลายทางจริง (หรือใช้การนำเข้า CSV/XLSX แทนการซิงก์อัตโนมัติ)
+4. **แผน Rollback หากพบปัญหาหลัง Cutover:**
+   - **ระดับที่ 1 (App-Only Rollback — แนะนำ):** ย้อนกลับเฉพาะไฟล์แอปพลิเคชันไปยัง Release `#21` หรือ `#22` ผ่าน `.\Rollback_Sam_Att.bat` โดย**ไม่ต้องย้อนฐานข้อมูล** เนื่องจาก Schema `007` เพิ่มตารางและคอลัมน์แบบ Additive เท่านั้นและเข้ากันได้กับ Release ก่อนหน้า
+   - **ระดับที่ 2 (Database Restore — กรณีฉุกเฉินเท่านั้น):** ห้าม Script อัตโนมัติคืนค่าฐานข้อมูลเอง; DBA ต้องหยุด Service `SamAttV2Standalone` ก่อน แล้วกู้คืน Snapshot ของ `samchuk_attendance_v2` จาก Backup ก่อน Cutover ด้วยตนเอง

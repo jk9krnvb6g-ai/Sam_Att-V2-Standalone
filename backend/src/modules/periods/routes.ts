@@ -3,6 +3,7 @@ import { dbQuery, dbExecute } from '../../database/adapter.ts';
 import { requireAuth, requireRoles } from '../../middleware/auth.ts';
 import { writeAuditLog } from '../audit/service.ts';
 import { getCurrentBangkokDateParts } from '../../utils/crypto.ts';
+import { loadHospitalHolidaysForRange } from '../holidays/service.ts';
 
 export const periodsRouter = Router();
 
@@ -134,6 +135,7 @@ export async function computePeriodReadiness(periodYm: string): Promise<PeriodRe
          )`,
       [`${dateFrom} 00:00:00`, `${dateTo} 23:59:59`]
     ),
+    loadHospitalHolidaysForRange(dateFrom, dateTo),
   ]);
 
   const att = attAggRows[0] || ({} as Record<string, number>);

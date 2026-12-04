@@ -8,7 +8,11 @@
 import { Router } from 'express';
 import crypto from 'crypto';
 import dns from 'dns';
+import http from 'http';
+import https from 'https';
 import net from 'net';
+import { domainToASCII } from 'url';
+import zlib from 'zlib';
 import {
   dbQuery,
   dbExecute,
@@ -33,7 +37,6 @@ import {
   loadHospitalHolidaysForRange,
   mapLegacyHolidayTypeToCategory,
   normalizeHolidayDateYmd,
-  type HospitalHolidayRow,
 } from './service.ts';
 
 export const holidaySyncRouter = Router();
@@ -44,6 +47,15 @@ export const OFFICIAL_HOLIDAY_ALLOWED_DOMAINS = [
   'ratchakitcha.soc.go.th',
   'data.go.th',
 ] as const;
+
+export const ALLOWED_HOLIDAY_SYNC_MIME_TYPES = new Set([
+  'application/json',
+  'text/json',
+  'application/problem+json',
+  'text/csv',
+  'application/csv',
+  'text/plain',
+]);
 
 export interface HolidaySyncHttpResponse {
   status: number;
@@ -57,13 +69,25 @@ export type HolidayHttpFetcher = (
   options: { timeoutMs: number }
 ) => Promise<HolidaySyncHttpResponse>;
 
+export type HolidayHttpsRequester = (
+  url: URL,
+  options: https.RequestOptions,
+  cb: (res: http.IncomingMessage) => void
+) => http.ClientRequest;
+
 let customHttpFetcherForTests: HolidayHttpFetcher | null = null;
+let customHttpsRequesterForTests: HolidayHttpsRequester | null = null;
 let customDnsLookupForTests:
   | ((hostname: string) => Promise<Array<{ address: string; family: number }>>)
   | null = null;
+let customSyncTimeoutMsForTests: number | null = null;
 
 export function setHolidayHttpFetcherForTests(fetcher: HolidayHttpFetcher | null): void {
   customHttpFetcherForTests = fetcher;
+}
+
+export function setHolidayHttpsRequesterForTests(requester: HolidayHttpsRequester | null): void {
+  customHttpsRequesterForTests = requester;
 }
 
 export function setHolidayDnsLookupForTests(
@@ -72,44 +96,166 @@ export function setHolidayDnsLookupForTests(
   customDnsLookupForTests = lookupFn;
 }
 
+export function setHolidaySyncTimeoutMsForTests(timeoutMs: number | null): void {
+  customSyncTimeoutMsForTests = timeoutMs;
+}
+
+class HolidaySyncHttpError extends Error {
+  statusCode: number;
+  code: string;
+  extra?: Record<string, unknown>;
+
+  constructor(statusCode: number, code: string, message: string, extra?: Record<string, unknown>) {
+    super(message);
+    this.statusCode = statusCode;
+    this.code = code;
+    this.extra = extra;
+  }
+}
+
 function isIpv4PrivateOrReserved(ip: string): boolean {
   const parts = ip.split('.').map(Number);
-  if (parts.length !== 4 || parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) {
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
     return true;
   }
-  const [a, b] = parts;
-  if (a === 0) return true; // 0.0.0.0/8
+  const [a, b, c] = parts;
+  if (a === 0) return true; // 0.0.0.0/8 "this network"
   if (a === 10) return true; // 10.0.0.0/8 RFC1918
   if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 CGNAT
   if (a === 127) return true; // 127.0.0.0/8 loopback
   if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local / cloud metadata
   if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12 RFC1918
+  if (a === 192 && b === 0 && c === 0) return true; // 192.0.0.0/24 IETF protocol assignments
+  if (a === 192 && b === 0 && c === 2) return true; // 192.0.2.0/24 TEST-NET-1
+  if (a === 192 && b === 88 && c === 99) return true; // 192.88.99.0/24 deprecated 6to4 relay
   if (a === 192 && b === 168) return true; // 192.168.0.0/16 RFC1918
-  if (a === 192 && b === 0 && parts[2] === 2) return true; // TEST-NET-1
-  if (a >= 224) return true; // multicast / reserved
+  if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15 benchmarking
+  if (a === 198 && b === 51 && c === 100) return true; // 198.51.100.0/24 TEST-NET-2
+  if (a === 203 && b === 0 && c === 113) return true; // 203.0.113.0/24 TEST-NET-3
+  if (a >= 224) return true; // 224.0.0.0/4 multicast + 240.0.0.0/4 reserved/broadcast
   return false;
+}
+
+function parseIpv6Groups(raw: string): number[] | null {
+  const cleaned = raw.trim().toLowerCase();
+  if (!cleaned || cleaned.includes('%') || net.isIP(cleaned) !== 6) {
+    return null;
+  }
+
+  let working = cleaned;
+  // Convert trailing IPv4 dotted-quad (e.g., ::ffff:127.0.0.1) to two 16-bit hex groups
+  const lastColon = working.lastIndexOf(':');
+  const tail = lastColon >= 0 ? working.slice(lastColon + 1) : '';
+  if (tail.includes('.')) {
+    const v4Parts = tail.split('.').map(Number);
+    if (v4Parts.length !== 4 || v4Parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+      return null;
+    }
+    const hi = ((v4Parts[0] << 8) | v4Parts[1]).toString(16);
+    const lo = ((v4Parts[2] << 8) | v4Parts[3]).toString(16);
+    working = `${working.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+
+  const dblIdx = working.indexOf('::');
+  if (dblIdx !== -1) {
+    if (working.indexOf('::', dblIdx + 2) !== -1) return null;
+    const leftRaw = working.slice(0, dblIdx);
+    const rightRaw = working.slice(dblIdx + 2);
+    const left = leftRaw ? leftRaw.split(':') : [];
+    const right = rightRaw ? rightRaw.split(':') : [];
+    const missing = 8 - (left.length + right.length);
+    if (missing < 1) return null;
+    const fullParts = [...left, ...Array(missing).fill('0'), ...right];
+    const nums = fullParts.map((p) => (/^[0-9a-f]{1,4}$/.test(p) ? parseInt(p, 16) : -1));
+    return nums.length === 8 && nums.every((n) => n >= 0 && n <= 0xffff) ? nums : null;
+  }
+
+  const parts = working.split(':');
+  if (parts.length !== 8) return null;
+  const nums = parts.map((p) => (/^[0-9a-f]{1,4}$/.test(p) ? parseInt(p, 16) : -1));
+  return nums.every((n) => n >= 0 && n <= 0xffff) ? nums : null;
 }
 
 export function isPrivateOrReservedIp(rawIp: string): boolean {
   const cleaned = String(rawIp || '').trim().toLowerCase();
-  if (!cleaned) return true;
+  if (!cleaned || cleaned.includes('%')) return true;
   const ipVersion = net.isIP(cleaned);
   if (ipVersion === 4) {
     return isIpv4PrivateOrReserved(cleaned);
   }
   if (ipVersion === 6) {
-    if (cleaned === '::' || cleaned === '::1') return true;
-    if (cleaned.startsWith('fc') || cleaned.startsWith('fd')) return true; // ULA fc00::/7
-    if (cleaned.startsWith('fe80:') || cleaned.startsWith('fe8') || cleaned.startsWith('fe9') || cleaned.startsWith('fea') || cleaned.startsWith('feb')) {
-      return true; // fe80::/10 link-local
+    const g = parseIpv6Groups(cleaned);
+    if (!g) return true;
+
+    // ::/96 (unspecified ::, loopback ::1, deprecated IPv4-compatible)
+    if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) {
+      return true;
     }
-    const v4Mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(cleaned);
-    if (v4Mapped) {
-      return isIpv4PrivateOrReserved(v4Mapped[1]);
+    // ::ffff:0:0/96 IPv4-mapped (covers both dotted & hex forms e.g. ::ffff:7f00:1)
+    if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0xffff) {
+      const embedded = `${(g[6] >> 8) & 0xff}.${g[6] & 0xff}.${(g[7] >> 8) & 0xff}.${g[7] & 0xff}`;
+      return isIpv4PrivateOrReserved(embedded);
+    }
+    // ::ffff:0:0:0/96 IPv4-translated
+    if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0xffff && g[5] === 0) {
+      return true;
+    }
+    // 64:ff9b::/96 and 64:ff9b:1::/48 NAT64
+    if (g[0] === 0x0064 && g[1] === 0xff9b) {
+      return true;
+    }
+    // 100::/64 Discard-Only
+    if (g[0] === 0x0100 && g[1] === 0 && g[2] === 0 && g[3] === 0) {
+      return true;
+    }
+    // 2001::/32 Teredo, 2001:2::/48 Benchmarking, 2001:db8::/32 Documentation
+    if (
+      g[0] === 0x2001 &&
+      (g[1] === 0x0000 || (g[1] === 0x0002 && g[2] === 0x0000) || g[1] === 0x0db8)
+    ) {
+      return true;
+    }
+    // 2002::/16 Deprecated 6to4
+    if (g[0] === 0x2002) {
+      return true;
+    }
+    // fc00::/7 Unique Local Address (ULA)
+    if ((g[0] & 0xfe00) === 0xfc00) {
+      return true;
+    }
+    // fe80::/10 Link-Local & fec0::/10 Deprecated Site-Local
+    if ((g[0] & 0xffc0) === 0xfe80 || (g[0] & 0xffc0) === 0xfec0) {
+      return true;
+    }
+    // ff00::/8 Multicast
+    if ((g[0] & 0xff00) === 0xff00) {
+      return true;
     }
     return false;
   }
   return true;
+}
+
+function normalizeRemoteAddressForComparison(rawIp: string, pinnedFamily: number): string {
+  const trimmed = String(rawIp || '').trim().toLowerCase();
+  if (pinnedFamily === 4 && trimmed.startsWith('::ffff:')) {
+    const candidate = trimmed.slice(7);
+    if (net.isIPv4(candidate)) return candidate;
+  }
+  if (net.isIP(trimmed) === 6) {
+    const groups = parseIpv6Groups(trimmed);
+    if (groups) {
+      return groups.map((n) => n.toString(16).padStart(4, '0')).join(':');
+    }
+  }
+  return trimmed;
+}
+
+function isSameIpAddress(a: string, b: string, family: number): boolean {
+  return (
+    normalizeRemoteAddressForComparison(a, family) ===
+    normalizeRemoteAddressForComparison(b, family)
+  );
 }
 
 function isAllowedOfficialHostname(hostname: string): boolean {
@@ -119,15 +265,40 @@ function isAllowedOfficialHostname(hostname: string): boolean {
   );
 }
 
+export function isBareOfficialHomepageUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(String(rawUrl || '').trim());
+    const rawHost = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.$/, '');
+    const asciiHost = domainToASCII(rawHost).toLowerCase().replace(/\.$/, '');
+    if (!asciiHost || !isAllowedOfficialHostname(asciiHost)) {
+      return false;
+    }
+    return (parsed.pathname === '' || parsed.pathname === '/') && !parsed.search;
+  } catch {
+    return false;
+  }
+}
+
 export async function validateOfficialHolidayUrl(rawUrl: string): Promise<{
   ok: boolean;
   normalizedUrl?: string;
+  hostname?: string;
+  pinnedAddresses?: Array<{ address: string; family: number }>;
   errorCode?: string;
   message?: string;
 }> {
+  const rawInput = String(rawUrl || '').trim();
+  if (!rawInput || /[\x00-\x1f\x7f\s]/.test(rawInput)) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_URL',
+      message: 'รูปแบบ URL แหล่งข้อมูลวันหยุดราชการไม่ถูกต้อง',
+    };
+  }
+
   let parsed: URL;
   try {
-    parsed = new URL(String(rawUrl || '').trim());
+    parsed = new URL(rawInput);
   } catch {
     return {
       ok: false,
@@ -160,8 +331,9 @@ export async function validateOfficialHolidayUrl(rawUrl: string): Promise<{
     };
   }
 
-  const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
-  if (net.isIP(host) !== 0) {
+  const rawHost = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.$/, '');
+  const asciiHost = domainToASCII(rawHost).toLowerCase().replace(/\.$/, '');
+  if (!asciiHost || net.isIP(rawHost) !== 0 || net.isIP(asciiHost) !== 0) {
     return {
       ok: false,
       errorCode: 'SSRF_IP_FORBIDDEN',
@@ -169,23 +341,41 @@ export async function validateOfficialHolidayUrl(rawUrl: string): Promise<{
     };
   }
 
-  if (!isAllowedOfficialHostname(host)) {
+  if (!/^[a-z0-9.-]+$/.test(asciiHost)) {
     return {
       ok: false,
-      errorCode: 'SSRF_DOMAIN_NOT_ALLOWED',
-      message: `โดเมน "${host}" ไม่อยู่ในรายการแหล่งข้อมูลราชการที่อนุญาต (${OFFICIAL_HOLIDAY_ALLOWED_DOMAINS.join(', ')})`,
+      errorCode: 'INVALID_URL',
+      message: 'ชื่อโฮสต์ใน URL ไม่ถูกต้องตามมาตรฐาน',
     };
   }
 
+  if (!isAllowedOfficialHostname(asciiHost)) {
+    return {
+      ok: false,
+      errorCode: 'SSRF_DOMAIN_NOT_ALLOWED',
+      message: `โดเมน "${asciiHost}" ไม่อยู่ในรายการแหล่งข้อมูลราชการที่อนุญาต (${OFFICIAL_HOLIDAY_ALLOWED_DOMAINS.join(', ')})`,
+    };
+  }
+
+  if (isBareOfficialHomepageUrl(parsed.toString())) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_HOMEPAGE_ENDPOINT',
+      message:
+        'URL นี้เป็นเพียงหน้าแรกของเว็บไซต์ราชการ ยังไม่ใช่ Endpoint ข้อมูล JSON/CSV โดยตรง — กรุณาระบุพาธไฟล์ข้อมูลหรือนำเข้าผ่าน CSV / Excel (.xlsx)',
+    };
+  }
+
+  let resolved: Array<{ address: string; family: number }>;
   try {
-    const resolved = customDnsLookupForTests
-      ? await customDnsLookupForTests(host)
-      : await dns.promises.lookup(host, { all: true });
+    resolved = customDnsLookupForTests
+      ? await customDnsLookupForTests(asciiHost)
+      : await dns.promises.lookup(asciiHost, { all: true });
     if (!resolved || resolved.length === 0) {
       return {
         ok: false,
         errorCode: 'DNS_RESOLUTION_FAILED',
-        message: `ไม่พบข้อมูล DNS ของโดเมน ${host}`,
+        message: `ไม่พบข้อมูล DNS ของโดเมน ${asciiHost}`,
       };
     }
     const blocked = resolved.find((entry) => isPrivateOrReservedIp(entry.address));
@@ -193,22 +383,401 @@ export async function validateOfficialHolidayUrl(rawUrl: string): Promise<{
       return {
         ok: false,
         errorCode: 'SSRF_PRIVATE_IP_BLOCKED',
-        message: `ปฏิเสธการเชื่อมต่อ: โดเมน ${host} ชี้ไปยัง IP ภายในหรือ IP ต้องห้าม`,
+        message: `ปฏิเสธการเชื่อมต่อ: โดเมน ${asciiHost} ชี้ไปยัง IP ภายในหรือ IP ต้องห้าม`,
       };
     }
   } catch (err) {
     return {
       ok: false,
       errorCode: 'DNS_LOOKUP_ERROR',
-      message: `ไม่สามารถตรวจสอบ DNS ของ ${host}: ${(err as Error).message}`,
+      message: `ไม่สามารถตรวจสอบ DNS ของ ${asciiHost}: ${(err as Error).message}`,
     };
   }
 
-  return { ok: true, normalizedUrl: parsed.toString() };
+  // Canonicalize host to ASCII punycode form
+  parsed.hostname = asciiHost;
+  return {
+    ok: true,
+    normalizedUrl: parsed.toString(),
+    hostname: asciiHost,
+    pinnedAddresses: resolved,
+  };
 }
 
-const MAX_SYNC_RESPONSE_BYTES = 2 * 1024 * 1024;
-const SYNC_TIMEOUT_MS = 8000;
+export const MAX_SYNC_RESPONSE_BYTES = 2 * 1024 * 1024;
+export const SYNC_TIMEOUT_MS = 8000;
+export const MAX_SYNC_REDIRECTS = 3;
+
+function normalizeMimeType(rawContentType: string | undefined | null): string {
+  return String(rawContentType || '')
+    .split(';')[0]
+    .trim()
+    .toLowerCase();
+}
+
+function classifyMimeType(rawContentType: string | undefined | null):
+  | { ok: true; mime: string }
+  | { ok: false; reasonCode: string; message: string } {
+  const mime = normalizeMimeType(rawContentType);
+  if (mime === 'text/html' || mime === 'application/xhtml+xml') {
+    return {
+      ok: false,
+      reasonCode: 'HONEST_UPSTREAM_LIMITATION',
+      message:
+        'แหล่งข้อมูลปลายทางส่งกลับเป็นหน้าเว็บ HTML (ยังไม่มี Structured JSON/CSV REST API สาธารณะที่อ่านได้โดยตรง) — กรุณานำเข้าวันหยุดจากไฟล์ CSV หรือ Excel (.xlsx) เพื่อตรวจสอบและอนุมัติ',
+    };
+  }
+  if (!mime || !ALLOWED_HOLIDAY_SYNC_MIME_TYPES.has(mime)) {
+    return {
+      ok: false,
+      reasonCode: 'UNSUPPORTED_CONTENT_TYPE',
+      message: `ชนิดข้อมูลที่ตอบกลับ (${mime || 'ไม่ระบุ'}) ไม่รองรับ — อนุญาตเฉพาะ JSON, CSV หรือข้อความธรรมดาเท่านั้น`,
+    };
+  }
+  return { ok: true, mime };
+}
+
+class SyncFetchRejectionError extends Error {
+  reasonCode: string;
+  httpStatus: number | null;
+
+  constructor(reasonCode: string, message: string, httpStatus: number | null = null) {
+    super(message);
+    this.reasonCode = reasonCode;
+    this.httpStatus = httpStatus;
+  }
+}
+
+async function performSinglePinnedHttpsRequest(params: {
+  targetUrl: string;
+  pinnedHostname: string;
+  pinnedAddress: { address: string; family: number };
+  remainingMs: number;
+}): Promise<
+  | { kind: 'redirect'; status: number; location: string }
+  | { kind: 'ok'; status: number; contentType: string; bodyText: string }
+> {
+  const parsed = new URL(params.targetUrl);
+  const agent = new https.Agent({ keepAlive: false });
+  const requester: HolidayHttpsRequester =
+    customHttpsRequesterForTests ||
+    ((url, options, cb) => https.request(url, options, cb));
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let activeReq: http.ClientRequest | null = null;
+    let activeRes: http.IncomingMessage | null = null;
+    let activeDecompressor: (NodeJS.ReadWriteStream & { destroy?: () => void }) | null = null;
+
+    const cleanup = () => {
+      clearTimeout(deadlineTimer);
+      try {
+        agent.destroy();
+      } catch {
+        // ignore
+      }
+    };
+
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      try {
+        activeDecompressor?.destroy?.();
+      } catch {
+        // ignore
+      }
+      try {
+        activeRes?.destroy?.();
+      } catch {
+        // ignore
+      }
+      try {
+        activeReq?.destroy?.();
+      } catch {
+        // ignore
+      }
+      cleanup();
+      reject(err);
+    };
+
+    const finishRedirect = (status: number, location: string) => {
+      if (settled) return;
+      settled = true;
+      try {
+        activeRes?.destroy?.();
+      } catch {
+        // ignore
+      }
+      cleanup();
+      resolve({ kind: 'redirect', status, location });
+    };
+
+    const finishOk = (status: number, contentType: string, bodyText: string) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve({ kind: 'ok', status, contentType, bodyText });
+    };
+
+    const deadlineTimer = setTimeout(() => {
+      fail(
+        new SyncFetchRejectionError(
+          'HONEST_UPSTREAM_LIMITATION',
+          'การเชื่อมต่อแหล่งข้อมูลราชการเกินเวลาที่กำหนด (8 วินาที)',
+          null
+        )
+      );
+    }, Math.max(1, params.remainingMs));
+
+    try {
+      const reqOptions: https.RequestOptions = {
+        method: 'GET',
+        agent,
+        servername: params.pinnedHostname,
+        rejectUnauthorized: true,
+        headers: {
+          Host: parsed.host,
+          Accept: 'application/json, text/csv, text/plain',
+          'Accept-Encoding': 'gzip, deflate, br',
+          'User-Agent': 'SamAtt-Hospital-HolidaySync/2.2',
+        },
+        lookup: ((hostname: string, opts: dns.LookupOptions | ((err: NodeJS.ErrnoException | null, address: string, family: number) => void), cb?: (err: NodeJS.ErrnoException | null, address: unknown, family?: number) => void) => {
+          const callback = (typeof opts === 'function' ? opts : cb) as (
+            err: NodeJS.ErrnoException | null,
+            address: unknown,
+            family?: number
+          ) => void;
+          const optionsObj = (typeof opts === 'function' ? {} : opts || {}) as dns.LookupAllOptions;
+          const reqHost = String(hostname || '').toLowerCase().replace(/\.$/, '');
+          if (reqHost !== params.pinnedHostname) {
+            callback(new Error(`DNS pinning mismatch for ${reqHost}`), '');
+            return;
+          }
+          if (optionsObj.all) {
+            callback(null, [{ address: params.pinnedAddress.address, family: params.pinnedAddress.family }]);
+            return;
+          }
+          callback(null, params.pinnedAddress.address, params.pinnedAddress.family);
+        }) as unknown as https.RequestOptions['lookup'],
+      };
+
+      activeReq = requester(parsed, reqOptions, (res) => {
+        activeRes = res;
+        const status = Number(res.statusCode || 0);
+
+        const remoteAddr = res.socket?.remoteAddress;
+        if (remoteAddr) {
+          if (
+            isPrivateOrReservedIp(remoteAddr) ||
+            !isSameIpAddress(remoteAddr, params.pinnedAddress.address, params.pinnedAddress.family)
+          ) {
+            fail(
+              new SyncFetchRejectionError(
+                'SSRF_DNS_REBINDING_BLOCKED',
+                'ปฏิเสธการเชื่อมต่อ: IP ปลายทางจริงของซ็อกเก็ตไม่ตรงกับผล DNS ที่ผ่านการตรวจสอบ',
+                status || null
+              )
+            );
+            return;
+          }
+        }
+
+        if (status >= 300 && status < 400) {
+          const rawLoc = res.headers['location'];
+          const loc = Array.isArray(rawLoc) ? rawLoc[0] : rawLoc;
+          if (!loc) {
+            fail(
+              new SyncFetchRejectionError(
+                'INVALID_REDIRECT',
+                'แหล่งข้อมูลปลายทางส่ง Redirect โดยไม่ระบุปลายทาง',
+                status
+              )
+            );
+            return;
+          }
+          finishRedirect(status, String(loc));
+          return;
+        }
+
+        if (status < 200 || status >= 300) {
+          fail(
+            new SyncFetchRejectionError(
+              'UPSTREAM_HTTP_ERROR',
+              `แหล่งข้อมูลราชการตอบกลับสถานะ HTTP ${status}`,
+              status
+            )
+          );
+          return;
+        }
+
+        const rawCl = res.headers['content-length'];
+        const clStr = Array.isArray(rawCl) ? rawCl[0] : rawCl;
+        if (clStr !== undefined) {
+          const clNum = Number(clStr);
+          if (Number.isFinite(clNum) && clNum > MAX_SYNC_RESPONSE_BYTES) {
+            fail(
+              new SyncFetchRejectionError(
+                'RESPONSE_TOO_LARGE',
+                'ข้อมูลที่ตอบกลับจากแหล่งข้อมูลมีขนาดเกิน 2 MB',
+                status
+              )
+            );
+            return;
+          }
+        }
+
+        const rawCt = res.headers['content-type'];
+        const ctHeader = Array.isArray(rawCt) ? rawCt[0] : String(rawCt || '');
+        const mimeCheck = classifyMimeType(ctHeader);
+        if (!mimeCheck.ok) {
+          fail(new SyncFetchRejectionError(mimeCheck.reasonCode, mimeCheck.message, status));
+          return;
+        }
+
+        const rawEncoding = res.headers['content-encoding'];
+        const encoding = String(Array.isArray(rawEncoding) ? rawEncoding[0] : rawEncoding || '')
+          .trim()
+          .toLowerCase();
+
+        let wireBytes = 0;
+        let decompressedBytes = 0;
+        const chunks: Buffer[] = [];
+
+        const pushChunkWithLimit = (chunk: Buffer) => {
+          decompressedBytes += chunk.byteLength;
+          if (decompressedBytes > MAX_SYNC_RESPONSE_BYTES) {
+            fail(
+              new SyncFetchRejectionError(
+                'RESPONSE_TOO_LARGE',
+                'ข้อมูลที่ตอบกลับจากแหล่งข้อมูลมีขนาดเกิน 2 MB (ตรวจพบระหว่างสตรีมข้อมูล)',
+                status
+              )
+            );
+            return false;
+          }
+          chunks.push(chunk);
+          return true;
+        };
+
+        let decompressor: NodeJS.ReadWriteStream | null = null;
+        if (!encoding || encoding === 'identity') {
+          decompressor = null;
+        } else if (encoding === 'gzip' || encoding === 'x-gzip') {
+          decompressor = zlib.createGunzip();
+        } else if (encoding === 'deflate') {
+          decompressor = zlib.createInflate();
+        } else if (encoding === 'br') {
+          decompressor = zlib.createBrotliDecompress();
+        } else {
+          fail(
+            new SyncFetchRejectionError(
+              'UNSUPPORTED_CONTENT_ENCODING',
+              `ไม่รองรับการบีบอัดข้อมูลชนิด ${encoding}`,
+              status
+            )
+          );
+          return;
+        }
+        activeDecompressor = decompressor;
+
+        res.on('data', (rawChunk: Buffer | string) => {
+          if (settled) return;
+          const buf = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+          wireBytes += buf.byteLength;
+          if (wireBytes > MAX_SYNC_RESPONSE_BYTES) {
+            fail(
+              new SyncFetchRejectionError(
+                'RESPONSE_TOO_LARGE',
+                'ข้อมูลที่ตอบกลับจากแหล่งข้อมูลมีขนาดเกิน 2 MB',
+                status
+              )
+            );
+            return;
+          }
+          if (!decompressor) {
+            pushChunkWithLimit(buf);
+          }
+        });
+
+        res.on('error', (err) => {
+          fail(
+            new SyncFetchRejectionError(
+              'HONEST_UPSTREAM_LIMITATION',
+              `การรับข้อมูลจากแหล่งข้อมูลขัดข้อง (${err.message})`,
+              status
+            )
+          );
+        });
+
+        if (decompressor) {
+          decompressor.on('data', (rawChunk: Buffer | string) => {
+            if (settled) return;
+            const buf = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+            pushChunkWithLimit(buf);
+          });
+          decompressor.on('error', (err) => {
+            fail(
+              new SyncFetchRejectionError(
+                'INVALID_COMPRESSED_RESPONSE',
+                `ไม่สามารถคลายการบีบอัดข้อมูลจากแหล่งข้อมูล (${err.message})`,
+                status
+              )
+            );
+          });
+          decompressor.on('end', () => {
+            if (settled) return;
+            const body = Buffer.concat(chunks).toString('utf8');
+            finishOk(status, ctHeader, body);
+          });
+          res.pipe(decompressor);
+        } else {
+          res.on('end', () => {
+            if (settled) return;
+            const body = Buffer.concat(chunks).toString('utf8');
+            finishOk(status, ctHeader, body);
+          });
+        }
+      });
+
+      activeReq.on('socket', (sock: net.Socket) => {
+        sock.on('connect', () => {
+          const remoteAddr = sock.remoteAddress;
+          if (
+            remoteAddr &&
+            (isPrivateOrReservedIp(remoteAddr) ||
+              !isSameIpAddress(remoteAddr, params.pinnedAddress.address, params.pinnedAddress.family))
+          ) {
+            fail(
+              new SyncFetchRejectionError(
+                'SSRF_DNS_REBINDING_BLOCKED',
+                'ปฏิเสธการเชื่อมต่อ: IP ของซ็อกเก็ตไม่ตรงกับผล DNS ที่ผ่านการตรวจสอบ',
+                null
+              )
+            );
+          }
+        });
+      });
+
+      activeReq.on('error', (err) => {
+        if (err instanceof SyncFetchRejectionError) {
+          fail(err);
+          return;
+        }
+        fail(
+          new SyncFetchRejectionError(
+            'HONEST_UPSTREAM_LIMITATION',
+            `ไม่สามารถเชื่อมต่อแหล่งข้อมูลราชการได้ (${err.message}) — ระบบไม่มีการสร้างวันหยุดจำลอง กรุณานำเข้าผ่านไฟล์ CSV / Excel (.xlsx) ที่มีประกาศอ้างอิง`,
+            null
+          )
+        );
+      });
+
+      activeReq.end();
+    } catch (err) {
+      fail(err instanceof Error ? err : new Error(String(err)));
+    }
+  });
+}
 
 export async function fetchOfficialHolidaySource(params: {
   sourceUrl: string;
@@ -228,8 +797,8 @@ export async function fetchOfficialHolidaySource(params: {
       message: string;
     }
 > {
-  const urlCheck = await validateOfficialHolidayUrl(params.sourceUrl);
-  if (!urlCheck.ok || !urlCheck.normalizedUrl) {
+  let urlCheck = await validateOfficialHolidayUrl(params.sourceUrl);
+  if (!urlCheck.ok || !urlCheck.normalizedUrl || !urlCheck.hostname || !urlCheck.pinnedAddresses?.length) {
     return {
       ok: false,
       reasonCode: urlCheck.errorCode || 'SSRF_BLOCKED',
@@ -242,12 +811,33 @@ export async function fetchOfficialHolidaySource(params: {
   let httpStatus: number | null = null;
   let contentType = '';
   let bodyText = '';
+  const effectiveTimeoutMs =
+    customSyncTimeoutMsForTests !== null ? customSyncTimeoutMsForTests : SYNC_TIMEOUT_MS;
+  const deadlineAt = Date.now() + effectiveTimeoutMs;
 
   try {
     if (customHttpFetcherForTests) {
-      const resp = await customHttpFetcherForTests(currentUrl, { timeoutMs: SYNC_TIMEOUT_MS });
+      const resp = await customHttpFetcherForTests(currentUrl, { timeoutMs: effectiveTimeoutMs });
       httpStatus = resp.status;
+      const clHeader = resp.headers?.['content-length'];
+      if (clHeader !== undefined && Number(clHeader) > MAX_SYNC_RESPONSE_BYTES) {
+        return {
+          ok: false,
+          reasonCode: 'RESPONSE_TOO_LARGE',
+          httpStatus,
+          message: 'ข้อมูลที่ตอบกลับจากแหล่งข้อมูลมีขนาดเกิน 2 MB',
+        };
+      }
       contentType = String(resp.contentType || '').toLowerCase();
+      const mimeCheck = classifyMimeType(contentType);
+      if (!mimeCheck.ok) {
+        return {
+          ok: false,
+          reasonCode: mimeCheck.reasonCode,
+          httpStatus,
+          message: mimeCheck.message,
+        };
+      }
       bodyText = String(resp.bodyText || '');
       if (Buffer.byteLength(bodyText, 'utf8') > MAX_SYNC_RESPONSE_BYTES) {
         return {
@@ -258,72 +848,81 @@ export async function fetchOfficialHolidaySource(params: {
         };
       }
     } else {
-      for (let hop = 0; hop < 3; hop++) {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), SYNC_TIMEOUT_MS);
-        try {
-          const resp = await fetch(currentUrl, {
-            method: 'GET',
-            redirect: 'manual',
-            signal: controller.signal,
-            headers: {
-              Accept: 'application/json, text/csv, text/plain',
-              'User-Agent': 'SamAtt-Hospital-HolidaySync/2.2',
-            },
-          });
-          httpStatus = resp.status;
-
-          if (resp.status >= 300 && resp.status < 400) {
-            const loc = resp.headers.get('location');
-            if (!loc) {
-              return {
-                ok: false,
-                reasonCode: 'INVALID_REDIRECT',
-                httpStatus,
-                message: 'แหล่งข้อมูลปลายทางส่ง Redirect โดยไม่ระบุปลายทาง',
-              };
-            }
-            const nextUrl = new URL(loc, currentUrl).toString();
-            const redirectCheck = await validateOfficialHolidayUrl(nextUrl);
-            if (!redirectCheck.ok || !redirectCheck.normalizedUrl) {
-              return {
-                ok: false,
-                reasonCode: redirectCheck.errorCode || 'SSRF_REDIRECT_BLOCKED',
-                httpStatus,
-                message: redirectCheck.message || 'Redirect ปลายทางไม่อยู่ในโดเมนราชการที่อนุญาต',
-              };
-            }
-            currentUrl = redirectCheck.normalizedUrl;
-            continue;
-          }
-
-          if (!resp.ok) {
-            return {
-              ok: false,
-              reasonCode: 'UPSTREAM_HTTP_ERROR',
-              httpStatus,
-              message: `แหล่งข้อมูลราชการตอบกลับสถานะ HTTP ${resp.status}`,
-            };
-          }
-
-          contentType = String(resp.headers.get('content-type') || '').toLowerCase();
-          const buf = Buffer.from(await resp.arrayBuffer());
-          if (buf.byteLength > MAX_SYNC_RESPONSE_BYTES) {
-            return {
-              ok: false,
-              reasonCode: 'RESPONSE_TOO_LARGE',
-              httpStatus,
-              message: 'ข้อมูลที่ตอบกลับจากแหล่งข้อมูลมีขนาดเกิน 2 MB',
-            };
-          }
-          bodyText = buf.toString('utf8');
-          break;
-        } finally {
-          clearTimeout(timer);
+      let redirectsFollowed = 0;
+      while (true) {
+        const remainingMs = deadlineAt - Date.now();
+        if (remainingMs <= 0) {
+          return {
+            ok: false,
+            reasonCode: 'HONEST_UPSTREAM_LIMITATION',
+            httpStatus,
+            message: 'การเชื่อมต่อแหล่งข้อมูลราชการเกินเวลาที่กำหนด (8 วินาที)',
+          };
         }
+
+        const hopRes = await performSinglePinnedHttpsRequest({
+          targetUrl: currentUrl,
+          pinnedHostname: urlCheck.hostname!,
+          pinnedAddress: urlCheck.pinnedAddresses![0],
+          remainingMs,
+        });
+
+        if (hopRes.kind === 'redirect') {
+          httpStatus = hopRes.status;
+          redirectsFollowed += 1;
+          if (redirectsFollowed > MAX_SYNC_REDIRECTS) {
+            return {
+              ok: false,
+              reasonCode: 'TOO_MANY_REDIRECTS',
+              httpStatus,
+              message: `แหล่งข้อมูลส่ง Redirect เกินจำนวนสูงสุดที่อนุญาต (${MAX_SYNC_REDIRECTS} ครั้ง)`,
+            };
+          }
+          let nextUrl: string;
+          try {
+            nextUrl = new URL(hopRes.location, currentUrl).toString();
+          } catch {
+            return {
+              ok: false,
+              reasonCode: 'INVALID_REDIRECT',
+              httpStatus,
+              message: 'รูปแบบ Location Redirect ไม่ถูกต้อง',
+            };
+          }
+          const redirectCheck = await validateOfficialHolidayUrl(nextUrl);
+          if (
+            !redirectCheck.ok ||
+            !redirectCheck.normalizedUrl ||
+            !redirectCheck.hostname ||
+            !redirectCheck.pinnedAddresses?.length
+          ) {
+            return {
+              ok: false,
+              reasonCode: redirectCheck.errorCode || 'SSRF_REDIRECT_BLOCKED',
+              httpStatus,
+              message: redirectCheck.message || 'Redirect ปลายทางไม่อยู่ในโดเมนราชการที่อนุญาต',
+            };
+          }
+          urlCheck = redirectCheck;
+          currentUrl = redirectCheck.normalizedUrl;
+          continue;
+        }
+
+        httpStatus = hopRes.status;
+        contentType = hopRes.contentType.toLowerCase();
+        bodyText = hopRes.bodyText;
+        break;
       }
     }
   } catch (err) {
+    if (err instanceof SyncFetchRejectionError) {
+      return {
+        ok: false,
+        reasonCode: err.reasonCode,
+        httpStatus: err.httpStatus ?? httpStatus,
+        message: err.message,
+      };
+    }
     return {
       ok: false,
       reasonCode: 'HONEST_UPSTREAM_LIMITATION',
@@ -345,8 +944,10 @@ export async function fetchOfficialHolidaySource(params: {
   }
 
   // Reject HTML cleanly with honest message
+  const baseMime = normalizeMimeType(contentType);
   if (
-    contentType.includes('text/html') ||
+    baseMime === 'text/html' ||
+    baseMime === 'application/xhtml+xml' ||
     trimmed.toLowerCase().startsWith('<!doctype') ||
     trimmed.toLowerCase().startsWith('<html')
   ) {
@@ -359,8 +960,23 @@ export async function fetchOfficialHolidaySource(params: {
     };
   }
 
+  if (trimmed.startsWith('<?xml') || trimmed.startsWith('<')) {
+    return {
+      ok: false,
+      reasonCode: 'UNSUPPORTED_CONTENT_TYPE',
+      httpStatus,
+      message: 'ไม่รองรับข้อมูลรูปแบบ XML/HTML สำหรับนำเข้าวันหยุดอัตโนมัติ — อนุญาตเฉพาะ JSON หรือ CSV เท่านั้น',
+    };
+  }
+
   // Try JSON parse
-  if (contentType.includes('application/json') || trimmed.startsWith('{') || trimmed.startsWith('[')) {
+  if (
+    baseMime === 'application/json' ||
+    baseMime === 'text/json' ||
+    baseMime === 'application/problem+json' ||
+    trimmed.startsWith('{') ||
+    trimmed.startsWith('[')
+  ) {
     try {
       const jsonVal = JSON.parse(trimmed) as unknown;
       const list = Array.isArray(jsonVal)
@@ -369,8 +985,10 @@ export async function fetchOfficialHolidaySource(params: {
           ? ((jsonVal as Record<string, unknown>).holidays as unknown[])
           : Array.isArray((jsonVal as Record<string, unknown>)?.records)
             ? ((jsonVal as Record<string, unknown>).records as unknown[])
-            : Array.isArray((jsonVal as Record<string, unknown>)?.result &&
-                ((jsonVal as Record<string, unknown>).result as Record<string, unknown>)?.records)
+            : Array.isArray(
+                  (jsonVal as Record<string, unknown>)?.result &&
+                    ((jsonVal as Record<string, unknown>).result as Record<string, unknown>)?.records
+                )
               ? (((jsonVal as Record<string, unknown>).result as Record<string, unknown>)
                   .records as unknown[])
               : [];
@@ -420,18 +1038,20 @@ export async function fetchOfficialHolidaySource(params: {
     }
   }
 
-  // Try CSV parse
-  const matrix = parseCsvMatrix(trimmed);
-  if (matrix.length > 0) {
-    const csvParsed = parseHolidayImportRowsFromCsvOrXlsx({ csvText: trimmed });
-    if (csvParsed.length > 0) {
-      return {
-        ok: true,
-        rows: csvParsed,
-        sourceHash,
-        httpStatus: httpStatus ?? 200,
-        upstreamFormat: 'CSV',
-      };
+  // Try CSV parse (only for text/csv, application/csv, text/plain)
+  if (baseMime === 'text/csv' || baseMime === 'application/csv' || baseMime === 'text/plain') {
+    const matrix = parseCsvMatrix(trimmed);
+    if (matrix.length > 0) {
+      const csvParsed = parseHolidayImportRowsFromCsvOrXlsx({ csvText: trimmed });
+      if (csvParsed.length > 0) {
+        return {
+          ok: true,
+          rows: csvParsed,
+          sourceHash,
+          httpStatus: httpStatus ?? 200,
+          upstreamFormat: 'CSV',
+        };
+      }
     }
   }
 
@@ -441,6 +1061,42 @@ export async function fetchOfficialHolidaySource(params: {
     httpStatus,
     message: 'รูปแบบข้อมูลจากแหล่งข้อมูลไม่รองรับการแปลงอัตโนมัติ กรุณานำเข้าผ่าน CSV หรือ Excel (.xlsx)',
   };
+}
+
+export function computeHolidayBatchPreviewDigest(
+  batchId: number,
+  items: Array<{
+    holidayDate?: string;
+    holiday_date?: string;
+    holidayName?: string;
+    holiday_name?: string;
+    category?: string;
+    scopeType?: string;
+    scope_type?: string;
+    departmentName?: string | null;
+    department_name?: string | null;
+    personId?: string | null;
+    person_id?: string | null;
+    overridePolicy?: string;
+    override_policy?: string;
+    diffStatus?: string;
+    diff_status?: string;
+  }>
+): string {
+  const canonical = items.map((item) => ({
+    holidayDate: normalizeHolidayDateYmd(item.holidayDate ?? item.holiday_date ?? ''),
+    holidayName: String(item.holidayName ?? item.holiday_name ?? ''),
+    category: String(item.category ?? ''),
+    scopeType: String(item.scopeType ?? item.scope_type ?? ''),
+    departmentName: item.departmentName ?? item.department_name ?? null,
+    personId: item.personId ?? item.person_id ?? null,
+    overridePolicy: String(item.overridePolicy ?? item.override_policy ?? ''),
+    diffStatus: String(item.diffStatus ?? item.diff_status ?? ''),
+  }));
+  return crypto
+    .createHash('sha256')
+    .update(JSON.stringify({ batchId, items: canonical }), 'utf8')
+    .digest('hex');
 }
 
 export type HolidayDiffStatus =
@@ -1029,8 +1685,12 @@ holidaySyncRouter.post(
             [sourceUrl, fetchRes.reasonCode, fetchRes.httpStatus, fetchRes.message, req.user!.username]
           ).catch(() => {});
 
-          const isSsrf = fetchRes.reasonCode.startsWith('SSRF') || fetchRes.reasonCode === 'INVALID_URL';
-          res.status(isSsrf ? 400 : 422).json({
+          const isClientBlocked =
+            fetchRes.reasonCode.startsWith('SSRF') ||
+            fetchRes.reasonCode === 'INVALID_URL' ||
+            fetchRes.reasonCode === 'INVALID_HOMEPAGE_ENDPOINT' ||
+            fetchRes.reasonCode === 'SOURCE_NOT_CONFIGURED';
+          res.status(isClientBlocked ? 400 : 422).json({
             error: fetchRes.reasonCode,
             message: fetchRes.message,
             honestLimitation: fetchRes.reasonCode === 'HONEST_UPSTREAM_LIMITATION',
@@ -1130,6 +1790,8 @@ holidaySyncRouter.post(
         [batchId]
       );
 
+      const previewDigest = computeHolidayBatchPreviewDigest(batchId, diffResult.items);
+
       res.status(201).json({
         status: 'PENDING_APPROVAL',
         batchId,
@@ -1139,6 +1801,7 @@ holidaySyncRouter.post(
         publishedDate,
         retrievedDate,
         sourceHash,
+        previewDigest,
         summary: diffResult.summary,
         items: persistedItems.map((pi, idx) => ({
           ...diffResult.items[idx],
@@ -1164,81 +1827,138 @@ holidaySyncRouter.post(
         return;
       }
 
-      const batches = await dbQuery<{
-        id: number;
-        source_name: string;
-        source_url: string | null;
-        announcement_ref: string | null;
-        published_date: string | null;
-        retrieved_date: string | null;
-        source_hash: string | null;
-        status: string;
-      }>('SELECT * FROM holiday_import_batches WHERE id = ? LIMIT 1', [batchId]);
-      if (batches.length === 0) {
-        res.status(404).json({ error: 'BATCH_NOT_FOUND', message: 'ไม่พบชุดรายการนำเข้าวันหยุด' });
-        return;
-      }
-      const batch = batches[0];
-
       const selectedItemIds: number[] | null = Array.isArray(req.body?.itemIds)
         ? req.body.itemIds.map((x: unknown) => Number(x)).filter((n: number) => n > 0)
         : null;
-
-      const allItems = await dbQuery<{
-        id: number;
-        holiday_date: string;
-        holiday_name: string;
-        category: string;
-        scope_type: string;
-        department_name: string | null;
-        person_id: string | null;
-        override_policy: string;
-        announcement_ref: string | null;
-        notes: string | null;
-        diff_status: string;
-        existing_holiday_id: number | null;
-        approval_status: string;
-      }>('SELECT * FROM holiday_import_items WHERE batch_id = ? ORDER BY id ASC', [batchId]);
-
-      const targetItems = allItems.filter((item) => {
-        if (item.approval_status === 'APPROVED') return false;
-        if (item.diff_status === 'INVALID' || item.diff_status === 'DUPLICATE') return false;
-        if (selectedItemIds && selectedItemIds.length > 0) {
-          return selectedItemIds.includes(Number(item.id));
-        }
-        return true;
-      });
-
-      if (targetItems.length === 0) {
-        res.status(400).json({
-          error: 'NO_APPROVABLE_ITEMS',
-          message: 'ไม่มีรายการวันหยุดที่สามารถอนุมัติได้ในชุดนี้',
-          requestId: req.requestId,
-        });
-        return;
-      }
-
-      for (const item of targetItems) {
-        const ymd = normalizeHolidayDateYmd(item.holiday_date);
-        if (!isValidCalendarYmd(ymd)) {
-          res.status(400).json({ error: 'INVALID_DATE', message: `วันที่ ${item.holiday_date} ไม่ถูกต้อง` });
-          return;
-        }
-        const lock = await isPeriodClosed(ymd);
-        if (lock.closed) {
-          res.status(409).json({
-            error: 'PERIOD_CLOSED',
-            message: `ไม่สามารถอนุมัติวันหยุด ${ymd} ได้เนื่องจากงวดเดือน ${lock.periodYm} ปิดรอบแล้ว`,
-            periodYm: lock.periodYm,
-            requestId: req.requestId,
-          });
-          return;
-        }
-      }
+      const expectedSourceHash =
+        req.body?.expectedSourceHash !== undefined && req.body?.expectedSourceHash !== null
+          ? String(req.body.expectedSourceHash).trim()
+          : null;
+      const expectedPreviewDigest =
+        req.body?.previewDigest !== undefined && req.body?.previewDigest !== null
+          ? String(req.body.previewDigest).trim()
+          : null;
 
       const applied = await dbTransaction(async (tx: DbTransactionContext) => {
+        const batches = await tx.query<{
+          id: number;
+          source_name: string;
+          source_url: string | null;
+          announcement_ref: string | null;
+          published_date: string | null;
+          retrieved_date: string | null;
+          source_hash: string | null;
+          status: string;
+        }>('SELECT * FROM holiday_import_batches WHERE id = ? LIMIT 1', [batchId]);
+        if (batches.length === 0) {
+          throw new HolidaySyncHttpError(404, 'BATCH_NOT_FOUND', 'ไม่พบชุดรายการนำเข้าวันหยุด');
+        }
+        const batch = batches[0];
+
+        if (batch.status === 'REJECTED' || batch.status === 'APPROVED') {
+          throw new HolidaySyncHttpError(
+            409,
+            'BATCH_ALREADY_FINALIZED',
+            `ชุดรายการนำเข้านี้ถูกปิดสถานะ (${batch.status}) ไปแล้ว ไม่สามารถอนุมัติซ้ำได้`
+          );
+        }
+
+        if (expectedSourceHash && batch.source_hash !== expectedSourceHash) {
+          throw new HolidaySyncHttpError(
+            409,
+            'STALE_PREVIEW',
+            'ข้อมูลพรีวิวต้นทางมีการเปลี่ยนแปลง กรุณาพรีวิวใหม่อีกครั้งก่อนอนุมัติ'
+          );
+        }
+
+        const allItems = await tx.query<{
+          id: number;
+          holiday_date: string;
+          holiday_name: string;
+          category: string;
+          scope_type: string;
+          department_name: string | null;
+          person_id: string | null;
+          override_policy: string;
+          announcement_ref: string | null;
+          notes: string | null;
+          diff_status: string;
+          existing_holiday_id: number | null;
+          approval_status: string;
+        }>('SELECT * FROM holiday_import_items WHERE batch_id = ? ORDER BY id ASC', [batchId]);
+
+        if (expectedPreviewDigest) {
+          const actualDigest = computeHolidayBatchPreviewDigest(batchId, allItems);
+          if (actualDigest !== expectedPreviewDigest) {
+            throw new HolidaySyncHttpError(
+              409,
+              'STALE_PREVIEW',
+              'รายการพรีวิววันหยุดไม่ตรงกับข้อมูลล่าสุดในฐานข้อมูล กรุณาพรีวิวใหม่ก่อนอนุมัติ'
+            );
+          }
+        }
+
+        const requestedItems =
+          selectedItemIds && selectedItemIds.length > 0
+            ? allItems.filter((item) => selectedItemIds.includes(Number(item.id)))
+            : allItems;
+
+        if (
+          selectedItemIds &&
+          selectedItemIds.length > 0 &&
+          requestedItems.some((item) => item.approval_status === 'APPROVED' || item.approval_status === 'REJECTED')
+        ) {
+          throw new HolidaySyncHttpError(
+            409,
+            'CONCURRENT_MODIFICATION',
+            'บางรายการที่เลือกถูกอนุมัติหรือปฏิเสธไปแล้วโดยคำขออื่น'
+          );
+        }
+
+        const targetItems = requestedItems.filter((item) => {
+          if (item.approval_status !== 'PENDING') return false;
+          if (item.diff_status === 'INVALID' || item.diff_status === 'DUPLICATE') return false;
+          return true;
+        });
+
+        if (targetItems.length === 0) {
+          throw new HolidaySyncHttpError(
+            400,
+            'NO_APPROVABLE_ITEMS',
+            'ไม่มีรายการวันหยุดที่สามารถอนุมัติได้ในชุดนี้'
+          );
+        }
+
+        for (const item of targetItems) {
+          const ymd = normalizeHolidayDateYmd(item.holiday_date);
+          if (!isValidCalendarYmd(ymd)) {
+            throw new HolidaySyncHttpError(400, 'INVALID_DATE', `วันที่ ${item.holiday_date} ไม่ถูกต้อง`);
+          }
+          const lock = await isPeriodClosed(ymd, tx);
+          if (lock.closed) {
+            throw new HolidaySyncHttpError(
+              409,
+              'PERIOD_CLOSED',
+              `ไม่สามารถอนุมัติวันหยุด ${ymd} ได้เนื่องจากงวดเดือน ${lock.periodYm} ปิดรอบแล้ว`,
+              { periodYm: lock.periodYm }
+            );
+          }
+        }
+
         let appliedCount = 0;
         for (const item of targetItems) {
+          const claim = await tx.execute(
+            "UPDATE holiday_import_items SET approval_status = 'APPROVED' WHERE id = ? AND batch_id = ? AND approval_status = 'PENDING'",
+            [item.id, batchId]
+          );
+          if (Number(claim.affectedRows || 0) !== 1) {
+            throw new HolidaySyncHttpError(
+              409,
+              'CONCURRENT_MODIFICATION',
+              'รายการนำเข้าวันหยุดถูกเปลี่ยนแปลงสถานะพร้อมกันจากคำขออื่น กรุณาโหลดข้อมูลใหม่'
+            );
+          }
+
           const ymd = normalizeHolidayDateYmd(item.holiday_date);
           const refText = item.announcement_ref || batch.announcement_ref;
           const existing = await tx.query<{ id: number }>(
@@ -1326,23 +2046,29 @@ holidaySyncRouter.post(
             }
           }
 
-          await tx.execute(
-            "UPDATE holiday_import_items SET approval_status = 'APPROVED' WHERE id = ?",
-            [item.id]
-          );
           appliedCount++;
         }
 
-        const nextStatus =
-          appliedCount === allItems.filter((x) => x.diff_status !== 'INVALID' && x.diff_status !== 'DUPLICATE').length
-            ? 'APPROVED'
-            : 'PARTIAL_APPROVED';
-        await tx.execute(
+        const remainingPending = await tx.query<{ cnt: number }>(
+          `SELECT COUNT(*) AS cnt FROM holiday_import_items
+           WHERE batch_id = ? AND approval_status = 'PENDING'
+             AND diff_status NOT IN ('INVALID', 'DUPLICATE')`,
+          [batchId]
+        );
+        const nextStatus = Number(remainingPending[0]?.cnt || 0) === 0 ? 'APPROVED' : 'PARTIAL_APPROVED';
+        const batchUpd = await tx.execute(
           `UPDATE holiday_import_batches
            SET status = ?, approved_by = ?, approved_at = CURRENT_TIMESTAMP
-           WHERE id = ?`,
+           WHERE id = ? AND status IN ('PENDING_APPROVAL', 'PARTIAL_APPROVED')`,
           [nextStatus, req.user!.username, batchId]
         );
+        if (Number(batchUpd.affectedRows || 0) !== 1) {
+          throw new HolidaySyncHttpError(
+            409,
+            'CONCURRENT_MODIFICATION',
+            'สถานะชุดรายการนำเข้าวันหยุดถูกเปลี่ยนแปลงพร้อมกันจากคำขออื่น'
+          );
+        }
         return { appliedCount, batchStatus: nextStatus };
       });
 
@@ -1371,6 +2097,15 @@ holidaySyncRouter.post(
         requestId: req.requestId,
       });
     } catch (err) {
+      if (err instanceof HolidaySyncHttpError) {
+        res.status(err.statusCode).json({
+          error: err.code,
+          message: err.message,
+          ...(err.extra || {}),
+          requestId: req.requestId,
+        });
+        return;
+      }
       next(err);
     }
   }
@@ -1383,26 +2118,36 @@ holidaySyncRouter.post(
   async (req, res, next) => {
     try {
       const batchId = Number(req.params.batchId);
-      const reason = String(req.body?.reason || 'ปฏิเสธการนำเข้าวันหยุด').trim();
-
-      const existing = await dbQuery<{ id: number }>('SELECT id FROM holiday_import_batches WHERE id = ? LIMIT 1', [
-        batchId,
-      ]);
-      if (existing.length === 0) {
-        res.status(404).json({ error: 'BATCH_NOT_FOUND', message: 'ไม่พบชุดรายการนำเข้าวันหยุด' });
+      if (!Number.isInteger(batchId) || batchId <= 0) {
+        res.status(400).json({ error: 'VALIDATION_ERROR', message: 'รหัสชุดนำเข้าไม่ถูกต้อง' });
         return;
       }
+      const reason = String(req.body?.reason || 'ปฏิเสธการนำเข้าวันหยุด').trim();
 
       await dbTransaction(async (tx) => {
+        const existing = await tx.query<{ id: number; status: string }>(
+          'SELECT id, status FROM holiday_import_batches WHERE id = ? LIMIT 1',
+          [batchId]
+        );
+        if (existing.length === 0) {
+          throw new HolidaySyncHttpError(404, 'BATCH_NOT_FOUND', 'ไม่พบชุดรายการนำเข้าวันหยุด');
+        }
+        const batchUpd = await tx.execute(
+          `UPDATE holiday_import_batches
+           SET status = 'REJECTED', approved_by = ?, approved_at = CURRENT_TIMESTAMP, rejection_reason = ?
+           WHERE id = ? AND status = 'PENDING_APPROVAL'`,
+          [req.user!.username, reason, batchId]
+        );
+        if (Number(batchUpd.affectedRows || 0) !== 1) {
+          throw new HolidaySyncHttpError(
+            409,
+            'BATCH_ALREADY_FINALIZED',
+            `ไม่สามารถปฏิเสธชุดรายการนำเข้าที่มีสถานะ ${existing[0].status} แล้วได้`
+          );
+        }
         await tx.execute(
           "UPDATE holiday_import_items SET approval_status = 'REJECTED' WHERE batch_id = ? AND approval_status = 'PENDING'",
           [batchId]
-        );
-        await tx.execute(
-          `UPDATE holiday_import_batches
-           SET status = 'REJECTED', approved_by = ?, approved_at = CURRENT_TIMESTAMP, rejection_reason = ?
-           WHERE id = ?`,
-          [req.user!.username, reason, batchId]
         );
       });
 
@@ -1425,6 +2170,15 @@ holidaySyncRouter.post(
         requestId: req.requestId,
       });
     } catch (err) {
+      if (err instanceof HolidaySyncHttpError) {
+        res.status(err.statusCode).json({
+          error: err.code,
+          message: err.message,
+          ...(err.extra || {}),
+          requestId: req.requestId,
+        });
+        return;
+      }
       next(err);
     }
   }
@@ -1461,7 +2215,11 @@ holidaySyncRouter.get('/holidays/import-batches/:batchId', requireAuth, async (r
       res.status(404).json({ error: 'BATCH_NOT_FOUND', message: 'ไม่พบชุดรายการนำเข้าวันหยุด' });
       return;
     }
-    res.json({ batch: batches[0], items });
+    const previewDigest = computeHolidayBatchPreviewDigest(
+      batchId,
+      items as Array<Record<string, unknown>>
+    );
+    res.json({ batch: batches[0], items, previewDigest });
   } catch (err) {
     next(err);
   }
@@ -1472,22 +2230,33 @@ holidaySyncRouter.get('/holidays/sync-settings', requireAuth, async (_req, res, 
     const rows = await dbQuery<Record<string, unknown>>(
       'SELECT * FROM holiday_sync_settings WHERE id = 1 LIMIT 1'
     );
-    const settings = rows[0] || {
+    const rawSettings = rows[0] || {
       id: 1,
       is_enabled: 0,
       frequency: 'MANUAL',
-      official_source_url: 'https://data.go.th',
-      source_name: 'สำนักงานขับเคลื่อนการปฏิรูปประเทศ/ข้อมูลเปิดภาครัฐ',
+      official_source_url: null,
+      source_name: 'แหล่งข้อมูลวันหยุดราชการ (ยังไม่ได้ตั้งค่า Endpoint)',
       is_running: 0,
       last_run_at: null,
-      last_status: null,
-      last_message: 'ซิงค์อัตโนมัติปิดอยู่เป็นค่าเริ่มต้น (นำเข้าแบบตรวจสอบก่อนอนุมัติ)',
+      last_status: 'SOURCE_NOT_CONFIGURED',
+      last_message: 'ยังไม่ได้ตั้งค่า Endpoint ข้อมูลวันหยุดราชการ (ซิงค์อัตโนมัติปิดอยู่เป็นค่าเริ่มต้น)',
+    };
+    const storedUrl = rawSettings.official_source_url
+      ? String(rawSettings.official_source_url).trim()
+      : '';
+    const isUnconfiguredOrBareHomepage = !storedUrl || isBareOfficialHomepageUrl(storedUrl);
+    const sanitizedSettings = {
+      ...rawSettings,
+      official_source_url: isUnconfiguredOrBareHomepage ? null : storedUrl,
+      source_status: isUnconfiguredOrBareHomepage ? 'SOURCE_NOT_CONFIGURED' : 'CONFIGURED',
     };
     const runs = await dbQuery<Record<string, unknown>>(
       'SELECT * FROM holiday_sync_runs ORDER BY id DESC LIMIT 15'
     );
     res.json({
-      settings,
+      settings: sanitizedSettings,
+      sourceStatus: sanitizedSettings.source_status,
+      autoSyncSupported: false,
       allowedDomains: OFFICIAL_HOLIDAY_ALLOWED_DOMAINS,
       recentRuns: runs,
     });
@@ -1514,6 +2283,16 @@ holidaySyncRouter.put(
       const officialSourceUrl = req.body?.officialSourceUrl
         ? String(req.body.officialSourceUrl).trim()
         : null;
+
+      if (isEnabled === 1 && !officialSourceUrl) {
+        res.status(400).json({
+          error: 'SOURCE_NOT_CONFIGURED',
+          message:
+            'ไม่สามารถเปิดใช้งานซิงค์อัตโนมัติได้เนื่องจากยังไม่ได้ตั้งค่า Endpoint ข้อมูล JSON/CSV ที่ผ่านการตรวจสอบ',
+          requestId: req.requestId,
+        });
+        return;
+      }
 
       if (officialSourceUrl) {
         const urlCheck = await validateOfficialHolidayUrl(officialSourceUrl);
@@ -1563,6 +2342,7 @@ holidaySyncRouter.put(
       res.json({
         status: 'UPDATED',
         settings: updated[0],
+        sourceStatus: officialSourceUrl ? 'CONFIGURED' : 'SOURCE_NOT_CONFIGURED',
         requestId: req.requestId,
       });
     } catch (err) {
@@ -1589,8 +2369,8 @@ holidaySyncRouter.post(
 
       if (settingsRows.length === 0) {
         await dbExecute(
-          `INSERT INTO holiday_sync_settings (id, is_enabled, frequency, source_name, is_running)
-           VALUES (1, 0, 'MANUAL', 'แหล่งข้อมูลวันหยุดราชการ', 0)`
+          `INSERT INTO holiday_sync_settings (id, is_enabled, frequency, official_source_url, source_name, is_running)
+           VALUES (1, 0, 'MANUAL', NULL, 'แหล่งข้อมูลวันหยุดราชการ (ยังไม่ได้ตั้งค่า Endpoint)', 0)`
         );
       }
 
@@ -1609,23 +2389,45 @@ holidaySyncRouter.post(
       }
       lockAcquired = true;
 
-      const sourceUrl = String(
-        req.body?.sourceUrl || settingsRows[0]?.official_source_url || ''
-      ).trim();
+      const explicitSourceUrl = req.body?.sourceUrl ? String(req.body.sourceUrl).trim() : '';
+      const savedSourceUrl = settingsRows[0]?.official_source_url
+        ? String(settingsRows[0].official_source_url).trim()
+        : '';
+      const sourceUrl =
+        explicitSourceUrl ||
+        (savedSourceUrl && !isBareOfficialHomepageUrl(savedSourceUrl) ? savedSourceUrl : '');
       const sourceName = String(
         req.body?.sourceName || settingsRows[0]?.source_name || 'แหล่งข้อมูลราชการ (HTTPS)'
       ).trim();
 
       if (!sourceUrl) {
+        const msg = 'ยังไม่ได้ตั้งค่า Endpoint ข้อมูลวันหยุดราชการ (HTTPS JSON/CSV) — กรุณาระบุ URL ไฟล์ข้อมูลหรือนำเข้าผ่าน CSV/XLSX';
         await dbExecute(
           `INSERT INTO holiday_sync_runs (
             trigger_mode, source_url, status, reason_code, message, items_found, triggered_by
-          ) VALUES ('MANUAL', '', 'UNAVAILABLE', 'SOURCE_URL_REQUIRED', 'ยังไม่ได้กำหนด URL แหล่งข้อมูลราชการ', 0, ?)`,
-          [req.user!.username]
+          ) VALUES ('MANUAL', '', 'UNAVAILABLE', 'SOURCE_NOT_CONFIGURED', ?, 0, ?)`,
+          [msg, req.user!.username]
         );
         res.status(400).json({
-          error: 'SOURCE_URL_REQUIRED',
-          message: 'ยังไม่ได้กำหนด URL แหล่งข้อมูลวันหยุดราชการ (HTTPS)',
+          error: 'SOURCE_NOT_CONFIGURED',
+          message: msg,
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      if (isBareOfficialHomepageUrl(sourceUrl)) {
+        const msg =
+          'URL ที่ระบุเป็นเพียงหน้าแรกของเว็บไซต์ราชการ ไม่ใช่ Endpoint ข้อมูล JSON/CSV — กรุณาระบุ URL ไฟล์ข้อมูลโดยตรง หรือนำเข้าผ่าน CSV / Excel (.xlsx)';
+        await dbExecute(
+          `INSERT INTO holiday_sync_runs (
+            trigger_mode, source_url, status, reason_code, message, items_found, triggered_by
+          ) VALUES ('MANUAL', ?, 'UNAVAILABLE', 'INVALID_HOMEPAGE_ENDPOINT', ?, 0, ?)`,
+          [sourceUrl, msg, req.user!.username]
+        );
+        res.status(400).json({
+          error: 'INVALID_HOMEPAGE_ENDPOINT',
+          message: msg,
           requestId: req.requestId,
         });
         return;
@@ -1645,8 +2447,12 @@ holidaySyncRouter.post(
            WHERE id = 1`,
           [fetchRes.message.slice(0, 480)]
         );
-        const isSsrf = fetchRes.reasonCode.startsWith('SSRF') || fetchRes.reasonCode === 'INVALID_URL';
-        res.status(isSsrf ? 400 : 422).json({
+        const isClientBlocked =
+          fetchRes.reasonCode.startsWith('SSRF') ||
+          fetchRes.reasonCode === 'INVALID_URL' ||
+          fetchRes.reasonCode === 'INVALID_HOMEPAGE_ENDPOINT' ||
+          fetchRes.reasonCode === 'SOURCE_NOT_CONFIGURED';
+        res.status(isClientBlocked ? 400 : 422).json({
           error: fetchRes.reasonCode,
           message: fetchRes.message,
           honestLimitation: fetchRes.reasonCode === 'HONEST_UPSTREAM_LIMITATION',

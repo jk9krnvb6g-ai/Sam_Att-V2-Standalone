@@ -11,6 +11,7 @@
  * ============================================================================
  */
 
+import crypto from 'crypto';
 import { Router } from 'express';
 import {
   dbQuery,
@@ -193,6 +194,112 @@ async function upsertOverrideInTx(
       [params.personId, params.workDate, params.overrideState, params.reason, params.actorUsername]
     );
   }
+}
+
+class VerifiedAttendanceProtectedError extends Error {
+  personId: string;
+  workDate: string;
+  constructor(personId: string, workDate: string) {
+    super(
+      `ไม่สามารถยกเลิกหรือแทนที่กะของ ${personId} วันที่ ${workDate} ได้ เนื่องจากผลการลงเวลาได้รับอนุมัติแล้วหรือถูกล็อกงวด`
+    );
+    this.personId = personId;
+    this.workDate = workDate;
+  }
+}
+
+async function assertAttendanceAllowsShiftMutationInTx(
+  tx: DbTransactionContext,
+  personId: string,
+  workDate: string
+): Promise<void> {
+  const rows = await tx.query<{ id: number }>(
+    `SELECT id
+     FROM attendance
+     WHERE person_id = ?
+       AND work_date = ?
+       AND (review_status = 'VERIFIED_APPROVED' OR COALESCE(is_locked_period, 0) = 1)
+     LIMIT 1`,
+    [personId, workDate]
+  );
+  if (rows.length > 0) {
+    throw new VerifiedAttendanceProtectedError(personId, workDate);
+  }
+}
+
+function computeCopyMonthPreviewDigest(
+  parsed: {
+    sourceMonth: string;
+    targetMonth: string;
+    departmentName: string | null;
+    workGroupName: string | null;
+    personIds: string[];
+    mappingMode: string;
+    conflictStrategy: string;
+  },
+  evaluation: {
+    closedTargetMonth: boolean;
+    summary: { conflictCount: number; readyCount: number; replaceCount: number };
+    items: Array<{
+      personId: string;
+      targetDate: string | null;
+      shiftId: number;
+      status: string;
+      willReplace: boolean;
+    }>;
+  }
+): string {
+  const canonical = {
+    sourceMonth: parsed.sourceMonth,
+    targetMonth: parsed.targetMonth,
+    departmentName: parsed.departmentName,
+    workGroupName: parsed.workGroupName,
+    personIds: [...parsed.personIds].sort(),
+    mappingMode: parsed.mappingMode,
+    conflictStrategy: parsed.conflictStrategy,
+    closedTargetMonth: evaluation.closedTargetMonth,
+    summary: evaluation.summary,
+    readyItems: evaluation.items
+      .filter((i) => i.status === 'READY')
+      .map((i) => `${i.personId}|${i.targetDate || ''}|${i.shiftId}|${i.willReplace ? 1 : 0}`)
+      .sort(),
+  };
+  return crypto.createHash('sha256').update(JSON.stringify(canonical), 'utf8').digest('hex');
+}
+
+function computeRotatingPreviewDigest(
+  parsed: {
+    personIds: string[];
+    startDate: string;
+    endDate: string;
+    steps: RotatingPatternStep[];
+    cycleOffsetDays: number;
+    staggerOffsetDaysPerPerson: number;
+    conflictStrategy: string;
+    clearOffDays: boolean;
+  },
+  evaluation: {
+    closedPeriods: string[];
+    summary: { conflictCount: number; shiftCellsReady: number; offCellsCount: number };
+    items: RotatingGeneratedCell[];
+  }
+): string {
+  const canonical = {
+    personIds: [...parsed.personIds].sort(),
+    startDate: parsed.startDate,
+    endDate: parsed.endDate,
+    steps: parsed.steps,
+    cycleOffsetDays: parsed.cycleOffsetDays,
+    staggerOffsetDaysPerPerson: parsed.staggerOffsetDaysPerPerson,
+    conflictStrategy: parsed.conflictStrategy,
+    clearOffDays: parsed.clearOffDays,
+    closedPeriods: evaluation.closedPeriods,
+    summary: evaluation.summary,
+    items: evaluation.items.map(
+      (i) => `${i.personId}|${i.workDate}|${i.stepType}|${i.shiftId || ''}|${i.status}`
+    ),
+  };
+  return crypto.createHash('sha256').update(JSON.stringify(canonical), 'utf8').digest('hex');
 }
 
 // ============================================================================
@@ -734,6 +841,7 @@ smartSchedulingRouter.post(
         return;
       }
       const evaluation = await evaluateCopyMonthSchedule(dbQuery, parsed);
+      const previewDigest = computeCopyMonthPreviewDigest(parsed, evaluation);
       res.json({
         status: 'OK',
         sourceMonth: parsed.sourceMonth,
@@ -741,6 +849,7 @@ smartSchedulingRouter.post(
         mappingMode: parsed.mappingMode,
         conflictStrategy: parsed.conflictStrategy,
         closedTargetMonth: evaluation.closedTargetMonth,
+        previewDigest,
         summary: evaluation.summary,
         items: evaluation.items.slice(0, 500),
         totalItemsCount: evaluation.items.length,
@@ -781,103 +890,152 @@ smartSchedulingRouter.post(
         return;
       }
 
-      const txOutcome = await dbTransaction(async (tx: DbTransactionContext) => {
-        const evalResult = await evaluateCopyMonthSchedule(tx.query, parsed);
-        if (evalResult.closedTargetMonth) {
-          return { closed: true as const, insertedCount: 0, replacedDatesCount: 0, summary: evalResult.summary };
-        }
+      const expectedPreviewDigest =
+        typeof req.body?.previewDigest === 'string' && req.body.previewDigest.trim()
+          ? req.body.previewDigest.trim()
+          : null;
 
-        const readyItems = evalResult.items.filter((i) => i.status === 'READY' && i.targetDate);
-        if (readyItems.length === 0) {
-          return { closed: false as const, insertedCount: 0, replacedDatesCount: 0, summary: evalResult.summary };
-        }
-
-        const tplIds = Array.from(new Set(readyItems.map((i) => i.shiftId)));
-        const tplRows = await tx.query<ShiftTemplateRow>(
-          `SELECT * FROM shifts WHERE id IN (${tplIds.map(() => '?').join(', ')})`,
-          tplIds
-        );
-        const tplById = new Map(tplRows.map((t) => [Number(t.id), t]));
-
-        let replacedDatesCount = 0;
-        if (parsed.conflictStrategy === 'REPLACE_EXISTING') {
-          const seenReplaceKeys = new Set<string>();
-          for (const item of readyItems) {
-            const key = `${item.personId}|${item.targetDate}`;
-            if (seenReplaceKeys.has(key)) continue;
-            seenReplaceKeys.add(key);
-
-            const existingRows = await tx.query<AssignmentRow>(
-              "SELECT * FROM shift_assignments WHERE person_id = ? AND work_date = ? AND status = 'ACTIVE'",
-              [item.personId, item.targetDate]
-            );
-            for (const ex of existingRows) {
-              await tx.execute(
-                "UPDATE shift_assignments SET status = 'CANCELLED', updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                [ex.id]
-              );
-              await tx.execute(
-                `INSERT INTO shift_cancellation_logs (
-                  shift_assignment_id, person_id, work_date, shift_code, cancel_reason, cancelled_by
-                ) VALUES (?, ?, ?, ?, ?, ?)`,
-                [ex.id, item.personId, item.targetDate, ex.snapshot_shift_code, reason, req.user!.username]
-              );
-              replacedDatesCount++;
+      let txOutcome: {
+        closed: boolean;
+        stalePreview?: boolean;
+        insertedCount: number;
+        replacedDatesCount: number;
+        summary: Awaited<ReturnType<typeof evaluateCopyMonthSchedule>>['summary'];
+      };
+      try {
+        txOutcome = await dbTransaction(async (tx: DbTransactionContext) => {
+          const evalResult = await evaluateCopyMonthSchedule(tx.query, parsed);
+          if (evalResult.closedTargetMonth) {
+            return { closed: true, insertedCount: 0, replacedDatesCount: 0, summary: evalResult.summary };
+          }
+          if (expectedPreviewDigest) {
+            const currentDigest = computeCopyMonthPreviewDigest(parsed, evalResult);
+            if (currentDigest !== expectedPreviewDigest) {
+              return {
+                closed: false,
+                stalePreview: true,
+                insertedCount: 0,
+                replacedDatesCount: 0,
+                summary: evalResult.summary,
+              };
             }
           }
-        }
 
-        let insertedCount = 0;
-        const overrideSeen = new Set<string>();
-        for (const item of readyItems) {
-          const tpl = tplById.get(item.shiftId);
-          await tx.execute(
-            `INSERT INTO shift_assignments (
-              person_id, shift_id, work_date, snapshot_shift_code, snapshot_shift_name,
-              snapshot_start_time, snapshot_end_time, snapshot_grace_minutes, snapshot_cutoff_time,
-              snapshot_is_cross_midnight, status, assigned_by
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?)`,
-            [
-              item.personId,
-              item.shiftId,
-              item.targetDate,
-              tpl?.shift_code || item.shiftCode,
-              tpl?.shift_name || item.shiftName,
-              tpl?.start_time || item.startTime,
-              tpl?.end_time || item.endTime,
-              Number(tpl?.grace_minutes ?? 15),
-              tpl?.cutoff_time || '11:00',
-              tpl ? Number(tpl.is_cross_midnight) : item.isCrossMidnight,
-              req.user!.username,
-            ]
-          );
-          insertedCount++;
-
-          const ovKey = `${item.personId}|${item.targetDate}`;
-          if (!overrideSeen.has(ovKey)) {
-            overrideSeen.add(ovKey);
-            await upsertOverrideInTx(tx, {
-              personId: item.personId,
-              workDate: item.targetDate!,
-              overrideState: 'CUSTOM_ASSIGNED',
-              reason,
-              actorUsername: req.user!.username,
-            });
+          const readyItems = evalResult.items.filter((i) => i.status === 'READY' && i.targetDate);
+          if (readyItems.length === 0) {
+            return { closed: false, insertedCount: 0, replacedDatesCount: 0, summary: evalResult.summary };
           }
-        }
 
-        return {
-          closed: false as const,
-          insertedCount,
-          replacedDatesCount,
-          summary: evalResult.summary,
-        };
-      });
+          const tplIds = Array.from(new Set(readyItems.map((i) => i.shiftId)));
+          const tplRows = await tx.query<ShiftTemplateRow>(
+            `SELECT * FROM shifts WHERE id IN (${tplIds.map(() => '?').join(', ')})`,
+            tplIds
+          );
+          const tplById = new Map(tplRows.map((t) => [Number(t.id), t]));
+
+          let replacedDatesCount = 0;
+          if (parsed.conflictStrategy === 'REPLACE_EXISTING') {
+            const seenReplaceKeys = new Set<string>();
+            for (const item of readyItems) {
+              const key = `${item.personId}|${item.targetDate}`;
+              if (seenReplaceKeys.has(key)) continue;
+              seenReplaceKeys.add(key);
+
+              const existingRows = await tx.query<AssignmentRow>(
+                "SELECT * FROM shift_assignments WHERE person_id = ? AND work_date = ? AND status = 'ACTIVE'",
+                [item.personId, item.targetDate]
+              );
+              if (existingRows.length > 0) {
+                await assertAttendanceAllowsShiftMutationInTx(tx, item.personId, item.targetDate!);
+              }
+              for (const ex of existingRows) {
+                await tx.execute(
+                  "UPDATE shift_assignments SET status = 'CANCELLED', updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                  [ex.id]
+                );
+                await tx.execute(
+                  `INSERT INTO shift_cancellation_logs (
+                    shift_assignment_id, person_id, work_date, shift_code, cancel_reason, cancelled_by
+                  ) VALUES (?, ?, ?, ?, ?, ?)`,
+                  [ex.id, item.personId, item.targetDate, ex.snapshot_shift_code, reason, req.user!.username]
+                );
+                replacedDatesCount++;
+              }
+            }
+          }
+
+          let insertedCount = 0;
+          const overrideSeen = new Set<string>();
+          for (const item of readyItems) {
+            const tpl = tplById.get(item.shiftId);
+            await tx.execute(
+              `INSERT INTO shift_assignments (
+                person_id, shift_id, work_date, snapshot_shift_code, snapshot_shift_name,
+                snapshot_start_time, snapshot_end_time, snapshot_grace_minutes, snapshot_cutoff_time,
+                snapshot_is_cross_midnight, status, assigned_by
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?)`,
+              [
+                item.personId,
+                item.shiftId,
+                item.targetDate,
+                tpl?.shift_code || item.shiftCode,
+                tpl?.shift_name || item.shiftName,
+                tpl?.start_time || item.startTime,
+                tpl?.end_time || item.endTime,
+                Number(tpl?.grace_minutes ?? 15),
+                tpl?.cutoff_time || '11:00',
+                tpl ? Number(tpl.is_cross_midnight) : item.isCrossMidnight,
+                req.user!.username,
+              ]
+            );
+            insertedCount++;
+
+            const ovKey = `${item.personId}|${item.targetDate}`;
+            if (!overrideSeen.has(ovKey)) {
+              overrideSeen.add(ovKey);
+              await upsertOverrideInTx(tx, {
+                personId: item.personId,
+                workDate: item.targetDate!,
+                overrideState: 'CUSTOM_ASSIGNED',
+                reason,
+                actorUsername: req.user!.username,
+              });
+            }
+          }
+
+          return {
+            closed: false,
+            insertedCount,
+            replacedDatesCount,
+            summary: evalResult.summary,
+          };
+        });
+      } catch (err) {
+        if (err instanceof VerifiedAttendanceProtectedError) {
+          res.status(409).json({
+            error: 'VERIFIED_ATTENDANCE_PROTECTED',
+            message: err.message,
+            personId: err.personId,
+            workDate: err.workDate,
+            requestId: req.requestId,
+          });
+          return;
+        }
+        throw err;
+      }
 
       if (txOutcome.closed) {
         res.status(409).json({
           error: 'PERIOD_CLOSED',
           message: `เดือนปลายทาง ${parsed.targetMonth} ปิดรอบบัญชีเวลาแล้ว`,
+          requestId: req.requestId,
+        });
+        return;
+      }
+      if (txOutcome.stalePreview) {
+        res.status(409).json({
+          error: 'STALE_PREVIEW',
+          message: 'ข้อมูลตารางเวรมีการเปลี่ยนแปลงหลังจากพรีวิว กรุณาพรีวิวใหม่อีกครั้ง',
           requestId: req.requestId,
         });
         return;
@@ -1412,11 +1570,13 @@ smartSchedulingRouter.post(
         return;
       }
 
+      const previewDigest = computeRotatingPreviewDigest(parsed, evaluation);
       res.json({
         status: 'OK',
         startDate: parsed.startDate,
         endDate: parsed.endDate,
         closedPeriods: evaluation.closedPeriods,
+        previewDigest,
         summary: evaluation.summary,
         advisoryWarnings: evaluation.advisoryWarnings,
         advisoryNotice:
@@ -1459,129 +1619,178 @@ smartSchedulingRouter.post(
         return;
       }
 
-      const txOutcome = await dbTransaction(async (tx: DbTransactionContext) => {
-        const evalResult = await evaluateRotatingPatternSchedule(tx.query, parsed);
-        if (evalResult.error) {
-          return { error: evalResult.error, status: 404 as const };
-        }
-        if (evalResult.closedPeriods.length > 0) {
-          return {
-            error: `เดือน ${evalResult.closedPeriods[0]} ปิดรอบบัญชีเวลาแล้ว`,
-            status: 409 as const,
-          };
-        }
+      const expectedPreviewDigest =
+        typeof req.body?.previewDigest === 'string' && req.body.previewDigest.trim()
+          ? req.body.previewDigest.trim()
+          : null;
 
-        if (parsed.conflictStrategy === 'REPLACE_EXISTING') {
-          const pPlaceholders = parsed.personIds.map(() => '?').join(', ');
-          const toCancelRows = await tx.query<AssignmentRow>(
-            `SELECT * FROM shift_assignments
-             WHERE person_id IN (${pPlaceholders})
-               AND work_date >= ?
-               AND work_date <= ?
-               AND status = 'ACTIVE'`,
-            [...parsed.personIds, parsed.startDate, parsed.endDate]
-          );
-          for (const ex of toCancelRows) {
-            await tx.execute(
-              "UPDATE shift_assignments SET status = 'CANCELLED', updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-              [ex.id]
-            );
-            await tx.execute(
-              `INSERT INTO shift_cancellation_logs (
-                shift_assignment_id, person_id, work_date, shift_code, cancel_reason, cancelled_by
-              ) VALUES (?, ?, ?, ?, ?, ?)`,
-              [
-                ex.id,
-                ex.person_id,
-                resolverNormalizeYmd(ex.work_date),
-                ex.snapshot_shift_code,
-                reason,
-                req.user!.username,
-              ]
-            );
+      let txOutcome: {
+        error: string | null;
+        errorCode?: string;
+        status: 200 | 404 | 409;
+        insertedCount?: number;
+        offMarkedCount?: number;
+        summary?: Awaited<ReturnType<typeof evaluateRotatingPatternSchedule>>['summary'];
+        advisoryWarnings?: Awaited<ReturnType<typeof evaluateRotatingPatternSchedule>>['advisoryWarnings'];
+      };
+
+      try {
+        txOutcome = await dbTransaction(async (tx: DbTransactionContext) => {
+          const evalResult = await evaluateRotatingPatternSchedule(tx.query, parsed);
+          if (evalResult.error) {
+            return { error: evalResult.error, errorCode: 'SHIFT_NOT_FOUND', status: 404 as const };
           }
-        }
-
-        const shiftIds = Array.from(
-          new Set(
-            evalResult.items
-              .filter((i) => i.stepType === 'SHIFT' && i.status === 'READY' && i.shiftId)
-              .map((i) => Number(i.shiftId))
-          )
-        );
-        const tplRows =
-          shiftIds.length > 0
-            ? await tx.query<ShiftTemplateRow>(
-                `SELECT * FROM shifts WHERE id IN (${shiftIds.map(() => '?').join(', ')})`,
-                shiftIds
-              )
-            : [];
-        const tplById = new Map(tplRows.map((t) => [Number(t.id), t]));
-
-        let insertedCount = 0;
-        let offMarkedCount = 0;
-
-        for (const item of evalResult.items) {
-          if (item.status !== 'READY') continue;
-          if (item.stepType === 'SHIFT' && item.shiftId) {
-            const tpl = tplById.get(item.shiftId);
-            if (!tpl) continue;
-            if (loadConfig().dbEngine === 'mysql') {
-              // Ensure deterministic ordering
+          if (evalResult.closedPeriods.length > 0) {
+            return {
+              error: `เดือน ${evalResult.closedPeriods[0]} ปิดรอบบัญชีเวลาแล้ว`,
+              errorCode: 'PERIOD_CLOSED',
+              status: 409 as const,
+            };
+          }
+          if (expectedPreviewDigest) {
+            const currentDigest = computeRotatingPreviewDigest(parsed, evalResult);
+            if (currentDigest !== expectedPreviewDigest) {
+              return {
+                error: 'ข้อมูลตารางเวรมีการเปลี่ยนแปลงหลังจากพรีวิว กรุณาพรีวิวใหม่อีกครั้ง',
+                errorCode: 'STALE_PREVIEW',
+                status: 409 as const,
+              };
             }
-            await tx.execute(
-              `INSERT INTO shift_assignments (
-                person_id, shift_id, work_date, snapshot_shift_code, snapshot_shift_name,
-                snapshot_start_time, snapshot_end_time, snapshot_grace_minutes, snapshot_cutoff_time,
-                snapshot_is_cross_midnight, status, assigned_by
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?)`,
-              [
-                item.personId,
-                tpl.id,
-                item.workDate,
-                tpl.shift_code,
-                tpl.shift_name,
-                tpl.start_time,
-                tpl.end_time,
-                tpl.grace_minutes,
-                tpl.cutoff_time,
-                tpl.is_cross_midnight,
-                req.user!.username,
-              ]
-            );
-            await upsertOverrideInTx(tx, {
-              personId: item.personId,
-              workDate: item.workDate,
-              overrideState: 'CUSTOM_ASSIGNED',
-              reason,
-              actorUsername: req.user!.username,
-            });
-            insertedCount++;
-          } else if (item.stepType === 'OFF' && parsed.clearOffDays) {
-            await upsertOverrideInTx(tx, {
-              personId: item.personId,
-              workDate: item.workDate,
-              overrideState: 'CLEARED_ALL_SHIFTS',
-              reason,
-              actorUsername: req.user!.username,
-            });
-            offMarkedCount++;
           }
-        }
 
-        return {
-          error: null,
-          status: 200 as const,
-          insertedCount,
-          offMarkedCount,
-          summary: evalResult.summary,
-          advisoryWarnings: evalResult.advisoryWarnings,
-        };
-      });
+          if (parsed.conflictStrategy === 'REPLACE_EXISTING') {
+            const pPlaceholders = parsed.personIds.map(() => '?').join(', ');
+            const toCancelRows = await tx.query<AssignmentRow>(
+              `SELECT * FROM shift_assignments
+               WHERE person_id IN (${pPlaceholders})
+                 AND work_date >= ?
+                 AND work_date <= ?
+                 AND status = 'ACTIVE'`,
+              [...parsed.personIds, parsed.startDate, parsed.endDate]
+            );
+            const checkedDates = new Set<string>();
+            for (const ex of toCancelRows) {
+              const normYmd = resolverNormalizeYmd(ex.work_date);
+              const ck = `${ex.person_id}|${normYmd}`;
+              if (!checkedDates.has(ck)) {
+                checkedDates.add(ck);
+                await assertAttendanceAllowsShiftMutationInTx(tx, ex.person_id, normYmd);
+              }
+            }
+            for (const ex of toCancelRows) {
+              await tx.execute(
+                "UPDATE shift_assignments SET status = 'CANCELLED', updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                [ex.id]
+              );
+              await tx.execute(
+                `INSERT INTO shift_cancellation_logs (
+                  shift_assignment_id, person_id, work_date, shift_code, cancel_reason, cancelled_by
+                ) VALUES (?, ?, ?, ?, ?, ?)`,
+                [
+                  ex.id,
+                  ex.person_id,
+                  resolverNormalizeYmd(ex.work_date),
+                  ex.snapshot_shift_code,
+                  reason,
+                  req.user!.username,
+                ]
+              );
+            }
+          }
+
+          const shiftIds = Array.from(
+            new Set(
+              evalResult.items
+                .filter((i) => i.stepType === 'SHIFT' && i.status === 'READY' && i.shiftId)
+                .map((i) => Number(i.shiftId))
+            )
+          );
+          const tplRows =
+            shiftIds.length > 0
+              ? await tx.query<ShiftTemplateRow>(
+                  `SELECT * FROM shifts WHERE id IN (${shiftIds.map(() => '?').join(', ')})`,
+                  shiftIds
+                )
+              : [];
+          const tplById = new Map(tplRows.map((t) => [Number(t.id), t]));
+
+          let insertedCount = 0;
+          let offMarkedCount = 0;
+
+          for (const item of evalResult.items) {
+            if (item.status !== 'READY') continue;
+            if (item.stepType === 'SHIFT' && item.shiftId) {
+              const tpl = tplById.get(item.shiftId);
+              if (!tpl) continue;
+              if (loadConfig().dbEngine === 'mysql') {
+                // Ensure deterministic ordering
+              }
+              await tx.execute(
+                `INSERT INTO shift_assignments (
+                  person_id, shift_id, work_date, snapshot_shift_code, snapshot_shift_name,
+                  snapshot_start_time, snapshot_end_time, snapshot_grace_minutes, snapshot_cutoff_time,
+                  snapshot_is_cross_midnight, status, assigned_by
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?)`,
+                [
+                  item.personId,
+                  tpl.id,
+                  item.workDate,
+                  tpl.shift_code,
+                  tpl.shift_name,
+                  tpl.start_time,
+                  tpl.end_time,
+                  tpl.grace_minutes,
+                  tpl.cutoff_time,
+                  tpl.is_cross_midnight,
+                  req.user!.username,
+                ]
+              );
+              await upsertOverrideInTx(tx, {
+                personId: item.personId,
+                workDate: item.workDate,
+                overrideState: 'CUSTOM_ASSIGNED',
+                reason,
+                actorUsername: req.user!.username,
+              });
+              insertedCount++;
+            } else if (item.stepType === 'OFF' && parsed.clearOffDays) {
+              await upsertOverrideInTx(tx, {
+                personId: item.personId,
+                workDate: item.workDate,
+                overrideState: 'CLEARED_ALL_SHIFTS',
+                reason,
+                actorUsername: req.user!.username,
+              });
+              offMarkedCount++;
+            }
+          }
+
+          return {
+            error: null,
+            status: 200 as const,
+            insertedCount,
+            offMarkedCount,
+            summary: evalResult.summary,
+            advisoryWarnings: evalResult.advisoryWarnings,
+          };
+        });
+      } catch (err) {
+        if (err instanceof VerifiedAttendanceProtectedError) {
+          res.status(409).json({
+            error: 'VERIFIED_ATTENDANCE_PROTECTED',
+            message: err.message,
+            personId: err.personId,
+            workDate: err.workDate,
+            requestId: req.requestId,
+          });
+          return;
+        }
+        throw err;
+      }
 
       if (txOutcome.error || !txOutcome.summary) {
         res.status(txOutcome.status).json({
-          error: txOutcome.status === 409 ? 'PERIOD_CLOSED' : 'SHIFT_NOT_FOUND',
+          error: txOutcome.errorCode || (txOutcome.status === 409 ? 'PERIOD_CLOSED' : 'SHIFT_NOT_FOUND'),
           message: txOutcome.error || 'ไม่สามารถประมวลผลตารางเวรหมุนเวียนได้',
           requestId: req.requestId,
         });

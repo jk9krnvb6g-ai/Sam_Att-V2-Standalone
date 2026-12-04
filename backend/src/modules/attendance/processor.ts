@@ -1082,6 +1082,7 @@ async function runReprocessAttendanceRangeInternal(options: ReprocessOptions) {
         ? await dbQuery<{
             id: number;
             review_status: string;
+            is_locked_period: number;
             status: string;
             attendance_status: string | null;
             check_in_time: string | null;
@@ -1093,7 +1094,8 @@ async function runReprocessAttendanceRangeInternal(options: ReprocessOptions) {
             evaluated_start_time: string | null;
             evaluated_end_time: string | null;
           }>(
-            `SELECT id, review_status, status, attendance_status,
+            `SELECT id, review_status, COALESCE(is_locked_period, 0) AS is_locked_period,
+                    status, attendance_status,
                     check_in_time, check_out_time, check_in_raw_scan_id, check_out_raw_scan_id,
                     late_minutes, early_checkout_minutes, evaluated_start_time, evaluated_end_time
              FROM attendance
@@ -1103,6 +1105,7 @@ async function runReprocessAttendanceRangeInternal(options: ReprocessOptions) {
         : await dbQuery<{
             id: number;
             review_status: string;
+            is_locked_period: number;
             status: string;
             attendance_status: string | null;
             check_in_time: string | null;
@@ -1114,7 +1117,8 @@ async function runReprocessAttendanceRangeInternal(options: ReprocessOptions) {
             evaluated_start_time: string | null;
             evaluated_end_time: string | null;
           }>(
-            `SELECT id, review_status, status, attendance_status,
+            `SELECT id, review_status, COALESCE(is_locked_period, 0) AS is_locked_period,
+                    status, attendance_status,
                     check_in_time, check_out_time, check_in_raw_scan_id, check_out_raw_scan_id,
                     late_minutes, early_checkout_minutes, evaluated_start_time, evaluated_end_time
              FROM attendance
@@ -1123,7 +1127,8 @@ async function runReprocessAttendanceRangeInternal(options: ReprocessOptions) {
           );
 
     const itemPeriodYm = extractYearMonth(item.workDate);
-    if (closedPeriodSet.has(itemPeriodYm)) {
+    const existingRowLocked = existing.length > 0 && Number(existing[0].is_locked_period || 0) === 1;
+    if (closedPeriodSet.has(itemPeriodYm) || existingRowLocked) {
       closedPeriodSkippedCount++;
       if (existing.length > 0) {
         const prev = existing[0];
@@ -1379,23 +1384,31 @@ async function runReprocessAttendanceRangeInternal(options: ReprocessOptions) {
     person_id: string;
     work_date: string;
     review_status: string;
+    is_locked_period: number;
   }>(
-    `SELECT id, person_id, work_date, review_status FROM attendance
+    `SELECT id, person_id, work_date, review_status, COALESCE(is_locked_period, 0) AS is_locked_period
+     FROM attendance
      WHERE work_date >= ? AND work_date <= ?${options.personId ? ' AND person_id = ?' : ''}`,
     options.personId
       ? [options.dateFrom, options.dateTo, options.personId]
       : [options.dateFrom, options.dateTo]
   );
 
+  const isLockedAttendanceRow = (r: { work_date: string; is_locked_period?: number }) =>
+    closedPeriodSet.has(extractYearMonth(normalizeWorkDateString(r.work_date))) ||
+    Number(r.is_locked_period || 0) === 1;
+
+  const lockedAttendanceIdSet = new Set<number>(
+    existingInRange.filter((r) => isLockedAttendanceRow(r)).map((r) => Number(r.id))
+  );
+
   const inRangeOpenAttendanceIds = new Set<number>(
-    existingInRange
-      .filter((r) => !closedPeriodSet.has(extractYearMonth(normalizeWorkDateString(r.work_date))))
-      .map((r) => Number(r.id))
+    existingInRange.filter((r) => !isLockedAttendanceRow(r)).map((r) => Number(r.id))
   );
   for (const id of keptAttendanceIds) {
     // Only clear usage for open-period rows being updated in this run
     const matched = existingInRange.find((r) => Number(r.id) === id);
-    if (!matched || !closedPeriodSet.has(extractYearMonth(normalizeWorkDateString(matched.work_date)))) {
+    if (!matched || !isLockedAttendanceRow(matched)) {
       inRangeOpenAttendanceIds.add(id);
     }
   }
@@ -1419,10 +1432,18 @@ async function runReprocessAttendanceRangeInternal(options: ReprocessOptions) {
     );
     if (staleClaim.length > 0) {
       const claimYm = extractYearMonth(normalizeWorkDateString(staleClaim[0].work_date));
-      if (closedPeriodSet.has(claimYm)) {
+      const claimAttId = Number(staleClaim[0].attendance_id);
+      if (closedPeriodSet.has(claimYm) || lockedAttendanceIdSet.has(claimAttId)) {
         continue;
       }
-      if (!keptAttendanceIds.has(Number(staleClaim[0].attendance_id))) {
+      const claimAttRows = await dbQuery<{ is_locked_period: number }>(
+        'SELECT COALESCE(is_locked_period, 0) AS is_locked_period FROM attendance WHERE id = ? LIMIT 1',
+        [claimAttId]
+      );
+      if (claimAttRows.length > 0 && Number(claimAttRows[0].is_locked_period || 0) === 1) {
+        continue;
+      }
+      if (!keptAttendanceIds.has(claimAttId)) {
         await dbExecute('DELETE FROM attendance_raw_scan_usage WHERE raw_scan_id = ?', [u.rawScanId]);
       }
     }
@@ -1446,8 +1467,7 @@ async function runReprocessAttendanceRangeInternal(options: ReprocessOptions) {
   // Delete obsolete PENDING attendance rows in OPEN periods if their shift was removed or cleared
   for (const row of existingInRange) {
     const rowId = Number(row.id);
-    const rowYm = extractYearMonth(normalizeWorkDateString(row.work_date));
-    if (closedPeriodSet.has(rowYm)) {
+    if (isLockedAttendanceRow(row)) {
       continue;
     }
     if (!keptAttendanceIds.has(rowId) && row.review_status === 'PENDING') {

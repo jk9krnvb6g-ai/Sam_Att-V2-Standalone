@@ -5,6 +5,7 @@
  * ============================================================================
  */
 
+import crypto from 'crypto';
 import { Router } from 'express';
 import {
   dbQuery,
@@ -14,6 +15,7 @@ import {
 import { requireAuth, requireRoles } from '../../middleware/auth.ts';
 import { getCurrentBangkokDateParts } from '../../utils/crypto.ts';
 import { writeAuditLog } from '../audit/service.ts';
+import { listAllClosedPeriods } from '../periods/lock.ts';
 import {
   isValidGregorianYmd,
   loadActiveWorkSchedulePolicies,
@@ -155,6 +157,72 @@ export function findOverlappingScopePolicies(params: {
       p.effective_to
     );
   });
+}
+
+function getMonthEndYmd(ym: string): string {
+  const [y, m] = ym.split('-').map(Number);
+  const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return `${ym}-${String(lastDay).padStart(2, '0')}`;
+}
+
+async function findOverlappingClosedPeriodsForRange(
+  effectiveFrom: string,
+  effectiveTo: string | null,
+  tx?: DbTransactionContext
+): Promise<{ closedPeriods: string[]; overlapping: string[]; lastClosedMonthEnd: string | null }> {
+  const closedPeriods = await listAllClosedPeriods(tx);
+  const overlapping = closedPeriods.filter((ym) =>
+    policyIntervalsOverlap(effectiveFrom, effectiveTo, `${ym}-01`, getMonthEndYmd(ym))
+  );
+  const lastClosedMonthEnd =
+    closedPeriods.length > 0 ? getMonthEndYmd(closedPeriods[closedPeriods.length - 1]) : null;
+  return { closedPeriods, overlapping, lastClosedMonthEnd };
+}
+
+function computePolicyPreviewDigest(params: {
+  draft: Omit<PolicyInputValidationResult, 'error'>;
+  overlaps: readonly WorkSchedulePolicyRow[];
+  targetPolicy?: WorkSchedulePolicyRow | null;
+}): string {
+  const canonical = {
+    scopeLevel: params.draft.scopeLevel,
+    departmentName: params.draft.departmentName,
+    personId: params.draft.personId,
+    scheduleMode: params.draft.scheduleMode,
+    defaultShiftId: params.draft.defaultShiftId,
+    workdays: params.draft.workdays,
+    respectHospitalHolidays: params.draft.respectHospitalHolidays,
+    effectiveFrom: params.draft.effectiveFrom,
+    effectiveTo: params.draft.effectiveTo,
+    overlapIds: params.overlaps.map((o) => Number(o.id)).sort((a, b) => a - b),
+    targetUpdatedAt: params.targetPolicy ? String(params.targetPolicy.updated_at || '') : null,
+  };
+  return crypto.createHash('sha256').update(JSON.stringify(canonical), 'utf8').digest('hex');
+}
+
+function computeLegacyTransitionPreviewDigest(
+  plan: ReadonlyArray<{
+    personnelTypeCode: string;
+    scheduleMode: 'FIXED' | 'SHIFT';
+    defaultShiftId: number | null;
+    workdays: string;
+    respectHospitalHolidays: number;
+    effectiveFrom: string;
+    targetPersonnelIds: string[];
+    validationError: string | null;
+  }>
+): string {
+  const canonical = plan.map((p) => ({
+    personnelTypeCode: p.personnelTypeCode,
+    scheduleMode: p.scheduleMode,
+    defaultShiftId: p.defaultShiftId,
+    workdays: p.workdays,
+    respectHospitalHolidays: p.respectHospitalHolidays,
+    effectiveFrom: p.effectiveFrom,
+    targetPersonnelIds: [...p.targetPersonnelIds].sort(),
+    validationError: p.validationError,
+  }));
+  return crypto.createHash('sha256').update(JSON.stringify(canonical), 'utf8').digest('hex');
 }
 
 async function computeAffectedPersonnelForPolicyDraft(params: {
@@ -390,6 +458,14 @@ workPoliciesRouter.post(
 
       const existingPolicies = await loadActiveWorkSchedulePolicies(dbQuery);
       const excludePolicyId = req.body?.policyId ? Number(req.body.policyId) : undefined;
+      const targetPolicyRows =
+        excludePolicyId && Number.isInteger(excludePolicyId) && excludePolicyId > 0
+          ? await dbQuery<WorkSchedulePolicyRow>(
+              'SELECT * FROM work_schedule_policies WHERE id = ? LIMIT 1',
+              [excludePolicyId]
+            )
+          : [];
+      const targetPolicy = targetPolicyRows[0] || null;
       const overlaps = findOverlappingScopePolicies({
         policies: existingPolicies,
         scopeLevel: parsed.scopeLevel,
@@ -400,6 +476,11 @@ workPoliciesRouter.post(
         excludePolicyId,
       });
 
+      const closedCheck = await findOverlappingClosedPeriodsForRange(
+        parsed.effectiveFrom,
+        parsed.effectiveTo
+      );
+
       const impact = await computeAffectedPersonnelForPolicyDraft({
         scopeLevel: parsed.scopeLevel,
         departmentName: parsed.departmentName,
@@ -408,9 +489,17 @@ workPoliciesRouter.post(
         existingPolicies,
       });
 
+      const previewDigest = computePolicyPreviewDigest({
+        draft: parsed,
+        overlaps,
+        targetPolicy,
+      });
+
       res.json({
-        canProceed: overlaps.length === 0,
+        canProceed: overlaps.length === 0 && closedCheck.overlapping.length === 0,
         overlapConflicts: overlaps,
+        closedPeriodConflicts: closedCheck.overlapping,
+        previewDigest,
         impact,
         draft: parsed,
         notice:
@@ -479,7 +568,24 @@ workPoliciesRouter.post(
         }
       }
 
+      const expectedPreviewDigest =
+        typeof req.body?.previewDigest === 'string' && req.body.previewDigest.trim()
+          ? req.body.previewDigest.trim()
+          : null;
+
       const txResult = await dbTransaction(async (tx: DbTransactionContext) => {
+        const closedCheck = await findOverlappingClosedPeriodsForRange(
+          parsed.effectiveFrom,
+          parsed.effectiveTo,
+          tx
+        );
+        if (closedCheck.overlapping.length > 0) {
+          return {
+            status: 'PERIOD_CLOSED' as const,
+            closedPeriods: closedCheck.overlapping,
+          };
+        }
+
         const existingPolicies = await loadActiveWorkSchedulePolicies(tx.query);
         const overlaps = findOverlappingScopePolicies({
           policies: existingPolicies,
@@ -490,8 +596,15 @@ workPoliciesRouter.post(
           effectiveTo: parsed.effectiveTo,
         });
 
+        if (expectedPreviewDigest) {
+          const currentDigest = computePolicyPreviewDigest({ draft: parsed, overlaps });
+          if (currentDigest !== expectedPreviewDigest) {
+            return { status: 'STALE_PREVIEW' as const };
+          }
+        }
+
         if (overlaps.length > 0) {
-          return { conflict: true as const, overlaps };
+          return { status: 'CONFLICT' as const, overlaps };
         }
 
         const impact = await computeAffectedPersonnelForPolicyDraft({
@@ -550,10 +663,27 @@ workPoliciesRouter.post(
           ]
         );
 
-        return { conflict: false as const, policyId, impact };
+        return { status: 'OK' as const, policyId, impact };
       });
 
-      if (txResult.conflict) {
+      if (txResult.status === 'PERIOD_CLOSED') {
+        res.status(409).json({
+          error: 'PERIOD_CLOSED',
+          message: `ไม่สามารถตั้งนโยบายที่มีผลย้อนหลังทับซ้อนงวดเดือนที่ปิดรอบบัญชีแล้วได้ (${txResult.closedPeriods.join(', ')})`,
+          closedPeriods: txResult.closedPeriods,
+          requestId: req.requestId,
+        });
+        return;
+      }
+      if (txResult.status === 'STALE_PREVIEW') {
+        res.status(409).json({
+          error: 'STALE_PREVIEW',
+          message: 'ข้อมูลนโยบายมีการเปลี่ยนแปลงหลังจากพรีวิว กรุณาพรีวิวผลกระทบใหม่อีกครั้ง',
+          requestId: req.requestId,
+        });
+        return;
+      }
+      if (txResult.status === 'CONFLICT') {
         res.status(409).json({
           error: 'POLICY_DATE_OVERLAP',
           message: 'พบช่วงวันที่มีผลบังคับใช้ทับซ้อนกับนโยบายเดิมในขอบเขตเดียวกัน กรุณาปิดนโยบายเดิมหรือกำหนดช่วงวันที่ไม่ทับซ้อน',
@@ -649,7 +779,68 @@ workPoliciesRouter.put(
         return;
       }
 
+      const expectedPreviewDigest =
+        typeof req.body?.previewDigest === 'string' && req.body.previewDigest.trim()
+          ? req.body.previewDigest.trim()
+          : null;
+      const expectedUpdatedAt =
+        req.body?.expectedUpdatedAt !== undefined && req.body.expectedUpdatedAt !== null
+          ? String(req.body.expectedUpdatedAt)
+          : null;
+
       const txResult = await dbTransaction(async (tx: DbTransactionContext) => {
+        const freshPrevRows = await tx.query<WorkSchedulePolicyRow>(
+          'SELECT * FROM work_schedule_policies WHERE id = ? LIMIT 1',
+          [policyId]
+        );
+        if (freshPrevRows.length === 0) {
+          return { status: 'NOT_FOUND' as const };
+        }
+        const freshPrev = freshPrevRows[0];
+        if (expectedUpdatedAt !== null && String(freshPrev.updated_at || '') !== expectedUpdatedAt) {
+          return { status: 'CONCURRENT_MODIFICATION' as const };
+        }
+
+        const prevEffFrom = resolverNormalizeYmd(freshPrev.effective_from);
+        const prevEffTo = freshPrev.effective_to ? resolverNormalizeYmd(freshPrev.effective_to) : null;
+        const closedOld = await findOverlappingClosedPeriodsForRange(prevEffFrom, prevEffTo, tx);
+        const closedNew = await findOverlappingClosedPeriodsForRange(
+          parsed.effectiveFrom,
+          parsed.effectiveTo,
+          tx
+        );
+
+        const historicalFieldsChanged =
+          parsed.scopeLevel !== freshPrev.scope_level ||
+          (parsed.departmentName || null) !== (freshPrev.department_name || null) ||
+          (parsed.personId || null) !== (freshPrev.person_id || null) ||
+          parsed.scheduleMode !== freshPrev.schedule_mode ||
+          (parsed.defaultShiftId ?? null) !==
+            (freshPrev.default_shift_id !== null && freshPrev.default_shift_id !== undefined
+              ? Number(freshPrev.default_shift_id)
+              : null) ||
+          parsed.workdays !==
+            (freshPrev.schedule_mode === 'SHIFT'
+              ? ''
+              : normalizeWorkdaysCsv(freshPrev.workdays, '1,2,3,4,5')) ||
+          parsed.respectHospitalHolidays !== Number(freshPrev.respect_hospital_holidays ?? 1) ||
+          parsed.effectiveFrom !== prevEffFrom;
+
+        if (closedOld.overlapping.length > 0 || closedNew.overlapping.length > 0) {
+          const allowedFutureEndDateOnly =
+            !historicalFieldsChanged &&
+            parsed.effectiveTo !== null &&
+            closedOld.lastClosedMonthEnd !== null &&
+            parsed.effectiveTo >= closedOld.lastClosedMonthEnd;
+
+          if (!allowedFutureEndDateOnly) {
+            const combinedClosed = Array.from(
+              new Set([...closedOld.overlapping, ...closedNew.overlapping])
+            ).sort();
+            return { status: 'PERIOD_CLOSED' as const, closedPeriods: combinedClosed };
+          }
+        }
+
         const activePolicies = await loadActiveWorkSchedulePolicies(tx.query);
         const overlaps = findOverlappingScopePolicies({
           policies: activePolicies,
@@ -660,8 +851,20 @@ workPoliciesRouter.put(
           effectiveTo: parsed.effectiveTo,
           excludePolicyId: policyId,
         });
+
+        if (expectedPreviewDigest) {
+          const currentDigest = computePolicyPreviewDigest({
+            draft: parsed,
+            overlaps,
+            targetPolicy: freshPrev,
+          });
+          if (currentDigest !== expectedPreviewDigest) {
+            return { status: 'STALE_PREVIEW' as const };
+          }
+        }
+
         if (overlaps.length > 0) {
-          return { conflict: true as const, overlaps };
+          return { status: 'CONFLICT' as const, overlaps };
         }
 
         const impact = await computeAffectedPersonnelForPolicyDraft({
@@ -707,7 +910,7 @@ workPoliciesRouter.put(
             parsed.scopeLevel,
             parsed.departmentName,
             parsed.personId,
-            prev.schedule_mode,
+            freshPrev.schedule_mode,
             parsed.scheduleMode,
             parsed.defaultShiftId,
             parsed.workdays,
@@ -720,10 +923,39 @@ workPoliciesRouter.put(
           ]
         );
 
-        return { conflict: false as const, impact };
+        return { status: 'OK' as const, impact };
       });
 
-      if (txResult.conflict) {
+      if (txResult.status === 'NOT_FOUND') {
+        res.status(404).json({ error: 'POLICY_NOT_FOUND', message: 'ไม่พบนโยบายที่ต้องการแก้ไข' });
+        return;
+      }
+      if (txResult.status === 'CONCURRENT_MODIFICATION') {
+        res.status(409).json({
+          error: 'CONCURRENT_MODIFICATION',
+          message: 'นโยบายนี้ถูกแก้ไขโดยผู้ใช้อื่นก่อนหน้า กรุณาโหลดข้อมูลใหม่แล้วลองอีกครั้ง',
+          requestId: req.requestId,
+        });
+        return;
+      }
+      if (txResult.status === 'PERIOD_CLOSED') {
+        res.status(409).json({
+          error: 'PERIOD_CLOSED',
+          message: `ไม่สามารถแก้ไขนโยบายที่มีผลทับซ้อนงวดเดือนที่ปิดรอบบัญชีแล้วได้ (${txResult.closedPeriods.join(', ')})`,
+          closedPeriods: txResult.closedPeriods,
+          requestId: req.requestId,
+        });
+        return;
+      }
+      if (txResult.status === 'STALE_PREVIEW') {
+        res.status(409).json({
+          error: 'STALE_PREVIEW',
+          message: 'ข้อมูลนโยบายมีการเปลี่ยนแปลงหลังจากพรีวิว กรุณาพรีวิวผลกระทบใหม่อีกครั้ง',
+          requestId: req.requestId,
+        });
+        return;
+      }
+      if (txResult.status === 'CONFLICT') {
         res.status(409).json({
           error: 'POLICY_DATE_OVERLAP',
           message: 'ช่วงวันที่มีผลทับซ้อนกับนโยบายเดิมในขอบเขตเดียวกัน',
@@ -771,22 +1003,44 @@ workPoliciesRouter.post(
         return;
       }
       const reason = String(req.body?.reason || 'ปิดการใช้งานนโยบาย').trim();
+      const expectedUpdatedAt =
+        req.body?.expectedUpdatedAt !== undefined && req.body.expectedUpdatedAt !== null
+          ? String(req.body.expectedUpdatedAt)
+          : null;
 
-      const rows = await dbQuery<WorkSchedulePolicyRow>(
-        'SELECT * FROM work_schedule_policies WHERE id = ? LIMIT 1',
-        [policyId]
-      );
-      if (rows.length === 0) {
-        res.status(404).json({ error: 'POLICY_NOT_FOUND', message: 'ไม่พบนโยบายที่ต้องการปิดใช้งาน' });
-        return;
-      }
-      const policy = rows[0];
+      const txOutcome = await dbTransaction(async (tx: DbTransactionContext) => {
+        const rows = await tx.query<WorkSchedulePolicyRow>(
+          'SELECT * FROM work_schedule_policies WHERE id = ? LIMIT 1',
+          [policyId]
+        );
+        if (rows.length === 0) {
+          return { status: 'NOT_FOUND' as const };
+        }
+        const policy = rows[0];
+        if (Number(policy.is_active) !== 1) {
+          return { status: 'ALREADY_INACTIVE' as const };
+        }
+        if (expectedUpdatedAt !== null && String(policy.updated_at || '') !== expectedUpdatedAt) {
+          return { status: 'CONCURRENT_MODIFICATION' as const };
+        }
 
-      await dbTransaction(async (tx: DbTransactionContext) => {
-        await tx.execute(
-          'UPDATE work_schedule_policies SET is_active = 0, updated_by = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+        const closedCheck = await findOverlappingClosedPeriodsForRange(
+          resolverNormalizeYmd(policy.effective_from),
+          policy.effective_to ? resolverNormalizeYmd(policy.effective_to) : null,
+          tx
+        );
+        if (closedCheck.overlapping.length > 0) {
+          return { status: 'PERIOD_CLOSED' as const, closedPeriods: closedCheck.overlapping };
+        }
+
+        const upd = await tx.execute(
+          'UPDATE work_schedule_policies SET is_active = 0, updated_by = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND is_active = 1',
           [req.user!.username, policyId]
         );
+        if (Number(upd.affectedRows || 0) === 0) {
+          return { status: 'CONCURRENT_MODIFICATION' as const };
+        }
+
         await tx.execute(
           `INSERT INTO work_schedule_policy_history (
             policy_id, scope_level, department_name, person_id,
@@ -810,7 +1064,31 @@ workPoliciesRouter.post(
             req.user!.username,
           ]
         );
+
+        return { status: 'OK' as const, policy };
       });
+
+      if (txOutcome.status === 'NOT_FOUND') {
+        res.status(404).json({ error: 'POLICY_NOT_FOUND', message: 'ไม่พบนโยบายที่ต้องการปิดใช้งาน' });
+        return;
+      }
+      if (txOutcome.status === 'ALREADY_INACTIVE' || txOutcome.status === 'CONCURRENT_MODIFICATION') {
+        res.status(409).json({
+          error: 'CONCURRENT_MODIFICATION',
+          message: 'นโยบายนี้ถูกปิดใช้งานหรือแก้ไขไปแล้ว กรุณาโหลดข้อมูลใหม่',
+          requestId: req.requestId,
+        });
+        return;
+      }
+      if (txOutcome.status === 'PERIOD_CLOSED') {
+        res.status(409).json({
+          error: 'PERIOD_CLOSED',
+          message: `ไม่สามารถปิดใช้งานนโยบายที่มีผลทับซ้อนงวดเดือนที่ปิดรอบบัญชีแล้วได้ (${txOutcome.closedPeriods.join(', ')}) แนะนำให้กำหนดวันที่สิ้นสุดในอนาคตแทน`,
+          closedPeriods: txOutcome.closedPeriods,
+          requestId: req.requestId,
+        });
+        return;
+      }
 
       await writeAuditLog({
         requestId: req.requestId,
@@ -821,7 +1099,7 @@ workPoliciesRouter.post(
         targetType: 'WORK_SCHEDULE_POLICY',
         targetId: String(policyId),
         result: 'SUCCESS',
-        detail: { reason, scopeLevel: policy.scope_level },
+        detail: { reason, scopeLevel: txOutcome.policy.scope_level },
       });
 
       res.json({ status: 'DEACTIVATED', id: policyId, requestId: req.requestId });
@@ -859,7 +1137,7 @@ workPoliciesRouter.post(
         return;
       }
 
-      const deactivatedCount = await dbTransaction(async (tx: DbTransactionContext) => {
+      const revertTx = await dbTransaction(async (tx: DbTransactionContext) => {
         const targets = await tx.query<WorkSchedulePolicyRow>(
           scopeLevel === 'PERSONNEL'
             ? "SELECT * FROM work_schedule_policies WHERE scope_level = 'PERSONNEL' AND person_id = ? AND is_active = 1"
@@ -868,8 +1146,23 @@ workPoliciesRouter.post(
         );
 
         for (const t of targets) {
+          const closedCheck = await findOverlappingClosedPeriodsForRange(
+            resolverNormalizeYmd(t.effective_from),
+            t.effective_to ? resolverNormalizeYmd(t.effective_to) : null,
+            tx
+          );
+          if (closedCheck.overlapping.length > 0) {
+            return {
+              status: 'PERIOD_CLOSED' as const,
+              closedPeriods: closedCheck.overlapping,
+              deactivatedCount: 0,
+            };
+          }
+        }
+
+        for (const t of targets) {
           await tx.execute(
-            'UPDATE work_schedule_policies SET is_active = 0, updated_by = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+            'UPDATE work_schedule_policies SET is_active = 0, updated_by = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND is_active = 1',
             [req.user!.username, t.id]
           );
           await tx.execute(
@@ -896,8 +1189,20 @@ workPoliciesRouter.post(
             ]
           );
         }
-        return targets.length;
+        return { status: 'OK' as const, closedPeriods: [] as string[], deactivatedCount: targets.length };
       });
+
+      if (revertTx.status === 'PERIOD_CLOSED') {
+        res.status(409).json({
+          error: 'PERIOD_CLOSED',
+          message: `ไม่สามารถคืนค่าสืบทอดนโยบายที่มีผลทับซ้อนงวดเดือนที่ปิดรอบบัญชีแล้วได้ (${revertTx.closedPeriods.join(', ')})`,
+          closedPeriods: revertTx.closedPeriods,
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const deactivatedCount = revertTx.deactivatedCount;
 
       await writeAuditLog({
         requestId: req.requestId,
@@ -1041,11 +1346,21 @@ workPoliciesRouter.post(
       }
 
       const plan = await evaluateLegacyTransitionPlan(dbQuery, rawItems);
+      const closedConflictSet = new Set<string>();
+      for (const row of plan) {
+        if (!row.validationError) {
+          const closedCheck = await findOverlappingClosedPeriodsForRange(row.effectiveFrom, null);
+          for (const ym of closedCheck.overlapping) closedConflictSet.add(ym);
+        }
+      }
       const totalWillCreate = plan.reduce((acc, r) => acc + (r.validationError ? 0 : r.targetPersonnelIds.length), 0);
       const hasErrors = plan.some((r) => Boolean(r.validationError));
+      const previewDigest = computeLegacyTransitionPreviewDigest(plan);
 
       res.json({
-        canProceed: !hasErrors && totalWillCreate > 0,
+        canProceed: !hasErrors && closedConflictSet.size === 0 && totalWillCreate > 0,
+        closedPeriodConflicts: Array.from(closedConflictSet).sort(),
+        previewDigest,
         totalWillCreate,
         plan,
         notice: 'การแปลงนโยบายเป็นการกำหนดโหมดระดับรายบุคคลเพื่อแยกความรับผิดชอบจากประเภทการจ้างงาน และไม่กระทบข้อมูลเวร/เวลาทำงานย้อนหลัง',
@@ -1079,12 +1394,35 @@ workPoliciesRouter.post(
         });
         return;
       }
+      const expectedPreviewDigest =
+        typeof req.body?.previewDigest === 'string' && req.body.previewDigest.trim()
+          ? req.body.previewDigest.trim()
+          : null;
 
       const txOutcome = await dbTransaction(async (tx: DbTransactionContext) => {
         const plan = await evaluateLegacyTransitionPlan(tx.query, rawItems);
         const invalid = plan.find((p) => Boolean(p.validationError));
         if (invalid) {
-          return { ok: false as const, error: invalid.validationError!, plan };
+          return { status: 'VALIDATION_ERROR' as const, error: invalid.validationError!, plan };
+        }
+
+        const closedConflictSet = new Set<string>();
+        for (const group of plan) {
+          const closedCheck = await findOverlappingClosedPeriodsForRange(group.effectiveFrom, null, tx);
+          for (const ym of closedCheck.overlapping) closedConflictSet.add(ym);
+        }
+        if (closedConflictSet.size > 0) {
+          return {
+            status: 'PERIOD_CLOSED' as const,
+            closedPeriods: Array.from(closedConflictSet).sort(),
+          };
+        }
+
+        if (expectedPreviewDigest) {
+          const currentDigest = computeLegacyTransitionPreviewDigest(plan);
+          if (currentDigest !== expectedPreviewDigest) {
+            return { status: 'STALE_PREVIEW' as const };
+          }
         }
 
         let createdCount = 0;
@@ -1132,10 +1470,27 @@ workPoliciesRouter.post(
             createdCount++;
           }
         }
-        return { ok: true as const, createdCount, plan };
+        return { status: 'OK' as const, createdCount, plan };
       });
 
-      if (!txOutcome.ok) {
+      if (txOutcome.status === 'PERIOD_CLOSED') {
+        res.status(409).json({
+          error: 'PERIOD_CLOSED',
+          message: `ไม่สามารถแปลงนโยบายที่มีผลทับซ้อนงวดเดือนที่ปิดรอบบัญชีแล้วได้ (${txOutcome.closedPeriods.join(', ')})`,
+          closedPeriods: txOutcome.closedPeriods,
+          requestId: req.requestId,
+        });
+        return;
+      }
+      if (txOutcome.status === 'STALE_PREVIEW') {
+        res.status(409).json({
+          error: 'STALE_PREVIEW',
+          message: 'ข้อมูลบุคลากรหรือนโยบายมีการเปลี่ยนแปลงหลังจากพรีวิว กรุณาพรีวิวใหม่อีกครั้ง',
+          requestId: req.requestId,
+        });
+        return;
+      }
+      if (txOutcome.status !== 'OK') {
         res.status(400).json({
           error: 'VALIDATION_ERROR',
           message: txOutcome.error,

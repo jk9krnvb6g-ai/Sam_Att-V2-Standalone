@@ -263,6 +263,7 @@ export function HospitalHolidaysTab({
       conflictCount: number;
       invalidCount: number;
     };
+    previewDigest?: string;
     items: NormalizedDiffItem[];
   } | null>(null);
   const [selectedBatchItemIds, setSelectedBatchItemIds] = useState<number[]>([]);
@@ -281,8 +282,8 @@ export function HospitalHolidaysTab({
   ]);
   const [syncIsEnabled, setSyncIsEnabled] = useState(false);
   const [syncFrequency, setSyncFrequency] = useState<'MANUAL' | 'WEEKLY' | 'MONTHLY'>('MANUAL');
-  const [syncSourceName, setSyncSourceName] = useState('ข้อมูลเปิดภาครัฐ / สำนักเลขาธิการคณะรัฐมนตรี');
-  const [syncSourceUrl, setSyncSourceUrl] = useState('https://data.go.th');
+  const [syncSourceName, setSyncSourceName] = useState('แหล่งข้อมูลวันหยุดราชการ (ยังไม่ได้ตั้งค่า Endpoint)');
+  const [syncSourceUrl, setSyncSourceUrl] = useState('');
   const [syncTargetYearCe, setSyncTargetYearCe] = useState(initialBkk.currentYear);
   const [syncLastInfo, setSyncLastInfo] = useState<{
     lastRunAt?: string | null;
@@ -347,7 +348,7 @@ export function HospitalHolidaysTab({
             : 'MANUAL') as 'MANUAL' | 'WEEKLY' | 'MONTHLY'
         );
         if (s.source_name) setSyncSourceName(String(s.source_name));
-        if (s.official_source_url) setSyncSourceUrl(String(s.official_source_url));
+        setSyncSourceUrl(s.official_source_url ? String(s.official_source_url) : '');
         setSyncLastInfo({
           lastRunAt: s.last_run_at,
           lastStatus: s.last_status,
@@ -604,6 +605,7 @@ export function HospitalHolidaysTab({
     announcementRef?: string | null;
     publishedDate?: string | null;
     retrievedDate?: string | null;
+    previewDigest?: string;
     summary: any;
     items: any[];
   }) {
@@ -616,6 +618,7 @@ export function HospitalHolidaysTab({
       announcementRef: payload.announcementRef ?? null,
       publishedDate: payload.publishedDate ?? null,
       retrievedDate: payload.retrievedDate ?? null,
+      previewDigest: payload.previewDigest,
       summary: {
         total: Number(payload.summary?.total ?? normalizedItems.length),
         newCount: Number(payload.summary?.newCount ?? 0),
@@ -726,7 +729,10 @@ export function HospitalHolidaysTab({
     try {
       const res = await apiRequest(`/holidays/import/${activeBatch.batchId}/approve`, {
         method: 'POST',
-        body: JSON.stringify({ itemIds: idsToApprove }),
+        body: JSON.stringify({
+          itemIds: idsToApprove,
+          ...(activeBatch.previewDigest ? { previewDigest: activeBatch.previewDigest } : {}),
+        }),
       });
       toast.showSuccess('อนุมัติและนำเข้าวันหยุดสำเร็จ', res.message);
       await Promise.all([
@@ -810,6 +816,17 @@ export function HospitalHolidaysTab({
   }
 
   async function handleRunSyncNow() {
+    if (!syncSourceUrl.trim()) {
+      setSyncNotice({
+        tone: 'warning',
+        title: 'ยังไม่ได้ตั้งค่า Endpoint ข้อมูลวันหยุดราชการ (SOURCE_NOT_CONFIGURED)',
+        message:
+          'ระบบยังไม่ได้กำหนด URL ไฟล์ข้อมูล JSON/CSV จากโดเมนราชการ — แนะนำให้นำเข้าผ่านไฟล์ Excel (.xlsx) หรือ CSV ที่มีเลขอ้างอิงประกาศและตรวจสอบ Diff ก่อนอนุมัติ',
+        honestLimitation: true,
+      });
+      return;
+    }
+
     setRunningSyncNow(true);
     setSyncNotice(null);
     try {
@@ -834,12 +851,18 @@ export function HospitalHolidaysTab({
     } catch (err) {
       if (err instanceof ApiClientError) {
         const isLimitation =
-          err.code === 'HONEST_UPSTREAM_LIMITATION' || err.status === 422;
+          err.code === 'HONEST_UPSTREAM_LIMITATION' ||
+          err.code === 'INVALID_HOMEPAGE_ENDPOINT' ||
+          err.code === 'SOURCE_NOT_CONFIGURED' ||
+          err.status === 422;
         setSyncNotice({
           tone: isLimitation ? 'warning' : 'danger',
-          title: isLimitation
-            ? 'แหล่งข้อมูลต้นทางยังไม่ส่งข้อมูลรูปแบบเครื่องอ่านได้โดยตรง (Honest Limitation)'
-            : 'ไม่สามารถซิงค์ข้อมูลจาก URL ดังกล่าวได้',
+          title:
+            err.code === 'INVALID_HOMEPAGE_ENDPOINT'
+              ? 'URL ที่ระบุเป็นเพียงหน้าแรกของเว็บไซต์ (ยังไม่ใช่ Endpoint ข้อมูล JSON/CSV)'
+              : isLimitation
+                ? 'แหล่งข้อมูลต้นทางยังไม่ส่งข้อมูลรูปแบบเครื่องอ่านได้โดยตรง (Honest Limitation)'
+                : 'ไม่สามารถซิงค์ข้อมูลจาก URL ดังกล่าวได้',
           message: err.message,
           honestLimitation: isLimitation,
         });
@@ -1780,13 +1803,13 @@ export function HospitalHolidaysTab({
 
                 <div className="sm:col-span-2">
                   <label className="block text-[12.5px] font-semibold text-[#292638] mb-1">
-                    Official HTTPS URL (JSON / CSV / iCal .ics จากโดเมนที่อนุญาต)
+                    Official HTTPS Endpoint URL (เฉพาะ URL ไฟล์ JSON / CSV โดยตรง จากโดเมนที่อนุญาต)
                   </label>
                   <input
                     type="url"
                     value={syncSourceUrl}
                     onChange={(e) => setSyncSourceUrl(e.target.value)}
-                    placeholder="https://data.go.th/..."
+                    placeholder="https://data.go.th/dataset/.../holidays.json (ยังไม่ตั้งค่าค่าเริ่มต้น)"
                     className="ent-input w-full font-mono text-[12.5px]"
                   />
                 </div>
