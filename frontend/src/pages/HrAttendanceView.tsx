@@ -418,6 +418,7 @@ export function HrAttendanceView({
         `บันทึกหมายเหตุสำหรับ ${selectedRow.full_name} โดยไม่แก้ไขข้อมูลสแกนต้นฉบับ`
       );
       await loadData();
+      window.dispatchEvent(new CustomEvent('sam-att:attendance-updated'));
     } catch (err) {
       const msg =
         err instanceof ApiClientError
@@ -449,6 +450,7 @@ export function HrAttendanceView({
       setSelectedRow(null);
       toast.showSuccess('รับรองผลการตรวจสอบแล้ว', `ยืนยันผลการลงเวลาของ ${targetName} เรียบร้อย`);
       await loadData();
+      window.dispatchEvent(new CustomEvent('sam-att:attendance-updated'));
     } catch (err) {
       const msg =
         err instanceof ApiClientError
@@ -490,6 +492,7 @@ export function HrAttendanceView({
         `${targetName} (${leaveStartTime}–${leaveEndTime} น.) โดยไม่แก้ไขแม่แบบกะ`
       );
       await loadData();
+      window.dispatchEvent(new CustomEvent('sam-att:attendance-updated'));
     } catch (err) {
       const msg =
         err instanceof ApiClientError
@@ -548,6 +551,7 @@ export function HrAttendanceView({
         `ประมวลผล ${res.totalProcessed} เวร (อัปเดต ${res.updatedCount}, เพิ่มใหม่ ${res.insertedCount})`
       );
       await loadData();
+      window.dispatchEvent(new CustomEvent('sam-att:attendance-updated'));
     } catch (err) {
       const msg =
         err instanceof ApiClientError
@@ -667,6 +671,7 @@ export function HrAttendanceView({
         res.failedCount > 0 ? `ไม่ผ่าน ${res.failedCount} รายการ` : undefined
       );
       await loadData();
+      window.dispatchEvent(new CustomEvent('sam-att:attendance-updated'));
     } catch (err) {
       const msg =
         err instanceof ApiClientError

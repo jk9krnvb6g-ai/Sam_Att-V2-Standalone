@@ -2,6 +2,26 @@
 
 ---
 
+## [v2.1.12 — HOTFIX #21 — HR WORK CENTER COUNT & FILTER CONSISTENCY] — 2026-12-03
+
+### 1. Root Cause Analysis (UAT Issue: Tab Badges vs Table Totals Mismatch)
+- **`backend/src/modules/hr/workCenter.ts`:**
+  - คำสั่ง SQL `rangeQueueRows` ใช้ `LIMIT 300` ทำให้ข้อมูลเกิน 300 รายการในเดือนถูกตัดทิ้งตั้งแต่ระดับฐานข้อมูล
+  - ระบบคำนวณ `bucketCounts` (`URGENT`, `TODAY`, `PENDING`, `COMPLETED`) จากผล `300` รายการ (เช่น `165 + 100 + 35 + 0 = 300`) แต่ตัด `queueItems` ที่ส่งให้ Frontend ด้วย `.slice(0, 200)` (`108` เร่งด่วน + `92` วันนี้ = `200`) ส่งผลให้รายการ `PENDING` (`รอ HR ตรวจ`) ทั้งหมด `35` รายการซึ่งอยู่หลังลำดับที่ 200 ถูกตัดทิ้ง จนตารางแสดง `0` รายการแม้แท็บแสดง `35`
+  - ใช้ `INNER JOIN personnel` ซึ่งอาจทำให้รายการลงเวลาตกหล่นหากไม่มีแถวบุคลากรคู่กัน
+- **`frontend/src/pages/HrWorkCenterView.tsx`:**
+  - แท็บ `ทั้งหมด` ใช้ `queueItems.length` (`200`) แทนจำนวนทั้งหมดจริงก่อนแบ่งหน้า และทำการกรอง/แบ่งหน้าซ้ำจากชุดข้อมูลที่ถูกตัดตอนมาแล้ว
+
+### 2. Single Source of Truth Fix (Backend & Frontend)
+- **`backend/src/modules/hr/workCenter.ts`:**
+  - ยกเลิก `LIMIT 300` และ `queueItems.slice(0, 200)` ทั้งหมด และเปลี่ยนเป็น `LEFT JOIN personnel` พร้อม `COALESCE` เพื่อไม่ให้ข้อมูลลงเวลาหาย
+  - แยกฟังก์ชัน Single Source of Truth: `classifyWorkCenterQueueItem`, `computeWorkCenterBucketCounts`, `matchesWorkCenterSearch` และ `filterAndPaginateWorkCenterQueue` ใช้กฎจำแนกเดิมเดียวกันทั้งการนับ Badge และตาราง
+  - รองรับ Query Params `tab`, `search`, `page`, `pageSize` (`10`, `50`, `100`, `ALL`) โดยคำนวณ `bucketCounts`, `filteredBucketCounts` และ `totalItems` **ก่อน** การตัดหน้า (`Pagination`) เสมอ
+- **`frontend/src/pages/HrWorkCenterView.tsx` & `frontend/src/pages/HrAttendanceView.tsx`:**
+  - ผูกแท็บทั้ง 5 (`เร่งด่วน`, `วันนี้`, `รอ HR ตรวจ`, `เสร็จสิ้นแล้ว`, `ทั้งหมด`) และ `TablePaginationBar` เข้ากับ `bucketCounts` และ `totalItems` จาก Backend โดยตรง รองรับขนาดหน้า `10`, `50`, `100` และ `ทั้งหมด` พร้อมแสดงจำนวนผลลัพธ์เมื่อค้นหาอย่างชัดเจน และรีเฟรชอัตโนมัติผ่าน Event `sam-att:attendance-updated` เมื่อ HR ดำเนินการสำเร็จ
+
+---
+
 ## [v2.1.11 — HOTFIX #20 — CI-ONLY TEST CONTRACT & PRODUCTION STAGING ISOLATION] — 2026-12-03
 
 ### 1. Confirmed Failure Root Cause (CI Run `47079593236`)

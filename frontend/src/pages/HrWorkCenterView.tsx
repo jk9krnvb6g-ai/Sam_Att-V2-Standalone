@@ -4,7 +4,7 @@
  * ไฟล์: frontend/src/pages/HrWorkCenterView.tsx
  * ============================================================================
  */
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   RefreshCw,
   ArrowRight,
@@ -14,6 +14,7 @@ import {
   ShieldCheck,
   Radio,
   Search,
+  X,
 } from 'lucide-react';
 import { apiRequest, ApiClientError, type UserRole } from '../services/api.ts';
 import { AttendanceStatusText, ErrorBanner, ReviewStatusLabel } from '../components/StatusText.tsx';
@@ -36,7 +37,37 @@ import {
   getCurrentBangkokDateParts,
 } from '../utils/thaiFormat.ts';
 
-type QueueBucketTab = 'URGENT' | 'TODAY' | 'PENDING' | 'COMPLETED' | 'ALL';
+export type QueueBucketTab = 'URGENT' | 'TODAY' | 'PENDING' | 'COMPLETED' | 'ALL';
+
+export interface WorkCenterBucketCounts {
+  URGENT: number;
+  TODAY: number;
+  PENDING: number;
+  COMPLETED: number;
+  ALL: number;
+}
+
+export const QUEUE_TAB_LABELS: Record<QueueBucketTab, string> = {
+  URGENT: 'เร่งด่วน',
+  TODAY: 'วันนี้',
+  PENDING: 'รอ HR ตรวจ',
+  COMPLETED: 'เสร็จสิ้นแล้ว',
+  ALL: 'ทั้งหมด',
+};
+
+export function buildWorkCenterTabItems(bucketCounts: WorkCenterBucketCounts): Array<{
+  key: QueueBucketTab;
+  label: string;
+  count: number;
+}> {
+  return [
+    { key: 'URGENT', label: QUEUE_TAB_LABELS.URGENT, count: bucketCounts.URGENT ?? 0 },
+    { key: 'TODAY', label: QUEUE_TAB_LABELS.TODAY, count: bucketCounts.TODAY ?? 0 },
+    { key: 'PENDING', label: QUEUE_TAB_LABELS.PENDING, count: bucketCounts.PENDING ?? 0 },
+    { key: 'COMPLETED', label: QUEUE_TAB_LABELS.COMPLETED, count: bucketCounts.COMPLETED ?? 0 },
+    { key: 'ALL', label: QUEUE_TAB_LABELS.ALL, count: bucketCounts.ALL ?? 0 },
+  ];
+}
 
 interface FilterPreset {
   id: string;
@@ -62,6 +93,7 @@ export function HrWorkCenterView({
   const [department, setDepartment] = useState('');
   const [activeTab, setActiveTab] = useState<QueueBucketTab>('URGENT');
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
 
   const [departments, setDepartments] = useState<string[]>([]);
   const [presets, setPresets] = useState<FilterPreset[]>(() => {
@@ -80,6 +112,21 @@ export function HrWorkCenterView({
 
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<PageSizeOption>(10);
+
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const requestSeqRef = useRef(0);
+
+  useEffect(() => {
+    const trimmed = search.trim();
+    if (!trimmed) {
+      setDebouncedSearch('');
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(trimmed);
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [search]);
 
   useEffect(() => {
     let cancelled = false;
@@ -101,6 +148,11 @@ export function HrWorkCenterView({
   }, []);
 
   const loadOverview = useCallback(async () => {
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const reqSeq = ++requestSeqRef.current;
+
     setLoading(true);
     setError(null);
     try {
@@ -108,23 +160,62 @@ export function HrWorkCenterView({
         date: targetDate,
         dateFrom,
         dateTo,
+        tab: activeTab,
+        page: String(page),
+        pageSize: String(pageSize),
         ...(department ? { department } : {}),
+        ...(debouncedSearch ? { search: debouncedSearch } : {}),
       });
-      const res = await apiRequest(`/hr-work-center/overview?${qs.toString()}`);
+      const res = await apiRequest(`/hr-work-center/overview?${qs.toString()}`, {
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted || reqSeq !== requestSeqRef.current) return;
       setData(res);
+      if (typeof res?.page === 'number' && res.page !== page) {
+        setPage(res.page);
+      }
     } catch (err) {
+      if (
+        controller.signal.aborted ||
+        (err instanceof Error && err.name === 'AbortError') ||
+        reqSeq !== requestSeqRef.current
+      ) {
+        return;
+      }
       if (err instanceof ApiClientError) {
         setError({ code: err.code, message: err.message });
       } else {
         setError({ message: 'ไม่สามารถโหลดข้อมูลศูนย์ปฏิบัติการ HR ได้' });
       }
     } finally {
-      setLoading(false);
+      if (reqSeq === requestSeqRef.current && !controller.signal.aborted) {
+        setLoading(false);
+      }
     }
-  }, [targetDate, dateFrom, dateTo, department]);
+  }, [targetDate, dateFrom, dateTo, department, activeTab, debouncedSearch, page, pageSize]);
 
   useEffect(() => {
-    loadOverview();
+    void loadOverview();
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, [loadOverview]);
+
+  useEffect(() => {
+    const handleRefreshEvent = () => {
+      void loadOverview();
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void loadOverview();
+      }
+    };
+    window.addEventListener('sam-att:attendance-updated', handleRefreshEvent);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('sam-att:attendance-updated', handleRefreshEvent);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
   }, [loadOverview]);
 
   function handleSavePreset() {
@@ -154,27 +245,22 @@ export function HrWorkCenterView({
   }
 
   const overview = data?.overview;
-  const bucketCounts = data?.bucketCounts || { URGENT: 0, TODAY: 0, PENDING: 0, COMPLETED: 0 };
-  const queueItems: any[] = data?.queueItems || [];
-
-  const filteredQueue = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return queueItems.filter((item) => {
-      if (activeTab !== 'ALL' && item.priorityBucket !== activeTab) return false;
-      if (q) {
-        return (
-          String(item.fullName || '').toLowerCase().includes(q) ||
-          String(item.personId || '').toLowerCase().includes(q) ||
-          String(item.departmentName || '').toLowerCase().includes(q) ||
-          String(item.reasonThai || '').toLowerCase().includes(q)
-        );
-      }
-      return true;
-    });
-  }, [queueItems, activeTab, search]);
-
-  const numericSize = pageSize === 'ALL' ? Math.max(1, filteredQueue.length) : pageSize;
-  const pagedQueue = filteredQueue.slice((page - 1) * numericSize, page * numericSize);
+  const bucketCounts: WorkCenterBucketCounts = data?.bucketCounts || {
+    URGENT: 0,
+    TODAY: 0,
+    PENDING: 0,
+    COMPLETED: 0,
+    ALL: 0,
+  };
+  const filteredBucketCounts: WorkCenterBucketCounts = data?.filteredBucketCounts || bucketCounts;
+  const pagedQueue: any[] = data?.queueItems || [];
+  const totalItems: number =
+    typeof data?.totalItems === 'number' ? data.totalItems : pagedQueue.length;
+  const serverPage: number = typeof data?.page === 'number' ? data.page : page;
+  const activeTabLabel = QUEUE_TAB_LABELS[activeTab];
+  const activeSearchTerm = debouncedSearch.trim();
+  const activeTabUnfilteredTotal = bucketCounts[activeTab] ?? 0;
+  const tabItems = buildWorkCenterTabItems(bucketCounts);
 
   return (
     <div className="space-y-6">
@@ -421,15 +507,7 @@ export function HrWorkCenterView({
       <div className="space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="ent-tab-bar" role="tablist" aria-label="จัดลำดับความสำคัญคิวงาน HR">
-            {(
-              [
-                { key: 'URGENT', label: 'เร่งด่วน', count: bucketCounts.URGENT },
-                { key: 'TODAY', label: 'วันนี้', count: bucketCounts.TODAY },
-                { key: 'PENDING', label: 'รอ HR ตรวจ', count: bucketCounts.PENDING },
-                { key: 'COMPLETED', label: 'เสร็จสิ้นแล้ว', count: bucketCounts.COMPLETED },
-                { key: 'ALL', label: 'ทั้งหมด', count: queueItems.length },
-              ] as Array<{ key: QueueBucketTab; label: string; count: number }>
-            ).map((t) => (
+            {tabItems.map((t) => (
               <button
                 key={t.key}
                 type="button"
@@ -458,17 +536,55 @@ export function HrWorkCenterView({
                 setPage(1);
               }}
               placeholder="ค้นหาชื่อ รหัส หรือสาเหตุ..."
-              className="ent-input ent-input-with-icon pr-4 w-full"
+              className="ent-input ent-input-with-icon pr-9 w-full"
             />
+            {search && (
+              <button
+                type="button"
+                aria-label="ล้างคำค้นหา"
+                onClick={() => {
+                  setSearch('');
+                  setDebouncedSearch('');
+                  setPage(1);
+                }}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#777287] hover:text-[#292638] p-0.5 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
           </div>
         </div>
 
         <div className="ent-table-wrapper">
-          <div className="px-5 py-4 border-b border-[#E8E4EF] bg-white">
+          <div className="px-5 py-4 border-b border-[#E8E4EF] bg-white space-y-2">
             <SectionHeader
-              title={`คิวงานที่ต้องดำเนินการ (${filteredQueue.length} รายการ)`}
+              title={
+                activeSearchTerm
+                  ? `ผลการค้นหา "${activeSearchTerm}" — ${activeTabLabel} (${totalItems} รายการ จากทั้งหมด ${activeTabUnfilteredTotal} รายการในแท็บนี้)`
+                  : `คิวงานที่ต้องดำเนินการ — ${activeTabLabel} (${totalItems} รายการ)`
+              }
               subtitle="กดปุ่มทางขวาเพื่อเปิดหน้าตรวจสอบหรือบันทึกหมายเหตุสำหรับรายการนั้นได้ทันที"
             />
+            {activeSearchTerm && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#F8F7FC] border border-[#E8E4EF] px-3 py-2 text-[12.5px] text-[#4E3978]">
+                <span className="font-mono tabular-nums">
+                  พบตรงคำค้นหาทุกแท็บรวม {filteredBucketCounts.ALL} รายการ (เร่งด่วน{' '}
+                  {filteredBucketCounts.URGENT} · วันนี้ {filteredBucketCounts.TODAY} · รอ HR ตรวจ{' '}
+                  {filteredBucketCounts.PENDING} · เสร็จสิ้น {filteredBucketCounts.COMPLETED})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearch('');
+                    setDebouncedSearch('');
+                    setPage(1);
+                  }}
+                  className="text-[12px] font-semibold text-[#8066B5] hover:underline cursor-pointer"
+                >
+                  ล้างคำค้นหา
+                </button>
+              </div>
+            )}
           </div>
 
           {loading ? (
@@ -491,7 +607,11 @@ export function HrWorkCenterView({
                   {pagedQueue.length === 0 ? (
                     <TableEmptyState
                       colSpan={7}
-                      title="ไม่มีรายการคิวงานในหมวดหมู่นี้"
+                      title={
+                        activeSearchTerm
+                          ? `ไม่พบรายการในหมวด "${activeTabLabel}" ที่ตรงกับ "${activeSearchTerm}"`
+                          : `ไม่มีรายการคิวงานในหมวด "${activeTabLabel}"`
+                      }
                     />
                   ) : (
                     pagedQueue.map((item) => (
@@ -534,11 +654,14 @@ export function HrWorkCenterView({
           )}
 
           <TablePaginationBar
-            currentPage={page}
+            currentPage={serverPage}
             pageSize={pageSize}
-            totalItems={filteredQueue.length}
+            totalItems={totalItems}
             onPageChange={setPage}
-            onPageSizeChange={setPageSize}
+            onPageSizeChange={(size) => {
+              setPageSize(size);
+              setPage(1);
+            }}
           />
         </div>
       </div>

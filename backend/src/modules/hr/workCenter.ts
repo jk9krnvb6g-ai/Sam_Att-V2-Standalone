@@ -10,6 +10,236 @@ import { normalizeWorkDateString } from '../shifts/routes.ts';
 export const hrWorkCenterRouter = Router();
 
 export type WorkQueueBucket = 'URGENT' | 'TODAY' | 'PENDING' | 'COMPLETED';
+export type WorkQueueTab = WorkQueueBucket | 'ALL';
+
+export interface WorkCenterBucketCounts {
+  URGENT: number;
+  TODAY: number;
+  PENDING: number;
+  COMPLETED: number;
+  ALL: number;
+}
+
+export interface WorkCenterQueueRowInput {
+  id: number;
+  person_id: string;
+  full_name: string | null;
+  department_name: string | null;
+  work_date: string | Date;
+  shift_code: string | null;
+  shift_name: string | null;
+  status: string;
+  attendance_status: string | null;
+  is_late: number;
+  late_minutes: number;
+  early_checkout_indicator: number;
+  review_status: string | null;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  late_scan_review_required: number | null;
+}
+
+export interface WorkQueueItem {
+  attendanceId: number | null;
+  personId: string | null;
+  fullName: string;
+  departmentName: string;
+  workDate: string;
+  shiftCode: string | null;
+  status: string;
+  reviewStatus: string;
+  lateMinutes: number;
+  priorityBucket: WorkQueueBucket;
+  reasonThai: string;
+  targetView: string;
+}
+
+/**
+ * Single Source of Truth สำหรับการจำแนกรายการคิวงาน HR ตามกฎธุรกิจ
+ * (ใช้ร่วมกันทั้งการนับจำนวนบนแท็บและการแสดงผลในตาราง)
+ */
+export function classifyWorkCenterQueueItem(
+  r: WorkCenterQueueRowInput,
+  targetDate: string
+): WorkQueueItem {
+  const workDate = normalizeWorkDateString(r.work_date);
+  const st = String(r.status || '').toUpperCase();
+  const rev = String(r.review_status || 'PENDING').toUpperCase();
+  const isResolved = rev === 'REVIEWED' || rev === 'VERIFIED_APPROVED';
+  const isAbnormal =
+    ['NO_SCAN', 'MISSING_CHECKIN', 'MISSING_CHECKOUT', 'PENDING_MAPPING'].includes(st) ||
+    Number(r.late_scan_review_required || 0) === 1 ||
+    rev === 'NEEDS_RE_REVIEW';
+  const isLateOrEarly =
+    Number(r.is_late) === 1 || st === 'LATE' || Number(r.early_checkout_indicator) === 1;
+
+  let bucket: WorkQueueBucket;
+  let reasonThai = 'บันทึกเวลาปฏิบัติงานครบถ้วน';
+  let targetView = 'hrAttendance';
+
+  if (isResolved) {
+    bucket = 'COMPLETED';
+    reasonThai = `HR ตรวจสอบแล้ว (${rev})`;
+  } else if (isAbnormal) {
+    bucket = 'URGENT';
+    targetView = 'attendanceReview';
+    if (Number(r.late_scan_review_required || 0) === 1) {
+      reasonThai = 'พบสแกนเข้ามาภายหลังในงวดที่ปิดรอบแล้ว รอ HR พิจารณา';
+    } else if (rev === 'NEEDS_RE_REVIEW') {
+      reasonThai = 'ผลจับคู่เวลาเปลี่ยนแปลงหลังเคยตรวจสอบ รอตรวจซ้ำ';
+    } else if (st === 'NO_SCAN') {
+      reasonThai = 'ไม่มีข้อมูลสแกนเข้า-ออกงาน';
+    } else if (st === 'MISSING_CHECKIN') {
+      reasonThai = 'ขาดสแกนเข้างาน';
+    } else if (st === 'MISSING_CHECKOUT') {
+      reasonThai = 'ขาดสแกนออกงาน';
+    } else {
+      reasonThai = 'รอผูกรหัสบุคลากรกับข้อมูลสแกน';
+    }
+  } else if (workDate === targetDate) {
+    bucket = 'TODAY';
+    reasonThai =
+      Number(r.is_late) === 1
+        ? `มาสาย ${Number(r.late_minutes || 0)} นาที (วันนี้)`
+        : `สถานะวันนี้: ${st}`;
+    targetView = isLateOrEarly ? 'attendanceReview' : 'hrAttendance';
+  } else if (isLateOrEarly || rev === 'PENDING' || rev === 'PENDING_REVIEW') {
+    bucket = 'PENDING';
+    reasonThai =
+      Number(r.is_late) === 1
+        ? `มาสาย ${Number(r.late_minutes || 0)} นาที รอ HR ยืนยัน`
+        : Number(r.early_checkout_indicator) === 1
+          ? 'ออกก่อนเวลากะ รอ HR ตรวจสอบ'
+          : 'รอ HR ตรวจสอบรายการ';
+    targetView = 'attendanceReview';
+  } else {
+    bucket = 'COMPLETED';
+  }
+
+  return {
+    attendanceId: Number(r.id),
+    personId: r.person_id,
+    fullName: String(r.full_name || r.person_id || '-'),
+    departmentName: String(r.department_name || 'ไม่ระบุหน่วยงาน'),
+    workDate,
+    shiftCode: r.shift_code,
+    status: st,
+    reviewStatus: rev,
+    lateMinutes: Number(r.late_minutes || 0),
+    priorityBucket: bucket,
+    reasonThai,
+    targetView,
+  };
+}
+
+export function computeWorkCenterBucketCounts(
+  items: readonly WorkQueueItem[]
+): WorkCenterBucketCounts {
+  const counts: WorkCenterBucketCounts = {
+    URGENT: 0,
+    TODAY: 0,
+    PENDING: 0,
+    COMPLETED: 0,
+    ALL: items.length,
+  };
+  for (const item of items) {
+    counts[item.priorityBucket] += 1;
+  }
+  return counts;
+}
+
+export function matchesWorkCenterSearch(item: WorkQueueItem, search: string): boolean {
+  const q = String(search || '').trim().toLowerCase();
+  if (!q) return true;
+  return (
+    String(item.fullName || '').toLowerCase().includes(q) ||
+    String(item.personId || '').toLowerCase().includes(q) ||
+    String(item.departmentName || '').toLowerCase().includes(q) ||
+    String(item.reasonThai || '').toLowerCase().includes(q) ||
+    String(item.shiftCode || '').toLowerCase().includes(q) ||
+    String(item.status || '').toLowerCase().includes(q) ||
+    String(item.reviewStatus || '').toLowerCase().includes(q)
+  );
+}
+
+export function resolveWorkCenterTab(raw: unknown): WorkQueueTab {
+  const normalized = String(raw || 'ALL').trim().toUpperCase();
+  if (
+    normalized === 'URGENT' ||
+    normalized === 'TODAY' ||
+    normalized === 'PENDING' ||
+    normalized === 'COMPLETED' ||
+    normalized === 'ALL'
+  ) {
+    return normalized;
+  }
+  return 'ALL';
+}
+
+export function resolveWorkCenterPageSize(raw: unknown): number | 'ALL' {
+  const str = String(raw ?? '').trim().toUpperCase();
+  if (!str || str === 'ALL') return 'ALL';
+  const parsed = Number.parseInt(str, 10);
+  if (!Number.isFinite(parsed) || parsed <= 0) return 'ALL';
+  return Math.min(1000, Math.max(1, parsed));
+}
+
+export function filterAndPaginateWorkCenterQueue(params: {
+  allItems: readonly WorkQueueItem[];
+  tab: WorkQueueTab;
+  search?: string;
+  page?: number;
+  pageSize?: number | 'ALL';
+}): {
+  bucketCounts: WorkCenterBucketCounts;
+  filteredBucketCounts: WorkCenterBucketCounts;
+  totalItems: number;
+  page: number;
+  pageSize: number | 'ALL';
+  totalPages: number;
+  items: WorkQueueItem[];
+} {
+  const bucketCounts = computeWorkCenterBucketCounts(params.allItems);
+  const trimmedSearch = String(params.search || '').trim();
+  const searchMatched = trimmedSearch
+    ? params.allItems.filter((item) => matchesWorkCenterSearch(item, trimmedSearch))
+    : [...params.allItems];
+  const filteredBucketCounts = computeWorkCenterBucketCounts(searchMatched);
+  const tabFiltered =
+    params.tab === 'ALL'
+      ? searchMatched
+      : searchMatched.filter((item) => item.priorityBucket === params.tab);
+
+  const totalItems = tabFiltered.length;
+  const pageSize = params.pageSize ?? 'ALL';
+
+  if (pageSize === 'ALL') {
+    return {
+      bucketCounts,
+      filteredBucketCounts,
+      totalItems,
+      page: 1,
+      pageSize: 'ALL',
+      totalPages: 1,
+      items: [...tabFiltered],
+    };
+  }
+
+  const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+  const requestedPage = Number.isFinite(params.page) && (params.page ?? 0) > 0 ? Math.floor(params.page!) : 1;
+  const safePage = Math.min(Math.max(1, requestedPage), totalPages);
+  const start = (safePage - 1) * pageSize;
+
+  return {
+    bucketCounts,
+    filteredBucketCounts,
+    totalItems,
+    page: safePage,
+    pageSize,
+    totalPages,
+    items: tabFiltered.slice(start, start + pageSize),
+  };
+}
 
 // GET /hr-work-center/overview — ศูนย์ปฏิบัติการ HR รายวัน (รวมสรุปวันนี้ + คิวงานจัดลำดับความสำคัญ)
 hrWorkCenterRouter.get(
@@ -20,16 +250,17 @@ hrWorkCenterRouter.get(
     try {
       const cfg = loadConfig();
       const bkk = getCurrentBangkokDateParts();
-      const targetDate = req.query.date
-        ? normalizeWorkDateString(req.query.date)
-        : bkk.todayYmd;
-      const dateFrom = req.query.dateFrom
-        ? normalizeWorkDateString(req.query.dateFrom)
-        : bkk.monthStartYmd;
-      const dateTo = req.query.dateTo
-        ? normalizeWorkDateString(req.query.dateTo)
-        : bkk.todayYmd;
+      const rawDate = String(req.query.date || '').trim();
+      const rawFrom = String(req.query.dateFrom || '').trim();
+      const rawTo = String(req.query.dateTo || '').trim();
+      const targetDate = rawDate ? normalizeWorkDateString(rawDate) : bkk.todayYmd;
+      const dateFrom = rawFrom ? normalizeWorkDateString(rawFrom) : bkk.monthStartYmd;
+      const dateTo = rawTo ? normalizeWorkDateString(rawTo) : bkk.todayYmd;
       const department = req.query.department ? String(req.query.department).trim() : '';
+      const activeTab = resolveWorkCenterTab(req.query.tab ?? req.query.bucket);
+      const search = String(req.query.search || '').trim();
+      const requestedPage = Number.parseInt(String(req.query.page || '1'), 10);
+      const pageSize = resolveWorkCenterPageSize(req.query.pageSize);
 
       const deptWhere = department ? ' AND p.department_name = ?' : '';
       const todayParams: unknown[] = department ? [targetDate, department] : [targetDate];
@@ -49,9 +280,9 @@ hrWorkCenterRouter.get(
         dbQuery<{
           id: number;
           person_id: string;
-          full_name: string;
-          department_name: string;
-          work_date: string;
+          full_name: string | null;
+          department_name: string | null;
+          work_date: string | Date;
           shift_code: string | null;
           shift_name: string | null;
           scheduled_start: string | null;
@@ -63,48 +294,36 @@ hrWorkCenterRouter.get(
           is_late: number;
           late_minutes: number;
           early_checkout_indicator: number;
-          review_status: string;
+          review_status: string | null;
           late_scan_review_required: number | null;
         }>(
-          `SELECT a.id, a.person_id, p.full_name, p.department_name, a.work_date,
+          `SELECT a.id, a.person_id,
+                  COALESCE(p.full_name, a.person_id) AS full_name,
+                  COALESCE(p.department_name, 'ไม่ระบุหน่วยงาน') AS department_name,
+                  a.work_date,
                   a.shift_code, a.shift_name, a.scheduled_start, a.scheduled_end,
                   a.check_in_time, a.check_out_time, a.status, a.attendance_status,
                   a.is_late, a.late_minutes, a.early_checkout_indicator, a.review_status,
                   COALESCE(a.late_scan_review_required, 0) AS late_scan_review_required
            FROM attendance a
-           INNER JOIN personnel p ON p.person_id = a.person_id
+           LEFT JOIN personnel p ON p.person_id = a.person_id
            WHERE a.work_date = ?${deptWhere}
-           ORDER BY a.scheduled_start ASC, p.full_name ASC`,
+           ORDER BY a.scheduled_start ASC, COALESCE(p.full_name, a.person_id) ASC`,
           todayParams
         ),
-        dbQuery<{
-          id: number;
-          person_id: string;
-          full_name: string;
-          department_name: string;
-          work_date: string;
-          shift_code: string | null;
-          shift_name: string | null;
-          status: string;
-          attendance_status: string | null;
-          is_late: number;
-          late_minutes: number;
-          early_checkout_indicator: number;
-          review_status: string;
-          reviewed_by: string | null;
-          reviewed_at: string | null;
-          late_scan_review_required: number | null;
-        }>(
-          `SELECT a.id, a.person_id, p.full_name, p.department_name, a.work_date,
+        dbQuery<WorkCenterQueueRowInput>(
+          `SELECT a.id, a.person_id,
+                  COALESCE(p.full_name, a.person_id) AS full_name,
+                  COALESCE(p.department_name, 'ไม่ระบุหน่วยงาน') AS department_name,
+                  a.work_date,
                   a.shift_code, a.shift_name, a.status, a.attendance_status,
                   a.is_late, a.late_minutes, a.early_checkout_indicator,
                   a.review_status, a.reviewed_by, a.reviewed_at,
                   COALESCE(a.late_scan_review_required, 0) AS late_scan_review_required
            FROM attendance a
-           INNER JOIN personnel p ON p.person_id = a.person_id
+           LEFT JOIN personnel p ON p.person_id = a.person_id
            WHERE a.work_date >= ? AND a.work_date <= ?${deptWhere}
-           ORDER BY a.work_date DESC, a.id DESC
-           LIMIT 300`,
+           ORDER BY a.work_date DESC, a.id DESC`,
           rangeParams
         ),
         dbQuery<{ cnt: number }>(
@@ -147,101 +366,35 @@ hrWorkCenterRouter.get(
         )
       ).length;
 
-      const queueItems: Array<{
-        attendanceId: number | null;
-        personId: string | null;
-        fullName: string;
-        departmentName: string;
-        workDate: string;
-        shiftCode: string | null;
-        status: string;
-        reviewStatus: string;
-        lateMinutes: number;
-        priorityBucket: WorkQueueBucket;
-        reasonThai: string;
-        targetView: string;
-      }> = [];
+      const allQueueItems = rangeQueueRows.map((row) =>
+        classifyWorkCenterQueueItem(row, targetDate)
+      );
 
-      for (const r of rangeQueueRows) {
-        const workDate = normalizeWorkDateString(r.work_date);
-        const st = String(r.status || '').toUpperCase();
-        const rev = String(r.review_status || 'PENDING').toUpperCase();
-        const isResolved = rev === 'REVIEWED' || rev === 'VERIFIED_APPROVED';
-        const isAbnormal =
-          ['NO_SCAN', 'MISSING_CHECKIN', 'MISSING_CHECKOUT', 'PENDING_MAPPING'].includes(st) ||
-          Number(r.late_scan_review_required || 0) === 1 ||
-          rev === 'NEEDS_RE_REVIEW';
-        const isLateOrEarly =
-          Number(r.is_late) === 1 || st === 'LATE' || Number(r.early_checkout_indicator) === 1;
+      const {
+        bucketCounts,
+        filteredBucketCounts,
+        totalItems,
+        page,
+        pageSize: resolvedPageSize,
+        totalPages,
+        items: pagedQueueItems,
+      } = filterAndPaginateWorkCenterQueue({
+        allItems: allQueueItems,
+        tab: activeTab,
+        search,
+        page: Number.isFinite(requestedPage) ? requestedPage : 1,
+        pageSize,
+      });
 
-        let bucket: WorkQueueBucket;
-        let reasonThai = 'บันทึกเวลาปฏิบัติงานครบถ้วน';
-        let targetView = 'hrAttendance';
-
-        if (isResolved) {
-          bucket = 'COMPLETED';
-          reasonThai = `HR ตรวจสอบแล้ว (${rev})`;
-        } else if (isAbnormal) {
-          bucket = 'URGENT';
-          targetView = 'attendanceReview';
-          if (Number(r.late_scan_review_required || 0) === 1) {
-            reasonThai = 'พบสแกนเข้ามาภายหลังในงวดที่ปิดรอบแล้ว รอ HR พิจารณา';
-          } else if (rev === 'NEEDS_RE_REVIEW') {
-            reasonThai = 'ผลจับคู่เวลาเปลี่ยนแปลงหลังเคยตรวจสอบ รอตรวจซ้ำ';
-          } else if (st === 'NO_SCAN') {
-            reasonThai = 'ไม่มีข้อมูลสแกนเข้า-ออกงาน';
-          } else if (st === 'MISSING_CHECKIN') {
-            reasonThai = 'ขาดสแกนเข้างาน';
-          } else if (st === 'MISSING_CHECKOUT') {
-            reasonThai = 'ขาดสแกนออกงาน';
-          } else {
-            reasonThai = 'รอผูกรหัสบุคลากรกับข้อมูลสแกน';
-          }
-        } else if (workDate === targetDate) {
-          bucket = 'TODAY';
-          reasonThai =
-            Number(r.is_late) === 1
-              ? `มาสาย ${Number(r.late_minutes || 0)} นาที (วันนี้)`
-              : `สถานะวันนี้: ${st}`;
-          targetView = isLateOrEarly ? 'attendanceReview' : 'hrAttendance';
-        } else if (isLateOrEarly || rev === 'PENDING' || rev === 'PENDING_REVIEW') {
-          bucket = 'PENDING';
-          reasonThai =
-            Number(r.is_late) === 1
-              ? `มาสาย ${Number(r.late_minutes || 0)} นาที รอ HR ยืนยัน`
-              : Number(r.early_checkout_indicator) === 1
-                ? 'ออกก่อนเวลากะ รอ HR ตรวจสอบ'
-                : 'รอ HR ตรวจสอบรายการ';
-          targetView = 'attendanceReview';
-        } else {
-          bucket = 'COMPLETED';
-        }
-
-        queueItems.push({
-          attendanceId: Number(r.id),
-          personId: r.person_id,
-          fullName: r.full_name,
-          departmentName: r.department_name,
-          workDate,
-          shiftCode: r.shift_code,
-          status: st,
-          reviewStatus: rev,
-          lateMinutes: Number(r.late_minutes || 0),
-          priorityBucket: bucket,
-          reasonThai,
-          targetView,
-        });
-      }
-
-      const pendingReviewCount = queueItems.filter(
-        (q) => q.priorityBucket === 'URGENT' || q.priorityBucket === 'PENDING'
-      ).length;
+      const pendingReviewCount = bucketCounts.URGENT + bucketCounts.PENDING;
 
       res.json({
         targetDate,
         dateFrom,
         dateTo,
         department: department || null,
+        activeTab,
+        search,
         overview: {
           scheduledToday,
           inProgress: inProgressCount,
@@ -265,15 +418,15 @@ hrWorkCenterRouter.get(
           modeLabelThai: cfg.hosofficePush.livePushEnabled
             ? 'เปิดส่งข้อมูลจริง'
             : 'โหมดตรวจสอบพรีวิวก่อนส่ง (ไม่เขียนทับ HOSOffice)',
-          approvedRecordsInRange: queueItems.filter((q) => q.priorityBucket === 'COMPLETED').length,
+          approvedRecordsInRange: bucketCounts.COMPLETED,
         },
-        bucketCounts: {
-          URGENT: queueItems.filter((q) => q.priorityBucket === 'URGENT').length,
-          TODAY: queueItems.filter((q) => q.priorityBucket === 'TODAY').length,
-          PENDING: queueItems.filter((q) => q.priorityBucket === 'PENDING').length,
-          COMPLETED: queueItems.filter((q) => q.priorityBucket === 'COMPLETED').length,
-        },
-        queueItems: queueItems.slice(0, 200),
+        bucketCounts,
+        filteredBucketCounts,
+        totalItems,
+        page,
+        pageSize: resolvedPageSize,
+        totalPages,
+        queueItems: pagedQueueItems,
         requestId: req.requestId,
       });
     } catch (err) {
