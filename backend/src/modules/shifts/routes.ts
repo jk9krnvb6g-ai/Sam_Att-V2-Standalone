@@ -40,9 +40,26 @@ import {
   holidayRowToPublicHolidayAdapter,
   loadHospitalHolidaysForRange,
   resolveHolidayForPersonDate,
+  type HospitalHolidayRow,
 } from '../holidays/service.ts';
+import {
+  buildPolicySourceSummary,
+  isValidGregorianYmd,
+  loadActiveWorkSchedulePolicies,
+  resolveEffectiveDailyScheduleUnified,
+  resolvePolicyDefaultShiftSpec,
+  resolverIsWorkDateInWorkdays,
+  resolveWorkPolicyHierarchy,
+  type ResolvedPolicySource,
+  type WorkScheduleMode,
+  type WorkSchedulePolicyRow,
+} from './resolver.ts';
+import { workPoliciesRouter } from './workPolicyService.ts';
+import { smartSchedulingRouter } from './smartScheduling.ts';
 
 export const shiftsRouter = Router();
+shiftsRouter.use(workPoliciesRouter);
+shiftsRouter.use(smartSchedulingRouter);
 
 export interface ShiftRow {
   id: number;
@@ -403,7 +420,9 @@ export type DailyScheduleOverrideState =
   | 'PERSONAL_HOLIDAY'
   | 'NON_WORKING_DAY'
   | 'RESTORED_DEFAULT'
-  | 'UNCONFIGURED_DEFAULT_RULE';
+  | 'UNCONFIGURED_DEFAULT_RULE'
+  | 'WAITING_SCHEDULE'
+  | 'WAITING_POLICY';
 
 export interface DailyOverrideRow {
   id?: number;
@@ -539,6 +558,7 @@ export function normalizePersonnelTypeCodeForDefaultShift(
 export function resolveEffectiveDailyScheduleForPersonDate(params: {
   person: {
     person_id: string;
+    department_name?: string | null;
     personnel_type_code?: string | null;
     personnel_type_name?: string | null;
   };
@@ -546,10 +566,18 @@ export function resolveEffectiveDailyScheduleForPersonDate(params: {
   activeAssignments: ExistingAssignmentRow[];
   dailyOverride: DailyOverrideRow | null | undefined;
   rulesByCode: Map<string, PersonnelTypeRuleRow>;
+  workPolicies?: readonly WorkSchedulePolicyRow[];
+  hospitalHolidays?: readonly HospitalHolidayRow[];
   publicHoliday?: PublicHolidayRow | null;
   personalHoliday?: { reason?: string | null; source?: 'OVERRIDE' | 'LEAVE' } | null;
+  isPeriodClosed?: boolean;
 }): {
   state: DailyScheduleOverrideState;
+  scheduleMode: WorkScheduleMode | 'UNCONFIGURED';
+  policySource: ResolvedPolicySource;
+  activePolicy: WorkSchedulePolicyRow | null;
+  scopedHoliday: HospitalHolidayRow | null;
+  isPeriodClosed: boolean;
   effectiveShifts: Array<{
     isDefaultFromType: boolean;
     assignmentId: number | null;
@@ -565,114 +593,7 @@ export function resolveEffectiveDailyScheduleForPersonDate(params: {
   defaultRule: PersonnelTypeRuleRow | null;
   unconfiguredMessage: string | null;
 } {
-  const workDate = normalizeWorkDateString(params.workDate);
-  const canonicalTypeCode = normalizePersonnelTypeCodeForDefaultShift(
-    params.person.personnel_type_code,
-    params.person.personnel_type_name
-  );
-  const directRule =
-    params.rulesByCode.get(String(params.person.personnel_type_code || '').trim().toUpperCase()) ||
-    params.rulesByCode.get(canonicalTypeCode) ||
-    null;
-
-  const isRuleActive =
-    directRule !== null &&
-    Number(directRule.is_active ?? 1) === 1 &&
-    normalizeWorkDateString(directRule.effective_from || '2026-01-01') <= workDate;
-
-  // ลำดับที่ 1 — ตารางเวรรายบุคคล (Individual Shift Assignments)
-  // หากมีตารางเวรเฉพาะวัน ให้ใช้ตารางเวรที่กำหนดไว้ทั้งหมด (รวมหลายกะในวันเดียว และกรณีจัดเวรวันหยุด)
-  if (params.activeAssignments.length > 0) {
-    return {
-      state: 'CUSTOM_ASSIGNED',
-      effectiveShifts: params.activeAssignments.map((a) => ({
-        isDefaultFromType: false,
-        assignmentId: a.id,
-        shiftId: a.shift_id,
-        shiftCode: a.snapshot_shift_code,
-        shiftName: a.snapshot_shift_name,
-        startTime: a.snapshot_start_time,
-        endTime: a.snapshot_end_time,
-        graceMinutes: Number(a.snapshot_grace_minutes ?? 15),
-        cutoffTime: String(a.snapshot_cutoff_time || '11:00'),
-        isCrossMidnight: Number(a.snapshot_is_cross_midnight ?? 0),
-      })),
-      defaultRule: directRule,
-      unconfiguredMessage: null,
-    };
-  }
-
-  // ลำดับที่ 2 — วันหยุดและการยกเลิกเวร (ห้ามให้ Default Shift สร้างเวรทับ)
-  if (params.dailyOverride?.override_state === 'CLEARED_ALL_SHIFTS') {
-    return {
-      state: 'CLEARED_ALL_SHIFTS',
-      effectiveShifts: [],
-      defaultRule: directRule,
-      unconfiguredMessage: null,
-    };
-  }
-
-  if (params.dailyOverride?.override_state === 'PERSONAL_HOLIDAY' || params.personalHoliday) {
-    return {
-      state: 'PERSONAL_HOLIDAY',
-      effectiveShifts: [],
-      defaultRule: directRule,
-      unconfiguredMessage: null,
-    };
-  }
-
-  if (params.publicHoliday && Number(params.publicHoliday.is_active ?? 1) === 1) {
-    return {
-      state: 'PUBLIC_HOLIDAY',
-      effectiveShifts: [],
-      defaultRule: directRule,
-      unconfiguredMessage: null,
-    };
-  }
-
-  // ลำดับที่ 3 — Default ตามประเภทบุคลากร (ตรวจสอบวันที่มีผลและวันทำงานที่กำหนดไว้)
-  const defaultSpec = isRuleActive ? resolveDefaultShiftSpecFromRule(directRule) : null;
-  if (!directRule || !isRuleActive || !defaultSpec) {
-    // ลำดับที่ 4 — ไม่มีเวร (“ยังไม่กำหนดกะ”) และไม่ถือเป็น NO_SCAN หรือมาสายอัตโนมัติ
-    return {
-      state: 'UNCONFIGURED_DEFAULT_RULE',
-      effectiveShifts: [],
-      defaultRule: directRule,
-      unconfiguredMessage: `ยังไม่กำหนดกะสำหรับประเภทบุคลากร (${params.person.personnel_type_name || canonicalTypeCode})`,
-    };
-  }
-
-  if (!isWorkDateMatchingDefaultWorkdays(workDate, directRule.default_workdays)) {
-    return {
-      state: 'NON_WORKING_DAY',
-      effectiveShifts: [],
-      defaultRule: directRule,
-      unconfiguredMessage: null,
-    };
-  }
-
-  return {
-    state:
-      params.dailyOverride?.override_state === 'RESTORED_DEFAULT'
-        ? 'RESTORED_DEFAULT'
-        : 'DEFAULT_FROM_TYPE',
-    effectiveShifts: [
-      {
-        isDefaultFromType: true,
-        assignmentId: null,
-        shiftId: defaultSpec.shiftId,
-        shiftCode: defaultSpec.shiftCode,
-        shiftName: defaultSpec.shiftName,
-        startTime: defaultSpec.startTime,
-        endTime: defaultSpec.endTime,
-        graceMinutes: defaultSpec.graceMinutes,
-        cutoffTime: defaultSpec.cutoffTime,
-        isCrossMidnight: defaultSpec.isCrossMidnight,
-      },
-    ],
-    defaultRule: directRule,
-    unconfiguredMessage: null,
-  };
+  return resolveEffectiveDailyScheduleUnified(params);
 }
 
 function parseTimeToMinutes(hhmm: string): number {
@@ -960,6 +881,8 @@ export function evaluateDailyCellChange(params: {
   adjacentDaysActive: ExistingAssignmentRow[];
   dailyOverride: DailyOverrideRow | null;
   defaultRule: PersonnelTypeRuleRow | null;
+  workPolicy?: WorkSchedulePolicyRow | null;
+  publicHoliday?: PublicHolidayRow | null;
 }): DailyCellEvaluationResult {
   const {
     workDate,
@@ -969,6 +892,8 @@ export function evaluateDailyCellChange(params: {
     adjacentDaysActive,
     dailyOverride,
     defaultRule,
+    workPolicy,
+    publicHoliday,
   } = params;
 
   const conflicts: DailyCellConflict[] = [];
@@ -991,17 +916,41 @@ export function evaluateDailyCellChange(params: {
 
   let defaultShiftToMaterialize: DailyCellEvaluationResult['defaultShiftToMaterialize'] = null;
   const isCleared = dailyOverride?.override_state === 'CLEARED_ALL_SHIFTS';
+  const isPersonalHoliday = dailyOverride?.override_state === 'PERSONAL_HOLIDAY';
   const isCustomWithoutRows = dailyOverride?.override_state === 'CUSTOM_ASSIGNED';
 
-  const defaultSpecForCell =
-    existingSameDayShifts.length === 0 &&
-    !isCleared &&
-    !isCustomWithoutRows &&
-    defaultRule &&
-    Number(defaultRule.is_active) === 1 &&
-    (!defaultRule.effective_from || workDate >= normalizeWorkDateString(defaultRule.effective_from))
-      ? resolveDefaultShiftSpecFromRule(defaultRule)
-      : null;
+  let defaultSpecForCell: {
+    shiftId: number | null;
+    shiftCode: string;
+    shiftName: string;
+    shiftCategory: string;
+    startTime: string;
+    endTime: string;
+    graceMinutes: number;
+    cutoffTime: string;
+    isCrossMidnight: number;
+  } | null = null;
+
+  if (existingSameDayShifts.length === 0 && !isCleared && !isPersonalHoliday && !isCustomWithoutRows) {
+    if (workPolicy) {
+      if (workPolicy.schedule_mode === 'FIXED') {
+        const holidayOff =
+          Number(workPolicy.respect_hospital_holidays ?? 1) === 1 &&
+          Boolean(publicHoliday && Number(publicHoliday.is_active ?? 1) === 1);
+        if (!holidayOff && resolverIsWorkDateInWorkdays(workDate, workPolicy.workdays)) {
+          defaultSpecForCell = resolvePolicyDefaultShiftSpec(workPolicy);
+        }
+      }
+    } else if (
+      defaultRule &&
+      Number(defaultRule.is_active) === 1 &&
+      (!defaultRule.effective_from || workDate >= normalizeWorkDateString(defaultRule.effective_from)) &&
+      !(publicHoliday && Number(publicHoliday.is_active ?? 1) === 1) &&
+      isWorkDateMatchingDefaultWorkdays(workDate, defaultRule.default_workdays)
+    ) {
+      defaultSpecForCell = resolveDefaultShiftSpecFromRule(defaultRule);
+    }
+  }
 
   if (defaultSpecForCell) {
     const defItem = toDailyCellShiftItem({
@@ -1269,7 +1218,9 @@ export function evaluateDailyCellSync(params: {
   adjacentDaysActive: ExistingAssignmentRow[];
   dailyOverride: DailyOverrideRow | null;
   defaultRule: PersonnelTypeRuleRow | null;
+  workPolicy?: WorkSchedulePolicyRow | null;
   nextDayDefaultRule?: PersonnelTypeRuleRow | null;
+  nextDayWorkPolicy?: WorkSchedulePolicyRow | null;
   nextDayOverride?: DailyOverrideRow | null;
   publicHoliday?: PublicHolidayRow | null;
   nextDayPublicHoliday?: PublicHolidayRow | null;
@@ -1283,7 +1234,9 @@ export function evaluateDailyCellSync(params: {
     adjacentDaysActive,
     dailyOverride,
     defaultRule,
+    workPolicy,
     nextDayDefaultRule,
+    nextDayWorkPolicy,
     nextDayOverride,
     publicHoliday,
     nextDayPublicHoliday,
@@ -1362,54 +1315,87 @@ export function evaluateDailyCellSync(params: {
   const isPersonalHoliday =
     (dailyOverride?.override_state === 'PERSONAL_HOLIDAY' || Boolean(personalHoliday)) &&
     existingEffectiveShifts.length === 0;
-  const isPublicHoliday =
+  const isPublicHolidayActive =
     Boolean(publicHoliday && Number(publicHoliday.is_active ?? 1) === 1) &&
     existingEffectiveShifts.length === 0;
   const isCustomWithoutRows =
     dailyOverride?.override_state === 'CUSTOM_ASSIGNED' && existingEffectiveShifts.length === 0;
 
-  const isRuleActiveToday =
-    Boolean(defaultRule) &&
-    Number(defaultRule!.is_active) === 1 &&
-    (!defaultRule!.effective_from || workDate >= normalizeWorkDateString(defaultRule!.effective_from));
-
-  const rawDefaultSpecToday =
-    !isCleared &&
-    !isPersonalHoliday &&
-    !isPublicHoliday &&
-    existingEffectiveShifts.length === 0 &&
-    !isCustomWithoutRows &&
-    isRuleActiveToday
-      ? resolveDefaultShiftSpecFromRule(defaultRule)
-      : null;
-
-  const isWorkingDayToday =
-    defaultRule && rawDefaultSpecToday
-      ? isWorkDateMatchingDefaultWorkdays(workDate, defaultRule.default_workdays)
-      : false;
-
-  const syncDefaultSpec = isWorkingDayToday ? rawDefaultSpecToday : null;
-
   let effectiveState: DailyScheduleOverrideState = 'UNCONFIGURED_DEFAULT_RULE';
+  let syncDefaultSpec: {
+    shiftId: number | null;
+    shiftCode: string;
+    shiftName: string;
+    shiftCategory: string;
+    startTime: string;
+    endTime: string;
+    graceMinutes: number;
+    cutoffTime: string;
+    isCrossMidnight: number;
+  } | null = null;
+
   if (existingEffectiveShifts.length > 0) {
     effectiveState = 'CUSTOM_ASSIGNED';
   } else if (isCleared) {
     effectiveState = 'CLEARED_ALL_SHIFTS';
   } else if (isPersonalHoliday) {
     effectiveState = 'PERSONAL_HOLIDAY';
-  } else if (isPublicHoliday) {
-    effectiveState = 'PUBLIC_HOLIDAY';
-  } else if (rawDefaultSpecToday && !isWorkingDayToday) {
-    effectiveState = 'NON_WORKING_DAY';
-  } else if (syncDefaultSpec && defaultRule) {
-    effectiveState =
-      dailyOverride?.override_state === 'RESTORED_DEFAULT'
-        ? 'RESTORED_DEFAULT'
-        : 'DEFAULT_FROM_TYPE';
+  } else if (workPolicy) {
+    if (workPolicy.schedule_mode === 'SHIFT') {
+      effectiveState = 'WAITING_SCHEDULE';
+    } else if (workPolicy.schedule_mode === 'LEGACY_UNCONFIRMED') {
+      effectiveState = 'WAITING_POLICY';
+    } else {
+      // FIXED mode
+      const respectsHoliday = Number(workPolicy.respect_hospital_holidays ?? 1) === 1;
+      const fixedSpec = resolvePolicyDefaultShiftSpec(workPolicy);
+      if (respectsHoliday && isPublicHolidayActive) {
+        effectiveState = 'PUBLIC_HOLIDAY';
+      } else if (!fixedSpec) {
+        effectiveState = 'WAITING_POLICY';
+      } else if (!resolverIsWorkDateInWorkdays(workDate, workPolicy.workdays)) {
+        effectiveState = 'NON_WORKING_DAY';
+      } else if (!isCustomWithoutRows) {
+        effectiveState =
+          dailyOverride?.override_state === 'RESTORED_DEFAULT'
+            ? 'RESTORED_DEFAULT'
+            : 'DEFAULT_FROM_TYPE';
+        syncDefaultSpec = fixedSpec;
+      }
+    }
+  } else {
+    const isRuleActiveToday =
+      Boolean(defaultRule) &&
+      Number(defaultRule!.is_active) === 1 &&
+      (!defaultRule!.effective_from || workDate >= normalizeWorkDateString(defaultRule!.effective_from));
 
+    const rawDefaultSpecToday =
+      !isPublicHolidayActive && !isCustomWithoutRows && isRuleActiveToday
+        ? resolveDefaultShiftSpecFromRule(defaultRule)
+        : null;
+
+    const isWorkingDayToday =
+      defaultRule && rawDefaultSpecToday
+        ? isWorkDateMatchingDefaultWorkdays(workDate, defaultRule.default_workdays)
+        : false;
+
+    if (isPublicHolidayActive) {
+      effectiveState = 'PUBLIC_HOLIDAY';
+    } else if (rawDefaultSpecToday && !isWorkingDayToday) {
+      effectiveState = 'NON_WORKING_DAY';
+    } else if (isWorkingDayToday && rawDefaultSpecToday && defaultRule) {
+      effectiveState =
+        dailyOverride?.override_state === 'RESTORED_DEFAULT'
+          ? 'RESTORED_DEFAULT'
+          : 'DEFAULT_FROM_TYPE';
+      syncDefaultSpec = rawDefaultSpecToday;
+    }
+  }
+
+  if (syncDefaultSpec) {
     const matchedDefTpl =
       (syncDefaultSpec.shiftId != null
-        ? availableTemplates.find((t) => Number(t.id) === Number(syncDefaultSpec.shiftId))
+        ? availableTemplates.find((t) => Number(t.id) === Number(syncDefaultSpec!.shiftId))
         : null) ||
       matchShiftTemplateId(
         {
@@ -1434,7 +1420,9 @@ export function evaluateDailyCellSync(params: {
       source: 'DEFAULT_IMPLICIT',
     });
     existingEffectiveShifts.push({
-      identityKey: `default:${defaultRule.personnel_type_code}`,
+      identityKey: workPolicy
+        ? `policy:${workPolicy.id}`
+        : `default:${defaultRule?.personnel_type_code || 'RULE'}`,
       assignmentId: null,
       templateId: matchedDefTpl ? Number(matchedDefTpl.id) : syncDefaultSpec.shiftId,
       shiftCode: previewItem.shiftCode,
@@ -1576,17 +1564,37 @@ export function evaluateDailyCellSync(params: {
   const nextDayIsHoliday = Boolean(
     nextDayPublicHoliday && Number(nextDayPublicHoliday.is_active ?? 1) === 1
   );
-  const nextDayDefaultSpec =
-    !nextDayHasExplicit &&
-    !nextDayCleared &&
-    !nextDayIsHoliday &&
-    nextDayDefaultRule &&
-    Number(nextDayDefaultRule.is_active) === 1 &&
-    (!nextDayDefaultRule.effective_from ||
-      nextDate >= normalizeWorkDateString(nextDayDefaultRule.effective_from)) &&
-    isWorkDateMatchingDefaultWorkdays(nextDate, nextDayDefaultRule.default_workdays)
-      ? resolveDefaultShiftSpecFromRule(nextDayDefaultRule)
-      : null;
+  let nextDayDefaultSpec: {
+    shiftId: number | null;
+    shiftCode: string;
+    shiftName: string;
+    shiftCategory: string;
+    startTime: string;
+    endTime: string;
+    graceMinutes: number;
+    cutoffTime: string;
+    isCrossMidnight: number;
+  } | null = null;
+  if (!nextDayHasExplicit && !nextDayCleared) {
+    if (nextDayWorkPolicy) {
+      if (
+        nextDayWorkPolicy.schedule_mode === 'FIXED' &&
+        !(Number(nextDayWorkPolicy.respect_hospital_holidays ?? 1) === 1 && nextDayIsHoliday) &&
+        resolverIsWorkDateInWorkdays(nextDate, nextDayWorkPolicy.workdays)
+      ) {
+        nextDayDefaultSpec = resolvePolicyDefaultShiftSpec(nextDayWorkPolicy);
+      }
+    } else if (
+      !nextDayIsHoliday &&
+      nextDayDefaultRule &&
+      Number(nextDayDefaultRule.is_active) === 1 &&
+      (!nextDayDefaultRule.effective_from ||
+        nextDate >= normalizeWorkDateString(nextDayDefaultRule.effective_from)) &&
+      isWorkDateMatchingDefaultWorkdays(nextDate, nextDayDefaultRule.default_workdays)
+    ) {
+      nextDayDefaultSpec = resolveDefaultShiftSpecFromRule(nextDayDefaultRule);
+    }
+  }
 
   if (nextDayDefaultSpec) {
     adjacentPreviewItems.push(
@@ -3919,6 +3927,10 @@ shiftsRouter.get(
       const personId = String(req.query.personId || '').trim();
       const status = String(req.query.status || '').trim();
       const department = String(req.query.department || '').trim();
+      const workGroupName = String(req.query.workGroupName || '').trim();
+      const personnelType = String(req.query.personnelType || '').trim();
+      const scheduleModeFilter = String(req.query.scheduleMode || '').trim().toUpperCase();
+      const search = String(req.query.search || '').trim().toLowerCase();
       const shiftId = req.query.shiftId ? Number(req.query.shiftId) : 0;
 
       const conditions = ['sa.work_date >= ?', 'sa.work_date <= ?'];
@@ -3936,13 +3948,21 @@ shiftsRouter.get(
         conditions.push('p.department_name = ?');
         params.push(department);
       }
+      if (workGroupName) {
+        conditions.push('p.work_group_name = ?');
+        params.push(workGroupName);
+      }
+      if (personnelType) {
+        conditions.push('p.personnel_type_code = ?');
+        params.push(personnelType);
+      }
       if (shiftId > 0) {
         conditions.push('sa.shift_id = ?');
         params.push(shiftId);
       }
 
       const rawItems = await dbQuery<Record<string, unknown>>(
-        `SELECT sa.*, p.full_name, p.department_name, p.personnel_type_code, p.personnel_type_name, p.position_name, p.fingle_id
+        `SELECT sa.*, p.full_name, p.department_name, p.work_group_name, p.personnel_type_code, p.personnel_type_name, p.position_name, p.fingle_id
          FROM shift_assignments sa
          INNER JOIN personnel p ON p.person_id = sa.person_id
          WHERE ${conditions.join(' AND ')}
@@ -3952,6 +3972,7 @@ shiftsRouter.get(
 
       const items = rawItems.map((row) => ({
         ...row,
+        status: String(row.status ?? ''),
         person_id: String(row.person_id ?? '').trim(),
         work_date: normalizeWorkDateString(row.work_date),
       }));
@@ -3973,7 +3994,11 @@ shiftsRouter.get(
         work_date: normalizeWorkDateString(row.work_date),
       }));
 
-      const personnelTypeRules = await loadPersonnelTypeRulesWithDefaultShifts();
+      const [personnelTypeRules, workSchedulePolicies, hospitalHolidays] = await Promise.all([
+        loadPersonnelTypeRulesWithDefaultShifts(),
+        loadActiveWorkSchedulePolicies(),
+        loadHospitalHolidaysForRange(dateFrom, dateTo),
+      ]);
 
       const rawCancellationLogs = await dbQuery<Record<string, unknown>>(
         `SELECT scl.*, p.full_name, p.department_name
@@ -3992,7 +4017,138 @@ shiftsRouter.get(
         'SELECT * FROM shift_import_logs ORDER BY id DESC LIMIT 20'
       );
 
-      const hospitalHolidays = await loadHospitalHolidaysForRange(dateFrom, dateTo);
+      // Single Source of Truth สำหรับ Summary Roster Counts และ Closed Periods
+      const rulesByCode = new Map<string, PersonnelTypeRuleRow>();
+      for (const r of personnelTypeRules) {
+        rulesByCode.set(String(r.personnel_type_code || '').trim().toUpperCase(), r);
+      }
+
+      const allActivePersonnel = await dbQuery<{
+        person_id: string;
+        full_name: string;
+        department_name: string;
+        work_group_name?: string | null;
+        personnel_type_code?: string | null;
+        personnel_type_name?: string | null;
+        is_active: number;
+      }>(
+        `SELECT person_id, full_name, department_name, work_group_name,
+                personnel_type_code, personnel_type_name, is_active
+         FROM personnel
+         WHERE is_active = 1
+         ORDER BY person_id ASC`
+      );
+
+      const dateList: string[] = [];
+      let curDate = dateFrom;
+      let guard = 0;
+      while (curDate <= dateTo && guard < 62) {
+        dateList.push(curDate);
+        curDate = addDaysToDateString(curDate, 1);
+        guard++;
+      }
+
+      const closedPeriodYms = await findClosedPeriodsInDates(dateList);
+      const closedPeriodsSet = new Set(closedPeriodYms);
+      const closedPeriods = closedPeriodYms.map((periodYm) => ({ periodYm, status: 'CLOSED' }));
+
+      const assignByPersonDate = new Map<string, ExistingAssignmentRow[]>();
+      for (const row of items) {
+        if (String(row.status) !== 'ACTIVE') continue;
+        const pid = String(row.person_id || '').trim();
+        const dt = normalizeWorkDateString(row.work_date);
+        const key = `${pid}|${dt}`;
+        const list = assignByPersonDate.get(key) || [];
+        list.push(row as unknown as ExistingAssignmentRow);
+        assignByPersonDate.set(key, list);
+      }
+
+      const overrideByPersonDate = new Map<string, DailyOverrideRow>();
+      for (const ov of dailyOverrides) {
+        overrideByPersonDate.set(`${ov.person_id}|${ov.work_date}`, ov);
+      }
+
+      const filteredPersonnel = allActivePersonnel.filter((p) => {
+        if (personId && p.person_id !== personId) return false;
+        if (department && p.department_name !== department) return false;
+        if (workGroupName && (p.work_group_name || '') !== workGroupName) return false;
+        if (personnelType && (p.personnel_type_code || '') !== personnelType) return false;
+        if (search) {
+          const hay = `${p.person_id} ${p.full_name} ${p.department_name} ${p.work_group_name || ''} ${p.personnel_type_name || ''}`.toLowerCase();
+          if (!hay.includes(search)) return false;
+        }
+        return true;
+      });
+
+      const effectivePolicies: Record<string, ResolvedPolicySource> = {};
+      let personnelCount = 0;
+      let autoShiftsCount = 0;
+      let manualShiftsCount = 0;
+      let waitingSchedulePersonDays = 0;
+      let waitingPolicyPersonDays = 0;
+      let unconfiguredPersonDays = 0;
+      let fixedPersonnelCount = 0;
+      let shiftPersonnelCount = 0;
+      let legacyUnconfirmedCount = 0;
+      let unconfiguredPersonnelCount = 0;
+
+      for (const person of filteredPersonnel) {
+        const refPolicy = resolveWorkPolicyHierarchy({
+          personId: person.person_id,
+          departmentName: person.department_name,
+          workDate: dateFrom,
+          policies: workSchedulePolicies,
+        });
+        const canonicalCode = normalizePersonnelTypeCodeForDefaultShift(
+          person.personnel_type_code,
+          person.personnel_type_name
+        );
+        const fallbackRule =
+          rulesByCode.get(String(person.personnel_type_code || '').trim().toUpperCase()) ||
+          rulesByCode.get(canonicalCode) ||
+          null;
+        const policySummary = buildPolicySourceSummary(refPolicy, fallbackRule);
+
+        if (scheduleModeFilter && policySummary.scheduleMode !== scheduleModeFilter) {
+          continue;
+        }
+
+        personnelCount++;
+        effectivePolicies[person.person_id] = policySummary;
+        if (policySummary.scheduleMode === 'FIXED') fixedPersonnelCount++;
+        else if (policySummary.scheduleMode === 'SHIFT') shiftPersonnelCount++;
+        else if (policySummary.scheduleMode === 'LEGACY_UNCONFIRMED') legacyUnconfirmedCount++;
+        else unconfiguredPersonnelCount++;
+
+        for (const d of dateList) {
+          const key = `${person.person_id}|${d}`;
+          const activeAssigns = assignByPersonDate.get(key) || [];
+          const ov = overrideByPersonDate.get(key) || null;
+          const resDay = resolveEffectiveDailyScheduleUnified({
+            person,
+            workDate: d,
+            activeAssignments: activeAssigns,
+            dailyOverride: ov,
+            rulesByCode,
+            workPolicies: workSchedulePolicies,
+            hospitalHolidays,
+            isPeriodClosed: closedPeriodsSet.has(d.slice(0, 7)),
+          });
+
+          if (resDay.state === 'CUSTOM_ASSIGNED') {
+            manualShiftsCount += resDay.effectiveShifts.length;
+          } else if (resDay.state === 'DEFAULT_FROM_TYPE' || resDay.state === 'RESTORED_DEFAULT') {
+            autoShiftsCount += resDay.effectiveShifts.length;
+          } else if (resDay.state === 'WAITING_SCHEDULE') {
+            waitingSchedulePersonDays++;
+          } else if (resDay.state === 'WAITING_POLICY') {
+            waitingPolicyPersonDays++;
+          } else if (resDay.state === 'UNCONFIGURED_DEFAULT_RULE') {
+            unconfiguredPersonDays++;
+          }
+        }
+      }
+
       const publicHolidays = hospitalHolidays.map((h) => ({
         id: h.id,
         holiday_date: h.holiday_date,
@@ -4011,6 +4167,25 @@ shiftsRouter.get(
         items,
         dailyOverrides,
         personnelTypeRules,
+        workSchedulePolicies,
+        effectivePolicies,
+        closedPeriods,
+        summary: {
+          dateFrom,
+          dateTo,
+          daysCount: dateList.length,
+          personnelCount,
+          autoShiftsCount,
+          manualShiftsCount,
+          totalEffectiveShiftsCount: autoShiftsCount + manualShiftsCount,
+          waitingSchedulePersonDays,
+          waitingPolicyPersonDays,
+          unconfiguredPersonDays,
+          fixedPersonnelCount,
+          shiftPersonnelCount,
+          legacyUnconfirmedCount,
+          unconfiguredPersonnelCount,
+        },
         publicHolidays,
         hospitalHolidays,
         cancellationLogs,
@@ -4084,30 +4259,39 @@ shiftsRouter.get(
       const prevDate = addDaysToDateString(workDate, -1);
       const nextDate = addDaysToDateString(workDate, 1);
 
-      const [availableTemplates, nearbyAssignments, overrides, allTypeRules, hospitalHolidays] =
-        await Promise.all([
-          dbQuery<ShiftRow>('SELECT * FROM shifts WHERE is_active = 1 ORDER BY start_time ASC, id ASC'),
-          dbQuery<ExistingAssignmentRow>(
-            `SELECT id, person_id, shift_id, work_date,
-                    snapshot_shift_code, snapshot_shift_name,
-                    snapshot_start_time, snapshot_end_time,
-                    snapshot_grace_minutes, snapshot_cutoff_time,
-                    snapshot_is_cross_midnight, status
-             FROM shift_assignments
-             WHERE person_id = ?
-               AND work_date >= ?
-               AND work_date <= ?
-               AND status = 'ACTIVE'
-             ORDER BY work_date ASC, snapshot_start_time ASC, id ASC`,
-            [personId, prevDate, nextDate]
-          ),
-          dbQuery<DailyOverrideRow>(
-            'SELECT * FROM shift_daily_overrides WHERE person_id = ? AND work_date IN (?, ?)',
-            [personId, workDate, nextDate]
-          ),
-          loadPersonnelTypeRulesWithDefaultShifts(),
-          loadHospitalHolidaysForRange(workDate, nextDate),
-        ]);
+      const [
+        availableTemplates,
+        nearbyAssignments,
+        overrides,
+        allTypeRules,
+        hospitalHolidays,
+        workPolicies,
+        periodLock,
+      ] = await Promise.all([
+        dbQuery<ShiftRow>('SELECT * FROM shifts WHERE is_active = 1 ORDER BY start_time ASC, id ASC'),
+        dbQuery<ExistingAssignmentRow>(
+          `SELECT id, person_id, shift_id, work_date,
+                  snapshot_shift_code, snapshot_shift_name,
+                  snapshot_start_time, snapshot_end_time,
+                  snapshot_grace_minutes, snapshot_cutoff_time,
+                  snapshot_is_cross_midnight, status
+           FROM shift_assignments
+           WHERE person_id = ?
+             AND work_date >= ?
+             AND work_date <= ?
+             AND status = 'ACTIVE'
+           ORDER BY work_date ASC, snapshot_start_time ASC, id ASC`,
+          [personId, prevDate, nextDate]
+        ),
+        dbQuery<DailyOverrideRow>(
+          'SELECT * FROM shift_daily_overrides WHERE person_id = ? AND work_date IN (?, ?)',
+          [personId, workDate, nextDate]
+        ),
+        loadPersonnelTypeRulesWithDefaultShifts(),
+        loadHospitalHolidaysForRange(workDate, nextDate),
+        loadActiveWorkSchedulePolicies(),
+        isPeriodClosed(workDate),
+      ]);
 
       const normalizedNearby = nearbyAssignments.map((a) => ({
         ...a,
@@ -4133,6 +4317,20 @@ shiftsRouter.get(
         personRows[0].personnel_type_name
       );
       const defaultRule = normTypeCode ? rulesByCode.get(normTypeCode) || null : null;
+
+      const todayWorkPolicy = resolveWorkPolicyHierarchy({
+        personId,
+        departmentName: personRows[0].department_name,
+        workDate,
+        policies: workPolicies,
+      });
+      const nextDayWorkPolicy = resolveWorkPolicyHierarchy({
+        personId,
+        departmentName: personRows[0].department_name,
+        workDate: nextDate,
+        policies: workPolicies,
+      });
+      const policySource = buildPolicySourceSummary(todayWorkPolicy, defaultRule);
 
       let hasFullDayLeaveToday = false;
       try {
@@ -4172,7 +4370,9 @@ shiftsRouter.get(
         adjacentDaysActive,
         dailyOverride: todayOverride,
         defaultRule,
+        workPolicy: todayWorkPolicy,
         nextDayDefaultRule: defaultRule,
+        nextDayWorkPolicy,
         nextDayOverride,
         publicHoliday: todayPublicHoliday,
         nextDayPublicHoliday,
@@ -4193,21 +4393,31 @@ shiftsRouter.get(
 
       res.json({
         status: 'OK',
-        canEdit,
+        canEdit: canEdit && !periodLock.closed,
+        isPeriodClosed: periodLock.closed,
+        closedPeriodYm: periodLock.closed ? periodLock.periodYm : null,
         person: personRows[0],
         workDate,
         effectiveState: initialEval.effectiveState,
+        scheduleMode: policySource.scheduleMode,
+        policySource,
         unconfiguredMessage:
-          initialEval.effectiveState === 'UNCONFIGURED_DEFAULT_RULE'
-            ? 'ยังไม่กำหนดกะ (ไม่มีเวรรายบุคคลและประเภทบุคลากรนี้ยังไม่ได้กำหนดกะเริ่มต้น)'
-            : null,
+          initialEval.effectiveState === 'WAITING_SCHEDULE'
+            ? 'บุคลากรนี้อยู่ในโหมดทำงานเป็นกะ — รอจัดเวร'
+            : initialEval.effectiveState === 'WAITING_POLICY'
+              ? 'รอตั้งค่านโยบายรูปแบบการทำงาน'
+              : initialEval.effectiveState === 'UNCONFIGURED_DEFAULT_RULE'
+                ? 'ยังไม่กำหนดกะ (ไม่มีเวรรายบุคคลและยังไม่ได้ตั้งค่านโยบาย)'
+                : null,
         publicHoliday: todayPublicHoliday
           ? {
               holidayDate: todayPublicHoliday.holiday_date,
               holidayName: todayPublicHoliday.holiday_name,
               holidayType: todayPublicHoliday.holiday_type,
+              scopeType: todayScopedHoliday?.scope_type || 'ALL',
             }
           : null,
+        scopedHoliday: todayScopedHoliday || null,
         effectiveShifts: initialEval.existingEffectiveShifts,
         availableTemplates: availableTemplates.map((t) => ({
           id: Number(t.id),
@@ -4300,10 +4510,11 @@ shiftsRouter.post(
       const personRows = await dbQuery<{
         person_id: string;
         full_name: string;
+        department_name: string;
         personnel_type_code: string;
         personnel_type_name: string;
       }>(
-        'SELECT person_id, full_name, personnel_type_code, personnel_type_name FROM personnel WHERE person_id = ? LIMIT 1',
+        'SELECT person_id, full_name, department_name, personnel_type_code, personnel_type_name FROM personnel WHERE person_id = ? LIMIT 1',
         [personId]
       );
       if (personRows.length === 0) {
@@ -4318,28 +4529,31 @@ shiftsRouter.post(
       const prevDate = addDaysToDateString(workDate, -1);
       const nextDate = addDaysToDateString(workDate, 1);
 
-      const [availableTemplates, nearbyAssignments, overrides, allTypeRules] = await Promise.all([
-        dbQuery<ShiftRow>('SELECT * FROM shifts WHERE is_active = 1 ORDER BY start_time ASC, id ASC'),
-        dbQuery<ExistingAssignmentRow>(
-          `SELECT id, person_id, shift_id, work_date,
-                  snapshot_shift_code, snapshot_shift_name,
-                  snapshot_start_time, snapshot_end_time,
-                  snapshot_grace_minutes, snapshot_cutoff_time,
-                  snapshot_is_cross_midnight, status
-           FROM shift_assignments
-           WHERE person_id = ?
-             AND work_date >= ?
-             AND work_date <= ?
-             AND status = 'ACTIVE'
-           ORDER BY work_date ASC, snapshot_start_time ASC, id ASC`,
-          [personId, prevDate, nextDate]
-        ),
-        dbQuery<DailyOverrideRow>(
-          'SELECT * FROM shift_daily_overrides WHERE person_id = ? AND work_date IN (?, ?)',
-          [personId, workDate, nextDate]
-        ),
-        loadPersonnelTypeRulesWithDefaultShifts(),
-      ]);
+      const [availableTemplates, nearbyAssignments, overrides, allTypeRules, hospitalHolidays, workPolicies] =
+        await Promise.all([
+          dbQuery<ShiftRow>('SELECT * FROM shifts WHERE is_active = 1 ORDER BY start_time ASC, id ASC'),
+          dbQuery<ExistingAssignmentRow>(
+            `SELECT id, person_id, shift_id, work_date,
+                    snapshot_shift_code, snapshot_shift_name,
+                    snapshot_start_time, snapshot_end_time,
+                    snapshot_grace_minutes, snapshot_cutoff_time,
+                    snapshot_is_cross_midnight, status
+             FROM shift_assignments
+             WHERE person_id = ?
+               AND work_date >= ?
+               AND work_date <= ?
+               AND status = 'ACTIVE'
+             ORDER BY work_date ASC, snapshot_start_time ASC, id ASC`,
+            [personId, prevDate, nextDate]
+          ),
+          dbQuery<DailyOverrideRow>(
+            'SELECT * FROM shift_daily_overrides WHERE person_id = ? AND work_date IN (?, ?)',
+            [personId, workDate, nextDate]
+          ),
+          loadPersonnelTypeRulesWithDefaultShifts(),
+          loadHospitalHolidaysForRange(workDate, nextDate),
+          loadActiveWorkSchedulePolicies(),
+        ]);
 
       const validIdSet = new Set(availableTemplates.map((t) => Number(t.id)));
       const invalidId = rawSelectedIds.find((id) => !validIdSet.has(id));
@@ -4377,6 +4591,49 @@ shiftsRouter.post(
       );
       const defaultRule = normTypeCode ? rulesByCode.get(normTypeCode) || null : null;
 
+      const todayWorkPolicy = resolveWorkPolicyHierarchy({
+        personId,
+        departmentName: personRows[0].department_name,
+        workDate,
+        policies: workPolicies,
+      });
+      const nextDayWorkPolicy = resolveWorkPolicyHierarchy({
+        personId,
+        departmentName: personRows[0].department_name,
+        workDate: nextDate,
+        policies: workPolicies,
+      });
+      const todayPublicHoliday = holidayRowToPublicHolidayAdapter(
+        resolveHolidayForPersonDate({
+          workDate,
+          personId,
+          departmentName: personRows[0].department_name,
+          holidays: hospitalHolidays,
+        })
+      );
+      const nextDayPublicHoliday = holidayRowToPublicHolidayAdapter(
+        resolveHolidayForPersonDate({
+          workDate: nextDate,
+          personId,
+          departmentName: personRows[0].department_name,
+          holidays: hospitalHolidays,
+        })
+      );
+
+      let hasFullDayLeaveToday = false;
+      try {
+        const leaveRows = await dbQuery<{ leave_type: string }>(
+          `SELECT leave_type FROM attendance_leaves
+           WHERE person_id = ? AND work_date = ? AND status = 'ACTIVE'`,
+          [personId, workDate]
+        );
+        hasFullDayLeaveToday = leaveRows.some((l) =>
+          isFullDayPersonalHolidayLeaveType(l.leave_type)
+        );
+      } catch {
+        hasFullDayLeaveToday = false;
+      }
+
       const evalResult = evaluateDailyCellSync({
         workDate,
         selectedTemplateIds: rawSelectedIds,
@@ -4385,8 +4642,13 @@ shiftsRouter.post(
         adjacentDaysActive,
         dailyOverride: todayOverride,
         defaultRule,
+        workPolicy: todayWorkPolicy,
         nextDayDefaultRule: defaultRule,
+        nextDayWorkPolicy,
         nextDayOverride,
+        publicHoliday: todayPublicHoliday,
+        nextDayPublicHoliday,
+        personalHoliday: hasFullDayLeaveToday,
         keepSpecialAssignmentIds,
       });
 
@@ -4469,10 +4731,11 @@ shiftsRouter.post(
       const personRows = await dbQuery<{
         person_id: string;
         full_name: string;
+        department_name: string;
         personnel_type_code: string;
         personnel_type_name: string;
       }>(
-        'SELECT person_id, full_name, personnel_type_code, personnel_type_name FROM personnel WHERE person_id = ? LIMIT 1',
+        'SELECT person_id, full_name, department_name, personnel_type_code, personnel_type_name FROM personnel WHERE person_id = ? LIMIT 1',
         [personId]
       );
       if (personRows.length === 0) {
@@ -4486,6 +4749,11 @@ shiftsRouter.post(
 
       const prevDate = addDaysToDateString(workDate, -1);
       const nextDate = addDaysToDateString(workDate, 1);
+
+      const [hospitalHolidays, workPoliciesInSync] = await Promise.all([
+        loadHospitalHolidaysForRange(workDate, nextDate),
+        loadActiveWorkSchedulePolicies(),
+      ]);
 
       const txResult = await withPersonScheduleLock(personId, () =>
         dbTransaction(async (tx: DbTransactionContext) => {
@@ -4563,6 +4831,35 @@ shiftsRouter.post(
           );
           const defaultRuleInTx = normTypeCode ? rulesByCodeInTx.get(normTypeCode) || null : null;
 
+          const todayWorkPolicy = resolveWorkPolicyHierarchy({
+            personId,
+            departmentName: personRows[0].department_name,
+            workDate,
+            policies: workPoliciesInSync,
+          });
+          const nextDayWorkPolicy = resolveWorkPolicyHierarchy({
+            personId,
+            departmentName: personRows[0].department_name,
+            workDate: nextDate,
+            policies: workPoliciesInSync,
+          });
+          const todayPublicHoliday = holidayRowToPublicHolidayAdapter(
+            resolveHolidayForPersonDate({
+              workDate,
+              personId,
+              departmentName: personRows[0].department_name,
+              holidays: hospitalHolidays,
+            })
+          );
+          const nextDayPublicHoliday = holidayRowToPublicHolidayAdapter(
+            resolveHolidayForPersonDate({
+              workDate: nextDate,
+              personId,
+              departmentName: personRows[0].department_name,
+              holidays: hospitalHolidays,
+            })
+          );
+
           const evalResult = evaluateDailyCellSync({
             workDate,
             selectedTemplateIds: rawSelectedIds,
@@ -4571,8 +4868,12 @@ shiftsRouter.post(
             adjacentDaysActive,
             dailyOverride: todayOverride,
             defaultRule: defaultRuleInTx,
+            workPolicy: todayWorkPolicy,
             nextDayDefaultRule: defaultRuleInTx,
+            nextDayWorkPolicy,
             nextDayOverride,
+            publicHoliday: todayPublicHoliday,
+            nextDayPublicHoliday,
             keepSpecialAssignmentIds,
           });
 
@@ -4843,10 +5144,11 @@ shiftsRouter.post(
       const personRows = await dbQuery<{
         person_id: string;
         full_name: string;
+        department_name: string;
         personnel_type_code: string;
         personnel_type_name: string;
       }>(
-        'SELECT person_id, full_name, personnel_type_code, personnel_type_name FROM personnel WHERE person_id = ? LIMIT 1',
+        'SELECT person_id, full_name, department_name, personnel_type_code, personnel_type_name FROM personnel WHERE person_id = ? LIMIT 1',
         [personId]
       );
       if (personRows.length === 0) {
@@ -4892,27 +5194,30 @@ shiftsRouter.post(
       const prevDate = addDaysToDateString(workDate, -1);
       const nextDate = addDaysToDateString(workDate, 1);
 
-      const [nearbyAssignments, overrides, allTypeRules] = await Promise.all([
-        dbQuery<ExistingAssignmentRow>(
-          `SELECT id, person_id, shift_id, work_date,
-                  snapshot_shift_code, snapshot_shift_name,
-                  snapshot_start_time, snapshot_end_time,
-                  snapshot_grace_minutes, snapshot_cutoff_time,
-                  snapshot_is_cross_midnight, status
-           FROM shift_assignments
-           WHERE person_id = ?
-             AND work_date >= ?
-             AND work_date <= ?
-             AND status = 'ACTIVE'
-           ORDER BY work_date ASC, snapshot_start_time ASC`,
-          [personId, prevDate, nextDate]
-        ),
-        dbQuery<DailyOverrideRow>(
-          'SELECT * FROM shift_daily_overrides WHERE person_id = ? AND work_date = ? LIMIT 1',
-          [personId, workDate]
-        ),
-        loadPersonnelTypeRulesWithDefaultShifts(),
-      ]);
+      const [nearbyAssignments, overrides, allTypeRules, hospitalHolidays, workPolicies] =
+        await Promise.all([
+          dbQuery<ExistingAssignmentRow>(
+            `SELECT id, person_id, shift_id, work_date,
+                    snapshot_shift_code, snapshot_shift_name,
+                    snapshot_start_time, snapshot_end_time,
+                    snapshot_grace_minutes, snapshot_cutoff_time,
+                    snapshot_is_cross_midnight, status
+             FROM shift_assignments
+             WHERE person_id = ?
+               AND work_date >= ?
+               AND work_date <= ?
+               AND status = 'ACTIVE'
+             ORDER BY work_date ASC, snapshot_start_time ASC`,
+            [personId, prevDate, nextDate]
+          ),
+          dbQuery<DailyOverrideRow>(
+            'SELECT * FROM shift_daily_overrides WHERE person_id = ? AND work_date = ? LIMIT 1',
+            [personId, workDate]
+          ),
+          loadPersonnelTypeRulesWithDefaultShifts(),
+          loadHospitalHolidaysForRange(workDate, workDate),
+          loadActiveWorkSchedulePolicies(),
+        ]);
 
       const normalizedNearby = nearbyAssignments.map((a) => ({
         ...a,
@@ -4932,6 +5237,21 @@ shiftsRouter.post(
       );
       const defaultRule = normTypeCode ? rulesByCode.get(normTypeCode) || null : null;
 
+      const todayWorkPolicy = resolveWorkPolicyHierarchy({
+        personId,
+        departmentName: personRows[0].department_name,
+        workDate,
+        policies: workPolicies,
+      });
+      const todayPublicHoliday = holidayRowToPublicHolidayAdapter(
+        resolveHolidayForPersonDate({
+          workDate,
+          personId,
+          departmentName: personRows[0].department_name,
+          holidays: hospitalHolidays,
+        })
+      );
+
       const evalResult = evaluateDailyCellChange({
         workDate,
         action,
@@ -4940,6 +5260,8 @@ shiftsRouter.post(
         adjacentDaysActive,
         dailyOverride: overrides[0] || null,
         defaultRule,
+        workPolicy: todayWorkPolicy,
+        publicHoliday: todayPublicHoliday,
       });
 
       res.json({
@@ -5100,11 +5422,16 @@ shiftsRouter.post(
             [personId, prevDate, nextDate]
           );
 
-          const currentOverrides = await tx.query<DailyOverrideRow>(
-            'SELECT * FROM shift_daily_overrides WHERE person_id = ? AND work_date = ? LIMIT 1',
-            [personId, workDate]
-          );
-          const allRulesInTx = await loadPersonnelTypeRulesWithDefaultShifts(tx.query);
+          const [currentOverrides, allRulesInTx, workPoliciesInAction, actionHolidays] =
+            await Promise.all([
+              tx.query<DailyOverrideRow>(
+                'SELECT * FROM shift_daily_overrides WHERE person_id = ? AND work_date = ? LIMIT 1',
+                [personId, workDate]
+              ),
+              loadPersonnelTypeRulesWithDefaultShifts(tx.query),
+              loadActiveWorkSchedulePolicies(tx.query),
+              loadHospitalHolidaysForRange(workDate, workDate),
+            ]);
 
           const normalizedNearby = nearbyAssignments.map((a) => ({
             ...a,
@@ -5163,7 +5490,7 @@ shiftsRouter.post(
                   personId,
                   workDate,
                   ex.snapshot_shift_code,
-                  reason || 'คืนค่ากะเริ่มต้นตามประเภทบุคลากร',
+                  reason || 'คืนค่ากะเริ่มต้นตามนโยบายเวลาทำงาน',
                   req.user!.username,
                 ]
               );
@@ -5173,7 +5500,7 @@ shiftsRouter.post(
               personId,
               workDate,
               overrideState: 'RESTORED_DEFAULT',
-              reason: reason || 'คืนค่ากะเริ่มต้นตามประเภทบุคลากร',
+              reason: reason || 'คืนค่ากะเริ่มต้นตามนโยบายเวลาทำงาน',
               actorUsername: req.user!.username,
             });
 
@@ -5240,6 +5567,20 @@ shiftsRouter.post(
             personRows[0].personnel_type_name
           );
           const defaultRuleInTx = normTypeCode ? rulesByCodeInTx.get(normTypeCode) || null : null;
+          const todayWorkPolicy = resolveWorkPolicyHierarchy({
+            personId,
+            departmentName: personRows[0].department_name,
+            workDate,
+            policies: workPoliciesInAction,
+          });
+          const todayPublicHoliday = holidayRowToPublicHolidayAdapter(
+            resolveHolidayForPersonDate({
+              workDate,
+              personId,
+              departmentName: personRows[0].department_name,
+              holidays: actionHolidays,
+            })
+          );
 
           const evalResult = evaluateDailyCellChange({
             workDate,
@@ -5249,6 +5590,8 @@ shiftsRouter.post(
             adjacentDaysActive,
             dailyOverride: currentOverrides[0] || null,
             defaultRule: defaultRuleInTx,
+            workPolicy: todayWorkPolicy,
+            publicHoliday: todayPublicHoliday,
           });
 
           if (!evalResult.canProceed) {
@@ -5437,25 +5780,27 @@ shiftsRouter.post(
         },
       });
 
-      const [updatedAssignments, updatedOverrides, allTypeRules, hospitalHolidays] = await Promise.all([
-        dbQuery<ExistingAssignmentRow>(
-          `SELECT id, person_id, shift_id, work_date,
-                  snapshot_shift_code, snapshot_shift_name,
-                  snapshot_start_time, snapshot_end_time,
-                  snapshot_grace_minutes, snapshot_cutoff_time,
-                  snapshot_is_cross_midnight, status
-           FROM shift_assignments
-           WHERE person_id = ? AND work_date = ? AND status = 'ACTIVE'
-           ORDER BY snapshot_start_time ASC`,
-          [personId, workDate]
-        ),
-        dbQuery<DailyOverrideRow>(
-          'SELECT * FROM shift_daily_overrides WHERE person_id = ? AND work_date = ? LIMIT 1',
-          [personId, workDate]
-        ),
-        loadPersonnelTypeRulesWithDefaultShifts(),
-        loadHospitalHolidaysForRange(workDate, workDate),
-      ]);
+      const [updatedAssignments, updatedOverrides, allTypeRules, hospitalHolidays, workPoliciesAfter] =
+        await Promise.all([
+          dbQuery<ExistingAssignmentRow>(
+            `SELECT id, person_id, shift_id, work_date,
+                    snapshot_shift_code, snapshot_shift_name,
+                    snapshot_start_time, snapshot_end_time,
+                    snapshot_grace_minutes, snapshot_cutoff_time,
+                    snapshot_is_cross_midnight, status
+             FROM shift_assignments
+             WHERE person_id = ? AND work_date = ? AND status = 'ACTIVE'
+             ORDER BY snapshot_start_time ASC`,
+            [personId, workDate]
+          ),
+          dbQuery<DailyOverrideRow>(
+            'SELECT * FROM shift_daily_overrides WHERE person_id = ? AND work_date = ? LIMIT 1',
+            [personId, workDate]
+          ),
+          loadPersonnelTypeRulesWithDefaultShifts(),
+          loadHospitalHolidaysForRange(workDate, workDate),
+          loadActiveWorkSchedulePolicies(),
+        ]);
 
       const rulesByCode = new Map<string, PersonnelTypeRuleRow>();
       for (const r of allTypeRules) {
@@ -5479,6 +5824,8 @@ shiftsRouter.post(
         })),
         dailyOverride: updatedOverrides[0] || null,
         rulesByCode,
+        workPolicies: workPoliciesAfter,
+        hospitalHolidays,
         publicHoliday: holidayRowToPublicHolidayAdapter(scopedHoliday),
       });
 
@@ -5488,13 +5835,15 @@ shiftsRouter.post(
             ? 'DEFAULT_FROM_TYPE'
             : resolvedSchedule.state,
         state: resolvedSchedule.state,
+        scheduleMode: resolvedSchedule.scheduleMode,
+        policySource: resolvedSchedule.policySource,
         shifts: resolvedSchedule.effectiveShifts,
         unconfiguredMessage: resolvedSchedule.unconfiguredMessage,
       };
 
       const actionMessages: Record<string, string> = {
-        CLEAR_ALL_SHIFTS: 'ตั้งค่าวันหยุด (ไม่มีเวร) เรียบร้อยแล้ว',
-        RESTORE_DEFAULT: 'คืนค่ากะเช้าเริ่มต้นตามประเภทบุคลากรเรียบร้อยแล้ว',
+        CLEAR_ALL_SHIFTS: 'ตั้งค่าไม่มีเวรในวันนี้เรียบร้อยแล้ว',
+        RESTORE_DEFAULT: 'คืนค่านโยบายเวลาทำงานเดิมเรียบร้อยแล้ว',
         REMOVE_MORNING: 'ลบกะเช้าในวันที่เลือกเรียบร้อยแล้ว',
         REMOVE_AFTERNOON: 'ลบกะบ่ายในวันที่เลือกเรียบร้อยแล้ว',
         REPLACE_SHIFTS: `แทนที่กะเดิมด้วยกะที่เลือก (${txResult.insertedCount} กะ) เรียบร้อยแล้ว`,
@@ -5751,7 +6100,7 @@ async function evaluateExcelImportRows(
       continue;
     }
 
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(workDate)) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(workDate) || !isValidGregorianYmd(workDate)) {
       invalidDateCount++;
       items.push({
         rowNumber: row.rowNumber,

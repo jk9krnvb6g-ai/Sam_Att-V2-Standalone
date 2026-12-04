@@ -351,24 +351,85 @@ export interface ParsedScheduleExcelRow {
   note: string;
 }
 
+export function isValidCalendarYmd(ymd: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(ymd)) return false;
+  const [y, m, d] = ymd.split('-').map(Number);
+  if (y < 1900 || y > 2600 || m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() + 1 === m && dt.getUTCDate() === d;
+}
+
+const THAI_MONTH_MAP: Record<string, string> = {
+  'ม.ค.': '01',
+  มกราคม: '01',
+  'ก.พ.': '02',
+  กุมภาพันธ์: '02',
+  'มี.ค.': '03',
+  มีนาคม: '03',
+  'เม.ย.': '04',
+  เมษายน: '04',
+  'พ.ค.': '05',
+  พฤษภาคม: '05',
+  'มิ.ย.': '06',
+  มิถุนายน: '06',
+  'ก.ค.': '07',
+  กรกฎาคม: '07',
+  'ส.ค.': '08',
+  สิงหาคม: '08',
+  'ก.ย.': '09',
+  กันยายน: '09',
+  'ต.ค.': '10',
+  ตุลาคม: '10',
+  'พ.ย.': '11',
+  พฤศจิกายน: '11',
+  'ธ.ค.': '12',
+  ธันวาคม: '12',
+};
+
 export function normalizeExcelWorkDate(rawVal: string): string {
   const trimmed = String(rawVal ?? '').trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
-    return trimmed;
+  if (!trimmed) return '';
+
+  // Support YYYY-MM-DD (Gregorian or Buddhist Era >= 2400)
+  const ymdMatch = /^(\d{4})[/-](\d{1,2})[/-](\d{1,2})$/.exec(trimmed);
+  if (ymdMatch) {
+    let yyyy = Number(ymdMatch[1]);
+    if (yyyy >= 2400) yyyy -= 543;
+    const mm = ymdMatch[2].padStart(2, '0');
+    const dd = ymdMatch[3].padStart(2, '0');
+    const candidate = `${yyyy}-${mm}-${dd}`;
+    return isValidCalendarYmd(candidate) ? candidate : `INVALID:${trimmed}`;
   }
-  // Support DD/MM/YYYY (Gregorian or Buddhist Era >= 2500)
+
+  // Support DD/MM/YYYY or DD-MM-YYYY (Gregorian or Buddhist Era >= 2400)
   const dmyMatch = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/.exec(trimmed);
   if (dmyMatch) {
     const dd = dmyMatch[1].padStart(2, '0');
     const mm = dmyMatch[2].padStart(2, '0');
     let yyyy = Number(dmyMatch[3]);
     if (yyyy >= 2400) yyyy -= 543;
-    return `${yyyy}-${mm}-${dd}`;
+    const candidate = `${yyyy}-${mm}-${dd}`;
+    return isValidCalendarYmd(candidate) ? candidate : `INVALID:${trimmed}`;
   }
+
+  // Support Thai textual date e.g. "12 พ.ย. 2569" or "12 พฤศจิกายน 2569"
+  const thaiMatch = /^(\d{1,2})\s+([^\s\d]+)\s+(\d{4})$/.exec(trimmed);
+  if (thaiMatch) {
+    const dd = thaiMatch[1].padStart(2, '0');
+    const monthToken = thaiMatch[2].trim();
+    const mm = THAI_MONTH_MAP[monthToken];
+    let yyyy = Number(thaiMatch[3]);
+    if (yyyy >= 2400) yyyy -= 543;
+    if (mm) {
+      const candidate = `${yyyy}-${mm}-${dd}`;
+      return isValidCalendarYmd(candidate) ? candidate : `INVALID:${trimmed}`;
+    }
+  }
+
   // Support Excel numeric date serial (e.g., 46344)
   if (/^\d{5}(?:\.\d+)?$/.test(trimmed)) {
     const converted = excelSerialNumberToYmd(Number(trimmed));
-    if (converted) return converted;
+    if (converted && isValidCalendarYmd(converted)) return converted;
   }
   return trimmed;
 }
@@ -665,4 +726,150 @@ export function buildWorkbookBuffer(sheets: ExcelWorkbookSheetSpec[]): Buffer {
     ...zipEntries,
   ]);
 }
+
+export interface ParsedHolidayImportRow {
+  rowNumber: number;
+  holidayDate: string;
+  holidayName: string;
+  category: string;
+  scopeType: string;
+  departmentName: string | null;
+  personId: string | null;
+  overridePolicy: string;
+  announcementRef: string | null;
+  notes: string | null;
+}
+
+export function parseCsvMatrix(csvText: string): string[][] {
+  const cleanText = String(csvText || '').replace(/^\uFEFF/, '');
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < cleanText.length; i++) {
+    const ch = cleanText[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (cleanText[i + 1] === '"') {
+          cell += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        cell += ch;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(cell.trim());
+      cell = '';
+    } else if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && cleanText[i + 1] === '\n') i++;
+      row.push(cell.trim());
+      if (row.some((c) => c !== '')) {
+        rows.push(row);
+      }
+      row = [];
+      cell = '';
+    } else {
+      cell += ch;
+    }
+  }
+
+  row.push(cell.trim());
+  if (row.some((c) => c !== '')) {
+    rows.push(row);
+  }
+  return rows;
+}
+
+const MAX_HOLIDAY_FILE_BYTES = 5 * 1024 * 1024;
+const MAX_HOLIDAY_IMPORT_ROWS = 2000;
+
+export function parseHolidayImportRowsFromCsvOrXlsx(params: {
+  csvText?: string;
+  fileBase64?: string;
+}): ParsedHolidayImportRow[] {
+  let rawRows: string[][] = [];
+
+  if (params.fileBase64 && String(params.fileBase64).trim()) {
+    const b64 = String(params.fileBase64)
+      .trim()
+      .replace(/^data:[^;]+;base64,/, '');
+    const buf = Buffer.from(b64, 'base64');
+    if (buf.byteLength > MAX_HOLIDAY_FILE_BYTES) {
+      throw new Error('FILE_TOO_LARGE: ขนาดไฟล์ต้องไม่เกิน 5 MB');
+    }
+    rawRows = parseXlsxToRows(buf);
+  } else if (params.csvText && String(params.csvText).trim()) {
+    if (Buffer.byteLength(params.csvText, 'utf8') > MAX_HOLIDAY_FILE_BYTES) {
+      throw new Error('FILE_TOO_LARGE: ขนาดไฟล์ CSV ต้องไม่เกิน 5 MB');
+    }
+    rawRows = parseCsvMatrix(params.csvText);
+  }
+
+  if (rawRows.length === 0) return [];
+  if (rawRows.length > MAX_HOLIDAY_IMPORT_ROWS + 1) {
+    throw new Error(`TOO_MANY_ROWS: รองรับไม่เกิน ${MAX_HOLIDAY_IMPORT_ROWS} รายการต่อไฟล์`);
+  }
+
+  const header = rawRows[0].map((h) => h.trim().toLowerCase());
+  const findCol = (names: string[]) => header.findIndex((h) => names.includes(h));
+
+  let colDate = findCol(['holiday_date', 'date', 'วันที่', 'วันที่วันหยุด']);
+  let colName = findCol(['holiday_name', 'name', 'title', 'ชื่อวันหยุด']);
+  let colCat = findCol(['category', 'holiday_type', 'type', 'ประเภท', 'ประเภทวันหยุด']);
+  let colScope = findCol(['scope_type', 'scope', 'ขอบเขต', 'ขอบเขตผลบังคับ']);
+  let colDept = findCol(['department_name', 'department', 'หน่วยงาน']);
+  let colPerson = findCol(['person_id', 'personid', 'รหัสบุคลากร']);
+  let colPolicy = findCol(['override_policy', 'policy', 'นโยบาย', 'นโยบายจัดเวร']);
+  let colRef = findCol(['announcement_ref', 'ref', 'เลขอ้างอิง', 'เลขที่ประกาศ']);
+  let colNotes = findCol(['notes', 'note', 'remark', 'หมายเหตุ']);
+
+  let startIdx = 1;
+  if (colDate === -1 && colName === -1) {
+    colDate = 0;
+    colName = 1;
+    colCat = 2;
+    colScope = 3;
+    colDept = 4;
+    colPerson = 5;
+    colPolicy = 6;
+    colRef = 7;
+    colNotes = 8;
+    startIdx = 0;
+  } else {
+    if (colDate === -1) colDate = 0;
+    if (colName === -1) colName = 1;
+  }
+
+  const parsed: ParsedHolidayImportRow[] = [];
+  for (let i = startIdx; i < rawRows.length; i++) {
+    const r = rawRows[i];
+    const rawDate = String(r[colDate] ?? '').trim();
+    const rawName = String(r[colName] ?? '').trim();
+    if (!rawDate && !rawName) continue;
+
+    parsed.push({
+      rowNumber: i + 1,
+      holidayDate: normalizeExcelWorkDate(rawDate),
+      holidayName: rawName,
+      category: colCat >= 0 ? String(r[colCat] ?? '').trim() : 'NATIONAL',
+      scopeType: colScope >= 0 ? String(r[colScope] ?? '').trim().toUpperCase() || 'ALL' : 'ALL',
+      departmentName: colDept >= 0 && r[colDept] ? String(r[colDept]).trim() : null,
+      personId: colPerson >= 0 && r[colPerson] ? String(r[colPerson]).trim() : null,
+      overridePolicy:
+        colPolicy >= 0 ? String(r[colPolicy] ?? '').trim().toUpperCase() || 'EXEMPT' : 'EXEMPT',
+      announcementRef: colRef >= 0 && r[colRef] ? String(r[colRef]).trim() : null,
+      notes: colNotes >= 0 && r[colNotes] ? String(r[colNotes]).trim() : null,
+    });
+  }
+  return parsed;
+}
+
 

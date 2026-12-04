@@ -53,6 +53,7 @@ import {
   Star,
   ArrowRightLeft,
   Power,
+  Lock,
 } from 'lucide-react';
 import {
   apiRequest,
@@ -81,6 +82,8 @@ import {
 import { ShiftTemplateModal } from '../components/shifts/ShiftTemplateModal.tsx';
 import { PersonnelTypeDefaultModal } from '../components/shifts/PersonnelTypeDefaultModal.tsx';
 import { HospitalHolidaysTab } from '../components/shifts/HospitalHolidaysTab.tsx';
+import { WorkSchedulePolicyPanel } from '../components/shifts/WorkSchedulePolicyPanel.tsx';
+import { SmartSchedulingTools } from '../components/shifts/SmartSchedulingTools.tsx';
 import {
   DEFAULT_ERROR_TOAST_MS,
   DEFAULT_SUCCESS_TOAST_MS,
@@ -354,6 +357,22 @@ export function ShiftsView({
   const [dailyOverrides, setDailyOverrides] = useState<any[]>([]);
   const [personnelTypeRules, setPersonnelTypeRules] = useState<any[]>([]);
   const [publicHolidays, setPublicHolidays] = useState<any[]>([]);
+  const [hospitalHolidays, setHospitalHolidays] = useState<any[]>([]);
+  const [workSchedulePolicies, setWorkSchedulePolicies] = useState<any[]>([]);
+  const [effectivePolicies, setEffectivePolicies] = useState<Record<string, any>>({});
+  const [closedPeriods, setClosedPeriods] = useState<Array<{ periodYm: string; status?: string } | string>>([]);
+  const [rosterSummary, setRosterSummary] = useState<{
+    autoShiftsCount: number;
+    manualShiftsCount: number;
+    totalEffectiveShiftsCount: number;
+    waitingSchedulePersonDays: number;
+    waitingPolicyPersonDays: number;
+    unconfiguredPersonDays: number;
+    fixedPersonnelCount: number;
+    shiftPersonnelCount: number;
+    legacyUnconfirmedCount: number;
+    unconfiguredPersonnelCount: number;
+  } | null>(null);
   const [cancellationLogs, setCancellationLogs] = useState<any[]>([]);
   const [personnel, setPersonnel] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -424,6 +443,9 @@ export function ShiftsView({
   const [selectedMonth, setSelectedMonth] = useState(initialBkk.currentYearMonth);
   const [searchText, setSearchText] = useState('');
   const [departmentFilter, setDepartmentFilter] = useState('ALL');
+  const [workGroupFilter, setWorkGroupFilter] = useState('ALL');
+  const [personnelTypeFilter, setPersonnelTypeFilter] = useState('ALL');
+  const [scheduleModeFilter, setScheduleModeFilter] = useState('ALL');
   const [shiftFilter, setShiftFilter] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ACTIVE' | 'CANCELLED' | 'ALL'>('ACTIVE');
 
@@ -538,6 +560,34 @@ export function ShiftsView({
   const [quickCellLoadError, setQuickCellLoadError] = useState<string | null>(null);
   const [quickCellData, setQuickCellData] = useState<{
     canEdit: boolean;
+    isPeriodClosed?: boolean;
+    closedPeriodYm?: string | null;
+    scheduleMode?: string;
+    policySource?: {
+      level?: string;
+      scopeLabelThai?: string;
+      scheduleMode?: string;
+      defaultShiftCode?: string | null;
+      defaultShiftName?: string | null;
+      workdays?: string | null;
+      respectHospitalHolidays?: boolean;
+    } | null;
+    unconfiguredMessage?: string | null;
+    publicHoliday?: {
+      holidayDate: string;
+      holidayName: string;
+      holidayType: string;
+      scopeType: string;
+    } | null;
+    scopedHoliday?: {
+      holiday_date: string;
+      holiday_name: string;
+      category: string;
+      scope_type: string;
+      department_name?: string | null;
+      person_id?: string | null;
+      override_policy: string;
+    } | null;
     person: {
       person_id: string;
       full_name: string;
@@ -735,6 +785,11 @@ export function ShiftsView({
       setAssignments(saRes.items || []);
       setDailyOverrides(saRes.dailyOverrides || []);
       setPublicHolidays(saRes.publicHolidays || []);
+      setHospitalHolidays(saRes.hospitalHolidays || []);
+      setWorkSchedulePolicies(saRes.workSchedulePolicies || []);
+      setEffectivePolicies(saRes.effectivePolicies || {});
+      setClosedPeriods(saRes.closedPeriods || []);
+      setRosterSummary(saRes.summary || null);
       setPersonnelTypeRules(loadedRules);
       setCancellationLogs(saRes.cancellationLogs || []);
       setPersonnel(loadedPersonnel);
@@ -774,6 +829,31 @@ export function ShiftsView({
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'th'));
   }, [personnel]);
 
+  const workGroups = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of personnel) {
+      if (p.work_group_name) set.add(String(p.work_group_name).trim());
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'th'));
+  }, [personnel]);
+
+  const personnelTypes = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of personnel) {
+      if (p.personnel_type_name) set.add(String(p.personnel_type_name).trim());
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'th'));
+  }, [personnel]);
+
+  const closedPeriodYmSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const cp of closedPeriods) {
+      if (typeof cp === 'string' && cp) set.add(cp);
+      else if (cp && typeof cp === 'object' && cp.periodYm) set.add(String(cp.periodYm));
+    }
+    return set;
+  }, [closedPeriods]);
+
   // แผนที่ค้นหาข้อมูลบุคลากรตาม person_id อย่างรวดเร็ว (O(1))
   const personnelByIdMap = useMemo(() => {
     const map = new Map<string, any>();
@@ -789,6 +869,15 @@ export function ShiftsView({
     return assignments.filter((a) => {
       if (statusFilter !== 'ALL' && a.status !== statusFilter) return false;
       if (departmentFilter !== 'ALL' && a.department_name !== departmentFilter) return false;
+      if (workGroupFilter !== 'ALL' && (a.work_group_name || '') !== workGroupFilter) return false;
+      if (personnelTypeFilter !== 'ALL' && (a.personnel_type_name || '') !== personnelTypeFilter) {
+        return false;
+      }
+      if (scheduleModeFilter !== 'ALL') {
+        const pid = String(a.person_id ?? '').trim();
+        const mode = effectivePolicies[pid]?.scheduleMode || 'UNCONFIGURED';
+        if (mode !== scheduleModeFilter) return false;
+      }
       if (
         shiftFilter !== 'ALL' &&
         String(a.shift_id) !== shiftFilter &&
@@ -797,12 +886,22 @@ export function ShiftsView({
         return false;
       }
       if (q) {
-        const hay = `${a.full_name || ''} ${a.person_id || ''} ${a.snapshot_shift_name || ''} ${a.snapshot_shift_code || ''} ${a.department_name || ''}`.toLowerCase();
+        const hay = `${a.full_name || ''} ${a.person_id || ''} ${a.snapshot_shift_name || ''} ${a.snapshot_shift_code || ''} ${a.department_name || ''} ${a.work_group_name || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [assignments, statusFilter, departmentFilter, shiftFilter, searchText]);
+  }, [
+    assignments,
+    statusFilter,
+    departmentFilter,
+    workGroupFilter,
+    personnelTypeFilter,
+    scheduleModeFilter,
+    effectivePolicies,
+    shiftFilter,
+    searchText,
+  ]);
 
   // จัดกลุ่มตารางเวรจริงทั้งหมด (ไม่ถูกตัดออกด้วยตัวกรอง) เพื่อแสดง Icon-Only บนปฏิทินได้ถูกต้องครบถ้วน
   const assignmentsByPersonAndDate = useMemo(() => {
@@ -878,23 +977,72 @@ export function ShiftsView({
     [personnelTypeRules]
   );
 
-  // แผนที่วันหยุดราชการ (YYYY-MM-DD -> public_holidays row)
-  const publicHolidaysByDateMap = useMemo(() => {
-    const map = new Map<string, any>();
-    for (const h of publicHolidays) {
-      const d = String(h.holiday_date ?? '').slice(0, 10);
-      if (d && Number(h.is_active ?? 1) === 1) {
-        map.set(d, h);
-      }
-    }
-    return map;
-  }, [publicHolidays]);
+  // หานโยบายรูปแบบการทำงานที่มีผลตามลำดับชั้น: PERSONNEL > DEPARTMENT > HOSPITAL
+  const resolveWorkPolicyForPersonDate = useCallback(
+    (person: any, dateStr: string) => {
+      if (!workSchedulePolicies || workSchedulePolicies.length === 0) return null;
+      const pid = String(person?.person_id ?? '').trim();
+      const dept = String(person?.department_name ?? '').trim();
+      const matching = workSchedulePolicies.filter((p) => {
+        if (Number(p.is_active ?? 1) !== 1) return false;
+        const effFrom = String(p.effective_from || '').slice(0, 10);
+        if (!effFrom || effFrom > dateStr) return false;
+        if (p.effective_to) {
+          const effTo = String(p.effective_to).slice(0, 10);
+          if (effTo && effTo < dateStr) return false;
+        }
+        if (p.scope_level === 'PERSONNEL') return Boolean(pid && p.person_id === pid);
+        if (p.scope_level === 'DEPARTMENT') return Boolean(dept && p.department_name === dept);
+        return p.scope_level === 'HOSPITAL';
+      });
+      if (matching.length === 0) return null;
+      const sortLatest = (a: any, b: any) =>
+        String(b.effective_from || '').localeCompare(String(a.effective_from || '')) ||
+        Number(b.id || 0) - Number(a.id || 0);
+      const personal = matching.filter((m) => m.scope_level === 'PERSONNEL').sort(sortLatest);
+      if (personal.length > 0) return personal[0];
+      const departmental = matching.filter((m) => m.scope_level === 'DEPARTMENT').sort(sortLatest);
+      if (departmental.length > 0) return departmental[0];
+      const hospital = matching.filter((m) => m.scope_level === 'HOSPITAL').sort(sortLatest);
+      return hospital[0] || null;
+    },
+    [workSchedulePolicies]
+  );
 
-  // คำนวณสถานะเวรสุทธิของบุคลากรในแต่ละวันตามลำดับความสำคัญ 4 ขั้นตอน (Priority Engine)
+  // รวมรายการวันหยุดโรงพยาบาล (hospitalHolidays + publicHolidays fallback)
+  const holidayListForResolver = useMemo(() => {
+    if (hospitalHolidays && hospitalHolidays.length > 0) return hospitalHolidays;
+    return publicHolidays;
+  }, [hospitalHolidays, publicHolidays]);
+
+  // หาวันหยุดที่มีผลกับบุคลากรตามลำดับความสำคัญ: PERSON > DEPARTMENT > ALL
+  const resolveHolidayForPersonDateClient = useCallback(
+    (person: any, dateStr: string) => {
+      const pid = String(person?.person_id ?? '').trim();
+      const dept = String(person?.department_name ?? '').trim();
+      const matching = holidayListForResolver.filter((h) => {
+        if (Number(h.is_active ?? 1) !== 1) return false;
+        if (String(h.holiday_date ?? '').slice(0, 10) !== dateStr) return false;
+        const scope = String(h.scope_type || 'ALL').trim().toUpperCase();
+        if (scope === 'PERSON') return h.person_id === pid;
+        if (scope === 'DEPARTMENT') return Boolean(dept && h.department_name === dept);
+        return scope === 'ALL';
+      });
+      if (matching.length === 0) return null;
+      const personRule = matching.find((m) => String(m.scope_type || '').toUpperCase() === 'PERSON');
+      if (personRule) return personRule;
+      const deptRule = matching.find((m) => String(m.scope_type || '').toUpperCase() === 'DEPARTMENT');
+      if (deptRule) return deptRule;
+      return matching[0];
+    },
+    [holidayListForResolver]
+  );
+
+  // คำนวณสถานะเวรสุทธิของบุคลากรในแต่ละวันตามลำดับความสำคัญเดียวกับ Backend (resolveEffectiveDailyScheduleUnified)
   // 1) ตารางเวรรายบุคคล (shift_assignments ACTIVE)
-  // 2) วันหยุดและการยกเลิกเวร (CLEARED_ALL_SHIFTS / PERSONAL_HOLIDAY / วันหยุดราชการ)
-  // 3) กะเริ่มต้นตามประเภทบุคลากร (Default Shift + วันทำงาน default_workdays)
-  // 4) ไม่มีเวร -> แสดง "ยังไม่กำหนดกะ" (ไม่ถือเป็น NO_SCAN หรือ LATE)
+  // 2) การยกเลิกเวร / วันหยุดเฉพาะบุคคล (CLEARED_ALL_SHIFTS / PERSONAL_HOLIDAY)
+  // 3) นโยบายเวลาทำงาน (PERSONNEL > DEPARTMENT > HOSPITAL: SHIFT -> WAITING_SCHEDULE, LEGACY_UNCONFIRMED -> WAITING_POLICY, FIXED -> วันหยุด/วันทำงาน/กะเริ่มต้น)
+  // 4) Fallback กฎประเภทบุคลากรเดิม
   const getEffectiveCellState = useCallback(
     (person: any, dateStr: string) => {
       const pid = String(person.person_id ?? '').trim();
@@ -903,7 +1051,13 @@ export function ShiftsView({
       const activeItems = cellItems.filter((x) => x.status === 'ACTIVE');
       const overrideRow = dailyOverrideByPersonDateMap.get(`${pid}::${dateStr}`);
       const defaultRule = findDefaultRuleForPerson(person, dateStr);
-      const holidayRow = publicHolidaysByDateMap.get(dateStr) || null;
+      const activePolicy = resolveWorkPolicyForPersonDate(person, dateStr);
+      const scopedHoliday = resolveHolidayForPersonDateClient(person, dateStr);
+      const overridePol = String(scopedHoliday?.override_policy || 'EXEMPT').toUpperCase();
+      const exemptHoliday =
+        scopedHoliday && overridePol !== 'MANDATORY_SHIFT' && overridePol !== 'WORK_WITH_OT'
+          ? scopedHoliday
+          : null;
 
       // Priority 1: ตารางเวรรายบุคคลมีลำดับสูงสุดเสมอ (รวมหลายกะและเวรวันหยุด)
       if (activeItems.length > 0) {
@@ -913,11 +1067,11 @@ export function ShiftsView({
           allItems: cellItems,
           defaultRule,
           overrideRow,
-          holidayLabel: holidayRow?.holiday_name || null,
+          holidayLabel: scopedHoliday?.holiday_name || null,
         };
       }
 
-      // Priority 2: การยกเลิกเวร, วันหยุดเฉพาะบุคคล, และวันหยุดราชการ (ห้ามนำ Default Shift มาทับ)
+      // Priority 2: การยกเลิกเวร และวันหยุดเฉพาะบุคคล (ห้ามนำ Default Shift มาทับ)
       if (overrideRow?.override_state === 'CLEARED_ALL_SHIFTS') {
         return {
           mode: 'CLEARED_ALL_SHIFTS' as const,
@@ -938,18 +1092,112 @@ export function ShiftsView({
           holidayLabel: overrideRow.reason || 'วันหยุดเฉพาะบุคคล',
         };
       }
-      if (holidayRow) {
+
+      // Priority 3: นโยบายรูปแบบการทำงาน (Work Schedule Policy Hierarchy)
+      if (activePolicy) {
+        if (activePolicy.schedule_mode === 'SHIFT') {
+          return {
+            mode: 'WAITING_SCHEDULE' as const,
+            activeItems: [],
+            allItems: cellItems,
+            defaultRule,
+            overrideRow,
+            holidayLabel: null,
+          };
+        }
+        if (activePolicy.schedule_mode === 'LEGACY_UNCONFIRMED') {
+          return {
+            mode: 'WAITING_POLICY' as const,
+            activeItems: [],
+            allItems: cellItems,
+            defaultRule,
+            overrideRow,
+            holidayLabel: null,
+          };
+        }
+        // โหมด FIXED: ตรวจวันหยุด -> วันทำงาน -> กะเริ่มต้นตามนโยบาย
+        if (Number(activePolicy.respect_hospital_holidays ?? 1) === 1 && exemptHoliday) {
+          return {
+            mode: 'PUBLIC_HOLIDAY' as const,
+            activeItems: [],
+            allItems: cellItems,
+            defaultRule,
+            overrideRow,
+            holidayLabel: String(exemptHoliday.holiday_name || 'วันหยุดโรงพยาบาล/ราชการ'),
+          };
+        }
+        const hasPolicyShift =
+          activePolicy.default_shift_id != null &&
+          Number(activePolicy.default_shift_id) > 0 &&
+          Number(activePolicy.default_shift_is_active ?? 1) === 1 &&
+          Boolean(activePolicy.default_shift_start_time) &&
+          Boolean(activePolicy.default_shift_end_time);
+
+        if (!hasPolicyShift) {
+          return {
+            mode: 'WAITING_POLICY' as const,
+            activeItems: [],
+            allItems: cellItems,
+            defaultRule,
+            overrideRow,
+            holidayLabel: null,
+          };
+        }
+
+        if (!isDateInWorkdays(dateStr, activePolicy.workdays)) {
+          return {
+            mode: 'NON_WORKING_DAY' as const,
+            activeItems: [],
+            allItems: cellItems,
+            defaultRule,
+            overrideRow,
+            holidayLabel: null,
+          };
+        }
+
+        const policyScopeLabel =
+          activePolicy.scope_level === 'PERSONNEL'
+            ? 'นโยบายรายบุคคล'
+            : activePolicy.scope_level === 'DEPARTMENT'
+              ? `นโยบาย${activePolicy.department_name || 'หน่วยงาน'}`
+              : 'นโยบายโรงพยาบาล';
+        const adaptedRule = {
+          personnel_type_name: policyScopeLabel,
+          default_shift_id: Number(activePolicy.default_shift_id),
+          default_shift_code: activePolicy.default_shift_code || null,
+          default_shift_name: activePolicy.default_shift_name || null,
+          default_shift_category: activePolicy.default_shift_category || null,
+          default_shift_start_time: activePolicy.default_shift_start_time || null,
+          default_shift_end_time: activePolicy.default_shift_end_time || null,
+          default_shift_grace_minutes: activePolicy.default_shift_grace_minutes ?? 15,
+          default_shift_is_cross_midnight: activePolicy.default_shift_is_cross_midnight ?? 0,
+          default_workdays: activePolicy.workdays || null,
+        };
+        return {
+          mode:
+            overrideRow?.override_state === 'RESTORED_DEFAULT'
+              ? ('RESTORED_DEFAULT' as const)
+              : ('DEFAULT_FROM_TYPE' as const),
+          activeItems: [],
+          allItems: cellItems,
+          defaultRule: adaptedRule,
+          overrideRow,
+          holidayLabel: null,
+        };
+      }
+
+      // Priority 4: Fallback วันหยุดราชการ + กฎประเภทบุคลากรเดิม
+      if (exemptHoliday) {
         return {
           mode: 'PUBLIC_HOLIDAY' as const,
           activeItems: [],
           allItems: cellItems,
           defaultRule,
           overrideRow,
-          holidayLabel: String(holidayRow.holiday_name || 'วันหยุดราชการ'),
+          holidayLabel: String(exemptHoliday.holiday_name || 'วันหยุดราชการ'),
         };
       }
 
-      // Priority 3: กะเริ่มต้นตามประเภทบุคลากร (เฉพาะเมื่อตั้งค่าไว้และตรงกับวันทำงาน default_workdays)
       const hasConfiguredDefault =
         Boolean(defaultRule) &&
         defaultRule.default_shift_id != null &&
@@ -968,7 +1216,10 @@ export function ShiftsView({
           };
         }
         return {
-          mode: 'DEFAULT_FROM_TYPE' as const,
+          mode:
+            overrideRow?.override_state === 'RESTORED_DEFAULT'
+              ? ('RESTORED_DEFAULT' as const)
+              : ('DEFAULT_FROM_TYPE' as const),
           activeItems: [],
           allItems: cellItems,
           defaultRule,
@@ -977,7 +1228,6 @@ export function ShiftsView({
         };
       }
 
-      // Priority 4: ไม่มีเวรรายบุคคลและไม่มีกะเริ่มต้น -> แสดง "ยังไม่กำหนดกะ"
       return {
         mode: 'UNCONFIGURED_DEFAULT_RULE' as const,
         activeItems: [],
@@ -991,7 +1241,8 @@ export function ShiftsView({
       assignmentsByPersonAndDate,
       dailyOverrideByPersonDateMap,
       findDefaultRuleForPerson,
-      publicHolidaysByDateMap,
+      resolveWorkPolicyForPersonDate,
+      resolveHolidayForPersonDateClient,
     ]
   );
 
@@ -1443,6 +1694,22 @@ export function ShiftsView({
     }
   }
 
+  // ดึงโหมดรูปแบบการทำงานสุทธิของบุคลากร (จาก effectivePolicies หรือ fallback policy)
+  const getPersonScheduleMode = useCallback(
+    (person: any): string => {
+      const pid = String(person?.person_id ?? '').trim();
+      const fromServer = effectivePolicies[pid]?.scheduleMode;
+      if (fromServer) return String(fromServer);
+      const pol = resolveWorkPolicyForPersonDate(person, monthBounds.dateFrom);
+      if (pol) return String(pol.schedule_mode || 'FIXED');
+      const rule = findDefaultRuleForPerson(person, monthBounds.dateFrom);
+      if (rule && rule.default_shift_id) return 'FIXED';
+      if (rule) return 'LEGACY_UNCONFIRMED';
+      return 'UNCONFIGURED';
+    },
+    [effectivePolicies, resolveWorkPolicyForPersonDate, findDefaultRuleForPerson, monthBounds.dateFrom]
+  );
+
   // กรองบุคลากรสำหรับแสดงในตารางเวรรายเดือนและรายสัปดาห์
   const filteredPersonnelForRoster = useMemo(() => {
     const q = searchText.trim().toLowerCase();
@@ -1451,17 +1718,36 @@ export function ShiftsView({
       if (departmentFilter !== 'ALL' && p.department_name !== departmentFilter) {
         return false;
       }
+      if (workGroupFilter !== 'ALL' && (p.work_group_name || '') !== workGroupFilter) {
+        return false;
+      }
+      if (personnelTypeFilter !== 'ALL' && (p.personnel_type_name || '') !== personnelTypeFilter) {
+        return false;
+      }
+      if (scheduleModeFilter !== 'ALL' && getPersonScheduleMode(p) !== scheduleModeFilter) {
+        return false;
+      }
       if (shiftFilter !== 'ALL') {
         const personDateMap = assignmentsByPersonAndDate.get(pid);
         if (!personDateMap || personDateMap.size === 0) return false;
       }
       if (q) {
-        const hay = `${p.full_name || ''} ${pid} ${p.fingle_id || ''} ${p.position_name || ''} ${p.department_name || ''}`.toLowerCase();
+        const hay = `${p.full_name || ''} ${pid} ${p.fingle_id || ''} ${p.position_name || ''} ${p.department_name || ''} ${p.work_group_name || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [personnel, departmentFilter, shiftFilter, searchText, assignmentsByPersonAndDate]);
+  }, [
+    personnel,
+    departmentFilter,
+    workGroupFilter,
+    personnelTypeFilter,
+    scheduleModeFilter,
+    getPersonScheduleMode,
+    shiftFilter,
+    searchText,
+    assignmentsByPersonAndDate,
+  ]);
 
   // แบ่งหน้าบุคลากรในตารางรายเดือน/รายสัปดาห์
   const rosterTotalPages = Math.max(
@@ -2116,6 +2402,9 @@ export function ShiftsView({
   function resetAllFilters() {
     setSearchText('');
     setDepartmentFilter('ALL');
+    setWorkGroupFilter('ALL');
+    setPersonnelTypeFilter('ALL');
+    setScheduleModeFilter('ALL');
     setShiftFilter('ALL');
     setStatusFilter('ACTIVE');
     setPage(1);
@@ -2125,6 +2414,9 @@ export function ShiftsView({
   const hasActiveFilters =
     searchText.trim() !== '' ||
     departmentFilter !== 'ALL' ||
+    workGroupFilter !== 'ALL' ||
+    personnelTypeFilter !== 'ALL' ||
+    scheduleModeFilter !== 'ALL' ||
     shiftFilter !== 'ALL' ||
     statusFilter !== 'ACTIVE';
 
@@ -2372,26 +2664,37 @@ export function ShiftsView({
         <MetricStrip
           items={[
             {
-              label: 'เวรที่จัดในเดือนนี้',
-              value: `${activeCountInMonth.toLocaleString('th-TH')} เวร`,
-              subtext: `รอบเดือน ${formatThaiMonthTitle(selectedMonth)}`,
+              label: 'เวรที่มีผลในเดือนนี้',
+              value: `${(rosterSummary?.totalEffectiveShiftsCount ?? activeCountInMonth).toLocaleString('th-TH')} เวร`,
+              subtext: rosterSummary
+                ? `จัดเวรเอง ${rosterSummary.manualShiftsCount.toLocaleString('th-TH')} · อัตโนมัติ ${rosterSummary.autoShiftsCount.toLocaleString('th-TH')}`
+                : `รอบเดือน ${formatThaiMonthTitle(selectedMonth)}`,
               tone: 'primary',
             },
             {
-              label: 'บุคลากรที่แสดงในตาราง',
-              value: `${filteredPersonnelForRoster.length.toLocaleString('th-TH')} คน`,
-              subtext: departmentFilter === 'ALL' ? 'ทุกกลุ่มงาน / หน่วยงาน' : departmentFilter,
+              label: 'นโยบาย Fixed vs ขึ้นเวร',
+              value: rosterSummary
+                ? `${rosterSummary.fixedPersonnelCount.toLocaleString('th-TH')} / ${rosterSummary.shiftPersonnelCount.toLocaleString('th-TH')} คน`
+                : `${filteredPersonnelForRoster.length.toLocaleString('th-TH')} คน`,
+              subtext: rosterSummary
+                ? `แสดง ${filteredPersonnelForRoster.length.toLocaleString('th-TH')} คน · รอตั้งค่า ${(rosterSummary.legacyUnconfirmedCount + rosterSummary.unconfiguredPersonnelCount).toLocaleString('th-TH')} คน`
+                : departmentFilter === 'ALL'
+                  ? 'ทุกกลุ่มงาน / หน่วยงาน'
+                  : departmentFilter,
             },
             {
-              label: 'เวรข้ามเที่ยงคืน (+1 วัน)',
-              value: `${crossMidnightCountInMonth.toLocaleString('th-TH')} เวร`,
-              subtext: 'กะดึก / กะพิเศษข้ามวัน',
-              tone: crossMidnightCountInMonth > 0 ? 'info' : 'neutral',
+              label: 'วันรอจัดเวร (โหมดขึ้นเวร)',
+              value: `${(rosterSummary?.waitingSchedulePersonDays ?? 0).toLocaleString('th-TH')} คน-วัน`,
+              subtext:
+                (rosterSummary?.waitingPolicyPersonDays ?? 0) > 0
+                  ? `รอนโยบาย ${rosterSummary!.waitingPolicyPersonDays.toLocaleString('th-TH')} คน-วัน`
+                  : `เวรข้ามคืน ${crossMidnightCountInMonth.toLocaleString('th-TH')} เวร`,
+              tone: (rosterSummary?.waitingSchedulePersonDays ?? 0) > 0 ? 'info' : 'neutral',
             },
             {
               label: 'แม่แบบกะที่พร้อมใช้',
               value: `${shifts.length.toLocaleString('th-TH')} แม่แบบ`,
-              subtext: 'คลิกแท็บแม่แบบกะเพื่อปรับแต่ง',
+              subtext: 'คลิกแท็บ 3 เพื่อตั้งค่านโยบายและแม่แบบกะ',
             },
           ]}
         />
@@ -2652,7 +2955,81 @@ export function ShiftsView({
                 )}
               </div>
             </div>
+
+            {/* แถวตัวกรองเพิ่มเติมตามนโยบายเวลาทำงาน กลุ่มงาน และประเภทบุคลากร */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-[#E8E4EF]/70">
+              <div>
+                <select
+                  aria-label="กรองตามรูปแบบการทำงาน"
+                  value={scheduleModeFilter}
+                  onChange={(e) => {
+                    setScheduleModeFilter(e.target.value);
+                    setPage(1);
+                    setRosterPersonPage(1);
+                  }}
+                  className="w-full h-9 px-3 rounded-lg border border-[#D8D1E6] bg-white text-[13px] text-[#292638] focus:outline-none focus:border-[#8066B5]"
+                >
+                  <option value="ALL">ทุกรูปแบบการทำงาน (Fixed / ขึ้นเวร)</option>
+                  <option value="FIXED">เวลาราชการ/เวลาคงที่ (FIXED)</option>
+                  <option value="SHIFT">ผู้ขึ้นเวร (SHIFT)</option>
+                  <option value="LEGACY_UNCONFIRMED">รอยืนยันนโยบายเดิม</option>
+                  <option value="UNCONFIGURED">ยังไม่ได้ตั้งค่านโยบาย</option>
+                </select>
+              </div>
+
+              <div>
+                <select
+                  aria-label="กรองตามกลุ่มงานหลัก"
+                  value={workGroupFilter}
+                  onChange={(e) => {
+                    setWorkGroupFilter(e.target.value);
+                    setPage(1);
+                    setRosterPersonPage(1);
+                  }}
+                  className="w-full h-9 px-3 rounded-lg border border-[#D8D1E6] bg-white text-[13px] text-[#292638] focus:outline-none focus:border-[#8066B5]"
+                >
+                  <option value="ALL">ทุกกลุ่มงาน ({workGroups.length} กลุ่มงาน)</option>
+                  {workGroups.map((wg) => (
+                    <option key={wg} value={wg}>
+                      {wg}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <select
+                  aria-label="กรองตามประเภทบุคลากร"
+                  value={personnelTypeFilter}
+                  onChange={(e) => {
+                    setPersonnelTypeFilter(e.target.value);
+                    setPage(1);
+                    setRosterPersonPage(1);
+                  }}
+                  className="w-full h-9 px-3 rounded-lg border border-[#D8D1E6] bg-white text-[13px] text-[#292638] focus:outline-none focus:border-[#8066B5]"
+                >
+                  <option value="ALL">ทุกประเภทบุคลากร</option>
+                  {personnelTypes.map((pt) => (
+                    <option key={pt} value={pt}>
+                      {pt}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
           </div>
+
+          {/* เครื่องมือจัดเวรอัจฉริยะ (Copy เดือนก่อนหน้า, แพทเทิร์นหมุนเวียน 3 ผลัด, ส่งออก Excel) */}
+          <SmartSchedulingTools
+            selectedMonth={selectedMonth}
+            monthDateFrom={monthBounds.dateFrom}
+            monthDateTo={monthBounds.dateTo}
+            departments={departments}
+            personnel={personnel}
+            shifts={shifts}
+            canEdit={canEditShifts}
+            onScheduleMutated={loadData}
+          />
 
           {/* =================================================================
               มุมมองที่ 1.1: ตารางเวรรายเดือน (MONTHLY ROSTER GRID)
@@ -2717,7 +3094,25 @@ export function ShiftsView({
                   </span>
                   <span className="inline-flex items-center gap-1.5">
                     <span className="font-mono font-bold text-[#9A94AA] px-1">—</span>
-                    <span>ไม่มีเวร</span>
+                    <span>ไม่มีเวร / นอกวันทำงาน</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="px-1.5 py-0.5 rounded border border-dashed border-[#8066B5]/60 bg-[#F1ECFA]/60 text-[10px] font-semibold text-[#4E3978]">
+                      รอเวร
+                    </span>
+                    <span>โหมดขึ้นเวร (รอจัดเวร)</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="px-1.5 py-0.5 rounded border border-emerald-300 bg-emerald-50 text-[10px] font-semibold text-[#116952]">
+                      หยุด
+                    </span>
+                    <span>วันหยุดโรงพยาบาล/ราชการ</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="px-1.5 py-0.5 rounded border border-dashed border-amber-400/70 bg-amber-50 text-[10px] font-semibold text-amber-800">
+                      ?
+                    </span>
+                    <span>รอนโยบาย</span>
                   </span>
                 </div>
               </div>
@@ -2734,9 +3129,15 @@ export function ShiftsView({
                       </th>
                       {visibleMonthDates.map((d) => {
                         const isToday = d.dateStr === initialBkk.todayYmd;
+                        const isDayClosed = closedPeriodYmSet.has(d.dateStr.slice(0, 7));
                         return (
                           <th
                             key={d.dateStr}
+                            title={
+                              isDayClosed
+                                ? `งวดเดือน ${d.dateStr.slice(0, 7)} ปิดรอบบัญชีเวลาแล้ว (อ่านอย่างเดียว)`
+                                : undefined
+                            }
                             className={`py-2 px-0.5 text-center min-w-[42px] w-[42px] sm:min-w-[46px] sm:w-[46px] border-r border-[#E8E4EF]/80 font-mono tabular-nums ${
                               isToday
                                 ? 'bg-[#E9DFF5] text-[#4E3978]'
@@ -2745,8 +3146,11 @@ export function ShiftsView({
                                   : 'bg-[#F8F7FC] text-[#292638]'
                             }`}
                           >
-                            <div className="text-[10.5px] font-sans font-medium text-[#777287] leading-tight">
-                              {d.weekdayShort}
+                            <div className="text-[10.5px] font-sans font-medium text-[#777287] leading-tight flex items-center justify-center gap-0.5">
+                              <span>{d.weekdayShort}</span>
+                              {isDayClosed && (
+                                <Lock className="w-2.5 h-2.5 text-[#B87516]" aria-label="ปิดงวดแล้ว" />
+                              )}
                             </div>
                             <div className="text-[12.5px] font-bold leading-tight mt-0.5">
                               {d.dayNum}
@@ -2775,12 +3179,20 @@ export function ShiftsView({
                     ) : (
                       pagedPersonnelForRoster.map((person) => {
                         const pid = String(person.person_id).trim();
+                        const personMode = getPersonScheduleMode(person);
+                        const personModeBadge =
+                          personMode === 'FIXED'
+                            ? { text: 'เวลาคงที่', cls: 'bg-[#EDF7F3] text-[#116952] border-[#BCE7D9]' }
+                            : personMode === 'SHIFT'
+                              ? { text: 'ขึ้นเวร', cls: 'bg-[#F1ECFA] text-[#4E3978] border-[#D8D1E6]' }
+                              : { text: 'รอนโยบาย', cls: 'bg-[#FEF7EA] text-[#9A5B0C] border-[#F3D79E]' };
+
                         let personTotalShifts = 0;
                         for (const d of visibleMonthDates) {
                           const eff = getEffectiveCellState(person, d.dateStr);
                           if (eff.mode === 'CUSTOM_ASSIGNED') {
                             personTotalShifts += eff.activeItems.length;
-                          } else if (eff.mode === 'DEFAULT_FROM_TYPE') {
+                          } else if (eff.mode === 'DEFAULT_FROM_TYPE' || eff.mode === 'RESTORED_DEFAULT') {
                             personTotalShifts += 1;
                           }
                         }
@@ -2792,8 +3204,15 @@ export function ShiftsView({
                           >
                             {/* คอลัมน์รายชื่อบุคลากรทางซ้าย (Sticky Left) */}
                             <td className="sticky left-0 z-10 bg-white group-hover:bg-[#F8F7FC] py-2 px-3.5 border-r border-[#E8E4EF] align-middle">
-                              <div className="font-bold text-[13px] text-[#292638] leading-snug truncate max-w-[225px]">
-                                {person.full_name}
+                              <div className="flex items-center justify-between gap-1.5 max-w-[225px]">
+                                <div className="font-bold text-[13px] text-[#292638] leading-snug truncate">
+                                  {person.full_name}
+                                </div>
+                                <span
+                                  className={`shrink-0 px-1.5 py-0.5 rounded border text-[10px] font-semibold ${personModeBadge.cls}`}
+                                >
+                                  {personModeBadge.text}
+                                </span>
                               </div>
                               <div className="text-[11.5px] text-[#777287] mt-0.5 flex items-center gap-1 truncate max-w-[225px]">
                                 <span className="font-mono">{pid}</span>
@@ -2840,14 +3259,34 @@ export function ShiftsView({
                                       title={vm.tooltipText}
                                       aria-label={vm.ariaLabel}
                                       className={`w-full h-9 rounded-lg flex items-center justify-center transition-colors ${
-                                        vm.isClearedByStaff
-                                          ? 'border border-dashed border-amber-300 bg-amber-50/70 text-amber-700 hover:bg-amber-100/80'
-                                          : 'border border-transparent text-[#9A94AA] hover:border-[#8066B5]/60 hover:bg-[#F1ECFA]/60 hover:text-[#4E3978]'
+                                        vm.statusTag === 'WAITING_SCHEDULE'
+                                          ? 'border border-dashed border-[#8066B5]/60 bg-[#F1ECFA]/50 text-[#4E3978] hover:bg-[#E9DFF5]'
+                                          : vm.statusTag === 'PUBLIC_HOLIDAY'
+                                            ? 'border border-emerald-300/80 bg-emerald-50/75 text-[#116952] hover:bg-emerald-100/80'
+                                            : vm.statusTag === 'WAITING_POLICY' || vm.statusTag === 'UNCONFIGURED'
+                                              ? 'border border-dashed border-amber-400/80 bg-amber-50/60 text-amber-800 hover:bg-amber-100/70'
+                                              : vm.isClearedByStaff
+                                                ? 'border border-dashed border-amber-300 bg-amber-50/70 text-amber-700 hover:bg-amber-100/80'
+                                                : 'border border-transparent text-[#9A94AA] hover:border-[#8066B5]/60 hover:bg-[#F1ECFA]/60 hover:text-[#4E3978]'
                                       }`}
                                     >
-                                      <span className="font-mono text-[14px] font-semibold leading-none">
-                                        —
-                                      </span>
+                                      {vm.statusTag === 'WAITING_SCHEDULE' ? (
+                                        <span className="text-[10px] font-semibold leading-none tracking-tight">
+                                          รอเวร
+                                        </span>
+                                      ) : vm.statusTag === 'PUBLIC_HOLIDAY' ? (
+                                        <span className="text-[10.5px] font-semibold leading-none">
+                                          หยุด
+                                        </span>
+                                      ) : vm.statusTag === 'WAITING_POLICY' || vm.statusTag === 'UNCONFIGURED' ? (
+                                        <span className="font-mono text-[12px] font-bold leading-none">
+                                          ?
+                                        </span>
+                                      ) : (
+                                        <span className="font-mono text-[14px] font-semibold leading-none">
+                                          —
+                                        </span>
+                                      )}
                                     </button>
                                   ) : vm.kind === 'DEFAULT' ? (
                                     <button
@@ -3054,7 +3493,19 @@ export function ShiftsView({
                   </span>
                   <span className="inline-flex items-center gap-1.5">
                     <span className="font-mono font-bold text-[#9A94AA] px-1">—</span>
-                    <span>ไม่มีเวร</span>
+                    <span>ไม่มีเวร / นอกวันทำงาน</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="px-1.5 py-0.5 rounded border border-dashed border-[#8066B5]/60 bg-[#F1ECFA]/60 text-[10px] font-semibold text-[#4E3978]">
+                      รอเวร
+                    </span>
+                    <span>โหมดขึ้นเวร (รอจัดเวร)</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="px-1.5 py-0.5 rounded border border-emerald-300 bg-emerald-50 text-[10px] font-semibold text-[#116952]">
+                      หยุด
+                    </span>
+                    <span>วันหยุดโรงพยาบาล/ราชการ</span>
                   </span>
                 </div>
               </div>
@@ -3068,9 +3519,15 @@ export function ShiftsView({
                       </th>
                       {activeWeekObj.dates.map((d) => {
                         const isToday = d.dateStr === initialBkk.todayYmd;
+                        const isDayClosed = closedPeriodYmSet.has(d.dateStr.slice(0, 7));
                         return (
                           <th
                             key={d.dateStr}
+                            title={
+                              isDayClosed
+                                ? `งวดเดือน ${d.dateStr.slice(0, 7)} ปิดรอบบัญชีเวลาแล้ว`
+                                : undefined
+                            }
                             className={`py-2.5 px-2 text-center min-w-[92px] border-r border-[#E8E4EF]/80 ${
                               isToday
                                 ? 'bg-[#E9DFF5] text-[#4E3978]'
@@ -3079,7 +3536,12 @@ export function ShiftsView({
                                   : 'bg-[#F8F7FC] text-[#292638]'
                             }`}
                           >
-                            <div className="text-[11.5px] font-semibold">{d.weekdayFull}</div>
+                            <div className="text-[11.5px] font-semibold inline-flex items-center gap-1">
+                              <span>{d.weekdayFull}</span>
+                              {isDayClosed && (
+                                <Lock className="w-3 h-3 text-[#B87516]" aria-label="ปิดงวดแล้ว" />
+                              )}
+                            </div>
                             <div className="text-[12px] font-mono tabular-nums text-[#777287]">
                               {formatThaiDate(d.dateStr)}
                             </div>
@@ -3107,11 +3569,26 @@ export function ShiftsView({
                     ) : (
                       pagedPersonnelForRoster.map((person) => {
                         const pid = String(person.person_id).trim();
+                        const personMode = getPersonScheduleMode(person);
+                        const personModeBadge =
+                          personMode === 'FIXED'
+                            ? { text: 'เวลาคงที่', cls: 'bg-[#EDF7F3] text-[#116952] border-[#BCE7D9]' }
+                            : personMode === 'SHIFT'
+                              ? { text: 'ขึ้นเวร', cls: 'bg-[#F1ECFA] text-[#4E3978] border-[#D8D1E6]' }
+                              : { text: 'รอนโยบาย', cls: 'bg-[#FEF7EA] text-[#9A5B0C] border-[#F3D79E]' };
+
                         return (
                           <tr key={pid} className="hover:bg-[#F8F7FC] transition-colors group">
                             <td className="sticky left-0 z-10 bg-white group-hover:bg-[#F8F7FC] py-2.5 px-4 border-r border-[#E8E4EF] align-middle">
-                              <div className="font-bold text-[13.5px] text-[#292638] truncate max-w-[235px]">
-                                {person.full_name}
+                              <div className="flex items-center justify-between gap-1.5 max-w-[235px]">
+                                <div className="font-bold text-[13.5px] text-[#292638] truncate">
+                                  {person.full_name}
+                                </div>
+                                <span
+                                  className={`shrink-0 px-1.5 py-0.5 rounded border text-[10px] font-semibold ${personModeBadge.cls}`}
+                                >
+                                  {personModeBadge.text}
+                                </span>
                               </div>
                               <div className="text-[12px] text-[#777287] mt-0.5 truncate max-w-[235px]">
                                 <span className="font-mono">{pid}</span> · {person.department_name}
@@ -3149,14 +3626,34 @@ export function ShiftsView({
                                       title={vm.tooltipText}
                                       aria-label={vm.ariaLabel}
                                       className={`w-full h-11 rounded-lg flex items-center justify-center transition-colors ${
-                                        vm.isClearedByStaff
-                                          ? 'border border-dashed border-amber-300 bg-amber-50/70 text-amber-700 hover:bg-amber-100/80'
-                                          : 'border border-transparent text-[#9A94AA] hover:border-[#8066B5]/60 hover:bg-[#F1ECFA]/60 hover:text-[#4E3978]'
+                                        vm.statusTag === 'WAITING_SCHEDULE'
+                                          ? 'border border-dashed border-[#8066B5]/60 bg-[#F1ECFA]/50 text-[#4E3978] hover:bg-[#E9DFF5]'
+                                          : vm.statusTag === 'PUBLIC_HOLIDAY'
+                                            ? 'border border-emerald-300/80 bg-emerald-50/75 text-[#116952] hover:bg-emerald-100/80'
+                                            : vm.statusTag === 'WAITING_POLICY' || vm.statusTag === 'UNCONFIGURED'
+                                              ? 'border border-dashed border-amber-400/80 bg-amber-50/60 text-amber-800 hover:bg-amber-100/70'
+                                              : vm.isClearedByStaff
+                                                ? 'border border-dashed border-amber-300 bg-amber-50/70 text-amber-700 hover:bg-amber-100/80'
+                                                : 'border border-transparent text-[#9A94AA] hover:border-[#8066B5]/60 hover:bg-[#F1ECFA]/60 hover:text-[#4E3978]'
                                       }`}
                                     >
-                                      <span className="font-mono text-[15px] font-semibold leading-none">
-                                        —
-                                      </span>
+                                      {vm.statusTag === 'WAITING_SCHEDULE' ? (
+                                        <span className="text-[11.5px] font-semibold leading-none">
+                                          รอจัดเวร
+                                        </span>
+                                      ) : vm.statusTag === 'PUBLIC_HOLIDAY' ? (
+                                        <span className="text-[11.5px] font-semibold leading-none">
+                                          วันหยุด
+                                        </span>
+                                      ) : vm.statusTag === 'WAITING_POLICY' || vm.statusTag === 'UNCONFIGURED' ? (
+                                        <span className="text-[11px] font-semibold leading-none">
+                                          รอนโยบาย
+                                        </span>
+                                      ) : (
+                                        <span className="font-mono text-[15px] font-semibold leading-none">
+                                          —
+                                        </span>
+                                      )}
                                     </button>
                                   ) : vm.kind === 'DEFAULT' ? (
                                     <button
@@ -4832,6 +5329,15 @@ export function ShiftsView({
          ===================================================================== */}
       {activeTab === 'TEMPLATES' && (
         <div className="space-y-5">
+          {/* นโยบายรูปแบบการทำงานแบบลำดับชั้น (โรงพยาบาล > หน่วยงาน > รายบุคคล) */}
+          <WorkSchedulePolicyPanel
+            canEdit={canEditShifts}
+            departments={departments}
+            personnel={personnel}
+            shifts={shifts}
+            onPolicyChanged={loadData}
+          />
+
           <div className="ent-card p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="relative w-full sm:max-w-md">
               <Search className="w-4 h-4 text-[#777287] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -5267,6 +5773,7 @@ export function ShiftsView({
       {activeTab === 'HOLIDAYS' && (
         <HospitalHolidaysTab
           canEdit={canEditShifts}
+          isAdmin={userRole === 'ADMIN'}
           departments={departments}
           personnel={personnel}
           onHolidaysChanged={loadData}
@@ -5507,20 +6014,96 @@ export function ShiftsView({
                       className={`text-[11.5px] font-semibold px-2 py-0.5 rounded-md border ${
                         quickCellData.clearedAll
                           ? 'bg-amber-50 border-amber-300 text-amber-900'
-                          : quickCellData.effectiveState === 'CUSTOM_ASSIGNED'
-                            ? 'bg-[#F1ECFA] border-[#8066B5] text-[#4E3978]'
-                            : 'bg-emerald-50 border-dashed border-emerald-400 text-emerald-900'
+                          : quickCellData.effectiveState === 'WAITING_SCHEDULE'
+                            ? 'bg-[#F1ECFA] border-dashed border-[#8066B5] text-[#4E3978]'
+                            : quickCellData.effectiveState === 'WAITING_POLICY' ||
+                                quickCellData.effectiveState === 'UNCONFIGURED_DEFAULT_RULE'
+                              ? 'bg-amber-50 border-amber-300 text-amber-900'
+                              : quickCellData.effectiveState === 'PUBLIC_HOLIDAY'
+                                ? 'bg-emerald-50 border-emerald-300 text-[#116952]'
+                                : quickCellData.effectiveState === 'CUSTOM_ASSIGNED'
+                                  ? 'bg-[#F1ECFA] border-[#8066B5] text-[#4E3978]'
+                                  : 'bg-emerald-50 border-dashed border-emerald-400 text-emerald-900'
                       }`}
                     >
                       {quickCellData.clearedAll
                         ? 'สถานะ: ไม่มีเวร (ตั้งใจยกเลิกทุกกะ)'
-                        : quickCellData.effectiveState === 'CUSTOM_ASSIGNED'
-                          ? `กำหนดเวรเอง (${quickCellData.effectiveShifts.length} กะ)`
-                          : 'กะเริ่มต้นตามประเภทบุคลากร'}
+                        : quickCellData.effectiveState === 'WAITING_SCHEDULE'
+                          ? 'โหมดขึ้นเวร: รอจัดเวร'
+                          : quickCellData.effectiveState === 'WAITING_POLICY' ||
+                              quickCellData.effectiveState === 'UNCONFIGURED_DEFAULT_RULE'
+                            ? 'สถานะ: รอตั้งค่านโยบาย'
+                            : quickCellData.effectiveState === 'PUBLIC_HOLIDAY'
+                              ? 'วันหยุดโรงพยาบาล/ราชการ'
+                              : quickCellData.effectiveState === 'CUSTOM_ASSIGNED'
+                                ? `กำหนดเวรเอง (${quickCellData.effectiveShifts.length} กะ)`
+                                : 'กะเริ่มต้นตามนโยบาย'}
                     </span>
                   )}
                 </div>
+
+                {/* แสดงแหล่งที่มาของนโยบายเวลาทำงานและวันหยุดที่มีผล */}
+                {quickCellData?.policySource && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1.5 border-t border-[#E8E4EF]/70 text-[12px] text-[#5D576E]">
+                    <span>
+                      นโยบายที่มีผล:{' '}
+                      <strong className="text-[#4E3978]">
+                        {quickCellData.policySource.scopeLabelThai}
+                      </strong>
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono font-semibold text-[#292638]">
+                      {quickCellData.policySource.scheduleMode === 'SHIFT'
+                        ? 'โหมดขึ้นเวร (SHIFT)'
+                        : quickCellData.policySource.scheduleMode === 'FIXED'
+                          ? 'โหมดเวลาคงที่ (FIXED)'
+                          : quickCellData.policySource.scheduleMode}
+                    </span>
+                  </div>
+                )}
               </div>
+
+              {/* แจ้งเตือนหากปิดงวดบัญชีเวลาแล้ว */}
+              {!quickCellLoading && quickCellData?.isPeriodClosed && (
+                <div
+                  role="alert"
+                  className="p-3 rounded-xl bg-[#FDF2F4] border border-[#C74455]/30 text-[#9E2A3A] text-[12.5px] flex items-start gap-2"
+                >
+                  <Lock className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>
+                    งวดเดือน{' '}
+                    <strong className="font-mono">{quickCellData.closedPeriodYm}</strong>{' '}
+                    ปิดรอบบัญชีเวลาแล้ว ไม่สามารถแก้ไขหรือเพิ่ม/ลบตารางเวรในวันนี้ได้ (อ่านอย่างเดียว)
+                  </span>
+                </div>
+              )}
+
+              {/* แสดงข้อมูลวันหยุดที่มีผลกับวันนี้ (PERSON > DEPARTMENT > ALL) */}
+              {!quickCellLoading && (quickCellData?.publicHoliday || quickCellData?.scopedHoliday) && (
+                <div className="p-3 rounded-xl bg-[#ECF8F4] border border-[#BCE7D9] text-[#116952] text-[12.5px] flex items-start gap-2">
+                  <CalendarDays className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                  <div>
+                    <div className="font-bold">
+                      {(quickCellData.scopedHoliday?.holiday_name ||
+                        quickCellData.publicHoliday?.holidayName)}
+                    </div>
+                    <div className="text-[12px] mt-0.5">
+                      ขอบเขต: {quickCellData.scopedHoliday?.scope_type || quickCellData.publicHoliday?.scopeType || 'ALL'}
+                      {quickCellData.scopedHoliday?.override_policy
+                        ? ` · นโยบายวันหยุด: ${quickCellData.scopedHoliday.override_policy}`
+                        : ''}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* ข้อความแนะนำกรณียังไม่จัดเวรหรือรอตั้งค่านโยบาย */}
+              {!quickCellLoading && quickCellData?.unconfiguredMessage && (
+                <div className="p-3 rounded-xl bg-[#F1ECFA]/70 border border-[#D8D1E6] text-[#4E3978] text-[12.5px] flex items-start gap-2">
+                  <Info className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>{quickCellData.unconfiguredMessage}</span>
+                </div>
+              )}
 
               {/* สถานะกำลังโหลดจาก Backend */}
               {quickCellLoading && (
@@ -5619,7 +6202,7 @@ export function ShiftsView({
                         </span>
                       </div>
 
-                      {!effectiveEditable && (
+                      {!effectiveEditable && !quickCellData.isPeriodClosed && (
                         <div className="p-2.5 rounded-lg bg-[#F8F7FC] border border-[#E8E4EF] text-[#777287] text-[12px]">
                           บัญชีของคุณมีสิทธิ์ดูตารางเวรเท่านั้น ไม่สามารถแก้ไขกะทำงานได้
                         </div>

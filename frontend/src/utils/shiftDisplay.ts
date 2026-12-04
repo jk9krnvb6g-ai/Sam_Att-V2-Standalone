@@ -35,6 +35,16 @@ export interface CompactShiftIconItem {
 
 export interface CompactMonthlyCellViewModel {
   kind: 'DEFAULT' | 'CUSTOM' | 'EMPTY_DASH';
+  statusTag?:
+    | 'CUSTOM'
+    | 'DEFAULT'
+    | 'CLEARED'
+    | 'PUBLIC_HOLIDAY'
+    | 'PERSONAL_HOLIDAY'
+    | 'NON_WORKING'
+    | 'WAITING_SCHEDULE'
+    | 'WAITING_POLICY'
+    | 'UNCONFIGURED';
   isClearedByStaff: boolean;
   totalShifts: number;
   visibleIcons: CompactShiftIconItem[];
@@ -192,9 +202,13 @@ export interface EffectiveCellLike {
     | 'NON_WORKING_DAY'
     | 'CUSTOM_ASSIGNED'
     | 'DEFAULT_FROM_TYPE'
+    | 'RESTORED_DEFAULT'
+    | 'WAITING_SCHEDULE'
+    | 'WAITING_POLICY'
     | 'UNCONFIGURED_DEFAULT_RULE'
     | 'UNCONFIGURED';
   holidayLabel?: string | null;
+  policyLabel?: string | null;
   activeItems: Array<{
     id?: number | string;
     snapshot_shift_code?: string;
@@ -224,7 +238,7 @@ export interface EffectiveCellLike {
 /**
  * สร้าง ViewModel สำหรับช่องวันที่ในตารางเวรรายเดือน:
  * - สูงสุด maxVisible (ค่าเริ่มต้น 2) Icon; หากมีมากกว่า 2 กะให้คืน overflowCount เพื่อแสดง +N
- * - วันไม่มีเวร / วันหยุด / นอกวันทำงาน / ยังไม่กำหนดกะ คืน kind = 'EMPTY_DASH' (แสดงเครื่องหมายขีด "—")
+ * - วันไม่มีเวร / วันหยุด / นอกวันทำงาน / รอจัดเวร / รอตั้งค่านโยบาย คืน kind = 'EMPTY_DASH'
  * - กะเริ่มต้น (DEFAULT) แยกจากกะที่เจ้าหน้าที่กำหนดเอง (CUSTOM) ชัดเจน
  */
 export function buildCompactMonthlyCellViewModel(
@@ -236,10 +250,11 @@ export function buildCompactMonthlyCellViewModel(
     const tooltipLines = [
       `วันที่ ${formattedThaiDate}`,
       'สถานะ: ไม่มีเวร (เจ้าหน้าที่ยกเลิกเวรวันนี้ออกแล้ว)',
-      'คลิกเพื่อเพิ่มเวรหรือคืนค่ากะเริ่มต้น',
+      'คลิกเพื่อเพิ่มเวรหรือคืนค่ากะเริ่มต้นตามนโยบาย',
     ];
     return {
       kind: 'EMPTY_DASH',
+      statusTag: 'CLEARED',
       isClearedByStaff: true,
       totalShifts: 0,
       visibleIcons: [],
@@ -251,7 +266,7 @@ export function buildCompactMonthlyCellViewModel(
   }
 
   if (cellEff.mode === 'PUBLIC_HOLIDAY') {
-    const label = cellEff.holidayLabel ? `วันหยุดราชการ (${cellEff.holidayLabel})` : 'วันหยุดราชการ';
+    const label = cellEff.holidayLabel ? `วันหยุด (${cellEff.holidayLabel})` : 'วันหยุดโรงพยาบาล/ราชการ';
     const tooltipLines = [
       `วันที่ ${formattedThaiDate}`,
       `สถานะ: ${label} — ไม่นำกะเริ่มต้นมาใช้`,
@@ -259,6 +274,7 @@ export function buildCompactMonthlyCellViewModel(
     ];
     return {
       kind: 'EMPTY_DASH',
+      statusTag: 'PUBLIC_HOLIDAY',
       isClearedByStaff: false,
       totalShifts: 0,
       visibleIcons: [],
@@ -270,7 +286,7 @@ export function buildCompactMonthlyCellViewModel(
   }
 
   if (cellEff.mode === 'PERSONAL_HOLIDAY') {
-    const label = cellEff.holidayLabel ? `วันหยุดเฉพาะบุคคล (${cellEff.holidayLabel})` : 'วันหยุดเฉพาะบุคคล';
+    const label = cellEff.holidayLabel ? `วันหยุด/ลา (${cellEff.holidayLabel})` : 'วันหยุดเฉพาะบุคคล';
     const tooltipLines = [
       `วันที่ ${formattedThaiDate}`,
       `สถานะ: ${label} — ไม่นำกะเริ่มต้นมาใช้`,
@@ -278,6 +294,7 @@ export function buildCompactMonthlyCellViewModel(
     ];
     return {
       kind: 'EMPTY_DASH',
+      statusTag: 'PERSONAL_HOLIDAY',
       isClearedByStaff: true,
       totalShifts: 0,
       visibleIcons: [],
@@ -291,11 +308,12 @@ export function buildCompactMonthlyCellViewModel(
   if (cellEff.mode === 'NON_WORKING_DAY') {
     const tooltipLines = [
       `วันที่ ${formattedThaiDate}`,
-      'สถานะ: วันหยุดประจำสัปดาห์ (อยู่นอกวันทำงานของกะเริ่มต้น)',
+      'สถานะ: วันหยุดประจำสัปดาห์ (อยู่นอกวันทำงานตามนโยบาย)',
       'คลิกเพื่อจัดเวรรายบุคคลเพิ่มเติมในวันนี้',
     ];
     return {
       kind: 'EMPTY_DASH',
+      statusTag: 'NON_WORKING',
       isClearedByStaff: false,
       totalShifts: 0,
       visibleIcons: [],
@@ -306,14 +324,53 @@ export function buildCompactMonthlyCellViewModel(
     };
   }
 
-  if (cellEff.mode === 'UNCONFIGURED_DEFAULT_RULE' || cellEff.mode === 'UNCONFIGURED') {
+  if (cellEff.mode === 'WAITING_SCHEDULE') {
     const tooltipLines = [
       `วันที่ ${formattedThaiDate}`,
-      'สถานะ: ยังไม่กำหนดกะ (ไม่มีเวรรายบุคคลและประเภทบุคลากรนี้ยังไม่ได้กำหนดกะเริ่มต้น)',
-      'คลิกเพื่อจัดเวรรายบุคคล หรือกำหนดกะเริ่มต้นที่หัวข้อ “กะเริ่มต้นตามประเภทบุคลากร”',
+      'สถานะ: รอจัดเวร (โหมดผู้ขึ้นเวร / SHIFT — ไม่สร้างกะอัตโนมัติ)',
+      'คลิกเพื่อจัดเวรรายบุคคลหรือใช้เครื่องมือสร้างเวรหมุนเวียน',
     ];
     return {
       kind: 'EMPTY_DASH',
+      statusTag: 'WAITING_SCHEDULE',
+      isClearedByStaff: false,
+      totalShifts: 0,
+      visibleIcons: [],
+      overflowCount: 0,
+      tooltipLines,
+      tooltipText: tooltipLines.join('\n'),
+      ariaLabel: `${formattedThaiDate} รอจัดเวร (โหมดขึ้นเวร) คลิกเพื่อจัดเวร`,
+    };
+  }
+
+  if (cellEff.mode === 'WAITING_POLICY') {
+    const tooltipLines = [
+      `วันที่ ${formattedThaiDate}`,
+      'สถานะ: รอตั้งค่านโยบายเวลาทำงาน (รอยืนยันโหมดคงที่หรือขึ้นเวร)',
+      'คลิกเพื่อจัดเวรชั่วคราว หรือตั้งค่านโยบายในแท็บ 3',
+    ];
+    return {
+      kind: 'EMPTY_DASH',
+      statusTag: 'WAITING_POLICY',
+      isClearedByStaff: false,
+      totalShifts: 0,
+      visibleIcons: [],
+      overflowCount: 0,
+      tooltipLines,
+      tooltipText: tooltipLines.join('\n'),
+      ariaLabel: `${formattedThaiDate} รอตั้งค่านโยบาย คลิกเพื่อจัดการ`,
+    };
+  }
+
+  if (cellEff.mode === 'UNCONFIGURED_DEFAULT_RULE' || cellEff.mode === 'UNCONFIGURED') {
+    const tooltipLines = [
+      `วันที่ ${formattedThaiDate}`,
+      'สถานะ: ยังไม่กำหนดกะ / ยังไม่ตั้งค่านโยบายเวลาทำงาน',
+      'คลิกเพื่อจัดเวรรายบุคคล หรือกำหนดนโยบายในแท็บ 3',
+    ];
+    return {
+      kind: 'EMPTY_DASH',
+      statusTag: 'UNCONFIGURED',
       isClearedByStaff: false,
       totalShifts: 0,
       visibleIcons: [],
@@ -324,7 +381,7 @@ export function buildCompactMonthlyCellViewModel(
     };
   }
 
-  if (cellEff.mode === 'DEFAULT_FROM_TYPE' && cellEff.defaultRule) {
+  if ((cellEff.mode === 'DEFAULT_FROM_TYPE' || cellEff.mode === 'RESTORED_DEFAULT') && cellEff.defaultRule) {
     const rule = cellEff.defaultRule;
     const startTime = String(rule.default_shift_start_time || rule.default_start_time || '').trim();
     const endTime = String(rule.default_shift_end_time || rule.default_end_time || '').trim();

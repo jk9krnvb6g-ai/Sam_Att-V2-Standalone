@@ -298,6 +298,8 @@ export async function evaluatePushBatch(dateFrom: string, dateTo: string) {
     'AWAITING_CHECKIN',
     'NO_SCHEDULE',
     'NO_SHIFT',
+    'WAITING_SCHEDULE',
+    'WAITING_POLICY',
   ]);
 
   for (const r of rows) {

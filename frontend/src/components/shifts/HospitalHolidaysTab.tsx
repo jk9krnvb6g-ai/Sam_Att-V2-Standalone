@@ -13,8 +13,22 @@ import {
   ChevronLeft,
   ChevronRight,
   Lock,
+  Upload,
+  FileSpreadsheet,
+  Globe,
+  History,
+  ShieldCheck,
+  Check,
+  XCircle,
+  Info,
 } from 'lucide-react';
-import { apiRequest, ApiClientError, downloadHolidaysCsv } from '../../services/api.ts';
+import {
+  apiRequest,
+  ApiClientError,
+  downloadHolidaysCsv,
+  downloadHolidaysXlsx,
+  downloadHolidayImportTemplateXlsx,
+} from '../../services/api.ts';
 import {
   SectionHeader,
   StatusBadge,
@@ -26,16 +40,26 @@ import {
 } from '../common/SharedComponents.tsx';
 import { useToast } from '../common/ToastContext.tsx';
 import { ErrorBanner } from '../StatusText.tsx';
-import { formatThaiDate, getCurrentBangkokDateParts, THAI_MONTHS } from '../../utils/thaiFormat.ts';
+import { formatThaiDate, formatThaiDateTime, getCurrentBangkokDateParts, THAI_MONTHS } from '../../utils/thaiFormat.ts';
 
 const THAI_WEEKDAYS_SHORT = ['อา', 'จ', 'อ', 'พ', 'พฤ', 'ศ', 'ส'];
 
 const CATEGORY_LABELS: Record<string, string> = {
-  NATIONAL: 'วันหยุดราชการ/นักขัตฤกษ์',
+  NATIONAL: 'วันหยุดราชการ / นักขัตฤกษ์',
+  COMPENSATORY: 'วันหยุดชดเชย',
+  SPECIAL: 'วันหยุดพิเศษ / ประกาศโรงพยาบาล',
+  WEEKLY: 'วันหยุดประจำสัปดาห์',
   HOSPITAL_ANNOUNCED: 'วันหยุดประกาศโรงพยาบาล',
   SUBSTITUTE: 'วันหยุดชดเชย',
   SPECIAL_POLICY: 'นโยบายพิเศษ',
 };
+
+const FORM_CATEGORIES: Array<{ value: string; label: string }> = [
+  { value: 'NATIONAL', label: 'วันหยุดราชการ / นักขัตฤกษ์ (NATIONAL)' },
+  { value: 'COMPENSATORY', label: 'วันหยุดชดเชย (COMPENSATORY)' },
+  { value: 'SPECIAL', label: 'วันหยุดพิเศษ / ประกาศโรงพยาบาล (SPECIAL)' },
+  { value: 'WEEKLY', label: 'วันหยุดประจำสัปดาห์ (WEEKLY)' },
+];
 
 const SCOPE_LABELS: Record<string, string> = {
   ALL: 'ทั้งโรงพยาบาล',
@@ -49,8 +73,116 @@ const POLICY_LABELS: Record<string, string> = {
   MANDATORY_SHIFT: 'ต้องปฏิบัติงานตามตารางเวร',
 };
 
+type HolidaySubTab = 'CALENDAR' | 'IMPORT_DIFF' | 'SYNC_HISTORY';
+
+interface NormalizedDiffItem {
+  id: number;
+  rowNumber: number | null;
+  holidayDate: string;
+  holidayName: string;
+  category: string;
+  scopeType: string;
+  departmentName: string | null;
+  personId: string | null;
+  overridePolicy: string;
+  announcementRef: string | null;
+  notes: string | null;
+  diffStatus: string;
+  existingHolidayId: number | null;
+  hasShiftConflict: boolean;
+  shiftConflictCount: number;
+  attendanceConflictCount: number;
+  periodClosed: boolean;
+  errorMessage: string | null;
+  approvalStatus: string;
+  canApprove: boolean;
+}
+
+function normalizeBatchItem(raw: any, index: number): NormalizedDiffItem {
+  const diffStatus = String(raw.diffStatus || raw.diff_status || 'NEW').toUpperCase();
+  const approvalStatus = String(raw.approvalStatus || raw.approval_status || 'PENDING').toUpperCase();
+  const errorMessage = raw.errorMessage ?? raw.conflict_detail ?? null;
+  const periodClosed =
+    raw.periodClosed !== undefined
+      ? Boolean(raw.periodClosed)
+      : String(errorMessage || '').includes('ปิดรอบบัญชีแล้ว');
+  const computedCanApprove =
+    raw.canApprove !== undefined
+      ? Boolean(raw.canApprove)
+      : approvalStatus !== 'APPROVED' &&
+        approvalStatus !== 'REJECTED' &&
+        diffStatus !== 'INVALID' &&
+        diffStatus !== 'DUPLICATE' &&
+        !periodClosed;
+
+  return {
+    id: Number(raw.id),
+    rowNumber: raw.rowNumber !== undefined ? Number(raw.rowNumber) : index + 1,
+    holidayDate: String(raw.holidayDate || raw.holiday_date || '').slice(0, 10),
+    holidayName: String(raw.holidayName || raw.holiday_name || ''),
+    category: String(raw.category || 'NATIONAL'),
+    scopeType: String(raw.scopeType || raw.scope_type || 'ALL'),
+    departmentName: raw.departmentName ?? raw.department_name ?? null,
+    personId: raw.personId ?? raw.person_id ?? null,
+    overridePolicy: String(raw.overridePolicy || raw.override_policy || 'EXEMPT'),
+    announcementRef: raw.announcementRef ?? raw.announcement_ref ?? null,
+    notes: raw.notes ?? null,
+    diffStatus,
+    existingHolidayId:
+      raw.existingHolidayId !== undefined
+        ? raw.existingHolidayId
+        : raw.existing_holiday_id ?? null,
+    hasShiftConflict: Boolean(raw.hasShiftConflict ?? raw.has_shift_conflict),
+    shiftConflictCount: Number(raw.shiftConflictCount ?? 0),
+    attendanceConflictCount: Number(raw.attendanceConflictCount ?? 0),
+    periodClosed,
+    errorMessage,
+    approvalStatus,
+    canApprove: computedCanApprove,
+  };
+}
+
+function diffStatusBadgeProps(status: string): {
+  tone: 'success' | 'info' | 'warning' | 'danger' | 'neutral';
+  label: string;
+} {
+  switch (status) {
+    case 'NEW':
+      return { tone: 'success', label: 'รายการใหม่ (NEW)' };
+    case 'CHANGED':
+      return { tone: 'info', label: 'เปลี่ยนแปลง (CHANGED)' };
+    case 'CONFLICT':
+      return { tone: 'warning', label: 'มีเวร/ปิดงวด (CONFLICT)' };
+    case 'DUPLICATE':
+      return { tone: 'neutral', label: 'ซ้ำเดิม (DUPLICATE)' };
+    case 'INVALID':
+      return { tone: 'danger', label: 'ไม่ถูกต้อง (INVALID)' };
+    default:
+      return { tone: 'neutral', label: status };
+  }
+}
+
+function batchStatusBadgeProps(status: string): {
+  tone: 'success' | 'info' | 'warning' | 'danger' | 'neutral';
+  label: string;
+} {
+  switch (status) {
+    case 'APPROVED':
+      return { tone: 'success', label: 'อนุมัติครบถ้วน' };
+    case 'PARTIAL_APPROVED':
+      return { tone: 'info', label: 'อนุมัติบางส่วน' };
+    case 'PENDING_APPROVAL':
+      return { tone: 'warning', label: 'รอ HR อนุมัติ' };
+    case 'REJECTED':
+      return { tone: 'danger', label: 'ปฏิเสธทั้งชุด' };
+    default:
+      return { tone: 'neutral', label: status };
+  }
+}
+
 export interface HospitalHolidaysTabProps {
   canEdit: boolean;
+  isAdmin?: boolean;
   departments: string[];
   personnel: Array<{ person_id: string; full_name: string; department_name?: string }>;
   onHolidaysChanged?: () => void;
@@ -58,12 +190,15 @@ export interface HospitalHolidaysTabProps {
 
 export function HospitalHolidaysTab({
   canEdit,
+  isAdmin = false,
   departments,
   personnel,
   onHolidaysChanged,
 }: HospitalHolidaysTabProps) {
   const initialBkk = useMemo(() => getCurrentBangkokDateParts(), []);
   const toast = useToast();
+
+  const [subTab, setSubTab] = useState<HolidaySubTab>('CALENDAR');
 
   const [yearFilter, setYearFilter] = useState(initialBkk.currentYear);
   const [categoryFilter, setCategoryFilter] = useState('');
@@ -100,6 +235,72 @@ export function HospitalHolidaysTab({
   const [impactError, setImpactError] = useState<string | null>(null);
   const [reprocessing, setReprocessing] = useState(false);
 
+  // Import Diff & Batch Approval State
+  const [importMode, setImportMode] = useState<'XLSX' | 'CSV'>('XLSX');
+  const [importTargetYearCe, setImportTargetYearCe] = useState(initialBkk.currentYear);
+  const [importSourceName, setImportSourceName] = useState('ประกาศสำนักนายกรัฐมนตรี / มติ ครม.');
+  const [importAnnouncementRef, setImportAnnouncementRef] = useState('');
+  const [importPublishedDate, setImportPublishedDate] = useState('');
+  const [importFileName, setImportFileName] = useState('');
+  const [importFileBase64, setImportFileBase64] = useState('');
+  const [importCsvText, setImportCsvText] = useState('');
+  const [importBusy, setImportBusy] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+
+  const [activeBatch, setActiveBatch] = useState<{
+    batchId: number;
+    status: string;
+    sourceName: string;
+    sourceUrl?: string | null;
+    announcementRef?: string | null;
+    publishedDate?: string | null;
+    retrievedDate?: string | null;
+    summary: {
+      total: number;
+      newCount: number;
+      changedCount: number;
+      duplicateCount: number;
+      conflictCount: number;
+      invalidCount: number;
+    };
+    items: NormalizedDiffItem[];
+  } | null>(null);
+  const [selectedBatchItemIds, setSelectedBatchItemIds] = useState<number[]>([]);
+  const [approvingBatch, setApprovingBatch] = useState(false);
+  const [rejectModalOpen, setRejectModalOpen] = useState(false);
+  const [rejectReason, setRejectReason] = useState('');
+  const [rejectingBatch, setRejectingBatch] = useState(false);
+
+  // Official Gov Sync Settings & Audit History State
+  const [syncLoading, setSyncLoading] = useState(false);
+  const [syncAllowedDomains, setSyncAllowedDomains] = useState<string[]>([
+    'soc.go.th',
+    'thaigov.go.th',
+    'ratchakitcha.soc.go.th',
+    'data.go.th',
+  ]);
+  const [syncIsEnabled, setSyncIsEnabled] = useState(false);
+  const [syncFrequency, setSyncFrequency] = useState<'MANUAL' | 'WEEKLY' | 'MONTHLY'>('MANUAL');
+  const [syncSourceName, setSyncSourceName] = useState('ข้อมูลเปิดภาครัฐ / สำนักเลขาธิการคณะรัฐมนตรี');
+  const [syncSourceUrl, setSyncSourceUrl] = useState('https://data.go.th');
+  const [syncTargetYearCe, setSyncTargetYearCe] = useState(initialBkk.currentYear);
+  const [syncLastInfo, setSyncLastInfo] = useState<{
+    lastRunAt?: string | null;
+    lastStatus?: string | null;
+    lastMessage?: string | null;
+  } | null>(null);
+  const [savingSyncSettings, setSavingSyncSettings] = useState(false);
+  const [runningSyncNow, setRunningSyncNow] = useState(false);
+  const [syncNotice, setSyncNotice] = useState<{
+    tone: 'info' | 'warning' | 'danger';
+    title: string;
+    message: string;
+    honestLimitation?: boolean;
+  } | null>(null);
+
+  const [batchesHistory, setBatchesHistory] = useState<any[]>([]);
+  const [syncRunsHistory, setSyncRunsHistory] = useState<any[]>([]);
+
   const loadHolidays = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -122,9 +323,55 @@ export function HospitalHolidaysTab({
     }
   }, [yearFilter, categoryFilter, scopeFilter]);
 
+  const loadSyncAndHistory = useCallback(async () => {
+    setSyncLoading(true);
+    try {
+      const [settingsRes, batchesRes] = await Promise.all([
+        apiRequest<{
+          settings: any;
+          allowedDomains: string[];
+          recentRuns: any[];
+        }>('/holidays/sync-settings'),
+        apiRequest<{ batches: any[]; syncRuns: any[] }>('/holidays/import-batches'),
+      ]);
+
+      if (Array.isArray(settingsRes.allowedDomains) && settingsRes.allowedDomains.length > 0) {
+        setSyncAllowedDomains(settingsRes.allowedDomains);
+      }
+      if (settingsRes.settings) {
+        const s = settingsRes.settings;
+        setSyncIsEnabled(Number(s.is_enabled ?? 0) === 1);
+        setSyncFrequency(
+          (['MANUAL', 'WEEKLY', 'MONTHLY'].includes(String(s.frequency || '').toUpperCase())
+            ? String(s.frequency).toUpperCase()
+            : 'MANUAL') as 'MANUAL' | 'WEEKLY' | 'MONTHLY'
+        );
+        if (s.source_name) setSyncSourceName(String(s.source_name));
+        if (s.official_source_url) setSyncSourceUrl(String(s.official_source_url));
+        setSyncLastInfo({
+          lastRunAt: s.last_run_at,
+          lastStatus: s.last_status,
+          lastMessage: s.last_message,
+        });
+      }
+      setBatchesHistory(batchesRes.batches || []);
+      setSyncRunsHistory(batchesRes.syncRuns || settingsRes.recentRuns || []);
+    } catch {
+      // Non-fatal if sync metadata fails initially
+    } finally {
+      setSyncLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     loadHolidays();
   }, [loadHolidays]);
+
+  useEffect(() => {
+    if (subTab === 'SYNC_HISTORY' || subTab === 'IMPORT_DIFF') {
+      loadSyncAndHistory();
+    }
+  }, [subTab, loadSyncAndHistory]);
 
   function openCreateModal() {
     setEditingHoliday(null);
@@ -148,7 +395,12 @@ export function HospitalHolidaysTab({
     setScopeType((h.scope_type || 'ALL') as 'ALL' | 'DEPARTMENT' | 'PERSON');
     setDepartmentName(String(h.department_name || ''));
     setPersonId(String(h.person_id || ''));
-    setOverridePolicy((h.override_policy === 'EXEMPT_ALL' ? 'EXEMPT' : h.override_policy || 'EXEMPT') as 'EXEMPT' | 'WORK_WITH_OT' | 'MANDATORY_SHIFT');
+    setOverridePolicy(
+      (h.override_policy === 'EXEMPT_ALL' ? 'EXEMPT' : h.override_policy || 'EXEMPT') as
+        | 'EXEMPT'
+        | 'WORK_WITH_OT'
+        | 'MANDATORY_SHIFT'
+    );
     setNotes(String(h.notes || ''));
     setFormError(null);
     setFormModalOpen(true);
@@ -280,6 +532,330 @@ export function HospitalHolidaysTab({
     }
   }
 
+  async function handleExportXlsx() {
+    try {
+      await downloadHolidaysXlsx({ year: yearFilter });
+      toast.showSuccess('ส่งออกปฏิทินวันหยุด Excel (.xlsx) เรียบร้อยแล้ว');
+    } catch (err) {
+      toast.showError(
+        'ส่งออก Excel ไม่สำเร็จ',
+        err instanceof ApiClientError ? err.message : undefined
+      );
+    }
+  }
+
+  async function handleDownloadTemplateXlsx() {
+    try {
+      await downloadHolidayImportTemplateXlsx();
+      toast.showSuccess('ดาวน์โหลดไฟล์แม่แบบนำเข้าวันหยุด (.xlsx) เรียบร้อยแล้ว');
+    } catch (err) {
+      toast.showError(
+        'ดาวน์โหลด Template ไม่สำเร็จ',
+        err instanceof ApiClientError ? err.message : undefined
+      );
+    }
+  }
+
+  function handleSelectImportFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    setImportError(null);
+    if (!file) {
+      setImportFileName('');
+      setImportFileBase64('');
+      return;
+    }
+    const lower = file.name.toLowerCase();
+    setImportFileName(file.name);
+
+    if (lower.endsWith('.xlsx')) {
+      setImportMode('XLSX');
+      const reader = new FileReader();
+      reader.onload = () => {
+        const buffer = reader.result as ArrayBuffer;
+        const bytes = new Uint8Array(buffer);
+        let binary = '';
+        for (let i = 0; i < bytes.byteLength; i++) {
+          binary += String.fromCharCode(bytes[i]);
+        }
+        setImportFileBase64(btoa(binary));
+        setImportCsvText('');
+      };
+      reader.readAsArrayBuffer(file);
+    } else if (lower.endsWith('.csv') || lower.endsWith('.txt')) {
+      setImportMode('CSV');
+      const reader = new FileReader();
+      reader.onload = () => {
+        setImportCsvText(String(reader.result || ''));
+        setImportFileBase64('');
+      };
+      reader.readAsText(file, 'UTF-8');
+    } else {
+      setImportError('รองรับเฉพาะไฟล์นามสกุล .xlsx หรือ .csv เท่านั้น');
+      setImportFileName('');
+      setImportFileBase64('');
+    }
+  }
+
+  function applyLoadedBatch(payload: {
+    batchId: number;
+    status: string;
+    sourceName: string;
+    sourceUrl?: string | null;
+    announcementRef?: string | null;
+    publishedDate?: string | null;
+    retrievedDate?: string | null;
+    summary: any;
+    items: any[];
+  }) {
+    const normalizedItems = (payload.items || []).map(normalizeBatchItem);
+    setActiveBatch({
+      batchId: Number(payload.batchId),
+      status: String(payload.status || 'PENDING_APPROVAL'),
+      sourceName: String(payload.sourceName || ''),
+      sourceUrl: payload.sourceUrl ?? null,
+      announcementRef: payload.announcementRef ?? null,
+      publishedDate: payload.publishedDate ?? null,
+      retrievedDate: payload.retrievedDate ?? null,
+      summary: {
+        total: Number(payload.summary?.total ?? normalizedItems.length),
+        newCount: Number(payload.summary?.newCount ?? 0),
+        changedCount: Number(payload.summary?.changedCount ?? 0),
+        duplicateCount: Number(payload.summary?.duplicateCount ?? 0),
+        conflictCount: Number(payload.summary?.conflictCount ?? 0),
+        invalidCount: Number(payload.summary?.invalidCount ?? 0),
+      },
+      items: normalizedItems,
+    });
+    const autoSelected = normalizedItems.filter((i) => i.canApprove).map((i) => i.id);
+    setSelectedBatchItemIds(autoSelected);
+  }
+
+  async function handlePreviewImport(e: React.FormEvent) {
+    e.preventDefault();
+    setImportError(null);
+    if (importMode === 'XLSX' && !importFileBase64) {
+      setImportError('กรุณาเลือกไฟล์ Excel (.xlsx) ก่อนตรวจสอบ Diff');
+      return;
+    }
+    if (importMode === 'CSV' && !importCsvText.trim()) {
+      setImportError('กรุณาเลือกไฟล์ CSV หรือวางข้อความ CSV ก่อนตรวจสอบ Diff');
+      return;
+    }
+
+    setImportBusy(true);
+    try {
+      const res = await apiRequest('/holidays/import/preview', {
+        method: 'POST',
+        body: JSON.stringify({
+          mode: importMode,
+          targetYearCe: Number(importTargetYearCe) || Number(initialBkk.currentYear),
+          sourceName: importSourceName.trim() || `นำเข้าไฟล์ ${importMode}`,
+          announcementRef: importAnnouncementRef.trim() || null,
+          publishedDate: importPublishedDate || null,
+          ...(importMode === 'XLSX' ? { fileBase64: importFileBase64 } : { csvText: importCsvText }),
+        }),
+      });
+      applyLoadedBatch(res);
+      toast.showSuccess(
+        'สร้างรายการตรวจสอบ Diff สำเร็จ',
+        `ทั้งหมด ${res.summary?.total ?? 0} รายการ (ใหม่ ${res.summary?.newCount ?? 0} · เปลี่ยนแปลง ${res.summary?.changedCount ?? 0})`
+      );
+      await loadSyncAndHistory();
+    } catch (err) {
+      const msg = err instanceof ApiClientError ? err.message : 'ไม่สามารถตรวจสอบไฟล์นำเข้าวันหยุดได้';
+      setImportError(msg);
+      toast.showError('ตรวจสอบไฟล์นำเข้าไม่สำเร็จ', msg);
+    } finally {
+      setImportBusy(false);
+    }
+  }
+
+  async function loadBatchDetails(batchId: number, switchToDiffTab = true) {
+    setImportBusy(true);
+    setImportError(null);
+    try {
+      const res = await apiRequest<{ batch: any; items: any[] }>(
+        `/holidays/import-batches/${batchId}`
+      );
+      const b = res.batch;
+      applyLoadedBatch({
+        batchId: Number(b.id),
+        status: String(b.status || 'PENDING_APPROVAL'),
+        sourceName: String(b.source_name || ''),
+        sourceUrl: b.source_url,
+        announcementRef: b.announcement_ref,
+        publishedDate: b.published_date,
+        retrievedDate: b.retrieved_date,
+        summary: {
+          total: Number(b.total_items ?? res.items.length),
+          newCount: Number(b.new_count ?? 0),
+          changedCount: Number(b.changed_count ?? 0),
+          duplicateCount: Number(b.duplicate_count ?? 0),
+          conflictCount: Number(b.conflict_count ?? 0),
+          invalidCount: Number(b.invalid_count ?? 0),
+        },
+        items: res.items || [],
+      });
+      if (switchToDiffTab) {
+        setSubTab('IMPORT_DIFF');
+      }
+    } catch (err) {
+      const msg = err instanceof ApiClientError ? err.message : 'ไม่สามารถโหลดรายละเอียดชุดนำเข้าได้';
+      setImportError(msg);
+      toast.showError('โหลดข้อมูลชุดนำเข้าไม่สำเร็จ', msg);
+    } finally {
+      setImportBusy(false);
+    }
+  }
+
+  async function handleApproveBatch(itemIds?: number[]) {
+    if (!activeBatch) return;
+    const idsToApprove =
+      itemIds && itemIds.length > 0
+        ? itemIds
+        : selectedBatchItemIds.length > 0
+          ? selectedBatchItemIds
+          : [];
+    if (idsToApprove.length === 0) {
+      toast.showError('กรุณาเลือกรายการวันหยุดอย่างน้อย 1 รายการเพื่ออนุมัติ');
+      return;
+    }
+
+    setApprovingBatch(true);
+    setImportError(null);
+    try {
+      const res = await apiRequest(`/holidays/import/${activeBatch.batchId}/approve`, {
+        method: 'POST',
+        body: JSON.stringify({ itemIds: idsToApprove }),
+      });
+      toast.showSuccess('อนุมัติและนำเข้าวันหยุดสำเร็จ', res.message);
+      await Promise.all([
+        loadBatchDetails(activeBatch.batchId, false),
+        loadHolidays(),
+        loadSyncAndHistory(),
+      ]);
+      onHolidaysChanged?.();
+    } catch (err) {
+      const msg = err instanceof ApiClientError ? err.message : 'ไม่สามารถอนุมัติรายการนำเข้าวันหยุดได้';
+      setImportError(msg);
+      toast.showError('อนุมัติไม่สำเร็จ', msg);
+    } finally {
+      setApprovingBatch(false);
+    }
+  }
+
+  async function handleRejectBatch(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activeBatch) return;
+    setRejectingBatch(true);
+    setImportError(null);
+    try {
+      const res = await apiRequest(`/holidays/import/${activeBatch.batchId}/reject`, {
+        method: 'POST',
+        body: JSON.stringify({
+          reason: rejectReason.trim() || 'ปฏิเสธการนำเข้าวันหยุดโดย HR',
+        }),
+      });
+      toast.showSuccess('ปฏิเสธชุดนำเข้าวันหยุดเรียบร้อยแล้ว', res.message);
+      setRejectModalOpen(false);
+      setRejectReason('');
+      await Promise.all([
+        loadBatchDetails(activeBatch.batchId, false),
+        loadSyncAndHistory(),
+      ]);
+    } catch (err) {
+      const msg = err instanceof ApiClientError ? err.message : 'ไม่สามารถปฏิเสธชุดนำเข้าได้';
+      setImportError(msg);
+      toast.showError('ปฏิเสธชุดนำเข้าไม่สำเร็จ', msg);
+    } finally {
+      setRejectingBatch(false);
+    }
+  }
+
+  async function handleSaveSyncSettings(e: React.FormEvent) {
+    e.preventDefault();
+    if (!isAdmin) return;
+    setSavingSyncSettings(true);
+    setSyncNotice(null);
+    try {
+      const res = await apiRequest('/holidays/sync-settings', {
+        method: 'PUT',
+        body: JSON.stringify({
+          isEnabled: syncIsEnabled,
+          frequency: syncFrequency,
+          sourceName: syncSourceName.trim() || 'แหล่งข้อมูลวันหยุดราชการ (HTTPS)',
+          officialSourceUrl: syncSourceUrl.trim() || null,
+        }),
+      });
+      toast.showSuccess('บันทึกการตั้งค่าการซิงค์วันหยุดราชการสำเร็จ');
+      if (res.settings) {
+        setSyncLastInfo({
+          lastRunAt: res.settings.last_run_at,
+          lastStatus: res.settings.last_status,
+          lastMessage: res.settings.last_message,
+        });
+      }
+      await loadSyncAndHistory();
+    } catch (err) {
+      const msg = err instanceof ApiClientError ? err.message : 'ไม่สามารถบันทึกการตั้งค่าการซิงค์ได้';
+      setSyncNotice({
+        tone: 'danger',
+        title: 'บันทึกการตั้งค่าไม่สำเร็จ (ตรวจความปลอดภัย Allowlist/SSRF)',
+        message: msg,
+      });
+      toast.showError('บันทึกการตั้งค่าซิงค์ไม่สำเร็จ', msg);
+    } finally {
+      setSavingSyncSettings(false);
+    }
+  }
+
+  async function handleRunSyncNow() {
+    setRunningSyncNow(true);
+    setSyncNotice(null);
+    try {
+      const res = await apiRequest<{
+        status: string;
+        batchId?: number;
+        summary?: any;
+        message?: string;
+      }>('/holidays/sync-now', {
+        method: 'POST',
+        body: JSON.stringify({
+          targetYearCe: Number(syncTargetYearCe) || Number(initialBkk.currentYear),
+          sourceUrl: syncSourceUrl.trim(),
+          sourceName: syncSourceName.trim() || 'แหล่งข้อมูลราชการ (HTTPS)',
+        }),
+      });
+      toast.showSuccess('ตรวจสอบแหล่งข้อมูลวันหยุดสำเร็จ', res.message);
+      await loadSyncAndHistory();
+      if (res.batchId) {
+        await loadBatchDetails(res.batchId, true);
+      }
+    } catch (err) {
+      if (err instanceof ApiClientError) {
+        const isLimitation =
+          err.code === 'HONEST_UPSTREAM_LIMITATION' || err.status === 422;
+        setSyncNotice({
+          tone: isLimitation ? 'warning' : 'danger',
+          title: isLimitation
+            ? 'แหล่งข้อมูลต้นทางยังไม่ส่งข้อมูลรูปแบบเครื่องอ่านได้โดยตรง (Honest Limitation)'
+            : 'ไม่สามารถซิงค์ข้อมูลจาก URL ดังกล่าวได้',
+          message: err.message,
+          honestLimitation: isLimitation,
+        });
+      } else {
+        setSyncNotice({
+          tone: 'danger',
+          title: 'เกิดข้อผิดพลาดในการเชื่อมต่อแหล่งข้อมูลราชการ',
+          message: 'กรุณาตรวจสอบ URL หรือใช้การนำเข้าผ่านไฟล์ Excel (.xlsx) / CSV แทน',
+        });
+      }
+      await loadSyncAndHistory();
+    } finally {
+      setRunningSyncNow(false);
+    }
+  }
+
   const calendarModel = useMemo(() => {
     const [yrStr, moStr] = calendarMonth.split('-');
     const yr = Number(yrStr) || Number(initialBkk.currentYear);
@@ -312,22 +888,44 @@ export function HospitalHolidaysTab({
     setCalendarMonth(`${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}`);
   }
 
+  const approvableBatchItems = useMemo(
+    () => (activeBatch?.items || []).filter((i) => i.canApprove),
+    [activeBatch]
+  );
+
   return (
     <div className="space-y-5">
+      {/* Header + Sub-Tab Switcher + Global Holiday Export/Template Actions */}
       <div className="his-surface p-4 sm:p-5 space-y-4">
         <SectionHeader
-          title="ปฏิทินวันหยุดโรงพยาบาลและข้อยกเว้นรายหน่วยงาน/บุคคล"
-          subtitle="ลำดับการมีผล: เฉพาะบุคลากร (PERSON) > เฉพาะหน่วยงาน (DEPARTMENT) > ทั้งโรงพยาบาล (ALL)"
+          title="ปฏิทินวันหยุดโรงพยาบาล ข้อยกเว้นรายหน่วยงาน และการนำเข้าวันหยุดราชการ"
+          subtitle="ลำดับการมีผล: เฉพาะบุคลากร (PERSON) > เฉพาะหน่วยงาน (DEPARTMENT) > ทั้งโรงพยาบาล (ALL) — ใช้เฉพาะโหมดเวลาคงที่ (FIXED) และไม่ทับเวรที่จัดไว้แล้ว"
           actions={
             <div className="flex flex-wrap items-center gap-2">
               {canEdit && (
                 <>
                   <button
                     type="button"
-                    onClick={handleExportCsv}
+                    onClick={handleDownloadTemplateXlsx}
+                    className="ent-btn-secondary whitespace-nowrap"
+                  >
+                    <FileSpreadsheet className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
+                    <span>Template (.xlsx)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleExportXlsx}
                     className="ent-btn-secondary whitespace-nowrap"
                   >
                     <Download className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
+                    <span>ส่งออก Excel</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleExportCsv}
+                    className="ent-btn-secondary whitespace-nowrap"
+                  >
+                    <Download className="w-4 h-4 text-[#777287]" aria-hidden="true" />
                     <span>ส่งออก CSV</span>
                   </button>
                   <button
@@ -344,272 +942,1031 @@ export function HospitalHolidaysTab({
           }
         />
 
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pt-3 border-t border-[#E8E4EF]">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <select
-              aria-label="ปี ค.ศ./พ.ศ."
-              value={yearFilter}
-              onChange={(e) => {
-                setYearFilter(e.target.value);
-                setCalendarMonth(`${e.target.value}-${calendarMonth.slice(5)}`);
-              }}
-              className="ent-input w-auto"
-            >
-              {[
-                String(Number(initialBkk.currentYear) - 1),
-                initialBkk.currentYear,
-                String(Number(initialBkk.currentYear) + 1),
-              ].map((y) => (
-                <option key={y} value={y}>
-                  พ.ศ. {Number(y) + 543} ({y})
-                </option>
-              ))}
-            </select>
-
-            <select
-              aria-label="กรองตามประเภทวันหยุด"
-              value={categoryFilter}
-              onChange={(e) => setCategoryFilter(e.target.value)}
-              className="ent-input w-auto"
-            >
-              <option value="">ทุกประเภทวันหยุด</option>
-              {Object.entries(CATEGORY_LABELS).map(([k, v]) => (
-                <option key={k} value={k}>
-                  {v}
-                </option>
-              ))}
-            </select>
-
-            <select
-              aria-label="กรองตามขอบเขตผลบังคับ"
-              value={scopeFilter}
-              onChange={(e) => setScopeFilter(e.target.value)}
-              className="ent-input w-auto"
-            >
-              <option value="">ทุกขอบเขต</option>
-              {Object.entries(SCOPE_LABELS).map(([k, v]) => (
-                <option key={k} value={k}>
-                  {v}
-                </option>
-              ))}
-            </select>
-
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#E8E4EF]">
+          <div className="ent-tab-bar">
             <button
               type="button"
-              onClick={loadHolidays}
-              className="ent-btn-secondary"
-            >
-              <RefreshCw className="w-4 h-4 text-[#777287]" aria-hidden="true" />
-              <span>รีเฟรช</span>
-            </button>
-          </div>
-
-          <div className="ent-tab-bar self-start">
-            <button
-              type="button"
-              onClick={() => setDisplayMode('table')}
+              onClick={() => setSubTab('CALENDAR')}
               className={`ent-tab-btn inline-flex items-center gap-1.5 ${
-                displayMode === 'table' ? 'ent-tab-btn-active' : ''
-              }`}
-            >
-              <List className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>ตารางรายการ</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setDisplayMode('calendar')}
-              className={`ent-tab-btn inline-flex items-center gap-1.5 ${
-                displayMode === 'calendar' ? 'ent-tab-btn-active' : ''
+                subTab === 'CALENDAR' ? 'ent-tab-btn-active' : ''
               }`}
             >
               <CalendarDays className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>ปฏิทินรายเดือน</span>
+              <span>ปฏิทินวันหยุด ({holidays.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab('IMPORT_DIFF')}
+              className={`ent-tab-btn inline-flex items-center gap-1.5 ${
+                subTab === 'IMPORT_DIFF' ? 'ent-tab-btn-active' : ''
+              }`}
+            >
+              <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>นำเข้า CSV / Excel &amp; ตรวจสอบ Diff</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab('SYNC_HISTORY')}
+              className={`ent-tab-btn inline-flex items-center gap-1.5 ${
+                subTab === 'SYNC_HISTORY' ? 'ent-tab-btn-active' : ''
+              }`}
+            >
+              <Globe className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>ซิงค์ราชการ (HTTPS) &amp; ประวัติ</span>
             </button>
           </div>
         </div>
       </div>
 
-      <ErrorBanner error={error} onRetry={loadHolidays} />
-
-      {loading ? (
-        <div className="his-surface overflow-hidden">
-          <TableLoadingSkeleton rows={5} cols={6} />
-        </div>
-      ) : displayMode === 'calendar' ? (
-        <div className="his-surface p-4 sm:p-5 space-y-4">
-          <div className="flex items-center justify-between gap-3">
-            <button
-              type="button"
-              onClick={() => stepCalendarMonth(-1)}
-              className="ent-btn-secondary h-9 px-3 text-[13px]"
-            >
-              <ChevronLeft className="w-4 h-4" aria-hidden="true" />
-              <span>เดือนก่อน</span>
-            </button>
-            <div className="text-[16px] font-bold text-[#292638]">{calendarModel.thaiLabel}</div>
-            <button
-              type="button"
-              onClick={() => stepCalendarMonth(1)}
-              className="ent-btn-secondary h-9 px-3 text-[13px]"
-            >
-              <span>เดือนถัดไป</span>
-              <ChevronRight className="w-4 h-4" aria-hidden="true" />
-            </button>
-          </div>
-
-          <div className="overflow-x-auto">
-            <div className="min-w-[680px]">
-              <div className="grid grid-cols-7 border-t border-l border-[#E8E4EF] bg-[#F8F7FC]">
-                {THAI_WEEKDAYS_SHORT.map((d, i) => (
-                  <div
-                    key={d}
-                    className={`py-2 px-2 text-center text-[12.5px] font-bold border-r border-b border-[#E8E4EF] ${
-                      i === 0 || i === 6 ? 'text-[#8066B5]' : 'text-[#4E3978]'
-                    }`}
-                  >
-                    {d}
-                  </div>
+      {/* =====================================================================
+          SUB-TAB 1: ปฏิทินวันหยุด (Table + Calendar Views + Provenance)
+         ===================================================================== */}
+      {subTab === 'CALENDAR' && (
+        <>
+          <div className="his-surface p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <select
+                aria-label="ปี ค.ศ./พ.ศ."
+                value={yearFilter}
+                onChange={(e) => {
+                  setYearFilter(e.target.value);
+                  setCalendarMonth(`${e.target.value}-${calendarMonth.slice(5)}`);
+                }}
+                className="ent-input w-auto"
+              >
+                {[
+                  String(Number(initialBkk.currentYear) - 1),
+                  initialBkk.currentYear,
+                  String(Number(initialBkk.currentYear) + 1),
+                ].map((y) => (
+                  <option key={y} value={y}>
+                    พ.ศ. {Number(y) + 543} ({y})
+                  </option>
                 ))}
-              </div>
-              <div className="grid grid-cols-7 border-l border-[#E8E4EF]">
-                {calendarModel.cells.map((cell, idx) => (
-                  <div
-                    key={cell.ymd || `blank-${idx}`}
-                    className={`min-h-[96px] p-2 border-r border-b border-[#E8E4EF] ${
-                      cell.ymd ? 'bg-white' : 'bg-[#F8F7FC]/60'
-                    }`}
-                  >
-                    {cell.day !== null && (
-                      <>
-                        <div className="text-[12px] font-mono font-bold text-[#777287] tabular-nums mb-1.5">
-                          {cell.day}
-                        </div>
-                        <div className="space-y-1">
-                          {cell.items.map((h) => (
-                            <button
-                              key={h.id}
-                              type="button"
-                              onClick={() => canEdit && openEditModal(h)}
-                              className="w-full text-left px-2 py-1 rounded-md bg-[#F1ECFA] border border-[#D8D1E6] hover:border-[#8066B5] text-[11.5px] leading-tight cursor-pointer"
-                            >
-                              <div className="font-bold text-[#4E3978] truncate">{h.holiday_name}</div>
-                              <div className="text-[10.5px] text-[#777287] truncate">
-                                {SCOPE_LABELS[h.scope_type] || h.scope_type} · {h.override_policy}
-                              </div>
-                            </button>
-                          ))}
-                        </div>
-                      </>
-                    )}
-                  </div>
+              </select>
+
+              <select
+                aria-label="กรองตามประเภทวันหยุด"
+                value={categoryFilter}
+                onChange={(e) => setCategoryFilter(e.target.value)}
+                className="ent-input w-auto"
+              >
+                <option value="">ทุกประเภทวันหยุด</option>
+                {FORM_CATEGORIES.map((c) => (
+                  <option key={c.value} value={c.value}>
+                    {c.label}
+                  </option>
                 ))}
-              </div>
+              </select>
+
+              <select
+                aria-label="กรองตามขอบเขตผลบังคับ"
+                value={scopeFilter}
+                onChange={(e) => setScopeFilter(e.target.value)}
+                className="ent-input w-auto"
+              >
+                <option value="">ทุกขอบเขต</option>
+                {Object.entries(SCOPE_LABELS).map(([k, v]) => (
+                  <option key={k} value={k}>
+                    {v}
+                  </option>
+                ))}
+              </select>
+
+              <button type="button" onClick={loadHolidays} className="ent-btn-secondary">
+                <RefreshCw className="w-4 h-4 text-[#777287]" aria-hidden="true" />
+                <span>รีเฟรช</span>
+              </button>
+            </div>
+
+            <div className="ent-tab-bar self-start">
+              <button
+                type="button"
+                onClick={() => setDisplayMode('table')}
+                className={`ent-tab-btn inline-flex items-center gap-1.5 ${
+                  displayMode === 'table' ? 'ent-tab-btn-active' : ''
+                }`}
+              >
+                <List className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>ตารางรายการ</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setDisplayMode('calendar')}
+                className={`ent-tab-btn inline-flex items-center gap-1.5 ${
+                  displayMode === 'calendar' ? 'ent-tab-btn-active' : ''
+                }`}
+              >
+                <CalendarDays className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>ปฏิทินรายเดือน</span>
+              </button>
             </div>
           </div>
+
+          <ErrorBanner error={error} onRetry={loadHolidays} />
+
+          {loading ? (
+            <div className="his-surface overflow-hidden">
+              <TableLoadingSkeleton rows={5} cols={7} />
+            </div>
+          ) : displayMode === 'calendar' ? (
+            <div className="his-surface p-4 sm:p-5 space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <button
+                  type="button"
+                  onClick={() => stepCalendarMonth(-1)}
+                  className="ent-btn-secondary h-9 px-3 text-[13px]"
+                >
+                  <ChevronLeft className="w-4 h-4" aria-hidden="true" />
+                  <span>เดือนก่อน</span>
+                </button>
+                <div className="text-[16px] font-bold text-[#292638]">{calendarModel.thaiLabel}</div>
+                <button
+                  type="button"
+                  onClick={() => stepCalendarMonth(1)}
+                  className="ent-btn-secondary h-9 px-3 text-[13px]"
+                >
+                  <span>เดือนถัดไป</span>
+                  <ChevronRight className="w-4 h-4" aria-hidden="true" />
+                </button>
+              </div>
+
+              <div className="overflow-x-auto">
+                <div className="min-w-[680px]">
+                  <div className="grid grid-cols-7 border-t border-l border-[#E8E4EF] bg-[#F8F7FC]">
+                    {THAI_WEEKDAYS_SHORT.map((d, i) => (
+                      <div
+                        key={d}
+                        className={`py-2 px-2 text-center text-[12.5px] font-bold border-r border-b border-[#E8E4EF] ${
+                          i === 0 || i === 6 ? 'text-[#8066B5]' : 'text-[#4E3978]'
+                        }`}
+                      >
+                        {d}
+                      </div>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-7 border-l border-[#E8E4EF]">
+                    {calendarModel.cells.map((cell, idx) => (
+                      <div
+                        key={cell.ymd || `blank-${idx}`}
+                        className={`min-h-[96px] p-2 border-r border-b border-[#E8E4EF] ${
+                          cell.ymd ? 'bg-white' : 'bg-[#F8F7FC]/60'
+                        }`}
+                      >
+                        {cell.day !== null && (
+                          <>
+                            <div className="text-[12px] font-mono font-bold text-[#777287] tabular-nums mb-1.5">
+                              {cell.day}
+                            </div>
+                            <div className="space-y-1">
+                              {cell.items.map((h) => (
+                                <button
+                                  key={h.id}
+                                  type="button"
+                                  onClick={() => canEdit && openEditModal(h)}
+                                  className="w-full text-left px-2 py-1 rounded-md bg-[#F1ECFA] border border-[#D8D1E6] hover:border-[#8066B5] text-[11.5px] leading-tight cursor-pointer"
+                                >
+                                  <div className="font-bold text-[#4E3978] truncate">{h.holiday_name}</div>
+                                  <div className="text-[10.5px] text-[#777287] truncate">
+                                    {SCOPE_LABELS[h.scope_type] || h.scope_type} · {h.override_policy}
+                                  </div>
+                                </button>
+                              ))}
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="his-surface overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="his-table">
+                  <thead>
+                    <tr>
+                      <th>วันที่</th>
+                      <th>ชื่อวันหยุด</th>
+                      <th>ประเภท</th>
+                      <th>ขอบเขตผลบังคับ</th>
+                      <th>นโยบายจัดเวร</th>
+                      <th>แหล่งที่มา / อ้างอิงประกาศ</th>
+                      <th>หมายเหตุ</th>
+                      {canEdit && <th className="text-right">จัดการ</th>}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {holidays.length === 0 ? (
+                      <TableEmptyState
+                        colSpan={canEdit ? 8 : 7}
+                        title="ยังไม่มีรายการวันหยุดโรงพยาบาลในปีที่เลือก"
+                      />
+                    ) : (
+                      holidays.map((h) => {
+                        const isLegacy = Number(h.id) >= 1_000_000;
+                        return (
+                          <tr key={h.id}>
+                            <td>
+                              <div className="font-semibold text-[#292638]">
+                                {formatThaiDate(h.holiday_date)}
+                              </div>
+                              <div className="font-mono text-[12px] text-[#777287] tabular-nums">
+                                {String(h.holiday_date).slice(0, 10)}
+                              </div>
+                            </td>
+                            <td className="font-semibold text-[#292638]">{h.holiday_name}</td>
+                            <td className="text-[13px] text-[#292638]">
+                              {CATEGORY_LABELS[h.category] || h.category}
+                            </td>
+                            <td className="text-[13px]">
+                              <div className="font-semibold text-[#4E3978]">
+                                {SCOPE_LABELS[h.scope_type] || h.scope_type}
+                              </div>
+                              {h.scope_type === 'DEPARTMENT' && h.department_name && (
+                                <div className="text-[12px] text-[#777287]">{h.department_name}</div>
+                              )}
+                              {h.scope_type === 'PERSON' && h.person_id && (
+                                <div className="font-mono text-[12px] text-[#777287]">{h.person_id}</div>
+                              )}
+                            </td>
+                            <td>
+                              <StatusBadge
+                                tone={
+                                  h.override_policy === 'EXEMPT' || h.override_policy === 'EXEMPT_ALL'
+                                    ? 'brand'
+                                    : h.override_policy === 'WORK_WITH_OT'
+                                      ? 'warning'
+                                      : 'info'
+                                }
+                                label={POLICY_LABELS[h.override_policy] || h.override_policy}
+                                compact
+                              />
+                            </td>
+                            <td className="text-[12px] text-[#5D576E]">
+                              <div className="font-medium text-[#292638]">
+                                {h.source_name || (isLegacy ? 'ข้อมูลระบบเดิม' : 'บันทึกโดย HR')}
+                              </div>
+                              {h.announcement_ref && (
+                                <div className="text-[11.5px] text-[#777287] truncate max-w-[200px]">
+                                  อ้างอิง: {h.announcement_ref}
+                                </div>
+                              )}
+                              {h.approval_status && (
+                                <span className="inline-block mt-0.5 text-[10.5px] font-mono px-1.5 py-0.5 rounded bg-[#EDF7F3] text-[#116952] border border-[#BCE7D9]">
+                                  {h.approval_status}
+                                </span>
+                              )}
+                            </td>
+                            <td className="text-[12.5px] text-[#777287] max-w-[200px] truncate">
+                              {h.notes || '—'}
+                            </td>
+                            {canEdit && (
+                              <td className="text-right whitespace-nowrap space-x-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => openImpactPreview(h)}
+                                  className="ent-btn-secondary h-8 px-2.5 text-[12px]"
+                                  title="วิเคราะห์ผลกระทบและประมวลผลใหม่"
+                                >
+                                  <Eye className="w-3.5 h-3.5 text-[#8066B5]" aria-hidden="true" />
+                                  <span>ผลกระทบ</span>
+                                </button>
+                                {!isLegacy && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openEditModal(h)}
+                                    className="ent-btn-secondary h-8 px-2.5 text-[12px]"
+                                    title="แก้ไขวันหยุด"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5 text-[#4E3978]" aria-hidden="true" />
+                                    <span>แก้ไข</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => setDeactivateTarget(h)}
+                                  className="h-8 px-2.5 rounded-md border border-[#C74455]/30 bg-[#FDF2F4] hover:bg-[#FCE6EA] text-[#C74455] text-[12px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                                  <span>ปิดใช้</span>
+                                </button>
+                              </td>
+                            )}
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </>
+      )}
+
+      {/* =====================================================================
+          SUB-TAB 2: นำเข้า CSV / Excel & ตรวจสอบ Diff ก่อนอนุมัติ
+         ===================================================================== */}
+      {subTab === 'IMPORT_DIFF' && (
+        <div className="space-y-5">
+          <div className="his-surface p-4 sm:p-5 space-y-4">
+            <SectionHeader
+              title="นำเข้าวันหยุดจาก Excel (.xlsx) หรือ CSV พร้อมตารางตรวจสอบ Diff ก่อนอนุมัติ"
+              subtitle="ระบบจะสร้างชุดรายการรอตรวจสอบ (Staging Batch) เพื่อจำแนกรายการใหม่/เปลี่ยนแปลง/ซ้ำเดิม/ติดเวรที่จัดไว้แล้ว ก่อนให้ HR ยืนยันอนุมัติจริง"
+              actions={
+                <button
+                  type="button"
+                  onClick={handleDownloadTemplateXlsx}
+                  className="ent-btn-secondary whitespace-nowrap"
+                >
+                  <Download className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
+                  <span>ดาวน์โหลด Template (.xlsx)</span>
+                </button>
+              }
+            />
+
+            {!canEdit ? (
+              <div className="p-3 rounded-lg bg-[#F8F7FC] border border-[#E8E4EF] text-[13px] text-[#777287]">
+                บัญชีของคุณมีสิทธิ์ดูข้อมูลเท่านั้น ไม่สามารถนำเข้าหรืออนุมัติวันหยุดได้
+              </div>
+            ) : (
+              <form onSubmit={handlePreviewImport} className="space-y-4 pt-3 border-t border-[#E8E4EF]">
+                {importError && (
+                  <div className="p-3 rounded-lg bg-[#FDF2F4] border border-[#C74455]/30 text-[13px] text-[#C74455] flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{importError}</span>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div>
+                    <label className="block text-[12.5px] font-semibold text-[#292638] mb-1">
+                      รูปแบบการนำเข้า
+                    </label>
+                    <select
+                      value={importMode}
+                      onChange={(e) => setImportMode(e.target.value as 'XLSX' | 'CSV')}
+                      className="ent-input w-full"
+                    >
+                      <option value="XLSX">อัปโหลดไฟล์ Excel (.xlsx)</option>
+                      <option value="CSV">อัปโหลด / วางข้อความ CSV</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[12.5px] font-semibold text-[#292638] mb-1">
+                      ปีเป้าหมาย (พ.ศ. / ค.ศ.)
+                    </label>
+                    <select
+                      value={importTargetYearCe}
+                      onChange={(e) => setImportTargetYearCe(e.target.value)}
+                      className="ent-input w-full"
+                    >
+                      {[
+                        String(Number(initialBkk.currentYear) - 1),
+                        initialBkk.currentYear,
+                        String(Number(initialBkk.currentYear) + 1),
+                      ].map((y) => (
+                        <option key={y} value={y}>
+                          พ.ศ. {Number(y) + 543} ({y})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[12.5px] font-semibold text-[#292638] mb-1">
+                      แหล่งที่มาข้อมูล (Source Name) <RequiredMark />
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={importSourceName}
+                      onChange={(e) => setImportSourceName(e.target.value)}
+                      placeholder="เช่น มติ ครม. / ประกาศ รพ."
+                      className="ent-input w-full"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[12.5px] font-semibold text-[#292638] mb-1">
+                      เลขอ้างอิงประกาศ / วันที่ประกาศ
+                    </label>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <input
+                        type="text"
+                        value={importAnnouncementRef}
+                        onChange={(e) => setImportAnnouncementRef(e.target.value)}
+                        placeholder="เลขที่ประกาศ..."
+                        className="ent-input w-full text-[12.5px]"
+                      />
+                      <input
+                        type="date"
+                        value={importPublishedDate}
+                        onChange={(e) => setImportPublishedDate(e.target.value)}
+                        className="ent-input w-full text-[12px] font-mono"
+                        title="วันที่ประกาศ"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5 items-start">
+                  <div>
+                    <label className="block text-[12.5px] font-semibold text-[#292638] mb-1">
+                      เลือกไฟล์ (.xlsx หรือ .csv)
+                    </label>
+                    <input
+                      type="file"
+                      accept=".xlsx,.csv,.txt"
+                      onChange={handleSelectImportFile}
+                      className="w-full text-[13px] file:mr-3 file:py-2 file:px-3.5 file:rounded-lg file:border-0 file:text-[12.5px] file:font-semibold file:bg-[#F1ECFA] file:text-[#4E3978] hover:file:bg-[#E9DFF5]"
+                    />
+                    {importFileName && (
+                      <div className="text-[12px] text-[#116952] font-medium mt-1">
+                        ไฟล์ที่เลือก: {importFileName}
+                      </div>
+                    )}
+                  </div>
+
+                  {importMode === 'CSV' && (
+                    <div>
+                      <label className="block text-[12.5px] font-semibold text-[#292638] mb-1">
+                        หรือวางข้อความ CSV โดยตรง (หัวตาราง: holiday_date, holiday_name, category, scope_type, override_policy)
+                      </label>
+                      <textarea
+                        rows={4}
+                        value={importCsvText}
+                        onChange={(e) => setImportCsvText(e.target.value)}
+                        placeholder={`holiday_date,holiday_name,category,scope_type,override_policy\n${importTargetYearCe}-04-13,วันสงกรานต์,NATIONAL,ALL,EXEMPT`}
+                        className="ent-input w-full py-2 font-mono text-[12px]"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#E8E4EF]">
+                  <span className="text-[12px] text-[#777287]">
+                    คอลัมน์ที่รองรับ: holiday_date, holiday_name, category, scope_type, department_name, person_id, override_policy, announcement_ref, notes
+                  </span>
+                  <button
+                    type="submit"
+                    disabled={importBusy}
+                    className="ent-btn-primary whitespace-nowrap"
+                  >
+                    <Upload className="w-4 h-4" aria-hidden="true" />
+                    <span>{importBusy ? 'กำลังวิเคราะห์ Diff...' : 'ตรวจสอบ Diff ก่อนนำเข้า'}</span>
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+
+          {/* Active Batch Diff Preview & Approval Table */}
+          {activeBatch && (
+            <div className="his-surface overflow-hidden">
+              <div className="p-4 sm:p-5 bg-[#F8F7FC] border-b border-[#E8E4EF] space-y-3">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-[16px] font-bold text-[#292638]">
+                        ชุดตรวจสอบวันหยุด #{activeBatch.batchId} · {activeBatch.sourceName}
+                      </h3>
+                      <StatusBadge
+                        {...batchStatusBadgeProps(activeBatch.status)}
+                        compact
+                      />
+                    </div>
+                    <div className="text-[12.5px] text-[#777287] mt-1 flex flex-wrap items-center gap-2">
+                      {activeBatch.announcementRef && (
+                        <span>อ้างอิง: {activeBatch.announcementRef}</span>
+                      )}
+                      {activeBatch.retrievedDate && (
+                        <span>· วันที่ดึงข้อมูล: {formatThaiDate(activeBatch.retrievedDate)}</span>
+                      )}
+                      {activeBatch.sourceUrl && (
+                        <span className="font-mono text-[11.5px] truncate max-w-md">
+                          · {activeBatch.sourceUrl}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {canEdit &&
+                    (activeBatch.status === 'PENDING_APPROVAL' ||
+                      activeBatch.status === 'PARTIAL_APPROVED') && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={approvingBatch || rejectingBatch}
+                          onClick={() => setRejectModalOpen(true)}
+                          className="h-9 px-3 rounded-lg border border-[#C74455]/30 bg-[#FDF2F4] hover:bg-[#FCE6EA] text-[#C74455] text-[12.5px] font-semibold inline-flex items-center gap-1.5"
+                        >
+                          <XCircle className="w-4 h-4" aria-hidden="true" />
+                          <span>ปฏิเสธชุดนี้</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={approvingBatch || selectedBatchItemIds.length === 0}
+                          onClick={() => handleApproveBatch(selectedBatchItemIds)}
+                          className="ent-btn-primary h-9 px-3.5 text-[12.5px] whitespace-nowrap"
+                        >
+                          <Check className="w-4 h-4" aria-hidden="true" />
+                          <span>
+                            {approvingBatch
+                              ? 'กำลังอนุมัติ...'
+                              : `อนุมัติที่เลือก (${selectedBatchItemIds.length})`}
+                          </span>
+                        </button>
+                      </div>
+                    )}
+                </div>
+
+                {/* Diff Summary Strip */}
+                <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5">
+                  <div className="p-2.5 rounded-lg bg-white border border-[#E8E4EF]">
+                    <div className="text-[11px] text-[#777287]">ทั้งหมด</div>
+                    <div className="font-mono font-bold text-[16px] text-[#292638] tabular-nums">
+                      {activeBatch.summary.total}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-white border border-[#BCE7D9]">
+                    <div className="text-[11px] text-[#116952]">ใหม่ (NEW)</div>
+                    <div className="font-mono font-bold text-[16px] text-[#116952] tabular-nums">
+                      {activeBatch.summary.newCount}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-white border border-[#D8D1E6]">
+                    <div className="text-[11px] text-[#4E3978]">เปลี่ยน (CHANGED)</div>
+                    <div className="font-mono font-bold text-[16px] text-[#4E3978] tabular-nums">
+                      {activeBatch.summary.changedCount}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-white border border-[#F3D79E]">
+                    <div className="text-[11px] text-[#9A5B0C]">ติดเวร/งวด (CONFLICT)</div>
+                    <div className="font-mono font-bold text-[16px] text-[#9A5B0C] tabular-nums">
+                      {activeBatch.summary.conflictCount}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-white border border-[#E8E4EF]">
+                    <div className="text-[11px] text-[#777287]">ซ้ำเดิม</div>
+                    <div className="font-mono font-bold text-[16px] text-[#777287] tabular-nums">
+                      {activeBatch.summary.duplicateCount}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-white border border-[#F2CDD3]">
+                    <div className="text-[11px] text-[#9E2A3A]">ไม่ถูกต้อง</div>
+                    <div className="font-mono font-bold text-[16px] text-[#9E2A3A] tabular-nums">
+                      {activeBatch.summary.invalidCount}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="his-table">
+                  <thead>
+                    <tr>
+                      <th className="w-10 text-center">
+                        <input
+                          type="checkbox"
+                          aria-label="เลือกทุกรายการที่อนุมัติได้"
+                          disabled={approvableBatchItems.length === 0}
+                          checked={
+                            approvableBatchItems.length > 0 &&
+                            approvableBatchItems.every((i) => selectedBatchItemIds.includes(i.id))
+                          }
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              setSelectedBatchItemIds(approvableBatchItems.map((i) => i.id));
+                            } else {
+                              setSelectedBatchItemIds([]);
+                            }
+                          }}
+                          className="w-4 h-4 rounded border-[#D8D1E6] text-[#4E3978]"
+                        />
+                      </th>
+                      <th>วันที่</th>
+                      <th>ชื่อวันหยุด</th>
+                      <th>ประเภท / ขอบเขต / นโยบาย</th>
+                      <th>สถานะ Diff</th>
+                      <th>รายละเอียด / ความขัดแย้ง</th>
+                      <th>สถานะอนุมัติ</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {activeBatch.items.map((item) => {
+                      const badge = diffStatusBadgeProps(item.diffStatus);
+                      const checked = selectedBatchItemIds.includes(item.id);
+                      return (
+                        <tr key={item.id}>
+                          <td className="text-center">
+                            <input
+                              type="checkbox"
+                              disabled={!item.canApprove || approvingBatch}
+                              checked={checked}
+                              onChange={(e) => {
+                                if (e.target.checked) {
+                                  setSelectedBatchItemIds((prev) => [...prev, item.id]);
+                                } else {
+                                  setSelectedBatchItemIds((prev) =>
+                                    prev.filter((id) => id !== item.id)
+                                  );
+                                }
+                              }}
+                              className="w-4 h-4 rounded border-[#D8D1E6] text-[#4E3978] disabled:opacity-40"
+                            />
+                          </td>
+                          <td>
+                            <div className="font-semibold text-[#292638]">
+                              {item.holidayDate ? formatThaiDate(item.holidayDate) : '—'}
+                            </div>
+                            <div className="font-mono text-[11.5px] text-[#777287] tabular-nums">
+                              {item.holidayDate || '—'}
+                            </div>
+                          </td>
+                          <td className="font-semibold text-[#292638]">{item.holidayName || '—'}</td>
+                          <td className="text-[12.5px] text-[#5D576E]">
+                            <div>
+                              {item.category} · {SCOPE_LABELS[item.scopeType] || item.scopeType}
+                              {item.departmentName ? ` (${item.departmentName})` : ''}
+                              {item.personId ? ` (${item.personId})` : ''}
+                            </div>
+                            <div className="font-mono text-[11.5px] text-[#4E3978]">
+                              {item.overridePolicy}
+                            </div>
+                          </td>
+                          <td>
+                            <StatusBadge tone={badge.tone} label={badge.label} compact />
+                          </td>
+                          <td className="text-[12.5px] text-[#5D576E] max-w-[260px]">
+                            {item.errorMessage ? (
+                              <span
+                                className={
+                                  item.periodClosed || item.diffStatus === 'INVALID'
+                                    ? 'text-[#C74455] font-medium'
+                                    : 'text-[#9A5B0C] font-medium'
+                                }
+                              >
+                                {item.errorMessage}
+                              </span>
+                            ) : (
+                              'พร้อมนำเข้า'
+                            )}
+                          </td>
+                          <td>
+                            <StatusBadge
+                              tone={
+                                item.approvalStatus === 'APPROVED'
+                                  ? 'success'
+                                  : item.approvalStatus === 'REJECTED'
+                                    ? 'danger'
+                                    : 'warning'
+                              }
+                              label={
+                                item.approvalStatus === 'APPROVED'
+                                  ? 'อนุมัติแล้ว'
+                                  : item.approvalStatus === 'REJECTED'
+                                    ? 'ปฏิเสธแล้ว'
+                                    : 'รออนุมัติ'
+                              }
+                              compact
+                            />
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
-      ) : (
-        <div className="his-surface overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="his-table">
-              <thead>
-                <tr>
-                  <th>วันที่</th>
-                  <th>ชื่อวันหยุด</th>
-                  <th>ประเภท</th>
-                  <th>ขอบเขตผลบังคับ</th>
-                  <th>นโยบายจัดเวร</th>
-                  <th>หมายเหตุ</th>
-                  {canEdit && <th className="text-right">จัดการ</th>}
-                </tr>
-              </thead>
-              <tbody>
-                {holidays.length === 0 ? (
-                  <TableEmptyState
-                    colSpan={canEdit ? 7 : 6}
-                    title="ยังไม่มีรายการวันหยุดโรงพยาบาลในปีที่เลือก"
+      )}
+
+      {/* =====================================================================
+          SUB-TAB 3: ซิงค์วันหยุดราชการ (HTTPS Allowlist) & ประวัติการนำเข้า
+         ===================================================================== */}
+      {subTab === 'SYNC_HISTORY' && (
+        <div className="space-y-5">
+          {/* Official Gov HTTPS Sync Card */}
+          <div className="his-surface p-4 sm:p-5 space-y-4">
+            <SectionHeader
+              title="การซิงค์วันหยุดราชการจากแหล่งข้อมูลภาครัฐ (HTTPS + Allowlist + SSRF Protection)"
+              subtitle="ดึงข้อมูลเพื่อตรวจสอบ Diff และรออนุมัติจาก HR เสมอ — ไม่เขียนทับปฏิทินวันหยุดหรือตารางเวรที่จัดไว้แล้วโดยอัตโนมัติ"
+              actions={
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={loadSyncAndHistory}
+                    disabled={syncLoading}
+                    className="ent-btn-secondary"
+                  >
+                    <RefreshCw
+                      className={`w-4 h-4 text-[#777287] ${syncLoading ? 'animate-spin' : ''}`}
+                      aria-hidden="true"
+                    />
+                    <span>รีเฟรชประวัติ</span>
+                  </button>
+                  {canEdit && (
+                    <button
+                      type="button"
+                      disabled={runningSyncNow || !syncSourceUrl.trim()}
+                      onClick={handleRunSyncNow}
+                      className="ent-btn-primary whitespace-nowrap"
+                    >
+                      <Globe className="w-4 h-4" aria-hidden="true" />
+                      <span>
+                        {runningSyncNow ? 'กำลังดึงและตรวจสอบ...' : 'ซิงค์และสร้างชุดตรวจสอบตอนนี้'}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              }
+            />
+
+            {/* Allowlist & Safety Policy Banner */}
+            <div className="p-3 rounded-xl bg-[#F1ECFA]/60 border border-[#D8D1E6] text-[12.5px] text-[#4E3978] flex items-start gap-2.5">
+              <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 text-[#8066B5]" aria-hidden="true" />
+              <div className="space-y-1">
+                <div className="font-semibold">
+                  โดเมนราชการที่อนุญาต (Strict HTTPS Allowlist &amp; Block Private IP):
+                </div>
+                <div className="font-mono text-[12px] text-[#292638] flex flex-wrap gap-1.5">
+                  {syncAllowedDomains.map((dom) => (
+                    <span
+                      key={dom}
+                      className="px-2 py-0.5 rounded bg-white border border-[#D8D1E6]"
+                    >
+                      {dom}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {syncNotice && (
+              <div
+                role="alert"
+                className={`p-3.5 rounded-xl border text-[13px] flex items-start justify-between gap-3 ${
+                  syncNotice.tone === 'warning'
+                    ? 'bg-[#FEF7EA] border-[#B87516]/40 text-[#9A5B0C]'
+                    : syncNotice.tone === 'danger'
+                      ? 'bg-[#FDF2F4] border-[#C74455]/30 text-[#9E2A3A]'
+                      : 'bg-[#F1ECFA] border-[#D8D1E6] text-[#4E3978]'
+                }`}
+              >
+                <div className="flex items-start gap-2.5">
+                  {syncNotice.tone === 'warning' ? (
+                    <Info className="w-4 h-4 shrink-0 mt-0.5" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  )}
+                  <div>
+                    <div className="font-bold">{syncNotice.title}</div>
+                    <p className="mt-0.5">{syncNotice.message}</p>
+                    {syncNotice.honestLimitation && (
+                      <button
+                        type="button"
+                        onClick={() => setSubTab('IMPORT_DIFF')}
+                        className="mt-2 h-8 px-3 rounded-md bg-white border border-[#D8D1E6] text-[#4E3978] text-[12px] font-semibold inline-flex items-center gap-1.5 hover:bg-[#F8F7FC]"
+                      >
+                        <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>ไปยังหน้านำเข้าไฟล์ Excel / CSV เพื่อตรวจสอบ Diff</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <form onSubmit={handleSaveSyncSettings} className="space-y-3 pt-3 border-t border-[#E8E4EF]">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <div>
+                  <label className="block text-[12.5px] font-semibold text-[#292638] mb-1">
+                    ปีเป้าหมายสำหรับการดึงข้อมูล
+                  </label>
+                  <select
+                    value={syncTargetYearCe}
+                    onChange={(e) => setSyncTargetYearCe(e.target.value)}
+                    className="ent-input w-full"
+                  >
+                    {[
+                      String(Number(initialBkk.currentYear) - 1),
+                      initialBkk.currentYear,
+                      String(Number(initialBkk.currentYear) + 1),
+                    ].map((y) => (
+                      <option key={y} value={y}>
+                        พ.ศ. {Number(y) + 543} ({y})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[12.5px] font-semibold text-[#292638] mb-1">
+                    ชื่อแหล่งข้อมูล (Source Name)
+                  </label>
+                  <input
+                    type="text"
+                    value={syncSourceName}
+                    onChange={(e) => setSyncSourceName(e.target.value)}
+                    disabled={!isAdmin && !canEdit}
+                    className="ent-input w-full"
                   />
-                ) : (
-                  holidays.map((h) => {
-                    const isLegacy = Number(h.id) >= 1_000_000;
-                    return (
-                      <tr key={h.id}>
-                        <td>
-                          <div className="font-semibold text-[#292638]">
-                            {formatThaiDate(h.holiday_date)}
-                          </div>
-                          <div className="font-mono text-[12px] text-[#777287] tabular-nums">
-                            {String(h.holiday_date).slice(0, 10)}
-                          </div>
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-[12.5px] font-semibold text-[#292638] mb-1">
+                    Official HTTPS URL (JSON / CSV / iCal .ics จากโดเมนที่อนุญาต)
+                  </label>
+                  <input
+                    type="url"
+                    value={syncSourceUrl}
+                    onChange={(e) => setSyncSourceUrl(e.target.value)}
+                    placeholder="https://data.go.th/..."
+                    className="ent-input w-full font-mono text-[12.5px]"
+                  />
+                </div>
+              </div>
+
+              {isAdmin && (
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#E8E4EF]/70">
+                  <div className="flex flex-wrap items-center gap-4">
+                    <label className="inline-flex items-center gap-2 text-[13px] font-medium text-[#292638] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={syncIsEnabled}
+                        onChange={(e) => setSyncIsEnabled(e.target.checked)}
+                        className="w-4 h-4 rounded border-[#D8D1E6] text-[#4E3978]"
+                      />
+                      <span>เปิดใช้งานการตั้งค่าแหล่งซิงค์ราชการ</span>
+                    </label>
+
+                    <select
+                      aria-label="ความถี่การตรวจสอบ"
+                      value={syncFrequency}
+                      onChange={(e) =>
+                        setSyncFrequency(e.target.value as 'MANUAL' | 'WEEKLY' | 'MONTHLY')
+                      }
+                      className="ent-input h-9 w-auto text-[13px]"
+                    >
+                      <option value="MANUAL">ตรวจสอบด้วยตนเอง (MANUAL)</option>
+                      <option value="WEEKLY">รายสัปดาห์ (WEEKLY)</option>
+                      <option value="MONTHLY">รายเดือน (MONTHLY)</option>
+                    </select>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={savingSyncSettings}
+                    className="ent-btn-secondary h-9 px-3.5 text-[13px]"
+                  >
+                    {savingSyncSettings ? 'กำลังบันทึก...' : 'บันทึกการตั้งค่าซิงค์ (Admin)'}
+                  </button>
+                </div>
+              )}
+
+              {syncLastInfo?.lastMessage && (
+                <div className="text-[12px] text-[#777287] pt-1">
+                  สถานะล่าสุด:{' '}
+                  <strong className="text-[#292638]">{syncLastInfo.lastStatus || '—'}</strong> ·{' '}
+                  {syncLastInfo.lastMessage}
+                  {syncLastInfo.lastRunAt ? ` (${formatThaiDateTime(syncLastInfo.lastRunAt)})` : ''}
+                </div>
+              )}
+            </form>
+          </div>
+
+          {/* Import Batches History Table */}
+          <div className="his-surface overflow-hidden">
+            <div className="px-4 sm:px-5 py-3.5 bg-[#F8F7FC] border-b border-[#E8E4EF] flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <History className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
+                <h3 className="text-[15px] font-bold text-[#292638]">
+                  ประวัติชุดนำเข้าและตรวจสอบ Diff วันหยุด ({batchesHistory.length})
+                </h3>
+              </div>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="his-table">
+                <thead>
+                  <tr>
+                    <th>ชุดที่</th>
+                    <th>ช่องทาง / แหล่งที่มา</th>
+                    <th>ปี ค.ศ.</th>
+                    <th>สรุป Diff (ใหม่/เปลี่ยน/ติดเวร/ไม่ผ่าน)</th>
+                    <th>สถานะอนุมัติ</th>
+                    <th>ผู้สร้าง / ผู้อนุมัติ</th>
+                    <th className="text-right">ตรวจสอบ</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {batchesHistory.length === 0 ? (
+                    <TableEmptyState
+                      colSpan={7}
+                      title="ยังไม่มีประวัติการนำเข้าวันหยุดเป็นชุด"
+                    />
+                  ) : (
+                    batchesHistory.map((b) => {
+                      const sb = batchStatusBadgeProps(String(b.status || ''));
+                      return (
+                        <tr key={b.id}>
+                          <td className="font-mono font-bold text-[#4E3978]">#{b.id}</td>
+                          <td>
+                            <div className="font-semibold text-[#292638]">{b.source_name}</div>
+                            <div className="text-[11.5px] text-[#777287]">
+                              {b.source_type}
+                              {b.announcement_ref ? ` · อ้างอิง: ${b.announcement_ref}` : ''}
+                            </div>
+                          </td>
+                          <td className="font-mono tabular-nums">{b.target_year_ce}</td>
+                          <td className="font-mono text-[12px] tabular-nums">
+                            รวม {b.total_items} · ใหม่ {b.new_count} · เปลี่ยน {b.changed_count} ·
+                            ติดเวร {b.conflict_count} · ไม่ผ่าน {b.invalid_count}
+                          </td>
+                          <td>
+                            <StatusBadge tone={sb.tone} label={sb.label} compact />
+                          </td>
+                          <td className="text-[12px] text-[#5D576E]">
+                            <div>สร้าง: {b.created_by}</div>
+                            {b.approved_by && <div>ดำเนินการ: {b.approved_by}</div>}
+                          </td>
+                          <td className="text-right">
+                            <button
+                              type="button"
+                              onClick={() => loadBatchDetails(Number(b.id), true)}
+                              className="ent-btn-secondary h-8 px-2.5 text-[12px]"
+                            >
+                              <Eye className="w-3.5 h-3.5 text-[#8066B5]" aria-hidden="true" />
+                              <span>เปิดดู Diff</span>
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Official Sync Run Logs */}
+          <div className="his-surface overflow-hidden">
+            <div className="px-4 sm:px-5 py-3.5 bg-[#F8F7FC] border-b border-[#E8E4EF]">
+              <h3 className="text-[15px] font-bold text-[#292638]">
+                บันทึกความพยายามเชื่อมต่อแหล่งข้อมูลราชการ ({syncRunsHistory.length})
+              </h3>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="his-table">
+                <thead>
+                  <tr>
+                    <th>เวลา</th>
+                    <th>โหมด</th>
+                    <th>URL เป้าหมาย</th>
+                    <th>ผลลัพธ์ / Reason Code</th>
+                    <th>ข้อความจากระบบ</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {syncRunsHistory.length === 0 ? (
+                    <TableEmptyState
+                      colSpan={5}
+                      title="ยังไม่มีประวัติการสั่งซิงค์จากแหล่งข้อมูลราชการ"
+                    />
+                  ) : (
+                    syncRunsHistory.map((r) => (
+                      <tr key={r.id}>
+                        <td className="text-[12px] text-[#5D576E] whitespace-nowrap">
+                          {r.created_at ? formatThaiDateTime(r.created_at) : '—'}
                         </td>
-                        <td className="font-semibold text-[#292638]">{h.holiday_name}</td>
-                        <td className="text-[13px] text-[#292638]">
-                          {CATEGORY_LABELS[h.category] || h.category}
-                        </td>
-                        <td className="text-[13px]">
-                          <div className="font-semibold text-[#4E3978]">
-                            {SCOPE_LABELS[h.scope_type] || h.scope_type}
-                          </div>
-                          {h.scope_type === 'DEPARTMENT' && h.department_name && (
-                            <div className="text-[12px] text-[#777287]">{h.department_name}</div>
-                          )}
-                          {h.scope_type === 'PERSON' && h.person_id && (
-                            <div className="font-mono text-[12px] text-[#777287]">{h.person_id}</div>
-                          )}
+                        <td className="font-mono text-[12px]">{r.trigger_mode}</td>
+                        <td className="font-mono text-[12px] max-w-[220px] truncate">
+                          {r.source_url || '—'}
                         </td>
                         <td>
                           <StatusBadge
                             tone={
-                              h.override_policy === 'EXEMPT' || h.override_policy === 'EXEMPT_ALL'
-                                ? 'brand'
-                                : h.override_policy === 'WORK_WITH_OT'
-                                  ? 'warning'
-                                  : 'info'
+                              r.status === 'STAGED_PENDING_APPROVAL'
+                                ? 'success'
+                                : 'warning'
                             }
-                            label={POLICY_LABELS[h.override_policy] || h.override_policy}
+                            label={`${r.status}${r.reason_code ? ` (${r.reason_code})` : ''}`}
                             compact
                           />
                         </td>
-                        <td className="text-[12.5px] text-[#777287] max-w-[220px] truncate">
-                          {h.notes || '—'}
+                        <td className="text-[12.5px] text-[#5D576E] max-w-[340px]">
+                          {r.message}
                         </td>
-                        {canEdit && (
-                          <td className="text-right whitespace-nowrap space-x-1.5">
-                            <button
-                              type="button"
-                              onClick={() => openImpactPreview(h)}
-                              className="ent-btn-secondary h-8 px-2.5 text-[12px]"
-                              title="วิเคราะห์ผลกระทบและประมวลผลใหม่"
-                            >
-                              <Eye className="w-3.5 h-3.5 text-[#8066B5]" aria-hidden="true" />
-                              <span>ผลกระทบ</span>
-                            </button>
-                            {!isLegacy && (
-                              <button
-                                type="button"
-                                onClick={() => openEditModal(h)}
-                                className="ent-btn-secondary h-8 px-2.5 text-[12px]"
-                                title="แก้ไขวันหยุด"
-                              >
-                                <Pencil className="w-3.5 h-3.5 text-[#4E3978]" aria-hidden="true" />
-                                <span>แก้ไข</span>
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => setDeactivateTarget(h)}
-                              className="h-8 px-2.5 rounded-md border border-[#C74455]/30 bg-[#FDF2F4] hover:bg-[#FCE6EA] text-[#C74455] text-[12px] font-semibold inline-flex items-center gap-1 cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                              <span>ปิดใช้</span>
-                            </button>
-                          </td>
-                        )}
                       </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}
@@ -652,9 +2009,9 @@ export function HospitalHolidaysTab({
                 onChange={(e) => setCategory(e.target.value)}
                 className="ent-input w-full"
               >
-                {Object.entries(CATEGORY_LABELS).map(([k, v]) => (
-                  <option key={k} value={k}>
-                    {v}
+                {FORM_CATEGORIES.map((c) => (
+                  <option key={c.value} value={c.value}>
+                    {c.label}
                   </option>
                 ))}
               </select>
@@ -775,6 +2132,48 @@ export function HospitalHolidaysTab({
             </button>
             <button type="submit" disabled={saving} className="ent-btn-primary">
               {saving ? 'กำลังบันทึก...' : 'บันทึกวันหยุด'}
+            </button>
+          </div>
+        </form>
+      </SharedModal>
+
+      {/* Reject Batch Modal */}
+      <SharedModal
+        open={rejectModalOpen}
+        onClose={() => !rejectingBatch && setRejectModalOpen(false)}
+        kickerText="ชุดตรวจสอบนำเข้าวันหยุด"
+        title={`ปฏิเสธชุดนำเข้าวันหยุด #${activeBatch?.batchId || ''}`}
+        maxWidthClass="max-w-md"
+      >
+        <form onSubmit={handleRejectBatch} className="space-y-4">
+          <div>
+            <label className="block text-[13px] font-semibold text-[#292638] mb-1">
+              เหตุผลการปฏิเสธ <RequiredMark />
+            </label>
+            <textarea
+              rows={3}
+              required
+              value={rejectReason}
+              onChange={(e) => setRejectReason(e.target.value)}
+              placeholder="ระบุเหตุผลที่ปฏิเสธชุดข้อมูลวันหยุดนี้..."
+              className="ent-input w-full py-2"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2 border-t border-[#E8E4EF]">
+            <button
+              type="button"
+              onClick={() => setRejectModalOpen(false)}
+              disabled={rejectingBatch}
+              className="ent-btn-secondary"
+            >
+              ยกเลิก
+            </button>
+            <button
+              type="submit"
+              disabled={rejectingBatch}
+              className="h-9 px-4 rounded-lg bg-[#C74455] hover:bg-[#AD3343] text-white text-[13px] font-semibold"
+            >
+              {rejectingBatch ? 'กำลังปฏิเสธ...' : 'ยืนยันปฏิเสธชุดนี้'}
             </button>
           </div>
         </form>

@@ -373,3 +373,55 @@ export async function downloadHolidaysCsv(params: {
   );
 }
 
+export async function downloadShiftAssignmentsXlsx(params: {
+  dateFrom: string;
+  dateTo: string;
+  department?: string;
+  workGroupName?: string;
+  personnelType?: string;
+  shiftId?: string;
+  status?: string;
+}): Promise<void> {
+  const qs = new URLSearchParams({
+    dateFrom: params.dateFrom,
+    dateTo: params.dateTo,
+    ...(params.department && params.department !== 'ALL' ? { department: params.department } : {}),
+    ...(params.workGroupName && params.workGroupName !== 'ALL'
+      ? { workGroupName: params.workGroupName }
+      : {}),
+    ...(params.personnelType && params.personnelType !== 'ALL'
+      ? { personnelType: params.personnelType }
+      : {}),
+    ...(params.shiftId && params.shiftId !== 'ALL' ? { shiftId: params.shiftId } : {}),
+    ...(params.status && params.status !== 'ALL' ? { status: params.status } : {}),
+  });
+  await downloadAuthenticatedBlob(
+    `/shift-assignments/export.xlsx?${qs.toString()}`,
+    `sam_att_shifts_${params.dateFrom}_${params.dateTo}.xlsx`,
+    'ไม่สามารถส่งออกตารางเวร Excel (.xlsx) ได้'
+  );
+}
+
+export async function downloadHolidayImportTemplateXlsx(): Promise<void> {
+  await downloadAuthenticatedBlob(
+    '/holidays/import-template.xlsx',
+    'Sam_Att_Holiday_Template.xlsx',
+    'ไม่สามารถดาวน์โหลดไฟล์แม่แบบวันหยุด Excel (.xlsx) ได้'
+  );
+}
+
+export async function downloadHolidaysXlsx(params: {
+  year?: string;
+  dateFrom?: string;
+  dateTo?: string;
+}): Promise<void> {
+  const qs = new URLSearchParams();
+  if (params.year) qs.set('year', params.year);
+  if (params.dateFrom) qs.set('dateFrom', params.dateFrom);
+  if (params.dateTo) qs.set('dateTo', params.dateTo);
+  await downloadAuthenticatedBlob(
+    `/holidays/export.xlsx?${qs.toString()}`,
+    `sam_att_holidays_${params.year || 'all'}.xlsx`,
+    'ไม่สามารถส่งออกปฏิทินวันหยุด Excel (.xlsx) ได้'
+  );
+}

@@ -18,6 +18,7 @@ import {
   type ExistingAssignmentRow,
   type PersonnelTypeRuleRow,
 } from '../shifts/routes.ts';
+import { loadActiveWorkSchedulePolicies } from '../shifts/resolver.ts';
 import { reprocessAttendanceRange, resolveRawScanPersonnelMappings } from './processor.ts';
 
 export const completenessRouter = Router();
@@ -101,6 +102,7 @@ export async function evaluateCompletenessSnapshot(params: {
     rawAssignments,
     rawOverrides,
     allTypeRules,
+    workSchedulePolicies,
     hospitalHolidays,
     rawLeaves,
     existingAttendance,
@@ -119,6 +121,7 @@ export async function evaluateCompletenessSnapshot(params: {
       [dateFrom, dateTo]
     ),
     loadPersonnelTypeRulesWithDefaultShifts(),
+    loadActiveWorkSchedulePolicies(),
     loadHospitalHolidaysForRange(dateFrom, dateTo),
     dbQuery<{ person_id: string; work_date: string; leave_type: string; reason: string | null }>(
       `SELECT person_id, work_date, leave_type, reason
@@ -227,6 +230,8 @@ export async function evaluateCompletenessSnapshot(params: {
         activeAssignments: assignmentsByPersonDate.get(key) || [],
         dailyOverride: overridesByPersonDate.get(key) || null,
         rulesByCode,
+        workPolicies: workSchedulePolicies,
+        hospitalHolidays,
         publicHoliday: holidayRowToPublicHolidayAdapter(scopedHoliday),
         personalHoliday: personalHolidayByPersonDate.get(key) || null,
       });
@@ -236,7 +241,9 @@ export async function evaluateCompletenessSnapshot(params: {
         resolved.state === 'PUBLIC_HOLIDAY' ||
         resolved.state === 'PERSONAL_HOLIDAY' ||
         resolved.state === 'NON_WORKING_DAY' ||
-        resolved.state === 'UNCONFIGURED_DEFAULT_RULE'
+        resolved.state === 'UNCONFIGURED_DEFAULT_RULE' ||
+        resolved.state === 'WAITING_SCHEDULE' ||
+        resolved.state === 'WAITING_POLICY'
       ) {
         continue;
       }

@@ -7,13 +7,16 @@ import { isPeriodClosed } from '../periods/lock.ts';
 import { normalizeWorkDateString, type PublicHolidayRow } from '../shifts/routes.ts';
 import { reprocessAttendanceRange } from '../attendance/processor.ts';
 
+import { isValidCalendarYmd } from '../../utils/xlsx.ts';
 import {
   loadHospitalHolidaysForRange,
   mapLegacyHolidayTypeToCategory,
   type HospitalHolidayRow,
 } from './service.ts';
+import { holidaySyncRouter } from './syncService.ts';
 
 export const holidaysRouter = Router();
+holidaysRouter.use(holidaySyncRouter);
 
 export const ALLOWED_HOLIDAY_SCOPES = new Set(['ALL', 'DEPARTMENT', 'PERSON']);
 export const ALLOWED_OVERRIDE_POLICIES = new Set([
@@ -203,9 +206,9 @@ function validateHolidayInput(body: Record<string, unknown>): {
   const notes = body?.notes ? String(body.notes).trim() : null;
   const isActive = body?.isActive === false || body?.isActive === 0 ? 0 : 1;
 
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(holidayDate) || !holidayName) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(holidayDate) || !isValidCalendarYmd(holidayDate) || !holidayName) {
     return {
-      error: 'กรุณาระบุวันที่วันหยุด (YYYY-MM-DD) และชื่อวันหยุดให้ครบถ้วน',
+      error: 'กรุณาระบุวันที่วันหยุด (YYYY-MM-DD) ที่ถูกต้องตามปฏิทิน และชื่อวันหยุดให้ครบถ้วน',
       holidayDate,
       holidayName,
       category,

@@ -12,6 +12,16 @@ export interface HospitalHolidayRow {
   override_policy: string;
   is_active: number;
   notes: string | null;
+  source_name?: string | null;
+  source_url?: string | null;
+  announcement_ref?: string | null;
+  published_date?: string | null;
+  retrieved_date?: string | null;
+  import_batch_id?: number | null;
+  approval_status?: string | null;
+  approved_by?: string | null;
+  approved_at?: string | null;
+  source_hash?: string | null;
   created_by: string;
   updated_by: string | null;
   created_at?: string;
@@ -45,9 +55,19 @@ export function normalizeHolidayDateYmd(raw: unknown): string {
 export function mapLegacyHolidayTypeToCategory(holidayType: string): string {
   const upper = String(holidayType || '').trim().toUpperCase();
   if (ALLOWED_HOLIDAY_CATEGORIES.has(upper)) return upper;
-  if (upper === 'COMPENSATORY_HOLIDAY') return 'COMPENSATORY';
-  if (upper === 'SPECIAL_HOLIDAY' || upper === 'HOSPITAL_SPECIAL') return 'SPECIAL';
-  if (upper === 'WEEKLY_OFF') return 'WEEKLY';
+  if (upper === 'COMPENSATORY_HOLIDAY' || upper === 'SUBSTITUTE' || upper === 'ชดเชย') {
+    return 'COMPENSATORY';
+  }
+  if (
+    upper === 'SPECIAL_HOLIDAY' ||
+    upper === 'HOSPITAL_SPECIAL' ||
+    upper === 'HOSPITAL_ANNOUNCED' ||
+    upper === 'SPECIAL_POLICY' ||
+    upper === 'วันหยุดพิเศษ'
+  ) {
+    return 'SPECIAL';
+  }
+  if (upper === 'WEEKLY_OFF' || upper === 'ประจำสัปดาห์') return 'WEEKLY';
   return 'NATIONAL';
 }
 
@@ -67,15 +87,32 @@ export async function loadHospitalHolidaysForRange(
   const seenAllKeys = new Set<string>();
 
   try {
-    const hhRows = await dbQuery<HospitalHolidayRow>(
-      `SELECT id, holiday_date, holiday_name, category, scope_type, department_name,
-              person_id, override_policy, is_active, notes, created_by, updated_by,
-              created_at, updated_at
-       FROM hospital_holidays
-       WHERE ${activeClause} AND holiday_date >= ? AND holiday_date <= ?
-       ORDER BY holiday_date ASC, id ASC`,
-      [fromStr, toStr]
-    );
+    let hhRows: HospitalHolidayRow[] = [];
+    try {
+      hhRows = await dbQuery<HospitalHolidayRow>(
+        `SELECT id, holiday_date, holiday_name, category, scope_type, department_name,
+                person_id, override_policy, is_active, notes,
+                source_name, source_url, announcement_ref, published_date, retrieved_date,
+                import_batch_id, approval_status, approved_by, approved_at, source_hash,
+                created_by, updated_by, created_at, updated_at
+         FROM hospital_holidays
+         WHERE ${activeClause}
+           AND (approval_status IS NULL OR approval_status = 'APPROVED')
+           AND holiday_date >= ? AND holiday_date <= ?
+         ORDER BY holiday_date ASC, id ASC`,
+        [fromStr, toStr]
+      );
+    } catch {
+      hhRows = await dbQuery<HospitalHolidayRow>(
+        `SELECT id, holiday_date, holiday_name, category, scope_type, department_name,
+                person_id, override_policy, is_active, notes, created_by, updated_by,
+                created_at, updated_at
+         FROM hospital_holidays
+         WHERE ${activeClause} AND holiday_date >= ? AND holiday_date <= ?
+         ORDER BY holiday_date ASC, id ASC`,
+        [fromStr, toStr]
+      );
+    }
     for (const r of hhRows) {
       const dateStr = normalizeHolidayDateYmd(r.holiday_date);
       const scopeType = String(r.scope_type || 'ALL').trim().toUpperCase();
@@ -85,16 +122,18 @@ export async function loadHospitalHolidaysForRange(
       rows.push({
         ...r,
         holiday_date: dateStr,
-        category: String(r.category || 'NATIONAL').trim().toUpperCase(),
+        category: mapLegacyHolidayTypeToCategory(String(r.category || 'NATIONAL')),
         scope_type: scopeType,
         department_name: r.department_name ? String(r.department_name).trim() : null,
         person_id: r.person_id ? String(r.person_id).trim() : null,
         override_policy: String(r.override_policy || 'EXEMPT').trim().toUpperCase(),
+        published_date: r.published_date ? normalizeHolidayDateYmd(r.published_date) : null,
+        retrieved_date: r.retrieved_date ? normalizeHolidayDateYmd(r.retrieved_date) : null,
         sourceTable: 'hospital_holidays',
       });
     }
   } catch {
-    // Safe fallback if migration 006 is not applied yet
+    // Safe fallback if migration 006/007 is not applied yet
   }
 
   try {

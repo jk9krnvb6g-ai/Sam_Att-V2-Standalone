@@ -37,6 +37,7 @@ import {
   loadHospitalHolidaysForRange,
   resolveHolidayForPersonDate,
 } from '../holidays/service.ts';
+import { loadActiveWorkSchedulePolicies } from '../shifts/resolver.ts';
 import { extractYearMonth, findClosedPeriodsInRange } from '../periods/lock.ts';
 import {
   addDaysYmd,
@@ -557,8 +558,11 @@ export async function computeAttendanceOutcomes(
     });
   }
 
-  // Load unified scoped holidays (hospital_holidays + public_holidays) and active leaves BEFORE resolving daily schedules
-  const hospitalHolidays = await loadHospitalHolidaysForRange(evalDateFrom, evalDateTo);
+  // Load unified scoped holidays (hospital_holidays + public_holidays), work schedule policies, and active leaves BEFORE resolving daily schedules
+  const [hospitalHolidays, workSchedulePolicies] = await Promise.all([
+    loadHospitalHolidaysForRange(evalDateFrom, evalDateTo),
+    loadActiveWorkSchedulePolicies(),
+  ]);
 
   const leaveParams: unknown[] = [evalDateFrom, evalDateTo];
   let leavePersonClause = '';
@@ -640,6 +644,8 @@ export async function computeAttendanceOutcomes(
         activeAssignments: dayAssignments,
         dailyOverride: dayOverride,
         rulesByCode,
+        workPolicies: workSchedulePolicies,
+        hospitalHolidays,
         publicHoliday: dayPublicHoliday,
         personalHoliday: dayPersonalHoliday,
       });
@@ -649,7 +655,9 @@ export async function computeAttendanceOutcomes(
         resolved.state === 'PUBLIC_HOLIDAY' ||
         resolved.state === 'PERSONAL_HOLIDAY' ||
         resolved.state === 'NON_WORKING_DAY' ||
-        resolved.state === 'UNCONFIGURED_DEFAULT_RULE'
+        resolved.state === 'UNCONFIGURED_DEFAULT_RULE' ||
+        resolved.state === 'WAITING_SCHEDULE' ||
+        resolved.state === 'WAITING_POLICY'
       ) {
         continue;
       }
