@@ -39,19 +39,24 @@ $$\text{Time Difference (offsetSeconds)} = \text{Scanner Time} - \text{Server Ti
 
 ---
 
-## 2. การตรวจสอบความน่าเชื่อถือของเวลา Server (`Server Time Safety — Read-Only`)
+## 2. การตรวจสอบความน่าเชื่อถือของเวลา Server (`Server Time Safety — Read-Only & Fail-Closed`)
 
-ก่อนอนุญาตให้ปรับตั้งเวลาเครื่องสแกน (`SyncTime`) ระบบจะตรวจสอบเวลาของ Windows Server แบบ **Read-Only** เท่านั้น:
+ก่อนอนุญาตให้ปรับตั้งเวลาเครื่องสแกน (`SyncTime`) ระบบจะตรวจสอบเวลาของ Windows Server แบบ **Read-Only** และ **Fail-Closed** เท่านั้น:
 1. เขตเวลาของระบบต้องเป็น `Asia/Bangkok` (`SE Asia Standard Time` / `UTC+07:00`)
 2. บริการ `Windows Time Service` (`w32time`) ต้องทำงานอยู่ (`RUNNING`)
-3. สถานะการซิงก์เวลา (`w32tm /query /status`) ต้องมีแหล่งเวลา (`Time Source`) ที่เชื่อถือได้
+3. สถานะการซิงก์เวลา (`w32tm /query /status`) ต้องผ่านเกณฑ์ครบทุกข้อ:
+   - มีแหล่งเวลา (`Time Source`) ที่เชื่อถือได้ (ไม่ใช่ `Local CMOS Clock` หรือ `Free-running System Clock`)
+   - มีค่า `Stratum` เป็นตัวเลขในช่วง `1..15` เท่านั้น (หากไม่มีค่า, เป็น `0` หรือ `>= 16` ระบบจะบล็อกทันที)
+   - ค่า `Leap Indicator` ต้องอยู่ในช่วง `0..2` (ห้ามเป็น `3 (not synchronized)`)
+   - ค่า `Last Successful Sync Time` ต้องมีอยู่จริง แปลงค่าเวลาได้ และซิงก์สำเร็จล่าสุดไม่เกินเกณฑ์ (`SCANNER_SERVER_TIME_MAX_SYNC_AGE_SEC`, ค่าเริ่มต้น `14400 วินาที` / 4 ชั่วโมง)
+   - ผลตรวจสอบความน่าเชื่อถือต้องมีอายุไม่เกิน `30 วินาที` (`SCANNER_SERVER_TIME_TRUST_TTL_MS`) ก่อนสั่ง `SetTime`
 
-- หากไม่สามารถยืนยันความน่าเชื่อถือของเวลา Server ได้ ระบบจะแสดงคำเตือนและ**บล็อกการกดปรับเวลา (`SERVER_TIME_UNTRUSTED`)** แต่ยังอนุญาตให้กด**ตรวจสอบเวลา (`GetTime`)** แบบ Read-Only ได้
+- หากไม่ผ่านเกณฑ์ข้อใดข้อหนึ่ง ระบบจะแสดงคำเตือนและ**บล็อกการกดปรับเวลา (`409 SERVER_TIME_UNTRUSTED`)** แต่ยังอนุญาตให้กด**ตรวจสอบเวลา (`GetTime`)** แบบ Read-Only ได้
 - ระบบจะ**ไม่แก้ไข**เวลาของ Windows Server, NTP หรือ Timezone ของเครื่องแม่ข่ายเด็ดขาด
 
 ---
 
-## 3. สิทธิ์การใช้งาน (RBAC) และการป้องกันการทำงานชนกัน (Device-Level Lock)
+## 3. สิทธิ์การใช้งาน (RBAC) และการป้องกันการทำงานชนกัน (Device-Level Lock & Process Lifecycle)
 
 | บทบาทผู้ใช้งาน | ดูสถานะเวลา / ประวัติ | ตรวจสอบเวลา (`GetTime`) | ปรับตั้งเวลา (`SyncTime`) |
 | :--- | :---: | :---: | :---: |
@@ -59,51 +64,68 @@ $$\text{Time Difference (offsetSeconds)} = \text{Scanner Time} - \text{Server Ti
 | `RESPONSIBLE_STAFF` | อนุญาต | อนุญาต | ไม่อนุญาต (`403` + บันทึก `SCANNER_TIME_SYNC_DENIED`) |
 | `GENERAL_USER` | ไม่อนุญาต (`403`) | ไม่อนุญาต (`403`) | ไม่อนุญาต (`403`) |
 
-- **Device-Level Concurrency Lock**: หากรอบดึงข้อมูลสแกน (`ScannerSyncCli.exe`) กำลังทำงานอยู่ หรือกำลังตรวจสอบ/ปรับเวลาเครื่องสแกนอยู่ ระบบจะปฏิเสธคำขอซ้อนด้วย HTTP `409 Conflict` (`SCANNER_DEVICE_BUSY` / `SYNC_ALREADY_RUNNING`) และรอให้โปรเซสลูกจบจริงก่อนปลดล็อกเสมอ
+- **Device-Level Concurrency Lock & Confirmed Exit**: หากรอบดึงข้อมูลสแกน (`ScannerSyncCli.exe`) กำลังทำงานอยู่ หรือกำลังตรวจสอบ/ปรับเวลาเครื่องสแกนอยู่ ระบบจะปฏิเสธคำขอซ้อนด้วย HTTP `409 Conflict` (`SCANNER_DEVICE_BUSY` / `SYNC_ALREADY_RUNNING`)
+- เมื่อเกิด Timeout ระบบจะสั่งหยุดโปรเซสลูก (`SIGTERM` และยกระดับเป็น `SIGKILL`) โดย**ห้ามปลด Device Lock จนกว่าโปรเซสลูกจะจบจริง (`close` event)** หากไม่สามารถยืนยันการจบของโปรเซสได้ ระบบจะค้างสถานะ `SCANNER_DEVICE_BLOCKED_UNCONFIRMED_PROCESS` เพื่อป้องกันความเสียหายต่อการเชื่อมต่ออุปกรณ์
 
 ---
 
-## 4. ขั้นตอนการตรวจสอบและปรับเวลาผ่านหน้าเว็บ
+## 4. ขั้นตอนการตรวจสอบและปรับเวลาผ่านหน้าเว็บ และการป้องกัน Race Condition เมื่อย้อนเวลา
 
 1. เข้าสู่ระบบและเปิดเมนู **เครื่องสแกนและซิงก์อัตโนมัติ** จากแถบเมนูด้านซ้ายเดิม
 2. เลือกแท็บ **ตรวจสอบและปรับเวลาเครื่องสแกน**
 3. ตรวจสอบแถบ **เวลาอ้างอิงมาตรฐาน (Server Reference Clock)** ด้านบนว่าเวลา Server อยู่ในเขตเวลา `Asia/Bangkok (UTC+07:00)` และสถานะ `w32time` ปกติ
 4. กดปุ่ม **ตรวจสอบเวลาทุกเครื่อง** (หรือปุ่ม **ตรวจเวลา** รายเครื่อง) เพื่ออ่านเวลาจริงจากเครื่องสแกน
 5. หากพบเครื่องที่เวลาคลาดเคลื่อนเกิน `±5 วินาที` ผู้ดูแลระบบ (`ADMIN`) สามารถกดปุ่ม **ปรับเวลา** รายเครื่อง หรือ **ปรับเวลาทุกเครื่องที่คลาดเคลื่อน**
-6. ในหน้าต่างยืนยัน:
-   - ตรวจสอบหมายเลขเครื่อง, IP Address, เวลาเครื่องปัจจุบัน และเวลา Server
-   - **กรณีเครื่องสแกนเดินเร็วกว่า Server (`offsetSeconds > 0`)**: ระบบจะแสดงกล่องคำเตือนการปรับเวลาย้อนหลัง ผู้ดูแลระบบต้องติ๊กช่องรับทราบผลกระทบก่อนกดยืนยัน
-7. ระบบจะตั้งเวลาเครื่องสแกนและ**อ่านเวลาจากเครื่องกลับมาตรวจสอบซ้ำ (`Read-back Verification`)** ทันที หากความต่างหลังตั้งเวลาอยู่ในเกณฑ์ `±5 วินาที` จึงจะรายงานสำเร็จและบันทึกลง `audit_logs`
+6. **มาตรการความปลอดภัยเมื่อปรับเวลาย้อนหลัง (`Backward Time Adjustment Safety — HOTFIX #24.1`)**:
+   - เมื่อเครื่องสแกนเดินเร็วกว่า Server (`offsetSeconds > 0`) ผู้ดูแลระบบต้องติ๊กยืนยันรับทราบผลกระทบก่อนดำเนินการ
+   - ทันทีที่ได้รับ Device Lock ระบบจะ**อ่านเวลาจริงจากเครื่องสแกนซ้ำอีกครั้ง (`Pre-Sync Live Re-Read`)** และตรวจสอบว่าค่าความต่างไม่ได้ขยับออกนอกขอบเขตที่ผู้ดูแลระบบยืนยันไว้ (หากคลาดเคลื่อนเกินเกณฑ์จะยกเลิกด้วย `409 BACKWARD_CONFIRMATION_SCOPE_MISMATCH`)
+   - ประเมินความเสี่ยงแบบ Read-Only ต่อข้อมูลใน `raw_scans`, `attendance` และงวดเดือนที่ปิดรอบแล้ว (`monthly_closings`) พร้อมส่งพารามิเตอร์ `--allow-backward` และ `--confirmed-offset-sec` ให้ `ScannerTimeCli.exe` ตรวจสอบซ้ำอีกครั้งก่อนเรียก `FK_SetDeviceTime`
+7. ระบบจะตั้งเวลาเครื่องสแกนและ**อ่านเวลาจากเครื่องกลับมาตรวจสอบซ้ำ (`Read-back Verification`)** ทันที หากความต่างหลังตั้งเวลาอยู่ในเกณฑ์ `±5 วินาที` จึงจะรายงานสำเร็จและบันทึกรายละเอียด (`Before`, `Applied`, `After`, `Offset Before/After`, `Actor`, `Verification Result`) ลง `audit_logs`
 
 ---
 
-## 5. การคุ้มครองข้อมูลสแกนต้นฉบับ (`raw_scans`)
+## 5. การคุ้มครองข้อมูลสแกนต้นฉบับ (`raw_scans`) และความสมบูรณ์ของไฟล์ Runtime (`ScannerTimeCli.manifest.json`)
 
-- การตรวจสอบและปรับเวลาเครื่องสแกน**ไม่แก้ไขและไม่ลบ**ข้อมูลในตาราง `raw_scans`, `raw_scan_mappings`, `personnel`, `attendance_daily_summaries`, `shift_assignments` หรือ `attendance_periods`
-- เวลาที่ปรับใหม่จะมีผลเฉพาะเหตุการณ์สแกนลายนิ้วมือใหม่ที่จะเกิดขึ้นบนตัวเครื่องสแกนหลังจากปรับเวลาแล้วเท่านั้น
+- การตรวจสอบและปรับเวลาเครื่องสแกน**ไม่แก้ไขและไม่ลบ**ข้อมูลในตาราง `raw_scans`, `raw_scan_mappings`, `personnel`, `attendance`, `shift_assignments` หรือ `monthly_closings`
+- โฟลเดอร์ `ScannerReader/` บรรจุชุดไฟล์ `.NET 10.0 (win-x86)` ครบถ้วน ได้แก่ `ScannerTimeCli.exe`, `ScannerTimeCli.dll`, `ScannerTimeCli.deps.json`, `ScannerTimeCli.runtimeconfig.json` และ `ScannerTimeCli.manifest.json` ซึ่งระบบจะตรวจสอบขนาดไฟล์, ค่า `SHA-256`, สถาปัตยกรรม PE `0x014c` และ Source Provenance ก่อนรันทุกครั้ง (`SCANNER_TIME_RUNTIME_INCOMPLETE` / `SCANNER_TIME_ARTIFACT_TAMPERED`)
 
 ---
 
-## 6. การใช้งาน `ScannerTimeCli.exe` แบบ Command Line (สำหรับผู้ดูแลระบบ)
+## 6. การใช้งาน `ScannerTimeCli.exe` แบบ Command Line และมาตรการป้องกัน Direct CLI Bypass
 
-ผู้ดูแลระบบสามารถทดสอบรัน `ScannerTimeCli.exe` บน Windows Server ได้โดยตรงผ่าน `.NET 10.0 Runtime (x86)`:
+- **โหมดตรวจสอบและวินิจฉัย (`--version`, `--help`, `GetTime`)**: ผู้ดูแลระบบสามารถรันผ่าน Command Line เพื่อตรวจสอบความพร้อมของ Runtime หรืออ่านเวลาเครื่องสแกนแบบ Read-Only ได้ (โดยระบบจะตรวจสอบ Cross-Process Lock ใน `.locks/` ไม่ให้ชนกับ `ScannerSyncCli.exe`)
+- **การป้องกันการสั่ง `SyncTime` โดยตรงผ่าน CLI (`DIRECT_CLI_SYNCTIME_FORBIDDEN`)**: เพื่อป้องกันการข้ามการตรวจสิทธิ์ `ADMIN`, การตรวจความน่าเชื่อถือของเวลา Server (`w32time`), การยืนยันปรับเวลาย้อนหลัง และการบันทึก `audit_logs` โปรแกรม `ScannerTimeCli.exe` จะ**ไม่อนุญาตให้รัน `--mode SyncTime` โดยตรงจาก Command Line** หากไม่มี Single-Use Authorization Ticket ที่ออกโดย Backend ภายในระยะเวลา 30 วินาที
 
 ```powershell
-# 1. ตรวจสอบเวลาเครื่องสแกน (GetTime — Read-Only)
-D:\WebApps\Sam_Att\App\ScannerReader\ScannerTimeCli.exe --mode GetTime --machine-no 1 --ip 10.2.0.51 --port 5005 --timeout-ms 5000 --tolerance-sec 5
+# 1. ทดสอบความพร้อมของ .NET 10 win-x86 Runtime (Runtime Smoke Test — ไม่ต้องต่อเครื่องสแกนจริง)
+D:\WebApps\Sam_Att\App\ScannerReader\ScannerTimeCli.exe --version
 
-# 2. ปรับเวลาเครื่องสแกนและอ่านค่ายืนยัน (SyncTime)
-D:\WebApps\Sam_Att\App\ScannerReader\ScannerTimeCli.exe --mode SyncTime --machine-no 1 --ip 10.2.0.51 --port 5005 --timeout-ms 5000 --tolerance-sec 5
+# 2. ตรวจสอบเวลาเครื่องสแกนแบบ Read-Only (GetTime)
+D:\WebApps\Sam_Att\App\ScannerReader\ScannerTimeCli.exe --mode GetTime --machine-no 1 --ip 10.2.0.51 --port 5005 --timeout-ms 5000 --tolerance-sec 5
 ```
 
 ### Exit Codes ของ `ScannerTimeCli.exe`
 | Exit Code | Error Code | ความหมาย |
 | :---: | :--- | :--- |
-| `0` | *(สำเร็จ)* | ดำเนินการสำเร็จ (และผ่าน Read-back Verification สำหรับ `SyncTime`) |
-| `2` | `INVALID_ARGUMENTS` / `CLI_PASSWORD_ARGUMENT_FORBIDDEN` | พารามิเตอร์ไม่ถูกต้อง หรือมีการส่งรหัสผ่านทาง CLI |
+| `0` | *(สำเร็จ)* | ดำเนินการสำเร็จ (`RuntimeSmokeTest`, `GetTime` หรือ `SyncTime` ที่ผ่าน Read-back Verification) |
+| `2` | `INVALID_ARGUMENTS` / `CLI_PASSWORD_ARGUMENT_FORBIDDEN` | พารามิเตอร์ไม่ถูกต้อง หรือมีการส่งรหัสผ่าน/Secret ทาง CLI |
 | `3` | `DEVICE_UNREACHABLE` | เชื่อมต่อเครื่องสแกนผ่านเครือข่ายไม่สำเร็จ (`FK_ConnectNet <= 0`) |
 | `4` | `SDK_READ_TIME_FAILED` | อ่านเวลาจากเครื่องสแกนไม่สำเร็จ |
 | `5` | `SDK_SET_TIME_FAILED` | สั่งตั้งเวลาเครื่องสแกนไม่สำเร็จ |
 | `6` | `VERIFICATION_FAILED` | ตั้งเวลาแล้วแต่อ่านค่ากลับมายืนยันไม่ผ่านเกณฑ์ `±tolerance` วินาที |
 | `7` | `SDK_DLL_MISSING_OR_INVALID` | ไม่พบ `FK623Attend.dll` หรือสถาปัตยกรรมไม่ใช่ 32-bit x86 |
 | `8` | `UNHANDLED_EXCEPTION` | ข้อผิดพลาดอื่นๆ ที่ไม่คาดคิด |
+| `9` | `BACKWARD_TIME_ADJUSTMENT_CONFIRMATION_REQUIRED` | เวลาเครื่องสแกนเดินเร็วกว่า Server แต่ไม่ได้รับยืนยันการปรับเวลาย้อนหลัง |
+| `10` | `BACKWARD_CONFIRMATION_SCOPE_MISMATCH` | ค่าความต่างเวลาจริงบนเครื่องสแกนเปลี่ยนไปเกินขอบเขตที่ยืนยันไว้ |
+| `11` | `DIRECT_CLI_SYNCTIME_FORBIDDEN` | ปฏิเสธการสั่ง `SyncTime` โดยตรงจาก CLI โดยไม่ผ่าน Single-Use Ticket ของ Backend |
+| `12` | `SCANNER_DEVICE_BUSY` | เครื่องสแกนกำลังถูกใช้งานโดยโปรเซสอื่น (เช่น `ScannerSyncCli.exe`) |
+
+---
+
+## 7. การแยกสถานะการตรวจรับ (Automated CI Acceptance vs Physical Hardware Acceptance)
+
+- **Automated CI Acceptance (ผ่านการตรวจสอบอัตโนมัติใน CI / Sandbox)**:
+  - ตรวจสอบการคอมไพล์ `.NET 10 win-x86` (`PE 0x014c`), ความครบถ้วนของ `ScannerTimeCli.exe` + `ScannerTimeCli.dll` + `ScannerTimeCli.manifest.json`, การรัน Runtime Smoke Test (`--version` / `--help`), การจำลอง Process Lifecycle / Timeout / Force Kill Escalation / Shared Device Lock, การตรวจสอบ `w32tm` Stratum & Sync Age, การป้องกัน Backward Adjustment Race Condition และการป้องกัน Direct CLI `SyncTime` (`HF24-01..42` และ `HF241-01..16`)
+- **Physical Hardware Acceptance (การตรวจรับกับเครื่องสแกนจริงบนเครือข่ายโรงพยาบาล `10.2.0.51..53`)**:
+  - ต้องดำเนินการทดสอบเชื่อมต่อจริง (`FK_ConnectNet`, `FK_GetDeviceTime`, `FK_SetDeviceTime`) บนเครื่องแม่ข่าย Windows Server 2025 Standard ที่เชื่อมต่อเครือข่าย LAN เดียวกับเครื่องสแกนลายนิ้วมือจริงก่อนเปิดใช้งานปรับเวลาในสภาพแวดล้อม Production
+

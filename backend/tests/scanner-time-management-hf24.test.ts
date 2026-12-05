@@ -41,23 +41,31 @@ import {
 import { createExpressApp } from '../src/app.ts';
 import { signJwt } from '../src/utils/crypto.ts';
 import { loadConfig } from '../src/config/env.ts';
+import { EventEmitter } from 'events';
 import {
   ScannerTimeError,
   acquireScannerDeviceLock,
   releaseScannerDeviceLock,
+  markScannerDeviceLockBlockedUnconfirmed,
   isScannerDeviceLocked,
   clearAllScannerDeviceLocksForTests,
   parseW32tmStatusOutput,
+  isServerTimeTrustReportFresh,
   inspectServerTimeTrustReadOnly,
   setServerTimeTrustTestOverride,
   validateScannerTimeCliExecutablePath,
+  verifyScannerTimeCliRuntimeIntegrity,
+  runRawScannerTimeCliInvocation,
+  runScannerTimeCliRuntimeSmokeTest,
   buildScannerTimeCliArgs,
   assertNoClientConnectionOverride,
   parseScannerTimeCliOutput,
   classifyScannerTimeOffset,
   executeScannerTimeCliProcess,
   setScannerTimeCliRunnerForTests,
+  setScannerTimeCliSpawnFactoryForTests,
   resetScannerTimeSnapshotsForTests,
+  assessBackwardAdjustmentImpactReadOnly,
   type ServerTimeTrustReport,
 } from '../src/modules/scanners/timeService.ts';
 import {
@@ -144,10 +152,14 @@ const TRUSTED_SERVER_TIME_FIXTURE: ServerTimeTrustReport = {
   w32TimeSyncHealthy: true,
   timeSource: 'time.navy.mi.th,0x9',
   stratum: 2,
+  leapIndicator: 0,
   lastSuccessfulSync: '12/4/2026 10:25:00 AM',
+  lastSyncAgeSeconds: 300,
+  maxSyncAgeSeconds: 14400,
   trustedForScannerTimeSync: true,
   warningMessageTh: null,
   checkedAtBkk: '2026-12-04 10:30:00',
+  checkedAtEpochMs: Date.now(),
 };
 
 const UNTRUSTED_SERVER_TIME_FIXTURE: ServerTimeTrustReport = {
@@ -158,10 +170,14 @@ const UNTRUSTED_SERVER_TIME_FIXTURE: ServerTimeTrustReport = {
   w32TimeSyncHealthy: false,
   timeSource: 'Free-running System Clock',
   stratum: 0,
+  leapIndicator: 3,
   lastSuccessfulSync: 'unspecified',
+  lastSyncAgeSeconds: null,
+  maxSyncAgeSeconds: 14400,
   trustedForScannerTimeSync: false,
   warningMessageTh: 'บริการ Windows Time (w32time) ไม่ได้ทำงานอยู่ และยังไม่ได้ซิงก์กับ NTP',
   checkedAtBkk: '2026-12-04 10:30:00',
+  checkedAtEpochMs: Date.now(),
 };
 
 function makeAuthCookie(
@@ -407,13 +423,19 @@ test('HOTFIX #24 FINAL: Scanner Time Management All-In-One Verification Suite (H
   // ==========================================================================
   await t.test('Group B (HF24-13 .. HF24-18): Server Time Safety Tests', async () => {
     // HF24-13: Server Time Status Read-Only Check
-    const parsedHealthyW32 = parseW32tmStatusOutput(`
+    const parsedHealthyW32 = parseW32tmStatusOutput(
+      `
 Leap Indicator: 0(no warning)
 Stratum: 2 (secondary reference - syncd by (S)NTP)
 Precision: -23 (119.209ns per tick)
 Source: time.navy.mi.th,0x9
 Last Successful Sync Time: 12/4/2026 10:25:00 AM
-`);
+`,
+      {
+        referenceNowMs: Date.parse('2026-12-04T10:30:00+07:00'),
+        maxSyncAgeSeconds: 14400,
+      }
+    );
     assert.equal(parsedHealthyW32.healthy, true, 'HF24-13: Healthy w32tm output must parse as healthy');
     assert.equal(parsedHealthyW32.stratum, 2);
     assert.equal(parsedHealthyW32.timeSource, 'time.navy.mi.th,0x9');
@@ -605,17 +627,76 @@ Last Successful Sync Time: 12/4/2026 10:25:00 AM
     assert.equal(res23.status, 200);
     assert.equal(isScannerDeviceLocked(1), false, 'HF24-23: Device lock must be released after operation completes');
 
-    // HF24-24: Lock Wait for Child Process Termination on Timeout
-    const timeSvcCode = fs.readFileSync(
-      path.resolve(process.cwd(), 'backend/src/modules/scanners/timeService.ts'),
-      'utf8'
-    );
+    // HF24-24: Lock Wait for Child Process Termination on Timeout (CRLF/LF-safe & Behavioral)
+    const timeSvcCode = fs
+      .readFileSync(path.resolve(process.cwd(), 'backend/src/modules/scanners/timeService.ts'), 'utf8')
+      .replace(/\r\n/g, '\n');
     assert.ok(
       timeSvcCode.includes("child.on('close'") &&
         timeSvcCode.includes('killTimer') &&
-        timeSvcCode.includes('finally {\n    releaseScannerDeviceLock'),
+        /finally\s*\{[\s\S]*?releaseScannerDeviceLock/.test(timeSvcCode),
       'HF24-24: executeScannerTimeCliProcess resolves only on child close event (after kill/escalation on timeout), before finally releases the device lock'
     );
+
+    // Behavioral verification for HF24-24: Device lock MUST remain held while timed-out child process has not emitted close
+    setScannerTimeCliRunnerForTests(null);
+    let emitDelayedChildClose: (() => void) | null = null;
+    let killSignalSent: string | number | undefined;
+    setScannerTimeCliSpawnFactoryForTests(() => {
+      const child = new EventEmitter() as any;
+      child.pid = 42424;
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.kill = (sig?: string | number) => {
+        killSignalSent = sig;
+        return true;
+      };
+      emitDelayedChildClose = () => {
+        child.emit('close', null, 'SIGTERM');
+      };
+      return child;
+    });
+
+    acquireScannerDeviceLock({
+      machineNo: 1,
+      operation: 'TIME_CHECK',
+      actorUsername: 'admin_hf24',
+      requestId: 'req-hf24-24-behavioral',
+    });
+
+    let processSettled = false;
+    const timeoutExecPromise = (async () => {
+      try {
+        await executeScannerTimeCliProcess({
+          mode: 'GetTime',
+          machineNo: 1,
+          ipAddress: '10.2.0.51',
+          devicePort: 5005,
+          timeoutMs: 30,
+          forceKillEscalationDelayMs: 250,
+        });
+      } finally {
+        processSettled = true;
+        releaseScannerDeviceLock(1, 'TIME_CHECK');
+      }
+    })();
+
+    // Wait 60ms so the 30ms timeout has fired, but 'close' has NOT fired yet
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(killSignalSent, 'SIGTERM', 'HF24-24: Timeout must signal child process to terminate');
+    assert.equal(processSettled, false, 'HF24-24: Promise must NOT settle before child emits close');
+    assert.equal(isScannerDeviceLocked(1), true, 'HF24-24: Device lock MUST remain held while child process is still exiting');
+
+    // Now emit child close and verify the promise rejects with SCANNER_TIME_CLI_TIMEOUT and releases the lock
+    assert.ok(emitDelayedChildClose, 'HF24-24: Delayed child close trigger must be registered');
+    (emitDelayedChildClose as () => void)();
+    await assert.rejects(
+      timeoutExecPromise,
+      (err: unknown) => err instanceof ScannerTimeError && err.code === 'SCANNER_TIME_CLI_TIMEOUT',
+      'HF24-24: Must reject with SCANNER_TIME_CLI_TIMEOUT once child process closes'
+    );
+    assert.equal(isScannerDeviceLocked(1), false, 'HF24-24: Device lock released only after confirmed child close');
+    setScannerTimeCliSpawnFactoryForTests(null);
   });
 
   // ==========================================================================
@@ -1123,6 +1204,8 @@ Last Successful Sync Time: 12/4/2026 10:25:00 AM
     );
     for (const requiredFile of [
       'ScannerTimeCli.exe',
+      'ScannerTimeCli.dll',
+      'ScannerTimeCli.manifest.json',
       'ScannerTimeCli.runtimeconfig.json',
       'ScannerTimeCli.deps.json',
       'ScannerSyncCli.exe',
@@ -1136,5 +1219,551 @@ Last Successful Sync Time: 12/4/2026 10:25:00 AM
         `HF24-42: ScannerReader/${requiredFile} must be present for packaging`
       );
     }
+  });
+
+  // ==========================================================================
+  // GROUP G — HOTFIX #24.1 Security, Concurrency, Runtime & Artifact Integrity Hardening (HF241-01 .. HF241-16)
+  // ==========================================================================
+  await t.test('Group G (HF241-01 .. HF241-16): HOTFIX #24.1 Hardening Suite', async () => {
+    const adminCookie = makeAuthCookie('ADMIN', 'admin_hf24', 101);
+    setServerTimeTrustTestOverride({
+      ...TRUSTED_SERVER_TIME_FIXTURE,
+      checkedAtEpochMs: Date.now(),
+    });
+    clearAllScannerDeviceLocksForTests();
+    setScannerSyncLockForTests(false);
+    setScannerTimeCliRunnerForTests(null);
+    setScannerTimeCliSpawnFactoryForTests(null);
+
+    // HF241-01: Windows CRLF/LF Compatibility Across Source Provenance & Static Checks
+    const progLf = fs
+      .readFileSync(path.resolve(process.cwd(), 'ScannerTimeCli', 'Program.cs'), 'utf8')
+      .replace(/\r\n/g, '\n');
+    const progCrlf = progLf.replace(/\n/g, '\r\n');
+    const normHashLf = crypto.createHash('sha256').update(progLf.replace(/\r\n/g, '\n'), 'utf8').digest('hex');
+    const normHashCrlf = crypto.createHash('sha256').update(progCrlf.replace(/\r\n/g, '\n'), 'utf8').digest('hex');
+    assert.equal(normHashLf, normHashCrlf, 'HF241-01: Normalized LF/CRLF provenance hash must be identical on Windows and Linux');
+    const manifestReport = verifyScannerTimeCliRuntimeIntegrity();
+    assert.equal(manifestReport.ok, true, 'HF241-01: Runtime integrity and provenance verification must succeed');
+    assert.equal(manifestReport.manifest.buildProvenance.sourceProgramCsNormalizedSha256, normHashLf);
+
+    // HF241-02: Process Timeout & Delayed Close (Lock Held Until Confirmed Close)
+    let triggerClose02: (() => void) | null = null;
+    const signals02: Array<string | number | undefined> = [];
+    setScannerTimeCliSpawnFactoryForTests(() => {
+      const child = new EventEmitter() as any;
+      child.pid = 50002;
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.kill = (sig?: string | number) => {
+        signals02.push(sig);
+        return true;
+      };
+      triggerClose02 = () => child.emit('close', null, 'SIGTERM');
+      return child;
+    });
+
+    acquireScannerDeviceLock({
+      machineNo: 2,
+      operation: 'TIME_CHECK',
+      actorUsername: 'admin_hf24',
+      requestId: 'req-hf241-02',
+    });
+    let lockReleased02 = false;
+    const p02 = (async () => {
+      try {
+        await executeScannerTimeCliProcess({
+          mode: 'GetTime',
+          machineNo: 2,
+          ipAddress: '10.2.0.52',
+          devicePort: 5005,
+          timeoutMs: 25,
+          forceKillEscalationDelayMs: 200,
+        });
+      } finally {
+        releaseScannerDeviceLock(2, 'TIME_CHECK');
+        lockReleased02 = true;
+      }
+    })();
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(signals02.includes('SIGTERM'), true, 'HF241-02: SIGTERM must be sent on timeout');
+    assert.equal(lockReleased02, false, 'HF241-02: Device lock must NOT be released before close event');
+    assert.equal(isScannerDeviceLocked(2), true, 'HF241-02: Device #2 must still be locked during delayed close');
+    (triggerClose02 as unknown as () => void)();
+    await assert.rejects(
+      p02,
+      (err: unknown) => err instanceof ScannerTimeError && err.code === 'SCANNER_TIME_CLI_TIMEOUT'
+    );
+    assert.equal(isScannerDeviceLocked(2), false, 'HF241-02: Device #2 unlocked after close event');
+
+    // HF241-03: Spawn Error (!child.pid) vs Runtime Process Error (child.pid > 0)
+    // Case 3A: Spawn Failure (!child.pid) -> rejects immediately on 'error'
+    setScannerTimeCliSpawnFactoryForTests(() => {
+      const child = new EventEmitter() as any;
+      child.pid = undefined;
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.kill = () => true;
+      setImmediate(() => {
+        child.emit('error', Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' }));
+      });
+      return child;
+    });
+    await assert.rejects(
+      executeScannerTimeCliProcess({
+        mode: 'GetTime',
+        machineNo: 1,
+        ipAddress: '10.2.0.51',
+        devicePort: 5005,
+        timeoutMs: 500,
+      }),
+      (err: unknown) => err instanceof ScannerTimeError && err.code === 'SCANNER_TIME_CLI_SPAWN_ERROR',
+      'HF241-03A: Spawn error without PID must reject immediately with SCANNER_TIME_CLI_SPAWN_ERROR'
+    );
+
+    // Case 3B: Runtime Process Error after spawn (child.pid > 0) -> MUST wait for 'close' before rejecting!
+    let triggerClose03B: (() => void) | null = null;
+    setScannerTimeCliSpawnFactoryForTests(() => {
+      const child = new EventEmitter() as any;
+      child.pid = 50003;
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.kill = () => true;
+      triggerClose03B = () => child.emit('close', 1, null);
+      setImmediate(() => {
+        child.emit('error', new Error('runtime pipe error after spawn'));
+      });
+      return child;
+    });
+    let settled03B = false;
+    const p03B = executeScannerTimeCliProcess({
+      mode: 'GetTime',
+      machineNo: 1,
+      ipAddress: '10.2.0.51',
+      devicePort: 5005,
+      timeoutMs: 500,
+    }).finally(() => {
+      settled03B = true;
+    });
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(settled03B, false, 'HF241-03B: Runtime error on spawned process (pid > 0) must wait for close event before rejecting');
+    (triggerClose03B as unknown as () => void)();
+    await assert.rejects(
+      p03B,
+      (err: unknown) => err instanceof ScannerTimeError && err.code === 'SCANNER_TIME_CLI_RUNTIME_ERROR',
+      'HF241-03B: Once close fires, rejects with SCANNER_TIME_CLI_RUNTIME_ERROR'
+    );
+
+    // HF241-04: Kill Failure / Unconfirmed Process Exit -> Force Kill Escalation & Device Lock Kept BLOCKED
+    const signals04: Array<string | number | undefined> = [];
+    setScannerTimeCliSpawnFactoryForTests(() => {
+      const child = new EventEmitter() as any;
+      child.pid = 50004;
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.kill = (sig?: string | number) => {
+        signals04.push(sig);
+        return true; // Process stubbornly ignores both SIGTERM and SIGKILL and never emits 'close'
+      };
+      return child;
+    });
+
+    acquireScannerDeviceLock({
+      machineNo: 3,
+      operation: 'TIME_CHECK',
+      actorUsername: 'admin_hf24',
+      requestId: 'req-hf241-04',
+    });
+
+    let caught04: unknown = null;
+    try {
+      await executeScannerTimeCliProcess({
+        mode: 'GetTime',
+        machineNo: 3,
+        ipAddress: '10.2.0.53',
+        devicePort: 5005,
+        timeoutMs: 20,
+        forceKillEscalationDelayMs: 25,
+        unconfirmedTerminationWatchdogMs: 25,
+      });
+    } catch (err) {
+      caught04 = err;
+    } finally {
+      releaseScannerDeviceLock(3, 'TIME_CHECK');
+    }
+
+    assert.ok(
+      caught04 instanceof ScannerTimeError && caught04.code === 'SCANNER_TIME_CLI_TERMINATION_UNCONFIRMED',
+      'HF241-04: Unconfirmed exit after SIGKILL escalation must throw SCANNER_TIME_CLI_TERMINATION_UNCONFIRMED'
+    );
+    assert.ok(
+      signals04.includes('SIGTERM') && signals04.includes('SIGKILL'),
+      'HF241-04: Must escalate from SIGTERM to SIGKILL'
+    );
+    assert.equal(
+      isScannerDeviceLocked(3),
+      true,
+      'HF241-04: Device #3 lock MUST remain BLOCKED when child termination cannot be confirmed'
+    );
+    assert.throws(
+      () =>
+        acquireScannerDeviceLock({
+          machineNo: 3,
+          operation: 'TIME_CHECK',
+          actorUsername: 'admin_hf24',
+          requestId: 'req-hf241-04-retry',
+        }),
+      (err: unknown) => err instanceof ScannerTimeError && err.code === 'SCANNER_DEVICE_BLOCKED_UNCONFIRMED_PROCESS',
+      'HF241-04: Subsequent operations on blocked device #3 must fail closed with SCANNER_DEVICE_BLOCKED_UNCONFIRMED_PROCESS'
+    );
+    clearAllScannerDeviceLocksForTests();
+
+    // HF241-05: Output Buffer Overflow (SCANNER_TIME_CLI_OUTPUT_TOO_LARGE) & No Double Reject
+    setScannerTimeCliSpawnFactoryForTests(() => {
+      const child = new EventEmitter() as any;
+      child.pid = 50005;
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.kill = () => {
+        setImmediate(() => child.emit('close', null, 'SIGTERM'));
+        return true;
+      };
+      setImmediate(() => {
+        child.stdout.emit('data', Buffer.alloc(2048, 'A'));
+      });
+      return child;
+    });
+    await assert.rejects(
+      executeScannerTimeCliProcess({
+        mode: 'GetTime',
+        machineNo: 1,
+        ipAddress: '10.2.0.51',
+        devicePort: 5005,
+        timeoutMs: 500,
+        maxOutputBufferBytes: 512,
+      }),
+      (err: unknown) =>
+        err instanceof ScannerTimeError &&
+        err.code === 'SCANNER_TIME_CLI_OUTPUT_TOO_LARGE' &&
+        err.statusCode === 502,
+      'HF241-05: Output exceeding maxOutputBufferBytes must reject with 502 SCANNER_TIME_CLI_OUTPUT_TOO_LARGE'
+    );
+
+    // HF241-06: Lock Release After Confirmed Exit
+    setScannerTimeCliSpawnFactoryForTests(() => {
+      const child = new EventEmitter() as any;
+      child.pid = 50006;
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.kill = () => true;
+      setImmediate(() => {
+        const jsonOut = JSON.stringify({
+          ok: true,
+          mode: 'GetTime',
+          machineNo: 1,
+          ip: '10.2.0.51',
+          port: 5005,
+          serverTime: '2026-12-04 10:30:00',
+          scannerTime: '2026-12-04 10:30:00',
+          offsetSeconds: 0,
+          driftDirection: 'EXACT',
+          inSync: true,
+          toleranceSeconds: 5,
+          verified: true,
+          errorCode: null,
+          errorMessage: null,
+        });
+        child.stdout.emit('data', Buffer.from(jsonOut, 'utf8'));
+        child.emit('close', 0, null);
+      });
+      return child;
+    });
+    const check06Res = await apiCall('/api/Sam_Att/scanners/1/time/check', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: {},
+    });
+    assert.equal(check06Res.status, 200, 'HF241-06: Check succeeds when child exits cleanly');
+    assert.equal(isScannerDeviceLocked(1), false, 'HF241-06: Lock is released after confirmed exit');
+
+    // HF241-07: Concurrent ScannerSyncCli (/api/Sam_Att/scanners/sync) Blocked While ScannerTimeCli Is Waiting to Close
+    let finishChild07: (() => void) | null = null;
+    setScannerTimeCliSpawnFactoryForTests(() => {
+      const child = new EventEmitter() as any;
+      child.pid = 50007;
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.kill = () => true;
+      finishChild07 = () => child.emit('close', null, 'SIGTERM');
+      return child;
+    });
+    const timeCheckPromise07 = apiCall('/api/Sam_Att/scanners/1/time/check', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: {},
+    });
+    await new Promise((r) => setTimeout(r, 40));
+    const concurrentScanSyncRes = await apiCall('/api/Sam_Att/scanners/sync', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: { syncMode: 'TODAY' },
+    });
+    assert.equal(
+      concurrentScanSyncRes.status,
+      409,
+      'HF241-07: ScannerSyncCli must be blocked with 409 while ScannerTimeCli process has not closed'
+    );
+    assert.equal(concurrentScanSyncRes.data.error, 'SYNC_ALREADY_RUNNING');
+    (finishChild07 as unknown as () => void)();
+    await timeCheckPromise07;
+    setScannerTimeCliSpawnFactoryForTests(null);
+
+    // HF241-08: Missing ScannerTimeCli.dll Fails Closed (SCANNER_TIME_RUNTIME_INCOMPLETE)
+    const tempIncompleteDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sam_att_hf241_08_'));
+    try {
+      const srcScannerDir = path.resolve(process.cwd(), 'ScannerReader');
+      for (const f of [
+        'ScannerTimeCli.exe',
+        'ScannerTimeCli.deps.json',
+        'ScannerTimeCli.runtimeconfig.json',
+        'ScannerTimeCli.manifest.json',
+        'FK623Attend.dll',
+        'FKAttend.dll',
+      ]) {
+        fs.copyFileSync(path.join(srcScannerDir, f), path.join(tempIncompleteDir, f));
+      }
+      // Deliberately omit ScannerTimeCli.dll
+      assert.throws(
+        () => verifyScannerTimeCliRuntimeIntegrity({ exePath: path.join(tempIncompleteDir, 'ScannerTimeCli.exe') }),
+        (err: unknown) =>
+          err instanceof ScannerTimeError &&
+          err.code === 'SCANNER_TIME_RUNTIME_INCOMPLETE' &&
+          err.message.includes('ScannerTimeCli.dll'),
+        'HF241-08: Missing ScannerTimeCli.dll must fail closed with SCANNER_TIME_RUNTIME_INCOMPLETE'
+      );
+    } finally {
+      fs.rmSync(tempIncompleteDir, { recursive: true, force: true });
+    }
+
+    // HF241-09: Actual Runtime Smoke Test (Invokes Genuine .NET 10 Artifact With --version & --help)
+    const smokeVersion = await runScannerTimeCliRuntimeSmokeTest({ flag: '--version' });
+    assert.equal(smokeVersion.ok, true, 'HF241-09: Real ScannerTimeCli --version smoke test must return ok: true');
+    assert.equal(smokeVersion.output.mode, 'SmokeTest');
+    assert.equal(smokeVersion.output.version, '2.1.17-hf24.1');
+    assert.equal(smokeVersion.output.targetArchitecture, 'x86');
+    assert.equal(smokeVersion.output.sdkDependenciesVerified, true);
+
+    const smokeHelp = await runScannerTimeCliRuntimeSmokeTest({ flag: '--help' });
+    assert.equal(smokeHelp.ok, true, 'HF241-09: Real ScannerTimeCli --help smoke test must return ok: true');
+    assert.equal(smokeHelp.output.mode, 'SmokeTest');
+
+    // HF241-10: Missing or Invalid Stratum Blocks SyncTime
+    const missingStratumW32 = parseW32tmStatusOutput(
+      `
+Leap Indicator: 0(no warning)
+Source: time.navy.mi.th,0x9
+Last Successful Sync Time: 12/4/2026 10:25:00 AM
+`,
+      { referenceNowMs: Date.parse('2026-12-04T10:30:00+07:00') }
+    );
+    assert.equal(missingStratumW32.healthy, false, 'HF241-10: Missing Stratum (null) must fail closed');
+    assert.equal(missingStratumW32.stratum, null);
+
+    const invalidStratum16W32 = parseW32tmStatusOutput(
+      `
+Leap Indicator: 0(no warning)
+Stratum: 16 (unspecified)
+Source: time.navy.mi.th,0x9
+Last Successful Sync Time: 12/4/2026 10:25:00 AM
+`,
+      { referenceNowMs: Date.parse('2026-12-04T10:30:00+07:00') }
+    );
+    assert.equal(invalidStratum16W32.healthy, false, 'HF241-10: Stratum 16 must fail closed');
+
+    // HF241-11: Missing or Stale Last Successful Sync Time Blocks SyncTime
+    const missingLastSyncW32 = parseW32tmStatusOutput(
+      `
+Leap Indicator: 0(no warning)
+Stratum: 2 (secondary reference)
+Source: time.navy.mi.th,0x9
+Last Successful Sync Time: unspecified
+`,
+      { referenceNowMs: Date.parse('2026-12-04T10:30:00+07:00') }
+    );
+    assert.equal(missingLastSyncW32.healthy, false, 'HF241-11: Unspecified Last Successful Sync Time must fail closed');
+
+    const staleLastSyncW32 = parseW32tmStatusOutput(
+      `
+Leap Indicator: 0(no warning)
+Stratum: 2 (secondary reference)
+Source: time.navy.mi.th,0x9
+Last Successful Sync Time: 12/1/2026 10:25:00 AM
+`,
+      {
+        referenceNowMs: Date.parse('2026-12-04T10:30:00+07:00'),
+        maxSyncAgeSeconds: 14400,
+      }
+    );
+    assert.equal(staleLastSyncW32.healthy, false, 'HF241-11: Stale Last Successful Sync Time (> 4h old) must fail closed');
+
+    // HF241-12: Unsynchronized Windows Time (Leap Indicator 3) or Expired Trust Report Blocks SyncTime
+    const unsyncLeapW32 = parseW32tmStatusOutput(
+      `
+Leap Indicator: 3(not synchronized)
+Stratum: 2 (secondary reference)
+Source: time.navy.mi.th,0x9
+Last Successful Sync Time: 12/4/2026 10:25:00 AM
+`,
+      { referenceNowMs: Date.parse('2026-12-04T10:30:00+07:00') }
+    );
+    assert.equal(unsyncLeapW32.healthy, false, 'HF241-12: Leap Indicator 3 (not synchronized) must fail closed');
+
+    const expiredReport: ServerTimeTrustReport = {
+      ...TRUSTED_SERVER_TIME_FIXTURE,
+      checkedAtEpochMs: Date.now() - 120_000, // 2 minutes old (> 30s TTL)
+      trustTtlMs: 30_000,
+    };
+    assert.equal(
+      isServerTimeTrustReportFresh(expiredReport, Date.now()),
+      false,
+      'HF241-12: Expired ServerTimeTrustReport must evaluate as not fresh'
+    );
+    setServerTimeTrustTestOverride(expiredReport);
+    const expiredSyncRes = await apiCall('/api/Sam_Att/scanners/1/time/sync', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: { acknowledgeBackwardAdjustment: true },
+    });
+    assert.equal(expiredSyncRes.status, 409, 'HF241-12: Expired trust report must block SyncTime with 409');
+    assert.equal(expiredSyncRes.data.error, 'SERVER_TIME_TRUST_EXPIRED');
+
+    // HF241-13: Backward Adjustment Race Condition (Pre-Sync Live Re-Read Scope Mismatch)
+    setServerTimeTrustTestOverride({
+      ...TRUSTED_SERVER_TIME_FIXTURE,
+      checkedAtEpochMs: Date.now(),
+    });
+    let syncTimeInvokedInRace = false;
+    let getTimeCallCount13 = 0;
+    setScannerTimeCliRunnerForTests(async ({ mode, machineNo, ipAddress, devicePort }) => {
+      if (mode === 'GetTime') {
+        getTimeCallCount13++;
+        // Call 1 (initial check): +120s ahead; Call 2 (live re-read inside lock during sync): shifted to +300s ahead!
+        const liveOffset = getTimeCallCount13 === 1 ? 120 : 300;
+        return {
+          exitCode: 0,
+          signal: null,
+          stdout: '',
+          stderr: '',
+          durationMs: 15,
+          parsed: {
+            ok: true,
+            mode: 'GetTime',
+            machineNo,
+            ip: ipAddress,
+            port: devicePort,
+            serverTime: '2026-12-04 10:30:00',
+            scannerTime: liveOffset === 120 ? '2026-12-04 10:32:00' : '2026-12-04 10:35:00',
+            offsetSeconds: liveOffset,
+            driftDirection: 'AHEAD',
+            inSync: false,
+            toleranceSeconds: 5,
+            verified: true,
+            errorCode: null,
+            errorMessage: null,
+          },
+        };
+      }
+      syncTimeInvokedInRace = true;
+      throw new Error('SyncTime must not be invoked when pre-sync live offset diverges from confirmed scope');
+    });
+
+    await apiCall('/api/Sam_Att/scanners/1/time/check', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: {},
+    });
+    const raceSyncRes = await apiCall('/api/Sam_Att/scanners/1/time/sync', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: {
+        acknowledgeBackwardAdjustment: true,
+        confirmedBackwardOffsetSeconds: 120,
+      },
+    });
+    assert.equal(
+      raceSyncRes.status,
+      409,
+      'HF241-13: Backward drift shifting from +120s to +300s between check and sync must abort with 409'
+    );
+    assert.equal(raceSyncRes.data.error, 'BACKWARD_CONFIRMATION_SCOPE_MISMATCH');
+    assert.equal(syncTimeInvokedInRace, false, 'HF241-13: SetTime must NOT be executed on scope mismatch');
+
+    // HF241-14: Binary Tampering & Provenance Mismatch Detection
+    const tempTamperDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sam_att_hf241_14_'));
+    try {
+      const srcScannerDir = path.resolve(process.cwd(), 'ScannerReader');
+      for (const f of [
+        'ScannerTimeCli.exe',
+        'ScannerTimeCli.dll',
+        'ScannerTimeCli.deps.json',
+        'ScannerTimeCli.runtimeconfig.json',
+        'ScannerTimeCli.manifest.json',
+        'FK623Attend.dll',
+        'FKAttend.dll',
+      ]) {
+        fs.copyFileSync(path.join(srcScannerDir, f), path.join(tempTamperDir, f));
+      }
+      // Flip 1 byte in ScannerTimeCli.dll while preserving file size
+      const dllTarget = path.join(tempTamperDir, 'ScannerTimeCli.dll');
+      const dllBytes = Buffer.from(fs.readFileSync(dllTarget));
+      dllBytes[dllBytes.length - 10] ^= 0xff;
+      fs.writeFileSync(dllTarget, dllBytes);
+
+      assert.throws(
+        () => verifyScannerTimeCliRuntimeIntegrity({ exePath: path.join(tempTamperDir, 'ScannerTimeCli.exe') }),
+        (err: unknown) =>
+          err instanceof ScannerTimeError &&
+          err.code === 'SCANNER_TIME_ARTIFACT_TAMPERED' &&
+          err.message.includes('ScannerTimeCli.dll'),
+        'HF241-14: Single-byte modification in ScannerTimeCli.dll must fail closed with SCANNER_TIME_ARTIFACT_TAMPERED'
+      );
+    } finally {
+      fs.rmSync(tempTamperDir, { recursive: true, force: true });
+    }
+
+    // HF241-15: Unauthorized Direct CLI SyncTime Execution Blocked (DIRECT_CLI_SYNCTIME_FORBIDDEN)
+    setScannerTimeCliRunnerForTests(null);
+    setScannerTimeCliSpawnFactoryForTests(null);
+    const directCliSyncAttempt = await runRawScannerTimeCliInvocation({
+      args: ['--mode', 'SyncTime', '--machine-no', '1', '--ip', '10.2.0.51', '--port', '5005', '--timeout-ms', '5000', '--tolerance-sec', '5'],
+      timeoutMs: 8000,
+    });
+    assert.equal(directCliSyncAttempt.exitCode, 11, 'HF241-15: Direct CLI SyncTime without ticket must exit with code 11');
+    assert.equal(directCliSyncAttempt.parsed.ok, false);
+    assert.equal(
+      directCliSyncAttempt.parsed.errorCode,
+      'DIRECT_CLI_SYNCTIME_FORBIDDEN',
+      'HF241-15: Direct CLI SyncTime must return DIRECT_CLI_SYNCTIME_FORBIDDEN'
+    );
+
+    // HF241-16: Raw Scan & Attendance Data Preservation + Read-Only Backward Impact Assessment
+    const rawCountBefore = await dbQuery<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM raw_scans');
+    const attCountBefore = await dbQuery<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM attendance');
+
+    const impactReport = await assessBackwardAdjustmentImpactReadOnly({
+      machineNo: 1,
+      targetServerTimeBkk: '2026-12-04 07:30:00',
+      scannerTimeBeforeBkk: '2026-12-04 09:30:00',
+      backwardSeconds: 7200,
+    });
+    assert.equal(impactReport.backwardSeconds, 7200);
+    assert.equal(impactReport.rawScansMutated, false);
+    assert.equal(impactReport.deduplicationRuleModified, false);
+    assert.ok(impactReport.overlappingRawScanCount >= 1, 'HF241-16: Must detect existing raw_scans inside backward window');
+
+    const rawCountAfter = await dbQuery<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM raw_scans');
+    const attCountAfter = await dbQuery<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM attendance');
+    assert.equal(rawCountAfter[0].cnt, rawCountBefore[0].cnt, 'HF241-16: raw_scans count must remain identical');
+    assert.equal(attCountAfter[0].cnt, attCountBefore[0].cnt, 'HF241-16: attendance count must remain identical');
   });
 });

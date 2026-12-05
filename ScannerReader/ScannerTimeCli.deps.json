@@ -7,7 +7,7 @@
   "targets": {
     ".NETCoreApp,Version=v10.0": {},
     ".NETCoreApp,Version=v10.0/win-x86": {
-      "ScannerTimeCli/1.0.0": {
+      "ScannerTimeCli/2.1.17": {
         "runtime": {
           "ScannerTimeCli.dll": {}
         }
@@ -15,7 +15,7 @@
     }
   },
   "libraries": {
-    "ScannerTimeCli/1.0.0": {
+    "ScannerTimeCli/2.1.17": {
       "type": "project",
       "serviceable": false,
       "sha512": ""

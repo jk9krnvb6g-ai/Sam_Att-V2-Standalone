@@ -2075,6 +2075,11 @@ scannersRouter.post(
 
       const deviceId = Number(req.params.id);
       const acknowledgeBackwardAdjustment = Boolean(req.body?.acknowledgeBackwardAdjustment);
+      const confirmedBackwardOffsetSeconds =
+        typeof req.body?.confirmedBackwardOffsetSeconds === 'number' &&
+        Number.isFinite(req.body.confirmedBackwardOffsetSeconds)
+          ? Math.round(req.body.confirmedBackwardOffsetSeconds)
+          : undefined;
       const result = await syncSingleScannerTime({
         deviceId,
         actorUsername: req.user!.username,
@@ -2082,6 +2087,7 @@ scannersRouter.post(
         requestId: req.requestId,
         ipAddress: req.ip || '127.0.0.1',
         acknowledgeBackwardAdjustment,
+        confirmedBackwardOffsetSeconds,
       });
 
       res.json({

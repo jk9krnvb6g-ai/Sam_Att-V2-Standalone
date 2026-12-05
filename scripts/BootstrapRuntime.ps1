@@ -400,6 +400,20 @@ function Assert-SamAttRequiredFilesComplete {
         [void]$required.Add("dist/index.html")
         [void]$required.Add("release-manifest.json")
     }
+    if (Test-Path -LiteralPath (Join-Path $RootDir "ScannerReader") -PathType Container) {
+        foreach ($scannerFile in @(
+            "ScannerReader/ScannerSyncCli.exe",
+            "ScannerReader/ScannerSyncCli.dll",
+            "ScannerReader/ScannerTimeCli.exe",
+            "ScannerReader/ScannerTimeCli.dll",
+            "ScannerReader/ScannerTimeCli.deps.json",
+            "ScannerReader/ScannerTimeCli.runtimeconfig.json",
+            "ScannerReader/ScannerTimeCli.manifest.json",
+            "ScannerReader/FK623Attend.dll"
+        )) {
+            [void]$required.Add($scannerFile)
+        }
+    }
 
     $missing = New-Object System.Collections.Generic.List[string]
     foreach ($rel in $required) {
@@ -432,6 +446,13 @@ function Assert-SamAttSnapshotParity {
         "backend/src/modules/deployment/cli-stage.ts",
         "backend/src/modules/deployment/isolatedStaging.ts",
         "backend/src/modules/deployment/releasePolicy.ts",
+        "ScannerReader/ScannerSyncCli.exe",
+        "ScannerReader/ScannerSyncCli.dll",
+        "ScannerReader/ScannerTimeCli.exe",
+        "ScannerReader/ScannerTimeCli.dll",
+        "ScannerReader/ScannerTimeCli.deps.json",
+        "ScannerReader/ScannerTimeCli.runtimeconfig.json",
+        "ScannerReader/ScannerTimeCli.manifest.json",
         "dist/index.html"
     )
     $missing = New-Object System.Collections.Generic.List[string]

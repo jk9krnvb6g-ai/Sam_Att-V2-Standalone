@@ -736,6 +736,7 @@ test('Phase 2 Production Readiness & Hotfix Verification Suite (FIX 01 - FIX 08)
       'ScannerSyncCli.exe',
       'ScannerSyncCli.dll',
       'ScannerTimeCli.exe',
+      'ScannerTimeCli.dll',
       'FK623Attend.dll',
       'FKAttend.dll',
       'FKPwdEncDec.dll',

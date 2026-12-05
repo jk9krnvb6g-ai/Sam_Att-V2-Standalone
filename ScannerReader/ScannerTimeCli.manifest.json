@@ -1,0 +1,104 @@
+{
+  "schemaVersion": 1,
+  "releaseVersion": "v2.1.17-hf24.1",
+  "hotfixId": "HOTFIX #24.1 FINAL",
+  "standard": "SAM-DEV V1.3 FINAL EDITION",
+  "targetFramework": "net10.0",
+  "runtimeIdentifier": "win-x86",
+  "platformTarget": "x86",
+  "selfContained": false,
+  "peMachineType": "0x014c",
+  "buildProvenance": {
+    "builder": "dotnet-sdk-10.0.404",
+    "configuration": "Release",
+    "deterministic": true,
+    "debugType": "none",
+    "sourceProgramCsNormalizedSha256": "ea2c74807d148d73f867688a0d06c53d4e73f15121bea0135f8c6d095cdca266",
+    "sourceCsprojNormalizedSha256": "6e17556ee9052fb108d322507156db847bfcf5efa0b20e74a8e7886f1974de8d"
+  },
+  "scannerSyncCliPreservedSha256": "40b7d07642d907328b3c02e054599f7a13a6b58a85df9e2b8fb3ea48a0181db2",
+  "runtimeArtifacts": {
+    "ScannerTimeCli.exe": {
+      "sha256": "99c2671205756fa5aade10dfdd0e123355f8e39b720c3d311ca70de2f2d254ad",
+      "sizeBytes": 132096,
+      "peMachineType": "0x014c"
+    },
+    "ScannerTimeCli.dll": {
+      "sha256": "dcf82961ad0580654019ffa2ff28485fe46ea33d994baf321181993b9d6062db",
+      "sizeBytes": 40960,
+      "peMachineType": "0x014c"
+    },
+    "ScannerTimeCli.deps.json": {
+      "sha256": "a88df217727904273fe28c8e7a22ae68cda3865676e5929a7ade75a679b37d6d",
+      "sizeBytes": 469,
+      "peMachineType": null
+    },
+    "ScannerTimeCli.runtimeconfig.json": {
+      "sha256": "9950d4583cfc9a106857c0d5b8a75b53e8774852b57b80bc3823a74d44a4d87f",
+      "sizeBytes": 330,
+      "peMachineType": null
+    }
+  },
+  "nativeSdkDependencies": {
+    "ScannerSyncCli.exe": {
+      "sha256": "40b7d07642d907328b3c02e054599f7a13a6b58a85df9e2b8fb3ea48a0181db2",
+      "sizeBytes": 131584,
+      "peMachineType": "0x014c"
+    },
+    "ScannerSyncCli.dll": {
+      "sha256": "66f55aaa88f2c37de90100433979844a4629a70219617feb520f93c99260852a",
+      "sizeBytes": 55296,
+      "peMachineType": "0x014c"
+    },
+    "FK623Attend.dll": {
+      "sha256": "d33bfecdd414c75a4fc7ee30154a5136ca8be54cdf4f2d30fce4ada6bb5cb9fb",
+      "sizeBytes": 41984,
+      "peMachineType": "0x014c"
+    },
+    "FKAttend.dll": {
+      "sha256": "9fecb1b50173f08a0d3cd7b09ce24ecfda608bd913fe827bf62aca6c64dd354d",
+      "sizeBytes": 2147840,
+      "peMachineType": "0x014c"
+    },
+    "FKPwdEncDec.dll": {
+      "sha256": "d979588f746dab436eea1f3ce9541a79d2d1be5721255298b2d7cf9c25651e39",
+      "sizeBytes": 47104,
+      "peMachineType": "0x014c"
+    },
+    "FKViaDev.dll": {
+      "sha256": "82e1c89befe9b5d5cf04edfac7c39969723aa227aadffbb26e891031f7cff980",
+      "sizeBytes": 1650688,
+      "peMachineType": "0x014c"
+    },
+    "LFWViaDev.dll": {
+      "sha256": "8c33637c9da58d5268ce170caacde0808752051d89f2f3baef884efb2c03eb83",
+      "sizeBytes": 1648128,
+      "peMachineType": "0x014c"
+    },
+    "FpDataConv.dll": {
+      "sha256": "90fd91a9a0a66767cfdbf8b6f711ed6fd30924a357b9353ee76c1150a1dca837",
+      "sizeBytes": 147456,
+      "peMachineType": "0x014c"
+    },
+    "FaceDataConv.dll": {
+      "sha256": "261afd0a72db6ef8e84095da3d935b11635c78812010c4934b91c7a4d911230c",
+      "sizeBytes": 94208,
+      "peMachineType": "0x014c"
+    },
+    "UniversalOfflineSDK.dll": {
+      "sha256": "7cc1fe574d42ef65c8c3c131df057150399ffab18a813d0a950228708872b22f",
+      "sizeBytes": 86016,
+      "peMachineType": "0x014c"
+    },
+    "Interop.RealSvrOcxTcpLib.dll": {
+      "sha256": "e0dd868f7446d682a33c67db085f37096e269bf4bfcf1f8849982b078d5c68fd",
+      "sizeBytes": 11776,
+      "peMachineType": "0x014c"
+    },
+    "MySqlConnector.dll": {
+      "sha256": "e7734ef5db26f5e5626f8ef354831c60adff9a8e88447cc5e865cfe1f9e466bc",
+      "sizeBytes": 880488,
+      "peMachineType": "0x014c"
+    }
+  }
+}

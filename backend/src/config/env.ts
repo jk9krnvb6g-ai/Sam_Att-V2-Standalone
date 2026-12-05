@@ -208,6 +208,9 @@ export interface AppConfig {
     timeoutMs: number;
     timeCliTimeoutMs: number;
     timeToleranceSeconds: number;
+    serverTimeMaxSyncAgeSeconds: number;
+    serverTimeTrustTtlMs: number;
+    backwardDriftScopeMaxDeltaSeconds: number;
     maxBufferBytes: number;
     syncDays: number;
     maxRangeDays: number;
@@ -655,6 +658,24 @@ export function loadConfig(): AppConfig {
         1,
         60
       );
+      const serverTimeMaxSyncAgeSeconds = parseBoundedPositiveInteger(
+        process.env.SAM_ATT_SERVER_TIME_MAX_SYNC_AGE_SECONDS,
+        86_400,
+        60,
+        604_800
+      );
+      const serverTimeTrustTtlMs = parseBoundedPositiveInteger(
+        process.env.SAM_ATT_SERVER_TIME_TRUST_TTL_MS,
+        30_000,
+        1_000,
+        300_000
+      );
+      const backwardDriftScopeMaxDeltaSeconds = parseBoundedPositiveInteger(
+        process.env.SAM_ATT_BACKWARD_DRIFT_MAX_DELTA_SECONDS,
+        30,
+        1,
+        300
+      );
       const maxBufferBytes = parseBoundedPositiveInteger(
         process.env.SCANNER_READER_MAX_BUFFER_BYTES,
         SCANNER_MAX_BUFFER_DEFAULT_BYTES,
@@ -680,6 +701,9 @@ export function loadConfig(): AppConfig {
         timeoutMs,
         timeCliTimeoutMs,
         timeToleranceSeconds,
+        serverTimeMaxSyncAgeSeconds,
+        serverTimeTrustTtlMs,
+        backwardDriftScopeMaxDeltaSeconds,
         maxBufferBytes,
         syncDays: parseBoundedPositiveInteger(process.env.SCANNER_SYNC_DAYS, 3, 1, 365),
         maxRangeDays: parseBoundedPositiveInteger(process.env.SCANNER_SYNC_MAX_RANGE_DAYS, 90, 1, 365),

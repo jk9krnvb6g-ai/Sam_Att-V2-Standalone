@@ -41,7 +41,7 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
-      - name: Build & Verify ScannerTimeCli (.NET 10 win-x86) in Isolated Temp Dir & Verify ScannerSyncCli.exe SHA-256 Unchanged
+      - name: Build & Verify ScannerTimeCli (.NET 10 win-x86), Artifact Manifest SHA-256, Runtime Smoke Test & ScannerSyncCli.exe SHA-256 Unchanged
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
@@ -51,6 +51,29 @@ jobs:
             throw "SCANNER_SYNC_CLI_MODIFIED: ScannerReader\ScannerSyncCli.exe SHA-256 mismatch! Expected $expectedSyncCliHash, got $actualSyncCliHash"
           }
           Write-Host "[PASS] ScannerReader\ScannerSyncCli.exe SHA-256 verified unchanged: $actualSyncCliHash" -ForegroundColor Green
+
+          $manifestPath = Join-Path $PWD "ScannerReader\ScannerTimeCli.manifest.json"
+          if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+            throw "SCANNER_TIME_MANIFEST_MISSING: Missing $manifestPath"
+          }
+          $manifestObj = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+          foreach ($prop in $manifestObj.runtimeArtifacts.PSObject.Properties) {
+            $fileName = [string]$prop.Name
+            $entry = $prop.Value
+            $targetFile = Join-Path $PWD ("ScannerReader\" + $fileName)
+            if (-not (Test-Path -LiteralPath $targetFile -PathType Leaf)) {
+              throw "SCANNER_TIME_RUNTIME_INCOMPLETE: Missing required artifact $targetFile"
+            }
+            $fileItem = Get-Item -LiteralPath $targetFile -Force
+            if ($fileItem.Length -ne [int64]$entry.sizeBytes) {
+              throw "SCANNER_TIME_ARTIFACT_TAMPERED: Size mismatch for $fileName (expected $($entry.sizeBytes), got $($fileItem.Length))"
+            }
+            $actualHash = (Get-FileHash -LiteralPath $targetFile -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualHash -ne ([string]$entry.sha256).ToLowerInvariant()) {
+              throw "SCANNER_TIME_ARTIFACT_TAMPERED: SHA-256 mismatch for $fileName (expected $($entry.sha256), got $actualHash)"
+            }
+          }
+          Write-Host "[PASS] All ScannerReader\ScannerTimeCli.* artifacts verified against ScannerTimeCli.manifest.json." -ForegroundColor Green
 
           $tempDotnetDir = Join-Path $env:TEMP "sam_att_scannertimecli_ci_$(Get-Random)"
           $tempObjDir = Join-Path $tempDotnetDir "obj\"
@@ -70,7 +93,9 @@ jobs:
             }
             foreach ($peTarget in @(
               (Join-Path $tempPubDir "ScannerTimeCli.exe"),
+              (Join-Path $tempPubDir "ScannerTimeCli.dll"),
               (Join-Path $PWD "ScannerReader\ScannerTimeCli.exe"),
+              (Join-Path $PWD "ScannerReader\ScannerTimeCli.dll"),
               (Join-Path $PWD "ScannerReader\ScannerSyncCli.exe"),
               (Join-Path $PWD "ScannerReader\FK623Attend.dll")
             )) {
@@ -81,7 +106,16 @@ jobs:
                 throw ("PE_ARCH_MISMATCH: {0} must be 32-bit x86 (0x014c), got 0x{1:X4}" -f $peTarget, $machine)
               }
             }
-            Write-Host "[PASS] ScannerTimeCli.csproj (.NET 10 win-x86) built cleanly in isolated temp dir and PE 0x014c verified." -ForegroundColor Green
+
+            $smokeOut = (& dotnet (Join-Path $PWD "ScannerReader\ScannerTimeCli.dll") --version) | Out-String
+            if ($LASTEXITCODE -ne 0) {
+              throw "ScannerTimeCli runtime smoke test (--version) failed with exit code $LASTEXITCODE"
+            }
+            $smokeObj = $smokeOut.Trim() | ConvertFrom-Json
+            if ($smokeObj.ok -ne $true -or $smokeObj.mode -ne "SmokeTest") {
+              throw "ScannerTimeCli runtime smoke test returned unexpected JSON: $smokeOut"
+            }
+            Write-Host "[PASS] ScannerTimeCli.csproj (.NET 10 win-x86) built cleanly, PE 0x014c verified, and Runtime Smoke Test (--version) succeeded." -ForegroundColor Green
           } finally {
             if (Test-Path -LiteralPath $tempDotnetDir) {
               Remove-Item -LiteralPath $tempDotnetDir -Recurse -Force -ErrorAction SilentlyContinue

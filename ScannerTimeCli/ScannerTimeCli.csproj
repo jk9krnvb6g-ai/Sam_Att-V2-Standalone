@@ -11,12 +11,53 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <Version>1.0.0</Version>
-    <FileVersion>1.0.0.0</FileVersion>
-    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <Deterministic>true</Deterministic>
+    <DebugType>none</DebugType>
+    <Version>2.1.17</Version>
+    <FileVersion>2.1.17.1</FileVersion>
+    <AssemblyVersion>2.1.17.1</AssemblyVersion>
     <Company>Samchuk Hospital</Company>
     <Product>Sam_Att V2 Standalone - ScannerTimeCli</Product>
     <Description>Dedicated 32-bit (.NET 10 x86) Biometric Scanner Clock Inspection and Synchronization CLI using FK623Attend.dll</Description>
   </PropertyGroup>
+
+  <UsingTask TaskName="SetPe32BitPreferredFlag" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <AssemblyPath ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System" />
+      <Using Namespace="System.IO" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        byte[] buf = File.ReadAllBytes(AssemblyPath);
+        int pe = BitConverter.ToInt32(buf, 0x3C);
+        int clrRva = BitConverter.ToInt32(buf, pe + 232);
+        ushort numSections = BitConverter.ToUInt16(buf, pe + 6);
+        ushort optHeaderSize = BitConverter.ToUInt16(buf, pe + 20);
+        int secTable = pe + 24 + optHeaderSize;
+        for (int i = 0; i < numSections; i++)
+        {
+            int s = secTable + i * 40;
+            int vSize = BitConverter.ToInt32(buf, s + 8);
+            int vAddr = BitConverter.ToInt32(buf, s + 12);
+            int rawPtr = BitConverter.ToInt32(buf, s + 20);
+            if (clrRva >= vAddr && clrRva < vAddr + vSize)
+            {
+                int clrFileOffset = rawPtr + (clrRva - vAddr);
+                uint flags = BitConverter.ToUInt32(buf, clrFileOffset + 16);
+                flags |= 0x00020003u;
+                byte[] flagBytes = BitConverter.GetBytes(flags);
+                Buffer.BlockCopy(flagBytes, 0, buf, clrFileOffset + 16, 4);
+                File.WriteAllBytes(AssemblyPath, buf);
+                break;
+            }
+        }
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
+  <Target Name="Apply32BitPreferredCorFlag" AfterTargets="AfterCompile" Condition="Exists('@(IntermediateAssembly)')">
+    <SetPe32BitPreferredFlag AssemblyPath="@(IntermediateAssembly)" />
+  </Target>
 
 </Project>

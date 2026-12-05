@@ -184,7 +184,7 @@ if (-not [string]::IsNullOrWhiteSpace($gitVer)) {
     Add-CheckResult -Id "PF-06" -Title "Git Client" -Status "FAIL" -Detail "Git is not installed or not in PATH."
 }
 
-# 7. .NET 10.0 x86 Runtime & ScannerSyncCli Native DLLs Check (FIX 04)
+# 7. .NET 10.0 x86 Runtime & ScannerSyncCli / ScannerTimeCli Native DLLs Check (FIX 04 & HOTFIX #24.1)
 $appDir = Join-Path $SamAttRoot "App"
 $scannerDir = if (Test-Path (Join-Path $appDir "ScannerReader")) { Join-Path $appDir "ScannerReader" } else { Join-Path $PSScriptRoot "ScannerReader" }
 $scannerExe = Join-Path $scannerDir "ScannerSyncCli.exe"
@@ -193,6 +193,11 @@ $requiredScannerFiles = @(
     "ScannerSyncCli.dll",
     "ScannerSyncCli.deps.json",
     "ScannerSyncCli.runtimeconfig.json",
+    "ScannerTimeCli.exe",
+    "ScannerTimeCli.dll",
+    "ScannerTimeCli.deps.json",
+    "ScannerTimeCli.runtimeconfig.json",
+    "ScannerTimeCli.manifest.json",
     "FK623Attend.dll",
     "FKAttend.dll",
     "FKPwdEncDec.dll",
@@ -227,15 +232,15 @@ if (Test-Path $dotnetX86Exe) {
         $dotnetX86Detail = "Failed to query '$dotnetX86Exe --list-runtimes'."
     }
 } else {
-    $dotnetX86Detail = "32-bit .NET host not found at '$dotnetX86Exe' (Required by ScannerSyncCli.runtimeconfig.json: Microsoft.NETCore.App 10.0.0 win-x86)."
+    $dotnetX86Detail = "32-bit .NET host not found at '$dotnetX86Exe' (Required by ScannerSyncCli/ScannerTimeCli.runtimeconfig.json: Microsoft.NETCore.App 10.0.0 win-x86)."
 }
 
 if ($missingScannerFiles.Count -eq 0 -and $hasDotnet10X86) {
-    Add-CheckResult -Id "PF-07" -Title "ScannerSyncCli (.NET 10.0 x86 & Native DLLs)" -Status "PASS" -Detail "$dotnetX86Detail All $($requiredScannerFiles.Count) required ScannerReader files/DLLs present."
+    Add-CheckResult -Id "PF-07" -Title "ScannerSyncCli & ScannerTimeCli (.NET 10.0 x86 & Native DLLs)" -Status "PASS" -Detail "$dotnetX86Detail All $($requiredScannerFiles.Count) required ScannerReader runtime files/DLLs present."
 } elseif ($missingScannerFiles.Count -gt 0) {
-    Add-CheckResult -Id "PF-07" -Title "ScannerSyncCli (.NET 10.0 x86 & Native DLLs)" -Status "WARN" -Detail "Missing ScannerReader files in '$scannerDir': $($missingScannerFiles -join ', '). (Standby mode works without scanner; required before enabling live scanner sync)."
+    Add-CheckResult -Id "PF-07" -Title "ScannerSyncCli & ScannerTimeCli (.NET 10.0 x86 & Native DLLs)" -Status "FAIL" -Detail "SCANNER_TIME_RUNTIME_INCOMPLETE: Missing required ScannerReader files in '$scannerDir': $($missingScannerFiles -join ', ')."
 } else {
-    Add-CheckResult -Id "PF-07" -Title "ScannerSyncCli (.NET 10.0 x86 & Native DLLs)" -Status "WARN" -Detail "$dotnetX86Detail All $($requiredScannerFiles.Count) ScannerReader binaries exist. Install .NET 10.0 Runtime (x86 / 32-bit) before enabling live scanner sync."
+    Add-CheckResult -Id "PF-07" -Title "ScannerSyncCli & ScannerTimeCli (.NET 10.0 x86 & Native DLLs)" -Status "WARN" -Detail "$dotnetX86Detail All $($requiredScannerFiles.Count) ScannerReader binaries exist. Install .NET 10.0 Runtime (x86 / 32-bit) before enabling live scanner sync."
 }
 
 # 8. TCP Port 4101 & Windows Excluded Port Range Check (FIX 07)

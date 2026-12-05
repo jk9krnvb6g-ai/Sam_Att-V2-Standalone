@@ -2,6 +2,30 @@
 
 ---
 
+## [v2.1.17 — HOTFIX #24.1 FINAL — SCANNER TIME SECURITY, CONCURRENCY, RUNTIME & ARTIFACT INTEGRITY HARDENING (SAM-DEV V1.3 FINAL EDITION)] — 2026-12-05
+
+ฐาน Release ต่อเนื่องจาก HOTFIX #24 FINAL (`21eefb38195e17f88b965cf9c18de22151b5cdd9`, แก้ไข CI Run #77 — `47498889146` ที่ `HF24-24`) เพื่อยกระดับความปลอดภัยระดับ Production ครบทั้ง 8 โมดูลตามมาตรฐาน **SAM-DEV V1.3 FINAL EDITION**:
+
+1. **Module 01 — HF24-24 CI Failure & Process Lifecycle Hardening (`timeService.ts`, `scanner-time-management-hf24.test.ts`):**
+   - แก้ไขการตรวจสอบ Source Code ใน `HF24-24` ให้รองรับทั้ง `CRLF` และ `LF` บน Windows Server PowerShell 5.1 / GitHub Actions (`windows-latest`) และเปลี่ยนเป็น Behavioral Test ที่ทดสอบการถือครอง Device Lock จริงระหว่างที่โปรเซสลูกเกิด Timeout และกำลังรอ Event `'close'`
+   - แยก **Spawn Failure** (`!child.pid` — reject ทันที) ออกจาก **Runtime Process Error** (`child.pid > 0` — รอจนกว่า Event `'close'` จะยืนยันว่าโปรเซสจบจริงก่อนจึง reject และปลดล็อก)
+   - เพิ่ม Force Kill Escalation (`SIGTERM` -> `SIGKILL`) และการค้างสถานะ Lock เป็น `BLOCKED` (`409 SCANNER_DEVICE_BLOCKED_UNCONFIRMED_PROCESS`) หากไม่สามารถยืนยันการสิ้นสุดของโปรเซสลูกได้ เพื่อป้องกันไม่ให้ `ScannerSyncCli.exe` เข้าเชื่อมต่อซ้อนกับโปรเซสที่ยังค้าง
+2. **Module 02 & 05 — Complete `.NET 10 win-x86` Scanner Time Runtime & Binary Provenance (`ScannerReader/ScannerTimeCli.*`, `Preflight_Sam_Att.ps1`, `BootstrapRuntime.ps1`):**
+   - คอมไพล์และบรรจุไฟล์ Runtime ของ `ScannerTimeCli` ครบชุดจาก `.NET 10.0 SDK` (`net10.0`, `win-x86`, `x86`, PE Machine Type `0x014c`, Deterministic Build): `ScannerTimeCli.exe`, `ScannerTimeCli.dll`, `ScannerTimeCli.deps.json`, `ScannerTimeCli.runtimeconfig.json` และ `ScannerTimeCli.manifest.json` โดยไม่แตะต้อง `ScannerReader/ScannerSyncCli.exe` (`SHA-256: 40b7d07642d907328b3c02e054599f7a13a6b58a85df9e2b8fb3ea48a0181db2`)
+   - เพิ่มโหมด Runtime Smoke Test (`--version`, `--help`, `--smoke-test`) ที่รันไบนารีจริงโดยไม่ต้องเชื่อมต่อเครื่องสแกนจริง และบังคับตรวจสอบความครบถ้วน + SHA-256 + Source Provenance แบบ Fail-Closed (`SCANNER_TIME_RUNTIME_INCOMPLETE`, `SCANNER_TIME_ARTIFACT_TAMPERED`, `SCANNER_TIME_PROVENANCE_MISMATCH`)
+3. **Module 03 — Server Time Trust Hardening (`timeService.ts`, `env.ts`):**
+   - บังคับตรวจสอบ `w32time` running, Time Source ที่เชื่อถือได้, `Stratum` ต้องเป็นตัวเลข `1..15` เท่านั้น (หาก `null`, `0` หรือ `>= 16` จะ Fail-Closed ทันที), `Leap Indicator` ต้องไม่ใช่ `3 (not synchronized)`, `Last Successful Sync Time` ต้องแปลงค่าได้จริงและมีอายุไม่เกินเกณฑ์ (`SCANNER_SERVER_TIME_MAX_SYNC_AGE_SEC`, ค่าเริ่มต้น 4 ชั่วโมง) และผลตรวจสอบต้องไม่หมดอายุ (`SCANNER_SERVER_TIME_TRUST_TTL_MS`, ค่าเริ่มต้น 30 วินาที) ก่อนอนุญาตให้สั่ง `SetTime`
+4. **Module 04 — Backward Time Adjustment Race Protection & Read-Only Impact Assessment (`timeService.ts`, `Program.cs`):**
+   - อ่านเวลาจริงจากเครื่องสแกนซ้ำอีกครั้งภายใน Device Lock ก่อนสั่ง `SyncTime` (`Pre-Sync Live Time Re-Read`) หากค่าความต่างเปลี่ยนไปเกินขอบเขตที่ผู้ดูแลระบบกดยืนยันไว้จะยกเลิกด้วย `409 BACKWARD_CONFIRMATION_SCOPE_MISMATCH` ทันที และส่งพารามิเตอร์ `--allow-backward` + `--confirmed-offset-sec` ให้ `ScannerTimeCli.exe` ตรวจสอบซ้ำภายในก่อนเรียก `FK_SetDeviceTime`
+   - เพิ่มการประเมินผลกระทบแบบ Read-Only (`assessBackwardAdjustmentImpactReadOnly`) ต่อ `raw_scans`, `attendance` และงวดเดือนที่ปิดรอบแล้ว (`monthly_closings`) พร้อมบันทึกรายละเอียดครบถ้วนลง `audit_logs`
+5. **Module 06 — Direct CLI Execution Security & Cross-Process Device Lock (`Program.cs`, `timeService.ts`):**
+   - ป้องกันการรัน `ScannerTimeCli.exe --mode SyncTime` โดยตรงผ่าน Command Line เพื่อข้ามการตรวจสิทธิ์และ Server Time Trust ของ Backend ด้วย Single-Use Backend Authorization Ticket (`.locks/synctime-ticket-*.json` + Environment Token อายุสั้น 30 วินาที ไม่มี Secret บน CLI Argument; หากเรียกตรงจะถูกปฏิเสธด้วย `DIRECT_CLI_SYNCTIME_FORBIDDEN` exit code `11`)
+   - เพิ่ม Cross-Process File Lock (`.locks/scanner-device-*.lock`) เพื่อป้องกันการรัน `GetTime` ชนกับ `ScannerSyncCli.exe` ที่กำลังดึงข้อมูลสแกน
+6. **Module 07 & 08 — Automated Test Suite (`HF241-01 .. HF241-16`), CI & Documentation:**
+   - เพิ่มชุดทดสอบ `Group G (HF241-01 .. HF241-16)` ใน `backend/tests/scanner-time-management-hf24.test.ts` (รวม 58 กรณีทดสอบในไฟล์เดียว: `HF24-01..42` + `HF241-01..16`) และอัปเดต `.github/workflows/ci.yml` + เอกสารภาษาไทย
+
+---
+
 ## [v2.1.16 — HOTFIX #24 FINAL — SCANNER TIME MANAGEMENT — ALL-IN-ONE EDITION (SAM-DEV V1.3 FINAL EDITION)] — 2026-12-04
 
 ฐาน Release ต่อเนื่องจาก HOTFIX #23 FINAL เพื่อเพิ่มระบบตรวจสอบและปรับตั้งเวลาเครื่องสแกนลายนิ้วมือให้ตรงกับเวลา Server ของโรงพยาบาล (`Read Time → Compare Time → Set Time → Verify Time`) โดยใช้โปรแกรมแยกเฉพาะ **`ScannerTimeCli.exe`** ตามมาตรฐาน **SAM-DEV V1.3 FINAL EDITION**:
