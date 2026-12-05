@@ -80,3 +80,15 @@ SCANNER_AUTO_SCHEDULER_ENABLED=true
 ```powershell
 Restart-Service -Name SamAttV2Standalone
 ```
+
+---
+
+## 5. ระบบตรวจสอบและปรับเวลาเครื่องสแกนลายนิ้วมือ (`ScannerTimeCli.exe` — HOTFIX #24)
+
+นอกเหนือจาก `ScannerSyncCli.exe` สำหรับดึงข้อมูลสแกน 6 ฟิลด์ ระบบมีโปรแกรมแยกเฉพาะ **`ScannerTimeCli.exe`** (`.NET 10.0 win-x86`, PE Machine Type `0x014c`) ในโฟลเดอร์ `ScannerReader/` เดียวกัน สำหรับตรวจสอบและปรับตั้งเวลาเครื่องสแกนตามหลักการ **Read Time → Compare Time → Set Time → Verify Time**:
+
+- **`ScannerSyncCli.exe` เดิมไม่ถูกแก้ไข** (SHA-256: `40b7d07642d907328b3c02e054599f7a13a6b58a85df9e2b8fb3ea48a0181db2`)
+- ใช้ `FK623Attend.dll` (`FK_ConnectNet`, `FK_GetDeviceTime`, `FK_SetDeviceTime`, `FK_EnableDevice`, `FK_DisConnect`) โดยตรงผ่าน P/Invoke
+- มีระบบล็อกระดับเครื่องสแกน (Shared Device Lock) ป้องกันการรัน `ScannerTimeCli.exe` ชนกับ `ScannerSyncCli.exe`
+- ศึกษารายละเอียดเพิ่มเติมได้ที่ `Docs/SCANNER_TIME_MANAGEMENT.md`
+

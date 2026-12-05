@@ -36,6 +36,62 @@ jobs:
       - name: Install dependencies cleanly (npm ci)
         run: npm ci
 
+      - name: Set up .NET 10 SDK for ScannerTimeCli (win-x86)
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build & Verify ScannerTimeCli (.NET 10 win-x86) in Isolated Temp Dir & Verify ScannerSyncCli.exe SHA-256 Unchanged
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $expectedSyncCliHash = "40b7d07642d907328b3c02e054599f7a13a6b58a85df9e2b8fb3ea48a0181db2"
+          $actualSyncCliHash = (Get-FileHash -LiteralPath (Join-Path $PWD "ScannerReader\ScannerSyncCli.exe") -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualSyncCliHash -ne $expectedSyncCliHash) {
+            throw "SCANNER_SYNC_CLI_MODIFIED: ScannerReader\ScannerSyncCli.exe SHA-256 mismatch! Expected $expectedSyncCliHash, got $actualSyncCliHash"
+          }
+          Write-Host "[PASS] ScannerReader\ScannerSyncCli.exe SHA-256 verified unchanged: $actualSyncCliHash" -ForegroundColor Green
+
+          $tempDotnetDir = Join-Path $env:TEMP "sam_att_scannertimecli_ci_$(Get-Random)"
+          $tempObjDir = Join-Path $tempDotnetDir "obj\"
+          $tempBinDir = Join-Path $tempDotnetDir "bin\"
+          $tempPubDir = Join-Path $tempDotnetDir "publish"
+          New-Item -ItemType Directory -Path $tempObjDir, $tempBinDir, $tempPubDir -Force | Out-Null
+          try {
+            dotnet publish (Join-Path $PWD "ScannerTimeCli\ScannerTimeCli.csproj") -c Release -r win-x86 --self-contained false -p:BaseIntermediateOutputPath="$tempObjDir" -p:BaseOutputPath="$tempBinDir" -o "$tempPubDir"
+            if ($LASTEXITCODE -ne 0) {
+              throw "dotnet publish ScannerTimeCli.csproj failed with exit code $LASTEXITCODE"
+            }
+            foreach ($artifact in @("ScannerTimeCli.exe", "ScannerTimeCli.dll", "ScannerTimeCli.deps.json", "ScannerTimeCli.runtimeconfig.json")) {
+              $builtFile = Join-Path $tempPubDir $artifact
+              if (-not (Test-Path -LiteralPath $builtFile -PathType Leaf)) {
+                throw "Missing published ScannerTimeCli artifact: $builtFile"
+              }
+            }
+            foreach ($peTarget in @(
+              (Join-Path $tempPubDir "ScannerTimeCli.exe"),
+              (Join-Path $PWD "ScannerReader\ScannerTimeCli.exe"),
+              (Join-Path $PWD "ScannerReader\ScannerSyncCli.exe"),
+              (Join-Path $PWD "ScannerReader\FK623Attend.dll")
+            )) {
+              $bytes = [System.IO.File]::ReadAllBytes($peTarget)
+              $peOffset = [System.BitConverter]::ToInt32($bytes, 0x3C)
+              $machine = [System.BitConverter]::ToUInt16($bytes, $peOffset + 4)
+              if ($machine -ne 0x014C) {
+                throw ("PE_ARCH_MISMATCH: {0} must be 32-bit x86 (0x014c), got 0x{1:X4}" -f $peTarget, $machine)
+              }
+            }
+            Write-Host "[PASS] ScannerTimeCli.csproj (.NET 10 win-x86) built cleanly in isolated temp dir and PE 0x014c verified." -ForegroundColor Green
+          } finally {
+            if (Test-Path -LiteralPath $tempDotnetDir) {
+              Remove-Item -LiteralPath $tempDotnetDir -Recurse -Force -ErrorAction SilentlyContinue
+            }
+          }
+          $dirtyGit = @(git status --porcelain)
+          if ($dirtyGit.Count -gt 0) {
+            throw "ScannerTimeCli CI build left dirty git working tree: $($dirtyGit -join ', ')"
+          }
+
       - name: Run TypeScript typecheck, lint & production build on Windows
         run: |
           npm run typecheck

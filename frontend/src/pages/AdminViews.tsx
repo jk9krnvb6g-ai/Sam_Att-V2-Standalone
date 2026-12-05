@@ -94,6 +94,11 @@ const AUDIT_ACTION_THAI_LABELS: Record<string, string> = {
   HOSPITAL_HOLIDAY_UPDATED: 'แก้ไขวันหยุดโรงพยาบาล',
   HOSPITAL_HOLIDAY_DELETED: 'ยกเลิกวันหยุดโรงพยาบาล',
   COMPLETENESS_BATCH_PROCESSED: 'ประมวลผลความครบถ้วนของข้อมูลเวลา',
+  SCANNER_TIME_CHECK: 'ตรวจสอบเวลาเครื่องสแกนลายนิ้วมือ (รายเครื่อง)',
+  SCANNER_TIME_CHECK_ALL: 'ตรวจสอบเวลาเครื่องสแกนลายนิ้วมือทุกเครื่อง',
+  SCANNER_TIME_SYNC: 'ปรับตั้งเวลาเครื่องสแกนลายนิ้วมือ (รายเครื่อง)',
+  SCANNER_TIME_SYNC_ALL: 'ปรับตั้งเวลาเครื่องสแกนลายนิ้วมือแบบกลุ่ม',
+  SCANNER_TIME_SYNC_DENIED: 'ปฏิเสธคำขอปรับเวลาเครื่องสแกน (ไม่มีสิทธิ์ ADMIN)',
 };
 
 function sanitizeCsvCell(val: unknown): string {

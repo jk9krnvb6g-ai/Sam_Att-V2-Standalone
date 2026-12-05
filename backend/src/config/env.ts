@@ -204,7 +204,10 @@ export interface AppConfig {
     syncEnabled: boolean;
     autoSchedulerEnabled: boolean;
     readerExePath: string;
+    timeCliExePath: string;
     timeoutMs: number;
+    timeCliTimeoutMs: number;
+    timeToleranceSeconds: number;
     maxBufferBytes: number;
     syncDays: number;
     maxRangeDays: number;
@@ -604,6 +607,29 @@ export function loadConfig(): AppConfig {
         return candidatePaths[0];
       })();
 
+      const resolvedTimeCliExePath = (() => {
+        const rawTimeExePath = process.env.SCANNER_TIME_CLI_EXE_PATH?.trim();
+        const candidatePaths: string[] = [];
+        if (rawTimeExePath) {
+          if (/^[a-zA-Z]:[\\/]/.test(rawTimeExePath) || path.isAbsolute(rawTimeExePath)) {
+            candidatePaths.push(rawTimeExePath);
+          } else {
+            candidatePaths.push(path.resolve(process.cwd(), rawTimeExePath));
+          }
+        }
+        candidatePaths.push(
+          path.resolve(process.cwd(), 'ScannerReader', 'ScannerTimeCli.exe'),
+          path.join(appDir, 'ScannerReader', 'ScannerTimeCli.exe'),
+          'D:\\WebApps\\Sam_Att\\App\\ScannerReader\\ScannerTimeCli.exe'
+        );
+        for (const candidate of candidatePaths) {
+          if (fs.existsSync(candidate)) {
+            return candidate;
+          }
+        }
+        return candidatePaths[0];
+      })();
+
       const exeExistsOnDisk = !isAutomatedTestRuntime() && fs.existsSync(resolvedReaderExePath);
       const syncEnabled = isAutomatedTestRuntime()
         ? process.env.SCANNER_SYNC_ENABLED === 'true'
@@ -616,6 +642,18 @@ export function loadConfig(): AppConfig {
         SCANNER_TIMEOUT_DEFAULT_MS,
         isTestRuntime ? 100 : SCANNER_TIMEOUT_MIN_MS,
         SCANNER_TIMEOUT_HARD_CAP_MS
+      );
+      const timeCliTimeoutMs = parseBoundedPositiveInteger(
+        process.env.SCANNER_TIME_CLI_TIMEOUT_MS,
+        15_000,
+        isTestRuntime ? 100 : 2_000,
+        60_000
+      );
+      const timeToleranceSeconds = parseBoundedPositiveInteger(
+        process.env.SCANNER_TIME_TOLERANCE_SECONDS,
+        5,
+        1,
+        60
       );
       const maxBufferBytes = parseBoundedPositiveInteger(
         process.env.SCANNER_READER_MAX_BUFFER_BYTES,
@@ -638,7 +676,10 @@ export function loadConfig(): AppConfig {
         syncEnabled,
         autoSchedulerEnabled,
         readerExePath: resolvedReaderExePath,
+        timeCliExePath: resolvedTimeCliExePath,
         timeoutMs,
+        timeCliTimeoutMs,
+        timeToleranceSeconds,
         maxBufferBytes,
         syncDays: parseBoundedPositiveInteger(process.env.SCANNER_SYNC_DAYS, 3, 1, 365),
         maxRangeDays: parseBoundedPositiveInteger(process.env.SCANNER_SYNC_MAX_RANGE_DAYS, 90, 1, 365),

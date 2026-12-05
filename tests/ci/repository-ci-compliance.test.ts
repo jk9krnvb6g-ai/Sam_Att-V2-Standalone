@@ -203,4 +203,16 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
       'BootstrapRuntime.ps1, Stage_Build_Sam_Att.ps1, and Test_Windows_Upgrade_CI.ps1 must enforce exclusion and absence checks for tests/ and .github/'
     );
   });
+
+  await t.test('5. HOTFIX #24: ScannerTimeCli (.NET 10 win-x86) CI Build & ScannerSyncCli.exe SHA-256 Preservation Guard', () => {
+    assert.ok(
+      ciYaml.includes('actions/setup-dotnet@v4') &&
+        ciYaml.includes("dotnet-version: '10.0.x'") &&
+        ciYaml.includes('ScannerTimeCli\\ScannerTimeCli.csproj') &&
+        ciYaml.includes('40b7d07642d907328b3c02e054599f7a13a6b58a85df9e2b8fb3ea48a0181db2') &&
+        ciYaml.includes('0x014C'),
+      '.github/workflows/ci.yml must build ScannerTimeCli.csproj on .NET 10 win-x86, verify 32-bit PE 0x014c, and assert ScannerSyncCli.exe SHA-256 unchanged'
+    );
+  });
 });
+

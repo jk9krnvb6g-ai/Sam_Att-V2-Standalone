@@ -1,0 +1,1281 @@
+/**
+ * ============================================================================
+ * ไฟล์: frontend/src/components/scanners/ScannerTimeManagementPanel.tsx
+ * หน้าที่: ส่วนตรวจสอบและปรับเวลาเครื่องสแกนลายนิ้วมือให้ตรงกับเวลา Server (HOTFIX #24)
+ * ============================================================================
+ * หลักการ (B1–B3):
+ * - Read Time -> Compare Time -> Set Time -> Verify Time ผ่าน ScannerTimeCli.exe
+ * - แยกจาก ScannerSyncCli.exe เดิมอย่างชัดเจน
+ * - แสดงสถานะเวลาของ Server (Asia/Bangkok, Windows Time Service w32time, Time Source)
+ * - สรุปผล 5 การ์ด + ตารางเครื่องสแกนทุกเครื่อง (Desktop Table + Mobile Card)
+ * - รองรับตรวจสอบเวลา 1 เครื่อง / ทุกเครื่อง (ADMIN, RESPONSIBLE_STAFF)
+ * - รองรับปรับเวลา 1 เครื่อง / ทุกเครื่องที่คลาดเคลื่อน (ADMIN เท่านั้น)
+ * - แสดงกล่องเตือนพิเศษและบังคับติ๊กยืนยันเมื่อเป็นการปรับเวลาย้อนหลัง (Scanner เร็วกว่า Server)
+ * - แสดงประวัติการตรวจสอบและปรับเวลาจาก audit_logs
+ * ============================================================================
+ */
+import React, { useState, useEffect, useCallback } from 'react';
+import {
+  Clock,
+  RefreshCw,
+  CheckCircle2,
+  AlertTriangle,
+  XCircle,
+  HelpCircle,
+  ShieldCheck,
+  ShieldAlert,
+  Radio,
+  History,
+  Wrench,
+  Loader2,
+  Lock,
+  Info,
+} from 'lucide-react';
+import { apiRequest, ApiClientError, type UserRole } from '../../services/api.ts';
+import {
+  SectionHeader,
+  StatusBadge,
+  SharedModal,
+  TableEmptyState,
+  TableLoadingSkeleton,
+} from '../common/SharedComponents.tsx';
+import { useToast } from '../common/ToastContext.tsx';
+import { formatThaiDateTime } from '../../utils/thaiFormat.ts';
+
+export interface ServerTimeTrustReport {
+  serverTimeBkk: string;
+  timezone: string;
+  timezoneValid: boolean;
+  w32TimeServiceRunning: boolean;
+  w32TimeSyncHealthy: boolean;
+  timeSource: string;
+  stratum: number | null;
+  lastSuccessfulSync: string | null;
+  trustedForScannerTimeSync: boolean;
+  warningMessageTh: string | null;
+  checkedAtBkk: string;
+}
+
+export interface ScannerDeviceTimeSnapshot {
+  deviceId: number;
+  machineNo: number;
+  deviceName: string;
+  ipAddress: string;
+  devicePort: number;
+  locationName: string;
+  isEnabled: boolean;
+  scannerTimeBkk: string | null;
+  serverTimeBkk: string | null;
+  offsetSeconds: number | null;
+  driftDirection: 'AHEAD' | 'BEHIND' | 'EXACT' | 'UNKNOWN';
+  offsetDisplayTh: string;
+  status: 'IN_SYNC' | 'SLIGHT_DRIFT' | 'HIGH_DRIFT' | 'UNREACHABLE' | 'UNCHECKED' | 'DISABLED';
+  statusLabelTh: string;
+  lastCheckedAtBkk: string | null;
+  lastCheckedBy: string | null;
+  lastSyncedAtBkk: string | null;
+  lastSyncedBy: string | null;
+  lastErrorCode: string | null;
+  lastErrorMessageTh: string | null;
+}
+
+export interface ScannerTimeSummaryCounts {
+  totalDevices: number;
+  inSyncCount: number;
+  driftedCount: number;
+  unreachableCount: number;
+  uncheckedCount: number;
+}
+
+export interface ScannerTimeAuditHistoryItem {
+  id: number;
+  createdAt: string;
+  actorUsername: string;
+  actorRole: string;
+  action: string;
+  targetId: string;
+  result: string;
+  errorCode: string | null;
+  detail: Record<string, unknown> | null;
+}
+
+interface ScannerTimeOverviewResponse {
+  serverTimeStatus: ServerTimeTrustReport;
+  toleranceSeconds: number;
+  cliExecutablePath: string;
+  cliBinaryPresent: boolean;
+  summary: ScannerTimeSummaryCounts;
+  devices: ScannerDeviceTimeSnapshot[];
+  history: ScannerTimeAuditHistoryItem[];
+}
+
+function getTimeStatusBadgeProps(status: ScannerDeviceTimeSnapshot['status']): {
+  tone: 'success' | 'warning' | 'danger' | 'neutral' | 'info';
+  label: string;
+} {
+  switch (status) {
+    case 'IN_SYNC':
+      return { tone: 'success', label: 'ตรงกับ Server' };
+    case 'SLIGHT_DRIFT':
+      return { tone: 'warning', label: 'คลาดเคลื่อนเล็กน้อย' };
+    case 'HIGH_DRIFT':
+      return { tone: 'danger', label: 'คลาดเคลื่อนมาก' };
+    case 'UNREACHABLE':
+      return { tone: 'danger', label: 'เชื่อมต่อไม่ได้' };
+    case 'DISABLED':
+      return { tone: 'neutral', label: 'ปิดใช้งานเครื่อง' };
+    case 'UNCHECKED':
+    default:
+      return { tone: 'neutral', label: 'ยังไม่ได้ตรวจสอบ' };
+  }
+}
+
+function getAuditActionLabelTh(action: string): string {
+  switch (action) {
+    case 'SCANNER_TIME_CHECK':
+      return 'ตรวจสอบเวลาเครื่องสแกน (1 เครื่อง)';
+    case 'SCANNER_TIME_CHECK_ALL':
+      return 'ตรวจสอบเวลาเครื่องสแกนทุกเครื่อง';
+    case 'SCANNER_TIME_SYNC':
+      return 'ปรับตั้งเวลาเครื่องสแกน (1 เครื่อง)';
+    case 'SCANNER_TIME_SYNC_ALL':
+      return 'ปรับตั้งเวลาเครื่องสแกนแบบกลุ่ม';
+    case 'SCANNER_TIME_SYNC_DENIED':
+      return 'ปฏิเสธคำขอปรับเวลา (ไม่มีสิทธิ์ ADMIN)';
+    default:
+      return action;
+  }
+}
+
+export function ScannerTimeManagementPanel({
+  userRole,
+  externalSyncBusy,
+}: {
+  userRole: UserRole;
+  externalSyncBusy?: boolean;
+}) {
+  const toast = useToast();
+  const isAdmin = userRole === 'ADMIN';
+
+  const [loading, setLoading] = useState(true);
+  const [overview, setOverview] = useState<ScannerTimeOverviewResponse | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  // Per-device or bulk active operation state
+  const [checkingDeviceId, setCheckingDeviceId] = useState<number | null>(null);
+  const [checkingAll, setCheckingAll] = useState(false);
+  const [syncingOperation, setSyncingOperation] = useState(false);
+
+  // Sync confirmation modal state
+  const [syncConfirmModal, setSyncConfirmModal] = useState<{
+    mode: 'SINGLE' | 'BULK';
+    targetDevices: ScannerDeviceTimeSnapshot[];
+  } | null>(null);
+  const [backwardAcknowledged, setBackwardAcknowledged] = useState(false);
+  const [syncModalError, setSyncModalError] = useState<string | null>(null);
+
+  // Last bulk operation result banner
+  const [lastBulkBanner, setLastBulkBanner] = useState<{
+    type: 'CHECK_ALL' | 'SYNC_ALL' | 'SINGLE_SYNC';
+    title: string;
+    totalDevices: number;
+    successCount: number;
+    failedCount: number;
+    skippedCount: number;
+    details: Array<{
+      machineNo: number;
+      deviceName: string;
+      ok: boolean;
+      message: string;
+    }>;
+  } | null>(null);
+
+  const loadOverview = useCallback(async (showSpinner = false) => {
+    if (showSpinner) setLoading(true);
+    setError(null);
+    try {
+      const res = await apiRequest<ScannerTimeOverviewResponse>('/scanners/time/status');
+      setOverview(res);
+    } catch (err) {
+      const msg =
+        err instanceof ApiClientError
+          ? err.message
+          : 'ไม่สามารถโหลดข้อมูลสถานะเวลาเครื่องสแกนได้';
+      setError(msg);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadOverview(true);
+  }, [loadOverview]);
+
+  const anyOperationBusy =
+    Boolean(externalSyncBusy) ||
+    checkingAll ||
+    checkingDeviceId !== null ||
+    syncingOperation;
+
+  const serverTimeStatus = overview?.serverTimeStatus;
+  const serverTrusted = Boolean(serverTimeStatus?.trustedForScannerTimeSync);
+  const devices = overview?.devices || [];
+  const summary = overview?.summary || {
+    totalDevices: devices.length,
+    inSyncCount: 0,
+    driftedCount: 0,
+    unreachableCount: 0,
+    uncheckedCount: devices.length,
+  };
+  const driftedEnabledDevices = devices.filter(
+    (d) =>
+      d.isEnabled &&
+      (d.status === 'SLIGHT_DRIFT' || d.status === 'HIGH_DRIFT' || d.status === 'UNCHECKED')
+  );
+  const strictlyDriftedDevices = devices.filter(
+    (d) => d.isEnabled && (d.status === 'SLIGHT_DRIFT' || d.status === 'HIGH_DRIFT')
+  );
+
+  async function handleCheckSingleDevice(device: ScannerDeviceTimeSnapshot) {
+    if (anyOperationBusy) return;
+    setCheckingDeviceId(device.deviceId);
+    setError(null);
+    try {
+      const res = await apiRequest<{
+        snapshot: ScannerDeviceTimeSnapshot;
+        serverTimeStatus: ServerTimeTrustReport;
+      }>(`/scanners/${device.deviceId}/time/check`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      await loadOverview(false);
+      if (res.snapshot.status === 'UNREACHABLE') {
+        toast.showError(
+          `เชื่อมต่อเครื่อง #${device.machineNo} ไม่ได้`,
+          res.snapshot.lastErrorMessageTh || 'กรุณาตรวจสอบสายแลนและ IP ของเครื่องสแกน'
+        );
+      } else {
+        toast.showSuccess(
+          `ตรวจสอบเวลาเครื่อง #${device.machineNo} สำเร็จ`,
+          `เวลาเครื่อง: ${res.snapshot.scannerTimeBkk || '-'} (${res.snapshot.offsetDisplayTh})`
+        );
+      }
+    } catch (err) {
+      const msg =
+        err instanceof ApiClientError ? err.message : 'ไม่สามารถตรวจสอบเวลาเครื่องสแกนได้';
+      setError(msg);
+      toast.showError('ตรวจสอบเวลาไม่สำเร็จ', msg);
+    } finally {
+      setCheckingDeviceId(null);
+    }
+  }
+
+  async function handleCheckAllDevices() {
+    if (anyOperationBusy) return;
+    setCheckingAll(true);
+    setError(null);
+    try {
+      const res = await apiRequest<{
+        totalDevices: number;
+        checkedCount: number;
+        inSyncCount: number;
+        driftedCount: number;
+        unreachableCount: number;
+        skippedDisabledCount: number;
+        results: ScannerDeviceTimeSnapshot[];
+      }>('/scanners/time/check-all', {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+
+      await loadOverview(false);
+      setLastBulkBanner({
+        type: 'CHECK_ALL',
+        title: 'ผลการตรวจสอบเวลาเครื่องสแกนทุกเครื่อง',
+        totalDevices: res.totalDevices,
+        successCount: res.checkedCount,
+        failedCount: res.unreachableCount,
+        skippedCount: res.skippedDisabledCount,
+        details: (res.results || []).map((r) => ({
+          machineNo: r.machineNo,
+          deviceName: r.deviceName,
+          ok: r.status !== 'UNREACHABLE',
+          message:
+            r.status === 'UNREACHABLE'
+              ? r.lastErrorMessageTh || 'เชื่อมต่อไม่ได้'
+              : `${r.statusLabelTh} (${r.offsetDisplayTh})`,
+        })),
+      });
+
+      toast.showSuccess(
+        'ตรวจสอบเวลาทุกเครื่องเสร็จสิ้น',
+        `ตรงเวลา ${res.inSyncCount} เครื่อง · คลาดเคลื่อน ${res.driftedCount} เครื่อง · เชื่อมต่อไม่ได้ ${res.unreachableCount} เครื่อง`
+      );
+    } catch (err) {
+      const msg =
+        err instanceof ApiClientError ? err.message : 'ไม่สามารถตรวจสอบเวลาทุกเครื่องได้';
+      setError(msg);
+      toast.showError('ตรวจสอบเวลาทุกเครื่องไม่สำเร็จ', msg);
+    } finally {
+      setCheckingAll(false);
+    }
+  }
+
+  function handleOpenSingleSyncConfirm(device: ScannerDeviceTimeSnapshot) {
+    if (!isAdmin || anyOperationBusy) return;
+    setBackwardAcknowledged(false);
+    setSyncModalError(null);
+    setSyncConfirmModal({
+      mode: 'SINGLE',
+      targetDevices: [device],
+    });
+  }
+
+  function handleOpenBulkSyncConfirm() {
+    if (!isAdmin || anyOperationBusy) return;
+    const targets =
+      strictlyDriftedDevices.length > 0 ? strictlyDriftedDevices : driftedEnabledDevices;
+    if (targets.length === 0) return;
+    setBackwardAcknowledged(false);
+    setSyncModalError(null);
+    setSyncConfirmModal({
+      mode: 'BULK',
+      targetDevices: targets,
+    });
+  }
+
+  const modalRequiresBackwardWarning = Boolean(
+    syncConfirmModal?.targetDevices.some(
+      (d) => typeof d.offsetSeconds === 'number' && d.offsetSeconds > 0
+    )
+  );
+
+  async function handleExecuteConfirmedSync() {
+    if (!syncConfirmModal || syncingOperation) return;
+    if (modalRequiresBackwardWarning && !backwardAcknowledged) {
+      setSyncModalError(
+        'กรุณาติ๊กยืนยันรับทราบผลกระทบของการปรับเวลาเครื่องสแกนย้อนหลังก่อนดำเนินการ'
+      );
+      return;
+    }
+
+    setSyncingOperation(true);
+    setSyncModalError(null);
+    setError(null);
+
+    try {
+      if (syncConfirmModal.mode === 'SINGLE') {
+        const target = syncConfirmModal.targetDevices[0];
+        const res = await apiRequest<{
+          snapshot: ScannerDeviceTimeSnapshot;
+          timeBeforeBkk: string | null;
+          timeAfterBkk: string | null;
+          offsetBeforeSeconds: number | null;
+          offsetAfterSeconds: number | null;
+          verified: boolean;
+        }>(`/scanners/${target.deviceId}/time/sync`, {
+          method: 'POST',
+          body: JSON.stringify({
+            acknowledgeBackwardAdjustment: true,
+          }),
+        });
+
+        setSyncConfirmModal(null);
+        await loadOverview(false);
+        setLastBulkBanner({
+          type: 'SINGLE_SYNC',
+          title: `ผลการปรับเวลาเครื่องสแกน #${target.machineNo} (${target.deviceName})`,
+          totalDevices: 1,
+          successCount: 1,
+          failedCount: 0,
+          skippedCount: 0,
+          details: [
+            {
+              machineNo: target.machineNo,
+              deviceName: target.deviceName,
+              ok: true,
+              message: `เวลาเดิม: ${res.timeBeforeBkk || '-'} -> เวลาใหม่หลังยืนยัน: ${res.timeAfterBkk || '-'} (คลาดเคลื่อน ${res.offsetAfterSeconds ?? 0} วินาที)`,
+            },
+          ],
+        });
+        toast.showSuccess(
+          `ปรับเวลาเครื่อง #${target.machineNo} สำเร็จ`,
+          `เวลาหลังปรับและอ่านยืนยัน: ${res.timeAfterBkk || '-'}`
+        );
+      } else {
+        const targetIds = syncConfirmModal.targetDevices.map((d) => d.deviceId);
+        const res = await apiRequest<{
+          totalDevices: number;
+          syncedCount: number;
+          skippedInSyncCount: number;
+          skippedDisabledCount: number;
+          failedCount: number;
+          results: Array<{
+            deviceId: number;
+            machineNo: number;
+            deviceName: string;
+            ipAddress: string;
+            outcome: 'SYNCED' | 'SKIPPED_IN_SYNC' | 'SKIPPED_DISABLED' | 'FAILED';
+            timeBeforeBkk: string | null;
+            timeAfterBkk: string | null;
+            offsetBeforeSeconds: number | null;
+            offsetAfterSeconds: number | null;
+            errorCode: string | null;
+            messageTh: string;
+          }>;
+        }>('/scanners/time/sync-all', {
+          method: 'POST',
+          body: JSON.stringify({
+            acknowledgeBackwardAdjustment: true,
+            onlyDrifted: true,
+            deviceIds: targetIds,
+          }),
+        });
+
+        setSyncConfirmModal(null);
+        await loadOverview(false);
+        setLastBulkBanner({
+          type: 'SYNC_ALL',
+          title: 'ผลการปรับเวลาเครื่องสแกนแบบกลุ่ม',
+          totalDevices: res.totalDevices,
+          successCount: res.syncedCount,
+          failedCount: res.failedCount,
+          skippedCount: res.skippedInSyncCount + res.skippedDisabledCount,
+          details: (res.results || []).map((r) => ({
+            machineNo: r.machineNo,
+            deviceName: r.deviceName,
+            ok: r.outcome === 'SYNCED' || r.outcome === 'SKIPPED_IN_SYNC',
+            message: r.messageTh,
+          })),
+        });
+
+        if (res.failedCount > 0) {
+          toast.showError(
+            'ปรับเวลาเสร็จสิ้นบางส่วน',
+            `ปรับสำเร็จ ${res.syncedCount} เครื่อง · ไม่สำเร็จ ${res.failedCount} เครื่อง`
+          );
+        } else {
+          toast.showSuccess(
+            'ปรับเวลาเครื่องสแกนสำเร็จ',
+            `ปรับเวลาและอ่านค่ายืนยันสำเร็จ ${res.syncedCount} เครื่อง`
+          );
+        }
+      }
+    } catch (err) {
+      const msg =
+        err instanceof ApiClientError ? err.message : 'ไม่สามารถปรับเวลาเครื่องสแกนได้';
+      setSyncModalError(msg);
+      await loadOverview(false);
+      toast.showError('ปรับเวลาเครื่องสแกนไม่สำเร็จ', msg);
+    } finally {
+      setSyncingOperation(false);
+    }
+  }
+
+  return (
+    <div className="divide-y divide-[#E8E4EF]">
+      {/* =====================================================================
+          1. ส่วนบน: สถานะเวลาของ Server อ้างอิง (Server Time Trust Banner)
+         ===================================================================== */}
+      <div className="p-5 sm:p-6 space-y-4 bg-[#FAF9FC]">
+        <SectionHeader
+          kicker="เวลาอ้างอิงมาตรฐาน (Server Reference Clock)"
+          title="ตรวจสอบและปรับเวลาเครื่องสแกนลายนิ้วมือ"
+          subtitle="เปรียบเทียบและตั้งเวลาเครื่องสแกนให้ตรงกับเวลา Server ของโรงพยาบาลผ่านโปรแกรม ScannerTimeCli.exe (Read → Compare → Set → Verify)"
+          actions={
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={anyOperationBusy}
+                onClick={handleCheckAllDevices}
+                className="ent-btn-secondary"
+              >
+                <RefreshCw className={`w-4 h-4 ${checkingAll ? 'animate-spin' : ''}`} />
+                <span>
+                  {checkingAll ? 'กำลังตรวจสอบทุกเครื่อง...' : 'ตรวจสอบเวลาทุกเครื่อง'}
+                </span>
+              </button>
+
+              {isAdmin && (
+                <button
+                  type="button"
+                  disabled={
+                    anyOperationBusy ||
+                    !serverTrusted ||
+                    strictlyDriftedDevices.length === 0
+                  }
+                  onClick={handleOpenBulkSyncConfirm}
+                  className="ent-btn-primary"
+                  title={
+                    !serverTrusted
+                      ? 'ไม่สามารถปรับเวลาได้เนื่องจากสถานะเวลาของ Server ยังไม่น่าเชื่อถือ'
+                      : strictlyDriftedDevices.length === 0
+                        ? 'กรุณาตรวจสอบเวลาเครื่องสแกนก่อน หรือทุกเครื่องมีเวลาตรงกับ Server แล้ว'
+                        : `ปรับเวลาเครื่องสแกนที่คลาดเคลื่อน (${strictlyDriftedDevices.length} เครื่อง)`
+                  }
+                >
+                  <Wrench className="w-4 h-4" />
+                  <span>
+                    ปรับเวลาทุกเครื่องที่คลาดเคลื่อน
+                    {strictlyDriftedDevices.length > 0
+                      ? ` (${strictlyDriftedDevices.length})`
+                      : ''}
+                  </span>
+                </button>
+              )}
+            </div>
+          }
+        />
+
+        {/* Server Time Trust Info Card */}
+        <div className="p-4 rounded-xl bg-white border border-[#E8E4EF] grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+          <div className="space-y-1">
+            <div className="text-[12px] font-semibold text-[#777287]">
+              เวลาปัจจุบันของ Server
+            </div>
+            <div className="font-mono text-[16px] font-bold text-[#292638] tabular-nums">
+              {serverTimeStatus?.serverTimeBkk || '-'}
+            </div>
+            <div className="text-[12px] text-[#4E3978] font-medium">
+              เขตเวลา: {serverTimeStatus?.timezone || 'Asia/Bangkok (UTC+07:00)'}
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <div className="text-[12px] font-semibold text-[#777287]">
+              สถานะ Windows Time Sync (w32time)
+            </div>
+            <div className="flex items-center gap-2">
+              {serverTrusted ? (
+                <StatusBadge
+                  tone="success"
+                  label="เวลาของ Server ปกติและพร้อมใช้อ้างอิง"
+                  compact
+                />
+              ) : (
+                <StatusBadge
+                  tone="danger"
+                  label="ระงับการปรับเวลา (Server Time Untrusted)"
+                  compact
+                />
+              )}
+            </div>
+            <div className="text-[12px] text-[#777287]">
+              แหล่งเวลา: <span className="font-mono text-[#292638]">{serverTimeStatus?.timeSource || '-'}</span>
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <div className="text-[12px] font-semibold text-[#777287]">
+              โปรแกรมจัดการเวลาแยกเฉพาะ
+            </div>
+            <div className="font-mono text-[13.5px] font-bold text-[#4E3978]">
+              ScannerTimeCli.exe (.NET 10 x86)
+            </div>
+            <div className="text-[12px] text-[#777287]">
+              เกณฑ์ยอมรับความต่าง: ±{overview?.toleranceSeconds ?? 5} วินาที
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <div className="text-[12px] font-semibold text-[#777287]">
+              ตรวจสอบสถานะล่าสุด
+            </div>
+            <div className="font-mono text-[13.5px] font-semibold text-[#292638] tabular-nums">
+              {serverTimeStatus?.checkedAtBkk
+                ? formatThaiDateTime(serverTimeStatus.checkedAtBkk)
+                : 'ยังไม่ได้ตรวจสอบ'}
+            </div>
+            <div className="text-[12px] text-[#777287]">
+              {isAdmin
+                ? 'สิทธิ์ของคุณ (ADMIN): ตรวจสอบและปรับเวลาได้'
+                : 'สิทธิ์ของคุณ (RESPONSIBLE_STAFF): ตรวจสอบเวลาอย่างเดียว'}
+            </div>
+          </div>
+        </div>
+
+        {/* Untrusted Server Time Warning Banner */}
+        {serverTimeStatus && !serverTimeStatus.trustedForScannerTimeSync && (
+          <div className="p-4 rounded-xl bg-[#FDF2F4] border border-[#C74455]/30 text-[#C74455] flex items-start gap-3">
+            <ShieldAlert className="w-5 h-5 shrink-0 mt-0.5" />
+            <div className="space-y-1 text-[13.5px]">
+              <div className="font-bold">
+                ระงับการปรับเวลาเครื่องสแกนชั่วคราว เนื่องจากสถานะเวลาของ Server ไม่ผ่านเกณฑ์ความปลอดภัย
+              </div>
+              <div>
+                {serverTimeStatus.warningMessageTh ||
+                  'กรุณาตรวจสอบบริการ Windows Time (w32time) และเขตเวลา Asia/Bangkok บนเครื่อง Server ก่อนปรับเวลาเครื่องสแกน (ยังสามารถกดอ่านเวลาเครื่องสแกนแบบ Read-Only ได้)'}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {error && (
+          <div className="p-4 rounded-xl bg-[#FDF2F4] border border-[#C74455]/30 text-[#C74455] flex items-center justify-between gap-3 text-[13.5px]">
+            <div className="flex items-center gap-2.5 font-medium">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>{error}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => loadOverview(true)}
+              className="text-[12.5px] font-semibold underline shrink-0 cursor-pointer"
+            >
+              ลองใหม่
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* =====================================================================
+          2. การ์ดสรุปสถานะเวลาเครื่องสแกน 5 การ์ด (5 Summary Cards)
+         ===================================================================== */}
+      <div className="p-5 sm:p-6 space-y-5">
+        <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-3.5">
+          <div className="p-4 rounded-xl border border-[#E8E4EF] bg-white space-y-1">
+            <div className="text-[12.5px] font-semibold text-[#777287] flex items-center justify-between">
+              <span>เครื่องสแกนทั้งหมด</span>
+              <Radio className="w-4 h-4 text-[#8066B5]" />
+            </div>
+            <div className="text-[22px] font-bold text-[#292638] font-mono tabular-nums">
+              {summary.totalDevices}
+              <span className="text-[13px] font-normal text-[#777287] ml-1.5">เครื่อง</span>
+            </div>
+            <div className="text-[12px] text-[#777287]">ในทะเบียน scanner_devices</div>
+          </div>
+
+          <div className="p-4 rounded-xl border border-[#198568]/25 bg-[#EEF8F4]/60 space-y-1">
+            <div className="text-[12.5px] font-semibold text-[#198568] flex items-center justify-between">
+              <span>เวลาใกล้เคียง Server</span>
+              <CheckCircle2 className="w-4 h-4 text-[#198568]" />
+            </div>
+            <div className="text-[22px] font-bold text-[#198568] font-mono tabular-nums">
+              {summary.inSyncCount}
+              <span className="text-[13px] font-normal text-[#198568]/80 ml-1.5">เครื่อง</span>
+            </div>
+            <div className="text-[12px] text-[#198568]/90">
+              คลาดเคลื่อนไม่เกิน ±{overview?.toleranceSeconds ?? 5} วินาที
+            </div>
+          </div>
+
+          <div className="p-4 rounded-xl border border-[#C67D15]/30 bg-[#FEF7EC]/70 space-y-1">
+            <div className="text-[12.5px] font-semibold text-[#C67D15] flex items-center justify-between">
+              <span>เวลาคลาดเคลื่อน</span>
+              <AlertTriangle className="w-4 h-4 text-[#C67D15]" />
+            </div>
+            <div className="text-[22px] font-bold text-[#C67D15] font-mono tabular-nums">
+              {summary.driftedCount}
+              <span className="text-[13px] font-normal text-[#C67D15]/80 ml-1.5">เครื่อง</span>
+            </div>
+            <div className="text-[12px] text-[#C67D15]/90">
+              คลาดเคลื่อนเกิน ±{overview?.toleranceSeconds ?? 5} วินาที
+            </div>
+          </div>
+
+          <div className="p-4 rounded-xl border border-[#C74455]/30 bg-[#FDF2F4]/60 space-y-1">
+            <div className="text-[12.5px] font-semibold text-[#C74455] flex items-center justify-between">
+              <span>เชื่อมต่อไม่ได้</span>
+              <XCircle className="w-4 h-4 text-[#C74455]" />
+            </div>
+            <div className="text-[22px] font-bold text-[#C74455] font-mono tabular-nums">
+              {summary.unreachableCount}
+              <span className="text-[13px] font-normal text-[#C74455]/80 ml-1.5">เครื่อง</span>
+            </div>
+            <div className="text-[12px] text-[#C74455]/90">ออฟไลน์หรือเครือข่ายขัดข้อง</div>
+          </div>
+
+          <div className="p-4 rounded-xl border border-[#E8E4EF] bg-[#FAF9FC] space-y-1 col-span-2 sm:col-span-1">
+            <div className="text-[12.5px] font-semibold text-[#777287] flex items-center justify-between">
+              <span>ยังไม่ได้ตรวจสอบ</span>
+              <HelpCircle className="w-4 h-4 text-[#777287]" />
+            </div>
+            <div className="text-[22px] font-bold text-[#292638] font-mono tabular-nums">
+              {summary.uncheckedCount}
+              <span className="text-[13px] font-normal text-[#777287] ml-1.5">เครื่อง</span>
+            </div>
+            <div className="text-[12px] text-[#777287]">กดปุ่มตรวจสอบเวลาเพื่ออ่านค่าจริง</div>
+          </div>
+        </div>
+
+        {/* Last Bulk Operation Result Banner */}
+        {lastBulkBanner && (
+          <div className="p-4 rounded-xl border border-[#D8D1E6] bg-[#FAF9FC] space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-[#4E3978]" />
+                <span className="font-bold text-[14px] text-[#292638]">
+                  {lastBulkBanner.title}
+                </span>
+              </div>
+              <div className="flex items-center gap-3 text-[12.5px] font-mono">
+                <span className="text-[#292638]">
+                  ทั้งหมด <strong>{lastBulkBanner.totalDevices}</strong> เครื่อง
+                </span>
+                <span className="text-[#198568]">
+                  สำเร็จ <strong>{lastBulkBanner.successCount}</strong>
+                </span>
+                {lastBulkBanner.skippedCount > 0 && (
+                  <span className="text-[#777287]">
+                    ข้าม <strong>{lastBulkBanner.skippedCount}</strong>
+                  </span>
+                )}
+                {lastBulkBanner.failedCount > 0 && (
+                  <span className="text-[#C74455]">
+                    ไม่สำเร็จ <strong>{lastBulkBanner.failedCount}</strong>
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setLastBulkBanner(null)}
+                  className="text-[#8066B5] hover:text-[#4E3978] font-sans font-semibold underline cursor-pointer ml-2"
+                >
+                  ซ่อนสรุปผล
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+              {lastBulkBanner.details.map((item) => (
+                <div
+                  key={item.machineNo}
+                  className={`p-3 rounded-lg border text-[12.5px] ${
+                    item.ok
+                      ? 'bg-white border-[#E8E4EF] text-[#292638]'
+                      : 'bg-[#FDF2F4] border-[#C74455]/30 text-[#C74455]'
+                  }`}
+                >
+                  <div className="font-bold">
+                    เครื่อง #{item.machineNo} · {item.deviceName}
+                  </div>
+                  <div className="mt-0.5 text-[12px] opacity-90">{item.message}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* ===================================================================
+            3. ตารางเครื่องสแกนและสถานะเวลา (Responsive Table + Mobile Cards)
+           =================================================================== */}
+        <div className="ent-table-wrapper">
+          {/* Mobile View */}
+          <div className="md:hidden divide-y divide-[#E8E4EF]">
+            {loading ? (
+              <div className="p-4">
+                <TableLoadingSkeleton rows={3} cols={2} />
+              </div>
+            ) : devices.length === 0 ? (
+              <div className="p-8 text-center text-[13.5px] text-[#777287]">
+                ยังไม่มีเครื่องสแกนในทะเบียน
+              </div>
+            ) : (
+              devices.map((d) => {
+                const badge = getTimeStatusBadgeProps(d.status);
+                const isCheckingThis = checkingDeviceId === d.deviceId;
+                return (
+                  <div key={d.deviceId} className="p-4 space-y-3 bg-white">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="font-bold text-[14.5px] text-[#292638]">
+                          เครื่อง #{d.machineNo} · {d.deviceName}
+                        </div>
+                        <div className="font-mono text-[12.5px] text-[#777287]">
+                          {d.ipAddress}:{d.devicePort} · {d.locationName}
+                        </div>
+                      </div>
+                      <StatusBadge tone={badge.tone} label={badge.label} compact />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 p-3 rounded-lg bg-[#FAF9FC] border border-[#E8E4EF] text-[12.5px]">
+                      <div>
+                        <div className="text-[#777287]">เวลาเครื่องสแกน</div>
+                        <div className="font-mono font-bold text-[#292638] tabular-nums">
+                          {d.scannerTimeBkk || '-'}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[#777287]">เวลา Server</div>
+                        <div className="font-mono font-semibold text-[#4E3978] tabular-nums">
+                          {d.serverTimeBkk || '-'}
+                        </div>
+                      </div>
+                      <div className="col-span-2 pt-1 border-t border-[#E8E4EF]">
+                        <span className="text-[#777287]">ความต่างของเวลา: </span>
+                        <span
+                          className={`font-mono font-bold ${
+                            d.status === 'HIGH_DRIFT' || d.status === 'UNREACHABLE'
+                              ? 'text-[#C74455]'
+                              : d.status === 'SLIGHT_DRIFT'
+                                ? 'text-[#C67D15]'
+                                : d.status === 'IN_SYNC'
+                                  ? 'text-[#198568]'
+                                  : 'text-[#777287]'
+                          }`}
+                        >
+                          {d.offsetDisplayTh}
+                        </span>
+                      </div>
+                    </div>
+
+                    {d.lastErrorMessageTh && (
+                      <div className="text-[12px] text-[#C74455] font-medium">
+                        สาเหตุ: {d.lastErrorMessageTh}
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <div className="text-[11.5px] text-[#777287]">
+                        ตรวจล่าสุด:{' '}
+                        {d.lastCheckedAtBkk ? formatThaiDateTime(d.lastCheckedAtBkk) : '-'}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={anyOperationBusy || !d.isEnabled}
+                          onClick={() => handleCheckSingleDevice(d)}
+                          className="ent-btn-secondary h-8 px-3 text-[12.5px]"
+                        >
+                          {isCheckingThis ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Clock className="w-3.5 h-3.5 text-[#8066B5]" />
+                          )}
+                          <span>ตรวจเวลา</span>
+                        </button>
+
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            disabled={anyOperationBusy || !d.isEnabled || !serverTrusted}
+                            onClick={() => handleOpenSingleSyncConfirm(d)}
+                            className="ent-btn-primary h-8 px-3 text-[12.5px]"
+                          >
+                            <Wrench className="w-3.5 h-3.5" />
+                            <span>ปรับเวลา</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          {/* Desktop Table View */}
+          <div className="hidden md:block overflow-x-auto">
+            <table className="ent-table">
+              <thead>
+                <tr>
+                  <th>เครื่อง</th>
+                  <th>ชื่อเครื่องสแกน · สถานที่</th>
+                  <th>IP Address / Port</th>
+                  <th>สถานะเครื่อง</th>
+                  <th>เวลาเครื่องสแกน</th>
+                  <th>เวลา Server</th>
+                  <th>ความต่างของเวลา</th>
+                  <th>สถานะเวลา</th>
+                  <th>ตรวจสอบ / ปรับเวลาล่าสุด</th>
+                  <th className="text-right">การดำเนินการ</th>
+                </tr>
+              </thead>
+              <tbody>
+                {loading ? (
+                  <tr>
+                    <td colSpan={10} className="p-4">
+                      <TableLoadingSkeleton rows={3} cols={6} />
+                    </td>
+                  </tr>
+                ) : devices.length === 0 ? (
+                  <TableEmptyState
+                    colSpan={10}
+                    title="ยังไม่มีเครื่องสแกนที่ลงทะเบียนในระบบ"
+                  />
+                ) : (
+                  devices.map((d) => {
+                    const badge = getTimeStatusBadgeProps(d.status);
+                    const isCheckingThis = checkingDeviceId === d.deviceId;
+                    return (
+                      <tr key={d.deviceId}>
+                        <td className="font-mono font-bold text-[#4E3978] whitespace-nowrap">
+                          #{d.machineNo}
+                        </td>
+                        <td>
+                          <div className="font-semibold text-[#292638]">{d.deviceName}</div>
+                          <div className="text-[12px] text-[#777287]">{d.locationName}</div>
+                        </td>
+                        <td className="font-mono text-[13px] text-[#292638] whitespace-nowrap tabular-nums">
+                          {d.ipAddress}:{d.devicePort}
+                        </td>
+                        <td className="whitespace-nowrap">
+                          <StatusBadge
+                            tone={d.isEnabled ? 'success' : 'neutral'}
+                            label={d.isEnabled ? 'เปิดใช้งาน' : 'ปิดชั่วคราว'}
+                            compact
+                          />
+                        </td>
+                        <td className="font-mono text-[13px] font-bold text-[#292638] whitespace-nowrap tabular-nums">
+                          {d.scannerTimeBkk || '-'}
+                        </td>
+                        <td className="font-mono text-[13px] text-[#4E3978] whitespace-nowrap tabular-nums">
+                          {d.serverTimeBkk || '-'}
+                        </td>
+                        <td className="whitespace-nowrap">
+                          <div
+                            className={`font-mono text-[13px] font-bold tabular-nums ${
+                              d.status === 'HIGH_DRIFT' || d.status === 'UNREACHABLE'
+                                ? 'text-[#C74455]'
+                                : d.status === 'SLIGHT_DRIFT'
+                                  ? 'text-[#C67D15]'
+                                  : d.status === 'IN_SYNC'
+                                    ? 'text-[#198568]'
+                                    : 'text-[#777287]'
+                            }`}
+                          >
+                            {d.offsetDisplayTh}
+                          </div>
+                          {typeof d.offsetSeconds === 'number' && d.offsetSeconds > 0 && (
+                            <div className="text-[11.5px] text-[#C67D15] font-medium">
+                              ปรับเวลาจะย้อนเวลาเครื่องกลับ
+                            </div>
+                          )}
+                        </td>
+                        <td className="whitespace-nowrap">
+                          <StatusBadge tone={badge.tone} label={badge.label} compact />
+                          {d.lastErrorMessageTh && (
+                            <div className="text-[11.5px] text-[#C74455] mt-1 max-w-[220px] truncate" title={d.lastErrorMessageTh}>
+                              {d.lastErrorMessageTh}
+                            </div>
+                          )}
+                        </td>
+                        <td className="text-[12px] text-[#777287] whitespace-nowrap">
+                          <div>
+                            ตรวจ:{' '}
+                            <span className="font-mono text-[#292638]">
+                              {d.lastCheckedAtBkk
+                                ? formatThaiDateTime(d.lastCheckedAtBkk)
+                                : '-'}
+                            </span>
+                          </div>
+                          <div>
+                            ปรับ:{' '}
+                            <span className="font-mono text-[#4E3978]">
+                              {d.lastSyncedAtBkk
+                                ? formatThaiDateTime(d.lastSyncedAtBkk)
+                                : '-'}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="text-right whitespace-nowrap">
+                          <div className="inline-flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              disabled={anyOperationBusy || !d.isEnabled}
+                              onClick={() => handleCheckSingleDevice(d)}
+                              className="ent-btn-secondary h-8 px-3 text-[12.5px]"
+                            >
+                              {isCheckingThis ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#8066B5]" />
+                              ) : (
+                                <Clock className="w-3.5 h-3.5 text-[#8066B5]" />
+                              )}
+                              <span>{isCheckingThis ? 'กำลังอ่าน...' : 'ตรวจเวลา'}</span>
+                            </button>
+
+                            {isAdmin && (
+                              <button
+                                type="button"
+                                disabled={anyOperationBusy || !d.isEnabled || !serverTrusted}
+                                onClick={() => handleOpenSingleSyncConfirm(d)}
+                                className="ent-btn-primary h-8 px-3 text-[12.5px]"
+                                title={
+                                  !serverTrusted
+                                    ? 'ระงับการปรับเวลาเนื่องจากเวลาของ Server ยังไม่น่าเชื่อถือ'
+                                    : `ปรับตั้งเวลาเครื่อง #${d.machineNo} ให้ตรงกับเวลา Server`
+                                }
+                              >
+                                <Wrench className="w-3.5 h-3.5" />
+                                <span>ปรับเวลา</span>
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      {/* =====================================================================
+          4. ประวัติการตรวจสอบและปรับเวลา (Operation History from audit_logs)
+         ===================================================================== */}
+      <div className="p-5 sm:p-6 space-y-4">
+        <SectionHeader
+          kicker="บันทึกความปลอดภัย (Audit Trail)"
+          title="ประวัติการตรวจสอบและปรับเวลาเครื่องสแกน"
+          subtitle="บันทึกทุกคำสั่งตรวจสอบและปรับตั้งเวลาลงตาราง audit_logs พร้อมเวลาเครื่องสแกนก่อนปรับ หลังปรับ และผลการยืนยัน"
+        />
+
+        <div className="ent-table-wrapper overflow-x-auto">
+          <table className="ent-table">
+            <thead>
+              <tr>
+                <th>วันและเวลา</th>
+                <th>ผู้ดำเนินการ</th>
+                <th>กิจกรรม</th>
+                <th>เครื่องเป้าหมาย</th>
+                <th>ผลลัพธ์</th>
+                <th>รายละเอียดเวลา (ก่อนปรับ → หลังปรับ)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {!overview?.history || overview.history.length === 0 ? (
+                <TableEmptyState
+                  colSpan={6}
+                  title="ยังไม่มีประวัติการตรวจสอบหรือปรับเวลาเครื่องสแกน"
+                />
+              ) : (
+                overview.history.map((h) => {
+                  const detail = h.detail || {};
+                  const beforeBkk =
+                    (detail.scannerTimeBeforeBkk as string) ||
+                    (detail.scannerTimeBkk as string) ||
+                    null;
+                  const afterBkk = (detail.scannerTimeAfterBkk as string) || null;
+                  const offsetSec =
+                    typeof detail.offsetAfterSeconds === 'number'
+                      ? detail.offsetAfterSeconds
+                      : typeof detail.offsetSeconds === 'number'
+                        ? detail.offsetSeconds
+                        : null;
+
+                  return (
+                    <tr key={h.id}>
+                      <td className="font-mono text-[12.5px] text-[#292638] whitespace-nowrap tabular-nums">
+                        {formatThaiDateTime(h.createdAt)}
+                      </td>
+                      <td className="whitespace-nowrap">
+                        <span className="font-semibold text-[#292638]">
+                          {h.actorUsername}
+                        </span>
+                        <span className="text-[11.5px] text-[#777287] ml-1.5">
+                          ({h.actorRole})
+                        </span>
+                      </td>
+                      <td className="font-medium text-[#292638]">
+                        {getAuditActionLabelTh(h.action)}
+                      </td>
+                      <td className="font-mono text-[12.5px] text-[#4E3978] whitespace-nowrap">
+                        {h.targetId === 'ALL' ? 'ทุกเครื่อง' : `เครื่อง #${h.targetId}`}
+                      </td>
+                      <td className="whitespace-nowrap">
+                        <StatusBadge
+                          tone={
+                            h.result === 'SUCCESS'
+                              ? 'success'
+                              : h.result === 'PARTIAL_SUCCESS'
+                                ? 'warning'
+                                : 'danger'
+                          }
+                          label={
+                            h.result === 'SUCCESS'
+                              ? 'สำเร็จ'
+                              : h.result === 'PARTIAL_SUCCESS'
+                                ? 'สำเร็จบางส่วน'
+                                : h.result === 'DENIED'
+                                  ? 'ถูกปฏิเสธสิทธิ์'
+                                  : 'ไม่สำเร็จ'
+                          }
+                          compact
+                        />
+                      </td>
+                      <td className="text-[12.5px] text-[#777287]">
+                        {afterBkk ? (
+                          <span className="font-mono text-[#292638]">
+                            {beforeBkk || '-'} →{' '}
+                            <strong className="text-[#198568]">{afterBkk}</strong>
+                            {offsetSec !== null ? ` (ต่าง ${offsetSec} วินาที)` : ''}
+                          </span>
+                        ) : beforeBkk ? (
+                          <span className="font-mono text-[#292638]">
+                            เวลาเครื่อง: {beforeBkk}
+                            {offsetSec !== null ? ` (ต่าง ${offsetSec} วินาที)` : ''}
+                          </span>
+                        ) : h.errorCode ? (
+                          <span className="text-[#C74455] font-medium">
+                            {h.errorCode}
+                          </span>
+                        ) : (
+                          <span>
+                            {typeof detail.checkedCount === 'number'
+                              ? `ตรวจสำเร็จ ${detail.checkedCount}/${detail.totalDevices} เครื่อง`
+                              : typeof detail.syncedCount === 'number'
+                                ? `ปรับเวลาสำเร็จ ${detail.syncedCount}/${detail.totalDevices} เครื่อง`
+                                : 'บันทึกเรียบร้อย'}
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* =====================================================================
+          5. Confirmation Modal ก่อนปรับเวลาเครื่องสแกน (Single & Bulk)
+         ===================================================================== */}
+      <SharedModal
+        open={Boolean(syncConfirmModal)}
+        onClose={() => {
+          if (!syncingOperation) setSyncConfirmModal(null);
+        }}
+        title={
+          syncConfirmModal?.mode === 'SINGLE'
+            ? `ยืนยันการปรับตั้งเวลาเครื่องสแกน #${syncConfirmModal.targetDevices[0]?.machineNo}`
+            : `ยืนยันการปรับตั้งเวลาเครื่องสแกนที่คลาดเคลื่อน (${syncConfirmModal?.targetDevices.length || 0} เครื่อง)`
+        }
+        subtitle="ระบบจะอ่านเวลาปัจจุบันของเครื่อง ตั้งเวลาใหม่ตามเวลา Server (Asia/Bangkok) และอ่านค่ากลับเพื่อยืนยันผลทันที"
+        maxWidthClass="max-w-xl"
+        footer={
+          <div className="flex items-center justify-end gap-2.5 w-full">
+            <button
+              type="button"
+              disabled={syncingOperation}
+              onClick={() => setSyncConfirmModal(null)}
+              className="ent-btn-secondary"
+            >
+              ยกเลิก
+            </button>
+            <button
+              type="button"
+              disabled={
+                syncingOperation ||
+                (modalRequiresBackwardWarning && !backwardAcknowledged)
+              }
+              onClick={handleExecuteConfirmedSync}
+              className="ent-btn-primary"
+            >
+              {syncingOperation ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>กำลังตั้งเวลาและอ่านค่ายืนยัน...</span>
+                </>
+              ) : (
+                <>
+                  <Wrench className="w-4 h-4" />
+                  <span>ยืนยันการปรับตั้งเวลาเครื่องสแกน</span>
+                </>
+              )}
+            </button>
+          </div>
+        }
+      >
+        {syncConfirmModal && (
+          <div className="space-y-4">
+            <div className="p-3.5 rounded-xl bg-[#FAF9FC] border border-[#E8E4EF] space-y-2 text-[13px]">
+              <div className="flex items-center justify-between">
+                <span className="text-[#777287]">เวลาอ้างอิงของ Server (Asia/Bangkok):</span>
+                <span className="font-mono font-bold text-[#4E3978]">
+                  {serverTimeStatus?.serverTimeBkk || '-'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-[#777287]">เกณฑ์ตรวจสอบหลังตั้งเวลา (Read-back Verify):</span>
+                <span className="font-mono font-semibold text-[#198568]">
+                  ไม่เกิน ±{overview?.toleranceSeconds ?? 5} วินาที
+                </span>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <div className="text-[13px] font-bold text-[#292638]">
+                เครื่องสแกนเป้าหมาย ({syncConfirmModal.targetDevices.length} เครื่อง):
+              </div>
+              <div className="max-h-56 overflow-y-auto divide-y divide-[#E8E4EF] border border-[#E8E4EF] rounded-xl bg-white">
+                {syncConfirmModal.targetDevices.map((d) => (
+                  <div key={d.deviceId} className="p-3 text-[12.5px] space-y-1">
+                    <div className="flex items-center justify-between font-bold text-[#292638]">
+                      <span>
+                        เครื่อง #{d.machineNo} · {d.deviceName}
+                      </span>
+                      <span className="font-mono text-[#777287]">
+                        {d.ipAddress}:{d.devicePort}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                      <span className="text-[#777287]">
+                        เวลาเครื่องปัจจุบัน:{' '}
+                        <strong className="font-mono text-[#292638]">
+                          {d.scannerTimeBkk || 'ยังไม่ได้อ่านค่า'}
+                        </strong>
+                      </span>
+                      <span
+                        className={`font-mono font-semibold ${
+                          typeof d.offsetSeconds === 'number' && d.offsetSeconds > 0
+                            ? 'text-[#C67D15]'
+                            : 'text-[#C74455]'
+                        }`}
+                      >
+                        {d.offsetDisplayTh}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {modalRequiresBackwardWarning && (
+              <div className="p-4 rounded-xl bg-[#FEF7EC] border border-[#C67D15]/40 space-y-3">
+                <div className="flex items-start gap-2.5 text-[#9A5B06] text-[13px]">
+                  <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5 text-[#C67D15]" />
+                  <div className="space-y-1">
+                    <div className="font-bold">
+                      คำเตือนสำคัญ: พบเครื่องสแกนที่เวลาเดินเร็วกว่า Server (การปรับเวลาจะย้อนเวลาเครื่องสแกนกลับ)
+                    </div>
+                    <div>
+                      การปรับเวลาเครื่องสแกนย้อนหลังจะมีผลเฉพาะเหตุการณ์สแกนใหม่ที่จะเกิดขึ้นหลังจากนี้เท่านั้น ข้อมูลสแกนเดิมในตาราง{' '}
+                      <code className="font-mono font-bold">raw_scans</code>{' '}
+                      จะไม่ถูกแก้ไข แต่การสแกนที่เกิดขึ้นทันทีหลังย้อนเวลาจะมี Timestamp ตามเวลาที่ปรับใหม่
+                    </div>
+                  </div>
+                </div>
+
+                <label className="flex items-start gap-2.5 pt-2 border-t border-[#C67D15]/25 cursor-pointer select-none text-[13px] font-semibold text-[#292638]">
+                  <input
+                    type="checkbox"
+                    checked={backwardAcknowledged}
+                    onChange={(e) => setBackwardAcknowledged(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 accent-[#8066B5]"
+                  />
+                  <span>
+                    ข้าพเจ้ารับทราบว่าการปรับครั้งนี้จะย้อนเวลาเครื่องสแกนที่เดินเร็วกว่า Server กลับมาให้ตรงกับเวลา Server มาตรฐาน
+                  </span>
+                </label>
+              </div>
+            )}
+
+            <div className="p-3 rounded-lg bg-[#EEF8F4] border border-[#198568]/25 text-[12.5px] text-[#198568] flex items-start gap-2">
+              <Info className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>
+                การปรับเวลาเครื่องสแกนจะไม่แก้ไขหรือลบข้อมูลสแกนต้นฉบับ (raw_scans) และไม่คำนวณสรุปเวลาทำงานย้อนหลัง
+              </span>
+            </div>
+
+            {syncModalError && (
+              <div className="p-3 rounded-lg bg-[#FDF2F4] border border-[#C74455]/30 text-[12.5px] text-[#C74455] font-medium">
+                {syncModalError}
+              </div>
+            )}
+          </div>
+        )}
+      </SharedModal>
+    </div>
+  );
+}

@@ -62,6 +62,19 @@ import {
   type ScannerMachineStatusReport,
 } from './exeRunner.ts';
 import { verifyActorReauthentication } from '../auth/reauth.ts';
+import {
+  ScannerTimeError,
+  acquireScannerDeviceLock,
+  releaseScannerDeviceLock,
+  hasAnyActiveScannerTimeOperation,
+  assertNoClientConnectionOverride,
+  inspectServerTimeTrustReadOnly,
+  getScannerTimeManagementOverview,
+  checkSingleScannerTime,
+  checkAllScannersTime,
+  syncSingleScannerTime,
+  syncAllScannersTime,
+} from './timeService.ts';
 
 // Test Double hook strictly for automated integration tests (never active in production)
 let testDoubleScannerOutput: string | Error | null = null;
@@ -72,7 +85,7 @@ export function setScannerExeTestDouble(output: string | Error | null): void {
 }
 
 export function isScannerSyncLocked(): boolean {
-  return scannerSyncMutexLocked;
+  return scannerSyncMutexLocked || hasAnyActiveScannerTimeOperation();
 }
 
 export function setScannerSyncLockForTests(locked: boolean): void {
@@ -492,17 +505,33 @@ export async function executeScannerReaderSync(options: {
     referenceDate: options.referenceDate,
   });
 
-  if (scannerSyncMutexLocked) {
+  if (scannerSyncMutexLocked || hasAnyActiveScannerTimeOperation()) {
     const conflictErr = new ScannerExeError(
       'SYNC_ALREADY_RUNNING',
-      'SYNC_ALREADY_RUNNING: ระบบกำลังดึงข้อมูลจากเครื่องสแกนอยู่ในขณะนี้ กรุณารอให้รอบปัจจุบันเสร็จสิ้นก่อน',
+      'SYNC_ALREADY_RUNNING: ระบบกำลังดึงข้อมูลหรือตรวจสอบ/ปรับเวลาเครื่องสแกนอยู่ในขณะนี้ กรุณารอให้รอบปัจจุบันเสร็จสิ้นก่อน',
       409
     );
     throw conflictErr;
   }
 
-  scannerSyncMutexLocked = true;
   const machineNo = options.machineNo ?? null;
+  const deviceLockKey: number | 'ALL' = machineNo ?? 'ALL';
+  try {
+    acquireScannerDeviceLock({
+      machineNo: deviceLockKey,
+      operation: 'SCAN_SYNC',
+      actorUsername: options.actorUsername,
+      requestId: options.requestId || 'scanner-sync',
+    });
+  } catch {
+    throw new ScannerExeError(
+      'SYNC_ALREADY_RUNNING',
+      'SYNC_ALREADY_RUNNING: ระบบกำลังดึงข้อมูลหรือตรวจสอบ/ปรับเวลาเครื่องสแกนอยู่ในขณะนี้ กรุณารอให้รอบปัจจุบันเสร็จสิ้นก่อน',
+      409
+    );
+  }
+
+  scannerSyncMutexLocked = true;
   const syncStartedAt = Date.now();
   let lastExitCode: number | null = null;
   let lastSignal: string | null = null;
@@ -755,6 +784,7 @@ export async function executeScannerReaderSync(options: {
     throw err;
   } finally {
     scannerSyncMutexLocked = false;
+    releaseScannerDeviceLock(deviceLockKey, 'SCAN_SYNC');
   }
 }
 
@@ -1373,11 +1403,11 @@ scannersRouter.post(
       }
     }
 
-    if (scannerSyncMutexLocked) {
+    if (scannerSyncMutexLocked || hasAnyActiveScannerTimeOperation()) {
       res.status(409).json({
         error: 'SYNC_ALREADY_RUNNING',
         message:
-          'SYNC_ALREADY_RUNNING: ระบบกำลังดึงข้อมูลจากเครื่องสแกนอยู่ในขณะนี้ กรุณารอให้รอบปัจจุบันเสร็จสิ้นก่อน',
+          'SYNC_ALREADY_RUNNING: ระบบกำลังดึงข้อมูลหรือตรวจสอบ/ปรับเวลาเครื่องสแกนอยู่ในขณะนี้ กรุณารอให้รอบปัจจุบันเสร็จสิ้นก่อน',
         failClosed: true,
         requestId: req.requestId,
       });
@@ -1814,3 +1844,253 @@ scannersRouter.get(
     }
   }
 );
+
+// ============================================================================
+// HOTFIX #24: SCANNER TIME MANAGEMENT REST API (Modules 04-08)
+// ============================================================================
+
+function handleScannerTimeRouteError(err: unknown, req: Request, res: Response, next: NextFunction): void {
+  if (err instanceof ScannerTimeError) {
+    res.status(err.statusCode).json({
+      error: err.code,
+      message: err.message,
+      detail: err.detail ?? undefined,
+      failClosed: true,
+      requestId: req.requestId,
+    });
+    return;
+  }
+  next(err);
+}
+
+async function requireAdminForScannerTimeSync(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  if (!req.user) {
+    res.status(401).json({
+      error: 'UNAUTHORIZED',
+      message: 'กรุณาเข้าสู่ระบบก่อนดำเนินการ',
+      requestId: req.requestId,
+    });
+    return;
+  }
+  if (req.user.role !== 'ADMIN') {
+    const targetId = req.params.id ? String(req.params.id) : 'ALL';
+    await writeAuditLog({
+      requestId: req.requestId,
+      actorUsername: req.user.username,
+      actorRole: req.user.role,
+      ipAddress: req.ip || '127.0.0.1',
+      action: 'SCANNER_TIME_SYNC_DENIED',
+      targetType: 'SCANNER_DEVICE_TIME',
+      targetId,
+      result: 'DENIED',
+      errorCode: 'FORBIDDEN_ROLE',
+      detail: {
+        requiredRole: 'ADMIN',
+        actualRole: req.user.role,
+        message: 'เฉพาะผู้ดูแลระบบ (ADMIN) เท่านั้นที่มีสิทธิ์ปรับตั้งเวลาเครื่องสแกน',
+      },
+    });
+    res.status(403).json({
+      error: 'FORBIDDEN_ROLE',
+      message: 'เฉพาะผู้ดูแลระบบ (ADMIN) เท่านั้นที่มีสิทธิ์ปรับตั้งเวลาเครื่องสแกน',
+      requestId: req.requestId,
+    });
+    return;
+  }
+  next();
+}
+
+scannersRouter.get(
+  '/scanners/time/server-status',
+  requireAuth,
+  requireRoles('ADMIN', 'RESPONSIBLE_STAFF'),
+  async (req, res, next) => {
+    try {
+      const serverTimeStatus = await inspectServerTimeTrustReadOnly();
+      res.json({
+        serverTimeStatus,
+        requestId: req.requestId,
+      });
+    } catch (err) {
+      handleScannerTimeRouteError(err, req, res, next);
+    }
+  }
+);
+
+scannersRouter.get(
+  '/scanners/time/status',
+  requireAuth,
+  requireRoles('ADMIN', 'RESPONSIBLE_STAFF'),
+  async (req, res, next) => {
+    try {
+      const overview = await getScannerTimeManagementOverview();
+      res.json({
+        ...overview,
+        requestId: req.requestId,
+      });
+    } catch (err) {
+      handleScannerTimeRouteError(err, req, res, next);
+    }
+  }
+);
+
+scannersRouter.post(
+  '/scanners/time/check-all',
+  requireAuth,
+  requireRoles('ADMIN', 'RESPONSIBLE_STAFF'),
+  async (req, res, next) => {
+    try {
+      assertNoClientConnectionOverride(req.body);
+      if (scannerSyncMutexLocked) {
+        res.status(409).json({
+          error: 'SCANNER_DEVICE_BUSY',
+          message:
+            'SCANNER_DEVICE_BUSY: ระบบกำลังดึงข้อมูลสแกนอยู่ในขณะนี้ กรุณารอให้รอบดึงข้อมูลเสร็จสิ้นก่อนตรวจสอบเวลา',
+          failClosed: true,
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const result = await checkAllScannersTime({
+        actorUsername: req.user!.username,
+        actorRole: req.user!.role,
+        requestId: req.requestId,
+        ipAddress: req.ip || '127.0.0.1',
+      });
+
+      res.json({
+        ...result,
+        requestId: req.requestId,
+      });
+    } catch (err) {
+      handleScannerTimeRouteError(err, req, res, next);
+    }
+  }
+);
+
+scannersRouter.post(
+  '/scanners/:id/time/check',
+  requireAuth,
+  requireRoles('ADMIN', 'RESPONSIBLE_STAFF'),
+  async (req, res, next) => {
+    try {
+      assertNoClientConnectionOverride(req.body);
+      if (scannerSyncMutexLocked) {
+        res.status(409).json({
+          error: 'SCANNER_DEVICE_BUSY',
+          message:
+            'SCANNER_DEVICE_BUSY: ระบบกำลังดึงข้อมูลสแกนอยู่ในขณะนี้ กรุณารอให้รอบดึงข้อมูลเสร็จสิ้นก่อนตรวจสอบเวลา',
+          failClosed: true,
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const deviceId = Number(req.params.id);
+      const result = await checkSingleScannerTime({
+        deviceId,
+        actorUsername: req.user!.username,
+        actorRole: req.user!.role,
+        requestId: req.requestId,
+        ipAddress: req.ip || '127.0.0.1',
+      });
+
+      res.json({
+        ...result,
+        requestId: req.requestId,
+      });
+    } catch (err) {
+      handleScannerTimeRouteError(err, req, res, next);
+    }
+  }
+);
+
+scannersRouter.post(
+  '/scanners/time/sync-all',
+  requireAuth,
+  requireAdminForScannerTimeSync,
+  async (req, res, next) => {
+    try {
+      assertNoClientConnectionOverride(req.body);
+      if (scannerSyncMutexLocked) {
+        res.status(409).json({
+          error: 'SCANNER_DEVICE_BUSY',
+          message:
+            'SCANNER_DEVICE_BUSY: ระบบกำลังดึงข้อมูลสแกนอยู่ในขณะนี้ กรุณารอให้รอบดึงข้อมูลเสร็จสิ้นก่อนปรับเวลา',
+          failClosed: true,
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const acknowledgeBackwardAdjustment = Boolean(req.body?.acknowledgeBackwardAdjustment);
+      const onlyDrifted =
+        req.body?.onlyDrifted === undefined ? true : Boolean(req.body.onlyDrifted);
+      const deviceIds = Array.isArray(req.body?.deviceIds)
+        ? req.body.deviceIds.map((v: unknown) => Number(v)).filter((v: number) => Number.isInteger(v) && v > 0)
+        : undefined;
+
+      const result = await syncAllScannersTime({
+        actorUsername: req.user!.username,
+        actorRole: req.user!.role,
+        requestId: req.requestId,
+        ipAddress: req.ip || '127.0.0.1',
+        acknowledgeBackwardAdjustment,
+        onlyDrifted,
+        deviceIds,
+      });
+
+      res.json({
+        ...result,
+        requestId: req.requestId,
+      });
+    } catch (err) {
+      handleScannerTimeRouteError(err, req, res, next);
+    }
+  }
+);
+
+scannersRouter.post(
+  '/scanners/:id/time/sync',
+  requireAuth,
+  requireAdminForScannerTimeSync,
+  async (req, res, next) => {
+    try {
+      assertNoClientConnectionOverride(req.body);
+      if (scannerSyncMutexLocked) {
+        res.status(409).json({
+          error: 'SCANNER_DEVICE_BUSY',
+          message:
+            'SCANNER_DEVICE_BUSY: ระบบกำลังดึงข้อมูลสแกนอยู่ในขณะนี้ กรุณารอให้รอบดึงข้อมูลเสร็จสิ้นก่อนปรับเวลา',
+          failClosed: true,
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const deviceId = Number(req.params.id);
+      const acknowledgeBackwardAdjustment = Boolean(req.body?.acknowledgeBackwardAdjustment);
+      const result = await syncSingleScannerTime({
+        deviceId,
+        actorUsername: req.user!.username,
+        actorRole: req.user!.role,
+        requestId: req.requestId,
+        ipAddress: req.ip || '127.0.0.1',
+        acknowledgeBackwardAdjustment,
+      });
+
+      res.json({
+        ...result,
+        requestId: req.requestId,
+      });
+    } catch (err) {
+      handleScannerTimeRouteError(err, req, res, next);
+    }
+  }
+);
+

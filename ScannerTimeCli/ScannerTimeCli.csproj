@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <PlatformTarget>x86</PlatformTarget>
+    <RuntimeIdentifier>win-x86</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <AssemblyName>ScannerTimeCli</AssemblyName>
+    <RootNamespace>SamAtt.ScannerTimeCli</RootNamespace>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Version>1.0.0</Version>
+    <FileVersion>1.0.0.0</FileVersion>
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <Company>Samchuk Hospital</Company>
+    <Product>Sam_Att V2 Standalone - ScannerTimeCli</Product>
+    <Description>Dedicated 32-bit (.NET 10 x86) Biometric Scanner Clock Inspection and Synchronization CLI using FK623Attend.dll</Description>
+  </PropertyGroup>
+
+</Project>

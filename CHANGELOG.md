@@ -2,6 +2,28 @@
 
 ---
 
+## [v2.1.16 — HOTFIX #24 FINAL — SCANNER TIME MANAGEMENT — ALL-IN-ONE EDITION (SAM-DEV V1.3 FINAL EDITION)] — 2026-12-04
+
+ฐาน Release ต่อเนื่องจาก HOTFIX #23 FINAL เพื่อเพิ่มระบบตรวจสอบและปรับตั้งเวลาเครื่องสแกนลายนิ้วมือให้ตรงกับเวลา Server ของโรงพยาบาล (`Read Time → Compare Time → Set Time → Verify Time`) โดยใช้โปรแกรมแยกเฉพาะ **`ScannerTimeCli.exe`** ตามมาตรฐาน **SAM-DEV V1.3 FINAL EDITION**:
+
+1. **Modules 01–03 — `ScannerTimeCli.exe` (`.NET 10 win-x86`, 32-bit Native SDK Integration) (`ScannerTimeCli/ScannerTimeCli.csproj`, `ScannerTimeCli/Program.cs`, `ScannerReader/ScannerTimeCli.*`):**
+   - สร้างโปรแกรม Console C# `.NET 10` (`net10.0`, `win-x86`, PE Machine Type `0x014c`) แยกจาก `ScannerSyncCli.exe` เดิมอย่างชัดเจน โดยไม่แก้ไขไฟล์ `ScannerReader/ScannerSyncCli.exe` เดิม (`SHA-256: 40b7d07642d907328b3c02e054599f7a13a6b58a85df9e2b8fb3ea48a0181db2`)
+   - เชื่อมต่อผ่าน `FK623Attend.dll` (`FK_ConnectNet`, `FK_GetDeviceTime`, `FK_GetDeviceTime_1`, `FK_SetDeviceTime`, `FK_SetDeviceTime_1`, `FK_EnableDevice`, `FK_GetLastError`, `FK_DisConnect`) พร้อมเรียก `FK_DisConnect` ใน `finally` เสมอ
+   - รองรับโหมด `GetTime` (อ่านเวลาและเปรียบเทียบความต่าง `offsetSeconds = Scanner Time - Server Time`) และ `SyncTime` (อ่านเวลาก่อนปรับ -> ดึงเวลา Server ล่าสุด `Asia/Bangkok` -> ตั้งเวลาเครื่องสแกน -> อ่านค่ากลับมายืนยันภายในเกณฑ์ `±5 วินาที` หากเกินหรืออ่านกลับไม่ได้จะคืน `VERIFICATION_FAILED` exit code `6`) และปฏิเสธการส่งรหัสผ่านทาง CLI (`CLI_PASSWORD_ARGUMENT_FORBIDDEN`)
+2. **Module 04 — Read-Only Server Time Trust Inspection (`backend/src/modules/scanners/timeService.ts`):**
+   - ตรวจสอบสถานะ `Windows Time Service` (`w32time`), `w32tm /query /status`, Time Source และเขตเวลา `Asia/Bangkok` แบบ Read-Only
+   - บล็อกการปรับเวลาเครื่องสแกน (`409 SERVER_TIME_UNTRUSTED`) หากเวลา Server ไม่ผ่านเกณฑ์ความน่าเชื่อถือ แต่ยังอนุญาตให้กดตรวจสอบเวลา (`GetTime`) แบบ Read-Only พร้อมแสดงคำเตือน
+3. **Modules 05–08 — Backend Integration, Shared Device Lock, RBAC, Audit & Data Protection (`timeService.ts`, `scanners/routes.ts`):**
+   - ใช้ Device-Level Concurrency Lock ร่วมกันระหว่าง `ScannerSyncCli.exe` (ดึงข้อมูลสแกน) และ `ScannerTimeCli.exe` (`GetTime`/`SyncTime`) พร้อมรอโปรเซสลูกจบจริงเมื่อเกิด Timeout ก่อนปลดล็อก
+   - ดึง IP/Port จากตาราง `scanner_devices` บน Server เท่านั้น และปฏิเสธการส่ง IP/Port/Executable Path จากฝั่ง Client (`400 CLIENT_PARAMETER_OVERRIDE_FORBIDDEN`)
+   - บังคับสิทธิ์ `ADMIN` เท่านั้นสำหรับ `SyncTime` (หาก `RESPONSIBLE_STAFF` หรือ `GENERAL_USER` พยายามเรียกจะคืน `403` และบันทึก `SCANNER_TIME_SYNC_DENIED` ลง `audit_logs`)
+   - แจ้งเตือนและบังคับยืนยัน (`acknowledgeBackwardAdjustment: true`) เมื่อการปรับเวลาจะย้อนเวลาเครื่องสแกนกลับ (`offsetSeconds > 0`) และคุ้มครองข้อมูล `raw_scans` 100% (ไม่มีการแก้ไข/ลบข้อมูลเดิม และไม่มีการเพิ่มตารางหรือ Migration ใหม่)
+4. **B3 & B5 — Scanner Time Management UI & 42 Automated Tests (`ScannerTimeManagementPanel.tsx`, `RawScansView.tsx`, `scanner-time-management-hf24.test.ts`):**
+   - เพิ่มแท็บ **ตรวจสอบและปรับเวลาเครื่องสแกน** ภายใต้เมนูเดิม **เครื่องสแกนและซิงก์อัตโนมัติ** (ไม่เพิ่มเมนูใหม่ใน Sidebar) พร้อมแถบสถานะเวลา Server, การ์ดสรุป 5 การ์ด, ตารางเครื่องสแกน Responsive, หน้าต่างยืนยันพร้อมคำเตือนย้อนเวลา และตารางประวัติจาก `audit_logs`
+   - เพิ่มชุดทดสอบ `backend/tests/scanner-time-management-hf24.test.ts` ครอบคลุมครบทั้ง 42 กรณีทดสอบ (`HF24-01 .. HF24-42`)
+
+---
+
 ## [v2.1.15 — HOTFIX #23 FINAL — SECURE WEB UPDATE & ROLLBACK (SAM-DEV V1.3 FINAL EDITION)] — 2026-12-04
 
 ฐาน Release ต่อเนื่องจาก HOTFIX #22.1 FINAL (`3d02a1494dab99f65d7191e0f68577ce92f0dedf`, CI Run #75) เพื่อพัฒนาระบบ Update Center ให้รองรับ **Secure Web Update & Secure Web Rollback** ครบวงจรตามมาตรฐาน **SAM-DEV V1.3 FINAL EDITION** โดยไม่กระทบ Business Rules เดิม:

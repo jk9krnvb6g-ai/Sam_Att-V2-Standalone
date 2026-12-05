@@ -730,11 +730,12 @@ test('Phase 2 Production Readiness & Hotfix Verification Suite (FIX 01 - FIX 08)
     );
   });
 
-  await t.test('11. FINAL SAFETY PATCH FIX 05: ScannerReader Binary PE Header Architecture (x86 32-bit) & COM Export Verification', () => {
+  await t.test('11. FINAL SAFETY PATCH FIX 05 & HOTFIX #24: ScannerReader Binary PE Header Architecture (x86 32-bit), ScannerTimeCli.exe & ScannerSyncCli.exe SHA-256 Verification', () => {
     const scannerDir = path.resolve(process.cwd(), 'ScannerReader');
     const expectedBinaries = [
       'ScannerSyncCli.exe',
       'ScannerSyncCli.dll',
+      'ScannerTimeCli.exe',
       'FK623Attend.dll',
       'FKAttend.dll',
       'FKPwdEncDec.dll',
@@ -767,6 +768,13 @@ test('Phase 2 Production Readiness & Hotfix Verification Suite (FIX 01 - FIX 08)
       depsJson.runtimeTarget?.name,
       '.NETCoreApp,Version=v10.0/win-x86',
       'ScannerSyncCli.deps.json must target .NETCoreApp,Version=v10.0/win-x86'
+    );
+
+    const timeDepsJson = JSON.parse(fs.readFileSync(path.join(scannerDir, 'ScannerTimeCli.deps.json'), 'utf8'));
+    assert.equal(
+      timeDepsJson.runtimeTarget?.name,
+      '.NETCoreApp,Version=v10.0/win-x86',
+      'ScannerTimeCli.deps.json must target .NETCoreApp,Version=v10.0/win-x86'
     );
   });
 });

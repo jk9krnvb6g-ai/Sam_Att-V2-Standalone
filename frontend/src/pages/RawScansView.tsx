@@ -55,10 +55,11 @@ import {
   formatThaiDateTime,
   getCurrentBangkokDateParts,
 } from '../utils/thaiFormat.ts';
+import { ScannerTimeManagementPanel } from '../components/scanners/ScannerTimeManagementPanel.tsx';
 
 type SyncHistoryPeriod = 'TODAY' | '7D' | '30D' | 'CUSTOM' | 'ALL';
 type ScannerSyncMode = 'TODAY' | 'CUSTOM_RANGE' | 'MONTHLY' | 'FULL_HISTORICAL';
-type ScannerTabKey = 'SYNC' | 'DEVICES' | 'SCHEDULES' | 'HISTORY';
+type ScannerTabKey = 'SYNC' | 'DEVICES' | 'SCHEDULES' | 'HISTORY' | 'TIME_MANAGEMENT';
 
 const THAI_MONTH_NAMES = [
   'มกราคม',
@@ -1138,14 +1139,20 @@ export function RawScansView({
                 onChange={setActiveScannerTab}
                 tabs={[
                   {
+                    key: 'DEVICES',
+                    label: 'จัดการเครื่องสแกน',
+                    icon: <Radio className="w-4 h-4" />,
+                    badge: devices.length,
+                  },
+                  {
                     key: 'SYNC',
-                    label: 'ดึงข้อมูลสแกน',
+                    label: 'ดึงข้อมูลและซิงก์อัตโนมัติ',
                     icon: <CalendarClock className="w-4 h-4" />,
                   },
                   {
-                    key: 'DEVICES',
-                    label: 'เครื่องสแกน',
-                    icon: <Radio className="w-4 h-4" />,
+                    key: 'TIME_MANAGEMENT',
+                    label: 'ตรวจสอบและปรับเวลาเครื่องสแกน',
+                    icon: <Wrench className="w-4 h-4" />,
                     badge: devices.length,
                   },
                   {
@@ -2272,6 +2279,16 @@ export function RawScansView({
                   onPageSizeChange={setHistoryPageSize}
                 />
               </div>
+            )}
+
+            {/* =================================================================
+                แท็บ: ตรวจสอบและปรับเวลาเครื่องสแกน (HOTFIX #24: ScannerTimeCli.exe)
+               ================================================================= */}
+            {activeScannerTab === 'TIME_MANAGEMENT' && (
+              <ScannerTimeManagementPanel
+                userRole={user.role}
+                externalSyncBusy={syncingHardware}
+              />
             )}
           </div>
         </div>
