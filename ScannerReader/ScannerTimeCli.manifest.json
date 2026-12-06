@@ -1,15 +1,27 @@
 {
   "schemaVersion": 1,
-  "releaseVersion": "v2.1.18-hf24.2",
-  "hotfixId": "HOTFIX #24.2 FINAL",
+  "releaseVersion": "v2.1.19-hf24.3",
+  "hotfixId": "HOTFIX #24.3 FINAL",
   "standard": "SAM-DEV V1.3 FINAL EDITION",
+  "artifactRole": "DEVELOPMENT_FALLBACK_ONLY",
   "targetFramework": "net10.0",
   "runtimeIdentifier": "win-x86",
   "platformTarget": "x86",
   "selfContained": false,
   "peMachineType": "0x014c",
   "buildProvenance": {
-    "builder": "dotnet-sdk-10.0.404",
+    "builder": "dotnet publish -c Release -r win-x86 --no-self-contained",
+    "artifactRole": "DEVELOPMENT_FALLBACK_ONLY",
+    "sourceRepository": "https://github.com/jk9krnvb6g-ai/Sam_Att-V2-Standalone",
+    "sourceCommitSha": "bc229631826f8e86afdfe1be06f834f367b8c95a",
+    "baseCommitSha": "bc229631826f8e86afdfe1be06f834f367b8c95a",
+    "sourceTreeDigestSha256": "cca0543ad0b977dde9b275ea9611149ed5a1425ef8402a1f71c5d90d4561c494",
+    "workflowRunId": "local-dev-fallback",
+    "workflowRunAttempt": "1",
+    "workflowName": "Sam_Att V2 Standalone CI",
+    "buildTimestampUtc": "2026-03-27T00:00:00Z",
+    "nodeVersion": "26.13.1",
+    "npmVersion": "11.20.0",
     "dotnetSdkVersion": "10.0.404",
     "configuration": "Release",
     "deterministic": true,
@@ -17,27 +29,25 @@
     "pathMap": "/ScannerTimeCli",
     "debugType": "none",
     "lineEndings": "LF",
-    "baseCommitSha": "aa301b784bf400768d84089b57c841699a5e614a",
-    "sourceTreeDigestSha256": "98a37476de2fcf172561fb8d888bc67166f5c4716036ad062331d6e3d839cc28",
-    "sourceProgramCsSha256": "ba0ac5eacef08c1cff0a2e907a07af39c53b141e545d5a86f30df07e20bb2a8f",
-    "sourceCsprojSha256": "a8fd1824dfe36f4ff1249b71f0d16e76c41036c6a8f679d18346fb05c5681e21",
-    "sourceProgramCsNormalizedSha256": "ba0ac5eacef08c1cff0a2e907a07af39c53b141e545d5a86f30df07e20bb2a8f",
-    "sourceCsprojNormalizedSha256": "a8fd1824dfe36f4ff1249b71f0d16e76c41036c6a8f679d18346fb05c5681e21"
+    "sourceProgramCsSha256": "af51cda18c670ae16ae0b4617f56d766d9dbcb9ed24a2c19db75446ad8c06716",
+    "sourceCsprojSha256": "2b38405983c6835cda863a8b04993bd9312775e4663aa37ae350146adfc7687f",
+    "sourceProgramCsNormalizedSha256": "af51cda18c670ae16ae0b4617f56d766d9dbcb9ed24a2c19db75446ad8c06716",
+    "sourceCsprojNormalizedSha256": "2b38405983c6835cda863a8b04993bd9312775e4663aa37ae350146adfc7687f"
   },
   "scannerSyncCliPreservedSha256": "40b7d07642d907328b3c02e054599f7a13a6b58a85df9e2b8fb3ea48a0181db2",
   "runtimeArtifacts": {
     "ScannerTimeCli.exe": {
-      "sha256": "14bb0a32b6eed162fc76ae16164d45c49f5a1a37871fdab47bbb9ba43d8635c4",
+      "sha256": "613592043197623830a427bbe1d747549dc66ffbd218dc36d5a5e7c71189a5ec",
       "sizeBytes": 132096,
       "peMachineType": "0x014c"
     },
     "ScannerTimeCli.dll": {
-      "sha256": "3301805d2e0ec3cf99e6736a2d16c2a591ca293409b917e1b2c59f73731a5473",
-      "sizeBytes": 63488,
+      "sha256": "f66f4db9724068e66ef4db242d1c585e4f6645ee3ea8de789dd1aeda2f8dfc35",
+      "sizeBytes": 66048,
       "peMachineType": "0x014c"
     },
     "ScannerTimeCli.deps.json": {
-      "sha256": "55b61216a88ebfc93ccbfd699a223a6fde49cebbb7d905329ce55edfe644b034",
+      "sha256": "9d8ac1803e7b536dd4e1595a1c9666ca0056ea282f44b4deec56d11ca3ac1c6c",
       "sizeBytes": 469,
       "peMachineType": null
     },
@@ -101,11 +111,6 @@
     "Interop.RealSvrOcxTcpLib.dll": {
       "sha256": "e0dd868f7446d682a33c67db085f37096e269bf4bfcf1f8849982b078d5c68fd",
       "sizeBytes": 11776,
-      "peMachineType": "0x014c"
-    },
-    "MySqlConnector.dll": {
-      "sha256": "e7734ef5db26f5e5626f8ef354831c60adff9a8e88447cc5e865cfe1f9e466bc",
-      "sizeBytes": 880488,
       "peMachineType": "0x014c"
     }
   }

@@ -631,6 +631,8 @@ try {
             }
 
             Update-DeployJobStateFile -JobId $jobId -Status "RUNNING" -ProgressPercent 40 -CurrentStepNumber 4 -CurrentStepName "Activate Verified Staged Release"
+            Assert-SamAttScannerOperationsQuiescent -SamAttRoot $SamAttRoot -FailureCode "WORKER_BLOCKED_ACTIVE_SCANNER_OPERATION"
+            [void](Initialize-SamAttScannerStateDirectory -SamAttRoot $SamAttRoot -ServiceName $ServiceName)
             $deployScript = Join-Path $WorkerDir "Deploy_Sam_Att.ps1"
             if (-not (Test-Path -LiteralPath $deployScript)) {
                 $deployScript = Join-Path (Split-Path -Parent $PSScriptRoot) "Deploy_Sam_Att.ps1"
@@ -688,6 +690,8 @@ try {
             }
 
             Update-DeployJobStateFile -JobId $jobId -Status "RUNNING" -ProgressPercent 30 -CurrentStepNumber 2 -CurrentStepName "Stop Sam_Att Process" -SnapshotDir $canonicalSnap
+            Assert-SamAttScannerOperationsQuiescent -SamAttRoot $SamAttRoot -FailureCode "WORKER_BLOCKED_ACTIVE_SCANNER_OPERATION"
+            [void](Initialize-SamAttScannerStateDirectory -SamAttRoot $SamAttRoot -ServiceName $ServiceName)
             $rollbackScript = Join-Path $WorkerDir "Rollback_Sam_Att.ps1"
             if (-not (Test-Path -LiteralPath $rollbackScript)) {
                 $rollbackScript = Join-Path (Split-Path -Parent $PSScriptRoot) "Rollback_Sam_Att.ps1"

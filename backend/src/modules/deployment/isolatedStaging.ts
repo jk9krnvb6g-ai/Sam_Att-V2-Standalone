@@ -1192,16 +1192,506 @@ export async function activateVerifiedReleaseFromStaging(params: {
   }
 }
 
+const KNOWN_PRE_HF24_LEGACY_COMMITS = new Set([
+  '7297ce867133bef666ff338a50318c9b7d1efa3b',
+  '47d25d09755d508c5165796bdcc4493d18414dd5',
+]);
+
+const SCANNER_TIME_CAPABLE_MARKER_PATHS = [
+  'ScannerReader/ScannerTimeCli.manifest.json',
+  'ScannerReader/ScannerTimeCli.exe',
+  'ScannerReader/ScannerTimeCli.dll',
+  'ScannerReader/ScannerTimeCli.deps.json',
+  'ScannerReader/ScannerTimeCli.runtimeconfig.json',
+  'ScannerTimeCli/Program.cs',
+  'ScannerTimeCli/ScannerTimeCli.csproj',
+  'backend/src/modules/scanners/timeService.ts',
+  'frontend/src/components/scanners/ScannerTimeManagementPanel.tsx',
+] as const;
+
+/**
+ * Module 04 (HF242-R04 — P0):
+ * Classify a snapshot or application directory into:
+ * - LEGACY_PRE_SCANNER_TIME
+ * - SCANNER_TIME_CAPABLE
+ * - UNKNOWN_OR_UNTRUSTED
+ *
+ * CRITICAL SECURITY RULE:
+ * Never classify a release as LEGACY_PRE_SCANNER_TIME solely because ScannerTimeCli.manifest.json is missing!
+ * If any ScannerTimeCli.* file, timeService.ts, or ScannerTimeManagementPanel.tsx exists on disk or in the verified
+ * backup-manifest.json file list, or if version/releaseId/policy indicates HF24+ (v2.1.16+), it MUST be classified
+ * as SCANNER_TIME_CAPABLE and require full ScannerTimeCli manifest + win-x86 PE + SHA-256 verification.
+ */
+export function classifyReleaseScannerTimeCapability(params: {
+  snapshotDir?: string;
+  appDir?: string;
+  policyStatus?: ApprovedReleasePolicyStatus;
+  approvedEntry?: ApprovedReleaseEntry | null;
+}): {
+  ok: boolean;
+  classification: 'LEGACY_PRE_SCANNER_TIME' | 'SCANNER_TIME_CAPABLE' | 'UNKNOWN_OR_UNTRUSTED';
+  reasonCode: string;
+  commitSha: string;
+  version: string;
+  releaseId: string;
+  message: string;
+} {
+  let targetAppDir = params.appDir ? path.resolve(params.appDir) : '';
+  let manifestParsed: Record<string, unknown> | null = null;
+
+  if (params.snapshotDir) {
+    const resolvedSnap = path.resolve(params.snapshotDir);
+    if (!fs.existsSync(resolvedSnap) || !fs.statSync(resolvedSnap).isDirectory()) {
+      return {
+        ok: false,
+        classification: 'UNKNOWN_OR_UNTRUSTED',
+        reasonCode: 'SNAPSHOT_DIR_NOT_FOUND',
+        commitSha: '',
+        version: '',
+        releaseId: '',
+        message: `Snapshot directory '${resolvedSnap}' does not exist.`,
+      };
+    }
+    assertNoReparsePoint(resolvedSnap, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+    const candAppSnap = fs.existsSync(path.join(resolvedSnap, 'AppSnapshot'))
+      ? path.join(resolvedSnap, 'AppSnapshot')
+      : fs.existsSync(path.join(resolvedSnap, 'App'))
+        ? path.join(resolvedSnap, 'App')
+        : resolvedSnap;
+    if (!targetAppDir) {
+      targetAppDir = candAppSnap;
+    }
+
+    const manifestPath = fs.existsSync(path.join(resolvedSnap, 'snapshot-manifest.json'))
+      ? path.join(resolvedSnap, 'snapshot-manifest.json')
+      : path.join(resolvedSnap, 'backup-manifest.json');
+    const sidecarPath = `${manifestPath}.sha256`;
+
+    if (!fs.existsSync(manifestPath)) {
+      return {
+        ok: false,
+        classification: 'UNKNOWN_OR_UNTRUSTED',
+        reasonCode: 'BACKUP_MANIFEST_OR_CHECKSUM_MISSING',
+        commitSha: '',
+        version: '',
+        releaseId: '',
+        message: `Snapshot '${resolvedSnap}' is missing backup-manifest.json or snapshot-manifest.json.`,
+      };
+    }
+    assertNoReparsePoint(manifestPath, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+    const rawManifest = fs.readFileSync(manifestPath, 'utf8').replace(/^\uFEFF/, '');
+
+    if (fs.existsSync(sidecarPath)) {
+      assertNoReparsePoint(sidecarPath, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+      const expectedSha = fs.readFileSync(sidecarPath, 'utf8').trim().split(/\s+/)[0]?.toLowerCase() || '';
+      const actualSha = crypto.createHash('sha256').update(rawManifest, 'utf8').digest('hex').toLowerCase();
+      if (!SHA256_64_HEX_RE.test(expectedSha) || actualSha !== expectedSha) {
+        return {
+          ok: false,
+          classification: 'UNKNOWN_OR_UNTRUSTED',
+          reasonCode: 'SNAPSHOT_MANIFEST_CHECKSUM_MISMATCH',
+          commitSha: '',
+          version: '',
+          releaseId: '',
+          message: 'backup-manifest.json SHA-256 sidecar verification failed.',
+        };
+      }
+    }
+    try {
+      manifestParsed = JSON.parse(rawManifest) as Record<string, unknown>;
+    } catch {
+      return {
+        ok: false,
+        classification: 'UNKNOWN_OR_UNTRUSTED',
+        reasonCode: 'INVALID_SNAPSHOT_MANIFEST_JSON',
+        commitSha: '',
+        version: '',
+        releaseId: '',
+        message: 'Failed to parse backup-manifest.json.',
+      };
+    }
+  }
+
+  if (!targetAppDir || !fs.existsSync(targetAppDir) || !fs.statSync(targetAppDir).isDirectory()) {
+    return {
+      ok: false,
+      classification: 'UNKNOWN_OR_UNTRUSTED',
+      reasonCode: 'APP_DIRECTORY_MISSING',
+      commitSha: '',
+      version: '',
+      releaseId: '',
+      message: `Target application directory '${targetAppDir}' does not exist.`,
+    };
+  }
+  assertNoReparsePoint(targetAppDir, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+
+  let commitSha = '';
+  let version = '';
+  let releaseId = '';
+
+  if (manifestParsed) {
+    const rawSha = typeof manifestParsed.commitSha === 'string' ? manifestParsed.commitSha.trim().toLowerCase() : '';
+    const rawHash = typeof manifestParsed.commitHash === 'string' ? manifestParsed.commitHash.trim().toLowerCase() : '';
+    const rawBefore = typeof manifestParsed.commitBefore === 'string' ? manifestParsed.commitBefore.trim().toLowerCase() : '';
+    if (rawSha && rawHash && rawSha !== rawHash) {
+      return {
+        ok: false,
+        classification: 'UNKNOWN_OR_UNTRUSTED',
+        reasonCode: 'CONFLICTING_COMMIT_METADATA',
+        commitSha: '',
+        version: '',
+        releaseId: '',
+        message: `Conflicting commitSha '${rawSha}' and commitHash '${rawHash}' in backup-manifest.json.`,
+      };
+    }
+    commitSha = rawSha || rawHash || rawBefore;
+    version = String(manifestParsed.version || manifestParsed.versionBefore || '').trim();
+    releaseId = String(manifestParsed.releaseId || manifestParsed.snapshotName || '').trim();
+  }
+
+  const embeddedManifest = readReleaseManifest(path.join(targetAppDir, 'release-manifest.json'));
+  if (embeddedManifest) {
+    const embSha = String(embeddedManifest.commitSha || '').trim().toLowerCase();
+    if (commitSha && embSha && COMMIT_40_HEX_RE.test(commitSha) && COMMIT_40_HEX_RE.test(embSha) && commitSha !== embSha) {
+      return {
+        ok: false,
+        classification: 'UNKNOWN_OR_UNTRUSTED',
+        reasonCode: 'SNAPSHOT_IDENTITY_MISMATCH',
+        commitSha,
+        version,
+        releaseId,
+        message: `Snapshot manifest commit '${commitSha}' conflicts with embedded release-manifest.json commit '${embSha}'.`,
+      };
+    }
+    if (!commitSha && embSha) commitSha = embSha;
+    if (!version && embeddedManifest.version) version = embeddedManifest.version;
+    if (!releaseId && embeddedManifest.releaseId) releaseId = embeddedManifest.releaseId;
+  }
+
+  if (!COMMIT_40_HEX_RE.test(commitSha)) {
+    return {
+      ok: false,
+      classification: 'UNKNOWN_OR_UNTRUSTED',
+      reasonCode: 'UNVERIFIED_RELEASE_COMMIT',
+      commitSha: '',
+      version,
+      releaseId,
+      message: 'Cannot classify release capability without a verified 40-hex commit SHA.',
+    };
+  }
+
+  let matchedApproved = params.approvedEntry || null;
+  if (!matchedApproved && params.policyStatus?.policyValid) {
+    matchedApproved =
+      params.policyStatus.policy.approvedReleases.find((r) => r.commitSha.toLowerCase() === commitSha) || null;
+  }
+  if (matchedApproved) {
+    if (!version) version = matchedApproved.version;
+    if (!releaseId) releaseId = matchedApproved.id;
+  }
+
+  const hasMarkerOnDisk = SCANNER_TIME_CAPABLE_MARKER_PATHS.some((rel) =>
+    fs.existsSync(path.join(targetAppDir, ...rel.split('/')))
+  );
+
+  let hasMarkerInManifest = false;
+  if (manifestParsed && Array.isArray(manifestParsed.files)) {
+    for (const f of manifestParsed.files as Array<Record<string, unknown>>) {
+      const rel = String(f.relativePath || f.path || '').replace(/\\/g, '/');
+      if (/(ScannerTimeCli|scanners\/timeService\.ts|ScannerTimeManagementPanel\.tsx)/i.test(rel)) {
+        hasMarkerInManifest = true;
+        break;
+      }
+    }
+  }
+
+  let isModernVersionOrId = /(hf24|hotfix[-_]?24|2\.1\.(1[6-9]|[2-9]\d))/i.test(releaseId);
+  const verMatch = /^2\.1\.(\d+)/.exec(version);
+  if (verMatch && Number(verMatch[1]) >= 16) {
+    isModernVersionOrId = true;
+  }
+
+  if (
+    hasMarkerOnDisk ||
+    hasMarkerInManifest ||
+    isModernVersionOrId ||
+    matchedApproved?.releaseCapability === 'SCANNER_TIME_CAPABLE'
+  ) {
+    return {
+      ok: true,
+      classification: 'SCANNER_TIME_CAPABLE',
+      reasonCode: 'SCANNER_TIME_CAPABLE_VERIFIED',
+      commitSha,
+      version,
+      releaseId,
+      message: 'Release is classified as SCANNER_TIME_CAPABLE.',
+    };
+  }
+
+  const hasCoreAppFiles =
+    (fs.existsSync(path.join(targetAppDir, 'package.json')) && fs.existsSync(path.join(targetAppDir, 'server.ts'))) ||
+    fs.existsSync(path.join(targetAppDir, 'dist'));
+  const hasVerifiedManifestFiles = Boolean(
+    manifestParsed && (Array.isArray(manifestParsed.files) ? manifestParsed.files.length > 0 : Boolean(manifestParsed.commitBefore || manifestParsed.commitHash))
+  );
+  const isKnownPreHf24 = KNOWN_PRE_HF24_LEGACY_COMMITS.has(commitSha);
+
+  if (
+    hasCoreAppFiles &&
+    (hasVerifiedManifestFiles || isKnownPreHf24 || matchedApproved !== null)
+  ) {
+    return {
+      ok: true,
+      classification: 'LEGACY_PRE_SCANNER_TIME',
+      reasonCode: 'LEGACY_PRE_SCANNER_TIME_VERIFIED',
+      commitSha,
+      version,
+      releaseId,
+      message: 'Release is a verified pre-HF24 legacy release (LEGACY_PRE_SCANNER_TIME).',
+    };
+  }
+
+  return {
+    ok: false,
+    classification: 'UNKNOWN_OR_UNTRUSTED',
+    reasonCode: 'UNTRUSTED_OR_UNCLASSIFIED_RELEASE',
+    commitSha,
+    version,
+    releaseId,
+    message: 'Release could not be authoritatively classified as SCANNER_TIME_CAPABLE or LEGACY_PRE_SCANNER_TIME.',
+  };
+}
+
+function assertPe32X86Executable(filePath: string, errorCode: string): void {
+  const buf = fs.readFileSync(filePath);
+  if (buf.length < 256 || buf[0] !== 0x4d || buf[1] !== 0x5a) {
+    throw makeError(errorCode, `${errorCode}: '${filePath}' is not a valid PE executable (missing MZ header).`, 422);
+  }
+  const peOffset = buf.readInt32LE(0x3c);
+  if (peOffset < 0 || peOffset + 6 > buf.length) {
+    throw makeError(errorCode, `${errorCode}: '${filePath}' has an invalid PE header offset.`, 422);
+  }
+  if (buf[peOffset] !== 0x50 || buf[peOffset + 1] !== 0x45 || buf[peOffset + 2] !== 0x00 || buf[peOffset + 3] !== 0x00) {
+    throw makeError(errorCode, `${errorCode}: '${filePath}' is missing PE\\0\\0 signature.`, 422);
+  }
+  const machine = buf.readUInt16LE(peOffset + 4);
+  if (machine !== 0x014c) {
+    throw makeError(
+      errorCode,
+      `${errorCode}: '${filePath}' is not a 32-bit x86 executable (expected 0x014C, got 0x${machine.toString(16).toUpperCase()}).`,
+      422
+    );
+  }
+}
+
+export function verifyScannerTimeCliArtifactsForRelease(
+  appDir: string,
+  releaseCapability: 'LEGACY_PRE_SCANNER_TIME' | 'SCANNER_TIME_CAPABLE' | 'UNKNOWN_OR_UNTRUSTED',
+  errorCode = 'ROLLBACK_SCANNER_ARTIFACT_TAMPERED'
+): void {
+  if (releaseCapability === 'UNKNOWN_OR_UNTRUSTED') {
+    throw makeError(errorCode, `${errorCode}: Cannot verify scanner artifacts for UNKNOWN_OR_UNTRUSTED release.`, 403);
+  }
+  const resolvedAppDir = path.resolve(appDir);
+  assertNoReparsePoint(resolvedAppDir, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+  const scannerReaderDir = path.join(resolvedAppDir, 'ScannerReader');
+
+  if (releaseCapability === 'LEGACY_PRE_SCANNER_TIME') {
+    for (const rel of [
+      'ScannerReader/ScannerTimeCli.manifest.json',
+      'ScannerReader/ScannerTimeCli.exe',
+      'ScannerReader/ScannerTimeCli.dll',
+      'ScannerReader/ScannerTimeCli.deps.json',
+      'ScannerReader/ScannerTimeCli.runtimeconfig.json',
+    ]) {
+      if (fs.existsSync(path.join(resolvedAppDir, ...rel.split('/')))) {
+        throw makeError(
+          errorCode,
+          `${errorCode}: Release classified as LEGACY_PRE_SCANNER_TIME contains unexpected partial artifact '${rel}'.`,
+          422
+        );
+      }
+    }
+    const syncExe = path.join(scannerReaderDir, 'ScannerSyncCli.exe');
+    if (fs.existsSync(syncExe)) {
+      assertPe32X86Executable(syncExe, errorCode);
+    }
+    return;
+  }
+
+  // SCANNER_TIME_CAPABLE: require full ScannerTimeCli.manifest.json + 4 files + SHA-256 + 32-bit x86 PE header
+  const manifestPath = path.join(scannerReaderDir, 'ScannerTimeCli.manifest.json');
+  if (!fs.existsSync(manifestPath)) {
+    throw makeError(
+      errorCode,
+      `${errorCode}: Missing ScannerTimeCli.manifest.json in SCANNER_TIME_CAPABLE release '${resolvedAppDir}'.`,
+      422
+    );
+  }
+  assertNoReparsePoint(manifestPath, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+  let manifest: {
+    targetArchitecture?: string;
+    runtimeIdentifier?: string;
+    peMachineTypeHex?: string;
+    peMachineType?: string;
+    files?: Record<string, { sha256?: string; sizeBytes?: number }>;
+    runtimeArtifacts?: Record<string, { sha256?: string; sizeBytes?: number }>;
+  };
+  try {
+    manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8').replace(/^\uFEFF/, ''));
+  } catch (err) {
+    throw makeError(errorCode, `${errorCode}: Invalid JSON in ScannerTimeCli.manifest.json (${String(err)})`, 422);
+  }
+  const arch = manifest.targetArchitecture || manifest.runtimeIdentifier || '';
+  const peHex = (manifest.peMachineTypeHex || manifest.peMachineType || '').toUpperCase();
+  const filesMap = manifest.files || manifest.runtimeArtifacts;
+  if (arch !== 'win-x86' || peHex !== '0X014C' || !filesMap) {
+    throw makeError(errorCode, `${errorCode}: ScannerTimeCli.manifest.json has invalid architecture or missing files map.`, 422);
+  }
+
+  for (const reqFile of [
+    'ScannerTimeCli.exe',
+    'ScannerTimeCli.dll',
+    'ScannerTimeCli.deps.json',
+    'ScannerTimeCli.runtimeconfig.json',
+  ]) {
+    const entry = filesMap[reqFile];
+    if (!entry || !entry.sha256 || !SHA256_64_HEX_RE.test(entry.sha256)) {
+      throw makeError(errorCode, `${errorCode}: Manifest missing valid SHA-256 entry for '${reqFile}'.`, 422);
+    }
+    const fullFile = path.join(scannerReaderDir, reqFile);
+    if (!fs.existsSync(fullFile)) {
+      throw makeError(errorCode, `${errorCode}: Required ScannerTimeCli artifact '${reqFile}' is missing.`, 422);
+    }
+    const actualSha = computeFileSha256(fullFile);
+    if (actualSha !== entry.sha256.toLowerCase()) {
+      throw makeError(
+        errorCode,
+        `${errorCode}: SHA-256 mismatch on '${reqFile}' (expected ${entry.sha256}, got ${actualSha}).`,
+        422
+      );
+    }
+  }
+  assertPe32X86Executable(path.join(scannerReaderDir, 'ScannerTimeCli.exe'), errorCode);
+  const syncExe = path.join(scannerReaderDir, 'ScannerSyncCli.exe');
+  if (fs.existsSync(syncExe)) {
+    assertPe32X86Executable(syncExe, errorCode);
+  }
+}
+
+export function verifyRollbackDatabaseCompatibility(params: {
+  releaseCapability: 'LEGACY_PRE_SCANNER_TIME' | 'SCANNER_TIME_CAPABLE' | 'UNKNOWN_OR_UNTRUSTED';
+  appliedSchemaVersions?: string[];
+  minSchemaVersion?: string;
+  targetSnapshotAppDir?: string;
+  activeAppDir?: string;
+  requireDatabaseVerification?: boolean;
+}): {
+  ok: true;
+  releaseCapability: 'LEGACY_PRE_SCANNER_TIME' | 'SCANNER_TIME_CAPABLE';
+  maxBackwardCompatibleMigration: string;
+} {
+  if (params.releaseCapability === 'UNKNOWN_OR_UNTRUSTED') {
+    throw makeError(
+      'ROLLBACK_DATABASE_COMPATIBILITY_NOT_VERIFIED',
+      'ROLLBACK_DATABASE_COMPATIBILITY_NOT_VERIFIED: Cannot verify database compatibility for an UNKNOWN_OR_UNTRUSTED release.',
+      409
+    );
+  }
+
+  if (
+    params.requireDatabaseVerification &&
+    (!params.appliedSchemaVersions || params.appliedSchemaVersions.length === 0)
+  ) {
+    throw makeError(
+      'ROLLBACK_DATABASE_COMPATIBILITY_NOT_VERIFIED',
+      'ROLLBACK_DATABASE_COMPATIBILITY_NOT_VERIFIED: Database schema state could not be verified prior to rollback.',
+      409
+    );
+  }
+
+  let maxKnownBackwardCompatible = 7; // Migration 007 is additive and backward-compatible with HF20..HF24.3
+  if (params.targetSnapshotAppDir) {
+    const migDir = path.join(params.targetSnapshotAppDir, 'database', 'migrations');
+    if (fs.existsSync(migDir)) {
+      for (const f of fs.readdirSync(migDir)) {
+        const m = /^(\d+)_/.exec(f);
+        if (m) {
+          const n = Number(m[1]);
+          if (Number.isFinite(n) && n > maxKnownBackwardCompatible) {
+            maxKnownBackwardCompatible = n;
+          }
+        }
+      }
+    }
+  }
+
+  if (params.activeAppDir) {
+    const activeMigDir = path.join(params.activeAppDir, 'database', 'migrations');
+    if (fs.existsSync(activeMigDir)) {
+      for (const f of fs.readdirSync(activeMigDir)) {
+        const m = /^(\d+)_/.exec(f);
+        if (m) {
+          const n = Number(m[1]);
+          if (Number.isFinite(n) && n > maxKnownBackwardCompatible) {
+            throw makeError(
+              'ROLLBACK_DATABASE_COMPATIBILITY_NOT_VERIFIED',
+              `ROLLBACK_DATABASE_COMPATIBILITY_NOT_VERIFIED: Active application contains forward migration '${f}' (version ${n} > ${maxKnownBackwardCompatible}) incompatible with rollback target.`,
+              409
+            );
+          }
+        }
+      }
+    }
+  }
+
+  if (params.appliedSchemaVersions && params.appliedSchemaVersions.length > 0) {
+    for (const vStr of params.appliedSchemaVersions) {
+      const digits = String(vStr || '').replace(/\D+/g, '');
+      const n = Number(digits);
+      if (!digits || !Number.isFinite(n) || n <= 0) {
+        throw makeError(
+          'ROLLBACK_DATABASE_COMPATIBILITY_NOT_VERIFIED',
+          `ROLLBACK_DATABASE_COMPATIBILITY_NOT_VERIFIED: Unrecognized applied schema version '${vStr}'.`,
+          409
+        );
+      }
+      if (n > maxKnownBackwardCompatible) {
+        throw makeError(
+          'ROLLBACK_DATABASE_COMPATIBILITY_NOT_VERIFIED',
+          `ROLLBACK_DATABASE_COMPATIBILITY_NOT_VERIFIED: Database has applied schema version '${vStr}' (${n} > max backward-compatible ${maxKnownBackwardCompatible}) which is incompatible with ${params.releaseCapability}.`,
+          409
+        );
+      }
+    }
+    if (params.minSchemaVersion && !compareSchemaVersions(params.appliedSchemaVersions, params.minSchemaVersion)) {
+      throw makeError(
+        'ROLLBACK_DB_INCOMPATIBLE',
+        `ROLLBACK_DB_INCOMPATIBLE: Snapshot requires minSchemaVersion ${params.minSchemaVersion} which is not satisfied by current database.`,
+        409
+      );
+    }
+  }
+
+  return {
+    ok: true,
+    releaseCapability: params.releaseCapability,
+    maxBackwardCompatibleMigration: String(maxKnownBackwardCompatible).padStart(3, '0'),
+  };
+}
+
 export function verifyRollbackCandidateAgainstPolicy(params: {
   policyStatus: ApprovedReleasePolicyStatus;
   snapshotDir: string;
   requestedReleaseId?: string | null;
   appliedSchemaVersions?: string[];
+  requireDatabaseVerification?: boolean;
 }): {
   approvedEntry: ApprovedReleaseEntry;
   approvedRelease: ApprovedReleaseEntry;
   snapshotCommit: string;
   commitSha: string;
+  releaseCapability: 'LEGACY_PRE_SCANNER_TIME' | 'SCANNER_TIME_CAPABLE';
   integrityCheck: ReturnType<typeof verifyBackupSnapshotIntegrity>;
 } {
   const resolvedSnap = path.resolve(params.snapshotDir);
@@ -1217,22 +1707,42 @@ export function verifyRollbackCandidateAgainstPolicy(params: {
   const snapCommit = integrityCheck.commitSha.trim().toLowerCase();
   const approvedEntry = verifyApprovedRollbackTarget(params.policyStatus, snapCommit, params.requestedReleaseId);
 
-  if (params.appliedSchemaVersions && params.appliedSchemaVersions.length > 0) {
-    if (!compareSchemaVersions(params.appliedSchemaVersions, approvedEntry.minSchemaVersion)) {
-      throw makeError(
-        'ROLLBACK_DB_INCOMPATIBLE',
-        `ROLLBACK_DB_INCOMPATIBLE: Snapshot รุ่น '${approvedEntry.id}' ต้องการ Schema ขั้นต่ำ ${approvedEntry.minSchemaVersion} ซึ่งไม่เข้ากันกับฐานข้อมูลปัจจุบัน`,
-        409
-      );
-    }
+  const capResult = classifyReleaseScannerTimeCapability({
+    snapshotDir: resolvedSnap,
+    appDir: integrityCheck.appSnapshotDir,
+    policyStatus: params.policyStatus,
+    approvedEntry,
+  });
+  if (!capResult.ok || capResult.classification === 'UNKNOWN_OR_UNTRUSTED') {
+    throw makeError(
+      'ROLLBACK_SCANNER_ARTIFACT_TAMPERED',
+      `ROLLBACK_SCANNER_ARTIFACT_TAMPERED: ${capResult.reasonCode}: ${capResult.message}`,
+      403
+    );
   }
+
+  verifyScannerTimeCliArtifactsForRelease(
+    integrityCheck.appSnapshotDir,
+    capResult.classification,
+    'ROLLBACK_SCANNER_ARTIFACT_TAMPERED'
+  );
+
+  verifyRollbackDatabaseCompatibility({
+    releaseCapability: capResult.classification,
+    appliedSchemaVersions: params.appliedSchemaVersions,
+    minSchemaVersion: approvedEntry.minSchemaVersion,
+    targetSnapshotAppDir: integrityCheck.appSnapshotDir,
+    requireDatabaseVerification: params.requireDatabaseVerification,
+  });
 
   return {
     approvedEntry,
     approvedRelease: approvedEntry,
     snapshotCommit: snapCommit,
     commitSha: snapCommit,
+    releaseCapability: capResult.classification,
     integrityCheck,
   };
 }
+
 

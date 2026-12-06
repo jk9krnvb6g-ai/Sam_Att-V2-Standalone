@@ -16,9 +16,9 @@
     <PathMap>$(MSBuildProjectDirectory)=/ScannerTimeCli</PathMap>
     <DebugType>none</DebugType>
     <DebugSymbols>false</DebugSymbols>
-    <Version>2.1.18</Version>
-    <FileVersion>2.1.18.0</FileVersion>
-    <AssemblyVersion>2.1.18.0</AssemblyVersion>
+    <Version>2.1.19</Version>
+    <FileVersion>2.1.19.0</FileVersion>
+    <AssemblyVersion>2.1.19.0</AssemblyVersion>
     <Company>Samchuk Hospital</Company>
     <Product>Sam_Att V2 Standalone - ScannerTimeCli</Product>
     <Description>Dedicated 32-bit (.NET 10 x86) Biometric Scanner Clock Inspection and Synchronization CLI using FK623Attend.dll</Description>

@@ -513,6 +513,7 @@ try {
     Set-RestrictedFileAcl -TargetPath $ToolsDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Read"
     Set-RestrictedFileAcl -TargetPath $InstanceStateDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Read"
     Set-RestrictedFileAcl -TargetPath $ScannerLocksDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Modify"
+    [void](Initialize-SamAttScannerStateDirectory -SamAttRoot $SamAttRoot -ServiceName $ServiceName -ServiceAccount $ServiceAccount)
     Set-RestrictedFileAcl -TargetPath $DeployToolsDir -ExtraAccount "" -IsDirectory -AccessLevel "Read"
     Set-RestrictedFileAcl -TargetPath $LogsDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Modify"
     Set-RestrictedFileAcl -TargetPath $WorkerDir -ExtraAccount "" -IsDirectory -AccessLevel "Read"

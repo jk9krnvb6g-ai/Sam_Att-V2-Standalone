@@ -865,3 +865,376 @@ function Find-SamAttIndependentDeploymentEvidence {
         evidenceItems = $evidenceItems.ToArray()
     }
 }
+
+function Resolve-SamAttReleaseCapabilityClassification {
+    param(
+        [string]$SnapshotDir = "",
+        [string]$AppDir = "",
+        [string]$ApprovedReleasesPath = "",
+        $SnapshotManifest = $null
+    )
+
+    $targetAppDir = $AppDir
+    $manifestObj = $SnapshotManifest
+
+    if (-not [string]::IsNullOrWhiteSpace($SnapshotDir)) {
+        if (-not (Test-Path -LiteralPath $SnapshotDir -PathType Container)) {
+            return [PSCustomObject]@{
+                ok             = $false
+                Classification = "UNKNOWN_OR_UNTRUSTED"
+                ReasonCode     = "SNAPSHOT_DIR_NOT_FOUND"
+                CommitSha      = ""
+                Version        = ""
+                ReleaseId      = ""
+                Message        = "Snapshot directory '$SnapshotDir' does not exist."
+            }
+        }
+        $candAppSnap = Join-Path $SnapshotDir "AppSnapshot"
+        if ([string]::IsNullOrWhiteSpace($targetAppDir) -and (Test-Path -LiteralPath $candAppSnap -PathType Container)) {
+            $targetAppDir = $candAppSnap
+        }
+        $manifestPath = Join-Path $SnapshotDir "backup-manifest.json"
+        $sidecarPath  = "$manifestPath.sha256"
+        if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf) -or -not (Test-Path -LiteralPath $sidecarPath -PathType Leaf)) {
+            return [PSCustomObject]@{
+                ok             = $false
+                Classification = "UNKNOWN_OR_UNTRUSTED"
+                ReasonCode     = "BACKUP_MANIFEST_OR_CHECKSUM_MISSING"
+                CommitSha      = ""
+                Version        = ""
+                ReleaseId      = ""
+                Message        = "Snapshot '$SnapshotDir' is missing backup-manifest.json or backup-manifest.json.sha256."
+            }
+        }
+        $expHash = Read-SamAttSha256SidecarValue -SidecarPath $sidecarPath
+        $actHash = (Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ([string]::IsNullOrWhiteSpace($expHash) -or ($expHash -ne $actHash)) {
+            return [PSCustomObject]@{
+                ok             = $false
+                Classification = "UNKNOWN_OR_UNTRUSTED"
+                ReasonCode     = "SNAPSHOT_MANIFEST_CHECKSUM_MISMATCH"
+                CommitSha      = ""
+                Version        = ""
+                ReleaseId      = ""
+                Message        = "Snapshot '$SnapshotDir' backup-manifest.json failed SHA-256 sidecar verification."
+            }
+        }
+        if ($null -eq $manifestObj) {
+            try {
+                $manifestObj = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            } catch {
+                return [PSCustomObject]@{
+                    ok             = $false
+                    Classification = "UNKNOWN_OR_UNTRUSTED"
+                    ReasonCode     = "INVALID_SNAPSHOT_MANIFEST_JSON"
+                    CommitSha      = ""
+                    Version        = ""
+                    ReleaseId      = ""
+                    Message        = "Failed to parse backup-manifest.json in '$SnapshotDir'."
+                }
+            }
+        }
+    }
+
+    if ([string]::IsNullOrWhiteSpace($targetAppDir) -or -not (Test-Path -LiteralPath $targetAppDir -PathType Container)) {
+        return [PSCustomObject]@{
+            ok             = $false
+            Classification = "UNKNOWN_OR_UNTRUSTED"
+            ReasonCode     = "APP_DIRECTORY_MISSING"
+            CommitSha      = ""
+            Version        = ""
+            ReleaseId      = ""
+            Message        = "Target application directory '$targetAppDir' does not exist."
+        }
+    }
+
+    # Resolve commitSha, version, releaseId from verified backup-manifest and/or embedded release-manifest.json
+    $commitSha = ""
+    $version   = ""
+    $releaseId = ""
+
+    if ($null -ne $manifestObj) {
+        $mCheck = Resolve-SamAttMetadataCommitIdentity -MetadataObject $manifestObj -ContextName "backup-manifest.json"
+        if (-not $mCheck.ok) {
+            $rawCommitBefore = Get-SamAttObjectPropertyString -Object $manifestObj -PropertyName "commitBefore"
+            if (Test-SamAttValidCommitHex -Value $rawCommitBefore) {
+                $commitSha = $rawCommitBefore.Trim().ToLowerInvariant()
+            } else {
+                return [PSCustomObject]@{
+                    ok             = $false
+                    Classification = "UNKNOWN_OR_UNTRUSTED"
+                    ReasonCode     = $mCheck.errorCode
+                    CommitSha      = ""
+                    Version        = ""
+                    ReleaseId      = ""
+                    Message        = $mCheck.message
+                }
+            }
+        } else {
+            $commitSha = $mCheck.commitSha
+            $version   = $mCheck.version
+            $releaseId = $mCheck.releaseId
+        }
+        if ([string]::IsNullOrWhiteSpace($version)) {
+            $vBefore = Get-SamAttObjectPropertyString -Object $manifestObj -PropertyName "versionBefore"
+            if (-not [string]::IsNullOrWhiteSpace($vBefore)) { $version = $vBefore.Trim() }
+        }
+    }
+
+    $relManifestPath = Join-Path $targetAppDir "release-manifest.json"
+    if (Test-Path -LiteralPath $relManifestPath -PathType Leaf) {
+        try {
+            $rmObj = Get-Content -LiteralPath $relManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            $rmCheck = Resolve-SamAttMetadataCommitIdentity -MetadataObject $rmObj -ContextName "release-manifest.json"
+            if ($rmCheck.ok) {
+                if (-not [string]::IsNullOrWhiteSpace($commitSha) -and -not (Compare-SamAttCommitSha -CommitA $commitSha -CommitB $rmCheck.commitSha)) {
+                    return [PSCustomObject]@{
+                        ok             = $false
+                        Classification = "UNKNOWN_OR_UNTRUSTED"
+                        ReasonCode     = "SNAPSHOT_IDENTITY_MISMATCH"
+                        CommitSha      = $commitSha
+                        Version        = $version
+                        ReleaseId      = $releaseId
+                        Message        = "Snapshot manifest commit '$commitSha' conflicts with embedded release-manifest.json commit '$($rmCheck.commitSha)'."
+                    }
+                }
+                if ([string]::IsNullOrWhiteSpace($commitSha)) { $commitSha = $rmCheck.commitSha }
+                if ([string]::IsNullOrWhiteSpace($version))   { $version   = $rmCheck.version }
+                if ([string]::IsNullOrWhiteSpace($releaseId)) { $releaseId = $rmCheck.releaseId }
+            }
+        } catch {
+            return [PSCustomObject]@{
+                ok             = $false
+                Classification = "UNKNOWN_OR_UNTRUSTED"
+                ReasonCode     = "INVALID_EMBEDDED_RELEASE_MANIFEST"
+                CommitSha      = $commitSha
+                Version        = $version
+                ReleaseId      = $releaseId
+                Message        = "Failed to parse embedded release-manifest.json."
+            }
+        }
+    }
+
+    if (-not (Test-SamAttValidCommitHex -Value $commitSha)) {
+        return [PSCustomObject]@{
+            ok             = $false
+            Classification = "UNKNOWN_OR_UNTRUSTED"
+            ReasonCode     = "UNVERIFIED_RELEASE_COMMIT"
+            CommitSha      = ""
+            Version        = $version
+            ReleaseId      = $releaseId
+            Message        = "Cannot classify release capability without a verified commit SHA."
+        }
+    }
+
+    # Check for ANY ScannerTimeManagement indicator on disk OR in backup-manifest.json file list.
+    # CRITICAL RULE (HF242-R04): Deleting ScannerTimeCli.manifest.json from a modern release MUST NOT downgrade it to LEGACY_PRE_SCANNER_TIME!
+    $scannerTimeRelativeMarkers = @(
+        "ScannerReader/ScannerTimeCli.manifest.json",
+        "ScannerReader/ScannerTimeCli.exe",
+        "ScannerReader/ScannerTimeCli.dll",
+        "ScannerReader/ScannerTimeCli.deps.json",
+        "ScannerReader/ScannerTimeCli.runtimeconfig.json",
+        "ScannerTimeCli/Program.cs",
+        "ScannerTimeCli/ScannerTimeCli.csproj",
+        "backend/src/modules/scanners/timeService.ts",
+        "frontend/src/components/scanners/ScannerTimeManagementPanel.tsx"
+    )
+
+    $hasScannerTimeMarkerOnDisk = $false
+    foreach ($markerRel in $scannerTimeRelativeMarkers) {
+        $fullMarker = Join-Path $targetAppDir ($markerRel.Replace('/', '\'))
+        if (Test-Path -LiteralPath $fullMarker -PathType Leaf) {
+            $hasScannerTimeMarkerOnDisk = $true
+            break
+        }
+    }
+
+    $hasScannerTimeMarkerInManifest = $false
+    if ($null -ne $manifestObj -and $null -ne $manifestObj.PSObject.Properties["files"] -and $null -ne $manifestObj.files) {
+        foreach ($fEntry in @($manifestObj.files)) {
+            $relP = Get-SamAttObjectPropertyString -Object $fEntry -PropertyName "relativePath"
+            if ([string]::IsNullOrWhiteSpace($relP)) { continue }
+            $normP = $relP.Replace('\', '/')
+            if ($normP -match '(?i)(ScannerTimeCli|scanners/timeService\.ts|ScannerTimeManagementPanel\.tsx)') {
+                $hasScannerTimeMarkerInManifest = $true
+                break
+            }
+        }
+    }
+
+    # Check approved-releases.json policy if provided
+    $policyCapability = ""
+    if (-not [string]::IsNullOrWhiteSpace($ApprovedReleasesPath) -and (Test-Path -LiteralPath $ApprovedReleasesPath -PathType Leaf)) {
+        try {
+            $polObj = Get-Content -LiteralPath $ApprovedReleasesPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            $matched = @($polObj.approvedReleases) | Where-Object {
+                $eSha = Get-SamAttObjectPropertyString -Object $_ -PropertyName "commitSha"
+                Compare-SamAttCommitSha -CommitA $eSha -CommitB $commitSha
+            } | Select-Object -First 1
+            if ($null -ne $matched) {
+                $capVal = Get-SamAttObjectPropertyString -Object $matched -PropertyName "releaseCapability"
+                if (-not [string]::IsNullOrWhiteSpace($capVal)) {
+                    $policyCapability = $capVal.Trim().ToUpperInvariant()
+                }
+                if ([string]::IsNullOrWhiteSpace($version)) {
+                    $vPol = Get-SamAttObjectPropertyString -Object $matched -PropertyName "version"
+                    if (-not [string]::IsNullOrWhiteSpace($vPol)) { $version = $vPol.Trim() }
+                }
+                if ([string]::IsNullOrWhiteSpace($releaseId)) {
+                    $idPol = Get-SamAttObjectPropertyString -Object $matched -PropertyName "id"
+                    if (-not [string]::IsNullOrWhiteSpace($idPol)) { $releaseId = $idPol.Trim() }
+                }
+            }
+        } catch {}
+    }
+
+    # Check if version/releaseId indicates HF24+ (v2.1.16+)
+    $isModernVersionOrId = $false
+    if ($releaseId -match '(?i)(hf24|hotfix[-_]?24|2\.1\.(1[6-9]|[2-9]\d))') {
+        $isModernVersionOrId = $true
+    }
+    if ($version -match '^2\.1\.(\d+)') {
+        $patchNum = [int]$Matches[1]
+        if ($patchNum -ge 16) {
+            $isModernVersionOrId = $true
+        }
+    }
+
+    if ($hasScannerTimeMarkerOnDisk -or $hasScannerTimeMarkerInManifest -or $isModernVersionOrId -or ($policyCapability -eq "SCANNER_TIME_CAPABLE")) {
+        return [PSCustomObject]@{
+            ok             = $true
+            Classification = "SCANNER_TIME_CAPABLE"
+            ReasonCode     = "SCANNER_TIME_CAPABLE_VERIFIED"
+            CommitSha      = $commitSha
+            Version        = $version
+            ReleaseId      = $releaseId
+            Message        = "Release is classified as SCANNER_TIME_CAPABLE (requires full ScannerTimeCli.manifest.json + win-x86 PE + SHA-256 verification)."
+        }
+    }
+
+    # Check if verified legacy pre-scanner-time baseline (no ScannerTimeCli markers on disk or in manifest, and verified manifest/policy)
+    $knownPreHf24Commits = @(
+        "7297ce867133bef666ff338a50318c9b7d1efa3b",
+        "47d25d09755d508c5165796bdcc4493d18414dd5"
+    )
+    $isKnownPreHf24Commit = $false
+    foreach ($kc in $knownPreHf24Commits) {
+        if (Compare-SamAttCommitSha -CommitA $commitSha -CommitB $kc) {
+            $isKnownPreHf24Commit = $true
+            break
+        }
+    }
+
+    $hasVerifiedSnapshotManifest = ($null -ne $manifestObj) -and ($null -ne $manifestObj.PSObject.Properties["files"]) -and (@($manifestObj.files).Count -gt 0)
+    $hasCoreAppFiles = (Test-Path -LiteralPath (Join-Path $targetAppDir "package.json") -PathType Leaf) -and
+                       (Test-Path -LiteralPath (Join-Path $targetAppDir "server.ts") -PathType Leaf)
+
+    if ($hasCoreAppFiles -and ($hasVerifiedSnapshotManifest -or $isKnownPreHf24Commit -or ($policyCapability -eq "LEGACY_PRE_SCANNER_TIME"))) {
+        return [PSCustomObject]@{
+            ok             = $true
+            Classification = "LEGACY_PRE_SCANNER_TIME"
+            ReasonCode     = "LEGACY_PRE_SCANNER_TIME_VERIFIED"
+            CommitSha      = $commitSha
+            Version        = $version
+            ReleaseId      = $releaseId
+            Message        = "Release is a verified pre-HF24 legacy release (LEGACY_PRE_SCANNER_TIME) with no ScannerTimeCli components."
+        }
+    }
+
+    return [PSCustomObject]@{
+        ok             = $false
+        Classification = "UNKNOWN_OR_UNTRUSTED"
+        ReasonCode     = "UNTRUSTED_OR_UNCLASSIFIED_RELEASE"
+        CommitSha      = $commitSha
+        Version        = $version
+        ReleaseId      = $releaseId
+        Message        = "Release could not be authoritatively classified as SCANNER_TIME_CAPABLE or LEGACY_PRE_SCANNER_TIME."
+    }
+}
+
+function Test-SamAttRollbackDatabaseCompatibility {
+    param(
+        [Parameter(Mandatory = $true)][string]$ReleaseCapability,
+        [string]$TargetSnapshotAppDir = "",
+        [string]$ActiveAppDir = "",
+        [string[]]$AppliedSchemaVersions = @(),
+        [string]$TargetMinSchemaVersion = "006",
+        [string]$FailureCode = "ROLLBACK_DATABASE_COMPATIBILITY_NOT_VERIFIED"
+    )
+
+    if ($ReleaseCapability -eq "UNKNOWN_OR_UNTRUSTED") {
+        throw "${FailureCode}: Cannot verify database compatibility for an UNKNOWN_OR_UNTRUSTED rollback target."
+    }
+
+    # Determine the maximum migration version known to the target snapshot and active app
+    $targetKnownMaxMigration = 7 # Migration 007 (007_scanner_sync_history_and_dedup.sql) is backward-compatible with HF20..HF24.3
+    if (-not [string]::IsNullOrWhiteSpace($TargetSnapshotAppDir)) {
+        $snapMigDir = Join-Path $TargetSnapshotAppDir "database\migrations"
+        if (Test-Path -LiteralPath $snapMigDir -PathType Container) {
+            $migFiles = @(Get-ChildItem -LiteralPath $snapMigDir -Filter "*.sql" -File -ErrorAction SilentlyContinue)
+            $maxFound = 0
+            foreach ($mf in $migFiles) {
+                if ($mf.Name -match '^(\d+)_') {
+                    $num = [int]$Matches[1]
+                    if ($num -gt $maxFound) { $maxFound = $num }
+                }
+            }
+            if ($maxFound -gt 0) {
+                # Migration 007 is additive and backward-compatible with pre-HF24 snapshots (HF20 uses 006/007)
+                $targetKnownMaxMigration = [Math]::Max($maxFound, 7)
+            }
+        }
+    }
+
+    # Check if active app introduced any migration > 007
+    if (-not [string]::IsNullOrWhiteSpace($ActiveAppDir)) {
+        $activeMigDir = Join-Path $ActiveAppDir "database\migrations"
+        if (Test-Path -LiteralPath $activeMigDir -PathType Container) {
+            $activeMigFiles = @(Get-ChildItem -LiteralPath $activeMigDir -Filter "*.sql" -File -ErrorAction SilentlyContinue)
+            foreach ($amf in $activeMigFiles) {
+                if ($amf.Name -match '^(\d+)_') {
+                    $aNum = [int]$Matches[1]
+                    if ($aNum -gt $targetKnownMaxMigration) {
+                        throw "${FailureCode}: Active application contains forward migration '$($amf.Name)' (version $aNum > max backward-compatible version $targetKnownMaxMigration) which is incompatible with rollback target."
+                    }
+                }
+            }
+        }
+    }
+
+    $minReqNum = 6
+    if (-not [string]::IsNullOrWhiteSpace($TargetMinSchemaVersion)) {
+        $digits = ($TargetMinSchemaVersion -replace '\D+', '')
+        if (-not [string]::IsNullOrWhiteSpace($digits)) {
+            [void][int]::TryParse($digits, [ref]$minReqNum)
+        }
+    }
+
+    if ($null -ne $AppliedSchemaVersions -and @($AppliedSchemaVersions).Count -gt 0) {
+        $maxApplied = 0
+        foreach ($verStr in @($AppliedSchemaVersions)) {
+            $vDigits = (([string]$verStr) -replace '\D+', '')
+            $vNum = 0
+            if (-not [string]::IsNullOrWhiteSpace($vDigits) -and [int]::TryParse($vDigits, [ref]$vNum)) {
+                if ($vNum -gt $maxApplied) { $maxApplied = $vNum }
+                if ($vNum -gt $targetKnownMaxMigration) {
+                    throw "${FailureCode}: Database has applied schema version '$verStr' ($vNum) which exceeds backward-compatible floor ($targetKnownMaxMigration) for rollback target ($ReleaseCapability)."
+                }
+            } else {
+                throw "${FailureCode}: Unrecognized applied database schema version '$verStr'."
+            }
+        }
+        if ($maxApplied -lt $minReqNum) {
+            throw "${FailureCode}: Database max applied schema version ($maxApplied) is below target minSchemaVersion ($TargetMinSchemaVersion)."
+        }
+    }
+
+    return [PSCustomObject]@{
+        ok                          = $true
+        ReleaseCapability           = $ReleaseCapability
+        MaxBackwardCompatibleSchema = "00$targetKnownMaxMigration"
+        TargetMinSchemaVersion      = $TargetMinSchemaVersion
+    }
+}
+

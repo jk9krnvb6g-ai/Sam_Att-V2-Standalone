@@ -119,14 +119,32 @@ D:\WebApps\Sam_Att\App\ScannerReader\ScannerTimeCli.exe --mode GetTime --machine
 | `8` | `UNHANDLED_EXCEPTION` | ข้อผิดพลาดอื่นๆ ที่ไม่คาดคิด |
 | `9` | `BACKWARD_TIME_ADJUSTMENT_CONFIRMATION_REQUIRED` / `BACKWARD_CONFIRMATION_SCOPE_MISMATCH` | เวลาเครื่องสแกนเดินเร็วกว่า Server แต่ไม่ได้รับยืนยัน หรือค่าความต่างเปลี่ยนเกินขอบเขตที่ยืนยันไว้ |
 | `10` | `SCANNER_DEVICE_BUSY` / `SCANNER_DEVICE_LOCK_CORRUPTED` | เครื่องสแกนกำลังถูกใช้งานโดยโปรเซสอื่น หรือไฟล์ล็อกเสียหาย (Fail-Closed) |
-| `11` | `DIRECT_CLI_SYNCTIME_FORBIDDEN` / `UNAUTHORIZED_LOCK_DIR_OVERRIDE` | ปฏิเสธการสั่ง `SyncTime` โดยตรงจาก CLI หรือปฏิเสธการเปลี่ยน Lock Directory นอกเหนือจากพาธมาตรฐาน |
+| `11` | `DIRECT_CLI_SYNCTIME_FORBIDDEN` / `SYNCTIME_TICKET_KEY_BINDING_MISMATCH` | ปฏิเสธการสั่ง `SyncTime` โดยตรงจาก CLI หรือคีย์ HMAC ไม่ตรงกับ `ticketHmacKeySha256` ในไฟล์ล็อก |
+| `12` | `SCANNER_CHILD_OWNERSHIP_NOT_REGISTERED` | โปรเซสแม่ Backend ไม่ได้บันทึก `childPid` ลงไฟล์ล็อกภายในเวลาที่กำหนด (Spawn-to-Registration Handshake Fail-Closed) |
 
 ---
 
-## 7. การแยกสถานะการตรวจรับ (Automated CI Acceptance vs Physical Hardware Acceptance)
+## 7. Authoritative CI Build Model, Mandatory Fail-Closed Child Ownership, State Directory Provisioning และ Backward-Compatible Rollback (`HOTFIX #24.3`)
 
-- **Automated CI Acceptance (ผ่านการตรวจสอบอัตโนมัติใน CI / Sandbox — `HF24-01..42`, `HF241-01..16`, `HF242-01..34`)**:
-  - ตรวจสอบ Byte-Exact Artifact Integrity (`ScannerTimeCli.deps.json` `469 bytes`, `ScannerTimeCli.runtimeconfig.json` `330 bytes`, `.gitattributes -text`), การรัน 32-bit `.NET 10 win-x86` Runtime Smoke Test (`processArchitecture="x86"`, `pointerSizeBits=32`, `nativeSdkLoadVerified=true`), การตรวจสอบ Trusted Canonical Lock Directory (`<InstanceRoot>\State\scanner_locks`), Atomic Cross-Process Locking (`'wx'` / `FileMode.CreateNew` + Physical IP Lock + Child PID Ownership), Atomic Single-Use `HMAC-SHA256` Ticket และ 100% CI Build Correspondence
+1. **Authoritative CI Build Model (`HF242-R01`)**:
+   - GitHub Actions Windows CI (`.NET SDK 10.0.404` + 32-bit x86 Runtime `C:\Program Files (x86)\dotnet\dotnet.exe`) เป็นผู้สร้างชุดไบนารี `ScannerTimeCli` ที่ใช้อ้างอิงจริง (Authoritative Build Environment) ลงในโฟลเดอร์ชั่วคราว สร้าง `ScannerTimeCli.manifest.json` และ `build-provenance.json` ผ่าน `scripts\Generate_ScannerTimeCli_Manifest.ps1` จาก `GITHUB_SHA` จริง และใช้ชุดไฟล์เดียวกันตลอดขั้นตอน Smoke Test, Automated Tests, Staging, Release Zip Package (`sam-att-2.0.0-<shortCommitSha>-win-x86.zip`) และ `actions/upload-artifact@v4`
+2. **Mandatory Fail-Closed Child Process Ownership & Spawn-to-Registration Handshake (`HF242-R02`)**:
+   - ทั้ง `ScannerTimeCli.exe` และ `ScannerSyncCli.exe` บังคับบันทึก `childPid` ลงในไฟล์ล็อกทันทีหลัง Spawn โดยห้ามกลืนข้อผิดพลาด (`catch {}` ถูกลบออกทั้งหมด) หากบันทึกไม่สำเร็จจะสั่ง `SIGTERM` -> `SIGKILL` โปรเซสลูกทันที กักกันล็อกเป็นสถานะ `BLOCKED_UNCONFIRMED_CHILD` หากยืนยันการจบของโปรเซสลูกไม่ได้ และปฏิเสธด้วย `SCANNER_CHILD_OWNERSHIP_REGISTRATION_FAILED`
+   - `ScannerTimeCli.exe` บังคับตรวจ **Spawn-to-Registration Handshake** (`SAM_ATT_REQUIRE_PARENT_CHILD_REGISTRATION=1`) ก่อนเรียก `FK_ConnectNet`
+3. **Existing Installation State Directory Provisioning & Quiescence (`HF242-R03`)**:
+   - `Initialize-SamAttScannerStateDirectory` สร้างและตรวจสอบ `<InstanceRoot>\State\scanner-locks` อัตโนมัติเมื่ออัปเกรดจากรุ่นก่อนหน้า (`HOTFIX #20..#23`) พร้อมตรวจห้าม ReparsePoint/Junction/Symlink ทุกระดับ และตั้งค่า NTFS ACL ตามบัญชี Windows Service จริงของ `SamAttV2Standalone`
+4. **Backward-Compatible Rollback & Anti-Downgrade Tamper Guard (`HF242-R04`)**:
+   - แยกประเภท Snapshot เป็น `LEGACY_PRE_SCANNER_TIME` (`v2.0.0-hf20..hf23`), `SCANNER_TIME_CAPABLE` (`v2.1.16+` / `HF24+`) และ `UNKNOWN_OR_UNTRUSTED` โดยห้ามลดระดับ Snapshot รุ่นใหม่ที่มีไฟล์ `ScannerTimeCli.*` แต่ถูกลบ `ScannerTimeCli.manifest.json` ไปเป็น Legacy เด็ดขาด (ต้อง Fail-Closed ด้วย `ROLLBACK_SCANNER_ARTIFACT_TAMPERED`)
+5. **SyncTime Ticket HMAC Key Lock-File Binding & Service Identity Isolation (`HF242-R05`)**:
+   - ผูก `ticketHmacKeySha256` ลงในไฟล์ Device Lock บนดิสก์เมื่อสร้างตั๋ว `SyncTime` และบังคับให้ `ScannerTimeCli.exe` ตรวจสอบทั้ง `ticket.IssuerPid == activeLockHandle.ParentOwnerPid` และ `SHA256(SAM_ATT_SYNCTIME_HMAC_KEY) == activeLockHandle.TicketHmacKeySha256`
+
+---
+
+## 8. การแยกสถานะการตรวจรับ (Automated CI Acceptance vs Physical Hardware Acceptance)
+
+- **Automated CI Acceptance (ผ่านการตรวจสอบอัตโนมัติใน CI / Sandbox — `HF24-01..42`, `HF241-01..16`, `HF242-01..34`, `HF243-01..40` รวม 132 กรณีทดสอบ)**:
+  - ตรวจสอบ Authoritative CI Build Model, Byte-Exact Artifact Integrity, 32-bit `.NET 10 win-x86` Runtime Smoke Test, Mandatory Fail-Closed Child Ownership & Spawn-to-Registration Handshake, State Directory Provisioning, Backward-Compatible Rollback Anti-Downgrade Guard และ Real Multi-Process Concurrency & Ticket HMAC Key Binding
 - **Physical Hardware Acceptance (`NOT VERIFIED` — รอการตรวจรับกับเครื่องสแกนจริงบนเครือข่ายโรงพยาบาล `10.2.0.51..53`)**:
-  - ต้องดำเนินการทดสอบเชื่อมต่อจริง (`FK_ConnectNet`, `FK_GetDeviceTime`, `FK_SetDeviceTime`) บนเครื่องแม่ข่าย Windows Server 2025 Standard ที่เชื่อมต่อเครือข่าย LAN เดียวกับเครื่องสแกนลายนิ้วมือจริงก่อนเปิดใช้งานปรับเวลาในสภาพแวดล้อม Production (`PRODUCTION ACCEPTANCE: PENDING`)
+  - ต้องดำเนินการทดสอบเชื่อมต่อจริง (`FK_ConnectNet`, `FK_GetDeviceTime`, `FK_SetDeviceTime`) บนเครื่องแม่ข่าย Windows Server 2025 Standard ที่เชื่อมต่อเครือข่าย LAN เดียวกับเครื่องสแกนลายนิ้วมือจริงก่อนเปิดใช้งานปรับเวลาในสภาพแวดล้อม Production (`PRODUCTION ACCEPTANCE: PENDING`, `WEB UPDATE STATUS: DISABLED`)
+
 

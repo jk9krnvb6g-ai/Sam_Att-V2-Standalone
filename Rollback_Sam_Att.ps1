@@ -88,6 +88,15 @@ if (-not (Test-Path -LiteralPath $releaseIdentityModule -PathType Leaf)) {
 }
 . $releaseIdentityModule
 
+$bootstrapHelper = Join-Path $PSScriptRoot "scripts\BootstrapRuntime.ps1"
+if (-not (Test-Path -LiteralPath $bootstrapHelper)) {
+    $bootstrapHelper = Join-Path $AppDir "scripts\BootstrapRuntime.ps1"
+}
+if (-not (Test-Path -LiteralPath $bootstrapHelper)) {
+    throw "BOOTSTRAP_HELPER_MISSING: Could not find scripts\BootstrapRuntime.ps1"
+}
+. $bootstrapHelper
+
 function Test-SnapshotIntegrityBeforeStop {
     param(
         [string]$TargetSnapshotDir,
@@ -169,6 +178,14 @@ $appSnapDir = $verifiedSnapshot.appSnapDir
 $snapCommit = [string]$verifiedSnapshot.commitSha
 $snapVersion = if (-not [string]::IsNullOrWhiteSpace($verifiedSnapshot.version)) { [string]$verifiedSnapshot.version } else { Get-SamAttObjectPropertyString -Object $manifest -PropertyName "version" }
 
+$capClass = Resolve-SamAttReleaseCapabilityClassification -SnapshotDir $SnapshotDir -AppDir $appSnapDir -ApprovedReleasesPath $ApprovedReleasesPath -SnapshotManifest $manifest
+if (-not $capClass.ok -or $capClass.Classification -eq "UNKNOWN_OR_UNTRUSTED") {
+    throw "ROLLBACK_SCANNER_ARTIFACT_TAMPERED: Target snapshot '$SnapshotDir' could not be classified as a trusted release capability ($($capClass.ReasonCode): $($capClass.Message))."
+}
+
+[void](Test-SamAttRollbackDatabaseCompatibility -ReleaseCapability $capClass.Classification -TargetSnapshotAppDir $appSnapDir -ActiveAppDir $AppDir -FailureCode "ROLLBACK_DATABASE_COMPATIBILITY_NOT_VERIFIED")
+Assert-SamAttScannerTimeCliIntegrity -RootDir $appSnapDir -FailureCode "ROLLBACK_SCANNER_ARTIFACT_TAMPERED" -ReleaseCapability $capClass.Classification
+
 if ($RequireApprovedRelease) {
     if (-not (Test-Path -LiteralPath $ApprovedReleasesPath)) {
         throw "POLICY_MISSING: Approved releases policy '$ApprovedReleasesPath' not found for rollback verification."
@@ -186,18 +203,9 @@ if ($RequireApprovedRelease) {
 }
 
 if ($isDryRunMode) {
-    Write-Host "[DRY-RUN] Verified snapshot integrity ($($verifiedSnapshot.verifiedFiles) files SHA-256 matched) for $SnapshotDir (Version=$snapVersion, Commit=$snapCommit). Would restore to $AppDir without modifying Config\.env, Certs, or MySQL database." -ForegroundColor Yellow
+    Write-Host "[DRY-RUN] Verified snapshot integrity ($($verifiedSnapshot.verifiedFiles) files SHA-256 matched, Capability=$($capClass.Classification)) for $SnapshotDir (Version=$snapVersion, Commit=$snapCommit). Would restore to $AppDir without modifying Config\.env, Certs, or MySQL database." -ForegroundColor Yellow
     exit 0
 }
-
-$bootstrapHelper = Join-Path $PSScriptRoot "scripts\BootstrapRuntime.ps1"
-if (-not (Test-Path -LiteralPath $bootstrapHelper)) {
-    $bootstrapHelper = Join-Path $AppDir "scripts\BootstrapRuntime.ps1"
-}
-if (-not (Test-Path -LiteralPath $bootstrapHelper)) {
-    throw "BOOTSTRAP_HELPER_MISSING: Could not find scripts\BootstrapRuntime.ps1"
-}
-. $bootstrapHelper
 
 $lifecycleLockModule = Join-Path $PSScriptRoot "scripts\LifecycleLock.ps1"
 if (-not (Test-Path $lifecycleLockModule)) {
@@ -213,10 +221,14 @@ $lockHandle = Acquire-AtomicLifecycleLock -Path $LockFilePath -Operation "ROLLBA
 try {
     Write-Host "=================================================================" -ForegroundColor Yellow
     Write-Host " Sam_Att V2 Standalone - Application-Only Rollback" -ForegroundColor Yellow
-    Write-Host " Snapshot : $SnapshotDir" -ForegroundColor Yellow
-    Write-Host " Version  : $snapVersion (Commit: $snapCommit)" -ForegroundColor Yellow
-    Write-Host " Verified : $($verifiedSnapshot.verifiedFiles) files passed SHA-256 integrity check" -ForegroundColor Green
+    Write-Host " Snapshot   : $SnapshotDir" -ForegroundColor Yellow
+    Write-Host " Version    : $snapVersion (Commit: $snapCommit)" -ForegroundColor Yellow
+    Write-Host " Capability : $($capClass.Classification)" -ForegroundColor Yellow
+    Write-Host " Verified   : $($verifiedSnapshot.verifiedFiles) files passed SHA-256 integrity check" -ForegroundColor Green
     Write-Host "=================================================================" -ForegroundColor Yellow
+
+    Assert-SamAttScannerOperationsQuiescent -SamAttRoot $SamAttRoot -FailureCode "ROLLBACK_BLOCKED_ACTIVE_SCANNER_OPERATION"
+    [void](Initialize-SamAttScannerStateDirectory -SamAttRoot $SamAttRoot -ServiceName $ServiceName)
 
     $envFilePath = Join-Path $ConfigDir ".env"
     $certFilePath = Join-Path $CertsDir "server.crt"
@@ -245,7 +257,8 @@ try {
     Invoke-SamAttRobocopyMirror -SourceDir $appSnapDir -DestDir $AppDir -Mirror -ExcludeNodeModules -FailureCode "ROLLBACK_ROBOCOPY_FAILED"
     $global:LASTEXITCODE = 0
     Assert-SamAttSnapshotParity -SourceDir $appSnapDir -TargetDir $AppDir -FailureCode "ROLLBACK_RESTORE_PARITY_FAILED"
-    Assert-SamAttScannerTimeCliIntegrity -RootDir $AppDir -FailureCode "ROLLBACK_SCANNER_ARTIFACT_TAMPERED"
+    Assert-SamAttScannerTimeCliIntegrity -RootDir $AppDir -FailureCode "ROLLBACK_SCANNER_ARTIFACT_TAMPERED" -ReleaseCapability $capClass.Classification
+    [void](Initialize-SamAttScannerStateDirectory -SamAttRoot $SamAttRoot -ServiceName $ServiceName)
 
     foreach ($entry in $manifest.files) {
         $restoredPath = Join-Path $AppDir (([string]$entry.relativePath).Replace('/', '\'))

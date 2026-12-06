@@ -337,7 +337,9 @@ try {
         $fullSnapshotDir = Join-Path $BackupRootDir ([string]$backupMeta.snapshotName)
         Write-SamAttDeployLog -Message "  Snapshot created: $fullSnapshotDir ($($backupMeta.requiredFilesCount) files hashed)" -LogFilePath $LogFilePath -Level "SUCCESS"
 
-        # Step 3: Stop ONLY SamAttV2Standalone Service
+        # Step 3: Verify Scanner Quiescence, Provision State\scanner_locks ACLs, and Stop ONLY SamAttV2Standalone Service
+        Assert-SamAttScannerOperationsQuiescent -SamAttRoot $SamAttRoot -LogFilePath $LogFilePath -FailureCode "DEPLOY_BLOCKED_ACTIVE_SCANNER_OPERATION"
+        [void](Initialize-SamAttScannerStateDirectory -SamAttRoot $SamAttRoot -ServiceName $ServiceName -LogFilePath $LogFilePath)
         Write-SamAttDeployLog -Message "[3/6] Stopping Windows Service '$ServiceName'..." -LogFilePath $LogFilePath -Level "STEP"
         $svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
         if ($null -eq $svc) {
@@ -354,6 +356,7 @@ try {
         Invoke-SamAttRobocopyMirror -SourceDir $verifiedAppDir -DestDir $AppDir -Mirror -LogFilePath $LogFilePath -FailureCode "ACTIVATION_ROBOCOPY_FAILED"
         Assert-SamAttRequiredFilesComplete -RootDir $AppDir -RequireDist -FailureCode "ACTIVATION_SOURCE_INCOMPLETE"
         Assert-SamAttNoForbiddenRepoArtifacts -RootDir $AppDir -FailureCode "FORBIDDEN_CI_ARTIFACT_IN_PRODUCTION"
+        [void](Initialize-SamAttScannerStateDirectory -SamAttRoot $SamAttRoot -ServiceName $ServiceName -LogFilePath $LogFilePath)
 
         # Verify Config\.env & Certs preserved byte-for-byte
         $postEnvSha  = Get-FileSha256OrNull -FilePath $EnvFile

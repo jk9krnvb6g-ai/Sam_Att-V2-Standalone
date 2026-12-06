@@ -204,12 +204,15 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
     );
   });
 
-  await t.test('5. HOTFIX #24, #24.1 & #24.2: ScannerTimeCli (.NET 10 win-x86) CI Build, 32-bit x86 Runtime Verification, Byte-Exact Manifest Integrity, Real Exe Smoke Test & ScannerSyncCli.exe SHA-256 Preservation Guard', () => {
+  await t.test('5. HOTFIX #24, #24.1, #24.2 & #24.3: Authoritative CI Build Model for ScannerTimeCli (.NET 10 win-x86), Provenance Manifest Generation, Release Bundle Upload, State Dir Provisioning, Backward-Compatible Rollback & ScannerSyncCli.exe SHA-256 Preservation Guard', () => {
     assert.ok(
       ciYaml.includes('actions/setup-dotnet@v4') &&
         ciYaml.includes("dotnet-version: '10.0.404'") &&
         ciYaml.includes('C:\\Program Files (x86)\\dotnet') &&
         ciYaml.includes('ScannerTimeCli\\ScannerTimeCli.csproj') &&
+        ciYaml.includes('scripts\\Generate_ScannerTimeCli_Manifest.ps1') &&
+        ciYaml.includes('CI_AUTHORITATIVE_RELEASE_ARTIFACT') &&
+        ciYaml.includes('build-provenance.json') &&
         ciYaml.includes('ScannerReader\\ScannerTimeCli.manifest.json') &&
         ciYaml.includes('ScannerReader\\ScannerTimeCli.exe') &&
         ciYaml.includes('SCANNER_TIME_CI_BUILD_MISMATCH') &&
@@ -218,9 +221,16 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
         ciYaml.includes('nativeSdkLoadVerified') &&
         ciYaml.includes('SmokeTest') &&
         ciYaml.includes('40b7d07642d907328b3c02e054599f7a13a6b58a85df9e2b8fb3ea48a0181db2') &&
-        ciYaml.includes('0x014C'),
-      '.github/workflows/ci.yml must pin .NET 10.0.404, verify 32-bit x86 runtime in C:\\Program Files (x86)\\dotnet, verify byte-exact manifest & CI build correspondence, execute ScannerTimeCli.exe --version (x86/32-bit/nativeSdkLoadVerified), and assert ScannerSyncCli.exe SHA-256 unchanged'
+        ciYaml.includes('0x014C') &&
+        ciYaml.includes('Initialize-SamAttScannerStateDirectory') &&
+        ciYaml.includes('Resolve-SamAttReleaseCapabilityClassification') &&
+        ciYaml.includes('LEGACY_PRE_SCANNER_TIME') &&
+        ciYaml.includes('ROLLBACK_SCANNER_ARTIFACT_TAMPERED') &&
+        ciYaml.includes('actions/upload-artifact@v4') &&
+        ciYaml.includes('sam-att-v2-win-x86-release-bundle'),
+      '.github/workflows/ci.yml must implement HOTFIX #24.3 Authoritative CI Build Model, Generate_ScannerTimeCli_Manifest.ps1, 32-bit x86 runtime smoke tests, pre-HF24 State directory upgrade test, backward-compatible rollback tests, and actions/upload-artifact@v4 release bundle upload'
     );
   });
 });
+
 

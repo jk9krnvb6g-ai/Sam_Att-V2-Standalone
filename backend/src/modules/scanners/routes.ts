@@ -66,6 +66,7 @@ import {
   ScannerTimeError,
   acquireScannerDeviceLock,
   registerScannerLockChildProcess,
+  markScannerDeviceLockBlockedUnconfirmed,
   releaseScannerDeviceLock,
   hasAnyActiveScannerTimeOperation,
   assertNoClientConnectionOverride,
@@ -599,6 +600,9 @@ export async function executeScannerReaderSync(options: {
         mysqlConnectionString: cfg.scanner.mysqlConnectionString,
         onChildSpawned: (childPid) => {
           registerScannerLockChildProcess(deviceLockKey, childPid);
+        },
+        onUnconfirmedTermination: (childPid, reason) => {
+          markScannerDeviceLockBlockedUnconfirmed(deviceLockKey, reason, childPid ?? undefined);
         },
       });
 

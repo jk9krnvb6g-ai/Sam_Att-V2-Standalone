@@ -185,6 +185,12 @@ internal sealed class CrossProcessDeviceLockPayload
     [JsonPropertyName("childLinuxStartTicks")]
     public string? ChildLinuxStartTicks { get; set; }
 
+    [JsonPropertyName("allowedChildPids")]
+    public List<int>? AllowedChildPids { get; set; }
+
+    [JsonPropertyName("ticketHmacKeySha256")]
+    public string? TicketHmacKeySha256 { get; set; }
+
     [JsonPropertyName("requestId")]
     public string RequestId { get; set; } = "";
 
@@ -206,6 +212,9 @@ internal sealed class AcquiredCliLockHandle
     public string LockDir { get; set; } = "";
     public string LockId { get; set; } = "";
     public string LockOwnershipTokenSha256 { get; set; } = "";
+    public string? TicketHmacKeySha256 { get; set; }
+    public int ParentOwnerPid { get; set; }
+    public long ParentOwnerStartTimeEpochMs { get; set; }
     public bool OwnsNewLockFiles { get; set; }
     public List<string> CreatedLockFilePaths { get; set; } = [];
 }
@@ -225,7 +234,7 @@ internal sealed class CliOutputPayload
     public string Status { get; set; } = "";
 
     [JsonPropertyName("version")]
-    public string Version { get; set; } = "2.1.18-hf24.2";
+    public string Version { get; set; } = "2.1.19-hf24.3";
 
     [JsonPropertyName("runtimeFramework")]
     public string? RuntimeFramework { get; set; }
@@ -333,7 +342,7 @@ internal sealed class CliOutputPayload
 internal static class Program
 {
     private const string DateTimeFormat = "yyyy-MM-dd HH:mm:ss";
-    private const string CliVersion = "2.1.18-hf24.2";
+    private const string CliVersion = "2.1.19-hf24.3";
 
     private static readonly string[] RequiredSdkPeFiles =
     [
@@ -645,7 +654,7 @@ internal static class Program
                     Thread.Sleep(holdLockMs);
                 }
 
-                // Module 02.3 (HF241-R02): Atomic Single-Use Cryptographic SyncTime Authorization Ticket
+                // Module 02.3 (HF241-R02 & HF242-R05): Atomic Single-Use Cryptographic SyncTime Authorization Ticket
                 if (mode == "SyncTime")
                 {
                     string ticketErrCode = "DIRECT_SYNCTIME_FORBIDDEN";
@@ -660,8 +669,7 @@ internal static class Program
                             allowBackwardAdjustment,
                             confirmedOffsetSeconds,
                             maxBackwardDriftDeltaSeconds,
-                            cliLockHandle.LockId,
-                            cliLockHandle.LockOwnershipTokenSha256,
+                            cliLockHandle,
                             out ticketErrCode,
                             out ticketErrMsg))
                     {
@@ -1755,7 +1763,93 @@ internal static class Program
 
             if (verifiedParentLock != null && verifiedParentLockPath != null)
             {
-                // Register our child PID + start time into the parent lock file so stale recovery knows child is alive
+                bool requireRegisteredChild =
+                    string.Equals(Environment.GetEnvironmentVariable("SAM_ATT_REQUIRE_PARENT_CHILD_REGISTRATION"), "1", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(Environment.GetEnvironmentVariable("SAM_ATT_REQUIRE_PARENT_CHILD_REGISTRATION"), "true", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(Environment.GetEnvironmentVariable("SAM_ATT_SIMULATE_SKIP_CHILD_REGISTRATION"), "1", StringComparison.OrdinalIgnoreCase);
+
+                bool simulateSkipRegistration =
+                    string.Equals(Environment.GetEnvironmentVariable("SAM_ATT_SIMULATE_SKIP_CHILD_REGISTRATION"), "1", StringComparison.OrdinalIgnoreCase);
+
+                int selfPid = Environment.ProcessId;
+                bool isChildRegisteredInLock =
+                    !simulateSkipRegistration &&
+                    ((verifiedParentLock.ChildPid.HasValue && verifiedParentLock.ChildPid.Value == selfPid) ||
+                     (verifiedParentLock.AllowedChildPids != null && verifiedParentLock.AllowedChildPids.Contains(selfPid)));
+
+                if (requireRegisteredChild && !isChildRegisteredInLock)
+                {
+                    int waitLimitMs = simulateSkipRegistration ? 120 : 2000;
+                    ReleaseCoordinatorGate(lockDir, gate);
+                    gate = null;
+
+                    Stopwatch regSw = Stopwatch.StartNew();
+                    while (regSw.ElapsedMilliseconds < waitLimitMs)
+                    {
+                        Thread.Sleep(12);
+                        try
+                        {
+                            if (File.Exists(verifiedParentLockPath))
+                            {
+                                string latestRaw = File.ReadAllText(verifiedParentLockPath, Encoding.UTF8);
+                                CrossProcessDeviceLockPayload? latestPayload = JsonSerializer.Deserialize<CrossProcessDeviceLockPayload>(latestRaw);
+                                if (latestPayload != null &&
+                                    VerifyParentLockOwnership(latestPayload, requestId, rawOwnershipToken))
+                                {
+                                    verifiedParentLock = latestPayload;
+                                    if (!simulateSkipRegistration &&
+                                        ((latestPayload.ChildPid.HasValue && latestPayload.ChildPid.Value == selfPid) ||
+                                         (latestPayload.AllowedChildPids != null && latestPayload.AllowedChildPids.Contains(selfPid))))
+                                    {
+                                        isChildRegisteredInLock = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        catch
+                        {
+                            // Lock file mid-rename by parent; retry
+                        }
+                    }
+
+                    gate = AcquireCoordinatorGate(lockDir);
+                    if (gate == null)
+                    {
+                        errorCode = "SCANNER_DEVICE_BUSY";
+                        errorMessage = $"SCANNER_DEVICE_BUSY: ระบบจัดการล็อกเครื่องสแกน #{machineNo} กำลังทำงานอยู่ กรุณารอสักครู่";
+                        return false;
+                    }
+
+                    if (!isChildRegisteredInLock)
+                    {
+                        errorCode = "SCANNER_CHILD_OWNERSHIP_NOT_REGISTERED";
+                        errorMessage = "SCANNER_CHILD_OWNERSHIP_NOT_REGISTERED: โปรเซสหลัก (Backend) ยังไม่ได้ลงทะเบียนความเป็นเจ้าของโปรเซสลูก (Child Process Ownership Registration) ลงในไฟล์ล็อก ระบบปฏิเสธการเชื่อมต่อเครื่องสแกนแบบ Fail-Closed";
+                        exitCode = string.Equals(mode, "SyncTime", StringComparison.OrdinalIgnoreCase)
+                            ? ExitCodes.DirectSyncTimeForbidden
+                            : ExitCodes.DeviceBusy;
+                        return false;
+                    }
+                }
+
+                // Refresh latest lock payload inside coordinator gate and record exact child start time
+                try
+                {
+                    if (File.Exists(verifiedParentLockPath))
+                    {
+                        string latestRaw = File.ReadAllText(verifiedParentLockPath, Encoding.UTF8);
+                        CrossProcessDeviceLockPayload? latestPayload = JsonSerializer.Deserialize<CrossProcessDeviceLockPayload>(latestRaw);
+                        if (latestPayload != null)
+                        {
+                            verifiedParentLock = latestPayload;
+                        }
+                    }
+                }
+                catch
+                {
+                    // keep verifiedParentLock
+                }
+
                 verifiedParentLock.ChildPid = Environment.ProcessId;
                 verifiedParentLock.ChildStartTimeEpochMs = GetCurrentProcessStartTimeEpochMs();
                 verifiedParentLock.ChildLinuxStartTicks = GetLinuxProcessStartTicks(Environment.ProcessId);
@@ -1766,6 +1860,9 @@ internal static class Program
                     LockDir = lockDir,
                     LockId = verifiedParentLock.LockId,
                     LockOwnershipTokenSha256 = verifiedParentLock.LockOwnershipTokenSha256,
+                    TicketHmacKeySha256 = verifiedParentLock.TicketHmacKeySha256,
+                    ParentOwnerPid = verifiedParentLock.Pid,
+                    ParentOwnerStartTimeEpochMs = verifiedParentLock.OwnerStartTimeEpochMs,
                     OwnsNewLockFiles = false,
                     CreatedLockFilePaths = []
                 };
@@ -1829,6 +1926,8 @@ internal static class Program
                     LockDir = lockDir,
                     LockId = newLockId,
                     LockOwnershipTokenSha256 = newOwnershipSha,
+                    ParentOwnerPid = Environment.ProcessId,
+                    ParentOwnerStartTimeEpochMs = selfStartMs,
                     OwnsNewLockFiles = true,
                     CreatedLockFilePaths = createdPaths
                 };
@@ -1888,7 +1987,7 @@ internal static class Program
     }
 
     // ========================================================================
-    // Module 02.3 (HF241-R02): Atomic Single-Use Cryptographic Ticket Verification
+    // Module 02.3 (HF241-R02 & HF242-R05): Atomic Single-Use Cryptographic Ticket Verification
     // ========================================================================
     private static string BuildCanonicalTicketSigningInput(SyncTimeAuthTicket t)
     {
@@ -1954,15 +2053,14 @@ internal static class Program
         bool allowBackwardAdjustment,
         long? confirmedOffsetSeconds,
         long maxBackwardDriftDeltaSeconds,
-        string activeLockId,
-        string activeLockOwnershipTokenSha256,
+        AcquiredCliLockHandle activeLockHandle,
         out string errorCode,
         out string errorReason)
     {
         errorCode = "DIRECT_CLI_SYNCTIME_FORBIDDEN";
         errorReason = "DIRECT_CLI_SYNCTIME_FORBIDDEN: ไม่อนุญาตให้เรียกใช้โหมด SyncTime โดยตรงผ่าน Command Line เพื่อป้องกันการข้ามขั้นตอนตรวจสอบเวลา Server, การยืนยันปรับเวลาย้อนหลัง และระบบบันทึก Audit Log (อนุญาตเฉพาะการเรียกผ่านระบบ Backend ที่ได้รับอนุญาตเท่านั้น)";
 
-        if (string.IsNullOrWhiteSpace(requestId))
+        if (string.IsNullOrWhiteSpace(requestId) || activeLockHandle.OwnsNewLockFiles)
         {
             return false;
         }
@@ -2031,8 +2129,8 @@ internal static class Program
                 !string.Equals(ticket.IpAddress, ipAddress, StringComparison.OrdinalIgnoreCase) ||
                 ticket.Port != port ||
                 !string.Equals(ticket.RequestId, requestId, StringComparison.Ordinal) ||
-                !string.Equals(ticket.LockId, activeLockId, StringComparison.Ordinal) ||
-                !FixedTimeHexEquals(ticket.LockOwnershipTokenSha256, activeLockOwnershipTokenSha256))
+                !string.Equals(ticket.LockId, activeLockHandle.LockId, StringComparison.Ordinal) ||
+                !FixedTimeHexEquals(ticket.LockOwnershipTokenSha256, activeLockHandle.LockOwnershipTokenSha256))
             {
                 return false;
             }
@@ -2045,9 +2143,22 @@ internal static class Program
                 return false;
             }
 
-            if (!IsProcessAliveWithStartTime(ticket.IssuerPid, ticket.IssuerStartTimeEpochMs, ticket.IssuerLinuxStartTicks))
+            // HF242-R05: Verify parent process ownership and prevent self-issued or forged caller-controlled key tickets
+            if (ticket.IssuerPid <= 0 ||
+                ticket.IssuerPid == Environment.ProcessId ||
+                ticket.IssuerPid != activeLockHandle.ParentOwnerPid ||
+                ticket.IssuerStartTimeEpochMs != activeLockHandle.ParentOwnerStartTimeEpochMs ||
+                !IsProcessAliveWithStartTime(ticket.IssuerPid, ticket.IssuerStartTimeEpochMs, ticket.IssuerLinuxStartTicks))
             {
-                errorReason = "DIRECT_CLI_SYNCTIME_FORBIDDEN: โปรเซส Backend ที่ออกตั๋วอนุญาตไม่ได้ทำงานอยู่หรือเลข PID ถูกเปลี่ยนแล้ว";
+                errorReason = "DIRECT_CLI_SYNCTIME_FORBIDDEN: โปรเซส Backend ที่ออกตั๋วอนุญาตไม่ตรงกับเจ้าของล็อก หรือไม่ได้ทำงานอยู่";
+                return false;
+            }
+
+            string computedHmacKeySha256 = ComputeSha256Hex(rawHmacKey.Trim());
+            if (string.IsNullOrWhiteSpace(activeLockHandle.TicketHmacKeySha256) ||
+                !FixedTimeHexEquals(computedHmacKeySha256, activeLockHandle.TicketHmacKeySha256))
+            {
+                errorReason = "DIRECT_CLI_SYNCTIME_FORBIDDEN: ตรวจพบความพยายามปลอมแปลงกุญแจ HMAC (Caller-Controlled Key Forgery Rejected) ที่ไม่ได้ผูกกับไฟล์ล็อกของโปรเซสหลัก";
                 return false;
             }
 

@@ -2,6 +2,31 @@
 
 ---
 
+## [v2.1.19 — HOTFIX #24.3 FINAL — CI-BUILT RELEASE ARTIFACT & BACKWARD-COMPATIBLE DEPLOYMENT SAFETY (SAM-DEV V1.3 FINAL EDITION)] — 2026-12-06
+
+ฐาน Release ต่อเนื่องจาก HOTFIX #24.2 FINAL (`bc229631826f8e86afdfe1be06f834f367b8c95a`, แก้ไข CI Run #79 — `47628795606`) เพื่อปิดช่องโหว่ครบทั้ง 5 ประเด็น (`HF242-R01 .. HF242-R05`) ตามมาตรฐาน **SAM-DEV V1.3 FINAL EDITION**:
+
+1. **Module 01 (HF242-R01 — P0) — Authoritative CI Build Model & Immutable Release Artifact (`scripts/Generate_ScannerTimeCli_Manifest.ps1`, `.github/workflows/ci.yml`, `timeService.ts`, `ScannerTimeCli.manifest.json`):**
+   - แก้ไขสาเหตุของความล้มเหลวใน GitHub Actions Run #79 (`SCANNER_TIME_CI_BUILD_MISMATCH: CI clean build SHA-256 mismatch for ScannerTimeCli.exe and ScannerTimeCli.dll`) ซึ่งเกิดจากความแตกต่างระหว่างผลลัพธ์ของ Linux cross-compile AppHost template patching กับ native Windows `.NET 10.0.404` SDK build
+   - กำหนดให้ **GitHub Actions Windows CI เป็น Authoritative Build Environment** สำหรับชุดไบนารี `ScannerTimeCli` โดยคอมไพล์ `ScannerTimeCli` ในโฟลเดอร์ชั่วคราว (`TEMP\sam_att_hf243_ci_publish`), สร้าง `ScannerTimeCli.manifest.json` และ `build-provenance.json` จากไบนารีที่คอมไพล์จริงและ `GITHUB_SHA` จริงผ่าน `scripts\Generate_ScannerTimeCli_Manifest.ps1`, และใช้ชุดไบนารีเดียวกันตลอดทุกขั้นตอน (Smoke Tests, `npm test`, `npm run test:ci`, Isolated Staging, Release Bundle `.zip` + `.sha256` + `build-provenance.json`, Upgrade/Rollback Regression และ `actions/upload-artifact@v4`)
+2. **Module 02 (HF242-R02 — P0) — Mandatory Fail-Closed Child Process Ownership & Spawn-to-Registration Handshake (`timeService.ts`, `exeRunner.ts`, `routes.ts`, `ScannerTimeCli/Program.cs`):**
+   - ยกเลิกการกลืนข้อผิดพลาด (`try { registerScannerLockChildProcess(...) } catch {}`) ทั้งใน `executeScannerTimeCliProcess` (`ScannerTimeCli.exe`) และ `runScannerExe` (`ScannerSyncCli.exe`)
+   - หากการบันทึก `childPid` ลงไฟล์ล็อกล้มเหลว ระบบจะสั่งหยุดโปรเซสลูกทันที (`SIGTERM` -> `SIGKILL`), ยืนยันการสิ้นสุดของโปรเซส, กักกันล็อกเป็นสถานะ `BLOCKED_UNCONFIRMED_CHILD` (`markScannerDeviceLockBlockedUnconfirmed`) หากไม่สามารถยืนยันการจบของโปรเซสลูกได้ และปฏิเสธแบบ Fail-Closed (`SCANNER_CHILD_OWNERSHIP_REGISTRATION_FAILED` / `SCANNER_CHILD_OWNERSHIP_REGISTRATION_UNCONFIRMED_TERMINATION`)
+   - เพิ่ม **Spawn-to-Registration Handshake** ใน `ScannerTimeCli/Program.cs` (`SAM_ATT_REQUIRE_PARENT_CHILD_REGISTRATION=1`): โปรเซสลูกจะรอให้ Backend บันทึก `ChildPid == Environment.ProcessId` ลงในไฟล์ล็อกก่อนเรียก `FK_ConnectNet` หากไม่พบการลงทะเบียนภายในเวลาที่กำหนดจะยกเลิกทันทีด้วย `SCANNER_CHILD_OWNERSHIP_NOT_REGISTERED` (exit code `12`)
+   - ล็อกฟังก์ชัน Test Hook ทั้งหมด (`assertTestHookAllowedInIsolatedTestOnly`) ให้โยน `SCANNER_TEST_HOOK_FORBIDDEN_IN_PRODUCTION` ทันทีเมื่อไม่ได้อยู่ในโหมด Isolated Test
+3. **Module 03 (HF242-R03 — P0) — Existing Installation State Directory Provisioning & Lifecycle Quiescence Gate (`scripts/BootstrapRuntime.ps1`, `Install_Sam_Att.ps1`, `Deploy_Sam_Att.ps1`, `Rollback_Sam_Att.ps1`, `scripts/UpdateWorker.ps1`):**
+   - เพิ่มฟังก์ชันกลาง `Initialize-SamAttScannerStateDirectory` สร้างและตรวจสอบ `<InstanceRoot>\State` และ `<InstanceRoot>\State\scanner-locks`, ตรวจห้าม ReparsePoint/Junction/Symlink ทุกระดับ (`Assert-SamAttPathNoReparsePointHierarchy`), ตั้งค่า Least-Privilege NTFS ACL ตามบัญชีที่รันบริการ `SamAttV2Standalone` จริง (`Resolve-SamAttWindowsServiceAccount`) และทดสอบการสร้าง/เปลี่ยนชื่อ/ลบไฟล์จริงก่อนเริ่มบริการ
+   - เพิ่ม `Assert-SamAttScannerOperationsQuiescent` บล็อกการ Deploy/Update/Rollback ด้วย `SCANNER_OPERATION_IN_PROGRESS_DURING_LIFECYCLE` หากยังมีโปรเซสหรือล็อกของเครื่องสแกนกำลังทำงานอยู่
+4. **Module 04 (HF242-R04 — P0) — Backward-Compatible Rollback Classification & Anti-Downgrade Tamper Guard (`scripts/ReleaseIdentity.ps1`, `scripts/BootstrapRuntime.ps1`, `Rollback_Sam_Att.ps1`, `isolatedStaging.ts`, `releasePolicy.ts`):**
+   - แยกประเภท Snapshot สำหรับ Rollback ออกเป็น `LEGACY_PRE_SCANNER_TIME` (`v2.0.0-hf20..hf23` ก่อนมีฟีเจอร์เวลาเครื่องสแกน), `SCANNER_TIME_CAPABLE` (`v2.1.16+` / `HF24+`) และ `UNKNOWN_OR_UNTRUSTED` (`Resolve-SamAttReleaseCapabilityClassification` / `classifyReleaseScannerTimeCapability`)
+   - ป้องกันช่องโหว่ Manifest Deletion Downgrade Attack: ห้ามจัดประเภทเป็น Legacy เพียงเพราะไฟล์ `ScannerTimeCli.manifest.json` หายไปเด็ดขาด หาก Snapshot เป็นรุ่น `v2.1.16+` หรือมีไฟล์ `ScannerTimeCli.*` / `timeService.ts` หลงเหลืออยู่แต่ไม่มี Manifest ระบบจะบังคับจัดเป็น `SCANNER_TIME_CAPABLE` และ Fail-Closed ทันทีด้วย `ROLLBACK_SCANNER_ARTIFACT_TAMPERED`
+   - เพิ่มการตรวจสอบความเข้ากันได้ของชุดไฟล์ Database Migrations `001..007` (`Test-SamAttRollbackDatabaseCompatibility` / `verifyRollbackDatabaseCompatibility`) ก่อนทำ Rollback
+5. **Module 05 (HF242-R05 — P1) — SyncTime Ticket HMAC Key Lock-File Binding, Service Identity Boundary & 40 New Automated Tests (`HF243-01 .. HF243-40`):**
+   - ผูก `ticketHmacKeySha256` เข้ากับไฟล์ Device Lock ที่ถือครองโดยโปรเซสแม่ Backend (`parentOwnerPid`) และบังคับให้ `ScannerTimeCli.exe` ตรวจสอบทั้ง `ticket.IssuerPid == activeLockHandle.ParentOwnerPid`, `ticket.IssuerPid != Environment.ProcessId` และ `SHA256(SAM_ATT_SYNCTIME_HMAC_KEY) == activeLockHandle.TicketHmacKeySha256` (`SYNCTIME_TICKET_KEY_BINDING_MISMATCH`) เพื่อป้องกันการปลอมแปลงตั๋วและคีย์ HMAC โดยโปรเซสอื่นบนเครื่องเดียวกัน
+   - เพิ่มการตรวจสอบขอบเขตบัญชี Windows Service (`evaluateScannerServiceIdentityBoundary` / `Test-SamAttServiceIdentityIsolation`) และเพิ่มชุดทดสอบ `Group I (HF243-01 .. HF243-40)` ใน `backend/tests/scanner-time-management-hf24.test.ts` (รวม 132 กรณีทดสอบในไฟล์เดียว)
+
+---
+
 ## [v2.1.18 — HOTFIX #24.2 FINAL — ARTIFACT INTEGRITY, WINDOWS x86 RUNTIME & EXECUTION SAFETY (SAM-DEV V1.3 FINAL EDITION)] — 2026-12-05
 
 ฐาน Release ต่อเนื่องจาก HOTFIX #24.1 FINAL (`aa301b784bf400768d84089b57c841699a5e614a`, แก้ไข CI Run #78 — `47504447620`) เพื่อปิดช่องโหว่ครบทั้ง 5 ประเด็น (`HF241-R01 .. HF241-R05`) ตามมาตรฐาน **SAM-DEV V1.3 FINAL EDITION**:

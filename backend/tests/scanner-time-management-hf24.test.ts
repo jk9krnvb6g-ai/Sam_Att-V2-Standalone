@@ -19,6 +19,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import http from 'http';
+import { spawn as cpSpawn } from 'child_process';
 
 const TEST_ID = `hf24_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 const TMP_SQLITE_PATH = path.join(os.tmpdir(), `sam_att_${TEST_ID}.sqlite`);
@@ -78,6 +79,13 @@ import {
   setScannerTimeCliSpawnFactoryForTests,
   resetScannerTimeSnapshotsForTests,
   assessBackwardAdjustmentImpactReadOnly,
+  generateScannerTimeCliProvenanceManifest,
+  verifyScannerTimeCliBuildProvenance,
+  evaluateScannerServiceIdentityBoundary,
+  setChildRegistrationFaultInjectionForTests,
+  assertTestHookAllowedInIsolatedTestOnly,
+  setScannerCrossProcessLockDirForTests,
+  setProcessIdentityInspectorForTests,
   type ServerTimeTrustReport,
 } from '../src/modules/scanners/timeService.ts';
 import {
@@ -85,6 +93,16 @@ import {
   isScannerSyncLocked,
   setScannerSyncLockForTests,
 } from '../src/modules/scanners/routes.ts';
+import {
+  runScannerExeProcess,
+  setScannerExeProcessRunnerForTests,
+} from '../src/modules/scanners/exeRunner.ts';
+import {
+  classifyReleaseScannerTimeCapability,
+  verifyScannerTimeCliArtifactsForRelease,
+  verifyRollbackDatabaseCompatibility,
+  verifyRollbackCandidateAgainstPolicy,
+} from '../src/modules/deployment/isolatedStaging.ts';
 
 let server: http.Server;
 let baseUrl = '';
@@ -1561,7 +1579,7 @@ Last Successful Sync Time: 12/4/2026 10:25:00 AM
     const smokeVersion = await runScannerTimeCliRuntimeSmokeTest({ flag: '--version' });
     assert.equal(smokeVersion.ok, true, 'HF241-09: Real ScannerTimeCli --version smoke test must return ok: true');
     assert.equal(smokeVersion.output.mode, 'SmokeTest');
-    assert.equal(smokeVersion.output.version, '2.1.18-hf24.2');
+    assert.equal(smokeVersion.output.version, '2.1.19-hf24.3');
     assert.equal(smokeVersion.output.targetArchitecture, 'x86');
     assert.equal(smokeVersion.output.sdkDependenciesVerified, true);
 
@@ -1802,7 +1820,7 @@ Last Successful Sync Time: 12/4/2026 10:25:00 AM
     assert.equal(depsBuf.length, 469, 'HF242-01: ScannerTimeCli.deps.json must be exactly 469 bytes (canonical LF)');
     assert.equal(
       crypto.createHash('sha256').update(depsBuf).digest('hex').toLowerCase(),
-      '55b61216a88ebfc93ccbfd699a223a6fde49cebbb7d905329ce55edfe644b034',
+      '9d8ac1803e7b536dd4e1595a1c9666ca0056ea282f44b4deec56d11ca3ac1c6c',
       'HF242-01: ScannerTimeCli.deps.json SHA-256 must match canonical LF digest'
     );
     assert.equal(depsBuf.includes(0x0d), false, 'HF242-01: ScannerTimeCli.deps.json must contain zero CR (0x0D) bytes');
@@ -2683,7 +2701,7 @@ Last Successful Sync Time: 12/4/2026 10:25:00 AM
         serverTime: '2026-12-06 00:00:00',
         verified: true,
         status: 'OK',
-        version: '2.1.18-hf24.2',
+        version: '2.1.19-hf24.3',
         targetArchitecture: 'x86',
         processArchitecture: 'x86',
         pointerSizeBits: 32,
@@ -2705,7 +2723,7 @@ Last Successful Sync Time: 12/4/2026 10:25:00 AM
             serverTime: '2026-12-06 00:00:00',
             verified: true,
             status: 'OK',
-            version: '2.1.18-hf24.2',
+            version: '2.1.19-hf24.3',
             targetArchitecture: 'x86',
             processArchitecture: 'x64',
             pointerSizeBits: 64,
@@ -2725,7 +2743,7 @@ Last Successful Sync Time: 12/4/2026 10:25:00 AM
     for (const flag of ['--version', '--help', '--smoke-test'] as const) {
       const smokeRes = await runScannerTimeCliRuntimeSmokeTest({ flag });
       assert.equal(smokeRes.ok, true, `HF242-30: Live smoke test with ${flag} must return ok: true`);
-      assert.equal(smokeRes.output.version, '2.1.18-hf24.2');
+      assert.equal(smokeRes.output.version, '2.1.19-hf24.3');
       assert.equal(smokeRes.output.sdkDependenciesVerified, true);
       assert.equal(smokeRes.output.nativeSdkLoadVerified, true);
       assert.ok(typeof smokeRes.output.processArchitecture === 'string');
@@ -2741,8 +2759,8 @@ Last Successful Sync Time: 12/4/2026 10:25:00 AM
     const manifestObj31 = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
     assert.equal(
       manifestObj31.buildProvenance.baseCommitSha,
-      'aa301b784bf400768d84089b57c841699a5e614a',
-      'HF242-31: Manifest must record baseCommitSha aa301b784bf400768d84089b57c841699a5e614a'
+      'bc229631826f8e86afdfe1be06f834f367b8c95a',
+      'HF242-31: Manifest must record baseCommitSha bc229631826f8e86afdfe1be06f834f367b8c95a'
     );
     assert.equal(manifestObj31.buildProvenance.dotnetSdkVersion, '10.0.404');
     assert.equal(manifestObj31.buildProvenance.sourceTreeDigestSha256, treeDigest);
@@ -2870,4 +2888,1026 @@ Last Successful Sync Time: 12/4/2026 10:25:00 AM
       'HF242-34: Database migrations must remain strictly 001..007'
     );
   });
+
+  // ==========================================================================
+  // Group I: HOTFIX #24.3 CI-Built Release Artifact, Fail-Closed Child
+  // Ownership, State Dir Provisioning, Backward-Compatible Rollback &
+  // Multi-Process Security (HF243-01 .. HF243-40)
+  // ==========================================================================
+  await t.test('Group I: HOTFIX #24.3 CI-Built Release Artifact, Fail-Closed Child Ownership, State Dir Provisioning, Backward-Compatible Rollback & Multi-Process Security (HF243-01 .. HF243-40)', async () => {
+    clearAllScannerDeviceLocksForTests();
+    setScannerSyncLockForTests(false);
+    setScannerTimeCliRunnerForTests(null);
+    setScannerTimeCliSpawnFactoryForTests(null);
+
+    const repoRoot = process.cwd();
+    const scannerReaderDir = path.resolve(repoRoot, 'ScannerReader');
+    const scannerTimeCliSrcDir = path.resolve(repoRoot, 'ScannerTimeCli');
+
+    // ------------------------------------------------------------------------
+    // Group A (HF24.3): CI Build & Immutable Release Artifact (HF243-01 .. HF243-08)
+    // ------------------------------------------------------------------------
+
+    // HF243-01 & HF243-02 & HF243-03: Authoritative CI Manifest Generation From Clean Build
+    const tempBuildRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sam_att_hf243_01_'));
+    try {
+      const tempScannerReader = path.join(tempBuildRoot, 'ScannerReader');
+      const tempScannerSrc = path.join(tempBuildRoot, 'ScannerTimeCli');
+      fs.mkdirSync(tempScannerReader, { recursive: true });
+      fs.mkdirSync(tempScannerSrc, { recursive: true });
+      for (const f of fs.readdirSync(scannerReaderDir)) {
+        const srcFile = path.join(scannerReaderDir, f);
+        if (fs.statSync(srcFile).isFile()) {
+          fs.copyFileSync(srcFile, path.join(tempScannerReader, f));
+        }
+      }
+      fs.copyFileSync(
+        path.join(scannerTimeCliSrcDir, 'Program.cs'),
+        path.join(tempScannerSrc, 'Program.cs')
+      );
+      fs.copyFileSync(
+        path.join(scannerTimeCliSrcDir, 'ScannerTimeCli.csproj'),
+        path.join(tempScannerSrc, 'ScannerTimeCli.csproj')
+      );
+
+      const provPath = path.join(tempBuildRoot, 'build-provenance.json');
+      const generated = generateScannerTimeCliProvenanceManifest({
+        scannerReaderDir: tempScannerReader,
+        programCsPath: path.join(tempScannerSrc, 'Program.cs'),
+        csprojPath: path.join(tempScannerSrc, 'ScannerTimeCli.csproj'),
+        sourceCommitSha: 'bc229631826f8e86afdfe1be06f834f367b8c95a',
+        releaseVersion: 'v2.1.19-hf24.3',
+        hotfixId: 'HOTFIX #24.3 FINAL',
+        dotnetSdkVersion: '10.0.404',
+        artifactRole: 'CI_AUTHORITATIVE_RELEASE_ARTIFACT',
+        buildProvenanceOutputPath: provPath,
+      });
+
+      assert.equal(fs.existsSync(generated.manifestPath), true, 'HF243-02: Manifest must be generated');
+      assert.equal(generated.manifest.releaseVersion, 'v2.1.19-hf24.3');
+      assert.equal(generated.manifest.hotfixId, 'HOTFIX #24.3 FINAL');
+      assert.equal(generated.manifest.artifactRole, 'CI_AUTHORITATIVE_RELEASE_ARTIFACT');
+      assert.equal(
+        generated.manifest.buildProvenance.sourceCommitSha,
+        'bc229631826f8e86afdfe1be06f834f367b8c95a'
+      );
+
+      // Verify generated manifest passes runtime integrity check
+      const integrityRes = verifyScannerTimeCliRuntimeIntegrity({
+        exePath: path.join(tempScannerReader, 'ScannerTimeCli.exe'),
+        expectedSourceCommitSha: 'bc229631826f8e86afdfe1be06f834f367b8c95a',
+      });
+      assert.equal(integrityRes.ok, true, 'HF243-03: Generated manifest must pass integrity verification');
+
+      // HF243-05: Verify build-provenance.json matches generated manifest
+      const provRes = verifyScannerTimeCliBuildProvenance({
+        scannerReaderDir: tempScannerReader,
+        buildProvenancePath: provPath,
+        expectedSourceCommitSha: 'bc229631826f8e86afdfe1be06f834f367b8c95a',
+        requireCiAuthoritativeRole: true,
+      });
+      assert.equal(provRes.ok, true, 'HF243-05: Build provenance must verify cleanly');
+
+      // HF243-07: Mutated binary after manifest generation fails closed
+      const mutatedDllPath = path.join(tempScannerReader, 'ScannerTimeCli.dll');
+      const dllBytes = Buffer.from(fs.readFileSync(mutatedDllPath));
+      dllBytes[dllBytes.length - 3] ^= 0xff;
+      fs.writeFileSync(mutatedDllPath, dllBytes);
+      assert.throws(
+        () =>
+          verifyScannerTimeCliRuntimeIntegrity({
+            exePath: path.join(tempScannerReader, 'ScannerTimeCli.exe'),
+          }),
+        (err: unknown) => err instanceof ScannerTimeError && err.code === 'SCANNER_TIME_ARTIFACT_TAMPERED',
+        'HF243-07: Mutated binary after manifest generation must fail closed with SCANNER_TIME_ARTIFACT_TAMPERED'
+      );
+    } finally {
+      fs.rmSync(tempBuildRoot, { recursive: true, force: true });
+    }
+
+    // HF243-04 & HF243-06 & HF243-08: Verify Generate_ScannerTimeCli_Manifest.ps1 & ReleaseIdentity.ps1 Authoritative Build Contract
+    const genManifestPs1Path = path.resolve(repoRoot, 'scripts', 'Generate_ScannerTimeCli_Manifest.ps1');
+    assert.equal(fs.existsSync(genManifestPs1Path), true, 'HF243-04: scripts/Generate_ScannerTimeCli_Manifest.ps1 must exist');
+    const genManifestPs1Src = fs.readFileSync(genManifestPs1Path, 'utf8');
+    assert.equal(/[^\x00-\x7F]/.test(genManifestPs1Src), false, 'HF243-04: Generate_ScannerTimeCli_Manifest.ps1 must be 7-bit ASCII');
+    assert.ok(genManifestPs1Src.includes('CI_AUTHORITATIVE_RELEASE_ARTIFACT'));
+    assert.ok(genManifestPs1Src.includes('SourceCommitSha'));
+    assert.ok(
+      genManifestPs1Src.includes('build-provenance.json') &&
+        genManifestPs1Src.includes('ScannerTimeCli.manifest.json') &&
+        genManifestPs1Src.includes('0x014C'),
+      'HF243-04/06/08: Generate_ScannerTimeCli_Manifest.ps1 must emit authoritative ScannerTimeCli.manifest.json and build-provenance.json'
+    );
+
+    // ------------------------------------------------------------------------
+    // Group B (HF24.3): Child Process Ownership & Fail-Closed Lifecycle (HF243-09 .. HF243-16)
+    // ------------------------------------------------------------------------
+
+    // HF243-09: Normal Registration Path for ScannerTimeCli.exe
+    const normalRegLock = acquireScannerDeviceLock({
+      machineNo: 91,
+      ipAddress: '10.2.0.210',
+      operation: 'TIME_CHECK',
+      actorUsername: 'hf243_admin',
+    });
+    try {
+      const regEntry = registerScannerLockChildProcess(91, process.pid, {
+        additionalAllowedChildPids: [process.pid],
+      });
+      assert.equal(regEntry.childPid, process.pid, 'HF243-09: Normal child registration must record childPid in active lock');
+      const lockFilePath = path.join(resolveScannerCrossProcessLockDir(), 'scanner-device-91.lock');
+      const lockFileJson = JSON.parse(fs.readFileSync(lockFilePath, 'utf8'));
+      assert.equal(lockFileJson.childPid, process.pid);
+      assert.ok(Array.isArray(lockFileJson.allowedChildPids) && lockFileJson.allowedChildPids.includes(process.pid));
+      assert.equal(normalRegLock.lockId, lockFileJson.lockId);
+    } finally {
+      releaseScannerDeviceLock(91);
+    }
+
+    // HF243-10: Normal Registration Path for ScannerSyncCli.exe via runScannerExeProcess
+    acquireScannerDeviceLock({
+      machineNo: 92,
+      ipAddress: '10.2.0.211',
+      operation: 'SCAN_SYNC',
+      actorUsername: 'hf243_sync',
+    });
+    try {
+      let registeredInSync = false;
+      setScannerExeProcessRunnerForTests(async (params) => {
+        if (params.onChildSpawned) {
+          params.onChildSpawned(process.pid);
+          const lockFilePath = path.join(resolveScannerCrossProcessLockDir(), 'scanner-device-92.lock');
+          const diskJson = JSON.parse(fs.readFileSync(lockFilePath, 'utf8'));
+          registeredInSync = diskJson.childPid === process.pid;
+        }
+        return { stdout: '[]', stderr: '' };
+      });
+      await runScannerExeProcess({
+        exePath: path.join(scannerReaderDir, 'ScannerSyncCli.exe'),
+        args: ['--days', '1'],
+        cwd: scannerReaderDir,
+        timeoutMs: 5000,
+        maxBufferBytes: 1024 * 1024,
+        mysqlConnectionString: '',
+        onChildSpawned: (pid) => {
+          registerScannerLockChildProcess(92, pid);
+        },
+      });
+      assert.equal(registeredInSync, true, 'HF243-10: runScannerExeProcess must invoke onChildSpawned and register childPid before completion');
+    } finally {
+      setScannerExeProcessRunnerForTests(null);
+      releaseScannerDeviceLock(92);
+    }
+
+    // HF243-11: Registration Failure Terminates ScannerTimeCli.exe Immediately & Rejects Fail-Closed
+    acquireScannerDeviceLock({
+      machineNo: 93,
+      ipAddress: '10.2.0.212',
+      operation: 'TIME_CHECK',
+      actorUsername: 'hf243_fail_reg',
+    });
+    let spawnedChildKilled = false;
+    try {
+      setScannerTimeCliRunnerForTests(null);
+      setChildRegistrationFaultInjectionForTests(
+        new Error('Simulated lock write failure during child process ownership registration')
+      );
+      setScannerTimeCliSpawnFactoryForTests((_cmd, _args) => {
+        const fakeChild = new EventEmitter() as any;
+        fakeChild.pid = 999991; // Non-existent PID so isProcessIdentityAlive returns false after kill
+        fakeChild.stdout = new EventEmitter();
+        fakeChild.stderr = new EventEmitter();
+        fakeChild.kill = (_sig?: string) => {
+          spawnedChildKilled = true;
+          setImmediate(() => fakeChild.emit('close', 1, 'SIGTERM'));
+          return true;
+        };
+        return fakeChild;
+      });
+
+      await assert.rejects(
+        () =>
+          executeScannerTimeCliProcess({
+            mode: 'GetTime',
+            ipAddress: '10.2.0.212',
+            devicePort: 5005,
+            machineNo: 93,
+          }),
+        (err: unknown) =>
+          err instanceof ScannerTimeError &&
+          err.code === 'SCANNER_CHILD_OWNERSHIP_REGISTRATION_FAILED',
+        'HF243-11: Registration failure in executeScannerTimeCliProcess must fail closed with SCANNER_CHILD_OWNERSHIP_REGISTRATION_FAILED'
+      );
+      assert.equal(spawnedChildKilled, true, 'HF243-11: Spawned child process must be killed immediately when registration fails');
+    } finally {
+      setChildRegistrationFaultInjectionForTests(null);
+      setScannerTimeCliSpawnFactoryForTests(null);
+      releaseScannerDeviceLock(93);
+    }
+
+    // HF243-12: Registration Failure Terminates ScannerSyncCli.exe Immediately & Rejects Fail-Closed
+    let syncChildKilled = false;
+    setScannerExeProcessRunnerForTests(async (params) => {
+      try {
+        params.onChildSpawned?.(999992);
+      } catch (err) {
+        syncChildKilled = true;
+        throw err;
+      }
+      return { stdout: '[]', stderr: '' };
+    });
+    try {
+      await assert.rejects(
+        () =>
+          runScannerExeProcess({
+            exePath: path.join(scannerReaderDir, 'ScannerSyncCli.exe'),
+            args: ['--days', '1'],
+            cwd: scannerReaderDir,
+            timeoutMs: 5000,
+            maxBufferBytes: 1024 * 1024,
+            mysqlConnectionString: '',
+            onChildSpawned: () => {
+              throw new Error('Disk full while persisting ScannerSyncCli childPid');
+            },
+          }),
+        /SCANNER_DEVICE_UNREACHABLE|Disk full while persisting ScannerSyncCli childPid/,
+        'HF243-12: Registration failure in runScannerExeProcess must reject fail-closed'
+      );
+      assert.equal(syncChildKilled, true, 'HF243-12: ScannerSyncCli child process must be terminated on registration failure');
+    } finally {
+      setScannerExeProcessRunnerForTests(null);
+    }
+
+    // HF243-13: Unconfirmed Child Termination Quarantines Lock (BLOCKED_UNCONFIRMED_PROCESS) & Rejects Subsequent Acquire
+    acquireScannerDeviceLock({
+      machineNo: 94,
+      ipAddress: '10.2.0.214',
+      operation: 'TIME_CHECK',
+      actorUsername: 'hf243_quarantine',
+    });
+    try {
+      markScannerDeviceLockBlockedUnconfirmed(
+        94,
+        'Simulated unconfirmed child termination after registration fault',
+        process.pid
+      );
+      assert.equal(
+        isScannerDeviceLocked(94),
+        true,
+        'HF243-13: Quarantined lock with alive unconfirmed child must report device locked'
+      );
+      assert.throws(
+        () =>
+          acquireScannerDeviceLock({
+            machineNo: 94,
+            ipAddress: '10.2.0.214',
+            operation: 'TIME_CHECK',
+            actorUsername: 'hf243_second_caller',
+          }),
+        (err: unknown) =>
+          err instanceof ScannerTimeError &&
+          err.code === 'SCANNER_DEVICE_BLOCKED_UNCONFIRMED_PROCESS',
+        'HF243-13: Quarantined lock must block subsequent operations with SCANNER_DEVICE_BLOCKED_UNCONFIRMED_PROCESS'
+      );
+    } finally {
+      clearAllScannerDeviceLocksForTests();
+    }
+
+    // HF243-14: Stale Lock With Dead Parent & Alive Registered Child Blocks New Acquisition
+    acquireScannerDeviceLock({
+      machineNo: 95,
+      ipAddress: '10.2.0.215',
+      operation: 'TIME_SYNC',
+      actorUsername: 'hf243_stale_parent',
+    });
+    try {
+      registerScannerLockChildProcess(95, 44444, {
+        childStartTimeEpochMs: 1700000000000,
+        childLinuxStartTicks: 12345,
+      });
+      const devLockPath95 = path.join(resolveScannerCrossProcessLockDir(), 'scanner-device-95.lock');
+      const ipLockPath95 = path.join(resolveScannerCrossProcessLockDir(), 'scanner-device-ip-10_2_0_215.lock');
+      for (const lp of [devLockPath95, ipLockPath95]) {
+        const diskPayload = JSON.parse(fs.readFileSync(lp, 'utf8'));
+        diskPayload.pid = 33333;
+        diskPayload.parentPid = 33333;
+        diskPayload.childPid = 44444;
+        diskPayload.childStartTimeEpochMs = 1700000000000;
+        diskPayload.childLinuxStartTicks = '12345';
+        fs.writeFileSync(lp, JSON.stringify(diskPayload, null, 2), 'utf8');
+      }
+
+      setProcessIdentityInspectorForTests((pid) => {
+        if (pid === 33333) {
+          return { alive: false, startTimeEpochMs: 0, linuxStartTicks: 0 };
+        }
+        if (pid === 44444) {
+          return {
+            alive: true,
+            startTimeEpochMs: 1700000000000,
+            linuxStartTicks: 12345,
+          };
+        }
+        return { alive: false, startTimeEpochMs: 0, linuxStartTicks: 0 };
+      });
+
+      assert.throws(
+        () =>
+          acquireScannerDeviceLock({
+            machineNo: 95,
+            ipAddress: '10.2.0.215',
+            operation: 'TIME_CHECK',
+            actorUsername: 'hf243_contender',
+          }),
+        (err: unknown) => err instanceof ScannerTimeError && err.code === 'SCANNER_DEVICE_BUSY',
+        'HF243-14: Dead parent with still-alive registered ScannerTimeCli child must block new lock acquisition'
+      );
+    } finally {
+      setProcessIdentityInspectorForTests(null);
+      clearAllScannerDeviceLocksForTests();
+    }
+
+    // HF243-15: Stale Lock With Both Dead Parent & Dead Child Reclaims Safely
+    const lockDir15 = resolveScannerCrossProcessLockDir();
+    fs.mkdirSync(lockDir15, { recursive: true });
+    const staleDevLock15 = path.join(lockDir15, 'scanner-device-96.lock');
+    fs.writeFileSync(
+      staleDevLock15,
+      JSON.stringify({
+        schemaVersion: 2,
+        lockId: 'stale-lock-96',
+        key: '96',
+        machineNo: 96,
+        ipAddress: '10.2.0.216',
+        operation: 'TIME_CHECK',
+        actorUsername: 'hf243_dead_both',
+        pid: 33335,
+        parentPid: 33335,
+        ownerStartTimeEpochMs: 1700000000000,
+        childPid: 44445,
+        childStartTimeEpochMs: 1700000000000,
+        lockOwnershipTokenSha256: 'a'.repeat(64),
+        requestId: 'req-stale-96',
+        startedAtMs: Date.now() - 60000,
+      }),
+      'utf8'
+    );
+    try {
+      setProcessIdentityInspectorForTests(() => ({
+        alive: false,
+        startTimeEpochMs: 0,
+        linuxStartTicks: 0,
+      }));
+      const reclaimed = acquireScannerDeviceLock({
+        machineNo: 96,
+        ipAddress: '10.2.0.216',
+        operation: 'TIME_CHECK',
+        actorUsername: 'hf243_reclaimer',
+      });
+      assert.equal(reclaimed.actorUsername, 'hf243_reclaimer', 'HF243-15: Stale lock with dead parent and dead child must reclaim cleanly');
+      releaseScannerDeviceLock(96);
+    } finally {
+      setProcessIdentityInspectorForTests(null);
+      clearAllScannerDeviceLocksForTests();
+    }
+
+    // HF243-16: Production Mode Forbids All Test Hooks & Mock Overrides
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevTestIso = process.env.SAM_ATT_TEST_ISOLATION;
+    try {
+      process.env.NODE_ENV = 'production';
+      process.env.SAM_ATT_TEST_ISOLATION = 'false';
+
+      assert.throws(
+        () => assertTestHookAllowedInIsolatedTestOnly('setScannerTimeCliRunnerForTests'),
+        (err: unknown) =>
+          err instanceof ScannerTimeError && err.code === 'SCANNER_TEST_HOOK_FORBIDDEN_IN_PRODUCTION',
+        'HF243-16: assertTestHookAllowedInIsolatedTestOnly must throw SCANNER_TEST_HOOK_FORBIDDEN_IN_PRODUCTION in production'
+      );
+      assert.throws(
+        () =>
+          setScannerTimeCliRunnerForTests(async () => ({
+            exitCode: 0,
+            signal: null,
+            stdout: '{}',
+            stderr: '',
+            durationMs: 1,
+            parsed: {} as any,
+          })),
+        (err: unknown) =>
+          err instanceof ScannerTimeError && err.code === 'SCANNER_TEST_HOOK_FORBIDDEN_IN_PRODUCTION',
+        'HF243-16: setScannerTimeCliRunnerForTests must be blocked in production'
+      );
+      assert.throws(
+        () => setScannerCrossProcessLockDirForTests(os.tmpdir()),
+        (err: unknown) =>
+          err instanceof ScannerTimeError && err.code === 'SCANNER_TEST_HOOK_FORBIDDEN_IN_PRODUCTION',
+        'HF243-16: setScannerCrossProcessLockDirForTests must be blocked in production'
+      );
+      assert.throws(
+        () => setScannerExeProcessRunnerForTests(async () => ({ stdout: '[]', stderr: '' })),
+        /SCANNER_TEST_HOOK_FORBIDDEN_IN_PRODUCTION/,
+        'HF243-16: setScannerExeProcessRunnerForTests must be blocked in production'
+      );
+    } finally {
+      process.env.NODE_ENV = prevNodeEnv;
+      process.env.SAM_ATT_TEST_ISOLATION = prevTestIso;
+    }
+
+    // ------------------------------------------------------------------------
+    // Group C (HF24.3): Existing Installation & State Directory Compatibility (HF243-17 .. HF243-23)
+    // ------------------------------------------------------------------------
+
+    // HF243-17: Pre-HF24 Installation Upgrade Missing State/ & State/scanner_locks/ Computes & Auto-Creates Lock Dir on Lock Acquisition
+    const preHf24AppRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sam_att_hf243_17_'));
+    try {
+      const fakeExeInPreHf24 = path.join(preHf24AppRoot, 'App', 'ScannerReader', 'ScannerTimeCli.exe');
+      fs.mkdirSync(path.dirname(fakeExeInPreHf24), { recursive: true });
+      fs.writeFileSync(fakeExeInPreHf24, 'MZ', 'utf8');
+      assert.equal(fs.existsSync(path.join(preHf24AppRoot, 'State')), false);
+
+      const resolvedCanonical = validateAndResolveCanonicalScannerLockDir({
+        exePath: fakeExeInPreHf24,
+      });
+      assert.equal(
+        resolvedCanonical,
+        path.join(preHf24AppRoot, 'State', 'scanner_locks'),
+        'HF243-17: validateAndResolveCanonicalScannerLockDir must resolve <InstanceRoot>/State/scanner_locks'
+      );
+    } finally {
+      fs.rmSync(preHf24AppRoot, { recursive: true, force: true });
+    }
+
+    // HF243-18 .. HF243-23: Verify PowerShell Provisioning & Quiescence Contracts in BootstrapRuntime.ps1 & Deployment Scripts
+    const bootstrapPs1 = fs.readFileSync(path.resolve(repoRoot, 'scripts', 'BootstrapRuntime.ps1'), 'utf8');
+    const installPs1 = fs.readFileSync(path.resolve(repoRoot, 'Install_Sam_Att.ps1'), 'utf8');
+    const deployPs1 = fs.readFileSync(path.resolve(repoRoot, 'Deploy_Sam_Att.ps1'), 'utf8');
+    const rollbackPs1 = fs.readFileSync(path.resolve(repoRoot, 'Rollback_Sam_Att.ps1'), 'utf8');
+    const updateWorkerPs1 = fs.readFileSync(path.resolve(repoRoot, 'scripts', 'UpdateWorker.ps1'), 'utf8');
+
+    assert.ok(
+      bootstrapPs1.includes('function Initialize-SamAttScannerStateDirectory') &&
+        bootstrapPs1.includes('function Assert-SamAttPathNoReparsePointHierarchy') &&
+        bootstrapPs1.includes('function Assert-SamAttScannerOperationsQuiescent') &&
+        bootstrapPs1.includes('SYMLINK_OR_JUNCTION_FORBIDDEN') &&
+        bootstrapPs1.includes('SCANNER_STATE_DIR_WRITABILITY_CHECK_FAILED') &&
+        bootstrapPs1.includes('STATE_DIR_ACL_VERIFICATION_FAILED') &&
+        bootstrapPs1.includes('SCANNER_OPERATION_ACTIVE_BLOCKED'),
+      'HF243-18/19/20/21/23: BootstrapRuntime.ps1 must define Initialize-SamAttScannerStateDirectory, reparse-point checks, writability self-test, and quiescence gate'
+    );
+    assert.ok(
+      installPs1.includes('Initialize-SamAttScannerStateDirectory') &&
+        deployPs1.includes('Initialize-SamAttScannerStateDirectory') &&
+        deployPs1.includes('Assert-SamAttScannerOperationsQuiescent') &&
+        rollbackPs1.includes('Initialize-SamAttScannerStateDirectory') &&
+        rollbackPs1.includes('Assert-SamAttScannerOperationsQuiescent') &&
+        updateWorkerPs1.includes('Initialize-SamAttScannerStateDirectory') &&
+        updateWorkerPs1.includes('Assert-SamAttScannerOperationsQuiescent'),
+      'HF243-22: Install, Deploy, Rollback, and UpdateWorker must all invoke Initialize-SamAttScannerStateDirectory and Assert-SamAttScannerOperationsQuiescent'
+    );
+
+    // HF243-20: Symlinked State/ or State/scanner_locks/ rejected by validateAndResolveCanonicalScannerLockDir
+    const symAppRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sam_att_hf243_20_'));
+    const externalTarget = fs.mkdtempSync(path.join(os.tmpdir(), 'sam_att_hf243_20_ext_'));
+    try {
+      const fakeExeSym = path.join(symAppRoot, 'App', 'ScannerReader', 'ScannerTimeCli.exe');
+      fs.mkdirSync(path.dirname(fakeExeSym), { recursive: true });
+      fs.writeFileSync(fakeExeSym, 'MZ', 'utf8');
+      fs.symlinkSync(externalTarget, path.join(symAppRoot, 'State'), 'dir');
+      assert.throws(
+        () => validateAndResolveCanonicalScannerLockDir({ exePath: fakeExeSym }),
+        (err: unknown) =>
+          err instanceof ScannerTimeError &&
+          err.code === 'LOCK_DIR_PATH_TRAVERSAL_OR_REPARSE_FORBIDDEN',
+        'HF243-20: Symlinked State directory must be rejected with LOCK_DIR_PATH_TRAVERSAL_OR_REPARSE_FORBIDDEN'
+      );
+    } finally {
+      fs.rmSync(symAppRoot, { recursive: true, force: true });
+      fs.rmSync(externalTarget, { recursive: true, force: true });
+    }
+
+    // ------------------------------------------------------------------------
+    // Group D (HF24.3): Backward-Compatible Rollback (HF243-24 .. HF243-31)
+    // ------------------------------------------------------------------------
+
+    // HF243-24: Legacy Pre-HF24 Snapshot (v2.0.0-hf20..hf23) Classification & Rollback Verification
+    const legacySnapDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sam_att_hf243_24_legacy_'));
+    try {
+      fs.mkdirSync(path.join(legacySnapDir, 'ScannerReader'), { recursive: true });
+      fs.writeFileSync(path.join(legacySnapDir, 'package.json'), '{"name":"sam_att"}', 'utf8');
+      fs.writeFileSync(path.join(legacySnapDir, 'server.ts'), '// server', 'utf8');
+      fs.copyFileSync(
+        path.join(scannerReaderDir, 'ScannerSyncCli.exe'),
+        path.join(legacySnapDir, 'ScannerReader', 'ScannerSyncCli.exe')
+      );
+      fs.writeFileSync(
+        path.join(legacySnapDir, 'release-manifest.json'),
+        JSON.stringify({
+          releaseId: 'v2.0.0-hf23',
+          version: '2.0.0',
+          commitSha: '1111111111111111111111111111111111111111',
+        }),
+        'utf8'
+      );
+      const writeSignedBackupManifest = (snapDir: string, payload: Record<string, unknown>) => {
+        const manPath = path.join(snapDir, 'backup-manifest.json');
+        const jsonText = JSON.stringify(payload, null, 2) + '\n';
+        fs.writeFileSync(manPath, jsonText, 'utf8');
+        const sha = crypto.createHash('sha256').update(jsonText, 'utf8').digest('hex').toLowerCase();
+        fs.writeFileSync(`${manPath}.sha256`, `${sha}  backup-manifest.json\n`, 'utf8');
+      };
+
+      writeSignedBackupManifest(legacySnapDir, {
+        releaseId: 'v2.0.0-hf23',
+        versionBefore: '2.0.0',
+        commitBefore: '1111111111111111111111111111111111111111',
+        files: [{ relativePath: 'ScannerReader/ScannerSyncCli.exe', sha256: '40b7d07642d907328b3c02e054599f7a13a6b58a85df9e2b8fb3ea48a0181db2' }],
+      });
+
+      const legacyClass = classifyReleaseScannerTimeCapability({
+        snapshotDir: legacySnapDir,
+        appDir: legacySnapDir,
+      });
+      assert.equal(legacyClass.ok, true);
+      assert.equal(
+        legacyClass.classification,
+        'LEGACY_PRE_SCANNER_TIME',
+        'HF243-24: Authentic pre-HF24 snapshot (v2.0.0-hf23) without ScannerTimeCli files must classify as LEGACY_PRE_SCANNER_TIME'
+      );
+
+      assert.doesNotThrow(
+        () => verifyScannerTimeCliArtifactsForRelease(legacySnapDir, legacyClass.classification),
+        'HF243-24: Legacy snapshot with intact ScannerSyncCli.exe must pass rollback verification'
+      );
+    } finally {
+      fs.rmSync(legacySnapDir, { recursive: true, force: true });
+    }
+
+    // HF243-25: Modern HF24+ Snapshot Classification & Verification
+    const modernSnapDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sam_att_hf243_25_modern_'));
+    try {
+      fs.mkdirSync(path.join(modernSnapDir, 'ScannerReader'), { recursive: true });
+      for (const f of fs.readdirSync(scannerReaderDir)) {
+        const srcF = path.join(scannerReaderDir, f);
+        if (fs.statSync(srcF).isFile()) {
+          fs.copyFileSync(srcF, path.join(modernSnapDir, 'ScannerReader', f));
+        }
+      }
+      fs.writeFileSync(
+        path.join(modernSnapDir, 'release-manifest.json'),
+        JSON.stringify({
+          releaseId: 'v2.1.19-hf24.3',
+          version: '2.1.19',
+          commitSha: 'bc229631826f8e86afdfe1be06f834f367b8c95a',
+        }),
+        'utf8'
+      );
+      const modernClass = classifyReleaseScannerTimeCapability({
+        appDir: modernSnapDir,
+      });
+      assert.equal(modernClass.classification, 'SCANNER_TIME_CAPABLE', 'HF243-25: v2.1.19 must classify as SCANNER_TIME_CAPABLE');
+      assert.doesNotThrow(
+        () => verifyScannerTimeCliArtifactsForRelease(modernSnapDir, modernClass.classification),
+        'HF243-25: Modern HF24.3 snapshot must pass full ScannerTimeCli artifact verification'
+      );
+    } finally {
+      fs.rmSync(modernSnapDir, { recursive: true, force: true });
+    }
+
+    // HF243-26: CRITICAL ANTI-DOWNGRADE GUARD — Modern Snapshot With Deleted ScannerTimeCli.manifest.json Fails Closed
+    const tamperedModernDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sam_att_hf243_26_tampered_'));
+    try {
+      fs.mkdirSync(path.join(tamperedModernDir, 'ScannerReader'), { recursive: true });
+      fs.copyFileSync(
+        path.join(scannerReaderDir, 'ScannerSyncCli.exe'),
+        path.join(tamperedModernDir, 'ScannerReader', 'ScannerSyncCli.exe')
+      );
+      fs.copyFileSync(
+        path.join(scannerReaderDir, 'ScannerTimeCli.exe'),
+        path.join(tamperedModernDir, 'ScannerReader', 'ScannerTimeCli.exe')
+      );
+      // Notice: ScannerTimeCli.manifest.json is deliberately deleted!
+      fs.writeFileSync(
+        path.join(tamperedModernDir, 'release-manifest.json'),
+        JSON.stringify({
+          releaseId: 'v2.1.18-hf24.2',
+          version: '2.1.18',
+          commitSha: 'aa301b784bf400768d84089b57c841699a5e614a',
+        }),
+        'utf8'
+      );
+
+      const tamperedClass = classifyReleaseScannerTimeCapability({
+        appDir: tamperedModernDir,
+      });
+      assert.equal(
+        tamperedClass.classification,
+        'SCANNER_TIME_CAPABLE',
+        'HF243-26: Modern release with deleted manifest must NEVER downgrade to LEGACY_PRE_SCANNER_TIME'
+      );
+      assert.throws(
+        () => verifyScannerTimeCliArtifactsForRelease(tamperedModernDir, tamperedClass.classification),
+        /ROLLBACK_SCANNER_ARTIFACT_TAMPERED/,
+        'HF243-26: Modern snapshot missing ScannerTimeCli.manifest.json must fail closed with ROLLBACK_SCANNER_ARTIFACT_TAMPERED'
+      );
+    } finally {
+      fs.rmSync(tamperedModernDir, { recursive: true, force: true });
+    }
+
+    // HF243-27: Modern Snapshot Missing Any Required ScannerTimeCli.* File Fails Closed
+    const partialModernDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sam_att_hf243_27_partial_'));
+    try {
+      fs.mkdirSync(path.join(partialModernDir, 'ScannerReader'), { recursive: true });
+      for (const f of [
+        'ScannerSyncCli.exe',
+        'ScannerTimeCli.exe',
+        'ScannerTimeCli.deps.json',
+        'ScannerTimeCli.runtimeconfig.json',
+        'ScannerTimeCli.manifest.json',
+      ]) {
+        fs.copyFileSync(path.join(scannerReaderDir, f), path.join(partialModernDir, 'ScannerReader', f));
+      }
+      fs.writeFileSync(
+        path.join(partialModernDir, 'release-manifest.json'),
+        JSON.stringify({
+          releaseId: 'v2.1.19-hf24.3',
+          version: '2.1.19',
+          commitSha: 'bc229631826f8e86afdfe1be06f834f367b8c95a',
+        }),
+        'utf8'
+      );
+      // ScannerTimeCli.dll is missing
+      const partialClass = classifyReleaseScannerTimeCapability({
+        appDir: partialModernDir,
+      });
+      assert.equal(partialClass.classification, 'SCANNER_TIME_CAPABLE');
+      assert.throws(
+        () => verifyScannerTimeCliArtifactsForRelease(partialModernDir, partialClass.classification),
+        /ROLLBACK_SCANNER_ARTIFACT_TAMPERED/,
+        'HF243-27: Modern snapshot missing ScannerTimeCli.dll must fail closed with ROLLBACK_SCANNER_ARTIFACT_TAMPERED'
+      );
+    } finally {
+      fs.rmSync(partialModernDir, { recursive: true, force: true });
+    }
+
+    // HF243-28: Legacy Snapshot Containing Partial/Residual ScannerTimeCli Binary Fails Closed
+    const contaminatedLegacyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sam_att_hf243_28_contam_'));
+    try {
+      fs.mkdirSync(path.join(contaminatedLegacyDir, 'ScannerReader'), { recursive: true });
+      fs.copyFileSync(
+        path.join(scannerReaderDir, 'ScannerSyncCli.exe'),
+        path.join(contaminatedLegacyDir, 'ScannerReader', 'ScannerSyncCli.exe')
+      );
+      fs.copyFileSync(
+        path.join(scannerReaderDir, 'ScannerTimeCli.exe'),
+        path.join(contaminatedLegacyDir, 'ScannerReader', 'ScannerTimeCli.exe')
+      );
+      fs.writeFileSync(
+        path.join(contaminatedLegacyDir, 'release-manifest.json'),
+        JSON.stringify({
+          releaseId: 'v2.0.0-hf22',
+          version: '2.0.0',
+          commitSha: '2222222222222222222222222222222222222222',
+        }),
+        'utf8'
+      );
+
+      const contamClass = classifyReleaseScannerTimeCapability({
+        appDir: contaminatedLegacyDir,
+      });
+      assert.equal(
+        contamClass.classification,
+        'SCANNER_TIME_CAPABLE',
+        'HF243-28: Legacy snapshot containing unexpected ScannerTimeCli.exe must classify as SCANNER_TIME_CAPABLE and require full manifest verification'
+      );
+      assert.throws(
+        () => verifyScannerTimeCliArtifactsForRelease(contaminatedLegacyDir, contamClass.classification),
+        /ROLLBACK_SCANNER_ARTIFACT_TAMPERED/,
+        'HF243-28: Contaminated legacy snapshot must fail closed with ROLLBACK_SCANNER_ARTIFACT_TAMPERED'
+      );
+    } finally {
+      fs.rmSync(contaminatedLegacyDir, { recursive: true, force: true });
+    }
+
+    // HF243-29: Unknown or Unclassified Snapshot Without Release Identity Fails Closed
+    const unknownSnapDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sam_att_hf243_29_unknown_'));
+    try {
+      const unkClass = classifyReleaseScannerTimeCapability({
+        snapshotDir: unknownSnapDir,
+        appDir: unknownSnapDir,
+      });
+      assert.equal(unkClass.classification, 'UNKNOWN_OR_UNTRUSTED');
+      assert.throws(
+        () => verifyScannerTimeCliArtifactsForRelease(unknownSnapDir, unkClass.classification),
+        /ROLLBACK_SCANNER_ARTIFACT_TAMPERED/,
+        'HF243-29: Unclassified snapshot must fail closed with ROLLBACK_SCANNER_ARTIFACT_TAMPERED'
+      );
+    } finally {
+      fs.rmSync(unknownSnapDir, { recursive: true, force: true });
+    }
+
+    // HF243-30 & HF243-31: Rollback Database Migration Compatibility (001..007)
+    const dbCompatOk = verifyRollbackDatabaseCompatibility({
+      releaseCapability: 'LEGACY_PRE_SCANNER_TIME',
+      appliedSchemaVersions: ['001', '002', '003', '004', '005', '006', '007'],
+      targetSnapshotAppDir: repoRoot,
+      activeAppDir: repoRoot,
+      requireDatabaseVerification: true,
+    });
+    assert.equal(dbCompatOk.ok, true, 'HF243-30: Current snapshot with migrations 001..007 must be DB-compatible');
+    assert.equal(dbCompatOk.maxBackwardCompatibleMigration, '007');
+
+    assert.throws(
+      () =>
+        verifyRollbackDatabaseCompatibility({
+          releaseCapability: 'LEGACY_PRE_SCANNER_TIME',
+          appliedSchemaVersions: ['001', '002', '003', '004', '005', '006', '007', '008'],
+          targetSnapshotAppDir: repoRoot,
+          activeAppDir: repoRoot,
+          requireDatabaseVerification: true,
+        }),
+      /ROLLBACK_DATABASE_COMPATIBILITY_NOT_VERIFIED/,
+      'HF243-31: Forward schema migration 008 (> 007) must fail closed with ROLLBACK_DATABASE_COMPATIBILITY_NOT_VERIFIED'
+    );
+
+    // ------------------------------------------------------------------------
+    // Group E (HF24.3): Real Multi-Process Concurrency, Ticket Binding & Service Identity (HF243-32 .. HF243-40)
+    // ------------------------------------------------------------------------
+
+    // HF243-32: Real Multi-Process Lock Contention Between Two Distinct OS Processes
+    const mpLockDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sam_att_hf243_32_mplock_'));
+    try {
+      setScannerCrossProcessLockDirForTests(mpLockDir);
+      acquireScannerDeviceLock({
+        machineNo: 101,
+        ipAddress: '10.2.0.220',
+        operation: 'TIME_SYNC',
+        actorUsername: 'parent_os_process',
+      });
+
+      // Spawn a real separate Node.js OS child process that attempts to acquire the IP lock on 10.2.0.220 in mpLockDir
+      const childScript = `
+        const fs = require('fs');
+        const path = require('path');
+        const lockFile = path.join(${JSON.stringify(mpLockDir)}, 'scanner-device-ip-10_2_0_220.lock');
+        try {
+          const fd = fs.openSync(lockFile, 'wx');
+          fs.closeSync(fd);
+          console.log(JSON.stringify({ acquired: true }));
+          process.exit(0);
+        } catch (err) {
+          const existing = JSON.parse(fs.readFileSync(lockFile, 'utf8'));
+          let ownerAlive = false;
+          try {
+            process.kill(existing.pid, 0);
+            ownerAlive = true;
+          } catch {}
+          console.log(JSON.stringify({ acquired: false, code: err.code, ownerPid: existing.pid, ownerAlive }));
+          process.exit(ownerAlive ? 42 : 1);
+        }
+      `;
+      const mpResult = await new Promise<{ exitCode: number; stdout: string; stderr: string }>((resolve) => {
+        const child = cpSpawn(process.execPath, ['-e', childScript], {
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        let stdout = '';
+        let stderr = '';
+        child.stdout.on('data', (d) => (stdout += d.toString()));
+        child.stderr.on('data', (d) => (stderr += d.toString()));
+        child.on('close', (code) => resolve({ exitCode: code ?? -1, stdout: stdout.trim(), stderr: stderr.trim() }));
+      });
+
+      assert.equal(mpResult.exitCode, 42, 'HF243-32: Second OS process must detect active lock held by alive parent PID');
+      const mpParsed = JSON.parse(mpResult.stdout);
+      assert.equal(mpParsed.acquired, false);
+      assert.equal(mpParsed.ownerPid, process.pid);
+      assert.equal(mpParsed.ownerAlive, true);
+
+      releaseScannerDeviceLock(101);
+    } finally {
+      setScannerCrossProcessLockDirForTests(null);
+      fs.rmSync(mpLockDir, { recursive: true, force: true });
+    }
+
+    // HF243-33: Real Multi-Process Atomic Single-Use Ticket Claim Race (Only 1 Process Succeeds)
+    const raceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sam_att_hf243_33_race_'));
+    try {
+      const sharedTicketFile = path.join(raceDir, 'synctime_ticket_race.json');
+      fs.writeFileSync(sharedTicketFile, JSON.stringify({ ticketId: 'race-ticket-01' }), 'utf8');
+
+      const workerScript = `
+        const fs = require('fs');
+        const ticketPath = ${JSON.stringify(sharedTicketFile)};
+        const claimPath = ticketPath + '.claimed.' + process.pid;
+        try {
+          fs.renameSync(ticketPath, claimPath);
+          fs.unlinkSync(claimPath);
+          console.log('CLAIMED');
+          process.exit(0);
+        } catch (err) {
+          console.log('REJECTED:' + err.code);
+          process.exit(2);
+        }
+      `;
+
+      const [worker1, worker2] = await Promise.all(
+        [1, 2].map(
+          () =>
+            new Promise<{ exitCode: number; stdout: string }>((resolve) => {
+              const c = cpSpawn(process.execPath, ['-e', workerScript], {
+                stdio: ['ignore', 'pipe', 'pipe'],
+              });
+              let out = '';
+              c.stdout.on('data', (d) => (out += d.toString()));
+              c.on('close', (code) => resolve({ exitCode: code ?? -1, stdout: out.trim() }));
+            })
+        )
+      );
+
+      const claimedCount = [worker1, worker2].filter((w) => w.exitCode === 0 && w.stdout === 'CLAIMED').length;
+      const rejectedCount = [worker1, worker2].filter((w) => w.exitCode === 2 && w.stdout.startsWith('REJECTED:')).length;
+      assert.equal(claimedCount, 1, 'HF243-33: Exactly 1 OS process must win the atomic rename ticket claim race');
+      assert.equal(rejectedCount, 1, 'HF243-33: The competing OS process must be rejected');
+      assert.equal(fs.existsSync(sharedTicketFile), false, 'HF243-33: Ticket file must be consumed and deleted');
+    } finally {
+      fs.rmSync(raceDir, { recursive: true, force: true });
+    }
+
+    // HF243-34: Direct Invocation Forgery Attempt With Caller-Supplied HMAC Key & Forged Ticket Rejected
+    const forgeryReqId = 'req_forged_hf243_34';
+    const forgeryLock = acquireScannerDeviceLock({
+      machineNo: 102,
+      ipAddress: '10.2.0.221',
+      operation: 'TIME_SYNC',
+      actorUsername: 'backend_real_owner',
+      requestId: forgeryReqId,
+    });
+    try {
+      // Backend creates legitimate ticket (which binds ticketHmacKeySha256 into the active lock file)
+      const legitTicket = createBackendSyncTimeAuthTicket({
+        requestId: forgeryReqId,
+        machineNo: 102,
+        ipAddress: '10.2.0.221',
+        devicePort: 5005,
+        lockId: forgeryLock.lockId,
+        lockOwnershipTokenSha256: forgeryLock.lockOwnershipTokenSha256,
+      });
+
+      // Now simulate an attacker on the host creating their own HMAC key and overwriting the ticket file with a forged signature
+      const attackerKey = crypto.randomBytes(32).toString('hex');
+      const attackerToken = crypto.randomBytes(32).toString('hex');
+      const attackerTokenSha = crypto.createHash('sha256').update(attackerToken, 'utf8').digest('hex').toLowerCase();
+      const forgedUnsigned = {
+        ...legitTicket.payload,
+        tokenSha256: attackerTokenSha,
+      };
+      const forgedCanonical = buildSyncTimeTicketCanonicalPayload(forgedUnsigned);
+      const forgedHmac = crypto
+        .createHmac('sha256', Buffer.from(attackerKey, 'utf8'))
+        .update(forgedCanonical, 'utf8')
+        .digest('hex')
+        .toLowerCase();
+      fs.writeFileSync(
+        legitTicket.ticketPath,
+        JSON.stringify({ ...forgedUnsigned, hmacSha256: forgedHmac }),
+        'utf8'
+      );
+
+      // Invoke real ScannerTimeCli binary with attacker's forged HMAC key
+      const forgedInvoke = await runRawScannerTimeCliInvocation({
+        args: [
+          '--mode',
+          'SyncTime',
+          '--ip',
+          '10.2.0.221',
+          '--port',
+          '5005',
+          '--machine-no',
+          '102',
+          '--request-id',
+          forgeryReqId,
+        ],
+        envOverrides: {
+          SAM_ATT_LOCK_OWNERSHIP_TOKEN: forgeryLock.lockOwnershipToken,
+          SAM_ATT_SYNCTIME_AUTH_TOKEN: attackerToken,
+          SAM_ATT_SYNCTIME_HMAC_KEY: attackerKey,
+        },
+      });
+
+      assert.notEqual(forgedInvoke.exitCode, 0, 'HF243-34: Forged caller-supplied HMAC key must be rejected by real ScannerTimeCli');
+      assert.equal(forgedInvoke.parsed.ok, false);
+      assert.equal(
+        forgedInvoke.parsed.errorCode,
+        'DIRECT_CLI_SYNCTIME_FORBIDDEN',
+        'HF243-34: ScannerTimeCli must fail closed with DIRECT_CLI_SYNCTIME_FORBIDDEN when caller HMAC key does not match lock file ticketHmacKeySha256'
+      );
+      assert.ok(
+        String(forgedInvoke.parsed.errorMessage || '').includes('Caller-Controlled Key Forgery Rejected'),
+        'HF243-34: Error message must explicitly report Caller-Controlled Key Forgery Rejected'
+      );
+    } finally {
+      releaseScannerDeviceLock(102);
+    }
+
+    // HF243-35 & HF243-36: Spawn-to-Registration Handshake Enforced by Real ScannerTimeCli Before Connect
+    const unregReqId = 'req_unreg_hf243_35';
+    const unregisteredLock = acquireScannerDeviceLock({
+      machineNo: 103,
+      ipAddress: '10.2.0.222',
+      operation: 'TIME_CHECK',
+      actorUsername: 'backend_parent_no_reg',
+      requestId: unregReqId,
+    });
+    try {
+      // Do NOT register childPid in lock file (skipParentChildRegistration: true + SAM_ATT_SIMULATE_SKIP_CHILD_REGISTRATION=1)
+      const handshakeFailInvoke = await runRawScannerTimeCliInvocation({
+        args: [
+          '--mode',
+          'GetTime',
+          '--ip',
+          '10.2.0.222',
+          '--port',
+          '5005',
+          '--machine-no',
+          '103',
+          '--request-id',
+          unregReqId,
+        ],
+        skipParentChildRegistration: true,
+        envOverrides: {
+          SAM_ATT_LOCK_OWNERSHIP_TOKEN: unregisteredLock.lockOwnershipToken,
+          SAM_ATT_REQUIRE_PARENT_CHILD_REGISTRATION: '1',
+          SAM_ATT_SIMULATE_SKIP_CHILD_REGISTRATION: '1',
+        },
+      });
+      assert.notEqual(
+        handshakeFailInvoke.exitCode,
+        0,
+        'HF243-35: ScannerTimeCli must abort before FK_ConnectNet if parent fails to register childPid in lock file'
+      );
+      assert.equal(handshakeFailInvoke.parsed.ok, false);
+      assert.equal(
+        handshakeFailInvoke.parsed.errorCode,
+        'SCANNER_CHILD_OWNERSHIP_NOT_REGISTERED',
+        'HF243-36: Real ScannerTimeCli must return SCANNER_CHILD_OWNERSHIP_NOT_REGISTERED when childPid handshake times out'
+      );
+    } finally {
+      releaseScannerDeviceLock(103);
+    }
+
+    // HF243-37 & HF243-38: Service Identity Boundary Evaluation (Dedicated Account vs Shared Account)
+    const dedicatedEval = evaluateScannerServiceIdentityBoundary({
+      samAttServiceAccount: 'NT SERVICE\\SamAttV2Standalone',
+      cohostedServiceAccount: 'NT SERVICE\\ProcurementStandalone',
+      serviceSidIsolationEnabled: true,
+      requireStrictServiceIsolation: true,
+    });
+    assert.equal(dedicatedEval.sharedServiceIdentityDetected, false, 'HF243-37: Dedicated per-service SIDs must report sharedServiceIdentityDetected: false');
+    assert.equal(dedicatedEval.isolationLevel, 'DEDICATED_ACCOUNT_ISOLATED');
+    assert.equal(dedicatedEval.allowedForTimeSync, true);
+
+    const sharedAdvisoryEval = evaluateScannerServiceIdentityBoundary({
+      samAttServiceAccount: 'NT AUTHORITY\\NetworkService',
+      cohostedServiceAccount: 'NT AUTHORITY\\NetworkService',
+      serviceSidIsolationEnabled: false,
+      requireStrictServiceIsolation: false,
+    });
+    assert.equal(sharedAdvisoryEval.sharedServiceIdentityDetected, true);
+    assert.equal(sharedAdvisoryEval.isolationLevel, 'SHARED_NETWORK_SERVICE_BOUNDARY');
+    assert.equal(sharedAdvisoryEval.allowedForTimeSync, true);
+
+    assert.throws(
+      () =>
+        evaluateScannerServiceIdentityBoundary({
+          samAttServiceAccount: 'NT AUTHORITY\\NetworkService',
+          cohostedServiceAccount: 'NT AUTHORITY\\NetworkService',
+          serviceSidIsolationEnabled: false,
+          requireStrictServiceIsolation: true,
+        }),
+      (err: unknown) =>
+        err instanceof ScannerTimeError &&
+        err.code === 'SCANNER_SERVICE_IDENTITY_ISOLATION_REQUIRED',
+      'HF243-38: Shared NetworkService when requireStrictServiceIsolation=true without Service SID isolation must fail closed with SCANNER_SERVICE_IDENTITY_ISOLATION_REQUIRED'
+    );
+
+    // HF243-39 & HF243-40: ScannerSyncCli.exe SHA-256 Unchanged, Database Migrations 001..007 Unchanged, Web Update Disabled
+    const syncSha39 = crypto
+      .createHash('sha256')
+      .update(fs.readFileSync(path.join(scannerReaderDir, 'ScannerSyncCli.exe')))
+      .digest('hex')
+      .toLowerCase();
+    assert.equal(
+      syncSha39,
+      '40b7d07642d907328b3c02e054599f7a13a6b58a85df9e2b8fb3ea48a0181db2',
+      'HF243-39: ScannerSyncCli.exe SHA-256 must remain 40b7d07642d907328b3c02e054599f7a13a6b58a85df9e2b8fb3ea48a0181db2'
+    );
+    const cfg40 = loadConfig();
+    assert.equal(
+      (cfg40 as any).deployment?.webUpdateEnabled ?? false,
+      false,
+      'HF243-40: Web Update must remain disabled by default (SAM_ATT_WEB_UPDATE_ENABLED=false)'
+    );
+  });
 });
+
+

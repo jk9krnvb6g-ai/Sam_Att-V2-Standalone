@@ -386,10 +386,34 @@ function Get-SamAttRequiredSourceFiles {
 function Assert-SamAttScannerTimeCliIntegrity {
     param(
         [Parameter(Mandatory = $true)][string]$RootDir,
-        [string]$FailureCode = "SCANNER_TIME_ARTIFACT_TAMPERED"
+        [string]$FailureCode = "SCANNER_TIME_ARTIFACT_TAMPERED",
+        [ValidateSet("AUTO", "SCANNER_TIME_CAPABLE", "LEGACY_PRE_SCANNER_TIME", "UNKNOWN_OR_UNTRUSTED")]
+        [string]$ReleaseCapability = "AUTO"
     )
+    if ($ReleaseCapability -eq "UNKNOWN_OR_UNTRUSTED") {
+        throw "ROLLBACK_RELEASE_CAPABILITY_UNTRUSTED: Release capability classification is UNKNOWN_OR_UNTRUSTED for '$RootDir'."
+    }
     $scannerReaderDir = Join-Path $RootDir "ScannerReader"
     if (-not (Test-Path -LiteralPath $scannerReaderDir -PathType Container)) {
+        if ($ReleaseCapability -eq "SCANNER_TIME_CAPABLE") {
+            throw "${FailureCode}: Missing ScannerReader directory in SCANNER_TIME_CAPABLE release '$RootDir'."
+        }
+        return
+    }
+    if ($ReleaseCapability -eq "LEGACY_PRE_SCANNER_TIME") {
+        # For verified pre-HF24 legacy releases (e.g. HOTFIX #20..#23), verify preserved ScannerSyncCli.exe and FK623Attend.dll
+        $syncCliPath = Join-Path $scannerReaderDir "ScannerSyncCli.exe"
+        if (-not (Test-Path -LiteralPath $syncCliPath -PathType Leaf)) {
+            throw "${FailureCode}: Missing ScannerSyncCli.exe in legacy snapshot '$scannerReaderDir'."
+        }
+        $syncHash = (Get-FileHash -LiteralPath $syncCliPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($syncHash -ne "40b7d07642d907328b3c02e054599f7a13a6b58a85df9e2b8fb3ea48a0181db2") {
+            throw "${FailureCode}: ScannerSyncCli.exe SHA-256 mismatch in legacy snapshot '$scannerReaderDir' (got $syncHash)."
+        }
+        $fk623Path = Join-Path $scannerReaderDir "FK623Attend.dll"
+        if (-not (Test-Path -LiteralPath $fk623Path -PathType Leaf)) {
+            throw "${FailureCode}: Missing FK623Attend.dll in legacy snapshot '$scannerReaderDir'."
+        }
         return
     }
     $manifestPath = Join-Path $scannerReaderDir "ScannerTimeCli.manifest.json"
@@ -500,8 +524,13 @@ function Assert-SamAttRequiredFilesComplete {
     param(
         [Parameter(Mandatory = $true)][string]$RootDir,
         [switch]$RequireDist,
-        [string]$FailureCode = "REQUIRED_SOURCE_FILE_MISSING"
+        [string]$FailureCode = "REQUIRED_SOURCE_FILE_MISSING",
+        [ValidateSet("AUTO", "SCANNER_TIME_CAPABLE", "LEGACY_PRE_SCANNER_TIME", "UNKNOWN_OR_UNTRUSTED")]
+        [string]$ReleaseCapability = "AUTO"
     )
+    if ($ReleaseCapability -eq "UNKNOWN_OR_UNTRUSTED") {
+        throw "ROLLBACK_RELEASE_CAPABILITY_UNTRUSTED: Cannot verify files for UNKNOWN_OR_UNTRUSTED release in '$RootDir'."
+    }
     if (-not (Test-Path -LiteralPath $RootDir)) {
         throw "${FailureCode}: Target root '$RootDir' does not exist."
     }
@@ -514,17 +543,27 @@ function Assert-SamAttRequiredFilesComplete {
         [void]$required.Add("release-manifest.json")
     }
     if (Test-Path -LiteralPath (Join-Path $RootDir "ScannerReader") -PathType Container) {
-        foreach ($scannerFile in @(
-            "ScannerReader/ScannerSyncCli.exe",
-            "ScannerReader/ScannerSyncCli.dll",
-            "ScannerReader/ScannerTimeCli.exe",
-            "ScannerReader/ScannerTimeCli.dll",
-            "ScannerReader/ScannerTimeCli.deps.json",
-            "ScannerReader/ScannerTimeCli.runtimeconfig.json",
-            "ScannerReader/ScannerTimeCli.manifest.json",
-            "ScannerReader/FK623Attend.dll"
-        )) {
-            [void]$required.Add($scannerFile)
+        if ($ReleaseCapability -eq "LEGACY_PRE_SCANNER_TIME") {
+            foreach ($legacyScannerFile in @(
+                "ScannerReader/ScannerSyncCli.exe",
+                "ScannerReader/ScannerSyncCli.dll",
+                "ScannerReader/FK623Attend.dll"
+            )) {
+                [void]$required.Add($legacyScannerFile)
+            }
+        } else {
+            foreach ($scannerFile in @(
+                "ScannerReader/ScannerSyncCli.exe",
+                "ScannerReader/ScannerSyncCli.dll",
+                "ScannerReader/ScannerTimeCli.exe",
+                "ScannerReader/ScannerTimeCli.dll",
+                "ScannerReader/ScannerTimeCli.deps.json",
+                "ScannerReader/ScannerTimeCli.runtimeconfig.json",
+                "ScannerReader/ScannerTimeCli.manifest.json",
+                "ScannerReader/FK623Attend.dll"
+            )) {
+                [void]$required.Add($scannerFile)
+            }
         }
     }
 
@@ -539,7 +578,7 @@ function Assert-SamAttRequiredFilesComplete {
         throw "${FailureCode}: Missing required file(s) in '$RootDir': $($missing -join ', ')"
     }
 
-    Assert-SamAttScannerTimeCliIntegrity -RootDir $RootDir -FailureCode $FailureCode
+    Assert-SamAttScannerTimeCliIntegrity -RootDir $RootDir -FailureCode $FailureCode -ReleaseCapability $ReleaseCapability
 }
 
 function Assert-SamAttSnapshotParity {
@@ -1114,5 +1153,336 @@ function Close-SamAttIsolatedTestSandbox {
         }
     }
 }
+
+function Resolve-SamAttWindowsServiceAccount {
+    param(
+        [string]$ServiceName = "SamAttV2Standalone",
+        [string]$ExplicitServiceAccount = ""
+    )
+    if (-not [string]::IsNullOrWhiteSpace($ExplicitServiceAccount)) {
+        return $ExplicitServiceAccount.Trim()
+    }
+    if (Test-SamAttIsWindowsPlatform) {
+        try {
+            $svcCim = Get-CimInstance -ClassName Win32_Service -Filter ("Name='{0}'" -f $ServiceName.Replace("'", "''")) -ErrorAction SilentlyContinue
+            if ($null -ne $svcCim -and -not [string]::IsNullOrWhiteSpace([string]$svcCim.StartName)) {
+                $rawName = ([string]$svcCim.StartName).Trim()
+                if ($rawName -ieq "LocalSystem") { return "NT AUTHORITY\SYSTEM" }
+                return $rawName
+            }
+        } catch {}
+    }
+    return "NT AUTHORITY\NetworkService"
+}
+
+function Test-SamAttServiceIdentityIsolation {
+    param(
+        [string]$SamAttServiceName = "SamAttV2Standalone",
+        [string]$CohostedServiceName = "ProcurementStandalone",
+        [string]$SamAttServiceAccount = "",
+        [string]$CohostedServiceAccount = "",
+        [switch]$RequireStrictIsolation
+    )
+    $resolvedSamAtt = Resolve-SamAttWindowsServiceAccount -ServiceName $SamAttServiceName -ExplicitServiceAccount $SamAttServiceAccount
+    $resolvedCohosted = Resolve-SamAttWindowsServiceAccount -ServiceName $CohostedServiceName -ExplicitServiceAccount $CohostedServiceAccount
+    $sharedDetected = ($resolvedSamAtt.Trim().ToLowerInvariant() -eq $resolvedCohosted.Trim().ToLowerInvariant())
+
+    $sidIsolationEnabled = $false
+    if (Test-SamAttIsWindowsPlatform) {
+        try {
+            $sidRes = Invoke-SamAttNativeCommand -Executable "sc.exe" -Arguments @("qsidtype", $SamAttServiceName) -WorkingDirectory $env:SystemRoot -AllowNonZeroExit
+            if ($sidRes.ExitCode -eq 0 -and ($sidRes.StdOut -match "UNRESTRICTED|RESTRICTED")) {
+                $sidIsolationEnabled = $true
+            }
+        } catch {}
+    }
+
+    $isolationLevel = if (-not $sharedDetected) {
+        "DEDICATED_ACCOUNT_ISOLATED"
+    } elseif ($sidIsolationEnabled) {
+        "SERVICE_SID_ISOLATED"
+    } else {
+        "SHARED_NETWORK_SERVICE_BOUNDARY"
+    }
+
+    $allowed = (-not $RequireStrictIsolation) -or (-not $sharedDetected) -or $sidIsolationEnabled
+    if (-not $allowed) {
+        throw "SCANNER_SERVICE_IDENTITY_ISOLATION_REQUIRED: SamAttV2Standalone and $CohostedServiceName share '$resolvedSamAtt' without Windows Service SID isolation."
+    }
+
+    return [PSCustomObject]@{
+        SamAttServiceName             = $SamAttServiceName
+        CohostedServiceName           = $CohostedServiceName
+        SamAttServiceAccount          = $resolvedSamAtt
+        CohostedServiceAccount        = $resolvedCohosted
+        SharedServiceIdentityDetected = $sharedDetected
+        ServiceSidIsolationEnabled    = $sidIsolationEnabled
+        IsolationLevel                = $isolationLevel
+        AllowedForTimeSync            = $allowed
+    }
+}
+
+function Assert-SamAttPathNoReparsePointHierarchy {
+    param(
+        [Parameter(Mandatory = $true)][string]$TargetPath,
+        [string]$FailureCode = "SYMLINK_OR_JUNCTION_FORBIDDEN"
+    )
+    if ([string]::IsNullOrWhiteSpace($TargetPath)) { return }
+    $current = [System.IO.Path]::GetFullPath($TargetPath)
+    while (-not [string]::IsNullOrWhiteSpace($current)) {
+        if (Test-Path -LiteralPath $current) {
+            $item = Get-Item -LiteralPath $current -Force
+            if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                throw "${FailureCode}: Reparse point, symlink, or junction is forbidden on path '$current'."
+            }
+        }
+        $parent = Split-Path -Parent $current
+        if ([string]::IsNullOrWhiteSpace($parent) -or $parent -eq $current) { break }
+        $current = $parent
+    }
+}
+
+function Initialize-SamAttScannerStateDirectory {
+    param(
+        [Parameter(Mandatory = $true)][string]$SamAttRoot,
+        [string]$ServiceName = "SamAttV2Standalone",
+        [string]$ServiceAccount = "",
+        [switch]$DryRun,
+        [switch]$SimulateAclVerificationFailure,
+        [string]$FailureCode = "STATE_DIR_PROVISIONING_FAILED"
+    )
+    if ([string]::IsNullOrWhiteSpace($SamAttRoot)) {
+        throw "${FailureCode}: SamAttRoot cannot be empty."
+    }
+    $canonicalRoot = [System.IO.Path]::GetFullPath($SamAttRoot).TrimEnd('\', '/')
+    $stateDir = Join-Path $canonicalRoot "State"
+    $lockDir  = Join-Path $stateDir "scanner_locks"
+
+    Assert-SamAttPathNoReparsePointHierarchy -TargetPath $canonicalRoot -FailureCode "SYMLINK_OR_JUNCTION_FORBIDDEN"
+    Assert-SamAttPathNoReparsePointHierarchy -TargetPath $stateDir -FailureCode "SYMLINK_OR_JUNCTION_FORBIDDEN"
+    Assert-SamAttPathNoReparsePointHierarchy -TargetPath $lockDir -FailureCode "SYMLINK_OR_JUNCTION_FORBIDDEN"
+
+    $resolvedAccount = Resolve-SamAttWindowsServiceAccount -ServiceName $ServiceName -ExplicitServiceAccount $ServiceAccount
+
+    if ($DryRun) {
+        return [PSCustomObject]@{
+            Ok             = $true
+            DryRun         = $true
+            SamAttRoot     = $canonicalRoot
+            StateDir       = $stateDir
+            LockDir        = $lockDir
+            ServiceAccount = $resolvedAccount
+            AclApplied     = $false
+            AclVerified    = $true
+            WriteVerified  = $true
+        }
+    }
+
+    if (-not (Test-Path -LiteralPath $stateDir -PathType Container)) {
+        New-Item -ItemType Directory -Path $stateDir -Force | Out-Null
+    }
+    if (-not (Test-Path -LiteralPath $lockDir -PathType Container)) {
+        New-Item -ItemType Directory -Path $lockDir -Force | Out-Null
+    }
+
+    Assert-SamAttPathNoReparsePointHierarchy -TargetPath $stateDir -FailureCode "SYMLINK_OR_JUNCTION_FORBIDDEN"
+    Assert-SamAttPathNoReparsePointHierarchy -TargetPath $lockDir -FailureCode "SYMLINK_OR_JUNCTION_FORBIDDEN"
+
+    # Remove expired or residual single-use synctime tickets without touching active scanner-device-*.lock files
+    $ticketFiles = @(Get-ChildItem -LiteralPath $lockDir -Filter "synctime-ticket-*.json" -File -ErrorAction SilentlyContinue)
+    $nowEpochMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    foreach ($tf in $ticketFiles) {
+        try {
+            if ($tf.Name -match '\.claimed\.') {
+                Remove-Item -LiteralPath $tf.FullName -Force -ErrorAction SilentlyContinue
+                continue
+            }
+            $tObj = Get-Content -LiteralPath $tf.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($null -eq $tObj -or [int64]$tObj.expiresAtEpochMs -le $nowEpochMs) {
+                Remove-Item -LiteralPath $tf.FullName -Force -ErrorAction SilentlyContinue
+            }
+        } catch {
+            Remove-Item -LiteralPath $tf.FullName -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    # Writability probe self-test on State\scanner_locks
+    $probeFile = Join-Path $lockDir ("state-writability-probe-" + [Guid]::NewGuid().ToString("N") + ".tmp")
+    try {
+        [System.IO.File]::WriteAllText($probeFile, "OK", [System.Text.UTF8Encoding]::new($false))
+        if (-not (Test-Path -LiteralPath $probeFile -PathType Leaf)) {
+            throw "Probe file was not created."
+        }
+        Remove-Item -LiteralPath $probeFile -Force -ErrorAction Stop
+    } catch {
+        throw "SCANNER_STATE_DIR_WRITABILITY_CHECK_FAILED: Failed writability self-test on '$lockDir': $($_.Exception.Message)"
+    }
+
+    $aclApplied = $false
+    $aclVerified = $false
+
+    if (Test-SamAttIsWindowsPlatform) {
+        $icaclsStateRes = Invoke-SamAttNativeCommand -Executable "icacls.exe" -Arguments @(
+            $stateDir,
+            "/inheritance:r",
+            "/grant:r",
+            "SYSTEM:(OI)(CI)F",
+            "Administrators:(OI)(CI)F",
+            ("${resolvedAccount}:(OI)(CI)RX")
+        ) -WorkingDirectory $canonicalRoot -AllowNonZeroExit
+        if ($icaclsStateRes.ExitCode -ne 0) {
+            throw "STATE_DIR_ACL_APPLY_FAILED: icacls failed on '$stateDir' (exit=$($icaclsStateRes.ExitCode)): $($icaclsStateRes.SafeErr)"
+        }
+
+        $icaclsLockRes = Invoke-SamAttNativeCommand -Executable "icacls.exe" -Arguments @(
+            $lockDir,
+            "/inheritance:r",
+            "/grant:r",
+            "SYSTEM:(OI)(CI)F",
+            "Administrators:(OI)(CI)F",
+            ("${resolvedAccount}:(OI)(CI)M")
+        ) -WorkingDirectory $canonicalRoot -AllowNonZeroExit
+        if ($icaclsLockRes.ExitCode -ne 0) {
+            throw "STATE_DIR_ACL_APPLY_FAILED: icacls failed on '$lockDir' (exit=$($icaclsLockRes.ExitCode)): $($icaclsLockRes.SafeErr)"
+        }
+        $aclApplied = $true
+
+        if ($SimulateAclVerificationFailure) {
+            throw "STATE_DIR_ACL_VERIFICATION_FAILED: Simulated ACL verification failure on '$lockDir'."
+        }
+
+        $aclObj = Get-Acl -LiteralPath $lockDir
+        $accessRules = @($aclObj.Access)
+        $hasSystem = $false
+        $hasAdmins = $false
+        $hasService = $false
+        $serviceShort = ($resolvedAccount -split '\\')[-1]
+
+        foreach ($rule in $accessRules) {
+            $idRef = ([string]$rule.IdentityReference.Value).Trim()
+            $rights = [string]$rule.FileSystemRights
+            if ($rule.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow) {
+                if ($idRef -match "(?i)(Everyone|BUILTIN\\Users|Authenticated Users)$" -and ($rights -match "Modify|FullControl|Write")) {
+                    throw "STATE_DIR_ACL_VERIFICATION_FAILED: Broad write permission granted to '$idRef' ($rights) on '$lockDir'."
+                }
+                if ($idRef -match "(?i)SYSTEM$") { $hasSystem = $true }
+                if ($idRef -match "(?i)Administrators$") { $hasAdmins = $true }
+                if ($idRef -ieq $resolvedAccount -or $idRef -match ("(?i)" + [regex]::Escape($serviceShort) + "$")) {
+                    if ($rights -match "Modify|FullControl|Write") {
+                        $hasService = $true
+                    }
+                }
+            }
+        }
+        if (-not ($hasSystem -and $hasAdmins -and $hasService)) {
+            throw "STATE_DIR_ACL_VERIFICATION_FAILED: Required principals missing on '$lockDir' (System=$hasSystem, Admins=$hasAdmins, Service=$hasService for '$resolvedAccount')."
+        }
+        $aclVerified = $true
+    } else {
+        if ($SimulateAclVerificationFailure) {
+            throw "STATE_DIR_ACL_VERIFICATION_FAILED: Simulated ACL verification failure on '$lockDir'."
+        }
+        $aclVerified = $true
+    }
+
+    return [PSCustomObject]@{
+        Ok             = $true
+        DryRun         = $false
+        SamAttRoot     = $canonicalRoot
+        StateDir       = $stateDir
+        LockDir        = $lockDir
+        ServiceAccount = $resolvedAccount
+        AclApplied     = $aclApplied
+        AclVerified    = $aclVerified
+        WriteVerified  = $true
+    }
+}
+
+function Assert-SamAttScannerOperationsQuiescent {
+    param(
+        [Parameter(Mandatory = $true)][string]$SamAttRoot,
+        [string]$FailureCode = "SCANNER_OPERATION_ACTIVE_BLOCKED"
+    )
+    if ([string]::IsNullOrWhiteSpace($SamAttRoot)) { return }
+    $canonicalRoot = [System.IO.Path]::GetFullPath($SamAttRoot).TrimEnd('\', '/')
+    $lockDir = Join-Path (Join-Path $canonicalRoot "State") "scanner_locks"
+    if (-not (Test-Path -LiteralPath $lockDir -PathType Container)) {
+        return
+    }
+    Assert-SamAttPathNoReparsePointHierarchy -TargetPath $lockDir -FailureCode "SYMLINK_OR_JUNCTION_FORBIDDEN"
+
+    $lockFiles = @(Get-ChildItem -LiteralPath $lockDir -Filter "scanner-device-*.lock" -File -ErrorAction SilentlyContinue)
+    foreach ($lf in $lockFiles) {
+        if ($lf.Name -ieq "scanner-coordinator-gate.lock") { continue }
+        $raw = ""
+        try {
+            $raw = Get-Content -LiteralPath $lf.FullName -Raw -Encoding UTF8
+        } catch {
+            throw "${FailureCode}: Cannot read scanner lock file '$($lf.FullName)'."
+        }
+        if ([string]::IsNullOrWhiteSpace($raw)) {
+            throw "${FailureCode}: Empty or corrupted scanner lock file '$($lf.FullName)'."
+        }
+        $payload = $null
+        try {
+            $payload = $raw | ConvertFrom-Json
+        } catch {
+            throw "${FailureCode}: Corrupted JSON in scanner lock file '$($lf.FullName)'."
+        }
+        if ($null -eq $payload) {
+            throw "${FailureCode}: Invalid scanner lock payload in '$($lf.FullName)'."
+        }
+        if ($null -ne $payload.PSObject.Properties["blockedUnconfirmedProcess"] -and [bool]$payload.blockedUnconfirmedProcess -eq $true) {
+            $reason = if ($null -ne $payload.PSObject.Properties["blockedReason"]) { [string]$payload.blockedReason } else { "Unconfirmed process termination" }
+            throw "${FailureCode}: Scanner lock '$($lf.Name)' is in BLOCKED state ($reason)."
+        }
+
+        $ownerPid = if ($null -ne $payload.PSObject.Properties["pid"]) { [int]$payload.pid } else { 0 }
+        $ownerStartMs = if ($null -ne $payload.PSObject.Properties["ownerStartTimeEpochMs"] -and $null -ne $payload.ownerStartTimeEpochMs) { [int64]$payload.ownerStartTimeEpochMs } else { [int64]0 }
+        $childPid = if ($null -ne $payload.PSObject.Properties["childPid"] -and $null -ne $payload.childPid) { [int]$payload.childPid } else { 0 }
+        $childStartMs = if ($null -ne $payload.PSObject.Properties["childStartTimeEpochMs"] -and $null -ne $payload.childStartTimeEpochMs) { [int64]$payload.childStartTimeEpochMs } else { [int64]0 }
+
+        $parentAlive = $false
+        if ($ownerPid -gt 0) {
+            $pProc = Get-Process -Id $ownerPid -ErrorAction SilentlyContinue
+            if ($null -ne $pProc) {
+                $parentAlive = $true
+                if ($ownerStartMs -gt 0) {
+                    try {
+                        $actualStartMs = [DateTimeOffset]::new($pProc.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds()
+                        if ([Math]::Abs($actualStartMs - $ownerStartMs) -gt 5000) {
+                            $parentAlive = $false
+                        }
+                    } catch {}
+                }
+            }
+        }
+
+        $childAlive = $false
+        if ($childPid -gt 0) {
+            $cProc = Get-Process -Id $childPid -ErrorAction SilentlyContinue
+            if ($null -ne $cProc) {
+                $childAlive = $true
+                if ($childStartMs -gt 0) {
+                    try {
+                        $actualChildStartMs = [DateTimeOffset]::new($cProc.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds()
+                        if ([Math]::Abs($actualChildStartMs - $childStartMs) -gt 5000) {
+                            $childAlive = $false
+                        }
+                    } catch {}
+                }
+            }
+        }
+
+        if ($parentAlive -or $childAlive) {
+            $opName = if ($null -ne $payload.PSObject.Properties["operation"]) { [string]$payload.operation } else { "SCANNER_OP" }
+            throw "${FailureCode}: Active scanner operation '$opName' holds '$($lf.Name)' (parentPid=$ownerPid alive=$parentAlive, childPid=$childPid alive=$childAlive). Wait for operation to finish before deployment or rollback."
+        }
+
+        # Both parent and child are confirmed dead -> remove stale lock file
+        Remove-Item -LiteralPath $lf.FullName -Force -ErrorAction SilentlyContinue
+    }
+}
+
 
 

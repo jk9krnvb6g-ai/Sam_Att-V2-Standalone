@@ -199,6 +199,8 @@ export interface ActiveDeviceLockEntry {
   childPid?: number | null;
   childStartTimeEpochMs?: number | null;
   childLinuxStartTicks?: number | null;
+  allowedChildPids?: number[] | null;
+  ticketHmacKeySha256?: string | null;
   lockOwnershipToken: string;
   lockOwnershipTokenSha256: string;
   blockedUnconfirmedProcess?: boolean;
@@ -216,15 +218,51 @@ let customCrossProcessLockDirForTests: string | null = null;
 let customProcessIdentityInspectorForTests:
   | ((pid: number) => ProcessIdentityObservation | null)
   | null = null;
+let childRegistrationFaultInjectionForTests: boolean | Error | null = null;
+let unconfirmedChildTerminationFaultInjectionForTests = false;
+
+export function assertTestHookAllowedInIsolatedTestOnly(hookName: string): void {
+  if (
+    process.env.NODE_ENV === 'production' ||
+    process.env.SAM_ATT_PRODUCTION_RUNTIME === 'true' ||
+    process.env.SAM_ATT_DISABLE_TEST_HOOKS === 'true'
+  ) {
+    throw new ScannerTimeError(
+      'SCANNER_TEST_HOOK_FORBIDDEN_IN_PRODUCTION',
+      `SCANNER_TEST_HOOK_FORBIDDEN_IN_PRODUCTION: ไม่อนุญาตให้เปิดใช้งาน Test Hook (${hookName}) ในสภาพแวดล้อม Production`,
+      403,
+      { hookName }
+    );
+  }
+}
 
 export function setScannerCrossProcessLockDirForTests(dirPath: string | null): void {
+  if (dirPath !== null) {
+    assertTestHookAllowedInIsolatedTestOnly('setScannerCrossProcessLockDirForTests');
+  }
   customCrossProcessLockDirForTests = dirPath;
 }
 
 export function setProcessIdentityInspectorForTests(
   inspector: ((pid: number) => ProcessIdentityObservation | null) | null
 ): void {
+  if (inspector !== null) {
+    assertTestHookAllowedInIsolatedTestOnly('setProcessIdentityInspectorForTests');
+  }
   customProcessIdentityInspectorForTests = inspector;
+}
+
+export function setChildRegistrationFaultInjectionForTests(
+  fault: boolean | Error | null,
+  options?: { simulateUnconfirmedChildTermination?: boolean }
+): void {
+  if (fault !== null && fault !== false) {
+    assertTestHookAllowedInIsolatedTestOnly('setChildRegistrationFaultInjectionForTests');
+  }
+  childRegistrationFaultInjectionForTests = fault;
+  unconfirmedChildTerminationFaultInjectionForTests = Boolean(
+    options?.simulateUnconfirmedChildTermination
+  );
 }
 
 export function readLinuxProcessStartTicks(pid: number): number {
@@ -403,11 +441,15 @@ export function validateAndResolveCanonicalScannerLockDir(options?: {
   allowTestOverride?: boolean;
 }): string {
   const canonicalDir = computeTrustedCanonicalScannerLockDir(options?.exePath);
+  const isProductionRuntime =
+    process.env.NODE_ENV === 'production' ||
+    process.env.SAM_ATT_PRODUCTION_RUNTIME === 'true' ||
+    process.env.SAM_ATT_DISABLE_TEST_HOOKS === 'true';
   const allowTest =
-    options?.allowTestOverride !== undefined
-      ? options.allowTestOverride
-      : Boolean(customCrossProcessLockDirForTests) ||
-        process.env.SAM_ATT_ALLOW_TEST_LOCK_DIR === 'true';
+    !isProductionRuntime &&
+    (options?.allowTestOverride !== undefined
+      ? options.allowTestOverride && Boolean(customCrossProcessLockDirForTests)
+      : Boolean(customCrossProcessLockDirForTests));
 
   const cliArgValue =
     options?.cliLockDirArg !== undefined ? options.cliLockDirArg : options?.requestedLockDir;
@@ -469,14 +511,18 @@ export function validateAndResolveCanonicalScannerLockDir(options?: {
 }
 
 export function resolveScannerCrossProcessLockDir(exePath?: string): string {
-  if (customCrossProcessLockDirForTests) {
+  const isProductionRuntime =
+    process.env.NODE_ENV === 'production' ||
+    process.env.SAM_ATT_PRODUCTION_RUNTIME === 'true' ||
+    process.env.SAM_ATT_DISABLE_TEST_HOOKS === 'true';
+  if (!isProductionRuntime && customCrossProcessLockDirForTests) {
     assertPathHasNoTraversalOrSymlink(customCrossProcessLockDirForTests);
     return path.resolve(customCrossProcessLockDirForTests);
   }
   return validateAndResolveCanonicalScannerLockDir({
     exePath,
     envLockDir: process.env.SAM_ATT_SCANNER_LOCK_DIR || null,
-    allowTestOverride: process.env.SAM_ATT_ALLOW_TEST_LOCK_DIR === 'true',
+    allowTestOverride: !isProductionRuntime && Boolean(customCrossProcessLockDirForTests),
   });
 }
 
@@ -502,16 +548,23 @@ function getCoordinatorGateFilePath(lockDir?: string): string {
 }
 
 function serializeLockPayload(entry: ActiveDeviceLockEntry, lockKeyOverride?: string): string {
+  const deviceIdentity = entry.ipAddress
+    ? `${String(entry.key)}@${entry.ipAddress}`
+    : String(entry.key);
   return JSON.stringify({
     schemaVersion: 2,
     lockId: entry.lockId,
     key: lockKeyOverride || String(entry.key),
     machineNo: typeof entry.key === 'number' ? entry.key : 0,
     ipAddress: entry.ipAddress || null,
+    deviceIdentity,
     operation: entry.operation,
+    operationType: entry.operation,
     actorUsername: entry.actorUsername,
     pid: entry.pid,
+    parentPid: entry.pid,
     ownerStartTimeEpochMs: entry.ownerStartTimeEpochMs,
+    parentStartTimeEpochMs: entry.ownerStartTimeEpochMs,
     ownerLinuxStartTicks:
       entry.ownerLinuxStartTicks !== undefined &&
       entry.ownerLinuxStartTicks !== null &&
@@ -526,6 +579,11 @@ function serializeLockPayload(entry: ActiveDeviceLockEntry, lockKeyOverride?: st
       entry.childLinuxStartTicks > 0
         ? String(entry.childLinuxStartTicks)
         : null,
+    allowedChildPids:
+      Array.isArray(entry.allowedChildPids) && entry.allowedChildPids.length > 0
+        ? entry.allowedChildPids
+        : null,
+    ticketHmacKeySha256: entry.ticketHmacKeySha256 || null,
     lockOwnershipTokenSha256: entry.lockOwnershipTokenSha256,
     requestId: entry.requestId,
     startedAtMs: entry.startedAtMs,
@@ -976,23 +1034,64 @@ export function acquireScannerDeviceLock(params: {
 export function registerScannerLockChildProcess(
   machineNo: number | 'ALL',
   childPid: number,
-  options?: { childStartTimeEpochMs?: number; childLinuxStartTicks?: number }
-): void {
-  if (!Number.isInteger(childPid) || childPid <= 0) return;
-  const existing = activeDeviceLocks.get(machineNo);
-  if (!existing) return;
+  options?: {
+    childStartTimeEpochMs?: number;
+    childLinuxStartTicks?: number;
+    additionalAllowedChildPids?: number[];
+  }
+): ActiveDeviceLockEntry {
+  if (!Number.isInteger(childPid) || childPid <= 0) {
+    throw new ScannerTimeError(
+      'SCANNER_CHILD_OWNERSHIP_REGISTRATION_FAILED',
+      `SCANNER_CHILD_OWNERSHIP_REGISTRATION_FAILED: ค่า childPid (${String(childPid)}) ไม่ถูกต้องสำหรับการลงทะเบียนความเป็นเจ้าของโปรเซสลูก`,
+      503,
+      { machineNo, childPid }
+    );
+  }
+
+  if (childRegistrationFaultInjectionForTests) {
+    const faultMsg =
+      childRegistrationFaultInjectionForTests instanceof Error
+        ? childRegistrationFaultInjectionForTests.message
+        : 'Injected child ownership registration failure';
+    throw new ScannerTimeError(
+      'SCANNER_CHILD_OWNERSHIP_REGISTRATION_FAILED',
+      `SCANNER_CHILD_OWNERSHIP_REGISTRATION_FAILED: ${faultMsg}`,
+      503,
+      { machineNo, childPid, faultInjected: true }
+    );
+  }
+
+  const existing = activeDeviceLocks.get(machineNo) || activeDeviceLocks.get('ALL');
+  if (!existing) {
+    throw new ScannerTimeError(
+      'SCANNER_CHILD_OWNERSHIP_REGISTRATION_FAILED',
+      `SCANNER_CHILD_OWNERSHIP_REGISTRATION_FAILED: ไม่พบรายการถือครองล็อกของเครื่องสแกน #${String(machineNo)} สำหรับผูกความเป็นเจ้าของโปรเซสลูก (PID=${childPid})`,
+      503,
+      { machineNo, childPid }
+    );
+  }
 
   const lockDir = resolveScannerCrossProcessLockDir();
-  withCrossProcessLockCoordinatorGate(lockDir, () => {
+  return withCrossProcessLockCoordinatorGate(lockDir, () => {
     existing.childPid = childPid;
     existing.childStartTimeEpochMs =
       options?.childStartTimeEpochMs ??
       (childPid === process.pid ? CURRENT_PROCESS_START_TIME_EPOCH_MS : Date.now());
     existing.childLinuxStartTicks =
       options?.childLinuxStartTicks ?? readLinuxProcessStartTicks(childPid);
+    if (Array.isArray(options?.additionalAllowedChildPids)) {
+      const merged = new Set<number>([
+        childPid,
+        ...(existing.allowedChildPids || []),
+        ...options.additionalAllowedChildPids.filter((p) => Number.isInteger(p) && p > 0),
+      ]);
+      existing.allowedChildPids = Array.from(merged);
+    }
 
-    const devLockPath = getCrossProcessLockFilePath(machineNo, lockDir);
-    overwriteLockFileAtomically(devLockPath, serializeLockPayload(existing, String(machineNo)));
+    const targetKey = existing.key;
+    const devLockPath = getCrossProcessLockFilePath(targetKey, lockDir);
+    overwriteLockFileAtomically(devLockPath, serializeLockPayload(existing, String(targetKey)));
     if (existing.ipAddress) {
       const ipLockPath = getCrossProcessIpLockFilePath(existing.ipAddress, lockDir);
       overwriteLockFileAtomically(
@@ -1000,6 +1099,30 @@ export function registerScannerLockChildProcess(
         serializeLockPayload(existing, `IP:${existing.ipAddress}`)
       );
     }
+
+    // Post-write verification on disk (Fail-Closed if file could not be verified)
+    const verifiedRaw = fs.readFileSync(devLockPath, 'utf8');
+    const verifiedParsed = JSON.parse(verifiedRaw) as {
+      lockId?: string;
+      childPid?: number;
+      parentPid?: number;
+      lockOwnershipTokenSha256?: string;
+    };
+    if (
+      verifiedParsed.lockId !== existing.lockId ||
+      verifiedParsed.childPid !== childPid ||
+      verifiedParsed.parentPid !== existing.pid ||
+      verifiedParsed.lockOwnershipTokenSha256 !== existing.lockOwnershipTokenSha256
+    ) {
+      throw new ScannerTimeError(
+        'SCANNER_CHILD_OWNERSHIP_REGISTRATION_FAILED',
+        `SCANNER_CHILD_OWNERSHIP_REGISTRATION_FAILED: การตรวจสอบไฟล์ล็อกหลังบันทึกความเป็นเจ้าของโปรเซสลูก (PID=${childPid}) ไม่ตรงกับข้อมูลที่ลงทะเบียน`,
+        503,
+        { machineNo, childPid }
+      );
+    }
+
+    return existing;
   });
 }
 
@@ -1650,11 +1773,49 @@ export async function inspectServerTimeTrustReadOnly(): Promise<ServerTimeTrustR
 //    Byte-Exact Runtime Artifact Integrity, Duplicate-Key Guard & Build Provenance
 // ============================================================================
 
+export interface ScannerTimeCliBuildProvenance {
+  schemaVersion: number;
+  releaseVersion?: string;
+  hotfixId?: string;
+  standard?: string;
+  artifactRole: 'CI_AUTHORITATIVE_RELEASE_ARTIFACT' | 'DEVELOPMENT_FALLBACK_ONLY';
+  sourceRepository: string;
+  sourceCommitSha: string;
+  sourceTreeDigestSha256: string;
+  workflowRunId: string;
+  workflowRunAttempt: string;
+  workflowName: string;
+  buildTimestampUtc: string;
+  nodeVersion: string;
+  npmVersion: string;
+  dotnetSdkVersion: string;
+  targetFramework: string;
+  runtimeIdentifier: string;
+  buildConfiguration: string;
+  artifactFiles: Record<
+    string,
+    {
+      sha256: string;
+      sizeBytes: number;
+      peMachineType: string | null;
+    }
+  >;
+  nativeSdkFiles: Record<
+    string,
+    {
+      sha256: string;
+      sizeBytes: number;
+      peMachineType: string | null;
+    }
+  >;
+}
+
 export interface ScannerTimeCliManifest {
   schemaVersion: number;
   releaseVersion: string;
   hotfixId: string;
   standard: string;
+  artifactRole?: 'CI_AUTHORITATIVE_RELEASE_ARTIFACT' | 'DEVELOPMENT_FALLBACK_ONLY';
   targetFramework: string;
   runtimeIdentifier: string;
   platformTarget: string;
@@ -1662,6 +1823,17 @@ export interface ScannerTimeCliManifest {
   peMachineType: string;
   buildProvenance: {
     builder: string;
+    artifactRole?: 'CI_AUTHORITATIVE_RELEASE_ARTIFACT' | 'DEVELOPMENT_FALLBACK_ONLY';
+    sourceRepository?: string;
+    sourceCommitSha?: string;
+    baseCommitSha?: string;
+    sourceTreeDigestSha256?: string;
+    workflowRunId?: string;
+    workflowRunAttempt?: string;
+    workflowName?: string;
+    buildTimestampUtc?: string;
+    nodeVersion?: string;
+    npmVersion?: string;
     dotnetSdkVersion?: string;
     configuration: string;
     deterministic: boolean;
@@ -1669,8 +1841,6 @@ export interface ScannerTimeCliManifest {
     pathMap?: string;
     debugType: string;
     lineEndings?: string;
-    baseCommitSha?: string;
-    sourceTreeDigestSha256?: string;
     sourceProgramCsSha256?: string;
     sourceCsprojSha256?: string;
     sourceProgramCsNormalizedSha256: string;
@@ -2171,11 +2341,17 @@ export function verifyScannerTimeCliRuntimeIntegrity(options?: {
 
     if (options?.expectedSourceCommitSha) {
       const expectedCommit = options.expectedSourceCommitSha.trim().toLowerCase();
-      const manifestCommit = (manifest.buildProvenance.baseCommitSha || '').trim().toLowerCase();
+      const manifestCommit = (
+        manifest.buildProvenance.sourceCommitSha ||
+        manifest.buildProvenance.baseCommitSha ||
+        ''
+      )
+        .trim()
+        .toLowerCase();
       if (!manifestCommit || manifestCommit !== expectedCommit) {
         throw new ScannerTimeError(
           'SCANNER_TIME_PROVENANCE_MISMATCH',
-          `SCANNER_TIME_PROVENANCE_MISMATCH: baseCommitSha ใน Manifest (${manifestCommit || 'missing'}) ไม่ตรงกับ Commit ที่คาดหวัง (${expectedCommit})`,
+          `SCANNER_TIME_PROVENANCE_MISMATCH: sourceCommitSha/baseCommitSha ใน Manifest (${manifestCommit || 'missing'}) ไม่ตรงกับ Commit ที่คาดหวัง (${expectedCommit})`,
           503,
           {
             manifestBaseCommitSha: manifestCommit || null,
@@ -2193,8 +2369,400 @@ export function verifyScannerTimeCliRuntimeIntegrity(options?: {
   };
 }
 
+export function generateScannerTimeCliProvenanceManifest(params: {
+  scannerReaderDir?: string;
+  ciPublishDir?: string;
+  programCsPath?: string;
+  csprojPath?: string;
+  sourceCommitSha: string;
+  artifactRole?: 'CI_AUTHORITATIVE_RELEASE_ARTIFACT' | 'DEVELOPMENT_FALLBACK_ONLY';
+  workflowRunId?: string;
+  workflowRunAttempt?: string;
+  workflowName?: string;
+  dotnetSdkVersion?: string;
+  nodeVersion?: string;
+  npmVersion?: string;
+  releaseVersion?: string;
+  hotfixId?: string;
+  buildProvenanceOutputPath?: string;
+}): {
+  manifest: ScannerTimeCliManifest;
+  provenance: ScannerTimeCliBuildProvenance;
+  manifestPath: string;
+  provenancePath: string | null;
+} {
+  const cfg = loadConfig();
+  const scannerReaderDir =
+    params.scannerReaderDir || path.dirname(cfg.scanner.timeCliExePath);
+  const cleanCommit = String(params.sourceCommitSha || '').trim().toLowerCase();
+  if (!/^[0-9a-f]{40}$/.test(cleanCommit)) {
+    throw new ScannerTimeError(
+      'SCANNER_TIME_PROVENANCE_INVALID_COMMIT',
+      `SCANNER_TIME_PROVENANCE_INVALID_COMMIT: ค่า sourceCommitSha ต้องเป็นเลขฐานสิบหก 40 ตัวอักษร (พบ "${params.sourceCommitSha}")`,
+      500
+    );
+  }
+
+  if (params.ciPublishDir) {
+    for (const fileName of REQUIRED_RUNTIME_ARTIFACT_KEYS) {
+      const srcPath = path.join(params.ciPublishDir, fileName);
+      if (!fs.existsSync(srcPath)) {
+        throw new ScannerTimeError(
+          'SCANNER_TIME_RUNTIME_INCOMPLETE',
+          `SCANNER_TIME_RUNTIME_INCOMPLETE: ไม่พบไฟล์ที่ Build จาก CI "${fileName}" ใน ${params.ciPublishDir}`,
+          503,
+          { missingCiFile: fileName }
+        );
+      }
+      const dstPath = path.join(scannerReaderDir, fileName);
+      if (fileName.endsWith('.json')) {
+        const normJson = fs
+          .readFileSync(srcPath, 'utf8')
+          .replace(/^\uFEFF/, '')
+          .replace(/\r\n/g, '\n')
+          .replace(/\r/g, '\n');
+        fs.writeFileSync(dstPath, Buffer.from(normJson, 'utf8'));
+      } else {
+        fs.copyFileSync(srcPath, dstPath);
+      }
+    }
+  }
+
+  const repoRoot = path.dirname(scannerReaderDir);
+  const programCsPath =
+    params.programCsPath || path.join(repoRoot, 'ScannerTimeCli', 'Program.cs');
+  const csprojPath =
+    params.csprojPath || path.join(repoRoot, 'ScannerTimeCli', 'ScannerTimeCli.csproj');
+  const progHash = computeNormalizedTextSha256(programCsPath);
+  const projHash = computeNormalizedTextSha256(csprojPath);
+  const treeDigest = computeScannerTimeCliSourceTreeDigest(programCsPath, csprojPath);
+
+  const runtimeArtifacts: ScannerTimeCliManifest['runtimeArtifacts'] = {};
+  for (const fileName of REQUIRED_RUNTIME_ARTIFACT_KEYS) {
+    const filePath = path.join(scannerReaderDir, fileName);
+    if (!fs.existsSync(filePath)) {
+      throw new ScannerTimeError(
+        'SCANNER_TIME_RUNTIME_INCOMPLETE',
+        `SCANNER_TIME_RUNTIME_INCOMPLETE: ไม่พบไฟล์ "${fileName}" ใน ${scannerReaderDir}`,
+        503
+      );
+    }
+    const isPe = fileName.endsWith('.exe') || fileName.endsWith('.dll');
+    if (isPe && !verifyPeHeader32BitX86(filePath)) {
+      throw new ScannerTimeError(
+        'SCANNER_TIME_ARTIFACT_TAMPERED',
+        `SCANNER_TIME_ARTIFACT_TAMPERED: ไฟล์ "${fileName}" ไม่ใช่ 32-bit x86 PE (0x014c)`,
+        503
+      );
+    }
+    const stat = fs.statSync(filePath);
+    runtimeArtifacts[fileName] = {
+      sha256: computeFileSha256(filePath),
+      sizeBytes: stat.size,
+      peMachineType: isPe ? '0x014c' : null,
+    };
+  }
+
+  const allNativeSdkFiles = [
+    'ScannerSyncCli.exe',
+    'ScannerSyncCli.dll',
+    'FK623Attend.dll',
+    'FKAttend.dll',
+    'FKPwdEncDec.dll',
+    'FKViaDev.dll',
+    'LFWViaDev.dll',
+    'FpDataConv.dll',
+    'FaceDataConv.dll',
+    'UniversalOfflineSDK.dll',
+    'Interop.RealSvrOcxTcpLib.dll',
+  ];
+  const nativeSdkDependencies: ScannerTimeCliManifest['nativeSdkDependencies'] = {};
+  for (const fileName of allNativeSdkFiles) {
+    const filePath = path.join(scannerReaderDir, fileName);
+    if (!fs.existsSync(filePath)) {
+      throw new ScannerTimeError(
+        'SCANNER_TIME_RUNTIME_INCOMPLETE',
+        `SCANNER_TIME_RUNTIME_INCOMPLETE: ไม่พบไฟล์ Native SDK "${fileName}" ใน ${scannerReaderDir}`,
+        503
+      );
+    }
+    if (!verifyPeHeader32BitX86(filePath)) {
+      throw new ScannerTimeError(
+        'SCANNER_TIME_ARTIFACT_TAMPERED',
+        `SCANNER_TIME_ARTIFACT_TAMPERED: ไฟล์ Native SDK "${fileName}" ไม่ใช่ 32-bit x86 PE (0x014c)`,
+        503
+      );
+    }
+    const stat = fs.statSync(filePath);
+    const sha256 = computeFileSha256(filePath);
+    if (fileName === 'ScannerSyncCli.exe' && sha256 !== PRESERVED_SCANNER_SYNC_CLI_SHA256) {
+      throw new ScannerTimeError(
+        'SCANNER_SYNC_CLI_TAMPERED',
+        `SCANNER_SYNC_CLI_TAMPERED: ค่า SHA-256 ของ ScannerSyncCli.exe (${sha256}) ไม่ตรงกับค่าที่อนุรักษ์ไว้ (${PRESERVED_SCANNER_SYNC_CLI_SHA256})`,
+        503
+      );
+    }
+    nativeSdkDependencies[fileName] = {
+      sha256,
+      sizeBytes: stat.size,
+      peMachineType: '0x014c',
+    };
+  }
+
+  const artifactRole = params.artifactRole || 'CI_AUTHORITATIVE_RELEASE_ARTIFACT';
+  const releaseVersion = params.releaseVersion || 'v2.1.19-hf24.3';
+  const hotfixId = params.hotfixId || 'HOTFIX #24.3 FINAL';
+  const workflowRunId =
+    params.workflowRunId || process.env.GITHUB_RUN_ID || 'local-ci-simulation';
+  const workflowRunAttempt =
+    params.workflowRunAttempt || process.env.GITHUB_RUN_ATTEMPT || '1';
+  const workflowName =
+    params.workflowName || process.env.GITHUB_WORKFLOW || 'Sam_Att V2 Standalone CI';
+  const buildTimestampUtc = new Date().toISOString();
+  const nodeVersion = (params.nodeVersion || process.version).replace(/^v/, '');
+  const npmVersion = params.npmVersion || '11.20.0';
+  const dotnetSdkVersion = params.dotnetSdkVersion || '10.0.404';
+
+  const manifest: ScannerTimeCliManifest = {
+    schemaVersion: 1,
+    releaseVersion,
+    hotfixId,
+    standard: 'SAM-DEV V1.3 FINAL EDITION',
+    artifactRole,
+    targetFramework: 'net10.0',
+    runtimeIdentifier: 'win-x86',
+    platformTarget: 'x86',
+    selfContained: false,
+    peMachineType: '0x014c',
+    buildProvenance: {
+      builder: 'dotnet publish -c Release -r win-x86 --no-self-contained',
+      artifactRole,
+      sourceRepository: 'https://github.com/jk9krnvb6g-ai/Sam_Att-V2-Standalone',
+      sourceCommitSha: cleanCommit,
+      baseCommitSha: cleanCommit,
+      sourceTreeDigestSha256: treeDigest,
+      workflowRunId,
+      workflowRunAttempt,
+      workflowName,
+      buildTimestampUtc,
+      nodeVersion,
+      npmVersion,
+      dotnetSdkVersion,
+      configuration: 'Release',
+      deterministic: true,
+      continuousIntegrationBuild: true,
+      pathMap: '/ScannerTimeCli',
+      debugType: 'none',
+      lineEndings: 'LF',
+      sourceProgramCsSha256: progHash,
+      sourceCsprojSha256: projHash,
+      sourceProgramCsNormalizedSha256: progHash,
+      sourceCsprojNormalizedSha256: projHash,
+    },
+    scannerSyncCliPreservedSha256: PRESERVED_SCANNER_SYNC_CLI_SHA256,
+    runtimeArtifacts,
+    nativeSdkDependencies,
+  };
+
+  const manifestPath = path.join(scannerReaderDir, 'ScannerTimeCli.manifest.json');
+  const manifestJson = `${JSON.stringify(manifest, null, 2).replace(/\r\n/g, '\n')}\n`;
+  fs.writeFileSync(manifestPath, Buffer.from(manifestJson, 'utf8'));
+
+  const provenance: ScannerTimeCliBuildProvenance = {
+    schemaVersion: 1,
+    releaseVersion,
+    hotfixId,
+    standard: 'SAM-DEV V1.3 FINAL EDITION',
+    artifactRole,
+    sourceRepository: 'https://github.com/jk9krnvb6g-ai/Sam_Att-V2-Standalone',
+    sourceCommitSha: cleanCommit,
+    sourceTreeDigestSha256: treeDigest,
+    workflowRunId,
+    workflowRunAttempt,
+    workflowName,
+    buildTimestampUtc,
+    nodeVersion,
+    npmVersion,
+    dotnetSdkVersion,
+    targetFramework: 'net10.0',
+    runtimeIdentifier: 'win-x86',
+    buildConfiguration: 'Release',
+    artifactFiles: runtimeArtifacts,
+    nativeSdkFiles: nativeSdkDependencies,
+  };
+
+  let provenancePath: string | null = null;
+  if (params.buildProvenanceOutputPath) {
+    provenancePath = path.resolve(params.buildProvenanceOutputPath);
+    fs.mkdirSync(path.dirname(provenancePath), { recursive: true });
+    const provJson = `${JSON.stringify(provenance, null, 2).replace(/\r\n/g, '\n')}\n`;
+    fs.writeFileSync(provenancePath, Buffer.from(provJson, 'utf8'));
+  }
+
+  return {
+    manifest,
+    provenance,
+    manifestPath,
+    provenancePath,
+  };
+}
+
+export function verifyScannerTimeCliBuildProvenance(params: {
+  scannerReaderDir?: string;
+  buildProvenancePath: string;
+  expectedSourceCommitSha?: string;
+  requireCiAuthoritativeRole?: boolean;
+}): {
+  ok: true;
+  provenance: ScannerTimeCliBuildProvenance;
+  manifest: ScannerTimeCliManifest;
+} {
+  const cfg = loadConfig();
+  const scannerReaderDir =
+    params.scannerReaderDir || path.dirname(cfg.scanner.timeCliExePath);
+  const exePath = path.join(scannerReaderDir, 'ScannerTimeCli.exe');
+  const integrity = verifyScannerTimeCliRuntimeIntegrity({
+    exePath,
+    expectedSourceCommitSha: params.expectedSourceCommitSha,
+  });
+
+  if (!fs.existsSync(params.buildProvenancePath)) {
+    throw new ScannerTimeError(
+      'SCANNER_TIME_PROVENANCE_MISSING',
+      `SCANNER_TIME_PROVENANCE_MISSING: ไม่พบไฟล์ build-provenance.json ที่ "${params.buildProvenancePath}"`,
+      503
+    );
+  }
+
+  const rawProv = fs.readFileSync(params.buildProvenancePath, 'utf8');
+  assertNoDuplicateJsonObjectKeys(rawProv);
+  let provenance: ScannerTimeCliBuildProvenance;
+  try {
+    provenance = JSON.parse(rawProv) as ScannerTimeCliBuildProvenance;
+  } catch {
+    throw new ScannerTimeError(
+      'SCANNER_TIME_PROVENANCE_INVALID',
+      'SCANNER_TIME_PROVENANCE_INVALID: ไฟล์ build-provenance.json ไม่ใช่รูปแบบ JSON ที่ถูกต้อง',
+      503
+    );
+  }
+
+  if (
+    !provenance ||
+    provenance.schemaVersion !== 1 ||
+    !provenance.sourceRepository ||
+    !provenance.sourceCommitSha ||
+    !/^[0-9a-f]{40}$/i.test(provenance.sourceCommitSha) ||
+    !provenance.sourceTreeDigestSha256 ||
+    !/^[0-9a-f]{64}$/i.test(provenance.sourceTreeDigestSha256) ||
+    !provenance.workflowRunId ||
+    !provenance.workflowRunAttempt ||
+    !provenance.workflowName ||
+    !provenance.buildTimestampUtc ||
+    !provenance.nodeVersion ||
+    !provenance.npmVersion ||
+    !provenance.dotnetSdkVersion ||
+    provenance.targetFramework !== 'net10.0' ||
+    provenance.runtimeIdentifier !== 'win-x86' ||
+    provenance.buildConfiguration !== 'Release' ||
+    !provenance.artifactFiles ||
+    typeof provenance.artifactFiles !== 'object' ||
+    !provenance.nativeSdkFiles ||
+    typeof provenance.nativeSdkFiles !== 'object'
+  ) {
+    throw new ScannerTimeError(
+      'SCANNER_TIME_PROVENANCE_INVALID',
+      'SCANNER_TIME_PROVENANCE_INVALID: ข้อมูลบังคับใน build-provenance.json ไม่ครบถ้วนหรือไม่ถูกต้องตามมาตรฐาน SAM-DEV V1.3',
+      503
+    );
+  }
+
+  if (
+    params.requireCiAuthoritativeRole &&
+    provenance.artifactRole !== 'CI_AUTHORITATIVE_RELEASE_ARTIFACT'
+  ) {
+    throw new ScannerTimeError(
+      'SCANNER_TIME_PROVENANCE_ROLE_MISMATCH',
+      `SCANNER_TIME_PROVENANCE_ROLE_MISMATCH: Release Artifact ต้องมีสถานะ CI_AUTHORITATIVE_RELEASE_ARTIFACT เท่านั้น (พบ "${String(provenance.artifactRole)}")`,
+      503
+    );
+  }
+
+  if (params.expectedSourceCommitSha) {
+    const exp = params.expectedSourceCommitSha.trim().toLowerCase();
+    if (provenance.sourceCommitSha.trim().toLowerCase() !== exp) {
+      throw new ScannerTimeError(
+        'SCANNER_TIME_PROVENANCE_MISMATCH',
+        `SCANNER_TIME_PROVENANCE_MISMATCH: sourceCommitSha ใน build-provenance.json (${provenance.sourceCommitSha}) ไม่ตรงกับ Commit ที่คาดหวัง (${exp})`,
+        503
+      );
+    }
+  }
+
+  const manifestCommit = (
+    integrity.manifest.buildProvenance.sourceCommitSha ||
+    integrity.manifest.buildProvenance.baseCommitSha ||
+    ''
+  )
+    .trim()
+    .toLowerCase();
+  if (
+    manifestCommit !== provenance.sourceCommitSha.trim().toLowerCase() ||
+    (integrity.manifest.buildProvenance.sourceTreeDigestSha256 || '').toLowerCase() !==
+      provenance.sourceTreeDigestSha256.trim().toLowerCase()
+  ) {
+    throw new ScannerTimeError(
+      'SCANNER_TIME_PROVENANCE_MISMATCH',
+      'SCANNER_TIME_PROVENANCE_MISMATCH: ข้อมูล sourceCommitSha หรือ sourceTreeDigestSha256 ใน build-provenance.json ไม่ตรงกับ ScannerTimeCli.manifest.json',
+      503
+    );
+  }
+
+  for (const key of REQUIRED_RUNTIME_ARTIFACT_KEYS) {
+    const provSpec = provenance.artifactFiles[key];
+    const manSpec = integrity.manifest.runtimeArtifacts[key];
+    if (
+      !provSpec ||
+      !manSpec ||
+      provSpec.sha256.toLowerCase() !== manSpec.sha256.toLowerCase() ||
+      provSpec.sizeBytes !== manSpec.sizeBytes
+    ) {
+      throw new ScannerTimeError(
+        'SCANNER_TIME_PROVENANCE_MISMATCH',
+        `SCANNER_TIME_PROVENANCE_MISMATCH: ข้อมูลไฟล์ "${key}" ใน build-provenance.json ไม่ตรงกับ ScannerTimeCli.manifest.json และไฟล์จริง`,
+        503,
+        { fileName: key }
+      );
+    }
+  }
+
+  for (const key of REQUIRED_NATIVE_SDK_KEYS) {
+    const provSpec = provenance.nativeSdkFiles[key];
+    const manSpec = integrity.manifest.nativeSdkDependencies[key];
+    if (
+      !provSpec ||
+      !manSpec ||
+      provSpec.sha256.toLowerCase() !== manSpec.sha256.toLowerCase() ||
+      provSpec.sizeBytes !== manSpec.sizeBytes
+    ) {
+      throw new ScannerTimeError(
+        'SCANNER_TIME_PROVENANCE_MISMATCH',
+        `SCANNER_TIME_PROVENANCE_MISMATCH: ข้อมูลไฟล์ Native SDK "${key}" ใน build-provenance.json ไม่ตรงกับ ScannerTimeCli.manifest.json`,
+        503,
+        { fileName: key }
+      );
+    }
+  }
+
+  return {
+    ok: true,
+    provenance,
+    manifest: integrity.manifest,
+  };
+}
+
 /**
- * Module 05 (HF241-R05): ตรวจสอบความสอดคล้องแบบ Byte-Exact 100% ระหว่างผลลัพธ์จาก `dotnet publish` ใน CI
+ * Module 01 & 05 (HF241-R05 & HF242-R01): ตรวจสอบความสอดคล้องแบบ Byte-Exact 100% ระหว่างผลลัพธ์จาก `dotnet publish` ใน CI
  * กับชุดไฟล์ที่อยู่ใน `ScannerReader/` และ `ScannerTimeCli.manifest.json`
  */
 export function verifyCiBuildCorrespondenceWithDeploymentArtifacts(params: {
@@ -2354,6 +2922,7 @@ export async function runRawScannerTimeCliInvocation(params: {
   args: string[];
   envOverrides?: Record<string, string>;
   timeoutMs?: number;
+  skipParentChildRegistration?: boolean;
 }): Promise<{
   exitCode: number | null;
   stdout: string;
@@ -2415,6 +2984,29 @@ export async function runRawScannerTimeCliInvocation(params: {
       stdio: ['ignore', 'pipe', 'pipe'],
       env: childEnv,
     });
+
+    // If the parent process holds an active lock matching SAM_ATT_LOCK_OWNERSHIP_TOKEN, register child.pid immediately
+    const ownershipTokenInEnv = childEnv.SAM_ATT_LOCK_OWNERSHIP_TOKEN;
+    if (
+      !params.skipParentChildRegistration &&
+      typeof child.pid === 'number' &&
+      child.pid > 0 &&
+      ownershipTokenInEnv
+    ) {
+      for (const [lockKey, entry] of activeDeviceLocks.entries()) {
+        if (entry.lockOwnershipToken === ownershipTokenInEnv) {
+          try {
+            registerScannerLockChildProcess(lockKey, child.pid, {
+              additionalAllowedChildPids: entry.allowedChildPids
+                ? [...entry.allowedChildPids, child.pid]
+                : [child.pid],
+            });
+          } catch {
+            // If test intentionally injected a fault or has no lock, let CLI fail closed
+          }
+        }
+      }
+    }
 
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
@@ -2550,6 +3142,113 @@ export async function runScannerTimeCliRuntimeSmokeTest(options?: {
 }
 
 // ============================================================================
+// 4B. Module 05 (HF242-R05): Service Identity Boundary Inspection
+// ============================================================================
+
+export interface ScannerServiceIdentityBoundaryReport {
+  samAttServiceName: string;
+  cohostedServiceName: string;
+  samAttServiceAccount: string;
+  cohostedServiceAccount: string;
+  sharedServiceIdentityDetected: boolean;
+  serviceSidIsolationEnabled: boolean;
+  isolationLevel:
+    | 'DEDICATED_ACCOUNT_ISOLATED'
+    | 'SERVICE_SID_ISOLATED'
+    | 'SHARED_NETWORK_SERVICE_BOUNDARY';
+  strictIsolationRequired: boolean;
+  allowedForTimeSync: boolean;
+  boundaryControls: string[];
+  advisoryMessageTh: string;
+}
+
+export function evaluateScannerServiceIdentityBoundary(options?: {
+  samAttServiceAccount?: string;
+  cohostedServiceAccount?: string;
+  serviceSidIsolationEnabled?: boolean;
+  requireStrictServiceIsolation?: boolean;
+}): ScannerServiceIdentityBoundaryReport {
+  const samAttAccount = (
+    options?.samAttServiceAccount ||
+    process.env.SAM_ATT_SERVICE_ACCOUNT ||
+    'NT AUTHORITY\\NetworkService'
+  ).trim();
+  const cohostedAccount = (
+    options?.cohostedServiceAccount ||
+    process.env.SAM_ATT_COHOSTED_SERVICE_ACCOUNT ||
+    'NT AUTHORITY\\NetworkService'
+  ).trim();
+  const serviceSidIsolationEnabled =
+    options?.serviceSidIsolationEnabled !== undefined
+      ? options.serviceSidIsolationEnabled
+      : process.env.SAM_ATT_SERVICE_SID_ISOLATION === 'true';
+  const strictIsolationRequired =
+    options?.requireStrictServiceIsolation !== undefined
+      ? options.requireStrictServiceIsolation
+      : process.env.SAM_ATT_REQUIRE_STRICT_SERVICE_ISOLATION === 'true';
+
+  const normalizedSamAtt = samAttAccount.toLowerCase();
+  const normalizedCohosted = cohostedAccount.toLowerCase();
+  const sharedServiceIdentityDetected = normalizedSamAtt === normalizedCohosted;
+
+  let isolationLevel: ScannerServiceIdentityBoundaryReport['isolationLevel'] =
+    'DEDICATED_ACCOUNT_ISOLATED';
+  if (sharedServiceIdentityDetected) {
+    isolationLevel = serviceSidIsolationEnabled
+      ? 'SERVICE_SID_ISOLATED'
+      : 'SHARED_NETWORK_SERVICE_BOUNDARY';
+  }
+
+  const allowedForTimeSync =
+    !strictIsolationRequired ||
+    !sharedServiceIdentityDetected ||
+    serviceSidIsolationEnabled;
+
+  const boundaryControls = [
+    'PARENT_PID_AND_START_TIME_OWNERSHIP_BINDING',
+    'MANDATORY_CHILD_PID_LOCK_REGISTRATION',
+    'LOCK_FILE_BOUND_TICKET_HMAC_KEY_SHA256',
+    'ATOMIC_SINGLE_USE_FILE_MOVE_CLAIM',
+    'CANONICAL_STATE_DIR_NTFS_ACL',
+  ];
+
+  const advisoryMessageTh = !sharedServiceIdentityDetected
+    ? `บริการ SamAttV2Standalone (${samAttAccount}) แยกบัญชีผู้ใช้งานออกจาก ProcurementStandalone (${cohostedAccount}) อย่างสมบูรณ์`
+    : serviceSidIsolationEnabled
+      ? `บริการ SamAttV2Standalone ใช้บัญชี ${samAttAccount} ร่วมกับ ProcurementStandalone แต่เปิดใช้งาน Windows Service SID Isolation (NT SERVICE\\SamAttV2Standalone) แล้ว`
+      : `บริการ SamAttV2Standalone และ ProcurementStandalone ใช้บัญชี ${samAttAccount} ร่วมกัน ระบบบังคับใช้การผูกความเป็นเจ้าของโปรเซส (Parent PID + Child PID + Lock-Bound Ticket HMAC Digest) เพื่อป้องกันการปลอมแปลงตั๋วข้ามโปรเซส ทั้งนี้หากต้องการแยกสิทธิ์ระดับ OS อย่างสมบูรณ์ แนะนำให้กำหนด Service SID (sc.exe sidtype SamAttV2Standalone unrestricted) หรือใช้ Dedicated Service Account`;
+
+  if (!allowedForTimeSync) {
+    throw new ScannerTimeError(
+      'SCANNER_SERVICE_IDENTITY_ISOLATION_REQUIRED',
+      `SCANNER_SERVICE_IDENTITY_ISOLATION_REQUIRED: ระบบกำหนดให้บังคับใช้การแยกบัญชี Windows Service อย่างเคร่งครัด (SAM_ATT_REQUIRE_STRICT_SERVICE_ISOLATION=true) แต่ตรวจพบว่า SamAttV2Standalone และ ProcurementStandalone ยังใช้บัญชี "${samAttAccount}" ร่วมกันโดยไม่ได้เปิดใช้ Service SID Isolation`,
+      403,
+      {
+        samAttServiceAccount: samAttAccount,
+        cohostedServiceAccount: cohostedAccount,
+        sharedServiceIdentityDetected,
+        serviceSidIsolationEnabled,
+        isolationLevel,
+      }
+    );
+  }
+
+  return {
+    samAttServiceName: 'SamAttV2Standalone',
+    cohostedServiceName: 'ProcurementStandalone',
+    samAttServiceAccount: samAttAccount,
+    cohostedServiceAccount: cohostedAccount,
+    sharedServiceIdentityDetected,
+    serviceSidIsolationEnabled,
+    isolationLevel,
+    strictIsolationRequired,
+    allowedForTimeSync,
+    boundaryControls,
+    advisoryMessageTh,
+  };
+}
+
+// ============================================================================
 // 5. Module 01, 02, 03, 04 & 06: Safe ScannerTimeCli.exe Runner & Lifecycle Control
 // ============================================================================
 
@@ -2587,12 +3286,18 @@ let customCliSpawnFactoryForTests: ScannerTimeCliSpawnFactory | null = null;
 export function setScannerTimeCliRunnerForTests(
   runner: ScannerTimeCliProcessRunner | null
 ): void {
+  if (runner !== null) {
+    assertTestHookAllowedInIsolatedTestOnly('setScannerTimeCliRunnerForTests');
+  }
   customCliProcessRunnerForTests = runner;
 }
 
 export function setScannerTimeCliSpawnFactoryForTests(
   factory: ScannerTimeCliSpawnFactory | null
 ): void {
+  if (factory !== null) {
+    assertTestHookAllowedInIsolatedTestOnly('setScannerTimeCliSpawnFactoryForTests');
+  }
   customCliSpawnFactoryForTests = factory;
 }
 
@@ -2963,9 +3668,33 @@ export function createBackendSyncTimeAuthTicket(params: {
     .update(rawToken, 'utf8')
     .digest('hex')
     .toLowerCase();
+  const ticketHmacKeySha256 = crypto
+    .createHash('sha256')
+    .update(hmacKey, 'utf8')
+    .digest('hex')
+    .toLowerCase();
 
   const ident = getCurrentProcessIdentity();
   const activeLock = getActiveScannerDeviceLockEntry(params.machineNo);
+  if (activeLock) {
+    activeLock.ticketHmacKeySha256 = ticketHmacKeySha256;
+    withCrossProcessLockCoordinatorGate(lockDir, () => {
+      const targetKey = activeLock.key;
+      const devLockPath = getCrossProcessLockFilePath(targetKey, lockDir);
+      if (fs.existsSync(devLockPath)) {
+        overwriteLockFileAtomically(devLockPath, serializeLockPayload(activeLock, String(targetKey)));
+      }
+      if (activeLock.ipAddress) {
+        const ipLockPath = getCrossProcessIpLockFilePath(activeLock.ipAddress, lockDir);
+        if (fs.existsSync(ipLockPath)) {
+          overwriteLockFileAtomically(
+            ipLockPath,
+            serializeLockPayload(activeLock, `IP:${activeLock.ipAddress}`)
+          );
+        }
+      }
+    });
+  }
   const lockId = params.lockId ?? activeLock?.lockId ?? `lock_${Date.now()}`;
   const lockOwnershipTokenSha256 =
     params.lockOwnershipTokenSha256 ??
@@ -3062,6 +3791,9 @@ export async function executeScannerTimeCliProcess(params: {
   parsed: ScannerTimeCliJsonOutput;
 }> {
   const cfg = loadConfig();
+  if (params.mode === 'SyncTime') {
+    evaluateScannerServiceIdentityBoundary();
+  }
   const exePath = validateScannerTimeCliExecutablePath(cfg.scanner.timeCliExePath);
   const timeoutMs = params.timeoutMs ?? cfg.scanner.timeCliTimeoutMs;
   const toleranceSeconds = params.toleranceSeconds ?? cfg.scanner.timeToleranceSeconds;
@@ -3208,6 +3940,7 @@ export async function executeScannerTimeCliProcess(params: {
         env: {
           ...process.env,
           SAM_ATT_SCANNER_LOCK_DIR: lockDir,
+          SAM_ATT_REQUIRE_PARENT_CHILD_REGISTRATION: '1',
           ...(customCrossProcessLockDirForTests ? { SAM_ATT_ALLOW_TEST_LOCK_DIR: 'true' } : {}),
           ...(activeLock ? { SAM_ATT_LOCK_OWNERSHIP_TOKEN: activeLock.lockOwnershipToken } : {}),
           ...(syncAuthTicket
@@ -3232,13 +3965,32 @@ export async function executeScannerTimeCliProcess(params: {
     }
 
     const processCreated = typeof child.pid === 'number' && child.pid > 0;
-    if (processCreated && typeof child.pid === 'number') {
-      try {
-        registerScannerLockChildProcess(params.machineNo, child.pid);
-      } catch {
-        // non-fatal if lock registration fails in synthetic mock
+    let childOwnershipRegistrationError: Error | null = null;
+
+    if (activeLock || childRegistrationFaultInjectionForTests) {
+      if (!processCreated || typeof child.pid !== 'number') {
+        childOwnershipRegistrationError = new ScannerTimeError(
+          'SCANNER_CHILD_OWNERSHIP_REGISTRATION_FAILED',
+          'SCANNER_CHILD_OWNERSHIP_REGISTRATION_FAILED: ไม่สามารถอ่านเลข PID ของโปรเซสลูกหลัง Spawn เพื่อลงทะเบียนความเป็นเจ้าของในไฟล์ล็อก',
+          503,
+          { machineNo: params.machineNo }
+        );
+      } else {
+        try {
+          registerScannerLockChildProcess(params.machineNo, child.pid);
+        } catch (regErr) {
+          childOwnershipRegistrationError =
+            regErr instanceof Error
+              ? regErr
+              : new ScannerTimeError(
+                  'SCANNER_CHILD_OWNERSHIP_REGISTRATION_FAILED',
+                  String(regErr),
+                  503
+                );
+        }
       }
     }
+
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
     let stdoutBytes = 0;
@@ -3268,13 +4020,31 @@ export async function executeScannerTimeCliProcess(params: {
 
         unconfirmedExitTimer = setTimeout(() => {
           if (settled) return;
-          // Fail-Closed Rule (Module 01): Process did not confirm exit after SIGTERM + SIGKILL escalation.
+          // Fail-Closed Rule (Module 01 & HF242-R02): Process did not confirm exit after SIGTERM + SIGKILL escalation.
           // Keep the device lock in BLOCKED state and do NOT let finally release it!
           markScannerDeviceLockBlockedUnconfirmed(
             params.machineNo,
             `โปรเซส ScannerTimeCli.exe (PID=${String(child.pid ?? 'unknown')}) ไม่ยืนยันการปิดตัวเองหลังจากส่งคำสั่งยุติการทำงาน (${reason})`,
             child.pid
           );
+          if (childOwnershipRegistrationError) {
+            safeReject(
+              new ScannerTimeError(
+                'SCANNER_CHILD_OWNERSHIP_REGISTRATION_UNCONFIRMED_TERMINATION',
+                `SCANNER_CHILD_OWNERSHIP_REGISTRATION_UNCONFIRMED_TERMINATION: การลงทะเบียนความเป็นเจ้าของโปรเซสลูก (PID=${String(
+                  child.pid ?? 'unknown'
+                )}) ล้มเหลว และไม่สามารถยืนยันการสิ้นสุดของโปรเซสลูกได้ ระบบจึงกักกันและบล็อกล็อกเครื่องสแกน #${params.machineNo} แบบ Fail-Closed`,
+                503,
+                {
+                  machineNo: params.machineNo,
+                  pid: child.pid ?? null,
+                  reason,
+                  deviceLockBlocked: true,
+                }
+              )
+            );
+            return;
+          }
           safeReject(
             new ScannerTimeError(
               'SCANNER_TIME_CLI_TERMINATION_UNCONFIRMED',
@@ -3293,6 +4063,44 @@ export async function executeScannerTimeCliProcess(params: {
         }, unconfirmedWatchdogMs);
       }, forceKillDelayMs);
     };
+
+    if (childOwnershipRegistrationError) {
+      cleanupTicketFile();
+      if (!processCreated || unconfirmedChildTerminationFaultInjectionForTests) {
+        if (unconfirmedChildTerminationFaultInjectionForTests) {
+          markScannerDeviceLockBlockedUnconfirmed(
+            params.machineNo,
+            `การลงทะเบียนความเป็นเจ้าของโปรเซสลูก (PID=${String(child.pid ?? 'unknown')}) ล้มเหลว และไม่สามารถยืนยันการยุติโปรเซสลูกได้`,
+            child.pid
+          );
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            // ignore
+          }
+          safeReject(
+            new ScannerTimeError(
+              'SCANNER_CHILD_OWNERSHIP_REGISTRATION_UNCONFIRMED_TERMINATION',
+              `SCANNER_CHILD_OWNERSHIP_REGISTRATION_UNCONFIRMED_TERMINATION: การลงทะเบียนความเป็นเจ้าของโปรเซสลูก (PID=${String(
+                child.pid ?? 'unknown'
+              )}) ล้มเหลว และไม่สามารถยืนยันการสิ้นสุดของโปรเซสลูกได้ ระบบจึงคงล็อกเครื่องสแกน #${params.machineNo} เป็น BLOCKED แบบ Fail-Closed`,
+              503,
+              {
+                machineNo: params.machineNo,
+                pid: child.pid ?? null,
+                deviceLockBlocked: true,
+              }
+            )
+          );
+          return;
+        }
+        safeReject(childOwnershipRegistrationError);
+        return;
+      }
+      triggerTerminationWithEscalation(
+        `CHILD_OWNERSHIP_REGISTRATION_FAILED:${childOwnershipRegistrationError.message}`
+      );
+    }
 
     killTimer = setTimeout(() => {
       timedOut = true;
@@ -3346,6 +4154,24 @@ export async function executeScannerTimeCliProcess(params: {
     child.on('close', (exitCode, signal) => {
       clearAllTimers();
       const durationMs = Date.now() - startedAt;
+
+      if (childOwnershipRegistrationError) {
+        safeReject(
+          childOwnershipRegistrationError instanceof ScannerTimeError
+            ? childOwnershipRegistrationError
+            : new ScannerTimeError(
+                'SCANNER_CHILD_OWNERSHIP_REGISTRATION_FAILED',
+                `SCANNER_CHILD_OWNERSHIP_REGISTRATION_FAILED: ${childOwnershipRegistrationError.message}`,
+                503,
+                {
+                  machineNo: params.machineNo,
+                  pid: child.pid ?? null,
+                  terminatedConfirmed: true,
+                }
+              )
+        );
+        return;
+      }
 
       if (runtimeProcessError) {
         safeReject(

@@ -18,6 +18,11 @@ import fs from 'fs';
 import path from 'path';
 import { DEFAULT_PRODUCTION_DEPLOYMENTS_DIR, isAutomatedTestRuntime, loadConfig } from '../../config/env.ts';
 
+export type ReleaseScannerTimeCapability =
+  | 'LEGACY_PRE_SCANNER_TIME'
+  | 'SCANNER_TIME_CAPABLE'
+  | 'UNKNOWN_OR_UNTRUSTED';
+
 export interface ApprovedReleaseEntry {
   id: string;
   version: string;
@@ -29,6 +34,7 @@ export interface ApprovedReleaseEntry {
   provenance: string;
   notesThai: string;
   rollbackAllowed: boolean;
+  releaseCapability?: 'LEGACY_PRE_SCANNER_TIME' | 'SCANNER_TIME_CAPABLE';
   artifactUrl?: string | null;
   approvedAt?: string | null;
   approvedBy?: string | null;
@@ -330,6 +336,11 @@ export function loadApprovedReleasePolicy(cwd: string = process.cwd()): Approved
           policy: fallbackPolicy,
         };
       }
+      const rawCap = typeof entry.releaseCapability === 'string' ? entry.releaseCapability.trim().toUpperCase() : '';
+      const releaseCapability =
+        rawCap === 'LEGACY_PRE_SCANNER_TIME' || rawCap === 'SCANNER_TIME_CAPABLE'
+          ? (rawCap as 'LEGACY_PRE_SCANNER_TIME' | 'SCANNER_TIME_CAPABLE')
+          : undefined;
       approvedReleases.push({
         id,
         version,
@@ -341,6 +352,7 @@ export function loadApprovedReleasePolicy(cwd: string = process.cwd()): Approved
         provenance,
         notesThai: typeof entry.notesThai === 'string' ? entry.notesThai : '',
         rollbackAllowed: entry.rollbackAllowed !== false,
+        ...(releaseCapability ? { releaseCapability } : {}),
         artifactUrl:
           typeof entry.artifactUrl === 'string' && /^https:\/\//i.test(entry.artifactUrl.trim())
             ? entry.artifactUrl.trim()

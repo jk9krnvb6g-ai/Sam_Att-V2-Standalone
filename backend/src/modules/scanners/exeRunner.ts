@@ -22,7 +22,10 @@ export type ScannerExeErrorCode =
   | 'SCANNER_DEVICE_UNREACHABLE'
   | 'INVALID_EXE_JSON_OUTPUT'
   | 'INVALID_EXE_CONTRACT'
-  | 'SYNC_ALREADY_RUNNING';
+  | 'SYNC_ALREADY_RUNNING'
+  | 'SCANNER_CHILD_OWNERSHIP_REGISTRATION_FAILED'
+  | 'SCANNER_CHILD_OWNERSHIP_REGISTRATION_UNCONFIRMED_TERMINATION'
+  | 'SCANNER_TEST_HOOK_FORBIDDEN_IN_PRODUCTION';
 
 export class ScannerExeError extends Error {
   public readonly code: ScannerExeErrorCode;
@@ -73,6 +76,7 @@ export interface ScannerExeRunParams {
   maxBufferBytes: number;
   mysqlConnectionString: string;
   onChildSpawned?: (pid: number) => void;
+  onUnconfirmedTermination?: (pid: number | null, reason: string) => void;
 }
 
 export type ScannerExeProcessRunner = (
@@ -133,6 +137,21 @@ let testDiagnosticLogger: ((entry: ScannerSyncDiagnosticLog) => void) | null = n
 export function setScannerExeProcessRunnerForTests(
   runner: ScannerExeProcessRunner | null
 ): void {
+  if (
+    runner !== null &&
+    (process.env.NODE_ENV === 'production' ||
+      process.env.SAM_ATT_PRODUCTION_RUNTIME === 'true' ||
+      process.env.SAM_ATT_DISABLE_TEST_HOOKS === 'true' ||
+      (process.env.NODE_ENV !== 'test' &&
+        process.env.SAM_ATT_TEST_ISOLATION !== 'true' &&
+        process.env.SAM_ATT_DB_ENGINE !== 'sqlite_sandbox'))
+  ) {
+    throw new ScannerExeError(
+      'SCANNER_TEST_HOOK_FORBIDDEN_IN_PRODUCTION',
+      'SCANNER_TEST_HOOK_FORBIDDEN_IN_PRODUCTION: ห้ามเปิดใช้ setScannerExeProcessRunnerForTests ในสภาพแวดล้อม Production',
+      403
+    );
+  }
   testProcessRunner = runner;
 }
 
@@ -257,6 +276,7 @@ export async function runScannerExeProcess(
     const output = testProcessRunner
       ? await testProcessRunner(params)
       : await new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
+          let settledByRegistrationFailure = false;
           const child = execFile(
             params.exePath,
             params.args,
@@ -273,6 +293,9 @@ export async function runScannerExeProcess(
               },
             },
             (err, stdout, stderr) => {
+              if (settledByRegistrationFailure) {
+                return;
+              }
               if (err) {
                 const enriched = err as any;
                 enriched.stdout = stdout;
@@ -286,12 +309,99 @@ export async function runScannerExeProcess(
               }
             }
           );
-          if (typeof child.pid === 'number' && child.pid > 0 && params.onChildSpawned) {
-            try {
-              params.onChildSpawned(child.pid);
-            } catch {
-              // ignore non-fatal lock registration error
+          let registrationFailureError: Error | null = null;
+          let childClosed = false;
+          child.on('close', () => {
+            childClosed = true;
+          });
+
+          if (params.onChildSpawned) {
+            if (typeof child.pid !== 'number' || child.pid <= 0) {
+              registrationFailureError = new Error('CHILD_PID_MISSING_ON_SPAWN');
+            } else {
+              try {
+                params.onChildSpawned(child.pid);
+              } catch (regErr) {
+                registrationFailureError =
+                  regErr instanceof Error ? regErr : new Error(String(regErr));
+              }
             }
+          }
+
+          if (registrationFailureError) {
+            settledByRegistrationFailure = true;
+            const spawnedPid = typeof child.pid === 'number' && child.pid > 0 ? child.pid : null;
+            try {
+              child.kill('SIGTERM');
+            } catch {
+              // ignore
+            }
+            setTimeout(() => {
+              if (!childClosed) {
+                try {
+                  child.kill('SIGKILL');
+                } catch {
+                  // ignore
+                }
+              }
+            }, 150);
+
+            const confirmExitDeadline = Date.now() + 1200;
+            const pollTermination = () => {
+              let processStillAlive = false;
+              if (spawnedPid) {
+                try {
+                  process.kill(spawnedPid, 0);
+                  processStillAlive = true;
+                } catch (killErr: unknown) {
+                  const code = String((killErr as { code?: string })?.code || '');
+                  processStillAlive = code === 'EPERM';
+                }
+              }
+              if (!childClosed && processStillAlive && Date.now() < confirmExitDeadline) {
+                setTimeout(pollTermination, 30);
+                return;
+              }
+              const durationMs = Date.now() - startedAt;
+              if (processStillAlive && !childClosed) {
+                const reason = `ไม่สามารถลงทะเบียนความเป็นเจ้าของโปรเซสลูก ScannerSyncCli (PID=${String(
+                  spawnedPid ?? 'unknown'
+                )}) และไม่สามารถยืนยันการยุติโปรเซสลูกได้ (${registrationFailureError?.message || 'Registration failed'})`;
+                params.onUnconfirmedTermination?.(spawnedPid, reason);
+                reject(
+                  new ScannerExeError(
+                    'SCANNER_CHILD_OWNERSHIP_REGISTRATION_UNCONFIRMED_TERMINATION',
+                    `SCANNER_CHILD_OWNERSHIP_REGISTRATION_UNCONFIRMED_TERMINATION: ${reason}`,
+                    503,
+                    {
+                      exitCode: null,
+                      signal: null,
+                      stdoutBytes: 0,
+                      stderrBytes: 0,
+                      durationMs,
+                    }
+                  )
+                );
+                return;
+              }
+              reject(
+                new ScannerExeError(
+                  'SCANNER_CHILD_OWNERSHIP_REGISTRATION_FAILED',
+                  `SCANNER_CHILD_OWNERSHIP_REGISTRATION_FAILED: การลงทะเบียนความเป็นเจ้าของโปรเซสลูกของ ScannerSyncCli ล้มเหลว ระบบได้ยุติโปรเซสลูกแบบ Fail-Closed แล้ว (${
+                    registrationFailureError?.message || 'Unknown error'
+                  })`,
+                  503,
+                  {
+                    exitCode: null,
+                    signal: 'SIGKILL',
+                    stdoutBytes: 0,
+                    stderrBytes: 0,
+                    durationMs,
+                  }
+                )
+              );
+            };
+            setTimeout(pollTermination, 30);
           }
         });
 
