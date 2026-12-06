@@ -25,7 +25,9 @@ backups/
 *.bak
 *.sql.gz
 
-# Logs & OS Files
+# Logs, Runtime Lock State & OS Files
 .DS_Store
 *.log
 logs/
+State/
+ScannerReader/.locks/

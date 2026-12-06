@@ -13,9 +13,6 @@
  */
 import fs from 'fs';
 import { execFile } from 'child_process';
-import { promisify } from 'util';
-
-const execFileAsync = promisify(execFile);
 
 export type ScannerExeErrorCode =
   | 'BLOCKED_BY_EXTERNAL_CONTRACT'
@@ -75,6 +72,7 @@ export interface ScannerExeRunParams {
   timeoutMs: number;
   maxBufferBytes: number;
   mysqlConnectionString: string;
+  onChildSpawned?: (pid: number) => void;
 }
 
 export type ScannerExeProcessRunner = (
@@ -258,17 +256,43 @@ export async function runScannerExeProcess(
   try {
     const output = testProcessRunner
       ? await testProcessRunner(params)
-      : await execFileAsync(params.exePath, params.args, {
-          cwd: params.cwd,
-          timeout: params.timeoutMs,
-          maxBuffer: params.maxBufferBytes,
-          killSignal: 'SIGTERM',
-          windowsHide: true,
-          encoding: 'utf8',
-          env: {
-            ...process.env,
-            SCANNER_MYSQL_CONNECTION_STRING: params.mysqlConnectionString,
-          },
+      : await new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
+          const child = execFile(
+            params.exePath,
+            params.args,
+            {
+              cwd: params.cwd,
+              timeout: params.timeoutMs,
+              maxBuffer: params.maxBufferBytes,
+              killSignal: 'SIGTERM',
+              windowsHide: true,
+              encoding: 'utf8',
+              env: {
+                ...process.env,
+                SCANNER_MYSQL_CONNECTION_STRING: params.mysqlConnectionString,
+              },
+            },
+            (err, stdout, stderr) => {
+              if (err) {
+                const enriched = err as any;
+                enriched.stdout = stdout;
+                enriched.stderr = stderr;
+                reject(enriched);
+              } else {
+                resolve({
+                  stdout: typeof stdout === 'string' ? stdout : String(stdout || ''),
+                  stderr: typeof stderr === 'string' ? stderr : String(stderr || ''),
+                });
+              }
+            }
+          );
+          if (typeof child.pid === 'number' && child.pid > 0 && params.onChildSpawned) {
+            try {
+              params.onChildSpawned(child.pid);
+            } catch {
+              // ignore non-fatal lock registration error
+            }
+          }
         });
 
     const stdout = typeof output.stdout === 'string' ? output.stdout : String(output.stdout || '');

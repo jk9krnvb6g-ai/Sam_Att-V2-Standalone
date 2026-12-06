@@ -383,6 +383,119 @@ function Get-SamAttRequiredSourceFiles {
     )
 }
 
+function Assert-SamAttScannerTimeCliIntegrity {
+    param(
+        [Parameter(Mandatory = $true)][string]$RootDir,
+        [string]$FailureCode = "SCANNER_TIME_ARTIFACT_TAMPERED"
+    )
+    $scannerReaderDir = Join-Path $RootDir "ScannerReader"
+    if (-not (Test-Path -LiteralPath $scannerReaderDir -PathType Container)) {
+        return
+    }
+    $manifestPath = Join-Path $scannerReaderDir "ScannerTimeCli.manifest.json"
+    if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+        throw "${FailureCode}: Missing ScannerTimeCli.manifest.json in '$scannerReaderDir'."
+    }
+    $manifestRaw = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8
+    $manifest = $manifestRaw | ConvertFrom-Json
+    if ($null -eq $manifest -or $null -eq $manifest.runtimeArtifacts) {
+        throw "${FailureCode}: Invalid or corrupt ScannerTimeCli.manifest.json in '$scannerReaderDir'."
+    }
+
+    $allEntries = New-Object System.Collections.Generic.List[object]
+    $runtimeNames = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+
+    if ($manifest.runtimeArtifacts -is [System.Array]) {
+        foreach ($item in $manifest.runtimeArtifacts) {
+            if ($null -ne $item -and -not [string]::IsNullOrWhiteSpace([string]$item.fileName)) {
+                [void]$runtimeNames.Add([string]$item.fileName)
+                [void]$allEntries.Add([PSCustomObject]@{
+                    fileName  = [string]$item.fileName
+                    sha256    = [string]$item.sha256
+                    sizeBytes = [int64]$item.sizeBytes
+                })
+            }
+        }
+    } else {
+        foreach ($prop in $manifest.runtimeArtifacts.PSObject.Properties) {
+            $fName = [string]$prop.Name
+            $val   = $prop.Value
+            [void]$runtimeNames.Add($fName)
+            [void]$allEntries.Add([PSCustomObject]@{
+                fileName  = $fName
+                sha256    = [string]$val.sha256
+                sizeBytes = [int64]$val.sizeBytes
+            })
+        }
+    }
+
+    foreach ($reqName in @(
+        "ScannerTimeCli.exe",
+        "ScannerTimeCli.dll",
+        "ScannerTimeCli.deps.json",
+        "ScannerTimeCli.runtimeconfig.json"
+    )) {
+        if (-not $runtimeNames.Contains($reqName)) {
+            throw "${FailureCode}: Missing required manifest entry '$reqName' in '$manifestPath'."
+        }
+    }
+
+    if ($null -ne $manifest.nativeSdkDependencies) {
+        if ($manifest.nativeSdkDependencies -is [System.Array]) {
+            foreach ($item in $manifest.nativeSdkDependencies) {
+                if ($null -ne $item -and -not [string]::IsNullOrWhiteSpace([string]$item.fileName)) {
+                    [void]$allEntries.Add([PSCustomObject]@{
+                        fileName  = [string]$item.fileName
+                        sha256    = [string]$item.sha256
+                        sizeBytes = [int64]$item.sizeBytes
+                    })
+                }
+            }
+        } else {
+            foreach ($prop in $manifest.nativeSdkDependencies.PSObject.Properties) {
+                $val = $prop.Value
+                [void]$allEntries.Add([PSCustomObject]@{
+                    fileName  = [string]$prop.Name
+                    sha256    = [string]$val.sha256
+                    sizeBytes = [int64]$val.sizeBytes
+                })
+            }
+        }
+    }
+
+    foreach ($entry in $allEntries) {
+        $fileName = [string]$entry.fileName
+        if ([string]::IsNullOrWhiteSpace($fileName) -or $fileName.Contains("..") -or $fileName.Contains("/") -or $fileName.Contains("\")) {
+            throw "${FailureCode}: Invalid manifest fileName '$fileName' in '$manifestPath'."
+        }
+        $artifactPath = Join-Path $scannerReaderDir $fileName
+        if (-not (Test-Path -LiteralPath $artifactPath -PathType Leaf)) {
+            throw "${FailureCode}: Missing scanner artifact '$fileName' at '$artifactPath'."
+        }
+        $item = Get-Item -LiteralPath $artifactPath -Force
+        if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "${FailureCode}: Reparse point forbidden on scanner artifact '$artifactPath'."
+        }
+        if ($item.Length -ne [int64]$entry.sizeBytes) {
+            throw "${FailureCode}: Size mismatch for '$fileName' in '$scannerReaderDir' (expected $($entry.sizeBytes), got $($item.Length))."
+        }
+        $actualHash = (Get-FileHash -LiteralPath $artifactPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        $expectedHash = ([string]$entry.sha256).ToLowerInvariant()
+        if ($actualHash -ne $expectedHash) {
+            throw "${FailureCode}: SHA-256 mismatch for '$fileName' in '$scannerReaderDir' (expected $expectedHash, got $actualHash)."
+        }
+        if ($fileName.EndsWith(".deps.json") -or $fileName.EndsWith(".runtimeconfig.json")) {
+            $rawBytes = [System.IO.File]::ReadAllBytes($artifactPath)
+            if ($rawBytes.Length -ge 3 -and $rawBytes[0] -eq 0xEF -and $rawBytes[1] -eq 0xBB -and $rawBytes[2] -eq 0xBF) {
+                throw "${FailureCode}: UTF-8 BOM forbidden in '$fileName'."
+            }
+            if ($rawBytes -contains 13) {
+                throw "${FailureCode}: CR (0x0D) byte detected in '$fileName'; canonical LF required."
+            }
+        }
+    }
+}
+
 function Assert-SamAttRequiredFilesComplete {
     param(
         [Parameter(Mandatory = $true)][string]$RootDir,
@@ -425,6 +538,8 @@ function Assert-SamAttRequiredFilesComplete {
     if ($missing.Count -gt 0) {
         throw "${FailureCode}: Missing required file(s) in '$RootDir': $($missing -join ', ')"
     }
+
+    Assert-SamAttScannerTimeCliIntegrity -RootDir $RootDir -FailureCode $FailureCode
 }
 
 function Assert-SamAttSnapshotParity {
@@ -526,6 +641,7 @@ function Invoke-SamAttRobocopyMirror {
     foreach ($name in @(".git", ".github", "Config", "Certs", "Logs", "logs", "Tools", "tests")) {
         [void]$rootExcludedNames.Add($name)
     }
+    [void]$rootExcludedNames.Add("State")
     if ($ExcludeNodeModules) {
         [void]$rootExcludedNames.Add("node_modules")
     }

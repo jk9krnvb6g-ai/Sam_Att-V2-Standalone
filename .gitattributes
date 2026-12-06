@@ -1,0 +1,21 @@
+# ============================================================================
+# Sam_Att V2 Standalone - Git Attributes Policy (SAM-DEV V1.3 FINAL EDITION)
+# HOTFIX #24.2 FINAL (HF241-R01): Preserve byte-exact integrity for generated
+# .NET 10 win-x86 runtime artifacts, native 32-bit SDK binaries, and deterministic
+# C# build sources across Windows, Linux, and git archive extractions.
+# ============================================================================
+
+/ScannerReader/ScannerTimeCli.exe -text
+/ScannerReader/ScannerTimeCli.dll -text
+/ScannerReader/ScannerTimeCli.deps.json -text
+/ScannerReader/ScannerTimeCli.runtimeconfig.json -text
+/ScannerReader/ScannerTimeCli.manifest.json -text
+/ScannerReader/ScannerSyncCli.exe -text
+/ScannerReader/ScannerSyncCli.dll -text
+/ScannerReader/ScannerSyncCli.deps.json -text
+/ScannerReader/ScannerSyncCli.runtimeconfig.json -text
+/ScannerReader/ScannerSyncCli.pdb -text
+/ScannerReader/*.exe -text
+/ScannerReader/*.dll -text
+/ScannerTimeCli/Program.cs -text
+/ScannerTimeCli/ScannerTimeCli.csproj -text

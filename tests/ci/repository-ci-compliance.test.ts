@@ -204,17 +204,22 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
     );
   });
 
-  await t.test('5. HOTFIX #24 & #24.1: ScannerTimeCli (.NET 10 win-x86) CI Build, Manifest Integrity, Runtime Smoke Test & ScannerSyncCli.exe SHA-256 Preservation Guard', () => {
+  await t.test('5. HOTFIX #24, #24.1 & #24.2: ScannerTimeCli (.NET 10 win-x86) CI Build, 32-bit x86 Runtime Verification, Byte-Exact Manifest Integrity, Real Exe Smoke Test & ScannerSyncCli.exe SHA-256 Preservation Guard', () => {
     assert.ok(
       ciYaml.includes('actions/setup-dotnet@v4') &&
-        ciYaml.includes("dotnet-version: '10.0.x'") &&
+        ciYaml.includes("dotnet-version: '10.0.404'") &&
+        ciYaml.includes('C:\\Program Files (x86)\\dotnet') &&
         ciYaml.includes('ScannerTimeCli\\ScannerTimeCli.csproj') &&
         ciYaml.includes('ScannerReader\\ScannerTimeCli.manifest.json') &&
-        ciYaml.includes('ScannerReader\\ScannerTimeCli.dll') &&
+        ciYaml.includes('ScannerReader\\ScannerTimeCli.exe') &&
+        ciYaml.includes('SCANNER_TIME_CI_BUILD_MISMATCH') &&
+        ciYaml.includes('processArchitecture') &&
+        ciYaml.includes('pointerSizeBits') &&
+        ciYaml.includes('nativeSdkLoadVerified') &&
         ciYaml.includes('SmokeTest') &&
         ciYaml.includes('40b7d07642d907328b3c02e054599f7a13a6b58a85df9e2b8fb3ea48a0181db2') &&
         ciYaml.includes('0x014C'),
-      '.github/workflows/ci.yml must build ScannerTimeCli.csproj on .NET 10 win-x86, verify ScannerTimeCli.manifest.json + ScannerTimeCli.dll + PE 0x014c, run SmokeTest (--version), and assert ScannerSyncCli.exe SHA-256 unchanged'
+      '.github/workflows/ci.yml must pin .NET 10.0.404, verify 32-bit x86 runtime in C:\\Program Files (x86)\\dotnet, verify byte-exact manifest & CI build correspondence, execute ScannerTimeCli.exe --version (x86/32-bit/nativeSdkLoadVerified), and assert ScannerSyncCli.exe SHA-256 unchanged'
     );
   });
 });

@@ -39,9 +39,48 @@ jobs:
       - name: Set up .NET 10 SDK for ScannerTimeCli (win-x86)
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: '10.0.404'
 
-      - name: Build & Verify ScannerTimeCli (.NET 10 win-x86), Artifact Manifest SHA-256, Runtime Smoke Test & ScannerSyncCli.exe SHA-256 Unchanged
+      - name: Ensure 32-bit .NET 10 x86 Runtime Installed at C:\Program Files (x86)\dotnet
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $x86DotnetDir = "C:\Program Files (x86)\dotnet"
+          $x86DotnetExe = Join-Path $x86DotnetDir "dotnet.exe"
+          $hasNet10X86 = $false
+          if (Test-Path -LiteralPath $x86DotnetExe -PathType Leaf) {
+            $runtimesOut = (& $x86DotnetExe --list-runtimes 2>&1) | Out-String
+            if ($LASTEXITCODE -eq 0 -and $runtimesOut -match 'Microsoft\.NETCore\.App\s+10\.') {
+              $hasNet10X86 = $true
+            }
+          }
+          if (-not $hasNet10X86) {
+            Write-Host "Installing 32-bit .NET 10 x86 runtime into $x86DotnetDir..." -ForegroundColor Cyan
+            New-Item -ItemType Directory -Path $x86DotnetDir -Force | Out-Null
+            $installScript = Join-Path $env:TEMP "dotnet-install-x86.ps1"
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+            Invoke-WebRequest -Uri "https://dot.net/v1/dotnet-install.ps1" -OutFile $installScript -UseBasicParsing
+            & $installScript -Channel "10.0" -Runtime "dotnet" -Architecture "x86" -InstallDir $x86DotnetDir
+            if ($LASTEXITCODE -ne 0) {
+              throw "Failed to install 32-bit .NET 10 x86 runtime via dotnet-install.ps1 (exit $LASTEXITCODE)"
+            }
+          }
+          if (-not (Test-Path -LiteralPath $x86DotnetExe -PathType Leaf)) {
+            throw "DOTNET_X86_RUNTIME_MISSING: $x86DotnetExe not found after setup."
+          }
+          $x86HostBytes = [System.IO.File]::ReadAllBytes($x86DotnetExe)
+          $x86PeOffset = [System.BitConverter]::ToInt32($x86HostBytes, 0x3C)
+          $x86Machine = [System.BitConverter]::ToUInt16($x86HostBytes, $x86PeOffset + 4)
+          if ($x86Machine -ne 0x014C) {
+            throw ("DOTNET_X86_ARCH_MISMATCH: {0} must be 32-bit x86 (0x014c), got 0x{1:X4}" -f $x86DotnetExe, $x86Machine)
+          }
+          $finalRuntimes = (& $x86DotnetExe --list-runtimes 2>&1) | Out-String
+          Write-Host "Verified 32-bit .NET x86 host ($x86DotnetExe, PE=0x014c) runtimes:`n$finalRuntimes" -ForegroundColor Green
+          if ($finalRuntimes -notmatch 'Microsoft\.NETCore\.App\s+10\.') {
+            throw "DOTNET_X86_NET10_MISSING: Microsoft.NETCore.App 10.x not listed by $x86DotnetExe"
+          }
+
+      - name: Build & Verify ScannerTimeCli (.NET 10 win-x86), Byte-Exact Manifest SHA-256, CI Build Correspondence, 32-bit x86 Exe Smoke Test & ScannerSyncCli.exe SHA-256 Unchanged
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
@@ -72,8 +111,14 @@ jobs:
             if ($actualHash -ne ([string]$entry.sha256).ToLowerInvariant()) {
               throw "SCANNER_TIME_ARTIFACT_TAMPERED: SHA-256 mismatch for $fileName (expected $($entry.sha256), got $actualHash)"
             }
+            if ($fileName.EndsWith(".deps.json") -or $fileName.EndsWith(".runtimeconfig.json")) {
+              $rawJsonBytes = [System.IO.File]::ReadAllBytes($targetFile)
+              if ($rawJsonBytes -contains 13) {
+                throw "SCANNER_TIME_ARTIFACT_CRLF_DETECTED: $fileName contains CR (0x0D) bytes on Windows checkout; .gitattributes must enforce LF!"
+              }
+            }
           }
-          Write-Host "[PASS] All ScannerReader\ScannerTimeCli.* artifacts verified against ScannerTimeCli.manifest.json." -ForegroundColor Green
+          Write-Host "[PASS] All ScannerReader\ScannerTimeCli.* artifacts verified byte-exact against ScannerTimeCli.manifest.json (zero CRLF mutation)." -ForegroundColor Green
 
           $tempDotnetDir = Join-Path $env:TEMP "sam_att_scannertimecli_ci_$(Get-Random)"
           $tempObjDir = Join-Path $tempDotnetDir "obj\"
@@ -90,7 +135,17 @@ jobs:
               if (-not (Test-Path -LiteralPath $builtFile -PathType Leaf)) {
                 throw "Missing published ScannerTimeCli artifact: $builtFile"
               }
+              $deployedFile = Join-Path $PWD ("ScannerReader\" + $artifact)
+              $builtLen = (Get-Item -LiteralPath $builtFile -Force).Length
+              $deployedLen = (Get-Item -LiteralPath $deployedFile -Force).Length
+              $builtSha = (Get-FileHash -LiteralPath $builtFile -Algorithm SHA256).Hash.ToLowerInvariant()
+              $deployedSha = (Get-FileHash -LiteralPath $deployedFile -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($builtLen -ne $deployedLen -or $builtSha -ne $deployedSha) {
+                throw "SCANNER_TIME_CI_BUILD_MISMATCH: Clean CI build of $artifact (size=$builtLen, sha256=$builtSha) does not match committed ScannerReader\$artifact (size=$deployedLen, sha256=$deployedSha)"
+              }
             }
+            Write-Host "[PASS] Clean CI deterministic build matches committed ScannerReader\ScannerTimeCli.* 100% byte-for-byte." -ForegroundColor Green
+
             foreach ($peTarget in @(
               (Join-Path $tempPubDir "ScannerTimeCli.exe"),
               (Join-Path $tempPubDir "ScannerTimeCli.dll"),
@@ -107,15 +162,24 @@ jobs:
               }
             }
 
-            $smokeOut = (& dotnet (Join-Path $PWD "ScannerReader\ScannerTimeCli.dll") --version) | Out-String
+            $env:DOTNET_ROOT_X86 = "C:\Program Files (x86)\dotnet"
+            ${env:DOTNET_ROOT(x86)} = "C:\Program Files (x86)\dotnet"
+            $scannerTimeExePath = Join-Path $PWD "ScannerReader\ScannerTimeCli.exe"
+            $smokeOut = (& $scannerTimeExePath --version) | Out-String
             if ($LASTEXITCODE -ne 0) {
-              throw "ScannerTimeCli runtime smoke test (--version) failed with exit code $LASTEXITCODE"
+              throw "ScannerTimeCli.exe 32-bit Windows runtime smoke test (--version) failed with exit code $LASTEXITCODE"
             }
             $smokeObj = $smokeOut.Trim() | ConvertFrom-Json
             if ($smokeObj.ok -ne $true -or $smokeObj.mode -ne "SmokeTest") {
-              throw "ScannerTimeCli runtime smoke test returned unexpected JSON: $smokeOut"
+              throw "ScannerTimeCli.exe runtime smoke test returned unexpected JSON: $smokeOut"
             }
-            Write-Host "[PASS] ScannerTimeCli.csproj (.NET 10 win-x86) built cleanly, PE 0x014c verified, and Runtime Smoke Test (--version) succeeded." -ForegroundColor Green
+            if ($smokeObj.processArchitecture -ne "x86" -or [int]$smokeObj.pointerSizeBits -ne 32) {
+              throw "ScannerTimeCli.exe did not execute as 32-bit x86 process (processArchitecture=$($smokeObj.processArchitecture), pointerSizeBits=$($smokeObj.pointerSizeBits)): $smokeOut"
+            }
+            if ($smokeObj.sdkDependenciesVerified -ne $true -or $smokeObj.nativeSdkLoadVerified -ne $true) {
+              throw "ScannerTimeCli.exe failed 32-bit native SDK DLL load verification: $smokeOut"
+            }
+            Write-Host "[PASS] ScannerTimeCli.exe executed natively on Windows 32-bit .NET 10 x86 runtime (processArchitecture=x86, pointerSizeBits=32, nativeSdkLoadVerified=true)." -ForegroundColor Green
           } finally {
             if (Test-Path -LiteralPath $tempDotnetDir) {
               Remove-Item -LiteralPath $tempDotnetDir -Recurse -Force -ErrorAction SilentlyContinue

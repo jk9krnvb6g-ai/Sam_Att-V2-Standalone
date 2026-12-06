@@ -65,6 +65,7 @@ import { verifyActorReauthentication } from '../auth/reauth.ts';
 import {
   ScannerTimeError,
   acquireScannerDeviceLock,
+  registerScannerLockChildProcess,
   releaseScannerDeviceLock,
   hasAnyActiveScannerTimeOperation,
   assertNoClientConnectionOverride,
@@ -596,6 +597,9 @@ export async function executeScannerReaderSync(options: {
         timeoutMs: cfg.scanner.timeoutMs,
         maxBufferBytes: cfg.scanner.maxBufferBytes,
         mysqlConnectionString: cfg.scanner.mysqlConnectionString,
+        onChildSpawned: (childPid) => {
+          registerScannerLockChildProcess(deviceLockKey, childPid);
+        },
       });
 
       stdoutText = execResult.stdout;

@@ -84,48 +84,49 @@ $$\text{Time Difference (offsetSeconds)} = \text{Scanner Time} - \text{Server Ti
 
 ---
 
-## 5. การคุ้มครองข้อมูลสแกนต้นฉบับ (`raw_scans`) และความสมบูรณ์ของไฟล์ Runtime (`ScannerTimeCli.manifest.json`)
+## 5. การคุ้มครองข้อมูลสแกนต้นฉบับ (`raw_scans`) และความสมบูรณ์ของไฟล์ Runtime แบบ Byte-Exact (`ScannerTimeCli.manifest.json` — HOTFIX #24.2)
 
-- การตรวจสอบและปรับเวลาเครื่องสแกน**ไม่แก้ไขและไม่ลบ**ข้อมูลในตาราง `raw_scans`, `raw_scan_mappings`, `personnel`, `attendance`, `shift_assignments` หรือ `monthly_closings`
-- โฟลเดอร์ `ScannerReader/` บรรจุชุดไฟล์ `.NET 10.0 (win-x86)` ครบถ้วน ได้แก่ `ScannerTimeCli.exe`, `ScannerTimeCli.dll`, `ScannerTimeCli.deps.json`, `ScannerTimeCli.runtimeconfig.json` และ `ScannerTimeCli.manifest.json` ซึ่งระบบจะตรวจสอบขนาดไฟล์, ค่า `SHA-256`, สถาปัตยกรรม PE `0x014c` และ Source Provenance ก่อนรันทุกครั้ง (`SCANNER_TIME_RUNTIME_INCOMPLETE` / `SCANNER_TIME_ARTIFACT_TAMPERED`)
+- การตรวจสอบและปรับเวลาเครื่องสแกน**ไม่แก้ไขและไม่ลบ**ข้อมูลในตาราง `raw_scans`, `raw_scan_mappings`, `personnel`, `attendance`, `shift_assignments` หรือ `monthly_closings` และไม่มีการแก้ไขไฟล์ Migration `001..007`
+- โฟลเดอร์ `ScannerReader/` บรรจุชุดไฟล์ `.NET 10.0 (win-x86)` ครบถ้วน ได้แก่ `ScannerTimeCli.exe`, `ScannerTimeCli.dll`, `ScannerTimeCli.deps.json` (`469 bytes`, UTF-8 No BOM + LF), `ScannerTimeCli.runtimeconfig.json` (`330 bytes`, UTF-8 No BOM + LF) และ `ScannerTimeCli.manifest.json` พร้อมควบคุมด้วย `.gitattributes` (`-text`) เพื่อป้องกันไม่ให้ Git แปลง `LF` เป็น `CRLF`
+- ระบบตรวจสอบ Raw Byte Size, Raw Byte `SHA-256`, ตรวจห้าม UTF-8 BOM / CRLF (`0x0D`) ในไฟล์ JSON, ตรวจห้าม Duplicate JSON Keys ใน Manifest, ตรวจสถาปัตยกรรม PE `0x014c` และตรวจ Source Provenance (`baseCommitSha`, `sourceTreeDigestSha256`) แบบ Fail-Closed ก่อนรันทุกครั้ง (`SCANNER_TIME_RUNTIME_INCOMPLETE`, `SCANNER_TIME_MANIFEST_INVALID`, `SCANNER_TIME_ARTIFACT_TAMPERED`, `SCANNER_TIME_PROVENANCE_MISMATCH`)
 
 ---
 
-## 6. การใช้งาน `ScannerTimeCli.exe` แบบ Command Line และมาตรการป้องกัน Direct CLI Bypass
+## 6. Trusted Canonical Lock Directory, Atomic Cross-Process Locking และ Single-Use Cryptographic Ticket (`HOTFIX #24.2`)
 
-- **โหมดตรวจสอบและวินิจฉัย (`--version`, `--help`, `GetTime`)**: ผู้ดูแลระบบสามารถรันผ่าน Command Line เพื่อตรวจสอบความพร้อมของ Runtime หรืออ่านเวลาเครื่องสแกนแบบ Read-Only ได้ (โดยระบบจะตรวจสอบ Cross-Process Lock ใน `.locks/` ไม่ให้ชนกับ `ScannerSyncCli.exe`)
-- **การป้องกันการสั่ง `SyncTime` โดยตรงผ่าน CLI (`DIRECT_CLI_SYNCTIME_FORBIDDEN`)**: เพื่อป้องกันการข้ามการตรวจสิทธิ์ `ADMIN`, การตรวจความน่าเชื่อถือของเวลา Server (`w32time`), การยืนยันปรับเวลาย้อนหลัง และการบันทึก `audit_logs` โปรแกรม `ScannerTimeCli.exe` จะ**ไม่อนุญาตให้รัน `--mode SyncTime` โดยตรงจาก Command Line** หากไม่มี Single-Use Authorization Ticket ที่ออกโดย Backend ภายในระยะเวลา 30 วินาที
+- **Trusted Canonical Lock Directory (`<InstanceRoot>\State\scanner_locks`)**: ทั้ง Backend และ `ScannerTimeCli.exe` คำนวณพาธโฟลเดอร์ล็อกจากตำแหน่งติดตั้งจริงไปที่ `<InstanceRoot>\State\scanner_locks` (เช่น `D:\WebApps\Sam_Att\State\scanner_locks`) เท่านั้น และปฏิเสธการส่ง `--lock-dir` (`UNAUTHORIZED_LOCK_DIR_OVERRIDE`), การตั้ง `SAM_ATT_SCANNER_LOCK_DIR` นอกเหนือจากพาธมาตรฐาน (`UNAUTHORIZED_ENV_LOCK_DIR_OVERRIDE`), การใช้ `..` หรือ Symbolic Link / Junction (`LOCK_DIR_PATH_TRAVERSAL_OR_REPARSE_FORBIDDEN`)
+- **Atomic Cross-Process Lock Protocol**: ใช้ Coordinator Gate (`scanner-coordinator-gate.lock`) ร่วมกับการสร้างไฟล์ล็อกแบบ Exclusive (`'wx'` / `FileMode.CreateNew`) ทั้งระดับ `scanner-device-ALL.lock`, `scanner-device-<machineNo>.lock` และระดับ Physical IP (`scanner-device-ip-<ipKey>.lock`) พร้อมบันทึกทั้ง `pid` (โปรเซสแม่) และ `childPid` (โปรเซสลูก เช่น `ScannerSyncCli.exe` หรือ `ScannerTimeCli.exe`) และเวลาเริ่มโปรเซส เพื่อป้องกันการขโมยล็อกขณะโปรเซสลูกยังทำงานอยู่ และปฏิเสธแบบ Fail-Closed หากไฟล์ล็อกเสียหาย (`SCANNER_LOCK_CORRUPTED_FAIL_CLOSED` / `SCANNER_DEVICE_LOCK_CORRUPTED`)
+- **Atomic Single-Use Cryptographic SyncTime Ticket (`DIRECT_CLI_SYNCTIME_FORBIDDEN`)**: การสั่ง `--mode SyncTime` ต้องมีตั๋วอนุญาตที่ลงนามด้วย `HMAC-SHA256` (`SAM_ATT_SYNCTIME_HMAC_KEY`) + One-Time Token (`SAM_ATT_SYNCTIME_AUTH_TOKEN`), ผูกกับ `lockId` + `lockOwnershipTokenSha256` และขอบเขตการยืนยันปรับเวลาย้อนหลัง โดย `ScannerTimeCli.exe` จะเคลมตั๋วแบบ Atomic (`File.Move(..., overwrite: false)`) และลบทันทีเมื่อปิดไฟล์ (`FileOptions.DeleteOnClose`)
 
 ```powershell
-# 1. ทดสอบความพร้อมของ .NET 10 win-x86 Runtime (Runtime Smoke Test — ไม่ต้องต่อเครื่องสแกนจริง)
+# 1. ทดสอบความพร้อมของ 32-bit .NET 10 win-x86 Runtime (Runtime Smoke Test — ตรวจสอบ processArchitecture="x86", pointerSizeBits=32 และ NativeLibrary.TryLoad บน FK623Attend.dll)
 D:\WebApps\Sam_Att\App\ScannerReader\ScannerTimeCli.exe --version
 
-# 2. ตรวจสอบเวลาเครื่องสแกนแบบ Read-Only (GetTime)
+# 2. ตรวจสอบเวลาเครื่องสแกนแบบ Read-Only (GetTime — จองล็อกแบบ Atomic ใน D:\WebApps\Sam_Att\State\scanner_locks)
 D:\WebApps\Sam_Att\App\ScannerReader\ScannerTimeCli.exe --mode GetTime --machine-no 1 --ip 10.2.0.51 --port 5005 --timeout-ms 5000 --tolerance-sec 5
 ```
 
 ### Exit Codes ของ `ScannerTimeCli.exe`
 | Exit Code | Error Code | ความหมาย |
 | :---: | :--- | :--- |
-| `0` | *(สำเร็จ)* | ดำเนินการสำเร็จ (`RuntimeSmokeTest`, `GetTime` หรือ `SyncTime` ที่ผ่าน Read-back Verification) |
+| `0` | *(สำเร็จ)* | ดำเนินการสำเร็จ (`SmokeTest`, `GetTime` หรือ `SyncTime` ที่ผ่าน Read-back Verification) |
 | `2` | `INVALID_ARGUMENTS` / `CLI_PASSWORD_ARGUMENT_FORBIDDEN` | พารามิเตอร์ไม่ถูกต้อง หรือมีการส่งรหัสผ่าน/Secret ทาง CLI |
 | `3` | `DEVICE_UNREACHABLE` | เชื่อมต่อเครื่องสแกนผ่านเครือข่ายไม่สำเร็จ (`FK_ConnectNet <= 0`) |
 | `4` | `SDK_READ_TIME_FAILED` | อ่านเวลาจากเครื่องสแกนไม่สำเร็จ |
 | `5` | `SDK_SET_TIME_FAILED` | สั่งตั้งเวลาเครื่องสแกนไม่สำเร็จ |
 | `6` | `VERIFICATION_FAILED` | ตั้งเวลาแล้วแต่อ่านค่ากลับมายืนยันไม่ผ่านเกณฑ์ `±tolerance` วินาที |
-| `7` | `SDK_DLL_MISSING_OR_INVALID` | ไม่พบ `FK623Attend.dll` หรือสถาปัตยกรรมไม่ใช่ 32-bit x86 |
+| `7` | `SDK_DLL_MISSING_OR_INVALID` / `NATIVE_SDK_LOAD_FAILED` | ไม่พบ `FK623Attend.dll` หรือโหลด Native 32-bit DLL ไม่สำเร็จ |
 | `8` | `UNHANDLED_EXCEPTION` | ข้อผิดพลาดอื่นๆ ที่ไม่คาดคิด |
-| `9` | `BACKWARD_TIME_ADJUSTMENT_CONFIRMATION_REQUIRED` | เวลาเครื่องสแกนเดินเร็วกว่า Server แต่ไม่ได้รับยืนยันการปรับเวลาย้อนหลัง |
-| `10` | `BACKWARD_CONFIRMATION_SCOPE_MISMATCH` | ค่าความต่างเวลาจริงบนเครื่องสแกนเปลี่ยนไปเกินขอบเขตที่ยืนยันไว้ |
-| `11` | `DIRECT_CLI_SYNCTIME_FORBIDDEN` | ปฏิเสธการสั่ง `SyncTime` โดยตรงจาก CLI โดยไม่ผ่าน Single-Use Ticket ของ Backend |
-| `12` | `SCANNER_DEVICE_BUSY` | เครื่องสแกนกำลังถูกใช้งานโดยโปรเซสอื่น (เช่น `ScannerSyncCli.exe`) |
+| `9` | `BACKWARD_TIME_ADJUSTMENT_CONFIRMATION_REQUIRED` / `BACKWARD_CONFIRMATION_SCOPE_MISMATCH` | เวลาเครื่องสแกนเดินเร็วกว่า Server แต่ไม่ได้รับยืนยัน หรือค่าความต่างเปลี่ยนเกินขอบเขตที่ยืนยันไว้ |
+| `10` | `SCANNER_DEVICE_BUSY` / `SCANNER_DEVICE_LOCK_CORRUPTED` | เครื่องสแกนกำลังถูกใช้งานโดยโปรเซสอื่น หรือไฟล์ล็อกเสียหาย (Fail-Closed) |
+| `11` | `DIRECT_CLI_SYNCTIME_FORBIDDEN` / `UNAUTHORIZED_LOCK_DIR_OVERRIDE` | ปฏิเสธการสั่ง `SyncTime` โดยตรงจาก CLI หรือปฏิเสธการเปลี่ยน Lock Directory นอกเหนือจากพาธมาตรฐาน |
 
 ---
 
 ## 7. การแยกสถานะการตรวจรับ (Automated CI Acceptance vs Physical Hardware Acceptance)
 
-- **Automated CI Acceptance (ผ่านการตรวจสอบอัตโนมัติใน CI / Sandbox)**:
-  - ตรวจสอบการคอมไพล์ `.NET 10 win-x86` (`PE 0x014c`), ความครบถ้วนของ `ScannerTimeCli.exe` + `ScannerTimeCli.dll` + `ScannerTimeCli.manifest.json`, การรัน Runtime Smoke Test (`--version` / `--help`), การจำลอง Process Lifecycle / Timeout / Force Kill Escalation / Shared Device Lock, การตรวจสอบ `w32tm` Stratum & Sync Age, การป้องกัน Backward Adjustment Race Condition และการป้องกัน Direct CLI `SyncTime` (`HF24-01..42` และ `HF241-01..16`)
-- **Physical Hardware Acceptance (การตรวจรับกับเครื่องสแกนจริงบนเครือข่ายโรงพยาบาล `10.2.0.51..53`)**:
-  - ต้องดำเนินการทดสอบเชื่อมต่อจริง (`FK_ConnectNet`, `FK_GetDeviceTime`, `FK_SetDeviceTime`) บนเครื่องแม่ข่าย Windows Server 2025 Standard ที่เชื่อมต่อเครือข่าย LAN เดียวกับเครื่องสแกนลายนิ้วมือจริงก่อนเปิดใช้งานปรับเวลาในสภาพแวดล้อม Production
+- **Automated CI Acceptance (ผ่านการตรวจสอบอัตโนมัติใน CI / Sandbox — `HF24-01..42`, `HF241-01..16`, `HF242-01..34`)**:
+  - ตรวจสอบ Byte-Exact Artifact Integrity (`ScannerTimeCli.deps.json` `469 bytes`, `ScannerTimeCli.runtimeconfig.json` `330 bytes`, `.gitattributes -text`), การรัน 32-bit `.NET 10 win-x86` Runtime Smoke Test (`processArchitecture="x86"`, `pointerSizeBits=32`, `nativeSdkLoadVerified=true`), การตรวจสอบ Trusted Canonical Lock Directory (`<InstanceRoot>\State\scanner_locks`), Atomic Cross-Process Locking (`'wx'` / `FileMode.CreateNew` + Physical IP Lock + Child PID Ownership), Atomic Single-Use `HMAC-SHA256` Ticket และ 100% CI Build Correspondence
+- **Physical Hardware Acceptance (`NOT VERIFIED` — รอการตรวจรับกับเครื่องสแกนจริงบนเครือข่ายโรงพยาบาล `10.2.0.51..53`)**:
+  - ต้องดำเนินการทดสอบเชื่อมต่อจริง (`FK_ConnectNet`, `FK_GetDeviceTime`, `FK_SetDeviceTime`) บนเครื่องแม่ข่าย Windows Server 2025 Standard ที่เชื่อมต่อเครือข่าย LAN เดียวกับเครื่องสแกนลายนิ้วมือจริงก่อนเปิดใช้งานปรับเวลาในสภาพแวดล้อม Production (`PRODUCTION ACCEPTANCE: PENDING`)
 

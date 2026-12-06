@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "releaseVersion": "v2.1.17-hf24.1",
-  "hotfixId": "HOTFIX #24.1 FINAL",
+  "releaseVersion": "v2.1.18-hf24.2",
+  "hotfixId": "HOTFIX #24.2 FINAL",
   "standard": "SAM-DEV V1.3 FINAL EDITION",
   "targetFramework": "net10.0",
   "runtimeIdentifier": "win-x86",
@@ -10,26 +10,34 @@
   "peMachineType": "0x014c",
   "buildProvenance": {
     "builder": "dotnet-sdk-10.0.404",
+    "dotnetSdkVersion": "10.0.404",
     "configuration": "Release",
     "deterministic": true,
+    "continuousIntegrationBuild": true,
+    "pathMap": "/ScannerTimeCli",
     "debugType": "none",
-    "sourceProgramCsNormalizedSha256": "ea2c74807d148d73f867688a0d06c53d4e73f15121bea0135f8c6d095cdca266",
-    "sourceCsprojNormalizedSha256": "6e17556ee9052fb108d322507156db847bfcf5efa0b20e74a8e7886f1974de8d"
+    "lineEndings": "LF",
+    "baseCommitSha": "aa301b784bf400768d84089b57c841699a5e614a",
+    "sourceTreeDigestSha256": "98a37476de2fcf172561fb8d888bc67166f5c4716036ad062331d6e3d839cc28",
+    "sourceProgramCsSha256": "ba0ac5eacef08c1cff0a2e907a07af39c53b141e545d5a86f30df07e20bb2a8f",
+    "sourceCsprojSha256": "a8fd1824dfe36f4ff1249b71f0d16e76c41036c6a8f679d18346fb05c5681e21",
+    "sourceProgramCsNormalizedSha256": "ba0ac5eacef08c1cff0a2e907a07af39c53b141e545d5a86f30df07e20bb2a8f",
+    "sourceCsprojNormalizedSha256": "a8fd1824dfe36f4ff1249b71f0d16e76c41036c6a8f679d18346fb05c5681e21"
   },
   "scannerSyncCliPreservedSha256": "40b7d07642d907328b3c02e054599f7a13a6b58a85df9e2b8fb3ea48a0181db2",
   "runtimeArtifacts": {
     "ScannerTimeCli.exe": {
-      "sha256": "99c2671205756fa5aade10dfdd0e123355f8e39b720c3d311ca70de2f2d254ad",
+      "sha256": "14bb0a32b6eed162fc76ae16164d45c49f5a1a37871fdab47bbb9ba43d8635c4",
       "sizeBytes": 132096,
       "peMachineType": "0x014c"
     },
     "ScannerTimeCli.dll": {
-      "sha256": "dcf82961ad0580654019ffa2ff28485fe46ea33d994baf321181993b9d6062db",
-      "sizeBytes": 40960,
+      "sha256": "3301805d2e0ec3cf99e6736a2d16c2a591ca293409b917e1b2c59f73731a5473",
+      "sizeBytes": 63488,
       "peMachineType": "0x014c"
     },
     "ScannerTimeCli.deps.json": {
-      "sha256": "a88df217727904273fe28c8e7a22ae68cda3865676e5929a7ade75a679b37d6d",
+      "sha256": "55b61216a88ebfc93ccbfd699a223a6fde49cebbb7d905329ce55edfe644b034",
       "sizeBytes": 469,
       "peMachineType": null
     },

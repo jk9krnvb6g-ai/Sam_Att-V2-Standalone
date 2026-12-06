@@ -108,7 +108,10 @@ export interface ScannerTimeCliJsonOutput {
   version?: string;
   runtimeFramework?: string | null;
   targetArchitecture?: string;
+  processArchitecture?: string | null;
+  pointerSizeBits?: number | null;
   sdkDependenciesVerified?: boolean | null;
+  nativeSdkLoadVerified?: boolean | null;
   machineNo: number;
   ip: string;
   port: number;
@@ -179,40 +182,308 @@ export interface BackwardAdjustmentImpactReport {
 }
 
 // ============================================================================
-// 1. Device-Level Concurrency Lock Manager (In-Memory + Cross-Process File Lock)
+// 1. Device-Level Concurrency Lock Manager (Canonical Lock Dir + Atomic File Lock)
 // ============================================================================
 
 export interface ActiveDeviceLockEntry {
+  lockId: string;
   key: number | 'ALL';
+  ipAddress?: string | null;
   operation: ScannerTimeOperationType;
   actorUsername: string;
   startedAtMs: number;
   requestId: string;
   pid: number;
+  ownerStartTimeEpochMs: number;
+  ownerLinuxStartTicks: number;
+  childPid?: number | null;
+  childStartTimeEpochMs?: number | null;
+  childLinuxStartTicks?: number | null;
+  lockOwnershipToken: string;
+  lockOwnershipTokenSha256: string;
   blockedUnconfirmedProcess?: boolean;
   blockedReason?: string;
 }
 
+export interface ProcessIdentityObservation {
+  alive: boolean;
+  startTimeEpochMs: number;
+  linuxStartTicks: number;
+}
+
 const activeDeviceLocks = new Map<number | 'ALL', ActiveDeviceLockEntry>();
 let customCrossProcessLockDirForTests: string | null = null;
+let customProcessIdentityInspectorForTests:
+  | ((pid: number) => ProcessIdentityObservation | null)
+  | null = null;
 
 export function setScannerCrossProcessLockDirForTests(dirPath: string | null): void {
   customCrossProcessLockDirForTests = dirPath;
 }
 
+export function setProcessIdentityInspectorForTests(
+  inspector: ((pid: number) => ProcessIdentityObservation | null) | null
+): void {
+  customProcessIdentityInspectorForTests = inspector;
+}
+
+export function readLinuxProcessStartTicks(pid: number): number {
+  if (!Number.isInteger(pid) || pid <= 0) return 0;
+  try {
+    const statPath = `/proc/${pid}/stat`;
+    if (!fs.existsSync(statPath)) return 0;
+    const raw = fs.readFileSync(statPath, 'utf8');
+    const closeParenIdx = raw.lastIndexOf(')');
+    if (closeParenIdx < 0) return 0;
+    const afterComm = raw
+      .slice(closeParenIdx + 1)
+      .trim()
+      .split(/\s+/);
+    // In /proc/[pid]/stat, field 22 (starttime) is at 0-based index 19 after ') '
+    if (afterComm.length >= 20) {
+      const ticks = Number(afterComm[19]);
+      if (Number.isFinite(ticks) && ticks > 0) {
+        return Math.trunc(ticks);
+      }
+    }
+  } catch {
+    // non-Linux or unreadable /proc
+  }
+  return 0;
+}
+
+const CURRENT_PROCESS_START_TIME_EPOCH_MS = Math.max(
+  1,
+  Math.round(Date.now() - process.uptime() * 1000)
+);
+const CURRENT_PROCESS_LINUX_START_TICKS = readLinuxProcessStartTicks(process.pid);
+
+export function getCurrentProcessIdentity(): {
+  pid: number;
+  startTimeEpochMs: number;
+  linuxStartTicks: number;
+} {
+  return {
+    pid: process.pid,
+    startTimeEpochMs: CURRENT_PROCESS_START_TIME_EPOCH_MS,
+    linuxStartTicks: CURRENT_PROCESS_LINUX_START_TICKS,
+  };
+}
+
+export function isProcessIdentityAlive(
+  pid: number | null | undefined,
+  expectedStartTimeEpochMs?: number | null,
+  expectedLinuxStartTicks?: number | string | null
+): boolean {
+  if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) {
+    return false;
+  }
+
+  const parsedLinuxTicks =
+    typeof expectedLinuxStartTicks === 'string' && expectedLinuxStartTicks.trim()
+      ? Number(expectedLinuxStartTicks.trim())
+      : typeof expectedLinuxStartTicks === 'number'
+        ? expectedLinuxStartTicks
+        : 0;
+  const numericLinuxTicks =
+    Number.isFinite(parsedLinuxTicks) && parsedLinuxTicks > 0 ? parsedLinuxTicks : 0;
+
+  if (customProcessIdentityInspectorForTests) {
+    const mocked = customProcessIdentityInspectorForTests(pid);
+    if (mocked !== null) {
+      if (!mocked.alive) return false;
+      if (
+        numericLinuxTicks > 0 &&
+        mocked.linuxStartTicks > 0 &&
+        mocked.linuxStartTicks !== numericLinuxTicks
+      ) {
+        return false;
+      }
+      if (
+        typeof expectedStartTimeEpochMs === 'number' &&
+        expectedStartTimeEpochMs > 0 &&
+        mocked.startTimeEpochMs > 0 &&
+        Math.abs(mocked.startTimeEpochMs - expectedStartTimeEpochMs) > 2500
+      ) {
+        return false;
+      }
+      return true;
+    }
+  }
+
+  if (pid === process.pid) {
+    if (
+      numericLinuxTicks > 0 &&
+      CURRENT_PROCESS_LINUX_START_TICKS > 0 &&
+      CURRENT_PROCESS_LINUX_START_TICKS !== numericLinuxTicks
+    ) {
+      return false;
+    }
+    if (
+      typeof expectedStartTimeEpochMs === 'number' &&
+      expectedStartTimeEpochMs > 0 &&
+      Math.abs(CURRENT_PROCESS_START_TIME_EPOCH_MS - expectedStartTimeEpochMs) > 2500
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  try {
+    process.kill(pid, 0);
+  } catch (err: unknown) {
+    const code = String((err as { code?: string })?.code || '');
+    if (code !== 'EPERM') {
+      return false;
+    }
+  }
+
+  if (numericLinuxTicks > 0) {
+    const actualTicks = readLinuxProcessStartTicks(pid);
+    if (actualTicks > 0 && actualTicks !== numericLinuxTicks) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+function assertPathHasNoTraversalOrSymlink(rawPath: string): void {
+  const normalizedRaw = String(rawPath || '').trim();
+  if (!normalizedRaw) return;
+  if (/(^|[\\/])\.\.([\\/]|$)/.test(normalizedRaw)) {
+    throw new ScannerTimeError(
+      'LOCK_DIR_PATH_TRAVERSAL_OR_REPARSE_FORBIDDEN',
+      'LOCK_DIR_PATH_TRAVERSAL_OR_REPARSE_FORBIDDEN: ไม่อนุญาตให้ใช้ Path Traversal (..) หรือ Symbolic Link / Junction ในพาธของโฟลเดอร์ล็อก',
+      403,
+      { forbiddenPath: normalizedRaw }
+    );
+  }
+
+  const resolved = path.resolve(normalizedRaw);
+  let cursor = resolved;
+  const visited = new Set<string>();
+  while (cursor && !visited.has(cursor)) {
+    visited.add(cursor);
+    try {
+      if (fs.existsSync(cursor)) {
+        const lstat = fs.lstatSync(cursor);
+        if (lstat.isSymbolicLink()) {
+          throw new ScannerTimeError(
+            'LOCK_DIR_PATH_TRAVERSAL_OR_REPARSE_FORBIDDEN',
+            'LOCK_DIR_PATH_TRAVERSAL_OR_REPARSE_FORBIDDEN: ตรวจพบ Symbolic Link / Junction ในพาธของโฟลเดอร์ล็อกซึ่งไม่อนุญาตตามมาตรฐานความปลอดภัย',
+            403,
+            { symlinkSegment: cursor }
+          );
+        }
+      }
+    } catch (err) {
+      if (err instanceof ScannerTimeError) throw err;
+    }
+    const parent = path.dirname(cursor);
+    if (parent === cursor) break;
+    cursor = parent;
+  }
+}
+
+export function computeTrustedCanonicalScannerLockDir(exePath?: string): string {
+  const resolvedExe = path.resolve(exePath || loadConfig().scanner.timeCliExePath);
+  const scannerReaderDir = path.dirname(resolvedExe);
+  const parentDir = path.dirname(scannerReaderDir);
+  const parentBase = path.basename(parentDir).toLowerCase();
+  const instanceRoot = parentBase === 'app' ? path.dirname(parentDir) : parentDir;
+  return path.join(instanceRoot, 'State', 'scanner_locks');
+}
+
+export function validateAndResolveCanonicalScannerLockDir(options?: {
+  exePath?: string;
+  cliLockDirArg?: string | null;
+  requestedLockDir?: string | null;
+  envLockDir?: string | null;
+  allowTestOverride?: boolean;
+}): string {
+  const canonicalDir = computeTrustedCanonicalScannerLockDir(options?.exePath);
+  const allowTest =
+    options?.allowTestOverride !== undefined
+      ? options.allowTestOverride
+      : Boolean(customCrossProcessLockDirForTests) ||
+        process.env.SAM_ATT_ALLOW_TEST_LOCK_DIR === 'true';
+
+  const cliArgValue =
+    options?.cliLockDirArg !== undefined ? options.cliLockDirArg : options?.requestedLockDir;
+  if (cliArgValue !== undefined && cliArgValue !== null) {
+    const rawCli = String(cliArgValue).trim();
+    if (rawCli) {
+      assertPathHasNoTraversalOrSymlink(rawCli);
+      const fullCli = path.resolve(rawCli);
+      const isCanonical =
+        os.platform() === 'win32'
+          ? fullCli.toLowerCase() === canonicalDir.toLowerCase()
+          : fullCli === canonicalDir;
+      const isAllowedTestDir =
+        allowTest &&
+        customCrossProcessLockDirForTests &&
+        path.resolve(customCrossProcessLockDirForTests) === fullCli;
+      if (!isCanonical && !isAllowedTestDir) {
+        throw new ScannerTimeError(
+          'UNAUTHORIZED_LOCK_DIR_OVERRIDE',
+          'UNAUTHORIZED_LOCK_DIR_OVERRIDE: ไม่อนุญาตให้เปลี่ยนโฟลเดอร์ล็อกผ่าน --lock-dir นอกเหนือจาก Canonical Lock Directory ของระบบ',
+          403,
+          { requestedLockDir: rawCli, canonicalLockDir: canonicalDir }
+        );
+      }
+    }
+  }
+
+  if (options?.envLockDir !== undefined && options?.envLockDir !== null) {
+    const rawEnv = String(options.envLockDir).trim();
+    if (rawEnv) {
+      assertPathHasNoTraversalOrSymlink(rawEnv);
+      const fullEnv = path.resolve(rawEnv);
+      const isCanonical =
+        os.platform() === 'win32'
+          ? fullEnv.toLowerCase() === canonicalDir.toLowerCase()
+          : fullEnv === canonicalDir;
+      const isAllowedTestDir =
+        allowTest &&
+        customCrossProcessLockDirForTests &&
+        path.resolve(customCrossProcessLockDirForTests) === fullEnv;
+      if (!isCanonical && !isAllowedTestDir) {
+        throw new ScannerTimeError(
+          'UNAUTHORIZED_ENV_LOCK_DIR_OVERRIDE',
+          'UNAUTHORIZED_ENV_LOCK_DIR_OVERRIDE: ไม่อนุญาตให้เปลี่ยนโฟลเดอร์ล็อกผ่านตัวแปรสภาพแวดล้อม SAM_ATT_SCANNER_LOCK_DIR นอกเหนือจาก Canonical Lock Directory',
+          403,
+          { requestedEnvLockDir: rawEnv, canonicalLockDir: canonicalDir }
+        );
+      }
+    }
+  }
+
+  if (allowTest && customCrossProcessLockDirForTests) {
+    assertPathHasNoTraversalOrSymlink(customCrossProcessLockDirForTests);
+    return path.resolve(customCrossProcessLockDirForTests);
+  }
+
+  assertPathHasNoTraversalOrSymlink(canonicalDir);
+  return canonicalDir;
+}
+
 export function resolveScannerCrossProcessLockDir(exePath?: string): string {
   if (customCrossProcessLockDirForTests) {
-    return customCrossProcessLockDirForTests;
+    assertPathHasNoTraversalOrSymlink(customCrossProcessLockDirForTests);
+    return path.resolve(customCrossProcessLockDirForTests);
   }
-  const envDir = process.env.SAM_ATT_SCANNER_LOCK_DIR?.trim();
-  if (envDir) {
-    return path.resolve(envDir);
-  }
-  if (process.env.NODE_ENV === 'test' || process.env.SAM_ATT_TEST_ISOLATION === 'true') {
-    return path.join(os.tmpdir(), `sam_att_scanner_locks_${process.pid}`);
-  }
-  const resolvedExe = exePath || loadConfig().scanner.timeCliExePath;
-  return path.join(path.dirname(resolvedExe), '.locks');
+  return validateAndResolveCanonicalScannerLockDir({
+    exePath,
+    envLockDir: process.env.SAM_ATT_SCANNER_LOCK_DIR || null,
+    allowTestOverride: process.env.SAM_ATT_ALLOW_TEST_LOCK_DIR === 'true',
+  });
+}
+
+export function sanitizeIpForLockFileName(ipAddress: string): string {
+  return String(ipAddress || '')
+    .trim()
+    .replace(/[^A-Za-z0-9_-]/g, '_');
 }
 
 function getCrossProcessLockFilePath(machineNo: number | 'ALL', lockDir?: string): string {
@@ -220,149 +491,516 @@ function getCrossProcessLockFilePath(machineNo: number | 'ALL', lockDir?: string
   return path.join(dir, `scanner-device-${String(machineNo)}.lock`);
 }
 
-function writeCrossProcessLockFile(entry: ActiveDeviceLockEntry): void {
+function getCrossProcessIpLockFilePath(ipAddress: string, lockDir?: string): string {
+  const dir = lockDir || resolveScannerCrossProcessLockDir();
+  return path.join(dir, `scanner-device-ip-${sanitizeIpForLockFileName(ipAddress)}.lock`);
+}
+
+function getCoordinatorGateFilePath(lockDir?: string): string {
+  const dir = lockDir || resolveScannerCrossProcessLockDir();
+  return path.join(dir, 'scanner-coordinator-gate.lock');
+}
+
+function serializeLockPayload(entry: ActiveDeviceLockEntry, lockKeyOverride?: string): string {
+  return JSON.stringify({
+    schemaVersion: 2,
+    lockId: entry.lockId,
+    key: lockKeyOverride || String(entry.key),
+    machineNo: typeof entry.key === 'number' ? entry.key : 0,
+    ipAddress: entry.ipAddress || null,
+    operation: entry.operation,
+    actorUsername: entry.actorUsername,
+    pid: entry.pid,
+    ownerStartTimeEpochMs: entry.ownerStartTimeEpochMs,
+    ownerLinuxStartTicks:
+      entry.ownerLinuxStartTicks !== undefined &&
+      entry.ownerLinuxStartTicks !== null &&
+      entry.ownerLinuxStartTicks > 0
+        ? String(entry.ownerLinuxStartTicks)
+        : null,
+    childPid: entry.childPid ?? null,
+    childStartTimeEpochMs: entry.childStartTimeEpochMs ?? null,
+    childLinuxStartTicks:
+      entry.childLinuxStartTicks !== undefined &&
+      entry.childLinuxStartTicks !== null &&
+      entry.childLinuxStartTicks > 0
+        ? String(entry.childLinuxStartTicks)
+        : null,
+    lockOwnershipTokenSha256: entry.lockOwnershipTokenSha256,
+    requestId: entry.requestId,
+    startedAtMs: entry.startedAtMs,
+    blockedUnconfirmedProcess: Boolean(entry.blockedUnconfirmedProcess),
+    blockedReason: entry.blockedReason || null,
+  });
+}
+
+function createLockFileExclusively(filePath: string, payloadJson: string): void {
+  const fd = fs.openSync(filePath, 'wx', 0o600);
   try {
-    const dir = resolveScannerCrossProcessLockDir();
-    fs.mkdirSync(dir, { recursive: true });
-    const filePath = getCrossProcessLockFilePath(entry.key, dir);
-    const payload = {
-      key: String(entry.key),
-      operation: entry.operation,
-      actorUsername: entry.actorUsername,
-      pid: entry.pid,
-      requestId: entry.requestId,
-      startedAtMs: entry.startedAtMs,
-      blockedUnconfirmedProcess: Boolean(entry.blockedUnconfirmedProcess),
-      blockedReason: entry.blockedReason || null,
-    };
-    fs.writeFileSync(filePath, JSON.stringify(payload), { encoding: 'utf8', mode: 0o600 });
-  } catch {
-    // Non-fatal if filesystem is read-only in synthetic tests
+    fs.writeFileSync(fd, payloadJson, 'utf8');
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
   }
 }
 
-function removeCrossProcessLockFile(machineNo: number | 'ALL'): void {
-  try {
-    const filePath = getCrossProcessLockFilePath(machineNo);
-    if (fs.existsSync(filePath)) {
-      fs.unlinkSync(filePath);
+function overwriteLockFileAtomically(filePath: string, payloadJson: string): void {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tempPath = `${filePath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}`;
+  fs.writeFileSync(tempPath, payloadJson, { encoding: 'utf8', mode: 0o600 });
+  fs.renameSync(tempPath, filePath);
+}
+
+function withCrossProcessLockCoordinatorGate<T>(lockDir: string, fn: () => T): T {
+  fs.mkdirSync(lockDir, { recursive: true });
+  const gatePath = getCoordinatorGateFilePath(lockDir);
+  const deadline = Date.now() + 2500;
+  let gateFd: number | null = null;
+
+  while (Date.now() <= deadline) {
+    try {
+      gateFd = fs.openSync(gatePath, 'wx', 0o600);
+      const ident = getCurrentProcessIdentity();
+      fs.writeFileSync(
+        gateFd,
+        JSON.stringify({
+          pid: ident.pid,
+          ownerStartTimeEpochMs: ident.startTimeEpochMs,
+          ownerLinuxStartTicks: ident.linuxStartTicks > 0 ? String(ident.linuxStartTicks) : null,
+          acquiredAtMs: Date.now(),
+        }),
+        'utf8'
+      );
+      break;
+    } catch (err: unknown) {
+      const code = String((err as { code?: string })?.code || '');
+      if (code !== 'EEXIST') {
+        throw err;
+      }
+      // Check if existing coordinator gate is held by a dead process
+      try {
+        if (fs.existsSync(gatePath)) {
+          const rawGate = fs.readFileSync(gatePath, 'utf8');
+          const parsedGate = JSON.parse(rawGate) as {
+            pid?: number;
+            ownerStartTimeEpochMs?: number;
+            ownerLinuxStartTicks?: number | string | null;
+            acquiredAtMs?: number;
+            createdAtMs?: number;
+          };
+          const gateAlive = isProcessIdentityAlive(
+            parsedGate.pid,
+            parsedGate.ownerStartTimeEpochMs,
+            parsedGate.ownerLinuxStartTicks
+          );
+          const gateAgeMs =
+            Date.now() - Number(parsedGate.acquiredAtMs || parsedGate.createdAtMs || 0);
+          if (!gateAlive || gateAgeMs > 10_000) {
+            fs.unlinkSync(gatePath);
+            continue;
+          }
+        }
+      } catch {
+        // Gate file may be mid-write or just removed; retry briefly
+      }
     }
-  } catch {
-    // Ignore cleanup errors
   }
+
+  if (gateFd === null) {
+    throw new ScannerTimeError(
+      'SCANNER_LOCK_COORDINATOR_TIMEOUT',
+      'SCANNER_LOCK_COORDINATOR_TIMEOUT: ไม่สามารถเข้าถือสิทธิ์ Coordinator Gate ของระบบล็อกเครื่องสแกนได้ภายในเวลาที่กำหนด',
+      409
+    );
+  }
+
+  try {
+    return fn();
+  } finally {
+    try {
+      fs.closeSync(gateFd);
+    } catch {
+      // ignore
+    }
+    try {
+      if (fs.existsSync(gatePath)) {
+        fs.unlinkSync(gatePath);
+      }
+    } catch {
+      // ignore
+    }
+  }
+}
+
+interface ParsedCrossProcessLockRecord {
+  lockId?: string;
+  key?: string;
+  machineNo?: number;
+  ipAddress?: string | null;
+  operation?: ScannerTimeOperationType;
+  actorUsername?: string;
+  pid?: number;
+  ownerStartTimeEpochMs?: number;
+  ownerLinuxStartTicks?: number | string | null;
+  childPid?: number | null;
+  childStartTimeEpochMs?: number | null;
+  childLinuxStartTicks?: number | string | null;
+  lockOwnershipTokenSha256?: string;
+  requestId?: string;
+  startedAtMs?: number;
+  blockedUnconfirmedProcess?: boolean;
+  blockedReason?: string | null;
+}
+
+function inspectAndRecoverCrossProcessLockFile(
+  lockFilePath: string
+): ParsedCrossProcessLockRecord | null {
+  if (!fs.existsSync(lockFilePath)) {
+    return null;
+  }
+
+  let rawText = '';
+  try {
+    rawText = fs.readFileSync(lockFilePath, 'utf8').trim();
+  } catch {
+    throw new ScannerTimeError(
+      'SCANNER_LOCK_CORRUPTED_FAIL_CLOSED',
+      `SCANNER_LOCK_CORRUPTED_FAIL_CLOSED: ไม่สามารถอ่านไฟล์ล็อก "${path.basename(lockFilePath)}" ได้ ระบบจึงระงับการเข้าถึงแบบ Fail-Closed`,
+      409,
+      { lockFile: path.basename(lockFilePath) }
+    );
+  }
+
+  if (!rawText) {
+    throw new ScannerTimeError(
+      'SCANNER_LOCK_CORRUPTED_FAIL_CLOSED',
+      `SCANNER_LOCK_CORRUPTED_FAIL_CLOSED: ไฟล์ล็อก "${path.basename(lockFilePath)}" ว่างเปล่าหรือเสียหาย ระบบจึงระงับการเข้าถึงแบบ Fail-Closed`,
+      409,
+      { lockFile: path.basename(lockFilePath) }
+    );
+  }
+
+  let parsed: ParsedCrossProcessLockRecord;
+  try {
+    const obj = JSON.parse(rawText);
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+      throw new Error('Not a JSON object');
+    }
+    parsed = obj as ParsedCrossProcessLockRecord;
+  } catch {
+    throw new ScannerTimeError(
+      'SCANNER_LOCK_CORRUPTED_FAIL_CLOSED',
+      `SCANNER_LOCK_CORRUPTED_FAIL_CLOSED: โครงสร้าง JSON ในไฟล์ล็อก "${path.basename(lockFilePath)}" เสียหายหรือไม่ถูกต้อง ระบบจึงระงับการเข้าถึงแบบ Fail-Closed`,
+      409,
+      { lockFile: path.basename(lockFilePath) }
+    );
+  }
+
+  if (parsed.blockedUnconfirmedProcess) {
+    return parsed;
+  }
+
+  if (typeof parsed.pid !== 'number' || !Number.isInteger(parsed.pid) || parsed.pid <= 0) {
+    throw new ScannerTimeError(
+      'SCANNER_LOCK_CORRUPTED_FAIL_CLOSED',
+      `SCANNER_LOCK_CORRUPTED_FAIL_CLOSED: ไฟล์ล็อก "${path.basename(lockFilePath)}" ไม่มีค่า PID ที่ถูกต้อง ระบบจึงระงับการเข้าถึงแบบ Fail-Closed`,
+      409,
+      { lockFile: path.basename(lockFilePath) }
+    );
+  }
+
+  const parentAlive = isProcessIdentityAlive(
+    parsed.pid,
+    parsed.ownerStartTimeEpochMs,
+    parsed.ownerLinuxStartTicks
+  );
+  const childAlive =
+    typeof parsed.childPid === 'number' && parsed.childPid > 0
+      ? isProcessIdentityAlive(
+          parsed.childPid,
+          parsed.childStartTimeEpochMs,
+          parsed.childLinuxStartTicks
+        )
+      : false;
+
+  if (!parentAlive && !childAlive) {
+    // Both parent and child processes are confirmed dead (or PID was reused by a newer process with different start time) -> auto-recover stale lock
+    try {
+      fs.unlinkSync(lockFilePath);
+    } catch {
+      // ignore
+    }
+    if (parsed.key === 'ALL') {
+      activeDeviceLocks.delete('ALL');
+    } else if (typeof parsed.machineNo === 'number' && parsed.machineNo > 0) {
+      const mem = activeDeviceLocks.get(parsed.machineNo);
+      if (mem && mem.pid === parsed.pid && !mem.blockedUnconfirmedProcess) {
+        activeDeviceLocks.delete(parsed.machineNo);
+      }
+    }
+    return null;
+  }
+
+  return parsed;
+}
+
+function throwForExistingActiveLock(
+  lockRecord: ParsedCrossProcessLockRecord,
+  targetMachineNo: number | 'ALL'
+): never {
+  const op = lockRecord.operation || 'TIME_SYNC';
+  const actor = lockRecord.actorUsername || 'external_cli_or_service';
+  const lockedKey = lockRecord.key || String(lockRecord.machineNo || targetMachineNo);
+
+  if (lockRecord.blockedUnconfirmedProcess) {
+    throw new ScannerTimeError(
+      'SCANNER_DEVICE_BLOCKED_UNCONFIRMED_PROCESS',
+      `SCANNER_DEVICE_BLOCKED_UNCONFIRMED_PROCESS: เครื่องสแกนหมายเลข #${lockedKey} ถูกระงับการใช้งานชั่วคราวเนื่องจากโปรเซสก่อนหน้า (${op}) ไม่สามารถยืนยันการสิ้นสุดการทำงานได้ กรุณาให้ผู้ดูแลระบบตรวจสอบ (${lockRecord.blockedReason || 'Unconfirmed termination'})`,
+      409,
+      {
+        lockedMachineNo: lockRecord.machineNo ?? lockedKey,
+        lockedByOperation: op,
+        lockedByActor: actor,
+        blockedUnconfirmedProcess: true,
+        blockedReason: lockRecord.blockedReason || null,
+      }
+    );
+  }
+
+  throw new ScannerTimeError(
+    'SCANNER_DEVICE_BUSY',
+    `SCANNER_DEVICE_BUSY: เครื่องสแกนหมายเลข #${lockedKey} กำลังดำเนินการ (${op}) โดย ${actor} กรุณารอให้เสร็จสิ้นก่อน`,
+    409,
+    {
+      lockedMachineNo: lockRecord.machineNo ?? lockedKey,
+      lockedByOperation: op,
+      lockedByActor: actor,
+      lockedPid: lockRecord.pid ?? null,
+      lockedChildPid: lockRecord.childPid ?? null,
+    }
+  );
 }
 
 export function acquireScannerDeviceLock(params: {
   machineNo: number | 'ALL';
+  ipAddress?: string | null;
   operation: ScannerTimeOperationType;
   actorUsername: string;
   requestId?: string;
-}): void {
+  lockDir?: string;
+}): ActiveDeviceLockEntry {
   const { machineNo, operation, actorUsername } = params;
-  const requestId = params.requestId || `lock-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const cleanIp = params.ipAddress ? String(params.ipAddress).trim() : null;
+  const requestId =
+    params.requestId || `lock-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const lockDir = params.lockDir
+    ? validateAndResolveCanonicalScannerLockDir({
+        cliLockDirArg: params.lockDir,
+        allowTestOverride:
+          Boolean(customCrossProcessLockDirForTests) ||
+          process.env.SAM_ATT_ALLOW_TEST_LOCK_DIR === 'true',
+      })
+    : resolveScannerCrossProcessLockDir();
 
-  const globalLock = activeDeviceLocks.get('ALL');
-  if (globalLock) {
-    if (globalLock.blockedUnconfirmedProcess) {
-      throw new ScannerTimeError(
-        'SCANNER_DEVICE_BLOCKED_UNCONFIRMED_PROCESS',
-        `SCANNER_DEVICE_BLOCKED_UNCONFIRMED_PROCESS: ระบบล็อกเครื่องสแกนถูกระงับชั่วคราวเนื่องจากโปรเซสก่อนหน้า (${globalLock.operation}) ยังไม่สามารถยืนยันการสิ้นสุดการทำงานได้ กรุณาให้ผู้ดูแลระบบตรวจสอบ (${globalLock.blockedReason || 'Unconfirmed termination'})`,
-        409,
+  return withCrossProcessLockCoordinatorGate(lockDir, () => {
+    // 1. Check in-memory and on-disk ALL lock
+    const allLockPath = getCrossProcessLockFilePath('ALL', lockDir);
+    const activeAllDisk = inspectAndRecoverCrossProcessLockFile(allLockPath);
+    if (activeAllDisk) {
+      throwForExistingActiveLock(activeAllDisk, 'ALL');
+    }
+    const memGlobal = activeDeviceLocks.get('ALL');
+    if (memGlobal) {
+      throwForExistingActiveLock(
         {
-          lockedByOperation: globalLock.operation,
-          lockedByActor: globalLock.actorUsername,
-          blockedUnconfirmedProcess: true,
-        }
+          key: 'ALL',
+          operation: memGlobal.operation,
+          actorUsername: memGlobal.actorUsername,
+          pid: memGlobal.pid,
+          childPid: memGlobal.childPid,
+          blockedUnconfirmedProcess: memGlobal.blockedUnconfirmedProcess,
+          blockedReason: memGlobal.blockedReason,
+        },
+        'ALL'
       );
     }
-    throw new ScannerTimeError(
-      'SCANNER_DEVICE_BUSY',
-      `SCANNER_DEVICE_BUSY: เครื่องสแกนกำลังดำเนินการ (${globalLock.operation}) โดย ${globalLock.actorUsername} กรุณารอให้เสร็จสิ้นก่อน`,
-      409,
-      {
-        lockedByOperation: globalLock.operation,
-        lockedByActor: globalLock.actorUsername,
-      }
-    );
-  }
 
-  if (machineNo === 'ALL') {
-    if (activeDeviceLocks.size > 0) {
-      const firstEntry = activeDeviceLocks.values().next().value as ActiveDeviceLockEntry;
-      if (firstEntry.blockedUnconfirmedProcess) {
-        throw new ScannerTimeError(
-          'SCANNER_DEVICE_BLOCKED_UNCONFIRMED_PROCESS',
-          `SCANNER_DEVICE_BLOCKED_UNCONFIRMED_PROCESS: เครื่องสแกนหมายเลข #${String(firstEntry.key)} ถูกระงับชั่วคราวเนื่องจากโปรเซสก่อนหน้ายังไม่สามารถยืนยันการสิ้นสุดได้ (${firstEntry.blockedReason || 'Unconfirmed process exit'})`,
-          409,
-          {
-            lockedMachineNo: firstEntry.key,
-            lockedByOperation: firstEntry.operation,
-            blockedUnconfirmedProcess: true,
+    const ident = getCurrentProcessIdentity();
+    const lockId = `lock_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
+    const lockOwnershipToken = crypto.randomBytes(32).toString('hex');
+    const lockOwnershipTokenSha256 = crypto
+      .createHash('sha256')
+      .update(lockOwnershipToken, 'utf8')
+      .digest('hex')
+      .toLowerCase();
+
+    if (machineNo === 'ALL') {
+      // Check all existing device lock files on disk before acquiring ALL lock
+      if (fs.existsSync(lockDir)) {
+        for (const file of fs.readdirSync(lockDir)) {
+          if (
+            file.startsWith('scanner-device-') &&
+            file.endsWith('.lock') &&
+            file !== 'scanner-coordinator-gate.lock'
+          ) {
+            const fullPath = path.join(lockDir, file);
+            const rec = inspectAndRecoverCrossProcessLockFile(fullPath);
+            if (rec) {
+              throwForExistingActiveLock(rec, 'ALL');
+            }
           }
+        }
+      }
+      if (activeDeviceLocks.size > 0) {
+        const firstEntry = activeDeviceLocks.values().next().value as ActiveDeviceLockEntry;
+        throwForExistingActiveLock(
+          {
+            key: String(firstEntry.key),
+            machineNo: typeof firstEntry.key === 'number' ? firstEntry.key : undefined,
+            operation: firstEntry.operation,
+            actorUsername: firstEntry.actorUsername,
+            pid: firstEntry.pid,
+            childPid: firstEntry.childPid,
+            blockedUnconfirmedProcess: firstEntry.blockedUnconfirmedProcess,
+            blockedReason: firstEntry.blockedReason,
+          },
+          firstEntry.key
         );
       }
-      throw new ScannerTimeError(
-        'SCANNER_DEVICE_BUSY',
-        `SCANNER_DEVICE_BUSY: เครื่องสแกนหมายเลข #${String(firstEntry.key)} กำลังดำเนินการ (${firstEntry.operation}) อยู่ กรุณารอสักครู่`,
-        409,
+
+      const entry: ActiveDeviceLockEntry = {
+        lockId,
+        key: 'ALL',
+        ipAddress: null,
+        operation,
+        actorUsername,
+        startedAtMs: Date.now(),
+        requestId,
+        pid: ident.pid,
+        ownerStartTimeEpochMs: ident.startTimeEpochMs,
+        ownerLinuxStartTicks: ident.linuxStartTicks,
+        lockOwnershipToken,
+        lockOwnershipTokenSha256,
+      };
+      createLockFileExclusively(allLockPath, serializeLockPayload(entry, 'ALL'));
+      activeDeviceLocks.set('ALL', entry);
+      return entry;
+    }
+
+    // 2. Check specific machineNo lock on disk & in memory
+    const devLockPath = getCrossProcessLockFilePath(machineNo, lockDir);
+    const activeDevDisk = inspectAndRecoverCrossProcessLockFile(devLockPath);
+    if (activeDevDisk) {
+      throwForExistingActiveLock(activeDevDisk, machineNo);
+    }
+    const existingMem = activeDeviceLocks.get(machineNo);
+    if (existingMem) {
+      throwForExistingActiveLock(
         {
-          lockedMachineNo: firstEntry.key,
-          lockedByOperation: firstEntry.operation,
-          lockedByActor: firstEntry.actorUsername,
-        }
+          key: String(machineNo),
+          machineNo,
+          operation: existingMem.operation,
+          actorUsername: existingMem.actorUsername,
+          pid: existingMem.pid,
+          childPid: existingMem.childPid,
+          blockedUnconfirmedProcess: existingMem.blockedUnconfirmedProcess,
+          blockedReason: existingMem.blockedReason,
+        },
+        machineNo
       );
     }
+
+    // 3. Check physical IP Address lock on disk & in memory (prevents two machineNo records pointing to the same physical IP from colliding)
+    let ipLockPath: string | null = null;
+    if (cleanIp) {
+      ipLockPath = getCrossProcessIpLockFilePath(cleanIp, lockDir);
+      const activeIpDisk = inspectAndRecoverCrossProcessLockFile(ipLockPath);
+      if (activeIpDisk) {
+        throwForExistingActiveLock(activeIpDisk, machineNo);
+      }
+      for (const memEntry of activeDeviceLocks.values()) {
+        if (memEntry.ipAddress && memEntry.ipAddress === cleanIp) {
+          throwForExistingActiveLock(
+            {
+              key: `IP:${cleanIp}`,
+              machineNo: typeof memEntry.key === 'number' ? memEntry.key : undefined,
+              ipAddress: cleanIp,
+              operation: memEntry.operation,
+              actorUsername: memEntry.actorUsername,
+              pid: memEntry.pid,
+              childPid: memEntry.childPid,
+              blockedUnconfirmedProcess: memEntry.blockedUnconfirmedProcess,
+              blockedReason: memEntry.blockedReason,
+            },
+            machineNo
+          );
+        }
+      }
+    }
+
     const entry: ActiveDeviceLockEntry = {
-      key: 'ALL',
+      lockId,
+      key: machineNo,
+      ipAddress: cleanIp,
       operation,
       actorUsername,
       startedAtMs: Date.now(),
       requestId,
-      pid: process.pid,
+      pid: ident.pid,
+      ownerStartTimeEpochMs: ident.startTimeEpochMs,
+      ownerLinuxStartTicks: ident.linuxStartTicks,
+      lockOwnershipToken,
+      lockOwnershipTokenSha256,
     };
-    activeDeviceLocks.set('ALL', entry);
-    writeCrossProcessLockFile(entry);
-    return;
-  }
 
-  const existing = activeDeviceLocks.get(machineNo);
-  if (existing) {
-    if (existing.blockedUnconfirmedProcess) {
-      throw new ScannerTimeError(
-        'SCANNER_DEVICE_BLOCKED_UNCONFIRMED_PROCESS',
-        `SCANNER_DEVICE_BLOCKED_UNCONFIRMED_PROCESS: เครื่องสแกนหมายเลข #${machineNo} ถูกระงับการใช้งานชั่วคราวเนื่องจากโปรเซสก่อนหน้า (${existing.operation}) ไม่สามารถยืนยันการปิดโปรเซสได้ กรุณาให้ผู้ดูแลระบบตรวจสอบ`,
-        409,
-        {
-          lockedMachineNo: machineNo,
-          lockedByOperation: existing.operation,
-          lockedByActor: existing.actorUsername,
-          blockedUnconfirmedProcess: true,
-          blockedReason: existing.blockedReason,
+    createLockFileExclusively(devLockPath, serializeLockPayload(entry, String(machineNo)));
+    if (ipLockPath && cleanIp) {
+      try {
+        createLockFileExclusively(ipLockPath, serializeLockPayload(entry, `IP:${cleanIp}`));
+      } catch (ipErr) {
+        try {
+          fs.unlinkSync(devLockPath);
+        } catch {
+          // ignore
         }
+        throw ipErr;
+      }
+    }
+
+    activeDeviceLocks.set(machineNo, entry);
+    return entry;
+  });
+}
+
+export function registerScannerLockChildProcess(
+  machineNo: number | 'ALL',
+  childPid: number,
+  options?: { childStartTimeEpochMs?: number; childLinuxStartTicks?: number }
+): void {
+  if (!Number.isInteger(childPid) || childPid <= 0) return;
+  const existing = activeDeviceLocks.get(machineNo);
+  if (!existing) return;
+
+  const lockDir = resolveScannerCrossProcessLockDir();
+  withCrossProcessLockCoordinatorGate(lockDir, () => {
+    existing.childPid = childPid;
+    existing.childStartTimeEpochMs =
+      options?.childStartTimeEpochMs ??
+      (childPid === process.pid ? CURRENT_PROCESS_START_TIME_EPOCH_MS : Date.now());
+    existing.childLinuxStartTicks =
+      options?.childLinuxStartTicks ?? readLinuxProcessStartTicks(childPid);
+
+    const devLockPath = getCrossProcessLockFilePath(machineNo, lockDir);
+    overwriteLockFileAtomically(devLockPath, serializeLockPayload(existing, String(machineNo)));
+    if (existing.ipAddress) {
+      const ipLockPath = getCrossProcessIpLockFilePath(existing.ipAddress, lockDir);
+      overwriteLockFileAtomically(
+        ipLockPath,
+        serializeLockPayload(existing, `IP:${existing.ipAddress}`)
       );
     }
-    throw new ScannerTimeError(
-      'SCANNER_DEVICE_BUSY',
-      `SCANNER_DEVICE_BUSY: เครื่องสแกนหมายเลข #${machineNo} กำลังดำเนินการ (${existing.operation}) โดย ${existing.actorUsername} กรุณารอให้เสร็จสิ้นก่อน`,
-      409,
-      {
-        lockedMachineNo: machineNo,
-        lockedByOperation: existing.operation,
-        lockedByActor: existing.actorUsername,
-      }
-    );
-  }
-
-  const entry: ActiveDeviceLockEntry = {
-    key: machineNo,
-    operation,
-    actorUsername,
-    startedAtMs: Date.now(),
-    requestId,
-    pid: process.pid,
-  };
-  activeDeviceLocks.set(machineNo, entry);
-  writeCrossProcessLockFile(entry);
+  });
 }
 
 export function markScannerDeviceLockBlockedUnconfirmed(
@@ -370,28 +1008,56 @@ export function markScannerDeviceLockBlockedUnconfirmed(
   reason: string,
   childPid?: number
 ): void {
-  const existing = activeDeviceLocks.get(machineNo);
-  if (existing) {
-    existing.blockedUnconfirmedProcess = true;
-    existing.blockedReason = reason;
-    if (typeof childPid === 'number' && childPid > 0) {
-      existing.pid = childPid;
+  const lockDir = resolveScannerCrossProcessLockDir();
+  withCrossProcessLockCoordinatorGate(lockDir, () => {
+    const existing = activeDeviceLocks.get(machineNo);
+    if (existing) {
+      existing.blockedUnconfirmedProcess = true;
+      existing.blockedReason = reason;
+      if (typeof childPid === 'number' && childPid > 0) {
+        existing.childPid = childPid;
+        existing.childStartTimeEpochMs = existing.childStartTimeEpochMs ?? Date.now();
+        existing.childLinuxStartTicks =
+          existing.childLinuxStartTicks ?? readLinuxProcessStartTicks(childPid);
+      }
+      const devLockPath = getCrossProcessLockFilePath(machineNo, lockDir);
+      overwriteLockFileAtomically(devLockPath, serializeLockPayload(existing, String(machineNo)));
+      if (existing.ipAddress) {
+        const ipLockPath = getCrossProcessIpLockFilePath(existing.ipAddress, lockDir);
+        overwriteLockFileAtomically(
+          ipLockPath,
+          serializeLockPayload(existing, `IP:${existing.ipAddress}`)
+        );
+      }
+      return;
     }
-    writeCrossProcessLockFile(existing);
-    return;
-  }
-  const blockedEntry: ActiveDeviceLockEntry = {
-    key: machineNo,
-    operation: 'TIME_SYNC',
-    actorUsername: 'system_watchdog',
-    startedAtMs: Date.now(),
-    requestId: `blocked-${Date.now()}`,
-    pid: typeof childPid === 'number' && childPid > 0 ? childPid : process.pid,
-    blockedUnconfirmedProcess: true,
-    blockedReason: reason,
-  };
-  activeDeviceLocks.set(machineNo, blockedEntry);
-  writeCrossProcessLockFile(blockedEntry);
+
+    const ident = getCurrentProcessIdentity();
+    const rawTok = crypto.randomBytes(32).toString('hex');
+    const tokSha = crypto.createHash('sha256').update(rawTok, 'utf8').digest('hex').toLowerCase();
+    const blockedEntry: ActiveDeviceLockEntry = {
+      lockId: `blocked_${Date.now()}`,
+      key: machineNo,
+      operation: 'TIME_SYNC',
+      actorUsername: 'system_watchdog',
+      startedAtMs: Date.now(),
+      requestId: `blocked-${Date.now()}`,
+      pid: typeof childPid === 'number' && childPid > 0 ? childPid : ident.pid,
+      ownerStartTimeEpochMs: ident.startTimeEpochMs,
+      ownerLinuxStartTicks: ident.linuxStartTicks,
+      childPid: typeof childPid === 'number' && childPid > 0 ? childPid : null,
+      lockOwnershipToken: rawTok,
+      lockOwnershipTokenSha256: tokSha,
+      blockedUnconfirmedProcess: true,
+      blockedReason: reason,
+    };
+    activeDeviceLocks.set(machineNo, blockedEntry);
+    const devLockPath = getCrossProcessLockFilePath(machineNo, lockDir);
+    overwriteLockFileAtomically(
+      devLockPath,
+      serializeLockPayload(blockedEntry, String(machineNo))
+    );
+  });
 }
 
 export function releaseScannerDeviceLock(
@@ -405,8 +1071,35 @@ export function releaseScannerDeviceLock(
     return;
   }
   if (operation && current.operation !== operation) return;
-  activeDeviceLocks.delete(machineNo);
-  removeCrossProcessLockFile(machineNo);
+
+  const lockDir = resolveScannerCrossProcessLockDir();
+  try {
+    withCrossProcessLockCoordinatorGate(lockDir, () => {
+      activeDeviceLocks.delete(machineNo);
+      const devLockPath = getCrossProcessLockFilePath(machineNo, lockDir);
+      if (fs.existsSync(devLockPath)) {
+        fs.unlinkSync(devLockPath);
+      }
+      if (current.ipAddress) {
+        const ipLockPath = getCrossProcessIpLockFilePath(current.ipAddress, lockDir);
+        if (fs.existsSync(ipLockPath)) {
+          fs.unlinkSync(ipLockPath);
+        }
+      }
+    });
+  } catch {
+    activeDeviceLocks.delete(machineNo);
+    try {
+      const devLockPath = getCrossProcessLockFilePath(machineNo, lockDir);
+      if (fs.existsSync(devLockPath)) fs.unlinkSync(devLockPath);
+      if (current.ipAddress) {
+        const ipLockPath = getCrossProcessIpLockFilePath(current.ipAddress, lockDir);
+        if (fs.existsSync(ipLockPath)) fs.unlinkSync(ipLockPath);
+      }
+    } catch {
+      // ignore
+    }
+  }
 }
 
 export function isScannerDeviceLocked(machineNo?: number | 'ALL'): boolean {
@@ -449,15 +1142,16 @@ export function hasAnyActiveScannerTimeOperation(): boolean {
 }
 
 export function clearAllScannerDeviceLocksForTests(): void {
-  for (const key of activeDeviceLocks.keys()) {
-    removeCrossProcessLockFile(key);
-  }
   activeDeviceLocks.clear();
   try {
     const dir = resolveScannerCrossProcessLockDir();
     if (fs.existsSync(dir)) {
       for (const entry of fs.readdirSync(dir)) {
-        if (entry.endsWith('.lock') || entry.startsWith('synctime-ticket-')) {
+        if (
+          entry.endsWith('.lock') ||
+          entry.includes('.lock.tmp.') ||
+          entry.startsWith('synctime-ticket-')
+        ) {
           fs.rmSync(path.join(dir, entry), { force: true });
         }
       }
@@ -952,7 +1646,8 @@ export async function inspectServerTimeTrustReadOnly(): Promise<ServerTimeTrustR
 }
 
 // ============================================================================
-// 4. Module 02 & 05: Runtime Artifact & Binary Provenance Verification
+// 4. Module 02 & 05 (HF241-R01, HF241-R04, HF241-R05):
+//    Byte-Exact Runtime Artifact Integrity, Duplicate-Key Guard & Build Provenance
 // ============================================================================
 
 export interface ScannerTimeCliManifest {
@@ -967,9 +1662,17 @@ export interface ScannerTimeCliManifest {
   peMachineType: string;
   buildProvenance: {
     builder: string;
+    dotnetSdkVersion?: string;
     configuration: string;
     deterministic: boolean;
+    continuousIntegrationBuild?: boolean;
+    pathMap?: string;
     debugType: string;
+    lineEndings?: string;
+    baseCommitSha?: string;
+    sourceTreeDigestSha256?: string;
+    sourceProgramCsSha256?: string;
+    sourceCsprojSha256?: string;
     sourceProgramCsNormalizedSha256: string;
     sourceCsprojNormalizedSha256: string;
   };
@@ -992,6 +1695,23 @@ export interface ScannerTimeCliManifest {
   >;
 }
 
+const PRESERVED_SCANNER_SYNC_CLI_SHA256 =
+  '40b7d07642d907328b3c02e054599f7a13a6b58a85df9e2b8fb3ea48a0181db2';
+
+const REQUIRED_RUNTIME_ARTIFACT_KEYS = [
+  'ScannerTimeCli.exe',
+  'ScannerTimeCli.dll',
+  'ScannerTimeCli.deps.json',
+  'ScannerTimeCli.runtimeconfig.json',
+] as const;
+
+const REQUIRED_NATIVE_SDK_KEYS = [
+  'ScannerSyncCli.exe',
+  'ScannerSyncCli.dll',
+  'FK623Attend.dll',
+  'FKAttend.dll',
+] as const;
+
 function computeFileSha256(filePath: string): string {
   return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex').toLowerCase();
 }
@@ -999,6 +1719,161 @@ function computeFileSha256(filePath: string): string {
 function computeNormalizedTextSha256(filePath: string): string {
   const normalized = fs.readFileSync(filePath, 'utf8').replace(/\r\n/g, '\n');
   return crypto.createHash('sha256').update(normalized, 'utf8').digest('hex').toLowerCase();
+}
+
+export function computeScannerTimeCliSourceTreeDigest(
+  programCsPath?: string,
+  csprojPath?: string
+): string {
+  const resolvedProg =
+    programCsPath || path.resolve(process.cwd(), 'ScannerTimeCli', 'Program.cs');
+  const resolvedProj =
+    csprojPath || path.resolve(process.cwd(), 'ScannerTimeCli', 'ScannerTimeCli.csproj');
+  const progHash = computeNormalizedTextSha256(resolvedProg);
+  const projHash = computeNormalizedTextSha256(resolvedProj);
+  return crypto
+    .createHash('sha256')
+    .update(`Program.cs:${progHash}\nScannerTimeCli.csproj:${projHash}\n`, 'utf8')
+    .digest('hex')
+    .toLowerCase();
+}
+
+/**
+ * ตรวจสอบว่า JSON Text ไม่มีคีย์ซ้ำซ้อน (Duplicate Object Keys) ในระดับ Object เดียวกัน
+ * ป้องกันการโจมตีแบบ JSON Key Shadowing ใน ScannerTimeCli.manifest.json
+ */
+export function assertNoDuplicateJsonObjectKeys(rawJsonText: string): void {
+  let i = 0;
+  const len = rawJsonText.length;
+
+  const skipWhitespace = () => {
+    while (i < len && /\s/.test(rawJsonText[i])) i++;
+  };
+
+  const parseString = (): string => {
+    if (rawJsonText[i] !== '"') {
+      throw new Error(`Expected '"' at position ${i}`);
+    }
+    i++;
+    let out = '';
+    while (i < len) {
+      const ch = rawJsonText[i++];
+      if (ch === '"') return out;
+      if (ch === '\\') {
+        if (i >= len) throw new Error('Unexpected end of string escape');
+        const esc = rawJsonText[i++];
+        if (esc === 'u') {
+          const hex = rawJsonText.slice(i, i + 4);
+          if (!/^[0-9a-fA-F]{4}$/.test(hex)) throw new Error('Invalid unicode escape');
+          out += String.fromCharCode(parseInt(hex, 16));
+          i += 4;
+        } else {
+          out += esc;
+        }
+      } else {
+        out += ch;
+      }
+    }
+    throw new Error('Unterminated JSON string');
+  };
+
+  const parseValue = (): void => {
+    skipWhitespace();
+    if (i >= len) throw new Error('Unexpected end of JSON');
+    const ch = rawJsonText[i];
+    if (ch === '{') {
+      i++;
+      skipWhitespace();
+      if (rawJsonText[i] === '}') {
+        i++;
+        return;
+      }
+      const seenKeys = new Set<string>();
+      while (i < len) {
+        skipWhitespace();
+        const key = parseString();
+        if (seenKeys.has(key)) {
+          throw new ScannerTimeError(
+            'SCANNER_TIME_MANIFEST_INVALID',
+            `SCANNER_TIME_MANIFEST_INVALID: ตรวจพบคีย์ซ้ำซ้อน (Duplicate JSON Key: "${key}") ในไฟล์ ScannerTimeCli.manifest.json`,
+            503,
+            { duplicateKey: key }
+          );
+        }
+        seenKeys.add(key);
+        skipWhitespace();
+        if (rawJsonText[i] !== ':') {
+          throw new Error(`Expected ':' after key "${key}" at position ${i}`);
+        }
+        i++;
+        parseValue();
+        skipWhitespace();
+        if (rawJsonText[i] === ',') {
+          i++;
+          continue;
+        }
+        if (rawJsonText[i] === '}') {
+          i++;
+          return;
+        }
+        throw new Error(`Expected ',' or '}' at position ${i}`);
+      }
+      throw new Error('Unterminated JSON object');
+    } else if (ch === '[') {
+      i++;
+      skipWhitespace();
+      if (rawJsonText[i] === ']') {
+        i++;
+        return;
+      }
+      while (i < len) {
+        parseValue();
+        skipWhitespace();
+        if (rawJsonText[i] === ',') {
+          i++;
+          continue;
+        }
+        if (rawJsonText[i] === ']') {
+          i++;
+          return;
+        }
+        throw new Error(`Expected ',' or ']' at position ${i}`);
+      }
+      throw new Error('Unterminated JSON array');
+    } else if (ch === '"') {
+      parseString();
+    } else {
+      const m = /^(true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/.exec(rawJsonText.slice(i));
+      if (!m) {
+        throw new Error(`Unexpected token at position ${i}`);
+      }
+      i += m[0].length;
+    }
+  };
+
+  parseValue();
+  skipWhitespace();
+  if (i !== len) {
+    throw new Error('Unexpected trailing content after JSON root');
+  }
+}
+
+function assertSafeArtifactFileName(fileName: string): void {
+  if (
+    !fileName ||
+    fileName.includes('/') ||
+    fileName.includes('\\') ||
+    fileName.includes('..') ||
+    fileName.includes(':') ||
+    path.basename(fileName) !== fileName
+  ) {
+    throw new ScannerTimeError(
+      'SCANNER_TIME_MANIFEST_INVALID',
+      `SCANNER_TIME_MANIFEST_INVALID: ชื่อไฟล์ "${fileName}" ใน ScannerTimeCli.manifest.json มีอักขระพาธต้องห้าม (Path Traversal Forbidden)`,
+      503,
+      { invalidFileName: fileName }
+    );
+  }
 }
 
 export function verifyPeHeader32BitX86(filePath: string): boolean {
@@ -1019,6 +1894,7 @@ export function verifyPeHeader32BitX86(filePath: string): boolean {
 export function verifyScannerTimeCliRuntimeIntegrity(options?: {
   exePath?: string;
   verifySourceProvenance?: boolean;
+  expectedSourceCommitSha?: string;
 }): {
   ok: true;
   scannerReaderDir: string;
@@ -1059,10 +1935,16 @@ export function verifyScannerTimeCliRuntimeIntegrity(options?: {
   }
 
   const manifestPath = path.join(scannerReaderDir, 'ScannerTimeCli.manifest.json');
+  let rawManifestText = '';
   let manifest: ScannerTimeCliManifest;
   try {
-    manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as ScannerTimeCliManifest;
-  } catch {
+    rawManifestText = fs.readFileSync(manifestPath, 'utf8');
+    assertNoDuplicateJsonObjectKeys(rawManifestText);
+    manifest = JSON.parse(rawManifestText) as ScannerTimeCliManifest;
+  } catch (err) {
+    if (err instanceof ScannerTimeError) {
+      throw err;
+    }
     throw new ScannerTimeError(
       'SCANNER_TIME_MANIFEST_INVALID',
       'ไม่สามารถอ่านหรือแปลงไฟล์ ScannerTimeCli.manifest.json ได้',
@@ -1075,9 +1957,16 @@ export function verifyScannerTimeCliRuntimeIntegrity(options?: {
     manifest.schemaVersion !== 1 ||
     manifest.targetFramework !== 'net10.0' ||
     manifest.runtimeIdentifier !== 'win-x86' ||
+    manifest.platformTarget !== 'x86' ||
     manifest.selfContained !== false ||
+    manifest.peMachineType !== '0x014c' ||
+    !manifest.buildProvenance ||
+    manifest.buildProvenance.deterministic !== true ||
+    manifest.scannerSyncCliPreservedSha256?.toLowerCase() !== PRESERVED_SCANNER_SYNC_CLI_SHA256 ||
     !manifest.runtimeArtifacts ||
-    !manifest.nativeSdkDependencies
+    typeof manifest.runtimeArtifacts !== 'object' ||
+    !manifest.nativeSdkDependencies ||
+    typeof manifest.nativeSdkDependencies !== 'object'
   ) {
     throw new ScannerTimeError(
       'SCANNER_TIME_MANIFEST_INVALID',
@@ -1086,8 +1975,49 @@ export function verifyScannerTimeCliRuntimeIntegrity(options?: {
     );
   }
 
-  // 1. Verify Runtime Artifacts (ScannerTimeCli.exe, ScannerTimeCli.dll, .deps.json, .runtimeconfig.json)
+  // Ensure all required runtime artifact entries are explicitly present in manifest
+  for (const reqKey of REQUIRED_RUNTIME_ARTIFACT_KEYS) {
+    const spec = manifest.runtimeArtifacts[reqKey];
+    if (
+      !spec ||
+      typeof spec.sha256 !== 'string' ||
+      !/^[0-9a-f]{64}$/i.test(spec.sha256) ||
+      typeof spec.sizeBytes !== 'number' ||
+      !Number.isInteger(spec.sizeBytes) ||
+      spec.sizeBytes <= 0
+    ) {
+      throw new ScannerTimeError(
+        'SCANNER_TIME_MANIFEST_INVALID',
+        `SCANNER_TIME_MANIFEST_INVALID: ข้อมูลของไฟล์บังคับ "${reqKey}" ใน runtimeArtifacts หายไปหรือไม่สมบูรณ์`,
+        503,
+        { missingOrInvalidArtifactKey: reqKey }
+      );
+    }
+  }
+
+  // Ensure all required native SDK entries are explicitly present in manifest
+  for (const reqSdkKey of REQUIRED_NATIVE_SDK_KEYS) {
+    const spec = manifest.nativeSdkDependencies[reqSdkKey];
+    if (
+      !spec ||
+      typeof spec.sha256 !== 'string' ||
+      !/^[0-9a-f]{64}$/i.test(spec.sha256) ||
+      typeof spec.sizeBytes !== 'number' ||
+      !Number.isInteger(spec.sizeBytes) ||
+      spec.sizeBytes <= 0
+    ) {
+      throw new ScannerTimeError(
+        'SCANNER_TIME_MANIFEST_INVALID',
+        `SCANNER_TIME_MANIFEST_INVALID: ข้อมูลของไฟล์บังคับ "${reqSdkKey}" ใน nativeSdkDependencies หายไปหรือไม่สมบูรณ์`,
+        503,
+        { missingOrInvalidNativeSdkKey: reqSdkKey }
+      );
+    }
+  }
+
+  // 1. Verify Runtime Artifacts (HF241-R01: Strict Raw Byte Size + Raw Byte SHA-256 on ALL runtime artifacts, including .deps.json & .runtimeconfig.json)
   for (const [fileName, spec] of Object.entries(manifest.runtimeArtifacts)) {
+    assertSafeArtifactFileName(fileName);
     const filePath = path.join(scannerReaderDir, fileName);
     if (!fs.existsSync(filePath)) {
       throw new ScannerTimeError(
@@ -1098,18 +2028,19 @@ export function verifyScannerTimeCliRuntimeIntegrity(options?: {
       );
     }
 
+    const stat = fs.statSync(filePath);
+    if (stat.size !== spec.sizeBytes) {
+      throw new ScannerTimeError(
+        'SCANNER_TIME_ARTIFACT_TAMPERED',
+        `SCANNER_TIME_ARTIFACT_TAMPERED: ขนาดไฟล์ "${fileName}" (${stat.size} bytes) ไม่ตรงกับ Manifest (${spec.sizeBytes} bytes)`,
+        503,
+        { fileName, actualSize: stat.size, expectedSize: spec.sizeBytes }
+      );
+    }
+
     const isBinaryPe =
       fileName.toLowerCase().endsWith('.exe') || fileName.toLowerCase().endsWith('.dll');
     if (isBinaryPe) {
-      const stat = fs.statSync(filePath);
-      if (stat.size !== spec.sizeBytes) {
-        throw new ScannerTimeError(
-          'SCANNER_TIME_ARTIFACT_TAMPERED',
-          `SCANNER_TIME_ARTIFACT_TAMPERED: ขนาดไฟล์ "${fileName}" (${stat.size} bytes) ไม่ตรงกับ Manifest (${spec.sizeBytes} bytes)`,
-          503,
-          { fileName, actualSize: stat.size, expectedSize: spec.sizeBytes }
-        );
-      }
       if (!verifyPeHeader32BitX86(filePath)) {
         throw new ScannerTimeError(
           'SCANNER_TIME_ARTIFACT_TAMPERED',
@@ -1118,30 +2049,40 @@ export function verifyScannerTimeCliRuntimeIntegrity(options?: {
           { fileName }
         );
       }
-      const actualHash = computeFileSha256(filePath);
-      if (actualHash !== spec.sha256.toLowerCase()) {
+    } else if (fileName.toLowerCase().endsWith('.json')) {
+      const rawBuf = fs.readFileSync(filePath);
+      if (rawBuf.length >= 3 && rawBuf[0] === 0xef && rawBuf[1] === 0xbb && rawBuf[2] === 0xbf) {
         throw new ScannerTimeError(
           'SCANNER_TIME_ARTIFACT_TAMPERED',
-          `SCANNER_TIME_ARTIFACT_TAMPERED: ค่า SHA-256 ของไฟล์ "${fileName}" ไม่ตรงกับค่าที่ผ่านการรับรองใน Manifest`,
+          `SCANNER_TIME_ARTIFACT_TAMPERED: ไฟล์ "${fileName}" มี UTF-8 BOM ซึ่งไม่ตรงกับรูปแบบ Canonical UTF-8 (No BOM) + LF`,
           503,
-          { fileName, actualHash, expectedHash: spec.sha256 }
+          { fileName }
         );
       }
-    } else {
-      const actualNormHash = computeNormalizedTextSha256(filePath);
-      if (actualNormHash !== spec.sha256.toLowerCase()) {
+      if (rawBuf.includes(0x0d)) {
         throw new ScannerTimeError(
           'SCANNER_TIME_ARTIFACT_TAMPERED',
-          `SCANNER_TIME_ARTIFACT_TAMPERED: ค่า SHA-256 ของไฟล์กำหนดค่า "${fileName}" ไม่ตรงกับ Manifest`,
+          `SCANNER_TIME_ARTIFACT_TAMPERED: ไฟล์ "${fileName}" มีอักขระขึ้นบรรทัดใหม่แบบ CRLF (0x0D) แทนที่จะเป็น LF ตามมาตรฐาน Byte-Exact Artifact Integrity`,
           503,
-          { fileName, actualHash: actualNormHash, expectedHash: spec.sha256 }
+          { fileName }
         );
       }
+    }
+
+    const actualRawHash = computeFileSha256(filePath);
+    if (actualRawHash !== spec.sha256.toLowerCase()) {
+      throw new ScannerTimeError(
+        'SCANNER_TIME_ARTIFACT_TAMPERED',
+        `SCANNER_TIME_ARTIFACT_TAMPERED: ค่า SHA-256 ของไฟล์ "${fileName}" ไม่ตรงกับค่าที่ผ่านการรับรองใน Manifest`,
+        503,
+        { fileName, actualHash: actualRawHash, expectedHash: spec.sha256 }
+      );
     }
   }
 
   // 2. Verify Native SDK Dependencies & Untouched ScannerSyncCli.exe
   for (const [fileName, spec] of Object.entries(manifest.nativeSdkDependencies)) {
+    assertSafeArtifactFileName(fileName);
     const filePath = path.join(scannerReaderDir, fileName);
     if (!fs.existsSync(filePath)) {
       throw new ScannerTimeError(
@@ -1187,21 +2128,58 @@ export function verifyScannerTimeCliRuntimeIntegrity(options?: {
     if (fs.existsSync(programCsPath) && fs.existsSync(csprojPath)) {
       const actualProgHash = computeNormalizedTextSha256(programCsPath);
       const actualProjHash = computeNormalizedTextSha256(csprojPath);
-      if (
-        actualProgHash !==
-          manifest.buildProvenance.sourceProgramCsNormalizedSha256.toLowerCase() ||
-        actualProjHash !==
-          manifest.buildProvenance.sourceCsprojNormalizedSha256.toLowerCase()
-      ) {
+      const expectedProgHash = (
+        manifest.buildProvenance.sourceProgramCsSha256 ||
+        manifest.buildProvenance.sourceProgramCsNormalizedSha256 ||
+        ''
+      ).toLowerCase();
+      const expectedProjHash = (
+        manifest.buildProvenance.sourceCsprojSha256 ||
+        manifest.buildProvenance.sourceCsprojNormalizedSha256 ||
+        ''
+      ).toLowerCase();
+
+      if (actualProgHash !== expectedProgHash || actualProjHash !== expectedProjHash) {
         throw new ScannerTimeError(
           'SCANNER_TIME_PROVENANCE_MISMATCH',
           'SCANNER_TIME_PROVENANCE_MISMATCH: ซอร์สโค้ดของ ScannerTimeCli ไม่ตรงกับ Binary Provenance ที่บันทึกไว้ใน ScannerTimeCli.manifest.json',
           503,
           {
             actualProgHash,
-            expectedProgHash: manifest.buildProvenance.sourceProgramCsNormalizedSha256,
+            expectedProgHash,
             actualProjHash,
-            expectedProjHash: manifest.buildProvenance.sourceCsprojNormalizedSha256,
+            expectedProjHash,
+          }
+        );
+      }
+
+      if (manifest.buildProvenance.sourceTreeDigestSha256) {
+        const actualTreeDigest = computeScannerTimeCliSourceTreeDigest(programCsPath, csprojPath);
+        if (actualTreeDigest !== manifest.buildProvenance.sourceTreeDigestSha256.toLowerCase()) {
+          throw new ScannerTimeError(
+            'SCANNER_TIME_PROVENANCE_MISMATCH',
+            'SCANNER_TIME_PROVENANCE_MISMATCH: ค่า sourceTreeDigestSha256 ของซอร์สโค้ด ScannerTimeCli ไม่ตรงกับที่บันทึกไว้ใน Manifest',
+            503,
+            {
+              actualTreeDigest,
+              expectedTreeDigest: manifest.buildProvenance.sourceTreeDigestSha256,
+            }
+          );
+        }
+      }
+    }
+
+    if (options?.expectedSourceCommitSha) {
+      const expectedCommit = options.expectedSourceCommitSha.trim().toLowerCase();
+      const manifestCommit = (manifest.buildProvenance.baseCommitSha || '').trim().toLowerCase();
+      if (!manifestCommit || manifestCommit !== expectedCommit) {
+        throw new ScannerTimeError(
+          'SCANNER_TIME_PROVENANCE_MISMATCH',
+          `SCANNER_TIME_PROVENANCE_MISMATCH: baseCommitSha ใน Manifest (${manifestCommit || 'missing'}) ไม่ตรงกับ Commit ที่คาดหวัง (${expectedCommit})`,
+          503,
+          {
+            manifestBaseCommitSha: manifestCommit || null,
+            expectedSourceCommitSha: expectedCommit,
           }
         );
       }
@@ -1215,11 +2193,149 @@ export function verifyScannerTimeCliRuntimeIntegrity(options?: {
   };
 }
 
-function resolveDotnetHostForManagedDll(): string | null {
+/**
+ * Module 05 (HF241-R05): ตรวจสอบความสอดคล้องแบบ Byte-Exact 100% ระหว่างผลลัพธ์จาก `dotnet publish` ใน CI
+ * กับชุดไฟล์ที่อยู่ใน `ScannerReader/` และ `ScannerTimeCli.manifest.json`
+ */
+export function verifyCiBuildCorrespondenceWithDeploymentArtifacts(params: {
+  scannerReaderDir?: string;
+  ciPublishDir: string;
+}): {
+  ok: true;
+  verifiedFiles: string[];
+} {
+  const cfg = loadConfig();
+  const resolvedScannerReaderDir =
+    params.scannerReaderDir || path.dirname(cfg.scanner.timeCliExePath);
+  const exePath = path.join(resolvedScannerReaderDir, 'ScannerTimeCli.exe');
+  const integrity = verifyScannerTimeCliRuntimeIntegrity({ exePath });
+
+  const verifiedFiles: string[] = [];
+  for (const fileName of REQUIRED_RUNTIME_ARTIFACT_KEYS) {
+    const deployedPath = path.join(resolvedScannerReaderDir, fileName);
+    const ciBuiltPath = path.join(params.ciPublishDir, fileName);
+    if (!fs.existsSync(ciBuiltPath)) {
+      throw new ScannerTimeError(
+        'SCANNER_TIME_CI_BUILD_MISMATCH',
+        `SCANNER_TIME_CI_BUILD_MISMATCH: ไม่พบไฟล์ "${fileName}" ในโฟลัพธ์การ Build ของ CI (${params.ciPublishDir})`,
+        503,
+        { missingCiFile: fileName }
+      );
+    }
+
+    const deployedBuf = fs.readFileSync(deployedPath);
+    const ciBuiltBuf = fs.readFileSync(ciBuiltPath);
+    const deployedHash = crypto
+      .createHash('sha256')
+      .update(deployedBuf)
+      .digest('hex')
+      .toLowerCase();
+    const ciBuiltHash = crypto
+      .createHash('sha256')
+      .update(ciBuiltBuf)
+      .digest('hex')
+      .toLowerCase();
+    const manifestSpec = integrity.manifest.runtimeArtifacts[fileName];
+
+    if (
+      deployedBuf.length !== ciBuiltBuf.length ||
+      deployedHash !== ciBuiltHash ||
+      !deployedBuf.equals(ciBuiltBuf) ||
+      ciBuiltHash !== manifestSpec.sha256.toLowerCase() ||
+      ciBuiltBuf.length !== manifestSpec.sizeBytes
+    ) {
+      throw new ScannerTimeError(
+        'SCANNER_TIME_CI_BUILD_MISMATCH',
+        `SCANNER_TIME_CI_BUILD_MISMATCH: ไฟล์ "${fileName}" ที่ได้จากการ Build ใน CI (${ciBuiltBuf.length} bytes, sha256=${ciBuiltHash}) ไม่ตรงกับไฟล์ใน ScannerReader (${deployedBuf.length} bytes, sha256=${deployedHash})`,
+        503,
+        {
+          fileName,
+          ciSizeBytes: ciBuiltBuf.length,
+          deployedSizeBytes: deployedBuf.length,
+          ciSha256: ciBuiltHash,
+          deployedSha256: deployedHash,
+          manifestSha256: manifestSpec.sha256,
+        }
+      );
+    }
+    verifiedFiles.push(fileName);
+  }
+
+  return {
+    ok: true,
+    verifiedFiles,
+  };
+}
+
+/**
+ * Module 04 (HF241-R04): ตรวจสอบการติดตั้ง 32-bit .NET 10 x86 Runtime บน Windows
+ * ห้าม fallback ไปใช้ 64-bit `C:\Program Files\dotnet\dotnet.exe` เด็ดขาดบน Windows
+ */
+export function detectWindowsX86DotnetRuntime(options?: {
+  platformOverride?: string;
+  customDotnetX86Path?: string;
+  programFilesX86Dir?: string;
+}): {
+  ok: true;
+  dotnetX86ExePath: string;
+  dotnetRootX86Dir: string;
+  is32BitPeVerified: boolean;
+} {
+  const platform = options?.platformOverride || os.platform();
+  const baseProgFilesX86 =
+    options?.programFilesX86Dir ||
+    process.env['ProgramFiles(x86)'] ||
+    'C:\\Program Files (x86)';
+  const candidatePath =
+    options?.customDotnetX86Path ||
+    process.env.SAM_ATT_DOTNET_X86_PATH?.trim() ||
+    (platform === 'win32'
+      ? path.win32.join(baseProgFilesX86, 'dotnet', 'dotnet.exe')
+      : path.join(baseProgFilesX86, 'dotnet', 'dotnet.exe'));
+
+  // Reject any path pointing to 64-bit Program Files (without "(x86)") when on Windows without custom test override
+  if (
+    platform === 'win32' &&
+    !options?.customDotnetX86Path &&
+    /\\Program Files\\dotnet\\dotnet\.exe$/i.test(candidatePath)
+  ) {
+    throw new ScannerTimeError(
+      'SCANNER_TIME_X86_RUNTIME_MISSING',
+      'SCANNER_TIME_X86_RUNTIME_MISSING: ไม่อนุญาตให้ใช้ 64-bit dotnet.exe (C:\\Program Files\\dotnet) สำหรับรัน ScannerTimeCli.exe (win-x86)',
+      503,
+      { rejectedPath: candidatePath }
+    );
+  }
+
+  if (!fs.existsSync(candidatePath)) {
+    throw new ScannerTimeError(
+      'SCANNER_TIME_X86_RUNTIME_MISSING',
+      `SCANNER_TIME_X86_RUNTIME_MISSING: ไม่พบ 32-bit .NET 10 x86 Runtime ที่ "${candidatePath}" กรุณาติดตั้ง .NET 10 x86 Runtime`,
+      503,
+      { expectedPath: candidatePath }
+    );
+  }
+
+  if (!verifyPeHeader32BitX86(candidatePath)) {
+    throw new ScannerTimeError(
+      'SCANNER_TIME_X86_RUNTIME_INVALID_ARCH',
+      `SCANNER_TIME_X86_RUNTIME_INVALID_ARCH: ไฟล์ Runtime "${candidatePath}" ไม่ใช่สถาปัตยกรรม 32-bit x86 PE (0x014c)`,
+      503,
+      { candidatePath }
+    );
+  }
+
+  return {
+    ok: true,
+    dotnetX86ExePath: candidatePath,
+    dotnetRootX86Dir: path.dirname(candidatePath),
+    is32BitPeVerified: true,
+  };
+}
+
+function resolveDotnetHostForNonWindowsSandbox(): string | null {
   const candidates = [
     process.env.SAM_ATT_DOTNET_HOST_PATH?.trim() || '',
-    os.platform() === 'win32' ? 'C:\\Program Files (x86)\\dotnet\\dotnet.exe' : '',
-    os.platform() === 'win32' ? 'C:\\Program Files\\dotnet\\dotnet.exe' : '',
     '/tmp/dotnet10/dotnet',
     '/usr/share/dotnet/dotnet',
     '/usr/bin/dotnet',
@@ -1254,38 +2370,50 @@ export async function runRawScannerTimeCliInvocation(params: {
   const dllPath = path.join(scannerDir, 'ScannerTimeCli.dll');
   const timeoutMs = params.timeoutMs ?? 8000;
 
+  let windowsDotnetRootX86: string | null = null;
   const spawnTarget = (() => {
     if (os.platform() === 'win32') {
-      const x86Dotnet = 'C:\\Program Files (x86)\\dotnet\\dotnet.exe';
-      if (fs.existsSync(x86Dotnet)) {
-        return { cmd: exePath, args: params.args };
-      }
-      const dotnetHost = resolveDotnetHostForManagedDll();
-      if (dotnetHost) {
-        return { cmd: dotnetHost, args: [dllPath, ...params.args] };
-      }
+      // On Windows, NEVER fall back to 64-bit dotnet.exe! Always verify 32-bit x86 runtime and invoke ScannerTimeCli.exe directly.
+      const x86Runtime = detectWindowsX86DotnetRuntime();
+      windowsDotnetRootX86 = x86Runtime.dotnetRootX86Dir;
       return { cmd: exePath, args: params.args };
     }
-    const dotnetHost = resolveDotnetHostForManagedDll();
+    const dotnetHost = resolveDotnetHostForNonWindowsSandbox();
     if (dotnetHost) {
       return { cmd: dotnetHost, args: [dllPath, ...params.args] };
     }
     return { cmd: exePath, args: params.args };
   })();
 
+  const defaultLockDir =
+    process.env.SAM_ATT_SCANNER_LOCK_DIR ||
+    (customCrossProcessLockDirForTests
+      ? path.resolve(customCrossProcessLockDirForTests)
+      : computeTrustedCanonicalScannerLockDir(exePath));
+
   return new Promise((resolve, reject) => {
     let settled = false;
+    const childEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1',
+      DOTNET_NOLOGO: '1',
+      SAM_ATT_SCANNER_LOCK_DIR: defaultLockDir,
+      ...(customCrossProcessLockDirForTests ? { SAM_ATT_ALLOW_TEST_LOCK_DIR: 'true' } : {}),
+      ...(windowsDotnetRootX86
+        ? {
+            'DOTNET_ROOT(x86)': windowsDotnetRootX86,
+            DOTNET_ROOT_X86: windowsDotnetRootX86,
+          }
+        : {}),
+      ...(params.envOverrides || {}),
+    };
+
     const child = spawn(spawnTarget.cmd, spawnTarget.args, {
       cwd: scannerDir,
       windowsHide: true,
       shell: false,
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: {
-        ...process.env,
-        DOTNET_CLI_TELEMETRY_OPTOUT: '1',
-        DOTNET_NOLOGO: '1',
-        ...(params.envOverrides || {}),
-      },
+      env: childEnv,
     });
 
     const stdoutChunks: Buffer[] = [];
@@ -1347,9 +2475,54 @@ export async function runRawScannerTimeCliInvocation(params: {
   });
 }
 
+export function validateSmokeTestOutputContract(
+  parsed: ScannerTimeCliJsonOutput,
+  exitCode: number | null,
+  options?: { requireStrictX86ProcessArchitecture?: boolean }
+): void {
+  const requireStrictX86 =
+    options?.requireStrictX86ProcessArchitecture !== undefined
+      ? options.requireStrictX86ProcessArchitecture
+      : os.platform() === 'win32';
+
+  if (
+    exitCode !== 0 ||
+    !parsed.ok ||
+    parsed.mode !== 'SmokeTest' ||
+    parsed.targetArchitecture !== 'x86' ||
+    parsed.sdkDependenciesVerified !== true ||
+    parsed.nativeSdkLoadVerified === false
+  ) {
+    throw new ScannerTimeError(
+      'SCANNER_TIME_SMOKE_TEST_FAILED',
+      `SCANNER_TIME_SMOKE_TEST_FAILED: การทดสอบ Runtime Smoke Test ของ ScannerTimeCli ล้มเหลว (exitCode=${String(exitCode)}, error=${parsed.errorCode || 'UNKNOWN'})`,
+      503,
+      { exitCode, parsed }
+    );
+  }
+
+  if (requireStrictX86) {
+    if (
+      String(parsed.processArchitecture || '').toLowerCase() !== 'x86' ||
+      parsed.pointerSizeBits !== 32
+    ) {
+      throw new ScannerTimeError(
+        'SCANNER_TIME_SMOKE_TEST_ARCHITECTURE_MISMATCH',
+        `SCANNER_TIME_SMOKE_TEST_ARCHITECTURE_MISMATCH: โปรเซส ScannerTimeCli.exe ไม่ได้รันภายใต้สถาปัตยกรรม 32-bit x86 (พบ processArchitecture=${String(parsed.processArchitecture)}, pointerSizeBits=${String(parsed.pointerSizeBits)})`,
+        503,
+        {
+          processArchitecture: parsed.processArchitecture ?? null,
+          pointerSizeBits: parsed.pointerSizeBits ?? null,
+        }
+      );
+    }
+  }
+}
+
 export async function runScannerTimeCliRuntimeSmokeTest(options?: {
   exePath?: string;
   flag?: '--version' | '--help' | '--smoke-test';
+  requireStrictX86ProcessArchitecture?: boolean;
 }): Promise<{
   ok: true;
   exitCode: number;
@@ -1364,30 +2537,20 @@ export async function runScannerTimeCliRuntimeSmokeTest(options?: {
     timeoutMs: 8000,
   });
 
-  if (
-    res.exitCode !== 0 ||
-    !res.parsed.ok ||
-    res.parsed.mode !== 'SmokeTest' ||
-    res.parsed.sdkDependenciesVerified !== true
-  ) {
-    throw new ScannerTimeError(
-      'SCANNER_TIME_SMOKE_TEST_FAILED',
-      `SCANNER_TIME_SMOKE_TEST_FAILED: การทดสอบ Runtime Smoke Test ของ ScannerTimeCli ล้มเหลว (exitCode=${String(res.exitCode)}, error=${res.parsed.errorCode || 'UNKNOWN'})`,
-      503,
-      { exitCode: res.exitCode, parsed: res.parsed }
-    );
-  }
+  validateSmokeTestOutputContract(res.parsed, res.exitCode, {
+    requireStrictX86ProcessArchitecture: options?.requireStrictX86ProcessArchitecture,
+  });
 
   return {
     ok: true,
-    exitCode: res.exitCode,
+    exitCode: res.exitCode!,
     output: res.parsed,
     manifest: integrity.manifest,
   };
 }
 
 // ============================================================================
-// 5. Module 01, 04 & 06: Safe ScannerTimeCli.exe Runner & Lifecycle Control
+// 5. Module 01, 02, 03, 04 & 06: Safe ScannerTimeCli.exe Runner & Lifecycle Control
 // ============================================================================
 
 export type ScannerTimeCliProcessRunner = (params: {
@@ -1558,7 +2721,13 @@ export function buildScannerTimeCliArgs(params: {
     args.push('--request-id', String(params.requestId));
   }
   if (params.lockDir) {
-    args.push('--lock-dir', String(params.lockDir));
+    const validatedLockDir = validateAndResolveCanonicalScannerLockDir({
+      cliLockDirArg: String(params.lockDir),
+      allowTestOverride:
+        Boolean(customCrossProcessLockDirForTests) ||
+        process.env.SAM_ATT_ALLOW_TEST_LOCK_DIR === 'true',
+    });
+    args.push('--lock-dir', validatedLockDir);
   }
 
   return args;
@@ -1664,8 +2833,15 @@ export function parseScannerTimeCliOutput(
     version: obj.version ? String(obj.version) : undefined,
     runtimeFramework: obj.runtimeFramework ? String(obj.runtimeFramework) : null,
     targetArchitecture: obj.targetArchitecture ? String(obj.targetArchitecture) : undefined,
+    processArchitecture: obj.processArchitecture ? String(obj.processArchitecture) : null,
+    pointerSizeBits:
+      typeof obj.pointerSizeBits === 'number' && Number.isFinite(obj.pointerSizeBits)
+        ? Number(obj.pointerSizeBits)
+        : null,
     sdkDependenciesVerified:
       typeof obj.sdkDependenciesVerified === 'boolean' ? obj.sdkDependenciesVerified : null,
+    nativeSdkLoadVerified:
+      typeof obj.nativeSdkLoadVerified === 'boolean' ? obj.nativeSdkLoadVerified : null,
     machineNo: Number(obj.machineNo || 0),
     ip: String(obj.ip || obj.ipAddress || ''),
     port: Number(obj.port || 0),
@@ -1700,36 +2876,167 @@ export function parseScannerTimeCliOutput(
   };
 }
 
-function createBackendSyncTimeAuthTicket(params: {
-  lockDir: string;
+export interface BackendSyncTimeAuthTicketPayload {
+  schemaVersion: number;
+  requestId: string;
+  machineNo: number;
+  ipAddress: string;
+  port: number;
+  authorizedOperation: string;
+  authorizedBackendInvocation: boolean;
+  issuerPid: number;
+  issuerStartTimeEpochMs: number;
+  issuerLinuxStartTicks: string | null;
+  lockId: string;
+  lockOwnershipTokenSha256: string;
+  serverTimeTrusted: boolean;
+  serverTimeTrustCheckedAtEpochMs: number;
+  issuedAtEpochMs: number;
+  expiresAtEpochMs: number;
+  allowBackwardAdjustment: boolean;
+  confirmedBackwardOffsetSeconds: number | null;
+  maxBackwardDriftDeltaSeconds: number;
+  tokenSha256: string;
+  hmacSha256: string;
+}
+
+export function buildSyncTimeTicketCanonicalPayload(
+  ticket: Omit<BackendSyncTimeAuthTicketPayload, 'hmacSha256'>
+): string {
+  const confirmedStr =
+    typeof ticket.confirmedBackwardOffsetSeconds === 'number' &&
+    Number.isFinite(ticket.confirmedBackwardOffsetSeconds)
+      ? String(Math.round(ticket.confirmedBackwardOffsetSeconds))
+      : 'null';
+  return [
+    ticket.requestId,
+    String(ticket.machineNo),
+    ticket.ipAddress.trim().toLowerCase(),
+    String(ticket.port),
+    ticket.authorizedOperation,
+    ticket.authorizedBackendInvocation ? '1' : '0',
+    String(ticket.issuerPid),
+    String(ticket.issuerStartTimeEpochMs),
+    ticket.lockId,
+    ticket.lockOwnershipTokenSha256.toLowerCase(),
+    ticket.serverTimeTrusted ? '1' : '0',
+    String(ticket.serverTimeTrustCheckedAtEpochMs),
+    String(ticket.issuedAtEpochMs),
+    String(ticket.expiresAtEpochMs),
+    ticket.allowBackwardAdjustment ? '1' : '0',
+    confirmedStr,
+    String(ticket.maxBackwardDriftDeltaSeconds),
+    ticket.tokenSha256.toLowerCase(),
+  ].join('|');
+}
+
+export function createBackendSyncTimeAuthTicket(params: {
+  lockDir?: string;
   requestId: string;
   machineNo: number;
   ipAddress: string;
   devicePort: number;
+  allowBackwardAdjustment?: boolean;
+  confirmedOffsetSeconds?: number | null;
+  maxBackwardDriftDeltaSeconds?: number;
+  lockId?: string;
+  lockOwnershipToken?: string;
+  lockOwnershipTokenSha256?: string;
+  issuerPid?: number;
+  issuerStartTimeEpochMs?: number;
   ttlMs?: number;
 }): {
   rawToken: string;
+  token: string;
+  hmacKey: string;
+  hmacKeyHex: string;
   ticketPath: string;
+  payload: BackendSyncTimeAuthTicketPayload;
 } {
-  fs.mkdirSync(params.lockDir, { recursive: true });
+  const lockDir = params.lockDir || resolveScannerCrossProcessLockDir();
+  fs.mkdirSync(lockDir, { recursive: true });
   const safeReqId = params.requestId.replace(/[^A-Za-z0-9_-]/g, '_');
   const rawToken = crypto.randomBytes(32).toString('hex');
-  const tokenSha256 = crypto.createHash('sha256').update(rawToken, 'utf8').digest('hex').toLowerCase();
-  const ticketPath = path.join(
-    params.lockDir,
-    `synctime-ticket-${params.machineNo}-${safeReqId}.json`
-  );
-  const ticketPayload = {
+  const hmacKey = crypto.randomBytes(32).toString('hex');
+  const tokenSha256 = crypto
+    .createHash('sha256')
+    .update(rawToken, 'utf8')
+    .digest('hex')
+    .toLowerCase();
+
+  const ident = getCurrentProcessIdentity();
+  const activeLock = getActiveScannerDeviceLockEntry(params.machineNo);
+  const lockId = params.lockId ?? activeLock?.lockId ?? `lock_${Date.now()}`;
+  const lockOwnershipTokenSha256 =
+    params.lockOwnershipTokenSha256 ??
+    (params.lockOwnershipToken
+      ? crypto
+          .createHash('sha256')
+          .update(params.lockOwnershipToken, 'utf8')
+          .digest('hex')
+          .toLowerCase()
+      : activeLock?.lockOwnershipTokenSha256 ?? '');
+  const issuedAtEpochMs = Date.now();
+  const expiresAtEpochMs = issuedAtEpochMs + (params.ttlMs ?? 30_000);
+  const confirmedBackwardOffsetSeconds =
+    typeof params.confirmedOffsetSeconds === 'number' &&
+    Number.isFinite(params.confirmedOffsetSeconds)
+      ? Math.round(params.confirmedOffsetSeconds)
+      : null;
+  const maxBackwardDriftDeltaSeconds =
+    typeof params.maxBackwardDriftDeltaSeconds === 'number' &&
+    Number.isFinite(params.maxBackwardDriftDeltaSeconds)
+      ? Math.max(1, Math.round(params.maxBackwardDriftDeltaSeconds))
+      : 30;
+
+  const unsignedPayload: Omit<BackendSyncTimeAuthTicketPayload, 'hmacSha256'> = {
+    schemaVersion: 2,
     requestId: safeReqId,
     machineNo: params.machineNo,
-    ipAddress: params.ipAddress,
+    ipAddress: params.ipAddress.trim(),
     port: params.devicePort,
+    authorizedOperation: 'SyncTime',
+    authorizedBackendInvocation: true,
+    issuerPid: params.issuerPid ?? ident.pid,
+    issuerStartTimeEpochMs: params.issuerStartTimeEpochMs ?? ident.startTimeEpochMs,
+    issuerLinuxStartTicks: ident.linuxStartTicks > 0 ? String(ident.linuxStartTicks) : null,
+    lockId,
+    lockOwnershipTokenSha256,
     serverTimeTrusted: true,
+    serverTimeTrustCheckedAtEpochMs: issuedAtEpochMs,
+    issuedAtEpochMs,
+    expiresAtEpochMs,
+    allowBackwardAdjustment: Boolean(params.allowBackwardAdjustment),
+    confirmedBackwardOffsetSeconds,
+    maxBackwardDriftDeltaSeconds,
     tokenSha256,
-    expiresAtEpochMs: Date.now() + (params.ttlMs ?? 30_000),
   };
-  fs.writeFileSync(ticketPath, JSON.stringify(ticketPayload), { encoding: 'utf8', mode: 0o600 });
-  return { rawToken, ticketPath };
+
+  const canonical = buildSyncTimeTicketCanonicalPayload(unsignedPayload);
+  const hmacSha256 = crypto
+    .createHmac('sha256', Buffer.from(hmacKey, 'utf8'))
+    .update(canonical, 'utf8')
+    .digest('hex')
+    .toLowerCase();
+
+  const payload: BackendSyncTimeAuthTicketPayload = {
+    ...unsignedPayload,
+    hmacSha256,
+  };
+
+  const ticketPath = path.join(lockDir, `synctime-ticket-${params.machineNo}-${safeReqId}.json`);
+  const tempPath = `${ticketPath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}`;
+  fs.writeFileSync(tempPath, JSON.stringify(payload), { encoding: 'utf8', mode: 0o600 });
+  fs.renameSync(tempPath, ticketPath);
+
+  return {
+    rawToken,
+    token: rawToken,
+    hmacKey,
+    hmacKeyHex: hmacKey,
+    ticketPath,
+    payload,
+  };
 }
 
 export async function executeScannerTimeCliProcess(params: {
@@ -1806,7 +3113,12 @@ export async function executeScannerTimeCliProcess(params: {
     );
   }
 
-  let syncAuthTicket: { rawToken: string; ticketPath: string } | null = null;
+  const activeLock = getActiveScannerDeviceLockEntry(params.machineNo);
+  let syncAuthTicket: {
+    rawToken: string;
+    hmacKey: string;
+    ticketPath: string;
+  } | null = null;
   if (params.mode === 'SyncTime') {
     syncAuthTicket = createBackendSyncTimeAuthTicket({
       lockDir,
@@ -1814,6 +3126,12 @@ export async function executeScannerTimeCliProcess(params: {
       machineNo: params.machineNo,
       ipAddress: params.ipAddress,
       devicePort: params.devicePort,
+      allowBackwardAdjustment: Boolean(params.allowBackwardAdjustment),
+      confirmedOffsetSeconds: params.confirmedOffsetSeconds ?? null,
+      maxBackwardDriftDeltaSeconds:
+        params.maxBackwardDriftDeltaSeconds ?? cfg.scanner.backwardDriftScopeMaxDeltaSeconds,
+      lockId: activeLock?.lockId,
+      lockOwnershipTokenSha256: activeLock?.lockOwnershipTokenSha256,
       ttlMs: Math.max(30_000, timeoutMs + 10_000),
     });
   }
@@ -1890,7 +3208,14 @@ export async function executeScannerTimeCliProcess(params: {
         env: {
           ...process.env,
           SAM_ATT_SCANNER_LOCK_DIR: lockDir,
-          ...(syncAuthTicket ? { SAM_ATT_SYNCTIME_AUTH_TOKEN: syncAuthTicket.rawToken } : {}),
+          ...(customCrossProcessLockDirForTests ? { SAM_ATT_ALLOW_TEST_LOCK_DIR: 'true' } : {}),
+          ...(activeLock ? { SAM_ATT_LOCK_OWNERSHIP_TOKEN: activeLock.lockOwnershipToken } : {}),
+          ...(syncAuthTicket
+            ? {
+                SAM_ATT_SYNCTIME_AUTH_TOKEN: syncAuthTicket.rawToken,
+                SAM_ATT_SYNCTIME_HMAC_KEY: syncAuthTicket.hmacKey,
+              }
+            : {}),
         },
       });
     } catch (syncSpawnErr) {
@@ -1907,6 +3232,13 @@ export async function executeScannerTimeCliProcess(params: {
     }
 
     const processCreated = typeof child.pid === 'number' && child.pid > 0;
+    if (processCreated && typeof child.pid === 'number') {
+      try {
+        registerScannerLockChildProcess(params.machineNo, child.pid);
+      } catch {
+        // non-fatal if lock registration fails in synthetic mock
+      }
+    }
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
     let stdoutBytes = 0;
@@ -2331,6 +3663,7 @@ export async function checkSingleScannerTime(params: {
 
   acquireScannerDeviceLock({
     machineNo: device.machine_no,
+    ipAddress: device.ip_address,
     operation: 'TIME_CHECK',
     actorUsername: params.actorUsername,
     requestId: params.requestId,
@@ -2677,6 +4010,7 @@ export async function syncSingleScannerTime(params: {
 
   acquireScannerDeviceLock({
     machineNo: device.machine_no,
+    ipAddress: device.ip_address,
     operation: 'TIME_SYNC',
     actorUsername: params.actorUsername,
     requestId: params.requestId,

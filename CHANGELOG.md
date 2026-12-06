@@ -2,6 +2,30 @@
 
 ---
 
+## [v2.1.18 — HOTFIX #24.2 FINAL — ARTIFACT INTEGRITY, WINDOWS x86 RUNTIME & EXECUTION SAFETY (SAM-DEV V1.3 FINAL EDITION)] — 2026-12-05
+
+ฐาน Release ต่อเนื่องจาก HOTFIX #24.1 FINAL (`aa301b784bf400768d84089b57c841699a5e614a`, แก้ไข CI Run #78 — `47504447620`) เพื่อปิดช่องโหว่ครบทั้ง 5 ประเด็น (`HF241-R01 .. HF241-R05`) ตามมาตรฐาน **SAM-DEV V1.3 FINAL EDITION**:
+
+1. **Module 01 (HF241-R01 — P0) — Byte-Exact Artifact Integrity & Git Line Ending Control (`.gitattributes`, `ScannerTimeCli.csproj`, `ScannerTimeCli.manifest.json`, `timeService.ts`):**
+   - แก้ไขสาเหตุของความล้มเหลวใน GitHub Actions Run #78 (`SCANNER_TIME_ARTIFACT_TAMPERED: Size mismatch for ScannerTimeCli.deps.json (expected 469, got 492)`) ซึ่งเกิดจาก Windows Git Checkout (`core.autocrlf=true`) แปลงอักขระขึ้นบรรทัดใหม่ 23 จุดจาก `LF (\n)` เป็น `CRLF (\r\n)`
+   - เพิ่มไฟล์ `.gitattributes` บังคับ `-text` (Byte-Exact Preservation) บนไฟล์ใน `ScannerReader/` และ `ScannerTimeCli/` และเพิ่ม MSBuild Target `CanonicalizePublishedRuntimeJsonLineEndings` ใน `ScannerTimeCli.csproj` ให้ไฟล์ `.deps.json` (`469 bytes`, `sha256: 55b61216a88ebfc93ccbfd699a223a6fde49cebbb7d905329ce55edfe644b034`) และ `.runtimeconfig.json` (`330 bytes`, `sha256: 9950d4583cfc9a106857c0d5b8a75b53e8774852b57b80bc3823a74d44a4d87f`) เป็น UTF-8 (No BOM) + LF เสมอ
+   - บังคับตรวจสอบ Raw Byte Size + Raw Byte SHA-256 + ตรวจห้าม BOM/CRLF บนไฟล์ Runtime ทั้ง 4 ไฟล์โดยไม่อนุญาตให้ทำ In-Memory Line Ending Normalization เพื่อข้ามการตรวจจับการแก้ไขไฟล์
+2. **Module 02 (HF241-R02 — P0) — Trusted Canonical Lock Directory & Atomic Single-Use CLI Authorization (`timeService.ts`, `Program.cs`, `Install_Sam_Att.ps1`, `BootstrapRuntime.ps1`):**
+   - บังคับใช้ **Trusted Canonical Lock Directory** เดียวกันทั้งฝั่ง Backend และ C# `ScannerTimeCli.exe` ที่ `<InstanceRoot>\State\scanner_locks` (เช่น `D:\WebApps\Sam_Att\State\scanner_locks`) พร้อมตั้งค่า Least-Privilege NTFS ACL ใน `Install_Sam_Att.ps1` และแยกโฟลเดอร์ `State` ออกจาก Robocopy Mirror
+   - ปฏิเสธการเปลี่ยนโฟลเดอร์ล็อกผ่าน `--lock-dir` (`UNAUTHORIZED_LOCK_DIR_OVERRIDE`) หรือ `SAM_ATT_SCANNER_LOCK_DIR` (`UNAUTHORIZED_ENV_LOCK_DIR_OVERRIDE`) รวมถึงปฏิเสธ Path Traversal (`..`) และ Symbolic Link / Junction / ReparsePoint (`LOCK_DIR_PATH_TRAVERSAL_OR_REPARSE_FORBIDDEN`)
+   - ยกระดับตั๋วอนุญาต `SyncTime` (`synctime-ticket-<machineNo>-<requestId>.json`) ให้เป็น **Atomic Single-Use Claim** (`File.Move(..., overwrite: false)` + `FileOptions.DeleteOnClose`), ลงนามด้วย `HMAC-SHA256` (`SAM_ATT_SYNCTIME_HMAC_KEY`) + One-Time Token (`SAM_ATT_SYNCTIME_AUTH_TOKEN`), ผูกกับ `lockId` + `lockOwnershipTokenSha256`, ตรวจสอบ `issuerPid` + `issuerStartTimeEpochMs` ของโปรเซส Backend ที่ยังมีชีวิต และผูกขอบเขตการยืนยันปรับเวลาย้อนหลัง (`allowBackwardAdjustment`, `confirmedBackwardOffsetSeconds`, `maxBackwardDriftDeltaSeconds`)
+3. **Module 03 (HF241-R03 — P0) — Atomic Cross-Process Device Locking & Child Process Ownership (`timeService.ts`, `Program.cs`, `exeRunner.ts`, `routes.ts`):**
+   - เปลี่ยนจากการตรวจ `File.Exists` + `fs.writeFileSync` แบบเดิมเป็น **Atomic Cross-Process Lock Protocol** ผ่าน Coordinator Gate (`scanner-coordinator-gate.lock` เปิดด้วย `'wx'` / `FileMode.CreateNew`) และสร้างไฟล์ล็อกแบบ Exclusive (`'wx'` / `FileMode.CreateNew`) ทั้งระดับ `scanner-device-ALL.lock`, `scanner-device-<machineNo>.lock` และระดับ Physical IP (`scanner-device-ip-<ipKey>.lock`)
+   - รองรับการจองล็อกแบบ Atomic เมื่อเรียก `ScannerTimeCli.exe --mode GetTime` โดยตรง, การส่งมอบความเป็นเจ้าของล็อกจาก Backend ไปยังโปรเซสลูกผ่าน `SAM_ATT_LOCK_OWNERSHIP_TOKEN` พร้อมบันทึก `childPid` + `childStartTimeEpochMs` + `childLinuxStartTicks` (รวมถึงการบันทึก `child.pid` ของ `ScannerSyncCli.exe` ใน `exeRunner.ts` โดยไม่แก้ไขไบนารี `ScannerSyncCli.exe` เดิม), การกู้คืน Stale Lock เฉพาะเมื่อทั้งโปรเซสแม่และโปรเซสลูกสิ้นสุดแล้วจริง (ป้องกันการขโมยล็อกขณะโปรเซสลูกยังทำงานอยู่ และตรวจจับ PID Reuse ด้วยเวลาเริ่มโปรเซส) และการปฏิเสธแบบ Fail-Closed เมื่อไฟล์ล็อกเสียหาย (`SCANNER_LOCK_CORRUPTED_FAIL_CLOSED` / `SCANNER_DEVICE_LOCK_CORRUPTED`)
+4. **Module 04 (HF241-R04 — P1) — Genuine Windows 32-bit `.NET 10 x86` Runtime Verification (`timeService.ts`, `Program.cs`, `.github/workflows/ci.yml`):**
+   - บังคับตรวจสอบและติดตั้ง 32-bit `.NET 10 x86` Runtime ที่ `C:\Program Files (x86)\dotnet\dotnet.exe` (PE `0x014c`, `Microsoft.NETCore.App 10.x`) บน Windows โดยห้าม Fallback ไปใช้ 64-bit `C:\Program Files\dotnet\dotnet.exe` เด็ดขาด
+   - รัน `ScannerReader\ScannerTimeCli.exe --version` จริงบน Windows CI และตรวจสอบ `processArchitecture === "x86"`, `pointerSizeBits === 32`, `sdkDependenciesVerified === true` และ `nativeSdkLoadVerified === true` (ทดสอบ `NativeLibrary.TryLoad` บน `FK623Attend.dll` จริงเมื่อรันแบบ 32-bit บน Windows)
+5. **Module 05 (HF241-R05 — P1) — Build Provenance, Strict Manifest Validation & 34 New Automated Tests (`HF242-01 .. HF242-34`):**
+   - บันทึก `baseCommitSha: "aa301b784bf400768d84089b57c841699a5e614a"`, `dotnetSdkVersion: "10.0.404"`, `sourceTreeDigestSha256`, `sourceProgramCsSha256`, `sourceCsprojSha256` ใน `ScannerTimeCli.manifest.json`, ตรวจจับ Duplicate JSON Keys (`assertNoDuplicateJsonObjectKeys`) และตรวจสอบความตรงกันแบบ Byte-Exact 100% ระหว่างผลลัพธ์ `dotnet publish` ใน CI กับไฟล์ใน `ScannerReader/` (`verifyCiBuildCorrespondenceWithDeploymentArtifacts`)
+   - เพิ่มชุดทดสอบ `Group H (HF242-01 .. HF242-34)` ใน `backend/tests/scanner-time-management-hf24.test.ts` (รวม 92 กรณีทดสอบในไฟล์เดียว: `HF24-01..42` + `HF241-01..16` + `HF242-01..34`)
+
+---
+
 ## [v2.1.17 — HOTFIX #24.1 FINAL — SCANNER TIME SECURITY, CONCURRENCY, RUNTIME & ARTIFACT INTEGRITY HARDENING (SAM-DEV V1.3 FINAL EDITION)] — 2026-12-05
 
 ฐาน Release ต่อเนื่องจาก HOTFIX #24 FINAL (`21eefb38195e17f88b965cf9c18de22151b5cdd9`, แก้ไข CI Run #77 — `47498889146` ที่ `HF24-24`) เพื่อยกระดับความปลอดภัยระดับ Production ครบทั้ง 8 โมดูลตามมาตรฐาน **SAM-DEV V1.3 FINAL EDITION**:

@@ -245,6 +245,7 @@ try {
     Invoke-SamAttRobocopyMirror -SourceDir $appSnapDir -DestDir $AppDir -Mirror -ExcludeNodeModules -FailureCode "ROLLBACK_ROBOCOPY_FAILED"
     $global:LASTEXITCODE = 0
     Assert-SamAttSnapshotParity -SourceDir $appSnapDir -TargetDir $AppDir -FailureCode "ROLLBACK_RESTORE_PARITY_FAILED"
+    Assert-SamAttScannerTimeCliIntegrity -RootDir $AppDir -FailureCode "ROLLBACK_SCANNER_ARTIFACT_TAMPERED"
 
     foreach ($entry in $manifest.files) {
         $restoredPath = Join-Path $AppDir (([string]$entry.relativePath).Replace('/', '\'))

@@ -477,6 +477,8 @@ try {
 
     # Step 2: Create Isolated Drive D Directory Structure & Apply Least-Privilege NTFS ACLs (FIX A3, P0-04 & SAM-DEV V1.3 Tools ACL)
     Write-StepHeader "2/9" "Creating Standard Directory Structure on Drive D and Applying Least-Privilege NTFS ACLs ($ServiceAccount)..."
+    $InstanceStateDir       = Join-Path $SamAttRoot "State"
+    $ScannerLocksDir        = Join-Path $InstanceStateDir "scanner_locks"
     $DeployToolsDir         = Join-Path $DeploymentsDir "Tools"
     $WorkerDir              = Join-Path $DeploymentsDir "worker"
     $WorkerScriptsDir       = Join-Path $WorkerDir "scripts"
@@ -493,6 +495,7 @@ try {
     $StateWebSubmissionsDir = Join-Path $StateDir "web_submissions"
     $dirsToCreate = @(
         $SamAttRoot, $AppDir, $ConfigDir, $LogsDir, $ServiceDir, $CertsDir, $ToolsDir,
+        $InstanceStateDir, $ScannerLocksDir,
         $BackupDir, $DeploymentsDir, $DeployToolsDir, $WorkerDir, $WorkerScriptsDir, $StagingDir,
         $RequestsDir, $RequestsPendingDir, $RequestsProcessingDir, $RequestsProcessedDir, $RequestsRejectedDir, $RequestsLedgerDir,
         $StateDir, $StateJobsDir, $StateAuditDir, $StateWebSubmissionsDir
@@ -508,6 +511,8 @@ try {
     Set-RestrictedFileAcl -TargetPath $AppDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Read"
     Set-RestrictedFileAcl -TargetPath $ServiceDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Read"
     Set-RestrictedFileAcl -TargetPath $ToolsDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Read"
+    Set-RestrictedFileAcl -TargetPath $InstanceStateDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Read"
+    Set-RestrictedFileAcl -TargetPath $ScannerLocksDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Modify"
     Set-RestrictedFileAcl -TargetPath $DeployToolsDir -ExtraAccount "" -IsDirectory -AccessLevel "Read"
     Set-RestrictedFileAcl -TargetPath $LogsDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Modify"
     Set-RestrictedFileAcl -TargetPath $WorkerDir -ExtraAccount "" -IsDirectory -AccessLevel "Read"
