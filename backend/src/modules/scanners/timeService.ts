@@ -2369,12 +2369,113 @@ export function verifyScannerTimeCliRuntimeIntegrity(options?: {
   };
 }
 
+export function prepareCanonicalScannerTimeCliArtifacts(params: {
+  rawPublishDir: string;
+  canonicalArtifactDir: string;
+}): {
+  ok: true;
+  canonicalArtifactDir: string;
+  preparedFiles: Record<string, { sha256: string; sizeBytes: number; peMachineType: string | null }>;
+} {
+  const rawDir = path.resolve(params.rawPublishDir);
+  const canonicalDir = path.resolve(params.canonicalArtifactDir);
+  if (!fs.existsSync(rawDir)) {
+    throw new ScannerTimeError(
+      'SCANNER_TIME_RUNTIME_INCOMPLETE',
+      `SCANNER_TIME_RUNTIME_INCOMPLETE: ไม่พบโฟลเดอร์ผลลัพธ์การ Build (${rawDir})`,
+      503
+    );
+  }
+  fs.mkdirSync(canonicalDir, { recursive: true });
+
+  const preparedFiles: Record<
+    string,
+    { sha256: string; sizeBytes: number; peMachineType: string | null }
+  > = {};
+
+  for (const fileName of REQUIRED_RUNTIME_ARTIFACT_KEYS) {
+    const srcPath = path.join(rawDir, fileName);
+    if (!fs.existsSync(srcPath)) {
+      throw new ScannerTimeError(
+        'SCANNER_TIME_RUNTIME_INCOMPLETE',
+        `SCANNER_TIME_RUNTIME_INCOMPLETE: ไม่พบไฟล์ที่ Build จาก CI "${fileName}" ใน ${rawDir}`,
+        503,
+        { missingCiFile: fileName }
+      );
+    }
+    const dstPath = path.join(canonicalDir, fileName);
+    if (fileName.endsWith('.json')) {
+      const rawText = fs.readFileSync(srcPath, 'utf8');
+      const normJson = rawText
+        .replace(/^\uFEFF/, '')
+        .replace(/\r\n/g, '\n')
+        .replace(/\r/g, '\n');
+      assertNoDuplicateJsonObjectKeys(normJson);
+      JSON.parse(normJson);
+      const outBuf = Buffer.from(normJson, 'utf8');
+      if (
+        (outBuf.length >= 3 && outBuf[0] === 0xef && outBuf[1] === 0xbb && outBuf[2] === 0xbf) ||
+        outBuf.includes(0x0d)
+      ) {
+        throw new ScannerTimeError(
+          'SCANNER_TIME_ARTIFACT_TAMPERED',
+          `SCANNER_TIME_ARTIFACT_TAMPERED: การแปลงไฟล์ JSON "${fileName}" เป็น Canonical UTF-8 No BOM + LF ล้มเหลว`,
+          503,
+          { fileName }
+        );
+      }
+      fs.writeFileSync(dstPath, outBuf);
+      preparedFiles[fileName] = {
+        sha256: computeFileSha256(dstPath),
+        sizeBytes: outBuf.length,
+        peMachineType: null,
+      };
+    } else {
+      if (srcPath !== dstPath) {
+        fs.copyFileSync(srcPath, dstPath);
+      }
+      if (!verifyPeHeader32BitX86(dstPath)) {
+        throw new ScannerTimeError(
+          'SCANNER_TIME_ARTIFACT_TAMPERED',
+          `SCANNER_TIME_ARTIFACT_TAMPERED: ไฟล์ "${fileName}" ไม่ใช่ 32-bit x86 PE (0x014c)`,
+          503,
+          { fileName }
+        );
+      }
+      const rawSha = computeFileSha256(srcPath);
+      const dstSha = computeFileSha256(dstPath);
+      if (rawSha !== dstSha) {
+        throw new ScannerTimeError(
+          'SCANNER_TIME_ARTIFACT_TAMPERED',
+          `SCANNER_TIME_ARTIFACT_TAMPERED: ห้ามดัดแปลงไฟล์ไบนารี "${fileName}" ระหว่างการเตรียม Canonical Artifact`,
+          503,
+          { fileName, rawSha, dstSha }
+        );
+      }
+      const stat = fs.statSync(dstPath);
+      preparedFiles[fileName] = {
+        sha256: dstSha,
+        sizeBytes: stat.size,
+        peMachineType: '0x014c',
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    canonicalArtifactDir: canonicalDir,
+    preparedFiles,
+  };
+}
+
 export function generateScannerTimeCliProvenanceManifest(params: {
   scannerReaderDir?: string;
   ciPublishDir?: string;
+  canonicalArtifactDir?: string;
   programCsPath?: string;
   csprojPath?: string;
   sourceCommitSha: string;
+  baseCommitSha?: string;
   artifactRole?: 'CI_AUTHORITATIVE_RELEASE_ARTIFACT' | 'DEVELOPMENT_FALLBACK_ONLY';
   workflowRunId?: string;
   workflowRunAttempt?: string;
@@ -2390,6 +2491,7 @@ export function generateScannerTimeCliProvenanceManifest(params: {
   provenance: ScannerTimeCliBuildProvenance;
   manifestPath: string;
   provenancePath: string | null;
+  canonicalArtifactDir: string | null;
 } {
   const cfg = loadConfig();
   const scannerReaderDir =
@@ -2403,28 +2505,47 @@ export function generateScannerTimeCliProvenanceManifest(params: {
     );
   }
 
+  let cleanBaseCommit = '41d339787d45329d0a8c9b0e1f8a7fa0f3960a49';
+  if (params.baseCommitSha !== undefined && String(params.baseCommitSha).trim() !== '') {
+    const candidateBase = String(params.baseCommitSha).trim().toLowerCase();
+    if (!/^[0-9a-f]{40}$/.test(candidateBase)) {
+      throw new ScannerTimeError(
+        'SCANNER_TIME_PROVENANCE_INVALID_COMMIT',
+        `SCANNER_TIME_PROVENANCE_INVALID_COMMIT: ค่า baseCommitSha ต้องเป็นเลขฐานสิบหก 40 ตัวอักษร (พบ "${params.baseCommitSha}")`,
+        500
+      );
+    }
+    cleanBaseCommit = candidateBase;
+  }
+
+  let resolvedCanonicalDir: string | null = params.canonicalArtifactDir
+    ? path.resolve(params.canonicalArtifactDir)
+    : null;
+
   if (params.ciPublishDir) {
-    for (const fileName of REQUIRED_RUNTIME_ARTIFACT_KEYS) {
-      const srcPath = path.join(params.ciPublishDir, fileName);
-      if (!fs.existsSync(srcPath)) {
-        throw new ScannerTimeError(
-          'SCANNER_TIME_RUNTIME_INCOMPLETE',
-          `SCANNER_TIME_RUNTIME_INCOMPLETE: ไม่พบไฟล์ที่ Build จาก CI "${fileName}" ใน ${params.ciPublishDir}`,
-          503,
-          { missingCiFile: fileName }
+    const prepTargetDir = resolvedCanonicalDir || scannerReaderDir;
+    prepareCanonicalScannerTimeCliArtifacts({
+      rawPublishDir: params.ciPublishDir,
+      canonicalArtifactDir: prepTargetDir,
+    });
+    if (prepTargetDir !== path.resolve(scannerReaderDir)) {
+      for (const fileName of REQUIRED_RUNTIME_ARTIFACT_KEYS) {
+        fs.copyFileSync(
+          path.join(prepTargetDir, fileName),
+          path.join(scannerReaderDir, fileName)
         );
       }
-      const dstPath = path.join(scannerReaderDir, fileName);
-      if (fileName.endsWith('.json')) {
-        const normJson = fs
-          .readFileSync(srcPath, 'utf8')
-          .replace(/^\uFEFF/, '')
-          .replace(/\r\n/g, '\n')
-          .replace(/\r/g, '\n');
-        fs.writeFileSync(dstPath, Buffer.from(normJson, 'utf8'));
-      } else {
-        fs.copyFileSync(srcPath, dstPath);
-      }
+    }
+  } else if (resolvedCanonicalDir && resolvedCanonicalDir !== path.resolve(scannerReaderDir)) {
+    prepareCanonicalScannerTimeCliArtifacts({
+      rawPublishDir: scannerReaderDir,
+      canonicalArtifactDir: resolvedCanonicalDir,
+    });
+    for (const fileName of REQUIRED_RUNTIME_ARTIFACT_KEYS) {
+      fs.copyFileSync(
+        path.join(resolvedCanonicalDir, fileName),
+        path.join(scannerReaderDir, fileName)
+      );
     }
   }
 
@@ -2510,8 +2631,8 @@ export function generateScannerTimeCliProvenanceManifest(params: {
   }
 
   const artifactRole = params.artifactRole || 'CI_AUTHORITATIVE_RELEASE_ARTIFACT';
-  const releaseVersion = params.releaseVersion || 'v2.1.19-hf24.3';
-  const hotfixId = params.hotfixId || 'HOTFIX #24.3 FINAL';
+  const releaseVersion = params.releaseVersion || 'v2.1.19-hf24.3.1';
+  const hotfixId = params.hotfixId || 'HOTFIX #24.3.1 FINAL';
   const workflowRunId =
     params.workflowRunId || process.env.GITHUB_RUN_ID || 'local-ci-simulation';
   const workflowRunAttempt =
@@ -2539,7 +2660,7 @@ export function generateScannerTimeCliProvenanceManifest(params: {
       artifactRole,
       sourceRepository: 'https://github.com/jk9krnvb6g-ai/Sam_Att-V2-Standalone',
       sourceCommitSha: cleanCommit,
-      baseCommitSha: cleanCommit,
+      baseCommitSha: cleanBaseCommit,
       sourceTreeDigestSha256: treeDigest,
       workflowRunId,
       workflowRunAttempt,
@@ -2567,6 +2688,13 @@ export function generateScannerTimeCliProvenanceManifest(params: {
   const manifestPath = path.join(scannerReaderDir, 'ScannerTimeCli.manifest.json');
   const manifestJson = `${JSON.stringify(manifest, null, 2).replace(/\r\n/g, '\n')}\n`;
   fs.writeFileSync(manifestPath, Buffer.from(manifestJson, 'utf8'));
+
+  if (resolvedCanonicalDir && resolvedCanonicalDir !== path.resolve(scannerReaderDir)) {
+    fs.writeFileSync(
+      path.join(resolvedCanonicalDir, 'ScannerTimeCli.manifest.json'),
+      Buffer.from(manifestJson, 'utf8')
+    );
+  }
 
   const provenance: ScannerTimeCliBuildProvenance = {
     schemaVersion: 1,
@@ -2604,6 +2732,7 @@ export function generateScannerTimeCliProvenanceManifest(params: {
     provenance,
     manifestPath,
     provenancePath,
+    canonicalArtifactDir: resolvedCanonicalDir,
   };
 }
 
@@ -2762,12 +2891,13 @@ export function verifyScannerTimeCliBuildProvenance(params: {
 }
 
 /**
- * Module 01 & 05 (HF241-R05 & HF242-R01): ตรวจสอบความสอดคล้องแบบ Byte-Exact 100% ระหว่างผลลัพธ์จาก `dotnet publish` ใน CI
- * กับชุดไฟล์ที่อยู่ใน `ScannerReader/` และ `ScannerTimeCli.manifest.json`
+ * Module 01, 02 & 05 (HF241-R05, HF242-R01 & HF243-R02): ตรวจสอบความสอดคล้องแบบ Byte-Exact 100% ระหว่างชุดไฟล์ Canonical Artifact
+ * ที่เตรียมจาก `dotnet publish` ใน CI กับชุดไฟล์ที่อยู่ใน `ScannerReader/` และ `ScannerTimeCli.manifest.json`
  */
 export function verifyCiBuildCorrespondenceWithDeploymentArtifacts(params: {
   scannerReaderDir?: string;
-  ciPublishDir: string;
+  ciPublishDir?: string;
+  canonicalArtifactDir?: string;
 }): {
   ok: true;
   verifiedFiles: string[];
@@ -2775,17 +2905,30 @@ export function verifyCiBuildCorrespondenceWithDeploymentArtifacts(params: {
   const cfg = loadConfig();
   const resolvedScannerReaderDir =
     params.scannerReaderDir || path.dirname(cfg.scanner.timeCliExePath);
-  const exePath = path.join(resolvedScannerReaderDir, 'ScannerTimeCli.exe');
-  const integrity = verifyScannerTimeCliRuntimeIntegrity({ exePath });
-
+  const referenceDir = params.canonicalArtifactDir || params.ciPublishDir;
+  if (!referenceDir) {
+    throw new ScannerTimeError(
+      'SCANNER_TIME_CI_BUILD_MISMATCH',
+      'SCANNER_TIME_CI_BUILD_MISMATCH: ต้องระบุ canonicalArtifactDir หรือ ciPublishDir สำหรับตรวจสอบความสอดคล้องของไฟล์',
+      503
+    );
+  }
   const verifiedFiles: string[] = [];
   for (const fileName of REQUIRED_RUNTIME_ARTIFACT_KEYS) {
     const deployedPath = path.join(resolvedScannerReaderDir, fileName);
-    const ciBuiltPath = path.join(params.ciPublishDir, fileName);
+    const ciBuiltPath = path.join(referenceDir, fileName);
+    if (!fs.existsSync(deployedPath)) {
+      throw new ScannerTimeError(
+        'SCANNER_TIME_CI_BUILD_MISMATCH',
+        `SCANNER_TIME_CI_BUILD_MISMATCH: ไม่พบไฟล์ "${fileName}" ในโฟลเดอร์ ScannerReader (${resolvedScannerReaderDir})`,
+        503,
+        { missingDeployedFile: fileName }
+      );
+    }
     if (!fs.existsSync(ciBuiltPath)) {
       throw new ScannerTimeError(
         'SCANNER_TIME_CI_BUILD_MISMATCH',
-        `SCANNER_TIME_CI_BUILD_MISMATCH: ไม่พบไฟล์ "${fileName}" ในโฟลัพธ์การ Build ของ CI (${params.ciPublishDir})`,
+        `SCANNER_TIME_CI_BUILD_MISMATCH: ไม่พบไฟล์ "${fileName}" ในโฟลเดอร์ Canonical/CI Build (${referenceDir})`,
         503,
         { missingCiFile: fileName }
       );
@@ -2793,6 +2936,29 @@ export function verifyCiBuildCorrespondenceWithDeploymentArtifacts(params: {
 
     const deployedBuf = fs.readFileSync(deployedPath);
     const ciBuiltBuf = fs.readFileSync(ciBuiltPath);
+
+    if (fileName.endsWith('.json')) {
+      if (
+        (ciBuiltBuf.length >= 3 &&
+          ciBuiltBuf[0] === 0xef &&
+          ciBuiltBuf[1] === 0xbb &&
+          ciBuiltBuf[2] === 0xbf) ||
+        ciBuiltBuf.includes(0x0d) ||
+        (deployedBuf.length >= 3 &&
+          deployedBuf[0] === 0xef &&
+          deployedBuf[1] === 0xbb &&
+          deployedBuf[2] === 0xbf) ||
+        deployedBuf.includes(0x0d)
+      ) {
+        throw new ScannerTimeError(
+          'SCANNER_TIME_CI_BUILD_MISMATCH',
+          `SCANNER_TIME_CI_BUILD_MISMATCH: ไฟล์ "${fileName}" ยังไม่ถูก Normalize เป็น UTF-8 No BOM + LF`,
+          503,
+          { fileName }
+        );
+      }
+    }
+
     const deployedHash = crypto
       .createHash('sha256')
       .update(deployedBuf)
@@ -2803,18 +2969,15 @@ export function verifyCiBuildCorrespondenceWithDeploymentArtifacts(params: {
       .update(ciBuiltBuf)
       .digest('hex')
       .toLowerCase();
-    const manifestSpec = integrity.manifest.runtimeArtifacts[fileName];
 
     if (
       deployedBuf.length !== ciBuiltBuf.length ||
       deployedHash !== ciBuiltHash ||
-      !deployedBuf.equals(ciBuiltBuf) ||
-      ciBuiltHash !== manifestSpec.sha256.toLowerCase() ||
-      ciBuiltBuf.length !== manifestSpec.sizeBytes
+      !deployedBuf.equals(ciBuiltBuf)
     ) {
       throw new ScannerTimeError(
         'SCANNER_TIME_CI_BUILD_MISMATCH',
-        `SCANNER_TIME_CI_BUILD_MISMATCH: ไฟล์ "${fileName}" ที่ได้จากการ Build ใน CI (${ciBuiltBuf.length} bytes, sha256=${ciBuiltHash}) ไม่ตรงกับไฟล์ใน ScannerReader (${deployedBuf.length} bytes, sha256=${deployedHash})`,
+        `SCANNER_TIME_CI_BUILD_MISMATCH: ไฟล์ "${fileName}" ใน Canonical/CI Build (${ciBuiltBuf.length} bytes, sha256=${ciBuiltHash}) ไม่ตรงกับไฟล์ใน ScannerReader (${deployedBuf.length} bytes, sha256=${deployedHash})`,
         503,
         {
           fileName,
@@ -2822,11 +2985,34 @@ export function verifyCiBuildCorrespondenceWithDeploymentArtifacts(params: {
           deployedSizeBytes: deployedBuf.length,
           ciSha256: ciBuiltHash,
           deployedSha256: deployedHash,
-          manifestSha256: manifestSpec.sha256,
         }
       );
     }
     verifiedFiles.push(fileName);
+  }
+
+  const exePath = path.join(resolvedScannerReaderDir, 'ScannerTimeCli.exe');
+  const integrity = verifyScannerTimeCliRuntimeIntegrity({ exePath });
+  for (const fileName of REQUIRED_RUNTIME_ARTIFACT_KEYS) {
+    const ciBuiltPath = path.join(referenceDir, fileName);
+    const ciBuiltBuf = fs.readFileSync(ciBuiltPath);
+    const ciBuiltHash = crypto
+      .createHash('sha256')
+      .update(ciBuiltBuf)
+      .digest('hex')
+      .toLowerCase();
+    const manifestSpec = integrity.manifest.runtimeArtifacts[fileName];
+    if (
+      ciBuiltHash !== manifestSpec.sha256.toLowerCase() ||
+      ciBuiltBuf.length !== manifestSpec.sizeBytes
+    ) {
+      throw new ScannerTimeError(
+        'SCANNER_TIME_CI_BUILD_MISMATCH',
+        `SCANNER_TIME_CI_BUILD_MISMATCH: ไฟล์ "${fileName}" ใน Canonical/CI Build ไม่ตรงกับค่าที่บันทึกใน ScannerTimeCli.manifest.json`,
+        503,
+        { fileName }
+      );
+    }
   }
 
   return {

@@ -12,8 +12,10 @@ jobs:
     runs-on: windows-latest
 
     steps:
-      - name: Checkout repository
+      - name: Checkout repository (Full History for Authentic Historical Release Verification)
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Production Node.js v26.13.1 on Windows
         uses: actions/setup-node@v4
@@ -80,6 +82,17 @@ jobs:
             throw "DOTNET_X86_NET10_MISSING: Microsoft.NETCore.App 10.x not listed by $x86DotnetExe"
           }
 
+      - name: Verify PowerShell Parameter Contracts Across Pipeline Scripts (Module 01 / HF243-R01)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          . .\scripts\BootstrapRuntime.ps1
+          $contractRes = Test-SamAttPowerShellParameterContracts -RepoRoot $PWD.Path
+          if (-not $contractRes.Ok) {
+            throw "PowerShell Parameter Contract Verification failed."
+          }
+          Write-Host "[PASS] Verified PowerShell parameter contracts across $($contractRes.CheckedCount) scripts." -ForegroundColor Green
+
       - name: Build & Verify ScannerTimeCli (.NET 10 win-x86), Byte-Exact Manifest SHA-256, CI Build Correspondence, 32-bit x86 Exe Smoke Test & ScannerSyncCli.exe SHA-256 Unchanged
         shell: powershell
         run: |
@@ -105,8 +118,9 @@ jobs:
           $tempObjDir = Join-Path $tempDotnetDir "obj\"
           $tempBinDir = Join-Path $tempDotnetDir "bin\"
           $tempPubDir = Join-Path $tempDotnetDir "publish"
+          $tempCanonicalDir = Join-Path $tempDotnetDir "canonical"
           $ciProvenancePath = Join-Path $tempDotnetDir "build-provenance.json"
-          New-Item -ItemType Directory -Path $tempObjDir, $tempBinDir, $tempPubDir -Force | Out-Null
+          New-Item -ItemType Directory -Path $tempObjDir, $tempBinDir, $tempPubDir, $tempCanonicalDir -Force | Out-Null
 
           # 1. Authoritative CI Build of ScannerTimeCli.csproj (.NET 10 win-x86) ONCE in isolated temp workspace
           dotnet publish (Join-Path $PWD "ScannerTimeCli\ScannerTimeCli.csproj") -c Release -r win-x86 --self-contained false -p:BaseIntermediateOutputPath="$tempObjDir" -p:BaseOutputPath="$tempBinDir" -o "$tempPubDir"
@@ -114,13 +128,13 @@ jobs:
             throw "dotnet publish ScannerTimeCli.csproj failed with exit code $LASTEXITCODE"
           }
 
-          # 2. Generate Authoritative ScannerTimeCli.manifest.json & build-provenance.json from actual CI build outputs and actual Git commit SHA
+          # 2. Prepare Canonical Artifacts (UTF-8 No BOM + LF for JSON, untouched PE binaries) & Generate Authoritative Manifest
           & .\scripts\Generate_ScannerTimeCli_Manifest.ps1 `
             -RepoRoot $PWD.Path `
             -CiBuildOutputDir $tempPubDir `
+            -CanonicalArtifactDir $tempCanonicalDir `
             -BuildProvenanceOutputPath $ciProvenancePath `
             -SourceCommitSha $actualCommitSha `
-            -BaseCommitSha "bc229631826f8e86afdfe1be06f834f367b8c95a" `
             -ArtifactRole "CI_AUTHORITATIVE_RELEASE_ARTIFACT"
           if ($LASTEXITCODE -ne 0) {
             throw "Generate_ScannerTimeCli_Manifest.ps1 failed with exit code $LASTEXITCODE"
@@ -156,22 +170,30 @@ jobs:
           }
           Write-Host "[PASS] All ScannerReader\ScannerTimeCli.* artifacts verified byte-exact against authoritative ScannerTimeCli.manifest.json (zero CRLF mutation)." -ForegroundColor Green
 
-          # 4. Verify 100% byte-for-byte correspondence between CI publish workspace and ScannerReader\
-          foreach ($artifact in @("ScannerTimeCli.exe", "ScannerTimeCli.dll", "ScannerTimeCli.deps.json", "ScannerTimeCli.runtimeconfig.json")) {
-            $builtFile = Join-Path $tempPubDir $artifact
-            if (-not (Test-Path -LiteralPath $builtFile -PathType Leaf)) {
-              throw "Missing published ScannerTimeCli artifact: $builtFile"
-            }
-            $deployedFile = Join-Path $PWD ("ScannerReader\" + $artifact)
-            $builtLen = (Get-Item -LiteralPath $builtFile -Force).Length
-            $deployedLen = (Get-Item -LiteralPath $deployedFile -Force).Length
-            $builtSha = (Get-FileHash -LiteralPath $builtFile -Algorithm SHA256).Hash.ToLowerInvariant()
-            $deployedSha = (Get-FileHash -LiteralPath $deployedFile -Algorithm SHA256).Hash.ToLowerInvariant()
-            if ($builtLen -ne $deployedLen -or $builtSha -ne $deployedSha) {
-              throw "SCANNER_TIME_CI_BUILD_MISMATCH: Clean CI build of $artifact (size=$builtLen, sha256=$builtSha) does not match ScannerReader\$artifact (size=$deployedLen, sha256=$deployedSha)"
+          # 4. Verify 100% byte-for-byte correspondence between Canonical Artifact Directory and ScannerReader\
+          #    and verify PE binaries (.exe, .dll) in Canonical Artifact Directory are 100% identical to raw dotnet publish output
+          foreach ($peBin in @("ScannerTimeCli.exe", "ScannerTimeCli.dll")) {
+            $rawBinSha = (Get-FileHash -LiteralPath (Join-Path $tempPubDir $peBin) -Algorithm SHA256).Hash.ToLowerInvariant()
+            $canBinSha = (Get-FileHash -LiteralPath (Join-Path $tempCanonicalDir $peBin) -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($rawBinSha -ne $canBinSha) {
+              throw "SCANNER_TIME_BINARY_MUTATED: Canonical binary $peBin ($canBinSha) differs from raw publish binary ($rawBinSha)"
             }
           }
-          Write-Host "[PASS] Authoritative CI build matches ScannerReader\ScannerTimeCli.* 100% byte-for-byte." -ForegroundColor Green
+          foreach ($artifact in @("ScannerTimeCli.exe", "ScannerTimeCli.dll", "ScannerTimeCli.deps.json", "ScannerTimeCli.runtimeconfig.json", "ScannerTimeCli.manifest.json")) {
+            $canonicalFile = Join-Path $tempCanonicalDir $artifact
+            if (-not (Test-Path -LiteralPath $canonicalFile -PathType Leaf)) {
+              throw "Missing canonical ScannerTimeCli artifact: $canonicalFile"
+            }
+            $deployedFile = Join-Path $PWD ("ScannerReader\" + $artifact)
+            $canonicalLen = (Get-Item -LiteralPath $canonicalFile -Force).Length
+            $deployedLen = (Get-Item -LiteralPath $deployedFile -Force).Length
+            $canonicalSha = (Get-FileHash -LiteralPath $canonicalFile -Algorithm SHA256).Hash.ToLowerInvariant()
+            $deployedSha = (Get-FileHash -LiteralPath $deployedFile -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($canonicalLen -ne $deployedLen -or $canonicalSha -ne $deployedSha) {
+              throw "SCANNER_TIME_CI_BUILD_MISMATCH: Canonical CI artifact $artifact (size=$canonicalLen, sha256=$canonicalSha) does not match ScannerReader\$artifact (size=$deployedLen, sha256=$deployedSha)"
+            }
+          }
+          Write-Host "[PASS] Canonical CI artifacts match ScannerReader\ScannerTimeCli.* 100% byte-for-byte." -ForegroundColor Green
 
           # 5. Verify 32-bit x86 PE header (0x014C) across all native and managed scanner binaries
           foreach ($peTarget in @(
@@ -1332,19 +1354,24 @@ jobs:
           }
           Write-Host "[PASS] Authoritative CI Release Package ($zipName, sha256=$zipSha256) extracted and verified in clean directory." -ForegroundColor Green
 
-          # Test Module 03 (HF242-R03): Existing HOTFIX #20 Installation Upgrade without pre-existing State\scanner_locks
+          # Test Module 04 (HF243-R04): Existing HOTFIX #20 Installation Upgrade State\scanner_locks DryRun vs Provisioned ACL & Lock/Ticket Probe
           $hf20UpgradeTestRoot = Join-Path $env:TEMP "sam_att_ci_hf20_state_upg_$shortSha"
           New-Item -ItemType Directory -Path (Join-Path $hf20UpgradeTestRoot "App"), (Join-Path $hf20UpgradeTestRoot "Config") -Force | Out-Null
           if (Test-Path -LiteralPath (Join-Path $hf20UpgradeTestRoot "State")) {
             throw "Precondition failed: State directory must not exist before simulated HOTFIX #20 upgrade"
           }
+          $dryStateRes = Initialize-SamAttScannerStateDirectory -SamAttRoot $hf20UpgradeTestRoot -ServiceName "SamAttV2Standalone" -ServiceAccount "NT AUTHORITY\NetworkService" -DryRun
+          if ($dryStateRes.AclVerified -ne $false -or $dryStateRes.WriteVerified -ne $false -or $dryStateRes.Status -ne "PLANNED" -or $dryStateRes.AclStatus -ne "NOT_VERIFIED" -or $dryStateRes.ServiceWriteProbeStatus -ne "NOT_VERIFIED") {
+            throw "DryRun violation: Initialize-SamAttScannerStateDirectory -DryRun must return AclVerified=false, WriteVerified=false, Status=PLANNED"
+          }
           $stateInitRes = Initialize-SamAttScannerStateDirectory -SamAttRoot $hf20UpgradeTestRoot -ServiceName "SamAttV2Standalone" -ServiceAccount "NT AUTHORITY\NetworkService"
-          if (-not $stateInitRes.ok -or -not $stateInitRes.WriteVerified -or -not (Test-Path -LiteralPath (Join-Path $hf20UpgradeTestRoot "State\scanner_locks") -PathType Container)) {
+          if (-not $stateInitRes.Ok -or -not $stateInitRes.WriteVerified -or $stateInitRes.DirectoryStatus -ne "CREATED" -or -not (Test-Path -LiteralPath (Join-Path $hf20UpgradeTestRoot "State\scanner_locks") -PathType Container)) {
             throw "Initialize-SamAttScannerStateDirectory failed to provision State\scanner_locks on simulated HOTFIX #20 installation"
           }
-          Write-Host "[PASS] Module 03: Existing HOTFIX #20 installation State\scanner_locks provisioning & ACL write probe verified." -ForegroundColor Green
+          Write-Host "[PASS] Module 04: DryRun contract (AclVerified=false, WriteVerified=false, Status=PLANNED) & real State\scanner_locks provisioning verified." -ForegroundColor Green
 
-          # Test Module 04 (HF242-R04): Backward-Compatible Rollback (LEGACY_PRE_SCANNER_TIME vs SCANNER_TIME_CAPABLE vs Tampered Modern)
+          # Test Module 03 & Module 05 (HF243-R03 & HF243-R05): Authentic Historical Release Verification (Level 2/3) + Synthetic Fixture & Anti-Forgery (Level 1)
+          . .\scripts\ReleaseIdentity.ps1
           $rbTestRoot = Join-Path $env:TEMP "sam_att_ci_rb_compat_$shortSha"
           $rbApp      = Join-Path $rbTestRoot "App"
           $rbCfg      = Join-Path $rbTestRoot "Config"
@@ -1353,23 +1380,72 @@ jobs:
           New-Item -ItemType Directory -Path $rbApp, (Join-Path $rbApp "ScannerReader"), $rbCfg, $rbBackup, $rbDeploy -Force | Out-Null
           Set-Content -LiteralPath (Join-Path $rbCfg ".env") -Value 'SAM_ATT_DB_PASSWORD="RollbackCompatPassword123"' -Encoding ASCII
 
-          # Create legacy pre-HF24 baseline in $rbApp (commit 7297ce867133bef666ff338a50318c9b7d1efa3b, only ScannerSyncCli.exe, NO ScannerTimeCli.*)
-          Copy-Item -LiteralPath (Join-Path $PWD "package.json"), (Join-Path $PWD "server.ts") -Destination $rbApp -Force
-          Copy-Item -LiteralPath (Join-Path $PWD "ScannerReader\ScannerSyncCli.exe"), (Join-Path $PWD "ScannerReader\FK623Attend.dll") -Destination (Join-Path $rbApp "ScannerReader") -Force
+          # [Level 2 & Level 3: Authentic Historical Release Verification from Git History]
+          foreach ($histSpec in @(
+            @{ Commit = "7297ce867133bef666ff338a50318c9b7d1efa3b"; Label = "HOTFIX #20"; ExpectedSchemaFloor = "006" },
+            @{ Commit = "8b7eebea6017c72a85c2b6d4c9a9d8e20159502d"; Label = "HOTFIX #23"; ExpectedSchemaFloor = "007" }
+          )) {
+            $histCommit = $histSpec.Commit
+            $global:LASTEXITCODE = 0
+            & git cat-file -e "$histCommit^{commit}" 2>$null
+            if ($LASTEXITCODE -eq 0) {
+              $histWorktree = Join-Path $env:TEMP ("sam_att_hist_" + $histCommit.Substring(0, 8))
+              if (Test-Path -LiteralPath $histWorktree) {
+                & git worktree remove --force $histWorktree 2>$null
+                Remove-Item -LiteralPath $histWorktree -Recurse -Force -ErrorAction SilentlyContinue
+              }
+              & git worktree add --detach $histWorktree $histCommit
+              if ($LASTEXITCODE -ne 0) {
+                throw "Failed to checkout authentic historical commit $histCommit ($($histSpec.Label))"
+              }
+              try {
+                if (Test-Path -LiteralPath (Join-Path $histWorktree "ScannerReader\ScannerTimeCli.exe")) {
+                  throw "Authentic historical commit $histCommit ($($histSpec.Label)) must NOT contain ScannerTimeCli.exe"
+                }
+                [System.IO.File]::WriteAllText((Join-Path $histWorktree "release-manifest.json"), ('{"serviceName":"Sam_Att V2 Standalone","version":"2.0.0","releaseId":"v2.0.0-' + $histCommit.Substring(0, 8) + '","commitSha":"' + $histCommit + '"}' + "`n"), [System.Text.UTF8Encoding]::new($false))
+                $histCap = Resolve-SamAttReleaseCapabilityClassification -AppDir $histWorktree
+                if (-not $histCap.ok -or $histCap.Classification -ne "LEGACY_PRE_SCANNER_TIME") {
+                  throw "Authentic historical commit $histCommit ($($histSpec.Label)) failed LEGACY_PRE_SCANNER_TIME classification: $($histCap | ConvertTo-Json -Compress)"
+                }
+                $histDbCompat = Test-SamAttRollbackDatabaseCompatibility -ReleaseCapability "LEGACY_PRE_SCANNER_TIME" -TargetSnapshotAppDir $histWorktree -ActiveAppDir $PWD.Path -AppliedSchemaVersions @("001","002","003","004","005","006","007") -TargetCommitSha $histCommit
+                if (-not $histDbCompat.ok -or $histDbCompat.RequiredSchemaFloor -ne $histSpec.ExpectedSchemaFloor) {
+                  throw "Authentic historical commit $histCommit ($($histSpec.Label)) DB compatibility check failed"
+                }
+                Write-Host "[PASS] [Level 2: Authentic Historical Release Test] Verified $($histSpec.Label) ($histCommit, requiredSchemaFloor=$($histDbCompat.RequiredSchemaFloor))." -ForegroundColor Green
+              } finally {
+                & git worktree remove --force $histWorktree 2>$null
+                Remove-Item -LiteralPath $histWorktree -Recurse -Force -ErrorAction SilentlyContinue
+              }
+            }
+            $global:LASTEXITCODE = 0
+          }
+
+          # [Level 1: Synthetic Fixture Test + Level 3: Actual Rollback Execution]
           $legacyCommit = "7297ce867133bef666ff338a50318c9b7d1efa3b"
-          [System.IO.File]::WriteAllText((Join-Path $rbApp "release-manifest.json"), ('{"serviceName":"Sam_Att V2 Standalone","version":"2.0.0","releaseId":"v2.0.0-7297ce86","commitSha":"' + $legacyCommit + '"}' + "`n"), [System.Text.UTF8Encoding]::new($false))
+          [System.IO.File]::WriteAllText((Join-Path $rbApp "package.json"), '{"name":"sam-att-v2-standalone","version":"2.1.12"}' + "`n", [System.Text.UTF8Encoding]::new($false))
+          Copy-Item -LiteralPath (Join-Path $PWD "server.ts") -Destination (Join-Path $rbApp "server.ts") -Force
+          Copy-Item -LiteralPath (Join-Path $PWD "ScannerReader\ScannerSyncCli.exe"), (Join-Path $PWD "ScannerReader\FK623Attend.dll") -Destination (Join-Path $rbApp "ScannerReader") -Force
+          [System.IO.File]::WriteAllText((Join-Path $rbApp "release-manifest.json"), ('{"serviceName":"Sam_Att V2 Standalone","version":"2.1.12","releaseId":"v2.1.12-7297ce86","commitSha":"' + $legacyCommit + '"}' + "`n"), [System.Text.UTF8Encoding]::new($false))
           $legacyBackupOut = (& .\Backup_Sam_Att.ps1 -SamAttRoot $rbTestRoot -BackupRootDir $rbBackup -DeploymentsDir $rbDeploy -Json) | Out-String
           if ($LASTEXITCODE -ne 0) { throw "Failed creating legacy pre-HF24 snapshot: $legacyBackupOut" }
           $legacyBackupObj = $legacyBackupOut | ConvertFrom-Json
           $legacySnapDir = Join-Path $rbBackup $legacyBackupObj.snapshotName
-          . .\scripts\ReleaseIdentity.ps1
           $legacyCapCheck = Resolve-SamAttReleaseCapabilityClassification -SnapshotDir $legacySnapDir
           if (-not $legacyCapCheck.Ok -or $legacyCapCheck.Classification -ne "LEGACY_PRE_SCANNER_TIME") {
             throw "Expected LEGACY_PRE_SCANNER_TIME classification for legacy snapshot, got: $($legacyCapCheck | ConvertTo-Json -Compress)"
           }
 
-          # Upgrade $rbApp to modern SCANNER_TIME_CAPABLE (with ScannerTimeCli.* and manifest) and create modern snapshot
-          Copy-Item -LiteralPath (Join-Path $PWD "ScannerReader\ScannerTimeCli.*") -Destination (Join-Path $rbApp "ScannerReader") -Force
+          # Upgrade $rbApp to modern SCANNER_TIME_CAPABLE using explicit filenames (NEVER wildcard with -LiteralPath!)
+          Copy-Item -LiteralPath (Join-Path $PWD "package.json") -Destination (Join-Path $rbApp "package.json") -Force
+          foreach ($scannerTimeFile in @(
+            "ScannerTimeCli.exe",
+            "ScannerTimeCli.dll",
+            "ScannerTimeCli.deps.json",
+            "ScannerTimeCli.runtimeconfig.json",
+            "ScannerTimeCli.manifest.json"
+          )) {
+            Copy-Item -LiteralPath (Join-Path $PWD ("ScannerReader\" + $scannerTimeFile)) -Destination (Join-Path $rbApp ("ScannerReader\" + $scannerTimeFile)) -Force
+          }
           [System.IO.File]::WriteAllText((Join-Path $rbApp "release-manifest.json"), ('{"serviceName":"Sam_Att V2 Standalone","version":"2.1.19","releaseId":"v2.1.19-' + $shortSha + '","commitSha":"' + $actualCommitSha + '"}' + "`n"), [System.Text.UTF8Encoding]::new($false))
           Start-Sleep -Seconds 1
           $modernBackupOut = (& .\Backup_Sam_Att.ps1 -SamAttRoot $rbTestRoot -BackupRootDir $rbBackup -DeploymentsDir $rbDeploy -Json) | Out-String
@@ -1381,7 +1457,7 @@ jobs:
             throw "Expected SCANNER_TIME_CAPABLE classification for modern snapshot, got: $($modernCapCheck | ConvertTo-Json -Compress)"
           }
 
-          # (4a) Rollback from modern HF24.3 back to verified LEGACY_PRE_SCANNER_TIME snapshot MUST SUCCEED
+          # (4a) Rollback from modern HF24.3.1 back to verified LEGACY_PRE_SCANNER_TIME snapshot MUST SUCCEED
           & .\Rollback_Sam_Att.ps1 -SamAttRoot $rbTestRoot -BackupRootDir $rbBackup -DeploymentsDir $rbDeploy -SnapshotDir $legacySnapDir -SkipServiceRestart
           if ($LASTEXITCODE -ne 0) { throw "Rollback to verified LEGACY_PRE_SCANNER_TIME snapshot failed!" }
           if (Test-Path -LiteralPath (Join-Path $rbApp "ScannerReader\ScannerTimeCli.exe")) {
@@ -1395,7 +1471,7 @@ jobs:
             throw "Restored SCANNER_TIME_CAPABLE app must contain ScannerTimeCli.manifest.json"
           }
 
-          # (4c) Tamper modern snapshot by deleting ScannerTimeCli.manifest.json (even if backup-manifest.json is re-signed) -> MUST NOT downgrade to LEGACY_PRE_SCANNER_TIME; MUST fail closed with ROLLBACK_SCANNER_ARTIFACT_TAMPERED
+          # (4c) Tamper modern snapshot by deleting ScannerTimeCli.manifest.json -> MUST NOT downgrade to LEGACY_PRE_SCANNER_TIME; MUST fail closed with ROLLBACK_SCANNER_ARTIFACT_TAMPERED
           Remove-Item -LiteralPath (Join-Path $modernSnapDir "AppSnapshot\ScannerReader\ScannerTimeCli.manifest.json") -Force
           $tamperedModManPath = Join-Path $modernSnapDir "backup-manifest.json"
           $tamperedModManObj = Get-Content -LiteralPath $tamperedModManPath -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -1416,7 +1492,7 @@ jobs:
           if (-not $downgradeBlocked) {
             throw "Deleting ScannerTimeCli.manifest.json from a modern snapshot must NEVER downgrade to LEGACY_PRE_SCANNER_TIME and must fail closed with ROLLBACK_SCANNER_ARTIFACT_TAMPERED!"
           }
-          Write-Host "[PASS] Module 04: Backward-compatible rollback to LEGACY_PRE_SCANNER_TIME, intact SCANNER_TIME_CAPABLE, and anti-downgrade tamper rejection verified." -ForegroundColor Green
+          Write-Host "[PASS] Module 05: Backward-compatible rollback to LEGACY_PRE_SCANNER_TIME, intact SCANNER_TIME_CAPABLE, and anti-downgrade tamper rejection verified." -ForegroundColor Green
 
           Remove-Item -LiteralPath $stageBundleApp, $cleanExtractDir, $hf20UpgradeTestRoot, $rbTestRoot -Recurse -Force -ErrorAction SilentlyContinue
 

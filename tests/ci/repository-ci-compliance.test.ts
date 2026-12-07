@@ -231,6 +231,29 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
       '.github/workflows/ci.yml must implement HOTFIX #24.3 Authoritative CI Build Model, Generate_ScannerTimeCli_Manifest.ps1, 32-bit x86 runtime smoke tests, pre-HF24 State directory upgrade test, backward-compatible rollback tests, and actions/upload-artifact@v4 release bundle upload'
     );
   });
+
+  await t.test('6. HOTFIX #24.3.1 FINAL: PowerShell Parameter Contracts, Canonical Artifact Dir, DryRun ACL Contract & Authentic Historical Release Rollback Verification in CI', () => {
+    assert.ok(
+      ciYaml.includes('fetch-depth: 0') &&
+        ciYaml.includes('Test-SamAttPowerShellParameterContracts') &&
+        ciYaml.includes('-CanonicalArtifactDir $tempCanonicalDir') &&
+        !ciYaml.includes('-BaseCommitSha "bc229631826f8e86afdfe1be06f834f367b8c95a"') &&
+        ciYaml.includes('$dryStateRes.AclVerified') &&
+        ciYaml.includes('$dryStateRes.WriteVerified') &&
+        ciYaml.includes('$dryStateRes.Status -ne "PLANNED"') &&
+        ciYaml.includes('7297ce867133bef666ff338a50318c9b7d1efa3b') &&
+        ciYaml.includes('8b7eebea6017c72a85c2b6d4c9a9d8e20159502d') &&
+        ciYaml.includes('git worktree add --detach') &&
+        ciYaml.includes('Test-SamAttRollbackDatabaseCompatibility'),
+      '.github/workflows/ci.yml must enforce HOTFIX #24.3.1 full git history fetch-depth: 0, PowerShell parameter contract AST validation, -CanonicalArtifactDir byte correspondence, DryRun ACL contract checks, and authentic historical git worktree rollback checks'
+    );
+
+    assert.equal(
+      /-LiteralPath\s+(?:"[^"\r\n]*\*[^"\r\n]*"|'[^'\r\n]*\*[^'\r\n]*'|[^\s"'\r\n]*\*[^\s"'\r\n]*)/.test(ciYaml),
+      false,
+      '.github/workflows/ci.yml must never pass wildcard * to -LiteralPath'
+    );
+  });
 });
 
 

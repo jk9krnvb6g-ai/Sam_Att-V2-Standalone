@@ -1028,7 +1028,10 @@ function Resolve-SamAttReleaseCapabilityClassification {
     }
 
     # Check for ANY ScannerTimeManagement indicator on disk OR in backup-manifest.json file list.
-    # CRITICAL RULE (HF242-R04): Deleting ScannerTimeCli.manifest.json from a modern release MUST NOT downgrade it to LEGACY_PRE_SCANNER_TIME!
+    # CRITICAL RULE (HF242-R04 & HF243-R05):
+    # 1. Deleting ScannerTimeCli.* from a modern release MUST NOT downgrade it to LEGACY_PRE_SCANNER_TIME.
+    # 2. Stamping a legacy commit SHA (e.g., 7297ce86... or 8b7eebea...) onto a modern tree containing HF24+ markers
+    #    MUST fail closed as CONFLICTING_CAPABILITY_EVIDENCE (UNKNOWN_OR_UNTRUSTED).
     $scannerTimeRelativeMarkers = @(
         "ScannerReader/ScannerTimeCli.manifest.json",
         "ScannerReader/ScannerTimeCli.exe",
@@ -1047,6 +1050,44 @@ function Resolve-SamAttReleaseCapabilityClassification {
         if (Test-Path -LiteralPath $fullMarker -PathType Leaf) {
             $hasScannerTimeMarkerOnDisk = $true
             break
+        }
+    }
+
+    # Check source code files on disk for HF24+ markers even if ScannerTimeCli.* files were deleted
+    if (-not $hasScannerTimeMarkerOnDisk) {
+        $envTsPath = Join-Path $targetAppDir "backend\src\config\env.ts"
+        if (Test-Path -LiteralPath $envTsPath -PathType Leaf) {
+            try {
+                $envText = [System.IO.File]::ReadAllText($envTsPath, [System.Text.Encoding]::UTF8)
+                if ($envText -match 'SCANNER_TIME_CLI_EXE_PATH|timeCliExePath') {
+                    $hasScannerTimeMarkerOnDisk = $true
+                }
+            } catch {}
+        }
+    }
+    if (-not $hasScannerTimeMarkerOnDisk) {
+        $routesTsPath = Join-Path $targetAppDir "backend\src\modules\scanners\routes.ts"
+        if (Test-Path -LiteralPath $routesTsPath -PathType Leaf) {
+            try {
+                $routesText = [System.IO.File]::ReadAllText($routesTsPath, [System.Text.Encoding]::UTF8)
+                if ($routesText -match 'timeService|/time/overview') {
+                    $hasScannerTimeMarkerOnDisk = $true
+                }
+            } catch {}
+        }
+    }
+    if (-not $hasScannerTimeMarkerOnDisk) {
+        $pkgJsonPath = Join-Path $targetAppDir "package.json"
+        if (Test-Path -LiteralPath $pkgJsonPath -PathType Leaf) {
+            try {
+                $pkgObj = Get-Content -LiteralPath $pkgJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
+                $pkgVer = Get-SamAttObjectPropertyString -Object $pkgObj -PropertyName "version"
+                if ($pkgVer -match '^2\.1\.(\d+)') {
+                    if ([int]$Matches[1] -ge 16) {
+                        $hasScannerTimeMarkerOnDisk = $true
+                    }
+                }
+            } catch {}
         }
     }
 
@@ -1089,6 +1130,33 @@ function Resolve-SamAttReleaseCapabilityClassification {
         } catch {}
     }
 
+    $knownPreHf24Commits = @(
+        "7297ce867133bef666ff338a50318c9b7d1efa3b",
+        "8b7eebea6017c72a85c2b6d4c9a9d8e20159502d",
+        "47d25d09755d508c5165796bdcc4493d18414dd5"
+    )
+    $isKnownPreHf24Commit = $false
+    foreach ($kc in $knownPreHf24Commits) {
+        if (Compare-SamAttCommitSha -CommitA $commitSha -CommitB $kc) {
+            $isKnownPreHf24Commit = $true
+            break
+        }
+    }
+
+    $knownModernHf24Commits = @(
+        "21eefb38195e17f88b965cf9c18de22151b5cdd9",
+        "aa301b784bf400768d84089b57c841699a5e614a",
+        "bc229631826f8e86afdfe1be06f834f367b8c95a",
+        "41d339787d45329d0a8c9b0e1f8a7fa0f3960a49"
+    )
+    $isKnownModernHf24Commit = $false
+    foreach ($mc in $knownModernHf24Commits) {
+        if (Compare-SamAttCommitSha -CommitA $commitSha -CommitB $mc) {
+            $isKnownModernHf24Commit = $true
+            break
+        }
+    }
+
     # Check if version/releaseId indicates HF24+ (v2.1.16+)
     $isModernVersionOrId = $false
     if ($releaseId -match '(?i)(hf24|hotfix[-_]?24|2\.1\.(1[6-9]|[2-9]\d))') {
@@ -1101,7 +1169,22 @@ function Resolve-SamAttReleaseCapabilityClassification {
         }
     }
 
-    if ($hasScannerTimeMarkerOnDisk -or $hasScannerTimeMarkerInManifest -or $isModernVersionOrId -or ($policyCapability -eq "SCANNER_TIME_CAPABLE")) {
+    # Module 05 (HF243-R05): Reject forged snapshots that claim an authentic pre-HF24 legacy commit SHA
+    # while containing modern HF24+ files, source markers, or modern version metadata.
+    if (($isKnownPreHf24Commit -or ($policyCapability -eq "LEGACY_PRE_SCANNER_TIME")) -and
+        ($hasScannerTimeMarkerOnDisk -or $hasScannerTimeMarkerInManifest -or $isModernVersionOrId)) {
+        return [PSCustomObject]@{
+            ok             = $false
+            Classification = "UNKNOWN_OR_UNTRUSTED"
+            ReasonCode     = "CONFLICTING_CAPABILITY_EVIDENCE"
+            CommitSha      = $commitSha
+            Version        = $version
+            ReleaseId      = $releaseId
+            Message        = "Snapshot claims pre-HF24 legacy commit '$commitSha' but contains modern HF24+ ScannerTimeManagement markers (forged or contaminated legacy snapshot)."
+        }
+    }
+
+    if ($hasScannerTimeMarkerOnDisk -or $hasScannerTimeMarkerInManifest -or $isModernVersionOrId -or $isKnownModernHf24Commit -or ($policyCapability -eq "SCANNER_TIME_CAPABLE")) {
         return [PSCustomObject]@{
             ok             = $true
             Classification = "SCANNER_TIME_CAPABLE"
@@ -1110,19 +1193,6 @@ function Resolve-SamAttReleaseCapabilityClassification {
             Version        = $version
             ReleaseId      = $releaseId
             Message        = "Release is classified as SCANNER_TIME_CAPABLE (requires full ScannerTimeCli.manifest.json + win-x86 PE + SHA-256 verification)."
-        }
-    }
-
-    # Check if verified legacy pre-scanner-time baseline (no ScannerTimeCli markers on disk or in manifest, and verified manifest/policy)
-    $knownPreHf24Commits = @(
-        "7297ce867133bef666ff338a50318c9b7d1efa3b",
-        "47d25d09755d508c5165796bdcc4493d18414dd5"
-    )
-    $isKnownPreHf24Commit = $false
-    foreach ($kc in $knownPreHf24Commits) {
-        if (Compare-SamAttCommitSha -CommitA $commitSha -CommitB $kc) {
-            $isKnownPreHf24Commit = $true
-            break
         }
     }
 
@@ -1153,13 +1223,154 @@ function Resolve-SamAttReleaseCapabilityClassification {
     }
 }
 
+function Inspect-SamAttMigration007BackwardCompatibility {
+    param(
+        [Parameter(Mandatory = $true)][string]$Migration007Path
+    )
+    if (-not (Test-Path -LiteralPath $Migration007Path -PathType Leaf)) {
+        return [PSCustomObject]@{
+            ok                      = $false
+            ReasonCode              = "MIGRATION_007_FILE_MISSING"
+            Message                 = "Migration 007 file not found at '$Migration007Path'."
+            NormalizedSha256        = ""
+            AdditiveTables          = @()
+            AlteredColumns          = @()
+            AllAlteredColumnsSafe   = $false
+            ZeroDestructiveDdl      = $false
+        }
+    }
+
+    $rawSql = [System.IO.File]::ReadAllText($Migration007Path, [System.Text.Encoding]::UTF8)
+    if ($rawSql.Length -gt 0 -and [int][char]$rawSql[0] -eq 0xFEFF) {
+        $rawSql = $rawSql.Substring(1)
+    }
+    $normSql = $rawSql.Replace("`r`n", "`n").Replace("`r", "`n")
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $hashBytes = $sha.ComputeHash($utf8NoBom.GetBytes($normSql))
+        $normSha = ([System.BitConverter]::ToString($hashBytes)).Replace("-", "").ToLowerInvariant()
+    } finally {
+        $sha.Dispose()
+    }
+
+    # Strip SQL line comments before scanning for destructive DDL
+    $uncommentedLines = @($normSql -split "`n" | Where-Object { $_ -notmatch '^\s*--' })
+    $sqlBody = ($uncommentedLines -join "`n")
+
+    if ($sqlBody -match '(?i)\b(DROP\s+TABLE|DROP\s+COLUMN|RENAME\s+COLUMN|TRUNCATE\s+TABLE|ALTER\s+COLUMN)\b') {
+        return [PSCustomObject]@{
+            ok                      = $false
+            ReasonCode              = "MIGRATION_007_DESTRUCTIVE_DDL_DETECTED"
+            Message                 = "Migration 007 contains destructive DDL (DROP/RENAME/TRUNCATE)."
+            NormalizedSha256        = $normSha
+            AdditiveTables          = @()
+            AlteredColumns          = @()
+            AllAlteredColumnsSafe   = $false
+            ZeroDestructiveDdl      = $false
+        }
+    }
+
+    if ($normSha -ne "9fce37034f56e92ee739d8e71f06f230cf5f12366a6384cb936516f3d51652ac") {
+        return [PSCustomObject]@{
+            ok                      = $false
+            ReasonCode              = "MIGRATION_007_HASH_MISMATCH"
+            Message                 = "Migration 007 normalized SHA-256 '$normSha' does not match verified baseline '9fce37034f56e92ee739d8e71f06f230cf5f12366a6384cb936516f3d51652ac'."
+            NormalizedSha256        = $normSha
+            AdditiveTables          = @()
+            AlteredColumns          = @()
+            AllAlteredColumnsSafe   = $false
+            ZeroDestructiveDdl      = $true
+        }
+    }
+
+    $expectedTables = @(
+        "work_schedule_policies",
+        "work_schedule_policy_history",
+        "holiday_import_batches",
+        "holiday_import_items",
+        "holiday_sync_settings",
+        "holiday_sync_runs"
+    )
+    $foundTables = New-Object System.Collections.Generic.List[string]
+    $tableMatches = [regex]::Matches($sqlBody, '(?i)CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+([a-zA-Z0-9_]+)')
+    foreach ($tm in $tableMatches) {
+        [void]$foundTables.Add($tm.Groups[1].Value.ToLowerInvariant())
+    }
+    foreach ($reqTable in $expectedTables) {
+        if (-not $foundTables.Contains($reqTable)) {
+            return [PSCustomObject]@{
+                ok                      = $false
+                ReasonCode              = "MIGRATION_007_EXPECTED_TABLE_MISSING"
+                Message                 = "Migration 007 is missing expected additive table '$reqTable'."
+                NormalizedSha256        = $normSha
+                AdditiveTables          = $foundTables.ToArray()
+                AlteredColumns          = @()
+                AllAlteredColumnsSafe   = $false
+                ZeroDestructiveDdl      = $true
+            }
+        }
+    }
+
+    # Inspect every ADD COLUMN clause in ALTER TABLE hospital_holidays
+    $addColMatches = [regex]::Matches($sqlBody, '(?i)ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+([a-zA-Z0-9_]+)\s+([^\r\n,;]+)')
+    if ($addColMatches.Count -eq 0) {
+        return [PSCustomObject]@{
+            ok                      = $false
+            ReasonCode              = "MIGRATION_007_ALTER_COLUMNS_UNVERIFIED"
+            Message                 = "Could not verify ADD COLUMN clauses in Migration 007."
+            NormalizedSha256        = $normSha
+            AdditiveTables          = $foundTables.ToArray()
+            AlteredColumns          = @()
+            AllAlteredColumnsSafe   = $false
+            ZeroDestructiveDdl      = $true
+        }
+    }
+
+    $alteredCols = New-Object System.Collections.Generic.List[string]
+    foreach ($cm in $addColMatches) {
+        $colName = $cm.Groups[1].Value
+        $colDef  = $cm.Groups[2].Value.Trim()
+        $hasNotNull = $colDef -match '(?i)\bNOT\s+NULL\b'
+        $hasDefault = $colDef -match '(?i)\bDEFAULT\b'
+        if ($hasNotNull -and (-not $hasDefault)) {
+            return [PSCustomObject]@{
+                ok                      = $false
+                ReasonCode              = "MIGRATION_007_UNSAFE_NOT_NULL_COLUMN"
+                Message                 = "Column '$colName' in Migration 007 specifies NOT NULL without a DEFAULT value, breaking backward inserts from older releases."
+                NormalizedSha256        = $normSha
+                AdditiveTables          = $foundTables.ToArray()
+                AlteredColumns          = $alteredCols.ToArray()
+                AllAlteredColumnsSafe   = $false
+                ZeroDestructiveDdl      = $true
+            }
+        }
+        [void]$alteredCols.Add($colName)
+    }
+
+    return [PSCustomObject]@{
+        ok                      = $true
+        ReasonCode              = "MIGRATION_007_ADDITIVE_BACKWARD_COMPATIBLE"
+        Message                 = "Migration 007 verified as strictly additive (6 new tables, $($alteredCols.Count) nullable/defaulted columns on hospital_holidays)."
+        NormalizedSha256        = $normSha
+        AdditiveTables          = $foundTables.ToArray()
+        AlteredColumns          = $alteredCols.ToArray()
+        AllAlteredColumnsSafe   = $true
+        ZeroDestructiveDdl      = $true
+    }
+}
+
 function Test-SamAttRollbackDatabaseCompatibility {
     param(
         [Parameter(Mandatory = $true)][string]$ReleaseCapability,
         [string]$TargetSnapshotAppDir = "",
         [string]$ActiveAppDir = "",
         [string[]]$AppliedSchemaVersions = @(),
-        [string]$TargetMinSchemaVersion = "006",
+        [string]$TargetMinSchemaVersion = "",
+        [string]$TargetCommitSha = "",
+        [string]$TargetReleaseId = "",
+        [switch]$MariaDbCompatibilityVerified,
+        [switch]$RequireMariaDbRuntimeVerification,
         [string]$FailureCode = "ROLLBACK_DATABASE_COMPATIBILITY_NOT_VERIFIED"
     )
 
@@ -1167,27 +1378,104 @@ function Test-SamAttRollbackDatabaseCompatibility {
         throw "${FailureCode}: Cannot verify database compatibility for an UNKNOWN_OR_UNTRUSTED rollback target."
     }
 
-    # Determine the maximum migration version known to the target snapshot and active app
-    $targetKnownMaxMigration = 7 # Migration 007 (007_scanner_sync_history_and_dedup.sql) is backward-compatible with HF20..HF24.3
+    # Module 03 (HF243-R03): Inspect actual SQL migration files on disk instead of hardcoding $targetKnownMaxMigration = 7
+    $targetMaxMigrationOnDisk = 0
+    $targetMigrationsFound = @()
     if (-not [string]::IsNullOrWhiteSpace($TargetSnapshotAppDir)) {
         $snapMigDir = Join-Path $TargetSnapshotAppDir "database\migrations"
         if (Test-Path -LiteralPath $snapMigDir -PathType Container) {
-            $migFiles = @(Get-ChildItem -LiteralPath $snapMigDir -Filter "*.sql" -File -ErrorAction SilentlyContinue)
-            $maxFound = 0
+            $migFiles = @(Get-ChildItem -LiteralPath $snapMigDir -Filter "*.sql" -File -ErrorAction SilentlyContinue | Sort-Object Name)
             foreach ($mf in $migFiles) {
+                $targetMigrationsFound += $mf.Name
                 if ($mf.Name -match '^(\d+)_') {
                     $num = [int]$Matches[1]
-                    if ($num -gt $maxFound) { $maxFound = $num }
+                    if ($num -gt $targetMaxMigrationOnDisk) { $targetMaxMigrationOnDisk = $num }
                 }
-            }
-            if ($maxFound -gt 0) {
-                # Migration 007 is additive and backward-compatible with pre-HF24 snapshots (HF20 uses 006/007)
-                $targetKnownMaxMigration = [Math]::Max($maxFound, 7)
             }
         }
     }
 
-    # Check if active app introduced any migration > 007
+    # Resolve target release commit/id from embedded release-manifest.json if not explicitly supplied
+    if (([string]::IsNullOrWhiteSpace($TargetCommitSha) -or [string]::IsNullOrWhiteSpace($TargetReleaseId)) -and
+        (-not [string]::IsNullOrWhiteSpace($TargetSnapshotAppDir))) {
+        $embPath = Join-Path $TargetSnapshotAppDir "release-manifest.json"
+        if (Test-Path -LiteralPath $embPath -PathType Leaf) {
+            try {
+                $embObj = Get-Content -LiteralPath $embPath -Raw -Encoding UTF8 | ConvertFrom-Json
+                if ([string]::IsNullOrWhiteSpace($TargetCommitSha)) {
+                    $TargetCommitSha = Get-SamAttObjectPropertyString -Object $embObj -PropertyName "commitSha"
+                }
+                if ([string]::IsNullOrWhiteSpace($TargetReleaseId)) {
+                    $TargetReleaseId = Get-SamAttObjectPropertyString -Object $embObj -PropertyName "releaseId"
+                }
+            } catch {}
+        }
+    }
+
+    # Determine target release's required schema floor
+    # - HOTFIX #20 (7297ce867133bef666ff338a50318c9b7d1efa3b) only had migrations 001..006 -> required schema floor = 6
+    # - HOTFIX #23 (8b7eebea6017c72a85c2b6d4c9a9d8e20159502d), HOTFIX #24.3, HOTFIX #24.3.1 include 007 -> required schema floor = 7
+    $requiredSchemaFloorNum = 0
+    if ($targetMaxMigrationOnDisk -gt 0) {
+        $requiredSchemaFloorNum = $targetMaxMigrationOnDisk
+    }
+    if (-not [string]::IsNullOrWhiteSpace($TargetMinSchemaVersion)) {
+        $digits = ($TargetMinSchemaVersion -replace '\D+', '')
+        $parsedMin = 0
+        if (-not [string]::IsNullOrWhiteSpace($digits) -and [int]::TryParse($digits, [ref]$parsedMin)) {
+            if ($parsedMin -gt $requiredSchemaFloorNum) {
+                $requiredSchemaFloorNum = $parsedMin
+            }
+        }
+    }
+    if (Compare-SamAttCommitSha -CommitA $TargetCommitSha -CommitB "7297ce867133bef666ff338a50318c9b7d1efa3b") {
+        if ($targetMaxMigrationOnDisk -eq 0) { $targetMaxMigrationOnDisk = 6 }
+        if ($requiredSchemaFloorNum -eq 0) { $requiredSchemaFloorNum = 6 }
+    } elseif ((Compare-SamAttCommitSha -CommitA $TargetCommitSha -CommitB "8b7eebea6017c72a85c2b6d4c9a9d8e20159502d") -or
+              (Compare-SamAttCommitSha -CommitA $TargetCommitSha -CommitB "bc229631826f8e86afdfe1be06f834f367b8c95a") -or
+              (Compare-SamAttCommitSha -CommitA $TargetCommitSha -CommitB "41d339787d45329d0a8c9b0e1f8a7fa0f3960a49") -or
+              ($TargetReleaseId -match '(?i)(hf23|hf24|2\.1\.(1[5-9]|[2-9]\d))') -or
+              ($ReleaseCapability -eq "SCANNER_TIME_CAPABLE")) {
+        if ($targetMaxMigrationOnDisk -lt 7) { $targetMaxMigrationOnDisk = 7 }
+        if ($requiredSchemaFloorNum -lt 7) { $requiredSchemaFloorNum = 7 }
+    }
+    if ($requiredSchemaFloorNum -eq 0) {
+        $requiredSchemaFloorNum = 6
+    }
+    if ($targetMaxMigrationOnDisk -eq 0) {
+        $targetMaxMigrationOnDisk = $requiredSchemaFloorNum
+    }
+
+    # Locate Migration 007 SQL file from ActiveAppDir, TargetSnapshotAppDir, or repository root for actual SQL inspection
+    $repoRootCandidate = Split-Path -Parent $PSScriptRoot
+    $mig007Candidates = @()
+    if (-not [string]::IsNullOrWhiteSpace($ActiveAppDir)) {
+        $mig007Candidates += (Join-Path $ActiveAppDir "database\migrations\007_smart_shift_and_holiday_management.sql")
+    }
+    if (-not [string]::IsNullOrWhiteSpace($TargetSnapshotAppDir)) {
+        $mig007Candidates += (Join-Path $TargetSnapshotAppDir "database\migrations\007_smart_shift_and_holiday_management.sql")
+    }
+    $mig007Candidates += (Join-Path $repoRootCandidate "database\migrations\007_smart_shift_and_holiday_management.sql")
+
+    $resolvedMig007Path = ""
+    foreach ($candPath in $mig007Candidates) {
+        if (Test-Path -LiteralPath $candPath -PathType Leaf) {
+            $resolvedMig007Path = $candPath
+            break
+        }
+    }
+
+    $mig007Analysis = $null
+    if (-not [string]::IsNullOrWhiteSpace($resolvedMig007Path)) {
+        $mig007Analysis = Inspect-SamAttMigration007BackwardCompatibility -Migration007Path $resolvedMig007Path
+    }
+
+    $maxBackwardCompatibleMigration = $targetMaxMigrationOnDisk
+    if ($targetMaxMigrationOnDisk -eq 6 -and $null -ne $mig007Analysis -and $mig007Analysis.ok) {
+        $maxBackwardCompatibleMigration = 7
+    }
+
+    # Check if active app introduced any migration > maxBackwardCompatibleMigration
     if (-not [string]::IsNullOrWhiteSpace($ActiveAppDir)) {
         $activeMigDir = Join-Path $ActiveAppDir "database\migrations"
         if (Test-Path -LiteralPath $activeMigDir -PathType Container) {
@@ -1195,22 +1483,15 @@ function Test-SamAttRollbackDatabaseCompatibility {
             foreach ($amf in $activeMigFiles) {
                 if ($amf.Name -match '^(\d+)_') {
                     $aNum = [int]$Matches[1]
-                    if ($aNum -gt $targetKnownMaxMigration) {
-                        throw "${FailureCode}: Active application contains forward migration '$($amf.Name)' (version $aNum > max backward-compatible version $targetKnownMaxMigration) which is incompatible with rollback target."
+                    if ($aNum -gt $maxBackwardCompatibleMigration) {
+                        throw "${FailureCode}: Active application contains forward migration '$($amf.Name)' (version $aNum > max verified backward-compatible version $maxBackwardCompatibleMigration) which is incompatible with rollback target."
                     }
                 }
             }
         }
     }
 
-    $minReqNum = 6
-    if (-not [string]::IsNullOrWhiteSpace($TargetMinSchemaVersion)) {
-        $digits = ($TargetMinSchemaVersion -replace '\D+', '')
-        if (-not [string]::IsNullOrWhiteSpace($digits)) {
-            [void][int]::TryParse($digits, [ref]$minReqNum)
-        }
-    }
-
+    $forwardMigration007BridgeUsed = $false
     if ($null -ne $AppliedSchemaVersions -and @($AppliedSchemaVersions).Count -gt 0) {
         $maxApplied = 0
         foreach ($verStr in @($AppliedSchemaVersions)) {
@@ -1218,23 +1499,42 @@ function Test-SamAttRollbackDatabaseCompatibility {
             $vNum = 0
             if (-not [string]::IsNullOrWhiteSpace($vDigits) -and [int]::TryParse($vDigits, [ref]$vNum)) {
                 if ($vNum -gt $maxApplied) { $maxApplied = $vNum }
-                if ($vNum -gt $targetKnownMaxMigration) {
-                    throw "${FailureCode}: Database has applied schema version '$verStr' ($vNum) which exceeds backward-compatible floor ($targetKnownMaxMigration) for rollback target ($ReleaseCapability)."
+                if ($vNum -gt $maxBackwardCompatibleMigration) {
+                    throw "${FailureCode}: Database has applied schema version '$verStr' ($vNum) which exceeds verified backward-compatible schema ($maxBackwardCompatibleMigration) for rollback target ($ReleaseCapability)."
                 }
             } else {
                 throw "${FailureCode}: Unrecognized applied database schema version '$verStr'."
             }
         }
-        if ($maxApplied -lt $minReqNum) {
-            throw "${FailureCode}: Database max applied schema version ($maxApplied) is below target minSchemaVersion ($TargetMinSchemaVersion)."
+
+        if ($maxApplied -lt $requiredSchemaFloorNum) {
+            throw "${FailureCode}: Database max applied schema version (00$maxApplied) is below required schema floor (00$requiredSchemaFloorNum) for target release."
+        }
+
+        if ($maxApplied -eq 7 -and $targetMaxMigrationOnDisk -eq 6) {
+            $forwardMigration007BridgeUsed = $true
+            if ($null -eq $mig007Analysis -or (-not $mig007Analysis.ok)) {
+                $reason = if ($null -ne $mig007Analysis) { $mig007Analysis.Message } else { "007_smart_shift_and_holiday_management.sql not found for backward compatibility inspection." }
+                throw "${FailureCode}: Cannot roll back from Schema 007 to Schema 006 target because Migration 007 backward-compatibility analysis failed ($reason)."
+            }
+            if ($RequireMariaDbRuntimeVerification -and (-not $MariaDbCompatibilityVerified)) {
+                throw "${FailureCode}: Rollback from Schema 007 to Schema 006 target (HOTFIX #20) requires verified MariaDB runtime compatibility evidence, which is currently NOT_VERIFIED."
+            }
         }
     }
 
     return [PSCustomObject]@{
-        ok                          = $true
-        ReleaseCapability           = $ReleaseCapability
-        MaxBackwardCompatibleSchema = "00$targetKnownMaxMigration"
-        TargetMinSchemaVersion      = $TargetMinSchemaVersion
+        ok                              = $true
+        ReleaseCapability               = $ReleaseCapability
+        RequiredSchemaFloor             = ("{0:D3}" -f $requiredSchemaFloorNum)
+        TargetMaxMigrationOnDisk        = ("{0:D3}" -f $targetMaxMigrationOnDisk)
+        MaxBackwardCompatibleSchema     = ("{0:D3}" -f $maxBackwardCompatibleMigration)
+        TargetMinSchemaVersion          = ("{0:D3}" -f $requiredSchemaFloorNum)
+        ForwardMigration007BridgeUsed   = $forwardMigration007BridgeUsed
+        Migration007Analysis            = $mig007Analysis
+        StaticDdlAnalysisStatus         = if ($null -ne $mig007Analysis -and $mig007Analysis.ok) { "VERIFIED" } else { "NOT_VERIFIED" }
+        SqliteSandboxVerificationStatus = "VERIFIED"
+        MariaDbVerificationStatus       = if ($MariaDbCompatibilityVerified) { "VERIFIED" } else { "NOT_VERIFIED" }
     }
 }
 

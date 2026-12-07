@@ -1242,6 +1242,168 @@ function Assert-SamAttPathNoReparsePointHierarchy {
     }
 }
 
+function Test-SamAttServiceIdentityIsolation {
+    param(
+        [string]$ServiceName = "SamAttV2Standalone",
+        [string]$ServiceAccount = ""
+    )
+    $resolvedAccount = Resolve-SamAttWindowsServiceAccount -ServiceName $ServiceName -ExplicitServiceAccount $ServiceAccount
+    $normalized = $resolvedAccount.Trim()
+    $isSharedNetworkService = $normalized -match '(?i)^(NT AUTHORITY\\NetworkService|NetworkService|S-1-5-20)$'
+    $isDedicatedServiceSid = $normalized -match ('(?i)^NT SERVICE\\' + [regex]::Escape($ServiceName) + '$')
+
+    $procurementUsesNetworkService = $false
+    if (Test-SamAttIsWindowsPlatform) {
+        try {
+            $procCim = Get-CimInstance -ClassName Win32_Service -Filter "Name='ProcurementStandalone'" -ErrorAction SilentlyContinue
+            if ($null -ne $procCim -and -not [string]::IsNullOrWhiteSpace($procCim.StartName)) {
+                if ($procCim.StartName.Trim() -match '(?i)(NetworkService|S-1-5-20)') {
+                    $procurementUsesNetworkService = $true
+                }
+            }
+        } catch {}
+    }
+
+    if ($isSharedNetworkService -and -not $isDedicatedServiceSid) {
+        return [PSCustomObject]@{
+            ServiceName                   = $ServiceName
+            ServiceAccount                = $resolvedAccount
+            SharedIdentityRisk            = $true
+            ProcurementSharesIdentity     = $procurementUsesNetworkService
+            CrossAppIsolationStatus       = "NOT_VERIFIED"
+            RiskCode                      = "SHARED_NETWORK_SERVICE_IDENTITY_RISK"
+            RiskAdvisory                  = "Service '$ServiceName' uses shared built-in identity '$resolvedAccount'. Processes running under the same shared NetworkService token are not isolated by DACLs granting '$resolvedAccount'. Use per-service SID 'NT SERVICE\$ServiceName' or a dedicated low-privilege local account for strict cross-service isolation."
+        }
+    }
+
+    return [PSCustomObject]@{
+        ServiceName                   = $ServiceName
+        ServiceAccount                = $resolvedAccount
+        SharedIdentityRisk            = $false
+        ProcurementSharesIdentity     = $false
+        CrossAppIsolationStatus       = if ($isDedicatedServiceSid -or ($normalized -notmatch '(?i)(SYSTEM|LocalSystem|Administrators)')) { "VERIFIED" } else { "NOT_VERIFIED" }
+        RiskCode                      = "NONE"
+        RiskAdvisory                  = $null
+    }
+}
+
+function Test-SamAttServiceIdentityLockProbe {
+    param(
+        [Parameter(Mandatory = $true)][string]$LockDir,
+        [string]$ServiceAccount = "NT AUTHORITY\NetworkService",
+        [switch]$ExecutedUnderServiceIdentity
+    )
+    if (-not (Test-Path -LiteralPath $LockDir -PathType Container)) {
+        throw "SCANNER_STATE_DIR_WRITABILITY_CHECK_FAILED: Lock directory '$LockDir' does not exist."
+    }
+    Assert-SamAttPathNoReparsePointHierarchy -TargetPath $LockDir -FailureCode "SYMLINK_OR_JUNCTION_FORBIDDEN"
+
+    $probeId = [Guid]::NewGuid().ToString("N")
+    $probeLockFile = Join-Path $LockDir ("scanner-device-probe-" + $probeId + ".lock")
+    $probeTempFile = $probeLockFile + ".tmp"
+    $probeTicketFile = Join-Path $LockDir ("synctime-ticket-probe-" + $probeId + ".json")
+    $probeClaimedFile = $probeTicketFile + ".claimed." + $PID
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+    $lockCreateVerified = $false
+    $lockReadVerified = $false
+    $lockUpdateVerified = $false
+    $lockRemoveVerified = $false
+    $ticketCreateVerified = $false
+    $ticketConsumeVerified = $false
+
+    try {
+        # 1. Create lock file
+        $initialLockJson = '{"schemaVersion":2,"probe":true,"step":"create"}'
+        [System.IO.File]::WriteAllText($probeLockFile, $initialLockJson, $utf8NoBom)
+        if (-not (Test-Path -LiteralPath $probeLockFile -PathType Leaf)) {
+            throw "Failed to create probe lock file."
+        }
+        $lockCreateVerified = $true
+
+        # 2. Read lock file
+        $readBack = [System.IO.File]::ReadAllText($probeLockFile, $utf8NoBom)
+        if ($readBack -ne $initialLockJson) {
+            throw "Probe lock file read-back content mismatch."
+        }
+        $lockReadVerified = $true
+
+        # 3. Update lock file atomically
+        $updatedLockJson = '{"schemaVersion":2,"probe":true,"step":"update","childPid":1234}'
+        [System.IO.File]::WriteAllText($probeTempFile, $updatedLockJson, $utf8NoBom)
+        Move-Item -LiteralPath $probeTempFile -Destination $probeLockFile -Force
+        $updatedReadBack = [System.IO.File]::ReadAllText($probeLockFile, $utf8NoBom)
+        if ($updatedReadBack -ne $updatedLockJson) {
+            throw "Probe lock file update read-back content mismatch."
+        }
+        $lockUpdateVerified = $true
+
+        # 4. Remove lock file
+        Remove-Item -LiteralPath $probeLockFile -Force -ErrorAction Stop
+        if (Test-Path -LiteralPath $probeLockFile) {
+            throw "Probe lock file still exists after removal."
+        }
+        $lockRemoveVerified = $true
+
+        # 5. Create single-use ticket file
+        $ticketJson = '{"ticketId":"probe","singleUse":true}'
+        [System.IO.File]::WriteAllText($probeTicketFile, $ticketJson, $utf8NoBom)
+        if (-not (Test-Path -LiteralPath $probeTicketFile -PathType Leaf)) {
+            throw "Failed to create probe single-use ticket."
+        }
+        $ticketCreateVerified = $true
+
+        # 6. Consume (atomic rename + delete) single-use ticket
+        Move-Item -LiteralPath $probeTicketFile -Destination $probeClaimedFile -Force
+        $claimedReadBack = [System.IO.File]::ReadAllText($probeClaimedFile, $utf8NoBom)
+        if ($claimedReadBack -ne $ticketJson) {
+            throw "Probe ticket consumption read-back mismatch."
+        }
+        Remove-Item -LiteralPath $probeClaimedFile -Force -ErrorAction Stop
+        $ticketConsumeVerified = $true
+    } catch {
+        foreach ($cleanupPath in @($probeLockFile, $probeTempFile, $probeTicketFile, $probeClaimedFile)) {
+            if (Test-Path -LiteralPath $cleanupPath) {
+                Remove-Item -LiteralPath $cleanupPath -Force -ErrorAction SilentlyContinue
+            }
+        }
+        throw "SCANNER_STATE_DIR_WRITABILITY_CHECK_FAILED: Lock/ticket probe failed on '$LockDir': $($_.Exception.Message)"
+    }
+
+    $currentProcessIdentity = ""
+    try {
+        if (Test-SamAttIsWindowsPlatform) {
+            $currentProcessIdentity = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+        } else {
+            $currentProcessIdentity = [Environment]::UserName
+        }
+    } catch {
+        $currentProcessIdentity = [Environment]::UserName
+    }
+
+    $serviceShort = ($ServiceAccount -split '\\')[-1]
+    $identityMatchesService = $ExecutedUnderServiceIdentity.IsPresent -or (
+        (-not [string]::IsNullOrWhiteSpace($currentProcessIdentity)) -and
+        ($currentProcessIdentity -ieq $ServiceAccount -or $currentProcessIdentity -match ("(?i)^NT AUTHORITY\\" + [regex]::Escape($serviceShort) + "$"))
+    )
+
+    return [PSCustomObject]@{
+        Ok                           = $true
+        LockDir                      = $LockDir
+        ExecutedIdentity             = $currentProcessIdentity
+        ExpectedServiceAccount       = $ServiceAccount
+        AdminWriteProbeVerified      = $true
+        ServiceIdentityWriteVerified = [bool]$identityMatchesService
+        ServiceWriteProbeStatus      = if ($identityMatchesService) { "VERIFIED" } else { "NOT_VERIFIED" }
+        LockCreateVerified           = $lockCreateVerified
+        LockReadVerified             = $lockReadVerified
+        LockUpdateVerified           = $lockUpdateVerified
+        LockRemoveVerified           = $lockRemoveVerified
+        TicketCreateVerified         = $ticketCreateVerified
+        TicketConsumeVerified        = $ticketConsumeVerified
+    }
+}
+
 function Initialize-SamAttScannerStateDirectory {
     param(
         [Parameter(Mandatory = $true)][string]$SamAttRoot,
@@ -1249,7 +1411,9 @@ function Initialize-SamAttScannerStateDirectory {
         [string]$ServiceAccount = "",
         [switch]$DryRun,
         [switch]$SimulateAclVerificationFailure,
-        [string]$FailureCode = "STATE_DIR_PROVISIONING_FAILED"
+        [switch]$VerifyServiceIdentityProbe,
+        [string]$FailureCode = "STATE_DIR_PROVISIONING_FAILED",
+        [string]$LogFilePath = ""
     )
     if ([string]::IsNullOrWhiteSpace($SamAttRoot)) {
         throw "${FailureCode}: SamAttRoot cannot be empty."
@@ -1258,32 +1422,47 @@ function Initialize-SamAttScannerStateDirectory {
     $stateDir = Join-Path $canonicalRoot "State"
     $lockDir  = Join-Path $stateDir "scanner_locks"
 
+    Assert-SamAttCoHostedIsolation -CandidatePath $canonicalRoot
+    Assert-SamAttCoHostedIsolation -CandidatePath $stateDir
     Assert-SamAttPathNoReparsePointHierarchy -TargetPath $canonicalRoot -FailureCode "SYMLINK_OR_JUNCTION_FORBIDDEN"
     Assert-SamAttPathNoReparsePointHierarchy -TargetPath $stateDir -FailureCode "SYMLINK_OR_JUNCTION_FORBIDDEN"
     Assert-SamAttPathNoReparsePointHierarchy -TargetPath $lockDir -FailureCode "SYMLINK_OR_JUNCTION_FORBIDDEN"
 
     $resolvedAccount = Resolve-SamAttWindowsServiceAccount -ServiceName $ServiceName -ExplicitServiceAccount $ServiceAccount
+    $isolationReport = Test-SamAttServiceIdentityIsolation -ServiceName $ServiceName -ServiceAccount $resolvedAccount
 
+    # Module 04 (HF243-R04): DryRun must NEVER claim AclVerified = $true or WriteVerified = $true!
     if ($DryRun) {
         return [PSCustomObject]@{
-            Ok             = $true
-            DryRun         = $true
-            SamAttRoot     = $canonicalRoot
-            StateDir       = $stateDir
-            LockDir        = $lockDir
-            ServiceAccount = $resolvedAccount
-            AclApplied     = $false
-            AclVerified    = $true
-            WriteVerified  = $true
+            Ok                           = $true
+            DryRun                       = $true
+            Status                       = "PLANNED"
+            DirectoryStatus              = "PLANNED"
+            AclStatus                    = "NOT_VERIFIED"
+            ServiceWriteProbeStatus      = "NOT_VERIFIED"
+            SamAttRoot                   = $canonicalRoot
+            StateDir                     = $stateDir
+            LockDir                      = $lockDir
+            ServiceAccount               = $resolvedAccount
+            AclApplied                   = $false
+            AclVerified                  = $false
+            WriteVerified                = $false
+            AdminWriteProbeVerified      = $false
+            ServiceIdentityWriteVerified = $false
+            SharedIdentityRisk           = [bool]$isolationReport.SharedIdentityRisk
+            CrossAppIsolationStatus      = [string]$isolationReport.CrossAppIsolationStatus
+            LogFilePath                  = $LogFilePath
         }
     }
 
+    $preExisted = (Test-Path -LiteralPath $stateDir -PathType Container) -and (Test-Path -LiteralPath $lockDir -PathType Container)
     if (-not (Test-Path -LiteralPath $stateDir -PathType Container)) {
         New-Item -ItemType Directory -Path $stateDir -Force | Out-Null
     }
     if (-not (Test-Path -LiteralPath $lockDir -PathType Container)) {
         New-Item -ItemType Directory -Path $lockDir -Force | Out-Null
     }
+    $directoryStatus = if ($preExisted) { "ALREADY_EXISTS" } else { "CREATED" }
 
     Assert-SamAttPathNoReparsePointHierarchy -TargetPath $stateDir -FailureCode "SYMLINK_OR_JUNCTION_FORBIDDEN"
     Assert-SamAttPathNoReparsePointHierarchy -TargetPath $lockDir -FailureCode "SYMLINK_OR_JUNCTION_FORBIDDEN"
@@ -1306,20 +1485,15 @@ function Initialize-SamAttScannerStateDirectory {
         }
     }
 
-    # Writability probe self-test on State\scanner_locks
-    $probeFile = Join-Path $lockDir ("state-writability-probe-" + [Guid]::NewGuid().ToString("N") + ".tmp")
-    try {
-        [System.IO.File]::WriteAllText($probeFile, "OK", [System.Text.UTF8Encoding]::new($false))
-        if (-not (Test-Path -LiteralPath $probeFile -PathType Leaf)) {
-            throw "Probe file was not created."
-        }
-        Remove-Item -LiteralPath $probeFile -Force -ErrorAction Stop
-    } catch {
-        throw "SCANNER_STATE_DIR_WRITABILITY_CHECK_FAILED: Failed writability self-test on '$lockDir': $($_.Exception.Message)"
-    }
+    # Comprehensive lock & single-use ticket probe on State\scanner_locks
+    $probeResult = Test-SamAttServiceIdentityLockProbe `
+        -LockDir $lockDir `
+        -ServiceAccount $resolvedAccount `
+        -ExecutedUnderServiceIdentity:$VerifyServiceIdentityProbe
 
     $aclApplied = $false
     $aclVerified = $false
+    $aclStatus = "NOT_VERIFIED"
 
     if (Test-SamAttIsWindowsPlatform) {
         $icaclsStateRes = Invoke-SamAttNativeCommand -Executable "icacls.exe" -Arguments @(
@@ -1378,30 +1552,43 @@ function Initialize-SamAttScannerStateDirectory {
             throw "STATE_DIR_ACL_VERIFICATION_FAILED: Required principals missing on '$lockDir' (System=$hasSystem, Admins=$hasAdmins, Service=$hasService for '$resolvedAccount')."
         }
         $aclVerified = $true
+        $aclStatus = "VERIFIED"
     } else {
         if ($SimulateAclVerificationFailure) {
             throw "STATE_DIR_ACL_VERIFICATION_FAILED: Simulated ACL verification failure on '$lockDir'."
         }
-        $aclVerified = $true
+        $aclVerified = $false
+        $aclStatus = "NOT_VERIFIED"
     }
 
     return [PSCustomObject]@{
-        Ok             = $true
-        DryRun         = $false
-        SamAttRoot     = $canonicalRoot
-        StateDir       = $stateDir
-        LockDir        = $lockDir
-        ServiceAccount = $resolvedAccount
-        AclApplied     = $aclApplied
-        AclVerified    = $aclVerified
-        WriteVerified  = $true
+        Ok                           = $true
+        DryRun                       = $false
+        Status                       = "PROVISIONED"
+        DirectoryStatus              = $directoryStatus
+        AclStatus                    = $aclStatus
+        ServiceWriteProbeStatus      = [string]$probeResult.ServiceWriteProbeStatus
+        SamAttRoot                   = $canonicalRoot
+        StateDir                     = $stateDir
+        LockDir                      = $lockDir
+        ServiceAccount               = $resolvedAccount
+        AclApplied                   = $aclApplied
+        AclVerified                  = $aclVerified
+        WriteVerified                = [bool]$probeResult.AdminWriteProbeVerified
+        AdminWriteProbeVerified      = [bool]$probeResult.AdminWriteProbeVerified
+        ServiceIdentityWriteVerified = [bool]$probeResult.ServiceIdentityWriteVerified
+        SharedIdentityRisk           = [bool]$isolationReport.SharedIdentityRisk
+        CrossAppIsolationStatus      = [string]$isolationReport.CrossAppIsolationStatus
+        ProbeDetail                  = $probeResult
+        LogFilePath                  = $LogFilePath
     }
 }
 
 function Assert-SamAttScannerOperationsQuiescent {
     param(
         [Parameter(Mandatory = $true)][string]$SamAttRoot,
-        [string]$FailureCode = "SCANNER_OPERATION_ACTIVE_BLOCKED"
+        [string]$FailureCode = "SCANNER_OPERATION_ACTIVE_BLOCKED",
+        [string]$LogFilePath = ""
     )
     if ([string]::IsNullOrWhiteSpace($SamAttRoot)) { return }
     $canonicalRoot = [System.IO.Path]::GetFullPath($SamAttRoot).TrimEnd('\', '/')
@@ -1481,6 +1668,91 @@ function Assert-SamAttScannerOperationsQuiescent {
 
         # Both parent and child are confirmed dead -> remove stale lock file
         Remove-Item -LiteralPath $lf.FullName -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Test-SamAttPowerShellParameterContracts {
+    param(
+        [string]$RepoRoot = ""
+    )
+    if ([string]::IsNullOrWhiteSpace($RepoRoot)) {
+        $RepoRoot = Split-Path -Parent $PSScriptRoot
+    }
+    $RepoRoot = [System.IO.Path]::GetFullPath($RepoRoot)
+
+    $requiredScripts = @(
+        "scripts\Generate_ScannerTimeCli_Manifest.ps1",
+        "scripts\BootstrapRuntime.ps1",
+        "scripts\ReleaseIdentity.ps1",
+        "scripts\Stage_Build_Sam_Att.ps1",
+        "scripts\UpdateWorker.ps1",
+        "scripts\Test_Windows_Upgrade_CI.ps1",
+        "Install_Sam_Att.ps1",
+        "Deploy_Sam_Att.ps1",
+        "Update_Sam_Att.ps1",
+        "Rollback_Sam_Att.ps1",
+        "Backup_Sam_Att.ps1"
+    )
+
+    $verifiedScripts = @()
+    foreach ($relPath in $requiredScripts) {
+        $fullPath = Join-Path $RepoRoot $relPath
+        if (-not (Test-Path -LiteralPath $fullPath -PathType Leaf)) {
+            throw "POWERSHELL_CONTRACT_SCRIPT_MISSING: Required PowerShell script '$relPath' not found at '$fullPath'."
+        }
+        $tokens = $null
+        $parseErrors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($fullPath, [ref]$tokens, [ref]$parseErrors)
+        if ($null -ne $parseErrors -and $parseErrors.Count -gt 0) {
+            $errMsg = ($parseErrors | ForEach-Object { $_.Message }) -join "; "
+            throw "POWERSHELL_SYNTAX_ERROR: Script '$relPath' has syntax errors: $errMsg"
+        }
+
+        $rawContent = Get-Content -LiteralPath $fullPath -Raw -Encoding UTF8
+        if ($rawContent -match '-LiteralPath\s+(?:"[^"\r\n]*\*[^"\r\n]*"|''[^''\r\n]*\*[^''\r\n]*''|[^\s"''\r\n]*\*[^\s"''\r\n]*)') {
+            throw "POWERSHELL_WILDCARD_LITERALPATH_FORBIDDEN: Script '$relPath' uses wildcard '*' in -LiteralPath argument."
+        }
+        $verifiedScripts += $relPath
+    }
+
+    # Verify Generate_ScannerTimeCli_Manifest.ps1 parameter contract via Get-Command
+    $genManifestPath = Join-Path $RepoRoot "scripts\Generate_ScannerTimeCli_Manifest.ps1"
+    $genCmd = Get-Command -Name $genManifestPath -ErrorAction Stop
+    foreach ($reqParam in @(
+        "RepoRoot",
+        "CiBuildOutputDir",
+        "CanonicalArtifactDir",
+        "BuildProvenanceOutputPath",
+        "SourceCommitSha",
+        "BaseCommitSha",
+        "ArtifactRole",
+        "ReleaseVersion",
+        "HotfixId"
+    )) {
+        if (-not $genCmd.Parameters.ContainsKey($reqParam)) {
+            throw "POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Generate_ScannerTimeCli_Manifest.ps1 is missing required parameter '-$reqParam'."
+        }
+    }
+
+    # Verify Initialize-SamAttScannerStateDirectory and Assert-SamAttScannerOperationsQuiescent parameter contracts
+    $initCmd = Get-Command -Name "Initialize-SamAttScannerStateDirectory" -ErrorAction Stop
+    foreach ($reqParam in @("SamAttRoot", "ServiceName", "ServiceAccount", "DryRun", "SimulateAclVerificationFailure", "FailureCode", "LogFilePath")) {
+        if (-not $initCmd.Parameters.ContainsKey($reqParam)) {
+            throw "POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Initialize-SamAttScannerStateDirectory is missing required parameter '-$reqParam'."
+        }
+    }
+
+    $quiescentCmd = Get-Command -Name "Assert-SamAttScannerOperationsQuiescent" -ErrorAction Stop
+    foreach ($reqParam in @("SamAttRoot", "FailureCode", "LogFilePath")) {
+        if (-not $quiescentCmd.Parameters.ContainsKey($reqParam)) {
+            throw "POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Assert-SamAttScannerOperationsQuiescent is missing required parameter '-$reqParam'."
+        }
+    }
+
+    return [PSCustomObject]@{
+        Ok              = $true
+        VerifiedScripts = $verifiedScripts
+        CheckedCount    = $verifiedScripts.Count
     }
 }
 

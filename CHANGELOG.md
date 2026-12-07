@@ -2,6 +2,29 @@
 
 ---
 
+## [v2.1.19 — HOTFIX #24.3.1 FINAL — CI CONTRACT CORRECTION & ACCEPTANCE EVIDENCE HARDENING (SAM-DEV V1.3 FINAL EDITION)] — 2026-12-06
+
+ฐาน Release ต่อเนื่องจาก HOTFIX #24.3 FINAL (`41d339787d45329d0a8c9b0e1f8a7fa0f3960a49`, แก้ไข CI Run #80 — `47636674502`, Job `146041358494`) เพื่อปิดข้อบกพร่องครบทั้ง 5 ประเด็น (`HF243-R01 .. HF243-R05`) ตามมาตรฐาน **SAM-DEV V1.3 FINAL EDITION**:
+
+1. **Module 01 (HF243-R01 — P0) — PowerShell Parameter Contract Correction (`scripts/Generate_ScannerTimeCli_Manifest.ps1`, `scripts/BootstrapRuntime.ps1`, `.github/workflows/ci.yml`):**
+   - แก้ไขสาเหตุของความล้มเหลวใน GitHub Actions Run #80 (`ParameterBindingException: A parameter cannot be found that matches parameter name 'BaseCommitSha'`) โดยเอาอาร์กิวเมนต์ `-BaseCommitSha` ออกจากจุดเรียกใน `.github/workflows/ci.yml` และรองรับพารามิเตอร์ทางเลือก `[string]$BaseCommitSha = ""` ที่ตรวจสอบรูปแบบ SHA-1 40 ตัวอักษรฐานสิบหก (`^[0-9a-f]{40}$` แบบ Fail-Closed ด้วย `INVALID_BASE_COMMIT_SHA`) โดยไม่ทับค่า `sourceCommitSha`
+   - เพิ่มพารามิเตอร์ `[string]$LogFilePath = ""` ในทั้ง `Initialize-SamAttScannerStateDirectory` และ `Assert-SamAttScannerOperationsQuiescent` ให้ตรงกับสัญญาการเรียกใช้จาก `Install_Sam_Att.ps1`, `Deploy_Sam_Att.ps1`, `Rollback_Sam_Att.ps1` และ `scripts/UpdateWorker.ps1`
+   - ยกเลิกการใช้ Wildcard ร่วมกับ `-LiteralPath` ทั้งหมด เปลี่ยนเป็นการวนลูปคัดลอกไฟล์ระบุชื่อชัดเจน 5 ไฟล์ (`ScannerTimeCli.exe`, `.dll`, `.deps.json`, `.runtimeconfig.json`, `.manifest.json`), รีเซ็ต `$global:LASTEXITCODE = 0` หลังการเรียกคำสั่งภายนอกทางเลือก และเพิ่ม `Test-SamAttPowerShellParameterContracts` ตรวจสอบ AST + Parameter Contract ของสคริปต์ `.ps1` ทั้งหมดใน CI
+2. **Module 02 (HF243-R02 — P1) — Canonical Artifact & JSON Byte Correspondence (`scripts/Generate_ScannerTimeCli_Manifest.ps1`, `.github/workflows/ci.yml`, `timeService.ts`):**
+   - แยกโฟลเดอร์ `RawPublishDir` (`$tempPubDir`) ออกจาก `CanonicalArtifactDir` (`$tempCanonicalDir`) อย่างชัดเจน: คัดลอก `.exe` และ `.dll` แบบไบต์ต่อไบต์โดยไม่ผ่านการแปลงข้อความ (ตรวจ PE COFF Machine Header `0x014c`), แปลงเฉพาะไฟล์ `.deps.json` และ `.runtimeconfig.json` ให้เป็น UTF-8 (No BOM) + LF เพียงครั้งเดียวใน `CanonicalArtifactDir`, คำนวณ SHA-256 และสร้าง `ScannerTimeCli.manifest.json` จากไฟล์ Canonical แล้วคัดลอกเข้าสู่ `ScannerReader\` แบบไบต์ต่อไบต์ 100%
+   - ปรับปรุง `prepareCanonicalScannerTimeCliArtifacts` และ `verifyCiBuildCorrespondenceWithDeploymentArtifacts` ให้เปรียบเทียบความตรงกันแบบ Byte-Exact 100% ระหว่าง `CanonicalArtifactDir` กับ `ScannerReader\`
+3. **Module 03 (HF243-R03 — P0) — Database Rollback Compatibility Evidence (`scripts/ReleaseIdentity.ps1`, `isolatedStaging.ts`):**
+   - ยกเลิกการสมมติค่าคงที่ `7` ใน `Test-SamAttRollbackDatabaseCompatibility` และ `verifyRollbackDatabaseCompatibility` โดยเปลี่ยนเป็นการสแกนและเรียงลำดับไฟล์ SQL Migration จริงบนดิสก์ (`001..007`) พร้อมกำหนดระดับ Schema ขั้นต่ำของแต่ละ Target Release (`006` สำหรับ `v2.1.12-hf20` และ `007` สำหรับ `v2.1.15-hf23`, `v2.1.19-hf24.3`, `v2.1.19-hf24.3.1`)
+   - เพิ่มตัวตรวจสอบ DDL ของ `007_smart_shift_and_holiday_management.sql` (`Inspect-SamAttMigration007BackwardCompatibility` / `analyzeMigration007BackwardCompatibility`) ยืนยันค่า Normalized SHA-256 (`9fce37034f56e92ee739d8e71f06f230cf5f12366a6384cb936516f3d51652ac`), ตารางใหม่ 6 ตารางที่เป็น Additive ล้วน, คอลัมน์ใหม่ 10 คอลัมน์บน `hospital_holidays` ที่เป็น Nullable หรือมี `DEFAULT` ครบทุกคอลัมน์ และไม่มีคำสั่งทำลายโครงสร้างเดิม พร้อมแยกรายงานสถานะ `staticDdlAnalysisStatus`, `sqliteSandboxVerificationStatus` (`VERIFIED`) และ `mariadbVerificationStatus` (`NOT_VERIFIED`) ตามข้อเท็จจริง
+4. **Module 04 (HF243-R04 — P1) — State Directory ACL & Service Identity Verification (`scripts/BootstrapRuntime.ps1`, `.github/workflows/ci.yml`):**
+   - แก้ไข `Initialize-SamAttScannerStateDirectory` ในโหมด `-DryRun` ให้คืนค่าตามจริง (`AclVerified = $false`, `WriteVerified = $false`, `AdminWriteProbeVerified = $false`, `ServiceIdentityWriteVerified = $false`, `Status = "PLANNED"`, `AclStatus = "NOT_VERIFIED"`, `ServiceWriteProbeStatus = "NOT_VERIFIED"`)
+   - เพิ่ม `Test-SamAttServiceIdentityLockProbe` ทดสอบการสร้าง/อ่าน/อัปเดต/ลบไฟล์ล็อก และการสร้าง/ใช้แล้วลบไฟล์ตั๋ว `SyncTime` จริงใน `State\scanner_locks` และเพิ่ม `Test-SamAttServiceIdentityIsolation` แยกสถานะเมื่อใช้บัญชีร่วม `NT AUTHORITY\NetworkService` (`SharedIdentityRisk = $true`, `CrossAppIsolationStatus = "NOT_VERIFIED"`) โดยไม่แตะต้อง `ProcurementStandalone`
+5. **Module 05 (HF243-R05 — P1) — Authentic Legacy Rollback Acceptance Evidence (`scripts/ReleaseIdentity.ps1`, `isolatedStaging.ts`, `.github/workflows/ci.yml`, `scanner-time-management-hf24.test.ts`):**
+   - เพิ่ม Commit SHA จริงของ `HOTFIX #23` (`8b7eebea6017c72a85c2b6d4c9a9d8e20159502d`) และ `HOTFIX #20` (`7297ce867133bef666ff338a50318c9b7d1efa3b`) ลงในรายการ Known Pre-HF24 Legacy Releases พร้อมตรวจสอบโค้ดจริงใน Snapshot (`backend/src/config/env.ts`, `backend/src/modules/scanners/routes.ts`, `package.json`) และบล็อกการปลอมแปลง Legacy Commit SHA บน Snapshot รุ่นใหม่ด้วย `CONFLICTING_CAPABILITY_EVIDENCE`
+   - เปิด `fetch-depth: 0` ใน `.github/workflows/ci.yml` เพื่อดึงประวัติ Git จริงมาสร้าง `git worktree` ทดสอบ Rollback ย้อนกลับไปยัง Commit จริงของ `HOTFIX #20` และ `HOTFIX #23` (Level 2/3 Authentic Historical Release) ควบคู่กับชุดทดสอบ `Group J (HF2431-01 .. HF2431-40)` (รวม 172 กรณีทดสอบใน `scanner-time-management-hf24.test.ts`)
+
+---
+
 ## [v2.1.19 — HOTFIX #24.3 FINAL — CI-BUILT RELEASE ARTIFACT & BACKWARD-COMPATIBLE DEPLOYMENT SAFETY (SAM-DEV V1.3 FINAL EDITION)] — 2026-12-06
 
 ฐาน Release ต่อเนื่องจาก HOTFIX #24.2 FINAL (`bc229631826f8e86afdfe1be06f834f367b8c95a`, แก้ไข CI Run #79 — `47628795606`) เพื่อปิดช่องโหว่ครบทั้ง 5 ประเด็น (`HF242-R01 .. HF242-R05`) ตามมาตรฐาน **SAM-DEV V1.3 FINAL EDITION**:

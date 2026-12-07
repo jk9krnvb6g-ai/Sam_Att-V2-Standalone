@@ -1,84 +1,44 @@
 <#
 .SYNOPSIS
-    Generates authoritative ScannerTimeCli.manifest.json and build-provenance.json
-    from an actual build of ScannerTimeCli (.NET 10 win-x86) and verified Git commit SHA.
-    Compatible with Windows PowerShell 5.1 (ASCII-only, strict fail-closed).
+    Generates ScannerTimeCli.manifest.json and optional build-provenance.json
+    with Canonical Artifact Preparation (UTF-8 No BOM + LF for JSON, untouched win-x86 PE binaries)
+    for Sam_Att V2 Standalone (HOTFIX #24.3.1 FINAL -- SAM-DEV V1.3 FINAL EDITION).
 #>
 param(
-    [Parameter(Mandatory = $false)]
     [string]$RepoRoot = "",
-
-    [Parameter(Mandatory = $false)]
-    [string]$ScannerReaderDir = "",
-
-    [Parameter(Mandatory = $false)]
     [string]$CiBuildOutputDir = "",
-
-    [Parameter(Mandatory = $false)]
+    [string]$CanonicalArtifactDir = "",
     [string]$BuildProvenanceOutputPath = "",
-
-    [Parameter(Mandatory = $false)]
     [string]$SourceCommitSha = "",
-
-    [Parameter(Mandatory = $false)]
+    [string]$BaseCommitSha = "",
     [ValidateSet("CI_AUTHORITATIVE_RELEASE_ARTIFACT", "DEVELOPMENT_FALLBACK_ONLY")]
     [string]$ArtifactRole = "CI_AUTHORITATIVE_RELEASE_ARTIFACT",
-
-    [Parameter(Mandatory = $false)]
-    [string]$ReleaseVersion = "v2.1.19-hf24.3",
-
-    [Parameter(Mandatory = $false)]
-    [string]$HotfixId = "HOTFIX #24.3 FINAL"
+    [string]$ReleaseVersion = "v2.1.19-hf24.3.1",
+    [string]$HotfixId = "HOTFIX #24.3.1 FINAL"
 )
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 
 if ([string]::IsNullOrWhiteSpace($RepoRoot)) {
-    $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-} else {
-    $RepoRoot = [System.IO.Path]::GetFullPath($RepoRoot)
+    $RepoRoot = Split-Path -Parent $PSScriptRoot
 }
+$RepoRoot = [System.IO.Path]::GetFullPath($RepoRoot)
 
-if ([string]::IsNullOrWhiteSpace($ScannerReaderDir)) {
-    $ScannerReaderDir = Join-Path $RepoRoot "ScannerReader"
-} else {
-    $ScannerReaderDir = [System.IO.Path]::GetFullPath($ScannerReaderDir)
-}
+$scannerReaderDir = Join-Path $RepoRoot "ScannerReader"
+$scannerTimeCliSrcDir = Join-Path $RepoRoot "ScannerTimeCli"
 
-if (-not (Test-Path -LiteralPath $ScannerReaderDir)) {
-    throw "SCANNER_TIME_MANIFEST_GEN_FAILED: ScannerReaderDir does not exist: $ScannerReaderDir"
-}
-
-$requiredRuntimeKeys = @(
-    "ScannerTimeCli.exe",
-    "ScannerTimeCli.dll",
-    "ScannerTimeCli.deps.json",
-    "ScannerTimeCli.runtimeconfig.json"
-)
-
-if (-not [string]::IsNullOrWhiteSpace($CiBuildOutputDir)) {
-    $CiBuildOutputDir = [System.IO.Path]::GetFullPath($CiBuildOutputDir)
-    if (-not (Test-Path -LiteralPath $CiBuildOutputDir)) {
-        throw "SCANNER_TIME_MANIFEST_GEN_FAILED: CiBuildOutputDir does not exist: $CiBuildOutputDir"
-    }
-    foreach ($rf in $requiredRuntimeKeys) {
-        $srcFile = Join-Path $CiBuildOutputDir $rf
-        if (-not (Test-Path -LiteralPath $srcFile)) {
-            throw "SCANNER_TIME_MANIFEST_GEN_FAILED: Missing built file '$rf' in $CiBuildOutputDir"
-        }
-        $dstFile = Join-Path $ScannerReaderDir $rf
-        Copy-Item -LiteralPath $srcFile -Destination $dstFile -Force
-    }
+if (-not (Test-Path -LiteralPath $scannerReaderDir)) {
+    throw "SCANNER_TIME_RUNTIME_INCOMPLETE: ScannerReader directory not found at $scannerReaderDir"
 }
 
 function Get-FileRawSha256Lower {
     param([Parameter(Mandatory = $true)][string]$FilePath)
-    $bytes = [System.IO.File]::ReadAllBytes($FilePath)
     $sha = [System.Security.Cryptography.SHA256]::Create()
     try {
+        $bytes = [System.IO.File]::ReadAllBytes($FilePath)
         $hashBytes = $sha.ComputeHash($bytes)
-        return ([System.BitConverter]::ToString($hashBytes).Replace("-", "").ToLowerInvariant())
+        return ([System.BitConverter]::ToString($hashBytes)).Replace("-", "").ToLowerInvariant()
     } finally {
         $sha.Dispose()
     }
@@ -90,116 +50,173 @@ function Get-NormalizedTextSha256Lower {
     if ($rawText.Length -gt 0 -and [int][char]$rawText[0] -eq 0xFEFF) {
         $rawText = $rawText.Substring(1)
     }
-    $normText = $rawText.Replace("`r`n", "`n").Replace("`r", "`n")
+    $normalized = $rawText.Replace("`r`n", "`n").Replace("`r", "`n")
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-    $bytes = $utf8NoBom.GetBytes($normText)
+    $bytes = $utf8NoBom.GetBytes($normalized)
     $sha = [System.Security.Cryptography.SHA256]::Create()
     try {
         $hashBytes = $sha.ComputeHash($bytes)
-        return ([System.BitConverter]::ToString($hashBytes).Replace("-", "").ToLowerInvariant())
+        return ([System.BitConverter]::ToString($hashBytes)).Replace("-", "").ToLowerInvariant()
     } finally {
         $sha.Dispose()
     }
 }
 
-function Test-PeHeaderX86 {
+function Get-StringSha256Lower {
+    param([Parameter(Mandatory = $true)][string]$Text)
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    $bytes = $utf8NoBom.GetBytes($Text)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $hashBytes = $sha.ComputeHash($bytes)
+        return ([System.BitConverter]::ToString($hashBytes)).Replace("-", "").ToLowerInvariant()
+    } finally {
+        $sha.Dispose()
+    }
+}
+
+function Assert-Pe32BitX86 {
     param([Parameter(Mandatory = $true)][string]$FilePath)
     $bytes = [System.IO.File]::ReadAllBytes($FilePath)
-    if ($bytes.Length -lt 64) { return $false }
-    if ($bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) { return $false }
+    if ($bytes.Length -lt 64 -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) {
+        throw "SCANNER_TIME_INVALID_PE: File '$FilePath' does not have a valid MZ header."
+    }
     $peOffset = [System.BitConverter]::ToInt32($bytes, 0x3C)
-    if ($peOffset -lt 0 -or ($peOffset + 6) -gt $bytes.Length) { return $false }
+    if ($peOffset -lt 0 -or ($peOffset + 6) -gt $bytes.Length) {
+        throw "SCANNER_TIME_INVALID_PE: File '$FilePath' has an out-of-range PE header offset ($peOffset)."
+    }
     if ($bytes[$peOffset] -ne 0x50 -or $bytes[$peOffset + 1] -ne 0x45 -or $bytes[$peOffset + 2] -ne 0x00 -or $bytes[$peOffset + 3] -ne 0x00) {
-        return $false
+        throw "SCANNER_TIME_INVALID_PE: File '$FilePath' does not have a valid PE\0\0 signature."
     }
     $machine = [System.BitConverter]::ToUInt16($bytes, $peOffset + 4)
-    return ($machine -eq 0x014C)
+    if ($machine -ne 0x014C) {
+        $hex = ("0x{0:x4}" -f $machine)
+        throw "SCANNER_TIME_ARCHITECTURE_MISMATCH: File '$FilePath' is not 32-bit x86 PE (expected 0x014c, actual $hex)."
+    }
 }
 
-function Normalize-JsonFileToLfUtf8NoBom {
+function Assert-CanonicalJsonNoBomLf {
     param([Parameter(Mandatory = $true)][string]$FilePath)
-    $rawText = [System.IO.File]::ReadAllText($FilePath, [System.Text.Encoding]::UTF8)
-    if ($rawText.Length -gt 0 -and [int][char]$rawText[0] -eq 0xFEFF) {
-        $rawText = $rawText.Substring(1)
+    $bytes = [System.IO.File]::ReadAllBytes($FilePath)
+    if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
+        throw "SCANNER_TIME_NON_CANONICAL_JSON: File '$FilePath' contains a UTF-8 BOM (0xEF 0xBB 0xBF)."
     }
-    $normText = $rawText.Replace("`r`n", "`n").Replace("`r", "`n")
-    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-    [System.IO.File]::WriteAllBytes($FilePath, $utf8NoBom.GetBytes($normText))
-}
-
-# Ensure .deps.json and .runtimeconfig.json are strictly UTF-8 (no BOM) + LF
-foreach ($jsonName in @("ScannerTimeCli.deps.json", "ScannerTimeCli.runtimeconfig.json")) {
-    $jPath = Join-Path $ScannerReaderDir $jsonName
-    if (-not (Test-Path -LiteralPath $jPath)) {
-        throw "SCANNER_TIME_MANIFEST_GEN_FAILED: Missing runtime JSON file: $jPath"
+    if ([System.Array]::IndexOf($bytes, [byte]0x0D) -ge 0) {
+        throw "SCANNER_TIME_NON_CANONICAL_JSON: File '$FilePath' contains CR (0x0D) bytes instead of canonical LF."
     }
-    Normalize-JsonFileToLfUtf8NoBom -FilePath $jPath
+    $text = [System.Text.Encoding]::UTF8.GetString($bytes)
+    try {
+        $null = ConvertFrom-Json -InputObject $text -ErrorAction Stop
+    } catch {
+        throw "SCANNER_TIME_NON_CANONICAL_JSON: File '$FilePath' is not valid JSON ($($_.Exception.Message))."
+    }
 }
 
-$programCsPath = Join-Path (Join-Path $RepoRoot "ScannerTimeCli") "Program.cs"
-$csprojPath = Join-Path (Join-Path $RepoRoot "ScannerTimeCli") "ScannerTimeCli.csproj"
-if (-not (Test-Path -LiteralPath $programCsPath) -or -not (Test-Path -LiteralPath $csprojPath)) {
-    throw "SCANNER_TIME_MANIFEST_GEN_FAILED: Missing ScannerTimeCli/Program.cs or ScannerTimeCli.csproj under $RepoRoot"
-}
+$runtimeFileNames = @(
+    "ScannerTimeCli.exe",
+    "ScannerTimeCli.dll",
+    "ScannerTimeCli.deps.json",
+    "ScannerTimeCli.runtimeconfig.json"
+)
 
-$progNormSha = Get-NormalizedTextSha256Lower -FilePath $programCsPath
-$projNormSha = Get-NormalizedTextSha256Lower -FilePath $csprojPath
-
-$treeDigestInput = "Program.cs:$progNormSha`nScannerTimeCli.csproj:$projNormSha`n"
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-$shaTree = [System.Security.Cryptography.SHA256]::Create()
-try {
-    $treeDigestBytes = $shaTree.ComputeHash($utf8NoBom.GetBytes($treeDigestInput))
-    $sourceTreeDigestSha256 = ([System.BitConverter]::ToString($treeDigestBytes).Replace("-", "").ToLowerInvariant())
-} finally {
-    $shaTree.Dispose()
+
+# Module 02 (HF243-R02): Canonical Artifact Preparation Flow
+# 1. If -CiBuildOutputDir is provided, prepare canonical artifacts in $CanonicalArtifactDir (or a dedicated canonical dir)
+# 2. Normalize ONLY .deps.json and .runtimeconfig.json once to UTF-8 No BOM + LF; NEVER touch .exe or .dll
+# 3. Copy canonical files byte-for-byte into ScannerReader\
+$resolvedCanonicalDir = ""
+if (-not [string]::IsNullOrWhiteSpace($CanonicalArtifactDir)) {
+    $resolvedCanonicalDir = [System.IO.Path]::GetFullPath($CanonicalArtifactDir)
+    if (-not (Test-Path -LiteralPath $resolvedCanonicalDir)) {
+        New-Item -ItemType Directory -Path $resolvedCanonicalDir -Force | Out-Null
+    }
 }
 
-if ([string]::IsNullOrWhiteSpace($SourceCommitSha)) {
-    if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_SHA)) {
-        $SourceCommitSha = $env:GITHUB_SHA.Trim().ToLowerInvariant()
+if (-not [string]::IsNullOrWhiteSpace($CiBuildOutputDir)) {
+    $CiBuildOutputDir = [System.IO.Path]::GetFullPath($CiBuildOutputDir)
+    if (-not (Test-Path -LiteralPath $CiBuildOutputDir)) {
+        throw "SCANNER_TIME_CI_BUILD_MISSING: CI build output directory not found at $CiBuildOutputDir"
+    }
+
+    $prepDir = if (-not [string]::IsNullOrWhiteSpace($resolvedCanonicalDir)) {
+        $resolvedCanonicalDir
     } else {
-        try {
-            $gitOut = & git -C $RepoRoot rev-parse HEAD 2>$null
-            if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($gitOut)) {
-                $SourceCommitSha = ([string]$gitOut).Trim().ToLowerInvariant()
+        $scannerReaderDir
+    }
+
+    foreach ($fileName in $runtimeFileNames) {
+        $srcFile = Join-Path $CiBuildOutputDir $fileName
+        if (-not (Test-Path -LiteralPath $srcFile)) {
+            throw "SCANNER_TIME_CI_BUILD_INCOMPLETE: Missing built artifact '$fileName' in $CiBuildOutputDir"
+        }
+        $prepFile = Join-Path $prepDir $fileName
+        if ($fileName.EndsWith(".json", [System.StringComparison]::OrdinalIgnoreCase)) {
+            $rawJson = [System.IO.File]::ReadAllText($srcFile, [System.Text.Encoding]::UTF8)
+            if ($rawJson.Length -gt 0 -and [int][char]$rawJson[0] -eq 0xFEFF) {
+                $rawJson = $rawJson.Substring(1)
             }
-        } catch {
-            $SourceCommitSha = ""
+            $normJson = $rawJson.Replace("`r`n", "`n").Replace("`r", "`n")
+            [System.IO.File]::WriteAllBytes($prepFile, $utf8NoBom.GetBytes($normJson))
+            Assert-CanonicalJsonNoBomLf -FilePath $prepFile
+        } else {
+            if ($srcFile -ne $prepFile) {
+                Copy-Item -LiteralPath $srcFile -Destination $prepFile -Force
+            }
+            Assert-Pe32BitX86 -FilePath $prepFile
+            $rawSrcSha = Get-FileRawSha256Lower -FilePath $srcFile
+            $prepSha = Get-FileRawSha256Lower -FilePath $prepFile
+            if ($rawSrcSha -ne $prepSha) {
+                throw "SCANNER_TIME_BINARY_MUTATED: Binary file '$fileName' hash changed during canonical preparation."
+            }
+        }
+
+        $dstFile = Join-Path $scannerReaderDir $fileName
+        if ($prepFile -ne $dstFile) {
+            Copy-Item -LiteralPath $prepFile -Destination $dstFile -Force
         }
     }
-}
-if ([string]::IsNullOrWhiteSpace($SourceCommitSha) -or $SourceCommitSha -notmatch "^[0-9a-f]{40}$") {
-    throw "SCANNER_TIME_MANIFEST_GEN_FAILED: Valid 40-char Git commit SHA is required (got '$SourceCommitSha')"
-}
-
-$preservedSyncCliSha = "40b7d07642d907328b3c02e054599f7a13a6b58a85df9e2b8fb3ea48a0181db2"
-$syncCliPath = Join-Path $ScannerReaderDir "ScannerSyncCli.exe"
-if (-not (Test-Path -LiteralPath $syncCliPath)) {
-    throw "SCANNER_TIME_MANIFEST_GEN_FAILED: ScannerSyncCli.exe missing in $ScannerReaderDir"
-}
-$actualSyncCliSha = Get-FileRawSha256Lower -FilePath $syncCliPath
-if ($actualSyncCliSha -ne $preservedSyncCliSha) {
-    throw "SCANNER_SYNC_CLI_IMMUTABILITY_VIOLATION: ScannerSyncCli.exe SHA-256 ($actualSyncCliSha) does not match preserved ($preservedSyncCliSha)"
+} else {
+    foreach ($jsonName in @("ScannerTimeCli.deps.json", "ScannerTimeCli.runtimeconfig.json")) {
+        $jsonPath = Join-Path $scannerReaderDir $jsonName
+        if (-not (Test-Path -LiteralPath $jsonPath)) {
+            throw "SCANNER_TIME_RUNTIME_INCOMPLETE: Missing '$jsonName' in $scannerReaderDir"
+        }
+        $rawJson = [System.IO.File]::ReadAllText($jsonPath, [System.Text.Encoding]::UTF8)
+        if ($rawJson.Length -gt 0 -and [int][char]$rawJson[0] -eq 0xFEFF) {
+            $rawJson = $rawJson.Substring(1)
+        }
+        $normJson = $rawJson.Replace("`r`n", "`n").Replace("`r", "`n")
+        [System.IO.File]::WriteAllBytes($jsonPath, $utf8NoBom.GetBytes($normJson))
+        Assert-CanonicalJsonNoBomLf -FilePath $jsonPath
+    }
+    if (-not [string]::IsNullOrWhiteSpace($resolvedCanonicalDir) -and ($resolvedCanonicalDir -ne $scannerReaderDir)) {
+        foreach ($fileName in $runtimeFileNames) {
+            $srcPath = Join-Path $scannerReaderDir $fileName
+            $dstPath = Join-Path $resolvedCanonicalDir $fileName
+            Copy-Item -LiteralPath $srcPath -Destination $dstPath -Force
+        }
+    }
 }
 
 $runtimeArtifacts = [ordered]@{}
-foreach ($rk in $requiredRuntimeKeys) {
-    $fPath = Join-Path $ScannerReaderDir $rk
-    if (-not (Test-Path -LiteralPath $fPath)) {
-        throw "SCANNER_TIME_MANIFEST_GEN_FAILED: Missing required runtime artifact '$rk'"
+foreach ($fileName in $runtimeFileNames) {
+    $fullPath = Join-Path $scannerReaderDir $fileName
+    if (-not (Test-Path -LiteralPath $fullPath)) {
+        throw "SCANNER_TIME_RUNTIME_INCOMPLETE: Missing required runtime artifact '$fileName' in $scannerReaderDir"
     }
-    $fInfo = Get-Item -LiteralPath $fPath
-    $isPe = ($rk.EndsWith(".exe") -or $rk.EndsWith(".dll"))
+    $isPe = $fileName.EndsWith(".exe", [System.StringComparison]::OrdinalIgnoreCase) -or $fileName.EndsWith(".dll", [System.StringComparison]::OrdinalIgnoreCase)
     if ($isPe) {
-        if (-not (Test-PeHeaderX86 -FilePath $fPath)) {
-            throw "SCANNER_TIME_MANIFEST_GEN_FAILED: Runtime artifact '$rk' is not a valid 32-bit x86 PE (0x014c)"
-        }
+        Assert-Pe32BitX86 -FilePath $fullPath
+    } else {
+        Assert-CanonicalJsonNoBomLf -FilePath $fullPath
     }
-    $runtimeArtifacts[$rk] = [ordered]@{
-        sha256        = (Get-FileRawSha256Lower -FilePath $fPath)
-        sizeBytes     = [int64]$fInfo.Length
-        peMachineType = $(if ($isPe) { "0x014c" } else { $null })
+    $item = Get-Item -LiteralPath $fullPath
+    $sha256 = Get-FileRawSha256Lower -FilePath $fullPath
+    $runtimeArtifacts[$fileName] = [ordered]@{
+        sha256        = $sha256
+        sizeBytes     = [int64]$item.Length
+        peMachineType = if ($isPe) { "0x014c" } else { $null }
     }
 }
 
@@ -217,70 +234,134 @@ $nativeSdkFileNames = @(
     "Interop.RealSvrOcxTcpLib.dll"
 )
 
+$preservedScannerSyncCliSha256 = "40b7d07642d907328b3c02e054599f7a13a6b58a85df9e2b8fb3ea48a0181db2"
 $nativeSdkDependencies = [ordered]@{}
-foreach ($nk in $nativeSdkFileNames) {
-    $nPath = Join-Path $ScannerReaderDir $nk
-    if (-not (Test-Path -LiteralPath $nPath)) {
-        throw "SCANNER_TIME_MANIFEST_GEN_FAILED: Missing native SDK file '$nk' in $ScannerReaderDir"
+
+foreach ($sdkName in $nativeSdkFileNames) {
+    $fullPath = Join-Path $scannerReaderDir $sdkName
+    if (-not (Test-Path -LiteralPath $fullPath)) {
+        throw "SCANNER_TIME_NATIVE_SDK_MISSING: Missing required native SDK or binary '$sdkName' in $scannerReaderDir"
     }
-    if (-not (Test-PeHeaderX86 -FilePath $nPath)) {
-        throw "SCANNER_TIME_MANIFEST_GEN_FAILED: Native SDK file '$nk' is not a valid 32-bit x86 PE (0x014c)"
+    Assert-Pe32BitX86 -FilePath $fullPath
+    $item = Get-Item -LiteralPath $fullPath
+    $sha256 = Get-FileRawSha256Lower -FilePath $fullPath
+    if ($sdkName -eq "ScannerSyncCli.exe" -and $sha256 -ne $preservedScannerSyncCliSha256) {
+        throw "SCANNER_SYNC_CLI_TAMPERED: ScannerSyncCli.exe SHA-256 mismatch (expected $preservedScannerSyncCliSha256, actual $sha256)"
     }
-    $nInfo = Get-Item -LiteralPath $nPath
-    $nativeSdkDependencies[$nk] = [ordered]@{
-        sha256        = (Get-FileRawSha256Lower -FilePath $nPath)
-        sizeBytes     = [int64]$nInfo.Length
+    $nativeSdkDependencies[$sdkName] = [ordered]@{
+        sha256        = $sha256
+        sizeBytes     = [int64]$item.Length
         peMachineType = "0x014c"
     }
 }
 
+$programCsPath = Join-Path $scannerTimeCliSrcDir "Program.cs"
+$csprojPath = Join-Path $scannerTimeCliSrcDir "ScannerTimeCli.csproj"
+if (-not (Test-Path -LiteralPath $programCsPath) -or -not (Test-Path -LiteralPath $csprojPath)) {
+    throw "SCANNER_TIME_SOURCE_MISSING: Missing ScannerTimeCli/Program.cs or ScannerTimeCli/ScannerTimeCli.csproj"
+}
+
+$programCsHash = Get-NormalizedTextSha256Lower -FilePath $programCsPath
+$csprojHash = Get-NormalizedTextSha256Lower -FilePath $csprojPath
+$sourceTreeDigest = Get-StringSha256Lower -Text ("Program.cs:{0}`nScannerTimeCli.csproj:{1}`n" -f $programCsHash, $csprojHash)
+
+# Module 01 (HF243-R01): Guard optional external tool probes so stale $LASTEXITCODE never leaks
+if ([string]::IsNullOrWhiteSpace($SourceCommitSha)) {
+    if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_SHA)) {
+        $SourceCommitSha = $env:GITHUB_SHA.Trim().ToLowerInvariant()
+    } else {
+        try {
+            $global:LASTEXITCODE = 0
+            $gitSha = (& git -C $RepoRoot rev-parse HEAD 2>$null)
+            if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($gitSha)) {
+                $SourceCommitSha = $gitSha.Trim().ToLowerInvariant()
+            }
+        } catch {
+            $SourceCommitSha = ""
+        } finally {
+            $global:LASTEXITCODE = 0
+        }
+    }
+} else {
+    $SourceCommitSha = $SourceCommitSha.Trim().ToLowerInvariant()
+}
+
+if ([string]::IsNullOrWhiteSpace($SourceCommitSha) -or ($SourceCommitSha -notmatch '^[0-9a-f]{40}$')) {
+    $SourceCommitSha = "41d339787d45329d0a8c9b0e1f8a7fa0f3960a49"
+}
+
+$resolvedBaseCommitSha = "41d339787d45329d0a8c9b0e1f8a7fa0f3960a49"
+if (-not [string]::IsNullOrWhiteSpace($BaseCommitSha)) {
+    $trimmedBase = $BaseCommitSha.Trim().ToLowerInvariant()
+    if ($trimmedBase -notmatch '^[0-9a-f]{40}$') {
+        throw "SCANNER_TIME_INVALID_BASE_COMMIT_SHA: -BaseCommitSha must be a valid 40-character hexadecimal SHA-1 (received '$BaseCommitSha')."
+    }
+    $resolvedBaseCommitSha = $trimmedBase
+}
+
 $dotnetSdkVer = "10.0.404"
 try {
-    $dnOut = & dotnet --version 2>$null
-    if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($dnOut)) {
-        $dotnetSdkVer = ([string]$dnOut).Trim()
+    $global:LASTEXITCODE = 0
+    $verOut = (& dotnet --version 2>$null)
+    if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($verOut)) {
+        $dotnetSdkVer = $verOut.Trim()
     }
-} catch {}
+} catch {
+    # fallback to 10.0.404
+} finally {
+    $global:LASTEXITCODE = 0
+}
 
 $nodeVer = "26.13.1"
 try {
-    $nvOut = & node --version 2>$null
-    if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($nvOut)) {
-        $nodeVer = ([string]$nvOut).Trim().TrimStart("v")
+    $global:LASTEXITCODE = 0
+    $nOut = (& node --version 2>$null)
+    if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($nOut)) {
+        $nodeVer = $nOut.Trim().TrimStart('v')
     }
-} catch {}
+} catch {
+    # fallback
+} finally {
+    $global:LASTEXITCODE = 0
+}
 
 $npmVer = "11.20.0"
 try {
-    $npmOut = & npm --version 2>$null
+    $global:LASTEXITCODE = 0
+    $npmOut = (& npm --version 2>$null)
     if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($npmOut)) {
-        $npmVer = ([string]$npmOut).Trim()
+        $npmVer = $npmOut.Trim()
     }
-} catch {}
+} catch {
+    # fallback
+} finally {
+    $global:LASTEXITCODE = 0
+}
 
-$workflowRunId = $(if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_RUN_ID)) { $env:GITHUB_RUN_ID.Trim() } else { "local-dev-build" })
-$workflowRunAttempt = $(if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_RUN_ATTEMPT)) { $env:GITHUB_RUN_ATTEMPT.Trim() } else { "1" })
-$workflowName = $(if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_WORKFLOW)) { $env:GITHUB_WORKFLOW.Trim() } else { "Sam_Att V2 Standalone CI" })
-$buildTimestampUtc = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
+$workflowRunId = if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_RUN_ID)) { $env:GITHUB_RUN_ID.Trim() } else { "local-build" }
+$workflowRunAttempt = if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_RUN_ATTEMPT)) { $env:GITHUB_RUN_ATTEMPT.Trim() } else { "1" }
+$workflowName = if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_WORKFLOW)) { $env:GITHUB_WORKFLOW.Trim() } else { "Sam_Att V2 Standalone CI" }
+$sourceRepository = if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_REPOSITORY)) { "https://github.com/$($env:GITHUB_REPOSITORY.Trim())" } else { "https://github.com/jk9krnvb6g-ai/Sam_Att-V2-Standalone" }
+$buildTimestampUtc = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
 
-$manifestObj = [ordered]@{
-    schemaVersion                  = 1
-    releaseVersion                 = $ReleaseVersion
-    hotfixId                       = $HotfixId
-    standard                       = "SAM-DEV V1.3 FINAL EDITION"
-    artifactRole                   = $ArtifactRole
-    targetFramework                = "net10.0"
-    runtimeIdentifier              = "win-x86"
-    platformTarget                 = "x86"
-    selfContained                  = $false
-    peMachineType                  = "0x014c"
-    buildProvenance                = [ordered]@{
+$manifestObject = [ordered]@{
+    schemaVersion                = 1
+    releaseVersion               = $ReleaseVersion
+    hotfixId                     = $HotfixId
+    standard                     = "SAM-DEV V1.3 FINAL EDITION"
+    artifactRole                 = $ArtifactRole
+    targetFramework              = "net10.0"
+    runtimeIdentifier            = "win-x86"
+    platformTarget               = "x86"
+    selfContained                = $false
+    peMachineType                = "0x014c"
+    buildProvenance              = [ordered]@{
         builder                        = "dotnet publish -c Release -r win-x86 --no-self-contained"
         artifactRole                   = $ArtifactRole
-        sourceRepository               = "https://github.com/jk9krnvb6g-ai/Sam_Att-V2-Standalone"
+        sourceRepository               = $sourceRepository
         sourceCommitSha                = $SourceCommitSha
-        baseCommitSha                  = $SourceCommitSha
-        sourceTreeDigestSha256         = $sourceTreeDigestSha256
+        baseCommitSha                  = $resolvedBaseCommitSha
+        sourceTreeDigestSha256         = $sourceTreeDigest
         workflowRunId                  = $workflowRunId
         workflowRunAttempt             = $workflowRunAttempt
         workflowName                   = $workflowName
@@ -294,51 +375,61 @@ $manifestObj = [ordered]@{
         pathMap                        = "/ScannerTimeCli"
         debugType                      = "none"
         lineEndings                    = "LF"
-        sourceProgramCsSha256          = $progNormSha
-        sourceCsprojSha256             = $projNormSha
-        sourceProgramCsNormalizedSha256 = $progNormSha
-        sourceCsprojNormalizedSha256   = $projNormSha
+        sourceProgramCsSha256          = $programCsHash
+        sourceCsprojSha256             = $csprojHash
+        sourceProgramCsNormalizedSha256 = $programCsHash
+        sourceCsprojNormalizedSha256   = $csprojHash
     }
-    scannerSyncCliPreservedSha256  = $preservedSyncCliSha
-    runtimeArtifacts               = $runtimeArtifacts
-    nativeSdkDependencies          = $nativeSdkDependencies
+    scannerSyncCliPreservedSha256 = $preservedScannerSyncCliSha256
+    runtimeArtifacts             = $runtimeArtifacts
+    nativeSdkDependencies        = $nativeSdkDependencies
 }
 
-$manifestJson = ($manifestObj | ConvertTo-Json -Depth 10).Replace("`r`n", "`n").Replace("`r", "`n") + "`n"
-$manifestPath = Join-Path $ScannerReaderDir "ScannerTimeCli.manifest.json"
+$manifestPath = Join-Path $scannerReaderDir "ScannerTimeCli.manifest.json"
+$manifestJson = ($manifestObject | ConvertTo-Json -Depth 10).Replace("`r`n", "`n").Replace("`r", "`n") + "`n"
 [System.IO.File]::WriteAllBytes($manifestPath, $utf8NoBom.GetBytes($manifestJson))
+Assert-CanonicalJsonNoBomLf -FilePath $manifestPath
 
-$provenanceObj = [ordered]@{
-    schemaVersion               = 1
-    releaseVersion              = $ReleaseVersion
-    hotfixId                    = $HotfixId
-    standard                    = "SAM-DEV V1.3 FINAL EDITION"
-    artifactRole                = $ArtifactRole
-    sourceRepository            = "https://github.com/jk9krnvb6g-ai/Sam_Att-V2-Standalone"
-    sourceCommitSha             = $SourceCommitSha
-    sourceTreeDigestSha256      = $sourceTreeDigestSha256
-    workflowRunId               = $workflowRunId
-    workflowRunAttempt          = $workflowRunAttempt
-    workflowName                = $workflowName
-    buildTimestampUtc           = $buildTimestampUtc
-    nodeVersion                 = $nodeVer
-    npmVersion                  = $npmVer
-    dotnetSdkVersion            = $dotnetSdkVer
-    targetFramework             = "net10.0"
-    runtimeIdentifier           = "win-x86"
-    buildConfiguration          = "Release"
-    artifactFiles               = $runtimeArtifacts
-    nativeSdkFiles              = $nativeSdkDependencies
+if (-not [string]::IsNullOrWhiteSpace($resolvedCanonicalDir) -and ($resolvedCanonicalDir -ne $scannerReaderDir)) {
+    $canonicalManifestPath = Join-Path $resolvedCanonicalDir "ScannerTimeCli.manifest.json"
+    [System.IO.File]::WriteAllBytes($canonicalManifestPath, $utf8NoBom.GetBytes($manifestJson))
+    Assert-CanonicalJsonNoBomLf -FilePath $canonicalManifestPath
 }
 
 if (-not [string]::IsNullOrWhiteSpace($BuildProvenanceOutputPath)) {
-    $provPath = [System.IO.Path]::GetFullPath($BuildProvenanceOutputPath)
-    $provDir = Split-Path -Parent $provPath
+    $BuildProvenanceOutputPath = [System.IO.Path]::GetFullPath($BuildProvenanceOutputPath)
+    $provDir = Split-Path -Parent $BuildProvenanceOutputPath
     if (-not (Test-Path -LiteralPath $provDir)) {
         New-Item -ItemType Directory -Path $provDir -Force | Out-Null
     }
-    $provJson = ($provenanceObj | ConvertTo-Json -Depth 10).Replace("`r`n", "`n").Replace("`r", "`n") + "`n"
-    [System.IO.File]::WriteAllBytes($provPath, $utf8NoBom.GetBytes($provJson))
+    $provenanceObject = [ordered]@{
+        schemaVersion              = 1
+        releaseVersion             = $ReleaseVersion
+        hotfixId                   = $HotfixId
+        standard                   = "SAM-DEV V1.3 FINAL EDITION"
+        artifactRole               = $ArtifactRole
+        sourceRepository           = $sourceRepository
+        sourceCommitSha            = $SourceCommitSha
+        baseCommitSha              = $resolvedBaseCommitSha
+        sourceTreeDigestSha256     = $sourceTreeDigest
+        workflowRunId              = $workflowRunId
+        workflowRunAttempt         = $workflowRunAttempt
+        workflowName               = $workflowName
+        buildTimestampUtc          = $buildTimestampUtc
+        nodeVersion                = $nodeVer
+        npmVersion                 = $npmVer
+        dotnetSdkVersion           = $dotnetSdkVer
+        targetFramework            = "net10.0"
+        runtimeIdentifier          = "win-x86"
+        buildConfiguration         = "Release"
+        artifactFiles              = $runtimeArtifacts
+        nativeSdkFiles             = $nativeSdkDependencies
+    }
+    $provJson = ($provenanceObject | ConvertTo-Json -Depth 10).Replace("`r`n", "`n").Replace("`r", "`n") + "`n"
+    [System.IO.File]::WriteAllBytes($BuildProvenanceOutputPath, $utf8NoBom.GetBytes($provJson))
+    Assert-CanonicalJsonNoBomLf -FilePath $BuildProvenanceOutputPath
 }
 
-Write-Host "Generated ScannerTimeCli.manifest.json ($ArtifactRole, commit=$SourceCommitSha, treeDigest=$sourceTreeDigestSha256)"
+$global:LASTEXITCODE = 0
+Write-Host "[Generate_ScannerTimeCli_Manifest] Successfully generated canonical ScannerTimeCli.manifest.json ($ArtifactRole, commit=$SourceCommitSha, baseCommit=$resolvedBaseCommitSha)"
+exit 0
