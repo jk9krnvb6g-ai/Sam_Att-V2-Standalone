@@ -2,6 +2,20 @@
 
 ---
 
+## [v2.1.33 — HOTFIX #24 FINAL CONSOLIDATION — TEST ASSERTION ALIGNMENT (SAM-DEV V1.3 FINAL EDITION)] — 2026-12-08
+
+ปรับข้อความตรวจยืนยันผลการทดสอบทางลบใน Module 05 (`Test9_MissingModernManifestNoDowngrade`) ให้ตรงตามสัญญาข้อผิดพลาดจริงของโค้ด Production หลังจาก **CI #96** (`a9f55c5d73359da90e6f708c392a00a313823908`) ยืนยันว่า `IncompleteFixturePreflight`, `Test 6a`, `Test 6b`, `Test 7`, `Test 8a`, และ `Test 8b` ผ่าน `Invoke-Module05ExpectedNegativeAction` และรีเซ็ต `PostAssertLastExit=0` ได้ถูกต้องทั้งหมด และ `Test 9` บล็อกการขาดหายของ `ScannerTimeCli.manifest.json` ด้วย `ROLLBACK_SCANNER_ARTIFACT_TAMPERED: Missing ScannerTimeCli.manifest.json in '...'` ตามที่ออกแบบไว้ แต่ติดที่ `MODULE05_NEG_WRONG_ERROR_REASON (Test9_MissingModernManifestNoDowngrade)`:
+
+1. **Confirmed CI #96 Root Cause & Test 9 Assertion Fix (`.github/workflows/ci.yml:2678`, `scripts/BootstrapRuntime.ps1:421`):**
+   - ใน `scripts/BootstrapRuntime.ps1:421` ฟังก์ชัน `Assert-SamAttScannerTimeCliIntegrity` ตรวจสอบการมีอยู่ของไฟล์ Manifest ก่อนวนลูปไฟล์ย่อย และโยนข้อความ `${FailureCode}: Missing ScannerTimeCli.manifest.json in '$scannerReaderDir'.` (ไม่ได้ใช้รูปแบบ `Missing scanner artifact '...'` ของบรรทัด `497`)
+   - ปรับ `-ExpectedErrorReason` ของ `Test9_MissingModernManifestNoDowngrade` ใน `.github/workflows/ci.yml` เป็น `"Missing ScannerTimeCli\.manifest\.json in '"` พร้อม `-ExpectedErrorCode "ROLLBACK_SCANNER_ARTIFACT_TAMPERED"` และ `-AdditionalErrorPatterns @("ScannerReader")` โดยคงการตรวจ Anti-Downgrade (`SCANNER_TIME_CAPABLE`), การไม่แก้ไขโฟลเดอร์ `App` ที่ทำงานอยู่ (`-VerifyActiveAppUnchanged`), การปกป้องทรัพยากรสำคัญ, การลบโฟลเดอร์ทดสอบชั่วคราว และ `PostInvokeLastExit -eq 1` -> `PostAssertLastExit -eq 0` ไว้ครบถ้วน
+2. **Full Module 05 Error Reason Contract Audit & Cross-Verification (`.github/workflows/ci.yml`, `tests/ci/repository-ci-compliance.test.ts`):**
+   - ตรวจสอบและปรับ `-ExpectedErrorReason` ของทั้ง 7 สถานการณ์ทางลบใน Module 05 (`IncompleteFixturePreflight`, `Test 6a`, `Test 6b`, `Test 7`, `Test 8a`, `Test 8b`, `Test 9`) ให้ตรงกับประโยค `throw` จริงใน `scripts/BootstrapRuntime.ps1` (`:421`, `:497`, `:509`) และ `scripts/ReleaseIdentity.ps1` (`:509`, `:529`) และเพิ่มการตรวจเทียบข้ามไฟล์ใน **Subtest 20** ของ `tests/ci/repository-ci-compliance.test.ts`
+   - **Strict Scope Freeze:** แก้ไขเฉพาะ Test Assertion เท่านั้น ไม่แก้ไขโค้ด Production Rollback, ไบนารี Scanner, โครงสร้างฐานข้อมูล หรือลดทอนการตรวจความปลอดภัยและ `LASTEXITCODE`
+   - **ผลทดสอบใน Workspace (Linux Node.js `v22.23.5`):** `npm test` **257/257**, `scanner-time-management-hf24.test.ts` **22/22** (`Group A..U`), `npm run test:ci` **21/21** (`Subtests 1..20`), `NO_STATE_DIR`; ส่วนการรันจริงของ Module 05 + `M05-ST01..M05-ST08` บน Windows PowerShell 5.1 (`windows-latest`), `ActualHistoricalRollbackStatus = "NOT_VERIFIED"` และ 3/3 GitHub Actions CI Runs ยังระบุสถานะ **`NOT_RUN` / `NOT_VERIFIED`**
+
+---
+
 ## [v2.1.32 — HOTFIX #24 FINAL CONSOLIDATION — MODULE 05 EXIT CODE ISOLATION (SAM-DEV V1.3 FINAL EDITION)] — 2026-12-08
 
 แก้ไขปัญหา `MODULE0405_UNEXPECTED_LASTEXITCODE: Unexpected non-zero LASTEXITCODE (1) at completion boundary` หลังจาก **CI #95** (`968a1bdb40a5d7e37abce8aa7358077dbdda71f6`) ยืนยันผล PASS ครบทั้ง Authoritative Release ZIP & Clean Extraction, Module 04 SID-based ACL Provisioning, ไฟล์ Scanner Runtime ทั้ง 25 ไฟล์, Legacy Rollback (23 ไฟล์), Modern Rollback (28 ไฟล์), Fresh PowerShell 5.1 Extracted Bundle Rollback, Module 05 Tests 1–12, พฤติกรรม Fail-Closed เมื่อไฟล์ Scanner หายหรือถูกแก้ไข, การป้องกัน Anti-Downgrade และการคงสภาพโฟลเดอร์ `App` และทรัพยากรที่ต้องปกป้อง:

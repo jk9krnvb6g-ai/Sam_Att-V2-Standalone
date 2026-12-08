@@ -1342,7 +1342,9 @@ jobs:
       'Rollback_Sam_Att.ps1 must invoke Get-SamAttAppliedDatabaseMigrations between Test-SnapshotIntegrityBeforeStop and Assert-SamAttScannerTimeCliIntegrity'
     );
 
-    // 2. Confirm Invoke-Module05ExpectedNegativeAction and all 7 expected negative scenarios + M05-ST01..M05-ST08 exist in .github/workflows/ci.yml
+    const bootstrapPs1 = fs.readFileSync(path.join(repoRoot, 'scripts', 'BootstrapRuntime.ps1'), 'utf8');
+
+    // 2. Confirm Invoke-Module05ExpectedNegativeAction, all 7 expected negative scenarios, exact aligned error reasons (CI #96), and M05-ST01..M05-ST08 exist in .github/workflows/ci.yml
     for (const marker of [
       'function Invoke-Module05ExpectedNegativeAction',
       'MODULE05_NEG_DIRTY_PRE_LASTEXITCODE',
@@ -1354,12 +1356,19 @@ jobs:
       'MODULE05_NEG_CLEANUP_FAILED',
       'MODULE05_SNAPSHOT_COPY_DIRTY_PRE_EXIT',
       '-ScenarioId "IncompleteFixturePreflight"',
+      '-ExpectedErrorReason "Candidate fixture missing required scanner artifact \'ScannerSyncCli\\.dll\'"',
       '-ScenarioId "Test6a_MissingScannerSyncCliDllDisk"',
+      '-ExpectedErrorReason "Required file \'ScannerReader/ScannerSyncCli\\.dll\' listed in manifest is missing"',
       '-ScenarioId "Test6b_MissingScannerSyncCliDllContract"',
+      '-ExpectedErrorReason "Missing scanner artifact \'ScannerSyncCli\\.dll\' at \'"',
       '-ScenarioId "Test7_MissingScannerTimeCliDll"',
+      '-ExpectedErrorReason "Missing scanner artifact \'ScannerTimeCli\\.dll\' at \'"',
       '-ScenarioId "Test8a_TamperedScannerTimeCliExe"',
+      '-ExpectedErrorReason "File \'ScannerReader/ScannerTimeCli\\.exe\' failed SHA-256 verification"',
       '-ScenarioId "Test8b_TamperedScannerSyncCliDll"',
+      '-ExpectedErrorReason "SHA-256 mismatch for \'ScannerSyncCli\\.dll\' in \'"',
       '-ScenarioId "Test9_MissingModernManifestNoDowngrade"',
+      '-ExpectedErrorReason "Missing ScannerTimeCli\\.manifest\\.json in \'"',
       'M05_ST01_UnexpectedSuccess',
       'M05_ST02_WrongErrorCode',
       'M05_ST03_WrongErrorReason',
@@ -1374,11 +1383,102 @@ jobs:
       assert.equal(
         ciYaml.includes(marker),
         true,
-        `.github/workflows/ci.yml must contain CI #95 Module 05 exit-code isolation marker: ${marker}`
+        `.github/workflows/ci.yml must contain CI #95/#96 Module 05 exit-code & error-reason marker: ${marker}`
       );
     }
 
-    // 3. Deterministic Node-side model of Invoke-Module05ExpectedNegativeAction verifying all 8 self-test cases (M05-ST01..M05-ST08)
+    // Ensure outdated CI #96 mismatched reason for Test 9 is absent
+    assert.equal(
+      ciYaml.includes('Missing scanner artifact \'ScannerTimeCli\\.manifest\\.json\''),
+      false,
+      '.github/workflows/ci.yml Test 9 must not expect "Missing scanner artifact \'ScannerTimeCli.manifest.json\'" (actual production contract in BootstrapRuntime.ps1:421 is "Missing ScannerTimeCli.manifest.json in \'...\'")'
+    );
+
+    // Cross-verify every Module 05 expected error reason regex against actual production throw templates in BootstrapRuntime.ps1 and ReleaseIdentity.ps1
+    assert.equal(
+      bootstrapPs1.includes('throw "${FailureCode}: Missing ScannerTimeCli.manifest.json in \'$scannerReaderDir\'."'),
+      true,
+      'BootstrapRuntime.ps1:421 must throw "${FailureCode}: Missing ScannerTimeCli.manifest.json in \'$scannerReaderDir\'."'
+    );
+    assert.equal(
+      bootstrapPs1.includes('throw "${FailureCode}: Missing scanner artifact \'$fileName\' at \'$artifactPath\'."'),
+      true,
+      'BootstrapRuntime.ps1:497 must throw "${FailureCode}: Missing scanner artifact \'$fileName\' at \'$artifactPath\'."'
+    );
+    assert.equal(
+      bootstrapPs1.includes('throw "${FailureCode}: SHA-256 mismatch for \'$fileName\' in \'$scannerReaderDir\' (expected $expectedHash, got $actualHash)."'),
+      true,
+      'BootstrapRuntime.ps1:509 must throw "${FailureCode}: SHA-256 mismatch for \'$fileName\' in \'$scannerReaderDir\'..."'
+    );
+    assert.equal(
+      releaseIdentityPs1.includes('throw "SNAPSHOT_FILE_MISSING: Required file \'$rel\' listed in manifest is missing from \'$canonicalAppSnapRoot\'."'),
+      true,
+      'ReleaseIdentity.ps1:509 must throw "SNAPSHOT_FILE_MISSING: Required file \'$rel\' listed in manifest is missing..."'
+    );
+    assert.equal(
+      releaseIdentityPs1.includes('throw "SNAPSHOT_FILE_HASH_MISMATCH: File \'$rel\' failed SHA-256 verification (expected $expectedSha, got $actualSha)."'),
+      true,
+      'ReleaseIdentity.ps1:529 must throw "SNAPSHOT_FILE_HASH_MISMATCH: File \'$rel\' failed SHA-256 verification..."'
+    );
+
+    const contractMatrix: Array<{
+      scenario: string;
+      actualThrownMessage: string;
+      expectedCode: string;
+      expectedReasonRegex: RegExp;
+    }> = [
+      {
+        scenario: 'IncompleteFixturePreflight',
+        actualThrownMessage:
+          "MODERN_FIXTURE_PREFLIGHT_FAILED: Modern scanner fixture preflight failed with 23 issue(s): Candidate fixture missing required scanner artifact 'ScannerSyncCli.dll'; Candidate fixture missing required scanner artifact 'FKAttend.dll'",
+        expectedCode: 'MODERN_FIXTURE_PREFLIGHT_FAILED',
+        expectedReasonRegex: /Candidate fixture missing required scanner artifact 'ScannerSyncCli\.dll'/,
+      },
+      {
+        scenario: 'Test6a_MissingScannerSyncCliDllDisk',
+        actualThrownMessage:
+          "SNAPSHOT_FILE_MISSING: Required file 'ScannerReader/ScannerSyncCli.dll' listed in manifest is missing from 'C:\\Temp\\AppSnapshot'.",
+        expectedCode: 'SNAPSHOT_FILE_MISSING',
+        expectedReasonRegex: /Required file 'ScannerReader\/ScannerSyncCli\.dll' listed in manifest is missing/,
+      },
+      {
+        scenario: 'Test6b_MissingScannerSyncCliDllContract',
+        actualThrownMessage:
+          "ROLLBACK_SCANNER_ARTIFACT_TAMPERED: Missing scanner artifact 'ScannerSyncCli.dll' at 'C:\\Temp\\AppSnapshot\\ScannerReader\\ScannerSyncCli.dll'.",
+        expectedCode: 'ROLLBACK_SCANNER_ARTIFACT_TAMPERED',
+        expectedReasonRegex: /Missing scanner artifact 'ScannerSyncCli\.dll' at '/,
+      },
+      {
+        scenario: 'Test7_MissingScannerTimeCliDll',
+        actualThrownMessage:
+          "ROLLBACK_SCANNER_ARTIFACT_TAMPERED: Missing scanner artifact 'ScannerTimeCli.dll' at 'C:\\Temp\\AppSnapshot\\ScannerReader\\ScannerTimeCli.dll'.",
+        expectedCode: 'ROLLBACK_SCANNER_ARTIFACT_TAMPERED',
+        expectedReasonRegex: /Missing scanner artifact 'ScannerTimeCli\.dll' at '/,
+      },
+      {
+        scenario: 'Test8a_TamperedScannerTimeCliExe',
+        actualThrownMessage:
+          "SNAPSHOT_FILE_HASH_MISMATCH: File 'ScannerReader/ScannerTimeCli.exe' failed SHA-256 verification (expected aaa, got bbb).",
+        expectedCode: 'SNAPSHOT_FILE_HASH_MISMATCH',
+        expectedReasonRegex: /File 'ScannerReader\/ScannerTimeCli\.exe' failed SHA-256 verification/,
+      },
+      {
+        scenario: 'Test8b_TamperedScannerSyncCliDll',
+        actualThrownMessage:
+          "ROLLBACK_SCANNER_ARTIFACT_TAMPERED: SHA-256 mismatch for 'ScannerSyncCli.dll' in 'C:\\Temp\\AppSnapshot\\ScannerReader' (expected aaa, got bbb).",
+        expectedCode: 'ROLLBACK_SCANNER_ARTIFACT_TAMPERED',
+        expectedReasonRegex: /SHA-256 mismatch for 'ScannerSyncCli\.dll' in '/,
+      },
+      {
+        scenario: 'Test9_MissingModernManifestNoDowngrade',
+        actualThrownMessage:
+          "ROLLBACK_SCANNER_ARTIFACT_TAMPERED: Missing ScannerTimeCli.manifest.json in 'C:\\Temp\\AppSnapshot\\ScannerReader'.",
+        expectedCode: 'ROLLBACK_SCANNER_ARTIFACT_TAMPERED',
+        expectedReasonRegex: /Missing ScannerTimeCli\.manifest\.json in '/,
+      },
+    ];
+
+    // 3. Deterministic Node-side model of Invoke-Module05ExpectedNegativeAction verifying all 7 negative rollback contracts + all 8 self-test cases (M05-ST01..M05-ST08)
     interface SimState {
       lastExitCode: number;
       activeAppMutated: boolean;
@@ -1437,21 +1537,21 @@ jobs:
       };
     }
 
-    // Positive: Test 6b / 7 / 8b / 9 pattern (cli-preflight.ts sets lastExitCode=1, then Assert-SamAttScannerTimeCliIntegrity throws ROLLBACK_SCANNER_ARTIFACT_TAMPERED) -> isolated to 0
-    const sPos: SimState = { lastExitCode: 0, activeAppMutated: false, protectedResourcesMutated: false, cleanupFailed: false };
-    const tracePos = simulateModule05NegativeIsolation(
-      sPos,
-      () => {
-        sPos.lastExitCode = 1; // cli-preflight.ts exit code 1
-        throw new Error("ROLLBACK_SCANNER_ARTIFACT_TAMPERED: Missing scanner artifact 'ScannerTimeCli.manifest.json'");
-      },
-      'ROLLBACK_SCANNER_ARTIFACT_TAMPERED',
-      /ScannerTimeCli\.manifest\.json/
-    );
-    assert.equal(tracePos.preLastExit, 0);
-    assert.equal(tracePos.postInvokeLastExit, 1);
-    assert.equal(tracePos.postAssertLastExit, 0);
-    assert.equal(sPos.lastExitCode, 0);
+    for (const c of contractMatrix) {
+      const s: SimState = { lastExitCode: 0, activeAppMutated: false, protectedResourcesMutated: false, cleanupFailed: false };
+      const tr = simulateModule05NegativeIsolation(
+        s,
+        () => {
+          s.lastExitCode = 1;
+          throw new Error(c.actualThrownMessage);
+        },
+        c.expectedCode,
+        c.expectedReasonRegex
+      );
+      assert.equal(tr.preLastExit, 0, `${c.scenario} preLastExit must be 0`);
+      assert.equal(tr.postInvokeLastExit, 1, `${c.scenario} postInvokeLastExit must capture 1`);
+      assert.equal(tr.postAssertLastExit, 0, `${c.scenario} postAssertLastExit must isolate to 0`);
+    }
 
     // M05-ST01: Unexpected success rejected
     assert.throws(

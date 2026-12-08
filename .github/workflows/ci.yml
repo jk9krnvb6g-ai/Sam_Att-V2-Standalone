@@ -2444,7 +2444,7 @@ jobs:
             -ScenarioId "IncompleteFixturePreflight" `
             -Action { Assert-Module05ModernScannerFixturePreflight -CandidateAppDir $incompletePreflightProbeDir -AuthoritativeBundleDir $cleanExtractDir } `
             -ExpectedErrorCode "MODERN_FIXTURE_PREFLIGHT_FAILED" `
-            -ExpectedErrorReason "ScannerSyncCli\.dll" `
+            -ExpectedErrorReason "Candidate fixture missing required scanner artifact 'ScannerSyncCli\.dll'" `
             -AdditionalErrorPatterns @("FKAttend\.dll", "MySqlConnector\.dll", "ScannerTimeCli\.exe", "ScannerTimeCli\.manifest\.json") `
             -VerifyProtectedResourcesUnchanged `
             -CleanupPaths @($incompletePreflightProbeDir))
@@ -2590,18 +2590,18 @@ jobs:
             [System.IO.File]::WriteAllText("$bManPath.sha256", "$newBManSha`n", [System.Text.UTF8Encoding]::new($false))
           }
 
-          # (Test 6a) Missing ScannerSyncCli.dll on disk (unmanifested deletion) fails closed at Test-SnapshotIntegrityBeforeStop without mutating active app
+          # (Test 6a) Missing ScannerSyncCli.dll on disk (unmanifested deletion) fails closed at Test-SnapshotIntegrityBeforeStop (ReleaseIdentity.ps1:509) without mutating active app
           $negSnap6a = New-Module05IsolatedSnapshotCopy -SourceSnapshotDir $modernSnapDir -Suffix "missing_sync_dll_disk"
           Remove-Item -LiteralPath (Join-Path $negSnap6a "AppSnapshot\ScannerReader\ScannerSyncCli.dll") -Force
           [void](Invoke-Module05ExpectedNegativeAction `
             -ScenarioId "Test6a_MissingScannerSyncCliDllDisk" `
             -Action { & .\Rollback_Sam_Att.ps1 -SamAttRoot $rbTestRoot -BackupRootDir $rbBackup -DeploymentsDir $rbDeploy -SnapshotDir $negSnap6a -SkipServiceRestart } `
             -ExpectedErrorCode "SNAPSHOT_FILE_MISSING" `
-            -ExpectedErrorReason "ScannerSyncCli\.dll" `
+            -ExpectedErrorReason "Required file 'ScannerReader/ScannerSyncCli\.dll' listed in manifest is missing" `
             -VerifyActiveAppUnchanged `
             -CleanupPaths @($negSnap6a))
 
-          # (Test 6b) Missing ScannerSyncCli.dll with resigned backup-manifest runs Get-SamAttAppliedDatabaseMigrations (cli-preflight.ts exits 1 in offline sandbox) and fails closed at Assert-SamAttScannerTimeCliIntegrity
+          # (Test 6b) Missing ScannerSyncCli.dll with resigned backup-manifest runs Get-SamAttAppliedDatabaseMigrations (cli-preflight.ts exits 1 in offline sandbox) and fails closed at Assert-SamAttScannerTimeCliIntegrity (BootstrapRuntime.ps1:497)
           $negSnap6b = New-Module05IsolatedSnapshotCopy -SourceSnapshotDir $modernSnapDir -Suffix "missing_sync_dll_manifest"
           Remove-Item -LiteralPath (Join-Path $negSnap6b "AppSnapshot\ScannerReader\ScannerSyncCli.dll") -Force
           Update-Module05SnapshotManifestAfterTamper -SnapshotDir $negSnap6b -RemovedRelativePaths @("ScannerReader/ScannerSyncCli.dll")
@@ -2609,14 +2609,14 @@ jobs:
             -ScenarioId "Test6b_MissingScannerSyncCliDllContract" `
             -Action { & .\Rollback_Sam_Att.ps1 -SamAttRoot $rbTestRoot -BackupRootDir $rbBackup -DeploymentsDir $rbDeploy -SnapshotDir $negSnap6b -SkipServiceRestart } `
             -ExpectedErrorCode "ROLLBACK_SCANNER_ARTIFACT_TAMPERED" `
-            -ExpectedErrorReason "Missing scanner artifact 'ScannerSyncCli\.dll'" `
+            -ExpectedErrorReason "Missing scanner artifact 'ScannerSyncCli\.dll' at '" `
             -VerifyActiveAppUnchanged `
             -CleanupPaths @($negSnap6b)
           if ($trace6b.PostInvokeLastExit -ne 1 -or $trace6b.PostAssertLastExit -ne 0) {
             throw "Test 6b exit-code isolation contract violation: expected PostInvokeLastExit=1 (from offline cli-preflight.ts) and PostAssertLastExit=0, got $($trace6b | ConvertTo-Json -Compress)"
           }
 
-          # (Test 7) Missing required ScannerTimeCli artifact (ScannerTimeCli.dll) fails closed without mutating active app
+          # (Test 7) Missing required ScannerTimeCli artifact (ScannerTimeCli.dll) fails closed at Assert-SamAttScannerTimeCliIntegrity (BootstrapRuntime.ps1:497) without mutating active app
           $negSnap7 = New-Module05IsolatedSnapshotCopy -SourceSnapshotDir $modernSnapDir -Suffix "missing_time_dll"
           Remove-Item -LiteralPath (Join-Path $negSnap7 "AppSnapshot\ScannerReader\ScannerTimeCli.dll") -Force
           Update-Module05SnapshotManifestAfterTamper -SnapshotDir $negSnap7 -RemovedRelativePaths @("ScannerReader/ScannerTimeCli.dll")
@@ -2624,14 +2624,14 @@ jobs:
             -ScenarioId "Test7_MissingScannerTimeCliDll" `
             -Action { & .\Rollback_Sam_Att.ps1 -SamAttRoot $rbTestRoot -BackupRootDir $rbBackup -DeploymentsDir $rbDeploy -SnapshotDir $negSnap7 -SkipServiceRestart } `
             -ExpectedErrorCode "ROLLBACK_SCANNER_ARTIFACT_TAMPERED" `
-            -ExpectedErrorReason "Missing scanner artifact 'ScannerTimeCli\.dll'" `
+            -ExpectedErrorReason "Missing scanner artifact 'ScannerTimeCli\.dll' at '" `
             -VerifyActiveAppUnchanged `
             -CleanupPaths @($negSnap7)
           if ($trace7.PostInvokeLastExit -ne 1 -or $trace7.PostAssertLastExit -ne 0) {
             throw "Test 7 exit-code isolation contract violation: expected PostInvokeLastExit=1 and PostAssertLastExit=0, got $($trace7 | ConvertTo-Json -Compress)"
           }
 
-          # (Test 8a) Modified scanner binary (ScannerTimeCli.exe) fails backup-manifest SHA-256 verification before stop without mutating active app
+          # (Test 8a) Modified scanner binary (ScannerTimeCli.exe) fails backup-manifest SHA-256 verification before stop (ReleaseIdentity.ps1:529) without mutating active app
           $negSnap8a = New-Module05IsolatedSnapshotCopy -SourceSnapshotDir $modernSnapDir -Suffix "tampered_time_exe_raw"
           $tamperedExe8a = Join-Path $negSnap8a "AppSnapshot\ScannerReader\ScannerTimeCli.exe"
           $exeBytes8a = [System.IO.File]::ReadAllBytes($tamperedExe8a)
@@ -2641,11 +2641,11 @@ jobs:
             -ScenarioId "Test8a_TamperedScannerTimeCliExe" `
             -Action { & .\Rollback_Sam_Att.ps1 -SamAttRoot $rbTestRoot -BackupRootDir $rbBackup -DeploymentsDir $rbDeploy -SnapshotDir $negSnap8a -SkipServiceRestart } `
             -ExpectedErrorCode "SNAPSHOT_FILE_HASH_MISMATCH" `
-            -ExpectedErrorReason "ScannerTimeCli\.exe" `
+            -ExpectedErrorReason "File 'ScannerReader/ScannerTimeCli\.exe' failed SHA-256 verification" `
             -VerifyActiveAppUnchanged `
             -CleanupPaths @($negSnap8a))
 
-          # (Test 8b) Modified ScannerSyncCli.dll with resigned backup-manifest fails ScannerTimeCli.manifest.json SHA-256 verification and isolates cli-preflight.ts exit code
+          # (Test 8b) Modified ScannerSyncCli.dll with resigned backup-manifest fails ScannerTimeCli.manifest.json SHA-256 verification (BootstrapRuntime.ps1:509) and isolates cli-preflight.ts exit code
           $negSnap8b = New-Module05IsolatedSnapshotCopy -SourceSnapshotDir $modernSnapDir -Suffix "tampered_sync_dll_resigned"
           $tamperedDll8b = Join-Path $negSnap8b "AppSnapshot\ScannerReader\ScannerSyncCli.dll"
           $dllBytes8b = [System.IO.File]::ReadAllBytes($tamperedDll8b)
@@ -2656,14 +2656,14 @@ jobs:
             -ScenarioId "Test8b_TamperedScannerSyncCliDll" `
             -Action { & .\Rollback_Sam_Att.ps1 -SamAttRoot $rbTestRoot -BackupRootDir $rbBackup -DeploymentsDir $rbDeploy -SnapshotDir $negSnap8b -SkipServiceRestart } `
             -ExpectedErrorCode "ROLLBACK_SCANNER_ARTIFACT_TAMPERED" `
-            -ExpectedErrorReason "SHA-256 mismatch for 'ScannerSyncCli\.dll'" `
+            -ExpectedErrorReason "SHA-256 mismatch for 'ScannerSyncCli\.dll' in '" `
             -VerifyActiveAppUnchanged `
             -CleanupPaths @($negSnap8b)
           if ($trace8b.PostInvokeLastExit -ne 1 -or $trace8b.PostAssertLastExit -ne 0) {
             throw "Test 8b exit-code isolation contract violation: expected PostInvokeLastExit=1 and PostAssertLastExit=0, got $($trace8b | ConvertTo-Json -Compress)"
           }
 
-          # (Test 9 / 4c) Missing modern manifest cannot downgrade the snapshot to LEGACY_PRE_SCANNER_TIME; MUST fail closed with ROLLBACK_SCANNER_ARTIFACT_TAMPERED and isolate cli-preflight.ts LASTEXITCODE=1 (exact CI #95 failure site)
+          # (Test 9 / 4c) Missing modern manifest cannot downgrade the snapshot to LEGACY_PRE_SCANNER_TIME; MUST fail closed at Assert-SamAttScannerTimeCliIntegrity (BootstrapRuntime.ps1:421: "ROLLBACK_SCANNER_ARTIFACT_TAMPERED: Missing ScannerTimeCli.manifest.json in '$scannerReaderDir'.") and isolate cli-preflight.ts LASTEXITCODE=1
           $negSnap9 = New-Module05IsolatedSnapshotCopy -SourceSnapshotDir $modernSnapDir -Suffix "missing_modern_manifest"
           Remove-Item -LiteralPath (Join-Path $negSnap9 "AppSnapshot\ScannerReader\ScannerTimeCli.manifest.json") -Force
           Update-Module05SnapshotManifestAfterTamper -SnapshotDir $negSnap9 -RemovedRelativePaths @("ScannerReader/ScannerTimeCli.manifest.json")
@@ -2675,7 +2675,8 @@ jobs:
             -ScenarioId "Test9_MissingModernManifestNoDowngrade" `
             -Action { & .\Rollback_Sam_Att.ps1 -SamAttRoot $rbTestRoot -BackupRootDir $rbBackup -DeploymentsDir $rbDeploy -SnapshotDir $negSnap9 -SkipServiceRestart } `
             -ExpectedErrorCode "ROLLBACK_SCANNER_ARTIFACT_TAMPERED" `
-            -ExpectedErrorReason "Missing scanner artifact 'ScannerTimeCli\.manifest\.json'" `
+            -ExpectedErrorReason "Missing ScannerTimeCli\.manifest\.json in '" `
+            -AdditionalErrorPatterns @("ScannerReader") `
             -VerifyActiveAppUnchanged `
             -CleanupPaths @($negSnap9)
           if ($trace9.PostInvokeLastExit -ne 1 -or $trace9.PostAssertLastExit -ne 0) {
