@@ -2,6 +2,19 @@
 
 ---
 
+## [v2.1.30 — HOTFIX #24 FINAL CONSOLIDATION — CI SYNTAX PATCH STABILIZATION (SAM-DEV V1.3 FINAL EDITION)] — 2026-12-08
+
+ปรับปรุงเสถียรภาพของ `scripts/Test_Workflow_PowerShell_Ast.ps1` หลังผลรัน **CI #92** (`3b6f654ce83d7d8cceaf83572ae02d099c8d13b2`) ยืนยันว่า Gate ตรวจ AST ทำงานจริง (`ST-01`..`ST-04`) และจับ `InvalidVariableReferenceWithDrive` พร้อม Non-Zero Exit ได้ถูกต้อง แต่ล้มเหลวที่ `SELF_TEST_5_FAILED` (บรรทัด `772`) เนื่องจาก Windows PowerShell 5.1 ตัดบรรทัดข้อความ `stderr` (`Step=Step With\r\nInvalid Variable Colon`):
+
+1. **Structured Machine-Readable JSON + Wrap-Normalized Human Diagnostics (`scripts/Test_Workflow_PowerShell_Ast.ps1`):**
+   - เพิ่มการส่งออก JSON แบบบรรทัดเดียวไม่ถูกตัดคำ (`-IncludeJsonOutput` ผ่าน `[Console]::Out.WriteLine(...)` และ `-JsonDiagnosticsPath`) แยกออกจากข้อความ Human-Readable (`Format-SamAttWorkflowAstHumanDiagnostic`, `[Console]::Error.WriteLine(...)`)
+   - เพิ่ม `Normalize-SamAttAstDiagnosticText` และ `Test-SamAttAstFailureDiagnosticContract` ตรวจครบ `ExitCode -ne 0`, `WorkflowFile`, `JobId`, `JobName`, `StepName`, `ErrorId`, `Line`, `Column`, `Message` และปฏิเสธ False Success Markers; ยกระดับ `ST-05` ทั้งโหมด JSON (`ST-05a`) และ Human-Readable (`ST-05b`) และเพิ่ม **`ST-07`** ทดสอบ Single-line, CRLF/LF, Multi-space/Indent, 4 Console Widths (`40`/`60`/`80`/`120`) และ 16 Negative Fail-Closed Cases (ตรวจ Audit Assertions อื่นใน `scripts/` และ `ci.yml` แล้วไม่พบจุดพึ่งพา Raw Stderr Wrapping แบบเดียวกัน)
+2. **Regression Coverage & Scope Freeze (`tests/ci/repository-ci-compliance.test.ts`, `backend/tests/scanner-time-management-hf24.test.ts`):**
+   - เพิ่ม **Subtest 18** ใน `tests/ci/repository-ci-compliance.test.ts` และอัปเดต **Group T (`HF24SYNTAX-04..05`)** โดยไม่แก้โค้ด Application/Scanner/Security/Lifecycle/Backup/Rollback และคง Early AST Gate ไว้ครบถ้วน
+   - **ผลทดสอบใน Workspace (Linux Node.js `v22.23.5`):** `npm test` **256/256**, `scanner-time-management-hf24.test.ts` **21/21**, `npm run test:ci` **19/19** (Subtests `1..18`), `NO_STATE_DIR`; ส่วนการรันจริงของ `ST-01`..`ST-07` บน Windows PowerShell 5.1 และ 3/3 GitHub Actions CI Runs ยังระบุ **`NOT_RUN` / `NOT_VERIFIED`**
+
+---
+
 ## [v2.1.29 — HOTFIX #24 FINAL CONSOLIDATION — CI SYNTAX PATCH (SAM-DEV V1.3 FINAL EDITION)] — 2026-12-08
 
 แพตช์แก้ไข Syntax ของ GitHub Actions Workflow หลังจาก **CI #91** (`e3e35734185838830245709bc14dd9aff0270ee3`) ยืนยันผล PASS ครบทั้ง Early Gate, Node.js `v26.13.1`, `.NET 10 x86`, `ScannerTimeCli` Build & Smoke Test, Typecheck/Lint/Build, App Tests, Backup/Rollback Integrity, Windows Upgrade Harness `9/9`, Consolidation Gate `7l-01..7l-08` และ Harness Exit `0` (คงทุกส่วนที่ผ่านแล้วไว้ครบ 100%):

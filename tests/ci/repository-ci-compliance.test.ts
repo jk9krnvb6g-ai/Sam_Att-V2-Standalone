@@ -911,6 +911,219 @@ jobs:
     assert.equal(goodAudit.extractedBlocks.length, 1);
     assert.deepEqual(goodAudit.violations, [], 'Valid ${dryIter}:, $env:, $global:, $script:, and ${{ ... }} must pass YAML audit');
   });
+
+  await t.test('18. HOTFIX #24 CI SYNTAX PATCH STABILIZATION (CI #92): Structured JSON Diagnostics, Wrap Normalization & Fail-Closed Diagnostic Matrix', () => {
+    const astGatePath = path.resolve(repoRoot, 'scripts', 'Test_Workflow_PowerShell_Ast.ps1');
+    const astGateSrc = fs.readFileSync(astGatePath, 'utf8');
+
+    // Verify PS 5.1 AST gate script enforces structured JSON output, unwrapped Console::Out, separate human stderr, and ST-01..ST-07
+    for (const marker of [
+      'Normalize-SamAttAstDiagnosticText',
+      'Format-SamAttWorkflowAstHumanDiagnostic',
+      'Test-SamAttAstFailureDiagnosticContract',
+      'Invoke-SamAttWorkflowAstChildProcess',
+      '[string]$JsonDiagnosticsPath = ""',
+      '[Console]::Out.WriteLine(',
+      '[Console]::Error.WriteLine(',
+      'DIAGNOSTIC_CONTRACT_FAILED',
+      'ST-07:',
+      'ZeroExitCode',
+      'WrongErrorId',
+      'WrongWorkflow',
+      'WrongJob',
+      'WrongStep',
+      'FalseSuccessMarker',
+      'JsonOkTrue',
+      'JsonMissingField',
+      'JsonWrongErrorId',
+      'JsonWrongColumn',
+    ]) {
+      assert.equal(
+        astGateSrc.includes(marker),
+        true,
+        `scripts/Test_Workflow_PowerShell_Ast.ps1 must include CI #92 stabilization requirement: ${marker}`
+      );
+    }
+
+    // Audit: Self-Test 5 must no longer perform un-normalized multi-word regex match directly on raw $badOutText
+    assert.equal(
+      astGateSrc.includes('if ($badOutText -notmatch [regex]::Escape($diagMarker))'),
+      false,
+      'scripts/Test_Workflow_PowerShell_Ast.ps1 Self-Test 5 must not compare raw un-normalized console text without Test-SamAttAstFailureDiagnosticContract'
+    );
+
+    // Node equivalent verification of all diagnostic formatting & fail-closed requirements (matching PS Test-SamAttAstFailureDiagnosticContract)
+    function normalizeDiagnosticText(text: string): string {
+      return text.replace(/\r\n|\r|\n/g, ' ').replace(/\s+/g, ' ').trim();
+    }
+
+    function escapeRegex(s: string): string {
+      return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    }
+
+    interface DiagCheckInput {
+      exitCode: number;
+      jsonText?: string;
+      humanText?: string;
+      expectedWorkflowFile: string;
+      expectedJobId: string;
+      expectedJobName: string;
+      expectedStepName: string;
+      expectedErrorId: string;
+      expectedLine: number;
+      expectedColumn: number;
+    }
+
+    function validateFailureDiagnostic(input: DiagCheckInput): void {
+      if (input.exitCode === 0) {
+        throw new Error('DIAGNOSTIC_CONTRACT_FAILED: Zero exit code');
+      }
+      const hasJson = Boolean(input.jsonText && input.jsonText.trim().length > 0);
+      const hasText = Boolean(input.humanText && input.humanText.trim().length > 0);
+      if (!hasJson && !hasText) {
+        throw new Error('DIAGNOSTIC_CONTRACT_FAILED: Empty diagnostics');
+      }
+      if (hasJson) {
+        const payload = JSON.parse(input.jsonText!);
+        if (payload.Ok !== false || payload.FailureCode !== 'WORKFLOW_POWERSHELL_AST_VALIDATION_FAILED') {
+          throw new Error('DIAGNOSTIC_CONTRACT_FAILED: Invalid Ok or FailureCode in JSON');
+        }
+        if (!Array.isArray(payload.Failures) || payload.Failures.length === 0) {
+          throw new Error('DIAGNOSTIC_CONTRACT_FAILED: Empty JSON Failures');
+        }
+        const matched = payload.Failures.some(
+          (f: any) =>
+            typeof f.WorkflowFile === 'string' &&
+            f.WorkflowFile.endsWith(input.expectedWorkflowFile) &&
+            f.JobId === input.expectedJobId &&
+            typeof f.JobName === 'string' &&
+            f.JobName.includes(input.expectedJobName) &&
+            f.StepName === input.expectedStepName &&
+            f.ErrorId === input.expectedErrorId &&
+            f.Line === input.expectedLine &&
+            f.Column === input.expectedColumn &&
+            typeof f.Message === 'string' &&
+            f.Message.trim().length > 0
+        );
+        if (!matched) {
+          throw new Error('DIAGNOSTIC_CONTRACT_FAILED: JSON record mismatch');
+        }
+      }
+      if (hasText) {
+        const norm = normalizeDiagnosticText(input.humanText!);
+        for (const forbid of ['[PASS] Workflow PowerShell', 'SelfTestsPassed=True', '"Ok":true']) {
+          if (norm.includes(forbid)) {
+            throw new Error(`DIAGNOSTIC_CONTRACT_FAILED: Forbidden marker ${forbid}`);
+          }
+        }
+        if (
+          !norm.includes('WORKFLOW_POWERSHELL_AST_VALIDATION_FAILED') ||
+          !new RegExp(`Workflow=[^\\s]*${escapeRegex(input.expectedWorkflowFile)}`).test(norm) ||
+          !new RegExp(`Job=${escapeRegex(input.expectedJobId)}\\b`).test(norm) ||
+          !norm.includes(input.expectedJobName) ||
+          !norm.includes(`Step=${input.expectedStepName}`) ||
+          !new RegExp(`ErrorId=${escapeRegex(input.expectedErrorId)}\\b`).test(norm) ||
+          !new RegExp(`Line=${input.expectedLine}\\b`).test(norm) ||
+          !new RegExp(`Column=${input.expectedColumn}\\b`).test(norm) ||
+          !/Message=\S+/.test(norm)
+        ) {
+          throw new Error(`DIAGNOSTIC_CONTRACT_FAILED: Text diagnostic mismatch -> ${norm}`);
+        }
+      }
+    }
+
+    const baseJson = JSON.stringify({
+      Ok: false,
+      FailureCode: 'WORKFLOW_POWERSHELL_AST_VALIDATION_FAILED',
+      ParseErrorCount: 1,
+      Failures: [
+        {
+          WorkflowFile: '.github/workflows/malformed_ci_probe.yml',
+          JobId: 'broken-job',
+          JobName: 'broken-job (Broken PowerShell Syntax Job)',
+          StepName: 'Step With Invalid Variable Colon',
+          ErrorId: 'InvalidVariableReferenceWithDrive',
+          Line: 2,
+          Column: 40,
+          Message: 'Variable reference is not valid.',
+        },
+      ],
+    });
+    const baseSingleLine =
+      'WORKFLOW_POWERSHELL_AST_VALIDATION_FAILED: Workflow=.github/workflows/malformed_ci_probe.yml | Job=broken-job (Broken PowerShell Syntax Job) | Step=Step With Invalid Variable Colon | ErrorId=InvalidVariableReferenceWithDrive | Line=2, Column=40 | Message=Variable reference is not valid.';
+    const crlfWrapped =
+      'WORKFLOW_POWERSHELL_AST_VALIDATION_FAILED:\r\n  Workflow=.github/workflows/malformed_ci_probe.yml\r\n  Job=broken-job (Broken\r\nPowerShell Syntax Job)\r\n  Step=Step With\r\nInvalid Variable Colon\r\n  ErrorId=InvalidVariableReferenceWithDrive\r\n  Line=2, Column=40\r\n  Message=Variable reference is not valid.';
+    const lfWrapped = crlfWrapped.replace(/\r\n/g, '\n');
+    const multiSpaceWrapped =
+      'WORKFLOW_POWERSHELL_AST_VALIDATION_FAILED:\r\n    Workflow=.github/workflows/malformed_ci_probe.yml\r\n      Job=broken-job (Broken   PowerShell\r\n    Syntax Job)\r\n      Step=Step   With\r\n        Invalid    Variable   Colon\r\n      ErrorId=InvalidVariableReferenceWithDrive\r\n      Line=2,   Column=40\r\n      Message=Variable   reference is not valid.';
+
+    function wrapAtWidth(s: string, width: number): string {
+      const words = s.split(' ');
+      const lines: string[] = [];
+      let cur = '';
+      for (const w of words) {
+        if (!cur) cur = w;
+        else if (cur.length + 1 + w.length <= width) cur += ' ' + w;
+        else {
+          lines.push(cur);
+          cur = w;
+        }
+      }
+      if (cur) lines.push(cur);
+      return lines.join('\r\n');
+    }
+
+    const baseExpected = {
+      expectedWorkflowFile: '.github/workflows/malformed_ci_probe.yml',
+      expectedJobId: 'broken-job',
+      expectedJobName: 'Broken PowerShell Syntax Job',
+      expectedStepName: 'Step With Invalid Variable Colon',
+      expectedErrorId: 'InvalidVariableReferenceWithDrive',
+      expectedLine: 2,
+      expectedColumn: 40,
+    };
+
+    for (const posText of [
+      baseSingleLine,
+      crlfWrapped,
+      lfWrapped,
+      multiSpaceWrapped,
+      wrapAtWidth(baseSingleLine, 40),
+      wrapAtWidth(baseSingleLine, 60),
+      wrapAtWidth(baseSingleLine, 80),
+      wrapAtWidth(baseSingleLine, 120),
+    ]) {
+      validateFailureDiagnostic({
+        exitCode: 1,
+        jsonText: baseJson,
+        humanText: posText,
+        ...baseExpected,
+      });
+    }
+
+    // Fail-closed negative assertions
+    const negInputs: Array<{ label: string; input: DiagCheckInput }> = [
+      { label: 'ZeroExitCode', input: { exitCode: 0, jsonText: baseJson, humanText: baseSingleLine, ...baseExpected } },
+      { label: 'MissingWorkflow', input: { exitCode: 1, humanText: baseSingleLine.replace('Workflow=.github/workflows/malformed_ci_probe.yml', ''), ...baseExpected } },
+      { label: 'MissingJob', input: { exitCode: 1, humanText: baseSingleLine.replace('Job=broken-job (Broken PowerShell Syntax Job)', ''), ...baseExpected } },
+      { label: 'MissingStep', input: { exitCode: 1, humanText: baseSingleLine.replace('Step=Step With Invalid Variable Colon', ''), ...baseExpected } },
+      { label: 'WrongErrorId', input: { exitCode: 1, humanText: baseSingleLine.replace('InvalidVariableReferenceWithDrive', 'UnexpectedToken'), ...baseExpected } },
+      { label: 'WrongWorkflow', input: { exitCode: 1, humanText: baseSingleLine.replace('malformed_ci_probe.yml', 'other.yml'), ...baseExpected } },
+      { label: 'WrongJob', input: { exitCode: 1, humanText: baseSingleLine.replace('broken-job (Broken PowerShell Syntax Job)', 'other-job (Other Job)'), ...baseExpected } },
+      { label: 'WrongStep', input: { exitCode: 1, humanText: baseSingleLine.replace('Step With Invalid Variable Colon', 'Wrong Step'), ...baseExpected } },
+      { label: 'FalseSuccessMarker', input: { exitCode: 1, humanText: `${baseSingleLine} [PASS] Workflow PowerShell`, ...baseExpected } },
+      { label: 'JsonOkTrue', input: { exitCode: 1, jsonText: '{"Ok":true,"FailureCode":"","Failures":[]}', ...baseExpected } },
+      { label: 'JsonWrongErrorId', input: { exitCode: 1, jsonText: baseJson.replace('InvalidVariableReferenceWithDrive', 'UnexpectedToken'), ...baseExpected } },
+      { label: 'JsonMissingMessage', input: { exitCode: 1, jsonText: baseJson.replace('Variable reference is not valid.', ''), ...baseExpected } },
+    ];
+    for (const neg of negInputs) {
+      assert.throws(
+        () => validateFailureDiagnostic(neg.input),
+        /DIAGNOSTIC_CONTRACT_FAILED/,
+        `Negative diagnostic test '${neg.label}' must fail closed`
+      );
+    }
+  });
 });
 
 

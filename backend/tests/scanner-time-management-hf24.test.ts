@@ -3703,7 +3703,34 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
       );
     }
 
-    // HF24SYNTAX-04: ScannerSyncCli.exe SHA-256 unchanged
+    // HF24SYNTAX-04: Structured JSON + normalized wrap diagnostic contract & ST-07 fail-closed matrix (CI #92 stabilization)
+    for (const diagMarker of [
+      'Normalize-SamAttAstDiagnosticText',
+      'Format-SamAttWorkflowAstHumanDiagnostic',
+      'Test-SamAttAstFailureDiagnosticContract',
+      'Invoke-SamAttWorkflowAstChildProcess',
+      '[Console]::Out.WriteLine(',
+      '[Console]::Error.WriteLine(',
+      'JsonDiagnosticsPath',
+      'DIAGNOSTIC_CONTRACT_FAILED',
+      'ST-07:',
+      'ZeroExitCode',
+      'WrongErrorId',
+      'FalseSuccessMarker',
+    ]) {
+      assert.equal(
+        gateText.includes(diagMarker),
+        true,
+        `HF24SYNTAX-04: Test_Workflow_PowerShell_Ast.ps1 must enforce CI #92 diagnostic marker ${diagMarker}`
+      );
+    }
+    assert.equal(
+      gateText.includes('if ($badOutText -notmatch [regex]::Escape($diagMarker))'),
+      false,
+      'HF24SYNTAX-04: Self-Test 5 must not match raw un-normalized console error text directly'
+    );
+
+    // HF24SYNTAX-05: ScannerSyncCli.exe SHA-256 unchanged
     const exeSha = crypto
       .createHash('sha256')
       .update(fs.readFileSync(path.resolve(repoRoot, 'ScannerReader', 'ScannerSyncCli.exe')))
@@ -3712,7 +3739,7 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
     assert.equal(
       exeSha,
       '40b7d07642d907328b3c02e054599f7a13a6b58a85df9e2b8fb3ea48a0181db2',
-      'HF24SYNTAX-04: ScannerSyncCli.exe SHA-256 invariant must remain untouched'
+      'HF24SYNTAX-05: ScannerSyncCli.exe SHA-256 invariant must remain untouched'
     );
   });
 });

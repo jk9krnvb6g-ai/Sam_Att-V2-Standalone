@@ -12,7 +12,8 @@ param(
     [string]$RepoRoot = "",
     [string]$WorkflowsRelativeDir = ".github\workflows",
     [switch]$RunSelfTests,
-    [switch]$IncludeJsonOutput
+    [switch]$IncludeJsonOutput,
+    [string]$JsonDiagnosticsPath = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -565,12 +566,195 @@ function Get-SamAttWorkflowPowerShellRunBlocks {
     }
 }
 
+function Normalize-SamAttAstDiagnosticText {
+    param(
+        [string]$Text
+    )
+    if ([string]::IsNullOrEmpty($Text)) { return "" }
+    $normalized = $Text -replace "`r`n|`r|`n", " "
+    $normalized = $normalized -replace "\s+", " "
+    return $normalized.Trim()
+}
+
+function Format-SamAttWorkflowAstHumanDiagnostic {
+    param(
+        [string]$FailureCode = "WORKFLOW_POWERSHELL_AST_VALIDATION_FAILED",
+        [Parameter(Mandatory = $true)][object[]]$ParseFailures
+    )
+
+    $lines = New-Object System.Collections.Generic.List[string]
+    [void]$lines.Add("${FailureCode}: Detected $($ParseFailures.Count) PowerShell AST parser error(s):")
+    $errIdx = 0
+    foreach ($pf in $ParseFailures) {
+        $errIdx++
+        [void]$lines.Add("[$errIdx]")
+        [void]$lines.Add("  Workflow=$($pf.WorkflowFile)")
+        [void]$lines.Add("  Job=$($pf.JobName)")
+        [void]$lines.Add("  Step=$($pf.StepName)")
+        [void]$lines.Add("  ErrorId=$($pf.ErrorId)")
+        [void]$lines.Add("  Line=$($pf.Line) (WorkflowLine~$($pf.WorkflowLine)), Column=$($pf.Column)")
+        [void]$lines.Add("  Message=$($pf.Message)")
+    }
+    return ($lines.ToArray() -join [Environment]::NewLine)
+}
+
+function Test-SamAttAstFailureDiagnosticContract {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][int]$ExitCode,
+        [string]$JsonText = "",
+        [string]$HumanReadableText = "",
+        [Parameter(Mandatory = $true)][string]$ExpectedWorkflowFile,
+        [Parameter(Mandatory = $true)][string]$ExpectedJobId,
+        [Parameter(Mandatory = $true)][string]$ExpectedJobName,
+        [Parameter(Mandatory = $true)][string]$ExpectedStepName,
+        [Parameter(Mandatory = $true)][string]$ExpectedErrorId,
+        [Parameter(Mandatory = $true)][int]$ExpectedLine,
+        [int]$ExpectedColumn = 0,
+        [string]$ExpectedFailureCode = "WORKFLOW_POWERSHELL_AST_VALIDATION_FAILED",
+        [string[]]$ForbiddenMarkers = @("[PASS] Workflow PowerShell", "SelfTestsPassed=True", '"Ok":true'),
+        [switch]$RequireJson,
+        [switch]$RequireHumanText
+    )
+
+    if ($ExitCode -eq 0) {
+        throw "DIAGNOSTIC_CONTRACT_FAILED: Expected non-zero child exit code, got ExitCode=0."
+    }
+
+    $hasJson = -not [string]::IsNullOrWhiteSpace($JsonText)
+    $hasText = -not [string]::IsNullOrWhiteSpace($HumanReadableText)
+    if ($RequireJson -and -not $hasJson) {
+        throw "DIAGNOSTIC_CONTRACT_FAILED: Structured JSON diagnostic output is missing or empty."
+    }
+    if ($RequireHumanText -and -not $hasText) {
+        throw "DIAGNOSTIC_CONTRACT_FAILED: Human-readable diagnostic output is missing or empty."
+    }
+    if (-not $hasJson -and -not $hasText) {
+        throw "DIAGNOSTIC_CONTRACT_FAILED: Both structured JSON and human-readable diagnostics are empty."
+    }
+
+    $matchedJsonRecord = $null
+    if ($hasJson) {
+        $payload = $null
+        try {
+            $payload = $JsonText.Trim() | ConvertFrom-Json
+        } catch {
+            throw "DIAGNOSTIC_CONTRACT_FAILED: Invalid JSON diagnostic payload: $($_.Exception.Message)"
+        }
+        if ($null -eq $payload) {
+            throw "DIAGNOSTIC_CONTRACT_FAILED: Parsed JSON diagnostic payload is null."
+        }
+        if ($null -eq $payload.PSObject.Properties["Ok"] -or [bool]$payload.Ok -ne $false) {
+            throw "DIAGNOSTIC_CONTRACT_FAILED: JSON field Ok must be false on failure (got '$($payload.Ok)')."
+        }
+        if (-not [string]::Equals([string]$payload.FailureCode, $ExpectedFailureCode, [System.StringComparison]::Ordinal)) {
+            throw "DIAGNOSTIC_CONTRACT_FAILED: JSON FailureCode mismatch (expected '$ExpectedFailureCode', got '$($payload.FailureCode)')."
+        }
+        if ($null -eq $payload.PSObject.Properties["ParseErrorCount"] -or [int]$payload.ParseErrorCount -lt 1) {
+            throw "DIAGNOSTIC_CONTRACT_FAILED: JSON ParseErrorCount must be >= 1."
+        }
+        $failuresArr = @($payload.Failures)
+        if ($failuresArr.Count -eq 0) {
+            throw "DIAGNOSTIC_CONTRACT_FAILED: JSON Failures array is empty."
+        }
+
+        foreach ($f in $failuresArr) {
+            $wfVal = [string]$f.WorkflowFile
+            $jIdVal = [string]$f.JobId
+            $jNameVal = [string]$f.JobName
+            $stVal = [string]$f.StepName
+            $errVal = [string]$f.ErrorId
+            $lnVal = if ($null -ne $f.PSObject.Properties["Line"] -and $null -ne $f.Line) { [int]$f.Line } else { 0 }
+            $colVal = if ($null -ne $f.PSObject.Properties["Column"] -and $null -ne $f.Column) { [int]$f.Column } else { 0 }
+            $msgVal = [string]$f.Message
+
+            if ([string]::IsNullOrWhiteSpace($wfVal) -or
+                [string]::IsNullOrWhiteSpace($jIdVal) -or
+                [string]::IsNullOrWhiteSpace($jNameVal) -or
+                [string]::IsNullOrWhiteSpace($stVal) -or
+                [string]::IsNullOrWhiteSpace($errVal) -or
+                [string]::IsNullOrWhiteSpace($msgVal) -or
+                $lnVal -le 0 -or
+                $colVal -le 0) {
+                throw "DIAGNOSTIC_CONTRACT_FAILED: JSON failure entry is missing required non-empty fields (WorkflowFile/JobId/JobName/StepName/ErrorId/Line/Column/Message)."
+            }
+
+            $wfMatch = ($wfVal -match ([regex]::Escape($ExpectedWorkflowFile) + "$"))
+            $jobMatch = ([string]::Equals($jIdVal, $ExpectedJobId, [System.StringComparison]::Ordinal)) -and ($jNameVal -match [regex]::Escape($ExpectedJobName))
+            $stepMatch = [string]::Equals($stVal, $ExpectedStepName, [System.StringComparison]::Ordinal)
+            $errMatch = [string]::Equals($errVal, $ExpectedErrorId, [System.StringComparison]::Ordinal)
+            $lineMatch = ($lnVal -eq $ExpectedLine)
+            $colMatch = ($ExpectedColumn -le 0) -or ($colVal -eq $ExpectedColumn)
+
+            if ($wfMatch -and $jobMatch -and $stepMatch -and $errMatch -and $lineMatch -and $colMatch) {
+                $matchedJsonRecord = $f
+                break
+            }
+        }
+        if ($null -eq $matchedJsonRecord) {
+            throw "DIAGNOSTIC_CONTRACT_FAILED: No JSON failure record matched WorkflowFile='$ExpectedWorkflowFile', JobId='$ExpectedJobId', JobName='$ExpectedJobName', StepName='$ExpectedStepName', ErrorId='$ExpectedErrorId', Line=$ExpectedLine, Column=$ExpectedColumn."
+        }
+    }
+
+    if ($hasText) {
+        $normText = Normalize-SamAttAstDiagnosticText -Text $HumanReadableText
+        foreach ($forbid in @($ForbiddenMarkers)) {
+            if ([string]::IsNullOrWhiteSpace($forbid)) { continue }
+            if ($normText -match [regex]::Escape($forbid)) {
+                throw "DIAGNOSTIC_CONTRACT_FAILED: Forbidden false success marker '$forbid' present in diagnostic output."
+            }
+        }
+
+        $normWf = Normalize-SamAttAstDiagnosticText -Text $ExpectedWorkflowFile
+        $normJobId = Normalize-SamAttAstDiagnosticText -Text $ExpectedJobId
+        $normJobName = Normalize-SamAttAstDiagnosticText -Text $ExpectedJobName
+        $normStep = Normalize-SamAttAstDiagnosticText -Text $ExpectedStepName
+        $normErr = Normalize-SamAttAstDiagnosticText -Text $ExpectedErrorId
+
+        if ($normText -notmatch [regex]::Escape($ExpectedFailureCode)) {
+            throw "DIAGNOSTIC_CONTRACT_FAILED: Failure code '$ExpectedFailureCode' missing from normalized diagnostic output: $normText"
+        }
+        if ($normText -notmatch ("Workflow=[^\s]*" + [regex]::Escape($normWf))) {
+            throw "DIAGNOSTIC_CONTRACT_FAILED: Expected workflow '$normWf' missing from normalized diagnostic output: $normText"
+        }
+        if (($normText -notmatch ("Job=" + [regex]::Escape($normJobId) + "\b")) -or ($normText -notmatch [regex]::Escape($normJobName))) {
+            throw "DIAGNOSTIC_CONTRACT_FAILED: Expected job '$normJobId' / '$normJobName' missing from normalized diagnostic output: $normText"
+        }
+        if ($normText -notmatch ("Step=" + [regex]::Escape($normStep))) {
+            throw "DIAGNOSTIC_CONTRACT_FAILED: Expected step '$normStep' missing from normalized diagnostic output: $normText"
+        }
+        if ($normText -notmatch ("ErrorId=" + [regex]::Escape($normErr) + "\b")) {
+            throw "DIAGNOSTIC_CONTRACT_FAILED: Expected parser ErrorId '$normErr' missing from normalized diagnostic output: $normText"
+        }
+        if ($normText -notmatch ("Line=" + $ExpectedLine + "\b")) {
+            throw "DIAGNOSTIC_CONTRACT_FAILED: Expected Line=$ExpectedLine missing from normalized diagnostic output: $normText"
+        }
+        if ($ExpectedColumn -gt 0) {
+            if ($normText -notmatch ("Column=" + $ExpectedColumn + "\b")) {
+                throw "DIAGNOSTIC_CONTRACT_FAILED: Expected Column=$ExpectedColumn missing from normalized diagnostic output: $normText"
+            }
+        } elseif ($normText -notmatch "Column=[1-9][0-9]*\b") {
+            throw "DIAGNOSTIC_CONTRACT_FAILED: Numeric Column=<n> missing from normalized diagnostic output: $normText"
+        }
+        if ($normText -notmatch "Message=\S+") {
+            throw "DIAGNOSTIC_CONTRACT_FAILED: Non-empty Message= field missing from normalized diagnostic output: $normText"
+        }
+    }
+
+    return [PSCustomObject]@{
+        Ok                 = $true
+        MatchedJsonRecord  = $matchedJsonRecord
+        NormalizedTextUsed = $hasText
+    }
+}
+
 function Invoke-SamAttWorkflowPowerShellAstValidation {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)][string]$RepoRoot,
         [string]$WorkflowsRelativeDir = ".github\workflows",
-        [string]$FailureCode = "WORKFLOW_POWERSHELL_AST_VALIDATION_FAILED"
+        [string]$FailureCode = "WORKFLOW_POWERSHELL_AST_VALIDATION_FAILED",
+        [switch]$ReturnResultObject
     )
 
     $resolvedRoot = [System.IO.Path]::GetFullPath($RepoRoot)
@@ -647,23 +831,51 @@ function Invoke-SamAttWorkflowPowerShellAstValidation {
         throw "${FailureCode}: Extracted 0 PowerShell workflow run blocks across $($wfFiles.Count) workflow file(s)."
     }
 
+    $humanDiag = ""
     if ($parseFailures.Count -gt 0) {
-        $diagLines = New-Object System.Collections.Generic.List[string]
-        foreach ($pf in $parseFailures) {
-            [void]$diagLines.Add(
-                "Workflow=$($pf.WorkflowFile) | Job=$($pf.JobName) | Step=$($pf.StepName) | ErrorId=$($pf.ErrorId) | Line=$($pf.Line) (WorkflowLine~$($pf.WorkflowLine)), Column=$($pf.Column) | Message=$($pf.Message)"
-            )
+        $humanDiag = Format-SamAttWorkflowAstHumanDiagnostic -FailureCode $FailureCode -ParseFailures $parseFailures.ToArray()
+        if (-not $ReturnResultObject) {
+            throw $humanDiag
         }
-        $diagSummary = ($diagLines.ToArray() -join [Environment]::NewLine)
-        throw "${FailureCode}: Detected $($parseFailures.Count) PowerShell AST parser error(s):$([Environment]::NewLine)$diagSummary"
     }
 
     return [PSCustomObject]@{
-        Ok                = $true
-        CheckedFileCount  = $wfFiles.Count
-        CheckedBlockCount = $checkedBlocks
-        ParseErrorCount   = 0
-        WorkflowFiles     = @($wfFiles | ForEach-Object { $_.Name })
+        Ok                      = ($parseFailures.Count -eq 0)
+        FailureCode             = if ($parseFailures.Count -gt 0) { $FailureCode } else { "" }
+        CheckedFileCount        = $wfFiles.Count
+        CheckedBlockCount       = $checkedBlocks
+        ParseErrorCount         = $parseFailures.Count
+        WorkflowFiles           = @($wfFiles | ForEach-Object { $_.Name })
+        Failures                = @($parseFailures.ToArray())
+        HumanReadableDiagnostic = $humanDiag
+    }
+}
+
+function Invoke-SamAttWorkflowAstChildProcess {
+    param(
+        [Parameter(Mandatory = $true)][string]$PowerShellExe,
+        [Parameter(Mandatory = $true)][string]$ScriptPath,
+        [Parameter(Mandatory = $true)][string]$WorkingDirectory,
+        [Parameter(Mandatory = $true)][string]$ArgumentsLine
+    )
+
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $PowerShellExe
+    $psi.Arguments = $ArgumentsLine
+    $psi.WorkingDirectory = $WorkingDirectory
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    $stdOut = $proc.StandardOutput.ReadToEnd()
+    $stdErr = $proc.StandardError.ReadToEnd()
+    $proc.WaitForExit()
+    return [PSCustomObject]@{
+        ExitCode = [int]$proc.ExitCode
+        StdOut   = [string]$stdOut
+        StdErr   = [string]$stdErr
     }
 }
 
@@ -717,11 +929,10 @@ Write-Host "Env=$a Global=$LASTEXITCODE Script=$script:sampleFlag"
     }
     [void]$results.Add("ST-04: Repository workflows parsed cleanly ($($repoAstRes.CheckedBlockCount) blocks across $($repoAstRes.CheckedFileCount) files)")
 
-    # Self-Test 5 & 6: Temp fixture tests for malformed workflow rejection (child PS 5.1 non-zero exit + diagnostics) and GitHub Actions ${{ ... }} + multiline YAML
+    # Self-Tests 5, 6 & 7: Malformed workflow rejection (JSON + normalized human text), GH expressions + multiline YAML, and diagnostic wrapping/negative contract matrix
     $selfTmp = Join-Path ([System.IO.Path]::GetTempPath()) ("sam_att_wf_ast_selftest_" + [Guid]::NewGuid().ToString("N"))
     $selfOk = $false
     try {
-        # Self-Test 5: Malformed workflow YAML block must fail the Early Workflow AST Gate cleanly with diagnostics
         $badRepo = Join-Path $selfTmp "bad_repo"
         $badWfDir = Join-Path $badRepo ".github\workflows"
         New-Item -ItemType Directory -Path $badWfDir -Force | Out-Null
@@ -749,32 +960,58 @@ jobs:
                 $psExe = (Get-Command -Name "pwsh" -ErrorAction SilentlyContinue).Source
             }
         }
-        $psi = New-Object System.Diagnostics.ProcessStartInfo
-        $psi.FileName = $psExe
-        $psi.Arguments = ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -RepoRoot "{1}"' -f $GateScriptPath, $badRepo)
-        $psi.WorkingDirectory = $badRepo
-        $psi.UseShellExecute = $false
-        $psi.CreateNoWindow = $true
-        $psi.RedirectStandardOutput = $true
-        $psi.RedirectStandardError = $true
 
-        $proc = [System.Diagnostics.Process]::Start($psi)
-        $badStdOut = $proc.StandardOutput.ReadToEnd()
-        $badStdErr = $proc.StandardError.ReadToEnd()
-        $proc.WaitForExit()
-        $badExitCode = [int]$proc.ExitCode
-        $badOutText = ($badStdOut + "`n" + $badStdErr)
-        if ($badExitCode -eq 0) {
-            throw "SELF_TEST_5_FAILED: Malformed workflow fixture unexpectedly exited 0."
-        }
-        foreach ($diagMarker in @("malformed_ci_probe.yml", "Broken PowerShell Syntax Job", "Step With Invalid Variable Colon", "InvalidVariableReferenceWithDrive", "Line=2", "Column=")) {
-            if ($badOutText -notmatch [regex]::Escape($diagMarker)) {
-                throw "SELF_TEST_5_FAILED: Expected diagnostic '$diagMarker' missing from gate failure output: $badOutText"
-            }
-        }
-        [void]$results.Add("ST-05: Malformed workflow block failed Early AST Gate non-zero (exit=$badExitCode) with exact diagnostics")
+        # Self-Test 5a: Child process with -IncludeJsonOutput emits machine-readable JSON on StdOut AND human-readable text on StdErr cleanly
+        $badJsonFile = Join-Path $selfTmp "bad_diag.json"
+        $jsonProc = Invoke-SamAttWorkflowAstChildProcess -PowerShellExe $psExe -ScriptPath $GateScriptPath -WorkingDirectory $badRepo -ArgumentsLine ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -RepoRoot "{1}" -IncludeJsonOutput -JsonDiagnosticsPath "{2}"' -f $GateScriptPath, $badRepo, $badJsonFile)
+        $jsonValidation = Test-SamAttAstFailureDiagnosticContract `
+            -ExitCode $jsonProc.ExitCode `
+            -JsonText $jsonProc.StdOut `
+            -HumanReadableText $jsonProc.StdErr `
+            -ExpectedWorkflowFile ".github/workflows/malformed_ci_probe.yml" `
+            -ExpectedJobId "broken-job" `
+            -ExpectedJobName "Broken PowerShell Syntax Job" `
+            -ExpectedStepName "Step With Invalid Variable Colon" `
+            -ExpectedErrorId "InvalidVariableReferenceWithDrive" `
+            -ExpectedLine 2 `
+            -RequireJson `
+            -RequireHumanText
 
-        # Self-Test 6: Valid GitHub Actions ${{ ... }} expressions, multiline YAML | / |- / >, and job defaults.run.shell must pass WITHOUT executing commands
+        if (-not (Test-Path -LiteralPath $badJsonFile -PathType Leaf)) {
+            throw "SELF_TEST_5_FAILED: Expected JsonDiagnosticsPath file was not written at '$badJsonFile'."
+        }
+        $badJsonDisk = [System.IO.File]::ReadAllText($badJsonFile, [System.Text.UTF8Encoding]::new($false))
+        $observedCol = [int]$jsonValidation.MatchedJsonRecord.Column
+        [void](Test-SamAttAstFailureDiagnosticContract `
+            -ExitCode $jsonProc.ExitCode `
+            -JsonText $badJsonDisk `
+            -ExpectedWorkflowFile ".github/workflows/malformed_ci_probe.yml" `
+            -ExpectedJobId "broken-job" `
+            -ExpectedJobName "Broken PowerShell Syntax Job" `
+            -ExpectedStepName "Step With Invalid Variable Colon" `
+            -ExpectedErrorId "InvalidVariableReferenceWithDrive" `
+            -ExpectedLine 2 `
+            -ExpectedColumn $observedCol `
+            -RequireJson)
+
+        # Self-Test 5b: Default human-readable mode (no -IncludeJsonOutput) verified resilient to PS 5.1 line wrapping
+        $textProc = Invoke-SamAttWorkflowAstChildProcess -PowerShellExe $psExe -ScriptPath $GateScriptPath -WorkingDirectory $badRepo -ArgumentsLine ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -RepoRoot "{1}"' -f $GateScriptPath, $badRepo)
+        $combinedTextErr = ($textProc.StdOut + "`n" + $textProc.StdErr)
+        [void](Test-SamAttAstFailureDiagnosticContract `
+            -ExitCode $textProc.ExitCode `
+            -HumanReadableText $combinedTextErr `
+            -ExpectedWorkflowFile ".github/workflows/malformed_ci_probe.yml" `
+            -ExpectedJobId "broken-job" `
+            -ExpectedJobName "Broken PowerShell Syntax Job" `
+            -ExpectedStepName "Step With Invalid Variable Colon" `
+            -ExpectedErrorId "InvalidVariableReferenceWithDrive" `
+            -ExpectedLine 2 `
+            -ExpectedColumn $observedCol `
+            -RequireHumanText)
+
+        [void]$results.Add("ST-05: Malformed workflow failed Early AST Gate non-zero (jsonExit=$($jsonProc.ExitCode), textExit=$($textProc.ExitCode), col=$observedCol) with structured JSON and wrap-normalized diagnostics")
+
+        # Self-Test 6: Valid GitHub Actions ${{ ... }} expressions, multiline YAML | / |- / >, and job defaults.run.shell pass WITHOUT executing commands
         $goodRepo = Join-Path $selfTmp "good_repo"
         $goodWfDir = Join-Path $goodRepo ".github\workflows"
         New-Item -ItemType Directory -Path $goodWfDir -Force | Out-Null
@@ -823,6 +1060,95 @@ jobs:
         }
         [void]$results.Add("ST-06: GitHub Actions expressions & multiline YAML | / |- / > validated without command execution (3 PS blocks, 1 bash ignored)")
 
+        # Self-Test 7: Diagnostic formatting matrix (single-line, CRLF/LF wrapping, multi-space/indent, simulated console widths, and fail-closed negative assertions)
+        $singleLineDiag = "WORKFLOW_POWERSHELL_AST_VALIDATION_FAILED: Detected 1 PowerShell AST parser error(s): Workflow=.github/workflows/malformed_ci_probe.yml | Job=broken-job (Broken PowerShell Syntax Job) | Step=Step With Invalid Variable Colon | ErrorId=InvalidVariableReferenceWithDrive | Line=2 (WorkflowLine~12), Column=$observedCol | Message=Variable reference is not valid."
+        $crlfWrappedDiag = "WORKFLOW_POWERSHELL_AST_VALIDATION_FAILED: Detected 1`r`nWorkflow=.github/workflows/malformed_ci_probe.yml`r`nJob=broken-job (Broken`r`nPowerShell Syntax Job)`r`nStep=Step With`r`nInvalid Variable Colon`r`nErrorId=InvalidVariableReferenceWithDrive`r`nLine=2 (WorkflowLine~12), Column=$observedCol`r`nMessage=Variable reference is not valid."
+        $lfWrappedDiag = "WORKFLOW_POWERSHELL_AST_VALIDATION_FAILED: Detected 1`nWorkflow=.github/workflows/malformed_ci_probe.yml`nJob=broken-job (Broken`nPowerShell Syntax Job)`nStep=Step With`nInvalid Variable Colon`nErrorId=InvalidVariableReferenceWithDrive`nLine=2 (WorkflowLine~12), Column=$observedCol`nMessage=Variable reference is not valid."
+        $multiSpaceIndentDiag = "WORKFLOW_POWERSHELL_AST_VALIDATION_FAILED:   Detected 1`r`n    Workflow=.github/workflows/malformed_ci_probe.yml`r`n      Job=broken-job (Broken   PowerShell`r`n        Syntax Job)`r`n      Step=Step   With`r`n        Invalid    Variable`r`n        Colon`r`n      ErrorId=InvalidVariableReferenceWithDrive`r`n      Line=2,   Column=$observedCol`r`n      Message=Variable   reference is not valid."
+
+        # Simulated console width wrapping at word boundaries (widths 40, 60, 80, 120)
+        $widthWrappedVariants = New-Object System.Collections.Generic.List[string]
+        foreach ($consoleWidth in @(40, 60, 80, 120)) {
+            $words = $singleLineDiag -split ' '
+            $wLines = New-Object System.Collections.Generic.List[string]
+            $curLine = ""
+            foreach ($w in $words) {
+                if ([string]::IsNullOrEmpty($curLine)) {
+                    $curLine = $w
+                } elseif (($curLine.Length + 1 + $w.Length) -le $consoleWidth) {
+                    $curLine = "$curLine $w"
+                } else {
+                    [void]$wLines.Add($curLine)
+                    $curLine = $w
+                }
+            }
+            if (-not [string]::IsNullOrEmpty($curLine)) {
+                [void]$wLines.Add($curLine)
+            }
+            [void]$widthWrappedVariants.Add(($wLines.ToArray() -join "`r`n"))
+        }
+
+        foreach ($positiveText in (@($singleLineDiag, $crlfWrappedDiag, $lfWrappedDiag, $multiSpaceIndentDiag) + $widthWrappedVariants.ToArray())) {
+            [void](Test-SamAttAstFailureDiagnosticContract `
+                -ExitCode 1 `
+                -JsonText $jsonProc.StdOut `
+                -HumanReadableText $positiveText `
+                -ExpectedWorkflowFile ".github/workflows/malformed_ci_probe.yml" `
+                -ExpectedJobId "broken-job" `
+                -ExpectedJobName "Broken PowerShell Syntax Job" `
+                -ExpectedStepName "Step With Invalid Variable Colon" `
+                -ExpectedErrorId "InvalidVariableReferenceWithDrive" `
+                -ExpectedLine 2 `
+                -ExpectedColumn $observedCol `
+                -RequireJson `
+                -RequireHumanText)
+        }
+
+        # Negative fail-closed assertions (all MUST throw)
+        $negDiagCases = @(
+            @{ Label = "ZeroExitCode"; Exit = 0; Json = $jsonProc.StdOut; Text = $singleLineDiag },
+            @{ Label = "MissingWorkflow"; Exit = 1; Json = ""; Text = "WORKFLOW_POWERSHELL_AST_VALIDATION_FAILED: Job=broken-job (Broken PowerShell Syntax Job) Step=Step With Invalid Variable Colon ErrorId=InvalidVariableReferenceWithDrive Line=2 Column=$observedCol Message=err" },
+            @{ Label = "MissingJob"; Exit = 1; Json = ""; Text = "WORKFLOW_POWERSHELL_AST_VALIDATION_FAILED: Workflow=.github/workflows/malformed_ci_probe.yml Step=Step With Invalid Variable Colon ErrorId=InvalidVariableReferenceWithDrive Line=2 Column=$observedCol Message=err" },
+            @{ Label = "MissingStep"; Exit = 1; Json = ""; Text = "WORKFLOW_POWERSHELL_AST_VALIDATION_FAILED: Workflow=.github/workflows/malformed_ci_probe.yml Job=broken-job (Broken PowerShell Syntax Job) ErrorId=InvalidVariableReferenceWithDrive Line=2 Column=$observedCol Message=err" },
+            @{ Label = "MissingErrorId"; Exit = 1; Json = ""; Text = "WORKFLOW_POWERSHELL_AST_VALIDATION_FAILED: Workflow=.github/workflows/malformed_ci_probe.yml Job=broken-job (Broken PowerShell Syntax Job) Step=Step With Invalid Variable Colon Line=2 Column=$observedCol Message=err" },
+            @{ Label = "MissingLine"; Exit = 1; Json = ""; Text = "WORKFLOW_POWERSHELL_AST_VALIDATION_FAILED: Workflow=.github/workflows/malformed_ci_probe.yml Job=broken-job (Broken PowerShell Syntax Job) Step=Step With Invalid Variable Colon ErrorId=InvalidVariableReferenceWithDrive Column=$observedCol Message=err" },
+            @{ Label = "MissingColumn"; Exit = 1; Json = ""; Text = "WORKFLOW_POWERSHELL_AST_VALIDATION_FAILED: Workflow=.github/workflows/malformed_ci_probe.yml Job=broken-job (Broken PowerShell Syntax Job) Step=Step With Invalid Variable Colon ErrorId=InvalidVariableReferenceWithDrive Line=2 Message=err" },
+            @{ Label = "WrongErrorId"; Exit = 1; Json = ""; Text = "WORKFLOW_POWERSHELL_AST_VALIDATION_FAILED: Workflow=.github/workflows/malformed_ci_probe.yml Job=broken-job (Broken PowerShell Syntax Job) Step=Step With Invalid Variable Colon ErrorId=UnexpectedToken Line=2 Column=$observedCol Message=err" },
+            @{ Label = "WrongWorkflow"; Exit = 1; Json = ""; Text = "WORKFLOW_POWERSHELL_AST_VALIDATION_FAILED: Workflow=.github/workflows/other.yml Job=broken-job (Broken PowerShell Syntax Job) Step=Step With Invalid Variable Colon ErrorId=InvalidVariableReferenceWithDrive Line=2 Column=$observedCol Message=err" },
+            @{ Label = "WrongJob"; Exit = 1; Json = ""; Text = "WORKFLOW_POWERSHELL_AST_VALIDATION_FAILED: Workflow=.github/workflows/malformed_ci_probe.yml Job=other-job (Other Job) Step=Step With Invalid Variable Colon ErrorId=InvalidVariableReferenceWithDrive Line=2 Column=$observedCol Message=err" },
+            @{ Label = "WrongStep"; Exit = 1; Json = ""; Text = "WORKFLOW_POWERSHELL_AST_VALIDATION_FAILED: Workflow=.github/workflows/malformed_ci_probe.yml Job=broken-job (Broken PowerShell Syntax Job) Step=Other Step ErrorId=InvalidVariableReferenceWithDrive Line=2 Column=$observedCol Message=err" },
+            @{ Label = "FalseSuccessMarker"; Exit = 1; Json = ""; Text = ($singleLineDiag + " [PASS] Workflow PowerShell") },
+            @{ Label = "JsonOkTrue"; Exit = 1; Json = '{"Ok":true,"FailureCode":"","ParseErrorCount":0,"Failures":[]}'; Text = "" },
+            @{ Label = "JsonMissingField"; Exit = 1; Json = ('{"Ok":false,"FailureCode":"WORKFLOW_POWERSHELL_AST_VALIDATION_FAILED","ParseErrorCount":1,"Failures":[{"WorkflowFile":".github/workflows/malformed_ci_probe.yml","JobId":"broken-job","JobName":"broken-job (Broken PowerShell Syntax Job)","StepName":"","ErrorId":"InvalidVariableReferenceWithDrive","Line":2,"Column":' + $observedCol + ',"Message":"err"}]}'); Text = "" },
+            @{ Label = "JsonWrongErrorId"; Exit = 1; Json = ('{"Ok":false,"FailureCode":"WORKFLOW_POWERSHELL_AST_VALIDATION_FAILED","ParseErrorCount":1,"Failures":[{"WorkflowFile":".github/workflows/malformed_ci_probe.yml","JobId":"broken-job","JobName":"broken-job (Broken PowerShell Syntax Job)","StepName":"Step With Invalid Variable Colon","ErrorId":"UnexpectedToken","Line":2,"Column":' + $observedCol + ',"Message":"err"}]}'); Text = "" },
+            @{ Label = "JsonWrongColumn"; Exit = 1; Json = ('{"Ok":false,"FailureCode":"WORKFLOW_POWERSHELL_AST_VALIDATION_FAILED","ParseErrorCount":1,"Failures":[{"WorkflowFile":".github/workflows/malformed_ci_probe.yml","JobId":"broken-job","JobName":"broken-job (Broken PowerShell Syntax Job)","StepName":"Step With Invalid Variable Colon","ErrorId":"InvalidVariableReferenceWithDrive","Line":2,"Column":' + ($observedCol + 99) + ',"Message":"err"}]}'); Text = "" }
+        )
+
+        foreach ($negCase in $negDiagCases) {
+            $threw = $false
+            try {
+                [void](Test-SamAttAstFailureDiagnosticContract `
+                    -ExitCode ([int]$negCase.Exit) `
+                    -JsonText ([string]$negCase.Json) `
+                    -HumanReadableText ([string]$negCase.Text) `
+                    -ExpectedWorkflowFile ".github/workflows/malformed_ci_probe.yml" `
+                    -ExpectedJobId "broken-job" `
+                    -ExpectedJobName "Broken PowerShell Syntax Job" `
+                    -ExpectedStepName "Step With Invalid Variable Colon" `
+                    -ExpectedErrorId "InvalidVariableReferenceWithDrive" `
+                    -ExpectedLine 2 `
+                    -ExpectedColumn $observedCol)
+            } catch {
+                if ($_.Exception.Message -match "DIAGNOSTIC_CONTRACT_FAILED") {
+                    $threw = $true
+                }
+            }
+            if (-not $threw) {
+                throw "SELF_TEST_7_FAILED: Negative diagnostic case '$($negCase.Label)' failed to fail closed."
+            }
+        }
+        [void]$results.Add("ST-07: Verified JSON + single-line/CRLF/LF/multi-space/4-width wrapping and 16 fail-closed negative diagnostic assertions")
+
         $selfOk = $true
     } finally {
         if (Test-Path -LiteralPath $selfTmp) {
@@ -863,7 +1189,33 @@ $resolvedRepoRoot = if (-not [string]::IsNullOrWhiteSpace($RepoRoot)) {
     [System.IO.Path]::GetFullPath((Split-Path -Parent $PSScriptRoot))
 }
 
-$astResult = Invoke-SamAttWorkflowPowerShellAstValidation -RepoRoot $resolvedRepoRoot -WorkflowsRelativeDir $WorkflowsRelativeDir
+$astResult = Invoke-SamAttWorkflowPowerShellAstValidation -RepoRoot $resolvedRepoRoot -WorkflowsRelativeDir $WorkflowsRelativeDir -ReturnResultObject
+
+if (-not $astResult.Ok) {
+    $failurePayload = [PSCustomObject]@{
+        Ok                = $false
+        FailureCode       = $astResult.FailureCode
+        PSVersion         = [string]$PSVersionTable.PSVersion
+        CheckedFileCount  = $astResult.CheckedFileCount
+        CheckedBlockCount = $astResult.CheckedBlockCount
+        ParseErrorCount   = $astResult.ParseErrorCount
+        WorkflowFiles     = $astResult.WorkflowFiles
+        Failures          = $astResult.Failures
+        SelfTestsPassed   = $null
+        SelfTestSummary   = @()
+    }
+    $failureJson = $failurePayload | ConvertTo-Json -Depth 6 -Compress
+    if (-not [string]::IsNullOrWhiteSpace($JsonDiagnosticsPath)) {
+        [System.IO.File]::WriteAllText($JsonDiagnosticsPath, ($failureJson + "`n"), [System.Text.UTF8Encoding]::new($false))
+    }
+    if ($IncludeJsonOutput) {
+        [Console]::Out.WriteLine($failureJson)
+        [Console]::Error.WriteLine($astResult.HumanReadableDiagnostic)
+        exit 1
+    }
+    throw $astResult.HumanReadableDiagnostic
+}
+
 $selfTestResult = $null
 if ($RunSelfTests) {
     $selfTestResult = Invoke-SamAttWorkflowAstSelfTests -RepoRoot $resolvedRepoRoot -GateScriptPath $PSCommandPath
@@ -875,16 +1227,23 @@ if ((Test-Path -LiteralPath variable:\LASTEXITCODE) -and ([int]$LASTEXITCODE -ne
 
 $outputPayload = [PSCustomObject]@{
     Ok                = $true
+    FailureCode       = ""
     PSVersion         = [string]$PSVersionTable.PSVersion
     CheckedFileCount  = $astResult.CheckedFileCount
     CheckedBlockCount = $astResult.CheckedBlockCount
+    ParseErrorCount   = 0
     WorkflowFiles     = $astResult.WorkflowFiles
+    Failures          = @()
     SelfTestsPassed   = if ($RunSelfTests) { [bool]$selfTestResult.Ok } else { $null }
     SelfTestSummary   = if ($RunSelfTests) { $selfTestResult.Checks } else { @() }
 }
+$outputJson = $outputPayload | ConvertTo-Json -Depth 6 -Compress
+if (-not [string]::IsNullOrWhiteSpace($JsonDiagnosticsPath)) {
+    [System.IO.File]::WriteAllText($JsonDiagnosticsPath, ($outputJson + "`n"), [System.Text.UTF8Encoding]::new($false))
+}
 
 if ($IncludeJsonOutput) {
-    Write-Output ($outputPayload | ConvertTo-Json -Depth 5 -Compress)
+    [Console]::Out.WriteLine($outputJson)
 } else {
     Write-Host ("[PASS] Workflow PowerShell 5.1 AST Validation Gate: {0} block(s) across {1} workflow file(s) parsed cleanly (PS={2})." -f $astResult.CheckedBlockCount, $astResult.CheckedFileCount, $PSVersionTable.PSVersion) -ForegroundColor Green
     if ($RunSelfTests) {
@@ -893,3 +1252,4 @@ if ($IncludeJsonOutput) {
         }
     }
 }
+
