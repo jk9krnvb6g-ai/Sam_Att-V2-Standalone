@@ -2,6 +2,20 @@
 
 ---
 
+## [v2.1.34 — HOTFIX #24 FINAL CONSOLIDATION — ARTIFACT PATH ALIGNMENT (SAM-DEV V1.3 FINAL EDITION)] — 2026-12-08
+
+ปรับตำแหน่งโฟลเดอร์ส่งออกชุดไฟล์ Release Bundle ใน `.github/workflows/ci.yml` ให้ตรงกับ `${{ runner.temp }}` ของ `actions/upload-artifact@v4` หลังจาก **CI #97** (`6f402a4c83c23f54d4b6584db035dca6c3218ba0`) ยืนยันว่าชุดทดสอบแอปพลิเคชันทั้งหมด, Windows Upgrade Harness, Module 04, Module 05, การแยก Exit Code และการตรวจ Completion Boundary ผ่านครบ 100% (`exit 0`) และติดเฉพาะขั้นตอนอัปโหลด Artifact เนื่องจากไม่พบไฟล์ใน `${{ runner.temp }}\sam_att_ci_release_bundle\*`:
+
+1. **Confirmed CI #97 Root Cause & Artifact Path Alignment (`.github/workflows/ci.yml:1837`):**
+   - บน GitHub Actions `windows-latest` ตัวแปร `$env:TEMP` ชี้ไปยัง `C:\Users\runneradmin\AppData\Local\Temp` ในขณะที่ `${{ runner.temp }}` (`$env:RUNNER_TEMP`) ชี้ไปยัง `D:\a\_temp`
+   - เปลี่ยน `$bundleRoot` จาก `Join-Path $env:TEMP "sam_att_ci_release_bundle"` เป็น `Join-Path $env:RUNNER_TEMP "sam_att_ci_release_bundle"` พร้อมตรวจสอบว่า `$env:RUNNER_TEMP` ถูกกำหนดค่า มีโฟลเดอร์อยู่จริง และตรงกับ `${{ runner.temp }}`
+2. **Post-Cleanup 4-Artifact Existence, Size & Recalculated SHA-256 Verification (`.github/workflows/ci.yml`):**
+   - หลังลบโฟลเดอร์ทดสอบชั่วคราว (`$stageBundleApp`, `$cleanExtractDir`, `$hf20UpgradeTestRoot`, `$rbTestRoot`) และก่อนจบขั้นตอน (`exit 0`) ตรวจสอบว่าไฟล์ทั้ง 4 รายการ (`sam-att-2.0.0-<shortSha>-win-x86.zip`, `.zip.sha256`, `build-provenance.json`, `ScannerTimeCli.manifest.json`) ยังคงอยู่ใน `$bundleRoot`, มีขนาดมากกว่า 0 ไบต์, คำนวณ SHA-256 ของไฟล์ ZIP ซ้ำและตรวจเทียบกับไฟล์ `.sha256` และ `build-provenance.json` (`releasePackageFileName`, `releasePackageSha256`) พร้อมพิมพ์โฟลเดอร์แบบเต็ม (Absolute Path), ชื่อไฟล์, ขนาดไฟล์ และค่า SHA-256 ก่อนส่งต่อให้ `actions/upload-artifact@v4` (คง `if-no-files-found: error` ไว้ครบถ้วน)
+   - **Strict Scope Freeze:** แก้ไขเฉพาะตำแหน่งโฟลเดอร์ส่งออก Artifact และการตรวจสอบความสมบูรณ์ของไฟล์ทั้ง 4 ก่อนอัปโหลดเท่านั้น ไม่แก้ไขโค้ดแอปพลิเคชัน, ไบนารี Scanner, ฐานข้อมูล, Backup/Rollback, Module 04, Module 05 หรือ Test Assertions เดิม
+   - **ผลทดสอบใน Workspace (Linux Node.js `v22.23.5`):** `npm test` **257/257**, `scanner-time-management-hf24.test.ts` **22/22** (`Group A..U`), `npm run test:ci` **21/21** (`Subtests 1..20`), `NO_STATE_DIR`; ส่วนการรันและอัปโหลด `sam-att-v2-win-x86-release-bundle` จริงบน Windows PowerShell 5.1 (`windows-latest`), `ActualHistoricalRollbackStatus = "NOT_VERIFIED"` และ 3/3 GitHub Actions CI Runs ยังระบุสถานะ **`NOT_RUN` / `NOT_VERIFIED`**
+
+---
+
 ## [v2.1.33 — HOTFIX #24 FINAL CONSOLIDATION — TEST ASSERTION ALIGNMENT (SAM-DEV V1.3 FINAL EDITION)] — 2026-12-08
 
 ปรับข้อความตรวจยืนยันผลการทดสอบทางลบใน Module 05 (`Test9_MissingModernManifestNoDowngrade`) ให้ตรงตามสัญญาข้อผิดพลาดจริงของโค้ด Production หลังจาก **CI #96** (`a9f55c5d73359da90e6f708c392a00a313823908`) ยืนยันว่า `IncompleteFixturePreflight`, `Test 6a`, `Test 6b`, `Test 7`, `Test 8a`, และ `Test 8b` ผ่าน `Invoke-Module05ExpectedNegativeAction` และรีเซ็ต `PostAssertLastExit=0` ได้ถูกต้องทั้งหมด และ `Test 9` บล็อกการขาดหายของ `ScannerTimeCli.manifest.json` ด้วย `ROLLBACK_SCANNER_ARTIFACT_TAMPERED: Missing ScannerTimeCli.manifest.json in '...'` ตามที่ออกแบบไว้ แต่ติดที่ `MODULE05_NEG_WRONG_ERROR_REASON (Test9_MissingModernManifestNoDowngrade)`:

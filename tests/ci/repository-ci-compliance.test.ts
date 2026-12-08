@@ -1648,6 +1648,34 @@ jobs:
       /MODULE05_NEG_CLEANUP_FAILED/
     );
     assert.equal(s06.lastExitCode, 1);
+
+    // 4. CI #97 Artifact Path Alignment ($env:RUNNER_TEMP <-> ${{ runner.temp }}) & Post-Cleanup 4-Artifact Integrity Verification
+    assert.equal(
+      ciYaml.includes('$bundleRoot = Join-Path $env:TEMP "sam_att_ci_release_bundle"'),
+      false,
+      '.github/workflows/ci.yml must NOT write release bundle to $env:TEMP (CI #97: $env:TEMP differs from ${{ runner.temp }} on GitHub Actions windows-latest)'
+    );
+    for (const bundleMarker of [
+      '$bundleRoot = Join-Path $env:RUNNER_TEMP "sam_att_ci_release_bundle"',
+      'RELEASE_BUNDLE_RUNNER_TEMP_MISSING',
+      'RELEASE_BUNDLE_RUNNER_TEMP_MISMATCH',
+      'RELEASE_BUNDLE_DIR_MISSING_AFTER_CLEANUP',
+      'RELEASE_BUNDLE_UPLOAD_PATH_MISMATCH',
+      'RELEASE_BUNDLE_ARTIFACT_MISSING',
+      'RELEASE_BUNDLE_ARTIFACT_EMPTY',
+      'RELEASE_BUNDLE_ZIP_SHA256_DRIFT',
+      'RELEASE_BUNDLE_CHECKSUM_FILE_MISMATCH',
+      'RELEASE_BUNDLE_PROVENANCE_MISMATCH',
+      'RELEASE_BUNDLE_MANIFEST_INVALID',
+      'path: ${{ runner.temp }}\\sam_att_ci_release_bundle\\*',
+      'if-no-files-found: error',
+    ]) {
+      assert.equal(
+        ciYaml.includes(bundleMarker),
+        true,
+        `.github/workflows/ci.yml must include CI #97 release bundle artifact alignment & post-cleanup verification marker: ${bundleMarker}`
+      );
+    }
   });
 });
 

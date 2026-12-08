@@ -1834,7 +1834,19 @@ jobs:
             (git rev-parse HEAD).Trim().ToLowerInvariant()
           }
           $shortSha = $actualCommitSha.Substring(0, 8)
-          $bundleRoot = Join-Path $env:TEMP "sam_att_ci_release_bundle"
+          if ([string]::IsNullOrWhiteSpace($env:RUNNER_TEMP)) {
+            throw 'RELEASE_BUNDLE_RUNNER_TEMP_MISSING: Expected $env:RUNNER_TEMP to be defined for actions/upload-artifact@v4.'
+          }
+          if (-not (Test-Path -LiteralPath $env:RUNNER_TEMP -PathType Container)) {
+            throw "RELEASE_BUNDLE_RUNNER_TEMP_DIR_MISSING: RUNNER_TEMP directory does not exist at '$($env:RUNNER_TEMP)'."
+          }
+          $ghRunnerTempExpr = '${{ runner.temp }}'
+          $normRunnerTempEnv  = [System.IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\', '/')
+          $normRunnerTempExpr = [System.IO.Path]::GetFullPath($ghRunnerTempExpr).TrimEnd('\', '/')
+          if (-not [string]::Equals($normRunnerTempEnv, $normRunnerTempExpr, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "RELEASE_BUNDLE_RUNNER_TEMP_MISMATCH: RUNNER_TEMP ('$normRunnerTempEnv') does not match runner.temp ('$normRunnerTempExpr')."
+          }
+          $bundleRoot = Join-Path $env:RUNNER_TEMP "sam_att_ci_release_bundle"
           if (Test-Path -LiteralPath $bundleRoot) {
             Remove-Item -LiteralPath $bundleRoot -Recurse -Force -ErrorAction SilentlyContinue
           }
@@ -2871,6 +2883,60 @@ jobs:
               Remove-Item -LiteralPath $modRmDir -Recurse -Force -ErrorAction Stop
             }
           }
+
+          # Verify authoritative release bundle directory and all 4 required artifacts exist, are non-empty, and remain intact after cleanup
+          if (-not (Test-Path -LiteralPath $bundleRoot -PathType Container)) {
+            throw "RELEASE_BUNDLE_DIR_MISSING_AFTER_CLEANUP: Release bundle directory missing at '$bundleRoot'."
+          }
+          $absBundleRoot = [System.IO.Path]::GetFullPath($bundleRoot)
+          $expectedUploadDir = [System.IO.Path]::GetFullPath((Join-Path $ghRunnerTempExpr "sam_att_ci_release_bundle"))
+          if (-not [string]::Equals($absBundleRoot.TrimEnd('\', '/'), $expectedUploadDir.TrimEnd('\', '/'), [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "RELEASE_BUNDLE_UPLOAD_PATH_MISMATCH: Bundle directory '$absBundleRoot' does not match upload-artifact directory '$expectedUploadDir'."
+          }
+
+          $requiredBundleArtifacts = @(
+            @{ Label = "Release ZIP"; Path = $zipPath; ExpectedName = $zipName },
+            @{ Label = "Release ZIP .sha256"; Path = $zipShaPath; ExpectedName = "$zipName.sha256" },
+            @{ Label = "build-provenance.json"; Path = $provDstPath; ExpectedName = "build-provenance.json" },
+            @{ Label = "ScannerTimeCli.manifest.json"; Path = $manDstPath; ExpectedName = "ScannerTimeCli.manifest.json" }
+          )
+          foreach ($artifactSpec in $requiredBundleArtifacts) {
+            if (-not (Test-Path -LiteralPath $artifactSpec.Path -PathType Leaf)) {
+              throw "RELEASE_BUNDLE_ARTIFACT_MISSING: Required artifact '$($artifactSpec.Label)' ($($artifactSpec.ExpectedName)) is missing at '$($artifactSpec.Path)' after cleanup."
+            }
+            $artifactItem = Get-Item -LiteralPath $artifactSpec.Path -ErrorAction Stop
+            if ($artifactItem.Length -le 0) {
+              throw "RELEASE_BUNDLE_ARTIFACT_EMPTY: Required artifact '$($artifactSpec.Label)' ($($artifactSpec.ExpectedName)) is empty (0 bytes) at '$($artifactSpec.Path)'."
+            }
+          }
+
+          $recalcZipSha256 = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($recalcZipSha256 -ne $zipSha256) {
+            throw "RELEASE_BUNDLE_ZIP_SHA256_DRIFT: Recalculated ZIP SHA-256 ($recalcZipSha256) does not match initial package SHA-256 ($zipSha256)."
+          }
+          $shaFileRaw = (Get-Content -LiteralPath $zipShaPath -Raw -Encoding UTF8).Trim()
+          $expectedShaLine = "$recalcZipSha256  $zipName"
+          if (-not [string]::Equals($shaFileRaw, $expectedShaLine, [System.StringComparison]::Ordinal)) {
+            throw "RELEASE_BUNDLE_CHECKSUM_FILE_MISMATCH: Checksum file '$zipShaPath' content '$shaFileRaw' does not match expected '$expectedShaLine'."
+          }
+          $finalProvObj = Get-Content -LiteralPath $provDstPath -Raw -Encoding UTF8 | ConvertFrom-Json
+          if ($null -eq $finalProvObj -or [string]$finalProvObj.releasePackageFileName -ne $zipName -or ([string]$finalProvObj.releasePackageSha256).ToLowerInvariant() -ne $recalcZipSha256) {
+            throw "RELEASE_BUNDLE_PROVENANCE_MISMATCH: build-provenance.json metadata (file='$($finalProvObj.releasePackageFileName)', sha256='$($finalProvObj.releasePackageSha256)') does not match recalculated ZIP ($zipName, sha256=$recalcZipSha256)."
+          }
+          $finalManObj = Get-Content -LiteralPath $manDstPath -Raw -Encoding UTF8 | ConvertFrom-Json
+          if ($null -eq $finalManObj -or $null -eq $finalManObj.files) {
+            throw "RELEASE_BUNDLE_MANIFEST_INVALID: ScannerTimeCli.manifest.json in '$bundleRoot' is missing required 'files' metadata."
+          }
+
+          Write-Host "=== Authoritative Release Bundle Post-Cleanup Verification (Pre-Upload) ===" -ForegroundColor Cyan
+          Write-Host "Bundle Directory (Absolute) : $absBundleRoot" -ForegroundColor Cyan
+          Write-Host "RUNNER_TEMP (Verified)      : $normRunnerTempEnv" -ForegroundColor Cyan
+          foreach ($artifactSpec in $requiredBundleArtifacts) {
+            $fi = Get-Item -LiteralPath $artifactSpec.Path -ErrorAction Stop
+            $fSha = (Get-FileHash -LiteralPath $fi.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            Write-Host ("  [ARTIFACT] {0,-36} | Size={1,10} bytes | SHA256={2}" -f $fi.Name, $fi.Length, $fSha) -ForegroundColor Green
+          }
+
           $postFinalCleanupExit = if (Test-Path -LiteralPath variable:\LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
           Write-Host "[INFO] Module 04/05 Final Cleanup & Completion Boundary: PreCleanupLastExit=$preFinalCleanupExit PostCleanupLastExit=$postFinalCleanupExit" -ForegroundColor DarkCyan
           if ($LASTEXITCODE -ne 0) {
