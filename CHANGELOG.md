@@ -2,6 +2,25 @@
 
 ---
 
+## [v2.1.28 — HOTFIX #24 FINAL CONSOLIDATION — FULL SYSTEM AUDIT, STABILIZATION & PRODUCTION READINESS (SAM-DEV V1.3 FINAL EDITION)] — 2026-12-07
+
+ฐาน Release สรุปรวมการตรวจสอบและแก้ไขความเสถียรทั้ง Repository ต่อเนื่องจาก HOTFIX #24.3.10 FINAL (แก้ไขความล้มเหลวของ **Run #90** ที่ `scripts/Test_Windows_Upgrade_CI.ps1` หลัง `[PASS] Test 9/9` จาก `ab3f69437ca98b5be4bc875c5409adec00eac439` โดยคง HOTFIX #24–#24.3.10, `hf19ReadinessTail`, Early Gate `1..14`, Module 04/05, และ `ScannerSyncCli.exe` SHA-256 ไว้ครบถ้วน) ตามมาตรฐาน **SAM-DEV V1.3 FINAL EDITION**:
+
+1. **Confirmed CI #90 Root Cause & Harness Isolation (`scripts/Test_Windows_Upgrade_CI.ps1`):**
+   - ใน Run `#90` การทดสอบ `Test 9d` เรียก `& $stageScriptClean ... -ApprovedReleaseId "rel-ext-fail"` ใน Process เดียวกัน (`STAGING_TEST_FAILED` + `INTENTIONAL_STAGE_4B_FAILURE`) ทำให้ `$global:LASTEXITCODE = 1` ค้างอยู่หลัง Assert ผ่านครบ จนไปชน Guard ท้ายไฟล์ (`WIN_CI_UNEXPECTED_LASTEXITCODE`) ทั้งที่งานทั้งหมด `[PASS]`
+   - เพิ่มฟังก์ชันร่วม `Invoke-WinCiExpectedNegativeAction` (บันทึก `PreLastExit`, `ChildExit`, `PostInvokeLastExit`, `PostAssertLastExit`, บังคับ Failure จริง + Error Pattern + No Forbidden Output แล้วค่อยรีเซ็ต `$global:LASTEXITCODE = 0` หลัง Assert ผ่าน) ใช้ครอบ `Test 2/7`, `Test 5a`, `Test 5b`, `Test 7d`, `Test 7e` และ `Test 9d` (พร้อมตรวจ `7g-1..7g-3` หลัง Assert)
+   - เพิ่มการมองเห็นข้อผิดพลาดของ Cleanup และ `Restore-SamAttProcessEnvSnapshot` ในบล็อก `finally` ของ Test 9, Stage outer และ `$ciTemp` (`WIN_CI_CLEANUP_FAILED`, `WIN_CI_ENV_RESTORE_FAILED`) โดยออกเพียง `Write-Warning` (`WIN_CI_CLEANUP_WARN`) เมื่อมี Primary Failure เกิดขึ้นก่อนหน้าเพื่อไม่กลบ Error หลัก และไม่มี `exit 0` ใน `finally`/`catch`
+   - เพิ่ม Gate ใหม่ **Section `7l` (`7l-01..7l-08`)** ทดสอบบน Fresh `powershell.exe -NoProfile` ครอบคลุม Stage 4b Isolation (`TRACE_7L01=0:1:1:0`), Unisolated leak trigger `WIN_CI_UNEXPECTED_LASTEXITCODE`, Wrong Error Code / Missing Reason / Unexpected Success / Failed Positive, Cleanup fail หลัง Pass vs หลัง Fail, Sequential Negatives (`TRACE_7L07=3:0:1:0`), และ AST self-check
+2. **Audit-Driven Fixes (`scripts/UpdateWorker.ps1`, `.github/workflows/ci.yml`):**
+   - `scripts/UpdateWorker.ps1`: อัปเดต `Test-RequestHashValid` ให้เรียก `Invoke-SamAttNativeCommand ... -AllowNonZeroExit`, แยก `$global:LASTEXITCODE = 0` หลังตรวจ Exit Code และเปลี่ยน Temp cleanup error เป็น `Write-Warning` (ไม่ Fail-Open)
+   - `.github/workflows/ci.yml`: แยก `$global:LASTEXITCODE = 0` หลัง Assert ล้มเหลวที่ตั้งใจในขั้นตอน `Readiness & HOTFIX #12` และเพิ่ม `READINESS_UNEXPECTED_LASTEXITCODE` Guard ก่อน `hf19ReadinessTail` โดยคง `hf19ReadinessTail` ไว้ตามเดิมทุกตัวอักษร
+3. **Consolidation Report, Regression Suites & Honest Scope (`HOTFIX_24_CONSOLIDATION_REPORT.md`, `backend/tests/scanner-time-management-hf24.test.ts`, `tests/ci/repository-ci-compliance.test.ts`):**
+   - เพิ่ม **Group S (`HF24FINAL-01..06`)** ใน `scanner-time-management-hf24.test.ts` (รวม Global PS1/BAT 7-bit ASCII, zero BOM, zero `exit 0` in `finally`/`catch`, zero `Encoding::new()`) และ **Subtest 16** ใน `tests/ci/repository-ci-compliance.test.ts` พร้อมจัดทำ **`HOTFIX_24_CONSOLIDATION_REPORT.md`** ครบทั้ง 11 หัวข้อ
+   - **ผลการตรวจรับที่รันจริงใน Workspace (Linux Node.js `v22.23.5`):** `npm test` ผ่าน **255/255** (`0` failed, `0` skipped), `scanner-time-management-hf24.test.ts` ผ่าน **20/20** (`Group A..S`), `npm run test:ci` ผ่าน **17/17** (`Subtest 1..16`), และ `NO_STATE_DIR`
+   - **รายการที่ยังรอการยืนยันบน Runner จริง (`windows-latest`) และอุปกรณ์จริง (`NOT_RUN` / `NOT_VERIFIED` บน Linux):** Windows PowerShell 5.1 Harness (`Test 9d` + `7l-01..7l-08`), `.NET 10 win-x86`, 3/3 GHA CI Runs, ฐานข้อมูลจริง `samchuk_attendance_v2`, WinSW `SamAttV2Standalone`, และเครื่องสแกนจริง (`10.2.0.51`–`53`)
+
+---
+
 ## [v2.1.27 — HOTFIX #24.3.10 FINAL — POWERSHELL 5.1 EXPECTED NEGATIVE TEST EXIT CODE ISOLATION (SAM-DEV V1.3 FINAL EDITION)] — 2026-12-07
 
 ฐาน Release ต่อเนื่องจาก HOTFIX #24.3.9 FINAL (แก้ไขความล้มเหลวของ **Early Windows PowerShell 5.1 Gate** ใน GitHub Actions Run #89 — Base Commit `73bd6e2d76392f06fb3c201e0169de23ea7bd2ca` โดยคงการแก้ไข HOTFIX #24.3.3–24.3.9, `hf19ReadinessTail`, Early Gate `1..14`, และ `7i-17`/`7i-17b` ทั้งหมดไว้ครบถ้วน) ตามมาตรฐาน **SAM-DEV V1.3 FINAL EDITION**:

@@ -602,6 +602,75 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
       'Test_Windows_Upgrade_CI.ps1 must enforce 7k-01..7k-12 negative exit isolation matrix and completion guard'
     );
   });
+
+  await t.test('16. HOTFIX #24 FINAL CONSOLIDATION: CI Workflow Isolation, Harness Test 9d/7l & Consolidation Report', () => {
+    const ciYaml = fs.readFileSync(ciYamlPath, 'utf8');
+    const ciYamlLf = ciYaml.replace(/\r\n/g, '\n');
+    const upgradeCiSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts', 'Test_Windows_Upgrade_CI.ps1'), 'utf8');
+    const reportPath = path.resolve(repoRoot, 'HOTFIX_24_CONSOLIDATION_REPORT.md');
+
+    // Readiness step isolates negative invocations and checks LASTEXITCODE strictly before preserved hf19ReadinessTail
+    const readinessStart = ciYamlLf.indexOf('Diagnostic HealthCheck must report Tls12 initialized');
+    const readinessTail =
+      '          Remove-Item -Path $testRoot -Recurse -Force -ErrorAction SilentlyContinue\n' +
+      '          Write-Host "[PASS] All Windows Server PowerShell 5.1 Readiness & HOTFIX #12 Checks Succeeded." -ForegroundColor Green\n' +
+      '          exit 0\n\n' +
+      '      - name: Run Real Windows Production Upgrade Pipeline Regression Harness';
+    const tailIdx = ciYamlLf.indexOf(readinessTail, readinessStart);
+    assert.ok(
+      readinessStart > 0 && tailIdx > readinessStart,
+      'Readiness step and hf19ReadinessTail must remain intact in .github/workflows/ci.yml'
+    );
+    const readinessTailRegion = ciYamlLf.slice(readinessStart, tailIdx);
+    assert.ok(
+      readinessTailRegion.includes('$global:LASTEXITCODE = 0') &&
+        readinessTailRegion.includes('READINESS_UNEXPECTED_LASTEXITCODE'),
+      'Readiness step must isolate expected negative exit codes and guard $LASTEXITCODE before hf19ReadinessTail'
+    );
+
+    // Upgrade harness Test 9d + Section 7l (7l-01..7l-08) + visible finally cleanup guards
+    for (const marker of [
+      'Invoke-WinCiExpectedNegativeAction',
+      'Test9d:Stage4bExpectedFail',
+      '7l-01-IsolatedStage4bOk',
+      '7l-02-UnisolatedStage4bBug',
+      '7l-07-SequentialIsolation',
+      '7l-08:',
+      'WIN_CI_CLEANUP_FAILED',
+      'WIN_CI_ENV_RESTORE_FAILED',
+      'WIN_CI_CLEANUP_WARN',
+    ]) {
+      assert.equal(
+        upgradeCiSrc.includes(marker),
+        true,
+        `scripts/Test_Windows_Upgrade_CI.ps1 must enforce ${marker}`
+      );
+    }
+
+    // Consolidation Report exists and documents honest VERIFIED / NOT_VERIFIED boundaries
+    assert.equal(
+      fs.existsSync(reportPath),
+      true,
+      'HOTFIX_24_CONSOLIDATION_REPORT.md must exist at repository root'
+    );
+    const reportSrc = fs.readFileSync(reportPath, 'utf8');
+    for (const requiredText of [
+      'HOTFIX #24 FINAL CONSOLIDATION',
+      'WIN_CI_UNEXPECTED_LASTEXITCODE',
+      'Test 9d',
+      '7l-01',
+      'NOT_RUN',
+      'NOT_VERIFIED',
+      'NO_POWERSHELL_ON_LINUX',
+      '40b7d07642d907328b3c02e054599f7a13a6b58a85df9e2b8fb3ea48a0181db2',
+    ]) {
+      assert.equal(
+        reportSrc.includes(requiredText),
+        true,
+        `HOTFIX_24_CONSOLIDATION_REPORT.md must include '${requiredText}'`
+      );
+    }
+  });
 });
 
 

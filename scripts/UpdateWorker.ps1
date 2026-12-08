@@ -405,10 +405,21 @@ if (digest !== String(raw.requestHash || '').toLowerCase()) process.exit(2);
     $tmpReq = Join-Path ([System.IO.Path]::GetTempPath()) ("sam_att_reqhash_{0}.json" -f $PID)
     try {
         [System.IO.File]::WriteAllText($tmpReq, ($ReqObj | ConvertTo-Json -Depth 6), [System.Text.UTF8Encoding]::new($false))
-        & $NodeExe -e $scriptBody $tmpReq
-        return ($LASTEXITCODE -eq 0)
+        $hashRes = Invoke-SamAttNativeCommand -Executable $NodeExe -Arguments @("-e", $scriptBody, $tmpReq) -WorkingDirectory ([System.IO.Path]::GetDirectoryName($tmpReq)) -AllowNonZeroExit -FailureCode "WORKER_REQHASH_EXEC_FAILED"
+        $hashExit = [int]$hashRes.ExitCode
+        if ($hashExit -ne 0 -and $hashExit -ne 2) {
+            Write-Warning ("Test-RequestHashValid node execution exited unexpectedly with code {0}" -f $hashExit)
+        }
+        $global:LASTEXITCODE = 0
+        return ($hashExit -eq 0)
     } finally {
-        Remove-Item -LiteralPath $tmpReq -Force -ErrorAction SilentlyContinue
+        try {
+            if (Test-Path -LiteralPath $tmpReq) {
+                Remove-Item -LiteralPath $tmpReq -Force -ErrorAction Stop
+            }
+        } catch {
+            Write-Warning ("Test-RequestHashValid temp file cleanup failed for '{0}': {1}" -f $tmpReq, $_.Exception.Message)
+        }
     }
 }
 

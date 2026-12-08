@@ -45,6 +45,83 @@ function Assert-Condition {
     }
 }
 
+function Invoke-WinCiExpectedNegativeAction {
+    param(
+        [Parameter(Mandatory = $true)][string]$SiteName,
+        [Parameter(Mandatory = $true)][scriptblock]$Action,
+        [string[]]$RequiredErrorPatterns = @(),
+        [string[]]$ForbiddenOutputPatterns = @()
+    )
+    $preLastExit = if (Test-Path -LiteralPath variable:\LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
+    $returned = $null
+    $threw = $false
+    $caughtMessage = ""
+    try {
+        $returned = & $Action
+    } catch {
+        $threw = $true
+        $caughtMessage = [string]$_.Exception.Message
+    }
+    $postInvokeLastExit = if (Test-Path -LiteralPath variable:\LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
+    $childExit = $postInvokeLastExit
+    $extraText = New-Object System.Collections.Generic.List[string]
+    if (-not [string]::IsNullOrWhiteSpace($caughtMessage)) {
+        [void]$extraText.Add($caughtMessage)
+    }
+    if ($null -ne $returned) {
+        $items = @($returned)
+        foreach ($item in $items) {
+            if ($null -eq $item) { continue }
+            if ($item -is [System.Management.Automation.PSObject]) {
+                if ($null -ne $item.PSObject.Properties['ExitCode']) {
+                    $childExit = [int]$item.ExitCode
+                }
+                if ($null -ne $item.PSObject.Properties['StdOut']) {
+                    [void]$extraText.Add([string]$item.StdOut)
+                }
+                if ($null -ne $item.PSObject.Properties['StdErr']) {
+                    [void]$extraText.Add([string]$item.StdErr)
+                }
+            } else {
+                [void]$extraText.Add([string]$item)
+            }
+        }
+    }
+    $combinedOutput = ($extraText -join "`n")
+
+    if (-not $threw -and $childExit -eq 0) {
+        throw "WIN_CI_NEGATIVE_UNEXPECTED_SUCCESS: Site '$SiteName' unexpectedly succeeded with ExitCode=0 and no exception."
+    }
+    foreach ($reqPat in $RequiredErrorPatterns) {
+        if ([string]::IsNullOrWhiteSpace($reqPat)) { continue }
+        if ($combinedOutput -notmatch $reqPat) {
+            throw "WIN_CI_NEGATIVE_ERROR_MISMATCH: Site '$SiteName' did not match required error pattern '$reqPat'. Output: $combinedOutput"
+        }
+    }
+    foreach ($forbPat in $ForbiddenOutputPatterns) {
+        if ([string]::IsNullOrWhiteSpace($forbPat)) { continue }
+        if ($combinedOutput -match $forbPat) {
+            throw "WIN_CI_NEGATIVE_FORBIDDEN_OUTPUT: Site '$SiteName' emitted forbidden pattern '$forbPat'."
+        }
+    }
+
+    $global:LASTEXITCODE = 0
+    $postAssertLastExit = if (Test-Path -LiteralPath variable:\LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
+    Write-Host ("[INFO] HF24.FINAL Isolation ({0}): PreLastExit={1} ChildExit={2} PostInvokeLastExit={3} PostAssertLastExit={4}" -f $SiteName, $preLastExit, $childExit, $postInvokeLastExit, $postAssertLastExit) -ForegroundColor DarkGray
+    return [PSCustomObject]@{
+        Ok                 = $true
+        SiteName           = $SiteName
+        Threw              = $threw
+        PreLastExit        = $preLastExit
+        ChildExit          = $childExit
+        PostInvokeLastExit = $postInvokeLastExit
+        PostAssertLastExit = $postAssertLastExit
+        CaughtMessage      = $caughtMessage
+        CombinedOutput     = $combinedOutput
+        Returned           = $returned
+    }
+}
+
 $upgradeSuiteAllPassed = $false
 try {
     Write-Host "=== [Win CI Upgrade Test 1/7] Root-Scoped Robocopy Parity & Backup/Rollback Nested Config Preservation ===" -ForegroundColor Cyan
@@ -100,15 +177,10 @@ try {
     $okRes = Invoke-SamAttNativeCommand -Executable $nodeInfo.NodeExe -Arguments @("-e", "console.error('npm warn deprecated foo'); process.stdout.write('CLEAN_OK');") -WorkingDirectory $WorkspaceRoot -LogFilePath $cmdLog
     Assert-Condition ($okRes.ExitCode -eq 0 -and $okRes.StdOut -eq "CLEAN_OK") "Stderr warning at ExitCode=0 must succeed in PS 5.1"
 
-    $errCaught = $false
-    try {
+    $neg2Res = Invoke-WinCiExpectedNegativeAction -SiteName "Test2/7:SIM_TS_FAIL" -RequiredErrorPatterns @("SIM_TS_FAIL", "TS2304") -ForbiddenOutputPatterns @("MyTopSecretValue999") -Action {
         [void](Invoke-SamAttNativeCommand -Executable $nodeInfo.NodeExe -Arguments @("-e", "console.log('src/app.ts(10,5): error TS2304: Cannot find name Foo'); console.error('JWT_SECRET=MyTopSecretValue999'); process.exit(2);") -WorkingDirectory $WorkspaceRoot -LogFilePath $cmdLog -FailureCode "SIM_TS_FAIL")
-    } catch {
-        $errText = $_.Exception.Message
-        if ($errText -match "SIM_TS_FAIL" -and $errText -match "TS2304" -and ($errText -notmatch "MyTopSecretValue999")) {
-            $errCaught = $true
-        }
     }
+    $errCaught = ($neg2Res.Threw -and ($neg2Res.CaughtMessage -match "SIM_TS_FAIL") -and ($neg2Res.CaughtMessage -match "TS2304") -and ($neg2Res.CaughtMessage -notmatch "MyTopSecretValue999"))
     Assert-Condition $errCaught "Non-zero native exit must expose TS error while redacting JWT_SECRET"
     $logBody = Get-Content -LiteralPath $cmdLog -Raw -Encoding UTF8
     Assert-Condition (($logBody -notmatch "MyTopSecretValue999") -and ($logBody -match "\*\*\*REDACTED\*\*\*")) "Log file must redact secrets"
@@ -231,31 +303,27 @@ try {
     $env:NODE_ENV        = "production"
     $env:npm_config_omit = "dev"
     Push-Location $decoyRoot
+    $stageOuterBodyPassed = $false
     try {
         # 5a. Tampered archive must fail closed with ARTIFACT_SHA256_MISMATCH
-        $tamperRejected = $false
-        try {
+        $neg5aRes = Invoke-WinCiExpectedNegativeAction -SiteName "Test5a:TamperedArchive" -RequiredErrorPatterns @("ARTIFACT_SHA256_MISMATCH|RELEASE_POLICY_VERIFICATION_FAILED") -Action {
             & $stageScriptClean -SamAttRoot $prodRoot -DeploymentsDir $prodDeploy -ApprovedReleasesPath $policyPath -ApprovedReleaseId "rel-ci-upgrade" -SourceArchivePath $tamperedZip -NodeExecutablePath $nodeInfo.NodeExe -SkipTests
-        } catch {
-            if ($_.Exception.Message -match "ARTIFACT_SHA256_MISMATCH|RELEASE_POLICY_VERIFICATION_FAILED") {
-                $tamperRejected = $true
-            }
         }
+        $tamperRejected = ($neg5aRes.Threw -and ($neg5aRes.CaughtMessage -match "ARTIFACT_SHA256_MISMATCH|RELEASE_POLICY_VERIFICATION_FAILED"))
         Assert-Condition $tamperRejected "Tampered archive must be rejected fail-closed even when running from clean checkout + legacy App"
 
         # 5b. Missing archive (moving cached zip temporarily away) must fail closed with ARTIFACT_ARCHIVE_REQUIRED
         $renamedZip = "$releaseZip.hidden"
         Move-Item -LiteralPath $releaseZip -Destination $renamedZip -Force
-        $missingZipRejected = $false
+        $neg5bRes = $null
         try {
-            & $stageScriptClean -SamAttRoot $prodRoot -DeploymentsDir $prodDeploy -ApprovedReleasesPath $policyPath -ApprovedReleaseId "rel-ci-upgrade" -SourceDirectory $cleanToolkitDir -NodeExecutablePath $nodeInfo.NodeExe -SkipTests
-        } catch {
-            if ($_.Exception.Message -match "ARTIFACT_ARCHIVE_REQUIRED") {
-                $missingZipRejected = $true
+            $neg5bRes = Invoke-WinCiExpectedNegativeAction -SiteName "Test5b:MissingArchive" -RequiredErrorPatterns @("ARTIFACT_ARCHIVE_REQUIRED") -Action {
+                & $stageScriptClean -SamAttRoot $prodRoot -DeploymentsDir $prodDeploy -ApprovedReleasesPath $policyPath -ApprovedReleaseId "rel-ci-upgrade" -SourceDirectory $cleanToolkitDir -NodeExecutablePath $nodeInfo.NodeExe -SkipTests
             }
         } finally {
             Move-Item -LiteralPath $renamedZip -Destination $releaseZip -Force
         }
+        $missingZipRejected = ($null -ne $neg5bRes -and $neg5bRes.Threw -and ($neg5bRes.CaughtMessage -match "ARTIFACT_ARCHIVE_REQUIRED"))
         Assert-Condition $missingZipRejected "Missing archive must fail closed with ARTIFACT_ARCHIVE_REQUIRED (never synthesize expected SHA)"
 
         Write-Host "=== [Win CI Upgrade Test 6/7] End-to-End Clean Bootstrap + npm ci --include=dev (under NODE_ENV=production & npm_config_omit=dev) + Typecheck/Lint/Build ===" -ForegroundColor Cyan
@@ -316,28 +384,20 @@ try {
         # 7d. Verify tampering backend\src\config\env.ts in staging causes Deploy_Sam_Att.ps1 pre-stop verify-staged to fail closed WITHOUT touching Active App!
         $stagedEnvTs = Join-Path $stageMeta.stagedAppDir "backend\src\config\env.ts"
         Remove-Item -LiteralPath $stagedEnvTs -Force
-        $preStopRejected = $false
-        try {
+        $neg7dRes = Invoke-WinCiExpectedNegativeAction -SiteName "Test7d:MissingStagedEnvTs" -RequiredErrorPatterns @("REQUIRED_SOURCE_FILE_MISSING|STAGED_FILE_MISSING|STAGED_VERIFICATION_FAILED") -Action {
             & (Join-Path $cleanToolkitDir "Deploy_Sam_Att.ps1") -ActivateOnly -StagedReleaseDir $stagedDir -ApprovedReleaseId "rel-ci-upgrade" -ApprovedReleasesPath $policyPath -SamAttRoot $prodRoot -BackupRootDir $prodBackup -DeploymentsDir $prodDeploy -NodeExecutablePath $nodeInfo.NodeExe
-        } catch {
-            if ($_.Exception.Message -match "REQUIRED_SOURCE_FILE_MISSING|STAGED_FILE_MISSING|STAGED_VERIFICATION_FAILED") {
-                $preStopRejected = $true
-            }
         }
+        $preStopRejected = ($neg7dRes.Threw -and ($neg7dRes.CaughtMessage -match "REQUIRED_SOURCE_FILE_MISSING|STAGED_FILE_MISSING|STAGED_VERIFICATION_FAILED"))
         Assert-Condition $preStopRejected "Deploy_Sam_Att.ps1 must reject missing staged file BEFORE stopping service or modifying Active App"
         Assert-Condition (Test-Path (Join-Path $prodApp "backend\src\config\env.ts")) "Active App must remain untouched when verify-staged fails closed"
 
         # 7e. Verify Deploy_Sam_Att.ps1 rejects empty approved-releases.json with NO_APPROVED_RELEASES_CONFIGURED
         $emptyPolicyPath = Join-Path $ciTemp "empty_policy.json"
         Set-Content -Path $emptyPolicyPath -Value '{"schemaVersion":1,"autoUpdate":false,"allowedRepository":"jk9krnvb6g-ai/Sam_Att-V2-Standalone","allowedBranch":"main","approvedReleases":[]}' -Encoding ASCII
-        $emptyPolRejected = $false
-        try {
+        $neg7eRes = Invoke-WinCiExpectedNegativeAction -SiteName "Test7e:EmptyApprovedPolicy" -RequiredErrorPatterns @("NO_APPROVED_RELEASES_CONFIGURED") -Action {
             & (Join-Path $cleanToolkitDir "Deploy_Sam_Att.ps1") -SamAttRoot $prodRoot -DeploymentsDir $prodDeploy -ApprovedReleasesPath $emptyPolicyPath -NodeExecutablePath $nodeInfo.NodeExe
-        } catch {
-            if ($_.Exception.Message -match "NO_APPROVED_RELEASES_CONFIGURED") {
-                $emptyPolRejected = $true
-            }
         }
+        $emptyPolRejected = ($neg7eRes.Threw -and ($neg7eRes.CaughtMessage -match "NO_APPROVED_RELEASES_CONFIGURED"))
         Assert-Condition $emptyPolRejected "Zero-arg Update/Deploy must fail closed when approvedReleases is empty"
 
         # 7f. Fresh PowerShell 5.1 process CleanToolkit Rollback & standalone Assert-SamAttCoHostedIsolation verification (HOTFIX #24.3.3 FINAL)
@@ -434,12 +494,16 @@ try {
         $tkMissingBoot = Join-Path $ciTemp "CleanToolkit_MissingBootstrap"
         Invoke-SamAttRobocopyMirror -SourceDir $cleanToolkitDir -DestDir $tkMissingBoot -Mirror
         Remove-Item -LiteralPath (Join-Path $tkMissingBoot "scripts\BootstrapRuntime.ps1") -Force
+        $pre7g1LastExit = if (Test-Path -LiteralPath variable:\LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
         $resMissingBoot = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
             "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
             "-File", (Join-Path $tkMissingBoot "Rollback_Sam_Att.ps1"),
             "-SamAttRoot", $prodRoot, "-BackupRootDir", $prodBackup, "-DeploymentsDir", $prodDeploy, "-SnapshotDir", $upgradedSnapDir, "-SkipServiceRestart"
         ) -WorkingDirectory $ciTemp -AllowNonZeroExit -FailureCode "MISSING_BOOTSTRAP_EXEC_ERROR"
+        $postInvoke7g1LastExit = if (Test-Path -LiteralPath variable:\LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
         Assert-Condition ($resMissingBoot.ExitCode -ne 0 -and (($resMissingBoot.StdOut + "`n" + $resMissingBoot.StdErr) -match "BOOTSTRAP_HELPER_MISSING")) "CleanToolkit missing BootstrapRuntime.ps1 must fail closed with BOOTSTRAP_HELPER_MISSING"
+        $global:LASTEXITCODE = 0
+        Write-Host ("[INFO] HF24.FINAL Isolation (7g-1:MissingBootstrap): PreLastExit={0} ChildExit={1} PostInvokeLastExit={2} PostAssertLastExit={3}" -f $pre7g1LastExit, $resMissingBoot.ExitCode, $postInvoke7g1LastExit, $LASTEXITCODE) -ForegroundColor DarkGray
 
         # 7g-2: Stripped Assert-SamAttCoHostedIsolation -> MANDATORY_DEPENDENCY_MISSING
         $tkStrippedFn = Join-Path $ciTemp "CleanToolkit_StrippedFn"
@@ -448,24 +512,32 @@ try {
         $strippedBootSrc = [System.IO.File]::ReadAllText($strippedBootPath, [System.Text.UTF8Encoding]::new($false))
         $strippedBootSrc = $strippedBootSrc -replace '(?m)^function\s+Assert-SamAttCoHostedIsolation\b', 'function Removed_SamAtt_CoHostedIsolation_ForTest'
         [System.IO.File]::WriteAllText($strippedBootPath, $strippedBootSrc, [System.Text.UTF8Encoding]::new($false))
+        $pre7g2LastExit = if (Test-Path -LiteralPath variable:\LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
         $resStrippedFn = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
             "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
             "-File", (Join-Path $tkStrippedFn "Rollback_Sam_Att.ps1"),
             "-SamAttRoot", $prodRoot, "-BackupRootDir", $prodBackup, "-DeploymentsDir", $prodDeploy, "-SnapshotDir", $upgradedSnapDir, "-SkipServiceRestart"
         ) -WorkingDirectory $ciTemp -AllowNonZeroExit -FailureCode "STRIPPED_GUARD_EXEC_ERROR"
+        $postInvoke7g2LastExit = if (Test-Path -LiteralPath variable:\LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
         $strippedCombined = $resStrippedFn.StdOut + "`n" + $resStrippedFn.StdErr
         Assert-Condition ($resStrippedFn.ExitCode -ne 0 -and ($strippedCombined -match "MANDATORY_DEPENDENCY_MISSING") -and ($strippedCombined -match "Assert-SamAttCoHostedIsolation")) "CleanToolkit stripped Assert-SamAttCoHostedIsolation must fail closed with MANDATORY_DEPENDENCY_MISSING"
+        $global:LASTEXITCODE = 0
+        Write-Host ("[INFO] HF24.FINAL Isolation (7g-2:StrippedFn): PreLastExit={0} ChildExit={1} PostInvokeLastExit={2} PostAssertLastExit={3}" -f $pre7g2LastExit, $resStrippedFn.ExitCode, $postInvoke7g2LastExit, $LASTEXITCODE) -ForegroundColor DarkGray
 
         # 7g-3: Missing scripts\LifecycleLock.ps1 -> LIFECYCLE_LOCK_ENGINE_MISSING
         $tkMissingLock = Join-Path $ciTemp "CleanToolkit_MissingLock"
         Invoke-SamAttRobocopyMirror -SourceDir $cleanToolkitDir -DestDir $tkMissingLock -Mirror
         Remove-Item -LiteralPath (Join-Path $tkMissingLock "scripts\LifecycleLock.ps1") -Force
+        $pre7g3LastExit = if (Test-Path -LiteralPath variable:\LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
         $resMissingLock = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
             "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
             "-File", (Join-Path $tkMissingLock "Rollback_Sam_Att.ps1"),
             "-SamAttRoot", $prodRoot, "-BackupRootDir", $prodBackup, "-DeploymentsDir", $prodDeploy, "-SnapshotDir", $upgradedSnapDir, "-SkipServiceRestart"
         ) -WorkingDirectory $ciTemp -AllowNonZeroExit -FailureCode "MISSING_LOCK_EXEC_ERROR"
+        $postInvoke7g3LastExit = if (Test-Path -LiteralPath variable:\LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
         Assert-Condition ($resMissingLock.ExitCode -ne 0 -and (($resMissingLock.StdOut + "`n" + $resMissingLock.StdErr) -match "LIFECYCLE_LOCK_ENGINE_MISSING")) "CleanToolkit missing LifecycleLock.ps1 must fail closed with LIFECYCLE_LOCK_ENGINE_MISSING"
+        $global:LASTEXITCODE = 0
+        Write-Host ("[INFO] HF24.FINAL Isolation (7g-3:MissingLock): PreLastExit={0} ChildExit={1} PostInvokeLastExit={2} PostAssertLastExit={3}" -f $pre7g3LastExit, $resMissingLock.ExitCode, $postInvoke7g3LastExit, $LASTEXITCODE) -ForegroundColor DarkGray
 
         Assert-Condition (((Get-FileHash -LiteralPath (Join-Path $prodApp "package.json") -Algorithm SHA256).Hash) -eq $activePkgPreHash) "Active App package.json must remain untouched across missing dependency fail-closed tests"
         Assert-Condition (((Get-FileHash -LiteralPath (Join-Path $prodApp "server.ts") -Algorithm SHA256).Hash) -eq $activeSrvPreHash) "Active App server.ts must remain untouched across missing dependency fail-closed tests"
@@ -1324,6 +1396,7 @@ try {
             "npm_config_omit", "NPM_CONFIG_OMIT"
         )
         $origRunnerEnvSnap = Save-SamAttProcessEnvSnapshot -Names $envNamesToTrack
+        $test9BodyPassed = $false
 
         try {
             [System.IO.File]::WriteAllText($sentinelFile, "DO_NOT_DELETE_UNRELATED_TMP_FILE`r`n", [System.Text.UTF8Encoding]::new($false))
@@ -1578,19 +1651,16 @@ try {
                 Assert-Condition (([System.Environment]::GetEnvironmentVariable($pk, "Process")) -ceq $pollutedEnv[$pk]) "Stage_Build_Sam_Att.ps1 must restore caller env '$pk' byte-for-byte on success"
             }
 
-            # 9d. Simulated Failing Stage 4b Test: fail closed BEFORE Stage 4c/5/6, clean temp sandbox, restore caller env, leave Active App untouched
+            # 9d. Simulated Failing Stage 4b Test: fail closed BEFORE Stage 4c/5/6, clean temp sandbox, restore caller env, leave Active App untouched, and isolate expected non-zero LASTEXITCODE
             $extFailLog = Join-Path $extDeploy "logs\ci_ext_stage_fail_test.log"
-            $stage4bFailedProperly = $false
-            try {
+            $neg9dRes = Invoke-WinCiExpectedNegativeAction -SiteName "Test9d:Stage4bExpectedFail" -RequiredErrorPatterns @("STAGING_TEST_FAILED") -Action {
                 & $stageScriptClean -SamAttRoot $extProdRoot -DeploymentsDir $extDeploy -ApprovedReleasesPath $extPolicyPath -ApprovedReleaseId "rel-ext-fail" -SourceArchivePath $extFailZip -NodeExecutablePath $nodeInfo.NodeExe -LogFilePath $extFailLog
-            } catch {
-                if ($_.Exception.Message -match "STAGING_TEST_FAILED") {
-                    $stage4bFailedProperly = $true
-                }
             }
+            $stage4bFailedProperly = ($neg9dRes.Threw -and ($neg9dRes.CaughtMessage -match "STAGING_TEST_FAILED"))
             Assert-Condition $stage4bFailedProperly "Simulated Stage 4b test failure must fail closed with STAGING_TEST_FAILED"
             $failLogText = Get-Content -LiteralPath $extFailLog -Raw -Encoding UTF8
             Assert-Condition ($failLogText.IndexOf("[Stage 4b/6]") -ge 0) "Failure log must record [Stage 4b/6] execution"
+            Assert-Condition ($failLogText -match "INTENTIONAL_STAGE_4B_FAILURE") "Failure log must preserve expected Stage 4b failure reason INTENTIONAL_STAGE_4B_FAILURE"
             Assert-Condition ($failLogText.IndexOf("[Stage 4c/6]") -lt 0 -and $failLogText.IndexOf("[Stage 5/6]") -lt 0 -and $failLogText.IndexOf("[Stage 6/6]") -lt 0) "Read-Only DB preflight [Stage 5/6] and Build/Manifest MUST NOT run when Stage 4b tests fail"
             if ($failLogText -match '\[Stage 4b/6\][^\r\n]*\(([^)]+)\)') {
                 $failedSandboxPath = [System.IO.Path]::GetFullPath($Matches[1])
@@ -1604,20 +1674,273 @@ try {
             Assert-Condition (((Get-FileHash -LiteralPath (Join-Path $extProdApp "package.json") -Algorithm SHA256).Hash) -eq $extAppPkgPreHash) "Active App package.json must remain untouched on Stage 4b failure"
             Assert-Condition (((Get-FileHash -LiteralPath (Join-Path $extProdApp "server.ts") -Algorithm SHA256).Hash) -eq $extAppSrvPreHash) "Active App server.ts must remain untouched on Stage 4b failure"
             Assert-Condition (((Get-FileHash -LiteralPath (Join-Path $extProdApp "release-manifest.json") -Algorithm SHA256).Hash) -eq $extAppManPreHash) "Active App release-manifest.json must remain untouched on Stage 4b failure"
+            Assert-Condition ($LASTEXITCODE -eq 0) "Test 9d expected Stage 4b failure must leave LASTEXITCODE=0 after assertions pass"
 
             Write-Host "[PASS] Test 9/9: Production Test Environment Isolation, Case-Safe Env Restoration (10/10 FIX #9 Cases) & Selective Cleanup Verified!" -ForegroundColor Green
+
+            # 7l. HOTFIX #24 FINAL CONSOLIDATION: Stage 4b / Harness Exit-Code Isolation, Cleanup Visibility & AST Gate (7l-01 .. 7l-08)
+            Write-Host "=== [Win CI Consolidation Gate 7l] Expected Negative Stage 4b Isolation & Harness Boundary Matrix (7l-01 .. 7l-08) ===" -ForegroundColor Cyan
+            $hf24FinalChildPath = Join-Path $ciTemp "probe_hf24final_stage4b_child.ps1"
+            $hf24FinalChildBody = @(
+                'param([string]$CaseMode = "Stage4bFail", [string]$ChildLogPath = "")'
+                '$ErrorActionPreference = "Stop"'
+                'switch ($CaseMode) {'
+                '    "Stage4bFail" {'
+                '        if (-not [string]::IsNullOrWhiteSpace($ChildLogPath)) { [System.IO.File]::WriteAllText($ChildLogPath, "[Stage 4b/6] INTENTIONAL_STAGE_4B_FAILURE`r`n", [System.Text.UTF8Encoding]::new($false)) }'
+                '        & cmd.exe /d /c "exit 1"'
+                '        throw "STAGING_TEST_FAILED: Stage 4b simulated failure"'
+                '    }'
+                '    "WrongErrorCode" {'
+                '        if (-not [string]::IsNullOrWhiteSpace($ChildLogPath)) { [System.IO.File]::WriteAllText($ChildLogPath, "[Stage 4b/6] INTENTIONAL_STAGE_4B_FAILURE`r`n", [System.Text.UTF8Encoding]::new($false)) }'
+                '        & cmd.exe /d /c "exit 1"'
+                '        throw "WRONG_STAGE_ERROR_CODE: Unexpected error code"'
+                '    }'
+                '    "MissingReason" {'
+                '        if (-not [string]::IsNullOrWhiteSpace($ChildLogPath)) { [System.IO.File]::WriteAllText($ChildLogPath, "[Stage 4b/6] STAGE_OUTPUT_WITHOUT_REASON`r`n", [System.Text.UTF8Encoding]::new($false)) }'
+                '        & cmd.exe /d /c "exit 1"'
+                '        throw "STAGING_TEST_FAILED: Reason marker omitted"'
+                '    }'
+                '    "UnexpectedSuccess" {'
+                '        if (-not [string]::IsNullOrWhiteSpace($ChildLogPath)) { [System.IO.File]::WriteAllText($ChildLogPath, "STAGE4B_UNEXPECTED_OK`r`n", [System.Text.UTF8Encoding]::new($false)) }'
+                '        Write-Output "STAGE4B_UNEXPECTED_OK"'
+                '        exit 0'
+                '    }'
+                '    "PositiveOk" {'
+                '        Write-Output "HF24FINAL_POSITIVE_OK"'
+                '        exit 0'
+                '    }'
+                '    "PositiveFail" {'
+                '        Write-Output "HF24FINAL_POSITIVE_BOOM"'
+                '        exit 3'
+                '    }'
+                '    default { throw "UNKNOWN_7L_CASE_MODE" }'
+                '}'
+            ) -join "`r`n"
+            [System.IO.File]::WriteAllText($hf24FinalChildPath, ($hf24FinalChildBody + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+            [void](Test-SamAttScriptParamBlockAst -ScriptPath $hf24FinalChildPath -ExpectedParameters @("CaseMode", "ChildLogPath") -RequireParamBlock -RequireAscii -FailureCode "HF24FINAL_CHILD_AST_INVALID")
+
+            $hf24FinalHarnessPath = Join-Path $ciTemp "probe_hf24final_harness.ps1"
+            $hf24FinalHarnessBody = @(
+                'param([string]$BootstrapPath, [string]$ChildPath, [string]$WorkDir, [string]$Scenario)'
+                '$ErrorActionPreference = "Stop"'
+                '. $BootstrapPath'
+                '$psExe = Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe"'
+                'if (-not (Test-Path -LiteralPath $psExe -PathType Leaf)) { $psExe = "powershell.exe" }'
+                '$ghaTail = { if ((Test-Path -LiteralPath variable:\LASTEXITCODE)) { exit $LASTEXITCODE } }'
+                '$suiteOk = $false'
+                '$caseTmp = Join-Path $WorkDir ("hf24final_" + $Scenario + "_" + [Guid]::NewGuid().ToString("N").Substring(0, 6))'
+                'New-Item -ItemType Directory -Path $caseTmp -Force | Out-Null'
+                '$childLog = Join-Path $caseTmp "stage4b_child.log"'
+                '$snapEnv = Save-SamAttProcessEnvSnapshot -Names @("SAM_ATT_7L_ENV_VAR")'
+                'try {'
+                '    $env:SAM_ATT_7L_ENV_VAR = "MUTATED_IN_CASE"'
+                '    switch ($Scenario) {'
+                '        "7l-01-IsolatedStage4bOk" {'
+                '            $pre = if (Test-Path -LiteralPath variable:\LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }'
+                '            $caught = $false; $msg = ""'
+                '            try { [void](& $ChildPath -CaseMode "Stage4bFail" -ChildLogPath $childLog) } catch { $caught = $true; $msg = [string]$_.Exception.Message }'
+                '            $postInv = if (Test-Path -LiteralPath variable:\LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }'
+                '            $logTxt = if (Test-Path -LiteralPath $childLog) { Get-Content -LiteralPath $childLog -Raw -Encoding UTF8 } else { "" }'
+                '            if (-not $caught -or ($msg -notmatch "STAGING_TEST_FAILED") -or ($logTxt -notmatch "INTENTIONAL_STAGE_4B_FAILURE")) { throw "HF24FINAL_7L01_ASSERT_FAIL" }'
+                '            $global:LASTEXITCODE = 0'
+                '            $postAssert = [int]$global:LASTEXITCODE'
+                '            Write-Output ("TRACE_7L01=" + $pre + ":" + $postInv + ":" + $postInv + ":" + $postAssert)'
+                '            $suiteOk = $true'
+                '        }'
+                '        "7l-02-UnisolatedStage4bBug" {'
+                '            $caught = $false; $msg = ""'
+                '            try { [void](& $ChildPath -CaseMode "Stage4bFail" -ChildLogPath $childLog) } catch { $caught = $true; $msg = [string]$_.Exception.Message }'
+                '            if (-not $caught -or ($msg -notmatch "STAGING_TEST_FAILED")) { throw "HF24FINAL_7L02_ASSERT_FAIL" }'
+                '            $suiteOk = $true'
+                '        }'
+                '        "7l-03a-WrongErrorCode" {'
+                '            $caught = $false; $msg = ""'
+                '            try { [void](& $ChildPath -CaseMode "WrongErrorCode" -ChildLogPath $childLog) } catch { $caught = $true; $msg = [string]$_.Exception.Message }'
+                '            if (-not $caught -or ($msg -notmatch "STAGING_TEST_FAILED")) { throw "HF24FINAL_WRONG_ERROR_CODE" }'
+                '            $global:LASTEXITCODE = 0; $suiteOk = $true'
+                '        }'
+                '        "7l-03b-MissingReason" {'
+                '            $caught = $false; $msg = ""'
+                '            try { [void](& $ChildPath -CaseMode "MissingReason" -ChildLogPath $childLog) } catch { $caught = $true; $msg = [string]$_.Exception.Message }'
+                '            $logTxt = if (Test-Path -LiteralPath $childLog) { Get-Content -LiteralPath $childLog -Raw -Encoding UTF8 } else { "" }'
+                '            if (-not $caught -or ($msg -notmatch "STAGING_TEST_FAILED") -or ($logTxt -notmatch "INTENTIONAL_STAGE_4B_FAILURE")) { throw "HF24FINAL_MISSING_REASON" }'
+                '            $global:LASTEXITCODE = 0; $suiteOk = $true'
+                '        }'
+                '        "7l-04-UnexpectedSuccess" {'
+                '            $caught = $false; $msg = ""'
+                '            try { [void](& $ChildPath -CaseMode "UnexpectedSuccess") } catch { $caught = $true; $msg = [string]$_.Exception.Message }'
+                '            if (-not $caught -or ($msg -notmatch "STAGING_TEST_FAILED")) { throw "HF24FINAL_UNEXPECTED_SUCCESS" }'
+                '            $global:LASTEXITCODE = 0; $suiteOk = $true'
+                '        }'
+                '        "7l-05-PositiveCmdFailsFatal" {'
+                '            [void](Invoke-SamAttNativeCommand -Executable $psExe -Arguments @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $ChildPath, "-CaseMode", "PositiveFail") -WorkingDirectory $WorkDir -FailureCode "HF24FINAL_POSITIVE_FAILED")'
+                '            $suiteOk = $true'
+                '        }'
+                '        "7l-06a-CleanupFailAfterPass" {'
+                '            $suiteOk = $true'
+                '        }'
+                '        "7l-06b-CleanupFailAfterTestFail" {'
+                '            throw "HF24FINAL_PRIMARY_TEST_FAILURE"'
+                '        }'
+                '        "7l-07-SequentialIsolation" {'
+                '            $t1 = Invoke-SamAttNativeCommand -Executable $psExe -Arguments @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $ChildPath, "-CaseMode", "PositiveFail") -WorkingDirectory $WorkDir -AllowNonZeroExit -FailureCode "SEQ1"'
+                '            $e1Pre = [int]$t1.ExitCode'
+                '            if ($e1Pre -ne 3) { throw "SEQ1_BAD" }'
+                '            $global:LASTEXITCODE = 0; $e1Post = [int]$global:LASTEXITCODE'
+                '            $caught2 = $false'
+                '            try { [void](& $ChildPath -CaseMode "Stage4bFail") } catch { $caught2 = $true }'
+                '            $e2Pre = [int]$global:LASTEXITCODE'
+                '            if (-not $caught2 -or $e2Pre -ne 1) { throw "SEQ2_BAD" }'
+                '            $global:LASTEXITCODE = 0; $e2Post = [int]$global:LASTEXITCODE'
+                '            $pos3 = Invoke-SamAttNativeCommand -Executable $psExe -Arguments @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $ChildPath, "-CaseMode", "PositiveOk") -WorkingDirectory $WorkDir -FailureCode "SEQ3"'
+                '            if ($pos3.ExitCode -ne 0 -or ([int]$global:LASTEXITCODE -ne 0)) { throw "SEQ3_BAD" }'
+                '            Write-Output ("TRACE_7L07=" + $e1Pre + ":" + $e1Post + ":" + $e2Pre + ":" + $e2Post)'
+                '            $suiteOk = $true'
+                '        }'
+                '        default { throw "UNKNOWN_7L_SCENARIO" }'
+                '    }'
+                '} finally {'
+                '    $finErrs = New-Object System.Collections.Generic.List[string]'
+                '    try {'
+                '        Restore-SamAttProcessEnvSnapshot -Snapshot $snapEnv'
+                '    } catch {'
+                '        [void]$finErrs.Add("WIN_CI_ENV_RESTORE_FAILED: " + $_.Exception.Message)'
+                '    }'
+                '    try {'
+                '        if ($Scenario -eq "7l-06a-CleanupFailAfterPass" -or $Scenario -eq "7l-06b-CleanupFailAfterTestFail") {'
+                '            throw "SIMULATED_TEST9_CLEANUP_IO_ERROR"'
+                '        }'
+                '        if (Test-Path -LiteralPath $caseTmp) { Remove-Item -LiteralPath $caseTmp -Recurse -Force -ErrorAction Stop }'
+                '    } catch {'
+                '        [void]$finErrs.Add("CLEANUP_ERR: " + $_.Exception.Message)'
+                '    }'
+                '    if ($finErrs.Count -gt 0) {'
+                '        $fMsg = $finErrs -join "; "'
+                '        if ($suiteOk) { throw ("WIN_CI_CLEANUP_FAILED: " + $fMsg) } else { Write-Warning ("WIN_CI_CLEANUP_WARN: " + $fMsg) }'
+                '    }'
+                '}'
+                'if (-not $suiteOk) { throw "WIN_CI_SUITE_INCOMPLETE: Suite did not finish." }'
+                'if ($LASTEXITCODE -ne 0) { throw "WIN_CI_UNEXPECTED_LASTEXITCODE: Unexpected non-zero LASTEXITCODE ($LASTEXITCODE) remained at harness completion." }'
+                'Write-Output "HF24FINAL_HARNESS_OK=1"'
+                '& $ghaTail'
+            ) -join "`r`n"
+            [System.IO.File]::WriteAllText($hf24FinalHarnessPath, ($hf24FinalHarnessBody + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+            [void](Test-SamAttScriptParamBlockAst -ScriptPath $hf24FinalHarnessPath -ExpectedParameters @("BootstrapPath", "ChildPath", "WorkDir", "Scenario") -RequireParamBlock -RequireAscii -FailureCode "HF24FINAL_HARNESS_AST_INVALID")
+
+            foreach ($lCase in @(
+                @{ Id = "7l-01"; Scenario = "7l-01-IsolatedStage4bOk"; ExactExit = 0; Match = "TRACE_7L01=0:1:1:0"; NotMatch = "WIN_CI_UNEXPECTED_LASTEXITCODE" },
+                @{ Id = "7l-02"; Scenario = "7l-02-UnisolatedStage4bBug"; ExactExit = -1; Match = "WIN_CI_UNEXPECTED_LASTEXITCODE"; NotMatch = "HF24FINAL_HARNESS_OK=1" },
+                @{ Id = "7l-03a"; Scenario = "7l-03a-WrongErrorCode"; ExactExit = -1; Match = "HF24FINAL_WRONG_ERROR_CODE"; NotMatch = "HF24FINAL_HARNESS_OK=1" },
+                @{ Id = "7l-03b"; Scenario = "7l-03b-MissingReason"; ExactExit = -1; Match = "HF24FINAL_MISSING_REASON"; NotMatch = "HF24FINAL_HARNESS_OK=1" },
+                @{ Id = "7l-04"; Scenario = "7l-04-UnexpectedSuccess"; ExactExit = -1; Match = "HF24FINAL_UNEXPECTED_SUCCESS"; NotMatch = "HF24FINAL_HARNESS_OK=1" },
+                @{ Id = "7l-05"; Scenario = "7l-05-PositiveCmdFailsFatal"; ExactExit = -1; Match = "HF24FINAL_POSITIVE_FAILED"; NotMatch = "HF24FINAL_HARNESS_OK=1" },
+                @{ Id = "7l-06a"; Scenario = "7l-06a-CleanupFailAfterPass"; ExactExit = -1; Match = "WIN_CI_CLEANUP_FAILED"; NotMatch = "HF24FINAL_HARNESS_OK=1" },
+                @{ Id = "7l-06b"; Scenario = "7l-06b-CleanupFailAfterTestFail"; ExactExit = -1; Match = "HF24FINAL_PRIMARY_TEST_FAILURE"; NotMatch = "WIN_CI_CLEANUP_FAILED" },
+                @{ Id = "7l-07"; Scenario = "7l-07-SequentialIsolation"; ExactExit = 0; Match = "TRACE_7L07=3:0:1:0"; NotMatch = "" }
+            )) {
+                $lRes = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
+                    "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                    "-File", $hf24FinalHarnessPath,
+                    "-BootstrapPath", $cleanBootstrapPs1,
+                    "-ChildPath", $hf24FinalChildPath,
+                    "-WorkDir", $ciTemp,
+                    "-Scenario", $lCase.Scenario
+                ) -WorkingDirectory $ciTemp -AllowNonZeroExit -FailureCode "HF24FINAL_MATRIX_EXEC"
+                $lCombined = ($lRes.StdOut + "`n" + $lRes.StdErr)
+                if ($lCase.ExactExit -ge 0) {
+                    Assert-Condition ($lRes.ExitCode -eq $lCase.ExactExit) "$($lCase.Id) ($($lCase.Scenario)): Expected exit $($lCase.ExactExit), got $($lRes.ExitCode): $lCombined"
+                } else {
+                    Assert-Condition ($lRes.ExitCode -ne 0) "$($lCase.Id) ($($lCase.Scenario)): Expected non-zero exit, got 0: $lCombined"
+                }
+                if (-not [string]::IsNullOrWhiteSpace($lCase.Match)) {
+                    Assert-Condition ($lCombined -match [regex]::Escape($lCase.Match)) "$($lCase.Id) ($($lCase.Scenario)): Missing '$($lCase.Match)': $lCombined"
+                }
+                if (-not [string]::IsNullOrWhiteSpace($lCase.NotMatch)) {
+                    Assert-Condition ($lCombined -notmatch [regex]::Escape($lCase.NotMatch)) "$($lCase.Id) ($($lCase.Scenario)): Forbidden output '$($lCase.NotMatch)': $lCombined"
+                }
+                $global:LASTEXITCODE = 0
+            }
+
+            # 7l-08: Validate real scripts\Test_Windows_Upgrade_CI.ps1 ParamBlock AST, zero finally/catch exit 0, and expected negative isolation markers
+            $selfCiAst = Test-SamAttScriptParamBlockAst -ScriptPath $PSCommandPath -ExpectedParameters @("WorkspaceRoot", "NodeExecutablePath", "ExpectedNodeVersion") -RequireParamBlock -RequireAscii -FailureCode "SELF_UPGRADE_CI_AST_INVALID"
+            Assert-Condition ($selfCiAst.Ok -and $selfCiAst.HasParamBlock -and $selfCiAst.ParseErrorCount -eq 0) "7l-08: Test_Windows_Upgrade_CI.ps1 must pass full PS 5.1 AST + 7-bit ASCII validation"
+            $selfCiText = [System.IO.File]::ReadAllText($PSCommandPath, [System.Text.UTF8Encoding]::new($false))
+            Assert-Condition ($selfCiText -notmatch '(?is)\b(?:finally|catch)\s*\{[^}]*\bexit\s+0\b') "7l-08: Test_Windows_Upgrade_CI.ps1 must never place exit 0 inside finally or catch"
+            Assert-Condition ($selfCiText.Contains('Invoke-WinCiExpectedNegativeAction') -and $selfCiText.Contains('Test9d:Stage4bExpectedFail')) "7l-08: Test_Windows_Upgrade_CI.ps1 must enforce shared negative isolation helper across Test 9d"
+            Write-Host "[PASS] Consolidation Gate 7l (7l-01 .. 7l-08): Stage 4b isolation, boundary checks, visible cleanup & AST gate verified!" -ForegroundColor Green
+
+            $test9BodyPassed = $true
+            $stageOuterBodyPassed = $true
             $upgradeSuiteAllPassed = $true
         } finally {
-            Restore-SamAttProcessEnvSnapshot -Snapshot $origRunnerEnvSnap
-            Remove-Item -LiteralPath $sentinelFile -Force -ErrorAction SilentlyContinue
-            Remove-Item -LiteralPath $extRoot -Recurse -Force -ErrorAction SilentlyContinue
+            $test9CleanupErrs = New-Object System.Collections.Generic.List[string]
+            try {
+                Restore-SamAttProcessEnvSnapshot -Snapshot $origRunnerEnvSnap
+            } catch {
+                [void]$test9CleanupErrs.Add("WIN_CI_ENV_RESTORE_FAILED (origRunnerEnvSnap): " + $_.Exception.Message)
+            }
+            foreach ($cleanupTarget in @($sentinelFile, $extRoot)) {
+                if ([string]::IsNullOrWhiteSpace($cleanupTarget)) { continue }
+                try {
+                    if (Test-Path -LiteralPath $cleanupTarget) {
+                        Remove-Item -LiteralPath $cleanupTarget -Recurse -Force -ErrorAction Stop
+                    }
+                    if (Test-Path -LiteralPath $cleanupTarget) {
+                        [void]$test9CleanupErrs.Add("CLEANUP_PATH_REMAINED: $cleanupTarget")
+                    }
+                } catch {
+                    [void]$test9CleanupErrs.Add(("CLEANUP_REMOVE_FAILED ({0}): {1}" -f $cleanupTarget, $_.Exception.Message))
+                }
+            }
+            if ($test9CleanupErrs.Count -gt 0) {
+                $t9ErrSummary = $test9CleanupErrs -join "; "
+                if ($test9BodyPassed) {
+                    throw "WIN_CI_CLEANUP_FAILED: Test 9 finally cleanup/env restore failed: $t9ErrSummary"
+                } else {
+                    Write-Warning "WIN_CI_CLEANUP_WARN (Test 9 primary failure preserved): $t9ErrSummary"
+                }
+            }
         }
     } finally {
-        Pop-Location
-        Restore-SamAttProcessEnvSnapshot -Snapshot $stageOuterEnvSnap
+        $outerStageErrs = New-Object System.Collections.Generic.List[string]
+        try {
+            Pop-Location -ErrorAction Stop
+        } catch {
+            [void]$outerStageErrs.Add("POP_LOCATION_FAILED: " + $_.Exception.Message)
+        }
+        try {
+            Restore-SamAttProcessEnvSnapshot -Snapshot $stageOuterEnvSnap
+        } catch {
+            [void]$outerStageErrs.Add("WIN_CI_ENV_RESTORE_FAILED (stageOuterEnvSnap): " + $_.Exception.Message)
+        }
+        if ($outerStageErrs.Count -gt 0) {
+            $outerStageMsg = $outerStageErrs -join "; "
+            if ($stageOuterBodyPassed) {
+                throw "WIN_CI_ENV_RESTORE_FAILED: Stage outer finally cleanup failed: $outerStageMsg"
+            } else {
+                Write-Warning "WIN_CI_CLEANUP_WARN (stage primary failure preserved): $outerStageMsg"
+            }
+        }
     }
 } finally {
-    Remove-Item -LiteralPath $ciTemp -Recurse -Force -ErrorAction SilentlyContinue
+    $ciTempCleanupErr = ""
+    try {
+        if (Test-Path -LiteralPath $ciTemp) {
+            Remove-Item -LiteralPath $ciTemp -Recurse -Force -ErrorAction Stop
+        }
+        if (Test-Path -LiteralPath $ciTemp) {
+            $ciTempCleanupErr = "CLEANUP_PATH_REMAINED: $ciTemp"
+        }
+    } catch {
+        $ciTempCleanupErr = ("CLEANUP_REMOVE_FAILED ({0}): {1}" -f $ciTemp, $_.Exception.Message)
+    }
+    if (-not [string]::IsNullOrWhiteSpace($ciTempCleanupErr)) {
+        if ($upgradeSuiteAllPassed) {
+            throw "WIN_CI_CLEANUP_FAILED: Harness ciTemp cleanup failed after suite pass: $ciTempCleanupErr"
+        } else {
+            Write-Warning "WIN_CI_CLEANUP_WARN (harness primary failure preserved): $ciTempCleanupErr"
+        }
+    }
 }
 if (-not $upgradeSuiteAllPassed) {
     throw "WIN_CI_SUITE_INCOMPLETE: Windows Upgrade CI Harness did not complete all stages."

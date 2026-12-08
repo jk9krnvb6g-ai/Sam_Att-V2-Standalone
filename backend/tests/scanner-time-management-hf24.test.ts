@@ -3451,4 +3451,174 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
       'HF24310-05: ScannerSyncCli.exe SHA-256 must remain untouched'
     );
   });
+
+  await t.test('Group S (HF24FINAL-01..06): Consolidation Harness Exit-Code Isolation, Cleanup Visibility & Global PS1/BAT Matrix', () => {
+    const repoRoot = process.cwd();
+    const upgradeCiText = fs.readFileSync(path.resolve(repoRoot, 'scripts', 'Test_Windows_Upgrade_CI.ps1'), 'utf8');
+    const bootstrapText = fs.readFileSync(path.resolve(repoRoot, 'scripts', 'BootstrapRuntime.ps1'), 'utf8');
+    const workerText = fs.readFileSync(path.resolve(repoRoot, 'scripts', 'UpdateWorker.ps1'), 'utf8');
+
+    // HF24FINAL-01: Shared expected negative isolation helper & CI #90 Test 9d / unisolated sites fixed
+    assert.ok(
+      upgradeCiText.includes('function Invoke-WinCiExpectedNegativeAction') &&
+        upgradeCiText.includes('WIN_CI_NEGATIVE_UNEXPECTED_SUCCESS') &&
+        upgradeCiText.includes('WIN_CI_NEGATIVE_ERROR_MISMATCH') &&
+        upgradeCiText.includes('WIN_CI_NEGATIVE_FORBIDDEN_OUTPUT'),
+      'HF24FINAL-01: Test_Windows_Upgrade_CI.ps1 must define Invoke-WinCiExpectedNegativeAction with fail-closed assertions'
+    );
+    const helperStart = upgradeCiText.indexOf('function Invoke-WinCiExpectedNegativeAction');
+    const helperEnd = upgradeCiText.indexOf('$upgradeSuiteAllPassed = $false', helperStart);
+    assert.ok(helperStart > 0 && helperEnd > helperStart);
+    const helperBody = upgradeCiText.slice(helperStart, helperEnd);
+    const helperResetIdx = helperBody.indexOf('$global:LASTEXITCODE = 0');
+    const helperLastThrowIdx = helperBody.lastIndexOf('throw ');
+    assert.ok(
+      helperLastThrowIdx > 0 && helperResetIdx > helperLastThrowIdx,
+      'HF24FINAL-01: Invoke-WinCiExpectedNegativeAction must reset $global:LASTEXITCODE = 0 strictly after all fail-closed assertions'
+    );
+    for (const site of [
+      'Test2/7:SIM_TS_FAIL',
+      'Test5a:TamperedArchive',
+      'Test5b:MissingArchive',
+      'Test7d:MissingStagedEnvTs',
+      'Test7e:EmptyApprovedPolicy',
+      'Test9d:Stage4bExpectedFail',
+      '7g-1:MissingBootstrap',
+      '7g-2:StrippedFn',
+      '7g-3:MissingLock',
+    ]) {
+      assert.equal(
+        upgradeCiText.includes(site),
+        true,
+        `HF24FINAL-01: Test_Windows_Upgrade_CI.ps1 must isolate expected negative site ${site}`
+      );
+    }
+    const test9dStart = upgradeCiText.indexOf('# 9d. Simulated Failing Stage 4b Test');
+    const test9dEnd = upgradeCiText.indexOf('Write-Host "[PASS] Test 9/9:', test9dStart);
+    assert.ok(test9dStart > 0 && test9dEnd > test9dStart);
+    const test9dBlock = upgradeCiText.slice(test9dStart, test9dEnd);
+    assert.ok(
+      test9dBlock.includes('Invoke-WinCiExpectedNegativeAction') &&
+        test9dBlock.includes('STAGING_TEST_FAILED') &&
+        test9dBlock.includes('INTENTIONAL_STAGE_4B_FAILURE') &&
+        test9dBlock.includes('$LASTEXITCODE -eq 0'),
+      'HF24FINAL-01: Test 9d must isolate Stage 4b expected failure and verify INTENTIONAL_STAGE_4B_FAILURE + LASTEXITCODE -eq 0'
+    );
+
+    // HF24FINAL-02: Visible finally cleanup & env restoration without masking primary errors
+    const test9FinallyIdx = upgradeCiText.indexOf('$test9CleanupErrs = New-Object');
+    const outerFinallyIdx = upgradeCiText.indexOf('$ciTempCleanupErr = ""');
+    assert.ok(
+      test9FinallyIdx > 0 &&
+        outerFinallyIdx > test9FinallyIdx &&
+        upgradeCiText.includes('WIN_CI_CLEANUP_FAILED') &&
+        upgradeCiText.includes('WIN_CI_ENV_RESTORE_FAILED') &&
+        upgradeCiText.includes('WIN_CI_CLEANUP_WARN'),
+      'HF24FINAL-02: Test 9 and outer ciTemp finally blocks must surface cleanup/env-restore failures after PASS and warn without masking primary failures'
+    );
+
+    // HF24FINAL-03: Section 7l (7l-01..7l-08) regression gate present
+    for (const marker of [
+      '7l-01-IsolatedStage4bOk',
+      '7l-02-UnisolatedStage4bBug',
+      '7l-03a-WrongErrorCode',
+      '7l-03b-MissingReason',
+      '7l-04-UnexpectedSuccess',
+      '7l-05-PositiveCmdFailsFatal',
+      '7l-06a-CleanupFailAfterPass',
+      '7l-06b-CleanupFailAfterTestFail',
+      '7l-07-SequentialIsolation',
+      '7l-08:',
+      'TRACE_7L01=0:1:1:0',
+      'TRACE_7L07=3:0:1:0',
+    ]) {
+      assert.equal(
+        upgradeCiText.includes(marker),
+        true,
+        `HF24FINAL-03: Test_Windows_Upgrade_CI.ps1 must enforce ${marker}`
+      );
+    }
+
+    // HF24FINAL-04: UpdateWorker.ps1 Test-RequestHashValid isolates exit 2 without fail-open bypass
+    const hashFnStart = workerText.indexOf('function Test-RequestHashValid');
+    const hashFnEnd = workerText.indexOf('function Find-VerifiedStagedReleaseDir', hashFnStart);
+    assert.ok(hashFnStart > 0 && hashFnEnd > hashFnStart);
+    const hashFnBody = workerText.slice(hashFnStart, hashFnEnd);
+    assert.ok(
+      hashFnBody.includes('Invoke-SamAttNativeCommand') &&
+        hashFnBody.includes('-AllowNonZeroExit') &&
+        hashFnBody.includes('$global:LASTEXITCODE = 0') &&
+        hashFnBody.includes('return ($hashExit -eq 0)') &&
+        !hashFnBody.includes('SilentlyContinue'),
+      'HF24FINAL-04: UpdateWorker.ps1 Test-RequestHashValid must isolate native exit code and report cleanup warnings visibly'
+    );
+
+    // HF24FINAL-05: Global PS1 & BAT static compliance matrix across entire repository
+    const psDirs = [
+      repoRoot,
+      path.join(repoRoot, 'scripts'),
+      path.join(repoRoot, 'PowerShell'),
+      path.join(repoRoot, 'deployment'),
+    ];
+    for (const dir of psDirs) {
+      if (!fs.existsSync(dir)) continue;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.ps1')) continue;
+        const full = path.join(dir, entry.name);
+        const rawBuf = fs.readFileSync(full);
+        assert.equal(
+          rawBuf.length >= 3 && rawBuf[0] === 0xef && rawBuf[1] === 0xbb && rawBuf[2] === 0xbf,
+          false,
+          `HF24FINAL-05: ${entry.name} must not have UTF-8 BOM`
+        );
+        for (let i = 0; i < rawBuf.length; i++) {
+          assert.ok(rawBuf[i] <= 0x7f, `HF24FINAL-05: Non-ASCII byte 0x${rawBuf[i].toString(16)} in ${entry.name}`);
+        }
+        const src = rawBuf.toString('utf8');
+        assert.equal(
+          /\b(?:finally|catch)\s*\{[^}]*\bexit\s+0\b/i.test(src),
+          false,
+          `HF24FINAL-05: ${entry.name} must not contain exit 0 inside finally/catch`
+        );
+        assert.equal(
+          /\[System\.Text\.Encoding\]::new\(/i.test(src),
+          false,
+          `HF24FINAL-05: ${entry.name} must not call abstract Encoding::new()`
+        );
+        assert.equal(
+          /\$(?:sec|acl|dacl|curOwnerSec|ownerSec|groupSec)\.AreAccessRuleProtected\b/.test(src),
+          false,
+          `HF24FINAL-05: ${entry.name} must use plural .AreAccessRulesProtected`
+        );
+      }
+    }
+    for (const dir of [repoRoot, path.join(repoRoot, 'BAT'), path.join(repoRoot, 'deployment')]) {
+      if (!fs.existsSync(dir)) continue;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.bat')) continue;
+        const rawBuf = fs.readFileSync(path.join(dir, entry.name));
+        for (let i = 0; i < rawBuf.length; i++) {
+          assert.ok(rawBuf[i] <= 0x7f, `HF24FINAL-05: Non-ASCII byte 0x${rawBuf[i].toString(16)} in ${entry.name}`);
+        }
+      }
+    }
+
+    // HF24FINAL-06: Shared runner helper, completion guards & ScannerSyncCli.exe invariant preserved
+    assert.ok(
+      bootstrapText.includes('if ($exitCode -ne 0 -and -not $AllowNonZeroExit)') &&
+        upgradeCiText.includes('WIN_CI_SUITE_INCOMPLETE') &&
+        upgradeCiText.includes('WIN_CI_UNEXPECTED_LASTEXITCODE'),
+      'HF24FINAL-06: Fail-closed Invoke-SamAttNativeCommand and suite completion guards must remain intact'
+    );
+    const exeSha = crypto
+      .createHash('sha256')
+      .update(fs.readFileSync(path.resolve(repoRoot, 'ScannerReader', 'ScannerSyncCli.exe')))
+      .digest('hex')
+      .toLowerCase();
+    assert.equal(
+      exeSha,
+      '40b7d07642d907328b3c02e054599f7a13a6b58a85df9e2b8fb3ea48a0181db2',
+      'HF24FINAL-06: ScannerSyncCli.exe SHA-256 invariant must remain untouched'
+    );
+  });
 });

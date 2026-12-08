@@ -1203,6 +1203,7 @@ jobs:
           if (($diagObj.errors -join "`n") -match "SKIP_SERVICE_CHECK_FORBIDDEN_IN_PRODUCTION|MethodCountCouldNotFindBest") {
             throw "Diagnostic HealthCheck failed with unexpected guard/runtime error: $diagOut"
           }
+          $global:LASTEXITCODE = 0
           Write-Host "[PASS] HealthCheck Strict Guard & Diagnostic Mode JSON Contract verified." -ForegroundColor Green
 
           # 3. Verify Backup & Rollback SHA-256 File Manifest Integrity, 8.3 Short Path ($env:TEMP), Spaces in Path, Nested Directories, Tampered File, Missing File & Path Traversal Rejection
@@ -1451,6 +1452,7 @@ jobs:
           if (-not $corruptAppManBlocked) { throw "Backup_Sam_Att.ps1 must fail closed with INVALID_RELEASE_MANIFEST when release-manifest.json is invalid even if .git exists" }
           & .\Check_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupDir $hf12Backup -DeploymentsDir $hf12Deploy -ApprovedReleasesPath $hf12PolicyPath -DiagnosticMode -DryRun | Out-Null
           if ($LASTEXITCODE -eq 0) { throw "Check_Sam_Att.ps1 must fail non-zero when release-manifest.json is invalid!" }
+          $global:LASTEXITCODE = 0
           [System.IO.File]::WriteAllText($appManifestPath, $savedAppManifest, [System.Text.UTF8Encoding]::new($false))
 
           # BUG B: LKG schema compatibility (commitHash-only, commitSha-only, conflicting commitHash vs commitSha)
@@ -1487,6 +1489,7 @@ jobs:
           if ($LASTEXITCODE -eq 0 -or (($conflictCheckJson | ConvertFrom-Json).backupValidationError -notmatch "CONFLICTING_COMMIT_METADATA")) {
             throw "Check_Sam_Att.ps1 must fail closed with CONFLICTING_COMMIT_METADATA when commitSha != commitHash: $conflictCheckJson"
           }
+          $global:LASTEXITCODE = 0
           $conflictRbBlocked = $false
           try {
             & .\Rollback_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupRootDir $hf12Backup -DeploymentsDir $hf12Deploy -UseLastKnownGood -DryRun | Out-Null
@@ -1505,6 +1508,7 @@ jobs:
           if ($LASTEXITCODE -eq 0 -or (($noRbChkJson | ConvertFrom-Json).backupValidationError -notmatch "ROLLBACK_NOT_APPROVED")) {
             throw "Check_Sam_Att.ps1 must fail non-zero with ROLLBACK_NOT_APPROVED when backup commit rollbackAllowed=false: $noRbChkJson"
           }
+          $global:LASTEXITCODE = 0
 
           # Safe Backup Metadata Reconciliation (Exact production stale-git bug reproduction)
           $hf12ManifestFile = Join-Path $hf12SnapDir "backup-manifest.json"
@@ -1528,6 +1532,7 @@ jobs:
           if ($LASTEXITCODE -eq 0 -or (($mismatchChk | ConvertFrom-Json).backupValidationError -notmatch "SNAPSHOT_IDENTITY_MISMATCH")) {
             throw "Check_Sam_Att.ps1 must fail with SNAPSHOT_IDENTITY_MISMATCH when backup-manifest.json disagrees with AppSnapshot\release-manifest.json: $mismatchChk"
           }
+          $global:LASTEXITCODE = 0
           $mismatchRbBlocked = $false
           try {
             & .\Rollback_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupRootDir $hf12Backup -DeploymentsDir $hf12Deploy -SnapshotDir $hf12SnapDir -DryRun | Out-Null
@@ -1703,6 +1708,7 @@ jobs:
           if ($rCheckFailBat.ExitCode -eq 0) {
             throw "BAT\Check_Sam_Att.bat must propagate non-zero exit code for invalid -TargetCommit main"
           }
+          $global:LASTEXITCODE = 0
 
           $cmdDryWebRoot = Join-Path $testRoot "CmdDryWebRoot"
           $rInstallBat = & $invokeCmdBat (Join-Path $PWD "BAT\Install_Sam_Att.bat") ('-Mode FreshInstall -SamAttRoot "' + $cmdDryWebRoot + '" -BackupDir "' + $testBackup + '" -DeploymentsDir "' + $testDeploy + '" -FirewallRemoteAddress "10.2.0.0/24" -ConfirmDatabaseTarget -DbPassword "CmdTestPassword123" -NonInteractive -DryRun')
@@ -1718,6 +1724,7 @@ jobs:
           if ($rUpdateFailBat.ExitCode -eq 0) {
             throw "BAT\Update_Sam_Att.bat must propagate non-zero exit code on floating ref main"
           }
+          $global:LASTEXITCODE = 0
 
           $rRollbackBat = & $invokeCmdBat (Join-Path $PWD "BAT\Rollback_Sam_Att.bat") ('-SamAttRoot "' + $hf12Root + '" -BackupRootDir "' + $hf12Backup + '" -DeploymentsDir "' + $hf12Deploy + '" -UseLastKnownGood -RequireApprovedRelease -DryRun')
           if ($rRollbackBat.ExitCode -ne 0) {
@@ -1770,6 +1777,10 @@ jobs:
           $rMissingPs = & $invokeCmdBat (Join-Path $isolatedEmptyTools "Check_Sam_Att.bat") '-DryRun'
           if ($rMissingPs.ExitCode -ne 1 -or ($rMissingPs.Output -notmatch 'Could not locate Check_Sam_Att\.ps1')) {
             throw "Empty external Tools\Check_Sam_Att.bat must return exit code 1 when Check_Sam_Att.ps1 is missing (Exit=$($rMissingPs.ExitCode)): $($rMissingPs.Output)"
+          }
+          $global:LASTEXITCODE = 0
+          if ($LASTEXITCODE -ne 0) {
+            throw "READINESS_UNEXPECTED_LASTEXITCODE: Unexpected non-zero LASTEXITCODE ($LASTEXITCODE) remained at Readiness completion."
           }
           Write-Host "[PASS] FIX A: All 6 BAT Launchers real CMD.exe execution, parameter forwarding, exit codes & external Tools/ resolution verified." -ForegroundColor Green
 
