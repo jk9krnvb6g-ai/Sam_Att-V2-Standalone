@@ -2029,16 +2029,62 @@ jobs:
           }
           Write-Host "[PASS] Module 04: Single-object DryRun contract (10x + extracted PS 5.1), real SID-based State\scanner_locks provisioning (ServiceSid=S-1-5-20, AclVerified=True), and P1-03 Windows token SID check verified." -ForegroundColor Green
 
-          # Test Module 03 & Module 05 (HF243-R03, HF243-R05, P0-02, P1-04):
+          # Test Module 03 & Module 05 (HF243-R03, HF243-R05, P0-02, P1-04 & CI #94 Rollback Fixture Completeness):
           # Distinct Evidence Classification: SYNTHETIC_FIXTURE vs HISTORICAL_CHECKOUT_STATIC_VERIFICATION vs ACTUAL_HISTORICAL_UPGRADE_ROLLBACK_TEST
           . .\scripts\ReleaseIdentity.ps1
           $rbTestRoot = Join-Path $env:TEMP "sam_att_ci_rb_compat_$shortSha"
           $rbApp      = Join-Path $rbTestRoot "App"
           $rbCfg      = Join-Path $rbTestRoot "Config"
+          $rbCerts    = Join-Path $rbTestRoot "Certs"
+          $rbData     = Join-Path $rbTestRoot "data"
           $rbBackup   = Join-Path $rbTestRoot "Backups"
           $rbDeploy   = Join-Path $rbTestRoot "Deployments"
-          New-Item -ItemType Directory -Path $rbApp, (Join-Path $rbApp "ScannerReader"), $rbCfg, $rbBackup, $rbDeploy -Force | Out-Null
-          Set-Content -LiteralPath (Join-Path $rbCfg ".env") -Value 'SAM_ATT_DB_PASSWORD="RollbackCompatPassword123"' -Encoding ASCII
+          New-Item -ItemType Directory -Path $rbApp, (Join-Path $rbApp "ScannerReader"), $rbCfg, $rbCerts, $rbData, $rbBackup, $rbDeploy -Force | Out-Null
+
+          $rbEnvFile      = Join-Path $rbCfg ".env"
+          $rbCertFile     = Join-Path $rbCerts "server.crt"
+          $rbKeyFile      = Join-Path $rbCerts "server.key"
+          $rbDbSentinel   = Join-Path $rbData "sam_att_mod05_sentinel.sqlite"
+          [System.IO.File]::WriteAllText($rbEnvFile, 'SAM_ATT_DB_PASSWORD="RollbackCompatPassword123"' + "`r`n", [System.Text.Encoding]::ASCII)
+          [System.IO.File]::WriteAllText($rbCertFile, "-----BEGIN CERTIFICATE-----`r`nMOD05_CERT_SENTINEL`r`n-----END CERTIFICATE-----`r`n", [System.Text.Encoding]::ASCII)
+          [System.IO.File]::WriteAllText($rbKeyFile, "-----BEGIN PRIVATE KEY-----`r`nMOD05_KEY_SENTINEL`r`n-----END PRIVATE KEY-----`r`n", [System.Text.Encoding]::ASCII)
+          [System.IO.File]::WriteAllText($rbDbSentinel, "SQLITE_DB_SENTINEL_DO_NOT_TOUCH`r`n", [System.Text.Encoding]::ASCII)
+
+          $rbStateInit = Initialize-SamAttScannerStateDirectory -SamAttRoot $rbTestRoot -ServiceName "SamAttV2Standalone" -ServiceAccount "NT AUTHORITY\NetworkService"
+          [void](Assert-SamAttStateDirectoryResultContract -Result $rbStateInit -ExpectedDryRun $false -Context "Module 05 State Init" -BootstrapPath $repoBootstrapPath -FailureCode "MODULE05_STATE_INIT_FAILED")
+          $rbStateLockDir = Join-Path $rbTestRoot "State\scanner_locks"
+          $rbStateMarker  = Join-Path $rbStateLockDir "persistent-state-marker.txt"
+          [System.IO.File]::WriteAllText($rbStateMarker, "MOD05_PROTECTED_STATE_SENTINEL`r`n", [System.Text.UTF8Encoding]::new($false))
+
+          $rbPreEnvHash      = (Get-FileHash -LiteralPath $rbEnvFile -Algorithm SHA256).Hash.ToLowerInvariant()
+          $rbPreCertHash     = (Get-FileHash -LiteralPath $rbCertFile -Algorithm SHA256).Hash.ToLowerInvariant()
+          $rbPreKeyHash      = (Get-FileHash -LiteralPath $rbKeyFile -Algorithm SHA256).Hash.ToLowerInvariant()
+          $rbPreDbHash       = (Get-FileHash -LiteralPath $rbDbSentinel -Algorithm SHA256).Hash.ToLowerInvariant()
+          $rbPreStateHash    = (Get-FileHash -LiteralPath $rbStateMarker -Algorithm SHA256).Hash.ToLowerInvariant()
+          $rbPreStateAclSddl = ([System.IO.Directory]::GetAccessControl($rbStateLockDir, [System.Security.AccessControl.AccessControlSections]::Access)).Sddl
+
+          function Assert-Module05ProtectedResourcesUnchanged {
+            param([Parameter(Mandatory = $true)][string]$Context)
+            if (-not (Test-Path -LiteralPath $rbEnvFile -PathType Leaf) -or ((Get-FileHash -LiteralPath $rbEnvFile -Algorithm SHA256).Hash.ToLowerInvariant() -ne $rbPreEnvHash)) {
+              throw "MODULE05_PROTECTED_ENV_MUTATED (${Context}): Config\.env was modified or removed."
+            }
+            if (-not (Test-Path -LiteralPath $rbCertFile -PathType Leaf) -or ((Get-FileHash -LiteralPath $rbCertFile -Algorithm SHA256).Hash.ToLowerInvariant() -ne $rbPreCertHash)) {
+              throw "MODULE05_PROTECTED_CERT_MUTATED (${Context}): Certs\server.crt was modified or removed."
+            }
+            if (-not (Test-Path -LiteralPath $rbKeyFile -PathType Leaf) -or ((Get-FileHash -LiteralPath $rbKeyFile -Algorithm SHA256).Hash.ToLowerInvariant() -ne $rbPreKeyHash)) {
+              throw "MODULE05_PROTECTED_KEY_MUTATED (${Context}): Certs\server.key was modified or removed."
+            }
+            if (-not (Test-Path -LiteralPath $rbDbSentinel -PathType Leaf) -or ((Get-FileHash -LiteralPath $rbDbSentinel -Algorithm SHA256).Hash.ToLowerInvariant() -ne $rbPreDbHash)) {
+              throw "MODULE05_PROTECTED_DB_MUTATED (${Context}): Database sentinel was modified or removed."
+            }
+            if (-not (Test-Path -LiteralPath $rbStateMarker -PathType Leaf) -or ((Get-FileHash -LiteralPath $rbStateMarker -Algorithm SHA256).Hash.ToLowerInvariant() -ne $rbPreStateHash)) {
+              throw "MODULE05_PROTECTED_STATE_MUTATED (${Context}): Protected State\scanner_locks marker was modified or removed."
+            }
+            $curStateAclSddl = ([System.IO.Directory]::GetAccessControl($rbStateLockDir, [System.Security.AccessControl.AccessControlSections]::Access)).Sddl
+            if ($curStateAclSddl -ne $rbPreStateAclSddl) {
+              throw "MODULE05_PROTECTED_STATE_ACL_MUTATED (${Context}): Protected State\scanner_locks ACL SDDL changed."
+            }
+          }
 
           # [HISTORICAL_CHECKOUT_STATIC_VERIFICATION: Static Classification & Schema Floor Verification on Real Git History Commits]
           $verifiedHistCommits = @()
@@ -2085,11 +2131,193 @@ jobs:
             $global:LASTEXITCODE = 0
           }
 
+          # Complete Scanner Artifact Inventory Definition (sourced from verified authoritative CI release bundle $cleanExtractDir)
+          $authScannerReaderDir = Join-Path $cleanExtractDir "ScannerReader"
+          $requiredScannerSyncRuntimeFiles = @(
+            "ScannerSyncCli.exe",
+            "ScannerSyncCli.dll",
+            "ScannerSyncCli.deps.json",
+            "ScannerSyncCli.runtimeconfig.json",
+            "MySqlConnector.dll",
+            "Microsoft.Extensions.DependencyInjection.Abstractions.dll",
+            "Microsoft.Extensions.Logging.Abstractions.dll"
+          )
+          $requiredScannerNativeSdkFiles = @(
+            "FK623Attend.dll",
+            "FKAttend.dll",
+            "FKPwdEncDec.dll",
+            "FKViaDev.dll",
+            "LFWViaDev.dll",
+            "FpDataConv.dll",
+            "FaceDataConv.dll",
+            "UniversalOfflineSDK.dll",
+            "Interop.RealSvrOcxTcpLib.dll",
+            "LIBCURL.DLL",
+            "mb.dll",
+            "ShockwaveFlashObjects.dll",
+            "stdole.dll"
+          )
+          $requiredScannerTimeRuntimeFiles = @(
+            "ScannerTimeCli.exe",
+            "ScannerTimeCli.dll",
+            "ScannerTimeCli.deps.json",
+            "ScannerTimeCli.runtimeconfig.json",
+            "ScannerTimeCli.manifest.json"
+          )
+          $legacyScannerArtifactInventory = @($requiredScannerSyncRuntimeFiles + $requiredScannerNativeSdkFiles)
+          $modernScannerArtifactInventory = @($requiredScannerSyncRuntimeFiles + $requiredScannerNativeSdkFiles + $requiredScannerTimeRuntimeFiles)
+
+          function Assert-Module05ModernScannerFixturePreflight {
+            param(
+              [Parameter(Mandatory = $true)][string]$CandidateAppDir,
+              [Parameter(Mandatory = $true)][string]$AuthoritativeBundleDir,
+              [string]$FailureCode = "MODERN_FIXTURE_PREFLIGHT_FAILED"
+            )
+            $issues = New-Object System.Collections.Generic.List[string]
+            $candScannerDir = Join-Path $CandidateAppDir "ScannerReader"
+            $authScannerDir = Join-Path $AuthoritativeBundleDir "ScannerReader"
+
+            if (-not (Test-Path -LiteralPath $candScannerDir -PathType Container)) {
+              [void]$issues.Add("Missing candidate ScannerReader directory '$candScannerDir'")
+            }
+            if (-not (Test-Path -LiteralPath $authScannerDir -PathType Container)) {
+              [void]$issues.Add("Missing authoritative ScannerReader directory '$authScannerDir'")
+            }
+
+            # 1. Build union of explicit inventory + authoritative ScannerTimeCli.manifest.json + ScannerSyncCli.deps.json
+            $expectedFileSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+            foreach ($fName in $modernScannerArtifactInventory) {
+              [void]$expectedFileSet.Add([string]$fName)
+            }
+
+            $authManifestPath = Join-Path $authScannerDir "ScannerTimeCli.manifest.json"
+            $authManifestObj = $null
+            if (Test-Path -LiteralPath $authManifestPath -PathType Leaf) {
+              $authManifestObj = Get-Content -LiteralPath $authManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+              if ($null -ne $authManifestObj.runtimeArtifacts) {
+                foreach ($p in $authManifestObj.runtimeArtifacts.PSObject.Properties) {
+                  [void]$expectedFileSet.Add([string]$p.Name)
+                }
+              }
+              if ($null -ne $authManifestObj.nativeSdkDependencies) {
+                foreach ($p in $authManifestObj.nativeSdkDependencies.PSObject.Properties) {
+                  [void]$expectedFileSet.Add([string]$p.Name)
+                }
+              }
+            } else {
+              [void]$issues.Add("Missing authoritative ScannerTimeCli.manifest.json at '$authManifestPath'")
+            }
+
+            $authSyncDepsPath = Join-Path $authScannerDir "ScannerSyncCli.deps.json"
+            if (Test-Path -LiteralPath $authSyncDepsPath -PathType Leaf) {
+              $syncDepsObj = Get-Content -LiteralPath $authSyncDepsPath -Raw -Encoding UTF8 | ConvertFrom-Json
+              $winX86Target = $syncDepsObj.targets.PSObject.Properties[".NETCoreApp,Version=v10.0/win-x86"]
+              if ($null -ne $winX86Target -and $null -ne $winX86Target.Value) {
+                foreach ($libProp in $winX86Target.Value.PSObject.Properties) {
+                  if ($null -ne $libProp.Value.runtime) {
+                    foreach ($rtProp in $libProp.Value.runtime.PSObject.Properties) {
+                      $rtFileName = Split-Path -Leaf ([string]$rtProp.Name)
+                      if (-not [string]::IsNullOrWhiteSpace($rtFileName)) {
+                        [void]$expectedFileSet.Add($rtFileName)
+                      }
+                    }
+                  }
+                }
+              }
+            } else {
+              [void]$issues.Add("Missing authoritative ScannerSyncCli.deps.json at '$authSyncDepsPath'")
+            }
+
+            # 2. Verify every required file exists in BOTH authoritative bundle and candidate fixture with matching size and SHA-256
+            foreach ($reqFile in @($expectedFileSet)) {
+              $authFile = Join-Path $authScannerDir $reqFile
+              $candFile = Join-Path $candScannerDir $reqFile
+              if (-not (Test-Path -LiteralPath $authFile -PathType Leaf)) {
+                [void]$issues.Add("Authoritative bundle missing required scanner artifact '$reqFile'")
+                continue
+              }
+              if (-not (Test-Path -LiteralPath $candFile -PathType Leaf)) {
+                [void]$issues.Add("Candidate fixture missing required scanner artifact '$reqFile'")
+                continue
+              }
+              $authItem = Get-Item -LiteralPath $authFile -Force
+              $candItem = Get-Item -LiteralPath $candFile -Force
+              if ($candItem.Length -le 0) {
+                [void]$issues.Add("Candidate fixture artifact '$reqFile' is empty (0 bytes)")
+              }
+              if ($candItem.Length -ne $authItem.Length) {
+                [void]$issues.Add("Size mismatch for '$reqFile' (candidate=$($candItem.Length), authoritative=$($authItem.Length))")
+              }
+              $authSha = (Get-FileHash -LiteralPath $authFile -Algorithm SHA256).Hash.ToLowerInvariant()
+              $candSha = (Get-FileHash -LiteralPath $candFile -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($candSha -ne $authSha) {
+                [void]$issues.Add("SHA-256 mismatch against authoritative bundle for '$reqFile' (candidate=$candSha, authoritative=$authSha)")
+              }
+            }
+
+            # 3. Verify candidate ScannerTimeCli.manifest.json correspondence against candidate files on disk
+            $candManifestPath = Join-Path $candScannerDir "ScannerTimeCli.manifest.json"
+            if (Test-Path -LiteralPath $candManifestPath -PathType Leaf) {
+              try {
+                $candMan = Get-Content -LiteralPath $candManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+                $manifestSections = @()
+                if ($null -ne $candMan.runtimeArtifacts) {
+                  foreach ($p in $candMan.runtimeArtifacts.PSObject.Properties) {
+                    $manifestSections += [PSCustomObject]@{ FileName = [string]$p.Name; Meta = $p.Value }
+                  }
+                }
+                if ($null -ne $candMan.nativeSdkDependencies) {
+                  foreach ($p in $candMan.nativeSdkDependencies.PSObject.Properties) {
+                    $manifestSections += [PSCustomObject]@{ FileName = [string]$p.Name; Meta = $p.Value }
+                  }
+                }
+                foreach ($mEntry in $manifestSections) {
+                  $mFile = Join-Path $candScannerDir $mEntry.FileName
+                  if (-not (Test-Path -LiteralPath $mFile -PathType Leaf)) {
+                    [void]$issues.Add("Manifest-referenced file '$($mEntry.FileName)' missing on disk")
+                  } else {
+                    $mItem = Get-Item -LiteralPath $mFile -Force
+                    $mHash = (Get-FileHash -LiteralPath $mFile -Algorithm SHA256).Hash.ToLowerInvariant()
+                    $expLen = [int64]$mEntry.Meta.sizeBytes
+                    $expSha = ([string]$mEntry.Meta.sha256).ToLowerInvariant()
+                    if ($mItem.Length -ne $expLen) {
+                      [void]$issues.Add("Manifest size mismatch for '$($mEntry.FileName)' (expected=$expLen, actual=$($mItem.Length))")
+                    }
+                    if ($mHash -ne $expSha) {
+                      [void]$issues.Add("Manifest SHA-256 mismatch for '$($mEntry.FileName)' (expected=$expSha, actual=$mHash)")
+                    }
+                  }
+                }
+              } catch {
+                [void]$issues.Add("Failed to parse candidate ScannerTimeCli.manifest.json: $($_.Exception.Message)")
+              }
+            }
+
+            if ($issues.Count -gt 0) {
+              throw "${FailureCode}: Modern scanner fixture preflight failed with $($issues.Count) issue(s): $($issues -join '; ')"
+            }
+
+            # 4. Run production scanner integrity contract & release capability classification contract
+            Assert-SamAttScannerTimeCliIntegrity -RootDir $CandidateAppDir -FailureCode "${FailureCode}_CONTRACT" -ReleaseCapability "SCANNER_TIME_CAPABLE"
+            $capRes = Resolve-SamAttReleaseCapabilityClassification -AppDir $CandidateAppDir
+            if (-not $capRes.ok -or $capRes.Classification -ne "SCANNER_TIME_CAPABLE") {
+              throw "${FailureCode}: Expected SCANNER_TIME_CAPABLE classification during preflight, got $($capRes | ConvertTo-Json -Compress)"
+            }
+          }
+
           # [SYNTHETIC_FIXTURE: Backup & Rollback File Restoration Verification]
+          # Populate authentic pre-HF24 legacy fixture with complete ScannerSyncCli + native SDK runtime set (and ZERO ScannerTimeCli files) from verified authoritative bundle
           $legacyCommit = "7297ce867133bef666ff338a50318c9b7d1efa3b"
           [System.IO.File]::WriteAllText((Join-Path $rbApp "package.json"), '{"name":"sam-att-v2-standalone","version":"2.1.12"}' + "`n", [System.Text.UTF8Encoding]::new($false))
-          Copy-Item -LiteralPath (Join-Path $PWD "server.ts") -Destination (Join-Path $rbApp "server.ts") -Force
-          Copy-Item -LiteralPath (Join-Path $PWD "ScannerReader\ScannerSyncCli.exe"), (Join-Path $PWD "ScannerReader\FK623Attend.dll") -Destination (Join-Path $rbApp "ScannerReader") -Force
+          Copy-Item -LiteralPath (Join-Path $cleanExtractDir "server.ts") -Destination (Join-Path $rbApp "server.ts") -Force
+          foreach ($legacyScannerFile in $legacyScannerArtifactInventory) {
+            $srcLegacyPath = Join-Path $authScannerReaderDir $legacyScannerFile
+            $dstLegacyPath = Join-Path $rbApp ("ScannerReader\" + $legacyScannerFile)
+            if (-not (Test-Path -LiteralPath $srcLegacyPath -PathType Leaf)) {
+              throw "MODULE05_AUTHORITATIVE_BUNDLE_INCOMPLETE: Missing '$legacyScannerFile' in '$authScannerReaderDir'"
+            }
+            Copy-Item -LiteralPath $srcLegacyPath -Destination $dstLegacyPath -Force
+          }
           [System.IO.File]::WriteAllText((Join-Path $rbApp "release-manifest.json"), ('{"serviceName":"Sam_Att V2 Standalone","version":"2.1.12","releaseId":"v2.1.12-7297ce86","commitSha":"' + $legacyCommit + '"}' + "`n"), [System.Text.UTF8Encoding]::new($false))
           $legacyBackupOut = (& .\Backup_Sam_Att.ps1 -SamAttRoot $rbTestRoot -BackupRootDir $rbBackup -DeploymentsDir $rbDeploy -Json) | Out-String
           if ($LASTEXITCODE -ne 0) { throw "Failed creating legacy pre-HF24 snapshot: $legacyBackupOut" }
@@ -2100,18 +2328,49 @@ jobs:
             throw "Expected LEGACY_PRE_SCANNER_TIME classification for legacy snapshot, got: $($legacyCapCheck | ConvertTo-Json -Compress)"
           }
 
-          # Upgrade $rbApp to modern SCANNER_TIME_CAPABLE using explicit filenames (NEVER wildcard with -LiteralPath!)
-          Copy-Item -LiteralPath (Join-Path $PWD "package.json") -Destination (Join-Path $rbApp "package.json") -Force
-          foreach ($scannerTimeFile in @(
-            "ScannerTimeCli.exe",
-            "ScannerTimeCli.dll",
-            "ScannerTimeCli.deps.json",
-            "ScannerTimeCli.runtimeconfig.json",
-            "ScannerTimeCli.manifest.json"
-          )) {
-            Copy-Item -LiteralPath (Join-Path $PWD ("ScannerReader\" + $scannerTimeFile)) -Destination (Join-Path $rbApp ("ScannerReader\" + $scannerTimeFile)) -Force
+          # Verify Mandatory Fixture Preflight fails early with a complete list of missing files when fixture is incomplete (e.g. missing ScannerSyncCli.dll + ScannerTimeCli.* as in CI #94)
+          $incompletePreflightProbeDir = Join-Path $env:TEMP "sam_att_ci_mod05_incomplete_probe_$shortSha"
+          New-Item -ItemType Directory -Path (Join-Path $incompletePreflightProbeDir "ScannerReader") -Force | Out-Null
+          Copy-Item -LiteralPath (Join-Path $authScannerReaderDir "ScannerSyncCli.exe"), (Join-Path $authScannerReaderDir "FK623Attend.dll") -Destination (Join-Path $incompletePreflightProbeDir "ScannerReader") -Force
+          $preflightFailedAsExpected = $false
+          try {
+            Assert-Module05ModernScannerFixturePreflight -CandidateAppDir $incompletePreflightProbeDir -AuthoritativeBundleDir $cleanExtractDir
+          } catch {
+            $pfMsg = [string]$_.Exception.Message
+            if ($pfMsg -match "MODERN_FIXTURE_PREFLIGHT_FAILED" -and
+                $pfMsg -match "ScannerSyncCli\.dll" -and
+                $pfMsg -match "FKAttend\.dll" -and
+                $pfMsg -match "MySqlConnector\.dll" -and
+                $pfMsg -match "ScannerTimeCli\.exe" -and
+                $pfMsg -match "ScannerTimeCli\.manifest\.json") {
+              $preflightFailedAsExpected = $true
+            } else {
+              throw "Preflight negative probe did not report complete list of missing files: $pfMsg"
+            }
+          } finally {
+            Remove-Item -LiteralPath $incompletePreflightProbeDir -Recurse -Force -ErrorAction SilentlyContinue
+          }
+          if (-not $preflightFailedAsExpected) {
+            throw "Assert-Module05ModernScannerFixturePreflight must fail closed when required scanner runtime artifacts are missing"
+          }
+
+          # Upgrade $rbApp to complete modern SCANNER_TIME_CAPABLE by populating ALL required scanner artifacts from verified authoritative CI release bundle ($cleanExtractDir)
+          Copy-Item -LiteralPath (Join-Path $cleanExtractDir "package.json") -Destination (Join-Path $rbApp "package.json") -Force
+          Copy-Item -LiteralPath (Join-Path $cleanExtractDir "server.ts") -Destination (Join-Path $rbApp "server.ts") -Force
+          foreach ($modernScannerFile in $modernScannerArtifactInventory) {
+            $srcModernPath = Join-Path $authScannerReaderDir $modernScannerFile
+            $dstModernPath = Join-Path $rbApp ("ScannerReader\" + $modernScannerFile)
+            if (-not (Test-Path -LiteralPath $srcModernPath -PathType Leaf)) {
+              throw "MODULE05_AUTHORITATIVE_BUNDLE_INCOMPLETE: Missing '$modernScannerFile' in '$authScannerReaderDir'"
+            }
+            Copy-Item -LiteralPath $srcModernPath -Destination $dstModernPath -Force
           }
           [System.IO.File]::WriteAllText((Join-Path $rbApp "release-manifest.json"), ('{"serviceName":"Sam_Att V2 Standalone","version":"2.1.19","releaseId":"v2.1.19-' + $shortSha + '","commitSha":"' + $actualCommitSha + '"}' + "`n"), [System.Text.UTF8Encoding]::new($false))
+
+          # Execute Mandatory Fixture Preflight BEFORE creating modern snapshot
+          Assert-Module05ModernScannerFixturePreflight -CandidateAppDir $rbApp -AuthoritativeBundleDir $cleanExtractDir
+          Write-Host "[PASS] Module 05 Mandatory Fixture Preflight: Verified all $($modernScannerArtifactInventory.Count) ScannerSyncCli, native SDK, and ScannerTimeCli artifacts match authoritative CI bundle SHA-256." -ForegroundColor Green
+
           Start-Sleep -Seconds 1
           $modernBackupOut = (& .\Backup_Sam_Att.ps1 -SamAttRoot $rbTestRoot -BackupRootDir $rbBackup -DeploymentsDir $rbDeploy -Json) | Out-String
           if ($LASTEXITCODE -ne 0) { throw "Failed creating modern SCANNER_TIME_CAPABLE snapshot: $modernBackupOut" }
@@ -2121,23 +2380,31 @@ jobs:
           if (-not $modernCapCheck.Ok -or $modernCapCheck.Classification -ne "SCANNER_TIME_CAPABLE") {
             throw "Expected SCANNER_TIME_CAPABLE classification for modern snapshot, got: $($modernCapCheck | ConvertTo-Json -Compress)"
           }
+          Assert-Module05ModernScannerFixturePreflight -CandidateAppDir (Join-Path $modernSnapDir "AppSnapshot") -AuthoritativeBundleDir $cleanExtractDir
 
-          # (4a) Rollback from modern HF24.3.2 back to verified LEGACY_PRE_SCANNER_TIME snapshot MUST SUCCEED in offline sandbox mode
+          # (Test 1 / 4a) Legacy snapshot rollback succeeds and preserves protected resources
           & .\Rollback_Sam_Att.ps1 -SamAttRoot $rbTestRoot -BackupRootDir $rbBackup -DeploymentsDir $rbDeploy -SnapshotDir $legacySnapDir -SkipServiceRestart
           if ($LASTEXITCODE -ne 0) { throw "Rollback to verified LEGACY_PRE_SCANNER_TIME snapshot failed!" }
           if (Test-Path -LiteralPath (Join-Path $rbApp "ScannerReader\ScannerTimeCli.exe")) {
             throw "Restored LEGACY_PRE_SCANNER_TIME app must not contain ScannerTimeCli.exe"
           }
+          foreach ($legFile in $legacyScannerArtifactInventory) {
+            $restoredLegPath = Join-Path $rbApp ("ScannerReader\" + $legFile)
+            if (-not (Test-Path -LiteralPath $restoredLegPath -PathType Leaf)) {
+              throw "Legacy rollback failed to restore required ScannerSyncCli artifact '$legFile'"
+            }
+          }
+          Assert-Module05ProtectedResourcesUnchanged -Context "Test1_LegacySnapshotRollback"
 
-          # (4b) Rollback to intact SCANNER_TIME_CAPABLE snapshot MUST SUCCEED
+          # (Test 2, 3, 4 / 4b) Complete modern snapshot rollback succeeds and restores ScannerSyncCli.exe + dependencies and ScannerTimeCli.exe + dependencies
+          Remove-Item -LiteralPath (Join-Path $rbApp "ScannerReader\ScannerSyncCli.dll"), (Join-Path $rbApp "ScannerReader\MySqlConnector.dll"), (Join-Path $rbApp "ScannerReader\FKAttend.dll") -Force
           & .\Rollback_Sam_Att.ps1 -SamAttRoot $rbTestRoot -BackupRootDir $rbBackup -DeploymentsDir $rbDeploy -SnapshotDir $modernSnapDir -SkipServiceRestart
           if ($LASTEXITCODE -ne 0) { throw "Rollback to intact SCANNER_TIME_CAPABLE snapshot failed!" }
-          if (-not (Test-Path -LiteralPath (Join-Path $rbApp "ScannerReader\ScannerTimeCli.manifest.json"))) {
-            throw "Restored SCANNER_TIME_CAPABLE app must contain ScannerTimeCli.manifest.json"
-          }
+          Assert-Module05ModernScannerFixturePreflight -CandidateAppDir $rbApp -AuthoritativeBundleDir $cleanExtractDir
+          Assert-Module05ProtectedResourcesUnchanged -Context "Test2_3_4_ModernSnapshotRollback"
 
-          # (4b-2) HOTFIX #24.3.3 FINAL: Execute Rollback_Sam_Att.ps1 from $cleanExtractDir inside a FRESH PowerShell 5.1 process (WorkingDirectory = $env:TEMP, no repo context)
-          Remove-Item -LiteralPath (Join-Path $rbApp "ScannerReader\ScannerTimeCli.manifest.json") -Force
+          # (Test 5 / 4b-2) HOTFIX #24.3.3 FINAL: Execute Rollback_Sam_Att.ps1 from $cleanExtractDir inside a FRESH PowerShell 5.1 process (WorkingDirectory = $env:TEMP, no repo context)
+          Remove-Item -LiteralPath (Join-Path $rbApp "ScannerReader\ScannerTimeCli.manifest.json"), (Join-Path $rbApp "ScannerReader\ScannerSyncCli.dll") -Force
           $freshPsExe = Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe"
           $cleanRbScript = Join-Path $cleanExtractDir "Rollback_Sam_Att.ps1"
           $freshExtractedRb = Invoke-SamAttNativeCommand -Executable $freshPsExe -Arguments @(
@@ -2152,43 +2419,192 @@ jobs:
           if ($freshExtractedRb.ExitCode -ne 0) {
             throw "Fresh PS 5.1 extracted bundle Rollback_Sam_Att.ps1 failed with exit code $($freshExtractedRb.ExitCode)"
           }
-          if (-not (Test-Path -LiteralPath (Join-Path $rbApp "ScannerReader\ScannerTimeCli.manifest.json") -PathType Leaf)) {
-            throw "Fresh PS 5.1 extracted bundle Rollback did not restore ScannerTimeCli.manifest.json"
-          }
+          Assert-Module05ModernScannerFixturePreflight -CandidateAppDir $rbApp -AuthoritativeBundleDir $cleanExtractDir
+          Assert-Module05ProtectedResourcesUnchanged -Context "Test5_FreshPs51ExtractedBundleRollback"
           $regWorkerText = Get-Content -LiteralPath (Join-Path $cleanExtractDir "scripts\Register_UpdateWorker.ps1") -Raw -Encoding UTF8
           if (-not $regWorkerText.Contains("scripts\ReleaseIdentity.ps1")) {
             throw "Register_UpdateWorker.ps1 must package scripts\ReleaseIdentity.ps1 for standalone worker Rollback/Backup"
           }
-          Write-Host "[PASS] HOTFIX #24.3.3: Fresh PowerShell 5.1 process executed extracted bundle Rollback_Sam_Att.ps1 (no repo context) and verified Assert-SamAttCoHostedIsolation." -ForegroundColor Green
+          Write-Host "[PASS] HOTFIX #24.3.3 & Module 05 Tests 1-5: Legacy rollback, complete modern rollback, ScannerSyncCli + ScannerTimeCli dependency restoration, and fresh PS 5.1 extracted bundle rollback verified." -ForegroundColor Green
 
-          # (4c) Tamper modern snapshot by deleting ScannerTimeCli.manifest.json -> MUST NOT downgrade to LEGACY_PRE_SCANNER_TIME; MUST fail closed with ROLLBACK_SCANNER_ARTIFACT_TAMPERED
-          Remove-Item -LiteralPath (Join-Path $modernSnapDir "AppSnapshot\ScannerReader\ScannerTimeCli.manifest.json") -Force
-          $tamperedModManPath = Join-Path $modernSnapDir "backup-manifest.json"
-          $tamperedModManObj = Get-Content -LiteralPath $tamperedModManPath -Raw -Encoding UTF8 | ConvertFrom-Json
-          $tamperedModManObj.files = @($tamperedModManObj.files | Where-Object { $_.relativePath -ne "ScannerReader/ScannerTimeCli.manifest.json" })
-          $tamperedModManObj.requiredFilesCount = $tamperedModManObj.files.Count
-          [System.IO.File]::WriteAllText($tamperedModManPath, (($tamperedModManObj | ConvertTo-Json -Depth 6) + "`n"), [System.Text.UTF8Encoding]::new($false))
-          $newModManSha = (Get-FileHash -LiteralPath $tamperedModManPath -Algorithm SHA256).Hash.ToLowerInvariant()
-          [System.IO.File]::WriteAllText("$tamperedModManPath.sha256", "$newModManSha`n", [System.Text.UTF8Encoding]::new($false))
+          # Capture baseline file hashes of active application ($rbApp) to verify zero mutation across all negative rollback tests (Tests 6-11)
+          $activeAppBaselineHashes = @{}
+          foreach ($af in @(Get-ChildItem -LiteralPath $rbApp -Recurse -File | Sort-Object FullName)) {
+            $activeAppBaselineHashes[$af.FullName] = (Get-FileHash -LiteralPath $af.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          }
 
+          function Assert-Module05ActiveAppUnchanged {
+            param([Parameter(Mandatory = $true)][string]$Context)
+            $currentFiles = @(Get-ChildItem -LiteralPath $rbApp -Recurse -File | Sort-Object FullName)
+            if ($currentFiles.Count -ne $activeAppBaselineHashes.Count) {
+              throw "MODULE05_ACTIVE_APP_MUTATED (${Context}): Active App file count changed from $($activeAppBaselineHashes.Count) to $($currentFiles.Count) during failed rollback."
+            }
+            foreach ($cf in $currentFiles) {
+              if (-not $activeAppBaselineHashes.ContainsKey($cf.FullName)) {
+                throw "MODULE05_ACTIVE_APP_MUTATED (${Context}): Unexpected new file '$($cf.FullName)' appeared in Active App during failed rollback."
+              }
+              $curHash = (Get-FileHash -LiteralPath $cf.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($curHash -ne $activeAppBaselineHashes[$cf.FullName]) {
+                throw "MODULE05_ACTIVE_APP_MUTATED (${Context}): Active App file '$($cf.FullName)' SHA-256 changed during failed rollback."
+              }
+            }
+            Assert-Module05ProtectedResourcesUnchanged -Context $Context
+          }
+
+          function New-Module05IsolatedSnapshotCopy {
+            param(
+              [Parameter(Mandatory = $true)][string]$SourceSnapshotDir,
+              [Parameter(Mandatory = $true)][string]$Suffix
+            )
+            $copyDir = Join-Path $rbBackup ("app_snapshot_neg_" + $Suffix + "_" + [Guid]::NewGuid().ToString("N").Substring(0, 6))
+            Invoke-SamAttRobocopyMirror -SourceDir $SourceSnapshotDir -DestDir $copyDir -Mirror
+            $global:LASTEXITCODE = 0
+            return $copyDir
+          }
+
+          function Update-Module05SnapshotManifestAfterTamper {
+            param(
+              [Parameter(Mandatory = $true)][string]$SnapshotDir,
+              [string[]]$RemovedRelativePaths = @(),
+              [string]$UpdatedRelativePath = ""
+            )
+            $bManPath = Join-Path $SnapshotDir "backup-manifest.json"
+            $bManObj = Get-Content -LiteralPath $bManPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($RemovedRelativePaths.Count -gt 0) {
+              $bManObj.files = @($bManObj.files | Where-Object { $RemovedRelativePaths -notcontains [string]$_.relativePath })
+            }
+            if (-not [string]::IsNullOrWhiteSpace($UpdatedRelativePath)) {
+              $diskFile = Join-Path (Join-Path $SnapshotDir "AppSnapshot") ($UpdatedRelativePath.Replace('/', '\'))
+              $diskItem = Get-Item -LiteralPath $diskFile -Force
+              $diskHash = (Get-FileHash -LiteralPath $diskFile -Algorithm SHA256).Hash
+              foreach ($fEntry in @($bManObj.files)) {
+                if ([string]$fEntry.relativePath -eq $UpdatedRelativePath) {
+                  $fEntry.sizeBytes = [int64]$diskItem.Length
+                  $fEntry.sha256    = $diskHash
+                }
+              }
+            }
+            $bManObj.requiredFilesCount = @($bManObj.files).Count
+            [System.IO.File]::WriteAllText($bManPath, (($bManObj | ConvertTo-Json -Depth 6) + "`n"), [System.Text.UTF8Encoding]::new($false))
+            $newBManSha = (Get-FileHash -LiteralPath $bManPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            [System.IO.File]::WriteAllText("$bManPath.sha256", "$newBManSha`n", [System.Text.UTF8Encoding]::new($false))
+          }
+
+          # (Test 6) Missing ScannerSyncCli.dll fails closed (both unmanifested deletion and manifest-stripped tampering) without mutating active app
+          $negSnap6a = New-Module05IsolatedSnapshotCopy -SourceSnapshotDir $modernSnapDir -Suffix "missing_sync_dll_disk"
+          Remove-Item -LiteralPath (Join-Path $negSnap6a "AppSnapshot\ScannerReader\ScannerSyncCli.dll") -Force
+          $missingSyncDllDiskBlocked = $false
+          try {
+            & .\Rollback_Sam_Att.ps1 -SamAttRoot $rbTestRoot -BackupRootDir $rbBackup -DeploymentsDir $rbDeploy -SnapshotDir $negSnap6a -SkipServiceRestart | Out-Null
+          } catch {
+            if ($_.Exception.Message -match "SNAPSHOT_FILE_MISSING" -and $_.Exception.Message -match "ScannerSyncCli\.dll") {
+              $missingSyncDllDiskBlocked = $true
+            }
+          }
+          if (-not $missingSyncDllDiskBlocked) {
+            throw "Test 6a failed: Rollback must fail closed with SNAPSHOT_FILE_MISSING when ScannerSyncCli.dll is missing on disk"
+          }
+          Assert-Module05ActiveAppUnchanged -Context "Test6a_MissingScannerSyncCliDllDisk"
+
+          $negSnap6b = New-Module05IsolatedSnapshotCopy -SourceSnapshotDir $modernSnapDir -Suffix "missing_sync_dll_manifest"
+          Remove-Item -LiteralPath (Join-Path $negSnap6b "AppSnapshot\ScannerReader\ScannerSyncCli.dll") -Force
+          Update-Module05SnapshotManifestAfterTamper -SnapshotDir $negSnap6b -RemovedRelativePaths @("ScannerReader/ScannerSyncCli.dll")
+          $missingSyncDllContractBlocked = $false
+          try {
+            & .\Rollback_Sam_Att.ps1 -SamAttRoot $rbTestRoot -BackupRootDir $rbBackup -DeploymentsDir $rbDeploy -SnapshotDir $negSnap6b -SkipServiceRestart | Out-Null
+          } catch {
+            if ($_.Exception.Message -match "ROLLBACK_SCANNER_ARTIFACT_TAMPERED" -and $_.Exception.Message -match "ScannerSyncCli\.dll") {
+              $missingSyncDllContractBlocked = $true
+            }
+          }
+          if (-not $missingSyncDllContractBlocked) {
+            throw "Test 6b failed: Rollback must fail closed with ROLLBACK_SCANNER_ARTIFACT_TAMPERED when ScannerSyncCli.dll is stripped from modern snapshot"
+          }
+          Assert-Module05ActiveAppUnchanged -Context "Test6b_MissingScannerSyncCliDllContract"
+
+          # (Test 7) Missing required ScannerTimeCli artifact (ScannerTimeCli.dll) fails closed without mutating active app
+          $negSnap7 = New-Module05IsolatedSnapshotCopy -SourceSnapshotDir $modernSnapDir -Suffix "missing_time_dll"
+          Remove-Item -LiteralPath (Join-Path $negSnap7 "AppSnapshot\ScannerReader\ScannerTimeCli.dll") -Force
+          Update-Module05SnapshotManifestAfterTamper -SnapshotDir $negSnap7 -RemovedRelativePaths @("ScannerReader/ScannerTimeCli.dll")
+          $missingTimeDllBlocked = $false
+          try {
+            & .\Rollback_Sam_Att.ps1 -SamAttRoot $rbTestRoot -BackupRootDir $rbBackup -DeploymentsDir $rbDeploy -SnapshotDir $negSnap7 -SkipServiceRestart | Out-Null
+          } catch {
+            if ($_.Exception.Message -match "ROLLBACK_SCANNER_ARTIFACT_TAMPERED" -and $_.Exception.Message -match "ScannerTimeCli\.dll") {
+              $missingTimeDllBlocked = $true
+            }
+          }
+          if (-not $missingTimeDllBlocked) {
+            throw "Test 7 failed: Rollback must fail closed with ROLLBACK_SCANNER_ARTIFACT_TAMPERED when ScannerTimeCli.dll is missing"
+          }
+          Assert-Module05ActiveAppUnchanged -Context "Test7_MissingScannerTimeCliDll"
+
+          # (Test 8) Modified scanner binary fails SHA-256 verification (both backup-manifest hash check and ScannerTimeCli.manifest.json hash check) without mutating active app
+          $negSnap8a = New-Module05IsolatedSnapshotCopy -SourceSnapshotDir $modernSnapDir -Suffix "tampered_time_exe_raw"
+          $tamperedExe8a = Join-Path $negSnap8a "AppSnapshot\ScannerReader\ScannerTimeCli.exe"
+          $exeBytes8a = [System.IO.File]::ReadAllBytes($tamperedExe8a)
+          $exeBytes8a[$exeBytes8a.Length - 1] = [byte]($exeBytes8a[$exeBytes8a.Length - 1] -bxor 0xFF)
+          [System.IO.File]::WriteAllBytes($tamperedExe8a, $exeBytes8a)
+          $tamperedRawBlocked = $false
+          try {
+            & .\Rollback_Sam_Att.ps1 -SamAttRoot $rbTestRoot -BackupRootDir $rbBackup -DeploymentsDir $rbDeploy -SnapshotDir $negSnap8a -SkipServiceRestart | Out-Null
+          } catch {
+            if ($_.Exception.Message -match "SNAPSHOT_FILE_HASH_MISMATCH" -and $_.Exception.Message -match "ScannerTimeCli\.exe") {
+              $tamperedRawBlocked = $true
+            }
+          }
+          if (-not $tamperedRawBlocked) {
+            throw "Test 8a failed: Rollback must fail closed with SNAPSHOT_FILE_HASH_MISMATCH when ScannerTimeCli.exe bytes are modified"
+          }
+          Assert-Module05ActiveAppUnchanged -Context "Test8a_TamperedScannerTimeCliExe"
+
+          $negSnap8b = New-Module05IsolatedSnapshotCopy -SourceSnapshotDir $modernSnapDir -Suffix "tampered_sync_dll_resigned"
+          $tamperedDll8b = Join-Path $negSnap8b "AppSnapshot\ScannerReader\ScannerSyncCli.dll"
+          $dllBytes8b = [System.IO.File]::ReadAllBytes($tamperedDll8b)
+          $dllBytes8b[$dllBytes8b.Length - 1] = [byte]($dllBytes8b[$dllBytes8b.Length - 1] -bxor 0xFF)
+          [System.IO.File]::WriteAllBytes($tamperedDll8b, $dllBytes8b)
+          Update-Module05SnapshotManifestAfterTamper -SnapshotDir $negSnap8b -UpdatedRelativePath "ScannerReader/ScannerSyncCli.dll"
+          $tamperedContractBlocked = $false
+          try {
+            & .\Rollback_Sam_Att.ps1 -SamAttRoot $rbTestRoot -BackupRootDir $rbBackup -DeploymentsDir $rbDeploy -SnapshotDir $negSnap8b -SkipServiceRestart | Out-Null
+          } catch {
+            if ($_.Exception.Message -match "ROLLBACK_SCANNER_ARTIFACT_TAMPERED" -and $_.Exception.Message -match "SHA-256 mismatch for 'ScannerSyncCli\.dll'") {
+              $tamperedContractBlocked = $true
+            }
+          }
+          if (-not $tamperedContractBlocked) {
+            throw "Test 8b failed: Rollback must fail closed with ROLLBACK_SCANNER_ARTIFACT_TAMPERED when modified ScannerSyncCli.dll violates ScannerTimeCli.manifest.json SHA-256"
+          }
+          Assert-Module05ActiveAppUnchanged -Context "Test8b_TamperedScannerSyncCliDll"
+
+          # (Test 9 / 4c) Missing modern manifest cannot downgrade the snapshot to LEGACY_PRE_SCANNER_TIME; MUST fail closed with ROLLBACK_SCANNER_ARTIFACT_TAMPERED without mutating active app
+          $negSnap9 = New-Module05IsolatedSnapshotCopy -SourceSnapshotDir $modernSnapDir -Suffix "missing_modern_manifest"
+          Remove-Item -LiteralPath (Join-Path $negSnap9 "AppSnapshot\ScannerReader\ScannerTimeCli.manifest.json") -Force
+          Update-Module05SnapshotManifestAfterTamper -SnapshotDir $negSnap9 -RemovedRelativePaths @("ScannerReader/ScannerTimeCli.manifest.json")
+          $negSnap9Cap = Resolve-SamAttReleaseCapabilityClassification -SnapshotDir $negSnap9
+          if (-not $negSnap9Cap.ok -or $negSnap9Cap.Classification -ne "SCANNER_TIME_CAPABLE") {
+            throw "Test 9 failed: Deleting ScannerTimeCli.manifest.json from modern snapshot must keep classification as SCANNER_TIME_CAPABLE, got: $($negSnap9Cap | ConvertTo-Json -Compress)"
+          }
           $downgradeBlocked = $false
           try {
-            & .\Rollback_Sam_Att.ps1 -SamAttRoot $rbTestRoot -BackupRootDir $rbBackup -DeploymentsDir $rbDeploy -SnapshotDir $modernSnapDir -SkipServiceRestart | Out-Null
+            & .\Rollback_Sam_Att.ps1 -SamAttRoot $rbTestRoot -BackupRootDir $rbBackup -DeploymentsDir $rbDeploy -SnapshotDir $negSnap9 -SkipServiceRestart | Out-Null
           } catch {
-            if ($_.Exception.Message -match "ROLLBACK_SCANNER_ARTIFACT_TAMPERED") {
+            if ($_.Exception.Message -match "ROLLBACK_SCANNER_ARTIFACT_TAMPERED" -and $_.Exception.Message -match "ScannerTimeCli\.manifest\.json") {
               $downgradeBlocked = $true
             }
           }
           if (-not $downgradeBlocked) {
-            throw "Deleting ScannerTimeCli.manifest.json from a modern snapshot must NEVER downgrade to LEGACY_PRE_SCANNER_TIME and must fail closed with ROLLBACK_SCANNER_ARTIFACT_TAMPERED!"
+            throw "Test 9 failed: Deleting ScannerTimeCli.manifest.json from a modern snapshot must NEVER downgrade to LEGACY_PRE_SCANNER_TIME and must fail closed with ROLLBACK_SCANNER_ARTIFACT_TAMPERED!"
           }
+          Assert-Module05ActiveAppUnchanged -Context "Test9_MissingModernManifestNoDowngrade"
+          Write-Host "[PASS] Module 05 Tests 6-11: Missing ScannerSyncCli.dll, missing ScannerTimeCli.dll, modified binary SHA-256 mismatch, anti-downgrade guard, active app immutability, and protected DB/.env/Certs/State preservation verified." -ForegroundColor Green
 
-          # (4d) P1-04 Evidence Classification Check: report ActualHistoricalRollbackStatus = "NOT_VERIFIED" when full historical build->activate->healthcheck->rollback cycle was not executed
+          # (Test 12 / 4d) P1-04 Evidence Classification Check: report ActualHistoricalRollbackStatus = "NOT_VERIFIED" when full historical build->activate->healthcheck->rollback cycle was not executed
           $rbEvidence = Get-SamAttLegacyRollbackVerificationEvidence -SyntheticFixtureRollbackVerified -HistoricalCheckoutStaticVerified:($verifiedHistCommits.Count -gt 0) -VerifiedHistoricalCommits $verifiedHistCommits
           if ($rbEvidence.SyntheticFixtureStatus -ne "VERIFIED" -or $rbEvidence.ActualHistoricalRollbackStatus -ne "NOT_VERIFIED") {
             throw "P1-04 violation: ActualHistoricalRollbackStatus must be NOT_VERIFIED when only static historical checkout classification and synthetic fixture rollback were executed!"
           }
-          Write-Host "[PASS] Module 05 & P1-04: SyntheticFixtureStatus=$($rbEvidence.SyntheticFixtureStatus), HistoricalCheckoutStaticVerificationStatus=$($rbEvidence.HistoricalCheckoutStaticVerificationStatus), ActualHistoricalRollbackStatus=$($rbEvidence.ActualHistoricalRollbackStatus)." -ForegroundColor Green
+          Write-Host "[PASS] Module 05 & P1-04 (Test 12): SyntheticFixtureStatus=$($rbEvidence.SyntheticFixtureStatus), HistoricalCheckoutStaticVerificationStatus=$($rbEvidence.HistoricalCheckoutStaticVerificationStatus), ActualHistoricalRollbackStatus=$($rbEvidence.ActualHistoricalRollbackStatus)." -ForegroundColor Green
 
           foreach ($modRmDir in @($stageBundleApp, $cleanExtractDir, $hf20UpgradeTestRoot, $rbTestRoot)) {
             if (Test-Path -LiteralPath $modRmDir) {

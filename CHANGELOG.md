@@ -2,6 +2,26 @@
 
 ---
 
+## [v2.1.31 — HOTFIX #24 FINAL CONSOLIDATION — MODULE 05 ROLLBACK FIXTURE COMPLETENESS & DEPENDENCY LOCKFILE SYNC (SAM-DEV V1.3 FINAL EDITION)] — 2026-12-08
+
+แก้ไขความสมบูรณ์ของชุดข้อมูลทดสอบ Rollback ใน Module 05 หลังจาก **CI #93** (`fa7d2f435798f658f1d7d5883f6543702333a4bf` — ซิงค์ `package-lock.json` สำหรับ `yaml@2.9.1`) และ **CI #94** (`5fcd59f1200a3f8b698027cf0067bb163a451593`) ยืนยันผล PASS ครบทั้ง Workflow PowerShell AST Validation, `npm ci`, `ScannerTimeCli` x86 Build & Smoke Tests, Application Regression Tests, Windows Upgrade Harness `9/9`, Consolidation Gate `7l`, Authoritative Release ZIP Creation & Clean Extraction, Module 04 Scanner State / SID-based ACL / Service Identity Verification, Historical Static Checkout Verification และ Legacy Application-Only Rollback แต่ล้มเหลวใน **Module 05 Modern `SCANNER_TIME_CAPABLE` Rollback** ที่ `scripts/BootstrapRuntime.ps1:497` (`ROLLBACK_SCANNER_ARTIFACT_TAMPERED: Missing scanner artifact 'ScannerSyncCli.dll'`):
+
+1. **Confirmed CI #93 Dependency Lockfile Sync (`package-lock.json`):**
+   - ซิงค์ `package-lock.json` ให้ตรงกับ `package.json` (`"yaml": "^2.9.1"`) ด้วย `npm@11.20.0 install --package-lock-only` และตรวจสอบด้วย `npm ci` โดยเพิ่มเฉพาะ `yaml@2.9.1` พร้อม URL และ SHA-512 Integrity โดยไม่เปลี่ยนแปลง Dependency อื่น
+2. **Confirmed CI #94 Module 05 Rollback Fixture Completeness & Mandatory Preflight (`.github/workflows/ci.yml`):**
+   - กำหนดรายการไฟล์ Scanner Runtime ที่ต้องมีอย่างชัดเจนโดยคัดลอกจาก `$cleanExtractDir\ScannerReader` ที่ผ่านการตรวจสอบแล้ว:
+     - `$requiredScannerSyncRuntimeFiles` (7 ไฟล์: `ScannerSyncCli.exe`, `ScannerSyncCli.dll`, `ScannerSyncCli.deps.json`, `ScannerSyncCli.runtimeconfig.json`, `MySqlConnector.dll`, `Microsoft.Extensions.DependencyInjection.Abstractions.dll`, `Microsoft.Extensions.Logging.Abstractions.dll`)
+     - `$requiredScannerNativeSdkFiles` (13 ไฟล์: `FK623Attend.dll`, `FKAttend.dll`, `FKPwdEncDec.dll`, `FKViaDev.dll`, `LFWViaDev.dll`, `FpDataConv.dll`, `FaceDataConv.dll`, `UniversalOfflineSDK.dll`, `Interop.RealSvrOcxTcpLib.dll`, `LIBCURL.DLL`, `mb.dll`, `ShockwaveFlashObjects.dll`, `stdole.dll`)
+     - `$requiredScannerTimeRuntimeFiles` (5 ไฟล์: `ScannerTimeCli.exe`, `ScannerTimeCli.dll`, `ScannerTimeCli.deps.json`, `ScannerTimeCli.runtimeconfig.json`, `ScannerTimeCli.manifest.json`)
+   - คัดลอกครบทั้ง 20 ไฟล์ใน Legacy Fixture (`$legacyScannerArtifactInventory`) และครบทั้ง 25 ไฟล์ใน Modern Fixture (`$modernScannerArtifactInventory`)
+   - เพิ่ม **`Assert-Module05ModernScannerFixturePreflight`** ตรวจสอบก่อนสร้าง Modern Snapshot ครบทั้ง 25 ไฟล์, `ScannerTimeCli.manifest.json`, `ScannerSyncCli.deps.json`, ขนาดไฟล์และค่า SHA-256 เทียบกับ `$cleanExtractDir\ScannerReader`, `Assert-SamAttScannerTimeCliIntegrity`, และการจัดประเภท `SCANNER_TIME_CAPABLE` พร้อมรวบรวมรายชื่อไฟล์ที่ขาดหรือไม่ตรงทั้งหมดในครั้งเดียว (และมี Negative Preflight Self-Test จำลองอาการของ CI #94)
+3. **12 Mandatory Rollback Regression Checks & Strict Scope Freeze (`.github/workflows/ci.yml`, `tests/ci/repository-ci-compliance.test.ts`, `backend/tests/scanner-time-management-hf24.test.ts`):**
+   - ทดสอบครบทั้ง 12 ข้อใน Module 05 (`Test 1`..`Test 12`): (1) Legacy Rollback สำเร็จ, (2) Modern Rollback สำเร็จ, (3) `ScannerSyncCli.exe` และ Dependencies ทั้ง 20 ไฟล์กู้คืนครบตรง SHA-256, (4) `ScannerTimeCli.exe` และ Dependencies ทั้ง 5 ไฟล์กู้คืนครบตรง SHA-256, (5) Fresh `powershell.exe -NoProfile` รัน Rollback จาก `$cleanExtractDir\Rollback_Sam_Att.ps1` สำเร็จ, (6) ลบ `ScannerSyncCli.dll` ต้อง Fail-Closed (`ROLLBACK_SCANNER_ARTIFACT_TAMPERED`), (7) ลบ `ScannerTimeCli.dll` ต้อง Fail-Closed, (8) แก้ไขไบนารี (`ScannerSyncCli.dll`) ต้องล้มเหลวที่การตรวจ SHA-256, (9) ลบ `ScannerTimeCli.manifest.json` ต้องป้องกัน Downgrade เป็น `LEGACY_PRE_SCANNER_TIME`, (10) Rollback ที่ล้มเหลว (`Test 6`–`9`) ต้องไม่แก้ไขโฟลเดอร์ `App` ที่กำลังทำงานอยู่, (11) `Config/.env`, `Certs`, Database Sentinel และ `State\scanner_locks` + ACL ไม่ถูกกระทบ, และ (12) แยกสถานะ `HISTORICAL_CHECKOUT_STATIC_VERIFICATION` ออกจาก `ActualHistoricalRollbackStatus = "NOT_VERIFIED"` อย่างชัดเจน
+   - เพิ่ม **Subtest 19** ใน `tests/ci/repository-ci-compliance.test.ts` และ **Group U (`HF24MOD05-01..04`)** ใน `backend/tests/scanner-time-management-hf24.test.ts`
+   - **ผลทดสอบใน Workspace (Linux Node.js `v22.23.5`):** `npm test` **257/257**, `scanner-time-management-hf24.test.ts` **22/22** (`Group A..U`), `npm run test:ci` **20/20** (`Subtests 1..19`), `NO_STATE_DIR`; ส่วนการรันจริงของ Module 05 บน Windows PowerShell 5.1 (`windows-latest`), การทดสอบ Rollback ข้ามเวอร์ชันจริง (`ActualHistoricalRollbackStatus = "NOT_VERIFIED"`) และ 3/3 GitHub Actions CI Runs ยังระบุสถานะ **`NOT_RUN` / `NOT_VERIFIED`**
+
+---
+
 ## [v2.1.30 — HOTFIX #24 FINAL CONSOLIDATION — CI SYNTAX PATCH STABILIZATION (SAM-DEV V1.3 FINAL EDITION)] — 2026-12-08
 
 ปรับปรุงเสถียรภาพของ `scripts/Test_Workflow_PowerShell_Ast.ps1` หลังผลรัน **CI #92** (`3b6f654ce83d7d8cceaf83572ae02d099c8d13b2`) ยืนยันว่า Gate ตรวจ AST ทำงานจริง (`ST-01`..`ST-04`) และจับ `InvalidVariableReferenceWithDrive` พร้อม Non-Zero Exit ได้ถูกต้อง แต่ล้มเหลวที่ `SELF_TEST_5_FAILED` (บรรทัด `772`) เนื่องจาก Windows PowerShell 5.1 ตัดบรรทัดข้อความ `stderr` (`Step=Step With\r\nInvalid Variable Colon`):

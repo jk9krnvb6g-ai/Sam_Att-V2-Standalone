@@ -8,6 +8,7 @@
  * (`tests/` root exclusion in Invoke-SamAttRobocopyMirror & isolatedStaging.ts).
  */
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'fs';
 import path from 'path';
 import test from 'node:test';
@@ -1124,7 +1125,203 @@ jobs:
       );
     }
   });
+
+  await t.test('19. HOTFIX #24 MODULE 05 ROLLBACK FIXTURE COMPLETENESS (CI #94): Complete Scanner Artifact Inventory, Mandatory Fixture Preflight & 12 Rollback Regression Checks', () => {
+    const scannerReaderDir = path.resolve(repoRoot, 'ScannerReader');
+    const manifestPath = path.join(scannerReaderDir, 'ScannerTimeCli.manifest.json');
+    const syncDepsPath = path.join(scannerReaderDir, 'ScannerSyncCli.deps.json');
+    assert.equal(fs.existsSync(manifestPath), true, 'ScannerReader/ScannerTimeCli.manifest.json must exist');
+    assert.equal(fs.existsSync(syncDepsPath), true, 'ScannerReader/ScannerSyncCli.deps.json must exist');
+
+    const manifestObj = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    const syncDepsObj = JSON.parse(fs.readFileSync(syncDepsPath, 'utf8'));
+
+    const requiredScannerSyncRuntimeFiles = [
+      'ScannerSyncCli.exe',
+      'ScannerSyncCli.dll',
+      'ScannerSyncCli.deps.json',
+      'ScannerSyncCli.runtimeconfig.json',
+      'MySqlConnector.dll',
+      'Microsoft.Extensions.DependencyInjection.Abstractions.dll',
+      'Microsoft.Extensions.Logging.Abstractions.dll',
+    ];
+    const requiredScannerNativeSdkFiles = [
+      'FK623Attend.dll',
+      'FKAttend.dll',
+      'FKPwdEncDec.dll',
+      'FKViaDev.dll',
+      'LFWViaDev.dll',
+      'FpDataConv.dll',
+      'FaceDataConv.dll',
+      'UniversalOfflineSDK.dll',
+      'Interop.RealSvrOcxTcpLib.dll',
+      'LIBCURL.DLL',
+      'mb.dll',
+      'ShockwaveFlashObjects.dll',
+      'stdole.dll',
+    ];
+    const requiredScannerTimeRuntimeFiles = [
+      'ScannerTimeCli.exe',
+      'ScannerTimeCli.dll',
+      'ScannerTimeCli.deps.json',
+      'ScannerTimeCli.runtimeconfig.json',
+      'ScannerTimeCli.manifest.json',
+    ];
+    const completeModernInventory = [
+      ...requiredScannerSyncRuntimeFiles,
+      ...requiredScannerNativeSdkFiles,
+      ...requiredScannerTimeRuntimeFiles,
+    ];
+
+    // 1. Verify all 25 required scanner artifacts exist in ScannerReader/ and match manifest/deps contracts
+    const authoritativeHashes = new Map<string, { sizeBytes: number; sha256: string }>();
+    for (const fileName of completeModernInventory) {
+      const fullPath = path.join(scannerReaderDir, fileName);
+      assert.equal(fs.existsSync(fullPath), true, `Required scanner artifact must exist in ScannerReader/: ${fileName}`);
+      const buf = fs.readFileSync(fullPath);
+      assert.ok(buf.length > 0, `Scanner artifact must not be empty: ${fileName}`);
+      const sha256 = crypto.createHash('sha256').update(buf).digest('hex').toLowerCase();
+      authoritativeHashes.set(fileName, { sizeBytes: buf.length, sha256 });
+
+      // Ensure every file is explicitly listed in .github/workflows/ci.yml Module 05 inventory
+      assert.equal(
+        ciYaml.includes(`"${fileName}"`),
+        true,
+        `.github/workflows/ci.yml Module 05 inventory must explicitly list "${fileName}"`
+      );
+    }
+
+    // Verify ScannerTimeCli.manifest.json runtimeArtifacts & nativeSdkDependencies correspondence
+    for (const [fName, meta] of [
+      ...Object.entries<any>(manifestObj.runtimeArtifacts || {}),
+      ...Object.entries<any>(manifestObj.nativeSdkDependencies || {}),
+    ]) {
+      const diskInfo = authoritativeHashes.get(fName);
+      assert.ok(diskInfo, `Manifest entry ${fName} must be included in completeModernInventory`);
+      assert.equal(diskInfo!.sizeBytes, Number(meta.sizeBytes), `Manifest sizeBytes mismatch for ${fName}`);
+      assert.equal(diskInfo!.sha256, String(meta.sha256).toLowerCase(), `Manifest sha256 mismatch for ${fName}`);
+    }
+
+    // Verify ScannerSyncCli.deps.json runtime targets exist in requiredScannerSyncRuntimeFiles
+    const winX86Targets = syncDepsObj?.targets?.['.NETCoreApp,Version=v10.0/win-x86'] || {};
+    for (const libObj of Object.values<any>(winX86Targets)) {
+      for (const rtRel of Object.keys(libObj?.runtime || {})) {
+        const baseName = path.posix.basename(rtRel);
+        assert.equal(
+          requiredScannerSyncRuntimeFiles.includes(baseName),
+          true,
+          `ScannerSyncCli.deps.json runtime assembly '${baseName}' must be in requiredScannerSyncRuntimeFiles`
+        );
+      }
+    }
+
+    // 2. Verify .github/workflows/ci.yml Module 05 fixture completeness, preflight, and 12 regression checks
+    for (const ciMarker of [
+      '$authScannerReaderDir = Join-Path $cleanExtractDir "ScannerReader"',
+      '$requiredScannerSyncRuntimeFiles',
+      '$requiredScannerNativeSdkFiles',
+      '$requiredScannerTimeRuntimeFiles',
+      '$legacyScannerArtifactInventory',
+      '$modernScannerArtifactInventory',
+      'function Assert-Module05ModernScannerFixturePreflight',
+      'function Assert-Module05ProtectedResourcesUnchanged',
+      'function Assert-Module05ActiveAppUnchanged',
+      'function New-Module05IsolatedSnapshotCopy',
+      'function Update-Module05SnapshotManifestAfterTamper',
+      'MODERN_FIXTURE_PREFLIGHT_FAILED',
+      'Test1_LegacySnapshotRollback',
+      'Test2_3_4_ModernSnapshotRollback',
+      'Test5_FreshPs51ExtractedBundleRollback',
+      'Test6a_MissingScannerSyncCliDllDisk',
+      'Test6b_MissingScannerSyncCliDllContract',
+      'Test7_MissingScannerTimeCliDll',
+      'Test8a_TamperedScannerTimeCliExe',
+      'Test8b_TamperedScannerSyncCliDll',
+      'Test9_MissingModernManifestNoDowngrade',
+      'MODULE05_ACTIVE_APP_MUTATED',
+      'MODULE05_PROTECTED_ENV_MUTATED',
+      'MODULE05_PROTECTED_CERT_MUTATED',
+      'MODULE05_PROTECTED_DB_MUTATED',
+      'MODULE05_PROTECTED_STATE_MUTATED',
+      'MODULE05_PROTECTED_STATE_ACL_MUTATED',
+    ]) {
+      assert.equal(
+        ciYaml.includes(ciMarker),
+        true,
+        `.github/workflows/ci.yml Module 05 must include CI #94 stabilization marker: ${ciMarker}`
+      );
+    }
+
+    // 3. Node-side preflight contract verification (positive complete inventory vs CI #94 incomplete fixture & tampered binaries)
+    function runPreflightModel(candidateFiles: Map<string, { sizeBytes: number; sha256: string }>): void {
+      const issues: string[] = [];
+      for (const reqFile of completeModernInventory) {
+        const auth = authoritativeHashes.get(reqFile)!;
+        const cand = candidateFiles.get(reqFile);
+        if (!cand) {
+          issues.push(`Candidate fixture missing required scanner artifact '${reqFile}'`);
+          continue;
+        }
+        if (cand.sizeBytes !== auth.sizeBytes) {
+          issues.push(`Size mismatch for '${reqFile}'`);
+        }
+        if (cand.sha256 !== auth.sha256) {
+          issues.push(`SHA-256 mismatch against authoritative bundle for '${reqFile}'`);
+        }
+      }
+      if (issues.length > 0) {
+        throw new Error(`MODERN_FIXTURE_PREFLIGHT_FAILED: ${issues.join('; ')}`);
+      }
+    }
+
+    // Positive complete modern fixture passes
+    runPreflightModel(new Map(authoritativeHashes));
+
+    // Negative: CI #94 incomplete fixture (only ScannerSyncCli.exe, FK623Attend.dll, and 5 ScannerTimeCli.* files) fails with complete list of all 18 missing files
+    const ci94IncompleteMap = new Map<string, { sizeBytes: number; sha256: string }>();
+    for (const f of ['ScannerSyncCli.exe', 'FK623Attend.dll', ...requiredScannerTimeRuntimeFiles]) {
+      ci94IncompleteMap.set(f, authoritativeHashes.get(f)!);
+    }
+    assert.throws(
+      () => runPreflightModel(ci94IncompleteMap),
+      (err: any) =>
+        err instanceof Error &&
+        err.message.includes('MODERN_FIXTURE_PREFLIGHT_FAILED') &&
+        err.message.includes("missing required scanner artifact 'ScannerSyncCli.dll'") &&
+        err.message.includes("missing required scanner artifact 'MySqlConnector.dll'") &&
+        err.message.includes("missing required scanner artifact 'FKAttend.dll'"),
+      'Incomplete CI #94 fixture must fail preflight with complete list of missing ScannerSyncCli & SDK artifacts'
+    );
+
+    // Negative: Missing ScannerSyncCli.dll alone fails closed
+    const missingSyncDllMap = new Map(authoritativeHashes);
+    missingSyncDllMap.delete('ScannerSyncCli.dll');
+    assert.throws(
+      () => runPreflightModel(missingSyncDllMap),
+      /MODERN_FIXTURE_PREFLIGHT_FAILED.*ScannerSyncCli\.dll/
+    );
+
+    // Negative: Missing ScannerTimeCli.dll alone fails closed
+    const missingTimeDllMap = new Map(authoritativeHashes);
+    missingTimeDllMap.delete('ScannerTimeCli.dll');
+    assert.throws(
+      () => runPreflightModel(missingTimeDllMap),
+      /MODERN_FIXTURE_PREFLIGHT_FAILED.*ScannerTimeCli\.dll/
+    );
+
+    // Negative: Tampered binary SHA-256 fails closed
+    const tamperedSyncDllMap = new Map(authoritativeHashes);
+    tamperedSyncDllMap.set('ScannerSyncCli.dll', {
+      sizeBytes: authoritativeHashes.get('ScannerSyncCli.dll')!.sizeBytes,
+      sha256: '0'.repeat(64),
+    });
+    assert.throws(
+      () => runPreflightModel(tamperedSyncDllMap),
+      /MODERN_FIXTURE_PREFLIGHT_FAILED.*SHA-256 mismatch.*ScannerSyncCli\.dll/
+    );
+  });
 });
+
 
 
 

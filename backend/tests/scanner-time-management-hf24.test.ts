@@ -3742,4 +3742,117 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
       'HF24SYNTAX-05: ScannerSyncCli.exe SHA-256 invariant must remain untouched'
     );
   });
+
+  // ==========================================================================
+  // Group U — HOTFIX #24 MODULE 05 ROLLBACK FIXTURE & RUNTIME INVENTORY COMPLETENESS (CI #94)
+  // ==========================================================================
+  await t.test('Group U — HOTFIX #24 Module 05 Rollback Runtime Inventory & Pre-Stop Validation Contracts (HF24MOD05-01 .. HF24MOD05-04)', async () => {
+    const repoRoot = process.cwd();
+    const scannerReaderDir = path.resolve(repoRoot, 'ScannerReader');
+    const manifestPath = path.join(scannerReaderDir, 'ScannerTimeCli.manifest.json');
+    const syncDepsPath = path.join(scannerReaderDir, 'ScannerSyncCli.deps.json');
+    const syncRuntimeConfigPath = path.join(scannerReaderDir, 'ScannerSyncCli.runtimeconfig.json');
+
+    // HF24MOD05-01: Complete 25-file scanner runtime inventory (ScannerSyncCli + Native SDK + ScannerTimeCli) exists and is non-empty
+    const requiredScannerSyncRuntimeFiles = [
+      'ScannerSyncCli.exe',
+      'ScannerSyncCli.dll',
+      'ScannerSyncCli.deps.json',
+      'ScannerSyncCli.runtimeconfig.json',
+      'MySqlConnector.dll',
+      'Microsoft.Extensions.DependencyInjection.Abstractions.dll',
+      'Microsoft.Extensions.Logging.Abstractions.dll',
+    ];
+    const requiredScannerNativeSdkFiles = [
+      'FK623Attend.dll',
+      'FKAttend.dll',
+      'FKPwdEncDec.dll',
+      'FKViaDev.dll',
+      'LFWViaDev.dll',
+      'FpDataConv.dll',
+      'FaceDataConv.dll',
+      'UniversalOfflineSDK.dll',
+      'Interop.RealSvrOcxTcpLib.dll',
+      'LIBCURL.DLL',
+      'mb.dll',
+      'ShockwaveFlashObjects.dll',
+      'stdole.dll',
+    ];
+    const requiredScannerTimeRuntimeFiles = [
+      'ScannerTimeCli.exe',
+      'ScannerTimeCli.dll',
+      'ScannerTimeCli.deps.json',
+      'ScannerTimeCli.runtimeconfig.json',
+      'ScannerTimeCli.manifest.json',
+    ];
+
+    const diskArtifacts = new Map<string, { sizeBytes: number; sha256: string }>();
+    for (const fileName of [
+      ...requiredScannerSyncRuntimeFiles,
+      ...requiredScannerNativeSdkFiles,
+      ...requiredScannerTimeRuntimeFiles,
+    ]) {
+      const filePath = path.join(scannerReaderDir, fileName);
+      assert.equal(fs.existsSync(filePath), true, `HF24MOD05-01: Required scanner artifact '${fileName}' must exist in ScannerReader/`);
+      const buf = fs.readFileSync(filePath);
+      assert.ok(buf.length > 0, `HF24MOD05-01: Scanner artifact '${fileName}' must be non-empty`);
+      const sha256 = crypto.createHash('sha256').update(buf).digest('hex').toLowerCase();
+      diskArtifacts.set(fileName, { sizeBytes: buf.length, sha256 });
+    }
+
+    // HF24MOD05-02: ScannerSyncCli.deps.json & ScannerSyncCli.runtimeconfig.json target .NET 10 win-x86 and all runtime DLLs resolve
+    const syncDeps = JSON.parse(fs.readFileSync(syncDepsPath, 'utf8'));
+    const syncRtCfg = JSON.parse(fs.readFileSync(syncRuntimeConfigPath, 'utf8'));
+    assert.equal(
+      syncDeps?.runtimeTarget?.name,
+      '.NETCoreApp,Version=v10.0/win-x86',
+      'HF24MOD05-02: ScannerSyncCli.deps.json must target .NETCoreApp,Version=v10.0/win-x86'
+    );
+    assert.equal(
+      syncRtCfg?.runtimeOptions?.tfm,
+      'net10.0',
+      'HF24MOD05-02: ScannerSyncCli.runtimeconfig.json must target net10.0'
+    );
+    const targetLibs = syncDeps?.targets?.['.NETCoreApp,Version=v10.0/win-x86'] || {};
+    for (const libEntry of Object.values<any>(targetLibs)) {
+      for (const rtRel of Object.keys(libEntry?.runtime || {})) {
+        const dllName = path.posix.basename(rtRel);
+        assert.equal(
+          diskArtifacts.has(dllName),
+          true,
+          `HF24MOD05-02: Runtime assembly '${dllName}' declared in ScannerSyncCli.deps.json must exist in ScannerReader/`
+        );
+      }
+    }
+
+    // HF24MOD05-03: ScannerTimeCli.manifest.json runtimeArtifacts & nativeSdkDependencies match exact byte sizes and SHA-256 on disk
+    const manifestObj = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    for (const [fName, meta] of [
+      ...Object.entries<any>(manifestObj.runtimeArtifacts || {}),
+      ...Object.entries<any>(manifestObj.nativeSdkDependencies || {}),
+    ]) {
+      const diskMeta = diskArtifacts.get(fName);
+      assert.ok(diskMeta, `HF24MOD05-03: Manifest artifact '${fName}' must exist in diskArtifacts`);
+      assert.equal(diskMeta!.sizeBytes, Number(meta.sizeBytes), `HF24MOD05-03: Size mismatch for '${fName}'`);
+      assert.equal(diskMeta!.sha256, String(meta.sha256).toLowerCase(), `HF24MOD05-03: SHA-256 mismatch for '${fName}'`);
+    }
+
+    // HF24MOD05-04: Pre-stop rollback contract in Rollback_Sam_Att.ps1 validates snapshot safety, classification, DB compatibility, and Assert-SamAttScannerTimeCliIntegrity BEFORE acquiring lifecycle lock or stopping service
+    const rollbackSrc = fs.readFileSync(path.resolve(repoRoot, 'Rollback_Sam_Att.ps1'), 'utf8');
+    const preStopSnapIdx = rollbackSrc.indexOf('$verifiedSnapshot = Test-SnapshotIntegrityBeforeStop');
+    const preStopCapIdx = rollbackSrc.indexOf('$capClass = Resolve-SamAttReleaseCapabilityClassification');
+    const preStopScannerIdx = rollbackSrc.indexOf('Assert-SamAttScannerTimeCliIntegrity -RootDir $appSnapDir -FailureCode "ROLLBACK_SCANNER_ARTIFACT_TAMPERED"');
+    const lockIdx = rollbackSrc.indexOf('$lockHandle = Acquire-AtomicLifecycleLock');
+    const stopSvcIdx = rollbackSrc.indexOf('Stop-Service -Name $ServiceName');
+    const robocopyIdx = rollbackSrc.indexOf('Invoke-SamAttRobocopyMirror -SourceDir $appSnapDir -DestDir $AppDir');
+    assert.ok(
+      preStopSnapIdx > 0 &&
+        preStopCapIdx > preStopSnapIdx &&
+        preStopScannerIdx > preStopCapIdx &&
+        lockIdx > preStopScannerIdx &&
+        stopSvcIdx > lockIdx &&
+        robocopyIdx > stopSvcIdx,
+      'HF24MOD05-04: Rollback_Sam_Att.ps1 must validate snapshot integrity, release capability, and scanner artifacts strictly BEFORE acquiring lock, stopping service, or modifying Active App'
+    );
+  });
 });
