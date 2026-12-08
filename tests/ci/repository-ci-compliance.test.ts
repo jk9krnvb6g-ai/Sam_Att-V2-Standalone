@@ -25,6 +25,10 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
 
   const ciYaml = fs.readFileSync(ciYamlPath, 'utf8');
   const ciYamlLf = ciYaml.replace(/\r\n/g, '\n');
+  const releaseCiPath = path.resolve(repoRoot, 'scripts', 'Build_Verify_Release_CI.ps1');
+  assert.equal(fs.existsSync(releaseCiPath), true, 'Missing extracted CI release & Module 04/05 script scripts/Build_Verify_Release_CI.ps1');
+  const releaseCiSrc = fs.readFileSync(releaseCiPath, 'utf8');
+  const ciAndReleaseSrc = `${ciYaml}\n${releaseCiSrc}`;
   const ciHarnessSrc = fs.readFileSync(ciHarnessPath, 'utf8');
   const pkgJson = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
 
@@ -113,6 +117,7 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
       ciYaml.includes('"Reconcile_BackupMetadata_Sam_Att.ps1"') &&
         ciYaml.includes('"PowerShell\\Reconcile_BackupMetadata_Sam_Att.ps1"') &&
         ciYaml.includes('"scripts\\ReleaseIdentity.ps1"') &&
+        ciYaml.includes('"scripts\\Build_Verify_Release_CI.ps1"') &&
         ciYaml.includes('"tests\\ci\\Test_Reconcile_Recovery_CI.ps1"') &&
         ciYaml.includes('CONFLICTING_COMMIT_METADATA') &&
         ciYaml.includes('SNAPSHOT_IDENTITY_MISMATCH') &&
@@ -186,8 +191,8 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
     }
 
     assert.ok(
-      ciYaml.includes('[System.IO.File]::WriteAllText($extraFile, "extra", [System.Text.UTF8Encoding]::new($false))'),
-      '.github/workflows/ci.yml must use concrete [System.Text.UTF8Encoding]::new($false)'
+      ciAndReleaseSrc.includes('[System.IO.File]::WriteAllText($extraFile, "extra", [System.Text.UTF8Encoding]::new($false))'),
+      'Release CI verification must use concrete [System.Text.UTF8Encoding]::new($false)'
     );
   });
 
@@ -224,13 +229,13 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
         ciYaml.includes('SmokeTest') &&
         ciYaml.includes('40b7d07642d907328b3c02e054599f7a13a6b58a85df9e2b8fb3ea48a0181db2') &&
         ciYaml.includes('0x014C') &&
-        ciYaml.includes('Initialize-SamAttScannerStateDirectory') &&
-        ciYaml.includes('Resolve-SamAttReleaseCapabilityClassification') &&
-        ciYaml.includes('LEGACY_PRE_SCANNER_TIME') &&
-        ciYaml.includes('ROLLBACK_SCANNER_ARTIFACT_TAMPERED') &&
+        ciAndReleaseSrc.includes('Initialize-SamAttScannerStateDirectory') &&
+        ciAndReleaseSrc.includes('Resolve-SamAttReleaseCapabilityClassification') &&
+        ciAndReleaseSrc.includes('LEGACY_PRE_SCANNER_TIME') &&
+        ciAndReleaseSrc.includes('ROLLBACK_SCANNER_ARTIFACT_TAMPERED') &&
         ciYaml.includes('actions/upload-artifact@v4') &&
         ciYaml.includes('sam-att-v2-win-x86-release-bundle'),
-      '.github/workflows/ci.yml must implement HOTFIX #24.3 Authoritative CI Build Model, Generate_ScannerTimeCli_Manifest.ps1, 32-bit x86 runtime smoke tests, pre-HF24 State directory upgrade test, backward-compatible rollback tests, and actions/upload-artifact@v4 release bundle upload'
+      '.github/workflows/ci.yml and scripts/Build_Verify_Release_CI.ps1 must implement HOTFIX #24.3 Authoritative CI Build Model, Generate_ScannerTimeCli_Manifest.ps1, 32-bit x86 runtime smoke tests, pre-HF24 State directory upgrade test, backward-compatible rollback tests, and actions/upload-artifact@v4 release bundle upload'
     );
   });
 
@@ -240,36 +245,36 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
         ciYaml.includes('Test-SamAttPowerShellParameterContracts') &&
         ciYaml.includes('-CanonicalArtifactDir $tempCanonicalDir') &&
         !ciYaml.includes('-BaseCommitSha "bc229631826f8e86afdfe1be06f834f367b8c95a"') &&
-        ciYaml.includes('$dryStateRes.AclVerified') &&
-        ciYaml.includes('$dryStateRes.WriteVerified') &&
-        ciYaml.includes('$dryStateRes.Status -ne "PLANNED"') &&
-        ciYaml.includes('7297ce867133bef666ff338a50318c9b7d1efa3b') &&
-        ciYaml.includes('8b7eebea6017c72a85c2b6d4c9a9d8e20159502d') &&
-        ciYaml.includes('git worktree add --detach') &&
-        ciYaml.includes('Test-SamAttRollbackDatabaseCompatibility'),
-      '.github/workflows/ci.yml must enforce HOTFIX #24.3.1 full git history fetch-depth: 0, PowerShell parameter contract AST validation, -CanonicalArtifactDir byte correspondence, DryRun ACL contract checks, and authentic historical git worktree rollback checks'
+        ciAndReleaseSrc.includes('$dryStateRes.AclVerified') &&
+        ciAndReleaseSrc.includes('$dryStateRes.WriteVerified') &&
+        ciAndReleaseSrc.includes('$dryStateRes.Status -ne "PLANNED"') &&
+        ciAndReleaseSrc.includes('7297ce867133bef666ff338a50318c9b7d1efa3b') &&
+        ciAndReleaseSrc.includes('8b7eebea6017c72a85c2b6d4c9a9d8e20159502d') &&
+        ciAndReleaseSrc.includes('git worktree add --detach') &&
+        ciAndReleaseSrc.includes('Test-SamAttRollbackDatabaseCompatibility'),
+      '.github/workflows/ci.yml and scripts/Build_Verify_Release_CI.ps1 must enforce HOTFIX #24.3.1 full git history fetch-depth: 0, PowerShell parameter contract AST validation, -CanonicalArtifactDir byte correspondence, DryRun ACL contract checks, and authentic historical git worktree rollback checks'
     );
 
     assert.equal(
-      /-LiteralPath\s+(?:"[^"\r\n]*\*[^"\r\n]*"|'[^'\r\n]*\*[^'\r\n]*'|[^\s"'\r\n]*\*[^\s"'\r\n]*)/.test(ciYaml),
+      /-LiteralPath\s+(?:"[^"\r\n]*\*[^"\r\n]*"|'[^'\r\n]*\*[^'\r\n]*'|[^\s"'\r\n]*\*[^\s"'\r\n]*)/.test(ciAndReleaseSrc),
       false,
-      '.github/workflows/ci.yml must never pass wildcard * to -LiteralPath'
+      '.github/workflows/ci.yml and scripts/Build_Verify_Release_CI.ps1 must never pass wildcard * to -LiteralPath'
     );
   });
 
   await t.test('7. HOTFIX #24.3.2 FINAL: P0-02 Database Rollback Guard, P1-03 Windows Token SID Probe & P1-04 Legacy Rollback Evidence Classification in CI', () => {
     assert.ok(
-      ciYaml.includes('AdminProbeStatus -ne "VERIFIED"') &&
-        ciYaml.includes('ServiceIdentityWriteVerified -ne $false') &&
-        ciYaml.includes('ServiceWriteProbeStatus -ne "NOT_VERIFIED"') &&
-        ciYaml.includes('CrossAppIsolationStatus -ne "NOT_VERIFIED"') &&
-        ciYaml.includes('SqliteSandboxVerificationStatus -ne "NOT_VERIFIED"') &&
-        ciYaml.includes('MariaDbVerificationStatus -ne "NOT_VERIFIED"') &&
-        ciYaml.includes('Get-SamAttLegacyRollbackVerificationEvidence') &&
-        ciYaml.includes('ActualHistoricalRollbackStatus -ne "NOT_VERIFIED"') &&
-        ciYaml.includes('HISTORICAL_CHECKOUT_STATIC_VERIFICATION') &&
-        ciYaml.includes('SYNTHETIC_FIXTURE'),
-      '.github/workflows/ci.yml must verify HOTFIX #24.3.2 P0-02, P1-03, and P1-04 acceptance gates'
+      ciAndReleaseSrc.includes('AdminProbeStatus -ne "VERIFIED"') &&
+        ciAndReleaseSrc.includes('ServiceIdentityWriteVerified -ne $false') &&
+        ciAndReleaseSrc.includes('ServiceWriteProbeStatus -ne "NOT_VERIFIED"') &&
+        ciAndReleaseSrc.includes('CrossAppIsolationStatus -ne "NOT_VERIFIED"') &&
+        ciAndReleaseSrc.includes('SqliteSandboxVerificationStatus -ne "NOT_VERIFIED"') &&
+        ciAndReleaseSrc.includes('MariaDbVerificationStatus -ne "NOT_VERIFIED"') &&
+        ciAndReleaseSrc.includes('Get-SamAttLegacyRollbackVerificationEvidence') &&
+        ciAndReleaseSrc.includes('ActualHistoricalRollbackStatus -ne "NOT_VERIFIED"') &&
+        ciAndReleaseSrc.includes('HISTORICAL_CHECKOUT_STATIC_VERIFICATION') &&
+        ciAndReleaseSrc.includes('SYNTHETIC_FIXTURE'),
+      '.github/workflows/ci.yml and scripts/Build_Verify_Release_CI.ps1 must verify HOTFIX #24.3.2 P0-02, P1-03, and P1-04 acceptance gates'
     );
   });
 
@@ -289,10 +294,10 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
     );
 
     assert.ok(
-      ciYaml.includes('EXTRACTED_BUNDLE_FRESH_PS51_ROLLBACK_FAILED') &&
-        ciYaml.includes('scripts\\Register_UpdateWorker.ps1') &&
-        ciYaml.includes('scripts\\ReleaseIdentity.ps1'),
-      '.github/workflows/ci.yml must run Rollback_Sam_Att.ps1 from $cleanExtractDir inside a fresh PowerShell 5.1 process and verify Register_UpdateWorker.ps1 packages ReleaseIdentity.ps1'
+      releaseCiSrc.includes('EXTRACTED_BUNDLE_FRESH_PS51_ROLLBACK_FAILED') &&
+        releaseCiSrc.includes('scripts\\Register_UpdateWorker.ps1') &&
+        releaseCiSrc.includes('scripts\\ReleaseIdentity.ps1'),
+      'scripts/Build_Verify_Release_CI.ps1 must run Rollback_Sam_Att.ps1 from $cleanExtractDir inside a fresh PowerShell 5.1 process and verify Register_UpdateWorker.ps1 packages ReleaseIdentity.ps1'
     );
   });
 
@@ -329,9 +334,9 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
     assert.ok(
       bootstrapSrc.includes('Resolve-SamAttPrincipalSecurityIdentifier') &&
         bootstrapSrc.includes('Test-SamAttDirectoryAccessRulesCompliant') &&
-        ciYaml.includes('$stateInitRes.ServiceSid -ne "S-1-5-20"') &&
-        ciYaml.includes('Test-SamAttDirectoryAccessRulesCompliant'),
-      'BootstrapRuntime.ps1 and .github/workflows/ci.yml must enforce SID-based ACL provisioning and verification (S-1-5-20)'
+        releaseCiSrc.includes('$stateInitRes.ServiceSid -ne "S-1-5-20"') &&
+        releaseCiSrc.includes('Test-SamAttDirectoryAccessRulesCompliant'),
+      'BootstrapRuntime.ps1 and scripts/Build_Verify_Release_CI.ps1 must enforce SID-based ACL provisioning and verification (S-1-5-20)'
     );
   });
 
@@ -415,22 +420,22 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
         bootstrapSrc.includes('[void](Assert-SamAttCoHostedIsolation -CandidatePath $stateDir)') &&
         bootstrapSrc.includes('[void](Assert-SamAttCoHostedIsolation -ServiceName $ServiceName)') &&
         bootstrapSrc.includes('function Assert-SamAttStateDirectoryResultContract') &&
-        ciYaml.includes('Assert-SamAttStateDirectoryResultContract') &&
-        ciYaml.includes('DRYRUN_PIPELINE_CONTAMINATION') &&
-        ciYaml.includes('DRYRUN_CONTRACT_VIOLATION') &&
-        ciYaml.includes('DRYRUN_REPETITION_VIOLATION') &&
-        ciYaml.includes('$dryIter = 1; $dryIter -le 10; $dryIter++') &&
-        ciYaml.includes('EXTRACTED_DRYRUN_OK_COUNT=1') &&
-        ciYaml.includes('probe_hf2437_ci_mod04_dryrun_') &&
+        releaseCiSrc.includes('Assert-SamAttStateDirectoryResultContract') &&
+        releaseCiSrc.includes('DRYRUN_PIPELINE_CONTAMINATION') &&
+        releaseCiSrc.includes('DRYRUN_CONTRACT_VIOLATION') &&
+        releaseCiSrc.includes('DRYRUN_REPETITION_VIOLATION') &&
+        releaseCiSrc.includes('$dryIter = 1; $dryIter -le 10; $dryIter++') &&
+        releaseCiSrc.includes('EXTRACTED_DRYRUN_OK_COUNT=1') &&
+        releaseCiSrc.includes('probe_hf2437_ci_mod04_dryrun_') &&
         upgradeCiSrc.includes('HF2437_FRESH_PS51_OK_COUNT=1'),
       'HOTFIX #24.3.7 FINAL must enforce single-object DryRun contract validation, diagnostics, 10x PS 5.1 loop, and extracted toolkit probe in CI'
     );
 
     assert.equal(
-      /\$dryStateRes(?:\[\s*-1\s*\]|\s*\|\s*Select-Object\s+-Last\s+1)/.test(ciYaml) ||
-        /\$stateInitRes(?:\[\s*-1\s*\]|\s*\|\s*Select-Object\s+-Last\s+1)/.test(ciYaml),
+      /\$dryStateRes(?:\[\s*-1\s*\]|\s*\|\s*Select-Object\s+-Last\s+1)/.test(ciAndReleaseSrc) ||
+        /\$stateInitRes(?:\[\s*-1\s*\]|\s*\|\s*Select-Object\s+-Last\s+1)/.test(ciAndReleaseSrc),
       false,
-      'ci.yml Module 04 must never mask multi-object pipeline contamination using [-1] or Select-Object -Last 1'
+      'Module 04 must never mask multi-object pipeline contamination using [-1] or Select-Object -Last 1'
     );
   });
 
@@ -448,19 +453,19 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
     );
 
     assert.ok(
-      ciYaml.includes('[object[]]$dryItems = @()') &&
-        ciYaml.includes('[int]$dryObjectCount = $dryItems.Length') &&
-        ciYaml.includes('[object[]]$resItems = @()') &&
-        ciYaml.includes('$resItems.Length') &&
+      ciAndReleaseSrc.includes('[object[]]$dryItems = @()') &&
+        ciAndReleaseSrc.includes('[int]$dryObjectCount = $dryItems.Length') &&
+        releaseCiSrc.includes('[object[]]$resItems = @()') &&
+        releaseCiSrc.includes('$resItems.Length') &&
         ciYaml.includes('EARLY_HF2438_PS51_OK_COUNT=1') &&
         ciYaml.includes('EarlyGate-FreshPS51'),
-      'ci.yml must normalize Module 04 and Early Gate collections with [object[]] and .Length'
+      'ci.yml and scripts/Build_Verify_Release_CI.ps1 must normalize Module 04 and Early Gate collections with [object[]] and .Length'
     );
 
     assert.equal(
-      ciYaml.includes('$dryItems = if ($null -eq $dryStateRes)'),
+      ciAndReleaseSrc.includes('$dryItems = if ($null -eq $dryStateRes)'),
       false,
-      'ci.yml must never use unsafe inline if-assignment @($dryStateRes) array unrolling'
+      'ci.yml and scripts/Build_Verify_Release_CI.ps1 must never use unsafe inline if-assignment @($dryStateRes) array unrolling'
     );
 
     assert.ok(
@@ -504,16 +509,16 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
       );
     }
 
-    const extractIdx = ciYaml.indexOf('[System.IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $cleanExtractDir)');
-    assert.ok(extractIdx > 0, 'ci.yml must extract release archive before extracted dependency check');
-    const postExtractSection = ciYaml.slice(extractIdx);
+    const extractIdx = releaseCiSrc.indexOf('[System.IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $cleanExtractDir)');
+    assert.ok(extractIdx > 0, 'scripts/Build_Verify_Release_CI.ps1 must extract release archive before extracted dependency check');
+    const postExtractSection = releaseCiSrc.slice(extractIdx);
     assert.ok(
       postExtractSection.includes('Assert-SamAttMandatoryFunctionsLoaded -Context "Module 04 Extracted DryRun"') &&
         postExtractSection.includes('EXTRACTED_NEG_PROBE_EXEC') &&
         postExtractSection.includes('Removed_Extracted_Probe_ForTest') &&
         postExtractSection.includes('MANDATORY_DEPENDENCY_MISSING') &&
         postExtractSection.includes('EXTRACTED_DRYRUN_OK_COUNT'),
-      'ci.yml must verify extracted authoritative toolkit dependency integrity (positive + negative) AFTER packaging'
+      'scripts/Build_Verify_Release_CI.ps1 must verify extracted authoritative toolkit dependency integrity (positive + negative) AFTER packaging'
     );
 
     assert.ok(
@@ -579,12 +584,12 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
 
     // P0-06 Audit across remaining CI steps
     assert.ok(
-      ciYaml.includes('EXTRACTED_NEG_CLEANUP_FAILED') &&
-        ciYaml.includes('Module04:ExtractedNegProbe') &&
-        ciYaml.includes('MODULE0405_UNEXPECTED_LASTEXITCODE') &&
+      releaseCiSrc.includes('EXTRACTED_NEG_CLEANUP_FAILED') &&
+        releaseCiSrc.includes('Module04:ExtractedNegProbe') &&
+        releaseCiSrc.includes('MODULE0405_UNEXPECTED_LASTEXITCODE') &&
         ciYaml.includes('DOTNET_X86_LIST_RUNTIMES_FAILED') &&
         ciYaml.includes('GIT_STATUS_FAILED'),
-      'ci.yml must isolate Module 04 extracted negative probe, check native tool exit codes, and guard Module 04/05 completion boundary'
+      'ci.yml and scripts/Build_Verify_Release_CI.ps1 must isolate Module 04 extracted negative probe, check native tool exit codes, and guard Module 04/05 completion boundary'
     );
 
     // Shared production helper Invoke-SamAttNativeCommand remains unweakened
@@ -712,6 +717,7 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
       'Invoke-SamAttWorkflowAstSelfTests',
       'WORKFLOW_POWERSHELL_AST_VALIDATION_FAILED',
       'InvalidVariableReferenceWithDrive',
+      'ExceededMaxExpressionLength21000',
       'System.Diagnostics.ProcessStartInfo',
       'ST-01:',
       'ST-02:',
@@ -748,19 +754,19 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
       'ci.yml Early Workflow AST step must invoke scripts\\Test_Workflow_PowerShell_Ast.ps1 -RunSelfTests and fail closed on non-zero exit'
     );
 
-    // Confirmed CI #91 blocker fixed & valid scoped references preserved
+    // Confirmed CI #91 blocker fixed & valid scoped references preserved across workflow + extracted script
     assert.equal(
-      ciYaml.includes('#$dryIter:'),
+      ciAndReleaseSrc.includes('#$dryIter:'),
       false,
-      '.github/workflows/ci.yml must not contain invalid unbraced #$dryIter: interpolation'
+      '.github/workflows/ci.yml and scripts/Build_Verify_Release_CI.ps1 must not contain invalid unbraced #$dryIter: interpolation'
     );
     assert.ok(
-      ciYaml.includes('throw "DryRun repetition violation #${dryIter}: State directory created during -DryRun at $hf20UpgradeTestRoot"') &&
-        ciYaml.includes('$env:TEMP') &&
-        ciYaml.includes('$env:GITHUB_SHA') &&
-        ciYaml.includes('$global:LASTEXITCODE = 0') &&
+      releaseCiSrc.includes('throw "DryRun repetition violation #${dryIter}: State directory created during -DryRun at $hf20UpgradeTestRoot"') &&
+        ciAndReleaseSrc.includes('$env:TEMP') &&
+        ciAndReleaseSrc.includes('$env:GITHUB_SHA') &&
+        ciAndReleaseSrc.includes('$global:LASTEXITCODE = 0') &&
         ciYaml.includes('${env:DOTNET_ROOT(x86)}'),
-      '.github/workflows/ci.yml must use braced #${dryIter}: while preserving valid scoped references'
+      'scripts/Build_Verify_Release_CI.ps1 and .github/workflows/ci.yml must use braced #${dryIter}: while preserving valid scoped references'
     );
 
     // Real YAML AST parser audit across ALL .github/workflows/*.yml and *.yaml files
@@ -872,6 +878,26 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
       );
     }
     assert.ok(totalExtractedBlocks >= 12, `Expected >= 12 PowerShell run blocks across workflows, got ${totalExtractedBlocks}`);
+
+    // Also audit extracted scripts/Build_Verify_Release_CI.ps1 for any invalid $var: references
+    const releaseCiViolations: string[] = [];
+    releaseCiSrc.split(/\r?\n/).forEach((ln, li) => {
+      const trimmed = ln.trim();
+      if (trimmed.startsWith('#')) return;
+      const unquotedOrDouble = stripSingleQuotedSegments(ln);
+      const matches = unquotedOrDouble.match(/\$[A-Za-z_][A-Za-z0-9_]*:/g) || [];
+      for (const m of matches) {
+        const scopeName = m.slice(1, -1).toLowerCase();
+        if (!validPsScopes.has(scopeName)) {
+          releaseCiViolations.push(`scripts/Build_Verify_Release_CI.ps1 line=${li + 1}: invalid '${m}' in "${trimmed}"`);
+        }
+      }
+    });
+    assert.deepEqual(
+      releaseCiViolations,
+      [],
+      `scripts/Build_Verify_Release_CI.ps1 must not contain invalid variable-colon references: ${releaseCiViolations.join('; ')}`
+    );
 
     // Negative & Positive YAML Audit Harness Checks
     const badYaml = `
@@ -1183,11 +1209,11 @@ jobs:
       const sha256 = crypto.createHash('sha256').update(buf).digest('hex').toLowerCase();
       authoritativeHashes.set(fileName, { sizeBytes: buf.length, sha256 });
 
-      // Ensure every file is explicitly listed in .github/workflows/ci.yml Module 05 inventory
+      // Ensure every file is explicitly listed in scripts/Build_Verify_Release_CI.ps1 Module 05 inventory
       assert.equal(
-        ciYaml.includes(`"${fileName}"`),
+        releaseCiSrc.includes(`"${fileName}"`),
         true,
-        `.github/workflows/ci.yml Module 05 inventory must explicitly list "${fileName}"`
+        `scripts/Build_Verify_Release_CI.ps1 Module 05 inventory must explicitly list "${fileName}"`
       );
     }
 
@@ -1215,7 +1241,7 @@ jobs:
       }
     }
 
-    // 2. Verify .github/workflows/ci.yml Module 05 fixture completeness, preflight, and 12 regression checks
+    // 2. Verify scripts/Build_Verify_Release_CI.ps1 Module 05 fixture completeness, preflight, and 12 regression checks
     for (const ciMarker of [
       '$authScannerReaderDir = Join-Path $cleanExtractDir "ScannerReader"',
       '$requiredScannerSyncRuntimeFiles',
@@ -1246,9 +1272,9 @@ jobs:
       'MODULE05_PROTECTED_STATE_ACL_MUTATED',
     ]) {
       assert.equal(
-        ciYaml.includes(ciMarker),
+        releaseCiSrc.includes(ciMarker),
         true,
-        `.github/workflows/ci.yml Module 05 must include CI #94 stabilization marker: ${ciMarker}`
+        `scripts/Build_Verify_Release_CI.ps1 Module 05 must include CI #94 stabilization marker: ${ciMarker}`
       );
     }
 
@@ -1321,7 +1347,7 @@ jobs:
     );
   });
 
-  await t.test('20. HOTFIX #24 MODULE 05 EXIT CODE ISOLATION (CI #95): Invoke-Module05ExpectedNegativeAction, 7-Condition Isolation Contract & M05-ST01..M05-ST08 Matrix', async () => {
+  await t.test('20. HOTFIX #24 MODULE 05 EXIT CODE ISOLATION, ARTIFACT PATH ALIGNMENT & WORKFLOW SIZE LIMIT FIX (CI #95-#98)', async () => {
     const ciYaml = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'ci.yml'), 'utf8');
     const releaseIdentityPs1 = fs.readFileSync(path.join(repoRoot, 'scripts', 'ReleaseIdentity.ps1'), 'utf8');
     const rollbackPs1 = fs.readFileSync(path.join(repoRoot, 'Rollback_Sam_Att.ps1'), 'utf8');
@@ -1344,7 +1370,7 @@ jobs:
 
     const bootstrapPs1 = fs.readFileSync(path.join(repoRoot, 'scripts', 'BootstrapRuntime.ps1'), 'utf8');
 
-    // 2. Confirm Invoke-Module05ExpectedNegativeAction, all 7 expected negative scenarios, exact aligned error reasons (CI #96), and M05-ST01..M05-ST08 exist in .github/workflows/ci.yml
+    // 2. Confirm Invoke-Module05ExpectedNegativeAction, all 7 expected negative scenarios, exact aligned error reasons (CI #96), and M05-ST01..M05-ST08 exist in scripts/Build_Verify_Release_CI.ps1
     for (const marker of [
       'function Invoke-Module05ExpectedNegativeAction',
       'MODULE05_NEG_DIRTY_PRE_LASTEXITCODE',
@@ -1381,17 +1407,17 @@ jobs:
       'MODULE0405_UNEXPECTED_LASTEXITCODE: Unexpected non-zero LASTEXITCODE ($LASTEXITCODE) at completion boundary.',
     ]) {
       assert.equal(
-        ciYaml.includes(marker),
+        releaseCiSrc.includes(marker),
         true,
-        `.github/workflows/ci.yml must contain CI #95/#96 Module 05 exit-code & error-reason marker: ${marker}`
+        `scripts/Build_Verify_Release_CI.ps1 must contain CI #95/#96 Module 05 exit-code & error-reason marker: ${marker}`
       );
     }
 
     // Ensure outdated CI #96 mismatched reason for Test 9 is absent
     assert.equal(
-      ciYaml.includes('Missing scanner artifact \'ScannerTimeCli\\.manifest\\.json\''),
+      ciAndReleaseSrc.includes('Missing scanner artifact \'ScannerTimeCli\\.manifest\\.json\''),
       false,
-      '.github/workflows/ci.yml Test 9 must not expect "Missing scanner artifact \'ScannerTimeCli.manifest.json\'" (actual production contract in BootstrapRuntime.ps1:421 is "Missing ScannerTimeCli.manifest.json in \'...\'")'
+      'Test 9 must not expect "Missing scanner artifact \'ScannerTimeCli.manifest.json\'" (actual production contract in BootstrapRuntime.ps1:421 is "Missing ScannerTimeCli.manifest.json in \'...\'")'
     );
 
     // Cross-verify every Module 05 expected error reason regex against actual production throw templates in BootstrapRuntime.ps1 and ReleaseIdentity.ps1
@@ -1649,11 +1675,11 @@ jobs:
     );
     assert.equal(s06.lastExitCode, 1);
 
-    // 4. CI #97 Artifact Path Alignment ($env:RUNNER_TEMP <-> ${{ runner.temp }}) & Post-Cleanup 4-Artifact Integrity Verification
+    // 4. CI #97/#98 Artifact Path Alignment ($env:RUNNER_TEMP <-> ${{ runner.temp }}), Workflow Size Limit Fix & Actual JSON Schema Validation
     assert.equal(
-      ciYaml.includes('$bundleRoot = Join-Path $env:TEMP "sam_att_ci_release_bundle"'),
+      ciAndReleaseSrc.includes('$bundleRoot = Join-Path $env:TEMP "sam_att_ci_release_bundle"'),
       false,
-      '.github/workflows/ci.yml must NOT write release bundle to $env:TEMP (CI #97: $env:TEMP differs from ${{ runner.temp }} on GitHub Actions windows-latest)'
+      'Neither .github/workflows/ci.yml nor scripts/Build_Verify_Release_CI.ps1 may write release bundle to $env:TEMP (CI #97: $env:TEMP differs from ${{ runner.temp }} on GitHub Actions windows-latest)'
     );
     for (const bundleMarker of [
       '$bundleRoot = Join-Path $env:RUNNER_TEMP "sam_att_ci_release_bundle"',
@@ -1667,15 +1693,149 @@ jobs:
       'RELEASE_BUNDLE_CHECKSUM_FILE_MISMATCH',
       'RELEASE_BUNDLE_PROVENANCE_MISMATCH',
       'RELEASE_BUNDLE_MANIFEST_INVALID',
-      'path: ${{ runner.temp }}\\sam_att_ci_release_bundle\\*',
-      'if-no-files-found: error',
     ]) {
       assert.equal(
-        ciYaml.includes(bundleMarker),
+        releaseCiSrc.includes(bundleMarker),
         true,
-        `.github/workflows/ci.yml must include CI #97 release bundle artifact alignment & post-cleanup verification marker: ${bundleMarker}`
+        `scripts/Build_Verify_Release_CI.ps1 must include CI #97/#98 release bundle artifact alignment & post-cleanup verification marker: ${bundleMarker}`
       );
     }
+
+    // Verify .github/workflows/ci.yml invokes external scripts/Build_Verify_Release_CI.ps1 and passes GitHub context via env:
+    for (const wfMarker of [
+      'SAM_ATT_GHA_RUNNER_TEMP: ${{ runner.temp }}',
+      'SAM_ATT_GHA_COMMIT_SHA: ${{ github.sha }}',
+      '& .\\scripts\\Build_Verify_Release_CI.ps1 -WorkspaceRoot $PWD.Path -RunnerTempDir $env:SAM_ATT_GHA_RUNNER_TEMP -CommitSha $env:SAM_ATT_GHA_COMMIT_SHA',
+      'path: ${{ runner.temp }}\\sam_att_ci_release_bundle\\*',
+      'if-no-files-found: error',
+      'retention-days: 30',
+    ]) {
+      assert.equal(
+        ciYaml.includes(wfMarker),
+        true,
+        `.github/workflows/ci.yml must include CI #98 external script invocation & upload-artifact contract: ${wfMarker}`
+      );
+    }
+
+    // Verify scripts/Build_Verify_Release_CI.ps1 has zero UTF-8 BOM, 100% 7-bit ASCII, top-level param(...) before executable statements, and zero unresolved ${{ ... }} syntax
+    const releaseCiBuf = fs.readFileSync(releaseCiPath);
+    assert.equal(
+      releaseCiBuf.length >= 3 && releaseCiBuf[0] === 0xef && releaseCiBuf[1] === 0xbb && releaseCiBuf[2] === 0xbf,
+      false,
+      'scripts/Build_Verify_Release_CI.ps1 must not contain a UTF-8 BOM'
+    );
+    assert.equal(
+      /[^\x00-\x7F]/.test(releaseCiSrc),
+      false,
+      'scripts/Build_Verify_Release_CI.ps1 must be 100% 7-bit ASCII'
+    );
+    assert.equal(
+      releaseCiSrc.includes('${{'),
+      false,
+      'scripts/Build_Verify_Release_CI.ps1 must not contain unresolved GitHub Actions ${{ ... }} expression syntax'
+    );
+    const releaseCiStripped = releaseCiSrc
+      .replace(/\r\n/g, '\n')
+      .replace(/<#[\s\S]*?#>/g, '')
+      .replace(/^\s*#.*$/gm, '')
+      .trimStart();
+    const beforeReleaseCiParam = (releaseCiStripped.split(/^\s*param\s*\(/m)[0] || '')
+      .replace(/\[CmdletBinding\([^)]*\)\]/gi, '')
+      .trim();
+    assert.equal(
+      beforeReleaseCiParam,
+      '',
+      'scripts/Build_Verify_Release_CI.ps1 must declare script-level param(...) strictly before executable statements'
+    );
+
+    // Verify post-cleanup JSON schema checks in scripts/Build_Verify_Release_CI.ps1 match actual generated schemas (no invented $finalManObj.files field)
+    assert.equal(
+      releaseCiSrc.includes('$finalManObj.files'),
+      false,
+      'scripts/Build_Verify_Release_CI.ps1 must NOT check non-existent $finalManObj.files on ScannerTimeCli.manifest.json'
+    );
+    assert.ok(
+      releaseCiSrc.includes('$finalManObj.runtimeArtifacts') &&
+        releaseCiSrc.includes('$finalManObj.nativeSdkDependencies') &&
+        releaseCiSrc.includes('$finalManObj.buildProvenance.sourceCommitSha') &&
+        releaseCiSrc.includes('$finalProvObj.releasePackageFileName') &&
+        releaseCiSrc.includes('$finalProvObj.releasePackageSha256') &&
+        releaseCiSrc.includes('$finalProvObj.sourceCommitSha') &&
+        releaseCiSrc.includes('$finalProvObj.artifactFiles') &&
+        releaseCiSrc.includes('$finalProvObj.nativeSdkFiles'),
+      'scripts/Build_Verify_Release_CI.ps1 must validate ScannerTimeCli.manifest.json and build-provenance.json against their actual generated JSON schemas'
+    );
+
+    // 5. GitHub Actions-Aware Workflow Expression Length Validator (CI #98: max expression length 21,000 characters)
+    function validateGitHubActionsWorkflowExpressionLimits(yamlText: string, wfName: string): {
+      maxExpressionScalarLength: number;
+      expressionScalars: Array<{ length: number; preview: string }>;
+      violations: string[];
+    } {
+      const doc = YAML.parseDocument(yamlText);
+      assert.equal(doc.errors.length, 0, `${wfName} must parse cleanly as YAML`);
+      const expressionScalars: Array<{ length: number; preview: string }> = [];
+      const violations: string[] = [];
+      let maxExpressionScalarLength = 0;
+
+      YAML.visit(doc, {
+        Scalar(_key, node) {
+          if (typeof node.value !== 'string') return;
+          const strVal = node.value;
+          if (!strVal.includes('${{')) return;
+          const len = strVal.length;
+          if (len > maxExpressionScalarLength) {
+            maxExpressionScalarLength = len;
+          }
+          expressionScalars.push({
+            length: len,
+            preview: strVal.slice(0, 80).replace(/\r?\n/g, ' '),
+          });
+          if (len >= 21000) {
+            violations.push(
+              `${wfName}: YAML scalar containing '\${{ ... }}' has length ${len} >= GitHub Actions 21000 limit (preview: "${strVal.slice(0, 60).replace(/\r?\n/g, ' ')}...")`
+            );
+          }
+        },
+      });
+      return { maxExpressionScalarLength, expressionScalars, violations };
+    }
+
+    const wfExprAudit = validateGitHubActionsWorkflowExpressionLimits(ciYaml, '.github/workflows/ci.yml');
+    assert.deepEqual(
+      wfExprAudit.violations,
+      [],
+      `GitHub Actions workflow expression length validator failed on .github/workflows/ci.yml: ${wfExprAudit.violations.join('; ')}`
+    );
+    assert.ok(
+      wfExprAudit.maxExpressionScalarLength > 0 && wfExprAudit.maxExpressionScalarLength < 1000,
+      `Expected every YAML scalar containing \${{ ... }} in .github/workflows/ci.yml to be < 1,000 chars (well below 21,000 limit), got max=${wfExprAudit.maxExpressionScalarLength}`
+    );
+
+    // Negative test: verify validator rejects a synthetic CI #98 workflow scalar > 21,000 chars containing ${{ runner.temp }}
+    const syntheticCi98OversizedYaml = [
+      'name: Oversized Expression Test',
+      'on: [push]',
+      'jobs:',
+      '  build-and-test:',
+      '    runs-on: windows-latest',
+      '    steps:',
+      '      - name: Oversized Run Block With Expression',
+      '        shell: powershell',
+      '        run: |',
+      "          $ghaRunnerTemp = '${{ runner.temp }}'",
+      `          # ${'A'.repeat(21500)}`,
+    ].join('\n');
+    const negExprAudit = validateGitHubActionsWorkflowExpressionLimits(
+      syntheticCi98OversizedYaml,
+      'synthetic_ci98.yml'
+    );
+    assert.equal(
+      negExprAudit.violations.length,
+      1,
+      'GitHub Actions workflow validator must reject any YAML scalar >= 21,000 characters that contains ${{ ... }}'
+    );
+    assert.ok(negExprAudit.maxExpressionScalarLength >= 21000);
   });
 });
 

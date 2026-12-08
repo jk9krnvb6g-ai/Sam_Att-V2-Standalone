@@ -781,7 +781,24 @@ function Invoke-SamAttWorkflowPowerShellAstValidation {
             $extracted = Get-SamAttWorkflowPowerShellRunBlocks -WorkflowPath $wfFile.FullName -DisplayPath $relWfPath
             foreach ($blk in @($extracted.Blocks)) {
                 $checkedBlocks++
-                $sanitizedScript = Convert-SamAttGitHubActionsExpressionsForAst -ScriptText ([string]$blk.ScriptText)
+                $rawBlockText = [string]$blk.ScriptText
+                if ($rawBlockText.Contains('${{') -and $rawBlockText.Length -ge 21000) {
+                    [void]$parseFailures.Add([PSCustomObject]@{
+                        WorkflowFile = [string]$blk.WorkflowFile
+                        JobId        = [string]$blk.JobId
+                        JobName      = [string]$blk.JobName
+                        StepIndex    = [int]$blk.StepIndex
+                        StepName     = [string]$blk.StepName
+                        ErrorId      = "ExceededMaxExpressionLength21000"
+                        Line         = 1
+                        Column       = 1
+                        WorkflowLine = [int]$blk.StartLine
+                        Message      = ("Exceeded max expression length 21000 (actual length={0} in step '{1}')." -f $rawBlockText.Length, $blk.StepName)
+                        ExtentText   = "run: |"
+                    })
+                    continue
+                }
+                $sanitizedScript = Convert-SamAttGitHubActionsExpressionsForAst -ScriptText $rawBlockText
                 $tempScriptPath = Join-Path $tempDir ("wf_ast_{0:D3}.ps1" -f $checkedBlocks)
                 [System.IO.File]::WriteAllText($tempScriptPath, $sanitizedScript, [System.Text.UTF8Encoding]::new($false))
 
@@ -810,6 +827,61 @@ function Invoke-SamAttWorkflowPowerShellAstValidation {
                         })
                     }
                 }
+            }
+        }
+
+        # Validate extracted CI release packaging / Module 04 / Module 05 script when present in repository
+        $extReleaseCiPath = Join-Path $resolvedRoot "scripts\Build_Verify_Release_CI.ps1"
+        if (Test-Path -LiteralPath $extReleaseCiPath -PathType Leaf) {
+            $extSource = [System.IO.File]::ReadAllText($extReleaseCiPath, [System.Text.UTF8Encoding]::new($false))
+            if ($extSource.Contains('${{')) {
+                [void]$parseFailures.Add([PSCustomObject]@{
+                    WorkflowFile = "scripts/Build_Verify_Release_CI.ps1"
+                    JobId        = "build-and-test"
+                    JobName      = "build-and-test (Extracted Release CI Script)"
+                    StepIndex    = 1
+                    StepName     = "Build_Verify_Release_CI.ps1"
+                    ErrorId      = "UnresolvedGitHubActionsExpression"
+                    Line         = 1
+                    Column       = 1
+                    WorkflowLine = 1
+                    Message      = "External PowerShell script scripts/Build_Verify_Release_CI.ps1 must not contain unresolved GitHub Actions `${{ ... }} expression syntax."
+                    ExtentText   = '${{'
+                })
+            }
+            $extTokens = $null
+            $extErrors = $null
+            $extAst = [System.Management.Automation.Language.Parser]::ParseFile($extReleaseCiPath, [ref]$extTokens, [ref]$extErrors)
+            if ($null -ne $extErrors -and $extErrors.Count -gt 0) {
+                foreach ($err in $extErrors) {
+                    [void]$parseFailures.Add([PSCustomObject]@{
+                        WorkflowFile = "scripts/Build_Verify_Release_CI.ps1"
+                        JobId        = "build-and-test"
+                        JobName      = "build-and-test (Extracted Release CI Script)"
+                        StepIndex    = 1
+                        StepName     = "Build_Verify_Release_CI.ps1"
+                        ErrorId      = [string]$err.ErrorId
+                        Line         = [int]$err.Extent.StartLineNumber
+                        Column       = [int]$err.Extent.StartColumnNumber
+                        WorkflowLine = [int]$err.Extent.StartLineNumber
+                        Message      = [string]$err.Message
+                        ExtentText   = [string]$err.Extent.Text
+                    })
+                }
+            } elseif ($null -eq $extAst -or $null -eq $extAst.ParamBlock) {
+                [void]$parseFailures.Add([PSCustomObject]@{
+                    WorkflowFile = "scripts/Build_Verify_Release_CI.ps1"
+                    JobId        = "build-and-test"
+                    JobName      = "build-and-test (Extracted Release CI Script)"
+                    StepIndex    = 1
+                    StepName     = "Build_Verify_Release_CI.ps1"
+                    ErrorId      = "MissingParamBlock"
+                    Line         = 1
+                    Column       = 1
+                    WorkflowLine = 1
+                    Message      = "scripts/Build_Verify_Release_CI.ps1 must declare a top-level param(...) block."
+                    ExtentText   = "param"
+                })
             }
         }
         $validationBodyOk = $true

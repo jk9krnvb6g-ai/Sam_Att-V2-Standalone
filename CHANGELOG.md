@@ -2,6 +2,21 @@
 
 ---
 
+## [v2.1.35 — HOTFIX #24 FINAL CONSOLIDATION — WORKFLOW SIZE LIMIT FIX (SAM-DEV V1.3 FINAL EDITION)] — 2026-12-08
+
+แก้ไขปัญหา GitHub Actions ปฏิเสธไฟล์ `.github/workflows/ci.yml` ก่อนสร้าง Runner Job ใน **CI #98** (`583131aff5373102189550b9ed08adcc623a649e`: `Invalid workflow file (Line: 1826, Col: 14): Exceeded max expression length 21000`) โดยแยกบล็อก PowerShell ของ Release Packaging, Module 04 และ Module 05 ออกเป็นสคริปต์ภายนอก `scripts/Build_Verify_Release_CI.ps1` พร้อมตรวจความสอดคล้องของ JSON Schema จริง:
+
+1. **Confirmed CI #98 Root Cause & External Script Extraction (`.github/workflows/ci.yml:1825`, `scripts/Build_Verify_Release_CI.ps1`):**
+   - เมื่อมีนิพจน์ `${{ ... }}` (เช่น `'${{ runner.temp }}'`) ปรากฏอยู่ในบล็อก `run: |` ของ GitHub Actions ตัวแปล Workflow ของ GitHub จะแปลงสตริงทั้งบล็อกเป็นนิพจน์เดียวซึ่งมีขีดจำกัดความยาวสูงสุดไม่เกิน `21,000` ตัวอักษร แต่บล็อก Release Packaging + Module 04 + Module 05 เดิมมีความยาวประมาณ `84,000` ตัวอักษร
+   - แยกบล็อกดังกล่าวออกเป็น **`scripts/Build_Verify_Release_CI.ps1`** โดยคงลำดับการทำงาน ตัวแปร การตรวจสอบ Fixture การทำ Cleanup การจัดการข้อผิดพลาด การแยก `LASTEXITCODE` (`Invoke-Module05ExpectedNegativeAction` และ `M05-ST01..M05-ST08`) และ `$bundleRoot = Join-Path $env:RUNNER_TEMP "sam_att_ci_release_bundle"` ไว้ครบถ้วน 100%
+   - แทนที่บล็อกใน `.github/workflows/ci.yml` ด้วยการเรียก `& .\scripts\Build_Verify_Release_CI.ps1 -WorkspaceRoot $PWD.Path -RunnerTempDir $env:SAM_ATT_GHA_RUNNER_TEMP -CommitSha $env:SAM_ATT_GHA_COMMIT_SHA` โดยส่งค่า `${{ runner.temp }}` และ `${{ github.sha }}` ผ่าน `env:` ของขั้นตอน ทำให้ไม่มีนิพจน์ `${{ ... }}` ตกค้างใน `scripts/Build_Verify_Release_CI.ps1` และนิพจน์ทุกจุดใน `.github/workflows/ci.yml` มีความยาวสูงสุดเพียง 35 ตัวอักษร (ต่ำกว่าขีดจำกัด 21,000 ตัวอักษร)
+2. **Actual JSON Schema Alignment & Workflow Expression Length Validator (`scripts/Build_Verify_Release_CI.ps1`, `scripts/Test_Workflow_PowerShell_Ast.ps1`, `tests/ci/repository-ci-compliance.test.ts`):**
+   - ปรับการตรวจสอบ `ScannerTimeCli.manifest.json` และ `build-provenance.json` หลัง Cleanup ใน `scripts/Build_Verify_Release_CI.ps1` ให้ตรงกับ Schema ที่สร้างจริงโดย `scripts/Generate_ScannerTimeCli_Manifest.ps1` (`runtimeArtifacts`, `nativeSdkDependencies`, `buildProvenance.sourceCommitSha`, `releasePackageFileName`, `releasePackageSha256`, `sourceCommitSha`, `artifactFiles`, `nativeSdkFiles`) โดยไม่สร้างฟิลด์สมมติ (`$finalManObj.files`)
+   - เพิ่มการตรวจสอบขีดจำกัดความยาวนิพจน์ GitHub Actions (`21,000` ตัวอักษร) และการตรวจ AST ของ `scripts/Build_Verify_Release_CI.ps1` ใน `scripts/Test_Workflow_PowerShell_Ast.ps1`, `scripts/BootstrapRuntime.ps1` และ `tests/ci/repository-ci-compliance.test.ts` (`Subtest 20`)
+   - **ผลทดสอบใน Workspace (Linux Node.js `v22.23.5`):** `npm test` **257/257**, `scanner-time-management-hf24.test.ts` **22/22** (`Group A..U`), `npm run test:ci` **21/21** (`Subtests 1..20`), `NO_STATE_DIR`; ส่วนการรันและอัปโหลด `sam-att-v2-win-x86-release-bundle` จริงบน Windows PowerShell 5.1 (`windows-latest`), `ActualHistoricalRollbackStatus = "NOT_VERIFIED"` และ 3/3 GitHub Actions CI Runs ยังระบุสถานะ **`NOT_RUN` / `NOT_VERIFIED`**
+
+---
+
 ## [v2.1.34 — HOTFIX #24 FINAL CONSOLIDATION — ARTIFACT PATH ALIGNMENT (SAM-DEV V1.3 FINAL EDITION)] — 2026-12-08
 
 ปรับตำแหน่งโฟลเดอร์ส่งออกชุดไฟล์ Release Bundle ใน `.github/workflows/ci.yml` ให้ตรงกับ `${{ runner.temp }}` ของ `actions/upload-artifact@v4` หลังจาก **CI #97** (`6f402a4c83c23f54d4b6584db035dca6c3218ba0`) ยืนยันว่าชุดทดสอบแอปพลิเคชันทั้งหมด, Windows Upgrade Harness, Module 04, Module 05, การแยก Exit Code และการตรวจ Completion Boundary ผ่านครบ 100% (`exit 0`) และติดเฉพาะขั้นตอนอัปโหลด Artifact เนื่องจากไม่พบไฟล์ใน `${{ runner.temp }}\sam_att_ci_release_bundle\*`:

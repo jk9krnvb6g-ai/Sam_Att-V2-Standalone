@@ -2342,6 +2342,7 @@ function Test-SamAttPowerShellParameterContracts {
         "scripts\Stage_Build_Sam_Att.ps1",
         "scripts\UpdateWorker.ps1",
         "scripts\Test_Windows_Upgrade_CI.ps1",
+        "scripts\Build_Verify_Release_CI.ps1",
         "Install_Sam_Att.ps1",
         "Deploy_Sam_Att.ps1",
         "Update_Sam_Att.ps1",
