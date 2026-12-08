@@ -17,6 +17,19 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Early Workflow PowerShell AST Validation Gate (HOTFIX #24 CI Syntax Patch)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $astGateScript = Join-Path $PWD "scripts\Test_Workflow_PowerShell_Ast.ps1"
+          if (-not (Test-Path -LiteralPath $astGateScript -PathType Leaf)) {
+            throw "WORKFLOW_AST_GATE_SCRIPT_MISSING: $astGateScript not found."
+          }
+          & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $astGateScript -RepoRoot $PWD.Path -RunSelfTests
+          if ($LASTEXITCODE -ne 0) {
+            throw "WORKFLOW_POWERSHELL_AST_GATE_FAILED: scripts\Test_Workflow_PowerShell_Ast.ps1 exited with code $LASTEXITCODE"
+          }
+
       - name: Early Gate — Windows PowerShell 5.1 Normalization, DryRun Contract, Dependency Fail-Closed & Negative Exit Isolation (HF24.3.10)
         shell: powershell
         run: |
@@ -1917,7 +1930,7 @@ jobs:
             $iterDryRes = Initialize-SamAttScannerStateDirectory -SamAttRoot $hf20UpgradeTestRoot -ServiceName "SamAttV2Standalone" -ServiceAccount "NT AUTHORITY\NetworkService" -DryRun
             [void](Assert-SamAttStateDirectoryResultContract -Result $iterDryRes -ExpectedDryRun $true -Context "Module 04 DryRun Loop #$dryIter" -BootstrapPath $repoBootstrapPath -FailureCode "DRYRUN_REPETITION_VIOLATION")
             if (Test-Path -LiteralPath (Join-Path $hf20UpgradeTestRoot "State")) {
-              throw "DryRun repetition violation #$dryIter: State directory created during -DryRun"
+              throw "DryRun repetition violation #${dryIter}: State directory created during -DryRun at $hf20UpgradeTestRoot"
             }
           }
 

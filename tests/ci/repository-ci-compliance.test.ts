@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 import fs from 'fs';
 import path from 'path';
 import test from 'node:test';
+import YAML from 'yaml';
 
 test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFIX #12-#20)', async (t) => {
   const repoRoot = process.cwd();
@@ -670,6 +671,245 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
         `HOTFIX_24_CONSOLIDATION_REPORT.md must include '${requiredText}'`
       );
     }
+  });
+
+  await t.test('17. HOTFIX #24 FINAL CONSOLIDATION CI SYNTAX PATCH: Real YAML PowerShell Syntax Audit & Early Workflow AST Validation Gate', () => {
+    const workflowsDir = path.resolve(repoRoot, '.github', 'workflows');
+    const astGatePath = path.resolve(repoRoot, 'scripts', 'Test_Workflow_PowerShell_Ast.ps1');
+    assert.equal(fs.existsSync(astGatePath), true, 'Missing scripts/Test_Workflow_PowerShell_Ast.ps1');
+
+    const astGateBuf = fs.readFileSync(astGatePath);
+    assert.equal(
+      astGateBuf.length >= 3 && astGateBuf[0] === 0xef && astGateBuf[1] === 0xbb && astGateBuf[2] === 0xbf,
+      false,
+      'scripts/Test_Workflow_PowerShell_Ast.ps1 must not contain a UTF-8 BOM'
+    );
+    const astGateSrc = astGateBuf.toString('utf8');
+    assert.equal(/[^\x00-\x7F]/.test(astGateSrc), false, 'scripts/Test_Workflow_PowerShell_Ast.ps1 must be 100% 7-bit ASCII');
+
+    // Enforce script-level param(...) before executable statements on Test_Workflow_PowerShell_Ast.ps1
+    const gateStripped = astGateSrc
+      .replace(/\r\n/g, '\n')
+      .replace(/<#[\s\S]*?#>/g, '')
+      .replace(/^\s*#.*$/gm, '')
+      .trimStart();
+    const beforeGateParam = (gateStripped.split(/^\s*param\s*\(/m)[0] || '')
+      .replace(/\[CmdletBinding\([^)]*\)\]/gi, '')
+      .trim();
+    assert.equal(
+      beforeGateParam,
+      '',
+      'scripts/Test_Workflow_PowerShell_Ast.ps1 must declare script-level param(...) strictly before executable statements'
+    );
+
+    // Check required gate implementation markers & all 6 AST self-tests
+    for (const marker of [
+      '[System.Management.Automation.Language.Parser]::ParseInput',
+      'Convert-SamAttGitHubActionsExpressionsForAst',
+      'Get-SamAttWorkflowPowerShellRunBlocks',
+      'Invoke-SamAttWorkflowPowerShellAstValidation',
+      'Invoke-SamAttWorkflowAstSelfTests',
+      'WORKFLOW_POWERSHELL_AST_VALIDATION_FAILED',
+      'InvalidVariableReferenceWithDrive',
+      'System.Diagnostics.ProcessStartInfo',
+      'ST-01:',
+      'ST-02:',
+      'ST-03:',
+      'ST-04:',
+      'ST-05:',
+      'ST-06:',
+    ]) {
+      assert.equal(
+        astGateSrc.includes(marker),
+        true,
+        `scripts/Test_Workflow_PowerShell_Ast.ps1 must include ${marker}`
+      );
+    }
+
+    // Verify Early Workflow AST Gate executes strictly AFTER Checkout repository and BEFORE Early Gate, Node setup, npm ci & builds
+    const checkoutIdx = ciYaml.indexOf('uses: actions/checkout@v4');
+    const astGateStepIdx = ciYaml.indexOf('Early Workflow PowerShell AST Validation Gate (HOTFIX #24 CI Syntax Patch)');
+    const earlyGateIdx = ciYaml.indexOf('Early Gate — Windows PowerShell 5.1');
+    const setupNodeIdx = ciYaml.indexOf('Set up Production Node.js');
+    const npmCiIdx = ciYaml.indexOf('run: npm ci');
+    assert.ok(
+      checkoutIdx > 0 &&
+        astGateStepIdx > checkoutIdx &&
+        earlyGateIdx > astGateStepIdx &&
+        setupNodeIdx > earlyGateIdx &&
+        npmCiIdx > setupNodeIdx,
+      'ci.yml must run Early Workflow PowerShell AST Validation Gate immediately after Checkout and strictly BEFORE Early Gate, Node setup, and npm ci'
+    );
+    assert.ok(
+      ciYaml.includes('scripts\\Test_Workflow_PowerShell_Ast.ps1') &&
+        ciYaml.includes('-RunSelfTests') &&
+        ciYaml.includes('WORKFLOW_POWERSHELL_AST_GATE_FAILED'),
+      'ci.yml Early Workflow AST step must invoke scripts\\Test_Workflow_PowerShell_Ast.ps1 -RunSelfTests and fail closed on non-zero exit'
+    );
+
+    // Confirmed CI #91 blocker fixed & valid scoped references preserved
+    assert.equal(
+      ciYaml.includes('#$dryIter:'),
+      false,
+      '.github/workflows/ci.yml must not contain invalid unbraced #$dryIter: interpolation'
+    );
+    assert.ok(
+      ciYaml.includes('throw "DryRun repetition violation #${dryIter}: State directory created during -DryRun at $hf20UpgradeTestRoot"') &&
+        ciYaml.includes('$env:TEMP') &&
+        ciYaml.includes('$env:GITHUB_SHA') &&
+        ciYaml.includes('$global:LASTEXITCODE = 0') &&
+        ciYaml.includes('${env:DOTNET_ROOT(x86)}'),
+      '.github/workflows/ci.yml must use braced #${dryIter}: while preserving valid scoped references'
+    );
+
+    // Real YAML AST parser audit across ALL .github/workflows/*.yml and *.yaml files
+    const validPsScopes = new Set([
+      'env',
+      'global',
+      'script',
+      'local',
+      'private',
+      'using',
+      'variable',
+      'function',
+      'alias',
+      'filesystem',
+      'registry',
+      'cert',
+      'wsman',
+      'error',
+      'this',
+    ]);
+
+    function stripSingleQuotedSegments(line: string): string {
+      let out = '';
+      let inSingle = false;
+      for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (ch === "'") {
+          if (inSingle && line[i + 1] === "'") {
+            i++;
+            continue;
+          }
+          inSingle = !inSingle;
+          continue;
+        }
+        if (!inSingle) out += ch;
+      }
+      return out;
+    }
+
+    function auditWorkflowYamlPowerShellSyntax(yamlContent: string, fileName: string) {
+      const doc = YAML.parseDocument(yamlContent);
+      assert.equal(
+        doc.errors.length,
+        0,
+        `${fileName} must parse cleanly as YAML (errors: ${doc.errors.map((e) => e.message).join('; ')})`
+      );
+      const parsed = doc.toJS() as {
+        defaults?: { run?: { shell?: string } };
+        jobs?: Record<
+          string,
+          {
+            name?: string;
+            'runs-on'?: string;
+            defaults?: { run?: { shell?: string } };
+            steps?: Array<{ name?: string; shell?: string; run?: unknown }>;
+          }
+        >;
+      };
+      const wfDefaultShell = parsed?.defaults?.run?.shell || '';
+      const extractedBlocks: Array<{ jobId: string; stepName: string; shell: string; script: string }> = [];
+      const violations: string[] = [];
+
+      for (const [jobId, job] of Object.entries(parsed?.jobs || {})) {
+        const jobDefShell = job?.defaults?.run?.shell || wfDefaultShell;
+        const runsOn = String(job?.['runs-on'] || '');
+        for (const [idx, step] of (job?.steps || []).entries()) {
+          if (typeof step?.run !== 'string') continue;
+          const effShell = String(step.shell || jobDefShell || '').trim().toLowerCase();
+          const isPs =
+            effShell === 'powershell' ||
+            effShell === 'pwsh' ||
+            (!effShell && runsOn.toLowerCase().includes('windows'));
+          if (!isPs) continue;
+          const stepName = step.name || `Step #${idx + 1}`;
+          extractedBlocks.push({ jobId, stepName, shell: effShell || '(windows-default)', script: step.run });
+          const sanitized = step.run.replace(/\$\{\{[\s\S]*?\}\}/g, "'gh_expr_stub'");
+          const runLines = sanitized.split(/\r?\n/);
+          runLines.forEach((ln, li) => {
+            const trimmed = ln.trim();
+            if (trimmed.startsWith('#')) return;
+            const unquotedOrDouble = stripSingleQuotedSegments(ln);
+            const matches = unquotedOrDouble.match(/\$[A-Za-z_][A-Za-z0-9_]*:/g) || [];
+            for (const m of matches) {
+              const scopeName = m.slice(1, -1).toLowerCase();
+              if (!validPsScopes.has(scopeName)) {
+                violations.push(`${fileName} [${jobId} / ${stepName}] runLine=${li + 1}: invalid '${m}' in "${trimmed}"`);
+              }
+            }
+          });
+        }
+      }
+      return { extractedBlocks, violations };
+    }
+
+    const wfEntries = fs
+      .readdirSync(workflowsDir, { withFileTypes: true })
+      .filter((e) => e.isFile() && /\.(yml|yaml)$/i.test(e.name));
+    assert.ok(wfEntries.length >= 1, 'At least one workflow YAML file must exist under .github/workflows');
+
+    let totalExtractedBlocks = 0;
+    for (const wfEntry of wfEntries) {
+      const wfText = fs.readFileSync(path.join(workflowsDir, wfEntry.name), 'utf8');
+      const auditRes = auditWorkflowYamlPowerShellSyntax(wfText, wfEntry.name);
+      totalExtractedBlocks += auditRes.extractedBlocks.length;
+      assert.deepEqual(
+        auditRes.violations,
+        [],
+        `Real YAML PowerShell syntax audit found invalid variable-colon references in ${wfEntry.name}: ${auditRes.violations.join('; ')}`
+      );
+    }
+    assert.ok(totalExtractedBlocks >= 12, `Expected >= 12 PowerShell run blocks across workflows, got ${totalExtractedBlocks}`);
+
+    // Negative & Positive YAML Audit Harness Checks
+    const badYaml = `
+name: Malformed Test
+on: [push]
+jobs:
+  test-job:
+    runs-on: windows-latest
+    steps:
+      - name: Bad Interpolation
+        shell: powershell
+        run: |
+          throw "DryRun repetition violation #$dryIter: State directory created"
+`;
+    const badAudit = auditWorkflowYamlPowerShellSyntax(badYaml, 'bad.yml');
+    assert.equal(badAudit.violations.length, 1, 'Invalid unbraced $dryIter: in workflow YAML must be flagged');
+    assert.ok(badAudit.violations[0].includes('$dryIter:'));
+
+    const goodYaml = `
+name: Multiline GH Expression Test
+on: [push]
+jobs:
+  ok-job:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - name: Valid Interpolations And GH Expressions
+        run: |-
+          $sha = '\${{ github.sha }}'
+          $tmp = "\${{ runner.temp }}\\dir"
+          if (\${{ inputs.flag }}) {
+            Write-Host "Iter #\${dryIter}: Env=$env:TEMP Global=$global:LASTEXITCODE Script=$script:ok"
+          }
+`;
+    const goodAudit = auditWorkflowYamlPowerShellSyntax(goodYaml, 'good.yaml');
+    assert.equal(goodAudit.extractedBlocks.length, 1);
+    assert.deepEqual(goodAudit.violations, [], 'Valid ${dryIter}:, $env:, $global:, $script:, and ${{ ... }} must pass YAML audit');
   });
 });
 

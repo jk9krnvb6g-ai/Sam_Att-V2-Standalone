@@ -4,21 +4,17 @@
 - **Project:** Sam_Att V2 Standalone (Samchuk Hospital)
 - **Repository:** `jk9krnvb6g-ai/Sam_Att-V2-Standalone`
 - **Standard:** `SAM-DEV V1.3 FINAL EDITION`
-- **Baseline Commit:** `ab3f69437ca98b5be4bc875c5409adec00eac439`
-- **Reference GitHub Actions CI:** Run `#90`
+- **Baseline Commit:** `ab3f69437ca98b5be4bc875c5409adec00eac439` (CI #90) / `e3e35734185838830245709bc14dd9aff0270ee3` (CI #91 — CI Syntax Patch)
+- **Reference GitHub Actions CI:** Run `#90` & Run `#91`
 - **Execution Workspace:** Linux Dev Container (`NO_POWERSHELL_ON_LINUX`)
 
 ---
 
 ## 1. Executive Summary
 
-Run `#90` proved that **Early Gate HF24.3.10**, **Windows Upgrade Test 7/7**, **SID-based ACL verification**, **DryRun Contract `7i-01..7i-20`**, **Validator Matrix `7j-01..7j-20`**, **Negative Exit Isolation `7k-01..7k-12`**, **Windows ESM Test 8/8**, **Production Environment Isolation Test 9/9**, and **Case-Safe Env Restoration** all passed, before failing at the very end of `scripts/Test_Windows_Upgrade_CI.ps1` with:
+Run `#90` proved that **Early Gate HF24.3.10**, **Windows Upgrade Test 7/7**, **SID-based ACL verification**, **DryRun Contract `7i-01..7i-20`**, **Validator Matrix `7j-01..7j-20`**, **Negative Exit Isolation `7k-01..7k-12`**, **Windows ESM Test 8/8**, **Production Environment Isolation Test 9/9**, and **Case-Safe Env Restoration** all passed, before failing at the very end of `scripts/Test_Windows_Upgrade_CI.ps1` with `WIN_CI_UNEXPECTED_LASTEXITCODE`. After resolving Run `#90`, **Run `#91`** (`e3e35734185838830245709bc14dd9aff0270ee3`) confirmed PASS across **Windows PowerShell 5.1 Early Gate**, **Node.js `v26.13.1` runtime verification**, **`.NET 10 x86` runtime**, **`ScannerTimeCli` x86 build & smoke test**, **typecheck/lint/build**, **application regression tests**, **backup/rollback/lifecycle integrity**, **Windows Upgrade Harness `9/9`**, **Consolidation Gate `7l-01..7l-08`**, and **harness exit `0`**, then failed during the subsequent workflow step `Package Authoritative CI Release Bundle` due to a PowerShell 5.1 parser error (`InvalidVariableReferenceWithDrive`) on unbraced `#$dryIter:` at `.github/workflows/ci.yml` line `1920` (generated script line `108`).
 
-```text
-WIN_CI_UNEXPECTED_LASTEXITCODE: Unexpected non-zero LASTEXITCODE (1) remained at harness completion.
-```
-
-Instead of weakening the harness completion guard (`if ($LASTEXITCODE -ne 0)`), this consolidation release fixes the **exact root cause** (`Test 9d` leaking `$global:LASTEXITCODE = 1` across `try/catch` into the harness completion gate), eliminates all remaining unisolated negative-test exit-code boundaries (`Test 2/7`, `Test 5a`, `Test 5b`, `Test 7d`, `Test 7e`, `7g-1..7g-3`, `Test 9d`, `UpdateWorker.ps1` `Test-RequestHashValid`, and `.github/workflows/ci.yml` Readiness checks), makes `finally` cleanup & environment restoration failures visible without masking primary errors, adds Consolidation Regression Gate `7l` (`7l-01..7l-08`), and preserves every prior HOTFIX `#24` through `#24.3.10` security invariant.
+This consolidation + **CI Syntax Patch** preserves all CI `#91` passing components, fixes the confirmed `InvalidVariableReferenceWithDrive` syntax error (`#${dryIter}:`), performs a real YAML AST parser audit (`yaml`) across `.github/workflows/*.yml`, and adds a mandatory **Early Workflow PowerShell AST Validation Gate** (`scripts/Test_Workflow_PowerShell_Ast.ps1`) immediately after `actions/checkout@v4` (strictly before `Early Gate`, Node setup, `npm ci`, and heavy builds) to validate every extracted workflow PowerShell `run` block via `[System.Management.Automation.Language.Parser]::ParseInput(...)` on Windows PowerShell 5.1 before wasting runner time.
 
 ---
 
@@ -28,8 +24,9 @@ Instead of weakening the harness completion guard (`if ($LASTEXITCODE -ne 0)`), 
 | :--- | :--- | :--- | :---: |
 | **Upgrade CI Harness** | `scripts/Test_Windows_Upgrade_CI.ps1` | Found unisolated expected negative `$global:LASTEXITCODE` at `Test 9d` (Run `#90` failure), plus masked unisolated sites (`Test 2/7`, `Test 5a`, `Test 7d`, `7g-1..7g-3`) and hidden `finally` cleanup (`-ErrorAction SilentlyContinue` on `$extRoot`, `$sentinelFile`, `$ciTemp`). | Fixed (`Invoke-WinCiExpectedNegativeAction`, `7l-01..7l-08`, visible `finally`) |
 | **Update Queue Worker** | `scripts/UpdateWorker.ps1` | Found unisolated `& $NodeExe` (`process.exit(2)` on hash mismatch) in `Test-RequestHashValid` + silent temp cleanup. | Fixed (`Invoke-SamAttNativeCommand -AllowNonZeroExit` + `$global:LASTEXITCODE = 0` + `Write-Warning`) |
-| **GitHub Actions CI Workflow** | `.github/workflows/ci.yml` | Audited all PS 5.1 steps (`Early Gate`, `Readiness & HOTFIX #12`, `Upgrade Harness`, `Module 04/05`). Readiness negative checks (`HealthCheck_Sam_Att.ps1`, `Check_Sam_Att.ps1`, invalid/missing BAT calls) did not reset `$global:LASTEXITCODE = 0` after assertions. | Fixed before `hf19ReadinessTail` (`hf19ReadinessTail` preserved verbatim) |
-| **Shared Bootstrap & Lifecycle Scripts** | `scripts/BootstrapRuntime.ps1`, `Stage_Build_Sam_Att.ps1`, `LifecycleLock.ps1`, `Register_UpdateWorker.ps1`, `Generate_ScannerTimeCli_Manifest.ps1`, `ReleaseIdentity.ps1`, `Deploy_Sam_Att.ps1`, `Rollback_Sam_Att.ps1`, `Update*.ps1`, `Backup_Sam_Att.ps1`, `Check_Sam_Att.ps1`, `HealthCheck_Sam_Att.ps1`, `Preflight_Sam_Att.ps1`, `Restart_Sam_Att.ps1`, `Uninstall_Sam_Att.ps1`, `Install_Sam_Att.ps1`, `Reconcile_BackupMetadata_Sam_Att.ps1`, `PowerShell/*.ps1`, `deployment/Deploy_Sam_Att.ps1`, `tests/ci/Test_Reconcile_Recovery_CI.ps1` | Audited all 39 `.ps1` files: 100% 7-bit ASCII, zero UTF-8 BOM, valid `param()` placement, zero `[System.Text.Encoding]::new()`, plural `.AreAccessRulesProtected`, zero wildcard `-LiteralPath`, zero `exit 0` inside `finally`/`catch`, and intact `Invoke-SamAttNativeCommand` / mandatory dependency guards. | Verified compliant |
+| **GitHub Actions CI Workflow** | `.github/workflows/ci.yml` | Audited Readiness checks (`hf19ReadinessTail` preserved) and all 12 PowerShell `run` blocks using real YAML parser (`yaml`). Found confirmed Run `#91` `InvalidVariableReferenceWithDrive` (`#$dryIter:` at line `1920`). Preserved valid `$env:`, `$global:`, `$script:`, `${env:DOTNET_ROOT(x86)}`. | Fixed (`#${dryIter}:` + Early Workflow AST Gate) |
+| **Workflow AST Gate** | `scripts/Test_Workflow_PowerShell_Ast.ps1` | Zero-dependency PowerShell 5.1 AST validator executed right after checkout: extracts PowerShell `run` blocks without execution, neutralizes `${{ ... }}`, writes isolated temp scripts, parses via `Parser::ParseInput(...)`, reports Workflow/Job/Step/ErrorId/Line/Column/Message, includes `ST-01..ST-06` self-tests. | Added & tested (Node AST / Windows AST `NOT_RUN` on Linux) |
+| **Shared Bootstrap & Lifecycle Scripts** | `scripts/BootstrapRuntime.ps1`, `Stage_Build_Sam_Att.ps1`, `LifecycleLock.ps1`, `Register_UpdateWorker.ps1`, `Generate_ScannerTimeCli_Manifest.ps1`, `ReleaseIdentity.ps1`, `Deploy_Sam_Att.ps1`, `Rollback_Sam_Att.ps1`, `Update*.ps1`, `Backup_Sam_Att.ps1`, `Check_Sam_Att.ps1`, `HealthCheck_Sam_Att.ps1`, `Preflight_Sam_Att.ps1`, `Restart_Sam_Att.ps1`, `Uninstall_Sam_Att.ps1`, `Install_Sam_Att.ps1`, `Reconcile_BackupMetadata_Sam_Att.ps1`, `PowerShell/*.ps1`, `deployment/Deploy_Sam_Att.ps1`, `tests/ci/Test_Reconcile_Recovery_CI.ps1`, `scripts/Test_Workflow_PowerShell_Ast.ps1` | Audited all 40 `.ps1` files: 100% 7-bit ASCII, zero UTF-8 BOM, valid `param()` placement, zero unbraced `$var:` colons, zero `[System.Text.Encoding]::new()`, plural `.AreAccessRulesProtected`, zero wildcard `-LiteralPath`, zero `exit 0` inside `finally`/`catch`. | Verified compliant |
 | **BAT Launchers** | `BAT/*.bat` (6), `/*.bat` (7), `deployment/Deploy_Sam_Att.bat` (1) | Audited all 14 `.bat` files: 7-bit ASCII, proper `exit /b` forwarding, escaped CMD metacharacters on echo lines. | Verified compliant |
 | **TypeScript Deployment & Scanner Modules** | `backend/src/modules/deployment/*.ts`, `deployment/deploy-runner.ts`, `backend/src/modules/scanner/*` | Audited staging exclusion boundaries, fail-closed policy/hash checks, HTTP 503 guards, scanner lock isolation, and `ScannerSyncCli.exe` immutability. | Verified compliant |
 
@@ -49,6 +46,9 @@ Instead of weakening the harness completion guard (`if ($LASTEXITCODE -ne 0)`), 
 4. **CI Workflow Readiness Step Negative Isolation (`.github/workflows/ci.yml`):**
    - **Root Cause:** Negative `HealthCheck_Sam_Att.ps1`, `Check_Sam_Att.ps1`, and invalid/missing `.bat` checks in the Readiness step left non-zero `$global:LASTEXITCODE` across later steps.
    - **Fix:** Added `$global:LASTEXITCODE = 0` strictly after validating each expected failure and added a pre-tail check (`READINESS_UNEXPECTED_LASTEXITCODE`) before `hf19ReadinessTail`, leaving `hf19ReadinessTail` untouched.
+5. **Confirmed CI #91 PowerShell Parser Failure (`.github/workflows/ci.yml:1920`):**
+   - **Root Cause:** In `Package Authoritative CI Release Bundle`, line `1920` (generated script line `108`) contained `throw "DryRun repetition violation #$dryIter: State directory created during -DryRun"`, which Windows PowerShell 5.1 parsed as an invalid drive-scoped variable reference `$dryIter:` (`InvalidVariableReferenceWithDrive`).
+   - **Fix:** Updated to braced `#${dryIter}:` (`throw "DryRun repetition violation #${dryIter}: State directory created during -DryRun at $hf20UpgradeTestRoot"`), audited all 12 workflow PowerShell blocks using a real YAML AST parser (`yaml`), and added `Early Workflow PowerShell AST Validation Gate` (`scripts/Test_Workflow_PowerShell_Ast.ps1`) right after checkout.
 
 ---
 
@@ -69,30 +69,35 @@ Instead of weakening the harness completion guard (`if ($LASTEXITCODE -ne 0)`), 
 
 1. `scripts/Test_Windows_Upgrade_CI.ps1` — Added `Invoke-WinCiExpectedNegativeAction`, fixed Run `#90` `Test 9d` and all unisolated negative test sites (`Test 2/7`, `5a`, `5b`, `7d`, `7e`, `7g-1..3`), hardened `Test 9` / outer `finally` cleanup & env restoration visibility, and added Consolidation Regression Gate `7l` (`7l-01..7l-08`).
 2. `scripts/UpdateWorker.ps1` — Isolated native exit code in `Test-RequestHashValid` via `Invoke-SamAttNativeCommand -AllowNonZeroExit` + post-check `$global:LASTEXITCODE = 0` + visible cleanup warning.
-3. `.github/workflows/ci.yml` — Isolated expected negative `LASTEXITCODE` values in Readiness step + added pre-tail `READINESS_UNEXPECTED_LASTEXITCODE` guard while keeping `hf19ReadinessTail` verbatim.
-4. `backend/tests/scanner-time-management-hf24.test.ts` — Added `Group S (HF24FINAL-01..06)`.
-5. `tests/ci/repository-ci-compliance.test.ts` — Added `Subtest 16` enforcing Readiness isolation, `Test 9d`/`7l`, and consolidation report structure.
-6. `HOTFIX_24_CONSOLIDATION_REPORT.md` — Created this consolidation audit and readiness report.
-7. `CHANGELOG.md`, `SAM_DEV_V1_3_COMPLIANCE.md`, `Docs/SAM_DEV_V1_3_COMPLIANCE.md` — Recorded `v2.1.28 — HOTFIX #24 FINAL CONSOLIDATION`.
+3. `.github/workflows/ci.yml` — Isolated expected negative `LASTEXITCODE` values in Readiness step (`hf19ReadinessTail` preserved verbatim), fixed line `1920` (`#$dryIter:` -> `#${dryIter}:`), and inserted `Early Workflow PowerShell AST Validation Gate (HOTFIX #24 CI Syntax Patch)` right after `actions/checkout@v4`.
+4. `scripts/Test_Workflow_PowerShell_Ast.ps1` — Created early Windows PowerShell 5.1 workflow AST validator and `ST-01..ST-06` regression self-tests.
+5. `package.json` / `package-lock.json` — Added `yaml` devDependency for real YAML AST parsing in repository compliance tests.
+6. `backend/tests/scanner-time-management-hf24.test.ts` — Added `Group S (HF24FINAL-01..06)` and `Group T (HF24SYNTAX-01..04)`.
+7. `tests/ci/repository-ci-compliance.test.ts` — Added `Subtest 16` (`Test 9d`/`7l`/report) and `Subtest 17` (real YAML PowerShell AST audit + early gate verification).
+8. `HOTFIX_24_CONSOLIDATION_REPORT.md`, `CHANGELOG.md`, `SAM_DEV_V1_3_COMPLIANCE.md`, `Docs/SAM_DEV_V1_3_COMPLIANCE.md` — Recorded consolidation stabilization + CI #91 syntax patch results.
 
 ---
 
 ## 6. Before / After Runtime Evidence
 
 - **Before (Run `#90`, commit `ab3f6943...`):**
-  `[PASS] Test 9/9` printed cleanly, `finally` completed, then `if ($LASTEXITCODE -ne 0)` failed with `WIN_CI_UNEXPECTED_LASTEXITCODE: Unexpected non-zero LASTEXITCODE (1) remained at harness completion` because `Test 9d` left `$global:LASTEXITCODE = 1` from simulated Stage 4b failure.
-- **After (`Test 9d` + `7l-01..7l-08` design):**
-  - `Test 9d` validates `STAGING_TEST_FAILED` + `INTENTIONAL_STAGE_4B_FAILURE` + sandbox removal + env restoration + unchanged Active App hashes, then isolates `$global:LASTEXITCODE = 0` and logs `PreLastExit=0 ChildExit=1 PostInvokeLastExit=1 PostAssertLastExit=0`.
-  - Section `7l-01..7l-08` verifies on fresh `powershell.exe -NoProfile`: isolated pass (`TRACE_7L01=0:1:1:0`), unisolated leak caught by `WIN_CI_UNEXPECTED_LASTEXITCODE`, wrong error code / missing reason / unexpected success / failed positive failing non-zero, cleanup failure surfacing after PASS (`WIN_CI_CLEANUP_FAILED`) without masking primary failure, sequential negative trace (`TRACE_7L07=3:0:1:0`), and real script AST self-check (`NOT_RUN` locally; requires Windows CI).
+  `[PASS] Test 9/9` printed cleanly, `finally` completed, then `if ($LASTEXITCODE -ne 0)` failed with `WIN_CI_UNEXPECTED_LASTEXITCODE` because `Test 9d` left `$global:LASTEXITCODE = 1`.
+- **CI #91 (`e3e35734...`) Confirmed Passing & Remaining Blocker:**
+  - **PASS on `windows-latest` CI #91:** Early Gate, Node.js `v26.13.1`, `.NET 10 x86`, `ScannerTimeCli` build & smoke test, typecheck/lint/build, app regression tests, backup/rollback/lifecycle integrity, Windows Upgrade Harness `9/9`, Consolidation Gate `7l-01..7l-08`, and harness exit `0`.
+  - **FAIL on `windows-latest` CI #91:** `Package Authoritative CI Release Bundle` step failed parsing with `InvalidVariableReferenceWithDrive` at generated script line `108` (`.github/workflows/ci.yml:1920` `#$dryIter:`).
+- **After (CI Syntax Patch):**
+  - Line `1920` fixed to `#${dryIter}:`; real `yaml` parser confirms `12` extracted PowerShell workflow blocks and `0` invalid `$var:` references across `.github/workflows/ci.yml`.
+  - `Early Workflow PowerShell AST Validation Gate` parses every PowerShell workflow `run` block via `[System.Management.Automation.Language.Parser]::ParseInput(...)` right after checkout plus `ST-01..ST-06` AST self-tests (`NOT_RUN` locally on Linux; requires `windows-latest` CI).
 
 ---
 
 ## 7. PowerShell 5.1 Compatibility Audit Results
 
-Static audit verified across all repository `.ps1` (39) and `.bat` (14) files:
+Static audit verified across all repository `.ps1` (40) and `.bat` (14) files and real `yaml` workflow AST (12 PS blocks):
 - 7-bit ASCII only (no byte `> 0x7F`) — **PASS (static Node/TypeScript matrix)**
 - Zero UTF-8 BOM — **PASS**
 - Valid `param()` placement before executable statements — **PASS**
+- Zero unbraced `$var:` drive-reference interpolation errors — **PASS (`yaml` workflow AST + `.ps1` scan)**
 - Zero `[System.Text.Encoding]::new(...)` calls — **PASS**
 - Zero singular `.AreAccessRuleProtected` references — **PASS**
 - Zero wildcard characters inside `-LiteralPath` calls — **PASS**
@@ -104,19 +109,19 @@ Static audit verified across all repository `.ps1` (39) and `.bat` (14) files:
 
 | Check | Status (Local Linux Workspace) | Scope |
 | :--- | :--- | :--- |
-| Full Application Test Suite (`npm test`) | **PASS (255/255, 0 failed, 0 skipped)** (`Node.js v22.23.5`) | Unit & integration suites in Node.js sandbox |
-| HOTFIX #24 Regression Suite (`scanner-time-management-hf24.test.ts`) | **PASS (20/20, Groups A..S)** (`HF24FINAL-01..06`) | Backend, lock, policy, script static compliance |
-| Repository CI Compliance (`npm run test:ci`) | **PASS (17/17, Subtests 1..16)** | Workflow gates, PowerShell/BAT rules, consolidation report |
+| Full Application Test Suite (`npm test`) | **PASS (256/256, 0 failed, 0 skipped)** (`Node.js v22.23.5`) | Unit & integration suites in Node.js sandbox |
+| HOTFIX #24 Regression Suite (`scanner-time-management-hf24.test.ts`) | **PASS (21/21, Groups A..T)** (`HF24SYNTAX-01..04`) | Backend, lock, policy, script static compliance |
+| Repository CI Compliance (`npm run test:ci`) | **PASS (18/18, Subtests 1..17)** | Real `yaml` workflow audit, early AST gate, PowerShell/BAT rules, report |
 | TypeScript Build & Lint (`compile_applet`, `lint_applet`) | Verified cleanly before delivery | Compilation & lint cleanliness |
-| Windows PowerShell 5.1 Execution (`Early Gate`, `Readiness`, `Test_Windows_Upgrade_CI.ps1` `7l-01..7l-08`, `Test 9d`) | **NOT_RUN / NOT_VERIFIED** (`NO_POWERSHELL_ON_LINUX`) | Requires GitHub Actions `windows-latest` runner |
+| Windows PowerShell 5.1 Execution (`Early Workflow AST Validation Gate`, `Module 04`, `ST-01..ST-06`, `7l-01..7l-08`) | **NOT_RUN / NOT_VERIFIED** (`NO_POWERSHELL_ON_LINUX`) | Requires GitHub Actions `windows-latest` runner |
 | 3 Consecutive GitHub Actions Runs (3/3 PASS) | **NOT_RUN / NOT_VERIFIED** | Pending push & GitHub Actions execution |
 
 ---
 
 ## 9. CI / Build / Artifact Verification Notes
 
-- Reference baseline CI: **Run `#90`** (`ab3f69437ca98b5be4bc875c5409adec00eac439`).
-- Authoritative `.NET 10 win-x86` `ScannerTimeCli` publish, `ScannerTimeCli.manifest.json`, `build-provenance.json`, and release archive `SHA-256` generation occur exclusively on GitHub Actions `windows-latest` (`NOT_RUN` on Linux).
+- Reference baseline CI: **Run `#90`** (`ab3f69437ca98b5be4bc875c5409adec00eac439`) and **Run `#91`** (`e3e35734185838830245709bc14dd9aff0270ee3`).
+- Authoritative `.NET 10 win-x86` `ScannerTimeCli` publish, `ScannerTimeCli.manifest.json`, `build-provenance.json`, and `sam-att-v2-win-x86-release-bundle` publication occur exclusively on GitHub Actions `windows-latest` (`NOT_RUN` on Linux).
 - Legacy `ScannerReader/ScannerSyncCli.exe` remains binary-identical (`SHA-256: 40b7d07642d907328b3c02e054599f7a13a6b58a85df9e2b8fb3ea48a0181db2`).
 - Repository working tree contains zero `State/` directory (`NO_STATE_DIR`).
 

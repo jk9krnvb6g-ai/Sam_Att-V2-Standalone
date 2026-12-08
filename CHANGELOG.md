@@ -2,6 +2,23 @@
 
 ---
 
+## [v2.1.29 — HOTFIX #24 FINAL CONSOLIDATION — CI SYNTAX PATCH (SAM-DEV V1.3 FINAL EDITION)] — 2026-12-08
+
+แพตช์แก้ไข Syntax ของ GitHub Actions Workflow หลังจาก **CI #91** (`e3e35734185838830245709bc14dd9aff0270ee3`) ยืนยันผล PASS ครบทั้ง Early Gate, Node.js `v26.13.1`, `.NET 10 x86`, `ScannerTimeCli` Build & Smoke Test, Typecheck/Lint/Build, App Tests, Backup/Rollback Integrity, Windows Upgrade Harness `9/9`, Consolidation Gate `7l-01..7l-08` และ Harness Exit `0` (คงทุกส่วนที่ผ่านแล้วไว้ครบ 100%):
+
+1. **Confirmed CI #91 Blocker Fix (`.github/workflows/ci.yml:1920`):**
+   - ขั้นตอน `Package Authoritative CI Release Bundle` ล้มเหลวจาก PowerShell 5.1 Parser Error `InvalidVariableReferenceWithDrive` ที่บรรทัดสคริปต์ที่สร้าง `108` (`throw "DryRun repetition violation #$dryIter: State directory created during -DryRun"`)
+   - แก้ไขเป็น `throw "DryRun repetition violation #${dryIter}: State directory created during -DryRun at $hf20UpgradeTestRoot"`
+2. **Real YAML PowerShell Syntax Audit & Early Workflow AST Validation Gate (`scripts/Test_Workflow_PowerShell_Ast.ps1`, `.github/workflows/ci.yml`):**
+   - ตรวจทั้ง `.github/workflows/*.yml` ด้วย YAML AST Parser จริง (`yaml`) ครบ 12 PowerShell `run` blocks โดยไม่กระทบ `$env:`, `$global:`, `$script:` และ `${env:DOTNET_ROOT(x86)}`
+   - เพิ่มขั้นตอน **`Early Workflow PowerShell AST Validation Gate (HOTFIX #24 CI Syntax Patch)`** ทันทีหลัง `actions/checkout@v4` และ **ก่อน** `Early Gate`, Node setup, `npm ci` และการ Build หนัก ใช้ `[System.Management.Automation.Language.Parser]::ParseInput(...)` ตรวจสคริปต์ชั่วคราวแบบแยกโดยไม่รันคำสั่ง แทนที่ `${{ ... }}` อย่างปลอดภัย และรายงาน `WorkflowFile`, `JobName`, `StepName`, `ErrorId`, `Line`, `Column`, `Message` พร้อม Self-Tests **`ST-01..ST-06`**
+3. **Regression Tests & Honest Verification Scope:**
+   - เพิ่ม **Subtest 17** (`tests/ci/repository-ci-compliance.test.ts` + `yaml` devDependency) และ **Group T (`HF24SYNTAX-01..04`)** (`backend/tests/scanner-time-management-hf24.test.ts`), อัปเดต `HOTFIX_24_CONSOLIDATION_REPORT.md`
+   - **ผลทดสอบที่รันจริงใน Workspace (Linux Node.js `v22.23.5`):** `npm test` ผ่าน **256/256**, `scanner-time-management-hf24.test.ts` ผ่าน **21/21** (`Group A..T`), `npm run test:ci` ผ่าน **18/18** (`Subtest 1..17`), และ `NO_STATE_DIR`
+   - **รายการที่ยังรอผลบน Runner จริง (`windows-latest`):** การรัน `Early Workflow PowerShell AST Validation Gate` + `ST-01..ST-06` ด้วย Windows PowerShell 5.1 จริง และการผ่าน CI ติดต่อกัน 3/3 รอบ + `sam-att-v2-win-x86-release-bundle` ยังระบุสถานะ `NOT_RUN` / `NOT_VERIFIED` บน Linux Workspace
+
+---
+
 ## [v2.1.28 — HOTFIX #24 FINAL CONSOLIDATION — FULL SYSTEM AUDIT, STABILIZATION & PRODUCTION READINESS (SAM-DEV V1.3 FINAL EDITION)] — 2026-12-07
 
 ฐาน Release สรุปรวมการตรวจสอบและแก้ไขความเสถียรทั้ง Repository ต่อเนื่องจาก HOTFIX #24.3.10 FINAL (แก้ไขความล้มเหลวของ **Run #90** ที่ `scripts/Test_Windows_Upgrade_CI.ps1` หลัง `[PASS] Test 9/9` จาก `ab3f69437ca98b5be4bc875c5409adec00eac439` โดยคง HOTFIX #24–#24.3.10, `hf19ReadinessTail`, Early Gate `1..14`, Module 04/05, และ `ScannerSyncCli.exe` SHA-256 ไว้ครบถ้วน) ตามมาตรฐาน **SAM-DEV V1.3 FINAL EDITION**:

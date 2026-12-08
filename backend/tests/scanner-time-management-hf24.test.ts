@@ -3621,4 +3621,98 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
       'HF24FINAL-06: ScannerSyncCli.exe SHA-256 invariant must remain untouched'
     );
   });
+
+  // ==========================================================================
+  // Group T — HOTFIX #24 FINAL CONSOLIDATION CI SYNTAX PATCH (HF24SYNTAX-01 .. HF24SYNTAX-04)
+  // ==========================================================================
+  await t.test('Group T — HOTFIX #24 CI Syntax Patch: AST Gate Script Compliance & Self-Test Contracts (HF24SYNTAX-01 .. HF24SYNTAX-04)', async () => {
+    const repoRoot = process.cwd();
+    const astGatePath = path.resolve(repoRoot, 'scripts', 'Test_Workflow_PowerShell_Ast.ps1');
+
+    // HF24SYNTAX-01: Script exists, UTF-8 no-BOM, 7-bit ASCII, top-level param(...) before statements, no finally/catch exit 0
+    assert.equal(fs.existsSync(astGatePath), true, 'HF24SYNTAX-01: scripts/Test_Workflow_PowerShell_Ast.ps1 must exist');
+    const gateRaw = fs.readFileSync(astGatePath);
+    assert.equal(
+      gateRaw.length >= 3 && gateRaw[0] === 0xef && gateRaw[1] === 0xbb && gateRaw[2] === 0xbf,
+      false,
+      'HF24SYNTAX-01: scripts/Test_Workflow_PowerShell_Ast.ps1 must not contain UTF-8 BOM'
+    );
+    for (let i = 0; i < gateRaw.length; i++) {
+      assert.ok(gateRaw[i] <= 0x7f, `HF24SYNTAX-01: Non-ASCII byte 0x${gateRaw[i].toString(16)} found in Test_Workflow_PowerShell_Ast.ps1`);
+    }
+    const gateText = gateRaw.toString('utf8');
+    const strippedGate = gateText
+      .replace(/\r\n/g, '\n')
+      .replace(/<#[\s\S]*?#>/g, '')
+      .replace(/^\s*#.*$/gm, '')
+      .trimStart();
+    const beforeGateParam = (strippedGate.split(/^\s*param\s*\(/m)[0] || '')
+      .replace(/\[CmdletBinding\([^)]*\)\]/gi, '')
+      .trim();
+    assert.equal(
+      beforeGateParam,
+      '',
+      'HF24SYNTAX-01: Test_Workflow_PowerShell_Ast.ps1 must declare param(...) before executable statements'
+    );
+    assert.equal(
+      /\b(?:finally|catch)\s*\{[^}]*\bexit\s+0\b/i.test(gateText),
+      false,
+      'HF24SYNTAX-01: Test_Workflow_PowerShell_Ast.ps1 must not use exit 0 inside finally/catch'
+    );
+
+    // HF24SYNTAX-02: Uses System.Management.Automation.Language.Parser::ParseInput, isolated temp files, safe ProcessStartInfo probe & full diagnostics
+    for (const marker of [
+      '[System.Management.Automation.Language.Parser]::ParseInput',
+      'Convert-SamAttGitHubActionsExpressionsForAst',
+      'Get-SamAttWorkflowPowerShellRunBlocks',
+      'System.Diagnostics.ProcessStartInfo',
+      'WorkflowFile',
+      'JobName',
+      'StepName',
+      'ErrorId',
+      'Column',
+      'WORKFLOW_POWERSHELL_AST_VALIDATION_FAILED',
+      'WORKFLOW_AST_UNEXPECTED_LASTEXITCODE',
+    ]) {
+      assert.equal(
+        gateText.includes(marker),
+        true,
+        `HF24SYNTAX-02: Test_Workflow_PowerShell_Ast.ps1 must contain ${marker}`
+      );
+    }
+
+    // HF24SYNTAX-03: Self-tests ST-01..ST-06 cover $dryIter: rejection, ${dryIter}: acceptance, valid scoped vars, non-execution guard & malformed YAML detection
+    for (const stMarker of [
+      'ST-01:',
+      'ST-02:',
+      'ST-03:',
+      'ST-04:',
+      'ST-05:',
+      'ST-06:',
+      'InvalidVariableReferenceWithDrive',
+      '${dryIter}:',
+      '$env:',
+      '$global:',
+      '$script:',
+      'MUST_NOT_EXECUTE_DURING_AST_PARSE',
+    ]) {
+      assert.equal(
+        gateText.includes(stMarker),
+        true,
+        `HF24SYNTAX-03: Test_Workflow_PowerShell_Ast.ps1 self-tests must cover ${stMarker}`
+      );
+    }
+
+    // HF24SYNTAX-04: ScannerSyncCli.exe SHA-256 unchanged
+    const exeSha = crypto
+      .createHash('sha256')
+      .update(fs.readFileSync(path.resolve(repoRoot, 'ScannerReader', 'ScannerSyncCli.exe')))
+      .digest('hex')
+      .toLowerCase();
+    assert.equal(
+      exeSha,
+      '40b7d07642d907328b3c02e054599f7a13a6b58a85df9e2b8fb3ea48a0181db2',
+      'HF24SYNTAX-04: ScannerSyncCli.exe SHA-256 invariant must remain untouched'
+    );
+  });
 });
