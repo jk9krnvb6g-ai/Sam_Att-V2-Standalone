@@ -3329,4 +3329,126 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
       'HF2439-05: ScannerSyncCli.exe SHA-256 must remain untouched'
     );
   });
+
+  // ==========================================================================
+  // Group R — HOTFIX #24.3.10 FINAL: Expected Negative Test Exit Code Isolation & Completion Boundary (HF24310-01 .. HF24310-05)
+  // ==========================================================================
+  await t.test('Group R — HOTFIX #24.3.10 FINAL: Expected Negative Test Exit Code Isolation & Completion Boundary (HF24310-01 .. HF24310-05)', async () => {
+    const repoRoot = process.cwd();
+    const bootstrapPs1Text = fs.readFileSync(path.resolve(repoRoot, 'scripts', 'BootstrapRuntime.ps1'), 'utf8');
+    const upgradeCiText = fs.readFileSync(path.resolve(repoRoot, 'scripts', 'Test_Windows_Upgrade_CI.ps1'), 'utf8');
+
+    // HF24310-01: Shared helper Invoke-SamAttNativeCommand preserves child exit code and is never weakened with exit 0
+    const nativeCmdMatch = bootstrapPs1Text.match(
+      /function Invoke-SamAttNativeCommand\s*\{([\s\S]*?)^\}\s*\r?\n\s*function ConvertTo-SamAttNodeFileUri/m
+    );
+    assert.ok(nativeCmdMatch, 'HF24310-01: Must locate Invoke-SamAttNativeCommand body');
+    const nativeCmdBody = nativeCmdMatch[1];
+    assert.ok(
+      nativeCmdBody.includes('$exitCode = $proc.ExitCode') &&
+        nativeCmdBody.includes('$global:LASTEXITCODE = $exitCode') &&
+        nativeCmdBody.includes('if ($exitCode -ne 0 -and -not $AllowNonZeroExit)') &&
+        nativeCmdBody.includes('ExitCode = $exitCode') &&
+        !/\bexit\s+0\b/i.test(nativeCmdBody),
+      'HF24310-01: Invoke-SamAttNativeCommand must preserve child exit code, fail on unexpected non-zero, and never contain exit 0'
+    );
+
+    // HF24310-02: Test_Windows_Upgrade_CI.ps1 isolates expected negative LASTEXITCODE after assertions and guards completion exit 0
+    for (const [startMarker, endMarker, endSubMarker] of [
+      ['# 7h-9:', '# 7h-10:', '} finally'],
+      ['# 7h-10:', '# 7i.', '} finally'],
+      ['# 7i-17:', '# 7i-17b:', '# 7i-17b:'],
+      ['# 7i-17b:', '# 7i-18:', '# 7i-18:'],
+    ] as const) {
+      const idxStart = upgradeCiText.indexOf(startMarker);
+      const idxAllow = upgradeCiText.indexOf('-AllowNonZeroExit', idxStart);
+      const idxEndSection = upgradeCiText.indexOf(endMarker, idxStart + startMarker.length);
+      const idxEndCheck =
+        endSubMarker === endMarker
+          ? idxEndSection
+          : upgradeCiText.indexOf(endSubMarker, idxAllow);
+      assert.ok(
+        idxStart > 0 && idxAllow > idxStart && idxEndCheck > idxAllow && idxEndCheck <= idxEndSection,
+        `HF24310-02: Missing ${startMarker} negative invocation bounds in Test_Windows_Upgrade_CI.ps1`
+      );
+      const negBlock = upgradeCiText.slice(idxAllow, idxEndCheck);
+      const isolateIdx = negBlock.indexOf('$global:LASTEXITCODE = 0');
+      const lastNegAssertIdx = negBlock.lastIndexOf('Assert-Condition');
+      assert.ok(
+        lastNegAssertIdx > 0 && isolateIdx > lastNegAssertIdx,
+        `HF24310-02: ${startMarker} must isolate expected negative $global:LASTEXITCODE = 0 strictly after Assert-Condition validation`
+      );
+    }
+    assert.ok(
+      upgradeCiText.includes('$upgradeSuiteAllPassed = $false') &&
+        upgradeCiText.includes('$upgradeSuiteAllPassed = $true') &&
+        upgradeCiText.includes('WIN_CI_SUITE_INCOMPLETE') &&
+        upgradeCiText.includes('WIN_CI_UNEXPECTED_LASTEXITCODE'),
+      'HF24310-02: Test_Windows_Upgrade_CI.ps1 must guard final exit 0 with $upgradeSuiteAllPassed and LASTEXITCODE check'
+    );
+
+    // HF24310-03: Section 7k implements all 12 P0-05 Windows PS 5.1 negative-exit isolation & GHA shell contract tests
+    for (const marker of [
+      '7k-01-Positive',
+      '7k-02-UnexpectedFailFatal',
+      '7k-03-12-UnisolatedGhaBug',
+      '7k-04-12-IsolatedGhaOk',
+      '7k-05-WrongErrorCode',
+      '7k-06-MissingMessage',
+      '7k-07-UnexpectedSuccess',
+      '7k-08-FailedPositive',
+      '7k-09a-CleanupFailAfterPass',
+      '7k-09b-CleanupFailAfterTestFail',
+      '7k-10:',
+      '7k-11:',
+      'TRACE_UNISOLATED=0:4:4',
+      'TRACE_ISOLATED=0:4:4:0',
+      'variable:\\LASTEXITCODE',
+    ]) {
+      assert.equal(
+        upgradeCiText.includes(marker),
+        true,
+        `HF24310-03: scripts/Test_Windows_Upgrade_CI.ps1 must enforce ${marker}`
+      );
+    }
+
+    // HF24310-04: Global PS1 safety check — zero unconditional exit 0 inside finally or catch blocks
+    const psDirs = [repoRoot, path.join(repoRoot, 'scripts'), path.join(repoRoot, 'PowerShell'), path.join(repoRoot, 'deployment')];
+    for (const dir of psDirs) {
+      if (!fs.existsSync(dir)) continue;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.ps1')) continue;
+        const rel = path.relative(repoRoot, path.join(dir, entry.name));
+        const src = fs.readFileSync(path.join(dir, entry.name), 'utf8');
+        const hasFinallyOrCatchExit0 = /\b(?:finally|catch)\s*\{[^}]*\bexit\s+0\b/i.test(src);
+        assert.equal(
+          hasFinallyOrCatchExit0,
+          false,
+          `HF24310-04: ${rel} must never place exit 0 inside a finally or catch block`
+        );
+      }
+    }
+
+    // HF24310-05: All .ps1 files remain 7-bit ASCII and ScannerSyncCli.exe SHA-256 unchanged
+    for (const dir of psDirs) {
+      if (!fs.existsSync(dir)) continue;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.ps1')) continue;
+        const buf = fs.readFileSync(path.join(dir, entry.name));
+        for (let i = 0; i < buf.length; i++) {
+          assert.ok(buf[i] <= 0x7f, `HF24310-05: Non-ASCII byte 0x${buf[i].toString(16)} in ${entry.name}`);
+        }
+      }
+    }
+    const syncExeSha = crypto
+      .createHash('sha256')
+      .update(fs.readFileSync(path.resolve(repoRoot, 'ScannerReader', 'ScannerSyncCli.exe')))
+      .digest('hex')
+      .toLowerCase();
+    assert.equal(
+      syncExeSha,
+      '40b7d07642d907328b3c02e054599f7a13a6b58a85df9e2b8fb3ea48a0181db2',
+      'HF24310-05: ScannerSyncCli.exe SHA-256 must remain untouched'
+    );
+  });
 });

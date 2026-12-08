@@ -17,7 +17,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Early Gate — Windows PowerShell 5.1 Scalar/Array Normalization, DryRun Contract & Mandatory Dependency Integrity (HF24.3.9)
+      - name: Early Gate — Windows PowerShell 5.1 Normalization, DryRun Contract, Dependency Fail-Closed & Negative Exit Isolation (HF24.3.10)
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
@@ -25,6 +25,51 @@ jobs:
           $repoBootSha = (Get-FileHash -LiteralPath $repoBoot -Algorithm SHA256).Hash.ToLowerInvariant()
           $repoBootRaw = [System.IO.File]::ReadAllText($repoBoot, [System.Text.UTF8Encoding]::new($false))
           . $repoBoot
+
+          function Invoke-EarlyGateExpectedNegative {
+            param(
+              [Parameter(Mandatory = $true)][string]$Label,
+              [Parameter(Mandatory = $true)][string]$Executable,
+              [Parameter(Mandatory = $true)][string[]]$Arguments,
+              [Parameter(Mandatory = $true)][string]$WorkingDirectory,
+              [Parameter(Mandatory = $true)][string]$ExpectedErrorCode,
+              [Parameter(Mandatory = $true)][string]$ExpectedFunctionName,
+              [Parameter(Mandatory = $true)][string]$ForbiddenMarker,
+              [Parameter(Mandatory = $true)][string]$TargetRoot,
+              [Parameter(Mandatory = $true)][string]$ExecFailureCode,
+              [Parameter(Mandatory = $true)][string]$AssertFailureCode
+            )
+            $preLastExit = if (Test-Path -LiteralPath variable:\LASTEXITCODE) { [int]$LASTEXITCODE } else { 0 }
+            $nativeRes = Invoke-SamAttNativeCommand -Executable $Executable -Arguments $Arguments -WorkingDirectory $WorkingDirectory -AllowNonZeroExit -FailureCode $ExecFailureCode
+            $postInvokeLastExit = if (Test-Path -LiteralPath variable:\LASTEXITCODE) { [int]$LASTEXITCODE } else { -1 }
+            $childExit = [int]$nativeRes.ExitCode
+            $combinedOut = ($nativeRes.StdOut + "`n" + $nativeRes.StdErr)
+
+            if ($childExit -eq 0 -or $postInvokeLastExit -ne $childExit) {
+              throw "${AssertFailureCode} (${Label}, preExit=$preLastExit, exit=$childExit, postInvokeLastExit=$postInvokeLastExit): $combinedOut"
+            }
+            if (($combinedOut -notmatch [regex]::Escape($ExpectedErrorCode)) -or
+                ($combinedOut -notmatch [regex]::Escape($ExpectedFunctionName)) -or
+                ($combinedOut -match [regex]::Escape($ForbiddenMarker)) -or
+                (Test-Path -LiteralPath (Join-Path $TargetRoot "State"))) {
+              throw "${AssertFailureCode} (${Label}, exit=$childExit): $combinedOut"
+            }
+
+            # Expected negative conditions validated; isolate child exit code without suppressing unexpected failures
+            $global:LASTEXITCODE = 0
+            $postAssertLastExit = [int]$LASTEXITCODE
+
+            return [PSCustomObject]@{
+              Ok                 = $true
+              Label              = $Label
+              ChildExitCode      = $childExit
+              PreLastExitCode    = $preLastExit
+              PostInvokeLastExit = $postInvokeLastExit
+              PostAssertLastExit = $postAssertLastExit
+              StdOut             = $nativeRes.StdOut
+              StdErr             = $nativeRes.StdErr
+            }
+          }
 
           $validDry = [PSCustomObject]@{
             Ok                           = $true
@@ -53,77 +98,78 @@ jobs:
             AdminWriteProbeVerified = $true
           }
 
-          # 1. Accept scalar [PSCustomObject], 1-element [object[]], and valid Provisioned
-          $rScalar = Assert-SamAttStateDirectoryResultContract -Result $validDry -ExpectedDryRun $true -Context "EarlyGate-ScalarDryRun" -BootstrapPath $repoBoot -FailureCode "EARLY_HF2438_FAILED"
-          $rArr1 = Assert-SamAttStateDirectoryResultContract -Result @($validDry) -ExpectedDryRun $true -Context "EarlyGate-Arr1DryRun" -BootstrapPath $repoBoot -FailureCode "EARLY_HF2438_FAILED"
-          $rProv = Assert-SamAttStateDirectoryResultContract -Result $validProv -ExpectedDryRun $false -Context "EarlyGate-Prov" -BootstrapPath $repoBoot -FailureCode "EARLY_HF2438_FAILED"
-          if ($rScalar.ObjectCount -ne 1 -or $rArr1.ObjectCount -ne 1 -or $rProv.ObjectCount -ne 1) {
-            throw "EARLY_HF2438_FAILED: Validator must return ObjectCount=1 for valid scalar and 1-element array inputs"
-          }
-
-          # 2. Reject null, empty array, multi-object array, and non-PSCustomObject scalar with numeric ObjectCount=(d+)
-          foreach ($neg in @(
-            @{ Label = "Null"; Val = $null; ExpectedCount = "0" },
-            @{ Label = "EmptyArray"; Val = @(); ExpectedCount = "0" },
-            @{ Label = "MultiObj"; Val = @([PSCustomObject]@{ Ok = $true }, $validDry); ExpectedCount = "2" },
-            @{ Label = "StringScalar"; Val = "bad_scalar"; ExpectedCount = "1" },
-            @{ Label = "BoolScalar"; Val = $true; ExpectedCount = "1" },
-            @{ Label = "IntScalar"; Val = 42; ExpectedCount = "1" },
-            @{ Label = "Hashtable"; Val = @{ Ok = $true; DryRun = $true }; ExpectedCount = "1" }
-          )) {
-            $threw = $false
-            try {
-              [void](Assert-SamAttStateDirectoryResultContract -Result $neg.Val -ExpectedDryRun $true -Context ("EarlyGate-" + $neg.Label) -BootstrapPath $repoBoot -FailureCode "EARLY_HF2438_NEG")
-            } catch {
-              $msg = [string]$_.Exception.Message
-              if ($msg -match "EARLY_HF2438_NEG" -and $msg -match ("ObjectCount=" + $neg.ExpectedCount + "\b")) {
-                $threw = $true
-              } else {
-                throw "EARLY_HF2438_DIAG_MISMATCH: Unexpected error for $($neg.Label): $msg"
-              }
-            }
-            if (-not $threw) {
-              throw "EARLY_HF2438_FAILED: Validator did not reject $($neg.Label)"
-            }
-          }
-
-          # 3. Reject malformed DryRun property/type/status while preserving numeric ObjectCount=1
-          $badStringBool = $validDry.PSObject.Copy(); $badStringBool.AclVerified = "false"
-          $badStatus = $validDry.PSObject.Copy(); $badStatus.Status = "CREATED"
-          $missingProp = [PSCustomObject]@{ Ok = $true; DryRun = $true }
-          foreach ($badCase in @($badStringBool, $badStatus, $missingProp)) {
-            $badCaught = $false
-            try {
-              [void](Assert-SamAttStateDirectoryResultContract -Result $badCase -ExpectedDryRun $true -Context "EarlyGate-BadDry" -BootstrapPath $repoBoot -FailureCode "EARLY_HF2438_BAD_PROP")
-            } catch {
-              if ($_.Exception.Message -match "EARLY_HF2438_BAD_PROP" -and $_.Exception.Message -match "ObjectCount=1\b") {
-                $badCaught = $true
-              }
-            }
-            if (-not $badCaught) {
-              throw "EARLY_HF2438_FAILED: Validator failed to reject invalid DryRun property/type/status with numeric ObjectCount=1"
-            }
-          }
-
-          # 4. Early Gate Runtime Regression Matrix (HF24.3.8 + HF24.3.9 Items #1-#14 in Fresh Windows PowerShell 5.1)
-          $ps51Exe = Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe"
-          $earlyTmpRoot = Join-Path $env:TEMP ("sam_att_hf2439_early_" + [Guid]::NewGuid().ToString("N"))
-          $earlyCleanRoot = Join-Path $earlyTmpRoot "ValidDryRoot"
-          $earlyCleanTkDir = Join-Path $earlyTmpRoot "SimulatedCleanToolkit"
-          $earlyCleanTkScripts = Join-Path $earlyCleanTkDir "scripts"
-          New-Item -ItemType Directory -Path (Join-Path $earlyCleanRoot "App"), (Join-Path $earlyCleanRoot "Config"), $earlyCleanTkScripts -Force | Out-Null
-          Copy-Item -LiteralPath $repoBoot -Destination (Join-Path $earlyCleanTkScripts "BootstrapRuntime.ps1") -Force
-
-          # Existing State\scanner_locks fixture for item #11 (must remain 100% unchanged after DryRun)
-          $earlyExistingRoot = Join-Path $earlyTmpRoot "ExistingStateRoot"
-          $earlyExistingLockDir = Join-Path $earlyExistingRoot "State\scanner_locks"
-          New-Item -ItemType Directory -Path (Join-Path $earlyExistingRoot "App"), (Join-Path $earlyExistingRoot "Config"), $earlyExistingLockDir -Force | Out-Null
-          $earlySentinelLock = Join-Path $earlyExistingLockDir "scanner-device-early-sentinel.lock"
-          [System.IO.File]::WriteAllText($earlySentinelLock, '{"sentinel":"early_keep"}' + "`r`n", [System.Text.UTF8Encoding]::new($false))
-          $earlyPreLockHash = (Get-FileHash -LiteralPath $earlySentinelLock -Algorithm SHA256).Hash
-          $earlyPreAclSddl = ([System.IO.Directory]::GetAccessControl($earlyExistingLockDir, [System.Security.AccessControl.AccessControlSections]::Access)).Sddl
-
+          $earlyTmpRoot = Join-Path $env:TEMP ("sam_att_hf24310_early_" + [Guid]::NewGuid().ToString("N"))
+          $earlyGateAllPassed = $false
           try {
+            # 1. Accept scalar [PSCustomObject], 1-element [object[]], and valid Provisioned
+            $rScalar = Assert-SamAttStateDirectoryResultContract -Result $validDry -ExpectedDryRun $true -Context "EarlyGate-ScalarDryRun" -BootstrapPath $repoBoot -FailureCode "EARLY_HF2438_FAILED"
+            $rArr1 = Assert-SamAttStateDirectoryResultContract -Result @($validDry) -ExpectedDryRun $true -Context "EarlyGate-Arr1DryRun" -BootstrapPath $repoBoot -FailureCode "EARLY_HF2438_FAILED"
+            $rProv = Assert-SamAttStateDirectoryResultContract -Result $validProv -ExpectedDryRun $false -Context "EarlyGate-Prov" -BootstrapPath $repoBoot -FailureCode "EARLY_HF2438_FAILED"
+            if ($rScalar.ObjectCount -ne 1 -or $rArr1.ObjectCount -ne 1 -or $rProv.ObjectCount -ne 1) {
+              throw "EARLY_HF2438_FAILED: Validator must return ObjectCount=1 for valid scalar and 1-element array inputs"
+            }
+
+            # 2. Reject null, empty array, multi-object array, and non-PSCustomObject scalar with numeric ObjectCount=(d+)
+            foreach ($neg in @(
+              @{ Label = "Null"; Val = $null; ExpectedCount = "0" },
+              @{ Label = "EmptyArray"; Val = @(); ExpectedCount = "0" },
+              @{ Label = "MultiObj"; Val = @([PSCustomObject]@{ Ok = $true }, $validDry); ExpectedCount = "2" },
+              @{ Label = "StringScalar"; Val = "bad_scalar"; ExpectedCount = "1" },
+              @{ Label = "BoolScalar"; Val = $true; ExpectedCount = "1" },
+              @{ Label = "IntScalar"; Val = 42; ExpectedCount = "1" },
+              @{ Label = "Hashtable"; Val = @{ Ok = $true; DryRun = $true }; ExpectedCount = "1" }
+            )) {
+              $threw = $false
+              try {
+                [void](Assert-SamAttStateDirectoryResultContract -Result $neg.Val -ExpectedDryRun $true -Context ("EarlyGate-" + $neg.Label) -BootstrapPath $repoBoot -FailureCode "EARLY_HF2438_NEG")
+              } catch {
+                $msg = [string]$_.Exception.Message
+                if ($msg -match "EARLY_HF2438_NEG" -and $msg -match ("ObjectCount=" + $neg.ExpectedCount + "\b")) {
+                  $threw = $true
+                } else {
+                  throw "EARLY_HF2438_DIAG_MISMATCH: Unexpected error for $($neg.Label): $msg"
+                }
+              }
+              if (-not $threw) {
+                throw "EARLY_HF2438_FAILED: Validator did not reject $($neg.Label)"
+              }
+            }
+
+            # 3. Reject malformed DryRun property/type/status while preserving numeric ObjectCount=1
+            $badStringBool = $validDry.PSObject.Copy(); $badStringBool.AclVerified = "false"
+            $badStatus = $validDry.PSObject.Copy(); $badStatus.Status = "CREATED"
+            $missingProp = [PSCustomObject]@{ Ok = $true; DryRun = $true }
+            foreach ($badCase in @($badStringBool, $badStatus, $missingProp)) {
+              $badCaught = $false
+              try {
+                [void](Assert-SamAttStateDirectoryResultContract -Result $badCase -ExpectedDryRun $true -Context "EarlyGate-BadDry" -BootstrapPath $repoBoot -FailureCode "EARLY_HF2438_BAD_PROP")
+              } catch {
+                if ($_.Exception.Message -match "EARLY_HF2438_BAD_PROP" -and $_.Exception.Message -match "ObjectCount=1\b") {
+                  $badCaught = $true
+                }
+              }
+              if (-not $badCaught) {
+                throw "EARLY_HF2438_FAILED: Validator failed to reject invalid DryRun property/type/status with numeric ObjectCount=1"
+              }
+            }
+
+            # 4. Early Gate Runtime Regression Matrix (HF24.3.8 + HF24.3.9 Items #1-#14 + HF24.3.10 Exit Isolation in Fresh Windows PowerShell 5.1)
+            $ps51Exe = Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe"
+            $earlyCleanRoot = Join-Path $earlyTmpRoot "ValidDryRoot"
+            $earlyCleanTkDir = Join-Path $earlyTmpRoot "SimulatedCleanToolkit"
+            $earlyCleanTkScripts = Join-Path $earlyCleanTkDir "scripts"
+            New-Item -ItemType Directory -Path (Join-Path $earlyCleanRoot "App"), (Join-Path $earlyCleanRoot "Config"), $earlyCleanTkScripts -Force | Out-Null
+            Copy-Item -LiteralPath $repoBoot -Destination (Join-Path $earlyCleanTkScripts "BootstrapRuntime.ps1") -Force
+
+            # Existing State\scanner_locks fixture for item #11 (must remain 100% unchanged after DryRun)
+            $earlyExistingRoot = Join-Path $earlyTmpRoot "ExistingStateRoot"
+            $earlyExistingLockDir = Join-Path $earlyExistingRoot "State\scanner_locks"
+            New-Item -ItemType Directory -Path (Join-Path $earlyExistingRoot "App"), (Join-Path $earlyExistingRoot "Config"), $earlyExistingLockDir -Force | Out-Null
+            $earlySentinelLock = Join-Path $earlyExistingLockDir "scanner-device-early-sentinel.lock"
+            [System.IO.File]::WriteAllText($earlySentinelLock, '{"sentinel":"early_keep"}' + "`r`n", [System.Text.UTF8Encoding]::new($false))
+            $earlyPreLockHash = (Get-FileHash -LiteralPath $earlySentinelLock -Algorithm SHA256).Hash
+            $earlyPreAclSddl = ([System.IO.Directory]::GetAccessControl($earlyExistingLockDir, [System.Security.AccessControl.AccessControlSections]::Access)).Sddl
+
             $earlyProbePath = Join-Path $earlyTmpRoot "probe_hf2438_early.ps1"
             $earlyProbeBody = @(
               'param([string]$BootstrapPath, [string]$TargetRoot)'
@@ -156,9 +202,9 @@ jobs:
               "-File", $earlyProbePath,
               "-BootstrapPath", $repoBoot,
               "-TargetRoot", $earlyCleanRoot
-            ) -WorkingDirectory $earlyTmpRoot -AllowNonZeroExit -FailureCode "EARLY_HF2438_PS51_EXEC"
+            ) -WorkingDirectory $earlyTmpRoot -FailureCode "EARLY_HF2438_PS51_EXEC"
             $earlyOut = ($earlyRes.StdOut + "`n" + $earlyRes.StdErr)
-            if ($earlyRes.ExitCode -ne 0 -or $earlyOut -notmatch "EARLY_HF2438_PS51_OK_COUNT=1" -or (Test-Path -LiteralPath (Join-Path $earlyCleanRoot "State"))) {
+            if ($earlyRes.ExitCode -ne 0 -or $LASTEXITCODE -ne 0 -or $earlyOut -notmatch "EARLY_HF2438_PS51_OK_COUNT=1" -or (Test-Path -LiteralPath (Join-Path $earlyCleanRoot "State"))) {
               throw "EARLY_HF2438_PS51_FAILED (exit=$($earlyRes.ExitCode)): $earlyOut"
             }
 
@@ -171,9 +217,9 @@ jobs:
               "-File", $earlyProbePath,
               "-BootstrapPath", $simCleanBoot,
               "-TargetRoot", $earlySimRoot
-            ) -WorkingDirectory $earlyTmpRoot -AllowNonZeroExit -FailureCode "EARLY_HF2439_CLEAN_COPY_EXEC"
+            ) -WorkingDirectory $earlyTmpRoot -FailureCode "EARLY_HF2439_CLEAN_COPY_EXEC"
             $simOut = ($simRes.StdOut + "`n" + $simRes.StdErr)
-            if ($simRes.ExitCode -ne 0 -or $simOut -notmatch "EARLY_HF2438_PS51_OK_COUNT=1" -or (Test-Path -LiteralPath (Join-Path $earlySimRoot "State"))) {
+            if ($simRes.ExitCode -ne 0 -or $LASTEXITCODE -ne 0 -or $simOut -notmatch "EARLY_HF2438_PS51_OK_COUNT=1" -or (Test-Path -LiteralPath (Join-Path $earlySimRoot "State"))) {
               throw "EARLY_HF2439_CLEAN_COPY_FAILED (exit=$($simRes.ExitCode)): $simOut"
             }
 
@@ -193,9 +239,9 @@ jobs:
               "-File", $earlyExistProbePath,
               "-BootstrapPath", $simCleanBoot,
               "-TargetRoot", $earlyExistingRoot
-            ) -WorkingDirectory $earlyTmpRoot -AllowNonZeroExit -FailureCode "EARLY_HF2439_EXISTING_EXEC"
+            ) -WorkingDirectory $earlyTmpRoot -FailureCode "EARLY_HF2439_EXISTING_EXEC"
             $existOut = ($existRes.StdOut + "`n" + $existRes.StdErr)
-            if ($existRes.ExitCode -ne 0 -or $existOut -notmatch "EARLY_HF2439_EXISTING_OK=1") {
+            if ($existRes.ExitCode -ne 0 -or $LASTEXITCODE -ne 0 -or $existOut -notmatch "EARLY_HF2439_EXISTING_OK=1") {
               throw "EARLY_HF2439_EXISTING_DRY_FAILED (exit=$($existRes.ExitCode)): $existOut"
             }
             if ((Get-FileHash -LiteralPath $earlySentinelLock -Algorithm SHA256).Hash -ne $earlyPreLockHash) {
@@ -249,35 +295,229 @@ jobs:
               }
 
               $negTargetRoot = Join-Path $earlyTmpRoot ("NegRoot_" + ($fnTarget -replace '[^A-Za-z0-9]', '_'))
-              $negRes = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
-                "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                "-File", $earlyProbePath,
-                "-BootstrapPath", $negBootPath,
-                "-TargetRoot", $negTargetRoot
-              ) -WorkingDirectory $earlyTmpRoot -AllowNonZeroExit -FailureCode "EARLY_HF2439_NEG_EXEC"
-              $negOut = ($negRes.StdOut + "`n" + $negRes.StdErr)
-              $negExit = $negRes.ExitCode
-              if ($negExit -eq 0 -or ($negOut -notmatch "MANDATORY_DEPENDENCY_MISSING") -or ($negOut -notmatch [regex]::Escape($fnTarget)) -or ($negOut -match "EARLY_HF2438_PS51_OK_COUNT") -or (Test-Path -LiteralPath (Join-Path $negTargetRoot "State"))) {
-                throw "EARLY_HF2439_NEG_PROBE_FAILED ($fnTarget, exit=$negExit): $negOut"
-              }
+              $negIsolationRes = Invoke-EarlyGateExpectedNegative `
+                -Label "Probe:$fnTarget" `
+                -Executable $ps51Exe `
+                -Arguments @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $earlyProbePath, "-BootstrapPath", $negBootPath, "-TargetRoot", $negTargetRoot) `
+                -WorkingDirectory $earlyTmpRoot `
+                -ExpectedErrorCode "MANDATORY_DEPENDENCY_MISSING" `
+                -ExpectedFunctionName $fnTarget `
+                -ForbiddenMarker "EARLY_HF2438_PS51_OK_COUNT" `
+                -TargetRoot $negTargetRoot `
+                -ExecFailureCode "EARLY_HF2439_NEG_EXEC" `
+                -AssertFailureCode "EARLY_HF2439_NEG_PROBE_FAILED"
+
+              Write-Host ("[INFO] HF24.3.10 Isolation (Probe:{0}): PreLastExit={1}, ChildExit={2}, PostInvokeLastExit={3}, PostAssertLastExit={4}" -f $fnTarget, $negIsolationRes.PreLastExitCode, $negIsolationRes.ChildExitCode, $negIsolationRes.PostInvokeLastExit, $negIsolationRes.PostAssertLastExit) -ForegroundColor Cyan
+
               if ($stripCase.DirectTest) {
-                $dirRes = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
-                  "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                  "-File", $earlyDirectProbePath,
-                  "-BootstrapPath", $negBootPath,
-                  "-TargetRoot", $negTargetRoot
-                ) -WorkingDirectory $earlyTmpRoot -AllowNonZeroExit -FailureCode "EARLY_HF2439_DIR_EXEC"
-                $dirOut = ($dirRes.StdOut + "`n" + $dirRes.StdErr)
-                $dirExit = $dirRes.ExitCode
-                if ($dirExit -eq 0 -or ($dirOut -notmatch "MANDATORY_DEPENDENCY_MISSING") -or ($dirOut -notmatch [regex]::Escape($fnTarget)) -or ($dirOut -match "EARLY_HF2438_PS51_OK_COUNT") -or (Test-Path -LiteralPath (Join-Path $negTargetRoot "State"))) {
-                  throw "EARLY_HF2439_DIRECT_NEG_FAILED ($fnTarget, exit=$dirExit): $dirOut"
+                $dirIsolationRes = Invoke-EarlyGateExpectedNegative `
+                  -Label "Direct:$fnTarget" `
+                  -Executable $ps51Exe `
+                  -Arguments @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $earlyDirectProbePath, "-BootstrapPath", $negBootPath, "-TargetRoot", $negTargetRoot) `
+                  -WorkingDirectory $earlyTmpRoot `
+                  -ExpectedErrorCode "MANDATORY_DEPENDENCY_MISSING" `
+                  -ExpectedFunctionName $fnTarget `
+                  -ForbiddenMarker "EARLY_HF2438_PS51_OK_COUNT" `
+                  -TargetRoot $negTargetRoot `
+                  -ExecFailureCode "EARLY_HF2439_DIR_EXEC" `
+                  -AssertFailureCode "EARLY_HF2439_DIRECT_NEG_FAILED"
+
+                Write-Host ("[INFO] HF24.3.10 Isolation (Direct:{0}): PreLastExit={1}, ChildExit={2}, PostInvokeLastExit={3}, PostAssertLastExit={4}" -f $fnTarget, $dirIsolationRes.PreLastExitCode, $dirIsolationRes.ChildExitCode, $dirIsolationRes.PostInvokeLastExit, $dirIsolationRes.PostAssertLastExit) -ForegroundColor Cyan
+              }
+            }
+
+            # 5. HF24.3.10 Windows PS 5.1 Negative Exit Code Isolation & GitHub Actions Shell Contract Self-Tests (P0-05)
+            $hf24310ChildScript = Join-Path $earlyTmpRoot "hf24310_child_probe.ps1"
+            $hf24310ChildBody = @(
+              'param([string]$Mode = "ExpectedFail")'
+              '$ErrorActionPreference = "Stop"'
+              'switch ($Mode) {'
+              '  "Success" {'
+              '    Write-Output "CHILD_POSITIVE_OK"'
+              '    exit 0'
+              '  }'
+              '  "ExpectedFail" {'
+              '    Write-Output "MANDATORY_DEPENDENCY_MISSING: Missing Test-SamAttServiceIdentityLockProbe"'
+              '    exit 3'
+              '  }'
+              '  "WrongCode" {'
+              '    Write-Output "WRONG_ERROR_CODE: Test-SamAttServiceIdentityLockProbe"'
+              '    exit 3'
+              '  }'
+              '  "MissingMessage" {'
+              '    Write-Output "MANDATORY_DEPENDENCY_MISSING: Missing unrelated function"'
+              '    exit 3'
+              '  }'
+              '  "UnexpectedSuccess" {'
+              '    Write-Output "EARLY_HF2438_PS51_OK_COUNT=1"'
+              '    exit 0'
+              '  }'
+              '  default {'
+              '    throw "UNKNOWN_MODE"'
+              '  }'
+              '}'
+            ) -join "`r`n"
+            [System.IO.File]::WriteAllText($hf24310ChildScript, ($hf24310ChildBody + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+
+            $hf24310ParentHarness = Join-Path $earlyTmpRoot "hf24310_parent_gha_sim.ps1"
+            $hf24310ParentBody = @(
+              'param('
+              '  [string]$BootstrapPath,'
+              '  [string]$ChildScriptPath,'
+              '  [string]$WorkDir,'
+              '  [string]$Scenario'
+              ')'
+              '$ErrorActionPreference = "Stop"'
+              '. $BootstrapPath'
+              '$ghaTail = {'
+              '  if ((Test-Path -LiteralPath variable:\LASTEXITCODE)) { exit $LASTEXITCODE }'
+              '}'
+              '$allOk = $false'
+              '$tmpCaseDir = Join-Path $WorkDir ("case_" + $Scenario + "_" + [Guid]::NewGuid().ToString("N").Substring(0, 6))'
+              'New-Item -ItemType Directory -Path $tmpCaseDir -Force | Out-Null'
+              'try {'
+              '  switch ($Scenario) {'
+              '    "Positive" {'
+              '      $r = Invoke-SamAttNativeCommand -Executable (Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe") -Arguments @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $ChildScriptPath, "-Mode", "Success") -WorkingDirectory $WorkDir -FailureCode "POS_FAIL"'
+              '      if ($r.ExitCode -ne 0 -or $LASTEXITCODE -ne 0 -or ($r.StdOut -notmatch "CHILD_POSITIVE_OK")) { throw "POS_ASSERT_FAILED" }'
+              '      $allOk = $true'
+              '    }'
+              '    "UnexpectedFailFatal" {'
+              '      [void](Invoke-SamAttNativeCommand -Executable (Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe") -Arguments @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $ChildScriptPath, "-Mode", "ExpectedFail") -WorkingDirectory $WorkDir -FailureCode "UNEXPECTED_NATIVE_FAIL")'
+              '      $allOk = $true'
+              '    }'
+              '    "UnisolatedNegativeGhaBug" {'
+              '      $r = Invoke-SamAttNativeCommand -Executable (Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe") -Arguments @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $ChildScriptPath, "-Mode", "ExpectedFail") -WorkingDirectory $WorkDir -AllowNonZeroExit -FailureCode "NEG_EXEC"'
+              '      if ($r.ExitCode -eq 0 -or ($r.StdOut -notmatch "MANDATORY_DEPENDENCY_MISSING")) { throw "ASSERT_FAIL" }'
+              '      Write-Output ("UNISOLATED_CHILD=" + $r.ExitCode + ",LAST=" + $LASTEXITCODE)'
+              '      & $ghaTail'
+              '    }'
+              '    "IsolatedNegativeGhaOk" {'
+              '      $preLast = if (Test-Path -LiteralPath variable:\LASTEXITCODE) { [int]$LASTEXITCODE } else { 0 }'
+              '      $r = Invoke-SamAttNativeCommand -Executable (Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe") -Arguments @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $ChildScriptPath, "-Mode", "ExpectedFail") -WorkingDirectory $WorkDir -AllowNonZeroExit -FailureCode "NEG_EXEC"'
+              '      $postInvoke = [int]$LASTEXITCODE'
+              '      $childCode = [int]$r.ExitCode'
+              '      if ($childCode -eq 0 -or ($r.StdOut -notmatch "MANDATORY_DEPENDENCY_MISSING") -or ($r.StdOut -notmatch "Test-SamAttServiceIdentityLockProbe") -or ($r.StdOut -match "EARLY_HF2438_PS51_OK_COUNT")) { throw "NEG_ASSERT_FAIL" }'
+              '      $global:LASTEXITCODE = 0'
+              '      $postAssert = [int]$LASTEXITCODE'
+              '      $structured = [PSCustomObject]@{ ChildExitCode = $childCode; Pre = $preLast; PostInvoke = $postInvoke; PostAssert = $postAssert }'
+              '      Write-Output ("ISO_METRICS=" + $structured.Pre + ":" + $structured.ChildExitCode + ":" + $structured.PostInvoke + ":" + $structured.PostAssert)'
+              '      $allOk = $true'
+              '    }'
+              '    "WrongErrorCode" {'
+              '      $r = Invoke-SamAttNativeCommand -Executable (Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe") -Arguments @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $ChildScriptPath, "-Mode", "WrongCode") -WorkingDirectory $WorkDir -AllowNonZeroExit -FailureCode "NEG_EXEC"'
+              '      if ($r.ExitCode -eq 0 -or ($r.StdOut -notmatch "MANDATORY_DEPENDENCY_MISSING")) { throw "WRONG_CODE_DETECTED" }'
+              '      $global:LASTEXITCODE = 0; $allOk = $true'
+              '    }'
+              '    "MissingMessage" {'
+              '      $r = Invoke-SamAttNativeCommand -Executable (Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe") -Arguments @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $ChildScriptPath, "-Mode", "MissingMessage") -WorkingDirectory $WorkDir -AllowNonZeroExit -FailureCode "NEG_EXEC"'
+              '      if ($r.ExitCode -eq 0 -or ($r.StdOut -notmatch "MANDATORY_DEPENDENCY_MISSING") -or ($r.StdOut -notmatch "Test-SamAttServiceIdentityLockProbe")) { throw "MISSING_MSG_DETECTED" }'
+              '      $global:LASTEXITCODE = 0; $allOk = $true'
+              '    }'
+              '    "UnexpectedSuccess" {'
+              '      $r = Invoke-SamAttNativeCommand -Executable (Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe") -Arguments @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $ChildScriptPath, "-Mode", "UnexpectedSuccess") -WorkingDirectory $WorkDir -AllowNonZeroExit -FailureCode "NEG_EXEC"'
+              '      if ($r.ExitCode -eq 0 -or ($r.StdOut -match "EARLY_HF2438_PS51_OK_COUNT")) { throw "UNEXPECTED_SUCCESS_DETECTED" }'
+              '      $global:LASTEXITCODE = 0; $allOk = $true'
+              '    }'
+              '    "FailedPositiveAssertion" {'
+              '      $r = Invoke-SamAttNativeCommand -Executable (Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe") -Arguments @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $ChildScriptPath, "-Mode", "Success") -WorkingDirectory $WorkDir -FailureCode "POS_EXEC"'
+              '      if ($true) { throw "POSITIVE_ASSERTION_FAILED" }'
+              '      $allOk = $true'
+              '    }'
+              '    "CleanupFailAfterPass" {'
+              '      $allOk = $true'
+              '    }'
+              '    "CleanupFailAfterTestFail" {'
+              '      throw "PRIMARY_TEST_FAILURE"'
+              '    }'
+              '  }'
+              '} finally {'
+              '  try {'
+              '    if ($Scenario -eq "CleanupFailAfterPass" -or $Scenario -eq "CleanupFailAfterTestFail") {'
+              '      throw "SIMULATED_LOCKED_CLEANUP_ERROR"'
+              '    }'
+              '    if (Test-Path -LiteralPath $tmpCaseDir) { Remove-Item -LiteralPath $tmpCaseDir -Recurse -Force -ErrorAction Stop }'
+              '  } catch {'
+              '    if ($allOk) { throw ("EARLY_GATE_CLEANUP_FAILED: " + $_.Exception.Message) } else { Write-Warning ("CLEANUP_WARN: " + $_.Exception.Message) }'
+              '  }'
+              '}'
+              'if (-not $allOk -or ($LASTEXITCODE -ne 0)) { throw "COMPLETION_CONTRACT_VIOLATED" }'
+              'Write-Output "ISO_PARENT_OK=1"'
+              'exit 0'
+            ) -join "`r`n"
+            [System.IO.File]::WriteAllText($hf24310ParentHarness, ($hf24310ParentBody + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+
+            foreach ($p05Spec in @(
+              @{ Scenario = "Positive"; ExpectExit = 0; ExactExit = $true; MustMatch = "ISO_PARENT_OK=1"; MustNotMatch = "" },
+              @{ Scenario = "UnexpectedFailFatal"; ExpectExit = 1; ExactExit = $false; MustMatch = "UNEXPECTED_NATIVE_FAIL"; MustNotMatch = "ISO_PARENT_OK=1" },
+              @{ Scenario = "UnisolatedNegativeGhaBug"; ExpectExit = 3; ExactExit = $true; MustMatch = "UNISOLATED_CHILD=3,LAST=3"; MustNotMatch = "ISO_PARENT_OK=1" },
+              @{ Scenario = "IsolatedNegativeGhaOk"; ExpectExit = 0; ExactExit = $true; MustMatch = "ISO_METRICS=0:3:3:0"; MustNotMatch = "" },
+              @{ Scenario = "WrongErrorCode"; ExpectExit = 1; ExactExit = $false; MustMatch = "WRONG_CODE_DETECTED"; MustNotMatch = "ISO_PARENT_OK=1" },
+              @{ Scenario = "MissingMessage"; ExpectExit = 1; ExactExit = $false; MustMatch = "MISSING_MSG_DETECTED"; MustNotMatch = "ISO_PARENT_OK=1" },
+              @{ Scenario = "UnexpectedSuccess"; ExpectExit = 1; ExactExit = $false; MustMatch = "UNEXPECTED_SUCCESS_DETECTED"; MustNotMatch = "ISO_PARENT_OK=1" },
+              @{ Scenario = "FailedPositiveAssertion"; ExpectExit = 1; ExactExit = $false; MustMatch = "POSITIVE_ASSERTION_FAILED"; MustNotMatch = "ISO_PARENT_OK=1" },
+              @{ Scenario = "CleanupFailAfterPass"; ExpectExit = 1; ExactExit = $false; MustMatch = "EARLY_GATE_CLEANUP_FAILED"; MustNotMatch = "ISO_PARENT_OK=1" },
+              @{ Scenario = "CleanupFailAfterTestFail"; ExpectExit = 1; ExactExit = $false; MustMatch = "PRIMARY_TEST_FAILURE"; MustNotMatch = "EARLY_GATE_CLEANUP_FAILED" }
+            )) {
+              $scName = $p05Spec.Scenario
+              $scRes = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
+                "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                "-File", $hf24310ParentHarness,
+                "-BootstrapPath", $repoBoot,
+                "-ChildScriptPath", $hf24310ChildScript,
+                "-WorkDir", $earlyTmpRoot,
+                "-Scenario", $scName
+              ) -WorkingDirectory $earlyTmpRoot -AllowNonZeroExit -FailureCode "HF24310_SELFTEST_EXEC"
+              $scOut = ($scRes.StdOut + "`n" + $scRes.StdErr)
+              if ($p05Spec.ExactExit) {
+                if ($scRes.ExitCode -ne $p05Spec.ExpectExit) {
+                  throw "HF24310_SELFTEST_FAILED ($scName): Expected exact ExitCode $($p05Spec.ExpectExit), got $($scRes.ExitCode): $scOut"
+                }
+              } else {
+                if ($scRes.ExitCode -eq 0) {
+                  throw "HF24310_SELFTEST_FAILED ($scName): Expected non-zero ExitCode, got 0: $scOut"
+                }
+              }
+              if (-not [string]::IsNullOrWhiteSpace($p05Spec.MustMatch) -and ($scOut -notmatch [regex]::Escape($p05Spec.MustMatch))) {
+                throw "HF24310_SELFTEST_FAILED ($scName): Output missing '$($p05Spec.MustMatch)': $scOut"
+              }
+              if (-not [string]::IsNullOrWhiteSpace($p05Spec.MustNotMatch) -and ($scOut -match [regex]::Escape($p05Spec.MustNotMatch))) {
+                throw "HF24310_SELFTEST_FAILED ($scName): Output must not contain '$($p05Spec.MustNotMatch)': $scOut"
+              }
+              # Isolate validated self-test negative child exit code strictly after all assertions pass
+              $global:LASTEXITCODE = 0
+            }
+
+            if ($LASTEXITCODE -ne 0) {
+              throw "EARLY_GATE_UNEXPECTED_LASTEXITCODE: Expected LASTEXITCODE=0 before completion, got $LASTEXITCODE"
+            }
+            $earlyGateAllPassed = $true
+          } finally {
+            if (Test-Path -LiteralPath $earlyTmpRoot) {
+              try {
+                Remove-Item -LiteralPath $earlyTmpRoot -Recurse -Force -ErrorAction Stop
+              } catch {
+                $cleanupErr = "EARLY_GATE_CLEANUP_FAILED: Failed to clean up '$earlyTmpRoot': $($_.Exception.Message)"
+                if ($earlyGateAllPassed) {
+                  throw $cleanupErr
+                } else {
+                  Write-Warning $cleanupErr
                 }
               }
             }
-          } finally {
-            Remove-Item -LiteralPath $earlyTmpRoot -Recurse -Force -ErrorAction SilentlyContinue
+            if ($earlyGateAllPassed -and (Test-Path -LiteralPath $earlyTmpRoot)) {
+              throw "EARLY_GATE_CLEANUP_FAILED: Temporary directory '$earlyTmpRoot' remained after cleanup."
+            }
           }
-          Write-Host "[PASS] Early Gate HF24.3.8 + HF24.3.9 (14/14 checks): Windows PowerShell 5.1 normalization, DryRun contract, fresh child isolation & mandatory dependency fail-closed verified." -ForegroundColor Green
+
+          if (-not $earlyGateAllPassed) {
+            throw "EARLY_GATE_INCOMPLETE: Early Gate did not reach verified completion."
+          }
+          if ($LASTEXITCODE -ne 0) {
+            throw "EARLY_GATE_UNEXPECTED_LASTEXITCODE: Unexpected non-zero LASTEXITCODE ($LASTEXITCODE) at completion boundary."
+          }
+          Write-Host "[PASS] Early Gate HF24.3.8 + HF24.3.9 + HF24.3.10 (14/14 checks + P0-05 negative exit isolation verified, LASTEXITCODE=$LASTEXITCODE)." -ForegroundColor Green
+          exit 0
 
       - name: Set up Production Node.js v26.13.1 on Windows
         uses: actions/setup-node@v4
@@ -339,6 +579,9 @@ jobs:
             throw ("DOTNET_X86_ARCH_MISMATCH: {0} must be 32-bit x86 (0x014c), got 0x{1:X4}" -f $x86DotnetExe, $x86Machine)
           }
           $finalRuntimes = (& $x86DotnetExe --list-runtimes 2>&1) | Out-String
+          if ($LASTEXITCODE -ne 0) {
+            throw "DOTNET_X86_LIST_RUNTIMES_FAILED: $x86DotnetExe --list-runtimes exited with code $LASTEXITCODE"
+          }
           Write-Host "Verified 32-bit .NET x86 host ($x86DotnetExe, PE=0x014c) runtimes:`n$finalRuntimes" -ForegroundColor Green
           if ($finalRuntimes -notmatch 'Microsoft\.NETCore\.App\s+10\.') {
             throw "DOTNET_X86_NET10_MISSING: Microsoft.NETCore.App 10.x not listed by $x86DotnetExe"
@@ -497,6 +740,9 @@ jobs:
           Write-Host "[PASS] ScannerTimeCli.exe executed natively on Windows 32-bit .NET 10 x86 runtime (--version, --help, --smoke-test: processArchitecture=x86, pointerSizeBits=32, nativeSdkLoadVerified=true)." -ForegroundColor Green
 
           $unexpectedDirtyGit = @(git status --porcelain | Where-Object { $_ -notmatch 'ScannerReader/ScannerTimeCli\.' })
+          if ($LASTEXITCODE -ne 0) {
+            throw "GIT_STATUS_FAILED: git status --porcelain exited with code $LASTEXITCODE"
+          }
           if ($unexpectedDirtyGit.Count -gt 0) {
             throw "ScannerTimeCli CI build left unexpected dirty files in git working tree: $($unexpectedDirtyGit -join ', ')"
           }
@@ -1705,23 +1951,40 @@ jobs:
 
           $extractNegBootPath = Join-Path $env:TEMP "probe_hf2439_extracted_missing_boot_$shortSha.ps1"
           $extractNegRoot = Join-Path $env:TEMP "sam_att_ci_extract_neg_root_$shortSha"
+          $extractNegAllOk = $false
           try {
             $origExtBoot = [System.IO.File]::ReadAllText($cleanBootMod04, [System.Text.UTF8Encoding]::new($false))
             $modExtBoot = $origExtBoot -replace '(?m)^function\s+Test-SamAttServiceIdentityLockProbe\b', 'function Removed_Extracted_Probe_ForTest'
             [System.IO.File]::WriteAllText($extractNegBootPath, $modExtBoot, [System.Text.UTF8Encoding]::new($false))
+            $extractPreLastExit = if (Test-Path -LiteralPath variable:\LASTEXITCODE) { [int]$LASTEXITCODE } else { 0 }
             $extractNegRes = Invoke-SamAttNativeCommand -Executable $freshPs51ExeMod04 -Arguments @(
               "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
               "-File", $extractDryProbePath,
               "-BootstrapPath", $extractNegBootPath,
               "-TargetRoot", $extractNegRoot
             ) -WorkingDirectory $env:TEMP -AllowNonZeroExit -FailureCode "EXTRACTED_NEG_PROBE_EXEC"
+            $extractPostInvokeLastExit = if (Test-Path -LiteralPath variable:\LASTEXITCODE) { [int]$LASTEXITCODE } else { -1 }
             $extractNegCombined = ($extractNegRes.StdOut + "`n" + $extractNegRes.StdErr)
-            if ($extractNegRes.ExitCode -eq 0 -or ($extractNegCombined -notmatch "MANDATORY_DEPENDENCY_MISSING") -or ($extractNegCombined -notmatch "Test-SamAttServiceIdentityLockProbe") -or ($extractNegCombined -match "EXTRACTED_DRYRUN_OK_COUNT") -or (Test-Path -LiteralPath (Join-Path $extractNegRoot "State"))) {
-              throw "Extracted authoritative toolkit negative stripped-dependency probe did not fail closed properly (Exit=$($extractNegRes.ExitCode)): $extractNegCombined"
+            if ($extractNegRes.ExitCode -eq 0 -or $extractPostInvokeLastExit -ne $extractNegRes.ExitCode -or ($extractNegCombined -notmatch "MANDATORY_DEPENDENCY_MISSING") -or ($extractNegCombined -notmatch "Test-SamAttServiceIdentityLockProbe") -or ($extractNegCombined -match "EXTRACTED_DRYRUN_OK_COUNT") -or (Test-Path -LiteralPath (Join-Path $extractNegRoot "State"))) {
+              throw "Extracted authoritative toolkit negative stripped-dependency probe did not fail closed properly (Pre=$extractPreLastExit, Exit=$($extractNegRes.ExitCode), PostInvoke=$extractPostInvokeLastExit): $extractNegCombined"
             }
+            $global:LASTEXITCODE = 0
+            Write-Host ("[INFO] HF24.3.10 Isolation (Module04:ExtractedNegProbe): PreLastExit={0}, ChildExit={1}, PostInvokeLastExit={2}, PostAssertLastExit={3}" -f $extractPreLastExit, $extractNegRes.ExitCode, $extractPostInvokeLastExit, [int]$LASTEXITCODE) -ForegroundColor Cyan
+            $extractNegAllOk = $true
           } finally {
-            Remove-Item -LiteralPath $extractDryProbePath, $extractNegBootPath -Force -ErrorAction SilentlyContinue
-            Remove-Item -LiteralPath $extractNegRoot -Recurse -Force -ErrorAction SilentlyContinue
+            foreach ($rmTarget in @($extractDryProbePath, $extractNegBootPath, $extractNegRoot)) {
+              if (Test-Path -LiteralPath $rmTarget) {
+                try {
+                  Remove-Item -LiteralPath $rmTarget -Recurse -Force -ErrorAction Stop
+                } catch {
+                  if ($extractNegAllOk) {
+                    throw "EXTRACTED_NEG_CLEANUP_FAILED: Failed to clean up '$rmTarget': $($_.Exception.Message)"
+                  } else {
+                    Write-Warning "EXTRACTED_NEG_CLEANUP_WARN: Failed to clean up '$rmTarget': $($_.Exception.Message)"
+                  }
+                }
+              }
+            }
           }
 
           $stateInitRes = Initialize-SamAttScannerStateDirectory -SamAttRoot $hf20UpgradeTestRoot -ServiceName "SamAttV2Standalone" -ServiceAccount "NT AUTHORITY\NetworkService" -VerifyServiceIdentityProbe
@@ -1903,7 +2166,15 @@ jobs:
           }
           Write-Host "[PASS] Module 05 & P1-04: SyntheticFixtureStatus=$($rbEvidence.SyntheticFixtureStatus), HistoricalCheckoutStaticVerificationStatus=$($rbEvidence.HistoricalCheckoutStaticVerificationStatus), ActualHistoricalRollbackStatus=$($rbEvidence.ActualHistoricalRollbackStatus)." -ForegroundColor Green
 
-          Remove-Item -LiteralPath $stageBundleApp, $cleanExtractDir, $hf20UpgradeTestRoot, $rbTestRoot -Recurse -Force -ErrorAction SilentlyContinue
+          foreach ($modRmDir in @($stageBundleApp, $cleanExtractDir, $hf20UpgradeTestRoot, $rbTestRoot)) {
+            if (Test-Path -LiteralPath $modRmDir) {
+              Remove-Item -LiteralPath $modRmDir -Recurse -Force -ErrorAction Stop
+            }
+          }
+          if ($LASTEXITCODE -ne 0) {
+            throw "MODULE0405_UNEXPECTED_LASTEXITCODE: Unexpected non-zero LASTEXITCODE ($LASTEXITCODE) at completion boundary."
+          }
+          exit 0
 
       - name: Publish Authoritative Windows x86 Release Artifact Bundle
         uses: actions/upload-artifact@v4

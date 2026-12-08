@@ -436,7 +436,7 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
     const bootstrapSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts', 'BootstrapRuntime.ps1'), 'utf8');
     const upgradeCiSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts', 'Test_Windows_Upgrade_CI.ps1'), 'utf8');
 
-    const earlyGateName = 'Early Gate — Windows PowerShell 5.1 Scalar/Array Normalization, DryRun Contract & Mandatory Dependency Integrity (HF24.3.9)';
+    const earlyGateName = 'Early Gate — Windows PowerShell 5.1 Normalization, DryRun Contract, Dependency Fail-Closed & Negative Exit Isolation (HF24.3.10)';
     const earlyGateIdx = ciYaml.indexOf(earlyGateName);
     const harnessIdx = ciYaml.indexOf('Run Real Windows Production Upgrade Pipeline Regression Harness');
     const bundleIdx = ciYaml.indexOf('Package Authoritative CI Release Bundle');
@@ -521,6 +521,85 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
         upgradeCiSrc.includes('MANDATORY_DEPENDENCY_MISSING') &&
         upgradeCiSrc.includes('Test-SamAttServiceIdentityLockProbe'),
       'Test_Windows_Upgrade_CI.ps1 must enforce strengthened 7i-17 and 7i-17b verification'
+    );
+  });
+
+  await t.test('15. HOTFIX #24.3.10 FINAL: Expected Negative Test Exit Code Isolation, Explicit Completion Boundaries & P0-05/P0-06 CI Audit', () => {
+    const upgradeCiSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts', 'Test_Windows_Upgrade_CI.ps1'), 'utf8');
+    const bootstrapSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts', 'BootstrapRuntime.ps1'), 'utf8');
+
+    const earlyIdx = ciYaml.indexOf('Early Gate — Windows PowerShell 5.1');
+    const npmCiIdx = ciYaml.indexOf('run: npm ci');
+    assert.ok(earlyIdx > 0 && npmCiIdx > earlyIdx, 'Must locate Early Gate section before npm ci');
+    const earlySection = ciYaml.slice(earlyIdx, npmCiIdx);
+
+    for (const marker of [
+      'function Invoke-EarlyGateExpectedNegative',
+      '$earlyGateAllPassed = $false',
+      '$earlyGateAllPassed = $true',
+      'EARLY_GATE_CLEANUP_FAILED',
+      'EARLY_GATE_INCOMPLETE',
+      'EARLY_GATE_UNEXPECTED_LASTEXITCODE',
+      'PreLastExit=',
+      'ChildExit=',
+      'PostInvokeLastExit=',
+      'PostAssertLastExit=',
+      'UnisolatedNegativeGhaBug',
+      'IsolatedNegativeGhaOk',
+      'WrongErrorCode',
+      'MissingMessage',
+      'UnexpectedSuccess',
+      'FailedPositiveAssertion',
+      'CleanupFailAfterPass',
+      'CleanupFailAfterTestFail',
+      'ISO_METRICS=0:3:3:0',
+      'variable:\\LASTEXITCODE',
+      'exit 0',
+    ]) {
+      assert.equal(
+        earlySection.includes(marker),
+        true,
+        `Early Gate in ci.yml must include HOTFIX #24.3.10 requirement ${marker}`
+      );
+    }
+
+    // Explicit exit 0 in Early Gate must appear ONLY after finally cleanup, PASS log, and LASTEXITCODE check (never in finally/catch)
+    const earlyFinallyIdx = earlySection.lastIndexOf('finally {');
+    const earlyPassIdx = earlySection.lastIndexOf('Write-Host "[PASS] Early Gate');
+    const earlyExitZeroIdx = earlySection.lastIndexOf('          exit 0');
+    assert.ok(
+      earlyFinallyIdx > 0 &&
+        earlyPassIdx > earlyFinallyIdx &&
+        earlyExitZeroIdx > earlyPassIdx &&
+        !/finally\s*\{[\s\S]*\bexit\s+0\b/.test(earlySection.slice(earlyFinallyIdx, earlyPassIdx)),
+      'Early Gate must execute exit 0 strictly after finally cleanup, completion checks, and PASS log'
+    );
+
+    // P0-06 Audit across remaining CI steps
+    assert.ok(
+      ciYaml.includes('EXTRACTED_NEG_CLEANUP_FAILED') &&
+        ciYaml.includes('Module04:ExtractedNegProbe') &&
+        ciYaml.includes('MODULE0405_UNEXPECTED_LASTEXITCODE') &&
+        ciYaml.includes('DOTNET_X86_LIST_RUNTIMES_FAILED') &&
+        ciYaml.includes('GIT_STATUS_FAILED'),
+      'ci.yml must isolate Module 04 extracted negative probe, check native tool exit codes, and guard Module 04/05 completion boundary'
+    );
+
+    // Shared production helper Invoke-SamAttNativeCommand remains unweakened
+    assert.equal(
+      bootstrapSrc.includes('if ($exitCode -ne 0 -and -not $AllowNonZeroExit)'),
+      true,
+      'BootstrapRuntime.ps1 Invoke-SamAttNativeCommand must continue throwing on unexpected non-zero exit codes'
+    );
+
+    // Test_Windows_Upgrade_CI.ps1 P0-05 matrix (7k-01..7k-12)
+    assert.ok(
+      upgradeCiSrc.includes('7k-01-Positive') &&
+        upgradeCiSrc.includes('7k-04-12-IsolatedGhaOk') &&
+        upgradeCiSrc.includes('7k-10:') &&
+        upgradeCiSrc.includes('7k-11:') &&
+        upgradeCiSrc.includes('WIN_CI_UNEXPECTED_LASTEXITCODE'),
+      'Test_Windows_Upgrade_CI.ps1 must enforce 7k-01..7k-12 negative exit isolation matrix and completion guard'
     );
   });
 });

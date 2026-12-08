@@ -45,6 +45,7 @@ function Assert-Condition {
     }
 }
 
+$upgradeSuiteAllPassed = $false
 try {
     Write-Host "=== [Win CI Upgrade Test 1/7] Root-Scoped Robocopy Parity & Backup/Rollback Nested Config Preservation ===" -ForegroundColor Cyan
     $roboSrc = Join-Path $ciTemp "robo_src"
@@ -623,6 +624,7 @@ try {
             Assert-Condition ($failAclRbRes.ExitCode -ne 0 -and ($failAclCombined -match "STATE_DIR_ACL_VERIFICATION_FAILED")) "7h-9: Rollback must fail closed with STATE_DIR_ACL_VERIFICATION_FAILED when conflicting Deny rule exists"
             Assert-Condition (-not (Test-Path -LiteralPath $prodEnvTs)) "7h-9: Active App must NOT be modified when State ACL verification fails pre-stop"
             Assert-Condition (((Get-FileHash -LiteralPath (Join-Path $prodApp "package.json") -Algorithm SHA256).Hash) -eq $preDenyPkgHash) "7h-9: Active App package.json must remain untouched when ACL check fails"
+            $global:LASTEXITCODE = 0
         } finally {
             $cleanDenySec = [System.IO.Directory]::GetAccessControl($prodLockDir, [System.Security.AccessControl.AccessControlSections]::Access)
             [void]$cleanDenySec.RemoveAccessRule($denyRuleProd)
@@ -642,6 +644,7 @@ try {
             ) -WorkingDirectory $ciTemp -AllowNonZeroExit -FailureCode "HF2434_LIVE_LOCK_EXEC"
             Assert-Condition ($liveLockBlocked.ExitCode -ne 0 -and (($liveLockBlocked.StdOut + "`n" + $liveLockBlocked.StdErr) -match "ROLLBACK_BLOCKED_ACTIVE_SCANNER_OPERATION")) "7h-10: Rollback must fail closed when live scanner lock is active"
             Assert-Condition (Test-Path -LiteralPath $liveLockPath -PathType Leaf) "7h-10: Active scanner lock file must NOT be removed indiscriminately"
+            $global:LASTEXITCODE = 0
         } finally {
             Remove-Item -LiteralPath $liveLockPath -Force -ErrorAction SilentlyContinue
         }
@@ -836,6 +839,7 @@ try {
         Assert-Condition ($combined7i17 -notmatch "HF2437_FRESH_PS51_OK_COUNT") "7i-17: Stripped dependency probe must NEVER emit HF2437_FRESH_PS51_OK_COUNT"
         Assert-Condition (-not (Test-Path -LiteralPath (Join-Path $unusedDryRoot7i17 "State"))) "7i-17: Stripped dependency probe must NOT create State directory"
         Assert-Condition (-not (Test-Path -LiteralPath $unusedDryRoot7i17)) "7i-17: Stripped dependency probe must leave unused target root untouched"
+        $global:LASTEXITCODE = 0
 
         # 7i-17b: Direct Initialize-SamAttScannerStateDirectory -DryRun call (without external Assert wrapper) must also fail closed on stripped probe function
         $directNegProbePath = Join-Path $ciTemp "probe_hf2439_direct_init_neg.ps1"
@@ -856,6 +860,7 @@ try {
         ) -WorkingDirectory $ciTemp -AllowNonZeroExit -FailureCode "DIRECT_MISSING_PROBE_FN_EXEC"
         $directCombined7i17 = (($resDirectMissing.StdOut + "`n" + $resDirectMissing.StdErr) | Out-String)
         Assert-Condition ($resDirectMissing.ExitCode -ne 0 -and ($directCombined7i17 -match "MANDATORY_DEPENDENCY_MISSING") -and ($directCombined7i17 -match "Test-SamAttServiceIdentityLockProbe") -and ($directCombined7i17 -notmatch "HF2439_DIRECT_UNEXPECTED_OK") -and (-not (Test-Path -LiteralPath (Join-Path $unusedDryRoot7i17 "State")))) "7i-17b: Direct Initialize-SamAttScannerStateDirectory -DryRun must fail closed with MANDATORY_DEPENDENCY_MISSING + Test-SamAttServiceIdentityLockProbe"
+        $global:LASTEXITCODE = 0
 
         # 7i-18: Custom WinSW service account (LocalService -> S-1-5-19) in DryRun still creates zero State dir and emits 1 object
         $dryCustomWinSwRoot = Join-Path $ciTemp "Hf2437_DryCustomWinSw"
@@ -1028,7 +1033,192 @@ try {
             Assert-Condition ($dMsg -match 'ObjectCount=(\d+)' -and ($dMsg -notmatch 'ObjectCount=(?:\s|\[|$)')) "7j-20: Diagnostic message must always contain numeric ObjectCount=(\d+): $dMsg"
         }
 
-        Write-Host "[PASS] Test 7/7: Full Windows Upgrade Pipeline, Backup/Rollback Nested Parity, Fresh PS 5.1 CleanToolkit, Missing Dependency Fail-Closed, HOTFIX #24.3.4 SID ACL, HOTFIX #24.3.7 Single-Object DryRun Contract (7i-01..7i-20) & HOTFIX #24.3.8 Validator Matrix (7j-01..7j-20) Verified!" -ForegroundColor Green
+        # 7k. HOTFIX #24.3.10 FINAL: PowerShell 5.1 Expected Negative Test Exit Code Isolation & CI Completion Contract (7k-01 .. 7k-12)
+        $hf24310ChildPath = Join-Path $ciTemp "probe_hf24310_child.ps1"
+        $hf24310ChildBody = @(
+            'param([string]$CaseMode = "ExpectedFail")'
+            '$ErrorActionPreference = "Stop"'
+            'switch ($CaseMode) {'
+            '    "PositiveOk" { Write-Output "HF24310_CHILD_OK"; exit 0 }'
+            '    "ExpectedFail" { Write-Output "MANDATORY_DEPENDENCY_MISSING: Test-SamAttServiceIdentityLockProbe"; exit 4 }'
+            '    "WrongErrorCode" { Write-Output "OTHER_ERROR_CODE: Test-SamAttServiceIdentityLockProbe"; exit 4 }'
+            '    "MissingMessage" { Write-Output "MANDATORY_DEPENDENCY_MISSING: WrongFn"; exit 4 }'
+            '    "UnexpectedSuccess" { Write-Output "HF2437_FRESH_PS51_OK_COUNT=1"; exit 0 }'
+            '    default { throw "UNKNOWN_CASE_MODE" }'
+            '}'
+        ) -join "`r`n"
+        [System.IO.File]::WriteAllText($hf24310ChildPath, ($hf24310ChildBody + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+        [void](Test-SamAttScriptParamBlockAst -ScriptPath $hf24310ChildPath -ExpectedParameters @("CaseMode") -RequireParamBlock -RequireAscii -FailureCode "HF24310_CHILD_AST_INVALID")
+
+        $hf24310ParentPath = Join-Path $ciTemp "probe_hf24310_parent.ps1"
+        $hf24310ParentBody = @(
+            'param([string]$BootstrapPath, [string]$ChildPath, [string]$WorkDir, [string]$Scenario)'
+            '$ErrorActionPreference = "Stop"'
+            '. $BootstrapPath'
+            '$psExe = Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe"'
+            '$ghaTail = { if ((Test-Path -LiteralPath variable:\LASTEXITCODE)) { exit $LASTEXITCODE } }'
+            '$allPassed = $false'
+            '$caseTmp = Join-Path $WorkDir ("hf24310_case_" + $Scenario + "_" + [Guid]::NewGuid().ToString("N").Substring(0, 6))'
+            'New-Item -ItemType Directory -Path $caseTmp -Force | Out-Null'
+            'try {'
+            '    switch ($Scenario) {'
+            '        "7k-01-Positive" {'
+            '            $r = Invoke-SamAttNativeCommand -Executable $psExe -Arguments @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $ChildPath, "-CaseMode", "PositiveOk") -WorkingDirectory $WorkDir -FailureCode "K01_EXEC"'
+            '            if ($r.ExitCode -ne 0 -or $LASTEXITCODE -ne 0 -or ($r.StdOut -notmatch "HF24310_CHILD_OK")) { throw "K01_FAIL" }'
+            '            $allPassed = $true'
+            '        }'
+            '        "7k-02-UnexpectedFailFatal" {'
+            '            [void](Invoke-SamAttNativeCommand -Executable $psExe -Arguments @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $ChildPath, "-CaseMode", "ExpectedFail") -WorkingDirectory $WorkDir -FailureCode "K02_UNEXPECTED_FATAL")'
+            '            $allPassed = $true'
+            '        }'
+            '        "7k-03-12-UnisolatedGhaBug" {'
+            '            $pre = if (Test-Path -LiteralPath variable:\LASTEXITCODE) { [int]$LASTEXITCODE } else { 0 }'
+            '            $r = Invoke-SamAttNativeCommand -Executable $psExe -Arguments @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $ChildPath, "-CaseMode", "ExpectedFail") -WorkingDirectory $WorkDir -AllowNonZeroExit -FailureCode "K03_EXEC"'
+            '            $post = [int]$LASTEXITCODE'
+            '            if ($r.ExitCode -eq 0 -or ($r.StdOut -notmatch "MANDATORY_DEPENDENCY_MISSING")) { throw "K03_ASSERT_FAIL" }'
+            '            Write-Output ("TRACE_UNISOLATED=" + $pre + ":" + $r.ExitCode + ":" + $post)'
+            '            & $ghaTail'
+            '        }'
+            '        "7k-04-12-IsolatedGhaOk" {'
+            '            $pre = if (Test-Path -LiteralPath variable:\LASTEXITCODE) { [int]$LASTEXITCODE } else { 0 }'
+            '            $r = Invoke-SamAttNativeCommand -Executable $psExe -Arguments @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $ChildPath, "-CaseMode", "ExpectedFail") -WorkingDirectory $WorkDir -AllowNonZeroExit -FailureCode "K04_EXEC"'
+            '            $postInvoke = [int]$LASTEXITCODE'
+            '            $childExit = [int]$r.ExitCode'
+            '            if ($childExit -eq 0 -or $postInvoke -ne $childExit -or ($r.StdOut -notmatch "MANDATORY_DEPENDENCY_MISSING") -or ($r.StdOut -notmatch "Test-SamAttServiceIdentityLockProbe") -or ($r.StdOut -match "HF2437_FRESH_PS51_OK_COUNT")) { throw "K04_ASSERT_FAIL" }'
+            '            $global:LASTEXITCODE = 0'
+            '            $postAssert = [int]$LASTEXITCODE'
+            '            Write-Output ("TRACE_ISOLATED=" + $pre + ":" + $childExit + ":" + $postInvoke + ":" + $postAssert)'
+            '            $allPassed = $true'
+            '        }'
+            '        "7k-05-WrongErrorCode" {'
+            '            $r = Invoke-SamAttNativeCommand -Executable $psExe -Arguments @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $ChildPath, "-CaseMode", "WrongErrorCode") -WorkingDirectory $WorkDir -AllowNonZeroExit -FailureCode "K05_EXEC"'
+            '            if ($r.ExitCode -eq 0 -or ($r.StdOut -notmatch "MANDATORY_DEPENDENCY_MISSING")) { throw "K05_WRONG_ERROR_CODE" }'
+            '            $global:LASTEXITCODE = 0; $allPassed = $true'
+            '        }'
+            '        "7k-06-MissingMessage" {'
+            '            $r = Invoke-SamAttNativeCommand -Executable $psExe -Arguments @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $ChildPath, "-CaseMode", "MissingMessage") -WorkingDirectory $WorkDir -AllowNonZeroExit -FailureCode "K06_EXEC"'
+            '            if ($r.ExitCode -eq 0 -or ($r.StdOut -notmatch "MANDATORY_DEPENDENCY_MISSING") -or ($r.StdOut -notmatch "Test-SamAttServiceIdentityLockProbe")) { throw "K06_MISSING_MSG" }'
+            '            $global:LASTEXITCODE = 0; $allPassed = $true'
+            '        }'
+            '        "7k-07-UnexpectedSuccess" {'
+            '            $r = Invoke-SamAttNativeCommand -Executable $psExe -Arguments @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $ChildPath, "-CaseMode", "UnexpectedSuccess") -WorkingDirectory $WorkDir -AllowNonZeroExit -FailureCode "K07_EXEC"'
+            '            if ($r.ExitCode -eq 0 -or ($r.StdOut -match "HF2437_FRESH_PS51_OK_COUNT")) { throw "K07_UNEXPECTED_SUCCESS" }'
+            '            $global:LASTEXITCODE = 0; $allPassed = $true'
+            '        }'
+            '        "7k-08-FailedPositive" {'
+            '            $r = Invoke-SamAttNativeCommand -Executable $psExe -Arguments @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $ChildPath, "-CaseMode", "PositiveOk") -WorkingDirectory $WorkDir -FailureCode "K08_EXEC"'
+            '            if ($true) { throw "K08_POSITIVE_ASSERT_FAILED" }'
+            '            $allPassed = $true'
+            '        }'
+            '        "7k-09a-CleanupFailAfterPass" {'
+            '            $allPassed = $true'
+            '        }'
+            '        "7k-09b-CleanupFailAfterTestFail" {'
+            '            throw "K09_PRIMARY_FAILURE"'
+            '        }'
+            '    }'
+            '} finally {'
+            '    try {'
+            '        if ($Scenario -eq "7k-09a-CleanupFailAfterPass" -or $Scenario -eq "7k-09b-CleanupFailAfterTestFail") {'
+            '            throw "SIMULATED_CLEANUP_IO_ERROR"'
+            '        }'
+            '        if (Test-Path -LiteralPath $caseTmp) { Remove-Item -LiteralPath $caseTmp -Recurse -Force -ErrorAction Stop }'
+            '    } catch {'
+            '        if ($allPassed) { throw ("K09_CLEANUP_FAILED: " + $_.Exception.Message) } else { Write-Warning ("K09_CLEANUP_WARN: " + $_.Exception.Message) }'
+            '    }'
+            '}'
+            'if (-not $allPassed -or ($LASTEXITCODE -ne 0)) { throw "K_COMPLETION_VIOLATED" }'
+            'Write-Output "K_PARENT_OK=1"'
+            'exit 0'
+        ) -join "`r`n"
+        [System.IO.File]::WriteAllText($hf24310ParentPath, ($hf24310ParentBody + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+        [void](Test-SamAttScriptParamBlockAst -ScriptPath $hf24310ParentPath -ExpectedParameters @("BootstrapPath", "ChildPath", "WorkDir", "Scenario") -RequireParamBlock -RequireAscii -FailureCode "HF24310_PARENT_AST_INVALID")
+
+        foreach ($kCase in @(
+            @{ Scenario = "7k-01-Positive"; ExactExit = 0; Match = "K_PARENT_OK=1"; NotMatch = "" },
+            @{ Scenario = "7k-02-UnexpectedFailFatal"; ExactExit = -1; Match = "K02_UNEXPECTED_FATAL"; NotMatch = "K_PARENT_OK=1" },
+            @{ Scenario = "7k-03-12-UnisolatedGhaBug"; ExactExit = 4; Match = "TRACE_UNISOLATED=0:4:4"; NotMatch = "K_PARENT_OK=1" },
+            @{ Scenario = "7k-04-12-IsolatedGhaOk"; ExactExit = 0; Match = "TRACE_ISOLATED=0:4:4:0"; NotMatch = "" },
+            @{ Scenario = "7k-05-WrongErrorCode"; ExactExit = -1; Match = "K05_WRONG_ERROR_CODE"; NotMatch = "K_PARENT_OK=1" },
+            @{ Scenario = "7k-06-MissingMessage"; ExactExit = -1; Match = "K06_MISSING_MSG"; NotMatch = "K_PARENT_OK=1" },
+            @{ Scenario = "7k-07-UnexpectedSuccess"; ExactExit = -1; Match = "K07_UNEXPECTED_SUCCESS"; NotMatch = "K_PARENT_OK=1" },
+            @{ Scenario = "7k-08-FailedPositive"; ExactExit = -1; Match = "K08_POSITIVE_ASSERT_FAILED"; NotMatch = "K_PARENT_OK=1" },
+            @{ Scenario = "7k-09a-CleanupFailAfterPass"; ExactExit = -1; Match = "K09_CLEANUP_FAILED"; NotMatch = "K_PARENT_OK=1" },
+            @{ Scenario = "7k-09b-CleanupFailAfterTestFail"; ExactExit = -1; Match = "K09_PRIMARY_FAILURE"; NotMatch = "K09_CLEANUP_FAILED" }
+        )) {
+            $kRes = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
+                "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                "-File", $hf24310ParentPath,
+                "-BootstrapPath", $cleanBootstrapPs1,
+                "-ChildPath", $hf24310ChildPath,
+                "-WorkDir", $ciTemp,
+                "-Scenario", $kCase.Scenario
+            ) -WorkingDirectory $ciTemp -AllowNonZeroExit -FailureCode "HF24310_MATRIX_EXEC"
+            $kCombined = ($kRes.StdOut + "`n" + $kRes.StdErr)
+            if ($kCase.ExactExit -ge 0) {
+                Assert-Condition ($kRes.ExitCode -eq $kCase.ExactExit) "$($kCase.Scenario): Expected exact exit code $($kCase.ExactExit), got $($kRes.ExitCode): $kCombined"
+            } else {
+                Assert-Condition ($kRes.ExitCode -ne 0) "$($kCase.Scenario): Expected non-zero exit code, got 0: $kCombined"
+            }
+            if (-not [string]::IsNullOrWhiteSpace($kCase.Match)) {
+                Assert-Condition ($kCombined -match [regex]::Escape($kCase.Match)) "$($kCase.Scenario): Missing expected output '$($kCase.Match)': $kCombined"
+            }
+            if (-not [string]::IsNullOrWhiteSpace($kCase.NotMatch)) {
+                Assert-Condition ($kCombined -notmatch [regex]::Escape($kCase.NotMatch)) "$($kCase.Scenario): Unexpected output '$($kCase.NotMatch)': $kCombined"
+            }
+            $global:LASTEXITCODE = 0
+        }
+
+        # 7k-10, 7k-11, 7k-12: Execute ACTUAL Early Gate script extracted from .github/workflows/ci.yml in fresh PS 5.1 under GHA LASTEXITCODE tail
+        $ciYmlPath = Join-Path $WorkspaceRoot ".github\workflows\ci.yml"
+        Assert-Condition (Test-Path -LiteralPath $ciYmlPath -PathType Leaf) "7k-10: Missing .github\workflows\ci.yml in WorkspaceRoot"
+        $ciLines = [System.IO.File]::ReadAllLines($ciYmlPath, [System.Text.UTF8Encoding]::new($false))
+        $egStart = -1
+        $egEnd = -1
+        for ($li = 0; $li -lt $ciLines.Length; $li++) {
+            if ($egStart -lt 0 -and $ciLines[$li] -match '^\s*-\s*name:\s*Early Gate') {
+                for ($lj = $li + 1; $lj -lt $ciLines.Length; $lj++) {
+                    if ($ciLines[$lj] -match '^\s*run:\s*\|\s*$') { $egStart = $lj + 1; break }
+                }
+            } elseif ($egStart -ge 0 -and $ciLines[$li] -match '^\s*-\s*name:\s*Set up Production Node\.js') {
+                $egEnd = $li - 1
+                break
+            }
+        }
+        Assert-Condition ($egStart -gt 0 -and $egEnd -gt $egStart) "7k-10: Must extract Early Gate script body from ci.yml"
+        $egBodyLines = New-Object System.Collections.Generic.List[string]
+        for ($li = $egStart; $li -le $egEnd; $li++) {
+            $rawL = $ciLines[$li]
+            if ($rawL.Length -ge 10 -and $rawL.StartsWith("          ")) {
+                [void]$egBodyLines.Add($rawL.Substring(10))
+            } elseif ([string]::IsNullOrWhiteSpace($rawL)) {
+                [void]$egBodyLines.Add("")
+            }
+        }
+        $egExtractedBody = ($egBodyLines -join "`r`n")
+        $egExtractedBodyGhaTail = ($egExtractedBody -replace '(?m)^exit 0\s*$', 'if ((Test-Path -LiteralPath variable:\LASTEXITCODE)) { exit $LASTEXITCODE }')
+        $egIntactPath = Join-Path $ciTemp "probe_hf24310_actual_early_gate.ps1"
+        [System.IO.File]::WriteAllText($egIntactPath, ($egExtractedBodyGhaTail + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+        $egIntactRes = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
+            "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+            "-File", $egIntactPath
+        ) -WorkingDirectory $WorkspaceRoot -AllowNonZeroExit -FailureCode "HF24310_EARLY_GATE_INTACT_EXEC"
+        $egIntactOut = ($egIntactRes.StdOut + "`n" + $egIntactRes.StdErr)
+        Assert-Condition ($egIntactRes.ExitCode -eq 0 -and ($egIntactOut -match "EARLY_GATE|Early Gate") -and ($egIntactOut -match "LASTEXITCODE=0")) "7k-10: Complete extracted Early Gate must exit 0 with LASTEXITCODE=0 under GHA shell tail (exit=$($egIntactRes.ExitCode)): $egIntactOut"
+
+        # 7k-11: Intentionally broken Early Gate (missing assertion / tampered check) MUST return non-zero
+        $egBrokenBody = $egExtractedBody.Replace('$rScalar.ObjectCount -ne 1', '$rScalar.ObjectCount -ne 999')
+        Assert-Condition ($egBrokenBody -cne $egExtractedBody) "7k-11: Intentional Early Gate mutation must alter script"
+        $egBrokenPath = Join-Path $ciTemp "probe_hf24310_broken_early_gate.ps1"
+        [System.IO.File]::WriteAllText($egBrokenPath, ($egBrokenBody + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+        $egBrokenRes = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
+            "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+            "-File", $egBrokenPath
+        ) -WorkingDirectory $WorkspaceRoot -AllowNonZeroExit -FailureCode "HF24310_EARLY_GATE_BROKEN_EXEC"
+        Assert-Condition ($egBrokenRes.ExitCode -ne 0) "7k-11: Intentionally broken Early Gate must exit non-zero (got $($egBrokenRes.ExitCode))"
+        $global:LASTEXITCODE = 0
+
+        Write-Host "[PASS] Test 7/7: Full Windows Upgrade Pipeline, Backup/Rollback Nested Parity, Fresh PS 5.1 CleanToolkit, Missing Dependency Fail-Closed, HOTFIX #24.3.4 SID ACL, HOTFIX #24.3.7 DryRun Contract (7i-01..7i-20), HOTFIX #24.3.8 Validator Matrix (7j-01..7j-20) & HOTFIX #24.3.10 Negative Exit Isolation (7k-01..7k-12) Verified!" -ForegroundColor Green
 
         Write-Host "=== [Win CI Upgrade Test 8/8] Windows ESM file:/// URI Conversion (Spaces, Unicode, #, %) & Node Runtime Consistency (P0-08/P0-09) ===" -ForegroundColor Cyan
         # 8a. Drive-letter tsx loader URI format & real Node --import execution
@@ -1416,6 +1606,7 @@ try {
             Assert-Condition (((Get-FileHash -LiteralPath (Join-Path $extProdApp "release-manifest.json") -Algorithm SHA256).Hash) -eq $extAppManPreHash) "Active App release-manifest.json must remain untouched on Stage 4b failure"
 
             Write-Host "[PASS] Test 9/9: Production Test Environment Isolation, Case-Safe Env Restoration (10/10 FIX #9 Cases) & Selective Cleanup Verified!" -ForegroundColor Green
+            $upgradeSuiteAllPassed = $true
         } finally {
             Restore-SamAttProcessEnvSnapshot -Snapshot $origRunnerEnvSnap
             Remove-Item -LiteralPath $sentinelFile -Force -ErrorAction SilentlyContinue
@@ -1427,5 +1618,11 @@ try {
     }
 } finally {
     Remove-Item -LiteralPath $ciTemp -Recurse -Force -ErrorAction SilentlyContinue
+}
+if (-not $upgradeSuiteAllPassed) {
+    throw "WIN_CI_SUITE_INCOMPLETE: Windows Upgrade CI Harness did not complete all stages."
+}
+if ($LASTEXITCODE -ne 0) {
+    throw "WIN_CI_UNEXPECTED_LASTEXITCODE: Unexpected non-zero LASTEXITCODE ($LASTEXITCODE) remained at harness completion."
 }
 exit 0
