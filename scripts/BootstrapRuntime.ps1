@@ -1822,6 +1822,20 @@ function Initialize-SamAttScannerStateDirectory {
     if ([string]::IsNullOrWhiteSpace($SamAttRoot)) {
         throw "${FailureCode}: SamAttRoot cannot be empty."
     }
+    if ($null -eq (Get-Command -Name "Assert-SamAttMandatoryFunctionsLoaded" -CommandType Function -ErrorAction SilentlyContinue)) {
+        throw "MANDATORY_DEPENDENCY_MISSING: Missing mandatory function dependency(ies) in Initialize-SamAttScannerStateDirectory: Assert-SamAttMandatoryFunctionsLoaded"
+    }
+    [void](Assert-SamAttMandatoryFunctionsLoaded -Context "Initialize-SamAttScannerStateDirectory" -FailureCode "MANDATORY_DEPENDENCY_MISSING" -FunctionNames @(
+        "Assert-SamAttCoHostedIsolation",
+        "Assert-SamAttPathNoReparsePointHierarchy",
+        "Resolve-SamAttWindowsServiceAccount",
+        "Resolve-SamAttPrincipalSecurityIdentifier",
+        "Test-SamAttServiceIdentityIsolation",
+        "Test-SamAttDirectoryAccessRulesCompliant",
+        "Test-SamAttServiceIdentityLockProbe",
+        "Assert-SamAttStateDirectoryResultContract"
+    ))
+
     $canonicalRoot = [System.IO.Path]::GetFullPath($SamAttRoot).TrimEnd('\', '/')
     $stateDir = Join-Path $canonicalRoot "State"
     $lockDir  = Join-Path $stateDir "scanner_locks"

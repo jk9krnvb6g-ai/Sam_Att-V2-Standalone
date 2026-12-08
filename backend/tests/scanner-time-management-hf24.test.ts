@@ -2948,7 +2948,11 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
     // HF2437-01: Every Assert-SamAttCoHostedIsolation & Assert-SamAttPathNoReparsePointHierarchy invocation inside Initialize-SamAttScannerStateDirectory MUST discard output
     const helperCalls = initFnBody
       .split(/\r?\n/)
-      .filter((line) => /\bAssert-SamAtt(?:CoHostedIsolation|PathNoReparsePointHierarchy)\b/.test(line));
+      .filter((line) => {
+        const trimmed = line.trim();
+        if (trimmed.startsWith('"') || trimmed.startsWith("'") || trimmed.startsWith('#')) return false;
+        return /\bAssert-SamAtt(?:CoHostedIsolation|PathNoReparsePointHierarchy)\b/.test(line);
+      });
     assert.ok(
       helperCalls.length >= 6,
       `HF2437-01: Expected >= 6 isolation/reparse checks in Initialize-SamAttScannerStateDirectory (found ${helperCalls.length})`
@@ -3180,6 +3184,149 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
         upgradeCiText.includes('[object[]]$provRepeatArr = @()') &&
         upgradeCiText.includes('[object[]]$dryCustomArr = @()'),
       'HF2438-05: Section 7i must use [object[]] + .Length normalization consistently'
+    );
+  });
+
+  // ==========================================================================
+  // Group Q — HOTFIX #24.3.9 FINAL: Mandatory Dependency Fail-Closed & Clean Toolkit Integrity (HF2439-01 .. HF2439-05)
+  // ==========================================================================
+  await t.test('Group Q — HOTFIX #24.3.9 FINAL: Mandatory Dependency Fail-Closed & Clean Toolkit Integrity (HF2439-01 .. HF2439-05)', async () => {
+    const repoRoot = process.cwd();
+    const bootstrapPs1Text = fs.readFileSync(path.resolve(repoRoot, 'scripts', 'BootstrapRuntime.ps1'), 'utf8');
+    const upgradeCiText = fs.readFileSync(path.resolve(repoRoot, 'scripts', 'Test_Windows_Upgrade_CI.ps1'), 'utf8');
+
+    const initMatch = bootstrapPs1Text.match(
+      /function Initialize-SamAttScannerStateDirectory\s*\{([\s\S]*?)^\}\s*\r?\n\s*function Assert-SamAttStateDirectoryResultContract/m
+    );
+    assert.ok(initMatch, 'HF2439-01: Must locate Initialize-SamAttScannerStateDirectory body');
+    const initBody = initMatch[1];
+
+    // HF2439-01: Initialize-SamAttScannerStateDirectory validates Assert-SamAttMandatoryFunctionsLoaded before DryRun/mutations and never calls lock probe in DryRun
+    const idxGuardSelf = initBody.indexOf('Get-Command -Name "Assert-SamAttMandatoryFunctionsLoaded"');
+    const idxAssertCall = initBody.indexOf('Assert-SamAttMandatoryFunctionsLoaded -Context "Initialize-SamAttScannerStateDirectory"');
+    const idxDryReturn = initBody.indexOf('if ($DryRun)');
+    const idxLockProbeInvoke = initBody.indexOf('$probeResult = Test-SamAttServiceIdentityLockProbe');
+    assert.ok(
+      idxGuardSelf > 0 &&
+        idxAssertCall > idxGuardSelf &&
+        idxDryReturn > idxAssertCall &&
+        idxLockProbeInvoke > idxDryReturn,
+      'HF2439-01: Dependency validation must execute before DryRun early return, while lock probe invocation stays strictly after DryRun return'
+    );
+    for (const depName of [
+      '"Assert-SamAttCoHostedIsolation"',
+      '"Assert-SamAttPathNoReparsePointHierarchy"',
+      '"Resolve-SamAttWindowsServiceAccount"',
+      '"Resolve-SamAttPrincipalSecurityIdentifier"',
+      '"Test-SamAttServiceIdentityIsolation"',
+      '"Test-SamAttDirectoryAccessRulesCompliant"',
+      '"Test-SamAttServiceIdentityLockProbe"',
+      '"Assert-SamAttStateDirectoryResultContract"',
+    ]) {
+      assert.equal(
+        initBody.slice(idxAssertCall, idxDryReturn).includes(depName),
+        true,
+        `HF2439-01: Initialize-SamAttScannerStateDirectory must require ${depName} prior to DryRun`
+      );
+    }
+    assert.equal(
+      initBody.slice(idxAssertCall, idxDryReturn).includes('-FailureCode "MANDATORY_DEPENDENCY_MISSING"'),
+      true,
+      'HF2439-01: Initialize-SamAttScannerStateDirectory dependency guard must fail with MANDATORY_DEPENDENCY_MISSING'
+    );
+
+    // HF2439-02: probe_hf2437_dryrun_contract.ps1 enforces Assert-SamAttMandatoryFunctionsLoaded before Initialize-SamAttScannerStateDirectory
+    const probeBlockMatch = upgradeCiText.match(/\$probeDryScriptBody\s*=\s*@\(([\s\S]*?)\)\s*-\s*join/);
+    assert.ok(probeBlockMatch, 'HF2439-02: Must locate $probeDryScriptBody in Test_Windows_Upgrade_CI.ps1');
+    const probeBodyText = probeBlockMatch[1];
+    assert.ok(
+      probeBodyText.includes('Get-Command -Name "Assert-SamAttMandatoryFunctionsLoaded"') &&
+        probeBodyText.includes('Assert-SamAttMandatoryFunctionsLoaded -Context "FreshPS51 Probe" -FailureCode "MANDATORY_DEPENDENCY_MISSING"') &&
+        probeBodyText.includes('"Test-SamAttServiceIdentityLockProbe"') &&
+        probeBodyText.indexOf('Assert-SamAttMandatoryFunctionsLoaded') < probeBodyText.indexOf('Initialize-SamAttScannerStateDirectory -SamAttRoot'),
+      'HF2439-02: probe_hf2437_dryrun_contract.ps1 must check Assert-SamAttMandatoryFunctionsLoaded before calling Initialize-SamAttScannerStateDirectory'
+    );
+
+    // HF2439-03: Test 7i-17 and 7i-17b enforce AST, SHA-256, error code, exact function name, no success marker, and no State dir
+    for (const reqMarker of [
+      '7i-17:',
+      '7i-17b:',
+      'Removed_SamAtt_Probe_ForTest',
+      '[System.Management.Automation.Language.Parser]::ParseFile',
+      'FunctionDefinitionAst',
+      'MANDATORY_DEPENDENCY_MISSING',
+      'Test-SamAttServiceIdentityLockProbe',
+      'HF2437_FRESH_PS51_OK_COUNT',
+      'HF2439_DIRECT_UNEXPECTED_OK',
+      'Hf2437_UnusedRoot_7i17',
+    ]) {
+      assert.equal(
+        upgradeCiText.includes(reqMarker),
+        true,
+        `HF2439-03: Test_Windows_Upgrade_CI.ps1 must enforce ${reqMarker} in 7i-17`
+      );
+    }
+
+    // HF2439-04: All production lifecycle entry points validate Assert-SamAttMandatoryFunctionsLoaded BEFORE DryRun/service stop/file replacement/State mutations
+    const entryScripts = [
+      { rel: 'Deploy_Sam_Att.ps1', extra: ['"Test-SamAttServiceIdentityLockProbe"', '"Assert-SamAttStateDirectoryResultContract"', '"Assert-SamAttSnapshotParity"'] },
+      { rel: 'Rollback_Sam_Att.ps1', extra: ['"Test-SamAttServiceIdentityLockProbe"', '"Assert-SamAttStateDirectoryResultContract"'] },
+      { rel: 'scripts/Stage_Build_Sam_Att.ps1', extra: ['"Test-SamAttServiceIdentityLockProbe"', '"Assert-SamAttStateDirectoryResultContract"', '"ConvertTo-SamAttNodeFileUri"'] },
+      { rel: 'Backup_Sam_Att.ps1', extra: ['"Test-SamAttServiceIdentityLockProbe"', '"Assert-SamAttStateDirectoryResultContract"', '"Assert-SamAttSnapshotParity"'] },
+      { rel: 'Install_Sam_Att.ps1', extra: ['"Test-SamAttServiceIdentityLockProbe"', '"Assert-SamAttStateDirectoryResultContract"', '"Assert-SamAttScannerOperationsQuiescent"'] },
+      { rel: 'scripts/UpdateWorker.ps1', extra: ['"Test-SamAttServiceIdentityLockProbe"', '"Assert-SamAttStateDirectoryResultContract"'] },
+      { rel: 'Update_Sam_Att.ps1', extra: ['"Test-SamAttServiceIdentityLockProbe"', '"Assert-SamAttStateDirectoryResultContract"', '"Resolve-SamAttInstalledReleaseIdentity"'] },
+      { rel: 'Update.ps1', extra: ['"Test-SamAttServiceIdentityLockProbe"', '"Assert-SamAttStateDirectoryResultContract"'] },
+    ];
+    for (const spec of entryScripts) {
+      const fullPath = path.resolve(repoRoot, spec.rel);
+      const src = fs.readFileSync(fullPath, 'utf8');
+      const idxMandatory = src.indexOf('Assert-SamAttMandatoryFunctionsLoaded -Context');
+      assert.ok(idxMandatory > 0, `HF2439-04: ${spec.rel} must call Assert-SamAttMandatoryFunctionsLoaded`);
+      for (const reqFn of spec.extra) {
+        assert.equal(
+          src.includes(reqFn),
+          true,
+          `HF2439-04: ${spec.rel} must validate ${reqFn} in mandatory dependency list`
+        );
+      }
+      const idxDry = src.indexOf('if ($isDryRunMode)');
+      if (idxDry >= 0) {
+        assert.ok(
+          idxMandatory < idxDry,
+          `HF2439-04: ${spec.rel} must run Assert-SamAttMandatoryFunctionsLoaded BEFORE DryRun early exit`
+        );
+      }
+      const idxLock = src.indexOf('Acquire-AtomicLifecycleLock');
+      if (idxLock >= 0) {
+        assert.ok(
+          idxMandatory < idxLock,
+          `HF2439-04: ${spec.rel} must run Assert-SamAttMandatoryFunctionsLoaded BEFORE Acquire-AtomicLifecycleLock`
+        );
+      }
+    }
+
+    // HF2439-05: Repo hygiene — all .ps1 files remain 7-bit ASCII and ScannerSyncCli.exe SHA-256 unchanged
+    const psDirs = [repoRoot, path.join(repoRoot, 'scripts'), path.join(repoRoot, 'PowerShell'), path.join(repoRoot, 'deployment')];
+    for (const dir of psDirs) {
+      if (!fs.existsSync(dir)) continue;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.ps1')) continue;
+        const buf = fs.readFileSync(path.join(dir, entry.name));
+        for (let i = 0; i < buf.length; i++) {
+          assert.ok(buf[i] <= 0x7f, `HF2439-05: Non-ASCII byte 0x${buf[i].toString(16)} in ${entry.name}`);
+        }
+      }
+    }
+    const syncExeSha = crypto
+      .createHash('sha256')
+      .update(fs.readFileSync(path.resolve(repoRoot, 'ScannerReader', 'ScannerSyncCli.exe')))
+      .digest('hex')
+      .toLowerCase();
+    assert.equal(
+      syncExeSha,
+      '40b7d07642d907328b3c02e054599f7a13a6b58a85df9e2b8fb3ea48a0181db2',
+      'HF2439-05: ScannerSyncCli.exe SHA-256 must remain untouched'
     );
   });
 });

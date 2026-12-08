@@ -51,6 +51,30 @@ $isDryRunMode = ($DryRun -or $WhatIfPreference)
 $appDir       = Join-Path $SamAttRoot "App"
 $logsRootDir  = Join-Path $DeploymentsDir "logs"
 
+$toolkitHasScriptsDir = Test-Path -LiteralPath (Join-Path $PSScriptRoot "scripts") -PathType Container
+$bootstrapHelper = Join-Path $PSScriptRoot "scripts\BootstrapRuntime.ps1"
+if ((-not (Test-Path -LiteralPath $bootstrapHelper -PathType Leaf)) -and (-not $toolkitHasScriptsDir)) {
+    $bootstrapHelper = Join-Path $appDir "scripts\BootstrapRuntime.ps1"
+}
+if (-not (Test-Path -LiteralPath $bootstrapHelper -PathType Leaf)) {
+    throw "BOOTSTRAP_HELPER_MISSING: Could not find scripts\BootstrapRuntime.ps1"
+}
+. $bootstrapHelper
+if ($null -eq (Get-Command -Name "Assert-SamAttMandatoryFunctionsLoaded" -CommandType Function -ErrorAction SilentlyContinue)) {
+    throw "MANDATORY_DEPENDENCY_MISSING: scripts\BootstrapRuntime.ps1 failed to define Assert-SamAttMandatoryFunctionsLoaded."
+}
+[void](Assert-SamAttMandatoryFunctionsLoaded -Context "Update.ps1" -FunctionNames @(
+    "Assert-SamAttCoHostedIsolation",
+    "Assert-SamAttPathNoReparsePointHierarchy",
+    "Resolve-SamAttPrincipalSecurityIdentifier",
+    "Test-SamAttDirectoryAccessRulesCompliant",
+    "Test-SamAttServiceIdentityLockProbe",
+    "Initialize-SamAttScannerStateDirectory",
+    "Assert-SamAttStateDirectoryResultContract",
+    "Assert-SamAttScannerOperationsQuiescent"
+))
+[void](Assert-SamAttCoHostedIsolation -CandidatePath $SamAttRoot -ServiceName $ServiceName -HttpsPort $HttpsPort)
+
 if ([string]::IsNullOrWhiteSpace($LogFilePath)) {
     $opTag = if ($Rollback) { "rollback" } else { "upgrade" }
     $stamp = (Get-Date).ToUniversalTime().ToString("yyyyMMdd_HHmmss")

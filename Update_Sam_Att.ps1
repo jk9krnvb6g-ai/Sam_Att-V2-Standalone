@@ -80,14 +80,18 @@ if (-not [string]::IsNullOrWhiteSpace($TargetCommit)) {
     $TargetCommit = $trimmedCommit.ToLowerInvariant()
 }
 
+$toolkitHasScriptsDir = Test-Path -LiteralPath (Join-Path $toolkitRoot "scripts") -PathType Container
+$bootstrapHelper = Join-Path $toolkitRoot "scripts\BootstrapRuntime.ps1"
+if ((-not (Test-Path -LiteralPath $bootstrapHelper -PathType Leaf)) -and (-not $toolkitHasScriptsDir)) {
+    $bootstrapHelper = Join-Path $AppDir "scripts\BootstrapRuntime.ps1"
+}
+if (-not (Test-Path -LiteralPath $bootstrapHelper -PathType Leaf)) {
+    throw "BOOTSTRAP_HELPER_MISSING: Could not find scripts\BootstrapRuntime.ps1"
+}
+. $bootstrapHelper
+
 $releaseIdentityModule = Join-Path $toolkitRoot "scripts\ReleaseIdentity.ps1"
-if (-not (Test-Path -LiteralPath $releaseIdentityModule -PathType Leaf)) {
-    $releaseIdentityModule = Join-Path $PSScriptRoot "scripts\ReleaseIdentity.ps1"
-}
-if (-not (Test-Path -LiteralPath $releaseIdentityModule -PathType Leaf)) {
-    $releaseIdentityModule = Join-Path (Split-Path -Parent $PSScriptRoot) "scripts\ReleaseIdentity.ps1"
-}
-if (-not (Test-Path -LiteralPath $releaseIdentityModule -PathType Leaf)) {
+if ((-not (Test-Path -LiteralPath $releaseIdentityModule -PathType Leaf)) -and (-not $toolkitHasScriptsDir)) {
     $releaseIdentityModule = Join-Path $AppDir "scripts\ReleaseIdentity.ps1"
 }
 if (-not (Test-Path -LiteralPath $releaseIdentityModule -PathType Leaf)) {
@@ -95,11 +99,22 @@ if (-not (Test-Path -LiteralPath $releaseIdentityModule -PathType Leaf)) {
 }
 . $releaseIdentityModule
 
-foreach ($reqFn in @("Resolve-SamAttInstalledReleaseIdentity", "Invoke-SamAttGitQuerySafe")) {
-    if ($null -eq (Get-Command -Name $reqFn -CommandType Function -ErrorAction SilentlyContinue)) {
-        throw "MANDATORY_DEPENDENCY_MISSING: scripts\ReleaseIdentity.ps1 failed to define '$reqFn'."
-    }
+if ($null -eq (Get-Command -Name "Assert-SamAttMandatoryFunctionsLoaded" -CommandType Function -ErrorAction SilentlyContinue)) {
+    throw "MANDATORY_DEPENDENCY_MISSING: scripts\BootstrapRuntime.ps1 failed to define Assert-SamAttMandatoryFunctionsLoaded."
 }
+[void](Assert-SamAttMandatoryFunctionsLoaded -Context "Update_Sam_Att.ps1" -FunctionNames @(
+    "Assert-SamAttCoHostedIsolation",
+    "Assert-SamAttPathNoReparsePointHierarchy",
+    "Resolve-SamAttPrincipalSecurityIdentifier",
+    "Test-SamAttDirectoryAccessRulesCompliant",
+    "Test-SamAttServiceIdentityLockProbe",
+    "Initialize-SamAttScannerStateDirectory",
+    "Assert-SamAttStateDirectoryResultContract",
+    "Assert-SamAttScannerOperationsQuiescent",
+    "Resolve-SamAttInstalledReleaseIdentity",
+    "Invoke-SamAttGitQuerySafe"
+))
+[void](Assert-SamAttCoHostedIsolation -CandidatePath $SamAttRoot -ServiceName $ServiceName -HttpsPort $HttpsPort)
 
 # 2. Resolve Current Installed Commit & Version (Authoritative release-manifest.json first)
 $activeAppDir      = if (Test-Path -LiteralPath (Join-Path $AppDir "package.json")) { $AppDir } else { $toolkitRoot }

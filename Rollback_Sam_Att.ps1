@@ -106,9 +106,13 @@ if ($null -eq (Get-Command -Name "Assert-SamAttMandatoryFunctionsLoaded" -Comman
 }
 [void](Assert-SamAttMandatoryFunctionsLoaded -Context "Rollback_Sam_Att.ps1" -FunctionNames @(
     "Assert-SamAttCoHostedIsolation",
+    "Resolve-SamAttWindowsServiceAccount",
     "Resolve-SamAttPrincipalSecurityIdentifier",
+    "Test-SamAttServiceIdentityIsolation",
     "Test-SamAttDirectoryAccessRulesCompliant",
+    "Test-SamAttServiceIdentityLockProbe",
     "Initialize-SamAttScannerStateDirectory",
+    "Assert-SamAttStateDirectoryResultContract",
     "Assert-SamAttScannerOperationsQuiescent",
     "Assert-SamAttPathNoReparsePointHierarchy",
     "Assert-SamAttScannerTimeCliIntegrity",

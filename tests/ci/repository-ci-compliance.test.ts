@@ -436,13 +436,13 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
     const bootstrapSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts', 'BootstrapRuntime.ps1'), 'utf8');
     const upgradeCiSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts', 'Test_Windows_Upgrade_CI.ps1'), 'utf8');
 
-    const earlyGateName = 'Early Gate — Windows PowerShell 5.1 Scalar/Array Normalization & DryRun Contract Validator (HF24.3.8)';
+    const earlyGateName = 'Early Gate — Windows PowerShell 5.1 Scalar/Array Normalization, DryRun Contract & Mandatory Dependency Integrity (HF24.3.9)';
     const earlyGateIdx = ciYaml.indexOf(earlyGateName);
     const harnessIdx = ciYaml.indexOf('Run Real Windows Production Upgrade Pipeline Regression Harness');
     const bundleIdx = ciYaml.indexOf('Package Authoritative CI Release Bundle');
     assert.ok(
       earlyGateIdx > 0 && earlyGateIdx < harnessIdx && earlyGateIdx < bundleIdx,
-      'ci.yml must run Early Gate HF24.3.8 BEFORE Windows Upgrade Harness and Release Bundle packaging'
+      'ci.yml must run Early Gate HF24.3.8/HF24.3.9 BEFORE Windows Upgrade Harness and Release Bundle packaging'
     );
 
     assert.ok(
@@ -467,6 +467,60 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
         upgradeCiSrc.includes('7j-01') &&
         upgradeCiSrc.includes('7j-20'),
       'BootstrapRuntime.ps1 and Test_Windows_Upgrade_CI.ps1 must enforce [object[]]/.Length normalization and 20-item validator matrix (7j-01..7j-20)'
+    );
+  });
+
+  await t.test('14. HOTFIX #24.3.9 FINAL: Mandatory Dependency Fail-Closed Early/Extracted Gates & 7i-17 AST/SHA Verification', () => {
+    const upgradeCiSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts', 'Test_Windows_Upgrade_CI.ps1'), 'utf8');
+
+    const earlyIdx = ciYaml.indexOf('Early Gate — Windows PowerShell 5.1');
+    const npmCiIdx = ciYaml.indexOf('run: npm ci');
+    assert.ok(earlyIdx > 0 && earlyIdx < npmCiIdx, 'Early Gate must execute right after Checkout BEFORE npm ci');
+
+    const earlySection = ciYaml.slice(earlyIdx, npmCiIdx);
+    for (const reqEarly of [
+      'EARLY_HF2438_PS51_OK_COUNT=1',
+      'EARLY_HF2439_EXISTING_OK=1',
+      'SimulatedCleanToolkit',
+      'Invoke-SamAttNativeCommand',
+      'Assert-SamAttMandatoryFunctionsLoaded',
+      'Initialize-SamAttScannerStateDirectory',
+      'Assert-SamAttStateDirectoryResultContract',
+      'Test-SamAttServiceIdentityLockProbe',
+      'Assert-SamAttCoHostedIsolation',
+      'Resolve-SamAttPrincipalSecurityIdentifier',
+      'Test-SamAttDirectoryAccessRulesCompliant',
+      'MANDATORY_DEPENDENCY_MISSING',
+      '[System.Management.Automation.Language.Parser]::ParseFile',
+      'FunctionDefinitionAst',
+      'EARLY_HF2439_DIRECT_NEG_FAILED',
+    ]) {
+      assert.equal(
+        earlySection.includes(reqEarly),
+        true,
+        `Early Gate in ci.yml must include ${reqEarly}`
+      );
+    }
+
+    const extractIdx = ciYaml.indexOf('[System.IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $cleanExtractDir)');
+    assert.ok(extractIdx > 0, 'ci.yml must extract release archive before extracted dependency check');
+    const postExtractSection = ciYaml.slice(extractIdx);
+    assert.ok(
+      postExtractSection.includes('Assert-SamAttMandatoryFunctionsLoaded -Context "Module 04 Extracted DryRun"') &&
+        postExtractSection.includes('EXTRACTED_NEG_PROBE_EXEC') &&
+        postExtractSection.includes('Removed_Extracted_Probe_ForTest') &&
+        postExtractSection.includes('MANDATORY_DEPENDENCY_MISSING') &&
+        postExtractSection.includes('EXTRACTED_DRYRUN_OK_COUNT'),
+      'ci.yml must verify extracted authoritative toolkit dependency integrity (positive + negative) AFTER packaging'
+    );
+
+    assert.ok(
+      upgradeCiSrc.includes('7i-17:') &&
+        upgradeCiSrc.includes('7i-17b:') &&
+        upgradeCiSrc.includes('FunctionDefinitionAst') &&
+        upgradeCiSrc.includes('MANDATORY_DEPENDENCY_MISSING') &&
+        upgradeCiSrc.includes('Test-SamAttServiceIdentityLockProbe'),
+      'Test_Windows_Upgrade_CI.ps1 must enforce strengthened 7i-17 and 7i-17b verification'
     );
   });
 });

@@ -716,6 +716,17 @@ try {
             'param([string]$BootstrapPath, [string]$TargetRoot, [string]$ForbiddenRoot)'
             '$ErrorActionPreference = "Stop"'
             '. $BootstrapPath'
+            'if ($null -eq (Get-Command -Name "Assert-SamAttMandatoryFunctionsLoaded" -CommandType Function -ErrorAction SilentlyContinue)) {'
+            '    throw "MANDATORY_DEPENDENCY_MISSING: Missing mandatory function dependency(ies) in FreshPS51 Probe: Assert-SamAttMandatoryFunctionsLoaded"'
+            '}'
+            '[void](Assert-SamAttMandatoryFunctionsLoaded -Context "FreshPS51 Probe" -FailureCode "MANDATORY_DEPENDENCY_MISSING" -FunctionNames @('
+            '    "Assert-SamAttCoHostedIsolation",'
+            '    "Resolve-SamAttPrincipalSecurityIdentifier",'
+            '    "Test-SamAttDirectoryAccessRulesCompliant",'
+            '    "Test-SamAttServiceIdentityLockProbe",'
+            '    "Initialize-SamAttScannerStateDirectory",'
+            '    "Assert-SamAttStateDirectoryResultContract"'
+            '))'
             '$res = Initialize-SamAttScannerStateDirectory -SamAttRoot $TargetRoot -ServiceName "SamAttV2Standalone" -ServiceAccount "NT AUTHORITY\NetworkService" -DryRun'
             '[void](Assert-SamAttStateDirectoryResultContract -Result $res -ExpectedDryRun $true -Context "FreshPS51" -BootstrapPath $BootstrapPath -FailureCode "FRESH_PS51_DRYRUN_CONTRACT_FAILED")'
             'if (Test-Path -LiteralPath (Join-Path $TargetRoot "State")) { throw "FRESH_PS51_DRYRUN_CREATED_STATE" }'
@@ -778,21 +789,73 @@ try {
         & $cleanRbPs1 -SamAttRoot $prodRoot -BackupRootDir $prodBackup -DeploymentsDir $prodDeploy -SnapshotDir $upgradedSnapDir -SkipServiceRestart
         Assert-Condition ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $prodLockDir -PathType Container) -and ((Get-FileHash -LiteralPath $persistMarker -Algorithm SHA256).Hash -eq $preDryRbMarkerHash)) "7i-16: Real Application-only Rollback after DryRun must preserve State\scanner_locks"
 
-        # 7i-17: Missing dependency fail-closed verification on Test-SamAttServiceIdentityLockProbe
+        # 7i-17: Missing dependency fail-closed verification on Test-SamAttServiceIdentityLockProbe (AST + SHA-256 + Probe + Direct DryRun)
         $tkMissingProbeFn = Join-Path $ciTemp "CleanToolkit_MissingProbeFn"
         Invoke-SamAttRobocopyMirror -SourceDir $cleanToolkitDir -DestDir $tkMissingProbeFn -Mirror
         $probeMissingBoot = Join-Path $tkMissingProbeFn "scripts\BootstrapRuntime.ps1"
-        $probeMissingSrc = [System.IO.File]::ReadAllText($probeMissingBoot, [System.Text.UTF8Encoding]::new($false))
-        $probeMissingSrc = $probeMissingSrc -replace '(?m)^function\s+Test-SamAttServiceIdentityLockProbe\b', 'function Removed_SamAtt_Probe_ForTest'
+        $origCleanBootHash7i17 = (Get-FileHash -LiteralPath $cleanBootstrapPs1 -Algorithm SHA256).Hash.ToLowerInvariant()
+        $origMissingBootHash7i17 = (Get-FileHash -LiteralPath $probeMissingBoot -Algorithm SHA256).Hash.ToLowerInvariant()
+        Assert-Condition ($origCleanBootHash7i17 -eq $origMissingBootHash7i17) "7i-17: CleanToolkit and copied BootstrapRuntime.ps1 must start with identical SHA-256"
+
+        $origMissingSrc = [System.IO.File]::ReadAllText($probeMissingBoot, [System.Text.UTF8Encoding]::new($false))
+        $probeDefMatches = [regex]::Matches($origMissingSrc, '(?m)^function\s+Test-SamAttServiceIdentityLockProbe\b')
+        Assert-Condition ($probeDefMatches.Count -eq 1) "7i-17: Original BootstrapRuntime.ps1 must define Test-SamAttServiceIdentityLockProbe exactly once (found $($probeDefMatches.Count))"
+
+        $probeMissingSrc = $origMissingSrc -replace '(?m)^function\s+Test-SamAttServiceIdentityLockProbe\b', 'function Removed_SamAtt_Probe_ForTest'
+        Assert-Condition ($probeMissingSrc -cne $origMissingSrc) "7i-17: Stripped dependency rename must alter BootstrapRuntime.ps1 source text"
         [System.IO.File]::WriteAllText($probeMissingBoot, $probeMissingSrc, [System.Text.UTF8Encoding]::new($false))
+
+        $modMissingBootHash7i17 = (Get-FileHash -LiteralPath $probeMissingBoot -Algorithm SHA256).Hash.ToLowerInvariant()
+        Assert-Condition ($modMissingBootHash7i17 -ne $origMissingBootHash7i17) "7i-17: Modified BootstrapRuntime.ps1 SHA-256 must differ from original"
+
+        $modTokens7i17 = $null
+        $modErrors7i17 = $null
+        $modAst7i17 = [System.Management.Automation.Language.Parser]::ParseFile($probeMissingBoot, [ref]$modTokens7i17, [ref]$modErrors7i17)
+        Assert-Condition ($modErrors7i17.Count -eq 0) "7i-17: Modified BootstrapRuntime.ps1 must parse cleanly with 0 AST errors"
+        $modFnNames7i17 = @($modAst7i17.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true) | ForEach-Object { [string]$_.Name })
+        Assert-Condition ($modFnNames7i17 -notcontains "Test-SamAttServiceIdentityLockProbe") "7i-17 AST: Test-SamAttServiceIdentityLockProbe definition must be absent from modified file"
+        Assert-Condition ($modFnNames7i17 -contains "Removed_SamAtt_Probe_ForTest") "7i-17 AST: Removed_SamAtt_Probe_ForTest definition must be present in modified file"
+
+        $unusedDryRoot7i17 = Join-Path $ciTemp "Hf2437_UnusedRoot_7i17"
+        Assert-Condition (-not (Test-Path -LiteralPath $unusedDryRoot7i17)) "7i-17: Clean target root must not exist before stripped-dependency probe"
         $resMissingProbeFn = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
             "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
             "-File", $probeDryScriptPath,
             "-BootstrapPath", $probeMissingBoot,
-            "-TargetRoot", (Join-Path $ciTemp "Hf2437_UnusedRoot"),
+            "-TargetRoot", $unusedDryRoot7i17,
             "-ForbiddenRoot", (Join-Path $ciTemp "Procurement\App")
         ) -WorkingDirectory $ciTemp -AllowNonZeroExit -FailureCode "MISSING_PROBE_FN_EXEC"
-        Assert-Condition ($resMissingProbeFn.ExitCode -ne 0) "7i-17: Stripped dependency inside probe must fail closed"
+
+        $combined7i17 = (($resMissingProbeFn.StdOut + "`n" + $resMissingProbeFn.StdErr) | Out-String)
+        $sanitized7i17 = Protect-SamAttLogText -Text ($combined7i17.Trim())
+        Write-Host "[INFO] 7i-17 Diagnostics: Path='$probeMissingBoot', OrigSha256='$origMissingBootHash7i17', ModSha256='$modMissingBootHash7i17', AST=OK(0 errors), ExitCode=$($resMissingProbeFn.ExitCode), Output='$sanitized7i17'" -ForegroundColor Cyan
+
+        Assert-Condition ($resMissingProbeFn.ExitCode -ne 0) "7i-17: Stripped dependency inside probe must fail closed with non-zero exit code (got $($resMissingProbeFn.ExitCode))"
+        Assert-Condition ($combined7i17 -match "MANDATORY_DEPENDENCY_MISSING") "7i-17: Stripped dependency probe must report MANDATORY_DEPENDENCY_MISSING (got: $sanitized7i17)"
+        Assert-Condition ($combined7i17 -match "Test-SamAttServiceIdentityLockProbe") "7i-17: Stripped dependency diagnostics must name Test-SamAttServiceIdentityLockProbe (got: $sanitized7i17)"
+        Assert-Condition ($combined7i17 -notmatch "HF2437_FRESH_PS51_OK_COUNT") "7i-17: Stripped dependency probe must NEVER emit HF2437_FRESH_PS51_OK_COUNT"
+        Assert-Condition (-not (Test-Path -LiteralPath (Join-Path $unusedDryRoot7i17 "State"))) "7i-17: Stripped dependency probe must NOT create State directory"
+        Assert-Condition (-not (Test-Path -LiteralPath $unusedDryRoot7i17)) "7i-17: Stripped dependency probe must leave unused target root untouched"
+
+        # 7i-17b: Direct Initialize-SamAttScannerStateDirectory -DryRun call (without external Assert wrapper) must also fail closed on stripped probe function
+        $directNegProbePath = Join-Path $ciTemp "probe_hf2439_direct_init_neg.ps1"
+        $directNegProbeBody = @(
+            'param([string]$BootstrapPath, [string]$TargetRoot)'
+            '$ErrorActionPreference = "Stop"'
+            '. $BootstrapPath'
+            '$res = Initialize-SamAttScannerStateDirectory -SamAttRoot $TargetRoot -ServiceName "SamAttV2Standalone" -ServiceAccount "NT AUTHORITY\NetworkService" -DryRun'
+            'Write-Output "HF2439_DIRECT_UNEXPECTED_OK"'
+        ) -join "`r`n"
+        [System.IO.File]::WriteAllText($directNegProbePath, ($directNegProbeBody + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+        [void](Test-SamAttScriptParamBlockAst -ScriptPath $directNegProbePath -ExpectedParameters @("BootstrapPath", "TargetRoot") -RequireParamBlock -RequireAscii -FailureCode "HF2439_DIRECT_PROBE_AST_INVALID")
+        $resDirectMissing = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
+            "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+            "-File", $directNegProbePath,
+            "-BootstrapPath", $probeMissingBoot,
+            "-TargetRoot", $unusedDryRoot7i17
+        ) -WorkingDirectory $ciTemp -AllowNonZeroExit -FailureCode "DIRECT_MISSING_PROBE_FN_EXEC"
+        $directCombined7i17 = (($resDirectMissing.StdOut + "`n" + $resDirectMissing.StdErr) | Out-String)
+        Assert-Condition ($resDirectMissing.ExitCode -ne 0 -and ($directCombined7i17 -match "MANDATORY_DEPENDENCY_MISSING") -and ($directCombined7i17 -match "Test-SamAttServiceIdentityLockProbe") -and ($directCombined7i17 -notmatch "HF2439_DIRECT_UNEXPECTED_OK") -and (-not (Test-Path -LiteralPath (Join-Path $unusedDryRoot7i17 "State")))) "7i-17b: Direct Initialize-SamAttScannerStateDirectory -DryRun must fail closed with MANDATORY_DEPENDENCY_MISSING + Test-SamAttServiceIdentityLockProbe"
 
         # 7i-18: Custom WinSW service account (LocalService -> S-1-5-19) in DryRun still creates zero State dir and emits 1 object
         $dryCustomWinSwRoot = Join-Path $ciTemp "Hf2437_DryCustomWinSw"

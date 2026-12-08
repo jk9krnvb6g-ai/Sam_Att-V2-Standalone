@@ -17,11 +17,13 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Early Gate — Windows PowerShell 5.1 Scalar/Array Normalization & DryRun Contract Validator (HF24.3.8)
+      - name: Early Gate — Windows PowerShell 5.1 Scalar/Array Normalization, DryRun Contract & Mandatory Dependency Integrity (HF24.3.9)
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
           $repoBoot = Join-Path $PWD "scripts\BootstrapRuntime.ps1"
+          $repoBootSha = (Get-FileHash -LiteralPath $repoBoot -Algorithm SHA256).Hash.ToLowerInvariant()
+          $repoBootRaw = [System.IO.File]::ReadAllText($repoBoot, [System.Text.UTF8Encoding]::new($false))
           . $repoBoot
 
           $validDry = [PSCustomObject]@{
@@ -103,15 +105,41 @@ jobs:
             }
           }
 
-          # 4. Execute actual Initialize-SamAttScannerStateDirectory -DryRun inside fresh Windows PowerShell 5.1 process
-          $earlyTmpRoot = Join-Path $env:TEMP ("sam_att_hf2438_early_" + [Guid]::NewGuid().ToString("N"))
-          New-Item -ItemType Directory -Path (Join-Path $earlyTmpRoot "App"), (Join-Path $earlyTmpRoot "Config") -Force | Out-Null
+          # 4. Early Gate Runtime Regression Matrix (HF24.3.8 + HF24.3.9 Items #1-#14 in Fresh Windows PowerShell 5.1)
+          $ps51Exe = Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe"
+          $earlyTmpRoot = Join-Path $env:TEMP ("sam_att_hf2439_early_" + [Guid]::NewGuid().ToString("N"))
+          $earlyCleanRoot = Join-Path $earlyTmpRoot "ValidDryRoot"
+          $earlyCleanTkDir = Join-Path $earlyTmpRoot "SimulatedCleanToolkit"
+          $earlyCleanTkScripts = Join-Path $earlyCleanTkDir "scripts"
+          New-Item -ItemType Directory -Path (Join-Path $earlyCleanRoot "App"), (Join-Path $earlyCleanRoot "Config"), $earlyCleanTkScripts -Force | Out-Null
+          Copy-Item -LiteralPath $repoBoot -Destination (Join-Path $earlyCleanTkScripts "BootstrapRuntime.ps1") -Force
+
+          # Existing State\scanner_locks fixture for item #11 (must remain 100% unchanged after DryRun)
+          $earlyExistingRoot = Join-Path $earlyTmpRoot "ExistingStateRoot"
+          $earlyExistingLockDir = Join-Path $earlyExistingRoot "State\scanner_locks"
+          New-Item -ItemType Directory -Path (Join-Path $earlyExistingRoot "App"), (Join-Path $earlyExistingRoot "Config"), $earlyExistingLockDir -Force | Out-Null
+          $earlySentinelLock = Join-Path $earlyExistingLockDir "scanner-device-early-sentinel.lock"
+          [System.IO.File]::WriteAllText($earlySentinelLock, '{"sentinel":"early_keep"}' + "`r`n", [System.Text.UTF8Encoding]::new($false))
+          $earlyPreLockHash = (Get-FileHash -LiteralPath $earlySentinelLock -Algorithm SHA256).Hash
+          $earlyPreAclSddl = ([System.IO.Directory]::GetAccessControl($earlyExistingLockDir, [System.Security.AccessControl.AccessControlSections]::Access)).Sddl
+
           try {
             $earlyProbePath = Join-Path $earlyTmpRoot "probe_hf2438_early.ps1"
             $earlyProbeBody = @(
               'param([string]$BootstrapPath, [string]$TargetRoot)'
               '$ErrorActionPreference = "Stop"'
               '. $BootstrapPath'
+              'if ($null -eq (Get-Command -Name "Assert-SamAttMandatoryFunctionsLoaded" -CommandType Function -ErrorAction SilentlyContinue)) {'
+              '    throw "MANDATORY_DEPENDENCY_MISSING: Missing mandatory function dependency(ies) in EarlyGate-FreshPS51: Assert-SamAttMandatoryFunctionsLoaded"'
+              '}'
+              '[void](Assert-SamAttMandatoryFunctionsLoaded -Context "EarlyGate-FreshPS51" -FailureCode "MANDATORY_DEPENDENCY_MISSING" -FunctionNames @('
+              '    "Assert-SamAttCoHostedIsolation",'
+              '    "Resolve-SamAttPrincipalSecurityIdentifier",'
+              '    "Test-SamAttDirectoryAccessRulesCompliant",'
+              '    "Test-SamAttServiceIdentityLockProbe",'
+              '    "Initialize-SamAttScannerStateDirectory",'
+              '    "Assert-SamAttStateDirectoryResultContract"'
+              '))'
               '$res = Initialize-SamAttScannerStateDirectory -SamAttRoot $TargetRoot -ServiceName "SamAttV2Standalone" -ServiceAccount "NT AUTHORITY\NetworkService" -DryRun'
               '$v = Assert-SamAttStateDirectoryResultContract -Result $res -ExpectedDryRun $true -Context "EarlyGate-FreshPS51" -BootstrapPath $BootstrapPath -FailureCode "EARLY_HF2438_PS51_FAILED"'
               'if ($v.ObjectCount -ne 1) { throw ("EARLY_HF2438_PS51_FAILED: Expected ObjectCount=1, got " + $v.ObjectCount) }'
@@ -121,14 +149,135 @@ jobs:
               'Write-Output ("EARLY_HF2438_PS51_OK_COUNT=" + $norm.Length)'
             ) -join "`r`n"
             [System.IO.File]::WriteAllText($earlyProbePath, ($earlyProbeBody + "`r`n"), [System.Text.UTF8Encoding]::new($false))
-            $earlyOut = (& (Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe") -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $earlyProbePath -BootstrapPath $repoBoot -TargetRoot $earlyTmpRoot 2>&1) | Out-String
-            if ($LASTEXITCODE -ne 0 -or $earlyOut -notmatch "EARLY_HF2438_PS51_OK_COUNT=1") {
-              throw "EARLY_HF2438_PS51_FAILED (exit=${LASTEXITCODE}): $earlyOut"
+
+            # #1, #9, #10: Valid repo toolkit passes inside fresh PS 5.1, returns 1 object, creates no State/
+            $earlyRes = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
+              "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+              "-File", $earlyProbePath,
+              "-BootstrapPath", $repoBoot,
+              "-TargetRoot", $earlyCleanRoot
+            ) -WorkingDirectory $earlyTmpRoot -AllowNonZeroExit -FailureCode "EARLY_HF2438_PS51_EXEC"
+            $earlyOut = ($earlyRes.StdOut + "`n" + $earlyRes.StdErr)
+            if ($earlyRes.ExitCode -ne 0 -or $earlyOut -notmatch "EARLY_HF2438_PS51_OK_COUNT=1" -or (Test-Path -LiteralPath (Join-Path $earlyCleanRoot "State"))) {
+              throw "EARLY_HF2438_PS51_FAILED (exit=$($earlyRes.ExitCode)): $earlyOut"
+            }
+
+            # #14: Simulated staged / CleanToolkit copy without node_modules passes inside fresh PS 5.1
+            $earlySimRoot = Join-Path $earlyTmpRoot "SimStagedRoot"
+            New-Item -ItemType Directory -Path (Join-Path $earlySimRoot "App"), (Join-Path $earlySimRoot "Config") -Force | Out-Null
+            $simCleanBoot = Join-Path $earlyCleanTkScripts "BootstrapRuntime.ps1"
+            $simRes = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
+              "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+              "-File", $earlyProbePath,
+              "-BootstrapPath", $simCleanBoot,
+              "-TargetRoot", $earlySimRoot
+            ) -WorkingDirectory $earlyTmpRoot -AllowNonZeroExit -FailureCode "EARLY_HF2439_CLEAN_COPY_EXEC"
+            $simOut = ($simRes.StdOut + "`n" + $simRes.StdErr)
+            if ($simRes.ExitCode -ne 0 -or $simOut -notmatch "EARLY_HF2438_PS51_OK_COUNT=1" -or (Test-Path -LiteralPath (Join-Path $earlySimRoot "State"))) {
+              throw "EARLY_HF2439_CLEAN_COPY_FAILED (exit=$($simRes.ExitCode)): $simOut"
+            }
+
+            # #11: Existing State/ and ACL remain completely unchanged after DryRun
+            $earlyExistProbePath = Join-Path $earlyTmpRoot "probe_hf2439_existing_dry.ps1"
+            $earlyExistProbeBody = @(
+              'param([string]$BootstrapPath, [string]$TargetRoot)'
+              '$ErrorActionPreference = "Stop"'
+              '. $BootstrapPath'
+              '$res = Initialize-SamAttScannerStateDirectory -SamAttRoot $TargetRoot -ServiceName "SamAttV2Standalone" -ServiceAccount "NT AUTHORITY\NetworkService" -DryRun'
+              '[void](Assert-SamAttStateDirectoryResultContract -Result $res -ExpectedDryRun $true -Context "EarlyGate-ExistingStateDryRun" -BootstrapPath $BootstrapPath -FailureCode "EARLY_HF2439_EXISTING_FAILED")'
+              'Write-Output "EARLY_HF2439_EXISTING_OK=1"'
+            ) -join "`r`n"
+            [System.IO.File]::WriteAllText($earlyExistProbePath, ($earlyExistProbeBody + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+            $existRes = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
+              "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+              "-File", $earlyExistProbePath,
+              "-BootstrapPath", $simCleanBoot,
+              "-TargetRoot", $earlyExistingRoot
+            ) -WorkingDirectory $earlyTmpRoot -AllowNonZeroExit -FailureCode "EARLY_HF2439_EXISTING_EXEC"
+            $existOut = ($existRes.StdOut + "`n" + $existRes.StdErr)
+            if ($existRes.ExitCode -ne 0 -or $existOut -notmatch "EARLY_HF2439_EXISTING_OK=1") {
+              throw "EARLY_HF2439_EXISTING_DRY_FAILED (exit=$($existRes.ExitCode)): $existOut"
+            }
+            if ((Get-FileHash -LiteralPath $earlySentinelLock -Algorithm SHA256).Hash -ne $earlyPreLockHash) {
+              throw "EARLY_HF2439_EXISTING_LOCK_MUTATED: DryRun mutated existing sentinel lock file"
+            }
+            if (([System.IO.Directory]::GetAccessControl($earlyExistingLockDir, [System.Security.AccessControl.AccessControlSections]::Access)).Sddl -ne $earlyPreAclSddl) {
+              throw "EARLY_HF2439_EXISTING_ACL_MUTATED: DryRun altered existing State\scanner_locks ACL"
+            }
+
+            # #2-#8, #12, #13: Negative stripped-dependency tests inside fresh PS 5.1 child processes (parent has $repoBoot loaded!)
+            $earlyDirectProbePath = Join-Path $earlyTmpRoot "probe_hf2439_direct_init.ps1"
+            $earlyDirectProbeBody = @(
+              'param([string]$BootstrapPath, [string]$TargetRoot)'
+              '$ErrorActionPreference = "Stop"'
+              '. $BootstrapPath'
+              '$res = Initialize-SamAttScannerStateDirectory -SamAttRoot $TargetRoot -ServiceName "SamAttV2Standalone" -ServiceAccount "NT AUTHORITY\NetworkService" -DryRun'
+              'Write-Output "EARLY_HF2438_PS51_OK_COUNT=1"'
+            ) -join "`r`n"
+            [System.IO.File]::WriteAllText($earlyDirectProbePath, ($earlyDirectProbeBody + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+
+            foreach ($stripCase in @(
+              @{ Fn = "Assert-SamAttMandatoryFunctionsLoaded"; Aliased = "Removed_Early_Guard_ForTest"; DirectTest = $true },
+              @{ Fn = "Initialize-SamAttScannerStateDirectory"; Aliased = "Removed_Early_Init_ForTest"; DirectTest = $false },
+              @{ Fn = "Assert-SamAttStateDirectoryResultContract"; Aliased = "Removed_Early_Contract_ForTest"; DirectTest = $true },
+              @{ Fn = "Test-SamAttServiceIdentityLockProbe"; Aliased = "Removed_Early_LockProbe_ForTest"; DirectTest = $true },
+              @{ Fn = "Assert-SamAttCoHostedIsolation"; Aliased = "Removed_Early_CoHosted_ForTest"; DirectTest = $true },
+              @{ Fn = "Resolve-SamAttPrincipalSecurityIdentifier"; Aliased = "Removed_Early_ResolveSid_ForTest"; DirectTest = $true },
+              @{ Fn = "Test-SamAttDirectoryAccessRulesCompliant"; Aliased = "Removed_Early_AclCheck_ForTest"; DirectTest = $true }
+            )) {
+              $fnTarget = $stripCase.Fn
+              $fnAlias = $stripCase.Aliased
+              $negBootPath = Join-Path $earlyTmpRoot ("Bootstrap_missing_" + ($fnTarget -replace '[^A-Za-z0-9]', '_') + ".ps1")
+              $pattern = '(?m)^function\s+' + [regex]::Escape($fnTarget) + '\b'
+              $negSrc = $repoBootRaw -replace $pattern, ("function " + $fnAlias)
+              if ($negSrc -ceq $repoBootRaw) {
+                throw "EARLY_HF2439_STRIP_FAILED: Pattern '$pattern' did not modify BootstrapRuntime.ps1"
+              }
+              [System.IO.File]::WriteAllText($negBootPath, $negSrc, [System.Text.UTF8Encoding]::new($false))
+              $negBootSha = (Get-FileHash -LiteralPath $negBootPath -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($negBootSha -eq $repoBootSha) {
+                throw "EARLY_HF2439_SHA_UNCHANGED: Modified file SHA-256 unchanged for $fnTarget"
+              }
+              $nTok = $null; $nErr = $null
+              $nAst = [System.Management.Automation.Language.Parser]::ParseFile($negBootPath, [ref]$nTok, [ref]$nErr)
+              if ($nErr.Count -gt 0) {
+                throw "EARLY_HF2439_AST_ERROR: Modified BootstrapRuntime ($fnTarget) failed parse: $($nErr[0].Message)"
+              }
+              $nDefs = @($nAst.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true) | ForEach-Object { [string]$_.Name })
+              if (($nDefs -contains $fnTarget) -or ($nDefs -notcontains $fnAlias)) {
+                throw "EARLY_HF2439_AST_VERIFY_FAILED: AST check failed after stripping $fnTarget"
+              }
+
+              $negTargetRoot = Join-Path $earlyTmpRoot ("NegRoot_" + ($fnTarget -replace '[^A-Za-z0-9]', '_'))
+              $negRes = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
+                "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                "-File", $earlyProbePath,
+                "-BootstrapPath", $negBootPath,
+                "-TargetRoot", $negTargetRoot
+              ) -WorkingDirectory $earlyTmpRoot -AllowNonZeroExit -FailureCode "EARLY_HF2439_NEG_EXEC"
+              $negOut = ($negRes.StdOut + "`n" + $negRes.StdErr)
+              $negExit = $negRes.ExitCode
+              if ($negExit -eq 0 -or ($negOut -notmatch "MANDATORY_DEPENDENCY_MISSING") -or ($negOut -notmatch [regex]::Escape($fnTarget)) -or ($negOut -match "EARLY_HF2438_PS51_OK_COUNT") -or (Test-Path -LiteralPath (Join-Path $negTargetRoot "State"))) {
+                throw "EARLY_HF2439_NEG_PROBE_FAILED ($fnTarget, exit=$negExit): $negOut"
+              }
+              if ($stripCase.DirectTest) {
+                $dirRes = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
+                  "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                  "-File", $earlyDirectProbePath,
+                  "-BootstrapPath", $negBootPath,
+                  "-TargetRoot", $negTargetRoot
+                ) -WorkingDirectory $earlyTmpRoot -AllowNonZeroExit -FailureCode "EARLY_HF2439_DIR_EXEC"
+                $dirOut = ($dirRes.StdOut + "`n" + $dirRes.StdErr)
+                $dirExit = $dirRes.ExitCode
+                if ($dirExit -eq 0 -or ($dirOut -notmatch "MANDATORY_DEPENDENCY_MISSING") -or ($dirOut -notmatch [regex]::Escape($fnTarget)) -or ($dirOut -match "EARLY_HF2438_PS51_OK_COUNT") -or (Test-Path -LiteralPath (Join-Path $negTargetRoot "State"))) {
+                  throw "EARLY_HF2439_DIRECT_NEG_FAILED ($fnTarget, exit=$dirExit): $dirOut"
+                }
+              }
             }
           } finally {
             Remove-Item -LiteralPath $earlyTmpRoot -Recurse -Force -ErrorAction SilentlyContinue
           }
-          Write-Host "[PASS] Early Gate HF24.3.8: Windows PowerShell 5.1 scalar/array normalization and DryRun contract validator verified." -ForegroundColor Green
+          Write-Host "[PASS] Early Gate HF24.3.8 + HF24.3.9 (14/14 checks): Windows PowerShell 5.1 normalization, DryRun contract, fresh child isolation & mandatory dependency fail-closed verified." -ForegroundColor Green
 
       - name: Set up Production Node.js v26.13.1 on Windows
         uses: actions/setup-node@v4
@@ -1515,7 +1664,7 @@ jobs:
             }
           }
 
-          # Extracted authoritative release toolkit fresh PowerShell 5.1 DryRun check (no repo context)
+          # Extracted authoritative release toolkit fresh PowerShell 5.1 DryRun + mandatory dependency integrity checks (#15 after packaging)
           $freshPs51ExeMod04 = Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe"
           $cleanBootMod04 = Join-Path $cleanExtractDir "scripts\BootstrapRuntime.ps1"
           $extractDryProbePath = Join-Path $env:TEMP "probe_hf2437_ci_mod04_dryrun_$shortSha.ps1"
@@ -1523,6 +1672,17 @@ jobs:
             'param([string]$BootstrapPath, [string]$TargetRoot)'
             '$ErrorActionPreference = "Stop"'
             '. $BootstrapPath'
+            'if ($null -eq (Get-Command -Name "Assert-SamAttMandatoryFunctionsLoaded" -CommandType Function -ErrorAction SilentlyContinue)) {'
+            '    throw "MANDATORY_DEPENDENCY_MISSING: Missing mandatory function dependency(ies) in Extracted DryRun Probe: Assert-SamAttMandatoryFunctionsLoaded"'
+            '}'
+            '[void](Assert-SamAttMandatoryFunctionsLoaded -Context "Module 04 Extracted DryRun" -FailureCode "MANDATORY_DEPENDENCY_MISSING" -FunctionNames @('
+            '    "Assert-SamAttCoHostedIsolation",'
+            '    "Resolve-SamAttPrincipalSecurityIdentifier",'
+            '    "Test-SamAttDirectoryAccessRulesCompliant",'
+            '    "Test-SamAttServiceIdentityLockProbe",'
+            '    "Initialize-SamAttScannerStateDirectory",'
+            '    "Assert-SamAttStateDirectoryResultContract"'
+            '))'
             '$res = Initialize-SamAttScannerStateDirectory -SamAttRoot $TargetRoot -ServiceName "SamAttV2Standalone" -ServiceAccount "NT AUTHORITY\NetworkService" -DryRun'
             '[void](Assert-SamAttStateDirectoryResultContract -Result $res -ExpectedDryRun $true -Context "Module 04 Extracted DryRun" -BootstrapPath $BootstrapPath -FailureCode "EXTRACTED_DRYRUN_CONTRACT_VIOLATION")'
             'if (Test-Path -LiteralPath (Join-Path $TargetRoot "State")) { throw "EXTRACTED_DRYRUN_STATE_CREATED" }'
@@ -1538,9 +1698,30 @@ jobs:
             "-BootstrapPath", $cleanBootMod04,
             "-TargetRoot", $hf20UpgradeTestRoot
           ) -WorkingDirectory $env:TEMP -FailureCode "EXTRACTED_DRYRUN_PS51_FAILED"
-          Remove-Item -LiteralPath $extractDryProbePath -Force -ErrorAction SilentlyContinue
           if ($extractDryProbeRes.StdOut -notmatch "EXTRACTED_DRYRUN_OK_COUNT=1") {
+            Remove-Item -LiteralPath $extractDryProbePath -Force -ErrorAction SilentlyContinue
             throw "Extracted toolkit fresh PS 5.1 DryRun probe did not report single object: $($extractDryProbeRes.StdOut)"
+          }
+
+          $extractNegBootPath = Join-Path $env:TEMP "probe_hf2439_extracted_missing_boot_$shortSha.ps1"
+          $extractNegRoot = Join-Path $env:TEMP "sam_att_ci_extract_neg_root_$shortSha"
+          try {
+            $origExtBoot = [System.IO.File]::ReadAllText($cleanBootMod04, [System.Text.UTF8Encoding]::new($false))
+            $modExtBoot = $origExtBoot -replace '(?m)^function\s+Test-SamAttServiceIdentityLockProbe\b', 'function Removed_Extracted_Probe_ForTest'
+            [System.IO.File]::WriteAllText($extractNegBootPath, $modExtBoot, [System.Text.UTF8Encoding]::new($false))
+            $extractNegRes = Invoke-SamAttNativeCommand -Executable $freshPs51ExeMod04 -Arguments @(
+              "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+              "-File", $extractDryProbePath,
+              "-BootstrapPath", $extractNegBootPath,
+              "-TargetRoot", $extractNegRoot
+            ) -WorkingDirectory $env:TEMP -AllowNonZeroExit -FailureCode "EXTRACTED_NEG_PROBE_EXEC"
+            $extractNegCombined = ($extractNegRes.StdOut + "`n" + $extractNegRes.StdErr)
+            if ($extractNegRes.ExitCode -eq 0 -or ($extractNegCombined -notmatch "MANDATORY_DEPENDENCY_MISSING") -or ($extractNegCombined -notmatch "Test-SamAttServiceIdentityLockProbe") -or ($extractNegCombined -match "EXTRACTED_DRYRUN_OK_COUNT") -or (Test-Path -LiteralPath (Join-Path $extractNegRoot "State"))) {
+              throw "Extracted authoritative toolkit negative stripped-dependency probe did not fail closed properly (Exit=$($extractNegRes.ExitCode)): $extractNegCombined"
+            }
+          } finally {
+            Remove-Item -LiteralPath $extractDryProbePath, $extractNegBootPath -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $extractNegRoot -Recurse -Force -ErrorAction SilentlyContinue
           }
 
           $stateInitRes = Initialize-SamAttScannerStateDirectory -SamAttRoot $hf20UpgradeTestRoot -ServiceName "SamAttV2Standalone" -ServiceAccount "NT AUTHORITY\NetworkService" -VerifyServiceIdentityProbe

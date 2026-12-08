@@ -109,17 +109,25 @@ if ($null -eq (Get-Command -Name "Assert-SamAttMandatoryFunctionsLoaded" -Comman
 }
 [void](Assert-SamAttMandatoryFunctionsLoaded -Context "Deploy_Sam_Att.ps1" -FunctionNames @(
     "Assert-SamAttCoHostedIsolation",
+    "Assert-SamAttPathNoReparsePointHierarchy",
+    "Resolve-SamAttWindowsServiceAccount",
     "Resolve-SamAttPrincipalSecurityIdentifier",
+    "Test-SamAttServiceIdentityIsolation",
     "Test-SamAttDirectoryAccessRulesCompliant",
+    "Test-SamAttServiceIdentityLockProbe",
     "Initialize-SamAttScannerStateDirectory",
+    "Assert-SamAttStateDirectoryResultContract",
     "Assert-SamAttScannerOperationsQuiescent",
+    "Assert-SamAttScannerTimeCliIntegrity",
+    "Assert-SamAttSnapshotParity",
     "Resolve-SamAttNodeRuntime",
     "Write-SamAttNodeRuntimeSummary",
     "Resolve-SamAttTrustedVerifierRuntime",
     "Invoke-SamAttCliStage",
     "Assert-SamAttRequiredFilesComplete",
     "Assert-SamAttNoForbiddenRepoArtifacts",
-    "Invoke-SamAttRobocopyMirror"
+    "Invoke-SamAttRobocopyMirror",
+    "Invoke-SamAttNativeCommand"
 ))
 [void](Assert-SamAttCoHostedIsolation -CandidatePath $SamAttRoot -ServiceName $ServiceName -HttpsPort $HttpsPort)
 

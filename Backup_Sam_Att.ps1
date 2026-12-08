@@ -62,23 +62,6 @@ $shortGuid = [Guid]::NewGuid().ToString("N").Substring(0, 4)
 $snapshotName = "app_snapshot_${timestamp}_${shortGuid}"
 $snapshotDir = Join-Path $BackupRootDir $snapshotName
 
-if ($isDryRunMode) {
-    $dryReport = @{
-        ok            = $true
-        dryRun        = $true
-        snapshotName  = $snapshotName
-        snapshotDir   = $snapshotDir
-        lockFilePath  = $LockFilePath
-        message       = "DryRun/WhatIf: Would create application snapshot at $snapshotDir with full SHA-256 file manifest without touching disk or lock files."
-    }
-    if ($Json) {
-        Write-Output ($dryReport | ConvertTo-Json -Depth 5)
-    } else {
-        Write-Host "[DRY-RUN] $($dryReport.message)" -ForegroundColor Yellow
-    }
-    exit 0
-}
-
 $toolkitHasScriptsDir = Test-Path -LiteralPath (Join-Path $PSScriptRoot "scripts") -PathType Container
 
 $bootstrapHelper = Join-Path $PSScriptRoot "scripts\BootstrapRuntime.ps1"
@@ -113,13 +96,36 @@ if ($null -eq (Get-Command -Name "Assert-SamAttMandatoryFunctionsLoaded" -Comman
 }
 [void](Assert-SamAttMandatoryFunctionsLoaded -Context "Backup_Sam_Att.ps1" -FunctionNames @(
     "Assert-SamAttCoHostedIsolation",
+    "Assert-SamAttPathNoReparsePointHierarchy",
+    "Initialize-SamAttScannerStateDirectory",
+    "Assert-SamAttStateDirectoryResultContract",
+    "Test-SamAttServiceIdentityLockProbe",
     "Invoke-SamAttRobocopyMirror",
     "Assert-SamAttRequiredFilesComplete",
+    "Assert-SamAttSnapshotParity",
     "Acquire-AtomicLifecycleLock",
     "Release-AtomicLifecycleLock",
     "Resolve-SamAttInstalledReleaseIdentity",
     "Test-SamAttPathNoReparsePoint"
 ))
+[void](Assert-SamAttCoHostedIsolation -CandidatePath $SamAttRoot)
+
+if ($isDryRunMode) {
+    $dryReport = @{
+        ok            = $true
+        dryRun        = $true
+        snapshotName  = $snapshotName
+        snapshotDir   = $snapshotDir
+        lockFilePath  = $LockFilePath
+        message       = "DryRun/WhatIf: Would create application snapshot at $snapshotDir with full SHA-256 file manifest without touching disk or lock files."
+    }
+    if ($Json) {
+        Write-Output ($dryReport | ConvertTo-Json -Depth 5)
+    } else {
+        Write-Host "[DRY-RUN] $($dryReport.message)" -ForegroundColor Yellow
+    }
+    exit 0
+}
 
 $lockHandle = Acquire-AtomicLifecycleLock -Path $LockFilePath -Operation "BACKUP" -InheritedLockId $ParentLockId
 

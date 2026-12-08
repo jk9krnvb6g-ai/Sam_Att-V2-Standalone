@@ -77,6 +77,56 @@ if ([string]::IsNullOrWhiteSpace($ApprovedReleasesPath)) {
 }
 $isDryRunMode = ($DryRun -or $WhatIfPreference)
 
+$bootstrapHelper = Join-Path $WorkerDir "scripts\BootstrapRuntime.ps1"
+if (-not (Test-Path -LiteralPath $bootstrapHelper)) {
+    $bootstrapHelper = Join-Path $PSScriptRoot "BootstrapRuntime.ps1"
+}
+if (-not (Test-Path -LiteralPath $bootstrapHelper)) {
+    $bootstrapHelper = Join-Path $AppDir "scripts\BootstrapRuntime.ps1"
+}
+if (-not (Test-Path -LiteralPath $bootstrapHelper)) {
+    throw "BOOTSTRAP_HELPER_MISSING: Could not find scripts\BootstrapRuntime.ps1"
+}
+. $bootstrapHelper
+
+$lifecycleLockModule = Join-Path $WorkerDir "scripts\LifecycleLock.ps1"
+if (-not (Test-Path -LiteralPath $lifecycleLockModule)) {
+    $lifecycleLockModule = Join-Path $PSScriptRoot "LifecycleLock.ps1"
+}
+if (-not (Test-Path -LiteralPath $lifecycleLockModule)) {
+    $lifecycleLockModule = Join-Path $AppDir "scripts\LifecycleLock.ps1"
+}
+if (-not (Test-Path -LiteralPath $lifecycleLockModule)) {
+    throw "LIFECYCLE_LOCK_ENGINE_MISSING: Could not find scripts\LifecycleLock.ps1"
+}
+. $lifecycleLockModule
+
+if ($null -eq (Get-Command -Name "Assert-SamAttMandatoryFunctionsLoaded" -CommandType Function -ErrorAction SilentlyContinue)) {
+    throw "MANDATORY_DEPENDENCY_MISSING: scripts\BootstrapRuntime.ps1 failed to define Assert-SamAttMandatoryFunctionsLoaded."
+}
+[void](Assert-SamAttMandatoryFunctionsLoaded -Context "UpdateWorker.ps1" -FunctionNames @(
+    "Assert-SamAttCoHostedIsolation",
+    "Assert-SamAttPathNoReparsePointHierarchy",
+    "Resolve-SamAttWindowsServiceAccount",
+    "Resolve-SamAttPrincipalSecurityIdentifier",
+    "Test-SamAttServiceIdentityIsolation",
+    "Test-SamAttDirectoryAccessRulesCompliant",
+    "Test-SamAttServiceIdentityLockProbe",
+    "Initialize-SamAttScannerStateDirectory",
+    "Assert-SamAttStateDirectoryResultContract",
+    "Assert-SamAttScannerOperationsQuiescent",
+    "Assert-SamAttScannerTimeCliIntegrity",
+    "Resolve-SamAttNodeRuntime",
+    "Write-SamAttNodeRuntimeSummary",
+    "Resolve-SamAttTrustedVerifierRuntime",
+    "Invoke-SamAttCliStage",
+    "ConvertTo-SamAttNodeFileUri",
+    "Invoke-SamAttNativeCommand",
+    "Acquire-AtomicLifecycleLock",
+    "Release-AtomicLifecycleLock"
+))
+[void](Assert-SamAttCoHostedIsolation -CandidatePath $SamAttRoot -ServiceName $ServiceName -HttpsPort $HttpsPort)
+
 if ($isDryRunMode) {
     Write-Host "[DRY-RUN] UpdateWorker would validate reparse-points & replay ledgers under '$LedgerDir', inspect '$PendingDir', move requests through '$ProcessingDir', verify staged releases in '$StagingDir', and activate via '$WorkerDir\Deploy_Sam_Att.ps1 -ActivateOnly' with zero disk mutations." -ForegroundColor Yellow
     exit 0
@@ -416,39 +466,21 @@ if ($pendingFiles.Length -eq 0 -and $orphanedFiles.Length -eq 0) {
     exit 0
 }
 
-$bootstrapHelper = Join-Path $WorkerDir "scripts\BootstrapRuntime.ps1"
-if (-not (Test-Path -LiteralPath $bootstrapHelper)) {
-    $bootstrapHelper = Join-Path $PSScriptRoot "BootstrapRuntime.ps1"
-}
-if (-not (Test-Path -LiteralPath $bootstrapHelper)) {
-    $bootstrapHelper = Join-Path $AppDir "scripts\BootstrapRuntime.ps1"
-}
-if (-not (Test-Path -LiteralPath $bootstrapHelper)) {
-    throw "BOOTSTRAP_HELPER_MISSING: Could not find scripts\BootstrapRuntime.ps1"
-}
-. $bootstrapHelper
-
-$lifecycleLockModule = Join-Path $WorkerDir "scripts\LifecycleLock.ps1"
-if (-not (Test-Path -LiteralPath $lifecycleLockModule)) {
-    $lifecycleLockModule = Join-Path $PSScriptRoot "LifecycleLock.ps1"
-}
-if (-not (Test-Path -LiteralPath $lifecycleLockModule)) {
-    $lifecycleLockModule = Join-Path $AppDir "scripts\LifecycleLock.ps1"
-}
-if (-not (Test-Path -LiteralPath $lifecycleLockModule)) {
-    throw "LIFECYCLE_LOCK_ENGINE_MISSING: Could not find scripts\LifecycleLock.ps1"
-}
-. $lifecycleLockModule
-
 if ($null -eq (Get-Command -Name "Assert-SamAttMandatoryFunctionsLoaded" -CommandType Function -ErrorAction SilentlyContinue)) {
     throw "MANDATORY_DEPENDENCY_MISSING: scripts\BootstrapRuntime.ps1 failed to define Assert-SamAttMandatoryFunctionsLoaded."
 }
 [void](Assert-SamAttMandatoryFunctionsLoaded -Context "UpdateWorker.ps1" -FunctionNames @(
     "Assert-SamAttCoHostedIsolation",
+    "Assert-SamAttPathNoReparsePointHierarchy",
+    "Resolve-SamAttWindowsServiceAccount",
     "Resolve-SamAttPrincipalSecurityIdentifier",
+    "Test-SamAttServiceIdentityIsolation",
     "Test-SamAttDirectoryAccessRulesCompliant",
+    "Test-SamAttServiceIdentityLockProbe",
     "Initialize-SamAttScannerStateDirectory",
+    "Assert-SamAttStateDirectoryResultContract",
     "Assert-SamAttScannerOperationsQuiescent",
+    "Assert-SamAttScannerTimeCliIntegrity",
     "Resolve-SamAttNodeRuntime",
     "Write-SamAttNodeRuntimeSummary",
     "Resolve-SamAttTrustedVerifierRuntime",

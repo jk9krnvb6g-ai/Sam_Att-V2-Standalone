@@ -71,13 +71,22 @@ if ($null -eq (Get-Command -Name "Assert-SamAttMandatoryFunctionsLoaded" -Comman
 }
 [void](Assert-SamAttMandatoryFunctionsLoaded -Context "Stage_Build_Sam_Att.ps1" -FunctionNames @(
     "Assert-SamAttCoHostedIsolation",
+    "Assert-SamAttPathNoReparsePointHierarchy",
+    "Initialize-SamAttScannerStateDirectory",
+    "Assert-SamAttStateDirectoryResultContract",
+    "Test-SamAttServiceIdentityLockProbe",
     "Resolve-SamAttNodeRuntime",
     "Write-SamAttNodeRuntimeSummary",
+    "Resolve-SamAttTrustedVerifierRuntime",
+    "Test-SamAttRuntimeComplete",
     "Invoke-SamAttRobocopyMirror",
     "Assert-SamAttRequiredFilesComplete",
     "Assert-SamAttNoForbiddenRepoArtifacts",
     "Assert-SamAttSnapshotParity",
     "Test-SamAttNodeModuleIsolation",
+    "Save-SamAttProcessEnvSnapshot",
+    "Restore-SamAttProcessEnvSnapshot",
+    "ConvertTo-SamAttNodeFileUri",
     "New-SamAttIsolatedTestSandbox",
     "Close-SamAttIsolatedTestSandbox",
     "Invoke-SamAttNativeCommand"
