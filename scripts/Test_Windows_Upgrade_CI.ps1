@@ -646,7 +646,165 @@ try {
             Remove-Item -LiteralPath $liveLockPath -Force -ErrorAction SilentlyContinue
         }
 
-        Write-Host "[PASS] Test 7/7: Full Windows Upgrade Pipeline, Backup/Rollback Nested Parity, Fresh PS 5.1 CleanToolkit, Missing Dependency Fail-Closed & HOTFIX #24.3.4 SID ACL Gates Verified!" -ForegroundColor Green
+        # 7i. HOTFIX #24.3.7 FINAL: Initialize-SamAttScannerStateDirectory Single-Object DryRun Return Contract & Output Pipeline Integrity (20/20 Scenarios)
+        $dryRootClean = Join-Path $ciTemp "Hf2437_CleanDryRoot"
+        New-Item -ItemType Directory -Path (Join-Path $dryRootClean "App"), (Join-Path $dryRootClean "Config") -Force | Out-Null
+
+        # 7i-01 & 7i-07: Single [PSCustomObject] (ObjectCount=1), no Assert-SamAttCoHostedIsolation pipeline leak
+        $dryCleanRes = Initialize-SamAttScannerStateDirectory -SamAttRoot $dryRootClean -ServiceName "SamAttV2Standalone" -ServiceAccount "NT AUTHORITY\NetworkService" -DryRun
+        $dryCleanArr = @($dryCleanRes)
+        Assert-Condition ($dryCleanArr.Count -eq 1 -and ($dryCleanRes -is [PSCustomObject])) "7i-01: DryRun on clean root must return single [PSCustomObject] (got Count=$($dryCleanArr.Count))"
+        Assert-Condition ($null -eq $dryCleanRes.PSObject.Properties["Isolated"] -and $null -eq $dryCleanRes.PSObject.Properties["CandidatePath"]) "7i-07: DryRun result must not be contaminated by Assert-SamAttCoHostedIsolation pipeline output"
+        [void](Assert-SamAttStateDirectoryResultContract -Result $dryCleanRes -ExpectedDryRun $true -Context "7i-01 Clean DryRun" -BootstrapPath $cleanBootstrapPs1 -FailureCode "HF2437_CONTRACT_FAILED")
+
+        # 7i-02: Explicit Boolean types and values on all DryRun Boolean properties
+        foreach ($trueBoolName in @("Ok", "DryRun")) {
+            $bv = $dryCleanRes.PSObject.Properties[$trueBoolName].Value
+            Assert-Condition (($bv -is [bool]) -and ($bv -eq $true)) "7i-02: DryRun property $trueBoolName must be [bool]true"
+        }
+        foreach ($falseBoolName in @("AclApplied", "AclVerified", "WriteVerified", "AdminWriteProbeVerified", "ServiceIdentityTokenMatched", "ServiceIdentityWriteVerified")) {
+            $bv = $dryCleanRes.PSObject.Properties[$falseBoolName].Value
+            Assert-Condition (($bv -is [bool]) -and ($bv -eq $false)) "7i-02: DryRun property $falseBoolName must be [bool]false"
+        }
+
+        # 7i-03: Exact DryRun status strings
+        Assert-Condition (
+            ($dryCleanRes.Status -ceq "PLANNED") -and
+            ($dryCleanRes.DirectoryStatus -ceq "PLANNED") -and
+            ($dryCleanRes.AclStatus -ceq "NOT_VERIFIED") -and
+            ($dryCleanRes.AdminProbeStatus -ceq "PLANNED") -and
+            ($dryCleanRes.ServiceWriteProbeStatus -ceq "NOT_VERIFIED")
+        ) "7i-03: DryRun status fields must match PLANNED/NOT_VERIFIED contract"
+
+        # 7i-04 & 7i-06: Missing State stays absent, NetworkService resolves to S-1-5-20
+        Assert-Condition (-not (Test-Path -LiteralPath (Join-Path $dryRootClean "State"))) "7i-04: DryRun must NOT create missing State directory"
+        Assert-Condition (-not (Test-Path -LiteralPath (Join-Path $dryRootClean "State\scanner_locks"))) "7i-04: DryRun must NOT create State\scanner_locks"
+        Assert-Condition ($dryCleanRes.ServiceSid -ceq "S-1-5-20") "7i-06: NT AUTHORITY\NetworkService must resolve to ServiceSid S-1-5-20 in DryRun"
+
+        # 7i-05: Existing State + lock + expired/active ticket + custom ACE remain completely untouched during DryRun
+        $dryExistingRoot = Join-Path $ciTemp "Hf2437_ExistingStateRoot"
+        $dryExistingLockDir = Join-Path $dryExistingRoot "State\scanner_locks"
+        New-Item -ItemType Directory -Path $dryExistingLockDir -Force | Out-Null
+        $existingSentLock = Join-Path $dryExistingLockDir "scanner-device-sentinel.lock"
+        $existingTicket = Join-Path $dryExistingLockDir "synctime-ticket-expired-sentinel.json"
+        [System.IO.File]::WriteAllText($existingSentLock, '{"sentinel":"keep_lock"}' + "`r`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText($existingTicket, '{"ticketId":"expired-sentinel","expiresAtEpochMs":1}' + "`r`n", [System.Text.UTF8Encoding]::new($false))
+        $existingPreLockHash = (Get-FileHash -LiteralPath $existingSentLock -Algorithm SHA256).Hash
+        $existingPreTicketHash = (Get-FileHash -LiteralPath $existingTicket -Algorithm SHA256).Hash
+        $existingPreAclSddl = ([System.IO.Directory]::GetAccessControl($dryExistingLockDir, [System.Security.AccessControl.AccessControlSections]::Access)).Sddl
+
+        $dryExistingRes = Initialize-SamAttScannerStateDirectory -SamAttRoot $dryExistingRoot -ServiceName "SamAttV2Standalone" -ServiceAccount "NT AUTHORITY\NetworkService" -DryRun
+        [void](Assert-SamAttStateDirectoryResultContract -Result $dryExistingRes -ExpectedDryRun $true -Context "7i-05 Existing State DryRun" -BootstrapPath $cleanBootstrapPs1 -FailureCode "HF2437_CONTRACT_FAILED")
+        Assert-Condition ((Test-Path -LiteralPath $existingSentLock -PathType Leaf) -and ((Get-FileHash -LiteralPath $existingSentLock -Algorithm SHA256).Hash -eq $existingPreLockHash)) "7i-05: DryRun must leave existing lock files untouched"
+        Assert-Condition ((Test-Path -LiteralPath $existingTicket -PathType Leaf) -and ((Get-FileHash -LiteralPath $existingTicket -Algorithm SHA256).Hash -eq $existingPreTicketHash)) "7i-05: DryRun must NOT delete expired ticket files"
+        Assert-Condition (([System.IO.Directory]::GetAccessControl($dryExistingLockDir, [System.Security.AccessControl.AccessControlSections]::Access)).Sddl -eq $existingPreAclSddl) "7i-05: DryRun must NOT alter existing directory ACLs"
+
+        # 7i-08: Repeated DryRun (10 consecutive executions) emits exact 1 compliant object each time
+        for ($dryPass = 1; $dryPass -le 10; $dryPass++) {
+            $loopDry = Initialize-SamAttScannerStateDirectory -SamAttRoot $dryRootClean -ServiceName "SamAttV2Standalone" -ServiceAccount "NT AUTHORITY\NetworkService" -DryRun
+            Assert-Condition (@($loopDry).Count -eq 1) "7i-08: DryRun repetition #$dryPass must emit exactly 1 object (got $(@($loopDry).Count))"
+            [void](Assert-SamAttStateDirectoryResultContract -Result $loopDry -ExpectedDryRun $true -Context "7i-08 Loop #$dryPass" -BootstrapPath $cleanBootstrapPs1 -FailureCode "HF2437_CONTRACT_FAILED")
+            Assert-Condition (-not (Test-Path -LiteralPath (Join-Path $dryRootClean "State"))) "7i-08: DryRun repetition #$dryPass must not create State"
+        }
+
+        # 7i-09, 7i-10, 7i-11, 7i-15, 7i-19: Fresh PS 5.1 process DryRun probe + AST validation across Repo & CleanToolkit + Co-Hosted failure check
+        $probeDryScriptPath = Join-Path $ciTemp "probe_hf2437_dryrun_contract.ps1"
+        $probeDryScriptBody = @(
+            'param([string]$BootstrapPath, [string]$TargetRoot, [string]$ForbiddenRoot)'
+            '$ErrorActionPreference = "Stop"'
+            '. $BootstrapPath'
+            '$res = Initialize-SamAttScannerStateDirectory -SamAttRoot $TargetRoot -ServiceName "SamAttV2Standalone" -ServiceAccount "NT AUTHORITY\NetworkService" -DryRun'
+            '[void](Assert-SamAttStateDirectoryResultContract -Result $res -ExpectedDryRun $true -Context "FreshPS51" -BootstrapPath $BootstrapPath -FailureCode "FRESH_PS51_DRYRUN_CONTRACT_FAILED")'
+            'if (Test-Path -LiteralPath (Join-Path $TargetRoot "State")) { throw "FRESH_PS51_DRYRUN_CREATED_STATE" }'
+            '$coHostPathBlocked = $false'
+            'try { $null = Initialize-SamAttScannerStateDirectory -SamAttRoot $ForbiddenRoot -ServiceName "SamAttV2Standalone" -DryRun } catch { if ($_.Exception.Message -match "CO_HOSTED_ISOLATION_VIOLATION") { $coHostPathBlocked = $true } }'
+            'if (-not $coHostPathBlocked) { throw "FRESH_PS51_COHOST_PATH_NOT_BLOCKED" }'
+            '$coHostSvcBlocked = $false'
+            'try { $null = Initialize-SamAttScannerStateDirectory -SamAttRoot $TargetRoot -ServiceName "ProcurementStandalone" -DryRun } catch { if ($_.Exception.Message -match "CO_HOSTED_ISOLATION_VIOLATION") { $coHostSvcBlocked = $true } }'
+            'if (-not $coHostSvcBlocked) { throw "FRESH_PS51_COHOST_SVC_NOT_BLOCKED" }'
+            'Write-Output ("HF2437_FRESH_PS51_OK_COUNT=" + @($res).Count)'
+        ) -join "`r`n"
+        [System.IO.File]::WriteAllText($probeDryScriptPath, ($probeDryScriptBody + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+        $probeDryAst = Test-SamAttScriptParamBlockAst -ScriptPath $probeDryScriptPath -ExpectedParameters @("BootstrapPath", "TargetRoot", "ForbiddenRoot") -RequireParamBlock -RequireAscii -FailureCode "HF2437_PROBE_AST_INVALID"
+        Assert-Condition ($probeDryAst.Ok -and $probeDryAst.HasParamBlock -and $probeDryAst.ParseErrorCount -eq 0) "7i-19: probe_hf2437_dryrun_contract.ps1 must pass ParamBlock AST validation"
+
+        $repoBootScript = Join-Path $PSScriptRoot "BootstrapRuntime.ps1"
+        foreach ($bootCandidate in @(
+            @{ Label = "7i-10 Repository BootstrapRuntime"; Path = $repoBootScript },
+            @{ Label = "7i-11 CleanToolkit BootstrapRuntime"; Path = $cleanBootstrapPs1 }
+        )) {
+            $freshDryProc = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
+                "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                "-File", $probeDryScriptPath,
+                "-BootstrapPath", $bootCandidate.Path,
+                "-TargetRoot", $dryRootClean,
+                "-ForbiddenRoot", (Join-Path $ciTemp "Procurement\App")
+            ) -WorkingDirectory $ciTemp -FailureCode "FRESH_PS51_DRYRUN_PROBE_FAILED"
+            Assert-Condition ($freshDryProc.ExitCode -eq 0 -and ($freshDryProc.StdOut -match "HF2437_FRESH_PS51_OK_COUNT=1")) "$($bootCandidate.Label) fresh PS 5.1 DryRun probe must return single object"
+        }
+
+        # 7i-12: Actual provisioning immediately after DryRun creates State\scanner_locks with S-1-5-20 ACL and returns single [PSCustomObject]
+        $provAfterDry = Initialize-SamAttScannerStateDirectory -SamAttRoot $dryRootClean -ServiceName "SamAttV2Standalone" -ServiceAccount "NT AUTHORITY\NetworkService" -VerifyServiceIdentityProbe
+        Assert-Condition (@($provAfterDry).Count -eq 1 -and ($provAfterDry -is [PSCustomObject])) "7i-12: Provisioning after DryRun must return single [PSCustomObject]"
+        [void](Assert-SamAttStateDirectoryResultContract -Result $provAfterDry -ExpectedDryRun $false -Context "7i-12 Provisioning" -BootstrapPath $cleanBootstrapPs1 -FailureCode "HF2437_CONTRACT_FAILED")
+        Assert-Condition ($provAfterDry.DirectoryStatus -ceq "CREATED" -and $provAfterDry.ServiceSid -ceq "S-1-5-20" -and $provAfterDry.ServiceWriteProbeStatus -ceq "NOT_VERIFIED" -and $provAfterDry.ServiceIdentityWriteVerified -eq $false) "7i-12: Provisioning must create State\scanner_locks cleanly and preserve honest ServiceWriteProbeStatus"
+
+        # 7i-13: Repeated idempotent provisioning returns 1 [PSCustomObject] with ALREADY_EXISTS
+        $provRepeat = Initialize-SamAttScannerStateDirectory -SamAttRoot $dryRootClean -ServiceName "SamAttV2Standalone" -ServiceAccount "NT AUTHORITY\NetworkService"
+        Assert-Condition (@($provRepeat).Count -eq 1 -and $provRepeat.DirectoryStatus -ceq "ALREADY_EXISTS" -and $provRepeat.AclVerified -eq $true -and $provRepeat.WriteVerified -eq $true) "7i-13: Repeated provisioning must return single ALREADY_EXISTS object"
+
+        # 7i-14: -SimulateAclVerificationFailure fails closed cleanly
+        $simAclFailCaught = $false
+        try {
+            $null = Initialize-SamAttScannerStateDirectory -SamAttRoot $dryRootClean -ServiceName "SamAttV2Standalone" -SimulateAclVerificationFailure
+        } catch {
+            if ($_.Exception.Message -match "STATE_DIR_ACL_VERIFICATION_FAILED") { $simAclFailCaught = $true }
+        }
+        Assert-Condition $simAclFailCaught "7i-14: -SimulateAclVerificationFailure must fail closed with STATE_DIR_ACL_VERIFICATION_FAILED"
+
+        # 7i-16: Application-only rollback succeeds after DryRun + provisioning while preserving State\scanner_locks & Config\.env
+        $preDryRbMarkerHash = (Get-FileHash -LiteralPath $persistMarker -Algorithm SHA256).Hash
+        & $cleanRbPs1 -SamAttRoot $prodRoot -BackupRootDir $prodBackup -DeploymentsDir $prodDeploy -SnapshotDir $upgradedSnapDir -DryRun -SkipServiceRestart
+        Assert-Condition ($LASTEXITCODE -eq 0 -and ((Get-FileHash -LiteralPath $persistMarker -Algorithm SHA256).Hash -eq $preDryRbMarkerHash)) "7i-16: Rollback_Sam_Att.ps1 -DryRun must succeed without modifying State"
+        & $cleanRbPs1 -SamAttRoot $prodRoot -BackupRootDir $prodBackup -DeploymentsDir $prodDeploy -SnapshotDir $upgradedSnapDir -SkipServiceRestart
+        Assert-Condition ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $prodLockDir -PathType Container) -and ((Get-FileHash -LiteralPath $persistMarker -Algorithm SHA256).Hash -eq $preDryRbMarkerHash)) "7i-16: Real Application-only Rollback after DryRun must preserve State\scanner_locks"
+
+        # 7i-17: Missing dependency fail-closed verification on Test-SamAttServiceIdentityLockProbe
+        $tkMissingProbeFn = Join-Path $ciTemp "CleanToolkit_MissingProbeFn"
+        Invoke-SamAttRobocopyMirror -SourceDir $cleanToolkitDir -DestDir $tkMissingProbeFn -Mirror
+        $probeMissingBoot = Join-Path $tkMissingProbeFn "scripts\BootstrapRuntime.ps1"
+        $probeMissingSrc = [System.IO.File]::ReadAllText($probeMissingBoot, [System.Text.UTF8Encoding]::new($false))
+        $probeMissingSrc = $probeMissingSrc -replace '(?m)^function\s+Test-SamAttServiceIdentityLockProbe\b', 'function Removed_SamAtt_Probe_ForTest'
+        [System.IO.File]::WriteAllText($probeMissingBoot, $probeMissingSrc, [System.Text.UTF8Encoding]::new($false))
+        $resMissingProbeFn = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
+            "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+            "-File", $probeDryScriptPath,
+            "-BootstrapPath", $probeMissingBoot,
+            "-TargetRoot", (Join-Path $ciTemp "Hf2437_UnusedRoot"),
+            "-ForbiddenRoot", (Join-Path $ciTemp "Procurement\App")
+        ) -WorkingDirectory $ciTemp -AllowNonZeroExit -FailureCode "MISSING_PROBE_FN_EXEC"
+        Assert-Condition ($resMissingProbeFn.ExitCode -ne 0) "7i-17: Stripped dependency inside probe must fail closed"
+
+        # 7i-18: Custom WinSW service account (LocalService -> S-1-5-19) in DryRun still creates zero State dir and emits 1 object
+        $dryCustomWinSwRoot = Join-Path $ciTemp "Hf2437_DryCustomWinSw"
+        New-Item -ItemType Directory -Path (Join-Path $dryCustomWinSwRoot "Service") -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $dryCustomWinSwRoot "Service\SamAttWinSwDry.xml"), "<service><id>SamAttWinSwDry</id><serviceaccount><domain>NT AUTHORITY</domain><user>LocalService</user></serviceaccount></service>`r`n", [System.Text.UTF8Encoding]::new($false))
+        $dryCustomRes = Initialize-SamAttScannerStateDirectory -SamAttRoot $dryCustomWinSwRoot -ServiceName "SamAttWinSwDry" -DryRun
+        Assert-Condition (@($dryCustomRes).Count -eq 1 -and $dryCustomRes.ServiceSid -ceq "S-1-5-19" -and $dryCustomRes.AclVerified -eq $false -and (-not (Test-Path -LiteralPath (Join-Path $dryCustomWinSwRoot "State")))) "7i-18: Custom WinSW DryRun must resolve S-1-5-19 without creating State"
+
+        # 7i-20: Negative pipeline contamination check on Assert-SamAttStateDirectoryResultContract (synthetic 2-object array MUST fail)
+        $contamRejected = $false
+        try {
+            $fakeLeak = [PSCustomObject]@{ Ok = $true; CandidatePath = $dryRootClean }
+            [void](Assert-SamAttStateDirectoryResultContract -Result @($fakeLeak, $dryCleanRes) -ExpectedDryRun $true -Context "7i-20 Negative Contamination" -BootstrapPath $cleanBootstrapPs1 -FailureCode "DRYRUN_CONTRACT_VIOLATION")
+        } catch {
+            if ($_.Exception.Message -match "DRYRUN_CONTRACT_VIOLATION" -and $_.Exception.Message -match "ObjectCount=2") {
+                $contamRejected = $true
+            }
+        }
+        Assert-Condition $contamRejected "7i-20: Assert-SamAttStateDirectoryResultContract must fail closed on 2-object pipeline contamination"
+
+        Write-Host "[PASS] Test 7/7: Full Windows Upgrade Pipeline, Backup/Rollback Nested Parity, Fresh PS 5.1 CleanToolkit, Missing Dependency Fail-Closed, HOTFIX #24.3.4 SID ACL & HOTFIX #24.3.7 Single-Object DryRun Contract (7i-01..7i-20) Verified!" -ForegroundColor Green
 
         Write-Host "=== [Win CI Upgrade Test 8/8] Windows ESM file:/// URI Conversion (Spaces, Unicode, #, %) & Node Runtime Consistency (P0-08/P0-09) ===" -ForegroundColor Cyan
         # 8a. Drive-letter tsx loader URI format & real Node --import execution

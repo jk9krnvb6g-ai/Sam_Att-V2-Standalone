@@ -1458,53 +1458,6 @@ function Resolve-SamAttWindowsServiceAccount {
     return "NT AUTHORITY\NetworkService"
 }
 
-function Test-SamAttServiceIdentityIsolation {
-    param(
-        [string]$SamAttServiceName = "SamAttV2Standalone",
-        [string]$CohostedServiceName = "ProcurementStandalone",
-        [string]$SamAttServiceAccount = "",
-        [string]$CohostedServiceAccount = "",
-        [switch]$RequireStrictIsolation
-    )
-    $resolvedSamAtt = Resolve-SamAttWindowsServiceAccount -ServiceName $SamAttServiceName -ExplicitServiceAccount $SamAttServiceAccount
-    $resolvedCohosted = Resolve-SamAttWindowsServiceAccount -ServiceName $CohostedServiceName -ExplicitServiceAccount $CohostedServiceAccount
-    $sharedDetected = ($resolvedSamAtt.Trim().ToLowerInvariant() -eq $resolvedCohosted.Trim().ToLowerInvariant())
-
-    $sidIsolationEnabled = $false
-    if (Test-SamAttIsWindowsPlatform) {
-        try {
-            $sidRes = Invoke-SamAttNativeCommand -Executable "sc.exe" -Arguments @("qsidtype", $SamAttServiceName) -WorkingDirectory $env:SystemRoot -AllowNonZeroExit
-            if ($sidRes.ExitCode -eq 0 -and ($sidRes.StdOut -match "UNRESTRICTED|RESTRICTED")) {
-                $sidIsolationEnabled = $true
-            }
-        } catch {}
-    }
-
-    $isolationLevel = if (-not $sharedDetected) {
-        "DEDICATED_ACCOUNT_ISOLATED"
-    } elseif ($sidIsolationEnabled) {
-        "SERVICE_SID_ISOLATED"
-    } else {
-        "SHARED_NETWORK_SERVICE_BOUNDARY"
-    }
-
-    $allowed = (-not $RequireStrictIsolation) -or (-not $sharedDetected) -or $sidIsolationEnabled
-    if (-not $allowed) {
-        throw "SCANNER_SERVICE_IDENTITY_ISOLATION_REQUIRED: SamAttV2Standalone and $CohostedServiceName share '$resolvedSamAtt' without Windows Service SID isolation."
-    }
-
-    return [PSCustomObject]@{
-        SamAttServiceName             = $SamAttServiceName
-        CohostedServiceName           = $CohostedServiceName
-        SamAttServiceAccount          = $resolvedSamAtt
-        CohostedServiceAccount        = $resolvedCohosted
-        SharedServiceIdentityDetected = $sharedDetected
-        ServiceSidIsolationEnabled    = $sidIsolationEnabled
-        IsolationLevel                = $isolationLevel
-        AllowedForTimeSync            = $allowed
-    }
-}
-
 function Assert-SamAttPathNoReparsePointHierarchy {
     param(
         [Parameter(Mandatory = $true)][string]$TargetPath,
@@ -1590,7 +1543,7 @@ function Test-SamAttServiceIdentityLockProbe {
     if (-not (Test-Path -LiteralPath $LockDir -PathType Container)) {
         throw "SCANNER_STATE_DIR_WRITABILITY_CHECK_FAILED: Lock directory '$LockDir' does not exist."
     }
-    Assert-SamAttPathNoReparsePointHierarchy -TargetPath $LockDir -FailureCode "SYMLINK_OR_JUNCTION_FORBIDDEN"
+    [void](Assert-SamAttPathNoReparsePointHierarchy -TargetPath $LockDir -FailureCode "SYMLINK_OR_JUNCTION_FORBIDDEN")
 
     $probeId = [Guid]::NewGuid().ToString("N")
     $probeLockFile = Join-Path $LockDir ("scanner-device-probe-" + $probeId + ".lock")
@@ -1872,14 +1825,14 @@ function Initialize-SamAttScannerStateDirectory {
     $stateDir = Join-Path $canonicalRoot "State"
     $lockDir  = Join-Path $stateDir "scanner_locks"
 
-    Assert-SamAttCoHostedIsolation -CandidatePath $canonicalRoot
-    Assert-SamAttCoHostedIsolation -CandidatePath $stateDir
+    [void](Assert-SamAttCoHostedIsolation -CandidatePath $canonicalRoot)
+    [void](Assert-SamAttCoHostedIsolation -CandidatePath $stateDir)
     if (-not [string]::IsNullOrWhiteSpace($ServiceName)) {
-        Assert-SamAttCoHostedIsolation -ServiceName $ServiceName
+        [void](Assert-SamAttCoHostedIsolation -ServiceName $ServiceName)
     }
-    Assert-SamAttPathNoReparsePointHierarchy -TargetPath $canonicalRoot -FailureCode "SYMLINK_OR_JUNCTION_FORBIDDEN"
-    Assert-SamAttPathNoReparsePointHierarchy -TargetPath $stateDir -FailureCode "SYMLINK_OR_JUNCTION_FORBIDDEN"
-    Assert-SamAttPathNoReparsePointHierarchy -TargetPath $lockDir -FailureCode "SYMLINK_OR_JUNCTION_FORBIDDEN"
+    [void](Assert-SamAttPathNoReparsePointHierarchy -TargetPath $canonicalRoot -FailureCode "SYMLINK_OR_JUNCTION_FORBIDDEN")
+    [void](Assert-SamAttPathNoReparsePointHierarchy -TargetPath $stateDir -FailureCode "SYMLINK_OR_JUNCTION_FORBIDDEN")
+    [void](Assert-SamAttPathNoReparsePointHierarchy -TargetPath $lockDir -FailureCode "SYMLINK_OR_JUNCTION_FORBIDDEN")
 
     $resolvedAccount = Resolve-SamAttWindowsServiceAccount -ServiceName $ServiceName -ExplicitServiceAccount $ServiceAccount -SamAttRoot $canonicalRoot
     $servicePrincipal = Resolve-SamAttPrincipalSecurityIdentifier -AccountName $resolvedAccount
@@ -1922,8 +1875,8 @@ function Initialize-SamAttScannerStateDirectory {
     }
     $directoryStatus = if ($preExisted) { "ALREADY_EXISTS" } else { "CREATED" }
 
-    Assert-SamAttPathNoReparsePointHierarchy -TargetPath $stateDir -FailureCode "SYMLINK_OR_JUNCTION_FORBIDDEN"
-    Assert-SamAttPathNoReparsePointHierarchy -TargetPath $lockDir -FailureCode "SYMLINK_OR_JUNCTION_FORBIDDEN"
+    [void](Assert-SamAttPathNoReparsePointHierarchy -TargetPath $stateDir -FailureCode "SYMLINK_OR_JUNCTION_FORBIDDEN")
+    [void](Assert-SamAttPathNoReparsePointHierarchy -TargetPath $lockDir -FailureCode "SYMLINK_OR_JUNCTION_FORBIDDEN")
 
     # Remove expired or residual single-use synctime tickets without touching active scanner-device-*.lock files
     $ticketFiles = @(Get-ChildItem -LiteralPath $lockDir -Filter "synctime-ticket-*.json" -File -ErrorAction SilentlyContinue)
@@ -2059,6 +2012,113 @@ function Initialize-SamAttScannerStateDirectory {
         CrossAppIsolationStatus      = [string]$isolationReport.CrossAppIsolationStatus
         ProbeDetail                  = $probeResult
         LogFilePath                  = $LogFilePath
+    }
+}
+
+function Assert-SamAttStateDirectoryResultContract {
+    param(
+        $Result,
+        [bool]$ExpectedDryRun = $true,
+        [string]$Context = "Initialize-SamAttScannerStateDirectory",
+        [string]$BootstrapPath = "",
+        [string]$FailureCode = "STATE_DIR_RESULT_CONTRACT_VIOLATION"
+    )
+
+    $items = if ($null -eq $Result) { @() } else { @($Result) }
+    $psVer = $PSVersionTable.PSVersion.ToString()
+    $bootHash = ""
+    if (-not [string]::IsNullOrWhiteSpace($BootstrapPath) -and (Test-Path -LiteralPath $BootstrapPath -PathType Leaf)) {
+        try {
+            $bootHash = (Get-FileHash -LiteralPath $BootstrapPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        } catch {
+            $bootHash = ""
+        }
+    }
+
+    $elemDesc = New-Object System.Collections.Generic.List[string]
+    $elemIdx = 0
+    foreach ($elem in $items) {
+        if ($null -eq $elem) {
+            [void]$elemDesc.Add("[$elemIdx]=<null>")
+        } else {
+            $propNames = @($elem.PSObject.Properties | ForEach-Object { [string]$_.Name }) -join ","
+            [void]$elemDesc.Add("[$elemIdx]=$(([string]$elem.GetType().FullName)){$propNames}")
+        }
+        $elemIdx++
+    }
+
+    if ($items.Count -ne 1 -or ($items[0] -isnot [PSCustomObject])) {
+        throw "${FailureCode}: [$Context] Expected single [PSCustomObject] (ObjectCount=1), got ObjectCount=$($items.Count) [PSVersion=$psVer, BootstrapSha256=$bootHash]. Elements: $($elemDesc -join '; ')"
+    }
+
+    $obj = $items[0]
+    $expectedProps = if ($ExpectedDryRun) {
+        @(
+            @{ Name = "Ok"; Type = "bool"; Value = $true },
+            @{ Name = "DryRun"; Type = "bool"; Value = $true },
+            @{ Name = "Status"; Type = "string"; Value = "PLANNED" },
+            @{ Name = "DirectoryStatus"; Type = "string"; Value = "PLANNED" },
+            @{ Name = "AclStatus"; Type = "string"; Value = "NOT_VERIFIED" },
+            @{ Name = "AdminProbeStatus"; Type = "string"; Value = "PLANNED" },
+            @{ Name = "ServiceWriteProbeStatus"; Type = "string"; Value = "NOT_VERIFIED" },
+            @{ Name = "AclApplied"; Type = "bool"; Value = $false },
+            @{ Name = "AclVerified"; Type = "bool"; Value = $false },
+            @{ Name = "WriteVerified"; Type = "bool"; Value = $false },
+            @{ Name = "AdminWriteProbeVerified"; Type = "bool"; Value = $false },
+            @{ Name = "ServiceIdentityTokenMatched"; Type = "bool"; Value = $false },
+            @{ Name = "ServiceIdentityWriteVerified"; Type = "bool"; Value = $false }
+        )
+    } else {
+        $isWin = Test-SamAttIsWindowsPlatform
+        @(
+            @{ Name = "Ok"; Type = "bool"; Value = $true },
+            @{ Name = "DryRun"; Type = "bool"; Value = $false },
+            @{ Name = "Status"; Type = "string"; Value = "PROVISIONED" },
+            @{ Name = "AclStatus"; Type = "string"; Value = $(if ($isWin) { "VERIFIED" } else { "NOT_VERIFIED" }) },
+            @{ Name = "AdminProbeStatus"; Type = "string"; Value = "VERIFIED" },
+            @{ Name = "AclApplied"; Type = "bool"; Value = $isWin },
+            @{ Name = "AclVerified"; Type = "bool"; Value = $isWin },
+            @{ Name = "WriteVerified"; Type = "bool"; Value = $true },
+            @{ Name = "AdminWriteProbeVerified"; Type = "bool"; Value = $true }
+        )
+    }
+
+    $mismatches = New-Object System.Collections.Generic.List[string]
+    foreach ($spec in $expectedProps) {
+        $pName = [string]$spec.Name
+        $propObj = $obj.PSObject.Properties[$pName]
+        if ($null -eq $propObj) {
+            [void]$mismatches.Add("${pName}: missing (expected $($spec.Type)=$($spec.Value))")
+            continue
+        }
+        $actualVal = $propObj.Value
+        $actualType = if ($null -eq $actualVal) { "<null>" } else { [string]$actualVal.GetType().FullName }
+        if ($spec.Type -eq "bool") {
+            if (($actualVal -isnot [bool]) -or ($actualVal -cne $spec.Value)) {
+                [void]$mismatches.Add("${pName}: expected [bool]$($spec.Value), got [$actualType]'$actualVal'")
+            }
+        } else {
+            if (($actualVal -isnot [string]) -or (-not [string]::Equals($actualVal, [string]$spec.Value, [System.StringComparison]::Ordinal))) {
+                [void]$mismatches.Add("${pName}: expected [string]'$($spec.Value)', got [$actualType]'$actualVal'")
+            }
+        }
+    }
+
+    if ($mismatches.Count -gt 0) {
+        $summaryProps = New-Object System.Collections.Generic.List[string]
+        foreach ($p in $obj.PSObject.Properties) {
+            $pType = if ($null -eq $p.Value) { "<null>" } else { $p.Value.GetType().Name }
+            $pVal = if ($p.Name -match '(?i)(LogFilePath|ProbeDetail)') { "<omitted>" } else { [string]$p.Value }
+            [void]$summaryProps.Add("$($p.Name)=[$pType]$pVal")
+        }
+        throw "${FailureCode}: [$Context] Contract mismatch [PSVersion=$psVer, BootstrapSha256=$bootHash, ObjectCount=1]. Mismatches: $($mismatches -join '; '). ActualProperties: $($summaryProps -join '; ')"
+    }
+
+    return [PSCustomObject]@{
+        Ok          = $true
+        ObjectCount = 1
+        Mode        = if ($ExpectedDryRun) { "DRY_RUN" } else { "PROVISIONED" }
+        PSVersion   = $psVer
     }
 }
 
@@ -2334,9 +2394,16 @@ function Test-SamAttPowerShellParameterContracts {
     }
 
     $initCmd = Get-Command -Name "Initialize-SamAttScannerStateDirectory" -CommandType Function -ErrorAction Stop
-    foreach ($reqParam in @("SamAttRoot", "ServiceName", "ServiceAccount", "DryRun", "SimulateAclVerificationFailure", "FailureCode", "LogFilePath")) {
+    foreach ($reqParam in @("SamAttRoot", "ServiceName", "ServiceAccount", "DryRun", "SimulateAclVerificationFailure", "VerifyServiceIdentityProbe", "FailureCode", "LogFilePath")) {
         if (-not $initCmd.Parameters.ContainsKey($reqParam)) {
             throw "POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Initialize-SamAttScannerStateDirectory is missing required parameter '-$reqParam'."
+        }
+    }
+
+    $contractCmd = Get-Command -Name "Assert-SamAttStateDirectoryResultContract" -CommandType Function -ErrorAction Stop
+    foreach ($reqParam in @("Result", "ExpectedDryRun", "Context", "BootstrapPath", "FailureCode")) {
+        if (-not $contractCmd.Parameters.ContainsKey($reqParam)) {
+            throw "POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Assert-SamAttStateDirectoryResultContract is missing required parameter '-$reqParam'."
         }
     }
 

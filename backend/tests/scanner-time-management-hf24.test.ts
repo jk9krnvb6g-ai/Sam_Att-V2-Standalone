@@ -2924,4 +2924,156 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
       'HF2436-05: Test_Windows_Upgrade_CI.ps1 must verify script-level ParamBlock AST integrity and reject misplaced param() even with 0 parser errors'
     );
   });
+
+  // ==========================================================================
+  // Group O: HOTFIX #24.3.7 FINAL — PowerShell 5.1 DryRun Single-Object Contract & Pipeline Integrity
+  // ==========================================================================
+  await t.test('Group O: HOTFIX #24.3.7 FINAL — Initialize-SamAttScannerStateDirectory Single-Object Contract & Global PS1 Pipeline Audit', async () => {
+    const repoRoot = process.cwd();
+    const bootstrapPs1Text = fs.readFileSync(
+      path.join(repoRoot, 'scripts', 'BootstrapRuntime.ps1'),
+      'utf8'
+    );
+    const upgradeCiText = fs.readFileSync(
+      path.join(repoRoot, 'scripts', 'Test_Windows_Upgrade_CI.ps1'),
+      'utf8'
+    );
+
+    const initMatch = bootstrapPs1Text.match(
+      /function Initialize-SamAttScannerStateDirectory\s*\{([\s\S]*?)^\}\s*\r?\n\s*function Assert-SamAttStateDirectoryResultContract/m
+    );
+    assert.ok(initMatch, 'HF2437-01: Must extract Initialize-SamAttScannerStateDirectory function body');
+    const initFnBody = initMatch[1];
+
+    // HF2437-01: Every Assert-SamAttCoHostedIsolation & Assert-SamAttPathNoReparsePointHierarchy invocation inside Initialize-SamAttScannerStateDirectory MUST discard output
+    const helperCalls = initFnBody
+      .split(/\r?\n/)
+      .filter((line) => /\bAssert-SamAtt(?:CoHostedIsolation|PathNoReparsePointHierarchy)\b/.test(line));
+    assert.ok(
+      helperCalls.length >= 6,
+      `HF2437-01: Expected >= 6 isolation/reparse checks in Initialize-SamAttScannerStateDirectory (found ${helperCalls.length})`
+    );
+    for (const line of helperCalls) {
+      assert.equal(
+        /^\s*(?:\[void\]|\$null\s*=)/.test(line),
+        true,
+        `HF2437-01: Helper invocation inside Initialize-SamAttScannerStateDirectory must suppress pipeline output via [void] or $null = (got: ${line.trim()})`
+      );
+    }
+    assert.equal(
+      initFnBody.includes('Select-Object -Last 1') || /\[\s*-1\s*\]/.test(initFnBody),
+      false,
+      'HF2437-01: Initialize-SamAttScannerStateDirectory must suppress leaks at source and NEVER mask with [-1] or Select-Object -Last 1'
+    );
+
+    // HF2437-02: Global PS1 caller audit — Assert-SamAttCoHostedIsolation, Assert-SamAttMandatoryFunctionsLoaded,
+    // Assert-SamAttStateDirectoryResultContract, and Test-SamAttScriptParamBlockAst must NEVER leak onto caller pipelines
+    const psDirs = [
+      repoRoot,
+      path.join(repoRoot, 'scripts'),
+      path.join(repoRoot, 'PowerShell'),
+      path.join(repoRoot, 'deployment'),
+    ];
+    const valueEmittingHelpers =
+      /\b(Assert-SamAttCoHostedIsolation|Assert-SamAttMandatoryFunctionsLoaded|Assert-SamAttStateDirectoryResultContract|Test-SamAttScriptParamBlockAst)\b/;
+    for (const dir of psDirs) {
+      if (!fs.existsSync(dir)) continue;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.ps1')) continue;
+        const full = path.join(dir, entry.name);
+        const rel = path.relative(repoRoot, full);
+        const lines = fs.readFileSync(full, 'utf8').split(/\r?\n/);
+        for (let idx = 0; idx < lines.length; idx++) {
+          const line = lines[idx];
+          if (!valueEmittingHelpers.test(line)) continue;
+          const trimmed = line.trim();
+          if (
+            trimmed.startsWith('#') ||
+            /^function\s+/.test(trimmed) ||
+            trimmed.includes('"') ||
+            trimmed.includes("'")
+          ) {
+            // Allow string/comment references unless inside $probeScriptBody dynamic code
+            if (!trimmed.startsWith("'") || !trimmed.includes('{ Assert-SamAtt')) {
+              if (!/^\s*'\s*\[void\]/.test(line) && !trimmed.includes('{ Assert-SamAttCoHostedIsolation')) {
+                continue;
+              }
+            }
+          }
+          const unwrapped = trimmed.replace(/^'+|'+$/g, '').trim();
+          // Skip negative try { ... } single-statement throw tests
+          if (/^\{?\s*Assert-SamAttCoHostedIsolation\b.*\}\s*,?$/.test(unwrapped)) continue;
+          const safeCallPattern =
+            /(?:\[void\]|\$null\s*=|\$[A-Za-z0-9_]+\s*=|Get-Command|ConvertFrom-Json|\|\s*Out-Null|function\s+)/;
+          assert.equal(
+            safeCallPattern.test(unwrapped),
+            true,
+            `HF2437-02: Uncaptured value-returning helper call in ${rel}:${idx + 1} (${trimmed})`
+          );
+        }
+      }
+    }
+
+    // HF2437-03: Strict -DryRun return contract, Assert-SamAttStateDirectoryResultContract, and zero duplicate Test-SamAttServiceIdentityIsolation
+    assert.ok(
+      bootstrapPs1Text.includes('function Assert-SamAttStateDirectoryResultContract') &&
+        bootstrapPs1Text.includes('Expected single [PSCustomObject] (ObjectCount=1)') &&
+        bootstrapPs1Text.includes('Status                       = "PLANNED"') &&
+        bootstrapPs1Text.includes('DirectoryStatus              = "PLANNED"') &&
+        bootstrapPs1Text.includes('AclStatus                    = "NOT_VERIFIED"') &&
+        bootstrapPs1Text.includes('AdminProbeStatus             = "PLANNED"') &&
+        bootstrapPs1Text.includes('ServiceWriteProbeStatus      = "NOT_VERIFIED"') &&
+        bootstrapPs1Text.includes('AclApplied                   = $false') &&
+        bootstrapPs1Text.includes('AclVerified                  = $false') &&
+        bootstrapPs1Text.includes('WriteVerified                = $false') &&
+        bootstrapPs1Text.includes('AdminWriteProbeVerified      = $false') &&
+        bootstrapPs1Text.includes('ServiceIdentityTokenMatched  = $false') &&
+        bootstrapPs1Text.includes('ServiceIdentityWriteVerified = $false'),
+      'HF2437-03: BootstrapRuntime.ps1 must define Assert-SamAttStateDirectoryResultContract and exact Boolean/status DryRun contract'
+    );
+    const serviceIsoDefs = bootstrapPs1Text.match(/^function\s+Test-SamAttServiceIdentityIsolation\b/gm) || [];
+    assert.equal(
+      serviceIsoDefs.length,
+      1,
+      `HF2437-03: BootstrapRuntime.ps1 must define Test-SamAttServiceIdentityIsolation exactly once (found ${serviceIsoDefs.length})`
+    );
+
+    // HF2437-04: Test_Windows_Upgrade_CI.ps1 enforces all 20 scenarios (7i-01..7i-20) and AST check on probe_hf2437_dryrun_contract.ps1
+    for (const marker of [
+      '7i-01',
+      '7i-02',
+      '7i-03',
+      '7i-04',
+      '7i-05',
+      '7i-06',
+      '7i-07',
+      '7i-08',
+      '7i-10',
+      '7i-11',
+      '7i-12',
+      '7i-13',
+      '7i-14',
+      '7i-16',
+      '7i-17',
+      '7i-18',
+      '7i-19',
+      '7i-20',
+      'probe_hf2437_dryrun_contract.ps1',
+      'HF2437_PROBE_AST_INVALID',
+      'HF2437_FRESH_PS51_OK_COUNT=1',
+    ]) {
+      assert.equal(
+        upgradeCiText.includes(marker),
+        true,
+        `HF2437-04: scripts/Test_Windows_Upgrade_CI.ps1 must include ${marker}`
+      );
+    }
+
+    // HF2437-05: Test-SamAttPowerShellParameterContracts validates Assert-SamAttStateDirectoryResultContract & VerifyServiceIdentityProbe
+    assert.ok(
+      bootstrapPs1Text.includes('"Assert-SamAttStateDirectoryResultContract"') &&
+        bootstrapPs1Text.includes('"VerifyServiceIdentityProbe"'),
+      'HF2437-05: Test-SamAttPowerShellParameterContracts must enforce Assert-SamAttStateDirectoryResultContract and VerifyServiceIdentityProbe'
+    );
+  });
 });

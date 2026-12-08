@@ -1366,17 +1366,66 @@ jobs:
           }
           Write-Host "[PASS] Authoritative CI Release Package ($zipName, sha256=$zipSha256) extracted and verified in clean directory." -ForegroundColor Green
 
-          # Test Module 04 (HF243-R04): Existing HOTFIX #20 Installation Upgrade State\scanner_locks DryRun vs Provisioned ACL & Lock/Ticket Probe
+          # Test Module 04 (HF243-R04 & HOTFIX #24.3.7 FINAL): Existing HOTFIX #20 Installation Upgrade State\scanner_locks DryRun vs Provisioned ACL & Lock/Ticket Probe
+          $repoBootstrapPath = Join-Path $PWD "scripts\BootstrapRuntime.ps1"
+          $repoBootstrapHash = (Get-FileHash -LiteralPath $repoBootstrapPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Host "[INFO] Module 04 PS=$($PSVersionTable.PSVersion), Commit=$actualCommitSha, BootstrapSha256=$repoBootstrapHash" -ForegroundColor Cyan
+
           $hf20UpgradeTestRoot = Join-Path $env:TEMP "sam_att_ci_hf20_state_upg_$shortSha"
           New-Item -ItemType Directory -Path (Join-Path $hf20UpgradeTestRoot "App"), (Join-Path $hf20UpgradeTestRoot "Config") -Force | Out-Null
           if (Test-Path -LiteralPath (Join-Path $hf20UpgradeTestRoot "State")) {
             throw "Precondition failed: State directory must not exist before simulated HOTFIX #20 upgrade"
           }
           $dryStateRes = Initialize-SamAttScannerStateDirectory -SamAttRoot $hf20UpgradeTestRoot -ServiceName "SamAttV2Standalone" -ServiceAccount "NT AUTHORITY\NetworkService" -DryRun
+          $dryItems = if ($null -eq $dryStateRes) { @() } else { @($dryStateRes) }
+          if ($dryItems.Count -ne 1 -or ($dryStateRes -isnot [PSCustomObject])) {
+            [void](Assert-SamAttStateDirectoryResultContract -Result $dryStateRes -ExpectedDryRun $true -Context "Module 04 Repo DryRun" -BootstrapPath $repoBootstrapPath -FailureCode "DRYRUN_PIPELINE_CONTAMINATION")
+          }
+          [void](Assert-SamAttStateDirectoryResultContract -Result $dryStateRes -ExpectedDryRun $true -Context "Module 04 Repo DryRun" -BootstrapPath $repoBootstrapPath -FailureCode "DRYRUN_CONTRACT_VIOLATION")
           if ($dryStateRes.AclVerified -ne $false -or $dryStateRes.WriteVerified -ne $false -or $dryStateRes.Status -ne "PLANNED" -or $dryStateRes.AclStatus -ne "NOT_VERIFIED" -or $dryStateRes.ServiceWriteProbeStatus -ne "NOT_VERIFIED") {
             throw "DryRun violation: Initialize-SamAttScannerStateDirectory -DryRun must return AclVerified=false, WriteVerified=false, Status=PLANNED"
           }
+          if (Test-Path -LiteralPath (Join-Path $hf20UpgradeTestRoot "State")) {
+            throw "DryRun filesystem violation: State directory was unexpectedly created during -DryRun at $hf20UpgradeTestRoot"
+          }
+
+          # 10x Windows PowerShell 5.1 DryRun repetition gate
+          for ($dryIter = 1; $dryIter -le 10; $dryIter++) {
+            $iterDryRes = Initialize-SamAttScannerStateDirectory -SamAttRoot $hf20UpgradeTestRoot -ServiceName "SamAttV2Standalone" -ServiceAccount "NT AUTHORITY\NetworkService" -DryRun
+            [void](Assert-SamAttStateDirectoryResultContract -Result $iterDryRes -ExpectedDryRun $true -Context "Module 04 DryRun Loop #$dryIter" -BootstrapPath $repoBootstrapPath -FailureCode "DRYRUN_REPETITION_VIOLATION")
+            if (Test-Path -LiteralPath (Join-Path $hf20UpgradeTestRoot "State")) {
+              throw "DryRun repetition violation #$dryIter: State directory created during -DryRun"
+            }
+          }
+
+          # Extracted authoritative release toolkit fresh PowerShell 5.1 DryRun check (no repo context)
+          $freshPs51ExeMod04 = Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe"
+          $cleanBootMod04 = Join-Path $cleanExtractDir "scripts\BootstrapRuntime.ps1"
+          $extractDryProbePath = Join-Path $env:TEMP "probe_hf2437_ci_mod04_dryrun_$shortSha.ps1"
+          $extractDryProbeBody = @(
+            'param([string]$BootstrapPath, [string]$TargetRoot)'
+            '$ErrorActionPreference = "Stop"'
+            '. $BootstrapPath'
+            '$res = Initialize-SamAttScannerStateDirectory -SamAttRoot $TargetRoot -ServiceName "SamAttV2Standalone" -ServiceAccount "NT AUTHORITY\NetworkService" -DryRun'
+            '[void](Assert-SamAttStateDirectoryResultContract -Result $res -ExpectedDryRun $true -Context "Module 04 Extracted DryRun" -BootstrapPath $BootstrapPath -FailureCode "EXTRACTED_DRYRUN_CONTRACT_VIOLATION")'
+            'if (Test-Path -LiteralPath (Join-Path $TargetRoot "State")) { throw "EXTRACTED_DRYRUN_STATE_CREATED" }'
+            'Write-Output ("EXTRACTED_DRYRUN_OK_COUNT=" + @($res).Count)'
+          ) -join "`r`n"
+          [System.IO.File]::WriteAllText($extractDryProbePath, ($extractDryProbeBody + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+          [void](Test-SamAttScriptParamBlockAst -ScriptPath $extractDryProbePath -ExpectedParameters @("BootstrapPath", "TargetRoot") -RequireParamBlock -RequireAscii -FailureCode "MODULE04_PROBE_AST_INVALID")
+          $extractDryProbeRes = Invoke-SamAttNativeCommand -Executable $freshPs51ExeMod04 -Arguments @(
+            "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+            "-File", $extractDryProbePath,
+            "-BootstrapPath", $cleanBootMod04,
+            "-TargetRoot", $hf20UpgradeTestRoot
+          ) -WorkingDirectory $env:TEMP -FailureCode "EXTRACTED_DRYRUN_PS51_FAILED"
+          Remove-Item -LiteralPath $extractDryProbePath -Force -ErrorAction SilentlyContinue
+          if ($extractDryProbeRes.StdOut -notmatch "EXTRACTED_DRYRUN_OK_COUNT=1") {
+            throw "Extracted toolkit fresh PS 5.1 DryRun probe did not report single object: $($extractDryProbeRes.StdOut)"
+          }
+
           $stateInitRes = Initialize-SamAttScannerStateDirectory -SamAttRoot $hf20UpgradeTestRoot -ServiceName "SamAttV2Standalone" -ServiceAccount "NT AUTHORITY\NetworkService" -VerifyServiceIdentityProbe
+          [void](Assert-SamAttStateDirectoryResultContract -Result $stateInitRes -ExpectedDryRun $false -Context "Module 04 Repo Provisioning" -BootstrapPath $repoBootstrapPath -FailureCode "STATE_INIT_CONTRACT_VIOLATION")
           if (-not $stateInitRes.Ok -or -not $stateInitRes.AclVerified -or $stateInitRes.ServiceSid -ne "S-1-5-20" -or -not $stateInitRes.WriteVerified -or $stateInitRes.DirectoryStatus -ne "CREATED" -or -not (Test-Path -LiteralPath (Join-Path $hf20UpgradeTestRoot "State\scanner_locks") -PathType Container)) {
             throw "Initialize-SamAttScannerStateDirectory failed SID-based ACL provisioning/verification on State\scanner_locks on simulated HOTFIX #20 installation"
           }
@@ -1391,7 +1440,7 @@ jobs:
           if ($stateInitRes.AdminProbeStatus -ne "VERIFIED" -or $stateInitRes.ServiceIdentityWriteVerified -ne $false -or $stateInitRes.ServiceWriteProbeStatus -ne "NOT_VERIFIED" -or $stateInitRes.CrossAppIsolationStatus -ne "NOT_VERIFIED") {
             throw "P1-03 violation: Passing -VerifyServiceIdentityProbe under Administrator CI runner token must NOT claim ServiceIdentityWriteVerified=true or ServiceWriteProbeStatus=VERIFIED!"
           }
-          Write-Host "[PASS] Module 04: DryRun contract, real SID-based State\scanner_locks provisioning (ServiceSid=S-1-5-20, AclVerified=True), and P1-03 Windows token SID check verified." -ForegroundColor Green
+          Write-Host "[PASS] Module 04: Single-object DryRun contract (10x + extracted PS 5.1), real SID-based State\scanner_locks provisioning (ServiceSid=S-1-5-20, AclVerified=True), and P1-03 Windows token SID check verified." -ForegroundColor Green
 
           # Test Module 03 & Module 05 (HF243-R03, HF243-R05, P0-02, P1-04):
           # Distinct Evidence Classification: SYNTHETIC_FIXTURE vs HISTORICAL_CHECKOUT_STATIC_VERIFICATION vs ACTUAL_HISTORICAL_UPGRADE_ROLLBACK_TEST

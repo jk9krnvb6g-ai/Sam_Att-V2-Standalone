@@ -397,6 +397,40 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
       'tests/ci/Test_Reconcile_Recovery_CI.ps1 must place script-level param(...) before executable statements'
     );
   });
+
+  await t.test('12. HOTFIX #24.3.7 FINAL: Single-Object DryRun Return Contract, Diagnostics, 10x Loop & Extracted Toolkit Check in CI', () => {
+    const bootstrapSrc = fs.readFileSync(
+      path.resolve(repoRoot, 'scripts', 'BootstrapRuntime.ps1'),
+      'utf8'
+    );
+    const upgradeCiSrc = fs.readFileSync(
+      path.resolve(repoRoot, 'scripts', 'Test_Windows_Upgrade_CI.ps1'),
+      'utf8'
+    );
+
+    assert.ok(
+      bootstrapSrc.includes('[void](Assert-SamAttCoHostedIsolation -CandidatePath $canonicalRoot)') &&
+        bootstrapSrc.includes('[void](Assert-SamAttCoHostedIsolation -CandidatePath $stateDir)') &&
+        bootstrapSrc.includes('[void](Assert-SamAttCoHostedIsolation -ServiceName $ServiceName)') &&
+        bootstrapSrc.includes('function Assert-SamAttStateDirectoryResultContract') &&
+        ciYaml.includes('Assert-SamAttStateDirectoryResultContract') &&
+        ciYaml.includes('DRYRUN_PIPELINE_CONTAMINATION') &&
+        ciYaml.includes('DRYRUN_CONTRACT_VIOLATION') &&
+        ciYaml.includes('DRYRUN_REPETITION_VIOLATION') &&
+        ciYaml.includes('$dryIter = 1; $dryIter -le 10; $dryIter++') &&
+        ciYaml.includes('EXTRACTED_DRYRUN_OK_COUNT=1') &&
+        ciYaml.includes('probe_hf2437_ci_mod04_dryrun_') &&
+        upgradeCiSrc.includes('HF2437_FRESH_PS51_OK_COUNT=1'),
+      'HOTFIX #24.3.7 FINAL must enforce single-object DryRun contract validation, diagnostics, 10x PS 5.1 loop, and extracted toolkit probe in CI'
+    );
+
+    assert.equal(
+      /\$dryStateRes(?:\[\s*-1\s*\]|\s*\|\s*Select-Object\s+-Last\s+1)/.test(ciYaml) ||
+        /\$stateInitRes(?:\[\s*-1\s*\]|\s*\|\s*Select-Object\s+-Last\s+1)/.test(ciYaml),
+      false,
+      'ci.yml Module 04 must never mask multi-object pipeline contamination using [-1] or Select-Object -Last 1'
+    );
+  });
 });
 
 
