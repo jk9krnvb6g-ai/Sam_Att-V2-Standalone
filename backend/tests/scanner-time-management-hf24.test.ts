@@ -3076,4 +3076,110 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
       'HF2437-05: Test-SamAttPowerShellParameterContracts must enforce Assert-SamAttStateDirectoryResultContract and VerifyServiceIdentityProbe'
     );
   });
+
+  // ==========================================================================
+  // Group P — HOTFIX #24.3.8 FINAL: PowerShell 5.1 Scalar/Array Normalization & Validator Matrix (HF2438-01 .. HF2438-05)
+  // ==========================================================================
+  await t.test('Group P — HOTFIX #24.3.8 FINAL: PowerShell 5.1 Scalar/Array Normalization & Validator Matrix (HF2438-01 .. HF2438-05)', async () => {
+    const repoRoot = process.cwd();
+    const bootstrapPs1Text = fs.readFileSync(path.resolve(repoRoot, 'scripts', 'BootstrapRuntime.ps1'), 'utf8');
+    const updateWorkerPs1Text = fs.readFileSync(path.resolve(repoRoot, 'scripts', 'UpdateWorker.ps1'), 'utf8');
+    const upgradeCiText = fs.readFileSync(path.resolve(repoRoot, 'scripts', 'Test_Windows_Upgrade_CI.ps1'), 'utf8');
+
+    const contractMatch = bootstrapPs1Text.match(
+      /function Assert-SamAttStateDirectoryResultContract\s*\{([\s\S]*?)^\}\s*\r?\n\s*function Assert-SamAttScannerOperationsQuiescent/m
+    );
+    assert.ok(contractMatch, 'HF2438-01: Must locate Assert-SamAttStateDirectoryResultContract function body');
+    const contractFnBody = contractMatch[1];
+
+    // HF2438-01: Explicit [object[]] normalization + [int]$objectCount = $items.Length (never unsafe inline if-assignment unrolling)
+    assert.ok(
+      contractFnBody.includes('[object[]]$items = @()') &&
+        contractFnBody.includes('if ($null -ne $Result) {') &&
+        contractFnBody.includes('$items = @($Result)') &&
+        contractFnBody.includes('[int]$objectCount = $items.Length') &&
+        contractFnBody.includes('if ($objectCount -ne 1 -or ($items[0] -isnot [PSCustomObject]))') &&
+        contractFnBody.includes('got ObjectCount=$objectCount') &&
+        contractFnBody.includes('ObjectCount=$objectCount]. Mismatches:'),
+      'HF2438-01: Assert-SamAttStateDirectoryResultContract must normalize inputs via [object[]]$items and [int]$objectCount = $items.Length'
+    );
+    assert.equal(
+      /=\s*if\s*\([^)]*\)\s*\{\s*@\([^)]*\)\s*\}\s*else\s*\{\s*@\([^)]*\)\s*\}/.test(contractFnBody) ||
+        contractFnBody.includes('$items.Count'),
+      false,
+      'HF2438-01: Assert-SamAttStateDirectoryResultContract must not use inline if-assignment @() or $items.Count'
+    );
+
+    // HF2438-02: Global PS1 audit across repo root, scripts/, PowerShell/, deployment/ for unsafe conditional @() unrolling assignments
+    const psDirs = [
+      repoRoot,
+      path.join(repoRoot, 'scripts'),
+      path.join(repoRoot, 'PowerShell'),
+      path.join(repoRoot, 'deployment'),
+    ];
+    for (const dir of psDirs) {
+      if (!fs.existsSync(dir)) continue;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.ps1')) continue;
+        const full = path.join(dir, entry.name);
+        const rel = path.relative(repoRoot, full);
+        const src = fs.readFileSync(full, 'utf8');
+        const multiLineCondArray = /\$\w+\s*=\s*if\s*\([^\r\n]+\)\s*\{\s*(?:\r?\n\s*)?@\(/.test(src);
+        assert.equal(
+          multiLineCondArray,
+          false,
+          `HF2438-02: Found unsafe conditional @() array assignment that unrolls single-item arrays in PS 5.1 inside ${rel}`
+        );
+      }
+    }
+
+    // HF2438-03: UpdateWorker.ps1 normalizes queue/orphan file arrays via [object[]] and .Length
+    assert.ok(
+      updateWorkerPs1Text.includes('[object[]]$orphanedFiles = @()') &&
+        updateWorkerPs1Text.includes('[object[]]$pendingFiles = @()') &&
+        updateWorkerPs1Text.includes('$pendingFiles.Length -eq 0 -and $orphanedFiles.Length -eq 0'),
+      'HF2438-03: UpdateWorker.ps1 must normalize $orphanedFiles and $pendingFiles as [object[]] with .Length'
+    );
+
+    // HF2438-04: Test_Windows_Upgrade_CI.ps1 enforces complete 20-item Validator Unit Test Matrix (7j-01..7j-20)
+    for (const marker of [
+      '7j-01',
+      '7j-02',
+      '7j-03',
+      '7j-04',
+      '7j-05',
+      '7j-06',
+      '7j-07',
+      '7j-08',
+      '7j-09',
+      '7j-10',
+      '7j-11',
+      '7j-12',
+      '7j-13',
+      '7j-14',
+      '7j-15',
+      '7j-16/17',
+      '7j-18',
+      '7j-19',
+      '7j-20',
+      'ObjectCount=(\\d+)',
+    ]) {
+      assert.equal(
+        upgradeCiText.includes(marker),
+        true,
+        `HF2438-04: scripts/Test_Windows_Upgrade_CI.ps1 must cover validator matrix marker ${marker}`
+      );
+    }
+
+    // HF2438-05: 7i checks normalize single-object results with [object[]] and .Length
+    assert.ok(
+      upgradeCiText.includes('[object[]]$dryCleanArr = @()') &&
+        upgradeCiText.includes('[object[]]$loopDryArr = @()') &&
+        upgradeCiText.includes('[object[]]$resArr = @()') &&
+        upgradeCiText.includes('[object[]]$provAfterDryArr = @()') &&
+        upgradeCiText.includes('[object[]]$provRepeatArr = @()') &&
+        upgradeCiText.includes('[object[]]$dryCustomArr = @()'),
+      'HF2438-05: Section 7i must use [object[]] + .Length normalization consistently'
+    );
+  });
 });

@@ -2,6 +2,29 @@
 
 ---
 
+## [v2.1.25 — HOTFIX #24.3.8 FINAL — WINDOWS POWERSHELL 5.1 SCALAR / ARRAY NORMALIZATION & CONTRACT VALIDATOR COMPATIBILITY (SAM-DEV V1.3 FINAL EDITION)] — 2026-12-07
+
+ฐาน Release ต่อเนื่องจาก HOTFIX #24.3.7 FINAL (แก้ไขความล้มเหลวของ `Windows Production Upgrade Harness Test 7/7` ใน GitHub Actions Run #87 — Base Commit `6f329aa8e2a785daa75a041d2fffd0b17e3149b8` บน Windows PowerShell `5.1.26100.33822`) ตามมาตรฐาน **SAM-DEV V1.3 FINAL EDITION**:
+
+1. **P0-01 & P0-02 — Confirmed Root Cause (`scripts/BootstrapRuntime.ps1`):**
+   - ใน Run #87 การเรียก `Initialize-SamAttScannerStateDirectory -DryRun` คืนอ็อบเจกต์ `[PSCustomObject]` เดี่ยวอย่างถูกต้อง (`7i-01` ผ่าน), แต่ `Assert-SamAttStateDirectoryResultContract` ล้มเหลวที่ `scripts/BootstrapRuntime.ps1` ด้วยข้อความ:
+     `HF2437_CONTRACT_FAILED: [7i-01 Clean DryRun] Expected single [PSCustomObject] (ObjectCount=1), got ObjectCount=`
+     พร้อมรายละเอียด `Elements: [0]=System.Management.Automation.PSCustomObject`
+   - **สาเหตุที่แท้จริง (PowerShell 5.1 `if (...) { @($Result) }` Statement Output Enumeration):**
+     - **Before:** `$items = if ($null -eq $Result) { @() } else { @($Result) }` — ใน Windows PowerShell 5.1 เมื่อสาขา `else` คืนอาร์เรย์ 1 ตัว `@($Result)` ออกมาจาก statement `if (...)` ตัว PowerShell pipeline unrolling จะคลายอาร์เรย์กลับเป็น Scalar `[PSCustomObject]` เดี่ยว ทำให้ `$items.Count` บน `[PSCustomObject]` ใน PS 5.1 คืน `$null` (`ObjectCount=` ว่างเปล่า) และเงื่อนไข `$items.Count -ne 1` กลายเป็น `$true`
+     - **After:** ใช้การแปลงเป็นอาร์เรย์แบบชัดเจน `[object[]]$items = @(); if ($null -ne $Result) { $items = @($Result) }; [int]$objectCount = $items.Length` และใช้ `[object[]]$expectedProps = @()` พร้อมแทน `$items.Count` ด้วย `$objectCount` ในทั้งเงื่อนไขตรวจสอบและข้อความวินิจฉัย (`got ObjectCount=$objectCount` และ `ObjectCount=$objectCount]` จึงเป็นตัวเลขเสมอ)
+2. **P0-03 & P0-05 — Repository-Wide Normalization Audit & Early Windows PS 5.1 CI Gate (`.github/workflows/ci.yml`, `scripts/UpdateWorker.ps1`, `scripts/BootstrapRuntime.ps1`):**
+   - ตรวจสอบและแก้ไขจุดที่มีความเสี่ยงเดียวกัน: `.github/workflows/ci.yml` Module 04 (`$dryItems` และ `$resItems` ใน `probe_hf2437_ci_mod04_dryrun_*`), `scripts/UpdateWorker.ps1` (`[object[]]$orphanedFiles = @()`, `[object[]]$pendingFiles = @()` พร้อม `.Length`), และ `scripts/BootstrapRuntime.ps1` (`[string[]]$orderedCandidates`) โดยไม่แก้ทับ `.Count` ของ `.NET` `List`/`HashSet` หรืออาร์เรย์ที่ปลอดภัยอยู่แล้ว
+   - เพิ่มขั้นตอน **Early Gate — Windows PowerShell 5.1 Scalar/Array Normalization & DryRun Contract Validator (`HF24.3.8`)** ใน `.github/workflows/ci.yml` ให้รันตั้งแต่ต้น Workflow (ก่อน `Upgrade Harness` และ `Package Authoritative CI Release Bundle`) บน PowerShell จริงเพื่อตรวจการรับ Scalar/1-Elem/Provisioned และปฏิเสธ `null`/`@()`/`MultiObj`/`string`/`bool`/`int`/`hashtable`/ผิดชนิด/ผิดสถานะ พร้อม Fresh `powershell.exe -NoProfile` `Initialize-SamAttScannerStateDirectory -DryRun`
+3. **P0-04, P0-06..P0-10 — 20-Item Validator Unit Test Matrix, Modified Files & Honest Verification Scope (`scripts/Test_Windows_Upgrade_CI.ps1`, `backend/tests/scanner-time-management-hf24.test.ts`, `tests/ci/repository-ci-compliance.test.ts`):**
+   - ปรับ `7i` ใน `scripts/Test_Windows_Upgrade_CI.ps1` ให้ใช้ `[object[]]` + `.Length` อย่างสม่ำเสมอ และเพิ่มชุดทดสอบ **`7j-01..7j-20`** (`$null`, `@()`, scalar `[PSCustomObject]`, 1-elem array, 2-elem array, `[string]`, `[bool]`, `[int]`, `[hashtable]`, missing prop, string `"false"`, invalid status, valid DryRun, valid Provisioned, contaminated helper pipeline, fresh PS 5.1 process, Repo vs CleanToolkit, 10x loop, และ regex `ObjectCount=(\d+)` ทุกข้อความผิดพลาด)
+   - เพิ่ม **Group P (`HF2438-01..05`)** ใน `backend/tests/scanner-time-management-hf24.test.ts` (รวมถึง Global Audit สคริปต์ `.ps1` ทั้งหมดใน Workspace) และ **Subtest 13** ใน `tests/ci/repository-ci-compliance.test.ts`
+   - **ไฟล์ที่แก้ไข:** `scripts/BootstrapRuntime.ps1`, `scripts/UpdateWorker.ps1`, `.github/workflows/ci.yml`, `scripts/Test_Windows_Upgrade_CI.ps1`, `backend/tests/scanner-time-management-hf24.test.ts`, `tests/ci/repository-ci-compliance.test.ts`, `CHANGELOG.md`, `SAM_DEV_V1_3_COMPLIANCE.md`, `Docs/SAM_DEV_V1_3_COMPLIANCE.md`
+   - **ผลการตรวจรับที่รันจริงใน Workspace (Linux Node.js `v22.23.5`, npm `10.9.9`):** `npm test` ผ่าน **252/252** (`0` failed, `0` skipped), `scanner-time-management-hf24.test.ts` ผ่าน **17/17** (`Group A..P`), `npm run test:ci` ผ่าน **14/14** (`Subtest 1..13`), สคริปต์ `.ps1` ทั้งหมดเป็น 7-bit ASCII ครบ, `ScannerSyncCli.exe` SHA-256 คงเดิม (`40b7d07642d907328b3c02e054599f7a13a6b58a85df9e2b8fb3ea48a0181db2`), ไม่มีโฟลเดอร์ `State/` ค้างใน Repository, และ TypeScript/Vite Build + Lint + Typecheck ผ่านครบ
+   - **รายการที่ยังรอการยืนยันบน Runner จริง (`windows-latest`):** เนื่องจากการตรวจรับนี้รันใน Linux Workspace จึงยังไม่มีเอนจิน Windows PowerShell 5.1; การรันจริงของ Early Gate (`HF24.3.8`), `Test_Windows_Upgrade_CI.ps1` (`7i-01..7i-20` + `7j-01..7j-20`), Module 04, `.NET 10 win-x86`, และการสร้าง Release Bundle ยังต้องรอผลจาก GitHub Actions `windows-latest` (`Node.js v26.13.1`, Windows PowerShell 5.1)
+
+---
+
 ## [v2.1.24 — HOTFIX #24.3.7 FINAL — POWERSHELL 5.1 DRYRUN RETURN CONTRACT & OUTPUT PIPELINE INTEGRITY (SAM-DEV V1.3 FINAL EDITION)] — 2026-12-07
 
 ฐาน Release ต่อเนื่องจาก HOTFIX #24.3.6 FINAL (แก้ไขความล้มเหลวของ Module 04 / `HF243-R04` ใน GitHub Actions Run #86 — Base Commit `359dd5dd5f43ae5e71d47889988823540ad9feaa`) ตามมาตรฐาน **SAM-DEV V1.3 FINAL EDITION**:

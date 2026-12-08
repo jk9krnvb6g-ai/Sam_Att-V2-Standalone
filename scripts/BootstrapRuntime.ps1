@@ -805,10 +805,11 @@ function Resolve-SamAttTrustedVerifierRuntime {
     $workerVerifier   = Join-Path $DeploymentsDir "worker\verifier"
     $bootstrapRuntime = Join-Path $DeploymentsDir "bootstrap\runtime"
 
-    $orderedCandidates = if ($PreferWorkerFirst) {
-        @($workerVerifier, $bootstrapRuntime, $ToolkitRoot, $appDir)
+    [string[]]$orderedCandidates = @()
+    if ($PreferWorkerFirst) {
+        $orderedCandidates = @($workerVerifier, $bootstrapRuntime, $ToolkitRoot, $appDir)
     } else {
-        @($ToolkitRoot, $bootstrapRuntime, $workerVerifier, $appDir)
+        $orderedCandidates = @($ToolkitRoot, $bootstrapRuntime, $workerVerifier, $appDir)
     }
 
     foreach ($cand in $orderedCandidates) {
@@ -2024,7 +2025,11 @@ function Assert-SamAttStateDirectoryResultContract {
         [string]$FailureCode = "STATE_DIR_RESULT_CONTRACT_VIOLATION"
     )
 
-    $items = if ($null -eq $Result) { @() } else { @($Result) }
+    [object[]]$items = @()
+    if ($null -ne $Result) {
+        $items = @($Result)
+    }
+    [int]$objectCount = $items.Length
     $psVer = $PSVersionTable.PSVersion.ToString()
     $bootHash = ""
     if (-not [string]::IsNullOrWhiteSpace($BootstrapPath) -and (Test-Path -LiteralPath $BootstrapPath -PathType Leaf)) {
@@ -2047,13 +2052,14 @@ function Assert-SamAttStateDirectoryResultContract {
         $elemIdx++
     }
 
-    if ($items.Count -ne 1 -or ($items[0] -isnot [PSCustomObject])) {
-        throw "${FailureCode}: [$Context] Expected single [PSCustomObject] (ObjectCount=1), got ObjectCount=$($items.Count) [PSVersion=$psVer, BootstrapSha256=$bootHash]. Elements: $($elemDesc -join '; ')"
+    if ($objectCount -ne 1 -or ($items[0] -isnot [PSCustomObject])) {
+        throw "${FailureCode}: [$Context] Expected single [PSCustomObject] (ObjectCount=1), got ObjectCount=$objectCount [PSVersion=$psVer, BootstrapSha256=$bootHash]. Elements: $($elemDesc -join '; ')"
     }
 
     $obj = $items[0]
-    $expectedProps = if ($ExpectedDryRun) {
-        @(
+    [object[]]$expectedProps = @()
+    if ($ExpectedDryRun) {
+        $expectedProps = @(
             @{ Name = "Ok"; Type = "bool"; Value = $true },
             @{ Name = "DryRun"; Type = "bool"; Value = $true },
             @{ Name = "Status"; Type = "string"; Value = "PLANNED" },
@@ -2070,7 +2076,7 @@ function Assert-SamAttStateDirectoryResultContract {
         )
     } else {
         $isWin = Test-SamAttIsWindowsPlatform
-        @(
+        $expectedProps = @(
             @{ Name = "Ok"; Type = "bool"; Value = $true },
             @{ Name = "DryRun"; Type = "bool"; Value = $false },
             @{ Name = "Status"; Type = "string"; Value = "PROVISIONED" },
@@ -2111,12 +2117,12 @@ function Assert-SamAttStateDirectoryResultContract {
             $pVal = if ($p.Name -match '(?i)(LogFilePath|ProbeDetail)') { "<omitted>" } else { [string]$p.Value }
             [void]$summaryProps.Add("$($p.Name)=[$pType]$pVal")
         }
-        throw "${FailureCode}: [$Context] Contract mismatch [PSVersion=$psVer, BootstrapSha256=$bootHash, ObjectCount=1]. Mismatches: $($mismatches -join '; '). ActualProperties: $($summaryProps -join '; ')"
+        throw "${FailureCode}: [$Context] Contract mismatch [PSVersion=$psVer, BootstrapSha256=$bootHash, ObjectCount=$objectCount]. Mismatches: $($mismatches -join '; '). ActualProperties: $($summaryProps -join '; ')"
     }
 
     return [PSCustomObject]@{
         Ok          = $true
-        ObjectCount = 1
+        ObjectCount = $objectCount
         Mode        = if ($ExpectedDryRun) { "DRY_RUN" } else { "PROVISIONED" }
         PSVersion   = $psVer
     }

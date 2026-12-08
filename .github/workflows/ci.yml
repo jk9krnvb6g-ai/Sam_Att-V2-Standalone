@@ -17,6 +17,119 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Early Gate — Windows PowerShell 5.1 Scalar/Array Normalization & DryRun Contract Validator (HF24.3.8)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $repoBoot = Join-Path $PWD "scripts\BootstrapRuntime.ps1"
+          . $repoBoot
+
+          $validDry = [PSCustomObject]@{
+            Ok                           = $true
+            DryRun                       = $true
+            Status                       = "PLANNED"
+            DirectoryStatus              = "PLANNED"
+            AclStatus                    = "NOT_VERIFIED"
+            AdminProbeStatus             = "PLANNED"
+            ServiceWriteProbeStatus      = "NOT_VERIFIED"
+            AclApplied                   = $false
+            AclVerified                  = $false
+            WriteVerified                = $false
+            AdminWriteProbeVerified      = $false
+            ServiceIdentityTokenMatched  = $false
+            ServiceIdentityWriteVerified = $false
+          }
+          $validProv = [PSCustomObject]@{
+            Ok                      = $true
+            DryRun                  = $false
+            Status                  = "PROVISIONED"
+            AclStatus               = "VERIFIED"
+            AdminProbeStatus        = "VERIFIED"
+            AclApplied              = $true
+            AclVerified             = $true
+            WriteVerified           = $true
+            AdminWriteProbeVerified = $true
+          }
+
+          # 1. Accept scalar [PSCustomObject], 1-element [object[]], and valid Provisioned
+          $rScalar = Assert-SamAttStateDirectoryResultContract -Result $validDry -ExpectedDryRun $true -Context "EarlyGate-ScalarDryRun" -BootstrapPath $repoBoot -FailureCode "EARLY_HF2438_FAILED"
+          $rArr1 = Assert-SamAttStateDirectoryResultContract -Result @($validDry) -ExpectedDryRun $true -Context "EarlyGate-Arr1DryRun" -BootstrapPath $repoBoot -FailureCode "EARLY_HF2438_FAILED"
+          $rProv = Assert-SamAttStateDirectoryResultContract -Result $validProv -ExpectedDryRun $false -Context "EarlyGate-Prov" -BootstrapPath $repoBoot -FailureCode "EARLY_HF2438_FAILED"
+          if ($rScalar.ObjectCount -ne 1 -or $rArr1.ObjectCount -ne 1 -or $rProv.ObjectCount -ne 1) {
+            throw "EARLY_HF2438_FAILED: Validator must return ObjectCount=1 for valid scalar and 1-element array inputs"
+          }
+
+          # 2. Reject null, empty array, multi-object array, and non-PSCustomObject scalar with numeric ObjectCount=(d+)
+          foreach ($neg in @(
+            @{ Label = "Null"; Val = $null; ExpectedCount = "0" },
+            @{ Label = "EmptyArray"; Val = @(); ExpectedCount = "0" },
+            @{ Label = "MultiObj"; Val = @([PSCustomObject]@{ Ok = $true }, $validDry); ExpectedCount = "2" },
+            @{ Label = "StringScalar"; Val = "bad_scalar"; ExpectedCount = "1" },
+            @{ Label = "BoolScalar"; Val = $true; ExpectedCount = "1" },
+            @{ Label = "IntScalar"; Val = 42; ExpectedCount = "1" },
+            @{ Label = "Hashtable"; Val = @{ Ok = $true; DryRun = $true }; ExpectedCount = "1" }
+          )) {
+            $threw = $false
+            try {
+              [void](Assert-SamAttStateDirectoryResultContract -Result $neg.Val -ExpectedDryRun $true -Context ("EarlyGate-" + $neg.Label) -BootstrapPath $repoBoot -FailureCode "EARLY_HF2438_NEG")
+            } catch {
+              $msg = [string]$_.Exception.Message
+              if ($msg -match "EARLY_HF2438_NEG" -and $msg -match ("ObjectCount=" + $neg.ExpectedCount + "\b")) {
+                $threw = $true
+              } else {
+                throw "EARLY_HF2438_DIAG_MISMATCH: Unexpected error for $($neg.Label): $msg"
+              }
+            }
+            if (-not $threw) {
+              throw "EARLY_HF2438_FAILED: Validator did not reject $($neg.Label)"
+            }
+          }
+
+          # 3. Reject malformed DryRun property/type/status while preserving numeric ObjectCount=1
+          $badStringBool = $validDry.PSObject.Copy(); $badStringBool.AclVerified = "false"
+          $badStatus = $validDry.PSObject.Copy(); $badStatus.Status = "CREATED"
+          $missingProp = [PSCustomObject]@{ Ok = $true; DryRun = $true }
+          foreach ($badCase in @($badStringBool, $badStatus, $missingProp)) {
+            $badCaught = $false
+            try {
+              [void](Assert-SamAttStateDirectoryResultContract -Result $badCase -ExpectedDryRun $true -Context "EarlyGate-BadDry" -BootstrapPath $repoBoot -FailureCode "EARLY_HF2438_BAD_PROP")
+            } catch {
+              if ($_.Exception.Message -match "EARLY_HF2438_BAD_PROP" -and $_.Exception.Message -match "ObjectCount=1\b") {
+                $badCaught = $true
+              }
+            }
+            if (-not $badCaught) {
+              throw "EARLY_HF2438_FAILED: Validator failed to reject invalid DryRun property/type/status with numeric ObjectCount=1"
+            }
+          }
+
+          # 4. Execute actual Initialize-SamAttScannerStateDirectory -DryRun inside fresh Windows PowerShell 5.1 process
+          $earlyTmpRoot = Join-Path $env:TEMP ("sam_att_hf2438_early_" + [Guid]::NewGuid().ToString("N"))
+          New-Item -ItemType Directory -Path (Join-Path $earlyTmpRoot "App"), (Join-Path $earlyTmpRoot "Config") -Force | Out-Null
+          try {
+            $earlyProbePath = Join-Path $earlyTmpRoot "probe_hf2438_early.ps1"
+            $earlyProbeBody = @(
+              'param([string]$BootstrapPath, [string]$TargetRoot)'
+              '$ErrorActionPreference = "Stop"'
+              '. $BootstrapPath'
+              '$res = Initialize-SamAttScannerStateDirectory -SamAttRoot $TargetRoot -ServiceName "SamAttV2Standalone" -ServiceAccount "NT AUTHORITY\NetworkService" -DryRun'
+              '$v = Assert-SamAttStateDirectoryResultContract -Result $res -ExpectedDryRun $true -Context "EarlyGate-FreshPS51" -BootstrapPath $BootstrapPath -FailureCode "EARLY_HF2438_PS51_FAILED"'
+              'if ($v.ObjectCount -ne 1) { throw ("EARLY_HF2438_PS51_FAILED: Expected ObjectCount=1, got " + $v.ObjectCount) }'
+              'if (Test-Path -LiteralPath (Join-Path $TargetRoot "State")) { throw "EARLY_HF2438_STATE_CREATED" }'
+              '[object[]]$norm = @()'
+              'if ($null -ne $res) { $norm = @($res) }'
+              'Write-Output ("EARLY_HF2438_PS51_OK_COUNT=" + $norm.Length)'
+            ) -join "`r`n"
+            [System.IO.File]::WriteAllText($earlyProbePath, ($earlyProbeBody + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+            $earlyOut = (& (Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe") -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $earlyProbePath -BootstrapPath $repoBoot -TargetRoot $earlyTmpRoot 2>&1) | Out-String
+            if ($LASTEXITCODE -ne 0 -or $earlyOut -notmatch "EARLY_HF2438_PS51_OK_COUNT=1") {
+              throw "EARLY_HF2438_PS51_FAILED (exit=${LASTEXITCODE}): $earlyOut"
+            }
+          } finally {
+            Remove-Item -LiteralPath $earlyTmpRoot -Recurse -Force -ErrorAction SilentlyContinue
+          }
+          Write-Host "[PASS] Early Gate HF24.3.8: Windows PowerShell 5.1 scalar/array normalization and DryRun contract validator verified." -ForegroundColor Green
+
       - name: Set up Production Node.js v26.13.1 on Windows
         uses: actions/setup-node@v4
         with:
@@ -1377,8 +1490,12 @@ jobs:
             throw "Precondition failed: State directory must not exist before simulated HOTFIX #20 upgrade"
           }
           $dryStateRes = Initialize-SamAttScannerStateDirectory -SamAttRoot $hf20UpgradeTestRoot -ServiceName "SamAttV2Standalone" -ServiceAccount "NT AUTHORITY\NetworkService" -DryRun
-          $dryItems = if ($null -eq $dryStateRes) { @() } else { @($dryStateRes) }
-          if ($dryItems.Count -ne 1 -or ($dryStateRes -isnot [PSCustomObject])) {
+          [object[]]$dryItems = @()
+          if ($null -ne $dryStateRes) {
+            $dryItems = @($dryStateRes)
+          }
+          [int]$dryObjectCount = $dryItems.Length
+          if ($dryObjectCount -ne 1 -or ($dryItems[0] -isnot [PSCustomObject])) {
             [void](Assert-SamAttStateDirectoryResultContract -Result $dryStateRes -ExpectedDryRun $true -Context "Module 04 Repo DryRun" -BootstrapPath $repoBootstrapPath -FailureCode "DRYRUN_PIPELINE_CONTAMINATION")
           }
           [void](Assert-SamAttStateDirectoryResultContract -Result $dryStateRes -ExpectedDryRun $true -Context "Module 04 Repo DryRun" -BootstrapPath $repoBootstrapPath -FailureCode "DRYRUN_CONTRACT_VIOLATION")
@@ -1409,7 +1526,9 @@ jobs:
             '$res = Initialize-SamAttScannerStateDirectory -SamAttRoot $TargetRoot -ServiceName "SamAttV2Standalone" -ServiceAccount "NT AUTHORITY\NetworkService" -DryRun'
             '[void](Assert-SamAttStateDirectoryResultContract -Result $res -ExpectedDryRun $true -Context "Module 04 Extracted DryRun" -BootstrapPath $BootstrapPath -FailureCode "EXTRACTED_DRYRUN_CONTRACT_VIOLATION")'
             'if (Test-Path -LiteralPath (Join-Path $TargetRoot "State")) { throw "EXTRACTED_DRYRUN_STATE_CREATED" }'
-            'Write-Output ("EXTRACTED_DRYRUN_OK_COUNT=" + @($res).Count)'
+            '[object[]]$resItems = @()'
+            'if ($null -ne $res) { $resItems = @($res) }'
+            'Write-Output ("EXTRACTED_DRYRUN_OK_COUNT=" + $resItems.Length)'
           ) -join "`r`n"
           [System.IO.File]::WriteAllText($extractDryProbePath, ($extractDryProbeBody + "`r`n"), [System.Text.UTF8Encoding]::new($false))
           [void](Test-SamAttScriptParamBlockAst -ScriptPath $extractDryProbePath -ExpectedParameters @("BootstrapPath", "TargetRoot") -RequireParamBlock -RequireAscii -FailureCode "MODULE04_PROBE_AST_INVALID")

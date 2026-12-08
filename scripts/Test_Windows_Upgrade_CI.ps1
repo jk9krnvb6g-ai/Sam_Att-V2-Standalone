@@ -652,8 +652,9 @@ try {
 
         # 7i-01 & 7i-07: Single [PSCustomObject] (ObjectCount=1), no Assert-SamAttCoHostedIsolation pipeline leak
         $dryCleanRes = Initialize-SamAttScannerStateDirectory -SamAttRoot $dryRootClean -ServiceName "SamAttV2Standalone" -ServiceAccount "NT AUTHORITY\NetworkService" -DryRun
-        $dryCleanArr = @($dryCleanRes)
-        Assert-Condition ($dryCleanArr.Count -eq 1 -and ($dryCleanRes -is [PSCustomObject])) "7i-01: DryRun on clean root must return single [PSCustomObject] (got Count=$($dryCleanArr.Count))"
+        [object[]]$dryCleanArr = @()
+        if ($null -ne $dryCleanRes) { $dryCleanArr = @($dryCleanRes) }
+        Assert-Condition ($dryCleanArr.Length -eq 1 -and ($dryCleanArr[0] -is [PSCustomObject])) "7i-01: DryRun on clean root must return single [PSCustomObject] (got Length=$($dryCleanArr.Length))"
         Assert-Condition ($null -eq $dryCleanRes.PSObject.Properties["Isolated"] -and $null -eq $dryCleanRes.PSObject.Properties["CandidatePath"]) "7i-07: DryRun result must not be contaminated by Assert-SamAttCoHostedIsolation pipeline output"
         [void](Assert-SamAttStateDirectoryResultContract -Result $dryCleanRes -ExpectedDryRun $true -Context "7i-01 Clean DryRun" -BootstrapPath $cleanBootstrapPs1 -FailureCode "HF2437_CONTRACT_FAILED")
 
@@ -702,7 +703,9 @@ try {
         # 7i-08: Repeated DryRun (10 consecutive executions) emits exact 1 compliant object each time
         for ($dryPass = 1; $dryPass -le 10; $dryPass++) {
             $loopDry = Initialize-SamAttScannerStateDirectory -SamAttRoot $dryRootClean -ServiceName "SamAttV2Standalone" -ServiceAccount "NT AUTHORITY\NetworkService" -DryRun
-            Assert-Condition (@($loopDry).Count -eq 1) "7i-08: DryRun repetition #$dryPass must emit exactly 1 object (got $(@($loopDry).Count))"
+            [object[]]$loopDryArr = @()
+            if ($null -ne $loopDry) { $loopDryArr = @($loopDry) }
+            Assert-Condition ($loopDryArr.Length -eq 1) "7i-08: DryRun repetition #$dryPass must emit exactly 1 object (got $($loopDryArr.Length))"
             [void](Assert-SamAttStateDirectoryResultContract -Result $loopDry -ExpectedDryRun $true -Context "7i-08 Loop #$dryPass" -BootstrapPath $cleanBootstrapPs1 -FailureCode "HF2437_CONTRACT_FAILED")
             Assert-Condition (-not (Test-Path -LiteralPath (Join-Path $dryRootClean "State"))) "7i-08: DryRun repetition #$dryPass must not create State"
         }
@@ -722,7 +725,9 @@ try {
             '$coHostSvcBlocked = $false'
             'try { $null = Initialize-SamAttScannerStateDirectory -SamAttRoot $TargetRoot -ServiceName "ProcurementStandalone" -DryRun } catch { if ($_.Exception.Message -match "CO_HOSTED_ISOLATION_VIOLATION") { $coHostSvcBlocked = $true } }'
             'if (-not $coHostSvcBlocked) { throw "FRESH_PS51_COHOST_SVC_NOT_BLOCKED" }'
-            'Write-Output ("HF2437_FRESH_PS51_OK_COUNT=" + @($res).Count)'
+            '[object[]]$resArr = @()'
+            'if ($null -ne $res) { $resArr = @($res) }'
+            'Write-Output ("HF2437_FRESH_PS51_OK_COUNT=" + $resArr.Length)'
         ) -join "`r`n"
         [System.IO.File]::WriteAllText($probeDryScriptPath, ($probeDryScriptBody + "`r`n"), [System.Text.UTF8Encoding]::new($false))
         $probeDryAst = Test-SamAttScriptParamBlockAst -ScriptPath $probeDryScriptPath -ExpectedParameters @("BootstrapPath", "TargetRoot", "ForbiddenRoot") -RequireParamBlock -RequireAscii -FailureCode "HF2437_PROBE_AST_INVALID"
@@ -745,13 +750,17 @@ try {
 
         # 7i-12: Actual provisioning immediately after DryRun creates State\scanner_locks with S-1-5-20 ACL and returns single [PSCustomObject]
         $provAfterDry = Initialize-SamAttScannerStateDirectory -SamAttRoot $dryRootClean -ServiceName "SamAttV2Standalone" -ServiceAccount "NT AUTHORITY\NetworkService" -VerifyServiceIdentityProbe
-        Assert-Condition (@($provAfterDry).Count -eq 1 -and ($provAfterDry -is [PSCustomObject])) "7i-12: Provisioning after DryRun must return single [PSCustomObject]"
+        [object[]]$provAfterDryArr = @()
+        if ($null -ne $provAfterDry) { $provAfterDryArr = @($provAfterDry) }
+        Assert-Condition ($provAfterDryArr.Length -eq 1 -and ($provAfterDryArr[0] -is [PSCustomObject])) "7i-12: Provisioning after DryRun must return single [PSCustomObject]"
         [void](Assert-SamAttStateDirectoryResultContract -Result $provAfterDry -ExpectedDryRun $false -Context "7i-12 Provisioning" -BootstrapPath $cleanBootstrapPs1 -FailureCode "HF2437_CONTRACT_FAILED")
         Assert-Condition ($provAfterDry.DirectoryStatus -ceq "CREATED" -and $provAfterDry.ServiceSid -ceq "S-1-5-20" -and $provAfterDry.ServiceWriteProbeStatus -ceq "NOT_VERIFIED" -and $provAfterDry.ServiceIdentityWriteVerified -eq $false) "7i-12: Provisioning must create State\scanner_locks cleanly and preserve honest ServiceWriteProbeStatus"
 
         # 7i-13: Repeated idempotent provisioning returns 1 [PSCustomObject] with ALREADY_EXISTS
         $provRepeat = Initialize-SamAttScannerStateDirectory -SamAttRoot $dryRootClean -ServiceName "SamAttV2Standalone" -ServiceAccount "NT AUTHORITY\NetworkService"
-        Assert-Condition (@($provRepeat).Count -eq 1 -and $provRepeat.DirectoryStatus -ceq "ALREADY_EXISTS" -and $provRepeat.AclVerified -eq $true -and $provRepeat.WriteVerified -eq $true) "7i-13: Repeated provisioning must return single ALREADY_EXISTS object"
+        [object[]]$provRepeatArr = @()
+        if ($null -ne $provRepeat) { $provRepeatArr = @($provRepeat) }
+        Assert-Condition ($provRepeatArr.Length -eq 1 -and $provRepeat.DirectoryStatus -ceq "ALREADY_EXISTS" -and $provRepeat.AclVerified -eq $true -and $provRepeat.WriteVerified -eq $true) "7i-13: Repeated provisioning must return single ALREADY_EXISTS object"
 
         # 7i-14: -SimulateAclVerificationFailure fails closed cleanly
         $simAclFailCaught = $false
@@ -790,7 +799,9 @@ try {
         New-Item -ItemType Directory -Path (Join-Path $dryCustomWinSwRoot "Service") -Force | Out-Null
         [System.IO.File]::WriteAllText((Join-Path $dryCustomWinSwRoot "Service\SamAttWinSwDry.xml"), "<service><id>SamAttWinSwDry</id><serviceaccount><domain>NT AUTHORITY</domain><user>LocalService</user></serviceaccount></service>`r`n", [System.Text.UTF8Encoding]::new($false))
         $dryCustomRes = Initialize-SamAttScannerStateDirectory -SamAttRoot $dryCustomWinSwRoot -ServiceName "SamAttWinSwDry" -DryRun
-        Assert-Condition (@($dryCustomRes).Count -eq 1 -and $dryCustomRes.ServiceSid -ceq "S-1-5-19" -and $dryCustomRes.AclVerified -eq $false -and (-not (Test-Path -LiteralPath (Join-Path $dryCustomWinSwRoot "State")))) "7i-18: Custom WinSW DryRun must resolve S-1-5-19 without creating State"
+        [object[]]$dryCustomArr = @()
+        if ($null -ne $dryCustomRes) { $dryCustomArr = @($dryCustomRes) }
+        Assert-Condition ($dryCustomArr.Length -eq 1 -and $dryCustomRes.ServiceSid -ceq "S-1-5-19" -and $dryCustomRes.AclVerified -eq $false -and (-not (Test-Path -LiteralPath (Join-Path $dryCustomWinSwRoot "State")))) "7i-18: Custom WinSW DryRun must resolve S-1-5-19 without creating State"
 
         # 7i-20: Negative pipeline contamination check on Assert-SamAttStateDirectoryResultContract (synthetic 2-object array MUST fail)
         $contamRejected = $false
@@ -804,7 +815,157 @@ try {
         }
         Assert-Condition $contamRejected "7i-20: Assert-SamAttStateDirectoryResultContract must fail closed on 2-object pipeline contamination"
 
-        Write-Host "[PASS] Test 7/7: Full Windows Upgrade Pipeline, Backup/Rollback Nested Parity, Fresh PS 5.1 CleanToolkit, Missing Dependency Fail-Closed, HOTFIX #24.3.4 SID ACL & HOTFIX #24.3.7 Single-Object DryRun Contract (7i-01..7i-20) Verified!" -ForegroundColor Green
+        # 7j. HOTFIX #24.3.8 FINAL: Assert-SamAttStateDirectoryResultContract 20-Item PS 5.1 Validator Unit Test Matrix (7j-01 .. 7j-20)
+        $validDryFixture = [PSCustomObject]@{
+            Ok                           = $true
+            DryRun                       = $true
+            Status                       = "PLANNED"
+            DirectoryStatus              = "PLANNED"
+            AclStatus                    = "NOT_VERIFIED"
+            AdminProbeStatus             = "PLANNED"
+            ServiceWriteProbeStatus      = "NOT_VERIFIED"
+            AclApplied                   = $false
+            AclVerified                  = $false
+            WriteVerified                = $false
+            AdminWriteProbeVerified      = $false
+            ServiceIdentityTokenMatched  = $false
+            ServiceIdentityWriteVerified = $false
+        }
+        $validProvFixture = [PSCustomObject]@{
+            Ok                      = $true
+            DryRun                  = $false
+            Status                  = "PROVISIONED"
+            AclStatus               = $(if (Test-SamAttIsWindowsPlatform) { "VERIFIED" } else { "NOT_VERIFIED" })
+            AdminProbeStatus        = "VERIFIED"
+            AclApplied              = (Test-SamAttIsWindowsPlatform)
+            AclVerified             = (Test-SamAttIsWindowsPlatform)
+            WriteVerified           = $true
+            AdminWriteProbeVerified = $true
+        }
+        $diagMessages = New-Object System.Collections.Generic.List[string]
+
+        # 7j-01: $null rejected with ObjectCount=0
+        $c01 = $false
+        try { [void](Assert-SamAttStateDirectoryResultContract -Result $null -ExpectedDryRun $true -Context "7j-01" -BootstrapPath $cleanBootstrapPs1 -FailureCode "HF2438_MATRIX") } catch {
+            $m = [string]$_.Exception.Message; [void]$diagMessages.Add($m)
+            if ($m -match "HF2438_MATRIX" -and $m -match "ObjectCount=0\b") { $c01 = $true }
+        }
+        Assert-Condition $c01 "7j-01: $null input must fail with numeric ObjectCount=0"
+
+        # 7j-02: @() empty array rejected with ObjectCount=0
+        $c02 = $false
+        try { [void](Assert-SamAttStateDirectoryResultContract -Result @() -ExpectedDryRun $true -Context "7j-02" -BootstrapPath $cleanBootstrapPs1 -FailureCode "HF2438_MATRIX") } catch {
+            $m = [string]$_.Exception.Message; [void]$diagMessages.Add($m)
+            if ($m -match "HF2438_MATRIX" -and $m -match "ObjectCount=0\b") { $c02 = $true }
+        }
+        Assert-Condition $c02 "7j-02: Empty array @() must fail with numeric ObjectCount=0"
+
+        # 7j-03: Scalar [PSCustomObject] accepted
+        $r7j03 = Assert-SamAttStateDirectoryResultContract -Result $validDryFixture -ExpectedDryRun $true -Context "7j-03" -BootstrapPath $cleanBootstrapPs1 -FailureCode "HF2438_MATRIX"
+        Assert-Condition ($r7j03.Ok -and $r7j03.ObjectCount -eq 1 -and $r7j03.Mode -ceq "DRY_RUN") "7j-03: Scalar [PSCustomObject] must be accepted with ObjectCount=1"
+
+        # 7j-04: 1-element [object[]] array accepted
+        [object[]]$arr1DryFixture = @($validDryFixture)
+        $r7j04 = Assert-SamAttStateDirectoryResultContract -Result $arr1DryFixture -ExpectedDryRun $true -Context "7j-04" -BootstrapPath $cleanBootstrapPs1 -FailureCode "HF2438_MATRIX"
+        Assert-Condition ($r7j04.Ok -and $r7j04.ObjectCount -eq 1) "7j-04: 1-element array @([PSCustomObject]) must be accepted with ObjectCount=1"
+
+        # 7j-05: 2-element array rejected with ObjectCount=2
+        $c05 = $false
+        try { [void](Assert-SamAttStateDirectoryResultContract -Result @($validDryFixture, $validDryFixture) -ExpectedDryRun $true -Context "7j-05" -BootstrapPath $cleanBootstrapPs1 -FailureCode "HF2438_MATRIX") } catch {
+            $m = [string]$_.Exception.Message; [void]$diagMessages.Add($m)
+            if ($m -match "HF2438_MATRIX" -and $m -match "ObjectCount=2\b") { $c05 = $true }
+        }
+        Assert-Condition $c05 "7j-05: 2-element array must fail with numeric ObjectCount=2"
+
+        # 7j-06..7j-09: Non-PSCustomObject scalar types (string, bool, int, hashtable) rejected with ObjectCount=1
+        foreach ($scalarNeg in @(
+            @{ Id = "7j-06"; Val = "not_a_pscustomobject"; Desc = "[string]" },
+            @{ Id = "7j-07"; Val = $true; Desc = "[bool]" },
+            @{ Id = "7j-08"; Val = 12345; Desc = "[int]" },
+            @{ Id = "7j-09"; Val = @{ Ok = $true; DryRun = $true; Status = "PLANNED" }; Desc = "[hashtable]" }
+        )) {
+            $caughtScalar = $false
+            try { [void](Assert-SamAttStateDirectoryResultContract -Result $scalarNeg.Val -ExpectedDryRun $true -Context $scalarNeg.Id -BootstrapPath $cleanBootstrapPs1 -FailureCode "HF2438_MATRIX") } catch {
+                $m = [string]$_.Exception.Message; [void]$diagMessages.Add($m)
+                if ($m -match "HF2438_MATRIX" -and $m -match "ObjectCount=1\b" -and $m -match "Expected single \[PSCustomObject\]") { $caughtScalar = $true }
+            }
+            Assert-Condition $caughtScalar "$($scalarNeg.Id): Non-PSCustomObject $($scalarNeg.Desc) must fail with numeric ObjectCount=1"
+        }
+
+        # 7j-10: Missing property rejected
+        $c10 = $false
+        $missingPropObj = [PSCustomObject]@{ Ok = $true; DryRun = $true }
+        try { [void](Assert-SamAttStateDirectoryResultContract -Result $missingPropObj -ExpectedDryRun $true -Context "7j-10" -BootstrapPath $cleanBootstrapPs1 -FailureCode "HF2438_MATRIX") } catch {
+            $m = [string]$_.Exception.Message; [void]$diagMessages.Add($m)
+            if ($m -match "HF2438_MATRIX" -and $m -match "ObjectCount=1\b" -and $m -match "missing") { $c10 = $true }
+        }
+        Assert-Condition $c10 "7j-10: Object missing required DryRun properties must fail with diagnostic mismatch"
+
+        # 7j-11: Wrong Boolean type ('false' string) rejected
+        $c11 = $false
+        $wrongBoolObj = $validDryFixture.PSObject.Copy(); $wrongBoolObj.AclVerified = "false"
+        try { [void](Assert-SamAttStateDirectoryResultContract -Result $wrongBoolObj -ExpectedDryRun $true -Context "7j-11" -BootstrapPath $cleanBootstrapPs1 -FailureCode "HF2438_MATRIX") } catch {
+            $m = [string]$_.Exception.Message; [void]$diagMessages.Add($m)
+            if ($m -match "HF2438_MATRIX" -and $m -match "ObjectCount=1\b" -and $m -match "AclVerified") { $c11 = $true }
+        }
+        Assert-Condition $c11 "7j-11: Wrong bool type ('false' string) must fail strictly"
+
+        # 7j-12: Invalid status string rejected
+        $c12 = $false
+        $wrongStatusObj = $validDryFixture.PSObject.Copy(); $wrongStatusObj.Status = "CREATED"
+        try { [void](Assert-SamAttStateDirectoryResultContract -Result $wrongStatusObj -ExpectedDryRun $true -Context "7j-12" -BootstrapPath $cleanBootstrapPs1 -FailureCode "HF2438_MATRIX") } catch {
+            $m = [string]$_.Exception.Message; [void]$diagMessages.Add($m)
+            if ($m -match "HF2438_MATRIX" -and $m -match "ObjectCount=1\b" -and $m -match "Status") { $c12 = $true }
+        }
+        Assert-Condition $c12 "7j-12: Wrong status string ('CREATED' during DryRun) must fail strictly"
+
+        # 7j-13 & 7j-14: Valid DryRun & Valid Provisioned contracts accepted
+        $r7j13 = Assert-SamAttStateDirectoryResultContract -Result $validDryFixture -ExpectedDryRun $true -Context "7j-13" -BootstrapPath $cleanBootstrapPs1 -FailureCode "HF2438_MATRIX"
+        $r7j14 = Assert-SamAttStateDirectoryResultContract -Result $validProvFixture -ExpectedDryRun $false -Context "7j-14" -BootstrapPath $cleanBootstrapPs1 -FailureCode "HF2438_MATRIX"
+        Assert-Condition ($r7j13.Mode -ceq "DRY_RUN" -and $r7j13.ObjectCount -eq 1) "7j-13: Valid DryRun contract must return DRY_RUN ObjectCount=1"
+        Assert-Condition ($r7j14.Mode -ceq "PROVISIONED" -and $r7j14.ObjectCount -eq 1) "7j-14: Valid Provisioned contract must return PROVISIONED ObjectCount=1"
+
+        # 7j-15: Simulated uncaptured helper pipeline contamination rejected
+        $c15 = $false
+        $helperLeakObj = Assert-SamAttCoHostedIsolation -CandidatePath $dryRootClean
+        try { [void](Assert-SamAttStateDirectoryResultContract -Result @($helperLeakObj, $validDryFixture) -ExpectedDryRun $true -Context "7j-15" -BootstrapPath $cleanBootstrapPs1 -FailureCode "HF2438_MATRIX") } catch {
+            $m = [string]$_.Exception.Message; [void]$diagMessages.Add($m)
+            if ($m -match "HF2438_MATRIX" -and $m -match "ObjectCount=2\b" -and $m -match "CandidatePath") { $c15 = $true }
+        }
+        Assert-Condition $c15 "7j-15: Simulated uncaptured helper pipeline leak must fail with ObjectCount=2"
+
+        # 7j-16, 7j-17, 7j-18: Fresh PS 5.1 process execution across BOTH Repo and CleanToolkit BootstrapRuntime.ps1
+        $matrixFreshRoot = Join-Path $ciTemp "Hf2438_MatrixDryRoot"
+        New-Item -ItemType Directory -Path (Join-Path $matrixFreshRoot "App"), (Join-Path $matrixFreshRoot "Config") -Force | Out-Null
+        foreach ($bootCandidate in @(
+            @{ Id = "7j-16/17 Repo"; Path = $repoBootScript },
+            @{ Id = "7j-18 CleanToolkit"; Path = $cleanBootstrapPs1 }
+        )) {
+            $mProc = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
+                "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                "-File", $probeDryScriptPath,
+                "-BootstrapPath", $bootCandidate.Path,
+                "-TargetRoot", $matrixFreshRoot,
+                "-ForbiddenRoot", (Join-Path $ciTemp "Procurement\App")
+            ) -WorkingDirectory $ciTemp -FailureCode "HF2438_FRESH_PS51_FAILED"
+            Assert-Condition ($mProc.ExitCode -eq 0 -and ($mProc.StdOut -match "HF2437_FRESH_PS51_OK_COUNT=1")) "$($bootCandidate.Id): Fresh PS 5.1 validator gate failed"
+            Assert-Condition (-not (Test-Path -LiteralPath (Join-Path $matrixFreshRoot "State"))) "$($bootCandidate.Id): Fresh PS 5.1 DryRun must not create State"
+        }
+
+        # 7j-19: 10x repeated DryRun validation
+        for ($mIter = 1; $mIter -le 10; $mIter++) {
+            $mDry = Initialize-SamAttScannerStateDirectory -SamAttRoot $matrixFreshRoot -ServiceName "SamAttV2Standalone" -ServiceAccount "NT AUTHORITY\NetworkService" -DryRun
+            $mVal = Assert-SamAttStateDirectoryResultContract -Result $mDry -ExpectedDryRun $true -Context "7j-19 #$mIter" -BootstrapPath $cleanBootstrapPs1 -FailureCode "HF2438_MATRIX"
+            Assert-Condition ($mVal.ObjectCount -eq 1 -and (-not (Test-Path -LiteralPath (Join-Path $matrixFreshRoot "State")))) "7j-19: Loop #$mIter must pass validator with ObjectCount=1 and no State dir"
+        }
+
+        # 7j-20: Every failure diagnostic matches numeric ObjectCount=(\d+) and never empty 'ObjectCount='
+        Assert-Condition ($diagMessages.Count -ge 10) "7j-20: Expected >= 10 negative diagnostic messages recorded"
+        foreach ($dMsg in $diagMessages) {
+            Assert-Condition ($dMsg -match 'ObjectCount=(\d+)' -and ($dMsg -notmatch 'ObjectCount=(?:\s|\[|$)')) "7j-20: Diagnostic message must always contain numeric ObjectCount=(\d+): $dMsg"
+        }
+
+        Write-Host "[PASS] Test 7/7: Full Windows Upgrade Pipeline, Backup/Rollback Nested Parity, Fresh PS 5.1 CleanToolkit, Missing Dependency Fail-Closed, HOTFIX #24.3.4 SID ACL, HOTFIX #24.3.7 Single-Object DryRun Contract (7i-01..7i-20) & HOTFIX #24.3.8 Validator Matrix (7j-01..7j-20) Verified!" -ForegroundColor Green
 
         Write-Host "=== [Win CI Upgrade Test 8/8] Windows ESM file:/// URI Conversion (Spaces, Unicode, #, %) & Node Runtime Consistency (P0-08/P0-09) ===" -ForegroundColor Cyan
         # 8a. Drive-letter tsx loader URI format & real Node --import execution

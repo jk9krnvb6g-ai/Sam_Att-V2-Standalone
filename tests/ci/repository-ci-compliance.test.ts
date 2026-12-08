@@ -431,6 +431,44 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
       'ci.yml Module 04 must never mask multi-object pipeline contamination using [-1] or Select-Object -Last 1'
     );
   });
+
+  await t.test('13. HOTFIX #24.3.8 FINAL: Early PS 5.1 Validator Gate Placement, Explicit [object[]] Normalization & Validator Matrix Coverage', () => {
+    const bootstrapSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts', 'BootstrapRuntime.ps1'), 'utf8');
+    const upgradeCiSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts', 'Test_Windows_Upgrade_CI.ps1'), 'utf8');
+
+    const earlyGateName = 'Early Gate — Windows PowerShell 5.1 Scalar/Array Normalization & DryRun Contract Validator (HF24.3.8)';
+    const earlyGateIdx = ciYaml.indexOf(earlyGateName);
+    const harnessIdx = ciYaml.indexOf('Run Real Windows Production Upgrade Pipeline Regression Harness');
+    const bundleIdx = ciYaml.indexOf('Package Authoritative CI Release Bundle');
+    assert.ok(
+      earlyGateIdx > 0 && earlyGateIdx < harnessIdx && earlyGateIdx < bundleIdx,
+      'ci.yml must run Early Gate HF24.3.8 BEFORE Windows Upgrade Harness and Release Bundle packaging'
+    );
+
+    assert.ok(
+      ciYaml.includes('[object[]]$dryItems = @()') &&
+        ciYaml.includes('[int]$dryObjectCount = $dryItems.Length') &&
+        ciYaml.includes('[object[]]$resItems = @()') &&
+        ciYaml.includes('$resItems.Length') &&
+        ciYaml.includes('EARLY_HF2438_PS51_OK_COUNT=1') &&
+        ciYaml.includes('EarlyGate-FreshPS51'),
+      'ci.yml must normalize Module 04 and Early Gate collections with [object[]] and .Length'
+    );
+
+    assert.equal(
+      ciYaml.includes('$dryItems = if ($null -eq $dryStateRes)'),
+      false,
+      'ci.yml must never use unsafe inline if-assignment @($dryStateRes) array unrolling'
+    );
+
+    assert.ok(
+      bootstrapSrc.includes('[object[]]$items = @()') &&
+        bootstrapSrc.includes('[int]$objectCount = $items.Length') &&
+        upgradeCiSrc.includes('7j-01') &&
+        upgradeCiSrc.includes('7j-20'),
+      'BootstrapRuntime.ps1 and Test_Windows_Upgrade_CI.ps1 must enforce [object[]]/.Length normalization and 20-item validator matrix (7j-01..7j-20)'
+    );
+  });
 });
 
 

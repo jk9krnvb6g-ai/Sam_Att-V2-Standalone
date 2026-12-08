@@ -397,23 +397,22 @@ Assert-NoReparsePoint -TargetPath $StagingDir
 
 Write-WorkerHeartbeatFile -Status "ONLINE" -Message "SamAttUpdateWorker polling queue"
 
-$orphanedFiles = @()
+[object[]]$orphanedFiles = @()
 if (Test-Path -LiteralPath $ProcessingDir) {
     Assert-NoReparsePoint -TargetPath $ProcessingDir
     $orphanedFiles = @(Get-ChildItem -LiteralPath $ProcessingDir -File -Filter "*.json" | Where-Object { $_.Name -notlike "*.result.json" })
 }
 
 if (-not (Test-Path -LiteralPath $PendingDir)) {
-    if ($orphanedFiles.Count -eq 0) {
+    if ($orphanedFiles.Length -eq 0) {
         exit 0
     }
 }
-$pendingFiles = if (Test-Path -LiteralPath $PendingDir) {
-    @(Get-ChildItem -LiteralPath $PendingDir -File -Filter "*.json" | Where-Object { $_.Name -notlike "*.result.json" } | Sort-Object LastWriteTimeUtc, Name)
-} else {
-    @()
+[object[]]$pendingFiles = @()
+if (Test-Path -LiteralPath $PendingDir) {
+    $pendingFiles = @(Get-ChildItem -LiteralPath $PendingDir -File -Filter "*.json" | Where-Object { $_.Name -notlike "*.result.json" } | Sort-Object LastWriteTimeUtc, Name)
 }
-if ($pendingFiles.Count -eq 0 -and $orphanedFiles.Count -eq 0) {
+if ($pendingFiles.Length -eq 0 -and $orphanedFiles.Length -eq 0) {
     exit 0
 }
 
