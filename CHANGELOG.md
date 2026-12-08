@@ -2,6 +2,24 @@
 
 ---
 
+## [v2.1.21 — HOTFIX #24.3.4 FINAL — SCANNER LOCK ACL & ROLLBACK COMPATIBILITY (SAM-DEV V1.3 FINAL EDITION)] — 2026-12-07
+
+ฐาน Release ต่อเนื่องจาก HOTFIX #24.3.3 FINAL (`v2.1.20`) ตามมาตรฐาน **SAM-DEV V1.3 FINAL EDITION**:
+
+1. **P0 — SID-Based Scanner Lock ACL Provisioning & Verification (`scripts/BootstrapRuntime.ps1`, `Install_Sam_Att.ps1`):**
+   - แก้ไขสาเหตุความล้มเหลวของ `Windows Upgrade Test 7/7` ในขั้นตอน Application-Only Rollback (`STATE_DIR_ACL_VERIFICATION_FAILED` บน `State\scanner_locks`: `System=True, Admins=True, Service=False` สำหรับ `NT AUTHORITY\NetworkService` ที่ `scripts/BootstrapRuntime.ps1`) ซึ่งเกิดจากการเปรียบเทียบชื่อบัญชีแบบข้อความ (`$idRef -match "(?i)NetworkService$"`) ในขณะที่ Windows แปล SID `S-1-5-20` เป็น `NT AUTHORITY\NETWORK SERVICE` (มีช่องว่าง)
+   - สร้าง `Resolve-SamAttPrincipalSecurityIdentifier` และ `Test-SamAttDirectoryAccessRulesCompliant` ใน `scripts/BootstrapRuntime.ps1` เพื่อแปลงและตรวจสอบบัญชีด้วย Windows `[System.Security.Principal.SecurityIdentifier]` (`S-1-5-18` LocalSystem, `S-1-5-32-544` Built-in Administrators, `S-1-5-20` NetworkService, `S-1-5-19` LocalService, ชื่อบัญชีแบบ Localization และ Domain/Local Account ผ่าน LSA `[NTAccount].Translate`)
+   - ตรวจสอบ Effective Permissions จากทั้ง Explicit และ Inherited ACL Rules ด้วย `[FileSystemRights]` Bitmask, ยืนยันการสืบทอดสิทธิ์สู่ไฟล์ย่อย (`ContainerInherit | ObjectInherit`), ปฏิเสธทั้ง Explicit และ Inherited `Deny` ที่ขัดแย้ง, ปฏิเสธสิทธิ์เขียนกว้าง (`S-1-1-0`, `S-1-5-32-545`, `S-1-5-11`, `S-1-5-7`), รักษา ACL เดิมที่ถูกต้องไว้แบบ Idempotent และใช้ `[System.IO.Directory]::GetAccessControl(..., Access)` + `SetAccessControl` เพื่อป้องกันข้อผิดพลาดจากการตั้ง Owner
+   - ปรับปรุง `Resolve-SamAttWindowsServiceAccount` ให้รองรับการอ่านบัญชีบริการจาก WinSW XML (`<SamAttRoot>\Service\<ServiceName>.xml`) นอกเหนือจาก `Win32_Service.StartName` และปรับปรุง `Test-SamAttServiceIdentityIsolation`, `Test-SamAttServiceIdentityLockProbe` และ `Install_Sam_Att.ps1` ให้เปรียบเทียบและตั้งสิทธิ์ด้วย `*<SID>` ทั้งหมด
+2. **Pre-Stop & Application-Only Rollback Safety (`Rollback_Sam_Att.ps1`, `Deploy_Sam_Att.ps1`, `scripts/UpdateWorker.ps1`):**
+   - ตรวจสอบความพร้อมของฟังก์ชัน `Resolve-SamAttPrincipalSecurityIdentifier` และ `Test-SamAttDirectoryAccessRulesCompliant` ผ่าน `Assert-SamAttMandatoryFunctionsLoaded` และยืนยัน/ซ่อมแซม ACL ของ `State\scanner_locks` แบบ Fail-Closed **ก่อน**หยุดบริการ `SamAttV2Standalone` และ**ก่อน**แก้ไขไฟล์ใน `App/`
+   - ยืนยันว่า Application-Only Rollback คงข้อมูล `Config`, `Certs`, ฐานข้อมูลจริง และ Persistent `State\scanner_locks` โดยไม่กู้ Stale Locks จาก Snapshot และไม่ลบไฟล์ล็อกที่กำลังใช้งานอยู่
+3. **Regression Coverage (`scripts/Test_Windows_Upgrade_CI.ps1`, `.github/workflows/ci.yml`, `backend/tests/scanner-time-management-hf24.test.ts`, `tests/ci/repository-ci-compliance.test.ts`):**
+   - เพิ่มชุดทดสอบ `7h-1..7h-10` ใน `scripts/Test_Windows_Upgrade_CI.ps1`, อัปเดตการตรวจ `ServiceSid = S-1-5-20` ใน `.github/workflows/ci.yml`, และเพิ่ม `Group M (HF2434-01..08)` พร้อม CI Compliance Test `9`
+   - **หมายเหตุสถานะการตรวจรับ:** การทดสอบ TypeScript/Integration, CI Compliance, Static PS1 Dependency Closure, Typecheck/Build/Lint และ 7-bit ASCII ผ่านครบใน Workspace แล้ว; ส่วน Windows PowerShell 5.1 Upgrade Harness (`windows-latest` CI) และการตรวจรับบนเครื่อง Production (`10.2.0.23`) ยังรอผลรันบน Windows Runner จริง
+
+---
+
 ## [v2.1.20 — HOTFIX #24.3.3 FINAL — POWERSHELL DEPENDENCY RESOLUTION & CLEAN TOOLKIT ROLLBACK SAFETY (SAM-DEV V1.3 FINAL EDITION)] — 2026-12-07
 
 ฐาน Release ต่อเนื่องจาก HOTFIX #24.3.2 FINAL (`b77b705f8659d0a0c2116ae4a93eed5489cb7b0b`, แก้ไข CI Run #82 — `47963721012`, Job `147132284608`) ตามมาตรฐาน **SAM-DEV V1.3 FINAL EDITION**:

@@ -1365,13 +1365,21 @@ jobs:
             throw "DryRun violation: Initialize-SamAttScannerStateDirectory -DryRun must return AclVerified=false, WriteVerified=false, Status=PLANNED"
           }
           $stateInitRes = Initialize-SamAttScannerStateDirectory -SamAttRoot $hf20UpgradeTestRoot -ServiceName "SamAttV2Standalone" -ServiceAccount "NT AUTHORITY\NetworkService" -VerifyServiceIdentityProbe
-          if (-not $stateInitRes.Ok -or -not $stateInitRes.WriteVerified -or $stateInitRes.DirectoryStatus -ne "CREATED" -or -not (Test-Path -LiteralPath (Join-Path $hf20UpgradeTestRoot "State\scanner_locks") -PathType Container)) {
-            throw "Initialize-SamAttScannerStateDirectory failed to provision State\scanner_locks on simulated HOTFIX #20 installation"
+          if (-not $stateInitRes.Ok -or -not $stateInitRes.AclVerified -or $stateInitRes.ServiceSid -ne "S-1-5-20" -or -not $stateInitRes.WriteVerified -or $stateInitRes.DirectoryStatus -ne "CREATED" -or -not (Test-Path -LiteralPath (Join-Path $hf20UpgradeTestRoot "State\scanner_locks") -PathType Container)) {
+            throw "Initialize-SamAttScannerStateDirectory failed SID-based ACL provisioning/verification on State\scanner_locks on simulated HOTFIX #20 installation"
+          }
+          $sidSpaceCheck = Resolve-SamAttPrincipalSecurityIdentifier -AccountName "NT AUTHORITY\NETWORK SERVICE"
+          if ($sidSpaceCheck.SidValue -ne "S-1-5-20") {
+            throw "Resolve-SamAttPrincipalSecurityIdentifier failed to resolve 'NT AUTHORITY\NETWORK SERVICE' to S-1-5-20"
+          }
+          $sidComplianceCheck = Test-SamAttDirectoryAccessRulesCompliant -DirectoryPath (Join-Path $hf20UpgradeTestRoot "State\scanner_locks") -ServiceSid "NT AUTHORITY\NetworkService" -RequiredServiceAccess "Modify"
+          if (-not $sidComplianceCheck.Ok -or $sidComplianceCheck.ServiceSid -ne "S-1-5-20") {
+            throw "Test-SamAttDirectoryAccessRulesCompliant failed SID-based ACL check on State\scanner_locks"
           }
           if ($stateInitRes.AdminProbeStatus -ne "VERIFIED" -or $stateInitRes.ServiceIdentityWriteVerified -ne $false -or $stateInitRes.ServiceWriteProbeStatus -ne "NOT_VERIFIED" -or $stateInitRes.CrossAppIsolationStatus -ne "NOT_VERIFIED") {
             throw "P1-03 violation: Passing -VerifyServiceIdentityProbe under Administrator CI runner token must NOT claim ServiceIdentityWriteVerified=true or ServiceWriteProbeStatus=VERIFIED!"
           }
-          Write-Host "[PASS] Module 04: DryRun contract, real State\scanner_locks provisioning, and P1-03 Windows token SID check (AdminProbeStatus=VERIFIED, ServiceWriteProbeStatus=NOT_VERIFIED, CrossAppIsolationStatus=NOT_VERIFIED) verified." -ForegroundColor Green
+          Write-Host "[PASS] Module 04: DryRun contract, real SID-based State\scanner_locks provisioning (ServiceSid=S-1-5-20, AclVerified=True), and P1-03 Windows token SID check verified." -ForegroundColor Green
 
           # Test Module 03 & Module 05 (HF243-R03, HF243-R05, P0-02, P1-04):
           # Distinct Evidence Classification: SYNTHETIC_FIXTURE vs HISTORICAL_CHECKOUT_STATIC_VERIFICATION vs ACTUAL_HISTORICAL_UPGRADE_ROLLBACK_TEST

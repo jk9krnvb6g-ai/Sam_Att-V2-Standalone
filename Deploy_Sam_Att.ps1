@@ -109,6 +109,8 @@ if ($null -eq (Get-Command -Name "Assert-SamAttMandatoryFunctionsLoaded" -Comman
 }
 [void](Assert-SamAttMandatoryFunctionsLoaded -Context "Deploy_Sam_Att.ps1" -FunctionNames @(
     "Assert-SamAttCoHostedIsolation",
+    "Resolve-SamAttPrincipalSecurityIdentifier",
+    "Test-SamAttDirectoryAccessRulesCompliant",
     "Initialize-SamAttScannerStateDirectory",
     "Assert-SamAttScannerOperationsQuiescent",
     "Resolve-SamAttNodeRuntime",

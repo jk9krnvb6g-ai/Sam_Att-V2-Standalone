@@ -2708,4 +2708,120 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
       'HF2433-07: Register_UpdateWorker.ps1 must copy ReleaseIdentity.ps1, BootstrapRuntime.ps1, and LifecycleLock.ps1 into worker\\scripts\\'
     );
   });
+
+  // ==========================================================================
+  // Group M: HOTFIX #24.3.4 FINAL — Scanner Lock SID-Based ACL & Rollback Compatibility
+  // ==========================================================================
+  await t.test('Group M: HOTFIX #24.3.4 FINAL — SID-Based ACL Provisioning, Verification, Service Account Resolution & Application-Only Rollback Safety', async () => {
+    const repoRoot = process.cwd();
+    const bootstrapPs1Text = fs.readFileSync(
+      path.join(repoRoot, 'scripts', 'BootstrapRuntime.ps1'),
+      'utf8'
+    );
+    const installPs1Text = fs.readFileSync(path.join(repoRoot, 'Install_Sam_Att.ps1'), 'utf8');
+    const rollbackPs1Text = fs.readFileSync(path.join(repoRoot, 'Rollback_Sam_Att.ps1'), 'utf8');
+    const deployPs1Text = fs.readFileSync(path.join(repoRoot, 'Deploy_Sam_Att.ps1'), 'utf8');
+    const workerPs1Text = fs.readFileSync(
+      path.join(repoRoot, 'scripts', 'UpdateWorker.ps1'),
+      'utf8'
+    );
+
+    // HF2434-01: Root-cause regression guard — no name-based string comparison of NetworkService against Get-Acl rules
+    assert.equal(
+      bootstrapPs1Text.includes('$idRef -match "(?i)NetworkService$"'),
+      false,
+      'HF2434-01: Initialize-SamAttScannerStateDirectory must NEVER verify ACLs via English name regex NetworkService$ (Windows renders S-1-5-20 as NETWORK SERVICE with a space)'
+    );
+    assert.ok(
+      bootstrapPs1Text.includes('function Resolve-SamAttPrincipalSecurityIdentifier') &&
+        bootstrapPs1Text.includes('function Test-SamAttDirectoryAccessRulesCompliant'),
+      'HF2434-01: BootstrapRuntime.ps1 must define Resolve-SamAttPrincipalSecurityIdentifier and Test-SamAttDirectoryAccessRulesCompliant'
+    );
+
+    // HF2434-02: Well-known SIDs, space/no-space aliases, CustomSidMap, and Windows LSA translation
+    assert.ok(
+      bootstrapPs1Text.includes('"S-1-5-18"') &&
+        bootstrapPs1Text.includes('"S-1-5-32-544"') &&
+        bootstrapPs1Text.includes('"S-1-5-20"') &&
+        bootstrapPs1Text.includes('"S-1-5-19"') &&
+        bootstrapPs1Text.includes('NetworkService|Network Service') &&
+        bootstrapPs1Text.includes('LocalService|Local Service') &&
+        bootstrapPs1Text.includes('$CustomSidMap') &&
+        bootstrapPs1Text.includes('$ntAcct.Translate([System.Security.Principal.SecurityIdentifier])'),
+      'HF2434-02: Resolve-SamAttPrincipalSecurityIdentifier must map well-known SIDs (S-1-5-18/S-1-5-32-544/S-1-5-20/S-1-5-19), handle space aliases & CustomSidMap, and translate Windows custom principals via NTAccount.Translate'
+    );
+
+    // HF2434-03: SID-based DirectorySecurity inspection, exact FileSystemRights bitmasks, Deny conflict check, and broad write rejection
+    assert.ok(
+      bootstrapPs1Text.includes('GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])') &&
+        bootstrapPs1Text.includes('[System.Security.AccessControl.AccessControlType]::Allow') &&
+        bootstrapPs1Text.includes('[System.Security.AccessControl.AccessControlType]::Deny') &&
+        bootstrapPs1Text.includes('"S-1-1-0", "S-1-5-32-545", "S-1-5-11", "S-1-5-7"') &&
+        bootstrapPs1Text.includes('Conflicting Deny ACL rule blocks required permissions') &&
+        bootstrapPs1Text.includes('InheritanceFlags]::ContainerInherit') &&
+        bootstrapPs1Text.includes('InheritanceFlags]::ObjectInherit'),
+      'HF2434-03: Test-SamAttDirectoryAccessRulesCompliant must inspect Allow + Deny + inherited rules by SecurityIdentifier, check bitmask permissions + child inheritance, and reject broad write permissions'
+    );
+
+    // HF2434-04: Preserve existing authorized ACLs idempotently & avoid Set-Acl owner failures
+    assert.ok(
+      bootstrapPs1Text.includes('[System.IO.Directory]::GetAccessControl($stateDir, [System.Security.AccessControl.AccessControlSections]::Access)') &&
+        bootstrapPs1Text.includes('[System.IO.Directory]::GetAccessControl($lockDir, [System.Security.AccessControl.AccessControlSections]::Access)') &&
+        bootstrapPs1Text.includes('$lockSec.SetAccessRuleProtection($true, $false)') &&
+        bootstrapPs1Text.includes('[System.IO.Directory]::SetAccessControl($lockDir, $lockSec)') &&
+        bootstrapPs1Text.includes('if ($serviceSidValue -notin @("S-1-5-18", "S-1-5-32-544"))') &&
+        bootstrapPs1Text.includes('if ($existingLockSec.AreAccessRulesProtected)'),
+      'HF2434-04: Initialize-SamAttScannerStateDirectory must apply SID-based ACLs via Directory.GetAccessControl/SetAccessControl, skip re-writes when already compliant, and preserve existing authorized ACL entries'
+    );
+
+    // HF2434-05: Dynamic service account resolution supports Win32_Service + WinSW XML fallback without hardcoding NetworkService for ACLs
+    assert.ok(
+      bootstrapPs1Text.includes('Win32_Service') &&
+        bootstrapPs1Text.includes('SelectSingleNode("//service/serviceaccount")') &&
+        bootstrapPs1Text.includes('-SamAttRoot $canonicalRoot'),
+      'HF2434-05: Resolve-SamAttWindowsServiceAccount must dynamically resolve active Windows service account or WinSW XML configuration before defaulting'
+    );
+
+    // HF2434-06: Install_Sam_Att.ps1 resolves principal SIDs for localized Windows ACL compatibility
+    assert.ok(
+      installPs1Text.includes('Resolve-SamAttPrincipalSecurityIdentifier -AccountName $grantTarget') &&
+        installPs1Text.includes('Resolve-SamAttPrincipalSecurityIdentifier -AccountName $ServiceAccount') &&
+        installPs1Text.includes('$grantTarget = "*" + $sidInfo.SidValue') &&
+        installPs1Text.includes('$pendingServiceGrant = "*" + (Resolve-SamAttPrincipalSecurityIdentifier -AccountName $ServiceAccount).SidValue'),
+      'HF2434-06: Install_Sam_Att.ps1 must grant restricted ACLs via resolved *<SID> identifiers for localized Windows Server compatibility'
+    );
+
+    // HF2434-07: Mandatory pre-stop function closure + parameter contracts include new SID helpers across lifecycle scripts
+    assert.ok(
+      bootstrapPs1Text.includes('"Resolve-SamAttPrincipalSecurityIdentifier"') &&
+        bootstrapPs1Text.includes('"Test-SamAttDirectoryAccessRulesCompliant"'),
+      'HF2434-07: Test-SamAttPowerShellParameterContracts must verify Resolve-SamAttPrincipalSecurityIdentifier and Test-SamAttDirectoryAccessRulesCompliant'
+    );
+    for (const [label, text] of [
+      ['Install_Sam_Att.ps1', installPs1Text],
+      ['Rollback_Sam_Att.ps1', rollbackPs1Text],
+      ['Deploy_Sam_Att.ps1', deployPs1Text],
+      ['scripts/UpdateWorker.ps1', workerPs1Text],
+    ]) {
+      assert.ok(
+        text.includes('Resolve-SamAttPrincipalSecurityIdentifier') &&
+          text.includes('Test-SamAttDirectoryAccessRulesCompliant'),
+        `HF2434-07: ${label} must include Resolve-SamAttPrincipalSecurityIdentifier and Test-SamAttDirectoryAccessRulesCompliant in pre-stop Assert-SamAttMandatoryFunctionsLoaded`
+      );
+    }
+
+    // HF2434-08: Application-only rollback preserves State\scanner_locks and fails closed BEFORE Stop-Service
+    const rbStateInitIdx = rollbackPs1Text.indexOf('Initialize-SamAttScannerStateDirectory -SamAttRoot $SamAttRoot');
+    const rbStopIdx = rollbackPs1Text.indexOf('Stop-Service -Name $ServiceName');
+    assert.ok(
+      rbStateInitIdx > 0 &&
+        rbStopIdx > rbStateInitIdx &&
+        rollbackPs1Text.includes('Test-SamAttRollbackDatabaseCompatibility') &&
+        !rollbackPs1Text.includes('backup-db') &&
+        !rollbackPs1Text.includes('mysqldump') &&
+        rollbackPs1Text.includes('Invoke-SamAttRobocopyMirror -SourceDir $appSnapDir -DestDir $AppDir -Mirror -ExcludeNodeModules') &&
+        bootstrapPs1Text.includes('"State"'),
+      'HF2434-08: Rollback_Sam_Att.ps1 must verify/provision State\\scanner_locks ACLs strictly BEFORE Stop-Service and mirror App while preserving State, Config, Certs, and production DB'
+    );
+  });
 });

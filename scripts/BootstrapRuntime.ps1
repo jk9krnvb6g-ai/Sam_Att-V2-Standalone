@@ -1154,10 +1154,271 @@ function Close-SamAttIsolatedTestSandbox {
     }
 }
 
+function Resolve-SamAttPrincipalSecurityIdentifier {
+    param(
+        [Parameter(Mandatory = $true)][string]$AccountName,
+        [hashtable]$CustomSidMap = $null
+    )
+    if ([string]::IsNullOrWhiteSpace($AccountName)) {
+        throw "INVALID_PRINCIPAL_ACCOUNT: AccountName cannot be empty."
+    }
+    $trimmed = $AccountName.Trim()
+
+    if ($trimmed -match '^S-1-\d+(?:-\d+)*$') {
+        $sidObj = New-Object System.Security.Principal.SecurityIdentifier($trimmed)
+        $ntName = $trimmed
+        if (Test-SamAttIsWindowsPlatform) {
+            try {
+                $ntName = [string]($sidObj.Translate([System.Security.Principal.NTAccount])).Value
+            } catch {}
+        }
+        return [PSCustomObject]@{
+            AccountName        = $trimmed
+            SidValue           = $sidObj.Value
+            SecurityIdentifier = $sidObj
+            CanonicalNtAccount = $ntName
+            WellKnownRole      = "SID"
+            ResolutionSource   = "DirectSid"
+        }
+    }
+
+    if ($null -ne $CustomSidMap) {
+        foreach ($mapKey in $CustomSidMap.Keys) {
+            if ([string]::Equals(([string]$mapKey).Trim(), $trimmed, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $mappedSidStr = ([string]$CustomSidMap[$mapKey]).Trim()
+                $sidObj = New-Object System.Security.Principal.SecurityIdentifier($mappedSidStr)
+                return [PSCustomObject]@{
+                    AccountName        = $trimmed
+                    SidValue           = $sidObj.Value
+                    SecurityIdentifier = $sidObj
+                    CanonicalNtAccount = $trimmed
+                    WellKnownRole      = "CustomMap"
+                    ResolutionSource   = "CustomSidMap"
+                }
+            }
+        }
+    }
+
+    $wellKnownSpec = $null
+    if ($trimmed -match '^(?i)(?:NT AUTHORITY\\)?(?:SYSTEM|LocalSystem)$') {
+        $wellKnownSpec = @{ Sid = "S-1-5-18"; Role = "LocalSystem" }
+    } elseif ($trimmed -match '^(?i)(?:BUILTIN\\)?Administrators$') {
+        $wellKnownSpec = @{ Sid = "S-1-5-32-544"; Role = "Administrators" }
+    } elseif ($trimmed -match '^(?i)(?:NT AUTHORITY\\)?(?:NetworkService|Network Service)$') {
+        $wellKnownSpec = @{ Sid = "S-1-5-20"; Role = "NetworkService" }
+    } elseif ($trimmed -match '^(?i)(?:NT AUTHORITY\\)?(?:LocalService|Local Service)$') {
+        $wellKnownSpec = @{ Sid = "S-1-5-19"; Role = "LocalService" }
+    } elseif ($trimmed -match '^(?i)Everyone$') {
+        $wellKnownSpec = @{ Sid = "S-1-1-0"; Role = "Everyone" }
+    } elseif ($trimmed -match '^(?i)(?:BUILTIN\\)?Users$') {
+        $wellKnownSpec = @{ Sid = "S-1-5-32-545"; Role = "Users" }
+    } elseif ($trimmed -match '^(?i)(?:NT AUTHORITY\\)?Authenticated Users$') {
+        $wellKnownSpec = @{ Sid = "S-1-5-11"; Role = "AuthenticatedUsers" }
+    }
+
+    if ($null -ne $wellKnownSpec) {
+        $sidObj = New-Object System.Security.Principal.SecurityIdentifier($wellKnownSpec.Sid)
+        $ntName = $trimmed
+        if (Test-SamAttIsWindowsPlatform) {
+            try {
+                $ntName = [string]($sidObj.Translate([System.Security.Principal.NTAccount])).Value
+            } catch {}
+        }
+        return [PSCustomObject]@{
+            AccountName        = $trimmed
+            SidValue           = $sidObj.Value
+            SecurityIdentifier = $sidObj
+            CanonicalNtAccount = $ntName
+            WellKnownRole      = $wellKnownSpec.Role
+            ResolutionSource   = "WellKnownSid"
+        }
+    }
+
+    if (Test-SamAttIsWindowsPlatform) {
+        $candidateNtName = $trimmed
+        if ($candidateNtName -match '^\.\\(.+)$' -and -not [string]::IsNullOrWhiteSpace($env:COMPUTERNAME)) {
+            $candidateNtName = "$($env:COMPUTERNAME)\$($Matches[1])"
+        }
+        try {
+            $ntAcct = New-Object System.Security.Principal.NTAccount($candidateNtName)
+            $sidObj = $ntAcct.Translate([System.Security.Principal.SecurityIdentifier])
+            return [PSCustomObject]@{
+                AccountName        = $trimmed
+                SidValue           = $sidObj.Value
+                SecurityIdentifier = $sidObj
+                CanonicalNtAccount = $candidateNtName
+                WellKnownRole      = "Custom"
+                ResolutionSource   = "WindowsLsaTranslate"
+            }
+        } catch {
+            throw "SERVICE_ACCOUNT_SID_RESOLUTION_FAILED: Cannot translate Windows principal '$trimmed' to a SecurityIdentifier: $($_.Exception.Message)"
+        }
+    }
+
+    throw "SERVICE_ACCOUNT_SID_RESOLUTION_FAILED: Non-well-known account '$trimmed' cannot be translated to a Windows SecurityIdentifier outside Windows without CustomSidMap."
+}
+
+function Test-SamAttDirectoryAccessRulesCompliant {
+    param(
+        [string]$DirectoryPath = "",
+        $DirectorySecurity = $null,
+        $AccessRules = $null,
+        [Parameter(Mandatory = $true)][string]$ServiceSid,
+        [ValidateSet("ReadExecute", "Modify")]
+        [string]$RequiredServiceAccess = "Modify",
+        [bool]$RequireInheritanceToChildren = $true,
+        [hashtable]$CustomSidMap = $null,
+        [string]$FailureCode = "STATE_DIR_ACL_VERIFICATION_FAILED"
+    )
+    $resolvedServiceSid = (Resolve-SamAttPrincipalSecurityIdentifier -AccountName $ServiceSid -CustomSidMap $CustomSidMap).SidValue
+    $targetLabel = if (-not [string]::IsNullOrWhiteSpace($DirectoryPath)) { $DirectoryPath } else { "DirectorySecurity" }
+
+    $rulesToInspect = @()
+    if ($null -ne $AccessRules) {
+        $rulesToInspect = @($AccessRules)
+    } elseif ($null -ne $DirectorySecurity) {
+        $rulesToInspect = @($DirectorySecurity.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
+    } elseif (-not [string]::IsNullOrWhiteSpace($DirectoryPath)) {
+        $dirSec = [System.IO.Directory]::GetAccessControl($DirectoryPath, [System.Security.AccessControl.AccessControlSections]::Access)
+        $rulesToInspect = @($dirSec.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
+    } else {
+        throw "${FailureCode}: Test-SamAttDirectoryAccessRulesCompliant requires DirectoryPath, DirectorySecurity, or AccessRules."
+    }
+
+    $requiredAdminMask = [int][System.Security.AccessControl.FileSystemRights]::FullControl
+    $requiredServiceMask = if ($RequiredServiceAccess -eq "Modify") {
+        [int](
+            [System.Security.AccessControl.FileSystemRights]::ReadData -bor
+            [System.Security.AccessControl.FileSystemRights]::WriteData -bor
+            [System.Security.AccessControl.FileSystemRights]::AppendData -bor
+            [System.Security.AccessControl.FileSystemRights]::ExecuteFile -bor
+            [System.Security.AccessControl.FileSystemRights]::Delete -bor
+            [System.Security.AccessControl.FileSystemRights]::ReadAttributes -bor
+            [System.Security.AccessControl.FileSystemRights]::WriteAttributes -bor
+            [System.Security.AccessControl.FileSystemRights]::ReadExtendedAttributes -bor
+            [System.Security.AccessControl.FileSystemRights]::WriteExtendedAttributes -bor
+            [System.Security.AccessControl.FileSystemRights]::ReadPermissions
+        )
+    } else {
+        [int](
+            [System.Security.AccessControl.FileSystemRights]::ReadData -bor
+            [System.Security.AccessControl.FileSystemRights]::ExecuteFile -bor
+            [System.Security.AccessControl.FileSystemRights]::ReadAttributes -bor
+            [System.Security.AccessControl.FileSystemRights]::ReadPermissions
+        )
+    }
+    $broadForbiddenWriteMask = [int](
+        [System.Security.AccessControl.FileSystemRights]::WriteData -bor
+        [System.Security.AccessControl.FileSystemRights]::AppendData -bor
+        [System.Security.AccessControl.FileSystemRights]::WriteAttributes -bor
+        [System.Security.AccessControl.FileSystemRights]::WriteExtendedAttributes -bor
+        [System.Security.AccessControl.FileSystemRights]::Delete -bor
+        [System.Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
+        [System.Security.AccessControl.FileSystemRights]::ChangePermissions -bor
+        [System.Security.AccessControl.FileSystemRights]::TakeOwnership
+    )
+
+    $allowDir = @{ "SYSTEM" = 0; "ADMINS" = 0; "SERVICE" = 0 }
+    $allowChild = @{ "SYSTEM" = 0; "ADMINS" = 0; "SERVICE" = 0 }
+    $denyDir = @{ "SYSTEM" = 0; "ADMINS" = 0; "SERVICE" = 0 }
+    $denyChild = @{ "SYSTEM" = 0; "ADMINS" = 0; "SERVICE" = 0 }
+
+    foreach ($rule in $rulesToInspect) {
+        if ($null -eq $rule) { continue }
+        $ruleSid = ""
+        if ($rule.IdentityReference -is [System.Security.Principal.SecurityIdentifier]) {
+            $ruleSid = [string]$rule.IdentityReference.Value
+        } else {
+            $rawId = ([string]$rule.IdentityReference.Value).Trim()
+            $ruleSid = (Resolve-SamAttPrincipalSecurityIdentifier -AccountName $rawId -CustomSidMap $CustomSidMap).SidValue
+        }
+
+        $rightsMask = [int]$rule.FileSystemRights
+        $propFlags = $rule.PropagationFlags
+        $inhFlags = $rule.InheritanceFlags
+        $appliesToDir = (($propFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -eq 0)
+        $propagatesToChildren = (
+            (($inhFlags -band [System.Security.AccessControl.InheritanceFlags]::ObjectInherit) -ne 0) -and
+            (($inhFlags -band [System.Security.AccessControl.InheritanceFlags]::ContainerInherit) -ne 0)
+        )
+
+        if ($rule.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow) {
+            if ($ruleSid -in @("S-1-1-0", "S-1-5-32-545", "S-1-5-11", "S-1-5-7") -and (($rightsMask -band $broadForbiddenWriteMask) -ne 0)) {
+                throw "${FailureCode}: Broad write permission granted to SID '$ruleSid' ($($rule.FileSystemRights)) on '$targetLabel'."
+            }
+            $allowTargets = New-Object System.Collections.Generic.List[string]
+            if ($ruleSid -eq "S-1-5-18") { [void]$allowTargets.Add("SYSTEM") }
+            if ($ruleSid -eq "S-1-5-32-544") { [void]$allowTargets.Add("ADMINS") }
+            if ($ruleSid -eq $resolvedServiceSid) { [void]$allowTargets.Add("SERVICE") }
+            foreach ($tk in $allowTargets) {
+                if ($appliesToDir) { $allowDir[$tk] = ($allowDir[$tk] -bor $rightsMask) }
+                if ($propagatesToChildren) { $allowChild[$tk] = ($allowChild[$tk] -bor $rightsMask) }
+            }
+        } elseif ($rule.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Deny) {
+            $denyTargets = New-Object System.Collections.Generic.List[string]
+            if ($ruleSid -in @("S-1-5-18", "S-1-1-0")) { [void]$denyTargets.Add("SYSTEM") }
+            if ($ruleSid -in @("S-1-5-32-544", "S-1-1-0")) { [void]$denyTargets.Add("ADMINS") }
+            $serviceBroadDenySids = @($resolvedServiceSid, "S-1-1-0")
+            if ($resolvedServiceSid -ne "S-1-5-18") { $serviceBroadDenySids += "S-1-5-11" }
+            if ($resolvedServiceSid -match '^S-1-5-21-') { $serviceBroadDenySids += "S-1-5-32-545" }
+            if ($ruleSid -in $serviceBroadDenySids) { [void]$denyTargets.Add("SERVICE") }
+
+            foreach ($tk in $denyTargets) {
+                if ($appliesToDir) { $denyDir[$tk] = ($denyDir[$tk] -bor $rightsMask) }
+                if (($inhFlags -band ([System.Security.AccessControl.InheritanceFlags]::ObjectInherit -bor [System.Security.AccessControl.InheritanceFlags]::ContainerInherit)) -ne 0) {
+                    $denyChild[$tk] = ($denyChild[$tk] -bor $rightsMask)
+                }
+            }
+        }
+    }
+
+    $denyReasons = New-Object System.Collections.Generic.List[string]
+    if ((($denyDir["SYSTEM"] -band $requiredAdminMask) -ne 0) -or ($RequireInheritanceToChildren -and (($denyChild["SYSTEM"] -band $requiredAdminMask) -ne 0))) {
+        [void]$denyReasons.Add("SYSTEM(S-1-5-18)")
+    }
+    if ((($denyDir["ADMINS"] -band $requiredAdminMask) -ne 0) -or ($RequireInheritanceToChildren -and (($denyChild["ADMINS"] -band $requiredAdminMask) -ne 0))) {
+        [void]$denyReasons.Add("Administrators(S-1-5-32-544)")
+    }
+    if ((($denyDir["SERVICE"] -band $requiredServiceMask) -ne 0) -or ($RequireInheritanceToChildren -and (($denyChild["SERVICE"] -band $requiredServiceMask) -ne 0))) {
+        [void]$denyReasons.Add("Service($resolvedServiceSid)")
+    }
+    if ($denyReasons.Count -gt 0) {
+        throw "${FailureCode}: Conflicting Deny ACL rule blocks required permissions for $($denyReasons -join ', ') on '$targetLabel'."
+    }
+
+    $effDirSystem = ($allowDir["SYSTEM"] -band (-bnot $denyDir["SYSTEM"]))
+    $effDirAdmins = ($allowDir["ADMINS"] -band (-bnot $denyDir["ADMINS"]))
+    $effDirService = ($allowDir["SERVICE"] -band (-bnot $denyDir["SERVICE"]))
+
+    $effChildSystem = ($allowChild["SYSTEM"] -band (-bnot $denyChild["SYSTEM"]))
+    $effChildAdmins = ($allowChild["ADMINS"] -band (-bnot $denyChild["ADMINS"]))
+    $effChildService = ($allowChild["SERVICE"] -band (-bnot $denyChild["SERVICE"]))
+
+    $hasSystem = (($effDirSystem -band $requiredAdminMask) -eq $requiredAdminMask) -and ((-not $RequireInheritanceToChildren) -or (($effChildSystem -band $requiredAdminMask) -eq $requiredAdminMask))
+    $hasAdmins = (($effDirAdmins -band $requiredAdminMask) -eq $requiredAdminMask) -and ((-not $RequireInheritanceToChildren) -or (($effChildAdmins -band $requiredAdminMask) -eq $requiredAdminMask))
+    $hasService = (($effDirService -band $requiredServiceMask) -eq $requiredServiceMask) -and ((-not $RequireInheritanceToChildren) -or (($effChildService -band $requiredServiceMask) -eq $requiredServiceMask))
+
+    if (-not ($hasSystem -and $hasAdmins -and $hasService)) {
+        throw "${FailureCode}: Required principals missing or insufficient on '$targetLabel' (System=$hasSystem, Admins=$hasAdmins, Service=$hasService for SID '$resolvedServiceSid')."
+    }
+
+    return [PSCustomObject]@{
+        Ok                   = $true
+        Target               = $targetLabel
+        SystemVerified       = $hasSystem
+        AdminsVerified       = $hasAdmins
+        ServiceVerified      = $hasService
+        ServiceSid           = $resolvedServiceSid
+        RequiredServiceAccess = $RequiredServiceAccess
+        RuleCount            = $rulesToInspect.Count
+    }
+}
+
 function Resolve-SamAttWindowsServiceAccount {
     param(
         [string]$ServiceName = "SamAttV2Standalone",
-        [string]$ExplicitServiceAccount = ""
+        [string]$ExplicitServiceAccount = "",
+        [string]$SamAttRoot = ""
     )
     if (-not [string]::IsNullOrWhiteSpace($ExplicitServiceAccount)) {
         return $ExplicitServiceAccount.Trim()
@@ -1171,6 +1432,28 @@ function Resolve-SamAttWindowsServiceAccount {
                 return $rawName
             }
         } catch {}
+    }
+    if (-not [string]::IsNullOrWhiteSpace($SamAttRoot) -and -not [string]::IsNullOrWhiteSpace($ServiceName)) {
+        $winswXmlPath = Join-Path (Join-Path $SamAttRoot "Service") ($ServiceName + ".xml")
+        if (Test-Path -LiteralPath $winswXmlPath -PathType Leaf) {
+            try {
+                [xml]$svcXml = Get-Content -LiteralPath $winswXmlPath -Raw -Encoding UTF8
+                $saNode = $svcXml.SelectSingleNode("//service/serviceaccount")
+                if ($null -ne $saNode) {
+                    $xmlUserNode = $saNode.SelectSingleNode("user")
+                    if ($null -eq $xmlUserNode) { $xmlUserNode = $saNode.SelectSingleNode("username") }
+                    $xmlDomainNode = $saNode.SelectSingleNode("domain")
+                    $xmlUser = if ($null -ne $xmlUserNode) { ([string]$xmlUserNode.InnerText).Trim() } else { "" }
+                    $xmlDomain = if ($null -ne $xmlDomainNode) { ([string]$xmlDomainNode.InnerText).Trim() } else { "" }
+                    if (-not [string]::IsNullOrWhiteSpace($xmlUser)) {
+                        if (-not [string]::IsNullOrWhiteSpace($xmlDomain) -and ($xmlUser -notmatch '[\\@]')) {
+                            return ($xmlDomain + "\" + $xmlUser)
+                        }
+                        return $xmlUser
+                    }
+                }
+            } catch {}
+        }
     }
     return "NT AUTHORITY\NetworkService"
 }
@@ -1249,7 +1532,11 @@ function Test-SamAttServiceIdentityIsolation {
     )
     $resolvedAccount = Resolve-SamAttWindowsServiceAccount -ServiceName $ServiceName -ExplicitServiceAccount $ServiceAccount
     $normalized = $resolvedAccount.Trim()
-    $isSharedNetworkService = $normalized -match '(?i)^(NT AUTHORITY\\NetworkService|NetworkService|S-1-5-20)$'
+    $resolvedSidValue = ""
+    try {
+        $resolvedSidValue = (Resolve-SamAttPrincipalSecurityIdentifier -AccountName $normalized).SidValue
+    } catch {}
+    $isSharedNetworkService = ($resolvedSidValue -eq "S-1-5-20") -or ($normalized -match '(?i)^(NT AUTHORITY\\(NetworkService|Network Service)|NetworkService|Network Service|S-1-5-20)$')
     $isDedicatedServiceSid = $normalized -match ('(?i)^NT SERVICE\\' + [regex]::Escape($ServiceName) + '$')
 
     $procurementUsesNetworkService = $false
@@ -1257,7 +1544,9 @@ function Test-SamAttServiceIdentityIsolation {
         try {
             $procCim = Get-CimInstance -ClassName Win32_Service -Filter "Name='ProcurementStandalone'" -ErrorAction SilentlyContinue
             if ($null -ne $procCim -and -not [string]::IsNullOrWhiteSpace($procCim.StartName)) {
-                if ($procCim.StartName.Trim() -match '(?i)(NetworkService|S-1-5-20)') {
+                $procSid = ""
+                try { $procSid = (Resolve-SamAttPrincipalSecurityIdentifier -AccountName $procCim.StartName).SidValue } catch {}
+                if ($procSid -eq "S-1-5-20" -or $procCim.StartName.Trim() -match '(?i)(NetworkService|Network Service|S-1-5-20)') {
                     $procurementUsesNetworkService = $true
                 }
             }
@@ -1268,6 +1557,7 @@ function Test-SamAttServiceIdentityIsolation {
         return [PSCustomObject]@{
             ServiceName                   = $ServiceName
             ServiceAccount                = $resolvedAccount
+            ServiceSid                    = $resolvedSidValue
             SharedIdentityRisk            = $true
             ProcurementSharesIdentity     = $procurementUsesNetworkService
             CrossAppIsolationStatus       = "NOT_VERIFIED"
@@ -1276,12 +1566,14 @@ function Test-SamAttServiceIdentityIsolation {
         }
     }
 
+    $isPrivilegedAccount = ($resolvedSidValue -in @("S-1-5-18", "S-1-5-32-544")) -or ($normalized -match '(?i)(SYSTEM|LocalSystem|Administrators)')
     return [PSCustomObject]@{
         ServiceName                   = $ServiceName
         ServiceAccount                = $resolvedAccount
+        ServiceSid                    = $resolvedSidValue
         SharedIdentityRisk            = $false
         ProcurementSharesIdentity     = $false
-        CrossAppIsolationStatus       = if ($isDedicatedServiceSid -or ($normalized -notmatch '(?i)(SYSTEM|LocalSystem|Administrators)')) { "VERIFIED" } else { "NOT_VERIFIED" }
+        CrossAppIsolationStatus       = if ($isDedicatedServiceSid -or (-not $isPrivilegedAccount)) { "VERIFIED" } else { "NOT_VERIFIED" }
         RiskCode                      = "NONE"
         RiskAdvisory                  = $null
     }
@@ -1378,12 +1670,10 @@ function Test-SamAttServiceIdentityLockProbe {
     $serviceIdentityTokenMatched = $false
 
     $normalizedExpectedAccount = if ([string]::IsNullOrWhiteSpace($ServiceAccount)) { "NT AUTHORITY\NetworkService" } else { $ServiceAccount.Trim() }
-    if ($normalizedExpectedAccount -match "(?i)^(NT AUTHORITY\\NetworkService|NetworkService)$") {
-        $expectedServiceSid = "S-1-5-20"
-    } elseif ($normalizedExpectedAccount -match "(?i)^(NT AUTHORITY\\LocalService|LocalService)$") {
-        $expectedServiceSid = "S-1-5-19"
-    } elseif ($normalizedExpectedAccount -match "(?i)^(NT AUTHORITY\\SYSTEM|LocalSystem|SYSTEM)$") {
-        $expectedServiceSid = "S-1-5-18"
+    try {
+        $expectedServiceSid = (Resolve-SamAttPrincipalSecurityIdentifier -AccountName $normalizedExpectedAccount).SidValue
+    } catch {
+        $expectedServiceSid = ""
     }
 
     try {
@@ -1394,15 +1684,6 @@ function Test-SamAttServiceIdentityLockProbe {
                 if ($null -ne $winIdent.User) {
                     $currentProcessUserSid = [string]$winIdent.User.Value
                 }
-            }
-            if ([string]::IsNullOrWhiteSpace($expectedServiceSid)) {
-                try {
-                    $ntAcct = New-Object System.Security.Principal.NTAccount($normalizedExpectedAccount)
-                    $resolvedSidObj = $ntAcct.Translate([System.Security.Principal.SecurityIdentifier])
-                    if ($null -ne $resolvedSidObj) {
-                        $expectedServiceSid = [string]$resolvedSidObj.Value
-                    }
-                } catch {}
             }
 
             $serviceShort = ($normalizedExpectedAccount -split '\\')[-1]
@@ -1600,7 +1881,9 @@ function Initialize-SamAttScannerStateDirectory {
     Assert-SamAttPathNoReparsePointHierarchy -TargetPath $stateDir -FailureCode "SYMLINK_OR_JUNCTION_FORBIDDEN"
     Assert-SamAttPathNoReparsePointHierarchy -TargetPath $lockDir -FailureCode "SYMLINK_OR_JUNCTION_FORBIDDEN"
 
-    $resolvedAccount = Resolve-SamAttWindowsServiceAccount -ServiceName $ServiceName -ExplicitServiceAccount $ServiceAccount
+    $resolvedAccount = Resolve-SamAttWindowsServiceAccount -ServiceName $ServiceName -ExplicitServiceAccount $ServiceAccount -SamAttRoot $canonicalRoot
+    $servicePrincipal = Resolve-SamAttPrincipalSecurityIdentifier -AccountName $resolvedAccount
+    $serviceSidValue = $servicePrincipal.SidValue
     $isolationReport = Test-SamAttServiceIdentityIsolation -ServiceName $ServiceName -ServiceAccount $resolvedAccount
 
     # Module 04 (HF243-R04): DryRun must NEVER claim AclVerified = $true or WriteVerified = $true!
@@ -1617,6 +1900,7 @@ function Initialize-SamAttScannerStateDirectory {
             StateDir                     = $stateDir
             LockDir                      = $lockDir
             ServiceAccount               = $resolvedAccount
+            ServiceSid                   = $serviceSidValue
             AclApplied                   = $false
             AclVerified                  = $false
             WriteVerified                = $false
@@ -1664,28 +1948,68 @@ function Initialize-SamAttScannerStateDirectory {
     $aclStatus = "NOT_VERIFIED"
 
     if (Test-SamAttIsWindowsPlatform) {
-        $icaclsStateRes = Invoke-SamAttNativeCommand -Executable "icacls.exe" -Arguments @(
-            $stateDir,
-            "/inheritance:r",
-            "/grant:r",
-            "SYSTEM:(OI)(CI)F",
-            "Administrators:(OI)(CI)F",
-            ("${resolvedAccount}:(OI)(CI)RX")
-        ) -WorkingDirectory $canonicalRoot -AllowNonZeroExit
-        if ($icaclsStateRes.ExitCode -ne 0) {
-            throw "STATE_DIR_ACL_APPLY_FAILED: icacls failed on '$stateDir' (exit=$($icaclsStateRes.ExitCode)): $($icaclsStateRes.SafeErr)"
+        $inheritFlags = [System.Security.AccessControl.InheritanceFlags]([System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit)
+        $propNone = [System.Security.AccessControl.PropagationFlags]::None
+        $allowType = [System.Security.AccessControl.AccessControlType]::Allow
+        $sidSystem = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-18")
+        $sidAdmins = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-544")
+        $sidService = $servicePrincipal.SecurityIdentifier
+
+        $ruleSystemFull = New-Object System.Security.AccessControl.FileSystemAccessRule($sidSystem, [System.Security.AccessControl.FileSystemRights]::FullControl, $inheritFlags, $propNone, $allowType)
+        $ruleAdminsFull = New-Object System.Security.AccessControl.FileSystemAccessRule($sidAdmins, [System.Security.AccessControl.FileSystemRights]::FullControl, $inheritFlags, $propNone, $allowType)
+        $ruleServiceStateRx = New-Object System.Security.AccessControl.FileSystemAccessRule($sidService, [System.Security.AccessControl.FileSystemRights]::ReadAndExecute, $inheritFlags, $propNone, $allowType)
+        $ruleServiceLockMod = New-Object System.Security.AccessControl.FileSystemAccessRule($sidService, [System.Security.AccessControl.FileSystemRights]::Modify, $inheritFlags, $propNone, $allowType)
+
+        $stateAclAlreadyOk = $false
+        try {
+            $existingStateSec = [System.IO.Directory]::GetAccessControl($stateDir, [System.Security.AccessControl.AccessControlSections]::Access)
+            if ($existingStateSec.AreAccessRulesProtected) {
+                [void](Test-SamAttDirectoryAccessRulesCompliant -DirectorySecurity $existingStateSec -DirectoryPath $stateDir -ServiceSid $serviceSidValue -RequiredServiceAccess "ReadExecute")
+                $stateAclAlreadyOk = $true
+            }
+        } catch {
+            $stateAclAlreadyOk = $false
         }
 
-        $icaclsLockRes = Invoke-SamAttNativeCommand -Executable "icacls.exe" -Arguments @(
-            $lockDir,
-            "/inheritance:r",
-            "/grant:r",
-            "SYSTEM:(OI)(CI)F",
-            "Administrators:(OI)(CI)F",
-            ("${resolvedAccount}:(OI)(CI)M")
-        ) -WorkingDirectory $canonicalRoot -AllowNonZeroExit
-        if ($icaclsLockRes.ExitCode -ne 0) {
-            throw "STATE_DIR_ACL_APPLY_FAILED: icacls failed on '$lockDir' (exit=$($icaclsLockRes.ExitCode)): $($icaclsLockRes.SafeErr)"
+        if (-not $stateAclAlreadyOk) {
+            try {
+                $stateSec = [System.IO.Directory]::GetAccessControl($stateDir, [System.Security.AccessControl.AccessControlSections]::Access)
+                $stateSec.SetAccessRuleProtection($true, $false)
+                $stateSec.SetAccessRule($ruleSystemFull)
+                $stateSec.SetAccessRule($ruleAdminsFull)
+                if ($serviceSidValue -notin @("S-1-5-18", "S-1-5-32-544")) {
+                    $stateSec.SetAccessRule($ruleServiceStateRx)
+                }
+                [System.IO.Directory]::SetAccessControl($stateDir, $stateSec)
+            } catch {
+                throw "STATE_DIR_ACL_APPLY_FAILED: Failed applying SID-based ACL on '$stateDir': $($_.Exception.Message)"
+            }
+        }
+
+        $lockAclAlreadyOk = $false
+        try {
+            $existingLockSec = [System.IO.Directory]::GetAccessControl($lockDir, [System.Security.AccessControl.AccessControlSections]::Access)
+            if ($existingLockSec.AreAccessRulesProtected) {
+                [void](Test-SamAttDirectoryAccessRulesCompliant -DirectorySecurity $existingLockSec -DirectoryPath $lockDir -ServiceSid $serviceSidValue -RequiredServiceAccess "Modify")
+                $lockAclAlreadyOk = $true
+            }
+        } catch {
+            $lockAclAlreadyOk = $false
+        }
+
+        if (-not $lockAclAlreadyOk) {
+            try {
+                $lockSec = [System.IO.Directory]::GetAccessControl($lockDir, [System.Security.AccessControl.AccessControlSections]::Access)
+                $lockSec.SetAccessRuleProtection($true, $false)
+                $lockSec.SetAccessRule($ruleSystemFull)
+                $lockSec.SetAccessRule($ruleAdminsFull)
+                if ($serviceSidValue -notin @("S-1-5-18", "S-1-5-32-544")) {
+                    $lockSec.SetAccessRule($ruleServiceLockMod)
+                }
+                [System.IO.Directory]::SetAccessControl($lockDir, $lockSec)
+            } catch {
+                throw "STATE_DIR_ACL_APPLY_FAILED: Failed applying SID-based ACL on '$lockDir': $($_.Exception.Message)"
+            }
         }
         $aclApplied = $true
 
@@ -1693,32 +2017,8 @@ function Initialize-SamAttScannerStateDirectory {
             throw "STATE_DIR_ACL_VERIFICATION_FAILED: Simulated ACL verification failure on '$lockDir'."
         }
 
-        $aclObj = Get-Acl -LiteralPath $lockDir
-        $accessRules = @($aclObj.Access)
-        $hasSystem = $false
-        $hasAdmins = $false
-        $hasService = $false
-        $serviceShort = ($resolvedAccount -split '\\')[-1]
-
-        foreach ($rule in $accessRules) {
-            $idRef = ([string]$rule.IdentityReference.Value).Trim()
-            $rights = [string]$rule.FileSystemRights
-            if ($rule.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow) {
-                if ($idRef -match "(?i)(Everyone|BUILTIN\\Users|Authenticated Users)$" -and ($rights -match "Modify|FullControl|Write")) {
-                    throw "STATE_DIR_ACL_VERIFICATION_FAILED: Broad write permission granted to '$idRef' ($rights) on '$lockDir'."
-                }
-                if ($idRef -match "(?i)SYSTEM$") { $hasSystem = $true }
-                if ($idRef -match "(?i)Administrators$") { $hasAdmins = $true }
-                if ($idRef -ieq $resolvedAccount -or $idRef -match ("(?i)" + [regex]::Escape($serviceShort) + "$")) {
-                    if ($rights -match "Modify|FullControl|Write") {
-                        $hasService = $true
-                    }
-                }
-            }
-        }
-        if (-not ($hasSystem -and $hasAdmins -and $hasService)) {
-            throw "STATE_DIR_ACL_VERIFICATION_FAILED: Required principals missing on '$lockDir' (System=$hasSystem, Admins=$hasAdmins, Service=$hasService for '$resolvedAccount')."
-        }
+        [void](Test-SamAttDirectoryAccessRulesCompliant -DirectoryPath $stateDir -ServiceSid $serviceSidValue -RequiredServiceAccess "ReadExecute" -FailureCode "STATE_DIR_ACL_VERIFICATION_FAILED")
+        [void](Test-SamAttDirectoryAccessRulesCompliant -DirectoryPath $lockDir -ServiceSid $serviceSidValue -RequiredServiceAccess "Modify" -FailureCode "STATE_DIR_ACL_VERIFICATION_FAILED")
         $aclVerified = $true
         $aclStatus = "VERIFIED"
     } else {
@@ -1748,6 +2048,7 @@ function Initialize-SamAttScannerStateDirectory {
         StateDir                     = $stateDir
         LockDir                      = $lockDir
         ServiceAccount               = $resolvedAccount
+        ServiceSid                   = $serviceSidValue
         AclApplied                   = $aclApplied
         AclVerified                  = $aclVerified
         WriteVerified                = [bool]$probeResult.AdminWriteProbeVerified
@@ -1923,6 +2224,20 @@ function Test-SamAttPowerShellParameterContracts {
     foreach ($reqParam in @("FunctionNames", "Context", "FailureCode")) {
         if (-not $mandatoryCheckCmd.Parameters.ContainsKey($reqParam)) {
             throw "POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Assert-SamAttMandatoryFunctionsLoaded is missing required parameter '-$reqParam'."
+        }
+    }
+
+    $sidCmd = Get-Command -Name "Resolve-SamAttPrincipalSecurityIdentifier" -CommandType Function -ErrorAction Stop
+    foreach ($reqParam in @("AccountName", "CustomSidMap")) {
+        if (-not $sidCmd.Parameters.ContainsKey($reqParam)) {
+            throw "POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Resolve-SamAttPrincipalSecurityIdentifier is missing required parameter '-$reqParam'."
+        }
+    }
+
+    $aclCmd = Get-Command -Name "Test-SamAttDirectoryAccessRulesCompliant" -CommandType Function -ErrorAction Stop
+    foreach ($reqParam in @("DirectoryPath", "DirectorySecurity", "AccessRules", "ServiceSid", "RequiredServiceAccess", "RequireInheritanceToChildren", "CustomSidMap", "FailureCode")) {
+        if (-not $aclCmd.Parameters.ContainsKey($reqParam)) {
+            throw "POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Test-SamAttDirectoryAccessRulesCompliant is missing required parameter '-$reqParam'."
         }
     }
 

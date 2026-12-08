@@ -440,7 +440,184 @@ try {
         Assert-Condition (((Get-FileHash -LiteralPath (Join-Path $prodApp "package.json") -Algorithm SHA256).Hash) -eq $activePkgPreHash) "Active App package.json must remain untouched across missing dependency fail-closed tests"
         Assert-Condition (((Get-FileHash -LiteralPath (Join-Path $prodApp "server.ts") -Algorithm SHA256).Hash) -eq $activeSrvPreHash) "Active App server.ts must remain untouched across missing dependency fail-closed tests"
 
-        Write-Host "[PASS] Test 7/7: Full Windows Upgrade Pipeline, Backup/Rollback Nested Parity, Fresh PS 5.1 CleanToolkit & Missing Dependency Fail-Closed Gates Verified!" -ForegroundColor Green
+        # 7h. HOTFIX #24.3.4 FINAL: Scanner Lock SID-Based ACL & Rollback Compatibility (10/10 Regression Suite)
+        $aclRoot1 = Join-Path $ciTemp "Hf2434_AclRoot1"
+        $aclState1 = Join-Path $aclRoot1 "State"
+        $aclLock1 = Join-Path $aclState1 "scanner_locks"
+        New-Item -ItemType Directory -Path $aclLock1 -Force | Out-Null
+
+        # 7h-1: Missing NetworkService ACE detected & repaired
+        $inheritBoth = [System.Security.AccessControl.InheritanceFlags]([System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit)
+        $propNone = [System.Security.AccessControl.PropagationFlags]::None
+        $allowCtrl = [System.Security.AccessControl.AccessControlType]::Allow
+        $denyCtrl = [System.Security.AccessControl.AccessControlType]::Deny
+        $sidSys = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-18")
+        $sidAdm = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-544")
+        $sidNetSvc = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-20")
+        $sidLocSvc = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-19")
+        $sidEveryone = New-Object System.Security.Principal.SecurityIdentifier("S-1-1-0")
+
+        $incompleteSec = [System.IO.Directory]::GetAccessControl($aclLock1, [System.Security.AccessControl.AccessControlSections]::Access)
+        $incompleteSec.SetAccessRuleProtection($true, $false)
+        $incompleteSec.SetAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sidSys, [System.Security.AccessControl.FileSystemRights]::FullControl, $inheritBoth, $propNone, $allowCtrl)))
+        $incompleteSec.SetAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sidAdm, [System.Security.AccessControl.FileSystemRights]::FullControl, $inheritBoth, $propNone, $allowCtrl)))
+        [System.IO.Directory]::SetAccessControl($aclLock1, $incompleteSec)
+
+        $missingNetSvcRejected = $false
+        try {
+            [void](Test-SamAttDirectoryAccessRulesCompliant -DirectoryPath $aclLock1 -ServiceSid "S-1-5-20" -RequiredServiceAccess "Modify")
+        } catch {
+            if ($_.Exception.Message -match "STATE_DIR_ACL_VERIFICATION_FAILED" -and $_.Exception.Message -match "Service=False") {
+                $missingNetSvcRejected = $true
+            }
+        }
+        Assert-Condition $missingNetSvcRejected "7h-1: Missing NetworkService ACE must fail with STATE_DIR_ACL_VERIFICATION_FAILED (Service=False)"
+
+        $repairedInit = Initialize-SamAttScannerStateDirectory -SamAttRoot $aclRoot1 -ServiceName "SamAttV2Standalone"
+        Assert-Condition ($repairedInit.Ok -and $repairedInit.AclVerified -and $repairedInit.ServiceSid -eq "S-1-5-20") "7h-1: Initialize-SamAttScannerStateDirectory must repair missing S-1-5-20 ACE"
+
+        # 7h-2: SID-based resolution (including space/no-space NetworkService & well-known SIDs)
+        Assert-Condition ((Resolve-SamAttPrincipalSecurityIdentifier -AccountName "NT AUTHORITY\NetworkService").SidValue -eq "S-1-5-20") "7h-2: NetworkService must resolve to S-1-5-20"
+        Assert-Condition ((Resolve-SamAttPrincipalSecurityIdentifier -AccountName "NT AUTHORITY\NETWORK SERVICE").SidValue -eq "S-1-5-20") "7h-2: NETWORK SERVICE (with space) must resolve to S-1-5-20"
+        Assert-Condition ((Resolve-SamAttPrincipalSecurityIdentifier -AccountName "LocalSystem").SidValue -eq "S-1-5-18") "7h-2: LocalSystem must resolve to S-1-5-18"
+        Assert-Condition ((Resolve-SamAttPrincipalSecurityIdentifier -AccountName "BUILTIN\Administrators").SidValue -eq "S-1-5-32-544") "7h-2: Administrators must resolve to S-1-5-32-544"
+        Assert-Condition ((Resolve-SamAttPrincipalSecurityIdentifier -AccountName "NT AUTHORITY\LocalService").SidValue -eq "S-1-5-19") "7h-2: LocalService must resolve to S-1-5-19"
+        Assert-Condition (Test-SamAttDirectoryAccessRulesCompliant -DirectoryPath $aclLock1 -ServiceSid "NT AUTHORITY\NetworkService" -RequiredServiceAccess "Modify").Ok "7h-2: Direct SID verification must succeed on State\scanner_locks"
+
+        # 7h-3: Localized account name resolution & SID matching
+        $locCustomMap = @{
+            "AUTORITE NT\SYSTEME"          = "S-1-5-18"
+            "VORDEFINIERT\Administratoren" = "S-1-5-32-544"
+            "AUTORITE NT\SERVICE RESEAU"   = "S-1-5-20"
+        }
+        $locCompliance = Test-SamAttDirectoryAccessRulesCompliant -DirectoryPath $aclLock1 -ServiceSid "AUTORITE NT\SERVICE RESEAU" -RequiredServiceAccess "Modify" -CustomSidMap $locCustomMap
+        Assert-Condition ($locCompliance.Ok -and $locCompliance.ServiceSid -eq "S-1-5-20") "7h-3: Localized account name must map to S-1-5-20 and verify cleanly"
+
+        # 7h-4 & 7h-5: Existing authorized ACL entry preserved + Idempotent repeated execution
+        $extraAuthSec = [System.IO.Directory]::GetAccessControl($aclLock1, [System.Security.AccessControl.AccessControlSections]::Access)
+        $extraAuthSec.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sidLocSvc, [System.Security.AccessControl.FileSystemRights]::ReadAndExecute, $inheritBoth, $propNone, $allowCtrl)))
+        [System.IO.Directory]::SetAccessControl($aclLock1, $extraAuthSec)
+        $preRepeatRulesCount = @(([System.IO.Directory]::GetAccessControl($aclLock1, [System.Security.AccessControl.AccessControlSections]::Access)).GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier])).Count
+        $r1 = Initialize-SamAttScannerStateDirectory -SamAttRoot $aclRoot1 -ServiceName "SamAttV2Standalone"
+        $r2 = Initialize-SamAttScannerStateDirectory -SamAttRoot $aclRoot1 -ServiceName "SamAttV2Standalone"
+        $postRepeatRules = @(([System.IO.Directory]::GetAccessControl($aclLock1, [System.Security.AccessControl.AccessControlSections]::Access)).GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier]))
+        $preservedLocSvc = @($postRepeatRules | Where-Object { $_.IdentityReference.Value -eq "S-1-5-19" -and $_.AccessControlType -eq $allowCtrl }).Count -gt 0
+        Assert-Condition ($r1.DirectoryStatus -eq "ALREADY_EXISTS" -and $r2.AclVerified -and $preservedLocSvc -and ($postRepeatRules.Count -eq $preRepeatRulesCount)) "7h-4/5: Repeated ACL initialization must be idempotent and preserve existing authorized ACL entries"
+
+        # 7h-6: Custom service account resolution (WinSW XML + non-NetworkService principal + synthetic custom SID)
+        $aclRootCustom = Join-Path $ciTemp "Hf2434_CustomSvcRoot"
+        New-Item -ItemType Directory -Path (Join-Path $aclRootCustom "Service") -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $aclRootCustom "Service\SamAttCustomSvc.xml"), "<service><id>SamAttCustomSvc</id><serviceaccount><domain>NT AUTHORITY</domain><user>LocalService</user></serviceaccount></service>`r`n", [System.Text.UTF8Encoding]::new($false))
+        $resolvedFromWinsw = Resolve-SamAttWindowsServiceAccount -ServiceName "SamAttCustomSvc" -SamAttRoot $aclRootCustom
+        Assert-Condition ($resolvedFromWinsw -eq "NT AUTHORITY\LocalService") "7h-6: Resolve-SamAttWindowsServiceAccount must dynamically read WinSW XML serviceaccount ($resolvedFromWinsw)"
+        $customInit = Initialize-SamAttScannerStateDirectory -SamAttRoot $aclRootCustom -ServiceName "SamAttCustomSvc"
+        Assert-Condition ($customInit.AclVerified -and $customInit.ServiceSid -eq "S-1-5-19") "7h-6: Custom service account must grant ACL to S-1-5-19 dynamically"
+
+        $customSidStr = "S-1-5-21-314159265-271828182-1001"
+        $customSidObj = New-Object System.Security.Principal.SecurityIdentifier($customSidStr)
+        $customDirSec = New-Object System.Security.AccessControl.DirectorySecurity
+        $customDirSec.SetAccessRuleProtection($true, $false)
+        $customDirSec.SetAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sidSys, [System.Security.AccessControl.FileSystemRights]::FullControl, $inheritBoth, $propNone, $allowCtrl)))
+        $customDirSec.SetAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sidAdm, [System.Security.AccessControl.FileSystemRights]::FullControl, $inheritBoth, $propNone, $allowCtrl)))
+        $customDirSec.SetAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($customSidObj, [System.Security.AccessControl.FileSystemRights]::Modify, $inheritBoth, $propNone, $allowCtrl)))
+        $customSidMap = @{ "CORP\SvcSamAttCustom" = $customSidStr }
+        Assert-Condition (Test-SamAttDirectoryAccessRulesCompliant -DirectorySecurity $customDirSec -ServiceSid "CORP\SvcSamAttCustom" -RequiredServiceAccess "Modify" -CustomSidMap $customSidMap).Ok "7h-6: Custom S-1-5-21 SID account must verify cleanly"
+
+        # 7h-7: Inherited permissions, broad Everyone rejection & conflicting Deny rule rejection
+        $inhParent = Join-Path $ciTemp "Hf2434_InhParent"
+        $inhChild = Join-Path $inhParent "Child"
+        New-Item -ItemType Directory -Path $inhChild -Force | Out-Null
+        $inhParentSec = [System.IO.Directory]::GetAccessControl($inhParent, [System.Security.AccessControl.AccessControlSections]::Access)
+        $inhParentSec.SetAccessRuleProtection($true, $false)
+        $inhParentSec.SetAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sidSys, [System.Security.AccessControl.FileSystemRights]::FullControl, $inheritBoth, $propNone, $allowCtrl)))
+        $inhParentSec.SetAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sidAdm, [System.Security.AccessControl.FileSystemRights]::FullControl, $inheritBoth, $propNone, $allowCtrl)))
+        $inhParentSec.SetAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sidNetSvc, [System.Security.AccessControl.FileSystemRights]::Modify, $inheritBoth, $propNone, $allowCtrl)))
+        [System.IO.Directory]::SetAccessControl($inhParent, $inhParentSec)
+        Assert-Condition (Test-SamAttDirectoryAccessRulesCompliant -DirectoryPath $inhChild -ServiceSid "S-1-5-20" -RequiredServiceAccess "Modify").Ok "7h-7: Inherited Allow ACLs from parent must verify on child directory"
+
+        $inhParentSec.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sidNetSvc, [System.Security.AccessControl.FileSystemRights]::WriteData, $inheritBoth, $propNone, $denyCtrl)))
+        [System.IO.Directory]::SetAccessControl($inhParent, $inhParentSec)
+        $inheritedDenyCaught = $false
+        try {
+            [void](Test-SamAttDirectoryAccessRulesCompliant -DirectoryPath $inhChild -ServiceSid "S-1-5-20" -RequiredServiceAccess "Modify")
+        } catch {
+            if ($_.Exception.Message -match "STATE_DIR_ACL_VERIFICATION_FAILED" -and $_.Exception.Message -match "Conflicting Deny") {
+                $inheritedDenyCaught = $true
+            }
+        }
+        Assert-Condition $inheritedDenyCaught "7h-7: Conflicting inherited Deny rule must fail verification with STATE_DIR_ACL_VERIFICATION_FAILED"
+
+        $broadDirSec = New-Object System.Security.AccessControl.DirectorySecurity
+        $broadDirSec.SetAccessRuleProtection($true, $false)
+        $broadDirSec.SetAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sidSys, [System.Security.AccessControl.FileSystemRights]::FullControl, $inheritBoth, $propNone, $allowCtrl)))
+        $broadDirSec.SetAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sidAdm, [System.Security.AccessControl.FileSystemRights]::FullControl, $inheritBoth, $propNone, $allowCtrl)))
+        $broadDirSec.SetAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sidNetSvc, [System.Security.AccessControl.FileSystemRights]::Modify, $inheritBoth, $propNone, $allowCtrl)))
+        $broadDirSec.SetAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sidEveryone, [System.Security.AccessControl.FileSystemRights]::FullControl, $inheritBoth, $propNone, $allowCtrl)))
+        $everyoneCaught = $false
+        try {
+            [void](Test-SamAttDirectoryAccessRulesCompliant -DirectorySecurity $broadDirSec -ServiceSid "S-1-5-20" -RequiredServiceAccess "Modify")
+        } catch {
+            if ($_.Exception.Message -match "STATE_DIR_ACL_VERIFICATION_FAILED" -and $_.Exception.Message -match "S-1-1-0") {
+                $everyoneCaught = $true
+            }
+        }
+        Assert-Condition $everyoneCaught "7h-7: Everyone FullControl must be rejected fail-closed"
+
+        # 7h-8: Application-only rollback preserves persistent State, scanner_locks sentinel, authorized ACE, Config\.env & Certs
+        $prodLockDir = Join-Path $prodRoot "State\scanner_locks"
+        $persistMarker = Join-Path $prodLockDir "persistent-state-marker.txt"
+        [System.IO.File]::WriteAllText($persistMarker, "KEEP_STATE_ACROSS_ROLLBACK`r`n", [System.Text.UTF8Encoding]::new($false))
+        $prodLockSecPersist = [System.IO.Directory]::GetAccessControl($prodLockDir, [System.Security.AccessControl.AccessControlSections]::Access)
+        $prodLockSecPersist.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sidLocSvc, [System.Security.AccessControl.FileSystemRights]::ReadAndExecute, $inheritBoth, $propNone, $allowCtrl)))
+        [System.IO.Directory]::SetAccessControl($prodLockDir, $prodLockSecPersist)
+
+        & $cleanRbPs1 -SamAttRoot $prodRoot -BackupRootDir $prodBackup -DeploymentsDir $prodDeploy -SnapshotDir $upgradedSnapDir -SkipServiceRestart
+        Assert-Condition ($LASTEXITCODE -eq 0) "7h-8: Rollback with pre-existing State & authorized ACE must succeed"
+        Assert-Condition ((Test-Path -LiteralPath $persistMarker -PathType Leaf) -and (Get-Content -LiteralPath $persistMarker -Raw).Trim() -eq "KEEP_STATE_ACROSS_ROLLBACK") "7h-8: Persistent State marker must survive Rollback"
+        Assert-Condition (((Get-FileHash -LiteralPath (Join-Path $prodCfg ".env") -Algorithm SHA256).Hash) -eq $preEnvHash) "7h-8: Config\.env must survive Rollback"
+        Assert-Condition (((Get-FileHash -LiteralPath (Join-Path $prodCerts "server.crt") -Algorithm SHA256).Hash) -eq $preCertHash) "7h-8: Certs\server.crt must survive Rollback"
+
+        # 7h-9: Fail-closed Rollback when ACL provisioning/verification fails BEFORE modifying Active App
+        $preDenyPkgHash = (Get-FileHash -LiteralPath (Join-Path $prodApp "package.json") -Algorithm SHA256).Hash
+        Remove-Item -LiteralPath $prodEnvTs -Force
+        $denySecProd = [System.IO.Directory]::GetAccessControl($prodLockDir, [System.Security.AccessControl.AccessControlSections]::Access)
+        $denyRuleProd = New-Object System.Security.AccessControl.FileSystemAccessRule($sidNetSvc, [System.Security.AccessControl.FileSystemRights]::WriteData, $inheritBoth, $propNone, $denyCtrl)
+        $denySecProd.AddAccessRule($denyRuleProd)
+        [System.IO.Directory]::SetAccessControl($prodLockDir, $denySecProd)
+        try {
+            $failAclRbRes = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
+                "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                "-File", $cleanRbPs1,
+                "-SamAttRoot", $prodRoot, "-BackupRootDir", $prodBackup, "-DeploymentsDir", $prodDeploy, "-SnapshotDir", $upgradedSnapDir, "-SkipServiceRestart"
+            ) -WorkingDirectory $ciTemp -AllowNonZeroExit -FailureCode "HF2434_ACL_FAIL_EXEC"
+            $failAclCombined = $failAclRbRes.StdOut + "`n" + $failAclRbRes.StdErr
+            Assert-Condition ($failAclRbRes.ExitCode -ne 0 -and ($failAclCombined -match "STATE_DIR_ACL_VERIFICATION_FAILED")) "7h-9: Rollback must fail closed with STATE_DIR_ACL_VERIFICATION_FAILED when conflicting Deny rule exists"
+            Assert-Condition (-not (Test-Path -LiteralPath $prodEnvTs)) "7h-9: Active App must NOT be modified when State ACL verification fails pre-stop"
+            Assert-Condition (((Get-FileHash -LiteralPath (Join-Path $prodApp "package.json") -Algorithm SHA256).Hash) -eq $preDenyPkgHash) "7h-9: Active App package.json must remain untouched when ACL check fails"
+        } finally {
+            $cleanDenySec = [System.IO.Directory]::GetAccessControl($prodLockDir, [System.Security.AccessControl.AccessControlSections]::Access)
+            [void]$cleanDenySec.RemoveAccessRule($denyRuleProd)
+            [System.IO.Directory]::SetAccessControl($prodLockDir, $cleanDenySec)
+        }
+        & $cleanRbPs1 -SamAttRoot $prodRoot -BackupRootDir $prodBackup -DeploymentsDir $prodDeploy -SnapshotDir $upgradedSnapDir -SkipServiceRestart
+        Assert-Condition ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $prodEnvTs -PathType Leaf)) "7h-9: Rollback recovery after removing Deny rule must succeed"
+
+        # 7h-10: Preservation of active scanner lock behavior & quiescence gate
+        $liveLockPath = Join-Path $prodLockDir "scanner-device-991.lock"
+        [System.IO.File]::WriteAllText($liveLockPath, (@{ machineNo = 991; operation = "TIME_SYNC"; pid = $PID } | ConvertTo-Json -Compress) + "`r`n", [System.Text.UTF8Encoding]::new($false))
+        try {
+            $liveLockBlocked = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
+                "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                "-File", $cleanRbPs1,
+                "-SamAttRoot", $prodRoot, "-BackupRootDir", $prodBackup, "-DeploymentsDir", $prodDeploy, "-SnapshotDir", $upgradedSnapDir, "-SkipServiceRestart"
+            ) -WorkingDirectory $ciTemp -AllowNonZeroExit -FailureCode "HF2434_LIVE_LOCK_EXEC"
+            Assert-Condition ($liveLockBlocked.ExitCode -ne 0 -and (($liveLockBlocked.StdOut + "`n" + $liveLockBlocked.StdErr) -match "ROLLBACK_BLOCKED_ACTIVE_SCANNER_OPERATION")) "7h-10: Rollback must fail closed when live scanner lock is active"
+            Assert-Condition (Test-Path -LiteralPath $liveLockPath -PathType Leaf) "7h-10: Active scanner lock file must NOT be removed indiscriminately"
+        } finally {
+            Remove-Item -LiteralPath $liveLockPath -Force -ErrorAction SilentlyContinue
+        }
+
+        Write-Host "[PASS] Test 7/7: Full Windows Upgrade Pipeline, Backup/Rollback Nested Parity, Fresh PS 5.1 CleanToolkit, Missing Dependency Fail-Closed & HOTFIX #24.3.4 SID ACL Gates Verified!" -ForegroundColor Green
 
         Write-Host "=== [Win CI Upgrade Test 8/8] Windows ESM file:/// URI Conversion (Spaces, Unicode, #, %) & Node Runtime Consistency (P0-08/P0-09) ===" -ForegroundColor Cyan
         # 8a. Drive-letter tsx loader URI format & real Node --import execution

@@ -293,6 +293,45 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
       '.github/workflows/ci.yml must run Rollback_Sam_Att.ps1 from $cleanExtractDir inside a fresh PowerShell 5.1 process and verify Register_UpdateWorker.ps1 packages ReleaseIdentity.ps1'
     );
   });
+
+  await t.test('9. HOTFIX #24.3.4 FINAL: SID-Based Scanner Lock ACL Verification, Localized/Custom Account Mapping & Application-Only Rollback State Preservation', () => {
+    const upgradeCiSrc = fs.readFileSync(
+      path.resolve(repoRoot, 'scripts', 'Test_Windows_Upgrade_CI.ps1'),
+      'utf8'
+    );
+    const bootstrapSrc = fs.readFileSync(
+      path.resolve(repoRoot, 'scripts', 'BootstrapRuntime.ps1'),
+      'utf8'
+    );
+
+    assert.ok(
+      upgradeCiSrc.includes('7h-1:') &&
+        upgradeCiSrc.includes('7h-2:') &&
+        upgradeCiSrc.includes('7h-3:') &&
+        upgradeCiSrc.includes('7h-4/5:') &&
+        upgradeCiSrc.includes('7h-6:') &&
+        upgradeCiSrc.includes('7h-7:') &&
+        upgradeCiSrc.includes('7h-8:') &&
+        upgradeCiSrc.includes('7h-9:') &&
+        upgradeCiSrc.includes('7h-10:') &&
+        upgradeCiSrc.includes('STATE_DIR_ACL_VERIFICATION_FAILED') &&
+        upgradeCiSrc.includes('NT AUTHORITY\\NETWORK SERVICE') &&
+        upgradeCiSrc.includes('AUTORITE NT\\SERVICE RESEAU') &&
+        upgradeCiSrc.includes('S-1-5-19') &&
+        upgradeCiSrc.includes('S-1-5-20') &&
+        upgradeCiSrc.includes('persistent-state-marker.txt') &&
+        upgradeCiSrc.includes('ROLLBACK_BLOCKED_ACTIVE_SCANNER_OPERATION'),
+      'scripts/Test_Windows_Upgrade_CI.ps1 must enforce all 10 HOTFIX #24.3.4 SID ACL & rollback compatibility regression scenarios (7h-1..7h-10)'
+    );
+
+    assert.ok(
+      bootstrapSrc.includes('Resolve-SamAttPrincipalSecurityIdentifier') &&
+        bootstrapSrc.includes('Test-SamAttDirectoryAccessRulesCompliant') &&
+        ciYaml.includes('$stateInitRes.ServiceSid -ne "S-1-5-20"') &&
+        ciYaml.includes('Test-SamAttDirectoryAccessRulesCompliant'),
+      'BootstrapRuntime.ps1 and .github/workflows/ci.yml must enforce SID-based ACL provisioning and verification (S-1-5-20)'
+    );
+  });
 });
 
 

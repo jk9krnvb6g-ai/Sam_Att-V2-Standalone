@@ -188,7 +188,12 @@ function Set-RestrictedFileAcl {
         throw "ICACLS_GRANT_FAILED: icacls failed granting SYSTEM/Administrators on $TargetPath (ExitCode=$LASTEXITCODE)"
     }
     if (-not [string]::IsNullOrWhiteSpace($ExtraAccount)) {
-        & icacls $TargetPath /grant:r "${ExtraAccount}:${extraSuffix}" | Out-Null
+        $grantTarget = $ExtraAccount.Trim()
+        if (Get-Command -Name "Resolve-SamAttPrincipalSecurityIdentifier" -CommandType Function -ErrorAction SilentlyContinue) {
+            $sidInfo = Resolve-SamAttPrincipalSecurityIdentifier -AccountName $grantTarget
+            $grantTarget = "*" + $sidInfo.SidValue
+        }
+        & icacls $TargetPath /grant:r "${grantTarget}:${extraSuffix}" | Out-Null
         if ($LASTEXITCODE -ne 0) {
             throw "ICACLS_SERVICE_ACCOUNT_FAILED: icacls failed granting $ExtraAccount (${extraSuffix}) on $TargetPath (ExitCode=$LASTEXITCODE)"
         }
@@ -470,6 +475,8 @@ if ($null -eq (Get-Command -Name "Assert-SamAttMandatoryFunctionsLoaded" -Comman
 }
 [void](Assert-SamAttMandatoryFunctionsLoaded -Context "Install_Sam_Att.ps1" -FunctionNames @(
     "Assert-SamAttCoHostedIsolation",
+    "Resolve-SamAttPrincipalSecurityIdentifier",
+    "Test-SamAttDirectoryAccessRulesCompliant",
     "Initialize-SamAttScannerStateDirectory",
     "Invoke-SamAttRobocopyMirror",
     "Assert-SamAttRequiredFilesComplete",
@@ -534,7 +541,8 @@ try {
     Set-RestrictedFileAcl -TargetPath $LogsDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Modify"
     Set-RestrictedFileAcl -TargetPath $WorkerDir -ExtraAccount "" -IsDirectory -AccessLevel "Read"
     Set-RestrictedFileAcl -TargetPath $RequestsDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Read"
-    & icacls $RequestsPendingDir /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "${ServiceAccount}:(OI)(CI)(RX,W)" | Out-Null
+    $pendingServiceGrant = "*" + (Resolve-SamAttPrincipalSecurityIdentifier -AccountName $ServiceAccount).SidValue
+    & icacls $RequestsPendingDir /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "${pendingServiceGrant}:(OI)(CI)(RX,W)" | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "ICACLS_PENDING_FAILED: icacls failed on $RequestsPendingDir (ExitCode=$LASTEXITCODE)" }
     Set-RestrictedFileAcl -TargetPath $RequestsProcessingDir -ExtraAccount "" -IsDirectory -AccessLevel "Read"
     Set-RestrictedFileAcl -TargetPath $RequestsProcessedDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Read"
