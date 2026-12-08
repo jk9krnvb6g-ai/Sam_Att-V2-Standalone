@@ -263,6 +263,13 @@ jobs:
               throw "part-a-stabilization.test.ts failed on iteration $iter/5 (exit code $LASTEXITCODE)"
             }
           }
+          for ($iter = 1; $iter -le 5; $iter++) {
+            Write-Host "=== [Targeted Stability Check $iter/5] backend/tests/security-integrity-hf221.test.ts ===" -ForegroundColor Cyan
+            node --import tsx --test backend/tests/security-integrity-hf221.test.ts
+            if ($LASTEXITCODE -ne 0) {
+              throw "security-integrity-hf221.test.ts failed on iteration $iter/5 (exit code $LASTEXITCODE)"
+            }
+          }
           npm test
           if ($LASTEXITCODE -ne 0) {
             throw "Staged application test suite (npm test) failed with exit code $LASTEXITCODE"

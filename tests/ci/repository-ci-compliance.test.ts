@@ -332,6 +332,29 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
       'BootstrapRuntime.ps1 and .github/workflows/ci.yml must enforce SID-based ACL provisioning and verification (S-1-5-20)'
     );
   });
+
+  await t.test('10. HOTFIX #24.3.5 FINAL: HTTP 503 Fail-Closed Guards, Production Keep-Alive Timeouts, Graceful Shutdown & CI Stability Gate', () => {
+    const appSrc = fs.readFileSync(path.resolve(repoRoot, 'backend', 'src', 'app.ts'), 'utf8');
+    const serverSrc = fs.readFileSync(path.resolve(repoRoot, 'backend', 'src', 'server.ts'), 'utf8');
+    const secTestSrc = fs.readFileSync(
+      path.resolve(repoRoot, 'backend', 'tests', 'security-integrity-hf221.test.ts'),
+      'utf8'
+    );
+
+    assert.ok(
+      appSrc.includes('if (res.headersSent)') &&
+        serverSrc.includes('configureHttpServerTimeouts') &&
+        serverSrc.includes('DEFAULT_HTTP_KEEP_ALIVE_TIMEOUT_MS = 65_000') &&
+        serverSrc.includes('closeIdleConnections') &&
+        secTestSrc.includes('HF2435-01:') &&
+        secTestSrc.includes('HF2435-02:') &&
+        secTestSrc.includes('HF2435-03:') &&
+        secTestSrc.includes('HF2435-04:') &&
+        ciYaml.includes('node --import tsx --test backend/tests/security-integrity-hf221.test.ts'),
+      'HOTFIX #24.3.5 FINAL must enforce res.headersSent guards, production Keep-Alive timeout alignment, graceful draining, HF2435 tests, and Windows CI stability check'
+    );
+  });
 });
+
 
 

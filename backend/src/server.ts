@@ -205,22 +205,77 @@ export function ensureTlsCertificates(
 
 let shutdownHandlersRegistered = false;
 
+export const DEFAULT_HTTP_KEEP_ALIVE_TIMEOUT_MS = 65_000;
+export const DEFAULT_HTTP_HEADERS_TIMEOUT_MS = 70_000;
+export const DEFAULT_HTTP_REQUEST_TIMEOUT_MS = 120_000;
+
+export function configureHttpServerTimeouts<T extends http.Server | https.Server>(
+  srv: T,
+  options?: {
+    keepAliveTimeoutMs?: number;
+    headersTimeoutMs?: number;
+    requestTimeoutMs?: number;
+  }
+): T {
+  const keepAliveTimeoutMs = Math.max(1_000, options?.keepAliveTimeoutMs ?? DEFAULT_HTTP_KEEP_ALIVE_TIMEOUT_MS);
+  const headersTimeoutMs = Math.max(
+    keepAliveTimeoutMs + 5_000,
+    options?.headersTimeoutMs ?? DEFAULT_HTTP_HEADERS_TIMEOUT_MS
+  );
+  const requestTimeoutMs = Math.max(
+    headersTimeoutMs,
+    options?.requestTimeoutMs ?? DEFAULT_HTTP_REQUEST_TIMEOUT_MS
+  );
+  srv.keepAliveTimeout = keepAliveTimeoutMs;
+  srv.headersTimeout = headersTimeoutMs;
+  srv.requestTimeout = requestTimeoutMs;
+  return srv;
+}
+
 export async function gracefulShutdownServers(
   signal: string,
-  servers: { httpsServer?: https.Server; previewServer?: http.Server }
+  servers: { httpsServer?: https.Server; previewServer?: http.Server },
+  options?: { drainTimeoutMs?: number }
 ): Promise<void> {
   appLogger.info('SERVER_SHUTDOWN_INITIATED', `Received ${signal}. Stopping Sam_Att V2 Standalone gracefully...`, {
     signal,
   });
   stopAutomaticScannerScheduler();
 
+  const drainTimeoutMs = Math.max(100, options?.drainTimeoutMs ?? 5_000);
   const closeServer = (srv?: http.Server | https.Server) =>
     new Promise<void>((resolve) => {
       if (!srv || !srv.listening) {
         resolve();
         return;
       }
-      srv.close(() => resolve());
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(forceTimer);
+        clearInterval(idleSweepTimer);
+        resolve();
+      };
+      const forceTimer = setTimeout(() => {
+        if (typeof srv.closeAllConnections === 'function') {
+          srv.closeAllConnections();
+        }
+        done();
+      }, drainTimeoutMs);
+      forceTimer.unref?.();
+
+      const idleSweepTimer = setInterval(() => {
+        if (typeof srv.closeIdleConnections === 'function') {
+          srv.closeIdleConnections();
+        }
+      }, 25);
+      idleSweepTimer.unref?.();
+
+      srv.close(() => done());
+      if (typeof srv.closeIdleConnections === 'function') {
+        srv.closeIdleConnections();
+      }
     });
 
   await Promise.all([closeServer(servers.httpsServer), closeServer(servers.previewServer)]);
@@ -286,7 +341,7 @@ export async function startStandaloneServers(): Promise<{
   };
 
   // ขั้นตอนที่ 7: เปิดพอร์ตหลัก HTTPS 4101 (ให้บริการทั้งหน้าเว็บ /Sam_Att/ และ API /api/Sam_Att/*)
-  const httpsServer = https.createServer(tlsOptions, app);
+  const httpsServer = configureHttpServerTimeouts(https.createServer(tlsOptions, app));
   await new Promise<void>((resolve) => {
     httpsServer.listen(cfg.port, cfg.host, () => {
       const msg = `[Sam_Att V2 Standalone] HTTPS Single-Port Server listening at https://${cfg.host}:${cfg.port}${cfg.publicBasePath} and ${cfg.apiBasePath}`;
@@ -305,7 +360,7 @@ export async function startStandaloneServers(): Promise<{
   // ขั้นตอนที่ 8: ในสภาพแวดล้อมพรีวิว (Port 3000) เปิด HTTP Bridge เพื่อให้หน้าจอ Preview ทำงานได้ทันที
   let previewServer: http.Server | undefined;
   if (cfg.nodeEnv !== 'production' && cfg.previewHttpPort !== cfg.port) {
-    previewServer = http.createServer(app);
+    previewServer = configureHttpServerTimeouts(http.createServer(app));
     await new Promise<void>((resolve) => {
       previewServer!.listen(cfg.previewHttpPort, '0.0.0.0', () => {
         console.log(

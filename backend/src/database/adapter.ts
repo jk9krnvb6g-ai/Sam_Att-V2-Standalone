@@ -87,6 +87,12 @@ function assertRawScansImmutable(sql: string): void {
   }
 }
 
+function isSqliteConnectionUnavailableError(message: string): boolean {
+  return /SQLITE_CANTOPEN|SQLITE_CORRUPT|SQLITE_BUSY|SQLITE_IOERR|SQLITE_NOTADB|database connection is not open|database is not open|unable to open database/i.test(
+    message
+  );
+}
+
 function getSqliteInstance(): DatabaseSync {
   const cfg = loadConfig();
   if (cfg.nodeEnv === 'production' || cfg.dbEngine === 'mysql') {
@@ -105,6 +111,7 @@ function getSqliteInstance(): DatabaseSync {
     sqliteDb = new DatabaseSync(cfg.samAttDb.sqlitePath);
     sqliteDb.exec('PRAGMA foreign_keys = ON;');
     sqliteDb.exec('PRAGMA journal_mode = WAL;');
+    sqliteDb.exec('PRAGMA busy_timeout = 5000;');
   }
   return sqliteDb;
 }
@@ -275,8 +282,14 @@ export async function dbQuery<T = Record<string, unknown>>(
     const stmt = db.prepare(normalizedSql);
     return stmt.all(...(safeParams as (string | number | null)[])) as T[];
   } catch (err: unknown) {
+    if (err instanceof DatabaseUnavailableError || err instanceof TestIsolationViolationError) {
+      throw err;
+    }
     const msg = err instanceof Error ? err.message : String(err);
     console.error(`[Sam_Att DB Error] SQL query execution failed: ${msg}`);
+    if (isSqliteConnectionUnavailableError(msg)) {
+      throw new DatabaseUnavailableError(msg);
+    }
     throw new Error('เกิดข้อผิดพลาดในการประมวลผลคำสั่งฐานข้อมูล');
   }
 }
@@ -307,14 +320,30 @@ export async function dbExecute(sql: string, params: unknown[] = []): Promise<Qu
     }
   }
 
-  const db = getSqliteInstance();
-  const normalizedSql = sql.replace(/INSERT\s+IGNORE\s+INTO/gi, 'INSERT OR IGNORE INTO');
-  const stmt = db.prepare(normalizedSql);
-  const res = stmt.run(...(safeParams as (string | number | null)[]));
-  return {
-    insertId: Number(res.lastInsertRowid),
-    affectedRows: Number(res.changes),
-  };
+  try {
+    const db = getSqliteInstance();
+    const normalizedSql = sql.replace(/INSERT\s+IGNORE\s+INTO/gi, 'INSERT OR IGNORE INTO');
+    const stmt = db.prepare(normalizedSql);
+    const res = stmt.run(...(safeParams as (string | number | null)[]));
+    return {
+      insertId: Number(res.lastInsertRowid),
+      affectedRows: Number(res.changes),
+    };
+  } catch (err: unknown) {
+    if (
+      err instanceof DatabaseUnavailableError ||
+      err instanceof ImmutableTableViolationError ||
+      err instanceof TestIsolationViolationError
+    ) {
+      throw err;
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    if (isSqliteConnectionUnavailableError(msg)) {
+      console.error(`[Sam_Att DB Error] SQLite execute unavailable: ${msg}`);
+      throw new DatabaseUnavailableError(msg);
+    }
+    throw err;
+  }
 }
 
 /**
@@ -702,48 +731,69 @@ export async function getTableColumnsMetadata(tableName: string): Promise<Map<st
 
   const cfg = loadConfig();
   if (cfg.dbEngine === 'mysql') {
-    const pool = await getMysqlPool();
-    const [rows] = await pool.execute(
-      `SELECT COLUMN_NAME, DATA_TYPE, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT
-       FROM INFORMATION_SCHEMA.COLUMNS
-       WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?`,
-      [cfg.samAttDb.database, tableName]
-    );
-    for (const r of rows as Array<{
-      COLUMN_NAME: string;
-      DATA_TYPE: string;
-      COLUMN_TYPE: string;
-      IS_NULLABLE: string;
-      COLUMN_DEFAULT: string | null;
-    }>) {
-      result.set(String(r.COLUMN_NAME).toLowerCase(), {
-        name: String(r.COLUMN_NAME),
-        dataType: String(r.DATA_TYPE || ''),
-        columnType: String(r.COLUMN_TYPE || r.DATA_TYPE || ''),
-        isNullable: String(r.IS_NULLABLE || '').toUpperCase() === 'YES',
-        defaultValue: r.COLUMN_DEFAULT !== undefined && r.COLUMN_DEFAULT !== null ? String(r.COLUMN_DEFAULT) : null,
+    try {
+      const pool = await getMysqlPool();
+      const [rows] = await pool.execute(
+        `SELECT COLUMN_NAME, DATA_TYPE, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT
+         FROM INFORMATION_SCHEMA.COLUMNS
+         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?`,
+        [cfg.samAttDb.database, tableName]
+      );
+      for (const r of rows as Array<{
+        COLUMN_NAME: string;
+        DATA_TYPE: string;
+        COLUMN_TYPE: string;
+        IS_NULLABLE: string;
+        COLUMN_DEFAULT: string | null;
+      }>) {
+        result.set(String(r.COLUMN_NAME).toLowerCase(), {
+          name: String(r.COLUMN_NAME),
+          dataType: String(r.DATA_TYPE || ''),
+          columnType: String(r.COLUMN_TYPE || r.DATA_TYPE || ''),
+          isNullable: String(r.IS_NULLABLE || '').toUpperCase() === 'YES',
+          defaultValue: r.COLUMN_DEFAULT !== undefined && r.COLUMN_DEFAULT !== null ? String(r.COLUMN_DEFAULT) : null,
+        });
+      }
+      return result;
+    } catch (err: unknown) {
+      if (err instanceof DatabaseUnavailableError || err instanceof TestIsolationViolationError) {
+        throw err;
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error(`[Sam_Att DB Error] MySQL schema metadata query failed: ${msg}`);
+      throw new DatabaseUnavailableError(msg);
+    }
+  }
+
+  try {
+    const db = getSqliteInstance();
+    const rows = db.prepare(`PRAGMA table_info("${tableName}")`).all() as Array<{
+      name: string;
+      type: string;
+      notnull: number;
+      dflt_value: string | null;
+    }>;
+    for (const r of rows) {
+      result.set(String(r.name).toLowerCase(), {
+        name: String(r.name),
+        dataType: String(r.type || ''),
+        columnType: String(r.type || ''),
+        isNullable: Number(r.notnull) === 0,
+        defaultValue: r.dflt_value !== undefined && r.dflt_value !== null ? String(r.dflt_value).replace(/^'|'$/g, '') : null,
       });
     }
     return result;
+  } catch (err: unknown) {
+    if (err instanceof DatabaseUnavailableError || err instanceof TestIsolationViolationError) {
+      throw err;
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`[Sam_Att DB Error] SQLite schema metadata query failed: ${msg}`);
+    if (isSqliteConnectionUnavailableError(msg)) {
+      throw new DatabaseUnavailableError(msg);
+    }
+    throw new Error('เกิดข้อผิดพลาดในการตรวจสอบโครงสร้างตารางฐานข้อมูล');
   }
-
-  const db = getSqliteInstance();
-  const rows = db.prepare(`PRAGMA table_info("${tableName}")`).all() as Array<{
-    name: string;
-    type: string;
-    notnull: number;
-    dflt_value: string | null;
-  }>;
-  for (const r of rows) {
-    result.set(String(r.name).toLowerCase(), {
-      name: String(r.name),
-      dataType: String(r.type || ''),
-      columnType: String(r.type || ''),
-      isNullable: Number(r.notnull) === 0,
-      defaultValue: r.dflt_value !== undefined && r.dflt_value !== null ? String(r.dflt_value).replace(/^'|'$/g, '') : null,
-    });
-  }
-  return result;
 }
 
 export async function listTableIndexNames(tableName: string): Promise<Set<string>> {
@@ -753,15 +803,24 @@ export async function listTableIndexNames(tableName: string): Promise<Set<string
   }
   const cfg = loadConfig();
   if (cfg.dbEngine === 'mysql') {
-    const pool = await getMysqlPool();
-    const [rows] = await pool.execute(
-      `SELECT DISTINCT INDEX_NAME FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?`,
-      [cfg.samAttDb.database, tableName]
-    );
-    for (const r of rows as Array<{ INDEX_NAME: string }>) {
-      indexes.add(String(r.INDEX_NAME).toLowerCase());
+    try {
+      const pool = await getMysqlPool();
+      const [rows] = await pool.execute(
+        `SELECT DISTINCT INDEX_NAME FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?`,
+        [cfg.samAttDb.database, tableName]
+      );
+      for (const r of rows as Array<{ INDEX_NAME: string }>) {
+        indexes.add(String(r.INDEX_NAME).toLowerCase());
+      }
+      return indexes;
+    } catch (err: unknown) {
+      if (err instanceof DatabaseUnavailableError || err instanceof TestIsolationViolationError) {
+        throw err;
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error(`[Sam_Att DB Error] MySQL index metadata query failed: ${msg}`);
+      throw new DatabaseUnavailableError(msg);
     }
-    return indexes;
   }
 
   const db = getSqliteInstance();
@@ -779,15 +838,24 @@ export async function listExistingTableNames(): Promise<Set<string>> {
   const cfg = loadConfig();
   const set = new Set<string>();
   if (cfg.dbEngine === 'mysql') {
-    const pool = await getMysqlPool();
-    const [rows] = await pool.execute(
-      `SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = ?`,
-      [cfg.samAttDb.database]
-    );
-    for (const r of rows as Array<{ TABLE_NAME: string }>) {
-      set.add(String(r.TABLE_NAME).toLowerCase());
+    try {
+      const pool = await getMysqlPool();
+      const [rows] = await pool.execute(
+        `SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = ?`,
+        [cfg.samAttDb.database]
+      );
+      for (const r of rows as Array<{ TABLE_NAME: string }>) {
+        set.add(String(r.TABLE_NAME).toLowerCase());
+      }
+      return set;
+    } catch (err: unknown) {
+      if (err instanceof DatabaseUnavailableError || err instanceof TestIsolationViolationError) {
+        throw err;
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error(`[Sam_Att DB Error] MySQL table listing failed: ${msg}`);
+      throw new DatabaseUnavailableError(msg);
     }
-    return set;
   }
 
   const rows = await dbQuery<{ name: string }>(

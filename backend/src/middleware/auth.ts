@@ -211,37 +211,41 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
  */
 export function requireRoles(...allowedRoles: UserRole[]) {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-    if (!req.user) {
-      res.status(401).json({
-        error: 'UNAUTHORIZED',
-        message: 'กรุณาเข้าสู่ระบบ',
-        requestId: req.requestId,
-      });
-      return;
-    }
+    try {
+      if (!req.user) {
+        res.status(401).json({
+          error: 'UNAUTHORIZED',
+          message: 'กรุณาเข้าสู่ระบบ',
+          requestId: req.requestId,
+        });
+        return;
+      }
 
-    if (!allowedRoles.includes(req.user.role)) {
-      await writeAuditLog({
-        requestId: req.requestId,
-        actorUsername: req.user.username,
-        actorRole: req.user.role,
-        ipAddress: req.ip || '127.0.0.1',
-        action: `RBAC_DENIED:${req.method}:${req.originalUrl}`,
-        targetType: 'ENDPOINT',
-        targetId: req.originalUrl,
-        result: 'DENIED',
-        errorCode: 'FORBIDDEN_ROLE',
-        detail: { requiredRoles: allowedRoles, actualRole: req.user.role },
-      });
+      if (!allowedRoles.includes(req.user.role)) {
+        await writeAuditLog({
+          requestId: req.requestId,
+          actorUsername: req.user.username,
+          actorRole: req.user.role,
+          ipAddress: req.ip || '127.0.0.1',
+          action: `RBAC_DENIED:${req.method}:${req.originalUrl}`,
+          targetType: 'ENDPOINT',
+          targetId: req.originalUrl,
+          result: 'DENIED',
+          errorCode: 'FORBIDDEN_ROLE',
+          detail: { requiredRoles: allowedRoles, actualRole: req.user.role },
+        });
 
-      res.status(403).json({
-        error: 'FORBIDDEN_ROLE',
-        message: 'สิทธิ์ของคุณไม่เพียงพอสำหรับเข้าถึงเมนูหรือคำสั่งนี้',
-        requestId: req.requestId,
-      });
-      return;
+        res.status(403).json({
+          error: 'FORBIDDEN_ROLE',
+          message: 'สิทธิ์ของคุณไม่เพียงพอสำหรับเข้าถึงเมนูหรือคำสั่งนี้',
+          requestId: req.requestId,
+        });
+        return;
+      }
+      next();
+    } catch (err) {
+      next(err);
     }
-    next();
   };
 }
 
@@ -253,47 +257,51 @@ export async function enforceOwnPersonMapping(
   res: Response,
   next: NextFunction
 ): Promise<void> {
-  if (!req.user) {
-    res.status(401).json({ error: 'UNAUTHORIZED', message: 'กรุณาเข้าสู่ระบบ', requestId: req.requestId });
-    return;
+  try {
+    if (!req.user) {
+      res.status(401).json({ error: 'UNAUTHORIZED', message: 'กรุณาเข้าสู่ระบบ', requestId: req.requestId });
+      return;
+    }
+
+    const attemptedPersonId =
+      (req.query.personId as string | undefined) ||
+      (req.query.person_id as string | undefined) ||
+      (req.params.personId as string | undefined) ||
+      (req.body && (req.body.personId || req.body.person_id));
+
+    if (attemptedPersonId && attemptedPersonId !== req.user.approvedPersonId) {
+      await writeAuditLog({
+        requestId: req.requestId,
+        actorUsername: req.user.username,
+        actorRole: req.user.role,
+        ipAddress: req.ip || '127.0.0.1',
+        action: 'IDOR_ATTEMPT_BLOCKED',
+        targetType: 'PERSONNEL',
+        targetId: String(attemptedPersonId),
+        result: 'DENIED',
+        errorCode: 'FORBIDDEN_IDOR_ATTEMPT',
+        detail: { approvedPersonId: req.user.approvedPersonId, attemptedPersonId },
+      });
+
+      res.status(403).json({
+        error: 'FORBIDDEN_IDOR_ATTEMPT',
+        message: 'ไม่อนุญาตให้ระบุหรือเข้าถึงข้อมูลรหัสบุคลากรของผู้อื่น (Own-Only Enforcement)',
+        requestId: req.requestId,
+      });
+      return;
+    }
+
+    if (!req.user.approvedPersonId) {
+      res.status(403).json({
+        error: 'PERSON_MAPPING_NOT_APPROVED',
+        message: 'บัญชีของคุณยังไม่ได้รับการผูกกับรหัสบุคลากร (PERSON_ID) โดยผู้ดูแลระบบ',
+        requestId: req.requestId,
+      });
+      return;
+    }
+
+    next();
+  } catch (err) {
+    next(err);
   }
-
-  const attemptedPersonId =
-    (req.query.personId as string | undefined) ||
-    (req.query.person_id as string | undefined) ||
-    (req.params.personId as string | undefined) ||
-    (req.body && (req.body.personId || req.body.person_id));
-
-  if (attemptedPersonId && attemptedPersonId !== req.user.approvedPersonId) {
-    await writeAuditLog({
-      requestId: req.requestId,
-      actorUsername: req.user.username,
-      actorRole: req.user.role,
-      ipAddress: req.ip || '127.0.0.1',
-      action: 'IDOR_ATTEMPT_BLOCKED',
-      targetType: 'PERSONNEL',
-      targetId: String(attemptedPersonId),
-      result: 'DENIED',
-      errorCode: 'FORBIDDEN_IDOR_ATTEMPT',
-      detail: { approvedPersonId: req.user.approvedPersonId, attemptedPersonId },
-    });
-
-    res.status(403).json({
-      error: 'FORBIDDEN_IDOR_ATTEMPT',
-      message: 'ไม่อนุญาตให้ระบุหรือเข้าถึงข้อมูลรหัสบุคลากรของผู้อื่น (Own-Only Enforcement)',
-      requestId: req.requestId,
-    });
-    return;
-  }
-
-  if (!req.user.approvedPersonId) {
-    res.status(403).json({
-      error: 'PERSON_MAPPING_NOT_APPROVED',
-      message: 'บัญชีของคุณยังไม่ได้รับการผูกกับรหัสบุคลากร (PERSON_ID) โดยผู้ดูแลระบบ',
-      requestId: req.requestId,
-    });
-    return;
-  }
-
-  next();
 }

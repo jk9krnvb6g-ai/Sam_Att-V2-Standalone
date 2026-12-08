@@ -4,6 +4,7 @@ import { requireAuth, requireRoles } from '../../middleware/auth.ts';
 import { writeAuditLog } from '../audit/service.ts';
 import { getCurrentBangkokDateParts } from '../../utils/crypto.ts';
 import { loadHospitalHolidaysForRange } from '../holidays/service.ts';
+import { isPeriodClosed } from './lock.ts';
 
 export const periodsRouter = Router();
 
@@ -60,11 +61,8 @@ export interface PeriodReadinessReport {
 export async function computePeriodReadiness(periodYm: string): Promise<PeriodReadinessReport> {
   const { dateFrom, dateTo } = getMonthDateBounds(periodYm);
 
-  const periodRows = await dbQuery<{ status: string }>(
-    'SELECT status FROM attendance_periods WHERE period_ym = ? LIMIT 1',
-    [periodYm]
-  );
-  const currentStatus = periodRows[0]?.status ? String(periodRows[0].status).toUpperCase() : 'OPEN';
+  const periodLockInfo = await isPeriodClosed(periodYm);
+  const currentStatus = periodLockInfo.status || 'OPEN';
 
   const [
     attAggRows,

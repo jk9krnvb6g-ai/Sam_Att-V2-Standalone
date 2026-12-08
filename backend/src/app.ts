@@ -169,6 +169,12 @@ export function createExpressApp(options?: { serveStaticBuild?: boolean }): Expr
       });
     } catch (err: unknown) {
       console.error(`[HealthCheck Error][Ref:${req.requestId}]`, err);
+      if (res.headersSent) {
+        if (!res.writableEnded) {
+          res.end();
+        }
+        return;
+      }
       res.status(503).json({
         status: 'FAIL_CLOSED',
         readiness: 'NOT_READY',
@@ -247,7 +253,13 @@ export function createExpressApp(options?: { serveStaticBuild?: boolean }): Expr
    * Middleware ดักจับข้อผิดพลาดส่วนกลาง (Global Fail-Closed & Error Sanitization Handler)
    * บันทึกรายละเอียดจริงและ Stack Trace ลง Server Log เท่านั้น ห้ามส่งออกไปให้ Client (แก้ไข P1 ข้อ 14)
    */
-  app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
+  app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+    if (res.headersSent) {
+      console.error(`[Unhandled Error After Headers Sent][Ref:${req.requestId}]`, err);
+      next(err);
+      return;
+    }
+
     if (
       err instanceof DatabaseUnavailableError ||
       err instanceof HolidayDataUnavailableError ||
@@ -267,6 +279,24 @@ export function createExpressApp(options?: { serveStaticBuild?: boolean }): Expr
       res.status(409).json({
         error: err.code,
         message: err.message,
+        requestId: req.requestId,
+      });
+      return;
+    }
+
+    const bodyErr = err as { type?: string; status?: number; statusCode?: number };
+    if (bodyErr && bodyErr.type === 'entity.too.large') {
+      res.status(413).json({
+        error: 'PAYLOAD_TOO_LARGE',
+        message: 'ขนาดข้อมูลคำขอเกินขีดจำกัดที่ระบบอนุญาต (สูงสุด 5MB)',
+        requestId: req.requestId,
+      });
+      return;
+    }
+    if (err instanceof SyntaxError && (bodyErr.status === 400 || bodyErr.type === 'entity.parse.failed')) {
+      res.status(400).json({
+        error: 'INVALID_JSON_BODY',
+        message: 'รูปแบบข้อมูล JSON ในคำขอไม่ถูกต้อง',
         requestId: req.requestId,
       });
       return;

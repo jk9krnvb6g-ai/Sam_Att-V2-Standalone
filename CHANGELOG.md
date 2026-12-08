@@ -2,6 +2,31 @@
 
 ---
 
+## [v2.1.22 — HOTFIX #24.3.5 FINAL — HTTP 503 FAIL-CLOSED & CI STABILITY HARDENING (SAM-DEV V1.3 FINAL EDITION)] — 2026-12-07
+
+ฐาน Release ต่อเนื่องจาก HOTFIX #24.3.4 FINAL (แก้ไข CI Run #84 — Commit `e0d332f950f1b4265caf121178abbc611cd47d0b`) ตามมาตรฐาน **SAM-DEV V1.3 FINAL EDITION**:
+
+1. **P0-01 — Root Cause ของ `TypeError: fetch failed / Cause: Error: read ECONNRESET (errno: -4077)` บน `HF221-19..21`:**
+   - ในชุดทดสอบ `backend/tests/security-integrity-hf221.test.ts` เดิม ใช้ `http.Server` ที่มีค่าเริ่มต้น `keepAliveTimeout = 5000ms` ของ Node.js ร่วมกับ `fetch()` (`undici` Global HTTP Keep-Alive Pool)
+   - ระหว่างขั้นตอน `HF221-19..21` ทันทีหลังจบ `apiCall` (`downHol`) ชุดทดสอบสลับฐานข้อมูลไปยัง `brokenDbPath` และเรียก `runMigrations()` + `ensureBaselineSystemCatalog()` + `seedDemoSyntheticData()` ซึ่งรันคำสั่ง `node:sqlite` `DatabaseSync` แบบ Synchronous และเขียนไฟล์ WAL ลงดิสก์กว่า 100 คำสั่ง ภายใต้การรันพร้อมกัน 24 โปรเซสของ `npm test` บน Windows CI (`4 vCPU`, NTFS + Windows Defender) ทำให้ Event Loop ถูกบล็อกข้ามช่วง `5000ms` ของ `keepAliveTimeout`
+   - เมื่อ `apiCall` ถัดไปทำงาน `undici` พยายามใช้ซ้ำซ็อกเก็ต Keep-Alive ที่หมดอายุพอดีกับที่ `http.Server` กำลังตัดการเชื่อมต่อ จึงเกิด Race Condition บน Windows Winsock (`WSAECONNRESET = -4077`: `read ECONNRESET`) — ไม่ใช่การสุ่มซ้ำหรือกลืน Error
+2. **P0-02 — HTTP 503 Fail-Closed Response & Error Boundary Hardening (`adapter.ts`, `auth.ts`, `lock.ts`, `periods/routes.ts`, `app.ts`):**
+   - **`backend/src/database/adapter.ts`**: เพิ่ม `PRAGMA busy_timeout = 5000;`, เพิ่ม `isSqliteConnectionUnavailableError` เพื่อแมป `SQLITE_CANTOPEN/CORRUPT/BUSY/IOERR/NOTADB` เป็น `DatabaseUnavailableError` (HTTP 503) โดยยังคงแยก Error `no such table:` และ `SQLITE_CONSTRAINT_*` ให้ Caller (`loadHospitalHolidaysForRange`, `runLockQuery`, Constraint Handlers) จัดการรหัส 503/Conflict เฉพาะทางได้อย่างถูกต้อง และครอบ `try/catch -> DatabaseUnavailableError` ใน MySQL Schema Inspection (`getTableColumnsMetadata`, `listTableIndexNames`, `listExistingTableNames`)
+   - **`backend/src/middleware/auth.ts`**: ครอบ `requireRoles` และ `enforceOwnPersonMapping` ด้วย `try/catch -> next(err)` เพื่อป้องกัน Unhandled Rejection ใน Express 4
+   - **`backend/src/modules/periods/lock.ts` & `routes.ts`**: ป้องกันไม่ให้ `runLockQuery` กลืน `DatabaseUnavailableError` และเปลี่ยน `computePeriodReadiness` ให้ใช้ `isPeriodClosed(periodYm)` แทน `dbQuery` เปล่า เพื่อให้ `/readiness` และ `/close` Fail-Closed ด้วย `PeriodLockUnavailableError` (HTTP 503) เมื่อไม่มีตาราง `attendance_periods`
+   - **`backend/src/app.ts`**: เพิ่มการตรวจ `if (res.headersSent)` ใน `handleReadinessAndHealth` และ Global Error Middleware (ส่งต่อ `next(err)` เมื่อส่ง Header แล้วเพื่อป้องกัน `ERR_HTTP_HEADERS_SENT` Reset), รองรับ `413 PAYLOAD_TOO_LARGE` / `400 INVALID_JSON_BODY`, และส่ง Payload 503 แบบ Clean JSON (`error`, `message`, `requestId`) โดยไม่รั่วไหล Stack/SQL/Credential และไม่มี Demo Fallback
+3. **P0-03 — Production Keep-Alive Timeouts, Graceful Shutdown & Deterministic Test Server Harness (`server.ts`, `backend/tests/helpers/httpTestServer.ts`, `security-integrity-hf221.test.ts`):**
+   - **`backend/src/server.ts`**: ส่งออก `DEFAULT_HTTP_KEEP_ALIVE_TIMEOUT_MS = 65_000`, `DEFAULT_HTTP_HEADERS_TIMEOUT_MS = 70_000`, `DEFAULT_HTTP_REQUEST_TIMEOUT_MS = 120_000` และ `configureHttpServerTimeouts(srv)` (คง Keep-Alive เปิดใช้งานตามปกติใน Production โดยตั้ง `headersTimeout > keepAliveTimeout`) พร้อมปรับปรุง `gracefulShutdownServers` ให้ปิด Idle Connections ด้วย `25ms` Sweep และรอ Drain คำขอที่กำลังประมวลผลจนครบ `drainTimeoutMs` ก่อนใช้ `closeAllConnections`
+   - **`backend/tests/helpers/httpTestServer.ts`**: เพิ่ม Helper `startIsolatedTestServer(app)` (`127.0.0.1:0`, ติดตาม Active Requests, ปิด Server และซ็อกเก็ตแบบ Deterministic), `request()` (ใช้ `Connection: close` สำหรับ Default Fetch ข้าม Synchronous SQLite Gap, อ่าน Response Body ให้จบทุกครั้ง, และโยน Error ชัดเจนพร้อม Cause Diagnostics เมื่อเกิด Transport/Reset Error โดยห้าม Retry หรือ Mask `ECONNRESET`), และ `requestViaIsolatedHttpAgent()` สำหรับทดสอบ Persistent Keep-Alive
+   - **`backend/tests/security-integrity-hf221.test.ts`**: ย้ายมาใช้ `startIsolatedTestServer` + Cleanup Temp SQLite (`-wal`/`-shm`) ครบทุกไฟล์ และเพิ่ม **Group G (`HF2435-01..04`)** (รวมเป็น 15 Subtests ในไฟล์เดียว)
+4. **P0-04..P0-09 — Regression, CI Workflow & Compliance (`ci.yml`, `tests/ci/repository-ci-compliance.test.ts`, Compliance Docs):**
+   - เพิ่มการรันซ้ำ 5 รอบของ `backend/tests/security-integrity-hf221.test.ts` ใน `.github/workflows/ci.yml` (`windows-latest`, Node.js `v26.13.1`) และเพิ่ม Subtest 10 ใน `tests/ci/repository-ci-compliance.test.ts`
+   - รักษาความสามารถ HOTFIX #24.3.4 (SID-Based ACL, Application-Only Rollback, Co-Hosted Isolation), `ScannerSyncCli.exe` (`40b7d07642d907328b3c02e054599f7a13a6b58a85df9e2b8fb3ea48a0181db2`) และ 7-bit ASCII ในไฟล์ `.ps1` ทั้งหมดครบถ้วน
+   - **ผลการตรวจสอบใน Workspace จริง (Linux Node.js `v22.23.5`, npm `10.9.9`):** `security-integrity-hf221.test.ts` ผ่าน **20/20 รอบต่อเนื่อง** (`15/15` subtests ทุกรอบ), `npm test` ผ่าน **3/3 รอบต่อเนื่อง** (`249/249` tests, `0` failed, `0` skipped), `npm run test:ci` ผ่าน **11/11** (`Subtest 1..10`), ไฟล์ `.ps1` ผ่าน 7-bit ASCII ครบ, ไม่มีโฟลเดอร์ `State/` ค้างใน Repository, และ TypeScript/Vite Build + Lint ผ่านครบ
+   - **ขอบเขตที่ยังรอการยืนยันบน Runner จริง:** การรัน GitHub Actions `windows-latest` (`Node.js v26.13.1`, Windows PowerShell 5.1, `.NET 10 win-x86`, Windows Upgrade Harness 7/7 และ Release Bundle Artifact `sam-att-v2-win-x86-release-bundle`)
+
+---
+
 ## [v2.1.21 — HOTFIX #24.3.4 FINAL — SCANNER LOCK ACL & ROLLBACK COMPATIBILITY (SAM-DEV V1.3 FINAL EDITION)] — 2026-12-07
 
 ฐาน Release ต่อเนื่องจาก HOTFIX #24.3.3 FINAL (`v2.1.20`) ตามมาตรฐาน **SAM-DEV V1.3 FINAL EDITION**:

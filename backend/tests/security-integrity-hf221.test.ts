@@ -10,12 +10,13 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
-import type http from 'node:http';
+import http from 'node:http';
 import type https from 'node:https';
-import type { AddressInfo } from 'node:net';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import express from 'express';
 
 const TEST_RUN_ID = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 const TEST_DB_PATH = path.join(os.tmpdir(), `sam_att_hf221_sec_${TEST_RUN_ID}.sqlite`);
@@ -32,6 +33,7 @@ process.env.JWT_SECRET = 'hf221_security_integrity_jwt_secret_min_32_chars_2026'
 process.env.SCANNER_INGEST_SHARED_TOKEN = 'hf221_security_scanner_token_min_24_chars';
 
 import {
+  closeDatabaseConnections,
   resetSqliteInstanceForTests,
   runMigrations,
   ensureBaselineSystemCatalog,
@@ -45,6 +47,11 @@ import {
   runProductionDatabasePreflightReadOnly,
 } from '../src/database/adapter.ts';
 import { createExpressApp } from '../src/app.ts';
+import {
+  configureHttpServerTimeouts,
+  DEFAULT_HTTP_KEEP_ALIVE_TIMEOUT_MS,
+  gracefulShutdownServers,
+} from '../src/server.ts';
 import { reprocessAttendanceRange } from '../src/modules/attendance/processor.ts';
 import { evaluateCompletenessSnapshot } from '../src/modules/attendance/completeness.ts';
 import {
@@ -67,29 +74,33 @@ import {
   isPeriodClosed,
   listAllClosedPeriods,
 } from '../src/modules/periods/lock.ts';
+import {
+  startIsolatedTestServer,
+  type HttpCallOptions,
+  type HttpTestResponse,
+  type IsolatedHttpTestServer,
+} from './helpers/httpTestServer.ts';
 
-let serverUrl = '';
+let activeTestServer: IsolatedHttpTestServer | null = null;
+
+function cleanupTempSqliteFiles(basePath: string): void {
+  for (const candidate of [basePath, `${basePath}-wal`, `${basePath}-shm`]) {
+    try {
+      if (fs.existsSync(candidate)) fs.unlinkSync(candidate);
+    } catch {
+      // ignore transient cleanup failure
+    }
+  }
+}
 
 async function apiCall(
   endpoint: string,
-  options: { method?: string; token?: string; body?: unknown } = {}
-): Promise<{ status: number; data: any; headers: Headers }> {
-  const headers: Record<string, string> = {};
-  if (options.body !== undefined) headers['Content-Type'] = 'application/json';
-  if (options.token) headers.Authorization = `Bearer ${options.token}`;
-  const res = await fetch(`${serverUrl}${endpoint}`, {
-    method: options.method || 'GET',
-    headers,
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-  });
-  const text = await res.text();
-  let data: any = text;
-  try {
-    data = JSON.parse(text);
-  } catch {
-    // non-json
+  options: HttpCallOptions = {}
+): Promise<HttpTestResponse> {
+  if (!activeTestServer) {
+    throw new Error('Test HTTP server is not initialized');
   }
-  return { status: res.status, data, headers: res.headers };
+  return await activeTestServer.request(endpoint, options);
 }
 
 interface MockHttpsPlan {
@@ -194,11 +205,8 @@ test('HOTFIX #22.1 FINAL — Security & Data Integrity Hardening (HF221-01..HF22
   await seedDemoSyntheticData();
 
   const app = createExpressApp();
-  const srv = await new Promise<import('http').Server>((resolve) => {
-    const s = app.listen(0, '127.0.0.1', () => resolve(s));
-  });
-  const addr = srv.address() as AddressInfo;
-  serverUrl = `http://127.0.0.1:${addr.port}`;
+  const testServer = await startIsolatedTestServer(app);
+  activeTestServer = testServer;
 
   try {
     const adminLogin = await apiCall('/api/Sam_Att/auth/login', {
@@ -636,11 +644,7 @@ test('HOTFIX #22.1 FINAL — Security & Data Integrity Hardening (HF221-01..HF22
         assert.equal(nullCheckRows.some((h) => h.holiday_date === '2098-06-04'), true);
       } finally {
         resetSqliteInstanceForTests(TEST_DB_PATH);
-        try {
-          if (fs.existsSync(nullDbPath)) fs.unlinkSync(nullDbPath);
-        } catch {
-          // ignore
-        }
+        cleanupTempSqliteFiles(nullDbPath);
       }
     });
 
@@ -711,11 +715,7 @@ test('HOTFIX #22.1 FINAL — Security & Data Integrity Hardening (HF221-01..HF22
         await assert.rejects(() => listAllClosedPeriods(), PeriodLockUnavailableError);
       } finally {
         resetSqliteInstanceForTests(TEST_DB_PATH);
-        try {
-          if (fs.existsSync(brokenDbPath)) fs.unlinkSync(brokenDbPath);
-        } catch {
-          // ignore
-        }
+        cleanupTempSqliteFiles(brokenDbPath);
       }
     });
 
@@ -759,11 +759,7 @@ test('HOTFIX #22.1 FINAL — Security & Data Integrity Hardening (HF221-01..HF22
         assert.equal(syncRows[0].official_source_url, null);
       } finally {
         resetSqliteInstanceForTests(TEST_DB_PATH);
-        try {
-          if (fs.existsSync(baselineDbPath)) fs.unlinkSync(baselineDbPath);
-        } catch {
-          // ignore
-        }
+        cleanupTempSqliteFiles(baselineDbPath);
       }
 
       // HF221-24: Schema 006 compatibility (hospital_holidays without approval_status column)
@@ -802,11 +798,7 @@ test('HOTFIX #22.1 FINAL — Security & Data Integrity Hardening (HF221-01..HF22
         assert.equal(s006Rows[0].holiday_name, 'วันสงกรานต์ S006');
       } finally {
         resetSqliteInstanceForTests(TEST_DB_PATH);
-        try {
-          if (fs.existsSync(SCHEMA006_DB_PATH)) fs.unlinkSync(SCHEMA006_DB_PATH);
-        } catch {
-          // ignore
-        }
+        cleanupTempSqliteFiles(SCHEMA006_DB_PATH);
       }
     });
 
@@ -1331,22 +1323,204 @@ test('HOTFIX #22.1 FINAL — Security & Data Integrity Hardening (HF221-01..HF22
         ImmutableTableViolationError
       );
     });
+
+    // =========================================================================
+    // GROUP G: HOTFIX #24.3.5 FINAL — HTTP 503 Fail-Closed & Lifecycle Hardening
+    // =========================================================================
+    await t.test('HF2435-01: Sanitized complete JSON HTTP 503 under DB outage & missing tables (no credential/SQL/stack leakage)', async () => {
+      const assertSanitized503 = (resp: HttpTestResponse, expectedError: string) => {
+        assert.equal(resp.status, 503, `Expected HTTP 503, got ${resp.status}: ${resp.rawText}`);
+        assert.equal(typeof resp.data, 'object');
+        assert.notEqual(resp.data, null);
+        assert.equal(resp.data.error, expectedError);
+        assert.equal(typeof resp.data.message, 'string');
+        assert.ok(resp.data.message.length > 0);
+        assert.equal(typeof resp.data.requestId, 'string');
+        const lowerRaw = resp.rawText.toLowerCase();
+        assert.equal(lowerRaw.includes('samchuk_attendance_v2'), false, 'Must not leak schema name');
+        assert.equal(lowerRaw.includes('select '), false, 'Must not leak SQL text');
+        assert.equal(lowerRaw.includes('at '), false, 'Must not leak JS stack trace');
+        assert.equal(lowerRaw.includes('password'), false, 'Must not leak credential text');
+        assert.equal(lowerRaw.includes('sam-p001'), false, 'Must not serve demo fallback records');
+      };
+
+      setSimulatedDatabaseDown(true);
+      try {
+        const health503 = await apiCall('/api/Sam_Att/health');
+        assertSanitized503(health503, 'DB_UNAVAILABLE');
+        assert.equal(health503.data.status, 'FAIL_CLOSED');
+
+        const holDown503 = await apiCall('/api/Sam_Att/holidays?year=2098', { token: staffToken });
+        assertSanitized503(holDown503, 'DB_UNAVAILABLE');
+
+        const meDown503 = await apiCall('/api/Sam_Att/me/attendance?dateFrom=2098-04-01&dateTo=2098-04-05', {
+          token: staffToken,
+        });
+        assertSanitized503(meDown503, 'DB_UNAVAILABLE');
+      } finally {
+        setSimulatedDatabaseDown(false);
+      }
+
+      const missingTablesDbPath = path.join(os.tmpdir(), `sam_att_hf2435_missing_${TEST_RUN_ID}.sqlite`);
+      resetSqliteInstanceForTests(missingTablesDbPath);
+      try {
+        await runMigrations();
+        await ensureBaselineSystemCatalog();
+        await seedDemoSyntheticData();
+        await dbExecute('DROP TABLE attendance_periods');
+
+        const readiness503 = await apiCall('/api/Sam_Att/attendance-periods/2098-04/readiness', {
+          token: adminToken,
+        });
+        assertSanitized503(readiness503, 'PERIOD_LOCK_UNAVAILABLE');
+        assert.equal(readiness503.data.failClosed, true);
+
+        const closePeriodMissing503 = await apiCall('/api/Sam_Att/attendance-periods/2098-04/close', {
+          method: 'POST',
+          token: adminToken,
+        });
+        assertSanitized503(closePeriodMissing503, 'PERIOD_LOCK_UNAVAILABLE');
+        assert.equal(closePeriodMissing503.data.failClosed, true);
+      } finally {
+        resetSqliteInstanceForTests(TEST_DB_PATH);
+        cleanupTempSqliteFiles(missingTablesDbPath);
+      }
+    });
+
+    await t.test('HF2435-02: headersSent guard prevents ERR_HTTP_HEADERS_SENT socket reset when error follows started response', async () => {
+      const probeApp = express();
+      let leakedNextErr: unknown = null;
+      probeApp.get('/partial-fail', (_req, res, next) => {
+        res.status(200);
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.write('{"partial":true}');
+        next(new HolidayDataUnavailableError('Simulated error after headers flushed'));
+      });
+      probeApp.use((err: unknown, req: express.Request, res: express.Response, next: express.NextFunction) => {
+        if (res.headersSent) {
+          next(err);
+          return;
+        }
+        res.status(503).json({
+          error: 'HOLIDAY_DATA_UNAVAILABLE',
+          requestId: req.requestId || 'probe',
+        });
+      });
+      probeApp.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+        leakedNextErr = err;
+        if (!res.writableEnded) {
+          res.end();
+        }
+      });
+
+      const probeSrv = await startIsolatedTestServer(probeApp);
+      try {
+        const res = await probeSrv.request('/partial-fail');
+        assert.equal(res.status, 200);
+        assert.equal(res.rawText, '{"partial":true}');
+        assert.ok(leakedNextErr instanceof HolidayDataUnavailableError);
+      } finally {
+        await probeSrv.close();
+      }
+    });
+
+    await t.test('HF2435-03: Production Keep-Alive timeouts stay enabled & persistent Keep-Alive + graceful drain avoid ECONNRESET', async () => {
+      const dummyServer = configureHttpServerTimeouts(http.createServer((_req, res) => res.end('ok')));
+      assert.equal(dummyServer.keepAliveTimeout, DEFAULT_HTTP_KEEP_ALIVE_TIMEOUT_MS);
+      assert.ok(dummyServer.keepAliveTimeout >= 60_000, 'Production keepAliveTimeout must remain enabled (>= 60s)');
+      assert.ok(dummyServer.headersTimeout > dummyServer.keepAliveTimeout, 'headersTimeout must exceed keepAliveTimeout');
+
+      const keepAliveAgent = new http.Agent({ keepAlive: true, maxSockets: 2 });
+      try {
+        setSimulatedDatabaseDown(true);
+        const r1 = await apiCall('/api/Sam_Att/health', { keepAliveAgent });
+        const r2 = await apiCall('/api/Sam_Att/holidays?year=2098', {
+          token: staffToken,
+          keepAliveAgent,
+        });
+        const r3 = await apiCall('/api/Sam_Att/me/attendance?dateFrom=2098-04-01&dateTo=2098-04-05', {
+          token: staffToken,
+          keepAliveAgent,
+        });
+        assert.equal(r1.status, 503);
+        assert.equal(r1.data.error, 'DB_UNAVAILABLE');
+        assert.equal(r2.status, 503);
+        assert.equal(r2.data.error, 'DB_UNAVAILABLE');
+        assert.equal(r3.status, 503);
+        assert.equal(r3.data.error, 'DB_UNAVAILABLE');
+      } finally {
+        setSimulatedDatabaseDown(false);
+        keepAliveAgent.destroy();
+      }
+
+      // Verify gracefulShutdownServers drains active in-flight response before closing socket
+      const drainApp = express();
+      let releaseHandler!: () => void;
+      const handlerGate = new Promise<void>((resolve) => {
+        releaseHandler = resolve;
+      });
+      drainApp.get('/slow-503', async (_req, res) => {
+        await handlerGate;
+        res.status(503).json({ error: 'DB_UNAVAILABLE', failClosed: true });
+      });
+      const drainSrv = await startIsolatedTestServer(drainApp);
+      const drainAgent = new http.Agent({ keepAlive: true });
+      try {
+        const pendingResPromise = drainSrv.request('/slow-503', { keepAliveAgent: drainAgent });
+        await new Promise((r) => setTimeout(r, 25));
+        const shutdownPromise = gracefulShutdownServers('SIGTERM', { previewServer: drainSrv.server }, { drainTimeoutMs: 2_000 });
+        releaseHandler();
+        const completed = await pendingResPromise;
+        await shutdownPromise;
+        assert.equal(completed.status, 503);
+        assert.equal(completed.data.error, 'DB_UNAVAILABLE');
+        assert.equal(completed.data.failClosed, true);
+      } finally {
+        drainAgent.destroy();
+        await drainSrv.close();
+      }
+    });
+
+    await t.test('HF2435-04: Transport helper NEVER masks or retries ECONNRESET (fails loudly)', async () => {
+      const resetTcpServer = net.createServer((socket) => {
+        socket.once('data', () => {
+          socket.resetAndDestroy?.();
+          if (!socket.destroyed) {
+            socket.destroy(new Error('Forced reset'));
+          }
+        });
+      });
+      await new Promise<void>((resolve) => resetTcpServer.listen(0, '127.0.0.1', resolve));
+      const port = (resetTcpServer.address() as net.AddressInfo).port;
+      try {
+        await assert.rejects(
+          () => activeTestServer!.request(`http://127.0.0.1:${port}/must-fail`),
+          (err: Error) => {
+            const causeMsg = err.cause instanceof Error ? err.cause.message : '';
+            const causeCode =
+              err.cause && typeof err.cause === 'object' && 'code' in err.cause
+                ? String((err.cause as { code?: unknown }).code)
+                : '';
+            const combined = `${err.message} ${causeCode} ${causeMsg}`;
+            return /transport failed/i.test(err.message) && /ECONNRESET|socket hang up|terminated|fetch failed/i.test(combined);
+          }
+        );
+      } finally {
+        await new Promise<void>((resolve) => resetTcpServer.close(() => resolve()));
+      }
+    });
   } finally {
     setHolidayHttpFetcherForTests(null);
     setHolidayHttpsRequesterForTests(null);
     setHolidayDnsLookupForTests(null);
     setHolidaySyncTimeoutMsForTests(null);
     setSimulatedDatabaseDown(false);
-    await new Promise<void>((resolve) => srv.close(() => resolve()));
+    activeTestServer = null;
+    await testServer.close();
+    await closeDatabaseConnections();
     resetSqliteInstanceForTests();
-    for (const base of [TEST_DB_PATH, SCHEMA006_DB_PATH]) {
-      for (const p of [base, `${base}-wal`, `${base}-shm`]) {
-        try {
-          if (fs.existsSync(p)) fs.unlinkSync(p);
-        } catch {
-          // ignore
-        }
-      }
-    }
+    cleanupTempSqliteFiles(TEST_DB_PATH);
+    cleanupTempSqliteFiles(SCHEMA006_DB_PATH);
   }
 });
+

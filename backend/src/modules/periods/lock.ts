@@ -76,7 +76,12 @@ async function runLockQuery<T>(
       const hasMig002 = tables.has('schema_migrations')
         ? await dbQuery<{ version: string }>(
             "SELECT version FROM schema_migrations WHERE version = '002' LIMIT 1"
-          ).catch(() => [])
+          ).catch((migErr) => {
+            if (migErr instanceof DatabaseUnavailableError) throw migErr;
+            throw new PeriodLockUnavailableError(
+              `Failed checking schema_migrations for attendance_periods: ${(migErr as Error).message}`
+            );
+          })
         : [];
       if (hasMig002.length === 0) {
         return [];
