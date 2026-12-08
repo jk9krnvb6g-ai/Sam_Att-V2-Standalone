@@ -2547,4 +2547,165 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
       'HISTORICAL_CHECKOUT_STATIC_VERIFICATION'
     );
   });
+
+  // ==========================================================================
+  // Group L: HOTFIX #24.3.3 FINAL — PowerShell Dependency Resolution & CleanToolkit Rollback Safety
+  // ==========================================================================
+  await t.test('Group L: HOTFIX #24.3.3 FINAL — Full PS1 Dependency Closure, Isolation Guard, Pre-Stop Mandatory Checks & Worker Packaging', async () => {
+    const repoRoot = process.cwd();
+    const psDirs = [
+      repoRoot,
+      path.join(repoRoot, 'scripts'),
+      path.join(repoRoot, 'PowerShell'),
+      path.join(repoRoot, 'deployment'),
+    ];
+    const psFiles: string[] = [];
+    for (const dir of psDirs) {
+      if (!fs.existsSync(dir)) continue;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.isFile() && entry.name.toLowerCase().endsWith('.ps1')) {
+          psFiles.push(path.join(dir, entry.name));
+        }
+      }
+    }
+    assert.ok(psFiles.length >= 30, 'HF2433-01: Must inspect all root, scripts, PowerShell, and deployment PS1 files');
+
+    const extractDefinedFunctions = (content: string): Set<string> => {
+      const defs = new Set<string>();
+      const re = /^\s*function\s+([A-Za-z]+-[A-Za-z0-9]+)/gm;
+      let match: RegExpExecArray | null;
+      while ((match = re.exec(content)) !== null) {
+        defs.add(match[1]);
+      }
+      return defs;
+    };
+
+    const bootstrapDefs = extractDefinedFunctions(
+      fs.readFileSync(path.join(repoRoot, 'scripts', 'BootstrapRuntime.ps1'), 'utf8')
+    );
+    const releaseIdentityDefs = extractDefinedFunctions(
+      fs.readFileSync(path.join(repoRoot, 'scripts', 'ReleaseIdentity.ps1'), 'utf8')
+    );
+    const lifecycleLockDefs = extractDefinedFunctions(
+      fs.readFileSync(path.join(repoRoot, 'scripts', 'LifecycleLock.ps1'), 'utf8')
+    );
+
+    // HF2433-01: Every *-SamAtt* and *-AtomicLifecycleLock symbol referenced in any PS1 resolves in the script or its dot-sourced modules
+    const unresolved: Array<{ file: string; fn: string }> = [];
+    for (const psFile of psFiles) {
+      const content = fs.readFileSync(psFile, 'utf8');
+      const visible = extractDefinedFunctions(content);
+      if (content.includes('BootstrapRuntime.ps1')) {
+        for (const fn of bootstrapDefs) visible.add(fn);
+      }
+      if (content.includes('ReleaseIdentity.ps1')) {
+        for (const fn of releaseIdentityDefs) visible.add(fn);
+      }
+      if (content.includes('LifecycleLock.ps1')) {
+        for (const fn of lifecycleLockDefs) visible.add(fn);
+      }
+      const callRe = /\b([A-Za-z]+-(?:SamAtt[A-Za-z0-9]+|AtomicLifecycleLock))\b/g;
+      let match: RegExpExecArray | null;
+      while ((match = callRe.exec(content)) !== null) {
+        if (!visible.has(match[1])) {
+          unresolved.push({ file: path.relative(repoRoot, psFile), fn: match[1] });
+        }
+      }
+    }
+    assert.deepEqual(
+      unresolved,
+      [],
+      `HF2433-01: Unresolved PowerShell SamAtt/LifecycleLock symbols detected: ${JSON.stringify(unresolved)}`
+    );
+
+    // HF2433-02: Assert-SamAttCoHostedIsolation and Assert-SamAttMandatoryFunctionsLoaded exist in BootstrapRuntime.ps1 with real fail-closed policy (no no-op)
+    const bootstrapPs1Text = fs.readFileSync(
+      path.join(repoRoot, 'scripts', 'BootstrapRuntime.ps1'),
+      'utf8'
+    );
+    assert.ok(
+      bootstrapDefs.has('Assert-SamAttCoHostedIsolation') &&
+        bootstrapDefs.has('Assert-SamAttMandatoryFunctionsLoaded'),
+      'HF2433-02: BootstrapRuntime.ps1 must define Assert-SamAttCoHostedIsolation and Assert-SamAttMandatoryFunctionsLoaded'
+    );
+    assert.ok(
+      bootstrapPs1Text.includes('MANDATORY_DEPENDENCY_MISSING') &&
+        bootstrapPs1Text.includes('CO_HOSTED_ISOLATION_VIOLATION') &&
+        bootstrapPs1Text.includes('Co-hosted isolation guard requires at least one non-empty target') &&
+        bootstrapPs1Text.includes('Procurement(Standalone)?') &&
+        bootstrapPs1Text.includes('CentralApiGateway') &&
+        bootstrapPs1Text.includes('$HttpsPort -eq 4102'),
+      'HF2433-02: Assert-SamAttCoHostedIsolation must implement strict non-empty, co-hosted path, service name, and port 4102 checks (never no-op)'
+    );
+
+    // HF2433-03: Test-SamAttPowerShellParameterContracts validates Assert-SamAttCoHostedIsolation and Assert-SamAttMandatoryFunctionsLoaded contracts
+    assert.ok(
+      bootstrapPs1Text.includes('"Assert-SamAttCoHostedIsolation"') &&
+        bootstrapPs1Text.includes('"Assert-SamAttMandatoryFunctionsLoaded"'),
+      'HF2433-03: Test-SamAttPowerShellParameterContracts must validate Assert-SamAttCoHostedIsolation and Assert-SamAttMandatoryFunctionsLoaded parameter contracts'
+    );
+
+    // HF2433-04: Lifecycle entry scripts enforce CleanToolkit $toolkitHasScriptsDir isolation, pre-stop Assert-SamAttMandatoryFunctionsLoaded, and Assert-SamAttCoHostedIsolation
+    for (const relScript of [
+      'Rollback_Sam_Att.ps1',
+      'Deploy_Sam_Att.ps1',
+      'Install_Sam_Att.ps1',
+      'Backup_Sam_Att.ps1',
+    ]) {
+      const scriptText = fs.readFileSync(path.join(repoRoot, relScript), 'utf8');
+      assert.ok(
+        scriptText.includes('$toolkitHasScriptsDir = Test-Path -LiteralPath (Join-Path $PSScriptRoot "scripts") -PathType Container') &&
+          scriptText.includes('Assert-SamAttMandatoryFunctionsLoaded'),
+        `HF2433-04: ${relScript} must prevent parent/App script fallback when CleanToolkit scripts\\ exists and run Assert-SamAttMandatoryFunctionsLoaded pre-stop`
+      );
+      if (relScript !== 'Backup_Sam_Att.ps1') {
+        assert.ok(
+          scriptText.includes('Assert-SamAttCoHostedIsolation'),
+          `HF2433-04: ${relScript} must validate target root/service/port via Assert-SamAttCoHostedIsolation before stop/replace`
+        );
+      }
+    }
+
+    // HF2433-05: Rollback_Sam_Att.ps1 verifies mandatory functions BEFORE Stop-Service and BEFORE Robocopy file replacement
+    const rbText = fs.readFileSync(path.join(repoRoot, 'Rollback_Sam_Att.ps1'), 'utf8');
+    const rbMandIdx = rbText.indexOf('Assert-SamAttMandatoryFunctionsLoaded -Context "Rollback_Sam_Att.ps1"');
+    const rbIsoIdx = rbText.indexOf('Assert-SamAttCoHostedIsolation -CandidatePath $SamAttRoot');
+    const rbStopIdx = rbText.indexOf('Stop-Service -Name $ServiceName');
+    const rbRobocopyIdx = rbText.indexOf('Invoke-SamAttRobocopyMirror -SourceDir $appSnapDir');
+    assert.ok(
+      rbMandIdx > 0 && rbIsoIdx > rbMandIdx && rbStopIdx > rbIsoIdx && rbRobocopyIdx > rbStopIdx,
+      'HF2433-05: Rollback_Sam_Att.ps1 must enforce mandatory dependency & isolation checks strictly BEFORE Stop-Service and BEFORE file replacement'
+    );
+
+    // HF2433-06: UpdateWorker.ps1, Stage_Build_Sam_Att.ps1, and Update_Sam_Att.ps1 verify mandatory functions right after dot-sourcing
+    const workerText = fs.readFileSync(path.join(repoRoot, 'scripts', 'UpdateWorker.ps1'), 'utf8');
+    const stageText = fs.readFileSync(path.join(repoRoot, 'scripts', 'Stage_Build_Sam_Att.ps1'), 'utf8');
+    const updateText = fs.readFileSync(path.join(repoRoot, 'Update_Sam_Att.ps1'), 'utf8');
+    assert.ok(
+      workerText.includes('Assert-SamAttMandatoryFunctionsLoaded -Context "UpdateWorker.ps1"') &&
+        workerText.includes('Assert-SamAttCoHostedIsolation -CandidatePath $SamAttRoot -ServiceName $ServiceName'),
+      'HF2433-06: scripts/UpdateWorker.ps1 must enforce mandatory function and co-hosted isolation checks'
+    );
+    assert.ok(
+      stageText.includes('Assert-SamAttMandatoryFunctionsLoaded -Context "Stage_Build_Sam_Att.ps1"'),
+      'HF2433-06: scripts/Stage_Build_Sam_Att.ps1 must enforce Assert-SamAttMandatoryFunctionsLoaded right after dot-sourcing BootstrapRuntime.ps1'
+    );
+    assert.ok(
+      updateText.includes('Resolve-SamAttInstalledReleaseIdentity') &&
+        updateText.includes('MANDATORY_DEPENDENCY_MISSING'),
+      'HF2433-06: Update_Sam_Att.ps1 must fail closed with MANDATORY_DEPENDENCY_MISSING if ReleaseIdentity.ps1 functions are missing'
+    );
+
+    // HF2433-07: Register_UpdateWorker.ps1 packages ReleaseIdentity.ps1 alongside BootstrapRuntime.ps1 and LifecycleLock.ps1
+    const regWorkerText = fs.readFileSync(
+      path.join(repoRoot, 'scripts', 'Register_UpdateWorker.ps1'),
+      'utf8'
+    );
+    assert.ok(
+      regWorkerText.includes('scripts\\ReleaseIdentity.ps1') &&
+        regWorkerText.includes('scripts\\BootstrapRuntime.ps1') &&
+        regWorkerText.includes('scripts\\LifecycleLock.ps1'),
+      'HF2433-07: Register_UpdateWorker.ps1 must copy ReleaseIdentity.ps1, BootstrapRuntime.ps1, and LifecycleLock.ps1 into worker\\scripts\\'
+    );
+  });
 });

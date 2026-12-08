@@ -441,6 +441,24 @@ if (-not (Test-Path -LiteralPath $lifecycleLockModule)) {
 }
 . $lifecycleLockModule
 
+if ($null -eq (Get-Command -Name "Assert-SamAttMandatoryFunctionsLoaded" -CommandType Function -ErrorAction SilentlyContinue)) {
+    throw "MANDATORY_DEPENDENCY_MISSING: scripts\BootstrapRuntime.ps1 failed to define Assert-SamAttMandatoryFunctionsLoaded."
+}
+[void](Assert-SamAttMandatoryFunctionsLoaded -Context "UpdateWorker.ps1" -FunctionNames @(
+    "Assert-SamAttCoHostedIsolation",
+    "Initialize-SamAttScannerStateDirectory",
+    "Assert-SamAttScannerOperationsQuiescent",
+    "Resolve-SamAttNodeRuntime",
+    "Write-SamAttNodeRuntimeSummary",
+    "Resolve-SamAttTrustedVerifierRuntime",
+    "Invoke-SamAttCliStage",
+    "ConvertTo-SamAttNodeFileUri",
+    "Invoke-SamAttNativeCommand",
+    "Acquire-AtomicLifecycleLock",
+    "Release-AtomicLifecycleLock"
+))
+[void](Assert-SamAttCoHostedIsolation -CandidatePath $SamAttRoot -ServiceName $ServiceName -HttpsPort $HttpsPort)
+
 $nodeRuntime = Resolve-SamAttNodeRuntime -ExplicitPath $NodeExecutablePath
 $resolvedNodeExe = $nodeRuntime.NodeExe
 $nodeDir = $nodeRuntime.NodeDir

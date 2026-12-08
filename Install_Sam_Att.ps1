@@ -449,20 +449,36 @@ if ($isDryRunMode) {
     exit 0
 }
 
+$toolkitHasScriptsDir = Test-Path -LiteralPath (Join-Path $PSScriptRoot "scripts") -PathType Container
 $bootstrapHelper = Join-Path $PSScriptRoot "scripts\BootstrapRuntime.ps1"
-if (-not (Test-Path -LiteralPath $bootstrapHelper)) {
+if (-not (Test-Path -LiteralPath $bootstrapHelper -PathType Leaf)) {
     throw "BOOTSTRAP_HELPER_MISSING: Could not find scripts\BootstrapRuntime.ps1"
 }
 . $bootstrapHelper
 
 $lifecycleLockModule = Join-Path $PSScriptRoot "scripts\LifecycleLock.ps1"
-if (-not (Test-Path $lifecycleLockModule)) {
+if ((-not (Test-Path -LiteralPath $lifecycleLockModule -PathType Leaf)) -and (-not $toolkitHasScriptsDir)) {
     $lifecycleLockModule = Join-Path $AppDir "scripts\LifecycleLock.ps1"
 }
-if (-not (Test-Path $lifecycleLockModule)) {
+if (-not (Test-Path -LiteralPath $lifecycleLockModule -PathType Leaf)) {
     throw "LIFECYCLE_LOCK_ENGINE_MISSING: Could not find scripts\LifecycleLock.ps1"
 }
 . $lifecycleLockModule
+
+if ($null -eq (Get-Command -Name "Assert-SamAttMandatoryFunctionsLoaded" -CommandType Function -ErrorAction SilentlyContinue)) {
+    throw "MANDATORY_DEPENDENCY_MISSING: scripts\BootstrapRuntime.ps1 failed to define Assert-SamAttMandatoryFunctionsLoaded."
+}
+[void](Assert-SamAttMandatoryFunctionsLoaded -Context "Install_Sam_Att.ps1" -FunctionNames @(
+    "Assert-SamAttCoHostedIsolation",
+    "Initialize-SamAttScannerStateDirectory",
+    "Invoke-SamAttRobocopyMirror",
+    "Assert-SamAttRequiredFilesComplete",
+    "Assert-SamAttNoForbiddenRepoArtifacts",
+    "ConvertTo-SamAttNodeFileUri",
+    "Acquire-AtomicLifecycleLock",
+    "Release-AtomicLifecycleLock"
+))
+[void](Assert-SamAttCoHostedIsolation -CandidatePath $SamAttRoot -ServiceName $ServiceName -HttpsPort $HttpsPort)
 
 $lockHandle = Acquire-AtomicLifecycleLock -Path $LockFilePath -Operation "INSTALL_$Mode"
 

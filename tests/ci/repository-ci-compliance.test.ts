@@ -270,6 +270,29 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
       '.github/workflows/ci.yml must verify HOTFIX #24.3.2 P0-02, P1-03, and P1-04 acceptance gates'
     );
   });
+
+  await t.test('8. HOTFIX #24.3.3 FINAL: PowerShell Dependency Resolution, Fresh PS 5.1 CleanToolkit Rollback & Missing Dependency Fail-Closed CI Gates', () => {
+    const upgradeCiSrc = fs.readFileSync(
+      path.resolve(repoRoot, 'scripts', 'Test_Windows_Upgrade_CI.ps1'),
+      'utf8'
+    );
+    assert.ok(
+      upgradeCiSrc.includes('FRESH_PS51_CLEAN_TOOLKIT_ROLLBACK_FAILED') &&
+        upgradeCiSrc.includes('FRESH_PS51_ISOLATION_OK') &&
+        upgradeCiSrc.includes('Assert-SamAttCoHostedIsolation') &&
+        upgradeCiSrc.includes('MANDATORY_DEPENDENCY_MISSING') &&
+        upgradeCiSrc.includes('BOOTSTRAP_HELPER_MISSING') &&
+        upgradeCiSrc.includes('LIFECYCLE_LOCK_ENGINE_MISSING'),
+      'scripts/Test_Windows_Upgrade_CI.ps1 must enforce Fresh PS 5.1 CleanToolkit Rollback, Co-Hosted Isolation negative tests, and Missing Dependency Fail-Closed tests'
+    );
+
+    assert.ok(
+      ciYaml.includes('EXTRACTED_BUNDLE_FRESH_PS51_ROLLBACK_FAILED') &&
+        ciYaml.includes('scripts\\Register_UpdateWorker.ps1') &&
+        ciYaml.includes('scripts\\ReleaseIdentity.ps1'),
+      '.github/workflows/ci.yml must run Rollback_Sam_Att.ps1 from $cleanExtractDir inside a fresh PowerShell 5.1 process and verify Register_UpdateWorker.ps1 packages ReleaseIdentity.ps1'
+    );
+  });
 });
 
 

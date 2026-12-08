@@ -339,7 +339,108 @@ try {
         }
         Assert-Condition $emptyPolRejected "Zero-arg Update/Deploy must fail closed when approvedReleases is empty"
 
-        Write-Host "[PASS] Test 7/7: Full Windows Upgrade Pipeline, Backup/Rollback Nested Parity & Fail-Closed Gates Verified!" -ForegroundColor Green
+        # 7f. Fresh PowerShell 5.1 process CleanToolkit Rollback & standalone Assert-SamAttCoHostedIsolation verification (HOTFIX #24.3.3 FINAL)
+        $ps51Exe = Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe"
+        if (-not (Test-Path -LiteralPath $ps51Exe -PathType Leaf)) {
+            $ps51Exe = "powershell.exe"
+        }
+        $cleanRbPs1 = Join-Path $cleanToolkitDir "Rollback_Sam_Att.ps1"
+        $prodEnvTs = Join-Path $prodApp "backend\src\config\env.ts"
+        Remove-Item -LiteralPath $prodEnvTs -Force
+        $freshRbRes = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
+            "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+            "-File", $cleanRbPs1,
+            "-SamAttRoot", $prodRoot,
+            "-BackupRootDir", $prodBackup,
+            "-DeploymentsDir", $prodDeploy,
+            "-SnapshotDir", $upgradedSnapDir,
+            "-SkipServiceRestart"
+        ) -WorkingDirectory $ciTemp -FailureCode "FRESH_PS51_CLEAN_TOOLKIT_ROLLBACK_FAILED"
+        Assert-Condition ($freshRbRes.ExitCode -eq 0) "Fresh PowerShell 5.1 process CleanToolkit Rollback_Sam_Att.ps1 must exit 0"
+        Assert-Condition (Test-Path -LiteralPath $prodEnvTs -PathType Leaf) "Fresh PS 5.1 CleanToolkit Rollback must restore nested backend\src\config\env.ts"
+        Assert-Condition (Test-Path -LiteralPath (Join-Path $prodRoot "State\scanner_locks") -PathType Container) "Fresh PS 5.1 CleanToolkit Rollback must initialize State\scanner_locks"
+
+        $cleanBootstrapPs1 = Join-Path $cleanToolkitDir "scripts\BootstrapRuntime.ps1"
+        $probeScriptPath = Join-Path $ciTemp "probe_hf2433_isolation.ps1"
+        $probeScriptBody = @(
+            '$ErrorActionPreference = "Stop"'
+            ('param([string]$BootstrapPath, [string]$AllowedRoot, [string]$ForbiddenRoot)')
+            '. $BootstrapPath'
+            '$okInit = Initialize-SamAttScannerStateDirectory -SamAttRoot $AllowedRoot -ServiceName "SamAttV2Standalone"'
+            'if (-not $okInit.Ok) { throw "EXPECTED_INIT_OK" }'
+            '$cases = @('
+            '  { Assert-SamAttCoHostedIsolation -CandidatePath $ForbiddenRoot },'
+            '  { Assert-SamAttCoHostedIsolation -ServiceName "ProcurementStandalone" },'
+            '  { Assert-SamAttCoHostedIsolation -HttpsPort 4102 },'
+            '  { Assert-SamAttCoHostedIsolation },'
+            '  { Initialize-SamAttScannerStateDirectory -SamAttRoot $ForbiddenRoot -ServiceName "SamAttV2Standalone" }'
+            ')'
+            '$idx = 0'
+            'foreach ($c in $cases) {'
+            '  $idx++'
+            '  $threw = $false'
+            '  try { & $c } catch {'
+            '    if ($_.Exception.Message -match "CO_HOSTED_ISOLATION_VIOLATION") { $threw = $true }'
+            '  }'
+            '  if (-not $threw) { throw "ISOLATION_CASE_FAILED_$idx" }'
+            '}'
+            'Write-Output "FRESH_PS51_ISOLATION_OK"'
+        ) -join "`r`n"
+        [System.IO.File]::WriteAllText($probeScriptPath, ($probeScriptBody + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+        $isoProbeRes = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
+            "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+            "-File", $probeScriptPath,
+            "-BootstrapPath", $cleanBootstrapPs1,
+            "-AllowedRoot", $prodRoot,
+            "-ForbiddenRoot", (Join-Path $ciTemp "Procurement\App")
+        ) -WorkingDirectory $ciTemp -FailureCode "FRESH_PS51_ISOLATION_PROBE_FAILED"
+        Assert-Condition ($isoProbeRes.StdOut -match "FRESH_PS51_ISOLATION_OK") "Fresh PS 5.1 standalone BootstrapRuntime probe must enforce Assert-SamAttCoHostedIsolation policy"
+
+        # 7g. Missing Dependency Fail-Closed Tests before service stop or Active App mutation
+        $activePkgPreHash = (Get-FileHash -LiteralPath (Join-Path $prodApp "package.json") -Algorithm SHA256).Hash
+        $activeSrvPreHash = (Get-FileHash -LiteralPath (Join-Path $prodApp "server.ts") -Algorithm SHA256).Hash
+
+        # 7g-1: Missing scripts\BootstrapRuntime.ps1 -> BOOTSTRAP_HELPER_MISSING
+        $tkMissingBoot = Join-Path $ciTemp "CleanToolkit_MissingBootstrap"
+        Invoke-SamAttRobocopyMirror -SourceDir $cleanToolkitDir -DestDir $tkMissingBoot -Mirror
+        Remove-Item -LiteralPath (Join-Path $tkMissingBoot "scripts\BootstrapRuntime.ps1") -Force
+        $resMissingBoot = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
+            "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+            "-File", (Join-Path $tkMissingBoot "Rollback_Sam_Att.ps1"),
+            "-SamAttRoot", $prodRoot, "-BackupRootDir", $prodBackup, "-DeploymentsDir", $prodDeploy, "-SnapshotDir", $upgradedSnapDir, "-SkipServiceRestart"
+        ) -WorkingDirectory $ciTemp -AllowNonZeroExit -FailureCode "MISSING_BOOTSTRAP_EXEC_ERROR"
+        Assert-Condition ($resMissingBoot.ExitCode -ne 0 -and (($resMissingBoot.StdOut + "`n" + $resMissingBoot.StdErr) -match "BOOTSTRAP_HELPER_MISSING")) "CleanToolkit missing BootstrapRuntime.ps1 must fail closed with BOOTSTRAP_HELPER_MISSING"
+
+        # 7g-2: Stripped Assert-SamAttCoHostedIsolation -> MANDATORY_DEPENDENCY_MISSING
+        $tkStrippedFn = Join-Path $ciTemp "CleanToolkit_StrippedFn"
+        Invoke-SamAttRobocopyMirror -SourceDir $cleanToolkitDir -DestDir $tkStrippedFn -Mirror
+        $strippedBootPath = Join-Path $tkStrippedFn "scripts\BootstrapRuntime.ps1"
+        $strippedBootSrc = [System.IO.File]::ReadAllText($strippedBootPath, [System.Text.UTF8Encoding]::new($false))
+        $strippedBootSrc = $strippedBootSrc -replace '(?m)^function\s+Assert-SamAttCoHostedIsolation\b', 'function Removed_SamAtt_CoHostedIsolation_ForTest'
+        [System.IO.File]::WriteAllText($strippedBootPath, $strippedBootSrc, [System.Text.UTF8Encoding]::new($false))
+        $resStrippedFn = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
+            "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+            "-File", (Join-Path $tkStrippedFn "Rollback_Sam_Att.ps1"),
+            "-SamAttRoot", $prodRoot, "-BackupRootDir", $prodBackup, "-DeploymentsDir", $prodDeploy, "-SnapshotDir", $upgradedSnapDir, "-SkipServiceRestart"
+        ) -WorkingDirectory $ciTemp -AllowNonZeroExit -FailureCode "STRIPPED_GUARD_EXEC_ERROR"
+        $strippedCombined = $resStrippedFn.StdOut + "`n" + $resStrippedFn.StdErr
+        Assert-Condition ($resStrippedFn.ExitCode -ne 0 -and ($strippedCombined -match "MANDATORY_DEPENDENCY_MISSING") -and ($strippedCombined -match "Assert-SamAttCoHostedIsolation")) "CleanToolkit stripped Assert-SamAttCoHostedIsolation must fail closed with MANDATORY_DEPENDENCY_MISSING"
+
+        # 7g-3: Missing scripts\LifecycleLock.ps1 -> LIFECYCLE_LOCK_ENGINE_MISSING
+        $tkMissingLock = Join-Path $ciTemp "CleanToolkit_MissingLock"
+        Invoke-SamAttRobocopyMirror -SourceDir $cleanToolkitDir -DestDir $tkMissingLock -Mirror
+        Remove-Item -LiteralPath (Join-Path $tkMissingLock "scripts\LifecycleLock.ps1") -Force
+        $resMissingLock = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
+            "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+            "-File", (Join-Path $tkMissingLock "Rollback_Sam_Att.ps1"),
+            "-SamAttRoot", $prodRoot, "-BackupRootDir", $prodBackup, "-DeploymentsDir", $prodDeploy, "-SnapshotDir", $upgradedSnapDir, "-SkipServiceRestart"
+        ) -WorkingDirectory $ciTemp -AllowNonZeroExit -FailureCode "MISSING_LOCK_EXEC_ERROR"
+        Assert-Condition ($resMissingLock.ExitCode -ne 0 -and (($resMissingLock.StdOut + "`n" + $resMissingLock.StdErr) -match "LIFECYCLE_LOCK_ENGINE_MISSING")) "CleanToolkit missing LifecycleLock.ps1 must fail closed with LIFECYCLE_LOCK_ENGINE_MISSING"
+
+        Assert-Condition (((Get-FileHash -LiteralPath (Join-Path $prodApp "package.json") -Algorithm SHA256).Hash) -eq $activePkgPreHash) "Active App package.json must remain untouched across missing dependency fail-closed tests"
+        Assert-Condition (((Get-FileHash -LiteralPath (Join-Path $prodApp "server.ts") -Algorithm SHA256).Hash) -eq $activeSrvPreHash) "Active App server.ts must remain untouched across missing dependency fail-closed tests"
+
+        Write-Host "[PASS] Test 7/7: Full Windows Upgrade Pipeline, Backup/Rollback Nested Parity, Fresh PS 5.1 CleanToolkit & Missing Dependency Fail-Closed Gates Verified!" -ForegroundColor Green
 
         Write-Host "=== [Win CI Upgrade Test 8/8] Windows ESM file:/// URI Conversion (Spaces, Unicode, #, %) & Node Runtime Consistency (P0-08/P0-09) ===" -ForegroundColor Cyan
         # 8a. Drive-letter tsx loader URI format & real Node --import execution

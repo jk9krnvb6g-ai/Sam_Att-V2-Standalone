@@ -99,7 +99,8 @@ $workerFiles = @(
     @{ Src = (Join-Path $sourceRoot "Backup_Sam_Att.ps1");            Dst = (Join-Path $WorkerDir "Backup_Sam_Att.ps1") },
     @{ Src = (Join-Path $sourceRoot "HealthCheck_Sam_Att.ps1");       Dst = (Join-Path $WorkerDir "HealthCheck_Sam_Att.ps1") },
     @{ Src = (Join-Path $sourceRoot "scripts\LifecycleLock.ps1");     Dst = (Join-Path $WorkerScriptsDir "LifecycleLock.ps1") },
-    @{ Src = (Join-Path $sourceRoot "scripts\BootstrapRuntime.ps1");  Dst = (Join-Path $WorkerScriptsDir "BootstrapRuntime.ps1") }
+    @{ Src = (Join-Path $sourceRoot "scripts\BootstrapRuntime.ps1");  Dst = (Join-Path $WorkerScriptsDir "BootstrapRuntime.ps1") },
+    @{ Src = (Join-Path $sourceRoot "scripts\ReleaseIdentity.ps1");   Dst = (Join-Path $WorkerScriptsDir "ReleaseIdentity.ps1") }
 )
 foreach ($wf in $workerFiles) {
     if (-not (Test-Path -LiteralPath $wf.Src)) {

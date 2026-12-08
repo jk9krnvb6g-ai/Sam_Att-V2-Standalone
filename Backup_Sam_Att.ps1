@@ -79,32 +79,47 @@ if ($isDryRunMode) {
     exit 0
 }
 
+$toolkitHasScriptsDir = Test-Path -LiteralPath (Join-Path $PSScriptRoot "scripts") -PathType Container
+
 $bootstrapHelper = Join-Path $PSScriptRoot "scripts\BootstrapRuntime.ps1"
-if (-not (Test-Path -LiteralPath $bootstrapHelper)) {
+if ((-not (Test-Path -LiteralPath $bootstrapHelper -PathType Leaf)) -and (-not $toolkitHasScriptsDir)) {
     $bootstrapHelper = Join-Path $AppDir "scripts\BootstrapRuntime.ps1"
 }
-if (-not (Test-Path -LiteralPath $bootstrapHelper)) {
+if (-not (Test-Path -LiteralPath $bootstrapHelper -PathType Leaf)) {
     throw "BOOTSTRAP_HELPER_MISSING: Could not find scripts\BootstrapRuntime.ps1"
 }
 . $bootstrapHelper
 
 $lifecycleLockModule = Join-Path $PSScriptRoot "scripts\LifecycleLock.ps1"
-if (-not (Test-Path $lifecycleLockModule)) {
+if ((-not (Test-Path -LiteralPath $lifecycleLockModule -PathType Leaf)) -and (-not $toolkitHasScriptsDir)) {
     $lifecycleLockModule = Join-Path $AppDir "scripts\LifecycleLock.ps1"
 }
-if (-not (Test-Path $lifecycleLockModule)) {
+if (-not (Test-Path -LiteralPath $lifecycleLockModule -PathType Leaf)) {
     throw "LIFECYCLE_LOCK_ENGINE_MISSING: Could not find scripts\LifecycleLock.ps1"
 }
 . $lifecycleLockModule
 
 $releaseIdentityModule = Join-Path $PSScriptRoot "scripts\ReleaseIdentity.ps1"
-if (-not (Test-Path -LiteralPath $releaseIdentityModule)) {
+if ((-not (Test-Path -LiteralPath $releaseIdentityModule -PathType Leaf)) -and (-not $toolkitHasScriptsDir)) {
     $releaseIdentityModule = Join-Path $AppDir "scripts\ReleaseIdentity.ps1"
 }
-if (-not (Test-Path -LiteralPath $releaseIdentityModule)) {
+if (-not (Test-Path -LiteralPath $releaseIdentityModule -PathType Leaf)) {
     throw "RELEASE_IDENTITY_HELPER_MISSING: Could not find scripts\ReleaseIdentity.ps1"
 }
 . $releaseIdentityModule
+
+if ($null -eq (Get-Command -Name "Assert-SamAttMandatoryFunctionsLoaded" -CommandType Function -ErrorAction SilentlyContinue)) {
+    throw "MANDATORY_DEPENDENCY_MISSING: scripts\BootstrapRuntime.ps1 failed to define Assert-SamAttMandatoryFunctionsLoaded."
+}
+[void](Assert-SamAttMandatoryFunctionsLoaded -Context "Backup_Sam_Att.ps1" -FunctionNames @(
+    "Assert-SamAttCoHostedIsolation",
+    "Invoke-SamAttRobocopyMirror",
+    "Assert-SamAttRequiredFilesComplete",
+    "Acquire-AtomicLifecycleLock",
+    "Release-AtomicLifecycleLock",
+    "Resolve-SamAttInstalledReleaseIdentity",
+    "Test-SamAttPathNoReparsePoint"
+))
 
 $lockHandle = Acquire-AtomicLifecycleLock -Path $LockFilePath -Operation "BACKUP" -InheritedLockId $ParentLockId
 

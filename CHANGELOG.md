@@ -2,6 +2,22 @@
 
 ---
 
+## [v2.1.20 — HOTFIX #24.3.3 FINAL — POWERSHELL DEPENDENCY RESOLUTION & CLEAN TOOLKIT ROLLBACK SAFETY (SAM-DEV V1.3 FINAL EDITION)] — 2026-12-07
+
+ฐาน Release ต่อเนื่องจาก HOTFIX #24.3.2 FINAL (`b77b705f8659d0a0c2116ae4a93eed5489cb7b0b`, แก้ไข CI Run #82 — `47963721012`, Job `147132284608`) ตามมาตรฐาน **SAM-DEV V1.3 FINAL EDITION**:
+
+1. **P0 — Missing `Assert-SamAttCoHostedIsolation` Implementation (`scripts/BootstrapRuntime.ps1`):**
+   - แก้ไขสาเหตุความล้มเหลวของ `Windows Upgrade Test 7/7` ใน GitHub Actions Run #82 (`CommandNotFoundException: The term 'Assert-SamAttCoHostedIsolation' is not recognized` ที่ `BootstrapRuntime.ps1` จาก `CleanToolkit\Rollback_Sam_Att.ps1:252`)
+   - สร้างฟังก์ชัน `Assert-SamAttCoHostedIsolation` ใน `scripts/BootstrapRuntime.ps1` พร้อมนโยบาย Fail-Closed เต็มรูปแบบ (ห้ามส่งพารามิเตอร์ว่างทั้งหมด, ปฏิเสธ Path ที่มี Segment ของ `Procurement`, `ProcurementStandalone`, `CentralApiGateway`, `inetpub`, `W3SVC`, โฟลเดอร์ Windows/System32 หรือซ้อนทับกับ Service Directory ของ `ProcurementStandalone`, ปฏิเสธชื่อบริการร่วม และปฏิเสธพอร์ต `4102`, `80`, `443`, `3306` ด้วย `CO_HOSTED_ISOLATION_VIOLATION`) และอัปเดต `Test-SamAttPowerShellParameterContracts`
+2. **Pre-Stop & Pre-Replace Mandatory Dependency Closure (`Rollback_Sam_Att.ps1`, `Deploy_Sam_Att.ps1`, `Install_Sam_Att.ps1`, `Backup_Sam_Att.ps1`, `scripts/UpdateWorker.ps1`, `scripts/Stage_Build_Sam_Att.ps1`, `Update_Sam_Att.ps1`):**
+   - เพิ่ม `Assert-SamAttMandatoryFunctionsLoaded` ใน `scripts/BootstrapRuntime.ps1` และเรียกตรวจสอบฟังก์ชันบังคับทั้งหมดทันทีหลัง Dot-Source ก่อนหยุดบริการ `SamAttV2Standalone` และก่อนแก้ไขไฟล์แอปพลิเคชันจริง (Fail-Closed ด้วย `MANDATORY_DEPENDENCY_MISSING`)
+   - ป้องกัน CleanToolkit / Worker ตกไปใช้สคริปต์เก่าจาก `$AppDir\scripts\` เมื่อมีโฟลเดอร์ `scripts\` ของตัวเอง (`$toolkitHasScriptsDir`) และเพิ่มการคัดลอก `scripts\ReleaseIdentity.ps1` ใน `scripts\Register_UpdateWorker.ps1` เพื่อให้ Worker ทำงานแบบ Standalone ได้ครบ 100%
+3. **Standalone Fresh PowerShell 5.1 & CI Regression Hardening (`scripts/Test_Windows_Upgrade_CI.ps1`, `.github/workflows/ci.yml`, `scanner-time-management-hf24.test.ts`, `repository-ci-compliance.test.ts`):**
+   - เพิ่มการทดสอบ CleanToolkit Rollback และ Negative Probe ของ `Assert-SamAttCoHostedIsolation` ในโปรเซส `powershell.exe -NoProfile` ใหม่ (นอก Repository) พร้อม Missing Dependency Fail-Closed Tests (`BOOTSTRAP_HELPER_MISSING`, `MANDATORY_DEPENDENCY_MISSING`, `LIFECYCLE_LOCK_ENGINE_MISSING`) และการตรวจสอบ Static Dependency Closure ของสคริปต์ `.ps1` ทั้งหมด (`Group L: HF2433-01..07`)
+   - **หมายเหตุสถานะการตรวจรับ:** การตรวจ Dependency Closure, Unit/Integration Tests, Typecheck/Build/Lint และ 7-bit ASCII Check ดำเนินการสำเร็จใน Workspace แล้ว; ส่วนการรันจริงบน Windows Runner CI (`windows-latest` / Windows PowerShell 5.1) และการตรวจรับบนเครื่อง Production (`10.2.0.23`) ยังคงต้องรอผลรัน CI Pipeline และ Windows Acceptance
+
+---
+
 ## [v2.1.19 — HOTFIX #24.3.2 FINAL — SCANNER LOCK REGRESSION & ACCEPTANCE GATE CORRECTION (SAM-DEV V1.3 FINAL EDITION)] — 2026-12-07
 
 ฐาน Release ต่อเนื่องจาก HOTFIX #24.3.1 FINAL (`d2dbb7805c52e2a672c339f7a5c6a28a4098b5ce`, แก้ไข CI Run #81 — `47832675256`) เพื่อปิดข้อบกพร่องครบทั้ง 4 ประเด็น (`P0-01`, `P0-02`, `P1-03`, `P1-04`) ตามมาตรฐาน **SAM-DEV V1.3 FINAL EDITION**:

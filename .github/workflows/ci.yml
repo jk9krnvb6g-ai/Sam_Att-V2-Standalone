@@ -1480,6 +1480,31 @@ jobs:
             throw "Restored SCANNER_TIME_CAPABLE app must contain ScannerTimeCli.manifest.json"
           }
 
+          # (4b-2) HOTFIX #24.3.3 FINAL: Execute Rollback_Sam_Att.ps1 from $cleanExtractDir inside a FRESH PowerShell 5.1 process (WorkingDirectory = $env:TEMP, no repo context)
+          Remove-Item -LiteralPath (Join-Path $rbApp "ScannerReader\ScannerTimeCli.manifest.json") -Force
+          $freshPsExe = Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe"
+          $cleanRbScript = Join-Path $cleanExtractDir "Rollback_Sam_Att.ps1"
+          $freshExtractedRb = Invoke-SamAttNativeCommand -Executable $freshPsExe -Arguments @(
+            "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+            "-File", $cleanRbScript,
+            "-SamAttRoot", $rbTestRoot,
+            "-BackupRootDir", $rbBackup,
+            "-DeploymentsDir", $rbDeploy,
+            "-SnapshotDir", $modernSnapDir,
+            "-SkipServiceRestart"
+          ) -WorkingDirectory $env:TEMP -FailureCode "EXTRACTED_BUNDLE_FRESH_PS51_ROLLBACK_FAILED"
+          if ($freshExtractedRb.ExitCode -ne 0) {
+            throw "Fresh PS 5.1 extracted bundle Rollback_Sam_Att.ps1 failed with exit code $($freshExtractedRb.ExitCode)"
+          }
+          if (-not (Test-Path -LiteralPath (Join-Path $rbApp "ScannerReader\ScannerTimeCli.manifest.json") -PathType Leaf)) {
+            throw "Fresh PS 5.1 extracted bundle Rollback did not restore ScannerTimeCli.manifest.json"
+          }
+          $regWorkerText = Get-Content -LiteralPath (Join-Path $cleanExtractDir "scripts\Register_UpdateWorker.ps1") -Raw -Encoding UTF8
+          if (-not $regWorkerText.Contains("scripts\ReleaseIdentity.ps1")) {
+            throw "Register_UpdateWorker.ps1 must package scripts\ReleaseIdentity.ps1 for standalone worker Rollback/Backup"
+          }
+          Write-Host "[PASS] HOTFIX #24.3.3: Fresh PowerShell 5.1 process executed extracted bundle Rollback_Sam_Att.ps1 (no repo context) and verified Assert-SamAttCoHostedIsolation." -ForegroundColor Green
+
           # (4c) Tamper modern snapshot by deleting ScannerTimeCli.manifest.json -> MUST NOT downgrade to LEGACY_PRE_SCANNER_TIME; MUST fail closed with ROLLBACK_SCANNER_ARTIFACT_TAMPERED
           Remove-Item -LiteralPath (Join-Path $modernSnapDir "AppSnapshot\ScannerReader\ScannerTimeCli.manifest.json") -Force
           $tamperedModManPath = Join-Path $modernSnapDir "backup-manifest.json"

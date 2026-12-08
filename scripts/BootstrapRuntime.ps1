@@ -1467,6 +1467,112 @@ function Test-SamAttServiceIdentityLockProbe {
     }
 }
 
+function Assert-SamAttMandatoryFunctionsLoaded {
+    param(
+        [Parameter(Mandatory = $true)][string[]]$FunctionNames,
+        [string]$Context = "Sam_Att Lifecycle",
+        [string]$FailureCode = "MANDATORY_DEPENDENCY_MISSING"
+    )
+    if ($null -eq $FunctionNames -or $FunctionNames.Count -eq 0) {
+        throw "${FailureCode}: FunctionNames list cannot be empty in ${Context}."
+    }
+    $missing = New-Object System.Collections.Generic.List[string]
+    foreach ($fnName in $FunctionNames) {
+        if ([string]::IsNullOrWhiteSpace($fnName)) { continue }
+        $cmd = Get-Command -Name $fnName -CommandType Function -ErrorAction SilentlyContinue
+        if ($null -eq $cmd) {
+            [void]$missing.Add($fnName)
+        }
+    }
+    if ($missing.Count -gt 0) {
+        throw "${FailureCode}: Missing mandatory function dependency(ies) in ${Context}: $($missing -join ', ')"
+    }
+    return [PSCustomObject]@{
+        Ok            = $true
+        Context       = $Context
+        VerifiedCount = $FunctionNames.Count
+        VerifiedNames = $FunctionNames
+    }
+}
+
+function Assert-SamAttCoHostedIsolation {
+    param(
+        [string]$CandidatePath = "",
+        [string]$ServiceName = "",
+        [int]$HttpsPort = 0,
+        [string]$FailureCode = "CO_HOSTED_ISOLATION_VIOLATION"
+    )
+    if ([string]::IsNullOrWhiteSpace($CandidatePath) -and [string]::IsNullOrWhiteSpace($ServiceName) -and $HttpsPort -le 0) {
+        throw "${FailureCode}: Co-hosted isolation guard requires at least one non-empty target (CandidatePath, ServiceName, or HttpsPort)."
+    }
+
+    $resolvedCandidatePath = ""
+    if (-not [string]::IsNullOrWhiteSpace($CandidatePath)) {
+        $resolvedCandidatePath = [System.IO.Path]::GetFullPath($CandidatePath).TrimEnd('\', '/')
+        $segments = @($resolvedCandidatePath -split '[\\/]' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        foreach ($seg in $segments) {
+            if ($seg -match '^(?i)(Procurement(Standalone)?|Procurement[-_ ]?App|Central[-_ ]?Api[-_ ]?Gateway|CentralApiGateway|inetpub|W3SVC)$') {
+                throw "${FailureCode}: Candidate path '$resolvedCandidatePath' intersects forbidden co-hosted application or IIS boundary segment '$seg'."
+            }
+        }
+        if ($resolvedCandidatePath -match '(?i)^([A-Za-z]:)?\\Windows($|\\)' -or $resolvedCandidatePath -match '(?i)\\System32($|\\)') {
+            throw "${FailureCode}: Candidate path '$resolvedCandidatePath' targets protected OS directory."
+        }
+        if ((Test-SamAttIsWindowsPlatform) -and ($null -ne (Get-Command -Name "Get-CimInstance" -ErrorAction SilentlyContinue))) {
+            $procSvc = $null
+            try {
+                $procSvc = Get-CimInstance -ClassName Win32_Service -Filter "Name='ProcurementStandalone'" -ErrorAction SilentlyContinue
+            } catch {
+                $procSvc = $null
+            }
+            if ($null -ne $procSvc -and -not [string]::IsNullOrWhiteSpace([string]$procSvc.PathName)) {
+                $rawCmd = ([string]$procSvc.PathName).Trim()
+                $exePath = ""
+                if ($rawCmd.StartsWith('"')) {
+                    $endQ = $rawCmd.IndexOf('"', 1)
+                    if ($endQ -gt 1) { $exePath = $rawCmd.Substring(1, $endQ - 1) }
+                } else {
+                    $exePath = ($rawCmd -split '\s+')[0]
+                }
+                if (-not [string]::IsNullOrWhiteSpace($exePath)) {
+                    $procSvcDir = Split-Path -Parent $exePath
+                    if (-not [string]::IsNullOrWhiteSpace($procSvcDir)) {
+                        $procSvcRoot = [System.IO.Path]::GetFullPath($procSvcDir).TrimEnd('\', '/')
+                        $candPrefix = $resolvedCandidatePath + [System.IO.Path]::DirectorySeparatorChar
+                        $procPrefix = $procSvcRoot + [System.IO.Path]::DirectorySeparatorChar
+                        if ([string]::Equals($resolvedCandidatePath, $procSvcRoot, [System.StringComparison]::OrdinalIgnoreCase) -or
+                            $resolvedCandidatePath.StartsWith($procPrefix, [System.StringComparison]::OrdinalIgnoreCase) -or
+                            $procSvcRoot.StartsWith($candPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+                            throw "${FailureCode}: Candidate path '$resolvedCandidatePath' overlaps live ProcurementStandalone service directory '$procSvcRoot'."
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($ServiceName)) {
+        $trimmedService = $ServiceName.Trim()
+        if ($trimmedService -match '^(?i)(Procurement(Standalone)?|Central[-_ ]?Api[-_ ]?Gateway|CentralApiGateway|W3SVC|WAS|IISADMIN|MSSQLSERVER|MySQL.*|MariaDB.*)$') {
+            throw "${FailureCode}: Candidate service name '$trimmedService' targets co-hosted application or shared host service."
+        }
+    }
+
+    if ($HttpsPort -gt 0) {
+        if ($HttpsPort -eq 4102 -or $HttpsPort -eq 80 -or $HttpsPort -eq 443 -or $HttpsPort -eq 3306) {
+            throw "${FailureCode}: Candidate port $HttpsPort collides with co-hosted ProcurementStandalone (4102) or reserved system/database port."
+        }
+    }
+
+    return [PSCustomObject]@{
+        Ok            = $true
+        CandidatePath = $resolvedCandidatePath
+        ServiceName   = $ServiceName
+        HttpsPort     = $HttpsPort
+        Isolated      = $true
+    }
+}
+
 function Initialize-SamAttScannerStateDirectory {
     param(
         [Parameter(Mandatory = $true)][string]$SamAttRoot,
@@ -1487,6 +1593,9 @@ function Initialize-SamAttScannerStateDirectory {
 
     Assert-SamAttCoHostedIsolation -CandidatePath $canonicalRoot
     Assert-SamAttCoHostedIsolation -CandidatePath $stateDir
+    if (-not [string]::IsNullOrWhiteSpace($ServiceName)) {
+        Assert-SamAttCoHostedIsolation -ServiceName $ServiceName
+    }
     Assert-SamAttPathNoReparsePointHierarchy -TargetPath $canonicalRoot -FailureCode "SYMLINK_OR_JUNCTION_FORBIDDEN"
     Assert-SamAttPathNoReparsePointHierarchy -TargetPath $stateDir -FailureCode "SYMLINK_OR_JUNCTION_FORBIDDEN"
     Assert-SamAttPathNoReparsePointHierarchy -TargetPath $lockDir -FailureCode "SYMLINK_OR_JUNCTION_FORBIDDEN"
@@ -1802,15 +1911,29 @@ function Test-SamAttPowerShellParameterContracts {
         }
     }
 
-    # Verify Initialize-SamAttScannerStateDirectory and Assert-SamAttScannerOperationsQuiescent parameter contracts
-    $initCmd = Get-Command -Name "Initialize-SamAttScannerStateDirectory" -ErrorAction Stop
+    # Verify Initialize-SamAttScannerStateDirectory, Assert-SamAttCoHostedIsolation, Assert-SamAttMandatoryFunctionsLoaded, and Assert-SamAttScannerOperationsQuiescent parameter contracts
+    $coHostedCmd = Get-Command -Name "Assert-SamAttCoHostedIsolation" -CommandType Function -ErrorAction Stop
+    foreach ($reqParam in @("CandidatePath", "ServiceName", "HttpsPort", "FailureCode")) {
+        if (-not $coHostedCmd.Parameters.ContainsKey($reqParam)) {
+            throw "POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Assert-SamAttCoHostedIsolation is missing required parameter '-$reqParam'."
+        }
+    }
+
+    $mandatoryCheckCmd = Get-Command -Name "Assert-SamAttMandatoryFunctionsLoaded" -CommandType Function -ErrorAction Stop
+    foreach ($reqParam in @("FunctionNames", "Context", "FailureCode")) {
+        if (-not $mandatoryCheckCmd.Parameters.ContainsKey($reqParam)) {
+            throw "POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Assert-SamAttMandatoryFunctionsLoaded is missing required parameter '-$reqParam'."
+        }
+    }
+
+    $initCmd = Get-Command -Name "Initialize-SamAttScannerStateDirectory" -CommandType Function -ErrorAction Stop
     foreach ($reqParam in @("SamAttRoot", "ServiceName", "ServiceAccount", "DryRun", "SimulateAclVerificationFailure", "FailureCode", "LogFilePath")) {
         if (-not $initCmd.Parameters.ContainsKey($reqParam)) {
             throw "POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Initialize-SamAttScannerStateDirectory is missing required parameter '-$reqParam'."
         }
     }
 
-    $quiescentCmd = Get-Command -Name "Assert-SamAttScannerOperationsQuiescent" -ErrorAction Stop
+    $quiescentCmd = Get-Command -Name "Assert-SamAttScannerOperationsQuiescent" -CommandType Function -ErrorAction Stop
     foreach ($reqParam in @("SamAttRoot", "FailureCode", "LogFilePath")) {
         if (-not $quiescentCmd.Parameters.ContainsKey($reqParam)) {
             throw "POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Assert-SamAttScannerOperationsQuiescent is missing required parameter '-$reqParam'."

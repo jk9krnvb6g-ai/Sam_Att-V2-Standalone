@@ -95,6 +95,12 @@ if (-not (Test-Path -LiteralPath $releaseIdentityModule -PathType Leaf)) {
 }
 . $releaseIdentityModule
 
+foreach ($reqFn in @("Resolve-SamAttInstalledReleaseIdentity", "Invoke-SamAttGitQuerySafe")) {
+    if ($null -eq (Get-Command -Name $reqFn -CommandType Function -ErrorAction SilentlyContinue)) {
+        throw "MANDATORY_DEPENDENCY_MISSING: scripts\ReleaseIdentity.ps1 failed to define '$reqFn'."
+    }
+}
+
 # 2. Resolve Current Installed Commit & Version (Authoritative release-manifest.json first)
 $activeAppDir      = if (Test-Path -LiteralPath (Join-Path $AppDir "package.json")) { $AppDir } else { $toolkitRoot }
 $installedIdentity = Resolve-SamAttInstalledReleaseIdentity -AppDir $activeAppDir
