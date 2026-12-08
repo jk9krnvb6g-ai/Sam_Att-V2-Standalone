@@ -354,7 +354,51 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
       'HOTFIX #24.3.5 FINAL must enforce res.headersSent guards, production Keep-Alive timeout alignment, graceful draining, HF2435 tests, and Windows CI stability check'
     );
   });
+
+  await t.test('11. HOTFIX #24.3.6 FINAL: PowerShell 5.1 Generated Probe Parameter Block Ordering & AST ParamBlock Validation', () => {
+    const upgradeCiSrc = fs.readFileSync(
+      path.resolve(repoRoot, 'scripts', 'Test_Windows_Upgrade_CI.ps1'),
+      'utf8'
+    );
+    const bootstrapSrc = fs.readFileSync(
+      path.resolve(repoRoot, 'scripts', 'BootstrapRuntime.ps1'),
+      'utf8'
+    );
+
+    const probeBodyMatch = upgradeCiSrc.match(/\$probeScriptBody\s*=\s*@\(([\s\S]*?)\)\s*-join\s*"`r`n"/);
+    assert.ok(probeBodyMatch, 'Test_Windows_Upgrade_CI.ps1 must define $probeScriptBody');
+    const probeParamIdx = probeBodyMatch[1].indexOf("'param([string]$BootstrapPath, [string]$AllowedRoot, [string]$ForbiddenRoot)'");
+    const probePrefIdx = probeBodyMatch[1].indexOf("'$ErrorActionPreference = \"Stop\"'");
+    assert.ok(
+      probeParamIdx >= 0 && probePrefIdx > probeParamIdx,
+      'probe_hf2433_isolation.ps1 must place script-level param(...) strictly BEFORE $ErrorActionPreference = "Stop"'
+    );
+
+    assert.ok(
+      upgradeCiSrc.includes('GENERATED_PROBE_AST_INVALID') &&
+        upgradeCiSrc.includes('Test-SamAttScriptParamBlockAst -ScriptPath $probeScriptPath') &&
+        bootstrapSrc.includes('function Test-SamAttScriptParamBlockAst') &&
+        ciYaml.includes('POWERSHELL_PARAM_BLOCK_MISSING') &&
+        ciYaml.includes('$null -eq $parsedAst.ParamBlock'),
+      'HOTFIX #24.3.6 FINAL must enforce System.Management.Automation.Language.Parser ParamBlock validation on both generated probes and repository scripts'
+    );
+
+    const ciHarnessStripped = ciHarnessSrc
+      .replace(/\r\n/g, '\n')
+      .replace(/<#[\s\S]*?#>/g, '')
+      .replace(/^\s*#.*$/gm, '')
+      .trimStart();
+    const beforeCiHarnessParam = (ciHarnessStripped.split(/^\s*param\s*\(/m)[0] || '')
+      .replace(/\[CmdletBinding\([^)]*\)\]/gi, '')
+      .trim();
+    assert.equal(
+      beforeCiHarnessParam,
+      '',
+      'tests/ci/Test_Reconcile_Recovery_CI.ps1 must place script-level param(...) before executable statements'
+    );
+  });
 });
+
 
 
 

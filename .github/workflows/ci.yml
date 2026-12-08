@@ -335,9 +335,14 @@ jobs:
             }
             $tokens = $null
             $errors = $null
-            [void][System.Management.Automation.Language.Parser]::ParseFile($full, [ref]$tokens, [ref]$errors)
+            $parsedAst = [System.Management.Automation.Language.Parser]::ParseFile($full, [ref]$tokens, [ref]$errors)
             if ($errors.Count -gt 0) {
               throw "PowerShell 5.1 AST Parse failed in ${rel}: $($errors[0].Message)"
+            }
+            if ($rel -notin @("scripts\LifecycleLock.ps1", "scripts\BootstrapRuntime.ps1", "scripts\ReleaseIdentity.ps1")) {
+              if ($null -eq $parsedAst.ParamBlock) {
+                throw "POWERSHELL_PARAM_BLOCK_MISSING: $rel must declare a script-level param(...) block before executable statements"
+              }
             }
             Write-Host "[PASS] PowerShell 5.1 AST & 7-bit ASCII verified: $rel" -ForegroundColor Green
           }

@@ -363,8 +363,8 @@ try {
         $cleanBootstrapPs1 = Join-Path $cleanToolkitDir "scripts\BootstrapRuntime.ps1"
         $probeScriptPath = Join-Path $ciTemp "probe_hf2433_isolation.ps1"
         $probeScriptBody = @(
+            'param([string]$BootstrapPath, [string]$AllowedRoot, [string]$ForbiddenRoot)'
             '$ErrorActionPreference = "Stop"'
-            ('param([string]$BootstrapPath, [string]$AllowedRoot, [string]$ForbiddenRoot)')
             '. $BootstrapPath'
             '$okInit = Initialize-SamAttScannerStateDirectory -SamAttRoot $AllowedRoot -ServiceName "SamAttV2Standalone"'
             'if (-not $okInit.Ok) { throw "EXPECTED_INIT_OK" }'
@@ -387,6 +387,35 @@ try {
             'Write-Output "FRESH_PS51_ISOLATION_OK"'
         ) -join "`r`n"
         [System.IO.File]::WriteAllText($probeScriptPath, ($probeScriptBody + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+
+        # HOTFIX #24.3.6: Validate generated probe script via System.Management.Automation.Language.Parser
+        # (verify BOTH zero parser errors AND valid script-level ParamBlock with expected parameters)
+        $probeAstCheck = Test-SamAttScriptParamBlockAst -ScriptPath $probeScriptPath -ExpectedParameters @("BootstrapPath", "AllowedRoot", "ForbiddenRoot") -RequireParamBlock -RequireAscii -FailureCode "GENERATED_PROBE_AST_INVALID"
+        Assert-Condition ($probeAstCheck.Ok -and $probeAstCheck.HasParamBlock -and $probeAstCheck.ParseErrorCount -eq 0) "Generated probe script must have valid script-level ParamBlock with zero parse errors"
+        $probeRawBytes = [System.IO.File]::ReadAllBytes($probeScriptPath)
+        $probeRawText = [System.Text.Encoding]::UTF8.GetString($probeRawBytes)
+        Assert-Condition ($probeRawText.Contains("`r`n") -and ($probeRawText.IndexOf("param(") -lt $probeRawText.IndexOf('$ErrorActionPreference'))) "Generated probe script must use CRLF and place param() before executable statements"
+
+        # Negative AST self-check: parser errors alone fail to catch misplaced param() after an executable statement; Test-SamAttScriptParamBlockAst MUST reject it
+        $badOrderProbeText = @(
+            '$ErrorActionPreference = "Stop"'
+            'param([string]$BootstrapPath, [string]$AllowedRoot, [string]$ForbiddenRoot)'
+            '. $BootstrapPath'
+        ) -join "`r`n"
+        $badTokens = $null
+        $badParseErrors = $null
+        $badAst = [System.Management.Automation.Language.Parser]::ParseInput($badOrderProbeText, [ref]$badTokens, [ref]$badParseErrors)
+        Assert-Condition ($badParseErrors.Count -eq 0 -and $null -eq $badAst.ParamBlock) "Misplaced param() parses with 0 syntax errors but has null script-level ParamBlock"
+        $badOrderRejected = $false
+        try {
+            [void](Test-SamAttScriptParamBlockAst -ScriptText $badOrderProbeText -ExpectedParameters @("BootstrapPath", "AllowedRoot", "ForbiddenRoot") -RequireParamBlock -FailureCode "GENERATED_PROBE_AST_INVALID")
+        } catch {
+            if ($_.Exception.Message -match "GENERATED_PROBE_AST_INVALID") {
+                $badOrderRejected = $true
+            }
+        }
+        Assert-Condition $badOrderRejected "AST validator must fail closed when script-level param() is misplaced after an executable statement"
+
         $isoProbeRes = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
             "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
             "-File", $probeScriptPath,
@@ -394,7 +423,7 @@ try {
             "-AllowedRoot", $prodRoot,
             "-ForbiddenRoot", (Join-Path $ciTemp "Procurement\App")
         ) -WorkingDirectory $ciTemp -FailureCode "FRESH_PS51_ISOLATION_PROBE_FAILED"
-        Assert-Condition ($isoProbeRes.StdOut -match "FRESH_PS51_ISOLATION_OK") "Fresh PS 5.1 standalone BootstrapRuntime probe must enforce Assert-SamAttCoHostedIsolation policy"
+        Assert-Condition ($isoProbeRes.ExitCode -eq 0 -and ($isoProbeRes.StdOut -match "FRESH_PS51_ISOLATION_OK")) "Fresh PS 5.1 standalone BootstrapRuntime probe must enforce Assert-SamAttCoHostedIsolation policy"
 
         # 7g. Missing Dependency Fail-Closed Tests before service stop or Active App mutation
         $activePkgPreHash = (Get-FileHash -LiteralPath (Join-Path $prodApp "package.json") -Algorithm SHA256).Hash

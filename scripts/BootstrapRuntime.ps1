@@ -2149,6 +2149,98 @@ function Assert-SamAttScannerOperationsQuiescent {
     }
 }
 
+function Test-SamAttScriptParamBlockAst {
+    [CmdletBinding()]
+    param(
+        [string]$ScriptPath = "",
+        [string]$ScriptText = "",
+        [string[]]$ExpectedParameters = @(),
+        [switch]$RequireParamBlock,
+        [switch]$RequireAscii,
+        [string]$FailureCode = "POWERSHELL_PARAM_BLOCK_INVALID"
+    )
+
+    $label = if (-not [string]::IsNullOrWhiteSpace($ScriptPath)) { $ScriptPath } else { "<inline-script>" }
+    $sourceText = $ScriptText
+    if (-not [string]::IsNullOrWhiteSpace($ScriptPath)) {
+        if (-not (Test-Path -LiteralPath $ScriptPath -PathType Leaf)) {
+            throw "${FailureCode}: Script file not found at '$ScriptPath'."
+        }
+        $rawBytes = [System.IO.File]::ReadAllBytes($ScriptPath)
+        if ($rawBytes.Length -ge 3 -and $rawBytes[0] -eq 0xEF -and $rawBytes[1] -eq 0xBB -and $rawBytes[2] -eq 0xBF) {
+            throw "${FailureCode}: Script '$label' must use UTF-8 without BOM."
+        }
+        $sourceText = [System.Text.Encoding]::UTF8.GetString($rawBytes)
+    } elseif ($null -eq $sourceText) {
+        throw "${FailureCode}: Either -ScriptPath or -ScriptText must be provided."
+    }
+
+    if ($RequireAscii -and ($sourceText -match '[^\x00-\x7F]')) {
+        throw "${FailureCode}: Script '$label' contains non-ASCII characters unsafe for Windows PowerShell 5.1."
+    }
+
+    $tokens = $null
+    $parseErrors = $null
+    $ast = if (-not [string]::IsNullOrWhiteSpace($ScriptPath)) {
+        [System.Management.Automation.Language.Parser]::ParseFile($ScriptPath, [ref]$tokens, [ref]$parseErrors)
+    } else {
+        [System.Management.Automation.Language.Parser]::ParseInput($sourceText, [ref]$tokens, [ref]$parseErrors)
+    }
+
+    if ($null -ne $parseErrors -and $parseErrors.Count -gt 0) {
+        $errMsg = ($parseErrors | ForEach-Object { $_.Message }) -join "; "
+        throw "${FailureCode}: PowerShell parser errors in '${label}': $errMsg"
+    }
+    if ($null -eq $ast) {
+        throw "${FailureCode}: Failed to build AST for '$label'."
+    }
+
+    $topLevelBlocks = @($ast.DynamicParamBlock, $ast.BeginBlock, $ast.ProcessBlock, $ast.EndBlock)
+    foreach ($blk in $topLevelBlocks) {
+        if ($null -eq $blk -or $null -eq $blk.Statements) { continue }
+        foreach ($stmt in @($blk.Statements)) {
+            if ($null -ne $ast.ParamBlock -and $stmt.Extent.StartOffset -lt $ast.ParamBlock.Extent.StartOffset) {
+                throw "${FailureCode}: Executable statement precedes script-level ParamBlock in '$label'."
+            }
+            if ($stmt -is [System.Management.Automation.Language.PipelineAst] -and $stmt.PipelineElements.Count -gt 0) {
+                $firstElem = $stmt.PipelineElements[0]
+                if ($firstElem -is [System.Management.Automation.Language.CommandAst]) {
+                    $cmdName = $firstElem.GetCommandName()
+                    if (-not [string]::IsNullOrWhiteSpace($cmdName) -and [string]::Equals($cmdName, "param", [System.StringComparison]::OrdinalIgnoreCase)) {
+                        throw "${FailureCode}: Misplaced 'param' statement parsed as command invocation in '${label}' (line $($stmt.Extent.StartLineNumber))."
+                    }
+                }
+            }
+        }
+    }
+
+    $declaredParams = @()
+    if ($null -ne $ast.ParamBlock -and $null -ne $ast.ParamBlock.Parameters) {
+        $declaredParams = @($ast.ParamBlock.Parameters | ForEach-Object { [string]$_.Name.VariablePath.UserPath })
+    }
+
+    if ($RequireParamBlock -or ($ExpectedParameters.Count -gt 0)) {
+        if ($null -eq $ast.ParamBlock) {
+            throw "${FailureCode}: Missing valid script-level ParamBlock in '${label}' (param(...) must appear before any executable statements)."
+        }
+        foreach ($reqParam in @($ExpectedParameters)) {
+            if ([string]::IsNullOrWhiteSpace($reqParam)) { continue }
+            $matched = @($declaredParams | Where-Object { [string]::Equals($_, $reqParam, [System.StringComparison]::OrdinalIgnoreCase) })
+            if ($matched.Count -eq 0) {
+                throw "${FailureCode}: Script-level ParamBlock in '${label}' is missing expected parameter '-$reqParam'."
+            }
+        }
+    }
+
+    return [PSCustomObject]@{
+        Ok                 = $true
+        ScriptPath         = $label
+        HasParamBlock      = ($null -ne $ast.ParamBlock)
+        DeclaredParameters = $declaredParams
+        ParseErrorCount    = 0
+    }
+}
+
 function Test-SamAttPowerShellParameterContracts {
     param(
         [string]$RepoRoot = ""
@@ -2158,6 +2250,11 @@ function Test-SamAttPowerShellParameterContracts {
     }
     $RepoRoot = [System.IO.Path]::GetFullPath($RepoRoot)
 
+    $moduleOnlyScripts = @(
+        "scripts\BootstrapRuntime.ps1",
+        "scripts\ReleaseIdentity.ps1",
+        "scripts\LifecycleLock.ps1"
+    )
     $requiredScripts = @(
         "scripts\Generate_ScannerTimeCli_Manifest.ps1",
         "scripts\BootstrapRuntime.ps1",
@@ -2178,13 +2275,8 @@ function Test-SamAttPowerShellParameterContracts {
         if (-not (Test-Path -LiteralPath $fullPath -PathType Leaf)) {
             throw "POWERSHELL_CONTRACT_SCRIPT_MISSING: Required PowerShell script '$relPath' not found at '$fullPath'."
         }
-        $tokens = $null
-        $parseErrors = $null
-        $ast = [System.Management.Automation.Language.Parser]::ParseFile($fullPath, [ref]$tokens, [ref]$parseErrors)
-        if ($null -ne $parseErrors -and $parseErrors.Count -gt 0) {
-            $errMsg = ($parseErrors | ForEach-Object { $_.Message }) -join "; "
-            throw "POWERSHELL_SYNTAX_ERROR: Script '$relPath' has syntax errors: $errMsg"
-        }
+        $requireTopParam = ($moduleOnlyScripts -notcontains $relPath)
+        [void](Test-SamAttScriptParamBlockAst -ScriptPath $fullPath -RequireParamBlock:$requireTopParam -RequireAscii -FailureCode "POWERSHELL_SYNTAX_ERROR")
 
         $rawContent = Get-Content -LiteralPath $fullPath -Raw -Encoding UTF8
         if ($rawContent -match '-LiteralPath\s+(?:"[^"\r\n]*\*[^"\r\n]*"|''[^''\r\n]*\*[^''\r\n]*''|[^\s"''\r\n]*\*[^\s"''\r\n]*)') {
@@ -2212,7 +2304,7 @@ function Test-SamAttPowerShellParameterContracts {
         }
     }
 
-    # Verify Initialize-SamAttScannerStateDirectory, Assert-SamAttCoHostedIsolation, Assert-SamAttMandatoryFunctionsLoaded, and Assert-SamAttScannerOperationsQuiescent parameter contracts
+    # Verify Initialize-SamAttScannerStateDirectory, Assert-SamAttCoHostedIsolation, Assert-SamAttMandatoryFunctionsLoaded, Assert-SamAttScannerOperationsQuiescent, and Test-SamAttScriptParamBlockAst parameter contracts
     $coHostedCmd = Get-Command -Name "Assert-SamAttCoHostedIsolation" -CommandType Function -ErrorAction Stop
     foreach ($reqParam in @("CandidatePath", "ServiceName", "HttpsPort", "FailureCode")) {
         if (-not $coHostedCmd.Parameters.ContainsKey($reqParam)) {
@@ -2252,6 +2344,13 @@ function Test-SamAttPowerShellParameterContracts {
     foreach ($reqParam in @("SamAttRoot", "FailureCode", "LogFilePath")) {
         if (-not $quiescentCmd.Parameters.ContainsKey($reqParam)) {
             throw "POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Assert-SamAttScannerOperationsQuiescent is missing required parameter '-$reqParam'."
+        }
+    }
+
+    $astCheckCmd = Get-Command -Name "Test-SamAttScriptParamBlockAst" -CommandType Function -ErrorAction Stop
+    foreach ($reqParam in @("ScriptPath", "ScriptText", "ExpectedParameters", "RequireParamBlock", "RequireAscii", "FailureCode")) {
+        if (-not $astCheckCmd.Parameters.ContainsKey($reqParam)) {
+            throw "POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Test-SamAttScriptParamBlockAst is missing required parameter '-$reqParam'."
         }
     }
 

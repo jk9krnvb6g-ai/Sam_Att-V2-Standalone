@@ -2824,4 +2824,104 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
       'HF2434-08: Rollback_Sam_Att.ps1 must verify/provision State\\scanner_locks ACLs strictly BEFORE Stop-Service and mirror App while preserving State, Config, Certs, and production DB'
     );
   });
+
+  // ==========================================================================
+  // Group N: HOTFIX #24.3.6 FINAL — PowerShell 5.1 Generated Probe ParamBlock & AST Validation
+  // ==========================================================================
+  await t.test('Group N: HOTFIX #24.3.6 FINAL — Generated Probe ParamBlock Ordering, Static PS1 Audit & AST Parser Validation', async () => {
+    const repoRoot = process.cwd();
+    const upgradeCiText = fs.readFileSync(
+      path.join(repoRoot, 'scripts', 'Test_Windows_Upgrade_CI.ps1'),
+      'utf8'
+    );
+    const bootstrapPs1Text = fs.readFileSync(
+      path.join(repoRoot, 'scripts', 'BootstrapRuntime.ps1'),
+      'utf8'
+    );
+
+    // HF2436-01: Generated probe_hf2433_isolation.ps1 must declare param(...) strictly BEFORE $ErrorActionPreference = "Stop" and preserve all 5 isolation cases
+    const probeMatch = upgradeCiText.match(/\$probeScriptBody\s*=\s*@\(([\s\S]*?)\)\s*-join\s*"`r`n"/);
+    assert.ok(probeMatch, 'HF2436-01: Must locate $probeScriptBody array in scripts/Test_Windows_Upgrade_CI.ps1');
+    const probeBodyBlock = probeMatch[1];
+    const probeLines = probeBodyBlock
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0);
+    assert.equal(
+      probeLines[0],
+      "'param([string]$BootstrapPath, [string]$AllowedRoot, [string]$ForbiddenRoot)'",
+      'HF2436-01: probe_hf2433_isolation.ps1 line 1 MUST be script-level param([string]$BootstrapPath, [string]$AllowedRoot, [string]$ForbiddenRoot)'
+    );
+    assert.equal(
+      probeLines[1],
+      "'$ErrorActionPreference = \"Stop\"'",
+      'HF2436-01: $ErrorActionPreference = "Stop" MUST come after script-level param(...)'
+    );
+    assert.ok(
+      probeBodyBlock.includes('Assert-SamAttCoHostedIsolation -CandidatePath $ForbiddenRoot') &&
+        probeBodyBlock.includes('Assert-SamAttCoHostedIsolation -ServiceName "ProcurementStandalone"') &&
+        probeBodyBlock.includes('Assert-SamAttCoHostedIsolation -HttpsPort 4102') &&
+        probeBodyBlock.includes('{ Assert-SamAttCoHostedIsolation }') &&
+        probeBodyBlock.includes('Initialize-SamAttScannerStateDirectory -SamAttRoot $ForbiddenRoot -ServiceName "SamAttV2Standalone"') &&
+        probeBodyBlock.includes('FRESH_PS51_ISOLATION_OK'),
+      'HF2436-01: All 5 isolation assertions and FRESH_PS51_ISOLATION_OK output must remain enforced'
+    );
+
+    // HF2436-02: Audit ALL staged static .ps1 scripts so no executable statement precedes script-level param(...)
+    const psDirs = [
+      repoRoot,
+      path.join(repoRoot, 'scripts'),
+      path.join(repoRoot, 'PowerShell'),
+      path.join(repoRoot, 'deployment'),
+    ];
+    const moduleOnlyRel = new Set([
+      path.join('scripts', 'BootstrapRuntime.ps1'),
+      path.join('scripts', 'ReleaseIdentity.ps1'),
+      path.join('scripts', 'LifecycleLock.ps1'),
+    ]);
+    for (const dir of psDirs) {
+      if (!fs.existsSync(dir)) continue;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.ps1')) continue;
+        const full = path.join(dir, entry.name);
+        const rel = path.relative(repoRoot, full);
+        const stripped = fs
+          .readFileSync(full, 'utf8')
+          .replace(/\r\n/g, '\n')
+          .replace(/<#[\s\S]*?#>/g, '')
+          .replace(/^\s*#.*$/gm, '')
+          .trimStart();
+        if (moduleOnlyRel.has(rel)) {
+          assert.equal(/^\s*function\s+/m.test(stripped), true, `HF2436-02: Module ${rel} must contain functions`);
+          continue;
+        }
+        const beforeParam = stripped.split(/^\s*param\s*\(/m)[0] || '';
+        const nonAttrBeforeParam = beforeParam.replace(/\[CmdletBinding\([^)]*\)\]/gi, '').trim();
+        assert.equal(
+          nonAttrBeforeParam,
+          '',
+          `HF2436-02: ${rel} must declare script-level param(...) before any executable statement (found: ${JSON.stringify(nonAttrBeforeParam)})`
+        );
+      }
+    }
+
+    // HF2436-03 & HF2436-04: BootstrapRuntime.ps1 defines Test-SamAttScriptParamBlockAst checking zero parser errors + valid script-level ParamBlock + expected parameters
+    assert.ok(
+      bootstrapPs1Text.includes('function Test-SamAttScriptParamBlockAst') &&
+        bootstrapPs1Text.includes('[System.Management.Automation.Language.Parser]::ParseFile') &&
+        bootstrapPs1Text.includes('[System.Management.Automation.Language.Parser]::ParseInput') &&
+        bootstrapPs1Text.includes('Missing valid script-level ParamBlock') &&
+        bootstrapPs1Text.includes("Misplaced 'param' statement parsed as command invocation") &&
+        bootstrapPs1Text.includes('Test-SamAttScriptParamBlockAst -ScriptPath $fullPath'),
+      'HF2436-03/04: BootstrapRuntime.ps1 must validate both zero parser errors and non-null script-level ParamBlock via Language.Parser'
+    );
+
+    // HF2436-05: Test_Windows_Upgrade_CI.ps1 validates generated probe AST + negative misplaced param() rejection
+    assert.ok(
+      upgradeCiText.includes('Test-SamAttScriptParamBlockAst -ScriptPath $probeScriptPath -ExpectedParameters @("BootstrapPath", "AllowedRoot", "ForbiddenRoot")') &&
+        upgradeCiText.includes('GENERATED_PROBE_AST_INVALID') &&
+        upgradeCiText.includes('$badParseErrors.Count -eq 0 -and $null -eq $badAst.ParamBlock'),
+      'HF2436-05: Test_Windows_Upgrade_CI.ps1 must verify script-level ParamBlock AST integrity and reject misplaced param() even with 0 parser errors'
+    );
+  });
 });

@@ -2,6 +2,39 @@
 
 ---
 
+## [v2.1.23 — HOTFIX #24.3.6 FINAL — POWERSHELL 5.1 GENERATED PROBE PARAMETER BLOCK FIX (SAM-DEV V1.3 FINAL EDITION)] — 2026-12-07
+
+ฐาน Release ต่อเนื่องจาก HOTFIX #24.3.5 FINAL (แก้ไข GitHub Actions CI Run #85 — Commit `a025037689f4358e4d16f2195cecb217f66506c6`) ตามมาตรฐาน **SAM-DEV V1.3 FINAL EDITION**:
+
+1. **P0-01 — Confirmed Root Cause (`scripts/Test_Windows_Upgrade_CI.ps1`):**
+   - ความล้มเหลวของ `Windows Upgrade Test 7/7` ใน GitHub Actions Run #85 (`FRESH_PS51_ISOLATION_PROBE_FAILED` บน `probe_hf2433_isolation.ps1:2` — `param : The term 'param' is not recognized...`) เกิดจากการวางคำสั่ง `$ErrorActionPreference = "Stop"` ไว้**ก่อน** `param([string]$BootstrapPath, [string]$AllowedRoot, [string]$ForbiddenRoot)` ในสคริปต์ที่สร้างขึ้นแบบไดนามิก
+   - ใน Windows PowerShell 5.1 เมื่อมีคำสั่งที่ประมวลผลได้อยู่ก่อน `param(...)` ตัว Parse AST จะตีความ `param(...)` เป็นการเรียกใช้คำสั่งแทนที่จะเป็น Script-Level `ParamBlock` ทำให้คืนค่า Parser Error = `0` แต่เกิด Runtime Exception เมื่อรันจริง:
+   - **Before (`scripts/Test_Windows_Upgrade_CI.ps1`):**
+     ```powershell
+     $probeScriptBody = @(
+         '$ErrorActionPreference = "Stop"'
+         ('param([string]$BootstrapPath, [string]$AllowedRoot, [string]$ForbiddenRoot)')
+         '. $BootstrapPath'
+     ```
+   - **After (`scripts/Test_Windows_Upgrade_CI.ps1`):**
+     ```powershell
+     $probeScriptBody = @(
+         'param([string]$BootstrapPath, [string]$AllowedRoot, [string]$ForbiddenRoot)'
+         '$ErrorActionPreference = "Stop"'
+         '. $BootstrapPath'
+     ```
+   - คงคำสั่ง Assertions, 5 กรณีการทดสอบ Co-Hosted Isolation (`$ForbiddenRoot`, `ProcurementStandalone`, Port `4102`, Empty Target, `Initialize-SamAttScannerStateDirectory` ต้องถูกปฏิเสธด้วย `CO_HOSTED_ISOLATION_VIOLATION`), อาร์กิวเมนต์ และข้อความผลลัพธ์ `FRESH_PS51_ISOLATION_OK` ครบถ้วน 100% โดยไม่แก้ไขตรรกะการแยกขอบเขตของ `BootstrapRuntime.ps1`
+2. **P0-02 — Generated & Static Script Audit + AST `ParamBlock` Validation (`scripts/BootstrapRuntime.ps1`, `scripts/Test_Windows_Upgrade_CI.ps1`, `.github/workflows/ci.yml`):**
+   - ตรวจสอบสคริปต์ `.ps1` ทั้งหมดใน Repository (`38` ไฟล์: `35` สคริปต์ที่มี `param(...)` ระดับสคริปต์ + `3` ไลบรารีโมดูลฟังก์ชัน) และจุดสร้างสคริปต์ `.ps1` แบบไดนามิกทั้งหมด พบว่าไม่มีไฟล์อื่นที่วางคำสั่งก่อน `param(...)`
+   - เพิ่มฟังก์ชัน `Test-SamAttScriptParamBlockAst` ใน `scripts/BootstrapRuntime.ps1` ตรวจสอบทั้ง **Zero Parser Errors** ผ่าน `[System.Management.Automation.Language.Parser]::ParseFile/ParseInput` และ **Valid Script-Level `$ast.ParamBlock`** พร้อมชื่อพารามิเตอร์ที่คาดหวัง และตรวจจับ `param` ที่ถูกตีความเป็น `CommandAst` รวมทั้งตรวจ UTF-8 (No BOM) และ 7-bit ASCII
+   - เชื่อม `Test-SamAttScriptParamBlockAst` เข้ากับ `Test-SamAttPowerShellParameterContracts`, เพิ่มการตรวจสอบ AST + CRLF + Negative Probe (ยืนยันว่าตัว Parser อย่างเดียวไม่จับ `param()` ที่วางผิดตำแหน่ง แต่ `Test-SamAttScriptParamBlockAst` ปฏิเสธด้วย `GENERATED_PROBE_AST_INVALID`) ใน `scripts/Test_Windows_Upgrade_CI.ps1`, และเพิ่มการตรวจ `$null -eq $parsedAst.ParamBlock` (`POWERSHELL_PARAM_BLOCK_MISSING`) ใน `.github/workflows/ci.yml`
+3. **Regression, Exact Files Modified & Remaining Verification Scope (`backend/tests/scanner-time-management-hf24.test.ts`, `tests/ci/repository-ci-compliance.test.ts`, Compliance Docs):**
+   - **ไฟล์ที่แก้ไข:** `scripts/Test_Windows_Upgrade_CI.ps1`, `scripts/BootstrapRuntime.ps1`, `.github/workflows/ci.yml`, `backend/tests/scanner-time-management-hf24.test.ts` (`Group N: HF2436-01..05`), `tests/ci/repository-ci-compliance.test.ts` (`Subtest 11`), `CHANGELOG.md`, `SAM_DEV_V1_3_COMPLIANCE.md`, `Docs/SAM_DEV_V1_3_COMPLIANCE.md`
+   - **ผลการตรวจรับที่รันจริงใน Workspace (Linux Node.js `v22.23.5`, npm `10.9.9`):** `npm test` ผ่าน **250/250** (`0` failed, `0` skipped), `scanner-time-management-hf24.test.ts` ผ่าน **15/15**, `npm run test:ci` ผ่าน **12/12**, ไฟล์ `.ps1` ทั้ง 38 ไฟล์เป็น 7-bit ASCII ครบ, `ScannerSyncCli.exe` SHA-256 คงเดิม (`40b7d076...`), ไม่มีโฟลเดอร์ `State/` ค้าง, และ TypeScript/Vite Build + `tsc --noEmit` ผ่านครบ
+   - **ข้อจำกัดและรายการที่ยังต้องรอผลบน Runner จริง:** สภาพแวดล้อม Workspace นี้เป็น Linux จึงไม่มีเอนจิน Windows PowerShell 5.1 (`powershell.exe` / `pwsh`); ดังนั้นการรันจริงของ `probe_hf2433_isolation.ps1` (`FRESH_PS51_ISOLATION_OK`), `Test_Windows_Upgrade_CI.ps1` ครบ 7/7, `Test-SamAttPowerShellParameterContracts` ด้วย PS 5.1 AST Parser, `.NET 10 win-x86`, และการอัปโหลด Artifact `sam-att-v2-win-x86-release-bundle` ยังต้องรอการยืนยันจาก GitHub Actions `windows-latest` (`Node.js v26.13.1`, Windows PowerShell 5.1)
+
+---
+
 ## [v2.1.22 — HOTFIX #24.3.5 FINAL — HTTP 503 FAIL-CLOSED & CI STABILITY HARDENING (SAM-DEV V1.3 FINAL EDITION)] — 2026-12-07
 
 ฐาน Release ต่อเนื่องจาก HOTFIX #24.3.4 FINAL (แก้ไข CI Run #84 — Commit `e0d332f950f1b4265caf121178abbc611cd47d0b`) ตามมาตรฐาน **SAM-DEV V1.3 FINAL EDITION**:
