@@ -3841,6 +3841,7 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
     const rollbackSrc = fs.readFileSync(path.resolve(repoRoot, 'Rollback_Sam_Att.ps1'), 'utf8');
     const preStopSnapIdx = rollbackSrc.indexOf('$verifiedSnapshot = Test-SnapshotIntegrityBeforeStop');
     const preStopCapIdx = rollbackSrc.indexOf('$capClass = Resolve-SamAttReleaseCapabilityClassification');
+    const preStopDbMigIdx = rollbackSrc.indexOf('$dbMigrationState = Get-SamAttAppliedDatabaseMigrations');
     const preStopScannerIdx = rollbackSrc.indexOf('Assert-SamAttScannerTimeCliIntegrity -RootDir $appSnapDir -FailureCode "ROLLBACK_SCANNER_ARTIFACT_TAMPERED"');
     const lockIdx = rollbackSrc.indexOf('$lockHandle = Acquire-AtomicLifecycleLock');
     const stopSvcIdx = rollbackSrc.indexOf('Stop-Service -Name $ServiceName');
@@ -3848,11 +3849,33 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
     assert.ok(
       preStopSnapIdx > 0 &&
         preStopCapIdx > preStopSnapIdx &&
-        preStopScannerIdx > preStopCapIdx &&
+        preStopDbMigIdx > preStopCapIdx &&
+        preStopScannerIdx > preStopDbMigIdx &&
         lockIdx > preStopScannerIdx &&
         stopSvcIdx > lockIdx &&
         robocopyIdx > stopSvcIdx,
-      'HF24MOD05-04: Rollback_Sam_Att.ps1 must validate snapshot integrity, release capability, and scanner artifacts strictly BEFORE acquiring lock, stopping service, or modifying Active App'
+      'HF24MOD05-04: Rollback_Sam_Att.ps1 must validate snapshot integrity, release capability, DB migrations, and scanner artifacts strictly BEFORE acquiring lock, stopping service, or modifying Active App'
+    );
+
+    // HF24MOD05-05 & HF24MOD05-06 (CI #95): Pre-stop Get-SamAttAppliedDatabaseMigrations in scripts/ReleaseIdentity.ps1 executes cli-preflight.ts when Config/.env exists before falling back to OFFLINE_SANDBOX_DISK_MIGRATIONS, and Rollback_Sam_Att.ps1 resets $global:LASTEXITCODE = 0 after Invoke-SamAttRobocopyMirror
+    const releaseIdentitySrc = fs.readFileSync(path.resolve(repoRoot, 'scripts', 'ReleaseIdentity.ps1'), 'utf8');
+    for (const relMarker of [
+      'function Get-SamAttAppliedDatabaseMigrations',
+      'cli-preflight.ts',
+      '& $nodeCmd.Source @preflightArgs',
+      'OFFLINE_SANDBOX_DISK_MIGRATIONS',
+      'ROLLBACK_DATABASE_COMPATIBILITY_NOT_VERIFIED',
+    ]) {
+      assert.equal(
+        releaseIdentitySrc.includes(relMarker),
+        true,
+        `HF24MOD05-05: scripts/ReleaseIdentity.ps1 must contain pre-stop database migration inspection marker ${relMarker}`
+      );
+    }
+    assert.equal(
+      rollbackSrc.includes('$global:LASTEXITCODE = 0'),
+      true,
+      'HF24MOD05-06: Rollback_Sam_Att.ps1 must explicitly reset $global:LASTEXITCODE = 0 after robocopy mirror'
     );
   });
 });

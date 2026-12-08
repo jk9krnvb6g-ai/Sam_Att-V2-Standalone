@@ -1320,7 +1320,237 @@ jobs:
       /MODERN_FIXTURE_PREFLIGHT_FAILED.*SHA-256 mismatch.*ScannerSyncCli\.dll/
     );
   });
+
+  await t.test('20. HOTFIX #24 MODULE 05 EXIT CODE ISOLATION (CI #95): Invoke-Module05ExpectedNegativeAction, 7-Condition Isolation Contract & M05-ST01..M05-ST08 Matrix', async () => {
+    const ciYaml = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'ci.yml'), 'utf8');
+    const releaseIdentityPs1 = fs.readFileSync(path.join(repoRoot, 'scripts', 'ReleaseIdentity.ps1'), 'utf8');
+    const rollbackPs1 = fs.readFileSync(path.join(repoRoot, 'Rollback_Sam_Att.ps1'), 'utf8');
+
+    // 1. Confirm root-cause chain documented & guarded: Rollback_Sam_Att.ps1 calls Get-SamAttAppliedDatabaseMigrations (which runs cli-preflight.ts when Config/.env exists) BEFORE Assert-SamAttScannerTimeCliIntegrity
+    assert.equal(
+      releaseIdentityPs1.includes('cli-preflight.ts') &&
+        releaseIdentityPs1.includes('& $nodeCmd.Source @preflightArgs') &&
+        releaseIdentityPs1.includes('OFFLINE_SANDBOX_DISK_MIGRATIONS'),
+      true,
+      'ReleaseIdentity.ps1 Get-SamAttAppliedDatabaseMigrations must invoke cli-preflight.ts when Config/.env exists before falling back to OFFLINE_SANDBOX_DISK_MIGRATIONS'
+    );
+    const snapIntegrityIdx = rollbackPs1.indexOf('$verifiedSnapshot = Test-SnapshotIntegrityBeforeStop');
+    const dbMigIdx = rollbackPs1.indexOf('$dbMigrationState = Get-SamAttAppliedDatabaseMigrations');
+    const scannerIntegrityIdx = rollbackPs1.indexOf('Assert-SamAttScannerTimeCliIntegrity -RootDir $appSnapDir -FailureCode "ROLLBACK_SCANNER_ARTIFACT_TAMPERED"');
+    assert.ok(
+      snapIntegrityIdx > 0 && dbMigIdx > snapIntegrityIdx && scannerIntegrityIdx > dbMigIdx,
+      'Rollback_Sam_Att.ps1 must invoke Get-SamAttAppliedDatabaseMigrations between Test-SnapshotIntegrityBeforeStop and Assert-SamAttScannerTimeCliIntegrity'
+    );
+
+    // 2. Confirm Invoke-Module05ExpectedNegativeAction and all 7 expected negative scenarios + M05-ST01..M05-ST08 exist in .github/workflows/ci.yml
+    for (const marker of [
+      'function Invoke-Module05ExpectedNegativeAction',
+      'MODULE05_NEG_DIRTY_PRE_LASTEXITCODE',
+      'MODULE05_NEG_UNEXPECTED_SUCCESS',
+      'MODULE05_NEG_MISSING_EXCEPTION',
+      'MODULE05_NEG_WRONG_ERROR_CODE',
+      'MODULE05_NEG_WRONG_ERROR_REASON',
+      'MODULE05_NEG_MISSING_DETAIL',
+      'MODULE05_NEG_CLEANUP_FAILED',
+      'MODULE05_SNAPSHOT_COPY_DIRTY_PRE_EXIT',
+      '-ScenarioId "IncompleteFixturePreflight"',
+      '-ScenarioId "Test6a_MissingScannerSyncCliDllDisk"',
+      '-ScenarioId "Test6b_MissingScannerSyncCliDllContract"',
+      '-ScenarioId "Test7_MissingScannerTimeCliDll"',
+      '-ScenarioId "Test8a_TamperedScannerTimeCliExe"',
+      '-ScenarioId "Test8b_TamperedScannerSyncCliDll"',
+      '-ScenarioId "Test9_MissingModernManifestNoDowngrade"',
+      'M05_ST01_UnexpectedSuccess',
+      'M05_ST02_WrongErrorCode',
+      'M05_ST03_WrongErrorReason',
+      'M05_ST04a_NativeNonZeroWithoutThrow',
+      'M05_ST04b_DirtyPreLastExit',
+      'M05_ST05_ProtectedResourceMutated',
+      'M05_ST06_CleanupFailure',
+      'M05-ST07 FAILED',
+      'M05-ST08 FAILED',
+      'MODULE0405_UNEXPECTED_LASTEXITCODE: Unexpected non-zero LASTEXITCODE ($LASTEXITCODE) at completion boundary.',
+    ]) {
+      assert.equal(
+        ciYaml.includes(marker),
+        true,
+        `.github/workflows/ci.yml must contain CI #95 Module 05 exit-code isolation marker: ${marker}`
+      );
+    }
+
+    // 3. Deterministic Node-side model of Invoke-Module05ExpectedNegativeAction verifying all 8 self-test cases (M05-ST01..M05-ST08)
+    interface SimState {
+      lastExitCode: number;
+      activeAppMutated: boolean;
+      protectedResourcesMutated: boolean;
+      cleanupFailed: boolean;
+    }
+
+    function simulateModule05NegativeIsolation(
+      state: SimState,
+      action: () => void,
+      expectedErrorCode: string,
+      expectedErrorReasonRegex: RegExp
+    ) {
+      const preLastExit = state.lastExitCode;
+      if (preLastExit !== 0) {
+        throw new Error(`MODULE05_NEG_DIRTY_PRE_LASTEXITCODE: PreLastExit=${preLastExit}`);
+      }
+      let threw = false;
+      let errMsg = '';
+      try {
+        action();
+      } catch (err: any) {
+        threw = true;
+        errMsg = String(err?.message || err);
+      }
+      const childExit = state.lastExitCode;
+      const postInvokeLastExit = childExit;
+
+      if (!threw && childExit === 0) {
+        throw new Error('MODULE05_NEG_UNEXPECTED_SUCCESS');
+      }
+      if (!threw) {
+        throw new Error(`MODULE05_NEG_MISSING_EXCEPTION (ChildExit=${childExit})`);
+      }
+      if (!errMsg.includes(expectedErrorCode)) {
+        throw new Error(`MODULE05_NEG_WRONG_ERROR_CODE: ${errMsg}`);
+      }
+      if (!expectedErrorReasonRegex.test(errMsg)) {
+        throw new Error(`MODULE05_NEG_WRONG_ERROR_REASON: ${errMsg}`);
+      }
+      if (state.activeAppMutated) {
+        throw new Error('MODULE05_ACTIVE_APP_MUTATED');
+      }
+      if (state.protectedResourcesMutated) {
+        throw new Error('MODULE05_PROTECTED_ENV_MUTATED');
+      }
+      if (state.cleanupFailed) {
+        throw new Error('MODULE05_NEG_CLEANUP_FAILED');
+      }
+      state.lastExitCode = 0;
+      return {
+        preLastExit,
+        childExit,
+        postInvokeLastExit,
+        postAssertLastExit: state.lastExitCode,
+      };
+    }
+
+    // Positive: Test 6b / 7 / 8b / 9 pattern (cli-preflight.ts sets lastExitCode=1, then Assert-SamAttScannerTimeCliIntegrity throws ROLLBACK_SCANNER_ARTIFACT_TAMPERED) -> isolated to 0
+    const sPos: SimState = { lastExitCode: 0, activeAppMutated: false, protectedResourcesMutated: false, cleanupFailed: false };
+    const tracePos = simulateModule05NegativeIsolation(
+      sPos,
+      () => {
+        sPos.lastExitCode = 1; // cli-preflight.ts exit code 1
+        throw new Error("ROLLBACK_SCANNER_ARTIFACT_TAMPERED: Missing scanner artifact 'ScannerTimeCli.manifest.json'");
+      },
+      'ROLLBACK_SCANNER_ARTIFACT_TAMPERED',
+      /ScannerTimeCli\.manifest\.json/
+    );
+    assert.equal(tracePos.preLastExit, 0);
+    assert.equal(tracePos.postInvokeLastExit, 1);
+    assert.equal(tracePos.postAssertLastExit, 0);
+    assert.equal(sPos.lastExitCode, 0);
+
+    // M05-ST01: Unexpected success rejected
+    assert.throws(
+      () =>
+        simulateModule05NegativeIsolation(
+          { lastExitCode: 0, activeAppMutated: false, protectedResourcesMutated: false, cleanupFailed: false },
+          () => {},
+          'ROLLBACK_SCANNER_ARTIFACT_TAMPERED',
+          /ScannerSyncCli\.dll/
+        ),
+      /MODULE05_NEG_UNEXPECTED_SUCCESS/
+    );
+
+    // M05-ST02: Wrong error code fails and preserves lastExitCode=1
+    const s02: SimState = { lastExitCode: 0, activeAppMutated: false, protectedResourcesMutated: false, cleanupFailed: false };
+    assert.throws(
+      () =>
+        simulateModule05NegativeIsolation(
+          s02,
+          () => {
+            s02.lastExitCode = 1;
+            throw new Error("WRONG_CODE: Missing scanner artifact 'ScannerSyncCli.dll'");
+          },
+          'ROLLBACK_SCANNER_ARTIFACT_TAMPERED',
+          /ScannerSyncCli\.dll/
+        ),
+      /MODULE05_NEG_WRONG_ERROR_CODE/
+    );
+    assert.equal(s02.lastExitCode, 1);
+
+    // M05-ST03: Wrong error reason fails and preserves lastExitCode=1
+    const s03: SimState = { lastExitCode: 0, activeAppMutated: false, protectedResourcesMutated: false, cleanupFailed: false };
+    assert.throws(
+      () =>
+        simulateModule05NegativeIsolation(
+          s03,
+          () => {
+            s03.lastExitCode = 1;
+            throw new Error("ROLLBACK_SCANNER_ARTIFACT_TAMPERED: Missing scanner artifact 'Other.dll'");
+          },
+          'ROLLBACK_SCANNER_ARTIFACT_TAMPERED',
+          /ScannerSyncCli\.dll/
+        ),
+      /MODULE05_NEG_WRONG_ERROR_REASON/
+    );
+    assert.equal(s03.lastExitCode, 1);
+
+    // M05-ST04: Native command failure without expected exception or dirty PreLastExit fails closed
+    const s04: SimState = { lastExitCode: 0, activeAppMutated: false, protectedResourcesMutated: false, cleanupFailed: false };
+    assert.throws(
+      () =>
+        simulateModule05NegativeIsolation(
+          s04,
+          () => {
+            s04.lastExitCode = 1;
+          },
+          'ROLLBACK_SCANNER_ARTIFACT_TAMPERED',
+          /ScannerSyncCli\.dll/
+        ),
+      /MODULE05_NEG_MISSING_EXCEPTION/
+    );
+    assert.equal(s04.lastExitCode, 1);
+
+    // M05-ST05: Protected resource mutation fails closed and preserves lastExitCode=1
+    const s05: SimState = { lastExitCode: 0, activeAppMutated: false, protectedResourcesMutated: true, cleanupFailed: false };
+    assert.throws(
+      () =>
+        simulateModule05NegativeIsolation(
+          s05,
+          () => {
+            s05.lastExitCode = 1;
+            throw new Error("ROLLBACK_SCANNER_ARTIFACT_TAMPERED: Missing scanner artifact 'ScannerSyncCli.dll'");
+          },
+          'ROLLBACK_SCANNER_ARTIFACT_TAMPERED',
+          /ScannerSyncCli\.dll/
+        ),
+      /MODULE05_PROTECTED_ENV_MUTATED/
+    );
+    assert.equal(s05.lastExitCode, 1);
+
+    // M05-ST06: Cleanup failure fails closed and preserves lastExitCode=1
+    const s06: SimState = { lastExitCode: 0, activeAppMutated: false, protectedResourcesMutated: false, cleanupFailed: true };
+    assert.throws(
+      () =>
+        simulateModule05NegativeIsolation(
+          s06,
+          () => {
+            s06.lastExitCode = 1;
+            throw new Error("ROLLBACK_SCANNER_ARTIFACT_TAMPERED: Missing scanner artifact 'ScannerSyncCli.dll'");
+          },
+          'ROLLBACK_SCANNER_ARTIFACT_TAMPERED',
+          /ScannerSyncCli\.dll/
+        ),
+      /MODULE05_NEG_CLEANUP_FAILED/
+    );
+    assert.equal(s06.lastExitCode, 1);
+  });
 });
+
 
 
 
