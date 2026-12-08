@@ -124,18 +124,23 @@ D:\WebApps\Sam_Att\App\ScannerReader\ScannerTimeCli.exe --mode GetTime --machine
 
 ---
 
-## 7. Authoritative CI Build Model, Canonical Artifact Correspondence, State Directory Provisioning และ Authentic Backward-Compatible Rollback (`HOTFIX #24.3` & `HOTFIX #24.3.1`)
+## 7. Authoritative CI Build Model, Canonical Artifact Correspondence, State Directory Provisioning และ Authentic Backward-Compatible Rollback (`HOTFIX #24.3`, `HOTFIX #24.3.1` & `HOTFIX #24.3.2`)
 
 1. **Authoritative CI Build Model & Canonical Artifact Directory (`HF242-R01`, `HF243-R01`, `HF243-R02`)**:
    - GitHub Actions Windows CI (`.NET SDK 10.0.404` + 32-bit x86 Runtime `C:\Program Files (x86)\dotnet\dotnet.exe`) คอมไพล์ `ScannerTimeCli` ลงใน `RawPublishDir` (`$tempPubDir`) จากนั้น `scripts\Generate_ScannerTimeCli_Manifest.ps1` เตรียมชุดไฟล์มาตรฐานใน `CanonicalArtifactDir` (`$tempCanonicalDir`) โดยคัดลอก `.exe`/`.dll` แบบไบต์ต่อไบต์โดยไม่แปลงข้อความ (PE `0x014c`), แปลงเฉพาะ `.deps.json` และ `.runtimeconfig.json` เป็น UTF-8 (No BOM) + LF เพียงครั้งเดียว, สร้าง `ScannerTimeCli.manifest.json` และ `build-provenance.json` จาก `GITHUB_SHA` จริง และคัดลอกเข้าสู่ `ScannerReader\` แบบไบต์ต่อไบต์ 100%
-2. **Mandatory Fail-Closed Child Process Ownership & Spawn-to-Registration Handshake (`HF242-R02`)**:
-   - ทั้ง `ScannerTimeCli.exe` และ `ScannerSyncCli.exe` บังคับบันทึก `childPid` ลงในไฟล์ล็อกทันทีหลัง Spawn โดยห้ามกลืนข้อผิดพลาด (`catch {}` ถูกลบออกทั้งหมด) หากบันทึกไม่สำเร็จจะสั่ง `SIGTERM` -> `SIGKILL` โปรเซสลูกทันที กักกันล็อกเป็นสถานะ `BLOCKED_UNCONFIRMED_CHILD` หากยืนยันการจบของโปรเซสลูกไม่ได้ และปฏิเสธด้วย `SCANNER_CHILD_OWNERSHIP_REGISTRATION_FAILED`
-   - `ScannerTimeCli.exe` บังคับตรวจ **Spawn-to-Registration Handshake** (`SAM_ATT_REQUIRE_PARENT_CHILD_REGISTRATION=1`) ก่อนเรียก `FK_ConnectNet`
-3. **Existing Installation State Directory Provisioning, ACL Truthfulness & Quiescence (`HF242-R03`, `HF243-R04`)**:
-   - `Initialize-SamAttScannerStateDirectory` รองรับ `-LogFilePath` และแยกสถานะ `-DryRun` (`AclVerified = $false`, `WriteVerified = $false`, `Status = "PLANNED"`) ออกจากโหมดสร้างจริงที่ตั้งค่า NTFS ACL ตามบัญชีบริการของ `SamAttV2Standalone`, ทดสอบ `Test-SamAttServiceIdentityLockProbe` (สร้าง/อ่าน/อัปเดต/ลบไฟล์ล็อกและตั๋ว `SyncTime`) และแยกสถานะความเสี่ยงเมื่อใช้บัญชี `NT AUTHORITY\NetworkService` ร่วมกัน (`SharedIdentityRisk = $true`, `CrossAppIsolationStatus = "NOT_VERIFIED"`)
-4. **Authentic Backward-Compatible Rollback, Migration 007 DDL Proof & Anti-Downgrade Tamper Guard (`HF242-R04`, `HF243-R03`, `HF243-R05`)**:
-   - แยกประเภท Snapshot เป็น `LEGACY_PRE_SCANNER_TIME` (`v2.1.12-hf20` Commit `7297ce867133bef666ff338a50318c9b7d1efa3b` และ `v2.1.15-hf23` Commit `8b7eebea6017c72a85c2b6d4c9a9d8e20159502d`), `SCANNER_TIME_CAPABLE` (`v2.1.16+` / `HF24+`) และ `UNKNOWN_OR_UNTRUSTED` พร้อมบล็อกการปลอมแปลง Legacy Commit SHA บนโค้ดรุ่นใหม่ด้วย `CONFLICTING_CAPABILITY_EVIDENCE`
-   - ตรวจสอบความเข้ากันได้ย้อนหลังของ SQL Migration `001..007` จากไฟล์จริงบนดิสก์ (`Inspect-SamAttMigration007BackwardCompatibility` / `analyzeMigration007BackwardCompatibility`) และรายงานสถานะแยกตามสภาพแวดล้อมจริง (`staticDdlAnalysisStatus = "VERIFIED"`, `sqliteSandboxVerificationStatus = "VERIFIED"`, `mariadbVerificationStatus = "NOT_VERIFIED"`)
+2. **Mandatory Fail-Closed Child Process Ownership, Spawn-to-Registration Handshake & Per-Process Test Lock Isolation (`HF242-R02`, `P0-01`)**:
+   - ทั้ง `ScannerTimeCli.exe` และ `ScannerSyncCli.exe` บังคับบันทึก `childPid` ลงในไฟล์ล็อกทันทีหลัง Spawn สำหรับโปรเซสลูกจริง โดยห้ามกลืนข้อผิดพลาด (`catch {}` ถูกลบออกทั้งหมด) หากบันทึกไม่สำเร็จจะสั่ง `SIGTERM` -> `SIGKILL` โปรเซสลูกทันที กักกันล็อกเป็นสถานะ `BLOCKED_UNCONFIRMED_CHILD` หากยืนยันการจบของโปรเซสลูกไม่ได้ และปฏิเสธด้วย `SCANNER_CHILD_OWNERSHIP_REGISTRATION_FAILED`
+   - แยกสัญญา Mock Process Runner (`setScannerExeProcessRunnerForTests`) ไม่ให้ถูกปฏิบัติเสมือนเป็นโปรเซสลูกจริง และแยกโฟลเดอร์ล็อกเริ่มต้นต่อโปรเซสทดสอบใน `os.tmpdir()` (`sam_att_scanner_locks_test_pid_<pid>`) เพื่อไม่ให้ชุดทดสอบที่รันขนานกันชนกันบน `<repoRoot>/State/scanner_locks`
+3. **Existing Installation State Directory Provisioning, Windows Token SID Verification & Quiescence (`HF242-R03`, `HF243-R04`, `P1-03`)**:
+   - `Initialize-SamAttScannerStateDirectory` รองรับ `-LogFilePath` และแยกสถานะ `-DryRun` (`AclVerified = $false`, `WriteVerified = $false`, `Status = "PLANNED"`) ออกจากโหมดสร้างจริงที่ตั้งค่า NTFS ACL ตามบัญชีบริการของ `SamAttV2Standalone`
+   - `Test-SamAttServiceIdentityLockProbe` ตรวจสอบ Windows Token และ SID จริงของโปรเซสที่รัน (`[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value` เทียบกับ `S-1-5-20` หรือ SID ของบัญชีบริการ) โดยไม่อนุญาตให้พารามิเตอร์ `-ExecutedUnderServiceIdentity` เพียงอย่างเดียวตั้งค่า `ServiceIdentityWriteVerified = $true` หรือ `ServiceWriteProbeStatus = "VERIFIED"` และแยกรายงานสถานะ `AdminProbeStatus`, `ServiceWriteProbeStatus` (`NOT_VERIFIED` เมื่อรันภายใต้บัญชี Administrator/CI Runner) และ `CrossAppIsolationStatus` (`NOT_VERIFIED` เมื่อแชร์ `NT AUTHORITY\NetworkService`)
+4. **Database Rollback Guard Wiring, Migration 007 DDL Proof & Distinct Legacy Rollback Evidence (`HF242-R04`, `HF243-R03`, `HF243-R05`, `P0-02`, `P1-04`)**:
+   - `Rollback_Sam_Att.ps1` เรียก `Get-SamAttAppliedDatabaseMigrations` เพื่อดึงรายการ Applied Migrations จริงจากฐานข้อมูลก่อนหยุดบริการและส่งเข้า `Test-SamAttRollbackDatabaseCompatibility` แบบ Fail-Closed (`ROLLBACK_DATABASE_COMPATIBILITY_NOT_VERIFIED`)
+   - ยกเลิกการ Hardcode `SqliteSandboxVerificationStatus = "VERIFIED"` (รายงาน `"NOT_VERIFIED"` จนกว่าจะมีหลักฐานการรัน Probe บน SQLite Sandbox จริงพร้อม `AppliedSchemaVersions`) และไม่อนุญาตให้ใช้เพียง Boolean Flag (`-MariaDbCompatibilityVerified`) โดยไม่มีหลักฐานการตรวจสอบฐานข้อมูลจริง
+   - แยกประเภทหลักฐานการทดสอบ Rollback (`Get-SamAttLegacyRollbackVerificationEvidence` / `classifyLegacyRollbackVerificationEvidence`) ออกเป็น 3 หมวดชัดเจน:
+     - `SYNTHETIC_FIXTURE` (`SyntheticFixtureStatus = "VERIFIED"`)
+     - `HISTORICAL_CHECKOUT_STATIC_VERIFICATION` (`HistoricalCheckoutStaticVerificationStatus = "VERIFIED"` บน Git Commit จริง `7297ce867133bef666ff338a50318c9b7d1efa3b` และ `8b7eebea6017c72a85c2b6d4c9a9d8e20159502d`)
+     - `ACTUAL_HISTORICAL_UPGRADE_ROLLBACK_TEST` (`ActualHistoricalRollbackStatus = "NOT_VERIFIED"` เนื่องจากใน CI ไม่ได้สั่ง Build → Activate Service → Health Check → Live Rollback จาก Historical Release เต็มวงจร)
 5. **SyncTime Ticket HMAC Key Lock-File Binding (`HF242-R05`)**:
    - ผูก `ticketHmacKeySha256` ลงในไฟล์ Device Lock บนดิสก์เมื่อสร้างตั๋ว `SyncTime` และบังคับให้ `ScannerTimeCli.exe` ตรวจสอบทั้ง `ticket.IssuerPid == activeLockHandle.ParentOwnerPid` และ `SHA256(SAM_ATT_SYNCTIME_HMAC_KEY) == activeLockHandle.TicketHmacKeySha256`
 
@@ -143,12 +148,9 @@ D:\WebApps\Sam_Att\App\ScannerReader\ScannerTimeCli.exe --mode GetTime --machine
 
 ## 8. การแยกสถานะการตรวจรับ (Automated CI Acceptance vs Physical Hardware & Live MariaDB Acceptance)
 
-- **Automated CI Acceptance (ผ่านการตรวจสอบอัตโนมัติใน CI / Sandbox — `HF24-01..42`, `HF241-01..16`, `HF242-01..34`, `HF243-01..40`, `HF2431-01..40` รวม 172 กรณีทดสอบ)**:
-  - ตรวจสอบ PowerShell Parameter Contracts (`Test-SamAttPowerShellParameterContracts`), Canonical Artifact Byte Correspondence, 32-bit `.NET 10 win-x86` Runtime Smoke Test, Mandatory Fail-Closed Child Ownership & Spawn-to-Registration Handshake, State Directory ACL & Lock/Ticket Probe, Static DDL + SQLite Sandbox Migration `007` Backward Compatibility และ Authentic Git Checkout Rollback (`HOTFIX #20` & `HOTFIX #23`)
-- **Live MariaDB Production Server Verification (`NOT VERIFIED` ใน CI)**:
+- **Automated CI Acceptance (ผ่านการตรวจสอบอัตโนมัติใน CI / Sandbox — `Groups A..K` ใน `scanner-time-management-hf24.test.ts`)**:
+  - ตรวจสอบ Per-Process Test Lock Isolation (`P0-01`), Database Rollback Guard Wiring (`P0-02`), Windows Token SID Verification (`P1-03`: `AdminProbeStatus = "VERIFIED"`, `ServiceWriteProbeStatus = "NOT_VERIFIED"`, `CrossAppIsolationStatus = "NOT_VERIFIED"`), Legacy Rollback Evidence Classification (`P1-04`: `SyntheticFixtureStatus = "VERIFIED"`, `HistoricalCheckoutStaticVerificationStatus = "VERIFIED"`, `ActualHistoricalRollbackStatus = "NOT_VERIFIED"`), PowerShell Parameter Contracts, Canonical Artifact Byte Correspondence และ 32-bit `.NET 10 win-x86` Runtime Smoke Test
+- **Live MariaDB Production Server Verification (`MariaDbVerificationStatus = "NOT_VERIFIED"` ใน CI)**:
   - การรันคำสั่งของ `HOTFIX #20` (`006`) บนฐานข้อมูล MariaDB จริงที่แปลง Schema `007` แล้ว ต้องตรวจสอบบนเครื่องแม่ข่ายฐานข้อมูลของโรงพยาบาล (`10.1.0.201`) ก่อนสั่ง Rollback ข้ามรุ่นใน Production
-- **Physical Hardware Acceptance (`NOT VERIFIED` — รอการตรวจรับกับเครื่องสแกนจริงบนเครือข่ายโรงพยาบาล `10.2.0.51..53`)**:
-  - ต้องดำเนินการทดสอบเชื่อมต่อจริง (`FK_ConnectNet`, `FK_GetDeviceTime`, `FK_SetDeviceTime`) บนเครื่องแม่ข่าย Windows Server 2025 Standard ที่เชื่อมต่อเครือข่าย LAN เดียวกับเครื่องสแกนลายนิ้วมือจริงก่อนเปิดใช้งานปรับเวลาในสภาพแวดล้อม Production (`PRODUCTION ACCEPTANCE: PENDING`, `WEB UPDATE STATUS: DISABLED`)
-
-
-
+- **Actual Full-Lifecycle Historical Upgrade/Rollback (`ActualHistoricalRollbackStatus = "NOT_VERIFIED"` ใน CI)** และ **Physical Hardware Acceptance (`NOT_VERIFIED` — รอการตรวจรับกับเครื่องสแกนจริงบนเครือข่ายโรงพยาบาล `10.2.0.51..53`)**:
+  - ต้องดำเนินการทดสอบบนเครื่องแม่ข่าย Windows Server 2025 Standard ที่เชื่อมต่อฐานข้อมูลจริงและเครือข่าย LAN เดียวกับเครื่องสแกนลายนิ้วมือจริงก่อนเปิดใช้งานปรับเวลาในสภาพแวดล้อม Production (`PRODUCTION ACCEPTANCE: PENDING`, `WEB UPDATE STATUS: DISABLED`)

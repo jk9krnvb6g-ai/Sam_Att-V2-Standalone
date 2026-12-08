@@ -1921,7 +1921,19 @@ export function verifyRollbackDatabaseCompatibility(params: {
   targetReleaseId?: string;
   migration007FilePath?: string;
   sqliteSandboxVerified?: boolean;
+  sqliteSandboxProbeEvidence?: {
+    engine: 'sqlite';
+    legacyInsertWithout007ColumnsVerified: boolean;
+    coreTablesQueryable: boolean;
+  };
   mariadbCompatibilityVerified?: boolean;
+  mariadbRuntimeProbeEvidence?: {
+    engine: 'mysql';
+    connectionVerified: boolean;
+    checksumMismatchesCount: number;
+    legacyQueriesVerified: boolean;
+  };
+  requireAppliedSchemaVersions?: boolean;
   requireMariaDbRuntimeVerification?: boolean;
   requireDatabaseVerification?: boolean;
 }): {
@@ -1939,7 +1951,7 @@ export function verifyRollbackDatabaseCompatibility(params: {
   migration007BackwardCompatible: boolean;
   migration007Analysis: Migration007CompatibilityAnalysis | null;
   staticDdlAnalysisStatus: 'VERIFIED' | 'NOT_VERIFIED';
-  sqliteSandboxVerificationStatus: 'VERIFIED';
+  sqliteSandboxVerificationStatus: 'VERIFIED' | 'NOT_VERIFIED';
   mariadbVerificationStatus: 'VERIFIED' | 'NOT_VERIFIED';
 } {
   const directMigrationsMode = Boolean(
@@ -1961,12 +1973,14 @@ export function verifyRollbackDatabaseCompatibility(params: {
   const effectiveAppliedVersions = params.appliedSchemaVersions || params.appliedDatabaseMigrations;
 
   if (
-    params.requireDatabaseVerification &&
+    (params.requireDatabaseVerification ||
+      params.requireAppliedSchemaVersions ||
+      params.requireMariaDbRuntimeVerification) &&
     (!effectiveAppliedVersions || effectiveAppliedVersions.length === 0)
   ) {
     throw makeError(
       schemaErrCode,
-      `${schemaErrCode}: Database schema state could not be verified prior to rollback.`,
+      `${schemaErrCode}: Database schema state (appliedSchemaVersions) could not be verified prior to rollback (fail-closed).`,
       409
     );
   }
@@ -2042,6 +2056,7 @@ export function verifyRollbackDatabaseCompatibility(params: {
     targetCommit === '8b7eebea6017c72a85c2b6d4c9a9d8e20159502d' ||
     targetCommit === 'bc229631826f8e86afdfe1be06f834f367b8c95a' ||
     targetCommit === '41d339787d45329d0a8c9b0e1f8a7fa0f3960a49' ||
+    targetCommit === 'd2dbb7805c52e2a672c339f7a5c6a28a4098b5ce' ||
     /(hf23|hf24|2\.1\.(1[5-9]|[2-9]\d))/i.test(targetReleaseId) ||
     cap === 'SCANNER_TIME_CAPABLE'
   ) {
@@ -2134,8 +2149,9 @@ export function verifyRollbackDatabaseCompatibility(params: {
 
   let forwardMigration007BridgeUsed = currentMaxOnDisk === 7 && targetMaxMigrationOnDisk <= 6;
   let effectiveMaxApplied = currentMaxOnDisk;
+  const hasAppliedVersions = Boolean(effectiveAppliedVersions && effectiveAppliedVersions.length > 0);
 
-  if (effectiveAppliedVersions && effectiveAppliedVersions.length > 0) {
+  if (hasAppliedVersions && effectiveAppliedVersions) {
     let maxApplied = 0;
     for (const vStr of effectiveAppliedVersions) {
       const mPrefix = /^(\d+)/.exec(String(vStr || '').trim());
@@ -2180,6 +2196,23 @@ export function verifyRollbackDatabaseCompatibility(params: {
     }
   }
 
+  const sqliteEvidenceVerified = Boolean(
+    hasAppliedVersions &&
+      params.sqliteSandboxProbeEvidence &&
+      params.sqliteSandboxProbeEvidence.engine === 'sqlite' &&
+      params.sqliteSandboxProbeEvidence.legacyInsertWithout007ColumnsVerified === true &&
+      params.sqliteSandboxProbeEvidence.coreTablesQueryable === true
+  );
+
+  const mariadbEvidenceVerified = Boolean(
+    hasAppliedVersions &&
+      params.mariadbRuntimeProbeEvidence &&
+      params.mariadbRuntimeProbeEvidence.engine === 'mysql' &&
+      params.mariadbRuntimeProbeEvidence.connectionVerified === true &&
+      params.mariadbRuntimeProbeEvidence.checksumMismatchesCount === 0 &&
+      params.mariadbRuntimeProbeEvidence.legacyQueriesVerified === true
+  );
+
   if (forwardMigration007BridgeUsed) {
     if (!mig007Analysis || !mig007Analysis.ok) {
       throw makeError(
@@ -2188,13 +2221,19 @@ export function verifyRollbackDatabaseCompatibility(params: {
         409
       );
     }
-    if (params.requireMariaDbRuntimeVerification && !params.mariadbCompatibilityVerified) {
+    if (params.requireMariaDbRuntimeVerification && !mariadbEvidenceVerified) {
       throw makeError(
         schemaErrCode,
-        `${schemaErrCode}: Schema 007 -> HOTFIX #20 rollback requires verified MariaDB runtime compatibility evidence (mariadbVerificationStatus=NOT_VERIFIED).`,
+        `${schemaErrCode}: Schema 007 -> HOTFIX #20 rollback requires verified MariaDB runtime compatibility evidence (caller-supplied boolean flags alone are not accepted; mariadbVerificationStatus=NOT_VERIFIED).`,
         409
       );
     }
+  } else if (params.requireMariaDbRuntimeVerification && !mariadbEvidenceVerified) {
+    throw makeError(
+      schemaErrCode,
+      `${schemaErrCode}: Rollback requires verified MariaDB runtime compatibility evidence (mariadbVerificationStatus=NOT_VERIFIED).`,
+      409
+    );
   }
 
   return {
@@ -2212,8 +2251,83 @@ export function verifyRollbackDatabaseCompatibility(params: {
     migration007BackwardCompatible: Boolean(mig007Analysis?.ok),
     migration007Analysis: mig007Analysis,
     staticDdlAnalysisStatus: mig007Analysis?.ok ? 'VERIFIED' : 'NOT_VERIFIED',
-    sqliteSandboxVerificationStatus: 'VERIFIED',
-    mariadbVerificationStatus: params.mariadbCompatibilityVerified ? 'VERIFIED' : 'NOT_VERIFIED',
+    sqliteSandboxVerificationStatus: sqliteEvidenceVerified ? 'VERIFIED' : 'NOT_VERIFIED',
+    mariadbVerificationStatus: mariadbEvidenceVerified ? 'VERIFIED' : 'NOT_VERIFIED',
+  };
+}
+
+export type LegacyRollbackEvidenceType =
+  | 'SYNTHETIC_FIXTURE'
+  | 'HISTORICAL_CHECKOUT_STATIC_VERIFICATION'
+  | 'ACTUAL_HISTORICAL_UPGRADE_ROLLBACK_TEST';
+
+export interface LegacyRollbackVerificationEvidenceReport {
+  evidenceCategories: readonly LegacyRollbackEvidenceType[];
+  highestVerifiedEvidenceType: LegacyRollbackEvidenceType | 'NONE';
+  syntheticFixtureStatus: 'VERIFIED' | 'NOT_VERIFIED';
+  historicalCheckoutStaticVerificationStatus: 'VERIFIED' | 'NOT_VERIFIED';
+  actualHistoricalRollbackStatus: 'VERIFIED' | 'NOT_VERIFIED';
+  verifiedHistoricalCommits: string[];
+  fullLifecycleSteps: {
+    historicalReleaseBuiltFromCheckout: boolean;
+    historicalServiceActivated: boolean;
+    historicalHealthCheckPassed: boolean;
+    historicalLiveRollbackExecuted: boolean;
+  };
+}
+
+export function classifyLegacyRollbackVerificationEvidence(params: {
+  syntheticFixtureRollbackVerified?: boolean;
+  historicalCheckoutStaticVerified?: boolean;
+  verifiedHistoricalCommits?: string[];
+  historicalReleaseBuiltFromCheckout?: boolean;
+  historicalServiceActivated?: boolean;
+  historicalHealthCheckPassed?: boolean;
+  historicalLiveRollbackExecuted?: boolean;
+}): LegacyRollbackVerificationEvidenceReport {
+  const verifiedCommits = Array.isArray(params.verifiedHistoricalCommits)
+    ? params.verifiedHistoricalCommits.filter((c) => /^[0-9a-f]{40}$/i.test(String(c || '').trim()))
+    : [];
+  const actualFullCycleVerified = Boolean(
+    params.historicalReleaseBuiltFromCheckout &&
+      params.historicalServiceActivated &&
+      params.historicalHealthCheckPassed &&
+      params.historicalLiveRollbackExecuted &&
+      verifiedCommits.length > 0
+  );
+  const historicalStaticVerified = Boolean(
+    params.historicalCheckoutStaticVerified && verifiedCommits.length > 0
+  );
+  const syntheticVerified = Boolean(params.syntheticFixtureRollbackVerified);
+
+  let highestVerifiedEvidenceType: LegacyRollbackEvidenceType | 'NONE' = 'NONE';
+  if (actualFullCycleVerified) {
+    highestVerifiedEvidenceType = 'ACTUAL_HISTORICAL_UPGRADE_ROLLBACK_TEST';
+  } else if (historicalStaticVerified) {
+    highestVerifiedEvidenceType = 'HISTORICAL_CHECKOUT_STATIC_VERIFICATION';
+  } else if (syntheticVerified) {
+    highestVerifiedEvidenceType = 'SYNTHETIC_FIXTURE';
+  }
+
+  return {
+    evidenceCategories: [
+      'SYNTHETIC_FIXTURE',
+      'HISTORICAL_CHECKOUT_STATIC_VERIFICATION',
+      'ACTUAL_HISTORICAL_UPGRADE_ROLLBACK_TEST',
+    ] as const,
+    highestVerifiedEvidenceType,
+    syntheticFixtureStatus: syntheticVerified ? 'VERIFIED' : 'NOT_VERIFIED',
+    historicalCheckoutStaticVerificationStatus: historicalStaticVerified
+      ? 'VERIFIED'
+      : 'NOT_VERIFIED',
+    actualHistoricalRollbackStatus: actualFullCycleVerified ? 'VERIFIED' : 'NOT_VERIFIED',
+    verifiedHistoricalCommits: verifiedCommits,
+    fullLifecycleSteps: {
+      historicalReleaseBuiltFromCheckout: Boolean(params.historicalReleaseBuiltFromCheckout),
+      historicalServiceActivated: Boolean(params.historicalServiceActivated),
+      historicalHealthCheckPassed: Boolean(params.historicalHealthCheckPassed),
+      historicalLiveRollbackExecuted: Boolean(params.historicalLiveRollbackExecuted),
+    },
   };
 }
 
@@ -2283,5 +2397,6 @@ export function verifyRollbackCandidateAgainstPolicy(params: {
     integrityCheck,
   };
 }
+
 
 

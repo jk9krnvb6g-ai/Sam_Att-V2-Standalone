@@ -510,14 +510,73 @@ export function validateAndResolveCanonicalScannerLockDir(options?: {
   return canonicalDir;
 }
 
-export function resolveScannerCrossProcessLockDir(exePath?: string): string {
-  const isProductionRuntime =
+const DEFAULT_ISOLATED_TEST_PROCESS_LOCK_DIR = path.resolve(
+  os.tmpdir(),
+  `sam_att_scanner_locks_test_pid_${process.pid}`
+);
+let isolatedTestLockDirExitCleanupRegistered = false;
+
+function isProductionScannerLockRuntime(): boolean {
+  return (
     process.env.NODE_ENV === 'production' ||
     process.env.SAM_ATT_PRODUCTION_RUNTIME === 'true' ||
-    process.env.SAM_ATT_DISABLE_TEST_HOOKS === 'true';
+    process.env.SAM_ATT_DISABLE_TEST_HOOKS === 'true'
+  );
+}
+
+export function isIsolatedTestProcessRuntime(): boolean {
+  if (isProductionScannerLockRuntime()) {
+    return false;
+  }
+  if (
+    process.env.NODE_ENV === 'test' ||
+    Boolean(process.env.NODE_TEST_CONTEXT) ||
+    process.env.SAM_ATT_ISOLATED_TEST_PROCESS === 'true'
+  ) {
+    return true;
+  }
+  if (
+    process.execArgv.some((arg) => arg === '--test' || arg.startsWith('--test-')) ||
+    process.argv.some((arg) => arg === '--test' || /\.test\.[cm]?[jt]s$/i.test(arg))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function getDefaultIsolatedTestProcessLockDir(): string {
+  return DEFAULT_ISOLATED_TEST_PROCESS_LOCK_DIR;
+}
+
+function registerIsolatedTestLockDirExitCleanup(): void {
+  if (isolatedTestLockDirExitCleanupRegistered) return;
+  isolatedTestLockDirExitCleanupRegistered = true;
+  process.once('exit', () => {
+    try {
+      if (fs.existsSync(DEFAULT_ISOLATED_TEST_PROCESS_LOCK_DIR)) {
+        fs.rmSync(DEFAULT_ISOLATED_TEST_PROCESS_LOCK_DIR, { recursive: true, force: true });
+      }
+    } catch {
+      // ignore exit cleanup errors
+    }
+  });
+}
+
+export function resolveScannerCrossProcessLockDir(exePath?: string): string {
+  const isProductionRuntime = isProductionScannerLockRuntime();
   if (!isProductionRuntime && customCrossProcessLockDirForTests) {
     assertPathHasNoTraversalOrSymlink(customCrossProcessLockDirForTests);
     return path.resolve(customCrossProcessLockDirForTests);
+  }
+  if (
+    !isProductionRuntime &&
+    !exePath &&
+    !process.env.SAM_ATT_SCANNER_LOCK_DIR &&
+    isIsolatedTestProcessRuntime()
+  ) {
+    assertPathHasNoTraversalOrSymlink(DEFAULT_ISOLATED_TEST_PROCESS_LOCK_DIR);
+    registerIsolatedTestLockDirExitCleanup();
+    return DEFAULT_ISOLATED_TEST_PROCESS_LOCK_DIR;
   }
   return validateAndResolveCanonicalScannerLockDir({
     exePath,
@@ -721,7 +780,13 @@ function inspectAndRecoverCrossProcessLockFile(
   let rawText = '';
   try {
     rawText = fs.readFileSync(lockFilePath, 'utf8').trim();
-  } catch {
+  } catch (err: unknown) {
+    if (
+      String((err as { code?: string })?.code || '') === 'ENOENT' ||
+      !fs.existsSync(lockFilePath)
+    ) {
+      return null;
+    }
     throw new ScannerTimeError(
       'SCANNER_LOCK_CORRUPTED_FAIL_CLOSED',
       `SCANNER_LOCK_CORRUPTED_FAIL_CLOSED: ไม่สามารถอ่านไฟล์ล็อก "${path.basename(lockFilePath)}" ได้ ระบบจึงระงับการเข้าถึงแบบ Fail-Closed`,

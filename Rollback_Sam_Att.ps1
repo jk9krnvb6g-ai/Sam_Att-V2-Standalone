@@ -26,6 +26,8 @@ param(
     [string]$LockFilePath = "",
     [string]$ParentLockId = "",
     [string]$ApprovedReleasesPath = "",
+    [string[]]$AppliedSchemaVersions = @(),
+    [switch]$RequireDatabaseRuntimeVerification,
     [switch]$RequireApprovedRelease,
     [switch]$UseLastKnownGood,
     [switch]$DryRun,
@@ -183,7 +185,26 @@ if (-not $capClass.ok -or $capClass.Classification -eq "UNKNOWN_OR_UNTRUSTED") {
     throw "ROLLBACK_SCANNER_ARTIFACT_TAMPERED: Target snapshot '$SnapshotDir' could not be classified as a trusted release capability ($($capClass.ReasonCode): $($capClass.Message))."
 }
 
-[void](Test-SamAttRollbackDatabaseCompatibility -ReleaseCapability $capClass.Classification -TargetSnapshotAppDir $appSnapDir -ActiveAppDir $AppDir -FailureCode "ROLLBACK_DATABASE_COMPATIBILITY_NOT_VERIFIED")
+$isOfflineSandboxMode = ($isDryRunMode -or $SkipServiceRestart.IsPresent) -and (-not $RequireDatabaseRuntimeVerification.IsPresent)
+$dbMigrationState = Get-SamAttAppliedDatabaseMigrations `
+    -SamAttRoot $SamAttRoot `
+    -AppDir $AppDir `
+    -ExplicitAppliedSchemaVersions $AppliedSchemaVersions `
+    -AllowFallbackToDiskWhenOfflineSandbox:$isOfflineSandboxMode `
+    -FailureCode "ROLLBACK_DATABASE_COMPATIBILITY_NOT_VERIFIED"
+
+$requireMariaDbRuntime = ((-not $isOfflineSandboxMode) -or $RequireDatabaseRuntimeVerification.IsPresent)
+[void](Test-SamAttRollbackDatabaseCompatibility `
+    -ReleaseCapability $capClass.Classification `
+    -TargetSnapshotAppDir $appSnapDir `
+    -ActiveAppDir $AppDir `
+    -AppliedSchemaVersions $dbMigrationState.AppliedSchemaVersions `
+    -TargetCommitSha $snapCommit `
+    -TargetReleaseId ([string]$verifiedSnapshot.releaseId) `
+    -DatabaseInspectionResult $dbMigrationState `
+    -RequireAppliedSchemaVersions:(-not $isOfflineSandboxMode) `
+    -RequireMariaDbRuntimeVerification:$requireMariaDbRuntime `
+    -FailureCode "ROLLBACK_DATABASE_COMPATIBILITY_NOT_VERIFIED")
 Assert-SamAttScannerTimeCliIntegrity -RootDir $appSnapDir -FailureCode "ROLLBACK_SCANNER_ARTIFACT_TAMPERED" -ReleaseCapability $capClass.Classification
 
 if ($RequireApprovedRelease) {

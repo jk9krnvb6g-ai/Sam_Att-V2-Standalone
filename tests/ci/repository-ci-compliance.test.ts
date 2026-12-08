@@ -254,6 +254,22 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
       '.github/workflows/ci.yml must never pass wildcard * to -LiteralPath'
     );
   });
+
+  await t.test('7. HOTFIX #24.3.2 FINAL: P0-02 Database Rollback Guard, P1-03 Windows Token SID Probe & P1-04 Legacy Rollback Evidence Classification in CI', () => {
+    assert.ok(
+      ciYaml.includes('AdminProbeStatus -ne "VERIFIED"') &&
+        ciYaml.includes('ServiceIdentityWriteVerified -ne $false') &&
+        ciYaml.includes('ServiceWriteProbeStatus -ne "NOT_VERIFIED"') &&
+        ciYaml.includes('CrossAppIsolationStatus -ne "NOT_VERIFIED"') &&
+        ciYaml.includes('SqliteSandboxVerificationStatus -ne "NOT_VERIFIED"') &&
+        ciYaml.includes('MariaDbVerificationStatus -ne "NOT_VERIFIED"') &&
+        ciYaml.includes('Get-SamAttLegacyRollbackVerificationEvidence') &&
+        ciYaml.includes('ActualHistoricalRollbackStatus -ne "NOT_VERIFIED"') &&
+        ciYaml.includes('HISTORICAL_CHECKOUT_STATIC_VERIFICATION') &&
+        ciYaml.includes('SYNTHETIC_FIXTURE'),
+      '.github/workflows/ci.yml must verify HOTFIX #24.3.2 P0-02, P1-03, and P1-04 acceptance gates'
+    );
+  });
 });
 
 

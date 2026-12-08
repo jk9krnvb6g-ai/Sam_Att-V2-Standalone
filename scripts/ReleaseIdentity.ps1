@@ -1360,6 +1360,182 @@ function Inspect-SamAttMigration007BackwardCompatibility {
     }
 }
 
+function Get-SamAttAppliedDatabaseMigrations {
+    param(
+        [string]$SamAttRoot = "D:\WebApps\Sam_Att",
+        [string]$AppDir = "",
+        [string]$ConfigEnvPath = "",
+        [string[]]$ExplicitAppliedSchemaVersions = @(),
+        [switch]$AllowFallbackToDiskWhenOfflineSandbox,
+        [string]$FailureCode = "ROLLBACK_DATABASE_COMPATIBILITY_NOT_VERIFIED"
+    )
+
+    if ([string]::IsNullOrWhiteSpace($AppDir)) {
+        $AppDir = Join-Path $SamAttRoot "App"
+    }
+    if ([string]::IsNullOrWhiteSpace($ConfigEnvPath)) {
+        $candEnv = Join-Path (Join-Path $SamAttRoot "Config") ".env"
+        if (Test-Path -LiteralPath $candEnv -PathType Leaf) {
+            $ConfigEnvPath = $candEnv
+        } else {
+            $candAppEnv = Join-Path $AppDir ".env"
+            if (Test-Path -LiteralPath $candAppEnv -PathType Leaf) {
+                $ConfigEnvPath = $candAppEnv
+            }
+        }
+    }
+
+    if ($null -ne $ExplicitAppliedSchemaVersions -and @($ExplicitAppliedSchemaVersions).Count -gt 0) {
+        $cleaned = New-Object System.Collections.Generic.List[string]
+        foreach ($v in @($ExplicitAppliedSchemaVersions)) {
+            $trimV = ([string]$v).Trim()
+            if (-not [string]::IsNullOrWhiteSpace($trimV)) {
+                [void]$cleaned.Add($trimV)
+            }
+        }
+        if ($cleaned.Count -gt 0) {
+            return [PSCustomObject]@{
+                ok                      = $true
+                Source                  = "EXPLICIT_PARAMETER"
+                LiveDatabaseVerified    = $false
+                DatabaseEngine          = "unknown"
+                MariaDbRuntimeVerified  = $false
+                SqliteSandboxVerified   = $false
+                ChecksumMismatchesCount = 0
+                AppliedMigrations       = $cleaned.ToArray()
+                AppliedSchemaVersions   = $cleaned.ToArray()
+            }
+        }
+    }
+
+    $preflightEntry = ""
+    $preflightArgs = @()
+    $distPreflight = Join-Path $AppDir "dist\backend\src\database\cli-preflight.js"
+    $srcPreflight = Join-Path $AppDir "backend\src\database\cli-preflight.ts"
+    $repoSrcPreflight = Join-Path (Split-Path -Parent $PSScriptRoot) "backend\src\database\cli-preflight.ts"
+
+    if (Test-Path -LiteralPath $distPreflight -PathType Leaf) {
+        $preflightEntry = $distPreflight
+        $preflightArgs = @($distPreflight, "--json")
+    } elseif (Test-Path -LiteralPath $srcPreflight -PathType Leaf) {
+        $preflightEntry = $srcPreflight
+        $preflightArgs = @("--import", "tsx", $srcPreflight, "--json")
+    } elseif (Test-Path -LiteralPath $repoSrcPreflight -PathType Leaf) {
+        $preflightEntry = $repoSrcPreflight
+        $preflightArgs = @("--import", "tsx", $repoSrcPreflight, "--json")
+    }
+
+    $liveErrorDetail = ""
+    if (-not [string]::IsNullOrWhiteSpace($preflightEntry) -and (-not [string]::IsNullOrWhiteSpace($ConfigEnvPath)) -and (Test-Path -LiteralPath $ConfigEnvPath -PathType Leaf)) {
+        $nodeCmd = Get-Command "node" -ErrorAction SilentlyContinue
+        if ($null -ne $nodeCmd) {
+            $prevDotenv = $env:DOTENV_CONFIG_PATH
+            try {
+                $env:DOTENV_CONFIG_PATH = $ConfigEnvPath
+                $rawJsonLines = @(& $nodeCmd.Source @preflightArgs 2>$null)
+                $rawJsonText = ($rawJsonLines -join "`n").Trim()
+                if (-not [string]::IsNullOrWhiteSpace($rawJsonText)) {
+                    $reportObj = $rawJsonText | ConvertFrom-Json
+                    $connStatus = ""
+                    if ($null -ne $reportObj.categories -and $null -ne $reportObj.categories.databaseConnection) {
+                        $connStatus = [string]$reportObj.categories.databaseConnection.status
+                    }
+                    $checksumMismatches = 0
+                    if ($null -ne $reportObj.categories -and $null -ne $reportObj.categories.schemaReadiness) {
+                        $checksumMismatches = [int]$reportObj.categories.schemaReadiness.checksumMismatchesCount
+                    }
+                    $dbEngine = ([string]$reportObj.engine).Trim().ToLowerInvariant()
+                    $versionsList = New-Object System.Collections.Generic.List[string]
+                    $filesList = New-Object System.Collections.Generic.List[string]
+
+                    if ($null -ne $reportObj.appliedSchemaVersions) {
+                        foreach ($sv in @($reportObj.appliedSchemaVersions)) {
+                            if (-not [string]::IsNullOrWhiteSpace([string]$sv)) {
+                                [void]$versionsList.Add(([string]$sv).Trim())
+                            }
+                        }
+                    }
+                    if ($null -ne $reportObj.appliedMigrations) {
+                        foreach ($mf in @($reportObj.appliedMigrations)) {
+                            $mfStr = ([string]$mf).Trim()
+                            if (-not [string]::IsNullOrWhiteSpace($mfStr)) {
+                                [void]$filesList.Add($mfStr)
+                                if ($versionsList.Count -eq 0 -and ($mfStr -match '^(\d+)_')) {
+                                    [void]$versionsList.Add(("{0:D3}" -f [int]$Matches[1]))
+                                }
+                            }
+                        }
+                    }
+
+                    if ($connStatus -eq "PASS" -and $checksumMismatches -eq 0 -and $versionsList.Count -gt 0) {
+                        return [PSCustomObject]@{
+                            ok                      = $true
+                            Source                  = "LIVE_DATABASE_PREFLIGHT"
+                            LiveDatabaseVerified    = $true
+                            DatabaseEngine          = $dbEngine
+                            MariaDbRuntimeVerified  = ($dbEngine -eq "mysql")
+                            SqliteSandboxVerified   = ($dbEngine -eq "sqlite")
+                            ChecksumMismatchesCount = $checksumMismatches
+                            AppliedMigrations       = $filesList.ToArray()
+                            AppliedSchemaVersions   = $versionsList.ToArray()
+                        }
+                    } else {
+                        $errJoined = if ($null -ne $reportObj.errors) { (@($reportObj.errors) -join "; ") } else { "connection=$connStatus, checksumMismatches=$checksumMismatches, appliedCount=$($versionsList.Count)" }
+                        $liveErrorDetail = "Live database preflight did not pass ($errJoined)"
+                    }
+                } else {
+                    $liveErrorDetail = "cli-preflight returned empty output"
+                }
+            } catch {
+                $liveErrorDetail = $_.Exception.Message
+            } finally {
+                $env:DOTENV_CONFIG_PATH = $prevDotenv
+            }
+        } else {
+            $liveErrorDetail = "node executable not found in PATH"
+        }
+    } else {
+        $liveErrorDetail = "Database preflight script or Config\.env not present at '$SamAttRoot'"
+    }
+
+    if (-not $AllowFallbackToDiskWhenOfflineSandbox.IsPresent) {
+        throw "${FailureCode}: Failed to query applied schema_migrations from live database prior to rollback ($liveErrorDetail)."
+    }
+
+    $diskVersions = New-Object System.Collections.Generic.List[string]
+    $diskFiles = New-Object System.Collections.Generic.List[string]
+    $migDirsToCheck = @()
+    if (-not [string]::IsNullOrWhiteSpace($AppDir)) {
+        $migDirsToCheck += (Join-Path $AppDir "database\migrations")
+    }
+    $migDirsToCheck += (Join-Path (Split-Path -Parent $PSScriptRoot) "database\migrations")
+
+    foreach ($mDir in $migDirsToCheck) {
+        if (Test-Path -LiteralPath $mDir -PathType Container) {
+            $sqlFiles = @(Get-ChildItem -LiteralPath $mDir -Filter "*.sql" -File -ErrorAction SilentlyContinue | Sort-Object Name)
+            foreach ($sf in $sqlFiles) {
+                if ($sf.Name -match '^(\d+)_') {
+                    [void]$diskFiles.Add($sf.Name)
+                    [void]$diskVersions.Add(("{0:D3}" -f [int]$Matches[1]))
+                }
+            }
+            if ($diskVersions.Count -gt 0) { break }
+        }
+    }
+
+    return [PSCustomObject]@{
+        ok                      = ($diskVersions.Count -gt 0)
+        Source                  = "OFFLINE_SANDBOX_DISK_MIGRATIONS"
+        LiveDatabaseVerified    = $false
+        DatabaseEngine          = "offline_sandbox"
+        MariaDbRuntimeVerified  = $false
+        SqliteSandboxVerified   = $false
+        ChecksumMismatchesCount = 0
+        AppliedMigrations       = $diskFiles.ToArray()
+        AppliedSchemaVersions   = $diskVersions.ToArray()
+    }
+}
+
 function Test-SamAttRollbackDatabaseCompatibility {
     param(
         [Parameter(Mandatory = $true)][string]$ReleaseCapability,
@@ -1369,13 +1545,28 @@ function Test-SamAttRollbackDatabaseCompatibility {
         [string]$TargetMinSchemaVersion = "",
         [string]$TargetCommitSha = "",
         [string]$TargetReleaseId = "",
+        [PSObject]$DatabaseInspectionResult = $null,
+        [PSObject]$MariaDbRuntimeProbeEvidence = $null,
+        [PSObject]$SqliteSandboxProbeEvidence = $null,
         [switch]$MariaDbCompatibilityVerified,
+        [switch]$SqliteSandboxCompatibilityVerified,
+        [switch]$RequireAppliedSchemaVersions,
         [switch]$RequireMariaDbRuntimeVerification,
         [string]$FailureCode = "ROLLBACK_DATABASE_COMPATIBILITY_NOT_VERIFIED"
     )
 
     if ($ReleaseCapability -eq "UNKNOWN_OR_UNTRUSTED") {
         throw "${FailureCode}: Cannot verify database compatibility for an UNKNOWN_OR_UNTRUSTED rollback target."
+    }
+
+    if ((($null -eq $AppliedSchemaVersions) -or (@($AppliedSchemaVersions).Count -eq 0)) -and
+        ($null -ne $DatabaseInspectionResult) -and
+        ($null -ne $DatabaseInspectionResult.AppliedSchemaVersions)) {
+        $AppliedSchemaVersions = @($DatabaseInspectionResult.AppliedSchemaVersions)
+    }
+
+    if ($RequireAppliedSchemaVersions.IsPresent -and (($null -eq $AppliedSchemaVersions) -or (@($AppliedSchemaVersions).Count -eq 0))) {
+        throw "${FailureCode}: Applied database schema versions are required before rollback and could not be verified (fail-closed)."
     }
 
     # Module 03 (HF243-R03): Inspect actual SQL migration files on disk instead of hardcoding $targetKnownMaxMigration = 7
@@ -1414,7 +1605,7 @@ function Test-SamAttRollbackDatabaseCompatibility {
 
     # Determine target release's required schema floor
     # - HOTFIX #20 (7297ce867133bef666ff338a50318c9b7d1efa3b) only had migrations 001..006 -> required schema floor = 6
-    # - HOTFIX #23 (8b7eebea6017c72a85c2b6d4c9a9d8e20159502d), HOTFIX #24.3, HOTFIX #24.3.1 include 007 -> required schema floor = 7
+    # - HOTFIX #23 (8b7eebea6017c72a85c2b6d4c9a9d8e20159502d), HOTFIX #24.3, HOTFIX #24.3.1, HOTFIX #24.3.2 include 007 -> required schema floor = 7
     $requiredSchemaFloorNum = 0
     if ($targetMaxMigrationOnDisk -gt 0) {
         $requiredSchemaFloorNum = $targetMaxMigrationOnDisk
@@ -1434,6 +1625,7 @@ function Test-SamAttRollbackDatabaseCompatibility {
     } elseif ((Compare-SamAttCommitSha -CommitA $TargetCommitSha -CommitB "8b7eebea6017c72a85c2b6d4c9a9d8e20159502d") -or
               (Compare-SamAttCommitSha -CommitA $TargetCommitSha -CommitB "bc229631826f8e86afdfe1be06f834f367b8c95a") -or
               (Compare-SamAttCommitSha -CommitA $TargetCommitSha -CommitB "41d339787d45329d0a8c9b0e1f8a7fa0f3960a49") -or
+              (Compare-SamAttCommitSha -CommitA $TargetCommitSha -CommitB "d2dbb7805c52e2a672c339f7a5c6a28a4098b5ce") -or
               ($TargetReleaseId -match '(?i)(hf23|hf24|2\.1\.(1[5-9]|[2-9]\d))') -or
               ($ReleaseCapability -eq "SCANNER_TIME_CAPABLE")) {
         if ($targetMaxMigrationOnDisk -lt 7) { $targetMaxMigrationOnDisk = 7 }
@@ -1491,8 +1683,19 @@ function Test-SamAttRollbackDatabaseCompatibility {
         }
     }
 
+    # Evaluate authentic MariaDB and SQLite verification evidence (NEVER trust a bare boolean flag without applied versions + runtime inspection evidence)
+    $hasAppliedVersions = ($null -ne $AppliedSchemaVersions -and @($AppliedSchemaVersions).Count -gt 0)
+    $mariaDbEvidenceVerified = $hasAppliedVersions -and (
+        ($null -ne $DatabaseInspectionResult -and [bool]$DatabaseInspectionResult.LiveDatabaseVerified -and ([string]$DatabaseInspectionResult.DatabaseEngine -eq "mysql") -and ([int]$DatabaseInspectionResult.ChecksumMismatchesCount -eq 0)) -or
+        ($null -ne $MariaDbRuntimeProbeEvidence -and [bool]$MariaDbRuntimeProbeEvidence.ConnectionVerified -and ([string]$MariaDbRuntimeProbeEvidence.Engine -eq "mysql") -and ([int]$MariaDbRuntimeProbeEvidence.ChecksumMismatchesCount -eq 0) -and [bool]$MariaDbRuntimeProbeEvidence.LegacyQueriesVerified)
+    )
+    $sqliteEvidenceVerified = $hasAppliedVersions -and (
+        ($null -ne $DatabaseInspectionResult -and [bool]$DatabaseInspectionResult.LiveDatabaseVerified -and ([string]$DatabaseInspectionResult.DatabaseEngine -eq "sqlite") -and ([int]$DatabaseInspectionResult.ChecksumMismatchesCount -eq 0)) -or
+        ($null -ne $SqliteSandboxProbeEvidence -and [bool]$SqliteSandboxProbeEvidence.LegacyInsertVerified -and [bool]$SqliteSandboxProbeEvidence.CoreTablesQueryable)
+    )
+
     $forwardMigration007BridgeUsed = $false
-    if ($null -ne $AppliedSchemaVersions -and @($AppliedSchemaVersions).Count -gt 0) {
+    if ($hasAppliedVersions) {
         $maxApplied = 0
         foreach ($verStr in @($AppliedSchemaVersions)) {
             $vDigits = (([string]$verStr) -replace '\D+', '')
@@ -1517,10 +1720,16 @@ function Test-SamAttRollbackDatabaseCompatibility {
                 $reason = if ($null -ne $mig007Analysis) { $mig007Analysis.Message } else { "007_smart_shift_and_holiday_management.sql not found for backward compatibility inspection." }
                 throw "${FailureCode}: Cannot roll back from Schema 007 to Schema 006 target because Migration 007 backward-compatibility analysis failed ($reason)."
             }
-            if ($RequireMariaDbRuntimeVerification -and (-not $MariaDbCompatibilityVerified)) {
-                throw "${FailureCode}: Rollback from Schema 007 to Schema 006 target (HOTFIX #20) requires verified MariaDB runtime compatibility evidence, which is currently NOT_VERIFIED."
+            if ($RequireMariaDbRuntimeVerification -and (-not $mariaDbEvidenceVerified)) {
+                throw "${FailureCode}: Rollback from Schema 007 to Schema 006 target (HOTFIX #20) requires verified MariaDB runtime compatibility evidence (caller-supplied boolean flags alone are not accepted), which is currently NOT_VERIFIED."
             }
         }
+    } elseif ($RequireMariaDbRuntimeVerification.IsPresent) {
+        throw "${FailureCode}: MariaDB runtime compatibility verification requires actual applied schema versions from the database (fail-closed)."
+    }
+
+    if ($RequireMariaDbRuntimeVerification.IsPresent -and (-not $mariaDbEvidenceVerified)) {
+        throw "${FailureCode}: MariaDB runtime database verification was required before rollback but live MariaDB inspection evidence is NOT_VERIFIED."
     }
 
     return [PSCustomObject]@{
@@ -1530,11 +1739,61 @@ function Test-SamAttRollbackDatabaseCompatibility {
         TargetMaxMigrationOnDisk        = ("{0:D3}" -f $targetMaxMigrationOnDisk)
         MaxBackwardCompatibleSchema     = ("{0:D3}" -f $maxBackwardCompatibleMigration)
         TargetMinSchemaVersion          = ("{0:D3}" -f $requiredSchemaFloorNum)
+        AppliedSchemaVersions           = @($AppliedSchemaVersions)
         ForwardMigration007BridgeUsed   = $forwardMigration007BridgeUsed
         Migration007Analysis            = $mig007Analysis
         StaticDdlAnalysisStatus         = if ($null -ne $mig007Analysis -and $mig007Analysis.ok) { "VERIFIED" } else { "NOT_VERIFIED" }
-        SqliteSandboxVerificationStatus = "VERIFIED"
-        MariaDbVerificationStatus       = if ($MariaDbCompatibilityVerified) { "VERIFIED" } else { "NOT_VERIFIED" }
+        SqliteSandboxVerificationStatus = if ($sqliteEvidenceVerified) { "VERIFIED" } else { "NOT_VERIFIED" }
+        MariaDbVerificationStatus       = if ($mariaDbEvidenceVerified) { "VERIFIED" } else { "NOT_VERIFIED" }
     }
 }
+
+function Get-SamAttLegacyRollbackVerificationEvidence {
+    param(
+        [switch]$SyntheticFixtureRollbackVerified,
+        [switch]$HistoricalCheckoutStaticVerified,
+        [string[]]$VerifiedHistoricalCommits = @(),
+        [switch]$HistoricalReleaseBuiltFromCheckout,
+        [switch]$HistoricalServiceActivated,
+        [switch]$HistoricalHealthCheckPassed,
+        [switch]$HistoricalLiveRollbackExecuted
+    )
+
+    $actualFullCycleVerified = (
+        $HistoricalReleaseBuiltFromCheckout.IsPresent -and
+        $HistoricalServiceActivated.IsPresent -and
+        $HistoricalHealthCheckPassed.IsPresent -and
+        $HistoricalLiveRollbackExecuted.IsPresent -and
+        (@($VerifiedHistoricalCommits).Count -gt 0)
+    )
+
+    $highestVerifiedEvidenceType = "NONE"
+    if ($actualFullCycleVerified) {
+        $highestVerifiedEvidenceType = "ACTUAL_HISTORICAL_UPGRADE_ROLLBACK_TEST"
+    } elseif ($HistoricalCheckoutStaticVerified.IsPresent -and (@($VerifiedHistoricalCommits).Count -gt 0)) {
+        $highestVerifiedEvidenceType = "HISTORICAL_CHECKOUT_STATIC_VERIFICATION"
+    } elseif ($SyntheticFixtureRollbackVerified.IsPresent) {
+        $highestVerifiedEvidenceType = "SYNTHETIC_FIXTURE"
+    }
+
+    return [PSCustomObject]@{
+        EvidenceCategories                         = @(
+            "SYNTHETIC_FIXTURE",
+            "HISTORICAL_CHECKOUT_STATIC_VERIFICATION",
+            "ACTUAL_HISTORICAL_UPGRADE_ROLLBACK_TEST"
+        )
+        HighestVerifiedEvidenceType                = $highestVerifiedEvidenceType
+        SyntheticFixtureStatus                     = if ($SyntheticFixtureRollbackVerified.IsPresent) { "VERIFIED" } else { "NOT_VERIFIED" }
+        HistoricalCheckoutStaticVerificationStatus = if ($HistoricalCheckoutStaticVerified.IsPresent -and (@($VerifiedHistoricalCommits).Count -gt 0)) { "VERIFIED" } else { "NOT_VERIFIED" }
+        ActualHistoricalRollbackStatus             = if ($actualFullCycleVerified) { "VERIFIED" } else { "NOT_VERIFIED" }
+        VerifiedHistoricalCommits                  = @($VerifiedHistoricalCommits)
+        FullLifecycleSteps                         = [PSCustomObject]@{
+            HistoricalReleaseBuiltFromCheckout = [bool]$HistoricalReleaseBuiltFromCheckout.IsPresent
+            HistoricalServiceActivated         = [bool]$HistoricalServiceActivated.IsPresent
+            HistoricalHealthCheckPassed        = [bool]$HistoricalHealthCheckPassed.IsPresent
+            HistoricalLiveRollbackExecuted     = [bool]$HistoricalLiveRollbackExecuted.IsPresent
+        }
+    }
+}
+
 

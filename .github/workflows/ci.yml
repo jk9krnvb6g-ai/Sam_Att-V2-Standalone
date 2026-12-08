@@ -1364,13 +1364,17 @@ jobs:
           if ($dryStateRes.AclVerified -ne $false -or $dryStateRes.WriteVerified -ne $false -or $dryStateRes.Status -ne "PLANNED" -or $dryStateRes.AclStatus -ne "NOT_VERIFIED" -or $dryStateRes.ServiceWriteProbeStatus -ne "NOT_VERIFIED") {
             throw "DryRun violation: Initialize-SamAttScannerStateDirectory -DryRun must return AclVerified=false, WriteVerified=false, Status=PLANNED"
           }
-          $stateInitRes = Initialize-SamAttScannerStateDirectory -SamAttRoot $hf20UpgradeTestRoot -ServiceName "SamAttV2Standalone" -ServiceAccount "NT AUTHORITY\NetworkService"
+          $stateInitRes = Initialize-SamAttScannerStateDirectory -SamAttRoot $hf20UpgradeTestRoot -ServiceName "SamAttV2Standalone" -ServiceAccount "NT AUTHORITY\NetworkService" -VerifyServiceIdentityProbe
           if (-not $stateInitRes.Ok -or -not $stateInitRes.WriteVerified -or $stateInitRes.DirectoryStatus -ne "CREATED" -or -not (Test-Path -LiteralPath (Join-Path $hf20UpgradeTestRoot "State\scanner_locks") -PathType Container)) {
             throw "Initialize-SamAttScannerStateDirectory failed to provision State\scanner_locks on simulated HOTFIX #20 installation"
           }
-          Write-Host "[PASS] Module 04: DryRun contract (AclVerified=false, WriteVerified=false, Status=PLANNED) & real State\scanner_locks provisioning verified." -ForegroundColor Green
+          if ($stateInitRes.AdminProbeStatus -ne "VERIFIED" -or $stateInitRes.ServiceIdentityWriteVerified -ne $false -or $stateInitRes.ServiceWriteProbeStatus -ne "NOT_VERIFIED" -or $stateInitRes.CrossAppIsolationStatus -ne "NOT_VERIFIED") {
+            throw "P1-03 violation: Passing -VerifyServiceIdentityProbe under Administrator CI runner token must NOT claim ServiceIdentityWriteVerified=true or ServiceWriteProbeStatus=VERIFIED!"
+          }
+          Write-Host "[PASS] Module 04: DryRun contract, real State\scanner_locks provisioning, and P1-03 Windows token SID check (AdminProbeStatus=VERIFIED, ServiceWriteProbeStatus=NOT_VERIFIED, CrossAppIsolationStatus=NOT_VERIFIED) verified." -ForegroundColor Green
 
-          # Test Module 03 & Module 05 (HF243-R03 & HF243-R05): Authentic Historical Release Verification (Level 2/3) + Synthetic Fixture & Anti-Forgery (Level 1)
+          # Test Module 03 & Module 05 (HF243-R03, HF243-R05, P0-02, P1-04):
+          # Distinct Evidence Classification: SYNTHETIC_FIXTURE vs HISTORICAL_CHECKOUT_STATIC_VERIFICATION vs ACTUAL_HISTORICAL_UPGRADE_ROLLBACK_TEST
           . .\scripts\ReleaseIdentity.ps1
           $rbTestRoot = Join-Path $env:TEMP "sam_att_ci_rb_compat_$shortSha"
           $rbApp      = Join-Path $rbTestRoot "App"
@@ -1380,7 +1384,8 @@ jobs:
           New-Item -ItemType Directory -Path $rbApp, (Join-Path $rbApp "ScannerReader"), $rbCfg, $rbBackup, $rbDeploy -Force | Out-Null
           Set-Content -LiteralPath (Join-Path $rbCfg ".env") -Value 'SAM_ATT_DB_PASSWORD="RollbackCompatPassword123"' -Encoding ASCII
 
-          # [Level 2 & Level 3: Authentic Historical Release Verification from Git History]
+          # [HISTORICAL_CHECKOUT_STATIC_VERIFICATION: Static Classification & Schema Floor Verification on Real Git History Commits]
+          $verifiedHistCommits = @()
           foreach ($histSpec in @(
             @{ Commit = "7297ce867133bef666ff338a50318c9b7d1efa3b"; Label = "HOTFIX #20"; ExpectedSchemaFloor = "006" },
             @{ Commit = "8b7eebea6017c72a85c2b6d4c9a9d8e20159502d"; Label = "HOTFIX #23"; ExpectedSchemaFloor = "007" }
@@ -1407,11 +1412,15 @@ jobs:
                 if (-not $histCap.ok -or $histCap.Classification -ne "LEGACY_PRE_SCANNER_TIME") {
                   throw "Authentic historical commit $histCommit ($($histSpec.Label)) failed LEGACY_PRE_SCANNER_TIME classification: $($histCap | ConvertTo-Json -Compress)"
                 }
-                $histDbCompat = Test-SamAttRollbackDatabaseCompatibility -ReleaseCapability "LEGACY_PRE_SCANNER_TIME" -TargetSnapshotAppDir $histWorktree -ActiveAppDir $PWD.Path -AppliedSchemaVersions @("001","002","003","004","005","006","007") -TargetCommitSha $histCommit
+                $histDbCompat = Test-SamAttRollbackDatabaseCompatibility -ReleaseCapability "LEGACY_PRE_SCANNER_TIME" -TargetSnapshotAppDir $histWorktree -ActiveAppDir $PWD.Path -AppliedSchemaVersions @("001","002","003","004","005","006","007") -TargetCommitSha $histCommit -MariaDbCompatibilityVerified
                 if (-not $histDbCompat.ok -or $histDbCompat.RequiredSchemaFloor -ne $histSpec.ExpectedSchemaFloor) {
                   throw "Authentic historical commit $histCommit ($($histSpec.Label)) DB compatibility check failed"
                 }
-                Write-Host "[PASS] [Level 2: Authentic Historical Release Test] Verified $($histSpec.Label) ($histCommit, requiredSchemaFloor=$($histDbCompat.RequiredSchemaFloor))." -ForegroundColor Green
+                if ($histDbCompat.SqliteSandboxVerificationStatus -ne "NOT_VERIFIED" -or $histDbCompat.MariaDbVerificationStatus -ne "NOT_VERIFIED") {
+                  throw "P0-02 violation: SqliteSandboxVerificationStatus must not be hardcoded to VERIFIED and bare -MariaDbCompatibilityVerified flag without runtime probe evidence must remain NOT_VERIFIED"
+                }
+                $verifiedHistCommits += $histCommit
+                Write-Host "[PASS] [HISTORICAL_CHECKOUT_STATIC_VERIFICATION] Verified $($histSpec.Label) ($histCommit, requiredSchemaFloor=$($histDbCompat.RequiredSchemaFloor), SqliteSandboxVerificationStatus=NOT_VERIFIED, MariaDbVerificationStatus=NOT_VERIFIED)." -ForegroundColor Green
               } finally {
                 & git worktree remove --force $histWorktree 2>$null
                 Remove-Item -LiteralPath $histWorktree -Recurse -Force -ErrorAction SilentlyContinue
@@ -1420,7 +1429,7 @@ jobs:
             $global:LASTEXITCODE = 0
           }
 
-          # [Level 1: Synthetic Fixture Test + Level 3: Actual Rollback Execution]
+          # [SYNTHETIC_FIXTURE: Backup & Rollback File Restoration Verification]
           $legacyCommit = "7297ce867133bef666ff338a50318c9b7d1efa3b"
           [System.IO.File]::WriteAllText((Join-Path $rbApp "package.json"), '{"name":"sam-att-v2-standalone","version":"2.1.12"}' + "`n", [System.Text.UTF8Encoding]::new($false))
           Copy-Item -LiteralPath (Join-Path $PWD "server.ts") -Destination (Join-Path $rbApp "server.ts") -Force
@@ -1457,7 +1466,7 @@ jobs:
             throw "Expected SCANNER_TIME_CAPABLE classification for modern snapshot, got: $($modernCapCheck | ConvertTo-Json -Compress)"
           }
 
-          # (4a) Rollback from modern HF24.3.1 back to verified LEGACY_PRE_SCANNER_TIME snapshot MUST SUCCEED
+          # (4a) Rollback from modern HF24.3.2 back to verified LEGACY_PRE_SCANNER_TIME snapshot MUST SUCCEED in offline sandbox mode
           & .\Rollback_Sam_Att.ps1 -SamAttRoot $rbTestRoot -BackupRootDir $rbBackup -DeploymentsDir $rbDeploy -SnapshotDir $legacySnapDir -SkipServiceRestart
           if ($LASTEXITCODE -ne 0) { throw "Rollback to verified LEGACY_PRE_SCANNER_TIME snapshot failed!" }
           if (Test-Path -LiteralPath (Join-Path $rbApp "ScannerReader\ScannerTimeCli.exe")) {
@@ -1492,7 +1501,13 @@ jobs:
           if (-not $downgradeBlocked) {
             throw "Deleting ScannerTimeCli.manifest.json from a modern snapshot must NEVER downgrade to LEGACY_PRE_SCANNER_TIME and must fail closed with ROLLBACK_SCANNER_ARTIFACT_TAMPERED!"
           }
-          Write-Host "[PASS] Module 05: Backward-compatible rollback to LEGACY_PRE_SCANNER_TIME, intact SCANNER_TIME_CAPABLE, and anti-downgrade tamper rejection verified." -ForegroundColor Green
+
+          # (4d) P1-04 Evidence Classification Check: report ActualHistoricalRollbackStatus = "NOT_VERIFIED" when full historical build->activate->healthcheck->rollback cycle was not executed
+          $rbEvidence = Get-SamAttLegacyRollbackVerificationEvidence -SyntheticFixtureRollbackVerified -HistoricalCheckoutStaticVerified:($verifiedHistCommits.Count -gt 0) -VerifiedHistoricalCommits $verifiedHistCommits
+          if ($rbEvidence.SyntheticFixtureStatus -ne "VERIFIED" -or $rbEvidence.ActualHistoricalRollbackStatus -ne "NOT_VERIFIED") {
+            throw "P1-04 violation: ActualHistoricalRollbackStatus must be NOT_VERIFIED when only static historical checkout classification and synthetic fixture rollback were executed!"
+          }
+          Write-Host "[PASS] Module 05 & P1-04: SyntheticFixtureStatus=$($rbEvidence.SyntheticFixtureStatus), HistoricalCheckoutStaticVerificationStatus=$($rbEvidence.HistoricalCheckoutStaticVerificationStatus), ActualHistoricalRollbackStatus=$($rbEvidence.ActualHistoricalRollbackStatus)." -ForegroundColor Green
 
           Remove-Item -LiteralPath $stageBundleApp, $cleanExtractDir, $hf20UpgradeTestRoot, $rbTestRoot -Recurse -Force -ErrorAction SilentlyContinue
 

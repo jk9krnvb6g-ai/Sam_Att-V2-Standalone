@@ -591,6 +591,7 @@ export async function executeScannerReaderSync(options: {
       });
 
       const exeWorkingDir = cfg.scanner.readerExePath.replace(/[\\/][^\\/]+$/, '') || process.cwd();
+      const usingMockRunner = hasScannerExeProcessRunnerForTests();
       const execResult = await runScannerExeProcess({
         exePath: cfg.scanner.readerExePath,
         args,
@@ -598,12 +599,16 @@ export async function executeScannerReaderSync(options: {
         timeoutMs: cfg.scanner.timeoutMs,
         maxBufferBytes: cfg.scanner.maxBufferBytes,
         mysqlConnectionString: cfg.scanner.mysqlConnectionString,
-        onChildSpawned: (childPid) => {
-          registerScannerLockChildProcess(deviceLockKey, childPid);
-        },
-        onUnconfirmedTermination: (childPid, reason) => {
-          markScannerDeviceLockBlockedUnconfirmed(deviceLockKey, reason, childPid ?? undefined);
-        },
+        ...(usingMockRunner
+          ? {}
+          : {
+              onChildSpawned: (childPid: number) => {
+                registerScannerLockChildProcess(deviceLockKey, childPid);
+              },
+              onUnconfirmedTermination: (childPid: number | null, reason: string) => {
+                markScannerDeviceLockBlockedUnconfirmed(deviceLockKey, reason, childPid ?? undefined);
+              },
+            }),
       });
 
       stdoutText = execResult.stdout;

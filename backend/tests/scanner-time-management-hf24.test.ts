@@ -68,6 +68,8 @@ import {
   computeTrustedCanonicalScannerLockDir,
   validateAndResolveCanonicalScannerLockDir,
   resolveScannerCrossProcessLockDir,
+  isIsolatedTestProcessRuntime,
+  getDefaultIsolatedTestProcessLockDir,
   classifyScannerTimeOffset,
   setServerTimeTrustTestOverride,
   parseW32tmSyncTimestamp,
@@ -118,6 +120,7 @@ import {
   verifyScannerTimeCliArtifactsForRelease,
   analyzeMigration007BackwardCompatibility,
   verifyRollbackDatabaseCompatibility,
+  classifyLegacyRollbackVerificationEvidence,
   stageAndVerifyRelease,
 } from '../src/modules/deployment/isolatedStaging.ts';
 
@@ -268,10 +271,6 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
     await new Promise<void>((resolve) => server.close(() => resolve()));
     resetSqliteInstanceForTests();
     fs.rmSync(TMP_ROOT, { recursive: true, force: true });
-    const strayRepoState = path.resolve(process.cwd(), 'State');
-    if (fs.existsSync(strayRepoState)) {
-      fs.rmSync(strayRepoState, { recursive: true, force: true });
-    }
   });
 
   const adminAuth = await loginAs(baseUrl, 'admin', 'Admin@1234');
@@ -2018,9 +2017,38 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
     const hf20CoreTablesCheck = await dbQuery<{ cnt: number }>(`SELECT COUNT(*) AS cnt FROM raw_scans`);
     assert.ok(hf20CoreTablesCheck.length === 1, 'HF2431-21: Core 006 tables (raw_scans) must remain queryable');
 
-    // HF2431-22: rollback from 007 to HOTFIX #23 (007) passes as same-schema rollback
+    // HF2431-22: rollback from 007 to HOTFIX #23 (007) passes as same-schema rollback; sqliteSandboxVerificationStatus is NOT_VERIFIED until actual SQLite probe evidence + appliedSchemaVersions are provided
     assert.equal(dbCompatHf23.staticDdlAnalysisStatus, 'VERIFIED', 'HF2431-22: Static DDL status for HF23 rollback must be VERIFIED');
-    assert.equal(dbCompatHf23.sqliteSandboxVerificationStatus, 'VERIFIED', 'HF2431-22: SQLite sandbox status for HF23 rollback must be VERIFIED');
+    assert.equal(
+      dbCompatHf23.sqliteSandboxVerificationStatus,
+      'NOT_VERIFIED',
+      'HF2431-22 / P0-02: sqliteSandboxVerificationStatus must NOT be hardcoded to VERIFIED without SQLite sandbox probe evidence'
+    );
+    const appliedSandboxRows = await dbQuery<{ version: string }>(
+      `SELECT version FROM schema_migrations ORDER BY version ASC`
+    );
+    const sandboxAppliedVersions =
+      appliedSandboxRows.length > 0
+        ? appliedSandboxRows.map((r) => String(r.version))
+        : ['001', '002', '003', '004', '005', '006', '007'];
+    const dbCompatHf23WithSqliteProbe = verifyRollbackDatabaseCompatibility({
+      activeAppDir: repoRoot,
+      targetSnapshotAppDir: repoRoot,
+      targetReleaseId: 'sam-att-2.1.15-hf23',
+      targetCommitSha: '8b7eebea6017c72a85c2b6d4c9a9d8e20159502d',
+      appliedSchemaVersions: sandboxAppliedVersions,
+      sqliteSandboxProbeEvidence: {
+        engine: 'sqlite',
+        legacyInsertWithout007ColumnsVerified:
+          hf20HolidayRows.length === 1 && hf20HolidayRows[0].approval_status === 'APPROVED',
+        coreTablesQueryable: hf20CoreTablesCheck.length === 1,
+      },
+    });
+    assert.equal(
+      dbCompatHf23WithSqliteProbe.sqliteSandboxVerificationStatus,
+      'VERIFIED',
+      'HF2431-22: SQLite sandbox status must be VERIFIED once real SQLite probe evidence and appliedSchemaVersions are supplied'
+    );
 
     // HF2431-23: rollback from 007 to HOTFIX #20 (006) passes only with verified migration 007 additive compatibility proof
     const tmpHf20TargetDir = path.join(TMP_ROOT, 'hf2431_hf20_db_target');
@@ -2359,5 +2387,164 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
     });
     assert.equal(reUpgradeVerified.verified, true, 'HF2431-40: Re-upgrade to HF24.3.1 must verify all ScannerTimeCli.* and ScannerSyncCli.exe');
     assert.equal(reUpgradeVerified.capabilityMode, 'SCANNER_TIME_CAPABLE', 'HF2431-40: Re-upgraded capability must be SCANNER_TIME_CAPABLE');
+  });
+
+  // ==========================================================================
+  // Group K: HOTFIX #24.3.2 FINAL — Scanner Lock Regression & Acceptance Gate Correction
+  // (P0-01, P0-02, P1-03, P1-04)
+  // ==========================================================================
+  await t.test('Group K: HOTFIX #24.3.2 FINAL — P0-01..P1-04 Regression & Acceptance Gate Hardening', async () => {
+    const repoRoot = process.cwd();
+
+    // P0-01 (a): Per-test-process isolated lock directory when customCrossProcessLockDirForTests is null
+    assert.equal(
+      isIsolatedTestProcessRuntime(),
+      true,
+      'P0-01: Test process must be recognized by isIsolatedTestProcessRuntime()'
+    );
+    const expectedProcLockDir = getDefaultIsolatedTestProcessLockDir();
+    assert.ok(
+      expectedProcLockDir.includes(`sam_att_scanner_locks_test_pid_${process.pid}`),
+      'P0-01: Default isolated test lock directory must be scoped to process.pid in os.tmpdir()'
+    );
+    setScannerCrossProcessLockDirForTests(null);
+    try {
+      const resolvedDefaultInTest = resolveScannerCrossProcessLockDir();
+      assert.equal(
+        resolvedDefaultInTest,
+        expectedProcLockDir,
+        'P0-01: When no custom test lock dir is set, resolveScannerCrossProcessLockDir() must use the per-process isolated tmp dir and never touch <repoRoot>/State/scanner_locks'
+      );
+      assert.notEqual(
+        resolvedDefaultInTest,
+        path.resolve(repoRoot, 'State', 'scanner_locks'),
+        'P0-01: Parallel test suites must never share <repoRoot>/State/scanner_locks by default'
+      );
+    } finally {
+      setScannerCrossProcessLockDirForTests(TEST_LOCK_DIR);
+    }
+
+    // P0-01 (b): Mock process runner must never receive onChildSpawned or onUnconfirmedTermination
+    let receivedParamsInMockRunner: Record<string, unknown> | null = null;
+    let spuriousChildSpawnedCalled = false;
+    setScannerExeProcessRunnerForTests(async (mockParams) => {
+      receivedParamsInMockRunner = mockParams as unknown as Record<string, unknown>;
+      return {
+        stdout: JSON.stringify({ status: 'OK', machines: [], events: [] }),
+        stderr: '',
+      };
+    });
+    try {
+      await runScannerExeProcess({
+        exePath: path.join(repoRoot, 'ScannerReader', 'ScannerSyncCli.exe'),
+        args: ['1'],
+        cwd: path.join(repoRoot, 'ScannerReader'),
+        timeoutMs: 5000,
+        maxBufferBytes: 1024 * 1024,
+        mysqlConnectionString: '',
+        onChildSpawned: () => {
+          spuriousChildSpawnedCalled = true;
+        },
+        onUnconfirmedTermination: () => {
+          spuriousChildSpawnedCalled = true;
+        },
+      });
+      assert.equal(
+        spuriousChildSpawnedCalled,
+        false,
+        'P0-01: Mock process runner must never be treated as a real child process or invoke onChildSpawned'
+      );
+      assert.ok(receivedParamsInMockRunner !== null, 'P0-01: Mock runner must be called');
+      assert.equal(
+        'onChildSpawned' in (receivedParamsInMockRunner || {}),
+        false,
+        'P0-01: onChildSpawned hook must be stripped before invoking mock testProcessRunner'
+      );
+      assert.equal(
+        'onUnconfirmedTermination' in (receivedParamsInMockRunner || {}),
+        false,
+        'P0-01: onUnconfirmedTermination hook must be stripped before invoking mock testProcessRunner'
+      );
+    } finally {
+      setScannerExeProcessRunnerForTests(null);
+    }
+
+    // P0-02: Rollback_Sam_Att.ps1 wires Get-SamAttAppliedDatabaseMigrations and Test-SamAttRollbackDatabaseCompatibility; bare boolean flags rejected
+    const rollbackPs1Text = fs.readFileSync(path.join(repoRoot, 'Rollback_Sam_Att.ps1'), 'utf8');
+    const releaseIdentityPs1Text = fs.readFileSync(
+      path.join(repoRoot, 'scripts', 'ReleaseIdentity.ps1'),
+      'utf8'
+    );
+    assert.ok(
+      rollbackPs1Text.includes('Get-SamAttAppliedDatabaseMigrations') &&
+        rollbackPs1Text.includes('-AppliedSchemaVersions $dbMigrationState.AppliedSchemaVersions') &&
+        rollbackPs1Text.includes('-DatabaseInspectionResult $dbMigrationState') &&
+        rollbackPs1Text.includes('-RequireAppliedSchemaVersions:(-not $isOfflineSandboxMode)') &&
+        rollbackPs1Text.includes('-RequireMariaDbRuntimeVerification:$requireMariaDbRuntime'),
+      'P0-02: Rollback_Sam_Att.ps1 must query applied migrations via Get-SamAttAppliedDatabaseMigrations and pass AppliedSchemaVersions + DatabaseInspectionResult into Test-SamAttRollbackDatabaseCompatibility'
+    );
+    assert.equal(
+      releaseIdentityPs1Text.includes('SqliteSandboxVerificationStatus = "VERIFIED"'),
+      false,
+      'P0-02: scripts/ReleaseIdentity.ps1 must never hardcode SqliteSandboxVerificationStatus = "VERIFIED"'
+    );
+    assert.throws(
+      () =>
+        verifyRollbackDatabaseCompatibility({
+          activeAppDir: repoRoot,
+          targetSnapshotAppDir: repoRoot,
+          targetReleaseId: 'sam-att-2.0.0-7297ce8',
+          targetCommitSha: '7297ce867133bef666ff338a50318c9b7d1efa3b',
+          mariadbCompatibilityVerified: true,
+          requireMariaDbRuntimeVerification: true,
+        }),
+      (err: any) => /ROLLBACK_DATABASE_COMPATIBILITY_NOT_VERIFIED/.test(String(err.message)),
+      'P0-02: Bare caller-supplied boolean mariadbCompatibilityVerified=true without appliedSchemaVersions and mariadbRuntimeProbeEvidence must fail closed'
+    );
+
+    // P1-03: Test-SamAttServiceIdentityLockProbe inspects actual Windows token SID and never trusts -ExecutedUnderServiceIdentity switch alone
+    const bootstrapPs1Text = fs.readFileSync(
+      path.join(repoRoot, 'scripts', 'BootstrapRuntime.ps1'),
+      'utf8'
+    );
+    assert.equal(
+      bootstrapPs1Text.includes('$identityMatchesService = $ExecutedUnderServiceIdentity.IsPresent -or'),
+      false,
+      'P1-03: Test-SamAttServiceIdentityLockProbe must NOT allow -ExecutedUnderServiceIdentity switch to bypass Windows token SID check'
+    );
+    assert.ok(
+      bootstrapPs1Text.includes('$winIdent.User.Value') &&
+        bootstrapPs1Text.includes('S-1-5-20') &&
+        bootstrapPs1Text.includes('ServiceIdentityTokenMatched') &&
+        bootstrapPs1Text.includes('AdminProbeStatus') &&
+        bootstrapPs1Text.includes('ServiceWriteProbeStatus') &&
+        bootstrapPs1Text.includes('CrossAppIsolationStatus'),
+      'P1-03: Test-SamAttServiceIdentityLockProbe must inspect WindowsIdentity SID and report separate AdminProbeStatus, ServiceWriteProbeStatus, and CrossAppIsolationStatus'
+    );
+
+    // P1-04: Authentic Legacy Rollback Evidence separates SYNTHETIC_FIXTURE, HISTORICAL_CHECKOUT_STATIC_VERIFICATION, and ACTUAL_HISTORICAL_UPGRADE_ROLLBACK_TEST
+    const partialEvidence = classifyLegacyRollbackVerificationEvidence({
+      syntheticFixtureRollbackVerified: true,
+      historicalCheckoutStaticVerified: true,
+      verifiedHistoricalCommits: [
+        '7297ce867133bef666ff338a50318c9b7d1efa3b',
+        '8b7eebea6017c72a85c2b6d4c9a9d8e20159502d',
+      ],
+      historicalReleaseBuiltFromCheckout: false,
+      historicalServiceActivated: false,
+      historicalHealthCheckPassed: false,
+      historicalLiveRollbackExecuted: false,
+    });
+    assert.equal(partialEvidence.syntheticFixtureStatus, 'VERIFIED');
+    assert.equal(partialEvidence.historicalCheckoutStaticVerificationStatus, 'VERIFIED');
+    assert.equal(
+      partialEvidence.actualHistoricalRollbackStatus,
+      'NOT_VERIFIED',
+      'P1-04: ActualHistoricalRollbackStatus must be NOT_VERIFIED when full historical build->activate->healthcheck->rollback cycle was not executed'
+    );
+    assert.equal(
+      partialEvidence.highestVerifiedEvidenceType,
+      'HISTORICAL_CHECKOUT_STATIC_VERIFICATION'
+    );
   });
 });

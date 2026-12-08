@@ -2790,6 +2790,8 @@ export interface ProductionDatabasePreflightReport {
   missingTables: string[];
   missingColumns: string[];
   tableRowCounts: Record<string, number>;
+  appliedMigrations: string[];
+  appliedSchemaVersions: string[];
   pendingMigrations: string[];
   schemaDriftDetected: boolean;
   driftFiles: string[];
@@ -2801,6 +2803,8 @@ export interface ProductionDatabasePreflightReport {
     schemaReadiness: {
       status: 'PASS' | 'WARN' | 'FAIL';
       appliedMigrationsCount: number;
+      appliedMigrations: string[];
+      appliedSchemaVersions: string[];
       pendingMigrations: string[];
       checksumMismatchesCount: number;
       schemaDriftDetected: boolean;
@@ -2940,6 +2944,8 @@ export async function runProductionDatabasePreflightReadOnly(): Promise<Producti
   let timezone: string | null = null;
   let existingTablesCount = 0;
   let existingCoreTablesCount = 0;
+  let appliedMigrations: string[] = [];
+  let appliedSchemaVersions: string[] = [];
   let pendingMigrations: string[] = [];
   let appliedMigrationsCount = 0;
   let checksumMismatchesCount = 0;
@@ -3033,6 +3039,11 @@ export async function runProductionDatabasePreflightReadOnly(): Promise<Producti
 
     // 6. Pending Migrations & Schema Drift Inspection (Read-Only)
     const migInspection = await inspectMigrationsDetailedReadOnly();
+    appliedMigrations = migInspection.appliedMigrations.map((m) => m.filename);
+    appliedSchemaVersions = migInspection.appliedMigrations.map((m) => {
+      const mPrefix = /^(\d+)_/.exec(m.filename);
+      return mPrefix ? mPrefix[1].padStart(3, '0') : m.version || m.filename;
+    });
     pendingMigrations = migInspection.pendingFiles;
     appliedMigrationsCount = migInspection.appliedMigrations.length;
     checksumMismatchesCount = migInspection.checksumMismatches.length;
@@ -3080,6 +3091,8 @@ export async function runProductionDatabasePreflightReadOnly(): Promise<Producti
     missingTables,
     missingColumns,
     tableRowCounts,
+    appliedMigrations,
+    appliedSchemaVersions,
     pendingMigrations,
     schemaDriftDetected,
     driftFiles,
@@ -3093,6 +3106,8 @@ export async function runProductionDatabasePreflightReadOnly(): Promise<Producti
       schemaReadiness: {
         status: schemaStatus,
         appliedMigrationsCount,
+        appliedMigrations,
+        appliedSchemaVersions,
         pendingMigrations,
         checksumMismatchesCount,
         schemaDriftDetected,

@@ -2,6 +2,26 @@
 
 ---
 
+## [v2.1.19 — HOTFIX #24.3.2 FINAL — SCANNER LOCK REGRESSION & ACCEPTANCE GATE CORRECTION (SAM-DEV V1.3 FINAL EDITION)] — 2026-12-07
+
+ฐาน Release ต่อเนื่องจาก HOTFIX #24.3.1 FINAL (`d2dbb7805c52e2a672c339f7a5c6a28a4098b5ce`, แก้ไข CI Run #81 — `47832675256`) เพื่อปิดข้อบกพร่องครบทั้ง 4 ประเด็น (`P0-01`, `P0-02`, `P1-03`, `P1-04`) ตามมาตรฐาน **SAM-DEV V1.3 FINAL EDITION**:
+
+1. **P0-01 — Scanner Sync HTTP 409 Regression (`timeService.ts`, `exeRunner.ts`, `routes.ts`, `scanner-time-management-hf24.test.ts`):**
+   - แก้ไขสาเหตุของความล้มเหลวใน GitHub Actions Run #81 (`Phase 3 Gate`, `Test 29`, `SCAN-07`, `SCAN-08`, `SCAN-09/17` คืนค่า `409 SYNC_ALREADY_RUNNING`) ซึ่งเกิดจากการที่โปรเซสทดสอบที่รันขนานกัน (`sam-att.test.ts`, `scanner-sync.test.ts`, `historical-sync-mapping.test.ts`) ใช้โฟลเดอร์ล็อกร่วมกันที่ `<repoRoot>/State/scanner_locks` และ `scanner-time-management-hf24.test.ts` สั่งลบ `<repoRoot>/State` ระหว่างที่ชุดทดสอบอื่นกำลังอ่านไฟล์ล็อก
+   - แยกโฟลเดอร์ล็อกเริ่มต้นต่อโปรเซสทดสอบอัตโนมัติใน `os.tmpdir()` (`sam_att_scanner_locks_test_pid_${process.pid}`) เมื่อรันภายใต้ Test Runner โดยยังคงใช้ Shared Lock ภายในชุดทดสอบ Concurrency เดียวกัน (`SCAN-05`) และชุดทดสอบ Cross-Process ที่กำหนด `setScannerCrossProcessLockDirForTests`
+   - ป้องกันไม่ให้ Mock Process Runner (`setScannerExeProcessRunnerForTests`) ถูกเข้าใจผิดว่าเป็นโปรเซสลูกของระบบปฏิบัติการจริง โดยไม่ส่ง `onChildSpawned` และ `onUnconfirmedTermination` ให้กับ Mock Runner และจัดการกรณี `ENOENT` เมื่อไฟล์ล็อกถูกลบพอดีระหว่างตรวจสอบให้คืนค่า `null` แทนการโยน `SCANNER_LOCK_CORRUPTED_FAIL_CLOSED`
+2. **P0-02 — Database Rollback Guard Wiring (`Rollback_Sam_Att.ps1`, `scripts/ReleaseIdentity.ps1`, `isolatedStaging.ts`, `adapter.ts`):**
+   - เพิ่ม `Get-SamAttAppliedDatabaseMigrations` ใน `scripts/ReleaseIdentity.ps1` เพื่อดึงรายการ Applied Migrations จริงจากฐานข้อมูลผ่าน Read-Only Preflight (`cli-preflight.js --json`) และเชื่อมเข้ากับ `Rollback_Sam_Att.ps1` ก่อนหยุดบริการ `SamAttV2Standalone` และก่อนสลับไฟล์แอปพลิเคชันแบบ Fail-Closed (`ROLLBACK_DATABASE_COMPATIBILITY_NOT_VERIFIED`)
+   - ยกเลิกการ Hardcode `SqliteSandboxVerificationStatus = "VERIFIED"` / `sqliteSandboxVerificationStatus: 'VERIFIED'` ให้รายงาน `"NOT_VERIFIED"` เป็นค่าเริ่มต้นจนกว่าจะมีหลักฐานการทดสอบ SQLite Sandbox จริงพร้อม `AppliedSchemaVersions` และปฏิเสธการส่งเพียง Boolean Flag (`-MariaDbCompatibilityVerified` / `mariadbCompatibilityVerified: true`) โดยไม่มีหลักฐานการตรวจสอบ Runtime จริง
+3. **P1-03 — Actual Service Identity Evidence (`scripts/BootstrapRuntime.ps1`, `.github/workflows/ci.yml`):**
+   - แก้ไข `Test-SamAttServiceIdentityLockProbe` ไม่ให้การส่งพารามิเตอร์ `-ExecutedUnderServiceIdentity` เพียงอย่างเดียวสามารถตั้งค่า `ServiceIdentityWriteVerified = $true` หรือ `ServiceWriteProbeStatus = "VERIFIED"` ได้
+   - ตรวจสอบ Windows Token และ SID จริงของโปรเซสปัจจุบัน (`[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value` เปรียบเทียบกับ `S-1-5-20` สำหรับ `NT AUTHORITY\NetworkService` หรือ SID ของบัญชีบริการที่ตั้งค่าไว้) และแยกสถานะรายงานชัดเจนเป็น `AdminProbeStatus`, `ServiceWriteProbeStatus` (`NOT_VERIFIED` เมื่อไม่ได้รันภายใต้ Token ของ Service จริง) และ `CrossAppIsolationStatus`
+4. **P1-04 — Authentic Legacy Rollback Evidence (`scripts/ReleaseIdentity.ps1`, `isolatedStaging.ts`, `.github/workflows/ci.yml`, Compliance Docs):**
+   - เพิ่มฟังก์ชันจัดประเภทหลักฐานการทดสอบ Rollback (`Get-SamAttLegacyRollbackVerificationEvidence` / `classifyLegacyRollbackVerificationEvidence`) แยก 3 ระดับอย่างชัดเจน: `SYNTHETIC_FIXTURE`, `HISTORICAL_CHECKOUT_STATIC_VERIFICATION` และ `ACTUAL_HISTORICAL_UPGRADE_ROLLBACK_TEST`
+   - รายงาน `ActualHistoricalRollbackStatus = "NOT_VERIFIED"` อย่างตรงไปตรงมาเมื่อยังไม่ได้รันครบวงจรจาก Historical Release จริง (Build → Activate Service → Health Check → Live Rollback)
+
+---
+
 ## [v2.1.19 — HOTFIX #24.3.1 FINAL — CI CONTRACT CORRECTION & ACCEPTANCE EVIDENCE HARDENING (SAM-DEV V1.3 FINAL EDITION)] — 2026-12-06
 
 ฐาน Release ต่อเนื่องจาก HOTFIX #24.3 FINAL (`41d339787d45329d0a8c9b0e1f8a7fa0f3960a49`, แก้ไข CI Run #80 — `47636674502`, Job `146041358494`) เพื่อปิดข้อบกพร่องครบทั้ง 5 ประเด็น (`HF243-R01 .. HF243-R05`) ตามมาตรฐาน **SAM-DEV V1.3 FINAL EDITION**:

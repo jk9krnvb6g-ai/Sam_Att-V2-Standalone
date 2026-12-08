@@ -1290,8 +1290,10 @@ function Test-SamAttServiceIdentityIsolation {
 function Test-SamAttServiceIdentityLockProbe {
     param(
         [Parameter(Mandatory = $true)][string]$LockDir,
+        [string]$ServiceName = "SamAttV2Standalone",
         [string]$ServiceAccount = "NT AUTHORITY\NetworkService",
-        [switch]$ExecutedUnderServiceIdentity
+        [switch]$ExecutedUnderServiceIdentity,
+        [switch]$RequireActualServiceIdentityToken
     )
     if (-not (Test-Path -LiteralPath $LockDir -PathType Container)) {
         throw "SCANNER_STATE_DIR_WRITABILITY_CHECK_FAILED: Lock directory '$LockDir' does not exist."
@@ -1371,36 +1373,97 @@ function Test-SamAttServiceIdentityLockProbe {
     }
 
     $currentProcessIdentity = ""
+    $currentProcessUserSid = ""
+    $expectedServiceSid = ""
+    $serviceIdentityTokenMatched = $false
+
+    $normalizedExpectedAccount = if ([string]::IsNullOrWhiteSpace($ServiceAccount)) { "NT AUTHORITY\NetworkService" } else { $ServiceAccount.Trim() }
+    if ($normalizedExpectedAccount -match "(?i)^(NT AUTHORITY\\NetworkService|NetworkService)$") {
+        $expectedServiceSid = "S-1-5-20"
+    } elseif ($normalizedExpectedAccount -match "(?i)^(NT AUTHORITY\\LocalService|LocalService)$") {
+        $expectedServiceSid = "S-1-5-19"
+    } elseif ($normalizedExpectedAccount -match "(?i)^(NT AUTHORITY\\SYSTEM|LocalSystem|SYSTEM)$") {
+        $expectedServiceSid = "S-1-5-18"
+    }
+
     try {
         if (Test-SamAttIsWindowsPlatform) {
-            $currentProcessIdentity = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+            $winIdent = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+            if ($null -ne $winIdent) {
+                $currentProcessIdentity = [string]$winIdent.Name
+                if ($null -ne $winIdent.User) {
+                    $currentProcessUserSid = [string]$winIdent.User.Value
+                }
+            }
+            if ([string]::IsNullOrWhiteSpace($expectedServiceSid)) {
+                try {
+                    $ntAcct = New-Object System.Security.Principal.NTAccount($normalizedExpectedAccount)
+                    $resolvedSidObj = $ntAcct.Translate([System.Security.Principal.SecurityIdentifier])
+                    if ($null -ne $resolvedSidObj) {
+                        $expectedServiceSid = [string]$resolvedSidObj.Value
+                    }
+                } catch {}
+            }
+
+            $serviceShort = ($normalizedExpectedAccount -split '\\')[-1]
+            $sidMatches = (
+                (-not [string]::IsNullOrWhiteSpace($expectedServiceSid)) -and
+                (-not [string]::IsNullOrWhiteSpace($currentProcessUserSid)) -and
+                ($currentProcessUserSid.Equals($expectedServiceSid, [System.StringComparison]::OrdinalIgnoreCase))
+            )
+            $nameMatches = (
+                (-not [string]::IsNullOrWhiteSpace($currentProcessIdentity)) -and
+                (
+                    ($currentProcessIdentity -ieq $normalizedExpectedAccount) -or
+                    ($expectedServiceSid -eq "S-1-5-20" -and $currentProcessIdentity -match "(?i)^NT AUTHORITY\\NETWORK SERVICE$") -or
+                    ($expectedServiceSid -eq "S-1-5-19" -and $currentProcessIdentity -match "(?i)^NT AUTHORITY\\LOCAL SERVICE$") -or
+                    ($normalizedExpectedAccount -match "(?i)^NT SERVICE\\" -and $currentProcessIdentity -ieq ("NT SERVICE\" + $serviceShort))
+                )
+            )
+
+            # P1-03: NEVER allow -ExecutedUnderServiceIdentity switch alone to claim ServiceIdentityWriteVerified = $true!
+            # The current Windows process token/SID MUST actually match the configured service identity.
+            if (-not [string]::IsNullOrWhiteSpace($expectedServiceSid)) {
+                $serviceIdentityTokenMatched = [bool]$sidMatches
+            } else {
+                $serviceIdentityTokenMatched = [bool]$nameMatches
+            }
         } else {
             $currentProcessIdentity = [Environment]::UserName
+            $serviceIdentityTokenMatched = $false
         }
     } catch {
         $currentProcessIdentity = [Environment]::UserName
+        $serviceIdentityTokenMatched = $false
     }
 
-    $serviceShort = ($ServiceAccount -split '\\')[-1]
-    $identityMatchesService = $ExecutedUnderServiceIdentity.IsPresent -or (
-        (-not [string]::IsNullOrWhiteSpace($currentProcessIdentity)) -and
-        ($currentProcessIdentity -ieq $ServiceAccount -or $currentProcessIdentity -match ("(?i)^NT AUTHORITY\\" + [regex]::Escape($serviceShort) + "$"))
-    )
+    if ($RequireActualServiceIdentityToken.IsPresent -and (-not $serviceIdentityTokenMatched)) {
+        throw "SERVICE_IDENTITY_TOKEN_MISMATCH: Current process identity '$currentProcessIdentity' (SID='$currentProcessUserSid') does not match expected service account '$normalizedExpectedAccount' (ExpectedSID='$expectedServiceSid')."
+    }
+
+    $isolationReport = Test-SamAttServiceIdentityIsolation -ServiceName $ServiceName -ServiceAccount $normalizedExpectedAccount
 
     return [PSCustomObject]@{
-        Ok                           = $true
-        LockDir                      = $LockDir
-        ExecutedIdentity             = $currentProcessIdentity
-        ExpectedServiceAccount       = $ServiceAccount
-        AdminWriteProbeVerified      = $true
-        ServiceIdentityWriteVerified = [bool]$identityMatchesService
-        ServiceWriteProbeStatus      = if ($identityMatchesService) { "VERIFIED" } else { "NOT_VERIFIED" }
-        LockCreateVerified           = $lockCreateVerified
-        LockReadVerified             = $lockReadVerified
-        LockUpdateVerified           = $lockUpdateVerified
-        LockRemoveVerified           = $lockRemoveVerified
-        TicketCreateVerified         = $ticketCreateVerified
-        TicketConsumeVerified        = $ticketConsumeVerified
+        Ok                             = $true
+        LockDir                        = $LockDir
+        ExecutedIdentity               = $currentProcessIdentity
+        CurrentProcessSid              = $currentProcessUserSid
+        ExpectedServiceAccount         = $normalizedExpectedAccount
+        ExpectedServiceSid             = $expectedServiceSid
+        RequestedServiceIdentitySwitch = [bool]$ExecutedUnderServiceIdentity.IsPresent
+        ServiceIdentityTokenMatched    = [bool]$serviceIdentityTokenMatched
+        AdminWriteProbeVerified        = $true
+        AdminProbeStatus               = "VERIFIED"
+        ServiceIdentityWriteVerified   = [bool]$serviceIdentityTokenMatched
+        ServiceWriteProbeStatus        = if ($serviceIdentityTokenMatched) { "VERIFIED" } else { "NOT_VERIFIED" }
+        CrossAppIsolationStatus        = [string]$isolationReport.CrossAppIsolationStatus
+        SharedIdentityRisk             = [bool]$isolationReport.SharedIdentityRisk
+        LockCreateVerified             = $lockCreateVerified
+        LockReadVerified               = $lockReadVerified
+        LockUpdateVerified             = $lockUpdateVerified
+        LockRemoveVerified             = $lockRemoveVerified
+        TicketCreateVerified           = $ticketCreateVerified
+        TicketConsumeVerified          = $ticketConsumeVerified
     }
 }
 
@@ -1439,6 +1502,7 @@ function Initialize-SamAttScannerStateDirectory {
             Status                       = "PLANNED"
             DirectoryStatus              = "PLANNED"
             AclStatus                    = "NOT_VERIFIED"
+            AdminProbeStatus             = "PLANNED"
             ServiceWriteProbeStatus      = "NOT_VERIFIED"
             SamAttRoot                   = $canonicalRoot
             StateDir                     = $stateDir
@@ -1448,6 +1512,7 @@ function Initialize-SamAttScannerStateDirectory {
             AclVerified                  = $false
             WriteVerified                = $false
             AdminWriteProbeVerified      = $false
+            ServiceIdentityTokenMatched  = $false
             ServiceIdentityWriteVerified = $false
             SharedIdentityRisk           = [bool]$isolationReport.SharedIdentityRisk
             CrossAppIsolationStatus      = [string]$isolationReport.CrossAppIsolationStatus
@@ -1484,12 +1549,6 @@ function Initialize-SamAttScannerStateDirectory {
             Remove-Item -LiteralPath $tf.FullName -Force -ErrorAction SilentlyContinue
         }
     }
-
-    # Comprehensive lock & single-use ticket probe on State\scanner_locks
-    $probeResult = Test-SamAttServiceIdentityLockProbe `
-        -LockDir $lockDir `
-        -ServiceAccount $resolvedAccount `
-        -ExecutedUnderServiceIdentity:$VerifyServiceIdentityProbe
 
     $aclApplied = $false
     $aclVerified = $false
@@ -1561,12 +1620,20 @@ function Initialize-SamAttScannerStateDirectory {
         $aclStatus = "NOT_VERIFIED"
     }
 
+    # Comprehensive lock & single-use ticket probe on State\scanner_locks (executed AFTER ACL hardening)
+    $probeResult = Test-SamAttServiceIdentityLockProbe `
+        -LockDir $lockDir `
+        -ServiceName $ServiceName `
+        -ServiceAccount $resolvedAccount `
+        -ExecutedUnderServiceIdentity:$VerifyServiceIdentityProbe
+
     return [PSCustomObject]@{
         Ok                           = $true
         DryRun                       = $false
         Status                       = "PROVISIONED"
         DirectoryStatus              = $directoryStatus
         AclStatus                    = $aclStatus
+        AdminProbeStatus             = [string]$probeResult.AdminProbeStatus
         ServiceWriteProbeStatus      = [string]$probeResult.ServiceWriteProbeStatus
         SamAttRoot                   = $canonicalRoot
         StateDir                     = $stateDir
@@ -1576,6 +1643,7 @@ function Initialize-SamAttScannerStateDirectory {
         AclVerified                  = $aclVerified
         WriteVerified                = [bool]$probeResult.AdminWriteProbeVerified
         AdminWriteProbeVerified      = [bool]$probeResult.AdminWriteProbeVerified
+        ServiceIdentityTokenMatched  = [bool]$probeResult.ServiceIdentityTokenMatched
         ServiceIdentityWriteVerified = [bool]$probeResult.ServiceIdentityWriteVerified
         SharedIdentityRisk           = [bool]$isolationReport.SharedIdentityRisk
         CrossAppIsolationStatus      = [string]$isolationReport.CrossAppIsolationStatus

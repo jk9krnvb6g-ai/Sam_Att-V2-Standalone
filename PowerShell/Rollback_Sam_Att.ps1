@@ -18,6 +18,8 @@ param(
     [string]$LockFilePath = "",
     [string]$ParentLockId = "",
     [string]$ApprovedReleasesPath = "",
+    [string[]]$AppliedSchemaVersions = @(),
+    [switch]$RequireDatabaseRuntimeVerification,
     [switch]$RequireApprovedRelease,
     [switch]$UseLastKnownGood,
     [switch]$DryRun,

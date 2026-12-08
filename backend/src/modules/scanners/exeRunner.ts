@@ -274,7 +274,14 @@ export async function runScannerExeProcess(
 
   try {
     const output = testProcessRunner
-      ? await testProcessRunner(params)
+      ? await testProcessRunner({
+          exePath: params.exePath,
+          args: params.args,
+          cwd: params.cwd,
+          timeoutMs: params.timeoutMs,
+          maxBufferBytes: params.maxBufferBytes,
+          mysqlConnectionString: params.mysqlConnectionString,
+        })
       : await new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
           let settledByRegistrationFailure = false;
           const child = execFile(
