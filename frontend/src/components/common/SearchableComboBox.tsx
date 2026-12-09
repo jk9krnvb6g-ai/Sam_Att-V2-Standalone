@@ -11,7 +11,7 @@
  * 4. รองรับการพิมพ์ภาษาไทย (Thai IME) อย่างลื่นไหลโดยตัวอักษรไม่เพี้ยน
  * 5. ส่งค่า ID / Value เดิมกลับไปยัง Backend โดยไม่เปลี่ยนโครงสร้าง API
  */
-import React, { useState, useRef, useEffect, useMemo, useId } from 'react';
+import React, { useState, useRef, useEffect, useMemo, useId, useCallback } from 'react';
 import { ChevronDown, Search, X, Check } from 'lucide-react';
 
 export interface ComboBoxOption {
@@ -97,10 +97,59 @@ export function SearchableComboBox({
   const [open, setOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [highlightedIndex, setHighlightedIndex] = useState(0);
+  const [fixedPos, setFixedPos] = useState<{
+    top?: number;
+    bottom?: number;
+    left: number;
+    width: number;
+    maxHeight: number;
+  } | null>(null);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLDivElement | null>(null);
+  const dropdownRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+
+  const updateDropdownPosition = useCallback(() => {
+    if (typeof window === 'undefined' || !triggerRef.current) {
+      setFixedPos(null);
+      return;
+    }
+    const rect = triggerRef.current.getBoundingClientRect?.();
+    const vh = window.innerHeight;
+    const vw = window.innerWidth;
+    if (
+      !rect ||
+      typeof vh !== 'number' ||
+      typeof vw !== 'number' ||
+      (rect.top === 0 && rect.bottom === 0 && rect.left === 0 && rect.right === 0)
+    ) {
+      setFixedPos(null);
+      return;
+    }
+
+    const desiredWidth = Math.min(Math.max(rect.width, 260), Math.min(vw * 0.92, 420));
+    const clampedLeft = Math.max(8, Math.min(rect.left, vw - desiredWidth - 8));
+    const spaceBelow = vh - rect.bottom - 12;
+    const spaceAbove = rect.top - 12;
+
+    if (spaceBelow < 220 && spaceAbove > spaceBelow) {
+      setFixedPos({
+        bottom: Math.max(8, vh - rect.top + 6),
+        left: clampedLeft,
+        width: desiredWidth,
+        maxHeight: Math.max(140, Math.min(280, spaceAbove - 56)),
+      });
+    } else {
+      setFixedPos({
+        top: rect.bottom + 6,
+        left: clampedLeft,
+        width: desiredWidth,
+        maxHeight: Math.max(140, Math.min(280, spaceBelow - 56)),
+      });
+    }
+  }, []);
 
   const selectedOption = useMemo(
     () => options.find((o) => String(o.value) === String(value)) || null,
@@ -113,16 +162,30 @@ export function SearchableComboBox({
   );
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setFixedPos(null);
+      return;
+    }
+    updateDropdownPosition();
     const handleOutsideClick = (event: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+      const target = event.target as Node;
+      const inContainer = containerRef.current && containerRef.current.contains(target);
+      const inDropdown = dropdownRef.current && dropdownRef.current.contains(target);
+      if (!inContainer && !inDropdown) {
         setOpen(false);
         setSearchQuery('');
       }
     };
+    const handleReposition = () => updateDropdownPosition();
     document.addEventListener('mousedown', handleOutsideClick);
-    return () => document.removeEventListener('mousedown', handleOutsideClick);
-  }, [open]);
+    window.addEventListener('resize', handleReposition);
+    window.addEventListener('scroll', handleReposition, true);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      window.removeEventListener('resize', handleReposition);
+      window.removeEventListener('scroll', handleReposition, true);
+    };
+  }, [open, updateDropdownPosition]);
 
   useEffect(() => {
     if (open) {
@@ -202,6 +265,7 @@ export function SearchableComboBox({
       onKeyDown={handleKeyDown}
     >
       <div
+        ref={triggerRef}
         id={comboId}
         role="combobox"
         aria-expanded={open}
@@ -252,10 +316,25 @@ export function SearchableComboBox({
 
       {open && !disabled && (
         <div
+          ref={dropdownRef}
           id={listboxId}
           role="listbox"
           aria-label={ariaLabel || placeholder}
-          className="absolute z-50 mt-1.5 w-full min-w-[260px] max-w-[92vw] sm:max-w-[420px] rounded-xl border border-[#D8D1E6] bg-white shadow-lg overflow-hidden"
+          style={
+            fixedPos
+              ? {
+                  position: 'fixed',
+                  top: fixedPos.top,
+                  bottom: fixedPos.bottom,
+                  left: fixedPos.left,
+                  width: fixedPos.width,
+                  zIndex: 90,
+                }
+              : undefined
+          }
+          className={`${
+            fixedPos ? '' : 'absolute z-50 mt-1.5 w-full min-w-[260px] max-w-[92vw] sm:max-w-[420px]'
+          } rounded-xl border border-[#D8D1E6] bg-white shadow-lg overflow-hidden`}
         >
           <div className="p-2 border-b border-[#E8E4EF] bg-[#F8F7FC]">
             <div className="relative">

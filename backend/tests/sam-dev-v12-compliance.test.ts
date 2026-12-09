@@ -112,6 +112,7 @@ import {
   enqueueBoundedDeployRequest,
 } from '../src/modules/deployment/releasePolicy.ts';
 import { setDeploymentGitInspectorForTests } from '../src/modules/settings/routes.ts';
+import { setGitHubFetcherForTests } from '../src/modules/deployment/githubUpdateCenter.ts';
 
 let serverUrl = '';
 
@@ -548,6 +549,18 @@ test('SAM-DEV V1.2 Compliance Suite (A4, A5, A7, A8 & B2-B6)', async (t) => {
       assert.equal(lowSchemaRes.data.error, 'DB_SCHEMA_VERSION_TOO_LOW');
 
       // 10. Valid approved update queued -> 202 PENDING + replay rejected -> 409 REPLAY_DETECTED
+      setGitHubFetcherForTests(async (url) => {
+        if (url.includes(`/compare/${installedSha}...${approvedCommitSha}`)) {
+          return {
+            status: 200,
+            ok: true,
+            headers: {} as Record<string, string>,
+            json: { status: 'ahead', ahead_by: 1, behind_by: 0 },
+          };
+        }
+        return { status: 404, ok: false, headers: {} as Record<string, string>, json: { message: 'Not found' } };
+      });
+      try {
       const fixedNonce = 'v12nonce_12345678';
       const fixedReqId = 'req_v12_test_0001';
       const queuedRes = await apiCall('/api/Sam_Att/deployment/request-update', {
@@ -588,6 +601,9 @@ test('SAM-DEV V1.2 Compliance Suite (A4, A5, A7, A8 & B2-B6)', async (t) => {
       });
       assert.equal(replayRes.status, 409);
       assert.equal(replayRes.data.error, 'REPLAY_DETECTED');
+      } finally {
+        setGitHubFetcherForTests(null);
+      }
 
       // 11. Rollback request queued -> 202 PENDING
       const rbQueueRes = await apiCall('/api/Sam_Att/deployment/request-rollback', {
@@ -607,6 +623,7 @@ test('SAM-DEV V1.2 Compliance Suite (A4, A5, A7, A8 & B2-B6)', async (t) => {
       }
     });
   } finally {
+    setGitHubFetcherForTests(null);
     setDeploymentGitInspectorForTests(null);
     await new Promise<void>((resolve) => srv.close(() => resolve()));
     for (const k of SAVED_PROCESS_ENV_KEYS) {

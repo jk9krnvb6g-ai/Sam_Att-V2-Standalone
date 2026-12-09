@@ -70,6 +70,10 @@ import {
   verifyRollbackCandidateAgainstPolicy,
 } from '../deployment/isolatedStaging.ts';
 import {
+  proveCommitAncestry,
+  resolveCentralReleaseSelection,
+} from '../deployment/releaseSelection.ts';
+import {
   acquireDeployLock,
   CANONICAL_9_STAGES_THAI,
   createInitialSteps,
@@ -752,6 +756,15 @@ settingsRouter.get(
       const workerHeartbeat = getUpdateWorkerHeartbeatStatus();
       const resolvedLatestJob = syncedDiskJob || getLatestJobByType('DEPLOYMENT_RUN');
       const canonical9Stages = mapJobToCanonical9Stages(syncedDiskJob);
+      const releaseSelection = await resolveCentralReleaseSelection({
+        policyStatus,
+        installedIdentity: installationIdentity,
+        appliedSchemaVersions,
+        availableSnapshots,
+        lastKnownGood,
+        githubCheck: null,
+        allowGitHubCompare: false,
+      });
 
       res.json({
         serviceName: 'SamAttV2Standalone',
@@ -820,6 +833,14 @@ settingsRouter.get(
           allowedBranch: policyStatus.policy.allowedBranch,
           approvedReleases: policyStatus.policy.approvedReleases,
         },
+        approvedUpdateAvailable: releaseSelection.approvedUpdateAvailable,
+        latestApprovedRelease: releaseSelection.approvedUpdateCandidate,
+        approvedUpdateCandidate: releaseSelection.approvedUpdateCandidate,
+        eligibleForwardCandidates: releaseSelection.eligibleForwardCandidates,
+        historicalApprovedReleases: releaseSelection.historicalApprovedReleases,
+        rollbackCandidates: releaseSelection.rollbackCandidates,
+        installedReleaseApproval: releaseSelection.installedReleaseApproval,
+        releaseSelection,
         updateWorker: updateWorkerQueue,
         uiDeployNotice:
           'Application-Only Deployment (Isolated Staging + Worker Isolation): ตรวจนโยบายรุ่นที่อนุมัติ & Schema -> Build/Test/Verify ใน Staging แยกอิสระโดยไม่ใช้ SYSTEM -> Worker สำรอง Snapshot & สลับเวอร์ชัน -> Health Check (ไม่แตะต้องฐานข้อมูลและ Procurement)',
@@ -1058,17 +1079,6 @@ settingsRouter.post(
       const installationIdentity = inspectInstalledReleaseIdentity();
       const policyStatus = loadApprovedReleasePolicy();
       const approvedReleases = policyStatus.policy.approvedReleases;
-      const latestApprovedRelease =
-        approvedReleases.find(
-          (r) => r.commitSha.toLowerCase() !== String(resolvedCurrentCommit || '').toLowerCase()
-        ) ||
-        approvedReleases[0] ||
-        null;
-      const approvedUpdateAvailable = Boolean(
-        policyStatus.policyValid &&
-          latestApprovedRelease &&
-          latestApprovedRelease.commitSha.toLowerCase() !== String(resolvedCurrentCommit || '').toLowerCase()
-      );
       const snapshotRoot = resolveSnapshotRootDir();
       const appliedSchemaVersions = dbInspection.appliedMigrations.map((m) => m.version);
       const availableSnapshots = listAvailableAppSnapshots(snapshotRoot, {
@@ -1078,6 +1088,18 @@ settingsRouter.post(
       const lastKnownGood = readLastKnownGoodSnapshotInfo(snapshotRoot);
       const updateWorkerQueue = getDeployQueueSummary();
       const workerHeartbeat = getUpdateWorkerHeartbeatStatus();
+
+      const releaseSelection = await resolveCentralReleaseSelection({
+        policyStatus,
+        installedIdentity: installationIdentity,
+        appliedSchemaVersions,
+        availableSnapshots,
+        lastKnownGood,
+        githubCheck,
+        allowGitHubCompare: !skipExternalGithubInLegacyMockTest,
+      });
+      const latestApprovedRelease = releaseSelection.approvedUpdateCandidate;
+      const approvedUpdateAvailable = releaseSelection.approvedUpdateAvailable;
 
       res.json({
         repository: cfg.github.repo,
@@ -1157,18 +1179,13 @@ settingsRouter.post(
         },
         approvedUpdateAvailable,
         latestApprovedRelease,
-        informationalLatest: {
-          repository: cfg.github.repo,
-          branch: githubCheck?.branch || gitState.branch,
-          commitSha: resolvedTargetCommit,
-          commitShort:
-            resolvedTargetCommit && resolvedTargetCommit !== 'unknown'
-              ? resolvedTargetCommit.slice(0, 8)
-              : 'unknown',
-          latestVersion: githubCheck?.latestVersion || null,
-          publishedAt: githubCheck?.latestRelease?.publishedAt || githubCheck?.latestCommitDate || null,
-          reachable: githubCheck ? githubCheck.githubReachable : true,
-        },
+        approvedUpdateCandidate: releaseSelection.approvedUpdateCandidate,
+        eligibleForwardCandidates: releaseSelection.eligibleForwardCandidates,
+        historicalApprovedReleases: releaseSelection.historicalApprovedReleases,
+        rollbackCandidates: releaseSelection.rollbackCandidates,
+        installedReleaseApproval: releaseSelection.installedReleaseApproval,
+        releaseSelection,
+        informationalLatest: releaseSelection.informationalLatest,
         releaseComparison: {
           githubLatest: {
             labelThai: 'GitHub Latest (สำหรับตรวจสอบข้อมูลเท่านั้น)',
@@ -1180,11 +1197,12 @@ settingsRouter.post(
                 ? resolvedTargetCommit.slice(0, 8)
                 : 'unknown',
             publishedAt: githubCheck?.latestRelease?.publishedAt || githubCheck?.latestCommitDate || null,
+            approved: releaseSelection.informationalLatest.approved,
             informationalOnly: true,
           },
           approvedRelease: latestApprovedRelease
             ? {
-                labelThai: 'Approved Release (อนุญาตให้อัปเดต)',
+                labelThai: 'Approved Release (อนุญาตให้อัปเดตไปข้างหน้า)',
                 releaseId: latestApprovedRelease.id,
                 version: latestApprovedRelease.version,
                 releaseTag: latestApprovedRelease.releaseTag,
@@ -1210,6 +1228,7 @@ settingsRouter.post(
             source: installedRelease.source,
             manifestStatus: installationIdentity.manifestStatus,
             identityValid: installationIdentity.identityValid,
+            approved: releaseSelection.installedReleaseApproval.approved,
           },
           lastKnownGoodRelease: lastKnownGood.present
             ? {
@@ -1256,6 +1275,18 @@ settingsRouter.post(
     }
   }
 );
+
+settingsRouter.all('/deployment/check-updates', (req, res) => {
+  res.setHeader('Allow', 'POST');
+  res.status(405).json({
+    status: 'FAILED',
+    error: 'METHOD_NOT_ALLOWED',
+    allowedMethods: ['POST'],
+    receivedMethod: req.method,
+    message: `Endpoint /api/Sam_Att/deployment/check-updates รองรับเฉพาะคำสั่ง POST เท่านั้น (ได้รับ ${req.method}) — หากเกิดจาก Reverse Proxy/IIS Redirect 301/302 ให้ตรวจสอบให้ส่งตรงผ่าน HTTPS POST หรือใช้ 307/308`,
+    requestId: req.requestId,
+  });
+});
 
 settingsRouter.get(
   '/deployment/policy',
@@ -1982,6 +2013,63 @@ settingsRouter.post(
         return;
       }
 
+      if (approvedEntry.releaseCapability === 'LEGACY_PRE_SCANNER_TIME') {
+        res.status(409).json({
+          status: 'FAILED',
+          error: 'DOWNGRADE_NOT_ALLOWED',
+          message: `ไม่อนุญาตให้อัปเดตไปยังรุ่นเก่า (${approvedEntry.releaseTag}: LEGACY_PRE_SCANNER_TIME) ผ่านเส้นทาง Update กรุณาใช้ฟังก์ชัน Rollback แทน`,
+          currentCommit: installedMeta.commitSha,
+          targetCommit: approvedEntry.commitSha,
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const orderingProof = await proveCommitAncestry({
+        baseCommit: installedMeta.commitSha,
+        headCommit: approvedEntry.commitSha,
+        allowGitHubCompare: true,
+      });
+      if (orderingProof.relation !== 'FORWARD_DESCENDANT') {
+        const errCode =
+          orderingProof.relation === 'ANCESTOR_OLDER'
+            ? 'DOWNGRADE_NOT_ALLOWED'
+            : orderingProof.relation === 'DIVERGED'
+              ? 'HISTORY_DIVERGED'
+              : orderingProof.reasonCode || 'ORDERING_UNPROVABLE';
+        await writeAuditLog({
+          requestId: req.requestId,
+          actorUsername: req.user!.username,
+          actorRole: req.user!.role,
+          ipAddress: req.ip || '127.0.0.1',
+          action: 'DEPLOYMENT_NON_FORWARD_UPDATE_BLOCKED',
+          targetType: 'DEPLOYMENT',
+          targetId: approvedEntry.id,
+          result: 'DENIED',
+          errorCode: errCode,
+          detail: {
+            installedCommit: installedMeta.commitSha,
+            targetCommit: approvedEntry.commitSha,
+            relation: orderingProof.relation,
+            method: orderingProof.method,
+          },
+        });
+        res.status(409).json({
+          status: 'FAILED',
+          error: errCode,
+          orderingRelation: orderingProof.relation,
+          orderingMethod: orderingProof.method,
+          message:
+            orderingProof.relation === 'ANCESTOR_OLDER'
+              ? `ไม่อนุญาตให้ Downgrade ผ่านคำสั่ง Update: รุ่น '${approvedEntry.releaseTag}' เก่ากว่ารุ่นที่ติดตั้งปัจจุบัน (กรุณาใช้ฟังก์ชัน Rollback แทน)`
+              : orderingProof.detailThai,
+          currentCommit: installedMeta.commitSha,
+          targetCommit: approvedEntry.commitSha,
+          requestId: req.requestId,
+        });
+        return;
+      }
+
       const jobId = generateDeployJobId('worker_upd');
       const diskLogPath = path.join(getDeployJobsDir(), `${jobId}.log`);
       const enqueued = enqueueBoundedDeployRequest({
@@ -2072,6 +2160,18 @@ settingsRouter.post(
     }
   }
 );
+
+settingsRouter.all('/deployment/request-update', (req, res) => {
+  res.setHeader('Allow', 'POST');
+  res.status(405).json({
+    status: 'FAILED',
+    error: 'METHOD_NOT_ALLOWED',
+    allowedMethods: ['POST'],
+    receivedMethod: req.method,
+    message: `Endpoint /api/Sam_Att/deployment/request-update รองรับเฉพาะคำสั่ง POST เท่านั้น (ได้รับ ${req.method})`,
+    requestId: req.requestId,
+  });
+});
 
 settingsRouter.post(
   '/deployment/request-rollback',
@@ -2333,6 +2433,18 @@ settingsRouter.post(
   }
 );
 
+settingsRouter.all('/deployment/request-rollback', (req, res) => {
+  res.setHeader('Allow', 'POST');
+  res.status(405).json({
+    status: 'FAILED',
+    error: 'METHOD_NOT_ALLOWED',
+    allowedMethods: ['POST'],
+    receivedMethod: req.method,
+    message: `Endpoint /api/Sam_Att/deployment/request-rollback รองรับเฉพาะคำสั่ง POST เท่านั้น (ได้รับ ${req.method})`,
+    requestId: req.requestId,
+  });
+});
+
 // B15. Application-Only One-Button Deployment (8 Steps, Detached Survival & No DB Management — ADMIN Only)
 settingsRouter.post(
   '/deployment/run-bat',
@@ -2400,14 +2512,46 @@ settingsRouter.post(
       const requestedApprovedReleaseId =
         typeof req.body?.approvedReleaseId === 'string' ? req.body.approvedReleaseId.trim() : '';
       if (requestedApprovedReleaseId) {
-        const matchedApproved = policyStatus.policy.approvedReleases.find(
-          (r) => r.id === requestedApprovedReleaseId
-        );
-        if (!matchedApproved) {
-          res.status(403).json({
+        let matchedApproved: ApprovedReleaseEntry;
+        try {
+          matchedApproved = verifyApprovedReleaseForUpdate(policyStatus, requestedApprovedReleaseId);
+        } catch (policyErr: unknown) {
+          const errCode = (policyErr as { code?: string })?.code || 'RELEASE_NOT_APPROVED';
+          const errStatus = (policyErr as { statusCode?: number })?.statusCode || 403;
+          res.status(errStatus).json({
             status: 'FAILED',
-            error: 'RELEASE_NOT_APPROVED',
-            message: 'ไม่พบรุ่นที่เลือกในรายการรุ่นที่ผ่านการอนุมัติ (approved-releases.json)',
+            error: errCode,
+            message: policyErr instanceof Error ? policyErr.message : String(policyErr),
+            requestId: req.requestId,
+          });
+          return;
+        }
+        const installedMeta = getInstalledReleaseMetadata();
+        if (
+          installedMeta.commitSha !== 'unknown' &&
+          installedMeta.commitSha.toLowerCase() === matchedApproved.commitSha.toLowerCase()
+        ) {
+          res.status(409).json({
+            status: 'NO_CHANGES',
+            error: 'NO_UPDATE_AVAILABLE',
+            message: 'เครื่องเซิร์ฟเวอร์ทำงานบน Commit ของรุ่นที่เลือกอยู่แล้ว',
+            requestId: req.requestId,
+          });
+          return;
+        }
+        const orderingProof = await proveCommitAncestry({
+          baseCommit: installedMeta.commitSha,
+          headCommit: matchedApproved.commitSha,
+          allowGitHubCompare: true,
+        });
+        if (orderingProof.relation !== 'FORWARD_DESCENDANT') {
+          res.status(409).json({
+            status: 'FAILED',
+            error:
+              orderingProof.relation === 'ANCESTOR_OLDER'
+                ? 'DOWNGRADE_NOT_ALLOWED'
+                : orderingProof.reasonCode || 'ORDERING_UNPROVABLE',
+            message: orderingProof.detailThai,
             requestId: req.requestId,
           });
           return;

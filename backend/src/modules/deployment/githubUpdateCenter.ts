@@ -1709,6 +1709,125 @@ export async function checkGitHubUpdates(options?: {
   return flightPromise;
 }
 
+export interface GitHubCompareOrderingResult {
+  reachable: boolean;
+  status: 'ahead' | 'behind' | 'identical' | 'diverged' | 'not_found' | 'error';
+  aheadBy: number;
+  behindBy: number;
+  errorCode: string | null;
+}
+
+export async function compareGitHubCommitsForOrdering(
+  baseCommitSha: string,
+  headCommitSha: string
+): Promise<GitHubCompareOrderingResult> {
+  const base = String(baseCommitSha || '').trim().toLowerCase();
+  const head = String(headCommitSha || '').trim().toLowerCase();
+  if (!/^[a-f0-9]{40}$/i.test(base) || !/^[a-f0-9]{40}$/i.test(head)) {
+    return {
+      reachable: false,
+      status: 'error',
+      aheadBy: 0,
+      behindBy: 0,
+      errorCode: 'INVALID_COMMIT_SHA',
+    };
+  }
+  if (base === head) {
+    return {
+      reachable: true,
+      status: 'identical',
+      aheadBy: 0,
+      behindBy: 0,
+      errorCode: null,
+    };
+  }
+
+  const cfg = loadConfig();
+  const tokenScopeKey = getTokenScopeFingerprint(cfg.github.token);
+  const activeCooldown = rateLimitCooldownMap.get(tokenScopeKey);
+  const nowMs = getGitHubUpdateNowMs();
+  if (activeCooldown && activeCooldown.blockedUntilMs > nowMs) {
+    return {
+      reachable: false,
+      status: 'error',
+      aheadBy: 0,
+      behindBy: 0,
+      errorCode: activeCooldown.errorCode || 'GITHUB_RATE_LIMITED',
+    };
+  }
+
+  try {
+    const cmpRes = await fetchGitHubJson(
+      `/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}`
+    );
+    if (cmpRes.ok && cmpRes.json && typeof cmpRes.json === 'object') {
+      const cmp = cmpRes.json as {
+        status?: string;
+        ahead_by?: number;
+        behind_by?: number;
+      };
+      const rawStatus = String(cmp.status || '').toLowerCase();
+      const aheadBy = Number(cmp.ahead_by || 0);
+      const behindBy = Number(cmp.behind_by || 0);
+      if (rawStatus === 'identical' || (aheadBy === 0 && behindBy === 0 && rawStatus !== 'diverged')) {
+        return { reachable: true, status: 'identical', aheadBy: 0, behindBy: 0, errorCode: null };
+      }
+      if (rawStatus === 'ahead' && aheadBy > 0 && behindBy === 0) {
+        return { reachable: true, status: 'ahead', aheadBy, behindBy: 0, errorCode: null };
+      }
+      if (rawStatus === 'behind' || (behindBy > 0 && aheadBy === 0)) {
+        return { reachable: true, status: 'behind', aheadBy: 0, behindBy, errorCode: null };
+      }
+      if (rawStatus === 'diverged' || (aheadBy > 0 && behindBy > 0)) {
+        return { reachable: true, status: 'diverged', aheadBy, behindBy, errorCode: null };
+      }
+      return {
+        reachable: true,
+        status: 'error',
+        aheadBy,
+        behindBy,
+        errorCode: 'ORDERING_UNPROVABLE',
+      };
+    }
+
+    if (cmpRes.status === 404) {
+      return {
+        reachable: true,
+        status: 'not_found',
+        aheadBy: 0,
+        behindBy: 0,
+        errorCode: 'GITHUB_COMPARE_NOT_FOUND',
+      };
+    }
+
+    const httpErr = classifyGitHubHttpFailure({
+      status: cmpRes.status,
+      json: cmpRes.json,
+      headers: cmpRes.headers,
+      repo: cfg.github.repo,
+      branch: cfg.github.branch,
+      tokenConfigured: cfg.github.tokenConfigured,
+    });
+    recordRateLimitCooldown(tokenScopeKey, httpErr);
+    return {
+      reachable: false,
+      status: 'error',
+      aheadBy: 0,
+      behindBy: 0,
+      errorCode: httpErr.errorCode,
+    };
+  } catch (err: unknown) {
+    const netErr = classifyGitHubNetworkFailure(err, cfg.github.timeoutMs);
+    return {
+      reachable: false,
+      status: 'error',
+      aheadBy: 0,
+      behindBy: 0,
+      errorCode: netErr.errorCode,
+    };
+  }
+}
+
 export function evaluateDeploymentReadiness(params: {
   actorRole: string;
   githubCheck: GitHubVersionCheckResult | null;

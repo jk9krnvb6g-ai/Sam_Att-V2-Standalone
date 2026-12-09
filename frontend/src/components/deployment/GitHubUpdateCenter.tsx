@@ -208,9 +208,11 @@ export function GitHubUpdateCenter({
           setDeployStatus(statusRes);
           setUpdateReport(checkRes);
 
-          const isUpdateAvail =
-            Boolean(checkRes?.hasUpdates) || checkRes?.versionStatus === 'UPDATE_AVAILABLE';
-          onUpdateBadgeChangeRef.current?.(isUpdateAvail);
+          const approvedUpdateAvailable = Boolean(checkRes?.approvedUpdateAvailable);
+          const isInformationalGithubAhead =
+            !approvedUpdateAvailable &&
+            (Boolean(checkRes?.hasUpdates) || checkRes?.versionStatus === 'UPDATE_AVAILABLE');
+          onUpdateBadgeChangeRef.current?.(approvedUpdateAvailable);
 
           if (opts?.showToast) {
             const currentToast = toastRef.current;
@@ -230,10 +232,14 @@ export function GitHubUpdateCenter({
               const msg = 'เวอร์ชันนี้ต้องมีการปรับปรุงโครงสร้างฐานข้อมูล กรุณาติดต่อผู้ดูแลระบบก่อนอัปเดต';
               setNotice(msg);
               currentToast.warning('พบการเปลี่ยนแปลงโครงสร้างฐานข้อมูล', msg);
-            } else if (isUpdateAvail) {
-              const msg = checkRes?.statusLabelThai || 'พบอัปเดตใหม่บน GitHub';
+            } else if (approvedUpdateAvailable && checkRes?.approvedUpdateCandidate) {
+              const msg = `พบเวอร์ชันใหม่ที่ผ่านการอนุมัติแล้ว: ${checkRes.approvedUpdateCandidate.releaseTag}`;
               setNotice(msg);
-              currentToast.info('พบเวอร์ชันใหม่บน GitHub', checkRes?.statusDescriptionThai || msg);
+              currentToast.info('พบเวอร์ชันใหม่ที่ผ่านการอนุมัติ', msg);
+            } else if (isInformationalGithubAhead) {
+              const msg = 'GitHub มี Commit ใหม่ แต่ยังไม่มีรุ่นที่ผ่านการอนุมัติใน approved-releases.json (แสดงข้อมูลอ้างอิงเท่านั้น)';
+              setNotice(msg);
+              currentToast.info('GitHub มีข้อมูลใหม่ (อ้างอิงเท่านั้น)', msg);
             } else if (checkRes?.versionStatus === 'UP_TO_DATE' || checkRes?.status === 'UP_TO_DATE') {
               setNotice('ระบบเป็นเวอร์ชันล่าสุดตรงกับ GitHub แล้ว');
               currentToast.success('ตรวจสอบเวอร์ชันแล้ว', 'ระบบเป็นเวอร์ชันล่าสุดแล้ว');
@@ -321,8 +327,16 @@ export function GitHubUpdateCenter({
 
   const readinessChecks: ReadinessItem[] = readiness?.checks || [];
   const blockingReasons: string[] = readiness?.blockingReasons || [];
+  const releaseSelection = updateReport?.releaseSelection || deployStatus?.releaseSelection || null;
+  const approvedUpdateAvailable: boolean = Boolean(
+    updateReport?.approvedUpdateAvailable ?? deployStatus?.approvedUpdateAvailable
+  );
+  const informationalLatest = updateReport?.informationalLatest || deployStatus?.informationalLatest || null;
   const isUpToDate =
-    versionStatus === 'UP_TO_DATE' && !hasPendingMigrations && !hasChecksumMismatch;
+    (versionStatus === 'UP_TO_DATE' || releaseSelection?.selectionStatus === 'UP_TO_DATE') &&
+    !approvedUpdateAvailable &&
+    !hasPendingMigrations &&
+    !hasChecksumMismatch;
   const webUpdateEnabled: boolean = Boolean(
     updateReport?.webUpdateEnabled ?? deployStatus?.webUpdateEnabled
   );
@@ -331,6 +345,8 @@ export function GitHubUpdateCenter({
 
   const canExecuteUpdate =
     webUpdateEnabled &&
+    approvedUpdateAvailable &&
+    releaseSelection?.selectionStatus !== 'ORDERING_UNPROVABLE' &&
     Boolean(readiness?.canExecuteUpdate ?? readiness?.canDeploy) &&
     !isUpToDate &&
     !deployRunning &&
@@ -731,7 +747,7 @@ export function GitHubUpdateCenter({
           <div className="p-4 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] space-y-1">
             <div className="text-[12px] font-medium text-[#777287] flex items-center gap-1.5">
               <Rocket className="w-3.5 h-3.5 text-[#8066B5]" aria-hidden="true" />
-              <span>เวอร์ชันล่าสุดบน GitHub</span>
+              <span>GitHub Latest (ข้อมูลอ้างอิงเท่านั้น)</span>
             </div>
             <div className="text-[16px] font-bold text-[#4E3978] font-mono">
               {github?.remote?.reachable
@@ -742,6 +758,9 @@ export function GitHubUpdateCenter({
               Target: {targetCommitSha !== 'unknown' ? targetCommitSha.slice(0, 8) : '—'}
               {typeof github?.remote?.aheadBy === 'number' && github.remote.aheadBy > 0
                 ? ` (+${github.remote.aheadBy} commits)`
+                : ''}
+              {informationalLatest && !informationalLatest.approved && github?.remote?.reachable
+                ? ' · ยังไม่อนุมัติใน Policy'
                 : ''}
             </div>
           </div>

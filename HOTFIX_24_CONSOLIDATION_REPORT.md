@@ -221,3 +221,22 @@ Before deploying to Production (`10.2.0.23`, `D:\WebApps\Sam_Att`, HTTPS `:4101`
   1. Live MySQL database `samchuk_attendance_v2` + read-only `hosoffice` at `10.1.0.201`.
   2. Real WinSW service `SamAttV2Standalone` lifecycle (`NT AUTHORITY\NetworkService` `S-1-5-20` lock/ACL probes under live service token) and re-staged CI release ZIP verification.
   3. Physical ZKTeco/FK623 biometric scanner communication, `w32time` clock sync verification, and end-to-end UAT acceptance on `10.2.0.51`–`10.2.0.53`.
+
+---
+
+## 12. HOTFIX #24.4 FINAL — Production Acceptance & UI Correction (`v2.1.38`)
+
+- **Baseline Commit:** `4b966eedfa5d1be524599509bf6b34696763d2e4` (`package.json` `"version": "2.0.0"` preserved; database migrations `001`–`007` untouched).
+- **Resolved Production Acceptance Defects:**
+  1. **BUG-01 (Strict `POST`-Only `/api/Sam_Att/deployment/check-updates`):** Removed GET fallback; enforced `405 METHOD_NOT_ALLOWED` (`Allow: POST`) on `GET`/`PUT`/`DELETE`/`PATCH`; verified zero GET callers in `dist/assets/*.js`.
+  2. **BUG-02 & BUG-03 (Central Release Selection & Downgrade Protection):** Added `backend/src/modules/deployment/releaseSelection.ts` removing `approvedReleases[0]` fallback, proving commit ancestry via `git merge-base --is-ancestor` / GitHub Compare (`ORDERING_UNPROVABLE` fail-closed), separating `informationalLatest`, `approvedUpdateCandidate`, `historicalApprovedReleases`, `rollbackCandidates`, and `lastKnownGood`, and enforcing `DOWNGRADE_NOT_ALLOWED` / `NO_UPDATE_AVAILABLE` on `/deployment/request-update` and `/deployment/run-bat` while preserving rollback and `SAM_ATT_WEB_UPDATE_ENABLED=false` / `autoUpdate: false`.
+  3. **BUG-04 (Government Holiday Sync UX):** Replaced permanent disablement on unconfigured `official_source_url` with `diagnoseHolidaySourceUrl`, inline diagnostics (`holiday-sync-status-card`), clickable `holiday-sync-run-btn` with focus/remediation, `RESPONSIBLE_STAFF` visibility, and preserved SSRF/DNS-rebinding/HTML/allowlist + `PENDING_APPROVAL` staging guards.
+  4. **UX-01 / UX-02 / UX-03 (Scanner Time Management & Thai Formatter):** Added `formatThaiDuration` and `formatThaiTimeOffset` (`frontend/src/utils/thaiFormat.ts` & `backend/src/modules/scanners/timeService.ts`), Card View default + persisted Table View toggle (`localStorage`), distinct Enablement vs Online/Reachability badges, per-device sync lock, confirmation modal with backward warning, and read-back verification.
+  5. **UX-04 (HR Attendance Review Centered Modal):** Replaced `SlideOverDrawer` in `HrAttendanceView.tsx` with accessible `<CenteredModal>` (`max-w-[min(1160px,95vw)]`, `max-h-[90dvh]`), DOM focus trap (`Tab`/`Shift+Tab`), trigger focus restoration, dirty-close prompt, synchronous `useRef` duplicate-submit guard (`reviewSubmitLockRef`), save-error retention, viewport-fixed `SearchableComboBox`, and updated `helpGuides.ts`.
+- **Verification Summary (Linux Dev Container `Node.js v22.23.5`):**
+  - `npm test`: **270/270 PASS** (including `backend/tests/hotfix-24-4-production-acceptance.test.ts` Sections A–D).
+  - `npm run test:ci`: **23/23 PASS** (`Subtests 1..22`).
+  - `npm run typecheck`, `npm run lint`, and `npm run build`: **PASS** (`compile_applet` + `lint_applet` verified after final edits).
+  - `.git`-free clean release parity test (`/tmp`), `NO_STATE_DIR`, `package.json` `"version": "2.0.0"`, `ScannerSyncCli.exe` (`40b7d076...`) & `ScannerTimeCli.exe` (`61359204...`) SHA-256 unchanged, zero GET `/deployment/check-updates` callers in `dist/assets/*.js`: **PASS**.
+  - **NOT_RUN / NOT_VERIFIED:** Windows Server 2025 Standard (`10.2.0.23`), PowerShell 5.1, Node.js `v26.13.1`, `.NET 10 win-x86`, live MySQL `10.1.0.201`, and physical FK623 scanners (`192.168.111.163–165`).
+

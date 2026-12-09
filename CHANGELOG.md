@@ -2,6 +2,28 @@
 
 ---
 
+## [v2.1.38 — HOTFIX #24.4 FINAL — Production Acceptance & UI Correction (SAM-DEV V1.3 FINAL EDITION)] — 2026-12-09
+
+แก้ไขปัญหาจากการตรวจรับบน Production Acceptance Test (**SAM-DEV V1.3 FINAL EDITION**, Baseline Commit: `4b966eedfa5d1be524599509bf6b34696763d2e4`, `package.json` `"version": "2.0.0"` คงเดิม, ไม่มี Database Migration ใหม่) ครอบคลุม BUG-01..04 และ UX-01..04 พร้อมคงมาตรการ Fail-Closed Security ทั้งหมด:
+
+1. **BUG-01 / BUG-02 / BUG-03 — Update Center Method Guard, Central Release Selection & Forward-Only Downgrade Protection (`backend/src/modules/deployment/releaseSelection.ts`, `githubUpdateCenter.ts`, `settings/routes.ts`, `DeploymentUpdateCenter.tsx`, `GitHubUpdateCenter.tsx`):**
+   - **Strict POST-Only Method Guard (`BUG-01`):** ยกเลิก GET Fallback ของ `/api/Sam_Att/deployment/check-updates` ทั้งหมด ปฏิเสธ `GET`/`PUT`/`DELETE`/`PATCH` ด้วย `405 METHOD_NOT_ALLOWED` (`Allow: POST`) พร้อมตรวจสอบ Bundle ใน `dist/assets/*.js` ยืนยันว่าไม่มีการเรียกแบบ GET
+   - **Central Release Selection & Ancestry Proof (`BUG-02`):** สร้าง `releaseSelection.ts` (`resolveCentralReleaseSelection`, `proveCommitAncestry`) ยกเลิก Fallback `approvedReleases[0]` โดยพิสูจน์ลำดับ Commit ผ่าน `git merge-base --is-ancestor` หรือ GitHub Compare API เท่านั้น (Fail-Closed เป็น `ORDERING_UNPROVABLE` เมื่อพิสูจน์ไม่ได้) และแยกชัดเจนระหว่าง `installedRelease`, `informationalLatest`, `approvedUpdateCandidate`, `historicalApprovedReleases`, `rollbackCandidates` และ `lastKnownGood`
+   - **Forward-Only Guard & Downgrade Prevention (`BUG-03`):** `approvedUpdateAvailable` เป็น `true` เฉพาะเมื่อมี Approved Forward Descendant จริงในทุก 7 สถานการณ์, บล็อกการ Downgrade (`DOWNGRADE_NOT_ALLOWED`) และการอัปเดตซ้ำ (`NO_UPDATE_AVAILABLE`) ใน `/deployment/request-update` และ `/deployment/run-bat` โดยคงเส้นทาง Rollback, `SAM_ATT_WEB_UPDATE_ENABLED=false` และ `autoUpdate: false`
+2. **BUG-04 — Government Holiday Sync Diagnostics & `RESPONSIBLE_STAFF` Accessibility (`frontend/src/components/shifts/HospitalHolidaysTab.tsx`):**
+   - แก้ไขปุ่มซิงค์วันหยุดราชการ (`holiday-sync-run-btn`) ไม่ให้ถูก Disabled ถาวรเมื่อ `official_source_url` ยังไม่ได้ตั้งค่า พร้อม `diagnoseHolidaySourceUrl`, การ์ดวินิจฉัย `holiday-sync-status-card`, การแสดงคำแนะนำแก้ไข/Focus Input (`syncUrlInputRef`), รองรับการมองเห็นสำหรับ `RESPONSIBLE_STAFF` และคงการป้องกัน SSRF/DNS Rebinding/Allowlist/Redirect/TLS/HTML Limitation + `PENDING_APPROVAL` staging ครบถ้วน
+3. **UX-01 / UX-02 / UX-03 — Scanner Time Layout, Distinct Badges & Thai Offset Formatter (`frontend/src/utils/thaiFormat.ts`, `backend/src/modules/scanners/timeService.ts`, `frontend/src/components/scanners/ScannerTimeManagementPanel.tsx`):**
+   - เพิ่ม `formatThaiDuration` และ `formatThaiTimeOffset` แสดงผลเวลาคลาดเคลื่อนภาษาไทยอ่านง่าย (เช่น `-100` -> `ช้ากว่า Server 1 นาที 40 วินาที`) ทั้งฝั่ง Backend (`classifyScannerTimeOffset`) และ Frontend พร้อมคง Tolerance `±5s`
+   - ปรับ Section 3 เป็น **Card View (ค่าเริ่มต้น)** + ปุ่มสลับ **Table View** (`localStorage`: `sam_att_scanner_time_view_mode`), แยก Badge สถานะเปิดใช้งาน (`เปิดใช้งาน`/`ปิดใช้งานเครื่อง`) ออกจากสถานะเครือข่าย (`ออนไลน์`/`ออฟไลน์`/`ยังไม่ทราบ`), ล็อกรายเครื่องระหว่างซิงค์ (`syncingDeviceId`), Modal ยืนยันพร้อมเตือนย้อนเวลาและการอ่านตรวจซ้ำ
+4. **UX-04 — HR Attendance Review Centered Modal (`frontend/src/pages/HrAttendanceView.tsx`, `SharedComponents.tsx`, `SearchableComboBox.tsx`, `helpGuides.ts`):**
+   - เปลี่ยนจาก `SlideOverDrawer` เป็น `<CenteredModal testId="hr-review-modal">` (`max-w-[min(1160px,95vw)]`, `max-h-[90dvh]`) แบบ 2 คอลัมน์พร้อม Sticky Header/Footer, Focus Trap (`Tab`/`Shift+Tab`), คืนโฟกัสเมื่อปิด, คำเตือนก่อนปิดเมื่อมีข้อมูลแก้ไขค้าง (`isDirty`), Synchronous `useRef` Lock ป้องกัน Double-Submit (`reviewSubmitLockRef`), คง Error Banner บน Modal เมื่อบันทึกล้มเหลว, และอัปเดต `SearchableComboBox` เป็น `position: fixed` อิง Viewport เพื่อกัน Dropdown ถูกตัดขอบ
+5. **Regression Suite & Verification Status:**
+   - เพิ่ม `backend/tests/hotfix-24-4-production-acceptance.test.ts` (Sections A–D ครอบคลุม 52 Cases) พร้อมเสริม `<select>.options` และ Focus Tracking ใน `backend/tests/helpers/fakeDom.ts`
+   - **VERIFIED (Linux Container `Node.js v22.23.5`):** `npm test` (**`270/270 PASS`** 8 suites, รวม Section 12), `npm run test:ci` (**`23/23 PASS`** Subtests `1..22`), `npm run typecheck`, `npm run build` (Zero GET callers ใน `dist/assets/*.js`), `.git`-free Clean Release Parity (`/tmp`), `NO_STATE_DIR`, `ScannerSyncCli.exe` / `ScannerTimeCli.exe` SHA-256 คงเดิม
+   - **`NOT_RUN` / `NOT_VERIFIED` บน Linux Container:** Windows Server 2025 (`10.2.0.23`), PowerShell 5.1, Node.js `v26.13.1`, `.NET 10 win-x86`, MySQL `10.1.0.201` และเครื่องสแกน FK623 จริง (`192.168.111.163–165`)
+
+---
+
 ## [v2.1.37 — HOTFIX #24 FINAL CONSOLIDATION — MODULE 05 NATIVE EXIT CODE CONTRACT ALIGNMENT (CI #100)] — 2026-12-09
 
 แก้ไขข้อขัดแย้งของสัญญา Exit Code ใน Module 05 หลัง **CI #100** (`2b8421f1fd93c348a38609618a66318cebdad1a5`) ผ่านครบทั้ง Clean Extracted Release Artifact Parity Gate, `npm ci`, `typecheck`, `lint`, Production Build, ชุดทดสอบแอปพลิเคชัน **`259/259 PASS`**, `Group A–V`, Module 04, และ Module 05 Tests `1`–`5` กับ `Test 6a` แล้วไปชน Assertion เก่าจากยุค **CI #95** ที่ `scripts/Build_Verify_Release_CI.ps1:898` (`Test6b_MissingScannerSyncCliDllContract`):

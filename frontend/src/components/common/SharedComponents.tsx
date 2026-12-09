@@ -9,7 +9,7 @@
  * - Text Primary #292638 / Text Secondary #777287
  * - รองรับ Desktop-first 1440px พร้อม Responsive Tablet/Mobile โดยไม่บีบหัวข้อหรือปุ่ม
  */
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef, useState, useId, useCallback } from 'react';
 import {
   X,
   ArrowUp,
@@ -667,6 +667,309 @@ export function SharedModal({
             </div>
           </div>
         )}
+      </div>
+    </div>
+  );
+}
+
+const FOCUSABLE_TAG_NAMES = new Set(['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'A']);
+
+function collectFocusableElements(root: HTMLElement | null): HTMLElement[] {
+  if (!root) return [];
+  const result: HTMLElement[] = [];
+  const visit = (node: Node) => {
+    if (node && (node as HTMLElement).nodeType === 1) {
+      const el = node as HTMLElement & { disabled?: boolean; tabIndex?: number };
+      const tag = (el.tagName || '').toUpperCase();
+      const disabledAttr =
+        Boolean(el.disabled) ||
+        (typeof el.hasAttribute === 'function' && el.hasAttribute('disabled')) ||
+        (typeof el.getAttribute === 'function' && el.getAttribute('aria-disabled') === 'true');
+      const rawTabIndex =
+        typeof el.getAttribute === 'function' ? el.getAttribute('tabindex') : null;
+      const isNegativeTab = rawTabIndex === '-1' || el.tabIndex === -1;
+
+      if (!disabledAttr && !isNegativeTab) {
+        const isAnchorWithHref =
+          tag === 'A' && typeof el.hasAttribute === 'function' && el.hasAttribute('href');
+        const isNativeControl = tag !== 'A' && FOCUSABLE_TAG_NAMES.has(tag);
+        const hasExplicitTabIndex = rawTabIndex !== null && rawTabIndex !== '-1';
+        if (isAnchorWithHref || isNativeControl || hasExplicitTabIndex) {
+          result.push(el);
+        }
+      }
+
+      const children = el.childNodes;
+      if (children) {
+        for (let i = 0; i < children.length; i++) {
+          visit(children[i]);
+        }
+      }
+    }
+  };
+  visit(root);
+  return result;
+}
+
+export interface CenteredModalProps {
+  open: boolean;
+  onClose: () => void;
+  title: string;
+  subtitle?: string;
+  kickerText?: string;
+  maxWidthClass?: string;
+  maxHeightClass?: string;
+  children: React.ReactNode;
+  footer?: React.ReactNode;
+  footerHint?: string;
+  hideDefaultCloseButton?: boolean;
+  closeLabel?: string;
+  isDirty?: boolean;
+  dirtyWarningTitle?: string;
+  dirtyWarningMessage?: string;
+  disableClose?: boolean;
+  testId?: string;
+}
+
+export function CenteredModal({
+  open,
+  onClose,
+  title,
+  subtitle,
+  kickerText,
+  maxWidthClass = 'max-w-[min(1160px,95vw)]',
+  maxHeightClass = 'max-h-[90dvh]',
+  children,
+  footer,
+  footerHint,
+  hideDefaultCloseButton = false,
+  closeLabel = 'ปิดหน้าต่าง',
+  isDirty = false,
+  dirtyWarningTitle = 'มีการแก้ไขข้อมูลที่ยังไม่ได้บันทึก',
+  dirtyWarningMessage = 'หากปิดหน้าต่างตอนนี้ ข้อมูลที่พิมพ์ค้างไว้จะไม่ถูกบันทึก ต้องการละทิ้งการเปลี่ยนแปลงและปิดหน้าต่างหรือไม่?',
+  disableClose = false,
+  testId = 'centered-modal',
+}: CenteredModalProps) {
+  const titleId = useId();
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
+  const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
+
+  const requestClose = useCallback(() => {
+    if (disableClose) return;
+    if (isDirty) {
+      setConfirmDiscardOpen(true);
+      return;
+    }
+    setConfirmDiscardOpen(false);
+    onClose();
+  }, [disableClose, isDirty, onClose]);
+
+  const confirmDiscardAndClose = useCallback(() => {
+    if (disableClose) return;
+    setConfirmDiscardOpen(false);
+    onClose();
+  }, [disableClose, onClose]);
+
+  useEffect(() => {
+    if (open && !wasOpenRef.current) {
+      wasOpenRef.current = true;
+      setConfirmDiscardOpen(false);
+      previousFocusRef.current =
+        typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
+
+      const timer = window.setTimeout(() => {
+        const focusables = collectFocusableElements(dialogRef.current);
+        if (focusables.length > 0) {
+          focusables[0].focus?.();
+        } else {
+          dialogRef.current?.focus?.();
+        }
+      }, 0);
+
+      return () => window.clearTimeout(timer);
+    }
+
+    if (!open && wasOpenRef.current) {
+      wasOpenRef.current = false;
+      setConfirmDiscardOpen(false);
+      const prev = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (prev && typeof prev.focus === 'function') {
+        prev.focus();
+      }
+    }
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (confirmDiscardOpen) {
+          setConfirmDiscardOpen(false);
+        } else {
+          requestClose();
+        }
+        return;
+      }
+
+      if (e.key === 'Tab') {
+        const focusables = collectFocusableElements(dialogRef.current);
+        if (focusables.length === 0) {
+          e.preventDefault();
+          dialogRef.current?.focus?.();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement as HTMLElement | null;
+        const activeIndex = active ? focusables.indexOf(active) : -1;
+
+        if (e.shiftKey) {
+          if (activeIndex <= 0) {
+            e.preventDefault();
+            last.focus?.();
+          }
+        } else {
+          if (activeIndex === -1 || activeIndex >= focusables.length - 1) {
+            e.preventDefault();
+            first.focus?.();
+          }
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [open, confirmDiscardOpen, requestClose]);
+
+  if (!open) return null;
+
+  return (
+    <div
+      data-testid={`${testId}-backdrop`}
+      className="fixed inset-0 z-50 bg-[#292638]/45 backdrop-blur-[1px] flex items-center justify-center p-2 sm:p-5"
+      onClick={requestClose}
+    >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        data-testid={testId}
+        className={`bg-[var(--surface-card)] border border-[var(--border-subtle)] w-full ${maxWidthClass} ${maxHeightClass} rounded-xl shadow-2xl flex flex-col overflow-hidden outline-none`}
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Sticky Header */}
+        <header
+          data-testid={`${testId}-header`}
+          className="px-4 sm:px-6 py-4 bg-[var(--bg-canvas)] border-b border-[var(--border-subtle)] flex items-start justify-between gap-3 shrink-0"
+        >
+          <div className="space-y-1 min-w-0">
+            {kickerText && (
+              <div className="text-[12px] font-semibold text-[var(--brand-primary)]">
+                {kickerText}
+              </div>
+            )}
+            <h3
+              id={titleId}
+              className="text-[17px] sm:text-[18.5px] font-bold text-[var(--text-primary)] tracking-tight"
+            >
+              {title}
+            </h3>
+            {subtitle && (
+              <p className="text-[13px] text-[var(--text-secondary)]">{subtitle}</p>
+            )}
+          </div>
+          <button
+            type="button"
+            data-testid={`${testId}-close-btn`}
+            onClick={requestClose}
+            disabled={disableClose}
+            className="p-2 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--lavender-light)] disabled:opacity-40 transition-colors shrink-0 cursor-pointer"
+            title="ปิดหน้าต่าง (Esc)"
+            aria-label="ปิดหน้าต่าง"
+          >
+            <X className="w-5 h-5" aria-hidden="true" />
+          </button>
+        </header>
+
+        {/* Unsaved Changes Dirty Confirmation Banner */}
+        {confirmDiscardOpen && (
+          <div
+            role="alertdialog"
+            aria-modal="false"
+            data-testid={`${testId}-dirty-confirm`}
+            className="px-4 sm:px-6 py-3 bg-[var(--status-warning-bg)] border-b border-[#B87516]/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0"
+          >
+            <div className="flex items-start gap-2.5 text-[13px] text-[var(--text-primary)]">
+              <AlertTriangle className="w-4.5 h-4.5 text-[var(--status-warning)] shrink-0 mt-0.5" aria-hidden="true" />
+              <div>
+                <div className="font-bold text-[var(--status-warning)]">{dirtyWarningTitle}</div>
+                <div className="text-[12.5px] text-[var(--text-secondary)]">{dirtyWarningMessage}</div>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                data-testid={`${testId}-dirty-stay`}
+                onClick={() => setConfirmDiscardOpen(false)}
+                className="ent-btn-secondary h-8 px-3 text-[12.5px]"
+              >
+                กลับไปแก้ไขต่อ
+              </button>
+              <button
+                type="button"
+                data-testid={`${testId}-dirty-discard`}
+                onClick={confirmDiscardAndClose}
+                className="ent-btn-danger h-8 px-3 text-[12.5px]"
+              >
+                ละทิ้งการเปลี่ยนแปลงและปิด
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Scrollable Body */}
+        <div
+          data-testid={`${testId}-body`}
+          className="p-4 sm:p-6 overflow-y-auto flex-1 text-[14px]"
+        >
+          {children}
+        </div>
+
+        {/* Sticky Footer */}
+        <footer
+          data-testid={`${testId}-footer`}
+          className="px-4 sm:px-6 py-3.5 bg-[var(--bg-canvas)] border-t border-[var(--border-subtle)] flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 shrink-0"
+        >
+          <span className="hidden sm:inline text-[12.5px] text-[var(--text-secondary)]">
+            {footerHint ?? 'กดปุ่ม Esc เพื่อปิดหน้าต่าง · Tab เพื่อสลับช่องข้อมูล'}
+          </span>
+          <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center gap-2.5 w-full sm:w-auto sm:ml-auto">
+            {!hideDefaultCloseButton && (
+              <button
+                type="button"
+                data-testid={`${testId}-cancel-btn`}
+                disabled={disableClose}
+                onClick={requestClose}
+                className="ent-btn-secondary w-full sm:w-auto"
+              >
+                {closeLabel}
+              </button>
+            )}
+            {footer}
+          </div>
+        </footer>
       </div>
     </div>
   );

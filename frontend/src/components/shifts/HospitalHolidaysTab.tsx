@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarDays,
   List,
@@ -180,6 +180,175 @@ function batchStatusBadgeProps(status: string): {
   }
 }
 
+export interface HolidaySourceUrlDiagnostic {
+  ready: boolean;
+  code: string;
+  badgeLabel: string;
+  tone: 'success' | 'warning' | 'danger';
+  title: string;
+  message: string;
+  remediation: string;
+  isUnconfigured: boolean;
+  isClientSecurityBlock: boolean;
+}
+
+export function diagnoseHolidaySourceUrl(
+  rawUrl: string,
+  allowedDomains: string[] = ['soc.go.th', 'thaigov.go.th', 'ratchakitcha.soc.go.th', 'data.go.th']
+): HolidaySourceUrlDiagnostic {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) {
+    return {
+      ready: false,
+      code: 'SOURCE_NOT_CONFIGURED',
+      badgeLabel: 'ยังไม่ได้ตั้งค่า Endpoint',
+      tone: 'warning',
+      title: 'ยังไม่ได้ตั้งค่า URL แหล่งข้อมูลวันหยุดราชการ (SOURCE_NOT_CONFIGURED)',
+      message:
+        'ระบบยังไม่มี URL ไฟล์ JSON หรือ CSV จากโดเมนราชการ จึงยังไม่ได้ดึงข้อมูลอัตโนมัติ (ปลอดภัยตามค่าเริ่มต้น)',
+      remediation:
+        'กรอก URL ไฟล์ JSON/CSV แบบ HTTPS จากโดเมนที่อนุญาตด้านล่าง แล้วกด "ซิงค์และสร้างชุดตรวจสอบตอนนี้" เพื่อตรวจ Diff ก่อนอนุมัติ หรือใช้วิธีนำเข้าผ่านไฟล์ Excel (.xlsx) / CSV',
+      isUnconfigured: true,
+      isClientSecurityBlock: false,
+    };
+  }
+
+  if (/[\x00-\x1f\x7f\s]/.test(trimmed)) {
+    return {
+      ready: false,
+      code: 'INVALID_URL',
+      badgeLabel: 'รูปแบบ URL ไม่ถูกต้อง',
+      tone: 'danger',
+      title: 'รูปแบบ URL ไม่ถูกต้อง',
+      message: 'URL มีช่องว่างหรืออักขระควบคุมที่ไม่อนุญาต',
+      remediation: 'ตรวจสอบ URL ไม่ให้มีช่องว่าง และต้องขึ้นต้นด้วย https://',
+      isUnconfigured: false,
+      isClientSecurityBlock: true,
+    };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return {
+      ready: false,
+      code: 'INVALID_URL',
+      badgeLabel: 'รูปแบบ URL ไม่ถูกต้อง',
+      tone: 'danger',
+      title: 'รูปแบบ URL ไม่ถูกต้อง (INVALID_URL)',
+      message: 'ไม่สามารถอ่านค่า URL นี้ได้ กรุณาระบุ URL ให้ครบถ้วน เช่น https://data.go.th/dataset/.../holidays.json',
+      remediation: 'ตรวจสอบให้ URL ขึ้นต้นด้วย https:// และชี้ไปยังไฟล์ข้อมูล JSON หรือ CSV โดยตรง',
+      isUnconfigured: false,
+      isClientSecurityBlock: true,
+    };
+  }
+
+  if (parsed.protocol !== 'https:') {
+    return {
+      ready: false,
+      code: 'SSRF_HTTPS_REQUIRED',
+      badgeLabel: 'ต้องใช้ HTTPS เท่านั้น',
+      tone: 'danger',
+      title: 'ปฏิเสธการเชื่อมต่อแบบไม่เข้ารหัส (SSRF_HTTPS_REQUIRED)',
+      message: 'อนุญาตเฉพาะ URL แบบ https:// เท่านั้น ไม่อนุญาต http:// หรือโปรโตคอลอื่น',
+      remediation: 'เปลี่ยนโปรโตคอลเป็น https:// จากโดเมนราชการที่อนุญาต',
+      isUnconfigured: false,
+      isClientSecurityBlock: true,
+    };
+  }
+
+  if (parsed.username || parsed.password) {
+    return {
+      ready: false,
+      code: 'SSRF_CREDENTIALS_FORBIDDEN',
+      badgeLabel: 'ห้ามฝังรหัสผ่านใน URL',
+      tone: 'danger',
+      title: 'ไม่อนุญาตให้ฝัง Username/Password ใน URL (SSRF_CREDENTIALS_FORBIDDEN)',
+      message: 'URL แหล่งข้อมูลสาธารณะต้องไม่มีข้อมูลรับรองตัวตนฝังอยู่',
+      remediation: 'ลบส่วน user:pass@ ออกจาก URL แล้วลองอีกครั้ง',
+      isUnconfigured: false,
+      isClientSecurityBlock: true,
+    };
+  }
+
+  if (parsed.port && parsed.port !== '443') {
+    return {
+      ready: false,
+      code: 'SSRF_PORT_FORBIDDEN',
+      badgeLabel: 'พอร์ตไม่ถูกต้อง',
+      tone: 'danger',
+      title: 'อนุญาตเฉพาะพอร์ต HTTPS มาตรฐาน 443 (SSRF_PORT_FORBIDDEN)',
+      message: `ตรวจพบการระบุพอร์ต :${parsed.port} ซึ่งถูกบล็อกตามนโยบายป้องกัน SSRF`,
+      remediation: 'ลบหมายเลขพอร์ตที่ไม่ใช่ 443 ออกจาก URL',
+      isUnconfigured: false,
+      isClientSecurityBlock: true,
+    };
+  }
+
+  const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.$/, '');
+  const isIpv4Literal = /^\d{1,3}(\.\d{1,3}){3}$/.test(host);
+  const isIpv6Literal = host.includes(':');
+  if (!host || isIpv4Literal || isIpv6Literal) {
+    return {
+      ready: false,
+      code: 'SSRF_IP_FORBIDDEN',
+      badgeLabel: 'ห้ามใช้ IP Address',
+      tone: 'danger',
+      title: 'ไม่อนุญาตให้ใช้ IP Address โดยตรง (SSRF_IP_FORBIDDEN)',
+      message: `ตรวจพบโฮสต์ "${host || parsed.hostname}" ซึ่งเป็น IP Address — ถูกบล็อกตามนโยบายป้องกัน SSRF`,
+      remediation: `เปลี่ยนมาใช้ชื่อโดเมนราชการที่อนุญาต (${allowedDomains.join(', ')})`,
+      isUnconfigured: false,
+      isClientSecurityBlock: true,
+    };
+  }
+
+  const allowMatch = allowedDomains.some((dom) => {
+    const d = dom.toLowerCase();
+    return host === d || host.endsWith(`.${d}`);
+  });
+  if (!allowMatch) {
+    return {
+      ready: false,
+      code: 'SSRF_DOMAIN_NOT_ALLOWED',
+      badgeLabel: 'โดเมนไม่อยู่ใน Allowlist',
+      tone: 'danger',
+      title: 'โดเมนไม่อยู่ในรายการที่อนุญาต (SSRF_DOMAIN_NOT_ALLOWED)',
+      message: `โดเมน "${host}" ไม่อยู่ใน Allowlist ภาครัฐ (${allowedDomains.join(', ')})`,
+      remediation: 'ใช้เฉพาะ URL ภายใต้โดเมนราชการที่อนุญาต หรือดาวน์โหลดไฟล์แล้วนำเข้าผ่านแท็บ Excel / CSV',
+      isUnconfigured: false,
+      isClientSecurityBlock: true,
+    };
+  }
+
+  if ((parsed.pathname === '' || parsed.pathname === '/') && !parsed.search) {
+    return {
+      ready: false,
+      code: 'INVALID_HOMEPAGE_ENDPOINT',
+      badgeLabel: 'เป็น URL หน้าแรกเว็บไซต์',
+      tone: 'warning',
+      title: 'URL นี้เป็นเพียงหน้าแรกของเว็บไซต์ (INVALID_HOMEPAGE_ENDPOINT)',
+      message: 'หน้าแรกของเว็บไซต์ราชการส่งกลับเป็นหน้าเว็บ HTML ไม่ใช่ข้อมูลวันหยุดแบบ JSON/CSV',
+      remediation:
+        'ระบุ URL พาธของไฟล์ JSON หรือ CSV โดยตรง (เช่น .../holidays-2026.json) หรือนำเข้าผ่านไฟล์ Excel / CSV',
+      isUnconfigured: false,
+      isClientSecurityBlock: true,
+    };
+  }
+
+  return {
+    ready: true,
+    code: 'READY',
+    badgeLabel: 'URL ผ่านเกณฑ์ Allowlist',
+    tone: 'success',
+    title: 'พร้อมตรวจสอบจากแหล่งข้อมูลราชการ (HTTPS Allowlist Verified)',
+    message: `URL ตรงตามเงื่อนไข HTTPS + Allowlist (${host}) — ระบบจะดึงข้อมูลมาแสดง Diff เพื่อรอ HR อนุมัติก่อนบันทึกจริง`,
+    remediation: 'กดปุ่ม "ซิงค์และสร้างชุดตรวจสอบตอนนี้" เพื่อตรวจสอบรายการวันหยุดและผลกระทบต่อตารางเวร',
+    isUnconfigured: false,
+    isClientSecurityBlock: false,
+  };
+}
+
 export interface HospitalHolidaysTabProps {
   canEdit: boolean;
   isAdmin?: boolean;
@@ -298,9 +467,15 @@ export function HospitalHolidaysTab({
     message: string;
     honestLimitation?: boolean;
   } | null>(null);
+  const syncUrlInputRef = useRef<HTMLInputElement | null>(null);
 
   const [batchesHistory, setBatchesHistory] = useState<any[]>([]);
   const [syncRunsHistory, setSyncRunsHistory] = useState<any[]>([]);
+
+  const urlDiagnostic = useMemo(
+    () => diagnoseHolidaySourceUrl(syncSourceUrl, syncAllowedDomains),
+    [syncSourceUrl, syncAllowedDomains]
+  );
 
   const loadHolidays = useCallback(async () => {
     setLoading(true);
@@ -816,14 +991,20 @@ export function HospitalHolidaysTab({
   }
 
   async function handleRunSyncNow() {
-    if (!syncSourceUrl.trim()) {
+    const diag = diagnoseHolidaySourceUrl(syncSourceUrl, syncAllowedDomains);
+    if (!diag.ready) {
       setSyncNotice({
-        tone: 'warning',
-        title: 'ยังไม่ได้ตั้งค่า Endpoint ข้อมูลวันหยุดราชการ (SOURCE_NOT_CONFIGURED)',
-        message:
-          'ระบบยังไม่ได้กำหนด URL ไฟล์ข้อมูล JSON/CSV จากโดเมนราชการ — แนะนำให้นำเข้าผ่านไฟล์ Excel (.xlsx) หรือ CSV ที่มีเลขอ้างอิงประกาศและตรวจสอบ Diff ก่อนอนุมัติ',
+        tone: diag.isClientSecurityBlock ? 'danger' : 'warning',
+        title: diag.title,
+        message: `${diag.message} — ${diag.remediation}`,
         honestLimitation: true,
       });
+      syncUrlInputRef.current?.focus();
+      if (diag.isUnconfigured) {
+        toast.showWarning('ยังไม่ได้ตั้งค่า URL แหล่งข้อมูลราชการ', 'กรุณากรอก URL HTTPS จากโดเมนที่อนุญาต หรือนำเข้าผ่าน Excel/CSV');
+      } else {
+        toast.showError('URL ไม่ผ่านเกณฑ์ความปลอดภัย/รูปแบบข้อมูล', diag.message);
+      }
       return;
     }
 
@@ -1696,19 +1877,81 @@ export function HospitalHolidaysTab({
                   {canEdit && (
                     <button
                       type="button"
-                      disabled={runningSyncNow || !syncSourceUrl.trim()}
+                      data-testid="holiday-sync-run-btn"
+                      disabled={runningSyncNow}
                       onClick={handleRunSyncNow}
                       className="ent-btn-primary whitespace-nowrap"
                     >
                       <Globe className="w-4 h-4" aria-hidden="true" />
                       <span>
-                        {runningSyncNow ? 'กำลังดึงและตรวจสอบ...' : 'ซิงค์และสร้างชุดตรวจสอบตอนนี้'}
+                        {runningSyncNow
+                          ? 'กำลังดึงและตรวจสอบ...'
+                          : urlDiagnostic.ready
+                            ? 'ซิงค์และสร้างชุดตรวจสอบตอนนี้'
+                            : 'ตรวจสอบ / ซิงค์วันหยุด (ต้องตั้งค่า URL ก่อน)'}
                       </span>
                     </button>
                   )}
                 </div>
               }
             />
+
+            {/* Clear Sync Configuration Status & Remediation Guide */}
+            <div
+              data-testid="holiday-sync-status-card"
+              className={`p-3.5 rounded-xl border text-[12.5px] space-y-2 ${
+                urlDiagnostic.tone === 'success'
+                  ? 'bg-[#EDF7F3] border-[#BCE7D9] text-[#116952]'
+                  : urlDiagnostic.tone === 'danger'
+                    ? 'bg-[#FDF2F4] border-[#E5B8BF] text-[#8E2837]'
+                    : 'bg-[#FEF7EA] border-[#F2DCBA] text-[#7C4E0E]'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-bold text-[13.5px] flex items-center gap-2">
+                  {urlDiagnostic.tone === 'success' ? (
+                    <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  ) : urlDiagnostic.tone === 'danger' ? (
+                    <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  )}
+                  <span>{urlDiagnostic.title}</span>
+                </div>
+                <StatusBadge tone={urlDiagnostic.tone} label={urlDiagnostic.badgeLabel} compact />
+              </div>
+              <p className="leading-relaxed">{urlDiagnostic.message}</p>
+              <div className="text-[12px] bg-white/80 rounded-lg px-3 py-2 border border-black/10 text-[#292638] space-y-1">
+                <div>
+                  <strong>แนวทางดำเนินการ:</strong> {urlDiagnostic.remediation}
+                </div>
+                {canEdit && !isAdmin && (
+                  <div className="text-[#4E3978]">
+                    <strong>สิทธิ์เจ้าหน้าที่ HR (RESPONSIBLE_STAFF):</strong> สามารถกรอก URL ไฟล์ JSON/CSV แบบ HTTPS จากโดเมนราชการที่อนุญาตด้านล่าง แล้วกดปุ่มตรวจสอบเพื่อสร้างชุด Diff รออนุมัติได้ทันที (การบันทึก URL ค่าเริ่มต้นถาวรสงวนสิทธิ์เฉพาะผู้ดูแลระบบ ADMIN)
+                  </div>
+                )}
+              </div>
+              {!urlDiagnostic.ready && (
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => syncUrlInputRef.current?.focus()}
+                    className="h-8 px-3 rounded-md bg-white border border-[#D8D1E6] text-[#4E3978] text-[12px] font-semibold inline-flex items-center gap-1.5 hover:bg-[#F8F7FC]"
+                  >
+                    <Globe className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>ไปกรอก URL แหล่งข้อมูลราชการ (HTTPS)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSubTab('IMPORT_DIFF')}
+                    className="h-8 px-3 rounded-md bg-white border border-[#D8D1E6] text-[#4E3978] text-[12px] font-semibold inline-flex items-center gap-1.5 hover:bg-[#F8F7FC]"
+                  >
+                    <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>ไปยังหน้านำเข้าไฟล์ Excel / CSV เพื่อตรวจสอบ Diff</span>
+                  </button>
+                </div>
+              )}
+            </div>
 
             {/* Allowlist & Safety Policy Banner */}
             <div className="p-3 rounded-xl bg-[#F1ECFA]/60 border border-[#D8D1E6] text-[12.5px] text-[#4E3978] flex items-start gap-2.5">
@@ -1732,6 +1975,7 @@ export function HospitalHolidaysTab({
 
             {syncNotice && (
               <div
+                data-testid="holiday-sync-notice"
                 role="alert"
                 className={`p-3.5 rounded-xl border text-[13px] flex items-start justify-between gap-3 ${
                   syncNotice.tone === 'warning'
@@ -1802,16 +2046,37 @@ export function HospitalHolidaysTab({
                 </div>
 
                 <div className="sm:col-span-2">
-                  <label className="block text-[12.5px] font-semibold text-[#292638] mb-1">
+                  <label
+                    htmlFor="holiday-sync-source-url"
+                    className="block text-[12.5px] font-semibold text-[#292638] mb-1"
+                  >
                     Official HTTPS Endpoint URL (เฉพาะ URL ไฟล์ JSON / CSV โดยตรง จากโดเมนที่อนุญาต)
                   </label>
                   <input
+                    id="holiday-sync-source-url"
+                    ref={syncUrlInputRef}
                     type="url"
                     value={syncSourceUrl}
                     onChange={(e) => setSyncSourceUrl(e.target.value)}
+                    disabled={!canEdit && !isAdmin}
+                    aria-describedby="holiday-sync-url-hint"
                     placeholder="https://data.go.th/dataset/.../holidays.json (ยังไม่ตั้งค่าค่าเริ่มต้น)"
                     className="ent-input w-full font-mono text-[12.5px]"
                   />
+                  <div
+                    id="holiday-sync-url-hint"
+                    className={`mt-1 text-[11.5px] ${
+                      urlDiagnostic.tone === 'danger'
+                        ? 'text-[#C74455] font-medium'
+                        : urlDiagnostic.tone === 'success'
+                          ? 'text-[#116952] font-medium'
+                          : 'text-[#777287]'
+                    }`}
+                  >
+                    {urlDiagnostic.ready
+                      ? 'URL ถูกต้องตามเกณฑ์ HTTPS Allowlist — พร้อมกดปุ่ม "ซิงค์และสร้างชุดตรวจสอบตอนนี้"'
+                      : `${urlDiagnostic.code}: ${urlDiagnostic.message}`}
+                  </div>
                 </div>
               </div>
 

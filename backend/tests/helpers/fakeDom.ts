@@ -209,12 +209,31 @@ export class FakeElement extends FakeNode {
     return this.attributes.has(name);
   }
 
+  public selectedIndex = 0;
+  public selected = false;
+
   get children(): FakeElement[] {
     return this.childNodes.filter((n): n is FakeElement => n instanceof FakeElement);
   }
 
-  focus(): void {}
-  blur(): void {}
+  get options(): FakeElement[] {
+    return this.querySelectorAll((el) => el !== this && el.tagName === 'OPTION');
+  }
+
+  get selectedOptions(): FakeElement[] {
+    return this.options.filter((opt) => opt.selected || opt.value === this.value);
+  }
+
+  focus(): void {
+    if (this.ownerDocument) {
+      this.ownerDocument._activeElement = this;
+    }
+  }
+  blur(): void {
+    if (this.ownerDocument && this.ownerDocument._activeElement === this) {
+      this.ownerDocument._activeElement = this.ownerDocument.body;
+    }
+  }
   scrollIntoView(): void {}
 
   getBoundingClientRect() {
@@ -261,10 +280,32 @@ export class FakeEvent {
   public timeStamp = Date.now();
   public button = 0;
 
-  constructor(type: string, init: { bubbles?: boolean; cancelable?: boolean } = {}) {
+  public key = '';
+  public shiftKey = false;
+  public ctrlKey = false;
+  public altKey = false;
+  public metaKey = false;
+
+  constructor(
+    type: string,
+    init: {
+      bubbles?: boolean;
+      cancelable?: boolean;
+      key?: string;
+      shiftKey?: boolean;
+      ctrlKey?: boolean;
+      altKey?: boolean;
+      metaKey?: boolean;
+    } = {}
+  ) {
     this.type = type;
     this.bubbles = Boolean(init.bubbles);
     this.cancelable = Boolean(init.cancelable);
+    if (init.key !== undefined) this.key = String(init.key);
+    this.shiftKey = Boolean(init.shiftKey);
+    this.ctrlKey = Boolean(init.ctrlKey);
+    this.altKey = Boolean(init.altKey);
+    this.metaKey = Boolean(init.metaKey);
   }
 
   preventDefault(): void {
@@ -325,8 +366,10 @@ export class FakeDocument extends FakeNode {
     return new FakeNode(11, '#document-fragment', this);
   }
 
+  public _activeElement: FakeElement | null = null;
+
   get activeElement(): FakeElement {
-    return this.body;
+    return this._activeElement ?? this.body;
   }
 
   querySelectorAll(selector: string): FakeElement[] {
@@ -386,6 +429,8 @@ export function installFakeDomEnvironment() {
     Element: FakeElement,
     HTMLElement: FakeElement,
     HTMLInputElement: FakeElement,
+    HTMLSelectElement: FakeElement,
+    HTMLOptionElement: FakeElement,
     HTMLButtonElement: FakeElement,
     HTMLIFrameElement: FakeIFrameElement,
     SVGElement: FakeElement,
@@ -430,6 +475,8 @@ export function installFakeDomEnvironment() {
   (globalThis as any).Element = FakeElement;
   (globalThis as any).HTMLElement = FakeElement;
   (globalThis as any).HTMLInputElement = FakeElement;
+  (globalThis as any).HTMLSelectElement = FakeElement;
+  (globalThis as any).HTMLOptionElement = FakeElement;
   (globalThis as any).HTMLButtonElement = FakeElement;
   (globalThis as any).HTMLIFrameElement = FakeIFrameElement;
   (globalThis as any).SVGElement = FakeElement;

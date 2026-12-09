@@ -435,9 +435,18 @@ export function DeploymentUpdateCenter({
 
           if (checkRes) {
             setCheckResult(checkRes);
-            if (checkRes.latestApprovedRelease?.id && !selectedApprovedReleaseId) {
-              setSelectedApprovedReleaseId(checkRes.latestApprovedRelease.id);
-            }
+            const forwardCandidates: any[] = Array.isArray(checkRes.eligibleForwardCandidates)
+              ? checkRes.eligibleForwardCandidates
+              : [];
+            const preferredForwardId =
+              checkRes.approvedUpdateCandidate?.id ||
+              checkRes.latestApprovedRelease?.id ||
+              forwardCandidates[0]?.id ||
+              '';
+            setSelectedApprovedReleaseId((prev) => {
+              if (prev && forwardCandidates.some((c: any) => c.id === prev)) return prev;
+              return preferredForwardId;
+            });
             if (checkRes.readiness) {
               setReadiness(checkRes.readiness);
             }
@@ -450,11 +459,23 @@ export function DeploymentUpdateCenter({
               setTokenPanelOpen(true);
             }
             onNotificationChangeRef.current?.({
-              hasUpdate: Boolean(checkRes.hasUpdates),
+              hasUpdate: Boolean(checkRes.approvedUpdateAvailable),
               label: checkRes.statusLabelThai,
               githubReachable: checkRes.githubReachable,
             });
           } else {
+            const statusCandidates: any[] = Array.isArray(statusRes?.eligibleForwardCandidates)
+              ? statusRes.eligibleForwardCandidates
+              : [];
+            const preferredStatusId =
+              statusRes?.approvedUpdateCandidate?.id ||
+              statusRes?.latestApprovedRelease?.id ||
+              statusCandidates[0]?.id ||
+              '';
+            setSelectedApprovedReleaseId((prev) => {
+              if (prev && statusCandidates.some((c: any) => c.id === prev)) return prev;
+              return preferredStatusId;
+            });
             const readRes = await apiRequest<DeploymentReadinessReport>('/deployment/readiness', {
               signal: controller.signal,
             }).catch(() => null);
@@ -477,11 +498,17 @@ export function DeploymentUpdateCenter({
                 title: 'เวอร์ชันนี้มีการปรับปรุงโครงสร้างฐานข้อมูล',
                 message: 'เวอร์ชันนี้ต้องมีการปรับปรุงโครงสร้างฐานข้อมูล กรุณาติดต่อผู้ดูแลระบบก่อนอัปเดต',
               });
+            } else if (checkRes.approvedUpdateAvailable && checkRes.approvedUpdateCandidate) {
+              showToast({
+                type: 'info',
+                title: 'พบเวอร์ชันใหม่ที่ผ่านการอนุมัติแล้ว',
+                message: `${checkRes.approvedUpdateCandidate.releaseTag} (${String(checkRes.approvedUpdateCandidate.commitSha || '').slice(0, 8)})`,
+              });
             } else if (checkRes.hasUpdates) {
               showToast({
                 type: 'info',
-                title: checkRes.statusLabelThai || 'พบอัปเดตใหม่บน GitHub',
-                message: `Commit เป้าหมาย: ${checkRes.targetCommitShort}`,
+                title: 'GitHub มี Commit ใหม่ (แสดงข้อมูลอ้างอิงเท่านั้น)',
+                message: 'ยังไม่มีรุ่นที่ผ่านการอนุมัติใหม่กว่าปัจจุบันใน approved-releases.json',
               });
             } else {
               showToast({
@@ -846,10 +873,13 @@ export function DeploymentUpdateCenter({
 
     const submittedPassword = deployConfirmPassword;
     const submittedImpactAck = deployImpactAck;
+    const forwardPool: any[] = Array.isArray(checkResult?.eligibleForwardCandidates)
+      ? checkResult.eligibleForwardCandidates
+      : Array.isArray(deployStatus?.eligibleForwardCandidates)
+        ? deployStatus.eligibleForwardCandidates
+        : [];
     const useApprovedWorkerQueue = Boolean(
-      selectedApprovedReleaseId &&
-        Array.isArray(approvedPolicy?.approvedReleases) &&
-        approvedPolicy.approvedReleases.some((r: any) => r.id === selectedApprovedReleaseId)
+      selectedApprovedReleaseId && forwardPool.some((r: any) => r.id === selectedApprovedReleaseId)
     );
 
     setDeployConfirmPassword('');
@@ -1082,7 +1112,32 @@ export function DeploymentUpdateCenter({
   const approvedReleases: any[] = Array.isArray(approvedPolicy?.approvedReleases)
     ? approvedPolicy.approvedReleases
     : [];
-  const latestApprovedRelease = checkResult?.latestApprovedRelease || approvedReleases[0] || null;
+  const releaseSelection = checkResult?.releaseSelection || deployStatus?.releaseSelection || null;
+  const approvedUpdateCandidate =
+    checkResult?.approvedUpdateCandidate ??
+    checkResult?.latestApprovedRelease ??
+    deployStatus?.approvedUpdateCandidate ??
+    deployStatus?.latestApprovedRelease ??
+    null;
+  const approvedUpdateAvailable: boolean = Boolean(
+    checkResult?.approvedUpdateAvailable ??
+      deployStatus?.approvedUpdateAvailable ??
+      Boolean(approvedUpdateCandidate)
+  );
+  const eligibleForwardCandidates: any[] = Array.isArray(checkResult?.eligibleForwardCandidates)
+    ? checkResult.eligibleForwardCandidates
+    : Array.isArray(deployStatus?.eligibleForwardCandidates)
+      ? deployStatus.eligibleForwardCandidates
+      : [];
+  const historicalApprovedReleases: any[] = Array.isArray(checkResult?.historicalApprovedReleases)
+    ? checkResult.historicalApprovedReleases
+    : Array.isArray(deployStatus?.historicalApprovedReleases)
+      ? deployStatus.historicalApprovedReleases
+      : [];
+  const installedReleaseApproval =
+    checkResult?.installedReleaseApproval || deployStatus?.installedReleaseApproval || null;
+  const informationalLatest =
+    checkResult?.informationalLatest || deployStatus?.informationalLatest || null;
   const updateWorkerQueue = checkResult?.updateWorker || deployStatus?.updateWorker || null;
   const hasChecksumMismatch = checksumMismatches.length > 0;
   const hasDbSchemaBlock = pendingMigrations.length > 0 || hasChecksumMismatch;
@@ -1096,10 +1151,12 @@ export function DeploymentUpdateCenter({
 
   const isAlreadyUpToDate =
     updateStatus === 'UP_TO_DATE' ||
+    releaseSelection?.selectionStatus === 'UP_TO_DATE' ||
     Boolean(
       checkResult &&
         checkResult.githubReachable === true &&
         !checkResult.hasUpdates &&
+        !approvedUpdateAvailable &&
         !hasDbSchemaBlock &&
         currentCommitSha !== 'unknown' &&
         targetCommitSha !== 'unknown' &&
@@ -1107,7 +1164,7 @@ export function DeploymentUpdateCenter({
     );
 
   const blockingReasons = useMemo(() => {
-    if (!readiness) return [];
+    if (!readiness || !Array.isArray(readiness.checks)) return [];
     return readiness.checks.filter((c) => c.status === 'FAIL' && c.blocking);
   }, [readiness]);
 
@@ -1134,9 +1191,16 @@ export function DeploymentUpdateCenter({
   const lastKnownGood = checkResult?.lastKnownGood || deployStatus?.lastKnownGood || null;
   const releaseComparison = checkResult?.releaseComparison || null;
 
+  const hasOrderingUnprovable = releaseSelection?.selectionStatus === 'ORDERING_UNPROVABLE';
+  const hasPolicyError = approvedPolicy?.policyValid === false;
+
   const canRunUpdate =
     webUpdateEnabled &&
     identityValid &&
+    !hasPolicyError &&
+    !hasOrderingUnprovable &&
+    approvedUpdateAvailable &&
+    eligibleForwardCandidates.length > 0 &&
     Boolean(readiness?.canDeploy) &&
     !isAlreadyUpToDate &&
     !hasDbSchemaBlock &&
@@ -1176,7 +1240,11 @@ export function DeploymentUpdateCenter({
       ? 'เป็นเวอร์ชันล่าสุดแล้ว'
       : hasDbSchemaBlock
         ? 'ต้องปรับปรุง DB ก่อนอัปเดต'
-        : 'อัปเดตระบบ';
+        : hasOrderingUnprovable
+          ? 'ไม่สามารถพิสูจน์ลำดับ Commit ได้'
+          : !approvedUpdateAvailable
+            ? 'ยังไม่มีรุ่นอัปเดตที่ผ่านการอนุมัติ'
+            : 'อัปเดตระบบ';
 
   return (
     <div className="space-y-6">
@@ -1522,9 +1590,14 @@ export function DeploymentUpdateCenter({
                     : `v${installedVersion}`,
               subtext: !identityValid
                 ? `Manifest: ${manifestStatus} (บล็อกการอัปเดต)`
-                : currentCommitShort !== 'unknown'
-                  ? `Commit: ${currentCommitShort} (${installedRelease?.source || 'release-manifest.json'} · ${manifestStatus})`
-                  : 'ไม่พบ .git หรือ release-manifest.json',
+                : [
+                    currentCommitShort !== 'unknown'
+                      ? `Commit: ${currentCommitShort} (${installedRelease?.source || 'release-manifest.json'} · ${manifestStatus})`
+                      : 'ไม่พบ .git หรือ release-manifest.json',
+                    installedReleaseApproval?.approved ? 'อนุมัติแล้วใน Policy' : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · '),
               tone: !identityValid ? 'danger' : 'primary',
             },
             {
@@ -1533,32 +1606,40 @@ export function DeploymentUpdateCenter({
                 ? latestVersion || targetCommitShort
                 : 'เชื่อมต่อไม่ได้',
               subtext: checkResult?.githubReachable
-                ? checkResult?.latestRelease?.publishedAt
-                  ? `Release เมื่อ ${formatThaiDateTime(checkResult.latestRelease.publishedAt)} (ไม่อัปเดตอัตโนมัติ)`
-                  : checkResult?.latestCommitDate
-                    ? `Commit ล่าสุด ${formatThaiDateTime(checkResult.latestCommitDate)}`
-                    : `Branch ${branch}`
+                ? informationalLatest?.approved
+                  ? `ตรงกับรุ่นที่อนุมัติแล้ว (${targetCommitShort})`
+                  : checkResult?.hasUpdates
+                    ? `แสดงข้อมูลอ้างอิงเท่านั้น · ยังไม่อนุมัติใน approved-releases.json (${targetCommitShort})`
+                    : checkResult?.latestRelease?.publishedAt
+                      ? `Release เมื่อ ${formatThaiDateTime(checkResult.latestRelease.publishedAt)} (ข้อมูลอ้างอิงเท่านั้น)`
+                      : `Branch ${branch} (ข้อมูลอ้างอิงเท่านั้น)`
                 : 'ไม่สามารถดึงข้อมูลจาก GitHub',
               tone: !checkResult?.githubReachable
                 ? 'danger'
-                : checkResult?.hasUpdates
-                  ? 'primary'
-                  : 'success',
+                : informationalLatest?.approved
+                  ? 'success'
+                  : checkResult?.hasUpdates
+                    ? 'warning'
+                    : 'success',
             },
             {
-              label: 'Approved Release (อนุญาตให้อัปเดต)',
-              value:
-                approvedReleases.length > 0 && latestApprovedRelease
-                  ? `${latestApprovedRelease.releaseTag}`
-                  : 'ยังไม่มีรุ่นอนุมัติใหม่',
+              label: 'Approved Update Candidate (พร้อมอัปเดต)',
+              value: approvedUpdateCandidate
+                ? `${approvedUpdateCandidate.releaseTag} (${String(approvedUpdateCandidate.commitSha || '').slice(0, 8)})`
+                : hasOrderingUnprovable
+                  ? 'พิสูจน์ลำดับ Commit ไม่ได้'
+                  : 'ยังไม่มีรุ่นอัปเดตที่ผ่านการอนุมัติ',
               subtext: approvedPolicy?.policyError
                 ? approvedPolicy.policyError
-                : `autoUpdate: false · อนุมัติแล้ว ${approvedReleases.length} รุ่น (Read-Only)`,
-              tone: approvedPolicy?.policyValid === false
-                ? 'danger'
-                : checkResult?.approvedUpdateAvailable
-                  ? 'info'
-                  : 'success',
+                : releaseSelection?.selectionNoticeThai
+                  ? releaseSelection.selectionNoticeThai
+                  : `autoUpdate: false · พร้อมอัปเดต ${eligibleForwardCandidates.length} รุ่น · ประวัติ/Rollback ${historicalApprovedReleases.length} รุ่น`,
+              tone:
+                approvedPolicy?.policyValid === false || hasOrderingUnprovable
+                  ? 'danger'
+                  : approvedUpdateAvailable
+                    ? 'info'
+                    : 'neutral',
             },
             {
               label: 'Last Known Good & Update Worker',
@@ -1606,38 +1687,57 @@ export function DeploymentUpdateCenter({
               </div>
               <div className="text-[11.5px] text-[#777287]">
                 แหล่งอ้างอิง: {releaseComparison.installedRelease?.source || 'release-manifest.json'}
+                {installedReleaseApproval?.approved ? ' · อนุมัติแล้วใน Policy' : ''}
               </div>
             </div>
 
             <div className="p-3 rounded-xl bg-white border border-[#E8E4EF] space-y-1">
               <div className="font-bold text-[#292638] flex items-center justify-between gap-1">
-                <span>2. Approved Release</span>
-                <StatusBadge tone={releaseComparison.approvedRelease ? 'success' : 'neutral'}>
-                  {releaseComparison.approvedRelease ? 'อนุมัติแล้ว' : 'ไม่มี'}
+                <span>2. Approved Update Candidate</span>
+                <StatusBadge
+                  tone={
+                    hasOrderingUnprovable
+                      ? 'danger'
+                      : approvedUpdateCandidate
+                        ? 'success'
+                        : 'neutral'
+                  }
+                >
+                  {hasOrderingUnprovable
+                    ? 'ORDERING_UNPROVABLE'
+                    : approvedUpdateCandidate
+                      ? 'พร้อมอัปเดต'
+                      : 'ไม่มีรุ่นใหม่'}
                 </StatusBadge>
               </div>
               <div className="font-mono text-[#4E3978]">
-                {releaseComparison.approvedRelease
-                  ? `${releaseComparison.approvedRelease.releaseTag} · ${releaseComparison.approvedRelease.commitShort}`
-                  : 'ยังไม่มีรุ่นที่อนุมัติ'}
+                {approvedUpdateCandidate
+                  ? `${approvedUpdateCandidate.releaseTag} · ${String(approvedUpdateCandidate.commitSha || '').slice(0, 8)}`
+                  : 'ยังไม่มีรุ่นอัปเดตที่ผ่านการอนุมัติ'}
               </div>
               <div className="text-[11.5px] text-[#777287]">
-                {releaseComparison.approvedRelease
-                  ? `minSchema: ${releaseComparison.approvedRelease.minSchemaVersion} · SHA-256 64-hex`
-                  : 'ตรวจจาก approved-releases.json'}
+                {approvedUpdateCandidate
+                  ? `minSchema: ${approvedUpdateCandidate.minSchemaVersion} · SHA-256 64-hex`
+                  : historicalApprovedReleases.length > 0
+                    ? `พบรุ่นประวัติศาสตร์ ${historicalApprovedReleases.length} รุ่น (ใช้ได้เฉพาะ Rollback)`
+                    : 'ตรวจจาก approved-releases.json + Git Ancestry'}
               </div>
             </div>
 
             <div className="p-3 rounded-xl bg-white border border-[#E8E4EF] space-y-1">
               <div className="font-bold text-[#292638] flex items-center justify-between gap-1">
                 <span>3. GitHub Latest</span>
-                <StatusBadge tone="info">Informational Only</StatusBadge>
+                <StatusBadge tone={informationalLatest?.approved ? 'success' : 'info'}>
+                  {informationalLatest?.approved ? 'อนุมัติแล้ว · อ้างอิง' : 'ข้อมูลอ้างอิงเท่านั้น'}
+                </StatusBadge>
               </div>
               <div className="font-mono text-[#4E3978]">
                 {releaseComparison.githubLatest?.version || releaseComparison.githubLatest?.commitShort || targetCommitShort}
               </div>
               <div className="text-[11.5px] text-[#777287]">
-                แสดงเพื่อตรวจสอบข้อมูลเท่านั้น (ไม่อัปเดตหากไม่อยู่ใน Approved Policy)
+                {informationalLatest?.approved
+                  ? 'ตรงกับรายการใน approved-releases.json'
+                  : 'แสดงข้อมูลอ้างอิงเท่านั้น (ไม่อนุญาตให้อัปเดตหากยังไม่อนุมัติใน Policy)'}
               </div>
             </div>
 
@@ -1668,6 +1768,33 @@ export function DeploymentUpdateCenter({
               <div className="text-[11.5px] text-[#777287]">
                 ใช้สำหรับ Automatic &amp; Manual Rollback ที่ตรวจสอบ SHA-256 แล้ว
               </div>
+            </div>
+          </div>
+        )}
+
+        {/* Historical Approved Releases (Read-Only / Rollback Only, never forward update) */}
+        {historicalApprovedReleases.length > 0 && (
+          <div className="p-3.5 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] space-y-2 text-[12.5px]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-bold text-[#4E3978]">
+                ประวัติรุ่นที่เคยอนุมัติในนโยบาย (Historical / Rollback History — ไม่นับเป็นอัปเดตใหม่)
+              </span>
+              <StatusBadge tone="neutral">{historicalApprovedReleases.length} รุ่น</StatusBadge>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {historicalApprovedReleases.map((item: any) => (
+                <div
+                  key={item.release?.id}
+                  className="px-2.5 py-1.5 rounded-lg bg-white border border-[#E8E4EF] font-mono text-[12px] text-[#292638] flex items-center gap-2"
+                >
+                  <span>
+                    {item.release?.releaseTag} ({String(item.release?.commitSha || '').slice(0, 8)})
+                  </span>
+                  <StatusBadge tone={item.classification === 'INSTALLED' ? 'primary' : 'neutral'}>
+                    {item.classification === 'INSTALLED' ? 'ติดตั้งอยู่ปัจจุบัน' : 'รุ่นเก่ากว่า (Rollback เท่านั้น)'}
+                  </StatusBadge>
+                </div>
+              ))}
             </div>
           </div>
         )}
@@ -1828,7 +1955,7 @@ export function DeploymentUpdateCenter({
         </div>
 
         <div className="divide-y divide-[#E8E4EF]">
-          {!readiness ? (
+          {!readiness || !Array.isArray(readiness.checks) ? (
             <div className="p-5 text-[13.5px] text-[#777287]">กำลังประเมินความพร้อมของระบบ...</div>
           ) : (
             readiness.checks.map((chk) => (
@@ -1993,26 +2120,43 @@ export function DeploymentUpdateCenter({
         </div>
 
         {/* Clear explanation when Update button is disabled */}
-        {!canRunUpdate && (isAlreadyUpToDate || hasDbSchemaBlock || blockingReasons.length > 0) && (
-          <div className="p-3.5 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] text-[13px] text-[#5B556B]">
-            {isAlreadyUpToDate ? (
-              <span>
-                <span className="font-semibold text-[#198568]">เป็นเวอร์ชันล่าสุดแล้ว: </span>
-                Commit ปัจจุบัน ({currentCommitShort}) ตรงกับ GitHub Branch {branch} แล้ว จึงปิดปุ่มอัปเดตเพื่อป้องกันการรันซ้ำ
-              </span>
-            ) : hasDbSchemaBlock ? (
-              <span className="text-[#8E2837]">
-                <span className="font-semibold">ระงับการอัปเดตผ่านหน้าเว็บ: </span>
-                เวอร์ชันนี้ต้องมีการปรับปรุงโครงสร้างฐานข้อมูล กรุณาติดต่อผู้ดูแลระบบก่อนอัปเดต
-              </span>
-            ) : (
-              <span>
-                <span className="font-semibold text-[#292638]">ปุ่มอัปเดตถูกปิดชั่วคราวเนื่องจาก: </span>
-                {blockingReasons.map((b) => b.label).join(', ')} — กรุณาแก้ไขตามรายการในส่วนที่ 3 ก่อนดำเนินการ
-              </span>
-            )}
-          </div>
-        )}
+        {!canRunUpdate &&
+          (isAlreadyUpToDate ||
+            hasDbSchemaBlock ||
+            hasOrderingUnprovable ||
+            !approvedUpdateAvailable ||
+            blockingReasons.length > 0) && (
+            <div className="p-3.5 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] text-[13px] text-[#5B556B]">
+              {isAlreadyUpToDate ? (
+                <span>
+                  <span className="font-semibold text-[#198568]">เป็นเวอร์ชันล่าสุดแล้ว: </span>
+                  Commit ปัจจุบัน ({currentCommitShort}) ตรงกับรุ่นล่าสุดและ Branch {branch} แล้ว จึงปิดปุ่มอัปเดตเพื่อป้องกันการรันซ้ำ
+                </span>
+              ) : hasDbSchemaBlock ? (
+                <span className="text-[#8E2837]">
+                  <span className="font-semibold">ระงับการอัปเดตผ่านหน้าเว็บ: </span>
+                  เวอร์ชันนี้ต้องมีการปรับปรุงโครงสร้างฐานข้อมูล กรุณาติดต่อผู้ดูแลระบบก่อนอัปเดต
+                </span>
+              ) : hasOrderingUnprovable ? (
+                <span className="text-[#8E2837]">
+                  <span className="font-semibold">ระงับการอัปเดตอัตโนมัติ (ORDERING_UNPROVABLE): </span>
+                  {releaseSelection?.selectionNoticeThai ||
+                    'ไม่สามารถพิสูจน์ลำดับ Commit เทียบกับรุ่นที่ติดตั้งอยู่ได้ จึงปิดปุ่มอัปเดตแบบ Fail-Closed'}
+                </span>
+              ) : !approvedUpdateAvailable ? (
+                <span>
+                  <span className="font-semibold text-[#4E3978]">ยังไม่มีรุ่นอัปเดตที่ผ่านการอนุมัติ: </span>
+                  {releaseSelection?.selectionNoticeThai ||
+                    'ยังไม่มีรุ่นใหม่กว่าปัจจุบันใน approved-releases.json (ข้อมูล GitHub Latest แสดงเพื่ออ้างอิงเท่านั้น)'}
+                </span>
+              ) : (
+                <span>
+                  <span className="font-semibold text-[#292638]">ปุ่มอัปเดตถูกปิดชั่วคราวเนื่องจาก: </span>
+                  {blockingReasons.map((b) => b.label).join(', ')} — กรุณาแก้ไขตามรายการในส่วนที่ 3 ก่อนดำเนินการ
+                </span>
+              )}
+            </div>
+          )}
 
         {/* Real 8-Step Progress Checklist (Live during detached execution or showing latest job) */}
         {(activeJob || deployRunning) && (
@@ -2379,10 +2523,10 @@ export function DeploymentUpdateCenter({
         confirmDisabled={!deployImpactAck || !deployConfirmPassword.trim()}
       >
         <div className="space-y-3 text-[13px] text-[#292638]">
-          {approvedReleases.length > 0 && (
+          {eligibleForwardCandidates.length > 0 ? (
             <div className="space-y-1">
               <label htmlFor="approved-release-select" className="ent-label">
-                เลือกรุ่นที่ผ่านการอนุมัติ (approved-releases.json)
+                เลือกรุ่นใหม่ที่ผ่านการอนุมัติ (Forward Update Candidates)
               </label>
               <select
                 id="approved-release-select"
@@ -2390,12 +2534,18 @@ export function DeploymentUpdateCenter({
                 onChange={(e) => setSelectedApprovedReleaseId(e.target.value)}
                 className="ent-input w-full font-mono text-[12.5px]"
               >
-                {approvedReleases.map((rel: any) => (
+                {eligibleForwardCandidates.map((rel: any) => (
                   <option key={rel.id} value={rel.id}>
                     {rel.releaseTag} · {String(rel.commitSha || '').slice(0, 8)} (minSchema {rel.minSchemaVersion})
                   </option>
                 ))}
               </select>
+            </div>
+          ) : (
+            <div className="p-3 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] text-[12.5px] text-[#5B556B]">
+              {approvedReleases.length > 0
+                ? 'ไม่มีรุ่นใหม่กว่าเวอร์ชันปัจจุบันใน approved-releases.json (รุ่นเดิมทั้งหมดถูกจำแนกเป็นประวัติ/Rollback)'
+                : 'ยังไม่มีรายการรุ่นอัปเดตที่ผ่านการอนุมัติใน approved-releases.json'}
             </div>
           )}
 

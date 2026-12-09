@@ -180,3 +180,67 @@ export function resolvePeriodRange(params: {
     thaiPeriodLabel: `ช่วงวันที่ ${formatThaiDate(customFrom || bkk.monthStartYmd)} ถึง ${formatThaiDate(customTo || bkk.monthEndYmd)}`,
   };
 }
+
+/**
+ * แปลงจำนวนวินาทีแบบสัมบูรณ์เป็นข้อความระยะเวลาภาษาไทยที่อ่านเข้าใจง่าย
+ * ตัวอย่าง:
+ * - 0 -> '0 วินาที'
+ * - 45 -> '45 วินาที'
+ * - 100 -> '1 นาที 40 วินาที'
+ * - 191 -> '3 นาที 11 วินาที'
+ * - 3661 -> '1 ชั่วโมง 1 นาที 1 วินาที'
+ */
+export function formatThaiDuration(totalSeconds: number): string {
+  if (!Number.isFinite(totalSeconds)) return '-';
+  const absSec = Math.round(Math.abs(totalSeconds));
+  if (absSec === 0) return '0 วินาที';
+
+  const hours = Math.floor(absSec / 3600);
+  const minutes = Math.floor((absSec % 3600) / 60);
+  const seconds = absSec % 60;
+
+  const parts: string[] = [];
+  if (hours > 0) parts.push(`${hours} ชั่วโมง`);
+  if (minutes > 0) parts.push(`${minutes} นาที`);
+  if (seconds > 0) parts.push(`${seconds} วินาที`);
+
+  return parts.join(' ');
+}
+
+/**
+ * แปลงค่าความคลาดเคลื่อนเวลาของเครื่องสแกนเทียบกับ Server (หน่วยวินาที) เป็นข้อความภาษาไทย
+ * โดยยังคงตรรกะ tolerance ±5 วินาทีไว้สำหรับการประเมินสถานะ IN_SYNC
+ */
+export function formatThaiTimeOffset(
+  offsetSeconds: number | null | undefined,
+  opts?: {
+    status?: string | null;
+    toleranceSeconds?: number;
+  }
+): string {
+  if (opts?.status === 'DISABLED') {
+    return 'ปิดใช้งานเครื่องสแกนชั่วคราว';
+  }
+  if (opts?.status === 'UNREACHABLE') {
+    return 'เชื่อมต่อเครื่องสแกนไม่ได้ (ออฟไลน์)';
+  }
+  if (
+    offsetSeconds === null ||
+    offsetSeconds === undefined ||
+    !Number.isFinite(offsetSeconds)
+  ) {
+    return 'ยังไม่ได้ตรวจสอบ';
+  }
+
+  const rounded = Math.round(offsetSeconds);
+  if (rounded === 0) {
+    return 'ตรงกับเวลา Server (0 วินาที)';
+  }
+
+  const durationLabel = formatThaiDuration(Math.abs(rounded));
+  if (rounded < 0) {
+    return `ช้ากว่า Server ${durationLabel}`;
+  }
+  return `เร็วกว่า Server ${durationLabel}`;
+}
+

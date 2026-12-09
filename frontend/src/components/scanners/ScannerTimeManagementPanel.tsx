@@ -28,8 +28,11 @@ import {
   History,
   Wrench,
   Loader2,
-  Lock,
   Info,
+  LayoutGrid,
+  Table as TableIcon,
+  Wifi,
+  WifiOff,
 } from 'lucide-react';
 import { apiRequest, ApiClientError, type UserRole } from '../../services/api.ts';
 import {
@@ -40,7 +43,7 @@ import {
   TableLoadingSkeleton,
 } from '../common/SharedComponents.tsx';
 import { useToast } from '../common/ToastContext.tsx';
-import { formatThaiDateTime } from '../../utils/thaiFormat.ts';
+import { formatThaiDateTime, formatThaiTimeOffset } from '../../utils/thaiFormat.ts';
 
 export interface ServerTimeTrustReport {
   serverTimeBkk: string;
@@ -130,6 +133,56 @@ function getTimeStatusBadgeProps(status: ScannerDeviceTimeSnapshot['status']): {
   }
 }
 
+function getReachabilityBadgeProps(d: ScannerDeviceTimeSnapshot): {
+  tone: 'success' | 'danger' | 'neutral';
+  label: string;
+  online: boolean | null;
+} {
+  if (!d.isEnabled || d.status === 'DISABLED') {
+    return { tone: 'neutral', label: 'ระงับการเชื่อมต่อ', online: null };
+  }
+  if (d.status === 'UNREACHABLE') {
+    return { tone: 'danger', label: 'ออฟไลน์ (เชื่อมต่อไม่ได้)', online: false };
+  }
+  if (d.status === 'UNCHECKED') {
+    return { tone: 'neutral', label: 'ยังไม่ทราบสถานะเครือข่าย', online: null };
+  }
+  return { tone: 'success', label: 'ออนไลน์ (เชื่อมต่อได้)', online: true };
+}
+
+function formatRawSignedSeconds(offsetSeconds: number | null | undefined): string | null {
+  if (offsetSeconds === null || offsetSeconds === undefined || !Number.isFinite(offsetSeconds)) {
+    return null;
+  }
+  const rounded = Math.round(offsetSeconds);
+  if (rounded > 0) return `+${rounded} วินาที`;
+  return `${rounded} วินาที`;
+}
+
+const SCANNER_VIEW_MODE_STORAGE_KEY = 'sam_att_scanner_time_view_mode';
+
+function readStoredScannerViewMode(): 'card' | 'table' {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const saved = window.localStorage.getItem(SCANNER_VIEW_MODE_STORAGE_KEY);
+      if (saved === 'table' || saved === 'card') return saved;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 'card';
+}
+
+function writeStoredScannerViewMode(mode: 'card' | 'table'): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(SCANNER_VIEW_MODE_STORAGE_KEY, mode);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 function getAuditActionLabelTh(action: string): string {
   switch (action) {
     case 'SCANNER_TIME_CHECK':
@@ -160,10 +213,12 @@ export function ScannerTimeManagementPanel({
   const [loading, setLoading] = useState(true);
   const [overview, setOverview] = useState<ScannerTimeOverviewResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<'card' | 'table'>(() => readStoredScannerViewMode());
 
   // Per-device or bulk active operation state
   const [checkingDeviceId, setCheckingDeviceId] = useState<number | null>(null);
   const [checkingAll, setCheckingAll] = useState(false);
+  const [syncingDeviceId, setSyncingDeviceId] = useState<number | null>(null);
   const [syncingOperation, setSyncingOperation] = useState(false);
 
   // Sync confirmation modal state
@@ -215,7 +270,13 @@ export function ScannerTimeManagementPanel({
     Boolean(externalSyncBusy) ||
     checkingAll ||
     checkingDeviceId !== null ||
+    syncingDeviceId !== null ||
     syncingOperation;
+
+  function handleChangeViewMode(nextMode: 'card' | 'table') {
+    setViewMode(nextMode);
+    writeStoredScannerViewMode(nextMode);
+  }
 
   const serverTimeStatus = overview?.serverTimeStatus;
   const serverTrusted = Boolean(serverTimeStatus?.trustedForScannerTimeSync);
@@ -255,9 +316,13 @@ export function ScannerTimeManagementPanel({
           res.snapshot.lastErrorMessageTh || 'กรุณาตรวจสอบสายแลนและ IP ของเครื่องสแกน'
         );
       } else {
+        const formattedOffset = formatThaiTimeOffset(res.snapshot.offsetSeconds, {
+          status: res.snapshot.status,
+          toleranceSeconds: overview?.toleranceSeconds,
+        });
         toast.showSuccess(
           `ตรวจสอบเวลาเครื่อง #${device.machineNo} สำเร็จ`,
-          `เวลาเครื่อง: ${res.snapshot.scannerTimeBkk || '-'} (${res.snapshot.offsetDisplayTh})`
+          `เวลาเครื่อง: ${res.snapshot.scannerTimeBkk || '-'} (${formattedOffset})`
         );
       }
     } catch (err) {
@@ -303,7 +368,10 @@ export function ScannerTimeManagementPanel({
           message:
             r.status === 'UNREACHABLE'
               ? r.lastErrorMessageTh || 'เชื่อมต่อไม่ได้'
-              : `${r.statusLabelTh} (${r.offsetDisplayTh})`,
+              : `${r.statusLabelTh} (${formatThaiTimeOffset(r.offsetSeconds, {
+                  status: r.status,
+                  toleranceSeconds: overview?.toleranceSeconds,
+                })})`,
         })),
       });
 
@@ -360,6 +428,9 @@ export function ScannerTimeManagementPanel({
     }
 
     setSyncingOperation(true);
+    if (syncConfirmModal.mode === 'SINGLE' && syncConfirmModal.targetDevices[0]) {
+      setSyncingDeviceId(syncConfirmModal.targetDevices[0].deviceId);
+    }
     setSyncModalError(null);
     setError(null);
 
@@ -382,6 +453,10 @@ export function ScannerTimeManagementPanel({
 
         setSyncConfirmModal(null);
         await loadOverview(false);
+        const postOffsetTh = formatThaiTimeOffset(res.offsetAfterSeconds ?? 0, {
+          status: res.snapshot?.status,
+          toleranceSeconds: overview?.toleranceSeconds,
+        });
         setLastBulkBanner({
           type: 'SINGLE_SYNC',
           title: `ผลการปรับเวลาเครื่องสแกน #${target.machineNo} (${target.deviceName})`,
@@ -394,13 +469,13 @@ export function ScannerTimeManagementPanel({
               machineNo: target.machineNo,
               deviceName: target.deviceName,
               ok: true,
-              message: `เวลาเดิม: ${res.timeBeforeBkk || '-'} -> เวลาใหม่หลังยืนยัน: ${res.timeAfterBkk || '-'} (คลาดเคลื่อน ${res.offsetAfterSeconds ?? 0} วินาที)`,
+              message: `เวลาเดิม: ${res.timeBeforeBkk || '-'} -> เวลา Server/ใหม่หลังยืนยัน: ${res.timeAfterBkk || '-'} (${postOffsetTh} · ${res.verified ? 'อ่านค่ายืนยันผ่าน' : 'รอตรวจซ้ำ'})`,
             },
           ],
         });
         toast.showSuccess(
           `ปรับเวลาเครื่อง #${target.machineNo} สำเร็จ`,
-          `เวลาหลังปรับและอ่านยืนยัน: ${res.timeAfterBkk || '-'}`
+          `เวลาหลังปรับและอ่านยืนยัน: ${res.timeAfterBkk || '-'} (${postOffsetTh})`
         );
       } else {
         const targetIds = syncConfirmModal.targetDevices.map((d) => d.deviceId);
@@ -469,6 +544,7 @@ export function ScannerTimeManagementPanel({
       toast.showError('ปรับเวลาเครื่องสแกนไม่สำเร็จ', msg);
     } finally {
       setSyncingOperation(false);
+      setSyncingDeviceId(null);
     }
   }
 
@@ -755,258 +831,406 @@ export function ScannerTimeManagementPanel({
         )}
 
         {/* ===================================================================
-            3. ตารางเครื่องสแกนและสถานะเวลา (Responsive Table + Mobile Cards)
+            3. รายการเครื่องสแกนและสถานะเวลา (Card View Default + Optional Table View)
            =================================================================== */}
-        <div className="ent-table-wrapper">
-          {/* Mobile View */}
-          <div className="md:hidden divide-y divide-[#E8E4EF]">
-            {loading ? (
-              <div className="p-4">
-                <TableLoadingSkeleton rows={3} cols={2} />
-              </div>
-            ) : devices.length === 0 ? (
-              <div className="p-8 text-center text-[13.5px] text-[#777287]">
-                ยังไม่มีเครื่องสแกนในทะเบียน
-              </div>
-            ) : (
-              devices.map((d) => {
-                const badge = getTimeStatusBadgeProps(d.status);
-                const isCheckingThis = checkingDeviceId === d.deviceId;
-                return (
-                  <div key={d.deviceId} className="p-4 space-y-3 bg-white">
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="font-bold text-[14.5px] text-[#292638]">
-                          เครื่อง #{d.machineNo} · {d.deviceName}
-                        </div>
-                        <div className="font-mono text-[12.5px] text-[#777287]">
-                          {d.ipAddress}:{d.devicePort} · {d.locationName}
-                        </div>
-                      </div>
-                      <StatusBadge tone={badge.tone} label={badge.label} compact />
-                    </div>
+        <div className="space-y-3" data-testid="scanner-time-devices-section">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-[13px] font-semibold text-[var(--text-primary)]">
+              รายการเครื่องสแกนทั้งหมด ({devices.length} เครื่อง)
+              <span className="ml-2 text-[12px] font-normal text-[var(--text-secondary)]">
+                · แยกสถานะ "การเปิดใช้งาน" และ "สถานะเครือข่าย (ออนไลน์/ออฟไลน์)" ชัดเจน
+              </span>
+            </div>
 
-                    <div className="grid grid-cols-2 gap-2 p-3 rounded-lg bg-[#FAF9FC] border border-[#E8E4EF] text-[12.5px]">
-                      <div>
-                        <div className="text-[#777287]">เวลาเครื่องสแกน</div>
-                        <div className="font-mono font-bold text-[#292638] tabular-nums">
-                          {d.scannerTimeBkk || '-'}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[#777287]">เวลา Server</div>
-                        <div className="font-mono font-semibold text-[#4E3978] tabular-nums">
-                          {d.serverTimeBkk || '-'}
-                        </div>
-                      </div>
-                      <div className="col-span-2 pt-1 border-t border-[#E8E4EF]">
-                        <span className="text-[#777287]">ความต่างของเวลา: </span>
-                        <span
-                          className={`font-mono font-bold ${
-                            d.status === 'HIGH_DRIFT' || d.status === 'UNREACHABLE'
-                              ? 'text-[#C74455]'
-                              : d.status === 'SLIGHT_DRIFT'
-                                ? 'text-[#C67D15]'
-                                : d.status === 'IN_SYNC'
-                                  ? 'text-[#198568]'
-                                  : 'text-[#777287]'
-                          }`}
-                        >
-                          {d.offsetDisplayTh}
-                        </span>
-                      </div>
-                    </div>
+            <div
+              className="inline-flex items-center p-1 rounded-lg bg-[var(--lavender-soft)] border border-[var(--border-subtle)]"
+              role="group"
+              aria-label="เลือกรูปแบบการแสดงผลเครื่องสแกน"
+            >
+              <button
+                type="button"
+                data-testid="scanner-view-card-btn"
+                aria-pressed={viewMode === 'card'}
+                onClick={() => handleChangeViewMode('card')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-[12.5px] font-semibold transition-colors cursor-pointer ${
+                  viewMode === 'card'
+                    ? 'bg-[var(--surface-card)] text-[var(--brand-primary-dark)] shadow-xs'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>มุมมองการ์ด (แนะนำ)</span>
+              </button>
+              <button
+                type="button"
+                data-testid="scanner-view-table-btn"
+                aria-pressed={viewMode === 'table'}
+                onClick={() => handleChangeViewMode('table')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-[12.5px] font-semibold transition-colors cursor-pointer ${
+                  viewMode === 'table'
+                    ? 'bg-[var(--surface-card)] text-[var(--brand-primary-dark)] shadow-xs'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <TableIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>มุมมองตาราง</span>
+              </button>
+            </div>
+          </div>
 
-                    {d.lastErrorMessageTh && (
-                      <div className="text-[12px] text-[#C74455] font-medium">
-                        สาเหตุ: {d.lastErrorMessageTh}
-                      </div>
-                    )}
+          {viewMode === 'card' ? (
+            <div data-testid="scanner-card-grid">
+              {loading ? (
+                <div className="his-surface p-4">
+                  <TableLoadingSkeleton rows={3} cols={3} />
+                </div>
+              ) : devices.length === 0 ? (
+                <div className="his-surface p-8 text-center text-[13.5px] text-[var(--text-secondary)]">
+                  ยังไม่มีเครื่องสแกนที่ลงทะเบียนในระบบ
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                  {devices.map((d) => {
+                    const timeBadge = getTimeStatusBadgeProps(d.status);
+                    const reachBadge = getReachabilityBadgeProps(d);
+                    const formattedOffset = formatThaiTimeOffset(d.offsetSeconds, {
+                      status: d.status,
+                      toleranceSeconds: overview?.toleranceSeconds,
+                    });
+                    const rawSignedSec = formatRawSignedSeconds(d.offsetSeconds);
+                    const isCheckingThis = checkingDeviceId === d.deviceId;
+                    const isSyncingThis = syncingDeviceId === d.deviceId;
 
-                    <div className="flex items-center justify-between gap-2 pt-1">
-                      <div className="text-[11.5px] text-[#777287]">
-                        ตรวจล่าสุด:{' '}
-                        {d.lastCheckedAtBkk ? formatThaiDateTime(d.lastCheckedAtBkk) : '-'}
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          disabled={anyOperationBusy || !d.isEnabled}
-                          onClick={() => handleCheckSingleDevice(d)}
-                          className="ent-btn-secondary h-8 px-3 text-[12.5px]"
-                        >
-                          {isCheckingThis ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          ) : (
-                            <Clock className="w-3.5 h-3.5 text-[#8066B5]" />
+                    return (
+                      <article
+                        key={d.deviceId}
+                        data-testid={`scanner-card-${d.deviceId}`}
+                        className="his-surface p-4 flex flex-col justify-between gap-3.5 min-w-0"
+                      >
+                        <div className="space-y-2.5">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="font-bold text-[15px] text-[var(--text-primary)] truncate">
+                                เครื่อง #{d.machineNo} · {d.deviceName}
+                              </div>
+                              <div className="font-mono text-[12px] text-[var(--text-secondary)] tabular-nums truncate mt-0.5">
+                                {d.ipAddress}:{d.devicePort} · {d.locationName}
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Distinct Enablement + Online/Reachability + Time Sync Badges */}
+                          <div className="flex flex-wrap items-center gap-1.5" data-testid={`scanner-badges-${d.deviceId}`}>
+                            <StatusBadge
+                              tone={d.isEnabled ? 'info' : 'neutral'}
+                              label={d.isEnabled ? 'เปิดใช้งาน' : 'ปิดใช้งานเครื่อง'}
+                              compact
+                            />
+                            <StatusBadge
+                              tone={reachBadge.tone}
+                              label={reachBadge.label}
+                              icon={
+                                reachBadge.online === true ? (
+                                  <Wifi className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                ) : reachBadge.online === false ? (
+                                  <WifiOff className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                ) : undefined
+                              }
+                              compact
+                            />
+                            <StatusBadge tone={timeBadge.tone} label={timeBadge.label} compact />
+                          </div>
+
+                          {/* Clock Comparison Box */}
+                          <div className="grid grid-cols-2 gap-2.5 p-3 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[12.5px]">
+                            <div className="min-w-0">
+                              <div className="text-[11.5px] text-[var(--text-secondary)]">
+                                เวลาเครื่องสแกน
+                              </div>
+                              <div className="font-mono font-bold text-[var(--text-primary)] tabular-nums mt-0.5 truncate">
+                                {d.scannerTimeBkk || '-'}
+                              </div>
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-[11.5px] text-[var(--text-secondary)]">
+                                เวลาอ้างอิง Server
+                              </div>
+                              <div className="font-mono font-semibold text-[var(--brand-primary-dark)] tabular-nums mt-0.5 truncate">
+                                {d.serverTimeBkk || '-'}
+                              </div>
+                            </div>
+                            <div className="col-span-2 pt-2 border-t border-[var(--border-subtle)] space-y-1">
+                              <div className="text-[11.5px] text-[var(--text-secondary)]">
+                                ความต่างของเวลาเทียบกับ Server
+                              </div>
+                              <div
+                                data-testid={`scanner-offset-${d.deviceId}`}
+                                className={`font-semibold text-[13px] tabular-nums ${
+                                  d.status === 'HIGH_DRIFT' || d.status === 'UNREACHABLE'
+                                    ? 'text-[var(--status-danger)]'
+                                    : d.status === 'SLIGHT_DRIFT'
+                                      ? 'text-[var(--status-warning)]'
+                                      : d.status === 'IN_SYNC'
+                                        ? 'text-[var(--status-success)]'
+                                        : 'text-[var(--text-secondary)]'
+                                }`}
+                              >
+                                {formattedOffset}
+                                {rawSignedSec && d.status !== 'UNREACHABLE' && d.status !== 'DISABLED' && (
+                                  <span className="ml-1.5 font-mono text-[11.5px] opacity-80">
+                                    ({rawSignedSec})
+                                  </span>
+                                )}
+                              </div>
+                              {typeof d.offsetSeconds === 'number' && d.offsetSeconds > 0 && (
+                                <div className="text-[11.5px] text-[var(--status-warning)] font-medium">
+                                  การปรับเวลาจะย้อนเวลาเครื่องกลับให้ตรง Server
+                                </div>
+                              )}
+                            </div>
+                          </div>
+
+                          {d.lastErrorMessageTh && (
+                            <div className="p-2.5 rounded-lg bg-[var(--status-danger-bg)] border border-[#C74455]/25 text-[12px] text-[var(--status-danger)] font-medium break-words">
+                              สาเหตุ: {d.lastErrorMessageTh}
+                            </div>
                           )}
-                          <span>ตรวจเวลา</span>
-                        </button>
 
-                        {isAdmin && (
+                          <div className="grid grid-cols-2 gap-2 text-[11.5px] text-[var(--text-secondary)]">
+                            <div className="truncate">
+                              ตรวจล่าสุด:{' '}
+                              <span className="font-mono text-[var(--text-primary)] tabular-nums">
+                                {d.lastCheckedAtBkk ? formatThaiDateTime(d.lastCheckedAtBkk) : '-'}
+                              </span>
+                            </div>
+                            <div className="truncate text-right">
+                              ปรับล่าสุด:{' '}
+                              <span className="font-mono text-[var(--brand-primary-dark)] tabular-nums">
+                                {d.lastSyncedAtBkk ? formatThaiDateTime(d.lastSyncedAtBkk) : '-'}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[var(--border-subtle)]">
                           <button
                             type="button"
-                            disabled={anyOperationBusy || !d.isEnabled || !serverTrusted}
-                            onClick={() => handleOpenSingleSyncConfirm(d)}
-                            className="ent-btn-primary h-8 px-3 text-[12.5px]"
+                            data-testid={`scanner-check-btn-${d.deviceId}`}
+                            disabled={anyOperationBusy || !d.isEnabled}
+                            onClick={() => handleCheckSingleDevice(d)}
+                            className="ent-btn-secondary h-8 px-3 text-[12.5px]"
                           >
-                            <Wrench className="w-3.5 h-3.5" />
-                            <span>ปรับเวลา</span>
+                            {isCheckingThis ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--brand-primary)]" />
+                            ) : (
+                              <Clock className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
+                            )}
+                            <span>{isCheckingThis ? 'กำลังอ่านเวลา...' : 'ตรวจเวลา'}</span>
                           </button>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
 
-          {/* Desktop Table View */}
-          <div className="hidden md:block overflow-x-auto">
-            <table className="ent-table">
-              <thead>
-                <tr>
-                  <th>เครื่อง</th>
-                  <th>ชื่อเครื่องสแกน · สถานที่</th>
-                  <th>IP Address / Port</th>
-                  <th>สถานะเครื่อง</th>
-                  <th>เวลาเครื่องสแกน</th>
-                  <th>เวลา Server</th>
-                  <th>ความต่างของเวลา</th>
-                  <th>สถานะเวลา</th>
-                  <th>ตรวจสอบ / ปรับเวลาล่าสุด</th>
-                  <th className="text-right">การดำเนินการ</th>
-                </tr>
-              </thead>
-              <tbody>
-                {loading ? (
-                  <tr>
-                    <td colSpan={10} className="p-4">
-                      <TableLoadingSkeleton rows={3} cols={6} />
-                    </td>
-                  </tr>
-                ) : devices.length === 0 ? (
-                  <TableEmptyState
-                    colSpan={10}
-                    title="ยังไม่มีเครื่องสแกนที่ลงทะเบียนในระบบ"
-                  />
-                ) : (
-                  devices.map((d) => {
-                    const badge = getTimeStatusBadgeProps(d.status);
-                    const isCheckingThis = checkingDeviceId === d.deviceId;
-                    return (
-                      <tr key={d.deviceId}>
-                        <td className="font-mono font-bold text-[#4E3978] whitespace-nowrap">
-                          #{d.machineNo}
-                        </td>
-                        <td>
-                          <div className="font-semibold text-[#292638]">{d.deviceName}</div>
-                          <div className="text-[12px] text-[#777287]">{d.locationName}</div>
-                        </td>
-                        <td className="font-mono text-[13px] text-[#292638] whitespace-nowrap tabular-nums">
-                          {d.ipAddress}:{d.devicePort}
-                        </td>
-                        <td className="whitespace-nowrap">
-                          <StatusBadge
-                            tone={d.isEnabled ? 'success' : 'neutral'}
-                            label={d.isEnabled ? 'เปิดใช้งาน' : 'ปิดชั่วคราว'}
-                            compact
-                          />
-                        </td>
-                        <td className="font-mono text-[13px] font-bold text-[#292638] whitespace-nowrap tabular-nums">
-                          {d.scannerTimeBkk || '-'}
-                        </td>
-                        <td className="font-mono text-[13px] text-[#4E3978] whitespace-nowrap tabular-nums">
-                          {d.serverTimeBkk || '-'}
-                        </td>
-                        <td className="whitespace-nowrap">
-                          <div
-                            className={`font-mono text-[13px] font-bold tabular-nums ${
-                              d.status === 'HIGH_DRIFT' || d.status === 'UNREACHABLE'
-                                ? 'text-[#C74455]'
-                                : d.status === 'SLIGHT_DRIFT'
-                                  ? 'text-[#C67D15]'
-                                  : d.status === 'IN_SYNC'
-                                    ? 'text-[#198568]'
-                                    : 'text-[#777287]'
-                            }`}
-                          >
-                            {d.offsetDisplayTh}
-                          </div>
-                          {typeof d.offsetSeconds === 'number' && d.offsetSeconds > 0 && (
-                            <div className="text-[11.5px] text-[#C67D15] font-medium">
-                              ปรับเวลาจะย้อนเวลาเครื่องกลับ
-                            </div>
-                          )}
-                        </td>
-                        <td className="whitespace-nowrap">
-                          <StatusBadge tone={badge.tone} label={badge.label} compact />
-                          {d.lastErrorMessageTh && (
-                            <div className="text-[11.5px] text-[#C74455] mt-1 max-w-[220px] truncate" title={d.lastErrorMessageTh}>
-                              {d.lastErrorMessageTh}
-                            </div>
-                          )}
-                        </td>
-                        <td className="text-[12px] text-[#777287] whitespace-nowrap">
-                          <div>
-                            ตรวจ:{' '}
-                            <span className="font-mono text-[#292638]">
-                              {d.lastCheckedAtBkk
-                                ? formatThaiDateTime(d.lastCheckedAtBkk)
-                                : '-'}
-                            </span>
-                          </div>
-                          <div>
-                            ปรับ:{' '}
-                            <span className="font-mono text-[#4E3978]">
-                              {d.lastSyncedAtBkk
-                                ? formatThaiDateTime(d.lastSyncedAtBkk)
-                                : '-'}
-                            </span>
-                          </div>
-                        </td>
-                        <td className="text-right whitespace-nowrap">
-                          <div className="inline-flex items-center justify-end gap-2">
+                          {isAdmin && (
                             <button
                               type="button"
-                              disabled={anyOperationBusy || !d.isEnabled}
-                              onClick={() => handleCheckSingleDevice(d)}
-                              className="ent-btn-secondary h-8 px-3 text-[12.5px]"
+                              data-testid={`scanner-sync-btn-${d.deviceId}`}
+                              disabled={anyOperationBusy || !d.isEnabled || !serverTrusted}
+                              onClick={() => handleOpenSingleSyncConfirm(d)}
+                              className="ent-btn-primary h-8 px-3 text-[12.5px]"
+                              title={
+                                !serverTrusted
+                                  ? 'ระงับการปรับเวลาเนื่องจากเวลาของ Server ยังไม่น่าเชื่อถือ'
+                                  : `ปรับตั้งเวลาเครื่อง #${d.machineNo} ให้ตรงกับเวลา Server`
+                              }
                             >
-                              {isCheckingThis ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#8066B5]" />
+                              {isSyncingThis ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
                               ) : (
-                                <Clock className="w-3.5 h-3.5 text-[#8066B5]" />
-                              )}
-                              <span>{isCheckingThis ? 'กำลังอ่าน...' : 'ตรวจเวลา'}</span>
-                            </button>
-
-                            {isAdmin && (
-                              <button
-                                type="button"
-                                disabled={anyOperationBusy || !d.isEnabled || !serverTrusted}
-                                onClick={() => handleOpenSingleSyncConfirm(d)}
-                                className="ent-btn-primary h-8 px-3 text-[12.5px]"
-                                title={
-                                  !serverTrusted
-                                    ? 'ระงับการปรับเวลาเนื่องจากเวลาของ Server ยังไม่น่าเชื่อถือ'
-                                    : `ปรับตั้งเวลาเครื่อง #${d.machineNo} ให้ตรงกับเวลา Server`
-                                }
-                              >
                                 <Wrench className="w-3.5 h-3.5" />
-                                <span>ปรับเวลา</span>
-                              </button>
-                            )}
-                          </div>
+                              )}
+                              <span>{isSyncingThis ? 'กำลังปรับเวลา...' : 'ปรับเวลา'}</span>
+                            </button>
+                          )}
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="ent-table-wrapper" data-testid="scanner-table-view">
+              <div className="overflow-x-auto">
+                <table className="ent-table">
+                  <thead>
+                    <tr>
+                      <th>เครื่อง</th>
+                      <th>ชื่อเครื่องสแกน · สถานที่</th>
+                      <th>IP Address / Port</th>
+                      <th>เปิดใช้งาน / เครือข่าย</th>
+                      <th>เวลาเครื่องสแกน</th>
+                      <th>เวลา Server</th>
+                      <th>ความต่างของเวลา</th>
+                      <th>สถานะเวลา</th>
+                      <th>ตรวจสอบ / ปรับเวลาล่าสุด</th>
+                      <th className="text-right sticky right-0 bg-[var(--bg-canvas)] border-l border-[var(--border-subtle)] z-10">
+                        การดำเนินการ
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {loading ? (
+                      <tr>
+                        <td colSpan={10} className="p-4">
+                          <TableLoadingSkeleton rows={3} cols={6} />
                         </td>
                       </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
+                    ) : devices.length === 0 ? (
+                      <TableEmptyState
+                        colSpan={10}
+                        title="ยังไม่มีเครื่องสแกนที่ลงทะเบียนในระบบ"
+                      />
+                    ) : (
+                      devices.map((d) => {
+                        const badge = getTimeStatusBadgeProps(d.status);
+                        const reachBadge = getReachabilityBadgeProps(d);
+                        const formattedOffset = formatThaiTimeOffset(d.offsetSeconds, {
+                          status: d.status,
+                          toleranceSeconds: overview?.toleranceSeconds,
+                        });
+                        const rawSignedSec = formatRawSignedSeconds(d.offsetSeconds);
+                        const isCheckingThis = checkingDeviceId === d.deviceId;
+                        const isSyncingThis = syncingDeviceId === d.deviceId;
+                        return (
+                          <tr key={d.deviceId}>
+                            <td className="font-mono font-bold text-[var(--brand-primary-dark)] whitespace-nowrap tabular-nums">
+                              #{d.machineNo}
+                            </td>
+                            <td>
+                              <div className="font-semibold text-[var(--text-primary)]">{d.deviceName}</div>
+                              <div className="text-[12px] text-[var(--text-secondary)]">{d.locationName}</div>
+                            </td>
+                            <td className="font-mono text-[13px] text-[var(--text-primary)] whitespace-nowrap tabular-nums">
+                              {d.ipAddress}:{d.devicePort}
+                            </td>
+                            <td className="whitespace-nowrap">
+                              <div className="flex flex-col items-start gap-1">
+                                <StatusBadge
+                                  tone={d.isEnabled ? 'info' : 'neutral'}
+                                  label={d.isEnabled ? 'เปิดใช้งาน' : 'ปิดใช้งานเครื่อง'}
+                                  compact
+                                />
+                                <StatusBadge
+                                  tone={reachBadge.tone}
+                                  label={reachBadge.label}
+                                  compact
+                                />
+                              </div>
+                            </td>
+                            <td className="font-mono text-[13px] font-bold text-[var(--text-primary)] whitespace-nowrap tabular-nums">
+                              {d.scannerTimeBkk || '-'}
+                            </td>
+                            <td className="font-mono text-[13px] text-[var(--brand-primary-dark)] whitespace-nowrap tabular-nums">
+                              {d.serverTimeBkk || '-'}
+                            </td>
+                            <td className="whitespace-nowrap">
+                              <div
+                                className={`font-semibold text-[13px] tabular-nums ${
+                                  d.status === 'HIGH_DRIFT' || d.status === 'UNREACHABLE'
+                                    ? 'text-[var(--status-danger)]'
+                                    : d.status === 'SLIGHT_DRIFT'
+                                      ? 'text-[var(--status-warning)]'
+                                      : d.status === 'IN_SYNC'
+                                        ? 'text-[var(--status-success)]'
+                                        : 'text-[var(--text-secondary)]'
+                                }`}
+                              >
+                                {formattedOffset}
+                              </div>
+                              {rawSignedSec && d.status !== 'UNREACHABLE' && d.status !== 'DISABLED' && (
+                                <div className="font-mono text-[11.5px] text-[var(--text-secondary)] tabular-nums">
+                                  ({rawSignedSec})
+                                </div>
+                              )}
+                              {typeof d.offsetSeconds === 'number' && d.offsetSeconds > 0 && (
+                                <div className="text-[11.5px] text-[var(--status-warning)] font-medium">
+                                  ปรับเวลาจะย้อนเวลาเครื่องกลับ
+                                </div>
+                              )}
+                            </td>
+                            <td className="whitespace-nowrap">
+                              <StatusBadge tone={badge.tone} label={badge.label} compact />
+                              {d.lastErrorMessageTh && (
+                                <div className="text-[11.5px] text-[var(--status-danger)] mt-1 max-w-[220px] truncate" title={d.lastErrorMessageTh}>
+                                  {d.lastErrorMessageTh}
+                                </div>
+                              )}
+                            </td>
+                            <td className="text-[12px] text-[var(--text-secondary)] whitespace-nowrap">
+                              <div>
+                                ตรวจ:{' '}
+                                <span className="font-mono text-[var(--text-primary)] tabular-nums">
+                                  {d.lastCheckedAtBkk
+                                    ? formatThaiDateTime(d.lastCheckedAtBkk)
+                                    : '-'}
+                                </span>
+                              </div>
+                              <div>
+                                ปรับ:{' '}
+                                <span className="font-mono text-[var(--brand-primary-dark)] tabular-nums">
+                                  {d.lastSyncedAtBkk
+                                    ? formatThaiDateTime(d.lastSyncedAtBkk)
+                                    : '-'}
+                                </span>
+                              </div>
+                            </td>
+                            <td className="text-right whitespace-nowrap sticky right-0 bg-[var(--surface-card)] border-l border-[var(--border-subtle)] z-10">
+                              <div className="inline-flex items-center justify-end gap-2">
+                                <button
+                                  type="button"
+                                  data-testid={`scanner-check-btn-${d.deviceId}`}
+                                  disabled={anyOperationBusy || !d.isEnabled}
+                                  onClick={() => handleCheckSingleDevice(d)}
+                                  className="ent-btn-secondary h-8 px-3 text-[12.5px]"
+                                >
+                                  {isCheckingThis ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--brand-primary)]" />
+                                  ) : (
+                                    <Clock className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
+                                  )}
+                                  <span>{isCheckingThis ? 'กำลังอ่าน...' : 'ตรวจเวลา'}</span>
+                                </button>
+
+                                {isAdmin && (
+                                  <button
+                                    type="button"
+                                    data-testid={`scanner-sync-btn-${d.deviceId}`}
+                                    disabled={anyOperationBusy || !d.isEnabled || !serverTrusted}
+                                    onClick={() => handleOpenSingleSyncConfirm(d)}
+                                    className="ent-btn-primary h-8 px-3 text-[12.5px]"
+                                    title={
+                                      !serverTrusted
+                                        ? 'ระงับการปรับเวลาเนื่องจากเวลาของ Server ยังไม่น่าเชื่อถือ'
+                                        : `ปรับตั้งเวลาเครื่อง #${d.machineNo} ให้ตรงกับเวลา Server`
+                                    }
+                                  >
+                                    {isSyncingThis ? (
+                                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    ) : (
+                                      <Wrench className="w-3.5 h-3.5" />
+                                    )}
+                                    <span>{isSyncingThis ? 'กำลังปรับ...' : 'ปรับเวลา'}</span>
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
@@ -1199,35 +1423,43 @@ export function ScannerTimeManagementPanel({
                 เครื่องสแกนเป้าหมาย ({syncConfirmModal.targetDevices.length} เครื่อง):
               </div>
               <div className="max-h-56 overflow-y-auto divide-y divide-[#E8E4EF] border border-[#E8E4EF] rounded-xl bg-white">
-                {syncConfirmModal.targetDevices.map((d) => (
-                  <div key={d.deviceId} className="p-3 text-[12.5px] space-y-1">
-                    <div className="flex items-center justify-between font-bold text-[#292638]">
-                      <span>
-                        เครื่อง #{d.machineNo} · {d.deviceName}
-                      </span>
-                      <span className="font-mono text-[#777287]">
-                        {d.ipAddress}:{d.devicePort}
-                      </span>
+                {syncConfirmModal.targetDevices.map((d) => {
+                  const modalOffsetTh = formatThaiTimeOffset(d.offsetSeconds, {
+                    status: d.status,
+                    toleranceSeconds: overview?.toleranceSeconds,
+                  });
+                  const modalRawSec = formatRawSignedSeconds(d.offsetSeconds);
+                  return (
+                    <div key={d.deviceId} className="p-3 text-[12.5px] space-y-1">
+                      <div className="flex items-center justify-between font-bold text-[#292638]">
+                        <span>
+                          เครื่อง #{d.machineNo} · {d.deviceName}
+                        </span>
+                        <span className="font-mono text-[#777287] tabular-nums">
+                          {d.ipAddress}:{d.devicePort}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                        <span className="text-[#777287]">
+                          เวลาเครื่องปัจจุบัน:{' '}
+                          <strong className="font-mono text-[#292638] tabular-nums">
+                            {d.scannerTimeBkk || 'ยังไม่ได้อ่านค่า'}
+                          </strong>
+                        </span>
+                        <span
+                          className={`font-semibold tabular-nums ${
+                            typeof d.offsetSeconds === 'number' && d.offsetSeconds > 0
+                              ? 'text-[#C67D15]'
+                              : 'text-[#C74455]'
+                          }`}
+                        >
+                          {modalOffsetTh}
+                          {modalRawSec ? ` (${modalRawSec})` : ''}
+                        </span>
+                      </div>
                     </div>
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
-                      <span className="text-[#777287]">
-                        เวลาเครื่องปัจจุบัน:{' '}
-                        <strong className="font-mono text-[#292638]">
-                          {d.scannerTimeBkk || 'ยังไม่ได้อ่านค่า'}
-                        </strong>
-                      </span>
-                      <span
-                        className={`font-mono font-semibold ${
-                          typeof d.offsetSeconds === 'number' && d.offsetSeconds > 0
-                            ? 'text-[#C67D15]'
-                            : 'text-[#C74455]'
-                        }`}
-                      >
-                        {d.offsetDisplayTh}
-                      </span>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
 

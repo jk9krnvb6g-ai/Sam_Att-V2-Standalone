@@ -7,9 +7,9 @@
  * 1. แสดงรายการผลการลงเวลารายกะของบุคลากรทั้งโรงพยาบาล พร้อมตัวกรองช่วงเวลา สถานะ กลุ่มงาน ประเภทบุคลากร และค้นหา
  * 2. รองรับการจำลองผลก่อนประมวลผลใหม่ (Preview Reprocess) และการสั่งประมวลผลเวลาใหม่ (Execute Reprocess)
  *    โดยไม่แก้ไขข้อมูลสแกนต้นฉบับ (raw_scans) และไม่ลบหมายเหตุเดิม
- * 3. เปิดแผงด้านข้าง (Slide-Over Drawer) เพื่อตรวจสอบหลักฐาน Raw Scan บันทึกลาครึ่งวัน หมายเหตุ และรับรองผล HR
+ * 3. เปิดหน้าต่างกลางจอ (Centered Modal) เพื่อตรวจสอบหลักฐาน Raw Scan บันทึกลาครึ่งวัน หมายเหตุ และรับรองผล HR
  */
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import {
   Play,
   Eye,
@@ -36,7 +36,7 @@ import {
   MetricStrip,
   StatusBadge,
   PeriodFilterBar,
-  SlideOverDrawer,
+  CenteredModal,
   SortableHeader,
   TablePaginationBar,
   TableEmptyState,
@@ -120,6 +120,7 @@ export function HrAttendanceView({
   const [savingNote, setSavingNote] = useState(false);
   const [savingReview, setSavingReview] = useState(false);
   const [drawerError, setDrawerError] = useState<string | null>(null);
+  const reviewSubmitLockRef = useRef(false);
 
   // Half-day leave form inside drawer (ATT-15)
   const [leaveType, setLeaveType] = useState<'HALF_DAY_MORNING' | 'HALF_DAY_AFTERNOON'>('HALF_DAY_MORNING');
@@ -394,12 +395,48 @@ export function HrAttendanceView({
     };
   }, [filteredAndSortedItems]);
 
+  function openReviewModal(row: any) {
+    setSelectedRow(row);
+    setDrawerError(null);
+    setReasonType('OFFICIAL_DUTY');
+    setNoteText('');
+    setReviewComment('');
+    setLeaveType('HALF_DAY_MORNING');
+    setLeaveStartTime('08:00');
+    setLeaveEndTime('12:00');
+    setLeaveReason('');
+  }
+
+  function closeReviewModal() {
+    setSelectedRow(null);
+    setDrawerError(null);
+    setReasonType('OFFICIAL_DUTY');
+    setNoteText('');
+    setReviewComment('');
+    setLeaveType('HALF_DAY_MORNING');
+    setLeaveStartTime('08:00');
+    setLeaveEndTime('12:00');
+    setLeaveReason('');
+  }
+
+  const isReviewModalDirty = Boolean(
+    selectedRow &&
+      (noteText.trim() !== '' ||
+        reviewComment.trim() !== '' ||
+        leaveReason.trim() !== '' ||
+        reasonType !== 'OFFICIAL_DUTY' ||
+        leaveType !== 'HALF_DAY_MORNING' ||
+        leaveStartTime !== '08:00' ||
+        leaveEndTime !== '12:00')
+  );
+
   async function handleAddNote() {
-    if (!selectedRow) return;
+    if (!selectedRow || reviewSubmitLockRef.current || savingNote || savingReview || savingLeave) return;
     if (!noteText.trim()) {
       setDrawerError('กรุณาระบุรายละเอียดหมายเหตุก่อนบันทึก');
       return;
     }
+    reviewSubmitLockRef.current = true;
     setSavingNote(true);
     setDrawerError(null);
     setError(null);
@@ -427,12 +464,14 @@ export function HrAttendanceView({
       setDrawerError(msg);
       toast.showError('บันทึกหมายเหตุไม่สำเร็จ', msg);
     } finally {
+      reviewSubmitLockRef.current = false;
       setSavingNote(false);
     }
   }
 
   async function handleConfirmReview() {
-    if (!selectedRow) return;
+    if (!selectedRow || reviewSubmitLockRef.current || savingNote || savingReview || savingLeave) return;
+    reviewSubmitLockRef.current = true;
     setSavingReview(true);
     setDrawerError(null);
     setError(null);
@@ -446,8 +485,7 @@ export function HrAttendanceView({
         }),
       });
       const targetName = selectedRow.full_name;
-      setReviewComment('');
-      setSelectedRow(null);
+      closeReviewModal();
       toast.showSuccess('รับรองผลการตรวจสอบแล้ว', `ยืนยันผลการลงเวลาของ ${targetName} เรียบร้อย`);
       await loadData();
       window.dispatchEvent(new CustomEvent('sam-att:attendance-updated'));
@@ -459,12 +497,14 @@ export function HrAttendanceView({
       setDrawerError(msg);
       toast.showError('รับรองผลตรวจสอบไม่สำเร็จ', msg);
     } finally {
+      reviewSubmitLockRef.current = false;
       setSavingReview(false);
     }
   }
 
   async function handleSaveHalfDayLeave() {
-    if (!selectedRow) return;
+    if (!selectedRow || reviewSubmitLockRef.current || savingNote || savingReview || savingLeave) return;
+    reviewSubmitLockRef.current = true;
     setSavingLeave(true);
     setDrawerError(null);
     setError(null);
@@ -485,8 +525,7 @@ export function HrAttendanceView({
         }),
       });
       const targetName = selectedRow.full_name;
-      setLeaveReason('');
-      setSelectedRow(null);
+      closeReviewModal();
       toast.showSuccess(
         'บันทึกการลาครึ่งวันและคำนวณใหม่แล้ว',
         `${targetName} (${leaveStartTime}–${leaveEndTime} น.) โดยไม่แก้ไขแม่แบบกะ`
@@ -501,6 +540,7 @@ export function HrAttendanceView({
       setDrawerError(msg);
       toast.showError('บันทึกลาครึ่งวันไม่สำเร็จ', msg);
     } finally {
+      reviewSubmitLockRef.current = false;
       setSavingLeave(false);
     }
   }
@@ -1157,7 +1197,7 @@ export function HrAttendanceView({
 
                       <button
                         type="button"
-                        onClick={() => setSelectedRow(row)}
+                        onClick={() => openReviewModal(row)}
                         className="ent-btn-secondary w-full"
                       >
                         <PanelRightOpen className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
@@ -1353,7 +1393,8 @@ export function HrAttendanceView({
                           <td className="text-right">
                             <button
                               type="button"
-                              onClick={() => setSelectedRow(row)}
+                              data-testid={`hr-review-open-btn-${row.id}`}
+                              onClick={() => openReviewModal(row)}
                               className="ent-btn-secondary h-8 px-3 text-[12.5px] whitespace-nowrap"
                             >
                               <PanelRightOpen className="w-3.5 h-3.5 text-[#8066B5]" aria-hidden="true" />
@@ -1379,379 +1420,405 @@ export function HrAttendanceView({
         />
       </div>
 
-      {/* Slide-Over Detail Drawer for Inspecting Raw Scan Evidence & Recording HR Review */}
-      <SlideOverDrawer
+      {/* Centered Review Modal for Inspecting Raw Scan Evidence & Recording HR Review (UX-04) */}
+      <CenteredModal
         open={Boolean(selectedRow)}
-        onClose={() => {
-          setSelectedRow(null);
-          setDrawerError(null);
-        }}
-        kickerText="แผงตรวจสอบหลักฐานการสแกนและบันทึกหมายเหตุ HR"
+        onClose={closeReviewModal}
+        testId="hr-review-modal"
+        maxWidthClass="max-w-[min(1160px,95vw)]"
+        maxHeightClass="max-h-[90dvh]"
+        isDirty={isReviewModalDirty}
+        disableClose={savingNote || savingReview || savingLeave}
+        kickerText="หน้าต่างตรวจสอบหลักฐานการสแกนและบันทึกหมายเหตุ HR"
         title={selectedRow ? `${selectedRow.full_name}` : ''}
         subtitle={
           selectedRow
             ? `วันที่ปฏิบัติงาน: ${formatThaiDate(selectedRow.work_date)} · ${selectedRow.shift_name}`
             : ''
         }
+        footer={
+          selectedRow ? (
+            <>
+              <button
+                type="button"
+                data-testid="hr-review-save-note-btn"
+                disabled={savingNote || savingReview || savingLeave}
+                onClick={handleAddNote}
+                className="ent-btn-secondary w-full sm:w-auto"
+              >
+                {savingNote ? (
+                  <Loader2 className="w-4 h-4 animate-spin text-[#8066B5]" aria-hidden="true" />
+                ) : (
+                  <FileText className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
+                )}
+                <span>{savingNote ? 'กำลังบันทึก...' : 'บันทึกหมายเหตุ'}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="hr-review-confirm-btn"
+                disabled={savingReview || savingNote || savingLeave}
+                onClick={handleConfirmReview}
+                className="ent-btn-primary w-full sm:w-auto"
+              >
+                {savingReview ? (
+                  <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
+                )}
+                <span>{savingReview ? 'กำลังรับรองผล...' : 'ยืนยันรับรองผลตรวจสอบ HR'}</span>
+              </button>
+            </>
+          ) : undefined
+        }
       >
         {selectedRow && (
-          <div className="space-y-6">
+          <div className="space-y-5">
             {drawerError && (
               <div
                 role="alert"
+                data-testid="hr-review-modal-error"
                 className="p-3.5 rounded-xl bg-[#FDF2F4] border border-[#C74455]/25 text-[#C74455] text-[13px] font-medium"
               >
                 {drawerError}
               </div>
             )}
 
-            {/* Employee & Shift Summary (Flat Hairline Surface) */}
-            <div className="divide-y divide-[#E8E4EF] rounded-xl border border-[#E8E4EF] bg-white overflow-hidden">
-              <div className="p-4 flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <div className="text-[12px] text-[#777287]">รหัสบุคลากร · รหัสลายนิ้วมือ · กลุ่มงาน</div>
-                  <div className="font-mono font-bold text-[#292638] text-[13.5px] mt-0.5">
-                    {selectedRow.person_id} · สแกน{' '}
-                    <span className={!selectedRow.fingle_id ? 'text-[#C74455]' : ''}>
-                      {selectedRow.fingle_id || 'ยังไม่ผูก'}
-                    </span>{' '}
-                    ·{' '}
-                    <span className="font-sans font-medium text-[#777287]">
-                      {selectedRow.department_name}
-                    </span>
-                  </div>
-                </div>
-                <AttendanceStatusText
-                  status={selectedRow.status}
-                  secondaryFlags={selectedRow.secondary_flags}
-                  earlyCheckoutMinutes={selectedRow.early_checkout_minutes}
-                />
-              </div>
-
-              {getNoScanOrMappingHint(selectedRow) && (
-                <div className="px-4 py-2.5 bg-[#FDF2F4]/60 text-[12.5px] text-[#C74455] font-medium">
-                  {getNoScanOrMappingHint(selectedRow)}
-                </div>
-              )}
-
-              {(selectedRow.leave_type || Number(selectedRow.early_checkout_minutes || 0) > 0) && (
-                <div className="px-4 py-2.5 flex flex-wrap gap-2 text-[12.5px] bg-[#F8F7FC]">
-                  {selectedRow.leave_type && (
-                    <StatusBadge tone="primary">
-                      ลาบางส่วน {selectedRow.leave_start_time}–{selectedRow.leave_end_time} น. (ประเมินช่วง{' '}
-                      {selectedRow.evaluated_start_time?.slice(11, 16)}–
-                      {selectedRow.evaluated_end_time?.slice(11, 16)} น.)
-                    </StatusBadge>
-                  )}
-                  {Number(selectedRow.early_checkout_minutes || 0) > 0 && (
-                    <StatusBadge tone="danger">
-                      ออกก่อนเวลา {selectedRow.early_checkout_minutes} นาที
-                    </StatusBadge>
-                  )}
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-[#E8E4EF] text-[13px] bg-[#F8F7FC]">
-                <div className="p-4">
-                  <div className="text-[12px] text-[#777287]">หลักฐานเวลาสแกนเข้า</div>
-                  <div className="font-mono font-semibold text-[#292638] mt-1 tabular-nums">
-                    {selectedRow.check_in_time
-                      ? formatThaiDateTime(selectedRow.check_in_time)
-                      : 'ไม่พบข้อมูลสแกนเข้า'}
-                  </div>
-                  <div className="font-mono text-[11.5px] text-[#777287] mt-0.5">
-                    Raw Scan: #{selectedRow.check_in_raw_scan_id || '—'}
-                  </div>
-                </div>
-
-                <div className="p-4">
-                  <div className="text-[12px] text-[#777287]">หลักฐานเวลาสแกนออก</div>
-                  <div className="font-mono font-semibold text-[#292638] mt-1 tabular-nums">
-                    {selectedRow.check_out_time
-                      ? formatThaiDateTime(selectedRow.check_out_time)
-                      : 'ไม่พบข้อมูลสแกนออก'}
-                  </div>
-                  <div className="font-mono text-[11.5px] text-[#777287] mt-0.5">
-                    Raw Scan: #{selectedRow.check_out_raw_scan_id || '—'}
-                  </div>
-                </div>
-              </div>
-
-              {/* Net Late Minutes & Deductible Grace Period Calculation Breakdown */}
-              <div className="p-4 bg-white space-y-2 text-[13px]">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-bold text-[#4E3978]">
-                    รายละเอียดการคำนวณนาทีสายสุทธิ (หักเวลาผ่อนผันตามกะ)
-                  </span>
-                  <span className="text-[11.5px] font-mono text-[#777287]">
-                    เวร #{selectedRow.id} · เวอร์ชัน #{selectedRow.record_version ?? 1}
-                  </span>
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1">
-                  <div className="p-2.5 rounded-lg bg-[#F8F7FC] border border-[#E8E4EF]">
-                    <div className="text-[11.5px] text-[#777287]">เวลาเริ่มงานที่ประเมิน</div>
-                    <div className="font-mono font-bold text-[#292638] mt-0.5">
-                      {(
-                        selectedRowLateBreakdown?.evaluatedStartTime ||
-                        selectedRow.evaluated_start_time ||
-                        selectedRow.scheduled_start ||
-                        ''
-                      ).slice(11, 16) || '—'}{' '}
-                      น.
-                    </div>
-                  </div>
-                  <div className="p-2.5 rounded-lg bg-[#F8F7FC] border border-[#E8E4EF]">
-                    <div className="text-[11.5px] text-[#777287]">สายก่อนหักผ่อนผัน</div>
-                    <div className="font-mono font-bold text-[#292638] mt-0.5">
-                      {selectedRowLateBreakdown?.actualLateMinutes ??
-                        (Number(selectedRow.late_minutes || 0) > 0
-                          ? Number(selectedRow.late_minutes || 0) +
-                            Number(selectedRow.grace_minutes || 0)
-                          : 0)}{' '}
-                      นาที
-                    </div>
-                  </div>
-                  <div className="p-2.5 rounded-lg bg-[#F8F7FC] border border-[#E8E4EF]">
-                    <div className="text-[11.5px] text-[#777287]">ระยะเวลาผ่อนผัน</div>
-                    <div className="font-mono font-bold text-[#198568] mt-0.5">
-                      {selectedRowLateBreakdown?.graceMinutes ??
-                        Number(selectedRow.grace_minutes ?? 15)}{' '}
-                      นาที
-                    </div>
-                  </div>
-                  <div className="p-2.5 rounded-lg bg-[#F1ECFA] border border-[#8066B5]/30">
-                    <div className="text-[11.5px] font-semibold text-[#4E3978]">นาทีสายสุทธิ</div>
-                    <div className="font-mono font-bold text-[#4E3978] mt-0.5">
-                      {selectedRowLateBreakdown?.netLateMinutes ??
-                        Number(selectedRow.late_minutes || 0)}{' '}
-                      นาที
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Raw Scan Usage Trace (ATT-09: Used vs Extra Unused Scans) */}
-            <div className="space-y-2.5">
-              <div className="border-b border-[#E8E4EF] pb-1.5">
-                <h4 className="text-[14.5px] font-bold text-[#292638]">
-                  รายการสแกนทั้งหมดของบุคลากรในช่วงเวรนี้ ({selectedRowScans.length} รายการ)
-                </h4>
-                <p className="text-[12.5px] text-[#777287]">
-                  แสดงสแกนที่ถูกนำไปจับคู่เป็นเข้า/ออกงาน กะอื่น และสแกนเพิ่มเติมที่ไม่ได้ถูกใช้ซ้ำ
-                </p>
-              </div>
-              {loadingDrawerScans ? (
-                <div className="text-[13px] text-[#777287] py-2">กำลังโหลดรายการสแกน...</div>
-              ) : selectedRowScans.length === 0 ? (
-                <div className="text-[13px] text-[#777287] py-2">ไม่พบข้อมูลสแกนดิบในช่วงเวลาใกล้เคียง</div>
-              ) : (
-                <div className="divide-y divide-[#E8E4EF] border border-[#E8E4EF] rounded-xl bg-white text-[13px]">
-                  {selectedRowScans.map((sc) => (
-                    <div key={sc.id} className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <span className="font-mono font-bold text-[#292638] tabular-nums">{sc.canonical_bkk_time}</span>
-                        <span className="text-[12px] font-mono text-[#777287] ml-2">
-                          (สแกน #{sc.id} · เครื่อง #{sc.machine_no})
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              {/* Left Column: Employee/Shift Evidence, Late Breakdown & Raw Scan Usage Trace */}
+              <div className="lg:col-span-6 space-y-5 min-w-0">
+                {/* Employee & Shift Summary (Flat Hairline Surface) */}
+                <div className="divide-y divide-[#E8E4EF] rounded-xl border border-[#E8E4EF] bg-white overflow-hidden">
+                  <div className="p-4 flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-[12px] text-[#777287]">รหัสบุคลากร · รหัสลายนิ้วมือ · กลุ่มงาน</div>
+                      <div className="font-mono font-bold text-[#292638] text-[13.5px] mt-0.5 break-words">
+                        {selectedRow.person_id} · สแกน{' '}
+                        <span className={!selectedRow.fingle_id ? 'text-[#C74455]' : ''}>
+                          {selectedRow.fingle_id || 'ยังไม่ผูก'}
+                        </span>{' '}
+                        ·{' '}
+                        <span className="font-sans font-medium text-[#777287]">
+                          {selectedRow.department_name}
                         </span>
                       </div>
-                      <StatusBadge
-                        tone={
-                          sc.relationToShift === 'USED_AS_IN_THIS_SHIFT'
-                            ? 'success'
-                            : sc.relationToShift === 'USED_AS_OUT_THIS_SHIFT'
-                            ? 'info'
-                            : sc.relationToShift === 'USED_BY_OTHER_SHIFT'
-                            ? 'primary'
-                            : 'neutral'
+                    </div>
+                    <AttendanceStatusText
+                      status={selectedRow.status}
+                      secondaryFlags={selectedRow.secondary_flags}
+                      earlyCheckoutMinutes={selectedRow.early_checkout_minutes}
+                    />
+                  </div>
+
+                  {getNoScanOrMappingHint(selectedRow) && (
+                    <div className="px-4 py-2.5 bg-[#FDF2F4]/60 text-[12.5px] text-[#C74455] font-medium">
+                      {getNoScanOrMappingHint(selectedRow)}
+                    </div>
+                  )}
+
+                  {(selectedRow.leave_type || Number(selectedRow.early_checkout_minutes || 0) > 0) && (
+                    <div className="px-4 py-2.5 flex flex-wrap gap-2 text-[12.5px] bg-[#F8F7FC]">
+                      {selectedRow.leave_type && (
+                        <StatusBadge tone="primary">
+                          ลาบางส่วน {selectedRow.leave_start_time}–{selectedRow.leave_end_time} น. (ประเมินช่วง{' '}
+                          {selectedRow.evaluated_start_time?.slice(11, 16)}–
+                          {selectedRow.evaluated_end_time?.slice(11, 16)} น.)
+                        </StatusBadge>
+                      )}
+                      {Number(selectedRow.early_checkout_minutes || 0) > 0 && (
+                        <StatusBadge tone="danger">
+                          ออกก่อนเวลา {selectedRow.early_checkout_minutes} นาที
+                        </StatusBadge>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-[#E8E4EF] text-[13px] bg-[#F8F7FC]">
+                    <div className="p-4">
+                      <div className="text-[12px] text-[#777287]">หลักฐานเวลาสแกนเข้า</div>
+                      <div className="font-mono font-semibold text-[#292638] mt-1 tabular-nums">
+                        {selectedRow.check_in_time
+                          ? formatThaiDateTime(selectedRow.check_in_time)
+                          : 'ไม่พบข้อมูลสแกนเข้า'}
+                      </div>
+                      <div className="font-mono text-[11.5px] text-[#777287] mt-0.5">
+                        Raw Scan: #{selectedRow.check_in_raw_scan_id || '—'}
+                      </div>
+                    </div>
+
+                    <div className="p-4">
+                      <div className="text-[12px] text-[#777287]">หลักฐานเวลาสแกนออก</div>
+                      <div className="font-mono font-semibold text-[#292638] mt-1 tabular-nums">
+                        {selectedRow.check_out_time
+                          ? formatThaiDateTime(selectedRow.check_out_time)
+                          : 'ไม่พบข้อมูลสแกนออก'}
+                      </div>
+                      <div className="font-mono text-[11.5px] text-[#777287] mt-0.5">
+                        Raw Scan: #{selectedRow.check_out_raw_scan_id || '—'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Net Late Minutes & Deductible Grace Period Calculation Breakdown */}
+                  <div className="p-4 bg-white space-y-2 text-[13px]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-bold text-[#4E3978]">
+                        รายละเอียดการคำนวณนาทีสายสุทธิ (หักเวลาผ่อนผันตามกะ)
+                      </span>
+                      <span className="text-[11.5px] font-mono text-[#777287]">
+                        เวร #{selectedRow.id} · เวอร์ชัน #{selectedRow.record_version ?? 1}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2.5 pt-1">
+                      <div className="p-2.5 rounded-lg bg-[#F8F7FC] border border-[#E8E4EF]">
+                        <div className="text-[11.5px] text-[#777287]">เวลาเริ่มงานที่ประเมิน</div>
+                        <div className="font-mono font-bold text-[#292638] mt-0.5 tabular-nums">
+                          {(
+                            selectedRowLateBreakdown?.evaluatedStartTime ||
+                            selectedRow.evaluated_start_time ||
+                            selectedRow.scheduled_start ||
+                            ''
+                          ).slice(11, 16) || '—'}{' '}
+                          น.
+                        </div>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-[#F8F7FC] border border-[#E8E4EF]">
+                        <div className="text-[11.5px] text-[#777287]">สายก่อนหักผ่อนผัน</div>
+                        <div className="font-mono font-bold text-[#292638] mt-0.5 tabular-nums">
+                          {selectedRowLateBreakdown?.actualLateMinutes ??
+                            (Number(selectedRow.late_minutes || 0) > 0
+                              ? Number(selectedRow.late_minutes || 0) +
+                                Number(selectedRow.grace_minutes || 0)
+                              : 0)}{' '}
+                          นาที
+                        </div>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-[#F8F7FC] border border-[#E8E4EF]">
+                        <div className="text-[11.5px] text-[#777287]">ระยะเวลาผ่อนผัน</div>
+                        <div className="font-mono font-bold text-[#198568] mt-0.5 tabular-nums">
+                          {selectedRowLateBreakdown?.graceMinutes ??
+                            Number(selectedRow.grace_minutes ?? 15)}{' '}
+                          นาที
+                        </div>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-[#F1ECFA] border border-[#8066B5]/30">
+                        <div className="text-[11.5px] font-semibold text-[#4E3978]">นาทีสายสุทธิ</div>
+                        <div className="font-mono font-bold text-[#4E3978] mt-0.5 tabular-nums">
+                          {selectedRowLateBreakdown?.netLateMinutes ??
+                            Number(selectedRow.late_minutes || 0)}{' '}
+                          นาที
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Raw Scan Usage Trace (ATT-09: Used vs Extra Unused Scans) */}
+                <div className="space-y-2.5">
+                  <div className="border-b border-[#E8E4EF] pb-1.5">
+                    <h4 className="text-[14.5px] font-bold text-[#292638]">
+                      รายการสแกนทั้งหมดของบุคลากรในช่วงเวรนี้ ({selectedRowScans.length} รายการ)
+                    </h4>
+                    <p className="text-[12.5px] text-[#777287]">
+                      แสดงสแกนที่ถูกนำไปจับคู่เป็นเข้า/ออกงาน กะอื่น และสแกนเพิ่มเติมที่ไม่ได้ถูกใช้ซ้ำ
+                    </p>
+                  </div>
+                  {loadingDrawerScans ? (
+                    <div className="text-[13px] text-[#777287] py-2">กำลังโหลดรายการสแกน...</div>
+                  ) : selectedRowScans.length === 0 ? (
+                    <div className="text-[13px] text-[#777287] py-2">ไม่พบข้อมูลสแกนดิบในช่วงเวลาใกล้เคียง</div>
+                  ) : (
+                    <div className="divide-y divide-[#E8E4EF] border border-[#E8E4EF] rounded-xl bg-white text-[13px]">
+                      {selectedRowScans.map((sc) => (
+                        <div key={sc.id} className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <span className="font-mono font-bold text-[#292638] tabular-nums">{sc.canonical_bkk_time}</span>
+                            <span className="text-[12px] font-mono text-[#777287] ml-2">
+                              (สแกน #{sc.id} · เครื่อง #{sc.machine_no})
+                            </span>
+                          </div>
+                          <StatusBadge
+                            tone={
+                              sc.relationToShift === 'USED_AS_IN_THIS_SHIFT'
+                                ? 'success'
+                                : sc.relationToShift === 'USED_AS_OUT_THIS_SHIFT'
+                                ? 'info'
+                                : sc.relationToShift === 'USED_BY_OTHER_SHIFT'
+                                ? 'primary'
+                                : 'neutral'
+                            }
+                          >
+                            {sc.relationToShift === 'USED_AS_IN_THIS_SHIFT'
+                              ? 'ใช้เป็นสแกนเข้ากะนี้'
+                              : sc.relationToShift === 'USED_AS_OUT_THIS_SHIFT'
+                              ? 'ใช้เป็นสแกนออกกะนี้'
+                              : sc.relationToShift === 'USED_BY_OTHER_SHIFT'
+                              ? `ใช้โดยกะอื่น (${sc.usage_shift_code || `#${sc.usage_attendance_id}`})`
+                              : 'สแกนเพิ่มเติม (ไม่ถูกใช้)'}
+                          </StatusBadge>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {selectedRowHistory.length > 0 && (
+                    <div className="p-3 rounded-xl bg-[#FEF7EA] border border-[#F2DCBA] text-[12.5px] text-[#292638] space-y-1">
+                      <div className="font-bold text-[#B87516]">ประวัติการเปลี่ยนแปลงผลจับคู่ (Reprocess):</div>
+                      {selectedRowHistory.slice(0, 3).map((mh) => (
+                        <div key={mh.id} className="font-mono">
+                          {mh.previous_status} → {mh.new_status} ({mh.change_reason}) โดย {mh.triggered_by}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Right Column: Half-Day Leave Recording + HR Note & Verification Form */}
+              <div className="lg:col-span-6 space-y-5 min-w-0">
+                {/* Compact Half-Day Leave Recording (ATT-15 — never modifies shift template) */}
+                <div className="space-y-3 p-4 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF]">
+                  <div>
+                    <h4 className="text-[14.5px] font-bold text-[#292638]">
+                      บันทึกการลาครึ่งวันสำหรับเวรนี้ (ไม่แก้ไขแม่แบบกะ)
+                    </h4>
+                    <p className="text-[12.5px] text-[#777287]">
+                      ระบบจะปรับช่วงเวลาที่ใช้ประเมินมาสาย/ออกก่อนเวลาเฉพาะรายการนี้และคำนวณเวลาใหม่ทันที
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <select
+                      aria-label="ประเภทการลาครึ่งวัน"
+                      value={leaveType}
+                      disabled={savingLeave || savingNote || savingReview}
+                      onChange={(e) => {
+                        const val = e.target.value as 'HALF_DAY_MORNING' | 'HALF_DAY_AFTERNOON';
+                        setLeaveType(val);
+                        if (val === 'HALF_DAY_MORNING') {
+                          setLeaveStartTime('08:00');
+                          setLeaveEndTime('12:00');
+                        } else {
+                          setLeaveStartTime('12:00');
+                          setLeaveEndTime('16:00');
                         }
-                      >
-                        {sc.relationToShift === 'USED_AS_IN_THIS_SHIFT'
-                          ? 'ใช้เป็นสแกนเข้ากะนี้'
-                          : sc.relationToShift === 'USED_AS_OUT_THIS_SHIFT'
-                          ? 'ใช้เป็นสแกนออกกะนี้'
-                          : sc.relationToShift === 'USED_BY_OTHER_SHIFT'
-                          ? `ใช้โดยกะอื่น (${sc.usage_shift_code || `#${sc.usage_attendance_id}`})`
-                          : 'สแกนเพิ่มเติม (ไม่ถูกใช้)'}
-                      </StatusBadge>
-                    </div>
-                  ))}
+                      }}
+                      className="ent-input w-full"
+                    >
+                      <option value="HALF_DAY_MORNING">ลาครึ่งวันเช้า</option>
+                      <option value="HALF_DAY_AFTERNOON">ลาครึ่งวันบ่าย</option>
+                    </select>
+                    <input
+                      type="time"
+                      aria-label="เวลาเริ่มลา"
+                      value={leaveStartTime}
+                      disabled={savingLeave || savingNote || savingReview}
+                      onChange={(e) => setLeaveStartTime(e.target.value)}
+                      className="ent-input font-mono w-full tabular-nums"
+                    />
+                    <input
+                      type="time"
+                      aria-label="เวลาสิ้นสุดการลา"
+                      value={leaveEndTime}
+                      disabled={savingLeave || savingNote || savingReview}
+                      onChange={(e) => setLeaveEndTime(e.target.value)}
+                      className="ent-input font-mono w-full tabular-nums"
+                    />
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="text"
+                      value={leaveReason}
+                      disabled={savingLeave || savingNote || savingReview}
+                      onChange={(e) => setLeaveReason(e.target.value)}
+                      placeholder="เหตุผลการลาครึ่งวัน (เช่น ลากิจช่วงเช้า / ลาป่วยช่วงบ่าย)"
+                      className="ent-input flex-1"
+                    />
+                    <button
+                      type="button"
+                      data-testid="hr-review-save-leave-btn"
+                      disabled={savingLeave || savingNote || savingReview}
+                      onClick={handleSaveHalfDayLeave}
+                      className="ent-btn-secondary shrink-0 disabled:opacity-60"
+                    >
+                      <span>{savingLeave ? 'กำลังบันทึก...' : 'บันทึกลาครึ่งวัน & คำนวณใหม่'}</span>
+                    </button>
+                  </div>
                 </div>
-              )}
-              {selectedRowHistory.length > 0 && (
-                <div className="p-3 rounded-xl bg-[#FEF7EA] border border-[#F2DCBA] text-[12.5px] text-[#292638] space-y-1">
-                  <div className="font-bold text-[#B87516]">ประวัติการเปลี่ยนแปลงผลจับคู่ (Reprocess):</div>
-                  {selectedRowHistory.slice(0, 3).map((mh) => (
-                    <div key={mh.id} className="font-mono">
-                      {mh.previous_status} → {mh.new_status} ({mh.change_reason}) โดย {mh.triggered_by}
-                    </div>
-                  ))}
+
+                {/* HR Note & Verification Form */}
+                <div className="space-y-4 p-4 rounded-xl bg-white border border-[#E8E4EF]">
+                  <div className="border-b border-[#E8E4EF] pb-2">
+                    <h4 className="text-[15px] font-bold text-[#292638]">
+                      บันทึกเหตุผลและรับรองผลการตรวจสอบ
+                    </h4>
+                    <p className="text-[12.5px] text-[#777287]">
+                      การบันทึกหมายเหตุจะจัดเก็บแยกในตารางประวัติโดยไม่แก้ไขเวลาสแกนต้นฉบับจากเครื่องสแกน
+                    </p>
+                  </div>
+
+                  <div>
+                    <label className="ent-label">
+                      ประเภทเหตุผลประกอบการตรวจสอบ <RequiredMark />
+                    </label>
+                    <SearchableComboBox
+                      ariaLabel="ประเภทเหตุผลประกอบการตรวจสอบ"
+                      value={reasonType}
+                      disabled={savingNote || savingReview || savingLeave}
+                      onChange={setReasonType}
+                      allowClear={false}
+                      searchPlaceholder="พิมพ์ค้นหาประเภทเหตุผล..."
+                      options={[
+                        { value: 'OFFICIAL_DUTY', label: 'ไปราชการ / อบรมภายนอก' },
+                        { value: 'ANNUAL_LEAVE', label: 'ลาพักผ่อน / ลากิจ / ลาป่วย' },
+                        { value: 'HALF_DAY_LEAVE', label: 'ลาครึ่งวัน (เช้า / บ่าย)' },
+                        {
+                          value: 'EARLY_CHECKOUT_OFFICIAL',
+                          label: 'ออกก่อนเวลา (ไปราชการ / ภารกิจหน่วยงาน)',
+                        },
+                        {
+                          value: 'EARLY_CHECKOUT_EMERGENCY',
+                          label: 'ออกก่อนเวลา (เหตุฉุกเฉิน / ได้รับอนุญาต)',
+                        },
+                        {
+                          value: 'FORGOT_CHECKOUT_VERIFIED',
+                          label: 'ลืมสแกนออกงาน (มีหลักฐานปฏิบัติงานจริง)',
+                        },
+                        { value: 'SCANNER_ISSUE', label: 'เครื่องสแกนขัดข้องชั่วคราว' },
+                      ]}
+                    />
+                  </div>
+
+                  <div>
+                    <label className="ent-label">
+                      รายละเอียดหมายเหตุ (แสดงให้บุคลากรทราบในหน้าส่วนตัว) <RequiredMark />
+                    </label>
+                    <input
+                      type="text"
+                      data-testid="hr-review-note-input"
+                      value={noteText}
+                      disabled={savingNote || savingReview || savingLeave}
+                      onChange={(e) => setNoteText(e.target.value)}
+                      placeholder="ระบุเลขที่หนังสือส่งตัว หรือรายละเอียดการลา..."
+                      className="ent-input w-full"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="ent-label">ความเห็นการรับรองผลของเจ้าหน้าที่ HR</label>
+                    <input
+                      type="text"
+                      data-testid="hr-review-comment-input"
+                      value={reviewComment}
+                      disabled={savingNote || savingReview || savingLeave}
+                      onChange={(e) => setReviewComment(e.target.value)}
+                      placeholder="เช่น ตรวจสอบใบลาและหนังสืออนุมัติถูกต้องครบถ้วน..."
+                      className="ent-input w-full"
+                    />
+                  </div>
                 </div>
-              )}
-            </div>
-
-            {/* Compact Half-Day Leave Recording (ATT-15 — never modifies shift template) */}
-            <div className="space-y-3 p-4 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF]">
-              <div>
-                <h4 className="text-[14.5px] font-bold text-[#292638]">
-                  บันทึกการลาครึ่งวันสำหรับเวรนี้ (ไม่แก้ไขแม่แบบกะ)
-                </h4>
-                <p className="text-[12.5px] text-[#777287]">
-                  ระบบจะปรับช่วงเวลาที่ใช้ประเมินมาสาย/ออกก่อนเวลาเฉพาะรายการนี้และคำนวณเวลาใหม่ทันที
-                </p>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                <select
-                  aria-label="ประเภทการลาครึ่งวัน"
-                  value={leaveType}
-                  onChange={(e) => {
-                    const val = e.target.value as 'HALF_DAY_MORNING' | 'HALF_DAY_AFTERNOON';
-                    setLeaveType(val);
-                    if (val === 'HALF_DAY_MORNING') {
-                      setLeaveStartTime('08:00');
-                      setLeaveEndTime('12:00');
-                    } else {
-                      setLeaveStartTime('12:00');
-                      setLeaveEndTime('16:00');
-                    }
-                  }}
-                  className="ent-input w-full"
-                >
-                  <option value="HALF_DAY_MORNING">ลาครึ่งวันเช้า</option>
-                  <option value="HALF_DAY_AFTERNOON">ลาครึ่งวันบ่าย</option>
-                </select>
-                <input
-                  type="time"
-                  aria-label="เวลาเริ่มลา"
-                  value={leaveStartTime}
-                  onChange={(e) => setLeaveStartTime(e.target.value)}
-                  className="ent-input font-mono w-full"
-                />
-                <input
-                  type="time"
-                  aria-label="เวลาสิ้นสุดการลา"
-                  value={leaveEndTime}
-                  onChange={(e) => setLeaveEndTime(e.target.value)}
-                  className="ent-input font-mono w-full"
-                />
-              </div>
-              <div className="flex flex-col sm:flex-row gap-2">
-                <input
-                  type="text"
-                  value={leaveReason}
-                  onChange={(e) => setLeaveReason(e.target.value)}
-                  placeholder="เหตุผลการลาครึ่งวัน (เช่น ลากิจช่วงเช้า / ลาป่วยช่วงบ่าย)"
-                  className="ent-input flex-1"
-                />
-                <button
-                  type="button"
-                  disabled={savingLeave}
-                  onClick={handleSaveHalfDayLeave}
-                  className="ent-btn-secondary shrink-0 disabled:opacity-60"
-                >
-                  <span>{savingLeave ? 'กำลังบันทึก...' : 'บันทึกลาครึ่งวัน & คำนวณใหม่'}</span>
-                </button>
-              </div>
-            </div>
-
-            {/* HR Note & Verification Form */}
-            <div className="space-y-4">
-              <div className="border-b border-[#E8E4EF] pb-2">
-                <h4 className="text-[15px] font-bold text-[#292638]">
-                  บันทึกเหตุผลและรับรองผลการตรวจสอบ
-                </h4>
-                <p className="text-[12.5px] text-[#777287]">
-                  การบันทึกหมายเหตุจะจัดเก็บแยกในตารางประวัติโดยไม่แก้ไขเวลาสแกนต้นฉบับจากเครื่องสแกน
-                </p>
-              </div>
-
-              <div>
-                <label className="ent-label">
-                  ประเภทเหตุผลประกอบการตรวจสอบ <RequiredMark />
-                </label>
-                <SearchableComboBox
-                  ariaLabel="ประเภทเหตุผลประกอบการตรวจสอบ"
-                  value={reasonType}
-                  onChange={setReasonType}
-                  allowClear={false}
-                  searchPlaceholder="พิมพ์ค้นหาประเภทเหตุผล..."
-                  options={[
-                    { value: 'OFFICIAL_DUTY', label: 'ไปราชการ / อบรมภายนอก' },
-                    { value: 'ANNUAL_LEAVE', label: 'ลาพักผ่อน / ลากิจ / ลาป่วย' },
-                    { value: 'HALF_DAY_LEAVE', label: 'ลาครึ่งวัน (เช้า / บ่าย)' },
-                    {
-                      value: 'EARLY_CHECKOUT_OFFICIAL',
-                      label: 'ออกก่อนเวลา (ไปราชการ / ภารกิจหน่วยงาน)',
-                    },
-                    {
-                      value: 'EARLY_CHECKOUT_EMERGENCY',
-                      label: 'ออกก่อนเวลา (เหตุฉุกเฉิน / ได้รับอนุญาต)',
-                    },
-                    {
-                      value: 'FORGOT_CHECKOUT_VERIFIED',
-                      label: 'ลืมสแกนออกงาน (มีหลักฐานปฏิบัติงานจริง)',
-                    },
-                    { value: 'SCANNER_ISSUE', label: 'เครื่องสแกนขัดข้องชั่วคราว' },
-                  ]}
-                />
-              </div>
-
-              <div>
-                <label className="ent-label">
-                  รายละเอียดหมายเหตุ (แสดงให้บุคลากรทราบในหน้าส่วนตัว) <RequiredMark />
-                </label>
-                <input
-                  type="text"
-                  value={noteText}
-                  onChange={(e) => setNoteText(e.target.value)}
-                  placeholder="ระบุเลขที่หนังสือส่งตัว หรือรายละเอียดการลา..."
-                  className="ent-input w-full"
-                />
-              </div>
-
-              <div>
-                <label className="ent-label">ความเห็นการรับรองผลของเจ้าหน้าที่ HR</label>
-                <input
-                  type="text"
-                  value={reviewComment}
-                  onChange={(e) => setReviewComment(e.target.value)}
-                  placeholder="เช่น ตรวจสอบใบลาและหนังสืออนุมัติถูกต้องครบถ้วน..."
-                  className="ent-input w-full"
-                />
-              </div>
-
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 pt-2">
-                <button
-                  type="button"
-                  disabled={savingNote || savingReview}
-                  onClick={handleAddNote}
-                  className="ent-btn-secondary w-full sm:w-auto"
-                >
-                  {savingNote ? (
-                    <Loader2 className="w-4 h-4 animate-spin text-[#8066B5]" aria-hidden="true" />
-                  ) : (
-                    <FileText className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
-                  )}
-                  <span>{savingNote ? 'กำลังบันทึก...' : 'บันทึกหมายเหตุ'}</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={savingReview || savingNote}
-                  onClick={handleConfirmReview}
-                  className="ent-btn-primary w-full sm:w-auto"
-                >
-                  {savingReview ? (
-                    <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-                  ) : (
-                    <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
-                  )}
-                  <span>{savingReview ? 'กำลังรับรองผล...' : 'ยืนยันรับรองผลตรวจสอบ HR'}</span>
-                </button>
               </div>
             </div>
           </div>
         )}
-      </SlideOverDrawer>
+      </CenteredModal>
 
       <ConfirmDialog
         open={confirmReprocessOpen}

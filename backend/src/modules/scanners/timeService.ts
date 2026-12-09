@@ -1359,6 +1359,19 @@ export function resetScannerTimeSnapshotsForTests(): void {
   deviceTimeSnapshotCache.clear();
 }
 
+function formatBackendThaiDuration(totalSeconds: number): string {
+  const absSec = Math.round(Math.abs(totalSeconds));
+  if (absSec === 0) return '0 วินาที';
+  const hours = Math.floor(absSec / 3600);
+  const minutes = Math.floor((absSec % 3600) / 60);
+  const seconds = absSec % 60;
+  const parts: string[] = [];
+  if (hours > 0) parts.push(`${hours} ชั่วโมง`);
+  if (minutes > 0) parts.push(`${minutes} นาที`);
+  if (seconds > 0) parts.push(`${seconds} วินาที`);
+  return parts.join(' ');
+}
+
 export function classifyScannerTimeOffset(
   offsetSeconds: number | null | undefined,
   toleranceSeconds: number
@@ -1381,14 +1394,14 @@ export function classifyScannerTimeOffset(
   const absSec = Math.abs(rounded);
 
   let driftDirection: ScannerTimeDriftDirection = 'EXACT';
-  let offsetDisplayTh = '0 วินาที (ตรงกับ Server)';
+  let offsetDisplayTh = 'ตรงกับเวลา Server (0 วินาที)';
 
   if (rounded > 0) {
     driftDirection = 'AHEAD';
-    offsetDisplayTh = `+${rounded} วินาที (เครื่องเร็วกว่า Server)`;
+    offsetDisplayTh = `เร็วกว่า Server ${formatBackendThaiDuration(absSec)}`;
   } else if (rounded < 0) {
     driftDirection = 'BEHIND';
-    offsetDisplayTh = `${rounded} วินาที (เครื่องช้ากว่า Server)`;
+    offsetDisplayTh = `ช้ากว่า Server ${formatBackendThaiDuration(absSec)}`;
   }
 
   if (absSec <= toleranceSeconds) {
