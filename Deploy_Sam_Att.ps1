@@ -452,10 +452,16 @@ try {
                 & $rollbackScript -SamAttRoot $SamAttRoot -BackupRootDir $BackupRootDir -DeploymentsDir $DeploymentsDir -SnapshotDir $fullSnapshotDir -ServiceName $ServiceName -HostName $HostName -HttpsPort $HttpsPort -LockFilePath $LockFilePath -ParentLockId $lockHandle.lockId
             }
         }
+        Write-SamAttDeployLog -Message "[SUMMARY] Outcome=ACTIVATION_FAILED_ROLLED_BACK | Database=UNTOUCHED | LifecycleLock=RELEASING_IN_FINALLY | Log=$LogFilePath" -LogFilePath $LogFilePath -Level "ERROR"
         exit 1
     } finally {
         Release-AtomicLifecycleLock -Path $LockFilePath -LockHandle $lockHandle
     }
+} catch {
+    $preActivationErr = $_.Exception.Message
+    Write-SamAttDeployLog -Message "[ERROR] Deployment aborted pre-activation: $preActivationErr" -LogFilePath $LogFilePath -Level "ERROR"
+    Write-SamAttDeployLog -Message "[SUMMARY] Outcome=PRE_ACTIVATION_ABORTED | ActiveApp=UNTOUCHED | Service=UNTOUCHED | Database=UNTOUCHED | LifecycleLock=NOT_ACQUIRED | Log=$LogFilePath" -LogFilePath $LogFilePath -Level "ERROR"
+    throw
 } finally {
     foreach ($tmpFile in $tempResultFiles) {
         Remove-Item -LiteralPath $tmpFile -Force -ErrorAction SilentlyContinue

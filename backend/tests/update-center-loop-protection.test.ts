@@ -32,9 +32,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { AddressInfo } from 'node:net';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
+import { startIsolatedTestServer } from './helpers/httpTestServer.ts';
 
 const TEST_RUN_ID = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 const TEST_DB_PATH = path.join(os.tmpdir(), `sam_att_loop_fix_${TEST_RUN_ID}.sqlite`);
@@ -63,6 +63,7 @@ import {
 } from '../src/modules/settings/routes.ts';
 import {
   setGitHubFetcherForTests,
+  setGitHubUpdateClockForTests,
   clearGitHubUpdateCacheForTests,
   type GitHubHttpResponse,
 } from '../src/modules/deployment/githubUpdateCenter.ts';
@@ -507,38 +508,19 @@ test('Update Center Loop Protection & GitHub Rate Limit Guard (18 Scenarios)', a
   await seedDemoSyntheticData();
 
   const app = createExpressApp();
-  const srv = await new Promise<import('http').Server>((resolve) => {
-    const s = app.listen(0, '127.0.0.1', () => resolve(s));
-  });
-  const addr = srv.address() as AddressInfo;
-  const serverUrl = `http://127.0.0.1:${addr.port}`;
-  const closeServer = () =>
-    new Promise<void>((resolve) => {
-      if (typeof (srv as any).closeAllConnections === 'function') {
-        (srv as any).closeAllConnections();
-      }
-      srv.close(() => resolve());
-    });
+  const testServer = await startIsolatedTestServer(app);
+  const closeServer = () => testServer.close();
 
   async function apiCall(
     endpoint: string,
     options: { method?: string; token?: string; body?: unknown } = {}
   ): Promise<{ status: number; data: any }> {
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (options.token) headers.Authorization = `Bearer ${options.token}`;
-    const res = await fetch(`${serverUrl}${endpoint}`, {
+    const res = await testServer.request(endpoint, {
       method: options.method || 'GET',
-      headers,
-      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      token: options.token,
+      body: options.body,
     });
-    const text = await res.text();
-    let data: any = null;
-    try {
-      data = JSON.parse(text);
-    } catch {
-      data = text;
-    }
-    return { status: res.status, data };
+    return { status: res.status, data: res.data };
   }
 
   try {
@@ -614,10 +596,12 @@ test('Update Center Loop Protection & GitHub Rate Limit Guard (18 Scenarios)', a
       }
     });
 
-    // Scenario 10: Cache Expiration triggers re-fetch
+    // Scenario 10: Cache Expiration triggers re-fetch (deterministic virtual clock, zero timer jitter)
     await t.test('Backend 10: Cache expiration after TTL re-fetches from GitHub automatically', async () => {
       const prevTtl = process.env.GITHUB_CACHE_TTL_MS;
-      process.env.GITHUB_CACHE_TTL_MS = '70';
+      process.env.GITHUB_CACHE_TTL_MS = '60000';
+      let nowMs = 1_796_800_000_000;
+      setGitHubUpdateClockForTests(() => nowMs);
       clearGitHubUpdateCacheForTests();
 
       let githubCommitCalls = 0;
@@ -649,8 +633,18 @@ test('Update Center Loop Protection & GitHub Rate Limit Guard (18 Scenarios)', a
         assert.equal(first.data.fromCache, false);
         assert.equal(githubCommitCalls, 1);
 
-        await waitMs(110);
+        // Immediately before TTL expiry (59,999ms elapsed): must still hit cache
+        nowMs += 59_999;
+        const beforeExpiry = await apiCall('/api/Sam_Att/deployment/check-updates', {
+          method: 'POST',
+          token: adminToken,
+        });
+        assert.equal(beforeExpiry.status, 200);
+        assert.equal(beforeExpiry.data.fromCache, true);
+        assert.equal(githubCommitCalls, 1, 'Before TTL expiry must continue serving cache');
 
+        // At exact TTL boundary (+1ms => 60,000ms total): expiresAt > nowMs is false -> re-fetches!
+        nowMs += 1;
         const afterExpiry = await apiCall('/api/Sam_Att/deployment/check-updates', {
           method: 'POST',
           token: adminToken,
@@ -659,6 +653,7 @@ test('Update Center Loop Protection & GitHub Rate Limit Guard (18 Scenarios)', a
         assert.equal(afterExpiry.data.fromCache, false);
         assert.equal(githubCommitCalls, 2, 'Expired cache entry must fetch fresh commit from GitHub');
       } finally {
+        setGitHubUpdateClockForTests(null);
         if (prevTtl !== undefined) process.env.GITHUB_CACHE_TTL_MS = prevTtl;
         else delete process.env.GITHUB_CACHE_TTL_MS;
         setGitHubFetcherForTests(null);
@@ -667,8 +662,10 @@ test('Update Center Loop Protection & GitHub Rate Limit Guard (18 Scenarios)', a
       }
     });
 
-    // Scenarios 11, 12, 13: Rate Limit 403/429 Cooldown + Stale Fallback + Recovery After Reset
+    // Scenarios 11, 12, 13: Rate Limit 403/429 Cooldown + Stale Fallback + Recovery After Reset (deterministic virtual clock)
     await t.test('Backend 11, 12 & 13: Enforces rate-limit cooldown (even on ?force=true), serves stale fallback, and recovers after reset', async () => {
+      let nowMs = 1_796_800_100_000;
+      setGitHubUpdateClockForTests(() => nowMs);
       clearGitHubUpdateCacheForTests();
       let mode: 'OK' | 'RATE_LIMIT' | 'RECOVERED' = 'OK';
       let fetchCalls = 0;
@@ -719,7 +716,8 @@ test('Update Center Loop Protection & GitHub Rate Limit Guard (18 Scenarios)', a
         assert.equal(baseline.data.githubReachable, true);
         assert.equal(baseline.data.status, 'UP_TO_DATE');
 
-        // Scenario 11 & 13: Trigger 429 rate limit -> enters 1s cooldown AND attaches stale fallback
+        // Scenario 11 & 13: Trigger 429 rate limit -> enters 1000ms cooldown AND attaches stale fallback
+        nowMs += 1_000;
         mode = 'RATE_LIMIT';
         const callsBeforeRateLimit = fetchCalls;
         const limited = await apiCall('/api/Sam_Att/deployment/check-updates?force=true', {
@@ -739,18 +737,29 @@ test('Update Center Loop Protection & GitHub Rate Limit Guard (18 Scenarios)', a
         const callsAfterTrigger = fetchCalls;
         assert.ok(callsAfterTrigger > callsBeforeRateLimit);
 
-        // Even ?force=true during active cooldown MUST NOT call GitHub API!
-        const blockedDuringCooldown = await apiCall('/api/Sam_Att/deployment/check-updates?force=true', {
+        // Even ?force=true during active cooldown (+500ms and +999ms) MUST NOT call GitHub API!
+        nowMs += 500;
+        const blockedMidCooldown = await apiCall('/api/Sam_Att/deployment/check-updates?force=true', {
           method: 'POST',
           token: adminToken,
         });
-        assert.equal(blockedDuringCooldown.status, 200);
-        assert.equal(blockedDuringCooldown.data.cooldownActive, true);
-        assert.equal(blockedDuringCooldown.data.isStale, true);
-        assert.equal(fetchCalls, callsAfterTrigger, 'Active cooldown must prevent ANY GitHub HTTP calls even with ?force=true');
+        assert.equal(blockedMidCooldown.status, 200);
+        assert.equal(blockedMidCooldown.data.cooldownActive, true);
+        assert.equal(blockedMidCooldown.data.isStale, true);
+        assert.equal(fetchCalls, callsAfterTrigger, 'Active cooldown (+500ms) must prevent ANY GitHub HTTP calls even with ?force=true');
 
-        // Scenario 12: Wait > 1s for cooldown expiry -> recovers cleanly
-        await waitMs(1150);
+        nowMs += 499; // 999ms total elapsed (1ms before expiry)
+        const blockedAtLastMs = await apiCall('/api/Sam_Att/deployment/check-updates?force=true', {
+          method: 'POST',
+          token: adminToken,
+        });
+        assert.equal(blockedAtLastMs.status, 200);
+        assert.equal(blockedAtLastMs.data.cooldownActive, true);
+        assert.equal(blockedAtLastMs.data.isStale, true);
+        assert.equal(fetchCalls, callsAfterTrigger, 'Active cooldown (+999ms) must prevent ANY GitHub HTTP calls even with ?force=true');
+
+        // Scenario 12: Exact cooldown expiry boundary (+1ms => 1000ms total) -> recovers cleanly
+        nowMs += 1;
         mode = 'RECOVERED';
         const recovered = await apiCall('/api/Sam_Att/deployment/check-updates?force=true', {
           method: 'POST',
@@ -761,7 +770,9 @@ test('Update Center Loop Protection & GitHub Rate Limit Guard (18 Scenarios)', a
         assert.equal(recovered.data.cooldownActive, false);
         assert.equal(recovered.data.isStale, false);
         assert.equal(recovered.data.latestCommitMessage, 'feat: recovered check');
+        assert.ok(fetchCalls > callsAfterTrigger, 'Post-cooldown request must resume upstream GitHub calls');
       } finally {
+        setGitHubUpdateClockForTests(null);
         setGitHubFetcherForTests(null);
         setDeploymentGitInspectorForTests(null);
         clearGitHubUpdateCacheForTests();
@@ -919,6 +930,108 @@ test('Update Center Loop Protection & GitHub Rate Limit Guard (18 Scenarios)', a
         else delete process.env.SAM_ATT_WEB_UPDATE_ENABLED;
         setDeployBatRunnerForTests(null);
         setDeploymentGitInspectorForTests(null);
+      }
+    });
+
+    // Scenarios 19 & 20: Deterministic Clock Production Guard, Keep-Alive ECONNRESET Immunity & Fail-Loudly Upstream Error Propagation
+    await t.test('Backend 19 & 20: Enforces production guard on setGitHubUpdateClockForTests, completes 25 sequential + 10 concurrent check-updates without ECONNRESET, and propagates transport failures cleanly', async () => {
+      const prevNodeEnv = process.env.NODE_ENV;
+      const prevProdRuntime = process.env.SAM_ATT_PRODUCTION_RUNTIME;
+      const prevDisableHooks = process.env.SAM_ATT_DISABLE_TEST_HOOKS;
+      try {
+        process.env.NODE_ENV = 'production';
+        assert.throws(
+          () => setGitHubUpdateClockForTests(() => 1_700_000_000_000),
+          (err: any) => String(err?.message || '').includes('GITHUB_UPDATE_TEST_HOOK_FORBIDDEN_IN_PRODUCTION')
+        );
+        process.env.NODE_ENV = prevNodeEnv;
+
+        process.env.SAM_ATT_PRODUCTION_RUNTIME = 'true';
+        assert.throws(
+          () => setGitHubUpdateClockForTests(() => 1_700_000_000_000),
+          (err: any) => String(err?.message || '').includes('GITHUB_UPDATE_TEST_HOOK_FORBIDDEN_IN_PRODUCTION')
+        );
+        delete process.env.SAM_ATT_PRODUCTION_RUNTIME;
+
+        process.env.SAM_ATT_DISABLE_TEST_HOOKS = 'true';
+        assert.throws(
+          () => setGitHubUpdateClockForTests(() => 1_700_000_000_000),
+          (err: any) => String(err?.message || '').includes('GITHUB_UPDATE_TEST_HOOK_FORBIDDEN_IN_PRODUCTION')
+        );
+      } finally {
+        process.env.NODE_ENV = prevNodeEnv;
+        if (prevProdRuntime === undefined) delete process.env.SAM_ATT_PRODUCTION_RUNTIME;
+        else process.env.SAM_ATT_PRODUCTION_RUNTIME = prevProdRuntime;
+        if (prevDisableHooks === undefined) delete process.env.SAM_ATT_DISABLE_TEST_HOOKS;
+        else process.env.SAM_ATT_DISABLE_TEST_HOOKS = prevDisableHooks;
+        setGitHubUpdateClockForTests(null);
+      }
+
+      clearGitHubUpdateCacheForTests();
+      const targetSha = '3333444455556666777788889999000011112222';
+      let clockMs = 1_800_000_000_000;
+      setGitHubUpdateClockForTests(() => clockMs);
+      setDeploymentGitInspectorForTests(async () => ({
+        available: true,
+        branch: 'main',
+        currentCommit: targetSha,
+        targetCommit: targetSha,
+        hasUpdates: false,
+        gitMigrationFiles: [],
+      }));
+
+      let upstreamMode: 'OK' | 'NETWORK_ERR' = 'OK';
+      setGitHubFetcherForTests(async (url): Promise<GitHubHttpResponse> => {
+        if (upstreamMode === 'NETWORK_ERR') {
+          throw new Error('connect ECONNREFUSED 127.0.0.1:443');
+        }
+        if (url.endsWith('/commits/main')) {
+          return {
+            status: 200,
+            ok: true,
+            json: { sha: targetSha, commit: { message: 'chore: keepalive stress ok' } },
+          };
+        }
+        if (url.includes('/releases')) return { status: 200, ok: true, json: [] };
+        return { status: 404, ok: false, json: {} };
+      });
+
+      try {
+        // 10 concurrent + 25 sequential HTTP requests over isolated Connection:close harness -> zero ECONNRESET
+        const concurrentBatch = await Promise.all(
+          Array.from({ length: 10 }, () =>
+            apiCall('/api/Sam_Att/deployment/check-updates', { method: 'POST', token: adminToken })
+          )
+        );
+        assert.equal(concurrentBatch.length, 10);
+        assert.equal(concurrentBatch.every((r) => r.status === 200 && r.data.githubReachable === true), true);
+
+        for (let i = 0; i < 25; i++) {
+          clockMs += 1000;
+          const seq = await apiCall('/api/Sam_Att/deployment/check-updates', {
+            method: 'POST',
+            token: adminToken,
+          });
+          assert.equal(seq.status, 200);
+          assert.equal(seq.data.githubReachable, true);
+        }
+
+        // Advance past cooldown & TTL and inject hard upstream error -> fail-closed diagnostic surface (no masking)
+        upstreamMode = 'NETWORK_ERR';
+        clearGitHubUpdateCacheForTests();
+        const failedRes = await apiCall('/api/Sam_Att/deployment/check-updates?force=true', {
+          method: 'POST',
+          token: adminToken,
+        });
+        assert.equal(failedRes.status, 200);
+        assert.equal(failedRes.data.githubReachable, false);
+        assert.equal(failedRes.data.status, 'GITHUB_UNREACHABLE');
+        assert.ok(String(failedRes.data.githubError || '').includes('ECONNREFUSED'));
+      } finally {
+        setGitHubUpdateClockForTests(null);
+        setGitHubFetcherForTests(null);
+        setDeploymentGitInspectorForTests(null);
+        clearGitHubUpdateCacheForTests();
       }
     });
   } finally {

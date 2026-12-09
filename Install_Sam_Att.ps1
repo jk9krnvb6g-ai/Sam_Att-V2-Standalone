@@ -265,6 +265,7 @@ function Write-SamAttReleaseManifest {
             }
         } catch {} finally {
             $ErrorActionPreference = $prevPref
+            $global:LASTEXITCODE = 0
         }
     }
 

@@ -4,8 +4,8 @@
 - **Project:** Sam_Att V2 Standalone (Samchuk Hospital)
 - **Repository:** `jk9krnvb6g-ai/Sam_Att-V2-Standalone`
 - **Standard:** `SAM-DEV V1.3 FINAL EDITION`
-- **Baseline Commit:** `ab3f69437ca98b5be4bc875c5409adec00eac439` (CI #90) / `e3e35734185838830245709bc14dd9aff0270ee3` (CI #91 — CI Syntax Patch) / `3b6f654ce83d7d8cceaf83572ae02d099c8d13b2` (CI #92 — CI Syntax Patch Stabilization) / `fa7d2f435798f658f1d7d5883f6543702333a4bf` (CI #93 — Dependency Lockfile Sync) / `5fcd59f1200a3f8b698027cf0067bb163a451593` (CI #94 — Module 05 Rollback Fixture Completeness) / `968a1bdb40a5d7e37abce8aa7358077dbdda71f6` (CI #95 — Module 05 Exit Code Isolation) / `a9f55c5d73359da90e6f708c392a00a313823908` (CI #96 — Test Assertion Alignment) / `6f402a4c83c23f54d4b6584db035dca6c3218ba0` (CI #97 — Artifact Path Alignment) / `583131aff5373102189550b9ed08adcc623a649e` (CI #98 — Workflow Size Limit Fix)
-- **Reference GitHub Actions CI:** Run `#90`, Run `#91`, Run `#92`, Run `#93`, Run `#94`, Run `#95`, Run `#96`, Run `#97` & Run `#98`
+- **Baseline Commit:** `50dbf23fe88796802a2712c2e2da7715c0c5ba8e` / `7297ce867133bef666ff338a50318c9b7d1efa3b` (Historical #20) / Consolidating CI `#90`–`#99` + Windows Server Staging Parity
+- **Reference GitHub Actions CI:** Run `#90`–`#99` + Production Isolated Staging Incident (`252/257 PASS`, `5` failed cleanly pre-activation)
 - **Execution Workspace:** Linux Dev Container (`NO_POWERSHELL_ON_LINUX`)
 
 ---
@@ -161,23 +161,30 @@ Static audit verified across all repository `.ps1` (41) and `.bat` (14) files an
 
 ---
 
-## 8. Automated Regression Test Results
+## 8. Consolidated P0-01..P0-06 Production Staging Parity Fixes & Regression Results
+
+### P0-01 .. P0-06 Consolidated Remediation Summary
+1. **`P0-01` (Extracted Release / Staging Parity):** Updated `HF2431-40` in `backend/tests/scanner-time-management-hf24.test.ts` to validate `readReleaseManifest` identity when `release-manifest.json` is present alongside historical snapshot checks; fixed `UNSAFE_TEST_ENV_PATH` path resolution in `backend/tests/p0-windows-upgrade-remediation.test.ts` and `backend/tests/sam-dev-v12-compliance.test.ts` so they remain valid when `process.cwd()` resides under `os.tmpdir()`; and added the **Extracted Release Artifact Parity Gate** (`$cleanParityApp`) in `scripts/Build_Verify_Release_CI.ps1` to run `npm ci --include=dev`, `typecheck`, `lint`, `npm test`, and `npm run build` directly inside the `.git`-free extracted release ZIP.
+2. **`P0-02` (HTTP Keep-Alive / `ECONNRESET` Immunity):** Migrated Update Center tests in `backend/tests/update-center-loop-protection.test.ts` (Part B) and `backend/tests/github-update-center.test.ts` onto `startIsolatedTestServer(app)` (`httpTestServer.ts`), eliminating raw `app.listen(0)` + socket-reuse `ECONNRESET` flakes while preserving fail-closed upstream transport error surfacing.
+3. **`P0-03` (Deterministic Update Center Clock):** Added `getGitHubUpdateNowMs()` and test-sandbox-restricted `setGitHubUpdateClockForTests()` (enforcing `GITHUB_UPDATE_TEST_HOOK_FORBIDDEN_IN_PRODUCTION` in production runtimes) in `backend/src/modules/deployment/githubUpdateCenter.ts`, replacing sleep-based TTL/cooldown waits in `Backend 10` and `Backend 11–13`.
+4. **`P0-04` (Clean CLI Pool Teardown):** Refactored `backend/src/database/cli-migrate.ts` (aligned with `cli-preflight.ts`) to run inside `try / catch / finally { await closeDatabaseConnections(); }` setting `process.exitCode`, eliminating open MySQL/SQLite handle hangs on every exit path (verified via bounded `10s` child processes).
+5. **`P0-05` & `P0-06` (PS 5.1 Error Diagnostics & `LASTEXITCODE` Isolation):** Added structured `[SUMMARY]` abort/rollback status markers (`STAGING_ABORTED`, `PRE_ACTIVATION_ABORTED`, `ACTIVATION_FAILED_ROLLED_BACK`) in `scripts/Stage_Build_Sam_Att.ps1` and `Deploy_Sam_Att.ps1` while preserving thrown exceptions and fail-closed gates; hardened `Test-Path -LiteralPath variable:\LASTEXITCODE` across `Update*.ps1`; and reset `$global:LASTEXITCODE = 0` inside `finally` after optional fallback probes in `scripts/ReleaseIdentity.ps1`, `HealthCheck_Sam_Att.ps1`, and `Install_Sam_Att.ps1`.
 
 | Check | Status (Local Linux Workspace) | Scope |
 | :--- | :--- | :--- |
-| Full Application Test Suite (`npm test`) | **PASS (257/257, 0 failed, 0 skipped)** (`Node.js v22.23.5`) | Unit & integration suites in Node.js sandbox |
-| HOTFIX #24 Regression Suite (`scanner-time-management-hf24.test.ts`) | **PASS (22/22, Groups A..U)** (`HF24MOD05-01..06`) | Backend, lock, policy, script, Module 05 scanner inventory & exit-code isolation contract |
-| Repository CI Compliance (`npm run test:ci`) | **PASS (21/21 checks: Subtests 1..20)** | Real `yaml` workflow audit, GHA 21,000-char expression limit validator, CI #92 JSON/wrap matrix, CI #94 Module 05 25-file inventory/preflight/12 rollback tests, CI #95–#98 `Invoke-Module05ExpectedNegativeAction`, exact error reason contract matrix, `M05-ST01..M05-ST08`, `scripts/Build_Verify_Release_CI.ps1` AST/schema validation, PowerShell/BAT rules, report |
-| TypeScript Build & Lint (`compile_applet`, `lint_applet`) | Verified cleanly before delivery | Compilation & lint cleanliness |
-| Windows PowerShell 5.1 Execution (`Early Workflow AST Validation Gate`, `ST-01..ST-07`, `scripts/Build_Verify_Release_CI.ps1`, `Module 04`, `Module 05 Test 1..12` + `M05-ST01..M05-ST08`, `7l-01..7l-08`) | **NOT_RUN / NOT_VERIFIED** (`NO_POWERSHELL_ON_LINUX`) | Requires GitHub Actions `windows-latest` runner |
+| Full Application Test Suite (`npm test`) | **PASS** (`Node.js v22.23.5`, zero failures/skips) | Unit & integration suites including **Group V (`HF24P0-01..14`)** & **Update Center Scenarios 1–20** |
+| Clean `.git`-Free Extracted Release Parity Check | **PASS** (verified in `/tmp` mirror without `.git`/`.github`/`Tools`/`tests` + synthetic `release-manifest.json`) | Full `npm test`, `npm run typecheck`, `npm run lint`, and `vite build` |
+| Repository CI Compliance (`npm run test:ci`) | **PASS** (`Subtests 1..21`) | Real `yaml` workflow audit, GHA 21,000-char limit, CI #92–#99 & Extracted Parity Gate checks, PowerShell/BAT rules, docs |
+| TypeScript Build & Lint (`typecheck`, `lint`, `build`) | **PASS** (checked alongside `compile_applet` & `lint_applet`) | Compilation, types, and bundle cleanliness |
+| Windows PowerShell 5.1 Execution (`Node v26.13.1`, `.NET 10 win-x86`, `Build_Verify_Release_CI.ps1`, `$cleanParityApp`, `Module 04`, `Module 05`) | **NOT_RUN / NOT_VERIFIED** (`NO_POWERSHELL_ON_LINUX`) | Requires GitHub Actions `windows-latest` runner |
 | Actual Historical Upgrade -> Rollback Runtime Test (`ActualHistoricalRollbackStatus`) | **NOT_VERIFIED** (`HISTORICAL_CHECKOUT_STATIC_VERIFICATION` only) | Explicitly reported as `NOT_VERIFIED` per Module 05 Test 12 |
-| 3 Consecutive GitHub Actions Runs (3/3 PASS) | **NOT_RUN / NOT_VERIFIED** | Pending push & GitHub Actions execution |
+| 3 Consecutive Clean GitHub Actions CI Runs + Uploaded Artifacts | **NOT_RUN / NOT_VERIFIED** | Pending push & GitHub Actions execution |
 
 ---
 
 ## 9. CI / Build / Artifact Verification Notes
 
-- Reference baseline CI: **Run `#90`** (`ab3f6943...`), **Run `#91`** (`e3e35734...`), **Run `#92`** (`3b6f654c...`), **Run `#93`** (`fa7d2f43...`), **Run `#94`** (`5fcd59f1...`), **Run `#95`** (`968a1bdb...`), **Run `#96`** (`a9f55c5d...`), **Run `#97`** (`6f402a4c...`), and **Run `#98`** (`583131af...`).
+- Reference baseline CI: **Run `#90`**–**Run `#99`** plus isolated Windows Server 2025 staging incident (`50dbf23fe88796802a2712c2e2da7715c0c5ba8e` / `7297ce867133bef666ff338a50318c9b7d1efa3b`).
 - Authoritative `.NET 10 win-x86` `ScannerTimeCli` publish, `ScannerTimeCli.manifest.json`, `build-provenance.json`, and `sam-att-v2-win-x86-release-bundle` publication occur exclusively on GitHub Actions `windows-latest` (`NOT_RUN` on Linux).
 - Legacy `ScannerReader/ScannerSyncCli.exe` remains binary-identical (`SHA-256: 40b7d07642d907328b3c02e054599f7a13a6b58a85df9e2b8fb3ea48a0181db2`).
 - Repository working tree contains zero `State/` directory (`NO_STATE_DIR`).
@@ -195,11 +202,11 @@ Static audit verified across all repository `.ps1` (41) and `.bat` (14) files an
 
 Before deploying to Production (`10.2.0.23`, `D:\WebApps\Sam_Att`, HTTPS `:4101`, WinSW `SamAttV2Standalone`):
 
-- **VERIFIED (Local Codebase & Static Contracts):** All isolation fixes, `Test 9d`, `7l-01..7l-08` definitions, `finally` error visibility, `UpdateWorker.ps1` hash-check isolation, `ci.yml` Readiness isolation, `package-lock.json` `yaml@2.9.1` synchronization, Module 05 25-file scanner fixture completeness + `Assert-Module05ModernScannerFixturePreflight` + `Test 1..12` + `Invoke-Module05ExpectedNegativeAction` + aligned error reason contracts + `M05-ST01..M05-ST08` definitions, AST/ASCII/no-BOM/no-exit0-in-finally static compliance, and Node.js TypeScript suites.
+- **VERIFIED (Local Codebase, Static Contracts & Extracted-Bundle Parity on Linux):** P0-01 clean `.git`-free extracted release parity execution, P0-02 `httpTestServer.ts` ECONNRESET-free concurrency stress, P0-03 deterministic Update Center clock with production-hook protection, P0-04 bounded child-process `cli-migrate.ts` DB pool teardown, P0-05/P0-06 PowerShell StrictMode & summary markers, plus AST/ASCII/no-BOM/no-exit0-in-finally static compliance.
 - **NOT_VERIFIED (Requires GitHub Actions `windows-latest` CI):**
-  1. 3/3 consecutive clean GitHub Actions CI passes on `windows-latest` (Early Workflow AST Gate, Early Gate, Readiness, Upgrade Harness `9/9` + `Test 9d` + `7l-01..7l-08`, ESM `8/8`, Isolation `9/9`, Module 04, Module 05 `Test 1..12` + `M05-ST01..M05-ST08`).
+  1. 3/3 consecutive clean GitHub Actions CI passes on `windows-latest` (including `$cleanParityApp` inside `scripts/Build_Verify_Release_CI.ps1`, Upgrade Harness `9/9`, Module 04, and Module 05 `Test 1..12` + `M05-ST01..M05-ST08`).
   2. `.NET 10 win-x86` `ScannerTimeCli.exe` compilation, `build-provenance.json`, and signed release ZIP `SHA-256`.
 - **NOT_VERIFIED (Requires Physical Server `10.2.0.23` & Scanners `10.2.0.51`–`10.2.0.53`):**
   1. Live MySQL database `samchuk_attendance_v2` + read-only `hosoffice` at `10.1.0.201`.
-  2. Real WinSW service `SamAttV2Standalone` lifecycle (`NT AUTHORITY\NetworkService` `S-1-5-20` lock/ACL probes under live service token).
-  3. Physical ZKTeco biometric scanner communication, `w32time` clock sync verification, and end-to-end UAT acceptance on `10.2.0.51`–`10.2.0.53`.
+  2. Real WinSW service `SamAttV2Standalone` lifecycle (`NT AUTHORITY\NetworkService` `S-1-5-20` lock/ACL probes under live service token) and re-staged CI release ZIP verification.
+  3. Physical ZKTeco/FK623 biometric scanner communication, `w32time` clock sync verification, and end-to-end UAT acceptance on `10.2.0.51`–`10.2.0.53`.

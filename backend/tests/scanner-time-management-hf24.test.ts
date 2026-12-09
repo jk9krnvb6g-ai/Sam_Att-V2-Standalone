@@ -19,6 +19,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -123,6 +124,7 @@ import {
   classifyLegacyRollbackVerificationEvidence,
   stageAndVerifyRelease,
 } from '../src/modules/deployment/isolatedStaging.ts';
+import { getInstalledReleaseMetadata, readReleaseManifest } from '../src/config/release.ts';
 
 function buildTrustedServerTimeReport(overrides?: Partial<ServerTimeTrustReport>): ServerTimeTrustReport {
   const now = new Date();
@@ -2380,13 +2382,66 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
     assert.equal(legacyRollbackVerified.verified, true, 'HF2431-40: Rollback to authentic HF20 snapshot must verify cleanly');
     assert.equal(legacyRollbackVerified.capabilityMode, 'LEGACY_PRE_SCANNER_TIME', 'HF2431-40: Capability must be LEGACY_PRE_SCANNER_TIME');
 
-    const reUpgradeVerified = verifyScannerTimeCliArtifactsForRelease({
-      snapshotPath: repoRoot,
+    const reUpgradeHf24Dir = path.join(TMP_ROOT, 'hf2431_reupgrade_hf24');
+    copyAllScannerReaderFiles(scannerReaderDir, path.join(reUpgradeHf24Dir, 'ScannerReader'));
+    fs.writeFileSync(
+      path.join(reUpgradeHf24Dir, 'package.json'),
+      JSON.stringify({ name: 'sam-att-v2', version: '2.1.19' }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(reUpgradeHf24Dir, 'release-manifest.json'),
+      JSON.stringify({
+        commitSha: '41d339787d45329d0a8c9b0e1f8a7fa0f3960a49',
+        releaseId: 'sam-att-2.1.19-hf24.3.1',
+        version: '2.1.19',
+      }),
+      'utf8'
+    );
+    const reUpgradeFixtureVerified = verifyScannerTimeCliArtifactsForRelease({
+      snapshotPath: reUpgradeHf24Dir,
       sourceCommitSha: '41d339787d45329d0a8c9b0e1f8a7fa0f3960a49',
       releaseId: 'sam-att-2.1.19-hf24.3.1',
     });
-    assert.equal(reUpgradeVerified.verified, true, 'HF2431-40: Re-upgrade to HF24.3.1 must verify all ScannerTimeCli.* and ScannerSyncCli.exe');
-    assert.equal(reUpgradeVerified.capabilityMode, 'SCANNER_TIME_CAPABLE', 'HF2431-40: Re-upgraded capability must be SCANNER_TIME_CAPABLE');
+    assert.equal(reUpgradeFixtureVerified.verified, true, 'HF2431-40: Re-upgrade fixture to HF24.3.1 must verify all ScannerTimeCli.* and ScannerSyncCli.exe');
+    assert.equal(reUpgradeFixtureVerified.capabilityMode, 'SCANNER_TIME_CAPABLE', 'HF2431-40: Re-upgraded capability must be SCANNER_TIME_CAPABLE');
+
+    // Mismatched sourceCommitSha vs embedded release-manifest.json must stay fail-closed (SNAPSHOT_IDENTITY_MISMATCH)
+    const mismatchClass = classifyReleaseScannerTimeCapability({
+      snapshotPath: reUpgradeHf24Dir,
+      sourceCommitSha: 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef',
+      releaseId: 'sam-att-2.1.19-hf24.3.1',
+    });
+    assert.equal(mismatchClass.classification, 'UNKNOWN_OR_UNTRUSTED', 'HF2431-40: Mismatched manifest vs sourceCommitSha must classify as UNKNOWN_OR_UNTRUSTED');
+    assert.equal(mismatchClass.reasonCode, 'SNAPSHOT_IDENTITY_MISMATCH', 'HF2431-40: Mismatched manifest vs sourceCommitSha must return SNAPSHOT_IDENTITY_MISMATCH');
+    assert.throws(
+      () =>
+        verifyScannerTimeCliArtifactsForRelease({
+          snapshotPath: reUpgradeHf24Dir,
+          sourceCommitSha: 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef',
+          releaseId: 'sam-att-2.1.19-hf24.3.1',
+        }),
+      (err: any) => /ROLLBACK_SCANNER_ARTIFACT_TAMPERED/.test(String(err.message)),
+      'HF2431-40: Mismatched manifest identity must fail closed'
+    );
+
+    // Runtime root parity: when running inside an extracted release artifact containing release-manifest.json, verify using embedded identity; in source checkout without manifest, use HF24.3.1 identity
+    const runtimeRootManifest = readReleaseManifest(path.join(repoRoot, 'release-manifest.json'));
+    const runtimeCommitSha =
+      runtimeRootManifest && /^[0-9a-f]{40}$/i.test(runtimeRootManifest.commitSha || '')
+        ? runtimeRootManifest.commitSha.toLowerCase()
+        : '41d339787d45329d0a8c9b0e1f8a7fa0f3960a49';
+    const runtimeReleaseId =
+      runtimeRootManifest && runtimeRootManifest.releaseId
+        ? runtimeRootManifest.releaseId
+        : 'sam-att-2.1.19-hf24.3.1';
+    const reUpgradeVerified = verifyScannerTimeCliArtifactsForRelease({
+      snapshotPath: repoRoot,
+      sourceCommitSha: runtimeCommitSha,
+      releaseId: runtimeReleaseId,
+    });
+    assert.equal(reUpgradeVerified.verified, true, 'HF2431-40: Runtime root ScannerTimeCli.* and ScannerSyncCli.exe verification must succeed in both repo checkout and extracted release bundle');
+    assert.equal(reUpgradeVerified.capabilityMode, 'SCANNER_TIME_CAPABLE', 'HF2431-40: Runtime root capability must be SCANNER_TIME_CAPABLE');
   });
 
   // ==========================================================================
@@ -3877,5 +3932,274 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
       true,
       'HF24MOD05-06: Rollback_Sam_Att.ps1 must explicitly reset $global:LASTEXITCODE = 0 after robocopy mirror'
     );
+  });
+
+  await t.test('Group V — HOTFIX #24 FINAL CONSOLIDATION: Staging Parity, Deterministic Clock, Pool Shutdown & PS 5.1 Isolation (HF24P0-01 .. HF24P0-14)', () => {
+    const repoRoot = path.resolve(process.cwd());
+
+    // HF24P0-01 (P0-01): UNSAFE_TEST_ENV_PATH tests must never resolve relative to cwd or hardcoded Windows backslash paths under os.tmpdir()
+    const upgradeRemSrc = fs.readFileSync(
+      path.join(repoRoot, 'backend', 'tests', 'p0-windows-upgrade-remediation.test.ts'),
+      'utf8'
+    );
+    const v12CompSrc = fs.readFileSync(
+      path.join(repoRoot, 'backend', 'tests', 'sam-dev-v12-compliance.test.ts'),
+      'utf8'
+    );
+    assert.equal(
+      upgradeRemSrc.includes("path.resolve('D:\\\\WebApps\\\\Sam_Att\\\\Config\\\\.env')"),
+      false,
+      'HF24P0-01: p0-windows-upgrade-remediation.test.ts must not use relative-on-POSIX path.resolve(D:\\...) for UNSAFE_TEST_ENV_PATH'
+    );
+    assert.equal(
+      v12CompSrc.includes("path.resolve(process.cwd(), 'unsafe_non_tmpdir.env')"),
+      false,
+      'HF24P0-01: sam-dev-v12-compliance.test.ts must not use cwd-dependent path for UNSAFE_TEST_ENV_PATH'
+    );
+    assert.ok(
+      upgradeRemSrc.includes('sam_att_unsafe_non_tmpdir_probe') &&
+        v12CompSrc.includes('sam_att_unsafe_non_tmpdir_probe'),
+      'HF24P0-01: Both test suites must use root-anchored non-tmpdir probe paths'
+    );
+
+    // HF24P0-02 (P0-01): Extracted bundle layout without .git and WITH synthetic release-manifest.json resolves manifest identity cleanly
+    const extractedBundleDir = path.join(TMP_ROOT, 'extracted_release_parity_probe');
+    fs.rmSync(extractedBundleDir, { recursive: true, force: true });
+    fs.mkdirSync(extractedBundleDir, { recursive: true });
+    const manifestProbeSha = 'abcdef0123456789abcdef0123456789abcdef01';
+    try {
+      fs.writeFileSync(
+        path.join(extractedBundleDir, 'package.json'),
+        JSON.stringify({ name: 'sam-att-v2-standalone', version: '2.0.0' }, null, 2),
+        'utf8'
+      );
+      fs.writeFileSync(
+        path.join(extractedBundleDir, 'release-manifest.json'),
+        JSON.stringify({ schemaVersion: '1.0', commitSha: manifestProbeSha }, null, 2),
+        'utf8'
+      );
+      const invalidMeta = getInstalledReleaseMetadata(extractedBundleDir);
+      assert.equal(invalidMeta.source, 'invalid-manifest');
+
+      fs.writeFileSync(
+        path.join(extractedBundleDir, 'release-manifest.json'),
+        JSON.stringify(
+          {
+            serviceName: 'SamAttV2Standalone',
+            version: '2.0.0',
+            releaseId: 'rel-v2.1.36-parity',
+            commitSha: manifestProbeSha,
+            buildTimestamp: '2026-12-09T03:00:00.000Z',
+            provenance: 'ci-extracted-bundle-parity',
+          },
+          null,
+          2
+        ),
+        'utf8'
+      );
+      const resolvedMeta = getInstalledReleaseMetadata(extractedBundleDir);
+      assert.equal(resolvedMeta.source, 'release-manifest');
+      assert.equal(resolvedMeta.commitSha, manifestProbeSha);
+      assert.equal(fs.existsSync(path.join(extractedBundleDir, '.git')), false);
+    } finally {
+      fs.rmSync(extractedBundleDir, { recursive: true, force: true });
+    }
+
+    // HF24P0-03 (P0-02): Update Center suites use startIsolatedTestServer & zero raw app.listen / raw fetch
+    const loopTestSrc = fs.readFileSync(
+      path.join(repoRoot, 'backend', 'tests', 'update-center-loop-protection.test.ts'),
+      'utf8'
+    );
+    const ghTestSrc = fs.readFileSync(
+      path.join(repoRoot, 'backend', 'tests', 'github-update-center.test.ts'),
+      'utf8'
+    );
+    const httpSrvSrc = fs.readFileSync(
+      path.join(repoRoot, 'backend', 'tests', 'helpers', 'httpTestServer.ts'),
+      'utf8'
+    );
+    assert.ok(loopTestSrc.includes('startIsolatedTestServer'));
+    assert.ok(ghTestSrc.includes('startIsolatedTestServer'));
+    assert.equal(/\bapp\.listen\s*\(/.test(loopTestSrc), false, 'HF24P0-03: loop-protection must not use raw app.listen');
+    assert.equal(/\bapp\.listen\s*\(/.test(ghTestSrc), false, 'HF24P0-03: github-update-center must not use raw app.listen');
+    assert.ok(
+      httpSrvSrc.includes('configureHttpServerTimeouts') &&
+        httpSrvSrc.includes("Connection: 'close'") &&
+        httpSrvSrc.includes('closeAllConnections')
+    );
+
+    // HF24P0-04 (P0-03): Deterministic clock in githubUpdateCenter.ts & production guard
+    const ghCenterSrc = fs.readFileSync(
+      path.join(repoRoot, 'backend', 'src', 'modules', 'deployment', 'githubUpdateCenter.ts'),
+      'utf8'
+    );
+    assert.ok(ghCenterSrc.includes('export function getGitHubUpdateNowMs()'));
+    assert.ok(ghCenterSrc.includes('export function setGitHubUpdateClockForTests('));
+    assert.ok(ghCenterSrc.includes('GITHUB_UPDATE_TEST_HOOK_FORBIDDEN_IN_PRODUCTION'));
+    assert.equal(loopTestSrc.includes('setGitHubUpdateClockForTests'), true);
+
+    // HF24P0-05..HF24P0-08 (P0-04): Bounded child-process verification of cli-migrate.ts closing pools cleanly & exiting without hang
+    const cliMigratePath = path.join(repoRoot, 'backend', 'src', 'database', 'cli-migrate.ts');
+    const cliPreflightPath = path.join(repoRoot, 'backend', 'src', 'database', 'cli-preflight.ts');
+    const cliMigrateSrc = fs.readFileSync(cliMigratePath, 'utf8');
+    const cliPreflightSrc = fs.readFileSync(cliPreflightPath, 'utf8');
+    for (const cliSrc of [cliMigrateSrc, cliPreflightSrc]) {
+      assert.ok(
+        cliSrc.includes('finally') && cliSrc.includes('await closeDatabaseConnections()'),
+        'HF24P0-08: CLI scripts must close database connections inside finally block'
+      );
+      assert.ok(
+        cliSrc.includes('process.exitCode = exitCode'),
+        'HF24P0-08: CLI scripts must assign process.exitCode after finally cleanup rather than calling process.exit abruptly'
+      );
+    }
+
+    const cliSandboxDb = path.join(TMP_ROOT, `cli_migrate_bounded_${TEST_ID}.sqlite`);
+    fs.rmSync(cliSandboxDb, { force: true });
+    const sharedCliEnv = {
+      ...process.env,
+      NODE_ENV: 'test',
+      DB_ENGINE: 'sqlite',
+      SAM_ATT_TEST_ISOLATION: 'true',
+      SAM_ATT_DB_ENGINE: 'sqlite_sandbox',
+      SAM_ATT_SQLITE_PATH: cliSandboxDb,
+      SAM_ATT_DATA_MODE: 'REAL',
+      DEMO_MODE_ENABLED: 'false',
+      JWT_SECRET: 'hf24_cli_migrate_child_jwt_secret_key_min_32_chars_2026',
+      SCANNER_INGEST_SHARED_TOKEN: 'hf24_cli_migrate_child_scanner_token_min_24_chars',
+    };
+
+    try {
+      // HF24P0-05: --verify-schema before any migrations -> exitCode 1 promptly without hanging
+      const preVerify = spawnSync(
+        process.execPath,
+        ['--import', 'tsx', cliMigratePath, '--verify-schema'],
+        { cwd: repoRoot, env: sharedCliEnv, encoding: 'utf8', timeout: 10000 }
+      );
+      assert.equal(preVerify.error, undefined, `HF24P0-05: pre-verify should not timeout: ${preVerify.error?.message}`);
+      assert.equal(preVerify.signal, null);
+      assert.equal(preVerify.status, 1, 'HF24P0-05: --verify-schema on fresh unmigrated DB must exit 1 cleanly');
+
+      // HF24P0-06: Normal REAL-mode migration apply -> exitCode 0 cleanly without synthetic seeding or hang
+      const applyRes = spawnSync(
+        process.execPath,
+        ['--import', 'tsx', cliMigratePath],
+        { cwd: repoRoot, env: sharedCliEnv, encoding: 'utf8', timeout: 10000 }
+      );
+      assert.equal(applyRes.error, undefined, `HF24P0-06: migrate apply should not timeout: ${applyRes.error?.message}`);
+      assert.equal(applyRes.signal, null);
+      assert.equal(applyRes.status, 0, `HF24P0-06 failed: ${applyRes.stderr || applyRes.stdout}`);
+      assert.ok(String(applyRes.stdout || '').includes('REAL mode active'), 'HF24P0-06: Must run REAL mode without demo data');
+
+      // HF24P0-07: --verify-schema & --check-only after REAL migrations -> exitCode 0 promptly
+      const postVerify = spawnSync(
+        process.execPath,
+        ['--import', 'tsx', cliMigratePath, '--verify-schema'],
+        { cwd: repoRoot, env: sharedCliEnv, encoding: 'utf8', timeout: 10000 }
+      );
+      assert.equal(postVerify.error, undefined);
+      assert.equal(postVerify.signal, null);
+      assert.equal(postVerify.status, 0);
+
+      const checkOnlyRes = spawnSync(
+        process.execPath,
+        ['--import', 'tsx', cliMigratePath, '--check-only'],
+        { cwd: repoRoot, env: sharedCliEnv, encoding: 'utf8', timeout: 10000 }
+      );
+      assert.equal(checkOnlyRes.error, undefined);
+      assert.equal(checkOnlyRes.signal, null);
+      assert.equal(checkOnlyRes.status, 0);
+
+      // HF24P0-08: Unconfirmed reconcile with missing state / bad sqlite path still shuts down cleanly in catch/finally without hanging
+      const unsafePathRoot = path.join(
+        path.parse(path.resolve(os.tmpdir())).root,
+        'sam_att_forbidden_cli_sqlite_probe',
+        'bad.sqlite'
+      );
+      const failRes = spawnSync(
+        process.execPath,
+        ['--import', 'tsx', cliMigratePath, '--verify-schema'],
+        {
+          cwd: repoRoot,
+          env: { ...sharedCliEnv, SAM_ATT_SQLITE_PATH: unsafePathRoot },
+          encoding: 'utf8',
+          timeout: 10000,
+        }
+      );
+      assert.equal(failRes.error, undefined, 'HF24P0-08: Failure path must exit promptly without hanging');
+      assert.equal(failRes.signal, null);
+      assert.equal(failRes.status, 1);
+    } finally {
+      fs.rmSync(cliSandboxDb, { force: true });
+    }
+
+    // HF24P0-09 (P0-04): Core imported backend modules contain zero top-level background timers
+    for (const coreRel of [
+      'backend/src/modules/attendance/processor.ts',
+      'backend/src/config/env.ts',
+      'backend/src/database/adapter.ts',
+    ]) {
+      const coreSrc = fs.readFileSync(path.join(repoRoot, coreRel), 'utf8');
+      assert.equal(/\bsetInterval\s*\(/.test(coreSrc), false, `HF24P0-09: ${coreRel} must not schedule setInterval`);
+    }
+
+    // HF24P0-10 & HF24P0-11 (P0-05): Stage_Build_Sam_Att.ps1 and Deploy_Sam_Att.ps1 emit explicit pre-activation abort summaries while preserving exceptions
+    const stageBuildSrc = fs.readFileSync(path.join(repoRoot, 'scripts', 'Stage_Build_Sam_Att.ps1'), 'utf8');
+    const deployPsSrc = fs.readFileSync(path.join(repoRoot, 'Deploy_Sam_Att.ps1'), 'utf8');
+    assert.ok(
+      stageBuildSrc.includes('[SUMMARY] Outcome=STAGING_ABORTED | ActiveApp=UNTOUCHED | Database=UNTOUCHED | Service=UNTOUCHED'),
+      'HF24P0-10: Stage_Build_Sam_Att.ps1 must emit STAGING_ABORTED pre-activation summary on failure'
+    );
+    assert.ok(
+      deployPsSrc.includes('[SUMMARY] Outcome=ACTIVATION_FAILED_ROLLED_BACK') &&
+        deployPsSrc.includes('[SUMMARY] Outcome=PRE_ACTIVATION_ABORTED | ActiveApp=UNTOUCHED | Service=UNTOUCHED | Database=UNTOUCHED | LifecycleLock=NOT_ACQUIRED'),
+      'HF24P0-11: Deploy_Sam_Att.ps1 must emit PRE_ACTIVATION_ABORTED and ACTIVATION_FAILED_ROLLED_BACK summaries'
+    );
+
+    // HF24P0-12 & HF24P0-13 (P0-06): StrictMode LASTEXITCODE checks on wrappers & optional probe isolation in finally blocks
+    for (const rel of ['Update.ps1', 'Update_Sam_Att.ps1', 'PowerShell/Update_Sam_Att.ps1']) {
+      const psSrc = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
+      assert.ok(
+        psSrc.includes('Test-Path -LiteralPath variable:\\LASTEXITCODE'),
+        `HF24P0-12: ${rel} must guard variable:\\LASTEXITCODE under Set-StrictMode`
+      );
+    }
+    assert.ok(
+      fs.readFileSync(path.join(repoRoot, 'PowerShell', 'Update_Sam_Att.ps1'), 'utf8').includes('exit $LASTEXITCODE'),
+      'HF24P0-12: PowerShell/Update_Sam_Att.ps1 must propagate exit $LASTEXITCODE'
+    );
+    for (const rel of [
+      'scripts/ReleaseIdentity.ps1',
+      'HealthCheck_Sam_Att.ps1',
+      'Install_Sam_Att.ps1',
+    ]) {
+      const psSrc = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
+      assert.ok(
+        psSrc.includes('$global:LASTEXITCODE = 0'),
+        `HF24P0-13: ${rel} must reset $global:LASTEXITCODE = 0 after optional fallback probe`
+      );
+    }
+
+    // HF24P0-14 (P0-01..P0-06): Global PS1 encoding/BOM/param/exit-0 compliance across modified PowerShell scripts
+    const auditedPs1Files = [
+      'Deploy_Sam_Att.ps1',
+      'Update.ps1',
+      'Update_Sam_Att.ps1',
+      'PowerShell/Update_Sam_Att.ps1',
+      'HealthCheck_Sam_Att.ps1',
+      'Install_Sam_Att.ps1',
+      'scripts/Stage_Build_Sam_Att.ps1',
+      'scripts/ReleaseIdentity.ps1',
+      'scripts/Build_Verify_Release_CI.ps1',
+    ];
+    for (const rel of auditedPs1Files) {
+      const fullPath = path.join(repoRoot, rel);
+      const rawBuf = fs.readFileSync(fullPath);
+      const hasBom = rawBuf.length >= 3 && rawBuf[0] === 0xef && rawBuf[1] === 0xbb && rawBuf[2] === 0xbf;
+      assert.equal(hasBom, false, `HF24P0-14: ${rel} must not contain UTF-8 BOM`);
+      const text = rawBuf.toString('utf8');
+      assert.equal(/[^\x00-\x7F]/.test(text), false, `HF24P0-14: ${rel} must remain 100% 7-bit ASCII`);
+      assert.equal(/\$\w+\s*=\s*if\s*\([^\r\n]+\)\s*\{\s*(?:\r?\n\s*)?@\(/.test(text), false, `HF24P0-14: ${rel} must not contain PS 5.1 inline array unrolling`);
+    }
   });
 });

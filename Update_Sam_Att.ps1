@@ -234,4 +234,5 @@ if ($SkipGitPull)     { $forwardArgs["SkipGitPull"]     = $true }
 if ($isDryRunMode)    { $forwardArgs["DryRun"]          = $true }
 
 & $updateEngineScript @forwardArgs
-exit $LASTEXITCODE
+$updateExitCode = if (Test-Path -LiteralPath variable:\LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
+exit $updateExitCode

@@ -116,6 +116,7 @@ function Invoke-SamAttGitQuerySafe {
         }
     } finally {
         $ErrorActionPreference = $prevPref
+        $global:LASTEXITCODE = 0
     }
 }
 
@@ -1490,6 +1491,7 @@ function Get-SamAttAppliedDatabaseMigrations {
                 $liveErrorDetail = $_.Exception.Message
             } finally {
                 $env:DOTENV_CONFIG_PATH = $prevDotenv
+                $global:LASTEXITCODE = 0
             }
         } else {
             $liveErrorDetail = "node executable not found in PATH"

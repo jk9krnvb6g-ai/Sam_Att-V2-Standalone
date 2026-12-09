@@ -305,6 +305,7 @@ if ($isDryRunMode) {
     exit 0
 }
 
+try {
 $nodeRuntime = Resolve-SamAttNodeRuntime -ExplicitPath $NodeExecutablePath
 $env:NODE_EXECUTABLE_PATH = $nodeRuntime.NodeExe
 if (-not [string]::IsNullOrWhiteSpace($nodeRuntime.NodeDir) -and (Test-Path -LiteralPath $nodeRuntime.NodeDir)) {
@@ -590,5 +591,11 @@ if ($Json -and [string]::IsNullOrWhiteSpace($ResultJsonPath)) {
     Write-Output $outJsonText
 } else {
     Write-SamAttDeployLog -Message "[PASS] Staged build & verification ready at: $canonicalStagedDir (Commit=$TargetCommit, Log=$LogFilePath)" -LogFilePath $LogFilePath -Level "SUCCESS"
+}
+} catch {
+    $stageErrMsg = $_.Exception.Message
+    Write-SamAttDeployLog -Message "[ERROR] Isolated staging aborted before touching Active App or Service: $stageErrMsg" -LogFilePath $LogFilePath -Level "ERROR"
+    Write-SamAttDeployLog -Message "[SUMMARY] Outcome=STAGING_ABORTED | ActiveApp=UNTOUCHED | Database=UNTOUCHED | Service=UNTOUCHED | Log=$LogFilePath" -LogFilePath $LogFilePath -Level "ERROR"
+    throw
 }
 exit 0

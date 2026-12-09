@@ -20,7 +20,7 @@ function parseCsvArg(argv: string[], prefix: string): string[] | undefined {
     .filter(Boolean);
 }
 
-async function main() {
+async function runCli(): Promise<number> {
   const isCheckOnly = process.argv.includes('--check-only');
   const isVerifySchemaOnly = process.argv.includes('--verify-schema');
   const isReconcile = process.argv.includes('--reconcile');
@@ -31,11 +31,10 @@ async function main() {
   if (isCheckOnly) {
     const detailed = await inspectMigrationsDetailedReadOnly();
     console.log(JSON.stringify(detailed));
-    await closeDatabaseConnections();
     if (detailed.checksumMismatches.length > 0) {
-      process.exit(2);
+      return 2;
     }
-    process.exit(0);
+    return 0;
   }
 
   if (isVerifySchemaOnly) {
@@ -53,15 +52,14 @@ async function main() {
         schemaDrift: detailed.schemaDrift,
       })
     );
-    await closeDatabaseConnections();
     if (
       !detailed.schemaVerification.ok ||
       detailed.checksumMismatches.length > 0 ||
       detailed.pendingFiles.length > 0
     ) {
-      process.exit(1);
+      return 1;
     }
-    process.exit(0);
+    return 0;
   }
 
   if (isReconcile) {
@@ -76,16 +74,14 @@ async function main() {
           schemaDrift: preview.schemaDrift,
         }, null, 2)
       );
-      await closeDatabaseConnections();
-      process.exit(preview.pendingFiles.length > 0 ? 1 : 0);
+      return preview.pendingFiles.length > 0 ? 1 : 0;
     }
     const reconciled = await reconcileAppliedMigrationsReadOnlyAndRecord({
       confirm: true,
       targetFiles: reconcileFiles,
     });
     console.log('[db:reconcile] Completed:', JSON.stringify(reconciled));
-    await closeDatabaseConnections();
-    process.exit(0);
+    return 0;
   }
 
   const cfg = loadConfig();
@@ -110,11 +106,21 @@ async function main() {
   } else {
     console.log('[db:migrate] REAL mode active — baseline system catalog ready without synthetic data.');
   }
+  return 0;
 }
 
-main().catch((err) => {
-  const msg = err instanceof Error ? err.message : String(err);
-  console.error('[db:migrate] Fatal error:', msg);
-  process.exit(1);
-});
+async function main(): Promise<void> {
+  let exitCode = 1;
+  try {
+    exitCode = await runCli();
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error('[db:migrate] Fatal error:', msg);
+    exitCode = 1;
+  } finally {
+    await closeDatabaseConnections();
+  }
+  process.exitCode = exitCode;
+}
 
+void main();

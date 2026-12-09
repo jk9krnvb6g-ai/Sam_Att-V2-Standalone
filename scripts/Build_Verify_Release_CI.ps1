@@ -123,6 +123,63 @@ if ($extractedSmokeObj.ok -ne $true -or $extractedSmokeObj.processArchitecture -
 }
 Write-Host "[PASS] Authoritative CI Release Package ($zipName, sha256=$zipSha256) extracted and verified in clean directory." -ForegroundColor Green
 
+# Extracted Release Artifact Parity Gate (CI <-> Production Staging Parity):
+# Execute dependency install, typecheck, lint, full backend test suite (including release-manifest.json parity), and production build directly inside the extracted release ZIP without .git/.github/Tools/tests.
+$cleanParityApp = Join-Path $env:TEMP "sam_att_ci_clean_parity_$shortSha"
+if (Test-Path -LiteralPath $cleanParityApp) {
+    Remove-Item -LiteralPath $cleanParityApp -Recurse -Force -ErrorAction SilentlyContinue
+}
+Invoke-SamAttRobocopyMirror -SourceDir $cleanExtractDir -DestDir $cleanParityApp -Mirror -ExcludeNodeModules
+Assert-SamAttNoForbiddenRepoArtifacts -RootDir $cleanParityApp -FailureCode "FORBIDDEN_CI_ARTIFACT_IN_EXTRACTED_PARITY"
+$parityNodeRuntime = Resolve-SamAttNodeRuntime
+$parityPmExe = if (-not [string]::IsNullOrWhiteSpace($parityNodeRuntime.PmCliJs)) { $parityNodeRuntime.NodeExe } else { $parityNodeRuntime.PmCmd }
+[object[]]$parityPmPrefixArgs = @()
+if (-not [string]::IsNullOrWhiteSpace($parityNodeRuntime.PmCliJs)) {
+    [object[]]$parityPmPrefixArgs = @($parityNodeRuntime.PmCliJs)
+}
+Push-Location $cleanParityApp
+try {
+    $parityInstallEnv = Save-SamAttProcessEnvSnapshot -Names @("NODE_ENV", "npm_config_omit", "NPM_CONFIG_OMIT", "npm_config_include")
+    try {
+        $env:NODE_ENV = "development"
+        Remove-Item Env:npm_config_omit -ErrorAction SilentlyContinue
+        Remove-Item Env:NPM_CONFIG_OMIT -ErrorAction SilentlyContinue
+        $env:npm_config_include = "dev"
+        [void](Invoke-SamAttNativeCommand -Executable $parityPmExe -Arguments ($parityPmPrefixArgs + @("ci", "--include=dev", "--no-audit", "--no-fund")) -WorkingDirectory $cleanParityApp -StreamToConsole -FailureCode "EXTRACTED_PARITY_NPM_CI_FAILED")
+    } finally {
+        Restore-SamAttProcessEnvSnapshot -Snapshot $parityInstallEnv
+    }
+
+    [void](Invoke-SamAttNativeCommand -Executable $parityPmExe -Arguments ($parityPmPrefixArgs + @("run", "typecheck")) -WorkingDirectory $cleanParityApp -StreamToConsole -FailureCode "EXTRACTED_PARITY_TYPECHECK_FAILED")
+    [void](Invoke-SamAttNativeCommand -Executable $parityPmExe -Arguments ($parityPmPrefixArgs + @("run", "lint")) -WorkingDirectory $cleanParityApp -StreamToConsole -FailureCode "EXTRACTED_PARITY_LINT_FAILED")
+
+    $parityTestSandbox = New-SamAttIsolatedTestSandbox -NodeExe $parityNodeRuntime.NodeExe -Prefix "sam_att_ci_extracted_parity_test"
+    try {
+        [void](Invoke-SamAttNativeCommand -Executable $parityPmExe -Arguments ($parityPmPrefixArgs + @("test")) -WorkingDirectory $cleanParityApp -StreamToConsole -FailureCode "EXTRACTED_PARITY_TEST_FAILED")
+    } finally {
+        Close-SamAttIsolatedTestSandbox -Sandbox $parityTestSandbox
+    }
+
+    $parityBuildEnv = Save-SamAttProcessEnvSnapshot -Names @("NODE_ENV")
+    try {
+        $env:NODE_ENV = "production"
+        [void](Invoke-SamAttNativeCommand -Executable $parityPmExe -Arguments ($parityPmPrefixArgs + @("run", "build")) -WorkingDirectory $cleanParityApp -StreamToConsole -FailureCode "EXTRACTED_PARITY_BUILD_FAILED")
+    } finally {
+        Restore-SamAttProcessEnvSnapshot -Snapshot $parityBuildEnv
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $cleanParityApp "dist\index.html") -PathType Leaf)) {
+        throw "EXTRACTED_PARITY_BUILD_INCOMPLETE: dist\index.html missing after production Vite build in extracted release ZIP."
+    }
+    Assert-SamAttNoForbiddenRepoArtifacts -RootDir $cleanParityApp -FailureCode "FORBIDDEN_CI_ARTIFACT_IN_EXTRACTED_PARITY"
+    Write-Host "[PASS] Clean Extracted Release Parity Gate: npm ci, typecheck, lint, full npm test, and production Vite build passed inside .git-free extracted release ZIP." -ForegroundColor Green
+} finally {
+    Pop-Location
+    if (Test-Path -LiteralPath $cleanParityApp) {
+        Remove-Item -LiteralPath $cleanParityApp -Recurse -Force -ErrorAction Stop
+    }
+}
+$global:LASTEXITCODE = 0
+
 # Test Module 04 (HF243-R04 & HOTFIX #24.3.7 FINAL): Existing HOTFIX #20 Installation Upgrade State\scanner_locks DryRun vs Provisioned ACL & Lock/Ticket Probe
 $repoBootstrapPath = Join-Path $PWD "scripts\BootstrapRuntime.ps1"
 $repoBootstrapHash = (Get-FileHash -LiteralPath $repoBootstrapPath -Algorithm SHA256).Hash.ToLowerInvariant()

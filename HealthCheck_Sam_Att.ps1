@@ -376,6 +376,7 @@ if ([string]::IsNullOrWhiteSpace($resolvedExpectedCommit)) {
             }
         } catch {} finally {
             $ErrorActionPreference = $prevPref
+            $global:LASTEXITCODE = 0
         }
     }
 }

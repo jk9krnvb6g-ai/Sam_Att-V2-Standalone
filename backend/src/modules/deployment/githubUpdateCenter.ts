@@ -210,11 +210,33 @@ interface RateLimitCooldownState {
 }
 
 let customGitHubFetcher: GitHubFetcher | null = null;
+let customClockForTests: (() => number) | null = null;
 const versionCheckCache = new Map<string, CachedVersionCheckEntry>();
 const lastKnownGoodCache = new Map<string, GitHubVersionCheckResult>();
 const inFlightChecks = new Map<string, Promise<GitHubVersionCheckResult>>();
 const rateLimitCooldownMap = new Map<string, RateLimitCooldownState>();
 const etagResponseCache = new Map<string, { etag: string; response: GitHubHttpResponse }>();
+
+export function getGitHubUpdateNowMs(): number {
+  return customClockForTests ? customClockForTests() : Date.now();
+}
+
+export function setGitHubUpdateClockForTests(clockFn: (() => number) | null): void {
+  if (
+    clockFn !== null &&
+    (process.env.NODE_ENV === 'production' ||
+      process.env.SAM_ATT_PRODUCTION_RUNTIME === 'true' ||
+      process.env.SAM_ATT_DISABLE_TEST_HOOKS === 'true' ||
+      (process.env.NODE_ENV !== 'test' &&
+        process.env.SAM_ATT_TEST_ISOLATION !== 'true' &&
+        process.env.SAM_ATT_DB_ENGINE !== 'sqlite_sandbox'))
+  ) {
+    throw new Error(
+      'GITHUB_UPDATE_TEST_HOOK_FORBIDDEN_IN_PRODUCTION: setGitHubUpdateClockForTests is restricted to isolated test runtimes.'
+    );
+  }
+  customClockForTests = clockFn;
+}
 
 export function clearGitHubUpdateCache(): void {
   versionCheckCache.clear();
@@ -501,12 +523,12 @@ export function extractRateLimitInfo(headers?: Record<string, string>): GitHubRa
     } else {
       const parsedDate = Date.parse(trimmedRetry);
       if (Number.isFinite(parsedDate)) {
-        retryAfterSec = Math.max(1, Math.ceil((parsedDate - Date.now()) / 1000));
+        retryAfterSec = Math.max(1, Math.ceil((parsedDate - getGitHubUpdateNowMs()) / 1000));
       }
     }
   }
   const effectiveResetSec =
-    resetEpochSec ?? (retryAfterSec !== null ? Math.ceil((Date.now() + retryAfterSec * 1000) / 1000) : null);
+    resetEpochSec ?? (retryAfterSec !== null ? Math.ceil((getGitHubUpdateNowMs() + retryAfterSec * 1000) / 1000) : null);
   const resetAt = effectiveResetSec ? new Date(effectiveResetSec * 1000).toISOString() : null;
   const resetAtThai = effectiveResetSec ? formatThaiResetTime(effectiveResetSec) : null;
 
@@ -633,7 +655,7 @@ function recordRateLimitCooldown(
   }
 ): number | null {
   if (!failure.isRateLimited) return null;
-  const now = Date.now();
+  const now = getGitHubUpdateNowMs();
   const prev = rateLimitCooldownMap.get(tokenScopeKey);
   const consecutiveCount = (prev?.consecutiveCount || 0) + 1;
   let blockedUntilMs: number;
@@ -1030,7 +1052,7 @@ export async function checkGitHubUpdates(options?: {
   const cfg = loadConfig();
   const repo = cfg.github.repo;
   const repoUrl = `https://github.com/${repo}`;
-  const checkedAt = new Date().toISOString();
+  const checkedAt = new Date(getGitHubUpdateNowMs()).toISOString();
   const cacheTtlMs = cfg.github.cacheTtlMs;
   const cacheTtlMinutes = Math.max(1, Math.round(cacheTtlMs / 60000));
 
@@ -1042,7 +1064,7 @@ export async function checkGitHubUpdates(options?: {
 
   // 1. ใช้ Shared In-memory Cache (ค่าเริ่มต้น 30 นาที) เมื่อไม่ได้สั่ง ?force=true
   const cachedEntry = versionCheckCache.get(cacheKey);
-  if (!forceRefresh && cachedEntry && cachedEntry.expiresAt > Date.now()) {
+  if (!forceRefresh && cachedEntry && cachedEntry.expiresAt > getGitHubUpdateNowMs()) {
     return {
       ...cachedEntry.payload,
       fromCache: true,
@@ -1080,7 +1102,7 @@ export async function checkGitHubUpdates(options?: {
     cooldownUntilMs?: number | null;
     allowStaleFallback?: boolean;
   }): GitHubVersionCheckResult => {
-    const cooldownActive = Boolean(failure.cooldownUntilMs && failure.cooldownUntilMs > Date.now());
+    const cooldownActive = Boolean(failure.cooldownUntilMs && failure.cooldownUntilMs > getGitHubUpdateNowMs());
     const cooldownUntil = cooldownActive ? new Date(failure.cooldownUntilMs!).toISOString() : null;
     const cooldownUntilThai = cooldownActive
       ? formatThaiResetTime(Math.ceil(failure.cooldownUntilMs! / 1000))
@@ -1160,7 +1182,8 @@ export async function checkGitHubUpdates(options?: {
 
   // 2. Rate-Limit Cooldown Guard: หยุดยิง GitHub API จนกว่าจะพ้นเวลา reset (แม้กด refresh ซ้ำในช่วง cooldown)
   const activeCooldown = rateLimitCooldownMap.get(tokenScopeKey);
-  if (activeCooldown && activeCooldown.blockedUntilMs > Date.now()) {
+  const cooldownNowMs = getGitHubUpdateNowMs();
+  if (activeCooldown && activeCooldown.blockedUntilMs > cooldownNowMs) {
     const cooldownThai = formatThaiResetTime(Math.ceil(activeCooldown.blockedUntilMs / 1000));
     return buildUnreachableResult({
       errorCode: activeCooldown.errorCode,
@@ -1172,7 +1195,7 @@ export async function checkGitHubUpdates(options?: {
       cooldownUntilMs: activeCooldown.blockedUntilMs,
       allowStaleFallback: true,
     });
-  } else if (activeCooldown && activeCooldown.blockedUntilMs <= Date.now()) {
+  } else if (activeCooldown && activeCooldown.blockedUntilMs <= cooldownNowMs) {
     rateLimitCooldownMap.delete(tokenScopeKey);
   }
 
@@ -1598,7 +1621,7 @@ export async function checkGitHubUpdates(options?: {
   const latestVersionDisplay =
     latestReleaseFull?.tagName || (targetCommitShort !== 'unknown' ? `commit ${targetCommitShort}` : null);
 
-    const nowMs = Date.now();
+    const nowMs = getGitHubUpdateNowMs();
     const expiresAtMs = nowMs + cacheTtlMs;
     const result: GitHubVersionCheckResult = {
       repository: repo,
@@ -1971,7 +1994,7 @@ export function evaluateDeploymentReadiness(params: {
 
   return {
     canDeploy: blockingFailures === 0 && !isAlreadyUpToDate,
-    checkedAt: new Date().toISOString(),
+    checkedAt: new Date(getGitHubUpdateNowMs()).toISOString(),
     blockingFailures,
     warnings,
     passedCount,

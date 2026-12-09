@@ -370,14 +370,23 @@ test('SAM-DEV V1.2 Compliance Suite (A4, A5, A7, A8 & B2-B6)', async (t) => {
 
       // Verify UNSAFE_TEST_ENV_PATH security guard remains strictly enforced (zero bypass)
       const prevTmpEnv = process.env.SAM_ATT_ENV_PATH;
-      process.env.SAM_ATT_ENV_PATH = path.resolve(process.cwd(), 'unsafe_non_tmpdir.env');
+      const unsafeNonTmpEnv = path.join(
+        path.parse(path.resolve(os.tmpdir())).root,
+        'sam_att_unsafe_non_tmpdir_probe',
+        'unsafe_non_tmpdir.env'
+      );
+      process.env.SAM_ATT_ENV_PATH = unsafeNonTmpEnv;
       try {
         assert.throws(
           () => resolveDotEnvFilePath(),
           (err: any) => String(err?.message || '').includes('UNSAFE_TEST_ENV_PATH')
         );
       } finally {
-        process.env.SAM_ATT_ENV_PATH = prevTmpEnv;
+        if (prevTmpEnv === undefined) {
+          delete process.env.SAM_ATT_ENV_PATH;
+        } else {
+          process.env.SAM_ATT_ENV_PATH = prevTmpEnv;
+        }
       }
 
       const favRoot = await apiCall('/favicon.ico');

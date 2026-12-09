@@ -40,4 +40,7 @@ if (-not (Test-Path -LiteralPath $canonicalScript)) {
     throw "CANONICAL_SCRIPT_MISSING: Could not find $canonicalScript"
 }
 & $canonicalScript @PSBoundParameters
+if (-not (Test-Path -LiteralPath variable:\LASTEXITCODE)) {
+    $global:LASTEXITCODE = 0
+}
 exit $LASTEXITCODE

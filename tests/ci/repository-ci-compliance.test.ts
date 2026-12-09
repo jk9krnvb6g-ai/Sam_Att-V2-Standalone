@@ -1837,6 +1837,67 @@ jobs:
     );
     assert.ok(negExprAudit.maxExpressionScalarLength >= 21000);
   });
+
+  await t.test('21. HOTFIX #24 FINAL CONSOLIDATION (P0-01..P0-06): Extracted Release Artifact Parity Gate, PS 5.1 Array Safety, Binary/Lockfile Integrity & Docs Sync', () => {
+    const releaseCiSrc = fs.readFileSync(
+      path.resolve(repoRoot, 'scripts', 'Build_Verify_Release_CI.ps1'),
+      'utf8'
+    );
+    const ciYaml = fs.readFileSync(ciYamlPath, 'utf8');
+
+    // 1. Extracted Release Artifact Parity Gate exists in Build_Verify_Release_CI.ps1 with proper cleanup, isolated sandbox, and PS 5.1 [object[]] normalization
+    for (const marker of [
+      '$cleanParityApp = Join-Path $env:TEMP "sam_att_ci_clean_parity_$shortSha"',
+      '[object[]]$parityPmPrefixArgs = @()',
+      'FORBIDDEN_CI_ARTIFACT_IN_EXTRACTED_PARITY',
+      'EXTRACTED_PARITY_NPM_CI_FAILED',
+      'EXTRACTED_PARITY_TYPECHECK_FAILED',
+      'EXTRACTED_PARITY_LINT_FAILED',
+      'New-SamAttIsolatedTestSandbox -NodeExe $parityNodeRuntime.NodeExe -Prefix "sam_att_ci_extracted_parity_test"',
+      'EXTRACTED_PARITY_TEST_FAILED',
+      'EXTRACTED_PARITY_BUILD_FAILED',
+      'EXTRACTED_PARITY_BUILD_INCOMPLETE',
+    ]) {
+      assert.equal(
+        releaseCiSrc.includes(marker),
+        true,
+        `scripts/Build_Verify_Release_CI.ps1 missing Extracted Release Parity marker: ${marker}`
+      );
+    }
+    assert.equal(
+      /\$\w+\s*=\s*if\s*\([^\r\n]+\)\s*\{\s*(?:\r?\n\s*)?@\(/.test(releaseCiSrc),
+      false,
+      'scripts/Build_Verify_Release_CI.ps1 must not contain PS 5.1 inline conditional @() array unrolling'
+    );
+
+    // 2. Workflow still invokes Build_Verify_Release_CI.ps1 cleanly and preserves unsafe-skip-flag rejection + zero continue-on-error bypasses
+    assert.ok(ciYaml.includes('scripts\\Build_Verify_Release_CI.ps1'));
+    assert.ok(ciYaml.includes('"-SkipTests"'));
+    assert.equal(/-SkipTests\b/i.test(releaseCiSrc), false);
+    assert.equal(/continue-on-error:\s*true/i.test(ciYaml), false);
+
+    // 3. Synchronized yaml@2.9.1 lockfile entry and immutable legacy ScannerSyncCli.exe SHA-256
+    const lockJson = JSON.parse(fs.readFileSync(path.resolve(repoRoot, 'package-lock.json'), 'utf8'));
+    assert.equal(lockJson.packages?.['node_modules/yaml']?.version, '2.9.1');
+    const syncExeBuf = fs.readFileSync(path.resolve(repoRoot, 'ScannerReader', 'ScannerSyncCli.exe'));
+    const syncExeSha = crypto.createHash('sha256').update(syncExeBuf).digest('hex').toLowerCase();
+    assert.equal(
+      syncExeSha,
+      '40b7d07642d907328b3c02e054599f7a13a6b58a85df9e2b8fb3ea48a0181db2',
+      'Legacy ScannerSyncCli.exe SHA-256 must remain byte-identical'
+    );
+
+    // 4. Documentation files stay synchronized with P0-01..P0-06 & honest NOT_RUN/NOT_VERIFIED boundaries
+    const changelogSrc = fs.readFileSync(path.resolve(repoRoot, 'CHANGELOG.md'), 'utf8');
+    const reportSrc = fs.readFileSync(path.resolve(repoRoot, 'HOTFIX_24_CONSOLIDATION_REPORT.md'), 'utf8');
+    const docsCompSrc = fs.readFileSync(path.resolve(repoRoot, 'Docs', 'SAM_DEV_V1_3_COMPLIANCE.md'), 'utf8');
+    const rootCompSrc = fs.readFileSync(path.resolve(repoRoot, 'SAM_DEV_V1_3_COMPLIANCE.md'), 'utf8');
+    assert.equal(docsCompSrc, rootCompSrc, 'Docs/SAM_DEV_V1_3_COMPLIANCE.md and SAM_DEV_V1_3_COMPLIANCE.md must stay identical');
+    for (const docText of [changelogSrc, reportSrc, docsCompSrc]) {
+      assert.ok(docText.includes('P0-01') && docText.includes('P0-06'));
+      assert.ok(docText.includes('NOT_RUN') || docText.includes('NOT_VERIFIED'));
+    }
+  });
 });
 
 

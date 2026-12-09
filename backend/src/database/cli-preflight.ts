@@ -16,6 +16,7 @@ import { redactSecretsFromText } from '../utils/logger.ts';
 
 async function main(): Promise<void> {
   const jsonOnly = process.argv.includes('--json');
+  let exitCode = 1;
   try {
     const report = await runProductionDatabasePreflightReadOnly();
     const safeReportJson = redactSecretsFromText(JSON.stringify(report, null, 2));
@@ -55,14 +56,15 @@ async function main(): Promise<void> {
       console.log(`PREFLIGHT_JSON_RESULT:${ redactSecretsFromText(JSON.stringify(report)) }`);
     }
 
-    await closeDatabaseConnections();
-    process.exit(report.ok ? 0 : 1);
+    exitCode = report.ok ? 0 : 1;
   } catch (err: unknown) {
     const msg = redactSecretsFromText(err instanceof Error ? err.message : String(err));
     console.error(`[Sam_Att DB Preflight Fatal] ${msg}`);
+    exitCode = 1;
+  } finally {
     await closeDatabaseConnections();
-    process.exit(1);
   }
+  process.exitCode = exitCode;
 }
 
-main();
+void main();

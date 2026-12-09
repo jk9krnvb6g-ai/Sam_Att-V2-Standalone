@@ -378,7 +378,13 @@ test('SAM-DEV V1.2 Windows Upgrade Remediation', async (t) => {
       // UNSAFE_TEST_ENV_PATH in env.ts must reject external/non-tmpdir paths and allow os.tmpdir() paths
       const prevEnvPath = process.env.SAM_ATT_ENV_PATH;
       try {
-        process.env.SAM_ATT_ENV_PATH = path.resolve('D:\\WebApps\\Sam_Att\\Config\\.env');
+        const unsafeNonTmpEnv = path.join(
+          path.parse(path.resolve(os.tmpdir())).root,
+          'sam_att_unsafe_non_tmpdir_probe',
+          'Config',
+          '.env'
+        );
+        process.env.SAM_ATT_ENV_PATH = unsafeNonTmpEnv;
         assert.throws(
           () => resolveDotEnvFilePath(),
           (err: any) => String(err?.message || '').includes('UNSAFE_TEST_ENV_PATH')

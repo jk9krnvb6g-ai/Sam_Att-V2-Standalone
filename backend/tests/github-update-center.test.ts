@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { AddressInfo } from 'node:net';
+import { startIsolatedTestServer, type IsolatedHttpTestServer } from './helpers/httpTestServer.ts';
 
 const TEST_RUN_ID = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 const TEST_DB_PATH = path.join(os.tmpdir(), `sam_att_gh_update_${TEST_RUN_ID}.sqlite`);
@@ -45,7 +45,7 @@ import {
   type GitHubHttpResponse,
 } from '../src/modules/deployment/githubUpdateCenter.ts';
 
-let serverUrl = '';
+let isolatedSrv: IsolatedHttpTestServer | null = null;
 let closeServer: () => Promise<void> = async () => {};
 let adminToken = '';
 let staffToken = '';
@@ -55,21 +55,15 @@ async function apiCall(
   endpoint: string,
   options: { method?: string; token?: string; body?: unknown } = {}
 ): Promise<{ status: number; data: any }> {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (options.token) headers.Authorization = `Bearer ${options.token}`;
-  const res = await fetch(`${serverUrl}${endpoint}`, {
-    method: options.method || 'GET',
-    headers,
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-  });
-  const text = await res.text();
-  let data: any = null;
-  try {
-    data = JSON.parse(text);
-  } catch {
-    data = text;
+  if (!isolatedSrv) {
+    throw new Error('Isolated test server is not initialized');
   }
-  return { status: res.status, data };
+  const res = await isolatedSrv.request(endpoint, {
+    method: options.method || 'GET',
+    token: options.token,
+    body: options.body,
+  });
+  return { status: res.status, data: res.data };
 }
 
 test('GitHub Update Center, Thai Changelog, RBAC & 422 Diagnostics Suite', async (t) => {
@@ -79,18 +73,8 @@ test('GitHub Update Center, Thai Changelog, RBAC & 422 Diagnostics Suite', async
   await seedDemoSyntheticData();
 
   const app = createExpressApp();
-  const srv = await new Promise<import('http').Server>((resolve) => {
-    const s = app.listen(0, '127.0.0.1', () => resolve(s));
-  });
-  const addr = srv.address() as AddressInfo;
-  serverUrl = `http://127.0.0.1:${addr.port}`;
-  closeServer = () =>
-    new Promise<void>((resolve) => {
-      if (typeof (srv as any).closeAllConnections === 'function') {
-        (srv as any).closeAllConnections();
-      }
-      srv.close(() => resolve());
-    });
+  isolatedSrv = await startIsolatedTestServer(app);
+  closeServer = () => isolatedSrv!.close();
 
   try {
     const adminLogin = await apiCall('/api/Sam_Att/auth/login', {

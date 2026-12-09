@@ -104,7 +104,8 @@ try {
         if ($UseLastKnownGood) { $rbArgs["UseLastKnownGood"] = $true }
         if ($isDryRunMode) { $rbArgs["DryRun"] = $true }
         & $rollbackScript @rbArgs
-        exit $LASTEXITCODE
+        $rbExitCode = if (Test-Path -LiteralPath variable:\LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
+        exit $rbExitCode
     }
 
     $deployScript = Join-Path $PSScriptRoot "Deploy_Sam_Att.ps1"
@@ -137,7 +138,8 @@ try {
     if ($isDryRunMode) { $deployArgs["DryRun"] = $true }
 
     & $deployScript @deployArgs
-    exit $LASTEXITCODE
+    $deployExitCode = if (Test-Path -LiteralPath variable:\LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
+    exit $deployExitCode
 } finally {
     Pop-Location
 }
