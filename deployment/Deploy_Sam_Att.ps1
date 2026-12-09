@@ -1587,6 +1587,10 @@ try {
       if ($State.CommitBefore -ne $State.RemoteCommit) {
         $MergeBaseRes = Invoke-NativeCli -Executable "git" -Arguments @("merge-base", "--is-ancestor", $State.CommitBefore, $State.RemoteCommit)
         if ($MergeBaseRes.ExitCode -ne 0) {
+          $DowngradeRes = Invoke-NativeCli -Executable "git" -Arguments @("merge-base", "--is-ancestor", $State.RemoteCommit, $State.CommitBefore)
+          if ($DowngradeRes.ExitCode -eq 0) {
+            throw "DOWNGRADE_NOT_ALLOWED: Remote commit $($State.RemoteCommit) is older than local commit $($State.CommitBefore). Forward-only update refuses downgrade; use Rollback instead."
+          }
           throw "GIT_HISTORY_DIVERGED: Local commit $($State.CommitBefore) is not an ancestor of $Remote/$Branch ($($State.RemoteCommit)). Resolve manually before deploying."
         }
       }

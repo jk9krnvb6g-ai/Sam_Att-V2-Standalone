@@ -3,7 +3,7 @@ import { dbExecute, dbQuery } from '../../database/adapter.ts';
 import { getCurrentBangkokDateParts } from '../../utils/crypto.ts';
 import { requireAuth, requireRoles } from '../../middleware/auth.ts';
 import { writeAuditLog } from '../audit/service.ts';
-import { findClosedPeriodsInRange } from '../periods/lock.ts';
+import { enumerateMonthsInRange, findClosedPeriodsInRange } from '../periods/lock.ts';
 import {
   holidayRowToPublicHolidayAdapter,
   loadHospitalHolidaysForRange,
@@ -19,7 +19,11 @@ import {
   type PersonnelTypeRuleRow,
 } from '../shifts/routes.ts';
 import { loadActiveWorkSchedulePolicies } from '../shifts/resolver.ts';
-import { reprocessAttendanceRange, resolveRawScanPersonnelMappings } from './processor.ts';
+import {
+  reprocessAttendanceRange,
+  chunkedReprocessAttendanceRange,
+  resolveRawScanPersonnelMappings,
+} from './processor.ts';
 
 export const completenessRouter = Router();
 
@@ -32,7 +36,7 @@ function enumerateYmdDates(dateFrom: string, dateTo: string): string[] {
   const dates: string[] = [];
   const cursor = new Date(start.getTime());
   let guard = 0;
-  while (cursor <= end && guard < 100) {
+  while (cursor <= end && guard < 3660) {
     dates.push(cursor.toISOString().slice(0, 10));
     cursor.setUTCDate(cursor.getUTCDate() + 1);
     guard++;
@@ -488,12 +492,20 @@ completenessRouter.post(
         personnelType,
       });
 
+      const monthsInRange = enumerateMonthsInRange(dateFrom, dateTo);
+      const allClosed =
+        snapshot.closedPeriods.length > 0 &&
+        snapshot.closedPeriods.length >= Math.max(1, monthsInRange.length);
+
       res.json({
         ...snapshot,
-        canExecute: snapshot.closedPeriods.length === 0,
-        blockedReasonThai:
-          snapshot.closedPeriods.length > 0
-            ? `ช่วงวันที่ที่เลือกครอบคลุมเดือนที่ปิดรอบบัญชีแล้ว (${snapshot.closedPeriods.join(', ')}) จึงไม่สามารถสั่งประมวลผลอัตโนมัติในเดือนที่ปิดรอบได้`
+        canExecute: !allClosed,
+        partialClosedPeriods:
+          !allClosed && snapshot.closedPeriods.length > 0 ? snapshot.closedPeriods : [],
+        blockedReasonThai: allClosed
+          ? `ทุกเดือนในช่วงวันที่ที่เลือกปิดรอบบัญชีแล้ว (${snapshot.closedPeriods.join(', ')}) จึงไม่สามารถสั่งประมวลผลได้`
+          : snapshot.closedPeriods.length > 0
+            ? `ช่วงวันที่ที่เลือกครอบคลุมทั้งเดือนที่ปิดรอบแล้ว (${snapshot.closedPeriods.join(', ')}) และเดือนที่ยังเปิดอยู่ ระบบจะข้ามเดือนที่ปิดรอบอัตโนมัติ`
             : null,
         requestId: req.requestId,
       });
@@ -540,11 +552,15 @@ completenessRouter.post(
         return;
       }
 
+      const monthsInRange = enumerateMonthsInRange(dateFrom, dateTo);
       const closedPeriods = await findClosedPeriodsInRange(dateFrom, dateTo);
-      if (closedPeriods.length > 0) {
+      if (
+        closedPeriods.length > 0 &&
+        closedPeriods.length >= Math.max(1, monthsInRange.length)
+      ) {
         res.status(409).json({
           error: 'PERIOD_CLOSED',
-          message: `ไม่สามารถประมวลผลความครบถ้วนในช่วงที่มีเดือนปิดรอบบัญชีแล้วได้ (${closedPeriods.join(', ')})`,
+          message: `ไม่สามารถประมวลผลความครบถ้วนได้ เนื่องจากทุกเดือนในช่วงวันที่ที่เลือกปิดรอบบัญชีแล้ว (${closedPeriods.join(', ')})`,
           closedPeriods,
           requestId: req.requestId,
         });
@@ -592,26 +608,29 @@ completenessRouter.post(
           }
         }
       } else {
-        try {
-          const outcome = await reprocessAttendanceRange({
-            dateFrom,
-            dateTo,
-            actorUsername: req.user!.username,
-            actorRole: req.user!.role,
-            requestId: req.requestId,
-            ipAddress: req.ip || '127.0.0.1',
-          });
-          processedItems.push({
-            personId: null,
-            workDate: `${dateFrom}..${dateTo}`,
-            processedCount: outcome.totalProcessed,
-          });
-        } catch (err) {
-          failedItems.push({
-            personId: null,
-            workDate: `${dateFrom}..${dateTo}`,
-            reason: err instanceof Error ? err.message : 'เกิดข้อผิดพลาดระหว่างประมวลผลช่วงวันที่',
-          });
+        const outcome = await chunkedReprocessAttendanceRange({
+          dateFrom,
+          dateTo,
+          chunkDays: 14,
+          actorUsername: req.user!.username,
+          actorRole: req.user!.role,
+          requestId: req.requestId,
+          ipAddress: req.ip || '127.0.0.1',
+        });
+        for (const b of outcome.processedDateRanges) {
+          if (b.status === 'SUCCESS') {
+            processedItems.push({
+              personId: null,
+              workDate: `${b.dateFrom}..${b.dateTo}`,
+              processedCount: b.totalProcessed,
+            });
+          } else {
+            failedItems.push({
+              personId: null,
+              workDate: `${b.dateFrom}..${b.dateTo}`,
+              reason: b.errorMessage || 'เกิดข้อผิดพลาดระหว่างประมวลผลช่วงวันที่',
+            });
+          }
         }
       }
 

@@ -6,12 +6,15 @@ import {
   getHalfDayPreCheckinWindowMinutes,
   previewReprocessRange,
   reprocessAttendanceRange,
+  chunkedReprocessAttendanceRange,
+  getRawScansHistoricalDateBounds,
 } from './processor.ts';
 import { addDaysYmd } from './matchingEngine.ts';
 import { evaluateAttendanceLifecycle } from './lifecycle.ts';
 import { writeAuditLog } from '../audit/service.ts';
 import {
   assertRoleAuthorizedForDateRange,
+  validateAndNormalizeScannerSyncRange,
   ScannerSyncRangeError,
 } from '../scanners/syncRange.ts';
 import {
@@ -19,7 +22,7 @@ import {
   resolveHolidayForPersonDate,
   type HospitalHolidayRow,
 } from '../holidays/service.ts';
-import { findClosedPeriodsInRange, isPeriodClosed } from '../periods/lock.ts';
+import { enumerateMonthsInRange, findClosedPeriodsInRange, isPeriodClosed } from '../periods/lock.ts';
 
 export const attendanceRouter = Router();
 
@@ -1003,6 +1006,9 @@ attendanceRouter.post(
       const referenceNowBkk = req.body?.referenceNowBkk
         ? String(req.body.referenceNowBkk).trim()
         : undefined;
+      const retryBatches = Array.isArray(req.body?.retryBatches) ? req.body.retryBatches : undefined;
+      const chunkDays = req.body?.chunkDays ? Number(req.body.chunkDays) : undefined;
+      const strictClosedPeriodBlock = Boolean(req.body?.strictClosedPeriodBlock);
 
       try {
         assertRoleAuthorizedForDateRange({
@@ -1023,8 +1029,12 @@ attendanceRouter.post(
         throw authErr;
       }
 
+      const monthsInRange = enumerateMonthsInRange(dateFrom, dateTo);
       const closedMonths = await findClosedPeriodsInRange(dateFrom, dateTo);
-      if (closedMonths.length > 0) {
+      if (
+        closedMonths.length > 0 &&
+        (strictClosedPeriodBlock || closedMonths.length >= Math.max(1, monthsInRange.length))
+      ) {
         res.status(409).json({
           error: 'PERIOD_CLOSED',
           message: `ไม่สามารถสั่งประมวลผลเวลาซ้ำในช่วงที่มีเดือนที่ปิดรอบบัญชีแล้ว (${closedMonths.join(', ')})`,
@@ -1034,20 +1044,174 @@ attendanceRouter.post(
         return;
       }
 
-      const result = await reprocessAttendanceRange({
+      const result = await chunkedReprocessAttendanceRange({
         dateFrom,
         dateTo,
         personId,
         referenceNowBkk,
+        chunkDays,
+        retryBatches,
         actorUsername: req.user!.username,
         actorRole: req.user!.role,
         requestId: req.requestId,
         ipAddress: req.ip || '127.0.0.1',
       });
 
-      res.json({
-        status: 'REPROCESSED',
+      const httpStatus = result.status === 'FAILED' ? 500 : 200;
+      res.status(httpStatus).json({
         ...result,
+        status: result.status === 'PARTIAL_SUCCESS' ? 'PARTIAL_SUCCESS' : result.status === 'FAILED' ? 'FAILED' : 'REPROCESSED',
+        attendanceProcessingSummary: result,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// Standalone Historical Attendance Processing from existing DB raw_scans (NO hardware pull)
+attendanceRouter.post(
+  '/attendance/process-historical',
+  requireAuth,
+  requireRoles('ADMIN', 'RESPONSIBLE_STAFF'),
+  async (req, res, next) => {
+    try {
+      const bkk = getCurrentBangkokDateParts();
+      const rawDateMode = String(req.body?.dateMode || req.body?.syncMode || 'CUSTOM_RANGE')
+        .trim()
+        .toUpperCase();
+      const personId = req.body?.personId ? String(req.body.personId).trim() : undefined;
+      const referenceNowBkk = req.body?.referenceNowBkk
+        ? String(req.body.referenceNowBkk).trim()
+        : undefined;
+      const retryBatches = Array.isArray(req.body?.retryBatches) ? req.body.retryBatches : undefined;
+      const chunkDays = req.body?.chunkDays ? Number(req.body.chunkDays) : 14;
+
+      let dateFrom = String(req.body?.dateFrom || '').trim();
+      let dateTo = String(req.body?.dateTo || '').trim();
+      let yearMonth = req.body?.yearMonth ? String(req.body.yearMonth).trim() : null;
+
+      if (rawDateMode === 'FULL_HISTORICAL' || rawDateMode === 'ALL') {
+        try {
+          assertRoleAuthorizedForDateRange({
+            role: req.user!.role,
+            syncMode: 'FULL_HISTORICAL',
+          });
+        } catch (authErr: unknown) {
+          if (authErr instanceof ScannerSyncRangeError) {
+            res.status(authErr.statusCode).json({
+              error: authErr.code,
+              message: authErr.message,
+              requestId: req.requestId,
+            });
+            return;
+          }
+          throw authErr;
+        }
+
+        if (!dateFrom || !dateTo) {
+          const bounds = await getRawScansHistoricalDateBounds();
+          const assignRows = await dbQuery<{ minDate: unknown; maxDate: unknown }>(
+            `SELECT MIN(work_date) AS minDate, MAX(work_date) AS maxDate FROM shift_assignments WHERE status = 'ACTIVE'`
+          );
+          const aMin = assignRows[0]?.minDate ? String(assignRows[0].minDate).slice(0, 10) : null;
+          const aMax = assignRows[0]?.maxDate ? String(assignRows[0].maxDate).slice(0, 10) : null;
+          const minCandidates = [bounds.minDate, aMin, dateFrom].filter(
+            (v): v is string => Boolean(v && /^\d{4}-\d{2}-\d{2}$/.test(v))
+          );
+          const maxCandidates = [bounds.maxDate, aMax, dateTo].filter(
+            (v): v is string => Boolean(v && /^\d{4}-\d{2}-\d{2}$/.test(v))
+          );
+          dateFrom = minCandidates.length > 0 ? minCandidates.sort()[0] : bkk.monthStartYmd;
+          dateTo = maxCandidates.length > 0 ? maxCandidates.sort()[maxCandidates.length - 1] : bkk.todayYmd;
+        }
+      } else {
+        let resolved;
+        try {
+          resolved = validateAndNormalizeScannerSyncRange(
+            {
+              syncMode: rawDateMode,
+              yearMonth: yearMonth || undefined,
+              dateFrom: dateFrom || undefined,
+              dateTo: dateTo || undefined,
+            },
+            {
+              maxRangeDays: 3660,
+              defaultExeSyncDays: 3,
+              isScannerSyncCli: false,
+            }
+          );
+        } catch (rangeErr: unknown) {
+          if (rangeErr instanceof ScannerSyncRangeError) {
+            res.status(rangeErr.statusCode).json({
+              error: rangeErr.code,
+              message: rangeErr.message,
+              requestId: req.requestId,
+            });
+            return;
+          }
+          throw rangeErr;
+        }
+
+        try {
+          assertRoleAuthorizedForDateRange({
+            role: req.user!.role,
+            syncMode: resolved.syncMode,
+            yearMonth: resolved.yearMonth,
+            dateFrom: resolved.dateFrom,
+            dateTo: resolved.dateTo,
+          });
+        } catch (authErr: unknown) {
+          if (authErr instanceof ScannerSyncRangeError) {
+            res.status(authErr.statusCode).json({
+              error: authErr.code,
+              message: authErr.message,
+              requestId: req.requestId,
+            });
+            return;
+          }
+          throw authErr;
+        }
+
+        dateFrom = resolved.dateFrom || bkk.todayYmd;
+        dateTo = resolved.dateTo || bkk.todayYmd;
+        yearMonth = resolved.yearMonth;
+      }
+
+      const monthsInRange = enumerateMonthsInRange(dateFrom, dateTo);
+      const closedMonths = await findClosedPeriodsInRange(dateFrom, dateTo);
+      if (
+        closedMonths.length > 0 &&
+        closedMonths.length >= Math.max(1, monthsInRange.length)
+      ) {
+        res.status(409).json({
+          error: 'PERIOD_CLOSED',
+          message: `ไม่สามารถประมวลผลเวลาปฏิบัติงานได้ เนื่องจากทุกเดือนในช่วงที่เลือกปิดรอบบัญชีแล้ว (${closedMonths.join(', ')})`,
+          closedPeriods: closedMonths,
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const summary = await chunkedReprocessAttendanceRange({
+        dateFrom,
+        dateTo,
+        personId,
+        referenceNowBkk,
+        chunkDays,
+        retryBatches,
+        actorUsername: req.user!.username,
+        actorRole: req.user!.role,
+        requestId: req.requestId,
+        ipAddress: req.ip || '127.0.0.1',
+      });
+
+      res.status(summary.status === 'FAILED' ? 500 : 200).json({
+        ...summary,
+        dateMode: rawDateMode,
+        yearMonth,
+        hardwarePullExecuted: false,
+        attendanceProcessingSummary: summary,
       });
     } catch (err) {
       next(err);

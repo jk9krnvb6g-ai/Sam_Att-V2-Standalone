@@ -326,7 +326,6 @@ export function GitHubUpdateCenter({
     github?.repository?.htmlUrl || `https://github.com/${repoFullName}`;
 
   const readinessChecks: ReadinessItem[] = readiness?.checks || [];
-  const blockingReasons: string[] = readiness?.blockingReasons || [];
   const releaseSelection = updateReport?.releaseSelection || deployStatus?.releaseSelection || null;
   const approvedUpdateAvailable: boolean = Boolean(
     updateReport?.approvedUpdateAvailable ?? deployStatus?.approvedUpdateAvailable
@@ -342,12 +341,30 @@ export function GitHubUpdateCenter({
   );
   const manualUpdateCommand: string =
     updateReport?.manualUpdateCommand || deployStatus?.manualUpdateCommand || '.\\Update.ps1';
+  const modeStatus =
+    updateReport?.modeStatus ?? deployStatus?.modeStatus ?? readiness?.modeStatus ?? null;
+  const blockingReasons: string[] = Array.isArray(updateReport?.manualUpdateDisabledReasons) &&
+    updateReport.manualUpdateDisabledReasons.length > 0
+    ? updateReport.manualUpdateDisabledReasons
+    : Array.isArray(modeStatus?.modeB_ManualWebUpdate?.blockingReasons) &&
+        modeStatus.modeB_ManualWebUpdate.blockingReasons.length > 0
+      ? modeStatus.modeB_ManualWebUpdate.blockingReasons
+      : Array.isArray(readiness?.blockingReasons) && readiness.blockingReasons.length > 0
+        ? readiness.blockingReasons
+        : readinessChecks
+            .filter((c) => c.status === 'FAIL' && c.blocking)
+            .map((c) => `${c.label}: ${c.detail}`);
+  const modeBAllowed =
+    modeStatus?.modeB_ManualWebUpdate !== undefined
+      ? Boolean(modeStatus.modeB_ManualWebUpdate.enabled)
+      : Boolean(readiness?.canExecuteUpdate ?? readiness?.canDeploy);
 
   const canExecuteUpdate =
     webUpdateEnabled &&
     approvedUpdateAvailable &&
     releaseSelection?.selectionStatus !== 'ORDERING_UNPROVABLE' &&
     Boolean(readiness?.canExecuteUpdate ?? readiness?.canDeploy) &&
+    modeBAllowed &&
     !isUpToDate &&
     !deployRunning &&
     !Boolean(deployStatus?.inProgress) &&
@@ -670,13 +687,23 @@ export function GitHubUpdateCenter({
           <div className="flex items-start gap-2">
             <Lock className="w-4.5 h-4.5 shrink-0 mt-0.5 text-[#B87516]" aria-hidden="true" />
             <span>
-              ปิดการอัปเดตผ่านหน้าเว็บชั่วคราว (ค่าเริ่มต้น <span className="font-mono font-semibold">SAM_ATT_WEB_UPDATE_ENABLED=false</span>) — ใช้ Manual Update Fallback บนเซิร์ฟเวอร์:{' '}
+              ปิดการอัปเดตผ่านหน้าเว็บชั่วคราว (ค่าเริ่มต้น <span className="font-mono font-semibold">SAM_ATT_WEB_UPDATE_ENABLED=false</span> · ไม่ได้เกิดจาก <span className="font-mono">autoUpdate=false</span> ของ Mode C) — ใช้ Manual Update Fallback บนเซิร์ฟเวอร์:{' '}
               <code className="px-1.5 py-0.5 rounded bg-white/80 border border-[#F2DCBA] font-mono text-[12px]">{manualUpdateCommand}</code>
             </span>
           </div>
           <StatusBadge tone="warning">Web Update ปิดอยู่</StatusBadge>
         </div>
       )}
+      <div className="p-3.5 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] text-[12.5px] text-[#5B556B] flex flex-wrap items-center justify-between gap-2">
+        <span>
+          <strong className="text-[#292638]">นโยบาย 3 โหมด:</strong> Mode A (ตรวจเวอร์ชัน) เปิดใช้งาน · Mode B (Manual Web Update){' '}
+          {canExecuteUpdate ? 'พร้อมอัปเดต' : 'ปิดปุ่มชั่วคราว'} · Mode C (Auto-Update){' '}
+          <span className="font-mono">autoUpdate=false</span> (ไม่มีผลปิด Mode B)
+        </span>
+        <StatusBadge tone={canExecuteUpdate ? 'success' : 'neutral'}>
+          {canExecuteUpdate ? 'Mode B Ready' : 'GitHub Release SHA-256'}
+        </StatusBadge>
+      </div>
       {reconnectingRestart && (
         <div role="status" className="p-4 rounded-xl bg-[#F1ECFA] border border-[#C7B8E8] text-[#4E3978] font-medium text-[13.5px]">
           กำลังเริ่มต้นระบบเวอร์ชันใหม่ กรุณารอสักครู่

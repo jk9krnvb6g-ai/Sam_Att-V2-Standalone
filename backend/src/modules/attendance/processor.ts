@@ -397,13 +397,14 @@ async function resolveRawScanMappingsInMemory(
   return matchedMap;
 }
 
-function buildDateRangeList(dateFrom: string, dateTo: string): string[] {
+export function buildDateRangeList(dateFrom: string, dateTo: string): string[] {
   const start = normalizeWorkDateString(dateFrom);
   const end = normalizeWorkDateString(dateTo);
   const out: string[] = [];
   let cur = start;
   let guard = 0;
-  while (cur <= end && guard < 420) {
+  // Support multi-year FULL_HISTORICAL ranges without silently dropping days at 420 days
+  while (cur <= end && guard < 3660) {
     out.push(cur);
     cur = addDaysYmd(cur, 1);
     guard++;
@@ -1529,10 +1530,244 @@ async function runReprocessAttendanceRangeInternal(options: ReprocessOptions) {
     unchangedCount,
     reReviewFlaggedCount,
     closedPeriodSkippedCount,
+    closedPeriodsSkipped: closedPeriods,
     lateScanReviewFlaggedCount,
     earlyCheckoutCount,
     missingCheckinCount,
     usageRowsCount,
     mappingStats,
+  };
+}
+
+export interface ChunkedBatchRange {
+  batchIndex: number;
+  dateFrom: string;
+  dateTo: string;
+}
+
+export interface ChunkedBatchOutcome {
+  batchIndex: number;
+  dateFrom: string;
+  dateTo: string;
+  status: 'SUCCESS' | 'FAILED';
+  totalProcessed: number;
+  insertedCount: number;
+  updatedCount: number;
+  closedPeriodSkippedCount: number;
+  errorCode: string | null;
+  errorMessage: string | null;
+  retryable: boolean;
+}
+
+export interface ChunkedReprocessOptions extends ReprocessOptions {
+  chunkDays?: number;
+  retryBatches?: Array<{ dateFrom: string; dateTo: string }>;
+  onBatchProgress?: (progress: {
+    completedBatches: number;
+    totalBatches: number;
+    currentRange: string;
+  }) => void;
+  simulateBatchFailureForTests?: (batch: ChunkedBatchRange) => void;
+}
+
+export function splitDateRangeIntoChunks(
+  dateFrom: string,
+  dateTo: string,
+  chunkDays = 14
+): ChunkedBatchRange[] {
+  const start = normalizeWorkDateString(dateFrom);
+  const end = normalizeWorkDateString(dateTo);
+  if (!start || !end || start > end) return [];
+  const step = Math.max(1, Math.min(90, Math.floor(chunkDays || 14)));
+  const chunks: ChunkedBatchRange[] = [];
+  let cur = start;
+  let idx = 0;
+  while (cur <= end && idx < 500) {
+    const tentativeEnd = addDaysYmd(cur, step - 1);
+    const chunkEnd = tentativeEnd < end ? tentativeEnd : end;
+    chunks.push({
+      batchIndex: idx + 1,
+      dateFrom: cur,
+      dateTo: chunkEnd,
+    });
+    if (chunkEnd >= end) break;
+    cur = addDaysYmd(chunkEnd, 1);
+    idx++;
+  }
+  return chunks;
+}
+
+export async function getRawScansHistoricalDateBounds(): Promise<{
+  minDate: string | null;
+  maxDate: string | null;
+  totalScans: number;
+}> {
+  const rows = await dbQuery<{
+    minDate: unknown;
+    maxDate: unknown;
+    totalScans: number | string;
+  }>(
+    `SELECT MIN(SUBSTR(canonical_bkk_time, 1, 10)) AS minDate,
+            MAX(SUBSTR(canonical_bkk_time, 1, 10)) AS maxDate,
+            COUNT(*) AS totalScans
+     FROM raw_scans`
+  );
+  const row = rows[0];
+  const minRaw = row?.minDate ? normalizeWorkDateString(row.minDate) : '';
+  const maxRaw = row?.maxDate ? normalizeWorkDateString(row.maxDate) : '';
+  const validYmd = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v);
+  return {
+    minDate: validYmd(minRaw) ? minRaw : null,
+    maxDate: validYmd(maxRaw) ? maxRaw : null,
+    totalScans: Number(row?.totalScans || 0),
+  };
+}
+
+export async function chunkedReprocessAttendanceRange(options: ChunkedReprocessOptions) {
+  const normalizedFrom = normalizeWorkDateString(options.dateFrom);
+  const normalizedTo = normalizeWorkDateString(options.dateTo);
+  const batches: ChunkedBatchRange[] =
+    Array.isArray(options.retryBatches) && options.retryBatches.length > 0
+      ? options.retryBatches
+          .map((b, i) => ({
+            batchIndex: i + 1,
+            dateFrom: normalizeWorkDateString(b.dateFrom),
+            dateTo: normalizeWorkDateString(b.dateTo),
+          }))
+          .filter((b) => /^\d{4}-\d{2}-\d{2}$/.test(b.dateFrom) && /^\d{4}-\d{2}-\d{2}$/.test(b.dateTo) && b.dateFrom <= b.dateTo)
+          .sort((a, b) => a.dateFrom.localeCompare(b.dateFrom))
+      : splitDateRangeIntoChunks(normalizedFrom, normalizedTo, options.chunkDays ?? 14);
+
+  const batchOutcomes: ChunkedBatchOutcome[] = [];
+  const closedPeriodsSkippedSet = new Set<string>();
+  let totalProcessed = 0;
+  let insertedCount = 0;
+  let updatedCount = 0;
+  let changedCount = 0;
+  let unchangedCount = 0;
+  let reReviewFlaggedCount = 0;
+  let closedPeriodSkippedCount = 0;
+  let lateScanReviewFlaggedCount = 0;
+  let earlyCheckoutCount = 0;
+  let missingCheckinCount = 0;
+  let usageRowsCount = 0;
+  let mapEvaluated = 0;
+  let mapNewlyMatched = 0;
+  let mapMatched = 0;
+  let mapUnmatched = 0;
+  let mapConflict = 0;
+
+  for (let i = 0; i < batches.length; i++) {
+    const batch = batches[i];
+    options.onBatchProgress?.({
+      completedBatches: i,
+      totalBatches: batches.length,
+      currentRange: `${batch.dateFrom}..${batch.dateTo}`,
+    });
+
+    try {
+      if (options.simulateBatchFailureForTests) {
+        options.simulateBatchFailureForTests(batch);
+      }
+      const res = await reprocessAttendanceRange({
+        ...options,
+        dateFrom: batch.dateFrom,
+        dateTo: batch.dateTo,
+      });
+
+      totalProcessed += res.totalProcessed;
+      insertedCount += res.insertedCount;
+      updatedCount += res.updatedCount;
+      changedCount += res.changedCount;
+      unchangedCount += res.unchangedCount;
+      reReviewFlaggedCount += res.reReviewFlaggedCount;
+      closedPeriodSkippedCount += res.closedPeriodSkippedCount;
+      lateScanReviewFlaggedCount += res.lateScanReviewFlaggedCount;
+      earlyCheckoutCount += res.earlyCheckoutCount;
+      missingCheckinCount += res.missingCheckinCount;
+      usageRowsCount += res.usageRowsCount;
+      for (const ym of res.closedPeriodsSkipped || []) {
+        closedPeriodsSkippedSet.add(ym);
+      }
+      mapEvaluated += Number(res.mappingStats?.totalEvaluated || 0);
+      mapNewlyMatched += Number(res.mappingStats?.newlyMatched || 0);
+      mapMatched += Number(res.mappingStats?.matchedCount || 0);
+      mapUnmatched += Number(res.mappingStats?.unmatchedCount || 0);
+      mapConflict += Number(res.mappingStats?.conflictCount || 0);
+
+      batchOutcomes.push({
+        batchIndex: batch.batchIndex,
+        dateFrom: batch.dateFrom,
+        dateTo: batch.dateTo,
+        status: 'SUCCESS',
+        totalProcessed: res.totalProcessed,
+        insertedCount: res.insertedCount,
+        updatedCount: res.updatedCount,
+        closedPeriodSkippedCount: res.closedPeriodSkippedCount,
+        errorCode: null,
+        errorMessage: null,
+        retryable: false,
+      });
+    } catch (err: unknown) {
+      const errCode =
+        (err as { code?: string })?.code || 'ATTENDANCE_BATCH_PROCESSING_FAILED';
+      const errMsg = err instanceof Error ? err.message : String(err);
+      batchOutcomes.push({
+        batchIndex: batch.batchIndex,
+        dateFrom: batch.dateFrom,
+        dateTo: batch.dateTo,
+        status: 'FAILED',
+        totalProcessed: 0,
+        insertedCount: 0,
+        updatedCount: 0,
+        closedPeriodSkippedCount: 0,
+        errorCode: errCode,
+        errorMessage: errMsg,
+        retryable: true,
+      });
+    }
+  }
+
+  options.onBatchProgress?.({
+    completedBatches: batches.length,
+    totalBatches: batches.length,
+    currentRange: `${normalizedFrom}..${normalizedTo}`,
+  });
+
+  const failedBatches = batchOutcomes.filter((b) => b.status === 'FAILED');
+  const batchesCompleted = batchOutcomes.length - failedBatches.length;
+  const batchesFailed = failedBatches.length;
+  const status: 'SUCCESS' | 'PARTIAL_SUCCESS' | 'FAILED' =
+    batchesFailed === 0 ? 'SUCCESS' : batchesCompleted > 0 ? 'PARTIAL_SUCCESS' : 'FAILED';
+
+  return {
+    dateFrom: normalizedFrom,
+    dateTo: normalizedTo,
+    ruleVersion: ATTENDANCE_RULE_VERSION,
+    status,
+    batchesTotal: batchOutcomes.length,
+    batchesCompleted,
+    batchesFailed,
+    failedBatches,
+    processedDateRanges: batchOutcomes,
+    closedPeriodsSkipped: Array.from(closedPeriodsSkippedSet).sort(),
+    totalProcessed,
+    insertedCount,
+    updatedCount,
+    changedCount,
+    unchangedCount,
+    reReviewFlaggedCount,
+    closedPeriodSkippedCount,
+    lateScanReviewFlaggedCount,
+    earlyCheckoutCount,
+    missingCheckinCount,
+    usageRowsCount,
+    mappingStats: {
+      totalEvaluated: mapEvaluated,
+      newlyMatched: mapNewlyMatched,
+      matchedCount: mapMatched,
+      unmatchedCount: mapUnmatched,
+      conflictCount: mapConflict,
+    },
   };
 }

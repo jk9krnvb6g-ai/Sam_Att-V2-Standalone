@@ -113,12 +113,16 @@ interface ReadinessCheckItem {
 
 interface DeploymentReadinessReport {
   canDeploy: boolean;
+  canExecuteUpdate?: boolean;
   checkedAt: string;
   blockingFailures: number;
+  blockingReasons?: string[];
   warnings: number;
   passedCount: number;
   totalChecks: number;
   checks: ReadinessCheckItem[];
+  modeStatus?: any;
+  artifactDelivery?: any;
 }
 
 interface DeploymentFailureDiagnostic {
@@ -647,6 +651,7 @@ export function DeploymentUpdateCenter({
               status: job.status,
               exitCode: 1,
               error: job.errorCode || 'DEPLOYMENT_FAILED',
+              diagnostic: progressRes?.diagnostic || null,
               backupDir: job.snapshotDir || null,
               output: (job.logTail || []).join('\n'),
               message: failMsg,
@@ -1193,6 +1198,58 @@ export function DeploymentUpdateCenter({
 
   const hasOrderingUnprovable = releaseSelection?.selectionStatus === 'ORDERING_UNPROVABLE';
   const hasPolicyError = approvedPolicy?.policyValid === false;
+  const modeStatus =
+    checkResult?.modeStatus ?? deployStatus?.modeStatus ?? readiness?.modeStatus ?? null;
+  const artifactDelivery =
+    checkResult?.artifactDelivery ??
+    deployStatus?.artifactDelivery ??
+    readiness?.artifactDelivery ??
+    modeStatus?.artifactDelivery ??
+    null;
+
+  const manualUpdateDisabledReasons: string[] = useMemo(() => {
+    const backendReasons: string[] = Array.isArray(checkResult?.manualUpdateDisabledReasons)
+      ? checkResult.manualUpdateDisabledReasons
+      : Array.isArray(modeStatus?.modeB_ManualWebUpdate?.blockingReasons)
+        ? modeStatus.modeB_ManualWebUpdate.blockingReasons
+        : Array.isArray(deployStatus?.manualUpdateDisabledReasons)
+          ? deployStatus.manualUpdateDisabledReasons
+          : [];
+    if (backendReasons.length > 0) {
+      return backendReasons;
+    }
+    const derived = blockingReasons.map((b) => `${b.label}: ${b.detail}`);
+    if (hasPolicyError && approvedPolicy?.policyError) {
+      derived.push(approvedPolicy.policyError);
+    }
+    if (hasOrderingUnprovable) {
+      derived.push('ORDERING_UNPROVABLE: ไม่สามารถพิสูจน์ลำดับ Commit เทียบกับรุ่นปัจจุบันได้');
+    }
+    if (!approvedUpdateAvailable && !hasDbSchemaBlock) {
+      derived.push(
+        isAlreadyUpToDate
+          ? 'เครื่องทำงานบนรุ่นล่าสุดแล้ว (ไม่มีรุ่นใหม่กว่าให้ติดตั้ง)'
+          : 'ยังไม่มีรุ่นใหม่กว่าปัจจุบันที่ผ่านการอนุมัติใน approved-releases.json'
+      );
+    }
+    return derived;
+  }, [
+    approvedPolicy?.policyError,
+    approvedUpdateAvailable,
+    blockingReasons,
+    checkResult?.manualUpdateDisabledReasons,
+    deployStatus?.manualUpdateDisabledReasons,
+    hasDbSchemaBlock,
+    hasOrderingUnprovable,
+    hasPolicyError,
+    isAlreadyUpToDate,
+    modeStatus?.modeB_ManualWebUpdate?.blockingReasons,
+  ]);
+
+  const modeBPolicyAllowed =
+    modeStatus?.modeB_ManualWebUpdate !== undefined
+      ? Boolean(modeStatus.modeB_ManualWebUpdate.enabled)
+      : Boolean(readiness?.canDeploy);
 
   const canRunUpdate =
     webUpdateEnabled &&
@@ -1202,6 +1259,7 @@ export function DeploymentUpdateCenter({
     approvedUpdateAvailable &&
     eligibleForwardCandidates.length > 0 &&
     Boolean(readiness?.canDeploy) &&
+    modeBPolicyAllowed &&
     !isAlreadyUpToDate &&
     !hasDbSchemaBlock &&
     !deployRunning &&
@@ -1326,10 +1384,11 @@ export function DeploymentUpdateCenter({
             <Lock className="w-5 h-5 shrink-0 mt-0.5 text-[#B87516]" aria-hidden="true" />
             <div className="space-y-1 text-[13px]">
               <div className="font-bold text-[14px] text-[#6B4209]">
-                ปิดการอัปเดตผ่านหน้าเว็บชั่วคราว (รอผ่านเกณฑ์ Security &amp; Recovery Acceptance)
+                ปิดการอัปเดตผ่านหน้าเว็บชั่วคราว (SAM_ATT_WEB_UPDATE_ENABLED=false)
               </div>
               <p>
-                ตั้งค่า <span className="font-mono font-semibold">SAM_ATT_WEB_UPDATE_ENABLED=false</span> โดยค่าเริ่มต้นเพื่อความปลอดภัย กรุณาใช้ Manual Update Fallback บนเซิร์ฟเวอร์:{' '}
+                ตั้งค่า <span className="font-mono font-semibold">SAM_ATT_WEB_UPDATE_ENABLED=false</span> โดยค่าเริ่มต้นเพื่อความปลอดภัย (ไม่ได้เกิดจาก{' '}
+                <span className="font-mono">autoUpdate=false</span> ของ Mode C) กรุณาใช้ Manual Update Fallback บนเซิร์ฟเวอร์:{' '}
                 <code className="px-1.5 py-0.5 rounded bg-white/80 border border-[#F2DCBA] font-mono text-[12px]">{manualUpdateCommand}</code>{' '}
                 หรือ{' '}
                 <code className="px-1.5 py-0.5 rounded bg-white/80 border border-[#F2DCBA] font-mono text-[12px]">{manualRollbackCommand}</code>
@@ -1339,6 +1398,57 @@ export function DeploymentUpdateCenter({
           <StatusBadge tone="warning">Web Update ปิดอยู่</StatusBadge>
         </div>
       )}
+
+      {/* 3-Mode Policy Breakdown & GitHub Release Artifact Delivery Transparency */}
+      <div
+        aria-label="สรุปโหมดการทำงานและแหล่งดาวน์โหลด Artifact"
+        className="grid grid-cols-1 md:grid-cols-3 gap-3 text-[12.5px]"
+      >
+        <div className="p-3.5 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] space-y-1">
+          <div className="flex items-center justify-between gap-2 font-bold text-[#292638]">
+            <span>Mode A: ตรวจสอบเวอร์ชัน</span>
+            <StatusBadge tone="success">เปิดใช้งาน (Read-Only)</StatusBadge>
+          </div>
+          <p className="text-[#5B556B]">
+            ตรวจสอบเวอร์ชันและ Changelog จาก GitHub API โดยไม่แก้ไขไฟล์ระบบหรือฐานข้อมูล
+          </p>
+        </div>
+
+        <div className="p-3.5 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] space-y-1">
+          <div className="flex items-center justify-between gap-2 font-bold text-[#292638]">
+            <span>Mode B: สั่งอัปเดตผ่านหน้าเว็บ</span>
+            <StatusBadge tone={canRunUpdate ? 'success' : 'warning'}>
+              {canRunUpdate ? 'พร้อมอัปเดต (Manual)' : 'ปิดปุ่มชั่วคราว'}
+            </StatusBadge>
+          </div>
+          <p className="text-[#5B556B]">
+            ขึ้นกับ <span className="font-mono">SAM_ATT_WEB_UPDATE_ENABLED</span>, รุ่นที่อนุมัติ และ Readiness Gate —{' '}
+            <strong>ค่า <span className="font-mono">autoUpdate=false</span> จะไม่ปิด Mode B</strong>
+          </p>
+          {!canRunUpdate && manualUpdateDisabledReasons.length > 0 && (
+            <ul className="list-disc pl-4 text-[12px] text-[#8E2837] space-y-0.5 pt-1">
+              {manualUpdateDisabledReasons.slice(0, 3).map((reason, idx) => (
+                <li key={idx}>{reason}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+
+        <div className="p-3.5 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] space-y-1">
+          <div className="flex items-center justify-between gap-2 font-bold text-[#292638]">
+            <span>Mode C &amp; Release Artifact</span>
+            <StatusBadge tone="neutral">autoUpdate: false</StatusBadge>
+          </div>
+          <p className="text-[#5B556B]">
+            ปิดการอัปเดตอัตโนมัติไร้คนควบคุมถาวร · Mode B ดาวน์โหลดจาก GitHub Releases HTTPS พร้อมตรวจ{' '}
+            <span className="font-mono">
+              {artifactDelivery?.requiresSha256Sidecar ? '.sha256' : 'SHA-256'}
+            </span>
+            , <span className="font-mono">build-provenance.json</span> และ{' '}
+            <span className="font-mono">ScannerTimeCli.manifest.json</span>
+          </p>
+        </div>
+      </div>
 
       {/* Calm Reconnection Banner while Sam_Att restarts on Port 4101 */}
       {reconnectingRestart && (
@@ -2125,8 +2235,9 @@ export function DeploymentUpdateCenter({
             hasDbSchemaBlock ||
             hasOrderingUnprovable ||
             !approvedUpdateAvailable ||
-            blockingReasons.length > 0) && (
-            <div className="p-3.5 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] text-[13px] text-[#5B556B]">
+            blockingReasons.length > 0 ||
+            manualUpdateDisabledReasons.length > 0) && (
+            <div className="p-3.5 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] text-[13px] text-[#5B556B] space-y-1.5">
               {isAlreadyUpToDate ? (
                 <span>
                   <span className="font-semibold text-[#198568]">เป็นเวอร์ชันล่าสุดแล้ว: </span>
@@ -2143,17 +2254,34 @@ export function DeploymentUpdateCenter({
                   {releaseSelection?.selectionNoticeThai ||
                     'ไม่สามารถพิสูจน์ลำดับ Commit เทียบกับรุ่นที่ติดตั้งอยู่ได้ จึงปิดปุ่มอัปเดตแบบ Fail-Closed'}
                 </span>
-              ) : !approvedUpdateAvailable ? (
+              ) : !approvedUpdateAvailable && webUpdateEnabled ? (
                 <span>
                   <span className="font-semibold text-[#4E3978]">ยังไม่มีรุ่นอัปเดตที่ผ่านการอนุมัติ: </span>
                   {releaseSelection?.selectionNoticeThai ||
                     'ยังไม่มีรุ่นใหม่กว่าปัจจุบันใน approved-releases.json (ข้อมูล GitHub Latest แสดงเพื่ออ้างอิงเท่านั้น)'}
                 </span>
               ) : (
-                <span>
-                  <span className="font-semibold text-[#292638]">ปุ่มอัปเดตถูกปิดชั่วคราวเนื่องจาก: </span>
-                  {blockingReasons.map((b) => b.label).join(', ')} — กรุณาแก้ไขตามรายการในส่วนที่ 3 ก่อนดำเนินการ
-                </span>
+                <div className="space-y-1">
+                  <div className="font-semibold text-[#292638]">
+                    ปุ่มอัปเดตผ่านหน้าเว็บ (Mode B) ถูกปิดชั่วคราวเนื่องจาก:
+                  </div>
+                  <ul className="list-disc pl-5 space-y-0.5 text-[#8E2837]">
+                    {(manualUpdateDisabledReasons.length > 0
+                      ? manualUpdateDisabledReasons
+                      : blockingReasons.map((b) => `${b.label}: ${b.detail}`)
+                    ).map((reason, idx) => (
+                      <li key={idx}>{reason}</li>
+                    ))}
+                  </ul>
+                  {!webUpdateEnabled && (
+                    <div className="text-[12px] text-[#5B556B] pt-0.5">
+                      คำสั่งทางเลือกบน Windows Server:{' '}
+                      <code className="px-1.5 py-0.5 rounded bg-white border border-[#E8E4EF] font-mono">
+                        {manualUpdateCommand}
+                      </code>
+                    </div>
+                  )}
+                </div>
               )}
             </div>
           )}

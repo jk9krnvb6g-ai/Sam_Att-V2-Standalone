@@ -96,6 +96,7 @@ import {
   type PersistentDeployJob,
 } from '../deployment/jobStore.ts';
 import {
+  buildDeploymentModeStatus,
   checkGitHubUpdates,
   clearGitHubUpdateCache,
   diagnoseDeploymentFailure,
@@ -255,6 +256,7 @@ function enforceWebUpdateEnabledGate(req: Request, res: Response): boolean {
   res.status(403).json({
     status: 'FAILED',
     error: 'WEB_UPDATE_DISABLED_PENDING_ACCEPTANCE',
+    diagnosticCode: 'WEB_UPDATE_DISABLED',
     webUpdateEnabled: false,
     manualUpdateCommand: '.\\Update.ps1',
     manualRollbackCommand: '.\\Update.ps1 -Rollback',
@@ -765,6 +767,25 @@ settingsRouter.get(
         githubCheck: null,
         allowGitHubCompare: false,
       });
+      const statusReadiness = evaluateDeploymentReadiness({
+        actorRole: req.user!.role,
+        githubCheck: null,
+        dbInspection,
+        combinedPendingMigrations: dbInspection.pendingFiles,
+        hasCustomDeployRunner: Boolean(customDeployBatRunner),
+        approvedUpdateAvailable: releaseSelection.approvedUpdateAvailable,
+        selectionStatus: releaseSelection.selectionStatus,
+      });
+      const statusModeStatus =
+        statusReadiness.modeStatus ||
+        buildDeploymentModeStatus({
+          checks: statusReadiness.checks,
+          webUpdateEnabled: isWebUpdateEnabled(),
+          approvedUpdateAvailable: releaseSelection.approvedUpdateAvailable,
+          selectionStatus: releaseSelection.selectionStatus,
+          pendingMigrationsCount: dbInspection.pendingFiles.length,
+          checksumMismatchesCount: dbInspection.checksumMismatches.length,
+        });
 
       res.json({
         serviceName: 'SamAttV2Standalone',
@@ -841,6 +862,10 @@ settingsRouter.get(
         rollbackCandidates: releaseSelection.rollbackCandidates,
         installedReleaseApproval: releaseSelection.installedReleaseApproval,
         releaseSelection,
+        readiness: statusReadiness,
+        modeStatus: statusModeStatus,
+        manualUpdateDisabledReasons: statusModeStatus.modeB_ManualWebUpdate.blockingReasons,
+        artifactDelivery: statusModeStatus.artifactDelivery,
         updateWorker: updateWorkerQueue,
         uiDeployNotice:
           'Application-Only Deployment (Isolated Staging + Worker Isolation): ตรวจนโยบายรุ่นที่อนุมัติ & Schema -> Build/Test/Verify ใน Staging แยกอิสระโดยไม่ใช้ SYSTEM -> Worker สำรอง Snapshot & สลับเวอร์ชัน -> Health Check (ไม่แตะต้องฐานข้อมูลและ Procurement)',
@@ -943,12 +968,33 @@ settingsRouter.get(
         ])
       ).sort();
 
+      const policyStatus = loadApprovedReleasePolicy();
+      const installationIdentity = inspectInstalledReleaseIdentity();
+      const appliedSchemaVersions = dbInspection.appliedMigrations.map((m) => m.version);
+      const snapshotRoot = resolveSnapshotRootDir();
+      const availableSnapshots = listAvailableAppSnapshots(snapshotRoot, {
+        policyStatus,
+        appliedSchemaVersions,
+      });
+      const lastKnownGood = readLastKnownGoodSnapshotInfo(snapshotRoot);
+      const releaseSelection = await resolveCentralReleaseSelection({
+        policyStatus,
+        installedIdentity: installationIdentity,
+        appliedSchemaVersions,
+        availableSnapshots,
+        lastKnownGood,
+        githubCheck,
+        allowGitHubCompare: false,
+      });
+
       const readiness = evaluateDeploymentReadiness({
         actorRole: req.user!.role,
         githubCheck,
         dbInspection,
         combinedPendingMigrations: mergedPending,
         hasCustomDeployRunner: Boolean(customDeployBatRunner),
+        approvedUpdateAvailable: releaseSelection.approvedUpdateAvailable,
+        selectionStatus: releaseSelection.selectionStatus,
       });
 
       res.json(readiness);
@@ -1041,13 +1087,51 @@ settingsRouter.post(
         : gitState.hasUpdates || combinedPending.length > 0;
       const installedVersion = githubCheck?.installedVersion || readPackageVersion();
 
+      const installedRelease = getInstalledReleaseMetadata();
+      const installationIdentity = inspectInstalledReleaseIdentity();
+      const policyStatus = loadApprovedReleasePolicy();
+      const approvedReleases = policyStatus.policy.approvedReleases;
+      const snapshotRoot = resolveSnapshotRootDir();
+      const appliedSchemaVersions = dbInspection.appliedMigrations.map((m) => m.version);
+      const availableSnapshots = listAvailableAppSnapshots(snapshotRoot, {
+        policyStatus,
+        appliedSchemaVersions,
+      });
+      const lastKnownGood = readLastKnownGoodSnapshotInfo(snapshotRoot);
+      const updateWorkerQueue = getDeployQueueSummary();
+      const workerHeartbeat = getUpdateWorkerHeartbeatStatus();
+
+      const releaseSelection = await resolveCentralReleaseSelection({
+        policyStatus,
+        installedIdentity: installationIdentity,
+        appliedSchemaVersions,
+        availableSnapshots,
+        lastKnownGood,
+        githubCheck,
+        allowGitHubCompare: !skipExternalGithubInLegacyMockTest,
+      });
+      const latestApprovedRelease = releaseSelection.approvedUpdateCandidate;
+      const approvedUpdateAvailable = releaseSelection.approvedUpdateAvailable;
+
       const readiness = evaluateDeploymentReadiness({
         actorRole: req.user!.role,
         githubCheck,
         dbInspection,
         combinedPendingMigrations: combinedPending,
         hasCustomDeployRunner: Boolean(customDeployBatRunner),
+        approvedUpdateAvailable,
+        selectionStatus: releaseSelection.selectionStatus,
       });
+      const modeStatus =
+        readiness.modeStatus ||
+        buildDeploymentModeStatus({
+          checks: readiness.checks,
+          webUpdateEnabled: isWebUpdateEnabled(),
+          approvedUpdateAvailable,
+          selectionStatus: releaseSelection.selectionStatus,
+          pendingMigrationsCount: combinedPending.length,
+          checksumMismatchesCount: dbInspection.checksumMismatches.length,
+        });
 
       const checkedAt = githubCheck?.checkedAt || new Date().toISOString();
 
@@ -1074,32 +1158,6 @@ settingsRouter.post(
           fromCache: Boolean(githubCheck?.fromCache),
         },
       });
-
-      const installedRelease = getInstalledReleaseMetadata();
-      const installationIdentity = inspectInstalledReleaseIdentity();
-      const policyStatus = loadApprovedReleasePolicy();
-      const approvedReleases = policyStatus.policy.approvedReleases;
-      const snapshotRoot = resolveSnapshotRootDir();
-      const appliedSchemaVersions = dbInspection.appliedMigrations.map((m) => m.version);
-      const availableSnapshots = listAvailableAppSnapshots(snapshotRoot, {
-        policyStatus,
-        appliedSchemaVersions,
-      });
-      const lastKnownGood = readLastKnownGoodSnapshotInfo(snapshotRoot);
-      const updateWorkerQueue = getDeployQueueSummary();
-      const workerHeartbeat = getUpdateWorkerHeartbeatStatus();
-
-      const releaseSelection = await resolveCentralReleaseSelection({
-        policyStatus,
-        installedIdentity: installationIdentity,
-        appliedSchemaVersions,
-        availableSnapshots,
-        lastKnownGood,
-        githubCheck,
-        allowGitHubCompare: !skipExternalGithubInLegacyMockTest,
-      });
-      const latestApprovedRelease = releaseSelection.approvedUpdateCandidate;
-      const approvedUpdateAvailable = releaseSelection.approvedUpdateAvailable;
 
       res.json({
         repository: cfg.github.repo,
@@ -1161,6 +1219,9 @@ settingsRouter.post(
         gitWarning: gitState.warning || null,
         changelog: githubCheck?.changelog || null,
         readiness,
+        modeStatus,
+        manualUpdateDisabledReasons: modeStatus.modeB_ManualWebUpdate.blockingReasons,
+        artifactDelivery: modeStatus.artifactDelivery,
         appliedMigrations: dbInspection.appliedMigrations,
         pendingMigrations: combinedPending,
         pendingMigrationDetails: dbInspection.pendingDetails,
@@ -1623,6 +1684,15 @@ settingsRouter.get(
       const diskActive =
         diskJob && (diskJob.status === 'PENDING' || diskJob.status === 'RUNNING') ? diskJob : null;
 
+      const diskDiagnostic =
+        diskJob && (diskJob.status === 'FAILED' || diskJob.status === 'ROLLED_BACK')
+          ? diagnoseDeploymentFailure(
+              1,
+              Array.isArray(diskJob.logTail) ? diskJob.logTail.join('\n') : '',
+              [diskJob.errorCode, diskJob.errorMessage].filter(Boolean).join(': ')
+            )
+          : null;
+
       res.json({
         inProgress:
           isDeploymentInProgress() ||
@@ -1631,6 +1701,7 @@ settingsRouter.get(
           Boolean(diskActive),
         lock: lockInfo,
         job: diskJob,
+        diagnostic: diskDiagnostic,
         canonical9Stages: mapJobToCanonical9Stages(diskJob),
         canonical9StageDefinitions: CANONICAL_9_STAGES_THAI,
         workerHeartbeat: getUpdateWorkerHeartbeatStatus(),

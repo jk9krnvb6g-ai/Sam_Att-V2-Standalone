@@ -76,3 +76,17 @@ D:\Deployments\Sam_Att\  # Staging Workspace, approved-releases.json, Tools\ แ
 12. [PHASE2_AUDIT_REPORT.md](./PHASE2_AUDIT_REPORT.md) — รายงานผลการตรวจสอบ Source Code และการแก้ไขใน Phase 2
 13. [PHASE2_TEST_REPORT.md](./PHASE2_TEST_REPORT.md) — รายงานผลการทดสอบอัตโนมัติ (Automated Test Matrix)
 14. [CHANGELOG.md](./CHANGELOG.md) — ประวัติการเปลี่ยนแปลงของระบบ
+
+---
+
+## 5. ความสามารถล่าสุดใน HOTFIX #24.4 FINAL (`v2.1.38` — Consolidated Completion Gate)
+
+- **การประมวลผลการลงเวลาย้อนหลังจากฐานข้อมูล (`BUG-05`):**
+  - รองรับ **6 Date Modes** (`TODAY`, `THIS_MONTH`, `PREVIOUS_MONTH`, `MONTHLY`, `CUSTOM_RANGE`, `FULL_HISTORICAL`) โดยสามารถประมวลผลซ้ำจาก `raw_scans` ในฐานข้อมูลได้โดยตรงผ่าน `POST /api/Sam_Att/attendance/process-historical` (`hardwarePullExecuted: false`) โดยไม่ต้องดึงจากเครื่องสแกนใหม่ และรองรับช่วงวันที่ขนาดใหญ่แบบ Chunked Execution + Mixed Open/Closed Periods + `retryBatches`
+- **นโยบายศูนย์อัปเดต 3 โหมดและการส่งมอบ Release Artifact (`BUG-01..03`, `BUG-06`):**
+  - **Mode A (Version Check):** เปิดใช้งานตลอดแบบ Read-Only (`POST /api/Sam_Att/deployment/check-updates`, Reject `GET` ด้วย HTTP `405`)
+  - **Mode B (Manual Web Update):** ทำงานเมื่อผู้ดูแลระบบกดสั่งและผ่าน Readiness Gates + `SAM_ATT_WEB_UPDATE_ENABLED=true` + Approved Forward Release (**ไม่ถูกปิดด้วย `autoUpdate=false`**) พร้อมตรวจ GitHub Release URL Allowlist, `.sha256` Sidecar, `build-provenance.json` และ `ScannerTimeCli.manifest.json` รวมถึงการป้องกัน Downgrade แบบ Forward-Only
+  - **Mode C (Automatic Update):** ปิดตายตัวด้วย `autoUpdate: false` ใน `approved-releases.json`
+- **การปรับปรุง UX และความเสถียร (`BUG-04`, `UX-01..04`):**
+  - ปุ่มซิงค์วันหยุดราชการพร้อมคำแนะนำวินิจฉัย, หน้าจอ Scanner Time แบบ Card View / Table View พร้อมข้อความเวลาคลาดเคลื่อนภาษาไทย และ HR Attendance Review Modal แบบ Centered Modal พร้อม Focus Trap และ Double-Submit Guard
+

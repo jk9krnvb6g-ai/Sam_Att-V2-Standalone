@@ -191,6 +191,211 @@ function Initialize-Tls12PlusClientProtocol {
     [Net.ServicePointManager]::SecurityProtocol = $resolved
 }
 
+function Test-SamAttAllowedGitHubUrl {
+    param(
+        [Parameter(Mandatory = $true)][string]$Url,
+        [Parameter(Mandatory = $true)][string]$ExpectedRepo
+    )
+    $trimmed = ([string]$Url).Trim()
+    if ([string]::IsNullOrWhiteSpace($trimmed)) {
+        throw "INSECURE_ARTIFACT_URL: Artifact URL cannot be empty."
+    }
+    $uri = $null
+    try {
+        $uri = [System.Uri]::new($trimmed)
+    } catch {
+        throw "INSECURE_ARTIFACT_URL: Invalid artifact URL '$trimmed'."
+    }
+    if (-not $uri.IsAbsoluteUri -or -not [string]::Equals($uri.Scheme, "https", [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "INSECURE_ARTIFACT_URL: artifactUrl must start with https:// (got '$trimmed')."
+    }
+    if (-not [string]::IsNullOrEmpty($uri.UserInfo)) {
+        throw "INSECURE_ARTIFACT_URL: Embedded credentials in artifact URL are forbidden."
+    }
+    $allowedHosts = @(
+        "github.com",
+        "objects.githubusercontent.com",
+        "api.github.com",
+        "codeload.github.com",
+        "release-assets.githubusercontent.com"
+    )
+    $hostLower = $uri.Host.ToLowerInvariant()
+    if ($allowedHosts -notcontains $hostLower) {
+        throw "ARTIFACT_HOST_NOT_ALLOWED: Host '$($uri.Host)' is outside allowed GitHub artifact hosts."
+    }
+    $repoLower = $ExpectedRepo.Trim().ToLowerInvariant()
+    $pathLower = $uri.AbsolutePath.ToLowerInvariant()
+    if (($hostLower -eq "github.com" -or $hostLower -eq "codeload.github.com") -and (-not $pathLower.StartsWith("/$repoLower/"))) {
+        throw "ARTIFACT_REPO_MISMATCH: URL path '$($uri.AbsolutePath)' does not belong to approved repository '$ExpectedRepo'."
+    }
+    if ($hostLower -eq "api.github.com" -and (-not $pathLower.StartsWith("/repos/$repoLower/"))) {
+        throw "ARTIFACT_REPO_MISMATCH: GitHub API path '$($uri.AbsolutePath)' does not belong to approved repository '$ExpectedRepo'."
+    }
+    return $uri
+}
+
+function Invoke-SamAttGitHubDownload {
+    param(
+        [Parameter(Mandatory = $true)][string]$Url,
+        [Parameter(Mandatory = $true)][string]$ExpectedRepo,
+        [Parameter(Mandatory = $true)][string]$OutFile,
+        [string]$AcceptHeader = "application/octet-stream",
+        [int]$TimeoutSec = 180
+    )
+    Initialize-Tls12PlusClientProtocol
+    $currentUrl = $Url
+    $maxRedirects = 5
+    for ($hop = 0; $hop -le $maxRedirects; $hop++) {
+        $validatedUri = Test-SamAttAllowedGitHubUrl -Url $currentUrl -ExpectedRepo $ExpectedRepo
+        $hostLower = $validatedUri.Host.ToLowerInvariant()
+        $req = [System.Net.HttpWebRequest]::Create($validatedUri)
+        $req.Method = "GET"
+        $req.AllowAutoRedirect = $false
+        $req.Timeout = $TimeoutSec * 1000
+        $req.ReadWriteTimeout = $TimeoutSec * 1000
+        $req.UserAgent = "SamAtt-Updater/2.1.38"
+        if (-not [string]::IsNullOrWhiteSpace($AcceptHeader)) {
+            $req.Accept = $AcceptHeader
+        }
+        $ghToken = [string]$env:GITHUB_TOKEN
+        if (-not [string]::IsNullOrWhiteSpace($ghToken) -and ($hostLower -eq "api.github.com" -or $hostLower -eq "github.com")) {
+            $req.Headers.Add("Authorization", "Bearer $ghToken")
+        }
+        if ($hostLower -eq "api.github.com") {
+            $req.Headers.Add("X-GitHub-Api-Version", "2022-11-28")
+        }
+
+        $resp = $null
+        try {
+            $resp = [System.Net.HttpWebResponse]$req.GetResponse()
+        } catch [System.Net.WebException] {
+            if ($null -ne $_.Exception.Response) {
+                $resp = [System.Net.HttpWebResponse]$_.Exception.Response
+            } else {
+                throw
+            }
+        }
+
+        try {
+            $statusCode = [int]$resp.StatusCode
+            if ($statusCode -in @(301, 302, 303, 307, 308)) {
+                $locHeader = [string]$resp.Headers["Location"]
+                if ([string]::IsNullOrWhiteSpace($locHeader)) {
+                    throw "ARTIFACT_REDIRECT_INVALID: Redirect $statusCode missing Location header from '$currentUrl'."
+                }
+                $nextUri = [System.Uri]::new($validatedUri, $locHeader)
+                $null = Test-SamAttAllowedGitHubUrl -Url $nextUri.AbsoluteUri -ExpectedRepo $ExpectedRepo
+                $currentUrl = $nextUri.AbsoluteUri
+                continue
+            }
+            if ($statusCode -lt 200 -or $statusCode -ge 300) {
+                throw "ARTIFACT_DOWNLOAD_HTTP_${statusCode}: HTTP $statusCode fetching '$currentUrl'."
+            }
+            $respStream = $resp.GetResponseStream()
+            $fs = [System.IO.File]::Open($OutFile, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+            try {
+                $respStream.CopyTo($fs)
+            } finally {
+                $fs.Dispose()
+                if ($null -ne $respStream) { $respStream.Dispose() }
+            }
+            return
+        } finally {
+            if ($null -ne $resp) { $resp.Dispose() }
+        }
+    }
+    throw "ARTIFACT_REDIRECT_LIMIT: Exceeded maximum redirects ($maxRedirects) downloading GitHub artifact."
+}
+
+function Invoke-SamAttGitHubApiJson {
+    param(
+        [Parameter(Mandatory = $true)][string]$Url,
+        [Parameter(Mandatory = $true)][string]$ExpectedRepo
+    )
+    $tmpJson = [System.IO.Path]::GetTempFileName()
+    try {
+        Invoke-SamAttGitHubDownload -Url $Url -ExpectedRepo $ExpectedRepo -OutFile $tmpJson -AcceptHeader "application/vnd.github+json" -TimeoutSec 30
+        $raw = [System.IO.File]::ReadAllText($tmpJson, [System.Text.Encoding]::UTF8)
+        return ($raw | ConvertFrom-Json)
+    } finally {
+        Remove-Item -LiteralPath $tmpJson -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Assert-SamAttSidecarSha256File {
+    param(
+        [Parameter(Mandatory = $true)][string]$SidecarPath,
+        [Parameter(Mandatory = $true)][string]$ExpectedSha256,
+        [Parameter(Mandatory = $true)][string]$ActualSha256
+    )
+    if (-not (Test-Path -LiteralPath $SidecarPath -PathType Leaf)) { return }
+    Assert-NoReparsePoint -TargetPath $SidecarPath
+    $rawSidecar = [System.IO.File]::ReadAllText($SidecarPath, [System.Text.Encoding]::UTF8).Trim()
+    $m = [regex]::Match($rawSidecar, '(?i)^([a-f0-9]{64})(?:\s|$)')
+    if (-not $m.Success) {
+        throw "ARTIFACT_SHA256_MISMATCH: Sidecar checksum file '$SidecarPath' does not contain a valid SHA-256 digest."
+    }
+    $sidecarSha = $m.Groups[1].Value.ToLowerInvariant()
+    if ($sidecarSha -ne $ExpectedSha256.ToLowerInvariant() -or $sidecarSha -ne $ActualSha256.ToLowerInvariant()) {
+        throw "ARTIFACT_SHA256_MISMATCH: Sidecar checksum '$sidecarSha' in '$SidecarPath' mismatches archive SHA-256 '$ActualSha256'."
+    }
+}
+
+function Assert-SamAttProvenanceAndScannerManifest {
+    param(
+        [Parameter(Mandatory = $true)][string]$ProvenancePath,
+        [Parameter(Mandatory = $true)][string]$TargetCommit,
+        [Parameter(Mandatory = $true)][string]$ActualArchiveSha,
+        [string]$ScannerManifestPath = "",
+        [string]$ExtractedRootDir = ""
+    )
+    if (-not [string]::IsNullOrWhiteSpace($ProvenancePath) -and (Test-Path -LiteralPath $ProvenancePath -PathType Leaf)) {
+        Assert-NoReparsePoint -TargetPath $ProvenancePath
+        $prov = [System.IO.File]::ReadAllText($ProvenancePath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+        $provCommit = ""
+        foreach ($propName in @("commitSha", "sourceCommit", "gitCommit")) {
+            if ($null -ne $prov.PSObject.Properties[$propName] -and -not [string]::IsNullOrWhiteSpace([string]$prov.$propName)) {
+                $provCommit = ([string]$prov.$propName).Trim().ToLowerInvariant()
+                break
+            }
+        }
+        if (-not [string]::IsNullOrWhiteSpace($provCommit) -and $provCommit -ne $TargetCommit.ToLowerInvariant()) {
+            throw "PROVENANCE_MISMATCH: build-provenance.json commit '$provCommit' does not match target '$TargetCommit'."
+        }
+        $provZipSha = ""
+        foreach ($shaProp in @("releaseZipSha256", "artifactSha256", "zipSha256")) {
+            if ($null -ne $prov.PSObject.Properties[$shaProp] -and -not [string]::IsNullOrWhiteSpace([string]$prov.$shaProp)) {
+                $provZipSha = ([string]$prov.$shaProp).Trim().ToLowerInvariant()
+                break
+            }
+        }
+        if (-not [string]::IsNullOrWhiteSpace($provZipSha) -and $provZipSha -ne $ActualArchiveSha.ToLowerInvariant()) {
+            throw "PROVENANCE_MISMATCH: build-provenance.json ZIP SHA-256 '$provZipSha' does not match archive '$ActualArchiveSha'."
+        }
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($ScannerManifestPath) -and (Test-Path -LiteralPath $ScannerManifestPath -PathType Leaf)) {
+        Assert-NoReparsePoint -TargetPath $ScannerManifestPath
+        $scMan = [System.IO.File]::ReadAllText($ScannerManifestPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+        if ($null -ne $scMan.PSObject.Properties["commitSha"] -and -not [string]::IsNullOrWhiteSpace([string]$scMan.commitSha)) {
+            $manCommit = ([string]$scMan.commitSha).Trim().ToLowerInvariant()
+            if ($manCommit -ne "unknown" -and $manCommit -ne $TargetCommit.ToLowerInvariant()) {
+                throw "SCANNER_MANIFEST_MISMATCH: ScannerTimeCli.manifest.json commit '$manCommit' does not match target '$TargetCommit'."
+            }
+        }
+        if (-not [string]::IsNullOrWhiteSpace($ExtractedRootDir)) {
+            $extractedManifest = Join-Path $ExtractedRootDir "ScannerReader\ScannerTimeCli.manifest.json"
+            if (Test-Path -LiteralPath $extractedManifest -PathType Leaf) {
+                $assetManHash = (Get-FileHash -LiteralPath $ScannerManifestPath -Algorithm SHA256).Hash.ToLowerInvariant()
+                $extManHash   = (Get-FileHash -LiteralPath $extractedManifest -Algorithm SHA256).Hash.ToLowerInvariant()
+                if ($assetManHash -ne $extManHash) {
+                    throw "SCANNER_MANIFEST_MISMATCH: Release asset ScannerTimeCli.manifest.json SHA-256 '$assetManHash' differs from extracted manifest '$extManHash'."
+                }
+            }
+        }
+    }
+}
+
 function Ensure-SamAttBootstrapVerifierRuntime {
     param(
         [Parameter(Mandatory = $true)]$NodeRuntime,
@@ -380,11 +585,24 @@ if ([string]::IsNullOrWhiteSpace($resolvedArchivePath)) {
     }
 }
 
+$resolvedSidecarShaPath = ""
+$resolvedProvenancePath = ""
+$resolvedScannerManPath = ""
+$expectedRepoSlug = [string]$verifyObj.allowedRepository
+
+if (-not [string]::IsNullOrWhiteSpace($resolvedArchivePath)) {
+    $candSidecar = "$resolvedArchivePath.sha256"
+    if (Test-Path -LiteralPath $candSidecar -PathType Leaf) { $resolvedSidecarShaPath = $candSidecar }
+    $archDir = Split-Path -Parent $resolvedArchivePath
+    $candProv = Join-Path $archDir "build-provenance.json"
+    if (Test-Path -LiteralPath $candProv -PathType Leaf) { $resolvedProvenancePath = $candProv }
+    $candScMan = Join-Path $archDir "ScannerTimeCli.manifest.json"
+    if (Test-Path -LiteralPath $candScMan -PathType Leaf) { $resolvedScannerManPath = $candScMan }
+}
+
 if ([string]::IsNullOrWhiteSpace($resolvedArchivePath) -and -not [string]::IsNullOrWhiteSpace([string]$approvedEntry.artifactUrl)) {
     $artifactUrl = ([string]$approvedEntry.artifactUrl).Trim()
-    if ($artifactUrl -notmatch '^https://') {
-        throw "INSECURE_ARTIFACT_URL: artifactUrl must start with https:// (got '$artifactUrl')."
-    }
+    $null = Test-SamAttAllowedGitHubUrl -Url $artifactUrl -ExpectedRepo $expectedRepoSlug
     if (-not (Test-Path -LiteralPath $ArtifactsDir)) {
         New-Item -ItemType Directory -Path $ArtifactsDir -Force | Out-Null
     }
@@ -392,10 +610,9 @@ if ([string]::IsNullOrWhiteSpace($resolvedArchivePath) -and -not [string]::IsNul
     $safeZipName = (($ApprovedReleaseId -replace '[^a-zA-Z0-9._-]', '_') + "_" + $TargetCommit.Substring(0, 8) + ".zip")
     $downloadedZip = Join-Path $ArtifactsDir $safeZipName
     $tempDownload  = "$downloadedZip.download_$PID"
-    Initialize-Tls12PlusClientProtocol
     Write-SamAttDeployLog -Message "Downloading verified release archive from '$artifactUrl'..." -LogFilePath $LogFilePath -Level "STEP"
     try {
-        Invoke-WebRequest -Uri $artifactUrl -OutFile $tempDownload -UseBasicParsing -TimeoutSec 180
+        Invoke-SamAttGitHubDownload -Url $artifactUrl -ExpectedRepo $expectedRepoSlug -OutFile $tempDownload -TimeoutSec 180
         if (-not (Test-Path -LiteralPath $tempDownload -PathType Leaf) -or (Get-Item -LiteralPath $tempDownload).Length -eq 0) {
             throw "ARTIFACT_DOWNLOAD_EMPTY: Downloaded archive from '$artifactUrl' is empty."
         }
@@ -409,10 +626,73 @@ if ([string]::IsNullOrWhiteSpace($resolvedArchivePath) -and -not [string]::IsNul
     } finally {
         Remove-Item -LiteralPath $tempDownload -Force -ErrorAction SilentlyContinue
     }
+} elseif ([string]::IsNullOrWhiteSpace($resolvedArchivePath) -and [string]::IsNullOrWhiteSpace($SourceDirectory) -and -not [string]::IsNullOrWhiteSpace([string]$approvedEntry.releaseTag)) {
+    $releaseTag = ([string]$approvedEntry.releaseTag).Trim()
+    $releaseApiUrl = "https://api.github.com/repos/$expectedRepoSlug/releases/tags/$([System.Uri]::EscapeDataString($releaseTag))"
+    try {
+        $relObj = Invoke-SamAttGitHubApiJson -Url $releaseApiUrl -ExpectedRepo $expectedRepoSlug
+        $zipAsset = $null
+        if ($null -ne $relObj.assets) {
+            $zipAsset = @($relObj.assets | Where-Object { $_.name -match '\.zip$' }) | Select-Object -First 1
+        }
+        if ($null -ne $zipAsset -and -not [string]::IsNullOrWhiteSpace([string]$zipAsset.browser_download_url)) {
+            if (-not (Test-Path -LiteralPath $ArtifactsDir)) {
+                New-Item -ItemType Directory -Path $ArtifactsDir -Force | Out-Null
+            }
+            Assert-NoReparsePoint -TargetPath $ArtifactsDir
+            $safeZipName = (($ApprovedReleaseId -replace '[^a-zA-Z0-9._-]', '_') + "_" + $TargetCommit.Substring(0, 8) + ".zip")
+            $downloadedZip = Join-Path $ArtifactsDir $safeZipName
+            $tempDownload  = "$downloadedZip.download_$PID"
+            $assetDlUrl = if (-not [string]::IsNullOrWhiteSpace([string]$env:GITHUB_TOKEN) -and -not [string]::IsNullOrWhiteSpace([string]$zipAsset.url)) { [string]$zipAsset.url } else { [string]$zipAsset.browser_download_url }
+            Write-SamAttDeployLog -Message "Downloading GitHub Release '$releaseTag' archive asset '$($zipAsset.name)'..." -LogFilePath $LogFilePath -Level "STEP"
+            try {
+                Invoke-SamAttGitHubDownload -Url $assetDlUrl -ExpectedRepo $expectedRepoSlug -OutFile $tempDownload -TimeoutSec 180
+                if (-not (Test-Path -LiteralPath $tempDownload -PathType Leaf) -or (Get-Item -LiteralPath $tempDownload).Length -eq 0) {
+                    throw "ARTIFACT_DOWNLOAD_EMPTY: Downloaded GitHub Release archive asset is empty."
+                }
+                $dlHash = (Get-FileHash -LiteralPath $tempDownload -Algorithm SHA256).Hash.ToLowerInvariant()
+                if ($dlHash -ne $expectedArchiveSha) {
+                    Remove-Item -LiteralPath $tempDownload -Force -ErrorAction SilentlyContinue
+                    throw "ARTIFACT_SHA256_MISMATCH: Downloaded GitHub Release archive SHA-256 '$dlHash' does not match approved '$expectedArchiveSha'."
+                }
+                Move-Item -LiteralPath $tempDownload -Destination $downloadedZip -Force
+                $resolvedArchivePath = $downloadedZip
+
+                $shaAsset = @($relObj.assets | Where-Object { $_.name -match '\.zip\.sha256$' -or $_.name -eq "$($zipAsset.name).sha256" }) | Select-Object -First 1
+                if ($null -ne $shaAsset) {
+                    $sidecarDest = "$downloadedZip.sha256"
+                    $shaUrl = if (-not [string]::IsNullOrWhiteSpace([string]$env:GITHUB_TOKEN) -and -not [string]::IsNullOrWhiteSpace([string]$shaAsset.url)) { [string]$shaAsset.url } else { [string]$shaAsset.browser_download_url }
+                    Invoke-SamAttGitHubDownload -Url $shaUrl -ExpectedRepo $expectedRepoSlug -OutFile $sidecarDest -TimeoutSec 30
+                    $resolvedSidecarShaPath = $sidecarDest
+                }
+                $provAsset = @($relObj.assets | Where-Object { $_.name -eq "build-provenance.json" }) | Select-Object -First 1
+                if ($null -ne $provAsset) {
+                    $provDest = Join-Path $ArtifactsDir ("{0}_build-provenance.json" -f ($ApprovedReleaseId -replace '[^a-zA-Z0-9._-]', '_'))
+                    $provUrl = if (-not [string]::IsNullOrWhiteSpace([string]$env:GITHUB_TOKEN) -and -not [string]::IsNullOrWhiteSpace([string]$provAsset.url)) { [string]$provAsset.url } else { [string]$provAsset.browser_download_url }
+                    Invoke-SamAttGitHubDownload -Url $provUrl -ExpectedRepo $expectedRepoSlug -OutFile $provDest -TimeoutSec 30
+                    $resolvedProvenancePath = $provDest
+                }
+                $scAsset = @($relObj.assets | Where-Object { $_.name -eq "ScannerTimeCli.manifest.json" }) | Select-Object -First 1
+                if ($null -ne $scAsset) {
+                    $scDest = Join-Path $ArtifactsDir ("{0}_ScannerTimeCli.manifest.json" -f ($ApprovedReleaseId -replace '[^a-zA-Z0-9._-]', '_'))
+                    $scUrl = if (-not [string]::IsNullOrWhiteSpace([string]$env:GITHUB_TOKEN) -and -not [string]::IsNullOrWhiteSpace([string]$scAsset.url)) { [string]$scAsset.url } else { [string]$scAsset.browser_download_url }
+                    Invoke-SamAttGitHubDownload -Url $scUrl -ExpectedRepo $expectedRepoSlug -OutFile $scDest -TimeoutSec 30
+                    $resolvedScannerManPath = $scDest
+                }
+            } finally {
+                Remove-Item -LiteralPath $tempDownload -Force -ErrorAction SilentlyContinue
+            }
+        }
+    } catch {
+        if ($_.Exception.Message -match 'ARTIFACT_SHA256_MISMATCH|ARTIFACT_HOST_NOT_ALLOWED|ARTIFACT_REPO_MISMATCH|INSECURE_ARTIFACT_URL') {
+            throw
+        }
+        Write-SamAttDeployLog -Message "GitHub Release asset lookup for '$releaseTag' did not yield a downloadable archive: $($_.Exception.Message)" -LogFilePath $LogFilePath -Level "WARN"
+    }
 }
 
 if ([string]::IsNullOrWhiteSpace($resolvedArchivePath)) {
-    throw "ARTIFACT_ARCHIVE_REQUIRED: Approved release '$ApprovedReleaseId' requires a verified release archive (-SourceArchivePath, $ArtifactsDir\${ApprovedReleaseId}.zip, or approvedEntry.artifactUrl)."
+    throw "ARTIFACT_ARCHIVE_REQUIRED: ARTIFACT_NOT_AVAILABLE - Approved release '$ApprovedReleaseId' requires a verified release archive (-SourceArchivePath, $ArtifactsDir\${ApprovedReleaseId}.zip, approvedEntry.artifactUrl, or GitHub Release tag asset)."
 }
 if (-not (Test-Path -LiteralPath $resolvedArchivePath -PathType Leaf)) {
     throw "ARTIFACT_ARCHIVE_NOT_FOUND: Archive '$resolvedArchivePath' not found."
@@ -421,6 +701,9 @@ Assert-NoReparsePoint -TargetPath $resolvedArchivePath
 $actualArchiveSha = (Get-FileHash -LiteralPath $resolvedArchivePath -Algorithm SHA256).Hash.ToLowerInvariant()
 if ($actualArchiveSha -ne $expectedArchiveSha) {
     throw "ARTIFACT_SHA256_MISMATCH: Expected archive SHA-256 '$expectedArchiveSha', got '$actualArchiveSha'."
+}
+if (-not [string]::IsNullOrWhiteSpace($resolvedSidecarShaPath)) {
+    Assert-SamAttSidecarSha256File -SidecarPath $resolvedSidecarShaPath -ExpectedSha256 $expectedArchiveSha -ActualSha256 $actualArchiveSha
 }
 
 Write-SamAttDeployLog -Message "[Stage 1/6] Staging verified source (ArchiveSHA=$actualArchiveSha, Commit=$TargetCommit) into $stagedSrcDir..." -LogFilePath $LogFilePath -Level "STEP"
@@ -459,6 +742,11 @@ if (Test-Path -LiteralPath $srcManifestPath) {
         throw "COMMIT_MISMATCH: Source package release-manifest commitSha '$($srcManifest.commitSha)' != approved '$TargetCommit'."
     }
 }
+if ([string]::IsNullOrWhiteSpace($resolvedProvenancePath)) {
+    $bundledProv = Join-Path $stagedSrcDir "build-provenance.json"
+    if (Test-Path -LiteralPath $bundledProv -PathType Leaf) { $resolvedProvenancePath = $bundledProv }
+}
+Assert-SamAttProvenanceAndScannerManifest -ProvenancePath $resolvedProvenancePath -TargetCommit $TargetCommit -ActualArchiveSha $actualArchiveSha -ScannerManifestPath $resolvedScannerManPath -ExtractedRootDir $stagedSrcDir
 
 Write-SamAttDeployLog -Message "[Stage 2/6] Mirroring clean application source into $stagedAppDir (root-scoped exclusions)..." -LogFilePath $LogFilePath -Level "STEP"
 Invoke-SamAttRobocopyMirror -SourceDir $stagedSrcDir -DestDir $stagedAppDir -Mirror -ExcludeNodeModules -LogFilePath $LogFilePath -FailureCode "STAGE_MIRROR_FAILED"

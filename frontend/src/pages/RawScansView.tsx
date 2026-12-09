@@ -58,7 +58,13 @@ import {
 import { ScannerTimeManagementPanel } from '../components/scanners/ScannerTimeManagementPanel.tsx';
 
 type SyncHistoryPeriod = 'TODAY' | '7D' | '30D' | 'CUSTOM' | 'ALL';
-type ScannerSyncMode = 'TODAY' | 'CUSTOM_RANGE' | 'MONTHLY' | 'FULL_HISTORICAL';
+type ScannerSyncMode =
+  | 'TODAY'
+  | 'THIS_MONTH'
+  | 'PREVIOUS_MONTH'
+  | 'CUSTOM_RANGE'
+  | 'MONTHLY'
+  | 'FULL_HISTORICAL';
 type ScannerTabKey = 'SYNC' | 'DEVICES' | 'SCHEDULES' | 'HISTORY' | 'TIME_MANAGEMENT';
 
 const THAI_MONTH_NAMES = [
@@ -141,6 +147,8 @@ function isValidCalendarYmd(ymd: string): boolean {
 function formatSyncScopeLabel(scopeMode?: string | null): string {
   const mode = String(scopeMode || 'ALL').toUpperCase();
   if (mode === 'TODAY') return 'ดึงข้อมูลวันนี้';
+  if (mode === 'THIS_MONTH') return 'เดือนนี้';
+  if (mode === 'PREVIOUS_MONTH') return 'เดือนที่แล้ว';
   if (mode === 'CUSTOM_RANGE') return 'กำหนดช่วงวันที่และเวลา';
   if (mode === 'MONTHLY') return 'ดึงข้อมูลรายเดือน';
   if (mode === 'FULL_HISTORICAL' || mode === 'ALL' || mode === 'ALL_SUPPORTED') {
@@ -249,6 +257,8 @@ export function RawScansView({
   const [syncTimeTo, setSyncTimeTo] = useState('23:59');
   const [syncMachineNo, setSyncMachineNo] = useState('');
   const [lastSyncResult, setLastSyncResult] = useState<any | null>(null);
+  const [processingHistorical, setProcessingHistorical] = useState(false);
+  const [lastHistoricalProcessResult, setLastHistoricalProcessResult] = useState<any | null>(null);
   const [confirmSyncOpen, setConfirmSyncOpen] = useState(false);
   const [impactAcknowledged, setImpactAcknowledged] = useState(false);
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -480,7 +490,11 @@ export function RawScansView({
     earliestAllowedYmd: isAdmin ? null : `${defaultPrevYm}-01`,
     requiresImpactAndPasswordModes: ['MONTHLY', 'FULL_HISTORICAL', 'ALL'],
   };
-  const requiresReauth = syncMode === 'MONTHLY' || syncMode === 'FULL_HISTORICAL';
+  const requiresReauth =
+    syncMode === 'MONTHLY' ||
+    syncMode === 'THIS_MONTH' ||
+    syncMode === 'PREVIOUS_MONTH' ||
+    syncMode === 'FULL_HISTORICAL';
 
   const syncRangeValidation = useMemo(() => {
     if (syncMode === 'FULL_HISTORICAL') {
@@ -492,6 +506,9 @@ export function RawScansView({
         };
       }
       return { valid: true, message: null as string | null, spanDays: maxSyncRangeDays };
+    }
+    if (syncMode === 'THIS_MONTH' || syncMode === 'PREVIOUS_MONTH') {
+      return { valid: true, message: null as string | null, spanDays: 31 };
     }
     if (syncMode === 'MONTHLY') {
       if (!/^\d{4}-\d{2}$/.test(syncYearMonth)) {
@@ -596,16 +613,24 @@ export function RawScansView({
     if (syncMode === 'TODAY') {
       return `โหมดดึงข้อมูลวันนี้ (${formatThaiDate(initialBkk.todayYmd)} เวลา 00:00 – 23:59 น. เวลาประเทศไทย) · เป้าหมาย: ${machineText}`;
     }
+    if (syncMode === 'THIS_MONTH') {
+      return `โหมดเดือนนี้: ประจำเดือน ${formatThaiYearMonth(roleSyncPolicy.currentYearMonth)} (วันที่ 1 – สิ้นเดือน · Asia/Bangkok) · เป้าหมาย: ${machineText}`;
+    }
+    if (syncMode === 'PREVIOUS_MONTH') {
+      return `โหมดเดือนที่แล้ว: ประจำเดือน ${formatThaiYearMonth(roleSyncPolicy.previousYearMonth)} (วันที่ 1 – สิ้นเดือน · Asia/Bangkok) · เป้าหมาย: ${machineText}`;
+    }
     if (syncMode === 'MONTHLY') {
       return `โหมดดึงข้อมูลรายเดือน: ประจำเดือน ${formatThaiYearMonth(syncYearMonth)} (วันที่ 1 – สิ้นเดือน · Asia/Bangkok) · เป้าหมาย: ${machineText}`;
     }
     if (syncMode === 'CUSTOM_RANGE') {
       return `โหมดเลือกช่วงวันที่และเวลา: ${formatThaiDate(syncDateFrom)} ${syncTimeFrom} น. ถึง ${formatThaiDate(syncDateTo)} ${syncTimeTo} น. (${syncRangeValidation.spanDays || 1} วัน · เขตเวลา Asia/Bangkok) · เป้าหมาย: ${machineText}`;
     }
-    return `โหมดดึงข้อมูลย้อนหลังทั้งหมด (Admin เท่านั้น · สูงสุด ${maxSyncRangeDays} วันตามข้อจำกัดของโปรแกรมอ่านเครื่องสแกน) · เป้าหมาย: ${machineText}`;
+    return `โหมดดึงข้อมูลย้อนหลังทั้งหมด (Admin เท่านั้น · สูงสุด ${maxSyncRangeDays} วันจากเครื่องสแกน และประมวลผลย้อนหลังทั้งหมดในฐานข้อมูล) · เป้าหมาย: ${machineText}`;
   }, [
     syncMode,
     syncYearMonth,
+    roleSyncPolicy.currentYearMonth,
+    roleSyncPolicy.previousYearMonth,
     syncMachineNo,
     initialBkk.todayYmd,
     syncDateFrom,
@@ -617,7 +642,7 @@ export function RawScansView({
   ]);
 
   function handleRequestOpenSyncConfirm() {
-    if (syncingHardware) return;
+    if (syncingHardware || processingHistorical) return;
     if (!syncRangeValidation.valid) {
       setError({
         code: 'INVALID_DATE_TIME_RANGE',
@@ -686,6 +711,10 @@ export function RawScansView({
       }
       if (syncMode === 'MONTHLY') {
         payload.yearMonth = syncYearMonth;
+      } else if (syncMode === 'THIS_MONTH') {
+        payload.yearMonth = roleSyncPolicy.currentYearMonth;
+      } else if (syncMode === 'PREVIOUS_MONTH') {
+        payload.yearMonth = roleSyncPolicy.previousYearMonth;
       } else if (syncMode === 'CUSTOM_RANGE') {
         payload.dateFrom = syncDateFrom;
         payload.timeFrom = syncTimeFrom;
@@ -727,6 +756,7 @@ export function RawScansView({
           : `${basePrefix}: อ่านจากเครื่อง ${readDevice} · ตรงช่วง ${matchedInRange} (กรองออก ${filteredOut}) · บันทึกใหม่ ${newInserted} · ข้ามซ้ำ ${dupSkipped} · จับคู่บุคลากร ${matchedScansCount} · อัปเดตเวร ${attCreated + attUpdated} รายการ`;
 
       setLastSyncResult(res);
+      setLastHistoricalProcessResult(null);
       setSyncPercent(100);
       setSyncStatus(isPartial ? 'PARTIAL_SUCCESS' : 'SUCCESS');
       setSyncStageLabel(formatJobStageLabel(isPartial ? 'PARTIAL_SUCCESS' : 'COMPLETED'));
@@ -783,6 +813,77 @@ export function RawScansView({
       }
     } finally {
       setSyncingHardware(false);
+    }
+  }
+
+  async function handleStandaloneHistoricalProcess(
+    retryFailedBatches?: Array<{ dateFrom: string; dateTo: string }>
+  ) {
+    if (syncingHardware || processingHistorical) return;
+    if (!retryFailedBatches && !syncRangeValidation.valid) {
+      setError({
+        code: 'INVALID_DATE_TIME_RANGE',
+        message: syncRangeValidation.message || 'ช่วงวันที่และเวลาที่เลือกไม่ถูกต้อง',
+      });
+      return;
+    }
+
+    setProcessingHistorical(true);
+    setError(null);
+    setNotice(null);
+
+    try {
+      const payload: Record<string, unknown> = {
+        dateMode: syncMode,
+        chunkDays: 14,
+      };
+      if (syncMode === 'MONTHLY') {
+        payload.yearMonth = syncYearMonth;
+      } else if (syncMode === 'THIS_MONTH') {
+        payload.yearMonth = roleSyncPolicy.currentYearMonth;
+      } else if (syncMode === 'PREVIOUS_MONTH') {
+        payload.yearMonth = roleSyncPolicy.previousYearMonth;
+      } else if (syncMode === 'CUSTOM_RANGE') {
+        payload.dateFrom = syncDateFrom;
+        payload.dateTo = syncDateTo;
+      }
+      if (retryFailedBatches && retryFailedBatches.length > 0) {
+        payload.retryBatches = retryFailedBatches;
+      }
+
+      const res = await apiRequest('/attendance/process-historical', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+
+      setLastHistoricalProcessResult(res);
+      const summaryObj = res.attendanceProcessingSummary || res;
+      const attChanged =
+        Number(summaryObj.attendanceCreatedCount ?? res.createdCount ?? 0) +
+        Number(summaryObj.attendanceUpdatedCount ?? res.updatedCount ?? 0);
+      const closedSkipped = Array.isArray(res.closedPeriodsSkipped)
+        ? res.closedPeriodsSkipped.length
+        : Number(res.closedPeriodSkippedCount ?? 0);
+      const summaryNotice = `ประมวลผลเวลาปฏิบัติงานจากข้อมูลสแกนดิบในฐานข้อมูลเสร็จสิ้น (${res.dateFrom || '-'} ถึง ${res.dateTo || '-'}): อัปเดตตารางเวร ${attChanged} รายการ${
+        closedSkipped > 0 ? ` · ข้ามเดือนปิดงวด ${closedSkipped} เดือน` : ''
+      }`;
+      setNotice(res.warningMessage ? `${summaryNotice} — ${res.warningMessage}` : summaryNotice);
+      toast.showSuccess('ประมวลผลย้อนหลังจากฐานข้อมูลสำเร็จ', summaryNotice);
+      await loadData(false);
+    } catch (err) {
+      const msg =
+        err instanceof ApiClientError
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : 'ไม่สามารถประมวลผลเวลาปฏิบัติงานย้อนหลังจากฐานข้อมูลได้';
+      setError({
+        code: err instanceof ApiClientError ? err.code : undefined,
+        message: msg,
+      });
+      toast.showError('ประมวลผลย้อนหลังไม่สำเร็จ', msg);
+    } finally {
+      setProcessingHistorical(false);
     }
   }
 
@@ -1190,15 +1291,35 @@ export function RawScansView({
                   />
 
                   <div
-                    className={`grid grid-cols-1 md:grid-cols-2 ${isAdmin ? 'xl:grid-cols-4' : 'xl:grid-cols-3'} gap-3`}
+                    className={`grid grid-cols-1 md:grid-cols-2 ${isAdmin ? 'xl:grid-cols-3' : 'xl:grid-cols-3'} gap-3`}
                   >
                     {(
                       [
                         {
                           key: 'TODAY',
-                          title: 'ดึงข้อมูลวันนี้',
+                          title: 'วันนี้',
                           desc: `เฉพาะวันนี้ (${formatThaiDate(initialBkk.todayYmd)} 00:00 – 23:59 น.)`,
                           badge: null,
+                        },
+                        {
+                          key: 'THIS_MONTH',
+                          title: 'เดือนนี้',
+                          desc: `ตลอดเดือน ${formatThaiYearMonth(roleSyncPolicy.currentYearMonth)} (ถึงปัจจุบัน)`,
+                          badge: 'ต้องยืนยันรหัสผ่านเมื่อดึงเครื่อง',
+                        },
+                        {
+                          key: 'PREVIOUS_MONTH',
+                          title: 'เดือนที่แล้ว',
+                          desc: `ตลอดเดือน ${formatThaiYearMonth(roleSyncPolicy.previousYearMonth)} (ข้อมูลย้อนหลัง 1 เดือน)`,
+                          badge: 'ต้องยืนยันรหัสผ่านเมื่อดึงเครื่อง',
+                        },
+                        {
+                          key: 'MONTHLY',
+                          title: 'เลือกเดือน (Monthly)',
+                          desc: isAdmin
+                            ? 'เลือกเดือนปฏิทินย้อนหลังได้ทุกเดือนที่ต้องการ'
+                            : 'เลือกได้เฉพาะเดือนปัจจุบันและเดือนก่อนหน้า 1 เดือน',
+                          badge: 'ต้องยืนยันรหัสผ่านเมื่อดึงเครื่อง',
                         },
                         {
                           key: 'CUSTOM_RANGE',
@@ -1208,20 +1329,12 @@ export function RawScansView({
                             : `ระบุวัน-เวลาเองได้ตั้งแต่ ${formatThaiDate(roleSyncPolicy.earliestAllowedYmd || initialBkk.monthStartYmd)} เป็นต้นไป`,
                           badge: null,
                         },
-                        {
-                          key: 'MONTHLY',
-                          title: 'ดึงข้อมูลรายเดือน (Monthly)',
-                          desc: isAdmin
-                            ? 'เลือกดึงข้อมูลเต็มเดือนปฏิทิน (ยืนยันผลกระทบ + รหัสผ่าน)'
-                            : 'ดึงเต็มเดือนได้เฉพาะเดือนปัจจุบันและเดือนก่อนหน้า 1 เดือน',
-                          badge: 'ต้องยืนยันรหัสผ่าน',
-                        },
                         ...(isAdmin
                           ? [
                               {
                                 key: 'FULL_HISTORICAL' as ScannerSyncMode,
-                                title: 'ดึงย้อนหลังทั้งหมด (Admin)',
-                                desc: `ดึงทั้งหมดเท่าที่โปรแกรมอ่านเครื่องสแกนรองรับ (สูงสุด ${maxSyncRangeDays} วัน)`,
+                                title: 'ข้อมูลย้อนหลังทั้งหมด (Admin)',
+                                desc: `ดึงเครื่องสแกนสูงสุด ${maxSyncRangeDays} วัน และประมวลผลข้อมูลทั้งหมดในฐานข้อมูลแบบแบ่ง Batch`,
                                 badge: 'เฉพาะ Admin · ยืนยันรหัสผ่าน',
                               },
                             ]
@@ -1238,7 +1351,7 @@ export function RawScansView({
                         <button
                           key={opt.key}
                           type="button"
-                          disabled={syncingHardware}
+                          disabled={syncingHardware || processingHistorical}
                           onClick={() => {
                             setSyncMode(opt.key);
                             setError(null);
@@ -1531,25 +1644,49 @@ export function RawScansView({
                       </select>
                     </div>
 
-                    <button
-                      type="button"
-                      disabled={syncingHardware || !syncRangeValidation.valid}
-                      onClick={handleRequestOpenSyncConfirm}
-                      className="ent-btn-primary w-full md:w-auto h-10 px-5"
-                    >
-                      <RefreshCw className={`w-4 h-4 ${syncingHardware ? 'animate-spin' : ''}`} />
-                      <span>
-                        {syncingHardware
-                          ? 'กำลังดึงข้อมูลจากเครื่องสแกน...'
-                          : syncMode === 'TODAY'
-                            ? 'ดึงข้อมูลวันนี้จากเครื่องสแกน'
-                            : syncMode === 'MONTHLY'
-                              ? `ดึงข้อมูลรายเดือน (${syncYearMonth})`
-                              : syncMode === 'CUSTOM_RANGE'
-                                ? 'ดึงข้อมูลตามช่วงวันที่และเวลาที่เลือก'
-                                : 'ดึงข้อมูลย้อนหลังทั้งหมด (Admin)'}
-                      </span>
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2.5 w-full md:w-auto">
+                      <button
+                        type="button"
+                        disabled={syncingHardware || processingHistorical || !syncRangeValidation.valid}
+                        onClick={() => handleStandaloneHistoricalProcess()}
+                        className="ent-btn-secondary w-full md:w-auto h-10 px-4"
+                      >
+                        {processingHistorical ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <RotateCcw className="w-4 h-4 text-[#4E3978]" />
+                        )}
+                        <span>
+                          {processingHistorical
+                            ? 'กำลังประมวลผลจากฐานข้อมูล...'
+                            : 'ประมวลผลเวลาปฏิบัติงานจากสแกนดิบในฐานข้อมูล (ไม่ดึงเครื่องสแกน)'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={syncingHardware || processingHistorical || !syncRangeValidation.valid}
+                        onClick={handleRequestOpenSyncConfirm}
+                        className="ent-btn-primary w-full md:w-auto h-10 px-5"
+                      >
+                        <RefreshCw className={`w-4 h-4 ${syncingHardware ? 'animate-spin' : ''}`} />
+                        <span>
+                          {syncingHardware
+                            ? 'กำลังดึงข้อมูลจากเครื่องสแกน...'
+                            : syncMode === 'TODAY'
+                              ? 'ดึงข้อมูลวันนี้จากเครื่องสแกน'
+                              : syncMode === 'THIS_MONTH'
+                                ? `ดึงข้อมูลเดือนนี้ (${roleSyncPolicy.currentYearMonth})`
+                                : syncMode === 'PREVIOUS_MONTH'
+                                  ? `ดึงข้อมูลเดือนที่แล้ว (${roleSyncPolicy.previousYearMonth})`
+                                  : syncMode === 'MONTHLY'
+                                    ? `ดึงข้อมูลรายเดือน (${syncYearMonth})`
+                                    : syncMode === 'CUSTOM_RANGE'
+                                      ? 'ดึงข้อมูลตามช่วงวันที่และเวลาที่เลือก'
+                                      : 'ดึงข้อมูลย้อนหลังทั้งหมด (Admin)'}
+                        </span>
+                      </button>
+                    </div>
                   </div>
 
                   {/* Subtle Explanation Footer */}
@@ -1557,133 +1694,267 @@ export function RawScansView({
                     <Info className="w-4 h-4 text-[#8066B5] shrink-0 mt-0.5" aria-hidden="true" />
                     <span>
                       {scannerData?.syncRangeCapabilities?.explanationTh ||
-                        `ระบบอ่านข้อมูลจากโปรแกรมเครื่องสแกนเดิมของโรงพยาบาล แล้วคัดกรองเฉพาะรายการที่มีเวลา (Asia/Bangkok) อยู่ในช่วงที่เลือกบน Backend ก่อนบันทึก รายการนอกช่วงจะไม่ถูกบันทึก`}
+                        `ระบบอ่านข้อมูลจากโปรแกรมเครื่องสแกนเดิมของโรงพยาบาล แล้วคัดกรองเฉพาะรายการที่มีเวลา (Asia/Bangkok) อยู่ในช่วงที่เลือกบน Backend ก่อนบันทึก หรือกดประมวลผลจากสแกนดิบในฐานข้อมูลโดยตรงได้ทันที`}
                     </span>
                   </div>
                 </div>
 
-                {/* Live Sync Result Summary (Explicitly showing New, Duplicates, Matched, Attendance, Partial Warning) */}
-                {lastSyncResult && (
-                  <div
-                    className={`p-5 sm:p-6 space-y-3 ${
-                      lastSyncResult.status === 'PARTIAL_SUCCESS'
-                        ? 'bg-[#FEF7EA]/80'
-                        : 'bg-[#EEF8F4]/70'
-                    }`}
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div
-                        className={`inline-flex items-center gap-2 font-bold text-[14.5px] ${
-                          lastSyncResult.status === 'PARTIAL_SUCCESS'
-                            ? 'text-[#B87516]'
-                            : 'text-[#198568]'
-                        }`}
-                      >
-                        {lastSyncResult.status === 'PARTIAL_SUCCESS' ? (
-                          <AlertTriangle className="w-4.5 h-4.5 shrink-0" />
-                        ) : (
-                          <CheckCircle2 className="w-4.5 h-4.5 shrink-0" />
-                        )}
-                        <span>
-                          {lastSyncResult.status === 'PARTIAL_SUCCESS'
-                            ? 'ผลการดึงข้อมูลรอบล่าสุด (สำเร็จบางส่วน)'
-                            : 'ผลการดึงข้อมูลรอบล่าสุด'}{' '}
-                          (#{lastSyncResult.syncRunId} · {formatSyncScopeLabel(lastSyncResult.syncMode)}
-                          {lastSyncResult.yearMonth ? ` · ${lastSyncResult.yearMonth}` : ''})
-                        </span>
-                      </div>
-                      {lastSyncResult.filterFromBkk && lastSyncResult.filterToBkk && (
-                        <span className="font-mono text-[12.5px] text-[#292638] tabular-nums">
-                          {lastSyncResult.filterFromBkk} ถึง {lastSyncResult.filterToBkk}
-                        </span>
+                {/* Separated Results Panel: Scanner Import Result vs Attendance Processing Result */}
+                {(lastSyncResult || lastHistoricalProcessResult) && (() => {
+                  const scanImport = lastSyncResult?.scannerImportSummary || lastSyncResult || null;
+                  const attProc =
+                    lastHistoricalProcessResult?.attendanceProcessingSummary ||
+                    lastSyncResult?.attendanceProcessingSummary ||
+                    (lastHistoricalProcessResult
+                      ? {
+                          status: lastHistoricalProcessResult.status || 'SUCCESS',
+                          dateFrom: lastHistoricalProcessResult.dateFrom,
+                          dateTo: lastHistoricalProcessResult.dateTo,
+                          matchedInRangeCount: lastHistoricalProcessResult.matchedInRangeCount ?? 0,
+                          unmappedCount: lastHistoricalProcessResult.unmappedCount ?? 0,
+                          attendanceCreatedCount: lastHistoricalProcessResult.createdCount ?? 0,
+                          attendanceUpdatedCount: lastHistoricalProcessResult.updatedCount ?? 0,
+                          unchangedCount: lastHistoricalProcessResult.unchangedCount ?? 0,
+                          closedPeriodsSkipped: lastHistoricalProcessResult.closedPeriodsSkipped || [],
+                          batchesTotal: lastHistoricalProcessResult.batchesTotal ?? 1,
+                          batchesCompleted: lastHistoricalProcessResult.batchesCompleted ?? 1,
+                          batchesFailed: lastHistoricalProcessResult.batchesFailed ?? 0,
+                          failedBatches: lastHistoricalProcessResult.failedBatches || [],
+                        }
+                      : lastSyncResult
+                        ? {
+                            status: lastSyncResult.attendanceStatus || lastSyncResult.status || 'SUCCESS',
+                            dateFrom: lastSyncResult.filterFromBkk?.slice(0, 10) || null,
+                            dateTo: lastSyncResult.filterToBkk?.slice(0, 10) || null,
+                            matchedInRangeCount: lastSyncResult.matchedScansCount ?? 0,
+                            unmappedCount: lastResultUnmapped,
+                            attendanceCreatedCount: lastSyncResult.attendanceCreatedCount ?? 0,
+                            attendanceUpdatedCount: lastSyncResult.attendanceUpdatedCount ?? 0,
+                            unchangedCount: lastSyncResult.attendanceUnchangedCount ?? 0,
+                            closedPeriodsSkipped: lastSyncResult.closedPeriodsSkipped || [],
+                            batchesTotal: lastSyncResult.batchesTotal ?? 1,
+                            batchesCompleted: lastSyncResult.batchesCompleted ?? 1,
+                            batchesFailed: lastSyncResult.batchesFailed ?? 0,
+                            failedBatches: lastSyncResult.failedBatches || [],
+                          }
+                        : null);
+
+                  const failedBatches: Array<{ dateFrom: string; dateTo: string; errorMessage?: string }> =
+                    Array.isArray(attProc?.failedBatches) ? attProc.failedBatches : [];
+                  const closedSkipped: string[] = Array.isArray(attProc?.closedPeriodsSkipped)
+                    ? attProc.closedPeriodsSkipped
+                    : [];
+                  const hasPartial =
+                    lastSyncResult?.status === 'PARTIAL_SUCCESS' ||
+                    attProc?.status === 'PARTIAL_SUCCESS' ||
+                    failedBatches.length > 0;
+
+                  return (
+                    <div
+                      className={`p-5 sm:p-6 space-y-4 ${
+                        hasPartial ? 'bg-[#FEF7EA]/80' : 'bg-[#EEF8F4]/70'
+                      }`}
+                    >
+                      {lastSyncResult && scanImport && (
+                        <div className="space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div
+                              className={`inline-flex items-center gap-2 font-bold text-[14.5px] ${
+                                lastSyncResult.status === 'PARTIAL_SUCCESS'
+                                  ? 'text-[#B87516]'
+                                  : 'text-[#198568]'
+                              }`}
+                            >
+                              {lastSyncResult.status === 'PARTIAL_SUCCESS' ? (
+                                <AlertTriangle className="w-4.5 h-4.5 shrink-0" />
+                              ) : (
+                                <CheckCircle2 className="w-4.5 h-4.5 shrink-0" />
+                              )}
+                              <span>
+                                1) ผลการดึงข้อมูลจากเครื่องสแกน (Scanner Import Result) (#{lastSyncResult.syncRunId} ·{' '}
+                                {formatSyncScopeLabel(lastSyncResult.syncMode)}
+                                {lastSyncResult.yearMonth ? ` · ${lastSyncResult.yearMonth}` : ''})
+                              </span>
+                            </div>
+                            {lastSyncResult.filterFromBkk && lastSyncResult.filterToBkk && (
+                              <span className="font-mono text-[12.5px] text-[#292638] tabular-nums">
+                                {lastSyncResult.filterFromBkk} ถึง {lastSyncResult.filterToBkk}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="his-surface grid grid-cols-2 sm:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x divide-[#E8E4EF]">
+                            <div className="p-3">
+                              <div className="text-[12px] text-[#777287]">อ่านจากเครื่อง</div>
+                              <div className="font-mono font-bold text-[18px] text-[#292638] tabular-nums mt-0.5">
+                                {scanImport.totalReadFromDevice ?? scanImport.totalRead ?? 0}
+                              </div>
+                            </div>
+                            <div className="p-3">
+                              <div className="text-[12px] text-[#777287]">ตรงช่วงที่เลือก</div>
+                              <div className="font-mono font-bold text-[18px] text-[#4E3978] tabular-nums mt-0.5">
+                                {scanImport.matchedInRange ?? scanImport.totalRead ?? 0}
+                              </div>
+                            </div>
+                            <div className="p-3">
+                              <div className="text-[12px] text-[#777287]">บันทึกใหม่ลงฐานข้อมูล</div>
+                              <div className="font-mono font-bold text-[18px] text-[#198568] tabular-nums mt-0.5">
+                                {scanImport.newInserted ?? 0}
+                              </div>
+                            </div>
+                            <div className="p-3">
+                              <div className="text-[12px] text-[#777287]">ข้ามรายการซ้ำ</div>
+                              <div className="font-mono font-bold text-[18px] text-[#777287] tabular-nums mt-0.5">
+                                {scanImport.duplicatesSkipped ?? 0}
+                              </div>
+                            </div>
+                            <div className="p-3">
+                              <div className="text-[12px] text-[#777287]">อ่านไม่สำเร็จ</div>
+                              <div className="font-mono font-bold text-[18px] text-[#C74455] tabular-nums mt-0.5">
+                                {scanImport.failedCount ?? 0}
+                              </div>
+                            </div>
+                          </div>
+
+                          {Array.isArray(lastSyncResult.machineResults) &&
+                            lastSyncResult.machineResults.length > 0 && (
+                              <div className="flex flex-wrap gap-2">
+                                {lastSyncResult.machineResults.map((mr: any, idx: number) => (
+                                  <StatusBadge
+                                    key={`${mr.machineNo}-${idx}`}
+                                    tone={
+                                      String(mr.status || '').toUpperCase() === 'OK'
+                                        ? 'success'
+                                        : 'danger'
+                                    }
+                                    label={`เครื่อง #${mr.machineNo}: ${mr.status}${typeof mr.eventsRead === 'number' ? ` (${mr.eventsRead} รายการ)` : ''}${mr.message ? ` — ${mr.message}` : ''}`}
+                                    compact
+                                  />
+                                ))}
+                              </div>
+                            )}
+                        </div>
+                      )}
+
+                      {attProc && (
+                        <div className="space-y-2.5 pt-2 border-t border-[#E8E4EF]">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="inline-flex items-center gap-2 font-bold text-[14.5px] text-[#4E3978]">
+                              <ShieldCheck className="w-4.5 h-4.5 shrink-0" />
+                              <span>
+                                {lastSyncResult ? '2) ' : ''}ผลการประมวลผลเวลาปฏิบัติงาน (Attendance Processing Result)
+                              </span>
+                            </div>
+                            {attProc.dateFrom && attProc.dateTo && (
+                              <span className="font-mono text-[12.5px] text-[#292638] tabular-nums">
+                                ช่วงประมวลผล: {attProc.dateFrom} ถึง {attProc.dateTo} · Batch {attProc.batchesCompleted ?? 1}/{attProc.batchesTotal ?? 1}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="his-surface grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 divide-y sm:divide-y-0 sm:divide-x divide-[#E8E4EF]">
+                            <div className="p-3">
+                              <div className="text-[12px] text-[#777287]">จับคู่บุคลากรได้</div>
+                              <div className="font-mono font-bold text-[18px] text-[#198568] tabular-nums mt-0.5">
+                                {attProc.matchedInRangeCount ?? attProc.matchedScansCount ?? 0}
+                              </div>
+                            </div>
+                            <div className="p-3">
+                              <div className="text-[12px] text-[#777287]">ยังจับคู่ไม่ได้</div>
+                              <div
+                                className={`font-mono font-bold text-[18px] tabular-nums mt-0.5 ${
+                                  Number(attProc.unmappedCount ?? 0) > 0
+                                    ? 'text-[#B87516]'
+                                    : 'text-[#777287]'
+                                }`}
+                              >
+                                {attProc.unmappedCount ?? 0}
+                              </div>
+                            </div>
+                            <div className="p-3">
+                              <div className="text-[12px] text-[#777287]">สร้าง/อัปเดตเวร</div>
+                              <div className="font-mono font-bold text-[18px] text-[#4E3978] tabular-nums mt-0.5">
+                                {Number(attProc.attendanceCreatedCount ?? 0) +
+                                  Number(attProc.attendanceUpdatedCount ?? 0)}
+                              </div>
+                            </div>
+                            <div className="p-3">
+                              <div className="text-[12px] text-[#777287]">ไม่เปลี่ยนแปลง</div>
+                              <div className="font-mono font-bold text-[18px] text-[#777287] tabular-nums mt-0.5">
+                                {attProc.unchangedCount ?? 0}
+                              </div>
+                            </div>
+                            <div className="p-3">
+                              <div className="text-[12px] text-[#777287]">ข้ามเดือนปิดงวด</div>
+                              <div className="font-mono font-bold text-[18px] text-[#B87516] tabular-nums mt-0.5">
+                                {closedSkipped.length}
+                              </div>
+                            </div>
+                            <div className="p-3">
+                              <div className="text-[12px] text-[#777287]">Batch ล้มเหลว</div>
+                              <div
+                                className={`font-mono font-bold text-[18px] tabular-nums mt-0.5 ${
+                                  failedBatches.length > 0 ? 'text-[#C74455]' : 'text-[#198568]'
+                                }`}
+                              >
+                                {failedBatches.length}
+                              </div>
+                            </div>
+                          </div>
+
+                          {closedSkipped.length > 0 && (
+                            <p className="text-[12.5px] font-medium text-[#B87516]">
+                              ข้ามเดือนที่ปิดงวดแล้ว (Closed Periods Skipped): {closedSkipped.join(', ')}
+                            </p>
+                          )}
+
+                          {failedBatches.length > 0 && (
+                            <div className="p-3 rounded-lg bg-[#FDF2F4] border border-[#C74455]/25 flex flex-wrap items-center justify-between gap-2">
+                              <div className="text-[12.5px] text-[#C74455] font-medium">
+                                พบ Batch ที่ประมวลผลไม่สำเร็จ {failedBatches.length} ช่วง:{' '}
+                                {failedBatches.map((b) => `${b.dateFrom}..${b.dateTo}`).join(', ')}
+                              </div>
+                              <button
+                                type="button"
+                                disabled={processingHistorical || syncingHardware}
+                                onClick={() =>
+                                  handleStandaloneHistoricalProcess(
+                                    failedBatches.map((b) => ({
+                                      dateFrom: b.dateFrom,
+                                      dateTo: b.dateTo,
+                                    }))
+                                  )
+                                }
+                                className="ent-btn-secondary h-8 px-3 text-[12.5px]"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                <span>ลองประมวลผล Batch ที่ล้มเหลวใหม่</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {lastSyncResult?.warningMessage && (
+                        <p className="text-[12.5px] font-medium text-[#B87516]">
+                          {lastSyncResult.warningMessage}
+                        </p>
+                      )}
+
+                      {lastSyncResult?.exeLimitationWarning && (
+                        <p className="text-[12.5px] text-[#777287]">
+                          {lastSyncResult.exeLimitationWarning}
+                        </p>
+                      )}
+
+                      {lastSyncResult?.filterModeNotice && (
+                        <p className="text-[12.5px] text-[#292638]">
+                          {lastSyncResult.filterModeNotice}
+                        </p>
                       )}
                     </div>
-
-                    <div className="his-surface grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 divide-y sm:divide-y-0 sm:divide-x divide-[#E8E4EF]">
-                      <div className="p-3">
-                        <div className="text-[12px] text-[#777287]">อ่านจากเครื่อง</div>
-                        <div className="font-mono font-bold text-[18px] text-[#292638] tabular-nums mt-0.5">
-                          {lastSyncResult.totalReadFromDevice ?? lastSyncResult.totalRead ?? 0}
-                        </div>
-                      </div>
-                      <div className="p-3">
-                        <div className="text-[12px] text-[#777287]">ตรงช่วงที่เลือก</div>
-                        <div className="font-mono font-bold text-[18px] text-[#4E3978] tabular-nums mt-0.5">
-                          {lastSyncResult.matchedInRange ?? lastSyncResult.totalRead ?? 0}
-                        </div>
-                      </div>
-                      <div className="p-3">
-                        <div className="text-[12px] text-[#777287]">บันทึกใหม่</div>
-                        <div className="font-mono font-bold text-[18px] text-[#198568] tabular-nums mt-0.5">
-                          {lastSyncResult.newInserted ?? 0}
-                        </div>
-                      </div>
-                      <div className="p-3">
-                        <div className="text-[12px] text-[#777287]">ข้ามซ้ำ</div>
-                        <div className="font-mono font-bold text-[18px] text-[#777287] tabular-nums mt-0.5">
-                          {lastSyncResult.duplicatesSkipped ?? 0}
-                        </div>
-                      </div>
-                      <div className="p-3">
-                        <div className="text-[12px] text-[#777287]">จับคู่บุคลากรได้</div>
-                        <div className="font-mono font-bold text-[18px] text-[#198568] tabular-nums mt-0.5">
-                          {lastSyncResult.matchedScansCount ?? 0}
-                        </div>
-                      </div>
-                      <div className="p-3">
-                        <div className="text-[12px] text-[#777287]">ยังจับคู่ไม่ได้</div>
-                        <div
-                          className={`font-mono font-bold text-[18px] tabular-nums mt-0.5 ${
-                            Number(lastResultUnmapped) > 0 ? 'text-[#B87516]' : 'text-[#777287]'
-                          }`}
-                        >
-                          {lastResultUnmapped}
-                        </div>
-                      </div>
-                      <div className="p-3">
-                        <div className="text-[12px] text-[#777287]">อัปเดตตารางเวร</div>
-                        <div className="font-mono font-bold text-[18px] text-[#4E3978] tabular-nums mt-0.5">
-                          {Number(lastSyncResult.attendanceCreatedCount ?? 0) +
-                            Number(lastSyncResult.attendanceUpdatedCount ?? 0)}
-                        </div>
-                      </div>
-                    </div>
-
-                    {Array.isArray(lastSyncResult.machineResults) &&
-                      lastSyncResult.machineResults.length > 0 && (
-                        <div className="flex flex-wrap gap-2">
-                          {lastSyncResult.machineResults.map((mr: any, idx: number) => (
-                            <StatusBadge
-                              key={`${mr.machineNo}-${idx}`}
-                              tone={
-                                String(mr.status || '').toUpperCase() === 'OK'
-                                  ? 'success'
-                                  : 'danger'
-                              }
-                              label={`เครื่อง #${mr.machineNo}: ${mr.status}${typeof mr.eventsRead === 'number' ? ` (${mr.eventsRead} รายการ)` : ''}${mr.message ? ` — ${mr.message}` : ''}`}
-                              compact
-                            />
-                          ))}
-                        </div>
-                      )}
-
-                    {lastSyncResult.warningMessage && (
-                      <p className="text-[12.5px] font-medium text-[#B87516]">
-                        {lastSyncResult.warningMessage}
-                      </p>
-                    )}
-
-                    {lastSyncResult.exeLimitationWarning && (
-                      <p className="text-[12.5px] text-[#777287]">
-                        {lastSyncResult.exeLimitationWarning}
-                      </p>
-                    )}
-
-                    {lastSyncResult.filterModeNotice && (
-                      <p className="text-[12.5px] text-[#292638]">{lastSyncResult.filterModeNotice}</p>
-                    )}
-                  </div>
-                )}
+                  );
+                })()}
 
                 {/* ADMIN-only Collapsible Advanced Tools (6-Field JSON Ingest) */}
                 {user.role === 'ADMIN' && (
@@ -2873,7 +3144,7 @@ export function RawScansView({
         />
       )}
 
-      {/* Impact Confirmation + Actor Password Reauthentication Modal สำหรับ MONTHLY และ FULL_HISTORICAL */}
+      {/* Impact Confirmation + Actor Password Reauthentication Modal สำหรับ THIS_MONTH, PREVIOUS_MONTH, MONTHLY และ FULL_HISTORICAL */}
       {requiresReauth && (
         <SharedModal
           open={confirmSyncOpen}
@@ -2882,7 +3153,11 @@ export function RawScansView({
           title={
             syncMode === 'FULL_HISTORICAL'
               ? 'ยืนยันการดึงข้อมูลย้อนหลังทั้งหมด (Admin เท่านั้น)'
-              : `ยืนยันการดึงข้อมูลรายเดือน (${formatThaiYearMonth(syncYearMonth)})`
+              : syncMode === 'THIS_MONTH'
+                ? `ยืนยันการดึงข้อมูลเดือนนี้ (${formatThaiYearMonth(roleSyncPolicy.currentYearMonth)})`
+                : syncMode === 'PREVIOUS_MONTH'
+                  ? `ยืนยันการดึงข้อมูลเดือนที่แล้ว (${formatThaiYearMonth(roleSyncPolicy.previousYearMonth)})`
+                  : `ยืนยันการดึงข้อมูลรายเดือน (${formatThaiYearMonth(syncYearMonth)})`
           }
           maxWidthClass="max-w-xl"
         >

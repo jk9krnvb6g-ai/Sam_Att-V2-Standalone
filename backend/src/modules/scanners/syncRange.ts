@@ -16,7 +16,14 @@
  */
 import { getCurrentBangkokDateParts } from '../../utils/crypto.ts';
 
-export type ScannerSyncMode = 'TODAY' | 'CUSTOM_RANGE' | 'MONTHLY' | 'FULL_HISTORICAL' | 'ALL';
+export type ScannerSyncMode =
+  | 'TODAY'
+  | 'THIS_MONTH'
+  | 'PREVIOUS_MONTH'
+  | 'CUSTOM_RANGE'
+  | 'MONTHLY'
+  | 'FULL_HISTORICAL'
+  | 'ALL';
 export type CanonicalImportType = 'TODAY' | 'CUSTOM_RANGE' | 'MONTHLY' | 'FULL_HISTORICAL';
 
 export type ScannerFilterStrategy =
@@ -185,6 +192,10 @@ export function assertRoleAuthorizedForDateRange(params: {
     );
   }
 
+  if (normalizedMode === 'THIS_MONTH' || normalizedMode === 'PREVIOUS_MONTH') {
+    return window;
+  }
+
   if (normalizedMode === 'MONTHLY') {
     const ym = String(params.yearMonth || '').trim();
     if (!window.allowedYearMonths.includes(ym)) {
@@ -271,7 +282,8 @@ export function validateAndNormalizeScannerSyncRange(
     referenceDate?: Date;
   }
 ): ResolvedScannerSyncRange {
-  const maxRangeDays = Math.max(1, Math.min(365, Math.floor(options.maxRangeDays || 90)));
+  const maxCap = options.isScannerSyncCli ? 365 : 3660;
+  const maxRangeDays = Math.max(1, Math.min(maxCap, Math.floor(options.maxRangeDays || 90)));
   const defaultExeSyncDays = Math.max(1, Math.min(maxRangeDays, Math.floor(options.defaultExeSyncDays || 3)));
   const bkk = getCurrentBangkokDateParts(options.referenceDate || new Date());
 
@@ -293,6 +305,8 @@ export function validateAndNormalizeScannerSyncRange(
     }
   } else if (
     rawMode === 'TODAY' ||
+    rawMode === 'THIS_MONTH' ||
+    rawMode === 'PREVIOUS_MONTH' ||
     rawMode === 'CUSTOM_RANGE' ||
     rawMode === 'MONTHLY' ||
     rawMode === 'FULL_HISTORICAL' ||
@@ -304,7 +318,7 @@ export function validateAndNormalizeScannerSyncRange(
   } else {
     throw new ScannerSyncRangeError(
       'INVALID_SYNC_MODE',
-      `โหมดการดึงข้อมูลไม่ถูกต้อง (${rawMode}) รองรับเฉพาะ TODAY, CUSTOM_RANGE, MONTHLY, FULL_HISTORICAL หรือ ALL`
+      `โหมดการดึงข้อมูลไม่ถูกต้อง (${rawMode}) รองรับเฉพาะ TODAY, THIS_MONTH, PREVIOUS_MONTH, CUSTOM_RANGE, MONTHLY, FULL_HISTORICAL หรือ ALL`
     );
   }
 
@@ -336,8 +350,14 @@ export function validateAndNormalizeScannerSyncRange(
     };
   }
 
-  if (syncMode === 'MONTHLY') {
-    const rawYm = String(input?.yearMonth || '').trim();
+  if (syncMode === 'MONTHLY' || syncMode === 'THIS_MONTH' || syncMode === 'PREVIOUS_MONTH') {
+    const staffWindow = getResponsibleStaffMonthWindow(options.referenceDate);
+    const rawYm =
+      syncMode === 'THIS_MONTH'
+        ? staffWindow.currentYearMonth
+        : syncMode === 'PREVIOUS_MONTH'
+          ? staffWindow.previousYearMonth
+          : String(input?.yearMonth || '').trim();
     const bounds = parseYearMonthBounds(rawYm);
     if (!bounds) {
       throw new ScannerSyncRangeError(
@@ -362,7 +382,7 @@ export function validateAndNormalizeScannerSyncRange(
       : `ดึงข้อมูลรายเดือน ${bounds.yearMonth} (${filterFromBkk} ถึง ${filterToBkk} เวลาประเทศไทย) โดยคัดกรองเฉพาะรายการในเดือนที่เลือกบน Backend พร้อมกันข้อมูลซ้ำอัตโนมัติ`;
 
     return {
-      syncMode: 'MONTHLY',
+      syncMode,
       canonicalImportType: 'MONTHLY',
       yearMonth: bounds.yearMonth,
       timezone: 'Asia/Bangkok',

@@ -162,14 +162,89 @@ export interface ReadinessCheckItem {
   remediation?: string | null;
 }
 
+export interface GitHubArtifactUrlValidation {
+  valid: boolean;
+  normalizedUrl: string | null;
+  host: string | null;
+  errorCode: string | null;
+  reasonThai: string | null;
+}
+
+export interface ReleaseAssetVerificationInput {
+  expectedSha256: string;
+  actualArchiveSha256: string;
+  sha256SidecarText?: string | null;
+  provenanceJsonText?: string | null;
+  scannerManifestJsonText?: string | null;
+  expectedCommitSha: string;
+  expectedReleaseTag?: string | null;
+  expectedArchiveName?: string | null;
+  expectedScannerCliSha256?: string | null;
+}
+
+export interface ReleaseAssetVerificationResult {
+  ok: boolean;
+  errorCode:
+    | 'ARTIFACT_SHA256_MISMATCH'
+    | 'PROVENANCE_MISMATCH'
+    | 'SCANNER_MANIFEST_MISMATCH'
+    | null;
+  messageThai: string | null;
+  details: {
+    archiveSha256Matched: boolean;
+    sidecarMatched: boolean | null;
+    provenanceMatched: boolean | null;
+    scannerManifestMatched: boolean | null;
+  };
+}
+
+export interface DeploymentModeStatus {
+  modeA_VersionCheck: {
+    enabled: true;
+    status: 'ENABLED';
+    labelThai: string;
+    descriptionThai: string;
+  };
+  modeB_ManualWebUpdate: {
+    enabled: boolean;
+    policyGateEnabled: boolean;
+    autoUpdateIndependent: true;
+    approvedUpdateAvailable: boolean;
+    blockingReasons: string[];
+    blockingReasonCodes: string[];
+    manualFallbackCommand: string;
+    labelThai: string;
+    disabledSummaryThai: string | null;
+  };
+  modeC_AutoUpdate: {
+    enabled: false;
+    policyValue: false;
+    status: 'DISABLED_BY_POLICY';
+    labelThai: string;
+    noticeThai: string;
+  };
+  artifactDelivery: {
+    strategy: 'GITHUB_RELEASE_ASSET_WITH_SHA256';
+    requiresSha256Sidecar: boolean;
+    requiresProvenanceJson: boolean;
+    requiresScannerManifest: boolean;
+    httpsGitHubAllowlistOnly: boolean;
+    allowedHosts: string[];
+  };
+}
+
 export interface DeploymentReadinessReport {
   canDeploy: boolean;
+  canExecuteUpdate?: boolean;
   checkedAt: string;
   blockingFailures: number;
+  blockingReasons?: string[];
   warnings: number;
   passedCount: number;
   totalChecks: number;
   checks: ReadinessCheckItem[];
+  modeStatus?: DeploymentModeStatus;
+  artifactDelivery?: DeploymentModeStatus['artifactDelivery'];
 }
 
 export interface DeploymentFailureDiagnostic {
@@ -260,6 +335,445 @@ export function clearGitHubUpdateCacheForTests(): void {
 }
 
 const GITHUB_API_PREFIX = 'https://api.github.com/repos/';
+
+export const GITHUB_ALLOWED_ARTIFACT_HOSTS = [
+  'github.com',
+  'objects.githubusercontent.com',
+  'api.github.com',
+  'codeload.github.com',
+  'release-assets.githubusercontent.com',
+] as const;
+
+export function validateGitHubArtifactUrl(
+  rawUrl: string | null | undefined,
+  expectedRepo = loadConfig().github.repo
+): GitHubArtifactUrlValidation {
+  const input = String(rawUrl || '').trim();
+  if (!input) {
+    return {
+      valid: false,
+      normalizedUrl: null,
+      host: null,
+      errorCode: 'ARTIFACT_NOT_AVAILABLE',
+      reasonThai: 'ไม่พบ URL สำหรับดาวน์โหลด Release Artifact',
+    };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(input);
+  } catch {
+    return {
+      valid: false,
+      normalizedUrl: null,
+      host: null,
+      errorCode: 'INSECURE_ARTIFACT_URL',
+      reasonThai: 'รูปแบบ URL ของ Artifact ไม่ถูกต้อง',
+    };
+  }
+  if (parsed.protocol !== 'https:') {
+    return {
+      valid: false,
+      normalizedUrl: null,
+      host: parsed.hostname.toLowerCase(),
+      errorCode: 'INSECURE_ARTIFACT_URL',
+      reasonThai: `ไม่อนุญาตโปรโตคอล '${parsed.protocol}' ต้องใช้ HTTPS เท่านั้น`,
+    };
+  }
+  if (parsed.username || parsed.password) {
+    return {
+      valid: false,
+      normalizedUrl: null,
+      host: parsed.hostname.toLowerCase(),
+      errorCode: 'SSRF_BLOCKED_GITHUB_URL',
+      reasonThai: 'ไม่อนุญาตให้ระบุข้อมูลรับรอง (Credentials) ใน URL ของ Artifact',
+    };
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (!(GITHUB_ALLOWED_ARTIFACT_HOSTS as readonly string[]).includes(host)) {
+    return {
+      valid: false,
+      normalizedUrl: null,
+      host,
+      errorCode: 'ARTIFACT_HOST_NOT_ALLOWED',
+      reasonThai: `โดเมน '${host}' ไม่อยู่ในรายการ GitHub Release Allowlist ที่อนุญาต`,
+    };
+  }
+  const cleanRepo = String(expectedRepo || '').trim().toLowerCase();
+  if (cleanRepo) {
+    const pathnameLower = parsed.pathname.toLowerCase();
+    if ((host === 'github.com' || host === 'codeload.github.com') && !pathnameLower.startsWith(`/${cleanRepo}/`)) {
+      return {
+        valid: false,
+        normalizedUrl: null,
+        host,
+        errorCode: 'ARTIFACT_REPO_MISMATCH',
+        reasonThai: `URL ของ Artifact บน ${host} ไม่ตรงกับ Repository '${expectedRepo}'`,
+      };
+    }
+    if (host === 'api.github.com' && !pathnameLower.startsWith(`/repos/${cleanRepo}/`)) {
+      return {
+        valid: false,
+        normalizedUrl: null,
+        host,
+        errorCode: 'ARTIFACT_REPO_MISMATCH',
+        reasonThai: `URL ของ Artifact บน api.github.com ไม่ตรงกับ Repository '${expectedRepo}'`,
+      };
+    }
+  }
+
+  return {
+    valid: true,
+    normalizedUrl: parsed.toString(),
+    host,
+    errorCode: null,
+    reasonThai: null,
+  };
+}
+
+export function verifyGitHubReleaseAssetMetadata(
+  input: ReleaseAssetVerificationInput
+): ReleaseAssetVerificationResult {
+  const sha64Re = /^[a-f0-9]{64}$/i;
+  const commit40Re = /^[a-f0-9]{40}$/i;
+  const expectedSha = String(input.expectedSha256 || '').trim().toLowerCase();
+  const actualSha = String(input.actualArchiveSha256 || '').trim().toLowerCase();
+  const expectedCommit = String(input.expectedCommitSha || '').trim().toLowerCase();
+
+  if (!sha64Re.test(expectedSha) || !sha64Re.test(actualSha) || expectedSha !== actualSha) {
+    return {
+      ok: false,
+      errorCode: 'ARTIFACT_SHA256_MISMATCH',
+      messageThai: `ค่า SHA-256 ของ Release Archive ไม่ตรงตามที่อนุมัติ (expected=${expectedSha || 'missing'}, actual=${actualSha || 'missing'})`,
+      details: {
+        archiveSha256Matched: false,
+        sidecarMatched: null,
+        provenanceMatched: null,
+        scannerManifestMatched: null,
+      },
+    };
+  }
+
+  let sidecarMatched: boolean | null = null;
+  if (typeof input.sha256SidecarText === 'string') {
+    const sidecarTrim = input.sha256SidecarText.trim();
+    const match = sidecarTrim.match(/\b([a-f0-9]{64})\b/i);
+    if (!match || match[1].toLowerCase() !== expectedSha) {
+      return {
+        ok: false,
+        errorCode: 'ARTIFACT_SHA256_MISMATCH',
+        messageThai: 'ค่า SHA-256 ในไฟล์ sidecar (.sha256) ไม่ตรงกับ Release Artifact',
+        details: {
+          archiveSha256Matched: true,
+          sidecarMatched: false,
+          provenanceMatched: null,
+          scannerManifestMatched: null,
+        },
+      };
+    }
+    if (input.expectedArchiveName) {
+      const rest = sidecarTrim.slice(match.index! + match[1].length).trim().replace(/^\*/, '');
+      const sidecarFilename = rest ? path.basename(rest.split(/\s+/)[0]) : '';
+      if (
+        sidecarFilename &&
+        sidecarFilename.toLowerCase() !== path.basename(input.expectedArchiveName).toLowerCase()
+      ) {
+        return {
+          ok: false,
+          errorCode: 'ARTIFACT_SHA256_MISMATCH',
+          messageThai: `ชื่อไฟล์ใน .sha256 (${sidecarFilename}) ไม่ตรงกับ ${path.basename(input.expectedArchiveName)}`,
+          details: {
+            archiveSha256Matched: true,
+            sidecarMatched: false,
+            provenanceMatched: null,
+            scannerManifestMatched: null,
+          },
+        };
+      }
+    }
+    sidecarMatched = true;
+  }
+
+  let provenanceMatched: boolean | null = null;
+  if (typeof input.provenanceJsonText === 'string') {
+    let provObj: Record<string, unknown>;
+    try {
+      provObj = JSON.parse(input.provenanceJsonText.replace(/^\uFEFF/, '')) as Record<string, unknown>;
+      if (!provObj || typeof provObj !== 'object' || Array.isArray(provObj)) {
+        throw new Error('Invalid JSON object');
+      }
+    } catch {
+      return {
+        ok: false,
+        errorCode: 'PROVENANCE_MISMATCH',
+        messageThai: 'ไฟล์ build-provenance.json ไม่ถูกต้องหรือไม่ใช่ JSON',
+        details: {
+          archiveSha256Matched: true,
+          sidecarMatched,
+          provenanceMatched: false,
+          scannerManifestMatched: null,
+        },
+      };
+    }
+    const provCommit = String(provObj.commitSha || provObj.commit || '').trim().toLowerCase();
+    if (!commit40Re.test(provCommit) || provCommit !== expectedCommit) {
+      return {
+        ok: false,
+        errorCode: 'PROVENANCE_MISMATCH',
+        messageThai: `build-provenance.json มี commitSha (${provCommit || 'missing'}) ไม่ตรงกับรุ่นที่อนุมัติ (${expectedCommit})`,
+        details: {
+          archiveSha256Matched: true,
+          sidecarMatched,
+          provenanceMatched: false,
+          scannerManifestMatched: null,
+        },
+      };
+    }
+    const provTag = String(provObj.releaseTag || provObj.tagName || '').trim();
+    if (input.expectedReleaseTag && provTag && provTag !== input.expectedReleaseTag.trim()) {
+      return {
+        ok: false,
+        errorCode: 'PROVENANCE_MISMATCH',
+        messageThai: `build-provenance.json มี releaseTag (${provTag}) ไม่ตรงกับ ${input.expectedReleaseTag}`,
+        details: {
+          archiveSha256Matched: true,
+          sidecarMatched,
+          provenanceMatched: false,
+          scannerManifestMatched: null,
+        },
+      };
+    }
+    const provSha = String(provObj.archiveSha256 || provObj.artifactSha256 || provObj.sha256 || '')
+      .trim()
+      .toLowerCase();
+    if (provSha && provSha !== expectedSha) {
+      return {
+        ok: false,
+        errorCode: 'PROVENANCE_MISMATCH',
+        messageThai: 'build-provenance.json ระบุ archiveSha256 ไม่ตรงกับ Release Archive',
+        details: {
+          archiveSha256Matched: true,
+          sidecarMatched,
+          provenanceMatched: false,
+          scannerManifestMatched: null,
+        },
+      };
+    }
+    provenanceMatched = true;
+  }
+
+  let scannerManifestMatched: boolean | null = null;
+  if (typeof input.scannerManifestJsonText === 'string') {
+    let manObj: Record<string, unknown>;
+    try {
+      manObj = JSON.parse(input.scannerManifestJsonText.replace(/^\uFEFF/, '')) as Record<string, unknown>;
+      if (!manObj || typeof manObj !== 'object' || Array.isArray(manObj)) {
+        throw new Error('Invalid JSON object');
+      }
+    } catch {
+      return {
+        ok: false,
+        errorCode: 'SCANNER_MANIFEST_MISMATCH',
+        messageThai: 'ไฟล์ ScannerTimeCli.manifest.json เสียหายหรือไม่ใช่ JSON ที่ถูกต้อง',
+        details: {
+          archiveSha256Matched: true,
+          sidecarMatched,
+          provenanceMatched,
+          scannerManifestMatched: false,
+        },
+      };
+    }
+    const manCommit = String(manObj.commitSha || manObj.sourceCommit || '').trim().toLowerCase();
+    if (manCommit && manCommit !== expectedCommit) {
+      return {
+        ok: false,
+        errorCode: 'SCANNER_MANIFEST_MISMATCH',
+        messageThai: `ScannerTimeCli.manifest.json มี commitSha (${manCommit}) ไม่ตรงกับ ${expectedCommit}`,
+        details: {
+          archiveSha256Matched: true,
+          sidecarMatched,
+          provenanceMatched,
+          scannerManifestMatched: false,
+        },
+      };
+    }
+    const filesField = manObj.files ?? manObj.artifacts ?? manObj.entries;
+    const hasFileList = Array.isArray(filesField)
+      ? filesField.length > 0
+      : Boolean(filesField && typeof filesField === 'object' && Object.keys(filesField).length > 0);
+    const hasDirectSha = typeof manObj.exeSha256 === 'string' || typeof manObj.sha256 === 'string';
+    if (!hasFileList && !hasDirectSha) {
+      return {
+        ok: false,
+        errorCode: 'SCANNER_MANIFEST_MISMATCH',
+        messageThai: 'ScannerTimeCli.manifest.json ไม่มีรายการไฟล์หรือ SHA-256 สำหรับตรวจสอบความสมบูรณ์',
+        details: {
+          archiveSha256Matched: true,
+          sidecarMatched,
+          provenanceMatched,
+          scannerManifestMatched: false,
+        },
+      };
+    }
+    if (input.expectedScannerCliSha256) {
+      const expectedCli = input.expectedScannerCliSha256.trim().toLowerCase();
+      let cliSha = String(manObj.exeSha256 || manObj.sha256 || '').trim().toLowerCase();
+      if (!cliSha && Array.isArray(filesField)) {
+        const entry = (filesField as Array<Record<string, unknown>>).find((item) => {
+          const p = String(item?.path || item?.name || item?.file || '');
+          return /ScannerTimeCli\.exe$/i.test(p);
+        });
+        if (entry) {
+          cliSha = String(entry.sha256 || entry.hash || '').trim().toLowerCase();
+        }
+      }
+      if (!cliSha || cliSha !== expectedCli) {
+        return {
+          ok: false,
+          errorCode: 'SCANNER_MANIFEST_MISMATCH',
+          messageThai: 'ค่า SHA-256 ของ ScannerTimeCli.exe ไม่ตรงกับ ScannerTimeCli.manifest.json',
+          details: {
+            archiveSha256Matched: true,
+            sidecarMatched,
+            provenanceMatched,
+            scannerManifestMatched: false,
+          },
+        };
+      }
+    }
+    scannerManifestMatched = true;
+  }
+
+  return {
+    ok: true,
+    errorCode: null,
+    messageThai: null,
+    details: {
+      archiveSha256Matched: true,
+      sidecarMatched,
+      provenanceMatched,
+      scannerManifestMatched,
+    },
+  };
+}
+
+export function buildDeploymentModeStatus(params: {
+  checks: ReadinessCheckItem[];
+  webUpdateEnabled: boolean;
+  approvedUpdateAvailable?: boolean | null;
+  selectionStatus?: string | null;
+  pendingMigrationsCount?: number;
+  checksumMismatchesCount?: number;
+  isAlreadyUpToDate?: boolean;
+}): DeploymentModeStatus {
+  const blockingReasons: string[] = [];
+  const blockingReasonCodes: string[] = [];
+
+  for (const chk of params.checks) {
+    if (chk.status === 'FAIL' && chk.blocking) {
+      const code = chk.id === 'WEB_UPDATE_GATE' ? 'WEB_UPDATE_DISABLED' : chk.id;
+      if (!blockingReasonCodes.includes(code)) {
+        blockingReasonCodes.push(code);
+        blockingReasons.push(`${chk.label}: ${chk.detail}`);
+      }
+    }
+  }
+
+  if (!params.webUpdateEnabled && !blockingReasonCodes.includes('WEB_UPDATE_DISABLED')) {
+    blockingReasonCodes.push('WEB_UPDATE_DISABLED');
+    blockingReasons.push(
+      'ตั้งค่า SAM_ATT_WEB_UPDATE_ENABLED=false อยู่ (ระงับการสั่งอัปเดตผ่านหน้าเว็บ — ใช้ .\\Update.ps1 บนเซิร์ฟเวอร์แทน)'
+    );
+  }
+
+  if (params.selectionStatus === 'ORDERING_UNPROVABLE' && !blockingReasonCodes.includes('ORDERING_UNPROVABLE')) {
+    blockingReasonCodes.push('ORDERING_UNPROVABLE');
+    blockingReasons.push(
+      'ORDERING_UNPROVABLE: ไม่สามารถพิสูจน์ลำดับ Commit เทียบกับรุ่นปัจจุบันได้ จึงระงับปุ่มอัปเดตแบบ Fail-Closed'
+    );
+  } else if (params.selectionStatus === 'POLICY_INVALID' && !blockingReasonCodes.includes('POLICY_INVALID')) {
+    blockingReasonCodes.push('POLICY_INVALID');
+    blockingReasons.push('นโยบาย approved-releases.json ไม่ถูกต้อง');
+  } else if (
+    params.selectionStatus === 'IDENTITY_INVALID' &&
+    !blockingReasonCodes.includes('INSTALLATION_IDENTITY')
+  ) {
+    blockingReasonCodes.push('INVALID_INSTALLATION_IDENTITY');
+    blockingReasons.push('ไฟล์ release-manifest.json เสียหายหรือสูญหาย (Invalid Installation Identity)');
+  }
+
+  const hasApproved = Boolean(params.approvedUpdateAvailable);
+  const pendingMig = Number(params.pendingMigrationsCount || 0);
+  const mismatchMig = Number(params.checksumMismatchesCount || 0);
+
+  if (
+    params.approvedUpdateAvailable !== undefined &&
+    params.approvedUpdateAvailable !== null &&
+    !hasApproved &&
+    pendingMig === 0 &&
+    mismatchMig === 0 &&
+    params.selectionStatus !== 'ORDERING_UNPROVABLE' &&
+    params.selectionStatus !== 'POLICY_INVALID' &&
+    params.selectionStatus !== 'IDENTITY_INVALID'
+  ) {
+    const code = params.isAlreadyUpToDate ? 'NO_UPDATE_AVAILABLE' : 'NO_APPROVED_FORWARD_CANDIDATE';
+    if (!blockingReasonCodes.includes(code)) {
+      blockingReasonCodes.push(code);
+      blockingReasons.push(
+        params.isAlreadyUpToDate
+          ? 'เครื่องเซิร์ฟเวอร์ทำงานบนรุ่นล่าสุดแล้ว (ไม่มีอัปเดตใหม่)'
+          : 'ยังไม่มีรุ่นใหม่กว่าปัจจุบันที่ผ่านการอนุมัติใน approved-releases.json (Mode B อัปเดตเฉพาะรุ่นที่อนุมัติและตรวจ SHA-256 แล้วเท่านั้น)'
+      );
+    }
+  }
+
+  const approvedAvailableFlag =
+    params.approvedUpdateAvailable !== undefined && params.approvedUpdateAvailable !== null
+      ? Boolean(params.approvedUpdateAvailable)
+      : !params.isAlreadyUpToDate;
+
+  // CRITICAL HF24.4 INVARIANT: autoUpdate === false applies strictly to Mode C (Unattended Auto-Update)
+  // and MUST NEVER disable Mode B (Manual Web Update) when SAM_ATT_WEB_UPDATE_ENABLED=true and gates pass.
+  const modeBEnabled = blockingReasons.length === 0 && approvedAvailableFlag;
+
+  const artifactDelivery: DeploymentModeStatus['artifactDelivery'] = {
+    strategy: 'GITHUB_RELEASE_ASSET_WITH_SHA256',
+    requiresSha256Sidecar: true,
+    requiresProvenanceJson: true,
+    requiresScannerManifest: true,
+    httpsGitHubAllowlistOnly: true,
+    allowedHosts: [...GITHUB_ALLOWED_ARTIFACT_HOSTS],
+  };
+
+  return {
+    modeA_VersionCheck: {
+      enabled: true,
+      status: 'ENABLED',
+      labelThai: 'Mode A: ตรวจสอบเวอร์ชันและข้อมูลเปรียบเทียบ GitHub (Read-Only)',
+      descriptionThai:
+        'เปิดใช้งานตลอดเวลาสำหรับตรวจสอบ Commit/Release ล่าสุดบน GitHub โดยไม่เปลี่ยนแปลงไฟล์ระบบ',
+    },
+    modeB_ManualWebUpdate: {
+      enabled: modeBEnabled,
+      policyGateEnabled: params.webUpdateEnabled,
+      autoUpdateIndependent: true,
+      approvedUpdateAvailable: approvedAvailableFlag,
+      blockingReasons,
+      blockingReasonCodes,
+      manualFallbackCommand: '.\\Update.ps1',
+      labelThai: 'Mode B: สั่งอัปเดตผ่านหน้าเว็บโดยผู้ดูแลระบบ (Manual Web Update)',
+      disabledSummaryThai: modeBEnabled ? null : blockingReasons[0] || null,
+    },
+    modeC_AutoUpdate: {
+      enabled: false,
+      policyValue: false,
+      status: 'DISABLED_BY_POLICY',
+      labelThai: 'Mode C: อัปเดตอัตโนมัติไร้คนควบคุม (Unattended Auto-Update)',
+      noticeThai:
+        'นโยบายความปลอดภัยกำหนด autoUpdate=false ถาวร — ปิดเฉพาะ Mode C เท่านั้น ไม่มีผลปิดกั้นปุ่ม Mode B Manual Update',
+    },
+    artifactDelivery,
+  };
+}
 
 function runGitCmd(args: string[], cwd: string): Promise<{ ok: boolean; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
@@ -1835,6 +2349,8 @@ export function evaluateDeploymentReadiness(params: {
   combinedPendingMigrations: string[];
   hasCustomDeployRunner: boolean;
   cwd?: string;
+  approvedUpdateAvailable?: boolean | null;
+  selectionStatus?: string | null;
 }): DeploymentReadinessReport {
   const cwd = params.cwd || process.cwd();
   const cfg = loadConfig();
@@ -2100,7 +2616,8 @@ export function evaluateDeploymentReadiness(params: {
     });
   }
 
-  const blockingFailures = checks.filter((c) => c.status === 'FAIL' && c.blocking).length;
+  const blockingChecks = checks.filter((c) => c.status === 'FAIL' && c.blocking);
+  const blockingFailures = blockingChecks.length;
   const warnings = checks.filter((c) => c.status === 'WARN').length;
   const passedCount = checks.filter((c) => c.status === 'PASS').length;
   const isAlreadyUpToDate = Boolean(
@@ -2110,15 +2627,30 @@ export function evaluateDeploymentReadiness(params: {
       !gh.hasUpdates &&
       pendingCount === 0
   );
+  const modeStatus = buildDeploymentModeStatus({
+    checks,
+    webUpdateEnabled: webEnabled,
+    approvedUpdateAvailable: params.approvedUpdateAvailable,
+    selectionStatus: params.selectionStatus,
+    pendingMigrationsCount: pendingCount,
+    checksumMismatchesCount: mismatchCount,
+    isAlreadyUpToDate,
+  });
+  const canDeploy = blockingFailures === 0 && !isAlreadyUpToDate;
+  const blockingReasons = blockingChecks.map((c) => `${c.label}: ${c.detail}`);
 
   return {
-    canDeploy: blockingFailures === 0 && !isAlreadyUpToDate,
+    canDeploy,
+    canExecuteUpdate: canDeploy,
     checkedAt: new Date(getGitHubUpdateNowMs()).toISOString(),
     blockingFailures,
+    blockingReasons,
     warnings,
     passedCount,
     totalChecks: checks.length,
     checks,
+    modeStatus,
+    artifactDelivery: modeStatus.artifactDelivery,
   };
 }
 
@@ -2168,7 +2700,14 @@ export function diagnoseDeploymentFailure(
       'PREFLIGHT_BACKUP_DIR_UNWRITABLE',
       'PREFLIGHT_MISSING_CORE_FILE',
       'DEPLOYMENT_ALREADY_IN_PROGRESS',
+      'WEB_UPDATE_DISABLED_PENDING_ACCEPTANCE',
+      'WEB_UPDATE_DISABLED',
       'NO_UPDATE_AVAILABLE',
+      'DOWNGRADE_NOT_ALLOWED',
+      'ARTIFACT_NOT_AVAILABLE',
+      'ARTIFACT_SHA256_MISMATCH',
+      'PROVENANCE_MISMATCH',
+      'SCANNER_MANIFEST_MISMATCH',
       'GITHUB_REPO_MISMATCH',
       'GIT_LOCAL_HEAD_UNAVAILABLE',
       'GIT_FETCH_FAILED',
@@ -2531,6 +3070,48 @@ export function diagnoseDeploymentFailure(
       stepName: 'Health Check',
       cause: 'ตรวจพบข้อผิดพลาดร้ายแรง (Fatal Runtime Error) ในไฟล์ stderr log หลังเริ่มบริการ',
       fix: 'ตรวจสอบไฟล์ sam_att_runtime_stderr_*.log ในโฟลเดอร์ logs/ (ระบบย้อนกลับรุ่นเดิมให้แล้ว)',
+    },
+    WEB_UPDATE_DISABLED: {
+      step: 1,
+      stepName: 'Web Update Policy Gate',
+      cause: 'ค่าตั้งค่า SAM_ATT_WEB_UPDATE_ENABLED=false ปิดการสั่งอัปเดตผ่านหน้าเว็บ (Mode B) ไว้ตามค่าเริ่มต้นเพื่อความปลอดภัย (ไม่เกี่ยวกับ autoUpdate=false ของ Mode C)',
+      fix: 'รัน .\\Update.ps1 บน Windows Server เพื่ออัปเดต หรือตั้งค่า SAM_ATT_WEB_UPDATE_ENABLED=true ในไฟล์ .env และรีสตาร์ทบริการเมื่อผ่านเกณฑ์ Security & Recovery Acceptance',
+    },
+    WEB_UPDATE_DISABLED_PENDING_ACCEPTANCE: {
+      step: 1,
+      stepName: 'Web Update Policy Gate',
+      cause: 'ระงับการสั่งอัปเดตผ่านหน้าเว็บไว้ชั่วคราว (SAM_ATT_WEB_UPDATE_ENABLED=false) จนกว่าจะผ่านเกณฑ์ Security & Recovery Acceptance',
+      fix: 'รัน .\\Update.ps1 บน Windows Server เพื่ออัปเดต หรือตั้งค่า SAM_ATT_WEB_UPDATE_ENABLED=true ในไฟล์ .env หลังผ่านการตรวจรับ',
+    },
+    DOWNGRADE_NOT_ALLOWED: {
+      step: 2,
+      stepName: 'Forward-Only Version Guard',
+      cause: 'รุ่นหรือ Commit เป้าหมายเก่ากว่ารุ่นที่ติดตั้งอยู่ปัจจุบัน ระบบไม่อนุญาตให้ Downgrade ผ่านเส้นทาง Update',
+      fix: 'หากต้องการย้อนกลับรุ่นก่อนหน้า กรุณาใช้ปุ่ม Application-Only Rollback หรือรัน .\\Update.ps1 -Rollback บนเซิร์ฟเวอร์',
+    },
+    ARTIFACT_NOT_AVAILABLE: {
+      step: 1,
+      stepName: 'Release Artifact Delivery',
+      cause: 'ไม่พบแพ็กเกจ Release Artifact (ZIP) หรือ URL ดาวน์โหลดจาก GitHub Releases ที่ผ่านการอนุมัติ',
+      fix: 'ตรวจสอบการเชื่อมต่อ GitHub Releases, แนบไฟล์ ZIP ในโฟลเดอร์ artifacts/ หรือระบุ -SourceArchivePath เมื่อรัน Update.ps1',
+    },
+    ARTIFACT_SHA256_MISMATCH: {
+      step: 1,
+      stepName: 'Artifact Integrity Verification',
+      cause: 'ค่า SHA-256 ของไฟล์ Release Archive หรือไฟล์ .sha256 sidecar ไม่ตรงกับค่าที่อนุมัติไว้ใน approved-releases.json',
+      fix: 'ดาวน์โหลด Release Artifact และไฟล์ .sha256 ใหม่จาก GitHub Release ทางการ และห้ามปรับแก้ไฟล์แพ็กเกจ',
+    },
+    PROVENANCE_MISMATCH: {
+      step: 1,
+      stepName: 'Provenance Verification',
+      cause: 'ข้อมูล build-provenance.json (commitSha, releaseTag หรือ archiveSha256) ไม่ตรงกับรุ่นที่อนุมัติ',
+      fix: 'ตรวจสอบความถูกต้องของ build-provenance.json ใน GitHub Release ของแท็กเป้าหมายก่อนนำมาติดตั้ง',
+    },
+    SCANNER_MANIFEST_MISMATCH: {
+      step: 1,
+      stepName: 'Scanner Runtime Verification',
+      cause: 'ไฟล์ ScannerTimeCli.manifest.json ไม่ตรงกับ Commit เป้าหมายหรือค่า SHA-256 ของ ScannerTimeCli.exe ไม่ถูกต้อง',
+      fix: 'ใช้ Release Bundle ที่สร้างจาก CI ทางการพร้อม ScannerTimeCli.manifest.json ครบทั้งชุด',
     },
   };
 
