@@ -92,7 +92,7 @@ function Invoke-SamAttGitQuerySafe {
     try {
         $ErrorActionPreference = "Continue"
         $rawOut = & git -C $RepoDir @Arguments 2>&1
-        $exitCode = if ($null -ne $LASTEXITCODE) { [int]$LASTEXITCODE } else { 0 }
+        $exitCode = if (Test-Path -LiteralPath variable:\LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
         $lines = @()
         foreach ($item in @($rawOut)) {
             if ($item -is [System.Management.Automation.ErrorRecord]) {
@@ -1403,6 +1403,8 @@ function Get-SamAttAppliedDatabaseMigrations {
                 MariaDbRuntimeVerified  = $false
                 SqliteSandboxVerified   = $false
                 ChecksumMismatchesCount = 0
+                PreflightProbeExecuted  = $false
+                PreflightProbeExitCode  = $null
                 AppliedMigrations       = $cleaned.ToArray()
                 AppliedSchemaVersions   = $cleaned.ToArray()
             }
@@ -1427,6 +1429,8 @@ function Get-SamAttAppliedDatabaseMigrations {
     }
 
     $liveErrorDetail = ""
+    $preflightProbeExecuted = $false
+    $preflightProbeExitCode = $null
     if (-not [string]::IsNullOrWhiteSpace($preflightEntry) -and (-not [string]::IsNullOrWhiteSpace($ConfigEnvPath)) -and (Test-Path -LiteralPath $ConfigEnvPath -PathType Leaf)) {
         $nodeCmd = Get-Command "node" -ErrorAction SilentlyContinue
         if ($null -ne $nodeCmd) {
@@ -1434,6 +1438,8 @@ function Get-SamAttAppliedDatabaseMigrations {
             try {
                 $env:DOTENV_CONFIG_PATH = $ConfigEnvPath
                 $rawJsonLines = @(& $nodeCmd.Source @preflightArgs 2>$null)
+                $preflightProbeExecuted = $true
+                $preflightProbeExitCode = if (Test-Path -LiteralPath variable:\LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
                 $rawJsonText = ($rawJsonLines -join "`n").Trim()
                 if (-not [string]::IsNullOrWhiteSpace($rawJsonText)) {
                     $reportObj = $rawJsonText | ConvertFrom-Json
@@ -1477,15 +1483,17 @@ function Get-SamAttAppliedDatabaseMigrations {
                             MariaDbRuntimeVerified  = ($dbEngine -eq "mysql")
                             SqliteSandboxVerified   = ($dbEngine -eq "sqlite")
                             ChecksumMismatchesCount = $checksumMismatches
+                            PreflightProbeExecuted  = $preflightProbeExecuted
+                            PreflightProbeExitCode  = $preflightProbeExitCode
                             AppliedMigrations       = $filesList.ToArray()
                             AppliedSchemaVersions   = $versionsList.ToArray()
                         }
                     } else {
                         $errJoined = if ($null -ne $reportObj.errors) { (@($reportObj.errors) -join "; ") } else { "connection=$connStatus, checksumMismatches=$checksumMismatches, appliedCount=$($versionsList.Count)" }
-                        $liveErrorDetail = "Live database preflight did not pass ($errJoined)"
+                        $liveErrorDetail = "Live database preflight did not pass ($errJoined, PreflightProbeExitCode=$preflightProbeExitCode)"
                     }
                 } else {
-                    $liveErrorDetail = "cli-preflight returned empty output"
+                    $liveErrorDetail = "cli-preflight returned empty output (PreflightProbeExitCode=$preflightProbeExitCode)"
                 }
             } catch {
                 $liveErrorDetail = $_.Exception.Message
@@ -1501,7 +1509,7 @@ function Get-SamAttAppliedDatabaseMigrations {
     }
 
     if (-not $AllowFallbackToDiskWhenOfflineSandbox.IsPresent) {
-        throw "${FailureCode}: Failed to query applied schema_migrations from live database prior to rollback ($liveErrorDetail)."
+        throw "${FailureCode}: Failed to query applied schema_migrations from live database prior to rollback ($liveErrorDetail, PreflightProbeExecuted=$preflightProbeExecuted, PreflightProbeExitCode=$preflightProbeExitCode)."
     }
 
     $diskVersions = New-Object System.Collections.Generic.List[string]
@@ -1533,6 +1541,8 @@ function Get-SamAttAppliedDatabaseMigrations {
         MariaDbRuntimeVerified  = $false
         SqliteSandboxVerified   = $false
         ChecksumMismatchesCount = 0
+        PreflightProbeExecuted  = $preflightProbeExecuted
+        PreflightProbeExitCode  = $preflightProbeExitCode
         AppliedMigrations       = $diskFiles.ToArray()
         AppliedSchemaVersions   = $diskVersions.ToArray()
     }

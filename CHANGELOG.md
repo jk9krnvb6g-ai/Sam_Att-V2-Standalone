@@ -2,6 +2,20 @@
 
 ---
 
+## [v2.1.37 — HOTFIX #24 FINAL CONSOLIDATION — MODULE 05 NATIVE EXIT CODE CONTRACT ALIGNMENT (CI #100)] — 2026-12-09
+
+แก้ไขข้อขัดแย้งของสัญญา Exit Code ใน Module 05 หลัง **CI #100** (`2b8421f1fd93c348a38609618a66318cebdad1a5`) ผ่านครบทั้ง Clean Extracted Release Artifact Parity Gate, `npm ci`, `typecheck`, `lint`, Production Build, ชุดทดสอบแอปพลิเคชัน **`259/259 PASS`**, `Group A–V`, Module 04, และ Module 05 Tests `1`–`5` กับ `Test 6a` แล้วไปชน Assertion เก่าจากยุค **CI #95** ที่ `scripts/Build_Verify_Release_CI.ps1:898` (`Test6b_MissingScannerSyncCliDllContract`):
+
+1. **Confirmed CI #100 Root Cause (`scripts/ReleaseIdentity.ps1`, `Rollback_Sam_Att.ps1`, `scripts/Build_Verify_Release_CI.ps1:897-898`):**
+   - ใน **CI #95** (`Test 6b`, `Test 7`, `Test 8b`, `Test 9`) ฟังก์ชัน `Get-SamAttAppliedDatabaseMigrations` (`scripts/ReleaseIdentity.ps1`) เรียก `cli-preflight.ts --json` ต่อ `Config\.env` ใน CI Sandbox ที่ไม่มี MySQL จริง ซึ่งคืน Exit Code `1` แล้วรั่วไหลออกมายัง `$global:LASTEXITCODE` ก่อนที่ `Rollback_Sam_Att.ps1:234` จะโยนข้อยกเว้น `ROLLBACK_SCANNER_ARTIFACT_TAMPERED` ทำให้ `Test6b`/`Test7`/`Test8b`/`Test9` ใน `Build_Verify_Release_CI.ps1` คาดหวังค่า `PostInvokeLastExit = 1`
+   - เมื่อ `P0-06` เพิ่ม `$global:LASTEXITCODE = 0` ใน `finally` ของ `Get-SamAttAppliedDatabaseMigrations` เพื่อหยุดการรั่วไหลของ Optional Fallback Probe คำสั่ง In-Process PowerShell `throw "ROLLBACK_SCANNER_ARTIFACT_TAMPERED: ..."` (ซึ่งไม่ได้เปลี่ยน `$global:LASTEXITCODE`) จึงคืนค่า `ThrewException = True`, `PostInvokeLastExit = 0`, และ `PostAssertLastExit = 0` ตามที่ควรเป็น ทำให้ Assertion เก่า `$trace6b.PostInvokeLastExit -ne 1` ปฏิเสธผลลัพธ์ที่ถูกต้อง
+2. **Exact Fix & 5-Layer Exit/Error Contract Alignment (`scripts/ReleaseIdentity.ps1`, `scripts/Build_Verify_Release_CI.ps1`, `tests/ci/repository-ci-compliance.test.ts`, `backend/tests/scanner-time-management-hf24.test.ts`):**
+   - **แยก 5 สถานะอย่างชัดเจน:** (1) Native Child Exit Code (`cli-preflight.ts`), (2) Optional Offline DB Probe Exit (`PreflightProbeExecuted` / `PreflightProbeExitCode` ที่เก็บบันทึกแยกภายใน `Get-SamAttAppliedDatabaseMigrations` ก่อนรีเซ็ต `$global:LASTEXITCODE = 0` ใน `finally`), (3) PowerShell Terminating Exception (`ROLLBACK_SCANNER_ARTIFACT_TAMPERED`), (4) Caller-Visible `$LASTEXITCODE`, และ (5) Final CI Exit Code
+   - เพิ่ม **`OptionalOfflineDbProbeContract`** (ตรวจ `Source=OFFLINE_SANDBOX_DISK_MIGRATIONS`, `PreflightProbeExecuted=$true`, `PreflightProbeExitCode=1`, Caller `$LASTEXITCODE=0`), **`MandatoryDbProbeFailClosedContract`** (ไม่ระบุ `-AllowFallbackToDiskWhenOfflineSandbox` ต้อง Fail-Closed ด้วย `ROLLBACK_DATABASE_COMPATIBILITY_NOT_VERIFIED` พร้อม `PreflightProbeExitCode=1`), ปรับ **`Test6b` / `Test7` / `Test8b` / `Test9`** ให้ตรวจ `ThrewException -eq $true -and PostInvokeLastExit -eq 0 -and PostAssertLastExit -eq 0`, เพิ่ม **`Test9b_OutOfProcessChildRollbackExitNonZero`** (รัน `powershell.exe -File Rollback_Sam_Att.ps1` แบบ Out-of-Process แล้วยืนยัน OS `ExitCode -ne 0`), เพิ่ม **`-AllowedPostInvokeExitCodes`** และ **`M05-ST09` / `M05-ST10`** ใน Self-Test Matrix, รวมถึง **`HF24P0-15..HF24P0-17`** (`Group V`) และ **CI Subtest 22**
+   - **Verification Status:** `npm test` (รวม bounded `cli-preflight.ts --json` exit `1`/`0`), `npm run test:ci` (`Subtests 1..22`), Typecheck/Lint/Build, Clean Extracted Parity (Linux `Node.js v22.23.5`), และ `ScannerSyncCli.exe` SHA-256 ผ่านครบ (**VERIFIED**); การรันจริงบน Windows PowerShell 5.1 (`Test6b`, `Test9b`, `M05-ST01..10`) และ 3/3 Consecutive Clean GitHub Actions CI Runs ยังระบุ **`NOT_RUN` / `NOT_VERIFIED`** บน Linux Container
+
+---
+
 ## [v2.1.36 — HOTFIX #24 FINAL CONSOLIDATION: Production Staging Parity, Deterministic Testing & Deployment Reliability (SAM-DEV V1.3 FINAL EDITION)] — 2026-12-09
 
 แก้ไขรากเหง้าของปัญหาที่ชุด Release Artifact ซึ่งผ่าน **CI #99** เกิดความล้มเหลวระหว่างการจำลองติดตั้งจริงบน Windows Server 2025 Standard Evaluation (`252/257 PASS`, `5` รายการล้มเหลวและหยุดการทำงานก่อนสลับ Production ได้อย่างปลอดภัย โดย Active App/Database ไม่ถูกเปลี่ยนแปลงและ Lifecycle Lock ถูกปล่อยเรียบร้อย) ครอบคลุมครบ **`P0-01`..`P0-06`**:

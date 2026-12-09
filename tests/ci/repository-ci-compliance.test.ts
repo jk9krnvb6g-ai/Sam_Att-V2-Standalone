@@ -1370,7 +1370,7 @@ jobs:
 
     const bootstrapPs1 = fs.readFileSync(path.join(repoRoot, 'scripts', 'BootstrapRuntime.ps1'), 'utf8');
 
-    // 2. Confirm Invoke-Module05ExpectedNegativeAction, all 7 expected negative scenarios, exact aligned error reasons (CI #96), and M05-ST01..M05-ST08 exist in scripts/Build_Verify_Release_CI.ps1
+    // 2. Confirm Invoke-Module05ExpectedNegativeAction, all 7 expected negative scenarios, exact aligned error reasons (CI #96), and M05-ST01..M05-ST10 exist in scripts/Build_Verify_Release_CI.ps1
     for (const marker of [
       'function Invoke-Module05ExpectedNegativeAction',
       'MODULE05_NEG_DIRTY_PRE_LASTEXITCODE',
@@ -1380,6 +1380,7 @@ jobs:
       'MODULE05_NEG_WRONG_ERROR_REASON',
       'MODULE05_NEG_MISSING_DETAIL',
       'MODULE05_NEG_CLEANUP_FAILED',
+      'MODULE05_NEG_UNEXPECTED_POST_INVOKE_EXIT',
       'MODULE05_SNAPSHOT_COPY_DIRTY_PRE_EXIT',
       '-ScenarioId "IncompleteFixturePreflight"',
       '-ExpectedErrorReason "Candidate fixture missing required scanner artifact \'ScannerSyncCli\\.dll\'"',
@@ -1404,12 +1405,14 @@ jobs:
       'M05_ST06_CleanupFailure',
       'M05-ST07 FAILED',
       'M05-ST08 FAILED',
+      'M05_ST09_UnexpectedPostInvokeExitLeak',
+      'M05-ST10 FAILED',
       'MODULE0405_UNEXPECTED_LASTEXITCODE: Unexpected non-zero LASTEXITCODE ($LASTEXITCODE) at completion boundary.',
     ]) {
       assert.equal(
         releaseCiSrc.includes(marker),
         true,
-        `scripts/Build_Verify_Release_CI.ps1 must contain CI #95/#96 Module 05 exit-code & error-reason marker: ${marker}`
+        `scripts/Build_Verify_Release_CI.ps1 must contain CI #95/#96/#100 Module 05 exit-code & error-reason marker: ${marker}`
       );
     }
 
@@ -1504,9 +1507,10 @@ jobs:
       },
     ];
 
-    // 3. Deterministic Node-side model of Invoke-Module05ExpectedNegativeAction verifying all 7 negative rollback contracts + all 8 self-test cases (M05-ST01..M05-ST08)
+    // 3. Deterministic Node-side model of Invoke-Module05ExpectedNegativeAction verifying all 7 negative rollback contracts + self-test cases (M05-ST01..M05-ST10)
     interface SimState {
       lastExitCode: number;
+      preflightProbeExitCode: number | null;
       activeAppMutated: boolean;
       protectedResourcesMutated: boolean;
       cleanupFailed: boolean;
@@ -1516,7 +1520,8 @@ jobs:
       state: SimState,
       action: () => void,
       expectedErrorCode: string,
-      expectedErrorReasonRegex: RegExp
+      expectedErrorReasonRegex: RegExp,
+      allowedPostInvokeExitCodes: number[] = [0]
     ) {
       const preLastExit = state.lastExitCode;
       if (preLastExit !== 0) {
@@ -1554,28 +1559,44 @@ jobs:
       if (state.cleanupFailed) {
         throw new Error('MODULE05_NEG_CLEANUP_FAILED');
       }
+      if (!allowedPostInvokeExitCodes.includes(postInvokeLastExit)) {
+        throw new Error(`MODULE05_NEG_UNEXPECTED_POST_INVOKE_EXIT: got=${postInvokeLastExit}`);
+      }
       state.lastExitCode = 0;
       return {
+        threwException: threw,
         preLastExit,
         childExit,
         postInvokeLastExit,
+        preflightProbeExitCode: state.preflightProbeExitCode,
         postAssertLastExit: state.lastExitCode,
       };
     }
 
+    // Optional probe runs internally (PreflightProbeExitCode=1) and normalizes caller lastExitCode=0 in finally BEFORE terminating throw (Model A)
     for (const c of contractMatrix) {
-      const s: SimState = { lastExitCode: 0, activeAppMutated: false, protectedResourcesMutated: false, cleanupFailed: false };
+      const usesOfflineProbe = ['Test6b_MissingScannerSyncCliDllContract', 'Test7_MissingScannerTimeCliDll', 'Test8b_TamperedScannerSyncCliDll', 'Test9_MissingModernManifestNoDowngrade'].includes(c.scenario);
+      const s: SimState = { lastExitCode: 0, preflightProbeExitCode: null, activeAppMutated: false, protectedResourcesMutated: false, cleanupFailed: false };
       const tr = simulateModule05NegativeIsolation(
         s,
         () => {
-          s.lastExitCode = 1;
+          if (usesOfflineProbe) {
+            try {
+              s.lastExitCode = 1; // cli-preflight.ts native exit
+              s.preflightProbeExitCode = 1;
+            } finally {
+              s.lastExitCode = 0; // Get-SamAttAppliedDatabaseMigrations finally normalization
+            }
+          }
           throw new Error(c.actualThrownMessage);
         },
         c.expectedCode,
         c.expectedReasonRegex
       );
+      assert.equal(tr.threwException, true, `${c.scenario} must throw terminating exception`);
       assert.equal(tr.preLastExit, 0, `${c.scenario} preLastExit must be 0`);
-      assert.equal(tr.postInvokeLastExit, 1, `${c.scenario} postInvokeLastExit must capture 1`);
+      assert.equal(tr.postInvokeLastExit, 0, `${c.scenario} normalized caller postInvokeLastExit must be 0`);
+      assert.equal(tr.preflightProbeExitCode, usesOfflineProbe ? 1 : null, `${c.scenario} internal preflightProbeExitCode must match execution path`);
       assert.equal(tr.postAssertLastExit, 0, `${c.scenario} postAssertLastExit must isolate to 0`);
     }
 
@@ -1583,7 +1604,7 @@ jobs:
     assert.throws(
       () =>
         simulateModule05NegativeIsolation(
-          { lastExitCode: 0, activeAppMutated: false, protectedResourcesMutated: false, cleanupFailed: false },
+          { lastExitCode: 0, preflightProbeExitCode: null, activeAppMutated: false, protectedResourcesMutated: false, cleanupFailed: false },
           () => {},
           'ROLLBACK_SCANNER_ARTIFACT_TAMPERED',
           /ScannerSyncCli\.dll/
@@ -1592,7 +1613,7 @@ jobs:
     );
 
     // M05-ST02: Wrong error code fails and preserves lastExitCode=1
-    const s02: SimState = { lastExitCode: 0, activeAppMutated: false, protectedResourcesMutated: false, cleanupFailed: false };
+    const s02: SimState = { lastExitCode: 0, preflightProbeExitCode: null, activeAppMutated: false, protectedResourcesMutated: false, cleanupFailed: false };
     assert.throws(
       () =>
         simulateModule05NegativeIsolation(
@@ -1609,7 +1630,7 @@ jobs:
     assert.equal(s02.lastExitCode, 1);
 
     // M05-ST03: Wrong error reason fails and preserves lastExitCode=1
-    const s03: SimState = { lastExitCode: 0, activeAppMutated: false, protectedResourcesMutated: false, cleanupFailed: false };
+    const s03: SimState = { lastExitCode: 0, preflightProbeExitCode: null, activeAppMutated: false, protectedResourcesMutated: false, cleanupFailed: false };
     assert.throws(
       () =>
         simulateModule05NegativeIsolation(
@@ -1625,8 +1646,8 @@ jobs:
     );
     assert.equal(s03.lastExitCode, 1);
 
-    // M05-ST04: Native command failure without expected exception or dirty PreLastExit fails closed
-    const s04: SimState = { lastExitCode: 0, activeAppMutated: false, protectedResourcesMutated: false, cleanupFailed: false };
+    // M05-ST04: Native command failure without expected exception fails closed
+    const s04: SimState = { lastExitCode: 0, preflightProbeExitCode: null, activeAppMutated: false, protectedResourcesMutated: false, cleanupFailed: false };
     assert.throws(
       () =>
         simulateModule05NegativeIsolation(
@@ -1642,7 +1663,7 @@ jobs:
     assert.equal(s04.lastExitCode, 1);
 
     // M05-ST05: Protected resource mutation fails closed and preserves lastExitCode=1
-    const s05: SimState = { lastExitCode: 0, activeAppMutated: false, protectedResourcesMutated: true, cleanupFailed: false };
+    const s05: SimState = { lastExitCode: 0, preflightProbeExitCode: null, activeAppMutated: false, protectedResourcesMutated: true, cleanupFailed: false };
     assert.throws(
       () =>
         simulateModule05NegativeIsolation(
@@ -1659,7 +1680,7 @@ jobs:
     assert.equal(s05.lastExitCode, 1);
 
     // M05-ST06: Cleanup failure fails closed and preserves lastExitCode=1
-    const s06: SimState = { lastExitCode: 0, activeAppMutated: false, protectedResourcesMutated: false, cleanupFailed: true };
+    const s06: SimState = { lastExitCode: 0, preflightProbeExitCode: null, activeAppMutated: false, protectedResourcesMutated: false, cleanupFailed: true };
     assert.throws(
       () =>
         simulateModule05NegativeIsolation(
@@ -1674,6 +1695,24 @@ jobs:
       /MODULE05_NEG_CLEANUP_FAILED/
     );
     assert.equal(s06.lastExitCode, 1);
+
+    // M05-ST09: Leaked PostInvokeLastExit=1 under @(0) contract fails closed and preserves lastExitCode=1
+    const s09: SimState = { lastExitCode: 0, preflightProbeExitCode: null, activeAppMutated: false, protectedResourcesMutated: false, cleanupFailed: false };
+    assert.throws(
+      () =>
+        simulateModule05NegativeIsolation(
+          s09,
+          () => {
+            s09.lastExitCode = 1;
+            throw new Error("ROLLBACK_SCANNER_ARTIFACT_TAMPERED: Missing scanner artifact 'ScannerSyncCli.dll'");
+          },
+          'ROLLBACK_SCANNER_ARTIFACT_TAMPERED',
+          /ScannerSyncCli\.dll/,
+          [0]
+        ),
+      /MODULE05_NEG_UNEXPECTED_POST_INVOKE_EXIT/
+    );
+    assert.equal(s09.lastExitCode, 1);
 
     // 4. CI #97/#98 Artifact Path Alignment ($env:RUNNER_TEMP <-> ${{ runner.temp }}), Workflow Size Limit Fix & Actual JSON Schema Validation
     assert.equal(
@@ -1895,6 +1934,85 @@ jobs:
     assert.equal(docsCompSrc, rootCompSrc, 'Docs/SAM_DEV_V1_3_COMPLIANCE.md and SAM_DEV_V1_3_COMPLIANCE.md must stay identical');
     for (const docText of [changelogSrc, reportSrc, docsCompSrc]) {
       assert.ok(docText.includes('P0-01') && docText.includes('P0-06'));
+      assert.ok(docText.includes('NOT_RUN') || docText.includes('NOT_VERIFIED'));
+    }
+  });
+
+  await t.test('22. HOTFIX #24 FINAL CONSOLIDATION (CI #100): Module 05 Native Exit Code Contract Alignment', () => {
+    const releaseIdentitySrc = fs.readFileSync(path.resolve(repoRoot, 'scripts', 'ReleaseIdentity.ps1'), 'utf8');
+    const releaseCiSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts', 'Build_Verify_Release_CI.ps1'), 'utf8');
+
+    // 1. ReleaseIdentity.ps1 preserves native preflight exit code separately while normalizing caller LASTEXITCODE = 0 inside finally
+    for (const relMarker of [
+      '$preflightProbeExecuted = $true',
+      '$preflightProbeExitCode = if (Test-Path -LiteralPath variable:\\LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }',
+      'PreflightProbeExecuted  = $preflightProbeExecuted',
+      'PreflightProbeExitCode  = $preflightProbeExitCode',
+      '$global:LASTEXITCODE = 0',
+      'PreflightProbeExecuted=$preflightProbeExecuted, PreflightProbeExitCode=$preflightProbeExitCode',
+    ]) {
+      assert.equal(
+        releaseIdentitySrc.includes(relMarker),
+        true,
+        `scripts/ReleaseIdentity.ps1 must enforce CI #100 preflight exit capture + finally normalization: ${relMarker}`
+      );
+    }
+
+    // 2. Zero obsolete CI #95 leaked-exit assumptions ($traceXX.PostInvokeLastExit -ne 1) remain anywhere in scripts/ or .github/
+    for (const stalePattern of [
+      '$trace6b.PostInvokeLastExit -ne 1',
+      '$trace7.PostInvokeLastExit -ne 1',
+      '$trace8b.PostInvokeLastExit -ne 1',
+      '$trace9.PostInvokeLastExit -ne 1',
+    ]) {
+      assert.equal(
+        ciAndReleaseSrc.includes(stalePattern),
+        false,
+        `Stale CI #95 leaked-exit assertion must be removed: ${stalePattern}`
+      );
+    }
+
+    // 3. Test6b, Test7, Test8b, and Test9 enforce ThrewException + PostInvokeLastExit=0 + PostAssertLastExit=0 alongside direct probe & out-of-process child checks
+    for (const contractMarker of [
+      'OptionalOfflineDbProbeContract',
+      'MandatoryDbProbeFailClosedContract',
+      'Test9b_OutOfProcessChildRollbackExitNonZero',
+      '$outProcRb.ExitCode -eq 0',
+      '-not $trace6b.ThrewException -or $trace6b.PostInvokeLastExit -ne 0 -or $trace6b.PostAssertLastExit -ne 0',
+      '-not $trace7.ThrewException -or $trace7.PostInvokeLastExit -ne 0 -or $trace7.PostAssertLastExit -ne 0',
+      '-not $trace8b.ThrewException -or $trace8b.PostInvokeLastExit -ne 0 -or $trace8b.PostAssertLastExit -ne 0',
+      '-not $trace9.ThrewException -or $trace9.PostInvokeLastExit -ne 0 -or $trace9.PostAssertLastExit -ne 0',
+      'MODULE05_NEG_UNEXPECTED_POST_INVOKE_EXIT',
+      'M05_ST09_UnexpectedPostInvokeExitLeak',
+      'M05-ST10 FAILED',
+    ]) {
+      assert.equal(
+        releaseCiSrc.includes(contractMarker),
+        true,
+        `scripts/Build_Verify_Release_CI.ps1 must contain CI #100 aligned Module 05 contract: ${contractMarker}`
+      );
+    }
+
+    // 4. Modified PS1 scripts stay ASCII, zero UTF-8 BOM, zero inline conditional @() unrolling, zero exit 0 in finally/catch
+    for (const relPs of ['scripts/ReleaseIdentity.ps1', 'scripts/Build_Verify_Release_CI.ps1']) {
+      const rawBuf = fs.readFileSync(path.resolve(repoRoot, relPs));
+      assert.equal(rawBuf.length >= 3 && rawBuf[0] === 0xef && rawBuf[1] === 0xbb && rawBuf[2] === 0xbf, false, `${relPs} must not have UTF-8 BOM`);
+      const text = rawBuf.toString('utf8');
+      assert.equal(/[^\x00-\x7F]/.test(text), false, `${relPs} must be 7-bit ASCII`);
+      assert.equal(/\$\w+\s*=\s*if\s*\([^\r\n]+\)\s*\{\s*(?:\r?\n\s*)?@\(/.test(text), false, `${relPs} must not use inline conditional @() array`);
+      assert.equal(/\b(?:finally|catch)\s*\{[^}]*\bexit\s+0\b/i.test(text), false, `${relPs} must not use exit 0 inside finally/catch`);
+    }
+
+    // 5. Documentation files reflect CI #100 alignment & honest verification boundaries
+    const changelogSrc = fs.readFileSync(path.resolve(repoRoot, 'CHANGELOG.md'), 'utf8');
+    const reportSrc = fs.readFileSync(path.resolve(repoRoot, 'HOTFIX_24_CONSOLIDATION_REPORT.md'), 'utf8');
+    const docsCompSrc = fs.readFileSync(path.resolve(repoRoot, 'Docs', 'SAM_DEV_V1_3_COMPLIANCE.md'), 'utf8');
+    const rootCompSrc = fs.readFileSync(path.resolve(repoRoot, 'SAM_DEV_V1_3_COMPLIANCE.md'), 'utf8');
+    assert.equal(docsCompSrc, rootCompSrc);
+    for (const docText of [changelogSrc, reportSrc, docsCompSrc]) {
+      assert.ok(docText.includes('CI #100'));
+      assert.ok(docText.includes('Test6b') || docText.includes('Test 6b'));
+      assert.ok(docText.includes('PreflightProbeExitCode'));
       assert.ok(docText.includes('NOT_RUN') || docText.includes('NOT_VERIFIED'));
     }
   });

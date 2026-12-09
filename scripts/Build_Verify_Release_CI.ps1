@@ -619,6 +619,7 @@ function Invoke-Module05ExpectedNegativeAction {
         [Parameter(Mandatory = $true)][string]$ExpectedErrorCode,
         [Parameter(Mandatory = $true)][string]$ExpectedErrorReason,
         [string[]]$AdditionalErrorPatterns = @(),
+        [int[]]$AllowedPostInvokeExitCodes = @(0),
         [switch]$VerifyActiveAppUnchanged,
         [switch]$VerifyProtectedResourcesUnchanged,
         [string[]]$CleanupPaths = @(),
@@ -696,7 +697,12 @@ function Invoke-Module05ExpectedNegativeAction {
         $cleanupResult = "CLEANED_${cleanedCount}_OF_$($CleanupPaths.Count)"
     }
 
-    # Isolate $global:LASTEXITCODE = 0 strictly AFTER all 7 conditions pass
+    # Enforce explicit PostInvokeLastExit contract BEFORE normalizing caller $global:LASTEXITCODE = 0
+    if ($AllowedPostInvokeExitCodes -notcontains $postInvokeLastExit) {
+        throw "MODULE05_NEG_UNEXPECTED_POST_INVOKE_EXIT (${ScenarioId}): Expected PostInvokeLastExit in [$($AllowedPostInvokeExitCodes -join ',')], got $postInvokeLastExit (ThrewException=$threwException, CombinedDiag=$combinedDiag)"
+    }
+
+    # Isolate $global:LASTEXITCODE = 0 strictly AFTER all assertions and cleanup pass
     $global:LASTEXITCODE = 0
     $postAssertLastExit = [int]$global:LASTEXITCODE
     if ($postAssertLastExit -ne 0) {
@@ -705,6 +711,7 @@ function Invoke-Module05ExpectedNegativeAction {
 
     $traceRecord = [PSCustomObject]@{
         ScenarioId          = $ScenarioId
+        ThrewException      = $threwException
         PreLastExit         = $preLastExit
         ChildExit           = $childExit
         PostInvokeLastExit  = $postInvokeLastExit
@@ -714,7 +721,7 @@ function Invoke-Module05ExpectedNegativeAction {
         CleanupResult       = $cleanupResult
     }
     [void]$module05NegativeTrace.Add($traceRecord)
-    Write-Host "[INFO] Module 05 Negative Isolation ($ScenarioId): PreLastExit=$preLastExit ChildExit=$childExit PostInvokeLastExit=$postInvokeLastExit ExpectedErrorCode=$ExpectedErrorCode ExpectedErrorReason=$ExpectedErrorReason PostAssertLastExit=$postAssertLastExit CleanupResult=$cleanupResult" -ForegroundColor DarkCyan
+    Write-Host "[INFO] Module 05 Negative Isolation ($ScenarioId): ThrewException=$threwException PreLastExit=$preLastExit ChildExit=$childExit PostInvokeLastExit=$postInvokeLastExit ExpectedErrorCode=$ExpectedErrorCode ExpectedErrorReason=$ExpectedErrorReason PostAssertLastExit=$postAssertLastExit CleanupResult=$cleanupResult" -ForegroundColor DarkCyan
     return $traceRecord
 }
 
@@ -872,6 +879,46 @@ function Update-Module05SnapshotManifestAfterTamper {
     [System.IO.File]::WriteAllText("$bManPath.sha256", "$newBManSha`n", [System.Text.UTF8Encoding]::new($false))
 }
 
+# Direct Contract Check A: Optional offline DB probe captures non-zero native cli-preflight.ts exit code internally (PreflightProbeExitCode = 1) while normalizing caller LASTEXITCODE = 0
+$offlineProbeResult = Get-SamAttAppliedDatabaseMigrations `
+    -SamAttRoot $rbTestRoot `
+    -AppDir $rbApp `
+    -AllowFallbackToDiskWhenOfflineSandbox `
+    -FailureCode "MODULE05_OPTIONAL_DB_PROBE_UNEXPECTED_FAIL"
+if ($LASTEXITCODE -ne 0) {
+    throw "MODULE05_OPTIONAL_DB_PROBE_LEAKED_EXIT: Expected caller LASTEXITCODE=0 after optional offline DB fallback probe, got $LASTEXITCODE."
+}
+if (-not $offlineProbeResult.ok -or
+    $offlineProbeResult.Source -ne "OFFLINE_SANDBOX_DISK_MIGRATIONS" -or
+    -not $offlineProbeResult.PreflightProbeExecuted -or
+    $null -eq $offlineProbeResult.PreflightProbeExitCode -or
+    [int]$offlineProbeResult.PreflightProbeExitCode -eq 0) {
+    throw "MODULE05_OPTIONAL_DB_PROBE_CONTRACT_FAILED: Expected OFFLINE_SANDBOX_DISK_MIGRATIONS with PreflightProbeExecuted=True and non-zero PreflightProbeExitCode, got $($offlineProbeResult | ConvertTo-Json -Compress)"
+}
+Write-Host "[PASS] Module 05 OptionalOfflineDbProbeContract: Source=$($offlineProbeResult.Source) PreflightProbeExecuted=$($offlineProbeResult.PreflightProbeExecuted) PreflightProbeExitCode=$($offlineProbeResult.PreflightProbeExitCode) CallerLASTEXITCODE=$LASTEXITCODE" -ForegroundColor Green
+
+# Direct Contract Check B: Mandatory DB probe (without -AllowFallbackToDiskWhenOfflineSandbox) fails closed when cli-preflight.ts returns non-zero while keeping caller LASTEXITCODE normalized
+$mandatoryDbProbeThrew = $false
+$mandatoryDbProbeMsg = ""
+try {
+    [void](Get-SamAttAppliedDatabaseMigrations `
+        -SamAttRoot $rbTestRoot `
+        -AppDir $rbApp `
+        -FailureCode "ROLLBACK_DATABASE_COMPATIBILITY_NOT_VERIFIED")
+} catch {
+    $mandatoryDbProbeThrew = $true
+    $mandatoryDbProbeMsg = [string]$_.Exception.Message
+}
+$mandatoryDbProbePostExit = if (Test-Path -LiteralPath variable:\LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
+if (-not $mandatoryDbProbeThrew -or
+    $mandatoryDbProbeMsg -notmatch "ROLLBACK_DATABASE_COMPATIBILITY_NOT_VERIFIED" -or
+    $mandatoryDbProbeMsg -notmatch "PreflightProbeExecuted=True" -or
+    $mandatoryDbProbeMsg -notmatch "PreflightProbeExitCode=1" -or
+    $mandatoryDbProbePostExit -ne 0) {
+    throw "MODULE05_MANDATORY_DB_PROBE_CONTRACT_FAILED: Expected fail-closed ROLLBACK_DATABASE_COMPATIBILITY_NOT_VERIFIED with PreflightProbeExecuted=True, PreflightProbeExitCode=1, and normalized LASTEXITCODE=0 (Threw=$mandatoryDbProbeThrew, PostExit=$mandatoryDbProbePostExit, Msg=$mandatoryDbProbeMsg)"
+}
+Write-Host "[PASS] Module 05 MandatoryDbProbeFailClosedContract: Enforced ROLLBACK_DATABASE_COMPATIBILITY_NOT_VERIFIED with PreflightProbeExitCode=1 and CallerLASTEXITCODE=$mandatoryDbProbePostExit" -ForegroundColor Green
+
 # (Test 6a) Missing ScannerSyncCli.dll on disk (unmanifested deletion) fails closed at Test-SnapshotIntegrityBeforeStop (ReleaseIdentity.ps1:509) without mutating active app
 $negSnap6a = New-Module05IsolatedSnapshotCopy -SourceSnapshotDir $modernSnapDir -Suffix "missing_sync_dll_disk"
 Remove-Item -LiteralPath (Join-Path $negSnap6a "AppSnapshot\ScannerReader\ScannerSyncCli.dll") -Force
@@ -883,7 +930,7 @@ Remove-Item -LiteralPath (Join-Path $negSnap6a "AppSnapshot\ScannerReader\Scanne
     -VerifyActiveAppUnchanged `
     -CleanupPaths @($negSnap6a))
 
-# (Test 6b) Missing ScannerSyncCli.dll with resigned backup-manifest runs Get-SamAttAppliedDatabaseMigrations (cli-preflight.ts exits 1 in offline sandbox) and fails closed at Assert-SamAttScannerTimeCliIntegrity (BootstrapRuntime.ps1:497)
+# (Test 6b) Missing ScannerSyncCli.dll with resigned backup-manifest runs Get-SamAttAppliedDatabaseMigrations (cli-preflight.ts runs internally with PreflightProbeExitCode=1 and finally normalizes caller LASTEXITCODE=0) and fails closed via terminating throw at Assert-SamAttScannerTimeCliIntegrity (BootstrapRuntime.ps1:497)
 $negSnap6b = New-Module05IsolatedSnapshotCopy -SourceSnapshotDir $modernSnapDir -Suffix "missing_sync_dll_manifest"
 Remove-Item -LiteralPath (Join-Path $negSnap6b "AppSnapshot\ScannerReader\ScannerSyncCli.dll") -Force
 Update-Module05SnapshotManifestAfterTamper -SnapshotDir $negSnap6b -RemovedRelativePaths @("ScannerReader/ScannerSyncCli.dll")
@@ -894,11 +941,11 @@ $trace6b = Invoke-Module05ExpectedNegativeAction `
     -ExpectedErrorReason "Missing scanner artifact 'ScannerSyncCli\.dll' at '" `
     -VerifyActiveAppUnchanged `
     -CleanupPaths @($negSnap6b)
-if ($trace6b.PostInvokeLastExit -ne 1 -or $trace6b.PostAssertLastExit -ne 0) {
-    throw "Test 6b exit-code isolation contract violation: expected PostInvokeLastExit=1 (from offline cli-preflight.ts) and PostAssertLastExit=0, got $($trace6b | ConvertTo-Json -Compress)"
+if (-not $trace6b.ThrewException -or $trace6b.PostInvokeLastExit -ne 0 -or $trace6b.PostAssertLastExit -ne 0) {
+    throw "Test 6b exit-code contract violation: expected ThrewException=True, PostInvokeLastExit=0 (normalized after offline cli-preflight.ts), and PostAssertLastExit=0, got $($trace6b | ConvertTo-Json -Compress)"
 }
 
-# (Test 7) Missing required ScannerTimeCli artifact (ScannerTimeCli.dll) fails closed at Assert-SamAttScannerTimeCliIntegrity (BootstrapRuntime.ps1:497) without mutating active app
+# (Test 7) Missing required ScannerTimeCli artifact (ScannerTimeCli.dll) fails closed via terminating throw at Assert-SamAttScannerTimeCliIntegrity (BootstrapRuntime.ps1:497) with normalized caller LASTEXITCODE=0 and without mutating active app
 $negSnap7 = New-Module05IsolatedSnapshotCopy -SourceSnapshotDir $modernSnapDir -Suffix "missing_time_dll"
 Remove-Item -LiteralPath (Join-Path $negSnap7 "AppSnapshot\ScannerReader\ScannerTimeCli.dll") -Force
 Update-Module05SnapshotManifestAfterTamper -SnapshotDir $negSnap7 -RemovedRelativePaths @("ScannerReader/ScannerTimeCli.dll")
@@ -909,8 +956,8 @@ $trace7 = Invoke-Module05ExpectedNegativeAction `
     -ExpectedErrorReason "Missing scanner artifact 'ScannerTimeCli\.dll' at '" `
     -VerifyActiveAppUnchanged `
     -CleanupPaths @($negSnap7)
-if ($trace7.PostInvokeLastExit -ne 1 -or $trace7.PostAssertLastExit -ne 0) {
-    throw "Test 7 exit-code isolation contract violation: expected PostInvokeLastExit=1 and PostAssertLastExit=0, got $($trace7 | ConvertTo-Json -Compress)"
+if (-not $trace7.ThrewException -or $trace7.PostInvokeLastExit -ne 0 -or $trace7.PostAssertLastExit -ne 0) {
+    throw "Test 7 exit-code contract violation: expected ThrewException=True, PostInvokeLastExit=0, and PostAssertLastExit=0, got $($trace7 | ConvertTo-Json -Compress)"
 }
 
 # (Test 8a) Modified scanner binary (ScannerTimeCli.exe) fails backup-manifest SHA-256 verification before stop (ReleaseIdentity.ps1:529) without mutating active app
@@ -927,7 +974,7 @@ $exeBytes8a[$exeBytes8a.Length - 1] = [byte]($exeBytes8a[$exeBytes8a.Length - 1]
     -VerifyActiveAppUnchanged `
     -CleanupPaths @($negSnap8a))
 
-# (Test 8b) Modified ScannerSyncCli.dll with resigned backup-manifest fails ScannerTimeCli.manifest.json SHA-256 verification (BootstrapRuntime.ps1:509) and isolates cli-preflight.ts exit code
+# (Test 8b) Modified ScannerSyncCli.dll with resigned backup-manifest fails ScannerTimeCli.manifest.json SHA-256 verification via terminating throw (BootstrapRuntime.ps1:509) with normalized caller LASTEXITCODE=0
 $negSnap8b = New-Module05IsolatedSnapshotCopy -SourceSnapshotDir $modernSnapDir -Suffix "tampered_sync_dll_resigned"
 $tamperedDll8b = Join-Path $negSnap8b "AppSnapshot\ScannerReader\ScannerSyncCli.dll"
 $dllBytes8b = [System.IO.File]::ReadAllBytes($tamperedDll8b)
@@ -941,11 +988,11 @@ $trace8b = Invoke-Module05ExpectedNegativeAction `
     -ExpectedErrorReason "SHA-256 mismatch for 'ScannerSyncCli\.dll' in '" `
     -VerifyActiveAppUnchanged `
     -CleanupPaths @($negSnap8b)
-if ($trace8b.PostInvokeLastExit -ne 1 -or $trace8b.PostAssertLastExit -ne 0) {
-    throw "Test 8b exit-code isolation contract violation: expected PostInvokeLastExit=1 and PostAssertLastExit=0, got $($trace8b | ConvertTo-Json -Compress)"
+if (-not $trace8b.ThrewException -or $trace8b.PostInvokeLastExit -ne 0 -or $trace8b.PostAssertLastExit -ne 0) {
+    throw "Test 8b exit-code contract violation: expected ThrewException=True, PostInvokeLastExit=0, and PostAssertLastExit=0, got $($trace8b | ConvertTo-Json -Compress)"
 }
 
-# (Test 9 / 4c) Missing modern manifest cannot downgrade the snapshot to LEGACY_PRE_SCANNER_TIME; MUST fail closed at Assert-SamAttScannerTimeCliIntegrity (BootstrapRuntime.ps1:421: "ROLLBACK_SCANNER_ARTIFACT_TAMPERED: Missing ScannerTimeCli.manifest.json in '$scannerReaderDir'.") and isolate cli-preflight.ts LASTEXITCODE=1
+# (Test 9 / 4c) Missing modern manifest cannot downgrade the snapshot to LEGACY_PRE_SCANNER_TIME; MUST fail closed via terminating throw at Assert-SamAttScannerTimeCliIntegrity (BootstrapRuntime.ps1:421: "ROLLBACK_SCANNER_ARTIFACT_TAMPERED: Missing ScannerTimeCli.manifest.json in '$scannerReaderDir'.") with normalized caller LASTEXITCODE=0
 $negSnap9 = New-Module05IsolatedSnapshotCopy -SourceSnapshotDir $modernSnapDir -Suffix "missing_modern_manifest"
 Remove-Item -LiteralPath (Join-Path $negSnap9 "AppSnapshot\ScannerReader\ScannerTimeCli.manifest.json") -Force
 Update-Module05SnapshotManifestAfterTamper -SnapshotDir $negSnap9 -RemovedRelativePaths @("ScannerReader/ScannerTimeCli.manifest.json")
@@ -961,18 +1008,51 @@ $trace9 = Invoke-Module05ExpectedNegativeAction `
     -AdditionalErrorPatterns @("ScannerReader") `
     -VerifyActiveAppUnchanged `
     -CleanupPaths @($negSnap9)
-if ($trace9.PostInvokeLastExit -ne 1 -or $trace9.PostAssertLastExit -ne 0) {
-    throw "Test 9 exit-code isolation contract violation: expected PostInvokeLastExit=1 (from offline cli-preflight.ts) and PostAssertLastExit=0, got $($trace9 | ConvertTo-Json -Compress)"
+if (-not $trace9.ThrewException -or $trace9.PostInvokeLastExit -ne 0 -or $trace9.PostAssertLastExit -ne 0) {
+    throw "Test 9 exit-code contract violation: expected ThrewException=True, PostInvokeLastExit=0, and PostAssertLastExit=0, got $($trace9 | ConvertTo-Json -Compress)"
 }
 if ($module05NegativeTrace.Count -ne 7) {
     throw "Expected exactly 7 isolated negative Module 05 traces (IncompleteFixturePreflight, Test 6a, Test 6b, Test 7, Test 8a, Test 8b, Test 9), got $($module05NegativeTrace.Count)"
 }
-Write-Host "[PASS] Module 05 Tests 6-11: All 7 negative rollback & preflight scenarios isolated ($($module05NegativeTrace.Count)/7, PostAssertLastExit=0), active app immutability, and protected DB/.env/Certs/State preservation verified." -ForegroundColor Green
+
+# (Test 9b) Out-of-process child PowerShell invocation (powershell.exe -File Rollback_Sam_Att.ps1) MUST exit non-zero at the OS process boundary when rejecting missing modern manifest, preserve Active App & protected resources, clean temp copy, and isolate caller LASTEXITCODE = 0
+$negSnap9b = New-Module05IsolatedSnapshotCopy -SourceSnapshotDir $modernSnapDir -Suffix "outofproc_missing_manifest"
+Remove-Item -LiteralPath (Join-Path $negSnap9b "AppSnapshot\ScannerReader\ScannerTimeCli.manifest.json") -Force
+Update-Module05SnapshotManifestAfterTamper -SnapshotDir $negSnap9b -RemovedRelativePaths @("ScannerReader/ScannerTimeCli.manifest.json")
+try {
+    $outProcRb = Invoke-SamAttNativeCommand -Executable $freshPsExe -Arguments @(
+        "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+        "-File", $cleanRbScript,
+        "-SamAttRoot", $rbTestRoot,
+        "-BackupRootDir", $rbBackup,
+        "-DeploymentsDir", $rbDeploy,
+        "-SnapshotDir", $negSnap9b,
+        "-SkipServiceRestart"
+    ) -WorkingDirectory $env:TEMP -AllowNonZeroExit
+    $outProcCombined = ([string]$outProcRb.StdOut + "`n" + [string]$outProcRb.StdErr).Trim()
+    if ($outProcRb.ExitCode -eq 0) {
+        throw "Test9b_OutOfProcessChildRollbackExitNonZero FAILED: Child powershell.exe must exit non-zero on ROLLBACK_SCANNER_ARTIFACT_TAMPERED, got ExitCode=0. Output: $outProcCombined"
+    }
+    if ($outProcCombined -notmatch "ROLLBACK_SCANNER_ARTIFACT_TAMPERED" -or $outProcCombined -notmatch "Missing ScannerTimeCli\.manifest\.json in '") {
+        throw "Test9b_OutOfProcessChildRollbackExitNonZero FAILED: Child powershell.exe output missing expected ROLLBACK_SCANNER_ARTIFACT_TAMPERED diagnostic. Output: $outProcCombined"
+    }
+    Assert-Module05ActiveAppUnchanged -Context "Test9b_OutOfProcessChildRollbackExitNonZero"
+    Write-Host "[PASS] Module 05 Test9b_OutOfProcessChildRollbackExitNonZero: ChildExit=$($outProcRb.ExitCode) ErrorCode=ROLLBACK_SCANNER_ARTIFACT_TAMPERED CallerPostAssertLastExit=0" -ForegroundColor Green
+} finally {
+    if (Test-Path -LiteralPath $negSnap9b) {
+        Remove-Item -LiteralPath $negSnap9b -Recurse -Force -ErrorAction Stop
+        if (Test-Path -LiteralPath $negSnap9b) {
+            throw "MODULE05_NEG_CLEANUP_FAILED (Test9b_OutOfProcessChildRollbackExitNonZero): Path still exists after Remove-Item: '$negSnap9b'"
+        }
+    }
+    $global:LASTEXITCODE = 0
+}
+Write-Host "[PASS] Module 05 Tests 6-11: All 7 in-process negative rollback & preflight scenarios ($($module05NegativeTrace.Count)/7, ThrewException=True, PostInvokeLastExit=0, PostAssertLastExit=0), OptionalOfflineDbProbeContract (PreflightProbeExitCode=1, CallerLASTEXITCODE=0), MandatoryDbProbeFailClosedContract, Out-of-Process Child Non-Zero Exit (Test9b), active app immutability, and protected DB/.env/Certs/State preservation verified." -ForegroundColor Green
 
 # ====================================================================
-# Mandatory Windows PowerShell 5.1 Self-Test Matrix (M05-ST01..M05-ST08)
+# Mandatory Windows PowerShell 5.1 Self-Test Matrix (M05-ST01..M05-ST10)
 # ====================================================================
-Write-Host "=== Module 05 Exit-Code Isolation Self-Test Matrix (M05-ST01..M05-ST08) ===" -ForegroundColor Cyan
+Write-Host "=== Module 05 Exit-Code Isolation Self-Test Matrix (M05-ST01..M05-ST10) ===" -ForegroundColor Cyan
 
 # M05-ST01: If a negative rollback unexpectedly succeeds, the test fails closed
 $st01Rejected = $false
@@ -1138,7 +1218,35 @@ try {
         Remove-Item -LiteralPath $st08ProbePath -Force -ErrorAction Stop
     }
 }
-Write-Host "[PASS] Module 05 Exit-Code Isolation Self-Test Matrix (M05-ST01..M05-ST08): All 8 fail-closed & boundary isolation checks verified." -ForegroundColor Green
+# M05-ST09: If a scenario declaring AllowedPostInvokeExitCodes=@(0) leaks LASTEXITCODE=1 after throwing, Invoke-Module05ExpectedNegativeAction fails closed with MODULE05_NEG_UNEXPECTED_POST_INVOKE_EXIT and preserves LASTEXITCODE=1
+$st09Rejected = $false
+try {
+    [void](Invoke-Module05ExpectedNegativeAction `
+        -ScenarioId "M05_ST09_UnexpectedPostInvokeExitLeak" `
+        -Action { $global:LASTEXITCODE = 1; throw "ROLLBACK_SCANNER_ARTIFACT_TAMPERED: Missing scanner artifact 'ScannerSyncCli.dll'" } `
+        -ExpectedErrorCode "ROLLBACK_SCANNER_ARTIFACT_TAMPERED" `
+        -ExpectedErrorReason "ScannerSyncCli\.dll")
+} catch {
+    if ($_.Exception.Message -match "MODULE05_NEG_UNEXPECTED_POST_INVOKE_EXIT" -and $global:LASTEXITCODE -eq 1) {
+        $st09Rejected = $true
+    }
+}
+$global:LASTEXITCODE = 0
+if (-not $st09Rejected) {
+    throw "M05-ST09 FAILED: Invoke-Module05ExpectedNegativeAction must fail closed on unexpected leaked PostInvokeLastExit=1 when AllowedPostInvokeExitCodes=@(0)."
+}
+
+# M05-ST10: Subsequent clean positive probe after isolated negative failures succeeds with caller LASTEXITCODE=0
+$st10Result = Get-SamAttAppliedDatabaseMigrations `
+    -SamAttRoot $rbTestRoot `
+    -AppDir $rbApp `
+    -AllowFallbackToDiskWhenOfflineSandbox `
+    -FailureCode "M05_ST10_SUBSEQUENT_POSITIVE_FAILED"
+if ($LASTEXITCODE -ne 0 -or -not $st10Result.ok -or @($st10Result.AppliedSchemaVersions).Count -eq 0) {
+    throw "M05-ST10 FAILED: Subsequent positive operation after isolated negative failures must complete with LASTEXITCODE=0 (got $LASTEXITCODE)."
+}
+
+Write-Host "[PASS] Module 05 Exit-Code Isolation Self-Test Matrix (M05-ST01..M05-ST10): All 10 fail-closed, boundary, leak-rejection, and clean-recovery checks verified." -ForegroundColor Green
 
 # (Test 12 / 4d) P1-04 Evidence Classification Check: report ActualHistoricalRollbackStatus = "NOT_VERIFIED" when full historical build->activate->healthcheck->rollback cycle was not executed
 $rbEvidence = Get-SamAttLegacyRollbackVerificationEvidence -SyntheticFixtureRollbackVerified -HistoricalCheckoutStaticVerified:($verifiedHistCommits.Count -gt 0) -VerifiedHistoricalCommits $verifiedHistCommits

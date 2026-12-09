@@ -3934,7 +3934,7 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
     );
   });
 
-  await t.test('Group V — HOTFIX #24 FINAL CONSOLIDATION: Staging Parity, Deterministic Clock, Pool Shutdown & PS 5.1 Isolation (HF24P0-01 .. HF24P0-14)', () => {
+  await t.test('Group V — HOTFIX #24 FINAL CONSOLIDATION: Staging Parity, Deterministic Clock, Pool Shutdown & PS 5.1 Isolation (HF24P0-01 .. HF24P0-17)', () => {
     const repoRoot = path.resolve(process.cwd());
 
     // HF24P0-01 (P0-01): UNSAFE_TEST_ENV_PATH tests must never resolve relative to cwd or hardcoded Windows backslash paths under os.tmpdir()
@@ -4200,6 +4200,72 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
       const text = rawBuf.toString('utf8');
       assert.equal(/[^\x00-\x7F]/.test(text), false, `HF24P0-14: ${rel} must remain 100% 7-bit ASCII`);
       assert.equal(/\$\w+\s*=\s*if\s*\([^\r\n]+\)\s*\{\s*(?:\r?\n\s*)?@\(/.test(text), false, `HF24P0-14: ${rel} must not contain PS 5.1 inline array unrolling`);
+    }
+
+    // HF24P0-15 & HF24P0-16 (CI #100): Bounded child-process verification of cli-preflight.ts --json exit codes (1 on unmigrated/failing DB, 0 on healthy migrated DB)
+    const preflightDb = path.join(TMP_ROOT, `cli_preflight_bounded_${TEST_ID}.sqlite`);
+    fs.rmSync(preflightDb, { force: true });
+    const preflightEnv = { ...sharedCliEnv, SAM_ATT_SQLITE_PATH: preflightDb };
+    try {
+      // HF24P0-15: Unmigrated/missing schema DB -> cli-preflight.ts --json exits 1 promptly with ok=false JSON
+      const failPreflight = spawnSync(
+        process.execPath,
+        ['--import', 'tsx', cliPreflightPath, '--json'],
+        { cwd: repoRoot, env: preflightEnv, encoding: 'utf8', timeout: 10000 }
+      );
+      assert.equal(failPreflight.error, undefined, `HF24P0-15: preflight fail probe must not timeout: ${failPreflight.error?.message}`);
+      assert.equal(failPreflight.signal, null);
+      assert.equal(failPreflight.status, 1, 'HF24P0-15: cli-preflight.ts --json on unmigrated DB must exit 1');
+      const failReport = JSON.parse(String(failPreflight.stdout || '{}'));
+      assert.equal(failReport.ok, false, 'HF24P0-15: cli-preflight.ts --json report ok must be false on unmigrated DB');
+
+      // Apply migrations first, then verify cli-preflight.ts --json exits 0 cleanly
+      const prepMig = spawnSync(
+        process.execPath,
+        ['--import', 'tsx', cliMigratePath],
+        { cwd: repoRoot, env: preflightEnv, encoding: 'utf8', timeout: 10000 }
+      );
+      assert.equal(prepMig.status, 0, `HF24P0-16: prep migration failed: ${prepMig.stderr || prepMig.stdout}`);
+
+      const okPreflight = spawnSync(
+        process.execPath,
+        ['--import', 'tsx', cliPreflightPath, '--json'],
+        { cwd: repoRoot, env: preflightEnv, encoding: 'utf8', timeout: 10000 }
+      );
+      assert.equal(okPreflight.error, undefined, `HF24P0-16: preflight pass probe must not timeout: ${okPreflight.error?.message}`);
+      assert.equal(okPreflight.signal, null);
+      assert.equal(okPreflight.status, 0, `HF24P0-16 failed: ${okPreflight.stderr || okPreflight.stdout}`);
+      const okReport = JSON.parse(String(okPreflight.stdout || '{}'));
+      assert.equal(okReport.ok, true, 'HF24P0-16: cli-preflight.ts --json report ok must be true on migrated DB');
+      assert.equal(okReport.categories?.databaseConnection?.status, 'PASS');
+      assert.ok(Array.isArray(okReport.appliedSchemaVersions) && okReport.appliedSchemaVersions.length >= 7);
+    } finally {
+      fs.rmSync(preflightDb, { force: true });
+    }
+
+    // HF24P0-17 (CI #100): ReleaseIdentity.ps1 preserves PreflightProbeExitCode while normalizing caller LASTEXITCODE=0, and Build_Verify_Release_CI.ps1 enforces aligned Module 05 contracts
+    const relIdentitySrc = fs.readFileSync(path.join(repoRoot, 'scripts', 'ReleaseIdentity.ps1'), 'utf8');
+    const relCiSrc = fs.readFileSync(path.join(repoRoot, 'scripts', 'Build_Verify_Release_CI.ps1'), 'utf8');
+    assert.ok(
+      relIdentitySrc.includes('PreflightProbeExecuted') &&
+        relIdentitySrc.includes('PreflightProbeExitCode') &&
+        relIdentitySrc.includes('$global:LASTEXITCODE = 0'),
+      'HF24P0-17: scripts/ReleaseIdentity.ps1 must record PreflightProbeExitCode separately from normalized caller LASTEXITCODE=0'
+    );
+    assert.equal(
+      /\$trace(?:6b|7|8b|9)\.PostInvokeLastExit\s+-ne\s+1/.test(relCiSrc),
+      false,
+      'HF24P0-17: scripts/Build_Verify_Release_CI.ps1 must not contain stale PostInvokeLastExit -ne 1 assumptions'
+    );
+    for (const marker of [
+      'OptionalOfflineDbProbeContract',
+      'MandatoryDbProbeFailClosedContract',
+      'Test9b_OutOfProcessChildRollbackExitNonZero',
+      'MODULE05_NEG_UNEXPECTED_POST_INVOKE_EXIT',
+      'M05_ST09_UnexpectedPostInvokeExitLeak',
+      'M05-ST10 FAILED',
+    ]) {
+      assert.ok(relCiSrc.includes(marker), `HF24P0-17: Build_Verify_Release_CI.ps1 must contain ${marker}`);
     }
   });
 });
