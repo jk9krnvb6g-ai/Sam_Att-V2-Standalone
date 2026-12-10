@@ -420,7 +420,14 @@ function Assert-SamAttScannerTimeCliIntegrity {
     if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
         throw "${FailureCode}: Missing ScannerTimeCli.manifest.json in '$scannerReaderDir'."
     }
-    $manifestRaw = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8
+    $manifestRawBytes = [System.IO.File]::ReadAllBytes($manifestPath)
+    if ($manifestRawBytes.Length -ge 3 -and $manifestRawBytes[0] -eq 0xEF -and $manifestRawBytes[1] -eq 0xBB -and $manifestRawBytes[2] -eq 0xBF) {
+        throw "${FailureCode}: UTF-8 BOM forbidden in 'ScannerTimeCli.manifest.json'."
+    }
+    if ($manifestRawBytes -contains 13) {
+        throw "${FailureCode}: CR (0x0D) byte detected in 'ScannerTimeCli.manifest.json'; canonical LF required."
+    }
+    $manifestRaw = [System.Text.Encoding]::UTF8.GetString($manifestRawBytes)
     $manifest = $manifestRaw | ConvertFrom-Json
     if ($null -eq $manifest -or $null -eq $manifest.runtimeArtifacts) {
         throw "${FailureCode}: Invalid or corrupt ScannerTimeCli.manifest.json in '$scannerReaderDir'."

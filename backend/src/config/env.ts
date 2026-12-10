@@ -35,13 +35,61 @@ export function isAutomatedTestRuntime(): boolean {
   );
 }
 
+function resolveCanonicalPathWithExistingAncestor(targetPath: string): string {
+  const absTarget = path.resolve(targetPath);
+  const missingSegments: string[] = [];
+  let cursor = absTarget;
+
+  while (true) {
+    try {
+      const realCursor =
+        typeof fs.realpathSync.native === 'function'
+          ? fs.realpathSync.native(cursor)
+          : fs.realpathSync(cursor);
+      return missingSegments.length > 0
+        ? path.join(realCursor, ...missingSegments.reverse())
+        : realCursor;
+    } catch {
+      const parent = path.dirname(cursor);
+      if (parent === cursor) {
+        return absTarget;
+      }
+      missingSegments.push(path.basename(cursor));
+      cursor = parent;
+    }
+  }
+}
+
+export function isPathWithinTempDir(
+  candidatePath: string,
+  tmpDir: string = os.tmpdir(),
+  platform: NodeJS.Platform = process.platform
+): boolean {
+  if (!candidatePath || !candidatePath.trim()) {
+    return false;
+  }
+  const resolvedCandidate = resolveCanonicalPathWithExistingAncestor(candidatePath.trim());
+  const resolvedTmp = resolveCanonicalPathWithExistingAncestor(tmpDir);
+
+  if (platform === 'win32') {
+    const winCandidate = path.win32.resolve(resolvedCandidate);
+    const winTmp = path.win32.resolve(resolvedTmp);
+    const rel = path.win32.relative(winTmp.toLowerCase(), winCandidate.toLowerCase());
+    if (rel === '') return true;
+    return !rel.startsWith('..') && !path.win32.isAbsolute(rel);
+  }
+
+  const rel = path.relative(resolvedTmp, resolvedCandidate);
+  if (rel === '') return true;
+  return !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
 export function resolveDotEnvFilePath(): string {
   const explicitEnvPath = process.env.SAM_ATT_ENV_PATH?.trim();
   if (explicitEnvPath) {
     const resolved = path.resolve(explicitEnvPath);
     if (isAutomatedTestRuntime()) {
-      const normalizedTmp = path.resolve(os.tmpdir());
-      if (!resolved.startsWith(normalizedTmp + path.sep) && resolved !== normalizedTmp) {
+      if (!isPathWithinTempDir(resolved, os.tmpdir())) {
         throw new Error('UNSAFE_TEST_ENV_PATH: SAM_ATT_ENV_PATH must reside inside os.tmpdir() during automated tests');
       }
     }
@@ -275,7 +323,7 @@ export function assertTestEnvironmentIsolated(cfg: AppConfig = loadConfig()): vo
   }
   const normalizedTmp = path.resolve(os.tmpdir());
   const normalizedSqlite = path.resolve(cfg.samAttDb.sqlitePath);
-  if (!normalizedSqlite.startsWith(normalizedTmp)) {
+  if (!isPathWithinTempDir(normalizedSqlite, normalizedTmp)) {
     violations.push(
       `UNSAFE_TEST_SQLITE_PATH: Test SQLite path (${normalizedSqlite}) must reside inside os.tmpdir() (${normalizedTmp})`
     );

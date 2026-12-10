@@ -245,7 +245,16 @@ try {
                 $fixtureScObj.buildProvenance | Add-Member -NotePropertyName "sourceCommitSha" -NotePropertyValue $targetCommit -Force
             }
         }
-        [System.IO.File]::WriteAllText($fixtureScManPath, (($fixtureScObj | ConvertTo-Json -Depth 10) + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+        $fixtureScJson = ($fixtureScObj | ConvertTo-Json -Depth 10).Replace("`r`n", "`n").Replace("`r", "`n") + "`n"
+        [System.IO.File]::WriteAllText($fixtureScManPath, $fixtureScJson, (New-Object System.Text.UTF8Encoding($false)))
+        $fixtureScBytes = [System.IO.File]::ReadAllBytes($fixtureScManPath)
+        if ($fixtureScBytes.Length -ge 3 -and $fixtureScBytes[0] -eq 0xEF -and $fixtureScBytes[1] -eq 0xBB -and $fixtureScBytes[2] -eq 0xBF) {
+            throw "SCANNER_MANIFEST_BOM_DETECTED: Fixture ScannerTimeCli.manifest.json must be UTF-8 without BOM."
+        }
+        if ($fixtureScBytes -contains 13) {
+            throw "SCANNER_MANIFEST_CRLF_DETECTED: Fixture ScannerTimeCli.manifest.json must contain zero CR (0x0D) bytes."
+        }
+        $fixtureScSha256 = (Get-FileHash -LiteralPath $fixtureScManPath -Algorithm SHA256).Hash.ToLowerInvariant()
     }
 
     # Build real release archive zip from CleanToolkit + valid isolated fixture metadata sidecars
@@ -259,7 +268,7 @@ try {
     [System.IO.Compression.ZipFile]::CreateFromDirectory($cleanToolkitDir, $releaseZip)
     $releaseZipSha = (Get-FileHash -LiteralPath $releaseZip -Algorithm SHA256).Hash.ToLowerInvariant()
 
-    [System.IO.File]::WriteAllText("$releaseZip.sha256", ("{0}  rel-ci-upgrade.zip`r`n" -f $releaseZipSha), [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText("$releaseZip.sha256", ("{0}  rel-ci-upgrade.zip`n" -f $releaseZipSha), (New-Object System.Text.UTF8Encoding($false)))
     $ciFixtureProvObj = [ordered]@{
         schemaVersion        = 1
         artifactRole         = "CI_UPGRADE_HARNESS_FIXTURE"
@@ -270,9 +279,13 @@ try {
         archiveSha256        = $releaseZipSha
         generatedAtUtc       = (Get-Date).ToUniversalTime().ToString("o")
     }
-    [System.IO.File]::WriteAllText((Join-Path $artifactsDir "rel-ci-upgrade_build-provenance.json"), (($ciFixtureProvObj | ConvertTo-Json -Depth 5) + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+    $ciFixtureProvJson = ($ciFixtureProvObj | ConvertTo-Json -Depth 5).Replace("`r`n", "`n").Replace("`r", "`n") + "`n"
+    [System.IO.File]::WriteAllText((Join-Path $artifactsDir "rel-ci-upgrade_build-provenance.json"), $ciFixtureProvJson, (New-Object System.Text.UTF8Encoding($false)))
     if (Test-Path -LiteralPath $fixtureScManPath -PathType Leaf) {
-        Copy-Item -LiteralPath $fixtureScManPath -Destination (Join-Path $artifactsDir "rel-ci-upgrade_ScannerTimeCli.manifest.json") -Force
+        $ciSidecarScManPath = Join-Path $artifactsDir "rel-ci-upgrade_ScannerTimeCli.manifest.json"
+        Copy-Item -LiteralPath $fixtureScManPath -Destination $ciSidecarScManPath -Force
+        $ciSidecarScSha256 = (Get-FileHash -LiteralPath $ciSidecarScManPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        Assert-Condition ($ciSidecarScSha256 -eq $fixtureScSha256) "CI fixture sidecar ScannerTimeCli.manifest.json must match packaged manifest byte-for-byte"
     }
 
     # Create Approved Policy File
@@ -1492,20 +1505,26 @@ try {
                 releasePackageSha256 = $extOkZipSha
                 archiveSha256        = $extOkZipSha
             }
-            [System.IO.File]::WriteAllText((Join-Path $extArtifacts "rel-ext-ok_build-provenance.json"), (($extOkProv | ConvertTo-Json -Depth 5) + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+            $extOkProvJson = ($extOkProv | ConvertTo-Json -Depth 5).Replace("`r`n", "`n").Replace("`r", "`n") + "`n"
+            [System.IO.File]::WriteAllText((Join-Path $extArtifacts "rel-ext-ok_build-provenance.json"), $extOkProvJson, (New-Object System.Text.UTF8Encoding($false)))
             if (Test-Path -LiteralPath $fixtureScManPath -PathType Leaf) {
-                Copy-Item -LiteralPath $fixtureScManPath -Destination (Join-Path $extArtifacts "rel-ext-ok_ScannerTimeCli.manifest.json") -Force
+                $extOkScManDst = Join-Path $extArtifacts "rel-ext-ok_ScannerTimeCli.manifest.json"
+                Copy-Item -LiteralPath $fixtureScManPath -Destination $extOkScManDst -Force
+                $extOkScBytes = [System.IO.File]::ReadAllBytes($extOkScManDst)
+                Assert-Condition (-not ($extOkScBytes -contains 13)) "rel-ext-ok_ScannerTimeCli.manifest.json must contain zero CR (0x0D) bytes"
+                Assert-Condition (((Get-FileHash -LiteralPath $extOkScManDst -Algorithm SHA256).Hash.ToLowerInvariant()) -eq $fixtureScSha256) "rel-ext-ok_ScannerTimeCli.manifest.json must match packaged manifest byte-for-byte"
             }
 
             $failToolkitDir = Join-Path $extRoot "FailStageToolkit"
             Invoke-SamAttRobocopyMirror -SourceDir $cleanToolkitDir -DestDir $failToolkitDir -Mirror -ExcludeNodeModules
             $failPkgObj = (Get-Content -LiteralPath (Join-Path $failToolkitDir "package.json") -Raw -Encoding UTF8) | ConvertFrom-Json
             $failPkgObj.scripts.test = "node -e `"console.error('INTENTIONAL_STAGE_4B_FAILURE'); process.exit(1);`""
-            [System.IO.File]::WriteAllText((Join-Path $failToolkitDir "package.json"), (($failPkgObj | ConvertTo-Json -Depth 10) + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+            $failPkgJson = ($failPkgObj | ConvertTo-Json -Depth 10).Replace("`r`n", "`n").Replace("`r", "`n") + "`n"
+            [System.IO.File]::WriteAllText((Join-Path $failToolkitDir "package.json"), $failPkgJson, (New-Object System.Text.UTF8Encoding($false)))
             $extFailZip = Join-Path $extArtifacts "rel-ext-fail.zip"
             [System.IO.Compression.ZipFile]::CreateFromDirectory($failToolkitDir, $extFailZip)
             $extFailZipSha = (Get-FileHash -LiteralPath $extFailZip -Algorithm SHA256).Hash.ToLowerInvariant()
-            [System.IO.File]::WriteAllText("$extFailZip.sha256", ("{0}  rel-ext-fail.zip`r`n" -f $extFailZipSha), [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::WriteAllText("$extFailZip.sha256", ("{0}  rel-ext-fail.zip`n" -f $extFailZipSha), (New-Object System.Text.UTF8Encoding($false)))
             $extFailProv = [ordered]@{
                 schemaVersion        = 1
                 artifactRole         = "CI_UPGRADE_HARNESS_FIXTURE"
@@ -1515,7 +1534,8 @@ try {
                 releasePackageSha256 = $extFailZipSha
                 archiveSha256        = $extFailZipSha
             }
-            [System.IO.File]::WriteAllText((Join-Path $extArtifacts "rel-ext-fail_build-provenance.json"), (($extFailProv | ConvertTo-Json -Depth 5) + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+            $extFailProvJson = ($extFailProv | ConvertTo-Json -Depth 5).Replace("`r`n", "`n").Replace("`r", "`n") + "`n"
+            [System.IO.File]::WriteAllText((Join-Path $extArtifacts "rel-ext-fail_build-provenance.json"), $extFailProvJson, (New-Object System.Text.UTF8Encoding($false)))
             $failScManPath = Join-Path $failToolkitDir "ScannerReader\ScannerTimeCli.manifest.json"
             if (Test-Path -LiteralPath $failScManPath -PathType Leaf) {
                 Copy-Item -LiteralPath $failScManPath -Destination (Join-Path $extArtifacts "rel-ext-fail_ScannerTimeCli.manifest.json") -Force

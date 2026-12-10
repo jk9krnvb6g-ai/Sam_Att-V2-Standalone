@@ -17,10 +17,41 @@ import path from 'node:path';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 
-const TEST_RUN_ID = `bug06_${process.pid}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-const TEST_DB_PATH = path.join(os.tmpdir(), `sam_att_${TEST_RUN_ID}.sqlite`);
-const TEST_POLICY_PATH = path.join(os.tmpdir(), `sam_att_policy_${TEST_RUN_ID}.json`);
-const TEST_MANIFEST_PATH = path.join(os.tmpdir(), `sam_att_manifest_${TEST_RUN_ID}.json`);
+const TEST_SANDBOX_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'sam_att_bug06_'));
+const TEST_DB_PATH = path.join(TEST_SANDBOX_DIR, 'sandbox.sqlite');
+const TEST_POLICY_PATH = path.join(TEST_SANDBOX_DIR, 'approved-releases.json');
+const TEST_MANIFEST_PATH = path.join(TEST_SANDBOX_DIR, 'release-manifest.json');
+const TEST_ENV_PATH = path.join(TEST_SANDBOX_DIR, '.env');
+
+const PREV_ENV_SNAPSHOT: Record<string, string | undefined> = {
+  NODE_ENV: process.env.NODE_ENV,
+  DB_ENGINE: process.env.DB_ENGINE,
+  DEMO_MODE_ENABLED: process.env.DEMO_MODE_ENABLED,
+  SAM_ATT_TEST_ISOLATION: process.env.SAM_ATT_TEST_ISOLATION,
+  SAM_ATT_DATA_MODE: process.env.SAM_ATT_DATA_MODE,
+  SAM_ATT_DB_ENGINE: process.env.SAM_ATT_DB_ENGINE,
+  SAM_ATT_SQLITE_PATH: process.env.SAM_ATT_SQLITE_PATH,
+  SAM_ATT_ENV_PATH: process.env.SAM_ATT_ENV_PATH,
+  SAM_ATT_APPROVED_RELEASES_FILE: process.env.SAM_ATT_APPROVED_RELEASES_FILE,
+  SAM_ATT_RELEASE_MANIFEST_PATH: process.env.SAM_ATT_RELEASE_MANIFEST_PATH,
+  SAM_ATT_DEPLOY_SNAPSHOT_DIR: process.env.SAM_ATT_DEPLOY_SNAPSHOT_DIR,
+  SAM_ATT_WEB_UPDATE_ENABLED: process.env.SAM_ATT_WEB_UPDATE_ENABLED,
+  JWT_SECRET: process.env.JWT_SECRET,
+  SCANNER_INGEST_SHARED_TOKEN: process.env.SCANNER_INGEST_SHARED_TOKEN,
+};
+
+fs.writeFileSync(
+  TEST_ENV_PATH,
+  [
+    'NODE_ENV=test',
+    'SAM_ATT_TEST_ISOLATION=true',
+    'SAM_ATT_DB_ENGINE=sqlite_sandbox',
+    'SAM_ATT_DATA_MODE=DEMO',
+    'SAM_ATT_WEB_UPDATE_ENABLED=false',
+    '',
+  ].join('\n'),
+  'utf8'
+);
 
 process.env.NODE_ENV = 'test';
 process.env.DB_ENGINE = 'sqlite';
@@ -29,12 +60,20 @@ process.env.SAM_ATT_TEST_ISOLATION = 'true';
 process.env.SAM_ATT_DATA_MODE = 'DEMO';
 process.env.SAM_ATT_DB_ENGINE = 'sqlite_sandbox';
 process.env.SAM_ATT_SQLITE_PATH = TEST_DB_PATH;
+process.env.SAM_ATT_ENV_PATH = TEST_ENV_PATH;
 process.env.SAM_ATT_APPROVED_RELEASES_FILE = TEST_POLICY_PATH;
 process.env.SAM_ATT_RELEASE_MANIFEST_PATH = TEST_MANIFEST_PATH;
-process.env.SAM_ATT_DEPLOY_SNAPSHOT_DIR = os.tmpdir();
+process.env.SAM_ATT_DEPLOY_SNAPSHOT_DIR = TEST_SANDBOX_DIR;
 process.env.JWT_SECRET = 'bug06_update_center_delivery_jwt_secret_min_32_chars_2026';
 process.env.SCANNER_INGEST_SHARED_TOKEN = 'bug06_scanner_ingest_token_min_24_chars';
 
+import {
+  isPathWithinTempDir,
+  resolveDotEnvFilePath,
+} from '../src/config/env.ts';
+import {
+  getInstalledReleaseMetadata,
+} from '../src/config/release.ts';
 import {
   resetSqliteInstanceForTests,
   runMigrations,
@@ -166,9 +205,8 @@ async function apiCall(
 test('BUG-06: 3-Mode Decoupling, Exact Disabled Reasons, GitHub Asset Delivery & PS1 Contracts', async (t) => {
   const installedCommit = makeCommit('2137');
   const nextCommit = makeCommit('2138');
-  const prevWebUpdateEnv = process.env.SAM_ATT_WEB_UPDATE_ENABLED;
-  const prevSnapshotDirEnv = process.env.SAM_ATT_DEPLOY_SNAPSHOT_DIR;
-  process.env.SAM_ATT_DEPLOY_SNAPSHOT_DIR = os.tmpdir();
+  process.env.SAM_ATT_DEPLOY_SNAPSHOT_DIR = TEST_SANDBOX_DIR;
+  process.env.SAM_ATT_ENV_PATH = TEST_ENV_PATH;
 
   fs.writeFileSync(
     TEST_MANIFEST_PATH,
@@ -576,7 +614,8 @@ test('BUG-06: 3-Mode Decoupling, Exact Disabled Reasons, GitHub Asset Delivery &
         },
       };
 
-      globalThis.fetch = (async (input: any) => {
+      try {
+        globalThis.fetch = (async (input: any) => {
         const url = String(typeof input === 'string' ? input : input?.url || '');
         if (url.includes('/deployment/status')) {
           return new Response(
@@ -686,9 +725,12 @@ test('BUG-06: 3-Mode Decoupling, Exact Disabled Reasons, GitHub Asset Delivery &
       assert.ok(ghBtn);
       assert.equal(Boolean(ghBtn.disabled), false);
 
-      await act(async () => {
-        root2.unmount();
-      });
+        await act(async () => {
+          root2.unmount();
+        });
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
     });
 
     await t.test('8. PowerShell update scripts enforce artifact integrity & forward-only downgrade guards while staying 7-bit ASCII', () => {
@@ -721,25 +763,179 @@ test('BUG-06: 3-Mode Decoupling, Exact Disabled Reasons, GitHub Asset Delivery &
       assert.ok(updatePs1.includes('DOWNGRADE_NOT_ALLOWED'));
       assert.ok(prodDeployPs1.includes('DOWNGRADE_NOT_ALLOWED'));
     });
+
+    await t.test('9. WIN105-01..05: Clean Extracted Test Environment Isolation, Temp Sandbox & UNSAFE_TEST_ENV_PATH Guard', async () => {
+      // WIN105-01: Source Checkout test environment isolation — SAM_ATT_ENV_PATH resolves strictly inside os.tmpdir()
+      assert.equal(resolveDotEnvFilePath(), path.resolve(TEST_ENV_PATH));
+      assert.equal(isPathWithinTempDir(TEST_ENV_PATH, os.tmpdir()), true);
+
+      // WIN105-02: Clean Extracted Release without .git resolves identity cleanly via release-manifest.json
+      const extractedNoGitDir = path.join(TEST_SANDBOX_DIR, 'extracted_no_git_release');
+      fs.mkdirSync(extractedNoGitDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(extractedNoGitDir, 'package.json'),
+        JSON.stringify({ name: 'sam-att-v2-standalone', version: '2.0.0' }, null, 2) + '\n',
+        'utf8'
+      );
+      fs.writeFileSync(
+        path.join(extractedNoGitDir, 'release-manifest.json'),
+        JSON.stringify(
+          {
+            serviceName: 'Sam_Att V2 Standalone',
+            version: '2.0.0',
+            releaseId: `v2.1.38-${installedCommit.slice(0, 8)}`,
+            commitSha: installedCommit,
+            buildTimestamp: '2026-12-09T01:00:00Z',
+            provenance: 'ci105-clean-extracted-parity',
+          },
+          null,
+          2
+        ) + '\n',
+        'utf8'
+      );
+      assert.equal(fs.existsSync(path.join(extractedNoGitDir, '.git')), false);
+      const extractedMeta = getInstalledReleaseMetadata(extractedNoGitDir);
+      assert.equal(extractedMeta.source, 'release-manifest');
+      assert.equal(extractedMeta.commitSha, installedCommit);
+
+      // WIN105-03: Temporary environment path inside approved sandbox (Unicode/spaces + win32 case parity + symlink escape blocked)
+      const unicodeSandboxDir = path.join(TEST_SANDBOX_DIR, 'env ทดสอบ sandbox 105');
+      fs.mkdirSync(unicodeSandboxDir, { recursive: true });
+      const unicodeEnvFile = path.join(unicodeSandboxDir, '.env');
+      fs.writeFileSync(unicodeEnvFile, 'NODE_ENV=test\nSAM_ATT_TEST_ISOLATION=true\n', 'utf8');
+      const savedEnvPath = process.env.SAM_ATT_ENV_PATH;
+      try {
+        process.env.SAM_ATT_ENV_PATH = unicodeEnvFile;
+        assert.equal(resolveDotEnvFilePath(), path.resolve(unicodeEnvFile));
+        assert.equal(
+          isPathWithinTempDir(
+            'c:\\users\\runneradmin\\appdata\\local\\temp\\sam_att_stage_test_01\\.env',
+            'C:\\Users\\runneradmin\\AppData\\Local\\Temp',
+            'win32'
+          ),
+          true
+        );
+
+        // Symlink inside os.tmpdir() pointing outside os.tmpdir() must be rejected fail-closed
+        const outsideTarget = path.parse(path.resolve(os.tmpdir())).root;
+        const escapeLink = path.join(TEST_SANDBOX_DIR, 'symlink_escape_outside_tmp');
+        try {
+          fs.symlinkSync(outsideTarget, escapeLink, 'dir');
+          const escapedEnvCandidate = path.join(escapeLink, 'sam_att_escape.env');
+          assert.equal(isPathWithinTempDir(escapedEnvCandidate, os.tmpdir()), false);
+          process.env.SAM_ATT_ENV_PATH = escapedEnvCandidate;
+          assert.throws(
+            () => resolveDotEnvFilePath(),
+            (err: any) => String(err?.message || '').includes('UNSAFE_TEST_ENV_PATH')
+          );
+        } catch (symErr: any) {
+          // On restricted Windows environments without symlink privileges, fall back to direct cross-root check
+          if (symErr?.code !== 'EPERM' && symErr?.code !== 'EACCES') {
+            throw symErr;
+          }
+        }
+
+        // WIN105-04: Unsafe environment path outside os.tmpdir() & cross-drive Windows path remain strictly rejected
+        const unsafeOutsideEnv = path.join(
+          path.parse(path.resolve(os.tmpdir())).root,
+          'sam_att_win105_unsafe_outside_tmp',
+          'Config',
+          '.env'
+        );
+        process.env.SAM_ATT_ENV_PATH = unsafeOutsideEnv;
+        assert.throws(
+          () => resolveDotEnvFilePath(),
+          (err: any) => String(err?.message || '').includes('UNSAFE_TEST_ENV_PATH')
+        );
+        assert.equal(
+          isPathWithinTempDir(
+            'D:\\WebApps\\Sam_Att\\Config\\.env',
+            'C:\\Users\\runneradmin\\AppData\\Local\\Temp',
+            'win32'
+          ),
+          false
+        );
+      } finally {
+        if (savedEnvPath === undefined) {
+          delete process.env.SAM_ATT_ENV_PATH;
+        } else {
+          process.env.SAM_ATT_ENV_PATH = savedEnvPath;
+        }
+      }
+
+      // WIN105-05: /deployment/status and /deployment/readiness return real HTTP 200 with isolated temp .env and autoUpdate=false
+      process.env.SAM_ATT_ENV_PATH = TEST_ENV_PATH;
+      process.env.SAM_ATT_WEB_UPDATE_ENABLED = 'false';
+      clearGitHubUpdateCacheForTests();
+      setGitHubFetcherForTests(async (url: string) => {
+        if (url.includes('/branches/')) {
+          return {
+            status: 200,
+            ok: true,
+            json: {
+              commit: {
+                sha: nextCommit,
+                commit: { message: 'release v2.1.38', committer: { name: 'ci', date: '2026-12-09T01:00:00Z' } },
+              },
+            },
+            headers: {},
+          };
+        }
+        if (url.includes('/releases/latest')) {
+          return {
+            status: 200,
+            ok: true,
+            json: {
+              tag_name: 'v2.1.38',
+              name: 'Sam_Att v2.1.38',
+              published_at: '2026-12-09T01:00:00Z',
+              html_url: 'https://github.com/jk9krnvb6g-ai/Sam_Att-V2-Standalone/releases/tag/v2.1.38',
+              body: 'Release v2.1.38',
+            },
+            headers: {},
+          };
+        }
+        if (url.includes('/releases')) {
+          return { status: 200, ok: true, json: [], headers: {} };
+        }
+        if (url.includes('/compare/')) {
+          return {
+            status: 200,
+            ok: true,
+            json: { status: 'ahead', ahead_by: 1, behind_by: 0, commits: [], files: [] },
+            headers: {},
+          };
+        }
+        return { status: 404, ok: false, json: { message: 'Not Found' }, headers: {} };
+      });
+      try {
+        const statusRes = await apiCall(baseUrl, '/api/Sam_Att/deployment/status', { token: adminToken });
+        assert.equal(statusRes.status, 200);
+        assert.equal(statusRes.data.envFileExists, true);
+        assert.equal(statusRes.data.approvedPolicy?.autoUpdate, false);
+        assert.equal(statusRes.data.modeStatus?.modeC_AutoUpdate?.enabled, false);
+
+        const readinessRes = await apiCall(baseUrl, '/api/Sam_Att/deployment/readiness', { token: adminToken });
+        assert.equal(readinessRes.status, 200);
+        assert.equal(readinessRes.data.modeStatus?.modeC_AutoUpdate?.enabled, false);
+      } finally {
+        setGitHubFetcherForTests(null);
+      }
+    });
   } finally {
     globalThis.fetch = originalFetch;
-    if (prevWebUpdateEnv === undefined) {
-      delete process.env.SAM_ATT_WEB_UPDATE_ENABLED;
-    } else {
-      process.env.SAM_ATT_WEB_UPDATE_ENABLED = prevWebUpdateEnv;
-    }
-    if (prevSnapshotDirEnv === undefined) {
-      delete process.env.SAM_ATT_DEPLOY_SNAPSHOT_DIR;
-    } else {
-      process.env.SAM_ATT_DEPLOY_SNAPSHOT_DIR = prevSnapshotDirEnv;
-    }
     setGitHubFetcherForTests(null);
     setDeployBatRunnerForTests(null);
     clearGitHubUpdateCacheForTests();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     resetSqliteInstanceForTests();
-    fs.rmSync(TEST_DB_PATH, { force: true });
-    fs.rmSync(TEST_POLICY_PATH, { force: true });
-    fs.rmSync(TEST_MANIFEST_PATH, { force: true });
+    for (const [key, value] of Object.entries(PREV_ENV_SNAPSHOT)) {
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
+    fs.rmSync(TEST_SANDBOX_DIR, { recursive: true, force: true });
   }
 });

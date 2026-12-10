@@ -2186,7 +2186,29 @@ export function verifyScannerTimeCliRuntimeIntegrity(options?: {
   let rawManifestText = '';
   let manifest: ScannerTimeCliManifest;
   try {
-    rawManifestText = fs.readFileSync(manifestPath, 'utf8');
+    const rawManifestBytes = fs.readFileSync(manifestPath);
+    if (
+      rawManifestBytes.length >= 3 &&
+      rawManifestBytes[0] === 0xef &&
+      rawManifestBytes[1] === 0xbb &&
+      rawManifestBytes[2] === 0xbf
+    ) {
+      throw new ScannerTimeError(
+        'SCANNER_TIME_ARTIFACT_TAMPERED',
+        'SCANNER_TIME_ARTIFACT_TAMPERED: ไฟล์ "ScannerTimeCli.manifest.json" มี UTF-8 BOM ต้องห้าม (Byte-Exact Artifact Integrity)',
+        503,
+        { fileName: 'ScannerTimeCli.manifest.json' }
+      );
+    }
+    if (rawManifestBytes.includes(0x0d)) {
+      throw new ScannerTimeError(
+        'SCANNER_TIME_ARTIFACT_TAMPERED',
+        'SCANNER_TIME_ARTIFACT_TAMPERED: ไฟล์ "ScannerTimeCli.manifest.json" มีอักขระขึ้นบรรทัดใหม่แบบ CRLF (0x0D) แทนที่จะเป็น LF ตามมาตรฐาน Byte-Exact Artifact Integrity',
+        503,
+        { fileName: 'ScannerTimeCli.manifest.json' }
+      );
+    }
+    rawManifestText = rawManifestBytes.toString('utf8');
     assertNoDuplicateJsonObjectKeys(rawManifestText);
     manifest = JSON.parse(rawManifestText) as ScannerTimeCliManifest;
   } catch (err) {

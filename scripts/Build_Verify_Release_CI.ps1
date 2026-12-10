@@ -81,7 +81,8 @@ $relManObj = [ordered]@{
     buildTimestamp = (Get-Date).ToUniversalTime().ToString("o")
     provenance     = "github-actions:windows-latest:$actualCommitSha"
 }
-[System.IO.File]::WriteAllText((Join-Path $stageBundleApp "release-manifest.json"), (($relManObj | ConvertTo-Json -Depth 4) + "`n"), [System.Text.UTF8Encoding]::new($false))
+$relManJson = ($relManObj | ConvertTo-Json -Depth 4).Replace("`r`n", "`n").Replace("`r", "`n") + "`n"
+[System.IO.File]::WriteAllText((Join-Path $stageBundleApp "release-manifest.json"), $relManJson, (New-Object System.Text.UTF8Encoding($false)))
 
 $zipName = "sam-att-2.0.0-$shortSha-win-x86.zip"
 $zipPath = Join-Path $bundleRoot $zipName
@@ -93,15 +94,17 @@ $manDstPath  = Join-Path $bundleRoot "ScannerTimeCli.manifest.json"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 [System.IO.Compression.ZipFile]::CreateFromDirectory($stageBundleApp, $zipPath)
 $zipSha256 = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
-[System.IO.File]::WriteAllText($zipShaPath, "$zipSha256  $zipName`n", [System.Text.UTF8Encoding]::new($false))
+[System.IO.File]::WriteAllText($zipShaPath, "$zipSha256  $zipName`n", (New-Object System.Text.UTF8Encoding($false)))
 Copy-Item -LiteralPath $provSrcPath -Destination $provDstPath -Force
-Copy-Item -LiteralPath (Join-Path $PWD "ScannerReader\ScannerTimeCli.manifest.json") -Destination $manDstPath -Force
+$repoScManPath = Join-Path $PWD "ScannerReader\ScannerTimeCli.manifest.json"
+Copy-Item -LiteralPath $repoScManPath -Destination $manDstPath -Force
 
-# Update build-provenance.json with package archive SHA-256
+# Update build-provenance.json with package archive SHA-256 (canonical UTF-8 without BOM + LF-only)
 $provObj = Get-Content -LiteralPath $provDstPath -Raw -Encoding UTF8 | ConvertFrom-Json
 $provObj | Add-Member -NotePropertyName "releasePackageFileName" -NotePropertyValue $zipName -Force
 $provObj | Add-Member -NotePropertyName "releasePackageSha256" -NotePropertyValue $zipSha256 -Force
-[System.IO.File]::WriteAllText($provDstPath, (($provObj | ConvertTo-Json -Depth 8) + "`n"), [System.Text.UTF8Encoding]::new($false))
+$provJson = ($provObj | ConvertTo-Json -Depth 8).Replace("`r`n", "`n").Replace("`r", "`n") + "`n"
+[System.IO.File]::WriteAllText($provDstPath, $provJson, (New-Object System.Text.UTF8Encoding($false)))
 
 # Extract release package into clean directory and verify integrity + 32-bit x86 smoke test
 $cleanExtractDir = Join-Path $env:TEMP "sam_att_ci_clean_extract_$shortSha"
@@ -111,6 +114,13 @@ if (Test-Path -LiteralPath $cleanExtractDir) {
 [System.IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $cleanExtractDir)
 Assert-SamAttRequiredFilesComplete -RootDir $cleanExtractDir -FailureCode "EXTRACTED_PACKAGE_INCOMPLETE"
 Assert-SamAttScannerTimeCliIntegrity -RootDir $cleanExtractDir -FailureCode "EXTRACTED_PACKAGE_SCANNER_INTEGRITY_FAILED" -ReleaseCapability "SCANNER_TIME_CAPABLE"
+$extractedScManPath = Join-Path $cleanExtractDir "ScannerReader\ScannerTimeCli.manifest.json"
+$repoScManSha = (Get-FileHash -LiteralPath $repoScManPath -Algorithm SHA256).Hash.ToLowerInvariant()
+$bundleScManSha = (Get-FileHash -LiteralPath $manDstPath -Algorithm SHA256).Hash.ToLowerInvariant()
+$extractedScManSha = (Get-FileHash -LiteralPath $extractedScManPath -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($bundleScManSha -ne $repoScManSha -or $extractedScManSha -ne $repoScManSha) {
+    throw "RELEASE_BUNDLE_MANIFEST_PARITY_MISMATCH: ScannerTimeCli.manifest.json SHA-256 drift (repo=$repoScManSha, bundle=$bundleScManSha, extracted=$extractedScManSha)."
+}
 $env:DOTNET_ROOT_X86 = "C:\Program Files (x86)\dotnet"
 ${env:DOTNET_ROOT(x86)} = "C:\Program Files (x86)\dotnet"
 $extractedSmokeOut = (& (Join-Path $cleanExtractDir "ScannerReader\ScannerTimeCli.exe") --smoke-test) | Out-String
@@ -1305,6 +1315,20 @@ if ($null -eq $finalProvObj -or
     $null -eq $finalProvObj.artifactFiles -or
     $null -eq $finalProvObj.nativeSdkFiles) {
     throw "RELEASE_BUNDLE_PROVENANCE_MISMATCH: build-provenance.json metadata (file='$($finalProvObj.releasePackageFileName)', sha256='$($finalProvObj.releasePackageSha256)', commit='$($finalProvObj.sourceCommitSha)') does not match recalculated ZIP ($zipName, sha256=$recalcZipSha256, commit=$actualCommitSha)."
+}
+$finalManBytes = [System.IO.File]::ReadAllBytes($manDstPath)
+if ($finalManBytes.Length -ge 3 -and $finalManBytes[0] -eq 0xEF -and $finalManBytes[1] -eq 0xBB -and $finalManBytes[2] -eq 0xBF) {
+    throw "RELEASE_BUNDLE_MANIFEST_BOM_DETECTED: ScannerTimeCli.manifest.json in '$bundleRoot' must be UTF-8 without BOM."
+}
+if ($finalManBytes -contains 13) {
+    throw "RELEASE_BUNDLE_MANIFEST_CRLF_DETECTED: ScannerTimeCli.manifest.json in '$bundleRoot' must contain zero CR (0x0D) bytes."
+}
+$finalProvBytes = [System.IO.File]::ReadAllBytes($provDstPath)
+if ($finalProvBytes.Length -ge 3 -and $finalProvBytes[0] -eq 0xEF -and $finalProvBytes[1] -eq 0xBB -and $finalProvBytes[2] -eq 0xBF) {
+    throw "RELEASE_BUNDLE_PROVENANCE_BOM_DETECTED: build-provenance.json in '$bundleRoot' must be UTF-8 without BOM."
+}
+if ($finalProvBytes -contains 13) {
+    throw "RELEASE_BUNDLE_PROVENANCE_CRLF_DETECTED: build-provenance.json in '$bundleRoot' must contain zero CR (0x0D) bytes."
 }
 $finalManObj = Get-Content -LiteralPath $manDstPath -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($null -eq $finalManObj -or

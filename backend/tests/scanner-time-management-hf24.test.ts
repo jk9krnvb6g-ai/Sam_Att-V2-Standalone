@@ -4337,4 +4337,163 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
       assert.ok(relCiSrc.includes(marker), `HF24P0-17: Build_Verify_Release_CI.ps1 must contain ${marker}`);
     }
   });
+
+  await t.test('Group W — CI #105 Clean Extracted Release Parity & Byte-Exact Manifest Integrity (WIN105-06 .. WIN105-11)', () => {
+    const repoRoot = path.resolve(process.cwd());
+    const scannerReaderDir = path.join(repoRoot, 'ScannerReader');
+    const manifestPath = path.join(scannerReaderDir, 'ScannerTimeCli.manifest.json');
+    const manifestBytes = fs.readFileSync(manifestPath);
+
+    // WIN105-06: ScannerTimeCli.manifest.json is strictly UTF-8 without BOM and valid JSON
+    assert.equal(
+      manifestBytes.length >= 3 &&
+        manifestBytes[0] === 0xef &&
+        manifestBytes[1] === 0xbb &&
+        manifestBytes[2] === 0xbf,
+      false,
+      'WIN105-06: ScannerTimeCli.manifest.json must be UTF-8 without BOM'
+    );
+    const parsedManifest = JSON.parse(manifestBytes.toString('utf8'));
+    assert.equal(parsedManifest.schemaVersion, 1);
+    assert.ok(parsedManifest.runtimeArtifacts && parsedManifest.nativeSdkDependencies);
+
+    // WIN105-07: ScannerTimeCli.manifest.json is strictly LF-only with zero CR (0x0D) bytes, and PS1 scripts never mutate it with CRLF or UTF-8 BOM
+    assert.equal(
+      manifestBytes.includes(0x0d),
+      false,
+      'WIN105-07: ScannerTimeCli.manifest.json must contain zero CR (0x0D) bytes'
+    );
+    assert.equal(
+      manifestBytes.includes(0x0a),
+      true,
+      'WIN105-07: ScannerTimeCli.manifest.json must use LF (0x0A) line endings'
+    );
+    const upgradeCiSrc = fs.readFileSync(path.join(repoRoot, 'scripts', 'Test_Windows_Upgrade_CI.ps1'), 'utf8');
+    const buildVerifyCiSrc = fs.readFileSync(path.join(repoRoot, 'scripts', 'Build_Verify_Release_CI.ps1'), 'utf8');
+    const genManifestSrc = fs.readFileSync(path.join(repoRoot, 'scripts', 'Generate_ScannerTimeCli_Manifest.ps1'), 'utf8');
+    const bootstrapSrc = fs.readFileSync(path.join(repoRoot, 'scripts', 'BootstrapRuntime.ps1'), 'utf8');
+
+    assert.equal(
+      /WriteAllText\(\$fixtureScManPath,[^\n]*`r`n/.test(upgradeCiSrc),
+      false,
+      'WIN105-07: Test_Windows_Upgrade_CI.ps1 must never write ScannerTimeCli.manifest.json with CRLF'
+    );
+    assert.equal(
+      /ScannerTimeCli\.manifest\.json[^\n]*Set-Content[^\n]*-Encoding\s+UTF8/i.test(
+        `${upgradeCiSrc}\n${buildVerifyCiSrc}\n${genManifestSrc}`
+      ),
+      false,
+      'WIN105-07: PowerShell packaging scripts must never write ScannerTimeCli.manifest.json via Set-Content -Encoding UTF8'
+    );
+
+    // WIN105-08: Manifest SHA-256 is computed AFTER final canonical LF-only UTF-8 serialization
+    const writeFixtureIdx = upgradeCiSrc.indexOf('[System.IO.File]::WriteAllText($fixtureScManPath, $fixtureScJson');
+    const crCheckIdx = upgradeCiSrc.indexOf('SCANNER_MANIFEST_CRLF_DETECTED');
+    const shaFixtureIdx = upgradeCiSrc.indexOf('$fixtureScSha256 = (Get-FileHash -LiteralPath $fixtureScManPath');
+    const zipCreateIdx = upgradeCiSrc.indexOf('[System.IO.Compression.ZipFile]::CreateFromDirectory($cleanToolkitDir, $releaseZip)');
+    assert.ok(
+      writeFixtureIdx >= 0 &&
+        crCheckIdx > writeFixtureIdx &&
+        shaFixtureIdx > crCheckIdx &&
+        zipCreateIdx > shaFixtureIdx,
+      'WIN105-08: Test_Windows_Upgrade_CI.ps1 must serialize LF-only, verify zero CR/BOM, hash manifest, then package archive'
+    );
+    assert.ok(
+      genManifestSrc.includes('.Replace("`r`n", "`n").Replace("`r", "`n") + "`n"') &&
+        genManifestSrc.includes('Assert-CanonicalJsonNoBomLf'),
+      'WIN105-08: Generate_ScannerTimeCli_Manifest.ps1 must enforce canonical LF-only no-BOM serialization'
+    );
+
+    // WIN105-09: Archive and extracted manifest byte-exact parity (raw bytes, SHA-256, zero CR/BOM, runtime verification)
+    const parityTempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sam_att_win105_manifest_parity_'));
+    try {
+      const stagedReaderDir = path.join(parityTempRoot, 'staged', 'ScannerReader');
+      const extractedReaderDir = path.join(parityTempRoot, 'extracted', 'ScannerReader');
+      fs.mkdirSync(stagedReaderDir, { recursive: true });
+      fs.mkdirSync(extractedReaderDir, { recursive: true });
+      for (const fName of fs.readdirSync(scannerReaderDir)) {
+        const srcPath = path.join(scannerReaderDir, fName);
+        if (fs.statSync(srcPath).isFile()) {
+          fs.copyFileSync(srcPath, path.join(stagedReaderDir, fName));
+          fs.copyFileSync(path.join(stagedReaderDir, fName), path.join(extractedReaderDir, fName));
+        }
+      }
+      const extractedManifestPath = path.join(extractedReaderDir, 'ScannerTimeCli.manifest.json');
+      const extractedManifestBytes = fs.readFileSync(extractedManifestPath);
+      const srcSha = crypto.createHash('sha256').update(manifestBytes).digest('hex');
+      const extractedSha = crypto.createHash('sha256').update(extractedManifestBytes).digest('hex');
+      assert.equal(extractedSha, srcSha, 'WIN105-09: Extracted manifest SHA-256 must match source manifest byte-for-byte');
+      assert.equal(Buffer.compare(manifestBytes, extractedManifestBytes), 0);
+      assert.equal(extractedManifestBytes.includes(0x0d), false);
+
+      const verified = verifyScannerTimeCliRuntimeIntegrity({
+        exePath: path.join(extractedReaderDir, 'ScannerTimeCli.exe'),
+      });
+      assert.equal(verified.manifest.schemaVersion, 1);
+
+      // WIN105-10: Tampered manifest (CRLF mutation, UTF-8 BOM injection, or artifact hash tamper) remains strictly rejected fail-closed (never normalized)
+      const crlfDir = path.join(parityTempRoot, 'tampered_crlf', 'ScannerReader');
+      fs.cpSync(extractedReaderDir, crlfDir, { recursive: true });
+      const crlfManifestPath = path.join(crlfDir, 'ScannerTimeCli.manifest.json');
+      const crlfBytes = Buffer.from(manifestBytes.toString('utf8').replace(/\n/g, '\r\n'), 'utf8');
+      fs.writeFileSync(crlfManifestPath, crlfBytes);
+      assert.throws(
+        () => verifyScannerTimeCliRuntimeIntegrity({ exePath: path.join(crlfDir, 'ScannerTimeCli.exe') }),
+        (err: any) => err instanceof ScannerTimeError && err.code === 'SCANNER_TIME_ARTIFACT_TAMPERED',
+        'WIN105-10: CRLF-mutated ScannerTimeCli.manifest.json must fail closed with SCANNER_TIME_ARTIFACT_TAMPERED'
+      );
+      assert.equal(
+        fs.readFileSync(crlfManifestPath).includes(0x0d),
+        true,
+        'WIN105-10: Verification must NEVER normalize a CRLF-mutated manifest on disk'
+      );
+
+      const bomDir = path.join(parityTempRoot, 'tampered_bom', 'ScannerReader');
+      fs.cpSync(extractedReaderDir, bomDir, { recursive: true });
+      const bomManifestPath = path.join(bomDir, 'ScannerTimeCli.manifest.json');
+      fs.writeFileSync(bomManifestPath, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), manifestBytes]));
+      assert.throws(
+        () => verifyScannerTimeCliRuntimeIntegrity({ exePath: path.join(bomDir, 'ScannerTimeCli.exe') }),
+        (err: any) => err instanceof ScannerTimeError && err.code === 'SCANNER_TIME_ARTIFACT_TAMPERED',
+        'WIN105-10: UTF-8 BOM-injected ScannerTimeCli.manifest.json must fail closed with SCANNER_TIME_ARTIFACT_TAMPERED'
+      );
+
+      const hashTamperDir = path.join(parityTempRoot, 'tampered_hash', 'ScannerReader');
+      fs.cpSync(extractedReaderDir, hashTamperDir, { recursive: true });
+      const tamperedObj = JSON.parse(manifestBytes.toString('utf8'));
+      tamperedObj.runtimeArtifacts['ScannerTimeCli.exe'].sha256 = '0'.repeat(64);
+      fs.writeFileSync(
+        path.join(hashTamperDir, 'ScannerTimeCli.manifest.json'),
+        JSON.stringify(tamperedObj, null, 2) + '\n',
+        'utf8'
+      );
+      assert.throws(
+        () => verifyScannerTimeCliRuntimeIntegrity({ exePath: path.join(hashTamperDir, 'ScannerTimeCli.exe') }),
+        (err: any) => err instanceof ScannerTimeError && err.code === 'SCANNER_TIME_ARTIFACT_TAMPERED',
+        'WIN105-10: Hash-tampered ScannerTimeCli.manifest.json must fail closed with SCANNER_TIME_ARTIFACT_TAMPERED'
+      );
+
+      assert.ok(
+        bootstrapSrc.includes("UTF-8 BOM forbidden in 'ScannerTimeCli.manifest.json'") &&
+          bootstrapSrc.includes("CR (0x0D) byte detected in 'ScannerTimeCli.manifest.json'"),
+        'WIN105-10: BootstrapRuntime.ps1 Assert-SamAttScannerTimeCliIntegrity must reject BOM/CRLF in ScannerTimeCli.manifest.json fail-closed'
+      );
+    } finally {
+      fs.rmSync(parityTempRoot, { recursive: true, force: true });
+    }
+
+    // WIN105-11: Clean Extracted Release Parity Gate verifies full npm test + byte-exact manifest parity without .git
+    assert.ok(
+      buildVerifyCiSrc.includes('RELEASE_BUNDLE_MANIFEST_PARITY_MISMATCH') &&
+        buildVerifyCiSrc.includes('RELEASE_BUNDLE_MANIFEST_CRLF_DETECTED') &&
+        buildVerifyCiSrc.includes('RELEASE_BUNDLE_MANIFEST_BOM_DETECTED') &&
+        buildVerifyCiSrc.includes('EXTRACTED_PARITY_TEST_FAILED'),
+      'WIN105-11: Build_Verify_Release_CI.ps1 must enforce Clean Extracted Release Parity Gate and byte-exact manifest parity'
+    );
+    assert.ok(
+      upgradeCiSrc.includes('rel-ext-ok_ScannerTimeCli.manifest.json must contain zero CR (0x0D) bytes') &&
+        upgradeCiSrc.includes('rel-ext-ok_ScannerTimeCli.manifest.json must match packaged manifest byte-for-byte'),
+      'WIN105-11: Test_Windows_Upgrade_CI.ps1 must verify byte-exact sidecar manifest parity for clean extracted release staging'
+    );
+  });
 });

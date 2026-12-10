@@ -663,7 +663,14 @@ jobs:
           if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
             throw "SCANNER_TIME_MANIFEST_MISSING: Missing $manifestPath"
           }
-          $manifestObj = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+          $rawManifestBytes = [System.IO.File]::ReadAllBytes($manifestPath)
+          if ($rawManifestBytes.Length -ge 3 -and $rawManifestBytes[0] -eq 0xEF -and $rawManifestBytes[1] -eq 0xBB -and $rawManifestBytes[2] -eq 0xBF) {
+            throw "SCANNER_TIME_MANIFEST_BOM_DETECTED: ScannerTimeCli.manifest.json must be UTF-8 without BOM!"
+          }
+          if ($rawManifestBytes -contains 13) {
+            throw "SCANNER_TIME_MANIFEST_CRLF_DETECTED: ScannerTimeCli.manifest.json contains CR (0x0D) bytes on Windows checkout; canonical LF required!"
+          }
+          $manifestObj = [System.Text.Encoding]::UTF8.GetString($rawManifestBytes) | ConvertFrom-Json
           foreach ($prop in $manifestObj.runtimeArtifacts.PSObject.Properties) {
             $fileName = [string]$prop.Name
             $entry = $prop.Value
@@ -1357,7 +1364,8 @@ jobs:
           $manifestFile = Join-Path $snapDir "backup-manifest.json"
           $manifestObj  = Get-Content -LiteralPath $manifestFile -Raw -Encoding UTF8 | ConvertFrom-Json
           $manifestObj.files[0].relativePath = "../outside_escape.txt"
-          $manifestObj | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $manifestFile -Encoding UTF8
+          $manifestJsonCanonical = ($manifestObj | ConvertTo-Json -Depth 6).Replace("`r`n", "`n").Replace("`r", "`n") + "`n"
+          [System.IO.File]::WriteAllText($manifestFile, $manifestJsonCanonical, (New-Object System.Text.UTF8Encoding($false)))
           $newManifestHash = (Get-FileHash -LiteralPath $manifestFile -Algorithm SHA256).Hash
           Set-Content -LiteralPath "$manifestFile.sha256" -Value $newManifestHash -Encoding ASCII
           $traversalFailed = $false
