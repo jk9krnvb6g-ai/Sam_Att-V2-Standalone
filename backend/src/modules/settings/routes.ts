@@ -70,6 +70,7 @@ import {
   verifyRollbackCandidateAgainstPolicy,
 } from '../deployment/isolatedStaging.ts';
 import {
+  createBoundForwardAncestryProof,
   proveCommitAncestry,
   resolveCentralReleaseSelection,
 } from '../deployment/releaseSelection.ts';
@@ -2069,16 +2070,25 @@ settingsRouter.post(
         return;
       }
 
+      const installedIdentity = inspectInstalledReleaseIdentity();
+      if (!installedIdentity.identityValid || !installedIdentity.commitSha) {
+        res.status(409).json({
+          status: 'FAILED',
+          error: 'INVALID_INSTALLATION_IDENTITY',
+          message:
+            installedIdentity.errorMessage ||
+            'ไม่สามารถยืนยันตัวตนรุ่นที่ติดตั้งปัจจุบันได้ (release-manifest.json ขาดหายหรือเสียหาย) — ระบบปฏิเสธการอัปเดตแบบ fail-closed',
+          requestId: req.requestId,
+        });
+        return;
+      }
       const installedMeta = getInstalledReleaseMetadata();
-      if (
-        installedMeta.commitSha !== 'unknown' &&
-        installedMeta.commitSha.toLowerCase() === approvedEntry.commitSha.toLowerCase()
-      ) {
+      if (installedIdentity.commitSha.toLowerCase() === approvedEntry.commitSha.toLowerCase()) {
         res.status(409).json({
           status: 'NO_CHANGES',
           error: 'NO_UPDATE_AVAILABLE',
           message: 'เครื่องเซิร์ฟเวอร์ทำงานบน Commit ของรุ่นที่เลือกอยู่แล้ว',
-          currentCommit: installedMeta.commitSha,
+          currentCommit: installedIdentity.commitSha,
           requestId: req.requestId,
         });
         return;
@@ -2089,7 +2099,7 @@ settingsRouter.post(
           status: 'FAILED',
           error: 'DOWNGRADE_NOT_ALLOWED',
           message: `ไม่อนุญาตให้อัปเดตไปยังรุ่นเก่า (${approvedEntry.releaseTag}: LEGACY_PRE_SCANNER_TIME) ผ่านเส้นทาง Update กรุณาใช้ฟังก์ชัน Rollback แทน`,
-          currentCommit: installedMeta.commitSha,
+          currentCommit: installedIdentity.commitSha,
           targetCommit: approvedEntry.commitSha,
           requestId: req.requestId,
         });
@@ -2097,7 +2107,7 @@ settingsRouter.post(
       }
 
       const orderingProof = await proveCommitAncestry({
-        baseCommit: installedMeta.commitSha,
+        baseCommit: installedIdentity.commitSha,
         headCommit: approvedEntry.commitSha,
         allowGitHubCompare: true,
       });
@@ -2119,7 +2129,7 @@ settingsRouter.post(
           result: 'DENIED',
           errorCode: errCode,
           detail: {
-            installedCommit: installedMeta.commitSha,
+            installedCommit: installedIdentity.commitSha,
             targetCommit: approvedEntry.commitSha,
             relation: orderingProof.relation,
             method: orderingProof.method,
@@ -2134,11 +2144,26 @@ settingsRouter.post(
             orderingProof.relation === 'ANCESTOR_OLDER'
               ? `ไม่อนุญาตให้ Downgrade ผ่านคำสั่ง Update: รุ่น '${approvedEntry.releaseTag}' เก่ากว่ารุ่นที่ติดตั้งปัจจุบัน (กรุณาใช้ฟังก์ชัน Rollback แทน)`
               : orderingProof.detailThai,
-          currentCommit: installedMeta.commitSha,
+          currentCommit: installedIdentity.commitSha,
           targetCommit: approvedEntry.commitSha,
           requestId: req.requestId,
         });
         return;
+      }
+
+      let boundAncestryProof;
+      if (orderingProof.method === 'GIT_MERGE_BASE' || orderingProof.method === 'GITHUB_COMPARE') {
+        try {
+          boundAncestryProof = createBoundForwardAncestryProof({
+            repository: policyStatus.policy.allowedRepository,
+            installedCommitSha: installedIdentity.commitSha,
+            targetCommitSha: approvedEntry.commitSha,
+            method: orderingProof.method,
+          });
+        } catch {
+          // If secret cannot be resolved in an isolated unit test, worker will still re-verify ancestry directly.
+          boundAncestryProof = undefined;
+        }
       }
 
       const jobId = generateDeployJobId('worker_upd');
@@ -2152,6 +2177,7 @@ settingsRouter.post(
         repository: policyStatus.policy.allowedRepository,
         branch: policyStatus.policy.allowedBranch,
         requestedBy: req.user!.username,
+        ancestryProof: boundAncestryProof,
       });
 
       const initialJob = createWebSubmissionDeployJob({
@@ -2597,11 +2623,19 @@ settingsRouter.post(
           });
           return;
         }
-        const installedMeta = getInstalledReleaseMetadata();
-        if (
-          installedMeta.commitSha !== 'unknown' &&
-          installedMeta.commitSha.toLowerCase() === matchedApproved.commitSha.toLowerCase()
-        ) {
+        const installedIdentity = inspectInstalledReleaseIdentity();
+        if (!installedIdentity.identityValid || !installedIdentity.commitSha) {
+          res.status(409).json({
+            status: 'FAILED',
+            error: 'INVALID_INSTALLATION_IDENTITY',
+            message:
+              installedIdentity.errorMessage ||
+              'ไม่สามารถยืนยันตัวตนรุ่นที่ติดตั้งปัจจุบันได้ (release-manifest.json ขาดหายหรือเสียหาย)',
+            requestId: req.requestId,
+          });
+          return;
+        }
+        if (installedIdentity.commitSha.toLowerCase() === matchedApproved.commitSha.toLowerCase()) {
           res.status(409).json({
             status: 'NO_CHANGES',
             error: 'NO_UPDATE_AVAILABLE',
@@ -2610,8 +2644,17 @@ settingsRouter.post(
           });
           return;
         }
+        if (matchedApproved.releaseCapability === 'LEGACY_PRE_SCANNER_TIME') {
+          res.status(409).json({
+            status: 'FAILED',
+            error: 'DOWNGRADE_NOT_ALLOWED',
+            message: `ไม่อนุญาตให้อัปเดตไปยังรุ่นเก่า (${matchedApproved.releaseTag}: LEGACY_PRE_SCANNER_TIME) ผ่านเส้นทาง Update กรุณาใช้ฟังก์ชัน Rollback แทน`,
+            requestId: req.requestId,
+          });
+          return;
+        }
         const orderingProof = await proveCommitAncestry({
-          baseCommit: installedMeta.commitSha,
+          baseCommit: installedIdentity.commitSha,
           headCommit: matchedApproved.commitSha,
           allowGitHubCompare: true,
         });
@@ -2621,7 +2664,9 @@ settingsRouter.post(
             error:
               orderingProof.relation === 'ANCESTOR_OLDER'
                 ? 'DOWNGRADE_NOT_ALLOWED'
-                : orderingProof.reasonCode || 'ORDERING_UNPROVABLE',
+                : orderingProof.relation === 'DIVERGED'
+                  ? 'HISTORY_DIVERGED'
+                  : orderingProof.reasonCode || 'ORDERING_UNPROVABLE',
             message: orderingProof.detailThai,
             requestId: req.requestId,
           });

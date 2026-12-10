@@ -27,6 +27,7 @@ import {
   type ApprovedReleaseEntry,
   type ApprovedReleasePolicyStatus,
 } from './releasePolicy.ts';
+import type { BoundForwardAncestryProof } from './releaseSelection.ts';
 
 export interface StagedFileDigest {
   relativePath: string;
@@ -49,6 +50,10 @@ export interface StagedVerificationRecord {
   activeAppHasGit: boolean;
   dbPreflightPassed: boolean;
   minSchemaVersion: string;
+  metadataVerificationMode?: 'MODERN_AUTHORITATIVE' | 'LEGACY_COMPATIBILITY_AUTHORIZED';
+  provenanceVerified?: boolean;
+  scannerManifestVerified?: boolean;
+  ancestryProof?: BoundForwardAncestryProof | null;
   fileCount: number;
   files: StagedFileDigest[];
 }
@@ -679,6 +684,19 @@ export function verifyStagedReleaseIntegrity(params: {
   }
   if (!verification.dbPreflightPassed) {
     throw makeError('DB_PREFLIGHT_FAILED', 'Staged verification reports dbPreflightPassed=false', 409);
+  }
+  if (verification.ancestryProof) {
+    if (
+      typeof verification.ancestryProof !== 'object' ||
+      verification.ancestryProof.relation !== 'FORWARD_DESCENDANT' ||
+      String(verification.ancestryProof.targetCommitSha || '').toLowerCase() !== approvedEntry.commitSha.toLowerCase()
+    ) {
+      throw makeError(
+        'INVALID_ANCESTRY_PROOF',
+        'INVALID_ANCESTRY_PROOF: ancestryProof ใน staged-verification.json ไม่ตรงกับรุ่นที่อนุมัติ',
+        403
+      );
+    }
   }
 
   const stagedAppDir = assertPathConfinedInside(resolvedStageDir, path.join(resolvedStageDir, 'app'), 'PATH_TRAVERSAL_BLOCKED');

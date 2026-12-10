@@ -36,6 +36,7 @@ param(
     [string]$LockFilePath = "",
     [string]$ParentLockId = "",
     [string]$LogFilePath = "",
+    [string]$AncestryProofPath = "",
     [switch]$ActivateOnly,
     [switch]$ForceNpmInstall,
     [switch]$SkipGitPull,
@@ -64,7 +65,7 @@ function Test-IsSystemIdentity {
 
 function Assert-NoReparsePoint {
     param(
-        [Parameter(Mandatory = $true)][string]$TargetPath,
+        [AllowEmptyString()][AllowNull()][string]$TargetPath = "",
         [string]$FailureCode = "SYMLINK_OR_JUNCTION_FORBIDDEN"
     )
     if ([string]::IsNullOrWhiteSpace($TargetPath)) { return }
@@ -124,6 +125,7 @@ if ($null -eq (Get-Command -Name "Assert-SamAttMandatoryFunctionsLoaded" -Comman
     "Write-SamAttNodeRuntimeSummary",
     "Resolve-SamAttTrustedVerifierRuntime",
     "Invoke-SamAttCliStage",
+    "Invoke-SamAttForwardAncestryCheck",
     "Assert-SamAttRequiredFilesComplete",
     "Assert-SamAttNoForbiddenRepoArtifacts",
     "Invoke-SamAttRobocopyMirror",
@@ -271,17 +273,18 @@ try {
                     throw "DOWNGRADE_NOT_ALLOWED: Approved release '$ApprovedReleaseId' is marked LEGACY_PRE_SCANNER_TIME. Forward deployment refuses downgrades; use Rollback_Sam_Att.ps1 instead."
                 }
                 $polCommit = if ($null -ne $matchedPol.PSObject.Properties["commitSha"]) { ([string]$matchedPol.commitSha).Trim().ToLowerInvariant() } else { "" }
-                $appManPath = Join-Path $AppDir "release-manifest.json"
-                if ($polCommit -match '^[a-f0-9]{40}$' -and (Test-Path -LiteralPath $appManPath -PathType Leaf)) {
-                    $appMan = Get-Content -LiteralPath $appManPath -Raw -Encoding UTF8 | ConvertFrom-Json
-                    $curCommit = if ($null -ne $appMan.PSObject.Properties["commitSha"]) { ([string]$appMan.commitSha).Trim().ToLowerInvariant() } else { "" }
-                    $gitRepoDir = if (Test-Path -LiteralPath (Join-Path $AppDir ".git")) { $AppDir } elseif (Test-Path -LiteralPath (Join-Path $PSScriptRoot ".git")) { $PSScriptRoot } else { "" }
-                    if ($curCommit -match '^[a-f0-9]{40}$' -and $curCommit -ne $polCommit -and -not [string]::IsNullOrWhiteSpace($gitRepoDir)) {
-                        $ancRes = Invoke-SamAttNativeCommand -Executable "git" -Arguments @("merge-base", "--is-ancestor", $polCommit, $curCommit) -WorkingDirectory $gitRepoDir -AllowNonZeroExit -FailureCode "GIT_ANCESTRY_CHECK_FAILED"
-                        if ($ancRes.ExitCode -eq 0) {
-                            throw "DOWNGRADE_NOT_ALLOWED: Target commit '$polCommit' is older than currently installed commit '$curCommit'. Use Rollback_Sam_Att.ps1 instead."
-                        }
-                    }
+                $earlyVerifier = Resolve-SamAttTrustedVerifierRuntime -SamAttRoot $SamAttRoot -DeploymentsDir $DeploymentsDir -ToolkitRoot $toolkitRoot
+                if ($null -ne $earlyVerifier -and $polCommit -match '^[a-f0-9]{40}$') {
+                    [void](Invoke-SamAttForwardAncestryCheck `
+                        -NodeExe $resolvedNodeExe `
+                        -VerifierRuntime $earlyVerifier `
+                        -ApprovedReleasesPath $ApprovedReleasesPath `
+                        -AppDir $AppDir `
+                        -ApprovedReleaseId $ApprovedReleaseId `
+                        -TargetCommit $polCommit `
+                        -EnvFilePath $EnvFile `
+                        -ProofFilePath $AncestryProofPath `
+                        -LogFilePath $LogFilePath)
                 }
             }
         }
@@ -311,6 +314,7 @@ try {
         if (-not [string]::IsNullOrWhiteSpace($SourceArchivePath)) { $stageArgs["SourceArchivePath"] = $SourceArchivePath }
         if (-not [string]::IsNullOrWhiteSpace($SourceDirectory)) { $stageArgs["SourceDirectory"] = $SourceDirectory }
         if (-not [string]::IsNullOrWhiteSpace($RepositoryUrl)) { $stageArgs["RepositoryUrl"] = $RepositoryUrl }
+        if (-not [string]::IsNullOrWhiteSpace($AncestryProofPath)) { $stageArgs["AncestryProofPath"] = $AncestryProofPath }
 
         & $stageScript @stageArgs
         if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $stageResultJson -PathType Leaf)) {
@@ -350,7 +354,6 @@ try {
     if (-not [string]::IsNullOrWhiteSpace($TargetCommit) -and $verifiedCommit -ne $TargetCommit) {
         throw "COMMIT_MISMATCH: Verified staged commit '$verifiedCommit' != expected '$TargetCommit'."
     }
-    $activeAppManifestPath = Join-Path $AppDir "release-manifest.json"
     if ((Test-Path -LiteralPath $ApprovedReleasesPath -PathType Leaf) -and -not [string]::IsNullOrWhiteSpace($verifiedReleaseId)) {
         $polObjB = Get-Content -LiteralPath $ApprovedReleasesPath -Raw -Encoding UTF8 | ConvertFrom-Json
         $polEntryB = @($polObjB.approvedReleases) | Where-Object { ([string]$_.id) -eq $verifiedReleaseId } | Select-Object -First 1
@@ -358,17 +361,20 @@ try {
             throw "DOWNGRADE_NOT_ALLOWED: Verified release '$verifiedReleaseId' is LEGACY_PRE_SCANNER_TIME. Forward deployment refuses downgrades; use Rollback_Sam_Att.ps1 instead."
         }
     }
-    if ((Test-Path -LiteralPath $activeAppManifestPath -PathType Leaf) -and ($verifiedCommit -match '^[a-f0-9]{40}$')) {
-        $activeAppManifest = Get-Content -LiteralPath $activeAppManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        $activeCommitB = if ($null -ne $activeAppManifest.PSObject.Properties["commitSha"]) { ([string]$activeAppManifest.commitSha).Trim().ToLowerInvariant() } else { "" }
-        $gitRepoDirB = if (Test-Path -LiteralPath (Join-Path $AppDir ".git")) { $AppDir } elseif (Test-Path -LiteralPath (Join-Path $PSScriptRoot ".git")) { $PSScriptRoot } else { "" }
-        if ($activeCommitB -match '^[a-f0-9]{40}$' -and $activeCommitB -ne $verifiedCommit -and -not [string]::IsNullOrWhiteSpace($gitRepoDirB)) {
-            $ancResB = Invoke-SamAttNativeCommand -Executable "git" -Arguments @("merge-base", "--is-ancestor", $verifiedCommit, $activeCommitB) -WorkingDirectory $gitRepoDirB -AllowNonZeroExit -FailureCode "GIT_ANCESTRY_CHECK_FAILED"
-            if ($ancResB.ExitCode -eq 0) {
-                throw "DOWNGRADE_NOT_ALLOWED: Verified target commit '$verifiedCommit' is an ancestor of installed commit '$activeCommitB'. Use Rollback_Sam_Att.ps1 instead."
-            }
-        }
-    }
+    # P0-03 Final Activation Boundary: Re-verify fail-closed forward-only commit ancestry BEFORE stopping service or touching Active App
+    Write-SamAttDeployLog -Message "[1b/6] Verifying fail-closed forward-only commit ancestry at Final Activation boundary..." -LogFilePath $LogFilePath -Level "STEP"
+    $activationAncestryObj = Invoke-SamAttForwardAncestryCheck `
+        -NodeExe $resolvedNodeExe `
+        -VerifierRuntime $verifierRuntime `
+        -ApprovedReleasesPath $ApprovedReleasesPath `
+        -AppDir $AppDir `
+        -ApprovedReleaseId $verifiedReleaseId `
+        -TargetCommit $verifiedCommit `
+        -EnvFilePath $EnvFile `
+        -ProofFilePath $AncestryProofPath `
+        -StagedDirPath $canonicalStagedDir `
+        -LogFilePath $LogFilePath
+    Write-SamAttDeployLog -Message "Final Activation ancestry verified: relation=$($activationAncestryObj.relation) method=$($activationAncestryObj.method) initialInstall=$($activationAncestryObj.initialInstall)" -LogFilePath $LogFilePath -Level "INFO"
     Assert-SamAttRequiredFilesComplete -RootDir $verifiedAppDir -RequireDist -FailureCode "REQUIRED_SOURCE_FILE_MISSING"
     Assert-SamAttNoForbiddenRepoArtifacts -RootDir $verifiedAppDir -FailureCode "FORBIDDEN_CI_ARTIFACT_IN_STAGING"
 

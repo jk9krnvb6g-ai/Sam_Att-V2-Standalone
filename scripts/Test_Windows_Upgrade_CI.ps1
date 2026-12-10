@@ -213,7 +213,42 @@ try {
     Assert-Condition (Test-Path (Join-Path $cleanToolkitDir "backend\src\config\env.ts")) "Clean toolkit must preserve backend\src\config\env.ts"
     Assert-SamAttNoForbiddenRepoArtifacts -RootDir $cleanToolkitDir -FailureCode "FORBIDDEN_CI_ARTIFACT_IN_CLEAN_TOOLKIT"
 
-    # Build real release archive zip from CleanToolkit
+    # Create isolated local 3-commit Git history fixture (older -> installed -> target, plus diverged branch)
+    $ciHistoryRepo = Join-Path $ciTemp "ci_history_repo"
+    New-Item -ItemType Directory -Path $ciHistoryRepo -Force | Out-Null
+    [void](Invoke-SamAttNativeCommand -Executable "git" -Arguments @("init") -WorkingDirectory $ciHistoryRepo -FailureCode "CI_GIT_INIT_FAILED")
+    [void](Invoke-SamAttNativeCommand -Executable "git" -Arguments @("config", "user.email", "ci-fixture@samatt.local") -WorkingDirectory $ciHistoryRepo -FailureCode "CI_GIT_CFG_FAILED")
+    [void](Invoke-SamAttNativeCommand -Executable "git" -Arguments @("config", "user.name", "SamAtt CI Fixture") -WorkingDirectory $ciHistoryRepo -FailureCode "CI_GIT_CFG_FAILED")
+    Set-Content -Path (Join-Path $ciHistoryRepo "history.txt") -Value "v1-older" -Encoding ASCII
+    [void](Invoke-SamAttNativeCommand -Executable "git" -Arguments @("add", ".") -WorkingDirectory $ciHistoryRepo -FailureCode "CI_GIT_ADD_FAILED")
+    [void](Invoke-SamAttNativeCommand -Executable "git" -Arguments @("commit", "-m", "fixture older baseline") -WorkingDirectory $ciHistoryRepo -FailureCode "CI_GIT_COMMIT_FAILED")
+    $olderCommit = (Invoke-SamAttNativeCommand -Executable "git" -Arguments @("rev-parse", "HEAD") -WorkingDirectory $ciHistoryRepo -FailureCode "CI_GIT_REV_FAILED").StdOut.Trim().ToLowerInvariant()
+
+    Set-Content -Path (Join-Path $ciHistoryRepo "history.txt") -Value "v2-installed" -Encoding ASCII
+    [void](Invoke-SamAttNativeCommand -Executable "git" -Arguments @("add", ".") -WorkingDirectory $ciHistoryRepo -FailureCode "CI_GIT_ADD_FAILED")
+    [void](Invoke-SamAttNativeCommand -Executable "git" -Arguments @("commit", "-m", "fixture installed release") -WorkingDirectory $ciHistoryRepo -FailureCode "CI_GIT_COMMIT_FAILED")
+    $installedCommit = (Invoke-SamAttNativeCommand -Executable "git" -Arguments @("rev-parse", "HEAD") -WorkingDirectory $ciHistoryRepo -FailureCode "CI_GIT_REV_FAILED").StdOut.Trim().ToLowerInvariant()
+
+    Set-Content -Path (Join-Path $ciHistoryRepo "history.txt") -Value "v3-target" -Encoding ASCII
+    [void](Invoke-SamAttNativeCommand -Executable "git" -Arguments @("add", ".") -WorkingDirectory $ciHistoryRepo -FailureCode "CI_GIT_ADD_FAILED")
+    [void](Invoke-SamAttNativeCommand -Executable "git" -Arguments @("commit", "-m", "fixture target upgrade release") -WorkingDirectory $ciHistoryRepo -FailureCode "CI_GIT_COMMIT_FAILED")
+    $targetCommit = (Invoke-SamAttNativeCommand -Executable "git" -Arguments @("rev-parse", "HEAD") -WorkingDirectory $ciHistoryRepo -FailureCode "CI_GIT_REV_FAILED").StdOut.Trim().ToLowerInvariant()
+
+    # Align isolated fixture ScannerTimeCli.manifest.json sourceCommitSha (inside cleanToolkitDir copy ONLY)
+    $fixtureScManPath = Join-Path $cleanToolkitDir "ScannerReader\ScannerTimeCli.manifest.json"
+    if (Test-Path -LiteralPath $fixtureScManPath -PathType Leaf) {
+        $fixtureScObj = [System.IO.File]::ReadAllText($fixtureScManPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+        if ($null -ne $fixtureScObj.PSObject.Properties["buildProvenance"] -and $fixtureScObj.buildProvenance -is [PSCustomObject]) {
+            if ($null -ne $fixtureScObj.buildProvenance.PSObject.Properties["sourceCommitSha"]) {
+                $fixtureScObj.buildProvenance.sourceCommitSha = $targetCommit
+            } else {
+                $fixtureScObj.buildProvenance | Add-Member -NotePropertyName "sourceCommitSha" -NotePropertyValue $targetCommit -Force
+            }
+        }
+        [System.IO.File]::WriteAllText($fixtureScManPath, (($fixtureScObj | ConvertTo-Json -Depth 10) + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+    }
+
+    # Build real release archive zip from CleanToolkit + valid isolated fixture metadata sidecars
     $artifactsDir = Join-Path $ciTemp "Deployments\artifacts"
     New-Item -ItemType Directory -Path $artifactsDir -Force | Out-Null
     $releaseZip = Join-Path $artifactsDir "rel-ci-upgrade.zip"
@@ -223,7 +258,22 @@ try {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [System.IO.Compression.ZipFile]::CreateFromDirectory($cleanToolkitDir, $releaseZip)
     $releaseZipSha = (Get-FileHash -LiteralPath $releaseZip -Algorithm SHA256).Hash.ToLowerInvariant()
-    $targetCommit  = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+
+    [System.IO.File]::WriteAllText("$releaseZip.sha256", ("{0}  rel-ci-upgrade.zip`r`n" -f $releaseZipSha), [System.Text.UTF8Encoding]::new($false))
+    $ciFixtureProvObj = [ordered]@{
+        schemaVersion        = 1
+        artifactRole         = "CI_UPGRADE_HARNESS_FIXTURE"
+        commitSha            = $targetCommit
+        sourceCommitSha      = $targetCommit
+        releaseTag           = "v2.0.0-ci"
+        releasePackageSha256 = $releaseZipSha
+        archiveSha256        = $releaseZipSha
+        generatedAtUtc       = (Get-Date).ToUniversalTime().ToString("o")
+    }
+    [System.IO.File]::WriteAllText((Join-Path $artifactsDir "rel-ci-upgrade_build-provenance.json"), (($ciFixtureProvObj | ConvertTo-Json -Depth 5) + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+    if (Test-Path -LiteralPath $fixtureScManPath -PathType Leaf) {
+        Copy-Item -LiteralPath $fixtureScManPath -Destination (Join-Path $artifactsDir "rel-ci-upgrade_ScannerTimeCli.manifest.json") -Force
+    }
 
     # Create Approved Policy File
     $policyPath = Join-Path $ciTemp "Deployments\approved-releases.json"
@@ -266,6 +316,7 @@ try {
         "SAM_ATT_DB_ENGINE=sqlite_sandbox",
         "SAM_ATT_DATA_MODE=DEMO",
         "SAM_ATT_SQLITE_PATH=$ciPreMigratedSqlite",
+        'JWT_SECRET="ci_upgrade_test_signing_secret_minimum_32_bytes_ok"',
         'SAM_ATT_DB_PASSWORD="Keep#Protected$Password123"'
     ) -join "`r`n" | Set-Content -Path $prodEnvFilePath -Encoding ASCII
 
@@ -284,9 +335,24 @@ try {
         Restore-SamAttProcessEnvSnapshot -Snapshot $ciMockDbEnvSnap
     }
 
+    # Generate real cryptographically bound forward ancestry proof from isolated Git fixture history
+    $ciAncestryProofPath = Join-Path $ciTemp "ci_upgrade_ancestry_proof.json"
+    [void](Invoke-SamAttNativeCommand -Executable $nodeInfo.NodeExe -Arguments @(
+        "--import", $wsTsxLoaderUri,
+        "backend/src/modules/deployment/cli-stage.ts",
+        "create-ancestry-proof",
+        "--policy", $policyPath,
+        "--installed-commit", $installedCommit,
+        "--target-commit", $targetCommit,
+        "--git-repo-dir", $ciHistoryRepo,
+        "--env-file", $prodEnvFilePath,
+        "--no-github-compare",
+        "--out", $ciAncestryProofPath
+    ) -WorkingDirectory $WorkspaceRoot -FailureCode "CI_ANCESTRY_PROOF_CREATE_FAILED")
+
     Set-Content -Path (Join-Path $prodApp "package.json") -Value '{"name":"sam-att-v2-standalone","version":"2.0.0"}' -Encoding ASCII
     Set-Content -Path (Join-Path $prodApp "server.ts") -Value '// legacy app without cli-stage.ts' -Encoding ASCII
-    [System.IO.File]::WriteAllText((Join-Path $prodApp "release-manifest.json"), ('{"serviceName":"Sam_Att V2 Standalone","version":"2.0.0","releaseId":"v2.0.0-47d25d09","commitSha":"47d25d09755d508c5165796bdcc4493d18414dd5"}' + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText((Join-Path $prodApp "release-manifest.json"), ('{"serviceName":"Sam_Att V2 Standalone","version":"2.0.0","releaseId":"v2.0.0-' + $installedCommit.Substring(0, 8) + '","commitSha":"' + $installedCommit + '"}' + "`r`n"), [System.Text.UTF8Encoding]::new($false))
     Set-Content -Path (Join-Path $prodCerts "server.crt") -Value '---CERT-SENTINEL---' -Encoding ASCII
     Set-Content -Path (Join-Path $prodCerts "server.key") -Value '---KEY-SENTINEL---' -Encoding ASCII
 
@@ -318,7 +384,7 @@ try {
         $neg5bRes = $null
         try {
             $neg5bRes = Invoke-WinCiExpectedNegativeAction -SiteName "Test5b:MissingArchive" -RequiredErrorPatterns @("ARTIFACT_ARCHIVE_REQUIRED") -Action {
-                & $stageScriptClean -SamAttRoot $prodRoot -DeploymentsDir $prodDeploy -ApprovedReleasesPath $policyPath -ApprovedReleaseId "rel-ci-upgrade" -SourceDirectory $cleanToolkitDir -NodeExecutablePath $nodeInfo.NodeExe -SkipTests
+                & $stageScriptClean -SamAttRoot $prodRoot -DeploymentsDir $prodDeploy -ApprovedReleasesPath $policyPath -ApprovedReleaseId "rel-ci-upgrade" -SourceDirectory $cleanToolkitDir -AncestryProofPath $ciAncestryProofPath -NodeExecutablePath $nodeInfo.NodeExe -SkipTests
             }
         } finally {
             Move-Item -LiteralPath $renamedZip -Destination $releaseZip -Force
@@ -329,12 +395,13 @@ try {
         Write-Host "=== [Win CI Upgrade Test 6/7] End-to-End Clean Bootstrap + npm ci --include=dev (under NODE_ENV=production & npm_config_omit=dev) + Typecheck/Lint/Build ===" -ForegroundColor Cyan
         $stageResPath = Join-Path $ciTemp "stage_ok_result.json"
         $stageLogPath = Join-Path $prodDeploy "logs\ci_stage_e2e.log"
-        & $stageScriptClean -SamAttRoot $prodRoot -DeploymentsDir $prodDeploy -ApprovedReleasesPath $policyPath -ApprovedReleaseId "rel-ci-upgrade" -SourceArchivePath $releaseZip -NodeExecutablePath $nodeInfo.NodeExe -LogFilePath $stageLogPath -ResultJsonPath $stageResPath -SkipTests
+        & $stageScriptClean -SamAttRoot $prodRoot -DeploymentsDir $prodDeploy -ApprovedReleasesPath $policyPath -ApprovedReleaseId "rel-ci-upgrade" -SourceArchivePath $releaseZip -AncestryProofPath $ciAncestryProofPath -NodeExecutablePath $nodeInfo.NodeExe -LogFilePath $stageLogPath -ResultJsonPath $stageResPath -SkipTests
         Assert-Condition ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $stageResPath)) "Stage_Build_Sam_Att.ps1 must succeed on clean checkout from decoy CWD under NODE_ENV=production + npm_config_omit=dev"
 
         $stageMeta = (Get-Content -LiteralPath $stageResPath -Raw -Encoding UTF8) | ConvertFrom-Json
         Assert-Condition ($stageMeta.commitSha -eq $targetCommit) "Staged commitSha mismatch"
         Assert-Condition ($stageMeta.artifactSha256 -eq $releaseZipSha) "Staged artifactSha256 mismatch"
+        Assert-Condition ($stageMeta.metadataVerificationMode -eq "MODERN_AUTHORITATIVE" -and $stageMeta.provenanceVerified -eq $true) "Stage 6/7 must verify modern provenance metadata"
         Assert-Condition (Test-Path (Join-Path $stageMeta.stagedAppDir "backend\src\config\env.ts")) "Staged app missing backend\src\config\env.ts"
         Assert-Condition (Test-Path (Join-Path $stageMeta.stagedAppDir "dist\index.html")) "Staged app missing dist\index.html"
         Assert-SamAttNoForbiddenRepoArtifacts -RootDir $stageMeta.stagedAppDir -FailureCode "FORBIDDEN_CI_ARTIFACT_IN_STAGING"
@@ -1411,10 +1478,24 @@ try {
             $extPreSqlite   = (Join-Path $extRoot "ext_prod_preflight.sqlite").Replace('\', '/')
             New-Item -ItemType Directory -Path $extProdApp, $extProdCfg, $extProdCerts, $extArtifacts -Force | Out-Null
 
-            # Copy clean release zip + failing Stage 4b test zip into external artifacts outside os.tmpdir()
+            # Copy clean release zip + failing Stage 4b test zip into external artifacts outside os.tmpdir() with per-release metadata sidecars
             $extOkZip = Join-Path $extArtifacts "rel-ext-ok.zip"
             Copy-Item -LiteralPath $releaseZip -Destination $extOkZip -Force
             $extOkZipSha = (Get-FileHash -LiteralPath $extOkZip -Algorithm SHA256).Hash.ToLowerInvariant()
+            [System.IO.File]::WriteAllText("$extOkZip.sha256", ("{0}  rel-ext-ok.zip`r`n" -f $extOkZipSha), [System.Text.UTF8Encoding]::new($false))
+            $extOkProv = [ordered]@{
+                schemaVersion        = 1
+                artifactRole         = "CI_UPGRADE_HARNESS_FIXTURE"
+                commitSha            = $targetCommit
+                sourceCommitSha      = $targetCommit
+                releaseTag           = "v2.0.0-ext"
+                releasePackageSha256 = $extOkZipSha
+                archiveSha256        = $extOkZipSha
+            }
+            [System.IO.File]::WriteAllText((Join-Path $extArtifacts "rel-ext-ok_build-provenance.json"), (($extOkProv | ConvertTo-Json -Depth 5) + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+            if (Test-Path -LiteralPath $fixtureScManPath -PathType Leaf) {
+                Copy-Item -LiteralPath $fixtureScManPath -Destination (Join-Path $extArtifacts "rel-ext-ok_ScannerTimeCli.manifest.json") -Force
+            }
 
             $failToolkitDir = Join-Path $extRoot "FailStageToolkit"
             Invoke-SamAttRobocopyMirror -SourceDir $cleanToolkitDir -DestDir $failToolkitDir -Mirror -ExcludeNodeModules
@@ -1424,6 +1505,21 @@ try {
             $extFailZip = Join-Path $extArtifacts "rel-ext-fail.zip"
             [System.IO.Compression.ZipFile]::CreateFromDirectory($failToolkitDir, $extFailZip)
             $extFailZipSha = (Get-FileHash -LiteralPath $extFailZip -Algorithm SHA256).Hash.ToLowerInvariant()
+            [System.IO.File]::WriteAllText("$extFailZip.sha256", ("{0}  rel-ext-fail.zip`r`n" -f $extFailZipSha), [System.Text.UTF8Encoding]::new($false))
+            $extFailProv = [ordered]@{
+                schemaVersion        = 1
+                artifactRole         = "CI_UPGRADE_HARNESS_FIXTURE"
+                commitSha            = $targetCommit
+                sourceCommitSha      = $targetCommit
+                releaseTag           = "v2.0.0-ext-fail"
+                releasePackageSha256 = $extFailZipSha
+                archiveSha256        = $extFailZipSha
+            }
+            [System.IO.File]::WriteAllText((Join-Path $extArtifacts "rel-ext-fail_build-provenance.json"), (($extFailProv | ConvertTo-Json -Depth 5) + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+            $failScManPath = Join-Path $failToolkitDir "ScannerReader\ScannerTimeCli.manifest.json"
+            if (Test-Path -LiteralPath $failScManPath -PathType Leaf) {
+                Copy-Item -LiteralPath $failScManPath -Destination (Join-Path $extArtifacts "rel-ext-fail_ScannerTimeCli.manifest.json") -Force
+            }
 
             $extPolicyPath = Join-Path $extDeploy "approved-releases.json"
             $extPolicyObj = [ordered]@{
@@ -1467,6 +1563,7 @@ try {
                 "SAM_ATT_DB_ENGINE=sqlite_sandbox",
                 "SAM_ATT_DATA_MODE=DEMO",
                 "SAM_ATT_SQLITE_PATH=$extPreSqlite",
+                'JWT_SECRET="ext_ci_upgrade_test_signing_secret_32_bytes_ok"',
                 'SAM_ATT_DB_PASSWORD="Ext#Protected$Password2026"'
             ) -join "`r`n" | Set-Content -Path $extCfgEnv -Encoding ASCII
 
@@ -1479,9 +1576,23 @@ try {
                 Restore-SamAttProcessEnvSnapshot -Snapshot $extDbInitSnap
             }
 
+            $extAncestryProofPath = Join-Path $extRoot "ext_ancestry_proof.json"
+            [void](Invoke-SamAttNativeCommand -Executable $nodeInfo.NodeExe -Arguments @(
+                "--import", $wsTsxLoaderUri,
+                "backend/src/modules/deployment/cli-stage.ts",
+                "create-ancestry-proof",
+                "--policy", $extPolicyPath,
+                "--installed-commit", $installedCommit,
+                "--target-commit", $targetCommit,
+                "--git-repo-dir", $ciHistoryRepo,
+                "--env-file", $extCfgEnv,
+                "--no-github-compare",
+                "--out", $extAncestryProofPath
+            ) -WorkingDirectory $WorkspaceRoot -FailureCode "CI_EXT_ANCESTRY_PROOF_CREATE_FAILED")
+
             Set-Content -Path (Join-Path $extProdApp "package.json") -Value '{"name":"sam-att-v2-standalone","version":"1.9.9"}' -Encoding ASCII
             Set-Content -Path (Join-Path $extProdApp "server.ts") -Value '// active app baseline' -Encoding ASCII
-            [System.IO.File]::WriteAllText((Join-Path $extProdApp "release-manifest.json"), ('{"commitSha":"' + $targetCommit + '","version":"1.9.9"}' + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::WriteAllText((Join-Path $extProdApp "release-manifest.json"), ('{"commitSha":"' + $installedCommit + '","version":"1.9.9"}' + "`r`n"), [System.Text.UTF8Encoding]::new($false))
 
             $extEnvPreHash     = (Get-FileHash -LiteralPath $extCfgEnv -Algorithm SHA256).Hash
             $extAppPkgPreHash  = (Get-FileHash -LiteralPath (Join-Path $extProdApp "package.json") -Algorithm SHA256).Hash
@@ -1625,7 +1736,7 @@ try {
             # 9c. Execute REAL Stage_Build_Sam_Att.ps1 WITHOUT -SkipTests against non-temp external directories & polluted production shell
             $extStageLog = Join-Path $extDeploy "logs\ci_ext_stage_full_tests.log"
             $extStageRes = Join-Path $extRoot "ext_stage_res.json"
-            & $stageScriptClean -SamAttRoot $extProdRoot -DeploymentsDir $extDeploy -ApprovedReleasesPath $extPolicyPath -ApprovedReleaseId "rel-ext-ok" -SourceArchivePath $extOkZip -NodeExecutablePath $nodeInfo.NodeExe -LogFilePath $extStageLog -ResultJsonPath $extStageRes
+            & $stageScriptClean -SamAttRoot $extProdRoot -DeploymentsDir $extDeploy -ApprovedReleasesPath $extPolicyPath -ApprovedReleaseId "rel-ext-ok" -SourceArchivePath $extOkZip -AncestryProofPath $extAncestryProofPath -NodeExecutablePath $nodeInfo.NodeExe -LogFilePath $extStageLog -ResultJsonPath $extStageRes
             Assert-Condition ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $extStageRes)) "Stage_Build_Sam_Att.ps1 WITHOUT -SkipTests must PASS when DeploymentsDir & parent SAM_ATT_ENV_PATH are outside os.tmpdir()"
             $extStageMeta = (Get-Content -LiteralPath $extStageRes -Raw -Encoding UTF8) | ConvertFrom-Json
             Assert-SamAttNoForbiddenRepoArtifacts -RootDir ([string]$extStageMeta.stagedAppDir) -FailureCode "FORBIDDEN_CI_ARTIFACT_IN_STAGING"
@@ -1654,7 +1765,7 @@ try {
             # 9d. Simulated Failing Stage 4b Test: fail closed BEFORE Stage 4c/5/6, clean temp sandbox, restore caller env, leave Active App untouched, and isolate expected non-zero LASTEXITCODE
             $extFailLog = Join-Path $extDeploy "logs\ci_ext_stage_fail_test.log"
             $neg9dRes = Invoke-WinCiExpectedNegativeAction -SiteName "Test9d:Stage4bExpectedFail" -RequiredErrorPatterns @("STAGING_TEST_FAILED") -Action {
-                & $stageScriptClean -SamAttRoot $extProdRoot -DeploymentsDir $extDeploy -ApprovedReleasesPath $extPolicyPath -ApprovedReleaseId "rel-ext-fail" -SourceArchivePath $extFailZip -NodeExecutablePath $nodeInfo.NodeExe -LogFilePath $extFailLog
+                & $stageScriptClean -SamAttRoot $extProdRoot -DeploymentsDir $extDeploy -ApprovedReleasesPath $extPolicyPath -ApprovedReleaseId "rel-ext-fail" -SourceArchivePath $extFailZip -AncestryProofPath $extAncestryProofPath -NodeExecutablePath $nodeInfo.NodeExe -LogFilePath $extFailLog
             }
             $stage4bFailedProperly = ($neg9dRes.Threw -and ($neg9dRes.CaughtMessage -match "STAGING_TEST_FAILED"))
             Assert-Condition $stage4bFailedProperly "Simulated Stage 4b test failure must fail closed with STAGING_TEST_FAILED"
@@ -1868,6 +1979,104 @@ try {
             Assert-Condition ($selfCiText -notmatch '(?is)\b(?:finally|catch)\s*\{[^}]*\bexit\s+0\b') "7l-08: Test_Windows_Upgrade_CI.ps1 must never place exit 0 inside finally or catch"
             Assert-Condition ($selfCiText.Contains('Invoke-WinCiExpectedNegativeAction') -and $selfCiText.Contains('Test9d:Stage4bExpectedFail')) "7l-08: Test_Windows_Upgrade_CI.ps1 must enforce shared negative isolation helper across Test 9d"
             Write-Host "[PASS] Consolidation Gate 7l (7l-01 .. 7l-08): Stage 4b isolation, boundary checks, visible cleanup & AST gate verified!" -ForegroundColor Green
+
+            # 7m. CI #103 Regression Gate: PS 5.1 Provenance Binding, Modern/Legacy Metadata Verification & Non-.git Forward-Only Enforcement
+            Write-Host "=== [Win CI Regression Gate 7m] PS 5.1 Provenance Binding, Metadata Contract & Forward-Only Protection ===" -ForegroundColor Cyan
+            $ci103ProbeDir = Join-Path $ciTemp "ci103_probe"
+            New-Item -ItemType Directory -Path $ci103ProbeDir -Force | Out-Null
+            $ci103ProbeScript = Join-Path $ci103ProbeDir "probe_ci103_ps51.ps1"
+            $ci103ProbeBody = @(
+                'param([string]$BootstrapPath, [string]$StageScriptPath, [string]$WorkDir, [string]$TargetCommit, [string]$InstalledCommit, [string]$NodeExe, [string]$WorkspaceRoot, [string]$PolicyPath, [string]$EnvFilePath, [string]$ProofPath)'
+                '$ErrorActionPreference = "Stop"'
+                '. $BootstrapPath'
+                '$tokens = $null; $errs = $null'
+                '$ast = [System.Management.Automation.Language.Parser]::ParseFile($StageScriptPath, [ref]$tokens, [ref]$errs)'
+                'if ($errs.Count -gt 0) { throw "STAGE_AST_PARSE_ERROR: $($errs.Count)" }'
+                '$provFnName = "Assert-" + "SamAtt" + "ProvenanceAndScannerManifest"'
+                '$fnNodes = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and ($n.Name -in @("Assert-NoReparsePoint", $provFnName)) }, $true)'
+                'foreach ($fn in $fnNodes) { Invoke-Expression $fn.Extent.Text }'
+                '$validSha = ("a" * 64)'
+                '$modernDir = Join-Path $WorkDir "modern_extracted"'
+                'New-Item -ItemType Directory -Path (Join-Path $modernDir "ScannerReader") -Force | Out-Null'
+                '[System.IO.File]::WriteAllText((Join-Path $modernDir "ScannerReader\ScannerTimeCli.exe"), "MOCK_SCANNER_EXE", [System.Text.UTF8Encoding]::new($false))'
+                '# 7m-01: Empty ProvenancePath must NOT fail PS 5.1 parameter binding; must fail closed with PROVENANCE_REQUIRED'
+                '$e1 = ""'
+                'try { [void](& $provFnName -ProvenancePath "" -TargetCommit $TargetCommit -ActualArchiveSha $validSha -ExtractedRootDir $modernDir) } catch { $e1 = $_.Exception.Message; if ($_.FullyQualifiedErrorId -match "ParameterArgumentValidationErrorEmptyStringNotAllowed") { throw "REGRESSION_EMPTY_STRING_BINDING: $_" } }'
+                'if ($e1 -notmatch "^PROVENANCE_REQUIRED:") { throw "7m-01 expected PROVENANCE_REQUIRED, got: $e1" }'
+                '# 7m-02: Malformed build-provenance.json -> PROVENANCE_MALFORMED'
+                '$badProv = Join-Path $WorkDir "bad_prov.json"'
+                '[System.IO.File]::WriteAllText($badProv, "{broken-json", [System.Text.UTF8Encoding]::new($false))'
+                '$e2 = ""'
+                'try { [void](& $provFnName -ProvenancePath $badProv -TargetCommit $TargetCommit -ActualArchiveSha $validSha -ExtractedRootDir $modernDir) } catch { $e2 = $_.Exception.Message }'
+                'if ($e2 -notmatch "^PROVENANCE_MALFORMED:") { throw "7m-02 expected PROVENANCE_MALFORMED, got: $e2" }'
+                '# 7m-03: Provenance commit mismatch -> PROVENANCE_MISMATCH'
+                '$misProv = Join-Path $WorkDir "mis_prov.json"'
+                '[System.IO.File]::WriteAllText($misProv, ("{`"commitSha`":`"" + ("b" * 40) + "`",`"archiveSha256`":`"$validSha`"}"), [System.Text.UTF8Encoding]::new($false))'
+                '$e3 = ""'
+                'try { [void](& $provFnName -ProvenancePath $misProv -TargetCommit $TargetCommit -ActualArchiveSha $validSha -ExtractedRootDir $modernDir) } catch { $e3 = $_.Exception.Message }'
+                'if ($e3 -notmatch "^PROVENANCE_MISMATCH:") { throw "7m-03 expected PROVENANCE_MISMATCH, got: $e3" }'
+                '# 7m-04: Modern release with valid provenance but missing ScannerTimeCli.manifest.json -> SCANNER_MANIFEST_REQUIRED'
+                '$okProv = Join-Path $WorkDir "ok_prov.json"'
+                '[System.IO.File]::WriteAllText($okProv, ("{`"sourceCommitSha`":`"$TargetCommit`",`"releasePackageSha256`":`"$validSha`"}"), [System.Text.UTF8Encoding]::new($false))'
+                '$e4 = ""'
+                'try { [void](& $provFnName -ProvenancePath $okProv -TargetCommit $TargetCommit -ActualArchiveSha $validSha -ExtractedRootDir $modernDir -ReleaseCapability "SCANNER_TIME_CAPABLE") } catch { $e4 = $_.Exception.Message }'
+                'if ($e4 -notmatch "^SCANNER_MANIFEST_REQUIRED:") { throw "7m-04 expected SCANNER_MANIFEST_REQUIRED, got: $e4" }'
+                '# 7m-05: Modern release with bundled provenance and mismatched scanner manifest commit -> SCANNER_MANIFEST_MISMATCH'
+                '[System.IO.File]::WriteAllText((Join-Path $modernDir "build-provenance.json"), ("{`"commitSha`":`"$TargetCommit`"}"), [System.Text.UTF8Encoding]::new($false))'
+                '[System.IO.File]::WriteAllText((Join-Path $modernDir "ScannerReader\ScannerTimeCli.manifest.json"), ("{`"buildProvenance`":{`"sourceCommitSha`":`"" + ("c" * 40) + "`"},`"files`":[]}"), [System.Text.UTF8Encoding]::new($false))'
+                '$e5 = ""'
+                'try { [void](& $provFnName -ProvenancePath "" -TargetCommit $TargetCommit -ActualArchiveSha $validSha -ExtractedRootDir $modernDir -ReleaseCapability "SCANNER_TIME_CAPABLE") } catch { $e5 = $_.Exception.Message }'
+                'if ($e5 -notmatch "^SCANNER_MANIFEST_MISMATCH:") { throw "7m-05 expected SCANNER_MANIFEST_MISMATCH, got: $e5" }'
+                '# 7m-06: Explicitly authorized LEGACY_PRE_SCANNER_TIME without ScannerTimeCli -> LEGACY_COMPATIBILITY_AUTHORIZED'
+                '$legacyDir = Join-Path $WorkDir "legacy_extracted"'
+                'New-Item -ItemType Directory -Path $legacyDir -Force | Out-Null'
+                '$legRes = & $provFnName -ProvenancePath "" -TargetCommit $TargetCommit -ActualArchiveSha $validSha -ExtractedRootDir $legacyDir -ReleaseCapability "LEGACY_PRE_SCANNER_TIME" -AllowLegacyWithoutExternalMetadata'
+                'if ($legRes.Mode -ne "LEGACY_COMPATIBILITY_AUTHORIZED") { throw "7m-06 expected LEGACY_COMPATIBILITY_AUTHORIZED, got $($legRes.Mode)" }'
+                '# 7m-07: Legacy archive masquerading with ScannerTimeCli.exe -> SCANNER_MANIFEST_MISMATCH'
+                '$e7 = ""'
+                'try { [void](& $provFnName -ProvenancePath "" -TargetCommit $TargetCommit -ActualArchiveSha $validSha -ExtractedRootDir $modernDir -ReleaseCapability "LEGACY_PRE_SCANNER_TIME" -AllowLegacyWithoutExternalMetadata) } catch { $e7 = $_.Exception.Message }'
+                'if ($e7 -notmatch "^SCANNER_MANIFEST_MISMATCH:") { throw "7m-07 expected SCANNER_MANIFEST_MISMATCH, got: $e7" }'
+                '# 7m-08: Non-.git forward-only ancestry verification via Invoke-SamAttForwardAncestryCheck'
+                '$verRt = Resolve-SamAttTrustedVerifierRuntime -SamAttRoot $WorkDir -DeploymentsDir $WorkDir -ToolkitRoot $WorkspaceRoot'
+                '$nonGitApp = Join-Path $WorkDir "nongit_app"'
+                'New-Item -ItemType Directory -Path $nonGitApp -Force | Out-Null'
+                'Set-Content -Path (Join-Path $nonGitApp "package.json") -Value "{`"name`":`"sam-att`"}" -Encoding ASCII'
+                '$e8a = ""'
+                'try { [void](Invoke-SamAttForwardAncestryCheck -NodeExe $NodeExe -VerifierRuntime $verRt -ApprovedReleasesPath $PolicyPath -AppDir $nonGitApp -ApprovedReleaseId "rel-ci-upgrade" -TargetCommit $TargetCommit -EnvFilePath $EnvFilePath) } catch { $e8a = $_.Exception.Message }'
+                'if ($e8a -notmatch "^INVALID_INSTALLATION_IDENTITY:") { throw "7m-08a expected INVALID_INSTALLATION_IDENTITY, got: $e8a" }'
+                '[System.IO.File]::WriteAllText((Join-Path $nonGitApp "release-manifest.json"), ("{`"commitSha`":`"$TargetCommit`"}"), [System.Text.UTF8Encoding]::new($false))'
+                '$e8b = ""'
+                'try { [void](Invoke-SamAttForwardAncestryCheck -NodeExe $NodeExe -VerifierRuntime $verRt -ApprovedReleasesPath $PolicyPath -AppDir $nonGitApp -ApprovedReleaseId "rel-ci-upgrade" -TargetCommit $TargetCommit -EnvFilePath $EnvFilePath) } catch { $e8b = $_.Exception.Message }'
+                'if ($e8b -notmatch "^NO_UPDATE_AVAILABLE:") { throw "7m-08b expected NO_UPDATE_AVAILABLE, got: $e8b" }'
+                '[System.IO.File]::WriteAllText((Join-Path $nonGitApp "release-manifest.json"), ("{`"commitSha`":`"$InstalledCommit`"}"), [System.Text.UTF8Encoding]::new($false))'
+                '$bareBoolProof = Join-Path $WorkDir "bare_bool_proof.json"'
+                '[System.IO.File]::WriteAllText($bareBoolProof, "true", [System.Text.UTF8Encoding]::new($false))'
+                '$e8c = ""'
+                'try { [void](Invoke-SamAttForwardAncestryCheck -NodeExe $NodeExe -VerifierRuntime $verRt -ApprovedReleasesPath $PolicyPath -AppDir $nonGitApp -ApprovedReleaseId "rel-ci-upgrade" -TargetCommit $TargetCommit -EnvFilePath $EnvFilePath -ProofFilePath $bareBoolProof) } catch { $e8c = $_.Exception.Message }'
+                'if ($e8c -notmatch "^INVALID_ANCESTRY_PROOF:") { throw "7m-08c expected INVALID_ANCESTRY_PROOF, got: $e8c" }'
+                '$ok8d = Invoke-SamAttForwardAncestryCheck -NodeExe $NodeExe -VerifierRuntime $verRt -ApprovedReleasesPath $PolicyPath -AppDir $nonGitApp -ApprovedReleaseId "rel-ci-upgrade" -TargetCommit $TargetCommit -EnvFilePath $EnvFilePath -ProofFilePath $ProofPath'
+                'if (-not $ok8d.ok -or $ok8d.relation -ne "FORWARD_DESCENDANT") { throw "7m-08d expected FORWARD_DESCENDANT pass" }'
+                'Write-Output "CI103_GATE_7M_PASS"'
+                'exit 0'
+            ) -join "`r`n"
+            [System.IO.File]::WriteAllText($ci103ProbeScript, ($ci103ProbeBody + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+            $gate7mRes = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
+                "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                "-File", $ci103ProbeScript,
+                "-BootstrapPath", $cleanBootstrapPs1,
+                "-StageScriptPath", $stageScriptClean,
+                "-WorkDir", $ci103ProbeDir,
+                "-TargetCommit", $targetCommit,
+                "-InstalledCommit", $installedCommit,
+                "-NodeExe", $nodeInfo.NodeExe,
+                "-WorkspaceRoot", $WorkspaceRoot,
+                "-PolicyPath", $policyPath,
+                "-EnvFilePath", $prodEnvFilePath,
+                "-ProofPath", $ciAncestryProofPath
+            ) -WorkingDirectory $ciTemp -FailureCode "CI103_GATE_7M_FAILED"
+            Assert-Condition ($gate7mRes.ExitCode -eq 0 -and ($gate7mRes.StdOut -match "CI103_GATE_7M_PASS")) "Gate 7m CI #103 PS 5.1 regression checks must pass: $($gate7mRes.StdOut) $($gate7mRes.StdErr)"
+            $global:LASTEXITCODE = 0
+            Write-Host "[PASS] Regression Gate 7m (7m-01 .. 7m-08): PS 5.1 provenance binding, modern/legacy metadata & non-.git forward-only enforcement verified!" -ForegroundColor Green
 
             $test9BodyPassed = $true
             $stageOuterBodyPassed = $true

@@ -17,6 +17,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { DEFAULT_PRODUCTION_DEPLOYMENTS_DIR, isAutomatedTestRuntime, loadConfig } from '../../config/env.ts';
+import type { BoundForwardAncestryProof } from './releaseSelection.ts';
 
 export type ReleaseScannerTimeCapability =
   | 'LEGACY_PRE_SCANNER_TIME'
@@ -75,6 +76,7 @@ export interface BoundedDeployRequest {
   requestedAt: string;
   expiresAt?: string;
   nonce: string;
+  ancestryProof?: BoundForwardAncestryProof;
   requestHash: string;
 }
 
@@ -910,6 +912,7 @@ export function computeBoundedDeployRequestHash(corePayload: {
   requestedAt: string;
   expiresAt?: string;
   nonce: string;
+  ancestryProof?: BoundForwardAncestryProof;
 }): string {
   const ordered: Record<string, unknown> = {
     schemaVersion: 1,
@@ -930,6 +933,19 @@ export function computeBoundedDeployRequestHash(corePayload: {
     ordered.expiresAt = corePayload.expiresAt;
   }
   ordered.nonce = corePayload.nonce;
+  if (corePayload.ancestryProof && typeof corePayload.ancestryProof === 'object') {
+    ordered.ancestryProof = {
+      schemaVersion: 1,
+      repository: corePayload.ancestryProof.repository,
+      installedCommitSha: corePayload.ancestryProof.installedCommitSha,
+      targetCommitSha: corePayload.ancestryProof.targetCommitSha,
+      relation: corePayload.ancestryProof.relation,
+      method: corePayload.ancestryProof.method,
+      verifiedAt: corePayload.ancestryProof.verifiedAt,
+      proofDigest: corePayload.ancestryProof.proofDigest,
+      hmacSignature: corePayload.ancestryProof.hmacSignature ?? null,
+    };
+  }
   return crypto.createHash('sha256').update(JSON.stringify(ordered)).digest('hex');
 }
 
@@ -1079,6 +1095,72 @@ export function validateBoundedDeployRequestSchema(
     throw createPolicyError('INVALID_REQUEST_SCHEMA', 'INVALID_REQUEST_SCHEMA: expiresAt ไม่ใช่เวลา ISO ที่ถูกต้อง', 400);
   }
 
+  let normalizedAncestryProof: BoundForwardAncestryProof | undefined;
+  if (parsed.ancestryProof !== undefined && parsed.ancestryProof !== null) {
+    if (typeof parsed.ancestryProof !== 'object' || Array.isArray(parsed.ancestryProof)) {
+      throw createPolicyError(
+        'INVALID_ANCESTRY_PROOF',
+        'INVALID_ANCESTRY_PROOF: ancestryProof ต้องเป็นออบเจ็กต์ที่ผูกค่าทางคริปโตกราฟี (ไม่อนุญาตค่า Boolean)',
+        400
+      );
+    }
+    const ap = parsed.ancestryProof as Record<string, unknown>;
+    const apRepo = String(ap.repository || '').trim();
+    const apInstalled = String(ap.installedCommitSha || '').trim().toLowerCase();
+    const apTarget = String(ap.targetCommitSha || '').trim().toLowerCase();
+    const apRelation = String(ap.relation || '').trim();
+    const apMethod = String(ap.method || '').trim();
+    const apVerifiedAt = String(ap.verifiedAt || '').trim();
+    const apDigest = String(ap.proofDigest || '').trim().toLowerCase();
+    const apHmac = typeof ap.hmacSignature === 'string' && ap.hmacSignature.trim() ? ap.hmacSignature.trim().toLowerCase() : null;
+    for (const [fName, fVal] of Object.entries({
+      apRepo,
+      apInstalled,
+      apTarget,
+      apRelation,
+      apMethod,
+      apVerifiedAt,
+      apDigest,
+      apHmac: apHmac || '',
+    })) {
+      if (SHELL_METACHAR_RE.test(fVal)) {
+        throw createPolicyError(
+          'SHELL_INJECTION_REJECTED',
+          `SHELL_INJECTION_REJECTED: ฟิลด์ ancestryProof.${fName} มีอักขระควบคุมที่ไม่อนุญาต`,
+          400
+        );
+      }
+    }
+    if (
+      ap.schemaVersion !== 1 ||
+      apRelation !== 'FORWARD_DESCENDANT' ||
+      (apMethod !== 'GIT_MERGE_BASE' && apMethod !== 'GITHUB_COMPARE') ||
+      !COMMIT_40_HEX_RE.test(apInstalled) ||
+      !COMMIT_40_HEX_RE.test(apTarget) ||
+      apTarget !== targetCommitSha ||
+      !SHA256_64_HEX_RE.test(apDigest) ||
+      (apHmac !== null && !SHA256_64_HEX_RE.test(apHmac)) ||
+      !Number.isFinite(Date.parse(apVerifiedAt))
+    ) {
+      throw createPolicyError(
+        'INVALID_ANCESTRY_PROOF',
+        'INVALID_ANCESTRY_PROOF: โครงสร้าง ancestryProof ในคำขอไม่ถูกต้องหรือไม่ตรงกับ targetCommitSha',
+        400
+      );
+    }
+    normalizedAncestryProof = {
+      schemaVersion: 1,
+      repository: apRepo,
+      installedCommitSha: apInstalled,
+      targetCommitSha: apTarget,
+      relation: 'FORWARD_DESCENDANT',
+      method: apMethod as 'GIT_MERGE_BASE' | 'GITHUB_COMPARE',
+      verifiedAt: apVerifiedAt,
+      proofDigest: apDigest,
+      hmacSignature: apHmac,
+    };
+  }
+
   const computedHash = computeBoundedDeployRequestHash({
     schemaVersion: 1,
     requestId,
@@ -1095,6 +1177,7 @@ export function validateBoundedDeployRequestSchema(
     requestedAt,
     expiresAt,
     nonce,
+    ...(normalizedAncestryProof ? { ancestryProof: normalizedAncestryProof } : {}),
   });
 
   if (!SHA256_64_HEX_RE.test(requestHash) || computedHash !== requestHash) {
@@ -1132,6 +1215,7 @@ export function validateBoundedDeployRequestSchema(
     requestedAt,
     ...(expiresAt ? { expiresAt } : {}),
     nonce,
+    ...(normalizedAncestryProof ? { ancestryProof: normalizedAncestryProof } : {}),
     requestHash,
   };
 }
@@ -1267,6 +1351,7 @@ export function enqueueBoundedDeployRequest(input: {
   expiresAt?: string;
   expiresInMs?: number;
   maxPendingQueueSize?: number;
+  ancestryProof?: BoundForwardAncestryProof;
 }): { request: BoundedDeployRequest; filePath: string } {
   const dirs = ensureDeployQueueDirectories();
   const requestId = (input.requestId || `req_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`).trim();
@@ -1347,6 +1432,7 @@ export function enqueueBoundedDeployRequest(input: {
     requestedAt,
     expiresAt,
     nonce,
+    ...(input.ancestryProof ? { ancestryProof: input.ancestryProof } : {}),
   };
   const requestHash = computeBoundedDeployRequestHash(corePayload);
 

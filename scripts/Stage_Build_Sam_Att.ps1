@@ -31,6 +31,7 @@ param(
     [string]$StagedReleaseDir = "",
     [string]$LogFilePath = "",
     [string]$ResultJsonPath = "",
+    [string]$AncestryProofPath = "",
     [switch]$SkipTests,
     [switch]$Json,
     [switch]$DryRun
@@ -89,12 +90,14 @@ if ($null -eq (Get-Command -Name "Assert-SamAttMandatoryFunctionsLoaded" -Comman
     "ConvertTo-SamAttNodeFileUri",
     "New-SamAttIsolatedTestSandbox",
     "Close-SamAttIsolatedTestSandbox",
-    "Invoke-SamAttNativeCommand"
+    "Invoke-SamAttNativeCommand",
+    "Assert-SamAttScannerTimeCliIntegrity",
+    "Invoke-SamAttForwardAncestryCheck"
 ))
 
 function Assert-NoReparsePoint {
     param(
-        [Parameter(Mandatory = $true)][string]$TargetPath,
+        [AllowEmptyString()][AllowNull()][string]$TargetPath = "",
         [string]$FailureCode = "SYMLINK_OR_JUNCTION_FORBIDDEN"
     )
     if ([string]::IsNullOrWhiteSpace($TargetPath)) { return }
@@ -193,12 +196,15 @@ function Initialize-Tls12PlusClientProtocol {
 
 function Test-SamAttAllowedGitHubUrl {
     param(
-        [Parameter(Mandatory = $true)][string]$Url,
-        [Parameter(Mandatory = $true)][string]$ExpectedRepo
+        [AllowEmptyString()][AllowNull()][string]$Url = "",
+        [AllowEmptyString()][AllowNull()][string]$ExpectedRepo = ""
     )
     $trimmed = ([string]$Url).Trim()
     if ([string]::IsNullOrWhiteSpace($trimmed)) {
         throw "INSECURE_ARTIFACT_URL: Artifact URL cannot be empty."
+    }
+    if ([string]::IsNullOrWhiteSpace($ExpectedRepo)) {
+        throw "ARTIFACT_REPO_MISMATCH: Expected GitHub repository slug cannot be empty."
     }
     $uri = $null
     try {
@@ -324,11 +330,14 @@ function Invoke-SamAttGitHubApiJson {
 
 function Assert-SamAttSidecarSha256File {
     param(
-        [Parameter(Mandatory = $true)][string]$SidecarPath,
-        [Parameter(Mandatory = $true)][string]$ExpectedSha256,
-        [Parameter(Mandatory = $true)][string]$ActualSha256
+        [AllowEmptyString()][AllowNull()][string]$SidecarPath = "",
+        [AllowEmptyString()][AllowNull()][string]$ExpectedSha256 = "",
+        [AllowEmptyString()][AllowNull()][string]$ActualSha256 = ""
     )
-    if (-not (Test-Path -LiteralPath $SidecarPath -PathType Leaf)) { return }
+    if ([string]::IsNullOrWhiteSpace($SidecarPath) -or -not (Test-Path -LiteralPath $SidecarPath -PathType Leaf)) { return }
+    if ([string]::IsNullOrWhiteSpace($ExpectedSha256) -or [string]::IsNullOrWhiteSpace($ActualSha256)) {
+        throw "ARTIFACT_SHA256_MISMATCH: Expected and actual archive SHA-256 values are required to verify sidecar '$SidecarPath'."
+    }
     Assert-NoReparsePoint -TargetPath $SidecarPath
     $rawSidecar = [System.IO.File]::ReadAllText($SidecarPath, [System.Text.Encoding]::UTF8).Trim()
     $m = [regex]::Match($rawSidecar, '(?i)^([a-f0-9]{64})(?:\s|$)')
@@ -336,63 +345,280 @@ function Assert-SamAttSidecarSha256File {
         throw "ARTIFACT_SHA256_MISMATCH: Sidecar checksum file '$SidecarPath' does not contain a valid SHA-256 digest."
     }
     $sidecarSha = $m.Groups[1].Value.ToLowerInvariant()
-    if ($sidecarSha -ne $ExpectedSha256.ToLowerInvariant() -or $sidecarSha -ne $ActualSha256.ToLowerInvariant()) {
+    if ($sidecarSha -ne $ExpectedSha256.Trim().ToLowerInvariant() -or $sidecarSha -ne $ActualSha256.Trim().ToLowerInvariant()) {
         throw "ARTIFACT_SHA256_MISMATCH: Sidecar checksum '$sidecarSha' in '$SidecarPath' mismatches archive SHA-256 '$ActualSha256'."
+    }
+}
+
+function Resolve-SamAttLocalMetadataSidecars {
+    param(
+        [AllowEmptyString()][AllowNull()][string]$ArchivePath = "",
+        [AllowEmptyString()][AllowNull()][string]$ApprovedReleaseId = "",
+        [AllowEmptyString()][AllowNull()][string]$CurrentSidecarShaPath = "",
+        [AllowEmptyString()][AllowNull()][string]$CurrentProvenancePath = "",
+        [AllowEmptyString()][AllowNull()][string]$CurrentScannerManifestPath = ""
+    )
+    $sidecarSha = [string]$CurrentSidecarShaPath
+    $provPath   = [string]$CurrentProvenancePath
+    $scManPath  = [string]$CurrentScannerManifestPath
+
+    if (-not [string]::IsNullOrWhiteSpace($ArchivePath)) {
+        if ([string]::IsNullOrWhiteSpace($sidecarSha)) {
+            $candSha = "$ArchivePath.sha256"
+            if (Test-Path -LiteralPath $candSha -PathType Leaf) { $sidecarSha = $candSha }
+        }
+        $archDir = Split-Path -Parent $ArchivePath
+        $baseZip = [System.IO.Path]::GetFileNameWithoutExtension($ArchivePath)
+        $safeRel = if (-not [string]::IsNullOrWhiteSpace($ApprovedReleaseId)) { ($ApprovedReleaseId -replace '[^a-zA-Z0-9._-]', '_') } else { "" }
+
+        if ([string]::IsNullOrWhiteSpace($provPath) -and -not [string]::IsNullOrWhiteSpace($archDir)) {
+            $provCandidates = New-Object System.Collections.Generic.List[string]
+            $provCandidates.Add("$ArchivePath.provenance.json")
+            if (-not [string]::IsNullOrWhiteSpace($safeRel)) {
+                $provCandidates.Add((Join-Path $archDir "${safeRel}_build-provenance.json"))
+            }
+            if (-not [string]::IsNullOrWhiteSpace($baseZip)) {
+                $provCandidates.Add((Join-Path $archDir "${baseZip}_build-provenance.json"))
+            }
+            $provCandidates.Add((Join-Path $archDir "build-provenance.json"))
+            foreach ($cand in $provCandidates) {
+                if (Test-Path -LiteralPath $cand -PathType Leaf) {
+                    $provPath = $cand
+                    break
+                }
+            }
+        }
+
+        if ([string]::IsNullOrWhiteSpace($scManPath) -and -not [string]::IsNullOrWhiteSpace($archDir)) {
+            $scCandidates = New-Object System.Collections.Generic.List[string]
+            $scCandidates.Add("$ArchivePath.scanner-manifest.json")
+            if (-not [string]::IsNullOrWhiteSpace($safeRel)) {
+                $scCandidates.Add((Join-Path $archDir "${safeRel}_ScannerTimeCli.manifest.json"))
+            }
+            if (-not [string]::IsNullOrWhiteSpace($baseZip)) {
+                $scCandidates.Add((Join-Path $archDir "${baseZip}_ScannerTimeCli.manifest.json"))
+            }
+            $scCandidates.Add((Join-Path $archDir "ScannerTimeCli.manifest.json"))
+            foreach ($cand in $scCandidates) {
+                if (Test-Path -LiteralPath $cand -PathType Leaf) {
+                    $scManPath = $cand
+                    break
+                }
+            }
+        }
+    }
+
+    return [PSCustomObject]@{
+        SidecarShaPath      = $sidecarSha
+        ProvenancePath      = $provPath
+        ScannerManifestPath = $scManPath
     }
 }
 
 function Assert-SamAttProvenanceAndScannerManifest {
     param(
-        [Parameter(Mandatory = $true)][string]$ProvenancePath,
-        [Parameter(Mandatory = $true)][string]$TargetCommit,
-        [Parameter(Mandatory = $true)][string]$ActualArchiveSha,
-        [string]$ScannerManifestPath = "",
-        [string]$ExtractedRootDir = ""
+        [AllowEmptyString()][AllowNull()][string]$ProvenancePath = "",
+        [AllowEmptyString()][AllowNull()][string]$TargetCommit = "",
+        [AllowEmptyString()][AllowNull()][string]$ActualArchiveSha = "",
+        [AllowEmptyString()][AllowNull()][string]$ScannerManifestPath = "",
+        [AllowEmptyString()][AllowNull()][string]$ExtractedRootDir = "",
+        [AllowEmptyString()][AllowNull()][string]$ReleaseCapability = "",
+        [AllowEmptyString()][AllowNull()][string]$ExpectedReleaseTag = "",
+        [switch]$AllowLegacyWithoutExternalMetadata,
+        [AllowEmptyString()][AllowNull()][string]$LogFilePath = ""
     )
-    if (-not [string]::IsNullOrWhiteSpace($ProvenancePath) -and (Test-Path -LiteralPath $ProvenancePath -PathType Leaf)) {
-        Assert-NoReparsePoint -TargetPath $ProvenancePath
-        $prov = [System.IO.File]::ReadAllText($ProvenancePath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
-        $provCommit = ""
-        foreach ($propName in @("commitSha", "sourceCommit", "gitCommit")) {
-            if ($null -ne $prov.PSObject.Properties[$propName] -and -not [string]::IsNullOrWhiteSpace([string]$prov.$propName)) {
-                $provCommit = ([string]$prov.$propName).Trim().ToLowerInvariant()
-                break
-            }
+    $targetLower = ([string]$TargetCommit).Trim().ToLowerInvariant()
+    if ($targetLower -notmatch '^[a-f0-9]{40}$') {
+        throw "INVALID_TARGET_COMMIT: Assert-SamAttProvenanceAndScannerManifest requires a valid 40-hex TargetCommit (got '$TargetCommit')."
+    }
+    $actualShaLower = ([string]$ActualArchiveSha).Trim().ToLowerInvariant()
+    if ($actualShaLower -notmatch '^[a-f0-9]{64}$') {
+        throw "INVALID_ARCHIVE_SHA256: Assert-SamAttProvenanceAndScannerManifest requires a valid 64-hex ActualArchiveSha (got '$ActualArchiveSha')."
+    }
+
+    $capUpper = ([string]$ReleaseCapability).Trim().ToUpperInvariant()
+    $hasExtractedDir = (-not [string]::IsNullOrWhiteSpace($ExtractedRootDir)) -and (Test-Path -LiteralPath $ExtractedRootDir -PathType Container)
+    $extractedScannerExe = if ($hasExtractedDir) { Join-Path $ExtractedRootDir "ScannerReader\ScannerTimeCli.exe" } else { "" }
+    $extractedScannerMan = if ($hasExtractedDir) { Join-Path $ExtractedRootDir "ScannerReader\ScannerTimeCli.manifest.json" } else { "" }
+    $hasScannerTimeCliInArchive = $hasExtractedDir -and (
+        (Test-Path -LiteralPath $extractedScannerExe -PathType Leaf) -or
+        (Test-Path -LiteralPath $extractedScannerMan -PathType Leaf)
+    )
+
+    $effectiveProvPath = ""
+    if (-not [string]::IsNullOrWhiteSpace($ProvenancePath)) {
+        if (-not (Test-Path -LiteralPath $ProvenancePath -PathType Leaf)) {
+            throw "PROVENANCE_REQUIRED: Specified build-provenance.json path '$ProvenancePath' was not found."
         }
-        if (-not [string]::IsNullOrWhiteSpace($provCommit) -and $provCommit -ne $TargetCommit.ToLowerInvariant()) {
-            throw "PROVENANCE_MISMATCH: build-provenance.json commit '$provCommit' does not match target '$TargetCommit'."
-        }
-        $provZipSha = ""
-        foreach ($shaProp in @("releaseZipSha256", "artifactSha256", "zipSha256")) {
-            if ($null -ne $prov.PSObject.Properties[$shaProp] -and -not [string]::IsNullOrWhiteSpace([string]$prov.$shaProp)) {
-                $provZipSha = ([string]$prov.$shaProp).Trim().ToLowerInvariant()
-                break
-            }
-        }
-        if (-not [string]::IsNullOrWhiteSpace($provZipSha) -and $provZipSha -ne $ActualArchiveSha.ToLowerInvariant()) {
-            throw "PROVENANCE_MISMATCH: build-provenance.json ZIP SHA-256 '$provZipSha' does not match archive '$ActualArchiveSha'."
+        $effectiveProvPath = $ProvenancePath
+    } elseif ($hasExtractedDir) {
+        $bundledProv = Join-Path $ExtractedRootDir "build-provenance.json"
+        if (Test-Path -LiteralPath $bundledProv -PathType Leaf) {
+            $effectiveProvPath = $bundledProv
         }
     }
 
-    if (-not [string]::IsNullOrWhiteSpace($ScannerManifestPath) -and (Test-Path -LiteralPath $ScannerManifestPath -PathType Leaf)) {
-        Assert-NoReparsePoint -TargetPath $ScannerManifestPath
-        $scMan = [System.IO.File]::ReadAllText($ScannerManifestPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
-        if ($null -ne $scMan.PSObject.Properties["commitSha"] -and -not [string]::IsNullOrWhiteSpace([string]$scMan.commitSha)) {
-            $manCommit = ([string]$scMan.commitSha).Trim().ToLowerInvariant()
-            if ($manCommit -ne "unknown" -and $manCommit -ne $TargetCommit.ToLowerInvariant()) {
-                throw "SCANNER_MANIFEST_MISMATCH: ScannerTimeCli.manifest.json commit '$manCommit' does not match target '$TargetCommit'."
+    $isLegacyAuthorized = ($capUpper -eq "LEGACY_PRE_SCANNER_TIME") -and $AllowLegacyWithoutExternalMetadata.IsPresent
+    if ($isLegacyAuthorized -and $hasScannerTimeCliInArchive) {
+        throw "SCANNER_MANIFEST_MISMATCH: Release declared LEGACY_PRE_SCANNER_TIME contains ScannerTimeCli runtime files and cannot bypass modern metadata verification."
+    }
+
+    if ($isLegacyAuthorized -and [string]::IsNullOrWhiteSpace($effectiveProvPath) -and [string]::IsNullOrWhiteSpace($ScannerManifestPath)) {
+        if ($hasExtractedDir -and (Test-Path -LiteralPath (Join-Path $ExtractedRootDir "ScannerReader") -PathType Container)) {
+            [void](Assert-SamAttScannerTimeCliIntegrity -RootDir $ExtractedRootDir -FailureCode "SCANNER_MANIFEST_MISMATCH" -ReleaseCapability "LEGACY_PRE_SCANNER_TIME")
+        }
+        Write-SamAttDeployLog -Message "[LEGACY_COMPATIBILITY_AUTHORIZED] Verified authorized LEGACY_PRE_SCANNER_TIME release by archive SHA-256 and release identity without modern provenance sidecars." -LogFilePath $LogFilePath -Level "WARN"
+        return [PSCustomObject]@{
+            Mode                    = "LEGACY_COMPATIBILITY_AUTHORIZED"
+            ProvenanceVerified      = $false
+            ScannerManifestVerified = $false
+            ProvenancePath          = ""
+            ScannerManifestPath     = ""
+        }
+    }
+
+    # Modern Authoritative Release path: build-provenance.json is mandatory (external sidecar or bundled in archive)
+    if ([string]::IsNullOrWhiteSpace($effectiveProvPath)) {
+        throw "PROVENANCE_REQUIRED: Modern authoritative release requires build-provenance.json (external sidecar or bundled inside verified archive)."
+    }
+
+    Assert-NoReparsePoint -TargetPath $effectiveProvPath
+    $provIsExternal = $true
+    if ($hasExtractedDir) {
+        $canonExtract = [System.IO.Path]::GetFullPath($ExtractedRootDir).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+        $canonProv    = [System.IO.Path]::GetFullPath($effectiveProvPath)
+        if ($canonProv.StartsWith($canonExtract, [System.StringComparison]::OrdinalIgnoreCase)) {
+            $provIsExternal = $false
+        }
+    }
+
+    $prov = $null
+    try {
+        $rawProvText = [System.IO.File]::ReadAllText($effectiveProvPath, [System.Text.Encoding]::UTF8)
+        if ($rawProvText.Length -gt 0 -and $rawProvText[0] -eq [char]0xFEFF) {
+            $rawProvText = $rawProvText.Substring(1)
+        }
+        $prov = $rawProvText | ConvertFrom-Json
+    } catch {
+        throw "PROVENANCE_MALFORMED: Failed to parse build-provenance.json at '$effectiveProvPath': $($_.Exception.Message)"
+    }
+    if ($null -eq $prov -or $prov -isnot [PSCustomObject]) {
+        throw "PROVENANCE_MALFORMED: build-provenance.json at '$effectiveProvPath' must be a JSON object."
+    }
+
+    $provCommit = ""
+    foreach ($propName in @("commitSha", "sourceCommitSha", "sourceCommit", "gitCommit", "commit")) {
+        if ($null -ne $prov.PSObject.Properties[$propName] -and -not [string]::IsNullOrWhiteSpace([string]$prov.$propName)) {
+            $provCommit = ([string]$prov.$propName).Trim().ToLowerInvariant()
+            break
+        }
+    }
+    if ($provCommit -notmatch '^[a-f0-9]{40}$' -or $provCommit -ne $targetLower) {
+        throw "PROVENANCE_MISMATCH: build-provenance.json commit '$provCommit' does not match target '$targetLower'."
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($ExpectedReleaseTag)) {
+        $provTag = ""
+        foreach ($tagProp in @("releaseTag", "tagName")) {
+            if ($null -ne $prov.PSObject.Properties[$tagProp] -and -not [string]::IsNullOrWhiteSpace([string]$prov.$tagProp)) {
+                $provTag = ([string]$prov.$tagProp).Trim()
+                break
             }
         }
-        if (-not [string]::IsNullOrWhiteSpace($ExtractedRootDir)) {
-            $extractedManifest = Join-Path $ExtractedRootDir "ScannerReader\ScannerTimeCli.manifest.json"
-            if (Test-Path -LiteralPath $extractedManifest -PathType Leaf) {
-                $assetManHash = (Get-FileHash -LiteralPath $ScannerManifestPath -Algorithm SHA256).Hash.ToLowerInvariant()
-                $extManHash   = (Get-FileHash -LiteralPath $extractedManifest -Algorithm SHA256).Hash.ToLowerInvariant()
-                if ($assetManHash -ne $extManHash) {
-                    throw "SCANNER_MANIFEST_MISMATCH: Release asset ScannerTimeCli.manifest.json SHA-256 '$assetManHash' differs from extracted manifest '$extManHash'."
+        if (-not [string]::IsNullOrWhiteSpace($provTag) -and $provTag -ne $ExpectedReleaseTag.Trim()) {
+            throw "PROVENANCE_MISMATCH: build-provenance.json releaseTag '$provTag' does not match expected '$($ExpectedReleaseTag.Trim())'."
+        }
+    }
+
+    $provZipSha = ""
+    foreach ($shaProp in @("releasePackageSha256", "releaseZipSha256", "archiveSha256", "artifactSha256", "zipSha256", "sha256")) {
+        if ($null -ne $prov.PSObject.Properties[$shaProp] -and -not [string]::IsNullOrWhiteSpace([string]$prov.$shaProp)) {
+            $provZipSha = ([string]$prov.$shaProp).Trim().ToLowerInvariant()
+            break
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($provZipSha)) {
+        if ($provZipSha -ne $actualShaLower) {
+            throw "PROVENANCE_MISMATCH: build-provenance.json archive SHA-256 '$provZipSha' does not match archive '$actualShaLower'."
+        }
+    } elseif ($provIsExternal) {
+        throw "PROVENANCE_MISMATCH: External build-provenance.json '$effectiveProvPath' must declare archive SHA-256 matching '$actualShaLower'."
+    }
+
+    $scannerManifestRequired = ($capUpper -eq "SCANNER_TIME_CAPABLE") -or $hasScannerTimeCliInArchive -or (-not [string]::IsNullOrWhiteSpace($ScannerManifestPath))
+    $effectiveScManPath = ""
+    if (-not [string]::IsNullOrWhiteSpace($ScannerManifestPath)) {
+        if (-not (Test-Path -LiteralPath $ScannerManifestPath -PathType Leaf)) {
+            throw "SCANNER_MANIFEST_REQUIRED: Specified ScannerTimeCli.manifest.json '$ScannerManifestPath' was not found."
+        }
+        $effectiveScManPath = $ScannerManifestPath
+    } elseif ($hasExtractedDir -and (Test-Path -LiteralPath $extractedScannerMan -PathType Leaf)) {
+        $effectiveScManPath = $extractedScannerMan
+    }
+
+    $scannerVerified = $false
+    if ($scannerManifestRequired) {
+        if ([string]::IsNullOrWhiteSpace($effectiveScManPath)) {
+            throw "SCANNER_MANIFEST_REQUIRED: Modern release requires ScannerTimeCli.manifest.json (external sidecar or ScannerReader\ScannerTimeCli.manifest.json)."
+        }
+        Assert-NoReparsePoint -TargetPath $effectiveScManPath
+        $scMan = $null
+        try {
+            $rawScText = [System.IO.File]::ReadAllText($effectiveScManPath, [System.Text.Encoding]::UTF8)
+            if ($rawScText.Length -gt 0 -and $rawScText[0] -eq [char]0xFEFF) {
+                $rawScText = $rawScText.Substring(1)
+            }
+            $scMan = $rawScText | ConvertFrom-Json
+        } catch {
+            throw "SCANNER_MANIFEST_MISMATCH: Failed to parse ScannerTimeCli.manifest.json at '$effectiveScManPath': $($_.Exception.Message)"
+        }
+        if ($null -eq $scMan -or $scMan -isnot [PSCustomObject]) {
+            throw "SCANNER_MANIFEST_MISMATCH: ScannerTimeCli.manifest.json at '$effectiveScManPath' must be a JSON object."
+        }
+
+        $manCommit = ""
+        foreach ($mcProp in @("commitSha", "sourceCommitSha", "sourceCommit")) {
+            if ($null -ne $scMan.PSObject.Properties[$mcProp] -and -not [string]::IsNullOrWhiteSpace([string]$scMan.$mcProp)) {
+                $manCommit = ([string]$scMan.$mcProp).Trim().ToLowerInvariant()
+                break
+            }
+        }
+        if ([string]::IsNullOrWhiteSpace($manCommit) -and $null -ne $scMan.PSObject.Properties["buildProvenance"] -and $scMan.buildProvenance -is [PSCustomObject]) {
+            foreach ($bpProp in @("sourceCommitSha", "commitSha")) {
+                if ($null -ne $scMan.buildProvenance.PSObject.Properties[$bpProp] -and -not [string]::IsNullOrWhiteSpace([string]$scMan.buildProvenance.$bpProp)) {
+                    $manCommit = ([string]$scMan.buildProvenance.$bpProp).Trim().ToLowerInvariant()
+                    break
                 }
             }
         }
+        if (-not [string]::IsNullOrWhiteSpace($manCommit) -and $manCommit -ne "unknown" -and $manCommit -ne $targetLower) {
+            throw "SCANNER_MANIFEST_MISMATCH: ScannerTimeCli.manifest.json commit '$manCommit' does not match target '$targetLower'."
+        }
+
+        if ($hasExtractedDir) {
+            if (Test-Path -LiteralPath $extractedScannerMan -PathType Leaf) {
+                $canonAssetMan = [System.IO.Path]::GetFullPath($effectiveScManPath)
+                $canonExtMan   = [System.IO.Path]::GetFullPath($extractedScannerMan)
+                if (-not [string]::Equals($canonAssetMan, $canonExtMan, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    $assetManHash = (Get-FileHash -LiteralPath $effectiveScManPath -Algorithm SHA256).Hash.ToLowerInvariant()
+                    $extManHash   = (Get-FileHash -LiteralPath $extractedScannerMan -Algorithm SHA256).Hash.ToLowerInvariant()
+                    if ($assetManHash -ne $extManHash) {
+                        throw "SCANNER_MANIFEST_MISMATCH: External ScannerTimeCli.manifest.json SHA-256 '$assetManHash' differs from extracted manifest '$extManHash'."
+                    }
+                }
+            }
+            [void](Assert-SamAttScannerTimeCliIntegrity -RootDir $ExtractedRootDir -FailureCode "SCANNER_MANIFEST_MISMATCH" -ReleaseCapability "SCANNER_TIME_CAPABLE")
+        }
+        $scannerVerified = $true
+    }
+
+    Write-SamAttDeployLog -Message "[MODERN_AUTHORITATIVE] Verified build-provenance.json ('$effectiveProvPath') and ScannerTimeCli manifest (verified=$scannerVerified)." -LogFilePath $LogFilePath -Level "INFO"
+    return [PSCustomObject]@{
+        Mode                    = "MODERN_AUTHORITATIVE"
+        ProvenanceVerified      = $true
+        ScannerManifestVerified = $scannerVerified
+        ProvenancePath          = $effectiveProvPath
+        ScannerManifestPath     = $effectiveScManPath
     }
 }
 
@@ -569,6 +795,25 @@ $stagedSrcDir = Join-Path $canonicalStagedDir "src"
 $stagedAppDir = Join-Path $canonicalStagedDir "app"
 New-Item -ItemType Directory -Path $stagedSrcDir, $stagedAppDir -Force | Out-Null
 
+# P0-03: Fail-closed forward-only ancestry verification BEFORE artifact staging/build
+$stageAncestryProofPath = Join-Path $canonicalStagedDir "ancestry-proof.json"
+if (-not [string]::IsNullOrWhiteSpace($AncestryProofPath)) {
+    Assert-NoReparsePoint -TargetPath $AncestryProofPath
+}
+Write-SamAttDeployLog -Message "Verifying fail-closed forward-only commit ancestry (Release=$ApprovedReleaseId, Target=$TargetCommit)..." -LogFilePath $LogFilePath -Level "STEP"
+$ancestryVerifyObj = Invoke-SamAttForwardAncestryCheck `
+    -NodeExe $nodeRuntime.NodeExe `
+    -VerifierRuntime $verifierRuntime `
+    -ApprovedReleasesPath $ApprovedReleasesPath `
+    -AppDir $AppDir `
+    -ApprovedReleaseId $ApprovedReleaseId `
+    -TargetCommit $TargetCommit `
+    -EnvFilePath $EnvFile `
+    -ProofFilePath $AncestryProofPath `
+    -OutProofPath $stageAncestryProofPath `
+    -LogFilePath $LogFilePath
+Write-SamAttDeployLog -Message "Forward-only ancestry verified: relation=$($ancestryVerifyObj.relation) method=$($ancestryVerifyObj.method) initialInstall=$($ancestryVerifyObj.initialInstall)" -LogFilePath $LogFilePath -Level "INFO"
+
 # P0-07: Never pre-initialize actualArchiveSha from expected policy; compute strictly from verified archive
 $expectedArchiveSha = ([string]$approvedEntry.artifactSha256).Trim().ToLowerInvariant()
 $actualArchiveSha   = ""
@@ -591,13 +836,10 @@ $resolvedScannerManPath = ""
 $expectedRepoSlug = [string]$verifyObj.allowedRepository
 
 if (-not [string]::IsNullOrWhiteSpace($resolvedArchivePath)) {
-    $candSidecar = "$resolvedArchivePath.sha256"
-    if (Test-Path -LiteralPath $candSidecar -PathType Leaf) { $resolvedSidecarShaPath = $candSidecar }
-    $archDir = Split-Path -Parent $resolvedArchivePath
-    $candProv = Join-Path $archDir "build-provenance.json"
-    if (Test-Path -LiteralPath $candProv -PathType Leaf) { $resolvedProvenancePath = $candProv }
-    $candScMan = Join-Path $archDir "ScannerTimeCli.manifest.json"
-    if (Test-Path -LiteralPath $candScMan -PathType Leaf) { $resolvedScannerManPath = $candScMan }
+    $localSidecars = Resolve-SamAttLocalMetadataSidecars -ArchivePath $resolvedArchivePath -ApprovedReleaseId $ApprovedReleaseId
+    $resolvedSidecarShaPath = $localSidecars.SidecarShaPath
+    $resolvedProvenancePath = $localSidecars.ProvenancePath
+    $resolvedScannerManPath = $localSidecars.ScannerManifestPath
 }
 
 if ([string]::IsNullOrWhiteSpace($resolvedArchivePath) -and -not [string]::IsNullOrWhiteSpace([string]$approvedEntry.artifactUrl)) {
@@ -607,7 +849,8 @@ if ([string]::IsNullOrWhiteSpace($resolvedArchivePath) -and -not [string]::IsNul
         New-Item -ItemType Directory -Path $ArtifactsDir -Force | Out-Null
     }
     Assert-NoReparsePoint -TargetPath $ArtifactsDir
-    $safeZipName = (($ApprovedReleaseId -replace '[^a-zA-Z0-9._-]', '_') + "_" + $TargetCommit.Substring(0, 8) + ".zip")
+    $safeRelPrefix = ($ApprovedReleaseId -replace '[^a-zA-Z0-9._-]', '_')
+    $safeZipName   = ($safeRelPrefix + "_" + $TargetCommit.Substring(0, 8) + ".zip")
     $downloadedZip = Join-Path $ArtifactsDir $safeZipName
     $tempDownload  = "$downloadedZip.download_$PID"
     Write-SamAttDeployLog -Message "Downloading verified release archive from '$artifactUrl'..." -LogFilePath $LogFilePath -Level "STEP"
@@ -623,6 +866,56 @@ if ([string]::IsNullOrWhiteSpace($resolvedArchivePath) -and -not [string]::IsNul
         }
         Move-Item -LiteralPath $tempDownload -Destination $downloadedZip -Force
         $resolvedArchivePath = $downloadedZip
+
+        # Path 3 sibling metadata discovery (strictly GitHub allowlist validated)
+        $localSidecars = Resolve-SamAttLocalMetadataSidecars -ArchivePath $resolvedArchivePath -ApprovedReleaseId $ApprovedReleaseId
+        $resolvedSidecarShaPath = $localSidecars.SidecarShaPath
+        $resolvedProvenancePath = $localSidecars.ProvenancePath
+        $resolvedScannerManPath = $localSidecars.ScannerManifestPath
+
+        $lastSlashIdx = $artifactUrl.LastIndexOf('/')
+        $baseArtifactDirUrl = if ($lastSlashIdx -gt 8) { $artifactUrl.Substring(0, $lastSlashIdx) } else { "" }
+        if ([string]::IsNullOrWhiteSpace($resolvedSidecarShaPath)) {
+            $sibShaUrl = "$artifactUrl.sha256"
+            $sibShaTmp = "$downloadedZip.sha256.dl_$PID"
+            try {
+                Invoke-SamAttGitHubDownload -Url $sibShaUrl -ExpectedRepo $expectedRepoSlug -OutFile $sibShaTmp -TimeoutSec 30
+                if ((Test-Path -LiteralPath $sibShaTmp -PathType Leaf) -and (Get-Item -LiteralPath $sibShaTmp).Length -gt 0) {
+                    Move-Item -LiteralPath $sibShaTmp -Destination "$downloadedZip.sha256" -Force
+                    $resolvedSidecarShaPath = "$downloadedZip.sha256"
+                }
+            } catch {
+                Remove-Item -LiteralPath $sibShaTmp -Force -ErrorAction SilentlyContinue
+            }
+        }
+        if ([string]::IsNullOrWhiteSpace($resolvedProvenancePath) -and -not [string]::IsNullOrWhiteSpace($baseArtifactDirUrl)) {
+            $sibProvUrl = "$baseArtifactDirUrl/build-provenance.json"
+            $sibProvDst = Join-Path $ArtifactsDir "${safeRelPrefix}_build-provenance.json"
+            $sibProvTmp = "$sibProvDst.dl_$PID"
+            try {
+                Invoke-SamAttGitHubDownload -Url $sibProvUrl -ExpectedRepo $expectedRepoSlug -OutFile $sibProvTmp -TimeoutSec 30
+                if ((Test-Path -LiteralPath $sibProvTmp -PathType Leaf) -and (Get-Item -LiteralPath $sibProvTmp).Length -gt 0) {
+                    Move-Item -LiteralPath $sibProvTmp -Destination $sibProvDst -Force
+                    $resolvedProvenancePath = $sibProvDst
+                }
+            } catch {
+                Remove-Item -LiteralPath $sibProvTmp -Force -ErrorAction SilentlyContinue
+            }
+        }
+        if ([string]::IsNullOrWhiteSpace($resolvedScannerManPath) -and -not [string]::IsNullOrWhiteSpace($baseArtifactDirUrl)) {
+            $sibScUrl = "$baseArtifactDirUrl/ScannerTimeCli.manifest.json"
+            $sibScDst = Join-Path $ArtifactsDir "${safeRelPrefix}_ScannerTimeCli.manifest.json"
+            $sibScTmp = "$sibScDst.dl_$PID"
+            try {
+                Invoke-SamAttGitHubDownload -Url $sibScUrl -ExpectedRepo $expectedRepoSlug -OutFile $sibScTmp -TimeoutSec 30
+                if ((Test-Path -LiteralPath $sibScTmp -PathType Leaf) -and (Get-Item -LiteralPath $sibScTmp).Length -gt 0) {
+                    Move-Item -LiteralPath $sibScTmp -Destination $sibScDst -Force
+                    $resolvedScannerManPath = $sibScDst
+                }
+            } catch {
+                Remove-Item -LiteralPath $sibScTmp -Force -ErrorAction SilentlyContinue
+            }
+        }
     } finally {
         Remove-Item -LiteralPath $tempDownload -Force -ErrorAction SilentlyContinue
     }
@@ -742,11 +1035,25 @@ if (Test-Path -LiteralPath $srcManifestPath) {
         throw "COMMIT_MISMATCH: Source package release-manifest commitSha '$($srcManifest.commitSha)' != approved '$TargetCommit'."
     }
 }
-if ([string]::IsNullOrWhiteSpace($resolvedProvenancePath)) {
-    $bundledProv = Join-Path $stagedSrcDir "build-provenance.json"
-    if (Test-Path -LiteralPath $bundledProv -PathType Leaf) { $resolvedProvenancePath = $bundledProv }
+$approvedReleaseCapability = ""
+if ($null -ne $approvedEntry.PSObject.Properties["releaseCapability"] -and -not [string]::IsNullOrWhiteSpace([string]$approvedEntry.releaseCapability)) {
+    $approvedReleaseCapability = ([string]$approvedEntry.releaseCapability).Trim()
 }
-Assert-SamAttProvenanceAndScannerManifest -ProvenancePath $resolvedProvenancePath -TargetCommit $TargetCommit -ActualArchiveSha $actualArchiveSha -ScannerManifestPath $resolvedScannerManPath -ExtractedRootDir $stagedSrcDir
+$approvedReleaseTag = ""
+if ($null -ne $approvedEntry.PSObject.Properties["releaseTag"] -and -not [string]::IsNullOrWhiteSpace([string]$approvedEntry.releaseTag)) {
+    $approvedReleaseTag = ([string]$approvedEntry.releaseTag).Trim()
+}
+$allowLegacyMode = ($approvedReleaseCapability.ToUpperInvariant() -eq "LEGACY_PRE_SCANNER_TIME")
+$metadataVerifyResult = Assert-SamAttProvenanceAndScannerManifest `
+    -ProvenancePath $resolvedProvenancePath `
+    -TargetCommit $TargetCommit `
+    -ActualArchiveSha $actualArchiveSha `
+    -ScannerManifestPath $resolvedScannerManPath `
+    -ExtractedRootDir $stagedSrcDir `
+    -ReleaseCapability $approvedReleaseCapability `
+    -ExpectedReleaseTag $approvedReleaseTag `
+    -AllowLegacyWithoutExternalMetadata:$allowLegacyMode `
+    -LogFilePath $LogFilePath
 
 Write-SamAttDeployLog -Message "[Stage 2/6] Mirroring clean application source into $stagedAppDir (root-scoped exclusions)..." -LogFilePath $LogFilePath -Level "STEP"
 Invoke-SamAttRobocopyMirror -SourceDir $stagedSrcDir -DestDir $stagedAppDir -Mirror -ExcludeNodeModules -LogFilePath $LogFilePath -FailureCode "STAGE_MIRROR_FAILED"
@@ -847,23 +1154,32 @@ try {
         "--provenance", "Stage_Build_Sam_Att.ps1",
         "--active-app-dir", $AppDir,
         "--builder-user", $builderName,
-        "--builder-sid", $builderSid
+        "--builder-sid", $builderSid,
+        "--metadata-mode", $metadataVerifyResult.Mode,
+        "--provenance-verified", ($(if ($metadataVerifyResult.ProvenanceVerified) { "true" } else { "false" })),
+        "--scanner-manifest-verified", ($(if ($metadataVerifyResult.ScannerManifestVerified) { "true" } else { "false" }))
     )
+    if (Test-Path -LiteralPath $stageAncestryProofPath -PathType Leaf) {
+        $writeArgs += @("--ancestry-proof-file", $stageAncestryProofPath)
+    }
     [void](Invoke-SamAttNativeCommand -Executable $nodeRuntime.NodeExe -Arguments $writeArgs -WorkingDirectory $stagedAppDir -LogFilePath $LogFilePath -FailureCode "STAGED_VERIFICATION_WRITE_FAILED")
 } finally {
     Pop-Location
 }
 
 $outPayload = [ordered]@{
-    ok               = $true
-    stagedReleaseDir = $canonicalStagedDir
-    stagedAppDir     = $stagedAppDir
-    approvedRelease  = $ApprovedReleaseId
-    commitSha        = $TargetCommit
-    artifactSha256   = $actualArchiveSha
-    version          = $stagedVersion
-    builtAsSystem    = $false
-    logFilePath      = $LogFilePath
+    ok                       = $true
+    stagedReleaseDir         = $canonicalStagedDir
+    stagedAppDir             = $stagedAppDir
+    approvedRelease          = $ApprovedReleaseId
+    commitSha                = $TargetCommit
+    artifactSha256           = $actualArchiveSha
+    version                  = $stagedVersion
+    builtAsSystem            = $false
+    metadataVerificationMode = $metadataVerifyResult.Mode
+    provenanceVerified       = [bool]$metadataVerifyResult.ProvenanceVerified
+    scannerManifestVerified  = [bool]$metadataVerifyResult.ScannerManifestVerified
+    logFilePath              = $LogFilePath
 }
 $outJsonText = $outPayload | ConvertTo-Json -Depth 5
 

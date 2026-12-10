@@ -15,10 +15,14 @@
  *   หากไม่สามารถพิสูจน์ได้ ต้อง Fail-Closed เป็น `ORDERING_UNPROVABLE` เสมอ
  */
 import { execFile } from 'child_process';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { loadConfig } from '../../config/env.ts';
-import type { InstalledReleaseIdentityInspection } from '../../config/release.ts';
+import {
+  inspectInstalledReleaseIdentity,
+  type InstalledReleaseIdentityInspection,
+} from '../../config/release.ts';
 import {
   compareGitHubCommitsForOrdering,
   type GitHubVersionCheckResult,
@@ -44,6 +48,18 @@ export interface CommitAncestryProof {
   method: OrderingProofMethod;
   reasonCode: string | null;
   detailThai: string;
+}
+
+export interface BoundForwardAncestryProof {
+  schemaVersion: 1;
+  repository: string;
+  installedCommitSha: string;
+  targetCommitSha: string;
+  relation: 'FORWARD_DESCENDANT';
+  method: 'GIT_MERGE_BASE' | 'GITHUB_COMPARE';
+  verifiedAt: string;
+  proofDigest: string;
+  hmacSignature?: string | null;
 }
 
 export type ReleaseCandidateClassification =
@@ -331,6 +347,533 @@ export async function proveCommitAncestry(params: {
     method: 'NONE',
     reasonCode: 'ORDERING_UNPROVABLE',
     detailThai: 'ยังไม่สามารถพิสูจน์ลำดับ Commit เทียบกับรุ่นปัจจุบันได้ กรุณากดตรวจสอบเวอร์ชันล่าสุดใหม่',
+  };
+}
+
+export const DEFAULT_ANCESTRY_PROOF_MAX_AGE_MS = 60 * 60 * 1000; // 60 minutes
+
+function readDotEnvKeyFromFile(envFilePath: string, keyName: string): string | null {
+  try {
+    if (!envFilePath || !fs.existsSync(envFilePath)) return null;
+    const raw = fs.readFileSync(envFilePath, 'utf8').replace(/^\uFEFF/, '');
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const eq = trimmed.indexOf('=');
+      if (eq <= 0) continue;
+      const k = trimmed.slice(0, eq).trim();
+      if (k !== keyName) continue;
+      let v = trimmed.slice(eq + 1).trim();
+      if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
+        v = v.slice(1, -1);
+      }
+      if (v.trim().length >= 16) return v.trim();
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export function resolveAncestryProofSecret(envFilePath?: string | null): string | null {
+  const fromEnv =
+    process.env.SAM_ATT_ANCESTRY_PROOF_SECRET?.trim() ||
+    process.env.JWT_SECRET?.trim() ||
+    '';
+  if (fromEnv.length >= 16) {
+    return fromEnv;
+  }
+  if (envFilePath) {
+    const fileSecret =
+      readDotEnvKeyFromFile(envFilePath, 'SAM_ATT_ANCESTRY_PROOF_SECRET') ||
+      readDotEnvKeyFromFile(envFilePath, 'JWT_SECRET');
+    if (fileSecret && fileSecret.length >= 16) {
+      return fileSecret;
+    }
+  }
+  try {
+    const cfg = loadConfig();
+    if (cfg.auth?.jwtSecret && cfg.auth.jwtSecret.trim().length >= 16) {
+      return cfg.auth.jwtSecret.trim();
+    }
+  } catch {
+    // ignore when config cannot be loaded in standalone verifier context
+  }
+  return null;
+}
+
+function canonicalAncestryProofPayload(input: {
+  repository: string;
+  installedCommitSha: string;
+  targetCommitSha: string;
+  method: 'GIT_MERGE_BASE' | 'GITHUB_COMPARE';
+  verifiedAt: string;
+}): string {
+  return JSON.stringify({
+    schemaVersion: 1,
+    repository: input.repository.trim(),
+    installedCommitSha: input.installedCommitSha.trim().toLowerCase(),
+    targetCommitSha: input.targetCommitSha.trim().toLowerCase(),
+    relation: 'FORWARD_DESCENDANT',
+    method: input.method,
+    verifiedAt: input.verifiedAt.trim(),
+  });
+}
+
+export function createBoundForwardAncestryProof(input: {
+  repository: string;
+  installedCommitSha: string;
+  targetCommitSha: string;
+  method: 'GIT_MERGE_BASE' | 'GITHUB_COMPARE';
+  verifiedAt?: string;
+  secret?: string | null;
+  envFilePath?: string | null;
+}): BoundForwardAncestryProof {
+  const installed = String(input.installedCommitSha || '').trim().toLowerCase();
+  const target = String(input.targetCommitSha || '').trim().toLowerCase();
+  const repo = String(input.repository || '').trim();
+  if (!COMMIT_40_HEX_RE.test(installed) || !COMMIT_40_HEX_RE.test(target) || installed === target || !repo) {
+    throw Object.assign(
+      new Error('INVALID_ANCESTRY_PROOF_INPUT: Forward ancestry proof requires distinct valid 40-hex installed and target commits.'),
+      { code: 'INVALID_ANCESTRY_PROOF' }
+    );
+  }
+  const verifiedAt = (input.verifiedAt || new Date().toISOString()).trim();
+  const canonical = canonicalAncestryProofPayload({
+    repository: repo,
+    installedCommitSha: installed,
+    targetCommitSha: target,
+    method: input.method,
+    verifiedAt,
+  });
+  const proofDigest = crypto.createHash('sha256').update(canonical, 'utf8').digest('hex').toLowerCase();
+  const signingSecret = input.secret !== undefined ? input.secret : resolveAncestryProofSecret(input.envFilePath);
+  const hmacSignature =
+    signingSecret && signingSecret.length >= 16
+      ? crypto.createHmac('sha256', signingSecret).update(canonical, 'utf8').digest('hex').toLowerCase()
+      : null;
+
+  return {
+    schemaVersion: 1,
+    repository: repo,
+    installedCommitSha: installed,
+    targetCommitSha: target,
+    relation: 'FORWARD_DESCENDANT',
+    method: input.method,
+    verifiedAt,
+    proofDigest,
+    hmacSignature,
+  };
+}
+
+export function verifyBoundForwardAncestryProof(params: {
+  proof: unknown;
+  expectedRepository: string;
+  expectedInstalledCommitSha: string;
+  expectedTargetCommitSha: string;
+  secret?: string | null;
+  envFilePath?: string | null;
+  requireHmac?: boolean;
+  nowMs?: number;
+  maxAgeMs?: number;
+}): { ok: boolean; errorCode: string | null; message: string; proof: BoundForwardAncestryProof | null } {
+  if (!params.proof || typeof params.proof !== 'object' || Array.isArray(params.proof)) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_ANCESTRY_PROOF',
+      message: 'INVALID_ANCESTRY_PROOF: Forward ancestry proof must be a structured cryptographic object (bare boolean values are rejected).',
+      proof: null,
+    };
+  }
+  const raw = params.proof as Record<string, unknown>;
+  const installed = String(raw.installedCommitSha || '').trim().toLowerCase();
+  const target = String(raw.targetCommitSha || '').trim().toLowerCase();
+  const repo = String(raw.repository || '').trim();
+  const relation = String(raw.relation || '').trim();
+  const method = String(raw.method || '').trim();
+  const verifiedAt = String(raw.verifiedAt || '').trim();
+  const proofDigest = String(raw.proofDigest || '').trim().toLowerCase();
+  const hmacSignature =
+    typeof raw.hmacSignature === 'string' && raw.hmacSignature.trim()
+      ? raw.hmacSignature.trim().toLowerCase()
+      : null;
+
+  if (
+    raw.schemaVersion !== 1 ||
+    relation !== 'FORWARD_DESCENDANT' ||
+    (method !== 'GIT_MERGE_BASE' && method !== 'GITHUB_COMPARE') ||
+    !COMMIT_40_HEX_RE.test(installed) ||
+    !COMMIT_40_HEX_RE.test(target) ||
+    !SHA256_64_HEX_RE.test(proofDigest)
+  ) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_ANCESTRY_PROOF',
+      message: 'INVALID_ANCESTRY_PROOF: Malformed or incomplete forward ancestry proof payload.',
+      proof: null,
+    };
+  }
+
+  if (repo !== params.expectedRepository.trim()) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_ANCESTRY_PROOF',
+      message: `INVALID_ANCESTRY_PROOF: Proof repository '${repo}' does not match '${params.expectedRepository}'.`,
+      proof: null,
+    };
+  }
+  if (installed !== params.expectedInstalledCommitSha.trim().toLowerCase()) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_ANCESTRY_PROOF',
+      message: `INVALID_ANCESTRY_PROOF: Proof installedCommitSha '${installed}' does not match active installation '${params.expectedInstalledCommitSha}'.`,
+      proof: null,
+    };
+  }
+  if (target !== params.expectedTargetCommitSha.trim().toLowerCase()) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_ANCESTRY_PROOF',
+      message: `INVALID_ANCESTRY_PROOF: Proof targetCommitSha '${target}' does not match approved target '${params.expectedTargetCommitSha}'.`,
+      proof: null,
+    };
+  }
+
+  const ts = Date.parse(verifiedAt);
+  const nowMs = params.nowMs ?? Date.now();
+  const maxAgeMs = params.maxAgeMs ?? DEFAULT_ANCESTRY_PROOF_MAX_AGE_MS;
+  if (!Number.isFinite(ts) || nowMs - ts > maxAgeMs || ts - nowMs > 5 * 60 * 1000) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_ANCESTRY_PROOF',
+      message: `INVALID_ANCESTRY_PROOF: Proof timestamp '${verifiedAt}' is invalid or expired.`,
+      proof: null,
+    };
+  }
+
+  const canonical = canonicalAncestryProofPayload({
+    repository: repo,
+    installedCommitSha: installed,
+    targetCommitSha: target,
+    method: method as 'GIT_MERGE_BASE' | 'GITHUB_COMPARE',
+    verifiedAt,
+  });
+  const expectedDigest = crypto.createHash('sha256').update(canonical, 'utf8').digest('hex').toLowerCase();
+  if (expectedDigest !== proofDigest) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_ANCESTRY_PROOF',
+      message: 'INVALID_ANCESTRY_PROOF: Proof SHA-256 digest mismatch (tampered proof rejected).',
+      proof: null,
+    };
+  }
+
+  const signingSecret = params.secret !== undefined ? params.secret : resolveAncestryProofSecret(params.envFilePath);
+  const mustVerifyHmac = params.requireHmac !== false;
+  if (mustVerifyHmac) {
+    if (!signingSecret || signingSecret.length < 16) {
+      return {
+        ok: false,
+        errorCode: 'ORDERING_UNPROVABLE',
+        message: 'ORDERING_UNPROVABLE: Cannot cryptographically verify transferred ancestry proof because signing secret is unavailable.',
+        proof: null,
+      };
+    }
+    if (!hmacSignature || !SHA256_64_HEX_RE.test(hmacSignature)) {
+      return {
+        ok: false,
+        errorCode: 'INVALID_ANCESTRY_PROOF',
+        message: 'INVALID_ANCESTRY_PROOF: Transferred forward ancestry proof is missing a valid HMAC-SHA256 signature.',
+        proof: null,
+      };
+    }
+    const expectedHmac = crypto.createHmac('sha256', signingSecret).update(canonical, 'utf8').digest('hex').toLowerCase();
+    const validSig = crypto.timingSafeEqual(Buffer.from(hmacSignature, 'hex'), Buffer.from(expectedHmac, 'hex'));
+    if (!validSig) {
+      return {
+        ok: false,
+        errorCode: 'INVALID_ANCESTRY_PROOF',
+        message: 'INVALID_ANCESTRY_PROOF: HMAC-SHA256 signature verification failed for transferred ancestry proof.',
+        proof: null,
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    errorCode: null,
+    message: 'Bound forward ancestry proof verified.',
+    proof: {
+      schemaVersion: 1,
+      repository: repo,
+      installedCommitSha: installed,
+      targetCommitSha: target,
+      relation: 'FORWARD_DESCENDANT',
+      method: method as 'GIT_MERGE_BASE' | 'GITHUB_COMPARE',
+      verifiedAt,
+      proofDigest,
+      hmacSignature,
+    },
+  };
+}
+
+export interface ForwardUpdateVerificationOutcome {
+  ok: boolean;
+  initialInstall: boolean;
+  errorCode: string | null;
+  message: string;
+  installedCommitSha: string | null;
+  targetCommitSha: string;
+  relation: CommitAncestryRelation | 'INITIAL_INSTALL';
+  method: OrderingProofMethod | 'BOUND_PROOF' | 'INITIAL_INSTALL';
+  boundProof: BoundForwardAncestryProof | null;
+}
+
+/**
+ * Fail-Closed Forward-Only Update Verification (P0-03):
+ * - Preserves initial installation when active AppDir has no existing installed app.
+ * - Rejects missing/corrupt installed release identity with INVALID_INSTALLATION_IDENTITY.
+ * - Rejects LEGACY_PRE_SCANNER_TIME target with DOWNGRADE_NOT_ALLOWED.
+ * - Rejects identical commit with NO_UPDATE_AVAILABLE.
+ * - Rejects older commit with DOWNGRADE_NOT_ALLOWED, diverged with HISTORY_DIVERGED,
+ *   and unprovable ordering with ORDERING_UNPROVABLE.
+ * - Absence of .git or Git exceptions NEVER authorize an update.
+ */
+export async function verifyForwardUpdateAncestryFailClosed(params: {
+  appDir: string;
+  targetCommitSha: string;
+  allowedRepository: string;
+  targetReleaseCapability?: string | null;
+  gitRepoDir?: string | null;
+  envFilePath?: string | null;
+  passedProof?: unknown;
+  allowGitHubCompare?: boolean;
+  customProver?: CustomAncestryProver;
+  secret?: string | null;
+}): Promise<ForwardUpdateVerificationOutcome> {
+  const targetCommit = String(params.targetCommitSha || '').trim().toLowerCase();
+  if (!COMMIT_40_HEX_RE.test(targetCommit)) {
+    return {
+      ok: false,
+      initialInstall: false,
+      errorCode: 'INVALID_COMMIT_SHA',
+      message: `INVALID_COMMIT_SHA: Target commit '${params.targetCommitSha}' is not a valid 40-hex SHA.`,
+      installedCommitSha: null,
+      targetCommitSha: targetCommit,
+      relation: 'ORDERING_UNPROVABLE',
+      method: 'NONE',
+      boundProof: null,
+    };
+  }
+
+  if (String(params.targetReleaseCapability || '').trim().toUpperCase() === 'LEGACY_PRE_SCANNER_TIME') {
+    return {
+      ok: false,
+      initialInstall: false,
+      errorCode: 'DOWNGRADE_NOT_ALLOWED',
+      message: 'DOWNGRADE_NOT_ALLOWED: Target release is classified LEGACY_PRE_SCANNER_TIME; forward updates refuse legacy downgrades (use Rollback instead).',
+      installedCommitSha: null,
+      targetCommitSha: targetCommit,
+      relation: 'ANCESTOR_OLDER',
+      method: 'NONE',
+      boundProof: null,
+    };
+  }
+
+  const resolvedAppDir = path.resolve(params.appDir);
+  const appExists = fs.existsSync(resolvedAppDir);
+  const hasPkg = appExists && fs.existsSync(path.join(resolvedAppDir, 'package.json'));
+  const hasServer = appExists && fs.existsSync(path.join(resolvedAppDir, 'server.ts'));
+  const hasManifest = appExists && fs.existsSync(path.join(resolvedAppDir, 'release-manifest.json'));
+  const hasGit = appExists && fs.existsSync(path.join(resolvedAppDir, '.git'));
+
+  // Preserve initial installation contract only when AppDir has no existing installation at all
+  if (!appExists || (!hasPkg && !hasServer && !hasManifest && !hasGit)) {
+    return {
+      ok: true,
+      initialInstall: true,
+      errorCode: null,
+      message: 'Initial installation detected (no pre-existing application in AppDir).',
+      installedCommitSha: null,
+      targetCommitSha: targetCommit,
+      relation: 'INITIAL_INSTALL',
+      method: 'INITIAL_INSTALL',
+      boundProof: null,
+    };
+  }
+
+  const identity = inspectInstalledReleaseIdentity(resolvedAppDir, { requireManifest: !hasGit });
+  const installedCommit = String(identity.commitSha || '').trim().toLowerCase();
+  if (!identity.identityValid || !COMMIT_40_HEX_RE.test(installedCommit)) {
+    return {
+      ok: false,
+      initialInstall: false,
+      errorCode: 'INVALID_INSTALLATION_IDENTITY',
+      message: `INVALID_INSTALLATION_IDENTITY: Cannot verify currently installed release identity in '${resolvedAppDir}' (${identity.errorCode || identity.manifestStatus}). Forward update blocked fail-closed.`,
+      installedCommitSha: null,
+      targetCommitSha: targetCommit,
+      relation: 'ORDERING_UNPROVABLE',
+      method: 'NONE',
+      boundProof: null,
+    };
+  }
+
+  if (installedCommit === targetCommit) {
+    return {
+      ok: false,
+      initialInstall: false,
+      errorCode: 'NO_UPDATE_AVAILABLE',
+      message: `NO_UPDATE_AVAILABLE: Installed commit '${installedCommit}' already matches target commit '${targetCommit}'.`,
+      installedCommitSha: installedCommit,
+      targetCommitSha: targetCommit,
+      relation: 'IDENTICAL',
+      method: 'SHA_EQUAL',
+      boundProof: null,
+    };
+  }
+
+  const gitCwd =
+    params.gitRepoDir && fs.existsSync(path.join(path.resolve(params.gitRepoDir), '.git'))
+      ? path.resolve(params.gitRepoDir)
+      : resolvedAppDir;
+
+  let liveProof: CommitAncestryProof;
+  try {
+    liveProof = await proveCommitAncestry({
+      baseCommit: installedCommit,
+      headCommit: targetCommit,
+      cwd: gitCwd,
+      allowGitHubCompare: params.allowGitHubCompare,
+      customProver: params.customProver,
+    });
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      initialInstall: false,
+      errorCode: 'ORDERING_UNPROVABLE',
+      message: `ORDERING_UNPROVABLE: Ancestry check threw an error (${err instanceof Error ? err.message : String(err)}). Fail-closed.`,
+      installedCommitSha: installedCommit,
+      targetCommitSha: targetCommit,
+      relation: 'ORDERING_UNPROVABLE',
+      method: 'NONE',
+      boundProof: null,
+    };
+  }
+
+  if (liveProof.relation === 'ANCESTOR_OLDER') {
+    return {
+      ok: false,
+      initialInstall: false,
+      errorCode: 'DOWNGRADE_NOT_ALLOWED',
+      message: `DOWNGRADE_NOT_ALLOWED: Target commit '${targetCommit}' is older than installed commit '${installedCommit}'. Use Rollback instead.`,
+      installedCommitSha: installedCommit,
+      targetCommitSha: targetCommit,
+      relation: 'ANCESTOR_OLDER',
+      method: liveProof.method,
+      boundProof: null,
+    };
+  }
+
+  if (liveProof.relation === 'DIVERGED') {
+    return {
+      ok: false,
+      initialInstall: false,
+      errorCode: 'HISTORY_DIVERGED',
+      message: `HISTORY_DIVERGED: Target commit '${targetCommit}' has diverged from installed commit '${installedCommit}'.`,
+      installedCommitSha: installedCommit,
+      targetCommitSha: targetCommit,
+      relation: 'DIVERGED',
+      method: liveProof.method,
+      boundProof: null,
+    };
+  }
+
+  if (liveProof.relation === 'IDENTICAL') {
+    return {
+      ok: false,
+      initialInstall: false,
+      errorCode: 'NO_UPDATE_AVAILABLE',
+      message: `NO_UPDATE_AVAILABLE: Target commit '${targetCommit}' is identical to installed commit '${installedCommit}'.`,
+      installedCommitSha: installedCommit,
+      targetCommitSha: targetCommit,
+      relation: 'IDENTICAL',
+      method: liveProof.method,
+      boundProof: null,
+    };
+  }
+
+  if (liveProof.relation === 'FORWARD_DESCENDANT') {
+    const methodUsed: 'GIT_MERGE_BASE' | 'GITHUB_COMPARE' =
+      liveProof.method === 'GIT_MERGE_BASE' ? 'GIT_MERGE_BASE' : 'GITHUB_COMPARE';
+    const bound = createBoundForwardAncestryProof({
+      repository: params.allowedRepository,
+      installedCommitSha: installedCommit,
+      targetCommitSha: targetCommit,
+      method: methodUsed,
+      secret: params.secret,
+      envFilePath: params.envFilePath,
+    });
+    return {
+      ok: true,
+      initialInstall: false,
+      errorCode: null,
+      message: `Verified forward descendant (${installedCommit.slice(0, 8)} -> ${targetCommit.slice(0, 8)}) via ${methodUsed}.`,
+      installedCommitSha: installedCommit,
+      targetCommitSha: targetCommit,
+      relation: 'FORWARD_DESCENDANT',
+      method: methodUsed,
+      boundProof: bound,
+    };
+  }
+
+  // Live proof returned ORDERING_UNPROVABLE (e.g., .git absent + offline/air-gapped host).
+  // Accept transferred cryptographic proof ONLY if strictly bound to exact installedCommitSha + targetCommitSha + repository + valid HMAC.
+  if (params.passedProof !== undefined && params.passedProof !== null) {
+    const check = verifyBoundForwardAncestryProof({
+      proof: params.passedProof,
+      expectedRepository: params.allowedRepository,
+      expectedInstalledCommitSha: installedCommit,
+      expectedTargetCommitSha: targetCommit,
+      secret: params.secret,
+      envFilePath: params.envFilePath,
+      requireHmac: true,
+    });
+    if (check.ok && check.proof) {
+      return {
+        ok: true,
+        initialInstall: false,
+        errorCode: null,
+        message: `Verified bound cryptographic forward ancestry proof (${installedCommit.slice(0, 8)} -> ${targetCommit.slice(0, 8)}, origin=${check.proof.method}).`,
+        installedCommitSha: installedCommit,
+        targetCommitSha: targetCommit,
+        relation: 'FORWARD_DESCENDANT',
+        method: 'BOUND_PROOF',
+        boundProof: check.proof,
+      };
+    }
+    return {
+      ok: false,
+      initialInstall: false,
+      errorCode: check.errorCode || 'INVALID_ANCESTRY_PROOF',
+      message: check.message,
+      installedCommitSha: installedCommit,
+      targetCommitSha: targetCommit,
+      relation: 'ORDERING_UNPROVABLE',
+      method: 'NONE',
+      boundProof: null,
+    };
+  }
+
+  return {
+    ok: false,
+    initialInstall: false,
+    errorCode: 'ORDERING_UNPROVABLE',
+    message: `ORDERING_UNPROVABLE: Cannot prove '${targetCommit}' is a forward descendant of installed '${installedCommit}' (.git absent or commits unreachable, and no valid cryptographic forward ancestry proof provided). Fail-closed.`,
+    installedCommitSha: installedCommit,
+    targetCommitSha: targetCommit,
+    relation: 'ORDERING_UNPROVABLE',
+    method: 'NONE',
+    boundProof: null,
   };
 }
 

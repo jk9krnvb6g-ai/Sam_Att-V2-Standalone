@@ -180,13 +180,22 @@ export interface ReleaseAssetVerificationInput {
   expectedReleaseTag?: string | null;
   expectedArchiveName?: string | null;
   expectedScannerCliSha256?: string | null;
+  requireProvenance?: boolean;
+  requireScannerManifest?: boolean;
+  provenanceIsExternal?: boolean;
+  releaseCapability?: 'LEGACY_PRE_SCANNER_TIME' | 'SCANNER_TIME_CAPABLE' | null;
+  allowLegacyWithoutMetadata?: boolean;
+  hasScannerTimeCliInArchive?: boolean;
 }
 
 export interface ReleaseAssetVerificationResult {
   ok: boolean;
   errorCode:
     | 'ARTIFACT_SHA256_MISMATCH'
+    | 'PROVENANCE_REQUIRED'
+    | 'PROVENANCE_MALFORMED'
     | 'PROVENANCE_MISMATCH'
+    | 'SCANNER_MANIFEST_REQUIRED'
     | 'SCANNER_MANIFEST_MISMATCH'
     | null;
   messageThai: string | null;
@@ -195,6 +204,7 @@ export interface ReleaseAssetVerificationResult {
     sidecarMatched: boolean | null;
     provenanceMatched: boolean | null;
     scannerManifestMatched: boolean | null;
+    metadataVerificationMode?: 'MODERN_AUTHORITATIVE' | 'LEGACY_COMPATIBILITY_AUTHORIZED';
   };
 }
 
@@ -493,18 +503,53 @@ export function verifyGitHubReleaseAssetMetadata(
     sidecarMatched = true;
   }
 
+  const isLegacyAuthorized =
+    input.allowLegacyWithoutMetadata === true &&
+    input.releaseCapability === 'LEGACY_PRE_SCANNER_TIME';
+
+  if (isLegacyAuthorized && input.hasScannerTimeCliInArchive === true) {
+    return {
+      ok: false,
+      errorCode: 'SCANNER_MANIFEST_MISMATCH',
+      messageThai:
+        'พบไฟล์ ScannerTimeCli ภายใน Release Archive ที่ประกาศเป็น LEGACY_PRE_SCANNER_TIME — ไม่อนุญาตให้ข้ามการตรวจสอบ Metadata ของรุ่นใหม่',
+      details: {
+        archiveSha256Matched: true,
+        sidecarMatched,
+        provenanceMatched: null,
+        scannerManifestMatched: false,
+      },
+    };
+  }
+
   let provenanceMatched: boolean | null = null;
-  if (typeof input.provenanceJsonText === 'string') {
+  const hasProvenanceText =
+    typeof input.provenanceJsonText === 'string' && input.provenanceJsonText.trim().length > 0;
+  if (!hasProvenanceText) {
+    if (input.requireProvenance === true && !isLegacyAuthorized) {
+      return {
+        ok: false,
+        errorCode: 'PROVENANCE_REQUIRED',
+        messageThai: 'ไม่พบไฟล์ build-provenance.json สำหรับรุ่นมาตรฐาน (Modern Authoritative Release)',
+        details: {
+          archiveSha256Matched: true,
+          sidecarMatched,
+          provenanceMatched: false,
+          scannerManifestMatched: null,
+        },
+      };
+    }
+  } else {
     let provObj: Record<string, unknown>;
     try {
-      provObj = JSON.parse(input.provenanceJsonText.replace(/^\uFEFF/, '')) as Record<string, unknown>;
+      provObj = JSON.parse(input.provenanceJsonText!.replace(/^\uFEFF/, '')) as Record<string, unknown>;
       if (!provObj || typeof provObj !== 'object' || Array.isArray(provObj)) {
         throw new Error('Invalid JSON object');
       }
     } catch {
       return {
         ok: false,
-        errorCode: 'PROVENANCE_MISMATCH',
+        errorCode: 'PROVENANCE_MALFORMED',
         messageThai: 'ไฟล์ build-provenance.json ไม่ถูกต้องหรือไม่ใช่ JSON',
         details: {
           archiveSha256Matched: true,
@@ -514,7 +559,11 @@ export function verifyGitHubReleaseAssetMetadata(
         },
       };
     }
-    const provCommit = String(provObj.commitSha || provObj.commit || '').trim().toLowerCase();
+    const provCommit = String(
+      provObj.commitSha || provObj.sourceCommitSha || provObj.sourceCommit || provObj.gitCommit || provObj.commit || ''
+    )
+      .trim()
+      .toLowerCase();
     if (!commit40Re.test(provCommit) || provCommit !== expectedCommit) {
       return {
         ok: false,
@@ -542,14 +591,35 @@ export function verifyGitHubReleaseAssetMetadata(
         },
       };
     }
-    const provSha = String(provObj.archiveSha256 || provObj.artifactSha256 || provObj.sha256 || '')
+    const provSha = String(
+      provObj.releasePackageSha256 ||
+        provObj.releaseZipSha256 ||
+        provObj.archiveSha256 ||
+        provObj.artifactSha256 ||
+        provObj.zipSha256 ||
+        provObj.sha256 ||
+        ''
+    )
       .trim()
       .toLowerCase();
     if (provSha && provSha !== expectedSha) {
       return {
         ok: false,
         errorCode: 'PROVENANCE_MISMATCH',
-        messageThai: 'build-provenance.json ระบุ archiveSha256 ไม่ตรงกับ Release Archive',
+        messageThai: 'build-provenance.json ระบุ archiveSha256/releasePackageSha256 ไม่ตรงกับ Release Archive',
+        details: {
+          archiveSha256Matched: true,
+          sidecarMatched,
+          provenanceMatched: false,
+          scannerManifestMatched: null,
+        },
+      };
+    }
+    if (input.provenanceIsExternal === true && !provSha) {
+      return {
+        ok: false,
+        errorCode: 'PROVENANCE_MISMATCH',
+        messageThai: 'build-provenance.json ภายนอกไม่ได้ระบุค่า SHA-256 ของ Release Archive',
         details: {
           archiveSha256Matched: true,
           sidecarMatched,
@@ -562,10 +632,26 @@ export function verifyGitHubReleaseAssetMetadata(
   }
 
   let scannerManifestMatched: boolean | null = null;
-  if (typeof input.scannerManifestJsonText === 'string') {
+  const hasScannerManifestText =
+    typeof input.scannerManifestJsonText === 'string' && input.scannerManifestJsonText.trim().length > 0;
+  if (!hasScannerManifestText) {
+    if (input.requireScannerManifest === true && !isLegacyAuthorized) {
+      return {
+        ok: false,
+        errorCode: 'SCANNER_MANIFEST_REQUIRED',
+        messageThai: 'ไม่พบไฟล์ ScannerTimeCli.manifest.json สำหรับตรวจสอบความสมบูรณ์ของ ScannerTimeCli',
+        details: {
+          archiveSha256Matched: true,
+          sidecarMatched,
+          provenanceMatched,
+          scannerManifestMatched: false,
+        },
+      };
+    }
+  } else {
     let manObj: Record<string, unknown>;
     try {
-      manObj = JSON.parse(input.scannerManifestJsonText.replace(/^\uFEFF/, '')) as Record<string, unknown>;
+      manObj = JSON.parse(input.scannerManifestJsonText!.replace(/^\uFEFF/, '')) as Record<string, unknown>;
       if (!manObj || typeof manObj !== 'object' || Array.isArray(manObj)) {
         throw new Error('Invalid JSON object');
       }
@@ -582,12 +668,25 @@ export function verifyGitHubReleaseAssetMetadata(
         },
       };
     }
-    const manCommit = String(manObj.commitSha || manObj.sourceCommit || '').trim().toLowerCase();
-    if (manCommit && manCommit !== expectedCommit) {
+    const nestedBuildProv =
+      manObj.buildProvenance && typeof manObj.buildProvenance === 'object' && !Array.isArray(manObj.buildProvenance)
+        ? (manObj.buildProvenance as Record<string, unknown>)
+        : null;
+    const manCommitRaw = String(
+      manObj.commitSha ||
+        manObj.sourceCommitSha ||
+        manObj.sourceCommit ||
+        nestedBuildProv?.sourceCommitSha ||
+        nestedBuildProv?.commitSha ||
+        ''
+    )
+      .trim()
+      .toLowerCase();
+    if (manCommitRaw && manCommitRaw !== 'unknown' && manCommitRaw !== expectedCommit) {
       return {
         ok: false,
         errorCode: 'SCANNER_MANIFEST_MISMATCH',
-        messageThai: `ScannerTimeCli.manifest.json มี commitSha (${manCommit}) ไม่ตรงกับ ${expectedCommit}`,
+        messageThai: `ScannerTimeCli.manifest.json มี commitSha (${manCommitRaw}) ไม่ตรงกับ ${expectedCommit}`,
         details: {
           archiveSha256Matched: true,
           sidecarMatched,
@@ -643,6 +742,11 @@ export function verifyGitHubReleaseAssetMetadata(
     scannerManifestMatched = true;
   }
 
+  const metadataVerificationMode =
+    isLegacyAuthorized && !provenanceMatched && !scannerManifestMatched
+      ? 'LEGACY_COMPATIBILITY_AUTHORIZED'
+      : 'MODERN_AUTHORITATIVE';
+
   return {
     ok: true,
     errorCode: null,
@@ -652,6 +756,7 @@ export function verifyGitHubReleaseAssetMetadata(
       sidecarMatched,
       provenanceMatched,
       scannerManifestMatched,
+      metadataVerificationMode,
     },
   };
 }
@@ -2704,9 +2809,16 @@ export function diagnoseDeploymentFailure(
       'WEB_UPDATE_DISABLED',
       'NO_UPDATE_AVAILABLE',
       'DOWNGRADE_NOT_ALLOWED',
+      'INVALID_INSTALLATION_IDENTITY',
+      'ORDERING_UNPROVABLE',
+      'HISTORY_DIVERGED',
+      'INVALID_ANCESTRY_PROOF',
       'ARTIFACT_NOT_AVAILABLE',
       'ARTIFACT_SHA256_MISMATCH',
+      'PROVENANCE_REQUIRED',
+      'PROVENANCE_MALFORMED',
       'PROVENANCE_MISMATCH',
+      'SCANNER_MANIFEST_REQUIRED',
       'SCANNER_MANIFEST_MISMATCH',
       'GITHUB_REPO_MISMATCH',
       'GIT_LOCAL_HEAD_UNAVAILABLE',
@@ -2969,6 +3081,60 @@ export function diagnoseDeploymentFailure(
       cause: 'ระบบเป็นเวอร์ชันล่าสุดแล้ว (Commit บนเครื่องตรงกับ GitHub) จึงไม่ต้องอัปเดตซ้ำ',
       fix: 'ไม่ต้องดำเนินการอัปเดตเพิ่ม จนกว่าจะมี Commit ใหม่บน GitHub',
     },
+    INVALID_INSTALLATION_IDENTITY: {
+      step: 2,
+      stepName: 'Version Check',
+      cause: 'ไม่สามารถยืนยันตัวตนรุ่นที่ติดตั้งปัจจุบันได้ (ไฟล์ release-manifest.json ขาดหาย เสียหาย หรือระบุ commitSha ไม่ถูกต้อง)',
+      fix: 'ตรวจสอบไฟล์ release-manifest.json ในโฟลเดอร์ติดตั้งก่อนดำเนินการอัปเดตเพื่อป้องกันการ Downgrade โดยไม่ตั้งใจ',
+    },
+    ORDERING_UNPROVABLE: {
+      step: 2,
+      stepName: 'Version Check',
+      cause: 'ไม่สามารถพิสูจน์ลำดับ Commit ว่าเป็น Forward-Only Descendant ได้ (ไม่มี Git History และไม่มีหลักฐาน GitHub Compare / Bound Ancestry Proof ที่ถูกต้อง)',
+      fix: 'เชื่อมต่อ GitHub Compare API หรือตรวจสอบหลักฐาน Ancestry Proof จากรุ่นที่อนุมัติก่อนสั่งอัปเดต',
+    },
+    HISTORY_DIVERGED: {
+      step: 2,
+      stepName: 'Version Check',
+      cause: 'Commit ของรุ่นเป้าหมายแยกสายออกจากรุ่นที่ติดตั้งปัจจุบัน ไม่สามารถอัปเดตแบบ Forward-Only ได้',
+      fix: 'ตรวจสอบความสอดคล้องของ Branch และ Release Commit บน GitHub Repository ก่อนดำเนินการ',
+    },
+    INVALID_ANCESTRY_PROOF: {
+      step: 2,
+      stepName: 'Version Check',
+      cause: 'หลักฐานยืนยันลำดับ Commit (Bound Forward Ancestry Proof) ไม่ถูกต้อง หมดอายุ หรือไม่ตรงกับคู่ Commit ที่กำลังอัปเดต',
+      fix: 'สร้างคำขออัปเดตใหม่จากศูนย์อัปเดตหรือตรวจจับลำดับ Commit ใหม่ผ่านระบบที่เชื่อถือได้',
+    },
+    PROVENANCE_REQUIRED: {
+      step: 2,
+      stepName: 'Artifact Metadata Verification',
+      cause: 'ไม่พบไฟล์ build-provenance.json สำหรับ Release รุ่นมาตรฐาน (Modern Authoritative Release)',
+      fix: 'ดาวน์โหลดหรือเตรียมไฟล์ build-provenance.json จาก Authoritative CI Release Bundle คู่กับไฟล์ ZIP ก่อนสั่งอัปเดต',
+    },
+    PROVENANCE_MALFORMED: {
+      step: 2,
+      stepName: 'Artifact Metadata Verification',
+      cause: 'ไฟล์ build-provenance.json เสียหายหรือไม่ใช่รูปแบบ JSON ที่ถูกต้อง',
+      fix: 'ดาวน์โหลดไฟล์ build-provenance.json ใหม่จาก GitHub Release หรือ CI Release Bundle ที่ผ่านการตรวจสอบแล้ว',
+    },
+    PROVENANCE_MISMATCH: {
+      step: 2,
+      stepName: 'Artifact Metadata Verification',
+      cause: 'ข้อมูล Commit หรือ SHA-256 ใน build-provenance.json ไม่ตรงกับ Release Archive ที่อนุมัติ',
+      fix: 'ตรวจสอบให้ใช้ Release ZIP และ build-provenance.json จากรุ่นเดียวกันและตรงตาม approved-releases.json',
+    },
+    SCANNER_MANIFEST_REQUIRED: {
+      step: 2,
+      stepName: 'Artifact Metadata Verification',
+      cause: 'ไม่พบไฟล์ ScannerTimeCli.manifest.json สำหรับตรวจสอบความสมบูรณ์ของ ScannerTimeCli',
+      fix: 'ตรวจสอบให้ Release Bundle มี ScannerReader/ScannerTimeCli.manifest.json หรือไฟล์ sidecar ที่ถูกต้องจาก CI Build',
+    },
+    SCANNER_MANIFEST_MISMATCH: {
+      step: 2,
+      stepName: 'Artifact Metadata Verification',
+      cause: 'ไฟล์ ScannerTimeCli.manifest.json หรือไบนารี ScannerTimeCli ไม่ตรงกับค่า SHA-256/Commit ที่ตรวจสอบได้',
+      fix: 'ดาวน์โหลด Release Bundle จากแหล่งที่ผ่านการรับรองใหม่ และห้ามแก้ไขไฟล์ในโฟลเดอร์ ScannerReader ด้วยตนเอง',
+    },
     DEPLOYMENT_ALREADY_IN_PROGRESS: {
       step: 1,
       stepName: 'Preflight Check',
@@ -3100,18 +3266,6 @@ export function diagnoseDeploymentFailure(
       stepName: 'Artifact Integrity Verification',
       cause: 'ค่า SHA-256 ของไฟล์ Release Archive หรือไฟล์ .sha256 sidecar ไม่ตรงกับค่าที่อนุมัติไว้ใน approved-releases.json',
       fix: 'ดาวน์โหลด Release Artifact และไฟล์ .sha256 ใหม่จาก GitHub Release ทางการ และห้ามปรับแก้ไฟล์แพ็กเกจ',
-    },
-    PROVENANCE_MISMATCH: {
-      step: 1,
-      stepName: 'Provenance Verification',
-      cause: 'ข้อมูล build-provenance.json (commitSha, releaseTag หรือ archiveSha256) ไม่ตรงกับรุ่นที่อนุมัติ',
-      fix: 'ตรวจสอบความถูกต้องของ build-provenance.json ใน GitHub Release ของแท็กเป้าหมายก่อนนำมาติดตั้ง',
-    },
-    SCANNER_MANIFEST_MISMATCH: {
-      step: 1,
-      stepName: 'Scanner Runtime Verification',
-      cause: 'ไฟล์ ScannerTimeCli.manifest.json ไม่ตรงกับ Commit เป้าหมายหรือค่า SHA-256 ของ ScannerTimeCli.exe ไม่ถูกต้อง',
-      fix: 'ใช้ Release Bundle ที่สร้างจาก CI ทางการพร้อม ScannerTimeCli.manifest.json ครบทั้งชุด',
     },
   };
 

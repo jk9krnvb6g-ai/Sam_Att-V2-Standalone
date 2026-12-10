@@ -26,6 +26,7 @@ param(
     [int]$HttpsPort = 4101,
     [string]$NodeExecutablePath = "",
     [string]$LogFilePath = "",
+    [string]$AncestryProofPath = "",
     [switch]$ForceNpmInstall,
     [switch]$SkipGitPull,
     [switch]$DryRun

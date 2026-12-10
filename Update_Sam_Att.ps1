@@ -43,6 +43,7 @@ param(
     [int]$HttpsPort = 4101,
     [string]$NodeExecutablePath = "",
     [string]$LogFilePath = "",
+    [string]$AncestryProofPath = "",
     [switch]$ForceNpmInstall,
     [switch]$SkipGitPull,
     [switch]$DryRun
@@ -165,6 +166,9 @@ if (Test-Path -LiteralPath $policyPath) {
         if (-not [string]::IsNullOrWhiteSpace($TargetCommit) -and (([string]$matchedRel.commitSha).ToLowerInvariant() -ne $TargetCommit.ToLowerInvariant())) {
             throw "TARGET_COMMIT_RELEASE_MISMATCH: ApprovedReleaseId '$ApprovedReleaseId' has commit '$($matchedRel.commitSha)', which does not match TargetCommit '$TargetCommit'."
         }
+        if ($null -ne $matchedRel.PSObject.Properties["releaseCapability"] -and [string]$matchedRel.releaseCapability -eq "LEGACY_PRE_SCANNER_TIME") {
+            throw "DOWNGRADE_NOT_ALLOWED: Release '$($matchedRel.id)' is marked LEGACY_PRE_SCANNER_TIME. Forward updates refuse downgrades; use Rollback_Sam_Att.ps1 instead."
+        }
         $resolvedTargetCommit  = ([string]$matchedRel.commitSha).ToLowerInvariant()
         $resolvedTargetRelease = [string]$matchedRel.id
         $resolvedTargetVersion = [string]$matchedRel.version
@@ -229,6 +233,7 @@ if (-not [string]::IsNullOrWhiteSpace($SourceDirectory))      { $forwardArgs["So
 if (-not [string]::IsNullOrWhiteSpace($StagedReleaseDir))     { $forwardArgs["StagedReleaseDir"]     = $StagedReleaseDir }
 if (-not [string]::IsNullOrWhiteSpace($NodeExecutablePath))   { $forwardArgs["NodeExecutablePath"]   = $NodeExecutablePath }
 if (-not [string]::IsNullOrWhiteSpace($LogFilePath))          { $forwardArgs["LogFilePath"]          = $LogFilePath }
+if (-not [string]::IsNullOrWhiteSpace($AncestryProofPath))    { $forwardArgs["AncestryProofPath"]    = $AncestryProofPath }
 if ($ForceNpmInstall) { $forwardArgs["ForceNpmInstall"] = $true }
 if ($SkipGitPull)     { $forwardArgs["SkipGitPull"]     = $true }
 if ($isDryRunMode)    { $forwardArgs["DryRun"]          = $true }

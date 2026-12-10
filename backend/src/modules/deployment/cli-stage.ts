@@ -28,6 +28,12 @@ import {
   verifyStagedReleaseIntegrity,
   type StagedVerificationRecord,
 } from './isolatedStaging.ts';
+import {
+  createBoundForwardAncestryProof,
+  proveCommitAncestry,
+  verifyForwardUpdateAncestryFailClosed,
+  type BoundForwardAncestryProof,
+} from './releaseSelection.ts';
 
 function readArg(flag: string): string {
   const idx = process.argv.indexOf(flag);
@@ -37,7 +43,22 @@ function readArg(flag: string): string {
   return '';
 }
 
-function main(): void {
+function hasFlag(flag: string): boolean {
+  return process.argv.includes(flag);
+}
+
+function readJsonFileOrNull(filePath: string): Record<string, unknown> | null {
+  if (!filePath || !fs.existsSync(filePath)) return null;
+  assertNoReparsePoint(filePath, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+  const raw = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
+  const parsed = JSON.parse(raw);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return null;
+  }
+  return parsed as Record<string, unknown>;
+}
+
+async function main(): Promise<void> {
   const mode = String(process.argv[2] || '').trim();
   const policyFile = readArg('--policy');
   if (policyFile) {
@@ -75,6 +96,142 @@ function main(): void {
       process.exit(0);
     }
 
+    if (mode === 'verify-ancestry') {
+      const appDir = readArg('--app-dir');
+      const releaseId = readArg('--release-id');
+      let targetCommit = readArg('--target-commit').toLowerCase();
+      let targetCapability: string | null = null;
+
+      if (releaseId) {
+        const entry = verifyApprovedReleaseForUpdate(policyStatus, releaseId);
+        if (targetCommit && targetCommit !== entry.commitSha.toLowerCase()) {
+          throw Object.assign(
+            new Error(`COMMIT_MISMATCH: targetCommit '${targetCommit}' != approved '${entry.commitSha}'`),
+            { code: 'COMMIT_MISMATCH' }
+          );
+        }
+        targetCommit = entry.commitSha.toLowerCase();
+        targetCapability = entry.releaseCapability || null;
+      } else if (targetCommit) {
+        const matched = policyStatus.policy.approvedReleases.find(
+          (r) => r.commitSha.toLowerCase() === targetCommit
+        );
+        if (matched?.releaseCapability) {
+          targetCapability = matched.releaseCapability;
+        }
+      }
+
+      if (!appDir) {
+        throw Object.assign(new Error('APP_DIR_REQUIRED: --app-dir is required for verify-ancestry'), {
+          code: 'APP_DIR_REQUIRED',
+        });
+      }
+
+      let passedProof: unknown = undefined;
+      const proofFile = readArg('--proof-file');
+      const requestFile = readArg('--request-file');
+      const stagedDir = readArg('--staged-dir');
+      const envFile = readArg('--env-file') || null;
+      const gitRepoDir = readArg('--git-repo-dir') || null;
+      const allowGitHubCompare = !hasFlag('--no-github-compare');
+
+      if (proofFile) {
+        if (!fs.existsSync(proofFile)) {
+          throw Object.assign(new Error(`INVALID_ANCESTRY_PROOF: Proof file '${proofFile}' not found`), {
+            code: 'INVALID_ANCESTRY_PROOF',
+          });
+        }
+        try {
+          passedProof = JSON.parse(fs.readFileSync(proofFile, 'utf8').replace(/^\uFEFF/, ''));
+        } catch {
+          throw Object.assign(new Error(`INVALID_ANCESTRY_PROOF: Proof file '${proofFile}' is malformed JSON`), {
+            code: 'INVALID_ANCESTRY_PROOF',
+          });
+        }
+      } else if (requestFile && fs.existsSync(requestFile)) {
+        const reqObj = readJsonFileOrNull(requestFile);
+        if (reqObj && 'ancestryProof' in reqObj && reqObj.ancestryProof !== undefined) {
+          passedProof = reqObj.ancestryProof;
+        }
+      } else if (stagedDir) {
+        const stagedVerPath = path.join(path.resolve(stagedDir), 'staged-verification.json');
+        const stagedObj = readJsonFileOrNull(stagedVerPath);
+        if (stagedObj && 'ancestryProof' in stagedObj && stagedObj.ancestryProof !== undefined) {
+          passedProof = stagedObj.ancestryProof;
+        }
+      }
+
+      const outcome = await verifyForwardUpdateAncestryFailClosed({
+        appDir,
+        targetCommitSha: targetCommit,
+        allowedRepository: policyStatus.policy.allowedRepository,
+        targetReleaseCapability: targetCapability,
+        gitRepoDir,
+        envFilePath: envFile,
+        passedProof,
+        allowGitHubCompare,
+      });
+
+      if (!outcome.ok) {
+        throw Object.assign(new Error(outcome.message), {
+          code: outcome.errorCode || 'ORDERING_UNPROVABLE',
+        });
+      }
+
+      const outProofPath = readArg('--out-proof');
+      if (outProofPath && outcome.boundProof) {
+        const outDir = path.dirname(path.resolve(outProofPath));
+        if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
+        fs.writeFileSync(outProofPath, JSON.stringify(outcome.boundProof, null, 2) + '\n', 'utf8');
+      }
+
+      process.stdout.write(JSON.stringify(outcome) + '\n');
+      process.exit(0);
+    }
+
+    if (mode === 'create-ancestry-proof') {
+      const installedCommit = readArg('--installed-commit').toLowerCase();
+      const targetCommit = readArg('--target-commit').toLowerCase();
+      const gitRepoDir = readArg('--git-repo-dir') || process.cwd();
+      const envFile = readArg('--env-file') || null;
+      const outPath = readArg('--out');
+      const allowGitHubCompare = !hasFlag('--no-github-compare');
+
+      const proof = await proveCommitAncestry({
+        baseCommit: installedCommit,
+        headCommit: targetCommit,
+        cwd: gitRepoDir,
+        allowGitHubCompare,
+      });
+      if (proof.relation !== 'FORWARD_DESCENDANT') {
+        const code =
+          proof.relation === 'ANCESTOR_OLDER'
+            ? 'DOWNGRADE_NOT_ALLOWED'
+            : proof.relation === 'DIVERGED'
+              ? 'HISTORY_DIVERGED'
+              : proof.relation === 'IDENTICAL'
+                ? 'NO_UPDATE_AVAILABLE'
+                : proof.reasonCode || 'ORDERING_UNPROVABLE';
+        throw Object.assign(new Error(`${code}: ${proof.detailThai}`), { code });
+      }
+      const methodUsed: 'GIT_MERGE_BASE' | 'GITHUB_COMPARE' =
+        proof.method === 'GIT_MERGE_BASE' ? 'GIT_MERGE_BASE' : 'GITHUB_COMPARE';
+      const bound = createBoundForwardAncestryProof({
+        repository: policyStatus.policy.allowedRepository,
+        installedCommitSha: installedCommit,
+        targetCommitSha: targetCommit,
+        method: methodUsed,
+        envFilePath: envFile,
+      });
+      if (outPath) {
+        const outDir = path.dirname(path.resolve(outPath));
+        if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
+        fs.writeFileSync(outPath, JSON.stringify(bound, null, 2) + '\n', 'utf8');
+      }
+      process.stdout.write(JSON.stringify({ ok: true, boundProof: bound }) + '\n');
+      process.exit(0);
+    }
+
     if (mode === 'verify-rollback') {
       const snapshotDir = readArg('--snapshot-dir');
       const releaseId = readArg('--release-id');
@@ -95,6 +252,10 @@ function main(): void {
       const version = readArg('--version') || '2.0.0';
       const provenance = readArg('--provenance') || 'Stage_Build_Sam_Att.ps1';
       const activeAppDir = readArg('--active-app-dir');
+      const metadataModeRaw = readArg('--metadata-mode');
+      const provenanceVerifiedRaw = readArg('--provenance-verified');
+      const scannerManifestVerifiedRaw = readArg('--scanner-manifest-verified');
+      const ancestryProofFile = readArg('--ancestry-proof-file');
 
       const builder = assertNonSystemBuildIdentity({
         username: readArg('--builder-user') || process.env.USERNAME || process.env.USER,
@@ -118,6 +279,14 @@ function main(): void {
       assertNoReparsePoint(stagedReleaseDir, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
       assertNoReparsePoint(stagedAppDir, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
 
+      let ancestryProof: BoundForwardAncestryProof | null = null;
+      if (ancestryProofFile && fs.existsSync(ancestryProofFile)) {
+        const parsedProof = readJsonFileOrNull(ancestryProofFile);
+        if (parsedProof && parsedProof.relation === 'FORWARD_DESCENDANT') {
+          ancestryProof = parsedProof as unknown as BoundForwardAncestryProof;
+        }
+      }
+
       writeReleaseManifest(
         {
           serviceName: 'Sam_Att V2 Standalone',
@@ -131,6 +300,12 @@ function main(): void {
       );
 
       const files = collectDirectoryDigests(stagedAppDir, new Set(DEFAULT_EXCLUDED_STAGE_TOP_DIRS));
+      const metadataVerificationMode =
+        metadataModeRaw === 'LEGACY_COMPATIBILITY_AUTHORIZED'
+          ? 'LEGACY_COMPATIBILITY_AUTHORIZED'
+          : metadataModeRaw === 'MODERN_AUTHORITATIVE'
+            ? 'MODERN_AUTHORITATIVE'
+            : undefined;
       const verification: StagedVerificationRecord = {
         schemaVersion: 1,
         releaseId: path.basename(stagedReleaseDir),
@@ -146,6 +321,10 @@ function main(): void {
         activeAppHasGit: activeAppDir ? fs.existsSync(path.join(activeAppDir, '.git')) : false,
         dbPreflightPassed: true,
         minSchemaVersion: entry.minSchemaVersion,
+        ...(metadataVerificationMode ? { metadataVerificationMode } : {}),
+        ...(provenanceVerifiedRaw ? { provenanceVerified: provenanceVerifiedRaw === 'true' } : {}),
+        ...(scannerManifestVerifiedRaw ? { scannerManifestVerified: scannerManifestVerifiedRaw === 'true' } : {}),
+        ...(ancestryProof ? { ancestryProof } : {}),
         fileCount: files.length,
         files,
       };
@@ -176,6 +355,8 @@ function main(): void {
           version: result.verification.version,
           stagedAppDir: result.stagedAppDir,
           fileCount: result.verification.fileCount,
+          metadataVerificationMode: result.verification.metadataVerificationMode || null,
+          hasAncestryProof: Boolean(result.verification.ancestryProof),
         }) + '\n'
       );
       process.exit(0);
@@ -190,4 +371,4 @@ function main(): void {
   }
 }
 
-main();
+void main();

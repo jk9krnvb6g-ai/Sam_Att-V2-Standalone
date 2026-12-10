@@ -28,6 +28,7 @@ param(
     [string]$LockFilePath = "",
     [string]$ParentLockId = "",
     [string]$LogFilePath = "",
+    [string]$AncestryProofPath = "",
     [switch]$ActivateOnly,
     [switch]$ForceNpmInstall,
     [switch]$SkipGitPull,

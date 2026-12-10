@@ -120,6 +120,7 @@ if ($null -eq (Get-Command -Name "Assert-SamAttMandatoryFunctionsLoaded" -Comman
     "Write-SamAttNodeRuntimeSummary",
     "Resolve-SamAttTrustedVerifierRuntime",
     "Invoke-SamAttCliStage",
+    "Invoke-SamAttForwardAncestryCheck",
     "ConvertTo-SamAttNodeFileUri",
     "Invoke-SamAttNativeCommand",
     "Acquire-AtomicLifecycleLock",
@@ -398,6 +399,24 @@ const core = {
 if (typeof raw.expiresAt === 'string' && raw.expiresAt.trim()) {
   core.expiresAt = raw.expiresAt;
 }
+if (raw.ancestryProof !== undefined && raw.ancestryProof !== null) {
+  if (typeof raw.ancestryProof !== 'object' || Array.isArray(raw.ancestryProof)) {
+    process.exit(2);
+  }
+  core.ancestryProof = {
+    schemaVersion: raw.ancestryProof.schemaVersion,
+    repository: raw.ancestryProof.repository,
+    installedCommitSha: raw.ancestryProof.installedCommitSha,
+    targetCommitSha: raw.ancestryProof.targetCommitSha,
+    relation: raw.ancestryProof.relation,
+    method: raw.ancestryProof.method,
+    verifiedAt: raw.ancestryProof.verifiedAt,
+    expiresAt: raw.ancestryProof.expiresAt,
+    issuer: raw.ancestryProof.issuer,
+    proofDigest: raw.ancestryProof.proofDigest,
+    signature: raw.ancestryProof.signature,
+  };
+}
 core.nonce = raw.nonce;
 const digest = crypto.createHash('sha256').update(JSON.stringify(core)).digest('hex').toLowerCase();
 if (digest !== String(raw.requestHash || '').toLowerCase()) process.exit(2);
@@ -653,29 +672,27 @@ try {
                 continue
             }
 
-            $activeManifestPath = Join-Path $AppDir "release-manifest.json"
-            if (Test-Path -LiteralPath $activeManifestPath -PathType Leaf) {
-                try {
-                    $activeManifest = Get-Content -LiteralPath $activeManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
-                    $installedCommitSha = if ($null -ne $activeManifest.PSObject.Properties["commitSha"]) { ([string]$activeManifest.commitSha).Trim().ToLowerInvariant() } else { "" }
-                    if ($installedCommitSha -match '^[a-f0-9]{40}$') {
-                        if ($installedCommitSha -eq $targetCommitSha) {
-                            Append-WorkerReplayLedger -RequestId $reqId -Nonce $nonce -Outcome "REJECTED_NO_UPDATE"
-                            [void](Move-RequestFileWithReason -SourcePath $claimedPath -TargetDir $RejectedDir -ReasonCode "NO_UPDATE_AVAILABLE" -ReasonDetail "Installed commit '$installedCommitSha' already matches target '$targetCommitSha'.")
-                            Update-DeployJobStateFile -JobId $jobId -Status "FAILED" -ErrorCode "NO_UPDATE_AVAILABLE" -ErrorMessage "Installed release is already at target commit." -ProgressPercent 100
-                            continue
-                        }
-                        if (Test-Path -LiteralPath (Join-Path $AppDir ".git")) {
-                            $ancRes = Invoke-SamAttNativeCommand -Executable "git" -Arguments @("merge-base", "--is-ancestor", $targetCommitSha, $installedCommitSha) -WorkingDirectory $AppDir -AllowNonZeroExit -FailureCode "GIT_ANCESTRY_CHECK_FAILED"
-                            if ($ancRes.ExitCode -eq 0) {
-                                Append-WorkerReplayLedger -RequestId $reqId -Nonce $nonce -Outcome "REJECTED_DOWNGRADE"
-                                [void](Move-RequestFileWithReason -SourcePath $claimedPath -TargetDir $RejectedDir -ReasonCode "DOWNGRADE_NOT_ALLOWED" -ReasonDetail "Target commit '$targetCommitSha' is older than installed '$installedCommitSha'.")
-                                Update-DeployJobStateFile -JobId $jobId -Status "FAILED" -ErrorCode "DOWNGRADE_NOT_ALLOWED" -ErrorMessage "Downgrade not allowed; use dedicated Rollback instead." -ProgressPercent 100
-                                continue
-                            }
-                        }
-                    }
-                } catch {}
+            try {
+                [void](Invoke-SamAttForwardAncestryCheck `
+                    -NodeExe $resolvedNodeExe `
+                    -VerifierRuntime $verifierRuntime `
+                    -ApprovedReleasesPath $ApprovedReleasesPath `
+                    -AppDir $AppDir `
+                    -ApprovedReleaseId $relId `
+                    -TargetCommit $targetCommitSha `
+                    -EnvFilePath $EnvFile `
+                    -RequestFilePath $claimedPath)
+            } catch {
+                $ancErrMsg = $_.Exception.Message
+                $ancErrCode = "ORDERING_UNPROVABLE"
+                if ($ancErrMsg -match '^([A-Z0-9_]+):') {
+                    $ancErrCode = $Matches[1]
+                }
+                Append-WorkerReplayLedger -RequestId $reqId -Nonce $nonce -Outcome ("REJECTED_" + $ancErrCode)
+                [void](Move-RequestFileWithReason -SourcePath $claimedPath -TargetDir $RejectedDir -ReasonCode $ancErrCode -ReasonDetail $ancErrMsg)
+                $ancJobStatus = if ($ancErrCode -eq "NO_UPDATE_AVAILABLE") { "NO_CHANGES" } else { "FAILED" }
+                Update-DeployJobStateFile -JobId $jobId -Status $ancJobStatus -ErrorCode $ancErrCode -ErrorMessage $ancErrMsg -ProgressPercent 100
+                continue
             }
 
             if (Test-Path -LiteralPath $EnvFile) {

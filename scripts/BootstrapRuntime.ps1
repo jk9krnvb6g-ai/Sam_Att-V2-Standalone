@@ -854,6 +854,104 @@ function Invoke-SamAttCliStage {
     }
 }
 
+function Invoke-SamAttForwardAncestryCheck {
+    param(
+        [Parameter(Mandatory = $true)][string]$NodeExe,
+        [Parameter(Mandatory = $true)]$VerifierRuntime,
+        [Parameter(Mandatory = $true)][string]$ApprovedReleasesPath,
+        [Parameter(Mandatory = $true)][string]$AppDir,
+        [Parameter(Mandatory = $true)][string]$TargetCommit,
+        [AllowEmptyString()][AllowNull()][string]$ApprovedReleaseId = "",
+        [AllowEmptyString()][AllowNull()][string]$EnvFilePath = "",
+        [AllowEmptyString()][AllowNull()][string]$ProofFilePath = "",
+        [AllowEmptyString()][AllowNull()][string]$RequestFilePath = "",
+        [AllowEmptyString()][AllowNull()][string]$StagedDirPath = "",
+        [AllowEmptyString()][AllowNull()][string]$OutProofPath = "",
+        [AllowEmptyString()][AllowNull()][string]$LogFilePath = ""
+    )
+    if ($null -eq $VerifierRuntime -or [string]::IsNullOrWhiteSpace([string]$VerifierRuntime.RuntimeDir)) {
+        throw "ORDERING_UNPROVABLE: Trusted verifier runtime is unavailable for forward-only ancestry verification."
+    }
+    $runtimeDir = [string]$VerifierRuntime.RuntimeDir
+    $cliPath    = [string]$VerifierRuntime.CliStagePath
+    $tsxLoader  = [string]$VerifierRuntime.TsxLoaderPath
+    $canonicalLoader = [System.IO.Path]::GetFullPath($tsxLoader)
+    $nmPrefix = (Join-Path $runtimeDir "node_modules") + [System.IO.Path]::DirectorySeparatorChar
+    if (-not $canonicalLoader.StartsWith($nmPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "MODULE_RESOLUTION_ESCAPE: tsx loader '$canonicalLoader' escapes trusted runtime '$runtimeDir'."
+    }
+    $tsxLoaderUri = ConvertTo-SamAttNodeFileUri -Path $canonicalLoader
+
+    $cliArgs = @(
+        "--import", $tsxLoaderUri,
+        $cliPath,
+        "verify-ancestry",
+        "--policy", $ApprovedReleasesPath,
+        "--app-dir", $AppDir,
+        "--target-commit", $TargetCommit
+    )
+    if (-not [string]::IsNullOrWhiteSpace($ApprovedReleaseId)) {
+        $cliArgs += @("--release-id", $ApprovedReleaseId)
+    }
+    if (-not [string]::IsNullOrWhiteSpace($EnvFilePath) -and (Test-Path -LiteralPath $EnvFilePath -PathType Leaf)) {
+        $cliArgs += @("--env-file", $EnvFilePath)
+    }
+    if (-not [string]::IsNullOrWhiteSpace($ProofFilePath)) {
+        $cliArgs += @("--proof-file", $ProofFilePath)
+    }
+    if (-not [string]::IsNullOrWhiteSpace($RequestFilePath)) {
+        $cliArgs += @("--request-file", $RequestFilePath)
+    }
+    if (-not [string]::IsNullOrWhiteSpace($StagedDirPath)) {
+        $cliArgs += @("--staged-dir", $StagedDirPath)
+    }
+    if (-not [string]::IsNullOrWhiteSpace($OutProofPath)) {
+        $cliArgs += @("--out-proof", $OutProofPath)
+    }
+
+    Push-Location $runtimeDir
+    try {
+        $res = Invoke-SamAttNativeCommand -Executable $NodeExe -Arguments $cliArgs -WorkingDirectory $runtimeDir -LogFilePath $LogFilePath -AllowNonZeroExit -FailureCode "ORDERING_UNPROVABLE"
+        $stdOutText = ($res.StdOut | Out-String).Trim()
+        $stdErrText = ($res.StdErr | Out-String).Trim()
+        $parsed = $null
+        foreach ($candidateText in @($stdOutText, $stdErrText)) {
+            if (-not [string]::IsNullOrWhiteSpace($candidateText)) {
+                try {
+                    $parsed = $candidateText | ConvertFrom-Json
+                    if ($null -ne $parsed) { break }
+                } catch {}
+            }
+        }
+        if ($res.ExitCode -ne 0 -or $null -eq $parsed -or -not $parsed.ok) {
+            $errCode = "ORDERING_UNPROVABLE"
+            if ($null -ne $parsed -and $null -ne $parsed.PSObject.Properties["errorCode"] -and -not [string]::IsNullOrWhiteSpace([string]$parsed.errorCode)) {
+                $errCode = ([string]$parsed.errorCode).Trim()
+            } else {
+                $combinedErr = "$stdOutText $stdErrText"
+                foreach ($known in @("INVALID_INSTALLATION_IDENTITY", "NO_UPDATE_AVAILABLE", "DOWNGRADE_NOT_ALLOWED", "HISTORY_DIVERGED", "INVALID_ANCESTRY_PROOF", "ORDERING_UNPROVABLE")) {
+                    if ($combinedErr -match $known) {
+                        $errCode = $known
+                        break
+                    }
+                }
+            }
+            $errMsg = ""
+            if ($null -ne $parsed -and $null -ne $parsed.PSObject.Properties["message"] -and -not [string]::IsNullOrWhiteSpace([string]$parsed.message)) {
+                $errMsg = ([string]$parsed.message).Trim()
+            } elseif (-not [string]::IsNullOrWhiteSpace($stdErrText)) {
+                $errMsg = $stdErrText
+            } else {
+                $errMsg = "Forward-only ancestry verification failed (ExitCode=$($res.ExitCode))."
+            }
+            throw "${errCode}: $errMsg"
+        }
+        return $parsed
+    } finally {
+        Pop-Location
+    }
+}
+
 function Get-SamAttNodeTempRoot {
     param(
         [Parameter(Mandatory = $true)][string]$NodeExe

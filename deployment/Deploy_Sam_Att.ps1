@@ -1569,9 +1569,22 @@ try {
 
       $HeadRes = Invoke-NativeCli -Executable "git" -Arguments @("rev-parse", "HEAD")
       if ($HeadRes.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($HeadRes.Output)) {
-        throw "GIT_LOCAL_HEAD_UNAVAILABLE: Unable to resolve local HEAD commit"
+        throw "INVALID_INSTALLATION_IDENTITY: GIT_LOCAL_HEAD_UNAVAILABLE - Unable to resolve local HEAD commit"
       }
       $State.CommitBefore = $HeadRes.Output.Trim()
+      $LocalRelManifest = Join-Path $AppDir "release-manifest.json"
+      if (Test-Path -LiteralPath $LocalRelManifest -PathType Leaf) {
+        try {
+          $RelManObj = Get-Content -LiteralPath $LocalRelManifest -Raw -Encoding UTF8 | ConvertFrom-Json
+          $RelManCommit = if ($null -ne $RelManObj -and $null -ne $RelManObj.PSObject.Properties["commitSha"]) { ([string]$RelManObj.commitSha).Trim().ToLowerInvariant() } else { "" }
+          if ($RelManCommit -notmatch '^[a-f0-9]{40}$') {
+            throw "INVALID_INSTALLATION_IDENTITY: release-manifest.json has invalid or missing commitSha."
+          }
+        } catch {
+          if ($_.Exception.Message -match '^INVALID_INSTALLATION_IDENTITY:') { throw }
+          throw "INVALID_INSTALLATION_IDENTITY: Failed to parse release-manifest.json: $($_.Exception.Message)"
+        }
+      }
 
       $FetchRes = Invoke-NativeCli -Executable "git" -Arguments @("fetch", $Remote, $Branch)
       if ($FetchRes.ExitCode -ne 0) {
@@ -1587,11 +1600,17 @@ try {
       if ($State.CommitBefore -ne $State.RemoteCommit) {
         $MergeBaseRes = Invoke-NativeCli -Executable "git" -Arguments @("merge-base", "--is-ancestor", $State.CommitBefore, $State.RemoteCommit)
         if ($MergeBaseRes.ExitCode -ne 0) {
+          if ($MergeBaseRes.ExitCode -ne 1) {
+            throw "ORDERING_UNPROVABLE: git merge-base failed (ExitCode=$($MergeBaseRes.ExitCode)) while proving ancestry from $($State.CommitBefore) to $($State.RemoteCommit)."
+          }
           $DowngradeRes = Invoke-NativeCli -Executable "git" -Arguments @("merge-base", "--is-ancestor", $State.RemoteCommit, $State.CommitBefore)
           if ($DowngradeRes.ExitCode -eq 0) {
             throw "DOWNGRADE_NOT_ALLOWED: Remote commit $($State.RemoteCommit) is older than local commit $($State.CommitBefore). Forward-only update refuses downgrade; use Rollback instead."
           }
-          throw "GIT_HISTORY_DIVERGED: Local commit $($State.CommitBefore) is not an ancestor of $Remote/$Branch ($($State.RemoteCommit)). Resolve manually before deploying."
+          if ($DowngradeRes.ExitCode -ne 1) {
+            throw "ORDERING_UNPROVABLE: Reverse git merge-base failed (ExitCode=$($DowngradeRes.ExitCode)) while evaluating commit ordering."
+          }
+          throw "GIT_HISTORY_DIVERGED: HISTORY_DIVERGED - Local commit $($State.CommitBefore) is not an ancestor of $Remote/$Branch ($($State.RemoteCommit)). Resolve manually before deploying."
         }
       }
 

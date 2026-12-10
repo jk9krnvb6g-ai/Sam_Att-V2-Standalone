@@ -29,6 +29,7 @@ param(
     [string]$NodeExecutablePath = "",
     [string]$SnapshotDir = "",
     [string]$LogFilePath = "",
+    [string]$AncestryProofPath = "",
     [switch]$Rollback,
     [switch]$UseLastKnownGood,
     [switch]$ForceNpmInstall,
@@ -71,7 +72,10 @@ if ($null -eq (Get-Command -Name "Assert-SamAttMandatoryFunctionsLoaded" -Comman
     "Test-SamAttServiceIdentityLockProbe",
     "Initialize-SamAttScannerStateDirectory",
     "Assert-SamAttStateDirectoryResultContract",
-    "Assert-SamAttScannerOperationsQuiescent"
+    "Assert-SamAttScannerOperationsQuiescent",
+    "Resolve-SamAttNodeRuntime",
+    "Resolve-SamAttTrustedVerifierRuntime",
+    "Invoke-SamAttForwardAncestryCheck"
 ))
 [void](Assert-SamAttCoHostedIsolation -CandidatePath $SamAttRoot -ServiceName $ServiceName -HttpsPort $HttpsPort)
 
@@ -117,34 +121,36 @@ try {
             $resolvedPolicyPath = Join-Path $appDir "approved-releases.json"
         }
     }
-    if ((Test-Path -LiteralPath $resolvedPolicyPath -PathType Leaf) -and (-not [string]::IsNullOrWhiteSpace($ApprovedReleaseId) -or -not [string]::IsNullOrWhiteSpace($TargetCommit))) {
-        try {
-            $polObj = Get-Content -LiteralPath $resolvedPolicyPath -Raw -Encoding UTF8 | ConvertFrom-Json
-            $matchedPol = $null
-            if (-not [string]::IsNullOrWhiteSpace($ApprovedReleaseId)) {
-                $matchedPol = @($polObj.approvedReleases) | Where-Object { ([string]$_.id) -eq $ApprovedReleaseId.Trim() } | Select-Object -First 1
-            } elseif (-not [string]::IsNullOrWhiteSpace($TargetCommit)) {
-                $tcLower = $TargetCommit.Trim().ToLowerInvariant()
-                $matchedPol = @($polObj.approvedReleases) | Where-Object { ([string]$_.commitSha).Trim().ToLowerInvariant() -eq $tcLower } | Select-Object -First 1
+    if ((-not $isDryRunMode) -and (Test-Path -LiteralPath $resolvedPolicyPath -PathType Leaf) -and (-not [string]::IsNullOrWhiteSpace($ApprovedReleaseId) -or -not [string]::IsNullOrWhiteSpace($TargetCommit))) {
+        $polObj = Get-Content -LiteralPath $resolvedPolicyPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $matchedPol = $null
+        if (-not [string]::IsNullOrWhiteSpace($ApprovedReleaseId)) {
+            $matchedPol = @($polObj.approvedReleases) | Where-Object { ([string]$_.id) -eq $ApprovedReleaseId.Trim() } | Select-Object -First 1
+        } elseif (-not [string]::IsNullOrWhiteSpace($TargetCommit)) {
+            $tcLower = $TargetCommit.Trim().ToLowerInvariant()
+            $matchedPol = @($polObj.approvedReleases) | Where-Object { ([string]$_.commitSha).Trim().ToLowerInvariant() -eq $tcLower } | Select-Object -First 1
+        }
+        if ($null -ne $matchedPol -and $null -ne $matchedPol.PSObject.Properties["releaseCapability"] -and [string]$matchedPol.releaseCapability -eq "LEGACY_PRE_SCANNER_TIME") {
+            throw "DOWNGRADE_NOT_ALLOWED: Release '$($matchedPol.id)' is marked LEGACY_PRE_SCANNER_TIME. Forward updates refuse downgrades; use Update.ps1 -Rollback instead."
+        }
+        $targetShaCheck = if ($null -ne $matchedPol -and $null -ne $matchedPol.PSObject.Properties["commitSha"]) { ([string]$matchedPol.commitSha).Trim().ToLowerInvariant() } elseif (-not [string]::IsNullOrWhiteSpace($TargetCommit)) { $TargetCommit.Trim().ToLowerInvariant() } else { "" }
+        $releaseIdCheck = if ($null -ne $matchedPol -and $null -ne $matchedPol.PSObject.Properties["id"]) { ([string]$matchedPol.id).Trim() } else { $ApprovedReleaseId.Trim() }
+        if ($targetShaCheck -match '^[a-f0-9]{40}$') {
+            $updateVerifierRuntime = Resolve-SamAttTrustedVerifierRuntime -SamAttRoot $SamAttRoot -DeploymentsDir $DeploymentsDir -ToolkitRoot $PSScriptRoot
+            if ($null -ne $updateVerifierRuntime) {
+                $updateNodeRt = Resolve-SamAttNodeRuntime -ExplicitPath $NodeExecutablePath
+                $updateEnvFile = Join-Path (Join-Path $SamAttRoot "Config") ".env"
+                [void](Invoke-SamAttForwardAncestryCheck `
+                    -NodeExe $updateNodeRt.NodeExe `
+                    -VerifierRuntime $updateVerifierRuntime `
+                    -ApprovedReleasesPath $resolvedPolicyPath `
+                    -AppDir $appDir `
+                    -ApprovedReleaseId $releaseIdCheck `
+                    -TargetCommit $targetShaCheck `
+                    -EnvFilePath $updateEnvFile `
+                    -ProofFilePath $AncestryProofPath `
+                    -LogFilePath $LogFilePath)
             }
-            if ($null -ne $matchedPol -and $null -ne $matchedPol.PSObject.Properties["releaseCapability"] -and [string]$matchedPol.releaseCapability -eq "LEGACY_PRE_SCANNER_TIME") {
-                throw "DOWNGRADE_NOT_ALLOWED: Release '$($matchedPol.id)' is marked LEGACY_PRE_SCANNER_TIME. Forward updates refuse downgrades; use Update.ps1 -Rollback instead."
-            }
-            $targetShaCheck = if ($null -ne $matchedPol -and $null -ne $matchedPol.PSObject.Properties["commitSha"]) { ([string]$matchedPol.commitSha).Trim().ToLowerInvariant() } elseif (-not [string]::IsNullOrWhiteSpace($TargetCommit)) { $TargetCommit.Trim().ToLowerInvariant() } else { "" }
-            $appManifestFile = Join-Path $appDir "release-manifest.json"
-            if ($targetShaCheck -match '^[a-f0-9]{40}$' -and (Test-Path -LiteralPath $appManifestFile -PathType Leaf)) {
-                $appManifestObj = Get-Content -LiteralPath $appManifestFile -Raw -Encoding UTF8 | ConvertFrom-Json
-                $curSha = if ($null -ne $appManifestObj.PSObject.Properties["commitSha"]) { ([string]$appManifestObj.commitSha).Trim().ToLowerInvariant() } else { "" }
-                $gitRepoRoot = if (Test-Path -LiteralPath (Join-Path $appDir ".git")) { $appDir } elseif (Test-Path -LiteralPath (Join-Path $PSScriptRoot ".git")) { $PSScriptRoot } else { "" }
-                if ($curSha -match '^[a-f0-9]{40}$' -and $curSha -ne $targetShaCheck -and -not [string]::IsNullOrWhiteSpace($gitRepoRoot)) {
-                    $ancCheck = Invoke-SamAttNativeCommand -Executable "git" -Arguments @("merge-base", "--is-ancestor", $targetShaCheck, $curSha) -WorkingDirectory $gitRepoRoot -AllowNonZeroExit -FailureCode "GIT_ANCESTRY_CHECK_FAILED"
-                    if ($ancCheck.ExitCode -eq 0) {
-                        throw "DOWNGRADE_NOT_ALLOWED: Target commit '$targetShaCheck' is older than installed '$curSha'. Use Update.ps1 -Rollback instead."
-                    }
-                }
-            }
-        } catch {
-            if ($_.Exception.Message -match '^DOWNGRADE_NOT_ALLOWED:') { throw }
         }
     }
 
@@ -173,6 +179,7 @@ try {
     if (-not [string]::IsNullOrWhiteSpace($SourceDirectory)) { $deployArgs["SourceDirectory"] = $SourceDirectory }
     if (-not [string]::IsNullOrWhiteSpace($StagedReleaseDir)) { $deployArgs["StagedReleaseDir"] = $StagedReleaseDir }
     if (-not [string]::IsNullOrWhiteSpace($NodeExecutablePath)) { $deployArgs["NodeExecutablePath"] = $NodeExecutablePath }
+    if (-not [string]::IsNullOrWhiteSpace($AncestryProofPath)) { $deployArgs["AncestryProofPath"] = $AncestryProofPath }
     if ($ForceNpmInstall) { $deployArgs["ForceNpmInstall"] = $true }
     if ($SkipGitPull) { $deployArgs["SkipGitPull"] = $true }
     if ($isDryRunMode) { $deployArgs["DryRun"] = $true }
