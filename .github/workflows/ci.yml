@@ -550,6 +550,16 @@ jobs:
             throw "Expected exact production Node.js runtime v26.13.1 on Windows runner, but got $activeNodeVersion"
           }
 
+      - name: Early Sandbox Contract Precheck — Windows PowerShell 5.1 Ephemeral JWT & Nested Env (WIN108)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ciNodeExe = (Get-Command node).Source
+          & .\scripts\Test_Sandbox_Contract_Precheck_CI.ps1 -WorkspaceRoot $PWD.Path -NodeExecutablePath $ciNodeExe
+          if ($LASTEXITCODE -ne 0) {
+            throw "WIN108_EARLY_SANDBOX_PRECHECK_FAILED: Test_Sandbox_Contract_Precheck_CI.ps1 failed with exit code $LASTEXITCODE"
+          }
+
       - name: Install dependencies cleanly (npm ci)
         run: npm ci
 
@@ -843,6 +853,7 @@ jobs:
             "scripts\Stage_Build_Sam_Att.ps1",
             "scripts\UpdateWorker.ps1",
             "scripts\Register_UpdateWorker.ps1",
+            "scripts\Test_Sandbox_Contract_Precheck_CI.ps1",
             "scripts\Test_Windows_Upgrade_CI.ps1",
             "scripts\Build_Verify_Release_CI.ps1",
             "scripts\health-check.ps1",

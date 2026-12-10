@@ -1824,6 +1824,359 @@ test('HOTFIX #24.4 CI #103 Regression Suite: Provenance Binding, 7-Path Metadata
       assert.notEqual(checkDiverged.exitCode, 0);
       assert.ok(checkDiverged.stderr.includes('HISTORY_DIVERGED'), `WIN107-14 diverged: ${checkDiverged.stderr}`);
     });
+
+    // -----------------------------------------------------------------------
+    // WIN108-01..WIN108-12: CI #108 Sandbox Ephemeral JWT & Nested Env Contract
+    // -----------------------------------------------------------------------
+    await t.test('WIN108-01..12: Outer & nested sandbox ephemeral JWT contract, scrubbing, restoration, safe diagnostics, and Gate 7l/7m lifecycle', () => {
+      const bootstrapSrc = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'BootstrapRuntime.ps1'), 'utf8');
+      const upgradeCiSrc = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'Test_Windows_Upgrade_CI.ps1'), 'utf8');
+      const precheckPath = path.join(REPO_ROOT, 'scripts', 'Test_Sandbox_Contract_Precheck_CI.ps1');
+      assert.equal(fs.existsSync(precheckPath), true, 'WIN108: scripts/Test_Sandbox_Contract_Precheck_CI.ps1 must exist');
+      const precheckBuf = fs.readFileSync(precheckPath);
+      assert.equal(
+        precheckBuf.length >= 3 && precheckBuf[0] === 0xef && precheckBuf[1] === 0xbb && precheckBuf[2] === 0xbf,
+        false,
+        'WIN108: scripts/Test_Sandbox_Contract_Precheck_CI.ps1 must have zero UTF-8 BOM'
+      );
+      const precheckSrc = precheckBuf.toString('utf8');
+      assert.equal(/[^\x00-\x7F]/.test(precheckSrc), false, 'WIN108: scripts/Test_Sandbox_Contract_Precheck_CI.ps1 must be 7-bit ASCII');
+
+      // Deterministic JS mirror of New-SamAttIsolatedTestSandbox / Close-SamAttIsolatedTestSandbox
+      // exercising the exact contract from scripts/BootstrapRuntime.ps1 against a case-insensitive Windows env table
+      const managedNames = [
+        'NODE_ENV', 'SAM_ATT_TEST_ISOLATION', 'SAM_ATT_DB_ENGINE', 'SAM_ATT_DATA_MODE',
+        'SAM_ATT_DB_HOST', 'SAM_ATT_DB_PORT', 'SAM_ATT_DB_NAME', 'SAM_ATT_DB_USER', 'SAM_ATT_DB_PASSWORD',
+        'SAM_ATT_SQLITE_PATH', 'SAM_ATT_ENV_PATH',
+        'HOSOFFICE_DB_HOST', 'HOSOFFICE_DB_PORT', 'HOSOFFICE_DB_NAME', 'HOSOFFICE_DB_USER', 'HOSOFFICE_DB_PASSWORD',
+        'SAM_ATT_ROOT', 'JWT_SECRET', 'SAM_ATT_ANCESTRY_PROOF_SECRET', 'SCANNER_INGEST_SHARED_TOKEN',
+        'SAM_ATT_WEB_UPDATE_ENABLED', 'SAM_ATT_AUTO_MIGRATE', 'GITHUB_TOKEN',
+        'SAM_ATT_APPROVED_RELEASES_FILE', 'SAM_ATT_RELEASE_MANIFEST_PATH', 'npm_config_omit', 'NPM_CONFIG_OMIT',
+      ];
+      const scrubOnlyNames = [
+        'SAM_ATT_DB_PORT', 'SAM_ATT_DB_NAME', 'SAM_ATT_DB_USER', 'SAM_ATT_DB_PASSWORD',
+        'HOSOFFICE_DB_HOST', 'HOSOFFICE_DB_PORT', 'HOSOFFICE_DB_NAME', 'HOSOFFICE_DB_USER', 'HOSOFFICE_DB_PASSWORD',
+        'SAM_ATT_ROOT', 'SAM_ATT_ANCESTRY_PROOF_SECRET', 'GITHUB_TOKEN',
+        'SAM_ATT_APPROVED_RELEASES_FILE', 'SAM_ATT_RELEASE_MANIFEST_PATH', 'npm_config_omit', 'NPM_CONFIG_OMIT',
+      ];
+
+      class WinCaseInsensitiveEnv {
+        private entries = new Map<string, { originalName: string; value: string }>();
+        set(name: string, value: string | null) {
+          const k = name.toLowerCase();
+          if (value === null) {
+            this.entries.delete(k);
+          } else {
+            this.entries.set(k, { originalName: name, value });
+          }
+        }
+        get(name: string): string | null {
+          return this.entries.get(name.toLowerCase())?.value ?? null;
+        }
+        getOriginalKey(name: string): string | null {
+          return this.entries.get(name.toLowerCase())?.originalName ?? null;
+        }
+        dedupeNames(names: string[]): string[] {
+          const seen = new Set<string>();
+          const out: string[] = [];
+          for (const n of names) {
+            const k = n.toLowerCase();
+            if (!seen.has(k)) {
+              seen.add(k);
+              out.push(n);
+            }
+          }
+          return out;
+        }
+        snapshot(names: string[]) {
+          const distinct = this.dedupeNames(names);
+          const records = distinct.map((n) => {
+            const hit = this.entries.get(n.toLowerCase());
+            return {
+              requestedName: n,
+              originalName: hit?.originalName ?? n,
+              existed: Boolean(hit),
+              value: hit?.value ?? null,
+            };
+          });
+          return { records, restored: false };
+        }
+        restore(snap: { records: Array<{ requestedName: string; originalName: string; existed: boolean; value: string | null }>; restored: boolean }) {
+          if (snap.restored) return;
+          for (const rec of snap.records) {
+            this.set(rec.requestedName, null);
+          }
+          for (const rec of snap.records) {
+            if (rec.existed && rec.value !== null) {
+              this.set(rec.originalName, rec.value);
+            }
+          }
+          snap.restored = true;
+        }
+      }
+
+      const simRoot = path.join(tmpDir, 'win108_sim');
+      fs.mkdirSync(simRoot, { recursive: true });
+      const sentinelPath = path.join(simRoot, 'unrelated_sentinel.txt');
+      fs.writeFileSync(sentinelPath, 'KEEP_ME', 'utf8');
+
+      const readDotEnvKey = (envFile: string, key: string): string | null => {
+        const lines = fs.readFileSync(envFile, 'utf8').split(/\r?\n/);
+        for (const raw of lines) {
+          const t = raw.trim();
+          if (!t || t.startsWith('#')) continue;
+          if (t.startsWith(`${key}=`)) {
+            const v = t.slice(key.length + 1).trim();
+            if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
+              return v.slice(1, -1);
+            }
+            return v;
+          }
+        }
+        return null;
+      };
+
+      const formatSafeDiag = (caseId: string, varName: string, expected: string, actual: string, matched: boolean) =>
+        `Case=${caseId} Var=${varName} Expected=${expected} Actual=${actual} Match=${matched ? 'True' : 'False'}`;
+
+      const createSimSandbox = (winEnv: WinCaseInsensitiveEnv, prefix: string, preReturnHook?: () => void) => {
+        const snap = winEnv.snapshot(managedNames);
+        const sbDir = path.join(simRoot, `${prefix}_${crypto.randomBytes(4).toString('hex')}`);
+        const sbEnv = path.join(sbDir, 'sandbox.env');
+        const sbSql = path.join(sbDir, 'sandbox.sqlite');
+        try {
+          fs.mkdirSync(sbDir, { recursive: true });
+          const ephemeralJwt = crypto.randomBytes(32).toString('hex');
+          const ephemeralScanner = crypto.randomBytes(24).toString('hex');
+          fs.writeFileSync(
+            sbEnv,
+            `NODE_ENV=test\nSAM_ATT_DB_ENGINE=sqlite_sandbox\nSAM_ATT_SQLITE_PATH=${sbSql}\nJWT_SECRET=${ephemeralJwt}\nSCANNER_INGEST_SHARED_TOKEN=${ephemeralScanner}\n`,
+            'utf8'
+          );
+          for (const v of scrubOnlyNames) winEnv.set(v, null);
+          winEnv.set('NODE_ENV', 'test');
+          winEnv.set('SAM_ATT_TEST_ISOLATION', 'true');
+          winEnv.set('SAM_ATT_DB_ENGINE', 'sqlite_sandbox');
+          winEnv.set('SAM_ATT_DATA_MODE', 'REAL');
+          winEnv.set('SAM_ATT_DB_HOST', '127.0.0.1');
+          winEnv.set('SAM_ATT_SQLITE_PATH', sbSql);
+          winEnv.set('SAM_ATT_ENV_PATH', sbEnv);
+          winEnv.set('JWT_SECRET', ephemeralJwt);
+          winEnv.set('SCANNER_INGEST_SHARED_TOKEN', ephemeralScanner);
+          winEnv.set('SAM_ATT_WEB_UPDATE_ENABLED', 'false');
+          winEnv.set('SAM_ATT_AUTO_MIGRATE', 'false');
+          if (preReturnHook) preReturnHook();
+          return { sbDir, sbEnv, sbSql, snap, closed: false };
+        } catch (err) {
+          winEnv.restore(snap);
+          fs.rmSync(sbDir, { recursive: true, force: true });
+          throw err;
+        }
+      };
+
+      const closeSimSandbox = (
+        winEnv: WinCaseInsensitiveEnv,
+        sb: { sbDir: string; snap: ReturnType<WinCaseInsensitiveEnv['snapshot']>; closed: boolean }
+      ) => {
+        if (sb.closed) return;
+        winEnv.restore(sb.snap);
+        fs.rmSync(sb.sbDir, { recursive: true, force: true });
+        sb.closed = true;
+      };
+
+      const winEnv = new WinCaseInsensitiveEnv();
+      const prodJwt = 'polluted_win108_prod_jwt_must_never_leak_32b';
+      const prodAnc = 'polluted_win108_ancestry_secret_no_leak_32b';
+      const prodDbPass = '  Win108#Prod$Secret2026!  ';
+      const unrelatedVal = '  Keep Unrelated #108 $Marker  ';
+      winEnv.set('NODE_ENV', 'production');
+      winEnv.set('SAM_ATT_DB_ENGINE', 'mysql');
+      winEnv.set('SAM_ATT_DB_PORT', '3306');
+      winEnv.set('SAM_ATT_DB_NAME', 'samchuk_attendance_v2');
+      winEnv.set('SAM_ATT_DB_USER', 'prod_user');
+      winEnv.set('SAM_ATT_DB_PASSWORD', prodDbPass);
+      winEnv.set('HOSOFFICE_DB_HOST', '10.1.0.201');
+      winEnv.set('SAM_ATT_ROOT', 'C:\\Sam_Att');
+      winEnv.set('JWT_SECRET', prodJwt);
+      winEnv.set('SAM_ATT_ANCESTRY_PROOF_SECRET', prodAnc);
+      winEnv.set('npm_config_omit', 'dev');
+      winEnv.set('SAM_ATT_UNRELATED_CI_MARKER', unrelatedVal);
+
+      // WIN108-01 & WIN108-02 & WIN108-03: Outer sandbox ephemeral JWT + .env parity + scrubbing
+      const outer = createSimSandbox(winEnv, 'outer');
+      const outerJwt = winEnv.get('JWT_SECRET');
+      assert.ok(outerJwt && /^[a-f0-9]{64}$/.test(outerJwt), 'WIN108-01: Outer JWT must be 32-byte lowercase hex');
+      assert.notEqual(outerJwt, prodJwt, 'WIN108-01: Outer JWT must differ from production JWT');
+      assert.equal(outerJwt, readDotEnvKey(outer.sbEnv, 'JWT_SECRET'), 'WIN108-02: Outer process JWT must match sandbox .env');
+      for (const scrubbed of ['SAM_ATT_DB_PORT', 'SAM_ATT_DB_NAME', 'SAM_ATT_DB_USER', 'SAM_ATT_DB_PASSWORD', 'HOSOFFICE_DB_HOST', 'SAM_ATT_ROOT', 'SAM_ATT_ANCESTRY_PROOF_SECRET', 'npm_config_omit', 'NPM_CONFIG_OMIT']) {
+        assert.equal(winEnv.get(scrubbed), null, `WIN108-03: ${scrubbed} must be scrubbed inside sandbox`);
+      }
+      assert.equal(winEnv.get('SAM_ATT_UNRELATED_CI_MARKER'), unrelatedVal, 'WIN108-09: Unrelated env untouched in outer sandbox');
+      winEnv.set('GITHUB_TOKEN', 'TEMP_MUTATED_TOKEN');
+
+      // WIN108-04 & WIN108-05: Nested sandbox independent JWT & exact outer JWT restoration
+      const nested = createSimSandbox(winEnv, 'nested');
+      const nestedJwt = winEnv.get('JWT_SECRET');
+      assert.ok(nestedJwt && /^[a-f0-9]{64}$/.test(nestedJwt), 'WIN108-04: Nested JWT must be 32-byte lowercase hex');
+      assert.notEqual(nestedJwt, outerJwt, 'WIN108-04: Nested JWT must differ from outer JWT');
+      assert.notEqual(nestedJwt, prodJwt, 'WIN108-04: Nested JWT must differ from original production JWT');
+      assert.equal(nestedJwt, readDotEnvKey(nested.sbEnv, 'JWT_SECRET'), 'WIN108-04: Nested process JWT must match nested .env');
+      assert.equal(winEnv.get('SAM_ATT_ANCESTRY_PROOF_SECRET'), null, 'WIN108-04: Ancestry secret absent in nested sandbox');
+      winEnv.set('SAM_ATT_ANCESTRY_PROOF_SECRET', 'NESTED_MUTATED_SECRET');
+      winEnv.set('JWT_SECRET', 'NESTED_MUTATED_JWT');
+      closeSimSandbox(winEnv, nested);
+      assert.equal(fs.existsSync(nested.sbDir), false, 'WIN108-05: Nested sandbox dir removed');
+      assert.equal(winEnv.get('JWT_SECRET'), outerJwt, 'WIN108-05: Closing nested sandbox must restore EXACT outer sandbox JWT (not null)');
+      assert.equal(winEnv.get('SAM_ATT_ENV_PATH'), outer.sbEnv, 'WIN108-05: Closing nested sandbox must restore outer SAM_ATT_ENV_PATH');
+      assert.equal(winEnv.get('SAM_ATT_ANCESTRY_PROOF_SECRET'), null, 'WIN108-05: Ancestry secret remains absent in outer sandbox');
+
+      // WIN108-06: Closing outer sandbox (idempotent double-close) restores original production caller env
+      closeSimSandbox(winEnv, outer);
+      closeSimSandbox(winEnv, outer);
+      assert.equal(fs.existsSync(outer.sbDir), false, 'WIN108-06: Outer sandbox dir removed');
+      assert.equal(winEnv.get('JWT_SECRET'), prodJwt, 'WIN108-06: Outer close restores original caller JWT_SECRET');
+      assert.equal(winEnv.get('SAM_ATT_ANCESTRY_PROOF_SECRET'), prodAnc, 'WIN108-06: Outer close restores original caller SAM_ATT_ANCESTRY_PROOF_SECRET');
+      assert.equal(winEnv.get('SAM_ATT_DB_PASSWORD'), prodDbPass, 'WIN108-06: Outer close restores DB password byte-for-byte');
+      assert.equal(winEnv.get('GITHUB_TOKEN'), null, 'WIN108-07: Originally absent GITHUB_TOKEN stays absent');
+      assert.equal(winEnv.get('SAM_ATT_UNRELATED_CI_MARKER'), unrelatedVal, 'WIN108-09: Unrelated env preserved');
+      assert.equal(fs.existsSync(sentinelPath), true, 'WIN108-09: Unrelated sentinel file preserved');
+
+      // WIN108-07: Originally absent signing variables remain absent after close
+      winEnv.set('JWT_SECRET', null);
+      winEnv.set('SAM_ATT_ANCESTRY_PROOF_SECRET', null);
+      const absSb = createSimSandbox(winEnv, 'absent');
+      assert.ok(/^[a-f0-9]{64}$/.test(winEnv.get('JWT_SECRET') || ''), 'WIN108-07: Ephemeral JWT active even when caller had none');
+      assert.equal(winEnv.get('SAM_ATT_ANCESTRY_PROOF_SECRET'), null);
+      closeSimSandbox(winEnv, absSb);
+      assert.equal(winEnv.get('JWT_SECRET'), null, 'WIN108-07: Originally absent JWT_SECRET restored as ABSENT');
+      assert.equal(winEnv.get('SAM_ATT_ANCESTRY_PROOF_SECRET'), null, 'WIN108-07: Originally absent SAM_ATT_ANCESTRY_PROOF_SECRET restored as ABSENT');
+      winEnv.set('JWT_SECRET', prodJwt);
+      winEnv.set('SAM_ATT_ANCESTRY_PROOF_SECRET', prodAnc);
+
+      // WIN108-08 & WIN108-10: Exception path, partial init failure & Windows case-insensitive dedupe/casing preservation
+      assert.equal(winEnv.dedupeNames(['npm_config_omit', 'NPM_CONFIG_OMIT', 'Sam_Att_Case', 'SAM_ATT_CASE']).length, 2, 'WIN108-10: Deduplication');
+      winEnv.set('npm_config_omit', null);
+      winEnv.set('NPM_CONFIG_OMIT', 'dev');
+      let caughtExec = false;
+      let errSbDir = '';
+      try {
+        const errSb = createSimSandbox(winEnv, 'err');
+        errSbDir = errSb.sbDir;
+        try {
+          assert.equal(winEnv.get('NPM_CONFIG_OMIT'), null);
+          throw new Error('SIMULATED_WIN108_ERR');
+        } finally {
+          closeSimSandbox(winEnv, errSb);
+        }
+      } catch (e) {
+        caughtExec = e instanceof Error && e.message === 'SIMULATED_WIN108_ERR';
+      }
+      assert.equal(caughtExec, true, 'WIN108-08: Simulated exception propagated');
+      assert.equal(fs.existsSync(errSbDir), false, 'WIN108-08: Exception path deleted sandbox dir');
+      assert.equal(winEnv.get('NPM_CONFIG_OMIT'), 'dev', 'WIN108-10: Uppercase NPM_CONFIG_OMIT restored');
+      assert.equal(winEnv.getOriginalKey('npm_config_omit'), 'NPM_CONFIG_OMIT', 'WIN108-10: Exact uppercase key casing preserved');
+      assert.equal(winEnv.get('JWT_SECRET'), prodJwt, 'WIN108-08: Exception path restored caller JWT_SECRET');
+
+      let caughtPartial = false;
+      assert.throws(
+        () =>
+          createSimSandbox(winEnv, 'partial', () => {
+            caughtPartial = true;
+            throw new Error('SIMULATED_WIN108_PARTIAL');
+          }),
+        /SIMULATED_WIN108_PARTIAL/
+      );
+      assert.equal(caughtPartial, true, 'WIN108-08: Partial init hook executed');
+      assert.equal(winEnv.get('JWT_SECRET'), prodJwt, 'WIN108-08: Partial init rollback restored caller JWT_SECRET');
+      assert.equal(winEnv.get('SAM_ATT_ANCESTRY_PROOF_SECRET'), prodAnc, 'WIN108-08: Partial init rollback restored caller ancestry secret');
+      assert.equal(fs.existsSync(sentinelPath), true, 'WIN108-09: Sentinel preserved after partial init rollback');
+
+      // WIN108-11: Secret-safe diagnostics never print raw secrets, passwords, or hashes
+      const diagSample = formatSafeDiag('9a-1-outer-jwt', 'JWT_SECRET', 'ISOLATED', 'PRESENT', false);
+      assert.equal(diagSample, 'Case=9a-1-outer-jwt Var=JWT_SECRET Expected=ISOLATED Actual=PRESENT Match=False');
+      for (const secretVal of [prodJwt, prodAnc, prodDbPass, outerJwt, nestedJwt]) {
+        assert.equal(diagSample.includes(secretVal), false, 'WIN108-11: Diagnostics must never print raw secret values');
+      }
+
+      // Verify production BootstrapRuntime.ps1 contract remained unweakened
+      assert.ok(bootstrapSrc.includes('[System.Security.Cryptography.RandomNumberGenerator]::Create()'), 'WIN108-01: BootstrapRuntime.ps1 must keep RNG ephemeral JWT generation');
+      assert.ok(bootstrapSrc.includes('JWT_SECRET=$ephemeralJwt'), 'WIN108-02: BootstrapRuntime.ps1 must write ephemeral JWT to sandbox .env');
+      assert.ok(bootstrapSrc.includes('[System.Environment]::SetEnvironmentVariable("JWT_SECRET", $ephemeralJwt, "Process")'), 'WIN108-02: BootstrapRuntime.ps1 must set process JWT_SECRET to ephemeral JWT');
+
+      // Verify Test_Windows_Upgrade_CI.ps1 removed invalid null-JWT assertions and enforces granular safe diagnostics + markers
+      assert.equal(
+        upgradeCiSrc.includes('$null -eq $env:JWT_SECRET'),
+        false,
+        'WIN108-01: Test_Windows_Upgrade_CI.ps1 must NOT assert $null -eq $env:JWT_SECRET inside an active sandbox'
+      );
+      assert.equal(
+        upgradeCiSrc.includes('$null -eq [System.Environment]::GetEnvironmentVariable("SAM_ATT_ANCESTRY_PROOF_SECRET", "Process") -and $null -eq [System.Environment]::GetEnvironmentVariable("JWT_SECRET", "Process")'),
+        false,
+        'WIN108-05: Test_Windows_Upgrade_CI.ps1 must NOT assert $null JWT_SECRET after closing nested sandbox inside outer sandbox'
+      );
+      for (const reqUpgradeMarker of [
+        'function Read-WinCiSandboxEnvFileValue',
+        'function Format-WinCiSafeEnvDiagnostic',
+        'function Assert-WinCiSandboxVarAbsent',
+        'function Assert-WinCiSandboxVarExact',
+        'function Assert-WinCiSandboxEphemeralJwt',
+        '[TEST9-SANDBOX] START 9a-1-outer',
+        '[TEST9-SANDBOX] PASS 9a-1-outer',
+        '[TEST9-SANDBOX] START 9a-1-nested',
+        '[TEST9-SANDBOX] PASS 9a-1-nested',
+        '[TEST9-SANDBOX] START 9a-1-outer-close',
+        '[TEST9-SANDBOX] PASS 9a-1-outer-close',
+        '[TEST9-SANDBOX] START 9a-1b-absent-signing',
+        '[TEST9-SANDBOX] PASS 9a-1b-absent-signing',
+        '[TEST9-SANDBOX] START 9a-2-exception-restore',
+        '[TEST9-SANDBOX] PASS 9a-2-exception-restore',
+        '[TEST9-SANDBOX] START 9a-3-partial-init-rollback',
+        '[TEST9-SANDBOX] PASS 9a-3-partial-init-rollback',
+        '[TEST9-SANDBOX] START 9-final-cleanup',
+        '[TEST9-SANDBOX] PASS 9-final-cleanup',
+        '^[a-f0-9]{64}$',
+      ]) {
+        assert.ok(
+          upgradeCiSrc.includes(reqUpgradeMarker),
+          `WIN108: scripts/Test_Windows_Upgrade_CI.ps1 missing '${reqUpgradeMarker}'`
+        );
+      }
+
+      // Verify precheck script covers WIN108-01..WIN108-11
+      for (const reqPrecheckMarker of [
+        'WIN108-01', 'WIN108-03', 'WIN108-04', 'WIN108-05', 'WIN108-06',
+        'WIN108-07', 'WIN108-08', 'WIN108-09', 'WIN108-10', 'WIN108-11',
+        'Format-PrecheckSafeEnvDiagnostic', 'Assert-PrecheckEphemeralJwt',
+      ]) {
+        assert.ok(
+          precheckSrc.includes(reqPrecheckMarker),
+          `WIN108: scripts/Test_Sandbox_Contract_Precheck_CI.ps1 missing '${reqPrecheckMarker}'`
+        );
+      }
+
+      // WIN108-12: Full lifecycle ordering in Test_Windows_Upgrade_CI.ps1 (Test 9 outer -> nested -> outer close -> absent -> exception -> partial -> Test 9 finally -> 9-final-cleanup -> Gate 7l -> Gate 7m)
+      const lifecycleMarkers = [
+        '[TEST9-SANDBOX] PASS 9a-1-outer',
+        '[TEST9-SANDBOX] PASS 9a-1-nested',
+        '[TEST9-SANDBOX] PASS 9a-1-outer-close',
+        '[TEST9-SANDBOX] PASS 9a-1b-absent-signing',
+        '[TEST9-SANDBOX] PASS 9a-2-exception-restore',
+        '[TEST9-SANDBOX] PASS 9a-3-partial-init-rollback',
+        '[PASS] Test 9/9:',
+        'Restore-SamAttProcessEnvSnapshot -Snapshot $origRunnerEnvSnap',
+        '[TEST9-SANDBOX] PASS 9-final-cleanup',
+        'Win CI Consolidation Gate 7l',
+        'Win CI Regression Gate 7m',
+        '[GATE-7M] PASS 7m-08d',
+        '[GATE-7M] PASS 7m-08e',
+      ];
+      let lastPos = -1;
+      for (const m of lifecycleMarkers) {
+        const pos = upgradeCiSrc.indexOf(m);
+        assert.ok(pos > lastPos, `WIN108-12: Expected lifecycle marker '${m}' in strict sequence (pos=${pos}, prev=${lastPos})`);
+        lastPos = pos;
+      }
+    });
   } finally {
     if (prevJwtSecret === undefined) {
       delete process.env.JWT_SECRET;

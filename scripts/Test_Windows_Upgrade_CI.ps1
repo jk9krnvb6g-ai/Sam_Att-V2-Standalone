@@ -1697,43 +1697,204 @@ try {
                 [System.Environment]::SetEnvironmentVariable($pk, [string]$pollutedEnv[$pk], "Process")
             }
 
-            # 9a-1. Helper-level sandbox test (Success + Nested Sandbox + Idempotent Double-Close + lowercase npm_config_omit=dev + whitespace/special chars + absent + unrelated vars)
+            # Safe diagnostic helpers for Test 9 (CI #108 P0-01/P0-02/P0-03)
+            # Reports ONLY variable name, expected state, actual state, boolean comparison result, and case ID.
+            # NEVER prints JWT_SECRET, SAM_ATT_ANCESTRY_PROOF_SECRET, DB passwords, tokens, or secret hashes.
+            function Read-WinCiSandboxEnvFileValue {
+                param(
+                    [Parameter(Mandatory = $true)][string]$EnvFilePath,
+                    [Parameter(Mandatory = $true)][string]$KeyName
+                )
+                if (-not (Test-Path -LiteralPath $EnvFilePath -PathType Leaf)) {
+                    return $null
+                }
+                $lines = [System.IO.File]::ReadAllLines($EnvFilePath, [System.Text.Encoding]::UTF8)
+                $prefix = "$KeyName="
+                foreach ($line in $lines) {
+                    if ($null -eq $line) { continue }
+                    $trimmed = $line.Trim()
+                    if ($trimmed.Length -eq 0 -or $trimmed.StartsWith("#")) { continue }
+                    if ($trimmed.StartsWith($prefix, [System.StringComparison]::Ordinal)) {
+                        $rawVal = $trimmed.Substring($prefix.Length).Trim()
+                        if ($rawVal.Length -ge 2 -and (
+                            ($rawVal.StartsWith('"') -and $rawVal.EndsWith('"')) -or
+                            ($rawVal.StartsWith("'") -and $rawVal.EndsWith("'"))
+                        )) {
+                            return $rawVal.Substring(1, $rawVal.Length - 2)
+                        }
+                        return $rawVal
+                    }
+                }
+                return $null
+            }
+
+            function Format-WinCiSafeEnvDiagnostic {
+                param(
+                    [Parameter(Mandatory = $true)][string]$CaseId,
+                    [Parameter(Mandatory = $true)][string]$VarName,
+                    [Parameter(Mandatory = $true)][string]$ExpectedState,
+                    [Parameter(Mandatory = $true)][string]$ActualState,
+                    [Parameter(Mandatory = $true)][bool]$Matched
+                )
+                return ("Case={0} Var={1} Expected={2} Actual={3} Match={4}" -f $CaseId, $VarName, $ExpectedState, $ActualState, $Matched)
+            }
+
+            function Assert-WinCiSandboxVarAbsent {
+                param(
+                    [Parameter(Mandatory = $true)][string]$CaseId,
+                    [Parameter(Mandatory = $true)][string]$VarName
+                )
+                $currentVal = [System.Environment]::GetEnvironmentVariable($VarName, "Process")
+                $isAbsent = ($null -eq $currentVal)
+                $actualState = if ($isAbsent) { "ABSENT" } else { "PRESENT" }
+                $diag = Format-WinCiSafeEnvDiagnostic -CaseId $CaseId -VarName $VarName -ExpectedState "ABSENT" -ActualState $actualState -Matched $isAbsent
+                Assert-Condition $isAbsent "Sandbox env scrubbing check failed ($diag)"
+            }
+
+            function Assert-WinCiSandboxVarExact {
+                param(
+                    [Parameter(Mandatory = $true)][string]$CaseId,
+                    [Parameter(Mandatory = $true)][string]$VarName,
+                    [Parameter(Mandatory = $true)][string]$ExpectedValue,
+                    [Parameter(Mandatory = $true)][string]$ExpectedState,
+                    [Parameter(Mandatory = $true)][string]$MatchedState
+                )
+                $currentVal = [System.Environment]::GetEnvironmentVariable($VarName, "Process")
+                $matched = ($null -ne $currentVal -and ($currentVal -ceq $ExpectedValue))
+                $actualState = if ($null -eq $currentVal) { "ABSENT" } elseif ($matched) { $MatchedState } else { "PRESENT" }
+                $diag = Format-WinCiSafeEnvDiagnostic -CaseId $CaseId -VarName $VarName -ExpectedState $ExpectedState -ActualState $actualState -Matched $matched
+                Assert-Condition $matched "Sandbox env exact state check failed ($diag)"
+            }
+
+            function Assert-WinCiSandboxEphemeralJwt {
+                param(
+                    [Parameter(Mandatory = $true)][string]$CaseId,
+                    [Parameter(Mandatory = $true)][string]$SandboxEnvPath,
+                    [Parameter(Mandatory = $true)][string[]]$ForbiddenValues
+                )
+                $procJwt = [System.Environment]::GetEnvironmentVariable("JWT_SECRET", "Process")
+                $isPresent = (-not [string]::IsNullOrEmpty($procJwt))
+                $diagPresent = Format-WinCiSafeEnvDiagnostic -CaseId $CaseId -VarName "JWT_SECRET" -ExpectedState "ISOLATED" -ActualState $(if ($isPresent) { "PRESENT" } else { "ABSENT" }) -Matched $isPresent
+                Assert-Condition $isPresent "Sandbox ephemeral JWT must be present ($diagPresent)"
+
+                $isHex64 = ($procJwt -cmatch '^[a-f0-9]{64}$')
+                $diagFmt = Format-WinCiSafeEnvDiagnostic -CaseId "${CaseId}-format" -VarName "JWT_SECRET" -ExpectedState "ISOLATED" -ActualState $(if ($isHex64) { "ISOLATED" } else { "PRESENT" }) -Matched $isHex64
+                Assert-Condition $isHex64 "Sandbox ephemeral JWT must match 32-byte lowercase hex format ($diagFmt)"
+
+                $forbidIdx = 0
+                foreach ($forbiddenVal in $ForbiddenValues) {
+                    $forbidIdx++
+                    if ([string]::IsNullOrEmpty($forbiddenVal)) { continue }
+                    $differs = ($procJwt -cne $forbiddenVal)
+                    $diagDiff = Format-WinCiSafeEnvDiagnostic -CaseId ("{0}-diff-{1}" -f $CaseId, $forbidIdx) -VarName "JWT_SECRET" -ExpectedState "ISOLATED" -ActualState $(if ($differs) { "ISOLATED" } else { "PRESENT" }) -Matched $differs
+                    Assert-Condition $differs "Sandbox ephemeral JWT must differ from forbidden/parent JWT ($diagDiff)"
+                }
+
+                $envFileJwt = Read-WinCiSandboxEnvFileValue -EnvFilePath $SandboxEnvPath -KeyName "JWT_SECRET"
+                $matchesEnvFile = ($null -ne $envFileJwt -and ($procJwt -ceq $envFileJwt))
+                $diagEnv = Format-WinCiSafeEnvDiagnostic -CaseId "${CaseId}-envfile" -VarName "JWT_SECRET" -ExpectedState "ISOLATED" -ActualState $(if ($matchesEnvFile) { "ISOLATED" } else { "PRESENT" }) -Matched $matchesEnvFile
+                Assert-Condition $matchesEnvFile "Sandbox process JWT_SECRET must match sandbox .env JWT_SECRET ($diagEnv)"
+
+                return $procJwt
+            }
+
+            # 9a-1. Helper-level sandbox test (Outer Ephemeral JWT + Granular Scrubbing + Nested Sandbox + Idempotent Double-Close + lowercase npm_config_omit=dev + whitespace/special chars + absent + unrelated vars)
+            Write-Host "[TEST9-SANDBOX] START 9a-1-outer: Outer sandbox creation, ephemeral JWT contract, and granular env scrubbing" -ForegroundColor Cyan
             $unitSandbox = New-SamAttIsolatedTestSandbox -NodeExe $nodeInfo.NodeExe -Prefix "sam_att_ci_unit_sb"
             try {
                 Assert-Condition ($unitSandbox.SandboxDir.StartsWith($tmpPrefix, [System.StringComparison]::OrdinalIgnoreCase)) "SandboxDir must reside inside os.tmpdir()"
                 Assert-Condition ($env:SAM_ATT_ENV_PATH -eq $unitSandbox.SandboxEnv -and $env:SAM_ATT_ENV_PATH.StartsWith($tmpPrefix, [System.StringComparison]::OrdinalIgnoreCase)) "SAM_ATT_ENV_PATH inside sandbox must point into os.tmpdir()"
                 Assert-Condition ($env:SAM_ATT_SQLITE_PATH -eq $unitSandbox.SandboxSqlite -and $env:SAM_ATT_SQLITE_PATH.StartsWith($tmpPrefix, [System.StringComparison]::OrdinalIgnoreCase)) "SAM_ATT_SQLITE_PATH inside sandbox must point into os.tmpdir()"
-                Assert-Condition ($env:NODE_ENV -eq "test" -and $env:SAM_ATT_DB_ENGINE -eq "sqlite_sandbox" -and $env:SAM_ATT_DB_HOST -eq "127.0.0.1") "Sandbox must force NODE_ENV=test, sqlite_sandbox, 127.0.0.1"
-                Assert-Condition ($null -eq $env:SAM_ATT_DB_NAME -and $null -eq $env:SAM_ATT_DB_USER -and $null -eq $env:SAM_ATT_DB_PASSWORD -and $null -eq $env:HOSOFFICE_DB_HOST -and $null -eq $env:SAM_ATT_ROOT -and $null -eq $env:JWT_SECRET -and $null -eq $env:SAM_ATT_ANCESTRY_PROOF_SECRET -and $null -eq $env:npm_config_omit -and $null -eq $env:NPM_CONFIG_OMIT) "Sandbox must scrub inherited production MySQL/HOSOffice/Root/signing/omit env vars"
-                Assert-Condition (([System.Environment]::GetEnvironmentVariable("SAM_ATT_UNRELATED_CI_MARKER", "Process")) -ceq $unrelatedMarkerVal) "Unrelated caller env var must remain untouched inside sandbox"
+                Assert-WinCiSandboxVarExact -CaseId "9a-1-outer" -VarName "NODE_ENV" -ExpectedValue "test" -ExpectedState "ISOLATED" -MatchedState "ISOLATED"
+                Assert-WinCiSandboxVarExact -CaseId "9a-1-outer" -VarName "SAM_ATT_DB_ENGINE" -ExpectedValue "sqlite_sandbox" -ExpectedState "ISOLATED" -MatchedState "ISOLATED"
+                Assert-WinCiSandboxVarExact -CaseId "9a-1-outer" -VarName "SAM_ATT_DB_HOST" -ExpectedValue "127.0.0.1" -ExpectedState "ISOLATED" -MatchedState "ISOLATED"
+
+                # P0-01: Verify outer sandbox replaces inherited production JWT_SECRET with an isolated 32-byte hex ephemeral JWT matching sandbox .env
+                $outerSandboxJwt = Assert-WinCiSandboxEphemeralJwt -CaseId "9a-1-outer-jwt" -SandboxEnvPath $unitSandbox.SandboxEnv -ForbiddenValues @([string]$pollutedEnv["JWT_SECRET"])
+
+                # P0-01 & P0-03: Verify every inherited production MySQL/HOSOffice/Root/ancestry/omit variable is scrubbed individually
+                foreach ($scrubVar in @(
+                    "SAM_ATT_DB_PORT",
+                    "SAM_ATT_DB_NAME",
+                    "SAM_ATT_DB_USER",
+                    "SAM_ATT_DB_PASSWORD",
+                    "HOSOFFICE_DB_HOST",
+                    "HOSOFFICE_DB_PASSWORD",
+                    "SAM_ATT_ROOT",
+                    "SAM_ATT_ANCESTRY_PROOF_SECRET",
+                    "npm_config_omit",
+                    "NPM_CONFIG_OMIT"
+                )) {
+                    Assert-WinCiSandboxVarAbsent -CaseId "9a-1-outer-scrub" -VarName $scrubVar
+                }
+                Assert-WinCiSandboxVarExact -CaseId "9a-1-outer-unrelated" -VarName "SAM_ATT_UNRELATED_CI_MARKER" -ExpectedValue $unrelatedMarkerVal -ExpectedState "PRESENT" -MatchedState "PRESENT"
+                Write-Host "[TEST9-SANDBOX] PASS 9a-1-outer: Outer sandbox isolated with independent ephemeral JWT and scrubbed production env vars" -ForegroundColor Green
+
                 # Mutate absent var inside sandbox to ensure cleanup restores it as absent
                 [System.Environment]::SetEnvironmentVariable("GITHUB_TOKEN", "TEMP_MUTATED_TOKEN", "Process")
-                # Nested sandbox restoration check (WIN107-06)
+
+                # Nested sandbox restoration check (WIN107-06) - CI #108 P0-02
+                Write-Host "[TEST9-SANDBOX] START 9a-1-nested: Nested sandbox independent ephemeral JWT and exact outer sandbox restoration" -ForegroundColor Cyan
                 $nestedSandbox = New-SamAttIsolatedTestSandbox -NodeExe $nodeInfo.NodeExe -Prefix "sam_att_ci_nested_sb"
+                $nestedSandboxJwt = $null
                 try {
-                    Assert-Condition ($env:SAM_ATT_ENV_PATH -eq $nestedSandbox.SandboxEnv) "Nested sandbox must isolate SAM_ATT_ENV_PATH"
+                    Assert-WinCiSandboxVarExact -CaseId "9a-1-nested" -VarName "SAM_ATT_ENV_PATH" -ExpectedValue $nestedSandbox.SandboxEnv -ExpectedState "ISOLATED" -MatchedState "ISOLATED"
+                    Assert-WinCiSandboxVarExact -CaseId "9a-1-nested" -VarName "SAM_ATT_SQLITE_PATH" -ExpectedValue $nestedSandbox.SandboxSqlite -ExpectedState "ISOLATED" -MatchedState "ISOLATED"
+                    Assert-WinCiSandboxVarAbsent -CaseId "9a-1-nested-scrub" -VarName "SAM_ATT_ANCESTRY_PROOF_SECRET"
+                    $nestedSandboxJwt = Assert-WinCiSandboxEphemeralJwt -CaseId "9a-1-nested-jwt" -SandboxEnvPath $nestedSandbox.SandboxEnv -ForbiddenValues @($outerSandboxJwt, [string]$pollutedEnv["JWT_SECRET"])
                     [System.Environment]::SetEnvironmentVariable("SAM_ATT_ANCESTRY_PROOF_SECRET", "NESTED_TEMP_SECRET_12345678", "Process")
                     [System.Environment]::SetEnvironmentVariable("JWT_SECRET", "NESTED_TEMP_JWT_12345678", "Process")
                 } finally {
                     Close-SamAttIsolatedTestSandbox -Sandbox $nestedSandbox
                 }
                 Assert-Condition (-not (Test-Path -LiteralPath $nestedSandbox.SandboxDir)) "Nested sandbox cleanup must delete inner sandbox directory"
-                Assert-Condition ($env:SAM_ATT_ENV_PATH -eq $unitSandbox.SandboxEnv) "Nested sandbox close must restore outer sandbox SAM_ATT_ENV_PATH"
-                Assert-Condition ($null -eq [System.Environment]::GetEnvironmentVariable("SAM_ATT_ANCESTRY_PROOF_SECRET", "Process") -and $null -eq [System.Environment]::GetEnvironmentVariable("JWT_SECRET", "Process")) "Nested sandbox close must restore outer scrubbed signing secrets"
+                Assert-WinCiSandboxVarExact -CaseId "9a-1-nested-close" -VarName "SAM_ATT_ENV_PATH" -ExpectedValue $unitSandbox.SandboxEnv -ExpectedState "RESTORED" -MatchedState "RESTORED"
+                Assert-WinCiSandboxVarExact -CaseId "9a-1-nested-close" -VarName "SAM_ATT_SQLITE_PATH" -ExpectedValue $unitSandbox.SandboxSqlite -ExpectedState "RESTORED" -MatchedState "RESTORED"
+                Assert-WinCiSandboxVarAbsent -CaseId "9a-1-nested-close" -VarName "SAM_ATT_ANCESTRY_PROOF_SECRET"
+                Assert-WinCiSandboxVarExact -CaseId "9a-1-nested-close-jwt" -VarName "JWT_SECRET" -ExpectedValue $outerSandboxJwt -ExpectedState "RESTORED" -MatchedState "RESTORED"
+                Assert-Condition (([System.Environment]::GetEnvironmentVariable("JWT_SECRET", "Process")) -cne $nestedSandboxJwt) "Nested sandbox close must not leave inner ephemeral JWT active"
+                Assert-Condition (([System.Environment]::GetEnvironmentVariable("JWT_SECRET", "Process")) -cne [string]$pollutedEnv["JWT_SECRET"]) "Nested sandbox close must not leak original production JWT into outer sandbox"
+                Write-Host "[TEST9-SANDBOX] PASS 9a-1-nested: Nested sandbox isolated independent JWT and restored exact outer sandbox JWT/env on close" -ForegroundColor Green
             } finally {
                 Close-SamAttIsolatedTestSandbox -Sandbox $unitSandbox
                 Close-SamAttIsolatedTestSandbox -Sandbox $unitSandbox
             }
+            Write-Host "[TEST9-SANDBOX] START 9a-1-outer-close: Outer sandbox idempotent close and exact caller env restoration" -ForegroundColor Cyan
             Assert-Condition (-not (Test-Path -LiteralPath $unitSandbox.SandboxDir)) "Close-SamAttIsolatedTestSandbox must delete the sandbox directory"
             Assert-Condition (Test-Path -LiteralPath $sentinelFile -PathType Leaf) "Close-SamAttIsolatedTestSandbox must NEVER delete unrelated files in os.tmpdir()"
-            Assert-Condition ($null -eq [System.Environment]::GetEnvironmentVariable("GITHUB_TOKEN", "Process")) "Originally absent GITHUB_TOKEN must remain absent after sandbox close"
-            Assert-Condition ($null -eq [System.Environment]::GetEnvironmentVariable("SAM_ATT_APPROVED_RELEASES_FILE", "Process")) "Originally absent SAM_ATT_APPROVED_RELEASES_FILE must remain absent after sandbox close"
-            Assert-Condition (([System.Environment]::GetEnvironmentVariable("SAM_ATT_UNRELATED_CI_MARKER", "Process")) -ceq $unrelatedMarkerVal) "Unrelated caller env var must remain preserved after sandbox close"
+            Assert-WinCiSandboxVarAbsent -CaseId "9a-1-outer-close" -VarName "GITHUB_TOKEN"
+            Assert-WinCiSandboxVarAbsent -CaseId "9a-1-outer-close" -VarName "SAM_ATT_APPROVED_RELEASES_FILE"
+            Assert-WinCiSandboxVarExact -CaseId "9a-1-outer-close" -VarName "SAM_ATT_UNRELATED_CI_MARKER" -ExpectedValue $unrelatedMarkerVal -ExpectedState "RESTORED" -MatchedState "RESTORED"
             foreach ($pk in $pollutedEnv.Keys) {
-                Assert-Condition (([System.Environment]::GetEnvironmentVariable($pk, "Process")) -ceq $pollutedEnv[$pk]) "Helper cleanup must restore caller env '$pk' byte-for-byte"
+                Assert-WinCiSandboxVarExact -CaseId "9a-1-outer-close-restore" -VarName $pk -ExpectedValue ([string]$pollutedEnv[$pk]) -ExpectedState "RESTORED" -MatchedState "RESTORED"
             }
+            Write-Host "[TEST9-SANDBOX] PASS 9a-1-outer-close: Outer sandbox removed and caller env restored byte-for-byte" -ForegroundColor Green
 
-            # 9a-2. Uppercase NPM_CONFIG_OMIT=dev + failed sandbox execution path (FIX #9 scenario 2 & 7)
+            # 9a-1b. Originally absent signing variables remain ABSENT after outer sandbox close (WIN108-07)
+            Write-Host "[TEST9-SANDBOX] START 9a-1b-absent-signing: Originally absent signing env vars remain ABSENT on close" -ForegroundColor Cyan
+            $absentSignSnap = Save-SamAttProcessEnvSnapshot -Names @("JWT_SECRET", "SAM_ATT_ANCESTRY_PROOF_SECRET")
+            try {
+                [System.Environment]::SetEnvironmentVariable("JWT_SECRET", $null, "Process")
+                [System.Environment]::SetEnvironmentVariable("SAM_ATT_ANCESTRY_PROOF_SECRET", $null, "Process")
+                $absentSignSandbox = New-SamAttIsolatedTestSandbox -NodeExe $nodeInfo.NodeExe -Prefix "sam_att_ci_absentsign_sb"
+                try {
+                    [void](Assert-WinCiSandboxEphemeralJwt -CaseId "9a-1b-jwt" -SandboxEnvPath $absentSignSandbox.SandboxEnv -ForbiddenValues @([string]$pollutedEnv["JWT_SECRET"]))
+                    Assert-WinCiSandboxVarAbsent -CaseId "9a-1b-scrub" -VarName "SAM_ATT_ANCESTRY_PROOF_SECRET"
+                } finally {
+                    Close-SamAttIsolatedTestSandbox -Sandbox $absentSignSandbox
+                }
+                Assert-Condition (-not (Test-Path -LiteralPath $absentSignSandbox.SandboxDir)) "Absent-signing sandbox cleanup must remove sandbox directory"
+                Assert-WinCiSandboxVarAbsent -CaseId "9a-1b-close" -VarName "JWT_SECRET"
+                Assert-WinCiSandboxVarAbsent -CaseId "9a-1b-close" -VarName "SAM_ATT_ANCESTRY_PROOF_SECRET"
+            } finally {
+                Restore-SamAttProcessEnvSnapshot -Snapshot $absentSignSnap
+            }
+            Assert-WinCiSandboxVarExact -CaseId "9a-1b-rehydrate" -VarName "JWT_SECRET" -ExpectedValue ([string]$pollutedEnv["JWT_SECRET"]) -ExpectedState "RESTORED" -MatchedState "RESTORED"
+            Assert-WinCiSandboxVarExact -CaseId "9a-1b-rehydrate" -VarName "SAM_ATT_ANCESTRY_PROOF_SECRET" -ExpectedValue ([string]$pollutedEnv["SAM_ATT_ANCESTRY_PROOF_SECRET"]) -ExpectedState "RESTORED" -MatchedState "RESTORED"
+            Write-Host "[TEST9-SANDBOX] PASS 9a-1b-absent-signing: Originally absent JWT_SECRET and SAM_ATT_ANCESTRY_PROOF_SECRET remained ABSENT" -ForegroundColor Green
+
+            # 9a-2. Uppercase NPM_CONFIG_OMIT=dev + failed sandbox execution path (FIX #9 scenario 2 & 7 / WIN108-08 & WIN108-10)
+            Write-Host "[TEST9-SANDBOX] START 9a-2-exception-restore: Exception path env restoration and uppercase NPM_CONFIG_OMIT casing preservation" -ForegroundColor Cyan
             [System.Environment]::SetEnvironmentVariable("npm_config_omit", $null, "Process")
             [System.Environment]::SetEnvironmentVariable("NPM_CONFIG_OMIT", "dev", "Process")
             $failedUnitSandbox = $null
@@ -1741,7 +1902,9 @@ try {
             try {
                 $failedUnitSandbox = New-SamAttIsolatedTestSandbox -NodeExe $nodeInfo.NodeExe -Prefix "sam_att_ci_fail_sb"
                 try {
-                    Assert-Condition ($null -eq [System.Environment]::GetEnvironmentVariable("NPM_CONFIG_OMIT", "Process")) "Sandbox must scrub uppercase NPM_CONFIG_OMIT"
+                    Assert-WinCiSandboxVarAbsent -CaseId "9a-2-scrub" -VarName "NPM_CONFIG_OMIT"
+                    Assert-WinCiSandboxVarAbsent -CaseId "9a-2-scrub" -VarName "SAM_ATT_ANCESTRY_PROOF_SECRET"
+                    [void](Assert-WinCiSandboxEphemeralJwt -CaseId "9a-2-jwt" -SandboxEnvPath $failedUnitSandbox.SandboxEnv -ForbiddenValues @([string]$pollutedEnv["JWT_SECRET"]))
                     throw "SIMULATED_SANDBOX_EXEC_FAILURE"
                 } finally {
                     Close-SamAttIsolatedTestSandbox -Sandbox $failedUnitSandbox
@@ -1752,11 +1915,15 @@ try {
             Assert-Condition $simFailCaught "Simulated failed sandbox execution should surface test error"
             Assert-Condition (-not (Test-Path -LiteralPath $failedUnitSandbox.SandboxDir)) "Failed sandbox execution cleanup must remove sandbox directory"
             Assert-Condition (Test-Path -LiteralPath $sentinelFile -PathType Leaf) "Failed sandbox cleanup must preserve unrelated files in os.tmpdir()"
-            Assert-Condition (([System.Environment]::GetEnvironmentVariable("NPM_CONFIG_OMIT", "Process")) -ceq "dev") "Failed sandbox cleanup must restore uppercase NPM_CONFIG_OMIT=dev byte-for-byte"
+            Assert-WinCiSandboxVarExact -CaseId "9a-2-restore" -VarName "NPM_CONFIG_OMIT" -ExpectedValue "dev" -ExpectedState "RESTORED" -MatchedState "RESTORED"
+            Assert-WinCiSandboxVarExact -CaseId "9a-2-restore" -VarName "JWT_SECRET" -ExpectedValue ([string]$pollutedEnv["JWT_SECRET"]) -ExpectedState "RESTORED" -MatchedState "RESTORED"
+            Assert-WinCiSandboxVarExact -CaseId "9a-2-restore" -VarName "SAM_ATT_ANCESTRY_PROOF_SECRET" -ExpectedValue ([string]$pollutedEnv["SAM_ATT_ANCESTRY_PROOF_SECRET"]) -ExpectedState "RESTORED" -MatchedState "RESTORED"
             $procEnvKeysAfterUpper = @(([System.Environment]::GetEnvironmentVariables("Process")).Keys | ForEach-Object { [string]$_ })
             Assert-Condition (($procEnvKeysAfterUpper -ccontains "NPM_CONFIG_OMIT")) "Failed sandbox cleanup must preserve exact original NPM_CONFIG_OMIT casing"
+            Write-Host "[TEST9-SANDBOX] PASS 9a-2-exception-restore: Exception path removed sandbox and restored caller env with exact casing" -ForegroundColor Green
 
-            # 9a-3. Partial initialization failure rollback test (FIX #9 scenario 8)
+            # 9a-3. Partial initialization failure rollback test (FIX #9 scenario 8 / WIN108-08)
+            Write-Host "[TEST9-SANDBOX] START 9a-3-partial-init-rollback: Partial initialization failure rollback and caller env restoration" -ForegroundColor Cyan
             $partialHookHit = $false
             $prePartialCount = @(Get-ChildItem -LiteralPath $nodeTmpRoot -Filter "sam_att_partial_init_*" -Directory -ErrorAction SilentlyContinue).Count
             try {
@@ -1770,9 +1937,12 @@ try {
             $postPartialCount = @(Get-ChildItem -LiteralPath $nodeTmpRoot -Filter "sam_att_partial_init_*" -Directory -ErrorAction SilentlyContinue).Count
             Assert-Condition ($postPartialCount -eq $prePartialCount) "Partial initialization failure must remove newly created sandbox directory"
             Assert-Condition (Test-Path -LiteralPath $sentinelFile -PathType Leaf) "Partial init failure cleanup must preserve unrelated files in os.tmpdir()"
-            Assert-Condition (([System.Environment]::GetEnvironmentVariable("NPM_CONFIG_OMIT", "Process")) -ceq "dev") "Partial init failure must restore uppercase NPM_CONFIG_OMIT=dev byte-for-byte"
-            Assert-Condition (([System.Environment]::GetEnvironmentVariable("SAM_ATT_UNRELATED_CI_MARKER", "Process")) -ceq $unrelatedMarkerVal) "Partial init failure must preserve unrelated env vars"
-            Assert-Condition ($null -eq [System.Environment]::GetEnvironmentVariable("GITHUB_TOKEN", "Process")) "Partial init failure must restore absent env vars as absent"
+            Assert-WinCiSandboxVarExact -CaseId "9a-3-restore" -VarName "NPM_CONFIG_OMIT" -ExpectedValue "dev" -ExpectedState "RESTORED" -MatchedState "RESTORED"
+            Assert-WinCiSandboxVarExact -CaseId "9a-3-restore" -VarName "JWT_SECRET" -ExpectedValue ([string]$pollutedEnv["JWT_SECRET"]) -ExpectedState "RESTORED" -MatchedState "RESTORED"
+            Assert-WinCiSandboxVarExact -CaseId "9a-3-restore" -VarName "SAM_ATT_ANCESTRY_PROOF_SECRET" -ExpectedValue ([string]$pollutedEnv["SAM_ATT_ANCESTRY_PROOF_SECRET"]) -ExpectedState "RESTORED" -MatchedState "RESTORED"
+            Assert-WinCiSandboxVarExact -CaseId "9a-3-restore" -VarName "SAM_ATT_UNRELATED_CI_MARKER" -ExpectedValue $unrelatedMarkerVal -ExpectedState "RESTORED" -MatchedState "RESTORED"
+            Assert-WinCiSandboxVarAbsent -CaseId "9a-3-restore" -VarName "GITHUB_TOKEN"
+            Write-Host "[TEST9-SANDBOX] PASS 9a-3-partial-init-rollback: Partial initialization rollback removed sandbox and restored caller env" -ForegroundColor Green
 
             # Reset lowercase npm_config_omit="dev" for full Stage_Build_Sam_Att.ps1 tests below
             [System.Environment]::SetEnvironmentVariable("NPM_CONFIG_OMIT", $null, "Process")
@@ -1817,10 +1987,10 @@ try {
             }
             Assert-Condition (Test-Path -LiteralPath $sentinelFile -PathType Leaf) "Stage 4b cleanup must NOT remove unrelated sentinel file in os.tmpdir()"
             Assert-Condition (((Get-FileHash -LiteralPath $extCfgEnv -Algorithm SHA256).Hash) -eq $extEnvPreHash) "External production Config\.env SHA-256 must remain unchanged after Stage 4b + Stage 5"
-            Assert-Condition (([System.Environment]::GetEnvironmentVariable("SAM_ATT_UNRELATED_CI_MARKER", "Process")) -ceq $unrelatedMarkerVal) "Stage_Build_Sam_Att.ps1 must preserve unrelated caller env vars"
-            Assert-Condition ($null -eq [System.Environment]::GetEnvironmentVariable("GITHUB_TOKEN", "Process")) "Stage_Build_Sam_Att.ps1 must leave originally absent env vars absent"
+            Assert-WinCiSandboxVarExact -CaseId "9c-restore" -VarName "SAM_ATT_UNRELATED_CI_MARKER" -ExpectedValue $unrelatedMarkerVal -ExpectedState "RESTORED" -MatchedState "RESTORED"
+            Assert-WinCiSandboxVarAbsent -CaseId "9c-restore" -VarName "GITHUB_TOKEN"
             foreach ($pk in $pollutedEnv.Keys) {
-                Assert-Condition (([System.Environment]::GetEnvironmentVariable($pk, "Process")) -ceq $pollutedEnv[$pk]) "Stage_Build_Sam_Att.ps1 must restore caller env '$pk' byte-for-byte on success"
+                Assert-WinCiSandboxVarExact -CaseId "9c-restore" -VarName $pk -ExpectedValue ([string]$pollutedEnv[$pk]) -ExpectedState "RESTORED" -MatchedState "RESTORED"
             }
 
             # 9d. Simulated Failing Stage 4b Test: fail closed BEFORE Stage 4c/5/6, clean temp sandbox, restore caller env, leave Active App untouched, and isolate expected non-zero LASTEXITCODE
@@ -1839,9 +2009,9 @@ try {
                 Assert-Condition (-not (Test-Path -LiteralPath $failedSandboxPath)) "Failed Stage 4b sandbox '$failedSandboxPath' must still be cleaned up in finally block"
             }
             Assert-Condition (Test-Path -LiteralPath $sentinelFile -PathType Leaf) "Failure cleanup must NOT remove unrelated sentinel file in os.tmpdir()"
-            Assert-Condition (([System.Environment]::GetEnvironmentVariable("SAM_ATT_UNRELATED_CI_MARKER", "Process")) -ceq $unrelatedMarkerVal) "Stage_Build_Sam_Att.ps1 failure must preserve unrelated caller env vars"
+            Assert-WinCiSandboxVarExact -CaseId "9d-restore" -VarName "SAM_ATT_UNRELATED_CI_MARKER" -ExpectedValue $unrelatedMarkerVal -ExpectedState "RESTORED" -MatchedState "RESTORED"
             foreach ($pk in $pollutedEnv.Keys) {
-                Assert-Condition (([System.Environment]::GetEnvironmentVariable($pk, "Process")) -ceq $pollutedEnv[$pk]) "Stage_Build_Sam_Att.ps1 must restore caller env '$pk' byte-for-byte even when Stage 4b fails"
+                Assert-WinCiSandboxVarExact -CaseId "9d-restore" -VarName $pk -ExpectedValue ([string]$pollutedEnv[$pk]) -ExpectedState "RESTORED" -MatchedState "RESTORED"
             }
             Assert-Condition (((Get-FileHash -LiteralPath (Join-Path $extProdApp "package.json") -Algorithm SHA256).Hash) -eq $extAppPkgPreHash) "Active App package.json must remain untouched on Stage 4b failure"
             Assert-Condition (((Get-FileHash -LiteralPath (Join-Path $extProdApp "server.ts") -Algorithm SHA256).Hash) -eq $extAppSrvPreHash) "Active App server.ts must remain untouched on Stage 4b failure"
@@ -1880,12 +2050,14 @@ try {
             }
         }
 
-        # CI #107 P0-02/P0-03 Boundary Guard: verify Test 9 polluted env is fully restored and proof file is byte-exact BEFORE Gate 7l & Gate 7m
-        Assert-Condition (([System.Environment]::GetEnvironmentVariable("SAM_ATT_ENV_PATH", "Process")) -ne $extCfgEnv) "Test 9 finally must restore SAM_ATT_ENV_PATH before Gate 7l/7m"
-        Assert-Condition (([System.Environment]::GetEnvironmentVariable("SAM_ATT_ROOT", "Process")) -ne $extProdRoot) "Test 9 finally must restore SAM_ATT_ROOT before Gate 7l/7m"
-        Assert-Condition (([System.Environment]::GetEnvironmentVariable("JWT_SECRET", "Process")) -ne "polluted_test9_jwt_secret_must_not_leak_32b") "Test 9 finally must restore JWT_SECRET before Gate 7l/7m"
-        Assert-Condition (([System.Environment]::GetEnvironmentVariable("SAM_ATT_ANCESTRY_PROOF_SECRET", "Process")) -ne "polluted_test9_ancestry_secret_no_leak_32b") "Test 9 finally must restore SAM_ATT_ANCESTRY_PROOF_SECRET before Gate 7l/7m"
+        # CI #107 P0-02/P0-03 & CI #108 P0-03 Boundary Guard: verify Test 9 polluted env is fully restored and proof file is byte-exact BEFORE Gate 7l & Gate 7m
+        Write-Host "[TEST9-SANDBOX] START 9-final-cleanup: Post-Test-9 boundary restoration and proof immutability check before Gate 7l/7m" -ForegroundColor Cyan
+        Assert-Condition (([System.Environment]::GetEnvironmentVariable("SAM_ATT_ENV_PATH", "Process")) -ne $extCfgEnv) "Test 9 finally must restore SAM_ATT_ENV_PATH before Gate 7l/7m (Case=9-final-cleanup Var=SAM_ATT_ENV_PATH Expected=RESTORED)"
+        Assert-Condition (([System.Environment]::GetEnvironmentVariable("SAM_ATT_ROOT", "Process")) -ne $extProdRoot) "Test 9 finally must restore SAM_ATT_ROOT before Gate 7l/7m (Case=9-final-cleanup Var=SAM_ATT_ROOT Expected=RESTORED)"
+        Assert-Condition (([System.Environment]::GetEnvironmentVariable("JWT_SECRET", "Process")) -ne "polluted_test9_jwt_secret_must_not_leak_32b") "Test 9 finally must restore JWT_SECRET before Gate 7l/7m (Case=9-final-cleanup Var=JWT_SECRET Expected=RESTORED)"
+        Assert-Condition (([System.Environment]::GetEnvironmentVariable("SAM_ATT_ANCESTRY_PROOF_SECRET", "Process")) -ne "polluted_test9_ancestry_secret_no_leak_32b") "Test 9 finally must restore SAM_ATT_ANCESTRY_PROOF_SECRET before Gate 7l/7m (Case=9-final-cleanup Var=SAM_ATT_ANCESTRY_PROOF_SECRET Expected=RESTORED)"
         Assert-CiAncestryProofUnchanged -StageLabel "AfterTest9ExtendedIsolation"
+        Write-Host "[TEST9-SANDBOX] PASS 9-final-cleanup: Post-Test-9 runner environment restored and ancestry proof unchanged before Gate 7l/7m" -ForegroundColor Green
 
         # 7l. HOTFIX #24 FINAL CONSOLIDATION: Stage 4b / Harness Exit-Code Isolation, Cleanup Visibility & AST Gate (7l-01 .. 7l-08)
         Write-Host "=== [Win CI Consolidation Gate 7l] Expected Negative Stage 4b Isolation & Harness Boundary Matrix (7l-01 .. 7l-08) ===" -ForegroundColor Cyan

@@ -2016,6 +2016,88 @@ jobs:
       assert.ok(docText.includes('NOT_RUN') || docText.includes('NOT_VERIFIED'));
     }
   });
+
+  await t.test('23. HOTFIX #24.4 FINAL (CI #108): Early Windows PS 5.1 Sandbox Contract Precheck, Nested Ephemeral JWT Contract & Granular Safe Diagnostics', () => {
+    const precheckPath = path.resolve(repoRoot, 'scripts', 'Test_Sandbox_Contract_Precheck_CI.ps1');
+    const upgradeCiSrc = fs.readFileSync(
+      path.resolve(repoRoot, 'scripts', 'Test_Windows_Upgrade_CI.ps1'),
+      'utf8'
+    );
+    assert.equal(fs.existsSync(precheckPath), true, 'Missing scripts/Test_Sandbox_Contract_Precheck_CI.ps1');
+
+    // 1. Precheck script encoding, ParamBlock ordering, and PS 5.1 safety
+    const precheckBuf = fs.readFileSync(precheckPath);
+    assert.equal(
+      precheckBuf.length >= 3 && precheckBuf[0] === 0xef && precheckBuf[1] === 0xbb && precheckBuf[2] === 0xbf,
+      false,
+      'scripts/Test_Sandbox_Contract_Precheck_CI.ps1 must have zero UTF-8 BOM'
+    );
+    const precheckSrc = precheckBuf.toString('utf8');
+    assert.equal(/[^\x00-\x7F]/.test(precheckSrc), false, 'scripts/Test_Sandbox_Contract_Precheck_CI.ps1 must be 7-bit ASCII');
+    assert.equal(
+      /\$\w+\s*=\s*if\s*\([^\r\n]+\)\s*\{\s*(?:\r?\n\s*)?@\(/.test(precheckSrc),
+      false,
+      'scripts/Test_Sandbox_Contract_Precheck_CI.ps1 must not use inline conditional @() array'
+    );
+    assert.equal(
+      /\b(?:finally|catch)\s*\{[^}]*\bexit\s+0\b/i.test(precheckSrc),
+      false,
+      'scripts/Test_Sandbox_Contract_Precheck_CI.ps1 must not use exit 0 inside finally/catch'
+    );
+    const precheckStripped = precheckSrc
+      .replace(/\r\n/g, '\n')
+      .replace(/<#[\s\S]*?#>/g, '')
+      .replace(/^\s*#.*$/gm, '')
+      .trimStart();
+    const beforePrecheckParam = (precheckStripped.split(/^\s*param\s*\(/m)[0] || '')
+      .replace(/\[CmdletBinding\([^)]*\)\]/gi, '')
+      .trim();
+    assert.equal(
+      beforePrecheckParam,
+      '',
+      'scripts/Test_Sandbox_Contract_Precheck_CI.ps1 must declare script-level param(...) strictly before executable statements'
+    );
+
+    // 2. Workflow runs early Windows PS 5.1 sandbox precheck AFTER Node runtime check and BEFORE npm ci & full Upgrade Harness, and includes it in AST validation
+    const nodeVerifyIdx = ciYaml.indexOf('Verify Exact Production Node.js Runtime (v26.13.1)');
+    const precheckStepIdx = ciYaml.indexOf('Early Sandbox Contract Precheck — Windows PowerShell 5.1 Ephemeral JWT & Nested Env (WIN108)');
+    const npmCiIdx = ciYaml.indexOf('run: npm ci');
+    const harnessIdx = ciYaml.indexOf('Run Real Windows Production Upgrade Pipeline Regression Harness');
+    const bundleIdx = ciYaml.indexOf('Package Authoritative CI Release Bundle');
+    assert.ok(
+      nodeVerifyIdx > 0 &&
+        precheckStepIdx > nodeVerifyIdx &&
+        npmCiIdx > precheckStepIdx &&
+        harnessIdx > npmCiIdx &&
+        bundleIdx > harnessIdx,
+      '.github/workflows/ci.yml must run Early Sandbox Contract Precheck after Node.js v26.13.1 check and strictly before npm ci, full Upgrade Harness, and Release Bundle packaging'
+    );
+    assert.ok(
+      ciYaml.includes('scripts\\Test_Sandbox_Contract_Precheck_CI.ps1') &&
+        ciYaml.includes('WIN108_EARLY_SANDBOX_PRECHECK_FAILED') &&
+        ciYaml.includes('"scripts\\Test_Sandbox_Contract_Precheck_CI.ps1"'),
+      '.github/workflows/ci.yml must invoke scripts\\Test_Sandbox_Contract_Precheck_CI.ps1, fail closed on non-zero exit, and include it in PS 5.1 AST script validation'
+    );
+
+    // 3. Test_Windows_Upgrade_CI.ps1 has zero obsolete null-JWT assertions and keeps full WIN108 markers
+    assert.equal(upgradeCiSrc.includes('$null -eq $env:JWT_SECRET'), false);
+    assert.ok(upgradeCiSrc.includes('Assert-WinCiSandboxEphemeralJwt'));
+    assert.ok(upgradeCiSrc.includes('Format-WinCiSafeEnvDiagnostic'));
+    assert.ok(upgradeCiSrc.includes('[TEST9-SANDBOX] PASS 9a-1-nested'));
+    assert.ok(upgradeCiSrc.includes('[TEST9-SANDBOX] PASS 9-final-cleanup'));
+
+    // 4. Documentation sync for CI #108 with honest NOT_RUN Windows boundaries
+    const changelogSrc = fs.readFileSync(path.resolve(repoRoot, 'CHANGELOG.md'), 'utf8');
+    const reportSrc = fs.readFileSync(path.resolve(repoRoot, 'HOTFIX_24_CONSOLIDATION_REPORT.md'), 'utf8');
+    const docsCompSrc = fs.readFileSync(path.resolve(repoRoot, 'Docs', 'SAM_DEV_V1_3_COMPLIANCE.md'), 'utf8');
+    const rootCompSrc = fs.readFileSync(path.resolve(repoRoot, 'SAM_DEV_V1_3_COMPLIANCE.md'), 'utf8');
+    assert.equal(docsCompSrc, rootCompSrc);
+    for (const docText of [changelogSrc, reportSrc, docsCompSrc]) {
+      assert.ok(docText.includes('CI #108'));
+      assert.ok(docText.includes('WIN108'));
+      assert.ok(docText.includes('NOT_RUN'));
+    }
+  });
 });
 
 
