@@ -144,6 +144,11 @@ export async function closeDatabaseConnections(): Promise<void> {
     const dbToClose = sqliteDb;
     sqliteDb = null;
     try {
+      dbToClose.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    } catch {
+      // ignore checkpoint error on read-only or closing handles
+    }
+    try {
       dbToClose.close();
     } catch {
       // ignore

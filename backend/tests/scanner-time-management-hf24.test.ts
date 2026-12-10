@@ -4054,8 +4054,66 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
       );
     }
 
+    const removeSqliteWithWal = (dbPath: string): void => {
+      for (const suffix of ['', '-wal', '-shm']) {
+        fs.rmSync(`${dbPath}${suffix}`, { force: true });
+      }
+    };
+
+    const sanitizeCliDiagText = (raw: string): string =>
+      raw
+        .replace(/(JWT_SECRET|SCANNER_INGEST_SHARED_TOKEN|SAM_ATT_DB_PASSWORD)=([^\s"']+)/gi, '$1=[REDACTED]')
+        .replace(/hf24_cli_migrate_child_[a-z0-9_]+/gi, '[REDACTED_SECRET]')
+        .slice(-1200);
+
+    const formatBoundedCliDiag = (
+      label: string,
+      res: ReturnType<typeof spawnSync>,
+      durationMs: number
+    ): string => {
+      const errObj = res.error as NodeJS.ErrnoException | undefined;
+      return `${label} diagnostics=${JSON.stringify({
+        status: res.status,
+        signal: res.signal,
+        errorCode: errObj?.code || null,
+        errorMessage: errObj?.message || null,
+        durationMs,
+        stdoutTail: sanitizeCliDiagText(String(res.stdout || '')),
+        stderrTail: sanitizeCliDiagText(String(res.stderr || '')),
+      })}`;
+    };
+
+    const runBoundedDatabaseCli = (
+      cliArgs: string[],
+      env: NodeJS.ProcessEnv,
+      timeoutMs = 30_000
+    ): { res: ReturnType<typeof spawnSync>; durationMs: number } => {
+      const startedAt = Date.now();
+      const res = spawnSync(process.execPath, cliArgs, {
+        cwd: repoRoot,
+        env,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: timeoutMs,
+        maxBuffer: 4 * 1024 * 1024,
+      });
+      return { res, durationMs: Date.now() - startedAt };
+    };
+
+    const assertBoundedCliExit = (
+      label: string,
+      run: { res: ReturnType<typeof spawnSync>; durationMs: number },
+      expectedStatus: number
+    ): void => {
+      const diag = formatBoundedCliDiag(label, run.res, run.durationMs);
+      assert.equal(run.res.error, undefined, `${label}: child process error/timeout detected — ${diag}`);
+      assert.equal(run.res.signal, null, `${label}: child process killed by signal — ${diag}`);
+      assert.notEqual(run.res.status, null, `${label}: null exit status must NEVER be treated as success — ${diag}`);
+      assert.equal(run.res.status, expectedStatus, `${label}: unexpected exit code — ${diag}`);
+    };
+
     const cliSandboxDb = path.join(TMP_ROOT, `cli_migrate_bounded_${TEST_ID}.sqlite`);
-    fs.rmSync(cliSandboxDb, { force: true });
+    removeSqliteWithWal(cliSandboxDb);
     const sharedCliEnv = {
       ...process.env,
       NODE_ENV: 'test',
@@ -4071,66 +4129,53 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
 
     try {
       // HF24P0-05: --verify-schema before any migrations -> exitCode 1 promptly without hanging
-      const preVerify = spawnSync(
-        process.execPath,
+      const preVerifyRun = runBoundedDatabaseCli(
         ['--import', 'tsx', cliMigratePath, '--verify-schema'],
-        { cwd: repoRoot, env: sharedCliEnv, encoding: 'utf8', timeout: 10000 }
+        sharedCliEnv
       );
-      assert.equal(preVerify.error, undefined, `HF24P0-05: pre-verify should not timeout: ${preVerify.error?.message}`);
-      assert.equal(preVerify.signal, null);
-      assert.equal(preVerify.status, 1, 'HF24P0-05: --verify-schema on fresh unmigrated DB must exit 1 cleanly');
+      assertBoundedCliExit('HF24P0-05', preVerifyRun, 1);
 
-      // HF24P0-06: Normal REAL-mode migration apply -> exitCode 0 cleanly without synthetic seeding or hang
-      const applyRes = spawnSync(
-        process.execPath,
-        ['--import', 'tsx', cliMigratePath],
-        { cwd: repoRoot, env: sharedCliEnv, encoding: 'utf8', timeout: 10000 }
+      // HF24P0-06 & WIN104-07: Normal REAL-mode migration apply -> exitCode 0 cleanly without synthetic seeding or hang
+      const applyRun = runBoundedDatabaseCli(['--import', 'tsx', cliMigratePath], sharedCliEnv);
+      assertBoundedCliExit('HF24P0-06/WIN104-07', applyRun, 0);
+      assert.ok(
+        String(applyRun.res.stdout || '').includes('REAL mode active'),
+        'HF24P0-06/WIN104-07: Must run REAL mode without demo data'
       );
-      assert.equal(applyRes.error, undefined, `HF24P0-06: migrate apply should not timeout: ${applyRes.error?.message}`);
-      assert.equal(applyRes.signal, null);
-      assert.equal(applyRes.status, 0, `HF24P0-06 failed: ${applyRes.stderr || applyRes.stdout}`);
-      assert.ok(String(applyRes.stdout || '').includes('REAL mode active'), 'HF24P0-06: Must run REAL mode without demo data');
+      assert.equal(
+        /^import\s+\{[^}]*reprocessAttendanceRange[^}]*\}\s+from\s+['"]\.\.\/modules\/attendance\/processor\.ts['"]/m.test(
+          cliMigrateSrc
+        ),
+        false,
+        'WIN104-07: cli-migrate.ts must lazy-load processor.ts only in DEMO mode to avoid unnecessary module graph overhead in REAL mode'
+      );
 
       // HF24P0-07: --verify-schema & --check-only after REAL migrations -> exitCode 0 promptly
-      const postVerify = spawnSync(
-        process.execPath,
+      const postVerifyRun = runBoundedDatabaseCli(
         ['--import', 'tsx', cliMigratePath, '--verify-schema'],
-        { cwd: repoRoot, env: sharedCliEnv, encoding: 'utf8', timeout: 10000 }
+        sharedCliEnv
       );
-      assert.equal(postVerify.error, undefined);
-      assert.equal(postVerify.signal, null);
-      assert.equal(postVerify.status, 0);
+      assertBoundedCliExit('HF24P0-07-verify', postVerifyRun, 0);
 
-      const checkOnlyRes = spawnSync(
-        process.execPath,
+      const checkOnlyRun = runBoundedDatabaseCli(
         ['--import', 'tsx', cliMigratePath, '--check-only'],
-        { cwd: repoRoot, env: sharedCliEnv, encoding: 'utf8', timeout: 10000 }
+        sharedCliEnv
       );
-      assert.equal(checkOnlyRes.error, undefined);
-      assert.equal(checkOnlyRes.signal, null);
-      assert.equal(checkOnlyRes.status, 0);
+      assertBoundedCliExit('HF24P0-07-check', checkOnlyRun, 0);
 
-      // HF24P0-08: Unconfirmed reconcile with missing state / bad sqlite path still shuts down cleanly in catch/finally without hanging
+      // HF24P0-08 & WIN104-08: Failure path returns deterministic non-zero exit code without hanging
       const unsafePathRoot = path.join(
         path.parse(path.resolve(os.tmpdir())).root,
         'sam_att_forbidden_cli_sqlite_probe',
         'bad.sqlite'
       );
-      const failRes = spawnSync(
-        process.execPath,
+      const failRun = runBoundedDatabaseCli(
         ['--import', 'tsx', cliMigratePath, '--verify-schema'],
-        {
-          cwd: repoRoot,
-          env: { ...sharedCliEnv, SAM_ATT_SQLITE_PATH: unsafePathRoot },
-          encoding: 'utf8',
-          timeout: 10000,
-        }
+        { ...sharedCliEnv, SAM_ATT_SQLITE_PATH: unsafePathRoot }
       );
-      assert.equal(failRes.error, undefined, 'HF24P0-08: Failure path must exit promptly without hanging');
-      assert.equal(failRes.signal, null);
-      assert.equal(failRes.status, 1);
+      assertBoundedCliExit('HF24P0-08/WIN104-08', failRun, 1);
     } finally {
-      fs.rmSync(cliSandboxDb, { force: true });
+      removeSqliteWithWal(cliSandboxDb);
     }
 
     // HF24P0-09 (P0-04): Core imported backend modules contain zero top-level background timers
@@ -4202,45 +4247,69 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
       assert.equal(/\$\w+\s*=\s*if\s*\([^\r\n]+\)\s*\{\s*(?:\r?\n\s*)?@\(/.test(text), false, `HF24P0-14: ${rel} must not contain PS 5.1 inline array unrolling`);
     }
 
-    // HF24P0-15 & HF24P0-16 (CI #100): Bounded child-process verification of cli-preflight.ts --json exit codes (1 on unmigrated/failing DB, 0 on healthy migrated DB)
+    // HF24P0-15, HF24P0-16, WIN104-09 & WIN104-10 (CI #100 / CI #104): Bounded child-process verification of cli-preflight.ts --json & cli-migrate.ts lifecycle
     const preflightDb = path.join(TMP_ROOT, `cli_preflight_bounded_${TEST_ID}.sqlite`);
-    fs.rmSync(preflightDb, { force: true });
+    removeSqliteWithWal(preflightDb);
     const preflightEnv = { ...sharedCliEnv, SAM_ATT_SQLITE_PATH: preflightDb };
     try {
       // HF24P0-15: Unmigrated/missing schema DB -> cli-preflight.ts --json exits 1 promptly with ok=false JSON
-      const failPreflight = spawnSync(
-        process.execPath,
+      const failPreflightRun = runBoundedDatabaseCli(
         ['--import', 'tsx', cliPreflightPath, '--json'],
-        { cwd: repoRoot, env: preflightEnv, encoding: 'utf8', timeout: 10000 }
+        preflightEnv
       );
-      assert.equal(failPreflight.error, undefined, `HF24P0-15: preflight fail probe must not timeout: ${failPreflight.error?.message}`);
-      assert.equal(failPreflight.signal, null);
-      assert.equal(failPreflight.status, 1, 'HF24P0-15: cli-preflight.ts --json on unmigrated DB must exit 1');
-      const failReport = JSON.parse(String(failPreflight.stdout || '{}'));
+      assertBoundedCliExit('HF24P0-15', failPreflightRun, 1);
+      const failReport = JSON.parse(String(failPreflightRun.res.stdout || '{}'));
       assert.equal(failReport.ok, false, 'HF24P0-15: cli-preflight.ts --json report ok must be false on unmigrated DB');
 
-      // Apply migrations first, then verify cli-preflight.ts --json exits 0 cleanly
-      const prepMig = spawnSync(
-        process.execPath,
-        ['--import', 'tsx', cliMigratePath],
-        { cwd: repoRoot, env: preflightEnv, encoding: 'utf8', timeout: 10000 }
+      // HF24P0-16 & WIN104-10: Apply migrations first with strict error/signal/status checks, then verify cli-preflight.ts --json exits 0 cleanly
+      const prepMigRun = runBoundedDatabaseCli(['--import', 'tsx', cliMigratePath], preflightEnv);
+      assertBoundedCliExit('HF24P0-16/WIN104-10-prep', prepMigRun, 0);
+      assert.ok(
+        String(prepMigRun.res.stdout || '').includes('REAL mode active'),
+        'HF24P0-16/WIN104-10: prep migration must complete REAL mode baseline catalog'
       );
-      assert.equal(prepMig.status, 0, `HF24P0-16: prep migration failed: ${prepMig.stderr || prepMig.stdout}`);
 
-      const okPreflight = spawnSync(
-        process.execPath,
+      const okPreflightRun = runBoundedDatabaseCli(
         ['--import', 'tsx', cliPreflightPath, '--json'],
-        { cwd: repoRoot, env: preflightEnv, encoding: 'utf8', timeout: 10000 }
+        preflightEnv
       );
-      assert.equal(okPreflight.error, undefined, `HF24P0-16: preflight pass probe must not timeout: ${okPreflight.error?.message}`);
-      assert.equal(okPreflight.signal, null);
-      assert.equal(okPreflight.status, 0, `HF24P0-16 failed: ${okPreflight.stderr || okPreflight.stdout}`);
-      const okReport = JSON.parse(String(okPreflight.stdout || '{}'));
+      assertBoundedCliExit('HF24P0-16/WIN104-10-preflight', okPreflightRun, 0);
+      const okReport = JSON.parse(String(okPreflightRun.res.stdout || '{}'));
       assert.equal(okReport.ok, true, 'HF24P0-16: cli-preflight.ts --json report ok must be true on migrated DB');
       assert.equal(okReport.categories?.databaseConnection?.status, 'PASS');
       assert.ok(Array.isArray(okReport.appliedSchemaVersions) && okReport.appliedSchemaVersions.length >= 7);
+
+      // WIN104-09: Timeout (ETIMEDOUT) and Signal (SIGTERM / status === null) are NEVER treated as Success
+      const timedOutRun = runBoundedDatabaseCli(
+        ['-e', 'setTimeout(() => {}, 5000);'],
+        preflightEnv,
+        150
+      );
+      assert.equal(timedOutRun.res.status, null, 'WIN104-09: timed-out child must produce status=null');
+      assert.ok(
+        timedOutRun.res.signal !== null || (timedOutRun.res.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT',
+        'WIN104-09: timed-out child must report signal or ETIMEDOUT error'
+      );
+      assert.throws(
+        () => assertBoundedCliExit('WIN104-09-probe', timedOutRun, 0),
+        /error\/timeout|signal|null exit status/i,
+        'WIN104-09: assertBoundedCliExit must reject timed-out/signaled child with status=null'
+      );
+      const redactedDiag = formatBoundedCliDiag(
+        'WIN104-09-redaction',
+        {
+          ...timedOutRun.res,
+          stderr: 'JWT_SECRET=hf24_cli_migrate_child_jwt_secret_key_min_32_chars_2026',
+        },
+        timedOutRun.durationMs
+      );
+      assert.equal(
+        redactedDiag.includes('hf24_cli_migrate_child_jwt_secret_key_min_32_chars_2026'),
+        false,
+        'WIN104-09: Child process diagnostics must never expose secrets'
+      );
     } finally {
-      fs.rmSync(preflightDb, { force: true });
+      removeSqliteWithWal(preflightDb);
     }
 
     // HF24P0-17 (CI #100): ReleaseIdentity.ps1 preserves PreflightProbeExitCode while normalizing caller LASTEXITCODE=0, and Build_Verify_Release_CI.ps1 enforces aligned Module 05 contracts

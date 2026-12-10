@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   createBoundForwardAncestryProof,
   verifyBoundForwardAncestryProof,
@@ -21,11 +22,21 @@ import {
   verifyGitHubReleaseAssetMetadata,
 } from '../src/modules/deployment/githubUpdateCenter.ts';
 
-const REPO_ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', '..');
+const CURRENT_FILE = fileURLToPath(import.meta.url);
+const CURRENT_DIR = path.dirname(CURRENT_FILE);
+const REPO_ROOT = path.resolve(CURRENT_DIR, '..', '..');
 const CLI_STAGE_PATH = path.join(REPO_ROOT, 'backend', 'src', 'modules', 'deployment', 'cli-stage.ts');
-const TSX_LOADER_URL = new URL(
-  'file://' + path.join(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'loader.mjs').replace(/\\/g, '/')
-).href;
+const TSX_LOADER_PATH = path.join(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'loader.mjs');
+const TSX_LOADER_URL = pathToFileURL(TSX_LOADER_PATH).href;
+
+function resolveRepoRootFromFileUrl(moduleUrl: string, targetPlatform: 'win32' | 'posix'): string {
+  const winMode = targetPlatform === 'win32';
+  const filePath = (fileURLToPath as (u: string, opts?: { windows?: boolean }) => string)(moduleUrl, {
+    windows: winMode,
+  });
+  const pathImpl = winMode ? path.win32 : path.posix;
+  return pathImpl.resolve(pathImpl.dirname(filePath), '..', '..');
+}
 
 function runGit(cwd: string, args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
@@ -68,22 +79,75 @@ function createTempHistoryRepo(baseDir: string): {
   return { repoDir, olderCommit, installedCommit, targetCommit, divergedCommit };
 }
 
-function runCliStage(args: string[]): { exitCode: number; stdout: string; stderr: string } {
-  try {
-    const stdout = execFileSync(process.execPath, ['--import', TSX_LOADER_URL, CLI_STAGE_PATH, ...args], {
-      cwd: REPO_ROOT,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    return { exitCode: 0, stdout: stdout.trim(), stderr: '' };
-  } catch (err: unknown) {
-    const e = err as { status?: number; stdout?: string | Buffer; stderr?: string | Buffer };
-    return {
-      exitCode: typeof e.status === 'number' ? e.status : 1,
-      stdout: String(e.stdout || '').trim(),
-      stderr: String(e.stderr || '').trim(),
-    };
-  }
+interface CliStageRunResult {
+  exitCode: number | null;
+  signal: NodeJS.Signals | null;
+  error: Error | undefined;
+  errorCode: string | null;
+  durationMs: number;
+  stdout: string;
+  stderr: string;
+  executable: string;
+  cliPath: string;
+  cwd: string;
+  args: string[];
+}
+
+function formatCliStageDiagnostics(res: CliStageRunResult): string {
+  const sanitize = (s: string) =>
+    s
+      .replace(/(JWT_SECRET|SAM_ATT_ANCESTRY_PROOF_SECRET|GITHUB_TOKEN)=([^\s"']+)/gi, '$1=[REDACTED]')
+      .slice(-1000);
+  return JSON.stringify({
+    executable: res.executable,
+    cliPath: res.cliPath,
+    cwd: res.cwd,
+    args: res.args,
+    status: res.exitCode,
+    signal: res.signal,
+    errorCode: res.errorCode,
+    errorMessage: res.error ? res.error.message : null,
+    durationMs: res.durationMs,
+    stdoutTail: sanitize(res.stdout),
+    stderrTail: sanitize(res.stderr),
+  });
+}
+
+function runCliStage(
+  args: string[],
+  options?: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number }
+): CliStageRunResult {
+  const cwd = options?.cwd ? path.resolve(options.cwd) : REPO_ROOT;
+  const fullArgs = ['--import', TSX_LOADER_URL, CLI_STAGE_PATH, ...args];
+  const childEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    NODE_ENV: 'test',
+    SAM_ATT_TEST_ISOLATION: 'true',
+    ...(options?.env || {}),
+  };
+  const startedAt = Date.now();
+  const res = spawnSync(process.execPath, fullArgs, {
+    cwd,
+    env: childEnv,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: options?.timeoutMs ?? 30_000,
+    maxBuffer: 4 * 1024 * 1024,
+  });
+  const errWithCode = res.error as NodeJS.ErrnoException | undefined;
+  return {
+    exitCode: res.status,
+    signal: res.signal,
+    error: res.error,
+    errorCode: errWithCode?.code || null,
+    durationMs: Date.now() - startedAt,
+    stdout: String(res.stdout || '').trim(),
+    stderr: String(res.stderr || '').trim(),
+    executable: process.execPath,
+    cliPath: CLI_STAGE_PATH,
+    cwd,
+    args: fullArgs,
+  };
 }
 
 test('HOTFIX #24.4 CI #103 Regression Suite: Provenance Binding, 7-Path Metadata & Fail-Closed Forward-Only Protection', async (t) => {
@@ -598,8 +662,13 @@ test('HOTFIX #24.4 CI #103 Regression Suite: Provenance Binding, 7-Path Metadata
         '--out',
         proofOut,
       ]);
-      assert.equal(createRes.exitCode, 0, `create-ancestry-proof failed: ${createRes.stderr}`);
+      assert.equal(createRes.error, undefined, `WIN104-05 create-ancestry-proof spawn error: ${formatCliStageDiagnostics(createRes)}`);
+      assert.equal(createRes.signal, null, `WIN104-05 create-ancestry-proof unexpected signal: ${formatCliStageDiagnostics(createRes)}`);
+      assert.equal(createRes.exitCode, 0, `WIN104-05 create-ancestry-proof failed: ${formatCliStageDiagnostics(createRes)}`);
       assert.ok(fs.existsSync(proofOut));
+      const createdJson = JSON.parse(createRes.stdout) as { ok: boolean; boundProof?: { hmacSignature?: string } };
+      assert.equal(createdJson.ok, true);
+      assert.ok(typeof createdJson.boundProof?.hmacSignature === 'string' && createdJson.boundProof.hmacSignature.length === 64);
 
       // Creating proof for downgrade MUST fail closed!
       const badCreate = runCliStage([
@@ -616,6 +685,9 @@ test('HOTFIX #24.4 CI #103 Regression Suite: Provenance Binding, 7-Path Metadata
         envFile,
         '--no-github-compare',
       ]);
+      assert.equal(badCreate.error, undefined, `Downgrade create probe must exit cleanly without timeout: ${formatCliStageDiagnostics(badCreate)}`);
+      assert.equal(badCreate.signal, null);
+      assert.equal(typeof badCreate.exitCode, 'number');
       assert.notEqual(badCreate.exitCode, 0);
       assert.ok(badCreate.stderr.includes('DOWNGRADE_NOT_ALLOWED'));
 
@@ -645,7 +717,9 @@ test('HOTFIX #24.4 CI #103 Regression Suite: Provenance Binding, 7-Path Metadata
         proofOut,
         '--no-github-compare',
       ]);
-      assert.equal(verOk.exitCode, 0, `verify-ancestry failed: ${verOk.stderr}`);
+      assert.equal(verOk.error, undefined, `WIN104-06 verify-ancestry spawn error: ${formatCliStageDiagnostics(verOk)}`);
+      assert.equal(verOk.signal, null);
+      assert.equal(verOk.exitCode, 0, `WIN104-06 verify-ancestry failed: ${formatCliStageDiagnostics(verOk)}`);
       const verJson = JSON.parse(verOk.stdout) as { ok: boolean; relation: string };
       assert.equal(verJson.ok, true);
       assert.equal(verJson.relation, 'FORWARD_DESCENDANT');
@@ -665,8 +739,40 @@ test('HOTFIX #24.4 CI #103 Regression Suite: Provenance Binding, 7-Path Metadata
         envFile,
         '--no-github-compare',
       ]);
+      assert.equal(verNoProof.error, undefined);
+      assert.equal(verNoProof.signal, null);
+      assert.equal(typeof verNoProof.exitCode, 'number');
       assert.notEqual(verNoProof.exitCode, 0);
       assert.ok(verNoProof.stderr.includes('ORDERING_UNPROVABLE'));
+
+      // Tampered proof file MUST fail closed with INVALID_ANCESTRY_PROOF
+      const tamperedProofPath = path.join(tmpDir, 'cli-proof-tampered.json');
+      const rawProof = JSON.parse(fs.readFileSync(proofOut, 'utf8')) as Record<string, unknown>;
+      fs.writeFileSync(
+        tamperedProofPath,
+        JSON.stringify({ ...rawProof, hmacSignature: '0'.repeat(64) }, null, 2),
+        'utf8'
+      );
+      const verTampered = runCliStage([
+        'verify-ancestry',
+        '--policy',
+        policyFile,
+        '--app-dir',
+        cliAppDir,
+        '--release-id',
+        'rel-forward',
+        '--target-commit',
+        hist.targetCommit,
+        '--env-file',
+        envFile,
+        '--proof-file',
+        tamperedProofPath,
+        '--no-github-compare',
+      ]);
+      assert.equal(verTampered.error, undefined);
+      assert.equal(verTampered.signal, null);
+      assert.notEqual(verTampered.exitCode, 0);
+      assert.ok(verTampered.stderr.includes('INVALID_ANCESTRY_PROOF'));
     });
 
     // -----------------------------------------------------------------------
@@ -717,6 +823,148 @@ test('HOTFIX #24.4 CI #103 Regression Suite: Provenance Binding, 7-Path Metadata
         assert.equal(diag.errorCode, code, `diagnoseDeploymentFailure must classify ${code}`);
         assert.ok(diag.detectedCause.length > 10, `diagnoseDeploymentFailure must provide Thai cause for ${code}`);
       }
+    });
+
+    // -----------------------------------------------------------------------
+    // WIN104-01..WIN104-04: Cross-Platform Path Resolution, Unicode/Spaces & .git-free Root
+    // -----------------------------------------------------------------------
+    await t.test('WIN104-01..04: Cross-platform Windows/Linux path resolution, Spaces/Unicode paths, and .git-free extracted root', () => {
+      // WIN104-01: Windows Native Path Resolution (never produces duplicated D:\D:\ drive prefix)
+      const winUrl =
+        'file:///D:/a/Sam_Att-V2-Standalone/Sam_Att-V2-Standalone/backend/tests/provenance-forward-only.test.ts';
+      const resolvedWinRoot = resolveRepoRootFromFileUrl(winUrl, 'win32');
+      assert.equal(resolvedWinRoot, 'D:\\a\\Sam_Att-V2-Standalone\\Sam_Att-V2-Standalone');
+      assert.equal(/^[A-Za-z]:\\[A-Za-z]:\\/.test(resolvedWinRoot), false);
+      const winLoaderUrl = (pathToFileURL as (p: string, opts?: { windows?: boolean }) => URL)(
+        path.win32.join(resolvedWinRoot, 'node_modules', 'tsx', 'dist', 'loader.mjs'),
+        { windows: true }
+      ).href;
+      assert.equal(
+        winLoaderUrl,
+        'file:///D:/a/Sam_Att-V2-Standalone/Sam_Att-V2-Standalone/node_modules/tsx/dist/loader.mjs'
+      );
+
+      // Ensure zero tests under backend/tests/ use raw URL pathname or string file-URI concatenation
+      const testsDir = path.join(REPO_ROOT, 'backend', 'tests');
+      for (const fname of fs.readdirSync(testsDir)) {
+        if (!fname.endsWith('.test.ts')) continue;
+        const codeLines = fs
+          .readFileSync(path.join(testsDir, fname), 'utf8')
+          .split(/\r?\n/)
+          .filter((line) => !line.trim().startsWith('//') && !line.includes('WIN104-01:'))
+          .join('\n');
+        assert.equal(
+          /new\s+URL\(\s*import\.meta\.url\s*\)\.pathname/.test(codeLines),
+          false,
+          `WIN104-01: ${fname} must use fileURLToPath instead of URL pathname`
+        );
+        assert.equal(
+          /['"]file:\/\/['"]\s*\+/.test(codeLines),
+          false,
+          `WIN104-01: ${fname} must use pathToFileURL instead of string file-URI concatenation`
+        );
+      }
+
+      // WIN104-02: Linux Native Path Resolution
+      const linuxUrl = 'file:///app/applet/backend/tests/provenance-forward-only.test.ts';
+      const resolvedLinuxRoot = resolveRepoRootFromFileUrl(linuxUrl, 'posix');
+      assert.equal(resolvedLinuxRoot, '/app/applet');
+      assert.ok(fs.existsSync(path.join(REPO_ROOT, 'scripts', 'Stage_Build_Sam_Att.ps1')));
+      assert.ok(fs.existsSync(path.join(REPO_ROOT, 'approved-releases.json')));
+      assert.ok(fs.existsSync(CLI_STAGE_PATH));
+      assert.ok(fs.existsSync(TSX_LOADER_PATH));
+
+      // WIN104-03: Paths containing Spaces and Thai Unicode round-trip cleanly and work with CLI child process
+      const winUnicodeUrl =
+        'file:///C:/Hospital%20Deploy/%E0%B8%A3%E0%B8%B0%E0%B8%9A%E0%B8%9A%20Sam_Att%20V2/backend/tests/provenance-forward-only.test.ts';
+      const winUnicodeRoot = resolveRepoRootFromFileUrl(winUnicodeUrl, 'win32');
+      assert.equal(winUnicodeRoot, 'C:\\Hospital Deploy\\ระบบ Sam_Att V2');
+
+      const unicodeBase = path.join(tmpDir, 'ทดสอบ Sam_Att Release (Spaces & Unicode)');
+      const unicodeAppDir = path.join(unicodeBase, 'App Dir ไม่มี git');
+      fs.mkdirSync(unicodeAppDir, { recursive: true });
+      fs.writeFileSync(path.join(unicodeAppDir, 'package.json'), '{"name":"sam-att"}', 'utf8');
+      fs.writeFileSync(
+        path.join(unicodeAppDir, 'release-manifest.json'),
+        JSON.stringify({ version: '2.0.0', commitSha: hist.installedCommit }),
+        'utf8'
+      );
+      const unicodeEnv = path.join(unicodeBase, 'config .env');
+      fs.writeFileSync(unicodeEnv, `JWT_SECRET="${testSecret}"\n`, 'utf8');
+      const unicodePolicy = path.join(unicodeBase, 'approved releases ทดสอบ.json');
+      fs.writeFileSync(
+        unicodePolicy,
+        JSON.stringify({
+          schemaVersion: 1,
+          autoUpdate: false,
+          allowedRepository: 'jk9krnvb6g-ai/Sam_Att-V2-Standalone',
+          allowedBranch: 'main',
+          updatedAt: new Date().toISOString(),
+          approvedReleases: [
+            {
+              id: 'rel-win104-unicode',
+              version: '2.0.0',
+              releaseTag: 'v2.1.38',
+              commitSha: hist.targetCommit,
+              artifactSha256: validArchiveSha,
+              minSchemaVersion: '006',
+              publishedAt: new Date().toISOString(),
+              provenance: 'win104-unicode-test',
+              notesThai: 'ทดสอบพาธที่มีช่องว่างและภาษาไทย',
+              rollbackAllowed: true,
+              releaseCapability: 'SCANNER_TIME_CAPABLE',
+            } satisfies ApprovedReleaseEntry,
+          ],
+        }),
+        'utf8'
+      );
+      const unicodeProofOut = path.join(unicodeBase, 'proof ทดสอบ.json');
+      assert.equal(fileURLToPath(pathToFileURL(unicodeProofOut)), unicodeProofOut);
+
+      const uniCreate = runCliStage([
+        'create-ancestry-proof',
+        '--policy',
+        unicodePolicy,
+        '--installed-commit',
+        hist.installedCommit,
+        '--target-commit',
+        hist.targetCommit,
+        '--git-repo-dir',
+        hist.repoDir,
+        '--env-file',
+        unicodeEnv,
+        '--no-github-compare',
+        '--out',
+        unicodeProofOut,
+      ]);
+      assert.equal(uniCreate.error, undefined, `WIN104-03 create failed: ${formatCliStageDiagnostics(uniCreate)}`);
+      assert.equal(uniCreate.signal, null);
+      assert.equal(uniCreate.exitCode, 0, `WIN104-03 create non-zero: ${formatCliStageDiagnostics(uniCreate)}`);
+
+      // WIN104-04: .git-free Extracted Release Root Resolution (explicitly verify zero .git in unicodeAppDir)
+      assert.equal(fs.existsSync(path.join(unicodeAppDir, '.git')), false);
+      const uniVerify = runCliStage([
+        'verify-ancestry',
+        '--policy',
+        unicodePolicy,
+        '--app-dir',
+        unicodeAppDir,
+        '--release-id',
+        'rel-win104-unicode',
+        '--target-commit',
+        hist.targetCommit,
+        '--env-file',
+        unicodeEnv,
+        '--proof-file',
+        unicodeProofOut,
+        '--no-github-compare',
+      ]);
+      assert.equal(uniVerify.error, undefined, `WIN104-04 verify failed: ${formatCliStageDiagnostics(uniVerify)}`);
+      assert.equal(uniVerify.signal, null);
+      assert.equal(uniVerify.exitCode, 0, `WIN104-04 verify non-zero: ${formatCliStageDiagnostics(uniVerify)}`);
+      const uniVerObj = JSON.parse(uniVerify.stdout) as { ok: boolean; relation: string };
+      assert.equal(uniVerObj.ok, true);
+      assert.equal(uniVerObj.relation, 'FORWARD_DESCENDANT');
     });
   } finally {
     if (prevJwtSecret === undefined) {

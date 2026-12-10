@@ -7,7 +7,6 @@ import {
   seedDemoSyntheticData,
   closeDatabaseConnections,
 } from './adapter.ts';
-import { reprocessAttendanceRange } from '../modules/attendance/processor.ts';
 
 function parseCsvArg(argv: string[], prefix: string): string[] | undefined {
   const pref = argv.find((a) => a.startsWith(prefix));
@@ -96,6 +95,7 @@ async function runCli(): Promise<number> {
 
   if (cfg.dataMode === 'DEMO') {
     await seedDemoSyntheticData();
+    const { reprocessAttendanceRange } = await import('../modules/attendance/processor.ts');
     const calc = await reprocessAttendanceRange({
       dateFrom: '2026-11-12',
       dateTo: '2026-11-13',
