@@ -18,7 +18,7 @@ import { execFile } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { loadConfig } from '../../config/env.ts';
+import { loadConfig, parseDotEnvContentLossless } from '../../config/env.ts';
 import {
   inspectInstalledReleaseIdentity,
   type InstalledReleaseIdentityInspection,
@@ -352,54 +352,137 @@ export async function proveCommitAncestry(params: {
 
 export const DEFAULT_ANCESTRY_PROOF_MAX_AGE_MS = 60 * 60 * 1000; // 60 minutes
 
+export type AncestrySigningContextSource =
+  | 'EXPLICIT_SECRET_PARAM'
+  | 'EXPLICIT_ENV_FILE:SAM_ATT_ANCESTRY_PROOF_SECRET'
+  | 'EXPLICIT_ENV_FILE:JWT_SECRET'
+  | 'EXPLICIT_ENV_FILE_MISSING_OR_INVALID'
+  | 'PROCESS_ENV:SAM_ATT_ANCESTRY_PROOF_SECRET'
+  | 'PROCESS_ENV:JWT_SECRET'
+  | 'UNAVAILABLE';
+
+export interface AncestrySigningContextResolution {
+  secret: string | null;
+  source: AncestrySigningContextSource;
+  explicitEnvFileSupplied: boolean;
+  envOverridePresent: boolean;
+}
+
+export interface AncestryVerificationDiagnostics {
+  signingContextSource: AncestrySigningContextSource;
+  explicitEnvFileSupplied: boolean;
+  envOverridePresent: boolean;
+  proofDigest: string | null;
+  canonicalPayloadDigest: string | null;
+  installedCommitSha: string | null;
+  targetCommitSha: string;
+}
+
 function readDotEnvKeyFromFile(envFilePath: string, keyName: string): string | null {
   try {
-    if (!envFilePath || !fs.existsSync(envFilePath)) return null;
-    const raw = fs.readFileSync(envFilePath, 'utf8').replace(/^\uFEFF/, '');
-    for (const line of raw.split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith('#')) continue;
-      const eq = trimmed.indexOf('=');
-      if (eq <= 0) continue;
-      const k = trimmed.slice(0, eq).trim();
-      if (k !== keyName) continue;
-      let v = trimmed.slice(eq + 1).trim();
-      if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
-        v = v.slice(1, -1);
-      }
-      if (v.trim().length >= 16) return v.trim();
-    }
+    if (!envFilePath) return null;
+    const trimmedPath = envFilePath.trim();
+    if (!trimmedPath || !fs.existsSync(trimmedPath)) return null;
+    const stat = fs.lstatSync(trimmedPath);
+    if (stat.isSymbolicLink() || !stat.isFile()) return null;
+    const raw = fs.readFileSync(trimmedPath, 'utf8').replace(/^\uFEFF/, '');
+    const parsed = parseDotEnvContentLossless(raw);
+    const val = typeof parsed[keyName] === 'string' ? parsed[keyName].trim() : '';
+    if (val.length >= 16) return val;
   } catch {
     return null;
   }
   return null;
 }
 
+/**
+ * Deterministic Ancestry Proof Signing Secret Resolution Contract (CI #107 P0-01):
+ * 1. Explicit JS `explicitSecret` parameter -> EXPLICIT_SECRET_PARAM (fail-closed if < 16 chars).
+ * 2. When explicit `envFilePath` is supplied (non-empty):
+ *    Resolve AUTHORITATIVELY from `envFilePath` only (reject symlinks, lossless parse):
+ *    a. SAM_ATT_ANCESTRY_PROOF_SECRET (>= 16 chars)
+ *    b. JWT_SECRET (>= 16 chars)
+ *    c. Otherwise fail-closed (secret=null, source='EXPLICIT_ENV_FILE_MISSING_OR_INVALID').
+ *       NEVER fall back to inherited process.env or ephemeral dev secrets.
+ * 3. When NO explicit `envFilePath` is supplied:
+ *    a. process.env.SAM_ATT_ANCESTRY_PROOF_SECRET (>= 16 chars)
+ *    b. process.env.JWT_SECRET (>= 16 chars)
+ *    c. Otherwise fail-closed (secret=null, source='UNAVAILABLE').
+ *       NEVER fall back to random EPHEMERAL_DEV_JWT_SECRET.
+ */
+export function resolveAncestryProofSecretContext(
+  envFilePath?: string | null,
+  explicitSecret?: string | null
+): AncestrySigningContextResolution {
+  const normalizedEnvFile = typeof envFilePath === 'string' ? envFilePath.trim() : '';
+  const explicitEnvFileSupplied = normalizedEnvFile.length > 0;
+  const envAncestrySecret = process.env.SAM_ATT_ANCESTRY_PROOF_SECRET?.trim() || '';
+  const envJwtSecret = process.env.JWT_SECRET?.trim() || '';
+  const envOverridePresent = envAncestrySecret.length > 0 || envJwtSecret.length > 0;
+
+  if (explicitSecret !== undefined) {
+    const trimmed = typeof explicitSecret === 'string' ? explicitSecret.trim() : '';
+    return {
+      secret: trimmed.length >= 16 ? trimmed : null,
+      source: trimmed.length >= 16 ? 'EXPLICIT_SECRET_PARAM' : 'UNAVAILABLE',
+      explicitEnvFileSupplied,
+      envOverridePresent,
+    };
+  }
+
+  if (explicitEnvFileSupplied) {
+    const fileAncestrySecret = readDotEnvKeyFromFile(normalizedEnvFile, 'SAM_ATT_ANCESTRY_PROOF_SECRET');
+    if (fileAncestrySecret) {
+      return {
+        secret: fileAncestrySecret,
+        source: 'EXPLICIT_ENV_FILE:SAM_ATT_ANCESTRY_PROOF_SECRET',
+        explicitEnvFileSupplied: true,
+        envOverridePresent,
+      };
+    }
+    const fileJwtSecret = readDotEnvKeyFromFile(normalizedEnvFile, 'JWT_SECRET');
+    if (fileJwtSecret) {
+      return {
+        secret: fileJwtSecret,
+        source: 'EXPLICIT_ENV_FILE:JWT_SECRET',
+        explicitEnvFileSupplied: true,
+        envOverridePresent,
+      };
+    }
+    return {
+      secret: null,
+      source: 'EXPLICIT_ENV_FILE_MISSING_OR_INVALID',
+      explicitEnvFileSupplied: true,
+      envOverridePresent,
+    };
+  }
+
+  if (envAncestrySecret.length >= 16) {
+    return {
+      secret: envAncestrySecret,
+      source: 'PROCESS_ENV:SAM_ATT_ANCESTRY_PROOF_SECRET',
+      explicitEnvFileSupplied: false,
+      envOverridePresent,
+    };
+  }
+  if (envJwtSecret.length >= 16) {
+    return {
+      secret: envJwtSecret,
+      source: 'PROCESS_ENV:JWT_SECRET',
+      explicitEnvFileSupplied: false,
+      envOverridePresent,
+    };
+  }
+  return {
+    secret: null,
+    source: 'UNAVAILABLE',
+    explicitEnvFileSupplied: false,
+    envOverridePresent,
+  };
+}
+
 export function resolveAncestryProofSecret(envFilePath?: string | null): string | null {
-  const fromEnv =
-    process.env.SAM_ATT_ANCESTRY_PROOF_SECRET?.trim() ||
-    process.env.JWT_SECRET?.trim() ||
-    '';
-  if (fromEnv.length >= 16) {
-    return fromEnv;
-  }
-  if (envFilePath) {
-    const fileSecret =
-      readDotEnvKeyFromFile(envFilePath, 'SAM_ATT_ANCESTRY_PROOF_SECRET') ||
-      readDotEnvKeyFromFile(envFilePath, 'JWT_SECRET');
-    if (fileSecret && fileSecret.length >= 16) {
-      return fileSecret;
-    }
-  }
-  try {
-    const cfg = loadConfig();
-    if (cfg.auth?.jwtSecret && cfg.auth.jwtSecret.trim().length >= 16) {
-      return cfg.auth.jwtSecret.trim();
-    }
-  } catch {
-    // ignore when config cannot be loaded in standalone verifier context
-  }
-  return null;
+  return resolveAncestryProofSecretContext(envFilePath).secret;
 }
 
 function canonicalAncestryProofPayload(input: {
@@ -447,7 +530,8 @@ export function createBoundForwardAncestryProof(input: {
     verifiedAt,
   });
   const proofDigest = crypto.createHash('sha256').update(canonical, 'utf8').digest('hex').toLowerCase();
-  const signingSecret = input.secret !== undefined ? input.secret : resolveAncestryProofSecret(input.envFilePath);
+  const signingContext = resolveAncestryProofSecretContext(input.envFilePath, input.secret);
+  const signingSecret = signingContext.secret;
   const hmacSignature =
     signingSecret && signingSecret.length >= 16
       ? crypto.createHmac('sha256', signingSecret).update(canonical, 'utf8').digest('hex').toLowerCase()
@@ -476,13 +560,31 @@ export function verifyBoundForwardAncestryProof(params: {
   requireHmac?: boolean;
   nowMs?: number;
   maxAgeMs?: number;
-}): { ok: boolean; errorCode: string | null; message: string; proof: BoundForwardAncestryProof | null } {
+}): {
+  ok: boolean;
+  errorCode: string | null;
+  message: string;
+  proof: BoundForwardAncestryProof | null;
+  diagnostics: AncestryVerificationDiagnostics;
+} {
+  const signingContext = resolveAncestryProofSecretContext(params.envFilePath, params.secret);
+  const baseDiag = (proofDigestVal: string | null, canonicalDigestVal: string | null): AncestryVerificationDiagnostics => ({
+    signingContextSource: signingContext.source,
+    explicitEnvFileSupplied: signingContext.explicitEnvFileSupplied,
+    envOverridePresent: signingContext.envOverridePresent,
+    proofDigest: proofDigestVal,
+    canonicalPayloadDigest: canonicalDigestVal,
+    installedCommitSha: String(params.expectedInstalledCommitSha || '').trim().toLowerCase() || null,
+    targetCommitSha: String(params.expectedTargetCommitSha || '').trim().toLowerCase(),
+  });
+
   if (!params.proof || typeof params.proof !== 'object' || Array.isArray(params.proof)) {
     return {
       ok: false,
       errorCode: 'INVALID_ANCESTRY_PROOF',
       message: 'INVALID_ANCESTRY_PROOF: Forward ancestry proof must be a structured cryptographic object (bare boolean values are rejected).',
       proof: null,
+      diagnostics: baseDiag(null, null),
     };
   }
   const raw = params.proof as Record<string, unknown>;
@@ -511,6 +613,7 @@ export function verifyBoundForwardAncestryProof(params: {
       errorCode: 'INVALID_ANCESTRY_PROOF',
       message: 'INVALID_ANCESTRY_PROOF: Malformed or incomplete forward ancestry proof payload.',
       proof: null,
+      diagnostics: baseDiag(SHA256_64_HEX_RE.test(proofDigest) ? proofDigest : null, null),
     };
   }
 
@@ -520,6 +623,7 @@ export function verifyBoundForwardAncestryProof(params: {
       errorCode: 'INVALID_ANCESTRY_PROOF',
       message: `INVALID_ANCESTRY_PROOF: Proof repository '${repo}' does not match '${params.expectedRepository}'.`,
       proof: null,
+      diagnostics: baseDiag(proofDigest, null),
     };
   }
   if (installed !== params.expectedInstalledCommitSha.trim().toLowerCase()) {
@@ -528,6 +632,7 @@ export function verifyBoundForwardAncestryProof(params: {
       errorCode: 'INVALID_ANCESTRY_PROOF',
       message: `INVALID_ANCESTRY_PROOF: Proof installedCommitSha '${installed}' does not match active installation '${params.expectedInstalledCommitSha}'.`,
       proof: null,
+      diagnostics: baseDiag(proofDigest, null),
     };
   }
   if (target !== params.expectedTargetCommitSha.trim().toLowerCase()) {
@@ -536,6 +641,7 @@ export function verifyBoundForwardAncestryProof(params: {
       errorCode: 'INVALID_ANCESTRY_PROOF',
       message: `INVALID_ANCESTRY_PROOF: Proof targetCommitSha '${target}' does not match approved target '${params.expectedTargetCommitSha}'.`,
       proof: null,
+      diagnostics: baseDiag(proofDigest, null),
     };
   }
 
@@ -548,6 +654,7 @@ export function verifyBoundForwardAncestryProof(params: {
       errorCode: 'INVALID_ANCESTRY_PROOF',
       message: `INVALID_ANCESTRY_PROOF: Proof timestamp '${verifiedAt}' is invalid or expired.`,
       proof: null,
+      diagnostics: baseDiag(proofDigest, null),
     };
   }
 
@@ -565,18 +672,20 @@ export function verifyBoundForwardAncestryProof(params: {
       errorCode: 'INVALID_ANCESTRY_PROOF',
       message: 'INVALID_ANCESTRY_PROOF: Proof SHA-256 digest mismatch (tampered proof rejected).',
       proof: null,
+      diagnostics: baseDiag(proofDigest, expectedDigest),
     };
   }
 
-  const signingSecret = params.secret !== undefined ? params.secret : resolveAncestryProofSecret(params.envFilePath);
+  const signingSecret = signingContext.secret;
   const mustVerifyHmac = params.requireHmac !== false;
   if (mustVerifyHmac) {
     if (!signingSecret || signingSecret.length < 16) {
       return {
         ok: false,
         errorCode: 'ORDERING_UNPROVABLE',
-        message: 'ORDERING_UNPROVABLE: Cannot cryptographically verify transferred ancestry proof because signing secret is unavailable.',
+        message: `ORDERING_UNPROVABLE: Cannot cryptographically verify transferred ancestry proof because signing secret is unavailable (signingContextSource=${signingContext.source}).`,
         proof: null,
+        diagnostics: baseDiag(proofDigest, expectedDigest),
       };
     }
     if (!hmacSignature || !SHA256_64_HEX_RE.test(hmacSignature)) {
@@ -585,6 +694,7 @@ export function verifyBoundForwardAncestryProof(params: {
         errorCode: 'INVALID_ANCESTRY_PROOF',
         message: 'INVALID_ANCESTRY_PROOF: Transferred forward ancestry proof is missing a valid HMAC-SHA256 signature.',
         proof: null,
+        diagnostics: baseDiag(proofDigest, expectedDigest),
       };
     }
     const expectedHmac = crypto.createHmac('sha256', signingSecret).update(canonical, 'utf8').digest('hex').toLowerCase();
@@ -593,8 +703,9 @@ export function verifyBoundForwardAncestryProof(params: {
       return {
         ok: false,
         errorCode: 'INVALID_ANCESTRY_PROOF',
-        message: 'INVALID_ANCESTRY_PROOF: HMAC-SHA256 signature verification failed for transferred ancestry proof.',
+        message: `INVALID_ANCESTRY_PROOF: HMAC-SHA256 signature verification failed for transferred ancestry proof (signingContextSource=${signingContext.source}, explicitEnvFileSupplied=${signingContext.explicitEnvFileSupplied}, envOverridePresent=${signingContext.envOverridePresent}).`,
         proof: null,
+        diagnostics: baseDiag(proofDigest, expectedDigest),
       };
     }
   }
@@ -614,6 +725,7 @@ export function verifyBoundForwardAncestryProof(params: {
       proofDigest,
       hmacSignature,
     },
+    diagnostics: baseDiag(proofDigest, expectedDigest),
   };
 }
 
@@ -627,6 +739,7 @@ export interface ForwardUpdateVerificationOutcome {
   relation: CommitAncestryRelation | 'INITIAL_INSTALL';
   method: OrderingProofMethod | 'BOUND_PROOF' | 'INITIAL_INSTALL';
   boundProof: BoundForwardAncestryProof | null;
+  diagnostics?: AncestryVerificationDiagnostics;
 }
 
 /**
@@ -849,6 +962,7 @@ export async function verifyForwardUpdateAncestryFailClosed(params: {
         relation: 'FORWARD_DESCENDANT',
         method: 'BOUND_PROOF',
         boundProof: check.proof,
+        diagnostics: check.diagnostics,
       };
     }
     return {
@@ -861,6 +975,7 @@ export async function verifyForwardUpdateAncestryFailClosed(params: {
       relation: 'ORDERING_UNPROVABLE',
       method: 'NONE',
       boundProof: null,
+      diagnostics: check.diagnostics,
     };
   }
 

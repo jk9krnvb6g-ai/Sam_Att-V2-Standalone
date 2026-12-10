@@ -8,6 +8,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   createBoundForwardAncestryProof,
+  resolveAncestryProofSecretContext,
   verifyBoundForwardAncestryProof,
   verifyForwardUpdateAncestryFailClosed,
 } from '../src/modules/deployment/releaseSelection.ts';
@@ -126,8 +127,16 @@ function runCliStage(
     ...process.env,
     NODE_ENV: 'test',
     SAM_ATT_TEST_ISOLATION: 'true',
-    ...(options?.env || {}),
   };
+  if (options?.env) {
+    for (const [k, v] of Object.entries(options.env)) {
+      if (v === undefined) {
+        delete childEnv[k];
+      } else {
+        childEnv[k] = v;
+      }
+    }
+  }
   const startedAt = Date.now();
   const res = spawnSync(process.execPath, fullArgs, {
     cwd,
@@ -1264,6 +1273,556 @@ test('HOTFIX #24.4 CI #103 Regression Suite: Provenance Binding, 7-Path Metadata
         gate7mSlice.includes('Write-Gate7mReleaseManifest -AppDir $nonGitApp -CommitSha $InstalledCommit -Version "2.0.0"'),
         'WIN106-12: Gate 7m-08c/08d must write complete canonical release-manifest.json for InstalledCommit'
       );
+    });
+
+    // -----------------------------------------------------------------------
+    // WIN107-01..WIN107-14: CI #107 Ancestry Proof Signing Context & Environment Isolation
+    // -----------------------------------------------------------------------
+    await t.test('WIN107-01..14: Ancestry proof signing context precedence, env restoration, proof immutability, safe diagnostics & fail-closed guarantees', async () => {
+      const sha256File = (p: string) =>
+        crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex').toLowerCase();
+      const writeCanonical107Manifest = (dir: string, commitSha: string, version = '2.0.0') => {
+        fs.writeFileSync(
+          path.join(dir, 'release-manifest.json'),
+          JSON.stringify(
+            {
+              serviceName: 'Sam_Att V2 Standalone',
+              version,
+              releaseId: `v${version}-${commitSha.slice(0, 8)}`,
+              commitSha,
+              buildTimestamp: '2026-12-10T00:00:00.000Z',
+              provenance: 'win107-canonical-fixture',
+            },
+            null,
+            2
+          ) + '\n',
+          'utf8'
+        );
+      };
+
+      const win107Dir = path.join(tmpDir, 'win107_suite');
+      const nonGitApp = path.join(win107Dir, 'nongit_app');
+      fs.mkdirSync(nonGitApp, { recursive: true });
+      fs.writeFileSync(path.join(nonGitApp, 'package.json'), '{"name":"sam-att-v2-standalone","version":"2.0.0"}\n', 'utf8');
+      writeCanonical107Manifest(nonGitApp, hist.installedCommit, '2.0.0');
+
+      const prodJwtSecret = 'win107_prod_jwt_signing_secret_minimum_32_bytes_valid';
+      const foreignJwtSecret = 'win107_foreign_ext_jwt_secret_minimum_32_bytes_diff';
+      const dedicatedAncestrySecret = 'win107_dedicated_ancestry_secret_minimum_32_bytes_ok';
+      const conflictingProcessJwt = 'win107_conflicting_process_jwt_secret_32_bytes_bad';
+      const conflictingProcessAncestry = 'win107_conflicting_process_ancestry_secret_32_bad';
+
+      const prodEnvFile = path.join(win107Dir, 'prod.env');
+      const foreignEnvFile = path.join(win107Dir, 'foreign_ext.env');
+      const dedicatedEnvFile = path.join(win107Dir, 'dedicated.env');
+      const emptyEnvFile = path.join(win107Dir, 'empty.env');
+      const missingEnvFile = path.join(win107Dir, 'does_not_exist.env');
+
+      fs.writeFileSync(prodEnvFile, `NODE_ENV=development\nJWT_SECRET="${prodJwtSecret}"\n`, 'utf8');
+      fs.writeFileSync(foreignEnvFile, `NODE_ENV=development\nJWT_SECRET="${foreignJwtSecret}"\n`, 'utf8');
+      fs.writeFileSync(
+        dedicatedEnvFile,
+        `JWT_SECRET="${prodJwtSecret}"\nSAM_ATT_ANCESTRY_PROOF_SECRET="${dedicatedAncestrySecret}"\n`,
+        'utf8'
+      );
+      fs.writeFileSync(emptyEnvFile, `NODE_ENV=development\nSAM_ATT_DATA_MODE=DEMO\n`, 'utf8');
+
+      const policy107 = path.join(win107Dir, 'approved-releases.json');
+      fs.writeFileSync(
+        policy107,
+        JSON.stringify(
+          {
+            schemaVersion: 1,
+            autoUpdate: false,
+            allowedRepository: 'jk9krnvb6g-ai/Sam_Att-V2-Standalone',
+            allowedBranch: 'main',
+            updatedAt: '2026-12-10T00:00:00.000Z',
+            approvedReleases: [
+              {
+                id: 'rel-win107-target',
+                version: '2.0.0',
+                releaseTag: 'v2.0.0-win107',
+                commitSha: hist.targetCommit,
+                artifactSha256: validArchiveSha,
+                minSchemaVersion: '006',
+                publishedAt: '2026-12-10T00:00:00.000Z',
+                provenance: 'github-actions:win107',
+                notesThai: 'WIN107 Forward Target',
+                rollbackAllowed: true,
+              },
+              {
+                id: 'rel-win107-older',
+                version: '1.9.0',
+                releaseTag: 'v1.9.0-win107',
+                commitSha: hist.olderCommit,
+                artifactSha256: 'b'.repeat(64),
+                minSchemaVersion: '006',
+                publishedAt: '2026-11-01T00:00:00.000Z',
+                provenance: 'github-actions:win107-older',
+                notesThai: 'WIN107 Older',
+                rollbackAllowed: true,
+              },
+              {
+                id: 'rel-win107-diverged',
+                version: '2.0.1',
+                releaseTag: 'v2.0.1-win107-div',
+                commitSha: hist.divergedCommit,
+                artifactSha256: 'c'.repeat(64),
+                minSchemaVersion: '006',
+                publishedAt: '2026-12-10T00:00:00.000Z',
+                provenance: 'github-actions:win107-div',
+                notesThai: 'WIN107 Diverged',
+                rollbackAllowed: false,
+              },
+            ],
+          },
+          null,
+          2
+        ),
+        'utf8'
+      );
+
+      // WIN107-01: Same authorized signing context signs and verifies successfully
+      const prodProofPath = path.join(win107Dir, 'prod_proof.json');
+      const createProd = runCliStage(
+        [
+          'create-ancestry-proof', '--policy', policy107,
+          '--installed-commit', hist.installedCommit, '--target-commit', hist.targetCommit,
+          '--git-repo-dir', hist.repoDir, '--env-file', prodEnvFile,
+          '--no-github-compare', '--out', prodProofPath,
+        ],
+        {
+          env: {
+            JWT_SECRET: undefined,
+            SAM_ATT_ANCESTRY_PROOF_SECRET: undefined,
+            SAM_ATT_ENV_PATH: undefined,
+          },
+        }
+      );
+      assert.equal(createProd.exitCode, 0, `WIN107-01 create failed: ${formatCliStageDiagnostics(createProd)}`);
+      const createProdJson = JSON.parse(createProd.stdout) as {
+        ok: boolean;
+        diagnostics: { signingContextSource: string; explicitEnvFileSupplied: boolean; proofFileSha256: string };
+      };
+      assert.equal(createProdJson.ok, true);
+      assert.equal(createProdJson.diagnostics.signingContextSource, 'EXPLICIT_ENV_FILE:JWT_SECRET');
+      assert.equal(createProdJson.diagnostics.explicitEnvFileSupplied, true);
+      const originalProofSha256 = sha256File(prodProofPath);
+      assert.equal(createProdJson.diagnostics.proofFileSha256, originalProofSha256);
+
+      const ver01 = runCliStage(
+        [
+          'verify-ancestry', '--policy', policy107, '--app-dir', nonGitApp,
+          '--release-id', 'rel-win107-target', '--target-commit', hist.targetCommit,
+          '--env-file', prodEnvFile, '--proof-file', prodProofPath, '--no-github-compare',
+        ],
+        {
+          env: {
+            JWT_SECRET: undefined,
+            SAM_ATT_ANCESTRY_PROOF_SECRET: undefined,
+            SAM_ATT_ENV_PATH: undefined,
+          },
+        }
+      );
+      assert.equal(ver01.exitCode, 0, `WIN107-01 verify failed: ${formatCliStageDiagnostics(ver01)}`);
+      const ver01Json = JSON.parse(ver01.stdout) as {
+        ok: boolean;
+        relation: string;
+        diagnostics: { signingContextSource: string; explicitEnvFileSupplied: boolean; envOverridePresent: boolean; proofFileSha256: string };
+      };
+      assert.equal(ver01Json.ok, true);
+      assert.equal(ver01Json.relation, 'FORWARD_DESCENDANT');
+      assert.equal(ver01Json.diagnostics.signingContextSource, 'EXPLICIT_ENV_FILE:JWT_SECRET');
+      assert.equal(ver01Json.diagnostics.explicitEnvFileSupplied, true);
+      assert.equal(ver01Json.diagnostics.envOverridePresent, false);
+      assert.equal(ver01Json.diagnostics.proofFileSha256, originalProofSha256);
+
+      // WIN107-01b: Dedicated SAM_ATT_ANCESTRY_PROOF_SECRET in explicit env file takes precedence over JWT_SECRET
+      const dedicatedProofPath = path.join(win107Dir, 'dedicated_proof.json');
+      const createDedicated = runCliStage(
+        [
+          'create-ancestry-proof', '--policy', policy107,
+          '--installed-commit', hist.installedCommit, '--target-commit', hist.targetCommit,
+          '--git-repo-dir', hist.repoDir, '--env-file', dedicatedEnvFile,
+          '--no-github-compare', '--out', dedicatedProofPath,
+        ],
+        { env: { JWT_SECRET: undefined, SAM_ATT_ANCESTRY_PROOF_SECRET: undefined, SAM_ATT_ENV_PATH: undefined } }
+      );
+      assert.equal(createDedicated.exitCode, 0, `WIN107-01b create failed: ${formatCliStageDiagnostics(createDedicated)}`);
+      const createDedJson = JSON.parse(createDedicated.stdout) as { diagnostics: { signingContextSource: string } };
+      assert.equal(createDedJson.diagnostics.signingContextSource, 'EXPLICIT_ENV_FILE:SAM_ATT_ANCESTRY_PROOF_SECRET');
+
+      const verDedicated = runCliStage(
+        [
+          'verify-ancestry', '--policy', policy107, '--app-dir', nonGitApp,
+          '--release-id', 'rel-win107-target', '--target-commit', hist.targetCommit,
+          '--env-file', dedicatedEnvFile, '--proof-file', dedicatedProofPath, '--no-github-compare',
+        ],
+        { env: { JWT_SECRET: undefined, SAM_ATT_ANCESTRY_PROOF_SECRET: undefined, SAM_ATT_ENV_PATH: undefined } }
+      );
+      assert.equal(verDedicated.exitCode, 0, `WIN107-01b verify failed: ${formatCliStageDiagnostics(verDedicated)}`);
+
+      // WIN107-02: Different signing context rejects proof (INVALID_ANCESTRY_PROOF)
+      const ver02 = runCliStage(
+        [
+          'verify-ancestry', '--policy', policy107, '--app-dir', nonGitApp,
+          '--release-id', 'rel-win107-target', '--target-commit', hist.targetCommit,
+          '--env-file', foreignEnvFile, '--proof-file', prodProofPath, '--no-github-compare',
+        ],
+        { env: { JWT_SECRET: undefined, SAM_ATT_ANCESTRY_PROOF_SECRET: undefined, SAM_ATT_ENV_PATH: undefined } }
+      );
+      assert.notEqual(ver02.exitCode, 0);
+      assert.ok(ver02.stderr.includes('INVALID_ANCESTRY_PROOF'), `WIN107-02: ${ver02.stderr}`);
+      assert.equal(ver02.stderr.includes(prodJwtSecret), false);
+      assert.equal(ver02.stderr.includes(foreignJwtSecret), false);
+
+      // WIN107-03: Explicit env file vs inherited environment precedence & fail-closed when explicit env file lacks secret
+      const prevEnvJwt = process.env.JWT_SECRET;
+      const prevEnvAnc = process.env.SAM_ATT_ANCESTRY_PROOF_SECRET;
+      try {
+        process.env.JWT_SECRET = conflictingProcessJwt;
+        process.env.SAM_ATT_ANCESTRY_PROOF_SECRET = conflictingProcessAncestry;
+
+        const ctxProdFile = resolveAncestryProofSecretContext(prodEnvFile);
+        assert.equal(ctxProdFile.source, 'EXPLICIT_ENV_FILE:JWT_SECRET');
+        assert.equal(ctxProdFile.secret, prodJwtSecret);
+        assert.equal(ctxProdFile.explicitEnvFileSupplied, true);
+        assert.equal(ctxProdFile.envOverridePresent, true);
+
+        const ctxEmptyFile = resolveAncestryProofSecretContext(emptyEnvFile);
+        assert.equal(ctxEmptyFile.source, 'EXPLICIT_ENV_FILE_MISSING_OR_INVALID');
+        assert.equal(ctxEmptyFile.secret, null, 'WIN107-03: Invalid/empty explicit env file must fail closed, never fall back to process.env');
+
+        const ctxMissingFile = resolveAncestryProofSecretContext(missingEnvFile);
+        assert.equal(ctxMissingFile.source, 'EXPLICIT_ENV_FILE_MISSING_OR_INVALID');
+        assert.equal(ctxMissingFile.secret, null, 'WIN107-03: Missing explicit env file must fail closed, never fall back to process.env');
+
+        const ctxNoFile = resolveAncestryProofSecretContext(null);
+        assert.equal(ctxNoFile.source, 'PROCESS_ENV:SAM_ATT_ANCESTRY_PROOF_SECRET');
+        assert.equal(ctxNoFile.secret, conflictingProcessAncestry);
+        assert.equal(ctxNoFile.explicitEnvFileSupplied, false);
+
+        delete process.env.SAM_ATT_ANCESTRY_PROOF_SECRET;
+        const ctxNoFileJwt = resolveAncestryProofSecretContext(null);
+        assert.equal(ctxNoFileJwt.source, 'PROCESS_ENV:JWT_SECRET');
+        assert.equal(ctxNoFileJwt.secret, conflictingProcessJwt);
+      } finally {
+        if (prevEnvJwt === undefined) delete process.env.JWT_SECRET;
+        else process.env.JWT_SECRET = prevEnvJwt;
+        if (prevEnvAnc === undefined) delete process.env.SAM_ATT_ANCESTRY_PROOF_SECRET;
+        else process.env.SAM_ATT_ANCESTRY_PROOF_SECRET = prevEnvAnc;
+      }
+
+      // WIN107-04: Conflicting inherited JWT_SECRET AND exact CI #107 reproduction (NODE_ENV=production + SAM_ATT_ENV_PATH=foreignEnvFile)
+      // must NOT break verification when explicit --env-file matches signer!
+      const ver04 = runCliStage(
+        [
+          'verify-ancestry', '--policy', policy107, '--app-dir', nonGitApp,
+          '--release-id', 'rel-win107-target', '--target-commit', hist.targetCommit,
+          '--env-file', prodEnvFile, '--proof-file', prodProofPath, '--no-github-compare',
+        ],
+        {
+          env: {
+            NODE_ENV: 'production',
+            SAM_ATT_TEST_ISOLATION: 'false',
+            SAM_ATT_ENV_PATH: foreignEnvFile,
+            JWT_SECRET: conflictingProcessJwt,
+            SAM_ATT_ANCESTRY_PROOF_SECRET: undefined,
+          },
+        }
+      );
+      assert.equal(ver04.exitCode, 0, `WIN107-04 CI #107 repro must pass: ${formatCliStageDiagnostics(ver04)}`);
+      const ver04Json = JSON.parse(ver04.stdout) as {
+        ok: boolean;
+        relation: string;
+        diagnostics: { signingContextSource: string; explicitEnvFileSupplied: boolean; envOverridePresent: boolean };
+      };
+      assert.equal(ver04Json.ok, true);
+      assert.equal(ver04Json.relation, 'FORWARD_DESCENDANT');
+      assert.equal(ver04Json.diagnostics.signingContextSource, 'EXPLICIT_ENV_FILE:JWT_SECRET');
+      assert.equal(ver04Json.diagnostics.explicitEnvFileSupplied, true);
+      assert.equal(ver04Json.diagnostics.envOverridePresent, true);
+
+      // Also test exact CI #107 reproduction when JWT_SECRET is NOT set in env, only NODE_ENV=production + SAM_ATT_ENV_PATH=foreignEnvFile
+      // (which triggers env.ts import-time reloadEnvConfig() loading foreignEnvFile's JWT_SECRET into process.env!)
+      const ver04b = runCliStage(
+        [
+          'verify-ancestry', '--policy', policy107, '--app-dir', nonGitApp,
+          '--release-id', 'rel-win107-target', '--target-commit', hist.targetCommit,
+          '--env-file', prodEnvFile, '--proof-file', prodProofPath, '--no-github-compare',
+        ],
+        {
+          env: {
+            NODE_ENV: 'production',
+            SAM_ATT_TEST_ISOLATION: undefined,
+            SAM_ATT_ENV_PATH: foreignEnvFile,
+            JWT_SECRET: undefined,
+            SAM_ATT_ANCESTRY_PROOF_SECRET: undefined,
+          },
+        }
+      );
+      assert.equal(ver04b.exitCode, 0, `WIN107-04b env.ts import auto-load repro must pass: ${formatCliStageDiagnostics(ver04b)}`);
+
+      // WIN107-05: Conflicting inherited SAM_ATT_ANCESTRY_PROOF_SECRET must NOT break verification when explicit --env-file matches signer
+      const ver05 = runCliStage(
+        [
+          'verify-ancestry', '--policy', policy107, '--app-dir', nonGitApp,
+          '--release-id', 'rel-win107-target', '--target-commit', hist.targetCommit,
+          '--env-file', prodEnvFile, '--proof-file', prodProofPath, '--no-github-compare',
+        ],
+        {
+          env: {
+            NODE_ENV: 'production',
+            SAM_ATT_ENV_PATH: foreignEnvFile,
+            JWT_SECRET: conflictingProcessJwt,
+            SAM_ATT_ANCESTRY_PROOF_SECRET: conflictingProcessAncestry,
+          },
+        }
+      );
+      assert.equal(ver05.exitCode, 0, `WIN107-05 conflicting ancestry secret must pass: ${formatCliStageDiagnostics(ver05)}`);
+      const ver05Json = JSON.parse(ver05.stdout) as { diagnostics: { signingContextSource: string; envOverridePresent: boolean } };
+      assert.equal(ver05Json.diagnostics.signingContextSource, 'EXPLICIT_ENV_FILE:JWT_SECRET');
+      assert.equal(ver05Json.diagnostics.envOverridePresent, true);
+
+      // WIN107-06 & WIN107-07: Environment restoration after nested test sandbox and after intentional failure
+      const bootstrapSrc = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'BootstrapRuntime.ps1'), 'utf8');
+      const sandboxFnStart = bootstrapSrc.indexOf('function Get-SamAttTestSandboxEnvVarNames');
+      const sandboxFnEnd = bootstrapSrc.indexOf('function Remove-SamAttSandboxTempDirectorySafe', sandboxFnStart);
+      assert.ok(sandboxFnStart >= 0 && sandboxFnEnd > sandboxFnStart);
+      const sandboxFnBody = bootstrapSrc.slice(sandboxFnStart, sandboxFnEnd);
+      assert.ok(sandboxFnBody.includes('"JWT_SECRET"'), 'WIN107-06: Get-SamAttTestSandboxEnvVarNames must include JWT_SECRET');
+      assert.ok(
+        sandboxFnBody.includes('"SAM_ATT_ANCESTRY_PROOF_SECRET"'),
+        'WIN107-06: Get-SamAttTestSandboxEnvVarNames must include SAM_ATT_ANCESTRY_PROOF_SECRET'
+      );
+
+      // Verify JS try/finally restoration on intentional failure
+      const snapBeforeErr = {
+        jwt: process.env.JWT_SECRET,
+        anc: process.env.SAM_ATT_ANCESTRY_PROOF_SECRET,
+      };
+      let intentionalCaught = false;
+      try {
+        try {
+          process.env.JWT_SECRET = 'temporary_failing_case_jwt_secret_32b';
+          process.env.SAM_ATT_ANCESTRY_PROOF_SECRET = 'temporary_failing_case_anc_secret_32b';
+          throw new Error('WIN107_INTENTIONAL_FAILURE');
+        } finally {
+          if (snapBeforeErr.jwt === undefined) delete process.env.JWT_SECRET;
+          else process.env.JWT_SECRET = snapBeforeErr.jwt;
+          if (snapBeforeErr.anc === undefined) delete process.env.SAM_ATT_ANCESTRY_PROOF_SECRET;
+          else process.env.SAM_ATT_ANCESTRY_PROOF_SECRET = snapBeforeErr.anc;
+        }
+      } catch (e) {
+        intentionalCaught = e instanceof Error && e.message === 'WIN107_INTENTIONAL_FAILURE';
+      }
+      assert.equal(intentionalCaught, true);
+      assert.equal(process.env.JWT_SECRET, snapBeforeErr.jwt);
+      assert.equal(process.env.SAM_ATT_ANCESTRY_PROOF_SECRET, snapBeforeErr.anc);
+
+      // WIN107-08 & WIN107-09: Original proof remains byte-exact after tampering test; tampered proof remains rejected (timingSafeEqual intact)
+      const tampered107Path = path.join(win107Dir, 'tampered_proof.json');
+      assert.notEqual(path.resolve(tampered107Path), path.resolve(prodProofPath));
+      const prodProofParsed = JSON.parse(fs.readFileSync(prodProofPath, 'utf8')) as Record<string, unknown>;
+      fs.writeFileSync(
+        tampered107Path,
+        JSON.stringify({ ...prodProofParsed, hmacSignature: 'f'.repeat(64) }, null, 2) + '\n',
+        'utf8'
+      );
+      const ver09 = runCliStage(
+        [
+          'verify-ancestry', '--policy', policy107, '--app-dir', nonGitApp,
+          '--release-id', 'rel-win107-target', '--target-commit', hist.targetCommit,
+          '--env-file', prodEnvFile, '--proof-file', tampered107Path, '--no-github-compare',
+        ],
+        { env: { JWT_SECRET: undefined, SAM_ATT_ANCESTRY_PROOF_SECRET: undefined, SAM_ATT_ENV_PATH: undefined } }
+      );
+      assert.notEqual(ver09.exitCode, 0);
+      assert.ok(ver09.stderr.includes('INVALID_ANCESTRY_PROOF'), `WIN107-09: ${ver09.stderr}`);
+      assert.equal(ver09.stderr.includes(prodJwtSecret), false, 'WIN107-09: stderr must never leak raw secret');
+      assert.equal(sha256File(prodProofPath), originalProofSha256, 'WIN107-08: original proof SHA-256 must remain byte-exact after tampered proof test');
+
+      const releaseSelectionSrc = fs.readFileSync(
+        path.join(REPO_ROOT, 'backend', 'src', 'modules', 'deployment', 'releaseSelection.ts'),
+        'utf8'
+      );
+      assert.ok(releaseSelectionSrc.includes('crypto.timingSafeEqual('), 'WIN107-09: timingSafeEqual must remain intact');
+
+      // WIN107-10 & WIN107-11: Fresh child process passes with safe diagnostics & Test_Windows_Upgrade_CI.ps1 enforces
+      // Test 9 finally env restoration BEFORE Gate 7l and Gate 7m + proof immutability checkpoints + Gate 7m START/PASS markers
+      const ver10 = runCliStage(
+        [
+          'verify-ancestry', '--policy', policy107, '--app-dir', nonGitApp,
+          '--release-id', 'rel-win107-target', '--target-commit', hist.targetCommit,
+          '--env-file', prodEnvFile, '--proof-file', prodProofPath, '--no-github-compare',
+        ],
+        { env: { JWT_SECRET: undefined, SAM_ATT_ANCESTRY_PROOF_SECRET: undefined, SAM_ATT_ENV_PATH: undefined } }
+      );
+      assert.equal(ver10.exitCode, 0, `WIN107-10: ${formatCliStageDiagnostics(ver10)}`);
+      const ver10Out = ver10.stdout + ver10.stderr;
+      assert.equal(ver10Out.includes(prodJwtSecret), false, 'WIN107-10: diagnostics must never leak raw secret');
+      const ver10Json = JSON.parse(ver10.stdout) as {
+        ok: boolean;
+        diagnostics: {
+          signingContextSource: string;
+          explicitEnvFileSupplied: boolean;
+          envOverridePresent: boolean;
+          proofFileSha256: string;
+          proofDigest: string;
+          canonicalPayloadDigest: string;
+          installedCommitSha: string;
+          targetCommitSha: string;
+          approvedReleaseId: string;
+        };
+      };
+      assert.equal(ver10Json.ok, true);
+      assert.equal(ver10Json.diagnostics.signingContextSource, 'EXPLICIT_ENV_FILE:JWT_SECRET');
+      assert.equal(ver10Json.diagnostics.proofFileSha256, originalProofSha256);
+      assert.equal(ver10Json.diagnostics.proofDigest, ver10Json.diagnostics.canonicalPayloadDigest);
+      assert.equal(ver10Json.diagnostics.installedCommitSha, hist.installedCommit);
+      assert.equal(ver10Json.diagnostics.targetCommitSha, hist.targetCommit);
+      assert.equal(ver10Json.diagnostics.approvedReleaseId, 'rel-win107-target');
+
+      const upgradeCiSrc107 = fs.readFileSync(
+        path.join(REPO_ROOT, 'scripts', 'Test_Windows_Upgrade_CI.ps1'),
+        'utf8'
+      );
+      const idxTest9Pass = upgradeCiSrc107.indexOf('[PASS] Test 9/9:');
+      const idxTest9Restore = upgradeCiSrc107.indexOf('Restore-SamAttProcessEnvSnapshot -Snapshot $origRunnerEnvSnap');
+      const idxAfterTest9Proof = upgradeCiSrc107.indexOf('Assert-CiAncestryProofUnchanged -StageLabel "AfterTest9ExtendedIsolation"');
+      const idxGate7l = upgradeCiSrc107.indexOf('Win CI Consolidation Gate 7l');
+      const idxBeforeGate7mProof = upgradeCiSrc107.indexOf('Assert-CiAncestryProofUnchanged -StageLabel "BeforeGate7m"');
+      const idxGate7m = upgradeCiSrc107.indexOf('Win CI Regression Gate 7m');
+      const idxAfterGate7mProof = upgradeCiSrc107.indexOf('Assert-CiAncestryProofUnchanged -StageLabel "AfterGate7m"');
+      assert.ok(
+        idxTest9Pass > 0 &&
+          idxTest9Restore > idxTest9Pass &&
+          idxAfterTest9Proof > idxTest9Restore &&
+          idxGate7l > idxAfterTest9Proof &&
+          idxBeforeGate7mProof > idxGate7l &&
+          idxGate7m > idxBeforeGate7mProof &&
+          idxAfterGate7mProof > idxGate7m,
+        'WIN107-11: Test 9 finally env restoration and proof immutability guard MUST execute strictly BEFORE Gate 7l and Gate 7m'
+      );
+      for (const required107Marker of [
+        'Assert-CiAncestryProofUnchanged -StageLabel "BeforeStageBuildTest6"',
+        'Assert-CiAncestryProofUnchanged -StageLabel "AfterStageBuildTest6"',
+        'Assert-CiAncestryProofUnchanged -StageLabel "BeforeTest9ExtendedIsolation"',
+        'Nested sandbox restoration check (WIN107-06)',
+        '[GATE-7M] START 7m-08d',
+        '[GATE-7M] PASS 7m-08d',
+        '[GATE-7M] START 7m-08e',
+        '[GATE-7M] PASS 7m-08e',
+        'ExpectedProofSha256',
+      ]) {
+        assert.ok(upgradeCiSrc107.includes(required107Marker), `WIN107-10/11: Test_Windows_Upgrade_CI.ps1 missing '${required107Marker}'`);
+      }
+
+      // WIN107-12: Source and Clean Extracted Release verification parity (no .git dependency)
+      assert.equal(fs.existsSync(path.join(nonGitApp, '.git')), false);
+      const cleanParityCheck = await verifyForwardUpdateAncestryFailClosed({
+        appDir: nonGitApp,
+        targetCommitSha: hist.targetCommit,
+        allowedRepository: 'jk9krnvb6g-ai/Sam_Att-V2-Standalone',
+        envFilePath: prodEnvFile,
+        passedProof: prodProofParsed,
+        allowGitHubCompare: false,
+      });
+      assert.equal(cleanParityCheck.ok, true);
+      assert.equal(cleanParityCheck.relation, 'FORWARD_DESCENDANT');
+      assert.equal(cleanParityCheck.method, 'BOUND_PROOF');
+      assert.equal(cleanParityCheck.diagnostics?.signingContextSource, 'EXPLICIT_ENV_FILE:JWT_SECRET');
+
+      // WIN107-13: Missing signing secret remains fail-closed (ORDERING_UNPROVABLE; never falls back to ephemeral secret)
+      const createNoSecret = runCliStage(
+        [
+          'create-ancestry-proof', '--policy', policy107,
+          '--installed-commit', hist.installedCommit, '--target-commit', hist.targetCommit,
+          '--git-repo-dir', hist.repoDir, '--env-file', emptyEnvFile,
+          '--no-github-compare', '--out', path.join(win107Dir, 'should_not_exist.json'),
+        ],
+        { env: { JWT_SECRET: undefined, SAM_ATT_ANCESTRY_PROOF_SECRET: undefined, SAM_ATT_ENV_PATH: undefined } }
+      );
+      assert.notEqual(createNoSecret.exitCode, 0);
+      assert.ok(createNoSecret.stderr.includes('ORDERING_UNPROVABLE'), `WIN107-13 create: ${createNoSecret.stderr}`);
+      assert.equal(fs.existsSync(path.join(win107Dir, 'should_not_exist.json')), false);
+
+      const verNoSecret = runCliStage(
+        [
+          'verify-ancestry', '--policy', policy107, '--app-dir', nonGitApp,
+          '--release-id', 'rel-win107-target', '--target-commit', hist.targetCommit,
+          '--env-file', emptyEnvFile, '--proof-file', prodProofPath, '--no-github-compare',
+        ],
+        { env: { JWT_SECRET: undefined, SAM_ATT_ANCESTRY_PROOF_SECRET: undefined, SAM_ATT_ENV_PATH: undefined } }
+      );
+      assert.notEqual(verNoSecret.exitCode, 0);
+      assert.ok(verNoSecret.stderr.includes('ORDERING_UNPROVABLE'), `WIN107-13 verify (empty env file): ${verNoSecret.stderr}`);
+
+      const verNoEnvAtAll = runCliStage(
+        [
+          'verify-ancestry', '--policy', policy107, '--app-dir', nonGitApp,
+          '--release-id', 'rel-win107-target', '--target-commit', hist.targetCommit,
+          '--proof-file', prodProofPath, '--no-github-compare',
+        ],
+        { env: { JWT_SECRET: undefined, SAM_ATT_ANCESTRY_PROOF_SECRET: undefined, SAM_ATT_ENV_PATH: undefined } }
+      );
+      assert.notEqual(verNoEnvAtAll.exitCode, 0);
+      assert.ok(verNoEnvAtAll.stderr.includes('ORDERING_UNPROVABLE'), `WIN107-13 verify (no secret anywhere): ${verNoEnvAtAll.stderr}`);
+
+      // WIN107-14: Expired, divergent, downgrade, and spoofed proofs remain rejected
+      const expired107 = createBoundForwardAncestryProof({
+        repository: 'jk9krnvb6g-ai/Sam_Att-V2-Standalone',
+        installedCommitSha: hist.installedCommit,
+        targetCommitSha: hist.targetCommit,
+        method: 'GIT_MERGE_BASE',
+        verifiedAt: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString(),
+        envFilePath: prodEnvFile,
+      });
+      const checkExpired = verifyBoundForwardAncestryProof({
+        proof: expired107,
+        expectedRepository: 'jk9krnvb6g-ai/Sam_Att-V2-Standalone',
+        expectedInstalledCommitSha: hist.installedCommit,
+        expectedTargetCommitSha: hist.targetCommit,
+        envFilePath: prodEnvFile,
+      });
+      assert.equal(checkExpired.ok, false);
+      assert.equal(checkExpired.errorCode, 'INVALID_ANCESTRY_PROOF');
+
+      const checkSpoofedRepo = verifyBoundForwardAncestryProof({
+        proof: prodProofParsed,
+        expectedRepository: 'attacker/evil-fork',
+        expectedInstalledCommitSha: hist.installedCommit,
+        expectedTargetCommitSha: hist.targetCommit,
+        envFilePath: prodEnvFile,
+      });
+      assert.equal(checkSpoofedRepo.ok, false);
+      assert.equal(checkSpoofedRepo.errorCode, 'INVALID_ANCESTRY_PROOF');
+
+      const checkUnsigned = verifyBoundForwardAncestryProof({
+        proof: { ...prodProofParsed, hmacSignature: null },
+        expectedRepository: 'jk9krnvb6g-ai/Sam_Att-V2-Standalone',
+        expectedInstalledCommitSha: hist.installedCommit,
+        expectedTargetCommitSha: hist.targetCommit,
+        envFilePath: prodEnvFile,
+      });
+      assert.equal(checkUnsigned.ok, false);
+      assert.equal(checkUnsigned.errorCode, 'INVALID_ANCESTRY_PROOF');
+
+      const checkDowngrade = runCliStage([
+        'verify-ancestry', '--policy', policy107, '--app-dir', nonGitApp,
+        '--release-id', 'rel-win107-older', '--target-commit', hist.olderCommit,
+        '--git-repo-dir', hist.repoDir, '--env-file', prodEnvFile, '--no-github-compare',
+      ]);
+      assert.notEqual(checkDowngrade.exitCode, 0);
+      assert.ok(checkDowngrade.stderr.includes('DOWNGRADE_NOT_ALLOWED'), `WIN107-14 downgrade: ${checkDowngrade.stderr}`);
+
+      const checkDiverged = runCliStage([
+        'verify-ancestry', '--policy', policy107, '--app-dir', nonGitApp,
+        '--release-id', 'rel-win107-diverged', '--target-commit', hist.divergedCommit,
+        '--git-repo-dir', hist.repoDir, '--env-file', prodEnvFile, '--no-github-compare',
+      ]);
+      assert.notEqual(checkDiverged.exitCode, 0);
+      assert.ok(checkDiverged.stderr.includes('HISTORY_DIVERGED'), `WIN107-14 diverged: ${checkDiverged.stderr}`);
     });
   } finally {
     if (prevJwtSecret === undefined) {

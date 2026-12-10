@@ -930,6 +930,28 @@ function Invoke-SamAttForwardAncestryCheck {
                 } catch {}
             }
         }
+        $verRtSource = ""
+        if ($null -ne $VerifierRuntime.PSObject.Properties["Source"]) {
+            $verRtSource = [string]$VerifierRuntime.Source
+        }
+        $diagSuffix = ""
+        if ($null -ne $parsed -and $null -ne $parsed.PSObject.Properties["diagnostics"] -and $null -ne $parsed.diagnostics) {
+            $d = $parsed.diagnostics
+            $diagParts = New-Object System.Collections.Generic.List[string]
+            if (-not [string]::IsNullOrWhiteSpace($verRtSource)) { [void]$diagParts.Add("verifierRuntimeSource=$verRtSource") }
+            [void]$diagParts.Add("verifierExitCode=$($res.ExitCode)")
+            foreach ($propName in @("signingContextSource", "explicitEnvFileSupplied", "envOverridePresent", "proofFileSha256", "proofDigest", "canonicalPayloadDigest", "installedCommitSha", "targetCommitSha", "approvedReleaseId")) {
+                if ($null -ne $d.PSObject.Properties[$propName] -and $null -ne $d.$propName -and -not [string]::IsNullOrWhiteSpace([string]$d.$propName)) {
+                    [void]$diagParts.Add("${propName}=$($d.$propName)")
+                }
+            }
+            if ($diagParts.Count -gt 0) {
+                $diagSuffix = " [" + ($diagParts -join "; ") + "]"
+            }
+        } elseif (-not [string]::IsNullOrWhiteSpace($verRtSource)) {
+            $diagSuffix = " [verifierRuntimeSource=$verRtSource; verifierExitCode=$($res.ExitCode)]"
+        }
+
         if ($res.ExitCode -ne 0 -or $null -eq $parsed -or -not $parsed.ok) {
             $errCode = "ORDERING_UNPROVABLE"
             if ($null -ne $parsed -and $null -ne $parsed.PSObject.Properties["errorCode"] -and -not [string]::IsNullOrWhiteSpace([string]$parsed.errorCode)) {
@@ -951,8 +973,11 @@ function Invoke-SamAttForwardAncestryCheck {
             } else {
                 $errMsg = "Forward-only ancestry verification failed (ExitCode=$($res.ExitCode))."
             }
-            throw "${errCode}: $errMsg"
+            throw "${errCode}: ${errMsg}${diagSuffix}"
         }
+        $parsed | Add-Member -NotePropertyName "verifierRuntimeDir" -NotePropertyValue $runtimeDir -Force
+        $parsed | Add-Member -NotePropertyName "verifierRuntimeSource" -NotePropertyValue $verRtSource -Force
+        $parsed | Add-Member -NotePropertyName "verifierExitCode" -NotePropertyValue ([int]$res.ExitCode) -Force
         return $parsed
     } finally {
         Pop-Location
@@ -1078,6 +1103,7 @@ function Get-SamAttTestSandboxEnvVarNames {
         "SAM_ATT_SQLITE_PATH",
         "SAM_ATT_ENV_PATH",
         "JWT_SECRET",
+        "SAM_ATT_ANCESTRY_PROOF_SECRET",
         "SCANNER_INGEST_SHARED_TOKEN",
         "SAM_ATT_ROOT",
         "SAM_ATT_APP_DIR",

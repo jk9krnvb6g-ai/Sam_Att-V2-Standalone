@@ -31,6 +31,7 @@ import {
 import {
   createBoundForwardAncestryProof,
   proveCommitAncestry,
+  resolveAncestryProofSecretContext,
   verifyForwardUpdateAncestryFailClosed,
   type BoundForwardAncestryProof,
 } from './releaseSelection.ts';
@@ -135,6 +136,7 @@ async function main(): Promise<void> {
       const gitRepoDir = readArg('--git-repo-dir') || null;
       const allowGitHubCompare = !hasFlag('--no-github-compare');
 
+      let proofFileSha256: string | null = null;
       if (proofFile) {
         if (!fs.existsSync(proofFile)) {
           throw Object.assign(new Error(`INVALID_ANCESTRY_PROOF: Proof file '${proofFile}' not found`), {
@@ -142,6 +144,7 @@ async function main(): Promise<void> {
           });
         }
         try {
+          proofFileSha256 = computeFileSha256(proofFile);
           passedProof = JSON.parse(fs.readFileSync(proofFile, 'utf8').replace(/^\uFEFF/, ''));
         } catch {
           throw Object.assign(new Error(`INVALID_ANCESTRY_PROOF: Proof file '${proofFile}' is malformed JSON`), {
@@ -172,9 +175,23 @@ async function main(): Promise<void> {
         allowGitHubCompare,
       });
 
+      const signingContext = resolveAncestryProofSecretContext(envFile);
+      const safeDiagnostics = {
+        signingContextSource: outcome.diagnostics?.signingContextSource ?? signingContext.source,
+        explicitEnvFileSupplied: outcome.diagnostics?.explicitEnvFileSupplied ?? signingContext.explicitEnvFileSupplied,
+        envOverridePresent: outcome.diagnostics?.envOverridePresent ?? signingContext.envOverridePresent,
+        proofFileSha256,
+        proofDigest: outcome.diagnostics?.proofDigest ?? outcome.boundProof?.proofDigest ?? null,
+        canonicalPayloadDigest: outcome.diagnostics?.canonicalPayloadDigest ?? outcome.boundProof?.proofDigest ?? null,
+        installedCommitSha: outcome.installedCommitSha,
+        targetCommitSha: outcome.targetCommitSha,
+        approvedReleaseId: releaseId || null,
+      };
+
       if (!outcome.ok) {
         throw Object.assign(new Error(outcome.message), {
           code: outcome.errorCode || 'ORDERING_UNPROVABLE',
+          diagnostics: safeDiagnostics,
         });
       }
 
@@ -185,7 +202,7 @@ async function main(): Promise<void> {
         fs.writeFileSync(outProofPath, JSON.stringify(outcome.boundProof, null, 2) + '\n', 'utf8');
       }
 
-      process.stdout.write(JSON.stringify(outcome) + '\n');
+      process.stdout.write(JSON.stringify({ ...outcome, diagnostics: safeDiagnostics }) + '\n');
       process.exit(0);
     }
 
@@ -216,6 +233,7 @@ async function main(): Promise<void> {
       }
       const methodUsed: 'GIT_MERGE_BASE' | 'GITHUB_COMPARE' =
         proof.method === 'GIT_MERGE_BASE' ? 'GIT_MERGE_BASE' : 'GITHUB_COMPARE';
+      const signingContext = resolveAncestryProofSecretContext(envFile);
       const bound = createBoundForwardAncestryProof({
         repository: policyStatus.policy.allowedRepository,
         installedCommitSha: installedCommit,
@@ -223,12 +241,46 @@ async function main(): Promise<void> {
         method: methodUsed,
         envFilePath: envFile,
       });
+      if (!bound.hmacSignature) {
+        throw Object.assign(
+          new Error(
+            `ORDERING_UNPROVABLE: Cannot create signed transferred ancestry proof because signing secret is unavailable (signingContextSource=${signingContext.source}).`
+          ),
+          {
+            code: 'ORDERING_UNPROVABLE',
+            diagnostics: {
+              signingContextSource: signingContext.source,
+              explicitEnvFileSupplied: signingContext.explicitEnvFileSupplied,
+              envOverridePresent: signingContext.envOverridePresent,
+              proofDigest: bound.proofDigest,
+              installedCommitSha: installedCommit,
+              targetCommitSha: targetCommit,
+            },
+          }
+        );
+      }
+      let proofFileSha256: string | null = null;
       if (outPath) {
         const outDir = path.dirname(path.resolve(outPath));
         if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
         fs.writeFileSync(outPath, JSON.stringify(bound, null, 2) + '\n', 'utf8');
+        proofFileSha256 = computeFileSha256(outPath);
       }
-      process.stdout.write(JSON.stringify({ ok: true, boundProof: bound }) + '\n');
+      process.stdout.write(
+        JSON.stringify({
+          ok: true,
+          boundProof: bound,
+          diagnostics: {
+            signingContextSource: signingContext.source,
+            explicitEnvFileSupplied: signingContext.explicitEnvFileSupplied,
+            envOverridePresent: signingContext.envOverridePresent,
+            proofFileSha256,
+            proofDigest: bound.proofDigest,
+            installedCommitSha: installedCommit,
+            targetCommitSha: targetCommit,
+          },
+        }) + '\n'
+      );
       process.exit(0);
     }
 
@@ -366,7 +418,15 @@ async function main(): Promise<void> {
   } catch (err: unknown) {
     const code = (err as { code?: string })?.code || 'STAGE_CLI_FAILED';
     const message = err instanceof Error ? err.message : String(err);
-    process.stderr.write(JSON.stringify({ ok: false, errorCode: code, message }) + '\n');
+    const diagnostics = (err as { diagnostics?: Record<string, unknown> })?.diagnostics;
+    process.stderr.write(
+      JSON.stringify({
+        ok: false,
+        errorCode: code,
+        message,
+        ...(diagnostics ? { diagnostics } : {}),
+      }) + '\n'
+    );
     process.exit(1);
   }
 }

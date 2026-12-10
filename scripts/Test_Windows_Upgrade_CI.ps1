@@ -350,18 +350,41 @@ try {
 
     # Generate real cryptographically bound forward ancestry proof from isolated Git fixture history
     $ciAncestryProofPath = Join-Path $ciTemp "ci_upgrade_ancestry_proof.json"
-    [void](Invoke-SamAttNativeCommand -Executable $nodeInfo.NodeExe -Arguments @(
-        "--import", $wsTsxLoaderUri,
-        "backend/src/modules/deployment/cli-stage.ts",
-        "create-ancestry-proof",
-        "--policy", $policyPath,
-        "--installed-commit", $installedCommit,
-        "--target-commit", $targetCommit,
-        "--git-repo-dir", $ciHistoryRepo,
-        "--env-file", $prodEnvFilePath,
-        "--no-github-compare",
-        "--out", $ciAncestryProofPath
-    ) -WorkingDirectory $WorkspaceRoot -FailureCode "CI_ANCESTRY_PROOF_CREATE_FAILED")
+    $ciProofCreateEnvSnap = Save-SamAttProcessEnvSnapshot -Names @(
+        "SAM_ATT_ANCESTRY_PROOF_SECRET", "JWT_SECRET", "SAM_ATT_ENV_PATH", "NODE_ENV",
+        "SAM_ATT_TEST_ISOLATION", "SAM_ATT_ROOT", "SAM_ATT_APPROVED_RELEASES_FILE", "GITHUB_TOKEN"
+    )
+    $ciProofCreateRes = $null
+    try {
+        foreach ($scrubVar in @("SAM_ATT_ANCESTRY_PROOF_SECRET", "JWT_SECRET", "SAM_ATT_ENV_PATH", "NODE_ENV", "SAM_ATT_TEST_ISOLATION", "SAM_ATT_ROOT", "SAM_ATT_APPROVED_RELEASES_FILE", "GITHUB_TOKEN")) {
+            [System.Environment]::SetEnvironmentVariable($scrubVar, $null, "Process")
+        }
+        $ciProofCreateRes = Invoke-SamAttNativeCommand -Executable $nodeInfo.NodeExe -Arguments @(
+            "--import", $wsTsxLoaderUri,
+            "backend/src/modules/deployment/cli-stage.ts",
+            "create-ancestry-proof",
+            "--policy", $policyPath,
+            "--installed-commit", $installedCommit,
+            "--target-commit", $targetCommit,
+            "--git-repo-dir", $ciHistoryRepo,
+            "--env-file", $prodEnvFilePath,
+            "--no-github-compare",
+            "--out", $ciAncestryProofPath
+        ) -WorkingDirectory $WorkspaceRoot -FailureCode "CI_ANCESTRY_PROOF_CREATE_FAILED"
+    } finally {
+        Restore-SamAttProcessEnvSnapshot -Snapshot $ciProofCreateEnvSnap
+    }
+    $ciAncestryProofSha256 = (Get-FileHash -LiteralPath $ciAncestryProofPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $ciProofCreateJson = ($ciProofCreateRes.StdOut | Out-String).Trim() | ConvertFrom-Json
+    Assert-Condition ($null -ne $ciProofCreateJson -and $ciProofCreateJson.ok -eq $true -and $ciProofCreateJson.diagnostics.signingContextSource -eq "EXPLICIT_ENV_FILE:JWT_SECRET") "Proof creation must resolve signing context authoritatively from explicit prodEnvFilePath (got $($ciProofCreateJson.diagnostics.signingContextSource))"
+    Assert-Condition ($ciProofCreateJson.diagnostics.proofFileSha256 -eq $ciAncestryProofSha256) "Proof creation SHA-256 must match written proof file byte-for-byte"
+    function Assert-CiAncestryProofUnchanged {
+        param([Parameter(Mandatory = $true)][string]$StageLabel)
+        Assert-Condition (Test-Path -LiteralPath $ciAncestryProofPath -PathType Leaf) "Ancestry proof file missing at stage '$StageLabel': $ciAncestryProofPath"
+        $actualProofSha = (Get-FileHash -LiteralPath $ciAncestryProofPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        Assert-Condition ($actualProofSha -eq $ciAncestryProofSha256) "ANCESTRY_PROOF_MUTATED at '$StageLabel': expected SHA-256 '$ciAncestryProofSha256', got '$actualProofSha'"
+    }
+    Assert-CiAncestryProofUnchanged -StageLabel "AfterProofCreation"
 
     Set-Content -Path (Join-Path $prodApp "package.json") -Value '{"name":"sam-att-v2-standalone","version":"2.0.0"}' -Encoding ASCII
     Set-Content -Path (Join-Path $prodApp "server.ts") -Value '// legacy app without cli-stage.ts' -Encoding ASCII
@@ -406,10 +429,12 @@ try {
         Assert-Condition $missingZipRejected "Missing archive must fail closed with ARTIFACT_ARCHIVE_REQUIRED (never synthesize expected SHA)"
 
         Write-Host "=== [Win CI Upgrade Test 6/7] End-to-End Clean Bootstrap + npm ci --include=dev (under NODE_ENV=production & npm_config_omit=dev) + Typecheck/Lint/Build ===" -ForegroundColor Cyan
+        Assert-CiAncestryProofUnchanged -StageLabel "BeforeStageBuildTest6"
         $stageResPath = Join-Path $ciTemp "stage_ok_result.json"
         $stageLogPath = Join-Path $prodDeploy "logs\ci_stage_e2e.log"
         & $stageScriptClean -SamAttRoot $prodRoot -DeploymentsDir $prodDeploy -ApprovedReleasesPath $policyPath -ApprovedReleaseId "rel-ci-upgrade" -SourceArchivePath $releaseZip -AncestryProofPath $ciAncestryProofPath -NodeExecutablePath $nodeInfo.NodeExe -LogFilePath $stageLogPath -ResultJsonPath $stageResPath -SkipTests
         Assert-Condition ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $stageResPath)) "Stage_Build_Sam_Att.ps1 must succeed on clean checkout from decoy CWD under NODE_ENV=production + npm_config_omit=dev"
+        Assert-CiAncestryProofUnchanged -StageLabel "AfterStageBuildTest6"
 
         $stageMeta = (Get-Content -LiteralPath $stageResPath -Raw -Encoding UTF8) | ConvertFrom-Json
         Assert-Condition ($stageMeta.commitSha -eq $targetCommit) "Staged commitSha mismatch"
@@ -1466,11 +1491,13 @@ try {
         $extRoot        = [System.IO.Path]::GetFullPath((Join-Path $extParentDir ("sam_att_ext_isolation_" + [Guid]::NewGuid().ToString("N").Substring(0, 8))))
         Assert-Condition (-not $extRoot.StartsWith($tmpPrefix, [System.StringComparison]::OrdinalIgnoreCase)) "External root '$extRoot' must reside strictly outside os.tmpdir() '$nodeTmpRoot'"
 
+        Assert-CiAncestryProofUnchanged -StageLabel "BeforeTest9ExtendedIsolation"
         $sentinelFile   = Join-Path $nodeTmpRoot ("sam_att_unrelated_sentinel_" + [Guid]::NewGuid().ToString("N").Substring(0, 8) + ".txt")
         $envNamesToTrack = Resolve-SamAttDistinctEnvVarNames -Names @(
             "NODE_ENV", "SAM_ATT_TEST_ISOLATION", "SAM_ATT_DB_ENGINE", "SAM_ATT_DATA_MODE",
             "SAM_ATT_DB_HOST", "SAM_ATT_DB_PORT", "SAM_ATT_DB_NAME", "SAM_ATT_DB_USER", "SAM_ATT_DB_PASSWORD",
             "SAM_ATT_ENV_PATH", "SAM_ATT_SQLITE_PATH", "HOSOFFICE_DB_HOST", "HOSOFFICE_DB_PASSWORD",
+            "JWT_SECRET", "SAM_ATT_ANCESTRY_PROOF_SECRET",
             "SAM_ATT_ROOT", "GITHUB_TOKEN", "SAM_ATT_APPROVED_RELEASES_FILE",
             "SAM_ATT_UNRELATED_CI_MARKER", "SAM_ATT_ABSENT_CI_VAR", "Sam_Att_Case_Test", "SAM_ATT_CASE_TEST",
             "npm_config_omit", "NPM_CONFIG_OMIT"
@@ -1649,36 +1676,50 @@ try {
             # Pollute parent PowerShell session to simulate real Windows Server 2025 Production Shell (FIX #9 scenarios 1 & 5)
             [System.Environment]::SetEnvironmentVariable("npm_config_omit", $null, "Process")
             $pollutedEnv = [ordered]@{
-                NODE_ENV               = "production"
-                SAM_ATT_DB_ENGINE      = "mysql"
-                SAM_ATT_DATA_MODE      = "REAL"
-                SAM_ATT_DB_HOST        = "10.1.0.201"
-                SAM_ATT_DB_PORT        = "3306"
-                SAM_ATT_DB_NAME        = "samchuk_attendance_v2"
-                SAM_ATT_DB_USER        = "  prod_user_ws  "
-                SAM_ATT_DB_PASSWORD    = '  Prod#Secret$2026 & Spaces!  '
-                SAM_ATT_ENV_PATH       = $extCfgEnv
-                SAM_ATT_SQLITE_PATH    = (Join-Path $extRoot "forbidden_prod_sqlite.sqlite")
-                HOSOFFICE_DB_HOST      = "10.1.0.201"
-                HOSOFFICE_DB_PASSWORD  = '  Hos#Quote"Inside\Slash  '
-                SAM_ATT_ROOT           = $extProdRoot
-                npm_config_omit        = "dev"
+                NODE_ENV                      = "production"
+                SAM_ATT_DB_ENGINE             = "mysql"
+                SAM_ATT_DATA_MODE             = "REAL"
+                SAM_ATT_DB_HOST               = "10.1.0.201"
+                SAM_ATT_DB_PORT               = "3306"
+                SAM_ATT_DB_NAME               = "samchuk_attendance_v2"
+                SAM_ATT_DB_USER               = "  prod_user_ws  "
+                SAM_ATT_DB_PASSWORD           = '  Prod#Secret$2026 & Spaces!  '
+                SAM_ATT_ENV_PATH              = $extCfgEnv
+                SAM_ATT_SQLITE_PATH           = (Join-Path $extRoot "forbidden_prod_sqlite.sqlite")
+                HOSOFFICE_DB_HOST             = "10.1.0.201"
+                HOSOFFICE_DB_PASSWORD         = '  Hos#Quote"Inside\Slash  '
+                JWT_SECRET                    = "polluted_test9_jwt_secret_must_not_leak_32b"
+                SAM_ATT_ANCESTRY_PROOF_SECRET = "polluted_test9_ancestry_secret_no_leak_32b"
+                SAM_ATT_ROOT                  = $extProdRoot
+                npm_config_omit               = "dev"
             }
             foreach ($pk in $pollutedEnv.Keys) {
                 [System.Environment]::SetEnvironmentVariable($pk, [string]$pollutedEnv[$pk], "Process")
             }
 
-            # 9a-1. Helper-level sandbox test (Success + Idempotent Double-Close + lowercase npm_config_omit=dev + whitespace/special chars + absent + unrelated vars)
+            # 9a-1. Helper-level sandbox test (Success + Nested Sandbox + Idempotent Double-Close + lowercase npm_config_omit=dev + whitespace/special chars + absent + unrelated vars)
             $unitSandbox = New-SamAttIsolatedTestSandbox -NodeExe $nodeInfo.NodeExe -Prefix "sam_att_ci_unit_sb"
             try {
                 Assert-Condition ($unitSandbox.SandboxDir.StartsWith($tmpPrefix, [System.StringComparison]::OrdinalIgnoreCase)) "SandboxDir must reside inside os.tmpdir()"
                 Assert-Condition ($env:SAM_ATT_ENV_PATH -eq $unitSandbox.SandboxEnv -and $env:SAM_ATT_ENV_PATH.StartsWith($tmpPrefix, [System.StringComparison]::OrdinalIgnoreCase)) "SAM_ATT_ENV_PATH inside sandbox must point into os.tmpdir()"
                 Assert-Condition ($env:SAM_ATT_SQLITE_PATH -eq $unitSandbox.SandboxSqlite -and $env:SAM_ATT_SQLITE_PATH.StartsWith($tmpPrefix, [System.StringComparison]::OrdinalIgnoreCase)) "SAM_ATT_SQLITE_PATH inside sandbox must point into os.tmpdir()"
                 Assert-Condition ($env:NODE_ENV -eq "test" -and $env:SAM_ATT_DB_ENGINE -eq "sqlite_sandbox" -and $env:SAM_ATT_DB_HOST -eq "127.0.0.1") "Sandbox must force NODE_ENV=test, sqlite_sandbox, 127.0.0.1"
-                Assert-Condition ($null -eq $env:SAM_ATT_DB_NAME -and $null -eq $env:SAM_ATT_DB_USER -and $null -eq $env:SAM_ATT_DB_PASSWORD -and $null -eq $env:HOSOFFICE_DB_HOST -and $null -eq $env:SAM_ATT_ROOT -and $null -eq $env:npm_config_omit -and $null -eq $env:NPM_CONFIG_OMIT) "Sandbox must scrub inherited production MySQL/HOSOffice/Root/omit env vars"
+                Assert-Condition ($null -eq $env:SAM_ATT_DB_NAME -and $null -eq $env:SAM_ATT_DB_USER -and $null -eq $env:SAM_ATT_DB_PASSWORD -and $null -eq $env:HOSOFFICE_DB_HOST -and $null -eq $env:SAM_ATT_ROOT -and $null -eq $env:JWT_SECRET -and $null -eq $env:SAM_ATT_ANCESTRY_PROOF_SECRET -and $null -eq $env:npm_config_omit -and $null -eq $env:NPM_CONFIG_OMIT) "Sandbox must scrub inherited production MySQL/HOSOffice/Root/signing/omit env vars"
                 Assert-Condition (([System.Environment]::GetEnvironmentVariable("SAM_ATT_UNRELATED_CI_MARKER", "Process")) -ceq $unrelatedMarkerVal) "Unrelated caller env var must remain untouched inside sandbox"
                 # Mutate absent var inside sandbox to ensure cleanup restores it as absent
                 [System.Environment]::SetEnvironmentVariable("GITHUB_TOKEN", "TEMP_MUTATED_TOKEN", "Process")
+                # Nested sandbox restoration check (WIN107-06)
+                $nestedSandbox = New-SamAttIsolatedTestSandbox -NodeExe $nodeInfo.NodeExe -Prefix "sam_att_ci_nested_sb"
+                try {
+                    Assert-Condition ($env:SAM_ATT_ENV_PATH -eq $nestedSandbox.SandboxEnv) "Nested sandbox must isolate SAM_ATT_ENV_PATH"
+                    [System.Environment]::SetEnvironmentVariable("SAM_ATT_ANCESTRY_PROOF_SECRET", "NESTED_TEMP_SECRET_12345678", "Process")
+                    [System.Environment]::SetEnvironmentVariable("JWT_SECRET", "NESTED_TEMP_JWT_12345678", "Process")
+                } finally {
+                    Close-SamAttIsolatedTestSandbox -Sandbox $nestedSandbox
+                }
+                Assert-Condition (-not (Test-Path -LiteralPath $nestedSandbox.SandboxDir)) "Nested sandbox cleanup must delete inner sandbox directory"
+                Assert-Condition ($env:SAM_ATT_ENV_PATH -eq $unitSandbox.SandboxEnv) "Nested sandbox close must restore outer sandbox SAM_ATT_ENV_PATH"
+                Assert-Condition ($null -eq [System.Environment]::GetEnvironmentVariable("SAM_ATT_ANCESTRY_PROOF_SECRET", "Process") -and $null -eq [System.Environment]::GetEnvironmentVariable("JWT_SECRET", "Process")) "Nested sandbox close must restore outer scrubbed signing secrets"
             } finally {
                 Close-SamAttIsolatedTestSandbox -Sandbox $unitSandbox
                 Close-SamAttIsolatedTestSandbox -Sandbox $unitSandbox
@@ -1808,9 +1849,46 @@ try {
             Assert-Condition ($LASTEXITCODE -eq 0) "Test 9d expected Stage 4b failure must leave LASTEXITCODE=0 after assertions pass"
 
             Write-Host "[PASS] Test 9/9: Production Test Environment Isolation, Case-Safe Env Restoration (10/10 FIX #9 Cases) & Selective Cleanup Verified!" -ForegroundColor Green
+            $test9BodyPassed = $true
+        } finally {
+            $test9CleanupErrs = New-Object System.Collections.Generic.List[string]
+            try {
+                Restore-SamAttProcessEnvSnapshot -Snapshot $origRunnerEnvSnap
+            } catch {
+                [void]$test9CleanupErrs.Add("WIN_CI_ENV_RESTORE_FAILED (origRunnerEnvSnap): " + $_.Exception.Message)
+            }
+            foreach ($cleanupTarget in @($sentinelFile, $extRoot)) {
+                if ([string]::IsNullOrWhiteSpace($cleanupTarget)) { continue }
+                try {
+                    if (Test-Path -LiteralPath $cleanupTarget) {
+                        Remove-Item -LiteralPath $cleanupTarget -Recurse -Force -ErrorAction Stop
+                    }
+                    if (Test-Path -LiteralPath $cleanupTarget) {
+                        [void]$test9CleanupErrs.Add("CLEANUP_PATH_REMAINED: $cleanupTarget")
+                    }
+                } catch {
+                    [void]$test9CleanupErrs.Add(("CLEANUP_REMOVE_FAILED ({0}): {1}" -f $cleanupTarget, $_.Exception.Message))
+                }
+            }
+            if ($test9CleanupErrs.Count -gt 0) {
+                $t9ErrSummary = $test9CleanupErrs -join "; "
+                if ($test9BodyPassed) {
+                    throw "WIN_CI_CLEANUP_FAILED: Test 9 finally cleanup/env restore failed: $t9ErrSummary"
+                } else {
+                    Write-Warning "WIN_CI_CLEANUP_WARN (Test 9 primary failure preserved): $t9ErrSummary"
+                }
+            }
+        }
 
-            # 7l. HOTFIX #24 FINAL CONSOLIDATION: Stage 4b / Harness Exit-Code Isolation, Cleanup Visibility & AST Gate (7l-01 .. 7l-08)
-            Write-Host "=== [Win CI Consolidation Gate 7l] Expected Negative Stage 4b Isolation & Harness Boundary Matrix (7l-01 .. 7l-08) ===" -ForegroundColor Cyan
+        # CI #107 P0-02/P0-03 Boundary Guard: verify Test 9 polluted env is fully restored and proof file is byte-exact BEFORE Gate 7l & Gate 7m
+        Assert-Condition (([System.Environment]::GetEnvironmentVariable("SAM_ATT_ENV_PATH", "Process")) -ne $extCfgEnv) "Test 9 finally must restore SAM_ATT_ENV_PATH before Gate 7l/7m"
+        Assert-Condition (([System.Environment]::GetEnvironmentVariable("SAM_ATT_ROOT", "Process")) -ne $extProdRoot) "Test 9 finally must restore SAM_ATT_ROOT before Gate 7l/7m"
+        Assert-Condition (([System.Environment]::GetEnvironmentVariable("JWT_SECRET", "Process")) -ne "polluted_test9_jwt_secret_must_not_leak_32b") "Test 9 finally must restore JWT_SECRET before Gate 7l/7m"
+        Assert-Condition (([System.Environment]::GetEnvironmentVariable("SAM_ATT_ANCESTRY_PROOF_SECRET", "Process")) -ne "polluted_test9_ancestry_secret_no_leak_32b") "Test 9 finally must restore SAM_ATT_ANCESTRY_PROOF_SECRET before Gate 7l/7m"
+        Assert-CiAncestryProofUnchanged -StageLabel "AfterTest9ExtendedIsolation"
+
+        # 7l. HOTFIX #24 FINAL CONSOLIDATION: Stage 4b / Harness Exit-Code Isolation, Cleanup Visibility & AST Gate (7l-01 .. 7l-08)
+        Write-Host "=== [Win CI Consolidation Gate 7l] Expected Negative Stage 4b Isolation & Harness Boundary Matrix (7l-01 .. 7l-08) ===" -ForegroundColor Cyan
             $hf24FinalChildPath = Join-Path $ciTemp "probe_hf24final_stage4b_child.ps1"
             $hf24FinalChildBody = @(
                 'param([string]$CaseMode = "Stage4bFail", [string]$ChildLogPath = "")'
@@ -2000,13 +2078,15 @@ try {
             Assert-Condition ($selfCiText.Contains('Invoke-WinCiExpectedNegativeAction') -and $selfCiText.Contains('Test9d:Stage4bExpectedFail')) "7l-08: Test_Windows_Upgrade_CI.ps1 must enforce shared negative isolation helper across Test 9d"
             Write-Host "[PASS] Consolidation Gate 7l (7l-01 .. 7l-08): Stage 4b isolation, boundary checks, visible cleanup & AST gate verified!" -ForegroundColor Green
 
-            # 7m. CI #103 Regression Gate: PS 5.1 Provenance Binding, Modern/Legacy Metadata Verification & Non-.git Forward-Only Enforcement
-            Write-Host "=== [Win CI Regression Gate 7m] PS 5.1 Provenance Binding, Metadata Contract & Forward-Only Protection ===" -ForegroundColor Cyan
+            Assert-CiAncestryProofUnchanged -StageLabel "BeforeGate7m"
+
+            # 7m. CI #103/CI #107 Regression Gate: PS 5.1 Provenance Binding, Modern/Legacy Metadata Verification, Non-.git Forward-Only Enforcement & Signing Context Isolation
+            Write-Host "=== [Win CI Regression Gate 7m] PS 5.1 Provenance Binding, Metadata Contract, Forward-Only Protection & Signing Isolation ===" -ForegroundColor Cyan
             $ci103ProbeDir = Join-Path $ciTemp "ci103_probe"
             New-Item -ItemType Directory -Path $ci103ProbeDir -Force | Out-Null
             $ci103ProbeScript = Join-Path $ci103ProbeDir "probe_ci103_ps51.ps1"
             $ci103ProbeBody = @(
-                'param([string]$BootstrapPath, [string]$StageScriptPath, [string]$WorkDir, [string]$TargetCommit, [string]$InstalledCommit, [string]$NodeExe, [string]$WorkspaceRoot, [string]$PolicyPath, [string]$EnvFilePath, [string]$ProofPath)'
+                'param([string]$BootstrapPath, [string]$StageScriptPath, [string]$WorkDir, [string]$TargetCommit, [string]$InstalledCommit, [string]$NodeExe, [string]$WorkspaceRoot, [string]$PolicyPath, [string]$EnvFilePath, [string]$ProofPath, [string]$ExpectedProofSha256)'
                 '$ErrorActionPreference = "Stop"'
                 '. $BootstrapPath'
                 '$tokens = $null; $errs = $null'
@@ -2020,42 +2100,56 @@ try {
                 'New-Item -ItemType Directory -Path (Join-Path $modernDir "ScannerReader") -Force | Out-Null'
                 '[System.IO.File]::WriteAllText((Join-Path $modernDir "ScannerReader\ScannerTimeCli.exe"), "MOCK_SCANNER_EXE", [System.Text.UTF8Encoding]::new($false))'
                 '# 7m-01: Empty ProvenancePath must NOT fail PS 5.1 parameter binding; must fail closed with PROVENANCE_REQUIRED'
+                'Write-Output "[GATE-7M] START 7m-01"'
                 '$e1 = ""'
                 'try { [void](& $provFnName -ProvenancePath "" -TargetCommit $TargetCommit -ActualArchiveSha $validSha -ExtractedRootDir $modernDir) } catch { $e1 = $_.Exception.Message; if ($_.FullyQualifiedErrorId -match "ParameterArgumentValidationErrorEmptyStringNotAllowed") { throw "REGRESSION_EMPTY_STRING_BINDING: $_" } }'
                 'if ($e1 -notmatch "^PROVENANCE_REQUIRED:") { throw "7m-01 expected PROVENANCE_REQUIRED, got: $e1" }'
+                'Write-Output "[GATE-7M] PASS 7m-01"'
                 '# 7m-02: Malformed build-provenance.json -> PROVENANCE_MALFORMED'
+                'Write-Output "[GATE-7M] START 7m-02"'
                 '$badProv = Join-Path $WorkDir "bad_prov.json"'
                 '[System.IO.File]::WriteAllText($badProv, "{broken-json", [System.Text.UTF8Encoding]::new($false))'
                 '$e2 = ""'
                 'try { [void](& $provFnName -ProvenancePath $badProv -TargetCommit $TargetCommit -ActualArchiveSha $validSha -ExtractedRootDir $modernDir) } catch { $e2 = $_.Exception.Message }'
                 'if ($e2 -notmatch "^PROVENANCE_MALFORMED:") { throw "7m-02 expected PROVENANCE_MALFORMED, got: $e2" }'
+                'Write-Output "[GATE-7M] PASS 7m-02"'
                 '# 7m-03: Provenance commit mismatch -> PROVENANCE_MISMATCH'
+                'Write-Output "[GATE-7M] START 7m-03"'
                 '$misProv = Join-Path $WorkDir "mis_prov.json"'
                 '[System.IO.File]::WriteAllText($misProv, ("{`"commitSha`":`"" + ("b" * 40) + "`",`"archiveSha256`":`"$validSha`"}"), [System.Text.UTF8Encoding]::new($false))'
                 '$e3 = ""'
                 'try { [void](& $provFnName -ProvenancePath $misProv -TargetCommit $TargetCommit -ActualArchiveSha $validSha -ExtractedRootDir $modernDir) } catch { $e3 = $_.Exception.Message }'
                 'if ($e3 -notmatch "^PROVENANCE_MISMATCH:") { throw "7m-03 expected PROVENANCE_MISMATCH, got: $e3" }'
+                'Write-Output "[GATE-7M] PASS 7m-03"'
                 '# 7m-04: Modern release with valid provenance but missing ScannerTimeCli.manifest.json -> SCANNER_MANIFEST_REQUIRED'
+                'Write-Output "[GATE-7M] START 7m-04"'
                 '$okProv = Join-Path $WorkDir "ok_prov.json"'
                 '[System.IO.File]::WriteAllText($okProv, ("{`"sourceCommitSha`":`"$TargetCommit`",`"releasePackageSha256`":`"$validSha`"}"), [System.Text.UTF8Encoding]::new($false))'
                 '$e4 = ""'
                 'try { [void](& $provFnName -ProvenancePath $okProv -TargetCommit $TargetCommit -ActualArchiveSha $validSha -ExtractedRootDir $modernDir -ReleaseCapability "SCANNER_TIME_CAPABLE") } catch { $e4 = $_.Exception.Message }'
                 'if ($e4 -notmatch "^SCANNER_MANIFEST_REQUIRED:") { throw "7m-04 expected SCANNER_MANIFEST_REQUIRED, got: $e4" }'
+                'Write-Output "[GATE-7M] PASS 7m-04"'
                 '# 7m-05: Modern release with bundled provenance and mismatched scanner manifest commit -> SCANNER_MANIFEST_MISMATCH'
+                'Write-Output "[GATE-7M] START 7m-05"'
                 '[System.IO.File]::WriteAllText((Join-Path $modernDir "build-provenance.json"), ("{`"commitSha`":`"$TargetCommit`"}"), [System.Text.UTF8Encoding]::new($false))'
                 '[System.IO.File]::WriteAllText((Join-Path $modernDir "ScannerReader\ScannerTimeCli.manifest.json"), ("{`"buildProvenance`":{`"sourceCommitSha`":`"" + ("c" * 40) + "`"},`"files`":[]}"), [System.Text.UTF8Encoding]::new($false))'
                 '$e5 = ""'
                 'try { [void](& $provFnName -ProvenancePath "" -TargetCommit $TargetCommit -ActualArchiveSha $validSha -ExtractedRootDir $modernDir -ReleaseCapability "SCANNER_TIME_CAPABLE") } catch { $e5 = $_.Exception.Message }'
                 'if ($e5 -notmatch "^SCANNER_MANIFEST_MISMATCH:") { throw "7m-05 expected SCANNER_MANIFEST_MISMATCH, got: $e5" }'
+                'Write-Output "[GATE-7M] PASS 7m-05"'
                 '# 7m-06: Explicitly authorized LEGACY_PRE_SCANNER_TIME without ScannerTimeCli -> LEGACY_COMPATIBILITY_AUTHORIZED'
+                'Write-Output "[GATE-7M] START 7m-06"'
                 '$legacyDir = Join-Path $WorkDir "legacy_extracted"'
                 'New-Item -ItemType Directory -Path $legacyDir -Force | Out-Null'
                 '$legRes = & $provFnName -ProvenancePath "" -TargetCommit $TargetCommit -ActualArchiveSha $validSha -ExtractedRootDir $legacyDir -ReleaseCapability "LEGACY_PRE_SCANNER_TIME" -AllowLegacyWithoutExternalMetadata'
                 'if ($legRes.Mode -ne "LEGACY_COMPATIBILITY_AUTHORIZED") { throw "7m-06 expected LEGACY_COMPATIBILITY_AUTHORIZED, got $($legRes.Mode)" }'
+                'Write-Output "[GATE-7M] PASS 7m-06"'
                 '# 7m-07: Legacy archive masquerading with ScannerTimeCli.exe -> SCANNER_MANIFEST_MISMATCH'
+                'Write-Output "[GATE-7M] START 7m-07"'
                 '$e7 = ""'
                 'try { [void](& $provFnName -ProvenancePath "" -TargetCommit $TargetCommit -ActualArchiveSha $validSha -ExtractedRootDir $modernDir -ReleaseCapability "LEGACY_PRE_SCANNER_TIME" -AllowLegacyWithoutExternalMetadata) } catch { $e7 = $_.Exception.Message }'
                 'if ($e7 -notmatch "^SCANNER_MANIFEST_MISMATCH:") { throw "7m-07 expected SCANNER_MANIFEST_MISMATCH, got: $e7" }'
+                'Write-Output "[GATE-7M] PASS 7m-07"'
                 '# 7m-08: Non-.git forward-only ancestry verification via Invoke-SamAttForwardAncestryCheck'
                 'function Write-Gate7mReleaseManifest {'
                 '    param([string]$AppDir, [string]$CommitSha, [string]$Version = "2.0.0", [string]$Provenance = "ci106-gate7m-fixture")'
@@ -2072,102 +2166,125 @@ try {
                 '    [System.IO.File]::WriteAllText((Join-Path $AppDir "release-manifest.json"), $manifestJson, (New-Object System.Text.UTF8Encoding($false)))'
                 '}'
                 '$verRt = Resolve-SamAttTrustedVerifierRuntime -SamAttRoot $WorkDir -DeploymentsDir $WorkDir -ToolkitRoot $WorkspaceRoot'
+                'Write-Output ("[GATE-7M] DIAG verifierRuntimeSource=" + $verRt.Source + " verifierRuntimeDir=" + $verRt.RuntimeDir)'
                 '$nonGitApp = Join-Path $WorkDir "nongit_app"'
                 'New-Item -ItemType Directory -Path $nonGitApp -Force | Out-Null'
                 'Set-Content -Path (Join-Path $nonGitApp "package.json") -Value "{`"name`":`"sam-att`"}" -Encoding ASCII'
                 '# 7m-08a: Missing release-manifest.json on existing app -> INVALID_INSTALLATION_IDENTITY'
+                'Write-Output "[GATE-7M] START 7m-08a"'
                 '$e8a = ""'
                 'try { [void](Invoke-SamAttForwardAncestryCheck -NodeExe $NodeExe -VerifierRuntime $verRt -ApprovedReleasesPath $PolicyPath -AppDir $nonGitApp -ApprovedReleaseId "rel-ci-upgrade" -TargetCommit $TargetCommit -EnvFilePath $EnvFilePath) } catch { $e8a = $_.Exception.Message }'
                 'if ($e8a -notmatch "^INVALID_INSTALLATION_IDENTITY:") { throw "7m-08a expected INVALID_INSTALLATION_IDENTITY, got: $e8a" }'
+                'Write-Output "[GATE-7M] PASS 7m-08a"'
                 '# 7m-08a2: Incomplete release-manifest.json missing version -> INVALID_INSTALLATION_IDENTITY'
+                'Write-Output "[GATE-7M] START 7m-08a2"'
                 '[System.IO.File]::WriteAllText((Join-Path $nonGitApp "release-manifest.json"), ("{`"commitSha`":`"$TargetCommit`"}" + "`n"), (New-Object System.Text.UTF8Encoding($false)))'
                 '$e8a2 = ""'
                 'try { [void](Invoke-SamAttForwardAncestryCheck -NodeExe $NodeExe -VerifierRuntime $verRt -ApprovedReleasesPath $PolicyPath -AppDir $nonGitApp -ApprovedReleaseId "rel-ci-upgrade" -TargetCommit $TargetCommit -EnvFilePath $EnvFilePath) } catch { $e8a2 = $_.Exception.Message }'
                 'if ($e8a2 -notmatch "^INVALID_INSTALLATION_IDENTITY:") { throw "7m-08a2 expected INVALID_INSTALLATION_IDENTITY, got: $e8a2" }'
+                'Write-Output "[GATE-7M] PASS 7m-08a2"'
                 '# 7m-08a3: Invalid commitSha in release-manifest.json -> INVALID_INSTALLATION_IDENTITY'
+                'Write-Output "[GATE-7M] START 7m-08a3"'
                 'Write-Gate7mReleaseManifest -AppDir $nonGitApp -CommitSha "not-a-valid-commit-sha" -Version "2.0.0"'
                 '$e8a3 = ""'
                 'try { [void](Invoke-SamAttForwardAncestryCheck -NodeExe $NodeExe -VerifierRuntime $verRt -ApprovedReleasesPath $PolicyPath -AppDir $nonGitApp -ApprovedReleaseId "rel-ci-upgrade" -TargetCommit $TargetCommit -EnvFilePath $EnvFilePath) } catch { $e8a3 = $_.Exception.Message }'
                 'if ($e8a3 -notmatch "^INVALID_INSTALLATION_IDENTITY:") { throw "7m-08a3 expected INVALID_INSTALLATION_IDENTITY, got: $e8a3" }'
+                'Write-Output "[GATE-7M] PASS 7m-08a3"'
                 '# 7m-08b: Complete canonical release-manifest.json with commitSha == TargetCommit -> NO_UPDATE_AVAILABLE'
+                'Write-Output "[GATE-7M] START 7m-08b"'
                 'Write-Gate7mReleaseManifest -AppDir $nonGitApp -CommitSha $TargetCommit -Version "2.0.0"'
                 '$e8b = ""'
                 'try { [void](Invoke-SamAttForwardAncestryCheck -NodeExe $NodeExe -VerifierRuntime $verRt -ApprovedReleasesPath $PolicyPath -AppDir $nonGitApp -ApprovedReleaseId "rel-ci-upgrade" -TargetCommit $TargetCommit -EnvFilePath $EnvFilePath) } catch { $e8b = $_.Exception.Message }'
                 'if ($e8b -notmatch "^NO_UPDATE_AVAILABLE:") { throw "7m-08b expected NO_UPDATE_AVAILABLE, got: $e8b" }'
+                'Write-Output "[GATE-7M] PASS 7m-08b"'
                 '# 7m-08c: Complete canonical release-manifest.json with commitSha == InstalledCommit + bare boolean proof -> INVALID_ANCESTRY_PROOF'
+                'Write-Output "[GATE-7M] START 7m-08c"'
                 'Write-Gate7mReleaseManifest -AppDir $nonGitApp -CommitSha $InstalledCommit -Version "2.0.0"'
                 '$bareBoolProof = Join-Path $WorkDir "bare_bool_proof.json"'
                 '[System.IO.File]::WriteAllText($bareBoolProof, "true", (New-Object System.Text.UTF8Encoding($false)))'
                 '$e8c = ""'
                 'try { [void](Invoke-SamAttForwardAncestryCheck -NodeExe $NodeExe -VerifierRuntime $verRt -ApprovedReleasesPath $PolicyPath -AppDir $nonGitApp -ApprovedReleaseId "rel-ci-upgrade" -TargetCommit $TargetCommit -EnvFilePath $EnvFilePath -ProofFilePath $bareBoolProof) } catch { $e8c = $_.Exception.Message }'
                 'if ($e8c -notmatch "^INVALID_ANCESTRY_PROOF:") { throw "7m-08c expected INVALID_ANCESTRY_PROOF, got: $e8c" }'
-                '# 7m-08c2: Complete canonical release-manifest.json with commitSha == InstalledCommit + tampered signed proof -> INVALID_ANCESTRY_PROOF'
+                'Write-Output "[GATE-7M] PASS 7m-08c"'
+                '# 7m-08c2: Complete canonical release-manifest.json with commitSha == InstalledCommit + tampered signed proof (separate file) -> INVALID_ANCESTRY_PROOF'
+                'Write-Output "[GATE-7M] START 7m-08c2"'
                 '$tamperedProofObj = (Get-Content -LiteralPath $ProofPath -Raw -Encoding UTF8) | ConvertFrom-Json'
                 '$tamperedProofObj.hmacSignature = ("0" * 64)'
                 '$tamperedProof = Join-Path $WorkDir "tampered_proof.json"'
+                'if ([System.IO.Path]::GetFullPath($tamperedProof) -eq [System.IO.Path]::GetFullPath($ProofPath)) { throw "7m-08c2 tampered_proof.json must be separate from original ProofPath" }'
                 '[System.IO.File]::WriteAllText($tamperedProof, (($tamperedProofObj | ConvertTo-Json -Depth 6).Replace("`r`n", "`n").Replace("`r", "`n") + "`n"), (New-Object System.Text.UTF8Encoding($false)))'
                 '$e8c2 = ""'
                 'try { [void](Invoke-SamAttForwardAncestryCheck -NodeExe $NodeExe -VerifierRuntime $verRt -ApprovedReleasesPath $PolicyPath -AppDir $nonGitApp -ApprovedReleaseId "rel-ci-upgrade" -TargetCommit $TargetCommit -EnvFilePath $EnvFilePath -ProofFilePath $tamperedProof) } catch { $e8c2 = $_.Exception.Message }'
                 'if ($e8c2 -notmatch "^INVALID_ANCESTRY_PROOF:") { throw "7m-08c2 expected INVALID_ANCESTRY_PROOF, got: $e8c2" }'
+                '$proofShaBefore8d = (Get-FileHash -LiteralPath $ProofPath -Algorithm SHA256).Hash.ToLowerInvariant()'
+                'if (-not [string]::IsNullOrWhiteSpace($ExpectedProofSha256) -and $proofShaBefore8d -ne $ExpectedProofSha256.ToLowerInvariant()) { throw "7m-08c2 mutated original ProofPath: expected $ExpectedProofSha256, got $proofShaBefore8d" }'
+                'Write-Output ("[GATE-7M] PASS 7m-08c2 proofFileSha256=" + $proofShaBefore8d)'
                 '# 7m-08d: Complete canonical release-manifest.json (preserved from 7m-08c) + valid signed proof -> FORWARD_DESCENDANT'
+                'Write-Output "[GATE-7M] START 7m-08d"'
                 '$ok8d = Invoke-SamAttForwardAncestryCheck -NodeExe $NodeExe -VerifierRuntime $verRt -ApprovedReleasesPath $PolicyPath -AppDir $nonGitApp -ApprovedReleaseId "rel-ci-upgrade" -TargetCommit $TargetCommit -EnvFilePath $EnvFilePath -ProofFilePath $ProofPath'
                 'if (-not $ok8d.ok -or $ok8d.relation -ne "FORWARD_DESCENDANT") { throw "7m-08d expected FORWARD_DESCENDANT pass" }'
+                'if ($ok8d.diagnostics.signingContextSource -ne "EXPLICIT_ENV_FILE:JWT_SECRET" -or $ok8d.diagnostics.explicitEnvFileSupplied -ne $true) { throw "7m-08d unexpected signingContextSource: $($ok8d.diagnostics.signingContextSource)" }'
+                'Write-Output ("[GATE-7M] PASS 7m-08d signingContextSource=" + $ok8d.diagnostics.signingContextSource + " explicitEnvFileSupplied=" + $ok8d.diagnostics.explicitEnvFileSupplied + " envOverridePresent=" + $ok8d.diagnostics.envOverridePresent + " proofFileSha256=" + $ok8d.diagnostics.proofFileSha256 + " proofDigest=" + $ok8d.diagnostics.proofDigest + " canonicalPayloadDigest=" + $ok8d.diagnostics.canonicalPayloadDigest + " installedCommit=" + $ok8d.installedCommitSha + " targetCommit=" + $ok8d.targetCommitSha + " approvedReleaseId=" + $ok8d.diagnostics.approvedReleaseId + " verifierExitCode=" + $ok8d.verifierExitCode)'
+                '# 7m-08e: Conflicting inherited JWT_SECRET + SAM_ATT_ANCESTRY_PROOF_SECRET + NODE_ENV=production + SAM_ATT_ENV_PATH must NOT override explicit -EnvFilePath'
+                'Write-Output "[GATE-7M] START 7m-08e"'
+                '$conflictEnvPath = Join-Path $WorkDir "conflicting_foreign.env"'
+                '[System.IO.File]::WriteAllText($conflictEnvPath, ("JWT_SECRET=`"foreign_conflicting_env_secret_must_never_win_32b`"" + "`n"), (New-Object System.Text.UTF8Encoding($false)))'
+                '$snap8e = Save-SamAttProcessEnvSnapshot -Names @("NODE_ENV", "SAM_ATT_ENV_PATH", "JWT_SECRET", "SAM_ATT_ANCESTRY_PROOF_SECRET")'
+                'try {'
+                '    [System.Environment]::SetEnvironmentVariable("NODE_ENV", "production", "Process")'
+                '    [System.Environment]::SetEnvironmentVariable("SAM_ATT_ENV_PATH", $conflictEnvPath, "Process")'
+                '    [System.Environment]::SetEnvironmentVariable("JWT_SECRET", "conflicting_process_jwt_secret_must_not_win_32b", "Process")'
+                '    [System.Environment]::SetEnvironmentVariable("SAM_ATT_ANCESTRY_PROOF_SECRET", "conflicting_process_ancestry_secret_not_win_32b", "Process")'
+                '    $ok8e = Invoke-SamAttForwardAncestryCheck -NodeExe $NodeExe -VerifierRuntime $verRt -ApprovedReleasesPath $PolicyPath -AppDir $nonGitApp -ApprovedReleaseId "rel-ci-upgrade" -TargetCommit $TargetCommit -EnvFilePath $EnvFilePath -ProofFilePath $ProofPath'
+                '    if (-not $ok8e.ok -or $ok8e.relation -ne "FORWARD_DESCENDANT" -or $ok8e.diagnostics.signingContextSource -ne "EXPLICIT_ENV_FILE:JWT_SECRET" -or $ok8e.diagnostics.envOverridePresent -ne $true) { throw "7m-08e explicit -EnvFilePath must deterministically win over conflicting inherited env" }'
+                '    Write-Output ("[GATE-7M] PASS 7m-08e signingContextSource=" + $ok8e.diagnostics.signingContextSource + " explicitEnvFileSupplied=" + $ok8e.diagnostics.explicitEnvFileSupplied + " envOverridePresent=" + $ok8e.diagnostics.envOverridePresent + " verifierExitCode=" + $ok8e.verifierExitCode)'
+                '} finally {'
+                '    Restore-SamAttProcessEnvSnapshot -Snapshot $snap8e'
+                '}'
                 'Write-Output "CI103_GATE_7M_PASS"'
                 'exit 0'
             ) -join "`r`n"
             [System.IO.File]::WriteAllText($ci103ProbeScript, ($ci103ProbeBody + "`r`n"), (New-Object System.Text.UTF8Encoding($false)))
-            $gate7mAst = Test-SamAttScriptParamBlockAst -ScriptPath $ci103ProbeScript -ExpectedParameters @("BootstrapPath", "StageScriptPath", "WorkDir", "TargetCommit", "InstalledCommit", "NodeExe", "WorkspaceRoot", "PolicyPath", "EnvFilePath", "ProofPath") -RequireParamBlock -RequireAscii -FailureCode "CI103_GATE_7M_PROBE_AST_INVALID"
+            $gate7mAst = Test-SamAttScriptParamBlockAst -ScriptPath $ci103ProbeScript -ExpectedParameters @("BootstrapPath", "StageScriptPath", "WorkDir", "TargetCommit", "InstalledCommit", "NodeExe", "WorkspaceRoot", "PolicyPath", "EnvFilePath", "ProofPath", "ExpectedProofSha256") -RequireParamBlock -RequireAscii -FailureCode "CI103_GATE_7M_PROBE_AST_INVALID"
             Assert-Condition ($gate7mAst.Ok -and $gate7mAst.HasParamBlock -and $gate7mAst.ParseErrorCount -eq 0) "Gate 7m probe script must pass PS 5.1 AST + 7-bit ASCII validation"
-            $gate7mRes = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
-                "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                "-File", $ci103ProbeScript,
-                "-BootstrapPath", $cleanBootstrapPs1,
-                "-StageScriptPath", $stageScriptClean,
-                "-WorkDir", $ci103ProbeDir,
-                "-TargetCommit", $targetCommit,
-                "-InstalledCommit", $installedCommit,
-                "-NodeExe", $nodeInfo.NodeExe,
-                "-WorkspaceRoot", $WorkspaceRoot,
-                "-PolicyPath", $policyPath,
-                "-EnvFilePath", $prodEnvFilePath,
-                "-ProofPath", $ciAncestryProofPath
-            ) -WorkingDirectory $ciTemp -FailureCode "CI103_GATE_7M_FAILED"
-            Assert-Condition ($gate7mRes.ExitCode -eq 0 -and ($gate7mRes.StdOut -match "CI103_GATE_7M_PASS")) "Gate 7m CI #103 PS 5.1 regression checks must pass: $($gate7mRes.StdOut) $($gate7mRes.StdErr)"
+            $gate7mEnvSnap = Save-SamAttProcessEnvSnapshot -Names @("NODE_ENV", "SAM_ATT_ENV_PATH", "SAM_ATT_ROOT", "JWT_SECRET", "SAM_ATT_ANCESTRY_PROOF_SECRET", "SAM_ATT_TEST_ISOLATION")
+            $gate7mRes = $null
+            try {
+                foreach ($scrub7m in @("SAM_ATT_ENV_PATH", "JWT_SECRET", "SAM_ATT_ANCESTRY_PROOF_SECRET")) {
+                    [System.Environment]::SetEnvironmentVariable($scrub7m, $null, "Process")
+                }
+                $gate7mRes = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
+                    "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                    "-File", $ci103ProbeScript,
+                    "-BootstrapPath", $cleanBootstrapPs1,
+                    "-StageScriptPath", $stageScriptClean,
+                    "-WorkDir", $ci103ProbeDir,
+                    "-TargetCommit", $targetCommit,
+                    "-InstalledCommit", $installedCommit,
+                    "-NodeExe", $nodeInfo.NodeExe,
+                    "-WorkspaceRoot", $WorkspaceRoot,
+                    "-PolicyPath", $policyPath,
+                    "-EnvFilePath", $prodEnvFilePath,
+                    "-ProofPath", $ciAncestryProofPath,
+                    "-ExpectedProofSha256", $ciAncestryProofSha256
+                ) -WorkingDirectory $ciTemp -FailureCode "CI103_GATE_7M_FAILED"
+            } finally {
+                Restore-SamAttProcessEnvSnapshot -Snapshot $gate7mEnvSnap
+            }
+            $gate7mCombinedOut = ($gate7mRes.StdOut + "`n" + $gate7mRes.StdErr)
+            Assert-Condition ($gate7mRes.ExitCode -eq 0 -and ($gate7mRes.StdOut -match "CI103_GATE_7M_PASS")) "Gate 7m CI #103/107 PS 5.1 regression checks must pass: $gate7mCombinedOut"
+            foreach ($expectedMarker in @("[GATE-7M] PASS 7m-08a", "[GATE-7M] PASS 7m-08a2", "[GATE-7M] PASS 7m-08a3", "[GATE-7M] PASS 7m-08b", "[GATE-7M] PASS 7m-08c", "[GATE-7M] PASS 7m-08c2", "[GATE-7M] PASS 7m-08d", "[GATE-7M] PASS 7m-08e")) {
+                Assert-Condition ($gate7mRes.StdOut.Contains($expectedMarker)) "Gate 7m output missing required case marker '$expectedMarker'"
+            }
+            foreach ($forbiddenSecret in @("ci_upgrade_test_signing_secret_minimum_32_bytes_ok", "ext_ci_upgrade_test_signing_secret_32_bytes_ok", "foreign_conflicting_env_secret_must_never_win_32b", "conflicting_process_jwt_secret_must_not_win_32b", "conflicting_process_ancestry_secret_not_win_32b", 'Keep#Protected$Password123')) {
+                Assert-Condition (-not $gate7mCombinedOut.Contains($forbiddenSecret)) "Gate 7m diagnostics must NEVER leak raw secrets!"
+            }
+            Assert-CiAncestryProofUnchanged -StageLabel "AfterGate7m"
             $global:LASTEXITCODE = 0
-            Write-Host "[PASS] Regression Gate 7m (7m-01 .. 7m-08): PS 5.1 provenance binding, modern/legacy metadata & non-.git forward-only enforcement verified!" -ForegroundColor Green
+            Write-Host "[PASS] Regression Gate 7m (7m-01 .. 7m-08): PS 5.1 provenance binding, metadata, non-.git forward-only enforcement & signing context isolation (a..e) verified!" -ForegroundColor Green
 
-            $test9BodyPassed = $true
             $stageOuterBodyPassed = $true
             $upgradeSuiteAllPassed = $true
-        } finally {
-            $test9CleanupErrs = New-Object System.Collections.Generic.List[string]
-            try {
-                Restore-SamAttProcessEnvSnapshot -Snapshot $origRunnerEnvSnap
-            } catch {
-                [void]$test9CleanupErrs.Add("WIN_CI_ENV_RESTORE_FAILED (origRunnerEnvSnap): " + $_.Exception.Message)
-            }
-            foreach ($cleanupTarget in @($sentinelFile, $extRoot)) {
-                if ([string]::IsNullOrWhiteSpace($cleanupTarget)) { continue }
-                try {
-                    if (Test-Path -LiteralPath $cleanupTarget) {
-                        Remove-Item -LiteralPath $cleanupTarget -Recurse -Force -ErrorAction Stop
-                    }
-                    if (Test-Path -LiteralPath $cleanupTarget) {
-                        [void]$test9CleanupErrs.Add("CLEANUP_PATH_REMAINED: $cleanupTarget")
-                    }
-                } catch {
-                    [void]$test9CleanupErrs.Add(("CLEANUP_REMOVE_FAILED ({0}): {1}" -f $cleanupTarget, $_.Exception.Message))
-                }
-            }
-            if ($test9CleanupErrs.Count -gt 0) {
-                $t9ErrSummary = $test9CleanupErrs -join "; "
-                if ($test9BodyPassed) {
-                    throw "WIN_CI_CLEANUP_FAILED: Test 9 finally cleanup/env restore failed: $t9ErrSummary"
-                } else {
-                    Write-Warning "WIN_CI_CLEANUP_WARN (Test 9 primary failure preserved): $t9ErrSummary"
-                }
-            }
-        }
     } finally {
         $outerStageErrs = New-Object System.Collections.Generic.List[string]
         try {
