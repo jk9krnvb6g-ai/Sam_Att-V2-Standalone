@@ -13,7 +13,9 @@ import {
 } from '../src/modules/deployment/releaseSelection.ts';
 import {
   computeBoundedDeployRequestHash,
+  loadApprovedReleasePolicy,
   validateBoundedDeployRequestSchema,
+  verifyApprovedRollbackTarget,
   type ApprovedReleaseEntry,
   type BoundedDeployRequest,
 } from '../src/modules/deployment/releasePolicy.ts';
@@ -21,6 +23,7 @@ import {
   diagnoseDeploymentFailure,
   verifyGitHubReleaseAssetMetadata,
 } from '../src/modules/deployment/githubUpdateCenter.ts';
+import { inspectInstalledReleaseIdentity } from '../src/config/release.ts';
 
 const CURRENT_FILE = fileURLToPath(import.meta.url);
 const CURRENT_DIR = path.dirname(CURRENT_FILE);
@@ -965,6 +968,302 @@ test('HOTFIX #24.4 CI #103 Regression Suite: Provenance Binding, 7-Path Metadata
       const uniVerObj = JSON.parse(uniVerify.stdout) as { ok: boolean; relation: string };
       assert.equal(uniVerObj.ok, true);
       assert.equal(uniVerObj.relation, 'FORWARD_DESCENDANT');
+    });
+
+    // -----------------------------------------------------------------------
+    // WIN106-01..WIN106-12: Gate 7m Canonical Release Manifest & 12-Case Forward-Only Matrix
+    // -----------------------------------------------------------------------
+    await t.test('WIN106-01..12: Gate 7m canonical release-manifest fixture contract & complete 12-case fail-closed identity/ancestry matrix', () => {
+      const envFile106 = path.join(tmpDir, 'win106.env');
+      fs.writeFileSync(envFile106, `JWT_SECRET="${testSecret}"\n`, 'utf8');
+
+      const policyDir106 = path.join(tmpDir, 'win106-policy');
+      fs.mkdirSync(policyDir106, { recursive: true });
+      const policyFile106 = path.join(policyDir106, 'approved-releases.json');
+      fs.writeFileSync(
+        policyFile106,
+        JSON.stringify(
+          {
+            schemaVersion: 1,
+            autoUpdate: false,
+            allowedRepository: 'jk9krnvb6g-ai/Sam_Att-V2-Standalone',
+            allowedBranch: 'main',
+            updatedAt: new Date().toISOString(),
+            approvedReleases: [
+              {
+                id: 'rel-win106-target',
+                version: '2.0.0',
+                releaseTag: 'v2.1.38',
+                commitSha: hist.targetCommit,
+                artifactSha256: validArchiveSha,
+                minSchemaVersion: '006',
+                publishedAt: new Date().toISOString(),
+                provenance: 'win106-test',
+                notesThai: 'CI #106 forward target',
+                rollbackAllowed: true,
+                releaseCapability: 'SCANNER_TIME_CAPABLE',
+              } satisfies ApprovedReleaseEntry,
+              {
+                id: 'rel-win106-older',
+                version: '2.0.0',
+                releaseTag: 'v2.1.30',
+                commitSha: hist.olderCommit,
+                artifactSha256: validArchiveSha,
+                minSchemaVersion: '006',
+                publishedAt: new Date().toISOString(),
+                provenance: 'win106-test',
+                notesThai: 'CI #106 older rollback-approved release',
+                rollbackAllowed: true,
+                releaseCapability: 'SCANNER_TIME_CAPABLE',
+              } satisfies ApprovedReleaseEntry,
+              {
+                id: 'rel-win106-diverged',
+                version: '2.0.0',
+                releaseTag: 'v2.1.38-div',
+                commitSha: hist.divergedCommit,
+                artifactSha256: validArchiveSha,
+                minSchemaVersion: '006',
+                publishedAt: new Date().toISOString(),
+                provenance: 'win106-test',
+                notesThai: 'CI #106 diverged release',
+                rollbackAllowed: false,
+                releaseCapability: 'SCANNER_TIME_CAPABLE',
+              } satisfies ApprovedReleaseEntry,
+            ],
+          },
+          null,
+          2
+        ),
+        'utf8'
+      );
+
+      const writeCanonicalManifest = (appDir: string, commitSha: string, version = '2.0.0') => {
+        const shortSha = commitSha.length >= 8 ? commitSha.slice(0, 8) : commitSha;
+        const payload = {
+          serviceName: 'Sam_Att V2 Standalone',
+          version,
+          releaseId: `v${version}-${shortSha}`,
+          commitSha,
+          buildTimestamp: '2026-12-01T00:00:00.000Z',
+          provenance: 'ci106-gate7m-fixture',
+        };
+        fs.writeFileSync(
+          path.join(appDir, 'release-manifest.json'),
+          JSON.stringify(payload, null, 2) + '\n',
+          'utf8'
+        );
+      };
+
+      const validProofPath = path.join(tmpDir, 'win106-valid-proof.json');
+      const createProofRes = runCliStage([
+        'create-ancestry-proof',
+        '--policy',
+        policyFile106,
+        '--installed-commit',
+        hist.installedCommit,
+        '--target-commit',
+        hist.targetCommit,
+        '--git-repo-dir',
+        hist.repoDir,
+        '--env-file',
+        envFile106,
+        '--no-github-compare',
+        '--out',
+        validProofPath,
+      ]);
+      assert.equal(createProofRes.exitCode, 0, `WIN106 create-ancestry-proof failed: ${formatCliStageDiagnostics(createProofRes)}`);
+
+      const appDir = path.join(tmpDir, 'win106-nongit-app');
+      fs.mkdirSync(appDir, { recursive: true });
+      fs.writeFileSync(path.join(appDir, 'package.json'), '{"name":"sam-att"}\n', 'utf8');
+
+      // WIN106-01: No release-manifest.json on existing non-.git app -> INVALID_INSTALLATION_IDENTITY
+      const idNoManifest = inspectInstalledReleaseIdentity(appDir, { requireManifest: true });
+      assert.equal(idNoManifest.identityValid, false);
+      assert.equal(idNoManifest.errorCode, 'INVALID_INSTALLATION_IDENTITY');
+      const r01 = runCliStage([
+        'verify-ancestry', '--policy', policyFile106, '--app-dir', appDir,
+        '--release-id', 'rel-win106-target', '--target-commit', hist.targetCommit,
+        '--env-file', envFile106, '--no-github-compare',
+      ]);
+      assert.notEqual(r01.exitCode, 0);
+      assert.ok(r01.stderr.includes('INVALID_INSTALLATION_IDENTITY'), `WIN106-01: ${r01.stderr}`);
+
+      // WIN106-02: Incomplete manifest missing version -> INVALID_INSTALLATION_IDENTITY (validator NOT weakened)
+      fs.writeFileSync(
+        path.join(appDir, 'release-manifest.json'),
+        JSON.stringify({ commitSha: hist.targetCommit }) + '\n',
+        'utf8'
+      );
+      const idMissingVersion = inspectInstalledReleaseIdentity(appDir, { requireManifest: true });
+      assert.equal(idMissingVersion.identityValid, false);
+      assert.equal(idMissingVersion.errorCode, 'INVALID_INSTALLATION_IDENTITY');
+      const r02 = runCliStage([
+        'verify-ancestry', '--policy', policyFile106, '--app-dir', appDir,
+        '--release-id', 'rel-win106-target', '--target-commit', hist.targetCommit,
+        '--env-file', envFile106, '--no-github-compare',
+      ]);
+      assert.notEqual(r02.exitCode, 0);
+      assert.ok(r02.stderr.includes('INVALID_INSTALLATION_IDENTITY'), `WIN106-02: ${r02.stderr}`);
+
+      // WIN106-03: Manifest with invalid commitSha -> INVALID_INSTALLATION_IDENTITY
+      writeCanonicalManifest(appDir, 'not-a-valid-commit-sha', '2.0.0');
+      const idBadSha = inspectInstalledReleaseIdentity(appDir, { requireManifest: true });
+      assert.equal(idBadSha.identityValid, false);
+      assert.equal(idBadSha.errorCode, 'INVALID_INSTALLATION_IDENTITY');
+      const r03 = runCliStage([
+        'verify-ancestry', '--policy', policyFile106, '--app-dir', appDir,
+        '--release-id', 'rel-win106-target', '--target-commit', hist.targetCommit,
+        '--env-file', envFile106, '--no-github-compare',
+      ]);
+      assert.notEqual(r03.exitCode, 0);
+      assert.ok(r03.stderr.includes('INVALID_INSTALLATION_IDENTITY'), `WIN106-03: ${r03.stderr}`);
+
+      // WIN106-04: Valid canonical manifest with commitSha == target -> NO_UPDATE_AVAILABLE
+      writeCanonicalManifest(appDir, hist.targetCommit, '2.0.0');
+      const idSame = inspectInstalledReleaseIdentity(appDir, { requireManifest: true });
+      assert.equal(idSame.identityValid, true);
+      assert.equal(idSame.version, '2.0.0');
+      assert.equal(idSame.commitSha, hist.targetCommit);
+      const r04 = runCliStage([
+        'verify-ancestry', '--policy', policyFile106, '--app-dir', appDir,
+        '--release-id', 'rel-win106-target', '--target-commit', hist.targetCommit,
+        '--env-file', envFile106, '--no-github-compare',
+      ]);
+      assert.notEqual(r04.exitCode, 0);
+      assert.ok(r04.stderr.includes('NO_UPDATE_AVAILABLE'), `WIN106-04: ${r04.stderr}`);
+
+      // WIN106-05: Valid canonical manifest (installed) + bare boolean proof -> INVALID_ANCESTRY_PROOF
+      writeCanonicalManifest(appDir, hist.installedCommit, '2.0.0');
+      const bareBoolPath = path.join(tmpDir, 'win106-bare-bool.json');
+      fs.writeFileSync(bareBoolPath, 'true', 'utf8');
+      const r05 = runCliStage([
+        'verify-ancestry', '--policy', policyFile106, '--app-dir', appDir,
+        '--release-id', 'rel-win106-target', '--target-commit', hist.targetCommit,
+        '--env-file', envFile106, '--proof-file', bareBoolPath, '--no-github-compare',
+      ]);
+      assert.notEqual(r05.exitCode, 0);
+      assert.ok(r05.stderr.includes('INVALID_ANCESTRY_PROOF'), `WIN106-05: ${r05.stderr}`);
+
+      // WIN106-06: Valid canonical manifest (installed) + tampered signed proof -> INVALID_ANCESTRY_PROOF
+      const tamperedPath = path.join(tmpDir, 'win106-tampered-proof.json');
+      const parsedValidProof = JSON.parse(fs.readFileSync(validProofPath, 'utf8')) as Record<string, unknown>;
+      fs.writeFileSync(
+        tamperedPath,
+        JSON.stringify({ ...parsedValidProof, hmacSignature: '0'.repeat(64) }, null, 2) + '\n',
+        'utf8'
+      );
+      const r06 = runCliStage([
+        'verify-ancestry', '--policy', policyFile106, '--app-dir', appDir,
+        '--release-id', 'rel-win106-target', '--target-commit', hist.targetCommit,
+        '--env-file', envFile106, '--proof-file', tamperedPath, '--no-github-compare',
+      ]);
+      assert.notEqual(r06.exitCode, 0);
+      assert.ok(r06.stderr.includes('INVALID_ANCESTRY_PROOF'), `WIN106-06: ${r06.stderr}`);
+
+      // WIN106-07: Valid canonical manifest (installed) + valid signed proof -> FORWARD_DESCENDANT
+      const r07 = runCliStage([
+        'verify-ancestry', '--policy', policyFile106, '--app-dir', appDir,
+        '--release-id', 'rel-win106-target', '--target-commit', hist.targetCommit,
+        '--env-file', envFile106, '--proof-file', validProofPath, '--no-github-compare',
+      ]);
+      assert.equal(r07.exitCode, 0, `WIN106-07: ${formatCliStageDiagnostics(r07)}`);
+      const r07Json = JSON.parse(r07.stdout) as { ok: boolean; relation: string };
+      assert.equal(r07Json.ok, true);
+      assert.equal(r07Json.relation, 'FORWARD_DESCENDANT');
+
+      // WIN106-08: Older target -> DOWNGRADE_NOT_ALLOWED
+      const r08 = runCliStage([
+        'verify-ancestry', '--policy', policyFile106, '--app-dir', appDir,
+        '--release-id', 'rel-win106-older', '--target-commit', hist.olderCommit,
+        '--git-repo-dir', hist.repoDir, '--env-file', envFile106, '--no-github-compare',
+      ]);
+      assert.notEqual(r08.exitCode, 0);
+      assert.ok(r08.stderr.includes('DOWNGRADE_NOT_ALLOWED'), `WIN106-08: ${r08.stderr}`);
+
+      // WIN106-09: Diverged commit -> HISTORY_DIVERGED (with git evidence) or ORDERING_UNPROVABLE (without git/proof)
+      const r09Git = runCliStage([
+        'verify-ancestry', '--policy', policyFile106, '--app-dir', appDir,
+        '--release-id', 'rel-win106-diverged', '--target-commit', hist.divergedCommit,
+        '--git-repo-dir', hist.repoDir, '--env-file', envFile106, '--no-github-compare',
+      ]);
+      assert.notEqual(r09Git.exitCode, 0);
+      assert.ok(r09Git.stderr.includes('HISTORY_DIVERGED'), `WIN106-09 (git): ${r09Git.stderr}`);
+      const r09NoGit = runCliStage([
+        'verify-ancestry', '--policy', policyFile106, '--app-dir', appDir,
+        '--release-id', 'rel-win106-diverged', '--target-commit', hist.divergedCommit,
+        '--env-file', envFile106, '--no-github-compare',
+      ]);
+      assert.notEqual(r09NoGit.exitCode, 0);
+      assert.ok(r09NoGit.stderr.includes('ORDERING_UNPROVABLE'), `WIN106-09 (no-git): ${r09NoGit.stderr}`);
+
+      // WIN106-10: Initial install without existing app -> preserved
+      const freshDir = path.join(tmpDir, 'win106-fresh-empty-app');
+      fs.mkdirSync(freshDir, { recursive: true });
+      const r10 = runCliStage([
+        'verify-ancestry', '--policy', policyFile106, '--app-dir', freshDir,
+        '--release-id', 'rel-win106-target', '--target-commit', hist.targetCommit,
+        '--env-file', envFile106, '--no-github-compare',
+      ]);
+      assert.equal(r10.exitCode, 0, `WIN106-10: ${formatCliStageDiagnostics(r10)}`);
+      const r10Json = JSON.parse(r10.stdout) as { ok: boolean; initialInstall?: boolean };
+      assert.equal(r10Json.ok, true);
+      assert.equal(r10Json.initialInstall, true);
+
+      // WIN106-11: Explicit approved rollback -> preserved
+      const prevPolicyEnv = process.env.SAM_ATT_APPROVED_RELEASES_FILE;
+      try {
+        delete process.env.SAM_ATT_APPROVED_RELEASES_FILE;
+        const loadedPolicy = loadApprovedReleasePolicy(policyDir106);
+        const rbApproved = verifyApprovedRollbackTarget(
+          loadedPolicy,
+          hist.olderCommit,
+          'rel-win106-older'
+        );
+        assert.equal(rbApproved.id, 'rel-win106-older');
+        assert.equal(rbApproved.rollbackAllowed, true);
+      } finally {
+        if (prevPolicyEnv === undefined) {
+          delete process.env.SAM_ATT_APPROVED_RELEASES_FILE;
+        } else {
+          process.env.SAM_ATT_APPROVED_RELEASES_FILE = prevPolicyEnv;
+        }
+      }
+
+      // WIN106-12: Non-.git deployment cannot bypass ancestry verification & Gate 7m uses canonical release-manifest helper
+      assert.equal(fs.existsSync(path.join(appDir, '.git')), false);
+      const r12 = runCliStage([
+        'verify-ancestry', '--policy', policyFile106, '--app-dir', appDir,
+        '--release-id', 'rel-win106-target', '--target-commit', hist.targetCommit,
+        '--env-file', envFile106, '--no-github-compare',
+      ]);
+      assert.notEqual(r12.exitCode, 0);
+      assert.ok(r12.stderr.includes('ORDERING_UNPROVABLE'), `WIN106-12: ${r12.stderr}`);
+
+      const upgradeCiSrc = fs.readFileSync(
+        path.join(REPO_ROOT, 'scripts', 'Test_Windows_Upgrade_CI.ps1'),
+        'utf8'
+      );
+      const gate7mIdx = upgradeCiSrc.indexOf('Win CI Regression Gate 7m');
+      assert.ok(gate7mIdx >= 0, 'WIN106-12: Test_Windows_Upgrade_CI.ps1 must contain Gate 7m');
+      const gate7mEndIdx = upgradeCiSrc.indexOf('Regression Gate 7m (7m-01 .. 7m-08)', gate7mIdx);
+      assert.ok(gate7mEndIdx > gate7mIdx, 'WIN106-12: Test_Windows_Upgrade_CI.ps1 must contain Gate 7m completion banner');
+      const gate7mSlice = upgradeCiSrc.slice(gate7mIdx, gate7mEndIdx + 120);
+      assert.ok(gate7mSlice.includes('function Write-Gate7mReleaseManifest'), 'WIN106-12: Gate 7m must define Write-Gate7mReleaseManifest');
+      for (const requiredField of ['serviceName', 'version', 'releaseId', 'commitSha', 'buildTimestamp', 'provenance']) {
+        assert.ok(gate7mSlice.includes(requiredField), `WIN106-12: Write-Gate7mReleaseManifest must populate canonical field ${requiredField}`);
+      }
+      for (const marker of ['7m-08a', '7m-08a2', '7m-08a3', '7m-08b', '7m-08c', '7m-08c2', '7m-08d', 'CI103_GATE_7M_PROBE_AST_INVALID']) {
+        assert.ok(gate7mSlice.includes(marker), `WIN106-12: Gate 7m must include ${marker}`);
+      }
+      assert.ok(
+        gate7mSlice.includes('Write-Gate7mReleaseManifest -AppDir $nonGitApp -CommitSha $TargetCommit -Version "2.0.0"'),
+        'WIN106-12: Gate 7m-08b must write complete canonical release-manifest.json for TargetCommit'
+      );
+      assert.ok(
+        gate7mSlice.includes('Write-Gate7mReleaseManifest -AppDir $nonGitApp -CommitSha $InstalledCommit -Version "2.0.0"'),
+        'WIN106-12: Gate 7m-08c/08d must write complete canonical release-manifest.json for InstalledCommit'
+      );
     });
   } finally {
     if (prevJwtSecret === undefined) {
