@@ -45,7 +45,8 @@ export type NavViewKey =
   | 'systemHealth'
   | 'deployment'
   | 'workflowGuide'
-  | 'userManual';
+  | 'userManual'
+  | 'automation';
 
 interface SidebarNavItem {
   key: NavViewKey;
@@ -247,6 +248,9 @@ export function resolveSafeNavView(requestedView: unknown, role: UserRole): NavV
     return defaultView;
   }
   const normalized = requestedView.trim();
+  if (normalized === 'automation' && (role === 'ADMIN' || role === 'RESPONSIBLE_STAFF')) {
+    return 'automation';
+  }
   for (const group of SIDEBAR_GROUPS) {
     for (const item of group.items) {
       if (item.key === normalized && item.roles.includes(role)) {
@@ -262,6 +266,13 @@ export function getNavBreadcrumb(view: NavViewKey): {
   itemLabel: string;
   subLabel: string;
 } {
+  if (view === 'automation') {
+    return {
+      groupTitle: 'ระบบอัตโนมัติ',
+      itemLabel: 'ศูนย์ควบคุมระบบอัตโนมัติ',
+      subLabel: 'คิวงานอัตโนมัติ ประวัติการรัน กฎความปลอดภัย และการทำงานเบื้องหลัง',
+    };
+  }
   for (const group of SIDEBAR_GROUPS) {
     for (const item of group.items) {
       if (item.key === view) {
@@ -322,13 +333,13 @@ export function Sidebar({
 
       <aside
         aria-label="เมนูนำทางหลัก"
-        className={`fixed lg:sticky lg:top-0 lg:h-screen top-0 bottom-0 left-0 z-50 bg-white border-r border-[#E8E4EF] flex flex-col shrink-0 transition-[width,transform] duration-200 ease-out ${
+        className={`fixed lg:sticky lg:top-0 lg:h-screen top-0 bottom-0 left-0 z-50 bg-[var(--surface-card)] border-r border-[var(--border-subtle)] flex flex-col shrink-0 transition-[width,transform] duration-200 ease-out ${
           collapsed ? 'w-[264px] lg:w-[74px]' : 'w-[264px]'
         } ${mobileOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}`}
       >
         {/* Top Brand Area — Full-Height HIS Navigation Rail */}
         <div
-          className={`h-[60px] border-b border-[#E8E4EF] flex items-center shrink-0 ${
+          className={`h-[60px] border-b border-[var(--border-subtle)] flex items-center shrink-0 ${
             collapsed ? 'px-3 lg:justify-center justify-between' : 'px-4 justify-between'
           }`}
         >
@@ -337,16 +348,16 @@ export function Sidebar({
             className="flex items-center gap-2.5 min-w-0 group"
             title="Sam_Att V2 Standalone — โรงพยาบาลสามชุก"
           >
-            <div className="w-8 h-8 rounded-lg bg-[#8066B5] text-white flex items-center justify-center group-hover:bg-[#6E54A3] transition-colors shrink-0">
+            <div className="w-8 h-8 rounded-lg bg-[var(--brand-primary)] text-white flex items-center justify-center group-hover:bg-[var(--brand-primary-hover)] transition-colors shrink-0">
               <HeartHandshake className="w-4.5 h-4.5" />
             </div>
             {!collapsed && (
               <div className="min-w-0">
-                <div className="text-[14.5px] font-bold tracking-tight text-[#292638] leading-tight truncate">
+                <div className="text-[14.5px] font-bold tracking-tight text-[var(--text-primary)] leading-tight truncate">
                   โรงพยาบาลสามชุก
                 </div>
-                <div className="text-[11.5px] font-medium text-[#777287] leading-tight truncate">
-                  Sam_Att V2 · เวลาปฏิบัติงาน
+                <div className="text-[11.5px] font-medium text-[var(--text-secondary)] leading-tight truncate">
+                  Sam_Att V2 · Intelligent Workspace
                 </div>
               </div>
             )}
@@ -355,7 +366,7 @@ export function Sidebar({
           <button
             type="button"
             onClick={onCloseMobile}
-            className="lg:hidden p-1.5 rounded-lg text-[#777287] hover:text-[#292638] hover:bg-[#F1ECFA] cursor-pointer"
+            className="lg:hidden p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--lavender-soft)] cursor-pointer"
             aria-label="ปิดเมนูนำทาง"
           >
             <X className="w-5 h-5" />
@@ -377,12 +388,12 @@ export function Sidebar({
                 key={group.id}
                 className={
                   collapsed && groupIndex > 0
-                    ? 'pt-3 border-t border-[#E8E4EF] space-y-1'
+                    ? 'pt-3 border-t border-[var(--border-subtle)] space-y-1'
                     : 'space-y-1'
                 }
               >
                 {!collapsed && (
-                  <div className="px-3 pb-1 text-[12px] font-semibold text-[#777287]">
+                  <div className="px-3 pb-1 text-[12px] font-semibold text-[var(--text-secondary)]">
                     {group.title}
                   </div>
                 )}
@@ -405,19 +416,19 @@ export function Sidebar({
                             : 'gap-2.5 px-3 py-2 text-left'
                         } ${
                           isActive
-                            ? 'bg-[#F1ECFA] text-[#4E3978] font-semibold'
-                            : 'text-[#292638] hover:bg-[#F8F7FC] font-medium'
+                            ? 'bg-[var(--lavender-soft)] text-[var(--brand-dark)] font-semibold'
+                            : 'text-[var(--text-primary)] hover:bg-[var(--surface-hover)] font-medium'
                         }`}
                       >
                         {isActive && (
                           <span
                             aria-hidden="true"
-                            className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-[#8066B5]"
+                            className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-[var(--brand-primary)]"
                           />
                         )}
                         <Icon
                           className={`w-[18px] h-[18px] shrink-0 ${
-                            isActive ? 'text-[#8066B5]' : 'text-[#777287]'
+                            isActive ? 'text-[var(--brand-primary)]' : 'text-[var(--text-secondary)]'
                           }`}
                         />
                         {!collapsed && (
@@ -430,13 +441,13 @@ export function Sidebar({
                             <span
                               aria-label="มีเวอร์ชันใหม่พร้อมอัปเดต"
                               title={updateBadge.label || 'มีเวอร์ชันใหม่พร้อมอัปเดต'}
-                              className="absolute top-2 right-2 w-2 h-2 rounded-full bg-[#8066B5]"
+                              className="absolute top-2 right-2 w-2 h-2 rounded-full bg-[var(--brand-primary)]"
                             />
                           ) : (
                             <span
                               aria-label="มีเวอร์ชันใหม่พร้อมอัปเดต"
                               title={updateBadge.label || 'มีเวอร์ชันใหม่พร้อมอัปเดต'}
-                              className="px-1.5 py-0.5 rounded text-[11px] font-bold bg-[#8066B5] text-white shrink-0"
+                              className="px-1.5 py-0.5 rounded text-[11px] font-bold bg-[var(--brand-primary)] text-white shrink-0"
                             >
                               ใหม่
                             </span>
@@ -453,16 +464,16 @@ export function Sidebar({
 
         {/* Minimal Flat Sidebar Footer — Identity + Collapse Toggle */}
         <div
-          className={`border-t border-[#E8E4EF] px-3 py-3 flex items-center shrink-0 bg-white ${
+          className={`border-t border-[var(--border-subtle)] px-3 py-3 flex items-center shrink-0 bg-[var(--surface-card)] ${
             collapsed ? 'justify-center' : 'justify-between gap-2'
           }`}
         >
           {!collapsed && (
             <div className="min-w-0 pl-1">
-              <div className="text-[13px] font-semibold text-[#292638] truncate">
+              <div className="text-[13px] font-semibold text-[var(--text-primary)] truncate">
                 {user.displayName}
               </div>
-              <div className="text-[11.5px] text-[#777287] flex items-center gap-1.5 truncate">
+              <div className="text-[11.5px] text-[var(--text-secondary)] flex items-center gap-1.5 truncate">
                 <span>
                   {user.role === 'GENERAL_USER' && 'บุคลากรทั่วไป'}
                   {user.role === 'RESPONSIBLE_STAFF' && 'งานบุคคล (HR)'}
@@ -482,7 +493,7 @@ export function Sidebar({
               onClick={onToggleCollapse}
               title={collapsed ? 'ขยายแถบเมนูด้านข้าง' : 'ย่อแถบเมนูด้านข้าง'}
               aria-label={collapsed ? 'ขยายแถบเมนูด้านข้าง' : 'ย่อแถบเมนูด้านข้าง'}
-              className="hidden lg:inline-flex p-2 rounded-lg text-[#777287] hover:text-[#4E3978] hover:bg-[#F1ECFA] transition-colors shrink-0 cursor-pointer"
+              className="hidden lg:inline-flex p-2 rounded-lg text-[var(--text-secondary)] hover:text-[var(--brand-dark)] hover:bg-[var(--lavender-soft)] transition-colors shrink-0 cursor-pointer"
             >
               {collapsed ? (
                 <PanelLeftOpen className="w-4 h-4" />

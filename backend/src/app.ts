@@ -34,6 +34,8 @@ import { periodsRouter } from './modules/periods/routes.ts';
 import { PeriodLockUnavailableError } from './modules/periods/lock.ts';
 import { completenessRouter } from './modules/attendance/completeness.ts';
 import { hrWorkCenterRouter } from './modules/hr/workCenter.ts';
+import { automationRouter } from './modules/automation/routes.ts';
+import { notificationsRouter } from './modules/notifications/routes.ts';
 
 export function createExpressApp(options?: { serveStaticBuild?: boolean }): Express {
   const app = express();
@@ -212,6 +214,8 @@ export function createExpressApp(options?: { serveStaticBuild?: boolean }): Expr
   app.use(apiPrefix, reportsRouter);      // โมดูลรายงานสถิติ 11 ประเภทและส่งออก .xlsx/.csv
   app.use(apiPrefix, hosofficeRouter);    // โมดูลจำลองและส่งข้อมูลกลับ HOSOffice
   app.use(apiPrefix, settingsRouter);     // โมดูลตั้งค่าระบบ บันทึกความปลอดภัย สุขภาพระบบ และอัปเดต
+  app.use(apiPrefix, automationRouter);   // โมดูลศูนย์ควบคุมระบบอัตโนมัติ (Central Automation Engine)
+  app.use(apiPrefix, notificationsRouter); // โมดูลศูนย์แจ้งเตือนอัจฉริยะ (Notification Center)
 
   // กรณีเรียก API ที่ไม่มีอยู่ในระบบ ให้ตอบกลับ HTTP 404 แบบ JSON
   app.use(apiPrefix, (req: Request, res: Response) => {

@@ -1,0 +1,62 @@
+/**
+ * ============================================================================
+ * REST API Routes — Intelligent Notification Center (Phase 4.7)
+ * File: backend/src/modules/notifications/routes.ts
+ * ============================================================================
+ */
+import { Router } from 'express';
+import { requireAuth } from '../../middleware/auth.ts';
+import {
+  generateNotificationsForUser,
+  markAllNotificationsReadForUser,
+  markNotificationReadForUser,
+} from './service.ts';
+
+export const notificationsRouter = Router();
+
+notificationsRouter.get('/notifications', requireAuth, async (req, res, next) => {
+  try {
+    const result = await generateNotificationsForUser({
+      username: req.user!.username,
+      role: req.user!.role,
+      approvedPersonId: req.user!.approvedPersonId,
+    });
+    res.json({
+      ...result,
+      requestId: req.requestId,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+notificationsRouter.post('/notifications/:id/read', requireAuth, (req, res) => {
+  const id = String(req.params.id || '').trim();
+  if (!id) {
+    res.status(400).json({ error: 'VALIDATION_ERROR', message: 'ต้องระบุรหัสการแจ้งเตือน' });
+    return;
+  }
+  markNotificationReadForUser(req.user!.username, id);
+  res.json({ status: 'READ', id, requestId: req.requestId });
+});
+
+notificationsRouter.post('/notifications/read-all', requireAuth, async (req, res, next) => {
+  try {
+    const current = await generateNotificationsForUser({
+      username: req.user!.username,
+      role: req.user!.role,
+      approvedPersonId: req.user!.approvedPersonId,
+    });
+    markAllNotificationsReadForUser(
+      req.user!.username,
+      current.items.map((i) => i.id)
+    );
+    res.json({
+      status: 'ALL_READ',
+      markedCount: current.items.length,
+      requestId: req.requestId,
+    });
+  } catch (err) {
+    next(err);
+  }
+});

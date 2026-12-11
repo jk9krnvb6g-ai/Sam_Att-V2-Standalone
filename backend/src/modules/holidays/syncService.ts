@@ -1121,12 +1121,129 @@ export interface EvaluatedHolidayDiffItem {
   diffStatus: HolidayDiffStatus;
   existingHolidayId: number | null;
   existingHolidayName: string | null;
+  isManualProtected?: boolean;
   hasShiftConflict: boolean;
   shiftConflictCount: number;
   attendanceConflictCount: number;
   periodClosed: boolean;
   errorMessage: string | null;
   canApprove: boolean;
+}
+
+export const CANONICAL_HOLIDAY_JSON_FIELDS = [
+  'holiday_date',
+  'holiday_name',
+  'category',
+  'scope_type',
+  'department_name',
+  'person_id',
+  'override_policy',
+  'announcement_ref',
+  'notes',
+] as const;
+
+export function parseHolidayImportRowsFromJson(input: {
+  jsonText?: string;
+  jsonItems?: unknown[];
+}): ParsedHolidayImportRow[] {
+  let rawList: unknown[] | null = null;
+
+  if (Array.isArray(input.jsonItems)) {
+    rawList = input.jsonItems;
+  } else {
+    const rawText = String(input.jsonText || '').trim();
+    if (!rawText) {
+      throw new Error('กรุณาระบุข้อมูล JSON หรืออัปโหลดไฟล์ .json สำหรับนำเข้าวันหยุด');
+    }
+    if (Buffer.byteLength(rawText, 'utf8') > MAX_SYNC_RESPONSE_BYTES) {
+      throw new Error('ขนาดข้อมูล JSON เกินขีดจำกัดสูงสุด 2 MB');
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      throw new Error('รูปแบบ JSON ไม่ถูกต้อง กรุณาตรวจสอบวงเล็บ เครื่องหมายคำพูด และโครงสร้าง JSON');
+    }
+
+    if (Array.isArray(parsed)) {
+      rawList = parsed;
+    } else if (parsed && typeof parsed === 'object') {
+      const obj = parsed as Record<string, unknown>;
+      if (Array.isArray(obj.holidays)) {
+        rawList = obj.holidays;
+      } else if (Array.isArray(obj.records)) {
+        rawList = obj.records;
+      } else if (Array.isArray(obj.items)) {
+        rawList = obj.items;
+      } else if (
+        obj.result &&
+        typeof obj.result === 'object' &&
+        Array.isArray((obj.result as Record<string, unknown>).records)
+      ) {
+        rawList = (obj.result as Record<string, unknown>).records as unknown[];
+      }
+    }
+  }
+
+  if (!Array.isArray(rawList)) {
+    throw new Error(
+      'โครงสร้าง JSON ต้องเป็นอาเรย์ของรายการวันหยุด [...] หรืออ็อบเจกต์ { "holidays": [...] }'
+    );
+  }
+  if (rawList.length === 0) {
+    throw new Error('ไม่พบรายการวันหยุดในข้อมูล JSON');
+  }
+  if (rawList.length > 2000) {
+    throw new Error('จำนวนรายการวันหยุดในไฟล์ JSON เกินขีดจำกัด 2,000 รายการต่อครั้ง');
+  }
+
+  const rows: ParsedHolidayImportRow[] = [];
+  rawList.forEach((rawItem, idx) => {
+    if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) {
+      rows.push({
+        rowNumber: idx + 1,
+        holidayDate: '',
+        holidayName: '',
+        category: 'NATIONAL',
+        scopeType: 'ALL',
+        departmentName: null,
+        personId: null,
+        overridePolicy: 'EXEMPT',
+        announcementRef: null,
+        notes: null,
+      });
+      return;
+    }
+    const rec = rawItem as Record<string, unknown>;
+    const rawDate = String(rec.holiday_date ?? rec.holidayDate ?? rec.date ?? '').trim();
+    const rawName = String(rec.holiday_name ?? rec.holidayName ?? rec.name ?? '').trim();
+    const rawCategory = String(rec.category ?? rec.holiday_type ?? rec.type ?? 'NATIONAL').trim();
+    const rawScope = String(rec.scope_type ?? rec.scopeType ?? 'ALL')
+      .trim()
+      .toUpperCase();
+    const rawDept = rec.department_name ?? rec.departmentName;
+    const rawPerson = rec.person_id ?? rec.personId;
+    const rawPolicy = String(rec.override_policy ?? rec.overridePolicy ?? 'EXEMPT')
+      .trim()
+      .toUpperCase();
+    const rawRef = rec.announcement_ref ?? rec.announcementRef;
+    const rawNotes = rec.notes ?? rec.note;
+
+    rows.push({
+      rowNumber: idx + 1,
+      holidayDate: normalizeExcelWorkDate(rawDate),
+      holidayName: rawName,
+      category: rawCategory || 'NATIONAL',
+      scopeType: rawScope || 'ALL',
+      departmentName: rawDept !== undefined && rawDept !== null && String(rawDept).trim() ? String(rawDept).trim() : null,
+      personId: rawPerson !== undefined && rawPerson !== null && String(rawPerson).trim() ? String(rawPerson).trim() : null,
+      overridePolicy: rawPolicy || 'EXEMPT',
+      announcementRef: rawRef !== undefined && rawRef !== null && String(rawRef).trim() ? String(rawRef).trim() : null,
+      notes: rawNotes !== undefined && rawNotes !== null && String(rawNotes).trim() ? String(rawNotes).trim() : null,
+    });
+  });
+
+  return rows;
 }
 
 export async function evaluateHolidayImportDiff(
@@ -1386,6 +1503,8 @@ export async function evaluateHolidayImportDiff(
           canApprove: false,
         });
       } else {
+        const isManualProtected =
+          existingMatch.import_batch_id === null || existingMatch.import_batch_id === undefined;
         changedCount++;
         items.push({
           rowNumber: r.rowNumber,
@@ -1401,11 +1520,14 @@ export async function evaluateHolidayImportDiff(
           diffStatus: 'CHANGED',
           existingHolidayId: existingMatch.id,
           existingHolidayName: existingMatch.holiday_name,
+          isManualProtected,
           hasShiftConflict: shiftConflicts > 0,
           shiftConflictCount: shiftConflicts,
           attendanceConflictCount: attConflicts,
           periodClosed: false,
-          errorMessage: `เปลี่ยนแปลงจาก "${existingMatch.holiday_name}"`,
+          errorMessage: isManualProtected
+            ? `เปลี่ยนแปลงจาก "${existingMatch.holiday_name}" (วันหยุดอนุมัติด้วยตนเอง — ได้รับการป้องกันการเขียนทับอัตโนมัติ)`
+            : `เปลี่ยนแปลงจาก "${existingMatch.holiday_name}"`,
           canApprove: true,
         });
       }
@@ -1700,6 +1822,25 @@ holidaySyncRouter.post(
         }
         parsedRows = fetchRes.rows;
         sourceHash = fetchRes.sourceHash;
+      } else if (mode === 'JSON') {
+        try {
+          parsedRows = parseHolidayImportRowsFromJson({
+            jsonText: req.body?.jsonText !== undefined ? String(req.body.jsonText) : undefined,
+            jsonItems: Array.isArray(req.body?.jsonItems) ? req.body.jsonItems : undefined,
+          });
+        } catch (err) {
+          res.status(400).json({
+            error: 'VALIDATION_ERROR',
+            message: (err as Error).message,
+            requestId: req.requestId,
+          });
+          return;
+        }
+        const hashPayload =
+          req.body?.jsonText !== undefined
+            ? String(req.body.jsonText)
+            : JSON.stringify(req.body?.jsonItems || []);
+        sourceHash = crypto.createHash('sha256').update(hashPayload, 'utf8').digest('hex');
       } else {
         try {
           parsedRows = parseHolidayImportRowsFromCsvOrXlsx({
@@ -1728,6 +1869,14 @@ holidaySyncRouter.post(
       }
 
       const diffResult = await evaluateHolidayImportDiff(dbQuery, parsedRows, { targetYearCe });
+      const normalizedSourceType =
+        mode === 'GOV_WEB_SYNC'
+          ? 'GOV_WEB_SYNC'
+          : mode === 'XLSX'
+            ? 'XLSX'
+            : mode === 'JSON'
+              ? 'JSON'
+              : 'CSV';
 
       // Persist staging batch + items
       const batchId = await dbTransaction(async (tx: DbTransactionContext) => {
@@ -1739,7 +1888,7 @@ holidaySyncRouter.post(
             created_by
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_APPROVAL', ?, ?, ?, ?, ?, ?, ?)`,
           [
-            mode === 'GOV_WEB_SYNC' ? 'GOV_WEB_SYNC' : mode === 'XLSX' ? 'XLSX' : 'CSV',
+            normalizedSourceType,
             sourceName,
             sourceUrl,
             announcementRef,
@@ -1792,9 +1941,31 @@ holidaySyncRouter.post(
 
       const previewDigest = computeHolidayBatchPreviewDigest(batchId, diffResult.items);
 
+      await writeAuditLog({
+        requestId: req.requestId,
+        actorUsername: req.user!.username,
+        actorRole: req.user!.role,
+        ipAddress: req.ip || '127.0.0.1',
+        action: 'HOLIDAY_IMPORT_PREVIEW_CREATED',
+        targetType: 'HOLIDAY_IMPORT_BATCH',
+        targetId: String(batchId),
+        result: 'SUCCESS',
+        detail: {
+          batchId,
+          sourceType: normalizedSourceType,
+          sourceName,
+          totalItems: diffResult.summary.total,
+          newCount: diffResult.summary.newCount,
+          changedCount: diffResult.summary.changedCount,
+          duplicateCount: diffResult.summary.duplicateCount,
+          manualProtectedCount: diffResult.items.filter((i) => i.isManualProtected).length,
+        },
+      });
+
       res.status(201).json({
         status: 'PENDING_APPROVAL',
         batchId,
+        sourceType: normalizedSourceType,
         sourceName,
         sourceUrl,
         announcementRef,
@@ -1802,6 +1973,7 @@ holidaySyncRouter.post(
         retrievedDate,
         sourceHash,
         previewDigest,
+        manualProtectedCount: diffResult.items.filter((i) => i.isManualProtected).length,
         summary: diffResult.summary,
         items: persistedItems.map((pi, idx) => ({
           ...diffResult.items[idx],
@@ -1838,6 +2010,7 @@ holidaySyncRouter.post(
         req.body?.previewDigest !== undefined && req.body?.previewDigest !== null
           ? String(req.body.previewDigest).trim()
           : null;
+      const allowOverwriteManual = req.body?.allowOverwriteManual === true;
 
       const applied = await dbTransaction(async (tx: DbTransactionContext) => {
         const batches = await tx.query<{
@@ -1946,7 +2119,36 @@ holidaySyncRouter.post(
         }
 
         let appliedCount = 0;
+        let skippedManualProtectedCount = 0;
         for (const item of targetItems) {
+          const ymd = normalizeHolidayDateYmd(item.holiday_date);
+          const refText = item.announcement_ref || batch.announcement_ref;
+          const existing = await tx.query<{ id: number; import_batch_id: number | null; holiday_name: string }>(
+            `SELECT id, import_batch_id, holiday_name FROM hospital_holidays
+             WHERE holiday_date = ? AND scope_type = ?
+               AND COALESCE(department_name, '') = COALESCE(?, '')
+               AND COALESCE(person_id, '') = COALESCE(?, '')
+             LIMIT 1`,
+            [ymd, item.scope_type, item.department_name, item.person_id]
+          );
+
+          const isManualExisting =
+            existing.length > 0 &&
+            (existing[0].import_batch_id === null || existing[0].import_batch_id === undefined);
+
+          if (isManualExisting && !allowOverwriteManual) {
+            if (selectedItemIds && selectedItemIds.length > 0) {
+              throw new HolidaySyncHttpError(
+                409,
+                'MANUAL_HOLIDAY_PROTECTED',
+                `วันหยุดวันที่ ${ymd} ("${existing[0].holiday_name}") เป็นรายการที่บันทึกและอนุมัติด้วยตนเอง ระบบป้องกันการเขียนทับอัตโนมัติ (กรุณายืนยัน allowOverwriteManual หากต้องการแก้ไขทับ)`,
+                { holidayDate: ymd, existingHolidayName: existing[0].holiday_name }
+              );
+            }
+            skippedManualProtectedCount++;
+            continue;
+          }
+
           const claim = await tx.execute(
             "UPDATE holiday_import_items SET approval_status = 'APPROVED' WHERE id = ? AND batch_id = ? AND approval_status = 'PENDING'",
             [item.id, batchId]
@@ -1958,17 +2160,6 @@ holidaySyncRouter.post(
               'รายการนำเข้าวันหยุดถูกเปลี่ยนแปลงสถานะพร้อมกันจากคำขออื่น กรุณาโหลดข้อมูลใหม่'
             );
           }
-
-          const ymd = normalizeHolidayDateYmd(item.holiday_date);
-          const refText = item.announcement_ref || batch.announcement_ref;
-          const existing = await tx.query<{ id: number }>(
-            `SELECT id FROM hospital_holidays
-             WHERE holiday_date = ? AND scope_type = ?
-               AND COALESCE(department_name, '') = COALESCE(?, '')
-               AND COALESCE(person_id, '') = COALESCE(?, '')
-             LIMIT 1`,
-            [ymd, item.scope_type, item.department_name, item.person_id]
-          );
 
           if (existing.length > 0) {
             await tx.execute(
@@ -2049,6 +2240,15 @@ holidaySyncRouter.post(
           appliedCount++;
         }
 
+        if (appliedCount === 0 && skippedManualProtectedCount > 0) {
+          throw new HolidaySyncHttpError(
+            409,
+            'MANUAL_HOLIDAY_PROTECTED',
+            `ข้ามการนำเข้า ${skippedManualProtectedCount} รายการเนื่องจากตรงกับวันหยุดที่บันทึกและอนุมัติด้วยตนเอง (ระบบไม่เขียนทับอัตโนมัติ)`,
+            { skippedManualProtectedCount }
+          );
+        }
+
         const remainingPending = await tx.query<{ cnt: number }>(
           `SELECT COUNT(*) AS cnt FROM holiday_import_items
            WHERE batch_id = ? AND approval_status = 'PENDING'
@@ -2069,7 +2269,7 @@ holidaySyncRouter.post(
             'สถานะชุดรายการนำเข้าวันหยุดถูกเปลี่ยนแปลงพร้อมกันจากคำขออื่น'
           );
         }
-        return { appliedCount, batchStatus: nextStatus };
+        return { appliedCount, skippedManualProtectedCount, batchStatus: nextStatus };
       });
 
       await writeAuditLog({
@@ -2084,8 +2284,11 @@ holidaySyncRouter.post(
         detail: {
           batchId,
           appliedCount: applied.appliedCount,
+          skippedManualProtectedCount: applied.skippedManualProtectedCount,
+          allowOverwriteManual,
           batchStatus: applied.batchStatus,
           existingShiftAssignmentsPreserved: true,
+          historicalAttendanceAutoRecalculated: false,
         },
       });
 
@@ -2093,7 +2296,12 @@ holidaySyncRouter.post(
         status: applied.batchStatus,
         batchId,
         appliedCount: applied.appliedCount,
-        message: `อนุมัติและนำเข้าวันหยุดเรียบร้อยแล้ว ${applied.appliedCount} รายการ (คงเวรที่จัดไว้แล้วเดิมทั้งหมด)`,
+        skippedManualProtectedCount: applied.skippedManualProtectedCount,
+        historicalAttendanceAutoRecalculated: false,
+        message:
+          applied.skippedManualProtectedCount > 0
+            ? `อนุมัติและนำเข้าวันหยุดเรียบร้อยแล้ว ${applied.appliedCount} รายการ (คงสิทธิ์คุ้มครองวันหยุดอนุมัติด้วยตนเอง ${applied.skippedManualProtectedCount} รายการ และคงเวรเดิมทั้งหมด)`
+            : `อนุมัติและนำเข้าวันหยุดเรียบร้อยแล้ว ${applied.appliedCount} รายการ (คงเวรที่จัดไว้แล้วเดิมทั้งหมด และไม่คำนวณเวลาเก่าอัตโนมัติ)`,
         requestId: req.requestId,
       });
     } catch (err) {

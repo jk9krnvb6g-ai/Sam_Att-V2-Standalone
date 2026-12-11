@@ -37,7 +37,8 @@ export type GuideContextKey =
   | 'hrWorkCenter'
   | 'completeness'
   | 'monthlyClosing'
-  | 'systemHealth';
+  | 'systemHealth'
+  | 'automation';
 
 export type ManualCategoryId =
   | 'getting_started'
@@ -1780,40 +1781,50 @@ export const HELP_GUIDES: Record<GuideContextKey, HelpGuideEntry> = {
     readinessStatus: 'READY',
     readinessLabel: 'พร้อมใช้งาน',
     whatItDoes:
-      'แสดงผลการตรวจสอบสถานะองค์ประกอบสำคัญของระบบแบบอ่านอย่างเดียว (HEALTHY / WARNING / CRITICAL / UNKNOWN / NOT_CONFIGURED) โดยไม่เปิดเผยรหัสผ่านหรือสั่งแก้ไขระบบอัตโนมัติ',
+      'แสดงผลการตรวจสอบสถานะองค์ประกอบสำคัญของระบบทั้ง 9 รายการ (รวม Central Automation Engine) และศูนย์สำรอง/กู้คืนข้อมูล (Backup & Recovery Center) แยก Application Snapshots กับ Database Backups แบบอ่านอย่างเดียว โดยไม่เปิดเผยรหัสผ่านและไม่สั่ง Auto-Restore',
     prerequisites: [
       'เข้าสู่ระบบด้วยบัญชีผู้ดูแลระบบ (ADMIN)',
     ],
     steps: [
       {
         title: 'ตรวจสอบสถานะภาพรวม (Overall Health)',
-        detail: 'ดูแถบสรุปด้านบนและป้ายสถานะของแต่ละองค์ประกอบ เช่น Backend, ฐานข้อมูล, เครื่องสแกน, HOSOffice Read-Only และพื้นที่ดิสก์',
-        uiLocation: 'แถบสรุปสถานะและการ์ดองค์ประกอบ 8 รายการ',
+        detail: 'ดูแถบสรุปด้านบนและป้ายสถานะของแต่ละองค์ประกอบทั้ง 9 รายการ เช่น Backend, ฐานข้อมูล, เครื่องสแกน, Automation Engine, HOSOffice Read-Only และพื้นที่ดิสก์',
+        uiLocation: 'แถบสรุปสถานะและการ์ดองค์ประกอบ 9 รายการ',
+      },
+      {
+        title: 'ตรวจสอบศูนย์สำรองและกู้คืนข้อมูล (Backup & Recovery Center)',
+        detail: 'ตรวจสอบสถานะ Application Snapshots (Last Known Good) และไฟล์สำรองฐานข้อมูล (.sql) แยกกันอย่างชัดเจน พร้อมดูคำสั่งกู้คืนแบบ Manual CLI',
+        uiLocation: 'ส่วนศูนย์สำรองและกู้คืนข้อมูลด้านล่าง',
       },
       {
         title: 'กดรีเฟรชเมื่อต้องการตรวจสถานะใหม่',
-        detail: 'หน้านี้ไม่ Polling ถี่เพื่อไม่เพิ่มภาระเซิร์ฟเวอร์ สามารถกดปุ่ม "ตรวจสอบสถานะใหม่" เมื่อต้องการอัปเดตข้อมูลล่าสุด',
-        uiLocation: 'ปุ่ม "ตรวจสอบสถานะใหม่" มุมขวาบน',
+        detail: 'หน้านี้ไม่ Polling ถี่เพื่อไม่เพิ่มภาระเซิร์ฟเวอร์ สามารถกดปุ่ม "ตรวจสอบสุขภาพระบบอีกครั้ง" เมื่อต้องการอัปเดตข้อมูลล่าสุด',
+        uiLocation: 'ปุ่ม "ตรวจสอบสุขภาพระบบอีกครั้ง" มุมขวาบน',
       },
     ],
     example: {
-      scenario: 'ผู้ดูแลระบบต้องการตรวจว่าฐานข้อมูล MySQL, HOSOffice และงานประมวลผลสแกนทำงานปกติหรือไม่หลังเปิดเครื่องเซิร์ฟเวอร์',
-      action: 'เปิดเมนู "ศูนย์ตรวจสอบสถานะระบบ" → ตรวจสถานะของการ์ดแต่ละรายการ',
+      scenario: 'ผู้ดูแลระบบต้องการตรวจว่าฐานข้อมูล MySQL, HOSOffice, ระบบอัตโนมัติ และไฟล์สำรองข้อมูลทำงานปกติหรือไม่หลังเปิดเครื่องเซิร์ฟเวอร์',
+      action: 'เปิดเมนู "ศูนย์ตรวจสอบสถานะระบบ" → ตรวจสถานะของการ์ดทั้ง 9 รายการและส่วน Backup & Recovery Center',
       outcome: 'ทราบสถานะจริงของทุกองค์ประกอบทันทีโดยไม่กระทบเครื่องสแกนหรือบริการอื่น',
     },
     expectedResults: [
-      'แสดงสถานะจริงของระบบจาก Backend โดยไม่แสดงค่าตัวเลขปลอมและไม่เปิดเผย Credentials',
+      'แสดงสถานะจริงของระบบจาก Backend โดยไม่แสดงค่าตัวเลขปลอม ไม่เปิดเผย Credentials และไม่กล่าวอ้างว่าฐานข้อมูลพร้อมกู้คืนเพียงเพราะพบไฟล์ .sql',
     ],
     precautions: [
-      'หน้านี้เป็น Diagnostics แบบอ่านอย่างเดียว ไม่สามารถสั่ง Restart IIS, เปิด Live Push หรือแก้ Schema ได้',
+      'หน้านี้เป็น Diagnostics แบบอ่านอย่างเดียว ไม่สามารถสั่ง Auto-Restore, เปิด Live Push หรือแก้ Schema ได้',
     ],
     troubleshooting: [
       {
-        problem: 'การ์ด Backup แสดงสถานะ UNKNOWN',
-        solution: 'เป็นพฤติกรรมปกติเมื่อไม่มี Metadata ของระบบสำรองข้อมูลภายนอก ระบบจะแสดง UNKNOWN แทนการคาดเดา',
+        problem: 'ส่วน Database Backups แสดง "พบไฟล์ (ยังไม่ทดสอบ Restore)"',
+        solution: 'เป็นกลไกแสดงสถานะตามความจริง (Honest Limitation) เพราะการมีไฟล์ .sql อย่างเดียวยังไม่ยืนยันว่ากู้คืนได้สำเร็จ ต้องทดสอบ Restore ลงฐานข้อมูลแยกต่างหาก',
       },
     ],
     relatedLinks: [
+      {
+        view: 'automation',
+        label: 'ศูนย์ควบคุมระบบอัตโนมัติ',
+        reason: 'ตรวจสอบคิวงานอัตโนมัติ กฎการทำงาน และประวัติการรันงาน',
+      },
       {
         view: 'systemLogs',
         label: 'ประวัติการใช้งานระบบ',
@@ -1822,10 +1833,82 @@ export const HELP_GUIDES: Record<GuideContextKey, HelpGuideEntry> = {
       {
         view: 'deployment',
         label: 'อัปเดตระบบ Sam_Att',
-        reason: 'ตรวจสอบสถานะเวอร์ชันและแพ็กเกจอัปเดต (Phase 0)',
+        reason: 'ตรวจสอบสถานะเวอร์ชันและแพ็กเกจอัปเดต',
       },
     ],
-    searchKeywords: ['system health', 'สถานะระบบ', 'diagnostics', 'database', 'disk', 'admin'],
+    searchKeywords: ['system health', 'สถานะระบบ', 'diagnostics', 'database', 'disk', 'backup', 'recovery', 'admin'],
+  },
+
+  automation: {
+    key: 'automation',
+    topicNumber: 21,
+    menuLabel: 'ศูนย์ควบคุมระบบอัตโนมัติ',
+    title: 'ศูนย์ควบคุมระบบอัตโนมัติ (Central Automation Center)',
+    shortDesc: 'บริหารกฎการทำงานอัตโนมัติ คิวงาน 8 สถานะ การสั่งรันงานตามสิทธิ์ และกรอบความปลอดภัย 3 ระดับ',
+    manualCategory: 'system_admin',
+    targetView: 'automation',
+    roles: ['ADMIN', 'RESPONSIBLE_STAFF'],
+    allowedRolesSummary: 'ผู้ดูแลระบบ (ADMIN) ตั้งค่ากฎได้ / เจ้าหน้าที่ HR สั่งรันและติดตามงานที่อนุญาตได้',
+    readinessStatus: 'READY',
+    readinessLabel: 'พร้อมใช้งาน (Default Disabled)',
+    readinessNote: 'กฎอัตโนมัติทั้งหมดปิดเป็นค่าเริ่มต้นเพื่อความปลอดภัย (Default-Disabled)',
+    whatItDoes:
+      'รวมงานอัตโนมัติที่ผ่านการอนุญาตทั้ง 6 ประเภทไว้ในคิวกลางเดียว (Internal Node.js Engine) พร้อมล็อกป้องกันการรันซ้อน (Concurrency Lock), Idempotency, Timeout, Retry, Crash Recovery และบล็อกการดำเนินการที่ต้องให้มนุษย์อนุมัติ 100%',
+    prerequisites: [
+      'เข้าสู่ระบบด้วยบัญชี ADMIN หรือ RESPONSIBLE_STAFF',
+      'กรณีต้องการเปิด-ปิดกฎอัตโนมัติตามตารางเวลา ต้องใช้สิทธิ์ ADMIN',
+    ],
+    steps: [
+      {
+        title: 'ตรวจสอบแถบสรุปและคิวงานล่าสุด',
+        detail: 'ดูจำนวนกฎที่เปิดใช้งาน งานที่กำลังรัน งานที่สำเร็จ และงานที่ล้มเหลว จากนั้นคลิกแถวงานเพื่อเปิด Drawer ตรวจสอบ Log และผลลัพธ์ JSON',
+        uiLocation: 'แถบสรุปด้านบนและแท็บ "คิวงานและประวัติ"',
+      },
+      {
+        title: 'สั่งรันงานด้วยตนเอง (Manual Trigger)',
+        detail: 'เลือกปุ่มรันงานด่วน เช่น ตรวจสุขภาพระบบ ตรวจความครบถ้วนข้อมูล หรือตรวจสถานะสำรองข้อมูล หากเป็นงานระดับ CONTROLLED_AUTOMATION ระบบจะขอคำยืนยันก่อนเริ่ม',
+        uiLocation: 'แผงสั่งรันงานด่วนด้านบน',
+      },
+      {
+        title: 'ตั้งค่าเปิด-ปิดกฎอัตโนมัติ (เฉพาะ ADMIN)',
+        detail: 'ไปที่แท็บ "กฎและตารางเวลา" เพื่อเปิดหรือปิดแต่ละกฎ ระบบจะบันทึก Audit Log ทุกครั้งที่มีการเปลี่ยนแปลง',
+        uiLocation: 'แท็บ "กฎและตารางเวลา (Rules)"',
+      },
+    ],
+    example: {
+      scenario: 'เจ้าหน้าที่ HR ต้องการตรวจสอบความครบถ้วนของข้อมูลสแกนและตารางเวรประจำวันผ่านคิวงานกลาง',
+      action: 'เปิดศูนย์ระบบอัตโนมัติ → กดสั่งรัน "ตรวจความครบถ้วนข้อมูล" → คลิกดูรายละเอียดงานเมื่อสถานะเป็น SUCCESS',
+      outcome: 'ระบบบันทึกประวัติการรันพร้อมผลสรุปและสร้างการแจ้งเตือนหากพบรายการค้างตรวจสอบโดยไม่แก้ไขข้อมูลสแกนต้นฉบับ',
+    },
+    expectedResults: [
+      'ทุกงานมี Job ID, สถานะชัดเจน, ป้องกันการรันชนกัน และบันทึก Audit Log ครบถ้วน',
+    ],
+    precautions: [
+      'งานความเสี่ยงสูง เช่น ปิดงวดบัญชี, ส่งข้อมูลจริง HOSOffice, อัปเดตซอฟต์แวร์, กู้คืนฐานข้อมูล, แก้ไข raw_scans และอนุมัติวันหยุด ถูกบล็อกแบบ Fail-Closed (403 HUMAN_APPROVAL_REQUIRED) ห้ามรันอัตโนมัติเด็ดขาด',
+    ],
+    troubleshooting: [
+      {
+        problem: 'สั่งรันงานแล้วระบบแจ้ง AUTOMATION_CONCURRENCY_CONFLICT (409)',
+        solution: 'มีงานในกลุ่ม Lock เดียวกันกำลังทำงานอยู่ ให้รอจนงานเดิมเสร็จสิ้นหรือตรวจสอบในแท็บคิวงาน',
+      },
+      {
+        problem: 'พบสถานะ INTERRUPTED_BY_RESTART',
+        solution: 'เกิดจากเซิร์ฟเวอร์รีสตาร์ทระหว่างงานกำลังรัน สามารถกดปุ่ม "รันซ้ำ (Retry)" เพื่อดำเนินการใหม่ได้อย่างปลอดภัย',
+      },
+    ],
+    relatedLinks: [
+      {
+        view: 'systemHealth',
+        label: 'ศูนย์ตรวจสอบสถานะระบบ',
+        reason: 'ดูภาพรวมสุขภาพระบบทั้ง 9 องค์ประกอบและสถานะ Backup',
+      },
+      {
+        view: 'scanners',
+        label: 'เครื่องสแกนและรอบดึงข้อมูล',
+        reason: 'ตั้งค่าเครื่องสแกน FK623 และตรวจสอบเวลาเครื่อง',
+      },
+    ],
+    searchKeywords: ['automation', 'ระบบอัตโนมัติ', 'job queue', 'rules', 'concurrency', 'retry', 'human approval'],
   },
 };
 
@@ -1908,6 +1991,26 @@ export const GENERAL_FAQS: GeneralFaqItem[] = [
     relatedGuideKey: 'dashboard',
     relatedView: 'dashboard',
     keywords: ['มาสาย', 'ไม่ซ้ำคน', 'จำนวนครั้ง', 'แดชบอร์ด'],
+  },
+  {
+    id: 'faq_automation_human_only',
+    question: 'ศูนย์ระบบอัตโนมัติสามารถปิดรอบบัญชี ส่งข้อมูล HOSOffice หรืออัปเดตระบบเองได้หรือไม่?',
+    answer:
+      'ไม่ได้โดยเด็ดขาด การดำเนินการความเสี่ยงสูงทั้ง 8 ประเภท (ปิด/เปิดงวดบัญชี, ส่งข้อมูล HOSOffice จริง, อนุมัติวันหยุด, อัปเดตระบบ, กู้คืนฐานข้อมูล, ล้าง/แก้ raw_scans, เปลี่ยนสิทธิ์ผู้ใช้) ถูกจัดอยู่ในกลุ่ม HUMAN_APPROVAL_ONLY และถูกบล็อกที่ระดับ API (HTTP 403 HUMAN_APPROVAL_REQUIRED)',
+    roles: ['RESPONSIBLE_STAFF', 'ADMIN'],
+    relatedGuideKey: 'automation',
+    relatedView: 'automation',
+    keywords: ['automation', 'ระบบอัตโนมัติ', 'human approval', 'ปลอดภัย'],
+  },
+  {
+    id: 'faq_holiday_json_import',
+    question: 'นำเข้าวันหยุดราชการด้วยไฟล์ JSON แล้วจะเขียนทับวันหยุดที่ HR เพิ่มเองหรือคำนวณเวรย้อนหลังอัตโนมัติหรือไม่?',
+    answer:
+      'ไม่เขียนทับและไม่คำนวณเวรย้อนหลังอัตโนมัติ ระบบจะแสดง Diff Preview ก่อนทุกครั้ง รายการที่ตรงกับวันหยุดซึ่ง HR เพิ่มหรืออนุมัติด้วยตนเองจะมีป้ายคุ้มครอง (Manual Protected) ต้องติ๊กยืนยันอย่างชัดเจนหากต้องการเขียนทับ และหลังจากอนุมัติ HR ต้องสั่ง Reprocess แยกต่างหากหากต้องการคำนวณเวรย้อนหลัง',
+    roles: ['RESPONSIBLE_STAFF', 'ADMIN'],
+    relatedGuideKey: 'shifts',
+    relatedView: 'shifts',
+    keywords: ['วันหยุด', 'json', 'import', 'diff', 'manual protected'],
   },
 ];
 

@@ -110,6 +110,7 @@ import {
 } from '../deployment/githubUpdateCenter.ts';
 import { getScannerSchedulerStatus } from '../scanners/scheduler.ts';
 import { getCurrentBangkokDateParts } from '../../utils/crypto.ts';
+import { getAutomationSummary } from '../automation/engine.ts';
 
 export const settingsRouter = Router();
 
@@ -3977,6 +3978,48 @@ settingsRouter.get(
         };
       }
 
+      // 9. Central Automation Engine Health Check
+      let automationHealth: {
+        key: string;
+        labelThai: string;
+        status: ComponentHealthState;
+        detailThai: string;
+        metrics: Record<string, unknown>;
+      };
+      try {
+        const autoSummary = getAutomationSummary();
+        const activeJobCount = autoSummary.runningCount + autoSummary.queuedCount;
+        const status: ComponentHealthState =
+          autoSummary.failedCount > 0 ? 'WARNING' : 'HEALTHY';
+        automationHealth = {
+          key: 'automationEngine',
+          labelThai: 'เครื่องยนต์ระบบอัตโนมัติ (Central Automation Engine)',
+          status,
+          detailThai:
+            autoSummary.failedCount > 0
+              ? `พบงานอัตโนมัติล้มเหลว ${autoSummary.failedCount} งาน (เปิดกฎ ${autoSummary.enabledRulesCount}/${autoSummary.totalRulesCount})`
+              : `พร้อมทำงาน | เปิดกฎอัตโนมัติ ${autoSummary.enabledRulesCount}/${autoSummary.totalRulesCount} | กำลังทำงาน ${activeJobCount} งาน`,
+          metrics: {
+            enabledRulesCount: autoSummary.enabledRulesCount,
+            totalRulesCount: autoSummary.totalRulesCount,
+            runningCount: autoSummary.runningCount,
+            queuedCount: autoSummary.queuedCount,
+            failedCount: autoSummary.failedCount,
+            successCount: autoSummary.successCount,
+            waitingApprovalCount: autoSummary.waitingApprovalCount,
+            activeLockCount: autoSummary.activeLocks.length,
+          },
+        };
+      } catch {
+        automationHealth = {
+          key: 'automationEngine',
+          labelThai: 'เครื่องยนต์ระบบอัตโนมัติ (Central Automation Engine)',
+          status: 'UNKNOWN',
+          detailThai: 'ไม่สามารถอ่านสถานะเครื่องยนต์ระบบอัตโนมัติได้',
+          metrics: {},
+        };
+      }
+
       const components = [
         backendHealth,
         databaseHealth,
@@ -3986,6 +4029,7 @@ settingsRouter.get(
         githubHealth,
         diskHealth,
         backupHealth,
+        automationHealth,
       ];
 
       const criticalCount = components.filter((c) => c.status === 'CRITICAL').length;
@@ -4006,6 +4050,121 @@ settingsRouter.get(
         },
         components,
         readOnly: true,
+        requestId: req.requestId,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// Phase 5: Backup & Recovery Status Center (ADMIN Only — Read-Only, Honest Verification, Zero Auto-Restore)
+settingsRouter.get(
+  '/backup-recovery/status',
+  requireAuth,
+  requireRoles('ADMIN'),
+  async (req, res, next) => {
+    try {
+      const checkedAt = new Date().toISOString();
+      const snapshotRoot = resolveSnapshotRootDir();
+      const policyStatus = loadApprovedReleasePolicy();
+      const dbInspection = await inspectMigrationsDetailedReadOnly().catch(() => null);
+      const appliedSchemaVersions = dbInspection ? dbInspection.appliedMigrations.map((m) => m.version) : [];
+
+      const availableSnapshots = listAvailableAppSnapshots(snapshotRoot, {
+        policyStatus,
+        appliedSchemaVersions,
+      });
+      const lastKnownGood = readLastKnownGoodSnapshotInfo(snapshotRoot);
+      const verifiedSnapshots = availableSnapshots.filter((s) => s.rollbackEligible !== false);
+      let latestSnapshotAgeHours: number | null = null;
+      if (availableSnapshots.length > 0 && availableSnapshots[0].createdAt) {
+        const ts = Date.parse(availableSnapshots[0].createdAt);
+        if (Number.isFinite(ts)) {
+          latestSnapshotAgeHours = Number(((Date.now() - ts) / 3_600_000).toFixed(1));
+        }
+      }
+
+      const backupDir = process.env.SAM_ATT_BACKUP_DIR || 'C:\\SamAttBackups';
+      const dbBackupExists = fs.existsSync(backupDir);
+      const sqlFiles: Array<{
+        name: string;
+        sizeBytes: number;
+        modifiedAt: string;
+        ageHours: number;
+        hasSha256Companion: boolean;
+      }> = [];
+
+      if (dbBackupExists) {
+        try {
+          const rawEntries = fs.readdirSync(backupDir);
+          const entrySet = new Set(rawEntries);
+          for (const name of rawEntries) {
+            if (!/\.(sql|sql\.gz|dump|bak)$/i.test(name)) continue;
+            try {
+              const full = path.join(backupDir, name);
+              const stat = fs.statSync(full);
+              if (!stat.isFile()) continue;
+              const ageHours = Number(((Date.now() - stat.mtimeMs) / 3_600_000).toFixed(1));
+              sqlFiles.push({
+                name,
+                sizeBytes: stat.size,
+                modifiedAt: stat.mtime.toISOString(),
+                ageHours,
+                hasSha256Companion:
+                  entrySet.has(`${name}.sha256`) || entrySet.has(`${name}.sha256.txt`),
+              });
+            } catch {
+              // ignore unreadable single file
+            }
+          }
+          sqlFiles.sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt));
+        } catch {
+          // directory exists but unreadable
+        }
+      }
+
+      // Honest Recovery Readiness: NEVER claim database recovery is VERIFIED from .sql file existence alone.
+      const dbRecoveryReadiness: 'NOT_CONFIGURED' | 'NO_FILES_FOUND' | 'UNVERIFIED_FILE_ONLY' =
+        !dbBackupExists
+          ? 'NOT_CONFIGURED'
+          : sqlFiles.length === 0
+            ? 'NO_FILES_FOUND'
+            : 'UNVERIFIED_FILE_ONLY';
+
+      res.json({
+        checkedAt,
+        readOnly: true,
+        autoRestoreEnabled: false,
+        separationPolicyThai:
+          'ระบบแยกการสำรอง Application Snapshot (ไฟล์โปรแกรม) ออกจาก Database Backup (.sql ของ MySQL) อย่างเด็ดขาด และไม่อนุญาตการกู้คืนฐานข้อมูลอัตโนมัติผ่านหน้าเว็บ',
+        applicationSnapshots: {
+          snapshotRoot,
+          totalCount: availableSnapshots.length,
+          verifiedRollbackEligibleCount: verifiedSnapshots.length,
+          latestSnapshotAgeHours,
+          rollbackReady: verifiedSnapshots.length > 0,
+          lastKnownGood,
+          manualRollbackCommand: '.\\Update.ps1 -Rollback',
+          snapshots: availableSnapshots.slice(0, 15),
+        },
+        databaseBackups: {
+          backupDir,
+          directoryExists: dbBackupExists,
+          fileCount: sqlFiles.length,
+          latestFileAgeHours: sqlFiles.length > 0 ? sqlFiles[0].ageHours : null,
+          files: sqlFiles.slice(0, 15),
+          recoveryReadiness: dbRecoveryReadiness,
+          recoveryVerified: false,
+          honestLimitationThai:
+            dbRecoveryReadiness === 'UNVERIFIED_FILE_ONLY'
+              ? 'ตรวจพบไฟล์สำรองฐานข้อมูลบนดิสก์ แต่การมีอยู่ของไฟล์ .sql เพียงอย่างเดียวยังไม่ยืนยันความสามารถในการกู้คืนจนกว่าจะผ่านการทดสอบ Restore Drill บนฐานข้อมูลทดสอบ'
+              : dbRecoveryReadiness === 'NO_FILES_FOUND'
+                ? `พบโฟลเดอร์ ${backupDir} แต่ยังไม่พบไฟล์สำรองฐานข้อมูล (.sql/.bak)`
+                : `ยังไม่พบโฟลเดอร์สำรองฐานข้อมูล (${backupDir}) บนสภาพแวดล้อมปัจจุบัน`,
+          manualRestoreGuidanceThai:
+            'การกู้คืนฐานข้อมูล MySQL ต้องดำเนินการโดยผู้ดูแลฐานข้อมูลผ่านเครื่องมือ MySQL CLI โดยตรวจสอบ SHA-256 และทดสอบบนฐานจำลองก่อนใช้งานจริงเสมอ (ห้ามกู้คืนอัตโนมัติ)',
+        },
         requestId: req.requestId,
       });
     } catch (err) {

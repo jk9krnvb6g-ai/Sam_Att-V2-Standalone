@@ -2,6 +2,33 @@
 
 ---
 
+## [v2.2.0 — SAM_ATT V2 INTELLIGENT WORKSPACE (PHASES 1–6) — Modern Hospital Workforce & Central Automation Platform (SAM-DEV V1.3)] — 2026-12-10
+
+ยกระดับ **Sam_Att V2 Standalone (โรงพยาบาลสามชุก)** สู่ **SAM_ATT V2 — Intelligent Workspace** แบบ Incremental Modernization ครบทั้ง 6 เฟส บนฐาน **Production Baseline HF24.4 (`v2.0.0`, ไม่มี Database Migration ใหม่, Zero Regression)**:
+
+1. **Phase 1 — Design Foundation, Theme System, Shared Components & Modern App Shell (`frontend/src/index.css`, `ThemeContext.tsx`, `SharedComponents.tsx`, `GlobalSearchModal.tsx`, `NotificationCenterPopover.tsx`, `Sidebar.tsx`, `App.tsx`):**
+   - รองรับ **Light Mode (ค่าเริ่มต้น)** และ **Dark Mode** (`@custom-variant dark (&:where(.dark, .dark *));`, บันทึกใน `localStorage` คีย์ `sam_att_theme_mode`) คงสีหลักม่วงอ่อนโรงพยาบาล `#8066B5`, ฟอนต์ไทย `Sarabun` + `Plus Jakarta Sans` + `IBM Plex Mono` (`tabular-nums`), และอนิเมชันเบาระดับ Compositor (`150–240ms`) ที่เคารพ `prefers-reduced-motion`
+   - ขยาย Shared Component Library (`KpiCard`, `SearchInput`, `DateRangeSelector`, `ProgressBar`, `SkeletonBlock`, `ErrorState`, `ActivityTimeline`, `JobStatusCard`) โดยคงคอมโพเนนต์เดิมครบถ้วน
+   - ปรับปรุง App Shell ด้วย **Global Search (`Ctrl+K`)** กรองตามสิทธิ์, **Notification Center Popover**, ตัวแสดงสถานะ `/health` จริง, ปุ่มสลับ Light/Dark, เมนูโปรไฟล์ผู้ใช้, และทางลัดเข้า **Automation Center** พร้อมคงโครงสร้าง `SIDEBAR_GROUPS` เดิม **6 กลุ่ม / 19 เมนู** (`UAT-F01`)
+2. **Phase 2 — Core Workforce Workspace (`DashboardView.tsx`, `PersonnelView.tsx`, `HospitalHolidaysTab.tsx`, `backend/src/modules/holidays/syncService.ts`):**
+   - **Role-Based Dashboard:** เพิ่ม **แผงควบคุมผู้ดูแลระบบ (Admin Command Strip)** สำหรับ `ADMIN` แสดงสถานะสุขภาพระบบ 9 องค์ประกอบ, สรุป Automation Engine และทางลัดสู่หน้าปฏิบัติการ
+   - **Personnel Management:** เพิ่มปุ่มสลับมุมมอง **ตาราง / จัดกลุ่มตามหน่วยงาน** พร้อม **Read-Only Personnel Detail Drawer** (`SlideOverDrawer`) สำหรับตรวจสอบข้อมูล HOSOffice และสถานะ `FINGLE_ID` โดยไม่แก้ไขต้นทาง
+   - **Holiday Canonical 9-Field JSON Import & Manual Protection:** รองรับโหมดนำเข้า `JSON` 9 ฟิลด์มาตรฐาน (`parseHolidayImportRowsFromJson`) ทั้งอัปโหลด `.json` และวางข้อความพร้อมปุ่มใส่ตัวอย่าง 9 ฟิลด์, บังคับ Diff Preview + Audit Log (`HOLIDAY_IMPORT_PREVIEW_CREATED`), และคุ้มครองวันหยุดที่ HR เพิ่ม/อนุมัติด้วยตนเอง (`isManualProtected`, บล็อกการเขียนทับด้วย HTTP `409 MANUAL_HOLIDAY_PROTECTED` เว้นแต่ยืนยัน `allowOverwriteManual: true`, และระบุ `historicalAttendanceAutoRecalculated: false` อย่างชัดแจ้ง)
+3. **Phase 3 — Central Automation Engine & Workspace (`backend/src/modules/automation/engine.ts`, `routes.ts`, `app.ts`, `server.ts`, `frontend/src/pages/AutomationCenterView.tsx`):**
+   - สร้าง **Internal Node.js Automation Engine** (ไม่ใช้ Redis/Docker/External Broker) รองรับครบ **8 สถานะงาน** (`QUEUED`, `RUNNING`, `SUCCESS`, `FAILED`, `RETRYING`, `CANCELLED`, `SKIPPED`, `WAITING_APPROVAL`), **6 กฎที่ผ่านการรับรอง** (ทุกกฎ `enabled: false` เป็นค่าเริ่มต้น), **Concurrency Lock**, **Idempotency Deduplication**, **Bounded Retry & Timeout**, **Safe Cancellation**, **Atomic Disk State & Restart Crash Recovery (`INTERRUPTED_BY_RESTART`)**, และ **Fail-Closed Blocklist** (`HUMAN_APPROVAL_ONLY_ACTIONS` -> HTTP `403 HUMAN_APPROVAL_REQUIRED` + Audit Log `AUTOMATION_JOB_BLOCKED`)
+   - สร้างหน้าจอ **ศูนย์ควบคุมระบบอัตโนมัติ (`AutomationCenterView.tsx`)** แบ่งสิทธิ์ `ADMIN` (ตั้งค่ากฎ/ยกเลิก) กับ `RESPONSIBLE_STAFF` (สั่งรันงานที่อนุญาต/ดูคิวงาน) พร้อมบล็อก `GENERAL_USER` (`403`)
+4. **Phase 4 & Phase 5 — Intelligent Operations, Notifications, System Health 9-Subsystems, Backup & Recovery Center & Help Guides (`backend/src/modules/notifications/*`, `backend/src/modules/settings/routes.ts`, `SystemHealthView.tsx`, `RawScansView.tsx`, `helpGuides.ts`):**
+   - **Intelligent Notification Center (`GET /notifications`, `POST /notifications/:id/read`, `POST /notifications/read-all`):** กฎแจ้งเตือนแบบ Deterministic 100% (ไม่เรียก External AI), รวมกลุ่มด้วย `dedupeKey` กัน Alert Storm, และแยกสิทธิ์ `GENERAL_USER` Own-Only อย่างเด็ดขาด
+   - **System Health Center (9 Subsystems):** เพิ่มองค์ประกอบที่ 9 (`automationEngine`) ใน `GET /system/health-center` และหน้า `SystemHealthView.tsx`
+   - **Scanner Command Strip:** เพิ่มแถบสรุปเครื่องสแกน 4 มิติและทางลัด Automation Center ใน `RawScansView.tsx`
+   - **Backup & Recovery Center (`GET /backup-recovery/status`, `ADMIN`-only):** แยก **Application Snapshots (`Last Known Good`, `.\Update.ps1 -Rollback`)** ออกจาก **Database Backups (`.sql` + `.sha256`)** อย่างชัดเจน, บังคับ `autoRestoreEnabled: false`, และแสดงสถานะตามความจริง (`UNVERIFIED_FILE_ONLY` / `recoveryVerified: false`) โดยไม่กล่าวอ้างว่าฐานข้อมูลพร้อมกู้คืนเพียงเพราะพบไฟล์ `.sql`
+   - **Help Center (`helpGuides.ts`):** เพิ่มคู่มือ **ศูนย์ควบคุมระบบอัตโนมัติ (`automation`)**, อัปเดตคู่มือ `systemHealth` และเพิ่ม FAQ ระบบอัตโนมัติและการนำเข้าวันหยุด JSON
+5. **Phase 6 — Automated Verification & Deliverables (`backend/tests/intelligent-workspace-phases.test.ts`, `Docs/INTELLIGENT_WORKSPACE_DELIVERABLES.md`):**
+   - **VERIFIED (Linux Container `Node.js v22.23.5`):** `npm run typecheck` PASS, `npm run lint` PASS, `npm test` **309/309 PASS** (รวม 10 ชุดทดสอบใหม่สำหรับ Phases 1–5, 0 fail, 0 skipped), `npm run test:ci` **24/24 PASS**, `npm run build` PASS, และ Clean Extracted Release Parity ใน `/tmp` PASS; คง `package.json` `"version": "2.0.0"`, `approved-releases.json` (`autoUpdate: false`, `approvedReleases: []`), `database/migrations/001–007` และ `ScannerSyncCli.exe` SHA-256 ครบถ้วน
+   - **`NOT RUN` บน Linux Container:** Windows Server 2025 (`10.2.0.23`), PowerShell 5.1, Node.js `v26.13.1`, `.NET 10 win-x86`, WinSW Service, Live MySQL `10.1.0.201`, HOSOffice Live DB และเครื่องสแกน FK623 จริง (`192.168.111.163–165`)
+
+---
+
 ## [v2.1.38 — HOTFIX #24.4 FINAL (CONSOLIDATED COMPLETION GATE) — Production Acceptance, Historical Attendance & Update Delivery (SAM-DEV V1.3 FINAL EDITION)] — 2026-12-09
 
 แก้ไขปัญหาจากการตรวจรับบน Production Acceptance Test และ Consolidated Completion Gate (**SAM-DEV V1.3 FINAL EDITION**, Production Commit: `4b966eedfa5d1be524599509bf6b34696763d2e4`, Candidate Commit: `9cda5976b83a0820de01032149d267b4fd474245`, `package.json` `"version": "2.0.0"` คงเดิม, ไม่มี Database Migration ใหม่) ครอบคลุม **BUG-01..06** และ **UX-01..04** พร้อมคงมาตรการ Fail-Closed Security ทั้งหมด:

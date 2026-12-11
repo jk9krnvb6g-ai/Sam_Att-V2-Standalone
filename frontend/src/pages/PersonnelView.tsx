@@ -10,7 +10,20 @@
  * 3. ตรวจสอบและแจ้งเตือนรายการที่มีปัญหาการผูกรหัสลายนิ้วมือ (เช่น ยังไม่มี FINGLE_ID หรือรหัสซ้ำกัน)
  */
 import React, { useEffect, useState, useCallback, useMemo } from 'react';
-import { RefreshCw, Search, CheckCircle2, AlertTriangle, Clock, History, Lock, ShieldCheck } from 'lucide-react';
+import {
+  RefreshCw,
+  Search,
+  CheckCircle2,
+  AlertTriangle,
+  Clock,
+  History,
+  Lock,
+  ShieldCheck,
+  Building2,
+  List,
+  Eye,
+  ArrowRight,
+} from 'lucide-react';
 import { apiRequest, ApiClientError, type UserRole } from '../services/api.ts';
 import { ErrorBanner } from '../components/StatusText.tsx';
 import {
@@ -26,6 +39,7 @@ import {
   ConfirmDialog,
   ProgressDialog,
   SharedModal,
+  SlideOverDrawer,
   RequiredMark,
   SearchableComboBox,
   type PageSizeOption,
@@ -50,6 +64,8 @@ export function PersonnelView({
   const [mappingStatus, setMappingStatus] = useState('');
   const [departmentFilter, setDepartmentFilter] = useState('');
   const [tab, setTab] = useState<'list' | 'issues' | 'syncHistory'>('list');
+  const [listViewMode, setListViewMode] = useState<'table' | 'grouped'>('table');
+  const [selectedPersonnel, setSelectedPersonnel] = useState<any | null>(null);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState<{ code?: string; message: string } | null>(null);
@@ -519,6 +535,24 @@ export function PersonnelView({
   const numericSize = pageSize === 'ALL' ? Math.max(1, sortedItems.length) : pageSize;
   const pagedItems = sortedItems.slice((page - 1) * numericSize, page * numericSize);
 
+  const groupedByDepartment = useMemo(() => {
+    const map = new Map<string, any[]>();
+    for (const p of sortedItems) {
+      const key = String(p.department_name || 'ไม่ระบุหน่วยงาน');
+      const list = map.get(key) || [];
+      list.push(p);
+      map.set(key, list);
+    }
+    return Array.from(map.entries())
+      .map(([deptName, members]) => ({
+        deptName,
+        members,
+        validCount: members.filter((m) => m.mapping_status === 'VALID').length,
+        issueCount: members.filter((m) => m.mapping_status !== 'VALID').length,
+      }))
+      .sort((a, b) => a.deptName.localeCompare(b.deptName, 'th'));
+  }, [sortedItems]);
+
   const validMappedCount = items.filter((p) => p.mapping_status === 'VALID').length;
   const issueCount = issuesData?.personnelIssues?.length || 0;
   const latestSyncLog = syncLogs[0] || null;
@@ -692,12 +726,94 @@ export function PersonnelView({
               { value: 'DUPLICATE_FINGLE_ID', label: 'รหัสสแกนซ้ำซ้อนกัน' },
             ]}
           />
+          <div className="inline-flex items-center rounded-lg border border-[#E8E4EF] bg-[#F8F7FC] p-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setListViewMode('table')}
+              className={`h-8 px-2.5 rounded-md text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                listViewMode === 'table'
+                  ? 'bg-white text-[#4E3978] shadow-xs'
+                  : 'text-[#777287] hover:text-[#292638]'
+              }`}
+            >
+              <List className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>ตาราง</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setListViewMode('grouped')}
+              className={`h-8 px-2.5 rounded-md text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                listViewMode === 'grouped'
+                  ? 'bg-white text-[#4E3978] shadow-xs'
+                  : 'text-[#777287] hover:text-[#292638]'
+              }`}
+            >
+              <Building2 className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>จัดกลุ่มหน่วยงาน</span>
+            </button>
+          </div>
         </FilterBar>
       )}
 
       {loading ? (
         <div className="his-surface overflow-hidden">
           <TableLoadingSkeleton rows={6} cols={5} />
+        </div>
+      ) : tab === 'list' && listViewMode === 'grouped' ? (
+        <div className="space-y-4">
+          {groupedByDepartment.length === 0 ? (
+            <div className="his-surface p-8 text-center text-[14px] text-[#777287]">
+              ไม่พบรายชื่อบุคลากรตามเงื่อนไขที่ค้นหา
+            </div>
+          ) : (
+            groupedByDepartment.map((group) => (
+              <div key={group.deptName} className="his-surface overflow-hidden">
+                <div className="px-5 py-3.5 bg-[#F8F7FC] border-b border-[#E8E4EF] flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Building2 className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
+                    <h3 className="text-[14.5px] font-bold text-[#292638]">{group.deptName}</h3>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-[12px] font-mono tabular-nums">
+                    <StatusBadge tone="brand" compact label={`ทั้งหมด ${group.members.length} คน`} />
+                    <StatusBadge tone="success" compact label={`ปกติ ${group.validCount}`} />
+                    {group.issueCount > 0 && (
+                      <StatusBadge tone="danger" compact label={`พบปัญหา ${group.issueCount}`} />
+                    )}
+                  </div>
+                </div>
+                <div className="divide-y divide-[#E8E4EF]">
+                  {group.members.map((p) => (
+                    <button
+                      key={p.person_id}
+                      type="button"
+                      onClick={() => setSelectedPersonnel(p)}
+                      className="w-full text-left px-5 py-3 hover:bg-[#F8F7FC] transition-colors flex flex-wrap items-center justify-between gap-3 cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-semibold text-[14px] text-[#292638]">
+                          {p.full_name}
+                        </div>
+                        <div className="text-[12px] text-[#777287]">
+                          <span className="font-mono">{p.person_id}</span> · {p.position_name || '—'} ({p.personnel_type_name || '—'})
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <span className="font-mono text-[12.5px] text-[#4E3978] tabular-nums">
+                          {p.fingle_id ? `สแกน: ${p.fingle_id}` : 'ยังไม่ระบุรหัสสแกน'}
+                        </span>
+                        <StatusBadge
+                          tone={p.mapping_status === 'VALID' ? 'success' : 'danger'}
+                          compact
+                          label={p.mapping_status === 'VALID' ? 'พร้อมใช้งาน' : p.mapping_status}
+                        />
+                        <Eye className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ))
+          )}
         </div>
       ) : tab === 'list' ? (
         <div className="his-surface overflow-hidden">
@@ -708,7 +824,11 @@ export function PersonnelView({
               </div>
             ) : (
               pagedItems.map((p) => (
-                <div key={p.person_id} className="p-4 space-y-2.5 bg-white">
+                <div
+                  key={p.person_id}
+                  onClick={() => setSelectedPersonnel(p)}
+                  className="p-4 space-y-2.5 bg-white cursor-pointer hover:bg-[#F8F7FC]"
+                >
                   <div className="flex items-start justify-between gap-2">
                     <div>
                       <div className="font-bold text-[15px] text-[#292638]">{p.full_name}</div>
@@ -801,10 +921,16 @@ export function PersonnelView({
                   <TableEmptyState colSpan={5} title="ไม่พบรายชื่อบุคลากรตามเงื่อนไขที่ค้นหา" />
                 ) : (
                   pagedItems.map((p) => (
-                    <tr key={p.person_id}>
+                    <tr
+                      key={p.person_id}
+                      onClick={() => setSelectedPersonnel(p)}
+                      className="cursor-pointer hover:bg-[#F8F7FC]/90 transition-colors"
+                    >
                       <td>
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-semibold text-[14px] text-[#292638]">{p.full_name}</span>
+                          <span className="font-semibold text-[14px] text-[#292638] hover:text-[#4E3978]">
+                            {p.full_name}
+                          </span>
                           {Number(p.is_active) === 0 && (
                             <StatusBadge tone="neutral" compact>
                               ไม่ปฏิบัติงาน
@@ -1631,6 +1757,114 @@ export function PersonnelView({
           </div>
         </SharedModal>
       )}
+
+      {/* Read-Only Personnel Detail Inspector Drawer (Phase 2) */}
+      <SlideOverDrawer
+        open={Boolean(selectedPersonnel)}
+        onClose={() => setSelectedPersonnel(null)}
+        title={selectedPersonnel?.full_name || 'ข้อมูลบุคลากร'}
+        subtitle="ข้อมูลทะเบียนบุคลากรแบบอ่านอย่างเดียว (ซิงก์จาก HOSOffice · ห้ามแก้ไขต้นทางจากหน้านี้)"
+        footer={
+          <div className="flex items-center justify-between gap-3 w-full">
+            {onNavigate ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedPersonnel(null);
+                  onNavigate('hrAttendance');
+                }}
+                className="ent-btn-secondary"
+              >
+                <span>ดูประวัติการลงเวลา</span>
+                <ArrowRight className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
+              </button>
+            ) : (
+              <span />
+            )}
+            <button
+              type="button"
+              onClick={() => setSelectedPersonnel(null)}
+              className="ent-btn-primary"
+            >
+              ปิดหน้าต่าง
+            </button>
+          </div>
+        }
+      >
+        {selectedPersonnel && (
+          <div className="space-y-4">
+            <div className="p-4 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[12px] font-semibold text-[#777287]">สถานะการเชื่อมโยงรหัสสแกน</span>
+                <StatusBadge
+                  tone={selectedPersonnel.mapping_status === 'VALID' ? 'success' : 'danger'}
+                  label={
+                    selectedPersonnel.mapping_status === 'VALID'
+                      ? 'พร้อมใช้งาน (VALID)'
+                      : selectedPersonnel.mapping_status === 'EMPTY_FINGLE_ID'
+                        ? 'ยังไม่มีรหัสสแกน (EMPTY_FINGLE_ID)'
+                        : selectedPersonnel.mapping_status === 'DUPLICATE_FINGLE_ID'
+                          ? 'รหัสสแกนซ้ำซ้อน (DUPLICATE_FINGLE_ID)'
+                          : String(selectedPersonnel.mapping_status || '—')
+                  }
+                />
+              </div>
+              {selectedPersonnel.mapping_issue_detail && (
+                <div className="text-[12.5px] text-[#C74455] font-medium">
+                  {selectedPersonnel.mapping_issue_detail}
+                </div>
+              )}
+            </div>
+
+            <dl className="divide-y divide-[#E8E4EF] text-[13.5px]">
+              <div className="py-2.5 flex justify-between gap-4">
+                <dt className="text-[#777287]">รหัสบุคลากร (PERSON_ID)</dt>
+                <dd className="font-mono font-semibold text-[#292638] tabular-nums">
+                  {selectedPersonnel.person_id}
+                </dd>
+              </div>
+              <div className="py-2.5 flex justify-between gap-4">
+                <dt className="text-[#777287]">รหัสสแกนลายนิ้วมือ (FINGLE_ID)</dt>
+                <dd className="font-mono font-semibold text-[#4E3978] tabular-nums">
+                  {selectedPersonnel.fingle_id || 'ยังไม่ระบุ'}
+                </dd>
+              </div>
+              <div className="py-2.5 flex justify-between gap-4">
+                <dt className="text-[#777287]">ตำแหน่ง</dt>
+                <dd className="font-medium text-[#292638] text-right">
+                  {selectedPersonnel.position_name || '—'}
+                </dd>
+              </div>
+              <div className="py-2.5 flex justify-between gap-4">
+                <dt className="text-[#777287]">กลุ่มงาน / หน่วยงาน</dt>
+                <dd className="font-medium text-[#292638] text-right">
+                  {selectedPersonnel.department_name || '—'}
+                </dd>
+              </div>
+              <div className="py-2.5 flex justify-between gap-4">
+                <dt className="text-[#777287]">ประเภทบุคลากร</dt>
+                <dd className="font-medium text-[#292638] text-right">
+                  {selectedPersonnel.personnel_type_name || '—'}
+                </dd>
+              </div>
+              <div className="py-2.5 flex justify-between gap-4">
+                <dt className="text-[#777287]">สถานะปฏิบัติงาน</dt>
+                <dd className="font-medium text-[#292638]">
+                  {Number(selectedPersonnel.is_active) === 0 ? 'ไม่ปฏิบัติงาน' : 'ปฏิบัติงานปกติ'}
+                </dd>
+              </div>
+              {selectedPersonnel.synced_at && (
+                <div className="py-2.5 flex justify-between gap-4">
+                  <dt className="text-[#777287]">ซิงก์จาก HOSOffice ล่าสุด</dt>
+                  <dd className="font-mono text-[12.5px] text-[#5D576E] tabular-nums">
+                    {formatThaiDateTime(selectedPersonnel.synced_at)}
+                  </dd>
+                </div>
+              )}
+            </dl>
+          </div>
+        )}
+      </SlideOverDrawer>
     </div>
   );
 }

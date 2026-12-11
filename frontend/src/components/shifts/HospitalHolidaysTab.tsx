@@ -96,6 +96,7 @@ interface NormalizedDiffItem {
   errorMessage: string | null;
   approvalStatus: string;
   canApprove: boolean;
+  isManualProtected?: boolean;
 }
 
 function normalizeBatchItem(raw: any, index: number): NormalizedDiffItem {
@@ -139,6 +140,7 @@ function normalizeBatchItem(raw: any, index: number): NormalizedDiffItem {
     errorMessage,
     approvalStatus,
     canApprove: computedCanApprove,
+    isManualProtected: Boolean(raw.isManualProtected ?? raw.is_manual_protected ?? false),
   };
 }
 
@@ -405,7 +407,7 @@ export function HospitalHolidaysTab({
   const [reprocessing, setReprocessing] = useState(false);
 
   // Import Diff & Batch Approval State
-  const [importMode, setImportMode] = useState<'XLSX' | 'CSV'>('XLSX');
+  const [importMode, setImportMode] = useState<'XLSX' | 'CSV' | 'JSON'>('XLSX');
   const [importTargetYearCe, setImportTargetYearCe] = useState(initialBkk.currentYear);
   const [importSourceName, setImportSourceName] = useState('ประกาศสำนักนายกรัฐมนตรี / มติ ครม.');
   const [importAnnouncementRef, setImportAnnouncementRef] = useState('');
@@ -413,6 +415,8 @@ export function HospitalHolidaysTab({
   const [importFileName, setImportFileName] = useState('');
   const [importFileBase64, setImportFileBase64] = useState('');
   const [importCsvText, setImportCsvText] = useState('');
+  const [importJsonText, setImportJsonText] = useState('');
+  const [allowOverwriteManual, setAllowOverwriteManual] = useState(false);
   const [importBusy, setImportBusy] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
 
@@ -755,6 +759,7 @@ export function HospitalHolidaysTab({
         }
         setImportFileBase64(btoa(binary));
         setImportCsvText('');
+        setImportJsonText('');
       };
       reader.readAsArrayBuffer(file);
     } else if (lower.endsWith('.csv') || lower.endsWith('.txt')) {
@@ -763,10 +768,20 @@ export function HospitalHolidaysTab({
       reader.onload = () => {
         setImportCsvText(String(reader.result || ''));
         setImportFileBase64('');
+        setImportJsonText('');
+      };
+      reader.readAsText(file, 'UTF-8');
+    } else if (lower.endsWith('.json')) {
+      setImportMode('JSON');
+      const reader = new FileReader();
+      reader.onload = () => {
+        setImportJsonText(String(reader.result || ''));
+        setImportFileBase64('');
+        setImportCsvText('');
       };
       reader.readAsText(file, 'UTF-8');
     } else {
-      setImportError('รองรับเฉพาะไฟล์นามสกุล .xlsx หรือ .csv เท่านั้น');
+      setImportError('รองรับเฉพาะไฟล์นามสกุล .xlsx, .csv หรือ .json เท่านั้น');
       setImportFileName('');
       setImportFileBase64('');
     }
@@ -806,6 +821,7 @@ export function HospitalHolidaysTab({
     });
     const autoSelected = normalizedItems.filter((i) => i.canApprove).map((i) => i.id);
     setSelectedBatchItemIds(autoSelected);
+    setAllowOverwriteManual(false);
   }
 
   async function handlePreviewImport(e: React.FormEvent) {
@@ -819,6 +835,10 @@ export function HospitalHolidaysTab({
       setImportError('กรุณาเลือกไฟล์ CSV หรือวางข้อความ CSV ก่อนตรวจสอบ Diff');
       return;
     }
+    if (importMode === 'JSON' && !importJsonText.trim()) {
+      setImportError('กรุณาเลือกไฟล์ JSON หรือวางข้อความ JSON (9 ฟิลด์มาตรฐาน) ก่อนตรวจสอบ Diff');
+      return;
+    }
 
     setImportBusy(true);
     try {
@@ -830,7 +850,11 @@ export function HospitalHolidaysTab({
           sourceName: importSourceName.trim() || `นำเข้าไฟล์ ${importMode}`,
           announcementRef: importAnnouncementRef.trim() || null,
           publishedDate: importPublishedDate || null,
-          ...(importMode === 'XLSX' ? { fileBase64: importFileBase64 } : { csvText: importCsvText }),
+          ...(importMode === 'XLSX'
+            ? { fileBase64: importFileBase64 }
+            : importMode === 'JSON'
+              ? { jsonText: importJsonText }
+              : { csvText: importCsvText }),
         }),
       });
       applyLoadedBatch(res);
@@ -907,6 +931,7 @@ export function HospitalHolidaysTab({
         body: JSON.stringify({
           itemIds: idsToApprove,
           ...(activeBatch.previewDigest ? { previewDigest: activeBatch.previewDigest } : {}),
+          ...(allowOverwriteManual ? { allowOverwriteManual: true } : {}),
         }),
       });
       toast.showSuccess('อนุมัติและนำเข้าวันหยุดสำเร็จ', res.message);
@@ -1096,6 +1121,31 @@ export function HospitalHolidaysTab({
     () => (activeBatch?.items || []).filter((i) => i.canApprove),
     [activeBatch]
   );
+
+  const selectedManualProtectedCount = useMemo(
+    () =>
+      (activeBatch?.items || []).filter(
+        (i) => selectedBatchItemIds.includes(i.id) && i.isManualProtected
+      ).length,
+    [activeBatch, selectedBatchItemIds]
+  );
+
+  function fillSampleHolidayJson() {
+    const sample = [
+      {
+        holiday_date: `${importTargetYearCe}-04-13`,
+        holiday_name: 'วันสงกรานต์',
+        category: 'NATIONAL',
+        scope_type: 'ALL',
+        department_name: null,
+        person_id: null,
+        override_policy: 'EXEMPT',
+        announcement_ref: `มติ ครม. ปี ${Number(importTargetYearCe) + 543}`,
+        notes: 'วันหยุดราชการประจำปี',
+      },
+    ];
+    setImportJsonText(JSON.stringify(sample, null, 2));
+  }
 
   return (
     <div className="space-y-5">
@@ -1511,11 +1561,12 @@ export function HospitalHolidaysTab({
                     </label>
                     <select
                       value={importMode}
-                      onChange={(e) => setImportMode(e.target.value as 'XLSX' | 'CSV')}
+                      onChange={(e) => setImportMode(e.target.value as 'XLSX' | 'CSV' | 'JSON')}
                       className="ent-input w-full"
                     >
                       <option value="XLSX">อัปโหลดไฟล์ Excel (.xlsx)</option>
                       <option value="CSV">อัปโหลด / วางข้อความ CSV</option>
+                      <option value="JSON">อัปโหลด / วางข้อความ JSON (9 ฟิลด์มาตรฐาน)</option>
                     </select>
                   </div>
 
@@ -1580,11 +1631,11 @@ export function HospitalHolidaysTab({
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5 items-start">
                   <div>
                     <label className="block text-[12.5px] font-semibold text-[#292638] mb-1">
-                      เลือกไฟล์ (.xlsx หรือ .csv)
+                      เลือกไฟล์ (.xlsx, .csv หรือ .json)
                     </label>
                     <input
                       type="file"
-                      accept=".xlsx,.csv,.txt"
+                      accept=".xlsx,.csv,.txt,.json"
                       onChange={handleSelectImportFile}
                       className="w-full text-[13px] file:mr-3 file:py-2 file:px-3.5 file:rounded-lg file:border-0 file:text-[12.5px] file:font-semibold file:bg-[#F1ECFA] file:text-[#4E3978] hover:file:bg-[#E9DFF5]"
                     />
@@ -1605,6 +1656,30 @@ export function HospitalHolidaysTab({
                         value={importCsvText}
                         onChange={(e) => setImportCsvText(e.target.value)}
                         placeholder={`holiday_date,holiday_name,category,scope_type,override_policy\n${importTargetYearCe}-04-13,วันสงกรานต์,NATIONAL,ALL,EXEMPT`}
+                        className="ent-input w-full py-2 font-mono text-[12px]"
+                      />
+                    </div>
+                  )}
+
+                  {importMode === 'JSON' && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="block text-[12.5px] font-semibold text-[#292638]">
+                          หรือวาง JSON Array (9 ฟิลด์มาตรฐาน)
+                        </label>
+                        <button
+                          type="button"
+                          onClick={fillSampleHolidayJson}
+                          className="text-[12px] font-semibold text-[#8066B5] hover:text-[#4E3978] underline cursor-pointer"
+                        >
+                          ใส่ตัวอย่าง JSON 9 ฟิลด์
+                        </button>
+                      </div>
+                      <textarea
+                        rows={5}
+                        value={importJsonText}
+                        onChange={(e) => setImportJsonText(e.target.value)}
+                        placeholder={`[{"holiday_date":"${importTargetYearCe}-04-13","holiday_name":"วันสงกรานต์","category":"NATIONAL","scope_type":"ALL","department_name":null,"person_id":null,"override_policy":"EXEMPT","announcement_ref":"มติ ครม.","notes":""}]`}
                         className="ent-input w-full py-2 font-mono text-[12px]"
                       />
                     </div>
@@ -1727,6 +1802,26 @@ export function HospitalHolidaysTab({
                     </div>
                   </div>
                 </div>
+
+                {selectedManualProtectedCount > 0 && (
+                  <div className="p-3 rounded-lg bg-[#FDF8EC] border border-[#F3D79E] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[12.5px] text-[#9A5B0C]">
+                    <div className="flex items-start gap-2">
+                      <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 text-[#B87516]" aria-hidden="true" />
+                      <span>
+                        มี <strong>{selectedManualProtectedCount}</strong> รายการที่ตรงกับวันหยุดซึ่ง HR เพิ่มหรืออนุมัติไว้ด้วยตนเอง — ระบบจะไม่เขียนทับโดยอัตโนมัติและจะไม่คำนวณเวรย้อนหลังเอง
+                      </span>
+                    </div>
+                    <label className="inline-flex items-center gap-2 font-semibold text-[#292638] shrink-0 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={allowOverwriteManual}
+                        onChange={(e) => setAllowOverwriteManual(e.target.checked)}
+                        className="w-4 h-4 rounded border-[#D8D1E6] text-[#4E3978]"
+                      />
+                      <span>ยืนยันอนุญาตให้เขียนทับวันหยุดที่เพิ่มด้วยตนเอง</span>
+                    </label>
+                  </div>
+                )}
               </div>
 
               <div className="overflow-x-auto">
@@ -1806,19 +1901,30 @@ export function HospitalHolidaysTab({
                             <StatusBadge tone={badge.tone} label={badge.label} compact />
                           </td>
                           <td className="text-[12.5px] text-[#5D576E] max-w-[260px]">
-                            {item.errorMessage ? (
-                              <span
-                                className={
-                                  item.periodClosed || item.diffStatus === 'INVALID'
-                                    ? 'text-[#C74455] font-medium'
-                                    : 'text-[#9A5B0C] font-medium'
-                                }
-                              >
-                                {item.errorMessage}
-                              </span>
-                            ) : (
-                              'พร้อมนำเข้า'
-                            )}
+                            <div className="space-y-1">
+                              {item.isManualProtected && (
+                                <StatusBadge
+                                  tone="warning"
+                                  label="คุ้มครองรายการ Manual"
+                                  compact
+                                />
+                              )}
+                              <div>
+                                {item.errorMessage ? (
+                                  <span
+                                    className={
+                                      item.periodClosed || item.diffStatus === 'INVALID'
+                                        ? 'text-[#C74455] font-medium'
+                                        : 'text-[#9A5B0C] font-medium'
+                                    }
+                                  >
+                                    {item.errorMessage}
+                                  </span>
+                                ) : (
+                                  'พร้อมนำเข้า'
+                                )}
+                              </div>
+                            </div>
                           </td>
                           <td>
                             <StatusBadge

@@ -26,6 +26,7 @@ import {
   ShieldCheck,
   Lock,
   Loader2,
+  Cpu,
 } from 'lucide-react';
 import { apiRequest, ApiClientError, type AuthUser } from '../services/api.ts';
 import { ErrorBanner } from '../components/StatusText.tsx';
@@ -1230,6 +1231,73 @@ export function RawScansView({
               },
             ]}
           />
+
+          {/* Phase 4: 4-Dimension Scanner Command Strip */}
+          <section
+            aria-label="สรุปคำสั่งและสถานะเครื่องสแกน 4 มิติ"
+            className="his-surface px-4 py-3 bg-[#F8F7FC] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-[12.5px]"
+          >
+            <div className="flex items-center justify-between gap-2 lg:border-r lg:border-[#E8E4EF] lg:pr-3">
+              <div>
+                <div className="text-[11px] font-semibold text-[#777287]">1. สถานะเปิดใช้งานซิงก์</div>
+                <div className="font-bold text-[#292638] font-mono tabular-nums">
+                  {activeDevicesCount} / {devices.length} เครื่องเปิดใช้งาน
+                </div>
+              </div>
+              <StatusBadge
+                tone={activeDevicesCount > 0 ? 'success' : 'warning'}
+                compact
+                label={activeDevicesCount > 0 ? 'ACTIVE' : 'OFF'}
+              />
+            </div>
+            <div className="flex items-center justify-between gap-2 lg:border-r lg:border-[#E8E4EF] lg:pr-3">
+              <div className="min-w-0">
+                <div className="text-[11px] font-semibold text-[#777287]">2. ผลเชื่อมต่อ/รันล่าสุด</div>
+                <div className="font-bold text-[#292638] truncate">
+                  {historyItems[0]
+                    ? `${historyItems[0].status} (${formatThaiDateTime(historyItems[0].started_at)})`
+                    : 'ยังไม่มีประวัติการรัน'}
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center justify-between gap-2 lg:border-r lg:border-[#E8E4EF] lg:pr-3">
+              <div>
+                <div className="text-[11px] font-semibold text-[#777287]">3. ตารางเวลารอบอัตโนมัติ</div>
+                <div className="font-bold text-[#292638]">
+                  {autoSyncEnabled
+                    ? `อัตโนมัติทุก ${autoSyncIntervalMinutes} นาที`
+                    : `กำหนดเวลาคงที่ ${activeSchedulesCount} รอบ/วัน`}
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="text-[11px] font-semibold text-[#777287]">4. นาฬิกาเครื่อง & อัตโนมัติ</div>
+                <div className="flex flex-wrap items-center gap-2 mt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setActiveScannerTab('TIME_MANAGEMENT')}
+                    className="text-[12px] font-semibold text-[#4E3978] hover:underline cursor-pointer"
+                  >
+                    ตรวจเวลาเครื่อง
+                  </button>
+                  {onNavigate && (
+                    <>
+                      <span className="text-[#D8D1E6]" aria-hidden="true">·</span>
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('automation')}
+                        className="text-[12px] font-semibold text-[#8066B5] hover:text-[#4E3978] inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Cpu className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>ศูนย์อัตโนมัติ</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            </div>
+          </section>
 
           {/* 4-Tab Underline Navigation Workspace */}
           <div className="his-surface overflow-hidden">

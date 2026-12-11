@@ -1,461 +1,479 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ============================================================================
+ * SAM_ATT V2 — INTELLIGENT WORKSPACE DESIGN SYSTEM (SAM-DEV V1.3)
+ * Organization: โรงพยาบาลสามชุก (Samchuk Hospital)
+ * Theme Policy: Clean Healthcare Light Mode (default) + Optional Dark Mode
+ * Primary Brand: Soft Purple #8066B5 (Light) / #9C83D1 (Dark)
+ * ============================================================================ */
+
+:root {
+  color-scheme: light;
+  --brand-primary: #8066B5;
+  --brand-primary-hover: #6E54A3;
+  --brand-dark: #4E3978;
+  --lavender-soft: #F1ECFA;
+  --lavender-light: #E9DFF5;
+  --bg-canvas: #F8F7FC;
+  --surface-card: #FFFFFF;
+  --surface-elevated: #FFFFFF;
+  --surface-hover: #F5F2FB;
+  --border-subtle: #E8E4EF;
+  --border-strong: #D6CEE5;
+  --text-primary: #292638;
+  --text-secondary: #686379;
+  --text-muted: #847E96;
+  --status-success: #198568;
+  --status-success-bg: #EEF8F4;
+  --status-warning: #B87516;
+  --status-warning-bg: #FEF7EA;
+  --status-danger: #C74455;
+  --status-danger-bg: #FDF2F4;
+  --status-info: #4C6FB5;
+  --status-info-bg: #EFF4FB;
+  --ring-focus: rgba(128, 102, 181, 0.25);
+}
+
+.dark {
+  color-scheme: dark;
+  --brand-primary: #9C83D1;
+  --brand-primary-hover: #AD97DC;
+  --brand-dark: #D9CCFA;
+  --lavender-soft: #261F3B;
+  --lavender-light: #32284D;
+  --bg-canvas: #12101B;
+  --surface-card: #1A1726;
+  --surface-elevated: #221E32;
+  --surface-hover: #252036;
+  --border-subtle: #2F2944;
+  --border-strong: #443B61;
+  --text-primary: #F2EFFA;
+  --text-secondary: #B4ADC9;
+  --text-muted: #8D85A6;
+  --status-success: #45C49E;
+  --status-success-bg: #132C25;
+  --status-warning: #F0B44C;
+  --status-warning-bg: #2E2312;
+  --status-danger: #F07382;
+  --status-danger-bg: #31171D;
+  --status-info: #80A4EC;
+  --status-info-bg: #17233A;
+  --ring-focus: rgba(156, 131, 209, 0.35);
+}
 
 @layer base {
-  :root {
-    /* Typography Tokens — Modern Thai Hospital Information System (HIS) */
-    --font-sans: 'Sarabun', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-    --font-display: 'Sarabun', 'Plus Jakarta Sans', sans-serif;
-    --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
-
-    /* Exact Requested Modern HIS Soft Lavender Palette */
-    --bg-canvas: #F8F7FC;
-    --surface-card: #FFFFFF;
-    --lavender-soft: #F1ECFA;
-    --lavender-light: #E9DFF5;
-    --brand-primary: #8066B5;
-    --brand-primary-hover: #6E54A3;
-    --brand-primary-dark: #4E3978;
-    --border-subtle: #E8E4EF;
-    --border-default: #D8D1E6;
-    --border-focus: #8066B5;
-
-    /* Legacy Aliases */
-    --surface-canvas: var(--bg-canvas);
-    --surface-secondary: var(--lavender-soft);
-    --brand-soft: var(--lavender-soft);
-    --brand-subtle: var(--bg-canvas);
-
-    /* Text Hierarchy (WCAG AA Validated) */
-    --text-primary: #292638;
-    --text-secondary: #777287;
-    --text-muted: #777287;
-
-    /* Semantic Status Colors */
-    --status-success: #198568;
-    --status-success-bg: #EEF8F4;
-    --status-warning: #B87516;
-    --status-warning-bg: #FEF7EA;
-    --status-danger: #C74455;
-    --status-danger-bg: #FDF2F4;
-    --status-info: #5879BC;
-    --status-info-bg: #EFF4FB;
-
-    /* Spacing Scale (4 / 8 / 12 / 16 / 24 / 32) */
-    --space-1: 0.25rem;
-    --space-2: 0.5rem;
-    --space-3: 0.75rem;
-    --space-4: 1rem;
-    --space-5: 1.25rem;
-    --space-6: 1.5rem;
-    --space-8: 2rem;
-
-    /* Radius Scale */
-    --radius-sm: 0.5rem;     /* 8px */
-    --radius-md: 0.625rem;   /* 10px */
-    --radius-lg: 0.75rem;    /* 12px crisp institutional surface */
-
-    /* Control Sizing */
-    --control-height: 2.375rem; /* 38px balanced hospital control height */
-  }
-
   html {
+    font-family: 'Sarabun', 'Plus Jakarta Sans', 'Noto Sans Thai', system-ui, -apple-system, sans-serif;
     font-size: 16px;
-    -webkit-text-size-adjust: 100%;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
   }
 
   body {
-    font-family: var(--font-sans);
+    margin: 0;
     background-color: var(--bg-canvas);
     color: var(--text-primary);
-    font-size: 0.9375rem; /* 15px */
     line-height: 1.55;
-    overflow-wrap: break-word;
     overflow-x: hidden;
   }
 
-  h1, h2, h3, h4, .font-display {
-    font-family: var(--font-display);
-    color: var(--text-primary);
-    line-height: 1.35;
-    letter-spacing: -0.01em;
-    text-wrap: balance;
+  .font-mono,
+  code,
+  pre {
+    font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   }
 
-  .font-mono, .tabular-nums {
-    font-family: var(--font-mono);
+  .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
 
-  /* Accessible Keyboard Focus States */
+  button:focus-visible,
+  a:focus-visible,
   input:focus-visible,
   select:focus-visible,
   textarea:focus-visible,
-  button:focus-visible,
-  a:focus-visible {
-    outline: 2px solid var(--border-focus);
+  [tabindex]:focus-visible {
+    outline: 2px solid var(--brand-primary);
     outline-offset: 2px;
-  }
-
-  /* Consistent Control Heights */
-  input[type="text"],
-  input[type="password"],
-  input[type="number"],
-  input[type="date"],
-  input[type="time"],
-  input[type="month"],
-  select {
-    min-height: var(--control-height);
   }
 }
 
-/* Modern HIS Component Primitives — Single-Elevation, Crisp Hairlines, Zero Clutter */
-@layer components {
-  .ent-card,
-  .his-surface {
-    background-color: var(--surface-card);
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-lg);
+/* ============================================================================
+ * Smart Motion Design — Lightweight Compositor-Only Transitions (150–240ms)
+ * ============================================================================ */
+@keyframes iw-fade-in {
+  from {
+    opacity: 0;
   }
+  to {
+    opacity: 1;
+  }
+}
 
-  .ent-table-wrapper {
-    background-color: var(--surface-card);
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-lg);
-    overflow: hidden;
+@keyframes iw-slide-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
   }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
 
-  /* Unified Horizontal Metric Strip (replaces boxed KPI card grids) */
-  .his-metric-strip {
-    background-color: var(--surface-card);
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-lg);
-    overflow: hidden;
+@keyframes iw-indeterminate {
+  0% {
+    transform: translateX(-100%);
   }
+  100% {
+    transform: translateX(260%);
+  }
+}
 
-  /* Clean Hospital Data Table Defaults */
-  .his-table {
-    width: 100%;
-    border-collapse: collapse;
-    text-align: left;
-  }
+.iw-fade-in {
+  animation: iw-fade-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
 
-  .his-table thead tr {
-    background-color: var(--bg-canvas);
-    border-bottom: 1px solid var(--border-subtle);
-  }
+.iw-slide-up {
+  animation: iw-slide-up 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
 
-  .his-table th {
-    padding: 0.75rem 1rem;
-    font-size: 0.8125rem;
-    font-weight: 600;
-    color: var(--text-secondary);
-    white-space: nowrap;
-  }
-
-  .his-table tbody tr {
-    border-bottom: 1px solid var(--border-subtle);
-    transition: background-color 120ms ease;
-  }
-
-  .his-table tbody tr:last-child {
-    border-bottom: none;
-  }
-
-  .his-table tbody tr:hover {
-    background-color: rgba(241, 236, 250, 0.45);
-  }
-
-  .his-table td {
-    padding: 0.8125rem 1rem;
-    font-size: 0.875rem;
-    color: var(--text-primary);
-    vertical-align: middle;
-  }
-
-  .overflow-x-auto {
-    -webkit-overflow-scrolling: touch;
-  }
-
-  /* Crisp Hospital Form Controls */
-  .ent-input {
-    height: var(--control-height);
-    padding: 0.4375rem 0.8125rem;
-    font-size: 0.875rem;
-    line-height: 1.35rem;
-    background-color: var(--surface-card);
-    border: 1px solid var(--border-default);
-    border-radius: var(--radius-sm);
-    color: var(--text-primary);
-    transition: border-color 140ms ease, box-shadow 140ms ease;
-    max-width: 100%;
-  }
-
-  .ent-input-with-icon {
-    padding-left: 2.5rem;
-  }
-
-  .ent-input:hover:not(:disabled) {
-    border-color: var(--brand-primary);
-  }
-
-  .ent-input:focus {
-    border-color: var(--brand-primary);
-    box-shadow: 0 0 0 3px rgba(128, 102, 181, 0.14);
-  }
-
-  .ent-input:disabled {
-    background-color: var(--bg-canvas);
-    color: var(--text-secondary);
-    cursor: not-allowed;
-  }
-
-  .ent-label {
-    display: block;
-    font-size: 0.84375rem;
-    font-weight: 600;
-    color: var(--text-primary);
-    margin-bottom: 0.375rem;
-  }
-
-  /* Primary Button — Deep Lavender #8066B5 */
-  .ent-btn-primary {
-    min-height: var(--control-height);
-    padding: 0.45rem 1.05rem;
-    font-size: 0.875rem;
-    font-weight: 600;
-    color: #FFFFFF;
-    background-color: var(--brand-primary);
-    border: 1px solid transparent;
-    border-radius: var(--radius-sm);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 0.45rem;
-    text-align: center;
-    transition: background-color 140ms ease, transform 90ms ease, opacity 140ms ease;
-    cursor: pointer;
-  }
-
-  .ent-btn-primary:hover:not(:disabled) {
-    background-color: var(--brand-primary-hover);
-  }
-
-  .ent-btn-primary:active:not(:disabled) {
-    transform: translateY(0.5px);
-  }
-
-  .ent-btn-primary:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
-
-  /* Secondary Button — Crisp White with Hairline Border */
-  .ent-btn-secondary {
-    min-height: var(--control-height);
-    padding: 0.45rem 0.95rem;
-    font-size: 0.875rem;
-    font-weight: 600;
-    color: var(--text-primary);
-    background-color: var(--surface-card);
-    border: 1px solid var(--border-default);
-    border-radius: var(--radius-sm);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 0.45rem;
-    text-align: center;
-    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
-    cursor: pointer;
-  }
-
-  .ent-btn-secondary:hover:not(:disabled) {
-    background-color: var(--lavender-soft);
-    border-color: var(--brand-primary);
-    color: var(--brand-primary-dark);
-  }
-
-  .ent-btn-secondary:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
-
-  /* Soft Lavender Button — Secondary Contextual Action */
-  .ent-btn-soft {
-    min-height: var(--control-height);
-    padding: 0.45rem 0.95rem;
-    font-size: 0.875rem;
-    font-weight: 600;
-    color: var(--brand-primary-dark);
-    background-color: var(--lavender-soft);
-    border: 1px solid rgba(128, 102, 181, 0.22);
-    border-radius: var(--radius-sm);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 0.45rem;
-    text-align: center;
-    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
-    cursor: pointer;
-  }
-
-  .ent-btn-soft:hover:not(:disabled) {
-    background-color: var(--lavender-light);
-    border-color: var(--brand-primary);
-    color: var(--brand-primary-dark);
-  }
-
-  .ent-btn-soft:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
-
-  /* Danger Button — Semantic Crimson */
-  .ent-btn-danger {
-    min-height: var(--control-height);
-    padding: 0.45rem 0.95rem;
-    font-size: 0.875rem;
-    font-weight: 600;
-    color: #FFFFFF;
-    background-color: var(--status-danger);
-    border: 1px solid transparent;
-    border-radius: var(--radius-sm);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 0.45rem;
-    text-align: center;
-    transition: background-color 140ms ease, opacity 140ms ease;
-    cursor: pointer;
-  }
-
-  .ent-btn-danger:hover:not(:disabled) {
-    background-color: #AF3546;
-  }
-
-  .ent-btn-danger:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
-
-  /* Ghost Button — Subtle Row & Utility Actions */
-  .ent-btn-ghost {
-    min-height: 2.125rem;
-    padding: 0.35rem 0.7rem;
-    font-size: 0.84375rem;
-    font-weight: 600;
-    color: var(--brand-primary-dark);
-    background-color: transparent;
-    border: 1px solid transparent;
-    border-radius: var(--radius-sm);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 0.375rem;
-    transition: background-color 140ms ease, color 140ms ease;
-    cursor: pointer;
-  }
-
-  .ent-btn-ghost:hover:not(:disabled) {
-    background-color: var(--lavender-soft);
-    color: var(--brand-primary-dark);
-  }
-
-  .ent-btn-ghost:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
-
-  @media (min-width: 640px) {
-    .ent-btn-primary,
-    .ent-btn-secondary,
-    .ent-btn-soft,
-    .ent-btn-danger,
-    .ent-btn-ghost {
-      white-space: nowrap;
-    }
-  }
-
-  /* Segmented Tab Bar */
-  .ent-tab-bar {
-    display: inline-flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.25rem;
-    padding: 0.25rem;
-    background-color: var(--lavender-soft);
-    border: 1px solid var(--border-subtle);
-    border-radius: 0.625rem;
-  }
-
-  .ent-tab-btn {
-    padding: 0.425rem 0.875rem;
-    font-size: 0.875rem;
-    font-weight: 600;
-    border-radius: 0.45rem;
-    color: var(--text-secondary);
-    transition: background-color 140ms ease, color 140ms ease;
-    white-space: nowrap;
-    cursor: pointer;
-    display: inline-flex;
-    align-items: center;
-    gap: 0.4rem;
-  }
-
-  .ent-tab-btn:hover {
-    color: var(--text-primary);
-  }
-
-  .ent-tab-btn-active {
-    background-color: var(--brand-primary);
-    color: #FFFFFF;
-  }
-
-  .ent-tab-btn-active:hover {
-    color: #FFFFFF;
-  }
-
-  /* Institutional Underline Tab Bar (Clean Horizontal Hospital Tabs) */
-  .his-tab-underline-bar {
-    display: flex;
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    align-items: center;
-    gap: 0.25rem;
-    border-bottom: 1px solid var(--border-subtle);
-  }
-
-  .his-tab-underline-btn {
-    position: relative;
-    padding: 0.7rem 1rem;
-    font-size: 0.875rem;
-    font-weight: 600;
-    color: var(--text-secondary);
-    white-space: nowrap;
-    display: inline-flex;
-    align-items: center;
-    gap: 0.5rem;
-    border-bottom: 2px solid transparent;
-    margin-bottom: -1px;
-    transition: color 140ms ease, border-color 140ms ease, background-color 140ms ease;
-    cursor: pointer;
-  }
-
-  .his-tab-underline-btn:hover {
-    color: var(--text-primary);
-    background-color: rgba(241, 236, 250, 0.4);
-  }
-
-  .his-tab-underline-btn-active {
-    color: var(--brand-primary-dark);
-    border-bottom-color: var(--brand-primary);
-    background-color: rgba(241, 236, 250, 0.35);
-  }
+.iw-indeterminate-bar {
+  width: 40%;
+  animation: iw-indeterminate 1.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
+  *,
+  *::before,
+  *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
+}
+
+/* ============================================================================
+ * Institutional Flat Surfaces & Tables (Light & Dark Mode Compatible)
+ * ============================================================================ */
+.his-surface,
+.ent-card {
+  background-color: var(--surface-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.75rem;
+}
+
+.his-metric-strip {
+  background-color: var(--surface-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.75rem;
+  overflow: hidden;
+}
+
+.ent-table-wrapper {
+  background-color: var(--surface-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.75rem;
+  overflow: hidden;
+}
+
+.his-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+}
+
+.his-table thead {
+  background-color: var(--bg-canvas);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.his-table thead th {
+  color: var(--text-secondary);
+  font-weight: 600;
+  font-size: 0.8125rem;
+  letter-spacing: 0.01em;
+}
+
+.his-table tbody tr {
+  border-bottom: 1px solid var(--border-subtle);
+  transition: background-color 140ms ease;
+}
+
+.his-table tbody tr:last-child {
+  border-bottom: none;
+}
+
+.his-table tbody tr:hover {
+  background-color: var(--surface-hover);
+}
+
+/* Form controls */
+.ent-input {
+  width: 100%;
+  min-height: 2.375rem;
+  padding: 0.4375rem 0.75rem;
+  background-color: var(--surface-card);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.5rem;
+  font-size: 0.875rem;
+  line-height: 1.45;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.ent-input::placeholder {
+  color: var(--text-muted);
+}
+
+.ent-input:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+
+.ent-input:focus {
+  border-color: var(--brand-primary);
+  box-shadow: 0 0 0 3px var(--ring-focus);
+  outline: none;
+}
+
+.ent-input:disabled {
+  background-color: var(--bg-canvas);
+  color: var(--text-secondary);
+  cursor: not-allowed;
+}
+
+/* Buttons */
+.ent-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  min-height: 2.375rem;
+  padding: 0.45rem 0.95rem;
+  background-color: var(--brand-primary);
+  color: #FFFFFF;
+  border: 1px solid transparent;
+  border-radius: 0.5rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 150ms ease, opacity 150ms ease;
+}
+
+.ent-btn-primary:hover:not(:disabled) {
+  background-color: var(--brand-primary-hover);
+}
+
+.ent-btn-primary:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.ent-btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  min-height: 2.375rem;
+  padding: 0.45rem 0.9rem;
+  background-color: var(--surface-card);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.5rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+
+.ent-btn-secondary:hover:not(:disabled) {
+  background-color: var(--lavender-soft);
+  border-color: var(--border-strong);
+  color: var(--brand-dark);
+}
+
+.ent-btn-secondary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.ent-btn-danger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  min-height: 2.375rem;
+  padding: 0.45rem 0.95rem;
+  background-color: var(--status-danger);
+  color: #FFFFFF;
+  border: 1px solid transparent;
+  border-radius: 0.5rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: filter 150ms ease, opacity 150ms ease;
+}
+
+.ent-btn-danger:hover:not(:disabled) {
+  filter: brightness(0.92);
+}
+
+.ent-btn-danger:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* Segmented Tab Bar */
+.ent-tab-bar {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.25rem;
+  background-color: var(--lavender-soft);
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.625rem;
+}
+
+.ent-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.45rem 0.85rem;
+  border-radius: 0.45rem;
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.ent-tab-btn:hover {
+  color: var(--text-primary);
+}
+
+.ent-tab-btn-active {
+  background-color: var(--brand-primary);
+  color: #FFFFFF !important;
+}
+
+/* Underline Tab Bar */
+.his-tab-underline-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.his-tab-underline-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.65rem 0.9rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 150ms ease, border-color 150ms ease;
+}
+
+.his-tab-underline-btn:hover {
+  color: var(--text-primary);
+}
+
+.his-tab-underline-btn-active {
+  color: var(--brand-dark);
+  border-bottom-color: var(--brand-primary);
+}
+
+/* Scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: var(--border-strong);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: var(--text-muted);
+}
+
+/* Subtle dark-mode harmonization for legacy utility classes in existing pages */
+.dark .bg-white {
+  background-color: var(--surface-card);
+}
+
+.dark .bg-\[\#F8F7FC\] {
+  background-color: var(--bg-canvas);
+}
+
+.dark .bg-\[\#F1ECFA\] {
+  background-color: var(--lavender-soft);
+}
+
+.dark .bg-\[\#E9DFF5\] {
+  background-color: var(--lavender-light);
+}
+
+.dark .border-\[\#E8E4EF\] {
+  border-color: var(--border-subtle);
+}
+
+.dark .divide-\[\#E8E4EF\] > :not(:last-child) {
+  border-color: var(--border-subtle);
+}
+
+.dark .text-\[\#292638\] {
+  color: var(--text-primary);
+}
+
+.dark .text-\[\#777287\] {
+  color: var(--text-secondary);
+}
+
+.dark .text-\[\#4E3978\] {
+  color: var(--brand-dark);
+}
+
+.dark .bg-\[\#EEF8F4\] {
+  background-color: var(--status-success-bg);
+}
+
+.dark .bg-\[\#FEF7EA\] {
+  background-color: var(--status-warning-bg);
+}
+
+.dark .bg-\[\#FDF2F4\] {
+  background-color: var(--status-danger-bg);
+}
+
+.dark .bg-\[\#EFF4FB\] {
+  background-color: var(--status-info-bg);
 }

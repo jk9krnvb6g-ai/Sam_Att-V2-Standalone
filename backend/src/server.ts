@@ -31,6 +31,11 @@ import {
   startAutomaticScannerScheduler,
   stopAutomaticScannerScheduler,
 } from './modules/scanners/scheduler.ts';
+import {
+  recoverAutomationEngineAfterRestart,
+  startAutomationEngineTicker,
+  stopAutomationEngineTicker,
+} from './modules/automation/engine.ts';
 import { createExpressApp } from './app.ts';
 import { appLogger } from './utils/logger.ts';
 
@@ -241,6 +246,7 @@ export async function gracefulShutdownServers(
     signal,
   });
   stopAutomaticScannerScheduler();
+  stopAutomationEngineTicker();
 
   const drainTimeoutMs = Math.max(100, options?.drainTimeoutMs ?? 5_000);
   const closeServer = (srv?: http.Server | https.Server) =>
@@ -316,6 +322,10 @@ export async function startStandaloneServers(): Promise<{
 
   // ขั้นตอนที่ 4: เริ่มต้น Background Scheduler สำหรับดึงข้อมูลสแกนนิ้วอัตโนมัติ (ใน Production เริ่มในโหมด Standby เว้นแต่เปิด SCANNER_AUTO_SCHEDULER_ENABLED=true)
   startAutomaticScannerScheduler();
+
+  // ขั้นตอนที่ 4.5: กู้คืนสถานะงานที่ค้างจากรอบก่อนและเริ่มตัวจับเวลา Central Automation Engine (ทุกกฎปิดเป็นค่าเริ่มต้น)
+  recoverAutomationEngineAfterRestart();
+  startAutomationEngineTicker();
 
   const distPath = path.resolve(process.cwd(), 'dist');
   const hasBuiltDist = fs.existsSync(path.join(distPath, 'index.html'));

@@ -1774,10 +1774,437 @@ export function ProgressDialog({
   );
 }
 
+/* -------------------------------------------------------------------------- */
+/* 8. Intelligent Workspace Shared Library Primitives (Phase 1)               */
+/* -------------------------------------------------------------------------- */
+
+export function KpiCard({
+  label,
+  value,
+  unit,
+  subtitle,
+  tone = 'default',
+  icon,
+  onClick,
+  actionLabel,
+  className = '',
+}: {
+  label: string;
+  value: React.ReactNode;
+  unit?: string;
+  subtitle?: React.ReactNode;
+  tone?: 'default' | 'brand' | 'success' | 'warning' | 'danger' | 'info';
+  icon?: React.ReactNode;
+  onClick?: () => void;
+  actionLabel?: string;
+  className?: string;
+}) {
+  const valueToneClass: Record<typeof tone, string> = {
+    default: 'text-[var(--text-primary)]',
+    brand: 'text-[var(--brand-dark)]',
+    success: 'text-[var(--status-success)]',
+    warning: 'text-[var(--status-warning)]',
+    danger: 'text-[var(--status-danger)]',
+    info: 'text-[var(--status-info)]',
+  };
+
+  const Wrapper = onClick ? 'button' : 'div';
+  return (
+    <Wrapper
+      {...(onClick ? { type: 'button' as const, onClick } : {})}
+      className={`his-surface p-4 sm:p-5 text-left flex flex-col justify-between gap-2.5 min-w-0 ${
+        onClick
+          ? 'hover:border-[var(--brand-primary)]/45 hover:bg-[var(--surface-hover)] transition-colors cursor-pointer group'
+          : ''
+      } ${className}`}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[13px] font-semibold text-[var(--text-secondary)] truncate">
+          {label}
+        </span>
+        {icon && (
+          <span
+            className="w-8 h-8 rounded-lg bg-[var(--lavender-soft)] text-[var(--brand-primary)] flex items-center justify-center shrink-0"
+            aria-hidden="true"
+          >
+            {icon}
+          </span>
+        )}
+      </div>
+      <div className="flex items-baseline gap-1.5 min-w-0">
+        <span
+          className={`text-[24px] font-bold font-mono tabular-nums tracking-tight leading-tight ${valueToneClass[tone]}`}
+        >
+          {value}
+        </span>
+        {unit && (
+          <span className="text-[12.5px] font-medium text-[var(--text-secondary)]">{unit}</span>
+        )}
+      </div>
+      {(subtitle || actionLabel) && (
+        <div className="flex items-center justify-between gap-2 text-[12px] text-[var(--text-secondary)] min-w-0">
+          <span className="truncate">{subtitle}</span>
+          {actionLabel && (
+            <span className="text-[var(--brand-primary)] font-semibold shrink-0 group-hover:underline">
+              {actionLabel}
+            </span>
+          )}
+        </div>
+      )}
+    </Wrapper>
+  );
+}
+
+export function SearchInput({
+  value,
+  onChange,
+  placeholder = 'ค้นหา...',
+  ariaLabel = 'ค้นหาข้อมูล',
+  shortcutHint,
+  className = '',
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  placeholder?: string;
+  ariaLabel?: string;
+  shortcutHint?: string;
+  className?: string;
+}) {
+  return (
+    <div className={`relative flex items-center min-w-0 ${className}`}>
+      <input
+        type="text"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        aria-label={ariaLabel}
+        className="ent-input pr-14"
+      />
+      <div className="absolute right-2.5 flex items-center gap-1">
+        {value && (
+          <button
+            type="button"
+            onClick={() => onChange('')}
+            aria-label="ล้างคำค้นหา"
+            className="p-1 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--lavender-soft)] cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" aria-hidden="true" />
+          </button>
+        )}
+        {!value && shortcutHint && (
+          <kbd className="hidden sm:inline-flex px-1.5 py-0.5 text-[11px] font-mono text-[var(--text-muted)] bg-[var(--bg-canvas)] border border-[var(--border-subtle)] rounded">
+            {shortcutHint}
+          </kbd>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function DateRangeSelector({
+  dateFrom,
+  dateTo,
+  onDateFromChange,
+  onDateToChange,
+  label = 'ช่วงวันที่',
+  className = '',
+}: {
+  dateFrom: string;
+  dateTo: string;
+  onDateFromChange: (ymd: string) => void;
+  onDateToChange: (ymd: string) => void;
+  label?: string;
+  className?: string;
+}) {
+  return (
+    <div className={`flex flex-wrap items-center gap-2 ${className}`}>
+      {label && (
+        <span className="text-[12.5px] font-semibold text-[var(--text-secondary)] inline-flex items-center gap-1.5">
+          <Calendar className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
+          <span>{label}</span>
+        </span>
+      )}
+      <input
+        type="date"
+        aria-label="ตั้งแต่วันที่"
+        value={dateFrom}
+        onChange={(e) => onDateFromChange(e.target.value)}
+        className="ent-input font-mono tabular-nums w-auto"
+      />
+      <span className="text-[12.5px] text-[var(--text-secondary)]">ถึง</span>
+      <input
+        type="date"
+        aria-label="ถึงวันที่"
+        value={dateTo}
+        onChange={(e) => onDateToChange(e.target.value)}
+        className="ent-input font-mono tabular-nums w-auto"
+      />
+    </div>
+  );
+}
+
+export function ProgressBar({
+  percent,
+  tone = 'brand',
+  label,
+  detail,
+  indeterminate = false,
+  className = '',
+}: {
+  percent?: number | null;
+  tone?: 'brand' | 'success' | 'warning' | 'danger';
+  label?: string;
+  detail?: string;
+  indeterminate?: boolean;
+  className?: string;
+}) {
+  const hasRealPercent =
+    !indeterminate && typeof percent === 'number' && Number.isFinite(percent);
+  const clamped = hasRealPercent ? Math.max(0, Math.min(100, Math.round(percent!))) : null;
+
+  const fillColor: Record<typeof tone, string> = {
+    brand: 'bg-[var(--brand-primary)]',
+    success: 'bg-[var(--status-success)]',
+    warning: 'bg-[var(--status-warning)]',
+    danger: 'bg-[var(--status-danger)]',
+  };
+
+  return (
+    <div className={`space-y-1.5 ${className}`}>
+      {(label || detail || clamped !== null) && (
+        <div className="flex items-center justify-between gap-2 text-[12.5px]">
+          <span className="font-medium text-[var(--text-primary)] truncate">
+            {label || (clamped === null ? 'กำลังดำเนินการ...' : 'ความคืบหน้า')}
+          </span>
+          <span className="font-mono tabular-nums text-[var(--text-secondary)] shrink-0">
+            {clamped !== null ? `${clamped}%` : detail || 'กำลังประมวลผล'}
+          </span>
+        </div>
+      )}
+      <div
+        role="progressbar"
+        aria-valuenow={clamped !== null ? clamped : undefined}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        className="w-full h-2 rounded-full bg-[var(--lavender-soft)] border border-[var(--border-subtle)] overflow-hidden"
+      >
+        {clamped !== null ? (
+          <div
+            className={`h-full rounded-full transition-[width] duration-200 ease-out ${fillColor[tone]}`}
+            style={{ width: `${clamped}%` }}
+          />
+        ) : (
+          <div className={`h-full rounded-full iw-indeterminate-bar ${fillColor[tone]}`} />
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function SkeletonBlock({
+  lines = 3,
+  className = '',
+}: {
+  lines?: number;
+  className?: string;
+}) {
+  return (
+    <div
+      className={`space-y-2.5 animate-pulse ${className}`}
+      aria-busy="true"
+      aria-label="กำลังโหลดเนื้อหา"
+    >
+      {Array.from({ length: Math.max(1, lines) }).map((_, idx) => (
+        <div
+          key={idx}
+          className={`h-4 rounded bg-[var(--lavender-soft)] ${
+            idx === lines - 1 && lines > 1 ? 'w-2/3' : 'w-full'
+          }`}
+        />
+      ))}
+    </div>
+  );
+}
+
+export function ErrorState({
+  title = 'ไม่สามารถโหลดข้อมูลได้',
+  message,
+  code,
+  onRetry,
+}: {
+  title?: string;
+  message: string;
+  code?: string;
+  onRetry?: () => void;
+}) {
+  return (
+    <div
+      role="alert"
+      className="his-surface py-10 px-6 flex flex-col items-center justify-center text-center gap-2.5"
+    >
+      <div className="w-11 h-11 rounded-full bg-[var(--status-danger-bg)] text-[var(--status-danger)] flex items-center justify-center">
+        <AlertCircle className="w-5 h-5" aria-hidden="true" />
+      </div>
+      <div className="text-[15.5px] font-bold text-[var(--text-primary)]">{title}</div>
+      <p className="text-[13.5px] text-[var(--text-secondary)] max-w-md leading-relaxed">
+        {message}
+      </p>
+      {code && (
+        <span className="text-[11.5px] font-mono text-[var(--text-muted)]">รหัสอ้างอิง: {code}</span>
+      )}
+      {onRetry && (
+        <button type="button" onClick={onRetry} className="ent-btn-secondary mt-1">
+          ลองใหม่อีกครั้ง
+        </button>
+      )}
+    </div>
+  );
+}
+
+export interface ActivityTimelineItem {
+  id: string;
+  title: string;
+  description?: string;
+  timestamp: string;
+  actor?: string;
+  tone?: StatusTone;
+  statusLabel?: string;
+}
+
+export function ActivityTimeline({
+  items,
+  emptyMessage = 'ยังไม่มีประวัติกิจกรรมล่าสุด',
+}: {
+  items: ActivityTimelineItem[];
+  emptyMessage?: string;
+}) {
+  if (!items || items.length === 0) {
+    return (
+      <div className="py-8 text-center text-[13.5px] text-[var(--text-secondary)]">
+        {emptyMessage}
+      </div>
+    );
+  }
+
+  return (
+    <ol className="relative space-y-4 pl-5 before:content-[''] before:absolute before:left-[7px] before:top-2 before:bottom-2 before:w-px before:bg-[var(--border-subtle)]">
+      {items.map((item) => (
+        <li key={item.id} className="relative">
+          <span
+            aria-hidden="true"
+            className="absolute -left-[18px] top-1.5 w-2.5 h-2.5 rounded-full bg-[var(--brand-primary)] ring-4 ring-[var(--surface-card)]"
+          />
+          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-1.5">
+            <div className="min-w-0 space-y-0.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[13.5px] font-semibold text-[var(--text-primary)]">
+                  {item.title}
+                </span>
+                {item.statusLabel && (
+                  <StatusBadge
+                    tone={item.tone || 'neutral'}
+                    label={item.statusLabel}
+                    compact
+                  />
+                )}
+              </div>
+              {item.description && (
+                <p className="text-[12.5px] text-[var(--text-secondary)] leading-relaxed">
+                  {item.description}
+                </p>
+              )}
+              {item.actor && (
+                <div className="text-[11.5px] text-[var(--text-muted)]">โดย: {item.actor}</div>
+              )}
+            </div>
+            <time className="text-[12px] font-mono tabular-nums text-[var(--text-muted)] shrink-0">
+              {item.timestamp}
+            </time>
+          </div>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+export function JobStatusCard({
+  title,
+  jobId,
+  status,
+  statusLabel,
+  statusTone,
+  safetyClassLabel,
+  currentStep,
+  progressPercent,
+  lastRunAt,
+  nextRunAt,
+  errorMessage,
+  actions,
+}: {
+  title: string;
+  jobId?: string;
+  status: string;
+  statusLabel: string;
+  statusTone: StatusTone;
+  safetyClassLabel?: string;
+  currentStep?: string;
+  progressPercent?: number | null;
+  lastRunAt?: string | null;
+  nextRunAt?: string | null;
+  errorMessage?: string | null;
+  actions?: React.ReactNode;
+}) {
+  const isRunning = status === 'RUNNING' || status === 'RETRYING' || status === 'QUEUED';
+  return (
+    <div className="his-surface p-4 sm:p-5 space-y-3">
+      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5">
+        <div className="min-w-0 space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-[15px] font-bold text-[var(--text-primary)] truncate">{title}</h3>
+            <StatusBadge tone={statusTone} label={statusLabel} compact />
+          </div>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-[var(--text-secondary)]">
+            {jobId && <span className="font-mono">{jobId}</span>}
+            {safetyClassLabel && <span>ระดับความปลอดภัย: {safetyClassLabel}</span>}
+          </div>
+        </div>
+        {actions && <div className="flex flex-wrap items-center gap-2 shrink-0">{actions}</div>}
+      </div>
+
+      {currentStep && (
+        <div className="text-[13px] text-[var(--text-primary)]">{currentStep}</div>
+      )}
+
+      {isRunning && (
+        <ProgressBar
+          percent={progressPercent}
+          indeterminate={progressPercent === null || progressPercent === undefined}
+          tone="brand"
+          label={status === 'QUEUED' ? 'รอคิวประมวลผล' : 'กำลังดำเนินการ'}
+        />
+      )}
+
+      {errorMessage && (
+        <div className="px-3 py-2 rounded-lg bg-[var(--status-danger-bg)] border border-[var(--status-danger)]/25 text-[12.5px] text-[var(--status-danger)]">
+          {errorMessage}
+        </div>
+      )}
+
+      {(lastRunAt || nextRunAt) && (
+        <div className="pt-2 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2 text-[12px] text-[var(--text-secondary)] font-mono tabular-nums">
+          <span>รันล่าสุด: {lastRunAt || '-'}</span>
+          {nextRunAt && <span>รอบถัดไป: {nextRunAt}</span>}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export {
   SearchableComboBox,
   filterComboBoxOptions,
   type ComboBoxOption,
   type SearchableComboBoxProps,
 } from './SearchableComboBox.tsx';
+
 

@@ -16,6 +16,11 @@ import {
   Archive,
   RefreshCw,
   ShieldAlert,
+  Cpu,
+  ArrowRight,
+  ShieldCheck,
+  AlertTriangle,
+  CheckCircle2,
 } from 'lucide-react';
 import { apiRequest, ApiClientError, type UserRole } from '../services/api.ts';
 import { ErrorBanner } from '../components/StatusText.tsx';
@@ -59,6 +64,8 @@ function getComponentIcon(key: string) {
       return HardDrive;
     case 'backup':
       return Archive;
+    case 'automationEngine':
+      return Cpu;
     default:
       return Activity;
   }
@@ -74,6 +81,7 @@ export function SystemHealthView({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<{ code?: string; message: string } | null>(null);
   const [health, setHealth] = useState<any>(null);
+  const [backupStatus, setBackupStatus] = useState<any>(null);
 
   const loadHealth = useCallback(async () => {
     if (userRole !== 'ADMIN') {
@@ -83,8 +91,12 @@ export function SystemHealthView({
     setLoading(true);
     setError(null);
     try {
-      const res = await apiRequest('/system/health-center');
-      setHealth(res);
+      const [healthRes, backupRes] = await Promise.all([
+        apiRequest('/system/health-center'),
+        apiRequest('/backup-recovery/status').catch(() => null),
+      ]);
+      setHealth(healthRes);
+      setBackupStatus(backupRes);
     } catch (err) {
       if (err instanceof ApiClientError) {
         setError({ code: err.code, message: err.message });
@@ -122,8 +134,8 @@ export function SystemHealthView({
     <div className="space-y-6">
       <PageHeader
         category="ระบบและผู้ดูแล"
-        title="ศูนย์ตรวจสอบสุขภาพระบบ (System Health Center)"
-        subtitle="ตรวจสอบสถานะ Backend, MySQL, Scanner, คิวประมวลผล, HOSOffice, GitHub Updater, พื้นที่ดิสก์ และ Backup แบบอ่านอย่างเดียว (ไม่มี Auto-Polling)"
+        title="ศูนย์ตรวจสอบสุขภาพระบบและสำรองข้อมูล (System Health & Backup Center)"
+        subtitle="ตรวจสอบสถานะ 9 องค์ประกอบหลัก (รวมระบบอัตโนมัติ) และศูนย์สำรอง/กู้คืนข้อมูลแบบอ่านอย่างเดียว (ไม่มี Auto-Restore และไม่มี Auto-Polling)"
         actions={
           <>
             <PageHelpAction
@@ -131,6 +143,16 @@ export function SystemHealthView({
               userRole={userRole}
               onNavigate={onNavigate}
             />
+            {onNavigate && (
+              <button
+                type="button"
+                onClick={() => onNavigate('automation')}
+                className="ent-btn-secondary"
+              >
+                <Cpu className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
+                <span>ศูนย์ระบบอัตโนมัติ</span>
+              </button>
+            )}
             <button
               type="button"
               disabled={loading}
@@ -247,10 +269,192 @@ export function SystemHealthView({
                     ))}
                   </div>
                 )}
+
+                {comp.key === 'automationEngine' && onNavigate && (
+                  <div className="pt-2 border-t border-[#E8E4EF]">
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('automation')}
+                      className="text-[12.5px] font-semibold text-[#8066B5] hover:text-[#4E3978] inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <span>เปิดศูนย์ควบคุมระบบอัตโนมัติ</span>
+                      <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                )}
               </section>
             );
           })}
         </div>
+      )}
+
+      {/* Phase 5: Backup & Recovery Center (Read-Only, Strictly Separating App Snapshots vs DB Backups) */}
+      {backupStatus && (
+        <section
+          aria-label="ศูนย์สำรองและกู้คืนข้อมูล"
+          className="his-surface overflow-hidden"
+        >
+          <div className="px-5 py-4 bg-[#F8F7FC] border-b border-[#E8E4EF] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <div className="w-9 h-9 rounded-lg bg-[#F1ECFA] text-[#4E3978] flex items-center justify-center shrink-0 mt-0.5">
+                <Archive className="w-4.5 h-4.5" aria-hidden="true" />
+              </div>
+              <div>
+                <h2 className="text-[16px] font-bold text-[#292638]">
+                  ศูนย์สำรองและกู้คืนข้อมูล (Backup & Recovery Center)
+                </h2>
+                <p className="text-[12.5px] text-[#777287] mt-0.5">
+                  แยกสถานะ Application Snapshots ออกจาก Database Backups อย่างชัดเจน — ไม่อนุญาตให้ Auto-Restore ผ่านหน้าเว็บ
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <StatusBadge
+                tone="brand"
+                compact
+                label="Auto-Restore: ปิด (Manual CLI Only)"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-[#E8E4EF]">
+            {/* 1. Application Snapshots */}
+            <div className="p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
+                  <h3 className="text-[14.5px] font-bold text-[#292638]">
+                    1. Application Snapshots & Last Known Good
+                  </h3>
+                </div>
+                <StatusBadge
+                  tone={backupStatus.applicationSnapshots?.rollbackReady ? 'success' : 'warning'}
+                  compact
+                  label={
+                    backupStatus.applicationSnapshots?.rollbackReady
+                      ? 'พร้อม Rollback'
+                      : 'ยังไม่พบ Snapshot ที่ยืนยัน'
+                  }
+                />
+              </div>
+
+              <dl className="divide-y divide-[#E8E4EF] text-[12.5px]">
+                <div className="py-2 flex justify-between gap-3">
+                  <dt className="text-[#777287]">โฟลเดอร์ Snapshot</dt>
+                  <dd className="font-mono text-[#292638] truncate max-w-[260px]">
+                    {backupStatus.applicationSnapshots?.snapshotRoot || 'ไม่ได้กำหนด'}
+                  </dd>
+                </div>
+                <div className="py-2 flex justify-between gap-3">
+                  <dt className="text-[#777287]">จำนวน Snapshot / ผ่านตรวจ Integrity</dt>
+                  <dd className="font-mono font-semibold text-[#292638] tabular-nums">
+                    {backupStatus.applicationSnapshots?.verifiedRollbackEligibleCount ?? 0} /{' '}
+                    {backupStatus.applicationSnapshots?.totalCount ?? 0} ชุด
+                  </dd>
+                </div>
+                <div className="py-2 flex justify-between gap-3">
+                  <dt className="text-[#777287]">Last Known Good Snapshot</dt>
+                  <dd className="font-mono text-[#5D576E] tabular-nums truncate max-w-[240px]">
+                    {backupStatus.applicationSnapshots?.lastKnownGood?.snapshotName || 'ยังไม่มีข้อมูล'}
+                  </dd>
+                </div>
+              </dl>
+
+              <div className="p-3 rounded-lg bg-[#F8F7FC] border border-[#E8E4EF] text-[12px] text-[#5D576E] space-y-1">
+                <div className="font-semibold text-[#292638]">คำสั่งกู้คืนแอปพลิเคชันแบบ Manual (PowerShell บน Server):</div>
+                <code className="block font-mono text-[11.5px] text-[#4E3978] bg-white px-2.5 py-1.5 rounded border border-[#E8E4EF]">
+                  {backupStatus.applicationSnapshots?.manualRollbackCommand || '.\\Update.ps1 -Rollback'}
+                </code>
+              </div>
+            </div>
+
+            {/* 2. Database Backups */}
+            <div className="p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Database className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
+                  <h3 className="text-[14.5px] font-bold text-[#292638]">
+                    2. Database Backups (MySQL .sql)
+                  </h3>
+                </div>
+                <StatusBadge
+                  tone={
+                    backupStatus.databaseBackups?.recoveryReadiness === 'UNVERIFIED_FILE_ONLY'
+                      ? 'warning'
+                      : 'neutral'
+                  }
+                  compact
+                  label={
+                    backupStatus.databaseBackups?.recoveryReadiness === 'UNVERIFIED_FILE_ONLY'
+                      ? 'พบไฟล์ (ยังไม่ทดสอบ Restore)'
+                      : backupStatus.databaseBackups?.recoveryReadiness === 'NO_FILES_FOUND'
+                        ? 'ไม่พบไฟล์ .sql'
+                        : 'ยังไม่ได้กำหนดโฟลเดอร์'
+                  }
+                />
+              </div>
+
+              <div className="p-3 rounded-lg bg-[#FDF8EC] border border-[#F3D79E] text-[12px] text-[#9A5B0C] flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#B87516]" aria-hidden="true" />
+                <span>
+                  {backupStatus.databaseBackups?.honestLimitationThai ||
+                    'การพบไฟล์ .sql เพียงอย่างเดียวไม่ได้ยืนยันความพร้อมในการกู้คืนฐานข้อมูล ต้องทดสอบกู้คืนลงฐานข้อมูลแยกต่างหาก (Isolated Restore Drill)'}
+                </span>
+              </div>
+
+              <dl className="divide-y divide-[#E8E4EF] text-[12.5px]">
+                <div className="py-2 flex justify-between gap-3">
+                  <dt className="text-[#777287]">โฟลเดอร์สำรองฐานข้อมูล</dt>
+                  <dd className="font-mono text-[#292638] truncate max-w-[260px]">
+                    {backupStatus.databaseBackups?.backupDir || 'ไม่ได้กำหนด (SAM_ATT_BACKUP_DIR)'}
+                  </dd>
+                </div>
+                <div className="py-2 flex justify-between gap-3">
+                  <dt className="text-[#777287]">จำนวนไฟล์สำรอง / ยืนยัน Restore แล้ว</dt>
+                  <dd className="font-mono font-semibold text-[#292638] tabular-nums">
+                    {backupStatus.databaseBackups?.fileCount ?? 0} ไฟล์ ·{' '}
+                    <span className="text-[#9A5B0C]">
+                      Restore Verified: {backupStatus.databaseBackups?.recoveryVerified ? 'YES' : 'NO'}
+                    </span>
+                  </dd>
+                </div>
+              </dl>
+
+              {Array.isArray(backupStatus.databaseBackups?.files) &&
+                backupStatus.databaseBackups.files.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[11.5px] font-semibold text-[#777287]">ไฟล์สำรองล่าสุด:</div>
+                    <div className="divide-y divide-[#E8E4EF] border border-[#E8E4EF] rounded-lg bg-white">
+                      {backupStatus.databaseBackups.files.slice(0, 4).map((f: any) => (
+                        <div
+                          key={f.name}
+                          className="px-3 py-2 flex items-center justify-between gap-2 text-[12px]"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-mono font-medium text-[#292638] truncate">
+                              {f.name}
+                            </div>
+                            <div className="text-[11px] text-[#777287] font-mono tabular-nums">
+                              {(Number(f.sizeBytes || 0) / 1024).toFixed(1)} KB ·{' '}
+                              {f.modifiedAt ? formatThaiDateTime(f.modifiedAt) : '—'}
+                            </div>
+                          </div>
+                          {f.hasSha256Companion ? (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#116952]">
+                              <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                              SHA-256
+                            </span>
+                          ) : (
+                            <span className="text-[11px] text-[#777287]">ไม่มี .sha256</span>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+            </div>
+          </div>
+        </section>
       )}
     </div>
   );

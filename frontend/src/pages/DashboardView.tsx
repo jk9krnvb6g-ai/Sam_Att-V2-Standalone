@@ -15,6 +15,9 @@ import {
   AlertTriangle,
   ClipboardCheck,
   Radio,
+  Cpu,
+  Activity,
+  ShieldCheck,
 } from 'lucide-react';
 import { apiRequest, ApiClientError, type AuthUser } from '../services/api.ts';
 import { AttendanceStatusText, ErrorBanner } from '../components/StatusText.tsx';
@@ -134,6 +137,54 @@ export function DashboardView({
   useEffect(() => {
     loadSummary();
   }, [loadSummary]);
+
+  const [adminOpsSummary, setAdminOpsSummary] = useState<{
+    healthStatus?: string;
+    healthCounts?: { healthy: number; warning: number; critical: number };
+    automation?: {
+      enabledRulesCount: number;
+      totalRulesCount: number;
+      runningCount: number;
+      failedCount: number;
+    };
+  } | null>(null);
+
+  useEffect(() => {
+    if (user?.role !== 'ADMIN') {
+      setAdminOpsSummary(null);
+      return;
+    }
+    let cancelled = false;
+    Promise.all([
+      apiRequest<any>('/system/health-center').catch(() => null),
+      apiRequest<any>('/automation/summary').catch(() => null),
+    ]).then(([healthRes, autoRes]) => {
+      if (cancelled) return;
+      if (!healthRes && !autoRes) return;
+      const components: any[] = Array.isArray(healthRes?.components) ? healthRes.components : [];
+      setAdminOpsSummary({
+        healthStatus: healthRes?.overallStatus || undefined,
+        healthCounts: components.length
+          ? {
+              healthy: components.filter((c) => c.status === 'HEALTHY').length,
+              warning: components.filter((c) => c.status === 'WARNING').length,
+              critical: components.filter((c) => c.status === 'CRITICAL').length,
+            }
+          : undefined,
+        automation: autoRes
+          ? {
+              enabledRulesCount: Number(autoRes.enabledRulesCount ?? 0),
+              totalRulesCount: Number(autoRes.totalRulesCount ?? 0),
+              runningCount: Number(autoRes.runningCount ?? 0),
+              failedCount: Number(autoRes.failedCount ?? 0),
+            }
+          : undefined,
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.role]);
 
   const kpi = data?.kpi;
   const telemetry = data?.scannerTelemetry;
@@ -589,6 +640,88 @@ export function DashboardView({
                   </button>
                 )}
               </div>
+            </section>
+          )}
+
+          {/* 2.6 Role-Based Admin Command Strip (Phase 2) */}
+          {user?.role === 'ADMIN' && adminOpsSummary && (
+            <section
+              aria-label="แผงควบคุมผู้ดูแลระบบ"
+              className="his-surface px-5 py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-[#F8F7FC]"
+            >
+              <div className="flex flex-wrap items-center gap-3 text-[13px]">
+                <span className="inline-flex items-center gap-1.5 font-bold text-[#4E3978]">
+                  <ShieldCheck className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
+                  <span>แผงควบคุมผู้ดูแลระบบ</span>
+                </span>
+                {adminOpsSummary.healthStatus && (
+                  <span className="inline-flex items-center gap-1.5 text-[#5D576E]">
+                    <Activity className="w-3.5 h-3.5 text-[#8066B5]" aria-hidden="true" />
+                    <span>สุขภาพระบบ:</span>
+                    <StatusBadge
+                      tone={
+                        adminOpsSummary.healthStatus === 'HEALTHY'
+                          ? 'success'
+                          : adminOpsSummary.healthStatus === 'CRITICAL'
+                            ? 'danger'
+                            : 'warning'
+                      }
+                      label={
+                        adminOpsSummary.healthCounts
+                          ? `${adminOpsSummary.healthStatus} (ปกติ ${adminOpsSummary.healthCounts.healthy} · เตือน ${adminOpsSummary.healthCounts.warning} · วิกฤต ${adminOpsSummary.healthCounts.critical})`
+                          : adminOpsSummary.healthStatus
+                      }
+                      compact
+                    />
+                  </span>
+                )}
+                {adminOpsSummary.automation && (
+                  <span className="inline-flex items-center gap-1.5 text-[#5D576E] font-mono tabular-nums text-[12.5px]">
+                    <Cpu className="w-3.5 h-3.5 text-[#8066B5]" aria-hidden="true" />
+                    <span className="font-sans">ระบบอัตโนมัติ:</span>
+                    <span>
+                      เปิด {adminOpsSummary.automation.enabledRulesCount}/{adminOpsSummary.automation.totalRulesCount} กฎ
+                    </span>
+                    <span>·</span>
+                    <span>กำลังรัน {adminOpsSummary.automation.runningCount}</span>
+                    {adminOpsSummary.automation.failedCount > 0 && (
+                      <>
+                        <span>·</span>
+                        <span className="text-[#C74455] font-semibold">
+                          ล้มเหลว {adminOpsSummary.automation.failedCount}
+                        </span>
+                      </>
+                    )}
+                  </span>
+                )}
+              </div>
+              {onNavigate && (
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('automation')}
+                    className="ent-btn-secondary h-8 px-3 text-[12.5px]"
+                  >
+                    <Cpu className="w-3.5 h-3.5 text-[#8066B5]" aria-hidden="true" />
+                    <span>ศูนย์ระบบอัตโนมัติ</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('systemHealth')}
+                    className="ent-btn-secondary h-8 px-3 text-[12.5px]"
+                  >
+                    <Activity className="w-3.5 h-3.5 text-[#8066B5]" aria-hidden="true" />
+                    <span>สุขภาพระบบ & สำรองข้อมูล</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('deployment')}
+                    className="ent-btn-secondary h-8 px-3 text-[12.5px]"
+                  >
+                    <span>อัปเดต GitHub</span>
+                  </button>
+                </div>
+              )}
             </section>
           )}
 
