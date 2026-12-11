@@ -1,8 +1,15 @@
 /**
  * ============================================================================
- * หน้าแดชบอร์ดภาพรวมองค์กร (Organization Attendance Overview Dashboard)
+ * หน้าแดชบอร์ดภาพรวมองค์กร — Executive Workspace (Master Hotfix #02 Phase 3.1)
  * ไฟล์: frontend/src/pages/DashboardView.tsx
  * ============================================================================
+ * โครงสร้าง 5 แถวมาตรฐาน:
+ * - Row 1: PageHeader + Period & Department FilterBar
+ * - Row 2: 5 Prominent KPI MetricCards (count-up เฉพาะตัวเลขจริงจาก API)
+ * - Row 3: Attendance Trend / Department Comparison Chart (7 cols) + ActionCenter (5 cols)
+ * - Row 4: Department Summary Table (7 cols) + Attendance Status Distribution (5 cols)
+ * - Row 5: System Operational Status + Recent Activity Timeline (ข้อมูลจริงเท่านั้น)
+ * - Row 6: Personnel Attendance Ranking Table & Drill-Down Modal
  */
 import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import {
@@ -18,13 +25,17 @@ import {
   Cpu,
   Activity,
   ShieldCheck,
+  BarChart3,
 } from 'lucide-react';
 import { apiRequest, ApiClientError, type AuthUser } from '../services/api.ts';
 import { AttendanceStatusText, ErrorBanner } from '../components/StatusText.tsx';
 import {
   PageHeader,
   SectionHeader,
-  MetricStrip,
+  MetricCard,
+  ActionCenter,
+  ActivityTimeline,
+  SkeletonLoader,
   StatusBadge,
   PeriodFilterBar,
   SharedModal,
@@ -33,7 +44,8 @@ import {
   TableEmptyState,
   SearchableComboBox,
   type PageSizeOption,
-  type MetricStripItem,
+  type ActionCenterItem,
+  type ActivityTimelineItem,
 } from '../components/common/SharedComponents.tsx';
 import { PageHelpAction } from '../components/common/ContextualHelp.tsx';
 import {
@@ -97,6 +109,8 @@ export function DashboardView({
     targetNavLabel?: string;
   } | null>(null);
 
+  const [recentActivities, setRecentActivities] = useState<ActivityTimelineItem[]>([]);
+
   const resolvedRange = useMemo(
     () =>
       resolvePeriodRange({
@@ -138,6 +152,7 @@ export function DashboardView({
     loadSummary();
   }, [loadSummary]);
 
+  // Real operational status (ADMIN) + real recent activity feed from notifications center
   const [adminOpsSummary, setAdminOpsSummary] = useState<{
     healthStatus?: string;
     healthCounts?: { healthy: number; warning: number; critical: number };
@@ -148,6 +163,35 @@ export function DashboardView({
       failedCount: number;
     };
   } | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    apiRequest<{ items?: any[] }>('/notifications/center')
+      .then((res) => {
+        if (cancelled) return;
+        const list = Array.isArray(res?.items) ? res.items : [];
+        const mapped: ActivityTimelineItem[] = list.slice(0, 5).map((item, idx) => ({
+          id: String(item.id || `notif-${idx}`),
+          title: String(item.title || item.message || 'แจ้งเตือนระบบ'),
+          description: item.detail || item.description || undefined,
+          timestamp: item.createdAt ? formatThaiDateTime(item.createdAt) : 'ล่าสุด',
+          tone:
+            item.severity === 'CRITICAL' || item.severity === 'HIGH'
+              ? 'danger'
+              : item.severity === 'WARNING' || item.severity === 'MEDIUM'
+                ? 'warning'
+                : 'info',
+          statusLabel: item.category || undefined,
+        }));
+        setRecentActivities(mapped);
+      })
+      .catch(() => {
+        if (!cancelled) setRecentActivities([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     if (user?.role !== 'ADMIN') {
@@ -391,86 +435,142 @@ export function DashboardView({
     ? formatThaiDateTime(telemetry.lastSuccessTimestamp)
     : 'ยังไม่มีประวัติซิงก์';
 
-  const metricItems: MetricStripItem[] = kpi
-    ? [
-        {
-          id: 'personnel',
-          label: 'บุคลากรที่มีตารางเวร',
-          value: kpi.evaluatedPersonnelCount,
-          unit: `คน / ${data.activePersonnelTotal}`,
-          sublabel: `เวรรวม ${kpi.totalShifts} เวร`,
-          tone: 'default',
-          icon: <Users className="w-4 h-4" />,
-          onClick: () => openKpiDrilldown('ALL'),
-          actionHint: 'ดูทั้งหมด',
-        },
-        {
-          id: 'normal',
-          label: 'สแกนเข้า–ออกปกติ',
-          value: kpi.normalCount,
-          unit: `เวร (${normalPct}%)`,
-          sublabel: 'สแกนครบตามตารางเวร',
-          tone: 'success',
-          icon: <CheckCircle2 className="w-4 h-4 text-[#198568]" />,
-          onClick: () => openKpiDrilldown('NORMAL'),
-          actionHint: 'ดูรายชื่อ',
-        },
-        {
-          id: 'late',
-          label: 'ผู้มาสาย · จำนวนครั้ง',
-          value: `${kpi.latePeople} / ${kpi.lateOccurrences}`,
-          unit: 'คน / ครั้ง',
-          sublabel: `สะสม ${kpi.totalLateMinutes} น. (เฉลี่ย ${kpi.avgLateMinutesPerOccurrence} น.)`,
-          tone: 'warning',
-          icon: <Clock className="w-4 h-4 text-[#B87516]" />,
-          onClick: () => openKpiDrilldown('LATE'),
-          actionHint: 'เจาะลึก',
-        },
-        {
-          id: 'anomalies',
-          label: 'ไม่พบสแกน · ไม่สแกนออก',
-          value: `${kpi.noScanCount} / ${kpi.missingCheckoutCount}`,
-          unit: 'เวร',
-          sublabel: `รอตรวจสอบ HR ${kpi.pendingReviewCount} รายการ`,
-          tone: kpi.noScanCount > 0 ? 'danger' : 'default',
-          icon: <AlertTriangle className="w-4 h-4 text-[#C74455]" />,
-          onClick: () => openKpiDrilldown('PENDING_REVIEW'),
-          actionHint: 'ตรวจรายการ',
-        },
-        {
-          id: 'scanner-sync',
-          label: 'เครื่องสแกน · ซิงก์ล่าสุด',
-          value:
-            scannerTotalCount > 0
-              ? `${scannerOnlineCount}/${scannerTotalCount}`
-              : telemetry?.lastSuccessTimestamp
-                ? 'พร้อมใช้งาน'
-                : 'รอซิงก์',
-          unit: scannerTotalCount > 0 ? 'เครื่อง' : undefined,
-          sublabel: lastSyncLabel,
-          tone: 'brand',
-          icon: <Radio className="w-4 h-4 text-[#8066B5]" />,
-          onClick: onNavigate ? () => onNavigate('scanners') : undefined,
-          actionHint: onNavigate ? 'จัดการ' : undefined,
-        },
-      ]
-    : [];
+  // Real chart series derived exclusively from backend departmentBreakdown (top 8 departments by shift volume)
+  const chartBars = useMemo(() => {
+    const breakdown: any[] = Array.isArray(data?.departmentBreakdown) ? data.departmentBreakdown : [];
+    return [...breakdown]
+      .sort((a, b) => Number(b.totalShifts || 0) - Number(a.totalShifts || 0))
+      .slice(0, 8)
+      .map((d) => {
+        const total = Number(d.totalShifts || 0);
+        const late = Number(d.lateOccurrences || 0);
+        const noScan = Number(d.noScanCount || 0);
+        const onTimeEst = Math.max(0, total - late - noScan);
+        return {
+          name: String(d.departmentName || 'ไม่ระบุ'),
+          total,
+          onTime: onTimeEst,
+          late,
+          noScan,
+        };
+      });
+  }, [data?.departmentBreakdown]);
+
+  const maxChartTotal = useMemo(
+    () => Math.max(1, ...chartBars.map((b) => b.total)),
+    [chartBars]
+  );
+
+  // Prioritized Action Center items from real KPI counts
+  const actionCenterItems: ActionCenterItem[] = useMemo(() => {
+    if (!kpi) return [];
+    const list: ActionCenterItem[] = [
+      {
+        id: 'pending-review',
+        title: 'รอตรวจสอบเหตุผลโดยเจ้าหน้าที่ HR',
+        description: 'รายการลงเวลาผิดปกติที่ยังไม่ได้รับการตรวจสอบและรับรองผล',
+        count: Number(kpi.pendingReviewCount || 0),
+        unit: 'รายการ',
+        priority: Number(kpi.pendingReviewCount || 0) > 0 ? 'high' : 'normal',
+        actionLabel: 'ตรวจสอบ',
+        onAction: () => openKpiDrilldown('PENDING_REVIEW'),
+      },
+      {
+        id: 'no-scan',
+        title: 'ไม่พบข้อมูลสแกน (NO_SCAN)',
+        description: 'มีตารางเวรแต่ไม่พบการสแกนเข้าและออกหลังเวลาตัดรอบ',
+        count: statusNoScanCount,
+        unit: 'เวร',
+        priority: statusNoScanCount > 0 ? 'high' : 'normal',
+        actionLabel: 'ดูรายชื่อ',
+        onAction: () => openKpiDrilldown('NO_SCAN'),
+      },
+      {
+        id: 'missing-checkout',
+        title: 'ไม่พบการสแกนออกงาน',
+        description: 'พบเวลาเข้างานแต่ยังไม่มีสแกนออกเมื่อสิ้นสุดกะ',
+        count: statusMissingOutCount,
+        unit: 'เวร',
+        priority: statusMissingOutCount > 0 ? 'medium' : 'normal',
+        actionLabel: 'ดูรายชื่อ',
+        onAction: () => openKpiDrilldown('MISSING_CHECKOUT'),
+      },
+      {
+        id: 'early-checkout',
+        title: 'ออกงานก่อนเวลา',
+        description: 'สแกนออกก่อนเวลาสิ้นสุดกะที่กำหนด ควรตรวจใบขออนุญาต/ไปราชการ',
+        count: earlyCheckoutCount,
+        unit: 'เวร',
+        priority: earlyCheckoutCount > 0 ? 'medium' : 'normal',
+        actionLabel: 'ดูรายชื่อ',
+        onAction: () => openKpiDrilldown('EARLY_CHECKOUT'),
+      },
+      {
+        id: 'needs-re-review',
+        title: 'ต้องตรวจสอบซ้ำหลังคำนวณใหม่',
+        description: 'สถานะการลงเวลาเปลี่ยนแปลงหลังจากการ Reprocess',
+        count: needsReReviewCount,
+        unit: 'เวร',
+        priority: needsReReviewCount > 0 ? 'medium' : 'normal',
+        actionLabel: 'ดูรายชื่อ',
+        onAction: () => openKpiDrilldown('NEEDS_RE_REVIEW'),
+      },
+    ];
+    if (statusMissingInCount > 0) {
+      list.splice(2, 0, {
+        id: 'missing-checkin',
+        title: 'ไม่พบการสแกนเข้างาน',
+        description: 'พบเฉพาะสแกนออกงานโดยไม่พบเวลาสแกนเข้า',
+        count: statusMissingInCount,
+        unit: 'เวร',
+        priority: 'high',
+        actionLabel: 'ดูรายชื่อ',
+        onAction: () => openKpiDrilldown('MISSING_CHECKIN'),
+      });
+    }
+    return list;
+  }, [
+    kpi,
+    statusNoScanCount,
+    statusMissingOutCount,
+    statusMissingInCount,
+    earlyCheckoutCount,
+    needsReReviewCount,
+  ]);
+
+  // Combine real notification activity with real scanner telemetry timestamp if available
+  const combinedTimelineItems: ActivityTimelineItem[] = useMemo(() => {
+    const items: ActivityTimelineItem[] = [...recentActivities];
+    if (telemetry?.lastSuccessTimestamp) {
+      items.unshift({
+        id: 'scanner-last-sync',
+        title: 'ซิงก์ข้อมูลเครื่องสแกนลายนิ้วมือล่าสุด',
+        description: `เครื่องสแกนพร้อมใช้งาน ${scannerOnlineCount}/${scannerTotalCount} เครื่อง`,
+        timestamp: lastSyncLabel,
+        tone: 'success',
+        statusLabel: 'SYNC OK',
+      });
+    }
+    return items.slice(0, 6);
+  }, [recentActivities, telemetry?.lastSuccessTimestamp, scannerOnlineCount, scannerTotalCount, lastSyncLabel]);
 
   return (
-    <div className="space-y-6">
-      {/* 1. Clean Institutional Page Header (Zero Gradients) */}
+    <div className="space-y-6" data-testid="executive-dashboard">
+      {/* ROW 1: Executive Header + Period & Filter Controls */}
       <PageHeader
-        category="ภาพรวมการปฏิบัติงาน · โรงพยาบาลสามชุก"
+        category="Executive Workspace · โรงพยาบาลสามชุก"
         title={user ? `สวัสดีคุณ${user.displayName}` : 'แดชบอร์ดภาพรวมการลงเวลาปฏิบัติงาน'}
-        subtitle="ติดตามสถานะการลงเวลาปฏิบัติงานของบุคลากร จำนวนผู้สแกนและผู้มาสาย สถานะเครื่องสแกน และรายการที่ต้องตรวจสอบ"
+        subtitle="สรุปภาพรวมการปฏิบัติงานของบุคลากร รายการที่ต้องตรวจสอบ สถานะเครื่องสแกน และสุขภาพระบบจากฐานข้อมูลจริง"
         meta={
           <>
             <span>
-              ช่วงเวลาที่แสดง: <strong className="text-[#292638]">{resolvedRange.thaiPeriodLabel}</strong>
+              ช่วงเวลาที่แสดง:{' '}
+              <strong className="text-[var(--iw-text)]">{resolvedRange.thaiPeriodLabel}</strong>
             </span>
             <span aria-hidden="true">·</span>
             <span>
-              ซิงก์เครื่องสแกนล่าสุด: <strong className="font-mono text-[#292638]">{lastSyncLabel}</strong>
+              ซิงก์เครื่องสแกนล่าสุด:{' '}
+              <strong className="font-mono text-[var(--iw-text)]">{lastSyncLabel}</strong>
             </span>
             {data?.dataMode === 'DEMO' && (
               <>
@@ -494,7 +594,7 @@ export function DashboardView({
                   onClick={() => onNavigate('scanners')}
                   className="ent-btn-secondary"
                 >
-                  <Radio className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
+                  <Radio className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
                   <span>เครื่องสแกน</span>
                 </button>
                 <button
@@ -503,7 +603,7 @@ export function DashboardView({
                   className="ent-btn-primary"
                 >
                   <ClipboardCheck className="w-4 h-4" aria-hidden="true" />
-                  <span>ตรวจสอบรายการค้าง ({kpi?.pendingReviewCount ?? 0})</span>
+                  <span>ตรวจรายการค้าง ({kpi?.pendingReviewCount ?? 0})</span>
                 </button>
               </>
             )}
@@ -511,7 +611,6 @@ export function DashboardView({
         }
       />
 
-      {/* 2. Period & Department Filter Bar */}
       <PeriodFilterBar
         mode={periodMode}
         onModeChange={setPeriodMode}
@@ -533,7 +632,7 @@ export function DashboardView({
               onChange={setDepartment}
               placeholder="ทุกกลุ่มงาน / หน่วยงาน"
               searchPlaceholder="พิมพ์ค้นหากลุ่มงาน..."
-              className="w-full sm:w-56"
+              className="w-full sm:w-52"
               options={[
                 { value: '', label: 'ทุกกลุ่มงาน / หน่วยงาน' },
                 ...availableDepartments.map((dept) => ({ value: dept, label: dept })),
@@ -546,7 +645,7 @@ export function DashboardView({
               onChange={setPersonnelType}
               placeholder="ทุกประเภทบุคลากร"
               searchPlaceholder="พิมพ์ค้นหาประเภทบุคลากร..."
-              className="w-full sm:w-56"
+              className="w-full sm:w-52"
               options={[
                 { value: '', label: 'ทุกประเภทบุคลากร' },
                 ...availablePersonnelTypes.map((pt) => ({
@@ -562,7 +661,10 @@ export function DashboardView({
               onClick={loadSummary}
               className="ent-btn-secondary w-full sm:w-auto"
             >
-              <RefreshCw className="w-4 h-4 text-[#777287]" aria-hidden="true" />
+              <RefreshCw
+                className={`w-4 h-4 text-[var(--iw-text-secondary)] ${loading ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
               <span>รีเฟรช</span>
             </button>
           </>
@@ -572,22 +674,24 @@ export function DashboardView({
       <ErrorBanner error={error} onRetry={loadSummary} />
 
       {loading ? (
-        <div className="his-metric-strip grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x divide-[#E8E4EF]">
-          {Array.from({ length: 5 }).map((_, i) => (
-            <div key={i} className="p-5 h-28 animate-pulse bg-white space-y-3">
-              <div className="h-3.5 w-28 bg-[#E9DFF5] rounded" />
-              <div className="h-7 w-20 bg-[#F1ECFA] rounded" />
-              <div className="h-3 w-36 bg-[#F8F7FC] rounded" />
+        <div className="space-y-6">
+          <SkeletonLoader variant="kpi" count={5} />
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+            <div className="xl:col-span-7">
+              <SkeletonLoader variant="card" count={1} />
             </div>
-          ))}
+            <div className="xl:col-span-5">
+              <SkeletonLoader variant="card" count={1} />
+            </div>
+          </div>
         </div>
       ) : !error && kpi ? (
         <>
           {data?.isEmptyPeriod && (
-            <div className="his-surface px-4 py-3.5 bg-[#F8F7FC] flex flex-wrap items-center justify-between gap-3 text-[13.5px] text-[#777287]">
+            <div className="his-surface px-5 py-3.5 bg-[var(--iw-surface-subtle)] flex flex-wrap items-center justify-between gap-3 text-[13.5px] text-[var(--iw-text-secondary)]">
               <div>
-                <strong className="text-[#292638]">
-                  ยังไม่มีข้อมูลสำหรับช่วงเวลาที่เลือก ({resolvedRange.thaiPeriodLabel}):
+                <strong className="text-[var(--iw-text)]">
+                  ยังไม่มีข้อมูลการลงเวลาในช่วงเวลาที่เลือก ({resolvedRange.thaiPeriodLabel}):
                 </strong>{' '}
                 ตัวเลข 0 ด้านล่างเป็นผลลัพธ์จริงจากฐานข้อมูลโดยไม่มีการแทรกข้อมูลจำลอง
               </div>
@@ -595,151 +699,330 @@ export function DashboardView({
                 <button
                   type="button"
                   onClick={() => onNavigate('shifts')}
-                  className="font-semibold text-[#8066B5] hover:text-[#4E3978] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                  className="font-semibold text-[var(--iw-primary)] hover:underline inline-flex items-center gap-1 cursor-pointer"
                 >
-                  <span>ไปกำหนดตารางเวรหรือประมวลผลเวลา</span>
+                  <span>ไปจัดการตารางเวร</span>
                   <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
                 </button>
               )}
             </div>
           )}
 
-          {/* 2.5 Today Live Attendance Strip (B2) */}
+          {/* ROW 2: 5 Executive KPI MetricCards */}
+          <section
+            aria-label="ตัวชี้วัดสำคัญประจำช่วงเวลา"
+            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4"
+          >
+            <MetricCard
+              label="บุคลากรที่มีตารางเวร"
+              value={Number(kpi.evaluatedPersonnelCount ?? 0)}
+              unit={`/ ${data.activePersonnelTotal ?? 0} คน`}
+              subtitle={`เวรปฏิบัติงานรวม ${totalShiftsCount.toLocaleString('th-TH')} เวร`}
+              tone="default"
+              icon={<Users className="w-4.5 h-4.5" />}
+              onClick={() => openKpiDrilldown('ALL')}
+              actionLabel="ดูทั้งหมด"
+              testId="dashboard-kpi-personnel"
+            />
+            <MetricCard
+              label="สแกนเข้า–ออกปกติ"
+              value={statusNormalCount}
+              unit={`เวร (${normalPct}%)`}
+              subtitle="ลงเวลาครบถ้วนตามตารางเวร"
+              tone="success"
+              icon={<CheckCircle2 className="w-4.5 h-4.5" />}
+              onClick={() => openKpiDrilldown('NORMAL')}
+              actionLabel="ดูรายชื่อ"
+              testId="dashboard-kpi-normal"
+            />
+            <MetricCard
+              label="จำนวนครั้งที่มาสาย"
+              value={Number(kpi.lateOccurrences ?? 0)}
+              unit="ครั้ง"
+              subtitle={`${kpi.latePeople ?? 0} คน · สะสม ${kpi.totalLateMinutes ?? 0} น. (เฉลี่ย ${kpi.avgLateMinutesPerOccurrence ?? 0} น.)`}
+              tone="warning"
+              icon={<Clock className="w-4.5 h-4.5" />}
+              onClick={() => openKpiDrilldown('LATE')}
+              actionLabel="เจาะลึก"
+              testId="dashboard-kpi-late"
+            />
+            <MetricCard
+              label="รอตรวจสอบโดย HR"
+              value={Number(kpi.pendingReviewCount ?? 0)}
+              unit="รายการ"
+              subtitle={`ขาดสแกน ${statusNoScanCount} · ไม่สแกนออก ${statusMissingOutCount}`}
+              tone={Number(kpi.pendingReviewCount ?? 0) > 0 ? 'danger' : 'success'}
+              icon={<AlertTriangle className="w-4.5 h-4.5" />}
+              onClick={() => openKpiDrilldown('PENDING_REVIEW')}
+              actionLabel="ตรวจรายการ"
+              testId="dashboard-kpi-pending"
+            />
+            <MetricCard
+              label="เครื่องสแกนพร้อมใช้งาน"
+              value={
+                scannerTotalCount > 0
+                  ? `${scannerOnlineCount}/${scannerTotalCount}`
+                  : telemetry?.lastSuccessTimestamp
+                    ? 'พร้อม'
+                    : 'รอซิงก์'
+              }
+              unit={scannerTotalCount > 0 ? 'เครื่อง' : undefined}
+              subtitle={`ซิงก์ล่าสุด: ${lastSyncLabel}`}
+              tone="brand"
+              icon={<Radio className="w-4.5 h-4.5" />}
+              onClick={onNavigate ? () => onNavigate('scanners') : undefined}
+              actionLabel={onNavigate ? 'ศูนย์เครื่องสแกน' : undefined}
+              testId="dashboard-kpi-scanners"
+            />
+          </section>
+
+          {/* Today Live Status Banner (compact, real data) */}
           {data?.todaySummary && (
             <section
-              aria-label="สถานะการปฏิบัติงานวันนี้แบบเรียลไทม์"
-              className="his-surface px-5 py-4 flex flex-col xl:flex-row xl:items-center justify-between gap-4 bg-white"
+              aria-label="สถานะการปฏิบัติงานวันนี้"
+              className="his-surface px-5 py-3.5 flex flex-col xl:flex-row xl:items-center justify-between gap-3"
             >
-              <div className="space-y-0.5 min-w-0">
-                <div className="text-[12px] font-semibold text-[#8066B5]">
-                  สรุปสถานะวันนี้ ({formatThaiDate(data.todaySummary.workDate)}) · ระบบซิงก์และประมวลผลอัตโนมัติทุก 60 นาที
-                </div>
-                <div className="text-[14.5px] font-bold text-[#292638]">
-                  มีเวรวันนี้ {data.todaySummary.scheduled} เวร · ลงเวลาปกติ {data.todaySummary.completed} · กำลังปฏิบัติงาน{' '}
-                  {Number(data.todaySummary.inProgress || 0) + Number(data.todaySummary.lateInProgress || 0)} · ออกก่อนเวลา {earlyCheckoutCount}
-                </div>
-              </div>
-              <div className="flex flex-wrap items-center gap-4 text-[13px] font-mono tabular-nums">
-                <span className="text-[#198568] font-semibold">
-                  HR รับรองแล้ว: {Math.max(0, totalShiftsCount - Number(kpi?.pendingReviewCount || 0))}
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13.5px]">
+                <StatusBadge tone="brand" label={`วันนี้ ${formatThaiDate(data.todaySummary.workDate)}`} compact />
+                <span className="font-semibold text-[var(--iw-text)]">
+                  มีเวร {data.todaySummary.scheduled} เวร
                 </span>
-                <span className="text-[#B87516] font-semibold">
-                  มาสาย: {kpi?.lateOccurrences ?? 0} ครั้ง ({kpi?.totalLateMinutes ?? 0} นาทีสุทธิ)
+                <span className="text-[var(--iw-text-secondary)]">
+                  · ลงเวลาปกติ <strong className="font-mono text-[var(--iw-success-fg)]">{data.todaySummary.completed}</strong>
+                  {' '}· กำลังปฏิบัติงาน{' '}
+                  <strong className="font-mono text-[var(--iw-info-fg)]">
+                    {Number(data.todaySummary.inProgress || 0) + Number(data.todaySummary.lateInProgress || 0)}
+                  </strong>
+                  {' '}· HR รับรองแล้ว{' '}
+                  <strong className="font-mono text-[var(--iw-text)]">
+                    {Math.max(0, totalShiftsCount - Number(kpi?.pendingReviewCount || 0))}
+                  </strong>
                 </span>
-                <span className="text-[#C74455] font-semibold">
-                  รายการที่ต้องตรวจสอบ: {kpi?.pendingReviewCount ?? data.todaySummary.missingOrAlert}
-                </span>
-                {onNavigate && (
-                  <button
-                    type="button"
-                    onClick={() => onNavigate('hrWorkCenter')}
-                    className="ent-btn-secondary h-8 px-3 text-[12.5px] font-sans whitespace-nowrap"
-                  >
-                    <span>เปิดศูนย์งาน HR วันนี้</span>
-                    <ArrowRight className="w-3.5 h-3.5 text-[#8066B5]" aria-hidden="true" />
-                  </button>
-                )}
-              </div>
-            </section>
-          )}
-
-          {/* 2.6 Role-Based Admin Command Strip (Phase 2) */}
-          {user?.role === 'ADMIN' && adminOpsSummary && (
-            <section
-              aria-label="แผงควบคุมผู้ดูแลระบบ"
-              className="his-surface px-5 py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-[#F8F7FC]"
-            >
-              <div className="flex flex-wrap items-center gap-3 text-[13px]">
-                <span className="inline-flex items-center gap-1.5 font-bold text-[#4E3978]">
-                  <ShieldCheck className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
-                  <span>แผงควบคุมผู้ดูแลระบบ</span>
-                </span>
-                {adminOpsSummary.healthStatus && (
-                  <span className="inline-flex items-center gap-1.5 text-[#5D576E]">
-                    <Activity className="w-3.5 h-3.5 text-[#8066B5]" aria-hidden="true" />
-                    <span>สุขภาพระบบ:</span>
-                    <StatusBadge
-                      tone={
-                        adminOpsSummary.healthStatus === 'HEALTHY'
-                          ? 'success'
-                          : adminOpsSummary.healthStatus === 'CRITICAL'
-                            ? 'danger'
-                            : 'warning'
-                      }
-                      label={
-                        adminOpsSummary.healthCounts
-                          ? `${adminOpsSummary.healthStatus} (ปกติ ${adminOpsSummary.healthCounts.healthy} · เตือน ${adminOpsSummary.healthCounts.warning} · วิกฤต ${adminOpsSummary.healthCounts.critical})`
-                          : adminOpsSummary.healthStatus
-                      }
-                      compact
-                    />
-                  </span>
-                )}
-                {adminOpsSummary.automation && (
-                  <span className="inline-flex items-center gap-1.5 text-[#5D576E] font-mono tabular-nums text-[12.5px]">
-                    <Cpu className="w-3.5 h-3.5 text-[#8066B5]" aria-hidden="true" />
-                    <span className="font-sans">ระบบอัตโนมัติ:</span>
-                    <span>
-                      เปิด {adminOpsSummary.automation.enabledRulesCount}/{adminOpsSummary.automation.totalRulesCount} กฎ
-                    </span>
-                    <span>·</span>
-                    <span>กำลังรัน {adminOpsSummary.automation.runningCount}</span>
-                    {adminOpsSummary.automation.failedCount > 0 && (
-                      <>
-                        <span>·</span>
-                        <span className="text-[#C74455] font-semibold">
-                          ล้มเหลว {adminOpsSummary.automation.failedCount}
-                        </span>
-                      </>
-                    )}
-                  </span>
-                )}
               </div>
               {onNavigate && (
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => onNavigate('automation')}
-                    className="ent-btn-secondary h-8 px-3 text-[12.5px]"
-                  >
-                    <Cpu className="w-3.5 h-3.5 text-[#8066B5]" aria-hidden="true" />
-                    <span>ศูนย์ระบบอัตโนมัติ</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onNavigate('systemHealth')}
-                    className="ent-btn-secondary h-8 px-3 text-[12.5px]"
-                  >
-                    <Activity className="w-3.5 h-3.5 text-[#8066B5]" aria-hidden="true" />
-                    <span>สุขภาพระบบ & สำรองข้อมูล</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onNavigate('deployment')}
-                    className="ent-btn-secondary h-8 px-3 text-[12.5px]"
-                  >
-                    <span>อัปเดต GitHub</span>
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('hrWorkCenter')}
+                  className="ent-btn-secondary h-8 px-3 text-[12.5px] shrink-0 self-start xl:self-auto"
+                >
+                  <span>เปิดศูนย์ปฏิบัติการ HR วันนี้</span>
+                  <ArrowRight className="w-3.5 h-3.5 text-[var(--iw-primary)]" aria-hidden="true" />
+                </button>
               )}
             </section>
           )}
 
-          {/* 3. Unified Single-Elevation Metric Strip (5 Core Hospital KPIs) */}
-          <MetricStrip items={metricItems} columns={5} />
-
-          {/* 4. Attendance Status Breakdown + Action-Required Queue (Hairline Divided, Zero Nested Cards) */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            {/* Left 7 Cols: Mutually Exclusive 100% Shift Status Breakdown */}
-            <section className="lg:col-span-7 his-surface flex flex-col justify-between overflow-hidden">
-              <div className="px-5 py-4 border-b border-[#E8E4EF]">
+          {/* ROW 3: Attendance Comparison Chart (7 cols) + Prioritized Action Center (5 cols) */}
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-stretch">
+            {/* Left 7 Cols: Department Attendance Volume & Anomaly Chart */}
+            <section
+              aria-label="กราฟเปรียบเทียบการลงเวลารายกลุ่มงาน"
+              className="xl:col-span-7 his-surface flex flex-col overflow-hidden"
+            >
+              <div className="px-5 py-4 border-b border-[var(--iw-border)] flex flex-wrap items-center justify-between gap-2">
                 <SectionHeader
-                  title="สัดส่วนสถานะหลักของเวรปฏิบัติงานทั้งหมด"
-                  subtitle="จำแนกตามสถานะหลักของแต่ละเวรโดยไม่ซ้อนทับ เพื่อเปรียบเทียบผู้สแกนครบกับผู้ไม่พบสแกน"
+                  title="ภาพรวมปริมาณเวรและสถานะการลงเวลารายกลุ่มงาน"
+                  subtitle="แสดงสูงสุด 8 กลุ่มงานที่มีปริมาณเวรสูงสุดในช่วงเวลาที่เลือก (ข้อมูลจริงจากฐานข้อมูล)"
+                />
+                <div className="flex items-center gap-3 text-[11.5px] text-[var(--iw-text-secondary)]">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-xs bg-[var(--iw-success)]" />
+                    ปกติ
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-xs bg-[var(--iw-warning)]" />
+                    สาย
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-xs bg-[var(--iw-danger)]" />
+                    ขาดสแกน
+                  </span>
+                </div>
+              </div>
+
+              <div className="p-5 flex-1 flex flex-col justify-center">
+                {chartBars.length === 0 ? (
+                  <div className="py-10 text-center space-y-2 text-[var(--iw-text-secondary)]">
+                    <BarChart3 className="w-8 h-8 mx-auto text-[var(--iw-text-muted)]" />
+                    <div className="text-[14px] font-semibold text-[var(--iw-text)]">
+                      ยังไม่มีข้อมูลรายกลุ่มงานสำหรับสร้างกราฟในช่วงเวลานี้
+                    </div>
+                    <div className="text-[12.5px]">
+                      เลือกช่วงวันที่หรือกลุ่มงานอื่นเพื่อตรวจสอบสถิติ
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-3.5">
+                    {chartBars.map((bar) => {
+                      const barWidthPct = Math.max(4, Math.round((bar.total / maxChartTotal) * 100));
+                      const onTimeW = bar.total > 0 ? (bar.onTime / bar.total) * 100 : 0;
+                      const lateW = bar.total > 0 ? (bar.late / bar.total) * 100 : 0;
+                      const noScanW = bar.total > 0 ? (bar.noScan / bar.total) * 100 : 0;
+                      return (
+                        <div key={bar.name} className="space-y-1">
+                          <div className="flex items-center justify-between gap-2 text-[12.5px]">
+                            <span className="font-semibold text-[var(--iw-text)] truncate max-w-[65%]">
+                              {bar.name}
+                            </span>
+                            <span className="font-mono tabular-nums text-[var(--iw-text-secondary)] shrink-0">
+                              <strong className="text-[var(--iw-text)]">{bar.total}</strong> เวร
+                              {bar.late > 0 ? ` · สาย ${bar.late}` : ''}
+                              {bar.noScan > 0 ? ` · ขาด ${bar.noScan}` : ''}
+                            </span>
+                          </div>
+                          <div className="h-3 w-full rounded-full bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)] overflow-hidden">
+                            <div
+                              className="h-full flex iw-chart-bar rounded-full overflow-hidden"
+                              style={{ width: `${barWidthPct}%` }}
+                            >
+                              {onTimeW > 0 && (
+                                <div
+                                  style={{ width: `${onTimeW}%` }}
+                                  className="bg-[var(--iw-success)] h-full"
+                                  title={`ปกติ: ${bar.onTime} เวร`}
+                                />
+                              )}
+                              {lateW > 0 && (
+                                <div
+                                  style={{ width: `${lateW}%` }}
+                                  className="bg-[var(--iw-warning)] h-full"
+                                  title={`สาย: ${bar.late} ครั้ง`}
+                                />
+                              )}
+                              {noScanW > 0 && (
+                                <div
+                                  style={{ width: `${noScanW}%` }}
+                                  className="bg-[var(--iw-danger)] h-full"
+                                  title={`ขาดสแกน: ${bar.noScan} เวร`}
+                                />
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </section>
+
+            {/* Right 5 Cols: Prioritized Action Center */}
+            <div className="xl:col-span-5 flex flex-col">
+              <ActionCenter
+                title="งานที่ต้องดำเนินการ (Action Center)"
+                subtitle="จัดลำดับตามความเร่งด่วน คลิกเพื่อเปิดดูรายชื่อและตรวจสอบทันที"
+                items={actionCenterItems}
+                headerAction={
+                  onNavigate ? (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('hrWorkCenter')}
+                      className="text-[12px] font-semibold text-[var(--iw-primary)] hover:underline cursor-pointer"
+                    >
+                      เปิดคิวงานทั้งหมด
+                    </button>
+                  ) : undefined
+                }
+              />
+            </div>
+          </div>
+
+          {/* ROW 4: Department Summary Table (7 cols) + Attendance Status Distribution (5 cols) */}
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+            {/* Left 7 Cols: Department Summary */}
+            <div className="xl:col-span-7 ent-table-wrapper">
+              <div className="px-5 py-4 border-b border-[var(--iw-border)] flex flex-wrap items-center justify-between gap-2 bg-[var(--iw-surface)]">
+                <SectionHeader
+                  title="สรุปผลการลงเวลาแยกตามกลุ่มงาน / หน่วยงาน"
+                  subtitle="จำนวนเวร ผู้มาสาย (ไม่ซ้ำคน) จำนวนครั้ง และเวรที่ไม่พบข้อมูลสแกน"
+                />
+                <span className="text-[12px] font-medium text-[var(--iw-text-secondary)]">
+                  {resolvedRange.thaiPeriodLabel}
+                </span>
+              </div>
+
+              <div className="md:hidden divide-y divide-[var(--iw-border)]">
+                {data.departmentBreakdown?.length === 0 ? (
+                  <div className="p-8 text-center text-[14px] text-[var(--iw-text-secondary)]">
+                    ไม่มีข้อมูลการลงเวลาในช่วงเวลาที่เลือก
+                  </div>
+                ) : (
+                  data.departmentBreakdown?.map((d: any) => (
+                    <div key={d.departmentName} className="p-4 space-y-2 bg-[var(--iw-surface)]">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-[14px] text-[var(--iw-text)]">
+                          {d.departmentName}
+                        </span>
+                        <span className="font-mono text-[13px] font-semibold text-[var(--iw-text-secondary)] tabular-nums">
+                          {d.totalShifts} เวร
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12.5px] font-mono tabular-nums">
+                        <span className="text-[var(--iw-warning-fg)] font-semibold">
+                          สาย {d.latePeople} คน ({d.lateOccurrences} ครั้ง)
+                        </span>
+                        <span className="text-[var(--iw-text)] font-semibold">
+                          {d.totalLateMinutes} น.
+                        </span>
+                        <span className="text-[var(--iw-danger-fg)] font-semibold">
+                          ขาดสแกน {d.noScanCount} เวร
+                        </span>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="hidden md:block overflow-x-auto">
+                <table className="his-table">
+                  <thead>
+                    <tr>
+                      <th>กลุ่มงาน / หน่วยงาน</th>
+                      <th className="text-right">เวรทั้งหมด</th>
+                      <th className="text-right">สาย (คน)</th>
+                      <th className="text-right">ครั้งสาย</th>
+                      <th className="text-right">นาทีสาย</th>
+                      <th className="text-right">ขาดสแกน</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.departmentBreakdown?.length === 0 ? (
+                      <TableEmptyState colSpan={6} title="ไม่มีข้อมูลการลงเวลาในช่วงเวลาที่เลือก" />
+                    ) : (
+                      data.departmentBreakdown?.map((d: any) => (
+                        <tr key={d.departmentName}>
+                          <td className="font-semibold text-[var(--iw-text)]">
+                            {d.departmentName}
+                          </td>
+                          <td className="text-right font-mono tabular-nums">{d.totalShifts}</td>
+                          <td className="text-right font-mono tabular-nums text-[var(--iw-warning-fg)] font-semibold">
+                            {d.latePeople}
+                          </td>
+                          <td className="text-right font-mono tabular-nums">{d.lateOccurrences}</td>
+                          <td className="text-right font-mono tabular-nums font-bold">
+                            {d.totalLateMinutes} น.
+                          </td>
+                          <td className="text-right font-mono tabular-nums text-[var(--iw-danger-fg)] font-semibold">
+                            {d.noScanCount}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Right 5 Cols: Mutually Exclusive 100% Status Distribution */}
+            <section className="xl:col-span-5 his-surface flex flex-col justify-between overflow-hidden">
+              <div className="px-5 py-4 border-b border-[var(--iw-border)]">
+                <SectionHeader
+                  title="สัดส่วนสถานะการลงเวลา"
+                  subtitle="จำแนกตามสถานะหลักของแต่ละเวรโดยไม่ซ้อนทับ"
                   actions={
                     <StatusBadge
                       tone="brand"
-                      label={`ฐานคำนวณ ${totalShiftsCount} เวร = 100%`}
+                      label={`ฐาน ${totalShiftsCount} เวร = 100%`}
                       compact
                     />
                   }
@@ -747,20 +1030,20 @@ export function DashboardView({
               </div>
 
               <div className="px-5 py-4 space-y-4">
-                {/* Stacked Horizontal Bar */}
-                <div className="h-3 w-full bg-[#F1ECFA] rounded-full overflow-hidden flex">
+                {/* Stacked Bar */}
+                <div className="h-3.5 w-full bg-[var(--iw-primary-soft)] rounded-full overflow-hidden flex">
                   {statusNormalCount > 0 && (
                     <div
                       style={{ width: `${(statusNormalCount / totalShiftsSafe) * 100}%` }}
-                      className="bg-[#198568] transition-all"
+                      className="bg-[var(--iw-success)] transition-all"
                       title={`ลงเวลาปกติ: ${statusNormalCount} เวร (${normalPct}%)`}
                     />
                   )}
                   {statusLateOnlyCount > 0 && (
                     <div
                       style={{ width: `${(statusLateOnlyCount / totalShiftsSafe) * 100}%` }}
-                      className="bg-[#B87516] transition-all"
-                      title={`มาสาย (สแกนเข้า-ออกครบ): ${statusLateOnlyCount} เวร (${lateOnlyPct}%)`}
+                      className="bg-[var(--iw-warning)] transition-all"
+                      title={`มาสาย (สแกนครบ): ${statusLateOnlyCount} เวร (${lateOnlyPct}%)`}
                     />
                   )}
                   {statusMissingOutCount > 0 && (
@@ -780,102 +1063,88 @@ export function DashboardView({
                   {statusNoScanCount > 0 && (
                     <div
                       style={{ width: `${(statusNoScanCount / totalShiftsSafe) * 100}%` }}
-                      className="bg-[#C74455] transition-all"
+                      className="bg-[var(--iw-danger)] transition-all"
                       title={`ไม่พบข้อมูลสแกน: ${statusNoScanCount} เวร (${noScanPct}%)`}
                     />
                   )}
                   {statusPendingMappingCount > 0 && (
                     <div
                       style={{ width: `${(statusPendingMappingCount / totalShiftsSafe) * 100}%` }}
-                      className="bg-[#5879BC] transition-all"
+                      className="bg-[var(--iw-info)] transition-all"
                       title={`สถานะอื่น / รอเชื่อมโยง: ${statusPendingMappingCount} เวร (${pendingMapPct}%)`}
                     />
                   )}
                 </div>
 
-                {/* Hairline-Divided Breakdown List (Zero Decorative Dots, Proportional Bars) */}
-                <div className="divide-y divide-[#E8E4EF] border-t border-[#E8E4EF]">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDrillPage(1);
-                      openKpiDrilldown('NORMAL');
-                    }}
-                    className="w-full py-3 flex items-center justify-between gap-3 text-left hover:bg-[#F8F7FC] px-2 -mx-2 rounded-md transition-colors cursor-pointer"
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <span className="w-1 h-4 rounded-xs bg-[#198568] shrink-0" aria-hidden="true" />
-                      <span className="text-[14px] font-medium text-[#292638]">
-                        ลงเวลาปกติ (สแกนเข้า–ออกครบ)
-                      </span>
-                    </div>
-                    <span className="text-[13.5px] font-mono font-bold text-[#198568] tabular-nums shrink-0">
-                      {statusNormalCount} เวร ({normalPct}%)
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDrillPage(1);
-                      openKpiDrilldown('LATE');
-                    }}
-                    className="w-full py-3 flex items-center justify-between gap-3 text-left hover:bg-[#F8F7FC] px-2 -mx-2 rounded-md transition-colors cursor-pointer"
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <span className="w-1 h-4 rounded-xs bg-[#B87516] shrink-0" aria-hidden="true" />
-                      <span className="text-[14px] font-medium text-[#292638]">
-                        มาสาย (สแกนออกครบ)
-                      </span>
-                    </div>
-                    <span className="text-[13.5px] font-mono font-bold text-[#B87516] tabular-nums shrink-0">
-                      {statusLateOnlyCount} เวร ({lateOnlyPct}%)
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDrillPage(1);
-                      openKpiDrilldown('MISSING_CHECKOUT');
-                    }}
-                    className="w-full py-3 flex items-center justify-between gap-3 text-left hover:bg-[#F8F7FC] px-2 -mx-2 rounded-md transition-colors cursor-pointer"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2.5">
-                        <span className="w-1 h-4 rounded-xs bg-[#E5A93C] shrink-0" aria-hidden="true" />
-                        <span className="text-[14px] font-medium text-[#292638]">ไม่สแกนออกงาน</span>
-                      </div>
-                      {statusMissingOutAndLateCount > 0 && (
-                        <div className="text-[12px] text-[#777287] pl-3.5 mt-0.5">
-                          เข้าสายร่วมด้วย {statusMissingOutAndLateCount} เวร
+                {/* Clickable Breakdown Rows */}
+                <div className="divide-y divide-[var(--iw-border)] border-t border-[var(--iw-border)]">
+                  {[
+                    {
+                      filter: 'NORMAL' as DrillFilterType,
+                      barClass: 'bg-[var(--iw-success)]',
+                      label: 'ลงเวลาปกติ (เข้า–ออกครบ)',
+                      count: statusNormalCount,
+                      pct: normalPct,
+                      toneClass: 'text-[var(--iw-success-fg)]',
+                    },
+                    {
+                      filter: 'LATE' as DrillFilterType,
+                      barClass: 'bg-[var(--iw-warning)]',
+                      label: 'มาสาย (สแกนออกครบ)',
+                      count: statusLateOnlyCount,
+                      pct: lateOnlyPct,
+                      toneClass: 'text-[var(--iw-warning-fg)]',
+                    },
+                    {
+                      filter: 'MISSING_CHECKOUT' as DrillFilterType,
+                      barClass: 'bg-[#E5A93C]',
+                      label: 'ไม่สแกนออกงาน',
+                      sub:
+                        statusMissingOutAndLateCount > 0
+                          ? `เข้าสายร่วมด้วย ${statusMissingOutAndLateCount} เวร`
+                          : undefined,
+                      count: statusMissingOutCount,
+                      pct: missingOutPct,
+                      toneClass: 'text-[var(--iw-warning-fg)]',
+                    },
+                    {
+                      filter: 'NO_SCAN' as DrillFilterType,
+                      barClass: 'bg-[var(--iw-danger)]',
+                      label: 'ไม่พบข้อมูลสแกน (NO_SCAN)',
+                      count: statusNoScanCount,
+                      pct: noScanPct,
+                      toneClass: 'text-[var(--iw-danger-fg)]',
+                    },
+                  ].map((item) => (
+                    <button
+                      key={item.filter}
+                      type="button"
+                      onClick={() => {
+                        setDrillPage(1);
+                        openKpiDrilldown(item.filter);
+                      }}
+                      className="w-full py-3 flex items-center justify-between gap-3 text-left hover:bg-[var(--iw-surface-hover)] px-2 -mx-2 rounded-md transition-colors cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2.5">
+                          <span className={`w-1.5 h-4 rounded-xs shrink-0 ${item.barClass}`} />
+                          <span className="text-[13.5px] font-medium text-[var(--iw-text)]">
+                            {item.label}
+                          </span>
                         </div>
-                      )}
-                    </div>
-                    <span className="text-[13.5px] font-mono font-bold text-[#B87516] tabular-nums shrink-0">
-                      {statusMissingOutCount} เวร ({missingOutPct}%)
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDrillPage(1);
-                      openKpiDrilldown('NO_SCAN');
-                    }}
-                    className="w-full py-3 flex items-center justify-between gap-3 text-left hover:bg-[#F8F7FC] px-2 -mx-2 rounded-md transition-colors cursor-pointer"
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <span className="w-1 h-4 rounded-xs bg-[#C74455] shrink-0" aria-hidden="true" />
-                      <span className="text-[14px] font-medium text-[#292638]">
-                        ไม่พบข้อมูลสแกน (NO_SCAN)
+                        {item.sub && (
+                          <div className="text-[11.5px] text-[var(--iw-text-secondary)] pl-4 mt-0.5">
+                            {item.sub}
+                          </div>
+                        )}
+                      </div>
+                      <span
+                        className={`text-[13px] font-mono font-bold tabular-nums shrink-0 ${item.toneClass}`}
+                      >
+                        {item.count} ({item.pct}%)
                       </span>
-                    </div>
-                    <span className="text-[13.5px] font-mono font-bold text-[#C74455] tabular-nums shrink-0">
-                      {statusNoScanCount} เวร ({noScanPct}%)
-                    </span>
-                  </button>
-
+                    </button>
+                  ))}
                   {statusMissingInCount > 0 && (
                     <button
                       type="button"
@@ -883,173 +1152,176 @@ export function DashboardView({
                         setDrillPage(1);
                         openKpiDrilldown('MISSING_CHECKIN');
                       }}
-                      className="w-full py-3 flex items-center justify-between gap-3 text-left hover:bg-[#F8F7FC] px-2 -mx-2 rounded-md transition-colors cursor-pointer"
+                      className="w-full py-3 flex items-center justify-between gap-3 text-left hover:bg-[var(--iw-surface-hover)] px-2 -mx-2 rounded-md transition-colors cursor-pointer"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <span className="w-1 h-4 rounded-xs bg-[#D97757] shrink-0" aria-hidden="true" />
-                        <span className="text-[14px] font-medium text-[#292638]">ไม่สแกนเข้างาน</span>
+                        <span className="w-1.5 h-4 rounded-xs bg-[#D97757] shrink-0" />
+                        <span className="text-[13.5px] font-medium text-[var(--iw-text)]">
+                          ไม่สแกนเข้างาน
+                        </span>
                       </div>
-                      <span className="text-[13.5px] font-mono font-bold text-[#C74455] tabular-nums shrink-0">
-                        {statusMissingInCount} เวร ({missingInPct}%)
+                      <span className="text-[13px] font-mono font-bold text-[var(--iw-danger-fg)] tabular-nums shrink-0">
+                        {statusMissingInCount} ({missingInPct}%)
                       </span>
                     </button>
                   )}
                 </div>
               </div>
             </section>
+          </div>
 
-            {/* Right 5 Cols: Action-Required Queue (Clean Hairline List) */}
-            <section className="lg:col-span-5 his-surface flex flex-col justify-between overflow-hidden">
-              <div className="px-5 py-4 border-b border-[#E8E4EF]">
+          {/* ROW 5: System Operational Status + Recent Activity */}
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+            {/* System Operational Status (ADMIN full / Staff scanner + automation summary) */}
+            <section
+              aria-label="สถานะการทำงานของระบบ"
+              className="xl:col-span-6 his-surface overflow-hidden"
+            >
+              <div className="px-5 py-4 border-b border-[var(--iw-border)] flex items-center justify-between gap-2">
                 <SectionHeader
-                  title="รายการที่ต้องดูแล"
-                  subtitle="คลิกแต่ละหัวข้อเพื่อเปิดดูรายชื่อและดำเนินการตรวจสอบ"
+                  title="สถานะการทำงานของระบบ"
+                  subtitle="ตรวจสอบสถานะเครื่องสแกน ระบบอัตโนมัติ และสุขภาพบริการหลัก"
                 />
+                <ShieldCheck className="w-5 h-5 text-[var(--iw-primary)] shrink-0" aria-hidden="true" />
               </div>
 
-              <div className="divide-y divide-[#E8E4EF] flex-1">
-                <button
-                  type="button"
-                  onClick={() => openKpiDrilldown('PENDING_REVIEW')}
-                  className="w-full px-5 py-3.5 bg-[#F1ECFA]/60 hover:bg-[#F1ECFA] flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
-                >
-                  <span className="text-[14px] font-semibold text-[#4E3978]">
-                    รอตรวจสอบเหตุผลโดยเจ้าหน้าที่ HR
-                  </span>
-                  <span className="font-mono font-bold text-[14px] text-[#4E3978] tabular-nums shrink-0">
-                    {kpi.pendingReviewCount} รายการ
-                  </span>
-                </button>
+              <div className="p-5 space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="p-3.5 rounded-xl bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)] space-y-1">
+                    <div className="flex items-center justify-between text-[12px] text-[var(--iw-text-secondary)]">
+                      <span>เครื่องสแกนลายนิ้วมือ</span>
+                      <Radio className="w-3.5 h-3.5 text-[var(--iw-primary)]" />
+                    </div>
+                    <div className="text-[16px] font-bold font-mono tabular-nums text-[var(--iw-text)]">
+                      {scannerTotalCount > 0
+                        ? `${scannerOnlineCount} / ${scannerTotalCount} เครื่อง`
+                        : 'ตรวจสอบในศูนย์เครื่องสแกน'}
+                    </div>
+                    <div className="text-[11.5px] text-[var(--iw-text-secondary)] truncate">
+                      ซิงก์ล่าสุด: {lastSyncLabel}
+                    </div>
+                  </div>
 
-                {[
-                  {
-                    key: 'NO_SCAN' as DrillFilterType,
-                    label: 'ไม่พบข้อมูลสแกน (NO_SCAN)',
-                    count: statusNoScanCount,
-                    color: statusNoScanCount > 0 ? 'text-[#C74455]' : 'text-[#777287]',
-                  },
-                  {
-                    key: 'MISSING_CHECKIN' as DrillFilterType,
-                    label: 'ไม่พบสแกนเข้างาน',
-                    count: statusMissingInCount,
-                    color: statusMissingInCount > 0 ? 'text-[#C74455]' : 'text-[#777287]',
-                  },
-                  {
-                    key: 'MISSING_CHECKOUT' as DrillFilterType,
-                    label: 'ไม่สแกนออกงาน',
-                    count: statusMissingOutCount,
-                    color: statusMissingOutCount > 0 ? 'text-[#B87516]' : 'text-[#777287]',
-                  },
-                  {
-                    key: 'EARLY_CHECKOUT' as DrillFilterType,
-                    label: 'ออกงานก่อนเวลา',
-                    count: earlyCheckoutCount,
-                    color: earlyCheckoutCount > 0 ? 'text-[#C74455]' : 'text-[#777287]',
-                  },
-                  {
-                    key: 'NEEDS_RE_REVIEW' as DrillFilterType,
-                    label: 'ต้องตรวจสอบซ้ำหลังคำนวณใหม่',
-                    count: needsReReviewCount,
-                    color: needsReReviewCount > 0 ? 'text-[#B87516]' : 'text-[#777287]',
-                  },
-                ].map((row) => (
-                  <button
-                    key={row.key}
-                    type="button"
-                    onClick={() => openKpiDrilldown(row.key)}
-                    className="w-full px-5 py-3 hover:bg-[#F8F7FC] flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
-                  >
-                    <span className="text-[13.5px] font-medium text-[#292638]">{row.label}</span>
-                    <span className={`font-mono font-bold text-[13.5px] tabular-nums ${row.color}`}>
-                      {row.count}
+                  {user?.role === 'ADMIN' && adminOpsSummary?.healthStatus ? (
+                    <div className="p-3.5 rounded-xl bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)] space-y-1">
+                      <div className="flex items-center justify-between text-[12px] text-[var(--iw-text-secondary)]">
+                        <span>สุขภาพระบบ (Health Center)</span>
+                        <Activity className="w-3.5 h-3.5 text-[var(--iw-primary)]" />
+                      </div>
+                      <div className="pt-0.5">
+                        <StatusBadge
+                          tone={
+                            adminOpsSummary.healthStatus === 'HEALTHY'
+                              ? 'success'
+                              : adminOpsSummary.healthStatus === 'CRITICAL'
+                                ? 'danger'
+                                : 'warning'
+                          }
+                          label={adminOpsSummary.healthStatus}
+                          compact
+                        />
+                      </div>
+                      {adminOpsSummary.healthCounts && (
+                        <div className="text-[11.5px] font-mono text-[var(--iw-text-secondary)]">
+                          ปกติ {adminOpsSummary.healthCounts.healthy} · เตือน{' '}
+                          {adminOpsSummary.healthCounts.warning} · วิกฤต{' '}
+                          {adminOpsSummary.healthCounts.critical}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="p-3.5 rounded-xl bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)] space-y-1">
+                      <div className="flex items-center justify-between text-[12px] text-[var(--iw-text-secondary)]">
+                        <span>โหมดการทำงานฐานข้อมูล</span>
+                        <ShieldCheck className="w-3.5 h-3.5 text-[var(--iw-primary)]" />
+                      </div>
+                      <div className="pt-0.5">
+                        <StatusBadge
+                          tone={data?.dataMode === 'DEMO' ? 'warning' : 'success'}
+                          label={data?.dataMode === 'DEMO' ? 'DEMO MODE' : 'PRODUCTION'}
+                          compact
+                        />
+                      </div>
+                      <div className="text-[11.5px] text-[var(--iw-text-secondary)]">
+                        ข้อมูลสแกนต้นฉบับปลอดภัย (Immutable)
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {user?.role === 'ADMIN' && adminOpsSummary?.automation && (
+                  <div className="p-3.5 rounded-xl bg-[var(--iw-primary-soft)]/50 border border-[var(--iw-primary)]/20 flex flex-wrap items-center justify-between gap-2 text-[12.5px]">
+                    <span className="inline-flex items-center gap-2 font-semibold text-[var(--iw-primary-deep)]">
+                      <Cpu className="w-4 h-4 text-[var(--iw-primary)]" />
+                      <span>
+                        ระบบอัตโนมัติ: เปิดใช้งาน {adminOpsSummary.automation.enabledRulesCount}/
+                        {adminOpsSummary.automation.totalRulesCount} กฎ · กำลังรัน{' '}
+                        {adminOpsSummary.automation.runningCount}
+                        {adminOpsSummary.automation.failedCount > 0
+                          ? ` · ล้มเหลว ${adminOpsSummary.automation.failedCount}`
+                          : ''}
+                      </span>
                     </span>
-                  </button>
-                ))}
+                  </div>
+                )}
+
+                {onNavigate && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('automation')}
+                      className="ent-btn-secondary h-9 px-3 text-[12.5px]"
+                    >
+                      <Cpu className="w-3.5 h-3.5 text-[var(--iw-primary)]" />
+                      <span>ศูนย์ระบบอัตโนมัติ</span>
+                    </button>
+                    {user?.role === 'ADMIN' && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => onNavigate('systemHealth')}
+                          className="ent-btn-secondary h-9 px-3 text-[12.5px]"
+                        >
+                          <Activity className="w-3.5 h-3.5 text-[var(--iw-primary)]" />
+                          <span>System Topology & สำรองข้อมูล</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onNavigate('deployment')}
+                          className="ent-btn-secondary h-9 px-3 text-[12.5px]"
+                        >
+                          <span>ศูนย์อัปเดต</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+            </section>
+
+            {/* Recent Activity Timeline */}
+            <section
+              aria-label="กิจกรรมและแจ้งเตือนล่าสุด"
+              className="xl:col-span-6 his-surface overflow-hidden"
+            >
+              <div className="px-5 py-4 border-b border-[var(--iw-border)]">
+                <SectionHeader
+                  title="กิจกรรมและการแจ้งเตือนล่าสุด"
+                  subtitle="อัปเดตเหตุการณ์สำคัญจากการซิงก์เครื่องสแกนและศูนย์แจ้งเตือนของระบบ"
+                />
+              </div>
+              <div className="p-5">
+                <ActivityTimeline
+                  items={combinedTimelineItems}
+                  emptyMessage="ยังไม่มีรายการแจ้งเตือนหรือกิจกรรมล่าสุด"
+                />
               </div>
             </section>
           </div>
 
-          {/* 5. Department Summary Table */}
+          {/* ROW 6: Personnel Attendance Ranking Table */}
           <div className="ent-table-wrapper">
-            <div className="px-5 py-4 border-b border-[#E8E4EF] flex flex-wrap items-center justify-between gap-2 bg-white">
-              <SectionHeader
-                title="สรุปผลการลงเวลาแยกตามกลุ่มงาน / หน่วยงาน"
-                subtitle="เปรียบเทียบจำนวนบุคลากรที่มาสาย (ไม่ซ้ำคน) จำนวนครั้งที่สาย และจำนวนเวรที่ไม่พบข้อมูลสแกน"
-              />
-              <span className="text-[12.5px] font-medium text-[#777287]">
-                {resolvedRange.thaiPeriodLabel}
-              </span>
-            </div>
-
-            {/* Mobile Card View (< md) */}
-            <div className="md:hidden divide-y divide-[#E8E4EF]">
-              {data.departmentBreakdown?.length === 0 ? (
-                <div className="p-8 text-center text-[14px] text-[#777287]">
-                  ไม่มีข้อมูลการลงเวลาในช่วงเวลาที่เลือก
-                </div>
-              ) : (
-                data.departmentBreakdown?.map((d: any) => (
-                  <div key={d.departmentName} className="p-4 space-y-2 bg-white">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-[14.5px] text-[#292638]">{d.departmentName}</span>
-                      <span className="font-mono text-[13px] font-semibold text-[#777287] tabular-nums">
-                        {d.totalShifts} เวร
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] font-mono tabular-nums">
-                      <span className="text-[#B87516] font-semibold">
-                        สาย {d.latePeople} คน ({d.lateOccurrences} ครั้ง)
-                      </span>
-                      <span className="text-[#292638] font-semibold">{d.totalLateMinutes} น.</span>
-                      <span className="text-[#C74455] font-semibold">ขาดสแกน {d.noScanCount} เวร</span>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-
-            {/* Desktop Table View (>= md) */}
-            <div className="hidden md:block overflow-x-auto">
-              <table className="his-table">
-                <thead>
-                  <tr>
-                    <th>กลุ่มงาน / หน่วยงาน</th>
-                    <th className="text-right">เวรปฏิบัติงานทั้งหมด</th>
-                    <th className="text-right">จำนวนคนที่สาย (ไม่ซ้ำคน)</th>
-                    <th className="text-right">จำนวนครั้งที่สาย</th>
-                    <th className="text-right">นาทีสายสะสม</th>
-                    <th className="text-right">ไม่พบข้อมูลสแกน</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.departmentBreakdown?.length === 0 ? (
-                    <TableEmptyState colSpan={6} title="ไม่มีข้อมูลการลงเวลาในช่วงเวลาที่เลือก" />
-                  ) : (
-                    data.departmentBreakdown?.map((d: any) => (
-                      <tr key={d.departmentName}>
-                        <td className="font-semibold text-[#292638]">{d.departmentName}</td>
-                        <td className="text-right font-mono tabular-nums">{d.totalShifts} เวร</td>
-                        <td className="text-right font-mono tabular-nums text-[#B87516] font-semibold">
-                          {d.latePeople} คน
-                        </td>
-                        <td className="text-right font-mono tabular-nums">{d.lateOccurrences} ครั้ง</td>
-                        <td className="text-right font-mono tabular-nums font-bold">
-                          {d.totalLateMinutes} นาที
-                        </td>
-                        <td className="text-right font-mono tabular-nums text-[#C74455] font-semibold">
-                          {d.noScanCount} เวร
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          {/* 6. Personnel Attendance Ranking Table */}
-          <div className="ent-table-wrapper">
-            <div className="px-5 py-4 border-b border-[#E8E4EF] bg-white flex flex-col xl:flex-row xl:items-center xl:justify-between gap-4">
+            <div className="px-5 py-4 border-b border-[var(--iw-border)] bg-[var(--iw-surface)] flex flex-col xl:flex-row xl:items-center xl:justify-between gap-4">
               <SectionHeader
                 title="ตารางสรุปสถิติการลงเวลารายบุคคล"
                 subtitle="จัดเรียงตามนาทีสายสะสม จำนวนครั้งที่มาสาย บุคลากรตรงเวลาดีเด่น หรือรายการไม่สมบูรณ์"
@@ -1079,7 +1351,7 @@ export function DashboardView({
 
                 <div className="relative w-full sm:w-64">
                   <Search
-                    className="w-4 h-4 text-[#777287] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                    className="w-4 h-4 text-[var(--iw-text-secondary)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
                     aria-hidden="true"
                   />
                   <input
@@ -1098,32 +1370,38 @@ export function DashboardView({
             </div>
 
             {/* Mobile View (< md) */}
-            <div className="md:hidden divide-y divide-[#E8E4EF]">
+            <div className="md:hidden divide-y divide-[var(--iw-border)]">
               {pagedRanking.length === 0 ? (
-                <div className="p-8 text-center text-[14px] text-[#777287]">
+                <div className="p-8 text-center text-[14px] text-[var(--iw-text-secondary)]">
                   ไม่พบข้อมูลบุคลากรตามเงื่อนไขที่ค้นหา
                 </div>
               ) : (
                 pagedRanking.map((p: any, idx: number) => (
-                  <div key={p.personId} className="p-4 space-y-2 bg-white">
+                  <div key={p.personId} className="p-4 space-y-2 bg-[var(--iw-surface)]">
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <span className="font-mono text-[12.5px] font-bold text-[#8066B5] mr-1.5 tabular-nums">
+                        <span className="font-mono text-[12.5px] font-bold text-[var(--iw-primary)] mr-1.5 tabular-nums">
                           #{(rankPageSize === 'ALL' ? 0 : (rankPage - 1) * rankPageSize) + idx + 1}
                         </span>
-                        <span className="font-bold text-[14.5px] text-[#292638]">{p.fullName}</span>
-                        <div className="text-[12.5px] text-[#777287] mt-0.5">
+                        <span className="font-bold text-[14.5px] text-[var(--iw-text)]">
+                          {p.fullName}
+                        </span>
+                        <div className="text-[12.5px] text-[var(--iw-text-secondary)] mt-0.5">
                           <span className="font-mono">{p.personId}</span> · {p.departmentName}
                         </div>
                       </div>
-                      <span className="font-mono text-[12.5px] text-[#777287] shrink-0 tabular-nums">
+                      <span className="font-mono text-[12.5px] text-[var(--iw-text-secondary)] shrink-0 tabular-nums">
                         {p.totalShifts} เวร
                       </span>
                     </div>
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] font-mono tabular-nums">
-                      <span className="text-[#B87516] font-semibold">สาย {p.lateOccurrences} ครั้ง</span>
-                      <span className="text-[#292638] font-bold">รวม {p.totalLateMinutes} น.</span>
-                      <span className="text-[#C74455] font-semibold">
+                      <span className="text-[var(--iw-warning-fg)] font-semibold">
+                        สาย {p.lateOccurrences} ครั้ง
+                      </span>
+                      <span className="text-[var(--iw-text)] font-bold">
+                        รวม {p.totalLateMinutes} น.
+                      </span>
+                      <span className="text-[var(--iw-danger-fg)] font-semibold">
                         ขาด/ไม่สแกนออก {p.noScanCount}/{p.missingCheckoutCount}
                       </span>
                     </div>
@@ -1200,27 +1478,29 @@ export function DashboardView({
                   ) : (
                     pagedRanking.map((p: any, idx: number) => (
                       <tr key={p.personId}>
-                        <td className="font-mono tabular-nums font-semibold text-[#777287]">
+                        <td className="font-mono tabular-nums font-semibold text-[var(--iw-text-secondary)]">
                           #{(rankPageSize === 'ALL' ? 0 : (rankPage - 1) * rankPageSize) + idx + 1}
                         </td>
                         <td>
-                          <div className="font-semibold text-[14px] text-[#292638]">{p.fullName}</div>
-                          <div className="text-[12px] text-[#777287] font-mono mt-0.5">
+                          <div className="font-semibold text-[14px] text-[var(--iw-text)]">
+                            {p.fullName}
+                          </div>
+                          <div className="text-[12px] text-[var(--iw-text-secondary)] font-mono mt-0.5">
                             {p.personId} · {p.personnelTypeName}
                           </div>
                         </td>
                         <td>{p.departmentName}</td>
                         <td className="text-right font-mono tabular-nums">{p.totalShifts}</td>
-                        <td className="text-right font-mono tabular-nums font-semibold text-[#B87516]">
+                        <td className="text-right font-mono tabular-nums font-semibold text-[var(--iw-warning-fg)]">
                           {p.lateOccurrences} ครั้ง
                         </td>
                         <td className="text-right font-mono tabular-nums font-bold">
                           {p.totalLateMinutes} นาที
                         </td>
-                        <td className="text-right font-mono tabular-nums text-[#777287]">
+                        <td className="text-right font-mono tabular-nums text-[var(--iw-text-secondary)]">
                           {p.avgLateMinutesPerOccurrence}
                         </td>
-                        <td className="text-right font-mono tabular-nums text-[#C74455] font-semibold">
+                        <td className="text-right font-mono tabular-nums text-[var(--iw-danger-fg)] font-semibold">
                           {p.noScanCount} / {p.missingCheckoutCount}
                         </td>
                       </tr>
@@ -1288,7 +1568,7 @@ export function DashboardView({
                   <tbody>
                     {drillModal?.loading ? (
                       <tr>
-                        <td colSpan={6} className="py-10 text-center text-[14px] text-[#777287]">
+                        <td colSpan={6} className="py-10 text-center text-[14px] text-[var(--iw-text-secondary)]">
                           กำลังดึงรายละเอียดรายการลงเวลาจากฐานข้อมูล...
                         </td>
                       </tr>
@@ -1304,15 +1584,17 @@ export function DashboardView({
                             {formatThaiDate(r.work_date)}
                           </td>
                           <td>
-                            <div className="font-semibold text-[#292638]">{r.full_name}</div>
-                            <div className="text-[12px] font-mono text-[#777287]">{r.person_id}</div>
+                            <div className="font-semibold text-[var(--iw-text)]">{r.full_name}</div>
+                            <div className="text-[12px] font-mono text-[var(--iw-text-secondary)]">
+                              {r.person_id}
+                            </div>
                           </td>
                           <td className="whitespace-nowrap">{r.shift_name}</td>
                           <td className="font-mono tabular-nums whitespace-nowrap">
                             {r.check_in_time?.slice(11, 16) || '—'} /{' '}
                             {r.check_out_time?.slice(11, 16) || '—'}
                           </td>
-                          <td className="text-right font-mono tabular-nums font-bold text-[#B87516] whitespace-nowrap">
+                          <td className="text-right font-mono tabular-nums font-bold text-[var(--iw-warning-fg)] whitespace-nowrap">
                             {r.late_minutes > 0 ? `${r.late_minutes} นาที` : '0'}
                           </td>
                           <td className="whitespace-nowrap">

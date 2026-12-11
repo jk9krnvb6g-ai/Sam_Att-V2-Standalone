@@ -21,7 +21,7 @@ import { AttendanceStatusText, ErrorBanner, ReviewStatusLabel } from '../compone
 import {
   PageHeader,
   SectionHeader,
-  MetricStrip,
+  MetricCard,
   StatusBadge,
   TableEmptyState,
   TableLoadingSkeleton,
@@ -290,16 +290,16 @@ export function HrWorkCenterView({
 
       {/* Governance Readiness Strip */}
       {data && (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div className="his-surface p-4 flex items-start gap-3">
             <Lock
               className={`w-5 h-5 shrink-0 mt-0.5 ${
-                data.periodStatus?.closed ? 'text-[#C74455]' : 'text-[#198568]'
+                data.periodStatus?.closed ? 'text-[var(--iw-danger-fg)]' : 'text-[var(--iw-success-fg)]'
               }`}
             />
             <div className="min-w-0">
-              <div className="text-[12px] text-[#777287]">สถานะรอบบัญชีเดือนปัจจุบัน</div>
-              <div className="font-bold text-[14.5px] text-[#292638] mt-0.5 flex items-center gap-2">
+              <div className="text-[12px] text-[var(--iw-text-secondary)]">สถานะรอบบัญชีเดือนปัจจุบัน</div>
+              <div className="font-bold text-[14.5px] text-[var(--iw-text)] mt-0.5 flex items-center gap-2">
                 <span className="font-mono">{data.periodStatus?.periodYm}</span>
                 <StatusBadge
                   tone={data.periodStatus?.closed ? 'danger' : 'success'}
@@ -311,10 +311,10 @@ export function HrWorkCenterView({
           </div>
 
           <div className="his-surface p-4 flex items-start gap-3">
-            <Radio className="w-5 h-5 text-[#8066B5] shrink-0 mt-0.5" />
+            <Radio className="w-5 h-5 text-[var(--iw-primary)] shrink-0 mt-0.5" />
             <div className="min-w-0">
-              <div className="text-[12px] text-[#777287]">การดึงข้อมูลเครื่องสแกนล่าสุด</div>
-              <div className="font-semibold text-[13.5px] text-[#292638] mt-0.5">
+              <div className="text-[12px] text-[var(--iw-text-secondary)]">การดึงข้อมูลเครื่องสแกนล่าสุด</div>
+              <div className="font-semibold text-[13.5px] text-[var(--iw-text)] mt-0.5">
                 {data.lastScannerSync
                   ? `${data.lastScannerSync.status} · ${formatThaiDateTime(data.lastScannerSync.completed_at)}`
                   : 'ยังไม่มีประวัติซิงก์ในระบบ'}
@@ -323,13 +323,13 @@ export function HrWorkCenterView({
           </div>
 
           <div className="his-surface p-4 flex items-start gap-3">
-            <ShieldCheck className="w-5 h-5 text-[#4E3978] shrink-0 mt-0.5" />
+            <ShieldCheck className="w-5 h-5 text-[var(--iw-primary-deep)] shrink-0 mt-0.5" />
             <div className="min-w-0">
-              <div className="text-[12px] text-[#777287]">สถานะการส่งข้อมูล HOSOffice</div>
-              <div className="font-semibold text-[13px] text-[#4E3978] mt-0.5">
+              <div className="text-[12px] text-[var(--iw-text-secondary)]">สถานะการส่งข้อมูล HOSOffice</div>
+              <div className="font-semibold text-[13px] text-[var(--iw-primary-deep)] mt-0.5">
                 {data.hosofficePreviewReadiness?.modeLabelThai}
               </div>
-              <div className="text-[12px] text-[#777287] font-mono tabular-nums mt-0.5">
+              <div className="text-[12px] text-[var(--iw-text-secondary)] font-mono tabular-nums mt-0.5">
                 รับรองแล้ว {data.hosofficePreviewReadiness?.approvedRecordsInRange ?? 0} รายการ
               </div>
             </div>
@@ -452,55 +452,54 @@ export function HrWorkCenterView({
       <ErrorBanner error={error} onRetry={loadOverview} />
 
       {overview && (
-        <MetricStrip
-          columns={5}
-          items={[
-            {
-              id: 'scheduled',
-              label: 'เวรวันนี้ทั้งหมด',
-              value: overview.scheduledToday,
-              unit: 'เวร',
-              sublabel: `กำลังปฏิบัติงาน ${overview.inProgress} เวร`,
-              tone: 'brand',
-            },
-            {
-              id: 'completed',
-              label: 'สแกนครบถ้วนวันนี้',
-              value: overview.completed,
-              unit: 'เวร',
-              sublabel: `มาสายวันนี้ ${overview.late} เวร`,
-              tone: 'success',
-            },
-            {
-              id: 'missing',
-              label: 'ขาดสแกน / ไม่ครบวันนี้',
-              value: overview.missingScan,
-              unit: 'เวร',
-              sublabel: `ข้อมูลไม่สมบูรณ์ ${overview.incompleteData} รายการ`,
-              tone: overview.missingScan > 0 ? 'danger' : 'success',
-              onClick: onNavigate ? () => onNavigate('completeness') : undefined,
-            },
-            {
-              id: 'pending-hr',
-              label: 'คิวรอ HR ตรวจสอบ',
-              value: overview.pendingReview,
-              unit: 'รายการ',
-              sublabel: `สแกนเข้าเดือนปิดรอบ ${overview.lateScanReviewRequiredCount}`,
-              tone: overview.pendingReview > 0 ? 'warning' : 'success',
-              onClick: onNavigate ? () => onNavigate('attendanceReview') : undefined,
-            },
-            {
-              id: 'unmatched',
-              label: 'สแกนยังไม่ผูก / ซ้ำซ้อน',
-              value: overview.unmatchedRawScans + overview.conflictRawScans,
-              unit: 'สแกน',
-              sublabel: `ไม่พบ ${overview.unmatchedRawScans} · ซ้ำ ${overview.conflictRawScans}`,
-              tone:
-                overview.unmatchedRawScans + overview.conflictRawScans > 0 ? 'danger' : 'success',
-              onClick: onNavigate ? () => onNavigate('personnel') : undefined,
-            },
-          ]}
-        />
+        <section
+          aria-label="ตัวชี้วัดศูนย์ปฏิบัติการ HR"
+          className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4"
+        >
+          <MetricCard
+            label="เวรวันนี้ทั้งหมด"
+            value={Number(overview.scheduledToday ?? 0)}
+            unit="เวร"
+            subtitle={`กำลังปฏิบัติงาน ${overview.inProgress} เวร`}
+            tone="brand"
+          />
+          <MetricCard
+            label="สแกนครบถ้วนวันนี้"
+            value={Number(overview.completed ?? 0)}
+            unit="เวร"
+            subtitle={`มาสายวันนี้ ${overview.late} เวร`}
+            tone="success"
+          />
+          <MetricCard
+            label="ขาดสแกน / ไม่ครบวันนี้"
+            value={Number(overview.missingScan ?? 0)}
+            unit="เวร"
+            subtitle={`ข้อมูลไม่สมบูรณ์ ${overview.incompleteData} รายการ`}
+            tone={overview.missingScan > 0 ? 'danger' : 'success'}
+            onClick={onNavigate ? () => onNavigate('completeness') : undefined}
+            actionLabel={onNavigate ? 'ตรวจสอบ' : undefined}
+          />
+          <MetricCard
+            label="คิวรอ HR ตรวจสอบ"
+            value={Number(overview.pendingReview ?? 0)}
+            unit="รายการ"
+            subtitle={`สแกนเข้าเดือนปิดรอบ ${overview.lateScanReviewRequiredCount}`}
+            tone={overview.pendingReview > 0 ? 'warning' : 'success'}
+            onClick={onNavigate ? () => onNavigate('attendanceReview') : undefined}
+            actionLabel={onNavigate ? 'รับรองผล' : undefined}
+          />
+          <MetricCard
+            label="สแกนยังไม่ผูก / ซ้ำซ้อน"
+            value={Number(overview.unmatchedRawScans ?? 0) + Number(overview.conflictRawScans ?? 0)}
+            unit="สแกน"
+            subtitle={`ไม่พบ ${overview.unmatchedRawScans} · ซ้ำ ${overview.conflictRawScans}`}
+            tone={
+              overview.unmatchedRawScans + overview.conflictRawScans > 0 ? 'danger' : 'success'
+            }
+            onClick={onNavigate ? () => onNavigate('personnel') : undefined}
+            actionLabel={onNavigate ? 'จับคู่รหัส' : undefined}
+          />
+        </section>
       )}
 
       {/* Priority Queue Switcher & Table */}

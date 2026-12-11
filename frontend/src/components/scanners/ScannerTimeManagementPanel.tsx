@@ -41,6 +41,9 @@ import {
   SharedModal,
   TableEmptyState,
   TableLoadingSkeleton,
+  MetricCard,
+  WorkflowPipeline,
+  type WorkflowStageItem,
 } from '../common/SharedComponents.tsx';
 import { useToast } from '../common/ToastContext.tsx';
 import { formatThaiDateTime, formatThaiTimeOffset } from '../../utils/thaiFormat.ts';
@@ -704,74 +707,125 @@ export function ScannerTimeManagementPanel({
       </div>
 
       {/* =====================================================================
-          2. การ์ดสรุปสถานะเวลาเครื่องสแกน 5 การ์ด (5 Summary Cards)
+          2. การ์ดสรุปสถานะเวลาเครื่องสแกน 5 การ์ด + 5-Stage Scanner Time Workflow
          ===================================================================== */}
       <div className="p-5 sm:p-6 space-y-5">
-        <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-3.5">
-          <div className="p-4 rounded-xl border border-[#E8E4EF] bg-white space-y-1">
-            <div className="text-[12.5px] font-semibold text-[#777287] flex items-center justify-between">
-              <span>เครื่องสแกนทั้งหมด</span>
-              <Radio className="w-4 h-4 text-[#8066B5]" />
-            </div>
-            <div className="text-[22px] font-bold text-[#292638] font-mono tabular-nums">
-              {summary.totalDevices}
-              <span className="text-[13px] font-normal text-[#777287] ml-1.5">เครื่อง</span>
-            </div>
-            <div className="text-[12px] text-[#777287]">ในทะเบียน scanner_devices</div>
-          </div>
-
-          <div className="p-4 rounded-xl border border-[#198568]/25 bg-[#EEF8F4]/60 space-y-1">
-            <div className="text-[12.5px] font-semibold text-[#198568] flex items-center justify-between">
-              <span>เวลาใกล้เคียง Server</span>
-              <CheckCircle2 className="w-4 h-4 text-[#198568]" />
-            </div>
-            <div className="text-[22px] font-bold text-[#198568] font-mono tabular-nums">
-              {summary.inSyncCount}
-              <span className="text-[13px] font-normal text-[#198568]/80 ml-1.5">เครื่อง</span>
-            </div>
-            <div className="text-[12px] text-[#198568]/90">
-              คลาดเคลื่อนไม่เกิน ±{overview?.toleranceSeconds ?? 5} วินาที
-            </div>
-          </div>
-
-          <div className="p-4 rounded-xl border border-[#C67D15]/30 bg-[#FEF7EC]/70 space-y-1">
-            <div className="text-[12.5px] font-semibold text-[#C67D15] flex items-center justify-between">
-              <span>เวลาคลาดเคลื่อน</span>
-              <AlertTriangle className="w-4 h-4 text-[#C67D15]" />
-            </div>
-            <div className="text-[22px] font-bold text-[#C67D15] font-mono tabular-nums">
-              {summary.driftedCount}
-              <span className="text-[13px] font-normal text-[#C67D15]/80 ml-1.5">เครื่อง</span>
-            </div>
-            <div className="text-[12px] text-[#C67D15]/90">
-              คลาดเคลื่อนเกิน ±{overview?.toleranceSeconds ?? 5} วินาที
-            </div>
-          </div>
-
-          <div className="p-4 rounded-xl border border-[#C74455]/30 bg-[#FDF2F4]/60 space-y-1">
-            <div className="text-[12.5px] font-semibold text-[#C74455] flex items-center justify-between">
-              <span>เชื่อมต่อไม่ได้</span>
-              <XCircle className="w-4 h-4 text-[#C74455]" />
-            </div>
-            <div className="text-[22px] font-bold text-[#C74455] font-mono tabular-nums">
-              {summary.unreachableCount}
-              <span className="text-[13px] font-normal text-[#C74455]/80 ml-1.5">เครื่อง</span>
-            </div>
-            <div className="text-[12px] text-[#C74455]/90">ออฟไลน์หรือเครือข่ายขัดข้อง</div>
-          </div>
-
-          <div className="p-4 rounded-xl border border-[#E8E4EF] bg-[#FAF9FC] space-y-1 col-span-2 sm:col-span-1">
-            <div className="text-[12.5px] font-semibold text-[#777287] flex items-center justify-between">
-              <span>ยังไม่ได้ตรวจสอบ</span>
-              <HelpCircle className="w-4 h-4 text-[#777287]" />
-            </div>
-            <div className="text-[22px] font-bold text-[#292638] font-mono tabular-nums">
-              {summary.uncheckedCount}
-              <span className="text-[13px] font-normal text-[#777287] ml-1.5">เครื่อง</span>
-            </div>
-            <div className="text-[12px] text-[#777287]">กดปุ่มตรวจสอบเวลาเพื่ออ่านค่าจริง</div>
-          </div>
+        <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-4">
+          <MetricCard
+            label="เครื่องสแกนทั้งหมด"
+            value={summary.totalDevices}
+            unit="เครื่อง"
+            subtitle="ในทะเบียน scanner_devices"
+            tone="default"
+            icon={<Radio className="w-4.5 h-4.5" />}
+          />
+          <MetricCard
+            label="เวลาใกล้เคียง Server"
+            value={summary.inSyncCount}
+            unit="เครื่อง"
+            subtitle={`คลาดเคลื่อนไม่เกิน ±${overview?.toleranceSeconds ?? 5} วินาที`}
+            tone="success"
+            icon={<CheckCircle2 className="w-4.5 h-4.5" />}
+          />
+          <MetricCard
+            label="เวลาคลาดเคลื่อน"
+            value={summary.driftedCount}
+            unit="เครื่อง"
+            subtitle={`เกินเกณฑ์ ±${overview?.toleranceSeconds ?? 5} วินาที`}
+            tone={summary.driftedCount > 0 ? 'warning' : 'default'}
+            icon={<AlertTriangle className="w-4.5 h-4.5" />}
+          />
+          <MetricCard
+            label="เชื่อมต่อไม่ได้"
+            value={summary.unreachableCount}
+            unit="เครื่อง"
+            subtitle="ออฟไลน์หรือเครือข่ายขัดข้อง"
+            tone={summary.unreachableCount > 0 ? 'danger' : 'default'}
+            icon={<XCircle className="w-4.5 h-4.5" />}
+          />
+          <MetricCard
+            label="ยังไม่ได้ตรวจสอบ"
+            value={summary.uncheckedCount}
+            unit="เครื่อง"
+            subtitle="กดตรวจสอบเวลาเพื่ออ่านค่าจริง"
+            tone="default"
+            icon={<HelpCircle className="w-4.5 h-4.5" />}
+          />
         </div>
+
+        {/* 5-Stage Scanner Time Workflow Indicator (Read -> Compare -> Confirm -> Set -> Verify) */}
+        {(() => {
+          const isReading = checkingAll || checkingDeviceId !== null;
+          const isConfirming = Boolean(syncConfirmModal);
+          const isSetting = syncingOperation || syncingDeviceId !== null;
+          const hasVerifiedResult = Boolean(
+            lastBulkBanner &&
+              (lastBulkBanner.type === 'SINGLE_SYNC' || lastBulkBanner.type === 'SYNC_ALL') &&
+              lastBulkBanner.successCount > 0
+          );
+          const hasCompared = devices.some((d) => d.status !== 'UNCHECKED');
+
+          const timeStages: WorkflowStageItem[] = [
+            {
+              id: 'read',
+              title: '1. Read Time',
+              description: 'อ่านเวลาเครื่องผ่าน ScannerTimeCli.exe',
+              status: isReading ? 'active' : hasCompared ? 'completed' : 'idle',
+            },
+            {
+              id: 'compare',
+              title: '2. Compare',
+              description: 'เทียบกับเวลา Server (Asia/Bangkok)',
+              status: isReading ? 'pending' : hasCompared ? 'completed' : 'idle',
+            },
+            {
+              id: 'confirm',
+              title: '3. Human Confirm',
+              description: 'ผู้ดูแลระบบตรวจสอบและยืนยัน',
+              status: isConfirming
+                ? 'active'
+                : isSetting || hasVerifiedResult
+                  ? 'completed'
+                  : 'idle',
+            },
+            {
+              id: 'set',
+              title: '4. Set Time',
+              description: 'เขียนเวลาใหม่ลงเครื่องสแกน',
+              status: isSetting ? 'active' : hasVerifiedResult ? 'completed' : 'idle',
+            },
+            {
+              id: 'verify',
+              title: '5. Verify Read-Back',
+              description: 'อ่านกลับเพื่อยืนยันความถูกต้อง',
+              status: isSetting ? 'pending' : hasVerifiedResult ? 'completed' : 'idle',
+            },
+          ];
+
+          return (
+            <WorkflowPipeline
+              title="Scanner Time Workflow — ขั้นตอนตรวจและปรับเวลาเครื่องสแกนอย่างปลอดภัย"
+              subtitle="แยกการทำงานผ่าน ScannerTimeCli.exe ออกจาก ScannerSyncCli.exe และบังคับยืนยันโดยมนุษย์ก่อนปรับเวลา"
+              stages={timeStages}
+              statusBadge={
+                <StatusBadge
+                  tone={isSetting || isReading ? 'brand' : hasVerifiedResult ? 'success' : 'info'}
+                  label={
+                    isSetting
+                      ? 'กำลังปรับและตรวจยืนยัน'
+                      : isReading
+                        ? 'กำลังอ่านเวลาเครื่อง'
+                        : isConfirming
+                          ? 'รอยืนยันโดยผู้ดูแลระบบ'
+                          : 'ScannerTimeCli.exe Ready'
+                  }
+                  compact
+                />
+              }
+              testId="scanner-time-5stage-workflow"
+            />
+          );
+        })()}
 
         {/* Last Bulk Operation Result Banner */}
         {lastBulkBanner && (

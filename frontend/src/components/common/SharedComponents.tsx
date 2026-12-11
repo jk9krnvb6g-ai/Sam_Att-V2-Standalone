@@ -50,30 +50,30 @@ export function PageHeader({
   actions?: React.ReactNode;
 }) {
   return (
-    <header className="flex flex-col gap-4 pb-5 border-b border-[#E8E4EF]">
+    <header className="flex flex-col gap-3.5 pb-5 border-b border-[var(--iw-border)]">
       <div className="flex flex-col xl:flex-row xl:items-start xl:justify-between gap-4">
-        <div className="space-y-1 min-w-0 flex-1">
+        <div className="space-y-1.5 min-w-0 flex-1">
           {category && (
-            <div className="text-[12.5px] font-semibold text-[#8066B5] tracking-wide">
+            <div className="text-[12px] font-semibold text-[var(--iw-primary)] tracking-wide">
               {category}
             </div>
           )}
-          <h1 className="text-[22px] sm:text-[25px] font-bold text-[#292638] tracking-tight leading-snug">
+          <h1 className="text-[26px] sm:text-[28px] font-bold text-[var(--iw-text)] tracking-tight leading-[1.24]">
             {title}
           </h1>
           {subtitle && (
-            <p className="text-[13.5px] sm:text-[14px] text-[#777287] leading-relaxed max-w-3xl">
+            <p className="text-[14px] text-[var(--iw-text-secondary)] leading-relaxed max-w-3xl">
               {subtitle}
             </p>
           )}
           {meta && (
-            <div className="pt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[12.5px] text-[#777287]">
+            <div className="pt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[12.5px] text-[var(--iw-text-secondary)]">
               {meta}
             </div>
           )}
         </div>
         {actions && (
-          <div className="flex flex-wrap items-center xl:justify-end gap-2 shrink-0 w-full xl:w-auto">
+          <div className="flex flex-wrap items-center xl:justify-end gap-2.5 shrink-0 w-full xl:w-auto">
             {actions}
           </div>
         )}
@@ -104,15 +104,15 @@ export function SectionHeader({
     >
       <div className="min-w-0 space-y-0.5">
         {kicker && (
-          <div className="text-[12px] font-semibold text-[#8066B5]">
+          <div className="text-[12px] font-semibold text-[var(--iw-primary)]">
             {kicker}
           </div>
         )}
-        <h2 className="text-[16.5px] sm:text-[17.5px] font-bold text-[#292638] leading-snug">
+        <h2 className="text-[18px] sm:text-[20px] font-bold text-[var(--iw-text)] leading-[1.32] tracking-tight">
           {title}
         </h2>
         {subtitle && (
-          <p className="text-[13px] text-[#777287] leading-relaxed">{subtitle}</p>
+          <p className="text-[13px] text-[var(--iw-text-secondary)] leading-relaxed">{subtitle}</p>
         )}
       </div>
       {actions && (
@@ -151,21 +151,26 @@ export function StatusBadge({
 }) {
   const normalizedTone = tone === 'primary' ? 'brand' : tone;
   const toneStyles: Record<Exclude<StatusTone, 'primary'>, string> = {
-    success: 'bg-[#EEF8F4] text-[#198568] border-[#198568]/20',
-    warning: 'bg-[#FEF7EA] text-[#B87516] border-[#B87516]/25',
-    danger: 'bg-[#FDF2F4] text-[#C74455] border-[#C74455]/25',
-    info: 'bg-[#EFF4FB] text-[#5879BC] border-[#5879BC]/25',
-    brand: 'bg-[#F1ECFA] text-[#4E3978] border-[#8066B5]/25',
-    neutral: 'bg-[#F8F7FC] text-[#777287] border-[#E8E4EF]',
+    success:
+      'bg-[var(--iw-success-soft)] text-[var(--iw-success-fg)] border-[var(--iw-success)]/25',
+    warning:
+      'bg-[var(--iw-warning-soft)] text-[var(--iw-warning-fg)] border-[var(--iw-warning)]/30',
+    danger:
+      'bg-[var(--iw-danger-soft)] text-[var(--iw-danger-fg)] border-[var(--iw-danger)]/25',
+    info: 'bg-[var(--iw-info-soft)] text-[var(--iw-info-fg)] border-[var(--iw-info)]/25',
+    brand:
+      'bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)] border-[var(--iw-primary)]/25',
+    neutral:
+      'bg-[var(--iw-surface-subtle)] text-[var(--iw-text-secondary)] border-[var(--iw-border)]',
   };
 
   const dotColors: Record<Exclude<StatusTone, 'primary'>, string> = {
-    success: 'bg-[#198568]',
-    warning: 'bg-[#B87516]',
-    danger: 'bg-[#C74455]',
-    info: 'bg-[#5879BC]',
-    brand: 'bg-[#8066B5]',
-    neutral: 'bg-[#777287]',
+    success: 'bg-[var(--iw-success)]',
+    warning: 'bg-[var(--iw-warning)]',
+    danger: 'bg-[var(--iw-danger)]',
+    info: 'bg-[var(--iw-info)]',
+    brand: 'bg-[var(--iw-primary)]',
+    neutral: 'bg-[var(--iw-text-secondary)]',
   };
 
   const DefaultIcon =
@@ -234,18 +239,18 @@ export function MetricStrip({
           : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5';
 
   const valueColor: Record<'default' | 'brand' | 'success' | 'warning' | 'danger' | 'info', string> = {
-    default: 'text-[#292638]',
-    brand: 'text-[#4E3978]',
-    success: 'text-[#198568]',
-    warning: 'text-[#B87516]',
-    danger: 'text-[#C74455]',
-    info: 'text-[#5879BC]',
+    default: 'text-[var(--iw-text)]',
+    brand: 'text-[var(--iw-primary-deep)]',
+    success: 'text-[var(--iw-success-fg)]',
+    warning: 'text-[var(--iw-warning-fg)]',
+    danger: 'text-[var(--iw-danger-fg)]',
+    info: 'text-[var(--iw-info-fg)]',
   };
 
   return (
     <section className="his-metric-strip" aria-label="สรุปตัวชี้วัดสำคัญ">
       <div
-        className={`grid ${gridClass} divide-y sm:divide-y-0 sm:divide-x divide-[#E8E4EF]`}
+        className={`grid ${gridClass} divide-y sm:divide-y-0 sm:divide-x divide-[var(--iw-border)]`}
       >
         {items.map((item, idx) => {
           const clickable = Boolean(item.onClick);
@@ -267,18 +272,18 @@ export function MetricStrip({
                     onClick: item.onClick,
                   }
                 : {})}
-              className={`px-4 sm:px-5 py-4 text-left flex flex-col justify-between gap-2 min-w-0 ${
+              className={`px-5 py-4.5 text-left flex flex-col justify-between gap-2.5 min-w-0 ${
                 clickable
-                  ? 'hover:bg-[#F8F7FC] transition-colors cursor-pointer group'
+                  ? 'hover:bg-[var(--iw-surface-hover)] transition-colors cursor-pointer group'
                   : ''
               }`}
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[13px] font-semibold text-[#777287] truncate">
+                <span className="text-[13px] font-semibold text-[var(--iw-text-secondary)] truncate">
                   {item.label}
                 </span>
                 {item.icon && (
-                  <span className="text-[#8066B5] shrink-0" aria-hidden="true">
+                  <span className="text-[var(--iw-primary)] shrink-0" aria-hidden="true">
                     {item.icon}
                   </span>
                 )}
@@ -286,22 +291,22 @@ export function MetricStrip({
 
               <div className="flex items-baseline gap-1.5 min-w-0">
                 <span
-                  className={`text-[22px] sm:text-[24px] font-bold font-mono tabular-nums tracking-tight leading-tight ${valueColor[normalizedTone]}`}
+                  className={`text-[28px] sm:text-[30px] font-bold font-mono tabular-nums tracking-tight leading-none ${valueColor[normalizedTone]}`}
                 >
                   {item.value}
                 </span>
                 {item.unit && (
-                  <span className="text-[13px] font-medium text-[#777287]">
+                  <span className="text-[13px] font-medium text-[var(--iw-text-secondary)]">
                     {item.unit}
                   </span>
                 )}
               </div>
 
               {(secondaryLine || item.actionHint) && (
-                <div className="flex items-center justify-between gap-2 text-[12px] text-[#777287] min-w-0">
+                <div className="flex items-center justify-between gap-2 text-[12px] text-[var(--iw-text-secondary)] min-w-0">
                   <span className="truncate">{secondaryLine}</span>
                   {item.actionHint && (
-                    <span className="text-[#8066B5] font-semibold shrink-0 group-hover:underline">
+                    <span className="text-[var(--iw-primary)] font-semibold shrink-0 group-hover:underline">
                       {item.actionHint}
                     </span>
                   )}
@@ -465,11 +470,11 @@ export function EmptyState({
 }) {
   return (
     <div className="his-surface py-12 px-6 flex flex-col items-center justify-center text-center gap-2">
-      <div className="w-11 h-11 rounded-full bg-[#F1ECFA] flex items-center justify-center text-[#8066B5]">
+      <div className="w-11 h-11 rounded-full bg-[var(--iw-primary-soft)] flex items-center justify-center text-[var(--iw-primary)]">
         {icon || <Inbox className="w-5 h-5" aria-hidden="true" />}
       </div>
-      <div className="text-[15px] font-semibold text-[#292638] mt-1">{title}</div>
-      <div className="text-[13.5px] text-[#777287] max-w-md leading-relaxed">
+      <div className="text-[15px] font-semibold text-[var(--iw-text)] mt-1">{title}</div>
+      <div className="text-[13.5px] text-[var(--iw-text-secondary)] max-w-md leading-relaxed">
         {description}
       </div>
       {action && <div className="pt-2">{action}</div>}
@@ -1137,10 +1142,10 @@ export function TablePaginationBar({
   ];
 
   return (
-    <div className="px-4 sm:px-5 py-3 bg-[#F8F7FC] border-t border-[#E8E4EF] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-[13px]">
+    <div className="px-4 sm:px-5 py-3 bg-[var(--iw-surface-subtle)] border-t border-[var(--iw-border)] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-[13px]">
       <div className="flex flex-wrap items-center justify-between sm:justify-start gap-2.5">
-        <span className="text-[#777287] font-medium">แถวต่อหน้า:</span>
-        <div className="inline-flex items-center bg-[#F1ECFA] rounded-lg p-0.5 border border-[#E8E4EF]">
+        <span className="text-[var(--iw-text-secondary)] font-medium">แถวต่อหน้า:</span>
+        <div className="inline-flex items-center bg-[var(--iw-primary-soft)] rounded-lg p-0.5 border border-[var(--iw-border)]">
           {pageOptions.map((opt) => {
             const active = pageSize === opt.value;
             return (
@@ -1153,8 +1158,8 @@ export function TablePaginationBar({
                 }}
                 className={`px-2.5 py-1 rounded-md text-[12.5px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
                   active
-                    ? 'bg-white text-[#4E3978] font-semibold'
-                    : 'text-[#777287] hover:text-[#292638]'
+                    ? 'bg-[var(--iw-surface)] text-[var(--iw-primary-deep)] font-semibold'
+                    : 'text-[var(--iw-text-secondary)] hover:text-[var(--iw-text)]'
                 }`}
               >
                 {opt.label}
@@ -1164,17 +1169,17 @@ export function TablePaginationBar({
         </div>
         {extraControls && (
           <>
-            <span className="hidden sm:inline text-[#E8E4EF] mx-1">·</span>
+            <span className="hidden sm:inline text-[var(--iw-border)] mx-1">·</span>
             {extraControls}
           </>
         )}
       </div>
 
       <div className="flex flex-wrap items-center justify-between sm:justify-end gap-3">
-        <span className="text-[#777287] tabular-nums">
-          แสดง <strong className="text-[#292638]">{startItem}</strong>–
-          <strong className="text-[#292638]">{endItem}</strong> จาก{' '}
-          <strong className="text-[#4E3978]">{totalItems}</strong> รายการ
+        <span className="text-[var(--iw-text-secondary)] tabular-nums">
+          แสดง <strong className="text-[var(--iw-text)]">{startItem}</strong>–
+          <strong className="text-[var(--iw-text)]">{endItem}</strong> จาก{' '}
+          <strong className="text-[var(--iw-primary-deep)]">{totalItems}</strong> รายการ
         </span>
 
         {pageSize !== 'ALL' && totalPages > 1 && (
@@ -1183,20 +1188,20 @@ export function TablePaginationBar({
               type="button"
               disabled={safePage <= 1}
               onClick={() => onPageChange(Math.max(1, safePage - 1))}
-              className="p-1.5 rounded-lg border border-[#E8E4EF] bg-white hover:bg-[#F1ECFA] disabled:opacity-40 text-[#292638] cursor-pointer"
+              className="p-1.5 rounded-lg border border-[var(--iw-border)] bg-[var(--iw-surface)] hover:bg-[var(--iw-primary-soft)] disabled:opacity-40 text-[var(--iw-text)] cursor-pointer"
               title="หน้าก่อนหน้า"
               aria-label="หน้าก่อนหน้า"
             >
               <ChevronLeft className="w-4 h-4" />
             </button>
-            <span className="px-2 py-1 text-[13px] tabular-nums font-semibold text-[#292638]">
+            <span className="px-2 py-1 text-[13px] tabular-nums font-semibold text-[var(--iw-text)]">
               หน้า {safePage} / {totalPages}
             </span>
             <button
               type="button"
               disabled={safePage >= totalPages}
               onClick={() => onPageChange(Math.min(totalPages, safePage + 1))}
-              className="p-1.5 rounded-lg border border-[#E8E4EF] bg-white hover:bg-[#F1ECFA] disabled:opacity-40 text-[#292638] cursor-pointer"
+              className="p-1.5 rounded-lg border border-[var(--iw-border)] bg-[var(--iw-surface)] hover:bg-[var(--iw-primary-soft)] disabled:opacity-40 text-[var(--iw-text)] cursor-pointer"
               title="หน้าถัดไป"
               aria-label="หน้าถัดไป"
             >
@@ -1800,31 +1805,31 @@ export function KpiCard({
   className?: string;
 }) {
   const valueToneClass: Record<typeof tone, string> = {
-    default: 'text-[var(--text-primary)]',
-    brand: 'text-[var(--brand-dark)]',
-    success: 'text-[var(--status-success)]',
-    warning: 'text-[var(--status-warning)]',
-    danger: 'text-[var(--status-danger)]',
-    info: 'text-[var(--status-info)]',
+    default: 'text-[var(--iw-text)]',
+    brand: 'text-[var(--iw-primary-deep)]',
+    success: 'text-[var(--iw-success-fg)]',
+    warning: 'text-[var(--iw-warning-fg)]',
+    danger: 'text-[var(--iw-danger-fg)]',
+    info: 'text-[var(--iw-info-fg)]',
   };
 
   const Wrapper = onClick ? 'button' : 'div';
   return (
     <Wrapper
       {...(onClick ? { type: 'button' as const, onClick } : {})}
-      className={`his-surface p-4 sm:p-5 text-left flex flex-col justify-between gap-2.5 min-w-0 ${
+      className={`his-surface iw-card-hover p-5 text-left flex flex-col justify-between gap-2.5 min-w-0 ${
         onClick
-          ? 'hover:border-[var(--brand-primary)]/45 hover:bg-[var(--surface-hover)] transition-colors cursor-pointer group'
+          ? 'hover:border-[var(--iw-primary)]/45 cursor-pointer group'
           : ''
       } ${className}`}
     >
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[13px] font-semibold text-[var(--text-secondary)] truncate">
+        <span className="text-[13px] font-semibold text-[var(--iw-text-secondary)] truncate">
           {label}
         </span>
         {icon && (
           <span
-            className="w-8 h-8 rounded-lg bg-[var(--lavender-soft)] text-[var(--brand-primary)] flex items-center justify-center shrink-0"
+            className="w-9 h-9 rounded-lg bg-[var(--iw-primary-soft)] text-[var(--iw-primary)] flex items-center justify-center shrink-0"
             aria-hidden="true"
           >
             {icon}
@@ -1833,19 +1838,19 @@ export function KpiCard({
       </div>
       <div className="flex items-baseline gap-1.5 min-w-0">
         <span
-          className={`text-[24px] font-bold font-mono tabular-nums tracking-tight leading-tight ${valueToneClass[tone]}`}
+          className={`text-[28px] sm:text-[30px] font-bold font-mono tabular-nums tracking-tight leading-none ${valueToneClass[tone]}`}
         >
           {value}
         </span>
         {unit && (
-          <span className="text-[12.5px] font-medium text-[var(--text-secondary)]">{unit}</span>
+          <span className="text-[13px] font-medium text-[var(--iw-text-secondary)]">{unit}</span>
         )}
       </div>
       {(subtitle || actionLabel) && (
-        <div className="flex items-center justify-between gap-2 text-[12px] text-[var(--text-secondary)] min-w-0">
+        <div className="flex items-center justify-between gap-2 text-[12px] text-[var(--iw-text-secondary)] min-w-0 pt-0.5">
           <span className="truncate">{subtitle}</span>
           {actionLabel && (
-            <span className="text-[var(--brand-primary)] font-semibold shrink-0 group-hover:underline">
+            <span className="text-[var(--iw-primary)] font-semibold shrink-0 group-hover:underline">
               {actionLabel}
             </span>
           )}
@@ -2207,4 +2212,27 @@ export {
   type SearchableComboBoxProps,
 } from './SearchableComboBox.tsx';
 
-
+export {
+  useAnimatedNumber,
+  MetricCard,
+  SkeletonLoader,
+  SmartDataTable,
+  ActionCenter,
+  DetailDrawer,
+  EvidenceDrawer,
+  JobProgress,
+  WorkflowPipeline,
+  DeviceCard,
+  SystemTopology,
+  normalizeTopologyHealthState,
+  DeploymentTimeline,
+  type MetricCardTone,
+  type SmartTableColumn,
+  type ActionCenterItem,
+  type WorkflowStageItem,
+  type WorkflowStageStatus,
+  type DeviceCardData,
+  type TopologyNodeData,
+  type TopologyHealthState,
+  type DeploymentStageData,
+} from '../workspace/IntelligentWorkspaceKit.tsx';

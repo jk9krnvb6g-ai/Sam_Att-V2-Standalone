@@ -29,16 +29,18 @@ import type { NavViewKey } from '../components/layout/Sidebar.tsx';
 import { useToast } from '../components/common/ToastContext.tsx';
 import {
   PageHeader,
-  MetricStrip,
+  MetricCard,
+  WorkflowPipeline,
+  JobProgress,
+  DetailDrawer,
   TabBar,
   JobStatusCard,
   StatusBadge,
-  SlideOverDrawer,
   ConfirmDialog,
   EmptyState,
   ErrorState,
-  ProgressBar,
   type StatusTone,
+  type WorkflowStageItem,
 } from '../components/common/SharedComponents.tsx';
 
 type AutomationJobVisualStatus =
@@ -454,45 +456,170 @@ export function AutomationCenterView({
         </div>
       )}
 
-      <MetricStrip
-        columns={4}
-        items={[
-          {
-            label: 'กำลังทำงาน / รอคิว',
-            value: (summary?.runningCount || 0) + (summary?.queuedCount || 0),
-            sublabel:
-              summary && summary.activeLocks.length > 0
-                ? `Lock ที่ใช้งาน: ${summary.activeLocks.map((l) => l.lockGroup).join(', ')}`
-                : 'ไม่มีงานค้างในคิว',
-            tone: (summary?.runningCount || 0) > 0 ? 'primary' : 'default',
-            icon: <Cpu className="w-4 h-4 text-[#8066B5]" />,
-          },
-          {
-            label: 'กฎที่เปิดตั้งเวลาอัตโนมัติ',
-            value: `${summary?.enabledRulesCount ?? 0} / ${summary?.totalRulesCount ?? 6}`,
-            sublabel: 'ค่าเริ่มต้นปิดทุกกฎ (Explicit Opt-in)',
-            tone: 'info',
-            icon: <Sliders className="w-4 h-4 text-[#8066B5]" />,
-          },
-          {
-            label: 'สำเร็จล่าสุด (ในประวัติ)',
-            value: summary?.successCount ?? 0,
-            sublabel: 'ตรวจสอบผลและบันทึก Audit ครบถ้วน',
-            tone: 'success',
-            icon: <CheckCircle2 className="w-4 h-4 text-[#198568]" />,
-          },
-          {
-            label: 'ล้มเหลว / ต้องตรวจสอบ',
-            value: (summary?.failedCount || 0) + (summary?.waitingApprovalCount || 0),
-            sublabel:
-              (summary?.failedCount || 0) > 0
-                ? `ล้มเหลว ${summary?.failedCount} งาน — กดดูรายละเอียดหรือรันซ้ำได้`
-                : 'ไม่พบงานล้มเหลว',
-            tone: (summary?.failedCount || 0) > 0 ? 'danger' : 'default',
-            icon: <AlertTriangle className="w-4 h-4 text-[#C74455]" />,
-          },
-        ]}
-      />
+      {/* 5 Prominent Automation KPI MetricCards */}
+      <section
+        aria-label="ตัวชี้วัดศูนย์ระบบอัตโนมัติ"
+        className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4"
+      >
+        <MetricCard
+          label="กำลังทำงาน (Running)"
+          value={Number(summary?.runningCount ?? 0)}
+          unit="งาน"
+          subtitle={
+            summary && summary.activeLocks.length > 0
+              ? `Lock: ${summary.activeLocks.map((l) => l.lockGroup).join(', ')}`
+              : 'ไม่มี Lock ที่ถือครองอยู่'
+          }
+          tone={(summary?.runningCount || 0) > 0 ? 'brand' : 'default'}
+          icon={<Cpu className="w-4.5 h-4.5" />}
+          testId="automation-kpi-running"
+        />
+        <MetricCard
+          label="รอคิวประมวลผล (Queued)"
+          value={Number(summary?.queuedCount ?? 0)}
+          unit="งาน"
+          subtitle="จัดลำดับแบบป้องกันซ้ำซ้อน"
+          tone={(summary?.queuedCount || 0) > 0 ? 'info' : 'default'}
+          icon={<Clock className="w-4.5 h-4.5" />}
+          testId="automation-kpi-queued"
+        />
+        <MetricCard
+          label="กฎที่เปิดใช้งาน"
+          value={`${summary?.enabledRulesCount ?? 0} / ${summary?.totalRulesCount ?? 6}`}
+          unit="กฎ"
+          subtitle="ค่าเริ่มต้นปิดทุกกฎ (Explicit Opt-in)"
+          tone="info"
+          icon={<Sliders className="w-4.5 h-4.5" />}
+          testId="automation-kpi-rules"
+        />
+        <MetricCard
+          label="งานสำเร็จ (ประวัติ)"
+          value={Number(summary?.successCount ?? 0)}
+          unit="งาน"
+          subtitle="บันทึกผลและ Audit Log ครบถ้วน"
+          tone="success"
+          icon={<CheckCircle2 className="w-4.5 h-4.5" />}
+          testId="automation-kpi-success"
+        />
+        <MetricCard
+          label="ล้มเหลว / ต้องตรวจ"
+          value={Number(summary?.failedCount ?? 0) + Number(summary?.waitingApprovalCount ?? 0)}
+          unit="งาน"
+          subtitle={
+            (summary?.failedCount || 0) > 0
+              ? `ล้มเหลว ${summary?.failedCount} งาน — กดตรวจสอบหรือรันซ้ำ`
+              : 'ไม่พบงานล้มเหลว'
+          }
+          tone={(summary?.failedCount || 0) > 0 ? 'danger' : 'default'}
+          icon={<AlertTriangle className="w-4.5 h-4.5" />}
+          testId="automation-kpi-failed"
+        />
+      </section>
+
+      {/* Prominent 6-Stage Automation Workflow Monitor (Phase 3.10) */}
+      {(() => {
+        const focusJob =
+          jobs.find((j) => j.status === 'RUNNING' || j.status === 'RETRYING' || j.status === 'QUEUED') ||
+          jobs[0] ||
+          null;
+        const jobIsRunning =
+          focusJob?.status === 'RUNNING' || focusJob?.status === 'RETRYING';
+        const jobIsSuccess = focusJob?.status === 'SUCCESS';
+        const jobIsFailed =
+          focusJob?.status === 'FAILED' || focusJob?.status === 'TERMINATION_UNCONFIRMED';
+        const jobIsQueued = focusJob?.status === 'QUEUED';
+        const hasRealPercent =
+          typeof focusJob?.progressPercent === 'number' && Number.isFinite(focusJob.progressPercent);
+
+        const stageDefs = [
+          { id: 'preconditions', title: '1. ตรวจสอบเงื่อนไข & Lock', desc: 'ตรวจสิทธิ์ Lock และสถานะงวด' },
+          { id: 'retrieval', title: '2. ดึงข้อมูลเครื่องสแกน', desc: 'อ่านข้อมูลจากเครื่องหรือแหล่งข้อมูล' },
+          { id: 'dedup', title: '3. คัดกรองรายการซ้ำ', desc: 'Deduplication & ตรวจความสมบูรณ์' },
+          { id: 'matching', title: '4. จับคู่บุคลากร & เวร', desc: 'เชื่อมรหัสสแกนกับตารางเวร' },
+          { id: 'calc', title: '5. คำนวณเวลาปฏิบัติงาน', desc: 'ประเมินมาสาย/ออกก่อน/ขาดสแกน' },
+          { id: 'audit', title: '6. สรุปผล & Audit Log', desc: 'บันทึกสรุปผลอย่างโปร่งใส' },
+        ];
+
+        const activeStageIndex = (() => {
+          if (!focusJob) return -1;
+          if (jobIsSuccess) return stageDefs.length;
+          if (jobIsQueued) return 0;
+          if (hasRealPercent) {
+            return Math.min(stageDefs.length - 1, Math.floor((focusJob.progressPercent! / 100) * stageDefs.length));
+          }
+          const stepText = String(focusJob.currentStep || '').toLowerCase();
+          if (stepText.includes('audit') || stepText.includes('สรุป')) return 5;
+          if (stepText.includes('คำนวณ') || stepText.includes('process')) return 4;
+          if (stepText.includes('จับคู่') || stepText.includes('match')) return 3;
+          if (stepText.includes('ซ้ำ') || stepText.includes('dedup')) return 2;
+          if (stepText.includes('สแกน') || stepText.includes('scanner') || stepText.includes('read')) return 1;
+          return 0;
+        })();
+
+        const stages: WorkflowStageItem[] = stageDefs.map((s, idx) => {
+          let status: WorkflowStageItem['status'] = 'idle';
+          if (focusJob) {
+            if (jobIsSuccess) {
+              status = 'completed';
+            } else if (jobIsFailed) {
+              status = idx < activeStageIndex ? 'completed' : idx === activeStageIndex ? 'failed' : 'idle';
+            } else if (jobIsRunning) {
+              status = idx < activeStageIndex ? 'completed' : idx === activeStageIndex ? 'active' : 'pending';
+            } else if (jobIsQueued) {
+              status = idx === 0 ? 'pending' : 'idle';
+            } else if (focusJob.status === 'SKIPPED' || focusJob.status === 'CANCELLED') {
+              status = idx === 0 ? 'skipped' : 'idle';
+            }
+          }
+          return {
+            id: s.id,
+            title: s.title,
+            description: s.desc,
+            status,
+          };
+        });
+
+        return (
+          <div className="space-y-3" data-testid="automation-workflow-monitor">
+            <WorkflowPipeline
+              title="Workflow Monitor — ลำดับการทำงานระบบอัตโนมัติ 6 ขั้นตอน"
+              subtitle={
+                focusJob
+                  ? `งานล่าสุด: ${focusJob.labelThai} (${focusJob.jobId}) · สถานะ ${focusJob.status}`
+                  : 'ยังไม่มีงานกำลังทำงานในขณะนี้ (Idle) — ขั้นตอนจะอัปเดตตามสถานะงานจริงเมื่อมีการรัน'
+              }
+              stages={stages}
+              statusBadge={
+                focusJob ? (
+                  <StatusBadge
+                    tone={getJobStatusMeta(focusJob.status).tone}
+                    label={getJobStatusMeta(focusJob.status).label}
+                    compact
+                  />
+                ) : (
+                  <StatusBadge tone="neutral" label="พร้อมทำงาน (IDLE)" compact />
+                )
+              }
+              testId="automation-6stage-pipeline"
+            />
+            {focusJob && (jobIsRunning || jobIsQueued) && (
+              <div className="his-surface px-5 py-3.5">
+                <JobProgress
+                  percent={hasRealPercent ? focusJob.progressPercent : null}
+                  indeterminate={!hasRealPercent}
+                  label={focusJob.currentStep || 'กำลังประมวลผลงานอัตโนมัติ...'}
+                  detail={
+                    hasRealPercent
+                      ? `${focusJob.progressPercent}%`
+                      : 'กำลังดำเนินการ (Indeterminate — ไม่มี % ย่อยจาก Worker)'
+                  }
+                  tone="brand"
+                />
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Quick Manual Launch Strip for Approved Tasks */}
       <section className="his-surface p-4 space-y-3">
@@ -805,9 +932,10 @@ export function AutomationCenterView({
       )}
 
       {/* Job Detail Drawer */}
-      <SlideOverDrawer
+      <DetailDrawer
         open={Boolean(selectedJob)}
         onClose={() => setSelectedJob(null)}
+        kicker="Automation Execution Inspector"
         title={selectedJob ? selectedJob.labelThai : 'รายละเอียดงานอัตโนมัติ'}
         subtitle={selectedJob ? `${selectedJob.jobId} · ${selectedJob.ruleKey}` : undefined}
       >
@@ -826,25 +954,35 @@ export function AutomationCenterView({
                         : 'neutral'
                 }
               />
-              <span className="text-[12px] text-[var(--his-text-muted)]">
+              <span className="text-[12px] text-[var(--iw-text-secondary)]">
                 สั่งโดย {selectedJob.actorUsername} ({selectedJob.triggerMode})
               </span>
             </div>
 
-            <ProgressBar
+            <JobProgress
               percent={selectedJob.progressPercent}
+              indeterminate={
+                (selectedJob.status === 'RUNNING' || selectedJob.status === 'RETRYING') &&
+                (selectedJob.progressPercent === null || selectedJob.progressPercent === undefined)
+              }
               label={selectedJob.currentStep}
-              tone={selectedJob.status === 'FAILED' ? 'danger' : selectedJob.status === 'SUCCESS' ? 'success' : 'brand'}
+              tone={
+                selectedJob.status === 'FAILED'
+                  ? 'danger'
+                  : selectedJob.status === 'SUCCESS'
+                    ? 'success'
+                    : 'brand'
+              }
             />
 
             {selectedJob.errorMessage && (
-              <div className="p-3 rounded-lg bg-[var(--his-danger-soft)] border border-[var(--his-danger)]/25 text-[12.5px] text-[var(--his-danger)]">
+              <div className="p-3 rounded-lg bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/25 text-[12.5px] text-[var(--iw-danger-fg)]">
                 <strong>{selectedJob.errorCode || 'ERROR'}:</strong> {selectedJob.errorMessage}
               </div>
             )}
 
             {(selectedJob.originalJobId || selectedJob.retriedFromJobId) && (
-              <div className="p-2.5 rounded-lg bg-[var(--his-surface-2)] border border-[var(--his-border)] text-[12px] text-[var(--his-text-muted)] space-y-0.5 font-mono">
+              <div className="p-2.5 rounded-lg bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)] text-[12px] text-[var(--iw-text-secondary)] space-y-0.5 font-mono">
                 {selectedJob.originalJobId && <div>Original Job: {selectedJob.originalJobId}</div>}
                 {selectedJob.retriedFromJobId && (
                   <div>
@@ -857,10 +995,10 @@ export function AutomationCenterView({
             {selectedJob.validatedPayload &&
               Object.keys(selectedJob.validatedPayload).length > 0 && (
                 <div className="space-y-1">
-                  <div className="text-[12px] font-bold text-[var(--his-text)]">
+                  <div className="text-[12px] font-bold text-[var(--iw-text)]">
                     พารามิเตอร์ที่ผ่านการตรวจสอบ (Validated Payload)
                   </div>
-                  <pre className="p-2.5 rounded-lg bg-[var(--his-surface-2)] border border-[var(--his-border)] text-[11.5px] font-mono text-[var(--his-text)] overflow-x-auto whitespace-pre-wrap">
+                  <pre className="p-2.5 rounded-lg bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)] text-[11.5px] font-mono text-[var(--iw-text)] overflow-x-auto whitespace-pre-wrap">
                     {JSON.stringify(selectedJob.validatedPayload, null, 2)}
                   </pre>
                 </div>
@@ -868,46 +1006,46 @@ export function AutomationCenterView({
 
             {selectedJob.resultSummary && (
               <div className="space-y-1.5">
-                <div className="text-[12.5px] font-bold text-[var(--his-text)] flex items-center gap-1.5">
-                  <FileText className="w-4 h-4 text-[var(--his-primary)]" />
+                <div className="text-[12.5px] font-bold text-[var(--iw-text)] flex items-center gap-1.5">
+                  <FileText className="w-4 h-4 text-[var(--iw-primary)]" />
                   <span>สรุปผลลัพธ์ (Result Summary)</span>
                 </div>
-                <pre className="p-3 rounded-lg bg-[var(--his-surface-2)] border border-[var(--his-border)] text-[11.5px] font-mono text-[var(--his-text)] overflow-x-auto whitespace-pre-wrap">
+                <pre className="p-3 rounded-lg bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)] text-[11.5px] font-mono text-[var(--iw-text)] overflow-x-auto whitespace-pre-wrap">
                   {JSON.stringify(selectedJob.resultSummary, null, 2)}
                 </pre>
               </div>
             )}
 
             <div className="space-y-1.5">
-              <div className="text-[12.5px] font-bold text-[var(--his-text)]">บันทึกขั้นตอนการทำงาน (Execution Logs)</div>
+              <div className="text-[12.5px] font-bold text-[var(--iw-text)]">บันทึกขั้นตอนการทำงาน (Execution Logs)</div>
               <div className="space-y-1.5">
                 {selectedJob.logs.map((log, idx) => (
                   <div
                     key={`${log.timestamp}-${idx}`}
-                    className="p-2.5 rounded-lg bg-[var(--his-surface-2)] border border-[var(--his-border)] text-[12px]"
+                    className="p-2.5 rounded-lg bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)] text-[12px]"
                   >
-                    <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-[var(--his-text-muted)]">
+                    <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-[var(--iw-text-secondary)]">
                       <span>{log.timestamp}</span>
                       <span
                         className={
                           log.level === 'ERROR'
-                            ? 'text-[var(--his-danger)] font-bold'
+                            ? 'text-[var(--iw-danger-fg)] font-bold'
                             : log.level === 'WARN'
-                              ? 'text-[var(--his-warning)] font-bold'
-                              : 'text-[var(--his-info)] font-bold'
+                              ? 'text-[var(--iw-warning-fg)] font-bold'
+                              : 'text-[var(--iw-info-fg)] font-bold'
                         }
                       >
                         {log.level}
                       </span>
                     </div>
-                    <div className="text-[var(--his-text)] mt-0.5">{log.message}</div>
+                    <div className="text-[var(--iw-text)] mt-0.5">{log.message}</div>
                   </div>
                 ))}
               </div>
             </div>
           </div>
         )}
-      </SlideOverDrawer>
+      </DetailDrawer>
 
       {/* Confirm Controlled Automation Run */}
       <ConfirmDialog

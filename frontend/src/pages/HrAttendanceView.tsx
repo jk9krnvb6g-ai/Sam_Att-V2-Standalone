@@ -470,12 +470,37 @@ export function HrAttendanceView({
     }
   }
 
-  async function handleConfirmReview() {
+  const nextPendingRow = useMemo(() => {
+    if (!selectedRow) return null;
+    const currentIdx = filteredAndSortedItems.findIndex(
+      (r) => Number(r.id) === Number(selectedRow.id)
+    );
+    const ordered =
+      currentIdx >= 0
+        ? [
+            ...filteredAndSortedItems.slice(currentIdx + 1),
+            ...filteredAndSortedItems.slice(0, currentIdx),
+          ]
+        : filteredAndSortedItems;
+    return (
+      ordered.find(
+        (r) =>
+          Number(r.id) !== Number(selectedRow.id) &&
+          r.review_status !== 'VERIFIED_APPROVED' &&
+          r.review_status !== 'REVIEWED' &&
+          r.review_status !== 'VERIFIED' &&
+          r.review_status !== 'APPROVED'
+      ) || null
+    );
+  }, [filteredAndSortedItems, selectedRow]);
+
+  async function handleConfirmReview(advanceToNext = false) {
     if (!selectedRow || reviewSubmitLockRef.current || savingNote || savingReview || savingLeave) return;
     reviewSubmitLockRef.current = true;
     setSavingReview(true);
     setDrawerError(null);
     setError(null);
+    const candidateNext = advanceToNext ? nextPendingRow : null;
     try {
       await apiRequest(`/attendance/${selectedRow.id}/review`, {
         method: 'POST',
@@ -486,8 +511,16 @@ export function HrAttendanceView({
         }),
       });
       const targetName = selectedRow.full_name;
-      closeReviewModal();
-      toast.showSuccess('รับรองผลการตรวจสอบแล้ว', `ยืนยันผลการลงเวลาของ ${targetName} เรียบร้อย`);
+      if (candidateNext) {
+        openReviewModal(candidateNext);
+        toast.showSuccess(
+          'รับรองผลและเปิดรายการถัดไปแล้ว',
+          `ยืนยันผลของ ${targetName} และเลื่อนไปยัง ${candidateNext.full_name}`
+        );
+      } else {
+        closeReviewModal();
+        toast.showSuccess('รับรองผลการตรวจสอบแล้ว', `ยืนยันผลการลงเวลาของ ${targetName} เรียบร้อย`);
+      }
       await loadData();
       window.dispatchEvent(new CustomEvent('sam-att:attendance-updated'));
     } catch (err) {
@@ -1557,7 +1590,7 @@ export function HrAttendanceView({
                 type="button"
                 data-testid="hr-review-confirm-btn"
                 disabled={savingReview || savingNote || savingLeave || reprocessingSingle}
-                onClick={handleConfirmReview}
+                onClick={() => handleConfirmReview(false)}
                 className="ent-btn-primary w-full sm:w-auto"
               >
                 {savingReview ? (
@@ -1567,6 +1600,18 @@ export function HrAttendanceView({
                 )}
                 <span>{savingReview ? 'กำลังรับรองผล...' : 'ยืนยันรับรองผลตรวจสอบ HR'}</span>
               </button>
+              {nextPendingRow && (
+                <button
+                  type="button"
+                  data-testid="hr-review-smart-next-btn"
+                  disabled={savingReview || savingNote || savingLeave || reprocessingSingle}
+                  onClick={() => handleConfirmReview(true)}
+                  className="ent-btn-secondary w-full sm:w-auto"
+                  title={`รับรองรายการนี้แล้วเปิด ${nextPendingRow.full_name} ต่อทันที`}
+                >
+                  <span>รับรองและไปรายการถัดไป</span>
+                </button>
+              )}
             </>
           ) : undefined
         }

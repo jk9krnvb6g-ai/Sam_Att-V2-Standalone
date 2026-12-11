@@ -2,6 +2,31 @@
 
 ---
 
+## [v2.0.0-iw-hf02 (Development Candidate) — MASTER HOTFIX #02 FINAL: Complete Visual Redesign & UX/UI Parity (SAM-DEV V1.3)] — 2026-12-11
+
+ปรับโฉมส่วนติดต่อผู้ใช้ (Frontend Visual Redesign & UX/UI Parity) ของ **SAM_ATT V2 — Intelligent Workspace** ครบทั้ง 6 เฟส บนฐาน **MASTER HOTFIX #01 (`package.json` `"version": "2.0.0"` คงเดิม, ไม่เปลี่ยน Backend Architecture, ไม่มี Database Migration ใหม่, ไม่แก้ไข `approved-releases.json` หรือ `ScannerSyncCli.exe`, ไม่ปล่อยขึ้น Production)**:
+
+1. **Phase 1 — Global Design Tokens & Shared Intelligent Workspace UI Kit (`index.html`, `frontend/src/index.css`, `ThemeContext.tsx`, `IntelligentWorkspaceKit.tsx`, `SharedComponents.tsx`):**
+   - กำหนดชุด Token กลาง `--iw-*` รองรับ **Light Mode** และ **Dark Mode** (`@custom-variant dark`): Primary `#7965B2`, Hover `#6851A2`, Soft `#EAE3F7`, Canvas `#F5F6FA`, Surface `#FFFFFF`, Text `#29263B`, Secondary `#777487`, Border `#E6E3ED`, Success `#19866C`, Warning `#D69A32`, Error `#C54F5C`, Info `#5278C4` พร้อมโหลดฟอนต์ไทย **`Noto Sans Thai`** + `Plus Jakarta Sans` + `IBM Plex Mono` (`tabular-nums`) และรักษา Alias ความเข้ากันได้ย้อนหลัง `--iw-brand-legacy: #8066B5` / `--his-*` / `--brand-*`
+   - สร้าง Shared Component Kit (`frontend/src/components/workspace/IntelligentWorkspaceKit.tsx`) และ Re-export ผ่าน `SharedComponents.tsx`: `useAnimatedNumber`, `MetricCard`, `SkeletonLoader`, `FilterBar`, `SmartDataTable`, `ActionCenter`, `DetailDrawer`, `EvidenceDrawer`, `JobProgress`, `WorkflowPipeline`, `DeviceCard`, `SystemTopology`, `normalizeTopologyHealthState`, `DeploymentTimeline`
+2. **Phase 2 — Enterprise Application Shell, 64px Topbar & 10-Group Sidebar (`App.tsx`, `Topbar.tsx`, `Sidebar.tsx`, `LoginView.tsx`):**
+   - สร้าง `Topbar.tsx` ความสูง `64px` ครบ Breadcrumb, ปุ่ม **Global Search (`Ctrl+K`)**, ป้ายสถานะโหมด **`DEMO` / `PRODUCTION`** ชัดเจน, ทางลัด System Health เฉพาะ `ADMIN`, ทางลัด Automation Center สำหรับ Staff/Admin, `NotificationCenterPopover`, ปุ่มลดการเคลื่อนไหว (**Motion Reduction Toggle**), ปุ่มสลับ **Light/Dark**, และเมนูปรับโปรไฟล์
+   - เพิ่มโครงสร้างแถบนำทาง **10 กลุ่ม (`WORKSPACE_SIDEBAR_GROUPS`)** ครอบคลุมครบทั้ง **20 หน้าจอ** พร้อมโหมดย่อ/ขยาย `240px`/`72px` (`localStorage: sam_att_sidebar_collapsed`), ตัวกรองเมนู, คีย์บอร์ด `ArrowUp`/`ArrowDown`, การกรอง RBAC เข้มงวด, และตัวเลขแจ้งเตือนจริง พร้อมคง `SIDEBAR_GROUPS` เดิม (`6 กลุ่ม / 19 เมนู`) เพื่อ Backward Compatibility
+   - ยกเลิกข้อจำกัดความกว้าง `max-w-[1440px]` ใน `App.tsx` เพื่อให้พื้นที่ทำงานใช้ความกว้างเต็มหน้าจอ (`w-full px-4 sm:px-6`)
+3. **Phase 3 — Complete Page Redesigns (`DashboardView.tsx`, `HrWorkCenterView.tsx`, `HrAttendanceView.tsx`, `RawScansView.tsx`, `ScannerTimeManagementPanel.tsx`, `AutomationCenterView.tsx`, `SystemHealthView.tsx`, `DeploymentUpdateCenter.tsx`):**
+   - **Executive Dashboard:** แผนผังผู้บริหาร 5 แถว (5 `MetricCard`s, กราฟการลงเวลาแยกหน่วยงานจากข้อมูลจริง, `ActionCenter`, สรุปหน่วยงาน + สัดส่วนสถานะ, สถานะระบบ + `ActivityTimeline`, และตารางจัดอันดับ/Drill-Down Modal)
+   - **HR Workspace & Smart Next:** อัปเกรด `HrWorkCenterView.tsx` ด้วย 5 `MetricCard`s และเพิ่มปุ่ม **Smart Next (`hr-review-smart-next-btn`)** ใน `HrAttendanceView.tsx` เพื่อเลื่อนตรวจรายการถัดไปหลังยืนยันบันทึกจริง โดยรักษา `<CenteredModal testId="hr-review-modal">` และ `reviewSubmitLockRef` ครบ 100%
+   - **Scanner Command Center & Time Management:** ลบข้อความ Hardcode `'เชื่อมต่อผ่านพอร์ต 4370'`, เพิ่ม 5 `MetricCard`s แยกสถานะเปิดใช้งานกับสถานะออนไลน์จริง, เพิ่ม **5-Stage Data Flow Monitor (`WorkflowPipeline`)**, เพิ่ม **`DeviceCard` Grid** แสดง IP/Port จริงของแต่ละเครื่อง และเพิ่ม 5 `MetricCard`s + **5-Stage Scanner Time Workflow** ใน `ScannerTimeManagementPanel.tsx`
+   - **Automation Center:** เพิ่ม 5 `MetricCard`s, แผง **6-Stage Workflow Monitor (`WorkflowPipeline`)** + `JobProgress` แบบ Indeterminate (ไม่มีการจำลองเปอร์เซ็นต์ปลอม) และ `DetailDrawer` ตรวจสอบรายละเอียดงาน
+   - **System Health & Deployment Update Center:** เพิ่มแผนผัง **2D `SystemTopology`** แบบโต้ตอบคลิกเปิด `DetailDrawer` แยกสถานะ `HEALTHY`/`WARNING`/`CRITICAL`/`UNKNOWN`/`DISABLED`/`STALE` ใน `SystemHealthView.tsx` และเพิ่ม **7-Stage `DeploymentTimeline`** ใน `DeploymentUpdateCenter.tsx` โดยคง `POST`-Only `/deployment/check-updates` และนโยบายความปลอดภัยเดิมครบถ้วน
+4. **Phase 4–6 — Smart Motion, Full Verification & Documentation (`backend/tests/intelligent-workspace-hotfix02.test.ts`, `Docs/INTELLIGENT_WORKSPACE_HOTFIX_02_REPORT.md`):**
+   - Smart Motion ระดับ Compositor (`transform`/`opacity`), รองรับ `@media (prefers-reduced-motion: reduce)` และปุ่มผู้ใช้ `html[data-motion="reduced"]` (`sam_att_motion_reduced`), ตรวจไม่พบ Global JS Identifier Collision (`var top|name|status|event`)
+   - **VERIFIED (Linux Container `Node.js v22.23.5`):** `npm run typecheck` PASS, `npm run lint` PASS, `npm run build` PASS, `npm test` **326/326 PASS** (รวม 7 เคสใหม่ใน `intelligent-workspace-hotfix02.test.ts`, 0 fail, 0 skipped), `npm run test:ci` **24/24 PASS**, และ Clean Extracted Release Parity ใน `/tmp` **326/326 PASS**
+   - **Visual Screenshots & Screen Recordings:** **`NOT RUN / BLOCKED`** (สภาพแวดล้อม Linux Container ไม่มี Chromium/Playwright Binary ติดตั้ง — รอการตรวจรับเชิงภาพโดยมนุษย์)
+   - **สถานะสุดท้าย:** **`DEVELOPMENT COMPLETE — PENDING HUMAN VISUAL ACCEPTANCE`**
+
+---
+
 ## [v2.0.0-iw-hf01 (Development Candidate) — MASTER HOTFIX #01 FINAL: Automation Safety, UX/UI Completion & Production Readiness (SAM-DEV V1.3 FINAL EDITION)] — 2026-12-10
 
 ดำเนินการแก้ไขข้อบกพร่องด้านความปลอดภัยของระบบอัตโนมัติ ความสมบูรณ์ของ UX/UI ความสอดคล้องของเวอร์ชัน และสุขอนามัยของข้อมูลอ่อนไหว (**IW-01 ถึง IW-13**) บนฐาน **Production Baseline HF24.4 (`package.json` `"version": "2.0.0"`, `releaseChannel: "DEVELOPMENT_CANDIDATE"`, `candidateDesignation: "2.0.0-iw-hf01"`, ไม่มี Database Migration ใหม่, ไม่แก้ไข `approved-releases.json` หรือ `ScannerSyncCli.exe`)**:

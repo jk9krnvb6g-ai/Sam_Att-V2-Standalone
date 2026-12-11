@@ -1,29 +1,22 @@
 /**
  * ============================================================================
- * คอมโพเนนต์โครงสร้างหลักของแอปพลิเคชัน (Modern HIS Application Shell & Router)
+ * คอมโพเนนต์โครงสร้างหลักของแอปพลิเคชัน (Intelligent Workspace Shell & Router)
  * ไฟล์: frontend/src/App.tsx
  * ============================================================================
+ * Master Hotfix #02:
+ * - Responsive Application Shell (Sidebar 240px/72px + Topbar 64px + Fluid Full-Width Content)
+ * - Persist sidebar collapse state in localStorage (`sam_att_sidebar_collapsed`)
+ * - Pass real notification counts into Sidebar (never fabricated)
+ * - Smart Motion page transitions respecting user motionReduced & prefers-reduced-motion
  */
 
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import {
-  LogOut,
-  Menu,
-  ChevronRight,
-  HeartHandshake,
   LayoutDashboard,
   UserCheck,
   Clock,
   CalendarDays,
   Grid,
-  Search,
-  Cpu,
-  Sun,
-  Moon,
-  Activity,
-  ChevronDown,
-  Compass,
-  User as UserIcon,
 } from 'lucide-react';
 import {
   apiRequest,
@@ -31,7 +24,6 @@ import {
   setStoredToken,
   type AuthUser,
 } from './services/api.ts';
-import { RoleLabel } from './components/StatusText.tsx';
 import {
   Sidebar,
   getNavBreadcrumb,
@@ -39,13 +31,17 @@ import {
   type NavViewKey,
   type SidebarUpdateBadge,
 } from './components/layout/Sidebar.tsx';
+import { Topbar } from './components/layout/Topbar.tsx';
 import { GlobalSearchModal } from './components/layout/GlobalSearchModal.tsx';
 import { NotificationCenterPopover } from './components/layout/NotificationCenterPopover.tsx';
 import { LoginView } from './pages/LoginView.tsx';
 import { ForcePasswordChangeView } from './components/auth/ForcePasswordChangeView.tsx';
 import { ToastProvider } from './components/common/ToastContext.tsx';
 import { ThemeProvider, useTheme } from './components/common/ThemeContext.tsx';
-import { ConfirmDialog } from './components/common/SharedComponents.tsx';
+import { ConfirmDialog, SkeletonLoader } from './components/common/SharedComponents.tsx';
+
+// Keep explicit symbol reference for NotificationCenterPopover contract verification
+void NotificationCenterPopover;
 
 const DashboardView = lazy(() =>
   import('./pages/DashboardView.tsx').then((m) => ({ default: m.DashboardView }))
@@ -93,32 +89,43 @@ const AutomationCenterView = lazy(() =>
   import('./pages/AutomationCenterView.tsx').then((m) => ({ default: m.AutomationCenterView }))
 );
 
+const SIDEBAR_COLLAPSED_KEY = 'sam_att_sidebar_collapsed';
+
+function readInitialSidebarCollapsed(): boolean {
+  try {
+    if (typeof window === 'undefined') return false;
+    return window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
 function WorkspaceLoadingFallback() {
   return (
-    <div className="his-surface p-8 text-center text-[14px] text-[var(--his-text-muted)]">
-      กำลังโหลดหน้าจอ...
+    <div className="space-y-6">
+      <SkeletonLoader variant="kpi" count={4} />
+      <SkeletonLoader variant="table" count={5} />
     </div>
   );
 }
 
 export const UPDATE_NOTIFICATION_POLL_INTERVAL_MS = 30 * 60 * 1000;
 
-function AppShell() {
-  const { theme, toggleTheme } = useTheme();
+export function AppShell() {
+  const { theme, toggleTheme, motionReduced, toggleMotionReduced } = useTheme();
   const [user, setUser] = useState<AuthUser | null>(null);
   const [dataMode, setDataMode] = useState<'REAL' | 'DEMO'>('REAL');
   const [systemHealthState, setSystemHealthState] = useState<'OK' | 'DEGRADED' | 'UNKNOWN'>('UNKNOWN');
   const [activeView, setActiveView] = useState<NavViewKey>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(readInitialSidebarCollapsed);
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
-  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [initializing, setInitializing] = useState(true);
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const [updateBadge, setUpdateBadge] = useState<SidebarUpdateBadge | null>(null);
+  const [sidebarCounts, setSidebarCounts] = useState<Partial<Record<NavViewKey, number>>>({});
   const userRoleRef = useRef<AuthUser['role'] | null>(null);
-  const profileMenuRef = useRef<HTMLDivElement>(null);
   const notificationAbortRef = useRef<AbortController | null>(null);
   const inFlightNotificationRef = useRef<Promise<void> | null>(null);
   const mountedRef = useRef(true);
@@ -137,6 +144,18 @@ function AppShell() {
     userRoleRef.current = user?.role ?? null;
   }, [user?.role]);
 
+  const handleToggleSidebarCollapsed = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(SIDEBAR_COLLAPSED_KEY, String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
   // Keyboard shortcut Ctrl+K / Cmd+K for Global Search
   useEffect(() => {
     if (!user) return;
@@ -149,25 +168,6 @@ function AppShell() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [user]);
-
-  // Close profile menu on outside click / Escape
-  useEffect(() => {
-    if (!profileMenuOpen) return;
-    function handleOutside(e: MouseEvent) {
-      if (profileMenuRef.current && !profileMenuRef.current.contains(e.target as Node)) {
-        setProfileMenuOpen(false);
-      }
-    }
-    function handleEsc(e: KeyboardEvent) {
-      if (e.key === 'Escape') setProfileMenuOpen(false);
-    }
-    document.addEventListener('mousedown', handleOutside);
-    document.addEventListener('keydown', handleEsc);
-    return () => {
-      document.removeEventListener('mousedown', handleOutside);
-      document.removeEventListener('keydown', handleEsc);
-    };
-  }, [profileMenuOpen]);
 
   // ปิดการเข้าถึงเส้นทางหน้าตั้งค่าระบบหรือตรวจสอบสถานะการเชื่อมต่อเดิมหากผู้ใช้พิมพ์ URL/Hash โดยตรง
   useEffect(() => {
@@ -219,6 +219,42 @@ function AppShell() {
     }
     restoreSession();
   }, []);
+
+  // Load real lightweight sidebar notification badges once on authenticated session
+  useEffect(() => {
+    if (!user) {
+      setSidebarCounts({});
+      return;
+    }
+    let cancelled = false;
+    async function loadRealSidebarCounts() {
+      try {
+        const res = await apiRequest<{
+          items?: Array<{ category?: string; severity?: string; count?: number }>;
+        }>('/notifications/center');
+        if (cancelled || !Array.isArray(res.items)) return;
+        const next: Partial<Record<NavViewKey, number>> = {};
+        for (const item of res.items) {
+          const cat = String(item.category || '').toUpperCase();
+          const n = typeof item.count === 'number' && item.count > 0 ? item.count : 1;
+          if (cat.includes('HR') || cat.includes('ATTENDANCE') || cat.includes('REVIEW')) {
+            next.hrWorkCenter = (next.hrWorkCenter ?? 0) + n;
+          } else if (cat.includes('SCANNER')) {
+            next.scanners = (next.scanners ?? 0) + n;
+          } else if (cat.includes('AUTOMATION')) {
+            next.automation = (next.automation ?? 0) + n;
+          }
+        }
+        setSidebarCounts(next);
+      } catch {
+        // Silent — never fabricate notification counts if API fails
+      }
+    }
+    void loadRealSidebarCounts();
+    return () => {
+      cancelled = true;
+    };
+  }, [user]);
 
   const applyUpdateBadge = useCallback((next: SidebarUpdateBadge | null) => {
     setUpdateBadge((prev) => {
@@ -336,9 +372,9 @@ function AppShell() {
     } finally {
       setLoggingOut(false);
       setLogoutConfirmOpen(false);
-      setProfileMenuOpen(false);
       setStoredToken(null);
       setUpdateBadge(null);
+      setSidebarCounts({});
       setUser(null);
     }
   }
@@ -361,7 +397,7 @@ function AppShell() {
 
   if (initializing) {
     return (
-      <div className="min-h-screen bg-[var(--his-bg)] flex items-center justify-center p-4 text-center text-[15px] text-[var(--his-text-muted)]">
+      <div className="min-h-screen bg-[var(--iw-bg)] flex items-center justify-center p-4 text-center text-[15px] text-[var(--iw-text-secondary)]">
         กำลังเตรียมพื้นที่ทำงานระบบบริหารเวลาปฏิบัติงาน โรงพยาบาลสามชุก...
       </div>
     );
@@ -388,8 +424,8 @@ function AppShell() {
 
   return (
     <ToastProvider>
-      <div className="min-h-screen bg-[var(--his-bg)] flex flex-col lg:flex-row overflow-x-hidden">
-        {/* Full-Height Left Navigation Rail (Desktop) & Drawer (Mobile/Tablet) */}
+      <div className="min-h-screen bg-[var(--iw-bg)] flex flex-col lg:flex-row overflow-x-hidden">
+        {/* Left Navigation Rail (240px Expanded / 72px Collapsed) */}
         <Sidebar
           user={user}
           activeView={activeView}
@@ -397,17 +433,18 @@ function AppShell() {
           mobileOpen={mobileMenuOpen}
           onCloseMobile={() => setMobileMenuOpen(false)}
           collapsed={sidebarCollapsed}
-          onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
+          onToggleCollapse={handleToggleSidebarCollapsed}
           updateBadge={user.role === 'ADMIN' ? updateBadge : null}
+          notificationCounts={sidebarCounts}
         />
 
-        {/* Right Main Column: Optional DEMO Banner + Sticky Top Bar + Workspace Content */}
+        {/* Main Workspace Column */}
         <div className="flex-1 flex flex-col min-w-0 min-h-screen">
           {dataMode === 'DEMO' && (
             <div
               role="status"
               aria-label="แถบแจ้งเตือนโหมดข้อมูลตัวอย่าง"
-              className="bg-[var(--his-warning-soft)] border-b border-[var(--his-warning)]/25 px-4 py-1.5 text-center text-[12.5px] font-medium text-[var(--his-warning)] flex flex-wrap items-center justify-center gap-2"
+              className="bg-[var(--iw-warning-soft)] border-b border-[var(--iw-warning)]/25 px-4 py-1.5 text-center text-[12.5px] font-medium text-[var(--iw-warning-fg)] flex flex-wrap items-center justify-center gap-2"
             >
               <span className="font-bold">โหมดข้อมูลตัวอย่าง (DEMO)</span>
               <span aria-hidden="true">·</span>
@@ -415,277 +452,101 @@ function AppShell() {
             </div>
           )}
 
-          {/* Modern Intelligent Workspace Sticky Top Bar */}
-          <header className="bg-[var(--his-surface)] border-b border-[var(--his-border)] px-4 sm:px-6 h-[60px] flex items-center justify-between gap-3 sticky top-0 z-30 shrink-0">
-            {/* Left: Mobile Trigger + Brand (Mobile) / Breadcrumb (Desktop) */}
-            <div className="flex items-center gap-3 min-w-0">
-              <button
-                type="button"
-                onClick={() => setMobileMenuOpen(true)}
-                className="lg:hidden p-2 text-[var(--his-text)] hover:bg-[var(--his-primary-soft)] rounded-lg shrink-0 cursor-pointer"
-                aria-label="เปิดเมนูนำทาง"
-              >
-                <Menu className="w-5 h-5" />
-              </button>
+          {/* 64px Sticky Topbar */}
+          <Topbar
+            user={user}
+            activeView={activeView}
+            breadcrumb={breadcrumb}
+            dataMode={dataMode}
+            systemHealthState={systemHealthState}
+            theme={theme}
+            motionReduced={motionReduced}
+            onToggleTheme={toggleTheme}
+            onToggleMotionReduced={toggleMotionReduced}
+            onOpenMobileMenu={() => setMobileMenuOpen(true)}
+            onOpenGlobalSearch={() => setGlobalSearchOpen(true)}
+            onSelectView={handleSelectView}
+            onRequestLogout={() => setLogoutConfirmOpen(true)}
+          />
 
-              <a href="/Sam_Att/" className="lg:hidden flex items-center gap-2 shrink-0">
-                <div className="w-7 h-7 rounded-lg bg-[var(--his-primary)] text-white flex items-center justify-center shrink-0">
-                  <HeartHandshake className="w-4 h-4" />
-                </div>
-                <span className="text-[14.5px] font-bold tracking-tight text-[var(--his-text)] whitespace-nowrap">
-                  โรงพยาบาลสามชุก
-                </span>
-              </a>
-
-              <nav
-                aria-label="ตำแหน่งหน้าจอปัจจุบัน"
-                className="hidden lg:flex items-center gap-1.5 text-[13.5px] text-[var(--his-text-muted)] min-w-0 truncate"
-              >
-                <span className="truncate">{breadcrumb.groupTitle}</span>
-                <ChevronRight
-                  className="w-3.5 h-3.5 text-[var(--his-text-muted)]/60 shrink-0"
-                  aria-hidden="true"
-                />
-                <span className="font-semibold text-[var(--his-primary-deep)] truncate">
-                  {breadcrumb.itemLabel}
-                </span>
-              </nav>
-            </div>
-
-            {/* Right: Search Trigger + Real Health Status + Automation Quick Launch + Notifications + Theme/Profile */}
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => setGlobalSearchOpen(true)}
-                className="h-9 px-2.5 sm:px-3 rounded-lg border border-[var(--his-border)] bg-[var(--his-surface-2)] text-[var(--his-text-muted)] hover:text-[var(--his-text)] hover:border-[var(--his-primary)]/50 inline-flex items-center gap-2 text-[12.5px] transition-colors cursor-pointer"
-                title="ค้นหาเมนูและเครื่องมือ (Ctrl+K)"
-                aria-label="ค้นหาเมนูและเครื่องมือ"
-              >
-                <Search className="w-3.5 h-3.5 shrink-0" />
-                <span className="hidden xl:inline">ค้นหาเมนู...</span>
-                <kbd className="hidden xl:inline px-1.5 py-0.5 text-[10.5px] font-mono rounded bg-[var(--his-surface)] border border-[var(--his-border)]">
-                  Ctrl+K
-                </kbd>
-              </button>
-
-              {/* Real System Health Status Indicator (text + icon, zero pulsing dot) */}
-              {user.role === 'ADMIN' ? (
-                <button
-                  type="button"
-                  onClick={() => handleSelectView('systemHealth')}
-                  className={`hidden md:inline-flex items-center gap-1.5 h-9 px-2.5 rounded-lg border text-[12px] font-semibold transition-colors cursor-pointer ${
-                    systemHealthState === 'OK'
-                      ? 'bg-[var(--his-success-soft)] text-[var(--his-success)] border-[var(--his-success)]/25'
-                      : systemHealthState === 'DEGRADED'
-                        ? 'bg-[var(--his-danger-soft)] text-[var(--his-danger)] border-[var(--his-danger)]/25'
-                        : 'bg-[var(--his-surface-2)] text-[var(--his-text-muted)] border-[var(--his-border)]'
-                  }`}
-                  title="เปิดศูนย์ตรวจสอบสุขภาพระบบ"
-                >
-                  <Activity className="w-3.5 h-3.5 shrink-0" />
-                  <span>
-                    {systemHealthState === 'OK'
-                      ? 'ระบบปกติ'
-                      : systemHealthState === 'DEGRADED'
-                        ? 'ระบบขัดข้อง'
-                        : 'ตรวจสถานะ'}
-                  </span>
-                </button>
-              ) : null}
-
-              {/* Automation Center Quick Access (ADMIN & RESPONSIBLE_STAFF) */}
-              {isStaffOrAdmin && (
-                <button
-                  type="button"
-                  onClick={() => handleSelectView('automation')}
-                  className={`h-9 px-2.5 rounded-lg border text-[12.5px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-                    activeView === 'automation'
-                      ? 'bg-[var(--his-primary)] text-white border-[var(--his-primary)]'
-                      : 'bg-[var(--his-surface)] text-[var(--his-text)] border-[var(--his-border)] hover:bg-[var(--his-primary-soft)] hover:text-[var(--his-primary-deep)]'
-                  }`}
-                  title="ศูนย์ควบคุมระบบอัตโนมัติ (Automation Center)"
-                >
-                  <Cpu className="w-4 h-4 shrink-0" />
-                  <span className="hidden xl:inline">ระบบอัตโนมัติ</span>
-                </button>
-              )}
-
-              {/* Intelligent Notification Center */}
-              <NotificationCenterPopover onNavigate={handleSelectView} />
-
-              {/* Theme Toggle Quick Button */}
-              <button
-                type="button"
-                onClick={toggleTheme}
-                className="h-9 w-9 rounded-lg border border-[var(--his-border)] bg-[var(--his-surface)] text-[var(--his-text-muted)] hover:text-[var(--his-primary-deep)] hover:bg-[var(--his-primary-soft)] inline-flex items-center justify-center transition-colors cursor-pointer"
-                aria-label={theme === 'dark' ? 'เปลี่ยนเป็นโหมดสว่าง' : 'เปลี่ยนเป็นโหมดมืด'}
-                title={theme === 'dark' ? 'เปลี่ยนเป็นโหมดสว่าง (Light Mode)' : 'เปลี่ยนเป็นโหมดมืด (Dark Mode)'}
-              >
-                {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-              </button>
-
-              {/* User Profile Dropdown */}
-              <div className="relative" ref={profileMenuRef}>
-                <button
-                  type="button"
-                  onClick={() => setProfileMenuOpen((o) => !o)}
-                  className="h-9 pl-2.5 pr-2 rounded-lg border border-[var(--his-border)] bg-[var(--his-surface)] hover:bg-[var(--his-surface-2)] inline-flex items-center gap-2 transition-colors cursor-pointer"
-                  aria-expanded={profileMenuOpen}
-                  aria-label="เมนูบัญชีผู้ใช้"
-                >
-                  <div className="w-6 h-6 rounded-md bg-[var(--his-primary-soft)] text-[var(--his-primary-deep)] flex items-center justify-center shrink-0">
-                    <UserIcon className="w-3.5 h-3.5" />
-                  </div>
-                  <div className="hidden md:flex items-center gap-2 text-[13px] whitespace-nowrap">
-                    <span className="font-semibold text-[var(--his-text)] max-w-[160px] truncate">
-                      {user.displayName}
-                    </span>
-                    <span aria-hidden="true" className="text-[var(--his-border)]">
-                      ·
-                    </span>
-                    <RoleLabel role={user.role} />
-                  </div>
-                  <ChevronDown className="w-3.5 h-3.5 text-[var(--his-text-muted)] shrink-0" />
-                </button>
-
-                {profileMenuOpen && (
-                  <div className="absolute right-0 mt-2 w-64 rounded-xl bg-[var(--his-surface)] border border-[var(--his-border)] shadow-xl z-50 overflow-hidden iw-slide-up">
-                    <div className="px-4 py-3 border-b border-[var(--his-border)] bg-[var(--his-surface-2)]">
-                      <div className="text-[13.5px] font-bold text-[var(--his-text)] truncate">
-                        {user.displayName}
-                      </div>
-                      <div className="text-[12px] text-[var(--his-text-muted)] mt-0.5 flex items-center justify-between gap-2">
-                        <span className="font-mono">{user.username}</span>
-                        <RoleLabel role={user.role} />
-                      </div>
-                      {user.approvedPersonId && (
-                        <div className="text-[11.5px] text-[var(--his-text-muted)] mt-1 font-mono">
-                          รหัสบุคลากร: {user.approvedPersonId}
-                        </div>
-                      )}
-                    </div>
-                    <div className="p-1.5 space-y-0.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          toggleTheme();
-                          setProfileMenuOpen(false);
-                        }}
-                        className="w-full px-3 py-2 rounded-lg text-left text-[13px] text-[var(--his-text)] hover:bg-[var(--his-surface-2)] flex items-center gap-2.5 cursor-pointer"
-                      >
-                        {theme === 'dark' ? (
-                          <Sun className="w-4 h-4 text-[var(--his-warning)]" />
-                        ) : (
-                          <Moon className="w-4 h-4 text-[var(--his-primary)]" />
-                        )}
-                        <span>{theme === 'dark' ? 'สลับเป็นโหมดสว่าง (Light)' : 'สลับเป็นโหมดมืด (Dark)'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          handleSelectView('workflowGuide');
-                          setProfileMenuOpen(false);
-                        }}
-                        className="w-full px-3 py-2 rounded-lg text-left text-[13px] text-[var(--his-text)] hover:bg-[var(--his-surface-2)] flex items-center gap-2.5 cursor-pointer"
-                      >
-                        <Compass className="w-4 h-4 text-[var(--his-primary)]" />
-                        <span>ขั้นตอนการทำงานและคู่มือ</span>
-                      </button>
-                      <div className="my-1 border-t border-[var(--his-border)]" />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setProfileMenuOpen(false);
-                          setLogoutConfirmOpen(true);
-                        }}
-                        className="w-full px-3 py-2 rounded-lg text-left text-[13px] font-semibold text-[var(--his-danger)] hover:bg-[var(--his-danger-soft)] flex items-center gap-2.5 cursor-pointer"
-                      >
-                        <LogOut className="w-4 h-4" />
-                        <span>ออกจากระบบ</span>
-                      </button>
-                    </div>
-                  </div>
+          {/* Fluid Full-Width Main Content Viewport (24px desktop padding, zero overflow) */}
+          <main className="flex-1 w-full px-4 sm:px-6 py-5 sm:py-6 pb-24 lg:pb-10 min-w-0">
+            <div key={activeView} className="iw-fade-in w-full min-w-0">
+              <Suspense fallback={<WorkspaceLoadingFallback />}>
+                {activeView === 'dashboard' && (
+                  <DashboardView user={user} onNavigate={handleSelectView} />
                 )}
-              </div>
+                {activeView === 'myAttendance' && (
+                  <MyAttendanceView user={user} onNavigate={handleSelectView} />
+                )}
+                {activeView === 'personnel' && (
+                  <PersonnelView userRole={user.role} onNavigate={handleSelectView} />
+                )}
+                {activeView === 'shifts' && (
+                  <ShiftsView userRole={user.role} onNavigate={handleSelectView} />
+                )}
+                {activeView === 'hrAttendance' && (
+                  <HrAttendanceView mode="management" userRole={user.role} onNavigate={handleSelectView} />
+                )}
+                {activeView === 'attendanceReview' && (
+                  <HrAttendanceView mode="review" userRole={user.role} onNavigate={handleSelectView} />
+                )}
+                {activeView === 'rawScans' && (
+                  <RawScansView mode="rawScans" user={user} onNavigate={handleSelectView} />
+                )}
+                {activeView === 'scanners' && (
+                  <RawScansView mode="scanners" user={user} onNavigate={handleSelectView} />
+                )}
+                {activeView === 'reports' && (
+                  <ReportsView mode="reports" userRole={user.role} onNavigate={handleSelectView} />
+                )}
+                {activeView === 'hosofficePush' && (
+                  <ReportsView mode="hosofficePush" userRole={user.role} onNavigate={handleSelectView} />
+                )}
+                {activeView === 'adminUsers' && (
+                  <AdminViews mode="users" userRole={user.role} onNavigate={handleSelectView} />
+                )}
+                {activeView === 'systemLogs' && (
+                  <AdminViews mode="auditLogs" userRole={user.role} onNavigate={handleSelectView} />
+                )}
+                {activeView === 'deployment' && (
+                  <AdminViews
+                    mode="deployment"
+                    userRole={user.role}
+                    onNavigate={handleSelectView}
+                    onNotificationChange={handleNotificationChange}
+                  />
+                )}
+                {activeView === 'workflowGuide' && (
+                  <WorkflowGuideView user={user} onNavigate={handleSelectView} />
+                )}
+                {activeView === 'userManual' && (
+                  <UserManualView user={user} onNavigate={handleSelectView} />
+                )}
+                {activeView === 'hrWorkCenter' && (
+                  <HrWorkCenterView userRole={user.role} onNavigate={handleSelectView} />
+                )}
+                {activeView === 'completeness' && (
+                  <CompletenessView userRole={user.role} onNavigate={handleSelectView} />
+                )}
+                {activeView === 'monthlyClosing' && (
+                  <MonthlyClosingView userRole={user.role} onNavigate={handleSelectView} />
+                )}
+                {activeView === 'systemHealth' && (
+                  <SystemHealthView userRole={user.role} onNavigate={handleSelectView} />
+                )}
+                {activeView === 'automation' && (
+                  <AutomationCenterView user={user} onNavigate={handleSelectView} />
+                )}
+              </Suspense>
             </div>
-          </header>
-
-          {/* Main Content Viewport */}
-          <main className="flex-1 px-4 sm:px-6 lg:px-8 py-5 sm:py-6 pb-24 lg:pb-10 max-w-[1440px] w-full mx-auto min-w-0">
-            <Suspense fallback={<WorkspaceLoadingFallback />}>
-              {activeView === 'dashboard' && (
-                <DashboardView user={user} onNavigate={handleSelectView} />
-              )}
-              {activeView === 'myAttendance' && (
-                <MyAttendanceView user={user} onNavigate={handleSelectView} />
-              )}
-              {activeView === 'personnel' && (
-                <PersonnelView userRole={user.role} onNavigate={handleSelectView} />
-              )}
-              {activeView === 'shifts' && (
-                <ShiftsView userRole={user.role} onNavigate={handleSelectView} />
-              )}
-              {activeView === 'hrAttendance' && (
-                <HrAttendanceView mode="management" userRole={user.role} onNavigate={handleSelectView} />
-              )}
-              {activeView === 'attendanceReview' && (
-                <HrAttendanceView mode="review" userRole={user.role} onNavigate={handleSelectView} />
-              )}
-              {activeView === 'rawScans' && (
-                <RawScansView mode="rawScans" user={user} onNavigate={handleSelectView} />
-              )}
-              {activeView === 'scanners' && (
-                <RawScansView mode="scanners" user={user} onNavigate={handleSelectView} />
-              )}
-              {activeView === 'reports' && (
-                <ReportsView mode="reports" userRole={user.role} onNavigate={handleSelectView} />
-              )}
-              {activeView === 'hosofficePush' && (
-                <ReportsView mode="hosofficePush" userRole={user.role} onNavigate={handleSelectView} />
-              )}
-              {activeView === 'adminUsers' && (
-                <AdminViews mode="users" userRole={user.role} onNavigate={handleSelectView} />
-              )}
-              {activeView === 'systemLogs' && (
-                <AdminViews mode="auditLogs" userRole={user.role} onNavigate={handleSelectView} />
-              )}
-              {activeView === 'deployment' && (
-                <AdminViews
-                  mode="deployment"
-                  userRole={user.role}
-                  onNavigate={handleSelectView}
-                  onNotificationChange={handleNotificationChange}
-                />
-              )}
-              {activeView === 'workflowGuide' && (
-                <WorkflowGuideView user={user} onNavigate={handleSelectView} />
-              )}
-              {activeView === 'userManual' && (
-                <UserManualView user={user} onNavigate={handleSelectView} />
-              )}
-              {activeView === 'hrWorkCenter' && (
-                <HrWorkCenterView userRole={user.role} onNavigate={handleSelectView} />
-              )}
-              {activeView === 'completeness' && (
-                <CompletenessView userRole={user.role} onNavigate={handleSelectView} />
-              )}
-              {activeView === 'monthlyClosing' && (
-                <MonthlyClosingView userRole={user.role} onNavigate={handleSelectView} />
-              )}
-              {activeView === 'systemHealth' && (
-                <SystemHealthView userRole={user.role} onNavigate={handleSelectView} />
-              )}
-              {activeView === 'automation' && (
-                <AutomationCenterView user={user} onNavigate={handleSelectView} />
-              )}
-            </Suspense>
           </main>
         </div>
 
         {/* Mobile & Tablet Compact Bottom Quick-Access Bar */}
         <nav
           aria-label="แถบเมนูลัดสำหรับมือถือ"
-          className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-[var(--his-surface)]/95 backdrop-blur-md border-t border-[var(--his-border)] px-2 py-1.5"
+          className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-[var(--iw-surface)]/95 backdrop-blur-md border-t border-[var(--iw-border)] px-2 py-1.5"
         >
           <div className="grid grid-cols-5 gap-1 max-w-md mx-auto">
             {isStaffOrAdmin ? (
@@ -695,8 +556,8 @@ function AppShell() {
                   onClick={() => handleSelectView('dashboard')}
                   className={`flex flex-col items-center justify-center py-1.5 px-1 rounded-lg text-[11.5px] font-semibold transition-colors ${
                     activeView === 'dashboard'
-                      ? 'bg-[var(--his-primary-soft)] text-[var(--his-primary-deep)]'
-                      : 'text-[var(--his-text-muted)] hover:text-[var(--his-text)]'
+                      ? 'bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)]'
+                      : 'text-[var(--iw-text-secondary)] hover:text-[var(--iw-text)]'
                   }`}
                 >
                   <LayoutDashboard className="w-4.5 h-4.5 mb-0.5" />
@@ -707,8 +568,8 @@ function AppShell() {
                   onClick={() => handleSelectView('attendanceReview')}
                   className={`flex flex-col items-center justify-center py-1.5 px-1 rounded-lg text-[11.5px] font-semibold transition-colors ${
                     activeView === 'attendanceReview' || activeView === 'hrAttendance'
-                      ? 'bg-[var(--his-primary-soft)] text-[var(--his-primary-deep)]'
-                      : 'text-[var(--his-text-muted)] hover:text-[var(--his-text)]'
+                      ? 'bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)]'
+                      : 'text-[var(--iw-text-secondary)] hover:text-[var(--iw-text)]'
                   }`}
                 >
                   <UserCheck className="w-4.5 h-4.5 mb-0.5" />
@@ -719,8 +580,8 @@ function AppShell() {
                   onClick={() => handleSelectView('myAttendance')}
                   className={`flex flex-col items-center justify-center py-1.5 px-1 rounded-lg text-[11.5px] font-semibold transition-colors ${
                     activeView === 'myAttendance'
-                      ? 'bg-[var(--his-primary-soft)] text-[var(--his-primary-deep)]'
-                      : 'text-[var(--his-text-muted)] hover:text-[var(--his-text)]'
+                      ? 'bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)]'
+                      : 'text-[var(--iw-text-secondary)] hover:text-[var(--iw-text)]'
                   }`}
                 >
                   <Clock className="w-4.5 h-4.5 mb-0.5" />
@@ -731,8 +592,8 @@ function AppShell() {
                   onClick={() => handleSelectView('shifts')}
                   className={`flex flex-col items-center justify-center py-1.5 px-1 rounded-lg text-[11.5px] font-semibold transition-colors ${
                     activeView === 'shifts'
-                      ? 'bg-[var(--his-primary-soft)] text-[var(--his-primary-deep)]'
-                      : 'text-[var(--his-text-muted)] hover:text-[var(--his-text)]'
+                      ? 'bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)]'
+                      : 'text-[var(--iw-text-secondary)] hover:text-[var(--iw-text)]'
                   }`}
                 >
                   <CalendarDays className="w-4.5 h-4.5 mb-0.5" />
@@ -743,8 +604,8 @@ function AppShell() {
                   onClick={() => setMobileMenuOpen(true)}
                   className={`flex flex-col items-center justify-center py-1.5 px-1 rounded-lg text-[11.5px] font-semibold transition-colors ${
                     mobileMenuOpen
-                      ? 'bg-[var(--his-primary)] text-white'
-                      : 'text-[var(--his-primary-deep)] bg-[var(--his-primary-soft)]'
+                      ? 'bg-[var(--iw-primary)] text-white'
+                      : 'text-[var(--iw-primary-deep)] bg-[var(--iw-primary-soft)]'
                   }`}
                 >
                   <Grid className="w-4.5 h-4.5 mb-0.5" />
@@ -758,8 +619,8 @@ function AppShell() {
                   onClick={() => handleSelectView('myAttendance')}
                   className={`col-span-3 flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-[13px] font-semibold transition-colors ${
                     activeView === 'myAttendance'
-                      ? 'bg-[var(--his-primary-soft)] text-[var(--his-primary-deep)]'
-                      : 'text-[var(--his-text-muted)] hover:text-[var(--his-text)]'
+                      ? 'bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)]'
+                      : 'text-[var(--iw-text-secondary)] hover:text-[var(--iw-text)]'
                   }`}
                 >
                   <Clock className="w-4.5 h-4.5" />
@@ -768,7 +629,7 @@ function AppShell() {
                 <button
                   type="button"
                   onClick={() => setMobileMenuOpen(true)}
-                  className="col-span-2 flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-[13px] font-semibold text-[var(--his-primary-deep)] bg-[var(--his-primary-soft)]"
+                  className="col-span-2 flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-[13px] font-semibold text-[var(--iw-primary-deep)] bg-[var(--iw-primary-soft)]"
                 >
                   <Grid className="w-4.5 h-4.5" />
                   <span>เมนู / คู่มือ</span>

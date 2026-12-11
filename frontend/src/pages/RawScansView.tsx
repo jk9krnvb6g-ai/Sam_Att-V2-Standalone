@@ -33,7 +33,9 @@ import { ErrorBanner } from '../components/StatusText.tsx';
 import {
   PageHeader,
   SectionHeader,
-  MetricStrip,
+  MetricCard,
+  WorkflowPipeline,
+  DeviceCard,
   StatusBadge,
   TabBar,
   SlideOverDrawer,
@@ -47,6 +49,7 @@ import {
   ProgressDialog,
   SearchableComboBox,
   type PageSizeOption,
+  type WorkflowStageItem,
 } from '../components/common/SharedComponents.tsx';
 import { useToast } from '../components/common/ToastContext.tsx';
 import { PageHelpAction } from '../components/common/ContextualHelp.tsx';
@@ -1165,72 +1168,168 @@ export function RawScansView({
 
       {mode === 'scanners' ? (
         <div className="space-y-5">
-          {/* Unified Single-Elevation Status Strip */}
-          <MetricStrip
-            columns={4}
-            items={[
-              {
-                id: 'active-devices',
-                label: 'เครื่องสแกนที่เปิดใช้งาน',
-                value: activeDevicesCount,
-                unit: `/ ${devices.length} เครื่อง`,
-                sublabel: 'เชื่อมต่อผ่านพอร์ต 4370',
-                tone: activeDevicesCount > 0 ? 'success' : 'default',
-                icon: <Radio className="w-4 h-4 text-[#198568]" />,
-                onClick: () => setActiveScannerTab('DEVICES'),
-                actionHint: 'ดูเครื่อง',
-              },
-              {
-                id: 'active-schedules',
-                label: 'ซิงก์อัตโนมัติตามช่วงเวลา',
-                value: autoSyncEnabled ? `ทุก ${autoSyncIntervalMinutes}` : 'ปิดชั่วคราว',
-                unit: autoSyncEnabled ? 'นาที' : undefined,
-                sublabel: schedulerStatus?.nextSyncAt
-                  ? `รอบถัดไป: ${formatThaiDateTime(schedulerStatus.nextSyncAt)}`
-                  : `พร้อมรอบเวลาคงที่ ${activeSchedulesCount} รอบ/วัน`,
-                tone: 'brand',
-                icon: <Clock className="w-4 h-4 text-[#8066B5]" />,
-                onClick: () => setActiveScannerTab('SCHEDULES'),
-                actionHint: 'ตั้งค่ารอบ',
-              },
-              {
-                id: 'last-sync',
-                label: 'การดึงข้อมูลล่าสุด',
-                value:
-                  historyItems[0]?.status === 'SUCCESS'
-                    ? 'สำเร็จ'
-                    : historyItems[0]?.status === 'PARTIAL_SUCCESS'
-                      ? 'สำเร็จบางส่วน'
-                      : historyItems[0]
-                        ? 'ขัดข้อง'
-                        : 'ยังไม่มี',
-                sublabel: historyItems[0]?.started_at
-                  ? formatThaiDateTime(historyItems[0].started_at)
-                  : 'ยังไม่มีประวัติในรอบนี้',
-                tone:
-                  historyItems[0]?.status === 'SUCCESS'
-                    ? 'success'
-                    : historyItems[0]?.status === 'PARTIAL_SUCCESS'
-                      ? 'warning'
-                      : historyItems[0]
-                        ? 'danger'
-                        : 'default',
-                icon: <History className="w-4 h-4 text-[#8066B5]" />,
-                onClick: () => setActiveScannerTab('HISTORY'),
-                actionHint: 'ดูประวัติ',
-              },
-              {
-                id: 'unmatched-scans',
-                label: 'สแกนที่ยังไม่จับคู่บุคลากร',
-                value: unmatchedRawCount,
-                unit: 'รายการ',
-                sublabel: 'รหัสสแกนที่ยังไม่พบในทะเบียนบุคลากร',
-                tone: unmatchedRawCount > 0 ? 'warning' : 'default',
-                onClick: onNavigate ? () => onNavigate('rawScans') : undefined,
-                actionHint: onNavigate ? 'ตรวจสอบ' : undefined,
-              },
-            ]}
-          />
+          {/* 5 Prominent Scanner Command Center KPI MetricCards (never confusing registered/enabled with online, never hardcoding port 4370) */}
+          {(() => {
+            const onlineOrSuccessCount = devices.filter(
+              (d) =>
+                Number(d.is_enabled) === 1 &&
+                String(d.last_sync_status || '').toUpperCase() === 'SUCCESS'
+            ).length;
+            const offlineOrFailedCount = devices.filter(
+              (d) =>
+                Number(d.is_enabled) === 1 &&
+                ['FAILED', 'ERROR', 'UNREACHABLE', 'TIMEOUT'].includes(
+                  String(d.last_sync_status || '').toUpperCase()
+                )
+            ).length;
+            const uncheckedDeviceCount = devices.filter(
+              (d) =>
+                Number(d.is_enabled) === 1 &&
+                !d.last_success_at &&
+                !['SUCCESS', 'FAILED', 'ERROR', 'UNREACHABLE', 'TIMEOUT'].includes(
+                  String(d.last_sync_status || '').toUpperCase()
+                )
+            ).length;
+            const uniquePorts = Array.from(
+              new Set(devices.map((d) => d.device_port).filter((p) => p !== null && p !== undefined))
+            );
+            const portSummary =
+              uniquePorts.length > 0
+                ? `พอร์ตจริงในระบบ: ${uniquePorts.join(', ')}`
+                : 'อ้างอิงตาม IP:Port ของแต่ละเครื่อง';
+
+            return (
+              <section
+                aria-label="ตัวชี้วัดศูนย์ควบคุมเครื่องสแกน"
+                data-testid="scanner-command-kpis"
+                className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4"
+              >
+                <MetricCard
+                  label="เครื่องที่ลงทะเบียน (เปิดใช้งาน)"
+                  value={activeDevicesCount}
+                  unit={`/ ${devices.length} เครื่อง`}
+                  subtitle={portSummary}
+                  tone="brand"
+                  icon={<Radio className="w-4.5 h-4.5" />}
+                  onClick={() => setActiveScannerTab('DEVICES')}
+                  actionLabel="ดูเครื่องทั้งหมด"
+                />
+                <MetricCard
+                  label="ซิงก์สำเร็จล่าสุด (Online)"
+                  value={onlineOrSuccessCount}
+                  unit="เครื่อง"
+                  subtitle="ยืนยันจากผลเชื่อมต่อครั้งล่าสุด"
+                  tone={onlineOrSuccessCount > 0 ? 'success' : 'default'}
+                  icon={<CheckCircle2 className="w-4.5 h-4.5" />}
+                  onClick={() => setActiveScannerTab('DEVICES')}
+                />
+                <MetricCard
+                  label="เชื่อมต่อขัดข้อง / ออฟไลน์"
+                  value={offlineOrFailedCount}
+                  unit="เครื่อง"
+                  subtitle={`ยังไม่เคยซิงก์ ${uncheckedDeviceCount} เครื่อง`}
+                  tone={offlineOrFailedCount > 0 ? 'danger' : 'default'}
+                  icon={<AlertTriangle className="w-4.5 h-4.5" />}
+                  onClick={() => setActiveScannerTab('TIME_MANAGEMENT')}
+                  actionLabel="ตรวจเวลา/เครือข่าย"
+                />
+                <MetricCard
+                  label="ซิงก์อัตโนมัติตามช่วงเวลา"
+                  value={autoSyncEnabled ? `ทุก ${autoSyncIntervalMinutes}` : 'ปิดชั่วคราว'}
+                  unit={autoSyncEnabled ? 'นาที' : undefined}
+                  subtitle={
+                    schedulerStatus?.nextSyncAt
+                      ? `รอบถัดไป: ${formatThaiDateTime(schedulerStatus.nextSyncAt)}`
+                      : `รอบคงที่ ${activeSchedulesCount} รอบ/วัน`
+                  }
+                  tone="info"
+                  icon={<Clock className="w-4.5 h-4.5" />}
+                  onClick={() => setActiveScannerTab('SCHEDULES')}
+                  actionLabel="ตั้งค่ารอบ"
+                />
+                <MetricCard
+                  label="สแกนที่ยังไม่จับคู่บุคลากร"
+                  value={unmatchedRawCount}
+                  unit="รายการ"
+                  subtitle={
+                    historyItems[0]?.started_at
+                      ? `รันล่าสุด: ${formatThaiDateTime(historyItems[0].started_at)}`
+                      : 'ยังไม่มีประวัติการซิงก์'
+                  }
+                  tone={unmatchedRawCount > 0 ? 'warning' : 'default'}
+                  icon={<History className="w-4.5 h-4.5" />}
+                  onClick={onNavigate ? () => onNavigate('rawScans') : undefined}
+                  actionLabel={onNavigate ? 'ตรวจสอบ' : undefined}
+                />
+              </section>
+            );
+          })()}
+
+          {/* 5-Stage Scanner Data Flow Monitor (Phase 3.9 — animates ONLY while real sync is running) */}
+          {(() => {
+            const latestStatus = String(historyItems[0]?.status || '').toUpperCase();
+            const isRunning = syncingHardware;
+            const stageText = String(syncStageLabel || '').toLowerCase();
+            const activeIdx = isRunning
+              ? stageText.includes('4/4') || stageText.includes('ประมวลผล')
+                ? 4
+                : stageText.includes('3/4') || stageText.includes('จับคู่')
+                  ? 3
+                  : stageText.includes('2/4') || stageText.includes('ซ้ำ')
+                    ? 2
+                    : stageText.includes('1/4')
+                      ? 1
+                      : 0
+              : -1;
+
+            const flowStages: WorkflowStageItem[] = [
+              { id: 'devices', title: '1. Scanner Devices', description: 'เครื่องสแกนลายนิ้วมือ' },
+              { id: 'cli', title: '2. ScannerSyncCli', description: 'อ่านสแกนผ่าน Binary แยก' },
+              { id: 'dedup', title: '3. Deduplication', description: 'คัดกรองรายการสแกนซ้ำ' },
+              { id: 'raw', title: '4. Raw Scan Storage', description: 'จัดเก็บต้นฉบับ Immutable' },
+              { id: 'att', title: '5. Attendance Engine', description: 'จับคู่กะและคำนวณเวลา' },
+            ].map((s, idx) => {
+              let status: WorkflowStageItem['status'] = 'idle';
+              if (isRunning) {
+                status = idx < activeIdx ? 'completed' : idx === activeIdx ? 'active' : 'pending';
+              } else if (latestStatus === 'SUCCESS') {
+                status = 'completed';
+              } else if (latestStatus === 'FAILED') {
+                status = idx === 0 ? 'failed' : 'idle';
+              } else if (latestStatus === 'PARTIAL_SUCCESS') {
+                status = idx < 4 ? 'completed' : 'pending';
+              }
+              return { ...s, status };
+            });
+
+            return (
+              <WorkflowPipeline
+                title="Scanner Data Flow Monitor — เส้นทางข้อมูลจากเครื่องสแกนถึงผลเวลาปฏิบัติงาน"
+                subtitle={
+                  isRunning
+                    ? `กำลังดึงข้อมูลจริง: ${syncStepLabel || 'กำลังประมวลผล...'}`
+                    : historyItems[0]
+                      ? `ผลรอบล่าสุด (${historyItems[0].status}) เมื่อ ${formatThaiDateTime(historyItems[0].started_at)}`
+                      : 'พร้อมรับข้อมูลจากเครื่องสแกน (Idle — ไม่มีการจำลองความเคลื่อนไหวเมื่อไม่ได้รัน)'
+                }
+                stages={flowStages}
+                statusBadge={
+                  isRunning ? (
+                    <StatusBadge tone="brand" label="กำลังซิงก์ (RUNNING)" compact />
+                  ) : latestStatus === 'SUCCESS' ? (
+                    <StatusBadge tone="success" label="รอบล่าสุดสำเร็จ" compact />
+                  ) : latestStatus === 'PARTIAL_SUCCESS' ? (
+                    <StatusBadge tone="warning" label="สำเร็จบางส่วน" compact />
+                  ) : latestStatus === 'FAILED' ? (
+                    <StatusBadge tone="danger" label="รอบล่าสุดขัดข้อง" compact />
+                  ) : (
+                    <StatusBadge tone="neutral" label="พร้อมทำงาน (IDLE)" compact />
+                  )
+                }
+                testId="scanner-data-flow-monitor"
+              />
+            );
+          })()}
 
           {/* Phase 4: 4-Dimension Scanner Command Strip */}
           <section
@@ -2118,120 +2217,69 @@ export function RawScansView({
                   </div>
                 ) : (
                   <>
-                    {/* Mobile View */}
-                    <div className="md:hidden divide-y divide-[#E8E4EF]">
-                      {devices.length === 0 ? (
-                        <div className="p-10 text-center text-[14px] text-[#777287]">
-                          ยังไม่มีข้อมูลเครื่องสแกนที่ลงทะเบียนในระบบ
-                        </div>
-                      ) : (
-                        devices.map((d: any) => {
+                    {/* Enterprise DeviceCard Grid (Actual IP & Port from DB, distinct Enabled vs Network badges) */}
+                    {devices.length === 0 ? (
+                      <div className="p-10 text-center text-[14px] text-[var(--iw-text-secondary)]">
+                        ยังไม่มีข้อมูลเครื่องสแกนที่ลงทะเบียนในระบบ
+                      </div>
+                    ) : (
+                      <div
+                        className="p-5 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4"
+                        data-testid="scanner-device-card-grid"
+                      >
+                        {devices.map((d: any) => {
                           const isEnabled = Number(d.is_enabled) === 1;
-                          return (
-                            <div key={d.id} className="p-4 space-y-2.5 bg-white">
-                              <div className="flex items-start justify-between gap-2">
-                                <div>
-                                  <div className="font-mono text-[12.5px] font-bold text-[#8066B5]">
-                                    เครื่อง #{d.machine_no}
-                                  </div>
-                                  <div className="font-bold text-[15px] text-[#292638]">{d.device_name}</div>
-                                  <div className="text-[12.5px] text-[#777287]">{d.location_name}</div>
-                                </div>
-                                <StatusBadge
-                                  tone={isEnabled ? 'success' : 'neutral'}
-                                  label={isEnabled ? 'เปิดใช้งาน' : 'ปิดชั่วคราว'}
-                                  compact
-                                />
-                              </div>
-                              <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px] text-[#777287]">
-                                <span className="font-mono text-[#292638]">
-                                  {d.ip_address}:{d.device_port}
-                                </span>
-                                <span className="font-mono">
-                                  {d.last_success_at
-                                    ? formatThaiDateTime(d.last_success_at)
-                                    : d.last_sync_status}
-                                </span>
-                              </div>
-                              {user.role === 'ADMIN' && (
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmToggleScannerTarget(d)}
-                                  className="ent-btn-secondary w-full h-9 text-[13px]"
-                                >
-                                  {isEnabled ? 'ปิดการใช้งานชั่วคราว' : 'เปิดใช้งานเครื่องนี้'}
-                                </button>
-                              )}
-                            </div>
-                          );
-                        })
-                      )}
-                    </div>
+                          const syncStatusUpper = String(d.last_sync_status || '').toUpperCase();
+                          const networkStatus: 'online' | 'offline' | 'unknown' | 'disabled' = !isEnabled
+                            ? 'disabled'
+                            : syncStatusUpper === 'SUCCESS'
+                              ? 'online'
+                              : ['FAILED', 'ERROR', 'UNREACHABLE', 'TIMEOUT'].includes(syncStatusUpper)
+                                ? 'offline'
+                                : 'unknown';
 
-                    {/* Desktop Directory Table */}
-                    <div className="hidden md:block overflow-x-auto">
-                      <table className="his-table">
-                        <thead>
-                          <tr>
-                            <th>หมายเลขเครื่อง</th>
-                            <th>ชื่อเครื่องสแกน · สถานที่ติดตั้ง</th>
-                            <th>ที่อยู่เครือข่าย (IP:Port)</th>
-                            <th>ซิงก์สำเร็จล่าสุด</th>
-                            <th>สถานะ</th>
-                            {user.role === 'ADMIN' && <th className="text-right">จัดการ</th>}
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {devices.length === 0 ? (
-                            <TableEmptyState
-                              colSpan={user.role === 'ADMIN' ? 6 : 5}
-                              title="ยังไม่มีข้อมูลเครื่องสแกนที่ลงทะเบียนในระบบ"
-                            />
-                          ) : (
-                            devices.map((d: any) => {
-                              const isEnabled = Number(d.is_enabled) === 1;
-                              return (
-                                <tr key={d.id}>
-                                  <td className="font-mono font-bold text-[#4E3978] whitespace-nowrap">
-                                    #{d.machine_no}
-                                  </td>
-                                  <td>
-                                    <div className="font-semibold text-[#292638]">{d.device_name}</div>
-                                    <div className="text-[12.5px] text-[#777287]">{d.location_name}</div>
-                                  </td>
-                                  <td className="font-mono tabular-nums text-[#292638] whitespace-nowrap">
-                                    {d.ip_address}:{d.device_port}
-                                  </td>
-                                  <td className="font-mono tabular-nums text-[#777287] whitespace-nowrap">
-                                    {d.last_success_at
-                                      ? formatThaiDateTime(d.last_success_at)
-                                      : d.last_sync_status || 'ยังไม่มีประวัติ'}
-                                  </td>
-                                  <td>
-                                    <StatusBadge
-                                      tone={isEnabled ? 'success' : 'neutral'}
-                                      label={isEnabled ? 'เปิดใช้งานปกติ' : 'ปิดชั่วคราว'}
-                                      compact
-                                    />
-                                  </td>
-                                  {user.role === 'ADMIN' && (
-                                    <td className="text-right">
+                          return (
+                            <DeviceCard
+                              key={d.id}
+                              device={{
+                                id: d.id,
+                                machineNo: d.machine_no,
+                                deviceName: d.device_name,
+                                locationName: d.location_name,
+                                ipAddress: d.ip_address,
+                                devicePort: d.device_port,
+                                isEnabled,
+                                networkStatus,
+                                lastSyncAt: d.last_success_at
+                                  ? formatThaiDateTime(d.last_success_at)
+                                  : d.last_sync_status || null,
+                                actions: (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => setActiveScannerTab('TIME_MANAGEMENT')}
+                                      className="ent-btn-secondary h-8 px-2.5 text-[12px]"
+                                    >
+                                      <Clock className="w-3.5 h-3.5 text-[var(--iw-primary)]" />
+                                      <span>ตรวจเวลาเครื่อง</span>
+                                    </button>
+                                    {user.role === 'ADMIN' && (
                                       <button
                                         type="button"
                                         onClick={() => setConfirmToggleScannerTarget(d)}
-                                        className="ent-btn-secondary h-8 px-3 text-[12.5px]"
+                                        className="ent-btn-secondary h-8 px-2.5 text-[12px]"
                                       >
                                         {isEnabled ? 'ปิดใช้งาน' : 'เปิดใช้งาน'}
                                       </button>
-                                    </td>
-                                  )}
-                                </tr>
-                              );
-                            })
-                          )}
-                        </tbody>
-                      </table>
-                    </div>
+                                    )}
+                                  </>
+                                ),
+                              }}
+                            />
+                          );
+                        })}
+                      </div>
+                    )}
                   </>
                 )}
               </div>

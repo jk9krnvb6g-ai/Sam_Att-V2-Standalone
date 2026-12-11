@@ -50,6 +50,7 @@ import { apiRequest, ApiClientError, type UserRole } from '../../services/api.ts
 import { ErrorBanner } from '../StatusText.tsx';
 import {
   ConfirmDialog,
+  DeploymentTimeline,
   MetricStrip,
   NotificationBanner,
   PageHeader,
@@ -58,6 +59,7 @@ import {
   StatusBadge,
   TableEmptyState,
   TableLoadingSkeleton,
+  type DeploymentStageData,
 } from '../common/SharedComponents.tsx';
 import { useToast } from '../common/ToastContext.tsx';
 import { PageHelpAction } from '../common/ContextualHelp.tsx';
@@ -1686,6 +1688,111 @@ export function DeploymentUpdateCenter({
             </div>
           </form>
         )}
+
+        {/* 7-Stage Deployment Governance Pipeline (Master Hotfix #02 Phase 3.12 — Real State Only, Never Simulated) */}
+        {(() => {
+          const jobRunning = activeJob?.status === 'RUNNING' || activeJob?.status === 'PENDING';
+          const jobSuccess = activeJob?.status === 'SUCCESS';
+          const jobFailed = activeJob?.status === 'FAILED' || activeJob?.status === 'ROLLED_BACK';
+          const stepNum = Number(activeJob?.currentStepNumber ?? 0);
+          const availableSnapshots = deployStatus?.availableSnapshots || [];
+          const hasSnapshot = Boolean(lastKnownGood?.present || availableSnapshots.length > 0);
+          const readinessPassed = Boolean(readiness?.canDeploy && readiness?.blockingFailures === 0);
+
+          const governanceStages: DeploymentStageData[] = [
+            {
+              key: 'security-gate',
+              label: 'Security Gate',
+              detail: readiness
+                ? readinessPassed
+                  ? `ผ่าน ${readiness.passedCount}/${readiness.totalChecks}`
+                  : `ติดเงื่อนไข ${readiness.blockingFailures} ข้อ`
+                : 'รอตรวจสอบความพร้อม',
+              status: readiness
+                ? readinessPassed
+                  ? 'pass'
+                  : 'blocked'
+                : 'pending',
+            },
+            {
+              key: 'backup',
+              label: 'Backup & Snapshot',
+              detail: hasSnapshot ? `${availableSnapshots.length} ชุดในระบบ` : 'รอสร้าง Snapshot',
+              status: jobRunning && stepNum === 2
+                ? 'running'
+                : hasSnapshot || jobSuccess
+                  ? 'pass'
+                  : 'pending',
+            },
+            {
+              key: 'recovery-verify',
+              label: 'Recovery Verification',
+              detail: lastKnownGood?.present ? 'ยืนยัน LKG แล้ว' : 'รอตรวจ Integrity',
+              status: lastKnownGood?.present ? 'pass' : 'pending',
+            },
+            {
+              key: 'staging',
+              label: 'Staging & Verify',
+              detail: jobRunning && stepNum >= 3 && stepNum <= 5
+                ? activeJob?.currentStepLabelThai || 'กำลัง Staging'
+                : jobSuccess
+                  ? 'ผ่านการตรวจสอบ Staging'
+                  : 'รอดำเนินการ',
+              status: jobRunning && stepNum >= 3 && stepNum <= 5
+                ? 'running'
+                : jobSuccess
+                  ? 'pass'
+                  : jobFailed && stepNum <= 5
+                    ? 'fail'
+                    : 'pending',
+            },
+            {
+              key: 'activation',
+              label: 'Activation',
+              detail: jobRunning && stepNum >= 6 && stepNum <= 7
+                ? 'กำลังสลับรุ่นทำงาน'
+                : jobSuccess
+                  ? 'เปิดใช้งานแล้ว'
+                  : 'ปิดอัปเดตผ่านเว็บ (Controlled)',
+              status: jobRunning && stepNum >= 6 && stepNum <= 7
+                ? 'running'
+                : jobSuccess
+                  ? 'pass'
+                  : jobFailed && stepNum >= 6
+                    ? 'fail'
+                    : 'pending',
+            },
+            {
+              key: 'health-verify',
+              label: 'Health Verification',
+              detail: jobSuccess
+                ? 'ตรวจสุขภาพหลังอัปเดตผ่าน'
+                : jobRunning && stepNum >= 8
+                  ? 'กำลังตรวจสุขภาพ'
+                  : 'รอหลังเปิดใช้งาน',
+              status: jobRunning && stepNum >= 8
+                ? 'running'
+                : jobSuccess
+                  ? 'pass'
+                  : 'pending',
+            },
+            {
+              key: 'sign-off',
+              label: 'Human Sign-off',
+              detail: jobSuccess
+                ? `ยืนยันโดย ${activeJob?.actorUsername || 'ADMIN'}`
+                : 'ต้องยืนยันโดยผู้ดูแลระบบ',
+              status: jobSuccess ? 'pass' : 'pending',
+            },
+          ];
+
+          return (
+            <DeploymentTimeline
+              stages={governanceStages}
+              testId="deployment-7stage-timeline"
+            />
+          );
+        })()}
 
         <MetricStrip
           items={[
