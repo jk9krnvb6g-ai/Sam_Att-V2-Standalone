@@ -51,6 +51,8 @@ import { ErrorBanner } from '../StatusText.tsx';
 import {
   ConfirmDialog,
   DeploymentTimeline,
+  ExpandablePanel,
+  LiveStatusIndicator,
   MetricStrip,
   NotificationBanner,
   PageHeader,
@@ -1787,10 +1789,59 @@ export function DeploymentUpdateCenter({
           ];
 
           return (
-            <DeploymentTimeline
-              stages={governanceStages}
-              testId="deployment-7stage-timeline"
-            />
+            <div className="space-y-3">
+              <DeploymentTimeline
+                stages={governanceStages}
+                testId="deployment-7stage-timeline"
+              />
+              <ExpandablePanel
+                title="มาตรฐานความปลอดภัยการอัปเดตและจุดกู้คืน (Manual Approval & LKG Governance)"
+                subtitle="ยืนยันตัวตนรุ่นติดตั้ง · ตรวจสอบ approved-releases.json · บังคับอนุมัติโดยผู้ดูแลระบบ (autoUpdate: false)"
+                badge={
+                  <LiveStatusIndicator
+                    state={
+                      jobRunning
+                        ? 'active'
+                        : !identityValid || approvedPolicy?.policyValid === false
+                          ? 'error'
+                          : jobSuccess
+                            ? 'live'
+                            : 'idle'
+                    }
+                    label={
+                      jobRunning
+                        ? 'กำลังดำเนินขั้นตอนอัปเดต'
+                        : !identityValid
+                          ? 'บล็อก: Identity ไม่สมบูรณ์'
+                          : 'Manual Approval Only'
+                    }
+                    testId="deployment-governance-live-indicator"
+                  />
+                }
+                testId="deployment-governance-panel"
+              >
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-[12.5px]">
+                  <div className="p-3 rounded-lg bg-[var(--iw-surface-2)] border border-[var(--iw-border)] space-y-1">
+                    <div className="font-bold text-[var(--iw-text)]">1. Forward-Only Release Policy</div>
+                    <p className="text-[var(--iw-text-secondary)]">
+                      รุ่นที่ติดตั้งต้องผ่านการอนุมัติใน <code className="font-mono">approved-releases.json</code> และพิสูจน์ลำดับ Commit ได้เท่านั้น
+                    </p>
+                  </div>
+                  <div className="p-3 rounded-lg bg-[var(--iw-surface-2)] border border-[var(--iw-border)] space-y-1">
+                    <div className="font-bold text-[var(--iw-text)]">2. No Autonomous Production Deploy</div>
+                    <p className="text-[var(--iw-text-secondary)]">
+                      ระบบอัตโนมัติไม่สามารถสั่ง Update, Rollback หรือเปลี่ยน Schema ฐานข้อมูลได้ ต้องยืนยันโดย ADMIN เท่านั้น
+                    </p>
+                  </div>
+                  <div className="p-3 rounded-lg bg-[var(--iw-surface-2)] border border-[var(--iw-border)] space-y-1">
+                    <div className="font-bold text-[var(--iw-text)]">3. Last Known Good (LKG) Rollback</div>
+                    <p className="text-[var(--iw-text-secondary)]">
+                      สร้าง Snapshot ก่อนสลับรุ่นทำงานทุกครั้ง พร้อมตรวจสอบ Health Check หลังเปิดใช้งาน
+                    </p>
+                  </div>
+                </div>
+              </ExpandablePanel>
+            </div>
           );
         })()}
 

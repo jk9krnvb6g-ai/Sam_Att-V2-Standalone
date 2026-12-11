@@ -32,7 +32,9 @@ import { AttendanceStatusText, ErrorBanner } from '../components/StatusText.tsx'
 import {
   PageHeader,
   SectionHeader,
-  MetricCard,
+  AnimatedMetricCard,
+  AnimatedChart,
+  LiveStatusIndicator,
   ActionCenter,
   ActivityTimeline,
   SkeletonLoader,
@@ -46,6 +48,7 @@ import {
   type PageSizeOption,
   type ActionCenterItem,
   type ActivityTimelineItem,
+  type AnimatedChartSeriesItem,
 } from '../components/common/SharedComponents.tsx';
 import { PageHelpAction } from '../components/common/ContextualHelp.tsx';
 import {
@@ -161,19 +164,22 @@ export function DashboardView({
       totalRulesCount: number;
       runningCount: number;
       failedCount: number;
+      automationCoveragePercent: number;
+      schedulerState?: string;
+      emergencyStopActive?: boolean;
     };
   } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    apiRequest<{ items?: any[] }>('/notifications/center')
+    apiRequest<{ items?: any[] }>('/notifications')
       .then((res) => {
         if (cancelled) return;
         const list = Array.isArray(res?.items) ? res.items : [];
         const mapped: ActivityTimelineItem[] = list.slice(0, 5).map((item, idx) => ({
           id: String(item.id || `notif-${idx}`),
           title: String(item.title || item.message || 'แจ้งเตือนระบบ'),
-          description: item.detail || item.description || undefined,
+          description: item.message || item.detail || item.description || undefined,
           timestamp: item.createdAt ? formatThaiDateTime(item.createdAt) : 'ล่าสุด',
           tone:
             item.severity === 'CRITICAL' || item.severity === 'HIGH'
@@ -181,7 +187,7 @@ export function DashboardView({
               : item.severity === 'WARNING' || item.severity === 'MEDIUM'
                 ? 'warning'
                 : 'info',
-          statusLabel: item.category || undefined,
+          statusLabel: item.source || item.category || undefined,
         }));
         setRecentActivities(mapped);
       })
@@ -221,6 +227,9 @@ export function DashboardView({
               totalRulesCount: Number(autoRes.totalRulesCount ?? 0),
               runningCount: Number(autoRes.runningCount ?? 0),
               failedCount: Number(autoRes.failedCount ?? 0),
+              automationCoveragePercent: Number(autoRes.automationCoveragePercent ?? 0),
+              schedulerState: autoRes.schedulerState || autoRes.controlState?.schedulerState,
+              emergencyStopActive: Boolean(autoRes.controlState?.emergencyStopActive),
             }
           : undefined,
       });
@@ -456,8 +465,30 @@ export function DashboardView({
       });
   }, [data?.departmentBreakdown]);
 
-  const maxChartTotal = useMemo(
-    () => Math.max(1, ...chartBars.map((b) => b.total)),
+  const deptSparklines = useMemo(() => {
+    if (chartBars.length < 2) {
+      return { shifts: undefined, onTime: undefined, late: undefined, noScan: undefined };
+    }
+    return {
+      shifts: chartBars.map((b) => b.total),
+      onTime: chartBars.map((b) => b.onTime),
+      late: chartBars.map((b) => b.late),
+      noScan: chartBars.map((b) => b.noScan),
+    };
+  }, [chartBars]);
+
+  const animatedChartItems: AnimatedChartSeriesItem[] = useMemo(
+    () =>
+      chartBars.map((bar) => ({
+        id: bar.name,
+        label: bar.name,
+        value: bar.total,
+        secondaryValue: bar.late + bar.noScan,
+        secondaryLabel: `สาย ${bar.late} / ขาด ${bar.noScan}`,
+        unit: 'เวร',
+        tone: bar.noScan > 0 ? 'warning' : bar.late > 0 ? 'primary' : 'teal',
+        onClick: () => setDepartment((prev) => (prev === bar.name ? '' : bar.name)),
+      })),
     [chartBars]
   );
 
@@ -708,56 +739,64 @@ export function DashboardView({
             </div>
           )}
 
-          {/* ROW 2: 5 Executive KPI MetricCards */}
+          {/* ROW 2: 5 Executive KPI AnimatedMetricCards (Smart Motion Engine) */}
           <section
             aria-label="ตัวชี้วัดสำคัญประจำช่วงเวลา"
             className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4"
           >
-            <MetricCard
+            <AnimatedMetricCard
               label="บุคลากรที่มีตารางเวร"
-              value={Number(kpi.evaluatedPersonnelCount ?? 0)}
+              numericValue={Number(kpi.evaluatedPersonnelCount ?? 0)}
               unit={`/ ${data.activePersonnelTotal ?? 0} คน`}
               subtitle={`เวรปฏิบัติงานรวม ${totalShiftsCount.toLocaleString('th-TH')} เวร`}
               tone="default"
+              sparkline={deptSparklines.shifts}
+              sparklineLabel="ปริมาณเวรแยกตามกลุ่มงานจริง"
               icon={<Users className="w-4.5 h-4.5" />}
               onClick={() => openKpiDrilldown('ALL')}
               actionLabel="ดูทั้งหมด"
               testId="dashboard-kpi-personnel"
             />
-            <MetricCard
+            <AnimatedMetricCard
               label="สแกนเข้า–ออกปกติ"
-              value={statusNormalCount}
+              numericValue={statusNormalCount}
               unit={`เวร (${normalPct}%)`}
               subtitle="ลงเวลาครบถ้วนตามตารางเวร"
               tone="success"
+              sparkline={deptSparklines.onTime}
+              sparklineLabel="สแกนปกติแยกตามกลุ่มงานจริง"
               icon={<CheckCircle2 className="w-4.5 h-4.5" />}
               onClick={() => openKpiDrilldown('NORMAL')}
               actionLabel="ดูรายชื่อ"
               testId="dashboard-kpi-normal"
             />
-            <MetricCard
+            <AnimatedMetricCard
               label="จำนวนครั้งที่มาสาย"
-              value={Number(kpi.lateOccurrences ?? 0)}
+              numericValue={Number(kpi.lateOccurrences ?? 0)}
               unit="ครั้ง"
               subtitle={`${kpi.latePeople ?? 0} คน · สะสม ${kpi.totalLateMinutes ?? 0} น. (เฉลี่ย ${kpi.avgLateMinutesPerOccurrence ?? 0} น.)`}
               tone="warning"
+              sparkline={deptSparklines.late}
+              sparklineLabel="จำนวนครั้งมาสายแยกตามกลุ่มงานจริง"
               icon={<Clock className="w-4.5 h-4.5" />}
               onClick={() => openKpiDrilldown('LATE')}
               actionLabel="เจาะลึก"
               testId="dashboard-kpi-late"
             />
-            <MetricCard
+            <AnimatedMetricCard
               label="รอตรวจสอบโดย HR"
-              value={Number(kpi.pendingReviewCount ?? 0)}
+              numericValue={Number(kpi.pendingReviewCount ?? 0)}
               unit="รายการ"
               subtitle={`ขาดสแกน ${statusNoScanCount} · ไม่สแกนออก ${statusMissingOutCount}`}
               tone={Number(kpi.pendingReviewCount ?? 0) > 0 ? 'danger' : 'success'}
+              sparkline={deptSparklines.noScan}
+              sparklineLabel="รายการขาดสแกนแยกตามกลุ่มงานจริง"
               icon={<AlertTriangle className="w-4.5 h-4.5" />}
               onClick={() => openKpiDrilldown('PENDING_REVIEW')}
               actionLabel="ตรวจรายการ"
               testId="dashboard-kpi-pending"
             />
-            <MetricCard
+            <AnimatedMetricCard
               label="เครื่องสแกนพร้อมใช้งาน"
               value={
                 scannerTotalCount > 0
@@ -814,97 +853,32 @@ export function DashboardView({
 
           {/* ROW 3: Attendance Comparison Chart (7 cols) + Prioritized Action Center (5 cols) */}
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-stretch">
-            {/* Left 7 Cols: Department Attendance Volume & Anomaly Chart */}
-            <section
-              aria-label="กราฟเปรียบเทียบการลงเวลารายกลุ่มงาน"
-              className="xl:col-span-7 his-surface flex flex-col overflow-hidden"
-            >
-              <div className="px-5 py-4 border-b border-[var(--iw-border)] flex flex-wrap items-center justify-between gap-2">
-                <SectionHeader
-                  title="ภาพรวมปริมาณเวรและสถานะการลงเวลารายกลุ่มงาน"
-                  subtitle="แสดงสูงสุด 8 กลุ่มงานที่มีปริมาณเวรสูงสุดในช่วงเวลาที่เลือก (ข้อมูลจริงจากฐานข้อมูล)"
-                />
-                <div className="flex items-center gap-3 text-[11.5px] text-[var(--iw-text-secondary)]">
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="w-2.5 h-2.5 rounded-xs bg-[var(--iw-success)]" />
-                    ปกติ
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="w-2.5 h-2.5 rounded-xs bg-[var(--iw-warning)]" />
-                    สาย
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="w-2.5 h-2.5 rounded-xs bg-[var(--iw-danger)]" />
-                    ขาดสแกน
-                  </span>
-                </div>
-              </div>
-
-              <div className="p-5 flex-1 flex flex-col justify-center">
-                {chartBars.length === 0 ? (
-                  <div className="py-10 text-center space-y-2 text-[var(--iw-text-secondary)]">
-                    <BarChart3 className="w-8 h-8 mx-auto text-[var(--iw-text-muted)]" />
-                    <div className="text-[14px] font-semibold text-[var(--iw-text)]">
-                      ยังไม่มีข้อมูลรายกลุ่มงานสำหรับสร้างกราฟในช่วงเวลานี้
-                    </div>
-                    <div className="text-[12.5px]">
-                      เลือกช่วงวันที่หรือกลุ่มงานอื่นเพื่อตรวจสอบสถิติ
-                    </div>
-                  </div>
-                ) : (
-                  <div className="space-y-3.5">
-                    {chartBars.map((bar) => {
-                      const barWidthPct = Math.max(4, Math.round((bar.total / maxChartTotal) * 100));
-                      const onTimeW = bar.total > 0 ? (bar.onTime / bar.total) * 100 : 0;
-                      const lateW = bar.total > 0 ? (bar.late / bar.total) * 100 : 0;
-                      const noScanW = bar.total > 0 ? (bar.noScan / bar.total) * 100 : 0;
-                      return (
-                        <div key={bar.name} className="space-y-1">
-                          <div className="flex items-center justify-between gap-2 text-[12.5px]">
-                            <span className="font-semibold text-[var(--iw-text)] truncate max-w-[65%]">
-                              {bar.name}
-                            </span>
-                            <span className="font-mono tabular-nums text-[var(--iw-text-secondary)] shrink-0">
-                              <strong className="text-[var(--iw-text)]">{bar.total}</strong> เวร
-                              {bar.late > 0 ? ` · สาย ${bar.late}` : ''}
-                              {bar.noScan > 0 ? ` · ขาด ${bar.noScan}` : ''}
-                            </span>
-                          </div>
-                          <div className="h-3 w-full rounded-full bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)] overflow-hidden">
-                            <div
-                              className="h-full flex iw-chart-bar rounded-full overflow-hidden"
-                              style={{ width: `${barWidthPct}%` }}
-                            >
-                              {onTimeW > 0 && (
-                                <div
-                                  style={{ width: `${onTimeW}%` }}
-                                  className="bg-[var(--iw-success)] h-full"
-                                  title={`ปกติ: ${bar.onTime} เวร`}
-                                />
-                              )}
-                              {lateW > 0 && (
-                                <div
-                                  style={{ width: `${lateW}%` }}
-                                  className="bg-[var(--iw-warning)] h-full"
-                                  title={`สาย: ${bar.late} ครั้ง`}
-                                />
-                              )}
-                              {noScanW > 0 && (
-                                <div
-                                  style={{ width: `${noScanW}%` }}
-                                  className="bg-[var(--iw-danger)] h-full"
-                                  title={`ขาดสแกน: ${bar.noScan} เวร`}
-                                />
-                              )}
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            </section>
+            {/* Left 7 Cols: Interactive AnimatedChart — Department Attendance Comparison */}
+            <div className="xl:col-span-7 flex flex-col">
+              <AnimatedChart
+                title="ภาพรวมปริมาณเวรและสถานะการลงเวลารายกลุ่มงาน"
+                subtitle="แสดงสูงสุด 8 กลุ่มงานที่มีปริมาณเวรสูงสุด (คลิกกลุ่มงานเพื่อกรองข้อมูลทันที · ข้อมูลจริงจากฐานข้อมูล)"
+                items={animatedChartItems}
+                emptyText="ยังไม่มีข้อมูลรายกลุ่มงานสำหรับสร้างกราฟในช่วงเวลานี้"
+                testId="dashboard-department-animated-chart"
+                headerAction={
+                  department ? (
+                    <button
+                      type="button"
+                      onClick={() => setDepartment('')}
+                      className="text-[12px] font-semibold text-[var(--iw-primary)] hover:underline cursor-pointer"
+                    >
+                      ล้างตัวกรอง: {department}
+                    </button>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--iw-text-secondary)]">
+                      <BarChart3 className="w-3.5 h-3.5 text-[var(--iw-primary)]" aria-hidden="true" />
+                      Interactive Bar Chart
+                    </span>
+                  )
+                }
+              />
+            </div>
 
             {/* Right 5 Cols: Prioritized Action Center */}
             <div className="xl:col-span-5 flex flex-col">
@@ -1255,13 +1229,35 @@ export function DashboardView({
                       <Cpu className="w-4 h-4 text-[var(--iw-primary)]" />
                       <span>
                         ระบบอัตโนมัติ: เปิดใช้งาน {adminOpsSummary.automation.enabledRulesCount}/
-                        {adminOpsSummary.automation.totalRulesCount} กฎ · กำลังรัน{' '}
+                        {adminOpsSummary.automation.totalRulesCount} กฎ (ความครอบคลุม{' '}
+                        {adminOpsSummary.automation.automationCoveragePercent}%) · กำลังรัน{' '}
                         {adminOpsSummary.automation.runningCount}
                         {adminOpsSummary.automation.failedCount > 0
                           ? ` · ล้มเหลว ${adminOpsSummary.automation.failedCount}`
                           : ''}
                       </span>
                     </span>
+                    <LiveStatusIndicator
+                      state={
+                        adminOpsSummary.automation.emergencyStopActive
+                          ? 'error'
+                          : adminOpsSummary.automation.schedulerState === 'PAUSED'
+                            ? 'paused'
+                            : adminOpsSummary.automation.runningCount > 0
+                              ? 'active'
+                              : 'live'
+                      }
+                      label={
+                        adminOpsSummary.automation.emergencyStopActive
+                          ? 'Emergency Stop'
+                          : adminOpsSummary.automation.schedulerState === 'PAUSED'
+                            ? 'Paused'
+                            : adminOpsSummary.automation.runningCount > 0
+                              ? 'กำลังประมวลผล'
+                              : 'พร้อมทำงาน'
+                      }
+                      testId="dashboard-ops-live-indicator"
+                    />
                   </div>
                 )}
 

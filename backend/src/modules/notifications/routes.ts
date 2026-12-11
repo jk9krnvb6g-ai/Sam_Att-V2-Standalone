@@ -1,12 +1,13 @@
 /**
  * ============================================================================
- * REST API Routes — Intelligent Notification Center (Phase 4.7)
+ * REST API Routes — Intelligent Notification Center (Phase 7)
  * File: backend/src/modules/notifications/routes.ts
  * ============================================================================
  */
 import { Router } from 'express';
 import { requireAuth } from '../../middleware/auth.ts';
 import {
+  acknowledgeNotificationForUser,
   generateNotificationsForUser,
   markAllNotificationsReadForUser,
   markNotificationReadForUser,
@@ -38,6 +39,27 @@ notificationsRouter.post('/notifications/:id/read', requireAuth, (req, res) => {
   }
   markNotificationReadForUser(req.user!.username, id);
   res.json({ status: 'READ', id, requestId: req.requestId });
+});
+
+notificationsRouter.post('/notifications/:id/acknowledge', requireAuth, (req, res) => {
+  const id = String(req.params.id || '').trim();
+  if (!id) {
+    res.status(400).json({ error: 'VALIDATION_ERROR', message: 'ต้องระบุรหัสการแจ้งเตือน' });
+    return;
+  }
+  const cooldownRaw =
+    req.body && typeof req.body === 'object' && typeof req.body.cooldownMinutes === 'number'
+      ? req.body.cooldownMinutes
+      : 60;
+  const ack = acknowledgeNotificationForUser(req.user!.username, id, cooldownRaw);
+  res.json({
+    status: 'ACKNOWLEDGED',
+    id,
+    acknowledged: true,
+    acknowledgedAt: ack.acknowledgedAt,
+    acknowledgedBy: ack.acknowledgedBy,
+    requestId: req.requestId,
+  });
 });
 
 notificationsRouter.post('/notifications/read-all', requireAuth, async (req, res, next) => {

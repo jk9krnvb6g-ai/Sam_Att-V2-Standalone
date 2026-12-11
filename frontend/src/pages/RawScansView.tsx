@@ -34,6 +34,8 @@ import {
   PageHeader,
   SectionHeader,
   MetricCard,
+  AnimatedMetricCard,
+  LiveStatusIndicator,
   WorkflowPipeline,
   DeviceCard,
   StatusBadge,
@@ -1198,70 +1200,120 @@ export function RawScansView({
                 ? `พอร์ตจริงในระบบ: ${uniquePorts.join(', ')}`
                 : 'อ้างอิงตาม IP:Port ของแต่ละเครื่อง';
 
+            const lastSuccessDeviceTs = devices
+              .map((d) => d.last_success_at)
+              .filter(Boolean)
+              .sort()
+              .reverse()[0];
+
             return (
-              <section
-                aria-label="ตัวชี้วัดศูนย์ควบคุมเครื่องสแกน"
-                data-testid="scanner-command-kpis"
-                className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4"
-              >
-                <MetricCard
-                  label="เครื่องที่ลงทะเบียน (เปิดใช้งาน)"
-                  value={activeDevicesCount}
-                  unit={`/ ${devices.length} เครื่อง`}
-                  subtitle={portSummary}
-                  tone="brand"
-                  icon={<Radio className="w-4.5 h-4.5" />}
-                  onClick={() => setActiveScannerTab('DEVICES')}
-                  actionLabel="ดูเครื่องทั้งหมด"
-                />
-                <MetricCard
-                  label="ซิงก์สำเร็จล่าสุด (Online)"
-                  value={onlineOrSuccessCount}
-                  unit="เครื่อง"
-                  subtitle="ยืนยันจากผลเชื่อมต่อครั้งล่าสุด"
-                  tone={onlineOrSuccessCount > 0 ? 'success' : 'default'}
-                  icon={<CheckCircle2 className="w-4.5 h-4.5" />}
-                  onClick={() => setActiveScannerTab('DEVICES')}
-                />
-                <MetricCard
-                  label="เชื่อมต่อขัดข้อง / ออฟไลน์"
-                  value={offlineOrFailedCount}
-                  unit="เครื่อง"
-                  subtitle={`ยังไม่เคยซิงก์ ${uncheckedDeviceCount} เครื่อง`}
-                  tone={offlineOrFailedCount > 0 ? 'danger' : 'default'}
-                  icon={<AlertTriangle className="w-4.5 h-4.5" />}
-                  onClick={() => setActiveScannerTab('TIME_MANAGEMENT')}
-                  actionLabel="ตรวจเวลา/เครือข่าย"
-                />
-                <MetricCard
-                  label="ซิงก์อัตโนมัติตามช่วงเวลา"
-                  value={autoSyncEnabled ? `ทุก ${autoSyncIntervalMinutes}` : 'ปิดชั่วคราว'}
-                  unit={autoSyncEnabled ? 'นาที' : undefined}
-                  subtitle={
-                    schedulerStatus?.nextSyncAt
-                      ? `รอบถัดไป: ${formatThaiDateTime(schedulerStatus.nextSyncAt)}`
-                      : `รอบคงที่ ${activeSchedulesCount} รอบ/วัน`
-                  }
-                  tone="info"
-                  icon={<Clock className="w-4.5 h-4.5" />}
-                  onClick={() => setActiveScannerTab('SCHEDULES')}
-                  actionLabel="ตั้งค่ารอบ"
-                />
-                <MetricCard
-                  label="สแกนที่ยังไม่จับคู่บุคลากร"
-                  value={unmatchedRawCount}
-                  unit="รายการ"
-                  subtitle={
-                    historyItems[0]?.started_at
-                      ? `รันล่าสุด: ${formatThaiDateTime(historyItems[0].started_at)}`
-                      : 'ยังไม่มีประวัติการซิงก์'
-                  }
-                  tone={unmatchedRawCount > 0 ? 'warning' : 'default'}
-                  icon={<History className="w-4.5 h-4.5" />}
-                  onClick={onNavigate ? () => onNavigate('rawScans') : undefined}
-                  actionLabel={onNavigate ? 'ตรวจสอบ' : undefined}
-                />
-              </section>
+              <div className="space-y-4">
+                <div className="iw-surface-layered px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <LiveStatusIndicator
+                      state={
+                        syncingHardware
+                          ? 'active'
+                          : offlineOrFailedCount > 0
+                            ? 'error'
+                            : onlineOrSuccessCount > 0
+                              ? 'live'
+                              : 'idle'
+                      }
+                      label={
+                        syncingHardware
+                          ? 'กำลังดึงข้อมูลจากเครื่องสแกน'
+                          : offlineOrFailedCount > 0
+                            ? `พบเครื่องขัดข้อง ${offlineOrFailedCount} เครื่อง`
+                            : onlineOrSuccessCount > 0
+                              ? `ออนไลน์ล่าสุด ${onlineOrSuccessCount}/${activeDevicesCount} เครื่อง`
+                              : 'รอการซิงก์ครั้งแรก'
+                      }
+                      detail={
+                        schedulerStatus?.nextSyncAt
+                          ? `รอบอัตโนมัติถัดไป ${formatThaiDateTime(schedulerStatus.nextSyncAt)}`
+                          : undefined
+                      }
+                      testId="scanner-command-live-indicator"
+                    />
+                    <span className="text-[12px] text-[var(--iw-text-secondary)]">
+                      ซิงก์สำเร็จล่าสุด:{' '}
+                      <strong className="font-mono text-[var(--iw-text)]">
+                        {lastSuccessDeviceTs ? formatThaiDateTime(lastSuccessDeviceTs) : 'ยังไม่มีประวัติ'}
+                      </strong>
+                    </span>
+                  </div>
+                  <StatusBadge
+                    tone="info"
+                    compact
+                    label="Read-Only Clock Drift Check · ห้ามปรับเวลาอัตโนมัติ"
+                  />
+                </div>
+
+                <section
+                  aria-label="ตัวชี้วัดศูนย์ควบคุมเครื่องสแกน"
+                  data-testid="scanner-command-kpis"
+                  className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4"
+                >
+                  <AnimatedMetricCard
+                    label="เครื่องที่ลงทะเบียน (เปิดใช้งาน)"
+                    numericValue={activeDevicesCount}
+                    unit={`/ ${devices.length} เครื่อง`}
+                    subtitle={portSummary}
+                    tone="brand"
+                    icon={<Radio className="w-4.5 h-4.5" />}
+                    onClick={() => setActiveScannerTab('DEVICES')}
+                    actionLabel="ดูเครื่องทั้งหมด"
+                  />
+                  <AnimatedMetricCard
+                    label="ซิงก์สำเร็จล่าสุด (Online)"
+                    numericValue={onlineOrSuccessCount}
+                    unit="เครื่อง"
+                    subtitle="ยืนยันจากผลเชื่อมต่อครั้งล่าสุด"
+                    tone={onlineOrSuccessCount > 0 ? 'success' : 'default'}
+                    icon={<CheckCircle2 className="w-4.5 h-4.5" />}
+                    onClick={() => setActiveScannerTab('DEVICES')}
+                  />
+                  <AnimatedMetricCard
+                    label="เชื่อมต่อขัดข้อง / ออฟไลน์"
+                    numericValue={offlineOrFailedCount}
+                    unit="เครื่อง"
+                    subtitle={`ยังไม่เคยซิงก์ ${uncheckedDeviceCount} เครื่อง`}
+                    tone={offlineOrFailedCount > 0 ? 'danger' : 'default'}
+                    icon={<AlertTriangle className="w-4.5 h-4.5" />}
+                    onClick={() => setActiveScannerTab('TIME_MANAGEMENT')}
+                    actionLabel="ตรวจเวลา/เครือข่าย"
+                  />
+                  <AnimatedMetricCard
+                    label="ซิงก์อัตโนมัติตามช่วงเวลา"
+                    value={autoSyncEnabled ? `ทุก ${autoSyncIntervalMinutes}` : 'ปิดชั่วคราว'}
+                    unit={autoSyncEnabled ? 'นาที' : undefined}
+                    subtitle={
+                      schedulerStatus?.nextSyncAt
+                        ? `รอบถัดไป: ${formatThaiDateTime(schedulerStatus.nextSyncAt)}`
+                        : `รอบคงที่ ${activeSchedulesCount} รอบ/วัน`
+                    }
+                    tone="info"
+                    icon={<Clock className="w-4.5 h-4.5" />}
+                    onClick={() => setActiveScannerTab('SCHEDULES')}
+                    actionLabel="ตั้งค่ารอบ"
+                  />
+                  <AnimatedMetricCard
+                    label="สแกนที่ยังไม่จับคู่บุคลากร"
+                    numericValue={unmatchedRawCount}
+                    unit="รายการ"
+                    subtitle={
+                      historyItems[0]?.started_at
+                        ? `รันล่าสุด: ${formatThaiDateTime(historyItems[0].started_at)}`
+                        : 'ยังไม่มีประวัติการซิงก์'
+                    }
+                    tone={unmatchedRawCount > 0 ? 'warning' : 'default'}
+                    icon={<History className="w-4.5 h-4.5" />}
+                    onClick={onNavigate ? () => onNavigate('rawScans') : undefined}
+                    actionLabel={onNavigate ? 'ตรวจสอบ' : undefined}
+                  />
+                </section>
+              </div>
             );
           })()}
 

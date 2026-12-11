@@ -2,6 +2,31 @@
 
 ---
 
+## [v2.0.0-iw-hf03 (Development Candidate) — MASTER HOTFIX #03 FINAL: Intelligent Automation Experience — Premium Interactive UI, Real-Time Workflow & Autonomous Operations (SAM-DEV V1.3)] — 2026-12-11
+
+ยกระดับ **SAM_ATT V2 — Intelligent Workspace** สู่ **Intelligent Automation Experience** ครบทั้ง 10 เฟส บนฐาน **MASTER HOTFIX #02 FINAL (`package.json` `"version": "2.0.0"` คงเดิม, ไม่มี Database Migration ใหม่, ไม่แก้ไข `approved-releases.json`, `ScannerSyncCli.exe` หรือ `scripts/backup.ps1`, ไม่ปล่อยขึ้น Production)**:
+
+1. **Offline Intranet Design Tokens & 12-Component Smart Motion Engine (`index.html`, `frontend/src/index.css`, `SmartMotionEngine.tsx`, `SharedComponents.tsx`):**
+   - ลบลิงก์ Google Fonts CDN ภายนอกออกจาก `index.html` ให้ทำงานแบบ **100% Offline Intranet** ด้วยฟอนต์ไทยท้องถิ่น (`Noto Sans Thai` / `Sarabun`)
+   - เพิ่มพื้นผิว Dark Mode ระดับ HF03 (`#111722`, `#182334`, `#1B2535`), สีเน้น Cyan (`#60CDE9`) & Teal (`#5ADBB2`) และเงาเรืองแสงนุ่มนวล พร้อมคอมโพเนนต์ Smart Motion Engine มาตรฐาน **12 ตัว** (`AnimatedNumber`, `AnimatedMetricCard`, `AnimatedChart`, `LiveStatusIndicator`, `WorkflowStage`, `AnimatedConnector`, `JobProgress`, `ActivityTimeline`, `InteractiveTopology`, `ExpandablePanel`, `MotionDrawer`, `MotionDialog`) ที่รองรับ `IntersectionObserver`, ยกเลิก RAF เมื่อ Unmount, `prefers-reduced-motion` และไม่มี WebGL/Three.js
+2. **Real-Time Workflow Event Stream (`backend/src/modules/automation/events.ts`, `routes.ts`, `frontend/src/hooks/useAutomationEventStream.ts`, `api.ts`):**
+   - สร้าง Event Bus ฝั่งเซิร์ฟเวอร์ครบ **13 ประเภทเหตุการณ์** และ **6 ขั้นตอนมาตรฐาน (`CANONICAL_PIPELINE_STAGES`)** พร้อมลำดับ `sequence` เพิ่มขึ้นเสมอ, สถานะ `NOT_APPLICABLE` แบบตรงไปตรงมา (ห้ามอนุมานขั้นตอนจาก `progressPercent`) และ `sanitizeEventText()` กรอง Bearer Token/รหัสผ่าน/เลขบัตรประชาชน 13 หลัก
+   - เปิดช่องทาง Authenticated SSE (`GET /automation/events/stream`, Heartbeat 15 วินาที, ปิด Listener สะอาดเมื่อหลุดการเชื่อมต่อ) + Catch-up (`GET /automation/events`) และ Client Hook พร้อมตรวจจับ Stale 38 วินาที, Exponential Backoff และ Controlled 15s Polling Fallback
+3. **Autonomous Operations Engine & Safety Control Plane (`backend/src/modules/automation/engine.ts`, `routes.ts`, `notifications/service.ts`, `notifications/routes.ts`):**
+   - ขยาย Allowlisted Task Registry เป็น **12 งานที่ผ่านการอนุมัติ** (ทุกงานปิดเป็นค่าเริ่มต้น `enabled: false`, `triggerOnParentSuccess: false`), เพิ่ม Dependency Chaining ที่ทำงานเฉพาะเมื่อต้นทาง **`SUCCESS`** จริง, เพิ่มคำสั่ง **Pause / Resume** และ **Emergency Stop** (`503 AUTOMATION_EMERGENCY_STOP_ACTIVE`) เฉพาะ `ADMIN`, เพิ่มตัวชี้วัดครบ **10 Operations Command Center Metrics** และคงการบล็อก **`403 HUMAN_APPROVAL_REQUIRED`** ครบทั้ง **9 การกระทำที่ต้องอนุมัติโดยมนุษย์** (รวม `SCANNER_CLOCK_ADJUSTMENT`)
+   - อัปเกรด Notification Center ครบ **8 หมวดเหตุการณ์ปฏิบัติการ**, แหล่งที่มา (`source`), `cooldownMinutes`, ปุ่มรับทราบ (`POST /notifications/:id/acknowledge`) และคงสิทธิ์ `GENERAL_USER` Own-Only อย่างเคร่งครัด
+4. **Intelligent Operations Command Center & Workspace Upgrades (`AutomationCenterView.tsx`, `DashboardView.tsx`, `SystemHealthView.tsx`, `RawScansView.tsx`, `ScannerTimeManagementPanel.tsx`, `DeploymentUpdateCenter.tsx`, `NotificationCenterPopover.tsx`):**
+   - ปรับโฉม `AutomationCenterView.tsx` เป็น **Intelligent Operations Command Center** เชื่อม SSE จริง ครบ 10 KPIs, 6-Stage Server-Driven Pipeline + Stage Detail `MotionDrawer`, Live Event Feed (`ExpandablePanel`), Pause/Resume & Emergency Stop (`MotionDialog`) และ Allowlisted Rule Builder 12 งาน
+   - แก้ไข `DashboardView.tsx` (`/notifications/center` -> `/notifications`) พร้อม `AnimatedMetricCard` + Sparklines จริง + `AnimatedChart`; อัปเกรด `SystemHealthView.tsx` (`InteractiveTopology` + 5-Minute Stale Detection + `MotionDrawer`), `RawScansView.tsx` & `ScannerTimeManagementPanel.tsx` (Read-Only Clock Drift Badges), และ `DeploymentUpdateCenter.tsx` (Manual Approval & LKG Governance Panel) โดยคง `HrAttendanceView.tsx` (`CenteredModal` + `reviewSubmitLockRef`) ครบ 100%
+5. **Root `ECONNRESET` Resolution, Verification & Phase 10 Documentation (`scanner-time-management-hf24.test.ts`, `intelligent-workspace-hotfix03.test.ts`, `Docs/INTELLIGENT_WORKSPACE_HOTFIX_03_REPORT.md`):**
+   - แก้ไขรากเหง้า `ECONNRESET` ใน `backend/tests/scanner-time-management-hf24.test.ts` ด้วย `startIsolatedTestServer(app)` (`Connection: close` + Clean Request Drain โดยไม่ใช้ Retry Masking) — ผ่าน **23/23 กลุ่มใน 7.6 วินาที**
+   - เพิ่มชุดทดสอบ `backend/tests/intelligent-workspace-hotfix03.test.ts` (**11/11 PASS**) และจัดทำรายงานครบ 16 Deliverables (`Docs/INTELLIGENT_WORKSPACE_HOTFIX_03_REPORT.md`)
+   - **VERIFIED (Linux Container `Node.js v22.23.5`):** `npm run typecheck` PASS, `npm run lint` PASS, `npm run build` PASS, `npm test` **337/337 PASS**, `npm run test:ci` **24/24 PASS**, Clean Extracted Release Parity ใน `/tmp` **337/337 PASS**
+   - **Screenshots, Screen Recordings, Browser FPS & Windows CI Artifact:** **`NOT RUN / BLOCKED`** (ไม่มี Browser Binary และ Windows Runner ใน Linux Container)
+   - **สถานะสุดท้าย:** **`DEVELOPMENT COMPLETE — PENDING HUMAN VISUAL ACCEPTANCE`**
+
+---
+
 ## [v2.0.0-iw-hf02 (Development Candidate) — MASTER HOTFIX #02 FINAL: Complete Visual Redesign & UX/UI Parity (SAM-DEV V1.3)] — 2026-12-11
 
 ปรับโฉมส่วนติดต่อผู้ใช้ (Frontend Visual Redesign & UX/UI Parity) ของ **SAM_ATT V2 — Intelligent Workspace** ครบทั้ง 6 เฟส บนฐาน **MASTER HOTFIX #01 (`package.json` `"version": "2.0.0"` คงเดิม, ไม่เปลี่ยน Backend Architecture, ไม่มี Database Migration ใหม่, ไม่แก้ไข `approved-releases.json` หรือ `ScannerSyncCli.exe`, ไม่ปล่อยขึ้น Production)**:

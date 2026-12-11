@@ -8,6 +8,7 @@ import {
   AlertTriangle,
   Info,
   CheckCircle2,
+  Check,
   X,
 } from 'lucide-react';
 import { apiRequest } from '../../services/api.ts';
@@ -19,14 +20,18 @@ export interface WorkspaceNotificationItem {
   dedupeKey: string;
   category: string;
   categoryLabelThai: string;
+  source?: string;
   severity: 'CRITICAL' | 'WARNING' | 'INFO';
   title: string;
   message: string;
   actionLabel?: string;
   targetView?: NavViewKey;
   count?: number;
+  cooldownMinutes?: number;
   createdAt: string;
   isRead: boolean;
+  acknowledged?: boolean;
+  acknowledgedAt?: string | null;
 }
 
 export function NotificationCenterPopover({
@@ -81,7 +86,7 @@ export function NotificationCenterPopover({
     };
   }, [open]);
 
-  async function markOneRead(item: WorkspaceNotificationItem) {
+  async function markOneReadAndNavigate(item: WorkspaceNotificationItem) {
     if (!item.isRead) {
       setItems((prev) => prev.map((x) => (x.id === item.id ? { ...x, isRead: true } : x)));
       setUnreadCount((c) => Math.max(0, c - 1));
@@ -96,6 +101,36 @@ export function NotificationCenterPopover({
     if (item.targetView) {
       onNavigate(item.targetView);
       setOpen(false);
+    }
+  }
+
+  async function acknowledgeItem(e: React.MouseEvent, item: WorkspaceNotificationItem) {
+    e.stopPropagation();
+    setItems((prev) =>
+      prev.map((x) =>
+        x.id === item.id ? { ...x, isRead: true, acknowledged: true } : x
+      )
+    );
+    if (!item.isRead) {
+      setUnreadCount((c) => Math.max(0, c - 1));
+    }
+    try {
+      const res = await apiRequest<{ acknowledgedAt?: string }>(
+        `/notifications/${encodeURIComponent(item.id)}/acknowledge`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ cooldownMinutes: item.cooldownMinutes || 60 }),
+        }
+      );
+      if (res.acknowledgedAt) {
+        setItems((prev) =>
+          prev.map((x) =>
+            x.id === item.id ? { ...x, acknowledgedAt: res.acknowledgedAt ?? null } : x
+          )
+        );
+      }
+    } catch {
+      // best-effort sync
     }
   }
 
@@ -138,7 +173,7 @@ export function NotificationCenterPopover({
         <div
           role="dialog"
           aria-label="รายการแจ้งเตือนเชิงปฏิบัติการ"
-          className="fixed sm:absolute right-3 sm:right-0 left-3 sm:left-auto top-[62px] sm:top-full sm:mt-2 sm:w-[400px] bg-[var(--surface-card)] border border-[var(--border-subtle)] rounded-xl shadow-2xl z-[60] overflow-hidden iw-slide-up"
+          className="fixed sm:absolute right-3 sm:right-0 left-3 sm:left-auto top-[62px] sm:top-full sm:mt-2 sm:w-[430px] bg-[var(--surface-card)] border border-[var(--border-subtle)] rounded-xl shadow-2xl z-[60] overflow-hidden iw-slide-up"
         >
           <div className="px-4 py-3 bg-[var(--bg-canvas)] border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
             <div>
@@ -146,7 +181,7 @@ export function NotificationCenterPopover({
                 ศูนย์การแจ้งเตือนอัจฉริยะ
               </div>
               <div className="text-[11.5px] text-[var(--text-secondary)]">
-                แจ้งเตือนเชิงปฏิบัติการตามสิทธิ์ ({unreadCount} ยังไม่อ่าน)
+                แจ้งเตือนเชิงปฏิบัติการ 8 เหตุการณ์หลัก ({unreadCount} ยังไม่อ่าน)
               </div>
             </div>
             <div className="flex items-center gap-1">
@@ -182,7 +217,7 @@ export function NotificationCenterPopover({
             </div>
           </div>
 
-          <div className="max-h-[60vh] overflow-y-auto divide-y divide-[var(--border-subtle)]">
+          <div className="max-h-[62vh] overflow-y-auto divide-y divide-[var(--border-subtle)]">
             {items.length === 0 ? (
               <div className="py-10 px-4 text-center space-y-1.5">
                 <CheckCircle2 className="w-7 h-7 text-[var(--status-success)] mx-auto" />
@@ -209,12 +244,19 @@ export function NotificationCenterPopover({
                       : 'text-[var(--status-info)] bg-[var(--status-info-bg)]';
 
                 return (
-                  <button
+                  <div
                     key={item.id}
-                    type="button"
-                    onClick={() => void markOneRead(item)}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => void markOneReadAndNavigate(item)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        void markOneReadAndNavigate(item);
+                      }
+                    }}
                     className={`w-full px-4 py-3 text-left flex items-start gap-3 transition-colors cursor-pointer hover:bg-[var(--surface-hover)] ${
-                      item.isRead ? 'opacity-75' : 'bg-[var(--lavender-soft)]/35'
+                      item.isRead ? 'opacity-80' : 'bg-[var(--lavender-soft)]/35'
                     }`}
                   >
                     <div
@@ -225,14 +267,22 @@ export function NotificationCenterPopover({
                     </div>
                     <div className="flex-1 min-w-0 space-y-1">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11.5px] font-semibold text-[var(--brand-primary)] truncate">
+                        <span className="text-[11px] font-semibold text-[var(--brand-primary)] truncate">
                           {item.categoryLabelThai}
+                          {item.source ? ` · ${item.source}` : ''}
                         </span>
-                        {!item.isRead && (
-                          <span className="text-[10.5px] font-bold text-[var(--brand-dark)]">
-                            ใหม่
-                          </span>
-                        )}
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {item.acknowledged ? (
+                            <span className="text-[10.5px] font-semibold text-[var(--status-success)] inline-flex items-center gap-0.5">
+                              <Check className="w-3 h-3" />
+                              รับทราบแล้ว
+                            </span>
+                          ) : !item.isRead ? (
+                            <span className="text-[10.5px] font-bold text-[var(--brand-dark)]">
+                              ใหม่
+                            </span>
+                          ) : null}
+                        </div>
                       </div>
                       <div className="text-[13.5px] font-bold text-[var(--text-primary)] leading-snug">
                         {item.title}
@@ -240,26 +290,37 @@ export function NotificationCenterPopover({
                       <p className="text-[12.5px] text-[var(--text-secondary)] leading-relaxed">
                         {item.message}
                       </p>
-                      <div className="flex items-center justify-between gap-2 pt-0.5 text-[11.5px]">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11.5px]">
                         <span className="font-mono text-[var(--text-muted)]">
                           {formatThaiDateTime(item.createdAt)}
                         </span>
-                        {item.targetView && (
-                          <span className="inline-flex items-center gap-1 font-semibold text-[var(--brand-primary)]">
-                            <span>{item.actionLabel || 'เปิดดู'}</span>
-                            <ArrowRight className="w-3 h-3" />
-                          </span>
-                        )}
+                        <div className="flex items-center gap-2">
+                          {!item.acknowledged && (
+                            <button
+                              type="button"
+                              onClick={(e) => void acknowledgeItem(e, item)}
+                              className="px-2 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--surface-card)] text-[11px] font-semibold text-[var(--text-secondary)] hover:text-[var(--brand-dark)] hover:border-[var(--brand-primary)] cursor-pointer"
+                            >
+                              รับทราบ
+                            </button>
+                          )}
+                          {item.targetView && (
+                            <span className="inline-flex items-center gap-1 font-semibold text-[var(--brand-primary)]">
+                              <span>{item.actionLabel || 'เปิดดู'}</span>
+                              <ArrowRight className="w-3 h-3" />
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </div>
-                  </button>
+                  </div>
                 );
               })
             )}
           </div>
 
           <div className="px-4 py-2.5 bg-[var(--bg-canvas)] border-t border-[var(--border-subtle)] flex items-center justify-between text-[11.5px] text-[var(--text-secondary)]">
-            <span>คัดกรองซ้ำอัตโนมัติ (Rule-Based)</span>
+            <span>Rule-Based · Cooldown Dedup · Zero PII Broadcast</span>
             <span className="font-mono tabular-nums">
               {checkedAt ? `ตรวจล่าสุด ${formatThaiDateTime(checkedAt)}` : ''}
             </span>

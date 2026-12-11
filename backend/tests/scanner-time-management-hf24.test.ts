@@ -24,7 +24,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { AddressInfo } from 'node:net';
+import { startIsolatedTestServer, type IsolatedHttpTestServer } from './helpers/httpTestServer.ts';
 
 const TEST_ID = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 const TMP_ROOT = path.join(os.tmpdir(), `sam_att_hf24_${TEST_ID}`);
@@ -177,7 +177,7 @@ function copyAllScannerReaderFiles(srcDir: string, destDir: string): void {
 }
 
 async function requestJson(
-  baseUrl: string,
+  testServer: IsolatedHttpTestServer,
   method: string,
   routePath: string,
   options?: {
@@ -185,44 +185,33 @@ async function requestJson(
     headers?: Record<string, string>;
     body?: unknown;
   }
-): Promise<{ status: number; body: any; headers: Headers }> {
-  const headers: Record<string, string> = {
-    ...(options?.headers || {}),
-  };
-  if (options?.token) {
-    headers.Authorization = `Bearer ${options.token}`;
-  }
-  let bodyPayload: string | undefined;
-  if (options?.body !== undefined) {
-    headers['Content-Type'] = 'application/json';
-    bodyPayload = JSON.stringify(options.body);
-  }
-  const normalizedRoute = routePath.startsWith('/api/') ? routePath.slice(4) : routePath;
-  const res = await fetch(`${baseUrl}${normalizedRoute}`, {
+): Promise<{ status: number; body: any; headers: Record<string, string | string[] | undefined> }> {
+  const normalizedRoute = routePath.startsWith('/api/')
+    ? `/api/Sam_Att${routePath.slice(4)}`
+    : routePath.startsWith('/api/Sam_Att')
+      ? routePath
+      : `/api/Sam_Att${routePath}`;
+  const res = await testServer.request(normalizedRoute, {
     method,
-    headers,
-    body: bodyPayload,
+    token: options?.token,
+    headers: options?.headers,
+    body: options?.body,
   });
-  const text = await res.text();
-  let parsed: any = text;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    // keep raw text
-  }
-  return { status: res.status, body: parsed, headers: res.headers };
+  return { status: res.status, body: res.data, headers: res.headers };
 }
 
-async function loginAs(baseUrl: string, username: string, password: string): Promise<{ token: string }> {
-  const res = await fetch(`${baseUrl}/auth/login`, {
+async function loginAs(
+  testServer: IsolatedHttpTestServer,
+  username: string,
+  password: string
+): Promise<{ token: string }> {
+  const res = await testServer.request('/api/Sam_Att/auth/login', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username, password }),
+    body: { username, password },
   });
   assert.equal(res.status, 200, `Login failed for ${username}: ${res.status}`);
-  const body: any = await res.json();
   return {
-    token: body.token as string,
+    token: res.data.token as string,
   };
 }
 
@@ -254,11 +243,8 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
   setServerTimeTrustTestOverride(buildTrustedServerTimeReport());
 
   const app = createExpressApp();
-  const server = await new Promise<import('node:http').Server>((resolve) => {
-    const srv = app.listen(0, '127.0.0.1', () => resolve(srv));
-  });
-  const port = (server.address() as AddressInfo).port;
-  const baseUrl = `http://127.0.0.1:${port}/api/Sam_Att`;
+  const testServer = await startIsolatedTestServer(app);
+  const baseUrl = testServer;
 
   t.after(async () => {
     setScannerTimeCliRunnerForTests(null);
@@ -270,14 +256,14 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
     setScannerSyncLockForTests(false);
     clearAllScannerDeviceLocksForTests();
     setScannerCrossProcessLockDirForTests(null);
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await testServer.close();
     resetSqliteInstanceForTests();
     fs.rmSync(TMP_ROOT, { recursive: true, force: true });
   });
 
-  const adminAuth = await loginAs(baseUrl, 'admin', 'Admin@1234');
-  const staffAuth = await loginAs(baseUrl, 'staff', 'Staff@1234');
-  const userAuth = await loginAs(baseUrl, 'user', 'User@1234');
+  const adminAuth = await loginAs(testServer, 'admin', 'Admin@1234');
+  const staffAuth = await loginAs(testServer, 'staff', 'Staff@1234');
+  const userAuth = await loginAs(testServer, 'user', 'User@1234');
 
   // ==========================================================================
   // Group A — Read Time, Compare Time & Drift Classification (HF24-01 .. HF24-07)

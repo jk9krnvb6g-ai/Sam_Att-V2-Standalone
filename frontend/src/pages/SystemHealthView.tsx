@@ -31,10 +31,11 @@ import { apiRequest, ApiClientError, type UserRole } from '../services/api.ts';
 import { ErrorBanner } from '../components/StatusText.tsx';
 import {
   PageHeader,
-  MetricCard,
-  SystemTopology,
+  AnimatedMetricCard,
+  InteractiveTopology,
+  LiveStatusIndicator,
   normalizeTopologyHealthState,
-  DetailDrawer,
+  MotionDrawer,
   StatusBadge,
   SkeletonLoader,
   type TopologyNodeData,
@@ -212,6 +213,11 @@ export function SystemHealthView({
 
   const overallBadge = getHealthBadgeProps(health?.overallStatus || 'UNKNOWN');
   const summary = health?.summary;
+  const isHealthStale = useMemo(() => {
+    if (!health?.checkedAt) return false;
+    const ms = new Date(health.checkedAt).getTime();
+    return Number.isFinite(ms) && Date.now() - ms > 5 * 60 * 1000;
+  }, [health?.checkedAt]);
 
   return (
     <div className="space-y-6" data-testid="system-health-workspace">
@@ -252,16 +258,33 @@ export function SystemHealthView({
       <ErrorBanner error={error} onRetry={loadHealth} />
 
       {health && (
-        <section className="his-surface p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <section className="iw-glow-card p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="space-y-1">
             <div className="text-[12px] text-[var(--iw-text-secondary)]">
               สถานะรวมของระบบ (Overall System Health)
             </div>
             <div className="flex flex-wrap items-center gap-2.5">
               <StatusBadge tone={overallBadge.tone} label={overallBadge.label} />
-              <span className="text-[12.5px] font-mono tabular-nums text-[var(--iw-text-secondary)]">
-                ตรวจล่าสุด: {formatThaiDateTime(health.checkedAt)}
-              </span>
+              <LiveStatusIndicator
+                state={
+                  isHealthStale
+                    ? 'stale'
+                    : health.overallStatus === 'CRITICAL'
+                      ? 'error'
+                      : health.overallStatus === 'WARNING'
+                        ? 'paused'
+                        : 'live'
+                }
+                label={
+                  isHealthStale
+                    ? 'ข้อมูลเก่า (STALE)'
+                    : health.overallStatus === 'CRITICAL'
+                      ? 'พบจุดวิกฤต'
+                      : 'ตรวจวัดเรียลไทม์'
+                }
+                detail={`ตรวจล่าสุด ${formatThaiDateTime(health.checkedAt)}`}
+                testId="system-health-live-indicator"
+              />
             </div>
           </div>
           <span className="text-[12px] font-semibold text-[var(--iw-primary-deep)] bg-[var(--iw-primary-soft)] px-3 py-1.5 rounded-lg border border-[var(--iw-primary)]/20">
@@ -275,37 +298,37 @@ export function SystemHealthView({
           aria-label="สรุปจำนวนสถานะสุขภาพระบบ"
           className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4"
         >
-          <MetricCard
+          <AnimatedMetricCard
             label="รายการตรวจทั้งหมด"
-            value={Number(summary.totalChecks ?? 0)}
+            numericValue={Number(summary.totalChecks ?? 0)}
             unit="องค์ประกอบ"
             tone="brand"
             icon={<Activity className="w-4.5 h-4.5" />}
           />
-          <MetricCard
+          <AnimatedMetricCard
             label="สถานะปกติ (Healthy)"
-            value={Number(summary.healthyCount ?? 0)}
+            numericValue={Number(summary.healthyCount ?? 0)}
             unit="รายการ"
             tone="success"
             icon={<CheckCircle2 className="w-4.5 h-4.5" />}
           />
-          <MetricCard
+          <AnimatedMetricCard
             label="ต้องตรวจสอบ (Warning)"
-            value={Number(summary.warningCount ?? 0)}
+            numericValue={Number(summary.warningCount ?? 0)}
             unit="รายการ"
             tone={summary.warningCount > 0 ? 'warning' : 'success'}
             icon={<AlertTriangle className="w-4.5 h-4.5" />}
           />
-          <MetricCard
+          <AnimatedMetricCard
             label="วิกฤต (Critical)"
-            value={Number(summary.criticalCount ?? 0)}
+            numericValue={Number(summary.criticalCount ?? 0)}
             unit="รายการ"
             tone={summary.criticalCount > 0 ? 'danger' : 'success'}
             icon={<ShieldAlert className="w-4.5 h-4.5" />}
           />
-          <MetricCard
+          <AnimatedMetricCard
             label="ไม่ทราบ / ยังไม่ตั้งค่า"
-            value={Number(summary.unknownCount ?? 0) + Number(summary.notConfiguredCount ?? 0)}
+            numericValue={Number(summary.unknownCount ?? 0) + Number(summary.notConfiguredCount ?? 0)}
             unit="รายการ"
             tone="default"
             icon={<Server className="w-4.5 h-4.5" />}
@@ -313,12 +336,12 @@ export function SystemHealthView({
         </section>
       )}
 
-      {/* Interactive 2D System Topology Graph (Phase 3.11) */}
+      {/* Interactive 2D System Topology Graph (Smart Motion Engine) */}
       {loading ? (
         <SkeletonLoader variant="card" count={2} />
       ) : (
         <>
-          <SystemTopology
+          <InteractiveTopology
             nodes={topologyNodes}
             selectedNodeId={selectedNodeId}
             onSelectNode={(node) => setSelectedNodeId(node.id || node.key || null)}
@@ -587,8 +610,8 @@ export function SystemHealthView({
         </section>
       )}
 
-      {/* Topology Node Inspector DetailDrawer */}
-      <DetailDrawer
+      {/* Topology Node Inspector MotionDrawer */}
+      <MotionDrawer
         open={Boolean(selectedNode)}
         onClose={() => setSelectedNodeId(null)}
         kicker="System Topology Component Inspector"
@@ -639,7 +662,7 @@ export function SystemHealthView({
             )}
           </div>
         )}
-      </DetailDrawer>
+      </MotionDrawer>
     </div>
   );
 }

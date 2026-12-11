@@ -2236,3 +2236,21 @@ export {
   type TopologyHealthState,
   type DeploymentStageData,
 } from '../workspace/IntelligentWorkspaceKit.tsx';
+
+export {
+  AnimatedNumber,
+  AnimatedMetricCard,
+  AnimatedChart,
+  LiveStatusIndicator,
+  WorkflowStage,
+  AnimatedConnector,
+  InteractiveTopology,
+  ExpandablePanel,
+  MotionDrawer,
+  MotionDialog,
+  type AnimatedChartSeriesItem,
+  type LiveIndicatorState,
+  type RealStageStatus,
+  type RealWorkflowStageData,
+} from '../motion/SmartMotionEngine.tsx';
+

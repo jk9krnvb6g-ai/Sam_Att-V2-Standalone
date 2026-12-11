@@ -41,7 +41,8 @@ import {
   SharedModal,
   TableEmptyState,
   TableLoadingSkeleton,
-  MetricCard,
+  AnimatedMetricCard,
+  LiveStatusIndicator,
   WorkflowPipeline,
   type WorkflowStageItem,
 } from '../common/SharedComponents.tsx';
@@ -710,42 +711,76 @@ export function ScannerTimeManagementPanel({
           2. การ์ดสรุปสถานะเวลาเครื่องสแกน 5 การ์ด + 5-Stage Scanner Time Workflow
          ===================================================================== */}
       <div className="p-5 sm:p-6 space-y-5">
+        <div className="iw-surface-layered px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
+          <LiveStatusIndicator
+            state={
+              checkingAll || checkingDeviceId !== null || syncingOperation || syncingDeviceId !== null
+                ? 'active'
+                : summary.unreachableCount > 0
+                  ? 'error'
+                  : summary.driftedCount > 0
+                    ? 'paused'
+                    : summary.inSyncCount > 0
+                      ? 'live'
+                      : 'idle'
+            }
+            label={
+              syncingOperation || syncingDeviceId !== null
+                ? 'กำลังปรับและยืนยันเวลาเครื่องสแกน'
+                : checkingAll || checkingDeviceId !== null
+                  ? 'กำลังอ่านเวลาเครื่องสแกน'
+                  : summary.driftedCount > 0
+                    ? `พบเวลาคลาดเคลื่อน ${summary.driftedCount} เครื่อง`
+                    : summary.inSyncCount > 0
+                      ? `เวลาตรงกัน ${summary.inSyncCount}/${summary.totalDevices} เครื่อง`
+                      : 'รอตรวจสอบเวลาเครื่องสแกน'
+            }
+            detail={`เกณฑ์คลาดเคลื่อน ±${overview?.toleranceSeconds ?? 5} วินาที`}
+            testId="scanner-time-live-indicator"
+          />
+          <StatusBadge
+            tone="brand"
+            compact
+            label="Automation Clock Check: Read-Only · ห้ามปรับเวลาอัตโนมัติ (ต้องยืนยันโดยผู้ดูแลระบบ)"
+          />
+        </div>
+
         <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-4">
-          <MetricCard
+          <AnimatedMetricCard
             label="เครื่องสแกนทั้งหมด"
-            value={summary.totalDevices}
+            numericValue={summary.totalDevices}
             unit="เครื่อง"
             subtitle="ในทะเบียน scanner_devices"
             tone="default"
             icon={<Radio className="w-4.5 h-4.5" />}
           />
-          <MetricCard
+          <AnimatedMetricCard
             label="เวลาใกล้เคียง Server"
-            value={summary.inSyncCount}
+            numericValue={summary.inSyncCount}
             unit="เครื่อง"
             subtitle={`คลาดเคลื่อนไม่เกิน ±${overview?.toleranceSeconds ?? 5} วินาที`}
             tone="success"
             icon={<CheckCircle2 className="w-4.5 h-4.5" />}
           />
-          <MetricCard
+          <AnimatedMetricCard
             label="เวลาคลาดเคลื่อน"
-            value={summary.driftedCount}
+            numericValue={summary.driftedCount}
             unit="เครื่อง"
             subtitle={`เกินเกณฑ์ ±${overview?.toleranceSeconds ?? 5} วินาที`}
             tone={summary.driftedCount > 0 ? 'warning' : 'default'}
             icon={<AlertTriangle className="w-4.5 h-4.5" />}
           />
-          <MetricCard
+          <AnimatedMetricCard
             label="เชื่อมต่อไม่ได้"
-            value={summary.unreachableCount}
+            numericValue={summary.unreachableCount}
             unit="เครื่อง"
             subtitle="ออฟไลน์หรือเครือข่ายขัดข้อง"
             tone={summary.unreachableCount > 0 ? 'danger' : 'default'}
             icon={<XCircle className="w-4.5 h-4.5" />}
           />
-          <MetricCard
+          <AnimatedMetricCard
             label="ยังไม่ได้ตรวจสอบ"
-            value={summary.uncheckedCount}
+            numericValue={summary.uncheckedCount}
             unit="เครื่อง"
             subtitle="กดตรวจสอบเวลาเพื่ออ่านค่าจริง"
             tone="default"

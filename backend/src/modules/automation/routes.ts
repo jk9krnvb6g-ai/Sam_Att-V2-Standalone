@@ -1,28 +1,48 @@
 /**
  * ============================================================================
- * REST API Routes — Central Automation Engine (Master Hotfix #01 Hardened)
+ * REST & Real-Time SSE API Routes — Central Automation Engine
  * File: backend/src/modules/automation/routes.ts
  * ============================================================================
+ * Master Hotfix #03 (Phases 3 & 4):
+ * - Real SSE workflow event stream (`GET /automation/events/stream`) with auth,
+ *   RBAC, `sinceSequence` / `Last-Event-ID` catch-up, live push, 15s heartbeat,
+ *   and safe cleanup on disconnect.
+ * - Event history (`GET /automation/events`) for controlled fallback polling.
+ * - Full 12-task registry (`GET /automation/registry` + `taskRegistry` in `/rules`).
+ * - ADMIN-only Pause, Resume, and Emergency Stop controls.
+ *
  * RBAC Policy:
  * - ADMIN: Full read, manual execution, retry, cancel, termination acknowledge,
- *          and strict rule configuration
- * - RESPONSIBLE_STAFF: Read summary/jobs/rules + trigger/retry approved
- *                      operational tasks only
+ *          pause/resume/emergency-stop, and strict rule configuration
+ * - RESPONSIBLE_STAFF: Read summary/jobs/rules/registry/events/stream +
+ *                      trigger/retry approved operational tasks only
  * - GENERAL_USER: Strictly denied (403 FORBIDDEN)
  */
 import { Router } from 'express';
 import { requireAuth, requireRoles } from '../../middleware/auth.ts';
+import { nowBkkString } from '../../utils/crypto.ts';
 import {
   acknowledgeAutomationJobTermination,
+  activateAutomationEmergencyStop,
   cancelAutomationJob,
   enqueueAndRunAutomationJob,
+  getAutomationControlState,
   getAutomationJobById,
   getAutomationSummary,
   listAutomationJobs,
   listAutomationRules,
+  listAutonomousTaskRegistry,
+  pauseAutomationScheduler,
+  resumeAutomationScheduler,
   retryAutomationJob,
   updateAutomationRule,
 } from './engine.ts';
+import {
+  CANONICAL_PIPELINE_STAGES,
+  getLatestWorkflowEventSequence,
+  listWorkflowEvents,
+  subscribeWorkflowEvents,
+} from './events.ts';
 
 export const automationRouter = Router();
 
@@ -52,8 +72,218 @@ automationRouter.get(
   (_req, res) => {
     res.json({
       rules: listAutomationRules(),
+      taskRegistry: listAutonomousTaskRegistry(),
+      controlState: getAutomationControlState(),
+      canonicalStages: CANONICAL_PIPELINE_STAGES,
       summary: getAutomationSummary(),
     });
+  }
+);
+
+automationRouter.get(
+  '/automation/registry',
+  requireAuth,
+  requireRoles('ADMIN', 'RESPONSIBLE_STAFF'),
+  (_req, res) => {
+    res.json({
+      tasks: listAutonomousTaskRegistry(),
+      controlState: getAutomationControlState(),
+      canonicalStages: CANONICAL_PIPELINE_STAGES,
+      summary: getAutomationSummary(),
+    });
+  }
+);
+
+automationRouter.get(
+  '/automation/events',
+  requireAuth,
+  requireRoles('ADMIN', 'RESPONSIBLE_STAFF'),
+  (req, res) => {
+    const sinceSequence =
+      req.query.sinceSequence !== undefined ? Number(req.query.sinceSequence) : undefined;
+    const jobId = typeof req.query.jobId === 'string' ? req.query.jobId : undefined;
+    const limit = req.query.limit !== undefined ? Number(req.query.limit) : 80;
+    res.json({
+      items: listWorkflowEvents({
+        sinceSequence: Number.isFinite(sinceSequence) ? sinceSequence : undefined,
+        jobId,
+        limit,
+      }),
+      latestSequence: getLatestWorkflowEventSequence(),
+      serverTime: nowBkkString(),
+    });
+  }
+);
+
+automationRouter.get(
+  '/automation/events/stream',
+  requireAuth,
+  requireRoles('ADMIN', 'RESPONSIBLE_STAFF'),
+  (req, res) => {
+    const rawHeaderLastId = req.header('last-event-id');
+    const rawQuerySince = req.query.sinceSequence;
+    const parsedSince = Number(
+      rawQuerySince !== undefined ? rawQuerySince : rawHeaderLastId ?? 0
+    );
+    const sinceSequence = Number.isFinite(parsedSince) && parsedSince > 0 ? parsedSince : 0;
+
+    res.status(200);
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    if (typeof res.flushHeaders === 'function') {
+      res.flushHeaders();
+    }
+
+    const writeSseFrame = (eventName: string, data: unknown, id?: number) => {
+      if (res.writableEnded || res.destroyed) return;
+      if (id !== undefined) {
+        res.write(`id: ${id}\n`);
+      }
+      res.write(`event: ${eventName}\n`);
+      res.write(`data: ${JSON.stringify(data)}\n\n`);
+    };
+
+    const backlog = listWorkflowEvents({
+      sinceSequence: sinceSequence > 0 ? sinceSequence : undefined,
+      limit: 40,
+    });
+
+    writeSseFrame(
+      'connected',
+      {
+        timestamp: nowBkkString(),
+        latestSequence: getLatestWorkflowEventSequence(),
+        recentEvents: backlog,
+      },
+      getLatestWorkflowEventSequence()
+    );
+
+    const unsubscribe = subscribeWorkflowEvents((event) => {
+      writeSseFrame('workflow', event, event.sequence);
+    });
+
+    const heartbeatTimer = setInterval(() => {
+      writeSseFrame('heartbeat', {
+        timestamp: nowBkkString(),
+        latestSequence: getLatestWorkflowEventSequence(),
+      });
+    }, 15_000);
+    if (typeof heartbeatTimer.unref === 'function') {
+      heartbeatTimer.unref();
+    }
+
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      clearInterval(heartbeatTimer);
+      unsubscribe();
+    };
+
+    req.on('close', cleanup);
+    res.on('close', cleanup);
+    res.on('error', cleanup);
+  }
+);
+
+automationRouter.post(
+  '/automation/control/pause',
+  requireAuth,
+  requireRoles('ADMIN'),
+  async (req, res, next) => {
+    try {
+      const reason =
+        req.body && typeof req.body.reason === 'string' ? req.body.reason : undefined;
+      const result = await pauseAutomationScheduler({
+        actorUsername: req.user!.username,
+        actorRole: req.user!.role,
+        reason,
+      });
+      if (!result.ok) {
+        res.status(result.statusCode).json({
+          error: result.errorCode,
+          message: result.message,
+          requestId: req.requestId,
+        });
+        return;
+      }
+      res.json({
+        status: 'PAUSED',
+        controlState: result.controlState,
+        requestId: req.requestId,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+automationRouter.post(
+  '/automation/control/resume',
+  requireAuth,
+  requireRoles('ADMIN'),
+  async (req, res, next) => {
+    try {
+      const clearEmergencyStop =
+        req.body && typeof req.body.clearEmergencyStop === 'boolean'
+          ? req.body.clearEmergencyStop
+          : true;
+      const result = await resumeAutomationScheduler({
+        actorUsername: req.user!.username,
+        actorRole: req.user!.role,
+        clearEmergencyStop,
+      });
+      if (!result.ok) {
+        res.status(result.statusCode).json({
+          error: result.errorCode,
+          message: result.message,
+          requestId: req.requestId,
+        });
+        return;
+      }
+      res.json({
+        status: 'ACTIVE',
+        controlState: result.controlState,
+        requestId: req.requestId,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+automationRouter.post(
+  '/automation/control/emergency-stop',
+  requireAuth,
+  requireRoles('ADMIN'),
+  async (req, res, next) => {
+    try {
+      const reason =
+        req.body && typeof req.body.reason === 'string' ? req.body.reason : undefined;
+      const result = await activateAutomationEmergencyStop({
+        actorUsername: req.user!.username,
+        actorRole: req.user!.role,
+        reason,
+      });
+      if (!result.ok) {
+        res.status(result.statusCode).json({
+          error: result.errorCode,
+          message: result.message,
+          requestId: req.requestId,
+        });
+        return;
+      }
+      res.json({
+        status: 'EMERGENCY_STOP_ACTIVE',
+        controlState: result.controlState,
+        inFlightJobsCount: result.inFlightJobsCount,
+        requestId: req.requestId,
+      });
+    } catch (err) {
+      next(err);
+    }
   }
 );
 
@@ -82,6 +312,8 @@ automationRouter.put(
         intervalMinutes: rawBody.intervalMinutes,
         maxRetries: rawBody.maxRetries,
         timeoutMs: rawBody.timeoutMs,
+        triggerOnParentSuccess: rawBody.triggerOnParentSuccess,
+        notifyOnFailure: rawBody.notifyOnFailure,
         rawBody,
         actorUsername: req.user!.username,
         actorRole: req.user!.role,
@@ -166,7 +398,12 @@ automationRouter.post(
       }
 
       const ruleKey = String(req.body.ruleKey || '').trim().toUpperCase();
-      if (req.body.payload !== undefined && (req.body.payload === null || typeof req.body.payload !== 'object' || Array.isArray(req.body.payload))) {
+      if (
+        req.body.payload !== undefined &&
+        (req.body.payload === null ||
+          typeof req.body.payload !== 'object' ||
+          Array.isArray(req.body.payload))
+      ) {
         res.status(400).json({
           error: 'INVALID_PAYLOAD_FIELDS',
           message: 'payload ต้องเป็น JSON Object ที่ถูกต้องเท่านั้น',

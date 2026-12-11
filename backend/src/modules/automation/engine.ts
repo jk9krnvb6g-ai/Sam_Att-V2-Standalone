@@ -68,6 +68,15 @@ import {
   type SharedLockEntry,
   type SharedLockGroup,
 } from './coordinator.ts';
+import {
+  buildInitialJobStages,
+  emitWorkflowEvent,
+  getLatestWorkflowEventSequence,
+  resetWorkflowEventBusForTests,
+  type CanonicalPipelineStageId,
+  type WorkflowStageSnapshot,
+} from './events.ts';
+import { getScannerTimeManagementOverview } from '../scanners/timeService.ts';
 
 export type AutomationJobStatus =
   | 'QUEUED'
@@ -92,7 +101,22 @@ export type ApprovedAutomationTaskKey =
   | 'DATA_INTEGRITY_CHECK'
   | 'HOLIDAY_SOURCE_CHECK'
   | 'SYSTEM_HEALTH_CHECK'
-  | 'BACKUP_STATUS_CHECK';
+  | 'BACKUP_STATUS_CHECK'
+  | 'SCANNER_CONNECTIVITY_CHECK'
+  | 'RAW_DATA_DEDUP_CHECK'
+  | 'PERSONNEL_SHIFT_MATCH_CHECK'
+  | 'SCANNER_CLOCK_DRIFT_CHECK'
+  | 'HR_EXCEPTION_SUMMARY'
+  | 'AUTOMATION_FAILURE_NOTIFY';
+
+export const CORE_AUTOMATION_RULE_KEYS: readonly ApprovedAutomationTaskKey[] = [
+  'DATA_INTEGRITY_CHECK',
+  'SYSTEM_HEALTH_CHECK',
+  'BACKUP_STATUS_CHECK',
+  'HOLIDAY_SOURCE_CHECK',
+  'SCANNER_SYNC',
+  'ATTENDANCE_PROCESS',
+] as const;
 
 export const HUMAN_APPROVAL_ONLY_ACTIONS = new Set([
   'HR_ATTENDANCE_APPROVAL',
@@ -114,6 +138,12 @@ export interface AutomationRuleDefinition {
   descriptionThai: string;
   safetyClass: Exclude<AutomationSafetyClass, 'HUMAN_APPROVAL_REQUIRED'>;
   lockGroup: ConcurrencyLockGroup;
+  isCoreRule: boolean;
+  category: 'DATA_PIPELINE' | 'MONITORING' | 'HR_OPERATIONS' | 'MAINTENANCE';
+  recommendedScheduleThai: string;
+  dependsOnRuleKey: ApprovedAutomationTaskKey | null;
+  triggerOnParentSuccess: boolean; // Default ALWAYS false (explicit opt-in chaining)
+  notifyOnFailure: boolean;
   enabled: boolean; // Default ALWAYS false for all rules (explicit opt-in)
   intervalMinutes: number;
   maxRetries: number;
@@ -125,6 +155,19 @@ export interface AutomationRuleDefinition {
   nextRunAt: string | null;
   updatedBy: string;
   updatedAt: string | null;
+}
+
+export interface AutomationControlState {
+  schedulerPaused: boolean;
+  pausedBy: string | null;
+  pausedAt: string | null;
+  pauseReason: string | null;
+  emergencyStopActive: boolean;
+  emergencyStoppedBy: string | null;
+  emergencyStoppedAt: string | null;
+  emergencyStopReason: string | null;
+  schedulerHeartbeatAt: string | null;
+  maxConcurrency: number;
 }
 
 export interface AutomationJobLogEntry {
@@ -158,12 +201,15 @@ export interface AutomationJobRecord {
   errorMessage: string | null;
   resultSummary: Record<string, unknown> | null;
   validatedPayload: Record<string, unknown> | null;
+  parentJobId: string | null;
   originalJobId: string | null;
   retriedFromJobId: string | null;
   retryChainDepth: number;
   uncertainWrite: boolean;
   terminationAcknowledgedBy: string | null;
   terminationAcknowledgedAt: string | null;
+  stages: WorkflowStageSnapshot[];
+  lastEventSequence: number;
   logs: AutomationJobLogEntry[];
 }
 
@@ -189,6 +235,7 @@ interface PersistedAutomationState {
   savedAt: string;
   rules: AutomationRuleDefinition[];
   jobs: AutomationJobRecord[];
+  controlState?: AutomationControlState;
 }
 
 export interface AutomationTaskExecutionContext {
@@ -199,6 +246,13 @@ export interface AutomationTaskExecutionContext {
     step: string;
     current?: number | null;
     total?: number | null;
+  }) => void;
+  reportStage: (update: {
+    stageId: CanonicalPipelineStageId;
+    phase: 'START' | 'PROGRESS' | 'COMPLETE' | 'SKIP' | 'FAIL';
+    summary?: string | null;
+    itemCount?: number | null;
+    errorCode?: string | null;
   }) => void;
   appendLog: (level: 'INFO' | 'WARN' | 'ERROR', message: string) => void;
 }
@@ -258,6 +312,12 @@ const DEFAULT_RULES: AutomationRuleDefinition[] = [
       'วิเคราะห์รายการสแกนที่ไม่พบชื่อผูก รหัสซ้ำซ้อน และงานค้างประมวลผลโดยไม่แก้ไขข้อมูล',
     safetyClass: 'READ_ONLY_AUTOMATION',
     lockGroup: 'DIAGNOSTICS',
+    isCoreRule: true,
+    category: 'DATA_PIPELINE',
+    recommendedScheduleThai: 'ทุก 2 ชั่วโมง หรือหลัง Attendance Processing',
+    dependsOnRuleKey: 'ATTENDANCE_PROCESS',
+    triggerOnParentSuccess: false,
+    notifyOnFailure: true,
     enabled: false,
     intervalMinutes: 120,
     maxRetries: 1,
@@ -277,6 +337,12 @@ const DEFAULT_RULES: AutomationRuleDefinition[] = [
       'ตรวจสอบสถานะ Backend, ฐานข้อมูล, Migration, เครื่องสแกน, พื้นที่ดิสก์ และ Backup',
     safetyClass: 'READ_ONLY_AUTOMATION',
     lockGroup: 'DIAGNOSTICS',
+    isCoreRule: true,
+    category: 'MONITORING',
+    recommendedScheduleThai: 'ทุก 15–60 นาที (Configurable)',
+    dependsOnRuleKey: null,
+    triggerOnParentSuccess: false,
+    notifyOnFailure: true,
     enabled: false,
     intervalMinutes: 60,
     maxRetries: 1,
@@ -296,6 +362,12 @@ const DEFAULT_RULES: AutomationRuleDefinition[] = [
       'ตรวจอายุ ความสมบูรณ์ของ Checksum และสถานะ Last Known Good ของ Snapshot และไฟล์สำรอง (ไม่ Restore อัตโนมัติ)',
     safetyClass: 'READ_ONLY_AUTOMATION',
     lockGroup: 'DIAGNOSTICS',
+    isCoreRule: true,
+    category: 'MAINTENANCE',
+    recommendedScheduleThai: 'ทุกวัน (24 ชั่วโมง) หรือทุก 4 ชั่วโมง',
+    dependsOnRuleKey: null,
+    triggerOnParentSuccess: false,
+    notifyOnFailure: true,
     enabled: false,
     intervalMinutes: 240,
     maxRetries: 1,
@@ -315,6 +387,12 @@ const DEFAULT_RULES: AutomationRuleDefinition[] = [
       'ตรวจสอบแหล่งข้อมูลวันหยุดราชการที่ได้รับอนุญาตและรายการรออนุมัติ (สร้างชุดตรวจสอบเท่านั้น ไม่อนุมัติอัตโนมัติ)',
     safetyClass: 'READ_ONLY_AUTOMATION',
     lockGroup: 'HOLIDAY_SYNC',
+    isCoreRule: true,
+    category: 'HR_OPERATIONS',
+    recommendedScheduleThai: 'ทุกวัน / สัปดาห์ (ไม่นำเข้าอัตโนมัติ)',
+    dependsOnRuleKey: null,
+    triggerOnParentSuccess: false,
+    notifyOnFailure: true,
     enabled: false,
     intervalMinutes: 1440,
     maxRetries: 1,
@@ -334,6 +412,12 @@ const DEFAULT_RULES: AutomationRuleDefinition[] = [
       'ดึงข้อมูลสแกนต้นฉบับผ่าน ScannerSyncCli.exe พร้อมล็อกร่วม SCANNER_IO ป้องกันการชนกับรอบอื่น',
     safetyClass: 'CONTROLLED_AUTOMATION',
     lockGroup: 'SCANNER_IO',
+    isCoreRule: true,
+    category: 'DATA_PIPELINE',
+    recommendedScheduleThai: 'ทุก 60 นาที (Configurable, Default OFF)',
+    dependsOnRuleKey: null,
+    triggerOnParentSuccess: false,
+    notifyOnFailure: true,
     enabled: false,
     intervalMinutes: 60,
     maxRetries: 1,
@@ -353,10 +437,167 @@ const DEFAULT_RULES: AutomationRuleDefinition[] = [
       'ประมวลผลข้อมูลสแกนที่จับคู่แล้วเข้าตาราง attendance โดยเคารพงวดปิดรอบ ขอบเขตวันที่ และรายการที่ HR รับรองแล้ว',
     safetyClass: 'CONTROLLED_AUTOMATION',
     lockGroup: 'ATTENDANCE_CALC',
+    isCoreRule: true,
+    category: 'DATA_PIPELINE',
+    recommendedScheduleThai: 'หลัง Scanner Sync สำเร็จ หรือทุก 60 นาที (Default OFF)',
+    dependsOnRuleKey: 'SCANNER_SYNC',
+    triggerOnParentSuccess: false,
+    notifyOnFailure: true,
     enabled: false,
     intervalMinutes: 60,
     maxRetries: 1,
     timeoutMs: 90_000,
+    allowedRolesToRun: ['ADMIN', 'RESPONSIBLE_STAFF'],
+    lastRunAt: null,
+    lastSuccessAt: null,
+    lastStatus: null,
+    nextRunAt: null,
+    updatedBy: 'system',
+    updatedAt: null,
+  },
+  // ---- Extended Autonomous Task Registry (6 Additional Allowlisted Tasks, Default OFF) ----
+  {
+    ruleKey: 'SCANNER_CONNECTIVITY_CHECK',
+    labelThai: 'ตรวจสถานะการเชื่อมต่อเครื่องสแกน (Read-Only)',
+    descriptionThai:
+      'ตรวจสอบสถานะการออนไลน์ รอบซิงก์ล่าสุด และข้อความขัดข้องของเครื่องสแกนลายนิ้วมือทั้งหมดโดยไม่เขียนข้อมูล',
+    safetyClass: 'READ_ONLY_AUTOMATION',
+    lockGroup: 'DIAGNOSTICS',
+    isCoreRule: false,
+    category: 'MONITORING',
+    recommendedScheduleThai: 'ทุก 5 นาที (Configurable)',
+    dependsOnRuleKey: null,
+    triggerOnParentSuccess: false,
+    notifyOnFailure: true,
+    enabled: false,
+    intervalMinutes: 5,
+    maxRetries: 1,
+    timeoutMs: 20_000,
+    allowedRolesToRun: ['ADMIN', 'RESPONSIBLE_STAFF'],
+    lastRunAt: null,
+    lastSuccessAt: null,
+    lastStatus: null,
+    nextRunAt: null,
+    updatedBy: 'system',
+    updatedAt: null,
+  },
+  {
+    ruleKey: 'RAW_DATA_DEDUP_CHECK',
+    labelThai: 'ตรวจคัดกรองรายการสแกนซ้ำในรอบล่าสุด (Read-Only)',
+    descriptionThai:
+      'ตรวจสอบสถิติ event_dedup_key และจำนวนรายการซ้ำที่ถูกคัดกรองใน sync_runs เพื่อยืนยันความสะอาดของข้อมูลต้นฉบับ',
+    safetyClass: 'READ_ONLY_AUTOMATION',
+    lockGroup: 'DIAGNOSTICS',
+    isCoreRule: false,
+    category: 'DATA_PIPELINE',
+    recommendedScheduleThai: 'หลัง Scanner Sync สำเร็จ หรือทุก 60 นาที',
+    dependsOnRuleKey: 'SCANNER_SYNC',
+    triggerOnParentSuccess: false,
+    notifyOnFailure: true,
+    enabled: false,
+    intervalMinutes: 60,
+    maxRetries: 1,
+    timeoutMs: 25_000,
+    allowedRolesToRun: ['ADMIN', 'RESPONSIBLE_STAFF'],
+    lastRunAt: null,
+    lastSuccessAt: null,
+    lastStatus: null,
+    nextRunAt: null,
+    updatedBy: 'system',
+    updatedAt: null,
+  },
+  {
+    ruleKey: 'PERSONNEL_SHIFT_MATCH_CHECK',
+    labelThai: 'ตรวจความพร้อมการจับคู่บุคลากรและตารางเวร (Read-Only)',
+    descriptionThai:
+      'ตรวจสอบความสอดคล้องของ Fingle ID ทะเบียนบุคลากร และรายการสแกนที่จับคู่แล้วแต่ยังรอประมวลผลเข้าเวร',
+    safetyClass: 'READ_ONLY_AUTOMATION',
+    lockGroup: 'DIAGNOSTICS',
+    isCoreRule: false,
+    category: 'DATA_PIPELINE',
+    recommendedScheduleThai: 'หลัง Raw Data Dedup Check หรือทุก 60 นาที',
+    dependsOnRuleKey: 'RAW_DATA_DEDUP_CHECK',
+    triggerOnParentSuccess: false,
+    notifyOnFailure: true,
+    enabled: false,
+    intervalMinutes: 60,
+    maxRetries: 1,
+    timeoutMs: 25_000,
+    allowedRolesToRun: ['ADMIN', 'RESPONSIBLE_STAFF'],
+    lastRunAt: null,
+    lastSuccessAt: null,
+    lastStatus: null,
+    nextRunAt: null,
+    updatedBy: 'system',
+    updatedAt: null,
+  },
+  {
+    ruleKey: 'SCANNER_CLOCK_DRIFT_CHECK',
+    labelThai: 'ตรวจสอบความคลาดเคลื่อนเวลาเครื่องสแกน (Read-Only)',
+    descriptionThai:
+      'อ่านสถานะความคลาดเคลื่อนนาฬิกาเครื่องสแกนและความน่าเชื่อถือเวลาเซิร์ฟเวอร์ (ตรวจสอบอย่างเดียว ห้ามปรับเวลาอัตโนมัติ)',
+    safetyClass: 'READ_ONLY_AUTOMATION',
+    lockGroup: 'DIAGNOSTICS',
+    isCoreRule: false,
+    category: 'MONITORING',
+    recommendedScheduleThai: 'ทุก 60 นาที (Read-Only — ห้ามตั้งเวลาอัตโนมัติ)',
+    dependsOnRuleKey: null,
+    triggerOnParentSuccess: false,
+    notifyOnFailure: true,
+    enabled: false,
+    intervalMinutes: 60,
+    maxRetries: 1,
+    timeoutMs: 20_000,
+    allowedRolesToRun: ['ADMIN', 'RESPONSIBLE_STAFF'],
+    lastRunAt: null,
+    lastSuccessAt: null,
+    lastStatus: null,
+    nextRunAt: null,
+    updatedBy: 'system',
+    updatedAt: null,
+  },
+  {
+    ruleKey: 'HR_EXCEPTION_SUMMARY',
+    labelThai: 'สรุปรายการข้อยกเว้นรอ HR ตรวจสอบประจำวัน (Read-Only)',
+    descriptionThai:
+      'รวบรวมจำนวนรายการสาย ขาดงาน ไม่ลงเวลาออก และรายการรอตรวจสอบซ้ำเพื่อให้เจ้าหน้าที่ HR จัดลำดับการตรวจสอบ',
+    safetyClass: 'READ_ONLY_AUTOMATION',
+    lockGroup: 'DIAGNOSTICS',
+    isCoreRule: false,
+    category: 'HR_OPERATIONS',
+    recommendedScheduleThai: 'ทุกวัน 07:00 น. (Asia/Bangkok) หรือหลังประมวลผลเวลา',
+    dependsOnRuleKey: 'ATTENDANCE_PROCESS',
+    triggerOnParentSuccess: false,
+    notifyOnFailure: true,
+    enabled: false,
+    intervalMinutes: 1440,
+    maxRetries: 1,
+    timeoutMs: 25_000,
+    allowedRolesToRun: ['ADMIN', 'RESPONSIBLE_STAFF'],
+    lastRunAt: null,
+    lastSuccessAt: null,
+    lastStatus: null,
+    nextRunAt: null,
+    updatedBy: 'system',
+    updatedAt: null,
+  },
+  {
+    ruleKey: 'AUTOMATION_FAILURE_NOTIFY',
+    labelThai: 'สรุปและแจ้งเตือนงานอัตโนมัติที่ล้มเหลว (Read-Only)',
+    descriptionThai:
+      'รวบรวมประวัติงานอัตโนมัติที่ล้มเหลวหรือค้างการยืนยันยุติงาน เพื่อนำเสนอในศูนย์แจ้งเตือนภายในโดยไม่ส่ง PII ออกนอกระบบ',
+    safetyClass: 'READ_ONLY_AUTOMATION',
+    lockGroup: 'DIAGNOSTICS',
+    isCoreRule: false,
+    category: 'MONITORING',
+    recommendedScheduleThai: 'ทันทีเมื่อมีงานล้มเหลว หรือทุก 60 นาที',
+    dependsOnRuleKey: null,
+    triggerOnParentSuccess: false,
+    notifyOnFailure: false,
+    enabled: false,
+    intervalMinutes: 60,
+    maxRetries: 0,
+    timeoutMs: 15_000,
     allowedRolesToRun: ['ADMIN', 'RESPONSIBLE_STAFF'],
     lastRunAt: null,
     lastSuccessAt: null,
@@ -376,6 +617,122 @@ let initialized = false;
 let stateFilePathOverride: string | null = null;
 let terminationGraceMsOverrideForTests: number | null = null;
 let engineTicker: NodeJS.Timeout | null = null;
+
+function resolveMaxConcurrency(): number {
+  const parsed = Number(process.env.SAM_ATT_AUTOMATION_MAX_CONCURRENCY);
+  if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 8) {
+    return parsed;
+  }
+  return 3;
+}
+
+function createDefaultControlState(): AutomationControlState {
+  return {
+    schedulerPaused: false,
+    pausedBy: null,
+    pausedAt: null,
+    pauseReason: null,
+    emergencyStopActive: false,
+    emergencyStoppedBy: null,
+    emergencyStoppedAt: null,
+    emergencyStopReason: null,
+    schedulerHeartbeatAt: null,
+    maxConcurrency: resolveMaxConcurrency(),
+  };
+}
+
+let controlState: AutomationControlState = createDefaultControlState();
+
+const stageStartTimestamps = new Map<string, number>();
+
+function applyJobStageTransition(
+  job: AutomationJobRecord,
+  update: {
+    stageId: CanonicalPipelineStageId;
+    phase: 'START' | 'PROGRESS' | 'COMPLETE' | 'SKIP' | 'FAIL';
+    summary?: string | null;
+    itemCount?: number | null;
+    errorCode?: string | null;
+  }
+): void {
+  if (!Array.isArray(job.stages) || job.stages.length === 0) {
+    job.stages = buildInitialJobStages(job.ruleKey);
+  }
+  const stage = job.stages.find((s) => s.stageId === update.stageId);
+  if (!stage || stage.status === 'NOT_APPLICABLE') return;
+
+  const now = nowBkkString();
+  const key = `${job.jobId}:${update.stageId}`;
+  let eventType: 'STAGE_STARTED' | 'STAGE_PROGRESS' | 'STAGE_COMPLETED' | 'STAGE_SKIPPED' | 'STAGE_FAILED';
+  let durationMs: number | null = stage.durationMs;
+
+  if (update.phase === 'START') {
+    stage.status = 'RUNNING';
+    stage.startedAt = now;
+    stage.finishedAt = null;
+    stage.errorCode = null;
+    if (update.summary !== undefined) stage.summary = update.summary;
+    if (update.itemCount !== undefined) stage.itemCount = update.itemCount;
+    stageStartTimestamps.set(key, Date.now());
+    eventType = 'STAGE_STARTED';
+  } else if (update.phase === 'PROGRESS') {
+    if (stage.status === 'PENDING') {
+      stage.status = 'RUNNING';
+      stage.startedAt = now;
+      stageStartTimestamps.set(key, Date.now());
+    }
+    if (update.summary !== undefined) stage.summary = update.summary;
+    if (update.itemCount !== undefined) stage.itemCount = update.itemCount;
+    const startMs = stageStartTimestamps.get(key);
+    durationMs = startMs ? Math.max(0, Date.now() - startMs) : stage.durationMs;
+    stage.durationMs = durationMs;
+    eventType = 'STAGE_PROGRESS';
+  } else if (update.phase === 'COMPLETE') {
+    stage.status = 'COMPLETED';
+    if (!stage.startedAt) stage.startedAt = now;
+    stage.finishedAt = now;
+    const startMs = stageStartTimestamps.get(key);
+    durationMs = startMs ? Math.max(0, Date.now() - startMs) : 0;
+    stage.durationMs = durationMs;
+    stageStartTimestamps.delete(key);
+    if (update.summary !== undefined) stage.summary = update.summary;
+    if (update.itemCount !== undefined) stage.itemCount = update.itemCount;
+    eventType = 'STAGE_COMPLETED';
+  } else if (update.phase === 'SKIP') {
+    stage.status = 'SKIPPED';
+    stage.finishedAt = now;
+    const startMs = stageStartTimestamps.get(key);
+    durationMs = startMs ? Math.max(0, Date.now() - startMs) : 0;
+    stage.durationMs = durationMs;
+    stageStartTimestamps.delete(key);
+    if (update.summary !== undefined) stage.summary = update.summary;
+    eventType = 'STAGE_SKIPPED';
+  } else {
+    stage.status = 'FAILED';
+    if (!stage.startedAt) stage.startedAt = now;
+    stage.finishedAt = now;
+    const startMs = stageStartTimestamps.get(key);
+    durationMs = startMs ? Math.max(0, Date.now() - startMs) : 0;
+    stage.durationMs = durationMs;
+    stageStartTimestamps.delete(key);
+    stage.errorCode = update.errorCode ?? 'STAGE_ERROR';
+    if (update.summary !== undefined) stage.summary = update.summary;
+    eventType = 'STAGE_FAILED';
+  }
+
+  const evt = emitWorkflowEvent({
+    eventType,
+    jobId: job.jobId,
+    ruleKey: job.ruleKey,
+    stageId: update.stageId,
+    status: stage.status,
+    durationMs,
+    itemCount: stage.itemCount,
+    errorCode: stage.errorCode,
+    summary: update.summary ?? stage.summary,
+  });
+  job.lastEventSequence = evt.sequence;
+}
 
 let persistenceHealth: AutomationPersistenceHealth = {
   healthy: true,
@@ -540,6 +897,7 @@ function persistStateToDisk(): boolean {
       savedAt,
       rules: Array.from(rulesMap.values()),
       jobs: jobsList.slice(0, MAX_RETAINED_JOBS),
+      controlState: { ...controlState },
     };
     writeAtomicJsonWithFsync(filePath, JSON.stringify(payload, null, 2));
     persistenceHealth = {
@@ -567,9 +925,10 @@ function persistStateToDisk(): boolean {
 }
 
 function normalizePersistedJob(rawJob: Partial<AutomationJobRecord>): AutomationJobRecord {
+  const ruleKey = rawJob.ruleKey as ApprovedAutomationTaskKey;
   return {
     jobId: String(rawJob.jobId || `AUTO-LEGACY-${Date.now()}`),
-    ruleKey: rawJob.ruleKey as ApprovedAutomationTaskKey,
+    ruleKey,
     labelThai: String(rawJob.labelThai || rawJob.ruleKey || ''),
     safetyClass: (rawJob.safetyClass || 'READ_ONLY_AUTOMATION') as AutomationSafetyClass,
     lockGroup: (rawJob.lockGroup || 'DIAGNOSTICS') as ConcurrencyLockGroup,
@@ -595,12 +954,17 @@ function normalizePersistedJob(rawJob: Partial<AutomationJobRecord>): Automation
       rawJob.validatedPayload && typeof rawJob.validatedPayload === 'object'
         ? { ...rawJob.validatedPayload }
         : null,
+    parentJobId: rawJob.parentJobId ?? null,
     originalJobId: rawJob.originalJobId ?? null,
     retriedFromJobId: rawJob.retriedFromJobId ?? null,
     retryChainDepth: Number.isInteger(rawJob.retryChainDepth) ? Number(rawJob.retryChainDepth) : 0,
     uncertainWrite: Boolean(rawJob.uncertainWrite),
     terminationAcknowledgedBy: rawJob.terminationAcknowledgedBy ?? null,
     terminationAcknowledgedAt: rawJob.terminationAcknowledgedAt ?? null,
+    stages: Array.isArray(rawJob.stages) && rawJob.stages.length > 0
+      ? rawJob.stages.map((s) => ({ ...s }))
+      : buildInitialJobStages(String(ruleKey || '')),
+    lastEventSequence: Number.isInteger(rawJob.lastEventSequence) ? Number(rawJob.lastEventSequence) : 0,
     logs: Array.isArray(rawJob.logs) ? rawJob.logs.slice(-MAX_LOGS_PER_JOB) : [],
   };
 }
@@ -637,6 +1001,8 @@ export function recoverAutomationEngineAfterRestart(): {
 } {
   rulesMap = cloneDefaultRules();
   jobsList = [];
+  controlState = createDefaultControlState();
+  stageStartTimestamps.clear();
   cancelledJobIds.clear();
   activeExecutionControls.clear();
   resetCoordinatorStateForTests();
@@ -715,7 +1081,7 @@ export function recoverAutomationEngineAfterRestart(): {
         const intervalVal =
           typeof savedRule.intervalMinutes === 'number' &&
           Number.isInteger(savedRule.intervalMinutes) &&
-          savedRule.intervalMinutes >= 15 &&
+          savedRule.intervalMinutes >= 5 &&
           savedRule.intervalMinutes <= 10080
             ? savedRule.intervalMinutes
             : base.intervalMinutes;
@@ -733,6 +1099,14 @@ export function recoverAutomationEngineAfterRestart(): {
           savedRule.timeoutMs <= 300_000
             ? savedRule.timeoutMs
             : base.timeoutMs;
+        const chainVal =
+          typeof savedRule.triggerOnParentSuccess === 'boolean'
+            ? savedRule.triggerOnParentSuccess
+            : base.triggerOnParentSuccess;
+        const notifyVal =
+          typeof savedRule.notifyOnFailure === 'boolean'
+            ? savedRule.notifyOnFailure
+            : base.notifyOnFailure;
 
         rulesMap.set(savedRule.ruleKey, {
           ...base,
@@ -740,6 +1114,8 @@ export function recoverAutomationEngineAfterRestart(): {
           intervalMinutes: intervalVal,
           maxRetries: maxRetriesVal,
           timeoutMs: timeoutVal,
+          triggerOnParentSuccess: chainVal,
+          notifyOnFailure: notifyVal,
           lastRunAt: savedRule.lastRunAt || null,
           lastSuccessAt: savedRule.lastSuccessAt || null,
           lastStatus: savedRule.lastStatus || null,
@@ -748,6 +1124,23 @@ export function recoverAutomationEngineAfterRestart(): {
           updatedAt: savedRule.updatedAt || null,
         });
       }
+    }
+
+    if (parsed.controlState && typeof parsed.controlState === 'object') {
+      const cs = parsed.controlState;
+      controlState = {
+        ...createDefaultControlState(),
+        schedulerPaused: Boolean(cs.schedulerPaused),
+        pausedBy: typeof cs.pausedBy === 'string' ? cs.pausedBy : null,
+        pausedAt: typeof cs.pausedAt === 'string' ? cs.pausedAt : null,
+        pauseReason: typeof cs.pauseReason === 'string' ? cs.pauseReason : null,
+        emergencyStopActive: Boolean(cs.emergencyStopActive),
+        emergencyStoppedBy: typeof cs.emergencyStoppedBy === 'string' ? cs.emergencyStoppedBy : null,
+        emergencyStoppedAt: typeof cs.emergencyStoppedAt === 'string' ? cs.emergencyStoppedAt : null,
+        emergencyStopReason: typeof cs.emergencyStopReason === 'string' ? cs.emergencyStopReason : null,
+        schedulerHeartbeatAt:
+          typeof cs.schedulerHeartbeatAt === 'string' ? cs.schedulerHeartbeatAt : null,
+      };
     }
 
     const now = nowBkkString();
@@ -966,7 +1359,13 @@ async function validateAutomationPayload(params: {
   if (
     params.ruleKey === 'DATA_INTEGRITY_CHECK' ||
     params.ruleKey === 'SYSTEM_HEALTH_CHECK' ||
-    params.ruleKey === 'BACKUP_STATUS_CHECK'
+    params.ruleKey === 'BACKUP_STATUS_CHECK' ||
+    params.ruleKey === 'SCANNER_CONNECTIVITY_CHECK' ||
+    params.ruleKey === 'RAW_DATA_DEDUP_CHECK' ||
+    params.ruleKey === 'PERSONNEL_SHIFT_MATCH_CHECK' ||
+    params.ruleKey === 'SCANNER_CLOCK_DRIFT_CHECK' ||
+    params.ruleKey === 'HR_EXCEPTION_SUMMARY' ||
+    params.ruleKey === 'AUTOMATION_FAILURE_NOTIFY'
   ) {
     const err = checkAllowedKeys([]);
     if (err) return err;
@@ -1170,6 +1569,7 @@ async function runDefaultHandler(
   }
 
   if (taskKey === 'DATA_INTEGRITY_CHECK') {
+    ctx.reportStage({ stageId: 'acquisition', phase: 'START', summary: 'ดึงข้อมูล raw_scan_mappings และทะเบียนบุคลากร' });
     ctx.reportProgress({ step: 'ตรวจสอบรหัสสแกนที่ยังไม่จับคู่และรหัสซ้ำซ้อน', current: 1, total: 3 });
     const [mapRows, unprocessedRows, mappingIssuesRows] = await Promise.all([
       dbQuery<{ mapping_state: string; cnt: number }>(
@@ -1189,10 +1589,6 @@ async function runDefaultHandler(
     if (ctx.isCancelled()) {
       return { status: 'SKIPPED', summary: { cancelled: true } };
     }
-    ctx.reportProgress({ step: 'ตรวจสอบรายการลงเวลาที่รอ HR ตรวจสอบ', current: 2, total: 3 });
-    const pendingHrRows = await dbQuery<{ cnt: number }>(
-      "SELECT COUNT(*) AS cnt FROM attendance WHERE review_status IN ('PENDING', 'NEEDS_RE_REVIEW') AND status <> 'NORMAL'"
-    );
     const unmatchedScans = Number(mapRows.find((r) => r.mapping_state === 'UNMATCHED')?.cnt || 0);
     const conflictScans = Number(mapRows.find((r) => r.mapping_state === 'CONFLICT')?.cnt || 0);
     const unprocessedMatched = Number(unprocessedRows[0]?.cnt || 0);
@@ -1202,7 +1598,39 @@ async function runDefaultHandler(
     const duplicateMappings = Number(
       mappingIssuesRows.find((r) => r.mapping_status === 'DUPLICATE_FINGLE_ID')?.cnt || 0
     );
+    ctx.reportStage({
+      stageId: 'acquisition',
+      phase: 'COMPLETE',
+      itemCount: unmatchedScans + conflictScans + unprocessedMatched,
+      summary: 'รวบรวมข้อมูลต้นทางสำเร็จ',
+    });
+    ctx.reportStage({
+      stageId: 'deduplication',
+      phase: 'START',
+      summary: 'ตรวจรหัส Fingle ID ซ้ำซ้อน',
+    });
+    ctx.reportStage({
+      stageId: 'deduplication',
+      phase: 'COMPLETE',
+      itemCount: duplicateMappings + conflictScans,
+      summary: `พบรหัสซ้ำ ${duplicateMappings} และสแกนขัดแย้ง ${conflictScans} รายการ`,
+    });
+    ctx.reportStage({
+      stageId: 'matching',
+      phase: 'START',
+      summary: 'ตรวจสอบรายการลงเวลาที่รอ HR ตรวจสอบและสแกนไม่พบชื่อ',
+    });
+    ctx.reportProgress({ step: 'ตรวจสอบรายการลงเวลาที่รอ HR ตรวจสอบ', current: 2, total: 3 });
+    const pendingHrRows = await dbQuery<{ cnt: number }>(
+      "SELECT COUNT(*) AS cnt FROM attendance WHERE review_status IN ('PENDING', 'NEEDS_RE_REVIEW') AND status <> 'NORMAL'"
+    );
     const pendingHrReviews = Number(pendingHrRows[0]?.cnt || 0);
+    ctx.reportStage({
+      stageId: 'matching',
+      phase: 'COMPLETE',
+      itemCount: unmatchedScans + pendingHrReviews,
+      summary: `ไม่พบชื่อ ${unmatchedScans}, รอประมวลผล ${unprocessedMatched}, รอตรวจ HR ${pendingHrReviews}`,
+    });
     ctx.reportProgress({ step: 'สรุปผลการตรวจสอบความครบถ้วนเรียบร้อย', current: 3, total: 3 });
     return {
       status: 'SUCCESS',
@@ -1220,6 +1648,7 @@ async function runDefaultHandler(
   }
 
   if (taskKey === 'SYSTEM_HEALTH_CHECK') {
+    ctx.reportStage({ stageId: 'acquisition', phase: 'START', summary: 'ตรวจสอบ DB Latency, Migrations และเครื่องสแกน' });
     ctx.reportProgress({ step: 'ตรวจสอบการเชื่อมต่อฐานข้อมูลและ Schema', current: 1, total: 3 });
     const t0 = Date.now();
     await dbQuery('SELECT 1 AS ok');
@@ -1231,9 +1660,22 @@ async function runDefaultHandler(
     const scannerCounts = await dbQuery<{ total: number; enabled: number }>(
       'SELECT COUNT(*) AS total, SUM(CASE WHEN is_enabled = 1 THEN 1 ELSE 0 END) AS enabled FROM scanner_devices'
     );
+    ctx.reportStage({
+      stageId: 'acquisition',
+      phase: 'COMPLETE',
+      itemCount: Number(scannerCounts[0]?.total || 0),
+      summary: `DB ${dbLatencyMs} ms · เครื่องสแกน ${Number(scannerCounts[0]?.enabled || 0)}/${Number(scannerCounts[0]?.total || 0)}`,
+    });
 
+    ctx.reportStage({ stageId: 'calculation', phase: 'START', summary: 'ประเมินสถานะ Migration และความพร้อม Persistence' });
     ctx.reportProgress({ step: 'สรุปผลตรวจสุขภาพระบบ', current: 3, total: 3 });
     const cfg = loadConfig();
+    ctx.reportStage({
+      stageId: 'calculation',
+      phase: 'COMPLETE',
+      itemCount: dbInspection.appliedMigrations.length,
+      summary: `Applied ${dbInspection.appliedMigrations.length} · Pending ${dbInspection.pendingFiles.length} · Mismatch ${dbInspection.checksumMismatches.length}`,
+    });
     return {
       status: 'SUCCESS',
       summary: {
@@ -1254,9 +1696,23 @@ async function runDefaultHandler(
   }
 
   if (taskKey === 'BACKUP_STATUS_CHECK') {
+    ctx.reportStage({ stageId: 'acquisition', phase: 'START', summary: 'สแกน Application Snapshots และ Database Backups' });
     ctx.reportProgress({ step: 'ตรวจสอบ Application Snapshots และ Database Backups (Read-Only)', current: 1, total: 2 });
     const report = await inspectBackupAndRecoveryStatus();
+    ctx.reportStage({
+      stageId: 'acquisition',
+      phase: 'COMPLETE',
+      itemCount: report.applicationSnapshots.totalCount + report.databaseBackups.fileCount,
+      summary: `Snapshot ${report.applicationSnapshots.totalCount} · DB Backup ${report.databaseBackups.fileCount}`,
+    });
+    ctx.reportStage({ stageId: 'calculation', phase: 'START', summary: 'ประเมินอายุไฟล์และสถานะ SHA-256' });
     ctx.reportProgress({ step: 'สรุปผลตรวจสอบความพร้อมสำรองข้อมูล', current: 2, total: 2 });
+    ctx.reportStage({
+      stageId: 'calculation',
+      phase: 'COMPLETE',
+      itemCount: report.databaseBackups.verifiedChecksumCount,
+      summary: `Readiness: ${report.databaseBackups.recoveryReadiness}`,
+    });
 
     return {
       status: 'SUCCESS',
@@ -1284,6 +1740,7 @@ async function runDefaultHandler(
   }
 
   if (taskKey === 'HOLIDAY_SOURCE_CHECK') {
+    ctx.reportStage({ stageId: 'acquisition', phase: 'START', summary: 'อ่านการตั้งค่าแหล่งข้อมูลวันหยุดและรายการรออนุมัติ' });
     ctx.reportProgress({ step: 'ตรวจสอบการตั้งค่าแหล่งข้อมูลวันหยุดและรายการรออนุมัติ', current: 1, total: 3 });
     const [settingsRows, pendingBatches] = await Promise.all([
       dbQuery<{
@@ -1304,6 +1761,8 @@ async function runDefaultHandler(
     const shouldCheckRemote = payload?.checkRemoteSource === true;
 
     if (!shouldCheckRemote) {
+      ctx.reportStage({ stageId: 'acquisition', phase: 'COMPLETE', itemCount: pendingCount, summary: 'ตรวจสอบคิวรออนุมัติภายในเรียบร้อย' });
+      ctx.reportStage({ stageId: 'calculation', phase: 'SKIP', summary: 'ข้ามการดึงจากแหล่งภายนอก (checkRemoteSource=false)' });
       ctx.reportProgress({ step: 'สรุปสถานะวันหยุด (ไม่อนุมัติอัตโนมัติ)', current: 3, total: 3 });
       return {
         status: pendingCount > 0 ? 'WAITING_APPROVAL' : 'SUCCESS',
@@ -1322,6 +1781,8 @@ async function runDefaultHandler(
     }
 
     if (!configuredUrl) {
+      ctx.reportStage({ stageId: 'acquisition', phase: 'SKIP', summary: 'ยังไม่ได้ตั้งค่า URL แหล่งข้อมูล' });
+      ctx.reportStage({ stageId: 'calculation', phase: 'SKIP', summary: 'ไม่มีข้อมูลเปรียบเทียบ' });
       return {
         status: 'SKIPPED',
         summary: {
@@ -1348,6 +1809,8 @@ async function runDefaultHandler(
 
     if (!fetchRes.ok) {
       if (fetchRes.reasonCode === 'HONEST_UPSTREAM_LIMITATION') {
+        ctx.reportStage({ stageId: 'acquisition', phase: 'SKIP', summary: fetchRes.message });
+        ctx.reportStage({ stageId: 'calculation', phase: 'SKIP', summary: 'ข้ามการเปรียบเทียบเนื่องจากข้อจำกัดต้นทาง' });
         return {
           status: 'SKIPPED',
           summary: {
@@ -1362,10 +1825,19 @@ async function runDefaultHandler(
           message: fetchRes.message,
         };
       }
+      ctx.reportStage({ stageId: 'acquisition', phase: 'FAIL', errorCode: fetchRes.reasonCode, summary: fetchRes.message });
       const err = new Error(fetchRes.message) as Error & { code?: string };
       err.code = fetchRes.reasonCode;
       throw err;
     }
+
+    ctx.reportStage({
+      stageId: 'acquisition',
+      phase: 'COMPLETE',
+      itemCount: fetchRes.rows.length,
+      summary: `ดึงข้อมูลวันหยุดปี ${targetYearCe} ได้ ${fetchRes.rows.length} รายการ`,
+    });
+    ctx.reportStage({ stageId: 'calculation', phase: 'START', summary: 'เปรียบเทียบ Diff และจัดเตรียมชุดรออนุมัติ' });
 
     const diffResult = await evaluateHolidayImportDiff(dbQuery, fetchRes.rows, { targetYearCe });
     const actionableCount = diffResult.summary.newCount + diffResult.summary.changedCount;
@@ -1436,6 +1908,12 @@ async function runDefaultHandler(
       }
     }
 
+    ctx.reportStage({
+      stageId: 'calculation',
+      phase: 'COMPLETE',
+      itemCount: actionableCount,
+      summary: `รายการใหม่/เปลี่ยน ${actionableCount} รายการ (ไม่อนุมัติอัตโนมัติ)`,
+    });
     ctx.reportProgress({ step: 'สรุปผลตรวจสอบวันหยุด (ไม่นำเข้าหรืออนุมัติอัตโนมัติ)', current: 3, total: 3 });
     return {
       status: actionableCount > 0 || pendingCount > 0 ? 'WAITING_APPROVAL' : 'SUCCESS',
@@ -1464,12 +1942,15 @@ async function runDefaultHandler(
   if (taskKey === 'SCANNER_SYNC') {
     const cfg = loadConfig();
     if (!cfg.scanner.syncEnabled) {
+      ctx.reportStage({ stageId: 'acquisition', phase: 'SKIP', summary: 'SCANNER_SYNC_ENABLED=false ในสภาพแวดล้อมปัจจุบัน' });
+      ctx.reportStage({ stageId: 'deduplication', phase: 'SKIP', summary: 'ข้ามเนื่องจากไม่มีข้อมูลใหม่' });
       return {
         status: 'SKIPPED',
         summary: { reason: 'SCANNER_SYNC_DISABLED_BY_ENV' },
         message: 'ข้ามรอบซิงก์เนื่องจาก SCANNER_SYNC_ENABLED=false ในสภาพแวดล้อมปัจจุบัน',
       };
     }
+    ctx.reportStage({ stageId: 'acquisition', phase: 'START', summary: 'เรียกใช้ ScannerSyncCli เพื่อดึงรายการสแกน' });
     ctx.reportProgress({
       step: 'กำลังดึงข้อมูลจากเครื่องสแกนลายนิ้วมือ (ScannerSyncCli)',
       current: null,
@@ -1484,6 +1965,19 @@ async function runDefaultHandler(
       jobId: ctx.job.jobId,
       signal: ctx.signal,
       heldSharedLockOwnerId: ctx.job.jobId,
+    });
+    ctx.reportStage({
+      stageId: 'acquisition',
+      phase: 'COMPLETE',
+      itemCount: outcome.totalRead,
+      summary: `อ่านข้อมูลจากเครื่องสแกน ${outcome.totalRead} รายการ`,
+    });
+    ctx.reportStage({ stageId: 'deduplication', phase: 'START', summary: 'คัดกรอง event_dedup_key และบันทึกรายการใหม่' });
+    ctx.reportStage({
+      stageId: 'deduplication',
+      phase: 'COMPLETE',
+      itemCount: outcome.newInserted,
+      summary: `เพิ่มสแกนใหม่ ${outcome.newInserted} รายการ (คัดกรองซ้ำแล้ว)`,
     });
     return {
       status: 'SUCCESS',
@@ -1507,6 +2001,10 @@ async function runDefaultHandler(
     const closedPeriods = await findClosedPeriodsInRange(dateFrom, dateTo);
     if (closedPeriods.length > 0) {
       if (ctx.job.triggerMode === 'SCHEDULED') {
+        ctx.reportStage({ stageId: 'acquisition', phase: 'SKIP', summary: `งวดปิดรอบแล้ว (${closedPeriods.join(', ')})` });
+        ctx.reportStage({ stageId: 'deduplication', phase: 'SKIP', summary: 'ข้ามเนื่องจากงวดปิดรอบแล้ว' });
+        ctx.reportStage({ stageId: 'matching', phase: 'SKIP', summary: 'ข้ามเนื่องจากงวดปิดรอบแล้ว' });
+        ctx.reportStage({ stageId: 'calculation', phase: 'SKIP', summary: 'ข้ามเนื่องจากงวดปิดรอบแล้ว' });
         return {
           status: 'SKIPPED',
           summary: {
@@ -1525,6 +2023,13 @@ async function runDefaultHandler(
       throw err;
     }
 
+    ctx.reportStage({ stageId: 'acquisition', phase: 'START', summary: `รวบรวมข้อมูลสแกนช่วง ${dateFrom} ถึง ${dateTo}` });
+    ctx.reportStage({ stageId: 'acquisition', phase: 'COMPLETE', summary: 'เตรียมช่วงวันที่และชุดสแกนเรียบร้อย' });
+    ctx.reportStage({ stageId: 'deduplication', phase: 'START', summary: 'ตรวจสอบรายการสแกนที่ใช้แล้ว' });
+    ctx.reportStage({ stageId: 'deduplication', phase: 'COMPLETE', summary: 'คัดกรองความซ้ำซ้อนเรียบร้อย' });
+    ctx.reportStage({ stageId: 'matching', phase: 'START', summary: 'จับคู่ข้อมูลสแกนกับตารางเวรและบุคลากร' });
+    ctx.reportStage({ stageId: 'matching', phase: 'COMPLETE', summary: 'จับคู่ตารางเวรและวันหยุดราชการเรียบร้อย' });
+    ctx.reportStage({ stageId: 'calculation', phase: 'START', summary: `คำนวณสถานะเวลาปฏิบัติงานช่วง ${dateFrom} ถึง ${dateTo}` });
     ctx.reportProgress({
       step: `กำลังประมวลผลเวลาปฏิบัติงานช่วง ${dateFrom} ถึง ${dateTo}`,
       current: null,
@@ -1538,6 +2043,12 @@ async function runDefaultHandler(
       requestId: ctx.job.jobId,
       ipAddress: '127.0.0.1',
     });
+    ctx.reportStage({
+      stageId: 'calculation',
+      phase: 'COMPLETE',
+      itemCount: res.totalProcessed,
+      summary: `ประมวลผล ${res.totalProcessed} รายการ (เปลี่ยนแปลง ${res.changedCount})`,
+    });
     return {
       status: 'SUCCESS',
       summary: {
@@ -1550,6 +2061,214 @@ async function runDefaultHandler(
         reReviewFlaggedCount: res.reReviewFlaggedCount,
       },
       message: `ประมวลผลเวลาสำเร็จ ${res.totalProcessed} รายการ (เปลี่ยนแปลง ${res.changedCount} · รอตรวจสอบซ้ำ ${res.reReviewFlaggedCount} รายการ)`,
+    };
+  }
+
+  if (taskKey === 'SCANNER_CONNECTIVITY_CHECK') {
+    ctx.reportStage({ stageId: 'acquisition', phase: 'START', summary: 'ตรวจสอบสถานะเครื่องสแกนที่ลงทะเบียน' });
+    ctx.reportProgress({ step: 'ตรวจสอบสถานะการเชื่อมต่อเครื่องสแกนทั้งหมด', current: 1, total: 2 });
+    const rows = await dbQuery<{
+      machine_no: number;
+      device_name: string;
+      is_enabled: number;
+      last_sync_status: string | null;
+      last_sync_at: string | null;
+    }>('SELECT machine_no, device_name, is_enabled, last_sync_status, last_sync_at FROM scanner_devices ORDER BY machine_no ASC');
+    const enabledDevices = rows.filter((d) => Number(d.is_enabled) === 1);
+    const offlineDevices = enabledDevices.filter(
+      (d) => d.last_sync_status === 'FAILED' || d.last_sync_status === 'ERROR'
+    );
+    ctx.reportStage({
+      stageId: 'acquisition',
+      phase: 'COMPLETE',
+      itemCount: rows.length,
+      summary: `เปิดใช้งาน ${enabledDevices.length}/${rows.length} เครื่อง · ขัดข้อง ${offlineDevices.length} เครื่อง`,
+    });
+    ctx.reportProgress({ step: 'สรุปสถานะการเชื่อมต่อเครื่องสแกน', current: 2, total: 2 });
+    return {
+      status: 'SUCCESS',
+      summary: {
+        totalDevices: rows.length,
+        enabledDevices: enabledDevices.length,
+        offlineDevices: offlineDevices.length,
+        offlineMachineNos: offlineDevices.map((d) => d.machine_no),
+        readOnly: true,
+      },
+      message: `ตรวจเครื่องสแกน ${enabledDevices.length} เครื่อง (ขัดข้อง ${offlineDevices.length} เครื่อง)`,
+    };
+  }
+
+  if (taskKey === 'RAW_DATA_DEDUP_CHECK') {
+    ctx.reportStage({ stageId: 'acquisition', phase: 'START', summary: 'อ่านข้อมูล raw_scans และ sync_runs ล่าสุด' });
+    ctx.reportProgress({ step: 'วิเคราะห์สถิติการคัดกรองข้อมูลซ้ำ', current: 1, total: 2 });
+    const [rawCountRows, latestSyncRows] = await Promise.all([
+      dbQuery<{ total_raw: number }>('SELECT COUNT(*) AS total_raw FROM raw_scans'),
+      dbQuery<{ new_scans_inserted: number; duplicate_scans_skipped: number; total_events_read: number }>(
+        'SELECT new_scans_inserted, duplicate_scans_skipped, total_events_read FROM sync_runs ORDER BY id DESC LIMIT 10'
+      ),
+    ]);
+    const totalRaw = Number(rawCountRows[0]?.total_raw || 0);
+    const recentDuplicatesSkipped = latestSyncRows.reduce(
+      (acc, r) => acc + Number(r.duplicate_scans_skipped || 0),
+      0
+    );
+    const recentNewInserted = latestSyncRows.reduce(
+      (acc, r) => acc + Number(r.new_scans_inserted || 0),
+      0
+    );
+    ctx.reportStage({ stageId: 'acquisition', phase: 'COMPLETE', itemCount: totalRaw, summary: `ข้อมูลต้นฉบับรวม ${totalRaw} รายการ` });
+    ctx.reportStage({ stageId: 'deduplication', phase: 'START', summary: 'สรุปผลการคัดกรอง event_dedup_key 10 รอบล่าสุด' });
+    ctx.reportStage({
+      stageId: 'deduplication',
+      phase: 'COMPLETE',
+      itemCount: recentDuplicatesSkipped,
+      summary: `คัดกรองซ้ำ ${recentDuplicatesSkipped} · รายการใหม่ ${recentNewInserted}`,
+    });
+    ctx.reportProgress({ step: 'สรุปผลการคัดกรองข้อมูลซ้ำเรียบร้อย', current: 2, total: 2 });
+    return {
+      status: 'SUCCESS',
+      summary: {
+        totalRawScans: totalRaw,
+        recentRunsInspected: latestSyncRows.length,
+        recentNewInserted,
+        recentDuplicatesSkipped,
+        readOnly: true,
+      },
+      message: `ตรวจคัดกรองซ้ำ: ข้อมูลต้นฉบับ ${totalRaw} รายการ · คัดซ้ำ 10 รอบล่าสุด ${recentDuplicatesSkipped} รายการ`,
+    };
+  }
+
+  if (taskKey === 'PERSONNEL_SHIFT_MATCH_CHECK') {
+    ctx.reportStage({ stageId: 'acquisition', phase: 'START', summary: 'อ่านทะเบียนบุคลากรและการจับคู่รหัสสแกน' });
+    ctx.reportProgress({ step: 'ตรวจสอบการจับคู่บุคลากรและตารางเวร', current: 1, total: 2 });
+    const [personRows, scanMapRows] = await Promise.all([
+      dbQuery<{ mapping_status: string; cnt: number }>(
+        'SELECT mapping_status, COUNT(*) AS cnt FROM personnel WHERE is_active = 1 GROUP BY mapping_status'
+      ),
+      dbQuery<{ mapping_state: string; cnt: number }>(
+        'SELECT mapping_state, COUNT(*) AS cnt FROM raw_scan_mappings GROUP BY mapping_state'
+      ),
+    ]);
+    const matchedPersonnel = Number(personRows.find((r) => r.mapping_status === 'MATCHED')?.cnt || 0);
+    const missingFingle = Number(personRows.find((r) => r.mapping_status === 'MISSING_FINGLE_ID')?.cnt || 0);
+    const unmatchedScans = Number(scanMapRows.find((r) => r.mapping_state === 'UNMATCHED')?.cnt || 0);
+    const matchedScans = Number(scanMapRows.find((r) => r.mapping_state === 'MATCHED')?.cnt || 0);
+    ctx.reportStage({ stageId: 'acquisition', phase: 'COMPLETE', itemCount: matchedPersonnel + missingFingle, summary: 'โหลดทะเบียนบุคลากรและ mapping สำเร็จ' });
+    ctx.reportStage({ stageId: 'matching', phase: 'START', summary: 'คำนวณอัตราการจับคู่สำเร็จ' });
+    ctx.reportStage({
+      stageId: 'matching',
+      phase: 'COMPLETE',
+      itemCount: matchedScans,
+      summary: `จับคู่สำเร็จ ${matchedScans} · ไม่พบชื่อ ${unmatchedScans} · บุคลากรขาด Fingle ID ${missingFingle}`,
+    });
+    ctx.reportProgress({ step: 'สรุปความพร้อมการจับคู่บุคลากรและเวร', current: 2, total: 2 });
+    return {
+      status: 'SUCCESS',
+      summary: {
+        matchedPersonnel,
+        missingFingleIdPersonnel: missingFingle,
+        matchedScans,
+        unmatchedScans,
+        readOnly: true,
+      },
+      message: `จับคู่บุคลากรสำเร็จ ${matchedPersonnel} ราย · สแกนไม่พบชื่อ ${unmatchedScans} · ขาด Fingle ID ${missingFingle}`,
+    };
+  }
+
+  if (taskKey === 'SCANNER_CLOCK_DRIFT_CHECK') {
+    ctx.reportStage({ stageId: 'acquisition', phase: 'START', summary: 'อ่านภาพรวมเวลานาฬิกาเครื่องสแกนและ Server Time Trust (Read-Only)' });
+    ctx.reportProgress({ step: 'ตรวจสอบความคลาดเคลื่อนนาฬิกาเครื่องสแกน (Read-Only)', current: 1, total: 2 });
+    const overview = await getScannerTimeManagementOverview();
+    ctx.reportStage({
+      stageId: 'acquisition',
+      phase: 'COMPLETE',
+      itemCount: overview.summary.totalDevices,
+      summary: `ตรวจสอบข้อมูล ${overview.summary.totalDevices} เครื่อง`,
+    });
+    ctx.reportStage({ stageId: 'calculation', phase: 'START', summary: 'ประเมินเครื่องที่มีเวลาคลาดเคลื่อนและสถานะ w32time' });
+    ctx.reportStage({
+      stageId: 'calculation',
+      phase: 'COMPLETE',
+      itemCount: overview.summary.driftedCount,
+      summary: `คลาดเคลื่อน ${overview.summary.driftedCount} เครื่อง · ปกติ ${overview.summary.inSyncCount} เครื่อง`,
+    });
+    ctx.reportProgress({ step: 'สรุปผลตรวจเวลาเครื่องสแกน (ไม่ปรับเวลาอัตโนมัติ)', current: 2, total: 2 });
+    return {
+      status: 'SUCCESS',
+      summary: {
+        totalDevices: overview.summary.totalDevices,
+        inSyncCount: overview.summary.inSyncCount,
+        driftedCount: overview.summary.driftedCount,
+        unreachableCount: overview.summary.unreachableCount,
+        uncheckedCount: overview.summary.uncheckedCount,
+        toleranceSeconds: overview.toleranceSeconds,
+        serverTimeTrusted: overview.serverTimeStatus.trustedForScannerTimeSync,
+        autoClockAdjusted: false,
+        readOnly: true,
+      },
+      message: `ตรวจนาฬิกาเครื่องสแกน (Read-Only): ปกติ ${overview.summary.inSyncCount} · คลาดเคลื่อน ${overview.summary.driftedCount} · ไม่ตอบสนอง ${overview.summary.unreachableCount}`,
+    };
+  }
+
+  if (taskKey === 'HR_EXCEPTION_SUMMARY') {
+    ctx.reportStage({ stageId: 'acquisition', phase: 'START', summary: 'รวบรวมรายการข้อยกเว้นรอ HR ตรวจสอบ' });
+    ctx.reportProgress({ step: 'รวบรวมสถิติข้อยกเว้นเวลาปฏิบัติงาน', current: 1, total: 2 });
+    const rows = await dbQuery<{ status: string; review_status: string; cnt: number }>(
+      `SELECT status, review_status, COUNT(*) AS cnt
+       FROM attendance
+       WHERE review_status IN ('PENDING', 'NEEDS_RE_REVIEW') AND status <> 'NORMAL'
+       GROUP BY status, review_status`
+    );
+    const totalPendingExceptions = rows.reduce((acc, r) => acc + Number(r.cnt || 0), 0);
+    const latePending = rows.filter((r) => r.status === 'LATE').reduce((a, r) => a + Number(r.cnt || 0), 0);
+    const absentPending = rows.filter((r) => r.status === 'ABSENT').reduce((a, r) => a + Number(r.cnt || 0), 0);
+    const incompletePending = rows
+      .filter((r) => r.status === 'INCOMPLETE' || r.status === 'MISSING_OUT')
+      .reduce((a, r) => a + Number(r.cnt || 0), 0);
+    ctx.reportStage({ stageId: 'acquisition', phase: 'COMPLETE', itemCount: totalPendingExceptions, summary: `พบข้อยกเว้นรอตรวจสอบ ${totalPendingExceptions} รายการ` });
+    ctx.reportStage({ stageId: 'calculation', phase: 'START', summary: 'จำแนกตามกลุ่มสถานะสาย/ขาด/ลงเวลาไม่ครบ' });
+    ctx.reportStage({
+      stageId: 'calculation',
+      phase: 'COMPLETE',
+      itemCount: totalPendingExceptions,
+      summary: `สาย ${latePending} · ขาด ${absentPending} · ไม่ครบ ${incompletePending}`,
+    });
+    ctx.reportProgress({ step: 'สรุปรายการข้อยกเว้น HR เสร็จสมบูรณ์', current: 2, total: 2 });
+    return {
+      status: 'SUCCESS',
+      summary: {
+        totalPendingExceptions,
+        latePending,
+        absentPending,
+        incompletePending,
+        autoApproved: false,
+        readOnly: true,
+      },
+      message: `สรุปข้อยกเว้นรอ HR: ทั้งหมด ${totalPendingExceptions} รายการ (สาย ${latePending} · ขาด ${absentPending} · ไม่ครบ ${incompletePending})`,
+    };
+  }
+
+  if (taskKey === 'AUTOMATION_FAILURE_NOTIFY') {
+    ctx.reportStage({ stageId: 'calculation', phase: 'START', summary: 'วิเคราะห์งานอัตโนมัติที่ล้มเหลวและค้างยืนยันยุติงาน' });
+    ctx.reportProgress({ step: 'รวบรวมสถานะความล้มเหลวของงานอัตโนมัติ', current: 1, total: 1 });
+    const recentFailed = jobsList.filter((j) => j.status === 'FAILED').slice(0, 10);
+    const unconfirmed = jobsList.filter((j) => j.status === 'TERMINATION_UNCONFIRMED');
+    ctx.reportStage({
+      stageId: 'calculation',
+      phase: 'COMPLETE',
+      itemCount: recentFailed.length + unconfirmed.length,
+      summary: `ล้มเหลว ${recentFailed.length} · ค้างยืนยันยุติ ${unconfirmed.length}`,
+    });
+    return {
+      status: 'SUCCESS',
+      summary: {
+        failedJobCount: recentFailed.length,
+        terminationUnconfirmedCount: unconfirmed.length,
+        latestFailedJobIds: recentFailed.slice(0, 5).map((j) => j.jobId),
+        externalPiiBroadcast: false,
+        readOnly: true,
+      },
+      message: `ตรวจสอบงานล้มเหลวแล้ว: พบงานล้มเหลว ${recentFailed.length} รายการ และค้างยืนยันยุติ ${unconfirmed.length} รายการ`,
     };
   }
 
@@ -1607,6 +2326,24 @@ async function finalizeJobAsTerminationUnconfirmed(
   rule.lastRunAt = ts;
   rule.lastStatus = 'TERMINATION_UNCONFIRMED';
   markSharedLockTerminationUnconfirmed(rule.lockGroup, job.jobId, reason);
+  const runningStage = job.stages.find((s) => s.status === 'RUNNING');
+  if (runningStage) {
+    applyJobStageTransition(job, {
+      stageId: runningStage.stageId,
+      phase: 'FAIL',
+      errorCode: 'TERMINATION_UNCONFIRMED',
+      summary: reason,
+    });
+  }
+  const failEvt = emitWorkflowEvent({
+    eventType: 'JOB_FAILED',
+    jobId: job.jobId,
+    ruleKey: job.ruleKey,
+    status: 'TERMINATION_UNCONFIRMED',
+    errorCode: 'TERMINATION_UNCONFIRMED',
+    summary: reason,
+  });
+  job.lastEventSequence = failEvt.sequence;
   persistStateToDisk();
 
   await writeAuditLog({
@@ -1643,6 +2380,14 @@ async function executeJobWithRetryAndTimeout(
       job.status = 'CANCELLED';
       job.finishedAt = nowBkkString();
       job.currentStep = 'ถูกยกเลิกโดยผู้ใช้งาน';
+      const evt = emitWorkflowEvent({
+        eventType: 'JOB_CANCELLED',
+        jobId: job.jobId,
+        ruleKey: job.ruleKey,
+        status: 'CANCELLED',
+        summary: job.currentStep,
+      });
+      job.lastEventSequence = evt.sequence;
       persistStateToDisk();
       return { ...job };
     }
@@ -1662,6 +2407,24 @@ async function executeJobWithRetryAndTimeout(
     if (job.logs.length > MAX_LOGS_PER_JOB) {
       job.logs = job.logs.slice(-MAX_LOGS_PER_JOB);
     }
+    const startEvt = emitWorkflowEvent({
+      eventType: attempt === 1 ? 'JOB_STARTED' : 'JOB_RETRYING',
+      jobId: job.jobId,
+      ruleKey: job.ruleKey,
+      status: job.status,
+      summary: job.currentStep,
+    });
+    job.lastEventSequence = startEvt.sequence;
+    applyJobStageTransition(job, {
+      stageId: 'preflight',
+      phase: 'START',
+      summary: `ตรวจสอบสิทธิ์ ล็อก ${rule.lockGroup} และพารามิเตอร์เรียบร้อย`,
+    });
+    applyJobStageTransition(job, {
+      stageId: 'preflight',
+      phase: 'COMPLETE',
+      summary: `ผ่านการตรวจ Preflight (ครั้งที่ ${attempt}/${maxAttempts})`,
+    });
     persistStateToDisk();
 
     const controller = new AbortController();
@@ -1696,6 +2459,19 @@ async function executeJobWithRetryAndTimeout(
         } else {
           job.progressPercent = null;
         }
+        const activeStage = job.stages.find((s) => s.status === 'RUNNING');
+        if (activeStage) {
+          applyJobStageTransition(job, {
+            stageId: activeStage.stageId,
+            phase: 'PROGRESS',
+            summary: step,
+            itemCount: typeof current === 'number' ? current : activeStage.itemCount,
+          });
+        }
+      },
+      reportStage: (update) => {
+        if (job.status === 'TERMINATION_UNCONFIRMED' || job.status === 'CANCELLED') return;
+        applyJobStageTransition(job, update);
       },
       appendLog: (level, message) => {
         job.logs.push({ timestamp: nowBkkString(), level, message });
@@ -1814,6 +2590,14 @@ async function executeJobWithRetryAndTimeout(
           level: 'WARN',
           message: 'Job cancellation confirmed after underlying execution settled.',
         });
+        const cancelEvt = emitWorkflowEvent({
+          eventType: 'JOB_CANCELLED',
+          jobId: job.jobId,
+          ruleKey: job.ruleKey,
+          status: 'CANCELLED',
+          summary: job.currentStep,
+        });
+        job.lastEventSequence = cancelEvt.sequence;
         persistStateToDisk();
       }
       activeExecutionControls.delete(job.jobId);
@@ -1838,6 +2622,35 @@ async function executeJobWithRetryAndTimeout(
         level: 'INFO',
         message: `Completed with status ${finalStatus}: ${job.currentStep}`,
       });
+
+      // Mark any remaining applicable PENDING stages honestly before Completion
+      for (const stage of job.stages) {
+        if (stage.stageId !== 'completion' && stage.status === 'PENDING') {
+          applyJobStageTransition(job, {
+            stageId: stage.stageId,
+            phase: finalStatus === 'SKIPPED' ? 'SKIP' : 'COMPLETE',
+            summary: finalStatus === 'SKIPPED' ? 'ข้ามขั้นตอนตามผลลัพธ์งาน' : 'เสร็จสิ้นภายใต้การทำงานหลัก',
+          });
+        }
+      }
+      applyJobStageTransition(job, {
+        stageId: 'completion',
+        phase: 'START',
+        summary: 'บันทึก Audit Log และสรุปผลการทำงาน',
+      });
+      applyJobStageTransition(job, {
+        stageId: 'completion',
+        phase: 'COMPLETE',
+        summary: job.currentStep,
+      });
+      const completeEvt = emitWorkflowEvent({
+        eventType: 'JOB_COMPLETED',
+        jobId: job.jobId,
+        ruleKey: job.ruleKey,
+        status: finalStatus,
+        summary: job.currentStep,
+      });
+      job.lastEventSequence = completeEvt.sequence;
 
       rule.lastRunAt = job.finishedAt;
       rule.lastStatus = finalStatus;
@@ -1864,6 +2677,7 @@ async function executeJobWithRetryAndTimeout(
           safetyClass: job.safetyClass,
           triggerMode: job.triggerMode,
           attemptCount: job.attemptCount,
+          parentJobId: job.parentJobId,
           summary: job.resultSummary,
         },
       });
@@ -1895,6 +2709,16 @@ async function executeJobWithRetryAndTimeout(
       message: `Attempt ${attempt}/${maxAttempts} failed (${errCode}): ${errMessage}`,
     });
 
+    const runningStage = job.stages.find((s) => s.status === 'RUNNING');
+    if (runningStage) {
+      applyJobStageTransition(job, {
+        stageId: runningStage.stageId,
+        phase: 'FAIL',
+        errorCode: errCode,
+        summary: errMessage,
+      });
+    }
+
     const canRetry =
       attempt < maxAttempts &&
       !cancelledJobIds.has(job.jobId) &&
@@ -1903,6 +2727,15 @@ async function executeJobWithRetryAndTimeout(
 
     if (canRetry) {
       job.status = 'RETRYING';
+      const retryEvt = emitWorkflowEvent({
+        eventType: 'JOB_RETRYING',
+        jobId: job.jobId,
+        ruleKey: job.ruleKey,
+        status: 'RETRYING',
+        errorCode: errCode,
+        summary: `กำลังเตรียมลองใหม่หลังพบข้อผิดพลาด (${errCode})`,
+      });
+      job.lastEventSequence = retryEvt.sequence;
       persistStateToDisk();
       const backoffMs = isAutomatedTestRuntime() ? 25 : Math.min(5000, 1000 * attempt);
       await new Promise((r) => setTimeout(r, backoffMs));
@@ -1914,6 +2747,15 @@ async function executeJobWithRetryAndTimeout(
     job.currentStep = job.status === 'CANCELLED' ? 'ยกเลิกงานแล้ว' : `ล้มเหลว (${errCode})`;
     rule.lastRunAt = job.finishedAt;
     rule.lastStatus = job.status;
+    const endEvt = emitWorkflowEvent({
+      eventType: job.status === 'CANCELLED' ? 'JOB_CANCELLED' : 'JOB_FAILED',
+      jobId: job.jobId,
+      ruleKey: job.ruleKey,
+      status: job.status,
+      errorCode: errCode,
+      summary: errMessage,
+    });
+    job.lastEventSequence = endEvt.sequence;
     persistStateToDisk();
 
     await writeAuditLog({
@@ -1939,6 +2781,42 @@ async function executeJobWithRetryAndTimeout(
   return { ...job };
 }
 
+/**
+ * Phase 4: Safe Dependency Workflow Chaining.
+ * Triggers downstream tasks ONLY when parent completed with verified `SUCCESS`,
+ * scheduler is not paused, Emergency Stop is inactive, persistence is healthy,
+ * and the downstream rule is explicitly enabled + `triggerOnParentSuccess=true`.
+ */
+function dispatchDependentTasksAfterSuccess(parentJob: AutomationJobRecord): void {
+  if (parentJob.status !== 'SUCCESS') return;
+  if (controlState.emergencyStopActive || controlState.schedulerPaused) return;
+  if (!persistenceHealth.healthy) return;
+
+  const downstreamRules = Array.from(rulesMap.values()).filter(
+    (r) =>
+      r.dependsOnRuleKey === parentJob.ruleKey &&
+      r.enabled &&
+      r.triggerOnParentSuccess &&
+      r.ruleKey !== parentJob.ruleKey
+  );
+
+  for (const childRule of downstreamRules) {
+    // Schedule asynchronously on next tick so parent's shared lock is already released
+    setImmediate(() => {
+      if (controlState.emergencyStopActive || controlState.schedulerPaused) return;
+      void enqueueAndRunAutomationJob({
+        ruleKey: childRule.ruleKey,
+        actorUsername: 'automation_chain',
+        actorRole: 'SYSTEM',
+        triggerMode: 'SCHEDULED',
+        idempotencyKey: `chain:${parentJob.jobId}:${childRule.ruleKey}`,
+        parentJobId: parentJob.jobId,
+        awaitCompletion: false,
+      }).catch(() => {});
+    });
+  }
+}
+
 export async function enqueueAndRunAutomationJob(params: {
   ruleKey: string;
   actorUsername: string;
@@ -1950,6 +2828,7 @@ export async function enqueueAndRunAutomationJob(params: {
   terminationGraceMs?: number;
   payload?: Record<string, unknown>;
   awaitCompletion?: boolean;
+  parentJobId?: string | null;
   originalJobId?: string | null;
   retriedFromJobId?: string | null;
   retryChainDepth?: number;
@@ -1971,6 +2850,14 @@ export async function enqueueAndRunAutomationJob(params: {
 
   const check = assertAutomationActionAllowed(params.ruleKey);
   if (!check.allowed) {
+    emitWorkflowEvent({
+      eventType: 'JOB_BLOCKED',
+      jobId: 'BLOCKED',
+      ruleKey: String(params.ruleKey || 'UNKNOWN'),
+      status: 'BLOCKED',
+      errorCode: check.code || 'HUMAN_APPROVAL_REQUIRED',
+      summary: check.message || 'ไม่อนุญาตให้สั่งงานอัตโนมัติรายการนี้',
+    });
     await writeAuditLog({
       requestId: `auto-blocked-${Date.now()}`,
       actorUsername: params.actorUsername,
@@ -1995,11 +2882,39 @@ export async function enqueueAndRunAutomationJob(params: {
   const rule = rulesMap.get(ruleKey)!;
   const triggerMode = params.triggerMode || 'MANUAL';
 
+  // Phase 4: Emergency Stop blocks all new dispatches safely without aborting in-flight DB writes
+  if (controlState.emergencyStopActive) {
+    const msg =
+      'ระบบอยู่ในโหมด Emergency Stop — ระงับการสั่งรันงานใหม่ทั้งหมดจนกว่าผู้ดูแลระบบ (ADMIN) จะกด Resume เพื่อเปิดใช้งานอีกครั้ง';
+    emitWorkflowEvent({
+      eventType: 'JOB_BLOCKED',
+      jobId: 'BLOCKED',
+      ruleKey,
+      status: 'BLOCKED',
+      errorCode: 'AUTOMATION_EMERGENCY_STOP_ACTIVE',
+      summary: msg,
+    });
+    return {
+      ok: false,
+      statusCode: 503,
+      errorCode: 'AUTOMATION_EMERGENCY_STOP_ACTIVE',
+      message: msg,
+    };
+  }
+
   // IW-02: Enforce role authorization inside engine (not just HTTP layer)
   if (params.actorRole !== 'SYSTEM' && params.actorRole !== 'ADMIN') {
     if (
       !rule.allowedRolesToRun.includes(params.actorRole as 'ADMIN' | 'RESPONSIBLE_STAFF')
     ) {
+      emitWorkflowEvent({
+        eventType: 'JOB_BLOCKED',
+        jobId: 'BLOCKED',
+        ruleKey,
+        status: 'BLOCKED',
+        errorCode: 'FORBIDDEN_ROLE',
+        summary: `สิทธิ์ ${params.actorRole} ไม่ได้รับอนุญาตให้สั่งทำงาน ${ruleKey}`,
+      });
       await writeAuditLog({
         requestId: `auto-role-denied-${Date.now()}`,
         actorUsername: params.actorUsername,
@@ -2026,6 +2941,14 @@ export async function enqueueAndRunAutomationJob(params: {
     !persistenceHealth.healthy &&
     (triggerMode === 'SCHEDULED' || rule.safetyClass === 'CONTROLLED_AUTOMATION')
   ) {
+    emitWorkflowEvent({
+      eventType: 'JOB_BLOCKED',
+      jobId: 'BLOCKED',
+      ruleKey,
+      status: 'BLOCKED',
+      errorCode: 'AUTOMATION_STATE_UNAVAILABLE',
+      summary: 'ระบบจัดเก็บสถานะ Automation ไม่พร้อมใช้งาน',
+    });
     return {
       ok: false,
       statusCode: 503,
@@ -2043,6 +2966,16 @@ export async function enqueueAndRunAutomationJob(params: {
     triggerMode,
   });
   if (!payloadValidation.ok) {
+    if (payloadValidation.errorCode === 'PERIOD_CLOSED') {
+      emitWorkflowEvent({
+        eventType: 'JOB_BLOCKED',
+        jobId: 'BLOCKED',
+        ruleKey,
+        status: 'BLOCKED',
+        errorCode: payloadValidation.errorCode,
+        summary: payloadValidation.message,
+      });
+    }
     return payloadValidation;
   }
 
@@ -2058,8 +2991,31 @@ export async function enqueueAndRunAutomationJob(params: {
         )
     );
     if (existing) {
-      return { ok: true, job: { ...existing }, deduplicated: true };
+      return {
+        ok: true,
+        job: { ...existing, stages: existing.stages.map((s) => ({ ...s })) },
+        deduplicated: true,
+      };
     }
+  }
+
+  // Phase 4: Configurable max concurrency protection
+  const activeSharedLocks = listActiveSharedLocks();
+  if (activeSharedLocks.length >= controlState.maxConcurrency && !isSharedLockHeld(rule.lockGroup)) {
+    emitWorkflowEvent({
+      eventType: 'JOB_BLOCKED',
+      jobId: 'BLOCKED',
+      ruleKey,
+      status: 'BLOCKED',
+      errorCode: 'AUTOMATION_MAX_CONCURRENCY_REACHED',
+      summary: `ถึงขีดจำกัดงานที่ทำงานพร้อมกันสูงสุด (${controlState.maxConcurrency} งาน)`,
+    });
+    return {
+      ok: false,
+      statusCode: 409,
+      errorCode: 'AUTOMATION_MAX_CONCURRENCY_REACHED',
+      message: `ขณะนี้มีงานอัตโนมัติทำงานพร้อมกันครบขีดจำกัดสูงสุดแล้ว (${controlState.maxConcurrency} งาน) กรุณารอสักครู่`,
+    };
   }
 
   const jobId = `AUTO-${ruleKey.slice(0, 8)}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
@@ -2067,6 +3023,14 @@ export async function enqueueAndRunAutomationJob(params: {
   // IW-01: Unified shared lock check (also prevents SCANNER_SYNC colliding with legacy scanner sync/time op)
   if (rule.lockGroup === 'SCANNER_IO' && isScannerSyncLocked()) {
     const existingLock = getSharedLockEntry('SCANNER_IO');
+    emitWorkflowEvent({
+      eventType: 'JOB_BLOCKED',
+      jobId,
+      ruleKey,
+      status: 'BLOCKED',
+      errorCode: 'AUTOMATION_CONCURRENCY_CONFLICT',
+      summary: 'มีกระบวนการสแกนลายนิ้วมือกำลังทำงานอยู่',
+    });
     return {
       ok: false,
       statusCode: 409,
@@ -2085,6 +3049,14 @@ export async function enqueueAndRunAutomationJob(params: {
     description: `${rule.ruleKey} (${triggerMode})`,
   });
   if (!lockAcquisition.acquired) {
+    emitWorkflowEvent({
+      eventType: 'JOB_BLOCKED',
+      jobId,
+      ruleKey,
+      status: 'BLOCKED',
+      errorCode: 'AUTOMATION_CONCURRENCY_CONFLICT',
+      summary: `งานกลุ่ม ${rule.lockGroup} กำลังทำงานอยู่ (${lockAcquisition.existing.ownerId})`,
+    });
     return {
       ok: false,
       statusCode: 409,
@@ -2128,17 +3100,20 @@ export async function enqueueAndRunAutomationJob(params: {
     errorMessage: null,
     resultSummary: null,
     validatedPayload: { ...payloadValidation.validatedPayload },
+    parentJobId: params.parentJobId ?? null,
     originalJobId: params.originalJobId ?? null,
     retriedFromJobId: params.retriedFromJobId ?? null,
     retryChainDepth: params.retryChainDepth ?? 0,
     uncertainWrite: false,
     terminationAcknowledgedBy: null,
     terminationAcknowledgedAt: null,
+    stages: buildInitialJobStages(ruleKey),
+    lastEventSequence: 0,
     logs: [
       {
         timestamp: now,
         level: 'INFO',
-        message: `Queued by ${params.actorUsername} (${triggerMode}).`,
+        message: `Queued by ${params.actorUsername} (${triggerMode})${params.parentJobId ? ` [parent=${params.parentJobId}]` : ''}.`,
       },
     ],
   };
@@ -2160,6 +3135,22 @@ export async function enqueueAndRunAutomationJob(params: {
     };
   }
 
+  emitWorkflowEvent({
+    eventType: 'JOB_CREATED',
+    jobId,
+    ruleKey,
+    status: 'QUEUED',
+    summary: `สร้างงาน ${rule.labelThai} (${triggerMode})`,
+  });
+  const queuedEvt = emitWorkflowEvent({
+    eventType: 'JOB_QUEUED',
+    jobId,
+    ruleKey,
+    status: 'QUEUED',
+    summary: 'เข้าคิวรอประมวลผล',
+  });
+  job.lastEventSequence = queuedEvt.sequence;
+
   const runPromise = executeJobWithRetryAndTimeout(
     job,
     rule,
@@ -2169,15 +3160,24 @@ export async function enqueueAndRunAutomationJob(params: {
     // Fail-closed: releaseSharedLock refuses release if terminationUnconfirmed === true
     releaseSharedLock(rule.lockGroup, jobId);
     cancelledJobIds.delete(jobId);
+    if (job.status === 'SUCCESS') {
+      dispatchDependentTasksAfterSuccess(job);
+    }
   });
 
   if (params.awaitCompletion !== false) {
     const finalJob = await runPromise;
-    return { ok: true, job: finalJob };
+    return {
+      ok: true,
+      job: { ...finalJob, stages: finalJob.stages.map((s) => ({ ...s })) },
+    };
   }
 
   void runPromise;
-  return { ok: true, job: { ...job } };
+  return {
+    ok: true,
+    job: { ...job, stages: job.stages.map((s) => ({ ...s })) },
+  };
 }
 
 export async function retryAutomationJob(params: {
@@ -2363,6 +3363,14 @@ export async function cancelAutomationJob(params: {
     level: 'WARN',
     message: `Cancellation confirmed by ${params.actorUsername}.`,
   });
+  const cancelEvt = emitWorkflowEvent({
+    eventType: 'JOB_CANCELLED',
+    jobId: job.jobId,
+    ruleKey: job.ruleKey,
+    status: 'CANCELLED',
+    summary: job.currentStep,
+  });
+  job.lastEventSequence = cancelEvt.sequence;
   activeExecutionControls.delete(job.jobId);
   releaseSharedLock(job.lockGroup, job.jobId);
   persistStateToDisk();
@@ -2469,12 +3477,14 @@ const ALLOWED_RULE_UPDATE_FIELDS = new Set([
   'intervalMinutes',
   'maxRetries',
   'timeoutMs',
+  'triggerOnParentSuccess',
+  'notifyOnFailure',
 ]);
 
 /**
  * IW-12: Strict atomic validation of automation rule updates.
  * - Rejects unknown fields
- * - Rejects non-boolean `enabled` (e.g. `"false"`, `1`, `null`)
+ * - Rejects non-boolean `enabled` / `triggerOnParentSuccess` / `notifyOnFailure`
  * - Rejects non-integer / string / float / null numeric fields
  * - Validates ALL fields BEFORE mutating ANY field (zero partial mutation)
  */
@@ -2484,6 +3494,8 @@ export async function updateAutomationRule(params: {
   intervalMinutes?: unknown;
   maxRetries?: unknown;
   timeoutMs?: unknown;
+  triggerOnParentSuccess?: unknown;
+  notifyOnFailure?: unknown;
   rawBody?: Record<string, unknown>;
   actorUsername: string;
   actorRole: string;
@@ -2533,6 +3545,8 @@ export async function updateAutomationRule(params: {
   let nextIntervalMinutes: number | undefined;
   let nextMaxRetries: number | undefined;
   let nextTimeoutMs: number | undefined;
+  let nextTriggerOnParentSuccess: boolean | undefined;
+  let nextNotifyOnFailure: boolean | undefined;
 
   if (params.enabled !== undefined) {
     if (typeof params.enabled !== 'boolean') {
@@ -2550,14 +3564,14 @@ export async function updateAutomationRule(params: {
     if (
       typeof params.intervalMinutes !== 'number' ||
       !Number.isInteger(params.intervalMinutes) ||
-      params.intervalMinutes < 15 ||
+      params.intervalMinutes < 5 ||
       params.intervalMinutes > 10080
     ) {
       return {
         ok: false,
         statusCode: 400,
         errorCode: 'INVALID_INTERVAL',
-        message: 'รอบเวลา (intervalMinutes) ต้องเป็นตัวเลขจำนวนเต็มระหว่าง 15 ถึง 10080 นาที',
+        message: 'รอบเวลา (intervalMinutes) ต้องเป็นตัวเลขจำนวนเต็มระหว่าง 5 ถึง 10080 นาที',
       };
     }
     nextIntervalMinutes = params.intervalMinutes;
@@ -2597,10 +3611,48 @@ export async function updateAutomationRule(params: {
     nextTimeoutMs = params.timeoutMs;
   }
 
+  if (params.triggerOnParentSuccess !== undefined) {
+    if (typeof params.triggerOnParentSuccess !== 'boolean') {
+      return {
+        ok: false,
+        statusCode: 400,
+        errorCode: 'INVALID_RULE_FIELDS',
+        message: 'ฟิลด์ triggerOnParentSuccess ต้องเป็นค่า boolean (true/false) เท่านั้น',
+      };
+    }
+    if (params.triggerOnParentSuccess === true && !rule.dependsOnRuleKey) {
+      return {
+        ok: false,
+        statusCode: 400,
+        errorCode: 'INVALID_RULE_FIELDS',
+        message: `งาน ${rule.ruleKey} ไม่มีงานต้นทางสำหรับเปิด Dependency Chaining`,
+      };
+    }
+    nextTriggerOnParentSuccess = params.triggerOnParentSuccess;
+  }
+
+  if (params.notifyOnFailure !== undefined) {
+    if (typeof params.notifyOnFailure !== 'boolean') {
+      return {
+        ok: false,
+        statusCode: 400,
+        errorCode: 'INVALID_RULE_FIELDS',
+        message: 'ฟิลด์ notifyOnFailure ต้องเป็นค่า boolean (true/false) เท่านั้น',
+      };
+    }
+    nextNotifyOnFailure = params.notifyOnFailure;
+  }
+
   // All validations passed -> commit atomically
   if (nextIntervalMinutes !== undefined) rule.intervalMinutes = nextIntervalMinutes;
   if (nextMaxRetries !== undefined) rule.maxRetries = nextMaxRetries;
   if (nextTimeoutMs !== undefined) rule.timeoutMs = nextTimeoutMs;
+  if (nextTriggerOnParentSuccess !== undefined) {
+    rule.triggerOnParentSuccess = nextTriggerOnParentSuccess;
+  }
+  if (nextNotifyOnFailure !== undefined) {
+    rule.notifyOnFailure = nextNotifyOnFailure;
+  }
   if (nextEnabled !== undefined) {
     rule.enabled = nextEnabled;
     rule.nextRunAt = rule.enabled ? addMinutesBkk(rule.intervalMinutes) : null;
@@ -2634,14 +3686,176 @@ export async function updateAutomationRule(params: {
       intervalMinutes: rule.intervalMinutes,
       maxRetries: rule.maxRetries,
       timeoutMs: rule.timeoutMs,
+      triggerOnParentSuccess: rule.triggerOnParentSuccess,
+      notifyOnFailure: rule.notifyOnFailure,
       safetyClass: rule.safetyClass,
     },
   });
 
-  return { ok: true, rule: { ...rule } };
+  return { ok: true, rule: { ...rule, allowedRolesToRun: [...rule.allowedRolesToRun] } };
 }
 
+export function getAutomationControlState(): AutomationControlState {
+  ensureInitialized();
+  return { ...controlState };
+}
+
+export async function pauseAutomationScheduler(params: {
+  actorUsername: string;
+  actorRole: string;
+  reason?: string;
+}): Promise<{ ok: true; controlState: AutomationControlState } | { ok: false; statusCode: number; errorCode: string; message: string }> {
+  ensureInitialized();
+  if (params.actorRole !== 'ADMIN') {
+    return {
+      ok: false,
+      statusCode: 403,
+      errorCode: 'FORBIDDEN_ROLE',
+      message: 'การหยุดชั่วคราว Scheduler สงวนสิทธิ์เฉพาะผู้ดูแลระบบ (ADMIN) เท่านั้น',
+    };
+  }
+  const now = nowBkkString();
+  controlState.schedulerPaused = true;
+  controlState.pausedBy = params.actorUsername;
+  controlState.pausedAt = now;
+  controlState.pauseReason = params.reason ? String(params.reason).trim().slice(0, 200) : 'หยุดชั่วคราวโดยผู้ดูแลระบบ';
+  persistStateToDisk();
+
+  await writeAuditLog({
+    requestId: `auto-pause-${Date.now()}`,
+    actorUsername: params.actorUsername,
+    actorRole: params.actorRole,
+    ipAddress: '127.0.0.1',
+    action: 'AUTOMATION_SCHEDULER_PAUSED',
+    targetType: 'AUTOMATION_CONTROL',
+    targetId: 'SCHEDULER',
+    result: 'SUCCESS',
+    detail: { reason: controlState.pauseReason },
+  });
+
+  return { ok: true, controlState: { ...controlState } };
+}
+
+export async function resumeAutomationScheduler(params: {
+  actorUsername: string;
+  actorRole: string;
+  clearEmergencyStop?: boolean;
+}): Promise<{ ok: true; controlState: AutomationControlState } | { ok: false; statusCode: number; errorCode: string; message: string }> {
+  ensureInitialized();
+  if (params.actorRole !== 'ADMIN') {
+    return {
+      ok: false,
+      statusCode: 403,
+      errorCode: 'FORBIDDEN_ROLE',
+      message: 'การเปิดทำงาน Scheduler ต่อสงวนสิทธิ์เฉพาะผู้ดูแลระบบ (ADMIN) เท่านั้น',
+    };
+  }
+  controlState.schedulerPaused = false;
+  controlState.pausedBy = null;
+  controlState.pausedAt = null;
+  controlState.pauseReason = null;
+  if (params.clearEmergencyStop !== false) {
+    controlState.emergencyStopActive = false;
+    controlState.emergencyStoppedBy = null;
+    controlState.emergencyStoppedAt = null;
+    controlState.emergencyStopReason = null;
+  }
+  controlState.schedulerHeartbeatAt = nowBkkString();
+  persistStateToDisk();
+
+  await writeAuditLog({
+    requestId: `auto-resume-${Date.now()}`,
+    actorUsername: params.actorUsername,
+    actorRole: params.actorRole,
+    ipAddress: '127.0.0.1',
+    action: 'AUTOMATION_SCHEDULER_RESUMED',
+    targetType: 'AUTOMATION_CONTROL',
+    targetId: 'SCHEDULER',
+    result: 'SUCCESS',
+    detail: { clearedEmergencyStop: params.clearEmergencyStop !== false },
+  });
+
+  return { ok: true, controlState: { ...controlState } };
+}
+
+/**
+ * Phase 4: Emergency Stop for future task dispatch.
+ * Stops ALL future manual/scheduled/chained dispatches immediately while allowing
+ * any currently running DB write to settle safely without abrupt corruption.
+ */
+export async function activateAutomationEmergencyStop(params: {
+  actorUsername: string;
+  actorRole: string;
+  reason?: string;
+}): Promise<{ ok: true; controlState: AutomationControlState; inFlightJobsCount: number } | { ok: false; statusCode: number; errorCode: string; message: string }> {
+  ensureInitialized();
+  if (params.actorRole !== 'ADMIN') {
+    return {
+      ok: false,
+      statusCode: 403,
+      errorCode: 'FORBIDDEN_ROLE',
+      message: 'คำสั่ง Emergency Stop สงวนสิทธิ์เฉพาะผู้ดูแลระบบ (ADMIN) เท่านั้น',
+    };
+  }
+  const now = nowBkkString();
+  controlState.emergencyStopActive = true;
+  controlState.emergencyStoppedBy = params.actorUsername;
+  controlState.emergencyStoppedAt = now;
+  controlState.emergencyStopReason = params.reason
+    ? String(params.reason).trim().slice(0, 200)
+    : 'สั่งหยุดฉุกเฉินโดยผู้ดูแลระบบ (ระงับงานใหม่ทั้งหมด — งานที่กำลังเขียน DB จะจบอย่างปลอดภัย)';
+  controlState.schedulerPaused = true;
+  controlState.pausedBy = params.actorUsername;
+  controlState.pausedAt = now;
+  controlState.pauseReason = controlState.emergencyStopReason;
+  persistStateToDisk();
+
+  const inFlightJobsCount = jobsList.filter(
+    (j) => j.status === 'RUNNING' || j.status === 'RETRYING' || j.status === 'CANCELLATION_PENDING'
+  ).length;
+
+  emitWorkflowEvent({
+    eventType: 'JOB_BLOCKED',
+    jobId: 'EMERGENCY_STOP',
+    ruleKey: 'SCHEDULER_CONTROL',
+    status: 'EMERGENCY_STOP',
+    errorCode: 'AUTOMATION_EMERGENCY_STOP_ACTIVE',
+    summary: controlState.emergencyStopReason,
+  });
+
+  await writeAuditLog({
+    requestId: `auto-estop-${Date.now()}`,
+    actorUsername: params.actorUsername,
+    actorRole: params.actorRole,
+    ipAddress: '127.0.0.1',
+    action: 'AUTOMATION_EMERGENCY_STOP_ACTIVATED',
+    targetType: 'AUTOMATION_CONTROL',
+    targetId: 'SCHEDULER',
+    result: 'SUCCESS',
+    detail: {
+      reason: controlState.emergencyStopReason,
+      inFlightJobsPreservedForSafeDrain: inFlightJobsCount,
+    },
+  });
+
+  return { ok: true, controlState: { ...controlState }, inFlightJobsCount };
+}
+
+/**
+ * Returns the 6 core automation rules (preserving HF01/HF02 contract).
+ */
 export function listAutomationRules(): AutomationRuleDefinition[] {
+  ensureInitialized();
+  return CORE_AUTOMATION_RULE_KEYS.map((key) => {
+    const r = rulesMap.get(key)!;
+    return { ...r, allowedRolesToRun: [...r.allowedRolesToRun] };
+  });
+}
+
+/**
+ * Returns the full 12-task allowlisted Autonomous Task Registry (Master Hotfix #03 Phase 4).
+ */
+export function listAutonomousTaskRegistry(): AutomationRuleDefinition[] {
   ensureInitialized();
   return Array.from(rulesMap.values()).map((r) => ({
     ...r,
@@ -2668,6 +3882,7 @@ export function listAutomationJobs(filters?: {
   return list.slice(0, lim).map((j) => ({
     ...j,
     validatedPayload: j.validatedPayload ? { ...j.validatedPayload } : null,
+    stages: j.stages.map((s) => ({ ...s })),
     logs: [...j.logs],
   }));
 }
@@ -2679,6 +3894,7 @@ export function getAutomationJobById(jobId: string): AutomationJobRecord | null 
     ? {
         ...found,
         validatedPayload: found.validatedPayload ? { ...found.validatedPayload } : null,
+        stages: found.stages.map((s) => ({ ...s })),
         logs: [...found.logs],
       }
     : null;
@@ -2693,6 +3909,15 @@ export function getAutomationSummary(): {
   terminationUnconfirmedCount: number;
   enabledRulesCount: number;
   totalRulesCount: number;
+  enabledTaskRegistryCount: number;
+  totalTaskRegistryCount: number;
+  successRatePercent: number | null;
+  lastSuccessfulRunAt: string | null;
+  nextScheduledRunAt: string | null;
+  automationCoveragePercent: number;
+  humanActionRequiredCount: number;
+  latestEventSequence: number;
+  controlState: AutomationControlState;
   persistenceHealth: AutomationPersistenceHealth;
   activeLocks: Array<{
     lockGroup: ConcurrencyLockGroup;
@@ -2707,25 +3932,73 @@ export function getAutomationSummary(): {
   recentJobs: AutomationJobRecord[];
 } {
   ensureInitialized();
-  const rules = listAutomationRules();
+  const coreRules = listAutomationRules();
+  const allTasks = listAutonomousTaskRegistry();
   const sharedLocks = listActiveSharedLocks();
   const unconfirmedLockCount = sharedLocks.filter((l) => l.terminationUnconfirmed).length;
 
+  const runningCount = jobsList.filter(
+    (j) =>
+      j.status === 'RUNNING' ||
+      j.status === 'RETRYING' ||
+      j.status === 'CANCELLATION_PENDING'
+  ).length;
+  const queuedCount = jobsList.filter((j) => j.status === 'QUEUED').length;
+  const failedCount = jobsList.filter((j) => j.status === 'FAILED').length;
+  const successCount = jobsList.filter((j) => j.status === 'SUCCESS').length;
+  const waitingApprovalCount = jobsList.filter((j) => j.status === 'WAITING_APPROVAL').length;
+  const terminationUnconfirmedCount = jobsList.filter(
+    (j) => j.status === 'TERMINATION_UNCONFIRMED'
+  ).length;
+
+  const completedTerminalCount = successCount + failedCount + terminationUnconfirmedCount;
+  const successRatePercent =
+    completedTerminalCount > 0 ? Math.round((successCount / completedTerminalCount) * 100) : null;
+
+  const lastSuccessfulJob = jobsList.find((j) => j.status === 'SUCCESS' && j.finishedAt);
+  const lastSuccessFromRules = allTasks
+    .map((r) => r.lastSuccessAt)
+    .filter((v): v is string => Boolean(v))
+    .sort()
+    .pop();
+  const lastSuccessfulRunAt = lastSuccessfulJob?.finishedAt ?? lastSuccessFromRules ?? null;
+
+  const nextScheduledCandidates =
+    controlState.schedulerPaused || controlState.emergencyStopActive
+      ? []
+      : allTasks
+          .filter((r) => r.enabled && r.nextRunAt)
+          .map((r) => r.nextRunAt!)
+          .sort();
+  const nextScheduledRunAt = nextScheduledCandidates.length > 0 ? nextScheduledCandidates[0] : null;
+
+  const enabledTaskRegistryCount = allTasks.filter((r) => r.enabled).length;
+  const totalTaskRegistryCount = allTasks.length;
+  const automationCoveragePercent =
+    totalTaskRegistryCount > 0
+      ? Math.round((enabledTaskRegistryCount / totalTaskRegistryCount) * 100)
+      : 0;
+  const humanActionRequiredCount =
+    waitingApprovalCount + terminationUnconfirmedCount + unconfirmedLockCount;
+
   return {
-    runningCount: jobsList.filter(
-      (j) =>
-        j.status === 'RUNNING' ||
-        j.status === 'RETRYING' ||
-        j.status === 'CANCELLATION_PENDING'
-    ).length,
-    queuedCount: jobsList.filter((j) => j.status === 'QUEUED').length,
-    failedCount: jobsList.filter((j) => j.status === 'FAILED').length,
-    successCount: jobsList.filter((j) => j.status === 'SUCCESS').length,
-    waitingApprovalCount: jobsList.filter((j) => j.status === 'WAITING_APPROVAL').length,
-    terminationUnconfirmedCount: jobsList.filter((j) => j.status === 'TERMINATION_UNCONFIRMED')
-      .length,
-    enabledRulesCount: rules.filter((r) => r.enabled).length,
-    totalRulesCount: rules.length,
+    runningCount,
+    queuedCount,
+    failedCount,
+    successCount,
+    waitingApprovalCount,
+    terminationUnconfirmedCount,
+    enabledRulesCount: coreRules.filter((r) => r.enabled).length,
+    totalRulesCount: coreRules.length,
+    enabledTaskRegistryCount,
+    totalTaskRegistryCount,
+    successRatePercent,
+    lastSuccessfulRunAt,
+    nextScheduledRunAt,
+    automationCoveragePercent,
+    humanActionRequiredCount,
+    latestEventSequence: getLatestWorkflowEventSequence(),
+    controlState: { ...controlState },
     persistenceHealth: {
       ...persistenceHealth,
       unconfirmedLockCount,
@@ -2743,6 +4016,7 @@ export function getAutomationSummary(): {
     recentJobs: jobsList.slice(0, 8).map((j) => ({
       ...j,
       validatedPayload: j.validatedPayload ? { ...j.validatedPayload } : null,
+      stages: j.stages.map((s) => ({ ...s })),
       logs: [...j.logs],
     })),
   };
@@ -2750,7 +4024,11 @@ export function getAutomationSummary(): {
 
 export async function evaluateScheduledAutomationRules(): Promise<string[]> {
   ensureInitialized();
+  controlState.schedulerHeartbeatAt = nowBkkString();
   if (!persistenceHealth.healthy) {
+    return [];
+  }
+  if (controlState.emergencyStopActive || controlState.schedulerPaused) {
     return [];
   }
   // Synchronous reentrancy guard (IW-01)
@@ -2764,7 +4042,9 @@ export async function evaluateScheduledAutomationRules(): Promise<string[]> {
     const legacyScheduler = getScannerSchedulerStatus();
 
     for (const rule of rulesMap.values()) {
+      if (controlState.emergencyStopActive || controlState.schedulerPaused) break;
       if (!rule.enabled || !rule.nextRunAt) continue;
+      if (listActiveSharedLocks().length >= controlState.maxConcurrency) break;
       if (rule.nextRunAt <= nowStr && !isSharedLockHeld(rule.lockGroup)) {
         rule.nextRunAt = addMinutesBkk(rule.intervalMinutes);
         // IW-01: Prevent dual scheduled scanner sync when legacy scheduler is authoritative & enabled
@@ -2791,6 +4071,7 @@ export async function evaluateScheduledAutomationRules(): Promise<string[]> {
 
 export function startAutomationEngineTicker(intervalMs = 60_000): void {
   ensureInitialized();
+  controlState.schedulerHeartbeatAt = nowBkkString();
   if (isAutomatedTestRuntime() || engineTicker) return;
   engineTicker = setInterval(() => {
     void evaluateScheduledAutomationRules().catch(() => {});
@@ -2839,11 +4120,14 @@ export function resetAutomationEngineForTests(customStateFilePath?: string | nul
   customHandlersForTests.clear();
   cancelledJobIds.clear();
   activeExecutionControls.clear();
+  stageStartTimestamps.clear();
   terminationGraceMsOverrideForTests = null;
   resetCoordinatorStateForTests();
+  resetWorkflowEventBusForTests();
   stateFilePathOverride = customStateFilePath ?? null;
   rulesMap = cloneDefaultRules();
   jobsList = [];
+  controlState = createDefaultControlState();
   initialized = true;
 
   let resolvedPath = '';

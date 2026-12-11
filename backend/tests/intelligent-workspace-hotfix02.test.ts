@@ -191,14 +191,14 @@ test('HF02-05: Redesigned Executive Dashboard, HR Smart Next (CenteredModal pres
   assert.match(scannerTime, /MetricCard/, 'ScannerTimeManagementPanel must render MetricCard summary');
   assert.match(scannerTime, /WorkflowPipeline/, 'ScannerTimeManagementPanel must render 5-stage Scanner Time workflow');
 
-  // Automation Center
-  assert.match(automation, /WorkflowPipeline/, 'AutomationCenterView must render 6-stage WorkflowPipeline');
+  // Automation Center (HF02 WorkflowPipeline/DetailDrawer upgraded to HF03 server-driven WorkflowStage/MotionDrawer)
+  assert.match(automation, /WorkflowPipeline|WorkflowStage/, 'AutomationCenterView must render 6-stage WorkflowPipeline or server-driven WorkflowStage');
   assert.match(automation, /JobProgress/, 'AutomationCenterView must render JobProgress');
-  assert.match(automation, /DetailDrawer/, 'AutomationCenterView must render DetailDrawer inspector');
+  assert.match(automation, /DetailDrawer|MotionDrawer/, 'AutomationCenterView must render DetailDrawer or MotionDrawer inspector');
 
-  // System Health 2D Topology
-  assert.match(health, /SystemTopology/, 'SystemHealthView must render interactive 2D SystemTopology');
-  assert.match(health, /DetailDrawer/, 'SystemHealthView must render DetailDrawer node inspector');
+  // System Health 2D Topology (HF02 SystemTopology/DetailDrawer upgraded to HF03 InteractiveTopology/MotionDrawer)
+  assert.match(health, /SystemTopology|InteractiveTopology/, 'SystemHealthView must render interactive 2D SystemTopology or InteractiveTopology');
+  assert.match(health, /DetailDrawer|MotionDrawer/, 'SystemHealthView must render DetailDrawer or MotionDrawer node inspector');
 
   // Deployment 7-Stage Timeline + POST-only check-updates contract
   assert.match(deployment, /DeploymentTimeline/, 'DeploymentUpdateCenter must render 7-stage DeploymentTimeline');

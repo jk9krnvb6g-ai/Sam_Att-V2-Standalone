@@ -1,12 +1,21 @@
 /**
  * ============================================================================
- * Intelligent Notification Center — Deterministic Rule-Based Service (Phase 4.7)
+ * Intelligent Notification Center — Deterministic Rule-Based Service (Phase 7)
  * File: backend/src/modules/notifications/service.ts
  * ============================================================================
- * - 100% deterministic operational rules (ZERO external AI APIs)
+ * Master Hotfix #03 — Phase 7:
+ * - Covers all 8 deterministic operational event categories (ZERO external AI,
+ *   ZERO outbound PII broadcast):
+ *   1. Scanner Offline / Sync Failure
+ *   2. Scanner Clock Drift (Read-Only inspection)
+ *   3. Automation Job Failure / Unconfirmed Termination
+ *   4. Scheduler Stopped / Paused / Emergency Stop
+ *   5. Missing Attendance / Pending HR Review
+ *   6. Unmatched Raw Scans / Personnel Mapping Issues
+ *   7. Backup Overdue / Missing Snapshots
+ *   8. Database / Schema Unavailable
  * - Strict role filtering (ADMIN, RESPONSIBLE_STAFF, GENERAL_USER Own-Only)
- * - Stable dedupeKey grouping (prevents notification storms)
- * - Per-user read/unread state persisted atomically outside git repo in test mode
+ * - Stable dedupeKey + cooldown deduplication + per-user Read & Acknowledge state
  */
 import crypto from 'crypto';
 import fs from 'fs';
@@ -16,8 +25,10 @@ import { isAutomatedTestRuntime } from '../../config/env.ts';
 import { dbQuery, inspectMigrationsDetailedReadOnly } from '../../database/adapter.ts';
 import { nowBkkString } from '../../utils/crypto.ts';
 import { getAutomationSummary } from '../automation/engine.ts';
+import { inspectBackupAndRecoveryStatus } from '../deployment/backupStatus.ts';
 import { listAvailableAppSnapshots, resolveSnapshotRootDir } from '../deployment/jobStore.ts';
 import { loadApprovedReleasePolicy } from '../deployment/releasePolicy.ts';
+import { getScannerTimeManagementOverview } from '../scanners/timeService.ts';
 
 export type NotificationSeverity = 'CRITICAL' | 'WARNING' | 'INFO';
 
@@ -34,22 +45,34 @@ export interface NotificationItem {
     | 'SYSTEM'
     | 'PERSONAL';
   categoryLabelThai: string;
+  source: string;
   severity: NotificationSeverity;
   title: string;
   message: string;
   actionLabel?: string;
   targetView?: string;
   count?: number;
+  cooldownMinutes: number;
   createdAt: string;
   isRead: boolean;
+  acknowledged: boolean;
+  acknowledgedAt: string | null;
+  acknowledgedBy: string | null;
 }
 
-interface PersistedReadMap {
-  [username: string]: string[];
+interface PersistedAckEntry {
+  acknowledgedAt: string;
+  acknowledgedBy: string;
+  cooldownUntilMs: number;
+}
+
+interface PersistedNotificationState {
+  readByUser: Record<string, string[]>;
+  acknowledgedByKey: Record<string, PersistedAckEntry>;
 }
 
 let readStatePathOverride: string | null = null;
-let cachedReadState: PersistedReadMap | null = null;
+let cachedState: PersistedNotificationState | null = null;
 
 function resolveReadStatePath(): string {
   if (readStatePathOverride) return readStatePathOverride;
@@ -62,26 +85,38 @@ function resolveReadStatePath(): string {
   return path.resolve(process.cwd(), 'logs', 'notifications_read_state.json');
 }
 
-function loadReadState(): PersistedReadMap {
-  if (cachedReadState) return cachedReadState;
+function loadNotificationState(): PersistedNotificationState {
+  if (cachedState) return cachedState;
   const p = resolveReadStatePath();
   try {
     if (fs.existsSync(p)) {
       const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
       if (parsed && typeof parsed === 'object') {
-        cachedReadState = parsed as PersistedReadMap;
-        return cachedReadState;
+        // Support migrating legacy flat map `{ [username]: string[] }`
+        if ('readByUser' in parsed && typeof parsed.readByUser === 'object') {
+          cachedState = {
+            readByUser: (parsed.readByUser as Record<string, string[]>) || {},
+            acknowledgedByKey:
+              (parsed.acknowledgedByKey as Record<string, PersistedAckEntry>) || {},
+          };
+          return cachedState;
+        }
+        cachedState = {
+          readByUser: parsed as Record<string, string[]>,
+          acknowledgedByKey: {},
+        };
+        return cachedState;
       }
     }
   } catch {
     // ignore corrupt state
   }
-  cachedReadState = {};
-  return cachedReadState;
+  cachedState = { readByUser: {}, acknowledgedByKey: {} };
+  return cachedState;
 }
 
-function saveReadState(state: PersistedReadMap): void {
-  cachedReadState = state;
+function saveNotificationState(state: PersistedNotificationState): void {
+  cachedState = state;
   try {
     const p = resolveReadStatePath();
     const dir = path.dirname(p);
@@ -100,23 +135,49 @@ export function markNotificationReadForUser(username: string, notificationId: st
   const userKey = String(username || '').trim();
   const id = String(notificationId || '').trim();
   if (!userKey || !id) return;
-  const state = loadReadState();
-  const set = new Set<string>(state[userKey] || []);
+  const state = loadNotificationState();
+  const set = new Set<string>(state.readByUser[userKey] || []);
   set.add(id);
-  state[userKey] = Array.from(set).slice(-200);
-  saveReadState(state);
+  state.readByUser[userKey] = Array.from(set).slice(-200);
+  saveNotificationState(state);
 }
 
 export function markAllNotificationsReadForUser(username: string, ids: string[]): void {
   const userKey = String(username || '').trim();
   if (!userKey) return;
-  const state = loadReadState();
-  const set = new Set<string>(state[userKey] || []);
+  const state = loadNotificationState();
+  const set = new Set<string>(state.readByUser[userKey] || []);
   for (const id of ids) {
     if (id) set.add(id);
   }
-  state[userKey] = Array.from(set).slice(-200);
-  saveReadState(state);
+  state.readByUser[userKey] = Array.from(set).slice(-200);
+  saveNotificationState(state);
+}
+
+export function acknowledgeNotificationForUser(
+  username: string,
+  notificationId: string,
+  cooldownMinutes = 60
+): { acknowledgedAt: string; acknowledgedBy: string } {
+  const userKey = String(username || '').trim();
+  const id = String(notificationId || '').trim();
+  const acknowledgedAt = nowBkkString();
+  if (!userKey || !id) {
+    return { acknowledgedAt, acknowledgedBy: userKey || 'system' };
+  }
+  const state = loadNotificationState();
+  const readSet = new Set<string>(state.readByUser[userKey] || []);
+  readSet.add(id);
+  state.readByUser[userKey] = Array.from(readSet).slice(-200);
+
+  const key = `${userKey}::${id}`;
+  state.acknowledgedByKey[key] = {
+    acknowledgedAt,
+    acknowledgedBy: userKey,
+    cooldownUntilMs: Date.now() + Math.max(5, cooldownMinutes) * 60_000,
+  };
+  saveNotificationState(state);
+  return { acknowledgedAt, acknowledgedBy: userKey };
 }
 
 export async function generateNotificationsForUser(params: {
@@ -126,14 +187,21 @@ export async function generateNotificationsForUser(params: {
 }): Promise<{
   items: NotificationItem[];
   unreadCount: number;
+  unacknowledgedCount: number;
   groupedCounts: Record<string, number>;
   checkedAt: string;
 }> {
   const checkedAt = nowBkkString();
-  const readSet = new Set<string>(loadReadState()[params.username] || []);
-  const deduped = new Map<string, Omit<NotificationItem, 'isRead'>>();
+  const state = loadNotificationState();
+  const readSet = new Set<string>(state.readByUser[params.username] || []);
+  const deduped = new Map<
+    string,
+    Omit<NotificationItem, 'isRead' | 'acknowledged' | 'acknowledgedAt' | 'acknowledgedBy'>
+  >();
 
-  const addItem = (item: Omit<NotificationItem, 'isRead'>) => {
+  const addItem = (
+    item: Omit<NotificationItem, 'isRead' | 'acknowledged' | 'acknowledgedAt' | 'acknowledgedBy'>
+  ) => {
     // Deduplication by stable dedupeKey prevents duplicate notification storms
     if (!deduped.has(item.dedupeKey)) {
       deduped.set(item.dedupeKey, item);
@@ -141,18 +209,20 @@ export async function generateNotificationsForUser(params: {
   };
 
   if (params.role === 'GENERAL_USER') {
-    // Strict Own-Only scope for GENERAL_USER
+    // Strict Own-Only scope for GENERAL_USER (Zero system/other-user data)
     if (!params.approvedPersonId) {
       addItem({
         id: 'personal-unlinked-profile',
         dedupeKey: 'personal:unlinked',
         category: 'PERSONAL',
         categoryLabelThai: 'บัญชีส่วนตัว',
+        source: 'Personnel Profile Guard',
         severity: 'WARNING',
         title: 'บัญชียังไม่ผูกกับทะเบียนบุคลากร',
         message: 'กรุณาติดต่อฝ่ายบุคคลหรือผู้ดูแลระบบเพื่อผูกบัญชีกับรหัสบุคลากรของคุณ',
         actionLabel: 'ดูเวลาของฉัน',
         targetView: 'myAttendance',
+        cooldownMinutes: 120,
         createdAt: checkedAt,
       });
     } else {
@@ -171,12 +241,14 @@ export async function generateNotificationsForUser(params: {
             dedupeKey: 'personal:attendance-exceptions',
             category: 'PERSONAL',
             categoryLabelThai: 'เวลาปฏิบัติงานของฉัน',
+            source: 'Personal Attendance Monitor',
             severity: 'INFO',
             title: `มีรายการลงเวลาที่รอตรวจสอบ ${ownCount} รายการ`,
             message: 'ตรวจสอบเวลาเข้า–ออกงานและหมายเหตุ HR ในหน้าประวัติการลงเวลาส่วนตัว',
             actionLabel: 'ตรวจสอบเวลาของฉัน',
             targetView: 'myAttendance',
             count: ownCount,
+            cooldownMinutes: 60,
             createdAt: checkedAt,
           });
         }
@@ -185,10 +257,12 @@ export async function generateNotificationsForUser(params: {
       }
     }
   } else {
-    // ADMIN & RESPONSIBLE_STAFF Operational Rules
+    // ADMIN & RESPONSIBLE_STAFF — All 8 Operational Event Categories
+    let dbAvailable = true;
     try {
       const [
         lastSyncRows,
+        offlineScannerRows,
         pendingHrRows,
         mappingRows,
         personnelIssueRows,
@@ -196,6 +270,9 @@ export async function generateNotificationsForUser(params: {
       ] = await Promise.all([
         dbQuery<{ id: number; status: string; started_at: string; error_code: string | null }>(
           'SELECT id, status, started_at, error_code FROM sync_runs ORDER BY id DESC LIMIT 1'
+        ),
+        dbQuery<{ machine_no: number; device_name: string }>(
+          "SELECT machine_no, device_name FROM scanner_devices WHERE is_enabled = 1 AND last_sync_status IN ('FAILED', 'ERROR')"
         ),
         dbQuery<{ cnt: number }>(
           "SELECT COUNT(*) AS cnt FROM attendance WHERE review_status IN ('PENDING', 'NEEDS_RE_REVIEW') AND status <> 'NORMAL'"
@@ -211,23 +288,44 @@ export async function generateNotificationsForUser(params: {
         ),
       ]);
 
-      // Rule 1: Latest scanner sync failed
+      // Event 1a: Scanner Offline devices
+      if (offlineScannerRows.length > 0) {
+        addItem({
+          id: `scanner-offline-${offlineScannerRows.length}`,
+          dedupeKey: 'scanner:offline-devices',
+          category: 'SCANNER',
+          categoryLabelThai: 'เครื่องสแกนลายนิ้วมือ',
+          source: 'Scanner Connectivity Monitor',
+          severity: 'CRITICAL',
+          title: `พบเครื่องสแกนขาดการเชื่อมต่อ ${offlineScannerRows.length} เครื่อง`,
+          message: `เครื่องหมายเลข ${offlineScannerRows.map((d) => `#${d.machine_no}`).join(', ')} มีสถานะซิงก์ขัดข้อง กรุณาตรวจสอบเครือข่าย`,
+          actionLabel: 'เปิดหน้าเครื่องสแกน',
+          targetView: 'scanners',
+          count: offlineScannerRows.length,
+          cooldownMinutes: 30,
+          createdAt: checkedAt,
+        });
+      }
+
+      // Event 1b: Latest scanner sync failed
       if (lastSyncRows[0] && String(lastSyncRows[0].status).toUpperCase() === 'FAILED') {
         addItem({
           id: `scanner-sync-failed-${lastSyncRows[0].id}`,
           dedupeKey: 'scanner:latest-sync-failed',
           category: 'SCANNER',
           categoryLabelThai: 'เครื่องสแกนลายนิ้วมือ',
+          source: 'Scanner Sync Pipeline',
           severity: 'CRITICAL',
           title: 'การซิงก์เครื่องสแกนรอบล่าสุดไม่สำเร็จ',
           message: `รอบซิงก์ #${lastSyncRows[0].id} ล้มเหลว (${lastSyncRows[0].error_code || 'FAILED'}) กรุณาตรวจสอบการเชื่อมต่อเครื่องสแกน`,
           actionLabel: 'เปิดหน้าเครื่องสแกน',
           targetView: 'scanners',
+          cooldownMinutes: 30,
           createdAt: lastSyncRows[0].started_at || checkedAt,
         });
       }
 
-      // Rule 2: Pending HR review queue
+      // Event 5: Missing Attendance / Pending HR review queue
       const pendingHrCount = Number(pendingHrRows[0]?.cnt || 0);
       if (pendingHrCount > 0) {
         addItem({
@@ -235,17 +333,19 @@ export async function generateNotificationsForUser(params: {
           dedupeKey: 'hr:pending-reviews',
           category: 'HR_REVIEW',
           categoryLabelThai: 'งานตรวจสอบ HR',
+          source: 'HR Exception Queue',
           severity: pendingHrCount >= 20 ? 'WARNING' : 'INFO',
           title: `มีรายการลงเวลาผิดปกติรอ HR ตรวจสอบ ${pendingHrCount} รายการ`,
           message: 'ตรวจสอบหมายเหตุ การลาครึ่งวัน และรับรองผลการลงเวลาให้ครบก่อนปิดงวดเดือน',
           actionLabel: 'ไปที่คิวตรวจ HR',
           targetView: 'attendanceReview',
           count: pendingHrCount,
+          cooldownMinutes: 60,
           createdAt: checkedAt,
         });
       }
 
-      // Rule 3: Unmatched / Conflict raw scans
+      // Event 6a: Unmatched / Conflict raw scans
       const unmatchedScans = Number(
         mappingRows.find((r) => r.mapping_state === 'UNMATCHED')?.cnt || 0
       );
@@ -258,17 +358,19 @@ export async function generateNotificationsForUser(params: {
           dedupeKey: 'integrity:raw-scan-backlog',
           category: 'DATA_INTEGRITY',
           categoryLabelThai: 'ความครบถ้วนของข้อมูล',
+          source: 'Data Integrity Inspector',
           severity: conflictScans > 0 ? 'CRITICAL' : 'WARNING',
           title: `พบข้อมูลสแกนยังไม่จับคู่ ${unmatchedScans} / ขัดแย้ง ${conflictScans} รายการ`,
           message: 'ตรวจสอบรหัสสแกนนิ้วในทะเบียนบุคลากรและศูนย์ตรวจความครบถ้วนย้อนหลัง',
           actionLabel: 'ตรวจความครบถ้วน',
           targetView: 'completeness',
           count: unmatchedScans + conflictScans,
+          cooldownMinutes: 60,
           createdAt: checkedAt,
         });
       }
 
-      // Rule 4: Missing / Duplicate personnel fingerprint mappings
+      // Event 6b: Missing / Duplicate personnel fingerprint mappings
       const missingFp = Number(
         personnelIssueRows.find((r) => r.mapping_status === 'MISSING_FINGLE_ID')?.cnt || 0
       );
@@ -281,17 +383,19 @@ export async function generateNotificationsForUser(params: {
           dedupeKey: 'integrity:personnel-mapping-issues',
           category: 'DATA_INTEGRITY',
           categoryLabelThai: 'ทะเบียนบุคลากร',
+          source: 'Personnel Mapping Guard',
           severity: dupFp > 0 ? 'CRITICAL' : 'WARNING',
           title: `พบบุคลากรที่ยังไม่ผูกรหัสสแกน ${missingFp} / รหัสซ้ำ ${dupFp} คน`,
           message: 'ตรวจสอบรหัส FINGLE_ID ในทะเบียนบุคลากรเพื่อป้องกันการสแกนไม่จับคู่',
           actionLabel: 'เปิดทะเบียนบุคลากร',
           targetView: 'personnel',
           count: missingFp + dupFp,
+          cooldownMinutes: 120,
           createdAt: checkedAt,
         });
       }
 
-      // Rule 5: Pending holiday import batches waiting human approval
+      // Pending holiday import batches waiting human approval
       const pendingHolidayCount = Number(pendingHolidayBatches[0]?.cnt || 0);
       if (pendingHolidayCount > 0) {
         addItem({
@@ -299,60 +403,197 @@ export async function generateNotificationsForUser(params: {
           dedupeKey: 'holiday:pending-approval',
           category: 'HOLIDAY',
           categoryLabelThai: 'ปฏิทินวันหยุด',
+          source: 'Holiday Sync Staging',
           severity: 'INFO',
           title: `มีชุดนำเข้าวันหยุดรอ HR อนุมัติ ${pendingHolidayCount} ชุด`,
           message: 'ตรวจสอบความแตกต่างของรายการวันหยุดและกดอนุมัติก่อนมีผลในตารางเวร',
           actionLabel: 'เปิดปฏิทินวันหยุด',
           targetView: 'shifts',
           count: pendingHolidayCount,
+          cooldownMinutes: 120,
           createdAt: checkedAt,
         });
       }
     } catch {
-      // resilient operational rule evaluation
+      dbAvailable = false;
+      // Event 8: Database Unavailable
+      addItem({
+        id: 'system-database-unavailable',
+        dedupeKey: 'system:database-unavailable',
+        category: 'SYSTEM',
+        categoryLabelThai: 'สุขภาพฐานข้อมูล',
+        source: 'Database Health Monitor',
+        severity: 'CRITICAL',
+        title: 'ไม่สามารถเชื่อมต่อฐานข้อมูลได้ในขณะนี้',
+        message: 'ตรวจสอบบริการฐานข้อมูลและการเชื่อมต่อในศูนย์ตรวจสอบสุขภาพระบบ',
+        actionLabel: 'ตรวจสุขภาพระบบ',
+        targetView: 'systemHealth',
+        cooldownMinutes: 15,
+        createdAt: checkedAt,
+      });
     }
 
-    // Rule 6: Automation Engine failed jobs
+    // Event 2: Scanner Clock Drift (Read-Only check from cached snapshots)
+    if (dbAvailable) {
+      try {
+        const timeOverview = await getScannerTimeManagementOverview();
+        if (timeOverview.summary.driftedCount > 0) {
+          addItem({
+            id: `scanner-clock-drift-${timeOverview.summary.driftedCount}`,
+            dedupeKey: 'scanner:clock-drift',
+            category: 'SCANNER',
+            categoryLabelThai: 'เวลาเครื่องสแกนลายนิ้วมือ',
+            source: 'Scanner Clock Drift Monitor (Read-Only)',
+            severity: 'WARNING',
+            title: `พบเครื่องสแกนเวลาคลาดเคลื่อน ${timeOverview.summary.driftedCount} เครื่อง`,
+            message: `เกินค่าเผื่อ ±${timeOverview.toleranceSeconds} วินาที — กรุณาตรวจสอบและปรับเวลาด้วยตนเองในหน้าเครื่องสแกน`,
+            actionLabel: 'ตรวจเวลาเครื่องสแกน',
+            targetView: 'scanners',
+            count: timeOverview.summary.driftedCount,
+            cooldownMinutes: 60,
+            createdAt: checkedAt,
+          });
+        }
+      } catch {
+        // non-fatal
+      }
+    }
+
+    // Event 3: Automation Job Failure & Unconfirmed Termination
     const autoSummary = getAutomationSummary();
+    if (autoSummary.terminationUnconfirmedCount > 0) {
+      addItem({
+        id: `automation-unconfirmed-${autoSummary.terminationUnconfirmedCount}`,
+        dedupeKey: 'automation:termination-unconfirmed',
+        category: 'AUTOMATION',
+        categoryLabelThai: 'ศูนย์ระบบอัตโนมัติ',
+        source: 'Automation Engine Lock Guard',
+        severity: 'CRITICAL',
+        title: `พบงานอัตโนมัติค้างยืนยันการยุติงาน ${autoSummary.terminationUnconfirmedCount} รายการ`,
+        message: 'ระบบคงสิทธิ์ล็อกไว้แบบ Fail-Closed กรุณาให้ ADMIN ตรวจสอบและยืนยันการปลดล็อก',
+        actionLabel: 'เปิดศูนย์อัตโนมัติ',
+        targetView: 'automation',
+        count: autoSummary.terminationUnconfirmedCount,
+        cooldownMinutes: 15,
+        createdAt: checkedAt,
+      });
+    }
+
     if (autoSummary.failedCount > 0) {
       addItem({
         id: `automation-failed-${autoSummary.failedCount}`,
         dedupeKey: 'automation:failed-jobs',
         category: 'AUTOMATION',
         categoryLabelThai: 'ศูนย์ระบบอัตโนมัติ',
+        source: 'Automation Job Engine',
         severity: 'WARNING',
         title: `พบงานอัตโนมัติล้มเหลว ${autoSummary.failedCount} รายการ`,
         message: 'ตรวจสอบบันทึกข้อผิดพลาดและสั่งรันซ้ำอย่างปลอดภัยในศูนย์ระบบอัตโนมัติ',
         actionLabel: 'เปิดศูนย์อัตโนมัติ',
         targetView: 'automation',
         count: autoSummary.failedCount,
+        cooldownMinutes: 30,
         createdAt: checkedAt,
       });
     }
 
-    // ADMIN-only infrastructure notifications
+    // Event 4: Scheduler Stopped / Paused / Emergency Stop
+    if (autoSummary.controlState.emergencyStopActive) {
+      addItem({
+        id: 'automation-emergency-stop-active',
+        dedupeKey: 'automation:scheduler-emergency-stop',
+        category: 'AUTOMATION',
+        categoryLabelThai: 'การควบคุมระบบอัตโนมัติ',
+        source: 'Automation Safety Controller',
+        severity: 'CRITICAL',
+        title: 'ระบบอัตโนมัติอยู่ในโหมด Emergency Stop',
+        message:
+          autoSummary.controlState.emergencyStopReason ||
+          'ระงับการสั่งรันงานใหม่ทั้งหมดจนกว่าผู้ดูแลระบบจะกด Resume',
+        actionLabel: 'เปิดศูนย์ควบคุม',
+        targetView: 'automation',
+        cooldownMinutes: 15,
+        createdAt: autoSummary.controlState.emergencyStoppedAt || checkedAt,
+      });
+    } else if (autoSummary.controlState.schedulerPaused) {
+      addItem({
+        id: 'automation-scheduler-paused',
+        dedupeKey: 'automation:scheduler-paused',
+        category: 'AUTOMATION',
+        categoryLabelThai: 'การควบคุมระบบอัตโนมัติ',
+        source: 'Automation Scheduler',
+        severity: 'WARNING',
+        title: 'Scheduler ระบบอัตโนมัติถูกหยุดชั่วคราว (Paused)',
+        message:
+          autoSummary.controlState.pauseReason ||
+          'งานตามรอบเวลาถูกระงับชั่วคราว สามารถกด Resume ได้ในศูนย์ควบคุมอัตโนมัติ',
+        actionLabel: 'เปิดศูนย์ควบคุม',
+        targetView: 'automation',
+        cooldownMinutes: 60,
+        createdAt: autoSummary.controlState.pausedAt || checkedAt,
+      });
+    }
+
+    // ADMIN-only infrastructure notifications (Events 7 & 8)
     if (params.role === 'ADMIN') {
+      if (dbAvailable) {
+        try {
+          const dbInspection = await inspectMigrationsDetailedReadOnly();
+          if (dbInspection.checksumMismatches.length > 0 || dbInspection.hasPendingMigrations) {
+            addItem({
+              id: `system-schema-${dbInspection.checksumMismatches.length}-${dbInspection.pendingFiles.length}`,
+              dedupeKey: 'system:schema-status',
+              category: 'SYSTEM',
+              categoryLabelThai: 'สุขภาพฐานข้อมูล',
+              source: 'Migration Integrity Inspector',
+              severity: dbInspection.checksumMismatches.length > 0 ? 'CRITICAL' : 'WARNING',
+              title:
+                dbInspection.checksumMismatches.length > 0
+                  ? 'พบไฟล์ Migration Checksum ไม่ตรงกัน'
+                  : `มี Database Migration รอดำเนินการ ${dbInspection.pendingFiles.length} ฉบับ`,
+              message:
+                'ตรวจสอบรายละเอียดในศูนย์ตรวจสอบสุขภาพระบบ (ห้ามรัน Migration โดยไม่ได้รับอนุมัติ)',
+              actionLabel: 'ตรวจสุขภาพระบบ',
+              targetView: 'systemHealth',
+              cooldownMinutes: 60,
+              createdAt: checkedAt,
+            });
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      // Event 7: Backup Overdue / Missing Application Snapshots
       try {
-        const dbInspection = await inspectMigrationsDetailedReadOnly();
-        if (dbInspection.checksumMismatches.length > 0 || dbInspection.hasPendingMigrations) {
+        const backupReport = await inspectBackupAndRecoveryStatus();
+        if (
+          backupReport.databaseBackups.isOutdated ||
+          backupReport.databaseBackups.checksumMismatchCount > 0
+        ) {
           addItem({
-            id: `system-schema-${dbInspection.checksumMismatches.length}-${dbInspection.pendingFiles.length}`,
-            dedupeKey: 'system:schema-status',
-            category: 'SYSTEM',
-            categoryLabelThai: 'สุขภาพฐานข้อมูล',
-            severity: dbInspection.checksumMismatches.length > 0 ? 'CRITICAL' : 'WARNING',
+            id: `backup-db-overdue-${backupReport.databaseBackups.checksumMismatchCount}`,
+            dedupeKey: 'backup:database-overdue',
+            category: 'BACKUP',
+            categoryLabelThai: 'การสำรองและกู้คืน',
+            source: 'Backup Integrity Monitor',
+            severity:
+              backupReport.databaseBackups.checksumMismatchCount > 0 ? 'CRITICAL' : 'WARNING',
             title:
-              dbInspection.checksumMismatches.length > 0
-                ? 'พบไฟล์ Migration Checksum ไม่ตรงกัน'
-                : `มี Database Migration รอดำเนินการ ${dbInspection.pendingFiles.length} ฉบับ`,
-            message: 'ตรวจสอบรายละเอียดในศูนย์ตรวจสอบสุขภาพระบบ (ห้ามรัน Migration โดยไม่ได้รับอนุมัติ)',
-            actionLabel: 'ตรวจสุขภาพระบบ',
+              backupReport.databaseBackups.checksumMismatchCount > 0
+                ? 'พบไฟล์สำรองฐานข้อมูล Checksum ไม่ตรงกัน'
+                : 'ไฟล์สำรองฐานข้อมูลเกินกำหนดเวลาที่แนะนำ (Backup Overdue)',
+            message:
+              backupReport.databaseBackups.honestLimitationThai ||
+              'กรุณาตรวจสอบการสำรองฐานข้อมูลผ่าน scripts/backup.ps1 บนเซิร์ฟเวอร์',
+            actionLabel: 'ตรวจศูนย์สำรองข้อมูล',
             targetView: 'systemHealth',
+            cooldownMinutes: 120,
             createdAt: checkedAt,
           });
         }
       } catch {
-        // ignore
+        // fallback to snapshot check below
       }
 
       try {
@@ -365,11 +606,14 @@ export async function generateNotificationsForUser(params: {
             dedupeKey: 'backup:no-snapshots',
             category: 'BACKUP',
             categoryLabelThai: 'การสำรองและกู้คืน',
+            source: 'Release Snapshot Inspector',
             severity: 'INFO',
             title: 'ยังไม่พบ Application Snapshot ในเครื่องปัจจุบัน',
-            message: 'ระบบยังไม่มีจุดย้อนกลับอัตโนมัติ แนะนำให้ตรวจสอบความพร้อมสำรองข้อมูลก่อนอัปเดตเวอร์ชัน',
+            message:
+              'ระบบยังไม่มีจุดย้อนกลับอัตโนมัติ แนะนำให้ตรวจสอบความพร้อมสำรองข้อมูลก่อนอัปเดตเวอร์ชัน',
             actionLabel: 'ตรวจศูนย์สุขภาพและสำรองข้อมูล',
             targetView: 'systemHealth',
+            cooldownMinutes: 240,
             createdAt: checkedAt,
           });
         }
@@ -387,10 +631,18 @@ export async function generateNotificationsForUser(params: {
 
   const items: NotificationItem[] = Array.from(deduped.values())
     .sort((a, b) => severityOrder[a.severity] - severityOrder[b.severity])
-    .map((item) => ({
-      ...item,
-      isRead: readSet.has(item.id),
-    }));
+    .map((item) => {
+      const ackKey = `${params.username}::${item.id}`;
+      const ack = state.acknowledgedByKey[ackKey];
+      const isAckActive = Boolean(ack);
+      return {
+        ...item,
+        isRead: readSet.has(item.id) || isAckActive,
+        acknowledged: isAckActive,
+        acknowledgedAt: ack?.acknowledgedAt ?? null,
+        acknowledgedBy: ack?.acknowledgedBy ?? null,
+      };
+    });
 
   const groupedCounts: Record<string, number> = {};
   for (const item of items) {
@@ -400,6 +652,7 @@ export async function generateNotificationsForUser(params: {
   return {
     items,
     unreadCount: items.filter((i) => !i.isRead).length,
+    unacknowledgedCount: items.filter((i) => !i.acknowledged).length,
     groupedCounts,
     checkedAt,
   };
@@ -407,7 +660,7 @@ export async function generateNotificationsForUser(params: {
 
 export function resetNotificationStateForTests(customPath?: string | null): void {
   readStatePathOverride = customPath ?? null;
-  cachedReadState = {};
+  cachedState = { readByUser: {}, acknowledgedByKey: {} };
   if (customPath && fs.existsSync(customPath)) {
     try {
       fs.unlinkSync(customPath);

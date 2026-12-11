@@ -116,6 +116,25 @@ export function setStoredToken(csrfToken: string | null): void {
 }
 
 /**
+ * สร้าง HTTP Headers สำหรับคำขอที่ต้องยืนยันตัวตน (รวมถึง SSE Stream)
+ * โดยส่ง X-CSRF-Token และ In-Memory Bearer Fallback เสมอโดยไม่แตะต้อง localStorage
+ */
+export function getAuthRequestHeaders(extra?: Record<string, string>): Record<string, string> {
+  const csrfToken = inMemoryCsrfToken || readCsrfCookie();
+  const headers: Record<string, string> = {
+    'X-Requested-With': 'SamAttV2Client',
+    ...(extra || {}),
+  };
+  if (csrfToken) {
+    headers['X-CSRF-Token'] = csrfToken;
+  }
+  if (inMemorySessionJwt && !headers['Authorization']) {
+    headers['Authorization'] = `Bearer ${inMemorySessionJwt}`;
+  }
+  return headers;
+}
+
+/**
  * ฟังก์ชันกลางสำหรับเรียกใช้งาน REST API ภายใต้ /api/Sam_Att/*
  * ส่ง HttpOnly Cookie ไปพร้อมกับ `credentials: 'include'` และแนบ `X-CSRF-Token`
  */
@@ -123,20 +142,10 @@ export async function apiRequest<T = any>(
   endpoint: string,
   options: RequestInit = {}
 ): Promise<T> {
-  const csrfToken = inMemoryCsrfToken || readCsrfCookie();
-  const headers: Record<string, string> = {
-    'X-Requested-With': 'SamAttV2Client',
-    ...(options.headers as Record<string, string> | undefined),
-  };
+  const headers = getAuthRequestHeaders(options.headers as Record<string, string> | undefined);
 
   if (options.body && !headers['Content-Type']) {
     headers['Content-Type'] = 'application/json';
-  }
-  if (csrfToken) {
-    headers['X-CSRF-Token'] = csrfToken;
-  }
-  if (inMemorySessionJwt && !headers['Authorization']) {
-    headers['Authorization'] = `Bearer ${inMemorySessionJwt}`;
   }
 
   const res = await fetch(`${API_BASE}${endpoint}`, {
