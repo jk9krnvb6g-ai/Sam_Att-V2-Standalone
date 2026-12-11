@@ -83,6 +83,14 @@ import {
   syncAllScannersTime,
 } from './timeService.ts';
 
+import {
+  isSharedLockHeld,
+  isSharedLockOwnedBy,
+  markSharedLockTerminationUnconfirmed,
+  releaseSharedLock,
+  tryAcquireSharedLock,
+} from '../automation/coordinator.ts';
+
 // Test Double hook strictly for automated integration tests (never active in production)
 let testDoubleScannerOutput: string | Error | null = null;
 let scannerSyncMutexLocked = false;
@@ -92,7 +100,11 @@ export function setScannerExeTestDouble(output: string | Error | null): void {
 }
 
 export function isScannerSyncLocked(): boolean {
-  return scannerSyncMutexLocked || hasAnyActiveScannerTimeOperation();
+  return (
+    scannerSyncMutexLocked ||
+    hasAnyActiveScannerTimeOperation() ||
+    isSharedLockHeld('SCANNER_IO')
+  );
 }
 
 export function setScannerSyncLockForTests(locked: boolean): void {
@@ -654,6 +666,8 @@ export async function executeScannerReaderSync(options: {
   ipAddress?: string;
   rangeInput?: ScannerSyncRangeInput;
   referenceDate?: Date;
+  signal?: AbortSignal;
+  heldSharedLockOwnerId?: string;
   onProgress?: (
     step: string,
     processed?: number,
@@ -674,13 +688,45 @@ export async function executeScannerReaderSync(options: {
     referenceDate: options.referenceDate,
   });
 
-  if (scannerSyncMutexLocked || hasAnyActiveScannerTimeOperation()) {
+  const callerOwnsSharedLock = Boolean(
+    options.heldSharedLockOwnerId &&
+      isSharedLockOwnedBy('SCANNER_IO', options.heldSharedLockOwnerId)
+  );
+
+  if (
+    scannerSyncMutexLocked ||
+    hasAnyActiveScannerTimeOperation() ||
+    (!callerOwnsSharedLock && isSharedLockHeld('SCANNER_IO'))
+  ) {
     const conflictErr = new ScannerExeError(
       'SYNC_ALREADY_RUNNING',
       'SYNC_ALREADY_RUNNING: ระบบกำลังดึงข้อมูลหรือตรวจสอบ/ปรับเวลาเครื่องสแกนอยู่ในขณะนี้ กรุณารอให้รอบปัจจุบันเสร็จสิ้นก่อน',
       409
     );
     throw conflictErr;
+  }
+
+  let localSharedLockOwnerId: string | null = null;
+  if (!callerOwnsSharedLock) {
+    const ownerId = `scanner-sync:${options.requestId || Date.now()}`;
+    const ownerSource =
+      options.triggerMode.toUpperCase().includes('AUTO_SYNC') || isScheduledSync
+        ? 'LEGACY_SCANNER_SCHEDULER'
+        : 'MANUAL_SCANNER_API';
+    const acquired = tryAcquireSharedLock({
+      lockGroup: 'SCANNER_IO',
+      ownerId,
+      ownerSource,
+      description: `Scanner sync (${options.triggerMode})`,
+    });
+    if (!acquired.acquired) {
+      throw new ScannerExeError(
+        'SYNC_ALREADY_RUNNING',
+        `SYNC_ALREADY_RUNNING: มีกระบวนการสแกน (${acquired.existing.ownerSource}: ${acquired.existing.ownerId}) กำลังถือสิทธิ์ล็อก SCANNER_IO อยู่`,
+        409
+      );
+    }
+    localSharedLockOwnerId = ownerId;
   }
 
   const machineNo = options.machineNo ?? null;
@@ -693,6 +739,9 @@ export async function executeScannerReaderSync(options: {
       requestId: options.requestId || 'scanner-sync',
     });
   } catch {
+    if (localSharedLockOwnerId) {
+      releaseSharedLock('SCANNER_IO', localSharedLockOwnerId);
+    }
     throw new ScannerExeError(
       'SYNC_ALREADY_RUNNING',
       'SYNC_ALREADY_RUNNING: ระบบกำลังดึงข้อมูลหรือตรวจสอบ/ปรับเวลาเครื่องสแกนอยู่ในขณะนี้ กรุณารอให้รอบปัจจุบันเสร็จสิ้นก่อน',
@@ -701,6 +750,7 @@ export async function executeScannerReaderSync(options: {
   }
 
   scannerSyncMutexLocked = true;
+  let terminationUnconfirmed = false;
   const syncStartedAt = Date.now();
   let lastExitCode: number | null = null;
   let lastSignal: string | null = null;
@@ -766,6 +816,7 @@ export async function executeScannerReaderSync(options: {
         timeoutMs: cfg.scanner.timeoutMs,
         maxBufferBytes: cfg.scanner.maxBufferBytes,
         mysqlConnectionString: cfg.scanner.mysqlConnectionString,
+        signal: options.signal,
         ...(usingMockRunner
           ? {}
           : {
@@ -773,7 +824,12 @@ export async function executeScannerReaderSync(options: {
                 registerScannerLockChildProcess(deviceLockKey, childPid);
               },
               onUnconfirmedTermination: (childPid: number | null, reason: string) => {
+                terminationUnconfirmed = true;
                 markScannerDeviceLockBlockedUnconfirmed(deviceLockKey, reason, childPid ?? undefined);
+                const activeOwner = localSharedLockOwnerId || options.heldSharedLockOwnerId;
+                if (activeOwner) {
+                  markSharedLockTerminationUnconfirmed('SCANNER_IO', activeOwner, reason);
+                }
               },
             }),
       });
@@ -961,10 +1017,26 @@ export async function executeScannerReaderSync(options: {
       success: false,
     });
 
+    if (
+      code === 'SCANNER_TERMINATION_UNCONFIRMED' ||
+      code === 'SCANNER_CHILD_OWNERSHIP_REGISTRATION_UNCONFIRMED_TERMINATION'
+    ) {
+      terminationUnconfirmed = true;
+      const activeOwner = localSharedLockOwnerId || options.heldSharedLockOwnerId;
+      if (activeOwner) {
+        markSharedLockTerminationUnconfirmed('SCANNER_IO', activeOwner, message);
+      }
+    }
+
     throw err;
   } finally {
     scannerSyncMutexLocked = false;
-    releaseScannerDeviceLock(deviceLockKey, 'SCAN_SYNC');
+    if (!terminationUnconfirmed) {
+      releaseScannerDeviceLock(deviceLockKey, 'SCAN_SYNC');
+      if (localSharedLockOwnerId) {
+        releaseSharedLock('SCANNER_IO', localSharedLockOwnerId);
+      }
+    }
   }
 }
 

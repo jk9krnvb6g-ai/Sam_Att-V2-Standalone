@@ -2,9 +2,32 @@
 
 ---
 
-## [v2.2.0 — SAM_ATT V2 INTELLIGENT WORKSPACE (PHASES 1–6) — Modern Hospital Workforce & Central Automation Platform (SAM-DEV V1.3)] — 2026-12-10
+## [v2.0.0-iw-hf01 (Development Candidate) — MASTER HOTFIX #01 FINAL: Automation Safety, UX/UI Completion & Production Readiness (SAM-DEV V1.3 FINAL EDITION)] — 2026-12-10
 
-ยกระดับ **Sam_Att V2 Standalone (โรงพยาบาลสามชุก)** สู่ **SAM_ATT V2 — Intelligent Workspace** แบบ Incremental Modernization ครบทั้ง 6 เฟส บนฐาน **Production Baseline HF24.4 (`v2.0.0`, ไม่มี Database Migration ใหม่, Zero Regression)**:
+ดำเนินการแก้ไขข้อบกพร่องด้านความปลอดภัยของระบบอัตโนมัติ ความสมบูรณ์ของ UX/UI ความสอดคล้องของเวอร์ชัน และสุขอนามัยของข้อมูลอ่อนไหว (**IW-01 ถึง IW-13**) บนฐาน **Production Baseline HF24.4 (`package.json` `"version": "2.0.0"`, `releaseChannel: "DEVELOPMENT_CANDIDATE"`, `candidateDesignation: "2.0.0-iw-hf01"`, ไม่มี Database Migration ใหม่, ไม่แก้ไข `approved-releases.json` หรือ `ScannerSyncCli.exe`)**:
+
+1. **IW-01 / IW-03 — Unified Concurrency Coordinator, Dual-Scheduler Reentrancy Guard & Honest Execution Termination (`backend/src/modules/automation/coordinator.ts`, `engine.ts`, `scanners/routes.ts`, `scanners/scheduler.ts`, `scanners/exeRunner.ts`):**
+   - รวมศูนย์ล็อกการทำงานร่วมกัน (`SCANNER_IO`, `ATTENDANCE_CALC`, `HOLIDAY_SYNC`, `DIAGNOSTICS`) ระหว่างระบบซิงก์เครื่องสแกนเดิม (`executeScannerReaderSync`), ตัวตั้งเวลาเดิม (`evaluateDueSyncSchedules`) และ Central Automation Engine พร้อมตัวป้องกัน Synchronous Reentrancy และป้องกัน Dual-Scheduler ทำงานทับซ้อน
+   - เพิ่มสถานะ `CANCELLATION_PENDING` และ `TERMINATION_UNCONFIRMED`, ส่งต่อ `AbortSignal` ไปยังงานและโปรเซสย่อย (`SIGTERM` -> `SIGKILL` + ตรวจ PID), คงล็อกแบบ Fail-Closed และไม่อนุญาต Auto-Retry เมื่อยังไม่ยืนยันการยุติงาน พร้อม Endpoint เฉพาะ `ADMIN` (`POST /api/Sam_Att/automation/jobs/:jobId/acknowledge-termination`) ที่ปลดล็อกได้เฉพาะหลังโปรเซสพื้นหลังจบจริงเท่านั้น
+2. **IW-02 / IW-05 / IW-12 / IW-13 — Strict Input & RBAC Hardening, Payload-Preserving Retry & Bounded Attendance Windows (`backend/src/modules/automation/engine.ts`, `routes.ts`):**
+   - ลบ `allowWhenDisabledInTest` ออกทั้งหมด, บังคับ Allowlist ของ Payload/Request Body, ตรวจสิทธิ์ `allowedRolesToRun` ภายใน Engine, ตรวจ `machineNo` กับตาราง `scanner_devices` และตรวจ `SCANNER_SYNC_ENABLED` ฝั่ง Server พร้อมจำกัด Test Hooks ไม่ให้ใช้งานได้ใน Production
+   - แก้ไข `retryAutomationJob()` ให้ใช้ `validatedPayload` เดิมไม่เปลี่ยนแปลง, บันทึก `originalJobId` / `retriedFromJobId` / `retryChainDepth` (สูงสุด `3`), ตรวจสิทธิ์และ Period Lock ใหม่ทุกครั้ง และปฏิเสธการสั่ง Retry งานที่ยังทำงานหรืออยู่ในสถานะ `TERMINATION_UNCONFIRMED`
+   - ปรับ `updateAutomationRule()` เป็น Atomic Validation ปฏิเสธชนิดข้อมูลผิดรูป (เช่น `"false"`, ทศนิยม, ฟิลด์แปลกปลอม) โดยไม่แก้ไขสถานะบางส่วน และบังคับขอบเขตวันประมวลผลใน `ATTENDANCE_PROCESS` (ตรวจวันจริงตามปฏิทิน, `ADMIN <= 31 วัน`, `RESPONSIBLE_STAFF <= 7 วัน`, `confirmed: true` สำหรับช่วงกำหนดเอง, และเคารพ Period Lock `409 PERIOD_CLOSED`)
+3. **IW-04 / IW-11 — External Persistent Automation State, Corruption Quarantine & Atomic Storage (`backend/src/modules/automation/engine.ts`, `settings/routes.ts`, `.env.example`):**
+   - ย้ายไฟล์สถานะ Automation ออกนอกโฟลเดอร์แอปไปยัง `<deploymentsDir>/state/automation/automation_engine_state.json` (หรือ `SAM_ATT_AUTOMATION_STATE_DIR`), ตรวจสอบ Path Traversal และ Symlink/Reparse Point, เขียนแบบ Atomic + `fsyncSync`, แยกกักไฟล์เสียหาย (`.corrupt.*`), รายงาน `persistenceHealth` ใน `/automation/summary` และ `/system/health-center` (`CRITICAL`), บล็อกงานควบคุม/งานตั้งเวลาแบบ Fail-Closed (`503 AUTOMATION_STATE_UNAVAILABLE`) เมื่อพื้นที่จัดเก็บไม่พร้อม, และเพิ่ม `AUTOMATION_EXTERNAL_STATE` ใน `/deployment/preflight`
+4. **IW-06 / IW-07 — Official Holiday Source Diff-Staging & Unified Cryptographic Backup Inspector (`backend/src/modules/automation/engine.ts`, `backend/src/modules/deployment/backupStatus.ts`, `backend/src/modules/settings/routes.ts`, `SystemHealthView.tsx`):**
+   - ขยาย `HOLIDAY_SOURCE_CHECK` ให้ตรวจสอบแหล่งข้อมูลวันหยุดทางการ (`checkRemoteSource: true`), สร้าง Diff Batch สถานะ `PENDING_APPROVAL` พร้อมกันซ้ำด้วย `source_hash` และรายงาน `HONEST_UPSTREAM_LIMITATION` โดยไม่อนุมัติหรือคำนวณเวลาย้อนหลังอัตโนมัติ
+   - สร้าง `backupStatus.ts` แทนที่พาธ Hardcode `C:\SamAttBackups` ทั้งหมดด้วย `loadConfig().paths.backupDir`, ตรวจสอบ SHA-256 จริงจากไฟล์ `.sha256` (ตรวจจับ `VERIFIED_MATCH`, `CHECKSUM_MISMATCH`, `UNREADABLE_LEAST_PRIVILEGE`, `OUTDATED_UNVERIFIED` >48 ชม.), และคง `autoRestoreEnabled: false`, `recoveryVerified: false`
+5. **IW-08 / IW-09 / IW-10 — HR Review Context Completion, Version SSOT Consistency & Sensitive-Info Hygiene (`HrAttendanceView.tsx`, `AutomationCenterView.tsx`, `RawScansView.tsx`, `release.ts`, `app.ts`, `.env.example`, `Docs/INTELLIGENT_WORKSPACE_HOTFIX_01_REPORT.md`):**
+   - เติมเต็ม `HrAttendanceView.tsx` ภายใน `<CenteredModal data-testid="hr-review-modal">` ด้วยข้อมูลตารางเวรและชั่วโมงคาดหวัง, แบนเนอร์เหตุผลความผิดปกติ, ประวัติการตรวจสอบก่อนหน้า และปุ่มประมวลผลซ้ำรายรายการแยกจากปุ่มบันทึกหมายเหตุ/ลา/ยืนยัน พร้อมรองรับ Light/Dark Mode
+   - คง `package.json` `"version": "2.0.0"` เป็น SSOT และแยก `releaseChannel: "DEVELOPMENT_CANDIDATE"` + `candidateDesignation: "2.0.0-iw-hf01"` ใน `/health` และรายงานต่างๆ; ลบ IP เครือข่ายภายในที่ไม่จำเป็นออกจาก `.env.example`, `RawScansView.tsx` และเอกสารใหม่
+   - **สถานะการปล่อยขึ้น Production (`Production Release Eligibility`):** **`BLOCKED`** จนกว่าจะผ่าน Windows CI (`windows-latest` / PowerShell 5.1 / Node.js `v26.13.1` / `.NET 10 win-x86`), การทดสอบฐานข้อมูล MySQL / HOSOffice / เครื่องสแกน FK623 จริง และการตรวจรับ UI/Screenshot โดยเจ้าของระบบ
+
+---
+
+## [v2.0.0-iw-dev (Development Candidate) — SAM_ATT V2 INTELLIGENT WORKSPACE (PHASES 1–6) — Modern Hospital Workforce & Central Automation Platform (SAM-DEV V1.3)] — 2026-12-10
+
+ยกระดับ **Sam_Att V2 Standalone (โรงพยาบาลสามชุก)** สู่ **SAM_ATT V2 — Intelligent Workspace** แบบ Incremental Modernization ครบทั้ง 6 เฟส บนฐาน **Production Baseline HF24.4 (`package.json` `"version": "2.0.0"`, ไม่มี Database Migration ใหม่, Zero Regression)**:
 
 1. **Phase 1 — Design Foundation, Theme System, Shared Components & Modern App Shell (`frontend/src/index.css`, `ThemeContext.tsx`, `SharedComponents.tsx`, `GlobalSearchModal.tsx`, `NotificationCenterPopover.tsx`, `Sidebar.tsx`, `App.tsx`):**
    - รองรับ **Light Mode (ค่าเริ่มต้น)** และ **Dark Mode** (`@custom-variant dark (&:where(.dark, .dark *));`, บันทึกใน `localStorage` คีย์ `sam_att_theme_mode`) คงสีหลักม่วงอ่อนโรงพยาบาล `#8066B5`, ฟอนต์ไทย `Sarabun` + `Plus Jakarta Sans` + `IBM Plex Mono` (`tabular-nums`), และอนิเมชันเบาระดับ Compositor (`150–240ms`) ที่เคารพ `prefers-reduced-motion`
@@ -25,7 +48,7 @@
    - **Help Center (`helpGuides.ts`):** เพิ่มคู่มือ **ศูนย์ควบคุมระบบอัตโนมัติ (`automation`)**, อัปเดตคู่มือ `systemHealth` และเพิ่ม FAQ ระบบอัตโนมัติและการนำเข้าวันหยุด JSON
 5. **Phase 6 — Automated Verification & Deliverables (`backend/tests/intelligent-workspace-phases.test.ts`, `Docs/INTELLIGENT_WORKSPACE_DELIVERABLES.md`):**
    - **VERIFIED (Linux Container `Node.js v22.23.5`):** `npm run typecheck` PASS, `npm run lint` PASS, `npm test` **309/309 PASS** (รวม 10 ชุดทดสอบใหม่สำหรับ Phases 1–5, 0 fail, 0 skipped), `npm run test:ci` **24/24 PASS**, `npm run build` PASS, และ Clean Extracted Release Parity ใน `/tmp` PASS; คง `package.json` `"version": "2.0.0"`, `approved-releases.json` (`autoUpdate: false`, `approvedReleases: []`), `database/migrations/001–007` และ `ScannerSyncCli.exe` SHA-256 ครบถ้วน
-   - **`NOT RUN` บน Linux Container:** Windows Server 2025 (`10.2.0.23`), PowerShell 5.1, Node.js `v26.13.1`, `.NET 10 win-x86`, WinSW Service, Live MySQL `10.1.0.201`, HOSOffice Live DB และเครื่องสแกน FK623 จริง (`192.168.111.163–165`)
+   - **`NOT RUN` บน Linux Container:** Windows Server 2025, PowerShell 5.1, Node.js `v26.13.1`, `.NET 10 win-x86`, WinSW Service, Live Production MySQL, HOSOffice Live DB และเครื่องสแกน FK623 จริง
 
 ---
 

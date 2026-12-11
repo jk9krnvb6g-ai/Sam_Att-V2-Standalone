@@ -22,9 +22,14 @@ export interface ReleaseManifest {
 
 export type ReleaseManifestStatus = 'VALID' | 'INVALID' | 'MISSING' | 'MISSING_DEV_GIT';
 
+export const RELEASE_CHANNEL = 'DEVELOPMENT_CANDIDATE' as const;
+export const CANDIDATE_DESIGNATION = '2.0.0-iw-hf01' as const;
+
 export interface InstalledReleaseMetadata {
   serviceName: string;
   version: string;
+  releaseChannel: typeof RELEASE_CHANNEL;
+  candidateDesignation: typeof CANDIDATE_DESIGNATION;
   releaseId: string;
   commitSha: string;
   commitShort: string;
@@ -409,6 +414,8 @@ export function getInstalledReleaseMetadata(cwd: string = process.cwd()): Instal
   return {
     serviceName: inspected.serviceName,
     version: inspected.version,
+    releaseChannel: RELEASE_CHANNEL,
+    candidateDesignation: CANDIDATE_DESIGNATION,
     releaseId: inspected.releaseId,
     commitSha: inspected.commitSha,
     commitShort: inspected.commitShort,

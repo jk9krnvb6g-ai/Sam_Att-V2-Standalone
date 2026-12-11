@@ -1,26 +1,40 @@
 /**
  * ============================================================================
- * REST API Routes — Central Automation Engine (Phase 3)
+ * REST API Routes — Central Automation Engine (Master Hotfix #01 Hardened)
  * File: backend/src/modules/automation/routes.ts
  * ============================================================================
  * RBAC Policy:
- * - ADMIN: Full read, manual execution, retry, cancel, and rule configuration
- * - RESPONSIBLE_STAFF: Read summary/jobs/rules + trigger approved operational tasks
+ * - ADMIN: Full read, manual execution, retry, cancel, termination acknowledge,
+ *          and strict rule configuration
+ * - RESPONSIBLE_STAFF: Read summary/jobs/rules + trigger/retry approved
+ *                      operational tasks only
  * - GENERAL_USER: Strictly denied (403 FORBIDDEN)
  */
 import { Router } from 'express';
 import { requireAuth, requireRoles } from '../../middleware/auth.ts';
 import {
+  acknowledgeAutomationJobTermination,
   cancelAutomationJob,
   enqueueAndRunAutomationJob,
   getAutomationJobById,
   getAutomationSummary,
   listAutomationJobs,
   listAutomationRules,
+  retryAutomationJob,
   updateAutomationRule,
 } from './engine.ts';
 
 export const automationRouter = Router();
+
+const ALLOWED_RUN_BODY_KEYS = new Set([
+  'ruleKey',
+  'idempotencyKey',
+  'payload',
+  'async',
+  'awaitCompletion',
+]);
+
+const ALLOWED_RETRY_BODY_KEYS = new Set(['idempotencyKey', 'async', 'awaitCompletion']);
 
 automationRouter.get(
   '/automation/summary',
@@ -49,12 +63,26 @@ automationRouter.put(
   requireRoles('ADMIN'),
   async (req, res, next) => {
     try {
+      const rawBody =
+        req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+          ? (req.body as Record<string, unknown>)
+          : undefined;
+      if (!rawBody) {
+        res.status(400).json({
+          error: 'INVALID_RULE_FIELDS',
+          message: 'คำขออัปเดตกฎต้องเป็น JSON Object ที่ถูกต้อง',
+          requestId: req.requestId,
+        });
+        return;
+      }
+
       const result = await updateAutomationRule({
         ruleKey: String(req.params.ruleKey || ''),
-        enabled: req.body?.enabled,
-        intervalMinutes: req.body?.intervalMinutes,
-        maxRetries: req.body?.maxRetries,
-        timeoutMs: req.body?.timeoutMs,
+        enabled: rawBody.enabled,
+        intervalMinutes: rawBody.intervalMinutes,
+        maxRetries: rawBody.maxRetries,
+        timeoutMs: rawBody.timeoutMs,
+        rawBody,
         actorUsername: req.user!.username,
         actorRole: req.user!.role,
       });
@@ -116,22 +144,39 @@ automationRouter.post(
   requireRoles('ADMIN', 'RESPONSIBLE_STAFF'),
   async (req, res, next) => {
     try {
-      const ruleKey = String(req.body?.ruleKey || '').trim().toUpperCase();
-      const rules = listAutomationRules();
-      const matchingRule = rules.find((r) => r.ruleKey === ruleKey);
-
-      if (
-        matchingRule &&
-        req.user!.role !== 'ADMIN' &&
-        !matchingRule.allowedRolesToRun.includes(req.user!.role as 'ADMIN' | 'RESPONSIBLE_STAFF')
-      ) {
-        res.status(403).json({
-          error: 'FORBIDDEN_ROLE',
-          message: `งาน "${matchingRule.labelThai}" สงวนสิทธิ์การสั่งทำงานเฉพาะผู้ดูแลระบบ (ADMIN)`,
+      if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+        res.status(400).json({
+          error: 'INVALID_PAYLOAD_FIELDS',
+          message: 'คำขอสั่งรันงานอัตโนมัติต้องเป็น JSON Object ที่ถูกต้อง',
           requestId: req.requestId,
         });
         return;
       }
+
+      const unknownKeys = Object.keys(req.body as Record<string, unknown>).filter(
+        (k) => !ALLOWED_RUN_BODY_KEYS.has(k)
+      );
+      if (unknownKeys.length > 0) {
+        res.status(400).json({
+          error: 'INVALID_PAYLOAD_FIELDS',
+          message: `ไม่อนุญาตฟิลด์ที่ไม่รองรับในคำขอสั่งรันงาน: ${unknownKeys.join(', ')}`,
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const ruleKey = String(req.body.ruleKey || '').trim().toUpperCase();
+      if (req.body.payload !== undefined && (req.body.payload === null || typeof req.body.payload !== 'object' || Array.isArray(req.body.payload))) {
+        res.status(400).json({
+          error: 'INVALID_PAYLOAD_FIELDS',
+          message: 'payload ต้องเป็น JSON Object ที่ถูกต้องเท่านั้น',
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const awaitCompletion =
+        req.body.async === true ? false : req.body.awaitCompletion === false ? false : true;
 
       const result = await enqueueAndRunAutomationJob({
         ruleKey,
@@ -139,12 +184,12 @@ automationRouter.post(
         actorRole: req.user!.role,
         triggerMode: 'MANUAL',
         idempotencyKey:
-          typeof req.body?.idempotencyKey === 'string' ? req.body.idempotencyKey : null,
+          typeof req.body.idempotencyKey === 'string' ? req.body.idempotencyKey : null,
         payload:
-          req.body?.payload && typeof req.body.payload === 'object'
+          req.body.payload !== undefined
             ? (req.body.payload as Record<string, unknown>)
             : undefined,
-        awaitCompletion: req.body?.async === true ? false : true,
+        awaitCompletion,
       });
 
       if (!result.ok) {
@@ -175,30 +220,30 @@ automationRouter.post(
   requireRoles('ADMIN', 'RESPONSIBLE_STAFF'),
   async (req, res, next) => {
     try {
-      const prev = getAutomationJobById(String(req.params.jobId || ''));
-      if (!prev) {
-        res.status(404).json({
-          error: 'JOB_NOT_FOUND',
-          message: 'ไม่พบรหัสงานเดิมที่ต้องการรันซ้ำ',
-          requestId: req.requestId,
-        });
-        return;
-      }
-      if (prev.status === 'RUNNING' || prev.status === 'QUEUED') {
-        res.status(409).json({
-          error: 'JOB_STILL_ACTIVE',
-          message: 'งานนี้กำลังดำเนินการอยู่ ไม่สามารถรันซ้ำพร้อมกันได้',
+      const body =
+        req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+          ? (req.body as Record<string, unknown>)
+          : {};
+      const unknownKeys = Object.keys(body).filter((k) => !ALLOWED_RETRY_BODY_KEYS.has(k));
+      if (unknownKeys.length > 0) {
+        res.status(400).json({
+          error: 'INVALID_PAYLOAD_FIELDS',
+          message: `ไม่อนุญาตฟิลด์ที่ไม่รองรับในคำขอรันซ้ำ: ${unknownKeys.join(', ')}`,
           requestId: req.requestId,
         });
         return;
       }
 
-      const result = await enqueueAndRunAutomationJob({
-        ruleKey: prev.ruleKey,
+      const awaitCompletion =
+        body.async === true ? false : body.awaitCompletion === false ? false : true;
+
+      const result = await retryAutomationJob({
+        jobId: String(req.params.jobId || ''),
         actorUsername: req.user!.username,
         actorRole: req.user!.role,
-        triggerMode: 'RETRY',
-        awaitCompletion: true,
+        idempotencyKey:
+          typeof body.idempotencyKey === 'string' ? body.idempotencyKey : null,
+        awaitCompletion,
       });
       if (!result.ok) {
         res.status(result.statusCode).json({
@@ -208,9 +253,10 @@ automationRouter.post(
         });
         return;
       }
-      res.status(201).json({
+      res.status(result.deduplicated ? 200 : 201).json({
         status: result.job.status,
-        retriedFromJobId: prev.jobId,
+        retriedFromJobId: result.retriedFromJobId,
+        deduplicated: Boolean(result.deduplicated),
         job: result.job,
         requestId: req.requestId,
       });
@@ -240,7 +286,38 @@ automationRouter.post(
         return;
       }
       res.json({
-        status: 'CANCELLED',
+        status: result.job.status,
+        job: result.job,
+        requestId: req.requestId,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+automationRouter.post(
+  '/automation/jobs/:jobId/acknowledge-termination',
+  requireAuth,
+  requireRoles('ADMIN'),
+  async (req, res, next) => {
+    try {
+      const result = await acknowledgeAutomationJobTermination({
+        jobId: String(req.params.jobId || ''),
+        actorUsername: req.user!.username,
+        actorRole: req.user!.role,
+      });
+      if (!result.ok) {
+        res.status(result.statusCode).json({
+          error: result.errorCode,
+          message: result.message,
+          requestId: req.requestId,
+        });
+        return;
+      }
+      res.json({
+        status: 'ACKNOWLEDGED',
+        lockReleased: result.lockReleased,
         job: result.job,
         requestId: req.requestId,
       });

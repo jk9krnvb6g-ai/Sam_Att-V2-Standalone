@@ -128,6 +128,7 @@ export function HrAttendanceView({
   const [leaveEndTime, setLeaveEndTime] = useState('12:00');
   const [leaveReason, setLeaveReason] = useState('');
   const [savingLeave, setSavingLeave] = useState(false);
+  const [reprocessingSingle, setReprocessingSingle] = useState(false);
 
   // Reprocess Preview / Execute state
   const [reprocessExpanded, setReprocessExpanded] = useState(false);
@@ -543,6 +544,90 @@ export function HrAttendanceView({
       reviewSubmitLockRef.current = false;
       setSavingLeave(false);
     }
+  }
+
+  async function handleReprocessSingleRecord() {
+    if (
+      !selectedRow ||
+      reviewSubmitLockRef.current ||
+      savingNote ||
+      savingReview ||
+      savingLeave ||
+      reprocessingSingle
+    ) {
+      return;
+    }
+    reviewSubmitLockRef.current = true;
+    setReprocessingSingle(true);
+    setDrawerError(null);
+    setError(null);
+    try {
+      const workDate = String(selectedRow.work_date || '').slice(0, 10);
+      const bkk = getCurrentBangkokDateParts();
+      const res = await apiRequest('/attendance/reprocess', {
+        method: 'POST',
+        body: JSON.stringify({
+          dateFrom: workDate,
+          dateTo: workDate,
+          personId: selectedRow.person_id,
+          referenceNowBkk: bkk.nowDateTimeBkk,
+        }),
+      });
+      toast.showSuccess(
+        'คำนวณเวรนี้ใหม่เรียบร้อย',
+        `ประมวลผล ${selectedRow.full_name} วันที่ ${formatThaiDate(workDate)} (เปลี่ยนแปลง ${res.changedCount ?? 0} รายการ)`
+      );
+      await loadData();
+      // Refresh evidence traces for the selected record
+      try {
+        const traceRes = await apiRequest(`/attendance/${selectedRow.id}/scans`);
+        setSelectedRowScans(traceRes.scans || []);
+        setSelectedRowHistory(traceRes.matchingHistory || []);
+        setSelectedRowLateBreakdown(traceRes.lateBreakdown || null);
+      } catch {
+        // non-fatal trace reload
+      }
+      window.dispatchEvent(new CustomEvent('sam-att:attendance-updated'));
+    } catch (err) {
+      const msg =
+        err instanceof ApiClientError
+          ? err.message
+          : 'ไม่สามารถคำนวณเวลาปฏิบัติงานของรายการนี้ใหม่ได้';
+      setDrawerError(msg);
+      toast.showError('คำนวณเวรนี้ใหม่ไม่สำเร็จ', msg);
+    } finally {
+      reviewSubmitLockRef.current = false;
+      setReprocessingSingle(false);
+    }
+  }
+
+  function formatExpectedWorkHours(startStr?: string | null, endStr?: string | null): string {
+    if (!startStr || !endStr) return '—';
+    const s = Date.parse(String(startStr).replace(' ', 'T'));
+    const e = Date.parse(String(endStr).replace(' ', 'T'));
+    if (!Number.isFinite(s) || !Number.isFinite(e) || e <= s) return '—';
+    const totalMinutes = Math.round((e - s) / 60_000);
+    const hrs = Math.floor(totalMinutes / 60);
+    const mins = totalMinutes % 60;
+    return mins > 0 ? `${hrs} ชม. ${mins} นาที` : `${hrs} ชั่วโมง`;
+  }
+
+  function buildExceptionReasonSummary(row: any): string | null {
+    const parts: string[] = [];
+    if (Number(row.late_minutes || 0) > 0) {
+      parts.push(`มาสายสุทธิ ${row.late_minutes} นาที`);
+    }
+    if (Number(row.early_checkout_minutes || 0) > 0) {
+      parts.push(`ออกก่อนเวลา ${row.early_checkout_minutes} นาที`);
+    }
+    if (row.status === 'MISSING_CHECKIN') parts.push('ไม่พบหลักฐานสแกนเข้างาน');
+    if (row.status === 'MISSING_CHECKOUT') parts.push('ไม่พบหลักฐานสแกนออกงาน');
+    if (row.status === 'NO_SCAN') parts.push('ไม่พบข้อมูลสแกนในกะปฏิบัติงานนี้');
+    if (row.status === 'PENDING_MAPPING') parts.push('รอเชื่อมโยงรหัสสแกนลายนิ้วมือ (FINGLE_ID)');
+    if (row.review_status === 'NEEDS_RE_REVIEW') {
+      parts.push('ผลคำนวณเปลี่ยนแปลงหลัง Reprocess จึงต้องตรวจสอบซ้ำ');
+    }
+    return parts.length > 0 ? parts.join(' · ') : null;
   }
 
   async function handlePreviewReprocess() {
@@ -1420,7 +1505,7 @@ export function HrAttendanceView({
         />
       </div>
 
-      {/* Centered Review Modal for Inspecting Raw Scan Evidence & Recording HR Review (UX-04) */}
+      {/* Centered Review Modal for Inspecting Raw Scan Evidence & Recording HR Review (UX-04 / IW-08) */}
       <CenteredModal
         open={Boolean(selectedRow)}
         onClose={closeReviewModal}
@@ -1428,8 +1513,8 @@ export function HrAttendanceView({
         maxWidthClass="max-w-[min(1160px,95vw)]"
         maxHeightClass="max-h-[90dvh]"
         isDirty={isReviewModalDirty}
-        disableClose={savingNote || savingReview || savingLeave}
-        kickerText="หน้าต่างตรวจสอบหลักฐานการสแกนและบันทึกหมายเหตุ HR"
+        disableClose={savingNote || savingReview || savingLeave || reprocessingSingle}
+        kickerText="หน้าต่างตรวจสอบหลักฐานการสแกนและบันทึกหมายเหตุ HR (Smart Evidence Workspace)"
         title={selectedRow ? `${selectedRow.full_name}` : ''}
         subtitle={
           selectedRow
@@ -1441,8 +1526,23 @@ export function HrAttendanceView({
             <>
               <button
                 type="button"
+                data-testid="hr-review-reprocess-btn"
+                disabled={reprocessingSingle || savingNote || savingReview || savingLeave}
+                onClick={handleReprocessSingleRecord}
+                className="ent-btn-secondary w-full sm:w-auto"
+                title="คำนวณเวลาปฏิบัติงานเฉพาะบุคลากรและวันที่นี้ใหม่โดยไม่แก้ข้อมูลสแกนดิบ"
+              >
+                {reprocessingSingle ? (
+                  <Loader2 className="w-4 h-4 animate-spin text-[#8066B5]" aria-hidden="true" />
+                ) : (
+                  <RefreshCw className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
+                )}
+                <span>{reprocessingSingle ? 'กำลังคำนวณใหม่...' : 'คำนวณเวรนี้ซ้ำ'}</span>
+              </button>
+              <button
+                type="button"
                 data-testid="hr-review-save-note-btn"
-                disabled={savingNote || savingReview || savingLeave}
+                disabled={savingNote || savingReview || savingLeave || reprocessingSingle}
                 onClick={handleAddNote}
                 className="ent-btn-secondary w-full sm:w-auto"
               >
@@ -1456,7 +1556,7 @@ export function HrAttendanceView({
               <button
                 type="button"
                 data-testid="hr-review-confirm-btn"
-                disabled={savingReview || savingNote || savingLeave}
+                disabled={savingReview || savingNote || savingLeave || reprocessingSingle}
                 onClick={handleConfirmReview}
                 className="ent-btn-primary w-full sm:w-auto"
               >
@@ -1477,27 +1577,29 @@ export function HrAttendanceView({
               <div
                 role="alert"
                 data-testid="hr-review-modal-error"
-                className="p-3.5 rounded-xl bg-[#FDF2F4] border border-[#C74455]/25 text-[#C74455] text-[13px] font-medium"
+                className="p-3.5 rounded-xl bg-[#FDF2F4] dark:bg-rose-950/40 border border-[#C74455]/25 text-[#C74455] dark:text-rose-300 text-[13px] font-medium"
               >
                 {drawerError}
               </div>
             )}
 
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-              {/* Left Column: Employee/Shift Evidence, Late Breakdown & Raw Scan Usage Trace */}
+              {/* Left Column: Employee/Shift Evidence, Work Schedule, Exception Reason, Late Breakdown & Raw Scan Usage Trace */}
               <div className="lg:col-span-6 space-y-5 min-w-0">
                 {/* Employee & Shift Summary (Flat Hairline Surface) */}
-                <div className="divide-y divide-[#E8E4EF] rounded-xl border border-[#E8E4EF] bg-white overflow-hidden">
+                <div className="divide-y divide-[#E8E4EF] dark:divide-[#2F2A45] rounded-xl border border-[#E8E4EF] dark:border-[#2F2A45] bg-white dark:bg-[#191625] overflow-hidden">
                   <div className="p-4 flex flex-wrap items-center justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="text-[12px] text-[#777287]">รหัสบุคลากร · รหัสลายนิ้วมือ · กลุ่มงาน</div>
-                      <div className="font-mono font-bold text-[#292638] text-[13.5px] mt-0.5 break-words">
+                      <div className="text-[12px] text-[#777287] dark:text-[#A8A1BF]">
+                        รหัสบุคลากร · รหัสลายนิ้วมือ · กลุ่มงาน
+                      </div>
+                      <div className="font-mono font-bold text-[#292638] dark:text-[#F1EEF9] text-[13.5px] mt-0.5 break-words">
                         {selectedRow.person_id} · สแกน{' '}
                         <span className={!selectedRow.fingle_id ? 'text-[#C74455]' : ''}>
                           {selectedRow.fingle_id || 'ยังไม่ผูก'}
                         </span>{' '}
                         ·{' '}
-                        <span className="font-sans font-medium text-[#777287]">
+                        <span className="font-sans font-medium text-[#777287] dark:text-[#A8A1BF]">
                           {selectedRow.department_name}
                         </span>
                       </div>
@@ -1509,8 +1611,49 @@ export function HrAttendanceView({
                     />
                   </div>
 
+                  {/* IW-08: Work Schedule & Expected Working Hours */}
+                  <div className="px-4 py-3 bg-[#F8F7FC] dark:bg-[#221E33] grid grid-cols-1 sm:grid-cols-3 gap-3 text-[12.5px]">
+                    <div>
+                      <div className="text-[#777287] dark:text-[#A8A1BF]">ตารางเวรที่กำหนด</div>
+                      <div className="font-semibold text-[#292638] dark:text-[#F1EEF9] mt-0.5">
+                        {selectedRow.shift_name}
+                        {selectedRow.shift_code ? (
+                          <span className="font-mono text-[11.5px] text-[#777287] dark:text-[#A8A1BF] ml-1">
+                            ({selectedRow.shift_code})
+                          </span>
+                        ) : null}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[#777287] dark:text-[#A8A1BF]">เวลาปฏิบัติงานตามแผน</div>
+                      <div className="font-mono font-semibold text-[#292638] dark:text-[#F1EEF9] mt-0.5 tabular-nums">
+                        {selectedRow.scheduled_start?.slice(11, 16) || '—'}–
+                        {selectedRow.scheduled_end?.slice(11, 16) || '—'} น.
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[#777287] dark:text-[#A8A1BF]">ชั่วโมงปฏิบัติงานที่คาดหวัง</div>
+                      <div className="font-mono font-semibold text-[#4E3978] dark:text-[#C5B3EE] mt-0.5 tabular-nums">
+                        {formatExpectedWorkHours(
+                          selectedRow.evaluated_start_time || selectedRow.scheduled_start,
+                          selectedRow.evaluated_end_time || selectedRow.scheduled_end
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* IW-08: Exception Reason Highlight */}
+                  {buildExceptionReasonSummary(selectedRow) && (
+                    <div
+                      data-testid="hr-review-exception-reason"
+                      className="px-4 py-2.5 bg-[#FEF7EA] dark:bg-amber-950/35 text-[12.5px] text-[#9A5B0C] dark:text-amber-200 font-medium"
+                    >
+                      <strong>เหตุผลความผิดปกติ:</strong> {buildExceptionReasonSummary(selectedRow)}
+                    </div>
+                  )}
+
                   {getNoScanOrMappingHint(selectedRow) && (
-                    <div className="px-4 py-2.5 bg-[#FDF2F4]/60 text-[12.5px] text-[#C74455] font-medium">
+                    <div className="px-4 py-2.5 bg-[#FDF2F4]/60 dark:bg-rose-950/35 text-[12.5px] text-[#C74455] dark:text-rose-300 font-medium">
                       {getNoScanOrMappingHint(selectedRow)}
                     </div>
                   )}
@@ -1660,8 +1803,8 @@ export function HrAttendanceView({
                     </div>
                   )}
                   {selectedRowHistory.length > 0 && (
-                    <div className="p-3 rounded-xl bg-[#FEF7EA] border border-[#F2DCBA] text-[12.5px] text-[#292638] space-y-1">
-                      <div className="font-bold text-[#B87516]">ประวัติการเปลี่ยนแปลงผลจับคู่ (Reprocess):</div>
+                    <div className="p-3 rounded-xl bg-[#FEF7EA] dark:bg-amber-950/35 border border-[#F2DCBA] dark:border-amber-800/50 text-[12.5px] text-[#292638] dark:text-amber-100 space-y-1">
+                      <div className="font-bold text-[#B87516] dark:text-amber-300">ประวัติการเปลี่ยนแปลงผลจับคู่ (Reprocess):</div>
                       {selectedRowHistory.slice(0, 3).map((mh) => (
                         <div key={mh.id} className="font-mono">
                           {mh.previous_status} → {mh.new_status} ({mh.change_reason}) โดย {mh.triggered_by}
@@ -1669,6 +1812,68 @@ export function HrAttendanceView({
                       ))}
                     </div>
                   )}
+
+                  {/* IW-08: Previous HR Review History & Existing Notes for this record */}
+                  {(() => {
+                    const recordNotes = notes.filter((n) => Number(n.attendance_id) === Number(selectedRow.id));
+                    const recordReviews = reviewHistory.filter(
+                      (rh) => Number(rh.attendance_id) === Number(selectedRow.id)
+                    );
+                    return (
+                      <div
+                        data-testid="hr-review-history-panel"
+                        className="p-3.5 rounded-xl bg-[#F8F7FC] dark:bg-[#221E33] border border-[#E8E4EF] dark:border-[#2F2A45] space-y-2 text-[12.5px]"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-[#292638] dark:text-[#F1EEF9]">
+                            ประวัติหมายเหตุและการรับรองผล HR ก่อนหน้า
+                          </span>
+                          <ReviewStatusLabel status={selectedRow.review_status} />
+                        </div>
+                        {recordNotes.length === 0 && recordReviews.length === 0 ? (
+                          <div className="text-[#777287] dark:text-[#A8A1BF]">
+                            ยังไม่มีหมายเหตุหรือประวัติการรับรองผล HR สำหรับเวรนี้
+                          </div>
+                        ) : (
+                          <div className="space-y-1.5">
+                            {recordNotes.map((n) => (
+                              <div
+                                key={`note-${n.id}`}
+                                className="p-2 rounded-lg bg-white dark:bg-[#191625] border border-[#E8E4EF] dark:border-[#2F2A45] text-[#292638] dark:text-[#F1EEF9]"
+                              >
+                                <span className="font-semibold text-[#4E3978] dark:text-[#C5B3EE]">
+                                  {REASON_LABELS[n.reason_type] || n.reason_type}:
+                                </span>{' '}
+                                {n.note_text}
+                                {n.created_by ? (
+                                  <span className="text-[11px] text-[#777287] dark:text-[#A8A1BF] ml-1.5">
+                                    (โดย {n.created_by})
+                                  </span>
+                                ) : null}
+                              </div>
+                            ))}
+                            {recordReviews.slice(0, 5).map((rh) => (
+                              <div
+                                key={`rev-${rh.id}`}
+                                className="p-2 rounded-lg bg-white dark:bg-[#191625] border border-[#E8E4EF] dark:border-[#2F2A45] text-[12px] text-[#292638] dark:text-[#F1EEF9]"
+                              >
+                                <span className="font-mono font-semibold text-[#198568] dark:text-emerald-300">
+                                  {rh.new_review_status || rh.review_status}
+                                </span>{' '}
+                                {rh.review_comment ? `— ${rh.review_comment}` : ''}
+                                {rh.reviewed_by ? (
+                                  <span className="text-[11px] text-[#777287] dark:text-[#A8A1BF] ml-1.5">
+                                    (โดย {rh.reviewed_by}
+                                    {rh.reviewed_at ? ` · ${formatThaiDateTime(rh.reviewed_at)}` : ''})
+                                  </span>
+                                ) : null}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
 

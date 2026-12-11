@@ -3,6 +3,7 @@
 **Organization:** โรงพยาบาลสามชุก (Samchuk Hospital)  
 **Standard:** SAM-DEV V1.3 FINAL EDITION  
 **Production Baseline:** HF24.4 (`package.json` `"version": "2.0.0"`, `database/migrations/001–007` unchanged)  
+**Candidate Designation:** `2.0.0-iw-hf01` (Development Candidate — see `Docs/INTELLIGENT_WORKSPACE_HOTFIX_01_REPORT.md` for Master Hotfix #01 remediation)  
 **Date:** 2026-12-10  
 
 ---
@@ -17,7 +18,7 @@
 | Phase 4 — Intelligent Operations (Notification Center, 9-Subsystem Health Center, Scanner 4-Dimension Strip, CSV/XLSX Sanitization) | **PASS** | Role isolation (`GENERAL_USER` Own-Only), `dedupeKey`, 9 health subsystems verified |
 | Phase 5 — Administration, Backup & Recovery Center & Help Guides | **PASS** | `ADMIN`-only Backup & Recovery Center separating App Snapshots vs DB Backups (`autoRestoreEnabled: false`, `recoveryVerified: false`) |
 | Phase 6 — Regression Tests, CI Compliance & Clean Extracted Release Parity | **PASS** | `npm test` **309/309 PASS**, `npm run test:ci` **24/24 PASS**, `typecheck`/`lint`/`build` PASS, `/tmp` Clean Extracted Parity PASS |
-| Windows Server 2025 / PowerShell 5.1 / Node.js `v26.13.1` / `.NET 10 win-x86` / WinSW / Live MySQL `10.1.0.201` / HOSOffice Live DB / Physical FK623 Scanners (`192.168.111.163–165`) | **NOT RUN** | Linux container cannot execute Windows PowerShell 5.1, WinSW, `.NET 10 x86` native SDK, or reach hospital LAN hardware |
+| Windows Server 2025 / PowerShell 5.1 / Node.js `v26.13.1` / `.NET 10 win-x86` / WinSW / Live Production MySQL / HOSOffice Live DB / Physical FK623 Scanners | **NOT RUN** | Linux container cannot execute Windows PowerShell 5.1, WinSW, `.NET 10 x86` native SDK, or reach hospital LAN hardware |
 
 ---
 
@@ -104,8 +105,8 @@
 
 ### Deliverable 16 — Documentation Sync & Production Acceptance Checklist
 - Updated `CHANGELOG.md`, `SAM_DEV_V1_3_COMPLIANCE.md`, `Docs/SAM_DEV_V1_3_COMPLIANCE.md` (byte-identical), and created this report (`Docs/INTELLIGENT_WORKSPACE_DELIVERABLES.md`).
-- **Remaining Production Acceptance Steps (`NOT RUN` in Linux container — must execute on Windows CI / Hospital Server `10.2.0.23`):**
+- **Remaining Production Acceptance Steps (`NOT RUN` in Linux container — must execute on Windows CI / Hospital Production Server):**
   1. Run GitHub Actions Windows CI (`windows-latest`, PowerShell 5.1, Node.js `v26.13.1`, `.NET 10 win-x86`) and confirm 100% pass across Source Tests, Upgrade Harness (`7l`/`7m`), and Module 04/05.
   2. Verify WinSW service `SamAttV2Standalone` startup, HTTPS port `4101`, and startup automation crash recovery log on Windows Server 2025.
-  3. Verify live MySQL `10.1.0.201`, HOSOffice read-only sync, and physical FK623 scanners (`192.168.111.163–165`).
+  3. Verify live production MySQL, HOSOffice read-only sync, and physical FK623 scanners on the hospital LAN.
   4. Perform isolated database backup restore drill before marking database recovery readiness verified in operations runbooks.

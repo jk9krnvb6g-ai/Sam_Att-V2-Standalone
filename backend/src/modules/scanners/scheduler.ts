@@ -16,6 +16,11 @@ import { dbExecute, dbQuery } from '../../database/adapter.ts';
 import { loadConfig } from '../../config/env.ts';
 import { getBangkokNowString } from '../attendance/processor.ts';
 import { executeScannerReaderSync, isScannerSyncLocked } from './routes.ts';
+import {
+  endScannerSchedulerEvaluation,
+  isSharedLockHeld,
+  tryBeginScannerSchedulerEvaluation,
+} from '../automation/coordinator.ts';
 
 let schedulerTimer: NodeJS.Timeout | null = null;
 const executedScheduleKeys = new Set<string>(); // รูปแบบ: YYYY-MM-DD|HH:mm|scheduleId
@@ -238,21 +243,35 @@ export async function evaluateDueSyncSchedules(
 }> {
   const bkkNow = customBkkNow || getBangkokNowString();
   lastCheckedBkkTime = bkkNow;
-  const currentDate = bkkNow.slice(0, 10); // YYYY-MM-DD
-  const currentHm = bkkNow.slice(11, 16); // HH:mm
 
-  await refreshScannerAutoSyncConfigFromDb();
-
-  if (isScannerSyncLocked()) {
+  // Synchronous reentrancy guard BEFORE any await so overlapping ticks cannot race (IW-01)
+  if (!tryBeginScannerSchedulerEvaluation()) {
     return {
       checkedAtBkk: bkkNow,
       intervalMinutes: autoSyncIntervalMinutesState,
       autoSyncEnabled: autoSyncEnabledState,
       nextSyncAt: nextSyncAtBkk,
       triggeredSchedules: [],
-      skippedReason: 'CONCURRENT_SYNC_IN_PROGRESS',
+      skippedReason: 'SCHEDULER_EVALUATION_IN_PROGRESS',
     };
   }
+
+  try {
+    const currentDate = bkkNow.slice(0, 10); // YYYY-MM-DD
+    const currentHm = bkkNow.slice(11, 16); // HH:mm
+
+    await refreshScannerAutoSyncConfigFromDb();
+
+    if (isScannerSyncLocked() || isSharedLockHeld('SCANNER_IO')) {
+      return {
+        checkedAtBkk: bkkNow,
+        intervalMinutes: autoSyncIntervalMinutesState,
+        autoSyncEnabled: autoSyncEnabledState,
+        nextSyncAt: nextSyncAtBkk,
+        triggeredSchedules: [],
+        skippedReason: 'CONCURRENT_SYNC_IN_PROGRESS',
+      };
+    }
 
   const activeSchedules = await dbQuery<{
     id: number;
@@ -377,13 +396,16 @@ export async function evaluateDueSyncSchedules(
     }
   }
 
-  return {
-    checkedAtBkk: bkkNow,
-    intervalMinutes: autoSyncIntervalMinutesState,
-    autoSyncEnabled: autoSyncEnabledState,
-    nextSyncAt: nextSyncAtBkk,
-    triggeredSchedules,
-  };
+    return {
+      checkedAtBkk: bkkNow,
+      intervalMinutes: autoSyncIntervalMinutesState,
+      autoSyncEnabled: autoSyncEnabledState,
+      nextSyncAt: nextSyncAtBkk,
+      triggeredSchedules,
+    };
+  } finally {
+    endScannerSchedulerEvaluation();
+  }
 }
 
 /**

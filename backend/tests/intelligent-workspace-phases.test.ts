@@ -16,6 +16,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -116,14 +117,16 @@ let generalToken = '';
 
 test.before(async () => {
   fs.mkdirSync(TEST_BACKUP_DIR, { recursive: true });
+  const sampleDumpContent = '-- test backup dump header\nSELECT 1;\n';
+  const sampleDumpSha256 = crypto.createHash('sha256').update(sampleDumpContent, 'utf8').digest('hex');
   fs.writeFileSync(
     path.join(TEST_BACKUP_DIR, 'sam_att_20261210_0200.sql'),
-    '-- test backup dump header\nSELECT 1;\n',
+    sampleDumpContent,
     'utf8'
   );
   fs.writeFileSync(
     path.join(TEST_BACKUP_DIR, 'sam_att_20261210_0200.sql.sha256'),
-    '0000000000000000000000000000000000000000000000000000000000000000  sam_att_20261210_0200.sql\n',
+    `${sampleDumpSha256}  sam_att_20261210_0200.sql\n`,
     'utf8'
   );
 
@@ -524,7 +527,7 @@ test('Phase 3 — Automation Engine executes jobs, deduplicates via idempotency,
     status: 'SUCCESS',
     summary: { recoveredOnRetry: true },
   }));
-  updateAutomationRule({
+  await updateAutomationRule({
     ruleKey: 'DATA_INTEGRITY_CHECK',
     timeoutMs: 5000,
     actorUsername: 'admin',

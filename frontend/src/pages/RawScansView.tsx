@@ -287,7 +287,7 @@ export function RawScansView({
   // New Scanner Device form (ADMIN only)
   const [machineNo, setMachineNo] = useState(4);
   const [deviceName, setDeviceName] = useState('');
-  const [ipAddress, setIpAddress] = useState('192.168.10.104');
+  const [ipAddress, setIpAddress] = useState('');
   const [locationName, setLocationName] = useState('');
 
   // New Schedule form (ADMIN only)
@@ -3389,6 +3389,7 @@ export function RawScansView({
                 disabled={savingScanner}
                 value={ipAddress}
                 onChange={(e) => setIpAddress(e.target.value)}
+                placeholder="เช่น 192.0.2.10"
                 className="ent-input w-full font-mono"
               />
             </div>

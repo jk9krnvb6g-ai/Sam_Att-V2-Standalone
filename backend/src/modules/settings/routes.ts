@@ -110,7 +110,11 @@ import {
 } from '../deployment/githubUpdateCenter.ts';
 import { getScannerSchedulerStatus } from '../scanners/scheduler.ts';
 import { getCurrentBangkokDateParts } from '../../utils/crypto.ts';
-import { getAutomationSummary } from '../automation/engine.ts';
+import {
+  getAutomationSummary,
+  inspectAutomationStateCompatibilityReadOnly,
+} from '../automation/engine.ts';
+import { inspectBackupAndRecoveryStatus } from '../deployment/backupStatus.ts';
 
 export const settingsRouter = Router();
 
@@ -1023,7 +1027,7 @@ settingsRouter.get(
         backupPolicy: {
           backupBeforeGitPull: true,
           storedOutsideGitRepo: true,
-          defaultBackupRoot: process.env.SAM_ATT_BACKUP_DIR || 'C:\\SamAttBackups',
+          defaultBackupRoot: loadConfig().paths.backupDir,
           databaseTarget: loadConfig().samAttDb.database,
           forbidsHosOfficeAccess: true,
         },
@@ -1551,7 +1555,7 @@ settingsRouter.post(
               backupPolicy: {
                 backupBeforeGitPull: true,
                 storedOutsideGitRepo: true,
-                defaultBackupRoot: process.env.SAM_ATT_BACKUP_DIR || 'C:\\SamAttBackups',
+                defaultBackupRoot: cfg.paths.backupDir,
                 databaseTarget: cfg.samAttDb.database,
               },
             }
@@ -1616,6 +1620,21 @@ settingsRouter.post(
             ? 'ค่าตั้งค่าผ่านเกณฑ์ความปลอดภัย'
             : configValidation.violations.join('; '),
         },
+        (() => {
+          const autoState = inspectAutomationStateCompatibilityReadOnly();
+          const prodInsideApp = cfg.nodeEnv === 'production' && autoState.insideAppDirectory;
+          const passed = autoState.healthy && !prodInsideApp;
+          return {
+            id: 'AUTOMATION_EXTERNAL_STATE',
+            label: 'สถานะจัดเก็บ Automation State นอกโฟลเดอร์ App (SAM-DEV V1.3)',
+            passed,
+            detail: !autoState.healthy
+              ? `สถานะ Automation State ไม่พร้อมใช้งาน (${autoState.lastLoadStatus}: ${autoState.lastPersistError || 'unconfirmed lock'})`
+              : prodInsideApp
+                ? `Automation State อยู่ในโฟลเดอร์ App (${autoState.stateFilePath}) — ต้องย้ายออกนอก App เพื่อคงอยู่ระหว่าง Update/Rollback`
+                : `พร้อมใช้งาน (${autoState.storageMode}: ${autoState.stateFilePath})`,
+          };
+        })(),
       ];
 
       const allPassed = checks.every((c) => c.passed);
@@ -3937,7 +3956,7 @@ settingsRouter.get(
         };
       }
 
-      // 8. Backup Status Check (Explicit UNKNOWN if not configured/present)
+      // 8. Backup Status Check (Unified IW-07 Inspector — No Hardcoded C:\SamAttBackups)
       let backupHealth: {
         key: string;
         labelThai: string;
@@ -3945,40 +3964,51 @@ settingsRouter.get(
         detailThai: string;
         metrics: Record<string, unknown>;
       };
-      const backupDir = process.env.SAM_ATT_BACKUP_DIR || 'C:\\SamAttBackups';
       try {
-        if (!fs.existsSync(backupDir)) {
-          backupHealth = {
-            key: 'backup',
-            labelThai: 'การสำรองข้อมูล (Backup Verification)',
-            status: 'UNKNOWN',
-            detailThai: `ไม่พบโฟลเดอร์สำรองข้อมูล (${backupDir}) หรือยังไม่มีการสำรองอัตโนมัติในสภาพแวดล้อมนี้`,
-            metrics: { backupDir, exists: false },
-          };
-        } else {
-          const entries = fs.readdirSync(backupDir);
-          backupHealth = {
-            key: 'backup',
-            labelThai: 'การสำรองข้อมูล (Backup Verification)',
-            status: entries.length > 0 ? 'HEALTHY' : 'WARNING',
-            detailThai:
-              entries.length > 0
-                ? `พบชุดสำรองข้อมูล ${entries.length} รายการใน ${backupDir}`
-                : `พบโฟลเดอร์ ${backupDir} แต่ยังไม่มีไฟล์สำรอง`,
-            metrics: { backupDir, exists: true, entryCount: entries.length },
-          };
-        }
+        const backupReport = await inspectBackupAndRecoveryStatus();
+        const dbBk = backupReport.databaseBackups;
+        const status: ComponentHealthState =
+          dbBk.recoveryReadiness === 'CHECKSUM_MISMATCH'
+            ? 'CRITICAL'
+            : dbBk.recoveryReadiness === 'INACCESSIBLE' ||
+                dbBk.recoveryReadiness === 'OUTDATED_UNVERIFIED' ||
+                dbBk.recoveryReadiness === 'NO_FILES_FOUND'
+              ? 'WARNING'
+              : dbBk.recoveryReadiness === 'NOT_CONFIGURED'
+                ? 'UNKNOWN'
+                : 'HEALTHY';
+        backupHealth = {
+          key: 'backup',
+          labelThai: 'การสำรองข้อมูล (Backup Verification)',
+          status,
+          detailThai: dbBk.honestLimitationThai,
+          metrics: {
+            backupDir: dbBk.backupDir,
+            configuredSource: dbBk.configuredSource,
+            exists: dbBk.directoryExists,
+            directoryAccessible: dbBk.directoryAccessible,
+            fileCount: dbBk.fileCount,
+            verifiedChecksumCount: dbBk.verifiedChecksumCount,
+            checksumMismatchCount: dbBk.checksumMismatchCount,
+            isOutdated: dbBk.isOutdated,
+            latestFileAgeHours: dbBk.latestFileAgeHours,
+            recoveryReadiness: dbBk.recoveryReadiness,
+            recoveryVerified: false,
+            autoRestoreEnabled: false,
+            appSnapshotCount: backupReport.applicationSnapshots.totalCount,
+          },
+        };
       } catch {
         backupHealth = {
           key: 'backup',
           labelThai: 'การสำรองข้อมูล (Backup Verification)',
           status: 'UNKNOWN',
           detailThai: 'ไม่สามารถอ่านสถานะโฟลเดอร์สำรองข้อมูลได้',
-          metrics: { backupDir },
+          metrics: { backupDir: cfg.paths.backupDir },
         };
       }
 
-      // 9. Central Automation Engine Health Check
+      // 9. Central Automation Engine Health Check (IW-03, IW-04, IW-11)
       let automationHealth: {
         key: string;
         labelThai: string;
@@ -3988,17 +4018,29 @@ settingsRouter.get(
       };
       try {
         const autoSummary = getAutomationSummary();
+        const persist = autoSummary.persistenceHealth;
         const activeJobCount = autoSummary.runningCount + autoSummary.queuedCount;
+        const hasPersistenceIssue = !persist.healthy;
+        const hasUnconfirmed =
+          autoSummary.terminationUnconfirmedCount > 0 || persist.unconfirmedLockCount > 0;
+
         const status: ComponentHealthState =
-          autoSummary.failedCount > 0 ? 'WARNING' : 'HEALTHY';
+          hasPersistenceIssue || hasUnconfirmed
+            ? 'CRITICAL'
+            : autoSummary.failedCount > 0
+              ? 'WARNING'
+              : 'HEALTHY';
         automationHealth = {
           key: 'automationEngine',
           labelThai: 'เครื่องยนต์ระบบอัตโนมัติ (Central Automation Engine)',
           status,
-          detailThai:
-            autoSummary.failedCount > 0
-              ? `พบงานอัตโนมัติล้มเหลว ${autoSummary.failedCount} งาน (เปิดกฎ ${autoSummary.enabledRulesCount}/${autoSummary.totalRulesCount})`
-              : `พร้อมทำงาน | เปิดกฎอัตโนมัติ ${autoSummary.enabledRulesCount}/${autoSummary.totalRulesCount} | กำลังทำงาน ${activeJobCount} งาน`,
+          detailThai: hasPersistenceIssue
+            ? `ระบบจัดเก็บสถานะ Automation ผิดพลาด (${persist.lastLoadStatus}: ${persist.lastPersistError || 'UNAVAILABLE'}) — ระงับงานอัตโนมัติแบบ Fail-Closed`
+            : hasUnconfirmed
+              ? `พบงานที่ไม่สามารถยืนยันการยุติได้ (${autoSummary.terminationUnconfirmedCount} งาน / ล็อกค้าง ${persist.unconfirmedLockCount}) — ต้องให้ ADMIN ตรวจสอบและปลดล็อก`
+              : autoSummary.failedCount > 0
+                ? `พบงานอัตโนมัติล้มเหลว ${autoSummary.failedCount} งาน (เปิดกฎ ${autoSummary.enabledRulesCount}/${autoSummary.totalRulesCount})`
+                : `พร้อมทำงาน | เปิดกฎอัตโนมัติ ${autoSummary.enabledRulesCount}/${autoSummary.totalRulesCount} | กำลังทำงาน ${activeJobCount} งาน`,
           metrics: {
             enabledRulesCount: autoSummary.enabledRulesCount,
             totalRulesCount: autoSummary.totalRulesCount,
@@ -4007,7 +4049,12 @@ settingsRouter.get(
             failedCount: autoSummary.failedCount,
             successCount: autoSummary.successCount,
             waitingApprovalCount: autoSummary.waitingApprovalCount,
+            terminationUnconfirmedCount: autoSummary.terminationUnconfirmedCount,
             activeLockCount: autoSummary.activeLocks.length,
+            persistenceHealthy: persist.healthy,
+            persistenceStorageMode: persist.storageMode,
+            persistenceLastLoadStatus: persist.lastLoadStatus,
+            persistenceLastError: persist.lastPersistError,
           },
         };
       } catch {
@@ -4058,113 +4105,16 @@ settingsRouter.get(
   }
 );
 
-// Phase 5: Backup & Recovery Status Center (ADMIN Only — Read-Only, Honest Verification, Zero Auto-Restore)
+// Phase 5 & IW-07: Backup & Recovery Status Center (ADMIN Only — Read-Only, Honest Verification, Zero Auto-Restore)
 settingsRouter.get(
   '/backup-recovery/status',
   requireAuth,
   requireRoles('ADMIN'),
   async (req, res, next) => {
     try {
-      const checkedAt = new Date().toISOString();
-      const snapshotRoot = resolveSnapshotRootDir();
-      const policyStatus = loadApprovedReleasePolicy();
-      const dbInspection = await inspectMigrationsDetailedReadOnly().catch(() => null);
-      const appliedSchemaVersions = dbInspection ? dbInspection.appliedMigrations.map((m) => m.version) : [];
-
-      const availableSnapshots = listAvailableAppSnapshots(snapshotRoot, {
-        policyStatus,
-        appliedSchemaVersions,
-      });
-      const lastKnownGood = readLastKnownGoodSnapshotInfo(snapshotRoot);
-      const verifiedSnapshots = availableSnapshots.filter((s) => s.rollbackEligible !== false);
-      let latestSnapshotAgeHours: number | null = null;
-      if (availableSnapshots.length > 0 && availableSnapshots[0].createdAt) {
-        const ts = Date.parse(availableSnapshots[0].createdAt);
-        if (Number.isFinite(ts)) {
-          latestSnapshotAgeHours = Number(((Date.now() - ts) / 3_600_000).toFixed(1));
-        }
-      }
-
-      const backupDir = process.env.SAM_ATT_BACKUP_DIR || 'C:\\SamAttBackups';
-      const dbBackupExists = fs.existsSync(backupDir);
-      const sqlFiles: Array<{
-        name: string;
-        sizeBytes: number;
-        modifiedAt: string;
-        ageHours: number;
-        hasSha256Companion: boolean;
-      }> = [];
-
-      if (dbBackupExists) {
-        try {
-          const rawEntries = fs.readdirSync(backupDir);
-          const entrySet = new Set(rawEntries);
-          for (const name of rawEntries) {
-            if (!/\.(sql|sql\.gz|dump|bak)$/i.test(name)) continue;
-            try {
-              const full = path.join(backupDir, name);
-              const stat = fs.statSync(full);
-              if (!stat.isFile()) continue;
-              const ageHours = Number(((Date.now() - stat.mtimeMs) / 3_600_000).toFixed(1));
-              sqlFiles.push({
-                name,
-                sizeBytes: stat.size,
-                modifiedAt: stat.mtime.toISOString(),
-                ageHours,
-                hasSha256Companion:
-                  entrySet.has(`${name}.sha256`) || entrySet.has(`${name}.sha256.txt`),
-              });
-            } catch {
-              // ignore unreadable single file
-            }
-          }
-          sqlFiles.sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt));
-        } catch {
-          // directory exists but unreadable
-        }
-      }
-
-      // Honest Recovery Readiness: NEVER claim database recovery is VERIFIED from .sql file existence alone.
-      const dbRecoveryReadiness: 'NOT_CONFIGURED' | 'NO_FILES_FOUND' | 'UNVERIFIED_FILE_ONLY' =
-        !dbBackupExists
-          ? 'NOT_CONFIGURED'
-          : sqlFiles.length === 0
-            ? 'NO_FILES_FOUND'
-            : 'UNVERIFIED_FILE_ONLY';
-
+      const report = await inspectBackupAndRecoveryStatus();
       res.json({
-        checkedAt,
-        readOnly: true,
-        autoRestoreEnabled: false,
-        separationPolicyThai:
-          'ระบบแยกการสำรอง Application Snapshot (ไฟล์โปรแกรม) ออกจาก Database Backup (.sql ของ MySQL) อย่างเด็ดขาด และไม่อนุญาตการกู้คืนฐานข้อมูลอัตโนมัติผ่านหน้าเว็บ',
-        applicationSnapshots: {
-          snapshotRoot,
-          totalCount: availableSnapshots.length,
-          verifiedRollbackEligibleCount: verifiedSnapshots.length,
-          latestSnapshotAgeHours,
-          rollbackReady: verifiedSnapshots.length > 0,
-          lastKnownGood,
-          manualRollbackCommand: '.\\Update.ps1 -Rollback',
-          snapshots: availableSnapshots.slice(0, 15),
-        },
-        databaseBackups: {
-          backupDir,
-          directoryExists: dbBackupExists,
-          fileCount: sqlFiles.length,
-          latestFileAgeHours: sqlFiles.length > 0 ? sqlFiles[0].ageHours : null,
-          files: sqlFiles.slice(0, 15),
-          recoveryReadiness: dbRecoveryReadiness,
-          recoveryVerified: false,
-          honestLimitationThai:
-            dbRecoveryReadiness === 'UNVERIFIED_FILE_ONLY'
-              ? 'ตรวจพบไฟล์สำรองฐานข้อมูลบนดิสก์ แต่การมีอยู่ของไฟล์ .sql เพียงอย่างเดียวยังไม่ยืนยันความสามารถในการกู้คืนจนกว่าจะผ่านการทดสอบ Restore Drill บนฐานข้อมูลทดสอบ'
-              : dbRecoveryReadiness === 'NO_FILES_FOUND'
-                ? `พบโฟลเดอร์ ${backupDir} แต่ยังไม่พบไฟล์สำรองฐานข้อมูล (.sql/.bak)`
-                : `ยังไม่พบโฟลเดอร์สำรองฐานข้อมูล (${backupDir}) บนสภาพแวดล้อมปัจจุบัน`,
-          manualRestoreGuidanceThai:
-            'การกู้คืนฐานข้อมูล MySQL ต้องดำเนินการโดยผู้ดูแลฐานข้อมูลผ่านเครื่องมือ MySQL CLI โดยตรวจสอบ SHA-256 และทดสอบบนฐานจำลองก่อนใช้งานจริงเสมอ (ห้ามกู้คืนอัตโนมัติ)',
-        },
+        ...report,
         requestId: req.requestId,
       });
     } catch (err) {

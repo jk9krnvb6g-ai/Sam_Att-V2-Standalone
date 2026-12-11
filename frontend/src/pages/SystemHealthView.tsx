@@ -379,41 +379,51 @@ export function SystemHealthView({
                 </div>
                 <StatusBadge
                   tone={
-                    backupStatus.databaseBackups?.recoveryReadiness === 'UNVERIFIED_FILE_ONLY'
-                      ? 'warning'
-                      : 'neutral'
+                    backupStatus.databaseBackups?.recoveryReadiness === 'CHECKSUM_MISMATCH'
+                      ? 'danger'
+                      : backupStatus.databaseBackups?.recoveryReadiness === 'OUTDATED_UNVERIFIED' ||
+                          backupStatus.databaseBackups?.recoveryReadiness === 'INACCESSIBLE' ||
+                          backupStatus.databaseBackups?.recoveryReadiness === 'UNVERIFIED_FILE_ONLY'
+                        ? 'warning'
+                        : 'neutral'
                   }
                   compact
                   label={
-                    backupStatus.databaseBackups?.recoveryReadiness === 'UNVERIFIED_FILE_ONLY'
-                      ? 'พบไฟล์ (ยังไม่ทดสอบ Restore)'
-                      : backupStatus.databaseBackups?.recoveryReadiness === 'NO_FILES_FOUND'
-                        ? 'ไม่พบไฟล์ .sql'
-                        : 'ยังไม่ได้กำหนดโฟลเดอร์'
+                    backupStatus.databaseBackups?.recoveryReadiness === 'CHECKSUM_MISMATCH'
+                      ? 'SHA-256 ไม่ตรงกัน'
+                      : backupStatus.databaseBackups?.recoveryReadiness === 'OUTDATED_UNVERIFIED'
+                        ? 'ไฟล์สำรองเก่าเกินเกณฑ์'
+                        : backupStatus.databaseBackups?.recoveryReadiness === 'INACCESSIBLE'
+                          ? 'เข้าถึงโฟลเดอร์ไม่ได้ (สิทธิ์จำกัด)'
+                          : backupStatus.databaseBackups?.recoveryReadiness === 'UNVERIFIED_FILE_ONLY'
+                            ? 'พบไฟล์ (ยังไม่ทดสอบ Restore)'
+                            : backupStatus.databaseBackups?.recoveryReadiness === 'NO_FILES_FOUND'
+                              ? 'ไม่พบไฟล์ .sql'
+                              : 'ยังไม่ได้กำหนดโฟลเดอร์'
                   }
                 />
               </div>
 
-              <div className="p-3 rounded-lg bg-[#FDF8EC] border border-[#F3D79E] text-[12px] text-[#9A5B0C] flex items-start gap-2">
-                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#B87516]" aria-hidden="true" />
+              <div className="p-3 rounded-lg bg-[#FDF8EC] dark:bg-amber-950/35 border border-[#F3D79E] dark:border-amber-800/50 text-[12px] text-[#9A5B0C] dark:text-amber-200 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#B87516] dark:text-amber-300" aria-hidden="true" />
                 <span>
                   {backupStatus.databaseBackups?.honestLimitationThai ||
                     'การพบไฟล์ .sql เพียงอย่างเดียวไม่ได้ยืนยันความพร้อมในการกู้คืนฐานข้อมูล ต้องทดสอบกู้คืนลงฐานข้อมูลแยกต่างหาก (Isolated Restore Drill)'}
                 </span>
               </div>
 
-              <dl className="divide-y divide-[#E8E4EF] text-[12.5px]">
+              <dl className="divide-y divide-[#E8E4EF] dark:divide-[#2F2A45] text-[12.5px]">
                 <div className="py-2 flex justify-between gap-3">
-                  <dt className="text-[#777287]">โฟลเดอร์สำรองฐานข้อมูล</dt>
-                  <dd className="font-mono text-[#292638] truncate max-w-[260px]">
+                  <dt className="text-[#777287] dark:text-[#A8A1BF]">โฟลเดอร์สำรองฐานข้อมูล</dt>
+                  <dd className="font-mono text-[#292638] dark:text-[#F1EEF9] truncate max-w-[260px]">
                     {backupStatus.databaseBackups?.backupDir || 'ไม่ได้กำหนด (SAM_ATT_BACKUP_DIR)'}
                   </dd>
                 </div>
                 <div className="py-2 flex justify-between gap-3">
-                  <dt className="text-[#777287]">จำนวนไฟล์สำรอง / ยืนยัน Restore แล้ว</dt>
-                  <dd className="font-mono font-semibold text-[#292638] tabular-nums">
+                  <dt className="text-[#777287] dark:text-[#A8A1BF]">จำนวนไฟล์สำรอง / ยืนยัน Restore แล้ว</dt>
+                  <dd className="font-mono font-semibold text-[#292638] dark:text-[#F1EEF9] tabular-nums">
                     {backupStatus.databaseBackups?.fileCount ?? 0} ไฟล์ ·{' '}
-                    <span className="text-[#9A5B0C]">
+                    <span className="text-[#9A5B0C] dark:text-amber-300">
                       Restore Verified: {backupStatus.databaseBackups?.recoveryVerified ? 'YES' : 'NO'}
                     </span>
                   </dd>
@@ -423,29 +433,37 @@ export function SystemHealthView({
               {Array.isArray(backupStatus.databaseBackups?.files) &&
                 backupStatus.databaseBackups.files.length > 0 && (
                   <div className="space-y-1.5">
-                    <div className="text-[11.5px] font-semibold text-[#777287]">ไฟล์สำรองล่าสุด:</div>
-                    <div className="divide-y divide-[#E8E4EF] border border-[#E8E4EF] rounded-lg bg-white">
+                    <div className="text-[11.5px] font-semibold text-[#777287] dark:text-[#A8A1BF]">ไฟล์สำรองล่าสุด:</div>
+                    <div className="divide-y divide-[#E8E4EF] dark:divide-[#2F2A45] border border-[#E8E4EF] dark:border-[#2F2A45] rounded-lg bg-white dark:bg-[#191625]">
                       {backupStatus.databaseBackups.files.slice(0, 4).map((f: any) => (
                         <div
                           key={f.name}
                           className="px-3 py-2 flex items-center justify-between gap-2 text-[12px]"
                         >
                           <div className="min-w-0">
-                            <div className="font-mono font-medium text-[#292638] truncate">
+                            <div className="font-mono font-medium text-[#292638] dark:text-[#F1EEF9] truncate">
                               {f.name}
                             </div>
-                            <div className="text-[11px] text-[#777287] font-mono tabular-nums">
+                            <div className="text-[11px] text-[#777287] dark:text-[#A8A1BF] font-mono tabular-nums">
                               {(Number(f.sizeBytes || 0) / 1024).toFixed(1)} KB ·{' '}
                               {f.modifiedAt ? formatThaiDateTime(f.modifiedAt) : '—'}
+                              {f.isOutdated ? ' · เก่าเกินเกณฑ์' : ''}
                             </div>
                           </div>
-                          {f.hasSha256Companion ? (
-                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#116952]">
+                          {f.checksumStatus === 'VERIFIED_MATCH' ? (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#116952] dark:text-emerald-300">
                               <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-                              SHA-256
+                              SHA-256 ตรง
                             </span>
+                          ) : f.checksumStatus === 'CHECKSUM_MISMATCH' ? (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#C74455] dark:text-rose-300">
+                              <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />
+                              SHA-256 ไม่ตรง
+                            </span>
+                          ) : f.checksumStatus === 'UNREADABLE_LEAST_PRIVILEGE' ? (
+                            <span className="text-[11px] text-[#9A5B0C] dark:text-amber-300">สิทธิ์จำกัด</span>
                           ) : (
-                            <span className="text-[11px] text-[#777287]">ไม่มี .sha256</span>
+                            <span className="text-[11px] text-[#777287] dark:text-[#A8A1BF]">ไม่มี .sha256</span>
                           )}
                         </div>
                       ))}

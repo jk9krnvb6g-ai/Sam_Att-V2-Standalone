@@ -25,6 +25,8 @@ export type ScannerExeErrorCode =
   | 'SYNC_ALREADY_RUNNING'
   | 'SCANNER_CHILD_OWNERSHIP_REGISTRATION_FAILED'
   | 'SCANNER_CHILD_OWNERSHIP_REGISTRATION_UNCONFIRMED_TERMINATION'
+  | 'SCANNER_CANCELLED'
+  | 'SCANNER_TERMINATION_UNCONFIRMED'
   | 'SCANNER_TEST_HOOK_FORBIDDEN_IN_PRODUCTION';
 
 export class ScannerExeError extends Error {
@@ -75,6 +77,7 @@ export interface ScannerExeRunParams {
   timeoutMs: number;
   maxBufferBytes: number;
   mysqlConnectionString: string;
+  signal?: AbortSignal;
   onChildSpawned?: (pid: number) => void;
   onUnconfirmedTermination?: (pid: number | null, reason: string) => void;
 }
@@ -272,6 +275,15 @@ export async function runScannerExeProcess(
     );
   }
 
+  if (params.signal?.aborted) {
+    throw new ScannerExeError(
+      'SCANNER_CANCELLED',
+      'SCANNER_CANCELLED: คำสั่งซิงก์เครื่องสแกนถูกยกเลิกก่อนเริ่มเรียกโปรแกรมดึงข้อมูล',
+      499,
+      { exitCode: null, signal: null, stdoutBytes: 0, stderrBytes: 0, durationMs: 0 }
+    );
+  }
+
   try {
     const output = testProcessRunner
       ? await testProcessRunner({
@@ -281,9 +293,18 @@ export async function runScannerExeProcess(
           timeoutMs: params.timeoutMs,
           maxBufferBytes: params.maxBufferBytes,
           mysqlConnectionString: params.mysqlConnectionString,
+          signal: params.signal,
         })
       : await new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
-          let settledByRegistrationFailure = false;
+          let settledBySpecialTermination = false;
+          let abortListener: (() => void) | null = null;
+          const cleanupAbortListener = () => {
+            if (abortListener && params.signal) {
+              params.signal.removeEventListener('abort', abortListener);
+              abortListener = null;
+            }
+          };
+
           const child = execFile(
             params.exePath,
             params.args,
@@ -300,7 +321,8 @@ export async function runScannerExeProcess(
               },
             },
             (err, stdout, stderr) => {
-              if (settledByRegistrationFailure) {
+              cleanupAbortListener();
+              if (settledBySpecialTermination) {
                 return;
               }
               if (err) {
@@ -322,21 +344,10 @@ export async function runScannerExeProcess(
             childClosed = true;
           });
 
-          if (params.onChildSpawned) {
-            if (typeof child.pid !== 'number' || child.pid <= 0) {
-              registrationFailureError = new Error('CHILD_PID_MISSING_ON_SPAWN');
-            } else {
-              try {
-                params.onChildSpawned(child.pid);
-              } catch (regErr) {
-                registrationFailureError =
-                  regErr instanceof Error ? regErr : new Error(String(regErr));
-              }
-            }
-          }
-
-          if (registrationFailureError) {
-            settledByRegistrationFailure = true;
+          const terminateChildAndConfirm = (mode: 'REGISTRATION_FAILURE' | 'ABORT_SIGNAL', detail: string) => {
+            if (settledBySpecialTermination) return;
+            settledBySpecialTermination = true;
+            cleanupAbortListener();
             const spawnedPid = typeof child.pid === 'number' && child.pid > 0 ? child.pid : null;
             try {
               child.kill('SIGTERM');
@@ -371,14 +382,25 @@ export async function runScannerExeProcess(
               }
               const durationMs = Date.now() - startedAt;
               if (processStillAlive && !childClosed) {
-                const reason = `ไม่สามารถลงทะเบียนความเป็นเจ้าของโปรเซสลูก ScannerSyncCli (PID=${String(
-                  spawnedPid ?? 'unknown'
-                )}) และไม่สามารถยืนยันการยุติโปรเซสลูกได้ (${registrationFailureError?.message || 'Registration failed'})`;
+                const reason =
+                  mode === 'REGISTRATION_FAILURE'
+                    ? `ไม่สามารถลงทะเบียนความเป็นเจ้าของโปรเซสลูก ScannerSyncCli (PID=${String(
+                        spawnedPid ?? 'unknown'
+                      )}) และไม่สามารถยืนยันการยุติโปรเซสลูกได้ (${detail})`
+                    : `ส่งคำสั่งยุติโปรเซสลูก ScannerSyncCli (PID=${String(
+                        spawnedPid ?? 'unknown'
+                      )}) แล้วแต่ไม่สามารถยืนยันการปิดตัวได้ (${detail})`;
                 params.onUnconfirmedTermination?.(spawnedPid, reason);
                 reject(
                   new ScannerExeError(
-                    'SCANNER_CHILD_OWNERSHIP_REGISTRATION_UNCONFIRMED_TERMINATION',
-                    `SCANNER_CHILD_OWNERSHIP_REGISTRATION_UNCONFIRMED_TERMINATION: ${reason}`,
+                    mode === 'REGISTRATION_FAILURE'
+                      ? 'SCANNER_CHILD_OWNERSHIP_REGISTRATION_UNCONFIRMED_TERMINATION'
+                      : 'SCANNER_TERMINATION_UNCONFIRMED',
+                    `${
+                      mode === 'REGISTRATION_FAILURE'
+                        ? 'SCANNER_CHILD_OWNERSHIP_REGISTRATION_UNCONFIRMED_TERMINATION'
+                        : 'SCANNER_TERMINATION_UNCONFIRMED'
+                    }: ${reason}`,
                     503,
                     {
                       exitCode: null,
@@ -391,12 +413,27 @@ export async function runScannerExeProcess(
                 );
                 return;
               }
+              if (mode === 'ABORT_SIGNAL') {
+                reject(
+                  new ScannerExeError(
+                    'SCANNER_CANCELLED',
+                    `SCANNER_CANCELLED: ยุติการทำงานของโปรแกรมดึงข้อมูลสแกนลายนิ้วมือเรียบร้อยแล้ว (${detail})`,
+                    499,
+                    {
+                      exitCode: null,
+                      signal: 'SIGTERM',
+                      stdoutBytes: 0,
+                      stderrBytes: 0,
+                      durationMs,
+                    }
+                  )
+                );
+                return;
+              }
               reject(
                 new ScannerExeError(
                   'SCANNER_CHILD_OWNERSHIP_REGISTRATION_FAILED',
-                  `SCANNER_CHILD_OWNERSHIP_REGISTRATION_FAILED: การลงทะเบียนความเป็นเจ้าของโปรเซสลูกของ ScannerSyncCli ล้มเหลว ระบบได้ยุติโปรเซสลูกแบบ Fail-Closed แล้ว (${
-                    registrationFailureError?.message || 'Unknown error'
-                  })`,
+                  `SCANNER_CHILD_OWNERSHIP_REGISTRATION_FAILED: การลงทะเบียนความเป็นเจ้าของโปรเซสลูกของ ScannerSyncCli ล้มเหลว ระบบได้ยุติโปรเซสลูกแบบ Fail-Closed แล้ว (${detail})`,
                   503,
                   {
                     exitCode: null,
@@ -409,6 +446,38 @@ export async function runScannerExeProcess(
               );
             };
             setTimeout(pollTermination, 30);
+          };
+
+          if (params.onChildSpawned) {
+            if (typeof child.pid !== 'number' || child.pid <= 0) {
+              registrationFailureError = new Error('CHILD_PID_MISSING_ON_SPAWN');
+            } else {
+              try {
+                params.onChildSpawned(child.pid);
+              } catch (regErr) {
+                registrationFailureError =
+                  regErr instanceof Error ? regErr : new Error(String(regErr));
+              }
+            }
+          }
+
+          if (registrationFailureError) {
+            terminateChildAndConfirm(
+              'REGISTRATION_FAILURE',
+              registrationFailureError.message || 'Unknown error'
+            );
+            return;
+          }
+
+          if (params.signal) {
+            abortListener = () => {
+              terminateChildAndConfirm('ABORT_SIGNAL', 'Cancellation or timeout requested');
+            };
+            if (params.signal.aborted) {
+              abortListener();
+            } else {
+              params.signal.addEventListener('abort', abortListener, { once: true });
+            }
           }
         });
 

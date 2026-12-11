@@ -48,6 +48,8 @@ type AutomationJobVisualStatus =
   | 'FAILED'
   | 'RETRYING'
   | 'CANCELLED'
+  | 'CANCELLATION_PENDING'
+  | 'TERMINATION_UNCONFIRMED'
   | 'SKIPPED'
   | 'WAITING_APPROVAL';
 
@@ -64,6 +66,10 @@ function getJobStatusMeta(status: AutomationJobVisualStatus): {
       return { label: 'กำลังทำงาน (RUNNING)', tone: 'brand' };
     case 'RETRYING':
       return { label: 'กำลังลองใหม่ (RETRYING)', tone: 'warning' };
+    case 'CANCELLATION_PENDING':
+      return { label: 'กำลังรอการยุติ (CANCELLATION_PENDING)', tone: 'warning' };
+    case 'TERMINATION_UNCONFIRMED':
+      return { label: 'ยืนยันการยุติไม่ได้ (LOCK HELD)', tone: 'danger' };
     case 'QUEUED':
       return { label: 'รอคิว (QUEUED)', tone: 'info' };
     case 'WAITING_APPROVAL':
@@ -124,6 +130,13 @@ interface AutomationJob {
   errorCode: string | null;
   errorMessage: string | null;
   resultSummary: Record<string, unknown> | null;
+  validatedPayload?: Record<string, unknown> | null;
+  originalJobId?: string | null;
+  retriedFromJobId?: string | null;
+  retryChainDepth?: number;
+  uncertainWrite?: boolean;
+  terminationAcknowledgedBy?: string | null;
+  terminationAcknowledgedAt?: string | null;
   logs: AutomationJobLog[];
 }
 
@@ -133,9 +146,26 @@ interface AutomationSummary {
   failedCount: number;
   successCount: number;
   waitingApprovalCount: number;
+  terminationUnconfirmedCount?: number;
   enabledRulesCount: number;
   totalRulesCount: number;
-  activeLocks: Array<{ lockGroup: string; jobId: string }>;
+  persistenceHealth?: {
+    healthy: boolean;
+    stateFilePath: string;
+    storageMode: string;
+    lastLoadStatus: string;
+    lastPersistError: string | null;
+    quarantinedFilePath: string | null;
+    unconfirmedLockCount: number;
+  };
+  activeLocks: Array<{
+    lockGroup: string;
+    jobId: string;
+    ownerSource?: string;
+    terminationUnconfirmed?: boolean;
+    underlyingSettled?: boolean;
+    blockedReason?: string | null;
+  }>;
   humanApprovalOnlyActions: string[];
   recentJobs: AutomationJob[];
 }
@@ -238,11 +268,16 @@ export function AutomationCenterView({
   async function executeRuleNow(rule: AutomationRule) {
     setRunningRuleKey(rule.ruleKey);
     try {
+      const payload =
+        rule.ruleKey === 'ATTENDANCE_PROCESS' ? { confirmed: true } : undefined;
       const res = await apiRequest<{ status: string; job: AutomationJob; deduplicated?: boolean }>(
         '/automation/jobs/run',
         {
           method: 'POST',
-          body: JSON.stringify({ ruleKey: rule.ruleKey }),
+          body: JSON.stringify({
+            ruleKey: rule.ruleKey,
+            ...(payload ? { payload } : {}),
+          }),
         }
       );
       const msg =
@@ -250,8 +285,10 @@ export function AutomationCenterView({
           ? `ดำเนินการ "${rule.labelThai}" สำเร็จแล้ว`
           : res.job.status === 'SKIPPED'
             ? `ข้ามการทำงาน "${rule.labelThai}" (${res.job.currentStep})`
-            : `สถานะงาน "${rule.labelThai}": ${res.job.status}`;
-      if (res.job.status === 'FAILED') {
+            : res.job.status === 'TERMINATION_UNCONFIRMED'
+              ? `ไม่สามารถยืนยันการยุติงาน "${rule.labelThai}" — คงสิทธิ์ล็อกไว้เพื่อความปลอดภัย`
+              : `สถานะงาน "${rule.labelThai}": ${res.job.status}`;
+      if (res.job.status === 'FAILED' || res.job.status === 'TERMINATION_UNCONFIRMED') {
         showError('งานอัตโนมัติไม่สำเร็จ', msg);
       } else {
         showSuccess(msg);
@@ -274,10 +311,10 @@ export function AutomationCenterView({
       const res = await apiRequest<{ job: AutomationJob }>(`/automation/jobs/${jobId}/retry`, {
         method: 'POST',
       });
-      if (res.job.status === 'FAILED') {
+      if (res.job.status === 'FAILED' || res.job.status === 'TERMINATION_UNCONFIRMED') {
         showError('สั่งรันงานซ้ำไม่สำเร็จ', `สถานะ: ${res.job.status}`);
       } else {
-        showSuccess(`สั่งรันงานซ้ำเรียบร้อย (${res.job.status})`);
+        showSuccess(`สั่งรันงานซ้ำด้วยพารามิเตอร์เดิมเรียบร้อย (${res.job.status})`);
       }
       await loadData();
       setSelectedJob(res.job);
@@ -288,12 +325,41 @@ export function AutomationCenterView({
 
   async function handleCancelJob(jobId: string) {
     try {
-      await apiRequest(`/automation/jobs/${jobId}/cancel`, { method: 'POST' });
-      showSuccess('ส่งคำสั่งยกเลิกงานอย่างปลอดภัยแล้ว');
+      const res = await apiRequest<{ status: string; job: AutomationJob }>(
+        `/automation/jobs/${jobId}/cancel`,
+        { method: 'POST' }
+      );
+      if (res.job?.status === 'TERMINATION_UNCONFIRMED') {
+        showError(
+          'ไม่สามารถยืนยันการยุติงานได้',
+          'ระบบคงสิทธิ์ล็อกไว้แบบ Fail-Closed กรุณาตรวจสอบและกดยืนยันการยุติงานเมื่อกระบวนการสิ้นสุด'
+        );
+      } else {
+        showSuccess(`ส่งคำสั่งยกเลิกงานแล้ว (${res.job?.status || 'CANCELLED'})`);
+      }
       setPendingCancelJobId(null);
       await loadData();
+      if (res.job) setSelectedJob(res.job);
     } catch (err) {
       showError('ไม่สามารถยกเลิกงานได้', err instanceof Error ? err.message : undefined);
+    }
+  }
+
+  async function handleAcknowledgeTermination(jobId: string) {
+    if (!isAdmin) return;
+    try {
+      const res = await apiRequest<{ job: AutomationJob; lockReleased: boolean }>(
+        `/automation/jobs/${jobId}/acknowledge-termination`,
+        { method: 'POST' }
+      );
+      showSuccess(
+        'ยืนยันการยุติงานและปลดล็อกเรียบร้อยแล้ว',
+        res.lockReleased ? 'ปลดล็อกกลุ่มงานสำเร็จ' : 'บันทึกการตรวจสอบแล้ว'
+      );
+      await loadData();
+      if (res.job) setSelectedJob(res.job);
+    } catch (err) {
+      showError('ยังไม่สามารถปลดล็อกได้', err instanceof Error ? err.message : undefined);
     }
   }
 
@@ -370,6 +436,23 @@ export function AutomationCenterView({
       />
 
       {errorMsg && <ErrorState message={errorMsg} onRetry={() => void loadData()} />}
+
+      {summary?.persistenceHealth && !summary.persistenceHealth.healthy && (
+        <div
+          role="alert"
+          className="p-4 rounded-xl bg-[var(--his-danger-soft)] border border-[var(--his-danger)]/35 text-[var(--his-danger)] text-[13px] space-y-1"
+        >
+          <div className="font-bold flex items-center gap-1.5">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>
+              เตือนภัยระบบจัดเก็บสถานะ Automation ({summary.persistenceHealth.lastLoadStatus}) — ระงับงานอัตโนมัติและงาน Controlled แบบ Fail-Closed
+            </span>
+          </div>
+          <div className="text-[12px]">
+            {summary.persistenceHealth.lastPersistError || 'ไม่สามารถบันทึกสถานะลงโฟลเดอร์ภายนอกได้'}
+          </div>
+        </div>
+      )}
 
       <MetricStrip
         columns={4}
@@ -566,6 +649,17 @@ export function AutomationCenterView({
                             รันซ้ำ
                           </button>
                         )}
+                        {isAdmin &&
+                          job.status === 'TERMINATION_UNCONFIRMED' &&
+                          !job.terminationAcknowledgedAt && (
+                            <button
+                              type="button"
+                              onClick={() => void handleAcknowledgeTermination(job.jobId)}
+                              className="h-8 px-2.5 rounded-lg text-[12px] font-semibold border border-[#C74455]/40 bg-[var(--his-danger-soft)] text-[var(--his-danger)] cursor-pointer"
+                            >
+                              ยืนยันยุติและปลดล็อก
+                            </button>
+                          )}
                         {isAdmin && (job.status === 'RUNNING' || job.status === 'QUEUED') && (
                           <button
                             type="button"
@@ -748,6 +842,29 @@ export function AutomationCenterView({
                 <strong>{selectedJob.errorCode || 'ERROR'}:</strong> {selectedJob.errorMessage}
               </div>
             )}
+
+            {(selectedJob.originalJobId || selectedJob.retriedFromJobId) && (
+              <div className="p-2.5 rounded-lg bg-[var(--his-surface-2)] border border-[var(--his-border)] text-[12px] text-[var(--his-text-muted)] space-y-0.5 font-mono">
+                {selectedJob.originalJobId && <div>Original Job: {selectedJob.originalJobId}</div>}
+                {selectedJob.retriedFromJobId && (
+                  <div>
+                    Retried From: {selectedJob.retriedFromJobId} (Depth: {selectedJob.retryChainDepth ?? 0}/3)
+                  </div>
+                )}
+              </div>
+            )}
+
+            {selectedJob.validatedPayload &&
+              Object.keys(selectedJob.validatedPayload).length > 0 && (
+                <div className="space-y-1">
+                  <div className="text-[12px] font-bold text-[var(--his-text)]">
+                    พารามิเตอร์ที่ผ่านการตรวจสอบ (Validated Payload)
+                  </div>
+                  <pre className="p-2.5 rounded-lg bg-[var(--his-surface-2)] border border-[var(--his-border)] text-[11.5px] font-mono text-[var(--his-text)] overflow-x-auto whitespace-pre-wrap">
+                    {JSON.stringify(selectedJob.validatedPayload, null, 2)}
+                  </pre>
+                </div>
+              )}
 
             {selectedJob.resultSummary && (
               <div className="space-y-1.5">
