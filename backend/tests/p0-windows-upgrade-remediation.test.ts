@@ -23,8 +23,12 @@ import test from 'node:test';
 
 import { loadApprovedReleasePolicy } from '../src/modules/deployment/releasePolicy.ts';
 import {
+  APPROVED_CONFIG_TEMPLATE_FILES,
+  assertApprovedConfigTemplateSafe,
+  assertNoUnauthorizedConfigFiles,
   assertRequiredSourceFilesPresent,
   collectDirectoryDigests,
+  copyApprovedConfigTemplates,
   stageAndVerifyRelease,
   verifyStagedReleaseIntegrity,
 } from '../src/modules/deployment/isolatedStaging.ts';
@@ -464,6 +468,218 @@ test('SAM-DEV V1.2 Windows Upgrade Remediation', async (t) => {
       ]) {
         assert.ok(upgradeCiSrc.includes(marker), `Test_Windows_Upgrade_CI.ps1 must assert scenario marker '${marker}'`);
       }
+    });
+
+    await t.test('9. SAM-DEV V1.4 MASTER HOTFIX #05: Allowlisted Config template preservation, secret exclusion, and tamper/missing fail-closed guards', async () => {
+      assert.deepEqual(
+        [...APPROVED_CONFIG_TEMPLATE_FILES],
+        ['Config/application.config.example.json', 'Config/winsw-sam-att.template.xml']
+      );
+
+      // 9a. Copy from a source containing BOTH approved templates AND protected secrets -> ONLY approved templates copied
+      const tplSrc = path.join(tmpDir, 'hf05_tpl_src');
+      const tplDst = path.join(tmpDir, 'hf05_tpl_dst');
+      fs.mkdirSync(path.join(tplSrc, 'Config', 'nested'), { recursive: true });
+      fs.mkdirSync(path.join(tplSrc, 'backend', 'src', 'config'), { recursive: true });
+      fs.copyFileSync(
+        path.resolve(process.cwd(), 'Config/application.config.example.json'),
+        path.join(tplSrc, 'Config/application.config.example.json')
+      );
+      fs.copyFileSync(
+        path.resolve(process.cwd(), 'Config/winsw-sam-att.template.xml'),
+        path.join(tplSrc, 'Config/winsw-sam-att.template.xml')
+      );
+      fs.writeFileSync(path.join(tplSrc, 'Config/.env'), 'SAM_ATT_DB_PASSWORD=ProdSecret123\n', 'utf8');
+      fs.writeFileSync(path.join(tplSrc, 'Config/secret.txt'), 'DO_NOT_COPY\n', 'utf8');
+      fs.writeFileSync(path.join(tplSrc, 'Config/unknown.json'), '{"unknown":true}\n', 'utf8');
+      fs.writeFileSync(path.join(tplSrc, 'Config/nested/leak.txt'), 'SUBDIR_SECRET\n', 'utf8');
+      fs.writeFileSync(path.join(tplSrc, 'backend/src/config/env.ts'), 'export const ok = true;\n', 'utf8');
+
+      const copied = copyApprovedConfigTemplates(tplSrc, tplDst, { requireAll: true });
+      assert.deepEqual(copied, ['Config/application.config.example.json', 'Config/winsw-sam-att.template.xml']);
+      assert.equal(fs.existsSync(path.join(tplDst, 'Config/application.config.example.json')), true);
+      assert.equal(fs.existsSync(path.join(tplDst, 'Config/winsw-sam-att.template.xml')), true);
+      assert.equal(fs.existsSync(path.join(tplDst, 'Config/.env')), false);
+      assert.equal(fs.existsSync(path.join(tplDst, 'Config/secret.txt')), false);
+      assert.equal(fs.existsSync(path.join(tplDst, 'Config/unknown.json')), false);
+      assert.equal(fs.existsSync(path.join(tplDst, 'Config/nested')), false);
+      assertNoUnauthorizedConfigFiles(tplDst);
+
+      // 9b. collectDirectoryDigests opt-in includes approved templates & excludes Config secrets while preserving backend/src/config
+      const tplDigests = collectDirectoryDigests(tplDst, undefined, {
+        includeApprovedConfigTemplates: true,
+        forbidExtraConfigFiles: true,
+      });
+      assert.equal(tplDigests.some((d) => d.relativePath === 'Config/application.config.example.json'), true);
+      assert.equal(tplDigests.some((d) => d.relativePath === 'Config/winsw-sam-att.template.xml'), true);
+
+      // Default collectDirectoryDigests (without opt-in) still excludes root Config completely while preserving backend/src/config
+      const defaultDigests = collectDirectoryDigests(tplSrc);
+      assert.equal(defaultDigests.some((d) => d.relativePath.startsWith('Config/')), false);
+      assert.equal(defaultDigests.some((d) => d.relativePath === 'backend/src/config/env.ts'), true);
+
+      // 9c. Missing mandatory template fails closed when requireAll=true
+      const missingSrc = path.join(tmpDir, 'hf05_missing_src');
+      fs.mkdirSync(path.join(missingSrc, 'Config'), { recursive: true });
+      fs.copyFileSync(
+        path.resolve(process.cwd(), 'Config/winsw-sam-att.template.xml'),
+        path.join(missingSrc, 'Config/winsw-sam-att.template.xml')
+      );
+      assert.throws(
+        () => copyApprovedConfigTemplates(missingSrc, path.join(tmpDir, 'hf05_missing_dst'), { requireAll: true }),
+        (err: any) => err?.code === 'REQUIRED_CONFIG_TEMPLATE_MISSING'
+      );
+
+      // 9d. Tampered template with embedded secret or autoUpdate=true fails closed
+      const badJsonPath = path.join(tmpDir, 'bad-template.json');
+      fs.writeFileSync(
+        badJsonPath,
+        JSON.stringify({ architectureStandard: 'SAM-DEV V1.4', update: { autoUpdate: false }, dbPassword: 'LeakedPassword123' }),
+        'utf8'
+      );
+      assert.throws(
+        () => assertApprovedConfigTemplateSafe(badJsonPath, 'Config/application.config.example.json'),
+        (err: any) => err?.code === 'CONFIG_TEMPLATE_UNSAFE'
+      );
+      const badXmlPath = path.join(tmpDir, 'bad-template.xml');
+      fs.writeFileSync(
+        badXmlPath,
+        '<service><id>{{SERVICE_ID}}</id><env name="SAM_ATT_DB_PASSWORD" value="secret" /></service>',
+        'utf8'
+      );
+      assert.throws(
+        () => assertApprovedConfigTemplateSafe(badXmlPath, 'Config/winsw-sam-att.template.xml'),
+        (err: any) => err?.code === 'CONFIG_TEMPLATE_UNSAFE'
+      );
+
+      // 9e. End-to-end stageAndVerifyRelease + verifyStagedReleaseIntegrity preserves templates, rejects post-stage tampering & rogue Config files
+      const stageSrc = path.join(tmpDir, 'hf05_stage_src');
+      const stageRoot = path.join(tmpDir, 'hf05_stage_root');
+      const activeApp = path.join(tmpDir, 'hf05_active_app');
+      const archiveFile = path.join(tmpDir, 'hf05_release.zip');
+      fs.mkdirSync(path.join(stageSrc, 'Config'), { recursive: true });
+      fs.mkdirSync(path.join(stageSrc, 'backend/src/config'), { recursive: true });
+      fs.mkdirSync(path.join(stageSrc, 'backend/src/database'), { recursive: true });
+      fs.mkdirSync(path.join(stageSrc, 'backend/src/modules/deployment'), { recursive: true });
+      fs.mkdirSync(activeApp, { recursive: true });
+      fs.writeFileSync(path.join(stageSrc, 'package.json'), '{"name":"sam-att","version":"2.0.0"}\n', 'utf8');
+      fs.writeFileSync(path.join(stageSrc, 'package-lock.json'), '{}\n', 'utf8');
+      fs.writeFileSync(path.join(stageSrc, 'tsconfig.json'), '{}\n', 'utf8');
+      fs.writeFileSync(path.join(stageSrc, 'vite.config.ts'), 'export default {};\n', 'utf8');
+      fs.writeFileSync(path.join(stageSrc, 'index.html'), '<html></html>\n', 'utf8');
+      fs.writeFileSync(path.join(stageSrc, 'server.ts'), 'export {};\n', 'utf8');
+      fs.writeFileSync(path.join(stageSrc, 'backend/src/app.ts'), 'export {};\n', 'utf8');
+      fs.writeFileSync(path.join(stageSrc, 'backend/src/server.ts'), 'export {};\n', 'utf8');
+      fs.writeFileSync(path.join(stageSrc, 'backend/src/config/env.ts'), 'export const env = 1;\n', 'utf8');
+      fs.writeFileSync(path.join(stageSrc, 'backend/src/config/release.ts'), 'export const rel = 1;\n', 'utf8');
+      fs.writeFileSync(path.join(stageSrc, 'backend/src/database/adapter.ts'), 'export {};\n', 'utf8');
+      fs.writeFileSync(path.join(stageSrc, 'backend/src/database/cli-preflight.ts'), 'export {};\n', 'utf8');
+      fs.writeFileSync(path.join(stageSrc, 'backend/src/modules/deployment/cli-stage.ts'), 'export {};\n', 'utf8');
+      fs.writeFileSync(path.join(stageSrc, 'backend/src/modules/deployment/isolatedStaging.ts'), 'export {};\n', 'utf8');
+      fs.writeFileSync(path.join(stageSrc, 'backend/src/modules/deployment/releasePolicy.ts'), 'export {};\n', 'utf8');
+      fs.copyFileSync(
+        path.resolve(process.cwd(), 'Config/application.config.example.json'),
+        path.join(stageSrc, 'Config/application.config.example.json')
+      );
+      fs.copyFileSync(
+        path.resolve(process.cwd(), 'Config/winsw-sam-att.template.xml'),
+        path.join(stageSrc, 'Config/winsw-sam-att.template.xml')
+      );
+      fs.writeFileSync(path.join(stageSrc, 'Config/.env'), 'SAM_ATT_DB_PASSWORD=MustNotLeak\n', 'utf8');
+      fs.writeFileSync(archiveFile, 'hf05-archive-bytes', 'utf8');
+
+      const archiveSha = sha256File(archiveFile);
+      const commitSha = 'a'.repeat(40);
+      const policyFile = path.join(tmpDir, 'hf05-approved-releases.json');
+      fs.writeFileSync(
+        policyFile,
+        JSON.stringify({
+          schemaVersion: 1,
+          autoUpdate: false,
+          allowedRepository: 'jk9krnvb6g-ai/Sam_Att-V2-Standalone',
+          allowedBranch: 'main',
+          approvedReleases: [
+            {
+              id: 'rel-hf05-test',
+              version: '2.0.0',
+              commitSha,
+              artifactSha256: archiveSha,
+              minSchemaVersion: '006',
+              publishedAt: '2026-12-12T00:00:00.000Z',
+              provenance: 'unit-test',
+              rollbackAllowed: true,
+            },
+          ],
+        }),
+        'utf8'
+      );
+      process.env.SAM_ATT_APPROVED_RELEASES_FILE = policyFile;
+      const policyStatus = loadApprovedReleasePolicy();
+
+      const staged = await stageAndVerifyRelease({
+        policyStatus,
+        approvedReleaseId: 'rel-hf05-test',
+        stagingRootDir: stageRoot,
+        activeAppDir: activeApp,
+        sourceDirectory: stageSrc,
+        artifactArchivePath: archiveFile,
+        verifiedSourceCommitSha: commitSha,
+        runCandidateDbPreflight: async () => ({
+          ok: true,
+          pendingMigrations: [],
+          checksumMismatches: [],
+          appliedVersions: ['006'],
+          errors: [],
+        }),
+      });
+
+      assert.equal(fs.existsSync(path.join(staged.stagedAppDir, 'Config/application.config.example.json')), true);
+      assert.equal(fs.existsSync(path.join(staged.stagedAppDir, 'Config/winsw-sam-att.template.xml')), true);
+      assert.equal(fs.existsSync(path.join(staged.stagedAppDir, 'Config/.env')), false);
+      assert.equal(
+        staged.verification.files.some((f) => f.relativePath === 'Config/application.config.example.json'),
+        true
+      );
+      assert.equal(
+        staged.verification.files.some((f) => f.relativePath === 'Config/winsw-sam-att.template.xml'),
+        true
+      );
+
+      // Tampering a staged template must fail closed in verifyStagedReleaseIntegrity
+      const stagedTplPath = path.join(staged.stagedAppDir, 'Config/application.config.example.json');
+      const origBytes = fs.readFileSync(stagedTplPath);
+      fs.writeFileSync(stagedTplPath, '{"tampered":true}\n', 'utf8');
+      assert.throws(
+        () =>
+          verifyStagedReleaseIntegrity({
+            stagedReleaseDir: staged.stagedReleaseDir,
+            policyStatus,
+            approvedReleaseId: 'rel-hf05-test',
+          }),
+        (err: any) => err?.code === 'STAGED_FILE_TAMPERED'
+      );
+      fs.writeFileSync(stagedTplPath, origBytes);
+
+      // Injecting an unauthorized file under staged/app/Config/ must fail closed
+      const roguePath = path.join(staged.stagedAppDir, 'Config/secret.txt');
+      fs.writeFileSync(roguePath, 'SECRET', 'utf8');
+      assert.throws(
+        () =>
+          verifyStagedReleaseIntegrity({
+            stagedReleaseDir: staged.stagedReleaseDir,
+            policyStatus,
+            approvedReleaseId: 'rel-hf05-test',
+          }),
+        (err: any) => err?.code === 'FORBIDDEN_CONFIG_FILE_IN_STAGING'
+      );
+      fs.rmSync(roguePath, { force: true });
+
+      const cleanVerified = verifyStagedReleaseIntegrity({
+        stagedReleaseDir: staged.stagedReleaseDir,
+        policyStatus,
+        approvedReleaseId: 'rel-hf05-test',
+      });
+      assert.equal(cleanVerified.approvedEntry.id, 'rel-hf05-test');
     });
   } finally {
     if (prevPolicyEnv === undefined) {

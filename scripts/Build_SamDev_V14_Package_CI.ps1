@@ -8,8 +8,23 @@ param(
 $ErrorActionPreference = "Stop"
 
 # SAM-DEV V1.4 CI Package Builder & Dry-Run Lifecycle Verification
-$resolvedWorkspace = [System.IO.Path]::GetFullPath($WorkspaceRoot)
+$resolvedWorkspace = [System.IO.Path]::GetFullPath($WorkspaceRoot).TrimEnd('\', '/')
 $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+
+$bootstrapScriptPath = [System.IO.Path]::GetFullPath((Join-Path $resolvedWorkspace "scripts\BootstrapRuntime.ps1"))
+$workspacePrefix = $resolvedWorkspace + [System.IO.Path]::DirectorySeparatorChar
+if (-not $bootstrapScriptPath.StartsWith($workspacePrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+  throw "SAMDEV_V14_BOOTSTRAP_ESCAPE: BootstrapRuntime.ps1 path '$bootstrapScriptPath' escaped workspace '$resolvedWorkspace'."
+}
+if (-not (Test-Path -LiteralPath $bootstrapScriptPath -PathType Leaf)) {
+  throw "SAMDEV_V14_BOOTSTRAP_MISSING: Missing trusted helper at '$bootstrapScriptPath'."
+}
+. $bootstrapScriptPath
+[void](Assert-SamAttMandatoryFunctionsLoaded -Context "Build_SamDev_V14_Package_CI.ps1" -FunctionNames @(
+  "Copy-SamAttApprovedConfigTemplates",
+  "Assert-SamAttApprovedConfigTemplatesComplete",
+  "Assert-SamAttScannerTimeCliIntegrity"
+))
 
 Write-Host "=== SAM-DEV V1.4 Unified Architecture Package & Dry-Run Verification ===" -ForegroundColor Cyan
 
@@ -116,7 +131,6 @@ try {
     "backend",
     "database",
     "ScannerReader",
-    "Config",
     "docs",
     "scripts"
   )
@@ -133,6 +147,21 @@ try {
     }
   }
 
+  # Copy ONLY explicitly approved SAM-DEV V1.4 Config distribution templates (never recursively copy Config/)
+  [void](Copy-SamAttApprovedConfigTemplates -SourceDir $resolvedWorkspace -DestDir $stageDir -RequireAll -FailureCode "SAMDEV_V14_CONFIG_TEMPLATE_COPY_FAILED")
+  Assert-SamAttApprovedConfigTemplatesComplete -RootDir $stageDir -ForbidExtraConfigFiles -FailureCode "SAMDEV_V14_CONFIG_TEMPLATE_MISSING"
+  Assert-SamAttScannerTimeCliIntegrity -RootDir $stageDir -FailureCode "SAMDEV_V14_SCANNER_INTEGRITY_FAILED" -ReleaseCapability "SCANNER_TIME_CAPABLE"
+
+  # Verify approved-releases.json enforces autoUpdate=false
+  $stagedPolicyPath = Join-Path $stageDir "approved-releases.json"
+  if (-not (Test-Path -LiteralPath $stagedPolicyPath -PathType Leaf)) {
+    throw "SAMDEV_V14_POLICY_MISSING: approved-releases.json missing in staged package."
+  }
+  $stagedPolicyObj = [System.IO.File]::ReadAllText($stagedPolicyPath, $utf8NoBom) | ConvertFrom-Json
+  if ($null -eq $stagedPolicyObj -or $stagedPolicyObj.autoUpdate -ne $false) {
+    throw "SAMDEV_V14_POLICY_AUTOUPDATE_FORBIDDEN: approved-releases.json must keep autoUpdate=false."
+  }
+
   # Stage the 9 canonical lifecycle scripts to <ApplicationRoot> and WinSW template to Service\ServiceConfiguration\
   foreach ($entryName in @("Install.ps1", "Configure.ps1", "Manage.ps1", "Update.ps1", "HealthCheck.ps1", "Uninstall.ps1", "Backup.ps1", "Restore.ps1", "Migrate.ps1")) {
     $entrySrc = Join-Path $resolvedWorkspace ("scripts\" + $entryName)
@@ -140,12 +169,13 @@ try {
       Copy-Item -LiteralPath $entrySrc -Destination (Join-Path $stageDir $entryName) -Force
     }
   }
-  $winswTemplateSrc = Join-Path $resolvedWorkspace "Config\winsw-sam-att.template.xml"
-  if (Test-Path -LiteralPath $winswTemplateSrc -PathType Leaf) {
-    $winswStageDir = Join-Path $stageDir "Service\ServiceConfiguration"
-    New-Item -ItemType Directory -Path $winswStageDir -Force | Out-Null
-    Copy-Item -LiteralPath $winswTemplateSrc -Destination (Join-Path $winswStageDir "winsw-sam-att.template.xml") -Force
+  $winswTemplateSrc = Join-Path $stageDir "Config\winsw-sam-att.template.xml"
+  if (-not (Test-Path -LiteralPath $winswTemplateSrc -PathType Leaf)) {
+    throw "SAMDEV_V14_WINSW_TEMPLATE_MISSING: Validated Config\winsw-sam-att.template.xml not found in staged package."
   }
+  $winswStageDir = Join-Path $stageDir "Service\ServiceConfiguration"
+  New-Item -ItemType Directory -Path $winswStageDir -Force | Out-Null
+  Copy-Item -LiteralPath $winswTemplateSrc -Destination (Join-Path $winswStageDir "winsw-sam-att.template.xml") -Force
 
   # Verify extracted package contains required helper modules and migration scripts, and runs DryRun from arbitrary CWD
   foreach ($reqPkgRel in @(
@@ -219,6 +249,16 @@ try {
     $relP = $sf.FullName.Substring($stageDir.Length).TrimStart('\', '/').Replace('\', '/')
     $fileHashMap[$relP] = (Get-FileHash -LiteralPath $sf.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
   }
+  Assert-SamAttApprovedConfigTemplatesComplete -RootDir $stageDir -ForbidExtraConfigFiles -FailureCode "SAMDEV_V14_CONFIG_TEMPLATE_MISSING"
+  foreach ($reqManifestTpl in @("Config/application.config.example.json", "Config/winsw-sam-att.template.xml")) {
+    if (-not $fileHashMap.Contains($reqManifestTpl)) {
+      throw "SAMDEV_V14_INTEGRITY_MANIFEST_MISSING_TEMPLATE: '$reqManifestTpl' missing from file-integrity-manifest.json."
+    }
+  }
+  if ($fileHashMap.Contains("Config/.env") -or $fileHashMap.Contains(".env")) {
+    throw "SAMDEV_V14_SECRET_LEAK_BLOCKED: Protected .env file must never appear in file-integrity-manifest.json."
+  }
+
   $integrityObj = [ordered]@{
     schemaVersion = 1
     algorithm = "SHA-256"
@@ -239,7 +279,21 @@ try {
   $zipSha = (Get-FileHash -LiteralPath $zipOutPath -Algorithm SHA256).Hash.ToLowerInvariant()
   [System.IO.File]::WriteAllText(($zipOutPath + ".sha256"), ("$zipSha  sam-att-v2-standalone-samdev-v1.4-prebuilt.zip`n"), $utf8NoBom)
 
-  Write-Host "[PASS] SAM-DEV V1.4 prebuilt release bundle created: $zipOutPath (SHA-256: $zipSha)" -ForegroundColor Green
+  # Clean-extract assembled prebuilt ZIP and verify SHA-256 integrity, Config templates, Scanner artifacts, and approved policy
+  $verifyExtractDir = Join-Path $ciTempRoot "verify_v14_pkg_extract"
+  [System.IO.Compression.ZipFile]::ExtractToDirectory($zipOutPath, $verifyExtractDir)
+  Assert-SamAttApprovedConfigTemplatesComplete -RootDir $verifyExtractDir -ForbidExtraConfigFiles -FailureCode "SAMDEV_V14_EXTRACT_CONFIG_TEMPLATE_MISSING"
+  Assert-SamAttScannerTimeCliIntegrity -RootDir $verifyExtractDir -FailureCode "SAMDEV_V14_EXTRACT_SCANNER_INTEGRITY_FAILED" -ReleaseCapability "SCANNER_TIME_CAPABLE"
+  $extIntegrity = [System.IO.File]::ReadAllText((Join-Path $verifyExtractDir "file-integrity-manifest.json"), $utf8NoBom) | ConvertFrom-Json
+  foreach ($checkRel in @("Config/application.config.example.json", "Config/winsw-sam-att.template.xml", "release-manifest.json", "approved-releases.json")) {
+    $expectedHash = [string]$extIntegrity.files.$checkRel
+    $actualHash = (Get-FileHash -LiteralPath (Join-Path $verifyExtractDir ($checkRel.Replace('/', '\'))) -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ([string]::IsNullOrWhiteSpace($expectedHash) -or $actualHash -ne $expectedHash) {
+      throw "SAMDEV_V14_EXTRACT_HASH_MISMATCH: '$checkRel' hash mismatch in extracted prebuilt ZIP (expected=$expectedHash, actual=$actualHash)."
+    }
+  }
+
+  Write-Host "[PASS] SAM-DEV V1.4 prebuilt release bundle created and clean-extract verified: $zipOutPath (SHA-256: $zipSha)" -ForegroundColor Green
 } finally {
   if (Test-Path -LiteralPath $ciTempRoot) {
     Remove-Item -LiteralPath $ciTempRoot -Recurse -Force -ErrorAction SilentlyContinue

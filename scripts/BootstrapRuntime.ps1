@@ -592,9 +592,11 @@ function Assert-SamAttSnapshotParity {
     param(
         [Parameter(Mandatory = $true)][string]$SourceDir,
         [Parameter(Mandatory = $true)][string]$TargetDir,
+        [switch]$IncludeApprovedConfigTemplates,
         [string]$FailureCode = "SNAPSHOT_SOURCE_PARITY_FAILED"
     )
-    $checkPaths = @(
+    $checkPaths = New-Object System.Collections.Generic.List[string]
+    foreach ($p in @(
         "package.json",
         "server.ts",
         "tsconfig.json",
@@ -615,7 +617,14 @@ function Assert-SamAttSnapshotParity {
         "ScannerReader/ScannerTimeCli.runtimeconfig.json",
         "ScannerReader/ScannerTimeCli.manifest.json",
         "dist/index.html"
-    )
+    )) {
+        [void]$checkPaths.Add($p)
+    }
+    if ($IncludeApprovedConfigTemplates) {
+        foreach ($tplRel in (Get-SamAttApprovedConfigTemplateFiles)) {
+            [void]$checkPaths.Add($tplRel)
+        }
+    }
     $missing = New-Object System.Collections.Generic.List[string]
     foreach ($rel in $checkPaths) {
         $srcFile = Join-Path $SourceDir ($rel.Replace('/', '\'))
@@ -660,12 +669,210 @@ function Assert-SamAttNoForbiddenRepoArtifacts {
     }
 }
 
+function Get-SamAttApprovedConfigTemplateFiles {
+    return @(
+        "Config/application.config.example.json",
+        "Config/winsw-sam-att.template.xml"
+    )
+}
+
+function Test-SamAttApprovedConfigTemplateContentSafe {
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [Parameter(Mandatory = $true)][string]$TemplateRelPath,
+        [string]$FailureCode = "CONFIG_TEMPLATE_UNSAFE"
+    )
+    $normRel = $TemplateRelPath.Replace('\', '/').TrimStart('/')
+    $approved = @(Get-SamAttApprovedConfigTemplateFiles)
+    if ($approved -notcontains $normRel) {
+        throw "${FailureCode}: '$TemplateRelPath' is not an approved SAM-DEV V1.4 distribution Config template."
+    }
+    Assert-SamAttPathNoReparsePointHierarchy -TargetPath $FilePath -FailureCode $FailureCode
+    if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) {
+        throw "${FailureCode}: Approved Config template '$normRel' not found at '$FilePath'."
+    }
+    $fileInfo = Get-Item -LiteralPath $FilePath -Force
+    if ($fileInfo.Length -le 0 -or $fileInfo.Length -gt 1048576) {
+        throw "${FailureCode}: Approved Config template '$normRel' has invalid size ($($fileInfo.Length) bytes)."
+    }
+    $rawText = [System.IO.File]::ReadAllText($FilePath, [System.Text.Encoding]::UTF8)
+    if ($rawText.Length -gt 0 -and $rawText[0] -eq [char]0xFEFF) {
+        $rawText = $rawText.Substring(1)
+    }
+
+    $secretPatterns = @(
+        '-----BEGIN\s+(?:RSA\s+|EC\s+|DSA\s+|OPENSSH\s+|ENCRYPTED\s+)?PRIVATE\s+KEY-----',
+        '\bghp_[A-Za-z0-9]{20,}\b',
+        '\bgithub_pat_[A-Za-z0-9_]{20,}\b',
+        '\bgho_[A-Za-z0-9]{20,}\b',
+        '(?im)^\s*(?:SAM_ATT_DB_PASSWORD|DB_PASSWORD|JWT_SECRET|GITHUB_TOKEN|HOSOFFICE_PASSWORD|BACKUP_ENCRYPTION_KEY)\s*=\s*\S+'
+    )
+    foreach ($pat in $secretPatterns) {
+        if ($rawText -match $pat) {
+            throw "${FailureCode}: Approved Config template '$normRel' failed secret-safety scan."
+        }
+    }
+
+    if ($normRel -eq "Config/application.config.example.json") {
+        $parsed = $null
+        try {
+            $parsed = $rawText | ConvertFrom-Json
+        } catch {
+            throw "${FailureCode}: Approved Config template '$normRel' is not valid JSON: $($_.Exception.Message)"
+        }
+        if ($null -eq $parsed -or $parsed -isnot [PSCustomObject]) {
+            throw "${FailureCode}: Approved Config template '$normRel' must be a JSON object."
+        }
+        if ([string]$parsed.architectureStandard -ne "SAM-DEV V1.4") {
+            throw "${FailureCode}: Approved Config template '$normRel' must declare architectureStandard='SAM-DEV V1.4'."
+        }
+        if ($null -eq $parsed.update -or $parsed.update.autoUpdate -ne $false) {
+            throw "${FailureCode}: Approved Config template '$normRel' must keep update.autoUpdate=false."
+        }
+        if ($rawText -match '(?i)"(?:dbPassword|password|jwtSecret|githubToken|privateKey|hosofficePassword|backupEncryptionKey)"\s*:\s*"[^"]+"') {
+            throw "${FailureCode}: Approved Config template '$normRel' must not embed credential fields."
+        }
+    } elseif ($normRel -eq "Config/winsw-sam-att.template.xml") {
+        $xmlDoc = $null
+        try {
+            $xmlDoc = [xml]$rawText
+        } catch {
+            throw "${FailureCode}: Approved Config template '$normRel' is not valid XML: $($_.Exception.Message)"
+        }
+        if ($null -eq $xmlDoc -or $null -eq $xmlDoc.DocumentElement -or $xmlDoc.DocumentElement.Name -ne "service") {
+            throw "${FailureCode}: Approved Config template '$normRel' must have root element <service>."
+        }
+        foreach ($reqToken in @("{{SERVICE_ID}}", "{{APPLICATION_ROOT}}", "{{NODE_EXECUTABLE}}")) {
+            if (-not $rawText.Contains($reqToken)) {
+                throw "${FailureCode}: Approved Config template '$normRel' is missing required placeholder '$reqToken'."
+            }
+        }
+        if ($rawText -match '(?i)<env\s+name="(?:SAM_ATT_DB_PASSWORD|DB_PASSWORD|JWT_SECRET|GITHUB_TOKEN|HOSOFFICE_PASSWORD)"') {
+            throw "${FailureCode}: Approved Config template '$normRel' must not embed secret environment variables."
+        }
+    }
+}
+
+function Copy-SamAttApprovedConfigTemplates {
+    param(
+        [Parameter(Mandatory = $true)][string]$SourceDir,
+        [Parameter(Mandatory = $true)][string]$DestDir,
+        [switch]$RequireAll,
+        [string]$LogFilePath = "",
+        [string]$FailureCode = "CONFIG_TEMPLATE_COPY_FAILED"
+    )
+    if (-not (Test-Path -LiteralPath $SourceDir -PathType Container)) {
+        throw "${FailureCode}: SourceDir '$SourceDir' does not exist."
+    }
+    if (-not (Test-Path -LiteralPath $DestDir -PathType Container)) {
+        New-Item -ItemType Directory -Path $DestDir -Force | Out-Null
+    }
+
+    $srcCanonical = [System.IO.Path]::GetFullPath($SourceDir).TrimEnd('\', '/')
+    $dstCanonical = [System.IO.Path]::GetFullPath($DestDir).TrimEnd('\', '/')
+    Assert-SamAttPathNoReparsePointHierarchy -TargetPath $srcCanonical -FailureCode $FailureCode
+    Assert-SamAttPathNoReparsePointHierarchy -TargetPath $dstCanonical -FailureCode $FailureCode
+
+    $srcConfigDir = [System.IO.Path]::GetFullPath((Join-Path $srcCanonical "Config"))
+    $dstConfigDir = [System.IO.Path]::GetFullPath((Join-Path $dstCanonical "Config"))
+    $srcConfigPrefix = $srcConfigDir.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+    $dstConfigPrefix = $dstConfigDir.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+
+    if (Test-Path -LiteralPath $srcConfigDir) {
+        Assert-SamAttPathNoReparsePointHierarchy -TargetPath $srcConfigDir -FailureCode $FailureCode
+    }
+    if (Test-Path -LiteralPath $dstConfigDir) {
+        Assert-SamAttPathNoReparsePointHierarchy -TargetPath $dstConfigDir -FailureCode $FailureCode
+    }
+
+    $copied = New-Object System.Collections.Generic.List[string]
+    foreach ($tplRel in (Get-SamAttApprovedConfigTemplateFiles)) {
+        $winRel = $tplRel.Replace('/', '\')
+        $srcFile = [System.IO.Path]::GetFullPath((Join-Path $srcCanonical $winRel))
+        $dstFile = [System.IO.Path]::GetFullPath((Join-Path $dstCanonical $winRel))
+        if (-not $srcFile.StartsWith($srcConfigPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "${FailureCode}: Template source path '$srcFile' escaped '$srcConfigDir'."
+        }
+        if (-not $dstFile.StartsWith($dstConfigPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "${FailureCode}: Template destination path '$dstFile' escaped '$dstConfigDir'."
+        }
+        if (-not (Test-Path -LiteralPath $srcFile -PathType Leaf)) {
+            if ($RequireAll) {
+                throw "${FailureCode}: Missing mandatory approved Config template '$tplRel' in '$srcCanonical'."
+            }
+            continue
+        }
+        Test-SamAttApprovedConfigTemplateContentSafe -FilePath $srcFile -TemplateRelPath $tplRel -FailureCode $FailureCode
+        if (-not (Test-Path -LiteralPath $dstConfigDir -PathType Container)) {
+            New-Item -ItemType Directory -Path $dstConfigDir -Force | Out-Null
+            Assert-SamAttPathNoReparsePointHierarchy -TargetPath $dstConfigDir -FailureCode $FailureCode
+        }
+        if (Test-Path -LiteralPath $dstFile) {
+            Assert-SamAttPathNoReparsePointHierarchy -TargetPath $dstFile -FailureCode $FailureCode
+        }
+        Copy-Item -LiteralPath $srcFile -Destination $dstFile -Force
+        $srcSha = (Get-FileHash -LiteralPath $srcFile -Algorithm SHA256).Hash.ToLowerInvariant()
+        $dstSha = (Get-FileHash -LiteralPath $dstFile -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($srcSha -ne $dstSha) {
+            throw "${FailureCode}: Post-copy SHA-256 mismatch for approved Config template '$tplRel' (src=$srcSha, dst=$dstSha)."
+        }
+        [void]$copied.Add($tplRel)
+    }
+    return @($copied)
+}
+
+function Assert-SamAttApprovedConfigTemplatesComplete {
+    param(
+        [Parameter(Mandatory = $true)][string]$RootDir,
+        [switch]$ForbidExtraConfigFiles,
+        [string]$FailureCode = "REQUIRED_CONFIG_TEMPLATE_MISSING"
+    )
+    if ([string]::IsNullOrWhiteSpace($RootDir) -or -not (Test-Path -LiteralPath $RootDir -PathType Container)) {
+        throw "${FailureCode}: Target root '$RootDir' does not exist."
+    }
+    $rootCanonical = [System.IO.Path]::GetFullPath($RootDir).TrimEnd('\', '/')
+    $configDir = [System.IO.Path]::GetFullPath((Join-Path $rootCanonical "Config"))
+    $configPrefix = $configDir.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+    if (-not (Test-Path -LiteralPath $configDir -PathType Container)) {
+        throw "${FailureCode}: Missing Config template directory at '$configDir'."
+    }
+    Assert-SamAttPathNoReparsePointHierarchy -TargetPath $configDir -FailureCode $FailureCode
+
+    $allowedLeafNames = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($tplRel in (Get-SamAttApprovedConfigTemplateFiles)) {
+        $leafName = Split-Path -Leaf $tplRel
+        [void]$allowedLeafNames.Add($leafName)
+        $fullPath = [System.IO.Path]::GetFullPath((Join-Path $rootCanonical ($tplRel.Replace('/', '\'))))
+        if (-not $fullPath.StartsWith($configPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "${FailureCode}: Approved Config template path '$fullPath' escaped '$configDir'."
+        }
+        if (-not (Test-Path -LiteralPath $fullPath -PathType Leaf)) {
+            throw "${FailureCode}: Missing required approved Config template '$tplRel' in '$rootCanonical'."
+        }
+        Test-SamAttApprovedConfigTemplateContentSafe -FilePath $fullPath -TemplateRelPath $tplRel -FailureCode $FailureCode
+    }
+
+    if ($ForbidExtraConfigFiles) {
+        $extraEntries = New-Object System.Collections.Generic.List[string]
+        foreach ($entry in @(Get-ChildItem -LiteralPath $configDir -Force)) {
+            if ($entry.PSIsContainer -or (-not $allowedLeafNames.Contains($entry.Name))) {
+                [void]$extraEntries.Add($entry.Name)
+            }
+        }
+        if ($extraEntries.Count -gt 0) {
+            throw "FORBIDDEN_CONFIG_FILE_IN_STAGING: Unexpected or protected file(s) found under '$configDir': $($extraEntries -join ', ')"
+        }
+    }
+}
+
 function Invoke-SamAttRobocopyMirror {
     param(
         [Parameter(Mandatory = $true)][string]$SourceDir,
         [Parameter(Mandatory = $true)][string]$DestDir,
         [switch]$Mirror,
         [switch]$ExcludeNodeModules,
+        [switch]$IncludeApprovedConfigTemplates,
+        [switch]$RequireApprovedConfigTemplates,
         [string[]]$ExtraExcludeRootDirs = @(),
         [string[]]$ExcludeFilePatterns = @(".env", ".env.local", ".env.production", "*.key", "*.crt", "*.sqlite", "*.sqlite-wal", "*.sqlite-shm"),
         [string]$LogFilePath = "",
@@ -683,6 +890,7 @@ function Invoke-SamAttRobocopyMirror {
 
     # Root-scoped absolute directory exclusions ONLY:
     # Passing bare names like "Config" or "Logs" causes case-insensitive recursive exclusion of backend\src\config\ !
+    # Root Config remains unconditionally excluded from Robocopy; approved templates are copied ONLY via explicit opt-in allowlist.
     $rootExcludedNames = New-Object System.Collections.Generic.List[string]
     foreach ($name in @(".git", ".github", "Config", "Certs", "Logs", "logs", "Tools", "tests")) {
         [void]$rootExcludedNames.Add($name)
@@ -733,6 +941,9 @@ function Invoke-SamAttRobocopyMirror {
     $roboRes = Invoke-SamAttNativeCommand -Executable "robocopy.exe" -Arguments $roboArgs.ToArray() -WorkingDirectory $srcCanonical -LogFilePath $LogFilePath -AllowNonZeroExit -FailureCode $FailureCode
     if ($roboRes.ExitCode -ge 8) {
         throw "${FailureCode}: Robocopy failed with exit code $($roboRes.ExitCode).`n$($roboRes.SafeOut)`n$($roboRes.SafeErr)"
+    }
+    if ($IncludeApprovedConfigTemplates) {
+        [void](Copy-SamAttApprovedConfigTemplates -SourceDir $srcCanonical -DestDir $dstCanonical -RequireAll:$RequireApprovedConfigTemplates -LogFilePath $LogFilePath -FailureCode $FailureCode)
     }
     $global:LASTEXITCODE = 0
 }
@@ -2586,6 +2797,27 @@ function Test-SamAttPowerShellParameterContracts {
     foreach ($reqParam in @("ScriptPath", "ScriptText", "ExpectedParameters", "RequireParamBlock", "RequireAscii", "FailureCode")) {
         if (-not $astCheckCmd.Parameters.ContainsKey($reqParam)) {
             throw "POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Test-SamAttScriptParamBlockAst is missing required parameter '-$reqParam'."
+        }
+    }
+
+    $roboCmd = Get-Command -Name "Invoke-SamAttRobocopyMirror" -CommandType Function -ErrorAction Stop
+    foreach ($reqParam in @("SourceDir", "DestDir", "Mirror", "ExcludeNodeModules", "IncludeApprovedConfigTemplates", "RequireApprovedConfigTemplates", "ExtraExcludeRootDirs", "ExcludeFilePatterns", "LogFilePath", "FailureCode")) {
+        if (-not $roboCmd.Parameters.ContainsKey($reqParam)) {
+            throw "POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Invoke-SamAttRobocopyMirror is missing required parameter '-$reqParam'."
+        }
+    }
+
+    $copyTplCmd = Get-Command -Name "Copy-SamAttApprovedConfigTemplates" -CommandType Function -ErrorAction Stop
+    foreach ($reqParam in @("SourceDir", "DestDir", "RequireAll", "LogFilePath", "FailureCode")) {
+        if (-not $copyTplCmd.Parameters.ContainsKey($reqParam)) {
+            throw "POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Copy-SamAttApprovedConfigTemplates is missing required parameter '-$reqParam'."
+        }
+    }
+
+    $assertTplCmd = Get-Command -Name "Assert-SamAttApprovedConfigTemplatesComplete" -CommandType Function -ErrorAction Stop
+    foreach ($reqParam in @("RootDir", "ForbidExtraConfigFiles", "FailureCode")) {
+        if (-not $assertTplCmd.Parameters.ContainsKey($reqParam)) {
+            throw "POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Assert-SamAttApprovedConfigTemplatesComplete is missing required parameter '-$reqParam'."
         }
     }
 

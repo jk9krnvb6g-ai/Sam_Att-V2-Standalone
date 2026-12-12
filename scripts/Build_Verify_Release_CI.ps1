@@ -69,7 +69,8 @@ $stageBundleApp = Join-Path $env:TEMP "sam_att_ci_package_stage_$shortSha"
 if (Test-Path -LiteralPath $stageBundleApp) {
     Remove-Item -LiteralPath $stageBundleApp -Recurse -Force -ErrorAction SilentlyContinue
 }
-Invoke-SamAttRobocopyMirror -SourceDir $PWD.Path -DestDir $stageBundleApp -Mirror -ExcludeNodeModules
+Invoke-SamAttRobocopyMirror -SourceDir $PWD.Path -DestDir $stageBundleApp -Mirror -ExcludeNodeModules -IncludeApprovedConfigTemplates -RequireApprovedConfigTemplates
+Assert-SamAttApprovedConfigTemplatesComplete -RootDir $stageBundleApp -ForbidExtraConfigFiles -FailureCode "RELEASE_PACKAGE_CONFIG_TEMPLATE_MISSING"
 Assert-SamAttNoForbiddenRepoArtifacts -RootDir $stageBundleApp -FailureCode "FORBIDDEN_CI_ARTIFACT_IN_RELEASE_PACKAGE"
 Assert-SamAttScannerTimeCliIntegrity -RootDir $stageBundleApp -FailureCode "RELEASE_PACKAGE_SCANNER_TIME_INTEGRITY_FAILED" -ReleaseCapability "SCANNER_TIME_CAPABLE"
 
@@ -113,6 +114,7 @@ if (Test-Path -LiteralPath $cleanExtractDir) {
 }
 [System.IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $cleanExtractDir)
 Assert-SamAttRequiredFilesComplete -RootDir $cleanExtractDir -FailureCode "EXTRACTED_PACKAGE_INCOMPLETE"
+Assert-SamAttApprovedConfigTemplatesComplete -RootDir $cleanExtractDir -ForbidExtraConfigFiles -FailureCode "EXTRACTED_PACKAGE_CONFIG_TEMPLATE_MISSING"
 Assert-SamAttScannerTimeCliIntegrity -RootDir $cleanExtractDir -FailureCode "EXTRACTED_PACKAGE_SCANNER_INTEGRITY_FAILED" -ReleaseCapability "SCANNER_TIME_CAPABLE"
 $extractedScManPath = Join-Path $cleanExtractDir "ScannerReader\ScannerTimeCli.manifest.json"
 $repoScManSha = (Get-FileHash -LiteralPath $repoScManPath -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -139,7 +141,8 @@ $cleanParityApp = Join-Path $env:TEMP "sam_att_ci_clean_parity_$shortSha"
 if (Test-Path -LiteralPath $cleanParityApp) {
     Remove-Item -LiteralPath $cleanParityApp -Recurse -Force -ErrorAction SilentlyContinue
 }
-Invoke-SamAttRobocopyMirror -SourceDir $cleanExtractDir -DestDir $cleanParityApp -Mirror -ExcludeNodeModules
+Invoke-SamAttRobocopyMirror -SourceDir $cleanExtractDir -DestDir $cleanParityApp -Mirror -ExcludeNodeModules -IncludeApprovedConfigTemplates -RequireApprovedConfigTemplates
+Assert-SamAttApprovedConfigTemplatesComplete -RootDir $cleanParityApp -ForbidExtraConfigFiles -FailureCode "EXTRACTED_PARITY_CONFIG_TEMPLATE_MISSING"
 Assert-SamAttNoForbiddenRepoArtifacts -RootDir $cleanParityApp -FailureCode "FORBIDDEN_CI_ARTIFACT_IN_EXTRACTED_PARITY"
 $parityNodeRuntime = Resolve-SamAttNodeRuntime
 $parityPmExe = if (-not [string]::IsNullOrWhiteSpace($parityNodeRuntime.PmCliJs)) { $parityNodeRuntime.NodeExe } else { $parityNodeRuntime.PmCmd }
@@ -180,6 +183,7 @@ try {
     if (-not (Test-Path -LiteralPath (Join-Path $cleanParityApp "dist\index.html") -PathType Leaf)) {
         throw "EXTRACTED_PARITY_BUILD_INCOMPLETE: dist\index.html missing after production Vite build in extracted release ZIP."
     }
+    Assert-SamAttApprovedConfigTemplatesComplete -RootDir $cleanParityApp -ForbidExtraConfigFiles -FailureCode "EXTRACTED_PARITY_CONFIG_TEMPLATE_MISSING"
     Assert-SamAttNoForbiddenRepoArtifacts -RootDir $cleanParityApp -FailureCode "FORBIDDEN_CI_ARTIFACT_IN_EXTRACTED_PARITY"
     Write-Host "[PASS] Clean Extracted Release Parity Gate: npm ci, typecheck, lint, full npm test, and production Vite build passed inside .git-free extracted release ZIP." -ForegroundColor Green
 } finally {

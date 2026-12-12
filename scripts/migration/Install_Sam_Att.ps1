@@ -807,6 +807,9 @@ try {
     Write-StepHeader "8/9" "Configuring WinSW Windows Service ($ServiceName)..."
     $templateXmlPath = Join-Path $AppDir "scripts\winsw-sam-att.xml"
     if (-not (Test-Path -LiteralPath $templateXmlPath -PathType Leaf)) {
+        $templateXmlPath = Join-Path $resolvedSource "Config\winsw-sam-att.template.xml"
+    }
+    if (-not (Test-Path -LiteralPath $templateXmlPath -PathType Leaf)) {
         $templateXmlPath = Join-Path $AppDir "Config\winsw-sam-att.template.xml"
     }
     $targetXmlPath   = Join-Path $ServiceDir "$ServiceName.xml"

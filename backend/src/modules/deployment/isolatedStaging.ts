@@ -316,9 +316,178 @@ export const DEFAULT_EXCLUDED_STAGE_TOP_DIRS = [
   'tests',
 ] as const;
 
+export const APPROVED_CONFIG_TEMPLATE_FILES = [
+  'Config/application.config.example.json',
+  'Config/winsw-sam-att.template.xml',
+] as const;
+
+const APPROVED_CONFIG_TEMPLATE_LEAF_NAMES = new Set(
+  APPROVED_CONFIG_TEMPLATE_FILES.map((rel) => path.posix.basename(rel).toLowerCase())
+);
+
+const TEMPLATE_FORBIDDEN_SECRET_PATTERNS: RegExp[] = [
+  /-----BEGIN\s+(?:RSA\s+|EC\s+|DSA\s+|OPENSSH\s+|ENCRYPTED\s+)?PRIVATE\s+KEY-----/,
+  /\bghp_[A-Za-z0-9]{20,}\b/,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/,
+  /\bgho_[A-Za-z0-9]{20,}\b/,
+  /^\s*(?:SAM_ATT_DB_PASSWORD|DB_PASSWORD|JWT_SECRET|GITHUB_TOKEN|HOSOFFICE_PASSWORD|BACKUP_ENCRYPTION_KEY)\s*=\s*\S+/im,
+];
+
+export function assertApprovedConfigTemplateSafe(filePath: string, relPath: string): void {
+  const normRel = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!(APPROVED_CONFIG_TEMPLATE_FILES as readonly string[]).includes(normRel)) {
+    throw makeError(
+      'CONFIG_TEMPLATE_NOT_APPROVED',
+      `CONFIG_TEMPLATE_NOT_APPROVED: '${relPath}' is not an approved SAM-DEV V1.4 distribution template`,
+      403
+    );
+  }
+  assertNoReparsePoint(filePath, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+  const st = fs.lstatSync(filePath);
+  if (!st.isFile() || st.size <= 0 || st.size > 1024 * 1024) {
+    throw makeError(
+      'CONFIG_TEMPLATE_UNSAFE',
+      `CONFIG_TEMPLATE_UNSAFE: Approved template '${normRel}' must be a non-empty regular file <= 1MB`,
+      422
+    );
+  }
+  const rawText = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
+  for (const pat of TEMPLATE_FORBIDDEN_SECRET_PATTERNS) {
+    if (pat.test(rawText)) {
+      throw makeError(
+        'CONFIG_TEMPLATE_UNSAFE',
+        `CONFIG_TEMPLATE_UNSAFE: Approved template '${normRel}' failed secret-safety scan`,
+        403
+      );
+    }
+  }
+  if (normRel === 'Config/application.config.example.json') {
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(rawText) as Record<string, unknown>;
+    } catch {
+      throw makeError('CONFIG_TEMPLATE_UNSAFE', `CONFIG_TEMPLATE_UNSAFE: '${normRel}' is not valid JSON`, 422);
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw makeError('CONFIG_TEMPLATE_UNSAFE', `CONFIG_TEMPLATE_UNSAFE: '${normRel}' must be a JSON object`, 422);
+    }
+    if (parsed.architectureStandard !== 'SAM-DEV V1.4') {
+      throw makeError(
+        'CONFIG_TEMPLATE_UNSAFE',
+        `CONFIG_TEMPLATE_UNSAFE: '${normRel}' must declare architectureStandard='SAM-DEV V1.4'`,
+        422
+      );
+    }
+    const updateObj = parsed.update as Record<string, unknown> | undefined;
+    if (!updateObj || updateObj.autoUpdate !== false) {
+      throw makeError(
+        'CONFIG_TEMPLATE_UNSAFE',
+        `CONFIG_TEMPLATE_UNSAFE: '${normRel}' must keep update.autoUpdate=false`,
+        422
+      );
+    }
+    if (/"(?:dbPassword|password|jwtSecret|githubToken|privateKey|hosofficePassword|backupEncryptionKey)"\s*:\s*"[^"]+"/i.test(rawText)) {
+      throw makeError(
+        'CONFIG_TEMPLATE_UNSAFE',
+        `CONFIG_TEMPLATE_UNSAFE: '${normRel}' must not embed credential fields`,
+        403
+      );
+    }
+  } else if (normRel === 'Config/winsw-sam-att.template.xml') {
+    if (!rawText.includes('<service>') || !rawText.includes('</service>')) {
+      throw makeError('CONFIG_TEMPLATE_UNSAFE', `CONFIG_TEMPLATE_UNSAFE: '${normRel}' must contain <service> root`, 422);
+    }
+    for (const token of ['{{SERVICE_ID}}', '{{APPLICATION_ROOT}}', '{{NODE_EXECUTABLE}}']) {
+      if (!rawText.includes(token)) {
+        throw makeError(
+          'CONFIG_TEMPLATE_UNSAFE',
+          `CONFIG_TEMPLATE_UNSAFE: '${normRel}' is missing required placeholder '${token}'`,
+          422
+        );
+      }
+    }
+    if (/<env\s+name="(?:SAM_ATT_DB_PASSWORD|DB_PASSWORD|JWT_SECRET|GITHUB_TOKEN|HOSOFFICE_PASSWORD)"/i.test(rawText)) {
+      throw makeError(
+        'CONFIG_TEMPLATE_UNSAFE',
+        `CONFIG_TEMPLATE_UNSAFE: '${normRel}' must not embed secret environment variables`,
+        403
+      );
+    }
+  }
+}
+
+export function copyApprovedConfigTemplates(
+  srcDir: string,
+  destDir: string,
+  options?: { requireAll?: boolean }
+): string[] {
+  assertNoReparsePoint(srcDir, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+  assertNoReparsePoint(destDir, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+  const srcConfigDir = path.join(path.resolve(srcDir), 'Config');
+  const destConfigDir = path.join(path.resolve(destDir), 'Config');
+  if (fs.existsSync(srcConfigDir)) {
+    assertNoReparsePoint(srcConfigDir, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+  }
+  if (fs.existsSync(destConfigDir)) {
+    assertNoReparsePoint(destConfigDir, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+  }
+
+  const copied: string[] = [];
+  for (const relPath of APPROVED_CONFIG_TEMPLATE_FILES) {
+    const srcFile = assertPathConfinedInside(srcConfigDir, path.join(path.resolve(srcDir), relPath), 'PATH_TRAVERSAL_BLOCKED');
+    const dstFile = assertPathConfinedInside(destConfigDir, path.join(path.resolve(destDir), relPath), 'PATH_TRAVERSAL_BLOCKED');
+    if (!fs.existsSync(srcFile)) {
+      if (options?.requireAll) {
+        throw makeError(
+          'REQUIRED_CONFIG_TEMPLATE_MISSING',
+          `REQUIRED_CONFIG_TEMPLATE_MISSING: Missing mandatory approved Config template '${relPath}' in '${srcDir}'`,
+          422
+        );
+      }
+      continue;
+    }
+    assertApprovedConfigTemplateSafe(srcFile, relPath);
+    fs.mkdirSync(destConfigDir, { recursive: true });
+    assertNoReparsePoint(destConfigDir, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+    if (fs.existsSync(dstFile)) {
+      assertNoReparsePoint(dstFile, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+    }
+    fs.copyFileSync(srcFile, dstFile);
+    copied.push(relPath);
+  }
+  return copied;
+}
+
+export function assertNoUnauthorizedConfigFiles(rootDir: string): void {
+  const cfgDir = path.join(path.resolve(rootDir), 'Config');
+  if (!fs.existsSync(cfgDir)) return;
+  assertNoReparsePoint(cfgDir, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+  const extras: string[] = [];
+  for (const ent of fs.readdirSync(cfgDir, { withFileTypes: true })) {
+    if (ent.isSymbolicLink()) {
+      throw makeError(
+        'SYMLINK_OR_JUNCTION_FORBIDDEN',
+        `SYMLINK_OR_JUNCTION_FORBIDDEN: พบ Symlink ภายใน '${path.join(cfgDir, ent.name)}'`,
+        400
+      );
+    }
+    if (ent.isDirectory() || !APPROVED_CONFIG_TEMPLATE_LEAF_NAMES.has(ent.name.toLowerCase())) {
+      extras.push(ent.name);
+    }
+  }
+  if (extras.length > 0) {
+    throw makeError(
+      'FORBIDDEN_CONFIG_FILE_IN_STAGING',
+      `FORBIDDEN_CONFIG_FILE_IN_STAGING: Unexpected or protected file(s) found under Config/: ${extras.join(', ')}`,
+      403
+    );
+  }
+}
+
 export function collectDirectoryDigests(
   rootDir: string,
-  excludeTopDirs: Set<string> = new Set(DEFAULT_EXCLUDED_STAGE_TOP_DIRS)
+  excludeTopDirs: Set<string> = new Set(DEFAULT_EXCLUDED_STAGE_TOP_DIRS),
+  options?: { includeApprovedConfigTemplates?: boolean; forbidExtraConfigFiles?: boolean }
 ): StagedFileDigest[] {
   assertNoReparsePoint(rootDir, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
   const excludeTopLower = new Set(Array.from(excludeTopDirs).map((d) => d.toLowerCase()));
@@ -353,6 +522,33 @@ export function collectDirectoryDigests(
   }
 
   walk(rootDir, '', true);
+
+  if (options?.forbidExtraConfigFiles) {
+    assertNoUnauthorizedConfigFiles(rootDir);
+  }
+
+  if (options?.includeApprovedConfigTemplates) {
+    const seen = new Set(results.map((r) => r.relativePath.toLowerCase()));
+    const cfgDir = path.join(path.resolve(rootDir), 'Config');
+    if (fs.existsSync(cfgDir)) {
+      assertNoReparsePoint(cfgDir, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+      for (const tplRel of APPROVED_CONFIG_TEMPLATE_FILES) {
+        if (seen.has(tplRel.toLowerCase())) continue;
+        const full = assertPathConfinedInside(cfgDir, path.join(path.resolve(rootDir), tplRel), 'PATH_TRAVERSAL_BLOCKED');
+        if (fs.existsSync(full)) {
+          assertApprovedConfigTemplateSafe(full, tplRel);
+          const buf = fs.readFileSync(full);
+          results.push({
+            relativePath: tplRel,
+            sha256: crypto.createHash('sha256').update(buf).digest('hex').toLowerCase(),
+            sizeBytes: buf.length,
+          });
+        }
+      }
+      results.sort((a, b) => a.relativePath.localeCompare(b.relativePath));
+    }
+  }
+
   return results;
 }
 
@@ -529,6 +725,7 @@ export async function stageAndVerifyRelease(input: StageReleaseInput & {
 
   // Copy source files into isolated staging/app (excluding .git, .github, Tools, tests, node_modules, and active protected secrets)
   copyDirectoryTreeClean(input.sourceDirectory, stagedAppDir, new Set(DEFAULT_EXCLUDED_STAGE_TOP_DIRS));
+  copyApprovedConfigTemplates(input.sourceDirectory, stagedAppDir, { requireAll: false });
   assertNoForbiddenUnexpectedFilesInSource(stagedAppDir);
   assertRequiredSourceFilesPresent(stagedAppDir);
 
@@ -600,7 +797,10 @@ export async function stageAndVerifyRelease(input: StageReleaseInput & {
     path.join(stagedAppDir, 'release-manifest.json')
   );
 
-  const fileDigests = collectDirectoryDigests(stagedAppDir, new Set(DEFAULT_EXCLUDED_STAGE_TOP_DIRS));
+  const fileDigests = collectDirectoryDigests(stagedAppDir, new Set(DEFAULT_EXCLUDED_STAGE_TOP_DIRS), {
+    includeApprovedConfigTemplates: true,
+    forbidExtraConfigFiles: true,
+  });
   const verification: StagedVerificationRecord = {
     schemaVersion: 1,
     releaseId: releaseFolderName,
@@ -721,7 +921,12 @@ export function verifyStagedReleaseIntegrity(params: {
         403
       );
     }
+    if (cleanRel.toLowerCase().startsWith('config/')) {
+      assertApprovedConfigTemplateSafe(targetFile, cleanRel);
+    }
   }
+
+  assertNoUnauthorizedConfigFiles(stagedAppDir);
 
   const manifest = readReleaseManifest(path.join(stagedAppDir, 'release-manifest.json'));
   if (!manifest || manifest.commitSha.toLowerCase() !== approvedEntry.commitSha.toLowerCase()) {

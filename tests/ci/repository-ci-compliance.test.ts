@@ -2406,7 +2406,7 @@ jobs:
     );
   });
 
-  test('26. SAM-DEV V1.4 MASTER HOTFIX #04: Every CI PowerShell step invoking BootstrapRuntime.ps1 functions loads it within the same step session', () => {
+  await t.test('26. SAM-DEV V1.4 MASTER HOTFIX #04: Every CI PowerShell step invoking BootstrapRuntime.ps1 functions loads it within the same step session', () => {
     const parsedCi = YAML.parse(fs.readFileSync(ciYamlPath, 'utf8')) as {
       jobs?: Record<string, { steps?: Array<{ name?: string; shell?: string; run?: string }> }>;
     };
@@ -2480,6 +2480,84 @@ jobs:
     assert.ok(auditedSteps >= 3, `Expected at least 3 CI steps invoking BootstrapRuntime.ps1 functions, found ${auditedSteps}`);
     assert.ok(readinessStepVerified, 'Step 16 (Validate Windows PowerShell 5.1 AST Parsing...) must be present and verified');
   });
+
+  await t.test('27. SAM-DEV V1.4 MASTER HOTFIX #05: Context-aware Config template allowlist across copy chain without weakening production isolation', () => {
+    const bootstrapSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/BootstrapRuntime.ps1'), 'utf8');
+    const stageSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/Stage_Build_Sam_Att.ps1'), 'utf8');
+    const upgradeCiSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/Test_Windows_Upgrade_CI.ps1'), 'utf8');
+    const buildVerifySrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/Build_Verify_Release_CI.ps1'), 'utf8');
+    const buildV14Src = fs.readFileSync(path.resolve(repoRoot, 'scripts/Build_SamDev_V14_Package_CI.ps1'), 'utf8');
+    const deploySrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/migration/Deploy_Sam_Att.ps1'), 'utf8');
+    const backupSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/migration/Backup_Sam_Att.ps1'), 'utf8');
+    const rollbackSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/migration/Rollback_Sam_Att.ps1'), 'utf8');
+
+    // 1. BootstrapRuntime.ps1 keeps root Config excluded unconditionally and adds explicit opt-in allowlist helpers
+    for (const marker of [
+      'function Get-SamAttApprovedConfigTemplateFiles',
+      'function Test-SamAttApprovedConfigTemplateContentSafe',
+      'function Copy-SamAttApprovedConfigTemplates',
+      'function Assert-SamAttApprovedConfigTemplatesComplete',
+      '[switch]$IncludeApprovedConfigTemplates',
+      '[switch]$RequireApprovedConfigTemplates',
+      '"Config/application.config.example.json"',
+      '"Config/winsw-sam-att.template.xml"',
+      'FORBIDDEN_CONFIG_FILE_IN_STAGING',
+    ]) {
+      assert.ok(bootstrapSrc.includes(marker), `scripts/BootstrapRuntime.ps1 missing required HF05 contract marker: ${marker}`);
+    }
+    assert.ok(
+      bootstrapSrc.includes('@(".git", ".github", "Config", "Certs", "Logs", "logs", "Tools", "tests")'),
+      'scripts/BootstrapRuntime.ps1 must keep root Config unconditionally excluded from Robocopy /XD'
+    );
+
+    // 2. Source-to-staging and release packaging boundaries opt into allowlisted Config templates
+    assert.ok(
+      stageSrc.includes('-IncludeApprovedConfigTemplates') &&
+        stageSrc.includes('Assert-SamAttApprovedConfigTemplatesComplete -RootDir $stagedAppDir -ForbidExtraConfigFiles'),
+      'scripts/Stage_Build_Sam_Att.ps1 must opt into allowlisted Config templates and fail closed on missing/extra Config files'
+    );
+    assert.ok(
+      upgradeCiSrc.includes('-DestDir $cleanToolkitDir -Mirror -ExcludeNodeModules -IncludeApprovedConfigTemplates -RequireApprovedConfigTemplates') &&
+        upgradeCiSrc.includes('Test1b:TamperedSecretTemplate') &&
+        upgradeCiSrc.includes('Test7d0:TamperedStagedConfigTemplate'),
+      'scripts/Test_Windows_Upgrade_CI.ps1 must preserve templates into CleanToolkit and verify template regression matrix'
+    );
+    assert.ok(
+      buildVerifySrc.includes('-DestDir $stageBundleApp -Mirror -ExcludeNodeModules -IncludeApprovedConfigTemplates -RequireApprovedConfigTemplates') &&
+        buildVerifySrc.includes('-DestDir $cleanParityApp -Mirror -ExcludeNodeModules -IncludeApprovedConfigTemplates -RequireApprovedConfigTemplates') &&
+        buildVerifySrc.includes('EXTRACTED_PACKAGE_CONFIG_TEMPLATE_MISSING'),
+      'scripts/Build_Verify_Release_CI.ps1 (Step 18) must preserve and verify allowlisted Config templates in bundle, clean extract, and parity app'
+    );
+
+    // 3. Step 19 (Build_SamDev_V14_Package_CI.ps1) must NOT recursively copy Config/ and must use Copy-SamAttApprovedConfigTemplates
+    const copyItemsBlockMatch = buildV14Src.match(/\$copyItems\s*=\s*@\([\s\S]*?\)/);
+    assert.ok(copyItemsBlockMatch, 'scripts/Build_SamDev_V14_Package_CI.ps1 must define $copyItems');
+    assert.equal(
+      copyItemsBlockMatch[0].includes('"Config"'),
+      false,
+      'scripts/Build_SamDev_V14_Package_CI.ps1 must NOT recursively copy Config/ in $copyItems'
+    );
+    assert.ok(
+      buildV14Src.includes('Copy-SamAttApprovedConfigTemplates -SourceDir $resolvedWorkspace -DestDir $stageDir -RequireAll') &&
+        buildV14Src.includes('Assert-SamAttApprovedConfigTemplatesComplete -RootDir $verifyExtractDir -ForbidExtraConfigFiles') &&
+        buildV14Src.includes('SAMDEV_V14_POLICY_AUTOUPDATE_FORBIDDEN'),
+      'scripts/Build_SamDev_V14_Package_CI.ps1 must copy Config templates strictly via allowlist and verify clean extraction + autoUpdate=false'
+    );
+
+    // 4. Production activation, application-only backup, and application-only rollback must NEVER opt into copying Config templates over production
+    for (const [label, src] of [
+      ['scripts/migration/Deploy_Sam_Att.ps1', deploySrc],
+      ['scripts/migration/Backup_Sam_Att.ps1', backupSrc],
+      ['scripts/migration/Rollback_Sam_Att.ps1', rollbackSrc],
+    ] as const) {
+      assert.equal(
+        src.includes('-IncludeApprovedConfigTemplates'),
+        false,
+        `${label} must NEVER pass -IncludeApprovedConfigTemplates when mirroring production AppDir`
+      );
+    }
+  });
 });
+
 
 

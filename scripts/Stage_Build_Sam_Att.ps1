@@ -81,6 +81,8 @@ if ($null -eq (Get-Command -Name "Assert-SamAttMandatoryFunctionsLoaded" -Comman
     "Resolve-SamAttTrustedVerifierRuntime",
     "Test-SamAttRuntimeComplete",
     "Invoke-SamAttRobocopyMirror",
+    "Copy-SamAttApprovedConfigTemplates",
+    "Assert-SamAttApprovedConfigTemplatesComplete",
     "Assert-SamAttRequiredFilesComplete",
     "Assert-SamAttNoForbiddenRepoArtifacts",
     "Assert-SamAttSnapshotParity",
@@ -1005,7 +1007,7 @@ if (-not [string]::IsNullOrWhiteSpace($SourceDirectory)) {
     if (-not (Test-Path -LiteralPath (Join-Path $SourceDirectory "package.json"))) {
         throw "SOURCE_DIR_INVALID: '$SourceDirectory' does not contain package.json."
     }
-    Invoke-SamAttRobocopyMirror -SourceDir $SourceDirectory -DestDir $stagedSrcDir -ExcludeNodeModules -LogFilePath $LogFilePath -FailureCode "SOURCE_COPY_FAILED"
+    Invoke-SamAttRobocopyMirror -SourceDir $SourceDirectory -DestDir $stagedSrcDir -ExcludeNodeModules -IncludeApprovedConfigTemplates -LogFilePath $LogFilePath -FailureCode "SOURCE_COPY_FAILED"
 } else {
     if ($resolvedArchivePath -match '\.zip$') {
         $prevProg = $ProgressPreference
@@ -1021,7 +1023,7 @@ if (-not [string]::IsNullOrWhiteSpace($SourceDirectory)) {
     $topEntries = @(Get-ChildItem -LiteralPath $stagedSrcDir -Force)
     if ($topEntries.Count -eq 1 -and $topEntries[0].PSIsContainer -and -not (Test-Path -LiteralPath (Join-Path $stagedSrcDir "package.json"))) {
         $innerDir = $topEntries[0].FullName
-        Invoke-SamAttRobocopyMirror -SourceDir $innerDir -DestDir $stagedSrcDir -ExcludeNodeModules -LogFilePath $LogFilePath -FailureCode "ARCHIVE_PROMOTE_FAILED"
+        Invoke-SamAttRobocopyMirror -SourceDir $innerDir -DestDir $stagedSrcDir -ExcludeNodeModules -IncludeApprovedConfigTemplates -LogFilePath $LogFilePath -FailureCode "ARCHIVE_PROMOTE_FAILED"
         Remove-Item -LiteralPath $innerDir -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
@@ -1055,11 +1057,14 @@ $metadataVerifyResult = Assert-SamAttProvenanceAndScannerManifest `
     -AllowLegacyWithoutExternalMetadata:$allowLegacyMode `
     -LogFilePath $LogFilePath
 
-Write-SamAttDeployLog -Message "[Stage 2/6] Mirroring clean application source into $stagedAppDir (root-scoped exclusions)..." -LogFilePath $LogFilePath -Level "STEP"
-Invoke-SamAttRobocopyMirror -SourceDir $stagedSrcDir -DestDir $stagedAppDir -Mirror -ExcludeNodeModules -LogFilePath $LogFilePath -FailureCode "STAGE_MIRROR_FAILED"
+Write-SamAttDeployLog -Message "[Stage 2/6] Mirroring clean application source into $stagedAppDir (root-scoped exclusions + allowlisted Config templates)..." -LogFilePath $LogFilePath -Level "STEP"
+Invoke-SamAttRobocopyMirror -SourceDir $stagedSrcDir -DestDir $stagedAppDir -Mirror -ExcludeNodeModules -IncludeApprovedConfigTemplates -RequireApprovedConfigTemplates:(-not $allowLegacyMode) -LogFilePath $LogFilePath -FailureCode "STAGE_MIRROR_FAILED"
 Assert-SamAttRequiredFilesComplete -RootDir $stagedAppDir -FailureCode "REQUIRED_SOURCE_FILE_MISSING"
+if (-not $allowLegacyMode) {
+    Assert-SamAttApprovedConfigTemplatesComplete -RootDir $stagedAppDir -ForbidExtraConfigFiles -FailureCode "REQUIRED_CONFIG_TEMPLATE_MISSING"
+}
 Assert-SamAttNoForbiddenRepoArtifacts -RootDir $stagedAppDir -FailureCode "FORBIDDEN_CI_ARTIFACT_IN_STAGING"
-Assert-SamAttSnapshotParity -SourceDir $stagedSrcDir -TargetDir $stagedAppDir -FailureCode "STAGE_SOURCE_PARITY_FAILED"
+Assert-SamAttSnapshotParity -SourceDir $stagedSrcDir -TargetDir $stagedAppDir -IncludeApprovedConfigTemplates:(-not $allowLegacyMode) -FailureCode "STAGE_SOURCE_PARITY_FAILED"
 
 $stagedVersion = [string]$approvedEntry.version
 $stagedPkgPath = Join-Path $stagedAppDir "package.json"
@@ -1136,6 +1141,9 @@ try {
     }
 
     Assert-SamAttNoForbiddenRepoArtifacts -RootDir $stagedAppDir -FailureCode "FORBIDDEN_CI_ARTIFACT_IN_STAGING"
+    if (-not $allowLegacyMode) {
+        Assert-SamAttApprovedConfigTemplatesComplete -RootDir $stagedAppDir -ForbidExtraConfigFiles -FailureCode "REQUIRED_CONFIG_TEMPLATE_MISSING"
+    }
     Write-SamAttDeployLog -Message "[Stage 6/6] Writing Verified release-manifest.json and staged-verification.json..." -LogFilePath $LogFilePath -Level "STEP"
     $currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent()
     $builderName = if ($null -ne $currentUser -and $currentUser.Name) { $currentUser.Name } else { $env:USERNAME }

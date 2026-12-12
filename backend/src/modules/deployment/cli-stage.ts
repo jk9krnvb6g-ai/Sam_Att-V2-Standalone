@@ -351,7 +351,10 @@ async function main(): Promise<void> {
         path.join(stagedAppDir, 'release-manifest.json')
       );
 
-      const files = collectDirectoryDigests(stagedAppDir, new Set(DEFAULT_EXCLUDED_STAGE_TOP_DIRS));
+      const files = collectDirectoryDigests(stagedAppDir, new Set(DEFAULT_EXCLUDED_STAGE_TOP_DIRS), {
+        includeApprovedConfigTemplates: true,
+        forbidExtraConfigFiles: true,
+      });
       const metadataVerificationMode =
         metadataModeRaw === 'LEGACY_COMPATIBILITY_AUTHORIZED'
           ? 'LEGACY_COMPATIBILITY_AUTHORIZED'

@@ -170,7 +170,55 @@ try {
     Assert-Condition (-not (Test-Path (Join-Path $roboDst "Logs\runtime.log"))) "Root Logs dir must be excluded"
     Assert-Condition (-not (Test-Path (Join-Path $roboDst ".git"))) "Root .git dir must be excluded"
     Assert-Condition (-not (Test-Path (Join-Path $roboDst "node_modules"))) "Root node_modules dir must be excluded"
-    Write-Host "[PASS] Test 1/7: Root-scoped Robocopy preserves nested backend\src\config\ and .env.example." -ForegroundColor Green
+
+    # Test 1b (SAM-DEV V1.4 MASTER HOTFIX #05): Context-aware opt-in Config template allowlist, secret exclusion & fail-closed guards
+    $roboTplSrc = Join-Path $ciTemp "robo_tpl_src"
+    $roboTplDst = Join-Path $ciTemp "robo_tpl_dst"
+    Invoke-SamAttRobocopyMirror -SourceDir $roboSrc -DestDir $roboTplSrc -Mirror -ExcludeNodeModules
+    New-Item -ItemType Directory -Path (Join-Path $roboTplSrc "Config\nested_extra") -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $WorkspaceRoot "Config\application.config.example.json") -Destination (Join-Path $roboTplSrc "Config\application.config.example.json") -Force
+    Copy-Item -LiteralPath (Join-Path $WorkspaceRoot "Config\winsw-sam-att.template.xml") -Destination (Join-Path $roboTplSrc "Config\winsw-sam-att.template.xml") -Force
+    Set-Content -Path (Join-Path $roboTplSrc "Config\.env") -Value 'SAM_ATT_DB_PASSWORD="DoNotCopyEnvSecret"' -Encoding ASCII
+    Set-Content -Path (Join-Path $roboTplSrc "Config\secret.txt") -Value 'DO_NOT_COPY_SECRET_TXT' -Encoding ASCII
+    Set-Content -Path (Join-Path $roboTplSrc "Config\unknown.json") -Value '{"unexpected":true}' -Encoding ASCII
+    Set-Content -Path (Join-Path $roboTplSrc "Config\nested_extra\leak.txt") -Value 'DO_NOT_COPY_SUBDIR' -Encoding ASCII
+
+    Invoke-SamAttRobocopyMirror -SourceDir $roboTplSrc -DestDir $roboTplDst -Mirror -ExcludeNodeModules -IncludeApprovedConfigTemplates -RequireApprovedConfigTemplates
+    Assert-SamAttApprovedConfigTemplatesComplete -RootDir $roboTplDst -ForbidExtraConfigFiles -FailureCode "TEST1B_TEMPLATE_INCOMPLETE"
+    Assert-Condition (Test-Path -LiteralPath (Join-Path $roboTplDst "Config\application.config.example.json") -PathType Leaf) "Approved Config\application.config.example.json must survive allowlisted staging copy"
+    Assert-Condition (Test-Path -LiteralPath (Join-Path $roboTplDst "Config\winsw-sam-att.template.xml") -PathType Leaf) "Approved Config\winsw-sam-att.template.xml must survive allowlisted staging copy"
+    Assert-Condition (-not (Test-Path -LiteralPath (Join-Path $roboTplDst "Config\.env"))) "Config\.env must remain excluded even when approved templates are enabled"
+    Assert-Condition (-not (Test-Path -LiteralPath (Join-Path $roboTplDst "Config\secret.txt"))) "Config\secret.txt must remain excluded even when approved templates are enabled"
+    Assert-Condition (-not (Test-Path -LiteralPath (Join-Path $roboTplDst "Config\unknown.json"))) "Unknown Config\unknown.json must remain excluded"
+    Assert-Condition (-not (Test-Path -LiteralPath (Join-Path $roboTplDst "Config\nested_extra"))) "Unknown Config subdirectory must remain excluded"
+    Assert-Condition (Test-Path -LiteralPath (Join-Path $roboTplDst "backend\src\config\env.ts") -PathType Leaf) "Nested backend\src\config\env.ts must remain intact alongside approved templates"
+
+    # Negative 1b-1: Missing mandatory template must fail closed when -RequireApprovedConfigTemplates is set
+    $roboMissingTplSrc = Join-Path $ciTemp "robo_missing_tpl_src"
+    $roboMissingTplDst = Join-Path $ciTemp "robo_missing_tpl_dst"
+    Invoke-SamAttRobocopyMirror -SourceDir $roboTplSrc -DestDir $roboMissingTplSrc -Mirror -ExcludeNodeModules -IncludeApprovedConfigTemplates
+    Remove-Item -LiteralPath (Join-Path $roboMissingTplSrc "Config\application.config.example.json") -Force
+    [void](Invoke-WinCiExpectedNegativeAction -SiteName "Test1b:MissingMandatoryTemplate" -RequiredErrorPatterns @("MISSING_TPL_FAIL") -Action {
+        Invoke-SamAttRobocopyMirror -SourceDir $roboMissingTplSrc -DestDir $roboMissingTplDst -Mirror -ExcludeNodeModules -IncludeApprovedConfigTemplates -RequireApprovedConfigTemplates -FailureCode "MISSING_TPL_FAIL"
+    })
+
+    # Negative 1b-2: Tampered template containing secret must fail closed
+    $roboTamperTplSrc = Join-Path $ciTemp "robo_tamper_tpl_src"
+    $roboTamperTplDst = Join-Path $ciTemp "robo_tamper_tpl_dst"
+    Invoke-SamAttRobocopyMirror -SourceDir $roboTplSrc -DestDir $roboTamperTplSrc -Mirror -ExcludeNodeModules -IncludeApprovedConfigTemplates
+    Set-Content -Path (Join-Path $roboTamperTplSrc "Config\application.config.example.json") -Value '{"architectureStandard":"SAM-DEV V1.4","update":{"autoUpdate":false},"dbPassword":"LeakedProdPassword999"}' -Encoding ASCII
+    [void](Invoke-WinCiExpectedNegativeAction -SiteName "Test1b:TamperedSecretTemplate" -RequiredErrorPatterns @("TAMPER_TPL_FAIL") -Action {
+        Invoke-SamAttRobocopyMirror -SourceDir $roboTamperTplSrc -DestDir $roboTamperTplDst -Mirror -ExcludeNodeModules -IncludeApprovedConfigTemplates -RequireApprovedConfigTemplates -FailureCode "TAMPER_TPL_FAIL"
+    })
+
+    # Negative 1b-3: Unauthorized file injected into staging Config\ must fail closed
+    Set-Content -Path (Join-Path $roboTplDst "Config\rogue.txt") -Value 'ROGUE_FILE' -Encoding ASCII
+    [void](Invoke-WinCiExpectedNegativeAction -SiteName "Test1b:UnauthorizedConfigFile" -RequiredErrorPatterns @("FORBIDDEN_CONFIG_FILE_IN_STAGING") -Action {
+        Assert-SamAttApprovedConfigTemplatesComplete -RootDir $roboTplDst -ForbidExtraConfigFiles
+    })
+    Remove-Item -LiteralPath (Join-Path $roboTplDst "Config\rogue.txt") -Force
+
+    Write-Host "[PASS] Test 1/7: Root-scoped Robocopy & allowlisted Config template preservation/secret-exclusion/fail-closed guards verified." -ForegroundColor Green
 
     Write-Host "=== [Win CI Upgrade Test 2/7] PS 5.1 Native Command Stderr-at-Exit-0 & Secret Redaction ===" -ForegroundColor Cyan
     $cmdLog = Join-Path $ciTemp "logs\native_cmd.log"
@@ -208,9 +256,10 @@ try {
 
     Write-Host "=== [Win CI Upgrade Test 4/7] Prepare Clean Toolkit, Existing Legacy App (No .git / No cli-stage.ts), & Signed Release Archive ===" -ForegroundColor Cyan
     $cleanToolkitDir = Join-Path $ciTemp "CleanToolkit"
-    Invoke-SamAttRobocopyMirror -SourceDir $WorkspaceRoot -DestDir $cleanToolkitDir -Mirror -ExcludeNodeModules
+    Invoke-SamAttRobocopyMirror -SourceDir $WorkspaceRoot -DestDir $cleanToolkitDir -Mirror -ExcludeNodeModules -IncludeApprovedConfigTemplates -RequireApprovedConfigTemplates
     Assert-Condition (-not (Test-Path (Join-Path $cleanToolkitDir "node_modules"))) "Clean toolkit must start WITHOUT node_modules"
     Assert-Condition (Test-Path (Join-Path $cleanToolkitDir "backend\src\config\env.ts")) "Clean toolkit must preserve backend\src\config\env.ts"
+    Assert-SamAttApprovedConfigTemplatesComplete -RootDir $cleanToolkitDir -ForbidExtraConfigFiles -FailureCode "CLEAN_TOOLKIT_CONFIG_TEMPLATE_MISSING"
     Assert-SamAttNoForbiddenRepoArtifacts -RootDir $cleanToolkitDir -FailureCode "FORBIDDEN_CI_ARTIFACT_IN_CLEAN_TOOLKIT"
 
     # Create isolated local 3-commit Git history fixture (older -> installed -> target, plus diverged branch)
@@ -443,6 +492,7 @@ try {
         Assert-Condition (Test-Path (Join-Path $stageMeta.stagedAppDir "backend\src\config\env.ts")) "Staged app missing backend\src\config\env.ts"
         Assert-Condition (Test-Path (Join-Path $stageMeta.stagedAppDir "dist\index.html")) "Staged app missing dist\index.html"
         Assert-SamAttNoForbiddenRepoArtifacts -RootDir $stageMeta.stagedAppDir -FailureCode "FORBIDDEN_CI_ARTIFACT_IN_STAGING"
+        Assert-SamAttApprovedConfigTemplatesComplete -RootDir $stageMeta.stagedAppDir -ForbidExtraConfigFiles -FailureCode "STAGED_CONFIG_TEMPLATE_MISSING"
         Assert-Condition (Test-Path (Join-Path $stageMeta.stagedAppDir "node_modules\typescript\bin\tsc")) "Staged app missing devDependency typescript under NODE_ENV=production"
         Assert-Condition (Test-Path (Join-Path $prodDeploy "bootstrap\runtime\backend\src\modules\deployment\cli-stage.ts")) "Bootstrap runtime must be populated automatically"
         Write-Host "[PASS] Test 6/7: Clean bootstrap, devDependencies install, typecheck/lint/build & staged verification succeeded." -ForegroundColor Green
@@ -465,6 +515,7 @@ try {
         Invoke-SamAttRobocopyMirror -SourceDir $stageMeta.stagedAppDir -DestDir $prodApp -Mirror
         Assert-SamAttRequiredFilesComplete -RootDir $prodApp -RequireDist
         Assert-SamAttNoForbiddenRepoArtifacts -RootDir $prodApp -FailureCode "FORBIDDEN_CI_ARTIFACT_IN_PRODUCTION"
+        Assert-Condition (-not (Test-Path -LiteralPath (Join-Path $prodApp "Config"))) "Production activation mirror must NOT create or overwrite App\Config"
 
         # Verify Config\.env & Certs preserved byte-for-byte + installed manifest commit matches
         Assert-Condition (((Get-FileHash -LiteralPath (Join-Path $prodCfg ".env") -Algorithm SHA256).Hash) -eq $preEnvHash) "Config\.env SHA-256 mutated!"
@@ -485,6 +536,19 @@ try {
         & (Join-Path $cleanToolkitDir "scripts\migration\Rollback_Sam_Att.ps1") -SamAttRoot $prodRoot -BackupRootDir $prodBackup -DeploymentsDir $prodDeploy -SnapshotDir $upgradedSnapDir -SkipServiceRestart
         Assert-Condition ($LASTEXITCODE -eq 0) "Rollback_Sam_Att.ps1 must restore nested backend\src\config\env.ts"
         Assert-Condition (Test-Path (Join-Path $prodApp "backend\src\config\env.ts")) "Restored App must contain backend\src\config\env.ts"
+
+        # 7d-0. Verify tampering an approved Config template in staging is rejected by verify-staged BEFORE touching Active App
+        $stagedCfgTpl = Join-Path $stageMeta.stagedAppDir "Config\application.config.example.json"
+        $origStagedCfgTplBytes = [System.IO.File]::ReadAllBytes($stagedCfgTpl)
+        try {
+            [System.IO.File]::WriteAllText($stagedCfgTpl, '{"architectureStandard":"SAM-DEV V1.4","update":{"autoUpdate":true}}', [System.Text.UTF8Encoding]::new($false))
+            $neg7dTplRes = Invoke-WinCiExpectedNegativeAction -SiteName "Test7d0:TamperedStagedConfigTemplate" -RequiredErrorPatterns @("STAGED_FILE_TAMPERED|CONFIG_TEMPLATE_UNSAFE|STAGED_VERIFICATION_FAILED") -Action {
+                & (Join-Path $cleanToolkitDir "scripts\migration\Deploy_Sam_Att.ps1") -ActivateOnly -StagedReleaseDir $stagedDir -ApprovedReleaseId "rel-ci-upgrade" -ApprovedReleasesPath $policyPath -SamAttRoot $prodRoot -BackupRootDir $prodBackup -DeploymentsDir $prodDeploy -NodeExecutablePath $nodeInfo.NodeExe
+            }
+            Assert-Condition ($neg7dTplRes.Threw -and ($neg7dTplRes.CaughtMessage -match "STAGED_FILE_TAMPERED|CONFIG_TEMPLATE_UNSAFE|STAGED_VERIFICATION_FAILED")) "Deploy_Sam_Att.ps1 must reject tampered Config template BEFORE stopping service or touching Active App"
+        } finally {
+            [System.IO.File]::WriteAllBytes($stagedCfgTpl, $origStagedCfgTplBytes)
+        }
 
         # 7d. Verify tampering backend\src\config\env.ts in staging causes Deploy_Sam_Att.ps1 pre-stop verify-staged to fail closed WITHOUT touching Active App!
         $stagedEnvTs = Join-Path $stageMeta.stagedAppDir "backend\src\config\env.ts"
@@ -597,7 +661,7 @@ try {
 
         # 7g-1: Missing scripts\BootstrapRuntime.ps1 -> BOOTSTRAP_HELPER_MISSING
         $tkMissingBoot = Join-Path $ciTemp "CleanToolkit_MissingBootstrap"
-        Invoke-SamAttRobocopyMirror -SourceDir $cleanToolkitDir -DestDir $tkMissingBoot -Mirror
+        Invoke-SamAttRobocopyMirror -SourceDir $cleanToolkitDir -DestDir $tkMissingBoot -Mirror -IncludeApprovedConfigTemplates
         Remove-Item -LiteralPath (Join-Path $tkMissingBoot "scripts\BootstrapRuntime.ps1") -Force
         $pre7g1LastExit = if (Test-Path -LiteralPath variable:\LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
         $resMissingBoot = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
@@ -612,7 +676,7 @@ try {
 
         # 7g-2: Stripped Assert-SamAttCoHostedIsolation -> MANDATORY_DEPENDENCY_MISSING
         $tkStrippedFn = Join-Path $ciTemp "CleanToolkit_StrippedFn"
-        Invoke-SamAttRobocopyMirror -SourceDir $cleanToolkitDir -DestDir $tkStrippedFn -Mirror
+        Invoke-SamAttRobocopyMirror -SourceDir $cleanToolkitDir -DestDir $tkStrippedFn -Mirror -IncludeApprovedConfigTemplates
         $strippedBootPath = Join-Path $tkStrippedFn "scripts\BootstrapRuntime.ps1"
         $strippedBootSrc = [System.IO.File]::ReadAllText($strippedBootPath, [System.Text.UTF8Encoding]::new($false))
         $strippedBootSrc = $strippedBootSrc -replace '(?m)^function\s+Assert-SamAttCoHostedIsolation\b', 'function Removed_SamAtt_CoHostedIsolation_ForTest'
@@ -631,7 +695,7 @@ try {
 
         # 7g-3: Missing scripts\LifecycleLock.ps1 -> LIFECYCLE_LOCK_ENGINE_MISSING
         $tkMissingLock = Join-Path $ciTemp "CleanToolkit_MissingLock"
-        Invoke-SamAttRobocopyMirror -SourceDir $cleanToolkitDir -DestDir $tkMissingLock -Mirror
+        Invoke-SamAttRobocopyMirror -SourceDir $cleanToolkitDir -DestDir $tkMissingLock -Mirror -IncludeApprovedConfigTemplates
         Remove-Item -LiteralPath (Join-Path $tkMissingLock "scripts\LifecycleLock.ps1") -Force
         $pre7g3LastExit = if (Test-Path -LiteralPath variable:\LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
         $resMissingLock = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
@@ -971,7 +1035,7 @@ try {
 
         # 7i-17: Missing dependency fail-closed verification on Test-SamAttServiceIdentityLockProbe (AST + SHA-256 + Probe + Direct DryRun)
         $tkMissingProbeFn = Join-Path $ciTemp "CleanToolkit_MissingProbeFn"
-        Invoke-SamAttRobocopyMirror -SourceDir $cleanToolkitDir -DestDir $tkMissingProbeFn -Mirror
+        Invoke-SamAttRobocopyMirror -SourceDir $cleanToolkitDir -DestDir $tkMissingProbeFn -Mirror -IncludeApprovedConfigTemplates
         $probeMissingBoot = Join-Path $tkMissingProbeFn "scripts\BootstrapRuntime.ps1"
         $origCleanBootHash7i17 = (Get-FileHash -LiteralPath $cleanBootstrapPs1 -Algorithm SHA256).Hash.ToLowerInvariant()
         $origMissingBootHash7i17 = (Get-FileHash -LiteralPath $probeMissingBoot -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -1543,7 +1607,7 @@ try {
             }
 
             $failToolkitDir = Join-Path $extRoot "FailStageToolkit"
-            Invoke-SamAttRobocopyMirror -SourceDir $cleanToolkitDir -DestDir $failToolkitDir -Mirror -ExcludeNodeModules
+            Invoke-SamAttRobocopyMirror -SourceDir $cleanToolkitDir -DestDir $failToolkitDir -Mirror -ExcludeNodeModules -IncludeApprovedConfigTemplates -RequireApprovedConfigTemplates
             $failPkgObj = (Get-Content -LiteralPath (Join-Path $failToolkitDir "package.json") -Raw -Encoding UTF8) | ConvertFrom-Json
             $failPkgObj.scripts.test = "node -e `"console.error('INTENTIONAL_STAGE_4B_FAILURE'); process.exit(1);`""
             $failPkgJson = ($failPkgObj | ConvertTo-Json -Depth 10).Replace("`r`n", "`n").Replace("`r", "`n") + "`n"
