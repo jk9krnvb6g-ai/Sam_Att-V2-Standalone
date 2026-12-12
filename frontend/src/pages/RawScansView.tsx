@@ -33,7 +33,6 @@ import { ErrorBanner } from '../components/StatusText.tsx';
 import {
   PageHeader,
   SectionHeader,
-  MetricCard,
   AnimatedMetricCard,
   LiveStatusIndicator,
   WorkflowPipeline,

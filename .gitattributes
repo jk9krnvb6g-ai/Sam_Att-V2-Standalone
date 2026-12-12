@@ -19,3 +19,7 @@
 /ScannerReader/*.dll -text
 /ScannerTimeCli/Program.cs -text
 /ScannerTimeCli/ScannerTimeCli.csproj -text
+
+# SAM-DEV V1.4: Keep canonical docs/ normalized to LF across Linux and Windows checkouts
+/docs/** text eol=lf
+

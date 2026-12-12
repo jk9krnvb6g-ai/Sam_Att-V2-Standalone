@@ -2517,10 +2517,10 @@ export function evaluateDeploymentReadiness(params: {
   }
 
   // 3. สภาพแวดล้อม Windows Server และสคริปต์ Deployment
-  const winBat = 'C:\\inetpub\\wwwroot\\Sam_Att\\deployment\\Deploy_Sam_Att.bat';
-  const localBat = path.resolve(cwd, 'deployment', 'Deploy_Sam_Att.bat');
+  const winPs1 = 'C:\\inetpub\\wwwroot\\Sam_Att\\deployment\\Deploy_Sam_Att.ps1';
   const localPs1 = path.resolve(cwd, 'deployment', 'Deploy_Sam_Att.ps1');
-  const scriptExists = fs.existsSync(winBat) || (fs.existsSync(localBat) && fs.existsSync(localPs1));
+  const migrationPs1 = path.resolve(cwd, 'scripts', 'migration', 'Deploy_Sam_Att.ps1');
+  const scriptExists = fs.existsSync(winPs1) || fs.existsSync(localPs1) || fs.existsSync(migrationPs1);
   const osSupported = process.platform === 'win32' || params.hasCustomDeployRunner;
   checks.push({
     id: 'DEPLOY_ENVIRONMENT',
@@ -2528,14 +2528,14 @@ export function evaluateDeploymentReadiness(params: {
     status: scriptExists && osSupported ? 'PASS' : 'FAIL',
     blocking: true,
     detail: !scriptExists
-      ? 'ไม่พบไฟล์ deployment/Deploy_Sam_Att.bat หรือ Deploy_Sam_Att.ps1'
+      ? 'ไม่พบไฟล์ deployment/Deploy_Sam_Att.ps1 หรือ scripts/migration/Deploy_Sam_Att.ps1'
       : !osSupported
         ? `สภาพแวดล้อมปัจจุบันคือ ${process.platform} (การสั่งรัน Deploy_Sam_Att.ps1 รองรับเฉพาะเครื่อง Windows Server จริงเท่านั้น)`
         : 'พบสคริปต์ Safe Deployment ครบถ้วนและพร้อมเรียกทำงานแบบ Non-Interactive',
     remediation: !osSupported
       ? 'บนเครื่อง Preview/Linux สามารถตรวจสอบเวอร์ชันและ Changelog ได้เท่านั้น การอัปเดตจริงต้องทำบน Windows Server ของโรงพยาบาล'
       : !scriptExists
-        ? 'ตรวจสอบให้แน่ใจว่าโฟลเดอร์ deployment/ มีไฟล์ Deploy_Sam_Att.bat และ Deploy_Sam_Att.ps1 ครบถ้วน'
+        ? 'ตรวจสอบให้แน่ใจว่าโฟลเดอร์ deployment/ มีไฟล์ Deploy_Sam_Att.ps1 ครบถ้วน'
         : null,
   });
 

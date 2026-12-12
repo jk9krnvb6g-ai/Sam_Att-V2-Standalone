@@ -20,7 +20,6 @@ import {
   Clock,
   Users,
   BarChart3,
-  Info,
   FileSpreadsheet,
 } from 'lucide-react';
 import {
@@ -37,7 +36,6 @@ import {
   MetricStrip,
   StatusBadge,
   PeriodFilterBar,
-  SortableHeader,
   TablePaginationBar,
   SharedModal,
   TableEmptyState,

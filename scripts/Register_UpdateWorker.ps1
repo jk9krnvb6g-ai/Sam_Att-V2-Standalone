@@ -92,15 +92,21 @@ $sourceRoot = $AppDir
 if (-not (Test-Path -LiteralPath (Join-Path $sourceRoot "scripts\UpdateWorker.ps1"))) {
     $sourceRoot = Split-Path -Parent $PSScriptRoot
 }
+function Resolve-WorkerSourceScript {
+    param([string]$Root, [string]$FileName)
+    $migCandidate = Join-Path $Root ("scripts\migration\" + $FileName)
+    if (Test-Path -LiteralPath $migCandidate -PathType Leaf) { return $migCandidate }
+    return (Join-Path $Root $FileName)
+}
 $workerFiles = @(
-    @{ Src = (Join-Path $sourceRoot "scripts\UpdateWorker.ps1");      Dst = (Join-Path $WorkerDir "UpdateWorker.ps1") },
-    @{ Src = (Join-Path $sourceRoot "Deploy_Sam_Att.ps1");            Dst = (Join-Path $WorkerDir "Deploy_Sam_Att.ps1") },
-    @{ Src = (Join-Path $sourceRoot "Rollback_Sam_Att.ps1");          Dst = (Join-Path $WorkerDir "Rollback_Sam_Att.ps1") },
-    @{ Src = (Join-Path $sourceRoot "Backup_Sam_Att.ps1");            Dst = (Join-Path $WorkerDir "Backup_Sam_Att.ps1") },
-    @{ Src = (Join-Path $sourceRoot "HealthCheck_Sam_Att.ps1");       Dst = (Join-Path $WorkerDir "HealthCheck_Sam_Att.ps1") },
-    @{ Src = (Join-Path $sourceRoot "scripts\LifecycleLock.ps1");     Dst = (Join-Path $WorkerScriptsDir "LifecycleLock.ps1") },
-    @{ Src = (Join-Path $sourceRoot "scripts\BootstrapRuntime.ps1");  Dst = (Join-Path $WorkerScriptsDir "BootstrapRuntime.ps1") },
-    @{ Src = (Join-Path $sourceRoot "scripts\ReleaseIdentity.ps1");   Dst = (Join-Path $WorkerScriptsDir "ReleaseIdentity.ps1") }
+    @{ Src = (Join-Path $sourceRoot "scripts\UpdateWorker.ps1");                  Dst = (Join-Path $WorkerDir "UpdateWorker.ps1") },
+    @{ Src = (Resolve-WorkerSourceScript -Root $sourceRoot -FileName "Deploy_Sam_Att.ps1");      Dst = (Join-Path $WorkerDir "Deploy_Sam_Att.ps1") },
+    @{ Src = (Resolve-WorkerSourceScript -Root $sourceRoot -FileName "Rollback_Sam_Att.ps1");    Dst = (Join-Path $WorkerDir "Rollback_Sam_Att.ps1") },
+    @{ Src = (Resolve-WorkerSourceScript -Root $sourceRoot -FileName "Backup_Sam_Att.ps1");      Dst = (Join-Path $WorkerDir "Backup_Sam_Att.ps1") },
+    @{ Src = (Resolve-WorkerSourceScript -Root $sourceRoot -FileName "HealthCheck_Sam_Att.ps1"); Dst = (Join-Path $WorkerDir "HealthCheck_Sam_Att.ps1") },
+    @{ Src = (Join-Path $sourceRoot "scripts\LifecycleLock.ps1");                 Dst = (Join-Path $WorkerScriptsDir "LifecycleLock.ps1") },
+    @{ Src = (Join-Path $sourceRoot "scripts\BootstrapRuntime.ps1");              Dst = (Join-Path $WorkerScriptsDir "BootstrapRuntime.ps1") },
+    @{ Src = (Join-Path $sourceRoot "scripts\ReleaseIdentity.ps1");               Dst = (Join-Path $WorkerScriptsDir "ReleaseIdentity.ps1") }
 )
 foreach ($wf in $workerFiles) {
     if (-not (Test-Path -LiteralPath $wf.Src)) {

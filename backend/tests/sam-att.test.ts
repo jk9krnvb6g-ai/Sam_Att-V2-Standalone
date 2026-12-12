@@ -1533,23 +1533,19 @@ describe('Sam_Att V2 Standalone — Full Verification Matrix (Phase 0 to Phase 6
     }
   });
 
-  test('23. One-Click Deployment Scripts (Deploy_Sam_Att.bat & Deploy_Sam_Att.ps1) & 15 Failure/Safety Scenarios Verification', async () => {
-    // A. Verify physical deployment scripts exist and enforce strict safety invariants
-    const rootBatPath = path.resolve(process.cwd(), 'Deploy_Sam_Att.bat');
-    const deployBatPath = path.resolve(process.cwd(), 'deployment', 'Deploy_Sam_Att.bat');
+  test('23. One-Click Deployment Scripts (scripts/Update.ps1 & deployment/Deploy_Sam_Att.ps1) & 15 Failure/Safety Scenarios Verification', async () => {
+    // A. Verify physical deployment scripts exist and enforce strict safety invariants (redundant .bat wrappers removed under SAM-DEV V1.4)
+    const unifiedUpdatePath = path.resolve(process.cwd(), 'scripts', 'Update.ps1');
     const deployPs1Path = path.resolve(process.cwd(), 'deployment', 'Deploy_Sam_Att.ps1');
 
-    assert.ok(fs.existsSync(rootBatPath), 'Root Deploy_Sam_Att.bat must exist');
-    assert.ok(fs.existsSync(deployBatPath), 'deployment/Deploy_Sam_Att.bat must exist');
+    assert.ok(fs.existsSync(unifiedUpdatePath), 'scripts/Update.ps1 must exist');
     assert.ok(fs.existsSync(deployPs1Path), 'deployment/Deploy_Sam_Att.ps1 must exist');
 
-    const rootBatContent = fs.readFileSync(rootBatPath, 'utf8');
-    const deployBatContent = fs.readFileSync(deployBatPath, 'utf8');
+    const unifiedUpdateContent = fs.readFileSync(unifiedUpdatePath, 'utf8');
     const ps1Content = fs.readFileSync(deployPs1Path, 'utf8');
 
-    // Enforce 100% 7-bit ASCII in .bat and .ps1 files so Windows PowerShell 5.1 (Windows-874 default ANSI codepage) never misparses UTF-8 bytes as curly quotes
-    assert.match(rootBatContent, /^[\x00-\x7F]*$/, 'Root Deploy_Sam_Att.bat must be 100% 7-bit ASCII');
-    assert.match(deployBatContent, /^[\x00-\x7F]*$/, 'deployment/Deploy_Sam_Att.bat must be 100% 7-bit ASCII');
+    // Enforce 100% 7-bit ASCII in .ps1 files so Windows PowerShell 5.1 (Windows-874 default ANSI codepage) never misparses UTF-8 bytes
+    assert.match(unifiedUpdateContent, /^[\x00-\x7F]*$/, 'scripts/Update.ps1 must be 100% 7-bit ASCII');
     assert.match(ps1Content, /^[\x00-\x7F]*$/, 'deployment/Deploy_Sam_Att.ps1 must be 100% 7-bit ASCII');
 
     // Must support -CheckOnly, 8-step app-only flow, and backward-compatible -ApproveMigrations stub

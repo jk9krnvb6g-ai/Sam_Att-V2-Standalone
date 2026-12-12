@@ -53,12 +53,12 @@ test('SAM-DEV V1.2 Windows Upgrade Remediation', async (t) => {
         'scripts/UpdateWorker.ps1',
         'scripts/Register_UpdateWorker.ps1',
         'scripts/Test_Windows_Upgrade_CI.ps1',
-        'Deploy_Sam_Att.ps1',
-        'Update.ps1',
-        'Backup_Sam_Att.ps1',
-        'Rollback_Sam_Att.ps1',
-        'Install_Sam_Att.ps1',
-        'HealthCheck_Sam_Att.ps1',
+        'scripts/migration/Deploy_Sam_Att.ps1',
+        'scripts/Update.ps1',
+        'scripts/migration/Backup_Sam_Att.ps1',
+        'scripts/migration/Rollback_Sam_Att.ps1',
+        'scripts/migration/Install_Sam_Att.ps1',
+        'scripts/migration/HealthCheck_Sam_Att.ps1',
       ];
 
       for (const rel of psFiles) {
@@ -74,12 +74,12 @@ test('SAM-DEV V1.2 Windows Upgrade Remediation', async (t) => {
         );
       }
 
-      const hcText = fs.readFileSync(path.resolve(process.cwd(), 'HealthCheck_Sam_Att.ps1'), 'utf8');
+      const hcText = fs.readFileSync(path.resolve(process.cwd(), 'scripts/migration/HealthCheck_Sam_Att.ps1'), 'utf8');
       assert.equal(/\[Enum\]::TryParse/i.test(hcText), false, 'HealthCheck_Sam_Att.ps1 must use PS 5.1 safe Enum::IsDefined + Enum::Parse');
     });
 
     await t.test('2. Deploy_Sam_Att.ps1 and UpdateWorker.ps1 enforce zero npm calls & never fallback verifier to candidate staging', () => {
-      const deployCode = stripPowerShellComments(fs.readFileSync(path.resolve(process.cwd(), 'Deploy_Sam_Att.ps1'), 'utf8'));
+      const deployCode = stripPowerShellComments(fs.readFileSync(path.resolve(process.cwd(), 'scripts/migration/Deploy_Sam_Att.ps1'), 'utf8'));
       const workerCode = stripPowerShellComments(fs.readFileSync(path.resolve(process.cwd(), 'scripts/UpdateWorker.ps1'), 'utf8'));
       const bootstrapCode = fs.readFileSync(path.resolve(process.cwd(), 'scripts/BootstrapRuntime.ps1'), 'utf8');
 
@@ -102,7 +102,7 @@ test('SAM-DEV V1.2 Windows Upgrade Remediation', async (t) => {
 
     await t.test('3. Stage_Build_Sam_Att.ps1 enforces --include=dev and computes archive SHA-256 without policy pre-fill', () => {
       const stageSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/Stage_Build_Sam_Att.ps1'), 'utf8');
-      const installSrc = fs.readFileSync(path.resolve(process.cwd(), 'Install_Sam_Att.ps1'), 'utf8');
+      const installSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/migration/Install_Sam_Att.ps1'), 'utf8');
 
       assert.ok(stageSrc.includes('--include=dev') && installSrc.includes('--include=dev'));
       assert.ok(stageSrc.includes('npm_config_omit') && installSrc.includes('npm_config_omit'));
@@ -286,8 +286,8 @@ test('SAM-DEV V1.2 Windows Upgrade Remediation', async (t) => {
       const bootstrapSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/BootstrapRuntime.ps1'), 'utf8');
       const stageSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/Stage_Build_Sam_Att.ps1'), 'utf8');
       const workerSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/UpdateWorker.ps1'), 'utf8');
-      const installSrc = fs.readFileSync(path.resolve(process.cwd(), 'Install_Sam_Att.ps1'), 'utf8');
-      const preflightSrc = fs.readFileSync(path.resolve(process.cwd(), 'Preflight_Sam_Att.ps1'), 'utf8');
+      const installSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/migration/Install_Sam_Att.ps1'), 'utf8');
+      const preflightSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/migration/Preflight_Sam_Att.ps1'), 'utf8');
       const upgradeCiSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/Test_Windows_Upgrade_CI.ps1'), 'utf8');
 
       // P0-08: ConvertTo-SamAttNodeFileUri exists and is used at all absolute loader --import call sites
@@ -335,7 +335,7 @@ test('SAM-DEV V1.2 Windows Upgrade Remediation', async (t) => {
     await t.test('7. Final Production Test Isolation: Stage 4b/FreshInstall run inside os.tmpdir(), scrub prod env, & preserve UNSAFE_TEST_ENV_PATH guard', async () => {
       const bootstrapSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/BootstrapRuntime.ps1'), 'utf8');
       const stageSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/Stage_Build_Sam_Att.ps1'), 'utf8');
-      const installSrc = fs.readFileSync(path.resolve(process.cwd(), 'Install_Sam_Att.ps1'), 'utf8');
+      const installSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/migration/Install_Sam_Att.ps1'), 'utf8');
       const upgradeCiSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/Test_Windows_Upgrade_CI.ps1'), 'utf8');
       const { resolveDotEnvFilePath } = await import('../src/config/env.ts');
 
@@ -405,7 +405,7 @@ test('SAM-DEV V1.2 Windows Upgrade Remediation', async (t) => {
     await t.test('8. FIX #9: Windows case-insensitive two-phase env snapshot/restore invariants & full regression matrix', () => {
       const bootstrapSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/BootstrapRuntime.ps1'), 'utf8');
       const stageSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/Stage_Build_Sam_Att.ps1'), 'utf8');
-      const installSrc = fs.readFileSync(path.resolve(process.cwd(), 'Install_Sam_Att.ps1'), 'utf8');
+      const installSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/migration/Install_Sam_Att.ps1'), 'utf8');
       const upgradeCiSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/Test_Windows_Upgrade_CI.ps1'), 'utf8');
 
       // Two-phase snapshot + deduplication helpers must exist

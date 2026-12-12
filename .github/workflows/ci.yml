@@ -30,6 +30,78 @@ jobs:
             throw "WORKFLOW_POWERSHELL_AST_GATE_FAILED: scripts\Test_Workflow_PowerShell_Ast.ps1 exited with code $LASTEXITCODE"
           }
 
+      - name: Verify Git Working Tree Clean Checkout, Case-Insensitive Path Integrity & Docs UTF-8/LF Policy
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $trackedFiles = @(git ls-files)
+          if ($LASTEXITCODE -ne 0) {
+            throw "GIT_LS_FILES_FAILED: git ls-files exited with code $LASTEXITCODE"
+          }
+          $lowerFileMap = @{}
+          $lowerDirMap = @{}
+          $collisions = New-Object System.Collections.Generic.List[string]
+          foreach ($relPath in $trackedFiles) {
+            if ([string]::IsNullOrWhiteSpace($relPath)) { continue }
+            $norm = $relPath.Replace('\', '/')
+            $fileKey = $norm.ToLowerInvariant()
+            if ($lowerFileMap.ContainsKey($fileKey) -and $lowerFileMap[$fileKey] -cne $norm) {
+              $collisions.Add("FILE:$($lowerFileMap[$fileKey]) <-> $norm")
+            } else {
+              $lowerFileMap[$fileKey] = $norm
+            }
+            $parts = $norm.Split('/')
+            if ($parts.Length -gt 1) {
+              $prefix = ""
+              for ($i = 0; $i -lt ($parts.Length - 1); $i++) {
+                $prefix = if ($prefix -eq "") { $parts[$i] } else { "$prefix/$($parts[$i])" }
+                $dirKey = $prefix.ToLowerInvariant()
+                if ($lowerDirMap.ContainsKey($dirKey) -and $lowerDirMap[$dirKey] -cne $prefix) {
+                  $entry = "DIR:$($lowerDirMap[$dirKey]) <-> $prefix"
+                  if (-not $collisions.Contains($entry)) {
+                    $collisions.Add($entry)
+                  }
+                } else {
+                  $lowerDirMap[$dirKey] = $prefix
+                }
+              }
+            }
+          }
+          if ($collisions.Count -gt 0) {
+            throw "CASE_INSENSITIVE_PATH_COLLISION: Duplicate case-variant tracked paths detected: $($collisions -join '; ')"
+          }
+          Write-Host "[PASS] Verified $($trackedFiles.Count) git-tracked paths have zero file-level or directory-level case-insensitive collisions." -ForegroundColor Green
+
+          $postCheckoutDirty = @(git status --porcelain)
+          if ($LASTEXITCODE -ne 0) {
+            throw "GIT_STATUS_FAILED: git status --porcelain exited with code $LASTEXITCODE"
+          }
+          if ($postCheckoutDirty.Count -gt 0) {
+            throw "DIRTY_CHECKOUT_WORKING_TREE: Fresh Windows checkout left unexpected dirty files in git working tree: $($postCheckoutDirty -join ', ')"
+          }
+          Write-Host "[PASS] Fresh Windows checkout working tree is 100% clean." -ForegroundColor Green
+
+          $docsDir = Join-Path $PWD "docs"
+          if (-not (Test-Path -LiteralPath $docsDir -PathType Container)) {
+            throw "CANONICAL_DOCS_DIR_MISSING: docs directory not found at $docsDir"
+          }
+          $docFiles = @(Get-ChildItem -LiteralPath $docsDir -Recurse -File)
+          $docViolations = New-Object System.Collections.Generic.List[string]
+          foreach ($df in $docFiles) {
+            $rawBytes = [System.IO.File]::ReadAllBytes($df.FullName)
+            if ($rawBytes.Length -ge 3 -and $rawBytes[0] -eq 0xEF -and $rawBytes[1] -eq 0xBB -and $rawBytes[2] -eq 0xBF) {
+              $docViolations.Add("$($df.Name):UTF8_BOM")
+            }
+            if ($rawBytes -contains 13) {
+              $docViolations.Add("$($df.Name):CR_BYTE_0x0D")
+            }
+          }
+          if ($docViolations.Count -gt 0) {
+            throw "DOCS_ENCODING_OR_EOL_VIOLATION: Documentation files must be UTF-8 (no BOM) with LF-only endings: $($docViolations -join ', ')"
+          }
+          Write-Host "[PASS] Verified $($docFiles.Count) canonical docs/ files are UTF-8 (no BOM) with LF-only line endings." -ForegroundColor Green
+
+
       - name: Early Gate — Windows PowerShell 5.1 Normalization, DryRun Contract, Dependency Fail-Closed & Negative Exit Isolation (HF24.3.10)
         shell: powershell
         run: |
@@ -632,6 +704,15 @@ jobs:
           }
           Write-Host "[PASS] ScannerReader\ScannerSyncCli.exe SHA-256 verified unchanged: $actualSyncCliHash" -ForegroundColor Green
 
+          $preBuildDirtyGit = @(git status --porcelain)
+          if ($LASTEXITCODE -ne 0) {
+            throw "GIT_STATUS_FAILED: git status --porcelain before ScannerTimeCli build exited with code $LASTEXITCODE"
+          }
+          if ($preBuildDirtyGit.Count -gt 0) {
+            throw "SCANNER_TIME_PRE_BUILD_DIRTY_WORKING_TREE: Git working tree was already dirty before ScannerTimeCli build: $($preBuildDirtyGit -join ', ')"
+          }
+          Write-Host "[PASS] Git working tree verified 100% clean immediately before ScannerTimeCli build." -ForegroundColor Green
+
           $actualCommitSha = if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_SHA) -and $env:GITHUB_SHA.Trim() -match '^[0-9a-fA-F]{40}$') {
             $env:GITHUB_SHA.Trim().ToLowerInvariant()
           } else {
@@ -822,30 +903,26 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $scriptsToParse = @(
-            "Install_Sam_Att.ps1",
-            "Preflight_Sam_Att.ps1",
-            "Deploy_Sam_Att.ps1",
-            "Update.ps1",
-            "Update_Sam_Att.ps1",
-            "Check_Sam_Att.ps1",
-            "Restart_Sam_Att.ps1",
-            "HealthCheck_Sam_Att.ps1",
-            "Backup_Sam_Att.ps1",
-            "Rollback_Sam_Att.ps1",
-            "Reconcile_BackupMetadata_Sam_Att.ps1",
-            "Uninstall_Sam_Att.ps1",
-            "PowerShell\Install_Sam_Att.ps1",
-            "PowerShell\Update_Sam_Att.ps1",
-            "PowerShell\Deploy_Sam_Att.ps1",
-            "PowerShell\Rollback_Sam_Att.ps1",
-            "PowerShell\Backup_Sam_Att.ps1",
-            "PowerShell\Reconcile_BackupMetadata_Sam_Att.ps1",
-            "PowerShell\Check_Sam_Att.ps1",
-            "PowerShell\Restart_Sam_Att.ps1",
-            "PowerShell\HealthCheck_Sam_Att.ps1",
-            "PowerShell\Preflight_Sam_Att.ps1",
-            "PowerShell\Uninstall_Sam_Att.ps1",
+            "scripts\Install.ps1",
+            "scripts\Configure.ps1",
+            "scripts\Manage.ps1",
+            "scripts\Update.ps1",
+            "scripts\Backup.ps1",
+            "scripts\Restore.ps1",
+            "scripts\Migrate.ps1",
+            "scripts\HealthCheck.ps1",
+            "scripts\Uninstall.ps1",
+            "scripts\migration\Install_Sam_Att.ps1",
+            "scripts\migration\Preflight_Sam_Att.ps1",
+            "scripts\migration\Deploy_Sam_Att.ps1",
+            "scripts\migration\Update_Sam_Att.ps1",
+            "scripts\migration\Check_Sam_Att.ps1",
+            "scripts\migration\HealthCheck_Sam_Att.ps1",
+            "scripts\migration\Backup_Sam_Att.ps1",
+            "scripts\migration\Rollback_Sam_Att.ps1",
+            "scripts\migration\Reconcile_BackupMetadata_Sam_Att.ps1",
             "deployment\Deploy_Sam_Att.ps1",
+            "scripts\RootResolver.ps1",
             "scripts\LifecycleLock.ps1",
             "scripts\BootstrapRuntime.ps1",
             "scripts\Generate_ScannerTimeCli_Manifest.ps1",
@@ -853,14 +930,10 @@ jobs:
             "scripts\Stage_Build_Sam_Att.ps1",
             "scripts\UpdateWorker.ps1",
             "scripts\Register_UpdateWorker.ps1",
+            "scripts\Build_SamDev_V14_Package_CI.ps1",
             "scripts\Test_Sandbox_Contract_Precheck_CI.ps1",
             "scripts\Test_Windows_Upgrade_CI.ps1",
             "scripts\Build_Verify_Release_CI.ps1",
-            "scripts\health-check.ps1",
-            "scripts\install-windows.ps1",
-            "scripts\backup.ps1",
-            "scripts\deploy-test.ps1",
-            "scripts\restore-test.ps1",
             "tests\ci\Test_Reconcile_Recovery_CI.ps1"
           )
           foreach ($rel in $scriptsToParse) {
@@ -1013,46 +1086,35 @@ jobs:
           if (@(Get-ChildItem -LiteralPath $testDeploy -Force -ErrorAction SilentlyContinue).Count -ne 0) { throw "Pre-condition failed: $testDeploy must be empty before DryRun" }
 
           try {
-            # 1a. Canonical root scripts DryRun (passing isolated -ApprovedReleasesPath fixture)
-            & .\Install_Sam_Att.ps1 -Mode FreshInstall -SamAttRoot $dryRunWebRoot -BackupDir $testBackup -DeploymentsDir $testDeploy -FirewallRemoteAddress "10.2.0.0/24" -ConfirmDatabaseTarget -DbPassword "Complex#Pass`$123&456" -NonInteractive -DryRun
-            if ($LASTEXITCODE -ne 0) { throw "Install_Sam_Att.ps1 -DryRun failed" }
-            & .\Update.ps1 -SamAttRoot $dryRunWebRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -DryRun
-            if ($LASTEXITCODE -ne 0) { throw "Update.ps1 -DryRun failed" }
-            & .\Update_Sam_Att.ps1 -SamAttRoot $dryRunWebRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -DryRun
-            if ($LASTEXITCODE -ne 0) { throw "Update_Sam_Att.ps1 -DryRun failed" }
-            & .\Update_Sam_Att.ps1 -SamAttRoot $dryRunWebRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -TargetCommit $testCommitSha -ReleaseId $testReleaseId -ApprovedReleasesPath $testPolicyPath -DryRun
-            if ($LASTEXITCODE -ne 0) { throw "Update_Sam_Att.ps1 -TargetCommit -ReleaseId -ApprovedReleasesPath -DryRun failed" }
-            & .\Check_Sam_Att.ps1 -SamAttRoot $PWD.Path -BackupDir $testBackup -DeploymentsDir $PWD.Path -TargetCommit $testCommitSha -ReleaseId $testReleaseId -ApprovedReleasesPath $testPolicyPath -DryRun
-            if ($LASTEXITCODE -ne 0) { throw "Check_Sam_Att.ps1 -DryRun failed" }
-            & .\Restart_Sam_Att.ps1 -SamAttRoot $dryRunWebRoot -DeploymentsDir $testDeploy -DryRun
-            if ($LASTEXITCODE -ne 0) { throw "Restart_Sam_Att.ps1 -DryRun failed" }
+            # 1a. Canonical SAM-DEV V1.4 & scripts\migration DryRun (passing isolated -ApprovedReleasesPath fixture)
+            & .\scripts\migration\Install_Sam_Att.ps1 -Mode FreshInstall -SamAttRoot $dryRunWebRoot -BackupDir $testBackup -DeploymentsDir $testDeploy -FirewallRemoteAddress "10.2.0.0/24" -ConfirmDatabaseTarget -DbPassword "Complex#Pass`$123&456" -NonInteractive -DryRun
+            if ($LASTEXITCODE -ne 0) { throw "scripts\migration\Install_Sam_Att.ps1 -DryRun failed" }
+            & .\scripts\Update.ps1 -SamAttRoot $dryRunWebRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -DryRun
+            if ($LASTEXITCODE -ne 0) { throw "scripts\Update.ps1 -DryRun failed" }
+            & .\scripts\migration\Update_Sam_Att.ps1 -SamAttRoot $dryRunWebRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -DryRun
+            if ($LASTEXITCODE -ne 0) { throw "scripts\migration\Update_Sam_Att.ps1 -DryRun failed" }
+            & .\scripts\migration\Update_Sam_Att.ps1 -SamAttRoot $dryRunWebRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -TargetCommit $testCommitSha -ReleaseId $testReleaseId -ApprovedReleasesPath $testPolicyPath -DryRun
+            if ($LASTEXITCODE -ne 0) { throw "scripts\migration\Update_Sam_Att.ps1 -TargetCommit -ReleaseId -ApprovedReleasesPath -DryRun failed" }
+            & .\scripts\migration\Check_Sam_Att.ps1 -SamAttRoot $PWD.Path -BackupDir $testBackup -DeploymentsDir $PWD.Path -TargetCommit $testCommitSha -ReleaseId $testReleaseId -ApprovedReleasesPath $testPolicyPath -DryRun
+            if ($LASTEXITCODE -ne 0) { throw "scripts\migration\Check_Sam_Att.ps1 -DryRun failed" }
+            & .\scripts\Manage.ps1 -ApplicationRoot $dryRunWebRoot -Action Restart -DryRun
+            if ($LASTEXITCODE -ne 0) { throw "scripts\Manage.ps1 -Action Restart -DryRun failed" }
             & .\scripts\Stage_Build_Sam_Att.ps1 -SamAttRoot $dryRunWebRoot -DeploymentsDir $testDeploy -ApprovedReleasesPath $testPolicyPath -ReleaseId $testReleaseId -TargetCommit $testCommitSha -DryRun
             if ($LASTEXITCODE -ne 0) { throw "scripts\Stage_Build_Sam_Att.ps1 -DryRun failed" }
-            & .\Deploy_Sam_Att.ps1 -SamAttRoot $dryRunWebRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -ApprovedReleasesPath $testPolicyPath -ReleaseId $testReleaseId -TargetCommit $testCommitSha -DryRun
-            if ($LASTEXITCODE -ne 0) { throw "Deploy_Sam_Att.ps1 -DryRun failed" }
+            & .\scripts\migration\Deploy_Sam_Att.ps1 -SamAttRoot $dryRunWebRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -ApprovedReleasesPath $testPolicyPath -ReleaseId $testReleaseId -TargetCommit $testCommitSha -DryRun
+            if ($LASTEXITCODE -ne 0) { throw "scripts\migration\Deploy_Sam_Att.ps1 -DryRun failed" }
             & .\scripts\UpdateWorker.ps1 -SamAttRoot $dryRunWebRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -DryRun
             if ($LASTEXITCODE -ne 0) { throw "scripts\UpdateWorker.ps1 -DryRun failed" }
             & .\scripts\Register_UpdateWorker.ps1 -SamAttRoot $dryRunWebRoot -DeploymentsDir $testDeploy -DryRun
             if ($LASTEXITCODE -ne 0) { throw "scripts\Register_UpdateWorker.ps1 -DryRun failed" }
 
-            # 1b. PowerShell\*.ps1 Wrapper Scripts DryRun (direct & powershell.exe -File as invoked by BAT\*.bat)
-            & .\PowerShell\Install_Sam_Att.ps1 -Mode FreshInstall -SamAttRoot $dryRunWebRoot -BackupDir $testBackup -DeploymentsDir $testDeploy -FirewallRemoteAddress "10.2.0.0/24" -ConfirmDatabaseTarget -DbPassword "Complex#Pass`$123&456" -NonInteractive -DryRun
-            if ($LASTEXITCODE -ne 0) { throw "PowerShell\Install_Sam_Att.ps1 -DryRun failed" }
-            & .\PowerShell\Update_Sam_Att.ps1 -SamAttRoot $dryRunWebRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -TargetCommit $testCommitSha -ReleaseId $testReleaseId -ApprovedReleasesPath $testPolicyPath -DryRun
-            if ($LASTEXITCODE -ne 0) { throw "PowerShell\Update_Sam_Att.ps1 -DryRun failed" }
-            & .\PowerShell\Deploy_Sam_Att.ps1 -SamAttRoot $dryRunWebRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -TargetCommit $testCommitSha -ReleaseId $testReleaseId -ApprovedReleasesPath $testPolicyPath -DryRun
-            if ($LASTEXITCODE -ne 0) { throw "PowerShell\Deploy_Sam_Att.ps1 -DryRun failed" }
-            & .\PowerShell\Check_Sam_Att.ps1 -SamAttRoot $PWD.Path -BackupDir $testBackup -DeploymentsDir $PWD.Path -TargetCommit $testCommitSha -ReleaseId $testReleaseId -ApprovedReleasesPath $testPolicyPath -DryRun
-            if ($LASTEXITCODE -ne 0) { throw "PowerShell\Check_Sam_Att.ps1 -DryRun failed" }
-            & .\PowerShell\Restart_Sam_Att.ps1 -SamAttRoot $dryRunWebRoot -DeploymentsDir $testDeploy -DryRun
-            if ($LASTEXITCODE -ne 0) { throw "PowerShell\Restart_Sam_Att.ps1 -DryRun failed" }
-            & .\PowerShell\Backup_Sam_Att.ps1 -SamAttRoot $dryRunWebRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -DryRun
-            if ($LASTEXITCODE -ne 0) { throw "PowerShell\Backup_Sam_Att.ps1 -DryRun failed" }
-
-            powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PWD "PowerShell\Update_Sam_Att.ps1") -SamAttRoot $dryRunWebRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -TargetCommit $testCommitSha -ReleaseId $testReleaseId -ApprovedReleasesPath $testPolicyPath -DryRun
-            if ($LASTEXITCODE -ne 0) { throw "powershell.exe -File PowerShell\Update_Sam_Att.ps1 -DryRun failed" }
-            powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PWD "Update_Sam_Att.ps1") -SamAttRoot $dryRunWebRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -TargetCommit $testCommitSha -ReleaseId $testReleaseId -ApprovedReleasesPath $testPolicyPath -DryRun
-            if ($LASTEXITCODE -ne 0) { throw "powershell.exe -File Update_Sam_Att.ps1 -DryRun failed" }
+            # 1b. Direct powershell.exe -File DryRun verification for unified scripts\ and migration scripts
+            powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PWD "scripts\Update.ps1") -SamAttRoot $dryRunWebRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -TargetCommit $testCommitSha -ApprovedReleaseId $testReleaseId -ApprovedReleasesPath $testPolicyPath -DryRun
+            if ($LASTEXITCODE -ne 0) { throw "powershell.exe -File scripts\Update.ps1 -DryRun failed" }
+            powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PWD "scripts\migration\Update_Sam_Att.ps1") -SamAttRoot $dryRunWebRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -TargetCommit $testCommitSha -ReleaseId $testReleaseId -ApprovedReleasesPath $testPolicyPath -DryRun
+            if ($LASTEXITCODE -ne 0) { throw "powershell.exe -File scripts\migration\Update_Sam_Att.ps1 -DryRun failed" }
+            powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PWD "scripts\migration\Backup_Sam_Att.ps1") -SamAttRoot $dryRunWebRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -DryRun
+            if ($LASTEXITCODE -ne 0) { throw "powershell.exe -File scripts\migration\Backup_Sam_Att.ps1 -DryRun failed" }
 
             # 1c. Verify DryRun produced zero side effects against Hash & Directory Baselines
             if (Test-Path $dryRunWebRoot) { throw "DryRun must not create $dryRunWebRoot on disk" }
@@ -1074,7 +1136,7 @@ jobs:
             $unapprovedSha = "f" * 40
             $unapprovedBlocked = $false
             try {
-              & .\Update_Sam_Att.ps1 -SamAttRoot $dryRunWebRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -TargetCommit $unapprovedSha -ApprovedReleasesPath $testPolicyPath -DryRun
+              & .\scripts\migration\Update_Sam_Att.ps1 -SamAttRoot $dryRunWebRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -TargetCommit $unapprovedSha -ApprovedReleasesPath $testPolicyPath -DryRun
             } catch {
               if ($_.Exception.Message -match "UNAPPROVED_TARGET_COMMIT") { $unapprovedBlocked = $true }
             }
@@ -1083,7 +1145,7 @@ jobs:
             # (ii) Production Policy isolation check: passing CI mock commit WITHOUT -ApprovedReleasesPath must REJECT against untouched Production Policy
             $prodIsolationBlocked = $false
             try {
-              & .\Update_Sam_Att.ps1 -SamAttRoot $dryRunWebRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -TargetCommit $testCommitSha -ReleaseId $testReleaseId -DryRun
+              & .\scripts\migration\Update_Sam_Att.ps1 -SamAttRoot $dryRunWebRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -TargetCommit $testCommitSha -ReleaseId $testReleaseId -DryRun
             } catch {
               if ($_.Exception.Message -match "UNAPPROVED_TARGET_COMMIT") { $prodIsolationBlocked = $true }
             }
@@ -1093,13 +1155,13 @@ jobs:
             $mismatchSha = "b" * 40
             $mismatchBlocked = $false
             try {
-              & .\Update_Sam_Att.ps1 -SamAttRoot $dryRunWebRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -TargetCommit $mismatchSha -ReleaseId $testReleaseId -ApprovedReleasesPath $testPolicyPath -DryRun
+              & .\scripts\migration\Update_Sam_Att.ps1 -SamAttRoot $dryRunWebRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -TargetCommit $mismatchSha -ReleaseId $testReleaseId -ApprovedReleasesPath $testPolicyPath -DryRun
             } catch {
               if ($_.Exception.Message -match "TARGET_COMMIT_RELEASE_MISMATCH") { $mismatchBlocked = $true }
             }
             if (-not $mismatchBlocked) { throw "Update_Sam_Att.ps1 must reject Commit/ReleaseId mismatch with TARGET_COMMIT_RELEASE_MISMATCH" }
 
-            & .\Check_Sam_Att.ps1 -SamAttRoot $PWD.Path -BackupDir $testBackup -DeploymentsDir $PWD.Path -TargetCommit $mismatchSha -ReleaseId $testReleaseId -ApprovedReleasesPath $testPolicyPath -DryRun
+            & .\scripts\migration\Check_Sam_Att.ps1 -SamAttRoot $PWD.Path -BackupDir $testBackup -DeploymentsDir $PWD.Path -TargetCommit $mismatchSha -ReleaseId $testReleaseId -ApprovedReleasesPath $testPolicyPath -DryRun
             if ($LASTEXITCODE -eq 0) { throw "Check_Sam_Att.ps1 must fail non-zero on Commit/ReleaseId mismatch" }
 
             # (iv) Floating References (main / latest)
@@ -1114,11 +1176,11 @@ jobs:
                   DryRun               = $true
                 }
                 foreach ($k in $floatingSpec.Keys) { $fArgs[$k] = $floatingSpec[$k] }
-                & .\PowerShell\Update_Sam_Att.ps1 @fArgs
+                & .\scripts\migration\Update_Sam_Att.ps1 @fArgs
               } catch {
                 if ($_.Exception.Message -match "FLOATING_REF_FORBIDDEN") { $floatingBlocked = $true }
               }
-              if (-not $floatingBlocked) { throw "PowerShell\Update_Sam_Att.ps1 must reject floating ref with FLOATING_REF_FORBIDDEN" }
+              if (-not $floatingBlocked) { throw "scripts\migration\Update_Sam_Att.ps1 must reject floating ref with FLOATING_REF_FORBIDDEN" }
             }
 
             # (v) Invalid Policies (Malformed JSON, Invalid Schema, autoUpdate=true, Missing Policy Path)
@@ -1126,7 +1188,7 @@ jobs:
             [System.IO.File]::WriteAllText($malformedPolicyPath, "{not_valid_json", [System.Text.UTF8Encoding]::new($false))
             $malformedRejected = $false
             try {
-              & .\Update_Sam_Att.ps1 -SamAttRoot $dryRunWebRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -TargetCommit $testCommitSha -ApprovedReleasesPath $malformedPolicyPath -DryRun
+              & .\scripts\migration\Update_Sam_Att.ps1 -SamAttRoot $dryRunWebRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -TargetCommit $testCommitSha -ApprovedReleasesPath $malformedPolicyPath -DryRun
             } catch {
               if ($_.Exception.Message -match "INVALID_APPROVED_POLICY_JSON|ConvertFrom-Json") { $malformedRejected = $true }
             }
@@ -1136,7 +1198,7 @@ jobs:
             [System.IO.File]::WriteAllText($invalidSchemaPolicyPath, '{"schemaVersion": 99}', [System.Text.UTF8Encoding]::new($false))
             $schemaRejected = $false
             try {
-              & .\Update_Sam_Att.ps1 -SamAttRoot $dryRunWebRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -TargetCommit $testCommitSha -ApprovedReleasesPath $invalidSchemaPolicyPath -DryRun
+              & .\scripts\migration\Update_Sam_Att.ps1 -SamAttRoot $dryRunWebRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -TargetCommit $testCommitSha -ApprovedReleasesPath $invalidSchemaPolicyPath -DryRun
             } catch {
               if ($_.Exception.Message -match "INVALID_POLICY_SCHEMA") { $schemaRejected = $true }
             }
@@ -1147,7 +1209,7 @@ jobs:
             [System.IO.File]::WriteAllText($autoUpdatePolicyPath, ($autoObj | ConvertTo-Json -Depth 4), [System.Text.UTF8Encoding]::new($false))
             $autoRejected = $false
             try {
-              & .\Update_Sam_Att.ps1 -SamAttRoot $dryRunWebRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -TargetCommit $testCommitSha -ApprovedReleasesPath $autoUpdatePolicyPath -DryRun
+              & .\scripts\migration\Update_Sam_Att.ps1 -SamAttRoot $dryRunWebRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -TargetCommit $testCommitSha -ApprovedReleasesPath $autoUpdatePolicyPath -DryRun
             } catch {
               if ($_.Exception.Message -match "AUTO_UPDATE_POLICY_FORBIDDEN") { $autoRejected = $true }
             }
@@ -1155,20 +1217,20 @@ jobs:
 
             $missingPolicyBlocked = $false
             try {
-              & .\Update_Sam_Att.ps1 -SamAttRoot $dryRunWebRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -TargetCommit $testCommitSha -ApprovedReleasesPath (Join-Path $testFixtureDir "does-not-exist.json") -DryRun
+              & .\scripts\migration\Update_Sam_Att.ps1 -SamAttRoot $dryRunWebRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -TargetCommit $testCommitSha -ApprovedReleasesPath (Join-Path $testFixtureDir "does-not-exist.json") -DryRun
             } catch {
               if ($_.Exception.Message -match "POLICY_MISSING") { $missingPolicyBlocked = $true }
             }
             if (-not $missingPolicyBlocked) { throw "Update_Sam_Att.ps1 must reject missing explicit -ApprovedReleasesPath with POLICY_MISSING" }
 
-            & .\Check_Sam_Att.ps1 -SamAttRoot $PWD.Path -BackupDir $testBackup -DeploymentsDir $PWD.Path -TargetCommit $testCommitSha -ApprovedReleasesPath $autoUpdatePolicyPath -DryRun
+            & .\scripts\migration\Check_Sam_Att.ps1 -SamAttRoot $PWD.Path -BackupDir $testBackup -DeploymentsDir $PWD.Path -TargetCommit $testCommitSha -ApprovedReleasesPath $autoUpdatePolicyPath -DryRun
             if ($LASTEXITCODE -eq 0) { throw "Check_Sam_Att.ps1 must fail non-zero on autoUpdate=true policy" }
 
             # (vi) Unsafe Skip Parameters must never exist
             foreach ($forbiddenFlag in @("-SkipServiceRestart", "-SkipHealthCheck", "-SkipTests", "-AllowDirtyWorkingTree")) {
               $flagRejected = $false
               try {
-                $cmd = Get-Command .\Update_Sam_Att.ps1
+                $cmd = Get-Command .\scripts\migration\Update_Sam_Att.ps1
                 $paramName = $forbiddenFlag.TrimStart('-')
                 if (-not $cmd.Parameters.ContainsKey($paramName)) {
                   $flagRejected = $true
@@ -1180,7 +1242,7 @@ jobs:
                 throw "Update_Sam_Att.ps1 must NOT expose unsafe skip parameter $forbiddenFlag"
               }
             }
-            Write-Host "[PASS] Canonical & Wrapper DryRun, Approved Release Fixture, Negative Guards & Zero Side Effects verified." -ForegroundColor Green
+            Write-Host "[PASS] Canonical & Migration DryRun, Approved Release Fixture, Negative Guards & Zero Side Effects verified." -ForegroundColor Green
           } finally {
             if (Test-Path -LiteralPath $testFixtureDir) {
               Remove-Item -LiteralPath $testFixtureDir -Recurse -Force -ErrorAction SilentlyContinue
@@ -1188,7 +1250,7 @@ jobs:
           }
 
           # 2. Verify HealthCheck TLS Protocol Initialization (Enum::IsDefined + Enum::Parse), Strict Production Guard & Diagnostic Mode JSON Contract
-          $hcScriptText = [System.IO.File]::ReadAllText((Join-Path $PWD "HealthCheck_Sam_Att.ps1"), [System.Text.Encoding]::UTF8)
+          $hcScriptText = [System.IO.File]::ReadAllText((Join-Path $PWD "scripts\migration\HealthCheck_Sam_Att.ps1"), [System.Text.Encoding]::UTF8)
           if ($hcScriptText -match '\[Enum\]::TryParse') {
             throw "UNSUPPORTED_PS51_ENUM_TRYPARSE: HealthCheck_Sam_Att.ps1 must use [Enum]::IsDefined + [Enum]::Parse instead of 3-arg [Enum]::TryParse"
           }
@@ -1215,7 +1277,7 @@ jobs:
           Write-Host "[PASS] PowerShell 5.1 TLS Enum::IsDefined / Enum::Parse initialization verified (Tls13 available & unavailable paths)." -ForegroundColor Green
 
           # 2a. Strict Production Guard: -SkipServiceCheck without -DiagnosticMode MUST fail closed with SKIP_SERVICE_CHECK_FORBIDDEN_IN_PRODUCTION
-          $hcOut = (& .\HealthCheck_Sam_Att.ps1 -SkipServiceCheck -Json) | Out-String
+          $hcOut = (& .\scripts\migration\HealthCheck_Sam_Att.ps1 -SkipServiceCheck -Json) | Out-String
           if ($LASTEXITCODE -eq 0) { throw "HealthCheck_Sam_Att.ps1 must fail when -SkipServiceCheck is used without -DiagnosticMode" }
           $hcObj = $hcOut | ConvertFrom-Json
           if ($hcObj.ok -ne $false -or $hcObj.errorCode -ne "SKIP_SERVICE_CHECK_FORBIDDEN_IN_PRODUCTION") {
@@ -1223,7 +1285,7 @@ jobs:
           }
 
           # 2b. Diagnostic Mode: -SkipServiceCheck -DiagnosticMode -Json initializes TLS cleanly, skips service check, and still fails closed on closed port
-          $diagOut = (& .\HealthCheck_Sam_Att.ps1 -HostName "127.0.0.1" -Port 41099 -AppDir $PWD -TimeoutSec 2 -SkipServiceCheck -DiagnosticMode -Json) | Out-String
+          $diagOut = (& .\scripts\migration\HealthCheck_Sam_Att.ps1 -HostName "127.0.0.1" -Port 41099 -AppDir $PWD -TimeoutSec 2 -SkipServiceCheck -DiagnosticMode -Json) | Out-String
           if ($LASTEXITCODE -eq 0) { throw "Diagnostic HealthCheck against closed port 41099 must fail closed with non-zero exit code" }
           $diagObj = $diagOut | ConvertFrom-Json
           if ($diagObj.ok -ne $false -or $diagObj.serviceStatus -ne "SKIPPED_DIAGNOSTIC" -or $diagObj.diagnosticMode -ne $true) {
@@ -1252,7 +1314,7 @@ jobs:
           # Fail closed when neither release-manifest.json nor .git exists
           $unestablishedBlocked = $false
           try {
-            & .\Backup_Sam_Att.ps1 -SamAttRoot $mockRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -Json | Out-Null
+            & .\scripts\migration\Backup_Sam_Att.ps1 -SamAttRoot $mockRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -Json | Out-Null
           } catch {
             if ($_.Exception.Message -match "RELEASE_IDENTITY_UNESTABLISHED") { $unestablishedBlocked = $true }
           }
@@ -1261,7 +1323,7 @@ jobs:
           $mockProdCommit = "47d25d09755d508c5165796bdcc4493d18414dd5"
           [System.IO.File]::WriteAllText((Join-Path $mockApp "release-manifest.json"), ('{"serviceName":"Sam_Att V2 Standalone","version":"2.0.0","releaseId":"v2.0.0-47d25d09","commitSha":"' + $mockProdCommit + '"}' + "`r`n"), [System.Text.UTF8Encoding]::new($false))
 
-          $backupJson = & .\Backup_Sam_Att.ps1 -SamAttRoot $mockRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -Json
+          $backupJson = & .\scripts\migration\Backup_Sam_Att.ps1 -SamAttRoot $mockRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -Json
           if ($LASTEXITCODE -ne 0) { throw "Backup_Sam_Att.ps1 failed on Windows runner" }
           $manifest = $backupJson | ConvertFrom-Json
           $snapDir = Join-Path $testBackup $manifest.snapshotName
@@ -1279,7 +1341,7 @@ jobs:
           }
 
           # Verify Rollback DryRun succeeds on intact snapshot (even when $testRoot is under 8.3 $env:TEMP and contains spaces)
-          & .\Rollback_Sam_Att.ps1 -SamAttRoot $mockRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -SnapshotDir $snapDir -DryRun
+          & .\scripts\migration\Rollback_Sam_Att.ps1 -SamAttRoot $mockRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -SnapshotDir $snapDir -DryRun
           if ($LASTEXITCODE -ne 0) { throw "Rollback_Sam_Att.ps1 -DryRun failed on intact snapshot" }
 
           $snapServerPath = Join-Path $snapDir "AppSnapshot\server.ts"
@@ -1300,7 +1362,7 @@ jobs:
               throw "Size tampering precondition failed: file length remained $($origServerBytes.Length)"
             }
             try {
-              & .\Rollback_Sam_Att.ps1 -SamAttRoot $mockRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -SnapshotDir $snapDir -SkipServiceRestart | Out-Null
+              & .\scripts\migration\Rollback_Sam_Att.ps1 -SamAttRoot $mockRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -SnapshotDir $snapDir -SkipServiceRestart | Out-Null
               throw "Rollback_Sam_Att.ps1 completed instead of failing with SNAPSHOT_FILE_SIZE_MISMATCH"
             } catch {
               if ($_.Exception.Message -match '^SNAPSHOT_FILE_SIZE_MISMATCH:') {
@@ -1319,7 +1381,7 @@ jobs:
               (Test-Path -LiteralPath (Join-Path $testDeploy "lifecycle.lock"))) {
             throw "Size-mismatch rejection must abort BEFORE acquiring lock, stopping service, or restoring files!"
           }
-          & .\Rollback_Sam_Att.ps1 -SamAttRoot $mockRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -SnapshotDir $snapDir -DryRun
+          & .\scripts\migration\Rollback_Sam_Att.ps1 -SamAttRoot $mockRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -SnapshotDir $snapDir -DryRun
           if ($LASTEXITCODE -ne 0) { throw "Rollback_Sam_Att.ps1 -DryRun failed after restoring original bytes in size-mismatch test" }
 
           # (A2) SHA-256 mismatch with exact original byte length -> must fail with SNAPSHOT_FILE_HASH_MISMATCH before lock/service stop/restore/DB changes
@@ -1332,7 +1394,7 @@ jobs:
               throw "Hash tampering precondition failed: file length changed from $($origServerBytes.Length)"
             }
             try {
-              & .\Rollback_Sam_Att.ps1 -SamAttRoot $mockRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -SnapshotDir $snapDir -SkipServiceRestart | Out-Null
+              & .\scripts\migration\Rollback_Sam_Att.ps1 -SamAttRoot $mockRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -SnapshotDir $snapDir -SkipServiceRestart | Out-Null
               throw "Rollback_Sam_Att.ps1 completed instead of failing with SNAPSHOT_FILE_HASH_MISMATCH"
             } catch {
               if ($_.Exception.Message -match '^SNAPSHOT_FILE_HASH_MISMATCH:') {
@@ -1352,7 +1414,7 @@ jobs:
             throw "Hash-mismatch rejection must abort BEFORE acquiring lock, stopping service, or restoring files!"
           }
           Remove-Item -LiteralPath $appCanaryPath -Force
-          & .\Rollback_Sam_Att.ps1 -SamAttRoot $mockRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -SnapshotDir $snapDir -DryRun
+          & .\scripts\migration\Rollback_Sam_Att.ps1 -SamAttRoot $mockRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -SnapshotDir $snapDir -DryRun
           if ($LASTEXITCODE -ne 0) { throw "Rollback_Sam_Att.ps1 -DryRun failed after restoring original bytes in hash-mismatch test" }
 
           # (B) Missing snapshot file listed in manifest must fail closed
@@ -1360,7 +1422,7 @@ jobs:
           Remove-Item -LiteralPath $nestedSnapFile -Force
           $missingFailed = $false
           try {
-            & .\Rollback_Sam_Att.ps1 -SamAttRoot $mockRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -SnapshotDir $snapDir -DryRun | Out-Null
+            & .\scripts\migration\Rollback_Sam_Att.ps1 -SamAttRoot $mockRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -SnapshotDir $snapDir -DryRun | Out-Null
             throw "Rollback_Sam_Att.ps1 completed instead of failing with SNAPSHOT_FILE_MISSING"
           } catch {
             if ($_.Exception.Message -match '^SNAPSHOT_FILE_MISSING:') {
@@ -1381,7 +1443,7 @@ jobs:
           Set-Content -LiteralPath "$manifestFile.sha256" -Value $newManifestHash -Encoding ASCII
           $traversalFailed = $false
           try {
-            & .\Rollback_Sam_Att.ps1 -SamAttRoot $mockRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -SnapshotDir $snapDir -DryRun | Out-Null
+            & .\scripts\migration\Rollback_Sam_Att.ps1 -SamAttRoot $mockRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -SnapshotDir $snapDir -DryRun | Out-Null
             throw "Rollback_Sam_Att.ps1 completed instead of failing with SNAPSHOT_PATH_TRAVERSAL_REJECTED"
           } catch {
             if ($_.Exception.Message -match '^SNAPSHOT_PATH_TRAVERSAL_REJECTED:') {
@@ -1441,7 +1503,7 @@ jobs:
           [System.IO.File]::WriteAllText($hf12PolicyPath, (($hf12PolicyObj | ConvertTo-Json -Depth 6) + "`r`n"), [System.Text.UTF8Encoding]::new($false))
 
           # Dev git worktree without release-manifest.json must classify DEV_CLEAN_GIT_WORKTREE vs DEV_DIRTY_GIT_WORKTREE
-          $devCleanJson = (& .\Check_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupDir $hf12Backup -DeploymentsDir $hf12Deploy -ApprovedReleasesPath $hf12PolicyPath -DiagnosticMode -DryRun -Json) | Out-String
+          $devCleanJson = (& .\scripts\migration\Check_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupDir $hf12Backup -DeploymentsDir $hf12Deploy -ApprovedReleasesPath $hf12PolicyPath -DiagnosticMode -DryRun -Json) | Out-String
           if ($LASTEXITCODE -ne 0) { throw "Check_Sam_Att.ps1 failed on DEV_CLEAN_GIT_WORKTREE: $devCleanJson" }
           $devCleanObj = $devCleanJson | ConvertFrom-Json
           if ($devCleanObj.installClassification -ne "DEV_CLEAN_GIT_WORKTREE" -or $devCleanObj.currentCommit -ne $staleGitCommit) {
@@ -1449,7 +1511,7 @@ jobs:
           }
 
           Set-Content -LiteralPath (Join-Path $hf12App "untracked_dev_note.txt") -Value "dev" -Encoding ASCII
-          $devDirtyJson = (& .\Check_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupDir $hf12Backup -DeploymentsDir $hf12Deploy -ApprovedReleasesPath $hf12PolicyPath -DiagnosticMode -DryRun -Json) | Out-String
+          $devDirtyJson = (& .\scripts\migration\Check_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupDir $hf12Backup -DeploymentsDir $hf12Deploy -ApprovedReleasesPath $hf12PolicyPath -DiagnosticMode -DryRun -Json) | Out-String
           if ($LASTEXITCODE -ne 0) { throw "Check_Sam_Att.ps1 failed on DEV_DIRTY_GIT_WORKTREE: $devDirtyJson" }
           $devDirtyObj = $devDirtyJson | ConvertFrom-Json
           if ($devDirtyObj.installClassification -ne "DEV_DIRTY_GIT_WORKTREE") {
@@ -1461,7 +1523,7 @@ jobs:
           $appManifestPath = Join-Path $hf12App "release-manifest.json"
           [System.IO.File]::WriteAllText($appManifestPath, ('{"serviceName":"Sam_Att V2 Standalone","version":"2.0.0","releaseId":"' + $authoritativeRelId + '","commitSha":"' + $authoritativeCommit + '"}' + "`r`n"), [System.Text.UTF8Encoding]::new($false))
 
-          $hf12BackupOut = (& .\Backup_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupRootDir $hf12Backup -DeploymentsDir $hf12Deploy -Json) | Out-String
+          $hf12BackupOut = (& .\scripts\migration\Backup_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupRootDir $hf12Backup -DeploymentsDir $hf12Deploy -Json) | Out-String
           if ($LASTEXITCODE -ne 0) { throw "Backup_Sam_Att.ps1 failed on stale .git + release-manifest.json test: $hf12BackupOut" }
           $hf12Man = $hf12BackupOut | ConvertFrom-Json
           if ($hf12Man.commitSha -ne $authoritativeCommit -or $hf12Man.commitHash -ne $authoritativeCommit -or $hf12Man.installClassification -ne "PRODUCTION_ARTIFACT" -or $hf12Man.releaseIdentitySource -ne "release-manifest" -or $hf12Man.staleGitHeadIgnored -ne $true -or $hf12Man.gitHeadCommit -ne $staleGitCommit) {
@@ -1478,12 +1540,12 @@ jobs:
           [System.IO.File]::WriteAllText($appManifestPath, '{"version":"2.0.0","commitSha":"unknown"}', [System.Text.UTF8Encoding]::new($false))
           $corruptAppManBlocked = $false
           try {
-            & .\Backup_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupRootDir $hf12Backup -DeploymentsDir $hf12Deploy -Json | Out-Null
+            & .\scripts\migration\Backup_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupRootDir $hf12Backup -DeploymentsDir $hf12Deploy -Json | Out-Null
           } catch {
             if ($_.Exception.Message -match "INVALID_RELEASE_MANIFEST") { $corruptAppManBlocked = $true }
           }
           if (-not $corruptAppManBlocked) { throw "Backup_Sam_Att.ps1 must fail closed with INVALID_RELEASE_MANIFEST when release-manifest.json is invalid even if .git exists" }
-          & .\Check_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupDir $hf12Backup -DeploymentsDir $hf12Deploy -ApprovedReleasesPath $hf12PolicyPath -DiagnosticMode -DryRun | Out-Null
+          & .\scripts\migration\Check_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupDir $hf12Backup -DeploymentsDir $hf12Deploy -ApprovedReleasesPath $hf12PolicyPath -DiagnosticMode -DryRun | Out-Null
           if ($LASTEXITCODE -eq 0) { throw "Check_Sam_Att.ps1 must fail non-zero when release-manifest.json is invalid!" }
           $global:LASTEXITCODE = 0
           [System.IO.File]::WriteAllText($appManifestPath, $savedAppManifest, [System.Text.UTF8Encoding]::new($false))
@@ -1497,19 +1559,19 @@ jobs:
           Remove-Item -LiteralPath "$hf12LkgPath.sha256" -Force
           $legacyHashOnly = [ordered]@{ snapshotName = $lkgBaseObj.snapshotName; snapshotDir = $lkgBaseObj.snapshotDir; version = "2.0.0"; commitHash = $authoritativeCommit; updatedAt = $lkgBaseObj.updatedAt }
           [System.IO.File]::WriteAllText($hf12LkgPath, ($legacyHashOnly | ConvertTo-Json -Depth 4), [System.Text.UTF8Encoding]::new($false))
-          $chkHashJson = (& .\Check_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupDir $hf12Backup -DeploymentsDir $hf12Deploy -ApprovedReleasesPath $hf12PolicyPath -DiagnosticMode -DryRun -Json) | Out-String
+          $chkHashJson = (& .\scripts\migration\Check_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupDir $hf12Backup -DeploymentsDir $hf12Deploy -ApprovedReleasesPath $hf12PolicyPath -DiagnosticMode -DryRun -Json) | Out-String
           if ($LASTEXITCODE -ne 0) { throw "Check_Sam_Att.ps1 must accept legacy commitHash-only last_known_good.json: $chkHashJson" }
           $chkHashObj = $chkHashJson | ConvertFrom-Json
           if ($chkHashObj.lkgMetadataFormat -ne "commitHash-only" -or $chkHashObj.installClassification -ne "PRODUCTION_ARTIFACT") {
             throw "Unexpected Check_Sam_Att classification/format for legacy commitHash-only LKG: $chkHashJson"
           }
-          & .\Rollback_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupRootDir $hf12Backup -DeploymentsDir $hf12Deploy -UseLastKnownGood -RequireApprovedRelease -DryRun
+          & .\scripts\migration\Rollback_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupRootDir $hf12Backup -DeploymentsDir $hf12Deploy -UseLastKnownGood -RequireApprovedRelease -DryRun
           if ($LASTEXITCODE -ne 0) { throw "Rollback_Sam_Att.ps1 must support legacy commitHash-only LKG" }
 
           # (B2) commitSha-only LKG
           $shaOnlyObj = [ordered]@{ snapshotName = $lkgBaseObj.snapshotName; snapshotDir = $lkgBaseObj.snapshotDir; version = "2.0.0"; commitSha = $authoritativeCommit; updatedAt = $lkgBaseObj.updatedAt }
           [System.IO.File]::WriteAllText($hf12LkgPath, ($shaOnlyObj | ConvertTo-Json -Depth 4), [System.Text.UTF8Encoding]::new($false))
-          $chkShaJson = (& .\Check_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupDir $hf12Backup -DeploymentsDir $hf12Deploy -ApprovedReleasesPath $hf12PolicyPath -DiagnosticMode -DryRun -Json) | Out-String
+          $chkShaJson = (& .\scripts\migration\Check_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupDir $hf12Backup -DeploymentsDir $hf12Deploy -ApprovedReleasesPath $hf12PolicyPath -DiagnosticMode -DryRun -Json) | Out-String
           if ($LASTEXITCODE -ne 0) { throw "Check_Sam_Att.ps1 must accept commitSha-only last_known_good.json: $chkShaJson" }
           if ((($chkShaJson | ConvertFrom-Json).lkgMetadataFormat) -ne "commitSha-only") {
             throw "Expected lkgMetadataFormat=commitSha-only: $chkShaJson"
@@ -1518,14 +1580,14 @@ jobs:
           # (B3) Conflicting commitHash vs commitSha MUST fail closed
           $conflictObj = [ordered]@{ snapshotName = $lkgBaseObj.snapshotName; snapshotDir = $lkgBaseObj.snapshotDir; version = "2.0.0"; commitSha = $authoritativeCommit; commitHash = $staleGitCommit; updatedAt = $lkgBaseObj.updatedAt }
           [System.IO.File]::WriteAllText($hf12LkgPath, ($conflictObj | ConvertTo-Json -Depth 4), [System.Text.UTF8Encoding]::new($false))
-          $conflictCheckJson = (& .\Check_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupDir $hf12Backup -DeploymentsDir $hf12Deploy -ApprovedReleasesPath $hf12PolicyPath -DiagnosticMode -DryRun -Json) | Out-String
+          $conflictCheckJson = (& .\scripts\migration\Check_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupDir $hf12Backup -DeploymentsDir $hf12Deploy -ApprovedReleasesPath $hf12PolicyPath -DiagnosticMode -DryRun -Json) | Out-String
           if ($LASTEXITCODE -eq 0 -or (($conflictCheckJson | ConvertFrom-Json).backupValidationError -notmatch "CONFLICTING_COMMIT_METADATA")) {
             throw "Check_Sam_Att.ps1 must fail closed with CONFLICTING_COMMIT_METADATA when commitSha != commitHash: $conflictCheckJson"
           }
           $global:LASTEXITCODE = 0
           $conflictRbBlocked = $false
           try {
-            & .\Rollback_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupRootDir $hf12Backup -DeploymentsDir $hf12Deploy -UseLastKnownGood -DryRun | Out-Null
+            & .\scripts\migration\Rollback_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupRootDir $hf12Backup -DeploymentsDir $hf12Deploy -UseLastKnownGood -DryRun | Out-Null
           } catch {
             if ($_.Exception.Message -match "CONFLICTING_COMMIT_METADATA") { $conflictRbBlocked = $true }
           }
@@ -1537,7 +1599,7 @@ jobs:
           $unapprovedRbPol = Join-Path $hf12Deploy "approved-no-rollback.json"
           $noRbObj = [ordered]@{ schemaVersion = 1; autoUpdate = $false; allowedRepository = "jk9krnvb6g-ai/Sam_Att-V2-Standalone"; allowedBranch = "main"; updatedAt = "2026-12-03T00:00:00.000Z"; approvedReleases = @([ordered]@{ id = $authoritativeRelId; version = "2.0.0"; releaseTag = "v2.0.0"; commitSha = $authoritativeCommit; artifactSha256 = ("d" * 64); minSchemaVersion = "006"; publishedAt = "2026-12-01T00:00:00.000Z"; provenance = "ci"; notesThai = "NoRB"; rollbackAllowed = $false }) }
           [System.IO.File]::WriteAllText($unapprovedRbPol, ($noRbObj | ConvertTo-Json -Depth 6), [System.Text.UTF8Encoding]::new($false))
-          $noRbChkJson = (& .\Check_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupDir $hf12Backup -DeploymentsDir $hf12Deploy -ApprovedReleasesPath $unapprovedRbPol -DiagnosticMode -DryRun -Json) | Out-String
+          $noRbChkJson = (& .\scripts\migration\Check_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupDir $hf12Backup -DeploymentsDir $hf12Deploy -ApprovedReleasesPath $unapprovedRbPol -DiagnosticMode -DryRun -Json) | Out-String
           if ($LASTEXITCODE -eq 0 -or (($noRbChkJson | ConvertFrom-Json).backupValidationError -notmatch "ROLLBACK_NOT_APPROVED")) {
             throw "Check_Sam_Att.ps1 must fail non-zero with ROLLBACK_NOT_APPROVED when backup commit rollbackAllowed=false: $noRbChkJson"
           }
@@ -1561,14 +1623,14 @@ jobs:
           [System.IO.File]::WriteAllText("$hf12LkgPath.sha256", ($bugLkgSha + "`r`n"), [System.Text.Encoding]::ASCII)
 
           # Rollback and Check MUST reject SNAPSHOT_IDENTITY_MISMATCH before reconciliation!
-          $mismatchChk = (& .\Check_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupDir $hf12Backup -DeploymentsDir $hf12Deploy -ApprovedReleasesPath $hf12PolicyPath -DiagnosticMode -DryRun -Json) | Out-String
+          $mismatchChk = (& .\scripts\migration\Check_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupDir $hf12Backup -DeploymentsDir $hf12Deploy -ApprovedReleasesPath $hf12PolicyPath -DiagnosticMode -DryRun -Json) | Out-String
           if ($LASTEXITCODE -eq 0 -or (($mismatchChk | ConvertFrom-Json).backupValidationError -notmatch "SNAPSHOT_IDENTITY_MISMATCH")) {
             throw "Check_Sam_Att.ps1 must fail with SNAPSHOT_IDENTITY_MISMATCH when backup-manifest.json disagrees with AppSnapshot\release-manifest.json: $mismatchChk"
           }
           $global:LASTEXITCODE = 0
           $mismatchRbBlocked = $false
           try {
-            & .\Rollback_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupRootDir $hf12Backup -DeploymentsDir $hf12Deploy -SnapshotDir $hf12SnapDir -DryRun | Out-Null
+            & .\scripts\migration\Rollback_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupRootDir $hf12Backup -DeploymentsDir $hf12Deploy -SnapshotDir $hf12SnapDir -DryRun | Out-Null
           } catch {
             if ($_.Exception.Message -match "SNAPSHOT_IDENTITY_MISMATCH") { $mismatchRbBlocked = $true }
           }
@@ -1577,7 +1639,7 @@ jobs:
           # Reconcile must require independent evidence first
           $noEvidenceBlocked = $false
           try {
-            & .\Reconcile_BackupMetadata_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupRootDir $hf12Backup -DeploymentsDir $hf12Deploy -SnapshotDir $hf12SnapDir -ApprovedReleasesPath $hf12PolicyPath | Out-Null
+            & .\scripts\migration\Reconcile_BackupMetadata_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupRootDir $hf12Backup -DeploymentsDir $hf12Deploy -SnapshotDir $hf12SnapDir -ApprovedReleasesPath $hf12PolicyPath | Out-Null
           } catch {
             if ($_.Exception.Message -match "INDEPENDENT_EVIDENCE_REQUIRED") { $noEvidenceBlocked = $true }
           }
@@ -1595,17 +1657,17 @@ jobs:
           [System.IO.File]::WriteAllText($extraFile, "extra", [System.Text.UTF8Encoding]::new($false))
           $extraRejected = $false
           try {
-            & .\Reconcile_BackupMetadata_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupRootDir $hf12Backup -DeploymentsDir $hf12Deploy -SnapshotDir $hf12SnapDir -ApprovedReleasesPath $hf12PolicyPath | Out-Null
+            & .\scripts\migration\Reconcile_BackupMetadata_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupRootDir $hf12Backup -DeploymentsDir $hf12Deploy -SnapshotDir $hf12SnapDir -ApprovedReleasesPath $hf12PolicyPath | Out-Null
           } catch {
             if ($_.Exception.Message -match "SNAPSHOT_UNEXPECTED_EXTRA_FILES|SNAPSHOT_FILE_COUNT_MISMATCH") { $extraRejected = $true }
           }
           if (-not $extraRejected) { throw "Reconcile_BackupMetadata_Sam_Att.ps1 must reject unexpected extra files in AppSnapshot" }
           Remove-Item -LiteralPath $extraFile -Force
 
-          # Default DryRun via root + PowerShell wrapper must make ZERO disk/lock/LKG changes
+          # Default DryRun must make ZERO disk/lock/LKG changes
           $preDryManHash = (Get-FileHash -LiteralPath $hf12ManifestFile -Algorithm SHA256).Hash
           $preDryLkgHash = (Get-FileHash -LiteralPath $hf12LkgPath -Algorithm SHA256).Hash
-          $dryRecOut = (& .\PowerShell\Reconcile_BackupMetadata_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupRootDir $hf12Backup -DeploymentsDir $hf12Deploy -SnapshotDir $hf12SnapDir -ApprovedReleasesPath $hf12PolicyPath -Json) | Out-String
+          $dryRecOut = (& .\scripts\migration\Reconcile_BackupMetadata_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupRootDir $hf12Backup -DeploymentsDir $hf12Deploy -SnapshotDir $hf12SnapDir -ApprovedReleasesPath $hf12PolicyPath -Json) | Out-String
           if ($LASTEXITCODE -ne 0) { throw "Reconcile DryRun failed: $dryRecOut" }
           $dryRecObj = $dryRecOut | ConvertFrom-Json
           if ($dryRecObj.applied -ne $false -or $dryRecObj.correctedCommitSha -ne $authoritativeCommit -or $dryRecObj.databaseTouched -ne $false -or $dryRecObj.serviceStopped -ne $false) {
@@ -1618,7 +1680,7 @@ jobs:
           # -Apply without confirmation must reject CONFIRMATION_REQUIRED
           $confirmBlocked = $false
           try {
-            & .\Reconcile_BackupMetadata_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupRootDir $hf12Backup -DeploymentsDir $hf12Deploy -SnapshotDir $hf12SnapDir -ApprovedReleasesPath $hf12PolicyPath -Apply -NonInteractive | Out-Null
+            & .\scripts\migration\Reconcile_BackupMetadata_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupRootDir $hf12Backup -DeploymentsDir $hf12Deploy -SnapshotDir $hf12SnapDir -ApprovedReleasesPath $hf12PolicyPath -Apply -NonInteractive | Out-Null
           } catch {
             if ($_.Exception.Message -match "CONFIRMATION_REQUIRED") { $confirmBlocked = $true }
           }
@@ -1631,7 +1693,7 @@ jobs:
           }
 
           # Apply Reconciliation
-          $applyOut = (& .\Reconcile_BackupMetadata_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupRootDir $hf12Backup -DeploymentsDir $hf12Deploy -SnapshotDir $hf12SnapDir -ApprovedReleasesPath $hf12PolicyPath -Apply -ConfirmReconciliation "RECONCILE_BACKUP_METADATA" -NonInteractive -Json) | Out-String
+          $applyOut = (& .\scripts\migration\Reconcile_BackupMetadata_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupRootDir $hf12Backup -DeploymentsDir $hf12Deploy -SnapshotDir $hf12SnapDir -ApprovedReleasesPath $hf12PolicyPath -Apply -ConfirmReconciliation "RECONCILE_BACKUP_METADATA" -NonInteractive -Json) | Out-String
           if ($LASTEXITCODE -ne 0) { throw "Reconcile -Apply failed: $applyOut" }
           $applyObj = $applyOut | ConvertFrom-Json
           if ($applyObj.correctedCommitSha -ne $authoritativeCommit -or $applyObj.lkgUpdated -ne $true -or -not (Test-Path -LiteralPath $applyObj.originalsBackupDir -PathType Container)) {
@@ -1650,14 +1712,13 @@ jobs:
           }
 
           # After Reconciliation, Check_Sam_Att and Rollback_Sam_Att MUST PASS!
-          & .\Check_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupDir $hf12Backup -DeploymentsDir $hf12Deploy -ApprovedReleasesPath $hf12PolicyPath -DiagnosticMode -DryRun
+          & .\scripts\migration\Check_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupDir $hf12Backup -DeploymentsDir $hf12Deploy -ApprovedReleasesPath $hf12PolicyPath -DiagnosticMode -DryRun
           if ($LASTEXITCODE -ne 0) { throw "Check_Sam_Att.ps1 must PASS after safe backup metadata reconciliation!" }
-          & .\Rollback_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupRootDir $hf12Backup -DeploymentsDir $hf12Deploy -UseLastKnownGood -RequireApprovedRelease -DryRun
+          & .\scripts\migration\Rollback_Sam_Att.ps1 -SamAttRoot $hf12Root -BackupRootDir $hf12Backup -DeploymentsDir $hf12Deploy -UseLastKnownGood -RequireApprovedRelease -DryRun
           if ($LASTEXITCODE -ne 0) { throw "Rollback_Sam_Att.ps1 must PASS after safe backup metadata reconciliation!" }
 
           # 5. HOTFIX #12-#18: Production Isolation Guards, PS 5.1 Collection Safety (0/1/N/Retention), SID NTFS ACL Preservation & Scenarios A-H
-          $reconcileText = [System.IO.File]::ReadAllText((Join-Path $PWD "Reconcile_BackupMetadata_Sam_Att.ps1"), [System.Text.Encoding]::UTF8)
-          $reconcileWrapperText = [System.IO.File]::ReadAllText((Join-Path $PWD "PowerShell\Reconcile_BackupMetadata_Sam_Att.ps1"), [System.Text.Encoding]::UTF8)
+          $reconcileText = [System.IO.File]::ReadAllText((Join-Path $PWD "scripts\migration\Reconcile_BackupMetadata_Sam_Att.ps1"), [System.Text.Encoding]::UTF8)
           if ($reconcileText -match '\[System\.IO\.File\]::Replace\s*\([^,]+,[^,]+,\s*\$null') {
             throw "UNSAFE_PS51_FILE_REPLACE: Reconcile_BackupMetadata_Sam_Att.ps1 must never pass `$null to [System.IO.File]::Replace"
           }
@@ -1671,8 +1732,8 @@ jobs:
             throw "MISSING_DOTNET_ACL_PROPERTY: Get-SamAttFileSecuritySnapshot must read native `$sec.AreAccessRulesProtected!"
           }
           foreach ($forbiddenProdHook in @("TestFaultInjectionPhase", "SAM_ATT_CI_FAULT_INJECTION", "SimulateFailureAfterBackup", "SimulateAclRestorationFailure", "SimulateRecoveryFailure", "SimulatePreReplaceFailure")) {
-            if ($reconcileText.Contains($forbiddenProdHook) -or $reconcileWrapperText.Contains($forbiddenProdHook)) {
-              throw "FORBIDDEN_PRODUCTION_FAULT_HOOK: Production reconciliation scripts must NOT expose '$forbiddenProdHook'!"
+            if ($reconcileText.Contains($forbiddenProdHook)) {
+              throw "FORBIDDEN_PRODUCTION_FAULT_HOOK: Production reconciliation script must NOT expose '$forbiddenProdHook'!"
             }
           }
           if ($reconcileText -notmatch 'Assert-SamAttIsolatedCiHookTarget') {
@@ -1694,131 +1755,43 @@ jobs:
           }
           Write-Host "[PASS] HOTFIX #12-#18: Production Fault-Hook Removal, Collection Safety (0/1/N), SID-Based NTFS ACL Preservation & Scenarios A-H verified." -ForegroundColor Green
 
-          # 6. HOTFIX #12 FINAL COMPLETION (FIX A): Real CMD.exe Execution Regression Tests for All 6 BAT Launchers, Parameter Forwarding, Exit Codes & External Tools/ Execution
-          foreach ($batRel in @(
-            "BAT\Check_Sam_Att.bat", "BAT\Install_Sam_Att.bat", "BAT\Update_Sam_Att.bat", "BAT\Rollback_Sam_Att.bat", "BAT\Backup_Sam_Att.bat", "BAT\Restart_Sam_Att.bat",
-            "Check_Sam_Att.bat", "Install_Sam_Att.bat", "Update_Sam_Att.bat", "Rollback_Sam_Att.bat", "Backup_Sam_Att.bat", "Restart_Sam_Att.bat"
+          # 6. SAM-DEV V1.4 Single Lifecycle Interface & Source Tree Simplification Verification
+          foreach ($removedDir in @("BAT", "PowerShell", "Service", "Docs")) {
+            if (Test-Path -LiteralPath (Join-Path $PWD $removedDir)) {
+              throw "LEGACY_DUPLICATE_DIR_REMAINS: Consolidated directory '$removedDir' must not exist at repository root."
+            }
+          }
+          $v14DryRoot = Join-Path $testRoot "V14SingleInterfaceDry"
+          foreach ($v14Call in @(
+            @{ Script = "scripts\Install.ps1";     Args = @("-ApplicationRoot", $v14DryRoot, "-DryRun", "-Json") },
+            @{ Script = "scripts\Configure.ps1";   Args = @("-ApplicationRoot", $v14DryRoot, "-Mode", "Validate", "-DryRun", "-Json") },
+            @{ Script = "scripts\Manage.ps1";      Args = @("-ApplicationRoot", $v14DryRoot, "-Action", "Status", "-DryRun", "-Json") },
+            @{ Script = "scripts\Backup.ps1";      Args = @("-ApplicationRoot", $v14DryRoot, "-Scope", "Config", "-DryRun", "-Json") },
+            @{ Script = "scripts\Migrate.ps1";     Args = @("-ApplicationRoot", $v14DryRoot, "-Mode", "Audit", "-DryRun", "-Json") },
+            @{ Script = "scripts\HealthCheck.ps1"; Args = @("-ApplicationRoot", $v14DryRoot, "-Offline", "-Json") },
+            @{ Script = "scripts\Uninstall.ps1";   Args = @("-ApplicationRoot", $v14DryRoot, "-DryRun", "-Json") }
           )) {
-            $batText = [System.IO.File]::ReadAllText((Join-Path $PWD $batRel), [System.Text.Encoding]::UTF8)
-            if ($batText -match '[^\x00-\x7F]') { throw "NON_ASCII_BAT_REJECTED: $batRel contains non-ASCII chars" }
-            foreach ($echoLine in ($batText -split "`r?`n" | Where-Object { $_ -match '^\s*echo\b' })) {
-              $unescaped = $echoLine -replace '\^[&|<>^]', ''
-              if ($unescaped -match '[&|<>]') {
-                throw "UNESCAPED_CMD_METACHAR_IN_BAT: $batRel echo line contains unescaped metacharacter: $echoLine"
+            $v14FullPath = Join-Path $PWD $v14Call.Script
+            $v14Res = Invoke-SamAttNativeCommand -Executable (Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe") -Arguments (@("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $v14FullPath) + $v14Call.Args) -WorkingDirectory $PWD.Path -AllowNonZeroExit
+            if ($v14Call.Script -eq "scripts\HealthCheck.ps1") {
+              if ($v14Res.ExitCode -eq 0) {
+                throw "scripts\HealthCheck.ps1 -Offline on non-existent root must fail closed with non-zero exit code."
               }
+            } elseif ($v14Res.ExitCode -ne 0) {
+              throw "SAM-DEV V1.4 script '$($v14Call.Script)' DryRun failed (Exit=$($v14Res.ExitCode)): $($v14Res.StdOut) $($v14Res.StdErr)"
             }
           }
-
-          $invokeCmdBat = {
-            param([string]$BatPath, [string]$ArgString)
-            $cmdLine = 'call "' + $BatPath + '"'
-            if (-not [string]::IsNullOrWhiteSpace($ArgString)) { $cmdLine += ' ' + $ArgString }
-            $prevErrPref = $ErrorActionPreference
-            $ErrorActionPreference = "Continue"
-            try {
-              $outLines = & cmd.exe /d /c $cmdLine 2>&1
-              $cmdExitCode = $LASTEXITCODE
-            } finally {
-              $ErrorActionPreference = $prevErrPref
-            }
-            $joinedOutput = if ($null -eq $outLines) { "" } else { (($outLines | ForEach-Object { [string]$_ }) -join "`n") }
-            return [PSCustomObject]@{
-              ExitCode = $cmdExitCode
-              Output   = $joinedOutput
-            }
-          }
-
-          # (6a) Test all 6 BAT launchers in BAT\ and Check_Sam_Att.bat in repo root via real cmd.exe
-          $rCheckBat = & $invokeCmdBat (Join-Path $PWD "BAT\Check_Sam_Att.bat") ('-SamAttRoot "' + $hf12Root + '" -BackupDir "' + $hf12Backup + '" -DeploymentsDir "' + $hf12Deploy + '" -ApprovedReleasesPath "' + $hf12PolicyPath + '" -DiagnosticMode -DryRun -Json')
-          if ($rCheckBat.ExitCode -ne 0 -or ($rCheckBat.Output -match 'is not recognized') -or ($rCheckBat.Output -notmatch '"ok":\s*true') -or ($rCheckBat.Output -notmatch '"readOnlyMode":\s*true')) {
-            throw "BAT\Check_Sam_Att.bat real CMD execution failed (Exit=$($rCheckBat.ExitCode)): $($rCheckBat.Output)"
-          }
-          $rRootCheckBat = & $invokeCmdBat (Join-Path $PWD "Check_Sam_Att.bat") ('-SamAttRoot "' + $hf12Root + '" -BackupDir "' + $hf12Backup + '" -DeploymentsDir "' + $hf12Deploy + '" -ApprovedReleasesPath "' + $hf12PolicyPath + '" -DiagnosticMode -DryRun')
-          if ($rRootCheckBat.ExitCode -ne 0 -or ($rRootCheckBat.Output -match 'is not recognized')) {
-            throw "Root Check_Sam_Att.bat real CMD execution failed (Exit=$($rRootCheckBat.ExitCode)): $($rRootCheckBat.Output)"
-          }
-          $rCheckFailBat = & $invokeCmdBat (Join-Path $PWD "BAT\Check_Sam_Att.bat") ('-SamAttRoot "' + $hf12Root + '" -BackupDir "' + $hf12Backup + '" -DeploymentsDir "' + $hf12Deploy + '" -TargetCommit main -DiagnosticMode -DryRun')
-          if ($rCheckFailBat.ExitCode -eq 0) {
-            throw "BAT\Check_Sam_Att.bat must propagate non-zero exit code for invalid -TargetCommit main"
-          }
-          $global:LASTEXITCODE = 0
-
-          $cmdDryWebRoot = Join-Path $testRoot "CmdDryWebRoot"
-          $rInstallBat = & $invokeCmdBat (Join-Path $PWD "BAT\Install_Sam_Att.bat") ('-Mode FreshInstall -SamAttRoot "' + $cmdDryWebRoot + '" -BackupDir "' + $testBackup + '" -DeploymentsDir "' + $testDeploy + '" -FirewallRemoteAddress "10.2.0.0/24" -ConfirmDatabaseTarget -DbPassword "CmdTestPassword123" -NonInteractive -DryRun')
-          if ($rInstallBat.ExitCode -ne 0 -or (Test-Path $cmdDryWebRoot)) {
-            throw "BAT\Install_Sam_Att.bat -DryRun failed or created files (Exit=$($rInstallBat.ExitCode)): $($rInstallBat.Output)"
-          }
-
-          $rUpdateBat = & $invokeCmdBat (Join-Path $PWD "BAT\Update_Sam_Att.bat") ('-SamAttRoot "' + $hf12Root + '" -BackupRootDir "' + $hf12Backup + '" -DeploymentsDir "' + $hf12Deploy + '" -TargetCommit "' + $authoritativeCommit + '" -ReleaseId "' + $authoritativeRelId + '" -ApprovedReleasesPath "' + $hf12PolicyPath + '" -DryRun')
-          if ($rUpdateBat.ExitCode -ne 0 -or ($rUpdateBat.Output -notmatch $authoritativeCommit)) {
-            throw "BAT\Update_Sam_Att.bat -DryRun failed or did not forward parameters (Exit=$($rUpdateBat.ExitCode)): $($rUpdateBat.Output)"
-          }
-          $rUpdateFailBat = & $invokeCmdBat (Join-Path $PWD "BAT\Update_Sam_Att.bat") ('-SamAttRoot "' + $hf12Root + '" -BackupRootDir "' + $hf12Backup + '" -DeploymentsDir "' + $hf12Deploy + '" -TargetCommit main -DryRun')
-          if ($rUpdateFailBat.ExitCode -eq 0) {
-            throw "BAT\Update_Sam_Att.bat must propagate non-zero exit code on floating ref main"
-          }
-          $global:LASTEXITCODE = 0
-
-          $rRollbackBat = & $invokeCmdBat (Join-Path $PWD "BAT\Rollback_Sam_Att.bat") ('-SamAttRoot "' + $hf12Root + '" -BackupRootDir "' + $hf12Backup + '" -DeploymentsDir "' + $hf12Deploy + '" -UseLastKnownGood -RequireApprovedRelease -DryRun')
-          if ($rRollbackBat.ExitCode -ne 0) {
-            throw "BAT\Rollback_Sam_Att.bat -DryRun failed (Exit=$($rRollbackBat.ExitCode)): $($rRollbackBat.Output)"
-          }
-
-          $rBackupBat = & $invokeCmdBat (Join-Path $PWD "BAT\Backup_Sam_Att.bat") ('-SamAttRoot "' + $hf12Root + '" -BackupRootDir "' + $hf12Backup + '" -DeploymentsDir "' + $hf12Deploy + '" -DryRun')
-          if ($rBackupBat.ExitCode -ne 0) {
-            throw "BAT\Backup_Sam_Att.bat -DryRun failed (Exit=$($rBackupBat.ExitCode)): $($rBackupBat.Output)"
-          }
-
-          $rRestartBat = & $invokeCmdBat (Join-Path $PWD "BAT\Restart_Sam_Att.bat") ('-SamAttRoot "' + $hf12Root + '" -DeploymentsDir "' + $hf12Deploy + '" -DryRun')
-          if ($rRestartBat.ExitCode -ne 0) {
-            throw "BAT\Restart_Sam_Att.bat -DryRun failed (Exit=$($rRestartBat.ExitCode)): $($rRestartBat.Output)"
-          }
-
-          # (6b) External Tools/ directory execution (both <Root>\Tools\ and custom Tools\ via SAM_ATT_APP_DIR) & missing-script exit 1
-          $extRoot = Join-Path $testRoot "ExtSamAttRoot"
-          $extApp  = Join-Path $extRoot "App"
-          $extTools = Join-Path $extRoot "Tools"
-          $customExtTools = Join-Path $testRoot "ExternalDeployTools"
-          $isolatedEmptyTools = Join-Path $testRoot "EmptyToolsOnly"
-          New-Item -ItemType Directory -Path $extApp, (Join-Path $extApp "PowerShell"), (Join-Path $extApp "scripts"), $extTools, $customExtTools, $isolatedEmptyTools -Force | Out-Null
-          Copy-Item -Path "*.ps1", "package.json", "approved-releases.json" -Destination $extApp -Force
-          Copy-Item -Path "PowerShell\*.ps1" -Destination (Join-Path $extApp "PowerShell") -Force
-          Copy-Item -Path "scripts\*.ps1" -Destination (Join-Path $extApp "scripts") -Force
-          Copy-Item -Path "BAT\*.bat" -Destination $extTools -Force
-          Copy-Item -Path "BAT\Check_Sam_Att.bat" -Destination $customExtTools -Force
-          Copy-Item -Path "BAT\Check_Sam_Att.bat" -Destination $isolatedEmptyTools -Force
-
-          $rToolsCheck = & $invokeCmdBat (Join-Path $extTools "Check_Sam_Att.bat") ('-SamAttRoot "' + $hf12Root + '" -BackupDir "' + $hf12Backup + '" -DeploymentsDir "' + $hf12Deploy + '" -ApprovedReleasesPath "' + $hf12PolicyPath + '" -DiagnosticMode -DryRun')
-          if ($rToolsCheck.ExitCode -ne 0 -or ($rToolsCheck.Output -match 'is not recognized')) {
-            throw "External Tools\Check_Sam_Att.bat execution failed (Exit=$($rToolsCheck.ExitCode)): $($rToolsCheck.Output)"
-          }
-          $rToolsBackup = & $invokeCmdBat (Join-Path $extTools "Backup_Sam_Att.bat") ('-SamAttRoot "' + $hf12Root + '" -BackupRootDir "' + $hf12Backup + '" -DeploymentsDir "' + $hf12Deploy + '" -DryRun')
-          if ($rToolsBackup.ExitCode -ne 0) {
-            throw "External Tools\Backup_Sam_Att.bat execution failed (Exit=$($rToolsBackup.ExitCode)): $($rToolsBackup.Output)"
-          }
-
-          $env:SAM_ATT_APP_DIR = $extApp
-          try {
-            $rEnvToolsCheck = & $invokeCmdBat (Join-Path $customExtTools "Check_Sam_Att.bat") ('-SamAttRoot "' + $hf12Root + '" -BackupDir "' + $hf12Backup + '" -DeploymentsDir "' + $hf12Deploy + '" -ApprovedReleasesPath "' + $hf12PolicyPath + '" -DiagnosticMode -DryRun')
-            if ($rEnvToolsCheck.ExitCode -ne 0) {
-              throw "External Tools\Check_Sam_Att.bat with SAM_ATT_APP_DIR failed (Exit=$($rEnvToolsCheck.ExitCode)): $($rEnvToolsCheck.Output)"
-            }
-          } finally {
-            Remove-Item Env:SAM_ATT_APP_DIR -ErrorAction SilentlyContinue
-          }
-
-          $rMissingPs = & $invokeCmdBat (Join-Path $isolatedEmptyTools "Check_Sam_Att.bat") '-DryRun'
-          if ($rMissingPs.ExitCode -ne 1 -or ($rMissingPs.Output -notmatch 'Could not locate Check_Sam_Att\.ps1')) {
-            throw "Empty external Tools\Check_Sam_Att.bat must return exit code 1 when Check_Sam_Att.ps1 is missing (Exit=$($rMissingPs.ExitCode)): $($rMissingPs.Output)"
+          if (Test-Path -LiteralPath $v14DryRoot) {
+            throw "SAM-DEV V1.4 DryRun checks must not create '$v14DryRoot' on disk."
           }
           $global:LASTEXITCODE = 0
           if ($LASTEXITCODE -ne 0) {
             throw "READINESS_UNEXPECTED_LASTEXITCODE: Unexpected non-zero LASTEXITCODE ($LASTEXITCODE) remained at Readiness completion."
           }
-          Write-Host "[PASS] FIX A: All 6 BAT Launchers real CMD.exe execution, parameter forwarding, exit codes & external Tools/ resolution verified." -ForegroundColor Green
+          Write-Host "[PASS] SAM-DEV V1.4 Single Lifecycle Interface (scripts/*.ps1) and legacy wrapper removal verified." -ForegroundColor Green
 
           Remove-Item -Path $testRoot -Recurse -Force -ErrorAction SilentlyContinue
-          Write-Host "[PASS] All Windows Server PowerShell 5.1 Readiness & HOTFIX #12 Checks Succeeded." -ForegroundColor Green
+          Write-Host "[PASS] All Windows Server PowerShell 5.1 Readiness & SAM-DEV V1.4 Checks Succeeded." -ForegroundColor Green
           exit 0
 
       - name: Run Real Windows Production Upgrade Pipeline Regression Harness (P0-01 to P0-09)

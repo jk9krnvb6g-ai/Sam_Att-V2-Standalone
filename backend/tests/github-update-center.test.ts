@@ -654,8 +654,9 @@ test('GitHub Update Center, Thai Changelog, RBAC & 422 Diagnostics Suite', async
       assert.equal(d4.failedStepName, 'Test & Build');
       assert.equal(d4.rollbackStatus, 'ROLLED_BACK_CODE');
 
-      const bat = fs.readFileSync(path.resolve(process.cwd(), 'deployment', 'Deploy_Sam_Att.bat'), 'utf8');
-      assert.ok(bat.includes('PREFLIGHT_ADMIN_PRIVILEGE_REQUIRED'));
+      assert.equal(fs.existsSync(path.resolve(process.cwd(), 'deployment', 'Deploy_Sam_Att.bat')), false, 'Legacy deployment/Deploy_Sam_Att.bat wrapper must be removed');
+      const unifiedUpdate = fs.readFileSync(path.resolve(process.cwd(), 'scripts', 'Update.ps1'), 'utf8');
+      assert.ok(/^[\x00-\x7F]*$/.test(unifiedUpdate), 'scripts/Update.ps1 MUST remain strictly 7-bit ASCII');
     });
 
     // -----------------------------------------------------------------------

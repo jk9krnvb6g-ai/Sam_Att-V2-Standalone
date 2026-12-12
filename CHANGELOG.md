@@ -2,6 +2,57 @@
 
 ---
 
+## [v2.0.0 — SAM-DEV V1.4 STRICT SOURCE TREE SIMPLIFICATION: Single Lifecycle Interface, Minimal Root & Canonical Lowercase Docs] — 2026-12-12
+
+ปรับโครงสร้าง Source Tree ของ **SAM_ATT V2 Standalone** ตามหลัก **REPLACE / CONSOLIDATE / REMOVE** เพื่อลดความซับซ้อนและกำจัดไฟล์ซ้ำซ้อนโดยคงมาตรฐานความปลอดภัยและชุดทดสอบครบ 100% (`package.json` `"version": "2.0.0"` คงเดิม, ไม่แก้ไข `ScannerSyncCli.exe` / `ScannerTimeCli` / Database Migrations `001–007` / `approved-releases.json`, ไม่ Deploy Production):
+
+1. **Minimal Root Directory (`68 -> 44 -> 15` ไฟล์ที่ Root):**
+   - เหลือเฉพาะ 15 ไฟล์หลักของ Framework, AI Studio, Entry Point และ Configuration (`.env.example`, `.gitattributes`, `.gitignore`, `.nvmrc`, `README.md`, `CHANGELOG.md`, `package.json`, `package-lock.json`, `tsconfig.json`, `vite.config.ts`, `index.html`, `server.ts`, `metadata.json`, `application-manifest.json`, `approved-releases.json`)
+   - ลบ `bun.lock`, `HOTFIX_24_CONSOLIDATION_REPORT.md` และ `SAM_DEV_V1_3_COMPLIANCE.md` (รวมเนื้อหาเข้า `docs/SECURITY.md` และ `CHANGELOG.md`)
+2. **Single PowerShell Lifecycle Interface & Legacy Isolation (`scripts/`, `scripts/migration/`, `Config/`):**
+   - รวมสคริปต์หลัก SAM-DEV V1.4 ทั้ง **9 สคริปต์**ไว้ใน `scripts/` (`Install.ps1`, `Configure.ps1`, `Manage.ps1`, `Update.ps1`, `Backup.ps1`, `Restore.ps1`, `Migrate.ps1`, `HealthCheck.ps1`, `Uninstall.ps1`)
+   - แยกสคริปต์เก่าที่จำเป็นต่อ CI/การกู้คืนฐานผลิต HF24 ทั้ง **9 สคริปต์**ไว้ใน `scripts/migration/` และย้าย `Service/ServiceConfiguration/winsw-sam-att.template.xml` ไปที่ `Config/winsw-sam-att.template.xml`
+   - ลบโฟลเดอร์และสคริปต์ซ้ำซ้อนทั้งหมด: `BAT/`, `PowerShell/`, `Service/`, Root `*_Sam_Att.bat`, `deployment/Deploy_Sam_Att.bat`, `Restart_Sam_Att.ps1`, `Uninstall_Sam_Att.ps1` และสคริปต์ Phase-1 เดิม 5 ไฟล์ (`scripts/backup.ps1`..`restore-test.ps1`)
+3. **Single Canonical Lowercase `docs/` (`38 -> 13` ไฟล์):**
+   - แทนที่ `Docs/` ด้วยโฟลเดอร์ `docs/` พิมพ์เล็กเพียงโฟลเดอร์เดียว (13 ไฟล์ UTF-8 No-BOM LF-only, ปราศจาก Windows NTFS Case Collision) พร้อมอัปเดต `.gitattributes` (`/docs/** text eol=lf`), `.github/workflows/ci.yml`, Backend Routes และชุดทดสอบทั้งหมด
+   - **VERIFIED (Linux Container):** `npm run typecheck` PASS, `npm run build` PASS, `npm run test:ci` **25/25 PASS**, `npm test` **346/346 PASS**, All 31 `.ps1` 7-bit ASCII PASS — ดูรายละเอียดใน `docs/CLEANUP-REPORT.md`
+   - **Git / Windows CI (`#115+`) / Live Windows Server:** `NOT_RUN` (Container ไม่มี `.git` หรือ Windows Runner)
+
+---
+
+## [v2.0.0 — SAM-DEV V1.4 MASTER SOURCE CODE CLEANUP #01: Repository Simplification, Consolidation & Dead Code Removal] — 2026-12-12
+
+จัดระเบียบและลดความซับซ้อนของ Source Code ทั้งหมดตามมาตรฐาน **SAM-DEV V1.4** โดยคงฟังก์ชันการทำงานและชุดทดสอบทั้งหมดไว้ครบ 100% (`package.json` `"version": "2.0.0"` คงเดิม, ไม่แก้ไข `ScannerSyncCli.exe` / `ScannerTimeCli` / Database Migrations `001–007` / `approved-releases.json` / Legacy Scripts ที่ CI และระบบใช้งานจริง):
+
+1. **Dead Assets & Unused Dependencies Removal (`public/assets/aistudio/`, `package.json`, `package-lock.json`):**
+   - ลบไฟล์ภาพและข้อความชั่วคราวที่ไม่ได้ใช้งานใต้ `public/assets/aistudio/` จำนวน **17 ไฟล์ (`1.60 MB`)** ซึ่งเคยถูกคัดลอกเข้าไปในทุก Production Build (`dist/`) โดยคง `public/favicon.ico` ไว้ครบถ้วน
+   - ลบ Dependency ที่ยืนยันว่าไม่ถูกใช้งานจำนวน **3 รายการ** (`@google/genai`, `motion`, `autoprefixer`) พร้อมซิงก์ `package-lock.json` ลดแพ็กเกจรวมลง **53 แพ็กเกจ** (`0 vulnerabilities`, คง `yaml@2.9.1`, `npm ci` PASS)
+2. **Documentation Consolidation & Root Simplification (`Docs/CONFIGURATION.md`, `Docs/MIGRATION.md`, `Docs/CLEANUP-REPORT.md`, `README.md`):**
+   - สร้างเอกสารกลาง `Docs/CONFIGURATION.md` (รวม `PRODUCTION_CONFIGURATION.md`, `SCANNER_CONFIGURATION.md`, `SERVER_REQUIREMENTS.md`, `TROUBLESHOOTING.md`) และรวมแนวทาง Cutover/Upgrade เข้า `Docs/MIGRATION.md`
+   - ลบไฟล์ `.md` ซ้ำซ้อน/ชื่อ URL-encoded ผิดพลาด/เอกสารเก่าที่หมดหน้าที่ที่ Root จำนวน **23 ไฟล์** (ลดไฟล์ที่ Root จาก `68` เหลือ `44` ไฟล์) โดยคงไฟล์ที่ CI ตรวจสอบไว้ครบ (`README.md`, `CHANGELOG.md`, `HOTFIX_24_CONSOLIDATION_REPORT.md`, `SAM_DEV_V1_3_COMPLIANCE.md`)
+3. **Dead Code Removal & Repository Hygiene (`.gitignore`, 8 Source Files):**
+   - ลบ Unused Imports และตัวแปรที่ไม่ได้ใช้ (`startTime`) ในไฟล์ Backend/Frontend 8 ไฟล์ และขยาย `.gitignore` ครอบคลุมโครงสร้างลับ/Runtime ของ SAM-DEV V1.4 (`Config/.env*`, `Certs/*.{key,crt,pem,pfx}`, `Backups/`, `Update/Downloads/`, `Runtime/`, `Temp/`, `Logs/`, `*.zip.enc`)
+   - **VERIFIED (Linux Container):** `npm ci` PASS, `npm run typecheck` PASS, `npm run lint` PASS, `npm run build` PASS, `npm run test:ci` **25/25 PASS**, `npm test` **346/346 PASS** — ดูรายละเอียดฉบับเต็มได้ที่ `Docs/CLEANUP-REPORT.md`
+
+---
+
+## [v2.0.0 — SAM-DEV V1.4 MASTER HOTFIX #01: Windows CI #114 Git Working Tree Integrity Regression] — 2026-12-12
+
+แก้ไขปัญหา **Windows CI #114 (`Run ID: 48943646242`)** ที่ตรวจพบ `M Docs/ARCHITECTURE.md` ระหว่างขั้นตอนตรวจสอบความสะอาดของ Git Working Tree หลังสร้าง `ScannerTimeCli` โดยไม่ลดระดับความปลอดภัยของ CI และไม่กระทบ Logic เดิม:
+
+1. **Root Cause Resolution — Case-Insensitive Path Collision (`docs/` vs `Docs/`):**
+   - ขจัดความขัดแย้งระหว่างโฟลเดอร์ `docs/` (13 ไฟล์เดิม) และ `Docs/` (โฟลเดอร์มาตรฐาน SAM-DEV V1.4) ที่ทำให้ `docs/architecture.md` เขียนทับ `Docs/ARCHITECTURE.md` ระหว่าง `actions/checkout@v4` บน Windows NTFS (`core.ignorecase=true`)
+   - ย้ายเอกสารเดิมทั้ง 13 ไฟล์เข้าสู่ `Docs/` โดยครบถ้วนไม่มีข้อมูลสูญหาย (คงเอกสารเดิม `docs/architecture.md` ไว้ที่ `Docs/LEGACY_ARCHITECTURE.md` พร้อมลิงก์อ้างอิงจาก `Docs/ARCHITECTURE.md`) และลบโฟลเดอร์ `docs/` ออก
+2. **Git Attributes & Windows CI Working Tree Gates (`.gitattributes`, `.github/workflows/ci.yml`):**
+   - เพิ่มกฎ `/Docs/** text eol=lf` ใน `.gitattributes` โดยคงกฎ `-text` ทั้งหมดของ `/ScannerReader/*` และ `/ScannerTimeCli/*` เดิมไว้ครบถ้วน
+   - เพิ่มขั้นตอนตรวจสอบความสมบูรณ์ของ Git Checkout ตั้งแต่ต้น Workflow (`CASE_INSENSITIVE_PATH_COLLISION` ทั้งระดับไฟล์และโฟลเดอร์, `DIRTY_CHECKOUT_WORKING_TREE`, `DOCS_ENCODING_OR_EOL_VIOLATION`) และเพิ่มการตรวจ `SCANNER_TIME_PRE_BUILD_DIRTY_WORKING_TREE` ก่อนสร้าง `ScannerTimeCli` โดยคงการตรวจ `unexpectedDirtyGit` หลังสร้างไว้ครบ 100%
+3. **Regression Tests (`tests/ci/repository-ci-compliance.test.ts`):**
+   - เพิ่มเคสทดสอบที่ 24 ตรวจสอบ Case-Insensitive Path Collision ทั้ง Repository, การคงเนื้อหาเอกสารเดิม, รูปแบบ UTF-8 (No BOM) + LF ทุกไฟล์ใน `Docs/` และกฎความปลอดภัยใน `.gitattributes` / `.github/workflows/ci.yml`
+   - **VERIFIED (Linux Container):** `npm run typecheck` PASS, `npm run lint` PASS, `npm run build` PASS, `npm run test:ci` **25/25 PASS**, `npm test` **346/346 PASS**
+   - **Windows GitHub Actions CI Run (`#115+`):** `NOT_RUN` (รอการ Commit & Push จากเจ้าของ Repository เนื่องจาก Container ไม่มี `.git` หรือ Windows GitHub Actions Runner)
+
+---
+
 ## [v2.0.0 — SAM-DEV V1.4: Unified Standalone Application Framework & Full Architecture Refactoring] — 2026-12-12
 
 ปรับโครงสร้างสถาปัตยกรรมของ **SAM_ATT V2 Standalone** ตามมาตรฐาน **SAM-DEV V1.4 (`ONE APPLICATION — ONE ROOT FOLDER — ONE MANAGEMENT STANDARD`)** บนฐาน **HF24.4 + MASTER HOTFIX #03 (`package.json` `"version": "2.0.0"` คงเดิม, ไม่แก้ไข Database Migrations `001–007`, ไม่แก้ไข `ScannerSyncCli.exe` หรือ `approved-releases.json`, ไม่ปล่อยขึ้น Production อัตโนมัติ)**:

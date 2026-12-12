@@ -736,15 +736,15 @@ test('BUG-06: 3-Mode Decoupling, Exact Disabled Reasons, GitHub Asset Delivery &
     await t.test('8. PowerShell update scripts enforce artifact integrity & forward-only downgrade guards while staying 7-bit ASCII', () => {
       const stagePs1 = fs.readFileSync(path.resolve(process.cwd(), 'scripts/Stage_Build_Sam_Att.ps1'), 'utf8');
       const workerPs1 = fs.readFileSync(path.resolve(process.cwd(), 'scripts/UpdateWorker.ps1'), 'utf8');
-      const deployPs1 = fs.readFileSync(path.resolve(process.cwd(), 'Deploy_Sam_Att.ps1'), 'utf8');
-      const updatePs1 = fs.readFileSync(path.resolve(process.cwd(), 'Update.ps1'), 'utf8');
+      const deployPs1 = fs.readFileSync(path.resolve(process.cwd(), 'scripts/migration/Deploy_Sam_Att.ps1'), 'utf8');
+      const updatePs1 = fs.readFileSync(path.resolve(process.cwd(), 'scripts/Update.ps1'), 'utf8');
       const prodDeployPs1 = fs.readFileSync(path.resolve(process.cwd(), 'deployment/Deploy_Sam_Att.ps1'), 'utf8');
 
       for (const [name, src] of [
         ['scripts/Stage_Build_Sam_Att.ps1', stagePs1],
         ['scripts/UpdateWorker.ps1', workerPs1],
-        ['Deploy_Sam_Att.ps1', deployPs1],
-        ['Update.ps1', updatePs1],
+        ['scripts/migration/Deploy_Sam_Att.ps1', deployPs1],
+        ['scripts/Update.ps1', updatePs1],
         ['deployment/Deploy_Sam_Att.ps1', prodDeployPs1],
       ] as const) {
         assert.equal(/[^\x00-\x7F]/.test(src), false, `${name} must remain strictly 7-bit ASCII`);

@@ -25,7 +25,6 @@ import {
   ShieldCheck,
   ShieldAlert,
   Radio,
-  History,
   Wrench,
   Loader2,
   Info,

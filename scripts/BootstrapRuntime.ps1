@@ -2467,6 +2467,16 @@ function Test-SamAttPowerShellParameterContracts {
         "scripts\LifecycleLock.ps1"
     )
     $requiredScripts = @(
+        "scripts\Install.ps1",
+        "scripts\Configure.ps1",
+        "scripts\Manage.ps1",
+        "scripts\Update.ps1",
+        "scripts\Backup.ps1",
+        "scripts\Restore.ps1",
+        "scripts\Migrate.ps1",
+        "scripts\HealthCheck.ps1",
+        "scripts\Uninstall.ps1",
+        "scripts\RootResolver.ps1",
         "scripts\Generate_ScannerTimeCli_Manifest.ps1",
         "scripts\BootstrapRuntime.ps1",
         "scripts\ReleaseIdentity.ps1",
@@ -2474,11 +2484,11 @@ function Test-SamAttPowerShellParameterContracts {
         "scripts\UpdateWorker.ps1",
         "scripts\Test_Windows_Upgrade_CI.ps1",
         "scripts\Build_Verify_Release_CI.ps1",
-        "Install_Sam_Att.ps1",
-        "Deploy_Sam_Att.ps1",
-        "Update_Sam_Att.ps1",
-        "Rollback_Sam_Att.ps1",
-        "Backup_Sam_Att.ps1"
+        "scripts\migration\Install_Sam_Att.ps1",
+        "scripts\migration\Deploy_Sam_Att.ps1",
+        "scripts\migration\Update_Sam_Att.ps1",
+        "scripts\migration\Rollback_Sam_Att.ps1",
+        "scripts\migration\Backup_Sam_Att.ps1"
     )
 
     $verifiedScripts = @()

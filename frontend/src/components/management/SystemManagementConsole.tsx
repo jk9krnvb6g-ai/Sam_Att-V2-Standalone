@@ -19,7 +19,6 @@ import {
   Cpu,
   FileText,
   FolderSync,
-  HardDrive,
   Info,
   Lock,
   RefreshCw,

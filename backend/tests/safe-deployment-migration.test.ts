@@ -699,13 +699,13 @@ test('Safe Deployment & Database Migration Governance Suite (18 Scenarios)', asy
     // -------------------------------------------------------------------------
     await t.test('17. Deployment Script enforces 8-step App-Only 7-bit ASCII & Procurement isolation while Backup Scripts enforce --defaults-extra-file', async () => {
       const deployPs1 = fs.readFileSync(path.resolve(process.cwd(), 'deployment/Deploy_Sam_Att.ps1'), 'utf8');
-      const backupPs1 = fs.readFileSync(path.resolve(process.cwd(), 'scripts/backup.ps1'), 'utf8');
-      const restorePs1 = fs.readFileSync(path.resolve(process.cwd(), 'scripts/restore-test.ps1'), 'utf8');
+      const backupPs1 = fs.readFileSync(path.resolve(process.cwd(), 'scripts/Backup.ps1'), 'utf8');
+      const restorePs1 = fs.readFileSync(path.resolve(process.cwd(), 'scripts/Restore.ps1'), 'utf8');
 
       // Pure 7-bit ASCII for Windows PowerShell 5.1 safety
       assert.match(deployPs1, /^[\x00-\x7F]*$/, 'deployment/Deploy_Sam_Att.ps1 must be 100% 7-bit ASCII');
-      assert.match(backupPs1, /^[\x00-\x7F]*$/, 'scripts/backup.ps1 must be 100% 7-bit ASCII');
-      assert.match(restorePs1, /^[\x00-\x7F]*$/, 'scripts/restore-test.ps1 must be 100% 7-bit ASCII');
+      assert.match(backupPs1, /^[\x00-\x7F]*$/, 'scripts/Backup.ps1 must be 100% 7-bit ASCII');
+      assert.match(restorePs1, /^[\x00-\x7F]*$/, 'scripts/Restore.ps1 must be 100% 7-bit ASCII');
 
       // 8-Step Application-Only Deployment assertions
       assert.ok(
@@ -719,11 +719,10 @@ test('Safe Deployment & Database Migration Governance Suite (18 Scenarios)', asy
       assert.ok(deployPs1.includes('STEP 8 - DEPLOYMENT REPORT'));
       assert.ok(deployPs1.includes('Invoke-SafeAppRollback'));
 
-      // Separate DB backup/restore scripts retain --defaults-extra-file & external backup dir
-      assert.ok(backupPs1.includes('C:\\SamAttBackups'));
-      assert.ok(backupPs1.includes('BACKUP_DIR_INSIDE_GIT_FORBIDDEN'));
+      // Unified SAM-DEV V1.4 backup/restore scripts enforce --defaults-extra-file & SHA-256 verification
       assert.ok(backupPs1.includes('--defaults-extra-file='));
       assert.ok(restorePs1.includes('--defaults-extra-file='));
+      assert.ok(backupPs1.includes('Get-FileHash') && restorePs1.includes('Get-FileHash'));
 
       // Forbidden destructive commands check
       assert.ok(!/^\s*iisreset\b/im.test(deployPs1));

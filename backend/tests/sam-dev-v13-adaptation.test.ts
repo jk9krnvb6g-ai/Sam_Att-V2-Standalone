@@ -36,16 +36,19 @@ import {
   verifyApprovedReleaseForUpdate,
 } from '../src/modules/deployment/releasePolicy.ts';
 
-const REQUIRED_BAT_FILES = [
-  'Install_Sam_Att.bat',
-  'Update_Sam_Att.bat',
-  'Rollback_Sam_Att.bat',
-  'Backup_Sam_Att.bat',
-  'Check_Sam_Att.bat',
-  'Restart_Sam_Att.bat',
+const CANONICAL_V14_SCRIPTS = [
+  'Install.ps1',
+  'Configure.ps1',
+  'Manage.ps1',
+  'Update.ps1',
+  'Backup.ps1',
+  'Restore.ps1',
+  'Migrate.ps1',
+  'HealthCheck.ps1',
+  'Uninstall.ps1',
 ] as const;
 
-const REQUIRED_POWERSHELL_FILES = [
+const MIGRATION_COMPAT_SCRIPTS = [
   'Install_Sam_Att.ps1',
   'Update_Sam_Att.ps1',
   'Deploy_Sam_Att.ps1',
@@ -53,10 +56,8 @@ const REQUIRED_POWERSHELL_FILES = [
   'Backup_Sam_Att.ps1',
   'Reconcile_BackupMetadata_Sam_Att.ps1',
   'Check_Sam_Att.ps1',
-  'Restart_Sam_Att.ps1',
   'HealthCheck_Sam_Att.ps1',
   'Preflight_Sam_Att.ps1',
-  'Uninstall_Sam_Att.ps1',
 ] as const;
 
 function stripPowerShellComments(src: string): string {
@@ -68,111 +69,61 @@ function stripPowerShellComments(src: string): string {
 }
 
 test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
-  await t.test('1. Easy Deployment Kit: All 6 BAT Launchers exist in BAT/ and root, enforce 7-bit ASCII, call verified PowerShell scripts, and propagate Exit Codes', () => {
-    for (const batName of REQUIRED_BAT_FILES) {
-      const expectedPsName = batName.replace(/\.bat$/i, '.ps1');
-      for (const dirRel of ['BAT', '.']) {
-        const fullPath = path.resolve(process.cwd(), dirRel, batName);
-        assert.equal(fs.existsSync(fullPath), true, `Missing BAT launcher: ${path.join(dirRel, batName)}`);
-        const content = fs.readFileSync(fullPath, 'utf8');
+  await t.test('1. Single Lifecycle Interface: Legacy BAT wrappers removed and all 9 canonical scripts/*.ps1 enforce 7-bit ASCII, CmdletBinding, and safe service isolation', () => {
+    assert.equal(fs.existsSync(path.resolve(process.cwd(), 'BAT')), false, 'Legacy BAT/ directory must be removed');
+    for (const legacyBat of [
+      'Install_Sam_Att.bat',
+      'Update_Sam_Att.bat',
+      'Rollback_Sam_Att.bat',
+      'Backup_Sam_Att.bat',
+      'Check_Sam_Att.bat',
+      'Restart_Sam_Att.bat',
+      'Deploy_Sam_Att.bat',
+    ]) {
+      assert.equal(fs.existsSync(path.resolve(process.cwd(), legacyBat)), false, `Legacy root BAT wrapper ${legacyBat} must be removed`);
+    }
 
-        // Must be strictly 7-bit ASCII
-        assert.equal(/[^\x00-\x7F]/.test(content), false, `${dirRel}/${batName} must be 100% 7-bit ASCII`);
+    for (const psName of CANONICAL_V14_SCRIPTS) {
+      const fullPath = path.resolve(process.cwd(), 'scripts', psName);
+      assert.equal(fs.existsSync(fullPath), true, `Missing canonical lifecycle script: scripts/${psName}`);
+      const rawBuf = fs.readFileSync(fullPath);
+      assert.equal(rawBuf.length >= 3 && rawBuf[0] === 0xef && rawBuf[1] === 0xbb && rawBuf[2] === 0xbf, false, `scripts/${psName} must not have UTF-8 BOM`);
+      const content = rawBuf.toString('utf8');
+      assert.equal(/[^\x00-\x7F]/.test(content), false, `scripts/${psName} must be 100% 7-bit ASCII`);
+      assert.ok(content.includes('[CmdletBinding(') && content.includes('param('), `scripts/${psName} must declare [CmdletBinding] and param(...)`);
 
-        // Must invoke its verified PowerShell counterpart
-        assert.ok(
-          content.includes(`PowerShell\\${expectedPsName}`) && content.includes(expectedPsName),
-          `${dirRel}/${batName} must resolve PowerShell\\${expectedPsName}`
-        );
-        assert.ok(
-          content.includes('powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%PS_SCRIPT%" %*'),
-          `${dirRel}/${batName} must invoke powershell.exe with -NoProfile -ExecutionPolicy Bypass and forward %*`
-        );
-
-        // Must enforce and return exact exit codes
-        assert.ok(
-          content.includes('set "EXIT_CODE=%ERRORLEVEL%"') && content.includes('exit /b %EXIT_CODE%'),
-          `${dirRel}/${batName} must capture %ERRORLEVEL% and exit /b %EXIT_CODE%`
-        );
-
-        // Must escape CMD metacharacters in echo lines and resolve external Tools/ App paths
-        if (batName === 'Check_Sam_Att.bat') {
-          assert.ok(
-            content.includes('System Readiness ^& Health Check'),
-            `${dirRel}/${batName} must escape '&' as '^&' in echo banner for real cmd.exe execution`
-          );
-        }
-        const echoLines = content.split(/\r?\n/).filter((line) => /^\s*echo\b/i.test(line));
-        for (const echoLine of echoLines) {
-          const strippedEscapes = echoLine.replace(/\^[&|<>^]/g, '');
-          assert.equal(
-            /[&|<>]/.test(strippedEscapes),
-            false,
-            `${dirRel}/${batName} echo line contains unescaped CMD metacharacter: ${echoLine}`
-          );
-        }
-        assert.ok(
-          content.includes(`..\\App\\PowerShell\\${expectedPsName}`) &&
-            content.includes(`SAM_ATT_APP_DIR`) &&
-            content.includes(`SAM_ATT_ROOT`),
-          `${dirRel}/${batName} must support external Tools/ resolution via ..\\App\\PowerShell\\${expectedPsName}, SAM_ATT_APP_DIR, and SAM_ATT_ROOT`
-        );
-
-        // All mutating launchers (except read-only Check_Sam_Att.bat) must verify Administrator privilege
-        if (batName !== 'Check_Sam_Att.bat') {
-          assert.ok(
-            content.includes('net session >nul 2>&1'),
-            `${dirRel}/${batName} must verify Administrator privileges via net session`
-          );
-        }
-      }
+      const codeOnly = stripPowerShellComments(content);
+      assert.equal(/taskkill\s+\/F\s+\/IM\s+node\.exe/i.test(codeOnly), false, `scripts/${psName} must never kill all node.exe processes`);
+      assert.equal(/Stop-Process\s+-Name\s+node\b/i.test(codeOnly), false, `scripts/${psName} must never Stop-Process -Name node`);
+      assert.equal(/\biisreset\b/i.test(codeOnly), false, `scripts/${psName} must never run iisreset`);
+      assert.equal(/\bRestart-Computer\b/i.test(codeOnly), false, `scripts/${psName} must never restart Windows Server`);
     }
   });
 
-  await t.test('2. Organized PowerShell/ directory delegates cleanly to canonical root scripts via formal param(...) and @PSBoundParameters without duplicating business logic', () => {
-    for (const psName of REQUIRED_POWERSHELL_FILES) {
-      const rootPsPath = path.resolve(process.cwd(), psName);
-      const organizedPsPath = path.resolve(process.cwd(), 'PowerShell', psName);
+  await t.test('2. Zero Duplicate PowerShell/ Wrappers: Legacy PowerShell/ directory removed and all 9 migration/recovery scripts reside strictly in scripts/migration/', () => {
+    assert.equal(fs.existsSync(path.resolve(process.cwd(), 'PowerShell')), false, 'Legacy duplicate PowerShell/ wrapper directory must be removed');
+    for (const psName of MIGRATION_COMPAT_SCRIPTS) {
+      assert.equal(fs.existsSync(path.resolve(process.cwd(), psName)), false, `Root legacy script ${psName} must be moved out of root`);
+      const migPath = path.resolve(process.cwd(), 'scripts', 'migration', psName);
+      assert.equal(fs.existsSync(migPath), true, `Missing migration script: scripts/migration/${psName}`);
 
-      assert.equal(fs.existsSync(rootPsPath), true, `Missing canonical root script: ${psName}`);
-      assert.equal(fs.existsSync(organizedPsPath), true, `Missing organized PowerShell/${psName}`);
-
-      const rootContent = fs.readFileSync(rootPsPath, 'utf8');
-      const orgContent = fs.readFileSync(organizedPsPath, 'utf8');
-
-      assert.equal(/[^\x00-\x7F]/.test(rootContent), false, `${psName} must be 100% 7-bit ASCII`);
-      assert.equal(/[^\x00-\x7F]/.test(orgContent), false, `PowerShell/${psName} must be 100% 7-bit ASCII`);
-
-      // PowerShell/*.ps1 must declare [CmdletBinding] + param(...) and delegate via @PSBoundParameters (never positional @args)
-      assert.ok(
-        orgContent.includes('[CmdletBinding(') && orgContent.includes('param('),
-        `PowerShell/${psName} must declare formal [CmdletBinding] and param(...) block for Windows PowerShell 5.1 -File invocation`
-      );
-      assert.ok(
-        orgContent.includes(`Join-Path $repoRoot "${psName}"`) &&
-          orgContent.includes('& $canonicalScript @PSBoundParameters') &&
-          orgContent.includes('exit $LASTEXITCODE'),
-        `PowerShell/${psName} must delegate cleanly to canonical root ${psName} via @PSBoundParameters and propagate $LASTEXITCODE`
-      );
-      assert.equal(
-        /& \$canonicalScript @args\b/.test(orgContent),
-        false,
-        `PowerShell/${psName} must never use positional @args splatting`
-      );
+      const content = fs.readFileSync(migPath, 'utf8');
+      assert.equal(/[^\x00-\x7F]/.test(content), false, `scripts/migration/${psName} must be 100% 7-bit ASCII`);
+      assert.ok(content.includes('[CmdletBinding(') && content.includes('param('), `scripts/migration/${psName} must declare [CmdletBinding] and param(...)`);
 
       // Verify zero forbidden global process kill / server reboot commands
-      const codeOnly = stripPowerShellComments(rootContent);
-      assert.equal(/taskkill\s+\/F\s+\/IM\s+node\.exe/i.test(codeOnly), false, `${psName} must never kill all node.exe processes`);
-      assert.equal(/Stop-Process\s+-Name\s+node\b/i.test(codeOnly), false, `${psName} must never Stop-Process -Name node`);
-      assert.equal(/\biisreset\b/i.test(codeOnly), false, `${psName} must never run iisreset`);
-      assert.equal(/\bRestart-Computer\b/i.test(codeOnly), false, `${psName} must never restart Windows Server`);
+      const codeOnly = stripPowerShellComments(content);
+      assert.equal(/taskkill\s+\/F\s+\/IM\s+node\.exe/i.test(codeOnly), false, `scripts/migration/${psName} must never kill all node.exe processes`);
+      assert.equal(/Stop-Process\s+-Name\s+node\b/i.test(codeOnly), false, `scripts/migration/${psName} must never Stop-Process -Name node`);
+      assert.equal(/\biisreset\b/i.test(codeOnly), false, `scripts/migration/${psName} must never run iisreset`);
+      assert.equal(/\bRestart-Computer\b/i.test(codeOnly), false, `scripts/migration/${psName} must never restart Windows Server`);
     }
   });
 
-  await t.test('3. Update_Sam_Att.ps1 enforces Exact Approved Git Commit, rejects main/latest floating refs, displays Current & Target Commit, checks working tree, and delegates to Update.ps1', () => {
-    const updateSamAttSrc = fs.readFileSync(path.resolve(process.cwd(), 'Update_Sam_Att.ps1'), 'utf8');
-    const deploySrc = fs.readFileSync(path.resolve(process.cwd(), 'Deploy_Sam_Att.ps1'), 'utf8');
-    const rollbackSrc = fs.readFileSync(path.resolve(process.cwd(), 'Rollback_Sam_Att.ps1'), 'utf8');
+  await t.test('3. Update_Sam_Att.ps1 enforces Exact Approved Git Commit, rejects main/latest floating refs, displays Current & Target Commit, checks working tree, and delegates to scripts/Update.ps1', () => {
+    const updateSamAttSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/migration/Update_Sam_Att.ps1'), 'utf8');
+    const deploySrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/migration/Deploy_Sam_Att.ps1'), 'utf8');
+    const rollbackSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/migration/Rollback_Sam_Att.ps1'), 'utf8');
 
     // 1. Rejects main, master, latest, HEAD floating references immediately
     assert.ok(updateSamAttSrc.includes('FLOATING_REF_FORBIDDEN'), 'Update_Sam_Att.ps1 must reject floating refs with FLOATING_REF_FORBIDDEN');
@@ -192,7 +143,7 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
       'Update_Sam_Att.ps1 must verify working tree cleanliness before updating'
     );
 
-    // 4. Reuses Update.ps1 -> Stage_Build_Sam_Att.ps1 + Deploy_Sam_Att.ps1 without duplicating logic
+    // 4. Reuses scripts/Update.ps1 -> Stage_Build_Sam_Att.ps1 + Deploy_Sam_Att.ps1 without duplicating logic
     assert.ok(updateSamAttSrc.includes('Join-Path $toolkitRoot "Update.ps1"') && updateSamAttSrc.includes('& $updateEngineScript @forwardArgs'));
 
     // 5. Deploy_Sam_Att.ps1 backs up before stopping service, stops ONLY SamAttV2Standalone, verifies HealthCheck & Commit, and auto-rollbacks app-only on failure
@@ -200,7 +151,7 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
     assert.ok(deploySrc.includes('[string]$ServiceName = "SamAttV2Standalone"'), 'Deploy_Sam_Att.ps1 must target only SamAttV2Standalone');
     assert.ok(deploySrc.includes('HealthCheck_Sam_Att.ps1'), 'Deploy_Sam_Att.ps1 must verify HTTPS Health, DB, and Actual Commit');
     assert.ok(deploySrc.includes('Rollback_Sam_Att.ps1'), 'Deploy_Sam_Att.ps1 must automatically rollback Application-only on failure');
-    const backupSrc = fs.readFileSync(path.resolve(process.cwd(), 'Backup_Sam_Att.ps1'), 'utf8');
+    const backupSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/migration/Backup_Sam_Att.ps1'), 'utf8');
     assert.ok(rollbackSrc.includes('Test-SnapshotIntegrityBeforeStop'), 'Rollback_Sam_Att.ps1 must verify backup-manifest.json and SHA-256 hashes before service stop');
     assert.ok(
       rollbackSrc.includes('NEVER restores or modifies any database') &&
@@ -270,20 +221,20 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
     }
   });
 
-  await t.test('4. Shared Atomic Operation Lock prevents Update, Rollback, Backup, and Restart from running concurrently', () => {
+  await t.test('4. Shared Atomic Operation Lock prevents Update, Rollback, Backup, Manage, and Uninstall from running concurrently', () => {
     const lockProtectedScripts: Array<[string, string]> = [
-      ['Deploy_Sam_Att.ps1', 'DEPLOY'],
-      ['Rollback_Sam_Att.ps1', 'ROLLBACK'],
-      ['Backup_Sam_Att.ps1', 'BACKUP'],
-      ['Restart_Sam_Att.ps1', 'RESTART'],
-      ['Install_Sam_Att.ps1', 'INSTALL_'],
-      ['Uninstall_Sam_Att.ps1', 'UNINSTALL'],
+      ['scripts/migration/Deploy_Sam_Att.ps1', 'DEPLOY'],
+      ['scripts/migration/Rollback_Sam_Att.ps1', 'ROLLBACK'],
+      ['scripts/migration/Backup_Sam_Att.ps1', 'BACKUP'],
+      ['scripts/Manage.ps1', 'MANAGE_'],
+      ['scripts/migration/Install_Sam_Att.ps1', 'INSTALL_'],
+      ['scripts/Uninstall.ps1', 'UNINSTALL'],
     ];
 
     for (const [scriptName, expectedOp] of lockProtectedScripts) {
       const content = fs.readFileSync(path.resolve(process.cwd(), scriptName), 'utf8');
       assert.ok(
-        content.includes('scripts\\LifecycleLock.ps1') &&
+        content.includes('LifecycleLock.ps1') &&
           content.includes('Acquire-AtomicLifecycleLock') &&
           content.includes(`-Operation "${expectedOp}`) &&
           content.includes('Release-AtomicLifecycleLock'),
@@ -291,15 +242,14 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
       );
     }
 
-    const restartSrc = fs.readFileSync(path.resolve(process.cwd(), 'Restart_Sam_Att.ps1'), 'utf8');
-    assert.ok(restartSrc.includes('[string]$ServiceName = "SamAttV2Standalone"'), 'Restart_Sam_Att.ps1 must default strictly to SamAttV2Standalone');
-    assert.ok(restartSrc.includes('Stop-Service -Name $ServiceName'), 'Restart_Sam_Att.ps1 must stop only $ServiceName');
-    assert.ok(restartSrc.includes('Start-Service -Name $ServiceName'), 'Restart_Sam_Att.ps1 must start only $ServiceName');
-    assert.ok(restartSrc.includes('HealthCheck_Sam_Att.ps1'), 'Restart_Sam_Att.ps1 must verify post-restart health via HealthCheck_Sam_Att.ps1');
+    const manageSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/Manage.ps1'), 'utf8');
+    assert.ok(manageSrc.includes('[string]$ServiceName = "SamAttV2Standalone"'), 'scripts/Manage.ps1 must default strictly to SamAttV2Standalone');
+    assert.ok(manageSrc.includes('Stop-Service -Name $ServiceName'), 'scripts/Manage.ps1 must stop only $ServiceName');
+    assert.ok(manageSrc.includes('Start-Service -Name $ServiceName'), 'scripts/Manage.ps1 must start only $ServiceName');
   });
 
   await t.test('5. Check_Sam_Att.ps1 is strictly Read-Only and verifies Current Commit, Policy, Working Tree, Lock, Backup, Preflight, and HealthCheck', () => {
-    const checkSrc = fs.readFileSync(path.resolve(process.cwd(), 'Check_Sam_Att.ps1'), 'utf8');
+    const checkSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/migration/Check_Sam_Att.ps1'), 'utf8');
     assert.ok(checkSrc.includes('readOnlyMode         = $true'), 'Check_Sam_Att.ps1 must enforce readOnlyMode = $true');
     assert.ok(checkSrc.includes('databaseTouched      = $false'), 'Check_Sam_Att.ps1 must report databaseTouched = $false');
     assert.ok(checkSrc.includes('FLOATING_REF_FORBIDDEN'), 'Check_Sam_Att.ps1 must reject floating refs when verifying -TargetCommit');
@@ -308,64 +258,36 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
     assert.equal(/Acquire-AtomicLifecycleLock|Stop-Service|Start-Service|Remove-Item/i.test(stripPowerShellComments(checkSrc)), false, 'Check_Sam_Att.ps1 must never acquire locks, stop/start services, or delete files');
   });
 
-  await t.test('6. File & Folder Organization (BAT/, PowerShell/, Docs/), Bilingual UTF-8 README.txt files, and Production Tools/ OS Administrators-only ACLs', () => {
-    const readmeGroups: Array<{ folder: string; expectedFiles: readonly string[] }> = [
-      {
-        folder: 'BAT',
-        expectedFiles: REQUIRED_BAT_FILES,
-      },
-      {
-        folder: 'PowerShell',
-        expectedFiles: REQUIRED_POWERSHELL_FILES,
-      },
-      {
-        folder: 'Docs',
-        expectedFiles: [
-          'EASY_DEPLOYMENT_KIT_GUIDE.md',
-          'SAM_DEV_V1_3_COMPLIANCE.md',
-          'DEPLOYMENT_GUIDE.md',
-          'BACKUP_ROLLBACK.md',
-          'DATABASE_SAFETY.md',
-          'HTTPS_SETUP.md',
-          'INSTALLATION_WINDOWS_SERVER.md',
-          'PRODUCTION_CHECKLIST.md',
-        ],
-      },
+  await t.test('6. Consolidated Source Tree (single lowercase docs/, zero duplicate BAT/PowerShell/Service/Docs) and Production Tools/ OS Administrators-only ACLs', () => {
+    assert.equal(fs.existsSync(path.resolve(process.cwd(), 'Docs')), false, 'Uppercase Docs/ must not exist');
+    assert.equal(fs.existsSync(path.resolve(process.cwd(), 'Service')), false, 'Duplicate Service/ directory must not exist');
+    assert.equal(fs.existsSync(path.resolve(process.cwd(), 'Config', 'winsw-sam-att.template.xml')), true, 'Canonical Config/winsw-sam-att.template.xml must exist');
+
+    const requiredDocs = [
+      'ARCHITECTURE.md',
+      'BACKUP-RESTORE.md',
+      'CLEANUP-REPORT.md',
+      'CONFIGURATION.md',
+      'IMPLEMENTATION-STATUS.md',
+      'INSTALLATION.md',
+      'MIGRATION.md',
+      'SAM-DEV-V1.4.md',
+      'SCANNER_TIME_MANAGEMENT.md',
+      'SECURITY.md',
+      'TEST-REPORT.md',
+      'UPDATE.md',
+      'api.openapi.yaml',
     ];
-
-    const requiredBilingualSections = [
-      'ชื่อไฟล์ (File Name)',
-      'หน้าที่ (Purpose / Role)',
-      'วิธีใช้งาน (How to Use)',
-      'สิทธิ์ที่ต้องใช้ (Required Permissions / Privileges)',
-      'ผลกระทบ (System Impact)',
-      'ข้อควรระวัง (Precautions / Warnings)',
-    ];
-
-    for (const group of readmeGroups) {
-      const readmePath = path.resolve(process.cwd(), group.folder, 'README.txt');
-      assert.equal(fs.existsSync(readmePath), true, `Missing ${group.folder}/README.txt`);
-      const text = fs.readFileSync(readmePath, 'utf8');
-
-      // Must contain both Thai characters and English characters in UTF-8
-      assert.equal(/[\u0E00-\u0E7F]/.test(text), true, `${group.folder}/README.txt must contain Thai documentation`);
-      assert.equal(/[A-Za-z]/.test(text), true, `${group.folder}/README.txt must contain English documentation`);
-
-      // Must contain all 6 required explanatory fields
-      for (const sec of requiredBilingualSections) {
-        assert.ok(text.includes(sec), `${group.folder}/README.txt must include section '${sec}'`);
-      }
-
-      // Every file in the group must exist on disk and be documented in its README.txt
-      for (const fileName of group.expectedFiles) {
-        const memberPath = path.resolve(process.cwd(), group.folder, fileName);
-        assert.equal(fs.existsSync(memberPath), true, `Missing file ${group.folder}/${fileName}`);
-        assert.ok(text.includes(fileName), `${group.folder}/README.txt must document ${fileName}`);
-      }
+    for (const docName of requiredDocs) {
+      const docPath = path.resolve(process.cwd(), 'docs', docName);
+      assert.equal(fs.existsSync(docPath), true, `Missing canonical docs/${docName}`);
+      const buf = fs.readFileSync(docPath);
+      assert.equal(buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf, false, `docs/${docName} must be UTF-8 without BOM`);
+      assert.equal(buf.includes(0x0d), false, `docs/${docName} must use LF-only line endings`);
     }
 
     // Verify Production Tools/ directory creation & OS Administrators-only Modify ACL in Install_Sam_Att.ps1
-    const installerSrc = fs.readFileSync(path.resolve(process.cwd(), 'Install_Sam_Att.ps1'), 'utf8');
+    const installerSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/migration/Install_Sam_Att.ps1'), 'utf8');
     const bootstrapSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/BootstrapRuntime.ps1'), 'utf8');
 
     assert.ok(
@@ -428,84 +350,68 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
       return keys;
     }
 
-    // 1. Every PowerShell/<Script>.ps1 wrapper must declare the exact same parameter names & aliases as root <Script>.ps1
-    for (const psName of REQUIRED_POWERSHELL_FILES) {
-      const rootParams = extractDeclaredParams(psName);
-      const wrapperParams = extractDeclaredParams(path.join('PowerShell', psName));
-      assert.deepEqual(
-        [...wrapperParams.names].sort(),
-        [...rootParams.names].sort(),
-        `PowerShell/${psName} parameter names must match canonical ${psName} 1-to-1`
-      );
-      assert.deepEqual(
-        [...wrapperParams.aliases].sort(),
-        [...rootParams.aliases].sort(),
-        `PowerShell/${psName} parameter aliases must match canonical ${psName} 1-to-1`
-      );
-    }
-
-    // 2. Verify Update_Sam_Att.ps1 -> Update.ps1 -> Deploy_Sam_Att.ps1 -> Stage_Build_Sam_Att.ps1 parameter contracts
-    const updateSamAttParams = extractDeclaredParams('Update_Sam_Att.ps1');
-    const updateEngineParams = extractDeclaredParams('Update.ps1');
-    const deployParams = extractDeclaredParams('Deploy_Sam_Att.ps1');
+    // 1. Verify scripts/migration/Update_Sam_Att.ps1 -> scripts/Update.ps1 -> scripts/migration/Deploy_Sam_Att.ps1 -> scripts/Stage_Build_Sam_Att.ps1 parameter contracts
+    const updateSamAttParams = extractDeclaredParams('scripts/migration/Update_Sam_Att.ps1');
+    const updateEngineParams = extractDeclaredParams('scripts/Update.ps1');
+    const deployParams = extractDeclaredParams('scripts/migration/Deploy_Sam_Att.ps1');
     const stageParams = extractDeclaredParams('scripts/Stage_Build_Sam_Att.ps1');
-    const rollbackParams = extractDeclaredParams('Rollback_Sam_Att.ps1');
-    const healthCheckParams = extractDeclaredParams('HealthCheck_Sam_Att.ps1');
-    const restartParams = extractDeclaredParams('Restart_Sam_Att.ps1');
-    const checkParams = extractDeclaredParams('Check_Sam_Att.ps1');
+    const rollbackParams = extractDeclaredParams('scripts/migration/Rollback_Sam_Att.ps1');
+    const healthCheckParams = extractDeclaredParams('scripts/migration/HealthCheck_Sam_Att.ps1');
+    const manageParams = extractDeclaredParams('scripts/Manage.ps1');
+    const checkParams = extractDeclaredParams('scripts/migration/Check_Sam_Att.ps1');
 
-    // Supported core update parameters & aliases must be present across Update_Sam_Att.ps1, Update.ps1, Deploy_Sam_Att.ps1, and Stage_Build_Sam_Att.ps1
+    // Supported core update parameters & aliases must be present across Update_Sam_Att.ps1, scripts/Update.ps1, Deploy_Sam_Att.ps1, and Stage_Build_Sam_Att.ps1
     for (const requiredKey of ['DryRun', 'TargetCommit', 'ApprovedReleaseId', 'ReleaseId', 'SourceArchivePath', 'ArtifactArchivePath']) {
       assert.equal(updateSamAttParams.allAccepted.has(requiredKey), true, `Update_Sam_Att.ps1 must support -${requiredKey}`);
-      assert.equal(updateEngineParams.allAccepted.has(requiredKey), true, `Update.ps1 must support -${requiredKey}`);
+      assert.equal(updateEngineParams.allAccepted.has(requiredKey), true, `scripts/Update.ps1 must support -${requiredKey}`);
       assert.equal(deployParams.allAccepted.has(requiredKey), true, `Deploy_Sam_Att.ps1 must support -${requiredKey}`);
       assert.equal(stageParams.allAccepted.has(requiredKey), true, `scripts/Stage_Build_Sam_Att.ps1 must support -${requiredKey}`);
     }
 
-    // 3. Forbidden unsafe skip parameters must NOT exist in Update_Sam_Att.ps1, Update.ps1, Deploy_Sam_Att.ps1, or Restart_Sam_Att.ps1
+    // 2. Forbidden unsafe skip parameters must NOT exist in Update_Sam_Att.ps1, scripts/Update.ps1, Deploy_Sam_Att.ps1, Manage.ps1, or Check_Sam_Att.ps1
     const forbiddenUpdateSkipFlags = ['SkipServiceRestart', 'SkipHealthCheck', 'SkipTests', 'AllowDirtyWorkingTree'];
     for (const flag of forbiddenUpdateSkipFlags) {
       assert.equal(updateSamAttParams.allAccepted.has(flag), false, `Update_Sam_Att.ps1 must NOT accept unsafe skip flag -${flag}`);
-      assert.equal(updateEngineParams.allAccepted.has(flag), false, `Update.ps1 must NOT accept unsafe skip flag -${flag}`);
+      assert.equal(updateEngineParams.allAccepted.has(flag), false, `scripts/Update.ps1 must NOT accept unsafe skip flag -${flag}`);
       assert.equal(deployParams.allAccepted.has(flag), false, `Deploy_Sam_Att.ps1 must NOT accept unsafe skip flag -${flag}`);
-      assert.equal(restartParams.allAccepted.has(flag), false, `Restart_Sam_Att.ps1 must NOT accept unsafe skip flag -${flag}`);
+      assert.equal(manageParams.allAccepted.has(flag), false, `scripts/Manage.ps1 must NOT accept unsafe skip flag -${flag}`);
       assert.equal(checkParams.allAccepted.has(flag), false, `Check_Sam_Att.ps1 must NOT accept unsafe skip flag -${flag}`);
     }
 
-    // 4. Every key placed into $forwardArgs in Update_Sam_Att.ps1 MUST be a valid parameter in Update.ps1
-    const updateSamAttForwardKeys = extractForwardedKeys('Update_Sam_Att.ps1', 'forwardArgs');
+    // 3. Every key placed into $forwardArgs in Update_Sam_Att.ps1 MUST be a valid parameter in scripts/Update.ps1
+    const updateSamAttForwardKeys = extractForwardedKeys('scripts/migration/Update_Sam_Att.ps1', 'forwardArgs');
     assert.ok(updateSamAttForwardKeys.size > 0, 'Update_Sam_Att.ps1 must construct $forwardArgs');
     for (const key of updateSamAttForwardKeys) {
       assert.equal(
         updateEngineParams.allAccepted.has(key),
         true,
-        `Update_Sam_Att.ps1 forwards -$forwardArgs[${key}] to Update.ps1, which does not accept -${key}`
+        `Update_Sam_Att.ps1 forwards -$forwardArgs[${key}] to scripts/Update.ps1, which does not accept -${key}`
       );
     }
 
-    // 5. Every key placed into $deployArgs in Update.ps1 MUST be a valid parameter in Deploy_Sam_Att.ps1
-    const updateToDeployKeys = extractForwardedKeys('Update.ps1', 'deployArgs');
-    assert.ok(updateToDeployKeys.size > 0, 'Update.ps1 must construct $deployArgs');
+    // 4. Every key placed into $deployArgs in scripts/Update.ps1 MUST be a valid parameter in Deploy_Sam_Att.ps1
+    const updateToDeployKeys = extractForwardedKeys('scripts/Update.ps1', 'deployArgs');
+    assert.ok(updateToDeployKeys.size > 0, 'scripts/Update.ps1 must construct $deployArgs');
     for (const key of updateToDeployKeys) {
       assert.equal(
         deployParams.allAccepted.has(key),
         true,
-        `Update.ps1 forwards -$deployArgs[${key}] to Deploy_Sam_Att.ps1, which does not accept -${key}`
+        `scripts/Update.ps1 forwards -$deployArgs[${key}] to Deploy_Sam_Att.ps1, which does not accept -${key}`
       );
     }
 
-    // 6. Every key placed into $rbArgs in Update.ps1 MUST be a valid parameter in Rollback_Sam_Att.ps1
-    const updateToRollbackKeys = extractForwardedKeys('Update.ps1', 'rbArgs');
+    // 5. Every key placed into $rbArgs in scripts/Update.ps1 MUST be a valid parameter in Rollback_Sam_Att.ps1
+    const updateToRollbackKeys = extractForwardedKeys('scripts/Update.ps1', 'rbArgs');
     for (const key of updateToRollbackKeys) {
       assert.equal(
         rollbackParams.allAccepted.has(key),
         true,
-        `Update.ps1 forwards -$rbArgs[${key}] to Rollback_Sam_Att.ps1, which does not accept -${key}`
+        `scripts/Update.ps1 forwards -$rbArgs[${key}] to Rollback_Sam_Att.ps1, which does not accept -${key}`
       );
     }
 
-    // 7. Every key placed into $stageArgs and $hcParams in Deploy_Sam_Att.ps1 MUST exist in Stage_Build_Sam_Att.ps1 and HealthCheck_Sam_Att.ps1
-    const deployToStageKeys = extractForwardedKeys('Deploy_Sam_Att.ps1', 'stageArgs');
+    // 6. Every key placed into $stageArgs and $hcParams in Deploy_Sam_Att.ps1 MUST exist in Stage_Build_Sam_Att.ps1 and HealthCheck_Sam_Att.ps1
+    const deployToStageKeys = extractForwardedKeys('scripts/migration/Deploy_Sam_Att.ps1', 'stageArgs');
     for (const key of deployToStageKeys) {
       assert.equal(
         stageParams.allAccepted.has(key),
@@ -513,7 +419,7 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
         `Deploy_Sam_Att.ps1 forwards -$stageArgs[${key}] to Stage_Build_Sam_Att.ps1, which does not accept -${key}`
       );
     }
-    const deployToHcKeys = extractForwardedKeys('Deploy_Sam_Att.ps1', 'hcParams');
+    const deployToHcKeys = extractForwardedKeys('scripts/migration/Deploy_Sam_Att.ps1', 'hcParams');
     for (const key of deployToHcKeys) {
       assert.equal(
         healthCheckParams.allAccepted.has(key),
@@ -553,8 +459,8 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
       );
     }
 
-    const updateSamAttSrc = fs.readFileSync(path.resolve(process.cwd(), 'Update_Sam_Att.ps1'), 'utf8');
-    const checkSamAttSrc = fs.readFileSync(path.resolve(process.cwd(), 'Check_Sam_Att.ps1'), 'utf8');
+    const updateSamAttSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/migration/Update_Sam_Att.ps1'), 'utf8');
+    const checkSamAttSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/migration/Check_Sam_Att.ps1'), 'utf8');
     assert.ok(
       updateSamAttSrc.includes('INVALID_POLICY_SCHEMA') &&
         updateSamAttSrc.includes('INVALID_APPROVED_POLICY_JSON') &&
@@ -572,12 +478,12 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
 
   await t.test('9. HOTFIX #12-#18: Authoritative Backup Release Identity, Canonical LKG Compatibility, Safe Metadata Reconciliation & PS 5.1 Production Safety', () => {
     const releaseIdHelperPath = path.resolve(process.cwd(), 'scripts/ReleaseIdentity.ps1');
-    const backupSrc = fs.readFileSync(path.resolve(process.cwd(), 'Backup_Sam_Att.ps1'), 'utf8');
-    const checkSrc = fs.readFileSync(path.resolve(process.cwd(), 'Check_Sam_Att.ps1'), 'utf8');
-    const rollbackSrc = fs.readFileSync(path.resolve(process.cwd(), 'Rollback_Sam_Att.ps1'), 'utf8');
-    const reconcileSrc = fs.readFileSync(path.resolve(process.cwd(), 'Reconcile_BackupMetadata_Sam_Att.ps1'), 'utf8');
-    const installSrc = fs.readFileSync(path.resolve(process.cwd(), 'Install_Sam_Att.ps1'), 'utf8');
-    const healthSrc = fs.readFileSync(path.resolve(process.cwd(), 'HealthCheck_Sam_Att.ps1'), 'utf8');
+    const backupSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/migration/Backup_Sam_Att.ps1'), 'utf8');
+    const checkSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/migration/Check_Sam_Att.ps1'), 'utf8');
+    const rollbackSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/migration/Rollback_Sam_Att.ps1'), 'utf8');
+    const reconcileSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/migration/Reconcile_BackupMetadata_Sam_Att.ps1'), 'utf8');
+    const installSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/migration/Install_Sam_Att.ps1'), 'utf8');
+    const healthSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/migration/HealthCheck_Sam_Att.ps1'), 'utf8');
 
     assert.equal(fs.existsSync(releaseIdHelperPath), true, 'Missing scripts/ReleaseIdentity.ps1');
     const helperSrc = fs.readFileSync(releaseIdHelperPath, 'utf8');
@@ -700,8 +606,8 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
     const prodPs1Files: string[] = [];
     for (const dirPath of [
       repoRoot,
-      path.join(repoRoot, 'PowerShell'),
       path.join(repoRoot, 'scripts'),
+      path.join(repoRoot, 'scripts', 'migration'),
       path.join(repoRoot, 'deployment'),
     ]) {
       assert.equal(fs.existsSync(dirPath), true, `Expected staged directory missing: ${dirPath}`);
@@ -735,7 +641,6 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
     );
 
     // HOTFIX #17/#18: Transaction Recovery Audit, StrictMode Collection Safety & Production Fault-Injection Isolation
-    const reconcileWrapperSrc = fs.readFileSync(path.resolve(process.cwd(), 'PowerShell', 'Reconcile_BackupMetadata_Sam_Att.ps1'), 'utf8');
     const stageBuildSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts', 'Stage_Build_Sam_Att.ps1'), 'utf8');
     const updateWorkerSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts', 'UpdateWorker.ps1'), 'utf8');
 
@@ -762,7 +667,7 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
       'SimulatePreReplaceFailure',
     ]) {
       assert.equal(
-        reconcileSrc.includes(forbiddenCliHook) || reconcileWrapperSrc.includes(forbiddenCliHook),
+        reconcileSrc.includes(forbiddenCliHook),
         false,
         `Production reconciliation scripts must NEVER expose fault-injection flag/env '${forbiddenCliHook}'`
       );
@@ -808,8 +713,8 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
     const repoRoot = process.cwd();
     const bootstrapSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts', 'BootstrapRuntime.ps1'), 'utf8');
     const stageSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts', 'Stage_Build_Sam_Att.ps1'), 'utf8');
-    const deploySrc = fs.readFileSync(path.resolve(repoRoot, 'Deploy_Sam_Att.ps1'), 'utf8');
-    const installSrc = fs.readFileSync(path.resolve(repoRoot, 'Install_Sam_Att.ps1'), 'utf8');
+    const deploySrc = fs.readFileSync(path.resolve(repoRoot, 'scripts', 'migration', 'Deploy_Sam_Att.ps1'), 'utf8');
+    const installSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts', 'migration', 'Install_Sam_Att.ps1'), 'utf8');
 
     // 1. PowerShell & Node staging layers must consistently exclude repo/CI-only root directories
     for (const reqDir of ['.git', '.github', 'Config', 'Certs', 'Logs', 'Tools', 'tests']) {

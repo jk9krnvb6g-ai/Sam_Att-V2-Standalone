@@ -1266,13 +1266,13 @@ export function evaluateDeploymentReadiness(params: {
   const nodeMajor = parseInt(nodeVersion.replace(/^v/i, '').split('.')[0] || '0', 10);
   const nodeVersionOk = nodeMajor >= 22;
 
-  const localBat = path.resolve(cwd, 'deployment', 'Deploy_Sam_Att.bat');
   const localPs1 = path.resolve(cwd, 'deployment', 'Deploy_Sam_Att.ps1');
-  const winBat = 'C:\\inetpub\\wwwroot\\Sam_Att\\deployment\\Deploy_Sam_Att.bat';
+  const migrationPs1 = path.resolve(cwd, 'scripts', 'migration', 'Deploy_Sam_Att.ps1');
+  const winPs1 = 'C:\\inetpub\\wwwroot\\Sam_Att\\deployment\\Deploy_Sam_Att.ps1';
   const scriptsExist =
     typeof testProviders?.scriptExistsOverride === 'boolean'
       ? testProviders.scriptExistsOverride
-      : (fs.existsSync(localBat) && fs.existsSync(localPs1)) || fs.existsSync(winBat);
+      : fs.existsSync(localPs1) || fs.existsSync(migrationPs1) || fs.existsSync(winPs1);
 
   const backupRoot = (process.env.SAM_ATT_BACKUP_DIR || 'C:\\SamAttBackups').trim();
   const backupInsideRepo =

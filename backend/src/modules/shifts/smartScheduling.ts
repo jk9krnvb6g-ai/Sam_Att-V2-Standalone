@@ -28,7 +28,6 @@ import {
   loadActiveWorkSchedulePolicies,
   resolveWorkPolicyHierarchy,
   resolverNormalizeYmd,
-  type WorkSchedulePolicyRow,
 } from './resolver.ts';
 
 export const smartSchedulingRouter = Router();

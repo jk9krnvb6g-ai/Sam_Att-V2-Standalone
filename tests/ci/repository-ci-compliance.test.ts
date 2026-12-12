@@ -112,10 +112,11 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
       '.github/workflows/ci.yml must isolate temporary Approved Release fixtures, verify SHA-256 baselines, test all negative security cases, and clean up'
     );
 
-    // HOTFIX #12-#18 Runtime Checks in CI
+    // HOTFIX #12-#18 & SAM-DEV V1.4 Runtime Checks in CI
     assert.ok(
-      ciYaml.includes('"Reconcile_BackupMetadata_Sam_Att.ps1"') &&
-        ciYaml.includes('"PowerShell\\Reconcile_BackupMetadata_Sam_Att.ps1"') &&
+      ciYaml.includes('"scripts\\migration\\Reconcile_BackupMetadata_Sam_Att.ps1"') &&
+        ciYaml.includes('"scripts\\Install.ps1"') &&
+        ciYaml.includes('"scripts\\Update.ps1"') &&
         ciYaml.includes('"scripts\\ReleaseIdentity.ps1"') &&
         ciYaml.includes('"scripts\\Build_Verify_Release_CI.ps1"') &&
         ciYaml.includes('"tests\\ci\\Test_Reconcile_Recovery_CI.ps1"') &&
@@ -123,15 +124,13 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
         ciYaml.includes('SNAPSHOT_IDENTITY_MISMATCH') &&
         ciYaml.includes('INDEPENDENT_EVIDENCE_REQUIRED') &&
         ciYaml.includes('RECONCILE_BACKUP_METADATA') &&
-        ciYaml.includes('cmd.exe /d /c') &&
-        ciYaml.includes('$ErrorActionPreference = "Continue"') &&
-        ciYaml.includes('External Tools\\Check_Sam_Att.bat') &&
+        ciYaml.includes('LEGACY_DUPLICATE_DIR_REMAINS') &&
         ciYaml.includes('SNAPSHOT_FILE_SIZE_MISMATCH') &&
         ciYaml.includes('SNAPSHOT_FILE_HASH_MISMATCH') &&
         ciYaml.includes('[System.IO.File]::ReadAllBytes') &&
         ciYaml.includes('[System.IO.File]::WriteAllBytes') &&
         ciYaml.includes('pre_stop_canary.txt'),
-      '.github/workflows/ci.yml must parse all scripts and execute full HOTFIX #12-#18 Windows regression checks'
+      '.github/workflows/ci.yml must parse all scripts and execute full HOTFIX #12-#18 & SAM-DEV V1.4 Windows regression checks'
     );
 
     // HOTFIX #19: Strict Exit Code Propagation & Zero continue-on-error
@@ -142,13 +141,13 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
     );
     const hf19ReadinessTail =
       '          Remove-Item -Path $testRoot -Recurse -Force -ErrorAction SilentlyContinue\n' +
-      '          Write-Host "[PASS] All Windows Server PowerShell 5.1 Readiness & HOTFIX #12 Checks Succeeded." -ForegroundColor Green\n' +
+      '          Write-Host "[PASS] All Windows Server PowerShell 5.1 Readiness & SAM-DEV V1.4 Checks Succeeded." -ForegroundColor Green\n' +
       '          exit 0\n\n' +
       '      - name: Run Real Windows Production Upgrade Pipeline Regression Harness';
     assert.ok(
-      ciYamlLf.includes("if ($rMissingPs.ExitCode -ne 1 -or ($rMissingPs.Output -notmatch 'Could not locate Check_Sam_Att\\.ps1'))") &&
+      ciYamlLf.includes('scripts\\HealthCheck.ps1 -Offline on non-existent root must fail closed with non-zero exit code.') &&
         ciYamlLf.includes(hf19ReadinessTail),
-      'HOTFIX #19: Windows PowerShell 5.1 readiness step must assert Check_Sam_Att.bat missing-script ExitCode 1 and execute explicit exit 0 strictly after final cleanup and PASS log'
+      'HOTFIX #19: Windows PowerShell 5.1 readiness step must assert fail-closed non-zero exit code and execute explicit exit 0 strictly after final cleanup and PASS log'
     );
   });
 
@@ -156,8 +155,8 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
     const ps1AndWorkflowFiles: string[] = [ciYamlPath];
     for (const dirPath of [
       repoRoot,
-      path.join(repoRoot, 'PowerShell'),
       path.join(repoRoot, 'scripts'),
+      path.join(repoRoot, 'scripts', 'migration'),
       path.join(repoRoot, 'deployment'),
       path.join(repoRoot, 'tests', 'ci'),
     ]) {
@@ -614,13 +613,13 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
     const ciYaml = fs.readFileSync(ciYamlPath, 'utf8');
     const ciYamlLf = ciYaml.replace(/\r\n/g, '\n');
     const upgradeCiSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts', 'Test_Windows_Upgrade_CI.ps1'), 'utf8');
-    const reportPath = path.resolve(repoRoot, 'HOTFIX_24_CONSOLIDATION_REPORT.md');
+    const reportPath = path.resolve(repoRoot, 'docs', 'SECURITY.md');
 
     // Readiness step isolates negative invocations and checks LASTEXITCODE strictly before preserved hf19ReadinessTail
     const readinessStart = ciYamlLf.indexOf('Diagnostic HealthCheck must report Tls12 initialized');
     const readinessTail =
       '          Remove-Item -Path $testRoot -Recurse -Force -ErrorAction SilentlyContinue\n' +
-      '          Write-Host "[PASS] All Windows Server PowerShell 5.1 Readiness & HOTFIX #12 Checks Succeeded." -ForegroundColor Green\n' +
+      '          Write-Host "[PASS] All Windows Server PowerShell 5.1 Readiness & SAM-DEV V1.4 Checks Succeeded." -ForegroundColor Green\n' +
       '          exit 0\n\n' +
       '      - name: Run Real Windows Production Upgrade Pipeline Regression Harness';
     const tailIdx = ciYamlLf.indexOf(readinessTail, readinessStart);
@@ -654,11 +653,11 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
       );
     }
 
-    // Consolidation Report exists and documents honest VERIFIED / NOT_VERIFIED boundaries
+    // Consolidated Security & Compliance Evidence exists and documents honest VERIFIED / NOT_VERIFIED boundaries
     assert.equal(
       fs.existsSync(reportPath),
       true,
-      'HOTFIX_24_CONSOLIDATION_REPORT.md must exist at repository root'
+      'docs/SECURITY.md must exist with consolidated HOTFIX #24 compliance evidence'
     );
     const reportSrc = fs.readFileSync(reportPath, 'utf8');
     for (const requiredText of [
@@ -674,7 +673,7 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
       assert.equal(
         reportSrc.includes(requiredText),
         true,
-        `HOTFIX_24_CONSOLIDATION_REPORT.md must include '${requiredText}'`
+        `docs/SECURITY.md must include '${requiredText}'`
       );
     }
   });
@@ -1350,7 +1349,7 @@ jobs:
   await t.test('20. HOTFIX #24 MODULE 05 EXIT CODE ISOLATION, ARTIFACT PATH ALIGNMENT & WORKFLOW SIZE LIMIT FIX (CI #95-#98)', async () => {
     const ciYaml = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'ci.yml'), 'utf8');
     const releaseIdentityPs1 = fs.readFileSync(path.join(repoRoot, 'scripts', 'ReleaseIdentity.ps1'), 'utf8');
-    const rollbackPs1 = fs.readFileSync(path.join(repoRoot, 'Rollback_Sam_Att.ps1'), 'utf8');
+    const rollbackPs1 = fs.readFileSync(path.join(repoRoot, 'scripts', 'migration', 'Rollback_Sam_Att.ps1'), 'utf8');
 
     // 1. Confirm root-cause chain documented & guarded: Rollback_Sam_Att.ps1 calls Get-SamAttAppliedDatabaseMigrations (which runs cli-preflight.ts when Config/.env exists) BEFORE Assert-SamAttScannerTimeCliIntegrity
     assert.equal(
@@ -1926,13 +1925,10 @@ jobs:
       'Legacy ScannerSyncCli.exe SHA-256 must remain byte-identical'
     );
 
-    // 4. Documentation files stay synchronized with P0-01..P0-06 & honest NOT_RUN/NOT_VERIFIED boundaries
+    // 4. Consolidated documentation files stay synchronized with P0-01..P0-06 & honest NOT_RUN/NOT_VERIFIED boundaries
     const changelogSrc = fs.readFileSync(path.resolve(repoRoot, 'CHANGELOG.md'), 'utf8');
-    const reportSrc = fs.readFileSync(path.resolve(repoRoot, 'HOTFIX_24_CONSOLIDATION_REPORT.md'), 'utf8');
-    const docsCompSrc = fs.readFileSync(path.resolve(repoRoot, 'Docs', 'SAM_DEV_V1_3_COMPLIANCE.md'), 'utf8');
-    const rootCompSrc = fs.readFileSync(path.resolve(repoRoot, 'SAM_DEV_V1_3_COMPLIANCE.md'), 'utf8');
-    assert.equal(docsCompSrc, rootCompSrc, 'Docs/SAM_DEV_V1_3_COMPLIANCE.md and SAM_DEV_V1_3_COMPLIANCE.md must stay identical');
-    for (const docText of [changelogSrc, reportSrc, docsCompSrc]) {
+    const securityDocSrc = fs.readFileSync(path.resolve(repoRoot, 'docs', 'SECURITY.md'), 'utf8');
+    for (const docText of [changelogSrc, securityDocSrc]) {
       assert.ok(docText.includes('P0-01') && docText.includes('P0-06'));
       assert.ok(docText.includes('NOT_RUN') || docText.includes('NOT_VERIFIED'));
     }
@@ -2003,13 +1999,10 @@ jobs:
       assert.equal(/\b(?:finally|catch)\s*\{[^}]*\bexit\s+0\b/i.test(text), false, `${relPs} must not use exit 0 inside finally/catch`);
     }
 
-    // 5. Documentation files reflect CI #100 alignment & honest verification boundaries
+    // 5. Consolidated documentation files reflect CI #100 alignment & honest verification boundaries
     const changelogSrc = fs.readFileSync(path.resolve(repoRoot, 'CHANGELOG.md'), 'utf8');
-    const reportSrc = fs.readFileSync(path.resolve(repoRoot, 'HOTFIX_24_CONSOLIDATION_REPORT.md'), 'utf8');
-    const docsCompSrc = fs.readFileSync(path.resolve(repoRoot, 'Docs', 'SAM_DEV_V1_3_COMPLIANCE.md'), 'utf8');
-    const rootCompSrc = fs.readFileSync(path.resolve(repoRoot, 'SAM_DEV_V1_3_COMPLIANCE.md'), 'utf8');
-    assert.equal(docsCompSrc, rootCompSrc);
-    for (const docText of [changelogSrc, reportSrc, docsCompSrc]) {
+    const securityDocSrc = fs.readFileSync(path.resolve(repoRoot, 'docs', 'SECURITY.md'), 'utf8');
+    for (const docText of [changelogSrc, securityDocSrc]) {
       assert.ok(docText.includes('CI #100'));
       assert.ok(docText.includes('Test6b') || docText.includes('Test 6b'));
       assert.ok(docText.includes('PreflightProbeExitCode'));
@@ -2086,22 +2079,151 @@ jobs:
     assert.ok(upgradeCiSrc.includes('[TEST9-SANDBOX] PASS 9a-1-nested'));
     assert.ok(upgradeCiSrc.includes('[TEST9-SANDBOX] PASS 9-final-cleanup'));
 
-    // 4. Documentation sync for CI #108 with honest NOT_RUN Windows boundaries
+    // 4. Consolidated documentation sync for CI #108 with honest NOT_RUN Windows boundaries
     const changelogSrc = fs.readFileSync(path.resolve(repoRoot, 'CHANGELOG.md'), 'utf8');
-    const reportSrc = fs.readFileSync(path.resolve(repoRoot, 'HOTFIX_24_CONSOLIDATION_REPORT.md'), 'utf8');
-    const docsCompSrc = fs.readFileSync(path.resolve(repoRoot, 'Docs', 'SAM_DEV_V1_3_COMPLIANCE.md'), 'utf8');
-    const rootCompSrc = fs.readFileSync(path.resolve(repoRoot, 'SAM_DEV_V1_3_COMPLIANCE.md'), 'utf8');
-    assert.equal(docsCompSrc, rootCompSrc);
-    for (const docText of [changelogSrc, reportSrc, docsCompSrc]) {
+    const securityDocSrc = fs.readFileSync(path.resolve(repoRoot, 'docs', 'SECURITY.md'), 'utf8');
+    for (const docText of [changelogSrc, securityDocSrc]) {
       assert.ok(docText.includes('CI #108'));
       assert.ok(docText.includes('WIN108'));
       assert.ok(docText.includes('NOT_RUN'));
     }
   });
+
+  await t.test('24. SAM-DEV V1.4 MASTER HOTFIX #01 & STRICT SOURCE TREE SIMPLIFICATION: Zero Case-Insensitive Path Collisions, Canonical Lowercase docs/ UTF-8/LF Policy & Pre/Post ScannerTimeCli Working Tree Integrity', () => {
+    // 1. Recursive case-insensitive collision check across the entire repository (files and directories)
+    const ignoredDirs = new Set(['node_modules', '.git', 'dist', '.vite', 'coverage']);
+    const lowerMap = new Map<string, string>();
+    const collisions: string[] = [];
+
+    function walkRepoForCaseCollisions(absDir: string, relDir: string) {
+      const entries = fs.readdirSync(absDir, { withFileTypes: true });
+      for (const entry of entries) {
+        if (entry.isDirectory() && ignoredDirs.has(entry.name)) {
+          continue;
+        }
+        const relPath = relDir ? `${relDir}/${entry.name}` : entry.name;
+        const lowerKey = relPath.toLowerCase();
+        const existing = lowerMap.get(lowerKey);
+        if (existing && existing !== relPath) {
+          collisions.push(`${existing} <-> ${relPath}`);
+        } else {
+          lowerMap.set(lowerKey, relPath);
+        }
+        if (entry.isDirectory()) {
+          walkRepoForCaseCollisions(path.join(absDir, entry.name), relPath);
+        }
+      }
+    }
+
+    walkRepoForCaseCollisions(repoRoot, '');
+    assert.deepEqual(
+      collisions,
+      [],
+      `Repository must have ZERO case-insensitive file or directory path collisions for clean Windows NTFS checkout: ${collisions.join('; ')}`
+    );
+
+    // Explicitly ensure single canonical lowercase docs/ directory exists and duplicate legacy directories are removed
+    const rootEntries = fs.readdirSync(repoRoot);
+    assert.equal(rootEntries.includes('docs'), true, 'Canonical lowercase docs/ directory must exist');
+    assert.equal(rootEntries.includes('Docs'), false, 'Legacy capitalized Docs/ directory must not coexist with canonical docs/');
+    for (const removedLegacyDir of ['BAT', 'PowerShell', 'Service']) {
+      assert.equal(rootEntries.includes(removedLegacyDir), false, `Consolidated legacy directory ${removedLegacyDir}/ must not exist at root`);
+    }
+
+    // 2. Verify all 13 authoritative SAM-DEV V1.4 documentation files exist in docs/
+    const canonicalDocFiles = [
+      'SAM-DEV-V1.4.md',
+      'ARCHITECTURE.md',
+      'INSTALLATION.md',
+      'CONFIGURATION.md',
+      'UPDATE.md',
+      'BACKUP-RESTORE.md',
+      'MIGRATION.md',
+      'SECURITY.md',
+      'TEST-REPORT.md',
+      'IMPLEMENTATION-STATUS.md',
+      'SCANNER_TIME_MANAGEMENT.md',
+      'CLEANUP-REPORT.md',
+      'api.openapi.yaml',
+    ];
+    for (const docName of canonicalDocFiles) {
+      const fullPath = path.resolve(repoRoot, 'docs', docName);
+      assert.equal(fs.existsSync(fullPath), true, `Canonical documentation file missing: docs/${docName}`);
+      assert.ok(fs.statSync(fullPath).size > 0, `Canonical documentation file must be non-empty: docs/${docName}`);
+    }
+
+    // 3. Verify every file under docs/ is UTF-8 without BOM and LF-only (zero 0x0D CR bytes)
+    const docsDir = path.resolve(repoRoot, 'docs');
+    const docViolations: string[] = [];
+    function verifyDocsEncoding(absDir: string, relPrefix: string) {
+      for (const entry of fs.readdirSync(absDir, { withFileTypes: true })) {
+        const absPath = path.join(absDir, entry.name);
+        const relPath = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+        if (entry.isDirectory()) {
+          verifyDocsEncoding(absPath, relPath);
+          continue;
+        }
+        const buf = fs.readFileSync(absPath);
+        if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
+          docViolations.push(`docs/${relPath}:UTF8_BOM`);
+        }
+        if (buf.includes(0x0d)) {
+          docViolations.push(`docs/${relPath}:CR_BYTE_0x0D`);
+        }
+      }
+    }
+    verifyDocsEncoding(docsDir, '');
+    assert.deepEqual(
+      docViolations,
+      [],
+      `All files in docs/ must be UTF-8 (no BOM) with LF line endings: ${docViolations.join(', ')}`
+    );
+
+    // 4. Verify .gitattributes enforces /docs/** text eol=lf while preserving all ScannerReader/ScannerTimeCli -text rules
+    const gitattributesSrc = fs.readFileSync(path.resolve(repoRoot, '.gitattributes'), 'utf8');
+    assert.ok(
+      /^\/docs\/\*\*\s+text\s+eol=lf$/m.test(gitattributesSrc),
+      '.gitattributes must enforce `/docs/** text eol=lf` for deterministic Windows checkout'
+    );
+    for (const preservedRule of [
+      '/ScannerReader/ScannerTimeCli.exe -text',
+      '/ScannerReader/ScannerTimeCli.manifest.json -text',
+      '/ScannerReader/ScannerSyncCli.exe -text',
+      '/ScannerTimeCli/Program.cs -text',
+    ]) {
+      assert.ok(gitattributesSrc.includes(preservedRule), `.gitattributes must preserve ${preservedRule}`);
+    }
+
+    // 5. Verify .github/workflows/ci.yml enforces early clean checkout + case-collision check, pre-ScannerTimeCli clean tree check,
+    //    and preserves post-ScannerTimeCli dirty tree verification without allowlisting Docs/ARCHITECTURE.md or masking via git reset/checkout
+    const freshCiYaml = fs.readFileSync(ciYamlPath, 'utf8');
+    for (const marker of [
+      'Verify Git Working Tree Clean Checkout, Case-Insensitive Path Integrity & Docs UTF-8/LF Policy',
+      'CASE_INSENSITIVE_PATH_COLLISION',
+      'DIRTY_CHECKOUT_WORKING_TREE',
+      'DOCS_ENCODING_OR_EOL_VIOLATION',
+      'SCANNER_TIME_PRE_BUILD_DIRTY_WORKING_TREE',
+      "$unexpectedDirtyGit = @(git status --porcelain | Where-Object { $_ -notmatch 'ScannerReader/ScannerTimeCli\\.' })",
+    ]) {
+      assert.ok(
+        freshCiYaml.includes(marker),
+        `.github/workflows/ci.yml missing working-tree integrity marker: ${marker}`
+      );
+    }
+    assert.equal(
+      freshCiYaml.includes('Docs/ARCHITECTURE.md'),
+      false,
+      '.github/workflows/ci.yml must never add Docs/ARCHITECTURE.md to an allowlist or bypass'
+    );
+    assert.equal(
+      /\bgit\s+(?:reset\s+--hard|checkout\s+--)\b/i.test(freshCiYaml),
+      false,
+      '.github/workflows/ci.yml must never mask dirty working tree mutations via git reset or git checkout --'
+    );
+    assert.equal(
+      /continue-on-error:\s*true/i.test(freshCiYaml),
+      false,
+      '.github/workflows/ci.yml must never contain continue-on-error: true'
+    );
+  });
 });
-
-
-
-
-
-

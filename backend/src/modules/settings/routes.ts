@@ -32,10 +32,8 @@ import { verifyPassword } from '../../utils/crypto.ts';
 import { requireAuth, requireRoles } from '../../middleware/auth.ts';
 import { writeAuditLog } from '../audit/service.ts';
 import {
-  ensureBaselineDeploymentWorkspaceInitialized,
   executeStandaloneDeployment,
   executeStandaloneRollback,
-  getActiveReleaseMetadata,
   isDeploymentInProgress,
 } from '../deployment/agent.ts';
 import {
@@ -62,7 +60,6 @@ import {
   getUpdateWorkerHeartbeatStatus,
   loadApprovedReleasePolicy,
   verifyApprovedReleaseForUpdate,
-  verifyApprovedRollbackTarget,
   type ApprovedReleaseEntry,
 } from '../deployment/releasePolicy.ts';
 import {
@@ -94,7 +91,6 @@ import {
   resolveSnapshotRootDir,
   savePersistentDeployJob,
   syncFinishedDiskJobToHistory,
-  type PersistentDeployJob,
 } from '../deployment/jobStore.ts';
 import {
   buildDeploymentModeStatus,
@@ -1600,12 +1596,12 @@ settingsRouter.post(
       const certExists = fs.existsSync(cfg.tlsCertPath) && fs.existsSync(cfg.tlsKeyPath);
       const migrations = await dbQuery<{ version: string }>('SELECT version FROM schema_migrations');
       const scriptsReady =
-        fs.existsSync('scripts/install-windows.ps1') &&
+        fs.existsSync('scripts/Install.ps1') &&
         fs.existsSync('scripts/winsw-sam-att.xml') &&
-        fs.existsSync('scripts/backup.ps1') &&
-        fs.existsSync('scripts/restore-test.ps1') &&
-        fs.existsSync('scripts/deploy-test.ps1') &&
-        fs.existsSync('scripts/health-check.ps1');
+        fs.existsSync('scripts/Backup.ps1') &&
+        fs.existsSync('scripts/Restore.ps1') &&
+        fs.existsSync('scripts/Update.ps1') &&
+        fs.existsSync('scripts/HealthCheck.ps1');
 
       const configValidation = validateProductionConfig(cfg);
 
@@ -2824,22 +2820,22 @@ settingsRouter.post(
       }
 
       const cfg = loadConfig();
-      const primaryProdBatPath = path.win32.join(cfg.paths.appDir, 'deployment', 'Deploy_Sam_Att.bat');
-      const legacyWindowsBatPath = 'C:\\inetpub\\wwwroot\\Sam_Att\\deployment\\Deploy_Sam_Att.bat';
-      const localScriptPath = path.resolve(process.cwd(), 'deployment', 'Deploy_Sam_Att.bat');
-      const resolvedScriptPath = fs.existsSync(primaryProdBatPath)
-        ? primaryProdBatPath
-        : fs.existsSync(legacyWindowsBatPath)
-          ? legacyWindowsBatPath
+      const primaryProdPs1Path = path.win32.join(cfg.paths.appDir, 'deployment', 'Deploy_Sam_Att.ps1');
+      const legacyWindowsPs1Path = 'C:\\inetpub\\wwwroot\\Sam_Att\\deployment\\Deploy_Sam_Att.ps1';
+      const localScriptPath = path.resolve(process.cwd(), 'deployment', 'Deploy_Sam_Att.ps1');
+      const resolvedPs1Path = fs.existsSync(primaryProdPs1Path)
+        ? primaryProdPs1Path
+        : fs.existsSync(legacyWindowsPs1Path)
+          ? legacyWindowsPs1Path
           : localScriptPath;
-      const resolvedPs1Path = path.join(path.dirname(resolvedScriptPath), 'Deploy_Sam_Att.ps1');
-      const resolvedAppDir = path.dirname(path.dirname(resolvedScriptPath));
+      const resolvedScriptPath = resolvedPs1Path;
+      const resolvedAppDir = path.dirname(path.dirname(resolvedPs1Path));
 
-      if (!fs.existsSync(resolvedScriptPath) && !customDeployBatRunner) {
+      if (!fs.existsSync(resolvedPs1Path) && !customDeployBatRunner) {
         res.status(404).json({
           status: 'FAILED',
           error: 'DEPLOY_SCRIPT_NOT_FOUND',
-          message: `ไม่พบไฟล์สคริปต์อัปเดตที่กำหนด (${primaryProdBatPath})`,
+          message: `ไม่พบไฟล์สคริปต์อัปเดตที่กำหนด (${primaryProdPs1Path})`,
           requestId: req.requestId,
         });
         return;
@@ -3002,7 +2998,6 @@ settingsRouter.post(
 
       // Test Runner path (synchronous test double execution with full persistent jobStore + lock coverage)
       batDeploymentRunning = true;
-      const startTime = Date.now();
       const job = startCentralJob({
         jobType: 'DEPLOYMENT_RUN',
         actorUsername: req.user!.username,

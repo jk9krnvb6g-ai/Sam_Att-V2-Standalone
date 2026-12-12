@@ -350,21 +350,23 @@ test('Phase 2 Production Readiness & Hotfix Verification Suite (FIX 01 - FIX 08)
 
   await t.test('7. Hotfix Audit: FIX 01, FIX 02, FIX 03, FIX 04, FIX 05, FIX 07, FIX 08 Static & Structural Verification', () => {
     const allPsScripts = [
-      'Install_Sam_Att.bat',
-      'Install_Sam_Att.ps1',
-      'Preflight_Sam_Att.ps1',
-      'Deploy_Sam_Att.ps1',
-      'HealthCheck_Sam_Att.ps1',
-      'Backup_Sam_Att.ps1',
-      'Rollback_Sam_Att.ps1',
-      'Uninstall_Sam_Att.ps1',
+      'scripts/Install.ps1',
+      'scripts/Configure.ps1',
+      'scripts/Manage.ps1',
+      'scripts/Update.ps1',
+      'scripts/Backup.ps1',
+      'scripts/Restore.ps1',
+      'scripts/Migrate.ps1',
+      'scripts/HealthCheck.ps1',
+      'scripts/Uninstall.ps1',
+      'scripts/migration/Install_Sam_Att.ps1',
+      'scripts/migration/Preflight_Sam_Att.ps1',
+      'scripts/migration/Deploy_Sam_Att.ps1',
+      'scripts/migration/HealthCheck_Sam_Att.ps1',
+      'scripts/migration/Backup_Sam_Att.ps1',
+      'scripts/migration/Rollback_Sam_Att.ps1',
       'deployment/Deploy_Sam_Att.ps1',
       'scripts/LifecycleLock.ps1',
-      'scripts/health-check.ps1',
-      'scripts/install-windows.ps1',
-      'scripts/backup.ps1',
-      'scripts/deploy-test.ps1',
-      'scripts/restore-test.ps1',
     ];
 
     for (const relPath of allPsScripts) {
@@ -385,8 +387,8 @@ test('Phase 2 Production Readiness & Hotfix Verification Suite (FIX 01 - FIX 08)
       assert.ok(!/\bRestart-Computer\b/i.test(codeLines), `${relPath} must never restart the Windows Server`);
     }
 
-    // FIX 01: HealthCheck_Sam_Att.ps1, scripts/health-check.ps1, and deployment/Deploy_Sam_Att.ps1 must have zero TLS cert validation bypasses
-    for (const hcRel of ['HealthCheck_Sam_Att.ps1', 'scripts/health-check.ps1', 'deployment/Deploy_Sam_Att.ps1']) {
+    // FIX 01: HealthCheck_Sam_Att.ps1, scripts/HealthCheck.ps1, and deployment/Deploy_Sam_Att.ps1 must have zero TLS cert validation bypasses
+    for (const hcRel of ['scripts/migration/HealthCheck_Sam_Att.ps1', 'scripts/HealthCheck.ps1', 'deployment/Deploy_Sam_Att.ps1']) {
       const hcContent = fs.readFileSync(path.resolve(process.cwd(), hcRel), 'utf8');
       const hcCode = hcContent
         .replace(/<#[\s\S]*?#>/g, '')
@@ -399,14 +401,14 @@ test('Phase 2 Production Readiness & Hotfix Verification Suite (FIX 01 - FIX 08)
       assert.ok(!/NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['"]?0/i.test(hcCode), `${hcRel} must not set NODE_TLS_REJECT_UNAUTHORIZED=0`);
     }
 
-    const rootHc = fs.readFileSync(path.resolve(process.cwd(), 'HealthCheck_Sam_Att.ps1'), 'utf8');
+    const rootHc = fs.readFileSync(path.resolve(process.cwd(), 'scripts/migration/HealthCheck_Sam_Att.ps1'), 'utf8');
     assert.ok(rootHc.includes('[string]$HostName = "10.2.0.23"'), 'HealthCheck_Sam_Att.ps1 must default HostName to 10.2.0.23');
     assert.ok(rootHc.includes('SKIP_SERVICE_CHECK_FORBIDDEN_IN_PRODUCTION'), 'HealthCheck_Sam_Att.ps1 must forbid SkipServiceCheck without DiagnosticMode');
     assert.ok(rootHc.includes('Test-ProcessBelongsToServiceTree'), 'HealthCheck_Sam_Att.ps1 must verify port 4101 is owned by SamAttV2Standalone process tree');
     assert.ok(rootHc.includes('VERSION_MISMATCH') && rootHc.includes('COMMIT_MISMATCH'), 'HealthCheck_Sam_Att.ps1 must verify version and commit');
 
     // FIX 02 & FIX 06 & FIX 07: Install_Sam_Att.ps1 checks
-    const installerContent = fs.readFileSync(path.resolve(process.cwd(), 'Install_Sam_Att.ps1'), 'utf8');
+    const installerContent = fs.readFileSync(path.resolve(process.cwd(), 'scripts/migration/Install_Sam_Att.ps1'), 'utf8');
     assert.ok(!installerContent.includes('LocalSubnet,10.0.0.0/8,192.168.0.0/16'), 'Install_Sam_Att.ps1 must not contain overly broad default FirewallRemoteAddress');
     assert.ok(installerContent.includes('[string]$FirewallRemoteAddress = ""'), 'Install_Sam_Att.ps1 must default FirewallRemoteAddress to empty string');
     assert.ok(installerContent.includes('MISSING_FIREWALL_SCOPE'), 'Install_Sam_Att.ps1 must fail closed if FirewallRemoteAddress is omitted in NonInteractive mode');
@@ -426,8 +428,8 @@ test('Phase 2 Production Readiness & Hotfix Verification Suite (FIX 01 - FIX 08)
     assert.equal(scannerRuntimeCfg.runtimeOptions?.framework?.version, '10.0.0');
 
     // FIX 05: Backup & Rollback SHA-256 manifest, canonical 8.3/long-path resolution, path traversal guard, robocopy LASTEXITCODE reset, and shared Atomic Lifecycle Lock
-    const backupContent = fs.readFileSync(path.resolve(process.cwd(), 'Backup_Sam_Att.ps1'), 'utf8');
-    const rollbackContent = fs.readFileSync(path.resolve(process.cwd(), 'Rollback_Sam_Att.ps1'), 'utf8');
+    const backupContent = fs.readFileSync(path.resolve(process.cwd(), 'scripts/migration/Backup_Sam_Att.ps1'), 'utf8');
+    const rollbackContent = fs.readFileSync(path.resolve(process.cwd(), 'scripts/migration/Rollback_Sam_Att.ps1'), 'utf8');
     const lockEngineContent = fs.readFileSync(path.resolve(process.cwd(), 'scripts/LifecycleLock.ps1'), 'utf8');
     assert.ok(backupContent.includes('last_known_good.json'), 'Backup_Sam_Att.ps1 must record last_known_good.json');
     assert.ok(backupContent.includes('Acquire-AtomicLifecycleLock'), 'Backup_Sam_Att.ps1 must use shared Acquire-AtomicLifecycleLock');
@@ -516,11 +518,11 @@ test('Phase 2 Production Readiness & Hotfix Verification Suite (FIX 01 - FIX 08)
   await t.test('9. FINAL SAFETY PATCH FIX 02 & TASK 3: Atomic Lifecycle Lock Concurrency, Stale Lock Recovery, PID+StartTime Verification, Corrupt Lock Guard & Ownership Protection', async () => {
     // 1. Verify all 5 lifecycle scripts + deployment/Deploy_Sam_Att.ps1 use the unified atomic lock mechanism
     const rootLifecycleScripts = [
-      'Install_Sam_Att.ps1',
-      'Deploy_Sam_Att.ps1',
-      'Backup_Sam_Att.ps1',
-      'Rollback_Sam_Att.ps1',
-      'Uninstall_Sam_Att.ps1',
+      'scripts/migration/Install_Sam_Att.ps1',
+      'scripts/migration/Deploy_Sam_Att.ps1',
+      'scripts/migration/Backup_Sam_Att.ps1',
+      'scripts/migration/Rollback_Sam_Att.ps1',
+      'scripts/Uninstall.ps1',
     ];
     for (const scriptName of rootLifecycleScripts) {
       const content = fs.readFileSync(path.resolve(process.cwd(), scriptName), 'utf8');
@@ -662,20 +664,24 @@ test('Phase 2 Production Readiness & Hotfix Verification Suite (FIX 01 - FIX 08)
   });
 
   await t.test('10. FINAL WINDOWS-ONLY PRODUCTION STANDARD & SAM-DEV V1.2: Safe npm Binding, Pre-TLS npm ci & Least-Privilege NetworkService ACL', () => {
-    const installerContent = fs.readFileSync(path.resolve(process.cwd(), 'Install_Sam_Att.ps1'), 'utf8');
+    const installerContent = fs.readFileSync(path.resolve(process.cwd(), 'scripts/migration/Install_Sam_Att.ps1'), 'utf8');
     const bootstrapContent = fs.readFileSync(path.resolve(process.cwd(), 'scripts/BootstrapRuntime.ps1'), 'utf8');
-    const preflightContent = fs.readFileSync(path.resolve(process.cwd(), 'Preflight_Sam_Att.ps1'), 'utf8');
+    const preflightContent = fs.readFileSync(path.resolve(process.cwd(), 'scripts/migration/Preflight_Sam_Att.ps1'), 'utf8');
 
     // Assert NO .ps1 script uses deprecated npm v11 --scripts-prepend-node-path flag
     const allPsScripts = [
-      'Install_Sam_Att.ps1',
-      'Preflight_Sam_Att.ps1',
-      'Deploy_Sam_Att.ps1',
-      'Update.ps1',
-      'HealthCheck_Sam_Att.ps1',
-      'Backup_Sam_Att.ps1',
-      'Rollback_Sam_Att.ps1',
-      'Uninstall_Sam_Att.ps1',
+      'scripts/Install.ps1',
+      'scripts/Update.ps1',
+      'scripts/Backup.ps1',
+      'scripts/Restore.ps1',
+      'scripts/HealthCheck.ps1',
+      'scripts/Uninstall.ps1',
+      'scripts/migration/Install_Sam_Att.ps1',
+      'scripts/migration/Preflight_Sam_Att.ps1',
+      'scripts/migration/Deploy_Sam_Att.ps1',
+      'scripts/migration/HealthCheck_Sam_Att.ps1',
+      'scripts/migration/Backup_Sam_Att.ps1',
+      'scripts/migration/Rollback_Sam_Att.ps1',
       'scripts/LifecycleLock.ps1',
       'scripts/UpdateWorker.ps1',
       'scripts/Register_UpdateWorker.ps1',

@@ -14,7 +14,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
   CheckCircle2,
-  AlertTriangle,
   XCircle,
   Clock,
   Loader2,

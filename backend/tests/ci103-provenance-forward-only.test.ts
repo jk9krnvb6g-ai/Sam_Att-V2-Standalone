@@ -794,8 +794,8 @@ test('HOTFIX #24.4 CI #103 Regression Suite: Provenance Binding, 7-Path Metadata
       const scriptsToCheck = [
         'scripts/Stage_Build_Sam_Att.ps1',
         'scripts/UpdateWorker.ps1',
-        'Deploy_Sam_Att.ps1',
-        'Update.ps1',
+        'scripts/migration/Deploy_Sam_Att.ps1',
+        'scripts/Update.ps1',
       ];
       for (const rel of scriptsToCheck) {
         const content = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
@@ -810,11 +810,11 @@ test('HOTFIX #24.4 CI #103 Regression Suite: Provenance Binding, 7-Path Metadata
       assert.ok(workerPs1.includes('-RequestFilePath $claimedPath'));
       assert.ok(workerPs1.includes('if ($op -eq "ROLLBACK")'), 'Worker ROLLBACK path must be preserved');
 
-      const updatePs1 = fs.readFileSync(path.join(REPO_ROOT, 'Update.ps1'), 'utf8');
+      const updatePs1 = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'Update.ps1'), 'utf8');
       assert.ok(updatePs1.includes('if ($Rollback)'), 'Update.ps1 -Rollback path must be preserved');
       assert.ok(!updatePs1.includes('if ($_.Exception.Message -match \'^DOWNGRADE_NOT_ALLOWED:\') { throw }'));
 
-      const deployPs1 = fs.readFileSync(path.join(REPO_ROOT, 'Deploy_Sam_Att.ps1'), 'utf8');
+      const deployPs1 = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'migration', 'Deploy_Sam_Att.ps1'), 'utf8');
       assert.ok(deployPs1.includes('-StagedDirPath $canonicalStagedDir'), 'Phase B activation must re-verify ancestry');
 
       const depDeployPs1 = fs.readFileSync(path.join(REPO_ROOT, 'deployment', 'Deploy_Sam_Att.ps1'), 'utf8');

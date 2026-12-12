@@ -611,7 +611,7 @@ foreach ($legacyScannerFile in $legacyScannerArtifactInventory) {
     Copy-Item -LiteralPath $srcLegacyPath -Destination $dstLegacyPath -Force
 }
 [System.IO.File]::WriteAllText((Join-Path $rbApp "release-manifest.json"), ('{"serviceName":"Sam_Att V2 Standalone","version":"2.1.12","releaseId":"v2.1.12-7297ce86","commitSha":"' + $legacyCommit + '"}' + "`n"), [System.Text.UTF8Encoding]::new($false))
-$legacyBackupOut = (& .\Backup_Sam_Att.ps1 -SamAttRoot $rbTestRoot -BackupRootDir $rbBackup -DeploymentsDir $rbDeploy -Json) | Out-String
+$legacyBackupOut = (& .\scripts\migration\Backup_Sam_Att.ps1 -SamAttRoot $rbTestRoot -BackupRootDir $rbBackup -DeploymentsDir $rbDeploy -Json) | Out-String
 if ($LASTEXITCODE -ne 0) { throw "Failed creating legacy pre-HF24 snapshot: $legacyBackupOut" }
 $legacyBackupObj = $legacyBackupOut | ConvertFrom-Json
 $legacySnapDir = Join-Path $rbBackup $legacyBackupObj.snapshotName
@@ -766,7 +766,7 @@ Assert-Module05ModernScannerFixturePreflight -CandidateAppDir $rbApp -Authoritat
 Write-Host "[PASS] Module 05 Mandatory Fixture Preflight: Verified all $($modernScannerArtifactInventory.Count) ScannerSyncCli, native SDK, and ScannerTimeCli artifacts match authoritative CI bundle SHA-256." -ForegroundColor Green
 
 Start-Sleep -Seconds 1
-$modernBackupOut = (& .\Backup_Sam_Att.ps1 -SamAttRoot $rbTestRoot -BackupRootDir $rbBackup -DeploymentsDir $rbDeploy -Json) | Out-String
+$modernBackupOut = (& .\scripts\migration\Backup_Sam_Att.ps1 -SamAttRoot $rbTestRoot -BackupRootDir $rbBackup -DeploymentsDir $rbDeploy -Json) | Out-String
 if ($LASTEXITCODE -ne 0) { throw "Failed creating modern SCANNER_TIME_CAPABLE snapshot: $modernBackupOut" }
 $modernBackupObj = $modernBackupOut | ConvertFrom-Json
 $modernSnapDir = Join-Path $rbBackup $modernBackupObj.snapshotName
@@ -777,7 +777,7 @@ if (-not $modernCapCheck.Ok -or $modernCapCheck.Classification -ne "SCANNER_TIME
 Assert-Module05ModernScannerFixturePreflight -CandidateAppDir (Join-Path $modernSnapDir "AppSnapshot") -AuthoritativeBundleDir $cleanExtractDir
 
 # (Test 1 / 4a) Legacy snapshot rollback succeeds and preserves protected resources
-& .\Rollback_Sam_Att.ps1 -SamAttRoot $rbTestRoot -BackupRootDir $rbBackup -DeploymentsDir $rbDeploy -SnapshotDir $legacySnapDir -SkipServiceRestart
+& .\scripts\migration\Rollback_Sam_Att.ps1 -SamAttRoot $rbTestRoot -BackupRootDir $rbBackup -DeploymentsDir $rbDeploy -SnapshotDir $legacySnapDir -SkipServiceRestart
 if ($LASTEXITCODE -ne 0) { throw "Rollback to verified LEGACY_PRE_SCANNER_TIME snapshot failed!" }
 if (Test-Path -LiteralPath (Join-Path $rbApp "ScannerReader\ScannerTimeCli.exe")) {
     throw "Restored LEGACY_PRE_SCANNER_TIME app must not contain ScannerTimeCli.exe"
@@ -792,7 +792,7 @@ Assert-Module05ProtectedResourcesUnchanged -Context "Test1_LegacySnapshotRollbac
 
 # (Test 2, 3, 4 / 4b) Complete modern snapshot rollback succeeds and restores ScannerSyncCli.exe + dependencies and ScannerTimeCli.exe + dependencies
 Remove-Item -LiteralPath (Join-Path $rbApp "ScannerReader\ScannerSyncCli.dll"), (Join-Path $rbApp "ScannerReader\MySqlConnector.dll"), (Join-Path $rbApp "ScannerReader\FKAttend.dll") -Force
-& .\Rollback_Sam_Att.ps1 -SamAttRoot $rbTestRoot -BackupRootDir $rbBackup -DeploymentsDir $rbDeploy -SnapshotDir $modernSnapDir -SkipServiceRestart
+& .\scripts\migration\Rollback_Sam_Att.ps1 -SamAttRoot $rbTestRoot -BackupRootDir $rbBackup -DeploymentsDir $rbDeploy -SnapshotDir $modernSnapDir -SkipServiceRestart
 if ($LASTEXITCODE -ne 0) { throw "Rollback to intact SCANNER_TIME_CAPABLE snapshot failed!" }
 Assert-Module05ModernScannerFixturePreflight -CandidateAppDir $rbApp -AuthoritativeBundleDir $cleanExtractDir
 Assert-Module05ProtectedResourcesUnchanged -Context "Test2_3_4_ModernSnapshotRollback"
@@ -800,7 +800,7 @@ Assert-Module05ProtectedResourcesUnchanged -Context "Test2_3_4_ModernSnapshotRol
 # (Test 5 / 4b-2) HOTFIX #24.3.3 FINAL: Execute Rollback_Sam_Att.ps1 from $cleanExtractDir inside a FRESH PowerShell 5.1 process (WorkingDirectory = $env:TEMP, no repo context)
 Remove-Item -LiteralPath (Join-Path $rbApp "ScannerReader\ScannerTimeCli.manifest.json"), (Join-Path $rbApp "ScannerReader\ScannerSyncCli.dll") -Force
 $freshPsExe = Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe"
-$cleanRbScript = Join-Path $cleanExtractDir "Rollback_Sam_Att.ps1"
+$cleanRbScript = Join-Path $cleanExtractDir "scripts\migration\Rollback_Sam_Att.ps1"
 $freshExtractedRb = Invoke-SamAttNativeCommand -Executable $freshPsExe -Arguments @(
     "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
     "-File", $cleanRbScript,
@@ -934,7 +934,7 @@ $negSnap6a = New-Module05IsolatedSnapshotCopy -SourceSnapshotDir $modernSnapDir 
 Remove-Item -LiteralPath (Join-Path $negSnap6a "AppSnapshot\ScannerReader\ScannerSyncCli.dll") -Force
 [void](Invoke-Module05ExpectedNegativeAction `
     -ScenarioId "Test6a_MissingScannerSyncCliDllDisk" `
-    -Action { & .\Rollback_Sam_Att.ps1 -SamAttRoot $rbTestRoot -BackupRootDir $rbBackup -DeploymentsDir $rbDeploy -SnapshotDir $negSnap6a -SkipServiceRestart } `
+    -Action { & .\scripts\migration\Rollback_Sam_Att.ps1 -SamAttRoot $rbTestRoot -BackupRootDir $rbBackup -DeploymentsDir $rbDeploy -SnapshotDir $negSnap6a -SkipServiceRestart } `
     -ExpectedErrorCode "SNAPSHOT_FILE_MISSING" `
     -ExpectedErrorReason "Required file 'ScannerReader/ScannerSyncCli\.dll' listed in manifest is missing" `
     -VerifyActiveAppUnchanged `
@@ -946,7 +946,7 @@ Remove-Item -LiteralPath (Join-Path $negSnap6b "AppSnapshot\ScannerReader\Scanne
 Update-Module05SnapshotManifestAfterTamper -SnapshotDir $negSnap6b -RemovedRelativePaths @("ScannerReader/ScannerSyncCli.dll")
 $trace6b = Invoke-Module05ExpectedNegativeAction `
     -ScenarioId "Test6b_MissingScannerSyncCliDllContract" `
-    -Action { & .\Rollback_Sam_Att.ps1 -SamAttRoot $rbTestRoot -BackupRootDir $rbBackup -DeploymentsDir $rbDeploy -SnapshotDir $negSnap6b -SkipServiceRestart } `
+    -Action { & .\scripts\migration\Rollback_Sam_Att.ps1 -SamAttRoot $rbTestRoot -BackupRootDir $rbBackup -DeploymentsDir $rbDeploy -SnapshotDir $negSnap6b -SkipServiceRestart } `
     -ExpectedErrorCode "ROLLBACK_SCANNER_ARTIFACT_TAMPERED" `
     -ExpectedErrorReason "Missing scanner artifact 'ScannerSyncCli\.dll' at '" `
     -VerifyActiveAppUnchanged `
@@ -961,7 +961,7 @@ Remove-Item -LiteralPath (Join-Path $negSnap7 "AppSnapshot\ScannerReader\Scanner
 Update-Module05SnapshotManifestAfterTamper -SnapshotDir $negSnap7 -RemovedRelativePaths @("ScannerReader/ScannerTimeCli.dll")
 $trace7 = Invoke-Module05ExpectedNegativeAction `
     -ScenarioId "Test7_MissingScannerTimeCliDll" `
-    -Action { & .\Rollback_Sam_Att.ps1 -SamAttRoot $rbTestRoot -BackupRootDir $rbBackup -DeploymentsDir $rbDeploy -SnapshotDir $negSnap7 -SkipServiceRestart } `
+    -Action { & .\scripts\migration\Rollback_Sam_Att.ps1 -SamAttRoot $rbTestRoot -BackupRootDir $rbBackup -DeploymentsDir $rbDeploy -SnapshotDir $negSnap7 -SkipServiceRestart } `
     -ExpectedErrorCode "ROLLBACK_SCANNER_ARTIFACT_TAMPERED" `
     -ExpectedErrorReason "Missing scanner artifact 'ScannerTimeCli\.dll' at '" `
     -VerifyActiveAppUnchanged `
@@ -978,7 +978,7 @@ $exeBytes8a[$exeBytes8a.Length - 1] = [byte]($exeBytes8a[$exeBytes8a.Length - 1]
 [System.IO.File]::WriteAllBytes($tamperedExe8a, $exeBytes8a)
 [void](Invoke-Module05ExpectedNegativeAction `
     -ScenarioId "Test8a_TamperedScannerTimeCliExe" `
-    -Action { & .\Rollback_Sam_Att.ps1 -SamAttRoot $rbTestRoot -BackupRootDir $rbBackup -DeploymentsDir $rbDeploy -SnapshotDir $negSnap8a -SkipServiceRestart } `
+    -Action { & .\scripts\migration\Rollback_Sam_Att.ps1 -SamAttRoot $rbTestRoot -BackupRootDir $rbBackup -DeploymentsDir $rbDeploy -SnapshotDir $negSnap8a -SkipServiceRestart } `
     -ExpectedErrorCode "SNAPSHOT_FILE_HASH_MISMATCH" `
     -ExpectedErrorReason "File 'ScannerReader/ScannerTimeCli\.exe' failed SHA-256 verification" `
     -VerifyActiveAppUnchanged `
@@ -993,7 +993,7 @@ $dllBytes8b[$dllBytes8b.Length - 1] = [byte]($dllBytes8b[$dllBytes8b.Length - 1]
 Update-Module05SnapshotManifestAfterTamper -SnapshotDir $negSnap8b -UpdatedRelativePath "ScannerReader/ScannerSyncCli.dll"
 $trace8b = Invoke-Module05ExpectedNegativeAction `
     -ScenarioId "Test8b_TamperedScannerSyncCliDll" `
-    -Action { & .\Rollback_Sam_Att.ps1 -SamAttRoot $rbTestRoot -BackupRootDir $rbBackup -DeploymentsDir $rbDeploy -SnapshotDir $negSnap8b -SkipServiceRestart } `
+    -Action { & .\scripts\migration\Rollback_Sam_Att.ps1 -SamAttRoot $rbTestRoot -BackupRootDir $rbBackup -DeploymentsDir $rbDeploy -SnapshotDir $negSnap8b -SkipServiceRestart } `
     -ExpectedErrorCode "ROLLBACK_SCANNER_ARTIFACT_TAMPERED" `
     -ExpectedErrorReason "SHA-256 mismatch for 'ScannerSyncCli\.dll' in '" `
     -VerifyActiveAppUnchanged `
@@ -1012,7 +1012,7 @@ if (-not $negSnap9Cap.ok -or $negSnap9Cap.Classification -ne "SCANNER_TIME_CAPAB
 }
 $trace9 = Invoke-Module05ExpectedNegativeAction `
     -ScenarioId "Test9_MissingModernManifestNoDowngrade" `
-    -Action { & .\Rollback_Sam_Att.ps1 -SamAttRoot $rbTestRoot -BackupRootDir $rbBackup -DeploymentsDir $rbDeploy -SnapshotDir $negSnap9 -SkipServiceRestart } `
+    -Action { & .\scripts\migration\Rollback_Sam_Att.ps1 -SamAttRoot $rbTestRoot -BackupRootDir $rbBackup -DeploymentsDir $rbDeploy -SnapshotDir $negSnap9 -SkipServiceRestart } `
     -ExpectedErrorCode "ROLLBACK_SCANNER_ARTIFACT_TAMPERED" `
     -ExpectedErrorReason "Missing ScannerTimeCli\.manifest\.json in '" `
     -AdditionalErrorPatterns @("ScannerReader") `

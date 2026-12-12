@@ -38,7 +38,7 @@ try {
     . (Join-Path $WorkspaceRoot "scripts\BootstrapRuntime.ps1")
 
     # AST-extract internal reconciliation & atomic write functions from Reconcile_BackupMetadata_Sam_Att.ps1
-    $reconcileScriptPath = Join-Path $WorkspaceRoot "Reconcile_BackupMetadata_Sam_Att.ps1"
+    $reconcileScriptPath = Join-Path $WorkspaceRoot "scripts\migration\Reconcile_BackupMetadata_Sam_Att.ps1"
     $recTokens = $null
     $recErrors = $null
     $recAst = [System.Management.Automation.Language.Parser]::ParseFile($reconcileScriptPath, [ref]$recTokens, [ref]$recErrors)
@@ -65,9 +65,8 @@ try {
     # 1. Production CLI Exposure & Isolation Guard Negative Tests (Drive-Agnostic)
     # =========================================================================
     $reconcileText = [System.IO.File]::ReadAllText($reconcileScriptPath, [System.Text.Encoding]::UTF8)
-    $wrapperText = [System.IO.File]::ReadAllText((Join-Path $WorkspaceRoot "PowerShell\Reconcile_BackupMetadata_Sam_Att.ps1"), [System.Text.Encoding]::UTF8)
     foreach ($forbiddenToken in @("TestFaultInjectionPhase", "SAM_ATT_CI_FAULT_INJECTION", "SimulateFailureAfterBackup", "SimulateAclRestorationFailure", "SimulateRecoveryFailure", "SimulatePreReplaceFailure")) {
-        if ($reconcileText.Contains($forbiddenToken) -or $wrapperText.Contains($forbiddenToken)) {
+        if ($reconcileText.Contains($forbiddenToken)) {
             throw "ISOLATION_VIOLATION: Forbidden fault-injection token '$forbiddenToken' found in production reconciliation script."
         }
     }
@@ -182,7 +181,7 @@ try {
     $zeroSkip = @($zeroSnaps | Select-Object -Skip 10)
     if ($zeroSkip.Count -ne 0) { throw "Expected 0 skip results on empty collection" }
 
-    $bkpScript = Join-Path $WorkspaceRoot "Backup_Sam_Att.ps1"
+    $bkpScript = Join-Path $WorkspaceRoot "scripts\migration\Backup_Sam_Att.ps1"
     # Run #1: Backup dir starts with 0 existing snapshots -> creates 1st snapshot (exact crash scenario of Run 47075085779)
     $b1Out = (& $bkpScript -SamAttRoot $colRoot -BackupRootDir $colBackup -DeploymentsDir $colDeploy -RetentionCount 10 -Json) | Out-String
     if ($LASTEXITCODE -ne 0) { throw "Backup_Sam_Att.ps1 (1st snapshot under StrictMode) failed: $b1Out" }
@@ -231,7 +230,7 @@ try {
     }
     $dryInstallRoot = Join-Path $colRoot "DryInstallOnly"
     foreach ($fwArg in @("10.2.0.0/24", "10.2.0.0/24,10.3.0.0/24")) {
-        & (Join-Path $WorkspaceRoot "Install_Sam_Att.ps1") -Mode FreshInstall -SamAttRoot $dryInstallRoot -BackupDir $colBackup -DeploymentsDir $colDeploy -FirewallRemoteAddress $fwArg -ConfirmDatabaseTarget -DbPassword "ColDryRunPass123" -NonInteractive -DryRun | Out-Null
+        & (Join-Path $WorkspaceRoot "scripts\migration\Install_Sam_Att.ps1") -Mode FreshInstall -SamAttRoot $dryInstallRoot -BackupDir $colBackup -DeploymentsDir $colDeploy -FirewallRemoteAddress $fwArg -ConfirmDatabaseTarget -DbPassword "ColDryRunPass123" -NonInteractive -DryRun | Out-Null
         if ($LASTEXITCODE -ne 0) {
             throw "Install_Sam_Att.ps1 -DryRun failed under StrictMode with FirewallRemoteAddress='$fwArg'"
         }

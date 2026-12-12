@@ -39,7 +39,7 @@
     "backupsDatabase": "Backups/Database",
     "backupsFull": "Backups/Full",
     "tools": "Tools",
-    "docs": "Docs"
+    "docs": "docs"
   },
   "runtime": {
     "nodeRange": ">=22.0.0 <27.0.0",
@@ -53,14 +53,17 @@
     "minimumMigration": "007",
     "preserveExistingMigrations": true
   },
+  "serviceTemplatePath": "Config/winsw-sam-att.template.xml",
+  "managementScriptsDir": "scripts",
   "managementScripts": [
-    "Install.ps1",
-    "Configure.ps1",
-    "Manage.ps1",
-    "Backup.ps1",
-    "Restore.ps1",
-    "Migrate.ps1",
-    "HealthCheck.ps1",
-    "Uninstall.ps1"
+    "scripts/Install.ps1",
+    "scripts/Configure.ps1",
+    "scripts/Manage.ps1",
+    "scripts/Update.ps1",
+    "scripts/Backup.ps1",
+    "scripts/Restore.ps1",
+    "scripts/Migrate.ps1",
+    "scripts/HealthCheck.ps1",
+    "scripts/Uninstall.ps1"
   ]
 }

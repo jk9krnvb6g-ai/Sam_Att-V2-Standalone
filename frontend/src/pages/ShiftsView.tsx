@@ -28,7 +28,6 @@ import {
   Sunset,
   Sunrise,
   CloudMoon,
-  Sparkles,
   RefreshCw,
   Calendar,
   List,

@@ -585,7 +585,7 @@ export async function generateNotificationsForUser(params: {
                 : 'ไฟล์สำรองฐานข้อมูลเกินกำหนดเวลาที่แนะนำ (Backup Overdue)',
             message:
               backupReport.databaseBackups.honestLimitationThai ||
-              'กรุณาตรวจสอบการสำรองฐานข้อมูลผ่าน scripts/backup.ps1 บนเซิร์ฟเวอร์',
+              'กรุณาตรวจสอบการสำรองฐานข้อมูลผ่าน scripts/Backup.ps1 บนเซิร์ฟเวอร์',
             actionLabel: 'ตรวจศูนย์สำรองข้อมูล',
             targetView: 'systemHealth',
             cooldownMinutes: 120,

@@ -15,14 +15,15 @@ Write-Host "=== SAM-DEV V1.4 Unified Architecture Package & Dry-Run Verification
 
 # 1. Verify AST & 7-bit ASCII compliance on all SAM-DEV V1.4 scripts
 $v14Scripts = @(
-  "Install.ps1",
-  "Configure.ps1",
-  "Manage.ps1",
-  "HealthCheck.ps1",
-  "Uninstall.ps1",
-  "Backup.ps1",
-  "Restore.ps1",
-  "Migrate.ps1",
+  "scripts\Install.ps1",
+  "scripts\Configure.ps1",
+  "scripts\Manage.ps1",
+  "scripts\Update.ps1",
+  "scripts\HealthCheck.ps1",
+  "scripts\Uninstall.ps1",
+  "scripts\Backup.ps1",
+  "scripts\Restore.ps1",
+  "scripts\Migrate.ps1",
   "scripts\RootResolver.ps1",
   "scripts\UpdateWorker.ps1"
 )
@@ -66,38 +67,38 @@ try {
   New-Item -ItemType Directory -Path $ciTempRoot -Force | Out-Null
 
   # Fresh Install Dry-Run on path with spaces (must not mutate filesystem)
-  & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $resolvedWorkspace "Install.ps1") `
+  & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $resolvedWorkspace "scripts\Install.ps1") `
     -Mode FreshInstall `
     -ApplicationRoot $spaceInstallRoot `
     -ConfirmDatabaseTarget `
     -DbPassword "CiDummyPassword123!" `
     -DryRun
   if ($LASTEXITCODE -ne 0) {
-    throw "SAMDEV_V14_INSTALL_DRYRUN_FAILED: Install.ps1 -DryRun failed with exit code $LASTEXITCODE"
+    throw "SAMDEV_V14_INSTALL_DRYRUN_FAILED: scripts\Install.ps1 -DryRun failed with exit code $LASTEXITCODE"
   }
   if (Test-Path -LiteralPath $spaceInstallRoot) {
-    throw "SAMDEV_V14_DRYRUN_MUTATED_DISK: Install.ps1 -DryRun created $spaceInstallRoot"
+    throw "SAMDEV_V14_DRYRUN_MUTATED_DISK: scripts\Install.ps1 -DryRun created $spaceInstallRoot"
   }
   $global:LASTEXITCODE = 0
 
   # Discovery & Migration Dry-Run
-  & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $resolvedWorkspace "Migrate.ps1") `
+  & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $resolvedWorkspace "scripts\Migrate.ps1") `
     -Mode DiscoverLegacy -Json | Out-Null
   if ($LASTEXITCODE -ne 0) {
-    throw "SAMDEV_V14_MIGRATE_DISCOVER_FAILED: Migrate.ps1 -Mode DiscoverLegacy exited with $LASTEXITCODE"
+    throw "SAMDEV_V14_MIGRATE_DISCOVER_FAILED: scripts\Migrate.ps1 -Mode DiscoverLegacy exited with $LASTEXITCODE"
   }
-  & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $resolvedWorkspace "Migrate.ps1") `
+  & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $resolvedWorkspace "scripts\Migrate.ps1") `
     -Mode LegacyToUnified -TargetRoot $spaceInstallRoot -DryRun -Json | Out-Null
   if ($LASTEXITCODE -ne 0) {
-    throw "SAMDEV_V14_MIGRATE_DRYRUN_FAILED: Migrate.ps1 -DryRun exited with $LASTEXITCODE"
+    throw "SAMDEV_V14_MIGRATE_DRYRUN_FAILED: scripts\Migrate.ps1 -DryRun exited with $LASTEXITCODE"
   }
   $global:LASTEXITCODE = 0
 
   # Backup Dry-Run & Configure RenderServiceXml Dry-Run
-  & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $resolvedWorkspace "Backup.ps1") `
+  & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $resolvedWorkspace "scripts\Backup.ps1") `
     -ApplicationRoot $spaceInstallRoot -Type Full -DryRun | Out-Null
   if ($LASTEXITCODE -ne 0) {
-    throw "SAMDEV_V14_BACKUP_DRYRUN_FAILED: Backup.ps1 -DryRun exited with $LASTEXITCODE"
+    throw "SAMDEV_V14_BACKUP_DRYRUN_FAILED: scripts\Backup.ps1 -DryRun exited with $LASTEXITCODE"
   }
   $global:LASTEXITCODE = 0
 
@@ -111,20 +112,12 @@ try {
     "tsconfig.json",
     "application-manifest.json",
     "approved-releases.json",
-    "Install.ps1",
-    "Configure.ps1",
-    "Manage.ps1",
-    "HealthCheck.ps1",
-    "Uninstall.ps1",
-    "Backup.ps1",
-    "Restore.ps1",
-    "Migrate.ps1",
     "dist",
     "backend",
     "database",
     "ScannerReader",
-    "Service",
     "Config",
+    "docs",
     "scripts"
   )
 
@@ -138,6 +131,20 @@ try {
     } else {
       Copy-Item -LiteralPath $srcItem -Destination $dstItem -Force
     }
+  }
+
+  # Stage the 9 canonical lifecycle scripts to <ApplicationRoot> and WinSW template to Service\ServiceConfiguration\
+  foreach ($entryName in @("Install.ps1", "Configure.ps1", "Manage.ps1", "Update.ps1", "HealthCheck.ps1", "Uninstall.ps1", "Backup.ps1", "Restore.ps1", "Migrate.ps1")) {
+    $entrySrc = Join-Path $resolvedWorkspace ("scripts\" + $entryName)
+    if (Test-Path -LiteralPath $entrySrc -PathType Leaf) {
+      Copy-Item -LiteralPath $entrySrc -Destination (Join-Path $stageDir $entryName) -Force
+    }
+  }
+  $winswTemplateSrc = Join-Path $resolvedWorkspace "Config\winsw-sam-att.template.xml"
+  if (Test-Path -LiteralPath $winswTemplateSrc -PathType Leaf) {
+    $winswStageDir = Join-Path $stageDir "Service\ServiceConfiguration"
+    New-Item -ItemType Directory -Path $winswStageDir -Force | Out-Null
+    Copy-Item -LiteralPath $winswTemplateSrc -Destination (Join-Path $winswStageDir "winsw-sam-att.template.xml") -Force
   }
 
   # Strip forbidden dev/test/secret artifacts inside staged package

@@ -459,7 +459,7 @@ try {
 
         # 7b. Activate verified files into mock Prod App (mirroring Deploy_Sam_Att.ps1 Step 2 + Step 4) & backup/rollback
         $preBackupJson = Join-Path $ciTemp "pre_backup.json"
-        & (Join-Path $cleanToolkitDir "Backup_Sam_Att.ps1") -SamAttRoot $prodRoot -BackupRootDir $prodBackup -DeploymentsDir $prodDeploy -ResultJsonPath $preBackupJson
+        & (Join-Path $cleanToolkitDir "scripts\migration\Backup_Sam_Att.ps1") -SamAttRoot $prodRoot -BackupRootDir $prodBackup -DeploymentsDir $prodDeploy -ResultJsonPath $preBackupJson
         Assert-Condition ($LASTEXITCODE -eq 0) "Pre-activation Backup_Sam_Att.ps1 must succeed"
 
         Invoke-SamAttRobocopyMirror -SourceDir $stageMeta.stagedAppDir -DestDir $prodApp -Mirror
@@ -476,13 +476,13 @@ try {
 
         # 7c. Now take snapshot of upgraded App (containing backend\src\config\env.ts), delete App\backend\src\config\env.ts, and Rollback -> verify nested config restored!
         $upgradedSnapJson = Join-Path $ciTemp "upgraded_snap.json"
-        & (Join-Path $cleanToolkitDir "Backup_Sam_Att.ps1") -SamAttRoot $prodRoot -BackupRootDir $prodBackup -DeploymentsDir $prodDeploy -ResultJsonPath $upgradedSnapJson
+        & (Join-Path $cleanToolkitDir "scripts\migration\Backup_Sam_Att.ps1") -SamAttRoot $prodRoot -BackupRootDir $prodBackup -DeploymentsDir $prodDeploy -ResultJsonPath $upgradedSnapJson
         Assert-Condition ($LASTEXITCODE -eq 0) "Upgraded Backup_Sam_Att.ps1 failed"
         $upgradedMeta = (Get-Content -LiteralPath $upgradedSnapJson -Raw -Encoding UTF8) | ConvertFrom-Json
         $upgradedSnapDir = Join-Path $prodBackup ([string]$upgradedMeta.snapshotName)
 
         Remove-Item -LiteralPath (Join-Path $prodApp "backend\src\config\env.ts") -Force
-        & (Join-Path $cleanToolkitDir "Rollback_Sam_Att.ps1") -SamAttRoot $prodRoot -BackupRootDir $prodBackup -DeploymentsDir $prodDeploy -SnapshotDir $upgradedSnapDir -SkipServiceRestart
+        & (Join-Path $cleanToolkitDir "scripts\migration\Rollback_Sam_Att.ps1") -SamAttRoot $prodRoot -BackupRootDir $prodBackup -DeploymentsDir $prodDeploy -SnapshotDir $upgradedSnapDir -SkipServiceRestart
         Assert-Condition ($LASTEXITCODE -eq 0) "Rollback_Sam_Att.ps1 must restore nested backend\src\config\env.ts"
         Assert-Condition (Test-Path (Join-Path $prodApp "backend\src\config\env.ts")) "Restored App must contain backend\src\config\env.ts"
 
@@ -490,7 +490,7 @@ try {
         $stagedEnvTs = Join-Path $stageMeta.stagedAppDir "backend\src\config\env.ts"
         Remove-Item -LiteralPath $stagedEnvTs -Force
         $neg7dRes = Invoke-WinCiExpectedNegativeAction -SiteName "Test7d:MissingStagedEnvTs" -RequiredErrorPatterns @("REQUIRED_SOURCE_FILE_MISSING|STAGED_FILE_MISSING|STAGED_VERIFICATION_FAILED") -Action {
-            & (Join-Path $cleanToolkitDir "Deploy_Sam_Att.ps1") -ActivateOnly -StagedReleaseDir $stagedDir -ApprovedReleaseId "rel-ci-upgrade" -ApprovedReleasesPath $policyPath -SamAttRoot $prodRoot -BackupRootDir $prodBackup -DeploymentsDir $prodDeploy -NodeExecutablePath $nodeInfo.NodeExe
+            & (Join-Path $cleanToolkitDir "scripts\migration\Deploy_Sam_Att.ps1") -ActivateOnly -StagedReleaseDir $stagedDir -ApprovedReleaseId "rel-ci-upgrade" -ApprovedReleasesPath $policyPath -SamAttRoot $prodRoot -BackupRootDir $prodBackup -DeploymentsDir $prodDeploy -NodeExecutablePath $nodeInfo.NodeExe
         }
         $preStopRejected = ($neg7dRes.Threw -and ($neg7dRes.CaughtMessage -match "REQUIRED_SOURCE_FILE_MISSING|STAGED_FILE_MISSING|STAGED_VERIFICATION_FAILED"))
         Assert-Condition $preStopRejected "Deploy_Sam_Att.ps1 must reject missing staged file BEFORE stopping service or modifying Active App"
@@ -500,7 +500,7 @@ try {
         $emptyPolicyPath = Join-Path $ciTemp "empty_policy.json"
         Set-Content -Path $emptyPolicyPath -Value '{"schemaVersion":1,"autoUpdate":false,"allowedRepository":"jk9krnvb6g-ai/Sam_Att-V2-Standalone","allowedBranch":"main","approvedReleases":[]}' -Encoding ASCII
         $neg7eRes = Invoke-WinCiExpectedNegativeAction -SiteName "Test7e:EmptyApprovedPolicy" -RequiredErrorPatterns @("NO_APPROVED_RELEASES_CONFIGURED") -Action {
-            & (Join-Path $cleanToolkitDir "Deploy_Sam_Att.ps1") -SamAttRoot $prodRoot -DeploymentsDir $prodDeploy -ApprovedReleasesPath $emptyPolicyPath -NodeExecutablePath $nodeInfo.NodeExe
+            & (Join-Path $cleanToolkitDir "scripts\migration\Deploy_Sam_Att.ps1") -SamAttRoot $prodRoot -DeploymentsDir $prodDeploy -ApprovedReleasesPath $emptyPolicyPath -NodeExecutablePath $nodeInfo.NodeExe
         }
         $emptyPolRejected = ($neg7eRes.Threw -and ($neg7eRes.CaughtMessage -match "NO_APPROVED_RELEASES_CONFIGURED"))
         Assert-Condition $emptyPolRejected "Zero-arg Update/Deploy must fail closed when approvedReleases is empty"
@@ -510,7 +510,7 @@ try {
         if (-not (Test-Path -LiteralPath $ps51Exe -PathType Leaf)) {
             $ps51Exe = "powershell.exe"
         }
-        $cleanRbPs1 = Join-Path $cleanToolkitDir "Rollback_Sam_Att.ps1"
+        $cleanRbPs1 = Join-Path $cleanToolkitDir "scripts\migration\Rollback_Sam_Att.ps1"
         $prodEnvTs = Join-Path $prodApp "backend\src\config\env.ts"
         Remove-Item -LiteralPath $prodEnvTs -Force
         $freshRbRes = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
@@ -602,7 +602,7 @@ try {
         $pre7g1LastExit = if (Test-Path -LiteralPath variable:\LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
         $resMissingBoot = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
             "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-            "-File", (Join-Path $tkMissingBoot "Rollback_Sam_Att.ps1"),
+            "-File", (Join-Path $tkMissingBoot "scripts\migration\Rollback_Sam_Att.ps1"),
             "-SamAttRoot", $prodRoot, "-BackupRootDir", $prodBackup, "-DeploymentsDir", $prodDeploy, "-SnapshotDir", $upgradedSnapDir, "-SkipServiceRestart"
         ) -WorkingDirectory $ciTemp -AllowNonZeroExit -FailureCode "MISSING_BOOTSTRAP_EXEC_ERROR"
         $postInvoke7g1LastExit = if (Test-Path -LiteralPath variable:\LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
@@ -620,7 +620,7 @@ try {
         $pre7g2LastExit = if (Test-Path -LiteralPath variable:\LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
         $resStrippedFn = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
             "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-            "-File", (Join-Path $tkStrippedFn "Rollback_Sam_Att.ps1"),
+            "-File", (Join-Path $tkStrippedFn "scripts\migration\Rollback_Sam_Att.ps1"),
             "-SamAttRoot", $prodRoot, "-BackupRootDir", $prodBackup, "-DeploymentsDir", $prodDeploy, "-SnapshotDir", $upgradedSnapDir, "-SkipServiceRestart"
         ) -WorkingDirectory $ciTemp -AllowNonZeroExit -FailureCode "STRIPPED_GUARD_EXEC_ERROR"
         $postInvoke7g2LastExit = if (Test-Path -LiteralPath variable:\LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
@@ -636,7 +636,7 @@ try {
         $pre7g3LastExit = if (Test-Path -LiteralPath variable:\LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
         $resMissingLock = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
             "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-            "-File", (Join-Path $tkMissingLock "Rollback_Sam_Att.ps1"),
+            "-File", (Join-Path $tkMissingLock "scripts\migration\Rollback_Sam_Att.ps1"),
             "-SamAttRoot", $prodRoot, "-BackupRootDir", $prodBackup, "-DeploymentsDir", $prodDeploy, "-SnapshotDir", $upgradedSnapDir, "-SkipServiceRestart"
         ) -WorkingDirectory $ciTemp -AllowNonZeroExit -FailureCode "MISSING_LOCK_EXEC_ERROR"
         $postInvoke7g3LastExit = if (Test-Path -LiteralPath variable:\LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }

@@ -766,7 +766,13 @@ try {
             [void](Initialize-SamAttScannerStateDirectory -SamAttRoot $SamAttRoot -ServiceName $ServiceName)
             $deployScript = Join-Path $WorkerDir "Deploy_Sam_Att.ps1"
             if (-not (Test-Path -LiteralPath $deployScript)) {
+                $deployScript = Join-Path $PSScriptRoot "migration\Deploy_Sam_Att.ps1"
+            }
+            if (-not (Test-Path -LiteralPath $deployScript)) {
                 $deployScript = Join-Path (Split-Path -Parent $PSScriptRoot) "Deploy_Sam_Att.ps1"
+            }
+            if (-not (Test-Path -LiteralPath $deployScript)) {
+                $deployScript = Join-Path $AppDir "scripts\migration\Deploy_Sam_Att.ps1"
             }
             if (-not (Test-Path -LiteralPath $deployScript)) {
                 $deployScript = Join-Path $AppDir "Deploy_Sam_Att.ps1"
@@ -825,7 +831,13 @@ try {
             [void](Initialize-SamAttScannerStateDirectory -SamAttRoot $SamAttRoot -ServiceName $ServiceName)
             $rollbackScript = Join-Path $WorkerDir "Rollback_Sam_Att.ps1"
             if (-not (Test-Path -LiteralPath $rollbackScript)) {
+                $rollbackScript = Join-Path $PSScriptRoot "migration\Rollback_Sam_Att.ps1"
+            }
+            if (-not (Test-Path -LiteralPath $rollbackScript)) {
                 $rollbackScript = Join-Path (Split-Path -Parent $PSScriptRoot) "Rollback_Sam_Att.ps1"
+            }
+            if (-not (Test-Path -LiteralPath $rollbackScript)) {
+                $rollbackScript = Join-Path $AppDir "scripts\migration\Rollback_Sam_Att.ps1"
             }
             if (-not (Test-Path -LiteralPath $rollbackScript)) {
                 $rollbackScript = Join-Path $AppDir "Rollback_Sam_Att.ps1"

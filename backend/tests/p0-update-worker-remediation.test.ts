@@ -527,7 +527,7 @@ test('SAM-DEV V1.2 Critical Update Worker Remediation (P0-01..P0-05) & CI #51 Re
 
     const stageScript = fs.readFileSync(path.resolve(process.cwd(), 'scripts/Stage_Build_Sam_Att.ps1'), 'utf8');
     const workerScript = fs.readFileSync(path.resolve(process.cwd(), 'scripts/UpdateWorker.ps1'), 'utf8');
-    const deployScript = fs.readFileSync(path.resolve(process.cwd(), 'Deploy_Sam_Att.ps1'), 'utf8');
+    const deployScript = fs.readFileSync(path.resolve(process.cwd(), 'scripts/migration/Deploy_Sam_Att.ps1'), 'utf8');
     const stripComments = (src: string) =>
       src
         .replace(/<#[\s\S]*?#>/g, '')
@@ -574,7 +574,7 @@ test('SAM-DEV V1.2 Critical Update Worker Remediation (P0-01..P0-05) & CI #51 Re
     });
 
     const registerPs1 = fs.readFileSync(path.resolve(process.cwd(), 'scripts/Register_UpdateWorker.ps1'), 'utf8');
-    const installPs1 = fs.readFileSync(path.resolve(process.cwd(), 'Install_Sam_Att.ps1'), 'utf8');
+    const installPs1 = fs.readFileSync(path.resolve(process.cwd(), 'scripts/migration/Install_Sam_Att.ps1'), 'utf8');
     assert.ok(registerPs1.includes('(OI)(CI)(RX,W)') && registerPs1.includes('LASTEXITCODE'));
     assert.ok(registerPs1.includes('SamAttBuilder') && registerPs1.includes('SamAttBuildStage'));
     assert.ok(installPs1.includes('(OI)(CI)(RX,W)') && installPs1.includes('SAM_ATT_WEB_UPDATE_ENABLED=false'));
@@ -780,7 +780,7 @@ test('SAM-DEV V1.2 Critical Update Worker Remediation (P0-01..P0-05) & CI #51 Re
     assert.equal(readiness.data.canDeploy, false);
     assert.ok(readiness.data.checks.some((c: any) => c.id === 'WEB_UPDATE_GATE' && c.status === 'FAIL' && c.blocking === true));
 
-    const updatePs1 = fs.readFileSync(path.resolve(process.cwd(), 'Update.ps1'), 'utf8');
+    const updatePs1 = fs.readFileSync(path.resolve(process.cwd(), 'scripts/Update.ps1'), 'utf8');
     assert.match(updatePs1, /^[\x00-\x7F]*$/);
     assert.ok(updatePs1.includes('-Rollback') && updatePs1.includes('Deploy_Sam_Att.ps1'));
   });
@@ -808,7 +808,7 @@ test('SAM-DEV V1.2 Critical Update Worker Remediation (P0-01..P0-05) & CI #51 Re
   });
 
   await t.test('14. CI #51 Regression: HealthCheck_Sam_Att.ps1 uses PS 5.1 Enum::IsDefined + Enum::Parse & strict TLS/Diagnostic contracts', () => {
-    const hcPs1 = fs.readFileSync(path.resolve(process.cwd(), 'HealthCheck_Sam_Att.ps1'), 'utf8');
+    const hcPs1 = fs.readFileSync(path.resolve(process.cwd(), 'scripts/migration/HealthCheck_Sam_Att.ps1'), 'utf8');
     assert.match(hcPs1, /^[\x00-\x7F]*$/, 'HealthCheck_Sam_Att.ps1 must stay 7-bit ASCII');
     assert.equal(/\[Enum\]::TryParse/i.test(hcPs1), false, 'HealthCheck_Sam_Att.ps1 must NOT call 3-arg [Enum]::TryParse (unsupported in PowerShell 5.1)');
     assert.ok(hcPs1.includes('[Enum]::IsDefined') && hcPs1.includes('[Enum]::Parse'), 'HealthCheck_Sam_Att.ps1 must use [Enum]::IsDefined + [Enum]::Parse');

@@ -1737,14 +1737,14 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
 
     // HF2431-06: no staged PowerShell script uses wildcard * with -LiteralPath
     const psFilesToCheck = [
-      'Install_Sam_Att.ps1',
-      'Deploy_Sam_Att.ps1',
-      'Rollback_Sam_Att.ps1',
-      'Update.ps1',
-      'Backup_Sam_Att.ps1',
-      'HealthCheck_Sam_Att.ps1',
-      'Preflight_Sam_Att.ps1',
-      'Reconcile_BackupMetadata_Sam_Att.ps1',
+      'scripts/migration/Install_Sam_Att.ps1',
+      'scripts/migration/Deploy_Sam_Att.ps1',
+      'scripts/migration/Rollback_Sam_Att.ps1',
+      'scripts/Update.ps1',
+      'scripts/migration/Backup_Sam_Att.ps1',
+      'scripts/migration/HealthCheck_Sam_Att.ps1',
+      'scripts/migration/Preflight_Sam_Att.ps1',
+      'scripts/migration/Reconcile_BackupMetadata_Sam_Att.ps1',
       'scripts/BootstrapRuntime.ps1',
       'scripts/ReleaseIdentity.ps1',
       'scripts/Stage_Build_Sam_Att.ps1',
@@ -2511,7 +2511,7 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
     }
 
     // P0-02: Rollback_Sam_Att.ps1 wires Get-SamAttAppliedDatabaseMigrations and Test-SamAttRollbackDatabaseCompatibility; bare boolean flags rejected
-    const rollbackPs1Text = fs.readFileSync(path.join(repoRoot, 'Rollback_Sam_Att.ps1'), 'utf8');
+    const rollbackPs1Text = fs.readFileSync(path.join(repoRoot, 'scripts', 'migration', 'Rollback_Sam_Att.ps1'), 'utf8');
     const releaseIdentityPs1Text = fs.readFileSync(
       path.join(repoRoot, 'scripts', 'ReleaseIdentity.ps1'),
       'utf8'
@@ -2597,7 +2597,7 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
     const psDirs = [
       repoRoot,
       path.join(repoRoot, 'scripts'),
-      path.join(repoRoot, 'PowerShell'),
+      path.join(repoRoot, 'scripts', 'migration'),
       path.join(repoRoot, 'deployment'),
     ];
     const psFiles: string[] = [];
@@ -2609,7 +2609,7 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
         }
       }
     }
-    assert.ok(psFiles.length >= 30, 'HF2433-01: Must inspect all root, scripts, PowerShell, and deployment PS1 files');
+    assert.ok(psFiles.length >= 30, 'HF2433-01: Must inspect all root, scripts, scripts/migration, and deployment PS1 files');
 
     const extractDefinedFunctions = (content: string): Set<string> => {
       const defs = new Set<string>();
@@ -2623,6 +2623,9 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
 
     const bootstrapDefs = extractDefinedFunctions(
       fs.readFileSync(path.join(repoRoot, 'scripts', 'BootstrapRuntime.ps1'), 'utf8')
+    );
+    const rootResolverDefs = extractDefinedFunctions(
+      fs.readFileSync(path.join(repoRoot, 'scripts', 'RootResolver.ps1'), 'utf8')
     );
     const releaseIdentityDefs = extractDefinedFunctions(
       fs.readFileSync(path.join(repoRoot, 'scripts', 'ReleaseIdentity.ps1'), 'utf8')
@@ -2638,6 +2641,9 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
       const visible = extractDefinedFunctions(content);
       if (content.includes('BootstrapRuntime.ps1')) {
         for (const fn of bootstrapDefs) visible.add(fn);
+      }
+      if (content.includes('RootResolver.ps1')) {
+        for (const fn of rootResolverDefs) visible.add(fn);
       }
       if (content.includes('ReleaseIdentity.ps1')) {
         for (const fn of releaseIdentityDefs) visible.add(fn);
@@ -2688,18 +2694,19 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
 
     // HF2433-04: Lifecycle entry scripts enforce CleanToolkit $toolkitHasScriptsDir isolation, pre-stop Assert-SamAttMandatoryFunctionsLoaded, and Assert-SamAttCoHostedIsolation
     for (const relScript of [
-      'Rollback_Sam_Att.ps1',
-      'Deploy_Sam_Att.ps1',
-      'Install_Sam_Att.ps1',
-      'Backup_Sam_Att.ps1',
+      'scripts/migration/Rollback_Sam_Att.ps1',
+      'scripts/migration/Deploy_Sam_Att.ps1',
+      'scripts/migration/Install_Sam_Att.ps1',
+      'scripts/migration/Backup_Sam_Att.ps1',
     ]) {
       const scriptText = fs.readFileSync(path.join(repoRoot, relScript), 'utf8');
       assert.ok(
-        scriptText.includes('$toolkitHasScriptsDir = Test-Path -LiteralPath (Join-Path $PSScriptRoot "scripts") -PathType Container') &&
+        scriptText.includes('$toolkitHasScriptsDir =') &&
+          scriptText.includes('Test-Path -LiteralPath (Join-Path $PSScriptRoot "scripts") -PathType Container') &&
           scriptText.includes('Assert-SamAttMandatoryFunctionsLoaded'),
         `HF2433-04: ${relScript} must prevent parent/App script fallback when CleanToolkit scripts\\ exists and run Assert-SamAttMandatoryFunctionsLoaded pre-stop`
       );
-      if (relScript !== 'Backup_Sam_Att.ps1') {
+      if (relScript !== 'scripts/migration/Backup_Sam_Att.ps1') {
         assert.ok(
           scriptText.includes('Assert-SamAttCoHostedIsolation'),
           `HF2433-04: ${relScript} must validate target root/service/port via Assert-SamAttCoHostedIsolation before stop/replace`
@@ -2708,7 +2715,7 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
     }
 
     // HF2433-05: Rollback_Sam_Att.ps1 verifies mandatory functions BEFORE Stop-Service and BEFORE Robocopy file replacement
-    const rbText = fs.readFileSync(path.join(repoRoot, 'Rollback_Sam_Att.ps1'), 'utf8');
+    const rbText = fs.readFileSync(path.join(repoRoot, 'scripts', 'migration', 'Rollback_Sam_Att.ps1'), 'utf8');
     const rbMandIdx = rbText.indexOf('Assert-SamAttMandatoryFunctionsLoaded -Context "Rollback_Sam_Att.ps1"');
     const rbIsoIdx = rbText.indexOf('Assert-SamAttCoHostedIsolation -CandidatePath $SamAttRoot');
     const rbStopIdx = rbText.indexOf('Stop-Service -Name $ServiceName');
@@ -2721,7 +2728,7 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
     // HF2433-06: UpdateWorker.ps1, Stage_Build_Sam_Att.ps1, and Update_Sam_Att.ps1 verify mandatory functions right after dot-sourcing
     const workerText = fs.readFileSync(path.join(repoRoot, 'scripts', 'UpdateWorker.ps1'), 'utf8');
     const stageText = fs.readFileSync(path.join(repoRoot, 'scripts', 'Stage_Build_Sam_Att.ps1'), 'utf8');
-    const updateText = fs.readFileSync(path.join(repoRoot, 'Update_Sam_Att.ps1'), 'utf8');
+    const updateText = fs.readFileSync(path.join(repoRoot, 'scripts', 'migration', 'Update_Sam_Att.ps1'), 'utf8');
     assert.ok(
       workerText.includes('Assert-SamAttMandatoryFunctionsLoaded -Context "UpdateWorker.ps1"') &&
         workerText.includes('Assert-SamAttCoHostedIsolation -CandidatePath $SamAttRoot -ServiceName $ServiceName'),
@@ -2759,9 +2766,9 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
       path.join(repoRoot, 'scripts', 'BootstrapRuntime.ps1'),
       'utf8'
     );
-    const installPs1Text = fs.readFileSync(path.join(repoRoot, 'Install_Sam_Att.ps1'), 'utf8');
-    const rollbackPs1Text = fs.readFileSync(path.join(repoRoot, 'Rollback_Sam_Att.ps1'), 'utf8');
-    const deployPs1Text = fs.readFileSync(path.join(repoRoot, 'Deploy_Sam_Att.ps1'), 'utf8');
+    const installPs1Text = fs.readFileSync(path.join(repoRoot, 'scripts', 'migration', 'Install_Sam_Att.ps1'), 'utf8');
+    const rollbackPs1Text = fs.readFileSync(path.join(repoRoot, 'scripts', 'migration', 'Rollback_Sam_Att.ps1'), 'utf8');
+    const deployPs1Text = fs.readFileSync(path.join(repoRoot, 'scripts', 'migration', 'Deploy_Sam_Att.ps1'), 'utf8');
     const workerPs1Text = fs.readFileSync(
       path.join(repoRoot, 'scripts', 'UpdateWorker.ps1'),
       'utf8'
@@ -2912,11 +2919,12 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
     const psDirs = [
       repoRoot,
       path.join(repoRoot, 'scripts'),
-      path.join(repoRoot, 'PowerShell'),
+      path.join(repoRoot, 'scripts', 'migration'),
       path.join(repoRoot, 'deployment'),
     ];
     const moduleOnlyRel = new Set([
       path.join('scripts', 'BootstrapRuntime.ps1'),
+      path.join('scripts', 'RootResolver.ps1'),
       path.join('scripts', 'ReleaseIdentity.ps1'),
       path.join('scripts', 'LifecycleLock.ps1'),
     ]);
@@ -3016,7 +3024,7 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
     const psDirs = [
       repoRoot,
       path.join(repoRoot, 'scripts'),
-      path.join(repoRoot, 'PowerShell'),
+      path.join(repoRoot, 'scripts', 'migration'),
       path.join(repoRoot, 'deployment'),
     ];
     const valueEmittingHelpers =
@@ -3159,7 +3167,7 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
     const psDirs = [
       repoRoot,
       path.join(repoRoot, 'scripts'),
-      path.join(repoRoot, 'PowerShell'),
+      path.join(repoRoot, 'scripts', 'migration'),
       path.join(repoRoot, 'deployment'),
     ];
     for (const dir of psDirs) {
@@ -3310,14 +3318,14 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
 
     // HF2439-04: All production lifecycle entry points validate Assert-SamAttMandatoryFunctionsLoaded BEFORE DryRun/service stop/file replacement/State mutations
     const entryScripts = [
-      { rel: 'Deploy_Sam_Att.ps1', extra: ['"Test-SamAttServiceIdentityLockProbe"', '"Assert-SamAttStateDirectoryResultContract"', '"Assert-SamAttSnapshotParity"'] },
-      { rel: 'Rollback_Sam_Att.ps1', extra: ['"Test-SamAttServiceIdentityLockProbe"', '"Assert-SamAttStateDirectoryResultContract"'] },
+      { rel: 'scripts/migration/Deploy_Sam_Att.ps1', extra: ['"Test-SamAttServiceIdentityLockProbe"', '"Assert-SamAttStateDirectoryResultContract"', '"Assert-SamAttSnapshotParity"'] },
+      { rel: 'scripts/migration/Rollback_Sam_Att.ps1', extra: ['"Test-SamAttServiceIdentityLockProbe"', '"Assert-SamAttStateDirectoryResultContract"'] },
       { rel: 'scripts/Stage_Build_Sam_Att.ps1', extra: ['"Test-SamAttServiceIdentityLockProbe"', '"Assert-SamAttStateDirectoryResultContract"', '"ConvertTo-SamAttNodeFileUri"'] },
-      { rel: 'Backup_Sam_Att.ps1', extra: ['"Test-SamAttServiceIdentityLockProbe"', '"Assert-SamAttStateDirectoryResultContract"', '"Assert-SamAttSnapshotParity"'] },
-      { rel: 'Install_Sam_Att.ps1', extra: ['"Test-SamAttServiceIdentityLockProbe"', '"Assert-SamAttStateDirectoryResultContract"', '"Assert-SamAttScannerOperationsQuiescent"'] },
+      { rel: 'scripts/migration/Backup_Sam_Att.ps1', extra: ['"Test-SamAttServiceIdentityLockProbe"', '"Assert-SamAttStateDirectoryResultContract"', '"Assert-SamAttSnapshotParity"'] },
+      { rel: 'scripts/migration/Install_Sam_Att.ps1', extra: ['"Test-SamAttServiceIdentityLockProbe"', '"Assert-SamAttStateDirectoryResultContract"', '"Assert-SamAttScannerOperationsQuiescent"'] },
       { rel: 'scripts/UpdateWorker.ps1', extra: ['"Test-SamAttServiceIdentityLockProbe"', '"Assert-SamAttStateDirectoryResultContract"'] },
-      { rel: 'Update_Sam_Att.ps1', extra: ['"Test-SamAttServiceIdentityLockProbe"', '"Assert-SamAttStateDirectoryResultContract"', '"Resolve-SamAttInstalledReleaseIdentity"'] },
-      { rel: 'Update.ps1', extra: ['"Test-SamAttServiceIdentityLockProbe"', '"Assert-SamAttStateDirectoryResultContract"'] },
+      { rel: 'scripts/migration/Update_Sam_Att.ps1', extra: ['"Test-SamAttServiceIdentityLockProbe"', '"Assert-SamAttStateDirectoryResultContract"', '"Resolve-SamAttInstalledReleaseIdentity"'] },
+      { rel: 'scripts/Update.ps1', extra: ['"Test-SamAttServiceIdentityLockProbe"', '"Assert-SamAttStateDirectoryResultContract"'] },
     ];
     for (const spec of entryScripts) {
       const fullPath = path.resolve(repoRoot, spec.rel);
@@ -3348,7 +3356,7 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
     }
 
     // HF2439-05: Repo hygiene — all .ps1 files remain 7-bit ASCII and ScannerSyncCli.exe SHA-256 unchanged
-    const psDirs = [repoRoot, path.join(repoRoot, 'scripts'), path.join(repoRoot, 'PowerShell'), path.join(repoRoot, 'deployment')];
+    const psDirs = [repoRoot, path.join(repoRoot, 'scripts'), path.join(repoRoot, 'scripts', 'migration'), path.join(repoRoot, 'deployment')];
     for (const dir of psDirs) {
       if (!fs.existsSync(dir)) continue;
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -3454,7 +3462,7 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
     }
 
     // HF24310-04: Global PS1 safety check — zero unconditional exit 0 inside finally or catch blocks
-    const psDirs = [repoRoot, path.join(repoRoot, 'scripts'), path.join(repoRoot, 'PowerShell'), path.join(repoRoot, 'deployment')];
+    const psDirs = [repoRoot, path.join(repoRoot, 'scripts'), path.join(repoRoot, 'scripts', 'migration'), path.join(repoRoot, 'deployment')];
     for (const dir of psDirs) {
       if (!fs.existsSync(dir)) continue;
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -3598,7 +3606,7 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
     const psDirs = [
       repoRoot,
       path.join(repoRoot, 'scripts'),
-      path.join(repoRoot, 'PowerShell'),
+      path.join(repoRoot, 'scripts', 'migration'),
       path.join(repoRoot, 'deployment'),
     ];
     for (const dir of psDirs) {
@@ -3879,7 +3887,7 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
     }
 
     // HF24MOD05-04: Pre-stop rollback contract in Rollback_Sam_Att.ps1 validates snapshot safety, classification, DB compatibility, and Assert-SamAttScannerTimeCliIntegrity BEFORE acquiring lifecycle lock or stopping service
-    const rollbackSrc = fs.readFileSync(path.resolve(repoRoot, 'Rollback_Sam_Att.ps1'), 'utf8');
+    const rollbackSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts', 'migration', 'Rollback_Sam_Att.ps1'), 'utf8');
     const preStopSnapIdx = rollbackSrc.indexOf('$verifiedSnapshot = Test-SnapshotIntegrityBeforeStop');
     const preStopCapIdx = rollbackSrc.indexOf('$capClass = Resolve-SamAttReleaseCapabilityClassification');
     const preStopDbMigIdx = rollbackSrc.indexOf('$dbMigrationState = Get-SamAttAppliedDatabaseMigrations');
@@ -4176,7 +4184,7 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
 
     // HF24P0-10 & HF24P0-11 (P0-05): Stage_Build_Sam_Att.ps1 and Deploy_Sam_Att.ps1 emit explicit pre-activation abort summaries while preserving exceptions
     const stageBuildSrc = fs.readFileSync(path.join(repoRoot, 'scripts', 'Stage_Build_Sam_Att.ps1'), 'utf8');
-    const deployPsSrc = fs.readFileSync(path.join(repoRoot, 'Deploy_Sam_Att.ps1'), 'utf8');
+    const deployPsSrc = fs.readFileSync(path.join(repoRoot, 'scripts', 'migration', 'Deploy_Sam_Att.ps1'), 'utf8');
     assert.ok(
       stageBuildSrc.includes('[SUMMARY] Outcome=STAGING_ABORTED | ActiveApp=UNTOUCHED | Database=UNTOUCHED | Service=UNTOUCHED'),
       'HF24P0-10: Stage_Build_Sam_Att.ps1 must emit STAGING_ABORTED pre-activation summary on failure'
@@ -4188,7 +4196,7 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
     );
 
     // HF24P0-12 & HF24P0-13 (P0-06): StrictMode LASTEXITCODE checks on wrappers & optional probe isolation in finally blocks
-    for (const rel of ['Update.ps1', 'Update_Sam_Att.ps1', 'PowerShell/Update_Sam_Att.ps1']) {
+    for (const rel of ['scripts/Update.ps1', 'scripts/migration/Update_Sam_Att.ps1']) {
       const psSrc = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
       assert.ok(
         psSrc.includes('Test-Path -LiteralPath variable:\\LASTEXITCODE'),
@@ -4196,13 +4204,15 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
       );
     }
     assert.ok(
-      fs.readFileSync(path.join(repoRoot, 'PowerShell', 'Update_Sam_Att.ps1'), 'utf8').includes('exit $LASTEXITCODE'),
-      'HF24P0-12: PowerShell/Update_Sam_Att.ps1 must propagate exit $LASTEXITCODE'
+      fs.readFileSync(path.join(repoRoot, 'scripts', 'migration', 'Update_Sam_Att.ps1'), 'utf8').includes('exit $LASTEXITCODE') ||
+        fs.readFileSync(path.join(repoRoot, 'scripts', 'Update.ps1'), 'utf8').includes('exit $LASTEXITCODE') ||
+        fs.readFileSync(path.join(repoRoot, 'scripts', 'Update.ps1'), 'utf8').includes('exit $deployExit'),
+      'HF24P0-12: Update scripts must propagate exit code'
     );
     for (const rel of [
       'scripts/ReleaseIdentity.ps1',
-      'HealthCheck_Sam_Att.ps1',
-      'Install_Sam_Att.ps1',
+      'scripts/migration/HealthCheck_Sam_Att.ps1',
+      'scripts/migration/Install_Sam_Att.ps1',
     ]) {
       const psSrc = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
       assert.ok(
@@ -4213,12 +4223,11 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
 
     // HF24P0-14 (P0-01..P0-06): Global PS1 encoding/BOM/param/exit-0 compliance across modified PowerShell scripts
     const auditedPs1Files = [
-      'Deploy_Sam_Att.ps1',
-      'Update.ps1',
-      'Update_Sam_Att.ps1',
-      'PowerShell/Update_Sam_Att.ps1',
-      'HealthCheck_Sam_Att.ps1',
-      'Install_Sam_Att.ps1',
+      'scripts/migration/Deploy_Sam_Att.ps1',
+      'scripts/Update.ps1',
+      'scripts/migration/Update_Sam_Att.ps1',
+      'scripts/migration/HealthCheck_Sam_Att.ps1',
+      'scripts/migration/Install_Sam_Att.ps1',
       'scripts/Stage_Build_Sam_Att.ps1',
       'scripts/ReleaseIdentity.ps1',
       'scripts/Build_Verify_Release_CI.ps1',

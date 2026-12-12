@@ -1,5 +1,6 @@
 # Dependencies
 node_modules/
+bun.lock
 
 # Build & Release Artifacts
 build/
@@ -9,25 +10,46 @@ coverage/
 # Environment & Secrets (NEVER commit real secrets)
 .env*
 !.env.example
+Config/.env*
+!Config/application.config.example.json
 
 # TLS Certificates & Private Keys (P0 Security Policy: Never track keys or certs)
 certs/*.key
 certs/*.crt
 certs/*.pem
 certs/*.pfx
+Certs/*.key
+Certs/*.crt
+Certs/*.pem
+Certs/*.pfx
 
-# Runtime Databases & Backups (P0 Security Policy: Never commit SQLite or DB dumps)
+# Runtime Databases, Backups, Staging & Private Runtimes (P0 Security Policy)
 data/*.sqlite
 data/*.sqlite-wal
 data/*.sqlite-shm
 data/*.db
+Data/*.sqlite
+Data/*.sqlite-wal
+Data/*.sqlite-shm
+Data/*.db
 backups/
+Backups/
+Backup/
+Update/Downloads/
+Update/Staging/
+Update/Releases/
+Update/Requests/
+Runtime/
+Temp/
 *.bak
 *.sql.gz
+*.zip.enc
 
 # Logs, Runtime Lock State & OS Files
 .DS_Store
+.vite/
 *.log
 logs/
+Logs/
 State/
 ScannerReader/.locks/
