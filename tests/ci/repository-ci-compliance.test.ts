@@ -2405,5 +2405,81 @@ jobs:
       'scripts/Build_SamDev_V14_Package_CI.ps1 must invoke Install.ps1/Backup.ps1 with valid parameters and verify extracted package DryRun execution'
     );
   });
+
+  test('26. SAM-DEV V1.4 MASTER HOTFIX #04: Every CI PowerShell step invoking BootstrapRuntime.ps1 functions loads it within the same step session', () => {
+    const parsedCi = YAML.parse(fs.readFileSync(ciYamlPath, 'utf8')) as {
+      jobs?: Record<string, { steps?: Array<{ name?: string; shell?: string; run?: string }> }>;
+    };
+    const jobs = parsedCi?.jobs ?? {};
+    const bootstrapFnRegex = /\b(Invoke-SamAttNativeCommand|Test-SamAttPowerShellParameterContracts|Assert-SamAttStateDirectoryResultContract|Initialize-SamAttScannerStateDirectory)\b/;
+
+    let auditedSteps = 0;
+    let readinessStepVerified = false;
+
+    for (const [jobId, job] of Object.entries(jobs)) {
+      for (const step of job.steps ?? []) {
+        if (!step.run || (step.shell && !step.shell.toLowerCase().includes('powershell'))) {
+          continue;
+        }
+        const runBody = step.run;
+        const callMatch = bootstrapFnRegex.exec(runBody);
+        if (!callMatch) {
+          continue;
+        }
+        auditedSteps += 1;
+
+        // Find dot-source of BootstrapRuntime.ps1 in this same step session
+        const dotSourcePatterns = [
+          /\.\s+\.\\scripts\\BootstrapRuntime\.ps1\b/,
+          /\.\s+\$[A-Za-z_][A-Za-z0-9_]*Boot[A-Za-z0-9_]*\b/,
+        ];
+        const hasBootstrapPath = runBody.includes('BootstrapRuntime.ps1');
+        const dotSourceIdx = dotSourcePatterns
+          .map((re) => runBody.search(re))
+          .filter((idx) => idx >= 0)
+          .sort((a, b) => a - b)[0];
+
+        assert.ok(
+          hasBootstrapPath && dotSourceIdx !== undefined && dotSourceIdx >= 0,
+          `Workflow job '${jobId}' step '${step.name ?? '(unnamed)'}' invokes '${callMatch[1]}' without dot-sourcing scripts\\BootstrapRuntime.ps1 in the same PowerShell session`
+        );
+        assert.ok(
+          dotSourceIdx < callMatch.index,
+          `Workflow job '${jobId}' step '${step.name ?? '(unnamed)'}' invokes '${callMatch[1]}' (offset ${callMatch.index}) before dot-sourcing scripts\\BootstrapRuntime.ps1 (offset ${dotSourceIdx})`
+        );
+
+        // Specifically verify Step 16 (Windows PowerShell 5.1 Readiness & SAM-DEV V1.4 DryRun) canonical confinement + fail-closed function check
+        if ((step.name ?? '').includes('Validate Windows PowerShell 5.1 AST Parsing')) {
+          readinessStepVerified = true;
+          const idxStartsWith = runBody.indexOf('$step16BootstrapPath.StartsWith($step16RepoPrefix');
+          const idxLeafCheck = runBody.indexOf('Test-Path -LiteralPath $step16BootstrapPath -PathType Leaf');
+          const idxReparseCheck = runBody.indexOf('[System.IO.FileAttributes]::ReparsePoint');
+          const idxDotSource = runBody.indexOf('. $step16BootstrapPath');
+          const idxGetCommand = runBody.indexOf(
+            'Get-Command -Name "Invoke-SamAttNativeCommand" -CommandType Function -ErrorAction SilentlyContinue'
+          );
+          const idxV14Loop = runBody.indexOf('$v14Res = Invoke-SamAttNativeCommand');
+          const idxCwdLoop = runBody.indexOf('$cwdRes = Invoke-SamAttNativeCommand');
+
+          assert.ok(idxStartsWith >= 0, 'Step 16 must enforce canonical repository-root containment for BootstrapRuntime.ps1');
+          assert.ok(idxLeafCheck > idxStartsWith, 'Step 16 must verify BootstrapRuntime.ps1 exists as a file');
+          assert.ok(idxReparseCheck >= 0, 'Step 16 must reject reparse-point/symlink bootstrap targets');
+          assert.ok(idxDotSource > idxLeafCheck, 'Step 16 must dot-source $step16BootstrapPath after path validation');
+          assert.ok(
+            idxGetCommand > idxDotSource,
+            'Step 16 must fail closed using Get-Command -CommandType Function immediately after dot-sourcing'
+          );
+          assert.ok(
+            idxV14Loop > idxGetCommand && idxCwdLoop > idxV14Loop,
+            'Step 16 must load and assert Invoke-SamAttNativeCommand before both the V1.4 DryRun loop and arbitrary-CWD DryRun loop'
+          );
+        }
+      }
+    }
+
+    assert.ok(auditedSteps >= 3, `Expected at least 3 CI steps invoking BootstrapRuntime.ps1 functions, found ${auditedSteps}`);
+    assert.ok(readinessStepVerified, 'Step 16 (Validate Windows PowerShell 5.1 AST Parsing...) must be present and verified');
+  });
 });
+
 

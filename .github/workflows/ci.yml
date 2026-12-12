@@ -1767,6 +1767,30 @@ jobs:
               throw "LEGACY_DUPLICATE_DIR_REMAINS: Consolidated directory '$removedDir' must not exist at repository root."
             }
           }
+          # Explicitly load trusted repository scripts\BootstrapRuntime.ps1 in Step 16 scope (fail-closed)
+          $step16RepoRoot = [System.IO.Path]::GetFullPath($PWD.Path).TrimEnd('\', '/')
+          $step16RepoPrefix = $step16RepoRoot + [System.IO.Path]::DirectorySeparatorChar
+          $step16ScriptsDir = [System.IO.Path]::GetFullPath((Join-Path $step16RepoRoot "scripts"))
+          $step16BootstrapPath = [System.IO.Path]::GetFullPath((Join-Path $step16ScriptsDir "BootstrapRuntime.ps1"))
+          if (-not $step16BootstrapPath.StartsWith($step16RepoPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "BOOTSTRAP_PATH_ESCAPE: BootstrapRuntime.ps1 path '$step16BootstrapPath' escaped repository root '$step16RepoRoot'."
+          }
+          if (-not (Test-Path -LiteralPath $step16ScriptsDir -PathType Container)) {
+            throw "BOOTSTRAP_DIR_MISSING: Trusted repository scripts directory not found at '$step16ScriptsDir'."
+          }
+          if (((Get-Item -LiteralPath $step16ScriptsDir -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "BOOTSTRAP_SYMLINK_FORBIDDEN: '$step16ScriptsDir' must not be a symlink or reparse point."
+          }
+          if (-not (Test-Path -LiteralPath $step16BootstrapPath -PathType Leaf)) {
+            throw "BOOTSTRAP_HELPER_MISSING: Trusted repository helper not found at '$step16BootstrapPath'."
+          }
+          if (((Get-Item -LiteralPath $step16BootstrapPath -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "BOOTSTRAP_SYMLINK_FORBIDDEN: '$step16BootstrapPath' must not be a symlink or reparse point."
+          }
+          . $step16BootstrapPath
+          if ($null -eq (Get-Command -Name "Invoke-SamAttNativeCommand" -CommandType Function -ErrorAction SilentlyContinue)) {
+            throw "MANDATORY_DEPENDENCY_MISSING: scripts\BootstrapRuntime.ps1 failed to load function Invoke-SamAttNativeCommand."
+          }
           $v14DryRoot = Join-Path $testRoot "V14SingleInterfaceDry"
           foreach ($v14Call in @(
             @{ Script = "scripts\Install.ps1";     Args = @("-ApplicationRoot", $v14DryRoot, "-DryRun", "-Json") },
