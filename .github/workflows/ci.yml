@@ -1857,6 +1857,19 @@ jobs:
           }
           exit 0
 
+      - name: Verify SAM-DEV V1.4 Unified Lifecycle Scripts & Assemble Pre-Built Release Bundle
+        shell: powershell
+        env:
+          SAM_ATT_GHA_RUNNER_TEMP: ${{ runner.temp }}
+          SAM_ATT_GHA_COMMIT_SHA: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          & .\scripts\Build_SamDev_V14_Package_CI.ps1 -WorkspaceRoot $PWD.Path -RunnerTempDir $env:SAM_ATT_GHA_RUNNER_TEMP -CommitSha $env:SAM_ATT_GHA_COMMIT_SHA
+          if ($LASTEXITCODE -ne 0) {
+            throw "Build_SamDev_V14_Package_CI.ps1 failed with exit code $LASTEXITCODE"
+          }
+          exit 0
+
       - name: Publish Authoritative Windows x86 Release Artifact Bundle
         uses: actions/upload-artifact@v4
         with:

@@ -1,0 +1,71 @@
+<!--
+  ============================================================================
+  Sam_Att V2 Standalone — SAM-DEV V1.4 Portable WinSW Service Template
+  File: Service/ServiceConfiguration/winsw-sam-att.template.xml
+  ============================================================================
+  - Zero hardcoded drive letters or server IPs; rendered dynamically by
+    Install.ps1 / Configure.ps1 / Migrate.ps1 from {{APPLICATION_ROOT}}.
+  - Uses Private Node.js Runtime ({{NODE_EXECUTABLE}}) inside Runtime\Node.
+  - Scoped strictly to SamAttV2Standalone under least-privilege account.
+-->
+<service>
+  <id>{{SERVICE_ID}}</id>
+  <name>Sam_Att V2 Standalone</name>
+  <description>Sam_Att V2 Standalone Hospital Attendance System (SAM-DEV V1.4)</description>
+
+  <workingdirectory>{{APPLICATION_ROOT}}\App</workingdirectory>
+
+  <executable>{{NODE_EXECUTABLE}}</executable>
+  <arguments>--import tsx {{APPLICATION_ROOT}}\App\server.ts</arguments>
+
+  <env name="NODE_ENV" value="production" />
+  <env name="PORT" value="{{HTTPS_PORT}}" />
+  <env name="SAM_ATT_HTTPS_PORT" value="{{HTTPS_PORT}}" />
+  <env name="PUBLIC_BASE_PATH" value="/Sam_Att/" />
+  <env name="API_BASE_PATH" value="/api/Sam_Att" />
+  <env name="SAM_ATT_DATA_MODE" value="REAL" />
+  <env name="SAM_ATT_DB_ENGINE" value="mysql" />
+  <env name="SAM_ATT_UNIFIED_ROOT" value="true" />
+  <env name="SAM_ATT_ROOT" value="{{APPLICATION_ROOT}}" />
+  <env name="SAM_ATT_APP_DIR" value="{{APPLICATION_ROOT}}\App" />
+  <env name="SAM_ATT_CONFIG_DIR" value="{{APPLICATION_ROOT}}\Config" />
+  <env name="SAM_ATT_ENV_PATH" value="{{APPLICATION_ROOT}}\Config\.env" />
+  <env name="SAM_ATT_RUNTIME_DIR" value="{{APPLICATION_ROOT}}\Runtime" />
+  <env name="SAM_ATT_RUNTIME_NODE_PATH" value="{{NODE_EXECUTABLE}}" />
+  <env name="SAM_ATT_SERVICE_DIR" value="{{APPLICATION_ROOT}}\Service" />
+  <env name="SAM_ATT_CERTS_DIR" value="{{APPLICATION_ROOT}}\Certs" />
+  <env name="SAM_ATT_DATA_DIR" value="{{APPLICATION_ROOT}}\Data" />
+  <env name="SAM_ATT_STATE_DIR" value="{{APPLICATION_ROOT}}\State" />
+  <env name="SAM_ATT_LOGS_DIR" value="{{APPLICATION_ROOT}}\Logs" />
+  <env name="SAM_ATT_BACKUP_DIR" value="{{APPLICATION_ROOT}}\Backups" />
+  <env name="SAM_ATT_DEPLOYMENTS_DIR" value="{{APPLICATION_ROOT}}\Update" />
+  <env name="SAM_ATT_AUTOMATION_STATE_DIR" value="{{APPLICATION_ROOT}}\State\automation" />
+  <env name="TLS_CERT_PATH" value="{{APPLICATION_ROOT}}\Certs\server.crt" />
+  <env name="TLS_KEY_PATH" value="{{APPLICATION_ROOT}}\Certs\server.key" />
+  <env name="SCANNER_READER_EXE_PATH" value="{{APPLICATION_ROOT}}\App\ScannerReader\ScannerSyncCli.exe" />
+  <env name="SCANNER_TIME_CLI_EXE_PATH" value="{{APPLICATION_ROOT}}\App\ScannerReader\ScannerTimeCli.exe" />
+  <env name="SCANNER_AUTO_SCHEDULER_ENABLED" value="{{SCANNER_AUTO_SCHEDULER_ENABLED}}" />
+
+  <startmode>Automatic</startmode>
+  <delayedAutoStart>true</delayedAutoStart>
+
+  <serviceaccount>
+    <domain>NT AUTHORITY</domain>
+    <user>NetworkService</user>
+  </serviceaccount>
+
+  <onfailure action="restart" delay="10 sec" />
+  <onfailure action="restart" delay="30 sec" />
+  <onfailure action="restart" delay="60 sec" />
+  <resetfailure>1 hour</resetfailure>
+
+  <stoptimeout>20 sec</stoptimeout>
+
+  <logpath>{{APPLICATION_ROOT}}\Logs</logpath>
+  <log mode="roll-by-size-time">
+    <sizeThreshold>10240</sizeThreshold>
+    <pattern>yyyyMMdd</pattern>
+    <autoRollAtTime>00:00:00</autoRollAtTime>
+    <keepFiles>30</keepFiles>
+  </log>
+</service>

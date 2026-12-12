@@ -67,6 +67,7 @@ import { useToast } from '../common/ToastContext.tsx';
 import { PageHelpAction } from '../common/ContextualHelp.tsx';
 import type { NavViewKey, SidebarUpdateBadge } from '../layout/Sidebar.tsx';
 import { formatThaiDateTime } from '../../utils/thaiFormat.ts';
+import { UniversalUpdateModesPanel } from './UniversalUpdateModesPanel.tsx';
 
 type ChangelogCategoryKey =
   | 'features'
@@ -1469,6 +1470,17 @@ export function DeploymentUpdateCenter({
           </div>
         </div>
       )}
+
+      {/* SAM-DEV V1.4 Universal Update Engine (3 Modes + 21 Steps) */}
+      <UniversalUpdateModesPanel
+        onQueuedJob={(jobId) => {
+          setDeployRunning(true);
+          setDeployProgressOpen(true);
+          setDeployProgressStatus('RUNNING');
+          setDeployProgressStep('กำลังส่งคำขอเข้าสู่คิว Update Worker (21-Step Universal Engine)...');
+          startDetachedJobPolling(jobId, false);
+        }}
+      />
 
       {/* ===================================================================
           ส่วน A: สถานะเวอร์ชัน (Version Status & GitHub Token / Cache)

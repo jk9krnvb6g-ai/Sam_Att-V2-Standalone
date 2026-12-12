@@ -1,0 +1,82 @@
+{
+  "schemaVersion": 1,
+  "architectureStandard": "SAM-DEV V1.4",
+  "application": {
+    "name": "Sam_Att V2 Standalone",
+    "publicBasePath": "/Sam_Att/",
+    "apiBasePath": "/api/Sam_Att",
+    "timezone": "Asia/Bangkok",
+    "dataMode": "REAL"
+  },
+  "server": {
+    "host": "0.0.0.0",
+    "httpsPort": 4101,
+    "windowsServiceName": "SamAttV2Standalone"
+  },
+  "database": {
+    "engine": "mysql",
+    "host": "CHANGE_ME_DB_HOST",
+    "port": 3306,
+    "name": "samchuk_attendance_v2",
+    "backupTool": "mariadb-dump"
+  },
+  "hosoffice": {
+    "host": "CHANGE_ME_HOSOFFICE_HOST",
+    "port": 3306,
+    "database": "hosoffice",
+    "hrPersonTable": "hr_person",
+    "livePushEnabled": false
+  },
+  "scanner": {
+    "syncEnabled": false,
+    "autoSchedulerEnabled": false,
+    "syncDays": 3,
+    "maxRangeDays": 90,
+    "timeToleranceSeconds": 5
+  },
+  "tls": {
+    "certRelativePath": "Certs/server.crt",
+    "keyRelativePath": "Certs/server.key"
+  },
+  "backup": {
+    "retentionCount": 10,
+    "externalDestination": "",
+    "encryptionEnabled": true,
+    "encryptionAlgorithm": "aes-256-gcm",
+    "encryptionKeyRelativePath": "Certs/backup-archive.key",
+    "outdatedThresholdHours": 48
+  },
+  "update": {
+    "autoUpdate": false,
+    "webUpdateEnabled": false,
+    "channels": ["GITHUB_RELEASE", "ZIP_UPLOAD", "LOCAL_PACKAGE"],
+    "maxUploadMb": 250,
+    "requireDetachedTrustAnchor": true
+  },
+  "github": {
+    "repository": "jk9krnvb6g-ai/Sam_Att-V2-Standalone",
+    "branch": "main",
+    "apiTimeoutMs": 10000,
+    "cacheTtlMs": 1800000
+  },
+  "logging": {
+    "level": "info",
+    "retentionDays": 30,
+    "redactSecrets": true
+  },
+  "automation": {
+    "attendanceWindowDays": 2,
+    "schedulerPaused": false
+  },
+  "monitoring": {
+    "samMonitorEnabled": true,
+    "endpointPath": "/api/Sam_Att/monitoring/sam-monitor",
+    "independentOperation": true
+  },
+  "security": {
+    "sessionTtlMinutes": 480,
+    "authRateLimitWindowMinutes": 15,
+    "authRateLimitMaxAttempts": 5,
+    "crossApplicationIsolation": true
+  }
+}

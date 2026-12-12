@@ -2,6 +2,25 @@
 
 ---
 
+## [v2.0.0 — SAM-DEV V1.4: Unified Standalone Application Framework & Full Architecture Refactoring] — 2026-12-12
+
+ปรับโครงสร้างสถาปัตยกรรมของ **SAM_ATT V2 Standalone** ตามมาตรฐาน **SAM-DEV V1.4 (`ONE APPLICATION — ONE ROOT FOLDER — ONE MANAGEMENT STANDARD`)** บนฐาน **HF24.4 + MASTER HOTFIX #03 (`package.json` `"version": "2.0.0"` คงเดิม, ไม่แก้ไข Database Migrations `001–007`, ไม่แก้ไข `ScannerSyncCli.exe` หรือ `approved-releases.json`, ไม่ปล่อยขึ้น Production อัตโนมัติ)**:
+
+1. **Dynamic Unified `<ApplicationRoot>` & Zero Hardcoded Production Paths (`rootResolver.ts`, `RootResolver.ps1`, `centralConfig.ts`, `application-manifest.json`, `winsw-sam-att.template.xml`):**
+   - รวมศูนย์โครงสร้างโฟลเดอร์ไว้ใต้ `<ApplicationRoot>` เพียงจุดเดียวครบ **12 โฟลเดอร์มาตรฐาน** (`App/`, `Runtime/`, `Service/`, `Config/`, `Data/`, `Backup/`, `Update/`, `Logs/`, `Temp/`, `Certs/`, `Tools/`, `Docs/`) พร้อม Path Traversal Guard (`assertPathWithinBase`) และ Symlink/Reparse Guard (`assertNoSymlinkOrReparsePoint`)
+   - สร้างตัวจัดการค่าคอนฟิกกลาง **17 โดเมน (`Config/application.config.json`)** ปราศจาก Secret และล็อก `autoUpdate: false` ถาวร พร้อมเทมเพลต WinSW `SamAttV2Standalone` ที่ค้นหา `<ApplicationRoot>` แบบไดนามิก (`%BASE%\..\..`) และตรวจสอบ Private Runtime (`Runtime\node`, `Runtime\dotnet-x86`, `Runtime\vc_redist`, `Runtime\database-tools`)
+2. **Unified 8 Root PowerShell Lifecycle Scripts (`Install.ps1`, `Configure.ps1`, `Manage.ps1`, `HealthCheck.ps1`, `Backup.ps1`, `Restore.ps1`, `Migrate.ps1`, `Uninstall.ps1`):**
+   - สคริปต์ PowerShell 5.1 7-bit ASCII พร้อมพารามิเตอร์มาตรฐาน, Read-Only `HealthCheck.ps1`, Safe Preview `Restore.ps1` (บังคับ `-ConfirmRestore` และไม่กู้คืน DB อัตโนมัติ), และ Non-Destructive `Migrate.ps1` (`COPY -> CONFIGURE -> REGISTER -> START`) รองรับทั้ง `LegacyToUnified`, `ServerExport` และ `ServerImport`
+3. **Hardened Universal 3-Mode Update Engine, Encrypted Backup & Migration Engine (`zipUtil.ts`, `universalUpdateEngine.ts`, `backupEngine.ts`, `migrationEngine.ts`, `UpdateWorker.ps1`):**
+   - Zero-dependency ZIP reader/writer (`node:zlib`) ที่ปฏิเสธ ZIP-slip (`..`), Symlinks (`0o120000`), Zip Bomb และ CRC-32 ผิดพลาด
+   - รองรับอัปเดต **3 โหมด** (Mode A: GitHub Release, Mode B: Manual ZIP Upload, Mode C: Local Pre-staged Package ใน `Update\Downloads`) พร้อม Pipeline **21 ขั้นตอนมาตรฐาน (`CANONICAL_21_UPDATE_STEPS`)**, ตรวจ Application Identity (`WRONG_APPLICATION_PACKAGE`) และ **Detached Trust Anchor** (`approved-releases.json` หรือ External `.trust.json` HMAC ใน `Update\Policy`)
+   - รองรับการเข้ารหัสไฟล์สำรองข้อมูลแบบ **`SAMATT_ENC_V1` (`AES-256-GCM`)**, ตัวกรอง Anti-Recursion ไม่สำรอง `Backup/`/`Temp/`/`Logs/`/`Certs/*.key` ซ้อนทับ, sidecar `.sha256`, และ Restore Dry-Run Preview (`autoRestoreEnabled: false`)
+4. **10-Section System Management Console, Monitoring Endpoint & Portable CI Packaging (`SystemManagementConsole.tsx`, `UniversalUpdateModesPanel.tsx`, `SystemHealthView.tsx`, `DeploymentUpdateCenter.tsx`, `settings/routes.ts`, `Build_SamDev_V14_Package_CI.ps1`):**
+   - เพิ่มหน้าจอคอนโซลจัดการระบบกลาง **10 ส่วน** (Overview, Health & Diagnostics, Configuration, Update Center 3 Modes, Backup, Restore Preview, Automation Controls, Log Viewer, Migration Tool, Application Info) และ Endpoint `GET /api/Sam_Att/monitoring/sam-monitor` (รองรับ `ADMIN` Session หรือ Bearer `SAM_MONITOR_SHARED_TOKEN`)
+   - เพิ่มสคริปต์ CI `scripts/Build_SamDev_V14_Package_CI.ps1`, ชุดเอกสารครบ 9 ฉบับใน `Docs/` และชุดทดสอบสถาปัตยกรรม `backend/tests/sam-dev-v14-architecture.test.ts`
+
+---
+
 ## [v2.0.0-iw-hf03 (Development Candidate) — MASTER HOTFIX #03 FINAL: Intelligent Automation Experience — Premium Interactive UI, Real-Time Workflow & Autonomous Operations (SAM-DEV V1.3)] — 2026-12-11
 
 ยกระดับ **SAM_ATT V2 — Intelligent Workspace** สู่ **Intelligent Automation Experience** ครบทั้ง 10 เฟส บนฐาน **MASTER HOTFIX #02 FINAL (`package.json` `"version": "2.0.0"` คงเดิม, ไม่มี Database Migration ใหม่, ไม่แก้ไข `approved-releases.json`, `ScannerSyncCli.exe` หรือ `scripts/backup.ps1`, ไม่ปล่อยขึ้น Production)**:

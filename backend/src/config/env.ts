@@ -18,6 +18,12 @@ import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { generateCryptographicSecret } from '../utils/crypto.ts';
+import {
+  joinPlatformPath,
+  resolveApplicationRoot,
+  resolveUnifiedRootPaths,
+  type ArchitectureLayoutMode,
+} from './rootResolver.ts';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT_DIR = path.resolve(MODULE_DIR, '..', '..', '..');
@@ -96,10 +102,10 @@ export function resolveDotEnvFilePath(): string {
     return resolved;
   }
 
-  // Standard Production External Config path (D:\WebApps\Sam_Att\Config\.env) outside Git working tree
+  // Standard External Config path (<ApplicationRoot>/Config/.env) outside source App folder
   if (!isAutomatedTestRuntime()) {
-    const prodRoot = process.env.SAM_ATT_ROOT?.trim() || DEFAULT_PRODUCTION_ROOT;
-    const externalConfigEnv = path.join(prodRoot, 'Config', '.env');
+    const resolvedRoot = resolveApplicationRoot({ fallbackRoot: DEFAULT_PRODUCTION_ROOT });
+    const externalConfigEnv = joinPlatformPath(resolvedRoot, 'Config', '.env');
     if (fs.existsSync(externalConfigEnv)) {
       return externalConfigEnv;
     }
@@ -221,6 +227,16 @@ export interface AppConfig {
     certsDir: string;
     backupDir: string;
     deploymentsDir: string;
+    runtimeDir: string;
+    runtimeNodeDir: string;
+    dataDir: string;
+    stateDir: string;
+    updateDir: string;
+    updateDownloadsDir: string;
+    updatePolicyDir: string;
+    toolsDir: string;
+    docsDir: string;
+    layoutMode: ArchitectureLayoutMode;
   };
   dbEngine: DbEngineMode;
   samAttDb: {
@@ -540,26 +556,46 @@ export function loadConfig(): AppConfig {
     dataMode === 'DEMO' ? 'sam_att_v2_demo_sandbox.sqlite' : 'sam_att_v2_real_runtime.sqlite'
   );
 
-  // โครงสร้างโฟลเดอร์มาตรฐานบน Windows Server Production (Drive D: D:\WebApps\Sam_Att)
-  const samAttRoot = process.env.SAM_ATT_ROOT?.trim() || DEFAULT_PRODUCTION_ROOT;
-  const joinRootPath = /^[A-Za-z]:\\/.test(samAttRoot) ? path.win32.join : path.join;
-  const appDir = process.env.SAM_ATT_APP_DIR?.trim() || joinRootPath(samAttRoot, 'App');
-  const configDir = process.env.SAM_ATT_CONFIG_DIR?.trim() || joinRootPath(samAttRoot, 'Config');
-  const logsDir = process.env.SAM_ATT_LOGS_DIR?.trim() || joinRootPath(samAttRoot, 'Logs');
-  const serviceDir = process.env.SAM_ATT_SERVICE_DIR?.trim() || joinRootPath(samAttRoot, 'Service');
-  const certsDir = process.env.SAM_ATT_CERTS_DIR?.trim() || joinRootPath(samAttRoot, 'Certs');
-  const backupDir = process.env.SAM_ATT_BACKUP_DIR?.trim() || DEFAULT_PRODUCTION_BACKUP_DIR;
+  // Dynamic SAM-DEV V1.4 Unified Application Root (compatible with Legacy Multi-Root overrides)
+  const samAttRoot = resolveApplicationRoot({ fallbackRoot: DEFAULT_PRODUCTION_ROOT });
+  const unifiedPaths = resolveUnifiedRootPaths({
+    applicationRoot: samAttRoot,
+    fallbackRoot: DEFAULT_PRODUCTION_ROOT,
+    envOverrides: {
+      appDir: process.env.SAM_ATT_APP_DIR,
+      configDir: process.env.SAM_ATT_CONFIG_DIR,
+      logsDir: process.env.SAM_ATT_LOGS_DIR,
+      serviceDir: process.env.SAM_ATT_SERVICE_DIR,
+      certsDir: process.env.SAM_ATT_CERTS_DIR,
+      backupDir: process.env.SAM_ATT_BACKUP_DIR,
+      deploymentsDir: process.env.SAM_ATT_DEPLOYMENTS_DIR,
+      automationStateDir: process.env.SAM_ATT_AUTOMATION_STATE_DIR,
+      runtimeDir: process.env.SAM_ATT_RUNTIME_DIR,
+      dataDir: process.env.SAM_ATT_DATA_DIR,
+      stateDir: process.env.SAM_ATT_STATE_DIR,
+      toolsDir: process.env.SAM_ATT_TOOLS_DIR,
+      docsDir: process.env.SAM_ATT_DOCS_DIR,
+    },
+  });
+  const appDir = unifiedPaths.appDir;
+  const configDir = unifiedPaths.configDir;
+  const logsDir = unifiedPaths.logsDir;
+  const serviceDir = unifiedPaths.serviceDir;
+  const certsDir = unifiedPaths.certsDir;
+  const useUnifiedDirectories = unifiedPaths.layoutMode === 'SAM_DEV_V1_4_UNIFIED';
+  const backupDir =
+    process.env.SAM_ATT_BACKUP_DIR?.trim() ||
+    (useUnifiedDirectories ? unifiedPaths.backupsDir : DEFAULT_PRODUCTION_BACKUP_DIR);
   const deploymentsDir =
-    process.env.SAM_ATT_DEPLOYMENTS_DIR?.trim() || DEFAULT_PRODUCTION_DEPLOYMENTS_DIR;
+    process.env.SAM_ATT_DEPLOYMENTS_DIR?.trim() ||
+    (useUnifiedDirectories ? unifiedPaths.updateDir : DEFAULT_PRODUCTION_DEPLOYMENTS_DIR);
 
-  // พาธใบรับรอง TLS มาตรฐาน: D:\WebApps\Sam_Att\Certs (พร้อมรองรับพาธเดิมหากมีอยู่จริงบนดิสก์)
+  // TLS Certificate directory inside <ApplicationRoot>/Certs (with optional legacy probe)
   const defaultCertDir =
     nodeEnv === 'production'
       ? fs.existsSync(certsDir)
         ? certsDir
-        : fs.existsSync('C:\\inetpub\\wwwroot\\Sam_Att\\certs')
-          ? 'C:\\inetpub\\wwwroot\\Sam_Att\\certs'
-          : certsDir
+        : certsDir
       : path.join(os.tmpdir(), 'sam_att_v2_dev_certs');
 
   const samAttHost = process.env.SAM_ATT_DB_HOST || '127.0.0.1';
@@ -601,6 +637,16 @@ export function loadConfig(): AppConfig {
       certsDir,
       backupDir,
       deploymentsDir,
+      runtimeDir: unifiedPaths.runtimeDir,
+      runtimeNodeDir: unifiedPaths.runtimeNodeDir,
+      dataDir: unifiedPaths.dataDir,
+      stateDir: unifiedPaths.stateDir,
+      updateDir: unifiedPaths.updateDir,
+      updateDownloadsDir: unifiedPaths.updateDownloadsDir,
+      updatePolicyDir: unifiedPaths.updatePolicyDir,
+      toolsDir: unifiedPaths.toolsDir,
+      docsDir: unifiedPaths.docsDir,
+      layoutMode: unifiedPaths.layoutMode,
     },
     dbEngine,
     samAttDb: {

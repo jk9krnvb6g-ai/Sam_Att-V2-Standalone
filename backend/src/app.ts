@@ -44,8 +44,9 @@ export function createExpressApp(options?: { serveStaticBuild?: boolean }): Expr
   // ปิดการแสดงชื่อซอฟต์แวร์เซิร์ฟเวอร์ใน Header เพื่อความปลอดภัย
   app.disable('x-powered-by');
 
-  // แนบรหัสอ้างอิงคำขอ (X-Request-Id) และรองรับการรับข้อมูล JSON ขนาดสูงสุด 5MB
+  // แนบรหัสอ้างอิงคำขอ (X-Request-Id) และจำกัดขนาดอัปโหลดเฉพาะ endpoint แพ็กเกจไม่เกิน 64MB (ส่วนอื่นสูงสุด 5MB)
   app.use(attachRequestId);
+  app.use(`${cfg.apiBasePath}/management/packages/upload`, express.json({ limit: '64mb' }));
   app.use(express.json({ limit: '5mb' }));
 
   // ตั้งค่า HTTP Security Headers มาตรฐานระดับองค์กร (แก้ไขปัญหา P1 ข้อ 13)

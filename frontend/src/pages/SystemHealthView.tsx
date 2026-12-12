@@ -43,6 +43,7 @@ import {
 import { PageHelpAction } from '../components/common/ContextualHelp.tsx';
 import type { NavViewKey } from '../components/layout/Sidebar.tsx';
 import { formatThaiDateTime } from '../utils/thaiFormat.ts';
+import { SystemManagementConsole } from '../components/management/SystemManagementConsole.tsx';
 
 function getHealthBadgeProps(status: string): {
   tone: 'success' | 'warning' | 'danger' | 'neutral';
@@ -97,6 +98,7 @@ export function SystemHealthView({
   const [health, setHealth] = useState<any>(null);
   const [backupStatus, setBackupStatus] = useState<any>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<'topology' | 'console'>('topology');
 
   const loadHealth = useCallback(async () => {
     if (userRole !== 'ADMIN') {
@@ -244,6 +246,19 @@ export function SystemHealthView({
             )}
             <button
               type="button"
+              onClick={() => setViewMode((v) => (v === 'topology' ? 'console' : 'topology'))}
+              data-testid="toggle-sam-dev-console"
+              className="ent-btn-secondary"
+            >
+              <Server className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
+              <span>
+                {viewMode === 'topology'
+                  ? 'คอนโซลจัดการระบบกลาง SAM-DEV V1.4 (10 ส่วน)'
+                  : 'ศูนย์สุขภาพระบบ & Topology'}
+              </span>
+            </button>
+            <button
+              type="button"
               disabled={loading}
               onClick={loadHealth}
               className="ent-btn-primary"
@@ -254,6 +269,14 @@ export function SystemHealthView({
           </>
         }
       />
+
+      {viewMode === 'console' ? (
+        <SystemManagementConsole
+          onNavigate={onNavigate}
+          onSwitchToTopology={() => setViewMode('topology')}
+        />
+      ) : (
+        <>
 
       <ErrorBanner error={error} onRetry={loadHealth} />
 
@@ -663,6 +686,8 @@ export function SystemHealthView({
           </div>
         )}
       </MotionDrawer>
+        </>
+      )}
     </div>
   );
 }

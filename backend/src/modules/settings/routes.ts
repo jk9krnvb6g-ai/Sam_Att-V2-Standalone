@@ -115,6 +115,28 @@ import {
   inspectAutomationStateCompatibilityReadOnly,
 } from '../automation/engine.ts';
 import { inspectBackupAndRecoveryStatus } from '../deployment/backupStatus.ts';
+import {
+  loadCentralConfiguration,
+  saveNonSecretCentralConfig,
+} from '../../config/centralConfig.ts';
+import {
+  discoverLegacyMultiRoots,
+  resolveUnifiedRootPaths,
+} from '../../config/rootResolver.ts';
+import {
+  CANONICAL_21_UPDATE_STEPS,
+  enqueueUniversalPackageUpdate,
+  inspectUpdatePackageFile,
+  listLocalDownloadPackages,
+  storeUploadedZipPackage,
+} from '../deployment/universalUpdateEngine.ts';
+import {
+  listUnifiedBackups,
+  previewRestorePlan,
+  verifyBackupArchiveFile,
+} from '../deployment/backupEngine.ts';
+import { buildLegacyToUnifiedMigrationPlan } from '../deployment/migrationEngine.ts';
+import crypto from 'crypto';
 
 export const settingsRouter = Router();
 
@@ -4122,6 +4144,735 @@ settingsRouter.get(
     }
   }
 );
+
+// ============================================================================
+// SAM-DEV V1.4 — Independent SAM-MONITOR & Central System Management APIs
+// ============================================================================
+
+async function authorizeSamMonitorAccess(req: Request, res: Response, next: () => void): Promise<void> {
+  const configuredToken = process.env.SAM_MONITOR_SHARED_TOKEN?.trim() || '';
+  const xMonitorToken =
+    typeof req.headers['x-sam-monitor-token'] === 'string'
+      ? req.headers['x-sam-monitor-token'].trim()
+      : '';
+  const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
+  const bearerToken = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+  const presentedMonitorToken = xMonitorToken || bearerToken;
+
+  if (configuredToken.length >= 16 && presentedMonitorToken) {
+    const expectedBuf = Buffer.from(configuredToken, 'utf8');
+    const presentedBuf = Buffer.from(presentedMonitorToken, 'utf8');
+    if (expectedBuf.length === presentedBuf.length && crypto.timingSafeEqual(expectedBuf, presentedBuf)) {
+      next();
+      return;
+    }
+    const looksLikeJwt = !xMonitorToken && bearerToken.split('.').length === 3;
+    if (!looksLikeJwt) {
+      res.status(401).json({
+        error: 'INVALID_SAM_MONITOR_TOKEN',
+        message: 'SAM_MONITOR_SHARED_TOKEN ไม่ถูกต้อง',
+        requestId: req.requestId,
+      });
+      return;
+    }
+  }
+
+  requireAuth(req, res, () => {
+    requireRoles('ADMIN')(req, res, next);
+  });
+}
+
+async function buildSamMonitorSnapshotPayload() {
+  const checkedAt = new Date().toISOString();
+  const central = loadCentralConfiguration();
+  const cfg = loadConfig();
+  const errors: string[] = [];
+
+  // 1. Database Connectivity & Latency (Fail-Soft)
+  let dbConnected = false;
+  let dbLatencyMs: number | null = null;
+  try {
+    const startMs = Date.now();
+    await dbQuery('SELECT 1 AS ok');
+    dbLatencyMs = Date.now() - startMs;
+    dbConnected = true;
+  } catch (err: unknown) {
+    errors.push(`DB_UNAVAILABLE: ${err instanceof Error ? err.message : 'Database connection failed'}`);
+  }
+
+  // 2. Worker Heartbeat & Queue
+  let workerHeartbeat: ReturnType<typeof getUpdateWorkerHeartbeatStatus> | null = null;
+  let updateQueue: ReturnType<typeof getDeployQueueSummary> | null = null;
+  try {
+    workerHeartbeat = getUpdateWorkerHeartbeatStatus();
+    updateQueue = getDeployQueueSummary();
+  } catch (err: unknown) {
+    errors.push(`WORKER_STATUS_ERROR: ${err instanceof Error ? err.message : 'Unavailable'}`);
+  }
+
+  // 3. Installed Version & Latest Update History
+  const installedRelease = getInstalledReleaseMetadata();
+  let lastUpdateRecord: Record<string, unknown> | null = null;
+  try {
+    const rows = await dbQuery<Record<string, unknown>>(
+      'SELECT id, status, release_version, commit_sha, action_type, executed_at FROM deployment_history ORDER BY id DESC LIMIT 1'
+    );
+    lastUpdateRecord = rows[0] || null;
+  } catch {
+    lastUpdateRecord = null;
+  }
+
+  // 4. Backup Status
+  let backupInventory: ReturnType<typeof listUnifiedBackups> | null = null;
+  let backupReadiness: Awaited<ReturnType<typeof inspectBackupAndRecoveryStatus>> | null = null;
+  try {
+    backupInventory = listUnifiedBackups();
+    backupReadiness = await inspectBackupAndRecoveryStatus();
+  } catch (err: unknown) {
+    errors.push(`BACKUP_INSPECT_ERROR: ${err instanceof Error ? err.message : 'Unavailable'}`);
+  }
+
+  // 5. Disk Free Space
+  let diskFreeBytes: number | null = null;
+  let diskTotalBytes: number | null = null;
+  try {
+    if (typeof fs.statfsSync === 'function') {
+      const targetDir = fs.existsSync(central.applicationRoot) ? central.applicationRoot : process.cwd();
+      const statfs = fs.statfsSync(targetDir);
+      diskFreeBytes = Number(statfs.bavail) * Number(statfs.bsize);
+      diskTotalBytes = Number(statfs.blocks) * Number(statfs.bsize);
+    }
+  } catch {
+    diskFreeBytes = null;
+  }
+
+  // 6. Scanner & Automation Summary
+  const scannerScheduler = getScannerSchedulerStatus();
+  let automationSummary: ReturnType<typeof getAutomationSummary> | null = null;
+  try {
+    automationSummary = getAutomationSummary();
+  } catch {
+    automationSummary = null;
+  }
+
+  // Health Score Calculation (0-100)
+  let healthScore = 100;
+  if (!dbConnected) healthScore -= 45;
+  if (!central.validation.valid) healthScore -= 20;
+  if (workerHeartbeat && !workerHeartbeat.workerOnline && workerHeartbeat.workerStatus !== 'STANDBY_ON_DEMAND') {
+    healthScore -= 15;
+  }
+  if (backupReadiness?.databaseBackups.recoveryReadiness === 'CHECKSUM_MISMATCH') {
+    healthScore -= 20;
+  } else if (backupReadiness?.databaseBackups.isOutdated) {
+    healthScore -= 10;
+  }
+  if (automationSummary && !automationSummary.persistenceHealth.healthy) {
+    healthScore -= 15;
+  }
+  healthScore = Math.max(0, Math.min(100, healthScore));
+
+  return {
+    standard: 'SAM-DEV V1.4',
+    applicationId: 'sam-att-v2-standalone',
+    serviceName: central.domains.server.windowsServiceName,
+    independentEndpoint: true,
+    checkedAt,
+    overallStatus: healthScore >= 80 ? 'HEALTHY' : healthScore >= 50 ? 'WARNING' : 'CRITICAL',
+    healthScore,
+    application: {
+      name: central.applicationName,
+      version: installedRelease.version,
+      releaseId: installedRelease.releaseId,
+      commitShort: installedRelease.commitShort,
+      layoutMode: central.layoutMode,
+      applicationRoot: central.applicationRoot,
+      httpsPort: cfg.port,
+      uptimeSeconds: Math.floor(process.uptime()),
+    },
+    runtime: {
+      activeNodeVersion: central.privateRuntime.activeNodeVersion,
+      nodeVersionCompatible: central.privateRuntime.nodeVersionCompatible,
+      privateRuntimePresent: central.privateRuntime.privateRuntimePresent,
+      privateNodePath: central.privateRuntime.privateNodePath,
+      scannerSyncCliPresent: central.privateRuntime.scannerSyncCliPresent,
+      scannerTimeCliPresent: central.privateRuntime.scannerTimeCliPresent,
+    },
+    database: {
+      connected: dbConnected,
+      engine: cfg.dbEngine,
+      latencyMs: dbLatencyMs,
+    },
+    worker: {
+      heartbeat: workerHeartbeat,
+      queue: updateQueue,
+    },
+    storage: {
+      diskFreeBytes,
+      diskTotalBytes,
+      diskFreeGb: diskFreeBytes !== null ? Number((diskFreeBytes / (1024 ** 3)).toFixed(2)) : null,
+    },
+    backup: {
+      encryptionEnabled: central.domains.backup.encryptionEnabled,
+      encryptionKeyConfigured: central.domains.backup.encryptionKeyConfigured,
+      inventoryCounts: backupInventory?.counts ?? null,
+      databaseReadiness: backupReadiness?.databaseBackups.recoveryReadiness ?? 'UNKNOWN',
+      latestBackupAgeHours: backupReadiness?.databaseBackups.latestFileAgeHours ?? null,
+    },
+    scanner: {
+      syncEnabled: cfg.scanner.syncEnabled,
+      autoSchedulerEnabled: cfg.scanner.autoSchedulerEnabled,
+      schedulerRunning: scannerScheduler.syncCurrentlyRunning,
+      lastRunAt: scannerScheduler.lastSyncAt,
+    },
+    automation: automationSummary
+      ? {
+          persistenceHealthy: automationSummary.persistenceHealth.healthy,
+          enabledRulesCount: automationSummary.enabledRulesCount,
+          runningCount: automationSummary.runningCount,
+          failedCount: automationSummary.failedCount,
+        }
+      : null,
+    lastUpdate: lastUpdateRecord,
+    errorCount: errors.length,
+    errors,
+  };
+}
+
+settingsRouter.get(
+  '/monitoring/sam-monitor',
+  (req, res, next) => {
+    void authorizeSamMonitorAccess(req, res, next);
+  },
+  async (req, res, next) => {
+    try {
+      const payload = await buildSamMonitorSnapshotPayload();
+      res.json({
+        ...payload,
+        requestId: req.requestId,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+settingsRouter.get(
+  '/management/overview',
+  requireAuth,
+  requireRoles('ADMIN'),
+  async (req, res, next) => {
+    try {
+      const central = loadCentralConfiguration();
+      const samMonitor = await buildSamMonitorSnapshotPayload();
+      const backups = listUnifiedBackups();
+      const localPackages = listLocalDownloadPackages();
+      const migrationPlan = buildLegacyToUnifiedMigrationPlan({
+        targetRoot: central.applicationRoot,
+      });
+
+      res.json({
+        standard: 'SAM-DEV V1.4',
+        checkedAt: new Date().toISOString(),
+        centralConfig: central,
+        samMonitor,
+        backups,
+        localPackages,
+        migration: migrationPlan,
+        canonical21UpdateSteps: CANONICAL_21_UPDATE_STEPS,
+        requestId: req.requestId,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+settingsRouter.get(
+  '/management/config',
+  requireAuth,
+  requireRoles('ADMIN'),
+  (req, res) => {
+    const central = loadCentralConfiguration();
+    res.json({
+      ...central,
+      requestId: req.requestId,
+    });
+  }
+);
+
+settingsRouter.patch(
+  '/management/config',
+  requireAuth,
+  requireRoles('ADMIN'),
+  async (req, res, next) => {
+    try {
+      const csrfCheck = validateSameOriginForMutation(req);
+      if (!csrfCheck.ok) {
+        res.status(403).json({
+          error: csrfCheck.errorCode,
+          message: csrfCheck.message,
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const body = (req.body || {}) as Record<string, unknown>;
+      // Explicitly reject secret mutations or autoUpdate=true via web config endpoint
+      for (const forbiddenKey of ['JWT_SECRET', 'DB_PASSWORD', 'GITHUB_TOKEN', 'password', 'secrets', 'autoUpdate']) {
+        if (forbiddenKey in body) {
+          res.status(403).json({
+            error: 'SECRET_OR_POLICY_MUTATION_FORBIDDEN',
+            message: `ไม่อนุญาตให้แก้ไขฟิลด์ '${forbiddenKey}' ผ่าน Management Config API`,
+            requestId: req.requestId,
+          });
+          return;
+        }
+      }
+
+      const patch: Parameters<typeof saveNonSecretCentralConfig>[1] = {};
+      if (body.backup && typeof body.backup === 'object' && !Array.isArray(body.backup)) {
+        const b = body.backup as Record<string, unknown>;
+        patch.backup = {};
+        if (typeof b.retentionCount === 'number' && Number.isFinite(b.retentionCount)) {
+          patch.backup.retentionCount = Math.max(1, Math.min(365, Math.round(b.retentionCount)));
+        }
+        if (typeof b.externalDestination === 'string') {
+          if (b.externalDestination.includes('..') || b.externalDestination.includes('\0')) {
+            res.status(400).json({
+              error: 'INVALID_EXTERNAL_BACKUP_PATH',
+              message: 'เส้นทางปลายทางสำรองข้อมูลภายนอกไม่ถูกต้อง',
+              requestId: req.requestId,
+            });
+            return;
+          }
+          patch.backup.externalDestination = b.externalDestination.trim();
+        }
+        if (typeof b.encryptionEnabled === 'boolean') {
+          patch.backup.encryptionEnabled = b.encryptionEnabled;
+        }
+      }
+
+      if (body.monitoring && typeof body.monitoring === 'object' && !Array.isArray(body.monitoring)) {
+        const m = body.monitoring as Record<string, unknown>;
+        if (typeof m.samMonitorEnabled === 'boolean') {
+          patch.monitoring = { samMonitorEnabled: m.samMonitorEnabled };
+        }
+      }
+
+      if (body.logging && typeof body.logging === 'object' && !Array.isArray(body.logging)) {
+        const l = body.logging as Record<string, unknown>;
+        patch.logging = {};
+        if (l.level === 'info' || l.level === 'warn' || l.level === 'error' || l.level === 'debug') {
+          patch.logging.level = l.level;
+        }
+        if (typeof l.retentionDays === 'number' && Number.isFinite(l.retentionDays)) {
+          patch.logging.retentionDays = Math.max(7, Math.min(365, Math.round(l.retentionDays)));
+        }
+      }
+
+      const paths = resolveUnifiedRootPaths();
+      const saved = saveNonSecretCentralConfig(paths.configDir, patch);
+      const updated = loadCentralConfiguration();
+
+      await writeAuditLog({
+        requestId: req.requestId,
+        actorUsername: req.user!.username,
+        actorRole: req.user!.role,
+        ipAddress: req.ip || '127.0.0.1',
+        action: 'MANAGEMENT_CONFIG_UPDATED',
+        targetType: 'CENTRAL_CONFIG',
+        targetId: saved.configPath,
+        result: 'SUCCESS',
+        detail: { patch },
+      });
+
+      res.json({
+        saved,
+        config: updated,
+        requestId: req.requestId,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+settingsRouter.get(
+  '/management/packages/local',
+  requireAuth,
+  requireRoles('ADMIN'),
+  (req, res) => {
+    const catalog = listLocalDownloadPackages();
+    res.json({
+      ...catalog,
+      canonical21UpdateSteps: CANONICAL_21_UPDATE_STEPS,
+      requestId: req.requestId,
+    });
+  }
+);
+
+settingsRouter.post(
+  '/management/packages/inspect',
+  requireAuth,
+  requireRoles('ADMIN'),
+  (req, res, next) => {
+    try {
+      const fileName = String(req.body?.fileName || '').trim();
+      const mode = req.body?.mode === 'ZIP_UPLOAD' ? 'ZIP_UPLOAD' : 'LOCAL_PACKAGE';
+      if (!fileName) {
+        res.status(400).json({
+          error: 'MISSING_PACKAGE_FILENAME',
+          message: 'กรุณาระบุชื่อไฟล์แพ็กเกจ .zip ที่ต้องการตรวจสอบ',
+          requestId: req.requestId,
+        });
+        return;
+      }
+      const inspection = inspectUpdatePackageFile({
+        packagePath: fileName,
+        mode,
+      });
+      res.json({
+        inspection,
+        canonical21UpdateSteps: CANONICAL_21_UPDATE_STEPS,
+        requestId: req.requestId,
+      });
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code;
+      const statusCode = (err as { statusCode?: number })?.statusCode;
+      if (code && statusCode) {
+        res.status(statusCode).json({
+          error: code,
+          message: err instanceof Error ? err.message : code,
+          requestId: req.requestId,
+        });
+        return;
+      }
+      next(err);
+    }
+  }
+);
+
+settingsRouter.post(
+  '/management/packages/upload',
+  requireAuth,
+  requireRoles('ADMIN'),
+  async (req, res, next) => {
+    try {
+      const csrfCheck = validateSameOriginForMutation(req);
+      if (!csrfCheck.ok) {
+        res.status(403).json({
+          error: csrfCheck.errorCode,
+          message: csrfCheck.message,
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const fileName = String(req.body?.fileName || '').trim();
+      const zipBase64 = String(req.body?.zipBase64 || '').trim();
+      if (!fileName || !zipBase64) {
+        res.status(400).json({
+          error: 'MISSING_UPLOAD_PAYLOAD',
+          message: 'กรุณาแนบ fileName และ zipBase64 ของไฟล์แพ็กเกจ .zip',
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const cleanB64 = zipBase64.replace(/^data:[^;]+;base64,/, '');
+      const zipBuffer = Buffer.from(cleanB64, 'base64');
+      if (zipBuffer.length < 22) {
+        res.status(400).json({
+          error: 'INVALID_ZIP_ARCHIVE',
+          message: 'ไฟล์ที่อัปโหลดไม่ใช่ไฟล์ .zip ที่สมบูรณ์',
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const result = storeUploadedZipPackage({
+        originalFileName: fileName,
+        zipBuffer,
+      });
+
+      await writeAuditLog({
+        requestId: req.requestId,
+        actorUsername: req.user!.username,
+        actorRole: req.user!.role,
+        ipAddress: req.ip || '127.0.0.1',
+        action: 'UPDATE_PACKAGE_UPLOADED',
+        targetType: 'DEPLOYMENT_PACKAGE',
+        targetId: result.fileName,
+        result: result.inspection.valid ? 'SUCCESS' : 'FAILURE',
+        errorCode: result.inspection.valid ? null : result.inspection.errors[0]?.code || 'PACKAGE_REJECTED',
+        detail: {
+          archiveSha256: result.inspection.archiveSha256,
+          trustAnchorStatus: result.inspection.trustAnchorStatus,
+          valid: result.inspection.valid,
+        },
+      });
+
+      if (!result.inspection.valid) {
+        res.status(400).json({
+          error: result.inspection.errors[0]?.code || 'PACKAGE_VERIFICATION_FAILED',
+          message: result.inspection.errors[0]?.messageThai || 'แพ็กเกจไม่ผ่านการตรวจสอบความปลอดภัย',
+          inspection: result.inspection,
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      res.status(201).json({
+        fileName: result.fileName,
+        inspection: result.inspection,
+        canonical21UpdateSteps: CANONICAL_21_UPDATE_STEPS,
+        requestId: req.requestId,
+      });
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code;
+      const statusCode = (err as { statusCode?: number })?.statusCode;
+      if (code && statusCode) {
+        res.status(statusCode).json({
+          error: code,
+          message: err instanceof Error ? err.message : code,
+          requestId: req.requestId,
+        });
+        return;
+      }
+      next(err);
+    }
+  }
+);
+
+settingsRouter.post(
+  '/management/packages/request-install',
+  requireAuth,
+  requireRoles('ADMIN'),
+  async (req, res, next) => {
+    try {
+      const csrfCheck = validateSameOriginForMutation(req);
+      if (!csrfCheck.ok) {
+        res.status(403).json({
+          error: csrfCheck.errorCode,
+          message: csrfCheck.message,
+          requestId: req.requestId,
+        });
+        return;
+      }
+      if (!enforceWebUpdateEnabledGate(req, res)) {
+        return;
+      }
+
+      const fileNameForAudit = String(req.body?.fileName || '').trim() || 'package';
+      const reauth = await verifyActorReauthentication({
+        userId: req.user!.id,
+        username: req.user!.username,
+        role: req.user!.role,
+        ipAddress: req.ip || '127.0.0.1',
+        requestId: req.requestId,
+        operationName: 'UNIVERSAL_PACKAGE_INSTALL',
+        targetType: 'DEPLOYMENT_PACKAGE',
+        targetId: fileNameForAudit,
+        confirmPassword: req.body?.confirmPassword ?? req.body?.adminPassword,
+        impactAcknowledged: req.body?.impactAcknowledged,
+      });
+      if (!reauth.ok) {
+        res.status(reauth.statusCode || 401).json({
+          error: reauth.errorCode,
+          message: reauth.message,
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const fileName = String(req.body?.fileName || '').trim();
+      const mode = req.body?.mode === 'ZIP_UPLOAD' ? 'ZIP_UPLOAD' : 'LOCAL_PACKAGE';
+      if (!fileName) {
+        res.status(400).json({
+          error: 'MISSING_PACKAGE_FILENAME',
+          message: 'กรุณาระบุชื่อไฟล์แพ็กเกจที่ผ่านการตรวจสอบแล้ว',
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const queued = enqueueUniversalPackageUpdate({
+        mode,
+        packageFileName: fileName,
+        requestedBy: req.user!.username,
+      });
+
+      const triggerResult = triggerWindowsUpdateWorkerNonBlocking();
+
+      await writeAuditLog({
+        requestId: req.requestId,
+        actorUsername: req.user!.username,
+        actorRole: req.user!.role,
+        ipAddress: req.ip || '127.0.0.1',
+        action: 'UNIVERSAL_PACKAGE_UPDATE_QUEUED',
+        targetType: 'DEPLOYMENT_PACKAGE',
+        targetId: queued.requestId,
+        result: 'SUCCESS',
+        detail: {
+          mode,
+          fileName,
+          jobId: queued.jobId,
+          archiveSha256: queued.inspection.archiveSha256,
+          trustAnchorStatus: queued.inspection.trustAnchorStatus,
+          workerTrigger: triggerResult.method,
+        },
+      });
+
+      res.status(202).json({
+        status: 'PENDING',
+        detached: true,
+        mode,
+        jobId: queued.jobId,
+        requestId: queued.requestId,
+        inspection: queued.inspection,
+        workerTrigger: triggerResult,
+        canonical21UpdateSteps: CANONICAL_21_UPDATE_STEPS,
+        message: 'ส่งคำขอติดตั้งแพ็กเกจเข้าสู่คิว Update Worker เรียบร้อยแล้ว',
+      });
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code;
+      const statusCode = (err as { statusCode?: number })?.statusCode;
+      if (code && statusCode) {
+        res.status(statusCode).json({
+          error: code,
+          message: err instanceof Error ? err.message : code,
+          requestId: req.requestId,
+        });
+        return;
+      }
+      next(err);
+    }
+  }
+);
+
+settingsRouter.post(
+  '/management/backup/verify',
+  requireAuth,
+  requireRoles('ADMIN'),
+  (req, res, next) => {
+    try {
+      const archiveRelativePath = String(req.body?.archiveRelativePath || '').trim();
+      if (!archiveRelativePath) {
+        res.status(400).json({
+          error: 'MISSING_ARCHIVE_PATH',
+          message: 'กรุณาระบุไฟล์สำรองที่ต้องการตรวจสอบ',
+          requestId: req.requestId,
+        });
+        return;
+      }
+      const report = verifyBackupArchiveFile({ archiveRelativePath });
+      res.json({
+        ...report,
+        requestId: req.requestId,
+      });
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code;
+      const statusCode = (err as { statusCode?: number })?.statusCode;
+      if (code && statusCode) {
+        res.status(statusCode).json({
+          error: code,
+          message: err instanceof Error ? err.message : code,
+          requestId: req.requestId,
+        });
+        return;
+      }
+      next(err);
+    }
+  }
+);
+
+settingsRouter.post(
+  '/management/restore/preview',
+  requireAuth,
+  requireRoles('ADMIN'),
+  (req, res, next) => {
+    try {
+      const archiveRelativePath = String(req.body?.archiveRelativePath || '').trim();
+      const rawMode = String(req.body?.mode || 'RestoreFull').trim();
+      const allowedModes = new Set([
+        'RestoreApplication',
+        'RestoreConfig',
+        'RestoreDatabase',
+        'RestoreFull',
+        'Rollback',
+      ]);
+      const mode = (allowedModes.has(rawMode) ? rawMode : 'RestoreFull') as
+        | 'RestoreApplication'
+        | 'RestoreConfig'
+        | 'RestoreDatabase'
+        | 'RestoreFull'
+        | 'Rollback';
+
+      if (!archiveRelativePath) {
+        res.status(400).json({
+          error: 'MISSING_ARCHIVE_PATH',
+          message: 'กรุณาระบุไฟล์สำรองสำหรับจำลองขั้นตอน Restore Preview',
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const preview = previewRestorePlan({ archiveRelativePath, mode });
+      res.json({
+        ...preview,
+        requestId: req.requestId,
+      });
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code;
+      const statusCode = (err as { statusCode?: number })?.statusCode;
+      if (code && statusCode) {
+        res.status(statusCode).json({
+          error: code,
+          message: err instanceof Error ? err.message : code,
+          requestId: req.requestId,
+        });
+        return;
+      }
+      next(err);
+    }
+  }
+);
+
+settingsRouter.get(
+  '/management/migration/status',
+  requireAuth,
+  requireRoles('ADMIN'),
+  (req, res) => {
+    const paths = resolveUnifiedRootPaths();
+    const discovery = discoverLegacyMultiRoots();
+    res.json({
+      standard: 'SAM-DEV V1.4',
+      layoutMode: paths.layoutMode,
+      applicationRoot: paths.applicationRoot,
+      discovery,
+      requestId: req.requestId,
+    });
+  }
+);
+
+settingsRouter.post(
+  '/management/migration/plan',
+  requireAuth,
+  requireRoles('ADMIN'),
+  (req, res) => {
+    const targetRoot =
+      typeof req.body?.targetRoot === 'string' && req.body.targetRoot.trim()
+        ? req.body.targetRoot.trim()
+        : undefined;
+    const plan = buildLegacyToUnifiedMigrationPlan({ targetRoot });
+    res.json({
+      ...plan,
+      requestId: req.requestId,
+    });
+  }
+);
+
 
 
 

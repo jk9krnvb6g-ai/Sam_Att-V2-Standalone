@@ -24,7 +24,8 @@ param(
     [string]$ApprovedReleasesPath = "",
     [string]$LockFilePath = "",
     [string]$BuildTaskName = "SamAttBuildStage",
-    [switch]$DryRun
+    [switch]$DryRun,
+    [string]$ApplicationRoot = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -49,6 +50,22 @@ function Assert-NoReparsePoint {
     }
 }
 
+if (-not [string]::IsNullOrWhiteSpace($ApplicationRoot)) {
+    $SamAttRoot = $ApplicationRoot
+}
+$unifiedUpdateDir = Join-Path $SamAttRoot "Update"
+$unifiedBackupsDir = Join-Path $SamAttRoot "Backups"
+$unifiedManifest = Join-Path $SamAttRoot "application-manifest.json"
+$useUnifiedV14Layout = (-not [string]::IsNullOrWhiteSpace($ApplicationRoot)) -or (Test-Path -LiteralPath $unifiedManifest -PathType Leaf) -or ((Test-Path -LiteralPath $unifiedUpdateDir -PathType Container) -and ($DeploymentsDir -eq "D:\Deployments\Sam_Att"))
+if ($useUnifiedV14Layout) {
+    if ($DeploymentsDir -eq "D:\Deployments\Sam_Att") {
+        $DeploymentsDir = $unifiedUpdateDir
+    }
+    if ($BackupRootDir -eq "D:\Backups\Sam_Att") {
+        $BackupRootDir = $unifiedBackupsDir
+    }
+}
+
 $AppDir               = Join-Path $SamAttRoot "App"
 $ConfigDir            = Join-Path $SamAttRoot "Config"
 $EnvFile              = Join-Path $ConfigDir ".env"
@@ -68,8 +85,11 @@ if ([string]::IsNullOrWhiteSpace($LockFilePath)) {
     $LockFilePath = Join-Path $DeploymentsDir "lifecycle.lock"
 }
 if ([string]::IsNullOrWhiteSpace($ApprovedReleasesPath)) {
+    $v14Policy = Join-Path $DeploymentsDir "Policy\approved-releases.json"
     $prodPolicy = Join-Path $DeploymentsDir "approved-releases.json"
-    if (Test-Path -LiteralPath $prodPolicy) {
+    if (Test-Path -LiteralPath $v14Policy) {
+        $ApprovedReleasesPath = $v14Policy
+    } elseif (Test-Path -LiteralPath $prodPolicy) {
         $ApprovedReleasesPath = $prodPolicy
     } else {
         $ApprovedReleasesPath = Join-Path $AppDir "approved-releases.json"
