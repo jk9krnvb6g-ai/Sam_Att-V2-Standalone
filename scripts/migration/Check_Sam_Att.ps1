@@ -43,22 +43,34 @@ $ConfigDir    = Join-Path $SamAttRoot "Config"
 $LockFilePath = Join-Path $DeploymentsDir "lifecycle.lock"
 $LkgPath      = Join-Path $BackupDir "last_known_good.json"
 
-$toolkitRoot = if (Test-Path -LiteralPath (Join-Path $PSScriptRoot "Preflight_Sam_Att.ps1")) {
-    $PSScriptRoot
-} elseif (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) "Preflight_Sam_Att.ps1")) {
-    Split-Path -Parent $PSScriptRoot
+$callerLeaf = Split-Path -Leaf $PSScriptRoot
+$callerParent = Split-Path -Parent $PSScriptRoot
+$callerParentLeaf = if (-not [string]::IsNullOrWhiteSpace($callerParent)) { Split-Path -Leaf $callerParent } else { "" }
+
+if ($callerLeaf -ieq "migration" -and $callerParentLeaf -ieq "scripts") {
+    $scriptsDir = $callerParent
+    $toolkitRoot = Split-Path -Parent $scriptsDir
+    $migrationDir = $PSScriptRoot
+    $toolkitHasScriptsDir = $true
+} elseif ($callerLeaf -ieq "scripts") {
+    $scriptsDir = $PSScriptRoot
+    $toolkitRoot = $callerParent
+    $migrationDir = Join-Path $scriptsDir "migration"
+    $toolkitHasScriptsDir = $true
+} elseif ($callerLeaf -ieq "worker") {
+    $scriptsDir = Join-Path $PSScriptRoot "scripts"
+    $toolkitRoot = $callerParent
+    $migrationDir = $PSScriptRoot
+    $toolkitHasScriptsDir = Test-Path -LiteralPath $scriptsDir -PathType Container
 } else {
-    $AppDir
+    $toolkitRoot = $PSScriptRoot
+    $scriptsDir = Join-Path $PSScriptRoot "scripts"
+    $migrationDir = if (Test-Path -LiteralPath (Join-Path $scriptsDir "migration") -PathType Container) { Join-Path $scriptsDir "migration" } else { $PSScriptRoot }
+    $toolkitHasScriptsDir = Test-Path -LiteralPath $scriptsDir -PathType Container
 }
 
-$releaseIdentityModule = Join-Path $toolkitRoot "scripts\ReleaseIdentity.ps1"
-if (-not (Test-Path -LiteralPath $releaseIdentityModule -PathType Leaf)) {
-    $releaseIdentityModule = $(if (Test-Path -LiteralPath (Join-Path $PSScriptRoot "scripts\ReleaseIdentity.ps1") -PathType Leaf) { Join-Path $PSScriptRoot "scripts\ReleaseIdentity.ps1" } elseif (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) "ReleaseIdentity.ps1") -PathType Leaf) { Join-Path (Split-Path -Parent $PSScriptRoot) "ReleaseIdentity.ps1" } else { Join-Path $PSScriptRoot "scripts\ReleaseIdentity.ps1" })
-}
-if (-not (Test-Path -LiteralPath $releaseIdentityModule -PathType Leaf)) {
-    $releaseIdentityModule = Join-Path (Split-Path -Parent $PSScriptRoot) "scripts\ReleaseIdentity.ps1"
-}
-if (-not (Test-Path -LiteralPath $releaseIdentityModule -PathType Leaf)) {
+$releaseIdentityModule = Join-Path $scriptsDir "ReleaseIdentity.ps1"
+if ((-not (Test-Path -LiteralPath $releaseIdentityModule -PathType Leaf)) -and (-not $toolkitHasScriptsDir)) {
     $releaseIdentityModule = Join-Path $AppDir "scripts\ReleaseIdentity.ps1"
 }
 if (-not (Test-Path -LiteralPath $releaseIdentityModule -PathType Leaf)) {
@@ -231,8 +243,14 @@ if (-not $Json) {
 }
 
 if (-not $DryRun) {
-    $preflightScript = Join-Path $toolkitRoot "Preflight_Sam_Att.ps1"
-    if (Test-Path -LiteralPath $preflightScript) {
+    $preflightScript = Join-Path $migrationDir "Preflight_Sam_Att.ps1"
+    if (-not (Test-Path -LiteralPath $preflightScript -PathType Leaf)) {
+        $preflightScript = Join-Path $AppDir "scripts\migration\Preflight_Sam_Att.ps1"
+    }
+    if (-not (Test-Path -LiteralPath $preflightScript -PathType Leaf)) {
+        $preflightScript = Join-Path $AppDir "Preflight_Sam_Att.ps1"
+    }
+    if (Test-Path -LiteralPath $preflightScript -PathType Leaf) {
         if ($Json) {
             $pfOut = (& $preflightScript -SamAttRoot $SamAttRoot -BackupDir $BackupDir -DeploymentsDir $DeploymentsDir -NodeExecutablePath $NodeExecutablePath -HttpsPort $HttpsPort -MysqlHost $MysqlHost -MysqlPort $MysqlPort -AllowPortOccupiedBySamAtt -SkipScannerPing:$SkipScannerPing -Json) | Out-String
             $pfExit = $LASTEXITCODE
@@ -243,8 +261,14 @@ if (-not $DryRun) {
         if ($pfExit -ne 0) { $preflightPassed = $false }
     }
 
-    $healthScript = Join-Path $toolkitRoot "HealthCheck_Sam_Att.ps1"
-    if (Test-Path -LiteralPath $healthScript) {
+    $healthScript = Join-Path $migrationDir "HealthCheck_Sam_Att.ps1"
+    if (-not (Test-Path -LiteralPath $healthScript -PathType Leaf)) {
+        $healthScript = Join-Path $AppDir "scripts\migration\HealthCheck_Sam_Att.ps1"
+    }
+    if (-not (Test-Path -LiteralPath $healthScript -PathType Leaf)) {
+        $healthScript = Join-Path $AppDir "HealthCheck_Sam_Att.ps1"
+    }
+    if (Test-Path -LiteralPath $healthScript -PathType Leaf) {
         $hcArgs = @{
             HostName    = $HostName
             Port        = $HttpsPort

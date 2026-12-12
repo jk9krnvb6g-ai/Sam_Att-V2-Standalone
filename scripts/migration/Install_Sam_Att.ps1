@@ -308,14 +308,42 @@ function Import-InternalRootCaSafely {
     return $certObj.Thumbprint
 }
 
-$toolkitHasScriptsDir = ((Test-Path -LiteralPath (Join-Path $PSScriptRoot "scripts") -PathType Container) -or ((Split-Path -Leaf $PSScriptRoot) -ieq "migration" -and (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) "BootstrapRuntime.ps1") -PathType Leaf)))
-$bootstrapHelper = $(if (Test-Path -LiteralPath (Join-Path $PSScriptRoot "scripts\BootstrapRuntime.ps1") -PathType Leaf) { Join-Path $PSScriptRoot "scripts\BootstrapRuntime.ps1" } elseif (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) "BootstrapRuntime.ps1") -PathType Leaf) { Join-Path (Split-Path -Parent $PSScriptRoot) "BootstrapRuntime.ps1" } else { Join-Path $PSScriptRoot "scripts\BootstrapRuntime.ps1" })
+$callerLeaf = Split-Path -Leaf $PSScriptRoot
+$callerParent = Split-Path -Parent $PSScriptRoot
+$callerParentLeaf = if (-not [string]::IsNullOrWhiteSpace($callerParent)) { Split-Path -Leaf $callerParent } else { "" }
+
+if ($callerLeaf -ieq "migration" -and $callerParentLeaf -ieq "scripts") {
+    $scriptsDir = $callerParent
+    $toolkitRoot = Split-Path -Parent $scriptsDir
+    $migrationDir = $PSScriptRoot
+    $toolkitHasScriptsDir = $true
+} elseif ($callerLeaf -ieq "scripts") {
+    $scriptsDir = $PSScriptRoot
+    $toolkitRoot = $callerParent
+    $migrationDir = Join-Path $scriptsDir "migration"
+    $toolkitHasScriptsDir = $true
+} elseif ($callerLeaf -ieq "worker") {
+    $scriptsDir = Join-Path $PSScriptRoot "scripts"
+    $toolkitRoot = $callerParent
+    $migrationDir = $PSScriptRoot
+    $toolkitHasScriptsDir = Test-Path -LiteralPath $scriptsDir -PathType Container
+} else {
+    $toolkitRoot = $PSScriptRoot
+    $scriptsDir = Join-Path $PSScriptRoot "scripts"
+    $migrationDir = if (Test-Path -LiteralPath (Join-Path $scriptsDir "migration") -PathType Container) { Join-Path $scriptsDir "migration" } else { $PSScriptRoot }
+    $toolkitHasScriptsDir = Test-Path -LiteralPath (Join-Path $PSScriptRoot "scripts") -PathType Container
+}
+
+$bootstrapHelper = Join-Path $scriptsDir "BootstrapRuntime.ps1"
+if ((-not (Test-Path -LiteralPath $bootstrapHelper -PathType Leaf)) -and (-not $toolkitHasScriptsDir)) {
+    $bootstrapHelper = Join-Path $AppDir "scripts\BootstrapRuntime.ps1"
+}
 if (-not (Test-Path -LiteralPath $bootstrapHelper -PathType Leaf)) {
     throw "BOOTSTRAP_HELPER_MISSING: Could not find scripts\BootstrapRuntime.ps1"
 }
 . $bootstrapHelper
 
-$lifecycleLockModule = $(if (Test-Path -LiteralPath (Join-Path $PSScriptRoot "scripts\LifecycleLock.ps1") -PathType Leaf) { Join-Path $PSScriptRoot "scripts\LifecycleLock.ps1" } elseif (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) "LifecycleLock.ps1") -PathType Leaf) { Join-Path (Split-Path -Parent $PSScriptRoot) "LifecycleLock.ps1" } else { Join-Path $PSScriptRoot "scripts\LifecycleLock.ps1" })
+$lifecycleLockModule = Join-Path $scriptsDir "LifecycleLock.ps1"
 if ((-not (Test-Path -LiteralPath $lifecycleLockModule -PathType Leaf)) -and (-not $toolkitHasScriptsDir)) {
     $lifecycleLockModule = Join-Path $AppDir "scripts\LifecycleLock.ps1"
 }
@@ -562,9 +590,9 @@ try {
 
     # Step 3: Stage Application Files into D:\WebApps\Sam_Att\App using strictly root-scoped exclusions
     Write-StepHeader "3/9" "Staging Application Files into $AppDir..."
-    $sourceRoot = $PSScriptRoot
-    $resolvedSource = (Resolve-Path $sourceRoot).Path.TrimEnd('\')
-    $resolvedTarget = (Resolve-Path $AppDir).Path.TrimEnd('\')
+    $sourceRoot = $toolkitRoot
+    $resolvedSource = (Resolve-Path -LiteralPath $sourceRoot).Path.TrimEnd('\')
+    $resolvedTarget = (Resolve-Path -LiteralPath $AppDir).Path.TrimEnd('\')
 
     if ($resolvedSource -ne $resolvedTarget) {
         Invoke-SamAttRobocopyMirror -SourceDir $resolvedSource -DestDir $resolvedTarget -ExcludeNodeModules -FailureCode "ROBOCOPY_STAGE_FAILED"
@@ -778,14 +806,21 @@ try {
     # Step 8: Configure & Register WinSW Windows Service (SamAttV2Standalone) with Configurable NodeExecutablePath (FIX 03 & FIX 04)
     Write-StepHeader "8/9" "Configuring WinSW Windows Service ($ServiceName)..."
     $templateXmlPath = Join-Path $AppDir "scripts\winsw-sam-att.xml"
+    if (-not (Test-Path -LiteralPath $templateXmlPath -PathType Leaf)) {
+        $templateXmlPath = Join-Path $AppDir "Config\winsw-sam-att.template.xml"
+    }
     $targetXmlPath   = Join-Path $ServiceDir "$ServiceName.xml"
     $targetExePath   = Join-Path $ServiceDir "$ServiceName.exe"
 
-    if (Test-Path $templateXmlPath) {
-        $rawXml = Get-Content -Path $templateXmlPath -Raw -Encoding UTF8
+    if (Test-Path -LiteralPath $templateXmlPath -PathType Leaf) {
+        $rawXml = Get-Content -LiteralPath $templateXmlPath -Raw -Encoding UTF8
         $escapedNodePath = [System.Security.SecurityElement]::Escape($resolvedNodeExe)
-        $updatedXml = [regex]::Replace($rawXml, "<executable>.*?</executable>", "<executable>$escapedNodePath</executable>")
-        Set-Content -Path $targetXmlPath -Value $updatedXml -Encoding UTF8
+        if ($rawXml.Contains("{{APPLICATION_ROOT}}")) {
+            $updatedXml = $rawXml.Replace("{{SERVICE_ID}}", $ServiceName).Replace("{{APPLICATION_ROOT}}", $SamAttRoot).Replace("{{NODE_EXECUTABLE}}", $escapedNodePath).Replace("{{HTTPS_PORT}}", [string]$HttpsPort).Replace("{{SCANNER_AUTO_SCHEDULER_ENABLED}}", "false")
+        } else {
+            $updatedXml = [regex]::Replace($rawXml, "<executable>.*?</executable>", "<executable>$escapedNodePath</executable>")
+        }
+        Set-Content -LiteralPath $targetXmlPath -Value $updatedXml -Encoding UTF8
         Write-Host "  Deployed WinSW configuration to $targetXmlPath (NodeExecutable=$resolvedNodeExe)" -ForegroundColor Green
     }
 
@@ -820,8 +855,14 @@ try {
 
     # Step 9: Post-Install Strict Health Verification (FIX 01 & FIX 03)
     Write-StepHeader "9/9" "Running Strict Production Health Check..."
-    $healthScript = Join-Path $AppDir "HealthCheck_Sam_Att.ps1"
-    if (Test-Path $healthScript) {
+    $healthScript = Join-Path $migrationDir "HealthCheck_Sam_Att.ps1"
+    if (-not (Test-Path -LiteralPath $healthScript -PathType Leaf)) {
+        $healthScript = Join-Path $AppDir "scripts\migration\HealthCheck_Sam_Att.ps1"
+    }
+    if (-not (Test-Path -LiteralPath $healthScript -PathType Leaf)) {
+        $healthScript = Join-Path $AppDir "HealthCheck_Sam_Att.ps1"
+    }
+    if (Test-Path -LiteralPath $healthScript -PathType Leaf) {
         & $healthScript -HostName $ServerIpSan -Port $HttpsPort -ServiceName $ServiceName -AppDir $AppDir
         if ($LASTEXITCODE -ne 0) {
             throw "POST_INSTALL_HEALTHCHECK_FAILED: Service started, but strict HTTPS/Service HealthCheck did not pass."

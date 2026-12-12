@@ -186,7 +186,17 @@ if (-not [string]::IsNullOrWhiteSpace($gitVer)) {
 
 # 7. .NET 10.0 x86 Runtime & ScannerSyncCli / ScannerTimeCli Native DLLs Check (FIX 04 & HOTFIX #24.1)
 $appDir = Join-Path $SamAttRoot "App"
-$scannerDir = if (Test-Path (Join-Path $appDir "ScannerReader")) { Join-Path $appDir "ScannerReader" } else { Join-Path $PSScriptRoot "ScannerReader" }
+$pfCallerLeaf = Split-Path -Leaf $PSScriptRoot
+$pfCallerParent = Split-Path -Parent $PSScriptRoot
+$pfCallerParentLeaf = if (-not [string]::IsNullOrWhiteSpace($pfCallerParent)) { Split-Path -Leaf $pfCallerParent } else { "" }
+$pfToolkitRoot = if ($pfCallerLeaf -ieq "migration" -and $pfCallerParentLeaf -ieq "scripts") {
+    Split-Path -Parent $pfCallerParent
+} elseif ($pfCallerLeaf -ieq "scripts") {
+    $pfCallerParent
+} else {
+    $PSScriptRoot
+}
+$scannerDir = if (Test-Path -LiteralPath (Join-Path $appDir "ScannerReader")) { Join-Path $appDir "ScannerReader" } else { Join-Path $pfToolkitRoot "ScannerReader" }
 $scannerExe = Join-Path $scannerDir "ScannerSyncCli.exe"
 $requiredScannerFiles = @(
     "ScannerSyncCli.exe",

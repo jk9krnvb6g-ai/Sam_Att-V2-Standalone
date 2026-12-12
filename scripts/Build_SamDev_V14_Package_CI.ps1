@@ -68,10 +68,10 @@ try {
 
   # Fresh Install Dry-Run on path with spaces (must not mutate filesystem)
   & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $resolvedWorkspace "scripts\Install.ps1") `
-    -Mode FreshInstall `
+    -InstallMode Fresh `
     -ApplicationRoot $spaceInstallRoot `
     -ConfirmDatabaseTarget `
-    -DbPassword "CiDummyPassword123!" `
+    -NonInteractive `
     -DryRun
   if ($LASTEXITCODE -ne 0) {
     throw "SAMDEV_V14_INSTALL_DRYRUN_FAILED: scripts\Install.ps1 -DryRun failed with exit code $LASTEXITCODE"
@@ -96,7 +96,7 @@ try {
 
   # Backup Dry-Run & Configure RenderServiceXml Dry-Run
   & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $resolvedWorkspace "scripts\Backup.ps1") `
-    -ApplicationRoot $spaceInstallRoot -Type Full -DryRun | Out-Null
+    -ApplicationRoot $spaceInstallRoot -BackupType Full -DryRun | Out-Null
   if ($LASTEXITCODE -ne 0) {
     throw "SAMDEV_V14_BACKUP_DRYRUN_FAILED: scripts\Backup.ps1 -DryRun exited with $LASTEXITCODE"
   }
@@ -145,6 +145,35 @@ try {
     $winswStageDir = Join-Path $stageDir "Service\ServiceConfiguration"
     New-Item -ItemType Directory -Path $winswStageDir -Force | Out-Null
     Copy-Item -LiteralPath $winswTemplateSrc -Destination (Join-Path $winswStageDir "winsw-sam-att.template.xml") -Force
+  }
+
+  # Verify extracted package contains required helper modules and migration scripts, and runs DryRun from arbitrary CWD
+  foreach ($reqPkgRel in @(
+    "scripts\RootResolver.ps1",
+    "scripts\BootstrapRuntime.ps1",
+    "scripts\LifecycleLock.ps1",
+    "scripts\ReleaseIdentity.ps1",
+    "scripts\migration\Update_Sam_Att.ps1",
+    "scripts\migration\Deploy_Sam_Att.ps1",
+    "scripts\migration\Rollback_Sam_Att.ps1",
+    "scripts\migration\Backup_Sam_Att.ps1"
+  )) {
+    $reqPkgFile = Join-Path $stageDir $reqPkgRel
+    if (-not (Test-Path -LiteralPath $reqPkgFile -PathType Leaf)) {
+      throw "SAMDEV_V14_PACKAGE_MISSING_FILE: Required file '$reqPkgRel' missing in staged package."
+    }
+  }
+  Push-Location $RunnerTempDir
+  try {
+    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $stageDir "Install.ps1") -InstallMode Fresh -ApplicationRoot $spaceInstallRoot -ConfirmDatabaseTarget -NonInteractive -DryRun | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "SAMDEV_V14_PKG_ROOT_INSTALL_DRYRUN_FAILED: Exit=$LASTEXITCODE" }
+    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $stageDir "Update.ps1") -SamAttRoot $spaceInstallRoot -BackupRootDir $ciTempRoot -DeploymentsDir $ciTempRoot -DryRun | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "SAMDEV_V14_PKG_ROOT_UPDATE_DRYRUN_FAILED: Exit=$LASTEXITCODE" }
+    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $stageDir "scripts\migration\Update_Sam_Att.ps1") -SamAttRoot $spaceInstallRoot -BackupRootDir $ciTempRoot -DeploymentsDir $ciTempRoot -ApprovedReleasesPath (Join-Path $stageDir "approved-releases.json") -DryRun | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "SAMDEV_V14_PKG_MIGRATION_UPDATE_DRYRUN_FAILED: Exit=$LASTEXITCODE" }
+    $global:LASTEXITCODE = 0
+  } finally {
+    Pop-Location
   }
 
   # Strip forbidden dev/test/secret artifacts inside staged package

@@ -26,9 +26,10 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$helperDir = if (Test-Path -LiteralPath (Join-Path $scriptDir "RootResolver.ps1") -PathType Leaf) { $scriptDir } else { Join-Path $scriptDir "scripts" }
-$scriptRoot = if ((Split-Path -Leaf $scriptDir) -ieq "scripts") { Split-Path -Parent $scriptDir } else { $scriptDir }
+$scriptDir = if (-not [string]::IsNullOrWhiteSpace($PSScriptRoot)) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
+$isInScriptsDir = ((Split-Path -Leaf $scriptDir) -ieq "scripts")
+$helperDir = if ($isInScriptsDir) { $scriptDir } else { Join-Path $scriptDir "scripts" }
+$scriptRoot = if ($isInScriptsDir) { Split-Path -Parent $scriptDir } else { $scriptDir }
 $bootstrapPath = Join-Path $helperDir "BootstrapRuntime.ps1"
 $rootResolverPath = Join-Path $helperDir "RootResolver.ps1"
 $lockEnginePath = Join-Path $helperDir "LifecycleLock.ps1"
@@ -204,7 +205,7 @@ try {
         $appStage = Join-Path $stagingWorkDir "App"
         New-Item -ItemType Directory -Path $appStage -Force | Out-Null
         if (Test-Path -LiteralPath $paths.AppDir -PathType Container) {
-            Invoke-SamAttRobocopyMirror -SourceDir $paths.AppDir -TargetDir $appStage -RootExcludedDirs @(".git", "tests", ".cache", "node_modules\.cache") | Out-Null
+            Invoke-SamAttRobocopyMirror -SourceDir $paths.AppDir -DestDir $appStage -Mirror -ExtraExcludeRootDirs @(".git", "tests", ".cache", "node_modules\.cache") | Out-Null
             $global:LASTEXITCODE = 0
         }
         foreach ($cfgSub in @("Config", "Certs", "Service")) {
@@ -212,7 +213,7 @@ try {
             if (Test-Path -LiteralPath $srcSub -PathType Container) {
                 $dstSub = Join-Path $stagingWorkDir $cfgSub
                 New-Item -ItemType Directory -Path $dstSub -Force | Out-Null
-                Invoke-SamAttRobocopyMirror -SourceDir $srcSub -TargetDir $dstSub -RootExcludedDirs @("logs", ".cache") | Out-Null
+                Invoke-SamAttRobocopyMirror -SourceDir $srcSub -DestDir $dstSub -Mirror -ExtraExcludeRootDirs @("logs", ".cache") -ExcludeFilePatterns @() | Out-Null
                 $global:LASTEXITCODE = 0
             }
         }

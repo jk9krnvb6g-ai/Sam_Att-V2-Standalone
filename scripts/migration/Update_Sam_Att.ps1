@@ -55,12 +55,26 @@ $ErrorActionPreference = "Stop"
 $isDryRunMode = ($DryRun -or $WhatIfPreference)
 $AppDir       = Join-Path $SamAttRoot "App"
 
-$toolkitRoot = if (Test-Path -LiteralPath ($(if (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) "Update.ps1") -PathType Leaf) { Join-Path (Split-Path -Parent $PSScriptRoot) "Update.ps1" } else { Join-Path $PSScriptRoot "Update.ps1" }))) {
-    $PSScriptRoot
-} elseif (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) "Update.ps1")) {
-    Split-Path -Parent $PSScriptRoot
+$callerLeaf = Split-Path -Leaf $PSScriptRoot
+$callerParent = Split-Path -Parent $PSScriptRoot
+$callerParentLeaf = if (-not [string]::IsNullOrWhiteSpace($callerParent)) { Split-Path -Leaf $callerParent } else { "" }
+
+if ($callerLeaf -ieq "migration" -and $callerParentLeaf -ieq "scripts") {
+    $scriptsDir = $callerParent
+    $toolkitRoot = Split-Path -Parent $scriptsDir
+    $toolkitHasScriptsDir = $true
+} elseif ($callerLeaf -ieq "scripts") {
+    $scriptsDir = $PSScriptRoot
+    $toolkitRoot = $callerParent
+    $toolkitHasScriptsDir = $true
+} elseif ($callerLeaf -ieq "worker") {
+    $scriptsDir = Join-Path $PSScriptRoot "scripts"
+    $toolkitRoot = $callerParent
+    $toolkitHasScriptsDir = Test-Path -LiteralPath $scriptsDir -PathType Container
 } else {
-    $AppDir
+    $toolkitRoot = $PSScriptRoot
+    $scriptsDir = Join-Path $PSScriptRoot "scripts"
+    $toolkitHasScriptsDir = Test-Path -LiteralPath $scriptsDir -PathType Container
 }
 
 # 1. SAM-DEV V1.3 Gate: Never auto-approve main/latest or floating refs
@@ -81,8 +95,7 @@ if (-not [string]::IsNullOrWhiteSpace($TargetCommit)) {
     $TargetCommit = $trimmedCommit.ToLowerInvariant()
 }
 
-$toolkitHasScriptsDir = Test-Path -LiteralPath (Join-Path $toolkitRoot "scripts") -PathType Container
-$bootstrapHelper = Join-Path $toolkitRoot "scripts\BootstrapRuntime.ps1"
+$bootstrapHelper = Join-Path $scriptsDir "BootstrapRuntime.ps1"
 if ((-not (Test-Path -LiteralPath $bootstrapHelper -PathType Leaf)) -and (-not $toolkitHasScriptsDir)) {
     $bootstrapHelper = Join-Path $AppDir "scripts\BootstrapRuntime.ps1"
 }
@@ -91,7 +104,7 @@ if (-not (Test-Path -LiteralPath $bootstrapHelper -PathType Leaf)) {
 }
 . $bootstrapHelper
 
-$releaseIdentityModule = Join-Path $toolkitRoot "scripts\ReleaseIdentity.ps1"
+$releaseIdentityModule = Join-Path $scriptsDir "ReleaseIdentity.ps1"
 if ((-not (Test-Path -LiteralPath $releaseIdentityModule -PathType Leaf)) -and (-not $toolkitHasScriptsDir)) {
     $releaseIdentityModule = Join-Path $AppDir "scripts\ReleaseIdentity.ps1"
 }
@@ -211,8 +224,11 @@ if ((-not $isDryRunMode) -and [string]::IsNullOrWhiteSpace($SourceArchivePath) -
 }
 
 # 5. Delegate to proven Update.ps1 engine with strictly supported parameter contract
-$updateEngineScript = Join-Path $toolkitRoot "Update.ps1"
-if (-not (Test-Path -LiteralPath $updateEngineScript)) {
+$updateEngineScript = Join-Path $scriptsDir "Update.ps1"
+if (-not (Test-Path -LiteralPath $updateEngineScript -PathType Leaf)) {
+    $updateEngineScript = Join-Path $toolkitRoot "Update.ps1"
+}
+if (-not (Test-Path -LiteralPath $updateEngineScript -PathType Leaf)) {
     throw "UPDATE_ENGINE_MISSING: Canonical Update.ps1 not found at '$updateEngineScript'."
 }
 

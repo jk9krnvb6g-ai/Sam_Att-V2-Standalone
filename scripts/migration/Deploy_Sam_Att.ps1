@@ -92,8 +92,33 @@ function Get-FileSha256OrNull {
     return $null
 }
 
-$toolkitHasScriptsDir = ((Test-Path -LiteralPath (Join-Path $PSScriptRoot "scripts") -PathType Container) -or ((Split-Path -Leaf $PSScriptRoot) -ieq "migration" -and (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) "BootstrapRuntime.ps1") -PathType Leaf)))
-$bootstrapHelper = $(if (Test-Path -LiteralPath (Join-Path $PSScriptRoot "scripts\BootstrapRuntime.ps1") -PathType Leaf) { Join-Path $PSScriptRoot "scripts\BootstrapRuntime.ps1" } elseif (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) "BootstrapRuntime.ps1") -PathType Leaf) { Join-Path (Split-Path -Parent $PSScriptRoot) "BootstrapRuntime.ps1" } else { Join-Path $PSScriptRoot "scripts\BootstrapRuntime.ps1" })
+$callerLeaf = Split-Path -Leaf $PSScriptRoot
+$callerParent = Split-Path -Parent $PSScriptRoot
+$callerParentLeaf = if (-not [string]::IsNullOrWhiteSpace($callerParent)) { Split-Path -Leaf $callerParent } else { "" }
+
+if ($callerLeaf -ieq "migration" -and $callerParentLeaf -ieq "scripts") {
+    $scriptsDir = $callerParent
+    $toolkitRoot = Split-Path -Parent $scriptsDir
+    $migrationDir = $PSScriptRoot
+    $toolkitHasScriptsDir = $true
+} elseif ($callerLeaf -ieq "scripts") {
+    $scriptsDir = $PSScriptRoot
+    $toolkitRoot = $callerParent
+    $migrationDir = Join-Path $scriptsDir "migration"
+    $toolkitHasScriptsDir = $true
+} elseif ($callerLeaf -ieq "worker") {
+    $scriptsDir = Join-Path $PSScriptRoot "scripts"
+    $toolkitRoot = $callerParent
+    $migrationDir = $PSScriptRoot
+    $toolkitHasScriptsDir = Test-Path -LiteralPath $scriptsDir -PathType Container
+} else {
+    $toolkitRoot = $PSScriptRoot
+    $scriptsDir = Join-Path $PSScriptRoot "scripts"
+    $migrationDir = if (Test-Path -LiteralPath (Join-Path $scriptsDir "migration") -PathType Container) { Join-Path $scriptsDir "migration" } else { $PSScriptRoot }
+    $toolkitHasScriptsDir = Test-Path -LiteralPath (Join-Path $PSScriptRoot "scripts") -PathType Container
+}
+
+$bootstrapHelper = Join-Path $scriptsDir "BootstrapRuntime.ps1"
 if ((-not (Test-Path -LiteralPath $bootstrapHelper -PathType Leaf)) -and (-not $toolkitHasScriptsDir)) {
     $bootstrapHelper = Join-Path $PSScriptRoot "BootstrapRuntime.ps1"
     if (-not (Test-Path -LiteralPath $bootstrapHelper -PathType Leaf)) {
@@ -208,11 +233,7 @@ if (-not (Test-Path -LiteralPath $ApprovedReleasesPath)) {
     throw "POLICY_MISSING: Approved release policy '$ApprovedReleasesPath' not found."
 }
 
-$toolkitRoot = $PSScriptRoot
-if ([string]::Equals((Split-Path -Leaf $toolkitRoot), "worker", [System.StringComparison]::OrdinalIgnoreCase) -or
-    [string]::Equals((Split-Path -Leaf $toolkitRoot), "scripts", [System.StringComparison]::OrdinalIgnoreCase)) {
-    $toolkitRoot = Split-Path -Parent $toolkitRoot
-}
+# $toolkitRoot, $scriptsDir, and $migrationDir are already resolved by layout above.
 
 $tempResultFiles = New-Object System.Collections.Generic.List[string]
 
@@ -241,7 +262,7 @@ try {
             } else {
                 # One-command Update.ps1 default: prefer release matching toolkit manifest/HEAD if approved; otherwise select latest approved immutable entry by publishedAt
                 $selectedEntry = $null
-                $toolkitManifestPath = Join-Path $PSScriptRoot "release-manifest.json"
+                $toolkitManifestPath = Join-Path $toolkitRoot "release-manifest.json"
                 if (Test-Path -LiteralPath $toolkitManifestPath -PathType Leaf) {
                     try {
                         $tkManifest = Get-Content -LiteralPath $toolkitManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -289,11 +310,11 @@ try {
             }
         }
 
-        $stageScript = $(if (Test-Path -LiteralPath (Join-Path $PSScriptRoot "scripts\Stage_Build_Sam_Att.ps1") -PathType Leaf) { Join-Path $PSScriptRoot "scripts\Stage_Build_Sam_Att.ps1" } elseif (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) "Stage_Build_Sam_Att.ps1") -PathType Leaf) { Join-Path (Split-Path -Parent $PSScriptRoot) "Stage_Build_Sam_Att.ps1" } else { Join-Path $PSScriptRoot "scripts\Stage_Build_Sam_Att.ps1" })
-        if (-not (Test-Path -LiteralPath $stageScript)) {
+        $stageScript = Join-Path $scriptsDir "Stage_Build_Sam_Att.ps1"
+        if (-not (Test-Path -LiteralPath $stageScript -PathType Leaf)) {
             $stageScript = Join-Path $AppDir "scripts\Stage_Build_Sam_Att.ps1"
         }
-        if (-not (Test-Path -LiteralPath $stageScript)) {
+        if (-not (Test-Path -LiteralPath $stageScript -PathType Leaf)) {
             throw "STAGE_SCRIPT_MISSING: Could not find scripts\Stage_Build_Sam_Att.ps1"
         }
 
@@ -378,7 +399,7 @@ try {
     Assert-SamAttRequiredFilesComplete -RootDir $verifiedAppDir -RequireDist -FailureCode "REQUIRED_SOURCE_FILE_MISSING"
     Assert-SamAttNoForbiddenRepoArtifacts -RootDir $verifiedAppDir -FailureCode "FORBIDDEN_CI_ARTIFACT_IN_STAGING"
 
-    $lifecycleLockModule = $(if (Test-Path -LiteralPath (Join-Path $PSScriptRoot "scripts\LifecycleLock.ps1") -PathType Leaf) { Join-Path $PSScriptRoot "scripts\LifecycleLock.ps1" } elseif (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) "LifecycleLock.ps1") -PathType Leaf) { Join-Path (Split-Path -Parent $PSScriptRoot) "LifecycleLock.ps1" } else { Join-Path $PSScriptRoot "scripts\LifecycleLock.ps1" })
+    $lifecycleLockModule = Join-Path $scriptsDir "LifecycleLock.ps1"
     if ((-not (Test-Path -LiteralPath $lifecycleLockModule -PathType Leaf)) -and (-not $toolkitHasScriptsDir)) {
         $lifecycleLockModule = Join-Path $AppDir "scripts\LifecycleLock.ps1"
     }
@@ -403,9 +424,15 @@ try {
 
         # Step 2: Pre-Activation Application Snapshot via Backup_Sam_Att.ps1
         Write-SamAttDeployLog -Message "[2/6] Creating Pre-Activation Application Snapshot with SHA-256 Manifest..." -LogFilePath $LogFilePath -Level "STEP"
-        $backupScript = Join-Path $PSScriptRoot "Backup_Sam_Att.ps1"
-        if (-not (Test-Path -LiteralPath $backupScript)) {
+        $backupScript = Join-Path $migrationDir "Backup_Sam_Att.ps1"
+        if (-not (Test-Path -LiteralPath $backupScript -PathType Leaf)) {
+            $backupScript = Join-Path $AppDir "scripts\migration\Backup_Sam_Att.ps1"
+        }
+        if (-not (Test-Path -LiteralPath $backupScript -PathType Leaf)) {
             $backupScript = Join-Path $AppDir "Backup_Sam_Att.ps1"
+        }
+        if (-not (Test-Path -LiteralPath $backupScript -PathType Leaf)) {
+            throw "BACKUP_SCRIPT_MISSING: Could not find Backup_Sam_Att.ps1"
         }
         $backupResultJson = Join-Path $LogsRootDir ("backup_result_{0}_{1}.json" -f (Get-Date).ToUniversalTime().ToString("yyyyMMddHHmmssfff"), $PID)
         [void]$tempResultFiles.Add($backupResultJson)
@@ -468,9 +495,15 @@ try {
 
         # Step 6: Strict Post-Activation HealthCheck
         Write-SamAttDeployLog -Message "[6/6] Running Strict Production Health Check..." -LogFilePath $LogFilePath -Level "STEP"
-        $healthScript = Join-Path $PSScriptRoot "HealthCheck_Sam_Att.ps1"
-        if (-not (Test-Path -LiteralPath $healthScript)) {
+        $healthScript = Join-Path $migrationDir "HealthCheck_Sam_Att.ps1"
+        if (-not (Test-Path -LiteralPath $healthScript -PathType Leaf)) {
+            $healthScript = Join-Path $AppDir "scripts\migration\HealthCheck_Sam_Att.ps1"
+        }
+        if (-not (Test-Path -LiteralPath $healthScript -PathType Leaf)) {
             $healthScript = Join-Path $AppDir "HealthCheck_Sam_Att.ps1"
+        }
+        if (-not (Test-Path -LiteralPath $healthScript -PathType Leaf)) {
+            throw "HEALTHCHECK_SCRIPT_MISSING: Could not find HealthCheck_Sam_Att.ps1"
         }
         $hcParams = @{
             HostName        = $HostName
@@ -492,11 +525,14 @@ try {
         Write-SamAttDeployLog -Message "[ERROR] Activation failed: $errMsg" -LogFilePath $LogFilePath -Level "ERROR"
         if ($null -ne $fullSnapshotDir -and (Test-Path -LiteralPath $fullSnapshotDir)) {
             Write-SamAttDeployLog -Message "[ROLLBACK] Initiating automatic application rollback from $fullSnapshotDir..." -LogFilePath $LogFilePath -Level "WARN"
-            $rollbackScript = Join-Path $PSScriptRoot "Rollback_Sam_Att.ps1"
-            if (-not (Test-Path -LiteralPath $rollbackScript)) {
+            $rollbackScript = Join-Path $migrationDir "Rollback_Sam_Att.ps1"
+            if (-not (Test-Path -LiteralPath $rollbackScript -PathType Leaf)) {
+                $rollbackScript = Join-Path $AppDir "scripts\migration\Rollback_Sam_Att.ps1"
+            }
+            if (-not (Test-Path -LiteralPath $rollbackScript -PathType Leaf)) {
                 $rollbackScript = Join-Path $AppDir "Rollback_Sam_Att.ps1"
             }
-            if (Test-Path -LiteralPath $rollbackScript) {
+            if (Test-Path -LiteralPath $rollbackScript -PathType Leaf) {
                 & $rollbackScript -SamAttRoot $SamAttRoot -BackupRootDir $BackupRootDir -DeploymentsDir $DeploymentsDir -SnapshotDir $fullSnapshotDir -ServiceName $ServiceName -HostName $HostName -HttpsPort $HttpsPort -LockFilePath $LockFilePath -ParentLockId $lockHandle.lockId
             }
         }

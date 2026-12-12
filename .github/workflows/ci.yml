@@ -1772,8 +1772,8 @@ jobs:
             @{ Script = "scripts\Install.ps1";     Args = @("-ApplicationRoot", $v14DryRoot, "-DryRun", "-Json") },
             @{ Script = "scripts\Configure.ps1";   Args = @("-ApplicationRoot", $v14DryRoot, "-Mode", "Validate", "-DryRun", "-Json") },
             @{ Script = "scripts\Manage.ps1";      Args = @("-ApplicationRoot", $v14DryRoot, "-Action", "Status", "-DryRun", "-Json") },
-            @{ Script = "scripts\Backup.ps1";      Args = @("-ApplicationRoot", $v14DryRoot, "-Scope", "Config", "-DryRun", "-Json") },
-            @{ Script = "scripts\Migrate.ps1";     Args = @("-ApplicationRoot", $v14DryRoot, "-Mode", "Audit", "-DryRun", "-Json") },
+            @{ Script = "scripts\Backup.ps1";      Args = @("-ApplicationRoot", $v14DryRoot, "-BackupType", "Application", "-DryRun", "-Json") },
+            @{ Script = "scripts\Migrate.ps1";     Args = @("-ApplicationRoot", $v14DryRoot, "-Mode", "DiscoverLegacy", "-DryRun", "-Json") },
             @{ Script = "scripts\HealthCheck.ps1"; Args = @("-ApplicationRoot", $v14DryRoot, "-Offline", "-Json") },
             @{ Script = "scripts\Uninstall.ps1";   Args = @("-ApplicationRoot", $v14DryRoot, "-DryRun", "-Json") }
           )) {
@@ -1785,6 +1785,18 @@ jobs:
               }
             } elseif ($v14Res.ExitCode -ne 0) {
               throw "SAM-DEV V1.4 script '$($v14Call.Script)' DryRun failed (Exit=$($v14Res.ExitCode)): $($v14Res.StdOut) $($v14Res.StdErr)"
+            }
+          }
+          # Verify arbitrary working directory ($env:TEMP) resolution for scripts\ and scripts\migration\
+          foreach ($cwdCall in @(
+            @{ Script = "scripts\Install.ps1";              Args = @("-ApplicationRoot", $v14DryRoot, "-DryRun", "-Json") },
+            @{ Script = "scripts\Update.ps1";               Args = @("-SamAttRoot", $v14DryRoot, "-BackupRootDir", $testBackup, "-DeploymentsDir", $testDeploy, "-DryRun") },
+            @{ Script = "scripts\migration\Update_Sam_Att.ps1"; Args = @("-SamAttRoot", $v14DryRoot, "-BackupRootDir", $testBackup, "-DeploymentsDir", $testDeploy, "-DryRun") }
+          )) {
+            $cwdFullPath = Join-Path $PWD $cwdCall.Script
+            $cwdRes = Invoke-SamAttNativeCommand -Executable (Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe") -Arguments (@("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $cwdFullPath) + $cwdCall.Args) -WorkingDirectory $env:TEMP -AllowNonZeroExit
+            if ($cwdRes.ExitCode -ne 0) {
+              throw "Arbitrary-CWD DryRun failed for '$($cwdCall.Script)' from '$env:TEMP' (Exit=$($cwdRes.ExitCode)): $($cwdRes.StdOut) $($cwdRes.StdErr)"
             }
           }
           if (Test-Path -LiteralPath $v14DryRoot) {

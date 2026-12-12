@@ -98,25 +98,31 @@ if ([string]::IsNullOrWhiteSpace($ApprovedReleasesPath)) {
 $isDryRunMode = ($DryRun -or $WhatIfPreference)
 
 $bootstrapHelper = Join-Path $WorkerDir "scripts\BootstrapRuntime.ps1"
-if (-not (Test-Path -LiteralPath $bootstrapHelper)) {
+if (-not (Test-Path -LiteralPath $bootstrapHelper -PathType Leaf)) {
     $bootstrapHelper = Join-Path $PSScriptRoot "BootstrapRuntime.ps1"
 }
-if (-not (Test-Path -LiteralPath $bootstrapHelper)) {
+if (-not (Test-Path -LiteralPath $bootstrapHelper -PathType Leaf)) {
+    $bootstrapHelper = Join-Path $PSScriptRoot "scripts\BootstrapRuntime.ps1"
+}
+if (-not (Test-Path -LiteralPath $bootstrapHelper -PathType Leaf)) {
     $bootstrapHelper = Join-Path $AppDir "scripts\BootstrapRuntime.ps1"
 }
-if (-not (Test-Path -LiteralPath $bootstrapHelper)) {
+if (-not (Test-Path -LiteralPath $bootstrapHelper -PathType Leaf)) {
     throw "BOOTSTRAP_HELPER_MISSING: Could not find scripts\BootstrapRuntime.ps1"
 }
 . $bootstrapHelper
 
 $lifecycleLockModule = Join-Path $WorkerDir "scripts\LifecycleLock.ps1"
-if (-not (Test-Path -LiteralPath $lifecycleLockModule)) {
+if (-not (Test-Path -LiteralPath $lifecycleLockModule -PathType Leaf)) {
     $lifecycleLockModule = Join-Path $PSScriptRoot "LifecycleLock.ps1"
 }
-if (-not (Test-Path -LiteralPath $lifecycleLockModule)) {
+if (-not (Test-Path -LiteralPath $lifecycleLockModule -PathType Leaf)) {
+    $lifecycleLockModule = Join-Path $PSScriptRoot "scripts\LifecycleLock.ps1"
+}
+if (-not (Test-Path -LiteralPath $lifecycleLockModule -PathType Leaf)) {
     $lifecycleLockModule = Join-Path $AppDir "scripts\LifecycleLock.ps1"
 }
-if (-not (Test-Path -LiteralPath $lifecycleLockModule)) {
+if (-not (Test-Path -LiteralPath $lifecycleLockModule -PathType Leaf)) {
     throw "LIFECYCLE_LOCK_ENGINE_MISSING: Could not find scripts\LifecycleLock.ps1"
 }
 . $lifecycleLockModule
@@ -765,22 +771,28 @@ try {
             Assert-SamAttScannerOperationsQuiescent -SamAttRoot $SamAttRoot -FailureCode "WORKER_BLOCKED_ACTIVE_SCANNER_OPERATION"
             [void](Initialize-SamAttScannerStateDirectory -SamAttRoot $SamAttRoot -ServiceName $ServiceName)
             $deployScript = Join-Path $WorkerDir "Deploy_Sam_Att.ps1"
-            if (-not (Test-Path -LiteralPath $deployScript)) {
+            if (-not (Test-Path -LiteralPath $deployScript -PathType Leaf)) {
                 $deployScript = Join-Path $PSScriptRoot "migration\Deploy_Sam_Att.ps1"
             }
-            if (-not (Test-Path -LiteralPath $deployScript)) {
+            if (-not (Test-Path -LiteralPath $deployScript -PathType Leaf)) {
+                $deployScript = Join-Path $PSScriptRoot "scripts\migration\Deploy_Sam_Att.ps1"
+            }
+            if (-not (Test-Path -LiteralPath $deployScript -PathType Leaf)) {
                 $deployScript = Join-Path (Split-Path -Parent $PSScriptRoot) "Deploy_Sam_Att.ps1"
             }
-            if (-not (Test-Path -LiteralPath $deployScript)) {
+            if (-not (Test-Path -LiteralPath $deployScript -PathType Leaf)) {
                 $deployScript = Join-Path $AppDir "scripts\migration\Deploy_Sam_Att.ps1"
             }
-            if (-not (Test-Path -LiteralPath $deployScript)) {
+            if (-not (Test-Path -LiteralPath $deployScript -PathType Leaf)) {
                 $deployScript = Join-Path $AppDir "Deploy_Sam_Att.ps1"
             }
 
             $deployOk = $false
             $deployErrMsg = ""
             try {
+                if (-not (Test-Path -LiteralPath $deployScript -PathType Leaf)) {
+                    throw "DEPLOY_SCRIPT_NOT_FOUND: Could not locate Deploy_Sam_Att.ps1 in worker, scripts\migration, or AppDir."
+                }
                 & $deployScript -ActivateOnly -StagedReleaseDir $stagedReleaseDir -ApprovedReleaseId $relId -ApprovedReleasesPath $ApprovedReleasesPath -SamAttRoot $SamAttRoot -BackupRootDir $BackupRootDir -DeploymentsDir $DeploymentsDir -ServiceName $ServiceName -Branch $allowedBranch -TargetCommit $targetCommitSha -HostName $HostName -HttpsPort $HttpsPort -NodeExecutablePath $resolvedNodeExe -LockFilePath $LockFilePath -ParentLockId $lockHandle.LockId
                 if ($LASTEXITCODE -eq 0) {
                     $deployOk = $true
@@ -830,22 +842,28 @@ try {
             Assert-SamAttScannerOperationsQuiescent -SamAttRoot $SamAttRoot -FailureCode "WORKER_BLOCKED_ACTIVE_SCANNER_OPERATION"
             [void](Initialize-SamAttScannerStateDirectory -SamAttRoot $SamAttRoot -ServiceName $ServiceName)
             $rollbackScript = Join-Path $WorkerDir "Rollback_Sam_Att.ps1"
-            if (-not (Test-Path -LiteralPath $rollbackScript)) {
+            if (-not (Test-Path -LiteralPath $rollbackScript -PathType Leaf)) {
                 $rollbackScript = Join-Path $PSScriptRoot "migration\Rollback_Sam_Att.ps1"
             }
-            if (-not (Test-Path -LiteralPath $rollbackScript)) {
+            if (-not (Test-Path -LiteralPath $rollbackScript -PathType Leaf)) {
+                $rollbackScript = Join-Path $PSScriptRoot "scripts\migration\Rollback_Sam_Att.ps1"
+            }
+            if (-not (Test-Path -LiteralPath $rollbackScript -PathType Leaf)) {
                 $rollbackScript = Join-Path (Split-Path -Parent $PSScriptRoot) "Rollback_Sam_Att.ps1"
             }
-            if (-not (Test-Path -LiteralPath $rollbackScript)) {
+            if (-not (Test-Path -LiteralPath $rollbackScript -PathType Leaf)) {
                 $rollbackScript = Join-Path $AppDir "scripts\migration\Rollback_Sam_Att.ps1"
             }
-            if (-not (Test-Path -LiteralPath $rollbackScript)) {
+            if (-not (Test-Path -LiteralPath $rollbackScript -PathType Leaf)) {
                 $rollbackScript = Join-Path $AppDir "Rollback_Sam_Att.ps1"
             }
 
             $rbOk = $false
             $rbErr = ""
             try {
+                if (-not (Test-Path -LiteralPath $rollbackScript -PathType Leaf)) {
+                    throw "ROLLBACK_SCRIPT_NOT_FOUND: Could not locate Rollback_Sam_Att.ps1 in worker, scripts\migration, or AppDir."
+                }
                 & $rollbackScript -SamAttRoot $SamAttRoot -BackupRootDir $BackupRootDir -DeploymentsDir $DeploymentsDir -SnapshotDir $canonicalSnap -ServiceName $ServiceName -HostName $HostName -HttpsPort $HttpsPort -LockFilePath $LockFilePath -ParentLockId $lockHandle.LockId -RequireApprovedRelease -ApprovedReleasesPath $ApprovedReleasesPath
                 if ($LASTEXITCODE -eq 0) {
                     $rbOk = $true

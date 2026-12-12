@@ -19,12 +19,18 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$helperDir = if (Test-Path -LiteralPath (Join-Path $scriptDir "RootResolver.ps1") -PathType Leaf) { $scriptDir } else { Join-Path $scriptDir "scripts" }
-$scriptRoot = if ((Split-Path -Leaf $scriptDir) -ieq "scripts") { Split-Path -Parent $scriptDir } else { $scriptDir }
+$scriptDir = if (-not [string]::IsNullOrWhiteSpace($PSScriptRoot)) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
+$isInScriptsDir = ((Split-Path -Leaf $scriptDir) -ieq "scripts")
+$helperDir = if ($isInScriptsDir) { $scriptDir } else { Join-Path $scriptDir "scripts" }
+$scriptRoot = if ($isInScriptsDir) { Split-Path -Parent $scriptDir } else { $scriptDir }
 $bootstrapPath = Join-Path $helperDir "BootstrapRuntime.ps1"
 $rootResolverPath = Join-Path $helperDir "RootResolver.ps1"
 $lockEnginePath = Join-Path $helperDir "LifecycleLock.ps1"
+
+if (-not (Test-Path -LiteralPath $bootstrapPath -PathType Leaf)) { throw "BOOTSTRAP_MISSING: $bootstrapPath" }
+if (-not (Test-Path -LiteralPath $rootResolverPath -PathType Leaf)) { throw "ROOT_RESOLVER_MISSING: $rootResolverPath" }
+if (-not (Test-Path -LiteralPath $lockEnginePath -PathType Leaf)) { throw "LIFECYCLE_LOCK_MISSING: $lockEnginePath" }
+
 . $bootstrapPath
 . $rootResolverPath
 . $lockEnginePath

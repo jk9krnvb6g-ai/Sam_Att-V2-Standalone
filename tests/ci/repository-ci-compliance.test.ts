@@ -2235,4 +2235,175 @@ jobs:
       '.github/workflows/ci.yml must never contain continue-on-error: true'
     );
   });
+
+  await t.test('25. SAM-DEV V1.4 MASTER HOTFIX #03: Complete Path Resolution, Layout Independence & Caller-to-Callee Contract Audit', () => {
+    const canonicalScripts = [
+      'scripts/Install.ps1',
+      'scripts/Configure.ps1',
+      'scripts/Manage.ps1',
+      'scripts/Update.ps1',
+      'scripts/Backup.ps1',
+      'scripts/Restore.ps1',
+      'scripts/Migrate.ps1',
+      'scripts/HealthCheck.ps1',
+      'scripts/Uninstall.ps1',
+    ];
+    const migrationScripts = [
+      'scripts/migration/Update_Sam_Att.ps1',
+      'scripts/migration/Deploy_Sam_Att.ps1',
+      'scripts/migration/Backup_Sam_Att.ps1',
+      'scripts/migration/Rollback_Sam_Att.ps1',
+      'scripts/migration/Install_Sam_Att.ps1',
+      'scripts/migration/Check_Sam_Att.ps1',
+      'scripts/migration/Preflight_Sam_Att.ps1',
+      'scripts/migration/HealthCheck_Sam_Att.ps1',
+      'scripts/migration/Reconcile_BackupMetadata_Sam_Att.ps1',
+    ];
+    const helperScripts = [
+      'scripts/RootResolver.ps1',
+      'scripts/BootstrapRuntime.ps1',
+      'scripts/LifecycleLock.ps1',
+      'scripts/ReleaseIdentity.ps1',
+      'scripts/UpdateWorker.ps1',
+      'scripts/Register_UpdateWorker.ps1',
+      'scripts/Build_SamDev_V14_Package_CI.ps1',
+    ];
+
+    // 1. All scripts exist, are 7-bit ASCII without BOM, and have zero invalid Invoke-SamAttRobocopyMirror parameters
+    for (const relPath of [...canonicalScripts, ...migrationScripts, ...helperScripts]) {
+      const fullPath = path.resolve(repoRoot, relPath);
+      assert.equal(fs.existsSync(fullPath), true, `Missing required script: ${relPath}`);
+      const buf = fs.readFileSync(fullPath);
+      assert.equal(
+        buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf,
+        false,
+        `${relPath} must not contain a UTF-8 BOM`
+      );
+      const src = buf.toString('utf8');
+      assert.equal(/[^\x00-\x7F]/.test(src), false, `${relPath} must be strictly 7-bit ASCII`);
+      assert.equal(
+        /Invoke-SamAttRobocopyMirror[^\r\n]*-(TargetDir|RootExcludedDirs)\b/.test(src),
+        false,
+        `${relPath} must call Invoke-SamAttRobocopyMirror with -DestDir / -ExtraExcludeRootDirs (not -TargetDir / -RootExcludedDirs)`
+      );
+    }
+
+    // 2. Helper modules remain single-source under scripts/ (never duplicated into scripts/migration/)
+    for (const helperName of ['BootstrapRuntime.ps1', 'RootResolver.ps1', 'LifecycleLock.ps1', 'ReleaseIdentity.ps1']) {
+      assert.equal(
+        fs.existsSync(path.resolve(repoRoot, 'scripts', 'migration', helperName)),
+        false,
+        `Helper module ${helperName} must not be duplicated into scripts/migration/`
+      );
+    }
+
+    // 3. RootResolver.ps1 & BootstrapRuntime.ps1 define Resolve-SamAttToolkitLayout, handle scripts/migration, and forbid implicit CWD fallback
+    for (const resolverRel of ['scripts/RootResolver.ps1', 'scripts/BootstrapRuntime.ps1']) {
+      const resolverSrc = fs.readFileSync(path.resolve(repoRoot, resolverRel), 'utf8');
+      assert.ok(
+        resolverSrc.includes('function Resolve-SamAttToolkitLayout'),
+        `${resolverRel} must define Resolve-SamAttToolkitLayout`
+      );
+      assert.ok(
+        resolverSrc.includes('APPLICATION_ROOT_UNRESOLVED'),
+        `${resolverRel} must fail closed with APPLICATION_ROOT_UNRESOLVED instead of falling back to CWD`
+      );
+      assert.equal(
+        resolverSrc.includes('[System.IO.Path]::GetFullPath(".")'),
+        false,
+        `${resolverRel} must not fall back implicitly to CWD`
+      );
+    }
+
+    // 4. All migrated scripts properly detect scripts\migration -> scripts\ -> toolkitRoot with fail-closed $toolkitHasScriptsDir = $true
+    for (const migRel of [
+      'scripts/migration/Update_Sam_Att.ps1',
+      'scripts/migration/Deploy_Sam_Att.ps1',
+      'scripts/migration/Backup_Sam_Att.ps1',
+      'scripts/migration/Rollback_Sam_Att.ps1',
+      'scripts/migration/Install_Sam_Att.ps1',
+      'scripts/migration/Check_Sam_Att.ps1',
+      'scripts/migration/Reconcile_BackupMetadata_Sam_Att.ps1',
+    ]) {
+      const migSrc = fs.readFileSync(path.resolve(repoRoot, migRel), 'utf8');
+      assert.ok(
+        migSrc.includes('$callerLeaf -ieq "migration" -and $callerParentLeaf -ieq "scripts"') &&
+          migSrc.includes('$toolkitHasScriptsDir = $true'),
+        `${migRel} must resolve scripts\\migration cleanly and keep $toolkitHasScriptsDir = $true for fail-closed helper enforcement`
+      );
+    }
+
+    // Specific regression checks on migrated scripts
+    const updateSamAttSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/migration/Update_Sam_Att.ps1'), 'utf8');
+    assert.ok(
+      updateSamAttSrc.includes('$bootstrapHelper = Join-Path $scriptsDir "BootstrapRuntime.ps1"') &&
+        updateSamAttSrc.includes('$updateEngineScript = Join-Path $scriptsDir "Update.ps1"') &&
+        updateSamAttSrc.includes('$updateEngineScript = Join-Path $toolkitRoot "Update.ps1"'),
+      'scripts/migration/Update_Sam_Att.ps1 must resolve BootstrapRuntime.ps1 from $scriptsDir and Update.ps1 across both scripts/ and extracted root layouts'
+    );
+
+    const installSamAttSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/migration/Install_Sam_Att.ps1'), 'utf8');
+    assert.equal(
+      installSamAttSrc.includes('$sourceRoot = $PSScriptRoot'),
+      false,
+      'scripts/migration/Install_Sam_Att.ps1 must set $sourceRoot = $toolkitRoot (never $PSScriptRoot inside scripts/migration)'
+    );
+    assert.ok(installSamAttSrc.includes('$sourceRoot = $toolkitRoot'));
+
+    const preflightSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/migration/Preflight_Sam_Att.ps1'), 'utf8');
+    assert.equal(
+      preflightSrc.includes('Join-Path $PSScriptRoot "ScannerReader"'),
+      false,
+      'scripts/migration/Preflight_Sam_Att.ps1 must resolve ScannerReader from toolkitRoot, not scripts/migration'
+    );
+
+    // 5. All canonical scripts enforce fail-closed helper checks and HealthCheck.ps1 supports -Offline + checks ApplicationRoot existence
+    for (const canonRel of canonicalScripts.filter((p) => p !== 'scripts/Update.ps1')) {
+      const canonSrc = fs.readFileSync(path.resolve(repoRoot, canonRel), 'utf8');
+      assert.ok(
+        canonSrc.includes('if (-not (Test-Path -LiteralPath $bootstrapPath -PathType Leaf))') &&
+          canonSrc.includes('if (-not (Test-Path -LiteralPath $rootResolverPath -PathType Leaf))'),
+        `${canonRel} must fail closed when BootstrapRuntime.ps1 or RootResolver.ps1 is missing`
+      );
+    }
+    const healthV14Src = fs.readFileSync(path.resolve(repoRoot, 'scripts/HealthCheck.ps1'), 'utf8');
+    assert.ok(
+      healthV14Src.includes('[switch]$Offline') &&
+        healthV14Src.includes('$appRootExists = Test-Path -LiteralPath $paths.ApplicationRoot -PathType Container'),
+      'scripts/HealthCheck.ps1 must declare -Offline and fail closed when ApplicationRoot does not exist'
+    );
+
+    // 6. Caller-to-callee parameter contracts in .github/workflows/ci.yml and scripts/Build_SamDev_V14_Package_CI.ps1
+    const freshCiYaml = fs.readFileSync(ciYamlPath, 'utf8');
+    assert.equal(
+      freshCiYaml.includes('"-Scope", "Config"'),
+      false,
+      '.github/workflows/ci.yml must not pass unsupported -Scope Config to scripts/Backup.ps1'
+    );
+    assert.equal(
+      freshCiYaml.includes('"-Mode", "Audit"'),
+      false,
+      '.github/workflows/ci.yml must not pass unsupported -Mode Audit to scripts/Migrate.ps1'
+    );
+    assert.ok(
+      freshCiYaml.includes('"-BackupType", "Application"') &&
+        freshCiYaml.includes('"-Mode", "DiscoverLegacy"') &&
+        freshCiYaml.includes('-WorkingDirectory $env:TEMP'),
+      '.github/workflows/ci.yml must invoke Backup.ps1/Migrate.ps1 with valid parameters and verify arbitrary-CWD execution'
+    );
+
+    const pkgCiSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/Build_SamDev_V14_Package_CI.ps1'), 'utf8');
+    assert.equal(
+      pkgCiSrc.includes('-Mode FreshInstall') || pkgCiSrc.includes('-DbPassword') || pkgCiSrc.includes('-Type Full'),
+      false,
+      'scripts/Build_SamDev_V14_Package_CI.ps1 must not pass unsupported -Mode/-DbPassword/-Type parameters to Install.ps1 or Backup.ps1'
+    );
+    assert.ok(
+      pkgCiSrc.includes('-InstallMode Fresh') &&
+        pkgCiSrc.includes('-BackupType Full') &&
+        pkgCiSrc.includes('SAMDEV_V14_PKG_MIGRATION_UPDATE_DRYRUN_FAILED'),
+      'scripts/Build_SamDev_V14_Package_CI.ps1 must invoke Install.ps1/Backup.ps1 with valid parameters and verify extracted package DryRun execution'
+    );
+  });
 });
+

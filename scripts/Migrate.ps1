@@ -28,9 +28,10 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$helperDir = if (Test-Path -LiteralPath (Join-Path $scriptDir "RootResolver.ps1") -PathType Leaf) { $scriptDir } else { Join-Path $scriptDir "scripts" }
-$scriptRoot = if ((Split-Path -Leaf $scriptDir) -ieq "scripts") { Split-Path -Parent $scriptDir } else { $scriptDir }
+$scriptDir = if (-not [string]::IsNullOrWhiteSpace($PSScriptRoot)) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
+$isInScriptsDir = ((Split-Path -Leaf $scriptDir) -ieq "scripts")
+$helperDir = if ($isInScriptsDir) { $scriptDir } else { Join-Path $scriptDir "scripts" }
+$scriptRoot = if ($isInScriptsDir) { Split-Path -Parent $scriptDir } else { $scriptDir }
 $bootstrapPath = Join-Path $helperDir "BootstrapRuntime.ps1"
 $rootResolverPath = Join-Path $helperDir "RootResolver.ps1"
 $lockEnginePath = Join-Path $helperDir "LifecycleLock.ps1"
@@ -105,7 +106,7 @@ try {
     if ($Mode -eq "LegacyToUnified") {
         Assert-SamAttUnifiedNoReparsePoint -TargetPath $LegacyRootDir -FailureCode "LEGACY_SYMLINK_FORBIDDEN"
         if (Test-Path -LiteralPath (Join-Path $LegacyRootDir "App")) {
-            Invoke-SamAttRobocopyMirror -SourceDir (Join-Path $LegacyRootDir "App") -TargetDir $paths.AppDir -RootExcludedDirs @(".git", "tests") | Out-Null
+            Invoke-SamAttRobocopyMirror -SourceDir (Join-Path $LegacyRootDir "App") -DestDir $paths.AppDir -Mirror -ExtraExcludeRootDirs @(".git", "tests") | Out-Null
             $global:LASTEXITCODE = 0
         }
         foreach ($pair in @(
@@ -119,7 +120,7 @@ try {
             if (Test-Path -LiteralPath $pair.Src -PathType Container) {
                 Assert-SamAttUnifiedNoReparsePoint -TargetPath $pair.Src -FailureCode "LEGACY_SYMLINK_FORBIDDEN"
                 if (-not (Test-Path -LiteralPath $pair.Dst)) { New-Item -ItemType Directory -Path $pair.Dst -Force | Out-Null }
-                Invoke-SamAttRobocopyMirror -SourceDir $pair.Src -TargetDir $pair.Dst -RootExcludedDirs @(".git", "lifecycle.lock") | Out-Null
+                Invoke-SamAttRobocopyMirror -SourceDir $pair.Src -DestDir $pair.Dst -Mirror -ExtraExcludeRootDirs @(".git", "lifecycle.lock") -ExcludeFilePatterns @() | Out-Null
                 $global:LASTEXITCODE = 0
             }
         }
@@ -134,6 +135,9 @@ try {
             throw "SERVER_IMPORT_PACKAGE_MISSING: Provide valid -SourcePackagePath for ServerImport."
         }
         $restoreScript = Join-Path $scriptDir "Restore.ps1"
+        if (-not (Test-Path -LiteralPath $restoreScript -PathType Leaf)) {
+            throw "RESTORE_SCRIPT_MISSING: $restoreScript not found."
+        }
         & $restoreScript -Mode RestoreFull -BackupPath $SourcePackagePath -TargetRoot $paths.ApplicationRoot -ConfirmRestore
         if ($LASTEXITCODE -ne 0) {
             throw "SERVER_IMPORT_RESTORE_FAILED: Restore.ps1 exited with code $LASTEXITCODE"
@@ -141,6 +145,9 @@ try {
         [void]$executedList.Add("SERVER_IMPORT_PACKAGE_APPLIED")
     } elseif ($Mode -eq "ServerExport") {
         $backupScript = Join-Path $scriptDir "Backup.ps1"
+        if (-not (Test-Path -LiteralPath $backupScript -PathType Leaf)) {
+            throw "BACKUP_SCRIPT_MISSING: $backupScript not found."
+        }
         & $backupScript -BackupType Full -ApplicationRoot $paths.ApplicationRoot -Encrypt
         if ($LASTEXITCODE -ne 0) {
             throw "SERVER_EXPORT_BACKUP_FAILED: Backup.ps1 exited with code $LASTEXITCODE"

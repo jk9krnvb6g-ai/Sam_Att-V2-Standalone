@@ -52,8 +52,13 @@ $isDryRunMode = ($DryRun -or $WhatIfPreference)
 $appDir       = Join-Path $SamAttRoot "App"
 $logsRootDir  = Join-Path $DeploymentsDir "logs"
 
-$toolkitHasScriptsDir = (Test-Path -LiteralPath (Join-Path $PSScriptRoot "BootstrapRuntime.ps1") -PathType Leaf) -or (Test-Path -LiteralPath (Join-Path $PSScriptRoot "scripts") -PathType Container)
-$bootstrapHelper = if (Test-Path -LiteralPath (Join-Path $PSScriptRoot "BootstrapRuntime.ps1") -PathType Leaf) { Join-Path $PSScriptRoot "BootstrapRuntime.ps1" } else { Join-Path $PSScriptRoot "scripts\BootstrapRuntime.ps1" }
+$isInScriptsDir = ((Split-Path -Leaf $PSScriptRoot) -ieq "scripts")
+$scriptsDir = if ($isInScriptsDir) { $PSScriptRoot } else { Join-Path $PSScriptRoot "scripts" }
+$toolkitRepoRoot = if ($isInScriptsDir) { Split-Path -Parent $PSScriptRoot } else { $PSScriptRoot }
+$migrationDir = Join-Path $scriptsDir "migration"
+$toolkitHasScriptsDir = if ($isInScriptsDir) { $true } else { Test-Path -LiteralPath $scriptsDir -PathType Container }
+
+$bootstrapHelper = Join-Path $scriptsDir "BootstrapRuntime.ps1"
 if ((-not (Test-Path -LiteralPath $bootstrapHelper -PathType Leaf)) -and (-not $toolkitHasScriptsDir)) {
     $bootstrapHelper = Join-Path $appDir "scripts\BootstrapRuntime.ps1"
 }
@@ -85,18 +90,20 @@ if ([string]::IsNullOrWhiteSpace($LogFilePath)) {
     $LogFilePath = Join-Path $logsRootDir "${opTag}_${stamp}_$PID.log"
 }
 
-Push-Location $PSScriptRoot
+Push-Location $toolkitRepoRoot
 try {
-    $toolkitRepoRoot = if ((Split-Path -Leaf $PSScriptRoot) -ieq "scripts") { Split-Path -Parent $PSScriptRoot } else { $PSScriptRoot }
     if ($Rollback) {
-        $rollbackScript = $(if (Test-Path -LiteralPath (Join-Path $PSScriptRoot "migration\Rollback_Sam_Att.ps1") -PathType Leaf) { Join-Path $PSScriptRoot "migration\Rollback_Sam_Att.ps1" } elseif (Test-Path -LiteralPath (Join-Path $PSScriptRoot "scripts\migration\Rollback_Sam_Att.ps1") -PathType Leaf) { Join-Path $PSScriptRoot "scripts\migration\Rollback_Sam_Att.ps1" } else { Join-Path $PSScriptRoot "Rollback_Sam_Att.ps1" })
-        if (-not (Test-Path -LiteralPath $rollbackScript)) {
+        $rollbackScript = Join-Path $migrationDir "Rollback_Sam_Att.ps1"
+        if (-not (Test-Path -LiteralPath $rollbackScript -PathType Leaf)) {
+            $rollbackScript = Join-Path $toolkitRepoRoot "Rollback_Sam_Att.ps1"
+        }
+        if (-not (Test-Path -LiteralPath $rollbackScript -PathType Leaf)) {
             $rollbackScript = Join-Path $appDir "scripts\migration\Rollback_Sam_Att.ps1"
         }
-        if (-not (Test-Path -LiteralPath $rollbackScript)) {
+        if (-not (Test-Path -LiteralPath $rollbackScript -PathType Leaf)) {
             $rollbackScript = Join-Path $appDir "Rollback_Sam_Att.ps1"
         }
-        if (-not (Test-Path -LiteralPath $rollbackScript)) {
+        if (-not (Test-Path -LiteralPath $rollbackScript -PathType Leaf)) {
             throw "ROLLBACK_SCRIPT_NOT_FOUND: Could not find Rollback_Sam_Att.ps1"
         }
         $rbArgs = @{
@@ -121,8 +128,10 @@ try {
         $prodPolicyPath = Join-Path $DeploymentsDir "approved-releases.json"
         if (Test-Path -LiteralPath $prodPolicyPath -PathType Leaf) {
             $resolvedPolicyPath = $prodPolicyPath
-        } else {
+        } elseif (Test-Path -LiteralPath (Join-Path $appDir "approved-releases.json") -PathType Leaf) {
             $resolvedPolicyPath = Join-Path $appDir "approved-releases.json"
+        } else {
+            $resolvedPolicyPath = Join-Path $toolkitRepoRoot "approved-releases.json"
         }
     }
     if ((-not $isDryRunMode) -and (Test-Path -LiteralPath $resolvedPolicyPath -PathType Leaf) -and (-not [string]::IsNullOrWhiteSpace($ApprovedReleaseId) -or -not [string]::IsNullOrWhiteSpace($TargetCommit))) {
@@ -158,14 +167,17 @@ try {
         }
     }
 
-    $deployScript = $(if (Test-Path -LiteralPath (Join-Path $PSScriptRoot "migration\Deploy_Sam_Att.ps1") -PathType Leaf) { Join-Path $PSScriptRoot "migration\Deploy_Sam_Att.ps1" } elseif (Test-Path -LiteralPath (Join-Path $PSScriptRoot "scripts\migration\Deploy_Sam_Att.ps1") -PathType Leaf) { Join-Path $PSScriptRoot "scripts\migration\Deploy_Sam_Att.ps1" } else { Join-Path $PSScriptRoot "Deploy_Sam_Att.ps1" })
-    if (-not (Test-Path -LiteralPath $deployScript)) {
+    $deployScript = Join-Path $migrationDir "Deploy_Sam_Att.ps1"
+    if (-not (Test-Path -LiteralPath $deployScript -PathType Leaf)) {
+        $deployScript = Join-Path $toolkitRepoRoot "Deploy_Sam_Att.ps1"
+    }
+    if (-not (Test-Path -LiteralPath $deployScript -PathType Leaf)) {
         $deployScript = Join-Path $appDir "scripts\migration\Deploy_Sam_Att.ps1"
     }
-    if (-not (Test-Path -LiteralPath $deployScript)) {
+    if (-not (Test-Path -LiteralPath $deployScript -PathType Leaf)) {
         $deployScript = Join-Path $appDir "Deploy_Sam_Att.ps1"
     }
-    if (-not (Test-Path -LiteralPath $deployScript)) {
+    if (-not (Test-Path -LiteralPath $deployScript -PathType Leaf)) {
         throw "DEPLOY_SCRIPT_NOT_FOUND: Could not find Deploy_Sam_Att.ps1"
     }
 

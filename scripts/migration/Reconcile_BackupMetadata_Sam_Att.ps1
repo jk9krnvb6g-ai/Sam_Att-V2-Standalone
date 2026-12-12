@@ -167,11 +167,30 @@ function Assert-SamAttIsolatedCiHookTarget {
 }
 
 $AppDirProbe = Join-Path $SamAttRoot "App"
-$releaseIdentityModule = $(if (Test-Path -LiteralPath (Join-Path $PSScriptRoot "scripts\ReleaseIdentity.ps1") -PathType Leaf) { Join-Path $PSScriptRoot "scripts\ReleaseIdentity.ps1" } elseif (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) "ReleaseIdentity.ps1") -PathType Leaf) { Join-Path (Split-Path -Parent $PSScriptRoot) "ReleaseIdentity.ps1" } else { Join-Path $PSScriptRoot "scripts\ReleaseIdentity.ps1" })
-if (-not (Test-Path -LiteralPath $releaseIdentityModule -PathType Leaf)) {
-    $releaseIdentityModule = Join-Path (Split-Path -Parent $PSScriptRoot) "scripts\ReleaseIdentity.ps1"
+$callerLeaf = Split-Path -Leaf $PSScriptRoot
+$callerParent = Split-Path -Parent $PSScriptRoot
+$callerParentLeaf = if (-not [string]::IsNullOrWhiteSpace($callerParent)) { Split-Path -Leaf $callerParent } else { "" }
+
+if ($callerLeaf -ieq "migration" -and $callerParentLeaf -ieq "scripts") {
+    $scriptsDir = $callerParent
+    $toolkitRoot = Split-Path -Parent $scriptsDir
+    $toolkitHasScriptsDir = $true
+} elseif ($callerLeaf -ieq "scripts") {
+    $scriptsDir = $PSScriptRoot
+    $toolkitRoot = $callerParent
+    $toolkitHasScriptsDir = $true
+} elseif ($callerLeaf -ieq "worker") {
+    $scriptsDir = Join-Path $PSScriptRoot "scripts"
+    $toolkitRoot = $callerParent
+    $toolkitHasScriptsDir = Test-Path -LiteralPath $scriptsDir -PathType Container
+} else {
+    $toolkitRoot = $PSScriptRoot
+    $scriptsDir = Join-Path $PSScriptRoot "scripts"
+    $toolkitHasScriptsDir = Test-Path -LiteralPath $scriptsDir -PathType Container
 }
-if (-not (Test-Path -LiteralPath $releaseIdentityModule -PathType Leaf)) {
+
+$releaseIdentityModule = Join-Path $scriptsDir "ReleaseIdentity.ps1"
+if ((-not (Test-Path -LiteralPath $releaseIdentityModule -PathType Leaf)) -and (-not $toolkitHasScriptsDir)) {
     $releaseIdentityModule = Join-Path $AppDirProbe "scripts\ReleaseIdentity.ps1"
 }
 if (-not (Test-Path -LiteralPath $releaseIdentityModule -PathType Leaf)) {
@@ -659,7 +678,17 @@ function Invoke-SamAttBackupReconciliation {
     )
 
     if ([string]::IsNullOrWhiteSpace($ModuleRootDir)) {
-        $ModuleRootDir = $PSScriptRoot
+        $ModuleRootDir = $toolkitRoot
+    } else {
+        $modTrim = $ModuleRootDir.TrimEnd('\', '/')
+        $modLeaf = Split-Path -Leaf $modTrim
+        $modParent = Split-Path -Parent $modTrim
+        $modParentLeaf = if (-not [string]::IsNullOrWhiteSpace($modParent)) { Split-Path -Leaf $modParent } else { "" }
+        if ($modLeaf -ieq "migration" -and $modParentLeaf -ieq "scripts") {
+            $ModuleRootDir = Split-Path -Parent $modParent
+        } elseif ($modLeaf -ieq "scripts") {
+            $ModuleRootDir = $modParent
+        }
     }
     $localAppDir = Join-Path $SamAttRoot "App"
     if ([string]::IsNullOrWhiteSpace($LockFilePath)) {
@@ -764,7 +793,7 @@ function Invoke-SamAttBackupReconciliation {
     }
 
     $lifecycleLockModule = Join-Path $ModuleRootDir "scripts\LifecycleLock.ps1"
-    if (-not (Test-Path -LiteralPath $lifecycleLockModule -PathType Leaf)) {
+    if ((-not (Test-Path -LiteralPath $lifecycleLockModule -PathType Leaf)) -and (-not (Test-Path -LiteralPath (Join-Path $ModuleRootDir "scripts") -PathType Container))) {
         $lifecycleLockModule = Join-Path $localAppDir "scripts\LifecycleLock.ps1"
     }
     if (-not (Test-Path -LiteralPath $lifecycleLockModule -PathType Leaf)) {
@@ -1174,7 +1203,7 @@ $reconcileOutcome = Invoke-SamAttBackupReconciliation `
     -UpdateLastKnownGood:$UpdateLastKnownGood `
     -NonInteractive:$NonInteractive `
     -DryRun:$isDryRunMode `
-    -ModuleRootDir $PSScriptRoot
+    -ModuleRootDir $toolkitRoot
 
 if ($reconcileOutcome.mode -eq "DryRun") {
     if ($Json) {

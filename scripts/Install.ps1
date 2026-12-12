@@ -31,9 +31,10 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$helperDir = if (Test-Path -LiteralPath (Join-Path $scriptDir "RootResolver.ps1") -PathType Leaf) { $scriptDir } else { Join-Path $scriptDir "scripts" }
-$scriptRoot = if ((Split-Path -Leaf $scriptDir) -ieq "scripts") { Split-Path -Parent $scriptDir } else { $scriptDir }
+$scriptDir = if (-not [string]::IsNullOrWhiteSpace($PSScriptRoot)) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
+$isInScriptsDir = ((Split-Path -Leaf $scriptDir) -ieq "scripts")
+$helperDir = if ($isInScriptsDir) { $scriptDir } else { Join-Path $scriptDir "scripts" }
+$scriptRoot = if ($isInScriptsDir) { Split-Path -Parent $scriptDir } else { $scriptDir }
 $bootstrapPath = Join-Path $helperDir "BootstrapRuntime.ps1"
 $rootResolverPath = Join-Path $helperDir "RootResolver.ps1"
 $lockEnginePath = Join-Path $helperDir "LifecycleLock.ps1"
@@ -134,7 +135,7 @@ try {
     if ((-not $resolvedSource.Equals($resolvedDestApp, [System.StringComparison]::OrdinalIgnoreCase)) -and
         (-not $resolvedSource.Equals($paths.ApplicationRoot, [System.StringComparison]::OrdinalIgnoreCase))) {
         if (-not $isDryRun) {
-            Invoke-SamAttRobocopyMirror -SourceDir $resolvedSource -TargetDir $resolvedDestApp -RootExcludedDirs @("Config", "Certs", "Data", "State", "Logs", "Update", "Backups", "Runtime", "Service", "Tools", "node_modules", ".git", "tests") | Out-Null
+            Invoke-SamAttRobocopyMirror -SourceDir $resolvedSource -DestDir $resolvedDestApp -Mirror -ExtraExcludeRootDirs @("Config", "Certs", "Data", "State", "Logs", "Update", "Backups", "Runtime", "Service", "Tools", "node_modules", ".git", "tests") | Out-Null
             $global:LASTEXITCODE = 0
         }
         [void]$stepsList.Add("MirrorApplicationFiles")

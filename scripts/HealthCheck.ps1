@@ -14,6 +14,7 @@ param(
     [string]$HostName = "",
     [int]$HttpsPort = 4101,
     [switch]$SkipHttpProbe,
+    [switch]$Offline,
     [switch]$SkipServiceCheck,
     [switch]$DiagnosticMode,
     [switch]$Json
@@ -21,11 +22,16 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$helperDir = if (Test-Path -LiteralPath (Join-Path $scriptDir "RootResolver.ps1") -PathType Leaf) { $scriptDir } else { Join-Path $scriptDir "scripts" }
-$scriptRoot = if ((Split-Path -Leaf $scriptDir) -ieq "scripts") { Split-Path -Parent $scriptDir } else { $scriptDir }
+$scriptDir = if (-not [string]::IsNullOrWhiteSpace($PSScriptRoot)) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
+$isInScriptsDir = ((Split-Path -Leaf $scriptDir) -ieq "scripts")
+$helperDir = if ($isInScriptsDir) { $scriptDir } else { Join-Path $scriptDir "scripts" }
+$scriptRoot = if ($isInScriptsDir) { Split-Path -Parent $scriptDir } else { $scriptDir }
 $bootstrapPath = Join-Path $helperDir "BootstrapRuntime.ps1"
 $rootResolverPath = Join-Path $helperDir "RootResolver.ps1"
+
+if (-not (Test-Path -LiteralPath $bootstrapPath -PathType Leaf)) { throw "BOOTSTRAP_MISSING: $bootstrapPath" }
+if (-not (Test-Path -LiteralPath $rootResolverPath -PathType Leaf)) { throw "ROOT_RESOLVER_MISSING: $rootResolverPath" }
+
 . $bootstrapPath
 . $rootResolverPath
 
@@ -34,6 +40,7 @@ if ($SkipServiceCheck -and (-not $DiagnosticMode)) {
 }
 
 $paths = Get-SamAttUnifiedPaths -ApplicationRoot $ApplicationRoot -CallerScriptRoot $scriptRoot
+$appRootExists = Test-Path -LiteralPath $paths.ApplicationRoot -PathType Container
 $nodeRes = Resolve-SamAttPreferredNodeRuntime -Paths $paths
 $manifestPresent = Test-Path -LiteralPath $paths.ManifestPath -PathType Leaf
 $tlsCertPresent = Test-Path -LiteralPath $paths.TlsCertPath -PathType Leaf
@@ -60,9 +67,10 @@ try {
     $freeSpaceGb = $null
 }
 
+$skipHttp = ($SkipHttpProbe -or $Offline)
 $httpHealthStatus = "SKIPPED"
 $httpBody = $null
-if (-not $SkipHttpProbe -and (-not [string]::IsNullOrWhiteSpace($HostName))) {
+if (-not $skipHttp -and (-not [string]::IsNullOrWhiteSpace($HostName))) {
     try {
         [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
         $uri = "https://${HostName}:${HttpsPort}/api/Sam_Att/health"
@@ -74,26 +82,29 @@ if (-not $SkipHttpProbe -and (-not [string]::IsNullOrWhiteSpace($HostName))) {
     }
 }
 
-$overallHealthy = [bool]$nodeRes.Found -and
+$overallHealthy = $appRootExists -and
+    [bool]$nodeRes.Found -and
     (($serviceStatus -eq "Running") -or $DiagnosticMode -or $SkipServiceCheck -or ($serviceStatus -eq "NON_WINDOWS_HOST")) -and
-    (($httpHealthStatus -eq "OK") -or $SkipHttpProbe -or [string]::IsNullOrWhiteSpace($HostName))
+    (($httpHealthStatus -eq "OK") -or $skipHttp -or [string]::IsNullOrWhiteSpace($HostName))
 
 $report = [ordered]@{
-    architectureStandard = "SAM-DEV V1.4"
-    checkedAt            = (Get-Date).ToUniversalTime().ToString("o")
-    applicationRoot      = $paths.ApplicationRoot
-    manifestPresent      = $manifestPresent
-    serviceName          = $ServiceName
-    serviceStatus        = $serviceStatus
-    runtime              = $nodeRes
-    tlsCertPresent       = $tlsCertPresent
-    tlsKeyPresent        = $tlsKeyPresent
-    scannerSyncPresent   = $scannerSyncPresent
-    scannerTimePresent   = $scannerTimePresent
-    freeSpaceGb          = $freeSpaceGb
-    httpHealthStatus     = $httpHealthStatus
-    httpHealth           = $httpBody
-    healthy              = $overallHealthy
+    architectureStandard  = "SAM-DEV V1.4"
+    checkedAt             = (Get-Date).ToUniversalTime().ToString("o")
+    applicationRoot       = $paths.ApplicationRoot
+    applicationRootExists = $appRootExists
+    manifestPresent       = $manifestPresent
+    serviceName           = $ServiceName
+    serviceStatus         = $serviceStatus
+    runtime               = $nodeRes
+    tlsCertPresent        = $tlsCertPresent
+    tlsKeyPresent         = $tlsKeyPresent
+    scannerSyncPresent    = $scannerSyncPresent
+    scannerTimePresent    = $scannerTimePresent
+    freeSpaceGb           = $freeSpaceGb
+    offline               = [bool]$Offline
+    httpHealthStatus      = $httpHealthStatus
+    httpHealth            = $httpBody
+    healthy               = $overallHealthy
 }
 
 if ($Json) {

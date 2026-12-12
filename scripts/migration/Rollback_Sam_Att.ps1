@@ -81,9 +81,29 @@ function Get-FileSha256OrNull {
     return $null
 }
 
-$toolkitHasScriptsDir = ((Test-Path -LiteralPath (Join-Path $PSScriptRoot "scripts") -PathType Container) -or ((Split-Path -Leaf $PSScriptRoot) -ieq "migration" -and (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) "BootstrapRuntime.ps1") -PathType Leaf)))
+$callerLeaf = Split-Path -Leaf $PSScriptRoot
+$callerParent = Split-Path -Parent $PSScriptRoot
+$callerParentLeaf = if (-not [string]::IsNullOrWhiteSpace($callerParent)) { Split-Path -Leaf $callerParent } else { "" }
 
-$releaseIdentityModule = $(if (Test-Path -LiteralPath (Join-Path $PSScriptRoot "scripts\ReleaseIdentity.ps1") -PathType Leaf) { Join-Path $PSScriptRoot "scripts\ReleaseIdentity.ps1" } elseif (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) "ReleaseIdentity.ps1") -PathType Leaf) { Join-Path (Split-Path -Parent $PSScriptRoot) "ReleaseIdentity.ps1" } else { Join-Path $PSScriptRoot "scripts\ReleaseIdentity.ps1" })
+if ($callerLeaf -ieq "migration" -and $callerParentLeaf -ieq "scripts") {
+    $scriptsDir = $callerParent
+    $migrationDir = $PSScriptRoot
+    $toolkitHasScriptsDir = $true
+} elseif ($callerLeaf -ieq "scripts") {
+    $scriptsDir = $PSScriptRoot
+    $migrationDir = Join-Path $scriptsDir "migration"
+    $toolkitHasScriptsDir = $true
+} elseif ($callerLeaf -ieq "worker") {
+    $scriptsDir = Join-Path $PSScriptRoot "scripts"
+    $migrationDir = $PSScriptRoot
+    $toolkitHasScriptsDir = Test-Path -LiteralPath $scriptsDir -PathType Container
+} else {
+    $scriptsDir = Join-Path $PSScriptRoot "scripts"
+    $migrationDir = if (Test-Path -LiteralPath (Join-Path $scriptsDir "migration") -PathType Container) { Join-Path $scriptsDir "migration" } else { $PSScriptRoot }
+    $toolkitHasScriptsDir = Test-Path -LiteralPath (Join-Path $PSScriptRoot "scripts") -PathType Container
+}
+
+$releaseIdentityModule = Join-Path $scriptsDir "ReleaseIdentity.ps1"
 if ((-not (Test-Path -LiteralPath $releaseIdentityModule -PathType Leaf)) -and (-not $toolkitHasScriptsDir)) {
     $releaseIdentityModule = Join-Path $AppDir "scripts\ReleaseIdentity.ps1"
 }
@@ -92,7 +112,7 @@ if (-not (Test-Path -LiteralPath $releaseIdentityModule -PathType Leaf)) {
 }
 . $releaseIdentityModule
 
-$bootstrapHelper = $(if (Test-Path -LiteralPath (Join-Path $PSScriptRoot "scripts\BootstrapRuntime.ps1") -PathType Leaf) { Join-Path $PSScriptRoot "scripts\BootstrapRuntime.ps1" } elseif (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) "BootstrapRuntime.ps1") -PathType Leaf) { Join-Path (Split-Path -Parent $PSScriptRoot) "BootstrapRuntime.ps1" } else { Join-Path $PSScriptRoot "scripts\BootstrapRuntime.ps1" })
+$bootstrapHelper = Join-Path $scriptsDir "BootstrapRuntime.ps1"
 if ((-not (Test-Path -LiteralPath $bootstrapHelper -PathType Leaf)) -and (-not $toolkitHasScriptsDir)) {
     $bootstrapHelper = Join-Path $AppDir "scripts\BootstrapRuntime.ps1"
 }
@@ -254,7 +274,7 @@ if ($isDryRunMode) {
     exit 0
 }
 
-$lifecycleLockModule = $(if (Test-Path -LiteralPath (Join-Path $PSScriptRoot "scripts\LifecycleLock.ps1") -PathType Leaf) { Join-Path $PSScriptRoot "scripts\LifecycleLock.ps1" } elseif (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) "LifecycleLock.ps1") -PathType Leaf) { Join-Path (Split-Path -Parent $PSScriptRoot) "LifecycleLock.ps1" } else { Join-Path $PSScriptRoot "scripts\LifecycleLock.ps1" })
+$lifecycleLockModule = Join-Path $scriptsDir "LifecycleLock.ps1"
 if ((-not (Test-Path -LiteralPath $lifecycleLockModule -PathType Leaf)) -and (-not $toolkitHasScriptsDir)) {
     $lifecycleLockModule = Join-Path $AppDir "scripts\LifecycleLock.ps1"
 }
@@ -340,11 +360,14 @@ try {
     }
 
     # 4. Run Strict Production HealthCheck
-    $healthScript = Join-Path $PSScriptRoot "HealthCheck_Sam_Att.ps1"
-    if (-not (Test-Path $healthScript)) {
+    $healthScript = Join-Path $migrationDir "HealthCheck_Sam_Att.ps1"
+    if (-not (Test-Path -LiteralPath $healthScript -PathType Leaf)) {
+        $healthScript = Join-Path $AppDir "scripts\migration\HealthCheck_Sam_Att.ps1"
+    }
+    if (-not (Test-Path -LiteralPath $healthScript -PathType Leaf)) {
         $healthScript = Join-Path $AppDir "HealthCheck_Sam_Att.ps1"
     }
-    if ((Test-Path $healthScript) -and -not $SkipServiceRestart) {
+    if ((Test-Path -LiteralPath $healthScript -PathType Leaf) -and -not $SkipServiceRestart) {
         Write-Host "[4/4] Verifying strict system health after rollback..." -ForegroundColor Cyan
         $hcParams = @{
             HostName    = $HostName

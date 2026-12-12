@@ -62,9 +62,25 @@ $shortGuid = [Guid]::NewGuid().ToString("N").Substring(0, 4)
 $snapshotName = "app_snapshot_${timestamp}_${shortGuid}"
 $snapshotDir = Join-Path $BackupRootDir $snapshotName
 
-$toolkitHasScriptsDir = ((Test-Path -LiteralPath (Join-Path $PSScriptRoot "scripts") -PathType Container) -or ((Split-Path -Leaf $PSScriptRoot) -ieq "migration" -and (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) "BootstrapRuntime.ps1") -PathType Leaf)))
+$callerLeaf = Split-Path -Leaf $PSScriptRoot
+$callerParent = Split-Path -Parent $PSScriptRoot
+$callerParentLeaf = if (-not [string]::IsNullOrWhiteSpace($callerParent)) { Split-Path -Leaf $callerParent } else { "" }
 
-$bootstrapHelper = $(if (Test-Path -LiteralPath (Join-Path $PSScriptRoot "scripts\BootstrapRuntime.ps1") -PathType Leaf) { Join-Path $PSScriptRoot "scripts\BootstrapRuntime.ps1" } elseif (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) "BootstrapRuntime.ps1") -PathType Leaf) { Join-Path (Split-Path -Parent $PSScriptRoot) "BootstrapRuntime.ps1" } else { Join-Path $PSScriptRoot "scripts\BootstrapRuntime.ps1" })
+if ($callerLeaf -ieq "migration" -and $callerParentLeaf -ieq "scripts") {
+    $scriptsDir = $callerParent
+    $toolkitHasScriptsDir = $true
+} elseif ($callerLeaf -ieq "scripts") {
+    $scriptsDir = $PSScriptRoot
+    $toolkitHasScriptsDir = $true
+} elseif ($callerLeaf -ieq "worker") {
+    $scriptsDir = Join-Path $PSScriptRoot "scripts"
+    $toolkitHasScriptsDir = Test-Path -LiteralPath $scriptsDir -PathType Container
+} else {
+    $scriptsDir = Join-Path $PSScriptRoot "scripts"
+    $toolkitHasScriptsDir = Test-Path -LiteralPath (Join-Path $PSScriptRoot "scripts") -PathType Container
+}
+
+$bootstrapHelper = Join-Path $scriptsDir "BootstrapRuntime.ps1"
 if ((-not (Test-Path -LiteralPath $bootstrapHelper -PathType Leaf)) -and (-not $toolkitHasScriptsDir)) {
     $bootstrapHelper = Join-Path $AppDir "scripts\BootstrapRuntime.ps1"
 }
@@ -73,7 +89,7 @@ if (-not (Test-Path -LiteralPath $bootstrapHelper -PathType Leaf)) {
 }
 . $bootstrapHelper
 
-$lifecycleLockModule = $(if (Test-Path -LiteralPath (Join-Path $PSScriptRoot "scripts\LifecycleLock.ps1") -PathType Leaf) { Join-Path $PSScriptRoot "scripts\LifecycleLock.ps1" } elseif (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) "LifecycleLock.ps1") -PathType Leaf) { Join-Path (Split-Path -Parent $PSScriptRoot) "LifecycleLock.ps1" } else { Join-Path $PSScriptRoot "scripts\LifecycleLock.ps1" })
+$lifecycleLockModule = Join-Path $scriptsDir "LifecycleLock.ps1"
 if ((-not (Test-Path -LiteralPath $lifecycleLockModule -PathType Leaf)) -and (-not $toolkitHasScriptsDir)) {
     $lifecycleLockModule = Join-Path $AppDir "scripts\LifecycleLock.ps1"
 }
@@ -82,7 +98,7 @@ if (-not (Test-Path -LiteralPath $lifecycleLockModule -PathType Leaf)) {
 }
 . $lifecycleLockModule
 
-$releaseIdentityModule = $(if (Test-Path -LiteralPath (Join-Path $PSScriptRoot "scripts\ReleaseIdentity.ps1") -PathType Leaf) { Join-Path $PSScriptRoot "scripts\ReleaseIdentity.ps1" } elseif (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) "ReleaseIdentity.ps1") -PathType Leaf) { Join-Path (Split-Path -Parent $PSScriptRoot) "ReleaseIdentity.ps1" } else { Join-Path $PSScriptRoot "scripts\ReleaseIdentity.ps1" })
+$releaseIdentityModule = Join-Path $scriptsDir "ReleaseIdentity.ps1"
 if ((-not (Test-Path -LiteralPath $releaseIdentityModule -PathType Leaf)) -and (-not $toolkitHasScriptsDir)) {
     $releaseIdentityModule = Join-Path $AppDir "scripts\ReleaseIdentity.ps1"
 }

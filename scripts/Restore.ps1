@@ -25,9 +25,10 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$helperDir = if (Test-Path -LiteralPath (Join-Path $scriptDir "RootResolver.ps1") -PathType Leaf) { $scriptDir } else { Join-Path $scriptDir "scripts" }
-$scriptRoot = if ((Split-Path -Leaf $scriptDir) -ieq "scripts") { Split-Path -Parent $scriptDir } else { $scriptDir }
+$scriptDir = if (-not [string]::IsNullOrWhiteSpace($PSScriptRoot)) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
+$isInScriptsDir = ((Split-Path -Leaf $scriptDir) -ieq "scripts")
+$helperDir = if ($isInScriptsDir) { $scriptDir } else { Join-Path $scriptDir "scripts" }
+$scriptRoot = if ($isInScriptsDir) { Split-Path -Parent $scriptDir } else { $scriptDir }
 $bootstrapPath = Join-Path $helperDir "BootstrapRuntime.ps1"
 $rootResolverPath = Join-Path $helperDir "RootResolver.ps1"
 $lockEnginePath = Join-Path $helperDir "LifecycleLock.ps1"
@@ -167,7 +168,7 @@ try {
         $srcApp = Join-Path $extractDir "App"
         if (Test-Path -LiteralPath $srcApp -PathType Container) {
             [void](Initialize-SamAttUnifiedDirectoryTree -Paths $paths)
-            Invoke-SamAttRobocopyMirror -SourceDir $srcApp -TargetDir $paths.AppDir -RootExcludedDirs @(".git", "tests") | Out-Null
+            Invoke-SamAttRobocopyMirror -SourceDir $srcApp -DestDir $paths.AppDir -Mirror -ExtraExcludeRootDirs @(".git", "tests") | Out-Null
             $global:LASTEXITCODE = 0
         }
     }
@@ -178,7 +179,7 @@ try {
             if (Test-Path -LiteralPath $srcCfg -PathType Container) {
                 $dstCfg = Join-Path $paths.ApplicationRoot $cfgName
                 New-Item -ItemType Directory -Path $dstCfg -Force | Out-Null
-                Invoke-SamAttRobocopyMirror -SourceDir $srcCfg -TargetDir $dstCfg -RootExcludedDirs @(".cache") | Out-Null
+                Invoke-SamAttRobocopyMirror -SourceDir $srcCfg -DestDir $dstCfg -Mirror -ExtraExcludeRootDirs @(".cache") -ExcludeFilePatterns @() | Out-Null
                 $global:LASTEXITCODE = 0
             }
         }

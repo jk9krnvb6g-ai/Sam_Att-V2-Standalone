@@ -1595,13 +1595,19 @@ settingsRouter.post(
       const cfg = loadConfig();
       const certExists = fs.existsSync(cfg.tlsCertPath) && fs.existsSync(cfg.tlsKeyPath);
       const migrations = await dbQuery<{ version: string }>('SELECT version FROM schema_migrations');
+      const scriptBaseRoot = fs.existsSync(path.resolve(cfg.paths.appDir, 'scripts', 'Install.ps1'))
+        ? cfg.paths.appDir
+        : process.cwd();
+      const hasWinswTemplate =
+        fs.existsSync(path.resolve(scriptBaseRoot, 'Config', 'winsw-sam-att.template.xml')) ||
+        fs.existsSync(path.resolve(scriptBaseRoot, 'scripts', 'winsw-sam-att.xml'));
       const scriptsReady =
-        fs.existsSync('scripts/Install.ps1') &&
-        fs.existsSync('scripts/winsw-sam-att.xml') &&
-        fs.existsSync('scripts/Backup.ps1') &&
-        fs.existsSync('scripts/Restore.ps1') &&
-        fs.existsSync('scripts/Update.ps1') &&
-        fs.existsSync('scripts/HealthCheck.ps1');
+        fs.existsSync(path.resolve(scriptBaseRoot, 'scripts', 'Install.ps1')) &&
+        hasWinswTemplate &&
+        fs.existsSync(path.resolve(scriptBaseRoot, 'scripts', 'Backup.ps1')) &&
+        fs.existsSync(path.resolve(scriptBaseRoot, 'scripts', 'Restore.ps1')) &&
+        fs.existsSync(path.resolve(scriptBaseRoot, 'scripts', 'Update.ps1')) &&
+        fs.existsSync(path.resolve(scriptBaseRoot, 'scripts', 'HealthCheck.ps1'));
 
       const configValidation = validateProductionConfig(cfg);
 

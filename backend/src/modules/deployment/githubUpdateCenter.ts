@@ -2551,7 +2551,7 @@ export function evaluateDeploymentReadiness(params: {
         inspectedIdentity.errorMessage ||
         'Invalid Installation Identity: ไฟล์ release-manifest.json เสียหายหรือสูญหาย',
       remediation:
-        'กู้คืนไฟล์ release-manifest.json จาก Backup ล่าสุดด้วย Rollback.bat หรือรัน Update.bat เพื่อสร้าง Release Manifest ใหม่',
+        'กู้คืนไฟล์ release-manifest.json จาก Backup ล่าสุดด้วย scripts/Update.ps1 -Rollback หรือรัน scripts/Update.ps1 เพื่อสร้าง Release Manifest ใหม่',
     });
   } else {
     checks.push({

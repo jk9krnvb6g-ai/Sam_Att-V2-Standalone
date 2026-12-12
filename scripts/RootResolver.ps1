@@ -62,6 +62,58 @@ function Assert-SamAttUnifiedPathWithinRoot {
     return $resolvedCandidate
 }
 
+function Resolve-SamAttToolkitLayout {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$CallerScriptRoot
+    )
+
+    if ([string]::IsNullOrWhiteSpace($CallerScriptRoot)) {
+        throw "TOOLKIT_LAYOUT_INVALID: CallerScriptRoot must not be empty."
+    }
+
+    $resolved = [System.IO.Path]::GetFullPath($CallerScriptRoot).TrimEnd('\', '/')
+    $leaf = Split-Path -Leaf $resolved
+    $parent = Split-Path -Parent $resolved
+    $parentLeaf = if (-not [string]::IsNullOrWhiteSpace($parent)) { Split-Path -Leaf $parent } else { "" }
+
+    if ($leaf -ieq "migration" -and $parentLeaf -ieq "scripts") {
+        $scriptsDir = $parent
+        $toolkitRoot = Split-Path -Parent $scriptsDir
+        $migrationDir = $resolved
+        $layoutType = "ScriptsMigration"
+        $hasLocalScriptsDir = $true
+    } elseif ($leaf -ieq "scripts") {
+        $scriptsDir = $resolved
+        $toolkitRoot = $parent
+        $migrationDir = Join-Path $scriptsDir "migration"
+        $layoutType = "Scripts"
+        $hasLocalScriptsDir = $true
+    } elseif ($leaf -ieq "worker") {
+        $scriptsDir = Join-Path $resolved "scripts"
+        $toolkitRoot = $parent
+        $migrationDir = $resolved
+        $layoutType = "Worker"
+        $hasLocalScriptsDir = Test-Path -LiteralPath $scriptsDir -PathType Container
+    } else {
+        $toolkitRoot = $resolved
+        $scriptsDir = Join-Path $resolved "scripts"
+        $migCandidate = Join-Path $scriptsDir "migration"
+        $migrationDir = if (Test-Path -LiteralPath $migCandidate -PathType Container) { $migCandidate } else { $resolved }
+        $layoutType = "Root"
+        $hasLocalScriptsDir = Test-Path -LiteralPath $scriptsDir -PathType Container
+    }
+
+    return [PSCustomObject]@{
+        ToolkitRoot        = $toolkitRoot
+        ScriptsDir         = $scriptsDir
+        MigrationDir       = $migrationDir
+        CallerScriptRoot   = $resolved
+        LayoutType         = $layoutType
+        HasLocalScriptsDir = $hasLocalScriptsDir
+    }
+}
+
 function Resolve-SamAttApplicationRoot {
     [CmdletBinding()]
     param(
@@ -74,23 +126,28 @@ function Resolve-SamAttApplicationRoot {
         $candidate = $env:SAM_ATT_ROOT
     }
     if ([string]::IsNullOrWhiteSpace($candidate) -and (-not [string]::IsNullOrWhiteSpace($CallerScriptRoot))) {
-        $resolvedScriptRoot = [System.IO.Path]::GetFullPath($CallerScriptRoot)
+        $resolvedScriptRoot = [System.IO.Path]::GetFullPath($CallerScriptRoot).TrimEnd('\', '/')
         $leafName = Split-Path -Leaf $resolvedScriptRoot
-        if ($leafName -ieq "App" -or $leafName -ieq "scripts" -or $leafName -ieq "Tools") {
-            $parentDir = Split-Path -Parent $resolvedScriptRoot
-            if (Test-Path -LiteralPath (Join-Path $parentDir "application-manifest.json")) {
+        $parentDir = Split-Path -Parent $resolvedScriptRoot
+        $parentLeaf = if (-not [string]::IsNullOrWhiteSpace($parentDir)) { Split-Path -Leaf $parentDir } else { "" }
+
+        if ($leafName -ieq "migration" -and $parentLeaf -ieq "scripts") {
+            $candidate = Split-Path -Parent $parentDir
+        } elseif ($leafName -ieq "App" -or $leafName -ieq "scripts" -or $leafName -ieq "Tools") {
+            if ((Test-Path -LiteralPath (Join-Path $parentDir "application-manifest.json") -PathType Leaf) -or
+                (Test-Path -LiteralPath (Join-Path $parentDir "package.json") -PathType Leaf)) {
                 $candidate = $parentDir
-            } elseif (Test-Path -LiteralPath (Join-Path $resolvedScriptRoot "application-manifest.json")) {
+            } elseif (Test-Path -LiteralPath (Join-Path $resolvedScriptRoot "application-manifest.json") -PathType Leaf) {
                 $candidate = $resolvedScriptRoot
             } else {
-                $candidate = $resolvedScriptRoot
+                $candidate = $parentDir
             }
         } else {
             $candidate = $resolvedScriptRoot
         }
     }
     if ([string]::IsNullOrWhiteSpace($candidate)) {
-        $candidate = [System.IO.Path]::GetFullPath(".")
+        throw "APPLICATION_ROOT_UNRESOLVED: Specify -ApplicationRoot, SAM_ATT_ROOT, or -CallerScriptRoot (implicit CWD fallback is forbidden)."
     }
 
     $fullRoot = [System.IO.Path]::GetFullPath($candidate).TrimEnd('\', '/')
