@@ -70,7 +70,9 @@ function stripPowerShellComments(src: string): string {
 
 test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
   await t.test('1. Single Lifecycle Interface: Legacy BAT wrappers removed and all 9 canonical scripts/*.ps1 enforce 7-bit ASCII, CmdletBinding, and safe service isolation', () => {
-    assert.equal(fs.existsSync(path.resolve(process.cwd(), 'BAT')), false, 'Legacy BAT/ directory must be removed');
+    const rootEntries = fs.readdirSync(process.cwd(), { withFileTypes: true });
+    const rootEntryNamesLower = new Set(rootEntries.map((entry) => entry.name.toLowerCase()));
+    assert.equal(rootEntryNamesLower.has('bat'), false, 'Legacy BAT/ directory must be removed');
     for (const legacyBat of [
       'Install_Sam_Att.bat',
       'Update_Sam_Att.bat',
@@ -80,7 +82,7 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
       'Restart_Sam_Att.bat',
       'Deploy_Sam_Att.bat',
     ]) {
-      assert.equal(fs.existsSync(path.resolve(process.cwd(), legacyBat)), false, `Legacy root BAT wrapper ${legacyBat} must be removed`);
+      assert.equal(rootEntryNamesLower.has(legacyBat.toLowerCase()), false, `Legacy root BAT wrapper ${legacyBat} must be removed`);
     }
 
     for (const psName of CANONICAL_V14_SCRIPTS) {
@@ -101,9 +103,11 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
   });
 
   await t.test('2. Zero Duplicate PowerShell/ Wrappers: Legacy PowerShell/ directory removed and all 9 migration/recovery scripts reside strictly in scripts/migration/', () => {
-    assert.equal(fs.existsSync(path.resolve(process.cwd(), 'PowerShell')), false, 'Legacy duplicate PowerShell/ wrapper directory must be removed');
+    const rootEntries = fs.readdirSync(process.cwd(), { withFileTypes: true });
+    const rootEntryNamesLower = new Set(rootEntries.map((entry) => entry.name.toLowerCase()));
+    assert.equal(rootEntryNamesLower.has('powershell'), false, 'Legacy duplicate PowerShell/ wrapper directory must be removed');
     for (const psName of MIGRATION_COMPAT_SCRIPTS) {
-      assert.equal(fs.existsSync(path.resolve(process.cwd(), psName)), false, `Root legacy script ${psName} must be moved out of root`);
+      assert.equal(rootEntryNamesLower.has(psName.toLowerCase()), false, `Root legacy script ${psName} must be moved out of root`);
       const migPath = path.resolve(process.cwd(), 'scripts', 'migration', psName);
       assert.equal(fs.existsSync(migPath), true, `Missing migration script: scripts/migration/${psName}`);
 
@@ -259,10 +263,27 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
   });
 
   await t.test('6. Consolidated Source Tree (single lowercase docs/, zero duplicate BAT/PowerShell/Service/Docs) and Production Tools/ OS Administrators-only ACLs', () => {
-    assert.equal(fs.existsSync(path.resolve(process.cwd(), 'Docs')), false, 'Uppercase Docs/ must not exist');
-    assert.equal(fs.existsSync(path.resolve(process.cwd(), 'Service')), false, 'Duplicate Service/ directory must not exist');
-    assert.equal(fs.existsSync(path.resolve(process.cwd(), 'Config', 'winsw-sam-att.template.xml')), true, 'Canonical Config/winsw-sam-att.template.xml must exist');
+    const rootEntries = fs.readdirSync(process.cwd(), { withFileTypes: true });
+    const docsEntries = rootEntries.filter((entry) => entry.name.toLowerCase() === 'docs');
+    assert.equal(docsEntries.length, 1, 'Expected exactly one docs/ directory at repository root');
+    assert.equal(docsEntries[0].name, 'docs', 'Canonical documentation directory must be lowercase docs/');
+    assert.equal(docsEntries[0].isDirectory(), true, 'docs must be a directory');
 
+    for (const removedDir of ['BAT', 'PowerShell', 'Service']) {
+      const duplicateEntries = rootEntries.filter((entry) => entry.name.toLowerCase() === removedDir.toLowerCase());
+      assert.equal(duplicateEntries.length, 0, `Duplicate ${removedDir}/ directory must not exist`);
+    }
+
+    const configEntries = fs.readdirSync(path.resolve(process.cwd(), 'Config'), { withFileTypes: true });
+    const winswTemplateEntry = configEntries.find((entry) => entry.name === 'winsw-sam-att.template.xml');
+    assert.equal(Boolean(winswTemplateEntry && winswTemplateEntry.isFile()), true, 'Canonical Config/winsw-sam-att.template.xml must exist');
+
+    const docsFileEntries = new Map(
+      fs
+        .readdirSync(path.resolve(process.cwd(), 'docs'), { withFileTypes: true })
+        .filter((entry) => entry.isFile())
+        .map((entry) => [entry.name, entry])
+    );
     const requiredDocs = [
       'ARCHITECTURE.md',
       'BACKUP-RESTORE.md',
@@ -279,8 +300,8 @@ test('SAM-DEV V1.3 FINAL EDITION Adaptation Suite', async (t) => {
       'api.openapi.yaml',
     ];
     for (const docName of requiredDocs) {
+      assert.equal(docsFileEntries.has(docName), true, `Missing canonical docs/${docName}`);
       const docPath = path.resolve(process.cwd(), 'docs', docName);
-      assert.equal(fs.existsSync(docPath), true, `Missing canonical docs/${docName}`);
       const buf = fs.readFileSync(docPath);
       assert.equal(buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf, false, `docs/${docName} must be UTF-8 without BOM`);
       assert.equal(buf.includes(0x0d), false, `docs/${docName} must use LF-only line endings`);

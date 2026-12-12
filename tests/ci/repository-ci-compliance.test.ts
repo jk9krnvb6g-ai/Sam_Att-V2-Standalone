@@ -2123,14 +2123,23 @@ jobs:
     );
 
     // Explicitly ensure single canonical lowercase docs/ directory exists and duplicate legacy directories are removed
-    const rootEntries = fs.readdirSync(repoRoot);
-    assert.equal(rootEntries.includes('docs'), true, 'Canonical lowercase docs/ directory must exist');
-    assert.equal(rootEntries.includes('Docs'), false, 'Legacy capitalized Docs/ directory must not coexist with canonical docs/');
+    const rootEntries = fs.readdirSync(repoRoot, { withFileTypes: true });
+    const docsEntries = rootEntries.filter((entry) => entry.name.toLowerCase() === 'docs');
+    assert.equal(docsEntries.length, 1, 'Expected exactly one docs/ directory at repository root');
+    assert.equal(docsEntries[0].name, 'docs', 'Canonical documentation directory must be lowercase docs/');
+    assert.equal(docsEntries[0].isDirectory(), true, 'docs must be a directory');
     for (const removedLegacyDir of ['BAT', 'PowerShell', 'Service']) {
-      assert.equal(rootEntries.includes(removedLegacyDir), false, `Consolidated legacy directory ${removedLegacyDir}/ must not exist at root`);
+      const duplicateEntries = rootEntries.filter((entry) => entry.name.toLowerCase() === removedLegacyDir.toLowerCase());
+      assert.equal(duplicateEntries.length, 0, `Consolidated legacy directory ${removedLegacyDir}/ must not exist at root`);
     }
 
-    // 2. Verify all 13 authoritative SAM-DEV V1.4 documentation files exist in docs/
+    // 2. Verify all 13 authoritative SAM-DEV V1.4 documentation files exist in docs/ with exact casing
+    const docsFileEntries = new Map(
+      fs
+        .readdirSync(path.resolve(repoRoot, 'docs'), { withFileTypes: true })
+        .filter((entry) => entry.isFile())
+        .map((entry) => [entry.name, entry])
+    );
     const canonicalDocFiles = [
       'SAM-DEV-V1.4.md',
       'ARCHITECTURE.md',
@@ -2147,8 +2156,8 @@ jobs:
       'api.openapi.yaml',
     ];
     for (const docName of canonicalDocFiles) {
+      assert.equal(docsFileEntries.has(docName), true, `Canonical documentation file missing: docs/${docName}`);
       const fullPath = path.resolve(repoRoot, 'docs', docName);
-      assert.equal(fs.existsSync(fullPath), true, `Canonical documentation file missing: docs/${docName}`);
       assert.ok(fs.statSync(fullPath).size > 0, `Canonical documentation file must be non-empty: docs/${docName}`);
     }
 

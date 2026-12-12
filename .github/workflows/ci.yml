@@ -1756,8 +1756,14 @@ jobs:
           Write-Host "[PASS] HOTFIX #12-#18: Production Fault-Hook Removal, Collection Safety (0/1/N), SID-Based NTFS ACL Preservation & Scenarios A-H verified." -ForegroundColor Green
 
           # 6. SAM-DEV V1.4 Single Lifecycle Interface & Source Tree Simplification Verification
-          foreach ($removedDir in @("BAT", "PowerShell", "Service", "Docs")) {
-            if (Test-Path -LiteralPath (Join-Path $PWD $removedDir)) {
+          $rootEntries = @(Get-ChildItem -LiteralPath $PWD.Path -Force)
+          $docsEntries = @($rootEntries | Where-Object { $_.Name -ieq "docs" })
+          if ($docsEntries.Count -ne 1 -or ($docsEntries[0].Name -cne "docs") -or (-not $docsEntries[0].PSIsContainer)) {
+            throw "CANONICAL_DOCS_DIR_INVALID: Expected exactly one lowercase 'docs/' directory at repository root."
+          }
+          foreach ($removedDir in @("BAT", "PowerShell", "Service")) {
+            $dupMatches = @($rootEntries | Where-Object { $_.Name -ieq $removedDir })
+            if ($dupMatches.Count -gt 0) {
               throw "LEGACY_DUPLICATE_DIR_REMAINS: Consolidated directory '$removedDir' must not exist at repository root."
             }
           }
