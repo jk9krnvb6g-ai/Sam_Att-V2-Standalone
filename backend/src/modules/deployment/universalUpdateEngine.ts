@@ -17,6 +17,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import type { Readable } from 'stream';
 import { loadConfig } from '../../config/env.ts';
 import {
   assertNoSymlinkOrReparsePoint,
@@ -34,6 +35,7 @@ import {
   resolveSnapshotRootDir,
 } from './jobStore.ts';
 import {
+  computeFileSha256Chunked,
   createZipError,
   inspectZipBuffer,
   inspectZipFile,
@@ -218,8 +220,8 @@ function verifyDetachedTrustAnchor(options: {
   approvedReleaseMatch: ApprovedReleaseEntry | null;
 } {
   const policyStatus = loadApprovedReleasePolicy();
-  if (policyStatus.policyValid) {
-    const matchedApproved = policyStatus.policy.approvedReleases.find((entry) => {
+  const findMatchingRelease = (releases: ApprovedReleaseEntry[]): ApprovedReleaseEntry | undefined =>
+    releases.find((entry) => {
       if (!entry.artifactSha256) return false;
       if (entry.artifactSha256.toLowerCase() !== options.archiveSha256.toLowerCase()) return false;
       if (options.commitSha && entry.commitSha.toLowerCase() !== options.commitSha.toLowerCase()) {
@@ -227,6 +229,9 @@ function verifyDetachedTrustAnchor(options: {
       }
       return Boolean(entry.provenance && entry.provenance.trim().length >= 3);
     });
+
+  if (policyStatus.policyValid) {
+    const matchedApproved = findMatchingRelease(policyStatus.policy.approvedReleases);
     if (matchedApproved) {
       return {
         trusted: true,
@@ -234,6 +239,52 @@ function verifyDetachedTrustAnchor(options: {
         detailThai: `ตรงกับนโยบายรุ่นที่ผ่านการอนุมัติ (${matchedApproved.id} / Provenance: ${matchedApproved.provenance})`,
         approvedReleaseMatch: matchedApproved,
       };
+    }
+  }
+
+  // Also check unified SAM-DEV V1.4 Update/Policy/approved-releases.json (written by controlled release promotion)
+  const unifiedPolicyPath = path.join(options.policyDir, 'approved-releases.json');
+  if (fs.existsSync(unifiedPolicyPath)) {
+    assertNoSymlinkOrReparsePoint(unifiedPolicyPath, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+    try {
+      const raw = JSON.parse(fs.readFileSync(unifiedPolicyPath, 'utf8').replace(/^\uFEFF/, '')) as Record<string, unknown>;
+      if (raw && typeof raw === 'object' && !Array.isArray(raw) && raw.autoUpdate !== true && Array.isArray(raw.approvedReleases)) {
+        const validEntries: ApprovedReleaseEntry[] = [];
+        for (const item of raw.approvedReleases) {
+          if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+          const e = item as Record<string, unknown>;
+          const id = String(e.id || '').trim();
+          const version = String(e.version || '').trim();
+          const commitSha = String(e.commitSha || '').trim().toLowerCase();
+          const artifactSha256 = typeof e.artifactSha256 === 'string' ? e.artifactSha256.trim().toLowerCase() : '';
+          const provenance = typeof e.provenance === 'string' ? e.provenance.trim() : '';
+          if (id && version && /^[a-f0-9]{40}$/.test(commitSha) && /^[a-f0-9]{64}$/.test(artifactSha256) && provenance.length >= 3) {
+            validEntries.push({
+              id,
+              version,
+              releaseTag: String(e.releaseTag || `v${version}`).trim(),
+              commitSha,
+              artifactSha256,
+              minSchemaVersion: String(e.minSchemaVersion || '006').trim(),
+              publishedAt: typeof e.publishedAt === 'string' ? e.publishedAt : new Date(0).toISOString(),
+              provenance,
+              notesThai: typeof e.notesThai === 'string' ? e.notesThai : '',
+              rollbackAllowed: e.rollbackAllowed !== false,
+            });
+          }
+        }
+        const matchedUnified = findMatchingRelease(validEntries);
+        if (matchedUnified) {
+          return {
+            trusted: true,
+            status: 'APPROVED_POLICY_MATCH',
+            detailThai: `ตรงกับนโยบายรุ่นที่ผ่านการอนุมัติใน Update\\Policy (${matchedUnified.id} / Provenance: ${matchedUnified.provenance})`,
+            approvedReleaseMatch: matchedUnified,
+          };
+        }
+      }
+    } catch {
+      // Malformed unified policy fails closed and falls through
     }
   }
 
@@ -322,14 +373,22 @@ export function inspectUpdatePackageFile(options: {
   applicationRoot?: string;
 }): InspectedUpdatePackageReport {
   const cfg = loadConfig();
+  const explicitDiffersFromCfg = Boolean(
+    options.applicationRoot &&
+      path.resolve(options.applicationRoot) !== path.resolve(cfg.paths.samAttRoot)
+  );
   const paths = resolveUnifiedRootPaths({
     applicationRoot: options.applicationRoot || cfg.paths.samAttRoot,
-    envOverrides: {
-      deploymentsDir: cfg.paths.deploymentsDir,
-      backupDir: cfg.paths.backupDir,
-      configDir: cfg.paths.configDir,
-      logsDir: cfg.paths.logsDir,
-    },
+    ...(explicitDiffersFromCfg
+      ? { forceUnifiedMode: true }
+      : {
+          envOverrides: {
+            deploymentsDir: cfg.paths.deploymentsDir,
+            backupDir: cfg.paths.backupDir,
+            configDir: cfg.paths.configDir,
+            logsDir: cfg.paths.logsDir,
+          },
+        }),
   });
 
   const resolvedPkgPath = assertPathWithinBase(paths.updateDownloadsDir, options.packagePath, 'updatePackagePath');
@@ -584,8 +643,7 @@ export function listLocalDownloadPackages(applicationRoot?: string): {
     try {
       const st = fs.lstatSync(fullPath);
       if (st.isSymbolicLink() || !st.isFile()) continue;
-      const buf = st.size <= 64 * 1024 * 1024 ? fs.readFileSync(fullPath) : null;
-      const sha256 = buf ? crypto.createHash('sha256').update(buf).digest('hex') : null;
+      const sha256 = st.size <= 512 * 1024 * 1024 ? computeFileSha256Chunked(fullPath) : null;
       const hasDetachedTrustFile =
         fs.existsSync(path.join(policyDir, `${name}.trust.json`)) ||
         (sha256 ? fs.existsSync(path.join(policyDir, `${sha256}.trust.json`)) : false);
@@ -606,6 +664,304 @@ export function listLocalDownloadPackages(applicationRoot?: string): {
     downloadsDir: paths.updateDownloadsDir,
     policyDir,
     packages,
+  };
+}
+
+/**
+ * สตรีมไฟล์แพ็กเกจ .zip ขนาดใหญ่ลงดิสก์โดยตรงพร้อมคำนวณ SHA-256 และบังคับขีดจำกัดขนาดสูงสุดแบบ Fail-Closed
+ */
+export async function storeUploadedZipStream(options: {
+  originalFileName: string;
+  stream: Readable;
+  maxBytes: number;
+  applicationRoot?: string;
+}): Promise<{
+  fileName: string;
+  storedPath: string;
+  bytesWritten: number;
+  streamSha256: string;
+  inspection: InspectedUpdatePackageReport;
+}> {
+  const cfg = loadConfig();
+  const explicitDiffersFromCfg = Boolean(
+    options.applicationRoot &&
+      path.resolve(options.applicationRoot) !== path.resolve(cfg.paths.samAttRoot)
+  );
+  const paths = resolveUnifiedRootPaths({
+    applicationRoot: options.applicationRoot || cfg.paths.samAttRoot,
+    ...(explicitDiffersFromCfg
+      ? { forceUnifiedMode: true }
+      : {
+          envOverrides: {
+            deploymentsDir: cfg.paths.deploymentsDir,
+            backupDir: cfg.paths.backupDir,
+            configDir: cfg.paths.configDir,
+            logsDir: cfg.paths.logsDir,
+          },
+        }),
+  });
+
+  const safeBaseName = path
+    .basename(String(options.originalFileName || '').trim())
+    .replace(/[^A-Za-z0-9._-]/g, '_');
+  if (!safeBaseName || !/\.zip$/i.test(safeBaseName)) {
+    throw createZipError(
+      'INVALID_PACKAGE_FILENAME',
+      'INVALID_PACKAGE_FILENAME: กรุณาอัปโหลดไฟล์นามสกุล .zip เท่านั้น'
+    );
+  }
+
+  assertNoSymlinkOrReparsePoint(paths.updateDownloadsDir, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+  if (!fs.existsSync(paths.updateDownloadsDir)) {
+    fs.mkdirSync(paths.updateDownloadsDir, { recursive: true, mode: 0o750 });
+  }
+
+  const destPath = assertPathWithinBase(paths.updateDownloadsDir, safeBaseName, 'uploadedZipStream');
+  assertNoSymlinkOrReparsePoint(destPath, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+  const tmpPath = `${destPath}.stream.tmp.${process.pid}.${Date.now()}`;
+
+  const boundedMaxBytes = Math.max(1024 * 1024, Math.min(1024 * 1024 * 1024, options.maxBytes));
+  const hash = crypto.createHash('sha256');
+  let bytesWritten = 0;
+  let headerBytes = Buffer.alloc(0);
+
+  await new Promise<void>((resolve, reject) => {
+    const outStream = fs.createWriteStream(tmpPath, { mode: 0o640 });
+    let settled = false;
+
+    const failAndCleanup = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      try {
+        options.stream.unpipe();
+      } catch {
+        // ignore
+      }
+      outStream.destroy();
+      try {
+        if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+      } catch {
+        // ignore
+      }
+      reject(err);
+    };
+
+    options.stream.on('data', (chunk: Buffer | string) => {
+      if (settled) return;
+      const bufChunk = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      bytesWritten += bufChunk.length;
+      if (bytesWritten > boundedMaxBytes) {
+        failAndCleanup(
+          createZipError(
+            'ZIP_TOO_LARGE',
+            `ZIP_TOO_LARGE: ไฟล์แพ็กเกจมีขนาดเกินขีดจำกัดสูงสุด (${Math.round(boundedMaxBytes / (1024 * 1024))} MB)`,
+            413
+          )
+        );
+        return;
+      }
+      if (headerBytes.length < 4) {
+        headerBytes = Buffer.concat([headerBytes, bufChunk]).subarray(0, 4);
+      }
+      hash.update(bufChunk);
+      if (!outStream.write(bufChunk)) {
+        options.stream.pause();
+        outStream.once('drain', () => {
+          if (!settled) options.stream.resume();
+        });
+      }
+    });
+
+    options.stream.on('error', (err) => failAndCleanup(err));
+    outStream.on('error', (err) => failAndCleanup(err));
+
+    options.stream.on('end', () => {
+      if (settled) return;
+      outStream.end(() => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      });
+    });
+  });
+
+  if (
+    bytesWritten < 22 ||
+    headerBytes.length < 4 ||
+    headerBytes[0] !== 0x50 ||
+    headerBytes[1] !== 0x4b
+  ) {
+    if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    throw createZipError('INVALID_ZIP_ARCHIVE', 'INVALID_ZIP_ARCHIVE: ไฟล์ที่อัปโหลดไม่ใช่ไฟล์ .zip ที่สมบูรณ์', 400);
+  }
+
+  const streamSha256 = hash.digest('hex');
+  fs.renameSync(tmpPath, destPath);
+
+  let inspection: InspectedUpdatePackageReport;
+  try {
+    inspection = inspectUpdatePackageFile({
+      packagePath: destPath,
+      mode: 'ZIP_UPLOAD',
+      applicationRoot: paths.applicationRoot,
+    });
+  } catch (err) {
+    if (fs.existsSync(destPath)) fs.unlinkSync(destPath);
+    throw err;
+  }
+
+  if (!inspection.valid) {
+    const hasWrongAppOrTamper = inspection.errors.some(
+      (e) => e.code === 'WRONG_APPLICATION_PACKAGE' || e.code === 'TAMPERED_RELEASE_PACKAGE'
+    );
+    if (hasWrongAppOrTamper && fs.existsSync(destPath)) {
+      fs.unlinkSync(destPath);
+    }
+  }
+
+  return {
+    fileName: safeBaseName,
+    storedPath: destPath,
+    bytesWritten,
+    streamSha256,
+    inspection,
+  };
+}
+
+/**
+ * โปรโมต Release ที่ผ่านการตรวจสอบแล้วเข้าสู่ Update/Policy/approved-releases.json อย่างปลอดภัย
+ * โดยบังคับล็อก autoUpdate: false เสมอ และเขียนไฟล์แบบ Atomic
+ */
+export function promoteVerifiedReleaseToPolicy(options: {
+  releaseId: string;
+  version: string;
+  releaseTag?: string;
+  commitSha: string;
+  artifactSha256: string;
+  provenance: string;
+  promotedBy: string;
+  notes?: string;
+  applicationRoot?: string;
+}): {
+  policyPath: string;
+  promotedEntry: ApprovedReleaseEntry;
+  totalApprovedCount: number;
+  autoUpdate: false;
+} {
+  const releaseId = String(options.releaseId || '').trim();
+  const version = String(options.version || '').trim();
+  const commitSha = String(options.commitSha || '').trim().toLowerCase();
+  const artifactSha256 = String(options.artifactSha256 || '').trim().toLowerCase();
+  const provenance = String(options.provenance || '').trim();
+
+  if (!releaseId || !/^[A-Za-z0-9._-]{2,80}$/.test(releaseId)) {
+    throw createZipError('INVALID_RELEASE_ID', 'INVALID_RELEASE_ID: รหัสรุ่นต้องประกอบด้วย A-Z, 0-9, ., _, - เท่านั้น', 400);
+  }
+  if (!version || version.length > 64) {
+    throw createZipError('INVALID_RELEASE_VERSION', 'INVALID_RELEASE_VERSION: กรุณาระบุเลขเวอร์ชันให้ถูกต้อง', 400);
+  }
+  if (!/^[a-f0-9]{40}$/.test(commitSha)) {
+    throw createZipError('INVALID_COMMIT_SHA', 'INVALID_COMMIT_SHA: commitSha ต้องเป็นเลขฐานสิบหก 40 ตัวอักษร', 400);
+  }
+  if (!/^[a-f0-9]{64}$/.test(artifactSha256)) {
+    throw createZipError('INVALID_ARTIFACT_SHA256', 'INVALID_ARTIFACT_SHA256: artifactSha256 ต้องเป็น SHA-256 64 ตัวอักษร', 400);
+  }
+  if (provenance.length < 3 || provenance.length > 200) {
+    throw createZipError('INVALID_PROVENANCE', 'INVALID_PROVENANCE: กรุณาระบุแหล่งที่มาของ Release (Provenance) ให้ชัดเจน', 400);
+  }
+
+  const cfg = loadConfig();
+  const explicitDiffersFromCfg = Boolean(
+    options.applicationRoot &&
+      path.resolve(options.applicationRoot) !== path.resolve(cfg.paths.samAttRoot)
+  );
+  const paths = resolveUnifiedRootPaths({
+    applicationRoot: options.applicationRoot || cfg.paths.samAttRoot,
+    ...(explicitDiffersFromCfg
+      ? { forceUnifiedMode: true }
+      : {
+          envOverrides: {
+            deploymentsDir: cfg.paths.deploymentsDir,
+            backupDir: cfg.paths.backupDir,
+            configDir: cfg.paths.configDir,
+            logsDir: cfg.paths.logsDir,
+          },
+        }),
+  });
+
+  const explicitPolicyPath =
+    process.env.SAM_ATT_APPROVED_RELEASES_FILE?.trim() ||
+    process.env.SAM_ATT_APPROVED_RELEASES_PATH?.trim();
+  const policyPath = explicitPolicyPath
+    ? path.resolve(explicitPolicyPath)
+    : path.join(paths.updatePolicyDir, 'approved-releases.json');
+  const policyDir = path.dirname(policyPath);
+  assertNoSymlinkOrReparsePoint(policyDir, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+  if (!fs.existsSync(policyDir)) {
+    fs.mkdirSync(policyDir, { recursive: true, mode: 0o750 });
+  }
+  assertNoSymlinkOrReparsePoint(policyPath, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+
+  let allowedRepository = cfg.github.repo;
+  let allowedBranch = cfg.github.branch || 'main';
+  let existingReleases: ApprovedReleaseEntry[] = [];
+
+  if (fs.existsSync(policyPath)) {
+    const parsed = JSON.parse(fs.readFileSync(policyPath, 'utf8').replace(/^\uFEFF/, '')) as Record<string, unknown>;
+    if (typeof parsed.allowedRepository === 'string' && parsed.allowedRepository.trim()) {
+      allowedRepository = parsed.allowedRepository.trim();
+    }
+    if (typeof parsed.allowedBranch === 'string' && parsed.allowedBranch.trim()) {
+      allowedBranch = parsed.allowedBranch.trim();
+    }
+    if (Array.isArray(parsed.approvedReleases)) {
+      existingReleases = parsed.approvedReleases as ApprovedReleaseEntry[];
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  const promotedEntry: ApprovedReleaseEntry = {
+    id: releaseId,
+    version,
+    releaseTag: options.releaseTag?.trim() || `v${version}`,
+    commitSha,
+    artifactSha256,
+    minSchemaVersion: '007',
+    publishedAt: nowIso,
+    provenance,
+    notesThai: options.notes?.trim() || `อนุมัติรุ่นผ่านระบบจัดการโดยผู้ดูแลระบบ (${options.promotedBy})`,
+    rollbackAllowed: true,
+    releaseCapability: 'SCANNER_TIME_CAPABLE',
+    approvedAt: nowIso,
+    approvedBy: options.promotedBy,
+  };
+
+  const filtered = existingReleases.filter(
+    (entry) =>
+      entry.id !== promotedEntry.id &&
+      (entry.artifactSha256 || '').toLowerCase() !== artifactSha256
+  );
+  const nextReleases = [promotedEntry, ...filtered];
+
+  // Strictly lock autoUpdate: false unconditionally
+  const nextPolicyDoc = {
+    schemaVersion: 1 as const,
+    autoUpdate: false as const,
+    allowedRepository,
+    allowedBranch,
+    updatedAt: nowIso,
+    approvedReleases: nextReleases,
+  };
+
+  const tmpPolicy = `${policyPath}.tmp.${process.pid}.${Date.now()}`;
+  fs.writeFileSync(tmpPolicy, `${JSON.stringify(nextPolicyDoc, null, 2)}\n`, { mode: 0o640 });
+  fs.renameSync(tmpPolicy, policyPath);
+
+  return {
+    policyPath,
+    promotedEntry,
+    totalApprovedCount: nextReleases.length,
+    autoUpdate: false,
   };
 }
 

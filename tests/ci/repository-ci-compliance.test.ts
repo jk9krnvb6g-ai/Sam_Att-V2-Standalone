@@ -2648,6 +2648,67 @@ jobs:
       );
     }
   });
+
+  await t.test('29) MASTER HOTFIX #07: Self-contained runtime packaging, live lifecycle engines, streamed SQL restore, Master Migration Engine, and Windows CI wiring', () => {
+    const buildV14Src = fs.readFileSync(path.resolve(repoRoot, 'scripts/Build_SamDev_V14_Package_CI.ps1'), 'utf8');
+    const rootResSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/RootResolver.ps1'), 'utf8');
+    const installSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/Install.ps1'), 'utf8');
+    const migrateSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/Migrate.ps1'), 'utf8');
+    const restoreSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/Restore.ps1'), 'utf8');
+    const backupSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/Backup.ps1'), 'utf8');
+    const masterSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/Master_Migrate_SamAtt.ps1'), 'utf8');
+    const liveCiSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/Test_Live_Lifecycle_CI.ps1'), 'utf8');
+    const ciYmlSrc = fs.readFileSync(path.resolve(repoRoot, '.github/workflows/ci.yml'), 'utf8');
+    const routesSrc = fs.readFileSync(path.resolve(repoRoot, 'backend/src/modules/settings/routes.ts'), 'utf8');
+
+    for (const marker of [
+      'sam-att-v2-standalone-samdev-v1.4-windows-selfcontained.zip',
+      'runtime-manifest.json',
+      'dependency-manifest.json',
+      'build-provenance.json',
+      'SHASUMS256.txt',
+      'npm ci --omit=dev',
+      'Service\\WinSW',
+      'OFFLINE_PRIVATE_BOOT_OK',
+    ]) {
+      assert.ok(buildV14Src.includes(marker), `Build_SamDev_V14_Package_CI.ps1 missing HF07 marker: ${marker}`);
+    }
+
+    for (const fnName of [
+      'function Get-SamAttRuntimeConstants',
+      'function Test-SamAttPathOverlap',
+      'function Assert-SamAttZipEntriesSafe',
+      'function Set-SamAttScopedSecurityAcls',
+      'function Set-SamAttWinSWServiceFiles',
+      'PRIVATE_RUNTIME_HASH_MISMATCH',
+    ]) {
+      assert.ok(rootResSrc.includes(fnName), `RootResolver.ps1 missing HF07 helper: ${fnName}`);
+    }
+
+    assert.ok(installSrc.includes('-ConfirmMigration:$ConfirmMigration'), 'Install.ps1 must forward -ConfirmMigration to Migrate.ps1');
+    assert.ok(installSrc.includes('HTTPS_PORT_IN_USE'), 'Install.ps1 must fail closed on occupied HTTPS port');
+    assert.ok(installSrc.includes('WinSWExePath install'), 'Install.ps1 must register real WinSW Windows Service');
+
+    assert.ok(migrateSrc.includes('MIGRATION_NESTED_PATH_FORBIDDEN'), 'Migrate.ps1 must reject nested overlapping paths');
+    assert.ok(migrateSrc.includes('IN_PLACE_PROTECTED_STAGING'), 'Migrate.ps1 must use protected staging for in-place migration');
+    assert.ok(migrateSrc.includes('ROLLBACK_BLOCKED_DB_INCOMPATIBLE'), 'Migrate.ps1 must check DB schema compatibility before rollback');
+
+    assert.equal(restoreSrc.includes('-e $sqlContent'), false, 'Restore.ps1 must NOT pass SQL file content via -e command-line argument');
+    assert.ok(restoreSrc.includes('RedirectStandardInput = $true'), 'Restore.ps1 must stream SQL files via StandardInput');
+    assert.ok(restoreSrc.includes('ISOLATED_RECOVERY_PROD_DB_FORBIDDEN'), 'Restore.ps1 must block production DB in IsolatedRecoveryTest');
+    assert.ok(restoreSrc.includes('UNSAFE_SQL_DATABASE_SWITCH_BLOCKED'), 'Restore.ps1 must block USE/CREATE/DROP DATABASE in isolated recovery');
+    assert.ok(restoreSrc.includes('RESTORE_ARTIFACT_MISSING'), 'Restore.ps1 must fail closed when requested restore artifact is missing');
+
+    assert.ok(backupSrc.includes('$ProtectSnapshot') && backupSrc.includes('.protected'), 'Backup.ps1 must protect pinned snapshots from retention cleanup');
+
+    assert.ok(masterSrc.includes('APPROVAL_GATE') && masterSrc.includes('MANUAL_REQUIRED'), 'Master_Migrate_SamAtt.ps1 must enforce approval gate and honest MANUAL_REQUIRED status');
+    assert.ok(liveCiSrc.includes('LIVE-01') && liveCiSrc.includes('NEG-16'), 'Test_Live_Lifecycle_CI.ps1 must contain live and negative test suites');
+    assert.ok(ciYmlSrc.includes('scripts\\Master_Migrate_SamAtt.ps1'), 'ci.yml must AST-check scripts\\Master_Migrate_SamAtt.ps1');
+    assert.ok(ciYmlSrc.includes('scripts\\Test_Live_Lifecycle_CI.ps1'), 'ci.yml must AST-check and execute scripts\\Test_Live_Lifecycle_CI.ps1');
+
+    assert.ok(routesSrc.includes("'/management/packages/upload-stream'"), 'settings/routes.ts must expose POST /management/packages/upload-stream');
+    assert.ok(routesSrc.includes("'/management/releases/promote'"), 'settings/routes.ts must expose POST /management/releases/promote');
+  });
 });
 
 

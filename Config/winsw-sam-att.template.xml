@@ -16,7 +16,7 @@
   <workingdirectory>{{APPLICATION_ROOT}}\App</workingdirectory>
 
   <executable>{{NODE_EXECUTABLE}}</executable>
-  <arguments>--import tsx {{APPLICATION_ROOT}}\App\server.ts</arguments>
+  <arguments>--import tsx "{{APPLICATION_ROOT}}\App\server.ts"</arguments>
 
   <env name="NODE_ENV" value="production" />
   <env name="PORT" value="{{HTTPS_PORT}}" />

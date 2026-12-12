@@ -2,16 +2,19 @@
 param(
   [Parameter(Mandatory = $true)][string]$WorkspaceRoot,
   [Parameter(Mandatory = $true)][string]$RunnerTempDir,
-  [Parameter(Mandatory = $false)][string]$CommitSha = ""
+  [Parameter(Mandatory = $false)][string]$CommitSha = "",
+  [Parameter(Mandatory = $false)][string]$LocalRuntimeCacheDir = ""
 )
 
 $ErrorActionPreference = "Stop"
+[System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
 
-# SAM-DEV V1.4 CI Package Builder & Dry-Run Lifecycle Verification
+# SAM-DEV V1.4 Self-Contained Windows Package Builder & Offline Verification
 $resolvedWorkspace = [System.IO.Path]::GetFullPath($WorkspaceRoot).TrimEnd('\', '/')
-$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 $bootstrapScriptPath = [System.IO.Path]::GetFullPath((Join-Path $resolvedWorkspace "scripts\BootstrapRuntime.ps1"))
+$rootResolverPath = [System.IO.Path]::GetFullPath((Join-Path $resolvedWorkspace "scripts\RootResolver.ps1"))
 $workspacePrefix = $resolvedWorkspace + [System.IO.Path]::DirectorySeparatorChar
 if (-not $bootstrapScriptPath.StartsWith($workspacePrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
   throw "SAMDEV_V14_BOOTSTRAP_ESCAPE: BootstrapRuntime.ps1 path '$bootstrapScriptPath' escaped workspace '$resolvedWorkspace'."
@@ -19,14 +22,20 @@ if (-not $bootstrapScriptPath.StartsWith($workspacePrefix, [System.StringCompari
 if (-not (Test-Path -LiteralPath $bootstrapScriptPath -PathType Leaf)) {
   throw "SAMDEV_V14_BOOTSTRAP_MISSING: Missing trusted helper at '$bootstrapScriptPath'."
 }
+if (-not (Test-Path -LiteralPath $rootResolverPath -PathType Leaf)) {
+  throw "SAMDEV_V14_ROOT_RESOLVER_MISSING: Missing trusted helper at '$rootResolverPath'."
+}
 . $bootstrapScriptPath
+. $rootResolverPath
 [void](Assert-SamAttMandatoryFunctionsLoaded -Context "Build_SamDev_V14_Package_CI.ps1" -FunctionNames @(
   "Copy-SamAttApprovedConfigTemplates",
   "Assert-SamAttApprovedConfigTemplatesComplete",
-  "Assert-SamAttScannerTimeCliIntegrity"
+  "Assert-SamAttScannerTimeCliIntegrity",
+  "Get-SamAttRuntimeConstants",
+  "Assert-SamAttZipEntriesSafe"
 ))
 
-Write-Host "=== SAM-DEV V1.4 Unified Architecture Package & Dry-Run Verification ===" -ForegroundColor Cyan
+Write-Host "=== SAM-DEV V1.4 Self-Contained Windows Package & Verification ===" -ForegroundColor Cyan
 
 # 1. Verify AST & 7-bit ASCII compliance on all SAM-DEV V1.4 scripts
 $v14Scripts = @(
@@ -39,6 +48,7 @@ $v14Scripts = @(
   "scripts\Backup.ps1",
   "scripts\Restore.ps1",
   "scripts\Migrate.ps1",
+  "scripts\Master_Migrate_SamAtt.ps1",
   "scripts\RootResolver.ps1",
   "scripts\UpdateWorker.ps1"
 )
@@ -75,6 +85,8 @@ if ($actualSyncCliHash -ne $expectedSyncCliHash) {
   throw "SCANNER_SYNC_CLI_MODIFIED: Expected $expectedSyncCliHash, got $actualSyncCliHash"
 }
 
+$runtimeConsts = Get-SamAttRuntimeConstants
+
 # 3. Run Dry-Run Lifecycle & Path-With-Spaces Verification in Isolated Temp Root
 $ciTempRoot = Join-Path $RunnerTempDir ("samdev_v14_ci_" + [Guid]::NewGuid().ToString("N"))
 $spaceInstallRoot = Join-Path $ciTempRoot "Hospital Apps\Sam Att V2"
@@ -87,6 +99,7 @@ try {
     -ApplicationRoot $spaceInstallRoot `
     -ConfirmDatabaseTarget `
     -NonInteractive `
+    -AllowLegacySystemRuntime `
     -DryRun
   if ($LASTEXITCODE -ne 0) {
     throw "SAMDEV_V14_INSTALL_DRYRUN_FAILED: scripts\Install.ps1 -DryRun failed with exit code $LASTEXITCODE"
@@ -109,7 +122,7 @@ try {
   }
   $global:LASTEXITCODE = 0
 
-  # Backup Dry-Run & Configure RenderServiceXml Dry-Run
+  # Backup Dry-Run
   & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $resolvedWorkspace "scripts\Backup.ps1") `
     -ApplicationRoot $spaceInstallRoot -BackupType Full -DryRun | Out-Null
   if ($LASTEXITCODE -ne 0) {
@@ -117,7 +130,72 @@ try {
   }
   $global:LASTEXITCODE = 0
 
-  # 4. Assemble Pre-Built SAM-DEV V1.4 Unified Release Package
+  # 4. Provision Verified Private Node.js Runtime (v26.13.1 win-x64) and Pinned WinSW (v2.12.0 x64)
+  $downloadsDir = Join-Path $ciTempRoot "runtime_downloads"
+  New-Item -ItemType Directory -Path $downloadsDir -Force | Out-Null
+
+  $nodeZipLocal = Join-Path $downloadsDir $runtimeConsts.NodeZipFileName
+  $nodeShasumsLocal = Join-Path $downloadsDir "SHASUMS256.txt"
+  $winswExeLocal = Join-Path $downloadsDir $runtimeConsts.WinSWFileName
+
+  $usedCacheNode = $false
+  $usedCacheWinSW = $false
+  if (-not [string]::IsNullOrWhiteSpace($LocalRuntimeCacheDir) -and (Test-Path -LiteralPath $LocalRuntimeCacheDir -PathType Container)) {
+    $cachedNodeZip = Join-Path $LocalRuntimeCacheDir $runtimeConsts.NodeZipFileName
+    $cachedShasums = Join-Path $LocalRuntimeCacheDir "SHASUMS256.txt"
+    $cachedWinSW = Join-Path $LocalRuntimeCacheDir $runtimeConsts.WinSWFileName
+    if ((Test-Path -LiteralPath $cachedNodeZip -PathType Leaf) -and (Test-Path -LiteralPath $cachedShasums -PathType Leaf)) {
+      Copy-Item -LiteralPath $cachedNodeZip -Destination $nodeZipLocal -Force
+      Copy-Item -LiteralPath $cachedShasums -Destination $nodeShasumsLocal -Force
+      $usedCacheNode = $true
+    }
+    if (Test-Path -LiteralPath $cachedWinSW -PathType Leaf) {
+      Copy-Item -LiteralPath $cachedWinSW -Destination $winswExeLocal -Force
+      $usedCacheWinSW = $true
+    }
+  }
+
+  $webClient = New-Object System.Net.WebClient
+  try {
+    if (-not $usedCacheNode) {
+      Write-Host "[STEP] Downloading official Node.js $($runtimeConsts.TargetNodeVersion) ($($runtimeConsts.TargetNodeArch)) & SHASUMS256.txt..." -ForegroundColor Cyan
+      $webClient.DownloadFile($runtimeConsts.NodeShasumsUrl, $nodeShasumsLocal)
+      $webClient.DownloadFile($runtimeConsts.NodeDownloadUrl, $nodeZipLocal)
+    }
+    if (-not $usedCacheWinSW) {
+      Write-Host "[STEP] Downloading pinned WinSW $($runtimeConsts.WinSWVersion) ($($runtimeConsts.WinSWFileName))..." -ForegroundColor Cyan
+      $webClient.DownloadFile($runtimeConsts.WinSWDownloadUrl, $winswExeLocal)
+    }
+  } finally {
+    $webClient.Dispose()
+  }
+
+  # Verify Node.js ZIP SHA-256 against official SHASUMS256.txt
+  $shasumLines = [System.IO.File]::ReadAllLines($nodeShasumsLocal, $utf8NoBom)
+  $expectedNodeZipSha = ""
+  foreach ($line in $shasumLines) {
+    if ($line -match ("^([0-9a-fA-F]{64})\s+\*?" + [regex]::Escape($runtimeConsts.NodeZipFileName) + "$")) {
+      $expectedNodeZipSha = $Matches[1].ToLowerInvariant()
+      break
+    }
+  }
+  if ([string]::IsNullOrWhiteSpace($expectedNodeZipSha)) {
+    throw "SAMDEV_V14_NODE_SHASUMS_MISSING: Could not find expected SHA-256 for $($runtimeConsts.NodeZipFileName) in SHASUMS256.txt."
+  }
+  $actualNodeZipSha = (Get-FileHash -LiteralPath $nodeZipLocal -Algorithm SHA256).Hash.ToLowerInvariant()
+  if ($actualNodeZipSha -ne $expectedNodeZipSha) {
+    throw "SAMDEV_V14_NODE_SHA256_MISMATCH: Expected $expectedNodeZipSha, got $actualNodeZipSha for $($runtimeConsts.NodeZipFileName)."
+  }
+  Write-Host "[PASS] Verified official Node.js $($runtimeConsts.TargetNodeVersion) win-x64 ZIP SHA-256: $actualNodeZipSha" -ForegroundColor Green
+
+  # Verify WinSW-x64.exe SHA-256 against pinned checksum
+  $actualWinSWSha = (Get-FileHash -LiteralPath $winswExeLocal -Algorithm SHA256).Hash.ToLowerInvariant()
+  if ($actualWinSWSha -ne $runtimeConsts.WinSWExpectedSha256.ToLowerInvariant()) {
+    throw "SAMDEV_V14_WINSW_SHA256_MISMATCH: Expected $($runtimeConsts.WinSWExpectedSha256), got $actualWinSWSha for $($runtimeConsts.WinSWFileName)."
+  }
+  Write-Host "[PASS] Verified pinned WinSW $($runtimeConsts.WinSWVersion) SHA-256: $actualWinSWSha" -ForegroundColor Green
+
+  # 5. Assemble Self-Contained SAM-DEV V1.4 Unified Release Package
   $stageDir = Join-Path $ciTempRoot "stage_v14_pkg"
   New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
 
@@ -125,6 +203,7 @@ try {
     "package.json",
     "package-lock.json",
     "tsconfig.json",
+    "server.ts",
     "application-manifest.json",
     "approved-releases.json",
     "dist",
@@ -152,6 +231,145 @@ try {
   Assert-SamAttApprovedConfigTemplatesComplete -RootDir $stageDir -ForbidExtraConfigFiles -FailureCode "SAMDEV_V14_CONFIG_TEMPLATE_MISSING"
   Assert-SamAttScannerTimeCliIntegrity -RootDir $stageDir -FailureCode "SAMDEV_V14_SCANNER_INTEGRITY_FAILED" -ReleaseCapability "SCANNER_TIME_CAPABLE"
 
+  # Extract Private Node.js Runtime into Runtime\Node\
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  $nodeExtractTmp = Join-Path $ciTempRoot "node_extract_tmp"
+  [System.IO.Compression.ZipFile]::ExtractToDirectory($nodeZipLocal, $nodeExtractTmp)
+  $nodeInnerDir = Join-Path $nodeExtractTmp ("node-" + $runtimeConsts.TargetNodeVersion + "-win-" + $runtimeConsts.TargetNodeArch)
+  if (-not (Test-Path -LiteralPath (Join-Path $nodeInnerDir "node.exe") -PathType Leaf)) {
+    $foundNodeExe = Get-ChildItem -LiteralPath $nodeExtractTmp -Filter "node.exe" -Recurse -File | Select-Object -First 1
+    if ($null -eq $foundNodeExe) {
+      throw "SAMDEV_V14_NODE_EXTRACT_INVALID: node.exe not found after extracting $($runtimeConsts.NodeZipFileName)."
+    }
+    $nodeInnerDir = $foundNodeExe.DirectoryName
+  }
+  $stageRuntimeNodeDir = Join-Path $stageDir "Runtime\Node"
+  New-Item -ItemType Directory -Path $stageRuntimeNodeDir -Force | Out-Null
+  Copy-Item -Path (Join-Path $nodeInnerDir "*") -Destination $stageRuntimeNodeDir -Recurse -Force
+
+  $privateNodeExe = Join-Path $stageRuntimeNodeDir "node.exe"
+  if (-not (Test-Path -LiteralPath $privateNodeExe -PathType Leaf)) {
+    throw "SAMDEV_V14_PRIVATE_NODE_MISSING: Missing staged private runtime at $privateNodeExe"
+  }
+  $nodeProbeOut = (& $privateNodeExe -p "process.version + '|' + process.arch" 2>&1)
+  if ($LASTEXITCODE -ne 0) {
+    throw "SAMDEV_V14_PRIVATE_NODE_EXEC_FAILED: Private node.exe failed version/arch probe (Exit=$LASTEXITCODE)."
+  }
+  $nodeProbeStr = ([string]($nodeProbeOut | Select-Object -Last 1)).Trim()
+  $expectedProbeStr = $runtimeConsts.TargetNodeVersion + "|" + $runtimeConsts.TargetNodeArch
+  if ($nodeProbeStr -ne $expectedProbeStr) {
+    throw "SAMDEV_V14_PRIVATE_NODE_MISMATCH: Expected '$expectedProbeStr', got '$nodeProbeStr'."
+  }
+  $privateNodeExeSha = (Get-FileHash -LiteralPath $privateNodeExe -Algorithm SHA256).Hash.ToLowerInvariant()
+  Write-Host "[PASS] Staged private Node.js runtime: $nodeProbeStr (node.exe SHA-256: $privateNodeExeSha)" -ForegroundColor Green
+
+  # Stage WinSW executable into Service\WinSW\
+  $stageWinSWDir = Join-Path $stageDir "Service\WinSW"
+  New-Item -ItemType Directory -Path $stageWinSWDir -Force | Out-Null
+  Copy-Item -LiteralPath $winswExeLocal -Destination (Join-Path $stageWinSWDir "WinSW.exe") -Force
+  Copy-Item -LiteralPath $winswExeLocal -Destination (Join-Path $stageWinSWDir "SamAttV2Standalone.exe") -Force
+
+  # Emit runtime-manifest.json in both Runtime\Node\ and package root
+  $runtimeManifestObj = [ordered]@{
+    schemaVersion = 1
+    architectureStandard = "SAM-DEV V1.4"
+    generatedAt = [DateTime]::UtcNow.ToString("o")
+    nodeVersion = $runtimeConsts.TargetNodeVersion
+    nodeArch = $runtimeConsts.TargetNodeArch
+    nodeSourceUrl = $runtimeConsts.NodeDownloadUrl
+    nodeArchiveSha256 = $actualNodeZipSha
+    nodeExeRelativePath = "Runtime/Node/node.exe"
+    nodeExeSha256 = $privateNodeExeSha
+    winsw = [ordered]@{
+      version = $runtimeConsts.WinSWVersion
+      arch = "x64"
+      sourceUrl = $runtimeConsts.WinSWDownloadUrl
+      relativePath = "Service/WinSW/SamAttV2Standalone.exe"
+      sha256 = $actualWinSWSha
+    }
+  }
+  $runtimeManifestJson = ($runtimeManifestObj | ConvertTo-Json -Depth 6) + "`n"
+  [System.IO.File]::WriteAllText((Join-Path $stageRuntimeNodeDir "runtime-manifest.json"), $runtimeManifestJson, $utf8NoBom)
+  [System.IO.File]::WriteAllText((Join-Path $stageDir "runtime-manifest.json"), $runtimeManifestJson, $utf8NoBom)
+
+  # 6. Install Reproducible Production node_modules using committed package-lock.json and Private Node Runtime
+  Write-Host "[STEP] Installing reproducible production node_modules (--omit=dev) using private runtime..." -ForegroundColor Cyan
+  $prodDepsStage = Join-Path $ciTempRoot "prod_deps_stage"
+  New-Item -ItemType Directory -Path $prodDepsStage -Force | Out-Null
+  Copy-Item -LiteralPath (Join-Path $resolvedWorkspace "package.json") -Destination (Join-Path $prodDepsStage "package.json") -Force
+  Copy-Item -LiteralPath (Join-Path $resolvedWorkspace "package-lock.json") -Destination (Join-Path $prodDepsStage "package-lock.json") -Force
+
+  $privateNpmCli = Join-Path $stageRuntimeNodeDir "node_modules\npm\bin\npm-cli.js"
+  if (-not (Test-Path -LiteralPath $privateNpmCli -PathType Leaf)) {
+    throw "SAMDEV_V14_PRIVATE_NPM_MISSING: npm-cli.js not found inside private Node runtime at '$privateNpmCli'."
+  }
+
+  $prevPath = $env:PATH
+  Push-Location $prodDepsStage
+  try {
+    $env:PATH = $stageRuntimeNodeDir + ";" + $env:SystemRoot + "\System32;" + $env:SystemRoot
+    & $privateNodeExe $privateNpmCli ci --omit=dev --no-audit --no-fund
+    if ($LASTEXITCODE -ne 0) {
+      throw "SAMDEV_V14_PROD_NPM_CI_FAILED: Production npm ci --omit=dev failed with exit code $LASTEXITCODE"
+    }
+    $global:LASTEXITCODE = 0
+  } finally {
+    $env:PATH = $prevPath
+    Pop-Location
+  }
+
+  $prodNodeModulesSrc = Join-Path $prodDepsStage "node_modules"
+  if (-not (Test-Path -LiteralPath $prodNodeModulesSrc -PathType Container)) {
+    throw "SAMDEV_V14_PROD_NODE_MODULES_MISSING: Production node_modules directory was not created."
+  }
+
+  # Strip dev-only/frontend-only packages not needed by production backend runtime (vite/react/tailwindcss/lucide)
+  # Note: backend/src/server.ts imports vite dynamically ONLY when NODE_ENV !== production.
+  # Keeping committed npm ci --omit=dev graph intact guarantees lockfile reproducibility while verifying production runtime boots without vite.
+  $stageNodeModulesDir = Join-Path $stageDir "node_modules"
+  New-Item -ItemType Directory -Path $stageNodeModulesDir -Force | Out-Null
+  $roboExit = 0
+  & robocopy.exe $prodNodeModulesSrc $stageNodeModulesDir /E /R:2 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
+  $roboExit = $LASTEXITCODE
+  if ($roboExit -ge 8) {
+    throw "SAMDEV_V14_NODE_MODULES_COPY_FAILED: Robocopy of production node_modules failed with exit code $roboExit"
+  }
+  $global:LASTEXITCODE = 0
+
+  # Generate dependency-manifest.json (SBOM) from installed production node_modules + package-lock.json
+  $lockSha = (Get-FileHash -LiteralPath (Join-Path $resolvedWorkspace "package-lock.json") -Algorithm SHA256).Hash.ToLowerInvariant()
+  $pkgObj = [System.IO.File]::ReadAllText((Join-Path $resolvedWorkspace "package.json"), $utf8NoBom) | ConvertFrom-Json
+  $depEntries = New-Object System.Collections.Generic.List[object]
+  $installedPkgFiles = @(Get-ChildItem -LiteralPath $stageNodeModulesDir -Filter "package.json" -Recurse -File -ErrorAction SilentlyContinue)
+  foreach ($ipf in $installedPkgFiles) {
+    try {
+      $ipObj = [System.IO.File]::ReadAllText($ipf.FullName, $utf8NoBom) | ConvertFrom-Json
+      if ($null -ne $ipObj -and (-not [string]::IsNullOrWhiteSpace([string]$ipObj.name)) -and (-not [string]::IsNullOrWhiteSpace([string]$ipObj.version))) {
+        [void]$depEntries.Add([ordered]@{
+          name    = [string]$ipObj.name
+          version = [string]$ipObj.version
+          license = if ($null -ne $ipObj.license) { [string]$ipObj.license } else { "UNKNOWN" }
+        })
+      }
+    } catch {
+      # skip non-standard nested package.json metadata files
+    }
+  }
+  $nodeModulesBytes = Get-SamAttDirectorySizeBytes -DirectoryPath $stageNodeModulesDir
+  $depManifestObj = [ordered]@{
+    schemaVersion = 1
+    architectureStandard = "SAM-DEV V1.4"
+    generatedAt = [DateTime]::UtcNow.ToString("o")
+    installCommand = "npm ci --omit=dev --no-audit --no-fund"
+    packageLockSha256 = $lockSha
+    packageCount = $depEntries.Count
+    totalBytes = $nodeModulesBytes
+    requiredBackendRuntimePackages = @("dotenv", "express", "mysql2", "tsx")
+    packages = ($depEntries | Sort-Object { $_.name }, { $_.version } -Unique)
+  }
+  [System.IO.File]::WriteAllText((Join-Path $stageDir "dependency-manifest.json"), (($depManifestObj | ConvertTo-Json -Depth 6) + "`n"), $utf8NoBom)
+  Write-Host "[PASS] Staged reproducible production node_modules ($($depEntries.Count) packages, $([Math]::Round($nodeModulesBytes / 1MB, 2)) MB)." -ForegroundColor Green
+
   # Verify approved-releases.json enforces autoUpdate=false
   $stagedPolicyPath = Join-Path $stageDir "approved-releases.json"
   if (-not (Test-Path -LiteralPath $stagedPolicyPath -PathType Leaf)) {
@@ -163,8 +381,8 @@ try {
     throw "SAMDEV_V14_POLICY_AUTOUPDATE_FORBIDDEN: approved-releases.json must keep strict boolean autoUpdate=false."
   }
 
-  # Stage the 9 canonical lifecycle scripts to <ApplicationRoot> and WinSW template to Service\ServiceConfiguration\
-  foreach ($entryName in @("Install.ps1", "Configure.ps1", "Manage.ps1", "Update.ps1", "HealthCheck.ps1", "Uninstall.ps1", "Backup.ps1", "Restore.ps1", "Migrate.ps1")) {
+  # Stage the 9 canonical lifecycle scripts + Master_Migrate_SamAtt.ps1 to package root and WinSW template to Service\ServiceConfiguration\
+  foreach ($entryName in @("Install.ps1", "Configure.ps1", "Manage.ps1", "Update.ps1", "HealthCheck.ps1", "Uninstall.ps1", "Backup.ps1", "Restore.ps1", "Migrate.ps1", "Master_Migrate_SamAtt.ps1")) {
     $entrySrc = Join-Path $resolvedWorkspace ("scripts\" + $entryName)
     if (Test-Path -LiteralPath $entrySrc -PathType Leaf) {
       Copy-Item -LiteralPath $entrySrc -Destination (Join-Path $stageDir $entryName) -Force
@@ -180,10 +398,18 @@ try {
 
   # Verify extracted package contains required helper modules and migration scripts, and runs DryRun from arbitrary CWD
   foreach ($reqPkgRel in @(
+    "server.ts",
+    "Runtime\Node\node.exe",
+    "Runtime\Node\runtime-manifest.json",
+    "Service\WinSW\SamAttV2Standalone.exe",
+    "Service\WinSW\WinSW.exe",
+    "dependency-manifest.json",
+    "Master_Migrate_SamAtt.ps1",
     "scripts\RootResolver.ps1",
     "scripts\BootstrapRuntime.ps1",
     "scripts\LifecycleLock.ps1",
     "scripts\ReleaseIdentity.ps1",
+    "scripts\Master_Migrate_SamAtt.ps1",
     "scripts\migration\Update_Sam_Att.ps1",
     "scripts\migration\Deploy_Sam_Att.ps1",
     "scripts\migration\Rollback_Sam_Att.ps1",
@@ -194,6 +420,7 @@ try {
       throw "SAMDEV_V14_PACKAGE_MISSING_FILE: Required file '$reqPkgRel' missing in staged package."
     }
   }
+
   Push-Location $RunnerTempDir
   try {
     & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $stageDir "Install.ps1") -InstallMode Fresh -ApplicationRoot $spaceInstallRoot -ConfirmDatabaseTarget -NonInteractive -DryRun | Out-Null
@@ -227,9 +454,8 @@ try {
     }
   }
 
-  # Generate release-manifest.json and file-integrity-manifest.json
+  # Generate release-manifest.json, build-provenance.json, and file-integrity-manifest.json
   $resolvedCommit = if ($CommitSha -match '^[0-9a-fA-F]{40}$') { $CommitSha.ToLowerInvariant() } else { "0000000000000000000000000000000000000000" }
-  $pkgObj = [System.IO.File]::ReadAllText((Join-Path $resolvedWorkspace "package.json"), $utf8NoBom) | ConvertFrom-Json
   $relManifest = [ordered]@{
     schemaVersion = 1
     architectureStandard = "SAM-DEV V1.4"
@@ -239,9 +465,36 @@ try {
     version = [string]$pkgObj.version
     commitSha = $resolvedCommit
     prebuilt = $true
+    selfContained = $true
+    privateNodeRuntime = $runtimeConsts.TargetNodeVersion
+    privateNodeArch = $runtimeConsts.TargetNodeArch
+    winswVersion = $runtimeConsts.WinSWVersion
+    productionNodeModulesIncluded = $true
+    autoUpdate = $false
     generatedAt = [DateTime]::UtcNow.ToString("o")
   }
   [System.IO.File]::WriteAllText((Join-Path $stageDir "release-manifest.json"), (($relManifest | ConvertTo-Json -Depth 4) + "`n"), $utf8NoBom)
+
+  $provenanceObj = [ordered]@{
+    schemaVersion = 1
+    architectureStandard = "SAM-DEV V1.4"
+    builder = "Build_SamDev_V14_Package_CI.ps1"
+    commitSha = $resolvedCommit
+    generatedAt = [DateTime]::UtcNow.ToString("o")
+    nodeRuntime = [ordered]@{
+      version = $runtimeConsts.TargetNodeVersion
+      arch = $runtimeConsts.TargetNodeArch
+      archiveSha256 = $actualNodeZipSha
+      nodeExeSha256 = $privateNodeExeSha
+    }
+    winsw = [ordered]@{
+      version = $runtimeConsts.WinSWVersion
+      sha256 = $actualWinSWSha
+    }
+    scannerSyncCliSha256 = $actualSyncCliHash
+    packageLockSha256 = $lockSha
+  }
+  [System.IO.File]::WriteAllText((Join-Path $stageDir "build-provenance.json"), (($provenanceObj | ConvertTo-Json -Depth 6) + "`n"), $utf8NoBom)
 
   $fileHashMap = [ordered]@{}
   $allStageFiles = @(Get-ChildItem -LiteralPath $stageDir -Recurse -File | Sort-Object FullName)
@@ -251,9 +504,17 @@ try {
     $fileHashMap[$relP] = (Get-FileHash -LiteralPath $sf.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
   }
   Assert-SamAttApprovedConfigTemplatesComplete -RootDir $stageDir -ForbidExtraConfigFiles -FailureCode "SAMDEV_V14_CONFIG_TEMPLATE_MISSING"
-  foreach ($reqManifestTpl in @("Config/application.config.example.json", "Config/winsw-sam-att.template.xml")) {
+  foreach ($reqManifestTpl in @(
+    "Config/application.config.example.json",
+    "Config/winsw-sam-att.template.xml",
+    "Runtime/Node/node.exe",
+    "Runtime/Node/runtime-manifest.json",
+    "Service/WinSW/SamAttV2Standalone.exe",
+    "dependency-manifest.json",
+    "build-provenance.json"
+  )) {
     if (-not $fileHashMap.Contains($reqManifestTpl)) {
-      throw "SAMDEV_V14_INTEGRITY_MANIFEST_MISSING_TEMPLATE: '$reqManifestTpl' missing from file-integrity-manifest.json."
+      throw "SAMDEV_V14_INTEGRITY_MANIFEST_MISSING_ENTRY: '$reqManifestTpl' missing from file-integrity-manifest.json."
     }
   }
   if ($fileHashMap.Contains("Config/.env") -or $fileHashMap.Contains(".env")) {
@@ -272,29 +533,80 @@ try {
   if (-not (Test-Path -LiteralPath $bundleOutDir)) {
     New-Item -ItemType Directory -Path $bundleOutDir -Force | Out-Null
   }
-  $zipOutPath = Join-Path $bundleOutDir "sam-att-v2-standalone-samdev-v1.4-prebuilt.zip"
-  if (Test-Path -LiteralPath $zipOutPath) { Remove-Item -LiteralPath $zipOutPath -Force }
-  Add-Type -AssemblyName System.IO.Compression.FileSystem
-  [System.IO.Compression.ZipFile]::CreateFromDirectory($stageDir, $zipOutPath, [System.IO.Compression.CompressionLevel]::Optimal, $false)
 
-  $zipSha = (Get-FileHash -LiteralPath $zipOutPath -Algorithm SHA256).Hash.ToLowerInvariant()
-  [System.IO.File]::WriteAllText(($zipOutPath + ".sha256"), ("$zipSha  sam-att-v2-standalone-samdev-v1.4-prebuilt.zip`n"), $utf8NoBom)
+  $selfContainedZipName = "sam-att-v2-standalone-samdev-v1.4-windows-selfcontained.zip"
+  $selfContainedZipPath = Join-Path $bundleOutDir $selfContainedZipName
+  if (Test-Path -LiteralPath $selfContainedZipPath) { Remove-Item -LiteralPath $selfContainedZipPath -Force }
+  [System.IO.Compression.ZipFile]::CreateFromDirectory($stageDir, $selfContainedZipPath, [System.IO.Compression.CompressionLevel]::Optimal, $false)
 
-  # Clean-extract assembled prebuilt ZIP and verify SHA-256 integrity, Config templates, Scanner artifacts, and approved policy
+  # Verify ZIP structural security before publishing
+  $zipAudit = Assert-SamAttZipEntriesSafe -ZipPath $selfContainedZipPath -FailureCode "SAMDEV_V14_ZIP_SECURITY_FAILED"
+  Write-Host "[PASS] ZIP security verification passed: $($zipAudit.FileCount) files, $([Math]::Round($zipAudit.TotalUncompressedBytes / 1MB, 2)) MB uncompressed." -ForegroundColor Green
+
+  $zipSha = (Get-FileHash -LiteralPath $selfContainedZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+  [System.IO.File]::WriteAllText(($selfContainedZipPath + ".sha256"), ("$zipSha  $selfContainedZipName`n"), $utf8NoBom)
+
+  # Emit standalone provenance & SBOM copies alongside ZIP in CI release bundle directory
+  Copy-Item -LiteralPath (Join-Path $stageDir "build-provenance.json") -Destination (Join-Path $bundleOutDir "build-provenance.json") -Force
+  Copy-Item -LiteralPath (Join-Path $stageDir "runtime-manifest.json") -Destination (Join-Path $bundleOutDir "runtime-manifest.json") -Force
+  Copy-Item -LiteralPath (Join-Path $stageDir "dependency-manifest.json") -Destination (Join-Path $bundleOutDir "dependency-manifest.json") -Force
+
+  # Maintain backward-compatible prebuilt artifact filename pointing to the identical self-contained archive
+  $compatPrebuiltName = "sam-att-v2-standalone-samdev-v1.4-prebuilt.zip"
+  $compatPrebuiltPath = Join-Path $bundleOutDir $compatPrebuiltName
+  Copy-Item -LiteralPath $selfContainedZipPath -Destination $compatPrebuiltPath -Force
+  [System.IO.File]::WriteAllText(($compatPrebuiltPath + ".sha256"), ("$zipSha  $compatPrebuiltName`n"), $utf8NoBom)
+
+  # 7. Clean-extract assembled self-contained ZIP and verify SHA-256 integrity, offline private runtime boot, Config templates, Scanner artifacts, and approved policy
   $verifyExtractDir = Join-Path $ciTempRoot "verify_v14_pkg_extract"
-  [System.IO.Compression.ZipFile]::ExtractToDirectory($zipOutPath, $verifyExtractDir)
+  [System.IO.Compression.ZipFile]::ExtractToDirectory($selfContainedZipPath, $verifyExtractDir)
   Assert-SamAttApprovedConfigTemplatesComplete -RootDir $verifyExtractDir -ForbidExtraConfigFiles -FailureCode "SAMDEV_V14_EXTRACT_CONFIG_TEMPLATE_MISSING"
   Assert-SamAttScannerTimeCliIntegrity -RootDir $verifyExtractDir -FailureCode "SAMDEV_V14_EXTRACT_SCANNER_INTEGRITY_FAILED" -ReleaseCapability "SCANNER_TIME_CAPABLE"
   $extIntegrity = [System.IO.File]::ReadAllText((Join-Path $verifyExtractDir "file-integrity-manifest.json"), $utf8NoBom) | ConvertFrom-Json
-  foreach ($checkRel in @("Config/application.config.example.json", "Config/winsw-sam-att.template.xml", "release-manifest.json", "approved-releases.json")) {
+  foreach ($checkRel in @(
+    "Config/application.config.example.json",
+    "Config/winsw-sam-att.template.xml",
+    "Runtime/Node/node.exe",
+    "Runtime/Node/runtime-manifest.json",
+    "Service/WinSW/SamAttV2Standalone.exe",
+    "release-manifest.json",
+    "approved-releases.json",
+    "dependency-manifest.json",
+    "build-provenance.json"
+  )) {
     $expectedHash = [string]$extIntegrity.files.$checkRel
     $actualHash = (Get-FileHash -LiteralPath (Join-Path $verifyExtractDir ($checkRel.Replace('/', '\'))) -Algorithm SHA256).Hash.ToLowerInvariant()
     if ([string]::IsNullOrWhiteSpace($expectedHash) -or $actualHash -ne $expectedHash) {
-      throw "SAMDEV_V14_EXTRACT_HASH_MISMATCH: '$checkRel' hash mismatch in extracted prebuilt ZIP (expected=$expectedHash, actual=$actualHash)."
+      throw "SAMDEV_V14_EXTRACT_HASH_MISMATCH: '$checkRel' hash mismatch in extracted self-contained ZIP (expected=$expectedHash, actual=$actualHash)."
     }
   }
 
-  Write-Host "[PASS] SAM-DEV V1.4 prebuilt release bundle created and clean-extract verified: $zipOutPath (SHA-256: $zipSha)" -ForegroundColor Green
+  # 8. Offline Private Runtime Smoke Test (PATH completely scrubbed of system Node.js!)
+  $extractedNodeExe = Join-Path $verifyExtractDir "Runtime\Node\node.exe"
+  $prevPath2 = $env:PATH
+  $prevNodeEnv = $env:NODE_ENV
+  Push-Location $verifyExtractDir
+  try {
+    $env:PATH = $env:SystemRoot + "\System32;" + $env:SystemRoot
+    $env:NODE_ENV = "production"
+    $smokeCode = "import('express').then(()=>import('mysql2')).then(()=>import('dotenv')).then(()=>import('./backend/src/app.ts')).then((m)=>{ if(typeof m.createExpressApp!=='function') process.exit(2); console.log('OFFLINE_PRIVATE_BOOT_OK|' + process.version + '|' + process.arch + '|' + process.execPath); }).catch((e)=>{ console.error(e); process.exit(1); });"
+    $smokeOut = (& $extractedNodeExe --import tsx -e $smokeCode 2>&1)
+    if ($LASTEXITCODE -ne 0) {
+      throw "SAMDEV_V14_OFFLINE_PRIVATE_BOOT_FAILED: Private runtime offline smoke test failed (Exit=$LASTEXITCODE): $($smokeOut -join ' ')"
+    }
+    $smokeText = ($smokeOut -join "`n")
+    if ($smokeText -notmatch 'OFFLINE_PRIVATE_BOOT_OK\|v26\.13\.1\|x64\|') {
+      throw "SAMDEV_V14_OFFLINE_PRIVATE_BOOT_UNEXPECTED: Unexpected smoke output: $smokeText"
+    }
+    $global:LASTEXITCODE = 0
+  } finally {
+    $env:PATH = $prevPath2
+    $env:NODE_ENV = $prevNodeEnv
+    Pop-Location
+  }
+
+  $zipSizeMb = [Math]::Round((Get-Item -LiteralPath $selfContainedZipPath).Length / 1MB, 2)
+  Write-Host "[PASS] SAM-DEV V1.4 self-contained Windows release bundle verified offline: $selfContainedZipPath ($zipSizeMb MB, SHA-256: $zipSha)" -ForegroundColor Green
 } finally {
   if (Test-Path -LiteralPath $ciTempRoot) {
     Remove-Item -LiteralPath $ciTempRoot -Recurse -Force -ErrorAction SilentlyContinue

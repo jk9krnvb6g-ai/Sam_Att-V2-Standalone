@@ -56,12 +56,8 @@ if ($Mode -eq "RenderServiceXml" -and (-not $isDryRun)) {
     if (-not (Test-Path -LiteralPath $tpl -PathType Leaf)) {
         throw "SERVICE_TEMPLATE_MISSING: $tpl not found."
     }
-    if (-not (Test-Path -LiteralPath $paths.ServiceConfigDir)) {
-        New-Item -ItemType Directory -Path $paths.ServiceConfigDir -Force | Out-Null
-    }
-    $rawXml = [System.IO.File]::ReadAllText($tpl, [System.Text.UTF8Encoding]::new($false))
-    $renderedXml = $rawXml.Replace("{{SERVICE_ID}}", $ServiceName).Replace("{{APPLICATION_ROOT}}", $paths.ApplicationRoot).Replace("{{NODE_EXECUTABLE}}", $nodeRes.ExecutablePath).Replace("{{HTTPS_PORT}}", [string]$HttpsPort).Replace("{{SCANNER_AUTO_SCHEDULER_ENABLED}}", "false")
-    [System.IO.File]::WriteAllText($paths.ServiceXmlPath, $renderedXml, [System.Text.UTF8Encoding]::new($false))
+    $effDb = if ($envMap.ContainsKey("SAM_ATT_DB_ENGINE")) { $envMap["SAM_ATT_DB_ENGINE"] } else { "mysql" }
+    [void](Set-SamAttWinSWServiceFiles -Paths $paths -TemplateXmlPath $tpl -ServiceName $ServiceName -NodeExecutablePath $nodeRes.ExecutablePath -HttpsPort $HttpsPort -DbEngine $effDb)
 }
 
 if ($Mode -eq "SetNonSecret" -and (-not $isDryRun)) {

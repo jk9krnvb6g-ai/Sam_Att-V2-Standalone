@@ -18,7 +18,6 @@ import https from 'https';
 import http from 'http';
 import crypto from 'crypto';
 import express from 'express';
-import { createServer as createViteServer } from 'vite';
 import { loadConfig, validateProductionConfig } from './config/env.ts';
 import {
   runMigrations,
@@ -335,6 +334,7 @@ export async function startStandaloneServers(): Promise<{
 
   // ขั้นตอนที่ 6: ในโหมดพัฒนา (Development) ให้เชื่อมต่อ Vite Middleware
   if (cfg.nodeEnv !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',

@@ -382,7 +382,7 @@ export function loadCentralConfiguration(options?: {
         autoUpdate: false,
         webUpdateEnabled: cfg.deployment.webUpdateEnabled,
         channels: ['GITHUB_RELEASE', 'ZIP_UPLOAD', 'LOCAL_PACKAGE'],
-        maxUploadMb: Math.max(10, Math.min(1024, Number(centralJson?.update?.maxUploadMb || 250))),
+        maxUploadMb: Math.max(10, Math.min(1024, Number(centralJson?.update?.maxUploadMb || 512))),
         requireDetachedTrustAnchor: centralJson?.update?.requireDetachedTrustAnchor ?? true,
         resolvedUpdateDir: paths.updateDir,
       },

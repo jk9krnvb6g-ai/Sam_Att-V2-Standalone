@@ -4,6 +4,7 @@
 .DESCRIPTION
     Provides centralized management scoped strictly to SamAttV2Standalone under ApplicationRoot:
     - Actions: Status, Start, Stop, Restart, Logs, VerifyPolicy, QueueStatus
+    - Verifies private Node.js runtime integrity and strict boolean autoUpdate=false policy.
     - Never calls taskkill /F /IM node.exe or touches co-hosted hospital applications.
 #>
 [CmdletBinding(SupportsShouldProcess = $true)]
@@ -35,8 +36,10 @@ if (-not (Test-Path -LiteralPath $lockEnginePath -PathType Leaf)) { throw "LIFEC
 . $rootResolverPath
 . $lockEnginePath
 
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $isDryRun = ($DryRun -or $WhatIfPreference)
 $paths = Get-SamAttUnifiedPaths -ApplicationRoot $ApplicationRoot -CallerScriptRoot $scriptRoot
+$nodeRes = Resolve-SamAttPreferredNodeRuntime -Paths $paths
 
 $serviceState = "NOT_REGISTERED_OR_LINUX"
 $svcObj = $null
@@ -84,8 +87,9 @@ try {
     $autoUpdateDisabled = $false
     if (Test-Path -LiteralPath $paths.ApprovedReleasesPath -PathType Leaf) {
         try {
-            $pol = [System.IO.File]::ReadAllText($paths.ApprovedReleasesPath, [System.Text.UTF8Encoding]::new($false)) | ConvertFrom-Json
-            $autoUpdateDisabled = ($pol.autoUpdate -eq $false)
+            $pol = [System.IO.File]::ReadAllText($paths.ApprovedReleasesPath, $utf8NoBom) | ConvertFrom-Json
+            $autoProp = if ($null -ne $pol -and $pol -is [PSCustomObject]) { $pol.PSObject.Properties["autoUpdate"] } else { $null }
+            $autoUpdateDisabled = ($null -ne $autoProp -and ($autoProp.Value -is [bool]) -and $autoProp.Value -eq $false)
             $policyValid = $autoUpdateDisabled -and (-not [string]::IsNullOrWhiteSpace([string]$pol.allowedRepository))
         } catch {
             $policyValid = $false
@@ -98,6 +102,9 @@ try {
         applicationRoot      = $paths.ApplicationRoot
         serviceName          = $ServiceName
         serviceStatus        = $serviceState
+        privateRuntimeActive = [bool]$nodeRes.IsPrivate
+        runtimeVersion       = $nodeRes.Version
+        runtimeArch          = $nodeRes.Architecture
         pendingUpdateCount   = $pendingCount
         policyValid          = $policyValid
         autoUpdateDisabled   = $autoUpdateDisabled
@@ -108,7 +115,7 @@ try {
     if ($Json) {
         $output | ConvertTo-Json -Depth 5
     } else {
-        Write-SamAttDeployLog -Message "Manage ($Action): Service=$ServiceName Status=$serviceState PendingUpdates=$pendingCount PolicyValid=$policyValid" -Level "INFO"
+        Write-SamAttDeployLog -Message "Manage ($Action): Service=$ServiceName Status=$serviceState PrivateRuntime=$($nodeRes.IsPrivate) PendingUpdates=$pendingCount PolicyValid=$policyValid" -Level "INFO"
     }
 } finally {
     if ($null -ne $lockHandle) {

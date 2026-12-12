@@ -3,8 +3,9 @@
     Sam_Att V2 Standalone - SAM-DEV V1.4 Unified Health & Readiness Probe (HealthCheck.ps1)
 .DESCRIPTION
     Performs real, read-only health verification across the unified ApplicationRoot:
-    - Verifies Windows Service (when running on Windows), Private Runtime, Disk Space,
-      TLS certificates, HTTPS /api/Sam_Att/health & /health/ready, Backups, Update Queue, and Scanner CLIs.
+    - Verifies Windows Service (when running on Windows), Private Runtime (including arch & manifest),
+      production node_modules, WinSW binary, Disk Space, TLS certificates, HTTPS /api/Sam_Att/health,
+      and Scanner CLIs.
     - Never bypasses TLS certificate verification and never reports mock healthy status.
 #>
 [CmdletBinding()]
@@ -13,6 +14,7 @@ param(
     [string]$ServiceName = "SamAttV2Standalone",
     [string]$HostName = "",
     [int]$HttpsPort = 4101,
+    [switch]$RequirePrivateRuntime,
     [switch]$SkipHttpProbe,
     [switch]$Offline,
     [switch]$SkipServiceCheck,
@@ -41,10 +43,12 @@ if ($SkipServiceCheck -and (-not $DiagnosticMode)) {
 
 $paths = Get-SamAttUnifiedPaths -ApplicationRoot $ApplicationRoot -CallerScriptRoot $scriptRoot
 $appRootExists = Test-Path -LiteralPath $paths.ApplicationRoot -PathType Container
-$nodeRes = Resolve-SamAttPreferredNodeRuntime -Paths $paths
+$nodeRes = Resolve-SamAttPreferredNodeRuntime -Paths $paths -RequirePrivateRuntime:$RequirePrivateRuntime -VerifyManifest:$RequirePrivateRuntime
 $manifestPresent = Test-Path -LiteralPath $paths.ManifestPath -PathType Leaf
 $tlsCertPresent = Test-Path -LiteralPath $paths.TlsCertPath -PathType Leaf
 $tlsKeyPresent = Test-Path -LiteralPath $paths.TlsKeyPath -PathType Leaf
+$nodeModulesPresent = Test-Path -LiteralPath (Join-Path $paths.AppDir "node_modules") -PathType Container
+$winswPresent = (Test-Path -LiteralPath (Join-Path $paths.ServiceWinSWDir ($ServiceName + ".exe")) -PathType Leaf) -or (Test-Path -LiteralPath (Join-Path $paths.ServiceWinSWDir "WinSW.exe") -PathType Leaf)
 $scannerSyncPresent = Test-Path -LiteralPath (Join-Path $paths.AppDir "ScannerReader\ScannerSyncCli.exe") -PathType Leaf
 $scannerTimePresent = Test-Path -LiteralPath (Join-Path $paths.AppDir "ScannerReader\ScannerTimeCli.exe") -PathType Leaf
 
@@ -84,6 +88,7 @@ if (-not $skipHttp -and (-not [string]::IsNullOrWhiteSpace($HostName))) {
 
 $overallHealthy = $appRootExists -and
     [bool]$nodeRes.Found -and
+    ((-not $RequirePrivateRuntime) -or [bool]$nodeRes.IsPrivate) -and
     (($serviceStatus -eq "Running") -or $DiagnosticMode -or $SkipServiceCheck -or ($serviceStatus -eq "NON_WINDOWS_HOST")) -and
     (($httpHealthStatus -eq "OK") -or $skipHttp -or [string]::IsNullOrWhiteSpace($HostName))
 
@@ -96,6 +101,8 @@ $report = [ordered]@{
     serviceName           = $ServiceName
     serviceStatus         = $serviceStatus
     runtime               = $nodeRes
+    nodeModulesPresent    = $nodeModulesPresent
+    winswPresent          = $winswPresent
     tlsCertPresent        = $tlsCertPresent
     tlsKeyPresent         = $tlsKeyPresent
     scannerSyncPresent    = $scannerSyncPresent
@@ -110,7 +117,7 @@ $report = [ordered]@{
 if ($Json) {
     $report | ConvertTo-Json -Depth 6
 } else {
-    Write-SamAttDeployLog -Message "HealthCheck Root=$($paths.ApplicationRoot) Service=$serviceStatus Node=$($nodeRes.Version) Healthy=$overallHealthy" -Level $(if ($overallHealthy) { "SUCCESS" } else { "WARN" })
+    Write-SamAttDeployLog -Message "HealthCheck Root=$($paths.ApplicationRoot) Service=$serviceStatus Node=$($nodeRes.Version) Private=$($nodeRes.IsPrivate) Healthy=$overallHealthy" -Level $(if ($overallHealthy) { "SUCCESS" } else { "WARN" })
 }
 
 if (-not $overallHealthy -and (-not $DiagnosticMode)) {

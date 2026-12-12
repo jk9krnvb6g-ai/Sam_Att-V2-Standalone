@@ -930,7 +930,9 @@ jobs:
             "scripts\Stage_Build_Sam_Att.ps1",
             "scripts\UpdateWorker.ps1",
             "scripts\Register_UpdateWorker.ps1",
+            "scripts\Master_Migrate_SamAtt.ps1",
             "scripts\Build_SamDev_V14_Package_CI.ps1",
+            "scripts\Test_Live_Lifecycle_CI.ps1",
             "scripts\Test_Sandbox_Contract_Precheck_CI.ps1",
             "scripts\Test_Windows_Upgrade_CI.ps1",
             "scripts\Build_Verify_Release_CI.ps1",
@@ -1872,7 +1874,7 @@ jobs:
           }
           exit 0
 
-      - name: Verify SAM-DEV V1.4 Unified Lifecycle Scripts & Assemble Pre-Built Release Bundle
+      - name: Verify SAM-DEV V1.4 Self-Contained Runtime Package & Offline Private Boot
         shell: powershell
         env:
           SAM_ATT_GHA_RUNNER_TEMP: ${{ runner.temp }}
@@ -1882,6 +1884,19 @@ jobs:
           & .\scripts\Build_SamDev_V14_Package_CI.ps1 -WorkspaceRoot $PWD.Path -RunnerTempDir $env:SAM_ATT_GHA_RUNNER_TEMP -CommitSha $env:SAM_ATT_GHA_COMMIT_SHA
           if ($LASTEXITCODE -ne 0) {
             throw "Build_SamDev_V14_Package_CI.ps1 failed with exit code $LASTEXITCODE"
+          }
+          exit 0
+
+      - name: Execute Live Windows Self-Contained Lifecycle, WinSW Service, Backup/Restore, Migration & Negative Tests
+        shell: powershell
+        env:
+          SAM_ATT_GHA_RUNNER_TEMP: ${{ runner.temp }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $selfContainedZip = Join-Path $env:SAM_ATT_GHA_RUNNER_TEMP "sam_att_ci_release_bundle\sam-att-v2-standalone-samdev-v1.4-windows-selfcontained.zip"
+          & .\scripts\Test_Live_Lifecycle_CI.ps1 -WorkspaceRoot $PWD.Path -RunnerTempDir $env:SAM_ATT_GHA_RUNNER_TEMP -SelfContainedZipPath $selfContainedZip
+          if ($LASTEXITCODE -ne 0) {
+            throw "Test_Live_Lifecycle_CI.ps1 failed with exit code $LASTEXITCODE"
           }
           exit 0
 

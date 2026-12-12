@@ -47,12 +47,18 @@ export interface ZipInspectionLimits {
 }
 
 const DEFAULT_LIMITS: Required<ZipInspectionLimits> = {
-  maxArchiveBytes: 250 * 1024 * 1024,
-  maxEntries: 10000,
-  maxSingleFileBytes: 64 * 1024 * 1024,
-  maxTotalUncompressedBytes: 350 * 1024 * 1024,
+  maxArchiveBytes: 512 * 1024 * 1024,
+  maxEntries: 50000,
+  maxSingleFileBytes: 128 * 1024 * 1024,
+  maxTotalUncompressedBytes: 1024 * 1024 * 1024,
   maxCompressionRatio: 200,
 };
+
+const WINDOWS_RESERVED_DEVICE_NAMES = new Set([
+  'CON', 'PRN', 'AUX', 'NUL',
+  'COM1', 'COM2', 'COM3', 'COM4', 'COM5', 'COM6', 'COM7', 'COM8', 'COM9',
+  'LPT1', 'LPT2', 'LPT3', 'LPT4', 'LPT5', 'LPT6', 'LPT7', 'LPT8', 'LPT9',
+]);
 
 const CRC32_TABLE = (() => {
   const table = new Uint32Array(256);
@@ -107,8 +113,35 @@ export function normalizeAndValidateZipEntryPath(rawName: string): string {
     if (/^[A-Za-z]:/.test(seg)) {
       throw createZipError('ZIP_SLIP_REJECTED', `ZIP_SLIP_REJECTED: Unsafe drive segment in '${rawName}'`);
     }
+    if (seg.endsWith(' ') || seg.endsWith('.')) {
+      throw createZipError('ZIP_SLIP_REJECTED', `ZIP_SLIP_REJECTED: Trailing space or dot in ZIP entry '${rawName}'`);
+    }
+    const baseName = seg.split('.')[0].toUpperCase();
+    if (WINDOWS_RESERVED_DEVICE_NAMES.has(baseName)) {
+      throw createZipError(
+        'ZIP_SLIP_REJECTED',
+        `ZIP_SLIP_REJECTED: Windows reserved device name '${seg}' in ZIP entry '${rawName}'`
+      );
+    }
   }
   return segments.join('/');
+}
+
+export function computeFileSha256Chunked(filePath: string): string {
+  const resolved = path.resolve(filePath);
+  const hash = crypto.createHash('sha256');
+  const fd = fs.openSync(resolved, 'r');
+  try {
+    const chunk = Buffer.allocUnsafe(65536);
+    while (true) {
+      const bytesRead = fs.readSync(fd, chunk, 0, chunk.length, null);
+      if (bytesRead <= 0) break;
+      hash.update(bytesRead === chunk.length ? chunk : chunk.subarray(0, bytesRead));
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return hash.digest('hex');
 }
 
 /**

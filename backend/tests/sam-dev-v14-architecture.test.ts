@@ -676,7 +676,9 @@ test('SAM-DEV V1.4 Unified Standalone Architecture Verification Suite', async (t
       'scripts/Migrate.ps1',
       'scripts/Uninstall.ps1',
       'scripts/RootResolver.ps1',
+      'scripts/Master_Migrate_SamAtt.ps1',
       'scripts/Build_SamDev_V14_Package_CI.ps1',
+      'scripts/Test_Live_Lifecycle_CI.ps1',
       'application-manifest.json',
       'Config/application.config.example.json',
       'Config/winsw-sam-att.template.xml',
@@ -692,6 +694,7 @@ test('SAM-DEV V1.4 Unified Standalone Architecture Verification Suite', async (t
       'docs/IMPLEMENTATION-STATUS.md',
       'docs/SCANNER_TIME_MANAGEMENT.md',
       'docs/CLEANUP-REPORT.md',
+      'docs/HOTFIX-07-REPORT.md',
       'docs/api.openapi.yaml',
     ];
 
@@ -710,7 +713,9 @@ test('SAM-DEV V1.4 Unified Standalone Architecture Verification Suite', async (t
       'scripts/Migrate.ps1',
       'scripts/Uninstall.ps1',
       'scripts/RootResolver.ps1',
+      'scripts/Master_Migrate_SamAtt.ps1',
       'scripts/Build_SamDev_V14_Package_CI.ps1',
+      'scripts/Test_Live_Lifecycle_CI.ps1',
       'scripts/UpdateWorker.ps1',
     ];
     for (const ps of psScripts) {
@@ -725,10 +730,103 @@ test('SAM-DEV V1.4 Unified Standalone Architecture Verification Suite', async (t
     const approved = JSON.parse(readRepoFile('approved-releases.json'));
     assert.equal(approved.autoUpdate, false);
 
+    const serverTs = readRepoFile('backend/src/server.ts');
+    assert.equal(
+      /^\s*import\s+.*from\s+['"]vite['"]/m.test(serverTs),
+      false,
+      'backend/src/server.ts must not statically import dev-only vite at top level'
+    );
+    assert.ok(
+      serverTs.includes("await import('vite')"),
+      'backend/src/server.ts must lazily import vite only in non-production mode'
+    );
+
     const scannerExeSha = crypto
       .createHash('sha256')
       .update(fs.readFileSync(path.resolve(process.cwd(), 'ScannerReader/ScannerSyncCli.exe')))
       .digest('hex');
     assert.equal(scannerExeSha, '40b7d07642d907328b3c02e054599f7a13a6b58a85df9e2b8fb3ea48a0181db2');
+  });
+
+  await t.test('HOTFIX #07: ZIP util rejects Windows reserved names, streamed upload enforces size cap, and release promotion locks autoUpdate=false', async () => {
+    const { Readable } = await import('stream');
+    const {
+      normalizeAndValidateZipEntryPath,
+      createDeterministicZipBuffer,
+    } = await import('../src/modules/deployment/zipUtil.ts');
+    const {
+      storeUploadedZipStream,
+      promoteVerifiedReleaseToPolicy,
+    } = await import('../src/modules/deployment/universalUpdateEngine.ts');
+
+    // 1. Windows reserved device names rejected
+    for (const badPath of ['App/CON', 'App/PRN.txt', 'App/AUX.json', 'App/NUL', 'App/COM1.log', 'App/LPT9.dat']) {
+      assert.throws(
+        () => normalizeAndValidateZipEntryPath(badPath),
+        /ZIP_SLIP_REJECTED/,
+        `Reserved Windows device name must be rejected: ${badPath}`
+      );
+    }
+
+    // 2. Streamed upload enforces size limit and computes SHA-256 cleanly
+    const isoRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sam-att-hf07-stream-'));
+    const prevDeploymentsDir = process.env.SAM_ATT_DEPLOYMENTS_DIR;
+    const prevUpdatePolicyDir = process.env.SAM_ATT_UPDATE_POLICY_DIR;
+    const prevApprovedFile = process.env.SAM_ATT_APPROVED_RELEASES_FILE;
+    delete process.env.SAM_ATT_DEPLOYMENTS_DIR;
+    delete process.env.SAM_ATT_UPDATE_POLICY_DIR;
+    delete process.env.SAM_ATT_APPROVED_RELEASES_FILE;
+    try {
+      const policyPath = path.join(isoRoot, 'Update', 'Policy', 'approved-releases.json');
+      const pkg = createSignedPackageZip({ version: '2.0.2-hf07' });
+
+      // Controlled promotion writes Update/Policy/approved-releases.json and strictly locks autoUpdate=false
+      const promoted = promoteVerifiedReleaseToPolicy({
+        releaseId: 'rel-2.0.2-hf07',
+        version: pkg.version,
+        commitSha: pkg.commitSha,
+        artifactSha256: pkg.archiveSha256,
+        provenance: 'GitHub Actions CI Verified Artifact',
+        promotedBy: 'ci_admin',
+        applicationRoot: isoRoot,
+      });
+      assert.equal(promoted.autoUpdate, false);
+      assert.equal(promoted.policyPath, policyPath);
+      const writtenPolicy = JSON.parse(fs.readFileSync(policyPath, 'utf8'));
+      assert.strictEqual(writtenPolicy.autoUpdate, false);
+      assert.equal(writtenPolicy.approvedReleases.length, 1);
+
+      // Streamed upload succeeds and matches promoted trust anchor in unified Update/Policy
+      const uploaded = await storeUploadedZipStream({
+        originalFileName: 'sam-att-v2.0.2-hf07.zip',
+        stream: Readable.from([pkg.zipBuffer.subarray(0, 64), pkg.zipBuffer.subarray(64)]),
+        maxBytes: 10 * 1024 * 1024,
+        applicationRoot: isoRoot,
+      });
+      assert.equal(uploaded.streamSha256, pkg.archiveSha256);
+      assert.equal(uploaded.inspection.valid, true, JSON.stringify(uploaded.inspection.errors));
+      assert.equal(uploaded.inspection.trustAnchorStatus, 'APPROVED_POLICY_MATCH');
+
+      // Oversized stream rejected with ZIP_TOO_LARGE (HTTP 413)
+      const hugeChunk = Buffer.alloc(2 * 1024 * 1024, 0x50);
+      await assert.rejects(
+        () =>
+          storeUploadedZipStream({
+            originalFileName: 'oversize.zip',
+            stream: Readable.from([hugeChunk]),
+            maxBytes: 1024 * 1024,
+            applicationRoot: isoRoot,
+          }),
+        (err: unknown) => (err as { code?: string; statusCode?: number })?.code === 'ZIP_TOO_LARGE' && (err as { statusCode?: number })?.statusCode === 413
+      );
+    } finally {
+      if (prevDeploymentsDir === undefined) delete process.env.SAM_ATT_DEPLOYMENTS_DIR;
+      else process.env.SAM_ATT_DEPLOYMENTS_DIR = prevDeploymentsDir;
+      if (prevUpdatePolicyDir === undefined) delete process.env.SAM_ATT_UPDATE_POLICY_DIR;
+      else process.env.SAM_ATT_UPDATE_POLICY_DIR = prevUpdatePolicyDir;
+      if (prevApprovedFile === undefined) delete process.env.SAM_ATT_APPROVED_RELEASES_FILE;
+      else process.env.SAM_ATT_APPROVED_RELEASES_FILE = prevApprovedFile;
+      fs.rmSync(isoRoot, { recursive: true, force: true });
+    }
   });
 });

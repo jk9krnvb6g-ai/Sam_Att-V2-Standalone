@@ -124,7 +124,9 @@ import {
   enqueueUniversalPackageUpdate,
   inspectUpdatePackageFile,
   listLocalDownloadPackages,
+  promoteVerifiedReleaseToPolicy,
   storeUploadedZipPackage,
+  storeUploadedZipStream,
 } from '../deployment/universalUpdateEngine.ts';
 import {
   listUnifiedBackups,
@@ -4628,6 +4630,197 @@ settingsRouter.post(
         fileName: result.fileName,
         inspection: result.inspection,
         canonical21UpdateSteps: CANONICAL_21_UPDATE_STEPS,
+        requestId: req.requestId,
+      });
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code;
+      const statusCode = (err as { statusCode?: number })?.statusCode;
+      if (code && statusCode) {
+        res.status(statusCode).json({
+          error: code,
+          message: err instanceof Error ? err.message : code,
+          requestId: req.requestId,
+        });
+        return;
+      }
+      next(err);
+    }
+  }
+);
+
+settingsRouter.post(
+  '/management/packages/upload-stream',
+  requireAuth,
+  requireRoles('ADMIN'),
+  async (req, res, next) => {
+    try {
+      const csrfCheck = validateSameOriginForMutation(req);
+      if (!csrfCheck.ok) {
+        res.status(403).json({
+          error: csrfCheck.errorCode,
+          message: csrfCheck.message,
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const rawHeaderFileName = req.headers['x-package-filename'];
+      const fileName = String(
+        (Array.isArray(rawHeaderFileName) ? rawHeaderFileName[0] : rawHeaderFileName) ||
+          req.query?.fileName ||
+          ''
+      ).trim();
+
+      if (!fileName) {
+        res.status(400).json({
+          error: 'MISSING_UPLOAD_FILENAME',
+          message: 'กรุณาระบุชื่อไฟล์แพ็กเกจผ่าน Header X-Package-Filename หรือ query fileName',
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const centralCfg = loadCentralConfiguration();
+      const maxUploadBytes = centralCfg.domains.update.maxUploadMb * 1024 * 1024;
+      const contentLenHeader = Number(req.headers['content-length'] || 0);
+      if (Number.isFinite(contentLenHeader) && contentLenHeader > maxUploadBytes) {
+        res.status(413).json({
+          error: 'ZIP_TOO_LARGE',
+          message: `ขนาดไฟล์เกินขีดจำกัดสูงสุด (${centralCfg.domains.update.maxUploadMb} MB)`,
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const result = await storeUploadedZipStream({
+        originalFileName: fileName,
+        stream: req,
+        maxBytes: maxUploadBytes,
+      });
+
+      await writeAuditLog({
+        requestId: req.requestId,
+        actorUsername: req.user!.username,
+        actorRole: req.user!.role,
+        ipAddress: req.ip || '127.0.0.1',
+        action: 'UPDATE_PACKAGE_STREAM_UPLOADED',
+        targetType: 'DEPLOYMENT_PACKAGE',
+        targetId: result.fileName,
+        result: result.inspection.valid ? 'SUCCESS' : 'FAILURE',
+        errorCode: result.inspection.valid ? null : result.inspection.errors[0]?.code || 'PACKAGE_REJECTED',
+        detail: {
+          bytesWritten: result.bytesWritten,
+          archiveSha256: result.streamSha256,
+          trustAnchorStatus: result.inspection.trustAnchorStatus,
+          valid: result.inspection.valid,
+        },
+      });
+
+      if (!result.inspection.valid) {
+        res.status(400).json({
+          error: result.inspection.errors[0]?.code || 'PACKAGE_VERIFICATION_FAILED',
+          message: result.inspection.errors[0]?.messageThai || 'แพ็กเกจไม่ผ่านการตรวจสอบความปลอดภัย',
+          inspection: result.inspection,
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      res.status(201).json({
+        fileName: result.fileName,
+        bytesWritten: result.bytesWritten,
+        streamSha256: result.streamSha256,
+        inspection: result.inspection,
+        canonical21UpdateSteps: CANONICAL_21_UPDATE_STEPS,
+        requestId: req.requestId,
+      });
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code;
+      const statusCode = (err as { statusCode?: number })?.statusCode;
+      if (code && statusCode) {
+        res.status(statusCode).json({
+          error: code,
+          message: err instanceof Error ? err.message : code,
+          requestId: req.requestId,
+        });
+        return;
+      }
+      next(err);
+    }
+  }
+);
+
+settingsRouter.post(
+  '/management/releases/promote',
+  requireAuth,
+  requireRoles('ADMIN'),
+  async (req, res, next) => {
+    try {
+      const csrfCheck = validateSameOriginForMutation(req);
+      if (!csrfCheck.ok) {
+        res.status(403).json({
+          error: csrfCheck.errorCode,
+          message: csrfCheck.message,
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const releaseId = String(req.body?.releaseId || '').trim();
+      const reauth = await verifyActorReauthentication({
+        userId: req.user!.id,
+        username: req.user!.username,
+        role: req.user!.role,
+        ipAddress: req.ip || '127.0.0.1',
+        requestId: req.requestId,
+        operationName: 'PROMOTE_APPROVED_RELEASE',
+        targetType: 'RELEASE_POLICY',
+        targetId: releaseId || 'approved-releases',
+        confirmPassword: req.body?.confirmPassword ?? req.body?.adminPassword,
+        impactAcknowledged: req.body?.impactAcknowledged,
+      });
+      if (!reauth.ok) {
+        res.status(reauth.statusCode || 401).json({
+          error: reauth.errorCode,
+          message: reauth.message,
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const promoted = promoteVerifiedReleaseToPolicy({
+        releaseId,
+        version: String(req.body?.version || '').trim(),
+        releaseTag: req.body?.releaseTag ? String(req.body.releaseTag).trim() : undefined,
+        commitSha: String(req.body?.commitSha || '').trim(),
+        artifactSha256: String(req.body?.artifactSha256 || '').trim(),
+        provenance: String(req.body?.provenance || '').trim(),
+        notes: req.body?.notes ? String(req.body.notes).trim() : undefined,
+        promotedBy: req.user!.username,
+      });
+
+      await writeAuditLog({
+        requestId: req.requestId,
+        actorUsername: req.user!.username,
+        actorRole: req.user!.role,
+        ipAddress: req.ip || '127.0.0.1',
+        action: 'APPROVED_RELEASE_PROMOTED',
+        targetType: 'RELEASE_POLICY',
+        targetId: promoted.promotedEntry.id,
+        result: 'SUCCESS',
+        detail: {
+          version: promoted.promotedEntry.version,
+          commitSha: promoted.promotedEntry.commitSha,
+          artifactSha256: promoted.promotedEntry.artifactSha256,
+          provenance: promoted.promotedEntry.provenance,
+          autoUpdate: false,
+        },
+      });
+
+      res.status(200).json({
+        promoted: promoted.promotedEntry,
+        totalApprovedCount: promoted.totalApprovedCount,
+        autoUpdate: false,
         requestId: req.requestId,
       });
     } catch (err: unknown) {

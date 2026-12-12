@@ -44,7 +44,10 @@
   "runtime": {
     "nodeRange": ">=22.0.0 <27.0.0",
     "targetNodeVersion": "26.13.1",
+    "targetNodeArch": "x64",
     "privateRuntimePreferred": true,
+    "requirePrivateRuntime": true,
+    "winswVersion": "2.12.0",
     "scannerRuntime": "net10.0-windows-x86",
     "powershellMinimum": "5.1"
   },
@@ -55,6 +58,7 @@
   },
   "serviceTemplatePath": "Config/winsw-sam-att.template.xml",
   "managementScriptsDir": "scripts",
+  "masterMigrationScript": "scripts/Master_Migrate_SamAtt.ps1",
   "managementScripts": [
     "scripts/Install.ps1",
     "scripts/Configure.ps1",

@@ -5,10 +5,10 @@
     Creates verified, non-recursive backups inside <ApplicationRoot>\Backups (or configured ExternalBackupDestination):
     - Supports -BackupType Application | Database | Full
     - Prevents backup-of-backup recursion by excluding Backups\, Update\Downloads\, Update\Staging\, Logs\, caches
-    - Checks free disk space before writing
-    - Passes MariaDB/MySQL credentials strictly via temporary --defaults-extra-file (deleted in finally, zero CLI password exposure)
-    - Generates SHA-256 manifest + RESTORE_INSTRUCTIONS.md and supports AES-256-GCM encryption via Certs\backup-archive.key
-    - Cleans up older backups beyond -RetentionCount safely
+    - Estimates source size and checks free disk space before writing
+    - Passes MariaDB/MySQL credentials strictly via temporary ACL-hardened --defaults-extra-file (deleted in finally)
+    - Generates per-file SHA-256 manifest + RESTORE_INSTRUCTIONS.md and supports AES-256-GCM encryption
+    - Preserves protected / known-good snapshots during retention cleanup
 #>
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
@@ -17,6 +17,8 @@ param(
     [string]$ApplicationRoot = "",
     [string]$ExternalBackupDestination = "",
     [int]$RetentionCount = 10,
+    [Int64]$MinimumFreeSpaceMB = 512,
+    [switch]$ProtectSnapshot,
     [switch]$Encrypt,
     [string]$EncryptionKeyPath = "",
     [string]$DumpExecutablePath = "",
@@ -46,6 +48,7 @@ if ($RetentionCount -lt 1 -or $RetentionCount -gt 365) {
     throw "INVALID_RETENTION_COUNT: RetentionCount must be between 1 and 365."
 }
 
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $isDryRun = ($DryRun -or $WhatIfPreference)
 $paths = Get-SamAttUnifiedPaths -ApplicationRoot $ApplicationRoot -CallerScriptRoot $scriptRoot -ExternalBackupDestination $ExternalBackupDestination
 
@@ -75,15 +78,23 @@ if ($Encrypt -and (-not $nodeRes.Found)) {
     throw "ENCRYPTION_RUNTIME_MISSING: AES-256-GCM encryption requires Node.js (>=22 <27) inside Runtime\Node or system."
 }
 
-$diskFreeGb = $null
+# Estimate required free space based on actual source footprint
+$estimatedSourceBytes = [Int64]0
+if ($BackupType -eq "Application" -or $BackupType -eq "Full") {
+    $estimatedSourceBytes += Get-SamAttDirectorySizeBytes -DirectoryPath $paths.AppDir -ExcludeDirNames @(".git", "tests", ".cache")
+    $estimatedSourceBytes += Get-SamAttDirectorySizeBytes -DirectoryPath $paths.ConfigDir
+    $estimatedSourceBytes += Get-SamAttDirectorySizeBytes -DirectoryPath $paths.CertsDir
+    $estimatedSourceBytes += Get-SamAttDirectorySizeBytes -DirectoryPath $paths.ServiceDir
+}
+$minFloorBytes = [Int64]$MinimumFreeSpaceMB * 1MB
+$estimatedNeededBytes = [Int64][Math]::Ceiling([double]$estimatedSourceBytes * 1.5)
+$requiredFreeBytes = [Math]::Max($minFloorBytes, $estimatedNeededBytes)
+
+$diskCheck = $null
 try {
-    $rootDrive = [System.IO.Path]::GetPathRoot($paths.ApplicationRoot)
-    if (-not [string]::IsNullOrWhiteSpace($rootDrive) -and $rootDrive.Length -ge 2) {
-        $driveObj = [System.IO.DriveInfo]::new($rootDrive)
-        $diskFreeGb = [Math]::Round(($driveObj.AvailableFreeSpace / 1GB), 2)
-    }
+    $diskCheck = Test-SamAttFreeDiskSpace -TargetPath $targetOutputRoot -RequiredBytes $requiredFreeBytes
 } catch {
-    $diskFreeGb = $null
+    $diskCheck = $null
 }
 
 $excludedFolders = @("Backups", "Update\Downloads", "Update\Staging", "Logs", ".git", "node_modules\.cache", ".cache")
@@ -94,15 +105,18 @@ $summary = [ordered]@{
     destinationDir       = $targetOutputRoot
     externalDestination  = $paths.ExternalBackupDestination
     retentionCount       = $RetentionCount
+    protectedSnapshot    = [bool]$ProtectSnapshot
     encrypted            = [bool]$Encrypt
     dryRun               = $isDryRun
-    diskFreeGb           = $diskFreeGb
+    diskFreeGb           = if ($null -ne $diskCheck) { $diskCheck.AvailableGB } else { $null }
+    requiredFreeGb       = [Math]::Round($requiredFreeBytes / 1GB, 2)
     excludedFolders      = $excludedFolders
     archivePath          = $null
     sha256               = $null
     sha256FilePath       = $null
     instructionsPath     = $null
     removedOldBackups    = 0
+    preservedProtected   = 0
     ok                   = $false
 }
 
@@ -112,13 +126,13 @@ if ($isDryRun) {
     if ($Json) {
         $summary | ConvertTo-Json -Depth 5
     } else {
-        Write-SamAttDeployLog -Message "[DRY-RUN] Backup ($BackupType) planned -> $($summary.archivePath) (excluding $($excludedFolders -join ', '))" -Level "INFO"
+        Write-SamAttDeployLog -Message "[DRY-RUN] Backup ($BackupType) planned -> $($summary.archivePath) (Required=$($summary.requiredFreeGb)GB)" -Level "INFO"
     }
     exit 0
 }
 
-if ($null -ne $diskFreeGb -and $diskFreeGb -lt 0.5) {
-    throw "INSUFFICIENT_DISK_SPACE: Available free disk space ($diskFreeGb GB) is below minimum 0.5 GB threshold."
+if ($null -ne $diskCheck -and (-not $diskCheck.Ok)) {
+    throw "INSUFFICIENT_DISK_SPACE: Drive $($diskCheck.DriveName) has $($diskCheck.AvailableGB) GB free, required $($diskCheck.RequiredGB) GB for Backup ($BackupType)."
 }
 
 $lockHandle = $null
@@ -135,17 +149,24 @@ try {
     New-Item -ItemType Directory -Path $stagingWorkDir -Force | Out-Null
 
     $dbDumpFile = $null
+    $dbDumpSha256 = $null
+    $dbDumpBytes = [Int64]0
     $dbEngine = if ($envVars.ContainsKey("SAM_ATT_DB_ENGINE")) { $envVars["SAM_ATT_DB_ENGINE"] } else { "mysql" }
     $dbVersion = "unknown"
 
     if ($BackupType -eq "Database" -or $BackupType -eq "Full") {
-        if ($dbEngine -eq "sqlite_sandbox") {
+        if ($dbEngine -eq "sqlite_sandbox" -or $dbEngine -eq "sqlite") {
             $sqliteSrc = if ($envVars.ContainsKey("SAM_ATT_SQLITE_PATH")) { $envVars["SAM_ATT_SQLITE_PATH"] } else { Join-Path $paths.DataDir "sam_att.sqlite" }
             if (-not (Test-Path -LiteralPath $sqliteSrc -PathType Leaf)) {
                 throw "BACKUP_DB_SOURCE_MISSING: SQLite database file not found at '$sqliteSrc'."
             }
             $dbDumpFile = Join-Path $stagingWorkDir "database_sqlite_backup.sqlite"
             Copy-Item -LiteralPath $sqliteSrc -Destination $dbDumpFile -Force
+            $dbDumpBytes = [Int64](Get-Item -LiteralPath $dbDumpFile).Length
+            if ($dbDumpBytes -lt 16) {
+                throw "BACKUP_DB_EMPTY: SQLite backup file '$dbDumpFile' is unexpectedly small ($dbDumpBytes bytes)."
+            }
+            $dbDumpSha256 = (Get-FileHash -LiteralPath $dbDumpFile -Algorithm SHA256).Hash.ToLowerInvariant()
         } else {
             $dumpExe = $DumpExecutablePath
             if ([string]::IsNullOrWhiteSpace($dumpExe)) {
@@ -175,10 +196,13 @@ try {
                 ("user=" + $dbUser),
                 ("password=" + $dbPass)
             ) -join "`n"
-            [System.IO.File]::WriteAllText($defaultsExtraFile, $cnfLines + "`n", [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::WriteAllText($defaultsExtraFile, $cnfLines + "`n", $utf8NoBom)
             if (Get-Command icacls.exe -ErrorAction SilentlyContinue) {
-                & icacls.exe $defaultsExtraFile /inheritance:r /grant:r "SYSTEM:(R)" "Administrators:(R)" | Out-Null
-                $global:LASTEXITCODE = 0
+                $currSid = "*" + [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+                $aclOut = & icacls.exe $defaultsExtraFile /inheritance:r /grant:r "SYSTEM:(F)" /grant:r "Administrators:(F)" /grant:r "${currSid}:(R)" 2>&1
+                if ($LASTEXITCODE -ne 0) {
+                    throw "BACKUP_CNF_ACL_FAILED: Failed to lock down temporary defaults-extra-file (Exit=$LASTEXITCODE): $($aclOut -join ' ')"
+                }
             }
 
             $dbDumpFile = Join-Path $stagingWorkDir ("{0}.sql" -f $dbName)
@@ -195,9 +219,11 @@ try {
             if ($dumpRes.ExitCode -ne 0 -or (-not (Test-Path -LiteralPath $dbDumpFile -PathType Leaf))) {
                 throw "DB_DUMP_FAILED: Database dump did not produce output file."
             }
-            if ((Get-Item -LiteralPath $dbDumpFile).Length -lt 32) {
-                throw "DB_DUMP_EMPTY: Database dump file '$dbDumpFile' is unexpectedly small."
+            $dbDumpBytes = [Int64](Get-Item -LiteralPath $dbDumpFile).Length
+            if ($dbDumpBytes -lt 32) {
+                throw "DB_DUMP_EMPTY: Database dump file '$dbDumpFile' is unexpectedly small ($dbDumpBytes bytes)."
             }
+            $dbDumpSha256 = (Get-FileHash -LiteralPath $dbDumpFile -Algorithm SHA256).Hash.ToLowerInvariant()
         }
     }
 
@@ -206,7 +232,6 @@ try {
         New-Item -ItemType Directory -Path $appStage -Force | Out-Null
         if (Test-Path -LiteralPath $paths.AppDir -PathType Container) {
             Invoke-SamAttRobocopyMirror -SourceDir $paths.AppDir -DestDir $appStage -Mirror -ExtraExcludeRootDirs @(".git", "tests", ".cache", "node_modules\.cache") | Out-Null
-            $global:LASTEXITCODE = 0
         }
         foreach ($cfgSub in @("Config", "Certs", "Service")) {
             $srcSub = Join-Path $paths.ApplicationRoot $cfgSub
@@ -214,9 +239,23 @@ try {
                 $dstSub = Join-Path $stagingWorkDir $cfgSub
                 New-Item -ItemType Directory -Path $dstSub -Force | Out-Null
                 Invoke-SamAttRobocopyMirror -SourceDir $srcSub -DestDir $dstSub -Mirror -ExtraExcludeRootDirs @("logs", ".cache") -ExcludeFilePatterns @() | Out-Null
-                $global:LASTEXITCODE = 0
             }
         }
+    }
+
+    # Ensure defaults-extra-file is removed BEFORE hashing or zipping stagingWorkDir
+    if ($null -ne $defaultsExtraFile -and (Test-Path -LiteralPath $defaultsExtraFile)) {
+        Remove-Item -LiteralPath $defaultsExtraFile -Force
+        $defaultsExtraFile = $null
+    }
+
+    # Build per-file SHA-256 inventory inside backup-manifest.json
+    $fileHashes = [ordered]@{}
+    $stagedFiles = @(Get-ChildItem -LiteralPath $stagingWorkDir -Recurse -File | Sort-Object FullName)
+    foreach ($sf in $stagedFiles) {
+        if ($sf.Name -eq "backup-manifest.json" -or $sf.Name -eq "RESTORE_INSTRUCTIONS.md") { continue }
+        $relPath = $sf.FullName.Substring($stagingWorkDir.Length).TrimStart('\', '/').Replace('\', '/')
+        $fileHashes[$relPath] = (Get-FileHash -LiteralPath $sf.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
     }
 
     $manifestObj = [ordered]@{
@@ -229,10 +268,15 @@ try {
         databaseVersion      = $dbVersion
         excludedPaths        = $excludedFolders
         hasDatabaseDump      = ($null -ne $dbDumpFile)
+        databaseDumpBytes    = $dbDumpBytes
+        databaseDumpSha256   = $dbDumpSha256
         encrypted            = [bool]$Encrypt
+        protectedSnapshot    = [bool]$ProtectSnapshot
         autoRestoreEnabled   = $false
+        fileCount            = $fileHashes.Count
+        fileHashes           = $fileHashes
     }
-    [System.IO.File]::WriteAllText((Join-Path $stagingWorkDir "backup-manifest.json"), (($manifestObj | ConvertTo-Json -Depth 5) + "`n"), [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText((Join-Path $stagingWorkDir "backup-manifest.json"), (($manifestObj | ConvertTo-Json -Depth 6) + "`n"), $utf8NoBom)
 
     $restoreMd = @(
         "# Sam_Att V2 Standalone - Backup Restore Instructions (SAM-DEV V1.4)",
@@ -240,10 +284,16 @@ try {
         "- Backup Type: $BackupType",
         "- Created At (UTC): $($manifestObj.createdAt)",
         "- Encryption: " + $(if ($Encrypt) { "AES-256-GCM (requires Certs\backup-archive.key)" } else { "Plain ZIP with SHA-256 verification" }),
+        "- File Inventory Count: $($fileHashes.Count)",
         "",
         "## Verify Integrity Before Restore",
         '```powershell',
         ".\Restore.ps1 -Mode Verify -BackupPath `"<archive_path>`"",
+        '```',
+        "",
+        "## Isolated Recovery Test (Recommended Before Production Restore)",
+        '```powershell',
+        ".\Restore.ps1 -Mode IsolatedRecoveryTest -BackupPath `"<archive_path>`" -TargetDatabase `"<isolated_recovery_db>`"",
         '```',
         "",
         "## Controlled Restore (Requires Explicit Confirmation)",
@@ -251,13 +301,7 @@ try {
         ".\Restore.ps1 -Mode Restore${BackupType} -BackupPath `"<archive_path>`" -ConfirmRestore",
         '```'
     ) -join "`n"
-    [System.IO.File]::WriteAllText((Join-Path $stagingWorkDir "RESTORE_INSTRUCTIONS.md"), ($restoreMd + "`n"), [System.Text.UTF8Encoding]::new($false))
-
-    # Ensure defaults-extra-file is removed BEFORE zipping stagingWorkDir
-    if ($null -ne $defaultsExtraFile -and (Test-Path -LiteralPath $defaultsExtraFile)) {
-        Remove-Item -LiteralPath $defaultsExtraFile -Force
-        $defaultsExtraFile = $null
-    }
+    [System.IO.File]::WriteAllText((Join-Path $stagingWorkDir "RESTORE_INSTRUCTIONS.md"), ($restoreMd + "`n"), $utf8NoBom)
 
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $plainZipPath = Join-Path $targetOutputRoot ("{0}.zip" -f $baseArchiveName)
@@ -270,10 +314,13 @@ try {
             $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
             $rng.GetBytes($keyBytes)
             $keyHex = ([System.BitConverter]::ToString($keyBytes)).Replace("-", "").ToLowerInvariant()
-            [System.IO.File]::WriteAllText($resolvedKeyPath, ($keyHex + "`n"), [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::WriteAllText($resolvedKeyPath, ($keyHex + "`n"), $utf8NoBom)
             if (Get-Command icacls.exe -ErrorAction SilentlyContinue) {
-                & icacls.exe $resolvedKeyPath /inheritance:r /grant:r "SYSTEM:(F)" "Administrators:(F)" | Out-Null
-                $global:LASTEXITCODE = 0
+                $currSid2 = "*" + [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+                $kAclOut = & icacls.exe $resolvedKeyPath /inheritance:r /grant:r "SYSTEM:(F)" /grant:r "Administrators:(F)" /grant:r "${currSid2}:(F)" 2>&1
+                if ($LASTEXITCODE -ne 0) {
+                    throw "BACKUP_KEY_ACL_FAILED: Failed to lock down backup encryption key (Exit=$LASTEXITCODE): $($kAclOut -join ' ')"
+                }
             }
         }
         $encArchivePath = "${plainZipPath}.enc"
@@ -289,19 +336,43 @@ try {
     $archiveHash = (Get-FileHash -LiteralPath $finalArchivePath -Algorithm SHA256).Hash.ToLowerInvariant()
     $shaFilePath = "${finalArchivePath}.sha256"
     $archiveFileName = [System.IO.Path]::GetFileName($finalArchivePath)
-    [System.IO.File]::WriteAllText($shaFilePath, ("{0}  {1}`n" -f $archiveHash, $archiveFileName), [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText($shaFilePath, ("{0}  {1}`n" -f $archiveHash, $archiveFileName), $utf8NoBom)
+
+    if ($ProtectSnapshot) {
+        [System.IO.File]::WriteAllText(("${finalArchivePath}.protected"), ("PROTECTED_KNOWN_GOOD_SNAPSHOT`nCreatedAt=" + $manifestObj.createdAt + "`nSHA256=" + $archiveHash + "`n"), $utf8NoBom)
+    }
 
     $instructionsDest = Join-Path $targetOutputRoot ("{0}.RESTORE_INSTRUCTIONS.md" -f $baseArchiveName)
-    [System.IO.File]::WriteAllText($instructionsDest, ($restoreMd + "`n"), [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText($instructionsDest, ($restoreMd + "`n"), $utf8NoBom)
 
-    # Enforce retention count safely within $targetOutputRoot
+    # Identify known-good protected archives before enforcing retention cleanup
+    $protectedNames = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $lkgPath = Join-Path $paths.StateDir "last_known_good.json"
+    if (Test-Path -LiteralPath $lkgPath -PathType Leaf) {
+        try {
+            $lkgObj = [System.IO.File]::ReadAllText($lkgPath, $utf8NoBom) | ConvertFrom-Json
+            if ($null -ne $lkgObj.backupArchivePath -and (-not [string]::IsNullOrWhiteSpace([string]$lkgObj.backupArchivePath))) {
+                [void]$protectedNames.Add([System.IO.Path]::GetFileName([string]$lkgObj.backupArchivePath))
+            }
+        } catch {
+            # ignore malformed state file
+        }
+    }
+
     $existingArchives = @(Get-ChildItem -LiteralPath $targetOutputRoot -File | Where-Object { $_.Name -match '^SamAtt_.*\.(zip|zip\.enc)$' } | Sort-Object LastWriteTimeUtc -Descending)
     $removedCount = 0
-    if ($existingArchives.Length -gt $RetentionCount) {
-        for ($i = $RetentionCount; $i -lt $existingArchives.Length; $i++) {
-            $oldItem = $existingArchives[$i]
-            Remove-Item -LiteralPath $oldItem.FullName -Force -ErrorAction SilentlyContinue
-            Remove-Item -LiteralPath ($oldItem.FullName + ".sha256") -Force -ErrorAction SilentlyContinue
+    $preservedProtectedCount = 0
+    $nonProtectedKept = 0
+    foreach ($archItem in $existingArchives) {
+        $isProtected = (Test-Path -LiteralPath ($archItem.FullName + ".protected") -PathType Leaf) -or ($protectedNames.Contains($archItem.Name))
+        if ($isProtected) {
+            $preservedProtectedCount++
+            continue
+        }
+        $nonProtectedKept++
+        if ($nonProtectedKept -gt $RetentionCount) {
+            Remove-Item -LiteralPath $archItem.FullName -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath ($archItem.FullName + ".sha256") -Force -ErrorAction SilentlyContinue
             $removedCount++
         }
     }
@@ -311,12 +382,13 @@ try {
     $summary.sha256FilePath = $shaFilePath
     $summary.instructionsPath = $instructionsDest
     $summary.removedOldBackups = $removedCount
+    $summary.preservedProtected = $preservedProtectedCount
     $summary.ok = $true
 
     if ($Json) {
         $summary | ConvertTo-Json -Depth 5
     } else {
-        Write-SamAttDeployLog -Message "Backup ($BackupType) completed: $finalArchivePath [SHA256=$archiveHash]" -Level "SUCCESS"
+        Write-SamAttDeployLog -Message "Backup ($BackupType) completed: $finalArchivePath [SHA256=$archiveHash, Protected=$ProtectSnapshot]" -Level "SUCCESS"
     }
 } finally {
     if ($null -ne $defaultsExtraFile -and (Test-Path -LiteralPath $defaultsExtraFile)) {

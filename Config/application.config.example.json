@@ -50,7 +50,7 @@
     "autoUpdate": false,
     "webUpdateEnabled": false,
     "channels": ["GITHUB_RELEASE", "ZIP_UPLOAD", "LOCAL_PACKAGE"],
-    "maxUploadMb": 250,
+    "maxUploadMb": 512,
     "requireDetachedTrustAnchor": true
   },
   "github": {

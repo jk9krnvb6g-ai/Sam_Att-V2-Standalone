@@ -1,0 +1,462 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)][string]$WorkspaceRoot,
+    [Parameter(Mandatory = $true)][string]$RunnerTempDir,
+    [Parameter(Mandatory = $true)][string]$SelfContainedZipPath,
+    [int]$TestHttpsPort = 14101,
+    [string]$TestServiceName = "SamAttV2CiLive",
+    [string]$TestLegacyServiceName = "SamAttV2CiLegacy"
+)
+
+$ErrorActionPreference = "Stop"
+
+$resolvedWorkspace = [System.IO.Path]::GetFullPath($WorkspaceRoot).TrimEnd('\', '/')
+$resolvedZip = [System.IO.Path]::GetFullPath($SelfContainedZipPath)
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+$bootstrapPath = Join-Path $resolvedWorkspace "scripts\BootstrapRuntime.ps1"
+$rootResolverPath = Join-Path $resolvedWorkspace "scripts\RootResolver.ps1"
+. $bootstrapPath
+. $rootResolverPath
+
+if (-not (Test-Path -LiteralPath $resolvedZip -PathType Leaf)) {
+    throw "LIVE_CI_ZIP_MISSING: Self-contained ZIP not found at '$resolvedZip'."
+}
+
+function Assert-LiveCondition {
+    param([bool]$Condition, [string]$Message)
+    if (-not $Condition) {
+        throw "LIVE_CI_ASSERTION_FAILED: $Message"
+    }
+}
+
+function Invoke-LiveNegativeExpectFail {
+    param(
+        [string]$TestId,
+        [string]$ExpectedPattern,
+        [scriptblock]$Action
+    )
+    $failed = $false
+    $errMsg = ""
+    try {
+        & $Action
+    } catch {
+        $failed = $true
+        $errMsg = $_.Exception.Message
+    }
+    if (-not $failed) {
+        throw "LIVE_CI_NEGATIVE_UNEXPECTED_PASS ($TestId): Expected failure matching '$ExpectedPattern' but command succeeded."
+    }
+    if ((-not [string]::IsNullOrWhiteSpace($ExpectedPattern)) -and ($errMsg -notmatch $ExpectedPattern)) {
+        throw "LIVE_CI_NEGATIVE_WRONG_ERROR ($TestId): Expected error matching '$ExpectedPattern', got '$errMsg'."
+    }
+    Write-Host "[PASS] $TestId rejected safely: $errMsg" -ForegroundColor Green
+}
+
+function New-CiSelfSignedCertViaNode {
+    param(
+        [string]$NodeExe,
+        [string]$CertPath,
+        [string]$KeyPath
+    )
+    $certScript = 'const fs=require("fs"),crypto=require("crypto");const[certP,keyP]=process.argv.slice(1);const {privateKey,publicKey}=crypto.generateKeyPairSync("rsa",{modulusLength:2048,publicKeyEncoding:{type:"spki",format:"der"},privateKeyEncoding:{type:"pkcs8",format:"pem"}});fs.writeFileSync(keyP,privateKey,"utf8");const encLen=(n)=>n<128?Buffer.from([n]):(n<=255?Buffer.from([0x81,n]):Buffer.from([0x82,(n>>8)&255,n&255]));const tag=(t,b)=>Buffer.concat([Buffer.from([t]),encLen(b.length),b]);const seq=(a)=>tag(0x30,Buffer.concat(a));const set=(a)=>tag(0x31,Buffer.concat(a));const intB=(b)=>{let s=b;while(s.length>1&&s[0]===0&&(s[1]&0x80)===0)s=s.subarray(1);if(s[0]&0x80)s=Buffer.concat([Buffer.from([0]),s]);return tag(0x02,s);};const oid=(a)=>tag(0x06,Buffer.from(a));const utf=(s)=>tag(0x0c,Buffer.from(s,"utf8"));const utc=(d)=>tag(0x17,Buffer.from(d.toISOString().replace(/[-:T]/g,"").slice(2,14)+"Z","ascii"));const alg=seq([oid([0x2a,0x86,0x48,0x86,0xf7,0x0d,0x01,0x01,0x0b]),tag(0x05,Buffer.alloc(0))]);const name=seq([set([seq([oid([0x55,0x04,0x03]),utf("localhost")])])]);const now=new Date();const later=new Date(now.getTime()+86400000*365);const tbs=seq([tag(0xa0,intB(Buffer.from([2]))),intB(crypto.randomBytes(8)),alg,name,seq([utc(now),utc(later)]),name,publicKey]);const sig=crypto.sign("sha256",tbs,privateKey);const der=seq([tbs,alg,tag(0x03,Buffer.concat([Buffer.from([0]),sig]))]);const pem="-----BEGIN CERTIFICATE-----\n"+der.toString("base64").match(/.{1,64}/g).join("\n")+"\n-----END CERTIFICATE-----\n";fs.writeFileSync(certP,pem,"utf8");'
+    $out = & $NodeExe -e $certScript $CertPath $KeyPath 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        throw "LIVE_CI_CERT_GEN_FAILED: $($out -join ' ')"
+    }
+}
+
+Write-Host "=== SAM-DEV V1.4 Live Windows Lifecycle & Negative Test Suite ===" -ForegroundColor Cyan
+
+$ciLiveRoot = Join-Path $RunnerTempDir ("samdev_v14_live_" + [Guid]::NewGuid().ToString("N"))
+$spaceAppRoot = Join-Path $ciLiveRoot "Hospital Apps\Sam Att Live Test"
+$legacyRoot = Join-Path $ciLiveRoot "Legacy MultiRoot\Sam_Att"
+$migratedRoot = Join-Path $ciLiveRoot "Unified Target\Sam Att Migrated"
+$inPlaceRoot = Join-Path $ciLiveRoot "InPlace Target\Sam Att InPlace"
+$masterRoot = Join-Path $ciLiveRoot "Master Target\Sam Att Master"
+
+$tcpBlocker = $null
+try {
+    New-Item -ItemType Directory -Path $ciLiveRoot -Force | Out-Null
+
+    # -------------------------------------------------------------------------
+    # LIVE-01: Verify Self-Contained ZIP Contents & ScannerSyncCli.exe SHA-256
+    # -------------------------------------------------------------------------
+    $zipSec = Assert-SamAttZipEntriesSafe -ZipPath $resolvedZip -FailureCode "LIVE01_ZIP_SAFE"
+    Assert-LiveCondition ($zipSec.FileCount -gt 50) "LIVE-01: Self-contained ZIP must contain application + private runtime + production node_modules"
+
+    $extractVerify = Join-Path $ciLiveRoot "extract_live01"
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($resolvedZip, $extractVerify)
+
+    foreach ($reqRel in @(
+        "Runtime\Node\node.exe",
+        "Runtime\Node\runtime-manifest.json",
+        "Service\WinSW\SamAttV2Standalone.exe",
+        "Service\WinSW\WinSW.exe",
+        "node_modules",
+        "server.ts",
+        "dist\index.html",
+        "Config\application.config.example.json",
+        "Config\winsw-sam-att.template.xml",
+        "dependency-manifest.json",
+        "build-provenance.json",
+        "file-integrity-manifest.json",
+        "Master_Migrate_SamAtt.ps1"
+    )) {
+        Assert-LiveCondition (Test-Path -LiteralPath (Join-Path $extractVerify $reqRel)) "LIVE-01: Missing '$reqRel' in extracted self-contained ZIP"
+    }
+    $syncSha = (Get-FileHash -LiteralPath (Join-Path $extractVerify "ScannerReader\ScannerSyncCli.exe") -Algorithm SHA256).Hash.ToLowerInvariant()
+    Assert-LiveCondition ($syncSha -eq "40b7d07642d907328b3c02e054599f7a13a6b58a85df9e2b8fb3ea48a0181db2") "LIVE-01: ScannerSyncCli.exe SHA-256 must stay unchanged"
+    Write-Host "[PASS] LIVE-01: Self-contained ZIP inventory, private runtime, WinSW, node_modules, and ScannerSyncCli.exe verified." -ForegroundColor Green
+
+    # -------------------------------------------------------------------------
+    # LIVE-02: Offline Private Runtime Boot (PATH completely scrubbed)
+    # -------------------------------------------------------------------------
+    $privNode = Join-Path $extractVerify "Runtime\Node\node.exe"
+    $savedPath = $env:PATH
+    $savedNodeEnv = $env:NODE_ENV
+    Push-Location $extractVerify
+    try {
+        $env:PATH = $env:SystemRoot + "\System32;" + $env:SystemRoot
+        $env:NODE_ENV = "production"
+        $bootOut = & $privNode --import tsx -e "import('./backend/src/app.ts').then((m)=>{ if(typeof m.createExpressApp!=='function') process.exit(2); console.log('LIVE02_OK|' + process.version + '|' + process.arch); }).catch((e)=>{ console.error(e); process.exit(1); });" 2>&1
+        Assert-LiveCondition ($LASTEXITCODE -eq 0) "LIVE-02: Private runtime offline boot failed: $($bootOut -join ' ')"
+        Assert-LiveCondition (($bootOut -join "`n") -match 'LIVE02_OK\|v26\.13\.1\|x64') "LIVE-02: Unexpected version/arch output"
+    } finally {
+        $env:PATH = $savedPath
+        $env:NODE_ENV = $savedNodeEnv
+        Pop-Location
+    }
+    Write-Host "[PASS] LIVE-02: Offline private Node.js v26.13.1 x64 boot passed with global PATH scrubbed." -ForegroundColor Green
+
+    # -------------------------------------------------------------------------
+    # LIVE-03: Live Install.ps1 (Fresh) on Path With Spaces + Real WinSW Service
+    # -------------------------------------------------------------------------
+    $livePaths = Get-SamAttUnifiedPaths -ApplicationRoot $spaceAppRoot -CallerScriptRoot $resolvedWorkspace
+    New-Item -ItemType Directory -Path $livePaths.ConfigDir -Force | Out-Null
+    New-Item -ItemType Directory -Path $livePaths.CertsDir -Force | Out-Null
+    New-Item -ItemType Directory -Path $livePaths.DataDir -Force | Out-Null
+
+    New-CiSelfSignedCertViaNode -NodeExe $privNode -CertPath $livePaths.TlsCertPath -KeyPath $livePaths.TlsKeyPath
+    $sqliteDbPath = Join-Path $livePaths.DataDir "ci_live_test.sqlite"
+    [System.IO.File]::WriteAllBytes($sqliteDbPath, [System.Text.Encoding]::ASCII.GetBytes("SQLite format 3`0" + ("0" * 128)))
+
+    $jwtSecret = ([Guid]::NewGuid().ToString("N") + [Guid]::NewGuid().ToString("N"))
+    $scannerTok = ([Guid]::NewGuid().ToString("N") + [Guid]::NewGuid().ToString("N"))
+    $envLines = @(
+        "NODE_ENV=production",
+        ("PORT=" + $TestHttpsPort),
+        ("SAM_ATT_HTTPS_PORT=" + $TestHttpsPort),
+        "SAM_ATT_DATA_MODE=REAL",
+        "SAM_ATT_DB_ENGINE=sqlite_sandbox",
+        ("SAM_ATT_SQLITE_PATH=" + $sqliteDbPath),
+        "SAM_ATT_DB_NAME=samchuk_attendance_v2",
+        ("JWT_SECRET=" + $jwtSecret),
+        ("SCANNER_INGEST_SHARED_TOKEN=" + $scannerTok),
+        ("TLS_CERT_PATH=" + $livePaths.TlsCertPath),
+        ("TLS_KEY_PATH=" + $livePaths.TlsKeyPath),
+        ("SAM_ATT_ROOT=" + $livePaths.ApplicationRoot),
+        "SAM_ATT_UNIFIED_ROOT=true"
+    ) -join "`n"
+    # Pre-seed Config/.env only AFTER checking Fresh overwrite protection on clean dir -> test Fresh cleanly by using -InstallMode Fresh on empty dir first via -SkipServiceRegistration, then Repair with real WinSW!
+    # Wait: Test Fresh on brand-new directory with -SkipServiceRegistration first? Even better: test NEG-06 (Fresh overwrite), then clean Fresh install with Certs+Env created via Repair OR supply Certs after directory init!
+    # Here we test Fresh Install + Real WinSW registration cleanly by putting Config/.env into a fresh directory? Note Install.ps1 checks ReleaseManifestPath OR EnvFilePath for existing detection!
+    # So let's test LIVE-03a (Clean Fresh Install -> directory + private runtime + node_modules + WinSW + ACLs), then provision Config/.env + Certs, then LIVE-03b (Repair Install -> registers and starts REAL WinSW Windows Service + verifies TCP port + HealthCheck.ps1)!
+    Remove-Item -LiteralPath $spaceAppRoot -Recurse -Force
+
+    $freshOut = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $extractVerify "Install.ps1") `
+        -InstallMode Fresh `
+        -ApplicationRoot $spaceAppRoot `
+        -SourcePackagePath $resolvedZip `
+        -ServiceName $TestServiceName `
+        -HttpsPort $TestHttpsPort `
+        -DbEngine "sqlite_sandbox" `
+        -ConfirmDatabaseTarget `
+        -SkipServiceRegistration `
+        -NonInteractive `
+        -Json
+    Assert-LiveCondition ($LASTEXITCODE -eq 0) "LIVE-03a: Clean Fresh Install.ps1 failed (Exit=$LASTEXITCODE)"
+    $freshObj = ($freshOut -join "`n") | ConvertFrom-Json
+    Assert-LiveCondition ($freshObj.ok -eq $true -and $freshObj.selfContained -eq $true) "LIVE-03a: Fresh install must report ok=true and selfContained=true"
+
+    # NEG-06: Fresh Install MUST reject overwriting existing installation
+    Invoke-LiveNegativeExpectFail -TestId "NEG-06" -ExpectedPattern "EXISTING_INSTALLATION_DETECTED" -Action {
+        & (Join-Path $extractVerify "Install.ps1") -InstallMode Fresh -ApplicationRoot $spaceAppRoot -SourcePackagePath $resolvedZip -ServiceName $TestServiceName -HttpsPort $TestHttpsPort -ConfirmDatabaseTarget -SkipServiceRegistration -NonInteractive
+    }
+
+    # Provision TLS cert/key + real Config/.env for test SQLite sandbox, then execute Repair Install WITH REAL WinSW Service Registration & Start!
+    New-CiSelfSignedCertViaNode -NodeExe $privNode -CertPath $livePaths.TlsCertPath -KeyPath $livePaths.TlsKeyPath
+    [System.IO.File]::WriteAllText($livePaths.EnvFilePath, ($envLines + "`n"), $utf8NoBom)
+
+    $repairOut = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $extractVerify "Install.ps1") `
+        -InstallMode Repair `
+        -ApplicationRoot $spaceAppRoot `
+        -SourcePackageDir $extractVerify `
+        -ServiceName $TestServiceName `
+        -HttpsPort $TestHttpsPort `
+        -DbEngine "sqlite_sandbox" `
+        -ServiceAccount "NT AUTHORITY\LocalSystem" `
+        -ConfirmDatabaseTarget `
+        -NonInteractive `
+        -Json
+    Assert-LiveCondition ($LASTEXITCODE -eq 0) "LIVE-03b: Live Repair Install with real WinSW registration/start failed (Exit=$LASTEXITCODE): $($repairOut -join ' ')"
+    $repairObj = ($repairOut -join "`n") | ConvertFrom-Json
+    Assert-LiveCondition ($repairObj.ok -eq $true -and $repairObj.serviceRegistered -eq $true -and $repairObj.serviceStatus -eq "Running" -and $repairObj.httpsListenerActive -eq $true) "LIVE-03b: Real WinSW service must be registered, Running, and listening on HTTPS port $TestHttpsPort"
+    Write-Host "[PASS] LIVE-03: Live Install.ps1 + real WinSW Windows Service ($TestServiceName) running & listening on port $TestHttpsPort." -ForegroundColor Green
+
+    # -------------------------------------------------------------------------
+    # LIVE-04 & LIVE-05: Manage.ps1, HealthCheck.ps1, Configure.ps1
+    # -------------------------------------------------------------------------
+    $hcOut = & (Join-Path $spaceAppRoot "HealthCheck.ps1") -ApplicationRoot $spaceAppRoot -ServiceName $TestServiceName -HttpsPort $TestHttpsPort -RequirePrivateRuntime -SkipHttpProbe -Json
+    Assert-LiveCondition ($LASTEXITCODE -eq 0) "LIVE-04: HealthCheck.ps1 -RequirePrivateRuntime failed"
+    $hcObj = ($hcOut -join "`n") | ConvertFrom-Json
+    Assert-LiveCondition ($hcObj.healthy -eq $true -and $hcObj.runtime.IsPrivate -eq $true -and $hcObj.serviceStatus -eq "Running") "LIVE-04: HealthCheck must report healthy=true, IsPrivate=true, Running"
+
+    $mngStatus = (& (Join-Path $spaceAppRoot "Manage.ps1") -ApplicationRoot $spaceAppRoot -Action Status -ServiceName $TestServiceName -Json | Out-String) | ConvertFrom-Json
+    Assert-LiveCondition ($mngStatus.serviceStatus -eq "Running" -and $mngStatus.policyValid -eq $true -and $mngStatus.autoUpdateDisabled -eq $true -and $mngStatus.privateRuntimeActive -eq $true) "LIVE-04: Manage.ps1 Status must verify Running + PrivateRuntime + autoUpdate=false"
+
+    & (Join-Path $spaceAppRoot "Manage.ps1") -ApplicationRoot $spaceAppRoot -Action Restart -ServiceName $TestServiceName -Json | Out-Null
+    Assert-LiveCondition ($LASTEXITCODE -eq 0) "LIVE-04: Manage.ps1 Restart failed"
+
+    $cfgVal = (& (Join-Path $spaceAppRoot "Configure.ps1") -ApplicationRoot $spaceAppRoot -Mode Validate -ServiceName $TestServiceName -HttpsPort $TestHttpsPort -Json | Out-String) | ConvertFrom-Json
+    Assert-LiveCondition ($cfgVal.valid -eq $true -and $cfgVal.secretConfiguredMap.JWT_SECRET -eq $true) "LIVE-05: Configure.ps1 Validate must pass"
+    Write-Host "[PASS] LIVE-04/05: Manage.ps1, HealthCheck.ps1 (-RequirePrivateRuntime), and Configure.ps1 verified live." -ForegroundColor Green
+
+    # -------------------------------------------------------------------------
+    # LIVE-06, LIVE-07, LIVE-08: Backup.ps1 (Plain + Encrypted + Protected) & Restore.ps1
+    # -------------------------------------------------------------------------
+    $bkPlainOut = (& (Join-Path $spaceAppRoot "Backup.ps1") -BackupType Full -ApplicationRoot $spaceAppRoot -ProtectSnapshot -RetentionCount 1 -Json | Out-String) | ConvertFrom-Json
+    Assert-LiveCondition ($bkPlainOut.ok -eq $true -and (Test-Path -LiteralPath $bkPlainOut.archivePath) -and (Test-Path -LiteralPath ($bkPlainOut.archivePath + ".protected"))) "LIVE-06: Protected Full backup must create archive and .protected marker"
+
+    Start-Sleep -Seconds 2
+    $bkEncOut = (& (Join-Path $spaceAppRoot "Backup.ps1") -BackupType Application -ApplicationRoot $spaceAppRoot -Encrypt -RetentionCount 1 -Json | Out-String) | ConvertFrom-Json
+    Assert-LiveCondition ($bkEncOut.ok -eq $true -and $bkEncOut.encrypted -eq $true -and (Test-Path -LiteralPath $bkEncOut.archivePath)) "LIVE-06: Encrypted Application backup must succeed"
+    # Verify protected full backup survived retention
+    Assert-LiveCondition (Test-Path -LiteralPath $bkPlainOut.archivePath) "LIVE-06: Protected snapshot must NOT be deleted by retention cleanup"
+
+    $rstIsoOut = (& (Join-Path $spaceAppRoot "Restore.ps1") -Mode IsolatedRecoveryTest -BackupPath $bkPlainOut.archivePath -ApplicationRoot $spaceAppRoot -TargetDatabase "sam_att_ci_recovery_iso" -Json | Out-String) | ConvertFrom-Json
+    Assert-LiveCondition ($rstIsoOut.ok -eq $true -and $rstIsoOut.recoveryVerified -eq $true -and $rstIsoOut.isolatedDbVerified -eq $true -and $rstIsoOut.liveSystemModified -eq $false) "LIVE-07: IsolatedRecoveryTest must verify archive + isolated SQLite DB without mutating live system"
+
+    $rstEncVerify = (& (Join-Path $spaceAppRoot "Restore.ps1") -Mode Verify -BackupPath $bkEncOut.archivePath -ApplicationRoot $spaceAppRoot -Json | Out-String) | ConvertFrom-Json
+    Assert-LiveCondition ($rstEncVerify.ok -eq $true -and $rstEncVerify.encrypted -eq $true -and $rstEncVerify.sha256Verified -eq $true) "LIVE-07: Encrypted backup Verify must succeed"
+
+    # Modify marker file in live App dir, then RestoreApplication and confirm restoration + service restart!
+    $markerFile = Join-Path $livePaths.AppDir "ci_restore_probe.txt"
+    [System.IO.File]::WriteAllText($markerFile, "TEMP_MODIFIED", $utf8NoBom)
+    $rstAppOut = (& (Join-Path $spaceAppRoot "Restore.ps1") -Mode RestoreApplication -BackupPath $bkPlainOut.archivePath -ApplicationRoot $spaceAppRoot -ServiceName $TestServiceName -ConfirmRestore -Json | Out-String) | ConvertFrom-Json
+    Assert-LiveCondition ($rstAppOut.ok -eq $true -and $rstAppOut.liveSystemModified -eq $true -and (-not (Test-Path -LiteralPath $markerFile))) "LIVE-08: RestoreApplication must restore clean App tree and restart service"
+    Write-Host "[PASS] LIVE-06/07/08: Backup (plain, encrypted, protected retention) & Restore (Verify, IsolatedRecoveryTest, live RestoreApplication) verified." -ForegroundColor Green
+
+    # Stop primary test service before migration & negative port tests
+    & (Join-Path $spaceAppRoot "Manage.ps1") -ApplicationRoot $spaceAppRoot -Action Stop -ServiceName $TestServiceName -Json | Out-Null
+
+    # -------------------------------------------------------------------------
+    # LIVE-09 & LIVE-10: Migrate.ps1 (Side-by-Side, In-Place Protected Staging, RollbackToLegacy)
+    # -------------------------------------------------------------------------
+    New-Item -ItemType Directory -Path (Join-Path $legacyRoot "Config") -Force | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path $legacyRoot "Certs") -Force | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path $legacyRoot "Data") -Force | Out-Null
+    Copy-Item -LiteralPath $livePaths.TlsCertPath -Destination (Join-Path $legacyRoot "Certs\server.crt") -Force
+    Copy-Item -LiteralPath $livePaths.TlsKeyPath -Destination (Join-Path $legacyRoot "Certs\server.key") -Force
+    [System.IO.File]::WriteAllText((Join-Path $legacyRoot "Config\.env"), ($envLines + "`nLEGACY_SECRET_PRESERVED=KEEP_ME_12345`n"), $utf8NoBom)
+
+    $migOut = (& (Join-Path $extractVerify "Migrate.ps1") -Mode LegacyToUnified -TargetRoot $migratedRoot -SourcePackagePath $resolvedZip -LegacyRootDir $legacyRoot -ServiceName $TestLegacyServiceName -HttpsPort ($TestHttpsPort + 1) -DbEngine "sqlite_sandbox" -ConfirmMigration -SkipServiceRegistration -Json | Out-String) | ConvertFrom-Json
+    Assert-LiveCondition ($migOut.ok -eq $true -and $migOut.migrationStrategy -eq "SIDE_BY_SIDE_NON_DESTRUCTIVE") "LIVE-09: Side-by-side migration must succeed"
+    $migratedEnvText = [System.IO.File]::ReadAllText((Join-Path $migratedRoot "Config\.env"), $utf8NoBom)
+    Assert-LiveCondition ($migratedEnvText.Contains("LEGACY_SECRET_PRESERVED=KEEP_ME_12345")) "LIVE-09: Migration must preserve existing secrets in Config\.env"
+    Assert-LiveCondition (Test-Path -LiteralPath (Join-Path $migratedRoot "Runtime\Node\node.exe")) "LIVE-09: Migration must install private runtime"
+
+    # In-place migration (LegacyRootDir == TargetRoot)
+    New-Item -ItemType Directory -Path (Join-Path $inPlaceRoot "Config") -Force | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $inPlaceRoot "Config\.env"), "JWT_SECRET=INPLACE_PRESERVED_999`n", $utf8NoBom)
+    $inPlaceOut = (& (Join-Path $extractVerify "Migrate.ps1") -Mode LegacyToUnified -TargetRoot $inPlaceRoot -SourcePackagePath $resolvedZip -LegacyRootDir $inPlaceRoot -ServiceName $TestLegacyServiceName -HttpsPort ($TestHttpsPort + 2) -DbEngine "sqlite_sandbox" -ConfirmMigration -SkipServiceRegistration -Json | Out-String) | ConvertFrom-Json
+    Assert-LiveCondition ($inPlaceOut.ok -eq $true -and $inPlaceOut.migrationStrategy -eq "IN_PLACE_PROTECTED_STAGING") "LIVE-10: In-place migration must use IN_PLACE_PROTECTED_STAGING without wiping config"
+    $inPlaceEnv = [System.IO.File]::ReadAllText((Join-Path $inPlaceRoot "Config\.env"), $utf8NoBom)
+    Assert-LiveCondition ($inPlaceEnv.Contains("JWT_SECRET=INPLACE_PRESERVED_999")) "LIVE-10: In-place migration must preserve existing Config\.env"
+
+    # RollbackToLegacy (compatible)
+    $rbOut = (& (Join-Path $extractVerify "Migrate.ps1") -Mode RollbackToLegacy -TargetRoot $migratedRoot -LegacyRootDir $legacyRoot -ServiceName $TestLegacyServiceName -SkipServiceRegistration -Json | Out-String) | ConvertFrom-Json
+    Assert-LiveCondition ($rbOut.ok -eq $true) "LIVE-09: RollbackToLegacy must succeed when DB schema is compatible"
+    Write-Host "[PASS] LIVE-09/10: Side-by-side migration, in-place protected staging migration, and RollbackToLegacy verified." -ForegroundColor Green
+
+    # -------------------------------------------------------------------------
+    # LIVE-11: Master_Migrate_SamAtt.ps1 (Gate Block + Approved End-to-End)
+    # -------------------------------------------------------------------------
+    # NEG-15: Without -ApproveProductionMigration in -NonInteractive mode, must exit 2 (BLOCKED) without creating TargetRoot\App
+    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $extractVerify "Master_Migrate_SamAtt.ps1") `
+        -ReleasePackagePath $resolvedZip `
+        -TargetRoot $masterRoot `
+        -LegacyRootDir $legacyRoot `
+        -ServiceName $TestLegacyServiceName `
+        -HttpsPort ($TestHttpsPort + 3) `
+        -DbEngine "sqlite_sandbox" `
+        -SkipServiceRegistration `
+        -NonInteractive `
+        -Json | Out-Null
+    Assert-LiveCondition ($LASTEXITCODE -eq 2) "NEG-15: Master_Migrate_SamAtt.ps1 without approval must exit 2 (got $LASTEXITCODE)"
+    Assert-LiveCondition (-not (Test-Path -LiteralPath (Join-Path $masterRoot "App\server.ts"))) "NEG-15: Blocked approval gate must not deploy App files"
+    Write-Host "[PASS] NEG-15: Master Migration approval gate blocked cleanly (Exit=2) with zero production mutations." -ForegroundColor Green
+
+    # Approved live Master Migration end-to-end
+    $masterOut = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $extractVerify "Master_Migrate_SamAtt.ps1") `
+        -ReleasePackagePath $resolvedZip `
+        -TargetRoot $masterRoot `
+        -LegacyRootDir $legacyRoot `
+        -ServiceName $TestLegacyServiceName `
+        -HttpsPort ($TestHttpsPort + 3) `
+        -DbEngine "sqlite_sandbox" `
+        -ApproveProductionMigration `
+        -SkipServiceRegistration `
+        -NonInteractive `
+        -Json
+    Assert-LiveCondition ($LASTEXITCODE -eq 0) "LIVE-11: Approved Master_Migrate_SamAtt.ps1 failed (Exit=$LASTEXITCODE)"
+    $masterObj = ($masterOut -join "`n") | ConvertFrom-Json
+    Assert-LiveCondition ($masterObj.overallStatus -eq "PASS") "LIVE-11: Master Migration overallStatus must be PASS"
+    Assert-LiveCondition (Test-Path -LiteralPath (Join-Path $masterRoot "State\master-migration-report.md")) "LIVE-11: Markdown migration report must be generated"
+    Write-Host "[PASS] LIVE-11: Master_Migrate_SamAtt.ps1 Steps 01-08 + Approval Gate + JSON/Markdown reports verified." -ForegroundColor Green
+
+    # -------------------------------------------------------------------------
+    # NEGATIVE FAIL-CLOSED TESTS (NEG-01 .. NEG-16)
+    # -------------------------------------------------------------------------
+    # NEG-01: Missing private Runtime\Node\node.exe fails closed
+    $noRtPkg = Join-Path $ciLiveRoot "neg_no_runtime_pkg"
+    New-Item -ItemType Directory -Path $noRtPkg -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $extractVerify "approved-releases.json") -Destination (Join-Path $noRtPkg "approved-releases.json") -Force
+    Invoke-LiveNegativeExpectFail -TestId "NEG-01" -ExpectedPattern "PRIVATE_RUNTIME_MISSING" -Action {
+        & (Join-Path $extractVerify "Install.ps1") -InstallMode Fresh -ApplicationRoot (Join-Path $ciLiveRoot "neg01_dst") -SourcePackageDir $noRtPkg -ConfirmDatabaseTarget -SkipServiceRegistration -NonInteractive
+    }
+
+    # NEG-02: Tampered private node.exe fails runtime-manifest.json SHA-256 verification
+    $tamperRtPkg = Join-Path $ciLiveRoot "neg_tamper_rt"
+    New-Item -ItemType Directory -Path (Join-Path $tamperRtPkg "Runtime\Node") -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $extractVerify "Runtime\Node\node.exe") -Destination (Join-Path $tamperRtPkg "Runtime\Node\node.exe") -Force
+    [System.IO.File]::WriteAllText((Join-Path $tamperRtPkg "Runtime\Node\runtime-manifest.json"), '{"nodeExeSha256":"0000000000000000000000000000000000000000000000000000000000000000"}', $utf8NoBom)
+    Invoke-LiveNegativeExpectFail -TestId "NEG-02" -ExpectedPattern "PRIVATE_RUNTIME_HASH_MISMATCH|PRIVATE_RUNTIME_MISSING" -Action {
+        & (Join-Path $extractVerify "Install.ps1") -InstallMode Fresh -ApplicationRoot (Join-Path $ciLiveRoot "neg02_dst") -SourcePackageDir $tamperRtPkg -ConfirmDatabaseTarget -SkipServiceRegistration -NonInteractive
+    }
+
+    # NEG-04: ZIP security rejects traversal, Windows reserved names, and case-colliding duplicates
+    $badZip = Join-Path $ciLiveRoot "neg_bad_entries.zip"
+    $zArch = [System.IO.Compression.ZipFile]::Open($badZip, [System.IO.Compression.ZipArchiveMode]::Create)
+    $e1 = $zArch.CreateEntry("App/CON.txt")
+    $sw1 = New-Object System.IO.StreamWriter($e1.Open())
+    $sw1.Write("bad")
+    $sw1.Dispose()
+    $zArch.Dispose()
+    Invoke-LiveNegativeExpectFail -TestId "NEG-04a" -ExpectedPattern "Windows reserved device name" -Action {
+        [void](Assert-SamAttZipEntriesSafe -ZipPath $badZip)
+    }
+
+    $dupZip = Join-Path $ciLiveRoot "neg_dup_entries.zip"
+    $zArch2 = [System.IO.Compression.ZipFile]::Open($dupZip, [System.IO.Compression.ZipArchiveMode]::Create)
+    foreach ($n in @("App/Config.json", "App/config.json")) {
+        $eD = $zArch2.CreateEntry($n)
+        $swD = New-Object System.IO.StreamWriter($eD.Open())
+        $swD.Write("{}")
+        $swD.Dispose()
+    }
+    $zArch2.Dispose()
+    Invoke-LiveNegativeExpectFail -TestId "NEG-04b" -ExpectedPattern "Duplicate or case-colliding" -Action {
+        [void](Assert-SamAttZipEntriesSafe -ZipPath $dupZip)
+    }
+
+    # NEG-05: autoUpdate=true rejected
+    $badPolPkg = Join-Path $ciLiveRoot "neg_autoupdate_true"
+    New-Item -ItemType Directory -Path $badPolPkg -Force | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $badPolPkg "approved-releases.json"), '{"autoUpdate":true,"allowedRepository":"jk9krnvb6g-ai/Sam_Att-V2-Standalone"}', $utf8NoBom)
+    Invoke-LiveNegativeExpectFail -TestId "NEG-05" -ExpectedPattern "AUTO_UPDATE_POLICY_VIOLATION" -Action {
+        & (Join-Path $extractVerify "Install.ps1") -InstallMode Fresh -ApplicationRoot (Join-Path $ciLiveRoot "neg05_dst") -SourcePackageDir $badPolPkg -ConfirmDatabaseTarget -AllowLegacySystemRuntime -SkipServiceRegistration -NonInteractive
+    }
+
+    # NEG-07: Occupied HTTPS port fails closed in Fresh mode
+    $busyPort = $TestHttpsPort + 20
+    $tcpBlocker = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, $busyPort)
+    $tcpBlocker.Start()
+    Invoke-LiveNegativeExpectFail -TestId "NEG-07" -ExpectedPattern "HTTPS_PORT_IN_USE" -Action {
+        & (Join-Path $extractVerify "Install.ps1") -InstallMode Fresh -ApplicationRoot (Join-Path $ciLiveRoot "neg07_dst") -SourcePackageDir $extractVerify -HttpsPort $busyPort -ConfirmDatabaseTarget -SkipServiceRegistration -NonInteractive
+    }
+    $tcpBlocker.Stop()
+    $tcpBlocker = $null
+
+    # NEG-08: Nested overlapping migration paths rejected
+    Invoke-LiveNegativeExpectFail -TestId "NEG-08" -ExpectedPattern "MIGRATION_NESTED_PATH_FORBIDDEN" -Action {
+        & (Join-Path $extractVerify "Migrate.ps1") -Mode LegacyToUnified -LegacyRootDir $legacyRoot -TargetRoot (Join-Path $legacyRoot "SubFolderTarget") -DryRun
+    }
+
+    # NEG-09: IsolatedRecoveryTest targeting production DB name fails closed
+    Invoke-LiveNegativeExpectFail -TestId "NEG-09" -ExpectedPattern "ISOLATED_RECOVERY_PROD_DB_FORBIDDEN" -Action {
+        & (Join-Path $spaceAppRoot "Restore.ps1") -Mode IsolatedRecoveryTest -BackupPath $bkPlainOut.archivePath -ApplicationRoot $spaceAppRoot -TargetDatabase "samchuk_attendance_v2"
+    }
+
+    # NEG-10: IsolatedRecoveryTest rejects SQL dump with USE <other_db>
+    $unsafeSqlDir = Join-Path $ciLiveRoot "neg_unsafe_sql_stage"
+    New-Item -ItemType Directory -Path $unsafeSqlDir -Force | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $unsafeSqlDir "backup-manifest.json"), '{"schemaVersion":1,"backupType":"Database","hasDatabaseDump":true}', $utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $unsafeSqlDir "dump.sql"), "USE production_db;`nDROP TABLE users;`n", $utf8NoBom)
+    $unsafeSqlZip = Join-Path $ciLiveRoot "neg_unsafe_sql.zip"
+    [System.IO.Compression.ZipFile]::CreateFromDirectory($unsafeSqlDir, $unsafeSqlZip)
+    Invoke-LiveNegativeExpectFail -TestId "NEG-10" -ExpectedPattern "UNSAFE_SQL_DATABASE_SWITCH_BLOCKED" -Action {
+        & (Join-Path $spaceAppRoot "Restore.ps1") -Mode IsolatedRecoveryTest -BackupPath $unsafeSqlZip -ApplicationRoot $spaceAppRoot -TargetDatabase "isolated_recovery_ci"
+    }
+
+    # NEG-11: RestoreDatabase against archive lacking DB dump fails closed
+    Invoke-LiveNegativeExpectFail -TestId "NEG-11" -ExpectedPattern "RESTORE_ARTIFACT_MISSING" -Action {
+        & (Join-Path $spaceAppRoot "Restore.ps1") -Mode RestoreDatabase -BackupPath $bkEncOut.archivePath -ApplicationRoot $spaceAppRoot -ConfirmRestore
+    }
+
+    # NEG-12: Live Restore without -ConfirmRestore fails closed
+    Invoke-LiveNegativeExpectFail -TestId "NEG-12" -ExpectedPattern "RESTORE_CONFIRMATION_REQUIRED" -Action {
+        & (Join-Path $spaceAppRoot "Restore.ps1") -Mode RestoreApplication -BackupPath $bkPlainOut.archivePath -ApplicationRoot $spaceAppRoot
+    }
+
+    # NEG-13: RollbackToLegacy blocked when dbSchemaCompatible = false
+    [System.IO.File]::WriteAllText((Join-Path $migratedRoot "State\pre-migration-rollback.json"), '{"schemaVersion":1,"dbSchemaCompatible":false}', $utf8NoBom)
+    Invoke-LiveNegativeExpectFail -TestId "NEG-13" -ExpectedPattern "ROLLBACK_BLOCKED_DB_INCOMPATIBLE" -Action {
+        & (Join-Path $extractVerify "Migrate.ps1") -Mode RollbackToLegacy -TargetRoot $migratedRoot -LegacyRootDir $legacyRoot -SkipServiceRegistration
+    }
+
+    # NEG-14: Master_Migrate_SamAtt.ps1 with wrong SHA-256 blocks EVEN WHEN -ApproveProductionMigration is supplied
+    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $extractVerify "Master_Migrate_SamAtt.ps1") `
+        -ReleasePackagePath $resolvedZip `
+        -ExpectedPackageSha256 "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff" `
+        -TargetRoot (Join-Path $ciLiveRoot "neg14_dst") `
+        -LegacyRootDir $legacyRoot `
+        -ApproveProductionMigration `
+        -SkipServiceRegistration `
+        -NonInteractive `
+        -Json | Out-Null
+    Assert-LiveCondition ($LASTEXITCODE -ne 0) "NEG-14: Master_Migrate_SamAtt.ps1 must fail closed when SHA-256 fails even with -ApproveProductionMigration"
+    Write-Host "[PASS] NEG-14: Master Migration failed gate cannot be bypassed by -ApproveProductionMigration." -ForegroundColor Green
+
+    # NEG-16: Insufficient disk space fails closed in Backup.ps1
+    Invoke-LiveNegativeExpectFail -TestId "NEG-16" -ExpectedPattern "INSUFFICIENT_DISK_SPACE" -Action {
+        & (Join-Path $spaceAppRoot "Backup.ps1") -BackupType Application -ApplicationRoot $spaceAppRoot -MinimumFreeSpaceMB 99999999
+    }
+
+    Write-Host "=== ALL SAM-DEV V1.4 LIVE WINDOWS LIFECYCLE & NEGATIVE TESTS PASSED ===" -ForegroundColor Green
+} finally {
+    if ($null -ne $tcpBlocker) {
+        try { $tcpBlocker.Stop() } catch {}
+    }
+    foreach ($svcToClean in @($TestServiceName, $TestLegacyServiceName)) {
+        try {
+            $sClean = Get-Service -Name $svcToClean -ErrorAction SilentlyContinue
+            if ($null -ne $sClean) {
+                if ($sClean.Status -ne [System.ServiceProcess.ServiceControllerStatus]::Stopped) {
+                    Stop-Service -Name $svcToClean -Force -ErrorAction SilentlyContinue
+                    Start-Sleep -Seconds 2
+                }
+                & sc.exe delete $svcToClean 2>&1 | Out-Null
+                Start-Sleep -Seconds 1
+            }
+        } catch {
+            # best effort cleanup
+        }
+    }
+    if (Test-Path -LiteralPath $ciLiveRoot) {
+        Remove-Item -LiteralPath $ciLiveRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+exit 0
