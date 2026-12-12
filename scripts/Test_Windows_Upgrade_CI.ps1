@@ -218,7 +218,59 @@ try {
     })
     Remove-Item -LiteralPath (Join-Path $roboTplDst "Config\rogue.txt") -Force
 
-    Write-Host "[PASS] Test 1/7: Root-scoped Robocopy & allowlisted Config template preservation/secret-exclusion/fail-closed guards verified." -ForegroundColor Green
+    # Test 1b-4 (SAM-DEV V1.4 MASTER HOTFIX #06): Live Windows PowerShell 5.1 XML & JSON template validator contract matrix
+    $tplMatrixDir = Join-Path $ciTemp "tpl_validator_matrix"
+    New-Item -ItemType Directory -Path $tplMatrixDir -Force | Out-Null
+    $utf8NoBomEnc = New-Object System.Text.UTF8Encoding($false)
+
+    # Positive HF06-P1: Actual repository WinSW template (contains <name>Sam_Att V2 Standalone</name> child) must pass
+    Test-SamAttApprovedConfigTemplateContentSafe -FilePath (Join-Path $WorkspaceRoot "Config\winsw-sam-att.template.xml") -TemplateRelPath "Config/winsw-sam-att.template.xml" -FailureCode "HF06_POS_REPO_XML"
+
+    # Positive HF06-P2: Minimal valid <service> containing <name> child element must pass (proves PS XML Property Adapter collision is fixed)
+    $validXmlWithNamePath = Join-Path $tplMatrixDir "valid_with_name.xml"
+    [System.IO.File]::WriteAllText($validXmlWithNamePath, "<service><id>{{SERVICE_ID}}</id><name>Sam_Att V2 Standalone</name><workingdirectory>{{APPLICATION_ROOT}}</workingdirectory><executable>{{NODE_EXECUTABLE}}</executable></service>", $utf8NoBomEnc)
+    Test-SamAttApprovedConfigTemplateContentSafe -FilePath $validXmlWithNamePath -TemplateRelPath "Config/winsw-sam-att.template.xml" -FailureCode "HF06_POS_MIN_XML"
+
+    # Positive HF06-P3: Actual repository JSON Config template must pass
+    Test-SamAttApprovedConfigTemplateContentSafe -FilePath (Join-Path $WorkspaceRoot "Config\application.config.example.json") -TemplateRelPath "Config/application.config.example.json" -FailureCode "HF06_POS_REPO_JSON"
+
+    # Negative XML matrix on real Windows PowerShell 5.1
+    $negXmlCases = @(
+        @{ Name = "WrongRoot"; Xml = "<config><id>{{SERVICE_ID}}</id><name>X</name><workingdirectory>{{APPLICATION_ROOT}}</workingdirectory><executable>{{NODE_EXECUTABLE}}</executable></config>" },
+        @{ Name = "WrappedServiceRoot"; Xml = "<wrapper><service><id>{{SERVICE_ID}}</id><name>X</name><workingdirectory>{{APPLICATION_ROOT}}</workingdirectory><executable>{{NODE_EXECUTABLE}}</executable></service></wrapper>" },
+        @{ Name = "MalformedUnclosedXml"; Xml = "<service><id>{{SERVICE_ID}}</id><broken>{{APPLICATION_ROOT}}{{NODE_EXECUTABLE}}</service>" },
+        @{ Name = "UnexpectedRootNamespace"; Xml = "<service xmlns=`"http://example.invalid/ns`"><id>{{SERVICE_ID}}</id><workingdirectory>{{APPLICATION_ROOT}}</workingdirectory><executable>{{NODE_EXECUTABLE}}</executable></service>" },
+        @{ Name = "UnexpectedChildNamespace"; Xml = "<service><id xmlns=`"http://example.invalid/ns`">{{SERVICE_ID}}</id><workingdirectory>{{APPLICATION_ROOT}}</workingdirectory><executable>{{NODE_EXECUTABLE}}</executable></service>" },
+        @{ Name = "DtdExternalEntity"; Xml = "<!DOCTYPE service [<!ENTITY xxe SYSTEM `"file:///C:/Windows/win.ini`">]><service><id>{{SERVICE_ID}}</id><name>&xxe;</name><workingdirectory>{{APPLICATION_ROOT}}</workingdirectory><executable>{{NODE_EXECUTABLE}}</executable></service>" },
+        @{ Name = "MissingPlaceholder"; Xml = "<service><id>{{SERVICE_ID}}</id><name>Sam_Att</name><workingdirectory>{{APPLICATION_ROOT}}</workingdirectory></service>" },
+        @{ Name = "EmbeddedSecretEnvSingleQuote"; Xml = "<service><id>{{SERVICE_ID}}</id><name>Sam_Att</name><workingdirectory>{{APPLICATION_ROOT}}</workingdirectory><executable>{{NODE_EXECUTABLE}}</executable><env value=`"leaked`" name='DB_PASSWORD' /></service>" }
+    )
+    foreach ($xCase in $negXmlCases) {
+        $xPath = Join-Path $tplMatrixDir ("neg_xml_" + $xCase.Name + ".xml")
+        [System.IO.File]::WriteAllText($xPath, $xCase.Xml, $utf8NoBomEnc)
+        [void](Invoke-WinCiExpectedNegativeAction -SiteName ("Test1b:HF06Xml:" + $xCase.Name) -RequiredErrorPatterns @("HF06_NEG_XML_FAIL") -Action {
+            Test-SamAttApprovedConfigTemplateContentSafe -FilePath $xPath -TemplateRelPath "Config/winsw-sam-att.template.xml" -FailureCode "HF06_NEG_XML_FAIL"
+        })
+    }
+
+    # Negative JSON matrix on real Windows PowerShell 5.1 (including PS type coercion traps: autoUpdate=0, "false", null)
+    $negJsonCases = @(
+        @{ Name = "AutoUpdateTrue"; Json = '{"architectureStandard":"SAM-DEV V1.4","update":{"autoUpdate":true}}' },
+        @{ Name = "AutoUpdateNumericZero"; Json = '{"architectureStandard":"SAM-DEV V1.4","update":{"autoUpdate":0}}' },
+        @{ Name = "AutoUpdateStringFalse"; Json = '{"architectureStandard":"SAM-DEV V1.4","update":{"autoUpdate":"false"}}' },
+        @{ Name = "AutoUpdateNull"; Json = '{"architectureStandard":"SAM-DEV V1.4","update":{"autoUpdate":null}}' },
+        @{ Name = "AutoUpdateMissing"; Json = '{"architectureStandard":"SAM-DEV V1.4","update":{}}' },
+        @{ Name = "EmbeddedUnicodeEscapedPassword"; Json = '{"architectureStandard":"SAM-DEV V1.4","update":{"autoUpdate":false},"nested":{"\u0070assword":"LeakedSecret"}}' }
+    )
+    foreach ($jCase in $negJsonCases) {
+        $jPath = Join-Path $tplMatrixDir ("neg_json_" + $jCase.Name + ".json")
+        [System.IO.File]::WriteAllText($jPath, $jCase.Json, $utf8NoBomEnc)
+        [void](Invoke-WinCiExpectedNegativeAction -SiteName ("Test1b:HF06Json:" + $jCase.Name) -RequiredErrorPatterns @("HF06_NEG_JSON_FAIL") -Action {
+            Test-SamAttApprovedConfigTemplateContentSafe -FilePath $jPath -TemplateRelPath "Config/application.config.example.json" -FailureCode "HF06_NEG_JSON_FAIL"
+        })
+    }
+
+    Write-Host "[PASS] Test 1/7: Root-scoped Robocopy, allowlisted Config templates, and HF06 PS 5.1 XML/JSON validation matrix verified." -ForegroundColor Green
 
     Write-Host "=== [Win CI Upgrade Test 2/7] PS 5.1 Native Command Stderr-at-Exit-0 & Secret Redaction ===" -ForegroundColor Cyan
     $cmdLog = Join-Path $ciTemp "logs\native_cmd.log"

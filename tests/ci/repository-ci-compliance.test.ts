@@ -2557,6 +2557,97 @@ jobs:
       );
     }
   });
+
+  await t.test('28. SAM-DEV V1.4 MASTER HOTFIX #06: PowerShell 5.1 XML adapter collision fix, DTD prohibition, strict boolean autoUpdate & PS/TS validator parity', () => {
+    const bootstrapSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/BootstrapRuntime.ps1'), 'utf8');
+    const buildV14Src = fs.readFileSync(path.resolve(repoRoot, 'scripts/Build_SamDev_V14_Package_CI.ps1'), 'utf8');
+    const upgradeCiSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/Test_Windows_Upgrade_CI.ps1'), 'utf8');
+    const isolatedStagingSrc = fs.readFileSync(
+      path.resolve(repoRoot, 'backend/src/modules/deployment/isolatedStaging.ts'),
+      'utf8'
+    );
+    const winswTemplateSrc = fs.readFileSync(
+      path.resolve(repoRoot, 'Config/winsw-sam-att.template.xml'),
+      'utf8'
+    );
+
+    // 1. Repository WinSW template keeps valid <service> root and <name> child element intact
+    assert.ok(
+      winswTemplateSrc.includes('<service>') && winswTemplateSrc.includes('<name>Sam_Att V2 Standalone</name>'),
+      'Config/winsw-sam-att.template.xml must preserve its valid <service> root and <name> child element'
+    );
+
+    // 2. BootstrapRuntime.ps1 must never use PowerShell XML Property Adapter ($xmlDoc.DocumentElement.Name) or bare [xml]$rawText inside template validator
+    const fnStart = bootstrapSrc.indexOf('function Test-SamAttApprovedConfigTemplateContentSafe');
+    const fnEnd = bootstrapSrc.indexOf('function Copy-SamAttApprovedConfigTemplates', fnStart);
+    assert.ok(fnStart >= 0 && fnEnd > fnStart, 'Could not locate Test-SamAttApprovedConfigTemplateContentSafe in BootstrapRuntime.ps1');
+    const validatorFnSrc = bootstrapSrc.slice(fnStart, fnEnd);
+
+    assert.equal(
+      validatorFnSrc.includes('DocumentElement.Name'),
+      false,
+      'Test-SamAttApprovedConfigTemplateContentSafe must NOT read DocumentElement.Name (collides with child <name> via PS XML Property Adapter)'
+    );
+    assert.equal(
+      validatorFnSrc.includes('[xml]$rawText'),
+      false,
+      'Test-SamAttApprovedConfigTemplateContentSafe must NOT use bare [xml]$rawText without secure XmlReaderSettings'
+    );
+    for (const marker of [
+      'New-Object System.Xml.XmlReaderSettings',
+      '[System.Xml.DtdProcessing]::Prohibit',
+      '$xmlSettings.XmlResolver = $null',
+      '$xmlDoc.XmlResolver = $null',
+      '$rootEl.psbase.LocalName',
+      '$rootEl.psbase.Name',
+      '$rootEl.psbase.NamespaceURI',
+      '$currNode.psbase.ChildNodes',
+      '$currNode.psbase.Attributes',
+      '-not ($autoUpdateProp.Value -is [bool])',
+      '-not ($archProp.Value -is [string])',
+    ]) {
+      assert.ok(
+        validatorFnSrc.includes(marker),
+        `Test-SamAttApprovedConfigTemplateContentSafe missing required HF06 security/parity marker: ${marker}`
+      );
+    }
+
+    // 3. Build_SamDev_V14_Package_CI.ps1 enforces strict boolean autoUpdate=false
+    assert.ok(
+      buildV14Src.includes('-not ($stagedAutoUpdateProp.Value -is [bool])'),
+      'scripts/Build_SamDev_V14_Package_CI.ps1 must enforce strict [bool] check on approved-releases.json autoUpdate'
+    );
+
+    // 4. TypeScript validator enforces full XML well-formedness, DTD/namespace/entity rejection, and strict boolean autoUpdate parity
+    for (const tsMarker of [
+      'function validateSafeWinSwXmlTemplate',
+      'function assertNoForbiddenJsonCredentials',
+      "typeof autoUpdateVal !== 'boolean' || autoUpdateVal !== false",
+      "typeof parsed.architectureStandard !== 'string' || parsed.architectureStandard !== 'SAM-DEV V1.4'",
+      'DOCTYPE|ENTITY|ELEMENT|ATTLIST|NOTATION',
+    ]) {
+      assert.ok(
+        isolatedStagingSrc.includes(tsMarker),
+        `backend/src/modules/deployment/isolatedStaging.ts missing required HF06 parity marker: ${tsMarker}`
+      );
+    }
+
+    // 5. Test_Windows_Upgrade_CI.ps1 executes live PS 5.1 positive and negative XML/JSON template validator matrix
+    for (const ciMarker of [
+      'HF06_POS_REPO_XML',
+      'HF06_POS_MIN_XML',
+      'DtdExternalEntity',
+      'UnexpectedRootNamespace',
+      'AutoUpdateNumericZero',
+      'AutoUpdateStringFalse',
+      'EmbeddedUnicodeEscapedPassword',
+    ]) {
+      assert.ok(
+        upgradeCiSrc.includes(ciMarker),
+        `scripts/Test_Windows_Upgrade_CI.ps1 missing live PS 5.1 HF06 regression test marker: ${ciMarker}`
+      );
+    }
+  });
 });
 
 

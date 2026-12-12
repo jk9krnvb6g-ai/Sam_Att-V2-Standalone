@@ -158,8 +158,9 @@ try {
     throw "SAMDEV_V14_POLICY_MISSING: approved-releases.json missing in staged package."
   }
   $stagedPolicyObj = [System.IO.File]::ReadAllText($stagedPolicyPath, $utf8NoBom) | ConvertFrom-Json
-  if ($null -eq $stagedPolicyObj -or $stagedPolicyObj.autoUpdate -ne $false) {
-    throw "SAMDEV_V14_POLICY_AUTOUPDATE_FORBIDDEN: approved-releases.json must keep autoUpdate=false."
+  $stagedAutoUpdateProp = if ($null -ne $stagedPolicyObj -and $stagedPolicyObj -is [PSCustomObject]) { $stagedPolicyObj.PSObject.Properties["autoUpdate"] } else { $null }
+  if ($null -eq $stagedPolicyObj -or $null -eq $stagedAutoUpdateProp -or -not ($stagedAutoUpdateProp.Value -is [bool]) -or $stagedAutoUpdateProp.Value -ne $false) {
+    throw "SAMDEV_V14_POLICY_AUTOUPDATE_FORBIDDEN: approved-releases.json must keep strict boolean autoUpdate=false."
   }
 
   # Stage the 9 canonical lifecycle scripts to <ApplicationRoot> and WinSW template to Service\ServiceConfiguration\

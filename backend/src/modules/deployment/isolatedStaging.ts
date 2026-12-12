@@ -333,6 +333,407 @@ const TEMPLATE_FORBIDDEN_SECRET_PATTERNS: RegExp[] = [
   /^\s*(?:SAM_ATT_DB_PASSWORD|DB_PASSWORD|JWT_SECRET|GITHUB_TOKEN|HOSOFFICE_PASSWORD|BACKUP_ENCRYPTION_KEY)\s*=\s*\S+/im,
 ];
 
+const FORBIDDEN_TEMPLATE_CREDENTIAL_KEYS = new Set([
+  'dbpassword',
+  'password',
+  'jwtsecret',
+  'githubtoken',
+  'privatekey',
+  'hosofficepassword',
+  'backupencryptionkey',
+  'sam_att_db_password',
+  'db_password',
+  'jwt_secret',
+  'github_token',
+  'hosoffice_password',
+  'backup_encryption_key',
+]);
+
+const FORBIDDEN_WINSW_ENV_NAMES = new Set([
+  'SAM_ATT_DB_PASSWORD',
+  'DB_PASSWORD',
+  'JWT_SECRET',
+  'GITHUB_TOKEN',
+  'HOSOFFICE_PASSWORD',
+  'BACKUP_ENCRYPTION_KEY',
+]);
+
+const BUILTIN_XML_ENTITIES = new Set(['amp', 'lt', 'gt', 'quot', 'apos']);
+
+function assertNoForbiddenJsonCredentials(rootValue: unknown, normRel: string): void {
+  const stack: unknown[] = [rootValue];
+  while (stack.length > 0) {
+    const curr = stack.pop();
+    if (!curr || typeof curr !== 'object') continue;
+    if (Array.isArray(curr)) {
+      for (const item of curr) {
+        if (item && typeof item === 'object') {
+          stack.push(item);
+        }
+      }
+      continue;
+    }
+    for (const [key, val] of Object.entries(curr as Record<string, unknown>)) {
+      if (FORBIDDEN_TEMPLATE_CREDENTIAL_KEYS.has(key.toLowerCase())) {
+        const hasNonEmptyVal = val !== null && val !== undefined && !(typeof val === 'string' && val.length === 0);
+        if (hasNonEmptyVal) {
+          throw makeError(
+            'CONFIG_TEMPLATE_UNSAFE',
+            `CONFIG_TEMPLATE_UNSAFE: '${normRel}' must not embed credential field '${key}'`,
+            403
+          );
+        }
+      }
+      if (val && typeof val === 'object') {
+        stack.push(val);
+      }
+    }
+  }
+}
+
+function assertXmlEntitiesSafe(text: string, normRel: string): void {
+  let idx = text.indexOf('&');
+  while (idx !== -1) {
+    const semi = text.indexOf(';', idx + 1);
+    if (semi === -1) {
+      throw makeError(
+        'CONFIG_TEMPLATE_UNSAFE',
+        `CONFIG_TEMPLATE_UNSAFE: '${normRel}' contains malformed XML character reference`,
+        422
+      );
+    }
+    const entity = text.slice(idx + 1, semi);
+    const isNumericDec = /^#[0-9]+$/.test(entity);
+    const isNumericHex = /^#x[0-9a-fA-F]+$/.test(entity);
+    if (!BUILTIN_XML_ENTITIES.has(entity) && !isNumericDec && !isNumericHex) {
+      throw makeError(
+        'CONFIG_TEMPLATE_UNSAFE',
+        `CONFIG_TEMPLATE_UNSAFE: '${normRel}' contains forbidden or undeclared XML entity reference '&${entity};'`,
+        422
+      );
+    }
+    idx = text.indexOf('&', semi + 1);
+  }
+}
+
+function isXmlWhitespace(ch: string): boolean {
+  return ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n';
+}
+
+function isXmlNameStart(ch: string): boolean {
+  return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || ch === '_';
+}
+
+function isXmlNameChar(ch: string): boolean {
+  return (
+    isXmlNameStart(ch) ||
+    (ch >= '0' && ch <= '9') ||
+    ch === '-' ||
+    ch === '.' ||
+    ch === ':'
+  );
+}
+
+function validateSafeWinSwXmlTemplate(rawText: string, normRel: string): void {
+  if (/<!(?:DOCTYPE|ENTITY|ELEMENT|ATTLIST|NOTATION)\b/i.test(rawText)) {
+    throw makeError(
+      'CONFIG_TEMPLATE_UNSAFE',
+      `CONFIG_TEMPLATE_UNSAFE: '${normRel}' must not contain DTD or XML entity declarations`,
+      422
+    );
+  }
+
+  const len = rawText.length;
+  let i = 0;
+  let rootSeen = false;
+  const tagStack: string[] = [];
+
+  if (rawText.startsWith('<?xml') && (len === 5 || isXmlWhitespace(rawText[5]))) {
+    const endDecl = rawText.indexOf('?>', 5);
+    if (endDecl === -1) {
+      throw makeError(
+        'CONFIG_TEMPLATE_UNSAFE',
+        `CONFIG_TEMPLATE_UNSAFE: '${normRel}' has an unclosed XML declaration`,
+        422
+      );
+    }
+    i = endDecl + 2;
+  }
+
+  while (i < len) {
+    if (rawText[i] === '<') {
+      if (rawText.startsWith('<!--', i)) {
+        const endComment = rawText.indexOf('-->', i + 4);
+        if (endComment === -1) {
+          throw makeError(
+            'CONFIG_TEMPLATE_UNSAFE',
+            `CONFIG_TEMPLATE_UNSAFE: '${normRel}' contains an unclosed XML comment`,
+            422
+          );
+        }
+        const commentBody = rawText.slice(i + 4, endComment);
+        if (commentBody.includes('--') || commentBody.endsWith('-')) {
+          throw makeError(
+            'CONFIG_TEMPLATE_UNSAFE',
+            `CONFIG_TEMPLATE_UNSAFE: '${normRel}' contains malformed XML comment syntax`,
+            422
+          );
+        }
+        i = endComment + 3;
+        continue;
+      }
+
+      if (rawText.startsWith('<?', i)) {
+        throw makeError(
+          'CONFIG_TEMPLATE_UNSAFE',
+          `CONFIG_TEMPLATE_UNSAFE: '${normRel}' contains forbidden XML processing instruction`,
+          422
+        );
+      }
+
+      if (rawText.startsWith('<![CDATA[', i)) {
+        if (tagStack.length === 0) {
+          throw makeError(
+            'CONFIG_TEMPLATE_UNSAFE',
+            `CONFIG_TEMPLATE_UNSAFE: '${normRel}' contains CDATA outside root element`,
+            422
+          );
+        }
+        const endCdata = rawText.indexOf(']]>', i + 9);
+        if (endCdata === -1) {
+          throw makeError(
+            'CONFIG_TEMPLATE_UNSAFE',
+            `CONFIG_TEMPLATE_UNSAFE: '${normRel}' contains unclosed CDATA section`,
+            422
+          );
+        }
+        i = endCdata + 3;
+        continue;
+      }
+
+      if (rawText.startsWith('<!', i)) {
+        throw makeError(
+          'CONFIG_TEMPLATE_UNSAFE',
+          `CONFIG_TEMPLATE_UNSAFE: '${normRel}' contains forbidden XML markup declaration`,
+          422
+        );
+      }
+
+      if (rawText.startsWith('</', i)) {
+        i += 2;
+        if (i >= len || !isXmlNameStart(rawText[i])) {
+          throw makeError(
+            'CONFIG_TEMPLATE_UNSAFE',
+            `CONFIG_TEMPLATE_UNSAFE: '${normRel}' contains malformed XML closing tag`,
+            422
+          );
+        }
+        const nameStart = i;
+        while (i < len && isXmlNameChar(rawText[i])) i += 1;
+        const closeName = rawText.slice(nameStart, i);
+        while (i < len && isXmlWhitespace(rawText[i])) i += 1;
+        if (i >= len || rawText[i] !== '>') {
+          throw makeError(
+            'CONFIG_TEMPLATE_UNSAFE',
+            `CONFIG_TEMPLATE_UNSAFE: '${normRel}' contains unclosed XML closing tag '</${closeName}'`,
+            422
+          );
+        }
+        i += 1;
+        const expected = tagStack.pop();
+        if (expected !== closeName) {
+          throw makeError(
+            'CONFIG_TEMPLATE_UNSAFE',
+            `CONFIG_TEMPLATE_UNSAFE: '${normRel}' has mismatched XML closing tag '</${closeName}>' (expected '</${expected ?? 'none'}>')`,
+            422
+          );
+        }
+        continue;
+      }
+
+      // Opening or self-closing element tag
+      i += 1;
+      if (i >= len || !isXmlNameStart(rawText[i])) {
+        throw makeError(
+          'CONFIG_TEMPLATE_UNSAFE',
+          `CONFIG_TEMPLATE_UNSAFE: '${normRel}' contains malformed XML opening tag`,
+          422
+        );
+      }
+      const tagStart = i;
+      while (i < len && isXmlNameChar(rawText[i])) i += 1;
+      const tagName = rawText.slice(tagStart, i);
+      if (tagName.includes(':')) {
+        throw makeError(
+          'CONFIG_TEMPLATE_UNSAFE',
+          `CONFIG_TEMPLATE_UNSAFE: '${normRel}' must not use XML namespace prefix on element '<${tagName}>'`,
+          422
+        );
+      }
+
+      if (tagStack.length === 0) {
+        if (rootSeen) {
+          throw makeError(
+            'CONFIG_TEMPLATE_UNSAFE',
+            `CONFIG_TEMPLATE_UNSAFE: '${normRel}' must have a single XML root element`,
+            422
+          );
+        }
+        if (tagName !== 'service') {
+          throw makeError(
+            'CONFIG_TEMPLATE_UNSAFE',
+            `CONFIG_TEMPLATE_UNSAFE: '${normRel}' must have exact root element <service> (found '<${tagName}>')`,
+            422
+          );
+        }
+        rootSeen = true;
+      }
+
+      const seenAttrs = new Set<string>();
+      const attrEntries: Array<[string, string]> = [];
+      let selfClosing = false;
+
+      while (i < len) {
+        const hadWs = i < len && isXmlWhitespace(rawText[i]);
+        while (i < len && isXmlWhitespace(rawText[i])) i += 1;
+        if (i >= len) {
+          throw makeError(
+            'CONFIG_TEMPLATE_UNSAFE',
+            `CONFIG_TEMPLATE_UNSAFE: '${normRel}' contains unclosed XML tag '<${tagName}'`,
+            422
+          );
+        }
+        if (rawText[i] === '>') {
+          i += 1;
+          break;
+        }
+        if (rawText[i] === '/' && i + 1 < len && rawText[i + 1] === '>') {
+          selfClosing = true;
+          i += 2;
+          break;
+        }
+        if (!hadWs || !isXmlNameStart(rawText[i])) {
+          throw makeError(
+            'CONFIG_TEMPLATE_UNSAFE',
+            `CONFIG_TEMPLATE_UNSAFE: '${normRel}' contains malformed XML attribute on '<${tagName}>'`,
+            422
+          );
+        }
+        const attrStart = i;
+        while (i < len && isXmlNameChar(rawText[i])) i += 1;
+        const attrName = rawText.slice(attrStart, i);
+        const attrLower = attrName.toLowerCase();
+        if (attrLower === 'xmlns' || attrLower.startsWith('xmlns:') || attrName.includes(':')) {
+          throw makeError(
+            'CONFIG_TEMPLATE_UNSAFE',
+            `CONFIG_TEMPLATE_UNSAFE: '${normRel}' contains unexpected XML namespace attribute '${attrName}' on '<${tagName}>'`,
+            422
+          );
+        }
+        if (seenAttrs.has(attrName)) {
+          throw makeError(
+            'CONFIG_TEMPLATE_UNSAFE',
+            `CONFIG_TEMPLATE_UNSAFE: '${normRel}' contains duplicate XML attribute '${attrName}' on '<${tagName}>'`,
+            422
+          );
+        }
+        seenAttrs.add(attrName);
+
+        while (i < len && isXmlWhitespace(rawText[i])) i += 1;
+        if (i >= len || rawText[i] !== '=') {
+          throw makeError(
+            'CONFIG_TEMPLATE_UNSAFE',
+            `CONFIG_TEMPLATE_UNSAFE: '${normRel}' missing '=' for attribute '${attrName}' on '<${tagName}>'`,
+            422
+          );
+        }
+        i += 1;
+        while (i < len && isXmlWhitespace(rawText[i])) i += 1;
+        if (i >= len || (rawText[i] !== '"' && rawText[i] !== "'")) {
+          throw makeError(
+            'CONFIG_TEMPLATE_UNSAFE',
+            `CONFIG_TEMPLATE_UNSAFE: '${normRel}' missing quoted value for attribute '${attrName}' on '<${tagName}>'`,
+            422
+          );
+        }
+        const quote = rawText[i];
+        i += 1;
+        const valStart = i;
+        while (i < len && rawText[i] !== quote) {
+          if (rawText[i] === '<') {
+            throw makeError(
+              'CONFIG_TEMPLATE_UNSAFE',
+              `CONFIG_TEMPLATE_UNSAFE: '${normRel}' contains unescaped '<' in attribute '${attrName}'`,
+              422
+            );
+          }
+          i += 1;
+        }
+        if (i >= len) {
+          throw makeError(
+            'CONFIG_TEMPLATE_UNSAFE',
+            `CONFIG_TEMPLATE_UNSAFE: '${normRel}' has unclosed attribute value for '${attrName}'`,
+            422
+          );
+        }
+        const attrVal = rawText.slice(valStart, i);
+        assertXmlEntitiesSafe(attrVal, normRel);
+        attrEntries.push([attrName, attrVal]);
+        i += 1;
+      }
+
+      if (tagName.toLowerCase() === 'env') {
+        for (const [attrName, attrVal] of attrEntries) {
+          if (attrName.toLowerCase() === 'name' && FORBIDDEN_WINSW_ENV_NAMES.has(attrVal.trim().toUpperCase())) {
+            throw makeError(
+              'CONFIG_TEMPLATE_UNSAFE',
+              `CONFIG_TEMPLATE_UNSAFE: '${normRel}' must not embed secret environment variable '${attrVal.trim()}'`,
+              403
+            );
+          }
+        }
+      }
+
+      if (!selfClosing) {
+        tagStack.push(tagName);
+      }
+      continue;
+    }
+
+    // Text node
+    const nextLt = rawText.indexOf('<', i);
+    const textEnd = nextLt === -1 ? len : nextLt;
+    const textChunk = rawText.slice(i, textEnd);
+    if (tagStack.length === 0) {
+      if (textChunk.trim().length > 0) {
+        throw makeError(
+          'CONFIG_TEMPLATE_UNSAFE',
+          `CONFIG_TEMPLATE_UNSAFE: '${normRel}' contains unexpected content outside XML root element`,
+          422
+        );
+      }
+    } else {
+      if (textChunk.includes(']]>')) {
+        throw makeError(
+          'CONFIG_TEMPLATE_UNSAFE',
+          `CONFIG_TEMPLATE_UNSAFE: '${normRel}' contains forbidden ']]>' sequence in XML text`,
+          422
+        );
+      }
+      assertXmlEntitiesSafe(textChunk, normRel);
+    }
+    i = textEnd;
+  }
+
+  if (!rootSeen || tagStack.length !== 0) {
+    throw makeError(
+      'CONFIG_TEMPLATE_UNSAFE',
+      `CONFIG_TEMPLATE_UNSAFE: '${normRel}' is incomplete or has unclosed XML element(s): ${tagStack.join(', ')}`,
+      422
+    );
+  }
+}
+
 export function assertApprovedConfigTemplateSafe(filePath: string, relPath: string): void {
   const normRel = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
   if (!(APPROVED_CONFIG_TEMPLATE_FILES as readonly string[]).includes(normRel)) {
@@ -351,9 +752,17 @@ export function assertApprovedConfigTemplateSafe(filePath: string, relPath: stri
       422
     );
   }
-  const rawText = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
+  const rawText = fs.readFileSync(filePath, 'utf8');
+  if (rawText.includes('\0')) {
+    throw makeError(
+      'CONFIG_TEMPLATE_UNSAFE',
+      `CONFIG_TEMPLATE_UNSAFE: Approved template '${normRel}' contains forbidden NUL byte`,
+      422
+    );
+  }
+  const cleanText = rawText.replace(/^\uFEFF/, '');
   for (const pat of TEMPLATE_FORBIDDEN_SECRET_PATTERNS) {
-    if (pat.test(rawText)) {
+    if (pat.test(cleanText)) {
       throw makeError(
         'CONFIG_TEMPLATE_UNSAFE',
         `CONFIG_TEMPLATE_UNSAFE: Approved template '${normRel}' failed secret-safety scan`,
@@ -364,41 +773,48 @@ export function assertApprovedConfigTemplateSafe(filePath: string, relPath: stri
   if (normRel === 'Config/application.config.example.json') {
     let parsed: Record<string, unknown>;
     try {
-      parsed = JSON.parse(rawText) as Record<string, unknown>;
+      parsed = JSON.parse(cleanText) as Record<string, unknown>;
     } catch {
       throw makeError('CONFIG_TEMPLATE_UNSAFE', `CONFIG_TEMPLATE_UNSAFE: '${normRel}' is not valid JSON`, 422);
     }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       throw makeError('CONFIG_TEMPLATE_UNSAFE', `CONFIG_TEMPLATE_UNSAFE: '${normRel}' must be a JSON object`, 422);
     }
-    if (parsed.architectureStandard !== 'SAM-DEV V1.4') {
+    if (typeof parsed.architectureStandard !== 'string' || parsed.architectureStandard !== 'SAM-DEV V1.4') {
       throw makeError(
         'CONFIG_TEMPLATE_UNSAFE',
-        `CONFIG_TEMPLATE_UNSAFE: '${normRel}' must declare architectureStandard='SAM-DEV V1.4'`,
+        `CONFIG_TEMPLATE_UNSAFE: '${normRel}' must declare exact string architectureStandard='SAM-DEV V1.4'`,
         422
       );
     }
-    const updateObj = parsed.update as Record<string, unknown> | undefined;
-    if (!updateObj || updateObj.autoUpdate !== false) {
+    const updateObj = parsed.update;
+    if (!updateObj || typeof updateObj !== 'object' || Array.isArray(updateObj)) {
       throw makeError(
         'CONFIG_TEMPLATE_UNSAFE',
-        `CONFIG_TEMPLATE_UNSAFE: '${normRel}' must keep update.autoUpdate=false`,
+        `CONFIG_TEMPLATE_UNSAFE: '${normRel}' must define an update object`,
         422
       );
     }
-    if (/"(?:dbPassword|password|jwtSecret|githubToken|privateKey|hosofficePassword|backupEncryptionKey)"\s*:\s*"[^"]+"/i.test(rawText)) {
+    const autoUpdateVal = (updateObj as Record<string, unknown>).autoUpdate;
+    if (typeof autoUpdateVal !== 'boolean' || autoUpdateVal !== false) {
+      throw makeError(
+        'CONFIG_TEMPLATE_UNSAFE',
+        `CONFIG_TEMPLATE_UNSAFE: '${normRel}' must keep strict boolean update.autoUpdate=false`,
+        422
+      );
+    }
+    if (/"(?:dbPassword|password|jwtSecret|githubToken|privateKey|hosofficePassword|backupEncryptionKey|sam_att_db_password|db_password|jwt_secret|github_token|hosoffice_password|backup_encryption_key)"\s*:\s*"[^"]+"/i.test(cleanText)) {
       throw makeError(
         'CONFIG_TEMPLATE_UNSAFE',
         `CONFIG_TEMPLATE_UNSAFE: '${normRel}' must not embed credential fields`,
         403
       );
     }
+    assertNoForbiddenJsonCredentials(parsed, normRel);
   } else if (normRel === 'Config/winsw-sam-att.template.xml') {
-    if (!rawText.includes('<service>') || !rawText.includes('</service>')) {
-      throw makeError('CONFIG_TEMPLATE_UNSAFE', `CONFIG_TEMPLATE_UNSAFE: '${normRel}' must contain <service> root`, 422);
-    }
+    validateSafeWinSwXmlTemplate(cleanText, normRel);
     for (const token of ['{{SERVICE_ID}}', '{{APPLICATION_ROOT}}', '{{NODE_EXECUTABLE}}']) {
-      if (!rawText.includes(token)) {
+      if (!cleanText.includes(token)) {
         throw makeError(
           'CONFIG_TEMPLATE_UNSAFE',
           `CONFIG_TEMPLATE_UNSAFE: '${normRel}' is missing required placeholder '${token}'`,
@@ -406,7 +822,7 @@ export function assertApprovedConfigTemplateSafe(filePath: string, relPath: stri
         );
       }
     }
-    if (/<env\s+name="(?:SAM_ATT_DB_PASSWORD|DB_PASSWORD|JWT_SECRET|GITHUB_TOKEN|HOSOFFICE_PASSWORD)"/i.test(rawText)) {
+    if (/<env\b[^>]*\bname\s*=\s*["'](?:SAM_ATT_DB_PASSWORD|DB_PASSWORD|JWT_SECRET|GITHUB_TOKEN|HOSOFFICE_PASSWORD|BACKUP_ENCRYPTION_KEY)["']/i.test(cleanText)) {
       throw makeError(
         'CONFIG_TEMPLATE_UNSAFE',
         `CONFIG_TEMPLATE_UNSAFE: '${normRel}' must not embed secret environment variables`,

@@ -696,6 +696,9 @@ function Test-SamAttApprovedConfigTemplateContentSafe {
         throw "${FailureCode}: Approved Config template '$normRel' has invalid size ($($fileInfo.Length) bytes)."
     }
     $rawText = [System.IO.File]::ReadAllText($FilePath, [System.Text.Encoding]::UTF8)
+    if ($rawText.IndexOf([char]0) -ge 0) {
+        throw "${FailureCode}: Approved Config template '$normRel' contains forbidden NUL byte."
+    }
     if ($rawText.Length -gt 0 -and $rawText[0] -eq [char]0xFEFF) {
         $rawText = $rawText.Substring(1)
     }
@@ -723,31 +726,153 @@ function Test-SamAttApprovedConfigTemplateContentSafe {
         if ($null -eq $parsed -or $parsed -isnot [PSCustomObject]) {
             throw "${FailureCode}: Approved Config template '$normRel' must be a JSON object."
         }
-        if ([string]$parsed.architectureStandard -ne "SAM-DEV V1.4") {
-            throw "${FailureCode}: Approved Config template '$normRel' must declare architectureStandard='SAM-DEV V1.4'."
+        $archProp = $parsed.PSObject.Properties["architectureStandard"]
+        if ($null -eq $archProp -or -not ($archProp.Value -is [string]) -or ($archProp.Value -cne "SAM-DEV V1.4")) {
+            throw "${FailureCode}: Approved Config template '$normRel' must declare exact string architectureStandard='SAM-DEV V1.4'."
         }
-        if ($null -eq $parsed.update -or $parsed.update.autoUpdate -ne $false) {
-            throw "${FailureCode}: Approved Config template '$normRel' must keep update.autoUpdate=false."
+        $updateProp = $parsed.PSObject.Properties["update"]
+        if ($null -eq $updateProp -or $null -eq $updateProp.Value -or $updateProp.Value -isnot [PSCustomObject]) {
+            throw "${FailureCode}: Approved Config template '$normRel' must define an update object."
         }
-        if ($rawText -match '(?i)"(?:dbPassword|password|jwtSecret|githubToken|privateKey|hosofficePassword|backupEncryptionKey)"\s*:\s*"[^"]+"') {
+        $autoUpdateProp = $updateProp.Value.PSObject.Properties["autoUpdate"]
+        if ($null -eq $autoUpdateProp -or -not ($autoUpdateProp.Value -is [bool]) -or ($autoUpdateProp.Value -ne $false)) {
+            throw "${FailureCode}: Approved Config template '$normRel' must keep strict boolean update.autoUpdate=false."
+        }
+        if ($rawText -match '(?i)"(?:dbPassword|password|jwtSecret|githubToken|privateKey|hosofficePassword|backupEncryptionKey|sam_att_db_password|db_password|jwt_secret|github_token|hosoffice_password|backup_encryption_key)"\s*:\s*"[^"]+"') {
             throw "${FailureCode}: Approved Config template '$normRel' must not embed credential fields."
         }
+        # Walk parsed JSON object tree to catch non-string or unicode-escaped forbidden credential keys
+        $forbiddenJsonKeys = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($fk in @("dbPassword", "password", "jwtSecret", "githubToken", "privateKey", "hosofficePassword", "backupEncryptionKey", "SAM_ATT_DB_PASSWORD", "DB_PASSWORD", "JWT_SECRET", "GITHUB_TOKEN", "HOSOFFICE_PASSWORD", "BACKUP_ENCRYPTION_KEY")) {
+            [void]$forbiddenJsonKeys.Add($fk)
+        }
+        $jsonStack = New-Object System.Collections.Stack
+        $jsonStack.Push($parsed)
+        while ($jsonStack.Count -gt 0) {
+            $curr = $jsonStack.Pop()
+            if ($null -eq $curr) { continue }
+            if ($curr -is [PSCustomObject]) {
+                foreach ($prop in $curr.PSObject.Properties) {
+                    $propName = [string]$prop.Name
+                    $propVal = $prop.Value
+                    if ($forbiddenJsonKeys.Contains($propName)) {
+                        $hasNonEmptyVal = ($null -ne $propVal) -and (-not (($propVal -is [string]) -and [string]::IsNullOrEmpty($propVal)))
+                        if ($hasNonEmptyVal) {
+                            throw "${FailureCode}: Approved Config template '$normRel' must not embed credential field '$propName'."
+                        }
+                    }
+                    if ($null -ne $propVal -and ($propVal -is [PSCustomObject] -or ($propVal -is [System.Collections.IEnumerable] -and -not ($propVal -is [string])))) {
+                        $jsonStack.Push($propVal)
+                    }
+                }
+            } elseif ($curr -is [System.Collections.IEnumerable] -and -not ($curr -is [string])) {
+                foreach ($item in $curr) {
+                    if ($null -ne $item -and ($item -is [PSCustomObject] -or ($item -is [System.Collections.IEnumerable] -and -not ($item -is [string])))) {
+                        $jsonStack.Push($item)
+                    }
+                }
+            }
+        }
     } elseif ($normRel -eq "Config/winsw-sam-att.template.xml") {
-        $xmlDoc = $null
+        if ($rawText -match '(?i)<!(?:DOCTYPE|ENTITY|ELEMENT|ATTLIST|NOTATION)\b') {
+            throw "${FailureCode}: Approved Config template '$normRel' must not contain DTD or XML entity declarations."
+        }
+        $xmlDoc = New-Object System.Xml.XmlDocument
+        $xmlDoc.XmlResolver = $null
+        $xmlSettings = New-Object System.Xml.XmlReaderSettings
+        $xmlSettings.DtdProcessing = [System.Xml.DtdProcessing]::Prohibit
+        $xmlSettings.XmlResolver = $null
+        $xmlSettings.MaxCharactersInDocument = 1048576
+        $xmlSettings.MaxCharactersFromEntities = 0
+        $xmlSettings.IgnoreComments = $false
+        $xmlSettings.IgnoreProcessingInstructions = $false
+        $stringReader = $null
+        $xmlReader = $null
         try {
-            $xmlDoc = [xml]$rawText
+            $stringReader = New-Object System.IO.StringReader($rawText)
+            $xmlReader = [System.Xml.XmlReader]::Create($stringReader, $xmlSettings)
+            $xmlDoc.Load($xmlReader)
         } catch {
-            throw "${FailureCode}: Approved Config template '$normRel' is not valid XML: $($_.Exception.Message)"
+            throw "${FailureCode}: Approved Config template '$normRel' failed secure XML parsing: $($_.Exception.Message)"
+        } finally {
+            if ($null -ne $xmlReader) { $xmlReader.Dispose() }
+            if ($null -ne $stringReader) { $stringReader.Dispose() }
         }
-        if ($null -eq $xmlDoc -or $null -eq $xmlDoc.DocumentElement -or $xmlDoc.DocumentElement.Name -ne "service") {
-            throw "${FailureCode}: Approved Config template '$normRel' must have root element <service>."
+
+        # Access underlying System.Xml.XmlElement CLR members via .psbase so child elements
+        # like <name>Sam_Att V2 Standalone</name> cannot collide with PowerShell XML Property Adapter.
+        $rootEl = $xmlDoc.DocumentElement
+        if ($null -eq $rootEl) {
+            throw "${FailureCode}: Approved Config template '$normRel' has no XML root element."
         }
+        $rootLocalName = [string]$rootEl.psbase.LocalName
+        $rootQualifiedName = [string]$rootEl.psbase.Name
+        $rootNamespaceUri = [string]$rootEl.psbase.NamespaceURI
+        $rootPrefix = [string]$rootEl.psbase.Prefix
+        if (-not [string]::IsNullOrEmpty($rootNamespaceUri) -or -not [string]::IsNullOrEmpty($rootPrefix)) {
+            throw "${FailureCode}: Approved Config template '$normRel' must not declare an XML namespace or prefix on root element (found '$rootQualifiedName', xmlns='$rootNamespaceUri')."
+        }
+        if ($rootLocalName -cne "service" -or $rootQualifiedName -cne "service") {
+            throw "${FailureCode}: Approved Config template '$normRel' must have exact root element <service> (found '<$rootQualifiedName>')."
+        }
+
+        $forbiddenEnvNames = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($envKey in @("SAM_ATT_DB_PASSWORD", "DB_PASSWORD", "JWT_SECRET", "GITHUB_TOKEN", "HOSOFFICE_PASSWORD", "BACKUP_ENCRYPTION_KEY")) {
+            [void]$forbiddenEnvNames.Add($envKey)
+        }
+
+        $xmlStack = New-Object System.Collections.Stack
+        $xmlStack.Push($xmlDoc)
+        while ($xmlStack.Count -gt 0) {
+            $currNode = $xmlStack.Pop()
+            if ($null -eq $currNode) { continue }
+            $currType = $currNode.psbase.NodeType
+            if ($currType -eq [System.Xml.XmlNodeType]::DocumentType -or $currType -eq [System.Xml.XmlNodeType]::Entity -or $currType -eq [System.Xml.XmlNodeType]::EntityReference) {
+                throw "${FailureCode}: Approved Config template '$normRel' contains forbidden XML DTD/entity node ($currType)."
+            }
+            if ($currType -eq [System.Xml.XmlNodeType]::ProcessingInstruction) {
+                throw "${FailureCode}: Approved Config template '$normRel' contains forbidden XML processing instruction."
+            }
+            if ($currType -eq [System.Xml.XmlNodeType]::Element) {
+                $elLocalName = [string]$currNode.psbase.LocalName
+                $elQualName = [string]$currNode.psbase.Name
+                $elNsUri = [string]$currNode.psbase.NamespaceURI
+                $elPrefix = [string]$currNode.psbase.Prefix
+                if (-not [string]::IsNullOrEmpty($elNsUri) -or -not [string]::IsNullOrEmpty($elPrefix)) {
+                    throw "${FailureCode}: Approved Config template '$normRel' contains unexpected XML namespace on element '<$elQualName>' (xmlns='$elNsUri')."
+                }
+                $attrs = $currNode.psbase.Attributes
+                if ($null -ne $attrs) {
+                    foreach ($attr in $attrs) {
+                        $attrName = [string]$attr.psbase.Name
+                        $attrNs = [string]$attr.psbase.NamespaceURI
+                        $attrPrefix = [string]$attr.psbase.Prefix
+                        if ($attrName -ieq "xmlns" -or $attrName.StartsWith("xmlns:", [System.StringComparison]::OrdinalIgnoreCase) -or -not [string]::IsNullOrEmpty($attrNs) -or -not [string]::IsNullOrEmpty($attrPrefix)) {
+                            throw "${FailureCode}: Approved Config template '$normRel' contains unexpected XML namespace attribute '$attrName' on element '<$elQualName>'."
+                        }
+                        if ($elLocalName -ieq "env" -and [string]$attr.psbase.LocalName -ieq "name") {
+                            $envNameVal = ([string]$attr.psbase.Value).Trim()
+                            if ($forbiddenEnvNames.Contains($envNameVal)) {
+                                throw "${FailureCode}: Approved Config template '$normRel' must not embed secret environment variable '$envNameVal'."
+                            }
+                        }
+                    }
+                }
+            }
+            $children = $currNode.psbase.ChildNodes
+            if ($null -ne $children) {
+                foreach ($child in $children) {
+                    $xmlStack.Push($child)
+                }
+            }
+        }
+
         foreach ($reqToken in @("{{SERVICE_ID}}", "{{APPLICATION_ROOT}}", "{{NODE_EXECUTABLE}}")) {
             if (-not $rawText.Contains($reqToken)) {
                 throw "${FailureCode}: Approved Config template '$normRel' is missing required placeholder '$reqToken'."
             }
         }
-        if ($rawText -match '(?i)<env\s+name="(?:SAM_ATT_DB_PASSWORD|DB_PASSWORD|JWT_SECRET|GITHUB_TOKEN|HOSOFFICE_PASSWORD)"') {
+        if ($rawText -match '(?i)<env\b[^>]*\bname\s*=\s*["''](?:SAM_ATT_DB_PASSWORD|DB_PASSWORD|JWT_SECRET|GITHUB_TOKEN|HOSOFFICE_PASSWORD|BACKUP_ENCRYPTION_KEY)["'']') {
             throw "${FailureCode}: Approved Config template '$normRel' must not embed secret environment variables."
         }
     }

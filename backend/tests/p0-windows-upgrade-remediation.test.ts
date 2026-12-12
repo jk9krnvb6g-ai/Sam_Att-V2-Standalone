@@ -530,27 +530,75 @@ test('SAM-DEV V1.2 Windows Upgrade Remediation', async (t) => {
         (err: any) => err?.code === 'REQUIRED_CONFIG_TEMPLATE_MISSING'
       );
 
-      // 9d. Tampered template with embedded secret or autoUpdate=true fails closed
-      const badJsonPath = path.join(tmpDir, 'bad-template.json');
+      // 9d. Positive & negative XML/JSON template validator parity matrix (SAM-DEV V1.4 MASTER HOTFIX #06)
+      // Positive: actual repository templates + synthetic valid <service> containing <name> child element
+      assert.doesNotThrow(() =>
+        assertApprovedConfigTemplateSafe(
+          path.resolve(process.cwd(), 'Config/winsw-sam-att.template.xml'),
+          'Config/winsw-sam-att.template.xml'
+        )
+      );
+      assert.doesNotThrow(() =>
+        assertApprovedConfigTemplateSafe(
+          path.resolve(process.cwd(), 'Config/application.config.example.json'),
+          'Config/application.config.example.json'
+        )
+      );
+      const validXmlWithNamePath = path.join(tmpDir, 'valid-with-name.xml');
       fs.writeFileSync(
-        badJsonPath,
-        JSON.stringify({ architectureStandard: 'SAM-DEV V1.4', update: { autoUpdate: false }, dbPassword: 'LeakedPassword123' }),
+        validXmlWithNamePath,
+        '<?xml version="1.0" encoding="utf-8"?>\n<!-- valid comment -->\n<service><id>{{SERVICE_ID}}</id><name>Sam_Att V2 Standalone</name><workingdirectory>{{APPLICATION_ROOT}}</workingdirectory><executable>{{NODE_EXECUTABLE}}</executable></service>\n',
         'utf8'
       );
-      assert.throws(
-        () => assertApprovedConfigTemplateSafe(badJsonPath, 'Config/application.config.example.json'),
-        (err: any) => err?.code === 'CONFIG_TEMPLATE_UNSAFE'
+      assert.doesNotThrow(() =>
+        assertApprovedConfigTemplateSafe(validXmlWithNamePath, 'Config/winsw-sam-att.template.xml')
       );
-      const badXmlPath = path.join(tmpDir, 'bad-template.xml');
-      fs.writeFileSync(
-        badXmlPath,
-        '<service><id>{{SERVICE_ID}}</id><env name="SAM_ATT_DB_PASSWORD" value="secret" /></service>',
-        'utf8'
-      );
-      assert.throws(
-        () => assertApprovedConfigTemplateSafe(badXmlPath, 'Config/winsw-sam-att.template.xml'),
-        (err: any) => err?.code === 'CONFIG_TEMPLATE_UNSAFE'
-      );
+
+      // Negative JSON cases (autoUpdate=true, non-boolean autoUpdate values, wrong architectureStandard, embedded secrets)
+      const negativeJsonPayloads: Array<[string, string]> = [
+        ['embedded_dbPassword', JSON.stringify({ architectureStandard: 'SAM-DEV V1.4', update: { autoUpdate: false }, dbPassword: 'LeakedPassword123' })],
+        ['unicode_escaped_password', '{"architectureStandard":"SAM-DEV V1.4","update":{"autoUpdate":false},"nested":{"\\u0070assword":"LeakedSecret"}}'],
+        ['autoUpdate_true', JSON.stringify({ architectureStandard: 'SAM-DEV V1.4', update: { autoUpdate: true } })],
+        ['autoUpdate_zero', JSON.stringify({ architectureStandard: 'SAM-DEV V1.4', update: { autoUpdate: 0 } })],
+        ['autoUpdate_string_false', JSON.stringify({ architectureStandard: 'SAM-DEV V1.4', update: { autoUpdate: 'false' } })],
+        ['autoUpdate_null', JSON.stringify({ architectureStandard: 'SAM-DEV V1.4', update: { autoUpdate: null } })],
+        ['autoUpdate_missing', JSON.stringify({ architectureStandard: 'SAM-DEV V1.4', update: {} })],
+        ['wrong_arch_case', JSON.stringify({ architectureStandard: 'sam-dev v1.4', update: { autoUpdate: false } })],
+      ];
+      for (const [label, payload] of negativeJsonPayloads) {
+        const badJsonPath = path.join(tmpDir, `bad-json-${label}.json`);
+        fs.writeFileSync(badJsonPath, payload, 'utf8');
+        assert.throws(
+          () => assertApprovedConfigTemplateSafe(badJsonPath, 'Config/application.config.example.json'),
+          (err: any) => err?.code === 'CONFIG_TEMPLATE_UNSAFE',
+          `JSON negative case '${label}' must be rejected with CONFIG_TEMPLATE_UNSAFE`
+        );
+      }
+
+      // Negative XML cases (wrong root, wrapped root, malformed XML, unexpected namespace, DTD/XXE, missing placeholder, secret env)
+      const negativeXmlPayloads: Array<[string, string]> = [
+        ['wrong_root', '<config><id>{{SERVICE_ID}}</id><name>Sam_Att</name><workingdirectory>{{APPLICATION_ROOT}}</workingdirectory><executable>{{NODE_EXECUTABLE}}</executable></config>'],
+        ['wrapped_service_root', '<wrapper><service><id>{{SERVICE_ID}}</id><name>Sam_Att</name><workingdirectory>{{APPLICATION_ROOT}}</workingdirectory><executable>{{NODE_EXECUTABLE}}</executable></service></wrapper>'],
+        ['malformed_unclosed', '<service><id>{{SERVICE_ID}}</id><broken>{{APPLICATION_ROOT}}{{NODE_EXECUTABLE}}</service>'],
+        ['duplicate_root', '<service><id>{{SERVICE_ID}}</id><workingdirectory>{{APPLICATION_ROOT}}</workingdirectory><executable>{{NODE_EXECUTABLE}}</executable></service><extra />'],
+        ['root_namespace', '<service xmlns="http://example.invalid/ns"><id>{{SERVICE_ID}}</id><workingdirectory>{{APPLICATION_ROOT}}</workingdirectory><executable>{{NODE_EXECUTABLE}}</executable></service>'],
+        ['child_namespace', '<service><id xmlns="http://example.invalid/ns">{{SERVICE_ID}}</id><workingdirectory>{{APPLICATION_ROOT}}</workingdirectory><executable>{{NODE_EXECUTABLE}}</executable></service>'],
+        ['prefixed_element', '<ns:service xmlns:ns="http://example.invalid/ns"><id>{{SERVICE_ID}}</id><workingdirectory>{{APPLICATION_ROOT}}</workingdirectory><executable>{{NODE_EXECUTABLE}}</executable></ns:service>'],
+        ['dtd_xxe', '<!DOCTYPE service [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><service><id>{{SERVICE_ID}}</id><name>&xxe;</name><workingdirectory>{{APPLICATION_ROOT}}</workingdirectory><executable>{{NODE_EXECUTABLE}}</executable></service>'],
+        ['undeclared_entity', '<service><id>{{SERVICE_ID}}</id><name>&customEntity;</name><workingdirectory>{{APPLICATION_ROOT}}</workingdirectory><executable>{{NODE_EXECUTABLE}}</executable></service>'],
+        ['missing_placeholder', '<service><id>{{SERVICE_ID}}</id><name>Sam_Att</name><workingdirectory>{{APPLICATION_ROOT}}</workingdirectory></service>'],
+        ['secret_env_double_quote', '<service><id>{{SERVICE_ID}}</id><workingdirectory>{{APPLICATION_ROOT}}</workingdirectory><executable>{{NODE_EXECUTABLE}}</executable><env name="SAM_ATT_DB_PASSWORD" value="secret" /></service>'],
+        ['secret_env_single_quote_reordered', "<service><id>{{SERVICE_ID}}</id><workingdirectory>{{APPLICATION_ROOT}}</workingdirectory><executable>{{NODE_EXECUTABLE}}</executable><env value='secret' name='DB_PASSWORD' /></service>"],
+      ];
+      for (const [label, payload] of negativeXmlPayloads) {
+        const badXmlPath = path.join(tmpDir, `bad-xml-${label}.xml`);
+        fs.writeFileSync(badXmlPath, payload, 'utf8');
+        assert.throws(
+          () => assertApprovedConfigTemplateSafe(badXmlPath, 'Config/winsw-sam-att.template.xml'),
+          (err: any) => err?.code === 'CONFIG_TEMPLATE_UNSAFE',
+          `XML negative case '${label}' must be rejected with CONFIG_TEMPLATE_UNSAFE`
+        );
+      }
 
       // 9e. End-to-end stageAndVerifyRelease + verifyStagedReleaseIntegrity preserves templates, rejects post-stage tampering & rogue Config files
       const stageSrc = path.join(tmpDir, 'hf05_stage_src');
