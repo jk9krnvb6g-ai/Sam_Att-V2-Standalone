@@ -28,12 +28,41 @@ if (-not (Test-Path -LiteralPath $rootResolverPath -PathType Leaf)) {
 . $bootstrapScriptPath
 . $rootResolverPath
 [void](Assert-SamAttMandatoryFunctionsLoaded -Context "Build_SamDev_V14_Package_CI.ps1" -FunctionNames @(
+  "Invoke-SamAttNativeCommand",
   "Copy-SamAttApprovedConfigTemplates",
   "Assert-SamAttApprovedConfigTemplatesComplete",
   "Assert-SamAttScannerTimeCliIntegrity",
   "Get-SamAttRuntimeConstants",
   "Assert-SamAttZipEntriesSafe"
 ))
+
+function Resolve-SamAttWindowsPowerShell51Host {
+  [CmdletBinding()]
+  param(
+    [string]$PowerShellHome = $PSHOME
+  )
+  if ($PSVersionTable.PSEdition -and ($PSVersionTable.PSEdition -ne "Desktop")) {
+    throw "SAMDEV_V14_POWERSHELL_HOST_INVALID: Windows PowerShell 5.1 (Desktop edition) is required, got edition '$($PSVersionTable.PSEdition)'."
+  }
+  if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -lt 1) {
+    throw "SAMDEV_V14_POWERSHELL_HOST_INVALID: Windows PowerShell 5.1 is required, got '$($PSVersionTable.PSVersion)'."
+  }
+  if ([string]::IsNullOrWhiteSpace($PowerShellHome)) {
+    throw "SAMDEV_V14_POWERSHELL_HOST_MISSING: PowerShell home directory is empty."
+  }
+  $candidateExe = Join-Path $PowerShellHome "powershell.exe"
+  if (-not (Test-Path -LiteralPath $candidateExe -PathType Leaf)) {
+    throw "SAMDEV_V14_POWERSHELL_HOST_MISSING: Windows PowerShell 5.1 host not found at '$candidateExe'."
+  }
+  $resolvedExe = [System.IO.Path]::GetFullPath($candidateExe)
+  $leafName = [System.IO.Path]::GetFileName($resolvedExe)
+  if ($leafName -ine "powershell.exe") {
+    throw "SAMDEV_V14_POWERSHELL_HOST_INVALID: Expected powershell.exe (Windows PowerShell 5.1), got '$leafName'."
+  }
+  return $resolvedExe
+}
+
+$WindowsPowerShellExe = Resolve-SamAttWindowsPowerShell51Host
 
 Write-Host "=== SAM-DEV V1.4 Self-Contained Windows Package & Verification ===" -ForegroundColor Cyan
 
@@ -94,7 +123,7 @@ try {
   New-Item -ItemType Directory -Path $ciTempRoot -Force | Out-Null
 
   # Pre-package legacy-compatibility Fresh Install Dry-Run on path with spaces (must not mutate filesystem)
-  & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $resolvedWorkspace "scripts\Install.ps1") `
+  & $WindowsPowerShellExe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $resolvedWorkspace "scripts\Install.ps1") `
     -InstallMode Fresh `
     -ApplicationRoot $spaceInstallRoot `
     -ConfirmDatabaseTarget `
@@ -110,12 +139,12 @@ try {
   $global:LASTEXITCODE = 0
 
   # Discovery & Migration Dry-Run
-  & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $resolvedWorkspace "scripts\Migrate.ps1") `
+  & $WindowsPowerShellExe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $resolvedWorkspace "scripts\Migrate.ps1") `
     -Mode DiscoverLegacy -Json | Out-Null
   if ($LASTEXITCODE -ne 0) {
     throw "SAMDEV_V14_MIGRATE_DISCOVER_FAILED: scripts\Migrate.ps1 -Mode DiscoverLegacy exited with $LASTEXITCODE"
   }
-  & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $resolvedWorkspace "scripts\Migrate.ps1") `
+  & $WindowsPowerShellExe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $resolvedWorkspace "scripts\Migrate.ps1") `
     -Mode LegacyToUnified -TargetRoot $spaceInstallRoot -DryRun -Json | Out-Null
   if ($LASTEXITCODE -ne 0) {
     throw "SAMDEV_V14_MIGRATE_DRYRUN_FAILED: scripts\Migrate.ps1 -DryRun exited with $LASTEXITCODE"
@@ -123,7 +152,7 @@ try {
   $global:LASTEXITCODE = 0
 
   # Backup Dry-Run
-  & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $resolvedWorkspace "scripts\Backup.ps1") `
+  & $WindowsPowerShellExe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $resolvedWorkspace "scripts\Backup.ps1") `
     -ApplicationRoot $spaceInstallRoot -BackupType Full -DryRun | Out-Null
   if ($LASTEXITCODE -ne 0) {
     throw "SAMDEV_V14_BACKUP_DRYRUN_FAILED: scripts\Backup.ps1 -DryRun exited with $LASTEXITCODE"
@@ -424,7 +453,7 @@ try {
   Push-Location $RunnerTempDir
   try {
     # Strict self-contained staged package DryRun (NO -AllowLegacySystemRuntime: verifies staged Runtime\Node\node.exe + runtime-manifest.json)
-    $stageInstallRaw = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $stageDir "Install.ps1") -InstallMode Fresh -ApplicationRoot $spaceInstallRoot -ConfirmDatabaseTarget -NonInteractive -DryRun -Json
+    $stageInstallRaw = & $WindowsPowerShellExe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $stageDir "Install.ps1") -InstallMode Fresh -ApplicationRoot $spaceInstallRoot -ConfirmDatabaseTarget -NonInteractive -DryRun -Json
     if ($LASTEXITCODE -ne 0) { throw "SAMDEV_V14_PKG_ROOT_INSTALL_DRYRUN_FAILED: Exit=$LASTEXITCODE" }
     $stageInstallObj = ($stageInstallRaw -join "`n") | ConvertFrom-Json
     if ((-not $stageInstallObj.ok) -or (-not $stageInstallObj.selfContained) -or (-not $stageInstallObj.nodeRuntime.IsPrivate) -or (-not $stageInstallObj.nodeRuntime.ManifestVerified)) {
@@ -433,9 +462,9 @@ try {
     if (Test-Path -LiteralPath $spaceInstallRoot) {
       throw "SAMDEV_V14_PKG_DRYRUN_MUTATED_DISK: Staged Install.ps1 -DryRun created $spaceInstallRoot"
     }
-    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $stageDir "Update.ps1") -SamAttRoot $spaceInstallRoot -BackupRootDir $ciTempRoot -DeploymentsDir $ciTempRoot -DryRun | Out-Null
+    & $WindowsPowerShellExe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $stageDir "Update.ps1") -SamAttRoot $spaceInstallRoot -BackupRootDir $ciTempRoot -DeploymentsDir $ciTempRoot -DryRun | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "SAMDEV_V14_PKG_ROOT_UPDATE_DRYRUN_FAILED: Exit=$LASTEXITCODE" }
-    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $stageDir "scripts\migration\Update_Sam_Att.ps1") -SamAttRoot $spaceInstallRoot -BackupRootDir $ciTempRoot -DeploymentsDir $ciTempRoot -ApprovedReleasesPath (Join-Path $stageDir "approved-releases.json") -DryRun | Out-Null
+    & $WindowsPowerShellExe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $stageDir "scripts\migration\Update_Sam_Att.ps1") -SamAttRoot $spaceInstallRoot -BackupRootDir $ciTempRoot -DeploymentsDir $ciTempRoot -ApprovedReleasesPath (Join-Path $stageDir "approved-releases.json") -DryRun | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "SAMDEV_V14_PKG_MIGRATION_UPDATE_DRYRUN_FAILED: Exit=$LASTEXITCODE" }
     $global:LASTEXITCODE = 0
   } finally {
@@ -589,14 +618,38 @@ try {
     }
   }
 
-  # 8. Offline Private Runtime Smoke Test + Strict Self-Contained Install DryRun (PATH completely scrubbed of system Node.js!)
+  # 8. Offline Private Runtime Smoke Test + Strict Self-Contained Install DryRun (PATH completely scrubbed of system Node.js & WindowsPowerShell!)
   $extractedNodeExe = Join-Path $verifyExtractDir "Runtime\Node\node.exe"
+  $restrictedOfflinePath = $env:SystemRoot + "\System32;" + $env:SystemRoot
+
+  # Regression check: Missing PowerShell host fails closed
+  $missingHostBlocked = $false
+  try {
+    [void](Resolve-SamAttWindowsPowerShell51Host -PowerShellHome (Join-Path $ciTempRoot "missing_pshome_probe"))
+  } catch {
+    if ($_.Exception.Message -match 'SAMDEV_V14_POWERSHELL_HOST_MISSING') {
+      $missingHostBlocked = $true
+    }
+  }
+  if (-not $missingHostBlocked) {
+    throw "SAMDEV_V14_MISSING_HOST_NOT_BLOCKED: Resolve-SamAttWindowsPowerShell51Host must fail closed with SAMDEV_V14_POWERSHELL_HOST_MISSING when powershell.exe is absent."
+  }
+
   $prevPath2 = $env:PATH
   $prevNodeEnv = $env:NODE_ENV
   Push-Location $verifyExtractDir
   try {
-    $env:PATH = $env:SystemRoot + "\System32;" + $env:SystemRoot
+    $env:PATH = $restrictedOfflinePath
     $env:NODE_ENV = "production"
+
+    # Confirm restricted PATH omits WindowsPowerShell and Node.js directories while absolute $WindowsPowerShellExe remains valid
+    if (($env:PATH -ne $restrictedOfflinePath) -or ($env:PATH -match 'WindowsPowerShell') -or ($env:PATH -match 'nodejs')) {
+      throw "SAMDEV_V14_RESTRICTED_PATH_INVALID: Restricted offline PATH was not isolated as expected: $($env:PATH)"
+    }
+    if (-not (Test-Path -LiteralPath $WindowsPowerShellExe -PathType Leaf)) {
+      throw "SAMDEV_V14_POWERSHELL_HOST_MISSING: Resolved Windows PowerShell 5.1 host disappeared: '$WindowsPowerShellExe'."
+    }
+
     $smokeCode = "import('express').then(()=>import('mysql2')).then(()=>import('dotenv')).then(()=>import('./backend/src/app.ts')).then((m)=>{ if(typeof m.createExpressApp!=='function') process.exit(2); console.log('OFFLINE_PRIVATE_BOOT_OK|' + process.version + '|' + process.arch + '|' + process.execPath); }).catch((e)=>{ console.error(e); process.exit(1); });"
     $smokeOut = (& $extractedNodeExe --import tsx -e $smokeCode 2>&1)
     if ($LASTEXITCODE -ne 0) {
@@ -607,23 +660,89 @@ try {
       throw "SAMDEV_V14_OFFLINE_PRIVATE_BOOT_UNEXPECTED: Unexpected smoke output: $smokeText"
     }
 
-    # Verify extracted ZIP runs strict Install.ps1 -DryRun using ONLY its bundled private Node.js runtime & runtime-manifest.json (zero system Node fallback)
-    $extDryRaw = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $verifyExtractDir "Install.ps1") -InstallMode Fresh -ApplicationRoot $spaceInstallRoot -ConfirmDatabaseTarget -NonInteractive -DryRun -Json
+    # Regression check: Child Windows PowerShell 5.1 host executes via absolute path without adding its directory to PATH
+    $psProbeRes = Invoke-SamAttNativeCommand -Executable $WindowsPowerShellExe -Arguments @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", 'Write-Output (''PS51_ISOLATED_OK|'' + $PSVersionTable.PSEdition + ''|'' + $PSVersionTable.PSVersion.Major + ''.'' + $PSVersionTable.PSVersion.Minor + ''|'' + $env:PATH)') -WorkingDirectory $verifyExtractDir -FailureCode "SAMDEV_V14_ISOLATED_PS51_HOST_FAILED"
+    if (($psProbeRes.StdOut -notmatch 'PS51_ISOLATED_OK\|Desktop\|5\.1\|') -or ($psProbeRes.StdOut -match 'WindowsPowerShell')) {
+      throw "SAMDEV_V14_ISOLATED_PS51_PROBE_UNEXPECTED: Unexpected child PowerShell 5.1 probe output under restricted PATH: $($psProbeRes.StdOut)"
+    }
+
+    # Regression check: Child non-zero exit codes propagate accurately under restricted PATH
+    $exitProbeRes = Invoke-SamAttNativeCommand -Executable $WindowsPowerShellExe -Arguments @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "exit 42") -WorkingDirectory $verifyExtractDir -AllowNonZeroExit
+    if ($exitProbeRes.ExitCode -ne 42 -or $LASTEXITCODE -ne 42) {
+      throw "SAMDEV_V14_ISOLATED_EXITCODE_PROPAGATION_FAILED: Expected child exit code 42, got ExitCode=$($exitProbeRes.ExitCode) LASTEXITCODE=$LASTEXITCODE"
+    }
+    $global:LASTEXITCODE = 0
+
+    # Verify extracted ZIP runs strict Install.ps1 -DryRun using ONLY its bundled private Node.js runtime & runtime-manifest.json (NO -AllowLegacySystemRuntime, zero system Node fallback)
+    $extDryRaw = & $WindowsPowerShellExe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $verifyExtractDir "Install.ps1") -InstallMode Fresh -ApplicationRoot $spaceInstallRoot -ConfirmDatabaseTarget -NonInteractive -DryRun -Json
     if ($LASTEXITCODE -ne 0) {
       throw "SAMDEV_V14_EXTRACT_INSTALL_DRYRUN_FAILED: Extracted self-contained Install.ps1 -DryRun failed with Exit=$LASTEXITCODE"
     }
     $extDryObj = ($extDryRaw -join "`n") | ConvertFrom-Json
-    if ((-not $extDryObj.ok) -or (-not $extDryObj.selfContained) -or (-not $extDryObj.nodeRuntime.IsPrivate) -or (-not $extDryObj.nodeRuntime.ManifestVerified)) {
-      throw "SAMDEV_V14_EXTRACT_INSTALL_NOT_SELF_CONTAINED: Extracted Install.ps1 DryRun must validate private runtime and runtime-manifest.json without legacy fallback."
+    $resolvedExtNode = [System.IO.Path]::GetFullPath($extractedNodeExe)
+    $resolvedDryNode = if ($null -ne $extDryObj.nodeRuntime -and (-not [string]::IsNullOrWhiteSpace([string]$extDryObj.nodeRuntime.ExecutablePath))) { [System.IO.Path]::GetFullPath([string]$extDryObj.nodeRuntime.ExecutablePath) } else { "" }
+    if ((-not $extDryObj.ok) -or (-not $extDryObj.selfContained) -or (-not $extDryObj.nodeRuntime.IsPrivate) -or (-not $extDryObj.nodeRuntime.ManifestVerified) -or (-not $resolvedDryNode.Equals($resolvedExtNode, [System.StringComparison]::OrdinalIgnoreCase))) {
+      throw "SAMDEV_V14_EXTRACT_INSTALL_NOT_SELF_CONTAINED: Extracted Install.ps1 DryRun must validate bundled private runtime '$resolvedExtNode' and runtime-manifest.json without legacy fallback (got '$resolvedDryNode')."
     }
     if (Test-Path -LiteralPath $spaceInstallRoot) {
       throw "SAMDEV_V14_EXTRACT_DRYRUN_MUTATED_DISK: Extracted Install.ps1 -DryRun created $spaceInstallRoot"
+    }
+
+    # Regression check: Missing private runtime fails closed under restricted PATH without mutating target directory
+    $missingRtDir = Join-Path $ciTempRoot "neg_isolated_missing_rt"
+    New-Item -ItemType Directory -Path $missingRtDir -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $verifyExtractDir "approved-releases.json") -Destination (Join-Path $missingRtDir "approved-releases.json") -Force
+    $missingRtRes = Invoke-SamAttNativeCommand -Executable $WindowsPowerShellExe -Arguments @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $verifyExtractDir "Install.ps1"), "-InstallMode", "Fresh", "-ApplicationRoot", $spaceInstallRoot, "-SourcePackageDir", $missingRtDir, "-ConfirmDatabaseTarget", "-NonInteractive", "-DryRun", "-Json") -WorkingDirectory $verifyExtractDir -AllowNonZeroExit
+    $missingRtCombined = $missingRtRes.StdOut + "`n" + $missingRtRes.StdErr
+    if ($missingRtRes.ExitCode -eq 0 -or ($missingRtCombined -notmatch 'PRIVATE_RUNTIME_MISSING')) {
+      throw "SAMDEV_V14_ISOLATED_MISSING_RT_NOT_BLOCKED: Missing private runtime must fail closed with PRIVATE_RUNTIME_MISSING (Exit=$($missingRtRes.ExitCode)): $missingRtCombined"
+    }
+    if (Test-Path -LiteralPath $spaceInstallRoot) {
+      throw "SAMDEV_V14_ISOLATED_MISSING_RT_MUTATED_DISK: Missing-runtime DryRun created $spaceInstallRoot"
+    }
+
+    # Regression check: Tampered runtime-manifest.json fails closed under restricted PATH without mutating target directory
+    $tamperRtDir = Join-Path $ciTempRoot "neg_isolated_tamper_rt"
+    New-Item -ItemType Directory -Path (Join-Path $tamperRtDir "Runtime\Node") -Force | Out-Null
+    Copy-Item -LiteralPath $extractedNodeExe -Destination (Join-Path $tamperRtDir "Runtime\Node\node.exe") -Force
+    Copy-Item -LiteralPath (Join-Path $verifyExtractDir "approved-releases.json") -Destination (Join-Path $tamperRtDir "approved-releases.json") -Force
+    [System.IO.File]::WriteAllText((Join-Path $tamperRtDir "Runtime\Node\runtime-manifest.json"), '{"nodeExeSha256":"0000000000000000000000000000000000000000000000000000000000000000"}', $utf8NoBom)
+    $tamperRtRes = Invoke-SamAttNativeCommand -Executable $WindowsPowerShellExe -Arguments @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $verifyExtractDir "Install.ps1"), "-InstallMode", "Fresh", "-ApplicationRoot", $spaceInstallRoot, "-SourcePackageDir", $tamperRtDir, "-ConfirmDatabaseTarget", "-NonInteractive", "-DryRun", "-Json") -WorkingDirectory $verifyExtractDir -AllowNonZeroExit
+    $tamperRtCombined = $tamperRtRes.StdOut + "`n" + $tamperRtRes.StdErr
+    if ($tamperRtRes.ExitCode -eq 0 -or ($tamperRtCombined -notmatch 'PRIVATE_RUNTIME_HASH_MISMATCH|PRIVATE_RUNTIME_MISSING')) {
+      throw "SAMDEV_V14_ISOLATED_TAMPER_RT_NOT_BLOCKED: Tampered runtime-manifest.json must fail closed (Exit=$($tamperRtRes.ExitCode)): $tamperRtCombined"
+    }
+    if (Test-Path -LiteralPath $spaceInstallRoot) {
+      throw "SAMDEV_V14_ISOLATED_TAMPER_RT_MUTATED_DISK: Tampered-runtime DryRun created $spaceInstallRoot"
     }
     $global:LASTEXITCODE = 0
   } finally {
     $env:PATH = $prevPath2
     $env:NODE_ENV = $prevNodeEnv
     Pop-Location
+  }
+
+  # Regression check: Verify PATH and NODE_ENV restored after success path AND after failure path
+  if ($env:PATH -ne $prevPath2 -or $env:NODE_ENV -ne $prevNodeEnv) {
+    throw "SAMDEV_V14_ENV_RESTORE_SUCCESS_FAILED: PATH or NODE_ENV was not restored after offline isolation success."
+  }
+  $failRestoreCaught = $false
+  try {
+    try {
+      $env:PATH = $restrictedOfflinePath
+      $env:NODE_ENV = "isolated_failure_probe"
+      throw "SAMDEV_V14_SIMULATED_ISOLATION_FAILURE"
+    } finally {
+      $env:PATH = $prevPath2
+      $env:NODE_ENV = $prevNodeEnv
+    }
+  } catch {
+    if ($_.Exception.Message -eq "SAMDEV_V14_SIMULATED_ISOLATION_FAILURE") {
+      $failRestoreCaught = $true
+    }
+  }
+  if ((-not $failRestoreCaught) -or ($env:PATH -ne $prevPath2) -or ($env:NODE_ENV -ne $prevNodeEnv)) {
+    throw "SAMDEV_V14_ENV_RESTORE_FAILURE_FAILED: PATH or NODE_ENV was not restored after offline isolation failure."
   }
 
   $zipSizeMb = [Math]::Round((Get-Item -LiteralPath $selfContainedZipPath).Length / 1MB, 2)

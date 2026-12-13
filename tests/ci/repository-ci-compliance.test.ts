@@ -2762,6 +2762,93 @@ jobs:
       'scripts/Test_Live_Lifecycle_CI.ps1 must keep live installs and negative private-runtime tests strict'
     );
   });
+
+  await t.test('31) HOTFIX #07.1 (CI #122): Absolute Windows PowerShell 5.1 host resolution under offline PATH isolation', () => {
+    const buildV14Src = fs.readFileSync(path.resolve(repoRoot, 'scripts/Build_SamDev_V14_Package_CI.ps1'), 'utf8');
+
+    // 1. Absolute host resolver validates Desktop PowerShell 5.1 (never pwsh.exe) before entering restricted PATH
+    assert.ok(
+      buildV14Src.includes('function Resolve-SamAttWindowsPowerShell51Host') &&
+        buildV14Src.includes('Join-Path $PowerShellHome "powershell.exe"') &&
+        buildV14Src.includes('$WindowsPowerShellExe = Resolve-SamAttWindowsPowerShell51Host') &&
+        buildV14Src.includes('SAMDEV_V14_POWERSHELL_HOST_MISSING') &&
+        buildV14Src.includes('SAMDEV_V14_POWERSHELL_HOST_INVALID'),
+      'Build_SamDev_V14_Package_CI.ps1 must resolve and validate Windows PowerShell 5.1 host via $PSHOME before offline PATH restriction'
+    );
+    assert.equal(
+      /\bpwsh(?:\.exe)?\b/i.test(buildV14Src),
+      false,
+      'Build_SamDev_V14_Package_CI.ps1 must never substitute pwsh.exe for Windows PowerShell 5.1'
+    );
+
+    // 2. Zero unqualified "& powershell.exe" child invocations remain in Build_SamDev_V14_Package_CI.ps1
+    assert.equal(
+      /&\s+powershell\.exe\b/i.test(buildV14Src),
+      false,
+      'Build_SamDev_V14_Package_CI.ps1 must replace all unqualified powershell.exe invocations with validated $WindowsPowerShellExe'
+    );
+    const absInvokeMatches = buildV14Src.match(/&\s+\$WindowsPowerShellExe\b/g) || [];
+    assert.ok(
+      absInvokeMatches.length >= 8,
+      `Build_SamDev_V14_Package_CI.ps1 must invoke child scripts via $WindowsPowerShellExe (found ${absInvokeMatches.length})`
+    );
+
+    // 3. Restricted offline PATH is preserved (no WindowsPowerShell or Node.js directory added)
+    assert.ok(
+      buildV14Src.includes('$restrictedOfflinePath = $env:SystemRoot + "\\System32;" + $env:SystemRoot') &&
+        buildV14Src.includes('$env:PATH = $restrictedOfflinePath') &&
+        buildV14Src.includes('SAMDEV_V14_RESTRICTED_PATH_INVALID'),
+      'Build_SamDev_V14_Package_CI.ps1 must preserve strict offline PATH isolation without adding WindowsPowerShell or Node.js directories'
+    );
+
+    // 4. Extracted strict Install.ps1 DryRun inside restricted PATH must NOT pass -AllowLegacySystemRuntime
+    const extDryLine = buildV14Src
+      .split(/\r?\n/)
+      .find((line) => line.includes('$extDryRaw =') && line.includes('Install.ps1'));
+    assert.ok(extDryLine, 'Build_SamDev_V14_Package_CI.ps1 must run extracted Install.ps1 DryRun');
+    assert.equal(
+      extDryLine!.includes('-AllowLegacySystemRuntime'),
+      false,
+      'Extracted self-contained Install.ps1 DryRun must NOT pass -AllowLegacySystemRuntime'
+    );
+    assert.ok(
+      extDryLine!.includes('$WindowsPowerShellExe'),
+      'Extracted self-contained Install.ps1 DryRun must execute via validated $WindowsPowerShellExe'
+    );
+
+    // 5. All 9 live Windows regression assertions are wired in Step 8
+    for (const marker of [
+      'SAMDEV_V14_MISSING_HOST_NOT_BLOCKED',
+      'PS51_ISOLATED_OK',
+      'SAMDEV_V14_ISOLATED_EXITCODE_PROPAGATION_FAILED',
+      'SAMDEV_V14_EXTRACT_INSTALL_NOT_SELF_CONTAINED',
+      'SAMDEV_V14_EXTRACT_DRYRUN_MUTATED_DISK',
+      'SAMDEV_V14_ISOLATED_MISSING_RT_NOT_BLOCKED',
+      'SAMDEV_V14_ISOLATED_TAMPER_RT_NOT_BLOCKED',
+      'SAMDEV_V14_ENV_RESTORE_SUCCESS_FAILED',
+      'SAMDEV_V14_ENV_RESTORE_FAILURE_FAILED',
+    ]) {
+      assert.ok(
+        buildV14Src.includes(marker),
+        `Build_SamDev_V14_Package_CI.ps1 missing offline isolation regression check marker: ${marker}`
+      );
+    }
+
+    // 6. Verify other restricted-PATH scripts do not invoke unqualified powershell.exe inside their restricted block
+    for (const rel of ['scripts/Master_Migrate_SamAtt.ps1', 'scripts/Test_Live_Lifecycle_CI.ps1']) {
+      const src = fs.readFileSync(path.resolve(repoRoot, rel), 'utf8');
+      const restrictedIdx = src.indexOf('$env:PATH = $env:SystemRoot + "\\System32;" + $env:SystemRoot');
+      assert.ok(restrictedIdx > 0, `${rel} expected to contain offline restricted PATH scope`);
+      const finallyIdx = src.indexOf('finally {', restrictedIdx);
+      assert.ok(finallyIdx > restrictedIdx, `${rel} must restore PATH inside finally block`);
+      const restrictedBlock = src.slice(restrictedIdx, finallyIdx);
+      assert.equal(
+        /\bpowershell\.exe\b/i.test(restrictedBlock),
+        false,
+        `${rel} must not invoke unqualified powershell.exe inside restricted PATH scope`
+      );
+    }
+  });
 });
 
 
