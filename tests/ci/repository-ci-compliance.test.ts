@@ -8,10 +8,13 @@
  * (`tests/` root exclusion in Invoke-SamAttRobocopyMirror & isolatedStaging.ts).
  */
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'fs';
+import os from 'node:os';
 import path from 'path';
 import test from 'node:test';
+import tls from 'node:tls';
 import YAML from 'yaml';
 
 test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFIX #12-#20)', async (t) => {
@@ -2847,6 +2850,135 @@ jobs:
         false,
         `${rel} must not invoke unqualified powershell.exe inside restricted PATH scope`
       );
+    }
+  });
+
+  await t.test('32) HOTFIX #07.2 (CI #123): PS5.1 live TLS fixture generation via UTF-8 no-BOM temp script, ProcessStartInfo, crypto/tls validation, and cleanup', () => {
+    const liveCiPath = path.resolve(repoRoot, 'scripts/Test_Live_Lifecycle_CI.ps1');
+    const liveCiBuf = fs.readFileSync(liveCiPath);
+    assert.equal(
+      liveCiBuf.length >= 3 && liveCiBuf[0] === 0xef && liveCiBuf[1] === 0xbb && liveCiBuf[2] === 0xbf,
+      false,
+      'scripts/Test_Live_Lifecycle_CI.ps1 must not contain a UTF-8 BOM'
+    );
+    for (let i = 0; i < liveCiBuf.length; i += 1) {
+      assert.ok(liveCiBuf[i] <= 0x7f, `scripts/Test_Live_Lifecycle_CI.ps1 must remain strict 7-bit ASCII (found byte 0x${liveCiBuf[i].toString(16)} at ${i})`);
+    }
+    const liveCiSrc = liveCiBuf.toString('utf8');
+
+    // 1. No inline JS passed via $NodeExe -e in New-CiSelfSignedCertViaNode; uses UTF-8 no-BOM temp .js script
+    assert.equal(
+      /\$NodeExe\s+-e\b/.test(liveCiSrc),
+      false,
+      'New-CiSelfSignedCertViaNode must NOT execute inline JavaScript via $NodeExe -e'
+    );
+    assert.ok(
+      liveCiSrc.includes('function Format-CiWindowsArgument') &&
+        liveCiSrc.includes('function Invoke-CiNativeProcessSafe') &&
+        liveCiSrc.includes('function Test-CiTlsFixtureWithPrivateNode') &&
+        liveCiSrc.includes('function New-CiSelfSignedCertViaNode') &&
+        liveCiSrc.includes('New-Object System.Diagnostics.ProcessStartInfo') &&
+        liveCiSrc.includes('$psi.UseShellExecute = $false') &&
+        liveCiSrc.includes('$psi.RedirectStandardOutput = $true') &&
+        liveCiSrc.includes('$psi.RedirectStandardError = $true') &&
+        liveCiSrc.includes('$proc.StandardOutput.ReadToEndAsync()') &&
+        liveCiSrc.includes('$proc.StandardError.ReadToEndAsync()') &&
+        liveCiSrc.includes('[System.IO.Path]::IsPathRooted($NodeExe)') &&
+        liveCiSrc.includes('[System.IO.Path]::IsPathRooted($Executable)') &&
+        liveCiSrc.includes('sam_att_ci_certgen_') &&
+        liveCiSrc.includes('sam_att_ci_certverify_') &&
+        liveCiSrc.includes('LIVE_CI_CERT_GEN_FAILED') &&
+        liveCiSrc.includes('New-Object System.Text.UTF8Encoding($false)'),
+      'scripts/Test_Live_Lifecycle_CI.ps1 must use absolute Node.exe, UTF-8 no-BOM temp scripts, ProcessStartInfo async stdout/stderr, and LIVE_CI_CERT_GEN_FAILED'
+    );
+    assert.equal(
+      /\bcmd\.exe\b/i.test(liveCiSrc),
+      false,
+      'scripts/Test_Live_Lifecycle_CI.ps1 must not invoke cmd.exe for TLS fixture generation'
+    );
+
+    // 2. Correct JS argument extraction (process.argv.slice(2)) and zero legacy process.argv.slice(1)
+    assert.equal(
+      liveCiSrc.includes('process.argv.slice(1)'),
+      false,
+      'Temp JS scripts must use process.argv.slice(2), never process.argv.slice(1)'
+    );
+
+    // 3. Both LIVE-03 fixture-generation calls remain enabled (pre-Fresh and pre-Repair)
+    const live03Calls = liveCiSrc.match(/New-CiSelfSignedCertViaNode\s+-NodeExe\s+\$privNode\s+-CertPath\s+\$livePaths\.TlsCertPath\s+-KeyPath\s+\$livePaths\.TlsKeyPath/g) || [];
+    assert.equal(
+      live03Calls.length,
+      2,
+      `Expected both LIVE-03 fixture-generation calls to remain enabled (found ${live03Calls.length})`
+    );
+
+    // 4. Live Windows regression checks LIVE-02B (TLS-REG-01..05) are wired
+    for (const marker of ['LIVE-02B', 'TLS-REG-01', 'TLS-REG-02', 'TLS-REG-03', 'TLS-REG-04', 'TLS-REG-05', 'DIAG_STDOUT_OK', 'DIAG_STDERR_OK']) {
+      assert.ok(liveCiSrc.includes(marker), `scripts/Test_Live_Lifecycle_CI.ps1 missing live TLS regression marker: ${marker}`);
+    }
+
+    // 5. Extract embedded generator & verifier JS scripts and execute them live via Node.js on paths with spaces
+    const genMatch = liveCiSrc.match(/\$certScript = @'\r?\n([\s\S]*?)\r?\n'@/);
+    const verMatch = liveCiSrc.match(/\$verifyJs = @'\r?\n([\s\S]*?)\r?\n'@/);
+    assert.ok(genMatch && genMatch[1], 'Unable to extract $certScript here-string from Test_Live_Lifecycle_CI.ps1');
+    assert.ok(verMatch && verMatch[1], 'Unable to extract $verifyJs here-string from Test_Live_Lifecycle_CI.ps1');
+
+    const tmpSpaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sam att hf072 tls '));
+    try {
+      const genScriptPath = path.join(tmpSpaceRoot, 'gen fixture script.js');
+      const verScriptPath = path.join(tmpSpaceRoot, 'verify fixture script.js');
+      fs.writeFileSync(genScriptPath, `${genMatch[1].replace(/\r\n/g, '\n')}\n`, 'utf8');
+      fs.writeFileSync(verScriptPath, `${verMatch[1].replace(/\r\n/g, '\n')}\n`, 'utf8');
+
+      // Verify written scripts are UTF-8 without BOM
+      for (const sp of [genScriptPath, verScriptPath]) {
+        const b = fs.readFileSync(sp);
+        assert.equal(b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf, false, `${sp} must not have UTF-8 BOM`);
+      }
+
+      const certA = path.join(tmpSpaceRoot, 'Hospital Certs', 'server pair A.crt');
+      const keyA = path.join(tmpSpaceRoot, 'Hospital Certs', 'server pair A.key');
+      const certB = path.join(tmpSpaceRoot, 'Hospital Certs', 'server pair B.crt');
+      const keyB = path.join(tmpSpaceRoot, 'Hospital Certs', 'server pair B.key');
+      fs.mkdirSync(path.dirname(certA), { recursive: true });
+
+      // Generate pair A & pair B on paths with spaces
+      const rGenA = spawnSync(process.execPath, [genScriptPath, certA, keyA], { encoding: 'utf8' });
+      assert.equal(rGenA.status, 0, `Generator failed: stdout=${rGenA.stdout} stderr=${rGenA.stderr}`);
+      assert.ok(rGenA.stdout.includes('CERT_GENERATED_OK'));
+      const rGenB = spawnSync(process.execPath, [genScriptPath, certB, keyB], { encoding: 'utf8' });
+      assert.equal(rGenB.status, 0, `Second generator failed: stdout=${rGenB.stdout} stderr=${rGenB.stderr}`);
+
+      // Verify pair A passes embedded verifier script and Node.js crypto/tls APIs
+      const rVerA = spawnSync(process.execPath, [verScriptPath, certA, keyA], { encoding: 'utf8' });
+      assert.equal(rVerA.status, 0, `Verifier failed: stdout=${rVerA.stdout} stderr=${rVerA.stderr}`);
+      assert.ok(rVerA.stdout.includes('TLS_FIXTURE_VERIFIED|'));
+
+      const certAPem = fs.readFileSync(certA, 'utf8');
+      const keyAPem = fs.readFileSync(keyA, 'utf8');
+      const x509 = new crypto.X509Certificate(certAPem);
+      const privObj = crypto.createPrivateKey(keyAPem);
+      assert.equal(x509.checkPrivateKey(privObj), true, 'Generated cert and private key must match');
+      assert.match(x509.subject, /CN\s*=\s*localhost/i, 'Generated cert must carry CN=localhost');
+      assert.doesNotThrow(() => tls.createSecureContext({ cert: certAPem, key: keyAPem }));
+
+      // Negative: mismatched certA + keyB fails closed
+      const rMismatch = spawnSync(process.execPath, [verScriptPath, certA, keyB], { encoding: 'utf8' });
+      assert.notEqual(rMismatch.status, 0, 'Mismatched cert/key pair must fail closed');
+      assert.ok(rMismatch.stderr.includes('CERT_PRIVATE_KEY_MISMATCH'));
+
+      // Negative: corrupt PEM fails closed
+      const corruptCert = path.join(tmpSpaceRoot, 'Hospital Certs', 'corrupt.crt');
+      fs.writeFileSync(corruptCert, 'CORRUPT_PEM_DATA\n', 'utf8');
+      const rCorrupt = spawnSync(process.execPath, [verScriptPath, corruptCert, keyA], { encoding: 'utf8' });
+      assert.notEqual(rCorrupt.status, 0, 'Corrupt certificate PEM must fail closed');
+
+      // Negative: missing CLI args fail closed
+      const rMissingArgs = spawnSync(process.execPath, [genScriptPath], { encoding: 'utf8' });
+      assert.notEqual(rMissingArgs.status, 0, 'Generator without cert/key args must fail closed');
+      assert.ok(rMissingArgs.stderr.includes('MISSING_CERT_OR_KEY_PATH'));
+    } finally {
+      fs.rmSync(tmpSpaceRoot, { recursive: true, force: true });
     }
   });
 });

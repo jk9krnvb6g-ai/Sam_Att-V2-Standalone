@@ -53,16 +53,312 @@ function Invoke-LiveNegativeExpectFail {
     Write-Host "[PASS] $TestId rejected safely: $errMsg" -ForegroundColor Green
 }
 
+function Format-CiWindowsArgument {
+    param([AllowEmptyString()][string]$Arg)
+    if ($null -eq $Arg -or $Arg.Length -eq 0) {
+        return '""'
+    }
+    if ($Arg -notmatch '[\s"]') {
+        return $Arg
+    }
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append('"')
+    $backslashes = 0
+    for ($i = 0; $i -lt $Arg.Length; $i++) {
+        $ch = $Arg[$i]
+        if ($ch -eq '\') {
+            $backslashes++
+        } elseif ($ch -eq '"') {
+            if ($backslashes -gt 0) {
+                [void]$sb.Append('\', ($backslashes * 2))
+                $backslashes = 0
+            }
+            [void]$sb.Append('\"')
+        } else {
+            if ($backslashes -gt 0) {
+                [void]$sb.Append('\', $backslashes)
+                $backslashes = 0
+            }
+            [void]$sb.Append($ch)
+        }
+    }
+    if ($backslashes -gt 0) {
+        [void]$sb.Append('\', ($backslashes * 2))
+    }
+    [void]$sb.Append('"')
+    return $sb.ToString()
+}
+
+function Invoke-CiNativeProcessSafe {
+    param(
+        [Parameter(Mandatory = $true)][string]$Executable,
+        [string[]]$Arguments = @(),
+        [string]$WorkingDirectory = "",
+        [string]$FailureCode = "LIVE_CI_CERT_GEN_FAILED"
+    )
+    if ([string]::IsNullOrWhiteSpace($Executable) -or (-not [System.IO.Path]::IsPathRooted($Executable))) {
+        throw "${FailureCode}: Executable must be an absolute path, got '$Executable'."
+    }
+    $resolvedExe = [System.IO.Path]::GetFullPath($Executable)
+    if (-not (Test-Path -LiteralPath $resolvedExe -PathType Leaf)) {
+        throw "${FailureCode}: Executable not found at '$resolvedExe'."
+    }
+    $resolvedWorkDir = if ([string]::IsNullOrWhiteSpace($WorkingDirectory)) {
+        Split-Path -Parent $resolvedExe
+    } else {
+        [System.IO.Path]::GetFullPath($WorkingDirectory)
+    }
+    if (-not (Test-Path -LiteralPath $resolvedWorkDir -PathType Container)) {
+        throw "${FailureCode}: Working directory not found at '$resolvedWorkDir'."
+    }
+
+    $quotedArgs = (@($Arguments) | ForEach-Object { Format-CiWindowsArgument -Arg ([string]$_) }) -join ' '
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $resolvedExe
+    $psi.Arguments = $quotedArgs
+    $psi.WorkingDirectory = $resolvedWorkDir
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+
+    $proc = New-Object System.Diagnostics.Process
+    $proc.StartInfo = $psi
+    try {
+        if (-not $proc.Start()) {
+            throw "${FailureCode}: Failed to launch native process '$resolvedExe'."
+        }
+        $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+        $stderrTask = $proc.StandardError.ReadToEndAsync()
+        $proc.WaitForExit()
+        $stdoutText = $stdoutTask.GetAwaiter().GetResult()
+        $stderrText = $stderrTask.GetAwaiter().GetResult()
+        $exitCode = [int]$proc.ExitCode
+        $global:LASTEXITCODE = $exitCode
+        return [PSCustomObject]@{
+            ExitCode = $exitCode
+            StdOut   = $stdoutText
+            StdErr   = $stderrText
+        }
+    } finally {
+        $proc.Dispose()
+    }
+}
+
+function Protect-CiDiagnosticOutput {
+    param([AllowEmptyString()][string]$Text)
+    if ([string]::IsNullOrWhiteSpace($Text)) { return "" }
+    $clean = [System.Text.RegularExpressions.Regex]::Replace(
+        $Text,
+        '-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----',
+        '[REDACTED_PRIVATE_KEY]'
+    )
+    if (Get-Command Protect-SamAttLogText -CommandType Function -ErrorAction SilentlyContinue) {
+        $clean = Protect-SamAttLogText -Text $clean
+    }
+    return $clean.Trim()
+}
+
+function Test-CiTlsFixtureWithPrivateNode {
+    param(
+        [Parameter(Mandatory = $true)][string]$NodeExe,
+        [Parameter(Mandatory = $true)][string]$CertPath,
+        [Parameter(Mandatory = $true)][string]$KeyPath,
+        [string]$TempDir = ""
+    )
+    if ([string]::IsNullOrWhiteSpace($NodeExe) -or (-not [System.IO.Path]::IsPathRooted($NodeExe)) -or (-not (Test-Path -LiteralPath $NodeExe -PathType Leaf))) {
+        throw "LIVE_CI_CERT_GEN_FAILED: Absolute private Node.js executable not found at '$NodeExe'."
+    }
+    if ([string]::IsNullOrWhiteSpace($CertPath) -or (-not (Test-Path -LiteralPath $CertPath -PathType Leaf))) {
+        throw "LIVE_CI_CERT_GEN_FAILED: Generated certificate file missing at '$CertPath'."
+    }
+    if ([string]::IsNullOrWhiteSpace($KeyPath) -or (-not (Test-Path -LiteralPath $KeyPath -PathType Leaf))) {
+        throw "LIVE_CI_CERT_GEN_FAILED: Generated private key file missing at '$KeyPath'."
+    }
+    $certLen = (Get-Item -LiteralPath $CertPath).Length
+    $keyLen = (Get-Item -LiteralPath $KeyPath).Length
+    if ($certLen -le 0 -or $keyLen -le 0) {
+        throw "LIVE_CI_CERT_GEN_FAILED: Generated TLS fixture is empty (certBytes=$certLen, keyBytes=$keyLen)."
+    }
+
+    $effectiveTempDir = if (-not [string]::IsNullOrWhiteSpace($TempDir)) { $TempDir } else { [System.IO.Path]::GetTempPath() }
+    if (-not (Test-Path -LiteralPath $effectiveTempDir -PathType Container)) {
+        New-Item -ItemType Directory -Path $effectiveTempDir -Force | Out-Null
+    }
+    $verifyScriptPath = Join-Path $effectiveTempDir ("sam_att_ci_certverify_" + [Guid]::NewGuid().ToString("N") + ".js")
+    $verifyJs = @'
+'use strict';
+const fs = require('fs');
+const crypto = require('crypto');
+const tls = require('tls');
+
+const [certPath, keyPath] = process.argv.slice(2);
+if (!certPath || !keyPath) {
+  console.error('MISSING_VERIFY_ARGUMENTS');
+  process.exit(2);
+}
+
+const certPem = fs.readFileSync(certPath, 'utf8');
+const keyPem = fs.readFileSync(keyPath, 'utf8');
+if (!certPem.trim() || !keyPem.trim()) {
+  console.error('EMPTY_TLS_FIXTURE_CONTENT');
+  process.exit(3);
+}
+
+const x509 = new crypto.X509Certificate(certPem);
+const privateKey = crypto.createPrivateKey(keyPem);
+if (!x509.checkPrivateKey(privateKey)) {
+  console.error('CERT_PRIVATE_KEY_MISMATCH');
+  process.exit(4);
+}
+
+const subject = String(x509.subject || '');
+if (!/(?:^|[\r\n,])\s*CN\s*=\s*localhost\b/i.test(subject)) {
+  console.error('CERT_SUBJECT_NOT_LOCALHOST:' + subject);
+  process.exit(5);
+}
+
+const nowMs = Date.now();
+const validFromMs = Date.parse(x509.validFrom);
+const validToMs = Date.parse(x509.validTo);
+if (!Number.isFinite(validFromMs) || !Number.isFinite(validToMs) || nowMs < validFromMs || nowMs >= validToMs) {
+  console.error('CERT_VALIDITY_WINDOW_INVALID:' + x509.validFrom + '..' + x509.validTo);
+  process.exit(6);
+}
+
+tls.createSecureContext({ cert: certPem, key: keyPem });
+console.log('TLS_FIXTURE_VERIFIED|' + subject.replace(/\r?\n/g, ',') + '|' + x509.validFrom + '|' + x509.validTo);
+'@
+
+    try {
+        [System.IO.File]::WriteAllText($verifyScriptPath, ($verifyJs.Replace("`r`n", "`n") + "`n"), $utf8NoBom)
+        $res = Invoke-CiNativeProcessSafe -Executable $NodeExe -Arguments @($verifyScriptPath, [System.IO.Path]::GetFullPath($CertPath), [System.IO.Path]::GetFullPath($KeyPath)) -WorkingDirectory $effectiveTempDir -FailureCode "LIVE_CI_CERT_GEN_FAILED"
+        if ($res.ExitCode -ne 0 -or ($res.StdOut -notmatch 'TLS_FIXTURE_VERIFIED\|')) {
+            $safeOut = Protect-CiDiagnosticOutput -Text $res.StdOut
+            $safeErr = Protect-CiDiagnosticOutput -Text $res.StdErr
+            throw "LIVE_CI_CERT_GEN_FAILED: TLS fixture validation failed (Exit=$($res.ExitCode)). StdOut=$safeOut StdErr=$safeErr"
+        }
+    } finally {
+        if (Test-Path -LiteralPath $verifyScriptPath -PathType Leaf) {
+            Remove-Item -LiteralPath $verifyScriptPath -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 function New-CiSelfSignedCertViaNode {
     param(
-        [string]$NodeExe,
-        [string]$CertPath,
-        [string]$KeyPath
+        [Parameter(Mandatory = $true)][string]$NodeExe,
+        [Parameter(Mandatory = $true)][string]$CertPath,
+        [Parameter(Mandatory = $true)][string]$KeyPath,
+        [string]$TempDir = ""
     )
-    $certScript = 'const fs=require("fs"),crypto=require("crypto");const[certP,keyP]=process.argv.slice(1);const {privateKey,publicKey}=crypto.generateKeyPairSync("rsa",{modulusLength:2048,publicKeyEncoding:{type:"spki",format:"der"},privateKeyEncoding:{type:"pkcs8",format:"pem"}});fs.writeFileSync(keyP,privateKey,"utf8");const encLen=(n)=>n<128?Buffer.from([n]):(n<=255?Buffer.from([0x81,n]):Buffer.from([0x82,(n>>8)&255,n&255]));const tag=(t,b)=>Buffer.concat([Buffer.from([t]),encLen(b.length),b]);const seq=(a)=>tag(0x30,Buffer.concat(a));const set=(a)=>tag(0x31,Buffer.concat(a));const intB=(b)=>{let s=b;while(s.length>1&&s[0]===0&&(s[1]&0x80)===0)s=s.subarray(1);if(s[0]&0x80)s=Buffer.concat([Buffer.from([0]),s]);return tag(0x02,s);};const oid=(a)=>tag(0x06,Buffer.from(a));const utf=(s)=>tag(0x0c,Buffer.from(s,"utf8"));const utc=(d)=>tag(0x17,Buffer.from(d.toISOString().replace(/[-:T]/g,"").slice(2,14)+"Z","ascii"));const alg=seq([oid([0x2a,0x86,0x48,0x86,0xf7,0x0d,0x01,0x01,0x0b]),tag(0x05,Buffer.alloc(0))]);const name=seq([set([seq([oid([0x55,0x04,0x03]),utf("localhost")])])]);const now=new Date();const later=new Date(now.getTime()+86400000*365);const tbs=seq([tag(0xa0,intB(Buffer.from([2]))),intB(crypto.randomBytes(8)),alg,name,seq([utc(now),utc(later)]),name,publicKey]);const sig=crypto.sign("sha256",tbs,privateKey);const der=seq([tbs,alg,tag(0x03,Buffer.concat([Buffer.from([0]),sig]))]);const pem="-----BEGIN CERTIFICATE-----\n"+der.toString("base64").match(/.{1,64}/g).join("\n")+"\n-----END CERTIFICATE-----\n";fs.writeFileSync(certP,pem,"utf8");'
-    $out = & $NodeExe -e $certScript $CertPath $KeyPath 2>&1
-    if ($LASTEXITCODE -ne 0) {
-        throw "LIVE_CI_CERT_GEN_FAILED: $($out -join ' ')"
+    if ([string]::IsNullOrWhiteSpace($NodeExe) -or (-not [System.IO.Path]::IsPathRooted($NodeExe)) -or (-not (Test-Path -LiteralPath $NodeExe -PathType Leaf))) {
+        throw "LIVE_CI_CERT_GEN_FAILED: Absolute private Node.js executable not found at '$NodeExe'."
+    }
+    if ([string]::IsNullOrWhiteSpace($CertPath) -or [string]::IsNullOrWhiteSpace($KeyPath)) {
+        throw "LIVE_CI_CERT_GEN_FAILED: Certificate path and private key path are required."
+    }
+
+    $resolvedNodeExe = [System.IO.Path]::GetFullPath($NodeExe)
+    $resolvedCertPath = [System.IO.Path]::GetFullPath($CertPath)
+    $resolvedKeyPath = [System.IO.Path]::GetFullPath($KeyPath)
+    $certParent = Split-Path -Parent $resolvedCertPath
+    $keyParent = Split-Path -Parent $resolvedKeyPath
+    if (-not (Test-Path -LiteralPath $certParent -PathType Container)) {
+        throw "LIVE_CI_CERT_GEN_FAILED: Certificate output directory not found at '$certParent'."
+    }
+    if (-not (Test-Path -LiteralPath $keyParent -PathType Container)) {
+        throw "LIVE_CI_CERT_GEN_FAILED: Private key output directory not found at '$keyParent'."
+    }
+
+    $effectiveTempDir = if (-not [string]::IsNullOrWhiteSpace($TempDir)) { $TempDir } else { [System.IO.Path]::GetTempPath() }
+    if (-not (Test-Path -LiteralPath $effectiveTempDir -PathType Container)) {
+        New-Item -ItemType Directory -Path $effectiveTempDir -Force | Out-Null
+    }
+
+    $certExistedBefore = Test-Path -LiteralPath $resolvedCertPath -PathType Leaf
+    $keyExistedBefore = Test-Path -LiteralPath $resolvedKeyPath -PathType Leaf
+    $tempScriptPath = Join-Path $effectiveTempDir ("sam_att_ci_certgen_" + [Guid]::NewGuid().ToString("N") + ".js")
+    $succeeded = $false
+
+    $certScript = @'
+'use strict';
+const fs = require('fs');
+const crypto = require('crypto');
+
+const [certP, keyP] = process.argv.slice(2);
+if (!certP || !keyP) {
+  console.error('MISSING_CERT_OR_KEY_PATH');
+  process.exit(2);
+}
+
+const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', {
+  modulusLength: 2048,
+  publicKeyEncoding: { type: 'spki', format: 'der' },
+  privateKeyEncoding: { type: 'pkcs8', format: 'pem' }
+});
+fs.writeFileSync(keyP, privateKey, 'utf8');
+
+const encLen = (n) => (n < 128 ? Buffer.from([n]) : (n <= 255 ? Buffer.from([0x81, n]) : Buffer.from([0x82, (n >> 8) & 255, n & 255])));
+const tag = (t, b) => Buffer.concat([Buffer.from([t]), encLen(b.length), b]);
+const seq = (a) => tag(0x30, Buffer.concat(a));
+const set = (a) => tag(0x31, Buffer.concat(a));
+const intB = (b) => {
+  let s = b;
+  while (s.length > 1 && s[0] === 0 && (s[1] & 0x80) === 0) s = s.subarray(1);
+  if (s[0] & 0x80) s = Buffer.concat([Buffer.from([0]), s]);
+  return tag(0x02, s);
+};
+const oid = (a) => tag(0x06, Buffer.from(a));
+const utf = (s) => tag(0x0c, Buffer.from(s, 'utf8'));
+const utc = (d) => tag(0x17, Buffer.from(d.toISOString().replace(/[-:T]/g, '').slice(2, 14) + 'Z', 'ascii'));
+
+const serial = crypto.randomBytes(8);
+serial[0] = (serial[0] & 0x7f) | 0x01;
+const alg = seq([oid([0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b]), tag(0x05, Buffer.alloc(0))]);
+const name = seq([set([seq([oid([0x55, 0x04, 0x03]), utf('localhost')])])]);
+const now = new Date(Date.now() - 300000);
+const later = new Date(Date.now() + 86400000 * 365);
+const tbs = seq([
+  tag(0xa0, intB(Buffer.from([2]))),
+  intB(serial),
+  alg,
+  name,
+  seq([utc(now), utc(later)]),
+  name,
+  publicKey
+]);
+const sig = crypto.sign('sha256', tbs, privateKey);
+const der = seq([tbs, alg, tag(0x03, Buffer.concat([Buffer.from([0]), sig]))]);
+const pem = '-----BEGIN CERTIFICATE-----\n' + der.toString('base64').match(/.{1,64}/g).join('\n') + '\n-----END CERTIFICATE-----\n';
+fs.writeFileSync(certP, pem, 'utf8');
+console.log('CERT_GENERATED_OK');
+'@
+
+    try {
+        [System.IO.File]::WriteAllText($tempScriptPath, ($certScript.Replace("`r`n", "`n") + "`n"), $utf8NoBom)
+        $res = Invoke-CiNativeProcessSafe -Executable $resolvedNodeExe -Arguments @($tempScriptPath, $resolvedCertPath, $resolvedKeyPath) -WorkingDirectory $effectiveTempDir -FailureCode "LIVE_CI_CERT_GEN_FAILED"
+        if ($res.ExitCode -ne 0) {
+            $safeOut = Protect-CiDiagnosticOutput -Text $res.StdOut
+            $safeErr = Protect-CiDiagnosticOutput -Text $res.StdErr
+            throw "LIVE_CI_CERT_GEN_FAILED: Private Node.js certificate generator exited with code $($res.ExitCode). StdOut=$safeOut StdErr=$safeErr"
+        }
+        Test-CiTlsFixtureWithPrivateNode -NodeExe $resolvedNodeExe -CertPath $resolvedCertPath -KeyPath $resolvedKeyPath -TempDir $effectiveTempDir
+        $succeeded = $true
+    } finally {
+        if (Test-Path -LiteralPath $tempScriptPath -PathType Leaf) {
+            Remove-Item -LiteralPath $tempScriptPath -Force -ErrorAction SilentlyContinue
+        }
+        if (-not $succeeded) {
+            if ((-not $certExistedBefore) -and (Test-Path -LiteralPath $resolvedCertPath -PathType Leaf)) {
+                Remove-Item -LiteralPath $resolvedCertPath -Force -ErrorAction SilentlyContinue
+            }
+            if ((-not $keyExistedBefore) -and (Test-Path -LiteralPath $resolvedKeyPath -PathType Leaf)) {
+                Remove-Item -LiteralPath $resolvedKeyPath -Force -ErrorAction SilentlyContinue
+            }
+        }
     }
 }
 
@@ -131,6 +427,64 @@ try {
     Write-Host "[PASS] LIVE-02: Offline private Node.js v26.13.1 x64 boot passed with global PATH scrubbed." -ForegroundColor Green
 
     # -------------------------------------------------------------------------
+    # LIVE-02B: TLS Fixture Generator & PS5.1 Native Process Regression Suite (HOTFIX #07.2)
+    # -------------------------------------------------------------------------
+    $tlsRegTemp = Join-Path $ciLiveRoot "TLS Fixture Temp Dir"
+    $tlsRegOutDir = Join-Path $ciLiveRoot "TLS Fixture Output With Spaces"
+    New-Item -ItemType Directory -Path $tlsRegTemp -Force | Out-Null
+    New-Item -ItemType Directory -Path $tlsRegOutDir -Force | Out-Null
+
+    # Positive: paths with spaces + valid X.509/key match + cleanup on success
+    $regCertA = Join-Path $tlsRegOutDir "server pair A.crt"
+    $regKeyA = Join-Path $tlsRegOutDir "server pair A.key"
+    New-CiSelfSignedCertViaNode -NodeExe $privNode -CertPath $regCertA -KeyPath $regKeyA -TempDir $tlsRegTemp
+    Assert-LiveCondition (@(Get-ChildItem -LiteralPath $tlsRegTemp -Filter "sam_att_ci_cert*.js" -File -ErrorAction SilentlyContinue).Count -eq 0) "LIVE-02B: Temp JS scripts must be cleaned up on success"
+
+    # Positive: stdout/stderr & non-zero exit code accurately captured via ProcessStartInfo without NativeCommandError
+    $diagProbeJs = Join-Path $tlsRegTemp "diag_probe.js"
+    try {
+        [System.IO.File]::WriteAllText($diagProbeJs, "console.log('DIAG_STDOUT_OK'); console.error('DIAG_STDERR_OK'); process.exit(17);`n", $utf8NoBom)
+        $diagRes = Invoke-CiNativeProcessSafe -Executable $privNode -Arguments @($diagProbeJs) -WorkingDirectory $tlsRegTemp -FailureCode "LIVE_CI_CERT_GEN_FAILED"
+        Assert-LiveCondition ($diagRes.ExitCode -eq 17 -and $diagRes.StdOut -match 'DIAG_STDOUT_OK' -and $diagRes.StdErr -match 'DIAG_STDERR_OK') "LIVE-02B: Invoke-CiNativeProcessSafe must report stdout, stderr, and numeric exit code 17"
+        $global:LASTEXITCODE = 0
+    } finally {
+        if (Test-Path -LiteralPath $diagProbeJs -PathType Leaf) { Remove-Item -LiteralPath $diagProbeJs -Force -ErrorAction SilentlyContinue }
+    }
+
+    # Negative: missing or non-absolute private Node.exe fails closed
+    Invoke-LiveNegativeExpectFail -TestId "TLS-REG-01" -ExpectedPattern "LIVE_CI_CERT_GEN_FAILED" -Action {
+        New-CiSelfSignedCertViaNode -NodeExe (Join-Path $ciLiveRoot "missing_node\node.exe") -CertPath (Join-Path $tlsRegOutDir "no_node.crt") -KeyPath (Join-Path $tlsRegOutDir "no_node.key") -TempDir $tlsRegTemp
+    }
+    Invoke-LiveNegativeExpectFail -TestId "TLS-REG-02" -ExpectedPattern "LIVE_CI_CERT_GEN_FAILED" -Action {
+        New-CiSelfSignedCertViaNode -NodeExe "node.exe" -CertPath (Join-Path $tlsRegOutDir "rel_node.crt") -KeyPath (Join-Path $tlsRegOutDir "rel_node.key") -TempDir $tlsRegTemp
+    }
+    Assert-LiveCondition (@(Get-ChildItem -LiteralPath $tlsRegTemp -Filter "sam_att_ci_cert*.js" -File -ErrorAction SilentlyContinue).Count -eq 0) "LIVE-02B: Temp JS scripts must be cleaned up on missing-node failure"
+
+    # Negative: mismatched cert/key pair and corrupt PEM fail closed (and clean up temp verify script)
+    $regCertB = Join-Path $tlsRegOutDir "server pair B.crt"
+    $regKeyB = Join-Path $tlsRegOutDir "server pair B.key"
+    New-CiSelfSignedCertViaNode -NodeExe $privNode -CertPath $regCertB -KeyPath $regKeyB -TempDir $tlsRegTemp
+    Invoke-LiveNegativeExpectFail -TestId "TLS-REG-03" -ExpectedPattern "LIVE_CI_CERT_GEN_FAILED" -Action {
+        Test-CiTlsFixtureWithPrivateNode -NodeExe $privNode -CertPath $regCertA -KeyPath $regKeyB -TempDir $tlsRegTemp
+    }
+    $badPemPath = Join-Path $tlsRegOutDir "corrupt.crt"
+    [System.IO.File]::WriteAllText($badPemPath, "NOT_A_VALID_PEM_CERT`n", $utf8NoBom)
+    Invoke-LiveNegativeExpectFail -TestId "TLS-REG-04" -ExpectedPattern "LIVE_CI_CERT_GEN_FAILED" -Action {
+        Test-CiTlsFixtureWithPrivateNode -NodeExe $privNode -CertPath $badPemPath -KeyPath $regKeyA -TempDir $tlsRegTemp
+    }
+    Assert-LiveCondition (@(Get-ChildItem -LiteralPath $tlsRegTemp -Filter "sam_att_ci_cert*.js" -File -ErrorAction SilentlyContinue).Count -eq 0) "LIVE-02B: Temp JS scripts must be cleaned up on validation failure"
+
+    # Negative: mid-execution failure (CertPath is a directory -> key written, cert write fails) cleans up temp JS script AND partial key output without deleting unrelated files
+    $certIsDirPath = Join-Path $tlsRegOutDir "cert_is_dir_blocker.crt"
+    $partialKeyPath = Join-Path $tlsRegOutDir "partial_key_must_cleanup.key"
+    New-Item -ItemType Directory -Path $certIsDirPath -Force | Out-Null
+    Invoke-LiveNegativeExpectFail -TestId "TLS-REG-05" -ExpectedPattern "LIVE_CI_CERT_GEN_FAILED" -Action {
+        New-CiSelfSignedCertViaNode -NodeExe $privNode -CertPath $certIsDirPath -KeyPath $partialKeyPath -TempDir $tlsRegTemp
+    }
+    Assert-LiveCondition ((-not (Test-Path -LiteralPath $partialKeyPath)) -and (Test-Path -LiteralPath $regCertA -PathType Leaf) -and (@(Get-ChildItem -LiteralPath $tlsRegTemp -Filter "sam_att_ci_cert*.js" -File -ErrorAction SilentlyContinue).Count -eq 0)) "LIVE-02B: Failed fixture generation must clean up temp JS script and partial key output while preserving unrelated files"
+    Write-Host "[PASS] LIVE-02B: PS5.1 TLS fixture generation, validation, error reporting, and cleanup regression checks verified." -ForegroundColor Green
+
+    # -------------------------------------------------------------------------
     # LIVE-03: Live Install.ps1 (Fresh) on Path With Spaces + Real WinSW Service
     # -------------------------------------------------------------------------
     $livePaths = Get-SamAttUnifiedPaths -ApplicationRoot $spaceAppRoot -CallerScriptRoot $resolvedWorkspace
@@ -138,7 +492,7 @@ try {
     New-Item -ItemType Directory -Path $livePaths.CertsDir -Force | Out-Null
     New-Item -ItemType Directory -Path $livePaths.DataDir -Force | Out-Null
 
-    New-CiSelfSignedCertViaNode -NodeExe $privNode -CertPath $livePaths.TlsCertPath -KeyPath $livePaths.TlsKeyPath
+    New-CiSelfSignedCertViaNode -NodeExe $privNode -CertPath $livePaths.TlsCertPath -KeyPath $livePaths.TlsKeyPath -TempDir $ciLiveRoot
     $sqliteDbPath = Join-Path $livePaths.DataDir "ci_live_test.sqlite"
     [System.IO.File]::WriteAllBytes($sqliteDbPath, [System.Text.Encoding]::ASCII.GetBytes("SQLite format 3`0" + ("0" * 128)))
 
@@ -186,7 +540,7 @@ try {
     }
 
     # Provision TLS cert/key + real Config/.env for test SQLite sandbox, then execute Repair Install WITH REAL WinSW Service Registration & Start!
-    New-CiSelfSignedCertViaNode -NodeExe $privNode -CertPath $livePaths.TlsCertPath -KeyPath $livePaths.TlsKeyPath
+    New-CiSelfSignedCertViaNode -NodeExe $privNode -CertPath $livePaths.TlsCertPath -KeyPath $livePaths.TlsKeyPath -TempDir $ciLiveRoot
     [System.IO.File]::WriteAllText($livePaths.EnvFilePath, ($envLines + "`n"), $utf8NoBom)
 
     $repairOut = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $extractVerify "Install.ps1") `
