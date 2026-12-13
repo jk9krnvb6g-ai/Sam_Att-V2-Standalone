@@ -93,7 +93,7 @@ $spaceInstallRoot = Join-Path $ciTempRoot "Hospital Apps\Sam Att V2"
 try {
   New-Item -ItemType Directory -Path $ciTempRoot -Force | Out-Null
 
-  # Fresh Install Dry-Run on path with spaces (must not mutate filesystem)
+  # Pre-package legacy-compatibility Fresh Install Dry-Run on path with spaces (must not mutate filesystem)
   & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $resolvedWorkspace "scripts\Install.ps1") `
     -InstallMode Fresh `
     -ApplicationRoot $spaceInstallRoot `
@@ -102,7 +102,7 @@ try {
     -AllowLegacySystemRuntime `
     -DryRun
   if ($LASTEXITCODE -ne 0) {
-    throw "SAMDEV_V14_INSTALL_DRYRUN_FAILED: scripts\Install.ps1 -DryRun failed with exit code $LASTEXITCODE"
+    throw "SAMDEV_V14_INSTALL_DRYRUN_FAILED: scripts\Install.ps1 -AllowLegacySystemRuntime -DryRun failed with exit code $LASTEXITCODE"
   }
   if (Test-Path -LiteralPath $spaceInstallRoot) {
     throw "SAMDEV_V14_DRYRUN_MUTATED_DISK: scripts\Install.ps1 -DryRun created $spaceInstallRoot"
@@ -423,8 +423,16 @@ try {
 
   Push-Location $RunnerTempDir
   try {
-    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $stageDir "Install.ps1") -InstallMode Fresh -ApplicationRoot $spaceInstallRoot -ConfirmDatabaseTarget -NonInteractive -DryRun | Out-Null
+    # Strict self-contained staged package DryRun (NO -AllowLegacySystemRuntime: verifies staged Runtime\Node\node.exe + runtime-manifest.json)
+    $stageInstallRaw = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $stageDir "Install.ps1") -InstallMode Fresh -ApplicationRoot $spaceInstallRoot -ConfirmDatabaseTarget -NonInteractive -DryRun -Json
     if ($LASTEXITCODE -ne 0) { throw "SAMDEV_V14_PKG_ROOT_INSTALL_DRYRUN_FAILED: Exit=$LASTEXITCODE" }
+    $stageInstallObj = ($stageInstallRaw -join "`n") | ConvertFrom-Json
+    if ((-not $stageInstallObj.ok) -or (-not $stageInstallObj.selfContained) -or (-not $stageInstallObj.nodeRuntime.IsPrivate) -or (-not $stageInstallObj.nodeRuntime.ManifestVerified)) {
+      throw "SAMDEV_V14_PKG_ROOT_INSTALL_NOT_SELF_CONTAINED: Staged Install.ps1 DryRun did not validate private Runtime\Node\node.exe and runtime-manifest.json."
+    }
+    if (Test-Path -LiteralPath $spaceInstallRoot) {
+      throw "SAMDEV_V14_PKG_DRYRUN_MUTATED_DISK: Staged Install.ps1 -DryRun created $spaceInstallRoot"
+    }
     & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $stageDir "Update.ps1") -SamAttRoot $spaceInstallRoot -BackupRootDir $ciTempRoot -DeploymentsDir $ciTempRoot -DryRun | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "SAMDEV_V14_PKG_ROOT_UPDATE_DRYRUN_FAILED: Exit=$LASTEXITCODE" }
     & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $stageDir "scripts\migration\Update_Sam_Att.ps1") -SamAttRoot $spaceInstallRoot -BackupRootDir $ciTempRoot -DeploymentsDir $ciTempRoot -ApprovedReleasesPath (Join-Path $stageDir "approved-releases.json") -DryRun | Out-Null
@@ -581,7 +589,7 @@ try {
     }
   }
 
-  # 8. Offline Private Runtime Smoke Test (PATH completely scrubbed of system Node.js!)
+  # 8. Offline Private Runtime Smoke Test + Strict Self-Contained Install DryRun (PATH completely scrubbed of system Node.js!)
   $extractedNodeExe = Join-Path $verifyExtractDir "Runtime\Node\node.exe"
   $prevPath2 = $env:PATH
   $prevNodeEnv = $env:NODE_ENV
@@ -597,6 +605,19 @@ try {
     $smokeText = ($smokeOut -join "`n")
     if ($smokeText -notmatch 'OFFLINE_PRIVATE_BOOT_OK\|v26\.13\.1\|x64\|') {
       throw "SAMDEV_V14_OFFLINE_PRIVATE_BOOT_UNEXPECTED: Unexpected smoke output: $smokeText"
+    }
+
+    # Verify extracted ZIP runs strict Install.ps1 -DryRun using ONLY its bundled private Node.js runtime & runtime-manifest.json (zero system Node fallback)
+    $extDryRaw = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $verifyExtractDir "Install.ps1") -InstallMode Fresh -ApplicationRoot $spaceInstallRoot -ConfirmDatabaseTarget -NonInteractive -DryRun -Json
+    if ($LASTEXITCODE -ne 0) {
+      throw "SAMDEV_V14_EXTRACT_INSTALL_DRYRUN_FAILED: Extracted self-contained Install.ps1 -DryRun failed with Exit=$LASTEXITCODE"
+    }
+    $extDryObj = ($extDryRaw -join "`n") | ConvertFrom-Json
+    if ((-not $extDryObj.ok) -or (-not $extDryObj.selfContained) -or (-not $extDryObj.nodeRuntime.IsPrivate) -or (-not $extDryObj.nodeRuntime.ManifestVerified)) {
+      throw "SAMDEV_V14_EXTRACT_INSTALL_NOT_SELF_CONTAINED: Extracted Install.ps1 DryRun must validate private runtime and runtime-manifest.json without legacy fallback."
+    }
+    if (Test-Path -LiteralPath $spaceInstallRoot) {
+      throw "SAMDEV_V14_EXTRACT_DRYRUN_MUTATED_DISK: Extracted Install.ps1 -DryRun created $spaceInstallRoot"
     }
     $global:LASTEXITCODE = 0
   } finally {

@@ -2709,6 +2709,59 @@ jobs:
     assert.ok(routesSrc.includes("'/management/packages/upload-stream'"), 'settings/routes.ts must expose POST /management/packages/upload-stream');
     assert.ok(routesSrc.includes("'/management/releases/promote'"), 'settings/routes.ts must expose POST /management/releases/promote');
   });
+
+  await t.test('30) HOTFIX #07.1: Pre-package source-tree DryRun uses explicit -AllowLegacySystemRuntime while strict private runtime contract stays enforced', () => {
+    const ciYmlSrc = fs.readFileSync(path.resolve(repoRoot, '.github/workflows/ci.yml'), 'utf8');
+    const installSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/Install.ps1'), 'utf8');
+    const buildV14Src = fs.readFileSync(path.resolve(repoRoot, 'scripts/Build_SamDev_V14_Package_CI.ps1'), 'utf8');
+    const liveCiSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/Test_Live_Lifecycle_CI.ps1'), 'utf8');
+
+    // 1. Step 16 pre-package source-tree DryRun calls to Install.ps1 must pass -AllowLegacySystemRuntime explicitly
+    const step16InstallMatches = ciYmlSrc.match(/Script\s*=\s*"scripts\\Install\.ps1";\s*Args\s*=\s*@\([^\n]+\)/g) || [];
+    assert.equal(step16InstallMatches.length, 2, 'ci.yml Step 16 must have exactly 2 source-tree Install.ps1 DryRun calls (repo CWD & TEMP CWD)');
+    for (const line of step16InstallMatches) {
+      assert.ok(
+        line.includes('"-AllowLegacySystemRuntime"'),
+        `Pre-package source-tree Install.ps1 DryRun must explicitly pass -AllowLegacySystemRuntime: ${line}`
+      );
+    }
+
+    // 2. Step 16 must also verify strict Install.ps1 without -AllowLegacySystemRuntime fails closed with PRIVATE_RUNTIME_MISSING
+    assert.ok(
+      ciYmlSrc.includes('STRICT_PRIVATE_RUNTIME_CONTRACT_FAILED') && ciYmlSrc.includes('PRIVATE_RUNTIME_MISSING'),
+      'ci.yml Step 16 must verify strict Install.ps1 without private runtime or -AllowLegacySystemRuntime fails closed with PRIVATE_RUNTIME_MISSING'
+    );
+
+    // 3. Install.ps1 must keep strict private runtime default (never default AllowLegacySystemRuntime to true)
+    assert.ok(
+      installSrc.includes('[switch]$AllowLegacySystemRuntime') &&
+        installSrc.includes('$requirePrivate = (-not $AllowLegacySystemRuntime)') &&
+        installSrc.includes('throw "PRIVATE_RUNTIME_MISSING:'),
+      'scripts/Install.ps1 must enforce private runtime by default and only allow legacy fallback with explicit -AllowLegacySystemRuntime'
+    );
+    assert.equal(
+      /\$AllowLegacySystemRuntime\s*=\s*\$true/i.test(installSrc),
+      false,
+      'scripts/Install.ps1 must never default $AllowLegacySystemRuntime to $true'
+    );
+
+    // 4. Staged & extracted self-contained package DryRun in Build_SamDev_V14_Package_CI.ps1 must validate private runtime + manifest WITHOUT -AllowLegacySystemRuntime
+    assert.ok(
+      buildV14Src.includes('SAMDEV_V14_PKG_ROOT_INSTALL_NOT_SELF_CONTAINED') &&
+        buildV14Src.includes('SAMDEV_V14_EXTRACT_INSTALL_NOT_SELF_CONTAINED') &&
+        buildV14Src.includes('nodeRuntime.ManifestVerified'),
+      'scripts/Build_SamDev_V14_Package_CI.ps1 must verify staged and extracted Install.ps1 DryRun against bundled private runtime and runtime-manifest.json'
+    );
+
+    // 5. Live lifecycle Fresh/Repair tests and missing/tampered private runtime negative tests remain strict
+    assert.ok(
+      liveCiSrc.includes('-InstallMode Fresh') &&
+        liveCiSrc.includes('-InstallMode Repair') &&
+        liveCiSrc.includes('PRIVATE_RUNTIME_MISSING') &&
+        liveCiSrc.includes('PRIVATE_RUNTIME_HASH_MISMATCH'),
+      'scripts/Test_Live_Lifecycle_CI.ps1 must keep live installs and negative private-runtime tests strict'
+    );
+  });
 });
 
 

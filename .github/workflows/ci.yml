@@ -1794,8 +1794,9 @@ jobs:
             throw "MANDATORY_DEPENDENCY_MISSING: scripts\BootstrapRuntime.ps1 failed to load function Invoke-SamAttNativeCommand."
           }
           $v14DryRoot = Join-Path $testRoot "V14SingleInterfaceDry"
+          # Pre-package source-tree DryRun runs before Runtime\Node\node.exe is downloaded; Install.ps1 explicitly uses -AllowLegacySystemRuntime compatibility mode.
           foreach ($v14Call in @(
-            @{ Script = "scripts\Install.ps1";     Args = @("-ApplicationRoot", $v14DryRoot, "-DryRun", "-Json") },
+            @{ Script = "scripts\Install.ps1";     Args = @("-ApplicationRoot", $v14DryRoot, "-AllowLegacySystemRuntime", "-DryRun", "-Json") },
             @{ Script = "scripts\Configure.ps1";   Args = @("-ApplicationRoot", $v14DryRoot, "-Mode", "Validate", "-DryRun", "-Json") },
             @{ Script = "scripts\Manage.ps1";      Args = @("-ApplicationRoot", $v14DryRoot, "-Action", "Status", "-DryRun", "-Json") },
             @{ Script = "scripts\Backup.ps1";      Args = @("-ApplicationRoot", $v14DryRoot, "-BackupType", "Application", "-DryRun", "-Json") },
@@ -1815,7 +1816,7 @@ jobs:
           }
           # Verify arbitrary working directory ($env:TEMP) resolution for scripts\ and scripts\migration\
           foreach ($cwdCall in @(
-            @{ Script = "scripts\Install.ps1";              Args = @("-ApplicationRoot", $v14DryRoot, "-DryRun", "-Json") },
+            @{ Script = "scripts\Install.ps1";              Args = @("-ApplicationRoot", $v14DryRoot, "-AllowLegacySystemRuntime", "-DryRun", "-Json") },
             @{ Script = "scripts\Update.ps1";               Args = @("-SamAttRoot", $v14DryRoot, "-BackupRootDir", $testBackup, "-DeploymentsDir", $testDeploy, "-DryRun") },
             @{ Script = "scripts\migration\Update_Sam_Att.ps1"; Args = @("-SamAttRoot", $v14DryRoot, "-BackupRootDir", $testBackup, "-DeploymentsDir", $testDeploy, "-DryRun") }
           )) {
@@ -1827,6 +1828,14 @@ jobs:
           }
           if (Test-Path -LiteralPath $v14DryRoot) {
             throw "SAM-DEV V1.4 DryRun checks must not create '$v14DryRoot' on disk."
+          }
+          # Confirm strict self-contained contract: omitting -AllowLegacySystemRuntime when Runtime\Node\node.exe is absent MUST fail closed with PRIVATE_RUNTIME_MISSING
+          $strictMissingRtRes = Invoke-SamAttNativeCommand -Executable (Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe") -Arguments @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $PWD "scripts\Install.ps1"), "-ApplicationRoot", $v14DryRoot, "-DryRun", "-Json") -WorkingDirectory $PWD.Path -AllowNonZeroExit
+          if ($strictMissingRtRes.ExitCode -eq 0 -or (($strictMissingRtRes.StdOut + "`n" + $strictMissingRtRes.StdErr) -notmatch 'PRIVATE_RUNTIME_MISSING')) {
+            throw "STRICT_PRIVATE_RUNTIME_CONTRACT_FAILED: Install.ps1 without private runtime or -AllowLegacySystemRuntime must fail with PRIVATE_RUNTIME_MISSING (Exit=$($strictMissingRtRes.ExitCode)): $($strictMissingRtRes.StdOut) $($strictMissingRtRes.StdErr)"
+          }
+          if (Test-Path -LiteralPath $v14DryRoot) {
+            throw "SAM-DEV V1.4 strict missing-runtime DryRun must not create '$v14DryRoot' on disk."
           }
           $global:LASTEXITCODE = 0
           if ($LASTEXITCODE -ne 0) {
