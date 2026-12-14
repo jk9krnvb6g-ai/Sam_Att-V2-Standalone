@@ -3121,15 +3121,30 @@ jobs:
     assert.ok(templateXmlSrc.includes('<user>NetworkService</user>'), 'WinSW template must preserve NetworkService default');
 
     // 2. backend/src/config/env.ts MUST preserve NODE_ENV=production fail-closed MySQL guard and avoid import-time reload in automated tests
-    assert.ok(envSrc.includes("if (cfg.dbEngine !== 'mysql')"), 'env.ts must keep NODE_ENV=production MySQL fail-closed guard');
-    assert.ok(envSrc.includes('if (!isAutomatedTestRuntime()) {\n  reloadEnvConfig({ override: false });'), 'env.ts must keep automated-test module initialization free of import-time reload');
-    assert.ok(envSrc.includes('UNSAFE_TEST_ENV_PATH'), 'env.ts must keep os.tmpdir() isolation check for SAM_ATT_ENV_PATH');
+    const envSrcNormalized = envSrc.replace(/\r\n/g, '\n');
+    const serverSrcNormalized = serverSrc.replace(/\r\n/g, '\n');
+    assert.ok(envSrcNormalized.includes("if (cfg.dbEngine !== 'mysql')"), 'env.ts must keep NODE_ENV=production MySQL fail-closed guard');
+    assert.match(
+      envSrcNormalized,
+      /^if\s*\(\s*!isAutomatedTestRuntime\(\)\s*\)\s*\{\s*reloadEnvConfig\(\s*\{\s*override:\s*false\s*\}\s*\);/m,
+      'env.ts must keep automated-test module initialization free of import-time reload'
+    );
+    assert.equal(
+      /^if\s*\(\s*!isAutomatedTestRuntime\(\)\s*\|\|\s*process\.env\.SAM_ATT_ENV_PATH/m.test(envSrcNormalized),
+      false,
+      'env.ts must not trigger import-time reload on SAM_ATT_ENV_PATH during automated tests'
+    );
+    assert.ok(envSrcNormalized.includes('UNSAFE_TEST_ENV_PATH'), 'env.ts must keep os.tmpdir() isolation check for SAM_ATT_ENV_PATH');
 
     // 3. backend/src/server.ts MUST load explicit SAM_ATT_ENV_PATH at startStandaloneServers() boundary and gate Vite strictly on development mode
-    assert.ok(serverSrc.includes('if (process.env.SAM_ATT_ENV_PATH?.trim()) {\n    reloadEnvConfig({ override: false });'), 'server.ts must load explicit SAM_ATT_ENV_PATH at startStandaloneServers() startup boundary');
-    assert.ok(serverSrc.includes("if (cfg.nodeEnv === 'development')"), 'server.ts must gate Vite middleware strictly on development mode');
-    assert.ok(serverSrc.includes("if (cfg.nodeEnv === 'development' && cfg.previewHttpPort !== cfg.port)"), 'server.ts must gate HTTP preview bridge strictly on development mode');
-    assert.equal(serverSrc.includes("if (cfg.nodeEnv !== 'production')"), false, 'server.ts must not launch Vite dev server in test/non-development modes');
+    assert.match(
+      serverSrcNormalized,
+      /if\s*\(\s*process\.env\.SAM_ATT_ENV_PATH\?\.trim\(\)\s*\)\s*\{\s*reloadEnvConfig\(\s*\{\s*override:\s*false\s*\}\s*\);/,
+      'server.ts must load explicit SAM_ATT_ENV_PATH at startStandaloneServers() startup boundary'
+    );
+    assert.ok(serverSrcNormalized.includes("if (cfg.nodeEnv === 'development')"), 'server.ts must gate Vite middleware strictly on development mode');
+    assert.ok(serverSrcNormalized.includes("if (cfg.nodeEnv === 'development' && cfg.previewHttpPort !== cfg.port)"), 'server.ts must gate HTTP preview bridge strictly on development mode');
+    assert.equal(serverSrcNormalized.includes("if (cfg.nodeEnv !== 'production')"), false, 'server.ts must not launch Vite dev server in test/non-development modes');
 
     // 4. RootResolver.ps1 switches WinSW XML to NODE_ENV=test + TEMP/TMP ONLY when DbEngine is sqlite_sandbox, and provides sanitized diagnostics + strict TLS HTTPS health probe
     for (const token of [
@@ -3163,6 +3178,30 @@ jobs:
   await t.test('35) HOTFIX #07.6 (CI #126): Env loading contract regression fix — exact Test 9b UNSAFE_TEST_ENV_PATH probe, automated test isolation, valid temp reload, and production .env loading', () => {
     const envTsUri = pathToFileURL(path.resolve(repoRoot, 'backend/src/config/env.ts')).href;
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sam-att-hf076-'));
+    const parentNodeEnvBefore = process.env.NODE_ENV;
+    const parentIsolationBefore = process.env.SAM_ATT_TEST_ISOLATION;
+    const parentEnvPathBefore = process.env.SAM_ATT_ENV_PATH;
+
+    // Build isolated child environment handling Windows case-insensitive keys without mutating parent process.env
+    const buildChildEnv = (
+      overrides: Record<string, string>,
+      removeKeys: string[] = []
+    ): NodeJS.ProcessEnv => {
+      const removeSet = new Set(
+        [...removeKeys, ...Object.keys(overrides)].map((k) => k.toUpperCase())
+      );
+      const nextEnv: NodeJS.ProcessEnv = {};
+      for (const [k, v] of Object.entries(process.env)) {
+        if (!removeSet.has(k.toUpperCase())) {
+          nextEnv[k] = v;
+        }
+      }
+      for (const [k, v] of Object.entries(overrides)) {
+        nextEnv[k] = v;
+      }
+      return nextEnv;
+    };
+
     try {
       // 1. Exact Test 9b probe: dynamic import of env.ts with unsafe SAM_ATT_ENV_PATH outside os.tmpdir() MUST reach try/catch and enforce UNSAFE_TEST_ENV_PATH
       const unsafeOutsideTmp = path.resolve(repoRoot, 'Config', '.env');
@@ -3175,7 +3214,7 @@ jobs:
           `import(${JSON.stringify(envTsUri)}).then((m) => { try { m.resolveDotEnvFilePath(); process.exit(2); } catch (e) { if (String(e.message).includes('UNSAFE_TEST_ENV_PATH')) { process.stdout.write('GUARD_OK'); process.exit(0); } console.error(e); process.exit(3); } });`,
         ],
         {
-          env: { ...process.env, NODE_ENV: 'test', SAM_ATT_ENV_PATH: unsafeOutsideTmp },
+          env: buildChildEnv({ NODE_ENV: 'test', SAM_ATT_ENV_PATH: unsafeOutsideTmp }),
           encoding: 'utf8',
           timeout: 15000,
         }
@@ -3184,9 +3223,6 @@ jobs:
       assert.equal(probe9b.stdout.trim(), 'GUARD_OK', `Test 9b probe must output GUARD_OK (got ${JSON.stringify(probe9b.stdout)})`);
 
       // 2. Automated test import without explicit SAM_ATT_ENV_PATH does not load production .env
-      const cleanEnv: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: 'test' };
-      delete cleanEnv.SAM_ATT_ENV_PATH;
-      delete cleanEnv.HF076_TEST_MARKER;
       const probeNoPath = spawnSync(
         process.execPath,
         [
@@ -3195,7 +3231,11 @@ jobs:
           '-e',
           `import(${JSON.stringify(envTsUri)}).then((m) => { const loaded = m.reloadEnvConfig({ override: false }); process.stdout.write(JSON.stringify({ loaded, nodeEnv: process.env.NODE_ENV })); });`,
         ],
-        { env: cleanEnv, encoding: 'utf8', timeout: 15000 }
+        {
+          env: buildChildEnv({ NODE_ENV: 'test' }, ['SAM_ATT_ENV_PATH', 'HF076_TEST_MARKER']),
+          encoding: 'utf8',
+          timeout: 15000,
+        }
       );
       assert.equal(probeNoPath.status, 0, `No-path test import must exit 0 (stderr=${probeNoPath.stderr})`);
       const noPathJson = JSON.parse(probeNoPath.stdout.trim());
@@ -3214,7 +3254,7 @@ jobs:
           `import(${JSON.stringify(envTsUri)}).then((m) => { const atImport = process.env.HF076_TMP_MARKER || null; m.reloadEnvConfig({ override: false }); const afterReload = process.env.HF076_TMP_MARKER || null; process.stdout.write(JSON.stringify({ atImport, afterReload })); });`,
         ],
         {
-          env: { ...cleanEnv, SAM_ATT_ENV_PATH: validTmpEnv },
+          env: buildChildEnv({ NODE_ENV: 'test', SAM_ATT_ENV_PATH: validTmpEnv }, ['HF076_TMP_MARKER']),
           encoding: 'utf8',
           timeout: 15000,
         }
@@ -3224,23 +3264,32 @@ jobs:
       assert.equal(validTmpJson.atImport, null, 'Importing env.ts in automated test mode must NOT reload .env at import time');
       assert.equal(validTmpJson.afterReload, 'VALID_TEMP_OK', 'Explicit reloadEnvConfig() with temp SAM_ATT_ENV_PATH must load values cleanly');
 
-      // 4. Production (NODE_ENV=production) continues to load explicit Config/.env at module import time
+      // 4. Production (NODE_ENV=production, without SAM_ATT_TEST_ISOLATION) classifies as non-test runtime and loads isolated fixture .env at module initialization
       const prodEnvFile = path.join(tmpDir, 'prod.env');
       fs.writeFileSync(prodEnvFile, 'HF076_PROD_MARKER=PROD_LOADED_OK\n', 'utf8');
-      const prodEnv: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: 'production', SAM_ATT_ENV_PATH: prodEnvFile };
-      delete prodEnv.HF076_PROD_MARKER;
+      const prodEnv = buildChildEnv(
+        { NODE_ENV: 'production', SAM_ATT_ENV_PATH: prodEnvFile },
+        ['SAM_ATT_TEST_ISOLATION', 'HF076_PROD_MARKER']
+      );
       const probeProd = spawnSync(
         process.execPath,
         [
           '--import', 'tsx',
           '--input-type=module',
           '-e',
-          `import(${JSON.stringify(envTsUri)}).then(() => { process.stdout.write(process.env.HF076_PROD_MARKER || ''); });`,
+          `import(${JSON.stringify(envTsUri)}).then((m) => { process.stdout.write(JSON.stringify({ isAutomatedTest: m.isAutomatedTestRuntime(), marker: process.env.HF076_PROD_MARKER || '' })); });`,
         ],
         { env: prodEnv, encoding: 'utf8', timeout: 15000 }
       );
       assert.equal(probeProd.status, 0, `Production env import probe must exit 0 (stderr=${probeProd.stderr})`);
-      assert.equal(probeProd.stdout.trim(), 'PROD_LOADED_OK', 'Production mode must continue loading Config/.env at module initialization');
+      const prodJson = JSON.parse(probeProd.stdout.trim());
+      assert.equal(prodJson.isAutomatedTest, false, 'Production probe child process must be classified as non-test runtime');
+      assert.equal(prodJson.marker, 'PROD_LOADED_OK', 'Production mode must continue loading Config/.env at module initialization');
+
+      // 5. Parent process environment must remain strictly unchanged
+      assert.equal(process.env.NODE_ENV, parentNodeEnvBefore, 'Parent process.env.NODE_ENV must remain unchanged');
+      assert.equal(process.env.SAM_ATT_TEST_ISOLATION, parentIsolationBefore, 'Parent process.env.SAM_ATT_TEST_ISOLATION must remain unchanged');
+      assert.equal(process.env.SAM_ATT_ENV_PATH, parentEnvPathBefore, 'Parent process.env.SAM_ATT_ENV_PATH must remain unchanged');
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
