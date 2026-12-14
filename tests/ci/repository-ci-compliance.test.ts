@@ -3088,7 +3088,77 @@ jobs:
       assert.ok(liveCiSrc.includes(marker), `scripts/Test_Live_Lifecycle_CI.ps1 missing HOTFIX #07.4 regression marker: ${marker}`);
     }
   });
+
+  await t.test('34) HOTFIX #07.5 (CI #125): Live Windows Service startup contract, isolated test-mode env loading, Vite dev-only gating, sanitized diagnostics, and strict HTTPS health verification', () => {
+    const psFiles = [
+      'scripts/RootResolver.ps1',
+      'scripts/Install.ps1',
+      'scripts/Migrate.ps1',
+      'scripts/Test_Live_Lifecycle_CI.ps1',
+    ];
+    for (const rel of psFiles) {
+      const buf = fs.readFileSync(path.resolve(repoRoot, rel));
+      assert.equal(buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf, false, `${rel} must not have UTF-8 BOM`);
+      for (let i = 0; i < buf.length; i += 1) {
+        assert.ok(buf[i] <= 0x7f, `${rel} must remain strict 7-bit ASCII (found 0x${buf[i].toString(16)} at ${i})`);
+      }
+      const txt = buf.toString('utf8');
+      assert.equal(txt.includes('[System.Text.UTF8Encoding]::new('), false, `${rel} must remain Windows PowerShell 5.1 compatible`);
+    }
+
+    const serverSrc = fs.readFileSync(path.resolve(repoRoot, 'backend/src/server.ts'), 'utf8');
+    const envSrc = fs.readFileSync(path.resolve(repoRoot, 'backend/src/config/env.ts'), 'utf8');
+    const templateXmlSrc = fs.readFileSync(path.resolve(repoRoot, 'Config/winsw-sam-att.template.xml'), 'utf8');
+    const rootResolverSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/RootResolver.ps1'), 'utf8');
+    const installSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/Install.ps1'), 'utf8');
+    const migrateSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/Migrate.ps1'), 'utf8');
+    const liveCiSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/Test_Live_Lifecycle_CI.ps1'), 'utf8');
+
+    // 1. Production template XML MUST preserve production defaults (NODE_ENV=production, SAM_ATT_DB_ENGINE=mysql, NetworkService)
+    assert.ok(templateXmlSrc.includes('<env name="NODE_ENV" value="production" />'), 'WinSW template must preserve NODE_ENV=production default');
+    assert.ok(templateXmlSrc.includes('<env name="SAM_ATT_DB_ENGINE" value="mysql" />'), 'WinSW template must preserve SAM_ATT_DB_ENGINE=mysql default');
+    assert.ok(templateXmlSrc.includes('<user>NetworkService</user>'), 'WinSW template must preserve NetworkService default');
+
+    // 2. backend/src/config/env.ts MUST preserve NODE_ENV=production fail-closed MySQL guard while loading explicit SAM_ATT_ENV_PATH in test mode
+    assert.ok(envSrc.includes("if (cfg.dbEngine !== 'mysql')"), 'env.ts must keep NODE_ENV=production MySQL fail-closed guard');
+    assert.ok(envSrc.includes('if (!isAutomatedTestRuntime() || process.env.SAM_ATT_ENV_PATH?.trim())'), 'env.ts must load explicit SAM_ATT_ENV_PATH at startup for isolated test service');
+    assert.ok(envSrc.includes('UNSAFE_TEST_ENV_PATH'), 'env.ts must keep os.tmpdir() isolation check for SAM_ATT_ENV_PATH');
+
+    // 3. backend/src/server.ts MUST gate Vite dev middleware and HTTP preview bridge strictly on development mode
+    assert.ok(serverSrc.includes("if (cfg.nodeEnv === 'development')"), 'server.ts must gate Vite middleware strictly on development mode');
+    assert.ok(serverSrc.includes("if (cfg.nodeEnv === 'development' && cfg.previewHttpPort !== cfg.port)"), 'server.ts must gate HTTP preview bridge strictly on development mode');
+    assert.equal(serverSrc.includes("if (cfg.nodeEnv !== 'production')"), false, 'server.ts must not launch Vite dev server in test/non-development modes');
+
+    // 4. RootResolver.ps1 switches WinSW XML to NODE_ENV=test + TEMP/TMP ONLY when DbEngine is sqlite_sandbox, and provides sanitized diagnostics + strict TLS HTTPS health probe
+    for (const token of [
+      'if ($normalizedDbEngine -eq "sqlite_sandbox")',
+      '<env name="NODE_ENV" value="test" />',
+      '<env name="TEMP" value=',
+      '<env name="TMP" value=',
+      'function Protect-SamAttDiagnosticText',
+      'function Get-SamAttServiceStartupDiagnostics',
+      'function Test-SamAttHttpsHealthViaPrivateNode',
+      'rejectUnauthorized: true',
+      'TLS_CERT_FINGERPRINT_MISMATCH',
+      'REDACTED_PRIVATE_KEY',
+    ]) {
+      assert.ok(rootResolverSrc.includes(token), `scripts/RootResolver.ps1 missing HOTFIX #07.5 contract token: ${token}`);
+    }
+    assert.equal(rootResolverSrc.includes('rejectUnauthorized: false'), false, 'RootResolver.ps1 must NEVER disable TLS certificate verification');
+
+    // 5. Install.ps1, Migrate.ps1, and Test_Live_Lifecycle_CI.ps1 wire real HTTPS health probe & sanitized pre-cleanup diagnostics
+    for (const [name, src, tokens] of [
+      ['scripts/Install.ps1', installSrc, ['Test-SamAttHttpsHealthViaPrivateNode', 'Get-SamAttServiceStartupDiagnostics', 'SERVICE_HTTPS_HEALTH_FAILED', 'httpsHealthVerified']],
+      ['scripts/Migrate.ps1', migrateSrc, ['Test-SamAttHttpsHealthViaPrivateNode', 'Get-SamAttServiceStartupDiagnostics', 'MIGRATION_HEALTH_CHECK_FAILED']],
+      ['scripts/Test_Live_Lifecycle_CI.ps1', liveCiSrc, ['"NODE_ENV=test"', 'Test-SamAttHttpsHealthViaPrivateNode', 'Get-SamAttServiceStartupDiagnostics', 'Protect-SamAttDiagnosticText', 'SQLite format 3']],
+    ] as const) {
+      for (const tok of tokens) {
+        assert.ok(src.includes(tok), `${name} missing HOTFIX #07.5 token: ${tok}`);
+      }
+    }
+  });
 });
+
 
 
 

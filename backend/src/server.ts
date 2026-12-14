@@ -332,8 +332,8 @@ export async function startStandaloneServers(): Promise<{
   // ขั้นตอนที่ 5: สร้างอินสแตนซ์ของ Express Application
   const app = createExpressApp({ serveStaticBuild: hasBuiltDist });
 
-  // ขั้นตอนที่ 6: ในโหมดพัฒนา (Development) ให้เชื่อมต่อ Vite Middleware
-  if (cfg.nodeEnv !== 'production') {
+  // ขั้นตอนที่ 6: ในโหมดพัฒนา (Development) ให้เชื่อมต่อ Vite Middleware (Production และ Isolated CI Test เสิร์ฟ dist/ โดยไม่พึ่งพา Vite)
+  if (cfg.nodeEnv === 'development') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -352,8 +352,11 @@ export async function startStandaloneServers(): Promise<{
 
   // ขั้นตอนที่ 7: เปิดพอร์ตหลัก HTTPS 4101 (ให้บริการทั้งหน้าเว็บ /Sam_Att/ และ API /api/Sam_Att/*)
   const httpsServer = configureHttpServerTimeouts(https.createServer(tlsOptions, app));
-  await new Promise<void>((resolve) => {
+  await new Promise<void>((resolve, reject) => {
+    const onError = (err: Error) => reject(err);
+    httpsServer.once('error', onError);
     httpsServer.listen(cfg.port, cfg.host, () => {
+      httpsServer.off('error', onError);
       const msg = `[Sam_Att V2 Standalone] HTTPS Single-Port Server listening at https://${cfg.host}:${cfg.port}${cfg.publicBasePath} and ${cfg.apiBasePath}`;
       console.log(msg);
       appLogger.info('SERVER_STARTED', msg, {
@@ -367,12 +370,15 @@ export async function startStandaloneServers(): Promise<{
     });
   });
 
-  // ขั้นตอนที่ 8: ในสภาพแวดล้อมพรีวิว (Port 3000) เปิด HTTP Bridge เพื่อให้หน้าจอ Preview ทำงานได้ทันที
+  // ขั้นตอนที่ 8: ในสภาพแวดล้อมพรีวิว (Port 3000) เปิด HTTP Bridge เฉพาะโหมด Development
   let previewServer: http.Server | undefined;
-  if (cfg.nodeEnv !== 'production' && cfg.previewHttpPort !== cfg.port) {
+  if (cfg.nodeEnv === 'development' && cfg.previewHttpPort !== cfg.port) {
     previewServer = configureHttpServerTimeouts(http.createServer(app));
-    await new Promise<void>((resolve) => {
+    await new Promise<void>((resolve, reject) => {
+      const onError = (err: Error) => reject(err);
+      previewServer!.once('error', onError);
       previewServer!.listen(cfg.previewHttpPort, '0.0.0.0', () => {
+        previewServer!.off('error', onError);
         console.log(
           `[Sam_Att V2 Standalone] Preview bridge listening on http://0.0.0.0:${cfg.previewHttpPort}`
         );
@@ -381,7 +387,9 @@ export async function startStandaloneServers(): Promise<{
     });
   }
 
-  if (!shutdownHandlersRegistered && cfg.nodeEnv !== 'test') {
+  const isUnitTestRunner =
+    process.execArgv.includes('--test') || process.argv.some((arg) => arg.endsWith('.test.ts'));
+  if (!shutdownHandlersRegistered && !isUnitTestRunner) {
     shutdownHandlersRegistered = true;
     const onSignal = (sig: string) => {
       gracefulShutdownServers(sig, { httpsServer, previewServer })

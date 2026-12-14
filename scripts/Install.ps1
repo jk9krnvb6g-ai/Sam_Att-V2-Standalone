@@ -108,9 +108,11 @@ $summary = [ordered]@{
     selfContained        = $false
     nodeRuntime          = $null
     serviceRegistered    = $false
-    serviceStatus        = "NOT_STARTED"
-    httpsListenerActive  = $false
-    checks               = @()
+    serviceStatus         = "NOT_STARTED"
+    httpsListenerActive   = $false
+    httpsHealthVerified   = $false
+    httpsHealthStatusCode = 0
+    checks                = @()
     stepsCompleted       = @()
     ok                   = $false
 }
@@ -430,36 +432,70 @@ try {
             Start-Service -Name $ServiceName -ErrorAction Stop
         }
 
-        # Wait up to 25 seconds for Running status and active HTTPS listener
+        # Wait up to 45 seconds for Running status, active HTTPS TCP listener, and verified HTTPS /api/Sam_Att/health HTTP 200 OK
         $started = $false
         $listenerReady = $false
-        for ($i = 0; $i -lt 25; $i++) {
+        $httpsHealthReady = $false
+        $lastHealthProbe = $null
+        for ($i = 0; $i -lt 45; $i++) {
             Start-Sleep -Seconds 1
             $svcCheck = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
             if ($null -ne $svcCheck -and $svcCheck.Status -eq [System.ServiceProcess.ServiceControllerStatus]::Running) {
                 $started = $true
                 $ipProps2 = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties()
+                $portNowOpen = $false
                 foreach ($ep2 in $ipProps2.GetActiveTcpListeners()) {
                     if ($ep2.Port -eq $HttpsPort) {
-                        $listenerReady = $true
+                        $portNowOpen = $true
                         break
                     }
                 }
-                if ($listenerReady) { break }
+                if ($portNowOpen) {
+                    $listenerReady = $true
+                    $lastHealthProbe = Test-SamAttHttpsHealthViaPrivateNode `
+                        -NodeExecutablePath $installedNodeRes.ExecutablePath `
+                        -TlsCertPath $paths.TlsCertPath `
+                        -HttpsPort $HttpsPort `
+                        -TempDir $paths.StateDir
+                    if ($null -ne $lastHealthProbe -and $lastHealthProbe.Ready) {
+                        $httpsHealthReady = $true
+                        break
+                    }
+                }
             }
         }
 
         $svcCheck = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
         $summary.serviceStatus = if ($null -ne $svcCheck) { [string]$svcCheck.Status } else { "MISSING" }
         $summary.httpsListenerActive = $listenerReady
+        $summary.httpsHealthVerified = $httpsHealthReady
+        $summary.httpsHealthStatusCode = if ($null -ne $lastHealthProbe) { $lastHealthProbe.StatusCode } else { 0 }
         [void]$checkList.Add([ordered]@{ name = "WindowsServiceRunning"; passed = $started; detail = "Status=$($summary.serviceStatus)" })
         [void]$checkList.Add([ordered]@{ name = "HttpsPortListening"; passed = $listenerReady; detail = "Port=$HttpsPort Listening=$listenerReady" })
+        [void]$checkList.Add([ordered]@{
+            name   = "HttpsHealthEndpointReady"
+            passed = $httpsHealthReady
+            detail = if ($null -ne $lastHealthProbe) { "HTTP=$($lastHealthProbe.StatusCode) Status=$($lastHealthProbe.StatusField) Err=$($lastHealthProbe.Error)" } else { "NotProbed" }
+        })
+
+        if ((-not $started) -or (-not $listenerReady) -or (-not $httpsHealthReady)) {
+            try {
+                $startupDiag = Get-SamAttServiceStartupDiagnostics -Paths $paths -ServiceName $ServiceName -HttpsPort $HttpsPort -NodeExecutablePath $installedNodeRes.ExecutablePath
+                [Console]::Error.WriteLine($startupDiag.FormattedReport)
+            } catch {
+                [Console]::Error.WriteLine(("STARTUP_DIAGNOSTICS_CAPTURE_ERROR: " + $_.Exception.Message))
+            }
+        }
 
         if (-not $started) {
             throw "SERVICE_START_FAILED: Windows Service '$ServiceName' did not reach Running state (Status=$($summary.serviceStatus))."
         }
         if (-not $listenerReady) {
             throw "SERVICE_LISTENER_FAILED: Windows Service '$ServiceName' is running but HTTPS port $HttpsPort is not listening."
+        }
+        if (-not $httpsHealthReady) {
+            $probeErrDetail = if ($null -ne $lastHealthProbe) { "HTTP=$($lastHealthProbe.StatusCode) Status=$($lastHealthProbe.StatusField) Err=$($lastHealthProbe.Error)" } else { "NoResponse" }
+            throw "SERVICE_HTTPS_HEALTH_FAILED: Windows Service '$ServiceName' is listening on HTTPS port $HttpsPort but /api/Sam_Att/health did not return HTTP 200 OK ($probeErrDetail)."
         }
         [void]$stepsList.Add("StartAndVerifyWindowsService")
 

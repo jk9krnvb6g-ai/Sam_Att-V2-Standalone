@@ -1060,8 +1060,21 @@ function Set-SamAttWinSWServiceFiles {
     $rawXml = [System.IO.File]::ReadAllText($TemplateXmlPath, $utf8NoBom)
     $renderedXml = $rawXml.Replace("{{SERVICE_ID}}", $ServiceName).Replace("{{APPLICATION_ROOT}}", $Paths.ApplicationRoot).Replace("{{NODE_EXECUTABLE}}", $NodeExecutablePath).Replace("{{HTTPS_PORT}}", [string]$HttpsPort).Replace("{{SCANNER_AUTO_SCHEDULER_ENABLED}}", $ScannerAutoSchedulerEnabled)
 
+    $normalizedDbEngine = if (-not [string]::IsNullOrWhiteSpace($DbEngine)) { $DbEngine.Trim().ToLowerInvariant() } else { "mysql" }
+    $effectiveNodeEnv = "production"
     if (-not [string]::IsNullOrWhiteSpace($DbEngine)) {
-        $renderedXml = $renderedXml.Replace('<env name="SAM_ATT_DB_ENGINE" value="mysql" />', ('<env name="SAM_ATT_DB_ENGINE" value="' + $DbEngine + '" />'))
+        $renderedXml = $renderedXml.Replace('<env name="SAM_ATT_DB_ENGINE" value="mysql" />', ('<env name="SAM_ATT_DB_ENGINE" value="' + $normalizedDbEngine + '" />'))
+    }
+    if ($normalizedDbEngine -eq "sqlite_sandbox") {
+        # Isolated test/sandbox Windows Service MUST run under NODE_ENV=test with TEMP/TMP scoped to ApplicationRoot
+        # so NODE_ENV=production fail-closed MySQL/secret guards remain 100% intact and LocalSystem os.tmpdir() matches ApplicationRoot.
+        $effectiveNodeEnv = "test"
+        $renderedXml = $renderedXml.Replace('<env name="NODE_ENV" value="production" />', '<env name="NODE_ENV" value="test" />')
+        $safeAppRootXml = [System.Security.SecurityElement]::Escape($Paths.ApplicationRoot)
+        $tempEnvBlock = ('<env name="SAM_ATT_DB_ENGINE" value="' + $normalizedDbEngine + '" />' + "`r`n" +
+            '  <env name="TEMP" value="' + $safeAppRootXml + '" />' + "`r`n" +
+            '  <env name="TMP" value="' + $safeAppRootXml + '" />')
+        $renderedXml = $renderedXml.Replace(('<env name="SAM_ATT_DB_ENGINE" value="' + $normalizedDbEngine + '" />'), $tempEnvBlock)
     }
 
     if ($resolvedServicePrincipal.SidValue -eq "S-1-5-18") {
@@ -1118,6 +1131,8 @@ function Set-SamAttWinSWServiceFiles {
 
     return [PSCustomObject]@{
         ServiceName        = $ServiceName
+        NodeEnv            = $effectiveNodeEnv
+        DbEngine           = $normalizedDbEngine
         ServiceAccountSid  = $resolvedServicePrincipal.SidValue
         ServiceAccountMode = $resolvedServicePrincipal.WinSWMode
         CanonicalXmlPath   = $canonicalXmlPath
@@ -1282,3 +1297,475 @@ function ConvertFrom-SamAttDotEnvSafe {
     }
     return $map
 }
+
+function Protect-SamAttDiagnosticText {
+    [CmdletBinding()]
+    param(
+        [AllowEmptyString()][string]$Text = ""
+    )
+
+    if ([string]::IsNullOrEmpty($Text)) {
+        return ""
+    }
+
+    $sanitized = $Text
+    # Redact PEM private key blocks
+    $sanitized = [System.Text.RegularExpressions.Regex]::Replace(
+        $sanitized,
+        '-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----',
+        '[REDACTED_PRIVATE_KEY]'
+    )
+    # Redact Authorization Bearer / Basic headers
+    $sanitized = [System.Text.RegularExpressions.Regex]::Replace(
+        $sanitized,
+        '(?i)(Authorization\s*:\s*(?:Bearer|Basic)\s+)[^\r\n"'']+',
+        '$1[REDACTED]'
+    )
+    # Redact XML env tags containing secret/password/token/key names
+    $sanitized = [System.Text.RegularExpressions.Regex]::Replace(
+        $sanitized,
+        '(?i)(<env\s+name="[^"]*(?:PASSWORD|PASSWD|SECRET|TOKEN|PRIVATE_KEY|API_KEY|CERT_KEY)[^"]*"\s+value=")[^"]*(")',
+        '$1[REDACTED]$2'
+    )
+    # Redact JSON-style secret fields
+    $sanitized = [System.Text.RegularExpressions.Regex]::Replace(
+        $sanitized,
+        '(?i)("[^"]*(?:password|passwd|secret|token|private_?key|api_?key)[^"]*"\s*:\s*")[^"]*(")',
+        '$1[REDACTED]$2'
+    )
+    # Redact connection string Password=... / Pwd=... segments
+    $sanitized = [System.Text.RegularExpressions.Regex]::Replace(
+        $sanitized,
+        '(?i)((?:Password|Pwd)\s*=\s*)[^;\r\n"'']+',
+        '$1[REDACTED]'
+    )
+    # Redact KEY=VALUE or KEY: VALUE secret lines
+    $sanitized = [System.Text.RegularExpressions.Regex]::Replace(
+        $sanitized,
+        '(?im)^(\s*(?:export\s+)?[A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|PRIVATE_KEY|API_KEY)[A-Z0-9_]*\s*[:=]\s*).*$',
+        '$1[REDACTED]'
+    )
+    return $sanitized
+}
+
+function Get-SamAttServiceStartupDiagnostics {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]$Paths,
+        [Parameter(Mandatory = $true)][string]$ServiceName,
+        [Parameter(Mandatory = $true)][int]$HttpsPort,
+        [string]$NodeExecutablePath = "",
+        [int]$TailLines = 80
+    )
+
+    $lines = New-Object System.Collections.Generic.List[string]
+    [void]$lines.Add("========== SAM-ATT SERVICE STARTUP DIAGNOSTICS (SANITIZED) ==========")
+    [void]$lines.Add(("TimestampUtc     : " + (Get-Date).ToUniversalTime().ToString("o")))
+    [void]$lines.Add(("ServiceName      : " + $ServiceName))
+    [void]$lines.Add(("ApplicationRoot  : " + $Paths.ApplicationRoot))
+    [void]$lines.Add(("ExpectedHttpsPort: " + $HttpsPort))
+    if (-not [string]::IsNullOrWhiteSpace($NodeExecutablePath)) {
+        [void]$lines.Add(("ExpectedNodeExe  : " + $NodeExecutablePath + " (Exists=" + (Test-Path -LiteralPath $NodeExecutablePath -PathType Leaf) + ")"))
+    }
+
+    $svcStatus = "UNKNOWN"
+    $svcPid = 0
+    try {
+        $svcObj = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+        if ($null -ne $svcObj) {
+            $svcStatus = [string]$svcObj.Status
+        } else {
+            $svcStatus = "NOT_REGISTERED"
+        }
+    } catch {
+        $svcStatus = ("QUERY_ERROR: " + $_.Exception.Message)
+    }
+
+    $wmiSvc = $null
+    try {
+        $escapedSvcName = $ServiceName.Replace("'", "''")
+        if (Get-Command Get-CimInstance -ErrorAction SilentlyContinue) {
+            $wmiSvc = Get-CimInstance -ClassName Win32_Service -Filter ("Name='" + $escapedSvcName + "'") -ErrorAction SilentlyContinue
+        } elseif (Get-Command Get-WmiObject -ErrorAction SilentlyContinue) {
+            $wmiSvc = Get-WmiObject -Class Win32_Service -Filter ("Name='" + $escapedSvcName + "'") -ErrorAction SilentlyContinue
+        }
+    } catch {
+        $wmiSvc = $null
+    }
+
+    if ($null -ne $wmiSvc) {
+        $svcPid = [int]$wmiSvc.ProcessId
+        [void]$lines.Add(("ServiceStatus    : " + $svcStatus + " | WmiState=" + $wmiSvc.State + " | PID=" + $svcPid + " | StartMode=" + $wmiSvc.StartMode + " | StartName=" + $wmiSvc.StartName))
+        [void]$lines.Add(("ServiceExitCodes : ExitCode=" + $wmiSvc.ExitCode + " | ServiceSpecificExitCode=" + $wmiSvc.ServiceSpecificExitCode))
+        [void]$lines.Add(("ServicePathName  : " + (Protect-SamAttDiagnosticText -Text ([string]$wmiSvc.PathName))))
+    } else {
+        [void]$lines.Add(("ServiceStatus    : " + $svcStatus + " | WmiService=UNAVAILABLE"))
+    }
+
+    # Inspect child / related Node.js processes
+    $childNodePids = New-Object System.Collections.Generic.List[int]
+    $trackedPids = New-Object System.Collections.Generic.List[int]
+    if ($svcPid -gt 0) { [void]$trackedPids.Add($svcPid) }
+    try {
+        $allProcs = $null
+        if (Get-Command Get-CimInstance -ErrorAction SilentlyContinue) {
+            $allProcs = @(Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue)
+        } elseif (Get-Command Get-WmiObject -ErrorAction SilentlyContinue) {
+            $allProcs = @(Get-WmiObject -Class Win32_Process -ErrorAction SilentlyContinue)
+        }
+        if ($null -ne $allProcs) {
+            $appRootLower = $Paths.ApplicationRoot.ToLowerInvariant()
+            $matchedProcs = New-Object System.Collections.Generic.List[object]
+            foreach ($p in $allProcs) {
+                $isChild = ($svcPid -gt 0 -and ([int]$p.ParentProcessId -eq $svcPid))
+                $cmdStr = [string]$p.CommandLine
+                $isRelatedNode = (($p.Name -ieq "node.exe") -and (-not [string]::IsNullOrWhiteSpace($cmdStr)) -and ($cmdStr.ToLowerInvariant().Contains($appRootLower) -or $cmdStr.ToLowerInvariant().Contains("server.ts")))
+                if ($isChild -or $isRelatedNode) {
+                    [void]$matchedProcs.Add($p)
+                    $pIdInt = [int]$p.ProcessId
+                    if ($pIdInt -gt 0 -and (-not $trackedPids.Contains($pIdInt))) {
+                        [void]$trackedPids.Add($pIdInt)
+                    }
+                    if ($p.Name -ieq "node.exe" -and $pIdInt -gt 0 -and (-not $childNodePids.Contains($pIdInt))) {
+                        [void]$childNodePids.Add($pIdInt)
+                    }
+                }
+            }
+            if ($matchedProcs.Count -eq 0) {
+                [void]$lines.Add("ChildNodeProcs   : NONE_RUNNING")
+            } else {
+                [void]$lines.Add(("ChildNodeProcs   : Count=" + $matchedProcs.Count))
+                foreach ($mp in $matchedProcs) {
+                    $safeCmd = Protect-SamAttDiagnosticText -Text ([string]$mp.CommandLine)
+                    [void]$lines.Add(("  - PID=" + $mp.ProcessId + " PPID=" + $mp.ParentProcessId + " Name=" + $mp.Name + " Exe=" + $mp.ExecutablePath + " Cmd=" + $safeCmd))
+                }
+            }
+        }
+    } catch {
+        [void]$lines.Add(("ChildNodeProcs   : QUERY_ERROR (" + $_.Exception.Message + ")"))
+    }
+
+    # Check expected vs actual TCP listening ports
+    $expectedPortListening = $false
+    try {
+        $ipProps = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties()
+        $activePorts = New-Object System.Collections.Generic.List[int]
+        foreach ($ep in $ipProps.GetActiveTcpListeners()) {
+            if ($ep.Port -eq $HttpsPort) { $expectedPortListening = $true }
+            if (-not $activePorts.Contains($ep.Port)) { [void]$activePorts.Add($ep.Port) }
+        }
+        [void]$lines.Add(("ExpectedPortOpen : Port=" + $HttpsPort + " Listening=" + $expectedPortListening))
+        if (Get-Command Get-NetTCPConnection -ErrorAction SilentlyContinue) {
+            $listenConns = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object {
+                ($_.LocalPort -eq $HttpsPort) -or ($trackedPids.Contains([int]$_.OwningProcess))
+            })
+            if ($listenConns.Count -eq 0) {
+                [void]$lines.Add("OwnedTcpListeners: NONE")
+            } else {
+                foreach ($lc in $listenConns) {
+                    [void]$lines.Add(("  - Listen " + $lc.LocalAddress + ":" + $lc.LocalPort + " (OwningPID=" + $lc.OwningProcess + ")"))
+                }
+            }
+        }
+    } catch {
+        [void]$lines.Add(("TcpListeners     : QUERY_ERROR (" + $_.Exception.Message + ")"))
+    }
+
+    # Sanitized WinSW XML inspection
+    $xmlCandidates = @(
+        (Join-Path $Paths.ServiceWinSWDir ($ServiceName + ".xml")),
+        (Join-Path $Paths.ServiceConfigDir ($ServiceName + ".xml"))
+    )
+    $renderedXmlFound = ""
+    foreach ($xc in $xmlCandidates) {
+        if (Test-Path -LiteralPath $xc -PathType Leaf) {
+            $renderedXmlFound = $xc
+            break
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($renderedXmlFound)) {
+        try {
+            $rawXmlText = [System.IO.File]::ReadAllText($renderedXmlFound, [System.Text.Encoding]::UTF8)
+            $safeXmlText = Protect-SamAttDiagnosticText -Text $rawXmlText
+            [void]$lines.Add(("--- Rendered WinSW XML (Sanitized): " + $renderedXmlFound + " ---"))
+            [void]$lines.Add($safeXmlText.Trim())
+        } catch {
+            [void]$lines.Add(("WinSWXmlReadError: " + $_.Exception.Message))
+        }
+    } else {
+        [void]$lines.Add("RenderedWinSWXml : NOT_FOUND")
+    }
+
+    # Scan and tail WinSW & application log files (sanitized)
+    $logFilesScanned = New-Object System.Collections.Generic.List[string]
+    $logSearchDirs = New-Object System.Collections.Generic.List[string]
+    if (Test-Path -LiteralPath $Paths.LogsDir -PathType Container) { [void]$logSearchDirs.Add($Paths.LogsDir) }
+    if (Test-Path -LiteralPath $Paths.ServiceWinSWDir -PathType Container) { [void]$logSearchDirs.Add($Paths.ServiceWinSWDir) }
+
+    $candidateLogFiles = New-Object System.Collections.Generic.List[System.IO.FileInfo]
+    foreach ($ld in $logSearchDirs) {
+        try {
+            $foundFiles = @(Get-ChildItem -LiteralPath $ld -File -ErrorAction SilentlyContinue | Where-Object {
+                ($_.Extension -ieq ".log") -or ($_.Extension -ieq ".jsonl") -or ($_.Name -imatch '\.(out|err|wrapper)\.log$')
+            } | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 8)
+            foreach ($ff in $foundFiles) {
+                [void]$candidateLogFiles.Add($ff)
+            }
+        } catch {
+            # continue best-effort
+        }
+    }
+
+    if ($candidateLogFiles.Count -eq 0) {
+        [void]$lines.Add("--- Log Files: NONE_FOUND ---")
+    } else {
+        foreach ($lf in $candidateLogFiles) {
+            [void]$logFilesScanned.Add($lf.FullName)
+            [void]$lines.Add(("--- Log Tail (" + $lf.Length + " bytes): " + $lf.FullName + " ---"))
+            try {
+                if ($lf.Length -eq 0) {
+                    [void]$lines.Add("(empty)")
+                } else {
+                    $tailArr = @(Get-Content -LiteralPath $lf.FullName -Tail $TailLines -ErrorAction Stop)
+                    $safeTail = Protect-SamAttDiagnosticText -Text ($tailArr -join "`n")
+                    [void]$lines.Add($safeTail)
+                }
+            } catch {
+                [void]$lines.Add(("(unable to read log: " + $_.Exception.Message + ")"))
+            }
+        }
+    }
+
+    [void]$lines.Add("=====================================================================")
+    $reportText = ($lines.ToArray() -join "`n")
+
+    return [PSCustomObject]@{
+        ServiceName           = $ServiceName
+        HttpsPort             = $HttpsPort
+        ServiceStatus         = $svcStatus
+        ServicePid            = $svcPid
+        ChildNodePids         = $childNodePids.ToArray()
+        ExpectedPortListening = $expectedPortListening
+        LogFilesScanned       = $logFilesScanned.ToArray()
+        FormattedReport       = $reportText
+    }
+}
+
+function Test-SamAttHttpsHealthViaPrivateNode {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$NodeExecutablePath,
+        [Parameter(Mandatory = $true)][string]$TlsCertPath,
+        [Parameter(Mandatory = $true)][int]$HttpsPort,
+        [string]$HealthPath = "/api/Sam_Att/health",
+        [int]$TimeoutMs = 5000,
+        [string]$TempDir = ""
+    )
+
+    if ([string]::IsNullOrWhiteSpace($NodeExecutablePath) -or (-not (Test-Path -LiteralPath $NodeExecutablePath -PathType Leaf))) {
+        return [PSCustomObject]@{
+            Ready          = $false
+            StatusCode     = 0
+            StatusField    = ""
+            Readiness      = ""
+            DatabaseEngine = ""
+            Body           = ""
+            Error          = ("PRIVATE_NODE_MISSING: " + $NodeExecutablePath)
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($TlsCertPath) -or (-not (Test-Path -LiteralPath $TlsCertPath -PathType Leaf))) {
+        return [PSCustomObject]@{
+            Ready          = $false
+            StatusCode     = 0
+            StatusField    = ""
+            Readiness      = ""
+            DatabaseEngine = ""
+            Body           = ""
+            Error          = ("TLS_CERT_MISSING: " + $TlsCertPath)
+        }
+    }
+
+    $workDir = if (-not [string]::IsNullOrWhiteSpace($TempDir) -and (Test-Path -LiteralPath $TempDir -PathType Container)) {
+        $TempDir
+    } else {
+        [System.IO.Path]::GetTempPath()
+    }
+    $probeScriptPath = Join-Path $workDir ("sam_att_https_probe_" + [Guid]::NewGuid().ToString("N") + ".js")
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+    $probeJs = @'
+'use strict';
+const fs = require('fs');
+const https = require('https');
+const crypto = require('crypto');
+
+const [certPath, portStr, reqPath, timeoutStr] = process.argv.slice(2);
+const port = Number(portStr);
+const timeoutMs = Math.max(1000, Number(timeoutStr) || 5000);
+
+let certPem;
+let expectedX509;
+try {
+  certPem = fs.readFileSync(certPath, 'utf8');
+  expectedX509 = new crypto.X509Certificate(certPem);
+} catch (err) {
+  console.log(JSON.stringify({ ready: false, statusCode: 0, error: 'CERT_LOAD_FAILED: ' + (err && err.message ? err.message : String(err)) }));
+  process.exit(0);
+}
+
+let servername = 'localhost';
+const san = String(expectedX509.subjectAltName || '');
+const dnsSanMatch = san.match(/DNS:([^,\s]+)/i);
+if (dnsSanMatch && dnsSanMatch[1] && !dnsSanMatch[1].includes('*')) {
+  servername = dnsSanMatch[1].trim();
+} else {
+  const cnMatch = String(expectedX509.subject || '').match(/(?:^|[\r\n,])\s*CN\s*=\s*([^\r\n,]+)/i);
+  if (cnMatch && cnMatch[1] && !cnMatch[1].includes('*')) {
+    servername = cnMatch[1].trim();
+  }
+}
+
+let settled = false;
+function finish(payload) {
+  if (settled) return;
+  settled = true;
+  console.log(JSON.stringify(payload));
+  process.exit(0);
+}
+
+const req = https.request(
+  {
+    host: '127.0.0.1',
+    port,
+    path: reqPath || '/api/Sam_Att/health',
+    method: 'GET',
+    servername,
+    ca: [certPem],
+    rejectUnauthorized: true,
+    timeout: timeoutMs,
+    headers: { Accept: 'application/json' },
+  },
+  (res) => {
+    const peerCert = res.socket && typeof res.socket.getPeerCertificate === 'function' ? res.socket.getPeerCertificate() : null;
+    const peerFp = peerCert && peerCert.fingerprint256 ? String(peerCert.fingerprint256).toUpperCase() : '';
+    const expectedFp = String(expectedX509.fingerprint256 || '').toUpperCase();
+    const chunks = [];
+    res.on('data', (c) => chunks.push(c));
+    res.on('end', () => {
+      const body = Buffer.concat(chunks).toString('utf8');
+      if (expectedFp && peerFp && peerFp !== expectedFp) {
+        finish({ ready: false, statusCode: res.statusCode || 0, body, error: 'TLS_CERT_FINGERPRINT_MISMATCH' });
+        return;
+      }
+      let parsed = null;
+      try { parsed = JSON.parse(body); } catch (_) { parsed = null; }
+      const statusField = parsed && typeof parsed.status === 'string' ? parsed.status : '';
+      const readiness = parsed && typeof parsed.readiness === 'string' ? parsed.readiness : '';
+      const dbEngine = parsed && parsed.database && typeof parsed.database.engine === 'string' ? parsed.database.engine : '';
+      const ready = (res.statusCode === 200) && (statusField === 'OK');
+      finish({
+        ready,
+        statusCode: res.statusCode || 0,
+        statusField,
+        readiness,
+        databaseEngine: dbEngine,
+        body: body.slice(0, 1024),
+        error: ready ? '' : ('UNHEALTHY_HTTP_RESPONSE: statusCode=' + (res.statusCode || 0) + ' status=' + statusField),
+      });
+    });
+  }
+);
+
+req.on('timeout', () => {
+  req.destroy(new Error('HTTPS_HEALTH_TIMEOUT'));
+});
+req.on('error', (err) => {
+  finish({ ready: false, statusCode: 0, error: (err && err.code ? err.code + ': ' : '') + (err && err.message ? err.message : String(err)) });
+});
+req.end();
+'@
+
+    try {
+        [System.IO.File]::WriteAllText($probeScriptPath, ($probeJs.Replace("`r`n", "`n") + "`n"), $utf8NoBom)
+
+        $rawArgs = @($probeScriptPath, [System.IO.Path]::GetFullPath($TlsCertPath), [string]$HttpsPort, $HealthPath, [string]$TimeoutMs)
+        $argParts = New-Object System.Collections.Generic.List[string]
+        foreach ($arg in $rawArgs) {
+            $s = [string]$arg
+            if ($s.Length -eq 0) {
+                [void]$argParts.Add('""')
+            } elseif ($s -notmatch '[\s"]') {
+                [void]$argParts.Add($s)
+            } else {
+                $escaped = $s.Replace('"', '\"')
+                if ($escaped.EndsWith('\')) { $escaped = $escaped + '\' }
+                [void]$argParts.Add('"' + $escaped + '"')
+            }
+        }
+
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = [System.IO.Path]::GetFullPath($NodeExecutablePath)
+        $psi.Arguments = ($argParts -join ' ')
+        $psi.WorkingDirectory = $workDir
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.CreateNoWindow = $true
+        $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+        $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+
+        $proc = New-Object System.Diagnostics.Process
+        $proc.StartInfo = $psi
+        if (-not $proc.Start()) {
+            return [PSCustomObject]@{ Ready = $false; StatusCode = 0; StatusField = ""; Readiness = ""; DatabaseEngine = ""; Body = ""; Error = "PROBE_PROCESS_START_FAILED" }
+        }
+        $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+        $stderrTask = $proc.StandardError.ReadToEndAsync()
+        $exited = $proc.WaitForExit($TimeoutMs + 5000)
+        if (-not $exited) {
+            try { $proc.Kill() } catch {}
+            $proc.Dispose()
+            return [PSCustomObject]@{ Ready = $false; StatusCode = 0; StatusField = ""; Readiness = ""; DatabaseEngine = ""; Body = ""; Error = "PROBE_PROCESS_TIMEOUT" }
+        }
+        $stdoutText = $stdoutTask.GetAwaiter().GetResult().Trim()
+        $stderrText = $stderrTask.GetAwaiter().GetResult().Trim()
+        $proc.Dispose()
+
+        if ([string]::IsNullOrWhiteSpace($stdoutText)) {
+            return [PSCustomObject]@{
+                Ready          = $false
+                StatusCode     = 0
+                StatusField    = ""
+                Readiness      = ""
+                DatabaseEngine = ""
+                Body           = ""
+                Error          = ("PROBE_EMPTY_OUTPUT: " + (Protect-SamAttDiagnosticText -Text $stderrText))
+            }
+        }
+        $parsed = $stdoutText | ConvertFrom-Json
+        return [PSCustomObject]@{
+            Ready          = [bool]$parsed.ready
+            StatusCode     = [int]$parsed.statusCode
+            StatusField    = [string]$parsed.statusField
+            Readiness      = [string]$parsed.readiness
+            DatabaseEngine = [string]$parsed.databaseEngine
+            Body           = (Protect-SamAttDiagnosticText -Text ([string]$parsed.body))
+            Error          = (Protect-SamAttDiagnosticText -Text ([string]$parsed.error))
+        }
+    } catch {
+        return [PSCustomObject]@{
+            Ready          = $false
+            StatusCode     = 0
+            StatusField    = ""
+            Readiness      = ""
+            DatabaseEngine = ""
+            Body           = ""
+            Error          = ("PROBE_EXCEPTION: " + (Protect-SamAttDiagnosticText -Text $_.Exception.Message))
+        }
+    } finally {
+        if (Test-Path -LiteralPath $probeScriptPath -PathType Leaf) {
+            Remove-Item -LiteralPath $probeScriptPath -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+

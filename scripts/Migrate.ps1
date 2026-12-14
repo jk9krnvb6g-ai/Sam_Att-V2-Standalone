@@ -580,20 +580,47 @@ try {
 
         $runningOk = $false
         $portOk = $false
-        for ($i = 0; $i -lt 25; $i++) {
+        $healthOk = $false
+        $lastMigProbe = $null
+        $canProbeHttps = ($nodeRes.Found -and (Test-Path -LiteralPath $paths.TlsCertPath -PathType Leaf))
+        for ($i = 0; $i -lt 45; $i++) {
             Start-Sleep -Seconds 1
             $sObj = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
             if ($null -ne $sObj -and $sObj.Status -eq [System.ServiceProcess.ServiceControllerStatus]::Running) {
                 $runningOk = $true
                 $ipPropsM = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties()
+                $portOpenNow = $false
                 foreach ($epM in $ipPropsM.GetActiveTcpListeners()) {
-                    if ($epM.Port -eq $HttpsPort) { $portOk = $true; break }
+                    if ($epM.Port -eq $HttpsPort) { $portOpenNow = $true; break }
                 }
-                if ($portOk) { break }
+                if ($portOpenNow) {
+                    $portOk = $true
+                    if ($canProbeHttps) {
+                        $lastMigProbe = Test-SamAttHttpsHealthViaPrivateNode `
+                            -NodeExecutablePath $nodeRes.ExecutablePath `
+                            -TlsCertPath $paths.TlsCertPath `
+                            -HttpsPort $HttpsPort `
+                            -TempDir $paths.StateDir
+                        if ($null -ne $lastMigProbe -and $lastMigProbe.Ready) {
+                            $healthOk = $true
+                            break
+                        }
+                    } else {
+                        $healthOk = $true
+                        break
+                    }
+                }
             }
         }
-        if (-not $runningOk -or (-not $portOk)) {
-            throw "MIGRATION_HEALTH_CHECK_FAILED: Unified service '$ServiceName' running=$runningOk port=$HttpsPort listening=$portOk."
+        if ((-not $runningOk) -or (-not $portOk) -or (-not $healthOk)) {
+            try {
+                $migDiag = Get-SamAttServiceStartupDiagnostics -Paths $paths -ServiceName $ServiceName -HttpsPort $HttpsPort -NodeExecutablePath $nodeRes.ExecutablePath
+                [Console]::Error.WriteLine($migDiag.FormattedReport)
+            } catch {
+                [Console]::Error.WriteLine(("MIGRATION_DIAGNOSTICS_CAPTURE_ERROR: " + $_.Exception.Message))
+            }
+            $migProbeDetail = if ($null -ne $lastMigProbe) { " httpsStatus=$($lastMigProbe.StatusCode) healthErr=$($lastMigProbe.Error)" } else { "" }
+            throw "MIGRATION_HEALTH_CHECK_FAILED: Unified service '$ServiceName' running=$runningOk port=$HttpsPort listening=$portOk healthOk=$healthOk.$migProbeDetail"
         }
         [void]$executedList.Add("PHASE_10_HEALTH_CHECK")
     }

@@ -555,32 +555,31 @@ try {
     $afterDrySddl = (Get-Acl -LiteralPath $aclPathsDry.AppDir).Sddl
     Assert-LiveCondition ($aclResDry.DryRun -eq $true -and $aclResDry.Applied -eq $false -and $aclResDry.ServiceAccountSid -eq "S-1-5-20" -and ($beforeDrySddl -eq $afterDrySddl)) "ACL-REG-06: DryRun must validate SID and leave directory ACLs unchanged"
 
-    # ACL-REG-07: WinSW XML service account rendering stays consistent with resolved SID
+    # ACL-REG-07: WinSW XML service account & DB-engine/NODE_ENV rendering stays consistent with resolved SID
     $regTplXml = Join-Path $extractVerify "Config\winsw-sam-att.template.xml"
-    $winswLs = Set-SamAttWinSWServiceFiles -Paths $aclPathsLs -TemplateXmlPath $regTplXml -ServiceName "SamAttAclRegLs" -NodeExecutablePath $privNode -HttpsPort $TestHttpsPort -ServiceAccount "NT AUTHORITY\LocalSystem"
+    $winswLs = Set-SamAttWinSWServiceFiles -Paths $aclPathsLs -TemplateXmlPath $regTplXml -ServiceName "SamAttAclRegLs" -NodeExecutablePath $privNode -HttpsPort $TestHttpsPort -DbEngine "sqlite_sandbox" -ServiceAccount "NT AUTHORITY\LocalSystem"
     $winswLsXml = [System.IO.File]::ReadAllText($winswLs.WinSWXmlPath, $utf8NoBom)
     Assert-LiveCondition ($winswLs.ServiceAccountSid -eq "S-1-5-18" -and $winswLs.ServiceAccountMode -eq "LocalSystem" -and (-not $winswLsXml.Contains("<serviceaccount>"))) "ACL-REG-07: LocalSystem WinSW XML must omit <serviceaccount> for clean SCM LocalSystem registration"
+    Assert-LiveCondition ($winswLs.NodeEnv -eq "test" -and $winswLsXml.Contains('<env name="NODE_ENV" value="test" />') -and $winswLsXml.Contains('<env name="SAM_ATT_DB_ENGINE" value="sqlite_sandbox" />') -and $winswLsXml.Contains('<env name="TEMP" value=') -and $winswLsXml.Contains('<env name="TMP" value=')) "ACL-REG-07: Isolated sqlite_sandbox WinSW XML must use NODE_ENV=test with TEMP/TMP scoped to ApplicationRoot"
     $winswNs = Set-SamAttWinSWServiceFiles -Paths $aclPathsNs -TemplateXmlPath $regTplXml -ServiceName "SamAttAclRegNs" -NodeExecutablePath $privNode -HttpsPort $TestHttpsPort -ServiceAccount "NT AUTHORITY\NetworkService"
     $winswNsXml = [System.IO.File]::ReadAllText($winswNs.WinSWXmlPath, $utf8NoBom)
-    Assert-LiveCondition ($winswNs.ServiceAccountSid -eq "S-1-5-20" -and $winswNsXml.Contains("<domain>NT AUTHORITY</domain>") -and $winswNsXml.Contains("<user>NetworkService</user>")) "ACL-REG-07: Production default NetworkService WinSW XML must preserve NT AUTHORITY\NetworkService"
+    Assert-LiveCondition ($winswNs.ServiceAccountSid -eq "S-1-5-20" -and $winswNs.NodeEnv -eq "production" -and $winswNsXml.Contains('<env name="NODE_ENV" value="production" />') -and $winswNsXml.Contains('<env name="SAM_ATT_DB_ENGINE" value="mysql" />') -and (-not $winswNsXml.Contains('<env name="TEMP"')) -and $winswNsXml.Contains("<domain>NT AUTHORITY</domain>") -and $winswNsXml.Contains("<user>NetworkService</user>")) "ACL-REG-07: Production default NetworkService WinSW XML must preserve NODE_ENV=production, mysql, and NT AUTHORITY\NetworkService"
     Write-Host "[PASS] LIVE-02C: Windows Service SID-based ACL normalization, deduplication, least-privilege, fail-closed, DryRun, and WinSW parity verified." -ForegroundColor Green
 
     # -------------------------------------------------------------------------
     # LIVE-03: Live Install.ps1 (Fresh) on Path With Spaces + Real WinSW Service
     # -------------------------------------------------------------------------
     $livePaths = Get-SamAttUnifiedPaths -ApplicationRoot $spaceAppRoot -CallerScriptRoot $resolvedWorkspace
-    New-Item -ItemType Directory -Path $livePaths.ConfigDir -Force | Out-Null
     New-Item -ItemType Directory -Path $livePaths.CertsDir -Force | Out-Null
-    New-Item -ItemType Directory -Path $livePaths.DataDir -Force | Out-Null
-
     New-CiSelfSignedCertViaNode -NodeExe $privNode -CertPath $livePaths.TlsCertPath -KeyPath $livePaths.TlsKeyPath -TempDir $ciLiveRoot
     $sqliteDbPath = Join-Path $livePaths.DataDir "ci_live_test.sqlite"
-    [System.IO.File]::WriteAllBytes($sqliteDbPath, [System.Text.Encoding]::ASCII.GetBytes("SQLite format 3`0" + ("0" * 128)))
 
     $jwtSecret = ([Guid]::NewGuid().ToString("N") + [Guid]::NewGuid().ToString("N"))
     $scannerTok = ([Guid]::NewGuid().ToString("N") + [Guid]::NewGuid().ToString("N"))
+    # Isolated CI sandbox service uses NODE_ENV=test + SAM_ATT_DB_ENGINE=sqlite_sandbox so NODE_ENV=production
+    # fail-closed MySQL/secret guards remain 100% intact for real hospital deployments.
     $envLines = @(
-        "NODE_ENV=production",
+        "NODE_ENV=test",
         ("PORT=" + $TestHttpsPort),
         ("SAM_ATT_HTTPS_PORT=" + $TestHttpsPort),
         "SAM_ATT_DATA_MODE=REAL",
@@ -594,11 +593,10 @@ try {
         ("SAM_ATT_ROOT=" + $livePaths.ApplicationRoot),
         "SAM_ATT_UNIFIED_ROOT=true"
     ) -join "`n"
-    # Pre-seed Config/.env only AFTER checking Fresh overwrite protection on clean dir -> test Fresh cleanly by using -InstallMode Fresh on empty dir first via -SkipServiceRegistration, then Repair with real WinSW!
-    # Wait: Test Fresh on brand-new directory with -SkipServiceRegistration first? Even better: test NEG-06 (Fresh overwrite), then clean Fresh install with Certs+Env created via Repair OR supply Certs after directory init!
-    # Here we test Fresh Install + Real WinSW registration cleanly by putting Config/.env into a fresh directory? Note Install.ps1 checks ReleaseManifestPath OR EnvFilePath for existing detection!
-    # So let's test LIVE-03a (Clean Fresh Install -> directory + private runtime + node_modules + WinSW + ACLs), then provision Config/.env + Certs, then LIVE-03b (Repair Install -> registers and starts REAL WinSW Windows Service + verifies TCP port + HealthCheck.ps1)!
-    Remove-Item -LiteralPath $spaceAppRoot -Recurse -Force
+
+    if (Test-Path -LiteralPath $spaceAppRoot) {
+        Remove-Item -LiteralPath $spaceAppRoot -Recurse -Force
+    }
 
     $freshOut = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $extractVerify "Install.ps1") `
         -InstallMode Fresh `
@@ -620,24 +618,55 @@ try {
         & (Join-Path $extractVerify "Install.ps1") -InstallMode Fresh -ApplicationRoot $spaceAppRoot -SourcePackagePath $resolvedZip -ServiceName $TestServiceName -HttpsPort $TestHttpsPort -ConfirmDatabaseTarget -SkipServiceRegistration -NonInteractive
     }
 
-    # Provision TLS cert/key + real Config/.env for test SQLite sandbox, then execute Repair Install WITH REAL WinSW Service Registration & Start!
+    # Provision TLS cert/key + real Config/.env for isolated SQLite sandbox, then execute Install.ps1 -InstallMode Repair WITH REAL WinSW Service Registration & Start!
     New-CiSelfSignedCertViaNode -NodeExe $privNode -CertPath $livePaths.TlsCertPath -KeyPath $livePaths.TlsKeyPath -TempDir $ciLiveRoot
     [System.IO.File]::WriteAllText($livePaths.EnvFilePath, ($envLines + "`n"), $utf8NoBom)
 
-    $repairOut = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $extractVerify "Install.ps1") `
-        -InstallMode Repair `
-        -ApplicationRoot $spaceAppRoot `
-        -SourcePackageDir $extractVerify `
-        -ServiceName $TestServiceName `
-        -HttpsPort $TestHttpsPort `
-        -DbEngine "sqlite_sandbox" `
-        -ServiceAccount "NT AUTHORITY\LocalSystem" `
-        -ConfirmDatabaseTarget `
-        -NonInteractive `
-        -Json
-    Assert-LiveCondition ($LASTEXITCODE -eq 0) "LIVE-03b: Live Repair Install with real WinSW registration/start failed (Exit=$LASTEXITCODE): $($repairOut -join ' ')"
-    $repairObj = ($repairOut -join "`n") | ConvertFrom-Json
-    Assert-LiveCondition ($repairObj.ok -eq $true -and $repairObj.serviceRegistered -eq $true -and $repairObj.serviceStatus -eq "Running" -and $repairObj.httpsListenerActive -eq $true) "LIVE-03b: Real WinSW service must be registered, Running, and listening on HTTPS port $TestHttpsPort"
+    $ps51Exe = Join-Path $PSHOME "powershell.exe"
+    $repairArgs = @(
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy", "Bypass",
+        "-File", (Join-Path $extractVerify "Install.ps1"),
+        "-InstallMode", "Repair",
+        "-ApplicationRoot", $spaceAppRoot,
+        "-SourcePackageDir", $extractVerify,
+        "-ServiceName", $TestServiceName,
+        "-HttpsPort", [string]$TestHttpsPort,
+        "-DbEngine", "sqlite_sandbox",
+        "-ServiceAccount", "NT AUTHORITY\LocalSystem",
+        "-ConfirmDatabaseTarget",
+        "-NonInteractive",
+        "-Json"
+    )
+    $repairProc = Invoke-CiNativeProcessSafe -Executable $ps51Exe -Arguments $repairArgs -WorkingDirectory $extractVerify -FailureCode "LIVE_03B_PROCESS_FAILED"
+    if ($repairProc.ExitCode -ne 0) {
+        Write-Host "[DIAG] LIVE-03b failed (Exit=$($repairProc.ExitCode)). Capturing sanitized startup diagnostics before cleanup..." -ForegroundColor Yellow
+        if (-not [string]::IsNullOrWhiteSpace($repairProc.StdErr)) {
+            Write-Host ("--- LIVE-03b STDERR (Sanitized) ---`n" + (Protect-SamAttDiagnosticText -Text $repairProc.StdErr)) -ForegroundColor Yellow
+        }
+        if (-not [string]::IsNullOrWhiteSpace($repairProc.StdOut)) {
+            Write-Host ("--- LIVE-03b STDOUT (Sanitized) ---`n" + (Protect-SamAttDiagnosticText -Text $repairProc.StdOut)) -ForegroundColor Yellow
+        }
+        $diagOnFail = Get-SamAttServiceStartupDiagnostics -Paths $livePaths -ServiceName $TestServiceName -HttpsPort $TestHttpsPort -NodeExecutablePath (Join-Path $livePaths.RuntimeNodeDir "node.exe")
+        Write-Host $diagOnFail.FormattedReport -ForegroundColor Yellow
+    }
+    Assert-LiveCondition ($repairProc.ExitCode -eq 0) "LIVE-03b: Live Repair Install with real WinSW registration/start failed (Exit=$($repairProc.ExitCode)): $(Protect-SamAttDiagnosticText -Text $repairProc.StdErr)"
+    $repairObj = $repairProc.StdOut | ConvertFrom-Json
+    Assert-LiveCondition ($repairObj.ok -eq $true -and $repairObj.serviceRegistered -eq $true -and $repairObj.serviceStatus -eq "Running" -and $repairObj.httpsListenerActive -eq $true -and $repairObj.httpsHealthVerified -eq $true -and $repairObj.httpsHealthStatusCode -eq 200) "LIVE-03b: Real WinSW service must be registered, Running, listening on HTTPS port $TestHttpsPort, and serving HTTPS /api/Sam_Att/health HTTP 200 OK"
+
+    # Independent live HTTPS /api/Sam_Att/health verification against installed server.crt via installed private Node.js
+    $installedPrivateNode = Join-Path $livePaths.RuntimeNodeDir "node.exe"
+    $liveHealthProbe = Test-SamAttHttpsHealthViaPrivateNode -NodeExecutablePath $installedPrivateNode -TlsCertPath $livePaths.TlsCertPath -HttpsPort $TestHttpsPort -TempDir $ciLiveRoot
+    Assert-LiveCondition ($liveHealthProbe.Ready -eq $true -and $liveHealthProbe.StatusCode -eq 200 -and $liveHealthProbe.StatusField -eq "OK" -and $liveHealthProbe.DatabaseEngine -eq "sqlite_sandbox") "LIVE-03b: Independent HTTPS GET /api/Sam_Att/health must return HTTP 200 OK with sqlite_sandbox (got HTTP=$($liveHealthProbe.StatusCode) Status=$($liveHealthProbe.StatusField) DB=$($liveHealthProbe.DatabaseEngine) Err=$($liveHealthProbe.Error))"
+
+    # Verify real initialized SQLite database file exists at SAM_ATT_SQLITE_PATH with valid SQLite format 3 header
+    Assert-LiveCondition (Test-Path -LiteralPath $sqliteDbPath -PathType Leaf) "LIVE-03b: Live application startup must initialize real SQLite database at '$sqliteDbPath'"
+    $sqliteBytes = [System.IO.File]::ReadAllBytes($sqliteDbPath)
+    Assert-LiveCondition ($sqliteBytes.Length -ge 100) "LIVE-03b: Initialized SQLite database file must be non-empty (bytes=$($sqliteBytes.Length))"
+    $sqliteMagic = [System.Text.Encoding]::ASCII.GetString($sqliteBytes, 0, 15)
+    Assert-LiveCondition ($sqliteMagic -eq "SQLite format 3") "LIVE-03b: SQLite database header must be 'SQLite format 3' (got '$sqliteMagic')"
+
     # Verify actual installed zone ACLs via canonical SIDs (S-1-5-18 & S-1-5-32-544 FullControl)
     $liveExpectedBase = @(
         [PSCustomObject]@{ Sid = "S-1-5-18"; Right = "F" },
@@ -647,7 +676,7 @@ try {
         $liveAclVer = Test-SamAttPathAclBySid -TargetPath $liveZonePath -ExpectedGrants $liveExpectedBase -IsDirectory -FailureCode "LIVE_03B_ACL_VERIFY_FAILED"
         Assert-LiveCondition ($liveAclVer.Verified -eq $true) "LIVE-03b: Installed directory '$liveZonePath' must pass SID-based ACL verification"
     }
-    Write-Host "[PASS] LIVE-03: Live Install.ps1 + real WinSW Windows Service ($TestServiceName) running & listening on port $TestHttpsPort." -ForegroundColor Green
+    Write-Host "[PASS] LIVE-03: Live Install.ps1 + real WinSW Windows Service ($TestServiceName) running, HTTPS /api/Sam_Att/health 200 OK on port $TestHttpsPort, and SQLite DB initialized." -ForegroundColor Green
 
     # -------------------------------------------------------------------------
     # LIVE-04 & LIVE-05: Manage.ps1, HealthCheck.ps1, Configure.ps1
@@ -879,6 +908,17 @@ try {
     }
 
     Write-Host "=== ALL SAM-DEV V1.4 LIVE WINDOWS LIFECYCLE & NEGATIVE TESTS PASSED ===" -ForegroundColor Green
+} catch {
+    if ($null -ne $livePaths -and (Test-Path -LiteralPath $livePaths.ApplicationRoot -PathType Container)) {
+        try {
+            $catchDiag = Get-SamAttServiceStartupDiagnostics -Paths $livePaths -ServiceName $TestServiceName -HttpsPort $TestHttpsPort -NodeExecutablePath (Join-Path $livePaths.RuntimeNodeDir "node.exe")
+            Write-Host "[DIAG] Capturing sanitized service diagnostics before CI cleanup..." -ForegroundColor Yellow
+            Write-Host $catchDiag.FormattedReport -ForegroundColor Yellow
+        } catch {
+            # preserve primary error
+        }
+    }
+    throw
 } finally {
     if ($null -ne $tcpBlocker) {
         try { $tcpBlocker.Stop() } catch {}
