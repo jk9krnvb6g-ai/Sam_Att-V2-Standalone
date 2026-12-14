@@ -18,7 +18,7 @@ import https from 'https';
 import http from 'http';
 import crypto from 'crypto';
 import express from 'express';
-import { loadConfig, validateProductionConfig } from './config/env.ts';
+import { loadConfig, reloadEnvConfig, validateProductionConfig } from './config/env.ts';
 import {
   runMigrations,
   ensureBaselineSystemCatalog,
@@ -295,6 +295,11 @@ export async function startStandaloneServers(): Promise<{
   httpsServer: https.Server;
   previewServer?: http.Server;
 }> {
+  // หากระบุ SAM_ATT_ENV_PATH ไว้ชัดเจนสำหรับโหมด Standalone/Isolated Sandbox Service ให้โหลดที่จุดเริ่มต้นเซิร์ฟเวอร์
+  // (ไม่โหลดตอน import env.ts เพื่อรักษาสัญญา Automated Test Isolation และ UNSAFE_TEST_ENV_PATH)
+  if (process.env.SAM_ATT_ENV_PATH?.trim()) {
+    reloadEnvConfig({ override: false });
+  }
   const cfg = loadConfig();
 
   // ขั้นตอนที่ 1: เตรียมใบรับรอง HTTPS เฉพาะโหมดพัฒนา/ทดสอบ (ในโหมด Production จะไม่สร้างใบรับรองอัตโนมัติ)

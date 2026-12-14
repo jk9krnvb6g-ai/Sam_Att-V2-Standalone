@@ -15,6 +15,7 @@ import os from 'node:os';
 import path from 'path';
 import test from 'node:test';
 import tls from 'node:tls';
+import { pathToFileURL } from 'node:url';
 import YAML from 'yaml';
 
 test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFIX #12-#20)', async (t) => {
@@ -3119,12 +3120,13 @@ jobs:
     assert.ok(templateXmlSrc.includes('<env name="SAM_ATT_DB_ENGINE" value="mysql" />'), 'WinSW template must preserve SAM_ATT_DB_ENGINE=mysql default');
     assert.ok(templateXmlSrc.includes('<user>NetworkService</user>'), 'WinSW template must preserve NetworkService default');
 
-    // 2. backend/src/config/env.ts MUST preserve NODE_ENV=production fail-closed MySQL guard while loading explicit SAM_ATT_ENV_PATH in test mode
+    // 2. backend/src/config/env.ts MUST preserve NODE_ENV=production fail-closed MySQL guard and avoid import-time reload in automated tests
     assert.ok(envSrc.includes("if (cfg.dbEngine !== 'mysql')"), 'env.ts must keep NODE_ENV=production MySQL fail-closed guard');
-    assert.ok(envSrc.includes('if (!isAutomatedTestRuntime() || process.env.SAM_ATT_ENV_PATH?.trim())'), 'env.ts must load explicit SAM_ATT_ENV_PATH at startup for isolated test service');
+    assert.ok(envSrc.includes('if (!isAutomatedTestRuntime()) {\n  reloadEnvConfig({ override: false });'), 'env.ts must keep automated-test module initialization free of import-time reload');
     assert.ok(envSrc.includes('UNSAFE_TEST_ENV_PATH'), 'env.ts must keep os.tmpdir() isolation check for SAM_ATT_ENV_PATH');
 
-    // 3. backend/src/server.ts MUST gate Vite dev middleware and HTTP preview bridge strictly on development mode
+    // 3. backend/src/server.ts MUST load explicit SAM_ATT_ENV_PATH at startStandaloneServers() boundary and gate Vite strictly on development mode
+    assert.ok(serverSrc.includes('if (process.env.SAM_ATT_ENV_PATH?.trim()) {\n    reloadEnvConfig({ override: false });'), 'server.ts must load explicit SAM_ATT_ENV_PATH at startStandaloneServers() startup boundary');
     assert.ok(serverSrc.includes("if (cfg.nodeEnv === 'development')"), 'server.ts must gate Vite middleware strictly on development mode');
     assert.ok(serverSrc.includes("if (cfg.nodeEnv === 'development' && cfg.previewHttpPort !== cfg.port)"), 'server.ts must gate HTTP preview bridge strictly on development mode');
     assert.equal(serverSrc.includes("if (cfg.nodeEnv !== 'production')"), false, 'server.ts must not launch Vite dev server in test/non-development modes');
@@ -3155,6 +3157,92 @@ jobs:
       for (const tok of tokens) {
         assert.ok(src.includes(tok), `${name} missing HOTFIX #07.5 token: ${tok}`);
       }
+    }
+  });
+
+  await t.test('35) HOTFIX #07.6 (CI #126): Env loading contract regression fix — exact Test 9b UNSAFE_TEST_ENV_PATH probe, automated test isolation, valid temp reload, and production .env loading', () => {
+    const envTsUri = pathToFileURL(path.resolve(repoRoot, 'backend/src/config/env.ts')).href;
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sam-att-hf076-'));
+    try {
+      // 1. Exact Test 9b probe: dynamic import of env.ts with unsafe SAM_ATT_ENV_PATH outside os.tmpdir() MUST reach try/catch and enforce UNSAFE_TEST_ENV_PATH
+      const unsafeOutsideTmp = path.resolve(repoRoot, 'Config', '.env');
+      const probe9b = spawnSync(
+        process.execPath,
+        [
+          '--import', 'tsx',
+          '--input-type=module',
+          '-e',
+          `import(${JSON.stringify(envTsUri)}).then((m) => { try { m.resolveDotEnvFilePath(); process.exit(2); } catch (e) { if (String(e.message).includes('UNSAFE_TEST_ENV_PATH')) { process.stdout.write('GUARD_OK'); process.exit(0); } console.error(e); process.exit(3); } });`,
+        ],
+        {
+          env: { ...process.env, NODE_ENV: 'test', SAM_ATT_ENV_PATH: unsafeOutsideTmp },
+          encoding: 'utf8',
+          timeout: 15000,
+        }
+      );
+      assert.equal(probe9b.status, 0, `Test 9b probe must exit 0 (got ${probe9b.status}, stderr=${probe9b.stderr})`);
+      assert.equal(probe9b.stdout.trim(), 'GUARD_OK', `Test 9b probe must output GUARD_OK (got ${JSON.stringify(probe9b.stdout)})`);
+
+      // 2. Automated test import without explicit SAM_ATT_ENV_PATH does not load production .env
+      const cleanEnv: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: 'test' };
+      delete cleanEnv.SAM_ATT_ENV_PATH;
+      delete cleanEnv.HF076_TEST_MARKER;
+      const probeNoPath = spawnSync(
+        process.execPath,
+        [
+          '--import', 'tsx',
+          '--input-type=module',
+          '-e',
+          `import(${JSON.stringify(envTsUri)}).then((m) => { const loaded = m.reloadEnvConfig({ override: false }); process.stdout.write(JSON.stringify({ loaded, nodeEnv: process.env.NODE_ENV })); });`,
+        ],
+        { env: cleanEnv, encoding: 'utf8', timeout: 15000 }
+      );
+      assert.equal(probeNoPath.status, 0, `No-path test import must exit 0 (stderr=${probeNoPath.stderr})`);
+      const noPathJson = JSON.parse(probeNoPath.stdout.trim());
+      assert.equal(noPathJson.loaded, null, 'Automated test without SAM_ATT_ENV_PATH must not load any .env file');
+      assert.equal(noPathJson.nodeEnv, 'test');
+
+      // 3. Automated test with valid temp SAM_ATT_ENV_PATH inside os.tmpdir() loads ONLY when reloadEnvConfig() is called (not at import time)
+      const validTmpEnv = path.join(tmpDir, '.env');
+      fs.writeFileSync(validTmpEnv, 'HF076_TMP_MARKER=VALID_TEMP_OK\n', 'utf8');
+      const probeValidTmp = spawnSync(
+        process.execPath,
+        [
+          '--import', 'tsx',
+          '--input-type=module',
+          '-e',
+          `import(${JSON.stringify(envTsUri)}).then((m) => { const atImport = process.env.HF076_TMP_MARKER || null; m.reloadEnvConfig({ override: false }); const afterReload = process.env.HF076_TMP_MARKER || null; process.stdout.write(JSON.stringify({ atImport, afterReload })); });`,
+        ],
+        {
+          env: { ...cleanEnv, SAM_ATT_ENV_PATH: validTmpEnv },
+          encoding: 'utf8',
+          timeout: 15000,
+        }
+      );
+      assert.equal(probeValidTmp.status, 0, `Valid temp env probe must exit 0 (stderr=${probeValidTmp.stderr})`);
+      const validTmpJson = JSON.parse(probeValidTmp.stdout.trim());
+      assert.equal(validTmpJson.atImport, null, 'Importing env.ts in automated test mode must NOT reload .env at import time');
+      assert.equal(validTmpJson.afterReload, 'VALID_TEMP_OK', 'Explicit reloadEnvConfig() with temp SAM_ATT_ENV_PATH must load values cleanly');
+
+      // 4. Production (NODE_ENV=production) continues to load explicit Config/.env at module import time
+      const prodEnvFile = path.join(tmpDir, 'prod.env');
+      fs.writeFileSync(prodEnvFile, 'HF076_PROD_MARKER=PROD_LOADED_OK\n', 'utf8');
+      const prodEnv: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: 'production', SAM_ATT_ENV_PATH: prodEnvFile };
+      delete prodEnv.HF076_PROD_MARKER;
+      const probeProd = spawnSync(
+        process.execPath,
+        [
+          '--import', 'tsx',
+          '--input-type=module',
+          '-e',
+          `import(${JSON.stringify(envTsUri)}).then(() => { process.stdout.write(process.env.HF076_PROD_MARKER || ''); });`,
+        ],
+        { env: prodEnv, encoding: 'utf8', timeout: 15000 }
+      );
+      assert.equal(probeProd.status, 0, `Production env import probe must exit 0 (stderr=${probeProd.stderr})`);
+      assert.equal(probeProd.stdout.trim(), 'PROD_LOADED_OK', 'Production mode must continue loading Config/.env at module initialization');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });

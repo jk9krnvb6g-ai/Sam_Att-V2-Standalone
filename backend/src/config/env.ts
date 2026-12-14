@@ -199,10 +199,9 @@ export function reloadEnvConfig(options: { override?: boolean } = {}): string | 
   return envPath;
 }
 
-if (!isAutomatedTestRuntime() || process.env.SAM_ATT_ENV_PATH?.trim()) {
+if (!isAutomatedTestRuntime()) {
   reloadEnvConfig({ override: false });
-}
-if (isAutomatedTestRuntime() && !process.env.NODE_ENV) {
+} else if (!process.env.NODE_ENV) {
   process.env.NODE_ENV = 'test';
 }
 
