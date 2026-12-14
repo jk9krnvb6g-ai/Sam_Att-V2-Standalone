@@ -490,6 +490,432 @@ function Assert-SamAttZipEntriesSafe {
     }
 }
 
+function Resolve-SamAttAclPrincipalSid {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$AccountName,
+        [string]$FailureCode = "ACL_IDENTITY_UNRESOLVED"
+    )
+
+    if ([string]::IsNullOrWhiteSpace($AccountName)) {
+        throw "${FailureCode}: Windows security principal name cannot be empty."
+    }
+
+    $trimmed = $AccountName.Trim()
+    $rawSidCandidate = if ($trimmed.StartsWith("*")) { $trimmed.Substring(1).Trim() } else { $trimmed }
+
+    if ($rawSidCandidate -match '^S-1-[0-9]+(?:-[0-9]+)+$') {
+        try {
+            $sidObj = New-Object System.Security.Principal.SecurityIdentifier($rawSidCandidate)
+        } catch {
+            throw "${FailureCode}: Invalid Windows security identifier '$trimmed': $($_.Exception.Message)"
+        }
+        $sidVal = $sidObj.Value.ToUpperInvariant()
+        $role = "CustomSid"
+        $winswMode = "Account"
+        $winswDomain = ""
+        $winswUser = ""
+        switch ($sidVal) {
+            "S-1-5-18" {
+                $role = "LocalSystem"
+                $winswMode = "LocalSystem"
+            }
+            "S-1-5-19" {
+                $role = "LocalService"
+                $winswDomain = "NT AUTHORITY"
+                $winswUser = "LocalService"
+            }
+            "S-1-5-20" {
+                $role = "NetworkService"
+                $winswDomain = "NT AUTHORITY"
+                $winswUser = "NetworkService"
+            }
+            "S-1-5-32-544" {
+                $role = "Administrators"
+                $winswDomain = "BUILTIN"
+                $winswUser = "Administrators"
+            }
+        }
+        return [PSCustomObject]@{
+            OriginalAccount    = $trimmed
+            SidValue           = $sidVal
+            IcaclsSid          = ("*" + $sidVal)
+            SecurityIdentifier = $sidObj
+            WellKnownRole      = $role
+            WinSWMode          = $winswMode
+            WinSWDomain        = $winswDomain
+            WinSWUser          = $winswUser
+            ResolutionSource   = "CanonicalSid"
+        }
+    }
+
+    $wellKnownSpec = $null
+    if ($trimmed -match '^(?i)(?:NT AUTHORITY\\)?(?:SYSTEM|LocalSystem|Local System)$') {
+        $wellKnownSpec = @{
+            Sid         = "S-1-5-18"
+            Role        = "LocalSystem"
+            WinSWMode   = "LocalSystem"
+            WinSWDomain = ""
+            WinSWUser   = ""
+        }
+    } elseif ($trimmed -match '^(?i)(?:NT AUTHORITY\\)?(?:LocalService|Local Service)$') {
+        $wellKnownSpec = @{
+            Sid         = "S-1-5-19"
+            Role        = "LocalService"
+            WinSWMode   = "Account"
+            WinSWDomain = "NT AUTHORITY"
+            WinSWUser   = "LocalService"
+        }
+    } elseif ($trimmed -match '^(?i)(?:NT AUTHORITY\\)?(?:NetworkService|Network Service)$') {
+        $wellKnownSpec = @{
+            Sid         = "S-1-5-20"
+            Role        = "NetworkService"
+            WinSWMode   = "Account"
+            WinSWDomain = "NT AUTHORITY"
+            WinSWUser   = "NetworkService"
+        }
+    } elseif ($trimmed -match '^(?i)(?:BUILTIN\\)?Administrators$') {
+        $wellKnownSpec = @{
+            Sid         = "S-1-5-32-544"
+            Role        = "Administrators"
+            WinSWMode   = "Account"
+            WinSWDomain = "BUILTIN"
+            WinSWUser   = "Administrators"
+        }
+    }
+
+    if ($null -ne $wellKnownSpec) {
+        $sidObj = New-Object System.Security.Principal.SecurityIdentifier($wellKnownSpec.Sid)
+        $sidVal = $sidObj.Value.ToUpperInvariant()
+        return [PSCustomObject]@{
+            OriginalAccount    = $trimmed
+            SidValue           = $sidVal
+            IcaclsSid          = ("*" + $sidVal)
+            SecurityIdentifier = $sidObj
+            WellKnownRole      = $wellKnownSpec.Role
+            WinSWMode          = $wellKnownSpec.WinSWMode
+            WinSWDomain        = $wellKnownSpec.WinSWDomain
+            WinSWUser          = $wellKnownSpec.WinSWUser
+            ResolutionSource   = "WellKnownServiceIdentity"
+        }
+    }
+
+    # Resolve any other supported Windows identity via Security API (fail closed if unresolved)
+    $candidateNtName = $trimmed
+    if ($candidateNtName -match '^\.\\(.+)$' -and -not [string]::IsNullOrWhiteSpace($env:COMPUTERNAME)) {
+        $candidateNtName = "$($env:COMPUTERNAME)\$($Matches[1])"
+    }
+
+    try {
+        $ntAccount = New-Object System.Security.Principal.NTAccount($candidateNtName)
+        $sidObj = $ntAccount.Translate([System.Security.Principal.SecurityIdentifier])
+    } catch {
+        throw "${FailureCode}: Cannot resolve Windows principal '$trimmed' to a canonical SecurityIdentifier: $($_.Exception.Message)"
+    }
+
+    if ($null -eq $sidObj -or [string]::IsNullOrWhiteSpace($sidObj.Value) -or ($sidObj.Value -notmatch '^S-1-[0-9]+(?:-[0-9]+)+$')) {
+        throw "${FailureCode}: Security API returned invalid SID for principal '$trimmed'."
+    }
+
+    $sidVal = $sidObj.Value.ToUpperInvariant()
+    $winswDomain = ""
+    $winswUser = $trimmed
+    if ($trimmed -match '^([^\\]+)\\(.+)$') {
+        $winswDomain = $Matches[1]
+        $winswUser = $Matches[2]
+    }
+    $winswMode = if ($sidVal -eq "S-1-5-18") { "LocalSystem" } else { "Account" }
+
+    return [PSCustomObject]@{
+        OriginalAccount    = $trimmed
+        SidValue           = $sidVal
+        IcaclsSid          = ("*" + $sidVal)
+        SecurityIdentifier = $sidObj
+        WellKnownRole      = "CustomAccount"
+        WinSWMode          = $winswMode
+        WinSWDomain        = $winswDomain
+        WinSWUser          = $winswUser
+        ResolutionSource   = "WindowsSecurityApi"
+    }
+}
+
+function Merge-SamAttAclSidGrants {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][object[]]$Grants
+    )
+
+    $rankMap = @{
+        "R"  = 10
+        "RX" = 20
+        "M"  = 30
+        "F"  = 40
+    }
+
+    $orderedSids = New-Object System.Collections.Generic.List[string]
+    $bestBySid = @{}
+
+    foreach ($grant in $Grants) {
+        if ($null -eq $grant) { continue }
+        $rawSid = ([string]$grant.Sid).Trim()
+        if ($rawSid.StartsWith("*")) { $rawSid = $rawSid.Substring(1).Trim() }
+        $sidKey = $rawSid.ToUpperInvariant()
+        if ($sidKey -notmatch '^S-1-[0-9]+(?:-[0-9]+)+$') {
+            throw "ACL_INVALID_SID_GRANT: Refusing to apply non-canonical SID grant '$rawSid'."
+        }
+        $right = ([string]$grant.Right).Trim().ToUpperInvariant()
+        if (-not $rankMap.ContainsKey($right)) {
+            throw "ACL_INVALID_RIGHT: Unsupported ACL permission token '$right' for SID '$sidKey'."
+        }
+
+        if (-not $bestBySid.ContainsKey($sidKey)) {
+            [void]$orderedSids.Add($sidKey)
+            $bestBySid[$sidKey] = $right
+        } else {
+            $existingRight = $bestBySid[$sidKey]
+            if ($rankMap[$right] -gt $rankMap[$existingRight]) {
+                $bestBySid[$sidKey] = $right
+            }
+        }
+    }
+
+    $result = New-Object System.Collections.Generic.List[object]
+    foreach ($sidKey in $orderedSids) {
+        [void]$result.Add([PSCustomObject]@{
+            Sid       = $sidKey
+            IcaclsSid = ("*" + $sidKey)
+            Right     = $bestBySid[$sidKey]
+        })
+    }
+    return $result.ToArray()
+}
+
+function Invoke-SamAttIcaclsSafe {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$TargetPath,
+        [Parameter(Mandatory = $true)][string[]]$Arguments,
+        [string]$FailureCode = "ACL_APPLY_FAILED"
+    )
+
+    $icaclsExe = ""
+    if (-not [string]::IsNullOrWhiteSpace($env:SystemRoot)) {
+        $sysIcacls = Join-Path $env:SystemRoot "System32\icacls.exe"
+        if (Test-Path -LiteralPath $sysIcacls -PathType Leaf) {
+            $icaclsExe = $sysIcacls
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($icaclsExe)) {
+        $cmdInfo = Get-Command icacls.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($null -ne $cmdInfo -and -not [string]::IsNullOrWhiteSpace($cmdInfo.Source)) {
+            $icaclsExe = $cmdInfo.Source
+        } else {
+            throw "${FailureCode}: icacls.exe not found on this Windows host."
+        }
+    }
+
+    $workDir = if (-not [string]::IsNullOrWhiteSpace($env:SystemRoot) -and (Test-Path -LiteralPath $env:SystemRoot -PathType Container)) {
+        $env:SystemRoot
+    } else {
+        $PWD.Path
+    }
+
+    $fullArgs = @($TargetPath) + @($Arguments)
+
+    # Execute icacls.exe via ProcessStartInfo with async stdout/stderr/exit-code capture (no PowerShell stream merge)
+    $argParts = New-Object System.Collections.Generic.List[string]
+    foreach ($arg in $fullArgs) {
+        $s = [string]$arg
+        if ($s.Length -eq 0) {
+            [void]$argParts.Add('""')
+        } elseif ($s -notmatch '[\s"]') {
+            [void]$argParts.Add($s)
+        } else {
+            $escaped = $s.Replace('"', '\"')
+            if ($escaped.EndsWith('\')) { $escaped = $escaped + '\' }
+            [void]$argParts.Add('"' + $escaped + '"')
+        }
+    }
+
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $icaclsExe
+    $psi.Arguments = ($argParts -join ' ')
+    $psi.WorkingDirectory = $workDir
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+
+    $proc = New-Object System.Diagnostics.Process
+    $proc.StartInfo = $psi
+    if (-not $proc.Start()) {
+        throw "${FailureCode}: Failed to start icacls.exe for '$TargetPath'."
+    }
+    $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+    $stderrTask = $proc.StandardError.ReadToEndAsync()
+    $proc.WaitForExit()
+    $stdoutText = $stdoutTask.GetAwaiter().GetResult()
+    $stderrText = $stderrTask.GetAwaiter().GetResult()
+    $exitCode = $proc.ExitCode
+    $proc.Dispose()
+    $global:LASTEXITCODE = $exitCode
+
+    if ($exitCode -ne 0) {
+        throw "${FailureCode}: icacls failed on '$TargetPath' (Exit=$exitCode) STDOUT=[$($stdoutText.Trim())] STDERR=[$($stderrText.Trim())]"
+    }
+
+    return [PSCustomObject]@{
+        ExitCode = $exitCode
+        StdOut   = $stdoutText
+        StdErr   = $stderrText
+    }
+}
+
+function Test-SamAttPathAclBySid {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$TargetPath,
+        [Parameter(Mandatory = $true)][object[]]$ExpectedGrants,
+        [switch]$IsDirectory,
+        [string]$FailureCode = "ACL_VERIFY_FAILED"
+    )
+
+    $acl = Get-Acl -LiteralPath $TargetPath -ErrorAction Stop
+    if (-not $acl.AreAccessRulesProtected) {
+        throw "${FailureCode}: Access rule inheritance is still enabled on '$TargetPath'."
+    }
+
+    $rules = @($acl.GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier]))
+    $allowRightsBySid = @{}
+    $inheritOkBySid = @{}
+    $denySids = @{}
+
+    foreach ($rule in $rules) {
+        if ($null -eq $rule -or $null -eq $rule.IdentityReference) { continue }
+        $sidVal = $rule.IdentityReference.Value.ToUpperInvariant()
+        if ($rule.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Deny) {
+            $denySids[$sidVal] = $true
+            continue
+        }
+        $bits = [Int64]$rule.FileSystemRights
+        if (-not $allowRightsBySid.ContainsKey($sidVal)) {
+            $allowRightsBySid[$sidVal] = [Int64]0
+        }
+        $allowRightsBySid[$sidVal] = ($allowRightsBySid[$sidVal] -bor $bits)
+
+        if ($IsDirectory) {
+            $hasCi = (($rule.InheritanceFlags -band [System.Security.AccessControl.InheritanceFlags]::ContainerInherit) -ne 0)
+            $hasOi = (($rule.InheritanceFlags -band [System.Security.AccessControl.InheritanceFlags]::ObjectInherit) -ne 0)
+            if ($hasCi -and $hasOi) {
+                $inheritOkBySid[$sidVal] = $true
+            }
+        }
+    }
+
+    $expectedSidSet = @{}
+    $requiredBitsMap = @{
+        "F"  = [Int64][System.Security.AccessControl.FileSystemRights]::FullControl
+        "M"  = [Int64][System.Security.AccessControl.FileSystemRights]::Modify
+        "RX" = [Int64][System.Security.AccessControl.FileSystemRights]::ReadAndExecute
+        "R"  = [Int64][System.Security.AccessControl.FileSystemRights]::Read
+    }
+    $forbiddenWriteBits = (
+        [Int64][System.Security.AccessControl.FileSystemRights]::WriteData -bor
+        [Int64][System.Security.AccessControl.FileSystemRights]::AppendData -bor
+        [Int64][System.Security.AccessControl.FileSystemRights]::WriteExtendedAttributes -bor
+        [Int64][System.Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
+        [Int64][System.Security.AccessControl.FileSystemRights]::WriteAttributes -bor
+        [Int64][System.Security.AccessControl.FileSystemRights]::Delete -bor
+        [Int64][System.Security.AccessControl.FileSystemRights]::ChangePermissions -bor
+        [Int64][System.Security.AccessControl.FileSystemRights]::TakeOwnership
+    )
+
+    foreach ($grant in $ExpectedGrants) {
+        $sidKey = ([string]$grant.Sid).Trim().TrimStart('*').ToUpperInvariant()
+        $right = ([string]$grant.Right).Trim().ToUpperInvariant()
+        $expectedSidSet[$sidKey] = $true
+
+        if ($denySids.ContainsKey($sidKey)) {
+            throw "${FailureCode}: Unexpected Deny ACE found for expected SID '$sidKey' on '$TargetPath'."
+        }
+        if (-not $allowRightsBySid.ContainsKey($sidKey)) {
+            throw "${FailureCode}: Missing required Allow ACE for SID '$sidKey' ($right) on '$TargetPath'."
+        }
+
+        $actualBits = [Int64]$allowRightsBySid[$sidKey]
+        $reqBits = [Int64]$requiredBitsMap[$right]
+        if (($actualBits -band $reqBits) -ne $reqBits) {
+            throw "${FailureCode}: SID '$sidKey' on '$TargetPath' lacks required '$right' rights (ActualMask=$actualBits, RequiredMask=$reqBits)."
+        }
+
+        if ($IsDirectory -and (-not $inheritOkBySid.ContainsKey($sidKey))) {
+            throw "${FailureCode}: SID '$sidKey' on '$TargetPath' is missing required (OI)(CI) directory inheritance flags."
+        }
+
+        if (($right -eq "R" -or $right -eq "RX") -and (($actualBits -band $forbiddenWriteBits) -ne 0)) {
+            throw "${FailureCode}: Least-privilege violation on '$TargetPath': SID '$sidKey' expected '$right' but has write/delete/full rights (ActualMask=$actualBits)."
+        }
+    }
+
+    # Reject broad group Allow ACEs (Everyone, Authenticated Users, Builtin Users) unless explicitly granted
+    foreach ($broadSid in @("S-1-1-0", "S-1-5-11", "S-1-5-32-545")) {
+        if ($allowRightsBySid.ContainsKey($broadSid) -and (-not $expectedSidSet.ContainsKey($broadSid))) {
+            throw "${FailureCode}: Broad security principal '$broadSid' unexpectedly has Allow access on protected path '$TargetPath'."
+        }
+    }
+
+    return [PSCustomObject]@{
+        Verified    = $true
+        TargetPath  = $TargetPath
+        VerifiedSids = @($expectedSidSet.Keys)
+    }
+}
+
+function Set-SamAttRestrictedFileAclBySid {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [ValidateSet("R", "RX", "M", "F")]
+        [string]$CurrentUserRight = "R",
+        [switch]$IncludeCurrentUser,
+        [string]$FailureCode = "FILE_ACL_APPLY_FAILED"
+    )
+
+    if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) {
+        throw "${FailureCode}: File '$FilePath' does not exist."
+    }
+    Assert-SamAttUnifiedNoReparsePoint -TargetPath $FilePath -FailureCode "ACL_SYMLINK_FORBIDDEN"
+
+    $rawGrants = New-Object System.Collections.Generic.List[object]
+    [void]$rawGrants.Add([PSCustomObject]@{ Sid = "S-1-5-18"; Right = "F" })
+    [void]$rawGrants.Add([PSCustomObject]@{ Sid = "S-1-5-32-544"; Right = "F" })
+    if ($IncludeCurrentUser) {
+        $currUserSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $resolvedCurr = Resolve-SamAttAclPrincipalSid -AccountName $currUserSid -FailureCode $FailureCode
+        [void]$rawGrants.Add([PSCustomObject]@{ Sid = $resolvedCurr.SidValue; Right = $CurrentUserRight })
+    }
+
+    $mergedGrants = Merge-SamAttAclSidGrants -Grants ($rawGrants.ToArray())
+    $icaclsArgs = New-Object System.Collections.Generic.List[string]
+    [void]$icaclsArgs.Add("/inheritance:r")
+    foreach ($g in $mergedGrants) {
+        [void]$icaclsArgs.Add("/grant:r")
+        [void]$icaclsArgs.Add(($g.IcaclsSid + ":(" + $g.Right + ")"))
+    }
+
+    [void](Invoke-SamAttIcaclsSafe -TargetPath $FilePath -Arguments ($icaclsArgs.ToArray()) -FailureCode $FailureCode)
+    [void](Test-SamAttPathAclBySid -TargetPath $FilePath -ExpectedGrants $mergedGrants -FailureCode $FailureCode)
+
+    return [PSCustomObject]@{
+        Applied       = $true
+        FilePath      = $FilePath
+        AppliedGrants = $mergedGrants
+        VerifiedBySid = $true
+    }
+}
+
 function Set-SamAttScopedSecurityAcls {
     [CmdletBinding()]
     param(
@@ -505,9 +931,13 @@ function Set-SamAttScopedSecurityAcls {
         throw "ACL_DRIVE_ROOT_FORBIDDEN: Refusing to apply ACL changes to drive root '$rootFull'."
     }
 
-    $currentSid = ""
+    # Resolve & validate service identity to canonical SID BEFORE any mutation (fail closed)
+    $servicePrincipal = Resolve-SamAttAclPrincipalSid -AccountName $ServiceAccount -FailureCode "ACL_IDENTITY_UNRESOLVED"
+
+    $currentUserPrincipal = $null
     if ($IncludeCurrentUser) {
-        $currentSid = "*" + [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $currUserSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $currentUserPrincipal = Resolve-SamAttAclPrincipalSid -AccountName $currUserSid -FailureCode "ACL_IDENTITY_UNRESOLVED"
     }
 
     $readOnlyZones = @(
@@ -533,70 +963,66 @@ function Set-SamAttScopedSecurityAcls {
         $Paths.UpdateHistoryDir
     )
 
-    $applied = New-Object System.Collections.Generic.List[string]
     if ($DryRun) {
         return [PSCustomObject]@{
-            Applied        = $false
-            DryRun         = $true
-            ServiceAccount = $ServiceAccount
-            ReadOnlyZones  = $readOnlyZones
-            SecretZones    = $secretZones
-            WritableZones  = $writableZones
+            Applied           = $false
+            DryRun            = $true
+            ServiceAccount    = $ServiceAccount
+            ServiceAccountSid = $servicePrincipal.SidValue
+            ReadOnlyZones     = $readOnlyZones
+            SecretZones       = $secretZones
+            WritableZones     = $writableZones
         }
     }
 
-    $icaclsExe = Join-Path $env:SystemRoot "System32\icacls.exe"
-    if (-not (Test-Path -LiteralPath $icaclsExe -PathType Leaf)) {
-        $icaclsExe = "icacls.exe"
+    $zoneSpecs = @(
+        [PSCustomObject]@{ Label = "RO";     ServiceRight = "RX"; Zones = $readOnlyZones },
+        [PSCustomObject]@{ Label = "SECRET"; ServiceRight = "R";  Zones = $secretZones },
+        [PSCustomObject]@{ Label = "RW";     ServiceRight = "M";  Zones = $writableZones }
+    )
+
+    # Pre-check all existing target directories for reparse points BEFORE mutating any ACL
+    foreach ($spec in $zoneSpecs) {
+        foreach ($zone in $spec.Zones) {
+            if (-not (Test-Path -LiteralPath $zone -PathType Container)) { continue }
+            Assert-SamAttUnifiedNoReparsePoint -TargetPath $zone -FailureCode "ACL_SYMLINK_FORBIDDEN"
+        }
     }
 
-    foreach ($zone in $readOnlyZones) {
-        if (-not (Test-Path -LiteralPath $zone -PathType Container)) { continue }
-        Assert-SamAttUnifiedNoReparsePoint -TargetPath $zone -FailureCode "ACL_SYMLINK_FORBIDDEN"
-        $argsList = @($zone, "/inheritance:r", "/grant:r", "SYSTEM:(OI)(CI)F", "/grant:r", "Administrators:(OI)(CI)F", "/grant:r", "${ServiceAccount}:(OI)(CI)RX")
-        if (-not [string]::IsNullOrWhiteSpace($currentSid)) {
-            $argsList += @("/grant:r", "${currentSid}:(OI)(CI)F")
+    $applied = New-Object System.Collections.Generic.List[string]
+    foreach ($spec in $zoneSpecs) {
+        $rawGrants = New-Object System.Collections.Generic.List[object]
+        [void]$rawGrants.Add([PSCustomObject]@{ Sid = "S-1-5-18"; Right = "F" })
+        [void]$rawGrants.Add([PSCustomObject]@{ Sid = "S-1-5-32-544"; Right = "F" })
+        [void]$rawGrants.Add([PSCustomObject]@{ Sid = $servicePrincipal.SidValue; Right = $spec.ServiceRight })
+        if ($null -ne $currentUserPrincipal) {
+            [void]$rawGrants.Add([PSCustomObject]@{ Sid = $currentUserPrincipal.SidValue; Right = "F" })
         }
-        $output = & $icaclsExe @argsList 2>&1
-        if ($LASTEXITCODE -ne 0) {
-            throw "ACL_APPLY_FAILED: icacls failed on read-only zone '$zone' (Exit=$LASTEXITCODE): $($output -join ' ')"
-        }
-        [void]$applied.Add("RO:$zone")
-    }
+        $mergedGrants = Merge-SamAttAclSidGrants -Grants ($rawGrants.ToArray())
 
-    foreach ($zone in $secretZones) {
-        if (-not (Test-Path -LiteralPath $zone -PathType Container)) { continue }
-        Assert-SamAttUnifiedNoReparsePoint -TargetPath $zone -FailureCode "ACL_SYMLINK_FORBIDDEN"
-        $argsList = @($zone, "/inheritance:r", "/grant:r", "SYSTEM:(OI)(CI)F", "/grant:r", "Administrators:(OI)(CI)F", "/grant:r", "${ServiceAccount}:(OI)(CI)R")
-        if (-not [string]::IsNullOrWhiteSpace($currentSid)) {
-            $argsList += @("/grant:r", "${currentSid}:(OI)(CI)F")
+        $icaclsArgs = New-Object System.Collections.Generic.List[string]
+        [void]$icaclsArgs.Add("/inheritance:r")
+        foreach ($g in $mergedGrants) {
+            [void]$icaclsArgs.Add("/grant:r")
+            [void]$icaclsArgs.Add(($g.IcaclsSid + ":(OI)(CI)" + $g.Right))
         }
-        $output = & $icaclsExe @argsList 2>&1
-        if ($LASTEXITCODE -ne 0) {
-            throw "ACL_APPLY_FAILED: icacls failed on secret zone '$zone' (Exit=$LASTEXITCODE): $($output -join ' ')"
-        }
-        [void]$applied.Add("SECRET:$zone")
-    }
+        $icaclsArgArray = $icaclsArgs.ToArray()
 
-    foreach ($zone in $writableZones) {
-        if (-not (Test-Path -LiteralPath $zone -PathType Container)) { continue }
-        Assert-SamAttUnifiedNoReparsePoint -TargetPath $zone -FailureCode "ACL_SYMLINK_FORBIDDEN"
-        $argsList = @($zone, "/inheritance:r", "/grant:r", "SYSTEM:(OI)(CI)F", "/grant:r", "Administrators:(OI)(CI)F", "/grant:r", "${ServiceAccount}:(OI)(CI)M")
-        if (-not [string]::IsNullOrWhiteSpace($currentSid)) {
-            $argsList += @("/grant:r", "${currentSid}:(OI)(CI)F")
+        foreach ($zone in $spec.Zones) {
+            if (-not (Test-Path -LiteralPath $zone -PathType Container)) { continue }
+            [void](Invoke-SamAttIcaclsSafe -TargetPath $zone -Arguments $icaclsArgArray -FailureCode "ACL_APPLY_FAILED")
+            [void](Test-SamAttPathAclBySid -TargetPath $zone -ExpectedGrants $mergedGrants -IsDirectory -FailureCode "ACL_VERIFY_FAILED")
+            [void]$applied.Add(($spec.Label + ":" + $zone))
         }
-        $output = & $icaclsExe @argsList 2>&1
-        if ($LASTEXITCODE -ne 0) {
-            throw "ACL_APPLY_FAILED: icacls failed on writable zone '$zone' (Exit=$LASTEXITCODE): $($output -join ' ')"
-        }
-        [void]$applied.Add("RW:$zone")
     }
 
     return [PSCustomObject]@{
-        Applied        = $true
-        DryRun         = $false
-        ServiceAccount = $ServiceAccount
-        AppliedZones   = $applied.ToArray()
+        Applied           = $true
+        DryRun            = $false
+        ServiceAccount    = $ServiceAccount
+        ServiceAccountSid = $servicePrincipal.SidValue
+        AppliedZones      = $applied.ToArray()
+        VerifiedBySid     = $true
     }
 }
 
@@ -611,12 +1037,25 @@ function Set-SamAttWinSWServiceFiles {
         [string]$DbEngine = "",
         [string]$ScannerAutoSchedulerEnabled = "false",
         [string]$ServiceAccountDomain = "NT AUTHORITY",
-        [string]$ServiceAccountUser = "NetworkService"
+        [string]$ServiceAccountUser = "NetworkService",
+        [string]$ServiceAccount = ""
     )
 
     if (-not (Test-Path -LiteralPath $TemplateXmlPath -PathType Leaf)) {
         throw "WINSW_TEMPLATE_MISSING: Service XML template not found at '$TemplateXmlPath'."
     }
+
+    $effectiveServiceAccount = if (-not [string]::IsNullOrWhiteSpace($ServiceAccount)) {
+        $ServiceAccount.Trim()
+    } elseif (-not [string]::IsNullOrWhiteSpace($ServiceAccountDomain) -and -not [string]::IsNullOrWhiteSpace($ServiceAccountUser)) {
+        ($ServiceAccountDomain.Trim() + "\" + $ServiceAccountUser.Trim())
+    } elseif (-not [string]::IsNullOrWhiteSpace($ServiceAccountUser)) {
+        $ServiceAccountUser.Trim()
+    } else {
+        "NT AUTHORITY\NetworkService"
+    }
+    $resolvedServicePrincipal = Resolve-SamAttAclPrincipalSid -AccountName $effectiveServiceAccount -FailureCode "WINSW_SERVICE_ACCOUNT_INVALID"
+
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     $rawXml = [System.IO.File]::ReadAllText($TemplateXmlPath, $utf8NoBom)
     $renderedXml = $rawXml.Replace("{{SERVICE_ID}}", $ServiceName).Replace("{{APPLICATION_ROOT}}", $Paths.ApplicationRoot).Replace("{{NODE_EXECUTABLE}}", $NodeExecutablePath).Replace("{{HTTPS_PORT}}", [string]$HttpsPort).Replace("{{SCANNER_AUTO_SCHEDULER_ENABLED}}", $ScannerAutoSchedulerEnabled)
@@ -624,9 +1063,23 @@ function Set-SamAttWinSWServiceFiles {
     if (-not [string]::IsNullOrWhiteSpace($DbEngine)) {
         $renderedXml = $renderedXml.Replace('<env name="SAM_ATT_DB_ENGINE" value="mysql" />', ('<env name="SAM_ATT_DB_ENGINE" value="' + $DbEngine + '" />'))
     }
-    if (-not [string]::IsNullOrWhiteSpace($ServiceAccountDomain) -and -not [string]::IsNullOrWhiteSpace($ServiceAccountUser)) {
-        $renderedXml = $renderedXml.Replace("<domain>NT AUTHORITY</domain>", ("<domain>" + $ServiceAccountDomain + "</domain>"))
-        $renderedXml = $renderedXml.Replace("<user>NetworkService</user>", ("<user>" + $ServiceAccountUser + "</user>"))
+
+    if ($resolvedServicePrincipal.SidValue -eq "S-1-5-18") {
+        # In WinSW v2, omitting <serviceaccount> registers the service under LocalSystem (S-1-5-18) cleanly without LsaAddAccountRights/CreateService failure
+        $renderedXml = [System.Text.RegularExpressions.Regex]::Replace($renderedXml, '(?s)\r?\n?\s*<serviceaccount>.*?</serviceaccount>', '')
+    } else {
+        $targetDom = $resolvedServicePrincipal.WinSWDomain
+        $targetUsr = $resolvedServicePrincipal.WinSWUser
+        if (-not [string]::IsNullOrWhiteSpace($targetDom) -and -not [string]::IsNullOrWhiteSpace($targetUsr)) {
+            $safeDom = [System.Security.SecurityElement]::Escape($targetDom)
+            $safeUsr = [System.Security.SecurityElement]::Escape($targetUsr)
+            $renderedXml = $renderedXml.Replace("<domain>NT AUTHORITY</domain>", ("<domain>" + $safeDom + "</domain>"))
+            $renderedXml = $renderedXml.Replace("<user>NetworkService</user>", ("<user>" + $safeUsr + "</user>"))
+        } elseif (-not [string]::IsNullOrWhiteSpace($targetUsr)) {
+            $safeUsr = [System.Security.SecurityElement]::Escape($targetUsr)
+            $renderedXml = [System.Text.RegularExpressions.Regex]::Replace($renderedXml, '(?s)<domain>.*?</domain>\r?\n?\s*', '')
+            $renderedXml = $renderedXml.Replace("<user>NetworkService</user>", ("<user>" + $safeUsr + "</user>"))
+        }
     }
 
     if (-not (Test-Path -LiteralPath $Paths.ServiceConfigDir)) {
@@ -664,11 +1117,13 @@ function Set-SamAttWinSWServiceFiles {
     }
 
     return [PSCustomObject]@{
-        ServiceName      = $ServiceName
-        CanonicalXmlPath = $canonicalXmlPath
-        WinSWXmlPath     = $winswXmlPath
-        WinSWExePath     = if (Test-Path -LiteralPath $targetWinSWExe -PathType Leaf) { $targetWinSWExe } else { "" }
-        WinSWExePresent  = (Test-Path -LiteralPath $targetWinSWExe -PathType Leaf)
+        ServiceName        = $ServiceName
+        ServiceAccountSid  = $resolvedServicePrincipal.SidValue
+        ServiceAccountMode = $resolvedServicePrincipal.WinSWMode
+        CanonicalXmlPath   = $canonicalXmlPath
+        WinSWXmlPath       = $winswXmlPath
+        WinSWExePath       = if (Test-Path -LiteralPath $targetWinSWExe -PathType Leaf) { $targetWinSWExe } else { "" }
+        WinSWExePresent    = (Test-Path -LiteralPath $targetWinSWExe -PathType Leaf)
     }
 }
 

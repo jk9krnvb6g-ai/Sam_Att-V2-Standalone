@@ -193,9 +193,11 @@ function Set-RestrictedFileAcl {
             $sidInfo = Resolve-SamAttPrincipalSecurityIdentifier -AccountName $grantTarget
             $grantTarget = "*" + $sidInfo.SidValue
         }
-        & icacls $TargetPath /grant:r "${grantTarget}:${extraSuffix}" | Out-Null
-        if ($LASTEXITCODE -ne 0) {
-            throw "ICACLS_SERVICE_ACCOUNT_FAILED: icacls failed granting $ExtraAccount (${extraSuffix}) on $TargetPath (ExitCode=$LASTEXITCODE)"
+        if ($grantTarget -ne "*S-1-5-18" -and $grantTarget -ne "*S-1-5-32-544") {
+            & icacls $TargetPath /grant:r "${grantTarget}:${extraSuffix}" | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                throw "ICACLS_SERVICE_ACCOUNT_FAILED: icacls failed granting $ExtraAccount (${extraSuffix}) on $TargetPath (ExitCode=$LASTEXITCODE)"
+            }
         }
     }
 }
@@ -577,7 +579,11 @@ try {
     Set-RestrictedFileAcl -TargetPath $WorkerDir -ExtraAccount "" -IsDirectory -AccessLevel "Read"
     Set-RestrictedFileAcl -TargetPath $RequestsDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Read"
     $pendingServiceGrant = "*" + (Resolve-SamAttPrincipalSecurityIdentifier -AccountName $ServiceAccount).SidValue
-    & icacls $RequestsPendingDir /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "${pendingServiceGrant}:(OI)(CI)(RX,W)" | Out-Null
+    if ($pendingServiceGrant -eq "*S-1-5-18" -or $pendingServiceGrant -eq "*S-1-5-32-544") {
+        & icacls $RequestsPendingDir /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null
+    } else {
+        & icacls $RequestsPendingDir /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "${pendingServiceGrant}:(OI)(CI)(RX,W)" | Out-Null
+    }
     if ($LASTEXITCODE -ne 0) { throw "ICACLS_PENDING_FAILED: icacls failed on $RequestsPendingDir (ExitCode=$LASTEXITCODE)" }
     Set-RestrictedFileAcl -TargetPath $RequestsProcessingDir -ExtraAccount "" -IsDirectory -AccessLevel "Read"
     Set-RestrictedFileAcl -TargetPath $RequestsProcessedDir -ExtraAccount $ServiceAccount -IsDirectory -AccessLevel "Read"

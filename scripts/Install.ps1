@@ -86,6 +86,7 @@ if ($InstallMode -eq "MigrateFromLegacy") {
         -LegacyBackupsDir $LegacyBackupsDir `
         -LegacyInstallersDir $LegacyInstallersDir `
         -ServiceName $ServiceName `
+        -ServiceAccount $ServiceAccount `
         -HttpsPort $HttpsPort `
         -DbEngine $DbEngine `
         -ConfirmMigration:$ConfirmMigration `
@@ -378,12 +379,7 @@ try {
     }
     $envMap = ConvertFrom-SamAttDotEnvSafe -EnvFilePath $paths.EnvFilePath
     $effectiveDbEngine = if (-not [string]::IsNullOrWhiteSpace($DbEngine)) { $DbEngine } elseif ($envMap.ContainsKey("SAM_ATT_DB_ENGINE")) { $envMap["SAM_ATT_DB_ENGINE"] } else { "mysql" }
-    $svcDomain = "NT AUTHORITY"
-    $svcUser = "NetworkService"
-    if ($ServiceAccount -match '^([^\\]+)\\(.+)$') {
-        $svcDomain = $Matches[1]
-        $svcUser = $Matches[2]
-    }
+    $resolvedSvcPrincipal = Resolve-SamAttAclPrincipalSid -AccountName $ServiceAccount -FailureCode "ACL_IDENTITY_UNRESOLVED"
     $winswInfo = $null
     if (Test-Path -LiteralPath $svcTemplate -PathType Leaf) {
         $winswInfo = Set-SamAttWinSWServiceFiles `
@@ -393,8 +389,9 @@ try {
             -NodeExecutablePath $installedNodeRes.ExecutablePath `
             -HttpsPort $HttpsPort `
             -DbEngine $effectiveDbEngine `
-            -ServiceAccountDomain $svcDomain `
-            -ServiceAccountUser $svcUser
+            -ServiceAccountDomain $resolvedSvcPrincipal.WinSWDomain `
+            -ServiceAccountUser $resolvedSvcPrincipal.WinSWUser `
+            -ServiceAccount $ServiceAccount
         [void]$stepsList.Add("RenderServiceConfiguration")
     }
 
@@ -418,9 +415,9 @@ try {
 
         $existingSvc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
         if ($null -eq $existingSvc) {
-            $instOut = & $winswInfo.WinSWExePath install 2>&1
-            if ($LASTEXITCODE -ne 0) {
-                throw "WINSW_SERVICE_INSTALL_FAILED: WinSW install failed for '$ServiceName' (Exit=$LASTEXITCODE): $($instOut -join ' ')"
+            $instRes = Invoke-SamAttNativeCommand -Executable $winswInfo.WinSWExePath -Arguments @("install") -WorkingDirectory $paths.ServiceWinSWDir -FailureCode "WINSW_SERVICE_INSTALL_FAILED" -AllowNonZeroExit
+            if ($instRes.ExitCode -ne 0) {
+                throw "WINSW_SERVICE_INSTALL_FAILED: WinSW install failed for '$ServiceName' (Exit=$($instRes.ExitCode)): STDOUT=[$($instRes.StdOut.Trim())] STDERR=[$($instRes.StdErr.Trim())]"
             }
             [void]$stepsList.Add("RegisterWindowsService($ServiceName)")
         } else {

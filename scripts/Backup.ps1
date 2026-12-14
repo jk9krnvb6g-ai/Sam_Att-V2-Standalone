@@ -198,11 +198,7 @@ try {
             ) -join "`n"
             [System.IO.File]::WriteAllText($defaultsExtraFile, $cnfLines + "`n", $utf8NoBom)
             if (Get-Command icacls.exe -ErrorAction SilentlyContinue) {
-                $currSid = "*" + [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-                $aclOut = & icacls.exe $defaultsExtraFile /inheritance:r /grant:r "SYSTEM:(F)" /grant:r "Administrators:(F)" /grant:r "${currSid}:(R)" 2>&1
-                if ($LASTEXITCODE -ne 0) {
-                    throw "BACKUP_CNF_ACL_FAILED: Failed to lock down temporary defaults-extra-file (Exit=$LASTEXITCODE): $($aclOut -join ' ')"
-                }
+                [void](Set-SamAttRestrictedFileAclBySid -FilePath $defaultsExtraFile -CurrentUserRight "R" -IncludeCurrentUser -FailureCode "BACKUP_CNF_ACL_FAILED")
             }
 
             $dbDumpFile = Join-Path $stagingWorkDir ("{0}.sql" -f $dbName)
@@ -316,11 +312,7 @@ try {
             $keyHex = ([System.BitConverter]::ToString($keyBytes)).Replace("-", "").ToLowerInvariant()
             [System.IO.File]::WriteAllText($resolvedKeyPath, ($keyHex + "`n"), $utf8NoBom)
             if (Get-Command icacls.exe -ErrorAction SilentlyContinue) {
-                $currSid2 = "*" + [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-                $kAclOut = & icacls.exe $resolvedKeyPath /inheritance:r /grant:r "SYSTEM:(F)" /grant:r "Administrators:(F)" /grant:r "${currSid2}:(F)" 2>&1
-                if ($LASTEXITCODE -ne 0) {
-                    throw "BACKUP_KEY_ACL_FAILED: Failed to lock down backup encryption key (Exit=$LASTEXITCODE): $($kAclOut -join ' ')"
-                }
+                [void](Set-SamAttRestrictedFileAclBySid -FilePath $resolvedKeyPath -CurrentUserRight "F" -IncludeCurrentUser -FailureCode "BACKUP_KEY_ACL_FAILED")
             }
         }
         $encArchivePath = "${plainZipPath}.enc"

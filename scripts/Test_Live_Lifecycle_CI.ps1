@@ -485,6 +485,87 @@ try {
     Write-Host "[PASS] LIVE-02B: PS5.1 TLS fixture generation, validation, error reporting, and cleanup regression checks verified." -ForegroundColor Green
 
     # -------------------------------------------------------------------------
+    # LIVE-02C: HOTFIX #07.4 Windows Service SID-Based ACL Compatibility Checks
+    # -------------------------------------------------------------------------
+    # ACL-REG-01: Canonical SID normalization for well-known service identities
+    $sidLocalSys1 = Resolve-SamAttAclPrincipalSid -AccountName "NT AUTHORITY\LocalSystem"
+    $sidLocalSys2 = Resolve-SamAttAclPrincipalSid -AccountName "LocalSystem"
+    $sidLocalSys3 = Resolve-SamAttAclPrincipalSid -AccountName "SYSTEM"
+    $sidLocalSvc  = Resolve-SamAttAclPrincipalSid -AccountName "NT AUTHORITY\LocalService"
+    $sidNetSvc    = Resolve-SamAttAclPrincipalSid -AccountName "NT AUTHORITY\NetworkService"
+    $sidAdmins    = Resolve-SamAttAclPrincipalSid -AccountName "BUILTIN\Administrators"
+    Assert-LiveCondition ($sidLocalSys1.SidValue -eq "S-1-5-18" -and $sidLocalSys1.IcaclsSid -eq "*S-1-5-18" -and $sidLocalSys1.WinSWMode -eq "LocalSystem") "ACL-REG-01: NT AUTHORITY\LocalSystem must normalize to *S-1-5-18 (LocalSystem)"
+    Assert-LiveCondition ($sidLocalSys2.SidValue -eq "S-1-5-18" -and $sidLocalSys3.SidValue -eq "S-1-5-18") "ACL-REG-01: LocalSystem and SYSTEM must normalize to S-1-5-18"
+    Assert-LiveCondition ($sidLocalSvc.SidValue -eq "S-1-5-19" -and $sidLocalSvc.IcaclsSid -eq "*S-1-5-19") "ACL-REG-01: LocalService must normalize to *S-1-5-19"
+    Assert-LiveCondition ($sidNetSvc.SidValue -eq "S-1-5-20" -and $sidNetSvc.IcaclsSid -eq "*S-1-5-20") "ACL-REG-01: NetworkService must normalize to *S-1-5-20"
+    Assert-LiveCondition ($sidAdmins.SidValue -eq "S-1-5-32-544" -and $sidAdmins.IcaclsSid -eq "*S-1-5-32-544") "ACL-REG-01: Administrators must normalize to *S-1-5-32-544"
+
+    # ACL-REG-02: SID deduplication preserves SYSTEM FullControl (never downgraded to RX/R/M)
+    $dedupTest = Merge-SamAttAclSidGrants -Grants @(
+        [PSCustomObject]@{ Sid = "S-1-5-18"; Right = "F" },
+        [PSCustomObject]@{ Sid = "S-1-5-32-544"; Right = "F" },
+        [PSCustomObject]@{ Sid = "S-1-5-18"; Right = "RX" },
+        [PSCustomObject]@{ Sid = "S-1-5-18"; Right = "R" },
+        [PSCustomObject]@{ Sid = "S-1-5-18"; Right = "M" }
+    )
+    Assert-LiveCondition ($dedupTest.Count -eq 2 -and $dedupTest[0].Sid -eq "S-1-5-18" -and $dedupTest[0].Right -eq "F" -and $dedupTest[1].Sid -eq "S-1-5-32-544" -and $dedupTest[1].Right -eq "F") "ACL-REG-02: Duplicate S-1-5-18 grants must deduplicate while preserving FullControl (F)"
+
+    # ACL-REG-03: Live Set-SamAttScopedSecurityAcls with NT AUTHORITY\LocalSystem (S-1-5-18)
+    $aclRegRootLs = Join-Path $ciLiveRoot "AclReg LocalSystem"
+    $aclPathsLs = Get-SamAttUnifiedPaths -ApplicationRoot $aclRegRootLs -CallerScriptRoot $resolvedWorkspace
+    [void](Initialize-SamAttUnifiedDirectoryTree -Paths $aclPathsLs)
+    $aclResLs = Set-SamAttScopedSecurityAcls -Paths $aclPathsLs -ServiceAccount "NT AUTHORITY\LocalSystem" -IncludeCurrentUser
+    Assert-LiveCondition ($aclResLs.Applied -eq $true -and $aclResLs.VerifiedBySid -eq $true -and $aclResLs.ServiceAccountSid -eq "S-1-5-18" -and $aclResLs.AppliedZones.Count -ge 10) "ACL-REG-03: LocalSystem scoped ACL application and SID verification must succeed"
+    foreach ($zCheck in @($aclPathsLs.AppDir, $aclPathsLs.ConfigDir, $aclPathsLs.LogsDir)) {
+        $zAcl = Get-Acl -LiteralPath $zCheck
+        $sysRules = @($zAcl.GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier]) | Where-Object { $_.IdentityReference.Value -eq "S-1-5-18" -and $_.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow })
+        $sysHasFull = $false
+        foreach ($sr in $sysRules) {
+            if (([Int64]$sr.FileSystemRights -band [Int64][System.Security.AccessControl.FileSystemRights]::FullControl) -eq [Int64][System.Security.AccessControl.FileSystemRights]::FullControl) {
+                $sysHasFull = $true
+            }
+        }
+        Assert-LiveCondition $sysHasFull "ACL-REG-03: SYSTEM (S-1-5-18) must retain FullControl on '$zCheck' when ServiceAccount is LocalSystem"
+    }
+
+    # ACL-REG-04: Live Set-SamAttScopedSecurityAcls with production default NT AUTHORITY\NetworkService (S-1-5-20)
+    $aclRegRootNs = Join-Path $ciLiveRoot "AclReg NetworkService"
+    $aclPathsNs = Get-SamAttUnifiedPaths -ApplicationRoot $aclRegRootNs -CallerScriptRoot $resolvedWorkspace
+    [void](Initialize-SamAttUnifiedDirectoryTree -Paths $aclPathsNs)
+    $aclResNs = Set-SamAttScopedSecurityAcls -Paths $aclPathsNs -ServiceAccount "NT AUTHORITY\NetworkService" -IncludeCurrentUser
+    Assert-LiveCondition ($aclResNs.Applied -eq $true -and $aclResNs.VerifiedBySid -eq $true -and $aclResNs.ServiceAccountSid -eq "S-1-5-20") "ACL-REG-04: NetworkService scoped ACL application and SID verification must succeed"
+
+    # ACL-REG-05: Unresolvable identity fails closed BEFORE any ACL mutation
+    $aclRegRootBad = Join-Path $ciLiveRoot "AclReg BadIdentity"
+    $aclPathsBad = Get-SamAttUnifiedPaths -ApplicationRoot $aclRegRootBad -CallerScriptRoot $resolvedWorkspace
+    [void](Initialize-SamAttUnifiedDirectoryTree -Paths $aclPathsBad)
+    $beforeBadSddl = (Get-Acl -LiteralPath $aclPathsBad.AppDir).Sddl
+    Invoke-LiveNegativeExpectFail -TestId "ACL-REG-05" -ExpectedPattern "ACL_IDENTITY_UNRESOLVED" -Action {
+        Set-SamAttScopedSecurityAcls -Paths $aclPathsBad -ServiceAccount "NONEXISTENT_SAM_ATT_DOM\NoSuchSamAttSvc_99999" -IncludeCurrentUser
+    }
+    $afterBadSddl = (Get-Acl -LiteralPath $aclPathsBad.AppDir).Sddl
+    Assert-LiveCondition ($beforeBadSddl -eq $afterBadSddl) "ACL-REG-05: Unresolvable service identity must fail closed before mutating any ACL"
+
+    # ACL-REG-06: DryRun leaves zero ACL mutations on disk
+    $aclRegRootDry = Join-Path $ciLiveRoot "AclReg DryRun"
+    $aclPathsDry = Get-SamAttUnifiedPaths -ApplicationRoot $aclRegRootDry -CallerScriptRoot $resolvedWorkspace
+    [void](Initialize-SamAttUnifiedDirectoryTree -Paths $aclPathsDry)
+    $beforeDrySddl = (Get-Acl -LiteralPath $aclPathsDry.AppDir).Sddl
+    $aclResDry = Set-SamAttScopedSecurityAcls -Paths $aclPathsDry -ServiceAccount "NT AUTHORITY\NetworkService" -DryRun
+    $afterDrySddl = (Get-Acl -LiteralPath $aclPathsDry.AppDir).Sddl
+    Assert-LiveCondition ($aclResDry.DryRun -eq $true -and $aclResDry.Applied -eq $false -and $aclResDry.ServiceAccountSid -eq "S-1-5-20" -and ($beforeDrySddl -eq $afterDrySddl)) "ACL-REG-06: DryRun must validate SID and leave directory ACLs unchanged"
+
+    # ACL-REG-07: WinSW XML service account rendering stays consistent with resolved SID
+    $regTplXml = Join-Path $extractVerify "Config\winsw-sam-att.template.xml"
+    $winswLs = Set-SamAttWinSWServiceFiles -Paths $aclPathsLs -TemplateXmlPath $regTplXml -ServiceName "SamAttAclRegLs" -NodeExecutablePath $privNode -HttpsPort $TestHttpsPort -ServiceAccount "NT AUTHORITY\LocalSystem"
+    $winswLsXml = [System.IO.File]::ReadAllText($winswLs.WinSWXmlPath, $utf8NoBom)
+    Assert-LiveCondition ($winswLs.ServiceAccountSid -eq "S-1-5-18" -and $winswLs.ServiceAccountMode -eq "LocalSystem" -and (-not $winswLsXml.Contains("<serviceaccount>"))) "ACL-REG-07: LocalSystem WinSW XML must omit <serviceaccount> for clean SCM LocalSystem registration"
+    $winswNs = Set-SamAttWinSWServiceFiles -Paths $aclPathsNs -TemplateXmlPath $regTplXml -ServiceName "SamAttAclRegNs" -NodeExecutablePath $privNode -HttpsPort $TestHttpsPort -ServiceAccount "NT AUTHORITY\NetworkService"
+    $winswNsXml = [System.IO.File]::ReadAllText($winswNs.WinSWXmlPath, $utf8NoBom)
+    Assert-LiveCondition ($winswNs.ServiceAccountSid -eq "S-1-5-20" -and $winswNsXml.Contains("<domain>NT AUTHORITY</domain>") -and $winswNsXml.Contains("<user>NetworkService</user>")) "ACL-REG-07: Production default NetworkService WinSW XML must preserve NT AUTHORITY\NetworkService"
+    Write-Host "[PASS] LIVE-02C: Windows Service SID-based ACL normalization, deduplication, least-privilege, fail-closed, DryRun, and WinSW parity verified." -ForegroundColor Green
+
+    # -------------------------------------------------------------------------
     # LIVE-03: Live Install.ps1 (Fresh) on Path With Spaces + Real WinSW Service
     # -------------------------------------------------------------------------
     $livePaths = Get-SamAttUnifiedPaths -ApplicationRoot $spaceAppRoot -CallerScriptRoot $resolvedWorkspace
@@ -557,6 +638,15 @@ try {
     Assert-LiveCondition ($LASTEXITCODE -eq 0) "LIVE-03b: Live Repair Install with real WinSW registration/start failed (Exit=$LASTEXITCODE): $($repairOut -join ' ')"
     $repairObj = ($repairOut -join "`n") | ConvertFrom-Json
     Assert-LiveCondition ($repairObj.ok -eq $true -and $repairObj.serviceRegistered -eq $true -and $repairObj.serviceStatus -eq "Running" -and $repairObj.httpsListenerActive -eq $true) "LIVE-03b: Real WinSW service must be registered, Running, and listening on HTTPS port $TestHttpsPort"
+    # Verify actual installed zone ACLs via canonical SIDs (S-1-5-18 & S-1-5-32-544 FullControl)
+    $liveExpectedBase = @(
+        [PSCustomObject]@{ Sid = "S-1-5-18"; Right = "F" },
+        [PSCustomObject]@{ Sid = "S-1-5-32-544"; Right = "F" }
+    )
+    foreach ($liveZonePath in @($livePaths.AppDir, $livePaths.ConfigDir, $livePaths.LogsDir)) {
+        $liveAclVer = Test-SamAttPathAclBySid -TargetPath $liveZonePath -ExpectedGrants $liveExpectedBase -IsDirectory -FailureCode "LIVE_03B_ACL_VERIFY_FAILED"
+        Assert-LiveCondition ($liveAclVer.Verified -eq $true) "LIVE-03b: Installed directory '$liveZonePath' must pass SID-based ACL verification"
+    }
     Write-Host "[PASS] LIVE-03: Live Install.ps1 + real WinSW Windows Service ($TestServiceName) running & listening on port $TestHttpsPort." -ForegroundColor Green
 
     # -------------------------------------------------------------------------

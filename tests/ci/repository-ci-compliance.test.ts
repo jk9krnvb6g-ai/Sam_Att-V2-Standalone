@@ -2690,7 +2690,10 @@ jobs:
 
     assert.ok(installSrc.includes('-ConfirmMigration:$ConfirmMigration'), 'Install.ps1 must forward -ConfirmMigration to Migrate.ps1');
     assert.ok(installSrc.includes('HTTPS_PORT_IN_USE'), 'Install.ps1 must fail closed on occupied HTTPS port');
-    assert.ok(installSrc.includes('WinSWExePath install'), 'Install.ps1 must register real WinSW Windows Service');
+    assert.ok(
+      installSrc.includes('-Executable $winswInfo.WinSWExePath -Arguments @("install")'),
+      'Install.ps1 must register real WinSW Windows Service via Invoke-SamAttNativeCommand'
+    );
 
     assert.ok(migrateSrc.includes('MIGRATION_NESTED_PATH_FORBIDDEN'), 'Migrate.ps1 must reject nested overlapping paths');
     assert.ok(migrateSrc.includes('IN_PLACE_PROTECTED_STAGING'), 'Migrate.ps1 must use protected staging for in-place migration');
@@ -2981,7 +2984,112 @@ jobs:
       fs.rmSync(tmpSpaceRoot, { recursive: true, force: true });
     }
   });
+
+  await t.test('33) HOTFIX #07.4 (CI #124): Windows Service SID-based ACL resolution, *SID icacls syntax, SYSTEM FullControl deduplication, WinSW parity, and adjacent icacls hardening', () => {
+    const psFilesToCheck = [
+      'scripts/RootResolver.ps1',
+      'scripts/Install.ps1',
+      'scripts/Migrate.ps1',
+      'scripts/Backup.ps1',
+      'scripts/Restore.ps1',
+      'scripts/Test_Live_Lifecycle_CI.ps1',
+    ];
+    for (const rel of psFilesToCheck) {
+      const buf = fs.readFileSync(path.resolve(repoRoot, rel));
+      assert.equal(
+        buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf,
+        false,
+        `${rel} must not contain a UTF-8 BOM`
+      );
+      for (let i = 0; i < buf.length; i += 1) {
+        assert.ok(buf[i] <= 0x7f, `${rel} must remain strict 7-bit ASCII (found 0x${buf[i].toString(16)} at ${i})`);
+      }
+      const txt = buf.toString('utf8');
+      assert.equal(
+        txt.includes('[System.Text.UTF8Encoding]::new('),
+        false,
+        `${rel} must remain Windows PowerShell 5.1 compatible (use New-Object System.Text.UTF8Encoding)`
+      );
+    }
+
+    const rootResolverSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/RootResolver.ps1'), 'utf8');
+    const installSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/Install.ps1'), 'utf8');
+    const migrateSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/Migrate.ps1'), 'utf8');
+    const backupSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/Backup.ps1'), 'utf8');
+    const restoreSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/Restore.ps1'), 'utf8');
+    const liveCiSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/Test_Live_Lifecycle_CI.ps1'), 'utf8');
+
+    // 1. Canonical SID normalization helpers and well-known Windows service SIDs exist in RootResolver.ps1
+    for (const token of [
+      'function Resolve-SamAttAclPrincipalSid',
+      'function Merge-SamAttAclSidGrants',
+      'function Invoke-SamAttIcaclsSafe',
+      'function Test-SamAttPathAclBySid',
+      'function Set-SamAttRestrictedFileAclBySid',
+      'S-1-5-18',
+      'S-1-5-19',
+      'S-1-5-20',
+      'S-1-5-32-544',
+      'ACL_IDENTITY_UNRESOLVED',
+      'System.Security.Principal.NTAccount',
+      'System.Security.Principal.SecurityIdentifier',
+      'System.Diagnostics.ProcessStartInfo',
+      'ReadToEndAsync()',
+      'AreAccessRulesProtected',
+      'VerifiedBySid',
+    ]) {
+      assert.ok(rootResolverSrc.includes(token), `scripts/RootResolver.ps1 missing HOTFIX #07.4 ACL contract token: ${token}`);
+    }
+
+    // 2. RootResolver.ps1 must NEVER pass raw localized account names or raw ${ServiceAccount} directly to icacls, and never use 2>&1 on icacls
+    assert.equal(rootResolverSrc.includes('"SYSTEM:(OI)(CI)F"'), false, 'RootResolver.ps1 must not pass raw SYSTEM account name to icacls');
+    assert.equal(rootResolverSrc.includes('"Administrators:(OI)(CI)F"'), false, 'RootResolver.ps1 must not pass raw Administrators account name to icacls');
+    assert.equal(rootResolverSrc.includes('${ServiceAccount}:(OI)(CI)'), false, 'RootResolver.ps1 must not pass raw ServiceAccount name directly to icacls');
+    assert.equal(/icacls[^\r\n]*2>&1/i.test(rootResolverSrc), false, 'RootResolver.ps1 must not use 2>&1 redirection on icacls');
+
+    // 3. Mandatory asterisk (*) prefix on numeric SID grants in icacls
+    assert.ok(
+      rootResolverSrc.includes('IcaclsSid = ("*" + $sidKey)') &&
+        rootResolverSrc.includes('($g.IcaclsSid + ":(OI)(CI)" + $g.Right)') &&
+        rootResolverSrc.includes('($g.IcaclsSid + ":(" + $g.Right + ")")'),
+      'RootResolver.ps1 must enforce mandatory *SID icacls syntax on both directory and file grants'
+    );
+
+    // 4. Production default service identity remains NT AUTHORITY\NetworkService everywhere
+    assert.ok(
+      rootResolverSrc.includes('[string]$ServiceAccount = "NT AUTHORITY\\NetworkService"') &&
+        installSrc.includes('[string]$ServiceAccount = "NT AUTHORITY\\NetworkService"') &&
+        migrateSrc.includes('[string]$ServiceAccount = "NT AUTHORITY\\NetworkService"'),
+      'Production default service identity must remain NT AUTHORITY\\NetworkService'
+    );
+
+    // 5. WinSW service XML rendering stays consistent with resolved SID (omits <serviceaccount> for LocalSystem S-1-5-18)
+    assert.ok(
+      rootResolverSrc.includes('if ($resolvedServicePrincipal.SidValue -eq "S-1-5-18")') &&
+        rootResolverSrc.includes('<serviceaccount>.*?</serviceaccount>') &&
+        installSrc.includes('-ServiceAccount $ServiceAccount') &&
+        migrateSrc.includes('-ServiceAccount $ServiceAccount'),
+      'Set-SamAttWinSWServiceFiles, Install.ps1, and Migrate.ps1 must keep WinSW XML service account consistent with resolved SID'
+    );
+
+    // 6. Adjacent icacls calls in Backup.ps1 and Restore.ps1 use SID-based deduplicated helper with zero raw SYSTEM/Administrators or 2>&1
+    for (const [name, src] of [
+      ['scripts/Backup.ps1', backupSrc],
+      ['scripts/Restore.ps1', restoreSrc],
+    ] as const) {
+      assert.ok(src.includes('Set-SamAttRestrictedFileAclBySid'), `${name} must use SID-based Set-SamAttRestrictedFileAclBySid`);
+      assert.equal(src.includes('"SYSTEM:(F)"'), false, `${name} must not pass raw SYSTEM:(F) to icacls`);
+      assert.equal(src.includes('"Administrators:(F)"'), false, `${name} must not pass raw Administrators:(F) to icacls`);
+      assert.equal(/icacls\.exe[^\r\n]*2>&1/i.test(src), false, `${name} must not execute icacls.exe with 2>&1`);
+    }
+
+    // 7. Live Windows ACL regression suite LIVE-02C (ACL-REG-01..07) and post-LIVE-03b SID verification are wired
+    for (const marker of ['LIVE-02C', 'ACL-REG-01', 'ACL-REG-02', 'ACL-REG-03', 'ACL-REG-04', 'ACL-REG-05', 'ACL-REG-06', 'ACL-REG-07', 'LIVE_03B_ACL_VERIFY_FAILED']) {
+      assert.ok(liveCiSrc.includes(marker), `scripts/Test_Live_Lifecycle_CI.ps1 missing HOTFIX #07.4 regression marker: ${marker}`);
+    }
+  });
 });
+
 
 
 

@@ -281,11 +281,7 @@ try {
                     $isoCnf = Join-Path $workTmpDir "iso_recovery.cnf"
                     [System.IO.File]::WriteAllText($isoCnf, ("[client]`nhost=$isoHost`nport=$isoPort`nuser=$isoUser`npassword=$isoPass`n"), $utf8NoBom)
                     if (Get-Command icacls.exe -ErrorAction SilentlyContinue) {
-                        $currSidIso = "*" + [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-                        $aclIsoOut = & icacls.exe $isoCnf /inheritance:r /grant:r "SYSTEM:(F)" /grant:r "Administrators:(F)" /grant:r "${currSidIso}:(R)" 2>&1
-                        if ($LASTEXITCODE -ne 0) {
-                            throw "ISOLATED_RECOVERY_CNF_ACL_FAILED: Failed to lock down temp cnf (Exit=$LASTEXITCODE): $($aclIsoOut -join ' ')"
-                        }
+                        [void](Set-SamAttRestrictedFileAclBySid -FilePath $isoCnf -CurrentUserRight "R" -IncludeCurrentUser -FailureCode "ISOLATED_RECOVERY_CNF_ACL_FAILED")
                     }
                     try {
                         [void](Invoke-SamAttStreamedSqlImport -MysqlExePath $mysqlIso -DefaultsExtraFile $isoCnf -DatabaseName $TargetDatabase -SqlFilePath $sqlFilesIso[0].FullName)
@@ -395,11 +391,7 @@ try {
             $cnfPath = Join-Path $workTmpDir "restore_db.cnf"
             [System.IO.File]::WriteAllText($cnfPath, ("[client]`nhost=$dbHost`nport=$dbPort`nuser=$dbUser`npassword=$dbPass`n"), $utf8NoBom)
             if (Get-Command icacls.exe -ErrorAction SilentlyContinue) {
-                $currSidR = "*" + [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-                $aclROut = & icacls.exe $cnfPath /inheritance:r /grant:r "SYSTEM:(F)" /grant:r "Administrators:(F)" /grant:r "${currSidR}:(R)" 2>&1
-                if ($LASTEXITCODE -ne 0) {
-                    throw "RESTORE_CNF_ACL_FAILED: Failed to lock down temp cnf (Exit=$LASTEXITCODE): $($aclROut -join ' ')"
-                }
+                [void](Set-SamAttRestrictedFileAclBySid -FilePath $cnfPath -CurrentUserRight "R" -IncludeCurrentUser -FailureCode "RESTORE_CNF_ACL_FAILED")
             }
             try {
                 [void](Invoke-SamAttStreamedSqlImport -MysqlExePath $mysqlExe -DefaultsExtraFile $cnfPath -DatabaseName $dbName -SqlFilePath $sqlFiles[0].FullName)

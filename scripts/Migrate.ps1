@@ -538,9 +538,7 @@ try {
     $nodeRes = Resolve-SamAttPreferredNodeRuntime -Paths $paths -RequirePrivateRuntime:$requirePrivateLive -AllowLegacySystemRuntime:$AllowLegacySystemRuntime -ExpectedArch "x64"
     $envMapNow = ConvertFrom-SamAttDotEnvSafe -EnvFilePath $paths.EnvFilePath
     $effDbEngine = if (-not [string]::IsNullOrWhiteSpace($DbEngine)) { $DbEngine } elseif ($envMapNow.ContainsKey("SAM_ATT_DB_ENGINE")) { $envMapNow["SAM_ATT_DB_ENGINE"] } else { "mysql" }
-    $svcDom = "NT AUTHORITY"
-    $svcUsr = "NetworkService"
-    if ($ServiceAccount -match '^([^\\]+)\\(.+)$') { $svcDom = $Matches[1]; $svcUsr = $Matches[2] }
+    $resolvedSvcPrincipal = Resolve-SamAttAclPrincipalSid -AccountName $ServiceAccount -FailureCode "ACL_IDENTITY_UNRESOLVED"
 
     $winswInfo = $null
     if ((-not [string]::IsNullOrWhiteSpace($svcTemplate)) -and $nodeRes.Found) {
@@ -551,8 +549,9 @@ try {
             -NodeExecutablePath $nodeRes.ExecutablePath `
             -HttpsPort $HttpsPort `
             -DbEngine $effDbEngine `
-            -ServiceAccountDomain $svcDom `
-            -ServiceAccountUser $svcUsr
+            -ServiceAccountDomain $resolvedSvcPrincipal.WinSWDomain `
+            -ServiceAccountUser $resolvedSvcPrincipal.WinSWUser `
+            -ServiceAccount $ServiceAccount
         [void]$executedList.Add("RENDER_PORTABLE_SERVICE_XML")
     }
 
@@ -569,12 +568,12 @@ try {
         # Remove old service definition pointing to legacy root if same service name
         $existingSvc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
         if ($null -ne $existingSvc) {
-            & sc.exe delete $ServiceName 2>&1 | Out-Null
+            [void](Invoke-SamAttNativeCommand -Executable "sc.exe" -Arguments @("delete", $ServiceName) -WorkingDirectory $paths.ServiceWinSWDir -FailureCode "MIGRATION_SC_DELETE_FAILED" -AllowNonZeroExit)
             Start-Sleep -Seconds 2
         }
-        $instOut = & $winswInfo.WinSWExePath install 2>&1
-        if ($LASTEXITCODE -ne 0) {
-            throw "MIGRATION_SERVICE_INSTALL_FAILED: WinSW install failed (Exit=$LASTEXITCODE): $($instOut -join ' ')"
+        $instRes = Invoke-SamAttNativeCommand -Executable $winswInfo.WinSWExePath -Arguments @("install") -WorkingDirectory $paths.ServiceWinSWDir -FailureCode "MIGRATION_SERVICE_INSTALL_FAILED" -AllowNonZeroExit
+        if ($instRes.ExitCode -ne 0) {
+            throw "MIGRATION_SERVICE_INSTALL_FAILED: WinSW install failed (Exit=$($instRes.ExitCode)): STDOUT=[$($instRes.StdOut.Trim())] STDERR=[$($instRes.StdErr.Trim())]"
         }
         Start-Service -Name $ServiceName -ErrorAction Stop
         [void]$executedList.Add("PHASE_09_START")
