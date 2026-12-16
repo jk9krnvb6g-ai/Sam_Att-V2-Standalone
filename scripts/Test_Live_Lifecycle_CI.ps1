@@ -660,12 +660,29 @@ try {
     $liveHealthProbe = Test-SamAttHttpsHealthViaPrivateNode -NodeExecutablePath $installedPrivateNode -TlsCertPath $livePaths.TlsCertPath -HttpsPort $TestHttpsPort -TempDir $ciLiveRoot
     Assert-LiveCondition ($liveHealthProbe.Ready -eq $true -and $liveHealthProbe.StatusCode -eq 200 -and $liveHealthProbe.StatusField -eq "OK" -and $liveHealthProbe.DatabaseEngine -eq "sqlite_sandbox") "LIVE-03b: Independent HTTPS GET /api/Sam_Att/health must return HTTP 200 OK with sqlite_sandbox (got HTTP=$($liveHealthProbe.StatusCode) Status=$($liveHealthProbe.StatusField) DB=$($liveHealthProbe.DatabaseEngine) Err=$($liveHealthProbe.Error))"
 
-    # Verify real initialized SQLite database file exists at SAM_ATT_SQLITE_PATH with valid SQLite format 3 header
+    # Verify real initialized SQLite database file exists at SAM_ATT_SQLITE_PATH with valid 16-byte SQLite format 3\0 header (shared-read while service is running)
     Assert-LiveCondition (Test-Path -LiteralPath $sqliteDbPath -PathType Leaf) "LIVE-03b: Live application startup must initialize real SQLite database at '$sqliteDbPath'"
-    $sqliteBytes = [System.IO.File]::ReadAllBytes($sqliteDbPath)
-    Assert-LiveCondition ($sqliteBytes.Length -ge 100) "LIVE-03b: Initialized SQLite database file must be non-empty (bytes=$($sqliteBytes.Length))"
-    $sqliteMagic = [System.Text.Encoding]::ASCII.GetString($sqliteBytes, 0, 15)
-    Assert-LiveCondition ($sqliteMagic -eq "SQLite format 3") "LIVE-03b: SQLite database header must be 'SQLite format 3' (got '$sqliteMagic')"
+    $sqliteHeaderBytes = New-Object byte[] 16
+    $sqliteFileLength = [Int64]0
+    $sqliteHeaderRead = 0
+    $sqliteStream = $null
+    try {
+        $sqliteStream = New-Object System.IO.FileStream($sqliteDbPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        $sqliteFileLength = $sqliteStream.Length
+        while ($sqliteHeaderRead -lt $sqliteHeaderBytes.Length) {
+            $chunkRead = $sqliteStream.Read($sqliteHeaderBytes, $sqliteHeaderRead, ($sqliteHeaderBytes.Length - $sqliteHeaderRead))
+            if ($chunkRead -le 0) { break }
+            $sqliteHeaderRead += $chunkRead
+        }
+    } finally {
+        if ($null -ne $sqliteStream) {
+            $sqliteStream.Dispose()
+        }
+    }
+    Assert-LiveCondition ($sqliteFileLength -ge 100) "LIVE-03b: Initialized SQLite database file must be at least 100 bytes (bytes=$sqliteFileLength)"
+    Assert-LiveCondition ($sqliteHeaderRead -eq 16) "LIVE-03b: Expected 16-byte SQLite header read from '$sqliteDbPath' (read=$sqliteHeaderRead)"
+    $sqliteMagic = [System.Text.Encoding]::ASCII.GetString($sqliteHeaderBytes, 0, 15)
+    Assert-LiveCondition ($sqliteMagic -eq "SQLite format 3" -and $sqliteHeaderBytes[15] -eq [byte]0) "LIVE-03b: SQLite database 16-byte header must be 'SQLite format 3\0' (got prefix='$sqliteMagic', byte15=$($sqliteHeaderBytes[15]))"
 
     # Verify actual installed zone ACLs via canonical SIDs (S-1-5-18 & S-1-5-32-544 FullControl)
     $liveExpectedBase = @(
