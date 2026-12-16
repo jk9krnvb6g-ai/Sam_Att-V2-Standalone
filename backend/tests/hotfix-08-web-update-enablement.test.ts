@@ -58,7 +58,10 @@ import {
   resolveApprovedReleasesPolicyPath,
   writeUpdateWorkerHeartbeat,
 } from '../src/modules/deployment/releasePolicy.ts';
-import { evaluateDeploymentReadiness } from '../src/modules/deployment/githubUpdateCenter.ts';
+import {
+  evaluateDeploymentReadiness,
+  setGitHubFetcherForTests,
+} from '../src/modules/deployment/githubUpdateCenter.ts';
 import { loadCentralConfiguration } from '../src/config/centralConfig.ts';
 import { inspectBackupAndRecoveryStatus } from '../src/modules/deployment/backupStatus.ts';
 import { createDeterministicZipBuffer } from '../src/modules/deployment/zipUtil.ts';
@@ -66,7 +69,14 @@ import {
   computeDetachedPackageTrustHmac,
   storeUploadedZipPackage,
 } from '../src/modules/deployment/universalUpdateEngine.ts';
-import { resetSqliteInstanceForTests } from '../src/database/adapter.ts';
+import {
+  ensureBaselineSystemCatalog,
+  resetSqliteInstanceForTests,
+  runMigrations,
+} from '../src/database/adapter.ts';
+import { writeReleaseManifest } from '../src/config/release.ts';
+import { createExpressApp } from '../src/app.ts';
+import { startIsolatedTestServer } from './helpers/httpTestServer.ts';
 
 function cleanupEnvVar(key: string, prev: string | undefined): void {
   if (prev === undefined) {
@@ -135,6 +145,9 @@ test('MASTER HOTFIX #08 — Web Update Center Production Enablement', async (t) 
   });
 
   await t.test('HF08-T02: Worker status is strictly truthful (OFFLINE when files/task/heartbeat missing, ONLINE only on fresh valid heartbeat)', () => {
+    const prevReqHb = process.env.SAM_ATT_REQUIRE_WORKER_HEARTBEAT;
+    delete process.env.SAM_ATT_REQUIRE_WORKER_HEARTBEAT;
+    try {
     const workerScript = path.join(UNIFIED_ROOT, 'Update', 'Engine', 'UpdateWorker.ps1');
     const regState = path.join(UNIFIED_ROOT, 'State', 'worker-registration.json');
     const hbFile = path.join(UNIFIED_ROOT, 'Update', 'state', 'worker_heartbeat.json');
@@ -211,6 +224,9 @@ test('MASTER HOTFIX #08 — Web Update Center Production Enablement', async (t) 
     assert.equal(statusOnline.taskRegistered, true);
     assert.equal(statusOnline.lastExecutionResult, 'IDLE');
     assert.equal(statusOnline.securityBoundaryOk, true);
+    } finally {
+      cleanupEnvVar('SAM_ATT_REQUIRE_WORKER_HEARTBEAT', prevReqHb);
+    }
   });
 
   await t.test('HF08-T03: Deployment readiness enforces SAM_ATT_WEB_UPDATE_ENABLED=false default and blocks when worker offline', () => {
@@ -431,5 +447,233 @@ test('MASTER HOTFIX #08 — Web Update Center Production Enablement', async (t) 
     const envExample = fs.readFileSync(path.join(repoRoot, '.env.example'), 'utf8');
     assert.ok(envExample.includes('SAM_ATT_WEB_UPDATE_ENABLED=false'));
     assert.ok(envExample.includes('SAM_ATT_DB_DUMP_PATH='));
+  });
+
+  await t.test('HF08-T07: Validation ordering preserves auth/policy/downgrade/rollback errors when Worker is offline while blocking valid enqueue until Worker is online', async () => {
+    const prevWeb = process.env.SAM_ATT_WEB_UPDATE_ENABLED;
+    const prevReqHb = process.env.SAM_ATT_REQUIRE_WORKER_HEARTBEAT;
+    const prevManifest = process.env.SAM_ATT_RELEASE_MANIFEST_PATH;
+    const prevPolicy = process.env.SAM_ATT_APPROVED_RELEASES_FILE;
+    const prevLock = process.env.SAM_ATT_DEPLOY_LOCK_FILE;
+    const prevSnap = process.env.SAM_ATT_DEPLOY_SNAPSHOT_DIR;
+    const prevHbPath = process.env.SAM_ATT_WORKER_HEARTBEAT_PATH;
+
+    const testManifestPath = path.join(UNIFIED_ROOT, 'App', 'release-manifest.json');
+    const testPolicyPath = path.join(UNIFIED_ROOT, 'Update', 'Policy', 'approved-releases.json');
+    const testLockPath = path.join(UNIFIED_ROOT, 'State', 'hf08_t07.lock');
+    const testSnapRoot = path.join(UNIFIED_ROOT, 'Backups');
+    const testHbPath = path.join(UNIFIED_ROOT, 'State', 'worker_heartbeat.json');
+    const testMirrorHbPath = path.join(UNIFIED_ROOT, 'Update', 'state', 'worker_heartbeat.json');
+    const pendingDir = path.join(UNIFIED_ROOT, 'Update', 'Requests', 'pending');
+
+    const curCommit = '1'.repeat(40);
+    const oldCommit = '0'.repeat(40);
+    const nextCommit = '2'.repeat(40);
+    const unapprovedSnapCommit = '9'.repeat(40);
+
+    process.env.SAM_ATT_WEB_UPDATE_ENABLED = 'true';
+    process.env.SAM_ATT_REQUIRE_WORKER_HEARTBEAT = 'true';
+    process.env.SAM_ATT_RELEASE_MANIFEST_PATH = testManifestPath;
+    process.env.SAM_ATT_APPROVED_RELEASES_FILE = testPolicyPath;
+    process.env.SAM_ATT_DEPLOY_LOCK_FILE = testLockPath;
+    process.env.SAM_ATT_DEPLOY_SNAPSHOT_DIR = testSnapRoot;
+    process.env.SAM_ATT_WORKER_HEARTBEAT_PATH = testHbPath;
+
+    writeReleaseManifest(
+      {
+        serviceName: 'SamAttV2Standalone',
+        version: '2.0.0',
+        releaseId: 'v2.0.0-cur',
+        commitSha: curCommit,
+        buildTimestamp: new Date().toISOString(),
+        provenance: 'hf08-t07',
+      },
+      testManifestPath
+    );
+
+    // 1. Corrupt heartbeat JSON -> OFFLINE (WORKER_HEARTBEAT_READ_ERROR)
+    fs.writeFileSync(testHbPath, '{not-valid-json', 'utf8');
+    const corruptStatus = getUpdateWorkerHeartbeatStatus();
+    assert.equal(corruptStatus.workerOnline, false);
+    assert.equal(corruptStatus.workerStatus, 'OFFLINE');
+    assert.equal(corruptStatus.reasonCode, 'WORKER_HEARTBEAT_READ_ERROR');
+
+    // Remove heartbeat files so Worker is genuinely OFFLINE
+    for (const f of [testHbPath, testMirrorHbPath]) {
+      if (fs.existsSync(f)) fs.unlinkSync(f);
+    }
+
+    // 2. Missing policy reports policyPresent=false cleanly
+    if (fs.existsSync(testPolicyPath)) fs.unlinkSync(testPolicyPath);
+    const missingPolicy = loadApprovedReleasePolicy(UNIFIED_ROOT);
+    assert.equal(missingPolicy.policyPresent, false);
+    assert.equal(missingPolicy.policy.autoUpdate, false);
+
+    // Write valid approved-releases.json with older & next forward releases (autoUpdate=false)
+    fs.writeFileSync(
+      testPolicyPath,
+      JSON.stringify(
+        {
+          schemaVersion: 1,
+          autoUpdate: false,
+          allowedRepository: 'jk9krnvb6g-ai/Sam_Att-V2-Standalone',
+          allowedBranch: 'main',
+          updatedAt: new Date().toISOString(),
+          approvedReleases: [
+            {
+              id: 'rel-older-hf08',
+              version: '1.9.9',
+              releaseTag: 'v1.9.9',
+              commitSha: oldCommit,
+              artifactSha256: 'a'.repeat(64),
+              minSchemaVersion: '006',
+              publishedAt: '2026-10-01T00:00:00Z',
+              provenance: 'ci-test',
+              notesThai: 'Older release',
+              rollbackAllowed: true,
+              releaseCapability: 'SCANNER_TIME_CAPABLE',
+            },
+            {
+              id: 'rel-next-hf08',
+              version: '2.0.1',
+              releaseTag: 'v2.0.1',
+              commitSha: nextCommit,
+              artifactSha256: 'b'.repeat(64),
+              minSchemaVersion: '006',
+              publishedAt: '2026-12-15T00:00:00Z',
+              provenance: 'ci-test',
+              notesThai: 'Next release',
+              rollbackAllowed: true,
+              releaseCapability: 'SCANNER_TIME_CAPABLE',
+            },
+          ],
+        },
+        null,
+        2
+      ),
+      'utf8'
+    );
+
+    // Prepare unapproved snapshot on disk for rollback authorization test
+    const badSnap = path.join(testSnapRoot, 'app_snapshot_hf08_unapproved');
+    fs.mkdirSync(path.join(badSnap, 'AppSnapshot', 'dist'), { recursive: true });
+    fs.writeFileSync(path.join(badSnap, 'AppSnapshot', 'dist', 'index.html'), '<html>bad</html>', 'utf8');
+    fs.writeFileSync(
+      path.join(badSnap, 'backup-manifest.json'),
+      JSON.stringify({ snapshotName: 'app_snapshot_hf08_unapproved', commitHash: unapprovedSnapCommit }),
+      'utf8'
+    );
+
+    resetSqliteInstanceForTests(process.env.SAM_ATT_SQLITE_PATH!);
+    await runMigrations();
+    await ensureBaselineSystemCatalog();
+
+    const app = createExpressApp();
+    const { server, baseUrl } = await startIsolatedTestServer(app);
+    const callJson = async (urlPath: string, body: Record<string, unknown>, token?: string) => {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Origin: baseUrl,
+      };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const resp = await fetch(`${baseUrl}${urlPath}`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+      });
+      const data = await resp.json().catch(() => ({}));
+      return { status: resp.status, data };
+    };
+
+    setGitHubFetcherForTests(async (url) => {
+      if (url.includes(`/compare/${curCommit}...${oldCommit}`)) {
+        return { ok: true, status: 200, headers: {}, json: { status: 'behind', ahead_by: 0, behind_by: 1 } };
+      }
+      if (url.includes(`/compare/${curCommit}...${nextCommit}`)) {
+        return { ok: true, status: 200, headers: {}, json: { status: 'ahead', ahead_by: 1, behind_by: 0 } };
+      }
+      return { ok: false, status: 404, headers: {}, json: {} };
+    });
+
+    try {
+      const login = await callJson('/api/Sam_Att/auth/login', {
+        username: 'admin',
+        password: 'Admin@SamAtt2026',
+      });
+      assert.equal(login.status, 200);
+      const token = String(login.data.token);
+
+      // A. Unauthorized release -> 403 RELEASE_NOT_APPROVED (not masked by offline Worker)
+      const unauthRel = await callJson(
+        '/api/Sam_Att/deployment/request-update',
+        { approvedReleaseId: 'rel-nonexistent', confirmPassword: 'Admin@SamAtt2026', impactAcknowledged: true },
+        token
+      );
+      assert.equal(unauthRel.status, 403);
+      assert.equal(unauthRel.data.error, 'RELEASE_NOT_APPROVED');
+
+      // B. Downgrade request -> 409 DOWNGRADE_NOT_ALLOWED (not masked by offline Worker)
+      const downgradeRes = await callJson(
+        '/api/Sam_Att/deployment/request-update',
+        { approvedReleaseId: 'rel-older-hf08', confirmPassword: 'Admin@SamAtt2026', impactAcknowledged: true },
+        token
+      );
+      assert.equal(downgradeRes.status, 409);
+      assert.equal(downgradeRes.data.error, 'DOWNGRADE_NOT_ALLOWED');
+
+      // C. Unapproved rollback -> 403 ROLLBACK_NOT_APPROVED (not masked by offline Worker)
+      const unapprovedRb = await callJson(
+        '/api/Sam_Att/deployment/request-rollback',
+        { snapshotDir: badSnap, confirmPassword: 'Admin@SamAtt2026', impactAcknowledged: true },
+        token
+      );
+      assert.equal(unapprovedRb.status, 403);
+      assert.equal(unapprovedRb.data.error, 'ROLLBACK_NOT_APPROVED');
+
+      // D. Valid approved forward update while Worker is OFFLINE -> blocked 409 UPDATE_WORKER_OFFLINE & nothing queued
+      const pendingBefore = fs.readdirSync(pendingDir).filter((f) => f.endsWith('.json')).length;
+      const offlineValidRes = await callJson(
+        '/api/Sam_Att/deployment/request-update',
+        { approvedReleaseId: 'rel-next-hf08', confirmPassword: 'Admin@SamAtt2026', impactAcknowledged: true },
+        token
+      );
+      assert.equal(offlineValidRes.status, 409);
+      assert.equal(offlineValidRes.data.error, 'UPDATE_WORKER_OFFLINE');
+      const pendingAfterOffline = fs.readdirSync(pendingDir).filter((f) => f.endsWith('.json')).length;
+      assert.equal(pendingAfterOffline, pendingBefore, 'Offline Worker must never allow queueing');
+
+      // E. Bring isolated Worker ONLINE with valid heartbeat -> valid approved update queues with HTTP 202
+      fs.writeFileSync(path.join(UNIFIED_ROOT, 'Update', 'Engine', 'UpdateWorker.ps1'), '# worker\n', 'utf8');
+      fs.writeFileSync(
+        path.join(UNIFIED_ROOT, 'State', 'worker-registration.json'),
+        JSON.stringify({ schemaVersion: 1, taskName: 'SamAttUpdateWorker', registered: true }),
+        'utf8'
+      );
+      writeUpdateWorkerHeartbeat({
+        workerStatus: 'ONLINE',
+        message: 'hf08-t07 online worker',
+        lastExecutionResult: 'IDLE',
+        securityBoundaryOk: true,
+        policyValid: true,
+      });
+
+      const onlineValidRes = await callJson(
+        '/api/Sam_Att/deployment/request-update',
+        { approvedReleaseId: 'rel-next-hf08', confirmPassword: 'Admin@SamAtt2026', impactAcknowledged: true },
+        token
+      );
+      assert.equal(onlineValidRes.status, 202);
+      assert.equal(onlineValidRes.data.queued, true);
+    } finally {
+      setGitHubFetcherForTests(null);
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      cleanupEnvVar('SAM_ATT_WEB_UPDATE_ENABLED', prevWeb);
+      cleanupEnvVar('SAM_ATT_REQUIRE_WORKER_HEARTBEAT', prevReqHb);
+      cleanupEnvVar('SAM_ATT_RELEASE_MANIFEST_PATH', prevManifest);
+      cleanupEnvVar('SAM_ATT_APPROVED_RELEASES_FILE', prevPolicy);
+      cleanupEnvVar('SAM_ATT_DEPLOY_LOCK_FILE', prevLock);
+      cleanupEnvVar('SAM_ATT_DEPLOY_SNAPSHOT_DIR', prevSnap);
+      cleanupEnvVar('SAM_ATT_WORKER_HEARTBEAT_PATH', prevHbPath);
+    }
   });
 });

@@ -22,6 +22,8 @@ const TEST_DB_PATH = path.join(TEST_SANDBOX_DIR, 'sandbox.sqlite');
 const TEST_POLICY_PATH = path.join(TEST_SANDBOX_DIR, 'approved-releases.json');
 const TEST_MANIFEST_PATH = path.join(TEST_SANDBOX_DIR, 'release-manifest.json');
 const TEST_ENV_PATH = path.join(TEST_SANDBOX_DIR, '.env');
+const TEST_REQUESTS_DIR = path.join(TEST_SANDBOX_DIR, 'Update', 'Requests');
+const TEST_HEARTBEAT_PATH = path.join(TEST_SANDBOX_DIR, 'Update', 'state', 'worker_heartbeat.json');
 
 const PREV_ENV_SNAPSHOT: Record<string, string | undefined> = {
   NODE_ENV: process.env.NODE_ENV,
@@ -35,6 +37,8 @@ const PREV_ENV_SNAPSHOT: Record<string, string | undefined> = {
   SAM_ATT_APPROVED_RELEASES_FILE: process.env.SAM_ATT_APPROVED_RELEASES_FILE,
   SAM_ATT_RELEASE_MANIFEST_PATH: process.env.SAM_ATT_RELEASE_MANIFEST_PATH,
   SAM_ATT_DEPLOY_SNAPSHOT_DIR: process.env.SAM_ATT_DEPLOY_SNAPSHOT_DIR,
+  SAM_ATT_DEPLOY_REQUESTS_DIR: process.env.SAM_ATT_DEPLOY_REQUESTS_DIR,
+  SAM_ATT_WORKER_HEARTBEAT_PATH: process.env.SAM_ATT_WORKER_HEARTBEAT_PATH,
   SAM_ATT_WEB_UPDATE_ENABLED: process.env.SAM_ATT_WEB_UPDATE_ENABLED,
   JWT_SECRET: process.env.JWT_SECRET,
   SCANNER_INGEST_SHARED_TOKEN: process.env.SCANNER_INGEST_SHARED_TOKEN,
@@ -64,6 +68,8 @@ process.env.SAM_ATT_ENV_PATH = TEST_ENV_PATH;
 process.env.SAM_ATT_APPROVED_RELEASES_FILE = TEST_POLICY_PATH;
 process.env.SAM_ATT_RELEASE_MANIFEST_PATH = TEST_MANIFEST_PATH;
 process.env.SAM_ATT_DEPLOY_SNAPSHOT_DIR = TEST_SANDBOX_DIR;
+process.env.SAM_ATT_DEPLOY_REQUESTS_DIR = TEST_REQUESTS_DIR;
+process.env.SAM_ATT_WORKER_HEARTBEAT_PATH = TEST_HEARTBEAT_PATH;
 process.env.JWT_SECRET = 'bug06_update_center_delivery_jwt_secret_min_32_chars_2026';
 process.env.SCANNER_INGEST_SHARED_TOKEN = 'bug06_scanner_ingest_token_min_24_chars';
 
@@ -95,6 +101,9 @@ import {
 import {
   setDeployBatRunnerForTests,
 } from '../src/modules/settings/routes.ts';
+import {
+  writeUpdateWorkerHeartbeat,
+} from '../src/modules/deployment/releasePolicy.ts';
 import { ToastProvider } from '../../frontend/src/components/common/ToastContext.tsx';
 import { DeploymentUpdateCenter } from '../../frontend/src/components/deployment/DeploymentUpdateCenter.tsx';
 import { GitHubUpdateCenter } from '../../frontend/src/components/deployment/GitHubUpdateCenter.tsx';
@@ -271,6 +280,23 @@ test('BUG-06: 3-Mode Decoupling, Exact Disabled Reasons, GitHub Asset Delivery &
 
     await t.test('1. autoUpdate=false ONLY governs Mode C and NEVER disables Mode B when web update gate is enabled and gates pass', () => {
       process.env.SAM_ATT_WEB_UPDATE_ENABLED = 'true';
+      // Initialize truthful isolated online Worker fixture matching HOTFIX #08 readiness contract
+      fs.mkdirSync(path.join(TEST_SANDBOX_DIR, 'Update', 'Engine'), { recursive: true });
+      fs.mkdirSync(path.join(TEST_SANDBOX_DIR, 'Update', 'state'), { recursive: true });
+      fs.writeFileSync(path.join(TEST_SANDBOX_DIR, 'Update', 'Engine', 'UpdateWorker.ps1'), '# isolated test worker\n', 'utf8');
+      fs.writeFileSync(
+        path.join(TEST_SANDBOX_DIR, 'Update', 'state', 'worker-registration.json'),
+        JSON.stringify({ schemaVersion: 1, taskName: 'SamAttUpdateWorker', registered: true }),
+        'utf8'
+      );
+      writeUpdateWorkerHeartbeat({
+        workerStatus: 'ONLINE',
+        message: 'isolated bug06 online worker fixture',
+        lastExecutionResult: 'IDLE',
+        securityBoundaryOk: true,
+        policyValid: true,
+      });
+
       const gh = makeGithubCheck(nextCommit, 'UPDATE_AVAILABLE');
       const readiness = evaluateDeploymentReadiness({
         actorRole: 'ADMIN',

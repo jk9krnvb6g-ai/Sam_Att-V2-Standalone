@@ -110,6 +110,7 @@ import { writeReleaseManifest, getInstalledReleaseMetadata } from '../src/config
 import {
   loadApprovedReleasePolicy,
   enqueueBoundedDeployRequest,
+  writeUpdateWorkerHeartbeat,
 } from '../src/modules/deployment/releasePolicy.ts';
 import { setDeploymentGitInspectorForTests } from '../src/modules/settings/routes.ts';
 import { setGitHubFetcherForTests } from '../src/modules/deployment/githubUpdateCenter.ts';
@@ -549,6 +550,23 @@ test('SAM-DEV V1.2 Compliance Suite (A4, A5, A7, A8 & B2-B6)', async (t) => {
       assert.equal(lowSchemaRes.data.error, 'DB_SCHEMA_VERSION_TOO_LOW');
 
       // 10. Valid approved update queued -> 202 PENDING + replay rejected -> 409 REPLAY_DETECTED
+      // Initialize truthful isolated online Worker fixture matching HOTFIX #08 readiness contract
+      fs.mkdirSync(path.join(TMP_WORK_DIR, 'Engine'), { recursive: true });
+      fs.mkdirSync(path.join(TMP_WORK_DIR, 'state'), { recursive: true });
+      fs.writeFileSync(path.join(TMP_WORK_DIR, 'Engine', 'UpdateWorker.ps1'), '# isolated v12 test worker\n', 'utf8');
+      fs.writeFileSync(
+        path.join(TMP_WORK_DIR, 'state', 'worker-registration.json'),
+        JSON.stringify({ schemaVersion: 1, taskName: 'SamAttUpdateWorker', registered: true }),
+        'utf8'
+      );
+      writeUpdateWorkerHeartbeat({
+        workerStatus: 'ONLINE',
+        message: 'isolated v12 online worker fixture',
+        lastExecutionResult: 'IDLE',
+        securityBoundaryOk: true,
+        policyValid: true,
+      });
+
       setGitHubFetcherForTests(async (url) => {
         if (url.includes(`/compare/${installedSha}...${approvedCommitSha}`)) {
           return {

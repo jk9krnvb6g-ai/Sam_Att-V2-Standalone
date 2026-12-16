@@ -2076,33 +2076,6 @@ settingsRouter.post(
         return;
       }
 
-      const workerHb = getUpdateWorkerHeartbeatStatus();
-      const requireOnlineWorker =
-        process.platform === 'win32' ||
-        process.env.SAM_ATT_REQUIRE_WORKER_HEARTBEAT === 'true' ||
-        fs.existsSync(workerHb.heartbeatPath) ||
-        workerHb.interruptedProcessingCount > 0;
-      if (workerHb.interruptedProcessingCount > 0) {
-        res.status(409).json({
-          status: 'FAILED',
-          error: 'WORKER_INTERRUPTED_RECOVERY_REQUIRED',
-          workerHeartbeat: workerHb,
-          message: `ตรวจพบคำขอที่ถูกขัดจังหวะค้างอยู่ใน processing/ (${workerHb.interruptedProcessingCount} รายการ) กรุณาให้ Worker หรือผู้ดูแลระบบกู้คืนก่อน`,
-          requestId: req.requestId,
-        });
-        return;
-      }
-      if (requireOnlineWorker && !workerHb.workerOnline) {
-        res.status(409).json({
-          status: 'FAILED',
-          error: 'UPDATE_WORKER_OFFLINE',
-          workerHeartbeat: workerHb,
-          message: `Update Worker (SamAttUpdateWorker) ไม่พร้อมทำงาน (${workerHb.reasonCode}: ${workerHb.messageThai})`,
-          requestId: req.requestId,
-        });
-        return;
-      }
-
       try {
         assertNoInfiniteUpdateRollbackLoop(resolveSnapshotRootDir(), approvedEntry.commitSha);
       } catch (loopErr: unknown) {
@@ -2210,6 +2183,34 @@ settingsRouter.post(
           // If secret cannot be resolved in an isolated unit test, worker will still re-verify ancestry directly.
           boundAncestryProof = undefined;
         }
+      }
+
+      const workerHb = getUpdateWorkerHeartbeatStatus();
+      const requireOnlineWorker =
+        process.platform === 'win32' ||
+        loadConfig().nodeEnv === 'production' ||
+        process.env.SAM_ATT_REQUIRE_WORKER_HEARTBEAT === 'true' ||
+        fs.existsSync(workerHb.heartbeatPath) ||
+        workerHb.interruptedProcessingCount > 0;
+      if (workerHb.interruptedProcessingCount > 0) {
+        res.status(409).json({
+          status: 'FAILED',
+          error: 'WORKER_INTERRUPTED_RECOVERY_REQUIRED',
+          workerHeartbeat: workerHb,
+          message: `ตรวจพบคำขอที่ถูกขัดจังหวะค้างอยู่ใน processing/ (${workerHb.interruptedProcessingCount} รายการ) กรุณาให้ Worker หรือผู้ดูแลระบบกู้คืนก่อน`,
+          requestId: req.requestId,
+        });
+        return;
+      }
+      if (requireOnlineWorker && !workerHb.workerOnline) {
+        res.status(409).json({
+          status: 'FAILED',
+          error: 'UPDATE_WORKER_OFFLINE',
+          workerHeartbeat: workerHb,
+          message: `Update Worker (SamAttUpdateWorker) ไม่พร้อมทำงาน (${workerHb.reasonCode}: ${workerHb.messageThai})`,
+          requestId: req.requestId,
+        });
+        return;
       }
 
       const jobId = generateDeployJobId('worker_upd');
@@ -2375,33 +2376,6 @@ settingsRouter.post(
         return;
       }
 
-      const workerHb = getUpdateWorkerHeartbeatStatus();
-      const requireOnlineWorker =
-        process.platform === 'win32' ||
-        process.env.SAM_ATT_REQUIRE_WORKER_HEARTBEAT === 'true' ||
-        fs.existsSync(workerHb.heartbeatPath) ||
-        workerHb.interruptedProcessingCount > 0;
-      if (workerHb.interruptedProcessingCount > 0) {
-        res.status(409).json({
-          status: 'FAILED',
-          error: 'WORKER_INTERRUPTED_RECOVERY_REQUIRED',
-          workerHeartbeat: workerHb,
-          message: `ตรวจพบคำขอที่ถูกขัดจังหวะค้างอยู่ใน processing/ (${workerHb.interruptedProcessingCount} รายการ) กรุณาให้ Worker หรือผู้ดูแลระบบกู้คืนก่อน`,
-          requestId: req.requestId,
-        });
-        return;
-      }
-      if (requireOnlineWorker && !workerHb.workerOnline) {
-        res.status(409).json({
-          status: 'FAILED',
-          error: 'UPDATE_WORKER_OFFLINE',
-          workerHeartbeat: workerHb,
-          message: `Update Worker (SamAttUpdateWorker) ไม่พร้อมทำงาน (${workerHb.reasonCode}: ${workerHb.messageThai})`,
-          requestId: req.requestId,
-        });
-        return;
-      }
-
       const activeLock = getDeployLockStatus();
       const currentDiskJob = readLatestPersistentDeployJob();
       const diskRunning =
@@ -2477,6 +2451,34 @@ settingsRouter.post(
           status: 'FAILED',
           error: errCode,
           message: rbPolicyErr instanceof Error ? rbPolicyErr.message : String(rbPolicyErr),
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const workerHb = getUpdateWorkerHeartbeatStatus();
+      const requireOnlineWorker =
+        process.platform === 'win32' ||
+        loadConfig().nodeEnv === 'production' ||
+        process.env.SAM_ATT_REQUIRE_WORKER_HEARTBEAT === 'true' ||
+        fs.existsSync(workerHb.heartbeatPath) ||
+        workerHb.interruptedProcessingCount > 0;
+      if (workerHb.interruptedProcessingCount > 0) {
+        res.status(409).json({
+          status: 'FAILED',
+          error: 'WORKER_INTERRUPTED_RECOVERY_REQUIRED',
+          workerHeartbeat: workerHb,
+          message: `ตรวจพบคำขอที่ถูกขัดจังหวะค้างอยู่ใน processing/ (${workerHb.interruptedProcessingCount} รายการ) กรุณาให้ Worker หรือผู้ดูแลระบบกู้คืนก่อน`,
+          requestId: req.requestId,
+        });
+        return;
+      }
+      if (requireOnlineWorker && !workerHb.workerOnline) {
+        res.status(409).json({
+          status: 'FAILED',
+          error: 'UPDATE_WORKER_OFFLINE',
+          workerHeartbeat: workerHb,
+          message: `Update Worker (SamAttUpdateWorker) ไม่พร้อมทำงาน (${workerHb.reasonCode}: ${workerHb.messageThai})`,
           requestId: req.requestId,
         });
         return;
@@ -4905,6 +4907,26 @@ settingsRouter.post(
         res.status(400).json({
           error: 'MISSING_PACKAGE_FILENAME',
           message: 'กรุณาระบุชื่อไฟล์แพ็กเกจที่ผ่านการตรวจสอบแล้ว',
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      // Verify package integrity and Detached Trust Anchor BEFORE worker readiness check
+      // so untrusted/tampered packages always return explicit verification errors rather than being masked
+      const preInspection = inspectUpdatePackageFile({
+        packagePath: fileName,
+        mode,
+      });
+      if (!preInspection.valid || !preInspection.approvedReleaseMatch) {
+        const primaryErr = preInspection.errors[0] || {
+          code: 'PACKAGE_VERIFICATION_FAILED',
+          messageThai: 'แพ็กเกจไม่ผ่านการตรวจสอบความถูกต้องและความน่าเชื่อถือ',
+        };
+        res.status(403).json({
+          error: primaryErr.code,
+          message: primaryErr.messageThai,
+          inspection: preInspection,
           requestId: req.requestId,
         });
         return;
