@@ -459,6 +459,21 @@ try {
                 Copy-Item -LiteralPath $candPolicy -Destination $paths.ApprovedReleasesPath -Force
             }
         }
+
+        # Stage trusted Update Worker files & verifier into Update\Engine (task registration remains explicit Administrator step)
+        $migEngineSrc = if ((-not [string]::IsNullOrWhiteSpace($candidateRoot)) -and (Test-Path -LiteralPath (Join-Path $candidateRoot "scripts\UpdateWorker.ps1") -PathType Leaf)) {
+            $candidateRoot
+        } elseif (Test-Path -LiteralPath (Join-Path $paths.ApplicationRoot "scripts\UpdateWorker.ps1") -PathType Leaf) {
+            $paths.ApplicationRoot
+        } elseif (Test-Path -LiteralPath (Join-Path $scriptRoot "scripts\UpdateWorker.ps1") -PathType Leaf) {
+            $scriptRoot
+        } else {
+            ""
+        }
+        if (-not [string]::IsNullOrWhiteSpace($migEngineSrc)) {
+            $migEngineSync = Sync-SamAttUpdateEngineFiles -Paths $paths -SourceRoot $migEngineSrc
+            [void]$executedList.Add("SYNC_UPDATE_ENGINE($($migEngineSync.CopiedFilesCount) files)")
+        }
         [void]$executedList.Add("PHASE_08_CUTOVER_FILES")
     } elseif ($Mode -eq "ServerImport") {
         if ([string]::IsNullOrWhiteSpace($SourcePackagePath) -or (-not (Test-Path -LiteralPath $SourcePackagePath -PathType Leaf))) {

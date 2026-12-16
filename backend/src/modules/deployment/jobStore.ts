@@ -942,6 +942,22 @@ export function resolveSnapshotRootDir(snapshotRootDir?: string): string {
   if (explicit) {
     return path.resolve(explicit);
   }
+  const envRoot = process.env.SAM_ATT_ROOT?.trim();
+  if (envRoot) {
+    return path.join(path.resolve(envRoot), 'Backups');
+  }
+  if (!isAutomatedTestRuntime()) {
+    const cfg = loadConfig();
+    if (cfg.paths.backupDir && fs.existsSync(cfg.paths.backupDir)) {
+      return cfg.paths.backupDir;
+    }
+    if (process.platform === 'win32') {
+      if (fs.existsSync('D:\\Backups\\Sam_Att')) {
+        return 'D:\\Backups\\Sam_Att';
+      }
+      return cfg.paths.backupDir || 'C:\\SamAttDeploySnapshots';
+    }
+  }
   if (process.platform === 'win32') {
     if (fs.existsSync('D:\\Backups\\Sam_Att')) {
       return 'D:\\Backups\\Sam_Att';

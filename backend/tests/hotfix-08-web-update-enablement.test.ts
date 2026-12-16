@@ -1,0 +1,435 @@
+/**
+ * ============================================================================
+ * MASTER HOTFIX #08 — WEB UPDATE CENTER PRODUCTION ENABLEMENT TEST SUITE
+ * File: backend/tests/hotfix-08-web-update-enablement.test.ts
+ * ============================================================================
+ * Verifies:
+ * 1. Unified SAM-DEV V1.4 Update\Policy\approved-releases.json resolution & autoUpdate=false
+ * 2. Truthful Update Worker status (never fakes ONLINE when worker files, task, or heartbeat missing)
+ * 3. Deployment readiness fail-closed defaults (SAM_ATT_WEB_UPDATE_ENABLED=false, worker offline, policy invalid)
+ * 4. Explicit MariaDB/MySQL dump tool path inspection (no auto-download, fail-closed guidance)
+ * 5. Manual ZIP upload / local package verification (rejects autoUpdate=true inside ZIP, tampered, untrusted)
+ * 6. Static PowerShell 5.1 & SAM-DEV V1.4 contracts across UpdateWorker.ps1, Register_UpdateWorker.ps1,
+ *    RootResolver.ps1, Install.ps1, Migrate.ps1, Backup.ps1, Build_SamDev_V14_Package_CI.ps1
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const TEST_ID = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+const TMP_BASE = path.join(os.tmpdir(), `sam_att_hf08_${TEST_ID}`);
+const UNIFIED_ROOT = path.join(TMP_BASE, 'Hospital Apps', 'Sam_Att');
+
+fs.mkdirSync(path.join(UNIFIED_ROOT, 'App'), { recursive: true });
+fs.mkdirSync(path.join(UNIFIED_ROOT, 'Config'), { recursive: true });
+fs.mkdirSync(path.join(UNIFIED_ROOT, 'Certs'), { recursive: true });
+fs.mkdirSync(path.join(UNIFIED_ROOT, 'State'), { recursive: true });
+fs.mkdirSync(path.join(UNIFIED_ROOT, 'Backups', 'Full'), { recursive: true });
+fs.mkdirSync(path.join(UNIFIED_ROOT, 'Backups', 'Database'), { recursive: true });
+fs.mkdirSync(path.join(UNIFIED_ROOT, 'Update', 'Engine'), { recursive: true });
+fs.mkdirSync(path.join(UNIFIED_ROOT, 'Update', 'Policy'), { recursive: true });
+fs.mkdirSync(path.join(UNIFIED_ROOT, 'Update', 'Downloads'), { recursive: true });
+fs.mkdirSync(path.join(UNIFIED_ROOT, 'Update', 'Requests', 'pending'), { recursive: true });
+fs.mkdirSync(path.join(UNIFIED_ROOT, 'Update', 'Requests', 'processing'), { recursive: true });
+fs.mkdirSync(path.join(UNIFIED_ROOT, 'Update', 'state'), { recursive: true });
+
+process.env.NODE_ENV = 'test';
+process.env.SAM_ATT_TEST_ISOLATION = 'true';
+process.env.SAM_ATT_DATA_MODE = 'REAL';
+process.env.SAM_ATT_DB_ENGINE = 'sqlite_sandbox';
+process.env.SAM_ATT_SQLITE_PATH = path.join(TMP_BASE, 'hf08.sqlite');
+process.env.SAM_ATT_ROOT = UNIFIED_ROOT;
+process.env.SAM_ATT_UNIFIED_ROOT = 'true';
+process.env.SAM_ATT_CONFIG_DIR = path.join(UNIFIED_ROOT, 'Config');
+process.env.SAM_ATT_BACKUP_DIR = path.join(UNIFIED_ROOT, 'Backups');
+process.env.SAM_ATT_DEPLOYMENTS_DIR = path.join(UNIFIED_ROOT, 'Update');
+process.env.SAM_ATT_DEPLOY_REQUESTS_DIR = path.join(UNIFIED_ROOT, 'Update', 'Requests');
+process.env.SAM_ATT_DEPLOY_JOBS_DIR = path.join(UNIFIED_ROOT, 'Update', 'state', 'deploy_jobs');
+process.env.SAM_ATT_WEB_SUBMISSIONS_DIR = path.join(UNIFIED_ROOT, 'Update', 'state', 'web_submissions');
+process.env.SAM_ATT_WEB_UPDATE_ENABLED = 'false';
+process.env.JWT_SECRET = 'hf08_isolated_test_jwt_secret_minimum_32_characters_2026';
+
+import {
+  getUpdateWorkerHeartbeatStatus,
+  loadApprovedReleasePolicy,
+  resolveApprovedReleasesPolicyPath,
+  writeUpdateWorkerHeartbeat,
+} from '../src/modules/deployment/releasePolicy.ts';
+import { evaluateDeploymentReadiness } from '../src/modules/deployment/githubUpdateCenter.ts';
+import { loadCentralConfiguration } from '../src/config/centralConfig.ts';
+import { inspectBackupAndRecoveryStatus } from '../src/modules/deployment/backupStatus.ts';
+import { createDeterministicZipBuffer } from '../src/modules/deployment/zipUtil.ts';
+import {
+  computeDetachedPackageTrustHmac,
+  storeUploadedZipPackage,
+} from '../src/modules/deployment/universalUpdateEngine.ts';
+import { resetSqliteInstanceForTests } from '../src/database/adapter.ts';
+
+function cleanupEnvVar(key: string, prev: string | undefined): void {
+  if (prev === undefined) {
+    delete process.env[key];
+  } else {
+    process.env[key] = prev;
+  }
+}
+
+test('MASTER HOTFIX #08 — Web Update Center Production Enablement', async (t) => {
+  t.after(() => {
+    try {
+      resetSqliteInstanceForTests();
+    } catch {
+      // ignore
+    }
+    try {
+      fs.rmSync(TMP_BASE, { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
+  });
+
+  await t.test('HF08-T01: Resolves unified Update/Policy/approved-releases.json and rejects autoUpdate=true', () => {
+    const prevPolicyFile = process.env.SAM_ATT_APPROVED_RELEASES_FILE;
+    const prevPolicyDir = process.env.SAM_ATT_UPDATE_POLICY_DIR;
+    delete process.env.SAM_ATT_APPROVED_RELEASES_FILE;
+    delete process.env.SAM_ATT_UPDATE_POLICY_DIR;
+
+    try {
+      const expectedPolicyPath = path.join(UNIFIED_ROOT, 'Update', 'Policy', 'approved-releases.json');
+      const policyDoc = {
+        schemaVersion: 1,
+        autoUpdate: false,
+        allowedRepository: 'jk9krnvb6g-ai/Sam_Att-V2-Standalone',
+        allowedBranch: 'main',
+        updatedAt: new Date().toISOString(),
+        approvedReleases: [],
+      };
+      fs.writeFileSync(expectedPolicyPath, JSON.stringify(policyDoc, null, 2) + '\n', 'utf8');
+
+      const resolved = resolveApprovedReleasesPolicyPath(UNIFIED_ROOT);
+      assert.equal(resolved, expectedPolicyPath);
+
+      const loaded = loadApprovedReleasePolicy(UNIFIED_ROOT);
+      assert.equal(loaded.policyPresent, true);
+      assert.equal(loaded.policyValid, true);
+      assert.equal(loaded.policy.autoUpdate, false);
+
+      // Tampering autoUpdate=true must fail closed
+      fs.writeFileSync(
+        expectedPolicyPath,
+        JSON.stringify({ ...policyDoc, autoUpdate: true }, null, 2) + '\n',
+        'utf8'
+      );
+      const invalidLoaded = loadApprovedReleasePolicy(UNIFIED_ROOT);
+      assert.equal(invalidLoaded.policyValid, false);
+      assert.match(invalidLoaded.policyError || '', /POLICY_AUTO_UPDATE_FORBIDDEN/);
+
+      // Restore valid autoUpdate=false policy
+      fs.writeFileSync(expectedPolicyPath, JSON.stringify(policyDoc, null, 2) + '\n', 'utf8');
+    } finally {
+      cleanupEnvVar('SAM_ATT_APPROVED_RELEASES_FILE', prevPolicyFile);
+      cleanupEnvVar('SAM_ATT_UPDATE_POLICY_DIR', prevPolicyDir);
+    }
+  });
+
+  await t.test('HF08-T02: Worker status is strictly truthful (OFFLINE when files/task/heartbeat missing, ONLINE only on fresh valid heartbeat)', () => {
+    const workerScript = path.join(UNIFIED_ROOT, 'Update', 'Engine', 'UpdateWorker.ps1');
+    const regState = path.join(UNIFIED_ROOT, 'State', 'worker-registration.json');
+    const hbFile = path.join(UNIFIED_ROOT, 'Update', 'state', 'worker_heartbeat.json');
+    const rootHbFile = path.join(UNIFIED_ROOT, 'State', 'worker_heartbeat.json');
+
+    for (const f of [workerScript, regState, hbFile, rootHbFile]) {
+      if (fs.existsSync(f)) fs.unlinkSync(f);
+    }
+
+    // 1. Missing worker files -> OFFLINE (WORKER_FILES_MISSING), NEVER workerOnline=true
+    const statusMissingFiles = getUpdateWorkerHeartbeatStatus();
+    assert.equal(statusMissingFiles.workerOnline, false);
+    assert.equal(statusMissingFiles.workerStatus, 'OFFLINE');
+    assert.equal(statusMissingFiles.workerFilesPresent, false);
+    assert.equal(statusMissingFiles.reasonCode, 'WORKER_FILES_MISSING');
+
+    // 2. Worker files present, task not registered -> OFFLINE (WORKER_TASK_NOT_REGISTERED)
+    fs.writeFileSync(workerScript, '# stub worker\n', 'utf8');
+    const statusUnregistered = getUpdateWorkerHeartbeatStatus();
+    assert.equal(statusUnregistered.workerOnline, false);
+    assert.equal(statusUnregistered.workerStatus, 'OFFLINE');
+    assert.equal(statusUnregistered.workerFilesPresent, true);
+    assert.equal(statusUnregistered.reasonCode, 'WORKER_TASK_NOT_REGISTERED');
+
+    // 3. Task registered, but no heartbeat yet -> OFFLINE (WORKER_HEARTBEAT_MISSING)
+    fs.writeFileSync(
+      regState,
+      JSON.stringify({ schemaVersion: 1, taskName: 'SamAttUpdateWorker', registered: true }),
+      'utf8'
+    );
+    const statusNoHb = getUpdateWorkerHeartbeatStatus();
+    assert.equal(statusNoHb.workerOnline, false);
+    assert.equal(statusNoHb.workerStatus, 'OFFLINE');
+    assert.equal(statusNoHb.taskRegistered, true);
+    assert.equal(statusNoHb.reasonCode, 'WORKER_HEARTBEAT_MISSING');
+
+    // 4. Stale heartbeat -> STALE (workerOnline=false)
+    writeUpdateWorkerHeartbeat({
+      workerStatus: 'ONLINE',
+      heartbeatAt: new Date(Date.now() - 3600 * 1000).toISOString(),
+      message: 'stale test',
+      securityBoundaryOk: true,
+      policyValid: true,
+    });
+    const statusStale = getUpdateWorkerHeartbeatStatus({ maxAgeMs: 60_000 });
+    assert.equal(statusStale.workerOnline, false);
+    assert.equal(statusStale.workerStatus, 'STALE');
+    assert.equal(statusStale.reasonCode, 'WORKER_HEARTBEAT_STALE');
+
+    // 5. Security boundary failure in heartbeat -> OFFLINE (WORKER_SECURITY_BOUNDARY_FAILED)
+    writeUpdateWorkerHeartbeat({
+      workerStatus: 'ONLINE',
+      message: 'boundary failed',
+      securityBoundaryOk: false,
+      policyValid: true,
+    });
+    const statusBadBoundary = getUpdateWorkerHeartbeatStatus();
+    assert.equal(statusBadBoundary.workerOnline, false);
+    assert.equal(statusBadBoundary.reasonCode, 'WORKER_SECURITY_BOUNDARY_FAILED');
+
+    // 6. Fresh valid heartbeat -> ONLINE (workerOnline=true)
+    writeUpdateWorkerHeartbeat({
+      workerStatus: 'ONLINE',
+      message: 'healthy idle',
+      lastExecutionResult: 'IDLE',
+      securityBoundaryOk: true,
+      policyValid: true,
+    });
+    const statusOnline = getUpdateWorkerHeartbeatStatus();
+    assert.equal(statusOnline.workerOnline, true);
+    assert.equal(statusOnline.workerStatus, 'ONLINE');
+    assert.equal(statusOnline.reasonCode, 'WORKER_ONLINE');
+    assert.equal(statusOnline.workerFilesPresent, true);
+    assert.equal(statusOnline.taskRegistered, true);
+    assert.equal(statusOnline.lastExecutionResult, 'IDLE');
+    assert.equal(statusOnline.securityBoundaryOk, true);
+  });
+
+  await t.test('HF08-T03: Deployment readiness enforces SAM_ATT_WEB_UPDATE_ENABLED=false default and blocks when worker offline', () => {
+    const prevWeb = process.env.SAM_ATT_WEB_UPDATE_ENABLED;
+    const prevReqHb = process.env.SAM_ATT_REQUIRE_WORKER_HEARTBEAT;
+    const hbFile = path.join(UNIFIED_ROOT, 'Update', 'state', 'worker_heartbeat.json');
+    if (fs.existsSync(hbFile)) fs.unlinkSync(hbFile);
+
+    try {
+      process.env.SAM_ATT_WEB_UPDATE_ENABLED = 'false';
+      const defaultReadiness = evaluateDeploymentReadiness({
+        actorRole: 'ADMIN',
+        githubCheck: null,
+        dbInspection: {
+          appliedMigrations: [{ version: '006', filename: '006.sql', checksum: 'a', appliedAt: new Date().toISOString() }],
+          pendingMigrations: [],
+          checksumMismatches: [],
+          migrationsTablePresent: true,
+        } as any,
+        combinedPendingMigrations: [],
+        hasCustomDeployRunner: true,
+      });
+      assert.equal(defaultReadiness.canDeploy, false);
+      const gateCheck = defaultReadiness.checks.find((c) => c.id === 'WEB_UPDATE_GATE');
+      assert.equal(gateCheck?.status, 'FAIL');
+      const policyCheck = defaultReadiness.checks.find((c) => c.id === 'APPROVED_RELEASE_POLICY');
+      assert.ok(policyCheck, 'APPROVED_RELEASE_POLICY check must be present');
+
+      // Enabling web update without worker heartbeat when required must FAIL closed
+      process.env.SAM_ATT_WEB_UPDATE_ENABLED = 'true';
+      process.env.SAM_ATT_REQUIRE_WORKER_HEARTBEAT = 'true';
+      const offlineReadiness = evaluateDeploymentReadiness({
+        actorRole: 'ADMIN',
+        githubCheck: null,
+        dbInspection: {
+          appliedMigrations: [{ version: '006', filename: '006.sql', checksum: 'a', appliedAt: new Date().toISOString() }],
+          pendingMigrations: [],
+          checksumMismatches: [],
+          migrationsTablePresent: true,
+        } as any,
+        combinedPendingMigrations: [],
+        hasCustomDeployRunner: true,
+      });
+      assert.equal(offlineReadiness.canDeploy, false);
+      const workerCheck = offlineReadiness.checks.find((c) => c.id === 'UPDATE_WORKER_STATUS');
+      assert.equal(workerCheck?.status, 'FAIL');
+      assert.equal(workerCheck?.blocking, true);
+    } finally {
+      cleanupEnvVar('SAM_ATT_WEB_UPDATE_ENABLED', prevWeb);
+      cleanupEnvVar('SAM_ATT_REQUIRE_WORKER_HEARTBEAT', prevReqHb);
+    }
+  });
+
+  await t.test('HF08-T04: Explicit MariaDB/MySQL dump tool path inspection fails closed when missing and succeeds when valid', async () => {
+    const prevDump = process.env.SAM_ATT_DB_DUMP_PATH;
+    const prevPath = process.env.PATH;
+    try {
+      // 1. Missing explicit path -> fails closed cleanly
+      process.env.SAM_ATT_DB_DUMP_PATH = path.join(TMP_BASE, 'does-not-exist-mariadb-dump.exe');
+      const cfgMissing = loadCentralConfiguration({ applicationRoot: UNIFIED_ROOT, forceUnifiedMode: true });
+      assert.equal(cfgMissing.domains.database.dumpExecutablePath, process.env.SAM_ATT_DB_DUMP_PATH);
+
+      const statusMissing = await inspectBackupAndRecoveryStatus();
+      assert.equal(statusMissing.databaseBackups.dumpToolConfigured, true);
+      assert.equal(statusMissing.databaseBackups.dumpToolAvailable, false);
+      assert.equal(statusMissing.databaseBackups.dumpToolSource, 'ENV_SAM_ATT_DB_DUMP_PATH');
+      assert.ok(statusMissing.databaseBackups.dumpToolGuidanceThai);
+
+      // 2. Empty PATH and no explicit path -> NOT_FOUND with actionable Thai guidance
+      delete process.env.SAM_ATT_DB_DUMP_PATH;
+      process.env.PATH = '';
+      const statusNoPath = await inspectBackupAndRecoveryStatus();
+      assert.equal(statusNoPath.databaseBackups.dumpToolAvailable, false);
+      assert.equal(statusNoPath.databaseBackups.dumpToolSource, 'NOT_FOUND');
+      assert.match(statusNoPath.databaseBackups.dumpToolGuidanceThai || '', /SAM_ATT_DB_DUMP_PATH/);
+
+      // 3. Valid explicit file -> dumpToolAvailable=true
+      const fakeDumpBin = path.join(TMP_BASE, 'mariadb-dump.exe');
+      fs.writeFileSync(fakeDumpBin, 'binary-placeholder', 'utf8');
+      process.env.SAM_ATT_DB_DUMP_PATH = fakeDumpBin;
+      const statusValid = await inspectBackupAndRecoveryStatus();
+      assert.equal(statusValid.databaseBackups.dumpToolConfigured, true);
+      assert.equal(statusValid.databaseBackups.dumpToolAvailable, true);
+      assert.equal(statusValid.databaseBackups.dumpToolPath, fakeDumpBin);
+      assert.equal(statusValid.databaseBackups.dumpToolGuidanceThai, null);
+    } finally {
+      cleanupEnvVar('SAM_ATT_DB_DUMP_PATH', prevDump);
+      cleanupEnvVar('PATH', prevPath);
+    }
+  });
+
+  await t.test('HF08-T05: Manual ZIP upload rejects embedded autoUpdate=true even with detached trust anchor', () => {
+    const trustKey = 'hf08_detached_trust_hmac_secret_2026_test_key';
+    const policyDir = path.join(UNIFIED_ROOT, 'Update', 'Policy');
+    fs.writeFileSync(path.join(policyDir, 'release-trust.key'), trustKey, 'utf8');
+
+    const commitSha = 'a'.repeat(40);
+    const badZip = createDeterministicZipBuffer([
+      {
+        path: 'application-manifest.json',
+        content: JSON.stringify({
+          applicationId: 'sam-att-v2-standalone',
+          applicationName: 'Sam_Att V2 Standalone',
+          serviceName: 'SamAttV2Standalone',
+          architectureStandard: 'SAM-DEV V1.4',
+          version: '2.0.1',
+        }),
+      },
+      {
+        path: 'release-manifest.json',
+        content: JSON.stringify({
+          applicationId: 'sam-att-v2-standalone',
+          version: '2.0.1',
+          releaseTag: 'v2.0.1',
+          commitSha,
+          minSchemaVersion: '006',
+        }),
+      },
+      {
+        path: 'Update/Policy/approved-releases.json',
+        content: JSON.stringify({
+          schemaVersion: 1,
+          autoUpdate: true,
+          allowedRepository: 'jk9krnvb6g-ai/Sam_Att-V2-Standalone',
+          allowedBranch: 'main',
+          approvedReleases: [],
+        }),
+      },
+    ]);
+
+    const archiveSha = crypto.createHash('sha256').update(badZip).digest('hex');
+    const hmac = computeDetachedPackageTrustHmac(
+      {
+        applicationId: 'sam-att-v2-standalone',
+        version: '2.0.1',
+        commitSha,
+        archiveSha256: archiveSha,
+      },
+      trustKey
+    );
+    fs.writeFileSync(
+      path.join(policyDir, 'bad-autoupdate.zip.trust.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        applicationId: 'sam-att-v2-standalone',
+        version: '2.0.1',
+        commitSha,
+        archiveSha256: archiveSha,
+        hmacSha256: hmac,
+      }),
+      'utf8'
+    );
+
+    const res = storeUploadedZipPackage({
+      originalFileName: 'bad-autoupdate.zip',
+      zipBuffer: badZip,
+      applicationRoot: UNIFIED_ROOT,
+    });
+    assert.equal(res.inspection.valid, false);
+    assert.ok(
+      res.inspection.errors.some((e) => e.code === 'POLICY_AUTO_UPDATE_FORBIDDEN'),
+      'Embedded autoUpdate=true inside ZIP must be rejected'
+    );
+  });
+
+  await t.test('HF08-T06: PowerShell 5.1 & SAM-DEV V1.4 static contracts across all HOTFIX #08 modified scripts', () => {
+    const repoRoot = process.cwd();
+    const psFiles = [
+      'scripts/RootResolver.ps1',
+      'scripts/Install.ps1',
+      'scripts/Migrate.ps1',
+      'scripts/Backup.ps1',
+      'scripts/Register_UpdateWorker.ps1',
+      'scripts/UpdateWorker.ps1',
+      'scripts/Build_SamDev_V14_Package_CI.ps1',
+      'scripts/Test_Live_Lifecycle_CI.ps1',
+    ];
+
+    for (const rel of psFiles) {
+      const fullPath = path.join(repoRoot, rel);
+      const rawBuf = fs.readFileSync(fullPath);
+      assert.ok(
+        !(rawBuf[0] === 0xef && rawBuf[1] === 0xbb && rawBuf[2] === 0xbf),
+        `${rel} must not contain UTF-8 BOM`
+      );
+      const text = rawBuf.toString('utf8');
+      assert.equal(
+        /[^\x00-\x7F]/.test(text),
+        false,
+        `${rel} must contain strict 7-bit ASCII characters for Windows PowerShell 5.1`
+      );
+      assert.equal(
+        /::new\(/.test(text),
+        false,
+        `${rel} must not use ::new(...) syntax (PS 5.1 compatibility)`
+      );
+    }
+
+    const regText = fs.readFileSync(path.join(repoRoot, 'scripts/Register_UpdateWorker.ps1'), 'utf8');
+    assert.ok(regText.includes('ValidateSet("Register", "Repair", "Verify", "Unregister")'));
+    assert.ok(regText.includes('Test-SamAttWorkerSecurityBoundary'));
+    assert.ok(regText.includes('Resolve-SamAttAclPrincipalSid'));
+    assert.ok(regText.includes('(OI)(CI)(RX,W)'));
+    assert.ok(regText.includes('scripts\\ReleaseIdentity.ps1'));
+    assert.ok(regText.includes('Join-Path $PSHOME "powershell.exe"'));
+    assert.ok(!regText.includes('D:\\Deployments\\Sam_Att\\worker'));
+
+    const workerText = fs.readFileSync(path.join(repoRoot, 'scripts/UpdateWorker.ps1'), 'utf8');
+    assert.ok(workerText.includes('[switch]$SingleRun'));
+    assert.ok(workerText.includes('Write-UpdateHistoryEntry'));
+    assert.ok(workerText.includes('POLICY_AUTO_UPDATE_FORBIDDEN'));
+
+    const rootResText = fs.readFileSync(path.join(repoRoot, 'scripts/RootResolver.ps1'), 'utf8');
+    assert.ok(rootResText.includes('function Sync-SamAttUpdateEngineFiles'));
+    assert.ok(rootResText.includes('function Resolve-SamAttDatabaseToolPath'));
+    assert.ok(rootResText.includes('function Test-SamAttWorkerSecurityBoundary'));
+
+    const envExample = fs.readFileSync(path.join(repoRoot, '.env.example'), 'utf8');
+    assert.ok(envExample.includes('SAM_ATT_WEB_UPDATE_ENABLED=false'));
+    assert.ok(envExample.includes('SAM_ATT_DB_DUMP_PATH='));
+  });
+});

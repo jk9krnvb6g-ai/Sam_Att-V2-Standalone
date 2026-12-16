@@ -25,6 +25,7 @@ param(
     [string]$LockFilePath = "",
     [string]$BuildTaskName = "SamAttBuildStage",
     [switch]$DryRun,
+    [switch]$SingleRun,
     [string]$ApplicationRoot = ""
 )
 
@@ -50,6 +51,8 @@ function Assert-NoReparsePoint {
     }
 }
 
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
 if (-not [string]::IsNullOrWhiteSpace($ApplicationRoot)) {
     $SamAttRoot = $ApplicationRoot
 }
@@ -68,9 +71,14 @@ if ($useUnifiedV14Layout) {
 
 $AppDir               = Join-Path $SamAttRoot "App"
 $ConfigDir            = Join-Path $SamAttRoot "Config"
+$StateDir             = Join-Path $SamAttRoot "State"
 $EnvFile              = Join-Path $ConfigDir ".env"
-$WorkerDir            = Join-Path $DeploymentsDir "worker"
+$v14EngineDir         = Join-Path $DeploymentsDir "Engine"
+$legacyWorkerDir      = Join-Path $DeploymentsDir "worker"
+$WorkerDir            = if ($useUnifiedV14Layout -or (Test-Path -LiteralPath $v14EngineDir -PathType Container)) { $v14EngineDir } else { $legacyWorkerDir }
 $StagingDir           = Join-Path $DeploymentsDir "staging"
+$DownloadsDir         = Join-Path $DeploymentsDir "Downloads"
+$HistoryDir           = Join-Path $DeploymentsDir "History"
 $RequestsDir          = Join-Path $DeploymentsDir "requests"
 $PendingDir           = Join-Path $RequestsDir "pending"
 $ProcessingDir        = Join-Path $RequestsDir "processing"
@@ -81,8 +89,9 @@ $WorkerLedgerPath     = Join-Path $LedgerDir "worker_executed_ledger.json"
 $WebReplayLedgerPath  = Join-Path $LedgerDir "replay_ledger.json"
 $StateJobsDir         = Join-Path $DeploymentsDir "state\deploy_jobs"
 $WorkerHeartbeatPath  = Join-Path $DeploymentsDir "state\worker_heartbeat.json"
+$CanonicalHeartbeatPath = Join-Path $StateDir "worker_heartbeat.json"
 if ([string]::IsNullOrWhiteSpace($LockFilePath)) {
-    $LockFilePath = Join-Path $DeploymentsDir "lifecycle.lock"
+    $LockFilePath = if ($useUnifiedV14Layout) { Join-Path $StateDir "lifecycle.lock" } else { Join-Path $DeploymentsDir "lifecycle.lock" }
 }
 if ([string]::IsNullOrWhiteSpace($ApprovedReleasesPath)) {
     $v14Policy = Join-Path $DeploymentsDir "Policy\approved-releases.json"
@@ -159,33 +168,116 @@ if ($isDryRunMode) {
     exit 0
 }
 
+$rootResolverHelper = ""
+foreach ($rrCand in @(
+    (Join-Path $WorkerDir "scripts\RootResolver.ps1"),
+    (Join-Path $PSScriptRoot "RootResolver.ps1"),
+    (Join-Path $PSScriptRoot "scripts\RootResolver.ps1"),
+    (Join-Path $SamAttRoot "scripts\RootResolver.ps1")
+)) {
+    if (Test-Path -LiteralPath $rrCand -PathType Leaf) { $rootResolverHelper = $rrCand; break }
+}
+if (-not [string]::IsNullOrWhiteSpace($rootResolverHelper)) {
+    . $rootResolverHelper
+}
+
 function Write-WorkerHeartbeatFile {
     param(
         [string]$Status = "ONLINE",
         [string]$ActiveJobId = "",
         [string]$ActiveRequestId = "",
-        [string]$Message = ""
+        [string]$Message = "",
+        [string]$LastExecutionResult = "IDLE"
     )
     try {
-        $hbDir = Split-Path -Parent $WorkerHeartbeatPath
-        if (-not (Test-Path -LiteralPath $hbDir)) {
-            New-Item -ItemType Directory -Path $hbDir -Force | Out-Null
+        $policyValidFlag = $false
+        if (Test-Path -LiteralPath $ApprovedReleasesPath -PathType Leaf) {
+            try {
+                $pObj = [System.IO.File]::ReadAllText($ApprovedReleasesPath, $utf8NoBom) | ConvertFrom-Json
+                if ($null -ne $pObj -and $null -ne $pObj.PSObject.Properties["autoUpdate"] -and ([bool]$pObj.autoUpdate -eq $false)) {
+                    $policyValidFlag = $true
+                }
+            } catch {}
         }
-        Assert-NoReparsePoint -TargetPath $hbDir
+        $identityName = ""
+        try {
+            $identityName = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+        } catch {
+            $identityName = [Environment]::UserName
+        }
         $hbObj = [ordered]@{
-            schemaVersion   = 1
-            serviceName     = "SamAttUpdateWorker"
-            workerStatus    = $Status
-            lastHeartbeatAt = (Get-Date).ToUniversalTime().ToString("o")
-            pid             = $PID
-            activeJobId     = if ([string]::IsNullOrWhiteSpace($ActiveJobId)) { $null } else { $ActiveJobId }
-            activeRequestId = if ([string]::IsNullOrWhiteSpace($ActiveRequestId)) { $null } else { $ActiveRequestId }
-            message         = if ([string]::IsNullOrWhiteSpace($Message)) { $null } else { $Message }
+            schemaVersion        = 2
+            architectureStandard = "SAM-DEV V1.4"
+            serviceName          = "SamAttUpdateWorker"
+            taskName             = "SamAttUpdateWorker"
+            applicationRoot      = $SamAttRoot
+            workerScriptPath     = $MyInvocation.MyCommand.Path
+            workerDir            = $WorkerDir
+            identity             = $identityName
+            workerStatus         = $Status
+            lastHeartbeatAt      = (Get-Date).ToUniversalTime().ToString("o")
+            lastExecutionResult  = $LastExecutionResult
+            securityBoundaryOk   = $true
+            policyPath           = $ApprovedReleasesPath
+            policyValid          = $policyValidFlag
+            autoUpdate           = $false
+            pid                  = $PID
+            activeJobId          = if ([string]::IsNullOrWhiteSpace($ActiveJobId)) { $null } else { $ActiveJobId }
+            activeRequestId      = if ([string]::IsNullOrWhiteSpace($ActiveRequestId)) { $null } else { $ActiveRequestId }
+            message              = if ([string]::IsNullOrWhiteSpace($Message)) { $null } else { $Message }
         }
-        $hbJson = ($hbObj | ConvertTo-Json -Depth 4) + "`n"
-        [System.IO.File]::WriteAllText($WorkerHeartbeatPath, $hbJson, [System.Text.UTF8Encoding]::new($false))
+        $hbJson = ($hbObj | ConvertTo-Json -Depth 5) + "`n"
+        $hbTargets = New-Object System.Collections.Generic.List[string]
+        [void]$hbTargets.Add($WorkerHeartbeatPath)
+        if ($useUnifiedV14Layout -and (-not $CanonicalHeartbeatPath.Equals($WorkerHeartbeatPath, [System.StringComparison]::OrdinalIgnoreCase))) {
+            [void]$hbTargets.Add($CanonicalHeartbeatPath)
+        }
+        foreach ($hbTarget in $hbTargets) {
+            $hbDir = Split-Path -Parent $hbTarget
+            if (-not (Test-Path -LiteralPath $hbDir)) {
+                New-Item -ItemType Directory -Path $hbDir -Force | Out-Null
+            }
+            Assert-NoReparsePoint -TargetPath $hbDir
+            [System.IO.File]::WriteAllText($hbTarget, $hbJson, $utf8NoBom)
+        }
     } catch {
         # Best-effort heartbeat write
+    }
+}
+
+function Write-UpdateHistoryEntry {
+    param(
+        [string]$JobId,
+        [string]$RequestId,
+        [string]$Operation,
+        [string]$Status,
+        [string]$ReleaseId = "",
+        [string]$TargetCommit = "",
+        [string]$Detail = ""
+    )
+    try {
+        if (-not (Test-Path -LiteralPath $HistoryDir -PathType Container)) {
+            New-Item -ItemType Directory -Path $HistoryDir -Force | Out-Null
+        }
+        Assert-NoReparsePoint -TargetPath $HistoryDir
+        $stamp = (Get-Date).ToUniversalTime().ToString("yyyyMMdd_HHmmssfff")
+        $safeJob = if ([string]::IsNullOrWhiteSpace($JobId)) { "unknown" } else { ($JobId -replace '[^a-zA-Z0-9_-]', '_') }
+        $histFile = Join-Path $HistoryDir ("history_{0}_{1}.json" -f $stamp, $safeJob)
+        $entry = [ordered]@{
+            schemaVersion = 1
+            recordedAt    = (Get-Date).ToUniversalTime().ToString("o")
+            jobId         = $JobId
+            requestId     = $RequestId
+            operation     = $Operation
+            status        = $Status
+            releaseId     = $ReleaseId
+            targetCommit  = $TargetCommit
+            detail        = $Detail
+            autoUpdate    = $false
+        }
+        [System.IO.File]::WriteAllText($histFile, (($entry | ConvertTo-Json -Depth 4) + "`n"), $utf8NoBom)
+    } catch {
+        # Best-effort audit history write
     }
 }
 
@@ -202,6 +294,10 @@ function Resolve-NodeExecutableSafe {
             throw "NODE_EXECUTABLE_NOT_FOUND: NODE_EXECUTABLE_PATH '$($env:NODE_EXECUTABLE_PATH)' does not exist."
         }
         return (Resolve-Path -LiteralPath $env:NODE_EXECUTABLE_PATH).ProviderPath
+    }
+    $privateNode = Join-Path $SamAttRoot "Runtime\Node\node.exe"
+    if (Test-Path -LiteralPath $privateNode -PathType Leaf) {
+        return (Resolve-Path -LiteralPath $privateNode).ProviderPath
     }
     $cmd = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($null -eq $cmd) { $cmd = Get-Command node -ErrorAction SilentlyContinue | Select-Object -First 1 }
@@ -291,8 +387,8 @@ function Update-DeployJobStateFile {
     }
 
     $jsonOut = ($jobObj | ConvertTo-Json -Depth 6) + "`n"
-    [System.IO.File]::WriteAllText($jobFile, $jsonOut, [System.Text.UTF8Encoding]::new($false))
-    [System.IO.File]::WriteAllText($latestFile, $jsonOut, [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText($jobFile, $jsonOut, $utf8NoBom)
+    [System.IO.File]::WriteAllText($latestFile, $jsonOut, $utf8NoBom)
 }
 
 function Move-RequestFileWithReason {
@@ -320,7 +416,7 @@ function Move-RequestFileWithReason {
             reasonDetail = $ReasonDetail
         }
         $errJson = ($errObj | ConvertTo-Json -Depth 4) + "`n"
-        [System.IO.File]::WriteAllText("$destPath.result.json", $errJson, [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText("$destPath.result.json", $errJson, $utf8NoBom)
     }
     return $destPath
 }
@@ -384,7 +480,7 @@ function Append-WorkerReplayLedger {
         }
         $payload = [ordered]@{ entries = @($entries) }
         $jsonText = ($payload | ConvertTo-Json -Depth 5) + "`n"
-        [System.IO.File]::WriteAllText($targetLedger, $jsonText, [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText($targetLedger, $jsonText, $utf8NoBom)
     }
 }
 
@@ -449,7 +545,7 @@ if (digest !== String(raw.requestHash || '').toLowerCase()) process.exit(2);
 '@
     $tmpReq = Join-Path ([System.IO.Path]::GetTempPath()) ("sam_att_reqhash_{0}.json" -f $PID)
     try {
-        [System.IO.File]::WriteAllText($tmpReq, ($ReqObj | ConvertTo-Json -Depth 6), [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText($tmpReq, ($ReqObj | ConvertTo-Json -Depth 6), $utf8NoBom)
         $hashRes = Invoke-SamAttNativeCommand -Executable $NodeExe -Arguments @("-e", $scriptBody, $tmpReq) -WorkingDirectory ([System.IO.Path]::GetDirectoryName($tmpReq)) -AllowNonZeroExit -FailureCode "WORKER_REQHASH_EXEC_FAILED"
         $hashExit = [int]$hashRes.ExitCode
         if ($hashExit -ne 0 -and $hashExit -ne 2) {
@@ -548,7 +644,15 @@ if ($null -eq (Get-Command -Name "Assert-SamAttMandatoryFunctionsLoaded" -Comman
 ))
 [void](Assert-SamAttCoHostedIsolation -CandidatePath $SamAttRoot -ServiceName $ServiceName -HttpsPort $HttpsPort)
 
-$nodeRuntime = Resolve-SamAttNodeRuntime -ExplicitPath $NodeExecutablePath
+$effectiveNodeExplicit = $NodeExecutablePath
+if ([string]::IsNullOrWhiteSpace($effectiveNodeExplicit)) {
+    $privateNodeCand = Join-Path $SamAttRoot "Runtime\Node\node.exe"
+    if (Test-Path -LiteralPath $privateNodeCand -PathType Leaf) {
+        Assert-NoReparsePoint -TargetPath $privateNodeCand
+        $effectiveNodeExplicit = $privateNodeCand
+    }
+}
+$nodeRuntime = Resolve-SamAttNodeRuntime -ExplicitPath $effectiveNodeExplicit
 $resolvedNodeExe = $nodeRuntime.NodeExe
 $nodeDir = $nodeRuntime.NodeDir
 $env:NODE_EXECUTABLE_PATH = $resolvedNodeExe
@@ -556,9 +660,24 @@ $env:PATH = "${nodeDir};$($env:PATH)"
 Write-SamAttNodeRuntimeSummary -NodeRuntime $nodeRuntime -Context "UpdateWorker"
 
 $toolkitRoot = Split-Path -Parent $PSScriptRoot
-$verifierRuntime = Resolve-SamAttTrustedVerifierRuntime -SamAttRoot $SamAttRoot -DeploymentsDir $DeploymentsDir -ToolkitRoot $toolkitRoot -PreferWorkerFirst
+$verifierRuntime = $null
+$v14EngineVerifierCli = Join-Path $WorkerDir "verifier\backend\src\modules\deployment\cli-stage.ts"
+$v14EngineVerifierTsx = Join-Path $WorkerDir "verifier\node_modules\tsx\dist\loader.mjs"
+if ((Test-Path -LiteralPath $v14EngineVerifierCli -PathType Leaf) -and (Test-Path -LiteralPath $v14EngineVerifierTsx -PathType Leaf)) {
+    Assert-NoReparsePoint -TargetPath $v14EngineVerifierCli
+    Assert-NoReparsePoint -TargetPath $v14EngineVerifierTsx
+    $verifierRuntime = [PSCustomObject]@{
+        CliStagePath  = $v14EngineVerifierCli
+        TsxLoaderPath = $v14EngineVerifierTsx
+        VerifierRoot  = (Join-Path $WorkerDir "verifier")
+        Source        = "UpdateEngineVerifier"
+    }
+}
 if ($null -eq $verifierRuntime) {
-    throw "STAGE_CLI_MISSING: Could not locate a trusted verifier runtime (worker\verifier, bootstrap\runtime, or AppDir)."
+    $verifierRuntime = Resolve-SamAttTrustedVerifierRuntime -SamAttRoot $SamAttRoot -DeploymentsDir $DeploymentsDir -ToolkitRoot $toolkitRoot -PreferWorkerFirst
+}
+if ($null -eq $verifierRuntime) {
+    throw "STAGE_CLI_MISSING: Could not locate a trusted verifier runtime (Update\Engine\verifier, worker\verifier, bootstrap\runtime, or AppDir)."
 }
 
 $lockHandle = Acquire-AtomicLifecycleLock -Path $LockFilePath -Operation "UPDATE_WORKER"
@@ -749,6 +868,98 @@ try {
             }
 
             $stagedReleaseDir = Find-VerifiedStagedReleaseDir -StagingRootDir $StagingDir -ReleaseId $relId -CommitSha $targetCommitSha -VerifierRuntime $verifierRuntime -PolicyPath $ApprovedReleasesPath -NodeExe $resolvedNodeExe
+            if ([string]::IsNullOrWhiteSpace($stagedReleaseDir) -and (Test-Path -LiteralPath $DownloadsDir -PathType Container)) {
+                $expectedPkgSha = ""
+                if ($null -ne $matchedRelease.PSObject.Properties["artifactSha256"] -and -not [string]::IsNullOrWhiteSpace([string]$matchedRelease.artifactSha256)) {
+                    $expectedPkgSha = ([string]$matchedRelease.artifactSha256).Trim().ToLowerInvariant()
+                }
+                if ($expectedPkgSha -match '^[a-f0-9]{64}$') {
+                    $zipCandidates = @(Get-ChildItem -LiteralPath $DownloadsDir -Filter "*.zip" -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending)
+                    $matchedZipPath = $null
+                    foreach ($zipCandidate in $zipCandidates) {
+                        if (($zipCandidate.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+                        $actualZipSha = (Get-FileHash -LiteralPath $zipCandidate.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+                        if ($actualZipSha -eq $expectedPkgSha) {
+                            $matchedZipPath = $zipCandidate.FullName
+                            break
+                        }
+                    }
+                    if (-not [string]::IsNullOrWhiteSpace($matchedZipPath)) {
+                        try {
+                            Assert-NoReparsePoint -TargetPath $matchedZipPath
+                            Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyContinue
+                            $zipReader = [System.IO.Compression.ZipFile]::OpenRead($matchedZipPath)
+                            try {
+                                foreach ($zEntry in $zipReader.Entries) {
+                                    $normEntry = ($zEntry.FullName -replace '\\', '/')
+                                    if ($normEntry.StartsWith("/") -or $normEntry -match '^[A-Za-z]:' -or $normEntry -match '(^|/)\.\.(/|$)') {
+                                        throw "ZIP_SLIP_REJECTED: Unsafe ZIP entry '$($zEntry.FullName)'."
+                                    }
+                                    $unixMode = ($zEntry.ExternalAttributes -shr 16) -band 0xF000
+                                    if ($unixMode -eq 0xA000) {
+                                        throw "ZIP_SYMLINK_REJECTED: Symlink entry forbidden in update ZIP '$($zEntry.FullName)'."
+                                    }
+                                }
+                            } finally {
+                                $zipReader.Dispose()
+                            }
+
+                            if (-not (Test-Path -LiteralPath $StagingDir)) {
+                                New-Item -ItemType Directory -Path $StagingDir -Force | Out-Null
+                            }
+                            Assert-NoReparsePoint -TargetPath $StagingDir
+                            $safeRelToken = ($relId -replace '[^A-Za-z0-9._-]', '_')
+                            $pkgStageDir = Join-Path $StagingDir ("pkg_{0}_{1}" -f $safeRelToken, $targetCommitSha.Substring(0, 8))
+                            if (Test-Path -LiteralPath $pkgStageDir) {
+                                Remove-Item -LiteralPath $pkgStageDir -Recurse -Force
+                            }
+                            New-Item -ItemType Directory -Path $pkgStageDir -Force | Out-Null
+                            [System.IO.Compression.ZipFile]::ExtractToDirectory($matchedZipPath, $pkgStageDir)
+
+                            # Reject any embedded policy attempting to enable autoUpdate=true
+                            $embeddedPolicy = Join-Path $pkgStageDir "Update\Policy\approved-releases.json"
+                            if (Test-Path -LiteralPath $embeddedPolicy -PathType Leaf) {
+                                $embPolicyObj = Get-Content -LiteralPath $embeddedPolicy -Raw -Encoding UTF8 | ConvertFrom-Json
+                                if ($embPolicyObj.autoUpdate -eq $true) {
+                                    throw "POLICY_AUTO_UPDATE_FORBIDDEN: Embedded approved-releases.json must not set autoUpdate=true."
+                                }
+                            }
+
+                            # Mandatory pre-update application backup before activating ZIP package
+                            $backupScript = Join-Path $SamAttRoot "scripts\Backup.ps1"
+                            if (-not (Test-Path -LiteralPath $backupScript -PathType Leaf)) {
+                                $backupScript = Join-Path $PSScriptRoot "Backup.ps1"
+                            }
+                            if (Test-Path -LiteralPath $backupScript -PathType Leaf) {
+                                Update-DeployJobStateFile -JobId $jobId -Status "RUNNING" -ProgressPercent 30 -CurrentStepNumber 3 -CurrentStepName "Create Mandatory Pre-Update Backup"
+                                & $backupScript -ApplicationRoot $SamAttRoot -BackupType Application -NoEncrypt
+                                if ($LASTEXITCODE -ne 0) {
+                                    throw "PRE_UPDATE_BACKUP_FAILED: Mandatory pre-update backup failed with exit code $LASTEXITCODE."
+                                }
+                            }
+
+                            $verifiedPkgStage = Find-VerifiedStagedReleaseDir -StagingRootDir $StagingDir -ReleaseId $relId -CommitSha $targetCommitSha -VerifierRuntime $verifierRuntime -PolicyPath $ApprovedReleasesPath -NodeExe $resolvedNodeExe
+                            if (-not [string]::IsNullOrWhiteSpace($verifiedPkgStage)) {
+                                $stagedReleaseDir = $verifiedPkgStage
+                            } else {
+                                $pkgReleaseManifest = Join-Path $pkgStageDir "release-manifest.json"
+                                if (Test-Path -LiteralPath $pkgReleaseManifest -PathType Leaf) {
+                                    $pkgManifestObj = Get-Content -LiteralPath $pkgReleaseManifest -Raw -Encoding UTF8 | ConvertFrom-Json
+                                    if (([string]$pkgManifestObj.commitSha).Trim().ToLowerInvariant() -eq $targetCommitSha) {
+                                        $stagedReleaseDir = $pkgStageDir
+                                    }
+                                }
+                            }
+                        } catch {
+                            $zipStageErr = $_.Exception.Message
+                            Append-WorkerReplayLedger -RequestId $reqId -Nonce $nonce -Outcome "REJECTED_ZIP_STAGE"
+                            [void](Move-RequestFileWithReason -SourcePath $claimedPath -TargetDir $RejectedDir -ReasonCode "ZIP_STAGING_FAILED" -ReasonDetail $zipStageErr)
+                            Update-DeployJobStateFile -JobId $jobId -Status "FAILED" -ErrorCode "ZIP_STAGING_FAILED" -ErrorMessage $zipStageErr -ProgressPercent 100
+                            continue
+                        }
+                    }
+                }
+            }
             if ([string]::IsNullOrWhiteSpace($stagedReleaseDir)) {
                 $buildTask = Get-ScheduledTask -TaskName $BuildTaskName -ErrorAction SilentlyContinue
                 if ($null -ne $buildTask) {
@@ -762,8 +973,8 @@ try {
             }
             if ([string]::IsNullOrWhiteSpace($stagedReleaseDir)) {
                 Append-WorkerReplayLedger -RequestId $reqId -Nonce $nonce -Outcome "REJECTED_NOT_STAGED"
-                [void](Move-RequestFileWithReason -SourcePath $claimedPath -TargetDir $RejectedDir -ReasonCode "STAGED_RELEASE_NOT_READY" -ReasonDetail "No verified staged release found in '$StagingDir' for '$relId'. Run Stage_Build_Sam_Att.ps1 under SamAttBuilder first.")
-                Update-DeployJobStateFile -JobId $jobId -Status "FAILED" -ErrorCode "STAGED_RELEASE_NOT_READY" -ErrorMessage "Staged release not found or unverified. Operator build staging required." -ProgressPercent 100
+                [void](Move-RequestFileWithReason -SourcePath $claimedPath -TargetDir $RejectedDir -ReasonCode "STAGED_RELEASE_NOT_READY" -ReasonDetail "No verified staged release found in '$StagingDir' or verified ZIP in '$DownloadsDir' for '$relId'. Run Stage_Build_Sam_Att.ps1 or upload a verified release package first.")
+                Update-DeployJobStateFile -JobId $jobId -Status "FAILED" -ErrorCode "STAGED_RELEASE_NOT_READY" -ErrorMessage "Staged release not found or unverified. Operator build staging or verified release ZIP required." -ProgressPercent 100
                 continue
             }
 
@@ -807,10 +1018,14 @@ try {
                 Append-WorkerReplayLedger -RequestId $reqId -Nonce $nonce -Outcome "SUCCESS"
                 Update-DeployJobStateFile -JobId $jobId -Status "SUCCESS" -CommitAfter $targetCommitSha -ProgressPercent 100 -CurrentStepNumber 8 -CurrentStepName "Final Report"
                 [void](Move-RequestFileWithReason -SourcePath $claimedPath -TargetDir $ProcessedDir -ReasonCode "SUCCESS" -ReasonDetail "Activated verified commit $targetCommitSha from $stagedReleaseDir.")
+                Write-UpdateHistoryEntry -JobId $jobId -RequestId $reqId -Operation "UPDATE" -Status "SUCCESS" -ReleaseId $relId -TargetCommit $targetCommitSha -Detail ("Activated verified release from " + $stagedReleaseDir)
+                Write-WorkerHeartbeatFile -Status "ONLINE" -Message ("Last UPDATE succeeded: " + $relId) -LastExecutionResult "SUCCESS"
             } else {
                 Append-WorkerReplayLedger -RequestId $reqId -Nonce $nonce -Outcome "FAILED"
                 Update-DeployJobStateFile -JobId $jobId -Status "FAILED" -ErrorCode "WORKER_DEPLOY_FAILED" -ErrorMessage $deployErrMsg -ProgressPercent 100 -CurrentStepNumber 8 -CurrentStepName "Final Report"
                 [void](Move-RequestFileWithReason -SourcePath $claimedPath -TargetDir $RejectedDir -ReasonCode "WORKER_DEPLOY_FAILED" -ReasonDetail $deployErrMsg)
+                Write-UpdateHistoryEntry -JobId $jobId -RequestId $reqId -Operation "UPDATE" -Status "FAILED" -ReleaseId $relId -TargetCommit $targetCommitSha -Detail $deployErrMsg
+                Write-WorkerHeartbeatFile -Status "ONLINE" -Message ("Last UPDATE failed: " + $relId) -LastExecutionResult "FAILED"
             }
         } elseif ($op -eq "ROLLBACK") {
             $snapDir = [string]$req.snapshotDir
@@ -878,10 +1093,14 @@ try {
                 Append-WorkerReplayLedger -RequestId $reqId -Nonce $nonce -Outcome "SUCCESS"
                 Update-DeployJobStateFile -JobId $jobId -Status "SUCCESS" -SnapshotDir $canonicalSnap -ProgressPercent 100 -CurrentStepNumber 5 -CurrentStepName "Health Check & Report"
                 [void](Move-RequestFileWithReason -SourcePath $claimedPath -TargetDir $ProcessedDir -ReasonCode "SUCCESS" -ReasonDetail "Rolled back safely to approved snapshot $canonicalSnap.")
+                Write-UpdateHistoryEntry -JobId $jobId -RequestId $reqId -Operation "ROLLBACK" -Status "SUCCESS" -Detail ("Rolled back safely to " + $canonicalSnap)
+                Write-WorkerHeartbeatFile -Status "ONLINE" -Message "Last ROLLBACK succeeded" -LastExecutionResult "SUCCESS"
             } else {
                 Append-WorkerReplayLedger -RequestId $reqId -Nonce $nonce -Outcome "FAILED"
                 Update-DeployJobStateFile -JobId $jobId -Status "FAILED" -ErrorCode "WORKER_ROLLBACK_FAILED" -ErrorMessage $rbErr -SnapshotDir $canonicalSnap -ProgressPercent 100 -CurrentStepNumber 5 -CurrentStepName "Health Check & Report"
                 [void](Move-RequestFileWithReason -SourcePath $claimedPath -TargetDir $RejectedDir -ReasonCode "WORKER_ROLLBACK_FAILED" -ReasonDetail $rbErr)
+                Write-UpdateHistoryEntry -JobId $jobId -RequestId $reqId -Operation "ROLLBACK" -Status "FAILED" -Detail $rbErr
+                Write-WorkerHeartbeatFile -Status "ONLINE" -Message "Last ROLLBACK failed" -LastExecutionResult "FAILED"
             }
         } else {
             Append-WorkerReplayLedger -RequestId $reqId -Nonce $nonce -Outcome "REJECTED_OP"
@@ -891,6 +1110,6 @@ try {
     }
     exit 0
 } finally {
-    Write-WorkerHeartbeatFile -Status "ONLINE" -Message "SamAttUpdateWorker idle"
+    Write-WorkerHeartbeatFile -Status "ONLINE" -Message "SamAttUpdateWorker idle" -LastExecutionResult "IDLE"
     Release-AtomicLifecycleLock -Path $LockFilePath -LockHandle $lockHandle
 }

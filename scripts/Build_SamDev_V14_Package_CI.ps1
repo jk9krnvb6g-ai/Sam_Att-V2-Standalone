@@ -79,7 +79,8 @@ $v14Scripts = @(
   "scripts\Migrate.ps1",
   "scripts\Master_Migrate_SamAtt.ps1",
   "scripts\RootResolver.ps1",
-  "scripts\UpdateWorker.ps1"
+  "scripts\UpdateWorker.ps1",
+  "scripts\Register_UpdateWorker.ps1"
 )
 
 foreach ($relScript in $v14Scripts) {
@@ -438,11 +439,15 @@ try {
     "scripts\BootstrapRuntime.ps1",
     "scripts\LifecycleLock.ps1",
     "scripts\ReleaseIdentity.ps1",
+    "scripts\UpdateWorker.ps1",
+    "scripts\Register_UpdateWorker.ps1",
     "scripts\Master_Migrate_SamAtt.ps1",
     "scripts\migration\Update_Sam_Att.ps1",
     "scripts\migration\Deploy_Sam_Att.ps1",
     "scripts\migration\Rollback_Sam_Att.ps1",
-    "scripts\migration\Backup_Sam_Att.ps1"
+    "scripts\migration\Backup_Sam_Att.ps1",
+    "backend\src\modules\deployment\cli-stage.ts",
+    "node_modules\tsx\dist\loader.mjs"
   )) {
     $reqPkgFile = Join-Path $stageDir $reqPkgRel
     if (-not (Test-Path -LiteralPath $reqPkgFile -PathType Leaf)) {

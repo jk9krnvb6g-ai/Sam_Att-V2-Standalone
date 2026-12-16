@@ -999,6 +999,152 @@ try {
         & (Join-Path $spaceAppRoot "Backup.ps1") -BackupType Application -ApplicationRoot $spaceAppRoot -MinimumFreeSpaceMB 99999999
     }
 
+    # =========================================================================
+    # HOTFIX #08: WEB UPDATE CENTER PRODUCTION ENABLEMENT LIVE VERIFICATION
+    # =========================================================================
+    $hf08TestTaskName = "SamAttCiUpdateWorkerTest"
+
+    # HF08-01: Install.ps1 & Migrate.ps1 populate Update\Engine while keeping Web Update OFF & autoUpdate=false
+    Assert-LiveCondition (Test-Path -LiteralPath (Join-Path $spaceAppRoot "Update\Engine\UpdateWorker.ps1") -PathType Leaf) "HF08-01: Install must populate Update\Engine\UpdateWorker.ps1"
+    Assert-LiveCondition (Test-Path -LiteralPath (Join-Path $spaceAppRoot "Update\Engine\Register_UpdateWorker.ps1") -PathType Leaf) "HF08-01: Install must populate Update\Engine\Register_UpdateWorker.ps1"
+    Assert-LiveCondition (Test-Path -LiteralPath (Join-Path $spaceAppRoot "Update\Engine\verifier\cli-stage.ts") -PathType Leaf) "HF08-01: Install must populate Update\Engine\verifier\cli-stage.ts"
+    Assert-LiveCondition (Test-Path -LiteralPath (Join-Path $migratedRoot "Update\Engine\UpdateWorker.ps1") -PathType Leaf) "HF08-01: Migrate must populate Update\Engine\UpdateWorker.ps1"
+    $hf08PolicyPath = Join-Path $spaceAppRoot "Update\Policy\approved-releases.json"
+    Assert-LiveCondition (Test-Path -LiteralPath $hf08PolicyPath -PathType Leaf) "HF08-01: Update\Policy\approved-releases.json must exist"
+    $hf08PolicyObj = ([System.IO.File]::ReadAllText($hf08PolicyPath, $utf8NoBom)) | ConvertFrom-Json
+    Assert-LiveCondition ($hf08PolicyObj.autoUpdate -eq $false) "HF08-01: autoUpdate must default to false"
+    $hf08EnvRaw = [System.IO.File]::ReadAllText((Join-Path $spaceAppRoot "Config\.env"), $utf8NoBom)
+    Assert-LiveCondition ($hf08EnvRaw -notmatch '(?m)^SAM_ATT_WEB_UPDATE_ENABLED\s*=\s*true\s*$') "HF08-01: SAM_ATT_WEB_UPDATE_ENABLED must remain false by default"
+    Write-Host "[PASS] HF08-01: Update\Engine populated on Install & Migrate; Web Update default OFF; autoUpdate=false." -ForegroundColor Green
+
+    # HF08-02: Register_UpdateWorker.ps1 -Action Register -DryRun -Json on path with spaces
+    $hf08RegScript = Join-Path $spaceAppRoot "Update\Engine\Register_UpdateWorker.ps1"
+    $hf08DryProc = Invoke-CiNativeProcessSafe -Executable $ps51Exe -Arguments @(
+        "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+        "-File", $hf08RegScript,
+        "-Action", "Register",
+        "-ApplicationRoot", $spaceAppRoot,
+        "-TaskName", $hf08TestTaskName,
+        "-ServiceName", $TestServiceName,
+        "-DryRun", "-Json"
+    ) -WorkingDirectory $spaceAppRoot -FailureCode "LIVE_CI_HF08_02_FAILED"
+    Assert-LiveCondition ($hf08DryProc.ExitCode -eq 0) ("HF08-02: DryRun Register_UpdateWorker must exit 0 (got " + $hf08DryProc.ExitCode + "): " + $hf08DryProc.StdErr)
+    $hf08DryObj = ($hf08DryProc.StdOut | ConvertFrom-Json)
+    Assert-LiveCondition ($hf08DryObj.dryRun -eq $true -and $hf08DryObj.autoUpdate -eq $false -and $hf08DryObj.taskRegistered -eq $false) "HF08-02: DryRun must not register task and must report autoUpdate=false"
+    Write-Host "[PASS] HF08-02: Register_UpdateWorker.ps1 -DryRun validated path with spaces and Private Runtime." -ForegroundColor Green
+
+    # HF08-03: Live Register_UpdateWorker.ps1 -Action Register + Verify with SID ACLs and Security Boundary Audit
+    $hf08RegProc = Invoke-CiNativeProcessSafe -Executable $ps51Exe -Arguments @(
+        "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+        "-File", $hf08RegScript,
+        "-Action", "Register",
+        "-ApplicationRoot", $spaceAppRoot,
+        "-TaskName", $hf08TestTaskName,
+        "-ServiceName", $TestServiceName,
+        "-Json"
+    ) -WorkingDirectory $spaceAppRoot -FailureCode "LIVE_CI_HF08_03_FAILED"
+    Assert-LiveCondition ($hf08RegProc.ExitCode -eq 0) ("HF08-03: Register_UpdateWorker Register must exit 0 (got " + $hf08RegProc.ExitCode + "): " + $hf08RegProc.StdErr)
+    $hf08RegObj = ($hf08RegProc.StdOut | ConvertFrom-Json)
+    Assert-LiveCondition ($hf08RegObj.ok -eq $true -and $hf08RegObj.taskRegistered -eq $true -and $hf08RegObj.securityBoundaryPassed -eq $true) "HF08-03: Register must pass security boundary and register Scheduled Task"
+    $hf08RegStatePath = Join-Path $spaceAppRoot "State\worker-registration.json"
+    Assert-LiveCondition (Test-Path -LiteralPath $hf08RegStatePath -PathType Leaf) "HF08-03: State\worker-registration.json must exist"
+    Write-Host "[PASS] HF08-03: Live Update Worker registered with SID ACLs and verified security boundary." -ForegroundColor Green
+
+    # HF08-04: Register_UpdateWorker.ps1 -Action Verify
+    $hf08VerProc = Invoke-CiNativeProcessSafe -Executable $ps51Exe -Arguments @(
+        "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+        "-File", $hf08RegScript,
+        "-Action", "Verify",
+        "-ApplicationRoot", $spaceAppRoot,
+        "-TaskName", $hf08TestTaskName,
+        "-ServiceName", $TestServiceName,
+        "-Json"
+    ) -WorkingDirectory $spaceAppRoot -FailureCode "LIVE_CI_HF08_04_FAILED"
+    Assert-LiveCondition ($hf08VerProc.ExitCode -eq 0) ("HF08-04: Register_UpdateWorker Verify must exit 0 (got " + $hf08VerProc.ExitCode + "): " + $hf08VerProc.StdErr)
+    $hf08VerObj = ($hf08VerProc.StdOut | ConvertFrom-Json)
+    Assert-LiveCondition ($hf08VerObj.ok -eq $true -and $hf08VerObj.taskRegistered -eq $true -and $hf08VerObj.autoUpdate -eq $false) "HF08-04: Verify must confirm registered task and autoUpdate=false"
+    Write-Host "[PASS] HF08-04: Register_UpdateWorker.ps1 -Action Verify passed." -ForegroundColor Green
+
+    # HF08-05: Execute UpdateWorker.ps1 -SingleRun and verify fresh truthful heartbeat written
+    $hf08WorkerScript = Join-Path $spaceAppRoot "Update\Engine\UpdateWorker.ps1"
+    $hf08RunProc = Invoke-CiNativeProcessSafe -Executable $ps51Exe -Arguments @(
+        "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+        "-File", $hf08WorkerScript,
+        "-ApplicationRoot", $spaceAppRoot,
+        "-ServiceName", $TestServiceName,
+        "-HttpsPort", "$TestHttpsPort",
+        "-SingleRun"
+    ) -WorkingDirectory $spaceAppRoot -FailureCode "LIVE_CI_HF08_05_FAILED"
+    Assert-LiveCondition ($hf08RunProc.ExitCode -eq 0) ("HF08-05: UpdateWorker.ps1 -SingleRun must exit 0 (got " + $hf08RunProc.ExitCode + "): " + $hf08RunProc.StdErr)
+    $hf08HbMain = Join-Path $spaceAppRoot "State\worker_heartbeat.json"
+    $hf08HbMirror = Join-Path $spaceAppRoot "Update\state\worker_heartbeat.json"
+    Assert-LiveCondition (Test-Path -LiteralPath $hf08HbMain -PathType Leaf) "HF08-05: State\worker_heartbeat.json must be written"
+    Assert-LiveCondition (Test-Path -LiteralPath $hf08HbMirror -PathType Leaf) "HF08-05: Update\state\worker_heartbeat.json mirror must be written"
+    $hf08HbObj = ([System.IO.File]::ReadAllText($hf08HbMain, $utf8NoBom)) | ConvertFrom-Json
+    Assert-LiveCondition ($hf08HbObj.workerStatus -eq "ONLINE" -and $hf08HbObj.autoUpdate -eq $false -and $hf08HbObj.policyValid -eq $true) "HF08-05: Heartbeat must report ONLINE, autoUpdate=false, policyValid=true"
+    Write-Host "[PASS] HF08-05: UpdateWorker.ps1 -SingleRun executed cleanly and wrote verified heartbeat." -ForegroundColor Green
+
+    # HF08-06: Repair & Unregister lifecycle
+    Remove-Item -LiteralPath $hf08WorkerScript -Force
+    Assert-LiveCondition (-not (Test-Path -LiteralPath $hf08WorkerScript)) "HF08-06: Deleted worker script before repair"
+    $hf08RepairProc = Invoke-CiNativeProcessSafe -Executable $ps51Exe -Arguments @(
+        "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+        "-File", (Join-Path $extractVerify "scripts\Register_UpdateWorker.ps1"),
+        "-Action", "Repair",
+        "-ApplicationRoot", $spaceAppRoot,
+        "-TaskName", $hf08TestTaskName,
+        "-ServiceName", $TestServiceName,
+        "-Json"
+    ) -WorkingDirectory $extractVerify -FailureCode "LIVE_CI_HF08_06_REPAIR_FAILED"
+    Assert-LiveCondition ($hf08RepairProc.ExitCode -eq 0) ("HF08-06: Repair must exit 0 (got " + $hf08RepairProc.ExitCode + "): " + $hf08RepairProc.StdErr)
+    Assert-LiveCondition (Test-Path -LiteralPath $hf08WorkerScript -PathType Leaf) "HF08-06: Repair must restore Update\Engine\UpdateWorker.ps1"
+
+    $hf08UnregProc = Invoke-CiNativeProcessSafe -Executable $ps51Exe -Arguments @(
+        "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+        "-File", $hf08RegScript,
+        "-Action", "Unregister",
+        "-ApplicationRoot", $spaceAppRoot,
+        "-TaskName", $hf08TestTaskName,
+        "-ServiceName", $TestServiceName,
+        "-Json"
+    ) -WorkingDirectory $spaceAppRoot -FailureCode "LIVE_CI_HF08_06_UNREG_FAILED"
+    Assert-LiveCondition ($hf08UnregProc.ExitCode -eq 0) ("HF08-06: Unregister must exit 0 (got " + $hf08UnregProc.ExitCode + "): " + $hf08UnregProc.StdErr)
+    $hf08UnregObj = ($hf08UnregProc.StdOut | ConvertFrom-Json)
+    Assert-LiveCondition ($hf08UnregObj.taskRegistered -eq $false) "HF08-06: Unregister must remove Scheduled Task cleanly"
+    Write-Host "[PASS] HF08-06: Register_UpdateWorker.ps1 Repair and Unregister verified." -ForegroundColor Green
+
+    # HF08-07: Negative security boundary & explicit DB dump tool fail-closed checks
+    $origPolicyRaw = [System.IO.File]::ReadAllText($hf08PolicyPath, $utf8NoBom)
+    try {
+        [System.IO.File]::WriteAllText($hf08PolicyPath, '{"schemaVersion":1,"autoUpdate":true,"allowedRepository":"jk9krnvb6g-ai/Sam_Att-V2-Standalone","allowedBranch":"main","approvedReleases":[]}', $utf8NoBom)
+        Invoke-LiveNegativeExpectFail -TestId "HF08-07A" -ExpectedPattern "AUTO_UPDATE_POLICY_VIOLATION" -Action {
+            & $hf08RegScript -Action Register -ApplicationRoot $spaceAppRoot -TaskName $hf08TestTaskName -ServiceName $TestServiceName
+        }
+    } finally {
+        [System.IO.File]::WriteAllText($hf08PolicyPath, $origPolicyRaw, $utf8NoBom)
+    }
+
+    Invoke-LiveNegativeExpectFail -TestId "HF08-07B" -ExpectedPattern "DB_TOOL_EXPLICIT_PATH_NOT_FOUND" -Action {
+        $null = Resolve-SamAttDatabaseToolPath -ToolKind "Dump" -ExplicitPath (Join-Path $ciLiveRoot "missing-mariadb-dump.exe") -ApplicationRoot $spaceAppRoot
+    }
+
+    # Unapproved / malformed request placed in pending must be rejected by UpdateWorker.ps1 into rejected/
+    $hf08BadReqPath = Join-Path $spaceAppRoot "Update\Requests\pending\req_hf08_unapproved.json"
+    [System.IO.File]::WriteAllText($hf08BadReqPath, '{"schemaVersion":1,"requestId":"req_hf08_bad_0001","jobId":"job_hf08_bad_0001","operation":"UPDATE","approvedReleaseId":"rel-unapproved","repository":"jk9krnvb6g-ai/Sam_Att-V2-Standalone","branch":"main","targetCommitSha":"1111111111111111111111111111111111111111","nonce":"nonce_hf08_bad_0001","requestHash":"0000000000000000000000000000000000000000000000000000000000000000"}', $utf8NoBom)
+    $hf08RejProc = Invoke-CiNativeProcessSafe -Executable $ps51Exe -Arguments @(
+        "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+        "-File", $hf08WorkerScript,
+        "-ApplicationRoot", $spaceAppRoot,
+        "-ServiceName", $TestServiceName,
+        "-HttpsPort", "$TestHttpsPort",
+        "-SingleRun"
+    ) -WorkingDirectory $spaceAppRoot -FailureCode "LIVE_CI_HF08_07C_FAILED"
+    Assert-LiveCondition ($hf08RejProc.ExitCode -eq 0) "HF08-07C: UpdateWorker.ps1 must handle bad pending request without crashing"
+    Assert-LiveCondition (-not (Test-Path -LiteralPath $hf08BadReqPath)) "HF08-07C: Bad request must be removed from pending/"
+    $hf08RejFiles = @(Get-ChildItem -LiteralPath (Join-Path $spaceAppRoot "Update\Requests\rejected") -Filter "*req_hf08_unapproved*" -File -ErrorAction SilentlyContinue)
+    Assert-LiveCondition ($hf08RejFiles.Count -ge 1) "HF08-07C: Tampered/unapproved request must be moved into Update\Requests\rejected"
+    Write-Host "[PASS] HF08-07: Negative security boundary, missing DB tool path, and tampered request rejection passed." -ForegroundColor Green
+
     Write-Host "=== ALL SAM-DEV V1.4 LIVE WINDOWS LIFECYCLE & NEGATIVE TESTS PASSED ===" -ForegroundColor Green
 } catch {
     if ($null -ne $livePaths -and (Test-Path -LiteralPath $livePaths.ApplicationRoot -PathType Container)) {
@@ -1014,6 +1160,14 @@ try {
 } finally {
     if ($null -ne $tcpBlocker) {
         try { $tcpBlocker.Stop() } catch {}
+    }
+    try {
+        $ciWorkerTask = Get-ScheduledTask -TaskName "SamAttCiUpdateWorkerTest" -ErrorAction SilentlyContinue
+        if ($null -ne $ciWorkerTask) {
+            Unregister-ScheduledTask -TaskName "SamAttCiUpdateWorkerTest" -Confirm:$false -ErrorAction SilentlyContinue
+        }
+    } catch {
+        # best effort cleanup
     }
     foreach ($svcToClean in @($TestServiceName, $TestLegacyServiceName)) {
         try {

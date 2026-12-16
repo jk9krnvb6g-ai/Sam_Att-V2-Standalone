@@ -4788,6 +4788,16 @@ settingsRouter.post(
         return;
       }
 
+      if (process.env.SAM_ATT_ENFORCE_POLICY_READONLY === 'true') {
+        res.status(403).json({
+          error: 'POLICY_READ_ONLY_FOR_WEB_SERVICE',
+          message:
+            'POLICY_READ_ONLY_FOR_WEB_SERVICE: บัญชีเว็บเซอร์วิสไม่มีสิทธิ์แก้ไข Update\\Policy\\approved-releases.json กรุณาอนุมัติรุ่นผ่านสิทธิ์ Administrator บนเซิร์ฟเวอร์',
+          requestId: req.requestId,
+        });
+        return;
+      }
+
       const promoted = promoteVerifiedReleaseToPolicy({
         releaseId,
         version: String(req.body?.version || '').trim(),
@@ -4826,6 +4836,15 @@ settingsRouter.post(
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code;
       const statusCode = (err as { statusCode?: number })?.statusCode;
+      if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') {
+        res.status(403).json({
+          error: 'POLICY_READ_ONLY_FOR_WEB_SERVICE',
+          message:
+            'POLICY_READ_ONLY_FOR_WEB_SERVICE: ไฟล์ Update\\Policy\\approved-releases.json ถูกล็อกสิทธิ์อ่านอย่างเดียวสำหรับ Web Service ตามหลัก Least Privilege — กรุณาอัปเดตไฟล์ผ่านสิทธิ์ Administrator บนเซิร์ฟเวอร์',
+          requestId: req.requestId,
+        });
+        return;
+      }
       if (code && statusCode) {
         res.status(statusCode).json({
           error: code,
@@ -4886,6 +4905,34 @@ settingsRouter.post(
         res.status(400).json({
           error: 'MISSING_PACKAGE_FILENAME',
           message: 'กรุณาระบุชื่อไฟล์แพ็กเกจที่ผ่านการตรวจสอบแล้ว',
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const workerHb = getUpdateWorkerHeartbeatStatus();
+      const requireOnlineWorker =
+        process.platform === 'win32' ||
+        loadConfig().nodeEnv === 'production' ||
+        process.env.SAM_ATT_REQUIRE_WORKER_HEARTBEAT === 'true' ||
+        fs.existsSync(workerHb.heartbeatPath) ||
+        workerHb.interruptedProcessingCount > 0;
+      if (workerHb.interruptedProcessingCount > 0) {
+        res.status(409).json({
+          status: 'FAILED',
+          error: 'WORKER_INTERRUPTED_RECOVERY_REQUIRED',
+          workerHeartbeat: workerHb,
+          message: `ตรวจพบคำขอที่ถูกขัดจังหวะค้างอยู่ใน processing/ (${workerHb.interruptedProcessingCount} รายการ) กรุณาให้ Worker หรือผู้ดูแลระบบกู้คืนก่อน`,
+          requestId: req.requestId,
+        });
+        return;
+      }
+      if (requireOnlineWorker && !workerHb.workerOnline) {
+        res.status(409).json({
+          status: 'FAILED',
+          error: 'UPDATE_WORKER_OFFLINE',
+          workerHeartbeat: workerHb,
+          message: `Update Worker (SamAttUpdateWorker) ไม่พร้อมทำงาน (${workerHb.reasonCode}: ${workerHb.messageThai})`,
           requestId: req.requestId,
         });
         return;

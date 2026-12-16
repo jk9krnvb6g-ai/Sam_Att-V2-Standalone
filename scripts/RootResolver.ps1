@@ -89,6 +89,12 @@ function Resolve-SamAttToolkitLayout {
         $migrationDir = Join-Path $scriptsDir "migration"
         $layoutType = "Scripts"
         $hasLocalScriptsDir = $true
+    } elseif ($leaf -ieq "Engine" -and $parentLeaf -ieq "Update") {
+        $scriptsDir = Join-Path $resolved "scripts"
+        $toolkitRoot = Split-Path -Parent $parent
+        $migrationDir = $resolved
+        $layoutType = "UpdateEngine"
+        $hasLocalScriptsDir = Test-Path -LiteralPath $scriptsDir -PathType Container
     } elseif ($leaf -ieq "worker") {
         $scriptsDir = Join-Path $resolved "scripts"
         $toolkitRoot = $parent
@@ -132,6 +138,8 @@ function Resolve-SamAttApplicationRoot {
         $parentLeaf = if (-not [string]::IsNullOrWhiteSpace($parentDir)) { Split-Path -Leaf $parentDir } else { "" }
 
         if ($leafName -ieq "migration" -and $parentLeaf -ieq "scripts") {
+            $candidate = Split-Path -Parent $parentDir
+        } elseif ($leafName -ieq "Engine" -and $parentLeaf -ieq "Update") {
             $candidate = Split-Path -Parent $parentDir
         } elseif ($leafName -ieq "App" -or $leafName -ieq "scripts" -or $leafName -ieq "Tools") {
             if ((Test-Path -LiteralPath (Join-Path $parentDir "application-manifest.json") -PathType Leaf) -or
@@ -211,6 +219,8 @@ function Get-SamAttUnifiedPaths {
         LogsDir                  = $logsDir
         UpdateDir                = $updateDir
         UpdateEngineDir          = (Join-Path $updateDir "Engine")
+        UpdateWorkerScriptPath   = (Join-Path $updateDir "Engine\UpdateWorker.ps1")
+        UpdateWorkerVerifierDir  = (Join-Path $updateDir "Engine\verifier")
         UpdateDownloadsDir       = (Join-Path $updateDir "Downloads")
         UpdateReleasesDir        = (Join-Path $updateDir "Releases")
         UpdateStagingDir         = (Join-Path $updateDir "Staging")
@@ -222,6 +232,12 @@ function Get-SamAttUnifiedPaths {
         UpdateLedgerDir          = (Join-Path $updateDir "Requests\ledger")
         UpdatePolicyDir          = (Join-Path $updateDir "Policy")
         UpdateHistoryDir         = (Join-Path $updateDir "History")
+        UpdateStateDir           = (Join-Path $updateDir "state")
+        UpdateDeployJobsDir      = (Join-Path $updateDir "state\deploy_jobs")
+        UpdateWebSubmissionsDir  = (Join-Path $updateDir "state\web_submissions")
+        WorkerHeartbeatPath      = (Join-Path $stateDir "worker_heartbeat.json")
+        UpdateWorkerHeartbeatPath = (Join-Path $updateDir "state\worker_heartbeat.json")
+        WorkerRegistrationPath   = (Join-Path $stateDir "worker-registration.json")
         ApprovedReleasesPath     = (Join-Path $updateDir "Policy\approved-releases.json")
         BackupsDir               = $backupsDir
         BackupsApplicationDir    = (Join-Path $backupsDir "Application")
@@ -274,6 +290,9 @@ function Initialize-SamAttUnifiedDirectoryTree {
         $Paths.UpdateLedgerDir,
         $Paths.UpdatePolicyDir,
         $Paths.UpdateHistoryDir,
+        $Paths.UpdateStateDir,
+        $Paths.UpdateDeployJobsDir,
+        $Paths.UpdateWebSubmissionsDir,
         $Paths.BackupsDir,
         $Paths.BackupsApplicationDir,
         $Paths.BackupsDatabaseDir,
@@ -646,10 +665,11 @@ function Merge-SamAttAclSidGrants {
     )
 
     $rankMap = @{
-        "R"  = 10
-        "RX" = 20
-        "M"  = 30
-        "F"  = 40
+        "R"    = 10
+        "RX"   = 20
+        "RX,W" = 25
+        "M"    = 30
+        "F"    = 40
     }
 
     $orderedSids = New-Object System.Collections.Generic.List[string]
@@ -816,10 +836,11 @@ function Test-SamAttPathAclBySid {
 
     $expectedSidSet = @{}
     $requiredBitsMap = @{
-        "F"  = [Int64][System.Security.AccessControl.FileSystemRights]::FullControl
-        "M"  = [Int64][System.Security.AccessControl.FileSystemRights]::Modify
-        "RX" = [Int64][System.Security.AccessControl.FileSystemRights]::ReadAndExecute
-        "R"  = [Int64][System.Security.AccessControl.FileSystemRights]::Read
+        "F"    = [Int64][System.Security.AccessControl.FileSystemRights]::FullControl
+        "M"    = [Int64][System.Security.AccessControl.FileSystemRights]::Modify
+        "RX,W" = ([Int64][System.Security.AccessControl.FileSystemRights]::ReadAndExecute -bor [Int64][System.Security.AccessControl.FileSystemRights]::WriteData)
+        "RX"   = [Int64][System.Security.AccessControl.FileSystemRights]::ReadAndExecute
+        "R"    = [Int64][System.Security.AccessControl.FileSystemRights]::Read
     }
     $forbiddenWriteBits = (
         [Int64][System.Security.AccessControl.FileSystemRights]::WriteData -bor
@@ -827,6 +848,12 @@ function Test-SamAttPathAclBySid {
         [Int64][System.Security.AccessControl.FileSystemRights]::WriteExtendedAttributes -bor
         [Int64][System.Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
         [Int64][System.Security.AccessControl.FileSystemRights]::WriteAttributes -bor
+        [Int64][System.Security.AccessControl.FileSystemRights]::Delete -bor
+        [Int64][System.Security.AccessControl.FileSystemRights]::ChangePermissions -bor
+        [Int64][System.Security.AccessControl.FileSystemRights]::TakeOwnership
+    )
+    $forbiddenCreateOnlyBits = (
+        [Int64][System.Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
         [Int64][System.Security.AccessControl.FileSystemRights]::Delete -bor
         [Int64][System.Security.AccessControl.FileSystemRights]::ChangePermissions -bor
         [Int64][System.Security.AccessControl.FileSystemRights]::TakeOwnership
@@ -856,6 +883,9 @@ function Test-SamAttPathAclBySid {
 
         if (($right -eq "R" -or $right -eq "RX") -and (($actualBits -band $forbiddenWriteBits) -ne 0)) {
             throw "${FailureCode}: Least-privilege violation on '$TargetPath': SID '$sidKey' expected '$right' but has write/delete/full rights (ActualMask=$actualBits)."
+        }
+        if ($right -eq "RX,W" -and (($actualBits -band $forbiddenCreateOnlyBits) -ne 0)) {
+            throw "${FailureCode}: Least-privilege violation on '$TargetPath': SID '$sidKey' expected create-only 'RX,W' but has delete/ownership rights (ActualMask=$actualBits)."
         }
     }
 
@@ -940,16 +970,31 @@ function Set-SamAttScopedSecurityAcls {
         $currentUserPrincipal = Resolve-SamAttAclPrincipalSid -AccountName $currUserSid -FailureCode "ACL_IDENTITY_UNRESOLVED"
     }
 
+    $privilegedOnlyZones = @(
+        $Paths.UpdateEngineDir,
+        $Paths.UpdateStagingDir,
+        $Paths.UpdateProcessingDir
+    )
     $readOnlyZones = @(
         $Paths.AppDir,
         $Paths.RuntimeDir,
         $Paths.ServiceDir,
-        $Paths.UpdateEngineDir,
-        $Paths.UpdatePolicyDir
+        $Paths.UpdateRequestsDir,
+        $Paths.UpdateReleasesDir,
+        $Paths.UpdateHistoryDir
     )
     $secretZones = @(
         $Paths.ConfigDir,
-        $Paths.CertsDir
+        $Paths.CertsDir,
+        $Paths.UpdatePolicyDir,
+        $Paths.UpdateProcessedDir,
+        $Paths.UpdateRejectedDir,
+        $Paths.UpdateLedgerDir,
+        $Paths.UpdateStateDir,
+        $Paths.UpdateDeployJobsDir
+    )
+    $createOnlyQueueZones = @(
+        $Paths.UpdatePendingDir
     )
     $writableZones = @(
         $Paths.LogsDir,
@@ -957,34 +1002,35 @@ function Set-SamAttScopedSecurityAcls {
         $Paths.DataDir,
         $Paths.BackupsDir,
         $Paths.UpdateDownloadsDir,
-        $Paths.UpdateReleasesDir,
-        $Paths.UpdateStagingDir,
-        $Paths.UpdateRequestsDir,
-        $Paths.UpdateHistoryDir
+        $Paths.UpdateWebSubmissionsDir
     )
 
     if ($DryRun) {
         return [PSCustomObject]@{
-            Applied           = $false
-            DryRun            = $true
-            ServiceAccount    = $ServiceAccount
-            ServiceAccountSid = $servicePrincipal.SidValue
-            ReadOnlyZones     = $readOnlyZones
-            SecretZones       = $secretZones
-            WritableZones     = $writableZones
+            Applied              = $false
+            DryRun               = $true
+            ServiceAccount       = $ServiceAccount
+            ServiceAccountSid    = $servicePrincipal.SidValue
+            PrivilegedOnlyZones  = $privilegedOnlyZones
+            ReadOnlyZones        = $readOnlyZones
+            SecretZones          = $secretZones
+            CreateOnlyQueueZones = $createOnlyQueueZones
+            WritableZones        = $writableZones
         }
     }
 
     $zoneSpecs = @(
-        [PSCustomObject]@{ Label = "RO";     ServiceRight = "RX"; Zones = $readOnlyZones },
-        [PSCustomObject]@{ Label = "SECRET"; ServiceRight = "R";  Zones = $secretZones },
-        [PSCustomObject]@{ Label = "RW";     ServiceRight = "M";  Zones = $writableZones }
+        [PSCustomObject]@{ Label = "PRIV";        ServiceRight = "";     Zones = $privilegedOnlyZones },
+        [PSCustomObject]@{ Label = "RO";          ServiceRight = "RX";   Zones = $readOnlyZones },
+        [PSCustomObject]@{ Label = "SECRET";      ServiceRight = "R";    Zones = $secretZones },
+        [PSCustomObject]@{ Label = "CREATE_ONLY"; ServiceRight = "RX,W"; Zones = $createOnlyQueueZones },
+        [PSCustomObject]@{ Label = "RW";          ServiceRight = "M";    Zones = $writableZones }
     )
 
     # Pre-check all existing target directories for reparse points BEFORE mutating any ACL
     foreach ($spec in $zoneSpecs) {
         foreach ($zone in $spec.Zones) {
-            if (-not (Test-Path -LiteralPath $zone -PathType Container)) { continue }
+            if ([string]::IsNullOrWhiteSpace($zone) -or (-not (Test-Path -LiteralPath $zone -PathType Container))) { continue }
             Assert-SamAttUnifiedNoReparsePoint -TargetPath $zone -FailureCode "ACL_SYMLINK_FORBIDDEN"
         }
     }
@@ -994,7 +1040,9 @@ function Set-SamAttScopedSecurityAcls {
         $rawGrants = New-Object System.Collections.Generic.List[object]
         [void]$rawGrants.Add([PSCustomObject]@{ Sid = "S-1-5-18"; Right = "F" })
         [void]$rawGrants.Add([PSCustomObject]@{ Sid = "S-1-5-32-544"; Right = "F" })
-        [void]$rawGrants.Add([PSCustomObject]@{ Sid = $servicePrincipal.SidValue; Right = $spec.ServiceRight })
+        if (-not [string]::IsNullOrWhiteSpace($spec.ServiceRight)) {
+            [void]$rawGrants.Add([PSCustomObject]@{ Sid = $servicePrincipal.SidValue; Right = $spec.ServiceRight })
+        }
         if ($null -ne $currentUserPrincipal) {
             [void]$rawGrants.Add([PSCustomObject]@{ Sid = $currentUserPrincipal.SidValue; Right = "F" })
         }
@@ -1004,12 +1052,16 @@ function Set-SamAttScopedSecurityAcls {
         [void]$icaclsArgs.Add("/inheritance:r")
         foreach ($g in $mergedGrants) {
             [void]$icaclsArgs.Add("/grant:r")
-            [void]$icaclsArgs.Add(($g.IcaclsSid + ":(OI)(CI)" + $g.Right))
+            if ($g.Right.Contains(",")) {
+                [void]$icaclsArgs.Add(($g.IcaclsSid + ":(OI)(CI)(" + $g.Right + ")"))
+            } else {
+                [void]$icaclsArgs.Add(($g.IcaclsSid + ":(OI)(CI)" + $g.Right))
+            }
         }
         $icaclsArgArray = $icaclsArgs.ToArray()
 
         foreach ($zone in $spec.Zones) {
-            if (-not (Test-Path -LiteralPath $zone -PathType Container)) { continue }
+            if ([string]::IsNullOrWhiteSpace($zone) -or (-not (Test-Path -LiteralPath $zone -PathType Container))) { continue }
             [void](Invoke-SamAttIcaclsSafe -TargetPath $zone -Arguments $icaclsArgArray -FailureCode "ACL_APPLY_FAILED")
             [void](Test-SamAttPathAclBySid -TargetPath $zone -ExpectedGrants $mergedGrants -IsDirectory -FailureCode "ACL_VERIFY_FAILED")
             [void]$applied.Add(($spec.Label + ":" + $zone))
@@ -1768,4 +1820,439 @@ req.end();
         }
     }
 }
+
+function Resolve-SamAttDatabaseToolPath {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]$Paths,
+        [ValidateSet("Dump", "Client")]
+        [string]$ToolKind = "Dump",
+        [string]$ExplicitPath = "",
+        [hashtable]$EnvMap = $null
+    )
+
+    $envKey = if ($ToolKind -eq "Dump") { "SAM_ATT_DB_DUMP_PATH" } else { "SAM_ATT_DB_CLIENT_PATH" }
+    $cfgKey = if ($ToolKind -eq "Dump") { "dumpExecutablePath" } else { "clientExecutablePath" }
+    $pathCandidates = @()
+    if ($ToolKind -eq "Dump") {
+        $pathCandidates = @("mariadb-dump", "mysqldump")
+    } else {
+        $pathCandidates = @("mariadb", "mysql")
+    }
+
+    $checkedCandidates = New-Object System.Collections.Generic.List[string]
+    $resolvedPath = ""
+    $resolvedSource = ""
+
+    # 1. Explicit command-line parameter (highest precedence)
+    if (-not [string]::IsNullOrWhiteSpace($ExplicitPath)) {
+        $candFull = [System.IO.Path]::GetFullPath($ExplicitPath.Trim())
+        [void]$checkedCandidates.Add(("Param:" + $candFull))
+        Assert-SamAttUnifiedNoReparsePoint -TargetPath $candFull -FailureCode "DB_TOOL_SYMLINK_FORBIDDEN"
+        if (-not (Test-Path -LiteralPath $candFull -PathType Leaf)) {
+            return [PSCustomObject]@{
+                Found             = $false
+                ExecutablePath    = $candFull
+                Source            = "ExplicitParameter"
+                CheckedCandidates = $checkedCandidates.ToArray()
+                ErrorCode         = "DB_TOOL_EXPLICIT_PATH_NOT_FOUND"
+                ErrorMessage      = ("Explicit " + $ToolKind + " executable path not found: '" + $candFull + "'.")
+            }
+        }
+        return [PSCustomObject]@{
+            Found             = $true
+            ExecutablePath    = $candFull
+            Source            = "ExplicitParameter"
+            CheckedCandidates = $checkedCandidates.ToArray()
+            ErrorCode         = ""
+            ErrorMessage      = ""
+        }
+    }
+
+    # 2. Process environment or Config\.env explicit path
+    $envPathVal = [System.Environment]::GetEnvironmentVariable($envKey)
+    if ([string]::IsNullOrWhiteSpace($envPathVal) -and $null -ne $EnvMap -and $EnvMap.ContainsKey($envKey)) {
+        $envPathVal = [string]$EnvMap[$envKey]
+    }
+    if ([string]::IsNullOrWhiteSpace($envPathVal) -and $null -eq $EnvMap -and (Test-Path -LiteralPath $Paths.EnvFilePath -PathType Leaf)) {
+        $loadedEnv = ConvertFrom-SamAttDotEnvSafe -EnvFilePath $Paths.EnvFilePath
+        if ($loadedEnv.ContainsKey($envKey)) {
+            $envPathVal = [string]$loadedEnv[$envKey]
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($envPathVal)) {
+        $candFull = [System.IO.Path]::GetFullPath($envPathVal.Trim())
+        [void]$checkedCandidates.Add(("Env(" + $envKey + "):" + $candFull))
+        Assert-SamAttUnifiedNoReparsePoint -TargetPath $candFull -FailureCode "DB_TOOL_SYMLINK_FORBIDDEN"
+        if (Test-Path -LiteralPath $candFull -PathType Leaf) {
+            return [PSCustomObject]@{
+                Found             = $true
+                ExecutablePath    = $candFull
+                Source            = ("Env:" + $envKey)
+                CheckedCandidates = $checkedCandidates.ToArray()
+                ErrorCode         = ""
+                ErrorMessage      = ""
+            }
+        }
+        return [PSCustomObject]@{
+            Found             = $false
+            ExecutablePath    = $candFull
+            Source            = ("Env:" + $envKey)
+            CheckedCandidates = $checkedCandidates.ToArray()
+            ErrorCode         = "DB_TOOL_CONFIGURED_PATH_NOT_FOUND"
+            ErrorMessage      = ("Configured " + $envKey + " executable not found at '" + $candFull + "'.")
+        }
+    }
+
+    # 3. Central config Config\application.config.json (database.dumpExecutablePath / clientExecutablePath)
+    if (Test-Path -LiteralPath $Paths.CentralConfigPath -PathType Leaf) {
+        try {
+            $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+            $cfgObj = [System.IO.File]::ReadAllText($Paths.CentralConfigPath, $utf8NoBom) | ConvertFrom-Json
+            if ($null -ne $cfgObj -and $null -ne $cfgObj.PSObject.Properties["database"] -and $null -ne $cfgObj.database) {
+                $cfgProp = $cfgObj.database.PSObject.Properties[$cfgKey]
+                if ($null -ne $cfgProp -and (-not [string]::IsNullOrWhiteSpace([string]$cfgProp.Value))) {
+                    $candFull = [System.IO.Path]::GetFullPath(([string]$cfgProp.Value).Trim())
+                    [void]$checkedCandidates.Add(("CentralConfig:" + $candFull))
+                    Assert-SamAttUnifiedNoReparsePoint -TargetPath $candFull -FailureCode "DB_TOOL_SYMLINK_FORBIDDEN"
+                    if (Test-Path -LiteralPath $candFull -PathType Leaf) {
+                        return [PSCustomObject]@{
+                            Found             = $true
+                            ExecutablePath    = $candFull
+                            Source            = ("CentralConfig:database." + $cfgKey)
+                            CheckedCandidates = $checkedCandidates.ToArray()
+                            ErrorCode         = ""
+                            ErrorMessage      = ""
+                        }
+                    }
+                    return [PSCustomObject]@{
+                        Found             = $false
+                        ExecutablePath    = $candFull
+                        Source            = ("CentralConfig:database." + $cfgKey)
+                        CheckedCandidates = $checkedCandidates.ToArray()
+                        ErrorCode         = "DB_TOOL_CONFIGURED_PATH_NOT_FOUND"
+                        ErrorMessage      = ("Configured database." + $cfgKey + " executable not found at '" + $candFull + "'.")
+                    }
+                }
+            }
+        } catch {
+            # Ignore malformed central config JSON during lookup and fall through to PATH
+        }
+    }
+
+    # 4. System PATH fallback (never downloads external tools)
+    foreach ($cmdName in $pathCandidates) {
+        [void]$checkedCandidates.Add(("PATH:" + $cmdName))
+        $found = Get-Command $cmdName -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($null -ne $found -and (-not [string]::IsNullOrWhiteSpace($found.Source)) -and (Test-Path -LiteralPath $found.Source -PathType Leaf)) {
+            $resolvedPath = [System.IO.Path]::GetFullPath($found.Source)
+            $resolvedSource = ("PATH:" + $cmdName)
+            break
+        }
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($resolvedPath)) {
+        Assert-SamAttUnifiedNoReparsePoint -TargetPath $resolvedPath -FailureCode "DB_TOOL_SYMLINK_FORBIDDEN"
+        return [PSCustomObject]@{
+            Found             = $true
+            ExecutablePath    = $resolvedPath
+            Source            = $resolvedSource
+            CheckedCandidates = $checkedCandidates.ToArray()
+            ErrorCode         = ""
+            ErrorMessage      = ""
+        }
+    }
+
+    return [PSCustomObject]@{
+        Found             = $false
+        ExecutablePath    = ""
+        Source            = "NONE"
+        CheckedCandidates = $checkedCandidates.ToArray()
+        ErrorCode         = "DB_DUMP_TOOL_MISSING"
+        ErrorMessage      = ("MariaDB/MySQL " + $ToolKind + " executable not found in explicit config (" + $envKey + " / database." + $cfgKey + ") or PATH. Configure " + $envKey + " in Config\.env or pass -DumpExecutablePath.")
+    }
+}
+
+function Sync-SamAttUpdateEngineFiles {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]$Paths,
+        [Parameter(Mandatory = $true)][string]$SourceRoot,
+        [switch]$DryRun
+    )
+
+    if ([string]::IsNullOrWhiteSpace($SourceRoot) -or (-not (Test-Path -LiteralPath $SourceRoot -PathType Container))) {
+        throw "UPDATE_ENGINE_SOURCE_MISSING: Source root '$SourceRoot' does not exist."
+    }
+
+    $resolvedSource = [System.IO.Path]::GetFullPath($SourceRoot).TrimEnd('\', '/')
+    $engineDir = $Paths.UpdateEngineDir
+    $engineScriptsDir = Join-Path $engineDir "scripts"
+    $verifierDir = $Paths.UpdateWorkerVerifierDir
+
+    # Resolve candidate source folders (self-contained package root, installed ApplicationRoot, or AppDir)
+    $scriptsBase = Join-Path $resolvedSource "scripts"
+    if (-not (Test-Path -LiteralPath (Join-Path $scriptsBase "UpdateWorker.ps1") -PathType Leaf)) {
+        $altScripts = Join-Path $Paths.ApplicationRoot "scripts"
+        if (Test-Path -LiteralPath (Join-Path $altScripts "UpdateWorker.ps1") -PathType Leaf) {
+            $scriptsBase = $altScripts
+        } elseif (Test-Path -LiteralPath (Join-Path $Paths.AppDir "scripts\UpdateWorker.ps1") -PathType Leaf) {
+            $scriptsBase = Join-Path $Paths.AppDir "scripts"
+        }
+    }
+
+    $requiredScriptPairs = @(
+        @{ Src = (Join-Path $scriptsBase "UpdateWorker.ps1");                  Dst = (Join-Path $engineDir "UpdateWorker.ps1");                  Required = $true },
+        @{ Src = (Join-Path $scriptsBase "Register_UpdateWorker.ps1");         Dst = (Join-Path $engineDir "Register_UpdateWorker.ps1");         Required = $true },
+        @{ Src = (Join-Path $scriptsBase "BootstrapRuntime.ps1");              Dst = (Join-Path $engineScriptsDir "BootstrapRuntime.ps1");       Required = $true },
+        @{ Src = (Join-Path $scriptsBase "RootResolver.ps1");                  Dst = (Join-Path $engineScriptsDir "RootResolver.ps1");           Required = $true },
+        @{ Src = (Join-Path $scriptsBase "LifecycleLock.ps1");                 Dst = (Join-Path $engineScriptsDir "LifecycleLock.ps1");          Required = $true },
+        @{ Src = (Join-Path $scriptsBase "ReleaseIdentity.ps1");               Dst = (Join-Path $engineScriptsDir "ReleaseIdentity.ps1");        Required = $true },
+        @{ Src = (Join-Path $scriptsBase "Backup.ps1");                        Dst = (Join-Path $engineDir "Backup.ps1");                        Required = $false },
+        @{ Src = (Join-Path $scriptsBase "Update.ps1");                        Dst = (Join-Path $engineDir "Update.ps1");                        Required = $false },
+        @{ Src = (Join-Path $scriptsBase "HealthCheck.ps1");                   Dst = (Join-Path $engineDir "HealthCheck.ps1");                   Required = $false },
+        @{ Src = (Join-Path $scriptsBase "Stage_Build_Sam_Att.ps1");           Dst = (Join-Path $engineDir "Stage_Build_Sam_Att.ps1");           Required = $false },
+        @{ Src = (Join-Path $scriptsBase "migration\Deploy_Sam_Att.ps1");      Dst = (Join-Path $engineDir "Deploy_Sam_Att.ps1");                Required = $false },
+        @{ Src = (Join-Path $scriptsBase "migration\Rollback_Sam_Att.ps1");    Dst = (Join-Path $engineDir "Rollback_Sam_Att.ps1");              Required = $false },
+        @{ Src = (Join-Path $scriptsBase "migration\Backup_Sam_Att.ps1");      Dst = (Join-Path $engineDir "Backup_Sam_Att.ps1");                Required = $false },
+        @{ Src = (Join-Path $scriptsBase "migration\HealthCheck_Sam_Att.ps1"); Dst = (Join-Path $engineDir "HealthCheck_Sam_Att.ps1");           Required = $false }
+    )
+
+    $missingRequired = New-Object System.Collections.Generic.List[string]
+    foreach ($item in $requiredScriptPairs) {
+        if ($item.Required -and (-not (Test-Path -LiteralPath $item.Src -PathType Leaf))) {
+            [void]$missingRequired.Add($item.Src)
+        }
+    }
+    if ($missingRequired.Count -gt 0) {
+        throw ("UPDATE_ENGINE_FILES_MISSING: Required worker script(s) not found: " + ($missingRequired.ToArray() -join ", "))
+    }
+
+    # Locate backend verifier source (cli-stage.ts & modules) and tsx node_modules
+    $backendSourceRoot = ""
+    foreach ($candBackendRoot in @($resolvedSource, $Paths.AppDir)) {
+        if (Test-Path -LiteralPath (Join-Path $candBackendRoot "backend\src\modules\deployment\cli-stage.ts") -PathType Leaf) {
+            $backendSourceRoot = $candBackendRoot
+            break
+        }
+    }
+
+    $copiedFiles = New-Object System.Collections.Generic.List[string]
+    $verifierStaged = $false
+
+    if (-not $DryRun) {
+        Assert-SamAttUnifiedNoReparsePoint -TargetPath $engineDir -FailureCode "UPDATE_ENGINE_SYMLINK_FORBIDDEN"
+        foreach ($d in @($engineDir, $engineScriptsDir, $verifierDir)) {
+            if (-not (Test-Path -LiteralPath $d -PathType Container)) {
+                New-Item -ItemType Directory -Path $d -Force | Out-Null
+            }
+        }
+        foreach ($item in $requiredScriptPairs) {
+            if (Test-Path -LiteralPath $item.Src -PathType Leaf) {
+                Assert-SamAttUnifiedNoReparsePoint -TargetPath $item.Src -FailureCode "UPDATE_ENGINE_SYMLINK_FORBIDDEN"
+                Copy-Item -LiteralPath $item.Src -Destination $item.Dst -Force
+                [void]$copiedFiles.Add($item.Dst)
+            }
+        }
+
+        if (-not [string]::IsNullOrWhiteSpace($backendSourceRoot)) {
+            $verDstBackend = Join-Path $verifierDir "backend\src"
+            $verDstModules = Join-Path $verifierDir "node_modules"
+            New-Item -ItemType Directory -Path $verDstBackend -Force | Out-Null
+            Invoke-SamAttRobocopyMirror -SourceDir (Join-Path $backendSourceRoot "backend\src") -DestDir $verDstBackend -Mirror -ExtraExcludeRootDirs @(".git", "tests") | Out-Null
+            foreach ($metaFile in @("package.json", "tsconfig.json")) {
+                $mfSrc = Join-Path $backendSourceRoot $metaFile
+                if (Test-Path -LiteralPath $mfSrc -PathType Leaf) {
+                    Copy-Item -LiteralPath $mfSrc -Destination (Join-Path $verifierDir $metaFile) -Force
+                }
+            }
+            $srcNodeModules = Join-Path $backendSourceRoot "node_modules"
+            if (Test-Path -LiteralPath (Join-Path $srcNodeModules "tsx\dist\loader.mjs") -PathType Leaf) {
+                New-Item -ItemType Directory -Path $verDstModules -Force | Out-Null
+                foreach ($pkgName in @("tsx", "esbuild", "get-tsconfig", "resolve-pkg-maps", "dotenv")) {
+                    $pSrc = Join-Path $srcNodeModules $pkgName
+                    if (Test-Path -LiteralPath $pSrc -PathType Container) {
+                        $pDst = Join-Path $verDstModules $pkgName
+                        Invoke-SamAttRobocopyMirror -SourceDir $pSrc -DestDir $pDst -Mirror -ExtraExcludeRootDirs @(".cache") | Out-Null
+                    }
+                }
+                $esbuildScope = Join-Path $srcNodeModules "@esbuild"
+                if (Test-Path -LiteralPath $esbuildScope -PathType Container) {
+                    Invoke-SamAttRobocopyMirror -SourceDir $esbuildScope -DestDir (Join-Path $verDstModules "@esbuild") -Mirror -ExtraExcludeRootDirs @(".cache") | Out-Null
+                }
+                $verifierStaged = (Test-Path -LiteralPath (Join-Path $verifierDir "backend\src\modules\deployment\cli-stage.ts") -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $verifierDir "node_modules\tsx\dist\loader.mjs") -PathType Leaf)
+            }
+        }
+    }
+
+    return [PSCustomObject]@{
+        Synced             = (-not $DryRun)
+        DryRun             = [bool]$DryRun
+        UpdateEngineDir    = $engineDir
+        WorkerScriptPath   = (Join-Path $engineDir "UpdateWorker.ps1")
+        VerifierDir        = $verifierDir
+        VerifierStaged     = $verifierStaged
+        CopiedFilesCount   = $copiedFiles.Count
+        CopiedFiles        = $copiedFiles.ToArray()
+    }
+}
+
+function Test-SamAttWorkerSecurityBoundary {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]$Paths,
+        [string]$ServiceAccount = "NT AUTHORITY\NetworkService",
+        [string]$NodeExecutablePath = "",
+        [switch]$RequireVerifier,
+        [switch]$RequirePrivateRuntime
+    )
+
+    $violations = New-Object System.Collections.Generic.List[string]
+    $checkedPaths = New-Object System.Collections.Generic.List[string]
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+    $ps51Exe = Join-Path $PSHOME "powershell.exe"
+    if (-not (Test-Path -LiteralPath $ps51Exe -PathType Leaf)) {
+        [void]$violations.Add("PS51_HOST_MISSING: PowerShell host not found at '$ps51Exe'.")
+    } else {
+        try {
+            Assert-SamAttUnifiedNoReparsePoint -TargetPath $ps51Exe -FailureCode "PS51_HOST_SYMLINK_FORBIDDEN"
+            [void]$checkedPaths.Add($ps51Exe)
+        } catch {
+            [void]$violations.Add($_.Exception.Message)
+        }
+    }
+
+    # Resolve & verify Node runtime
+    $nodeRes = Resolve-SamAttPreferredNodeRuntime -Paths $Paths -ExplicitNodeExe $NodeExecutablePath -RequirePrivateRuntime:$RequirePrivateRuntime -ExpectedArch "x64" -VerifyManifest:$RequirePrivateRuntime
+    if (-not $nodeRes.Found) {
+        [void]$violations.Add(("WORKER_NODE_RUNTIME_INVALID: " + $nodeRes.FailureReason))
+    } else {
+        try {
+            Assert-SamAttUnifiedNoReparsePoint -TargetPath $nodeRes.ExecutablePath -FailureCode "WORKER_NODE_SYMLINK_FORBIDDEN"
+            [void]$checkedPaths.Add($nodeRes.ExecutablePath)
+        } catch {
+            [void]$violations.Add($_.Exception.Message)
+        }
+    }
+
+    # Verify Update\Engine & mandatory worker scripts exist and contain zero reparse points
+    $requiredWorkerFiles = @(
+        $Paths.UpdateEngineDir,
+        $Paths.UpdateWorkerScriptPath,
+        (Join-Path $Paths.UpdateEngineDir "scripts\BootstrapRuntime.ps1"),
+        (Join-Path $Paths.UpdateEngineDir "scripts\RootResolver.ps1"),
+        (Join-Path $Paths.UpdateEngineDir "scripts\LifecycleLock.ps1"),
+        (Join-Path $Paths.UpdateEngineDir "scripts\ReleaseIdentity.ps1")
+    )
+    foreach ($wf in $requiredWorkerFiles) {
+        if (-not (Test-Path -LiteralPath $wf)) {
+            [void]$violations.Add(("WORKER_ENGINE_FILE_MISSING: Required trusted worker asset missing at '" + $wf + "'."))
+        } else {
+            try {
+                Assert-SamAttUnifiedNoReparsePoint -TargetPath $wf -FailureCode "WORKER_ENGINE_SYMLINK_FORBIDDEN"
+                [void]$checkedPaths.Add($wf)
+            } catch {
+                [void]$violations.Add($_.Exception.Message)
+            }
+        }
+    }
+
+    # Optional/required verifier integrity
+    $verifierCli = Join-Path $Paths.UpdateWorkerVerifierDir "backend\src\modules\deployment\cli-stage.ts"
+    $verifierTsx = Join-Path $Paths.UpdateWorkerVerifierDir "node_modules\tsx\dist\loader.mjs"
+    $verifierPresent = (Test-Path -LiteralPath $verifierCli -PathType Leaf) -and (Test-Path -LiteralPath $verifierTsx -PathType Leaf)
+    if ($RequireVerifier -and (-not $verifierPresent)) {
+        [void]$violations.Add("WORKER_VERIFIER_MISSING: Trusted verifier (Update\Engine\verifier\backend\src\modules\deployment\cli-stage.ts + tsx) is missing.")
+    } elseif ($verifierPresent) {
+        foreach ($vf in @($Paths.UpdateWorkerVerifierDir, $verifierCli, $verifierTsx)) {
+            try {
+                Assert-SamAttUnifiedNoReparsePoint -TargetPath $vf -FailureCode "WORKER_VERIFIER_SYMLINK_FORBIDDEN"
+                [void]$checkedPaths.Add($vf)
+            } catch {
+                [void]$violations.Add($_.Exception.Message)
+            }
+        }
+    }
+
+    # Verify Update\Policy\approved-releases.json (no reparse point, schemaVersion=1, autoUpdate=false)
+    if (-not (Test-Path -LiteralPath $Paths.ApprovedReleasesPath -PathType Leaf)) {
+        [void]$violations.Add(("APPROVED_POLICY_MISSING: Approved release policy missing at '" + $Paths.ApprovedReleasesPath + "'."))
+    } else {
+        try {
+            Assert-SamAttUnifiedNoReparsePoint -TargetPath $Paths.ApprovedReleasesPath -FailureCode "POLICY_SYMLINK_FORBIDDEN"
+            [void]$checkedPaths.Add($Paths.ApprovedReleasesPath)
+            $polObj = [System.IO.File]::ReadAllText($Paths.ApprovedReleasesPath, $utf8NoBom) | ConvertFrom-Json
+            $autoProp = $polObj.PSObject.Properties["autoUpdate"]
+            if ($null -eq $autoProp -or (-not ($autoProp.Value -is [bool])) -or $autoProp.Value -ne $false) {
+                [void]$violations.Add("AUTO_UPDATE_POLICY_VIOLATION: approved-releases.json must strictly keep autoUpdate=false.")
+            }
+            if ($null -eq $polObj.PSObject.Properties["approvedReleases"]) {
+                [void]$violations.Add("APPROVED_POLICY_SCHEMA_INVALID: approved-releases.json is missing approvedReleases array.")
+            }
+        } catch {
+            [void]$violations.Add(("APPROVED_POLICY_INVALID: " + $_.Exception.Message))
+        }
+    }
+
+    # Check Config\.env for reparse points if present
+    if (Test-Path -LiteralPath $Paths.EnvFilePath -PathType Leaf) {
+        try {
+            Assert-SamAttUnifiedNoReparsePoint -TargetPath $Paths.EnvFilePath -FailureCode "ENV_SYMLINK_FORBIDDEN"
+            [void]$checkedPaths.Add($Paths.EnvFilePath)
+        } catch {
+            [void]$violations.Add($_.Exception.Message)
+        }
+    }
+
+    # Check that unprivileged ServiceAccount (when not LocalSystem) CANNOT write to Update\Engine, Update\Policy, or Runtime\Node
+    $svcPrincipal = $null
+    try {
+        $svcPrincipal = Resolve-SamAttAclPrincipalSid -AccountName $ServiceAccount -FailureCode "ACL_IDENTITY_UNRESOLVED"
+    } catch {
+        [void]$violations.Add($_.Exception.Message)
+    }
+
+    if ($null -ne $svcPrincipal -and $svcPrincipal.SidValue -ne "S-1-5-18" -and $svcPrincipal.SidValue -ne "S-1-5-32-544") {
+        $writeMask = (
+            [Int64][System.Security.AccessControl.FileSystemRights]::WriteData -bor
+            [Int64][System.Security.AccessControl.FileSystemRights]::AppendData -bor
+            [Int64][System.Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
+            [Int64][System.Security.AccessControl.FileSystemRights]::Delete -bor
+            [Int64][System.Security.AccessControl.FileSystemRights]::ChangePermissions -bor
+            [Int64][System.Security.AccessControl.FileSystemRights]::TakeOwnership
+        )
+        foreach ($protectedDir in @($Paths.UpdateEngineDir, $Paths.UpdatePolicyDir, $Paths.RuntimeNodeDir)) {
+            if (-not (Test-Path -LiteralPath $protectedDir -PathType Container)) { continue }
+            try {
+                $acl = Get-Acl -LiteralPath $protectedDir -ErrorAction Stop
+                $rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
+                foreach ($r in $rules) {
+                    if ($null -eq $r -or $null -eq $r.IdentityReference) { continue }
+                    if ($r.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) { continue }
+                    $rSid = $r.IdentityReference.Value.ToUpperInvariant()
+                    if ($rSid -eq $svcPrincipal.SidValue -or $rSid -eq "S-1-1-0" -or $rSid -eq "S-1-5-11" -or $rSid -eq "S-1-5-32-545") {
+                        if (([Int64]$r.FileSystemRights -band $writeMask) -ne 0) {
+                            [void]$violations.Add(("UNPRIVILEGED_WRITE_FORBIDDEN: Protected privileged boundary '" + $protectedDir + "' grants write/delete rights to SID '" + $rSid + "'."))
+                        }
+                    }
+                }
+            } catch {
+                [void]$violations.Add(("ACL_AUDIT_FAILED: Unable to audit ACL on '" + $protectedDir + "': " + $_.Exception.Message))
+            }
+        }
+    }
+
+    return [PSCustomObject]@{
+        Passed          = ($violations.Count -eq 0)
+        PowerShellHost  = $ps51Exe
+        NodeExecutable  = $nodeRes.ExecutablePath
+        NodeIsPrivate   = $nodeRes.IsPrivate
+        VerifierPresent = $verifierPresent
+        ServiceSid      = if ($null -ne $svcPrincipal) { $svcPrincipal.SidValue } else { "" }
+        CheckedPaths    = $checkedPaths.ToArray()
+        Violations      = $violations.ToArray()
+    }
+}
+
 

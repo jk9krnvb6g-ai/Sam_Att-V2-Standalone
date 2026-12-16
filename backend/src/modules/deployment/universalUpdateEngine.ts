@@ -495,6 +495,35 @@ export function inspectUpdatePackageFile(options: {
     warnings.push('ไม่พบ file-integrity-manifest.json ภายในแพ็กเกจ (ยังคงต้องผ่าน Detached Trust Anchor)');
   }
 
+  // Reject any embedded approved-releases.json attempting to set autoUpdate=true
+  const embeddedPolicyEntry =
+    byRelLower.get('update/policy/approved-releases.json') ||
+    byRelLower.get('approved-releases.json');
+  if (embeddedPolicyEntry) {
+    const embeddedPolicy = readJsonEntrySafe(embeddedPolicyEntry);
+    if (embeddedPolicy && embeddedPolicy.autoUpdate === true) {
+      errors.push({
+        code: 'POLICY_AUTO_UPDATE_FORBIDDEN',
+        messageThai:
+          'POLICY_AUTO_UPDATE_FORBIDDEN: แพ็กเกจนี้มี approved-releases.json ที่ตั้งค่า autoUpdate=true ซึ่งต้องห้ามตามมาตรฐาน SAM-DEV V1.4',
+      });
+    }
+  }
+
+  // SAM-DEV V1.4 completeness advisory check when manifest declares SAM-DEV V1.4
+  if (String(appManifest?.architectureStandard || '').toUpperCase().includes('SAM-DEV V1.4')) {
+    const hasRuntimeManifest = byRelLower.has('runtime/node/runtime-manifest.json');
+    const hasUpdateScript = byRelLower.has('scripts/update.ps1') || byRelLower.has('update.ps1');
+    if (!hasRuntimeManifest) {
+      warnings.push(
+        'ไม่พบ Runtime/Node/runtime-manifest.json ในแพ็กเกจ (การอัปเดตจะยังคงใช้งาน Private Runtime เดิมบนเซิร์ฟเวอร์หากเข้ากันได้)'
+      );
+    }
+    if (!hasUpdateScript) {
+      warnings.push('ไม่พบสคริปต์ Update.ps1 ในแพ็กเกจ (ยังคงใช้เครื่องมือ Update\\Engine บนเซิร์ฟเวอร์)');
+    }
+  }
+
   // Verify external Detached Trust Anchor
   const policyDir = process.env.SAM_ATT_UPDATE_POLICY_DIR?.trim()
     ? path.resolve(process.env.SAM_ATT_UPDATE_POLICY_DIR.trim())

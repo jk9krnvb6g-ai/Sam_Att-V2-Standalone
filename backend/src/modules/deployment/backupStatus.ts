@@ -19,6 +19,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { loadConfig } from '../../config/env.ts';
+import { loadCentralConfiguration } from '../../config/centralConfig.ts';
 import { inspectMigrationsDetailedReadOnly } from '../../database/adapter.ts';
 import {
   listAvailableAppSnapshots,
@@ -84,6 +85,11 @@ export interface BackupAndRecoveryStatusReport {
     files: DatabaseBackupFileReport[];
     recoveryReadiness: DatabaseBackupReadinessStatus;
     recoveryVerified: false;
+    dumpToolConfigured: boolean;
+    dumpToolAvailable: boolean;
+    dumpToolPath: string | null;
+    dumpToolSource: 'ENV_SAM_ATT_DB_DUMP_PATH' | 'CENTRAL_CONFIG' | 'SYSTEM_PATH' | 'NOT_FOUND';
+    dumpToolGuidanceThai: string | null;
     honestLimitationThai: string;
     manualRestoreGuidanceThai: string;
   };
@@ -145,11 +151,95 @@ function verifyCompanionChecksumSafely(
   }
 }
 
+function inspectDatabaseDumpToolAvailability(centralDumpPath: string): {
+  dumpToolConfigured: boolean;
+  dumpToolAvailable: boolean;
+  dumpToolPath: string | null;
+  dumpToolSource: 'ENV_SAM_ATT_DB_DUMP_PATH' | 'CENTRAL_CONFIG' | 'SYSTEM_PATH' | 'NOT_FOUND';
+  dumpToolGuidanceThai: string | null;
+} {
+  const envDumpPath = process.env.SAM_ATT_DB_DUMP_PATH?.trim() || '';
+  const explicitPath = envDumpPath || centralDumpPath.trim();
+  const explicitSource: 'ENV_SAM_ATT_DB_DUMP_PATH' | 'CENTRAL_CONFIG' = envDumpPath
+    ? 'ENV_SAM_ATT_DB_DUMP_PATH'
+    : 'CENTRAL_CONFIG';
+
+  if (explicitPath) {
+    try {
+      const st = fs.lstatSync(explicitPath);
+      if (!st.isSymbolicLink() && st.isFile()) {
+        return {
+          dumpToolConfigured: true,
+          dumpToolAvailable: true,
+          dumpToolPath: explicitPath,
+          dumpToolSource: explicitSource,
+          dumpToolGuidanceThai: null,
+        };
+      }
+      return {
+        dumpToolConfigured: true,
+        dumpToolAvailable: false,
+        dumpToolPath: explicitPath,
+        dumpToolSource: explicitSource,
+        dumpToolGuidanceThai: `ไม่พบไฟล์เครื่องมือสำรองฐานข้อมูลที่ระบุ (${explicitPath}) หรือไฟล์เป็น Symlink — กรุณาตรวจสอบค่า SAM_ATT_DB_DUMP_PATH หรือ database.dumpExecutablePath`,
+      };
+    } catch {
+      return {
+        dumpToolConfigured: true,
+        dumpToolAvailable: false,
+        dumpToolPath: explicitPath,
+        dumpToolSource: explicitSource,
+        dumpToolGuidanceThai: `ไม่พบไฟล์เครื่องมือสำรองฐานข้อมูลที่ระบุ (${explicitPath}) — กรุณาตรวจสอบพาธ mariadb-dump.exe / mysqldump.exe บนเซิร์ฟเวอร์`,
+      };
+    }
+  }
+
+  const pathEnv = process.env.PATH || '';
+  const pathDirs = pathEnv.split(path.delimiter).filter(Boolean);
+  const candidateNames =
+    process.platform === 'win32'
+      ? ['mariadb-dump.exe', 'mysqldump.exe']
+      : ['mariadb-dump', 'mysqldump'];
+
+  for (const dir of pathDirs) {
+    for (const bin of candidateNames) {
+      const full = path.join(dir, bin);
+      try {
+        const st = fs.lstatSync(full);
+        if (!st.isSymbolicLink() && st.isFile()) {
+          return {
+            dumpToolConfigured: false,
+            dumpToolAvailable: true,
+            dumpToolPath: full,
+            dumpToolSource: 'SYSTEM_PATH',
+            dumpToolGuidanceThai: null,
+          };
+        }
+      } catch {
+        // continue scanning PATH
+      }
+    }
+  }
+
+  return {
+    dumpToolConfigured: false,
+    dumpToolAvailable: false,
+    dumpToolPath: null,
+    dumpToolSource: 'NOT_FOUND',
+    dumpToolGuidanceThai:
+      'ไม่พบ mariadb-dump หรือ mysqldump ใน PATH และยังไม่ได้กำหนดพาธชัดเจน — กรุณากำหนด SAM_ATT_DB_DUMP_PATH ใน Config\\.env หรือ database.dumpExecutablePath ใน Config\\application.config.json (ระบบจะไม่ดาวน์โหลดเครื่องมืออัตโนมัติ)',
+  };
+}
+
 export async function inspectBackupAndRecoveryStatus(options?: {
   outdatedThresholdHours?: number;
 }): Promise<BackupAndRecoveryStatusReport> {
   const checkedAt = new Date().toISOString();
   const cfg = loadConfig();
+  const centralCfg = loadCentralConfiguration();
+  const dumpToolInfo = inspectDatabaseDumpToolAvailability(
+    centralCfg.domains.database.dumpExecutablePath || ''
+  );
   const outdatedThresholdHours = Math.max(
     1,
     Math.min(720, Number(options?.outdatedThresholdHours || DEFAULT_OUTDATED_HOURS))
@@ -314,6 +404,11 @@ export async function inspectBackupAndRecoveryStatus(options?: {
       files: files.slice(0, 15),
       recoveryReadiness,
       recoveryVerified: false,
+      dumpToolConfigured: dumpToolInfo.dumpToolConfigured,
+      dumpToolAvailable: dumpToolInfo.dumpToolAvailable,
+      dumpToolPath: dumpToolInfo.dumpToolPath,
+      dumpToolSource: dumpToolInfo.dumpToolSource,
+      dumpToolGuidanceThai: dumpToolInfo.dumpToolGuidanceThai,
       honestLimitationThai,
       manualRestoreGuidanceThai:
         'การกู้คืนฐานข้อมูล MySQL ต้องดำเนินการโดยผู้ดูแลฐานข้อมูลผ่านเครื่องมือ MySQL CLI โดยตรวจสอบ SHA-256 และทดสอบบนฐานจำลองก่อนใช้งานจริงเสมอ (ห้ามกู้คืนอัตโนมัติ)',

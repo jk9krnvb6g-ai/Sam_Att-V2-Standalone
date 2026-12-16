@@ -374,6 +374,13 @@ try {
         }
     }
 
+    # 11b. Stage trusted Update Worker files & verifier into Update\Engine (does NOT register Scheduled Task or enable SAM_ATT_WEB_UPDATE_ENABLED)
+    if (Test-Path -LiteralPath (Join-Path $dstScriptsDir "UpdateWorker.ps1") -PathType Leaf) {
+        $engineSyncSource = if (Test-Path -LiteralPath (Join-Path $resolvedSource "scripts\UpdateWorker.ps1") -PathType Leaf) { $resolvedSource } else { $paths.ApplicationRoot }
+        $engineSync = Sync-SamAttUpdateEngineFiles -Paths $paths -SourceRoot $engineSyncSource
+        [void]$stepsList.Add("SyncUpdateEngine($($engineSync.CopiedFilesCount) files, Verifier=$($engineSync.VerifierStaged))")
+    }
+
     # 12. Render WinSW Service XML + executable
     $svcTemplate = Join-Path $resolvedSource "Config\winsw-sam-att.template.xml"
     if (-not (Test-Path -LiteralPath $svcTemplate -PathType Leaf)) {
