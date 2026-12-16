@@ -774,36 +774,89 @@ try {
     # LIVE-11: Master_Migrate_SamAtt.ps1 (Gate Block + Approved End-to-End)
     # -------------------------------------------------------------------------
     # NEG-15: Without -ApproveProductionMigration in -NonInteractive mode, must exit 2 (BLOCKED) without creating TargetRoot\App
-    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $extractVerify "Master_Migrate_SamAtt.ps1") `
-        -ReleasePackagePath $resolvedZip `
-        -TargetRoot $masterRoot `
-        -LegacyRootDir $legacyRoot `
-        -ServiceName $TestLegacyServiceName `
-        -HttpsPort ($TestHttpsPort + 3) `
-        -DbEngine "sqlite_sandbox" `
-        -SkipServiceRegistration `
-        -NonInteractive `
-        -Json | Out-Null
-    Assert-LiveCondition ($LASTEXITCODE -eq 2) "NEG-15: Master_Migrate_SamAtt.ps1 without approval must exit 2 (got $LASTEXITCODE)"
+    $masterScriptPath = Join-Path $extractVerify "Master_Migrate_SamAtt.ps1"
+    $masterReportJsonPath = Join-Path $masterRoot "State\master-migration-report.json"
+    $neg15Args = @(
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy", "Bypass",
+        "-File", $masterScriptPath,
+        "-ReleasePackagePath", $resolvedZip,
+        "-TargetRoot", $masterRoot,
+        "-LegacyRootDir", $legacyRoot,
+        "-ServiceName", $TestLegacyServiceName,
+        "-HttpsPort", [string]($TestHttpsPort + 3),
+        "-DbEngine", "sqlite_sandbox",
+        "-SkipServiceRegistration",
+        "-NonInteractive",
+        "-Json"
+    )
+    $neg15Proc = Invoke-CiNativeProcessSafe -Executable $ps51Exe -Arguments $neg15Args -WorkingDirectory $extractVerify -FailureCode "LIVE_CI_NEG15_EXEC_FAILED"
+    if ($neg15Proc.ExitCode -ne 2) {
+        Write-Host ("[DIAG] NEG-15 unexpected exit code: " + $neg15Proc.ExitCode) -ForegroundColor Yellow
+        $safeNeg15Out = Protect-CiDiagnosticOutput -Text $neg15Proc.StdOut
+        $safeNeg15Err = Protect-CiDiagnosticOutput -Text $neg15Proc.StdErr
+        if (-not [string]::IsNullOrWhiteSpace($safeNeg15Out)) {
+            Write-Host ("[DIAG] NEG-15 StdOut:`n" + $safeNeg15Out) -ForegroundColor Yellow
+        }
+        if (-not [string]::IsNullOrWhiteSpace($safeNeg15Err)) {
+            Write-Host ("[DIAG] NEG-15 StdErr:`n" + $safeNeg15Err) -ForegroundColor Yellow
+        }
+        if (Test-Path -LiteralPath $masterReportJsonPath -PathType Leaf) {
+            $safeNeg15Rpt = Protect-CiDiagnosticOutput -Text ([System.IO.File]::ReadAllText($masterReportJsonPath, $utf8NoBom))
+            Write-Host ("[DIAG] NEG-15 master-migration-report.json:`n" + $safeNeg15Rpt) -ForegroundColor Yellow
+        }
+    }
+    Assert-LiveCondition ($neg15Proc.ExitCode -eq 2) "NEG-15: Master_Migrate_SamAtt.ps1 without approval must exit 2 (got $($neg15Proc.ExitCode))"
+    Assert-LiveCondition (Test-Path -LiteralPath $masterReportJsonPath -PathType Leaf) "NEG-15: Master Migration JSON report must be written on approval-gate block"
+    $neg15ReportObj = ([System.IO.File]::ReadAllText($masterReportJsonPath, $utf8NoBom)) | ConvertFrom-Json
+    $neg15PreGateFails = @($neg15ReportObj.steps | Where-Object { $_.stepId -match '^STEP_0[1-5]$' -and $_.status -eq "FAIL" })
+    $neg15GateStep = @($neg15ReportObj.steps | Where-Object { $_.stepId -eq "APPROVAL_GATE" }) | Select-Object -First 1
+    $neg15Step06 = @($neg15ReportObj.steps | Where-Object { $_.stepId -eq "STEP_06" }) | Select-Object -First 1
+    Assert-LiveCondition ($neg15ReportObj.overallStatus -eq "BLOCKED" -and $neg15PreGateFails.Count -eq 0 -and $null -ne $neg15GateStep -and $neg15GateStep.status -eq "BLOCKED" -and $null -ne $neg15Step06 -and $neg15Step06.status -eq "SKIPPED") "NEG-15: Approval gate report must show overallStatus=BLOCKED, zero STEP_01..STEP_05 failures, APPROVAL_GATE=BLOCKED, and STEP_06=SKIPPED"
     Assert-LiveCondition (-not (Test-Path -LiteralPath (Join-Path $masterRoot "App\server.ts"))) "NEG-15: Blocked approval gate must not deploy App files"
     Write-Host "[PASS] NEG-15: Master Migration approval gate blocked cleanly (Exit=2) with zero production mutations." -ForegroundColor Green
 
     # Approved live Master Migration end-to-end
-    $masterOut = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $extractVerify "Master_Migrate_SamAtt.ps1") `
-        -ReleasePackagePath $resolvedZip `
-        -TargetRoot $masterRoot `
-        -LegacyRootDir $legacyRoot `
-        -ServiceName $TestLegacyServiceName `
-        -HttpsPort ($TestHttpsPort + 3) `
-        -DbEngine "sqlite_sandbox" `
-        -ApproveProductionMigration `
-        -SkipServiceRegistration `
-        -NonInteractive `
-        -Json
-    Assert-LiveCondition ($LASTEXITCODE -eq 0) "LIVE-11: Approved Master_Migrate_SamAtt.ps1 failed (Exit=$LASTEXITCODE)"
-    $masterObj = ($masterOut -join "`n") | ConvertFrom-Json
+    $live11Args = @(
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy", "Bypass",
+        "-File", $masterScriptPath,
+        "-ReleasePackagePath", $resolvedZip,
+        "-TargetRoot", $masterRoot,
+        "-LegacyRootDir", $legacyRoot,
+        "-ServiceName", $TestLegacyServiceName,
+        "-HttpsPort", [string]($TestHttpsPort + 3),
+        "-DbEngine", "sqlite_sandbox",
+        "-ApproveProductionMigration",
+        "-SkipServiceRegistration",
+        "-NonInteractive",
+        "-Json"
+    )
+    $live11Proc = Invoke-CiNativeProcessSafe -Executable $ps51Exe -Arguments $live11Args -WorkingDirectory $extractVerify -FailureCode "LIVE_CI_LIVE11_EXEC_FAILED"
+    if ($live11Proc.ExitCode -ne 0) {
+        Write-Host ("[DIAG] LIVE-11 unexpected exit code: " + $live11Proc.ExitCode) -ForegroundColor Yellow
+        $safeLive11Out = Protect-CiDiagnosticOutput -Text $live11Proc.StdOut
+        $safeLive11Err = Protect-CiDiagnosticOutput -Text $live11Proc.StdErr
+        if (-not [string]::IsNullOrWhiteSpace($safeLive11Out)) {
+            Write-Host ("[DIAG] LIVE-11 StdOut:`n" + $safeLive11Out) -ForegroundColor Yellow
+        }
+        if (-not [string]::IsNullOrWhiteSpace($safeLive11Err)) {
+            Write-Host ("[DIAG] LIVE-11 StdErr:`n" + $safeLive11Err) -ForegroundColor Yellow
+        }
+        if (Test-Path -LiteralPath $masterReportJsonPath -PathType Leaf) {
+            $safeLive11Rpt = Protect-CiDiagnosticOutput -Text ([System.IO.File]::ReadAllText($masterReportJsonPath, $utf8NoBom))
+            Write-Host ("[DIAG] LIVE-11 master-migration-report.json:`n" + $safeLive11Rpt) -ForegroundColor Yellow
+        }
+    }
+    Assert-LiveCondition ($live11Proc.ExitCode -eq 0) "LIVE-11: Approved Master_Migrate_SamAtt.ps1 failed (Exit=$($live11Proc.ExitCode))"
+    $masterObj = ($live11Proc.StdOut) | ConvertFrom-Json
+    $live11ManualStep = @($masterObj.steps | Where-Object { $_.stepId -eq "STEP_07_MANUAL" }) | Select-Object -First 1
     Assert-LiveCondition ($masterObj.overallStatus -eq "PASS") "LIVE-11: Master Migration overallStatus must be PASS"
-    Assert-LiveCondition (Test-Path -LiteralPath (Join-Path $masterRoot "State\master-migration-report.md")) "LIVE-11: Markdown migration report must be generated"
+    Assert-LiveCondition ($null -ne $live11ManualStep -and $live11ManualStep.status -eq "MANUAL_REQUIRED") "LIVE-11: STEP_07_MANUAL must honestly report MANUAL_REQUIRED"
+    Assert-LiveCondition (Test-Path -LiteralPath $masterReportJsonPath -PathType Leaf) "LIVE-11: JSON migration report must be generated"
+    Assert-LiveCondition (Test-Path -LiteralPath (Join-Path $masterRoot "State\master-migration-report.md") -PathType Leaf) "LIVE-11: Markdown migration report must be generated"
     Write-Host "[PASS] LIVE-11: Master_Migrate_SamAtt.ps1 Steps 01-08 + Approval Gate + JSON/Markdown reports verified." -ForegroundColor Green
 
     # -------------------------------------------------------------------------
@@ -906,18 +959,40 @@ try {
         & (Join-Path $extractVerify "Migrate.ps1") -Mode RollbackToLegacy -TargetRoot $migratedRoot -LegacyRootDir $legacyRoot -SkipServiceRegistration
     }
 
-    # NEG-14: Master_Migrate_SamAtt.ps1 with wrong SHA-256 blocks EVEN WHEN -ApproveProductionMigration is supplied
-    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $extractVerify "Master_Migrate_SamAtt.ps1") `
-        -ReleasePackagePath $resolvedZip `
-        -ExpectedPackageSha256 "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff" `
-        -TargetRoot (Join-Path $ciLiveRoot "neg14_dst") `
-        -LegacyRootDir $legacyRoot `
-        -ApproveProductionMigration `
-        -SkipServiceRegistration `
-        -NonInteractive `
-        -Json | Out-Null
-    Assert-LiveCondition ($LASTEXITCODE -ne 0) "NEG-14: Master_Migrate_SamAtt.ps1 must fail closed when SHA-256 fails even with -ApproveProductionMigration"
-    Write-Host "[PASS] NEG-14: Master Migration failed gate cannot be bypassed by -ApproveProductionMigration." -ForegroundColor Green
+    # NEG-14: Master_Migrate_SamAtt.ps1 with wrong SHA-256 blocks EVEN WHEN -ApproveProductionMigration is supplied (must exit 1, never 0 or 2)
+    $neg14Root = Join-Path $ciLiveRoot "neg14_dst"
+    $neg14ReportJsonPath = Join-Path $neg14Root "State\master-migration-report.json"
+    $neg14Args = @(
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy", "Bypass",
+        "-File", $masterScriptPath,
+        "-ReleasePackagePath", $resolvedZip,
+        "-ExpectedPackageSha256", "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "-TargetRoot", $neg14Root,
+        "-LegacyRootDir", $legacyRoot,
+        "-ApproveProductionMigration",
+        "-SkipServiceRegistration",
+        "-NonInteractive",
+        "-Json"
+    )
+    $neg14Proc = Invoke-CiNativeProcessSafe -Executable $ps51Exe -Arguments $neg14Args -WorkingDirectory $extractVerify -FailureCode "LIVE_CI_NEG14_EXEC_FAILED"
+    if ($neg14Proc.ExitCode -ne 1) {
+        Write-Host ("[DIAG] NEG-14 unexpected exit code: " + $neg14Proc.ExitCode) -ForegroundColor Yellow
+        $safeNeg14Out = Protect-CiDiagnosticOutput -Text $neg14Proc.StdOut
+        $safeNeg14Err = Protect-CiDiagnosticOutput -Text $neg14Proc.StdErr
+        if (-not [string]::IsNullOrWhiteSpace($safeNeg14Out)) { Write-Host ("[DIAG] NEG-14 StdOut:`n" + $safeNeg14Out) -ForegroundColor Yellow }
+        if (-not [string]::IsNullOrWhiteSpace($safeNeg14Err)) { Write-Host ("[DIAG] NEG-14 StdErr:`n" + $safeNeg14Err) -ForegroundColor Yellow }
+    }
+    Assert-LiveCondition ($neg14Proc.ExitCode -eq 1) "NEG-14: Master_Migrate_SamAtt.ps1 must exit 1 (not 0 or 2) when SHA-256 fails even with -ApproveProductionMigration (got $($neg14Proc.ExitCode))"
+    Assert-LiveCondition (Test-Path -LiteralPath $neg14ReportJsonPath -PathType Leaf) "NEG-14: Master Migration JSON report must be written on SHA-256 failure"
+    $neg14ReportObj = ([System.IO.File]::ReadAllText($neg14ReportJsonPath, $utf8NoBom)) | ConvertFrom-Json
+    $neg14Step01 = @($neg14ReportObj.steps | Where-Object { $_.stepId -eq "STEP_01" }) | Select-Object -First 1
+    $neg14GateStep = @($neg14ReportObj.steps | Where-Object { $_.stepId -eq "APPROVAL_GATE" }) | Select-Object -First 1
+    $neg14Step06 = @($neg14ReportObj.steps | Where-Object { $_.stepId -eq "STEP_06" }) | Select-Object -First 1
+    Assert-LiveCondition ($null -ne $neg14Step01 -and $neg14Step01.status -eq "FAIL" -and $null -ne $neg14GateStep -and $neg14GateStep.status -eq "BLOCKED" -and $null -ne $neg14Step06 -and $neg14Step06.status -eq "SKIPPED") "NEG-14: Failed SHA-256 must fail STEP_01, block APPROVAL_GATE, and skip STEP_06"
+    Assert-LiveCondition (-not (Test-Path -LiteralPath (Join-Path $neg14Root "App\server.ts"))) "NEG-14: Failed SHA-256 gate must not deploy App files"
+    Write-Host "[PASS] NEG-14: Master Migration failed gate cannot be bypassed by -ApproveProductionMigration (Exit=1)." -ForegroundColor Green
 
     # NEG-16: Insufficient disk space fails closed in Backup.ps1
     Invoke-LiveNegativeExpectFail -TestId "NEG-16" -ExpectedPattern "INSUFFICIENT_DISK_SPACE" -Action {

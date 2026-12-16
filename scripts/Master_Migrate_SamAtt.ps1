@@ -102,7 +102,7 @@ function Add-MasterStepResult {
 }
 
 function Save-MasterReports {
-    param([hashtable]$ReportObj)
+    param([System.Collections.IDictionary]$ReportObj)
     foreach ($rp in @($effectiveJsonReport, $effectiveMdReport, $effectiveCheckpoint)) {
         $rDir = Split-Path -Parent $rp
         if (-not [string]::IsNullOrWhiteSpace($rDir) -and (-not (Test-Path -LiteralPath $rDir))) {
@@ -240,6 +240,7 @@ try {
     try {
         if (Test-Path -LiteralPath $LegacyRootDir -PathType Container) {
             $bkType = if (Test-Path -LiteralPath (Join-Path $LegacyRootDir "Config\.env") -PathType Leaf) { "Application" } else { "Application" }
+            $global:LASTEXITCODE = 0
             $bkOut = & $backupScript -BackupType $bkType -ApplicationRoot $LegacyRootDir -ProtectSnapshot -Json
             if ($LASTEXITCODE -ne 0) {
                 throw "Backup.ps1 failed with exit code $LASTEXITCODE"
@@ -252,6 +253,7 @@ try {
             if (-not [string]::IsNullOrWhiteSpace($IsolatedRecoveryDatabase)) {
                 $rstArgs += @("-TargetDatabase", $IsolatedRecoveryDatabase)
             }
+            $global:LASTEXITCODE = 0
             $rstOut = & $restoreScript @rstArgs
             if ($LASTEXITCODE -ne 0) {
                 throw "Restore.ps1 IsolatedRecoveryTest failed with exit code $LASTEXITCODE"
@@ -267,6 +269,7 @@ try {
 
     # STEP 04: Migration DryRun
     try {
+        $global:LASTEXITCODE = 0
         $dryOut = & $migrateScript `
             -Mode LegacyToUnified `
             -TargetRoot $paths.ApplicationRoot `
@@ -308,11 +311,15 @@ try {
                 $env:PATH = $env:SystemRoot + "\System32;" + $env:SystemRoot
                 $env:NODE_ENV = "production"
                 $probeCode = "import('express').then(()=>import('mysql2')).then(()=>import('dotenv')).then(()=>import('./backend/src/app.ts')).then((m)=>{ if(typeof m.createExpressApp!=='function') process.exit(2); console.log('STAGING_OK|' + process.version + '|' + process.arch); }).catch((e)=>{ console.error(e); process.exit(1); });"
-                $probeOut = & $stagedNode --import tsx -e $probeCode 2>&1
-                if ($LASTEXITCODE -ne 0) {
-                    throw "Offline staging boot failed (Exit=$LASTEXITCODE): $($probeOut -join ' ')"
+                $probeRes = Invoke-SamAttNativeCommand -Executable $stagedNode -Arguments @("--import", "tsx", "-e", $probeCode) -WorkingDirectory $tempStageDir -AllowNonZeroExit -FailureCode "STEP05_STAGING_BOOT_FAILED"
+                if ($probeRes.ExitCode -ne 0 -or ($probeRes.StdOut -notmatch 'STAGING_OK\|')) {
+                    $safeProbeOut = Protect-SamAttLogText -Text $probeRes.StdOut
+                    $safeProbeErr = Protect-SamAttLogText -Text $probeRes.StdErr
+                    throw "Offline staging boot failed (Exit=$($probeRes.ExitCode)): STDOUT=[$($safeProbeOut.Trim())] STDERR=[$($safeProbeErr.Trim())]"
                 }
-                Add-MasterStepResult -StepId "STEP_05" -Name "Isolated Staging Test" -Status "PASS" -Detail (($probeOut | Select-Object -Last 1).ToString().Trim())
+                $okLine = (@($probeRes.StdOut -split '\r?\n' | Where-Object { $_ -match 'STAGING_OK\|' }) | Select-Object -Last 1)
+                $step5Detail = if ($null -ne $okLine) { $okLine.ToString().Trim() } else { "STAGING_OK" }
+                Add-MasterStepResult -StepId "STEP_05" -Name "Isolated Staging Test" -Status "PASS" -Detail $step5Detail
             } finally {
                 $env:PATH = $savedPath
                 $env:NODE_ENV = $savedNodeEnv
@@ -356,6 +363,7 @@ try {
             # STEP 06: Controlled Production Migration
             $step6Ok = $false
             try {
+                $global:LASTEXITCODE = 0
                 & $migrateScript `
                     -Mode LegacyToUnified `
                     -TargetRoot $paths.ApplicationRoot `
@@ -397,6 +405,7 @@ try {
                     if ($SkipServiceRegistration) {
                         $hcArgs += @("-SkipServiceCheck", "-DiagnosticMode")
                     }
+                    $global:LASTEXITCODE = 0
                     & $healthScript @hcArgs | Out-Null
                     if ($LASTEXITCODE -ne 0) {
                         throw "HealthCheck.ps1 failed with exit code $LASTEXITCODE"

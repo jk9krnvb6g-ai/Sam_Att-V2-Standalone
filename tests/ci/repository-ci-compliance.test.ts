@@ -3294,7 +3294,74 @@ jobs:
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  await t.test('36) HOTFIX #07.6.3 (CI #129): Master Migration approval gate PS 5.1 OrderedDictionary/IDictionary, STEP_05 stderr safety, exit-code contract, and NEG-15 diagnostic capture', () => {
+    const masterPath = path.resolve(repoRoot, 'scripts/Master_Migrate_SamAtt.ps1');
+    const liveCiPath = path.resolve(repoRoot, 'scripts/Test_Live_Lifecycle_CI.ps1');
+    const masterRaw = fs.readFileSync(masterPath);
+    const liveCiRaw = fs.readFileSync(liveCiPath);
+    const masterSrc = masterRaw.toString('utf8').replace(/\r\n/g, '\n');
+    const liveCiSrc = liveCiRaw.toString('utf8').replace(/\r\n/g, '\n');
+
+    // 1. Strict 7-bit ASCII, zero UTF-8 BOM, zero ::new( on both modified PowerShell scripts
+    for (const [label, buf, text] of [
+      ['scripts/Master_Migrate_SamAtt.ps1', masterRaw, masterSrc],
+      ['scripts/Test_Live_Lifecycle_CI.ps1', liveCiRaw, liveCiSrc],
+    ] as const) {
+      assert.equal(buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf, false, `${label} must not contain UTF-8 BOM`);
+      for (let i = 0; i < buf.length; i++) {
+        assert.ok(buf[i] <= 0x7f, `${label} must be strict 7-bit ASCII (found byte 0x${buf[i].toString(16)} at offset ${i})`);
+      }
+      assert.equal(text.includes('::new('), false, `${label} must not use ::new( syntax`);
+    }
+
+    // 2. Save-MasterReports must accept [System.Collections.IDictionary] (PS 5.1 [ordered]@{} is OrderedDictionary, not Hashtable)
+    assert.match(
+      masterSrc,
+      /function Save-MasterReports\s*\{\s*param\(\[System\.Collections\.IDictionary\]\$ReportObj\)/,
+      'Save-MasterReports must declare param([System.Collections.IDictionary]$ReportObj) for PS 5.1 [ordered]@{} compatibility'
+    );
+    assert.equal(
+      /function Save-MasterReports\s*\{\s*param\(\[hashtable\]\$ReportObj\)/.test(masterSrc),
+      false,
+      'Save-MasterReports must NOT declare param([hashtable]$ReportObj)'
+    );
+
+    // 3. STEP_05 staging probe must use Invoke-SamAttNativeCommand (never & $stagedNode ... 2>&1 under $ErrorActionPreference="Stop")
+    assert.ok(
+      masterSrc.includes('$probeRes = Invoke-SamAttNativeCommand -Executable $stagedNode -Arguments @("--import", "tsx", "-e", $probeCode) -WorkingDirectory $tempStageDir -AllowNonZeroExit -FailureCode "STEP05_STAGING_BOOT_FAILED"'),
+      'Master_Migrate_SamAtt.ps1 STEP_05 must invoke staged Node via Invoke-SamAttNativeCommand so stderr warnings do not falsely fail STEP_05'
+    );
+    assert.equal(
+      masterSrc.includes('& $stagedNode --import tsx -e $probeCode 2>&1'),
+      false,
+      'Master_Migrate_SamAtt.ps1 STEP_05 must not pipe native Node stderr through 2>&1 under Stop error preference'
+    );
+
+    // 4. Exit-code contract remains strictly preserved: 1 on preGateFailed, 2 on approval withheld, 0/1 on post-approval
+    assert.ok(masterSrc.includes('$overallStatus = "BLOCKED"\n        $exitCode = 1'), 'Pre-gate failure must set exitCode = 1');
+    assert.ok(masterSrc.includes('$overallStatus = "BLOCKED"\n            $exitCode = 2'), 'Approval withheld after passing prerequisites must set exitCode = 2');
+    assert.ok(masterSrc.includes('$exitCode = if ($anyPostFail) { 1 } else { 0 }'), 'Post-approval outcome must exit 0 on pass or 1 on failure');
+
+    // 5. Live CI captures NEG-15 / LIVE-11 / NEG-14 via Invoke-CiNativeProcessSafe without Out-Null and validates report + zero mutations
+    for (const token of [
+      '$neg15Proc = Invoke-CiNativeProcessSafe -Executable $ps51Exe -Arguments $neg15Args',
+      'Protect-CiDiagnosticOutput -Text $neg15Proc.StdOut',
+      'Protect-CiDiagnosticOutput -Text $neg15Proc.StdErr',
+      'Assert-LiveCondition ($neg15Proc.ExitCode -eq 2)',
+      '$neg15PreGateFails.Count -eq 0',
+      '$neg15GateStep.status -eq "BLOCKED"',
+      '$neg15Step06.status -eq "SKIPPED"',
+      '$live11Proc = Invoke-CiNativeProcessSafe -Executable $ps51Exe -Arguments $live11Args',
+      '$live11ManualStep.status -eq "MANUAL_REQUIRED"',
+      '$neg14Proc = Invoke-CiNativeProcessSafe -Executable $ps51Exe -Arguments $neg14Args',
+      'Assert-LiveCondition ($neg14Proc.ExitCode -eq 1)',
+    ]) {
+      assert.ok(liveCiSrc.includes(token), `scripts/Test_Live_Lifecycle_CI.ps1 missing HOTFIX #07.6.3 token: ${token}`);
+    }
+  });
 });
+
 
 
 
