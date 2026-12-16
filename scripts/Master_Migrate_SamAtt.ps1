@@ -249,9 +249,14 @@ try {
             if (-not $bkObj.ok -or [string]::IsNullOrWhiteSpace([string]$bkObj.archivePath)) {
                 throw "Backup.ps1 did not return a valid archive path."
             }
-            $rstArgs = @("-Mode", "IsolatedRecoveryTest", "-BackupPath", [string]$bkObj.archivePath, "-ApplicationRoot", $LegacyRootDir, "-Json")
+            $rstArgs = @{
+                Mode            = "IsolatedRecoveryTest"
+                BackupPath      = [string]$bkObj.archivePath
+                ApplicationRoot = $LegacyRootDir
+                Json            = $true
+            }
             if (-not [string]::IsNullOrWhiteSpace($IsolatedRecoveryDatabase)) {
-                $rstArgs += @("-TargetDatabase", $IsolatedRecoveryDatabase)
+                $rstArgs["TargetDatabase"] = $IsolatedRecoveryDatabase
             }
             $global:LASTEXITCODE = 0
             $rstOut = & $restoreScript @rstArgs
@@ -401,9 +406,16 @@ try {
             if ($step6Ok) {
                 # STEP 07: Production Acceptance Test
                 try {
-                    $hcArgs = @("-ApplicationRoot", $paths.ApplicationRoot, "-ServiceName", $ServiceName, "-HttpsPort", $HttpsPort, "-SkipHttpProbe", "-Json")
+                    $hcArgs = @{
+                        ApplicationRoot = $paths.ApplicationRoot
+                        ServiceName     = $ServiceName
+                        HttpsPort       = $HttpsPort
+                        SkipHttpProbe   = $true
+                        Json            = $true
+                    }
                     if ($SkipServiceRegistration) {
-                        $hcArgs += @("-SkipServiceCheck", "-DiagnosticMode")
+                        $hcArgs["SkipServiceCheck"] = $true
+                        $hcArgs["DiagnosticMode"] = $true
                     }
                     $global:LASTEXITCODE = 0
                     & $healthScript @hcArgs | Out-Null

@@ -3343,7 +3343,26 @@ jobs:
     assert.ok(masterSrc.includes('$overallStatus = "BLOCKED"\n            $exitCode = 2'), 'Approval withheld after passing prerequisites must set exitCode = 2');
     assert.ok(masterSrc.includes('$exitCode = if ($anyPostFail) { 1 } else { 0 }'), 'Post-approval outcome must exit 0 on pass or 1 on failure');
 
-    // 5. Live CI captures NEG-15 / LIVE-11 / NEG-14 via Invoke-CiNativeProcessSafe without Out-Null and validates report + zero mutations
+    // 5. HOTFIX #07.6.4 (CI #130): Restore.ps1 and HealthCheck.ps1 invocations must use Hashtable splatting (never named-param array splatting)
+    assert.match(
+      masterSrc,
+      /\$rstArgs\s*=\s*@\{[\s\S]*?Mode\s*=\s*"IsolatedRecoveryTest"[\s\S]*?BackupPath\s*=\s*\[string\]\$bkObj\.archivePath[\s\S]*?ApplicationRoot\s*=\s*\$LegacyRootDir[\s\S]*?Json\s*=\s*\$true[\s\S]*?\}/,
+      'Master_Migrate_SamAtt.ps1 STEP_03 must use named Hashtable splatting for $rstArgs'
+    );
+    assert.ok(masterSrc.includes('$rstArgs["TargetDatabase"] = $IsolatedRecoveryDatabase'), 'Master_Migrate_SamAtt.ps1 STEP_03 must assign optional TargetDatabase via hashtable key');
+    assert.equal(masterSrc.includes('$rstArgs = @("-Mode"'), false, 'Master_Migrate_SamAtt.ps1 must NOT use array splatting with named parameter strings for $rstArgs');
+    assert.match(
+      masterSrc,
+      /\$hcArgs\s*=\s*@\{[\s\S]*?ApplicationRoot\s*=\s*\$paths\.ApplicationRoot[\s\S]*?ServiceName\s*=\s*\$ServiceName[\s\S]*?HttpsPort\s*=\s*\$HttpsPort[\s\S]*?SkipHttpProbe\s*=\s*\$true[\s\S]*?Json\s*=\s*\$true[\s\S]*?\}/,
+      'Master_Migrate_SamAtt.ps1 STEP_07 must use named Hashtable splatting for $hcArgs'
+    );
+    assert.ok(
+      masterSrc.includes('$hcArgs["SkipServiceCheck"] = $true') && masterSrc.includes('$hcArgs["DiagnosticMode"] = $true'),
+      'Master_Migrate_SamAtt.ps1 STEP_07 must set conditional SkipServiceCheck and DiagnosticMode switches via hashtable keys'
+    );
+    assert.equal(masterSrc.includes('$hcArgs = @("-ApplicationRoot"'), false, 'Master_Migrate_SamAtt.ps1 must NOT use array splatting with named parameter strings for $hcArgs');
+
+    // 6. Live CI captures NEG-15 / LIVE-11 / NEG-14 via Invoke-CiNativeProcessSafe without Out-Null and validates report + zero mutations
     for (const token of [
       '$neg15Proc = Invoke-CiNativeProcessSafe -Executable $ps51Exe -Arguments $neg15Args',
       'Protect-CiDiagnosticOutput -Text $neg15Proc.StdOut',
