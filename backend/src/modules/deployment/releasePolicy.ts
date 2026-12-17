@@ -816,12 +816,75 @@ export function getUpdateWorkerHeartbeatStatus(options?: {
 
   try {
     assertNoReparsePoint(hbPath, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
-    const raw = JSON.parse(fs.readFileSync(hbPath, 'utf8').replace(/^\uFEFF/, '')) as Partial<UpdateWorkerHeartbeatRecord>;
+    const parsedRaw = JSON.parse(fs.readFileSync(hbPath, 'utf8').replace(/^\uFEFF/, '')) as unknown;
+    if (!parsedRaw || typeof parsedRaw !== 'object' || Array.isArray(parsedRaw)) {
+      const detailMsg = 'ไฟล์ Heartbeat ของ SamAttUpdateWorker มีโครงสร้างไม่ถูกต้อง (ต้องเป็น JSON Object)';
+      return {
+        heartbeatPath: hbPath,
+        heartbeatPresent: true,
+        workerOnline: false,
+        workerStatus: 'OFFLINE',
+        lastHeartbeatAt: null,
+        ageSeconds: null,
+        activeJobId: null,
+        activeRequestId: null,
+        interruptedProcessingCount,
+        detail: detailMsg,
+        taskName: 'SamAttUpdateWorker',
+        reasonCode: 'WORKER_HEARTBEAT_INVALID',
+        messageThai: detailMsg,
+        workerFilesPresent: evidence.workerFilesPresent,
+        workerScriptPath: evidence.workerScriptPath,
+        taskRegistered: evidence.taskRegistered,
+        registrationStatePath: evidence.registrationStatePath,
+        lastExecutionResult: null,
+        securityBoundaryOk: null,
+        policyValid: null,
+        architectureStandard: 'SAM-DEV V1.4',
+      };
+    }
+
+    const raw = parsedRaw as Partial<UpdateWorkerHeartbeatRecord> & { taskName?: unknown };
+    const serviceName = typeof raw.serviceName === 'string' ? raw.serviceName.trim() : '';
+    const taskNameField = typeof raw.taskName === 'string' ? raw.taskName.trim() : '';
+    if (
+      serviceName !== 'SamAttUpdateWorker' ||
+      (taskNameField.length > 0 && taskNameField !== 'SamAttUpdateWorker')
+    ) {
+      const detailMsg = `ตัวตนของ Update Worker ไม่ถูกต้อง (คาดหวัง SamAttUpdateWorker แต่ได้รับ '${serviceName || taskNameField || 'empty'}')`;
+      return {
+        heartbeatPath: hbPath,
+        heartbeatPresent: true,
+        workerOnline: false,
+        workerStatus: 'OFFLINE',
+        lastHeartbeatAt: typeof raw.lastHeartbeatAt === 'string' ? raw.lastHeartbeatAt : null,
+        ageSeconds: null,
+        activeJobId: raw.activeJobId ?? null,
+        activeRequestId: raw.activeRequestId ?? null,
+        interruptedProcessingCount,
+        detail: detailMsg,
+        taskName: 'SamAttUpdateWorker',
+        reasonCode: 'WORKER_IDENTITY_INVALID',
+        messageThai: detailMsg,
+        workerFilesPresent: evidence.workerFilesPresent,
+        workerScriptPath: evidence.workerScriptPath,
+        taskRegistered: evidence.taskRegistered,
+        registrationStatePath: evidence.registrationStatePath,
+        lastExecutionResult: typeof raw.lastExecutionResult === 'string' ? raw.lastExecutionResult : null,
+        securityBoundaryOk: typeof raw.securityBoundaryOk === 'boolean' ? raw.securityBoundaryOk : null,
+        policyValid: typeof raw.policyValid === 'boolean' ? raw.policyValid : null,
+        architectureStandard:
+          typeof raw.architectureStandard === 'string' && raw.architectureStandard.trim()
+            ? raw.architectureStandard.trim()
+            : 'SAM-DEV V1.4',
+      };
+    }
+
     const lastHeartbeatAt = typeof raw.lastHeartbeatAt === 'string' ? raw.lastHeartbeatAt : null;
     const ts = lastHeartbeatAt ? Date.parse(lastHeartbeatAt) : NaN;
     const ageMs = Number.isFinite(ts) ? Math.max(0, Date.now() - ts) : Infinity;
     const ageSeconds = Number.isFinite(ageMs) ? Math.round(ageMs / 1000) : null;
-    const rawStatus = raw.workerStatus || 'OFFLINE';
+    const rawStatus = typeof raw.workerStatus === 'string' ? raw.workerStatus : '';
     const lastExecutionResult =
       typeof raw.lastExecutionResult === 'string' ? raw.lastExecutionResult : null;
     const securityBoundaryOk =
@@ -831,6 +894,38 @@ export function getUpdateWorkerHeartbeatStatus(options?: {
       typeof raw.architectureStandard === 'string' && raw.architectureStandard.trim()
         ? raw.architectureStandard.trim()
         : 'SAM-DEV V1.4';
+
+    if (
+      rawStatus !== 'ONLINE' &&
+      rawStatus !== 'BUSY' &&
+      rawStatus !== 'OFFLINE' &&
+      rawStatus !== 'ERROR'
+    ) {
+      const detailMsg = `สถานะในไฟล์ Heartbeat ไม่ถูกต้อง ('${rawStatus || 'empty'}')`;
+      return {
+        heartbeatPath: hbPath,
+        heartbeatPresent: true,
+        workerOnline: false,
+        workerStatus: 'OFFLINE',
+        lastHeartbeatAt,
+        ageSeconds,
+        activeJobId: raw.activeJobId ?? null,
+        activeRequestId: raw.activeRequestId ?? null,
+        interruptedProcessingCount,
+        detail: detailMsg,
+        taskName: 'SamAttUpdateWorker',
+        reasonCode: 'WORKER_HEARTBEAT_INVALID',
+        messageThai: detailMsg,
+        workerFilesPresent: evidence.workerFilesPresent,
+        workerScriptPath: evidence.workerScriptPath,
+        taskRegistered: evidence.taskRegistered,
+        registrationStatePath: evidence.registrationStatePath,
+        lastExecutionResult,
+        securityBoundaryOk,
+        policyValid,
+        architectureStandard,
+      };
+    }
 
     if (rawStatus === 'OFFLINE' || rawStatus === 'ERROR') {
       const detailMsg = raw.message || `SamAttUpdateWorker อยู่ในสถานะ ${rawStatus}`;
@@ -875,6 +970,33 @@ export function getUpdateWorkerHeartbeatStatus(options?: {
         detail: detailMsg,
         taskName: 'SamAttUpdateWorker',
         reasonCode: 'WORKER_SECURITY_BOUNDARY_FAILED',
+        messageThai: detailMsg,
+        workerFilesPresent: evidence.workerFilesPresent,
+        workerScriptPath: evidence.workerScriptPath,
+        taskRegistered: evidence.taskRegistered,
+        registrationStatePath: evidence.registrationStatePath,
+        lastExecutionResult,
+        securityBoundaryOk,
+        policyValid,
+        architectureStandard,
+      };
+    }
+
+    if (!Number.isFinite(ts)) {
+      const detailMsg = 'ไฟล์ Heartbeat ของ SamAttUpdateWorker ขาด lastHeartbeatAt ที่ถูกต้อง';
+      return {
+        heartbeatPath: hbPath,
+        heartbeatPresent: true,
+        workerOnline: false,
+        workerStatus: 'OFFLINE',
+        lastHeartbeatAt,
+        ageSeconds: null,
+        activeJobId: raw.activeJobId ?? null,
+        activeRequestId: raw.activeRequestId ?? null,
+        interruptedProcessingCount,
+        detail: detailMsg,
+        taskName: 'SamAttUpdateWorker',
+        reasonCode: 'WORKER_HEARTBEAT_INVALID',
         messageThai: detailMsg,
         workerFilesPresent: evidence.workerFilesPresent,
         workerScriptPath: evidence.workerScriptPath,

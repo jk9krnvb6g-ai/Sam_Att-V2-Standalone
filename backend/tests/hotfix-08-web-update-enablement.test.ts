@@ -498,6 +498,64 @@ test('MASTER HOTFIX #08 — Web Update Center Production Enablement', async (t) 
     assert.equal(corruptStatus.workerStatus, 'OFFLINE');
     assert.equal(corruptStatus.reasonCode, 'WORKER_HEARTBEAT_READ_ERROR');
 
+    // 1b. Invalid Worker identity (spoofed serviceName) -> OFFLINE (WORKER_IDENTITY_INVALID)
+    fs.writeFileSync(
+      testHbPath,
+      JSON.stringify({
+        schemaVersion: 1,
+        serviceName: 'SpoofedWorker',
+        workerStatus: 'ONLINE',
+        lastHeartbeatAt: new Date().toISOString(),
+        securityBoundaryOk: true,
+      }),
+      'utf8'
+    );
+    const badIdentityStatus = getUpdateWorkerHeartbeatStatus();
+    assert.equal(badIdentityStatus.workerOnline, false);
+    assert.equal(badIdentityStatus.workerStatus, 'OFFLINE');
+    assert.equal(badIdentityStatus.reasonCode, 'WORKER_IDENTITY_INVALID');
+
+    // 1c. Invalid heartbeat status field -> OFFLINE (WORKER_HEARTBEAT_INVALID)
+    fs.writeFileSync(
+      testHbPath,
+      JSON.stringify({
+        schemaVersion: 1,
+        serviceName: 'SamAttUpdateWorker',
+        workerStatus: 'UNKNOWN_SPOOFED_STATE',
+        lastHeartbeatAt: new Date().toISOString(),
+        securityBoundaryOk: true,
+      }),
+      'utf8'
+    );
+    const badStatusHb = getUpdateWorkerHeartbeatStatus();
+    assert.equal(badStatusHb.workerOnline, false);
+    assert.equal(badStatusHb.workerStatus, 'OFFLINE');
+    assert.equal(badStatusHb.reasonCode, 'WORKER_HEARTBEAT_INVALID');
+
+    // 1d. Backup readiness failure (snapshot directory inside app cwd) -> blocks Mode B
+    process.env.SAM_ATT_DEPLOY_SNAPSHOT_DIR = path.join(process.cwd(), 'unsafe_inline_snapshots');
+    const backupFailReadiness = evaluateDeploymentReadiness({
+      actorRole: 'ADMIN',
+      githubCheck: null,
+      dbInspection: {
+        appliedMigrations: [{ version: '006', filename: '006.sql', checksum: 'a', appliedAt: new Date().toISOString() }],
+        pendingMigrations: [],
+        checksumMismatches: [],
+        migrationsTablePresent: true,
+      } as any,
+      combinedPendingMigrations: [],
+      hasCustomDeployRunner: true,
+      approvedUpdateAvailable: true,
+      selectionStatus: 'UPDATE_AVAILABLE',
+    });
+    assert.equal(backupFailReadiness.canDeploy, false);
+    assert.equal(backupFailReadiness.modeStatus?.modeB_ManualWebUpdate.enabled, false);
+    assert.ok(
+      backupFailReadiness.checks.some((c) => c.id === 'BACKUP_AND_ISOLATION' && c.status === 'FAIL' && c.blocking),
+      'Backup readiness failure must block Mode B deployment'
+    );
+    process.env.SAM_ATT_DEPLOY_SNAPSHOT_DIR = testSnapRoot;
+
     // Remove heartbeat files so Worker is genuinely OFFLINE
     for (const f of [testHbPath, testMirrorHbPath]) {
       if (fs.existsSync(f)) fs.unlinkSync(f);
