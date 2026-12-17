@@ -1126,12 +1126,16 @@ function Test-SamAttRuntimeComplete {
     $cliPath    = Join-Path $CandidateDir "backend\src\modules\deployment\cli-stage.ts"
     $tsxLoader  = Join-Path $CandidateDir "node_modules\tsx\dist\loader.mjs"
     $dotenvPkg  = Join-Path $CandidateDir "node_modules\dotenv\package.json"
+    $mysql2Pkg  = Join-Path $CandidateDir "node_modules\mysql2\package.json"
+    $esbuildPkg = Join-Path $CandidateDir "node_modules\esbuild\package.json"
     $envTs      = Join-Path $CandidateDir "backend\src\config\env.ts"
     $releaseTs  = Join-Path $CandidateDir "backend\src\config\release.ts"
     return (
         (Test-Path -LiteralPath $cliPath -PathType Leaf) -and
         (Test-Path -LiteralPath $tsxLoader -PathType Leaf) -and
         (Test-Path -LiteralPath $dotenvPkg -PathType Leaf) -and
+        (Test-Path -LiteralPath $mysql2Pkg -PathType Leaf) -and
+        (Test-Path -LiteralPath $esbuildPkg -PathType Leaf) -and
         (Test-Path -LiteralPath $envTs -PathType Leaf) -and
         (Test-Path -LiteralPath $releaseTs -PathType Leaf)
     )
@@ -1145,14 +1149,15 @@ function Resolve-SamAttTrustedVerifierRuntime {
         [switch]$PreferWorkerFirst
     )
     $appDir           = Join-Path $SamAttRoot "App"
+    $v14EngineVerifier = Join-Path $DeploymentsDir "Engine\verifier"
     $workerVerifier   = Join-Path $DeploymentsDir "worker\verifier"
     $bootstrapRuntime = Join-Path $DeploymentsDir "bootstrap\runtime"
 
     [string[]]$orderedCandidates = @()
     if ($PreferWorkerFirst) {
-        $orderedCandidates = @($workerVerifier, $bootstrapRuntime, $ToolkitRoot, $appDir)
+        $orderedCandidates = @($v14EngineVerifier, $workerVerifier, $bootstrapRuntime, $ToolkitRoot, $appDir)
     } else {
-        $orderedCandidates = @($ToolkitRoot, $bootstrapRuntime, $workerVerifier, $appDir)
+        $orderedCandidates = @($ToolkitRoot, $bootstrapRuntime, $v14EngineVerifier, $workerVerifier, $appDir)
     }
 
     foreach ($cand in $orderedCandidates) {

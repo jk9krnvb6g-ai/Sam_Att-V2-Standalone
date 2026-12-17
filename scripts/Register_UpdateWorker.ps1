@@ -252,6 +252,7 @@ if ($Action -eq "Verify") {
         -Paths $paths `
         -ServiceAccount $ServiceAccount `
         -NodeExecutablePath $NodeExecutablePath `
+        -RequireVerifier:$requirePrivate `
         -RequirePrivateRuntime:$requirePrivate `
         -AllowLegacySystemRuntime:$AllowLegacySystemRuntime `
         -ExpectedNodeVersion $expectedNodeVersion
@@ -431,6 +432,11 @@ if ($isDryRun) {
 $syncRes = Sync-SamAttUpdateEngineFiles -Paths $paths -SourceRoot $effectiveSourceRoot
 $result.verifierStaged = $syncRes.VerifierStaged
 [void]$stepsExecuted.Add(("SYNC_UPDATE_ENGINE:" + $syncRes.CopiedFilesCount + "_files"))
+if ($requirePrivate -and (-not $syncRes.VerifierStaged)) {
+    $verFailCode = if (-not [string]::IsNullOrWhiteSpace($syncRes.VerifierFailureCode)) { $syncRes.VerifierFailureCode } else { "WORKER_VERIFIER_MISSING" }
+    $verMissingDesc = if ($null -ne $syncRes.VerifierMissing -and $syncRes.VerifierMissing.Count -gt 0) { ($syncRes.VerifierMissing -join ", ") } else { "Update\Engine\verifier incomplete" }
+    throw ($verFailCode + ": Failed to stage complete Update\Engine\verifier: " + $verMissingDesc)
+}
 
 # 3. Preserve existing Update\Policy\approved-releases.json (never overwrite existing approvals or allow autoUpdate=true)
 if (-not (Test-Path -LiteralPath $paths.ApprovedReleasesPath -PathType Leaf)) {
@@ -478,6 +484,7 @@ $boundaryCheck = Test-SamAttWorkerSecurityBoundary `
     -Paths $paths `
     -ServiceAccount $ServiceAccount `
     -NodeExecutablePath $nodeRes.ExecutablePath `
+    -RequireVerifier:$requirePrivate `
     -RequirePrivateRuntime:$requirePrivate `
     -AllowLegacySystemRuntime:$AllowLegacySystemRuntime `
     -ExpectedNodeVersion $expectedNodeVersion

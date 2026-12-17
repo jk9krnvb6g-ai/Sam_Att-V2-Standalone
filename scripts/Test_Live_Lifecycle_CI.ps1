@@ -1004,18 +1004,71 @@ try {
     # =========================================================================
     $hf08TestTaskName = "SamAttCiUpdateWorkerTest"
 
-    # HF08-01: Install.ps1 & Migrate.ps1 populate Update\Engine while keeping Web Update OFF & autoUpdate=false
+    # HF08-01: Install.ps1 & Migrate.ps1 populate canonical Update\Engine\verifier while keeping Web Update OFF & autoUpdate=false
+    $spaceVerifierDir = Join-Path $spaceAppRoot "Update\Engine\verifier"
+    $spaceVerCli = Join-Path $spaceVerifierDir "backend\src\modules\deployment\cli-stage.ts"
+    $spaceVerTsx = Join-Path $spaceVerifierDir "node_modules\tsx\dist\loader.mjs"
+    $migVerifierDir = Join-Path $migratedRoot "Update\Engine\verifier"
+    $migVerCli = Join-Path $migVerifierDir "backend\src\modules\deployment\cli-stage.ts"
+    $migVerTsx = Join-Path $migVerifierDir "node_modules\tsx\dist\loader.mjs"
+
     Assert-LiveCondition (Test-Path -LiteralPath (Join-Path $spaceAppRoot "Update\Engine\UpdateWorker.ps1") -PathType Leaf) "HF08-01: Install must populate Update\Engine\UpdateWorker.ps1"
     Assert-LiveCondition (Test-Path -LiteralPath (Join-Path $spaceAppRoot "Update\Engine\Register_UpdateWorker.ps1") -PathType Leaf) "HF08-01: Install must populate Update\Engine\Register_UpdateWorker.ps1"
-    Assert-LiveCondition (Test-Path -LiteralPath (Join-Path $spaceAppRoot "Update\Engine\verifier\cli-stage.ts") -PathType Leaf) "HF08-01: Install must populate Update\Engine\verifier\cli-stage.ts"
+    Assert-LiveCondition (Test-Path -LiteralPath $spaceVerCli -PathType Leaf) "HF08-01: Install must populate Update\Engine\verifier\backend\src\modules\deployment\cli-stage.ts"
+    Assert-LiveCondition (Test-Path -LiteralPath $spaceVerTsx -PathType Leaf) "HF08-01: Install must populate Update\Engine\verifier\node_modules\tsx\dist\loader.mjs"
+    Assert-LiveCondition (-not (Test-Path -LiteralPath (Join-Path $spaceVerifierDir "cli-stage.ts"))) "HF08-01: Must NOT stage legacy flattened Update\Engine\verifier\cli-stage.ts"
+    $spaceVerAudit = Test-SamAttUpdateVerifierComplete -VerifierDir $spaceVerifierDir -CheckNoReparsePoint
+    Assert-LiveCondition ($spaceVerAudit.Complete) ("HF08-01: Installed verifier closure incomplete: " + ($spaceVerAudit.MissingItems -join ", "))
+
     Assert-LiveCondition (Test-Path -LiteralPath (Join-Path $migratedRoot "Update\Engine\UpdateWorker.ps1") -PathType Leaf) "HF08-01: Migrate must populate Update\Engine\UpdateWorker.ps1"
+    Assert-LiveCondition (Test-Path -LiteralPath (Join-Path $migratedRoot "Update\Engine\Register_UpdateWorker.ps1") -PathType Leaf) "HF08-01: Migrate must populate Update\Engine\Register_UpdateWorker.ps1"
+    Assert-LiveCondition (Test-Path -LiteralPath $migVerCli -PathType Leaf) "HF08-01: Migrate must populate Update\Engine\verifier\backend\src\modules\deployment\cli-stage.ts"
+    Assert-LiveCondition (Test-Path -LiteralPath $migVerTsx -PathType Leaf) "HF08-01: Migrate must populate Update\Engine\verifier\node_modules\tsx\dist\loader.mjs"
+    Assert-LiveCondition (-not (Test-Path -LiteralPath (Join-Path $migVerifierDir "cli-stage.ts"))) "HF08-01: Migrate must NOT stage legacy flattened Update\Engine\verifier\cli-stage.ts"
+    $migVerAudit = Test-SamAttUpdateVerifierComplete -VerifierDir $migVerifierDir -CheckNoReparsePoint
+    Assert-LiveCondition ($migVerAudit.Complete) ("HF08-01: Migrated verifier closure incomplete: " + ($migVerAudit.MissingItems -join ", "))
+
     $hf08PolicyPath = Join-Path $spaceAppRoot "Update\Policy\approved-releases.json"
     Assert-LiveCondition (Test-Path -LiteralPath $hf08PolicyPath -PathType Leaf) "HF08-01: Update\Policy\approved-releases.json must exist"
     $hf08PolicyObj = ([System.IO.File]::ReadAllText($hf08PolicyPath, $utf8NoBom)) | ConvertFrom-Json
     Assert-LiveCondition ($hf08PolicyObj.autoUpdate -eq $false) "HF08-01: autoUpdate must default to false"
     $hf08EnvRaw = [System.IO.File]::ReadAllText((Join-Path $spaceAppRoot "Config\.env"), $utf8NoBom)
     Assert-LiveCondition ($hf08EnvRaw -notmatch '(?m)^SAM_ATT_WEB_UPDATE_ENABLED\s*=\s*true\s*$') "HF08-01: SAM_ATT_WEB_UPDATE_ENABLED must remain false by default"
-    Write-Host "[PASS] HF08-01: Update\Engine populated on Install & Migrate; Web Update default OFF; autoUpdate=false." -ForegroundColor Green
+
+    # HF08-01 Smoke: Execute installed canonical verifier directly with private Node.js runtime (strictly read-only)
+    $spacePrivateNode = Join-Path $spaceAppRoot "Runtime\Node\node.exe"
+    $spaceVerLoaderUri = ConvertTo-SamAttNodeFileUri -Path $spaceVerTsx
+    $hf08SmokePolicyPath = Join-Path $ciLiveRoot "hf08_verifier_smoke_policy.json"
+    $hf08SmokeCommit = "a" * 40
+    $hf08SmokeArchiveSha = "b" * 64
+    $hf08SmokePolicyJson = '{"schemaVersion":1,"autoUpdate":false,"allowedRepository":"jk9krnvb6g-ai/Sam_Att-V2-Standalone","allowedBranch":"main","updatedAt":"2026-12-16T00:00:00.000Z","approvedReleases":[{"id":"hf08-verifier-smoke","version":"2.0.0","releaseTag":"v2.0.0","commitSha":"' + $hf08SmokeCommit + '","artifactSha256":"' + $hf08SmokeArchiveSha + '","minSchemaVersion":"006","publishedAt":"2026-12-16T00:00:00.000Z","provenance":"hf08-smoke","notesThai":"smoke","rollbackAllowed":true,"releaseCapability":"SCANNER_TIME_CAPABLE"}]}'
+    [System.IO.File]::WriteAllText($hf08SmokePolicyPath, $hf08SmokePolicyJson, $utf8NoBom)
+    try {
+        $verSmokeOkProc = Invoke-CiNativeProcessSafe -Executable $spacePrivateNode -Arguments @(
+            "--import", $spaceVerLoaderUri,
+            $spaceVerCli,
+            "verify-release",
+            "--policy", $hf08SmokePolicyPath,
+            "--release-id", "hf08-verifier-smoke"
+        ) -WorkingDirectory $spaceVerifierDir -FailureCode "LIVE_CI_HF08_01_SMOKE_FAILED"
+        Assert-LiveCondition ($verSmokeOkProc.ExitCode -eq 0) ("HF08-01: Private Node verifier smoke must exit 0 (got " + $verSmokeOkProc.ExitCode + "): " + $verSmokeOkProc.StdErr)
+        $verSmokeOkObj = ($verSmokeOkProc.StdOut | ConvertFrom-Json)
+        Assert-LiveCondition ($verSmokeOkObj.ok -eq $true -and $verSmokeOkObj.approvedEntry.id -eq "hf08-verifier-smoke") "HF08-01: Verifier smoke must return ok=true for approved test entry"
+
+        $verSmokeProdProc = Invoke-CiNativeProcessSafe -Executable $spacePrivateNode -Arguments @(
+            "--import", $spaceVerLoaderUri,
+            $spaceVerCli,
+            "verify-release",
+            "--policy", $hf08PolicyPath,
+            "--release-id", "__hf08_unapproved_probe__"
+        ) -WorkingDirectory $spaceVerifierDir -FailureCode "LIVE_CI_HF08_01_PROD_SMOKE_FAILED"
+        Assert-LiveCondition ($verSmokeProdProc.ExitCode -ne 0) "HF08-01: Unapproved release verify-release probe must fail closed"
+        $verSmokeProdObj = ($verSmokeProdProc.StdErr | ConvertFrom-Json)
+        Assert-LiveCondition ($verSmokeProdObj.errorCode -eq "RELEASE_NOT_APPROVED") ("HF08-01: Production policy verifier probe must fail with RELEASE_NOT_APPROVED (got " + $verSmokeProdProc.StdErr + ")")
+    } finally {
+        Remove-Item -LiteralPath $hf08SmokePolicyPath -Force -ErrorAction SilentlyContinue
+    }
+    Write-Host "[PASS] HF08-01: Canonical Update\Engine\verifier populated on Install & Migrate, private Node smoke passed, Web Update OFF, autoUpdate=false." -ForegroundColor Green
 
     # HF08-02: Register_UpdateWorker.ps1 -Action Register -DryRun -Json on path with spaces
     $hf08RegScript = Join-Path $spaceAppRoot "Update\Engine\Register_UpdateWorker.ps1"
@@ -1045,7 +1098,7 @@ try {
     ) -WorkingDirectory $spaceAppRoot -FailureCode "LIVE_CI_HF08_03_FAILED"
     Assert-LiveCondition ($hf08RegProc.ExitCode -eq 0) ("HF08-03: Register_UpdateWorker Register must exit 0 (got " + $hf08RegProc.ExitCode + "): " + $hf08RegProc.StdErr)
     $hf08RegObj = ($hf08RegProc.StdOut | ConvertFrom-Json)
-    Assert-LiveCondition ($hf08RegObj.ok -eq $true -and $hf08RegObj.taskRegistered -eq $true -and $hf08RegObj.securityBoundaryPassed -eq $true) "HF08-03: Register must pass security boundary and register Scheduled Task"
+    Assert-LiveCondition ($hf08RegObj.ok -eq $true -and $hf08RegObj.taskRegistered -eq $true -and $hf08RegObj.securityBoundaryPassed -eq $true -and $hf08RegObj.verifierStaged -eq $true) "HF08-03: Register must pass security boundary with verifierStaged=true and register Scheduled Task"
     $hf08RegStatePath = Join-Path $spaceAppRoot "State\worker-registration.json"
     Assert-LiveCondition (Test-Path -LiteralPath $hf08RegStatePath -PathType Leaf) "HF08-03: State\worker-registration.json must exist"
     Write-Host "[PASS] HF08-03: Live Update Worker registered with SID ACLs and verified security boundary." -ForegroundColor Green
@@ -1062,7 +1115,7 @@ try {
     ) -WorkingDirectory $spaceAppRoot -FailureCode "LIVE_CI_HF08_04_FAILED"
     Assert-LiveCondition ($hf08VerProc.ExitCode -eq 0) ("HF08-04: Register_UpdateWorker Verify must exit 0 (got " + $hf08VerProc.ExitCode + "): " + $hf08VerProc.StdErr)
     $hf08VerObj = ($hf08VerProc.StdOut | ConvertFrom-Json)
-    Assert-LiveCondition ($hf08VerObj.ok -eq $true -and $hf08VerObj.taskRegistered -eq $true -and $hf08VerObj.autoUpdate -eq $false) "HF08-04: Verify must confirm registered task and autoUpdate=false"
+    Assert-LiveCondition ($hf08VerObj.ok -eq $true -and $hf08VerObj.taskRegistered -eq $true -and $hf08VerObj.verifierStaged -eq $true -and $hf08VerObj.autoUpdate -eq $false) "HF08-04: Verify must confirm registered task, complete verifierStaged=true, and autoUpdate=false"
     Write-Host "[PASS] HF08-04: Register_UpdateWorker.ps1 -Action Verify passed." -ForegroundColor Green
 
     # HF08-05: Execute UpdateWorker.ps1 -SingleRun and verify fresh truthful heartbeat written
@@ -1084,9 +1137,12 @@ try {
     Assert-LiveCondition ($hf08HbObj.workerStatus -eq "ONLINE" -and $hf08HbObj.autoUpdate -eq $false -and $hf08HbObj.policyValid -eq $true) "HF08-05: Heartbeat must report ONLINE, autoUpdate=false, policyValid=true"
     Write-Host "[PASS] HF08-05: UpdateWorker.ps1 -SingleRun executed cleanly and wrote verified heartbeat." -ForegroundColor Green
 
-    # HF08-06: Repair & Unregister lifecycle
+    # HF08-06: Repair (restoring deleted worker script, verifier cli-stage.ts, and mysql2 dependency) & Unregister lifecycle
+    $spaceVerMysqlPromise = Join-Path $spaceVerifierDir "node_modules\mysql2\promise.js"
     Remove-Item -LiteralPath $hf08WorkerScript -Force
-    Assert-LiveCondition (-not (Test-Path -LiteralPath $hf08WorkerScript)) "HF08-06: Deleted worker script before repair"
+    Remove-Item -LiteralPath $spaceVerCli -Force
+    Remove-Item -LiteralPath $spaceVerMysqlPromise -Force
+    Assert-LiveCondition ((-not (Test-Path -LiteralPath $hf08WorkerScript)) -and (-not (Test-Path -LiteralPath $spaceVerCli)) -and (-not (Test-Path -LiteralPath $spaceVerMysqlPromise))) "HF08-06: Deleted worker script, verifier cli-stage.ts, and mysql2 dependency before repair"
     $hf08RepairProc = Invoke-CiNativeProcessSafe -Executable $ps51Exe -Arguments @(
         "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
         "-File", (Join-Path $extractVerify "scripts\Register_UpdateWorker.ps1"),
@@ -1097,7 +1153,12 @@ try {
         "-Json"
     ) -WorkingDirectory $extractVerify -FailureCode "LIVE_CI_HF08_06_REPAIR_FAILED"
     Assert-LiveCondition ($hf08RepairProc.ExitCode -eq 0) ("HF08-06: Repair must exit 0 (got " + $hf08RepairProc.ExitCode + "): " + $hf08RepairProc.StdErr)
+    $hf08RepairObj = ($hf08RepairProc.StdOut | ConvertFrom-Json)
+    Assert-LiveCondition ($hf08RepairObj.verifierStaged -eq $true -and $hf08RepairObj.securityBoundaryPassed -eq $true) "HF08-06: Repair must report verifierStaged=true and securityBoundaryPassed=true"
     Assert-LiveCondition (Test-Path -LiteralPath $hf08WorkerScript -PathType Leaf) "HF08-06: Repair must restore Update\Engine\UpdateWorker.ps1"
+    Assert-LiveCondition (Test-Path -LiteralPath $spaceVerCli -PathType Leaf) "HF08-06: Repair must restore Update\Engine\verifier\backend\src\modules\deployment\cli-stage.ts"
+    $postRepairVerAudit = Test-SamAttUpdateVerifierComplete -VerifierDir $spaceVerifierDir -CheckNoReparsePoint
+    Assert-LiveCondition ($postRepairVerAudit.Complete) ("HF08-06: Repair must restore complete verifier closure: " + ($postRepairVerAudit.MissingItems -join ", "))
 
     $hf08UnregProc = Invoke-CiNativeProcessSafe -Executable $ps51Exe -Arguments @(
         "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
@@ -1113,7 +1174,7 @@ try {
     Assert-LiveCondition ($hf08UnregObj.taskRegistered -eq $false) "HF08-06: Unregister must remove Scheduled Task cleanly"
     Write-Host "[PASS] HF08-06: Register_UpdateWorker.ps1 Repair and Unregister verified." -ForegroundColor Green
 
-    # HF08-07: Negative security boundary & explicit DB dump tool fail-closed checks
+    # HF08-07: Negative security boundary, missing verifier/dependency fail-closed, & explicit DB dump tool checks
     $origPolicyRaw = [System.IO.File]::ReadAllText($hf08PolicyPath, $utf8NoBom)
     try {
         [System.IO.File]::WriteAllText($hf08PolicyPath, '{"schemaVersion":1,"autoUpdate":true,"allowedRepository":"jk9krnvb6g-ai/Sam_Att-V2-Standalone","allowedBranch":"main","approvedReleases":[]}', $utf8NoBom)
@@ -1134,6 +1195,50 @@ try {
     }
     Assert-LiveCondition (-not (Test-Path -LiteralPath $hf08MissingRtRoot)) "HF08-07C: Failed strict DryRun must not create target directory"
 
+    # HF08-07D: Missing verifier cli-stage.ts fails closed at Verify gate
+    $hiddenVerCli = $spaceVerCli + ".hf08bak"
+    Move-Item -LiteralPath $spaceVerCli -Destination $hiddenVerCli -Force
+    try {
+        $hf08MissVerProc = Invoke-CiNativeProcessSafe -Executable $ps51Exe -Arguments @(
+            "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+            "-File", $hf08RegScript,
+            "-Action", "Verify",
+            "-ApplicationRoot", $spaceAppRoot,
+            "-TaskName", $hf08TestTaskName,
+            "-ServiceName", $TestServiceName,
+            "-Json"
+        ) -WorkingDirectory $spaceAppRoot -FailureCode "LIVE_CI_HF08_07D_FAILED"
+        Assert-LiveCondition ($hf08MissVerProc.ExitCode -ne 0) "HF08-07D: Verify must exit non-zero when verifier cli-stage.ts is missing"
+        $hf08MissVerObj = ($hf08MissVerProc.StdOut | ConvertFrom-Json)
+        Assert-LiveCondition ((-not $hf08MissVerObj.ok) -and (-not $hf08MissVerObj.verifierStaged) -and (($hf08MissVerObj.securityViolations -join " | ") -match "WORKER_VERIFIER_MISSING")) ("HF08-07D: Missing verifier must report WORKER_VERIFIER_MISSING, got: " + ($hf08MissVerObj.securityViolations -join " | "))
+    } finally {
+        if (Test-Path -LiteralPath $hiddenVerCli -PathType Leaf) {
+            Move-Item -LiteralPath $hiddenVerCli -Destination $spaceVerCli -Force
+        }
+    }
+
+    # HF08-07E: Missing verifier transitive dependency (mysql2/promise.js) fails closed at Verify gate
+    $hiddenMysqlPromise = $spaceVerMysqlPromise + ".hf08bak"
+    Move-Item -LiteralPath $spaceVerMysqlPromise -Destination $hiddenMysqlPromise -Force
+    try {
+        $hf08MissDepProc = Invoke-CiNativeProcessSafe -Executable $ps51Exe -Arguments @(
+            "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+            "-File", $hf08RegScript,
+            "-Action", "Verify",
+            "-ApplicationRoot", $spaceAppRoot,
+            "-TaskName", $hf08TestTaskName,
+            "-ServiceName", $TestServiceName,
+            "-Json"
+        ) -WorkingDirectory $spaceAppRoot -FailureCode "LIVE_CI_HF08_07E_FAILED"
+        Assert-LiveCondition ($hf08MissDepProc.ExitCode -ne 0) "HF08-07E: Verify must exit non-zero when verifier mysql2 dependency is missing"
+        $hf08MissDepObj = ($hf08MissDepProc.StdOut | ConvertFrom-Json)
+        Assert-LiveCondition ((-not $hf08MissDepObj.ok) -and (-not $hf08MissDepObj.verifierStaged) -and (($hf08MissDepObj.securityViolations -join " | ") -match "WORKER_VERIFIER_DEPENDENCY_MISSING")) ("HF08-07E: Missing verifier dependency must report WORKER_VERIFIER_DEPENDENCY_MISSING, got: " + ($hf08MissDepObj.securityViolations -join " | "))
+    } finally {
+        if (Test-Path -LiteralPath $hiddenMysqlPromise -PathType Leaf) {
+            Move-Item -LiteralPath $hiddenMysqlPromise -Destination $spaceVerMysqlPromise -Force
+        }
+    }
+
     # Unapproved / malformed request placed in pending must be rejected by UpdateWorker.ps1 into rejected/
     $hf08BadReqPath = Join-Path $spaceAppRoot "Update\Requests\pending\req_hf08_unapproved.json"
     [System.IO.File]::WriteAllText($hf08BadReqPath, '{"schemaVersion":1,"requestId":"req_hf08_bad_0001","jobId":"job_hf08_bad_0001","operation":"UPDATE","approvedReleaseId":"rel-unapproved","repository":"jk9krnvb6g-ai/Sam_Att-V2-Standalone","branch":"main","targetCommitSha":"1111111111111111111111111111111111111111","nonce":"nonce_hf08_bad_0001","requestHash":"0000000000000000000000000000000000000000000000000000000000000000"}', $utf8NoBom)
@@ -1144,12 +1249,12 @@ try {
         "-ServiceName", $TestServiceName,
         "-HttpsPort", "$TestHttpsPort",
         "-SingleRun"
-    ) -WorkingDirectory $spaceAppRoot -FailureCode "LIVE_CI_HF08_07C_FAILED"
-    Assert-LiveCondition ($hf08RejProc.ExitCode -eq 0) "HF08-07C: UpdateWorker.ps1 must handle bad pending request without crashing"
-    Assert-LiveCondition (-not (Test-Path -LiteralPath $hf08BadReqPath)) "HF08-07C: Bad request must be removed from pending/"
+    ) -WorkingDirectory $spaceAppRoot -FailureCode "LIVE_CI_HF08_07F_FAILED"
+    Assert-LiveCondition ($hf08RejProc.ExitCode -eq 0) "HF08-07F: UpdateWorker.ps1 must handle bad pending request without crashing"
+    Assert-LiveCondition (-not (Test-Path -LiteralPath $hf08BadReqPath)) "HF08-07F: Bad request must be removed from pending/"
     $hf08RejFiles = @(Get-ChildItem -LiteralPath (Join-Path $spaceAppRoot "Update\Requests\rejected") -Filter "*req_hf08_unapproved*" -File -ErrorAction SilentlyContinue)
-    Assert-LiveCondition ($hf08RejFiles.Count -ge 1) "HF08-07C: Tampered/unapproved request must be moved into Update\Requests\rejected"
-    Write-Host "[PASS] HF08-07: Negative security boundary, missing DB tool path, and tampered request rejection passed." -ForegroundColor Green
+    Assert-LiveCondition ($hf08RejFiles.Count -ge 1) "HF08-07F: Tampered/unapproved request must be moved into Update\Requests\rejected"
+    Write-Host "[PASS] HF08-07: Negative security boundary, missing verifier/dependency fail-closed, missing DB tool, and tampered request rejection passed." -ForegroundColor Green
 
     Write-Host "=== ALL SAM-DEV V1.4 LIVE WINDOWS LIFECYCLE & NEGATIVE TESTS PASSED ===" -ForegroundColor Green
 } catch {

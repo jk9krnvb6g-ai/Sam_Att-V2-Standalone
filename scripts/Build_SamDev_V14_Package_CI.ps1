@@ -447,7 +447,14 @@ try {
     "scripts\migration\Rollback_Sam_Att.ps1",
     "scripts\migration\Backup_Sam_Att.ps1",
     "backend\src\modules\deployment\cli-stage.ts",
-    "node_modules\tsx\dist\loader.mjs"
+    "backend\src\modules\deployment\releasePolicy.ts",
+    "backend\src\modules\deployment\isolatedStaging.ts",
+    "backend\src\modules\deployment\releaseSelection.ts",
+    "backend\src\database\adapter.ts",
+    "node_modules\tsx\dist\loader.mjs",
+    "node_modules\esbuild\package.json",
+    "node_modules\dotenv\package.json",
+    "node_modules\mysql2\promise.js"
   )) {
     $reqPkgFile = Join-Path $stageDir $reqPkgRel
     if (-not (Test-Path -LiteralPath $reqPkgFile -PathType Leaf)) {

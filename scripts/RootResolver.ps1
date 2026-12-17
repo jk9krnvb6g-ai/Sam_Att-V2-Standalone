@@ -2007,6 +2007,177 @@ function Resolve-SamAttDatabaseToolPath {
     }
 }
 
+function Test-SamAttUpdateVerifierComplete {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$VerifierDir,
+        [switch]$CheckNoReparsePoint
+    )
+
+    $missingItems = New-Object System.Collections.Generic.List[string]
+    $reparseViolations = New-Object System.Collections.Generic.List[string]
+    $checkedPaths = New-Object System.Collections.Generic.List[string]
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+    $cliPath = Join-Path $VerifierDir "backend\src\modules\deployment\cli-stage.ts"
+    $tsxLoader = Join-Path $VerifierDir "node_modules\tsx\dist\loader.mjs"
+
+    if ([string]::IsNullOrWhiteSpace($VerifierDir) -or (-not (Test-Path -LiteralPath $VerifierDir -PathType Container))) {
+        [void]$missingItems.Add("Update\Engine\verifier")
+        return [PSCustomObject]@{
+            Complete          = $false
+            VerifierDir       = $VerifierDir
+            CliStagePath      = $cliPath
+            TsxLoaderPath     = $tsxLoader
+            MissingItems      = $missingItems.ToArray()
+            ReparseViolations = $reparseViolations.ToArray()
+            CheckedPaths      = $checkedPaths.ToArray()
+            FailureCode       = "WORKER_VERIFIER_MISSING"
+            FailureReason     = ("Trusted verifier directory is missing at '" + $VerifierDir + "'.")
+        }
+    }
+
+    if ($CheckNoReparsePoint) {
+        try {
+            Assert-SamAttUnifiedNoReparsePoint -TargetPath $VerifierDir -FailureCode "WORKER_VERIFIER_SYMLINK_FORBIDDEN"
+            [void]$checkedPaths.Add($VerifierDir)
+        } catch {
+            [void]$reparseViolations.Add($_.Exception.Message)
+        }
+    }
+
+    $requiredRelFiles = @(
+        "package.json",
+        "backend\src\modules\deployment\cli-stage.ts",
+        "backend\src\config\release.ts",
+        "backend\src\config\env.ts",
+        "backend\src\config\rootResolver.ts",
+        "backend\src\database\adapter.ts",
+        "backend\src\database\cli-preflight.ts",
+        "backend\src\modules\deployment\releasePolicy.ts",
+        "backend\src\modules\deployment\isolatedStaging.ts",
+        "backend\src\modules\deployment\releaseSelection.ts",
+        "backend\src\modules\deployment\githubUpdateCenter.ts",
+        "backend\src\modules\deployment\jobStore.ts",
+        "backend\src\modules\audit\service.ts",
+        "backend\src\utils\crypto.ts",
+        "backend\src\utils\logger.ts",
+        "node_modules\tsx\dist\loader.mjs",
+        "node_modules\tsx\package.json",
+        "node_modules\esbuild\package.json",
+        "node_modules\dotenv\package.json",
+        "node_modules\mysql2\package.json",
+        "node_modules\mysql2\promise.js"
+    )
+
+    foreach ($relFile in $requiredRelFiles) {
+        $absFile = Join-Path $VerifierDir $relFile
+        if (-not (Test-Path -LiteralPath $absFile -PathType Leaf)) {
+            [void]$missingItems.Add($relFile)
+        } elseif ($CheckNoReparsePoint) {
+            try {
+                Assert-SamAttUnifiedNoReparsePoint -TargetPath $absFile -FailureCode "WORKER_VERIFIER_SYMLINK_FORBIDDEN"
+                [void]$checkedPaths.Add($absFile)
+            } catch {
+                [void]$reparseViolations.Add($_.Exception.Message)
+            }
+        }
+    }
+
+    # Verify native @esbuild platform binary package and transitive runtime dependencies
+    $verifierModulesDir = Join-Path $VerifierDir "node_modules"
+    $esbuildScopeDir = Join-Path $verifierModulesDir "@esbuild"
+    $esbuildBinCount = 0
+    if (Test-Path -LiteralPath $esbuildScopeDir -PathType Container) {
+        $esbuildBinCount = @(Get-ChildItem -LiteralPath $esbuildScopeDir -Filter "package.json" -Recurse -File -ErrorAction SilentlyContinue).Count
+    }
+    if ($esbuildBinCount -lt 1) {
+        [void]$missingItems.Add("node_modules\@esbuild\*")
+    }
+
+    if (Test-Path -LiteralPath $verifierModulesDir -PathType Container) {
+        $depQueue = New-Object 'System.Collections.Generic.Queue[string]'
+        $depSeen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+        foreach ($seedPkg in @("tsx", "esbuild", "dotenv", "mysql2")) {
+            if ($depSeen.Add($seedPkg)) {
+                $depQueue.Enqueue($seedPkg)
+            }
+        }
+        while ($depQueue.Count -gt 0) {
+            $curPkg = $depQueue.Dequeue()
+            $curRel = ($curPkg -replace '/', '\')
+            $curPkgDir = Join-Path $verifierModulesDir $curRel
+            $curPkgJson = Join-Path $curPkgDir "package.json"
+            if (-not (Test-Path -LiteralPath $curPkgJson -PathType Leaf)) {
+                $missingTag = "node_modules\" + $curRel
+                if (-not $missingItems.Contains($missingTag)) {
+                    [void]$missingItems.Add($missingTag)
+                }
+                continue
+            }
+            $pkgDirsToInspect = New-Object System.Collections.Generic.List[object]
+            [void]$pkgDirsToInspect.Add([PSCustomObject]@{ PkgDir = $curPkgDir; JsonPath = $curPkgJson })
+            $nestedNm = Join-Path $curPkgDir "node_modules"
+            if (Test-Path -LiteralPath $nestedNm -PathType Container) {
+                $nestedJsonFiles = @(Get-ChildItem -LiteralPath $nestedNm -Filter "package.json" -Recurse -File -ErrorAction SilentlyContinue)
+                foreach ($nj in $nestedJsonFiles) {
+                    [void]$pkgDirsToInspect.Add([PSCustomObject]@{ PkgDir = $nj.DirectoryName; JsonPath = $nj.FullName })
+                }
+            }
+            foreach ($inspectTarget in $pkgDirsToInspect) {
+                try {
+                    $pObj = [System.IO.File]::ReadAllText($inspectTarget.JsonPath, $utf8NoBom) | ConvertFrom-Json
+                    if ($null -ne $pObj -and $null -ne $pObj.PSObject.Properties["dependencies"] -and $null -ne $pObj.dependencies) {
+                        foreach ($dProp in $pObj.dependencies.PSObject.Properties) {
+                            $depName = [string]$dProp.Name
+                            if ([string]::IsNullOrWhiteSpace($depName)) { continue }
+                            $depRel = ($depName -replace '/', '\')
+                            $nestedDepJson = Join-Path (Join-Path $inspectTarget.PkgDir "node_modules") (Join-Path $depRel "package.json")
+                            if (Test-Path -LiteralPath $nestedDepJson -PathType Leaf) { continue }
+                            if ($depSeen.Add($depName)) {
+                                $depQueue.Enqueue($depName)
+                            }
+                        }
+                    }
+                } catch {
+                    $corruptTag = "corrupt:" + $inspectTarget.JsonPath
+                    if (-not $missingItems.Contains($corruptTag)) {
+                        [void]$missingItems.Add($corruptTag)
+                    }
+                }
+            }
+        }
+    }
+
+    $isComplete = ($missingItems.Count -eq 0 -and $reparseViolations.Count -eq 0)
+    $failureCode = ""
+    $failureReason = ""
+    if (-not $isComplete) {
+        if ($reparseViolations.Count -gt 0 -and $missingItems.Count -eq 0) {
+            $failureCode = "WORKER_VERIFIER_SYMLINK_FORBIDDEN"
+            $failureReason = ($reparseViolations.ToArray() -join " | ")
+        } elseif ($missingItems.Contains("backend\src\modules\deployment\cli-stage.ts")) {
+            $failureCode = "WORKER_VERIFIER_MISSING"
+            $failureReason = ("Trusted verifier entry point missing in '" + $VerifierDir + "': " + ($missingItems.ToArray() -join ", "))
+        } else {
+            $failureCode = "WORKER_VERIFIER_DEPENDENCY_MISSING"
+            $failureReason = ("Trusted verifier dependencies incomplete in '" + $VerifierDir + "': " + ($missingItems.ToArray() -join ", "))
+        }
+    }
+
+    return [PSCustomObject]@{
+        Complete          = $isComplete
+        VerifierDir       = $VerifierDir
+        CliStagePath      = $cliPath
+        TsxLoaderPath     = $tsxLoader
+        MissingItems      = $missingItems.ToArray()
+        ReparseViolations = $reparseViolations.ToArray()
+        CheckedPaths      = $checkedPaths.ToArray()
+        FailureCode       = $failureCode
+        FailureReason     = $failureReason
+    }
+}
+
 function Sync-SamAttUpdateEngineFiles {
     [CmdletBinding()]
     param(
@@ -2023,6 +2194,7 @@ function Sync-SamAttUpdateEngineFiles {
     $engineDir = $Paths.UpdateEngineDir
     $engineScriptsDir = Join-Path $engineDir "scripts"
     $verifierDir = $Paths.UpdateWorkerVerifierDir
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
     # Resolve candidate source folders (self-contained package root, installed ApplicationRoot, or AppDir)
     $scriptsBase = Join-Path $resolvedSource "scripts"
@@ -2062,17 +2234,29 @@ function Sync-SamAttUpdateEngineFiles {
         throw ("UPDATE_ENGINE_FILES_MISSING: Required worker script(s) not found: " + ($missingRequired.ToArray() -join ", "))
     }
 
-    # Locate backend verifier source (cli-stage.ts & modules) and tsx node_modules
+    # Locate backend verifier source (cli-stage.ts & modules) and tsx/mysql2/dotenv node_modules
     $backendSourceRoot = ""
     foreach ($candBackendRoot in @($resolvedSource, $Paths.AppDir)) {
+        if ([string]::IsNullOrWhiteSpace($candBackendRoot)) { continue }
         if (Test-Path -LiteralPath (Join-Path $candBackendRoot "backend\src\modules\deployment\cli-stage.ts") -PathType Leaf) {
             $backendSourceRoot = $candBackendRoot
             break
         }
     }
 
+    $srcNodeModules = ""
+    foreach ($nmRootCand in @($backendSourceRoot, $resolvedSource, $Paths.AppDir)) {
+        if ([string]::IsNullOrWhiteSpace($nmRootCand)) { continue }
+        $nmCand = Join-Path $nmRootCand "node_modules"
+        if (Test-Path -LiteralPath (Join-Path $nmCand "tsx\dist\loader.mjs") -PathType Leaf) {
+            $srcNodeModules = $nmCand
+            break
+        }
+    }
+
     $copiedFiles = New-Object System.Collections.Generic.List[string]
     $verifierStaged = $false
+    $verifierCheck = $null
 
     if (-not $DryRun) {
         Assert-SamAttUnifiedNoReparsePoint -TargetPath $engineDir -FailureCode "UPDATE_ENGINE_SYMLINK_FORBIDDEN"
@@ -2100,34 +2284,89 @@ function Sync-SamAttUpdateEngineFiles {
                     Copy-Item -LiteralPath $mfSrc -Destination (Join-Path $verifierDir $metaFile) -Force
                 }
             }
-            $srcNodeModules = Join-Path $backendSourceRoot "node_modules"
-            if (Test-Path -LiteralPath (Join-Path $srcNodeModules "tsx\dist\loader.mjs") -PathType Leaf) {
+
+            if (-not [string]::IsNullOrWhiteSpace($srcNodeModules)) {
                 New-Item -ItemType Directory -Path $verDstModules -Force | Out-Null
-                foreach ($pkgName in @("tsx", "esbuild", "get-tsconfig", "resolve-pkg-maps", "dotenv")) {
-                    $pSrc = Join-Path $srcNodeModules $pkgName
-                    if (Test-Path -LiteralPath $pSrc -PathType Container) {
-                        $pDst = Join-Path $verDstModules $pkgName
-                        Invoke-SamAttRobocopyMirror -SourceDir $pSrc -DestDir $pDst -Mirror -ExtraExcludeRootDirs @(".cache") | Out-Null
+                $pkgQueue = New-Object 'System.Collections.Generic.Queue[string]'
+                $pkgVisited = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+                foreach ($seedPkg in @("tsx", "esbuild", "dotenv", "mysql2", "get-tsconfig", "resolve-pkg-maps")) {
+                    if ($pkgVisited.Add($seedPkg)) {
+                        $pkgQueue.Enqueue($seedPkg)
+                    }
+                }
+                while ($pkgQueue.Count -gt 0) {
+                    $pkgName = $pkgQueue.Dequeue()
+                    $pkgRel = ($pkgName -replace '/', '\')
+                    $pSrc = Join-Path $srcNodeModules $pkgRel
+                    if (-not (Test-Path -LiteralPath $pSrc -PathType Container)) { continue }
+                    $pDst = Join-Path $verDstModules $pkgRel
+                    $pDstParent = Split-Path -Parent $pDst
+                    if (-not [string]::IsNullOrWhiteSpace($pDstParent) -and (-not (Test-Path -LiteralPath $pDstParent -PathType Container))) {
+                        New-Item -ItemType Directory -Path $pDstParent -Force | Out-Null
+                    }
+                    Invoke-SamAttRobocopyMirror -SourceDir $pSrc -DestDir $pDst -Mirror -ExtraExcludeRootDirs @(".cache") | Out-Null
+
+                    $jsonFilesToWalk = New-Object System.Collections.Generic.List[string]
+                    $rootPkgJson = Join-Path $pSrc "package.json"
+                    if (Test-Path -LiteralPath $rootPkgJson -PathType Leaf) {
+                        [void]$jsonFilesToWalk.Add($rootPkgJson)
+                    }
+                    $nestedModDir = Join-Path $pSrc "node_modules"
+                    if (Test-Path -LiteralPath $nestedModDir -PathType Container) {
+                        foreach ($nestedPkgJson in @(Get-ChildItem -LiteralPath $nestedModDir -Filter "package.json" -Recurse -File -ErrorAction SilentlyContinue)) {
+                            [void]$jsonFilesToWalk.Add($nestedPkgJson.FullName)
+                        }
+                    }
+                    foreach ($pjPath in $jsonFilesToWalk) {
+                        try {
+                            $pjObj = [System.IO.File]::ReadAllText($pjPath, $utf8NoBom) | ConvertFrom-Json
+                            if ($null -eq $pjObj) { continue }
+                            if ($null -ne $pjObj.PSObject.Properties["dependencies"] -and $null -ne $pjObj.dependencies) {
+                                foreach ($depProp in $pjObj.dependencies.PSObject.Properties) {
+                                    $depName = [string]$depProp.Name
+                                    if ((-not [string]::IsNullOrWhiteSpace($depName)) -and $pkgVisited.Add($depName)) {
+                                        $pkgQueue.Enqueue($depName)
+                                    }
+                                }
+                            }
+                            if ($null -ne $pjObj.PSObject.Properties["optionalDependencies"] -and $null -ne $pjObj.optionalDependencies) {
+                                foreach ($optProp in $pjObj.optionalDependencies.PSObject.Properties) {
+                                    $optName = [string]$optProp.Name
+                                    if ([string]::IsNullOrWhiteSpace($optName)) { continue }
+                                    $optSrc = Join-Path $srcNodeModules ($optName -replace '/', '\')
+                                    if ((Test-Path -LiteralPath $optSrc -PathType Container) -and $pkgVisited.Add($optName)) {
+                                        $pkgQueue.Enqueue($optName)
+                                    }
+                                }
+                            }
+                        } catch {
+                            # Ignore malformed auxiliary package metadata
+                        }
                     }
                 }
                 $esbuildScope = Join-Path $srcNodeModules "@esbuild"
                 if (Test-Path -LiteralPath $esbuildScope -PathType Container) {
                     Invoke-SamAttRobocopyMirror -SourceDir $esbuildScope -DestDir (Join-Path $verDstModules "@esbuild") -Mirror -ExtraExcludeRootDirs @(".cache") | Out-Null
                 }
-                $verifierStaged = (Test-Path -LiteralPath (Join-Path $verifierDir "backend\src\modules\deployment\cli-stage.ts") -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $verifierDir "node_modules\tsx\dist\loader.mjs") -PathType Leaf)
             }
+            $verifierCheck = Test-SamAttUpdateVerifierComplete -VerifierDir $verifierDir -CheckNoReparsePoint
+            $verifierStaged = [bool]$verifierCheck.Complete
         }
     }
 
     return [PSCustomObject]@{
-        Synced             = (-not $DryRun)
-        DryRun             = [bool]$DryRun
-        UpdateEngineDir    = $engineDir
-        WorkerScriptPath   = (Join-Path $engineDir "UpdateWorker.ps1")
-        VerifierDir        = $verifierDir
-        VerifierStaged     = $verifierStaged
-        CopiedFilesCount   = $copiedFiles.Count
-        CopiedFiles        = $copiedFiles.ToArray()
+        Synced               = (-not $DryRun)
+        DryRun               = [bool]$DryRun
+        UpdateEngineDir      = $engineDir
+        WorkerScriptPath     = (Join-Path $engineDir "UpdateWorker.ps1")
+        VerifierDir          = $verifierDir
+        VerifierCliPath      = (Join-Path $verifierDir "backend\src\modules\deployment\cli-stage.ts")
+        VerifierTsxPath      = (Join-Path $verifierDir "node_modules\tsx\dist\loader.mjs")
+        VerifierStaged       = $verifierStaged
+        VerifierMissing      = if ($null -ne $verifierCheck) { $verifierCheck.MissingItems } else { @() }
+        VerifierFailureCode  = if ($null -ne $verifierCheck) { $verifierCheck.FailureCode } else { "" }
+        CopiedFilesCount     = $copiedFiles.Count
+        CopiedFiles          = $copiedFiles.ToArray()
     }
 }
 
@@ -2197,20 +2436,18 @@ function Test-SamAttWorkerSecurityBoundary {
         }
     }
 
-    # Optional/required verifier integrity
-    $verifierCli = Join-Path $Paths.UpdateWorkerVerifierDir "backend\src\modules\deployment\cli-stage.ts"
-    $verifierTsx = Join-Path $Paths.UpdateWorkerVerifierDir "node_modules\tsx\dist\loader.mjs"
-    $verifierPresent = (Test-Path -LiteralPath $verifierCli -PathType Leaf) -and (Test-Path -LiteralPath $verifierTsx -PathType Leaf)
+    # Verifier integrity (canonical nested V1.4 layout + complete backend & node_modules closure)
+    $verifierAudit = Test-SamAttUpdateVerifierComplete -VerifierDir $Paths.UpdateWorkerVerifierDir -CheckNoReparsePoint
+    $verifierPresent = [bool]$verifierAudit.Complete
+    foreach ($cp in $verifierAudit.CheckedPaths) {
+        [void]$checkedPaths.Add($cp)
+    }
+    foreach ($rv in $verifierAudit.ReparseViolations) {
+        [void]$violations.Add($rv)
+    }
     if ($RequireVerifier -and (-not $verifierPresent)) {
-        [void]$violations.Add("WORKER_VERIFIER_MISSING: Trusted verifier (Update\Engine\verifier\backend\src\modules\deployment\cli-stage.ts + tsx) is missing.")
-    } elseif ($verifierPresent) {
-        foreach ($vf in @($Paths.UpdateWorkerVerifierDir, $verifierCli, $verifierTsx)) {
-            try {
-                Assert-SamAttUnifiedNoReparsePoint -TargetPath $vf -FailureCode "WORKER_VERIFIER_SYMLINK_FORBIDDEN"
-                [void]$checkedPaths.Add($vf)
-            } catch {
-                [void]$violations.Add($_.Exception.Message)
-            }
+        if ($verifierAudit.ReparseViolations.Count -eq 0 -or $verifierAudit.MissingItems.Count -gt 0) {
+            [void]$violations.Add(($verifierAudit.FailureCode + ": " + $verifierAudit.FailureReason))
         }
     }
 

@@ -661,15 +661,14 @@ Write-SamAttNodeRuntimeSummary -NodeRuntime $nodeRuntime -Context "UpdateWorker"
 
 $toolkitRoot = Split-Path -Parent $PSScriptRoot
 $verifierRuntime = $null
-$v14EngineVerifierCli = Join-Path $WorkerDir "verifier\backend\src\modules\deployment\cli-stage.ts"
-$v14EngineVerifierTsx = Join-Path $WorkerDir "verifier\node_modules\tsx\dist\loader.mjs"
-if ((Test-Path -LiteralPath $v14EngineVerifierCli -PathType Leaf) -and (Test-Path -LiteralPath $v14EngineVerifierTsx -PathType Leaf)) {
-    Assert-NoReparsePoint -TargetPath $v14EngineVerifierCli
-    Assert-NoReparsePoint -TargetPath $v14EngineVerifierTsx
+$v14EngineVerifierRoot = Join-Path $WorkerDir "verifier"
+$v14EngineVerifierCheck = Test-SamAttUpdateVerifierComplete -VerifierDir $v14EngineVerifierRoot -CheckNoReparsePoint
+if ($v14EngineVerifierCheck.Complete) {
     $verifierRuntime = [PSCustomObject]@{
-        CliStagePath  = $v14EngineVerifierCli
-        TsxLoaderPath = $v14EngineVerifierTsx
-        VerifierRoot  = (Join-Path $WorkerDir "verifier")
+        RuntimeDir    = $v14EngineVerifierRoot
+        CliStagePath  = $v14EngineVerifierCheck.CliStagePath
+        TsxLoaderPath = $v14EngineVerifierCheck.TsxLoaderPath
+        VerifierRoot  = $v14EngineVerifierRoot
         Source        = "UpdateEngineVerifier"
     }
 }

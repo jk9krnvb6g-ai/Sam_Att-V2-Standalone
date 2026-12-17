@@ -3438,10 +3438,71 @@ jobs:
     assert.ok(pkgCiSrc.includes('SAMDEV_V14_EXTRACT_WORKER_DRYRUN_INVALID') && pkgCiSrc.includes('SAMDEV_V14_ISOLATED_WORKER_MISSING_RT_NOT_BLOCKED'));
     assert.ok(liveCiSrc.includes('HF08-07C') && liveCiSrc.includes('$hf08DryObj.securityBoundaryAudited -eq $false') && liveCiSrc.includes('$hf08DryObj.securityBoundaryPassed -eq $false'));
   });
+
+  await t.test('38) HOTFIX #08.3 (CI #135): Canonical Update\\Engine\\verifier path contract, complete dependency closure, fail-closed staging, and smoke/negative gates', () => {
+    const psFiles = [
+      'scripts/RootResolver.ps1',
+      'scripts/BootstrapRuntime.ps1',
+      'scripts/UpdateWorker.ps1',
+      'scripts/Register_UpdateWorker.ps1',
+      'scripts/Install.ps1',
+      'scripts/Migrate.ps1',
+      'scripts/Build_SamDev_V14_Package_CI.ps1',
+      'scripts/Test_Live_Lifecycle_CI.ps1',
+    ];
+    for (const rel of psFiles) {
+      const rawBuf = fs.readFileSync(path.resolve(repoRoot, rel));
+      assert.equal(rawBuf.length >= 3 && rawBuf[0] === 0xef && rawBuf[1] === 0xbb && rawBuf[2] === 0xbf, false, `${rel} must not contain UTF-8 BOM`);
+      for (let i = 0; i < rawBuf.length; i += 1) {
+        assert.ok(rawBuf[i] <= 0x7f, `${rel} must remain strict 7-bit ASCII (found 0x${rawBuf[i].toString(16)} at ${i})`);
+      }
+      if (rel !== 'scripts/BootstrapRuntime.ps1') {
+        const txt = rawBuf.toString('utf8');
+        assert.equal(txt.includes('::new('), false, `${rel} must remain Windows PowerShell 5.1 compatible (no ::new())`);
+      }
+    }
+
+    const rootResSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/RootResolver.ps1'), 'utf8').replace(/\r\n/g, '\n');
+    const bootSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/BootstrapRuntime.ps1'), 'utf8').replace(/\r\n/g, '\n');
+    const workerSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/UpdateWorker.ps1'), 'utf8').replace(/\r\n/g, '\n');
+    const regWorkerSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/Register_UpdateWorker.ps1'), 'utf8').replace(/\r\n/g, '\n');
+    const installSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/Install.ps1'), 'utf8').replace(/\r\n/g, '\n');
+    const migrateSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/Migrate.ps1'), 'utf8').replace(/\r\n/g, '\n');
+    const pkgCiSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/Build_SamDev_V14_Package_CI.ps1'), 'utf8').replace(/\r\n/g, '\n');
+    const liveCiSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/Test_Live_Lifecycle_CI.ps1'), 'utf8').replace(/\r\n/g, '\n');
+
+    // 1. Canonical nested path contract in RootResolver, BootstrapRuntime, UpdateWorker, and Test_Live_Lifecycle_CI
+    assert.ok(rootResSrc.includes('function Test-SamAttUpdateVerifierComplete'));
+    assert.ok(rootResSrc.includes('WORKER_VERIFIER_MISSING') && rootResSrc.includes('WORKER_VERIFIER_DEPENDENCY_MISSING'));
+    assert.ok(rootResSrc.includes('"mysql2"') && rootResSrc.includes('"dotenv"') && rootResSrc.includes('"esbuild"') && rootResSrc.includes('"tsx"'));
+    const bootSection = bootSrc.slice(bootSrc.indexOf('function Test-SamAttRuntimeComplete'), bootSrc.indexOf('function Invoke-SamAttCliStage'));
+    assert.equal(bootSection.includes('::new('), false, 'BootstrapRuntime.ps1 HOTFIX #08.3 section must remain PowerShell 5.1 compatible (no ::new())');
+    assert.ok(bootSrc.includes('$v14EngineVerifier = Join-Path $DeploymentsDir "Engine\\verifier"'));
+    assert.ok(bootSrc.includes('node_modules\\mysql2\\package.json') && bootSrc.includes('node_modules\\esbuild\\package.json'));
+    assert.ok(workerSrc.includes('Test-SamAttUpdateVerifierComplete -VerifierDir $v14EngineVerifierRoot -CheckNoReparsePoint'));
+    assert.ok(workerSrc.includes('RuntimeDir    = $v14EngineVerifierRoot'));
+
+    // 2. Live CI HF08-01 must NOT assert flattened Update\Engine\verifier\cli-stage.ts; must assert canonical path + private Node smoke + negative tests
+    assert.equal(liveCiSrc.includes('HF08-01: Install must populate Update\\Engine\\verifier\\cli-stage.ts'), false);
+    for (const tok of [
+      'HF08-01: Install must populate Update\\Engine\\verifier\\backend\\src\\modules\\deployment\\cli-stage.ts',
+      'HF08-01: Install must populate Update\\Engine\\verifier\\node_modules\\tsx\\dist\\loader.mjs',
+      'HF08-01: Must NOT stage legacy flattened Update\\Engine\\verifier\\cli-stage.ts',
+      'HF08-01: Migrate must populate Update\\Engine\\verifier\\backend\\src\\modules\\deployment\\cli-stage.ts',
+      'LIVE_CI_HF08_01_SMOKE_FAILED',
+      'LIVE_CI_HF08_01_PROD_SMOKE_FAILED',
+      'HF08-07D',
+      'WORKER_VERIFIER_MISSING',
+      'HF08-07E',
+      'WORKER_VERIFIER_DEPENDENCY_MISSING',
+    ]) {
+      assert.ok(liveCiSrc.includes(tok), `scripts/Test_Live_Lifecycle_CI.ps1 missing HOTFIX #08.3 contract token: ${tok}`);
+    }
+
+    // 3. Fail-closed verifier staging checks in Install.ps1, Migrate.ps1, Register_UpdateWorker.ps1, and package verification
+    assert.ok(installSrc.includes('UPDATE_VERIFIER_STAGING_FAILED'));
+    assert.ok(migrateSrc.includes('MIGRATION_VERIFIER_STAGING_FAILED'));
+    assert.ok(regWorkerSrc.includes('-RequireVerifier:$requirePrivate') && regWorkerSrc.includes('Failed to stage complete Update\\Engine\\verifier'));
+    assert.ok(pkgCiSrc.includes('node_modules\\mysql2\\promise.js') && pkgCiSrc.includes('node_modules\\esbuild\\package.json'));
+  });
 });
-
-
-
-
-
-

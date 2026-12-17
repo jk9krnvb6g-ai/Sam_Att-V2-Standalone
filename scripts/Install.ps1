@@ -379,6 +379,10 @@ try {
         $engineSyncSource = if (Test-Path -LiteralPath (Join-Path $resolvedSource "scripts\UpdateWorker.ps1") -PathType Leaf) { $resolvedSource } else { $paths.ApplicationRoot }
         $engineSync = Sync-SamAttUpdateEngineFiles -Paths $paths -SourceRoot $engineSyncSource
         [void]$stepsList.Add("SyncUpdateEngine($($engineSync.CopiedFilesCount) files, Verifier=$($engineSync.VerifierStaged))")
+        if ((-not $AllowLegacySystemRuntime) -and (-not $engineSync.VerifierStaged)) {
+            $missingVerText = if ($null -ne $engineSync.VerifierMissing -and $engineSync.VerifierMissing.Count -gt 0) { ($engineSync.VerifierMissing -join ", ") } else { "Update\Engine\verifier incomplete" }
+            throw ("UPDATE_VERIFIER_STAGING_FAILED: Install failed to stage complete Update\Engine\verifier: " + $missingVerText)
+        }
     }
 
     # 12. Render WinSW Service XML + executable

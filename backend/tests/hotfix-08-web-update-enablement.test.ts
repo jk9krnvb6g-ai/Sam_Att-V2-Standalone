@@ -14,10 +14,12 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const TEST_ID = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 const TMP_BASE = path.join(os.tmpdir(), `sam_att_hf08_${TEST_ID}`);
@@ -765,5 +767,141 @@ test('MASTER HOTFIX #08 — Web Update Center Production Enablement', async (t) 
     assert.ok(rootResText.includes('RUNTIME_MANIFEST_VERSION_MISMATCH'));
     assert.ok(rootResText.includes('RUNTIME_MANIFEST_ARCH_MISMATCH'));
   });
+
+  await t.test('HF08-T09: Canonical Update\\Engine\\verifier path contract, fail-closed gates, and real isolated transitive closure execution (HOTFIX #08.3)', () => {
+    const repoRoot = process.cwd();
+    const liveCiSrc = fs.readFileSync(path.join(repoRoot, 'scripts/Test_Live_Lifecycle_CI.ps1'), 'utf8').replace(/\r\n/g, '\n');
+    const rootResSrc = fs.readFileSync(path.join(repoRoot, 'scripts/RootResolver.ps1'), 'utf8').replace(/\r\n/g, '\n');
+    const workerSrc = fs.readFileSync(path.join(repoRoot, 'scripts/UpdateWorker.ps1'), 'utf8').replace(/\r\n/g, '\n');
+    const installSrc = fs.readFileSync(path.join(repoRoot, 'scripts/Install.ps1'), 'utf8').replace(/\r\n/g, '\n');
+    const migrateSrc = fs.readFileSync(path.join(repoRoot, 'scripts/Migrate.ps1'), 'utf8').replace(/\r\n/g, '\n');
+    const regWorkerSrc = fs.readFileSync(path.join(repoRoot, 'scripts/Register_UpdateWorker.ps1'), 'utf8').replace(/\r\n/g, '\n');
+
+    // 1. Canonical nested path contract enforced everywhere; flattened verifier\cli-stage.ts assertion removed
+    assert.ok(liveCiSrc.includes('backend\\src\\modules\\deployment\\cli-stage.ts'));
+    assert.ok(liveCiSrc.includes('node_modules\\tsx\\dist\\loader.mjs'));
+    assert.ok(!liveCiSrc.includes('Install must populate Update\\Engine\\verifier\\cli-stage.ts'));
+    assert.ok(liveCiSrc.includes('Test-SamAttUpdateVerifierComplete'));
+    assert.ok(rootResSrc.includes('function Test-SamAttUpdateVerifierComplete'));
+    assert.ok(workerSrc.includes('RuntimeDir    = $v14EngineVerifierRoot'));
+    assert.ok(installSrc.includes('UPDATE_VERIFIER_STAGING_FAILED'));
+    assert.ok(migrateSrc.includes('MIGRATION_VERIFIER_STAGING_FAILED'));
+    assert.ok(regWorkerSrc.includes('-RequireVerifier:$requirePrivate'));
+
+    // 2. Real isolated staging & execution of the Sync-SamAttUpdateEngineFiles dependency closure inside path with spaces
+    const isoParent = fs.mkdtempSync(path.join(os.tmpdir(), 'sam att hf083 verifier '));
+    try {
+      const isoVerifierDir = path.join(isoParent, 'Update', 'Engine', 'verifier');
+      fs.mkdirSync(path.join(isoVerifierDir, 'backend'), { recursive: true });
+      fs.cpSync(path.join(repoRoot, 'backend', 'src'), path.join(isoVerifierDir, 'backend', 'src'), { recursive: true });
+      fs.copyFileSync(path.join(repoRoot, 'package.json'), path.join(isoVerifierDir, 'package.json'));
+      fs.copyFileSync(path.join(repoRoot, 'tsconfig.json'), path.join(isoVerifierDir, 'tsconfig.json'));
+
+      const srcNm = path.join(repoRoot, 'node_modules');
+      const dstNm = path.join(isoVerifierDir, 'node_modules');
+      fs.mkdirSync(dstNm, { recursive: true });
+
+      const queue: string[] = ['tsx', 'esbuild', 'dotenv', 'mysql2', 'get-tsconfig', 'resolve-pkg-maps'];
+      const seen = new Set<string>(queue);
+      while (queue.length > 0) {
+        const pkgName = queue.shift()!;
+        const pkgSrc = path.join(srcNm, ...pkgName.split('/'));
+        if (!fs.existsSync(pkgSrc)) continue;
+        const pkgDst = path.join(dstNm, ...pkgName.split('/'));
+        fs.mkdirSync(path.dirname(pkgDst), { recursive: true });
+        fs.cpSync(pkgSrc, pkgDst, { recursive: true });
+
+        const pkgJsonFiles: string[] = [];
+        const rootPkgJson = path.join(pkgSrc, 'package.json');
+        if (fs.existsSync(rootPkgJson)) pkgJsonFiles.push(rootPkgJson);
+        const nestedNm = path.join(pkgSrc, 'node_modules');
+        if (fs.existsSync(nestedNm)) {
+          const walkNested = (dir: string) => {
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+              const full = path.join(dir, entry.name);
+              if (entry.isDirectory()) walkNested(full);
+              else if (entry.name === 'package.json') pkgJsonFiles.push(full);
+            }
+          };
+          walkNested(nestedNm);
+        }
+        for (const pjPath of pkgJsonFiles) {
+          const pj = JSON.parse(fs.readFileSync(pjPath, 'utf8'));
+          for (const dep of Object.keys(pj.dependencies || {})) {
+            if (!seen.has(dep)) {
+              seen.add(dep);
+              queue.push(dep);
+            }
+          }
+          for (const optDep of Object.keys(pj.optionalDependencies || {})) {
+            if (fs.existsSync(path.join(srcNm, ...optDep.split('/'))) && !seen.has(optDep)) {
+              seen.add(optDep);
+              queue.push(optDep);
+            }
+          }
+        }
+      }
+      const esbuildScopeSrc = path.join(srcNm, '@esbuild');
+      if (fs.existsSync(esbuildScopeSrc)) {
+        fs.cpSync(esbuildScopeSrc, path.join(dstNm, '@esbuild'), { recursive: true });
+      }
+
+      const smokePolicyPath = path.join(isoParent, 'approved-releases.json');
+      fs.writeFileSync(
+        smokePolicyPath,
+        JSON.stringify(
+          {
+            schemaVersion: 1,
+            autoUpdate: false,
+            allowedRepository: 'jk9krnvb6g-ai/Sam_Att-V2-Standalone',
+            allowedBranch: 'main',
+            updatedAt: '2026-12-16T00:00:00.000Z',
+            approvedReleases: [
+              {
+                id: 'hf083-smoke',
+                version: '2.0.0',
+                releaseTag: 'v2.0.0',
+                commitSha: 'a'.repeat(40),
+                artifactSha256: 'b'.repeat(64),
+                minSchemaVersion: '006',
+                publishedAt: '2026-12-16T00:00:00.000Z',
+                provenance: 'hf083-test',
+                notesThai: 'smoke',
+                rollbackAllowed: true,
+                releaseCapability: 'SCANNER_TIME_CAPABLE',
+              },
+            ],
+          },
+          null,
+          2
+        ),
+        'utf8'
+      );
+
+      const cliStagePath = path.join(isoVerifierDir, 'backend', 'src', 'modules', 'deployment', 'cli-stage.ts');
+      const loaderUri = pathToFileURL(path.join(isoVerifierDir, 'node_modules', 'tsx', 'dist', 'loader.mjs')).href;
+      const runOk = spawnSync(
+        process.execPath,
+        ['--import', loaderUri, cliStagePath, 'verify-release', '--policy', smokePolicyPath, '--release-id', 'hf083-smoke'],
+        { cwd: isoVerifierDir, encoding: 'utf8', timeout: 20000 }
+      );
+      assert.equal(runOk.status, 0, `Isolated verifier closure must exit 0 (stderr=${runOk.stderr})`);
+      const okJson = JSON.parse(runOk.stdout.trim());
+      assert.equal(okJson.ok, true);
+      assert.equal(okJson.approvedEntry.id, 'hf083-smoke');
+
+      // Deleting mysql2 dependency inside isolated verifier must fail closed
+      fs.unlinkSync(path.join(isoVerifierDir, 'node_modules', 'mysql2', 'promise.js'));
+      const runMissingDep = spawnSync(
+        process.execPath,
+        ['--import', loaderUri, cliStagePath, 'verify-release', '--policy', smokePolicyPath, '--release-id', 'hf083-smoke'],
+        { cwd: isoVerifierDir, encoding: 'utf8', timeout: 20000 }
+      );
+      assert.notEqual(runMissingDep.status, 0, 'Isolated verifier missing mysql2/promise must fail closed');
+    } finally {
+      fs.rmSync(isoParent, { recursive: true, force: true });
+    }
+  });
 });
+
 

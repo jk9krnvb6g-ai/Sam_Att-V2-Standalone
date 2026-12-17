@@ -472,7 +472,11 @@ try {
         }
         if (-not [string]::IsNullOrWhiteSpace($migEngineSrc)) {
             $migEngineSync = Sync-SamAttUpdateEngineFiles -Paths $paths -SourceRoot $migEngineSrc
-            [void]$executedList.Add("SYNC_UPDATE_ENGINE($($migEngineSync.CopiedFilesCount) files)")
+            [void]$executedList.Add("SYNC_UPDATE_ENGINE($($migEngineSync.CopiedFilesCount) files, Verifier=$($migEngineSync.VerifierStaged))")
+            if ((-not $AllowLegacySystemRuntime) -and (-not $migEngineSync.VerifierStaged)) {
+                $missingMigVerText = if ($null -ne $migEngineSync.VerifierMissing -and $migEngineSync.VerifierMissing.Count -gt 0) { ($migEngineSync.VerifierMissing -join ", ") } else { "Update\Engine\verifier incomplete" }
+                throw ("MIGRATION_VERIFIER_STAGING_FAILED: Migrate failed to stage complete Update\Engine\verifier: " + $missingMigVerText)
+            }
         }
         [void]$executedList.Add("PHASE_08_CUTOVER_FILES")
     } elseif ($Mode -eq "ServerImport") {
