@@ -33,7 +33,9 @@ if (-not (Test-Path -LiteralPath $rootResolverPath -PathType Leaf)) {
   "Assert-SamAttApprovedConfigTemplatesComplete",
   "Assert-SamAttScannerTimeCliIntegrity",
   "Get-SamAttRuntimeConstants",
-  "Assert-SamAttZipEntriesSafe"
+  "Assert-SamAttZipEntriesSafe",
+  "Get-SamAttVerifierRequiredRelativeFiles",
+  "Test-SamAttUpdateVerifierComplete"
 ))
 
 function Resolve-SamAttWindowsPowerShell51Host {
@@ -503,6 +505,14 @@ try {
     }
   }
 
+  # Verify complete Update\Engine\verifier runtime closure in clean staged package before creating manifests or ZIP
+  $stageVerifierAudit = Test-SamAttUpdateVerifierComplete -VerifierDir $stageDir -CheckNoReparsePoint
+  if (-not $stageVerifierAudit.Complete) {
+    $stageVerErrItems = @($stageVerifierAudit.MissingItems) + @($stageVerifierAudit.SecretViolations) + @($stageVerifierAudit.ReparseViolations)
+    throw ("SAMDEV_V14_PACKAGE_STAGE_VERIFIER_INCOMPLETE: Staged package verifier closure incomplete (" + $stageVerifierAudit.FailureCode + "): " + ($stageVerErrItems -join ", "))
+  }
+  Write-Host "[PASS] Staged package verifier closure validated (all backend/src modules, package.json, tsx, esbuild, dotenv, mysql2)." -ForegroundColor Green
+
   # Generate release-manifest.json, build-provenance.json, and file-integrity-manifest.json
   $resolvedCommit = if ($CommitSha -match '^[0-9a-fA-F]{40}$') { $CommitSha.ToLowerInvariant() } else { "0000000000000000000000000000000000000000" }
   $relManifest = [ordered]@{
@@ -588,9 +598,46 @@ try {
   if (Test-Path -LiteralPath $selfContainedZipPath) { Remove-Item -LiteralPath $selfContainedZipPath -Force }
   [System.IO.Compression.ZipFile]::CreateFromDirectory($stageDir, $selfContainedZipPath, [System.IO.Compression.CompressionLevel]::Optimal, $false)
 
-  # Verify ZIP structural security before publishing
+  # Verify ZIP structural security and complete verifier dependency inventory before publishing
   $zipAudit = Assert-SamAttZipEntriesSafe -ZipPath $selfContainedZipPath -FailureCode "SAMDEV_V14_ZIP_SECURITY_FAILED"
-  Write-Host "[PASS] ZIP security verification passed: $($zipAudit.FileCount) files, $([Math]::Round($zipAudit.TotalUncompressedBytes / 1MB, 2)) MB uncompressed." -ForegroundColor Green
+  $zipArchive = $null
+  $zipEntrySet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+  try {
+    $zipArchive = [System.IO.Compression.ZipFile]::OpenRead($selfContainedZipPath)
+    foreach ($zEntry in $zipArchive.Entries) {
+      if ([string]::IsNullOrWhiteSpace($zEntry.FullName) -or $zEntry.FullName.EndsWith("/") -or $zEntry.FullName.EndsWith("\")) { continue }
+      $normEntry = $zEntry.FullName.Replace('\', '/').TrimStart('/')
+      [void]$zipEntrySet.Add($normEntry)
+      if ($normEntry -match '(^|/)(\.env(\.local|\.production)?)$' -or $normEntry -match '\.(key|crt)$') {
+        throw "SAMDEV_V14_ZIP_SECRET_LEAK_BLOCKED: Forbidden secret entry '$normEntry' found inside package ZIP."
+      }
+    }
+  } finally {
+    if ($null -ne $zipArchive) {
+      $zipArchive.Dispose()
+    }
+  }
+  $missingZipVerifier = New-Object System.Collections.Generic.List[string]
+  foreach ($reqVerRel in @(Get-SamAttVerifierRequiredRelativeFiles)) {
+    $normReqVer = $reqVerRel.Replace('\', '/')
+    if (-not $zipEntrySet.Contains($normReqVer)) {
+      [void]$missingZipVerifier.Add($normReqVer)
+    }
+  }
+  $hasZipEsbuildBin = $false
+  foreach ($ze in $zipEntrySet) {
+    if ($ze -match '^node_modules/@esbuild/[^/]+/package\.json$') {
+      $hasZipEsbuildBin = $true
+      break
+    }
+  }
+  if (-not $hasZipEsbuildBin) {
+    [void]$missingZipVerifier.Add("node_modules/@esbuild/*/package.json")
+  }
+  if ($missingZipVerifier.Count -gt 0) {
+    throw ("SAMDEV_V14_ZIP_VERIFIER_INCOMPLETE: Package ZIP missing required verifier closure file(s): " + ($missingZipVerifier.ToArray() -join ", "))
+  }
+  Write-Host "[PASS] ZIP security and verifier entry inventory passed: $($zipAudit.FileCount) files, $([Math]::Round($zipAudit.TotalUncompressedBytes / 1MB, 2)) MB uncompressed." -ForegroundColor Green
 
   $zipSha = (Get-FileHash -LiteralPath $selfContainedZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
   [System.IO.File]::WriteAllText(($selfContainedZipPath + ".sha256"), ("$zipSha  $selfContainedZipName`n"), $utf8NoBom)
@@ -611,6 +658,11 @@ try {
   [System.IO.Compression.ZipFile]::ExtractToDirectory($selfContainedZipPath, $verifyExtractDir)
   Assert-SamAttApprovedConfigTemplatesComplete -RootDir $verifyExtractDir -ForbidExtraConfigFiles -FailureCode "SAMDEV_V14_EXTRACT_CONFIG_TEMPLATE_MISSING"
   Assert-SamAttScannerTimeCliIntegrity -RootDir $verifyExtractDir -FailureCode "SAMDEV_V14_EXTRACT_SCANNER_INTEGRITY_FAILED" -ReleaseCapability "SCANNER_TIME_CAPABLE"
+  $extractVerifierAudit = Test-SamAttUpdateVerifierComplete -VerifierDir $verifyExtractDir -CheckNoReparsePoint
+  if (-not $extractVerifierAudit.Complete) {
+    $extVerErrItems = @($extractVerifierAudit.MissingItems) + @($extractVerifierAudit.SecretViolations) + @($extractVerifierAudit.ReparseViolations)
+    throw ("SAMDEV_V14_EXTRACT_VERIFIER_INCOMPLETE: Clean-extracted ZIP verifier closure incomplete (" + $extractVerifierAudit.FailureCode + "): " + ($extVerErrItems -join ", "))
+  }
   $extIntegrity = [System.IO.File]::ReadAllText((Join-Path $verifyExtractDir "file-integrity-manifest.json"), $utf8NoBom) | ConvertFrom-Json
   foreach ($checkRel in @(
     "Config/application.config.example.json",
@@ -670,6 +722,25 @@ try {
     $smokeText = ($smokeOut -join "`n")
     if ($smokeText -notmatch 'OFFLINE_PRIVATE_BOOT_OK\|v26\.13\.1\|x64\|') {
       throw "SAMDEV_V14_OFFLINE_PRIVATE_BOOT_UNEXPECTED: Unexpected smoke output: $smokeText"
+    }
+
+    # Regression check: Extracted canonical verifier CLI executes offline with bundled private Node.js & tsx under restricted PATH
+    $pkgSmokePolicyPath = Join-Path $ciTempRoot "pkg_verifier_smoke_policy.json"
+    $pkgSmokeCommit = "c" * 40
+    $pkgSmokeSha = "d" * 64
+    $pkgSmokePolicyJson = '{"schemaVersion":1,"autoUpdate":false,"allowedRepository":"jk9krnvb6g-ai/Sam_Att-V2-Standalone","allowedBranch":"main","updatedAt":"2026-12-16T00:00:00.000Z","approvedReleases":[{"id":"hf08-pkg-smoke","version":"2.0.0","releaseTag":"v2.0.0","commitSha":"' + $pkgSmokeCommit + '","artifactSha256":"' + $pkgSmokeSha + '","minSchemaVersion":"006","publishedAt":"2026-12-16T00:00:00.000Z","provenance":"pkg-smoke","notesThai":"pkg-smoke","rollbackAllowed":true,"releaseCapability":"SCANNER_TIME_CAPABLE"}]}'
+    [System.IO.File]::WriteAllText($pkgSmokePolicyPath, $pkgSmokePolicyJson, $utf8NoBom)
+    try {
+      $verCliOut = (& $extractedNodeExe --import tsx ".\backend\src\modules\deployment\cli-stage.ts" "verify-release" "--policy" $pkgSmokePolicyPath "--release-id" "hf08-pkg-smoke" 2>&1)
+      if ($LASTEXITCODE -ne 0) {
+        throw "SAMDEV_V14_EXTRACT_VERIFIER_SMOKE_FAILED: Offline extracted cli-stage.ts verify-release failed (Exit=$LASTEXITCODE): $($verCliOut -join ' ')"
+      }
+      $verCliObj = (($verCliOut | Out-String) | ConvertFrom-Json)
+      if ((-not $verCliObj.ok) -or ($verCliObj.approvedEntry.id -ne "hf08-pkg-smoke")) {
+        throw "SAMDEV_V14_EXTRACT_VERIFIER_SMOKE_FAILED: Unexpected verify-release output from clean extracted package: $($verCliOut -join ' ')"
+      }
+    } finally {
+      Remove-Item -LiteralPath $pkgSmokePolicyPath -Force -ErrorAction SilentlyContinue
     }
 
     # Regression check: Child Windows PowerShell 5.1 host executes via absolute path without adding its directory to PATH

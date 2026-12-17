@@ -902,6 +902,128 @@ test('MASTER HOTFIX #08 — Web Update Center Production Enablement', async (t) 
       fs.rmSync(isoParent, { recursive: true, force: true });
     }
   });
+
+  await t.test('HF08-T10: Subtree Robocopy separation, early packaging gates & missing config/env.ts fail-closed behavior (HOTFIX #08.4)', () => {
+    const repoRoot = process.cwd();
+    const rootResSrc = fs.readFileSync(path.join(repoRoot, 'scripts/RootResolver.ps1'), 'utf8').replace(/\r\n/g, '\n');
+    const bootSrc = fs.readFileSync(path.join(repoRoot, 'scripts/BootstrapRuntime.ps1'), 'utf8').replace(/\r\n/g, '\n');
+    const pkgCiSrc = fs.readFileSync(path.join(repoRoot, 'scripts/Build_SamDev_V14_Package_CI.ps1'), 'utf8').replace(/\r\n/g, '\n');
+    const installSrc = fs.readFileSync(path.join(repoRoot, 'scripts/Install.ps1'), 'utf8').replace(/\r\n/g, '\n');
+    const migrateSrc = fs.readFileSync(path.join(repoRoot, 'scripts/Migrate.ps1'), 'utf8').replace(/\r\n/g, '\n');
+
+    // 1. Subtree helper must NOT inject root-level Config/Certs/Logs/Tools exclusions, while root helper preserves Config exclusion
+    assert.ok(bootSrc.includes('@(".git", ".github", "Config", "Certs", "Logs", "logs", "Tools", "tests")'));
+    const subtreeFnMatch = rootResSrc.match(/function Invoke-SamAttSubtreeRobocopyMirror[\s\S]*?function Test-SamAttUpdateVerifierComplete/);
+    assert.ok(subtreeFnMatch && subtreeFnMatch[0], 'RootResolver.ps1 must define Invoke-SamAttSubtreeRobocopyMirror');
+    assert.equal(subtreeFnMatch[0].includes('"Config"'), false, 'Subtree Robocopy helper must never inject root Config exclusion');
+
+    const syncFnStart = rootResSrc.indexOf('function Sync-SamAttUpdateEngineFiles');
+    assert.ok(syncFnStart >= 0, 'RootResolver.ps1 must contain Sync-SamAttUpdateEngineFiles');
+    const syncFnNext = rootResSrc.indexOf('\nfunction ', syncFnStart + 10);
+    const syncFnBody = syncFnNext >= 0 ? rootResSrc.slice(syncFnStart, syncFnNext) : rootResSrc.slice(syncFnStart);
+    assert.equal(syncFnBody.includes('Invoke-SamAttRobocopyMirror'), false, 'Sync-SamAttUpdateEngineFiles must use Invoke-SamAttSubtreeRobocopyMirror, not app-root Invoke-SamAttRobocopyMirror');
+    assert.ok(syncFnBody.includes('Invoke-SamAttSubtreeRobocopyMirror -SourceDir (Join-Path $backendSourceRoot "backend\\src")'));
+
+    // 2. Canonical verifier checklist includes all reachable config/module/preflight TS files & runs unconditionally
+    for (const rel of [
+      'backend\\src\\config\\release.ts',
+      'backend\\src\\config\\env.ts',
+      'backend\\src\\config\\rootResolver.ts',
+      'backend\\src\\database\\cli-preflight.ts',
+      'backend\\src\\modules\\deployment\\cli-stage.ts',
+      'backend\\src\\modules\\deployment\\isolatedStaging.ts',
+      'backend\\src\\modules\\deployment\\releasePolicy.ts',
+      'backend\\src\\modules\\deployment\\releaseSelection.ts',
+      'backend\\src\\modules\\deployment\\githubUpdateCenter.ts',
+      'backend\\src\\modules\\deployment\\jobStore.ts',
+      'backend\\src\\database\\adapter.ts',
+      'backend\\src\\modules\\audit\\service.ts',
+      'backend\\src\\utils\\crypto.ts',
+      'backend\\src\\utils\\logger.ts',
+      'WORKER_VERIFIER_SECRET_FORBIDDEN',
+    ]) {
+      assert.ok(rootResSrc.includes(rel), `RootResolver.ps1 missing HOTFIX #08.4 contract item: ${rel}`);
+    }
+
+    // 3. Early package staging, ZIP entry inventory, clean extract, offline verifier CLI smoke, & Install/Migrate strict guards
+    for (const gateToken of [
+      'SAMDEV_V14_PACKAGE_STAGE_VERIFIER_INCOMPLETE',
+      'SAMDEV_V14_ZIP_VERIFIER_INCOMPLETE',
+      'SAMDEV_V14_ZIP_SECRET_LEAK_BLOCKED',
+      'SAMDEV_V14_EXTRACT_VERIFIER_INCOMPLETE',
+      'SAMDEV_V14_EXTRACT_VERIFIER_SMOKE_FAILED',
+    ]) {
+      assert.ok(pkgCiSrc.includes(gateToken), `Build_SamDev_V14_Package_CI.ps1 missing early gate ${gateToken}`);
+    }
+    assert.ok(installSrc.includes('required source scripts\\UpdateWorker.ps1 not found'));
+    assert.ok(migrateSrc.includes('required source scripts\\UpdateWorker.ps1 not found'));
+
+    // 4. Real isolated Node behavioral check: missing backend/src/config/env.ts fails closed even when App Config/.env exists outside verifier
+    const isoParent = fs.mkdtempSync(path.join(os.tmpdir(), 'sam att hf084 cfg '));
+    try {
+      fs.mkdirSync(path.join(isoParent, 'Config'), { recursive: true });
+      fs.writeFileSync(path.join(isoParent, 'Config', '.env'), 'SAM_ATT_DB_HOST=127.0.0.1\n', 'utf8');
+      const isoVerifierDir = path.join(isoParent, 'Update', 'Engine', 'verifier');
+      fs.mkdirSync(path.join(isoVerifierDir, 'backend'), { recursive: true });
+      fs.cpSync(path.join(repoRoot, 'backend', 'src'), path.join(isoVerifierDir, 'backend', 'src'), { recursive: true });
+      fs.copyFileSync(path.join(repoRoot, 'package.json'), path.join(isoVerifierDir, 'package.json'));
+      fs.copyFileSync(path.join(repoRoot, 'tsconfig.json'), path.join(isoVerifierDir, 'tsconfig.json'));
+      fs.symlinkSync(path.join(repoRoot, 'node_modules'), path.join(isoVerifierDir, 'node_modules'), 'junction');
+
+      const smokePolicyPath = path.join(isoParent, 'approved-releases.json');
+      fs.writeFileSync(
+        smokePolicyPath,
+        JSON.stringify(
+          {
+            schemaVersion: 1,
+            autoUpdate: false,
+            allowedRepository: 'jk9krnvb6g-ai/Sam_Att-V2-Standalone',
+            allowedBranch: 'main',
+            updatedAt: '2026-12-16T00:00:00.000Z',
+            approvedReleases: [
+              {
+                id: 'hf084-cfg-smoke',
+                version: '2.0.0',
+                releaseTag: 'v2.0.0',
+                commitSha: 'e'.repeat(40),
+                artifactSha256: 'f'.repeat(64),
+                minSchemaVersion: '006',
+                publishedAt: '2026-12-16T00:00:00.000Z',
+                provenance: 'hf084-test',
+                notesThai: 'smoke',
+                rollbackAllowed: true,
+                releaseCapability: 'SCANNER_TIME_CAPABLE',
+              },
+            ],
+          },
+          null,
+          2
+        ),
+        'utf8'
+      );
+
+      const cliStagePath = path.join(isoVerifierDir, 'backend', 'src', 'modules', 'deployment', 'cli-stage.ts');
+      const loaderUri = pathToFileURL(path.join(repoRoot, 'node_modules', 'tsx', 'dist', 'loader.mjs')).href;
+      const runOk = spawnSync(
+        process.execPath,
+        ['--import', loaderUri, cliStagePath, 'verify-release', '--policy', smokePolicyPath, '--release-id', 'hf084-cfg-smoke'],
+        { cwd: isoVerifierDir, encoding: 'utf8', timeout: 20000 }
+      );
+      assert.equal(runOk.status, 0, `Isolated verifier with intact backend/src/config/ must exit 0 (stderr=${runOk.stderr})`);
+
+      fs.unlinkSync(path.join(isoVerifierDir, 'backend', 'src', 'config', 'env.ts'));
+      const runMissingEnvTs = spawnSync(
+        process.execPath,
+        ['--import', loaderUri, cliStagePath, 'verify-release', '--policy', smokePolicyPath, '--release-id', 'hf084-cfg-smoke'],
+        { cwd: isoVerifierDir, encoding: 'utf8', timeout: 20000 }
+      );
+      assert.notEqual(runMissingEnvTs.status, 0, 'Missing backend/src/config/env.ts must fail closed');
+      assert.match(runMissingEnvTs.stderr, /env\.ts/);
+    } finally {
+      fs.rmSync(isoParent, { recursive: true, force: true });
+    }
+  });
 });
+
 
 

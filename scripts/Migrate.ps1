@@ -477,6 +477,8 @@ try {
                 $missingMigVerText = if ($null -ne $migEngineSync.VerifierMissing -and $migEngineSync.VerifierMissing.Count -gt 0) { ($migEngineSync.VerifierMissing -join ", ") } else { "Update\Engine\verifier incomplete" }
                 throw ("MIGRATION_VERIFIER_STAGING_FAILED: Migrate failed to stage complete Update\Engine\verifier: " + $missingMigVerText)
             }
+        } elseif (-not $AllowLegacySystemRuntime) {
+            throw "MIGRATION_VERIFIER_STAGING_FAILED: Migrate failed to stage Update\Engine: required source scripts\UpdateWorker.ps1 not found."
         }
         [void]$executedList.Add("PHASE_08_CUTOVER_FILES")
     } elseif ($Mode -eq "ServerImport") {

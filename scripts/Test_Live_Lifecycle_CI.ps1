@@ -1017,6 +1017,19 @@ try {
     Assert-LiveCondition (Test-Path -LiteralPath $spaceVerCli -PathType Leaf) "HF08-01: Install must populate Update\Engine\verifier\backend\src\modules\deployment\cli-stage.ts"
     Assert-LiveCondition (Test-Path -LiteralPath $spaceVerTsx -PathType Leaf) "HF08-01: Install must populate Update\Engine\verifier\node_modules\tsx\dist\loader.mjs"
     Assert-LiveCondition (-not (Test-Path -LiteralPath (Join-Path $spaceVerifierDir "cli-stage.ts"))) "HF08-01: Must NOT stage legacy flattened Update\Engine\verifier\cli-stage.ts"
+    foreach ($verCfgRel in @("backend\src\config\release.ts", "backend\src\config\env.ts", "backend\src\config\rootResolver.ts")) {
+        Assert-LiveCondition (Test-Path -LiteralPath (Join-Path $spaceAppRoot ("App\" + $verCfgRel)) -PathType Leaf) ("HF08-01: Installed App missing " + $verCfgRel)
+        Assert-LiveCondition (Test-Path -LiteralPath (Join-Path $spaceVerifierDir $verCfgRel) -PathType Leaf) ("HF08-01: Installed verifier missing " + $verCfgRel)
+        Assert-LiveCondition (Test-Path -LiteralPath (Join-Path $migratedRoot ("App\" + $verCfgRel)) -PathType Leaf) ("HF08-01: Migrated App missing " + $verCfgRel)
+        Assert-LiveCondition (Test-Path -LiteralPath (Join-Path $migVerifierDir $verCfgRel) -PathType Leaf) ("HF08-01: Migrated verifier missing " + $verCfgRel)
+    }
+    Assert-LiveCondition (Test-Path -LiteralPath (Join-Path $spaceVerifierDir "node_modules\esbuild\package.json") -PathType Leaf) "HF08-01: Installed verifier missing node_modules\esbuild\package.json"
+    Assert-LiveCondition (Test-Path -LiteralPath (Join-Path $spaceVerifierDir "node_modules\dotenv\package.json") -PathType Leaf) "HF08-01: Installed verifier missing node_modules\dotenv\package.json"
+    Assert-LiveCondition (Test-Path -LiteralPath (Join-Path $spaceVerifierDir "node_modules\mysql2\promise.js") -PathType Leaf) "HF08-01: Installed verifier missing node_modules\mysql2\promise.js"
+    $spaceEsbuildBins = @(Get-ChildItem -LiteralPath (Join-Path $spaceVerifierDir "node_modules\@esbuild") -Filter "package.json" -Recurse -File -ErrorAction SilentlyContinue)
+    Assert-LiveCondition ($spaceEsbuildBins.Count -ge 1) "HF08-01: Installed verifier missing @esbuild platform binary package"
+    $leakedAppSecrets = @(Get-ChildItem -LiteralPath (Join-Path $spaceAppRoot "App") -Include @(".env", ".env.local", ".env.production", "*.key", "*.crt") -Recurse -File -Force -ErrorAction SilentlyContinue)
+    Assert-LiveCondition ($leakedAppSecrets.Count -eq 0) ("HF08-01: App directory must never receive secret files: " + (($leakedAppSecrets | ForEach-Object { $_.FullName }) -join ", "))
     $spaceVerAudit = Test-SamAttUpdateVerifierComplete -VerifierDir $spaceVerifierDir -CheckNoReparsePoint
     Assert-LiveCondition ($spaceVerAudit.Complete) ("HF08-01: Installed verifier closure incomplete: " + ($spaceVerAudit.MissingItems -join ", "))
 
@@ -1032,6 +1045,7 @@ try {
     Assert-LiveCondition (Test-Path -LiteralPath $hf08PolicyPath -PathType Leaf) "HF08-01: Update\Policy\approved-releases.json must exist"
     $hf08PolicyObj = ([System.IO.File]::ReadAllText($hf08PolicyPath, $utf8NoBom)) | ConvertFrom-Json
     Assert-LiveCondition ($hf08PolicyObj.autoUpdate -eq $false) "HF08-01: autoUpdate must default to false"
+    Assert-LiveCondition (Test-Path -LiteralPath (Join-Path $spaceAppRoot "Config\.env") -PathType Leaf) "HF08-01: Protected Config\.env must remain preserved at Config\.env"
     $hf08EnvRaw = [System.IO.File]::ReadAllText((Join-Path $spaceAppRoot "Config\.env"), $utf8NoBom)
     Assert-LiveCondition ($hf08EnvRaw -notmatch '(?m)^SAM_ATT_WEB_UPDATE_ENABLED\s*=\s*true\s*$') "HF08-01: SAM_ATT_WEB_UPDATE_ENABLED must remain false by default"
 
@@ -1137,12 +1151,14 @@ try {
     Assert-LiveCondition ($hf08HbObj.workerStatus -eq "ONLINE" -and $hf08HbObj.autoUpdate -eq $false -and $hf08HbObj.policyValid -eq $true) "HF08-05: Heartbeat must report ONLINE, autoUpdate=false, policyValid=true"
     Write-Host "[PASS] HF08-05: UpdateWorker.ps1 -SingleRun executed cleanly and wrote verified heartbeat." -ForegroundColor Green
 
-    # HF08-06: Repair (restoring deleted worker script, verifier cli-stage.ts, and mysql2 dependency) & Unregister lifecycle
+    # HF08-06: Repair (restoring deleted worker script, verifier cli-stage.ts, backend\src\config\env.ts, and mysql2 dependency) & Unregister lifecycle
+    $spaceVerEnvTs = Join-Path $spaceVerifierDir "backend\src\config\env.ts"
     $spaceVerMysqlPromise = Join-Path $spaceVerifierDir "node_modules\mysql2\promise.js"
     Remove-Item -LiteralPath $hf08WorkerScript -Force
     Remove-Item -LiteralPath $spaceVerCli -Force
+    Remove-Item -LiteralPath $spaceVerEnvTs -Force
     Remove-Item -LiteralPath $spaceVerMysqlPromise -Force
-    Assert-LiveCondition ((-not (Test-Path -LiteralPath $hf08WorkerScript)) -and (-not (Test-Path -LiteralPath $spaceVerCli)) -and (-not (Test-Path -LiteralPath $spaceVerMysqlPromise))) "HF08-06: Deleted worker script, verifier cli-stage.ts, and mysql2 dependency before repair"
+    Assert-LiveCondition ((-not (Test-Path -LiteralPath $hf08WorkerScript)) -and (-not (Test-Path -LiteralPath $spaceVerCli)) -and (-not (Test-Path -LiteralPath $spaceVerEnvTs)) -and (-not (Test-Path -LiteralPath $spaceVerMysqlPromise))) "HF08-06: Deleted worker script, verifier cli-stage.ts, backend\src\config\env.ts, and mysql2 dependency before repair"
     $hf08RepairProc = Invoke-CiNativeProcessSafe -Executable $ps51Exe -Arguments @(
         "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
         "-File", (Join-Path $extractVerify "scripts\Register_UpdateWorker.ps1"),
@@ -1157,6 +1173,8 @@ try {
     Assert-LiveCondition ($hf08RepairObj.verifierStaged -eq $true -and $hf08RepairObj.securityBoundaryPassed -eq $true) "HF08-06: Repair must report verifierStaged=true and securityBoundaryPassed=true"
     Assert-LiveCondition (Test-Path -LiteralPath $hf08WorkerScript -PathType Leaf) "HF08-06: Repair must restore Update\Engine\UpdateWorker.ps1"
     Assert-LiveCondition (Test-Path -LiteralPath $spaceVerCli -PathType Leaf) "HF08-06: Repair must restore Update\Engine\verifier\backend\src\modules\deployment\cli-stage.ts"
+    Assert-LiveCondition (Test-Path -LiteralPath $spaceVerEnvTs -PathType Leaf) "HF08-06: Repair must restore Update\Engine\verifier\backend\src\config\env.ts"
+    Assert-LiveCondition (Test-Path -LiteralPath $spaceVerMysqlPromise -PathType Leaf) "HF08-06: Repair must restore Update\Engine\verifier\node_modules\mysql2\promise.js"
     $postRepairVerAudit = Test-SamAttUpdateVerifierComplete -VerifierDir $spaceVerifierDir -CheckNoReparsePoint
     Assert-LiveCondition ($postRepairVerAudit.Complete) ("HF08-06: Repair must restore complete verifier closure: " + ($postRepairVerAudit.MissingItems -join ", "))
 
@@ -1237,6 +1255,50 @@ try {
         if (Test-Path -LiteralPath $hiddenMysqlPromise -PathType Leaf) {
             Move-Item -LiteralPath $hiddenMysqlPromise -Destination $spaceVerMysqlPromise -Force
         }
+    }
+
+    # HF08-07E2: Missing backend\src\config\env.ts fails closed at Verify AND Register without task registration
+    $hiddenVerEnvTs = $spaceVerEnvTs + ".hf08bak"
+    Move-Item -LiteralPath $spaceVerEnvTs -Destination $hiddenVerEnvTs -Force
+    try {
+        $hf08MissCfgProc = Invoke-CiNativeProcessSafe -Executable $ps51Exe -Arguments @(
+            "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+            "-File", $hf08RegScript,
+            "-Action", "Verify",
+            "-ApplicationRoot", $spaceAppRoot,
+            "-TaskName", $hf08TestTaskName,
+            "-ServiceName", $TestServiceName,
+            "-Json"
+        ) -WorkingDirectory $spaceAppRoot -FailureCode "LIVE_CI_HF08_07E2_VERIFY_FAILED"
+        Assert-LiveCondition ($hf08MissCfgProc.ExitCode -ne 0) "HF08-07E2: Verify must exit non-zero when verifier backend\src\config\env.ts is missing"
+        $hf08MissCfgObj = ($hf08MissCfgProc.StdOut | ConvertFrom-Json)
+        Assert-LiveCondition ((-not $hf08MissCfgObj.ok) -and (-not $hf08MissCfgObj.verifierStaged) -and (($hf08MissCfgObj.securityViolations -join " | ") -match 'WORKER_VERIFIER_DEPENDENCY_MISSING') -and (($hf08MissCfgObj.securityViolations -join " | ") -match 'backend\\src\\config\\env\.ts')) ("HF08-07E2: Missing verifier config/env.ts must report WORKER_VERIFIER_DEPENDENCY_MISSING, got: " + ($hf08MissCfgObj.securityViolations -join " | "))
+    } finally {
+        if (Test-Path -LiteralPath $hiddenVerEnvTs -PathType Leaf) {
+            Move-Item -LiteralPath $hiddenVerEnvTs -Destination $spaceVerEnvTs -Force
+        }
+    }
+
+    $extEnvTs = Join-Path $extractVerify "backend\src\config\env.ts"
+    $hiddenExtEnvTs = $extEnvTs + ".hf08bak"
+    $hf08BrokenRegTarget = Join-Path $ciLiveRoot "hf08_broken_reg_target"
+    $hf08BrokenTaskName = $hf08TestTaskName + "Neg"
+    New-Item -ItemType Directory -Path (Join-Path $hf08BrokenRegTarget "Runtime\Node") -Force | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path $hf08BrokenRegTarget "Config") -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $spaceAppRoot "Runtime\Node\*") -Destination (Join-Path $hf08BrokenRegTarget "Runtime\Node") -Recurse -Force
+    Copy-Item -LiteralPath (Join-Path $spaceAppRoot "Config\.env") -Destination (Join-Path $hf08BrokenRegTarget "Config\.env") -Force
+    Move-Item -LiteralPath $extEnvTs -Destination $hiddenExtEnvTs -Force
+    try {
+        Invoke-LiveNegativeExpectFail -TestId "HF08-07E2-REG" -ExpectedPattern "WORKER_VERIFIER_DEPENDENCY_MISSING" -Action {
+            & $hf08RegScript -Action Register -ApplicationRoot $hf08BrokenRegTarget -SourceRoot $extractVerify -TaskName $hf08BrokenTaskName -ServiceName $TestServiceName
+        }
+        $negTask = Get-ScheduledTask -TaskName $hf08BrokenTaskName -ErrorAction SilentlyContinue
+        Assert-LiveCondition ($null -eq $negTask) "HF08-07E2: Failed Register must NOT leave a Scheduled Task registered"
+    } finally {
+        if (Test-Path -LiteralPath $hiddenExtEnvTs -PathType Leaf) {
+            Move-Item -LiteralPath $hiddenExtEnvTs -Destination $extEnvTs -Force
+        }
+        Remove-Item -LiteralPath $hf08BrokenRegTarget -Recurse -Force -ErrorAction SilentlyContinue
     }
 
     # Unapproved / malformed request placed in pending must be rejected by UpdateWorker.ps1 into rejected/

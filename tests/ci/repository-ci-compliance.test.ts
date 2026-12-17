@@ -3505,4 +3505,69 @@ jobs:
     assert.ok(regWorkerSrc.includes('-RequireVerifier:$requirePrivate') && regWorkerSrc.includes('Failed to stage complete Update\\Engine\\verifier'));
     assert.ok(pkgCiSrc.includes('node_modules\\mysql2\\promise.js') && pkgCiSrc.includes('node_modules\\esbuild\\package.json'));
   });
+
+  await t.test('39) HOTFIX #08.4 (CI #136): Subtree Robocopy separation, full verifier closure, early package/ZIP/extract gates & HF08 lifecycle checks', () => {
+    const modifiedPsFiles = [
+      'scripts/RootResolver.ps1',
+      'scripts/Build_SamDev_V14_Package_CI.ps1',
+      'scripts/Install.ps1',
+      'scripts/Migrate.ps1',
+      'scripts/Test_Live_Lifecycle_CI.ps1',
+    ];
+    for (const rel of modifiedPsFiles) {
+      const rawBuf = fs.readFileSync(path.resolve(repoRoot, rel));
+      assert.equal(rawBuf.length >= 3 && rawBuf[0] === 0xef && rawBuf[1] === 0xbb && rawBuf[2] === 0xbf, false, `${rel} must not contain UTF-8 BOM`);
+      for (let i = 0; i < rawBuf.length; i += 1) {
+        assert.ok(rawBuf[i] <= 0x7f, `${rel} must remain strict 7-bit ASCII (found 0x${rawBuf[i].toString(16)} at ${i})`);
+      }
+      const txt = rawBuf.toString('utf8');
+      assert.equal(txt.includes('::new('), false, `${rel} must remain PowerShell 5.1 compatible (no ::new())`);
+    }
+
+    const rootResSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/RootResolver.ps1'), 'utf8').replace(/\r\n/g, '\n');
+    const pkgCiSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/Build_SamDev_V14_Package_CI.ps1'), 'utf8').replace(/\r\n/g, '\n');
+    const installSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/Install.ps1'), 'utf8').replace(/\r\n/g, '\n');
+    const migrateSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/Migrate.ps1'), 'utf8').replace(/\r\n/g, '\n');
+    const liveCiSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/Test_Live_Lifecycle_CI.ps1'), 'utf8').replace(/\r\n/g, '\n');
+
+    // 1. Canonical verifier helper & subtree Robocopy separation in RootResolver.ps1
+    assert.ok(rootResSrc.includes('function Get-SamAttVerifierRequiredRelativeFiles'));
+    assert.ok(rootResSrc.includes('function Invoke-SamAttSubtreeRobocopyMirror'));
+    assert.ok(rootResSrc.includes('WORKER_VERIFIER_SECRET_FORBIDDEN'));
+    assert.ok(rootResSrc.includes('backend\\src\\config\\release.ts') && rootResSrc.includes('backend\\src\\config\\env.ts') && rootResSrc.includes('backend\\src\\config\\rootResolver.ts'));
+    assert.ok(installSrc.includes('Invoke-SamAttRobocopyMirror -SourceDir $resolvedSource -DestDir $resolvedDestApp -Mirror -ExtraExcludeRootDirs @("Config", "Certs"'));
+    assert.ok(migrateSrc.includes('Invoke-SamAttRobocopyMirror -SourceDir $candidateRoot -DestDir $paths.AppDir -Mirror -ExtraExcludeRootDirs @("Config", "Certs"'));
+
+    // 2. Early package staging, ZIP entry inventory, clean extraction, and offline private Node verify-release smoke check
+    for (const tok of [
+      'SAMDEV_V14_PACKAGE_STAGE_VERIFIER_INCOMPLETE',
+      'SAMDEV_V14_ZIP_SECRET_LEAK_BLOCKED',
+      'SAMDEV_V14_ZIP_VERIFIER_INCOMPLETE',
+      'SAMDEV_V14_EXTRACT_VERIFIER_INCOMPLETE',
+      'SAMDEV_V14_EXTRACT_VERIFIER_SMOKE_FAILED',
+      'Get-SamAttVerifierRequiredRelativeFiles',
+      'Test-SamAttUpdateVerifierComplete',
+    ]) {
+      assert.ok(pkgCiSrc.includes(tok), `scripts/Build_SamDev_V14_Package_CI.ps1 missing HOTFIX #08.4 check: ${tok}`);
+    }
+
+    // 3. Install.ps1 & Migrate.ps1 fail closed if scripts\UpdateWorker.ps1 is missing under strict private runtime
+    assert.ok(installSrc.includes('UPDATE_VERIFIER_STAGING_FAILED: Install failed to stage Update\\Engine: required source scripts\\UpdateWorker.ps1 not found.'));
+    assert.ok(migrateSrc.includes('MIGRATION_VERIFIER_STAGING_FAILED: Migrate failed to stage Update\\Engine: required source scripts\\UpdateWorker.ps1 not found.'));
+
+    // 4. Test_Live_Lifecycle_CI.ps1 HF08-01, HF08-06, and HF08-07E2 config closure, Repair & fail-closed Verify/Register checks
+    for (const tok of [
+      'backend\\src\\config\\release.ts',
+      'backend\\src\\config\\env.ts',
+      'backend\\src\\config\\rootResolver.ts',
+      'HF08-01: Installed verifier missing node_modules\\esbuild\\package.json',
+      'HF08-01: Protected Config\\.env must remain preserved at Config\\.env',
+      'HF08-06: Repair must restore Update\\Engine\\verifier\\backend\\src\\config\\env.ts',
+      'HF08-07E2',
+      'HF08-07E2-REG',
+    ]) {
+      assert.ok(liveCiSrc.includes(tok), `scripts/Test_Live_Lifecycle_CI.ps1 missing HOTFIX #08.4 verification: ${tok}`);
+    }
+  });
 });
+

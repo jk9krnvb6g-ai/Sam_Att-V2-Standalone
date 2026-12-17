@@ -383,6 +383,8 @@ try {
             $missingVerText = if ($null -ne $engineSync.VerifierMissing -and $engineSync.VerifierMissing.Count -gt 0) { ($engineSync.VerifierMissing -join ", ") } else { "Update\Engine\verifier incomplete" }
             throw ("UPDATE_VERIFIER_STAGING_FAILED: Install failed to stage complete Update\Engine\verifier: " + $missingVerText)
         }
+    } elseif (-not $AllowLegacySystemRuntime) {
+        throw "UPDATE_VERIFIER_STAGING_FAILED: Install failed to stage Update\Engine: required source scripts\UpdateWorker.ps1 not found."
     }
 
     # 12. Render WinSW Service XML + executable

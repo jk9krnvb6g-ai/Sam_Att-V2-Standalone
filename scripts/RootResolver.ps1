@@ -2007,46 +2007,8 @@ function Resolve-SamAttDatabaseToolPath {
     }
 }
 
-function Test-SamAttUpdateVerifierComplete {
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory = $true)][string]$VerifierDir,
-        [switch]$CheckNoReparsePoint
-    )
-
-    $missingItems = New-Object System.Collections.Generic.List[string]
-    $reparseViolations = New-Object System.Collections.Generic.List[string]
-    $checkedPaths = New-Object System.Collections.Generic.List[string]
-    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-
-    $cliPath = Join-Path $VerifierDir "backend\src\modules\deployment\cli-stage.ts"
-    $tsxLoader = Join-Path $VerifierDir "node_modules\tsx\dist\loader.mjs"
-
-    if ([string]::IsNullOrWhiteSpace($VerifierDir) -or (-not (Test-Path -LiteralPath $VerifierDir -PathType Container))) {
-        [void]$missingItems.Add("Update\Engine\verifier")
-        return [PSCustomObject]@{
-            Complete          = $false
-            VerifierDir       = $VerifierDir
-            CliStagePath      = $cliPath
-            TsxLoaderPath     = $tsxLoader
-            MissingItems      = $missingItems.ToArray()
-            ReparseViolations = $reparseViolations.ToArray()
-            CheckedPaths      = $checkedPaths.ToArray()
-            FailureCode       = "WORKER_VERIFIER_MISSING"
-            FailureReason     = ("Trusted verifier directory is missing at '" + $VerifierDir + "'.")
-        }
-    }
-
-    if ($CheckNoReparsePoint) {
-        try {
-            Assert-SamAttUnifiedNoReparsePoint -TargetPath $VerifierDir -FailureCode "WORKER_VERIFIER_SYMLINK_FORBIDDEN"
-            [void]$checkedPaths.Add($VerifierDir)
-        } catch {
-            [void]$reparseViolations.Add($_.Exception.Message)
-        }
-    }
-
-    $requiredRelFiles = @(
+function Get-SamAttVerifierRequiredRelativeFiles {
+    return @(
         "package.json",
         "backend\src\modules\deployment\cli-stage.ts",
         "backend\src\config\release.ts",
@@ -2069,6 +2031,113 @@ function Test-SamAttUpdateVerifierComplete {
         "node_modules\mysql2\package.json",
         "node_modules\mysql2\promise.js"
     )
+}
+
+function Invoke-SamAttSubtreeRobocopyMirror {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$SourceDir,
+        [Parameter(Mandatory = $true)][string]$DestDir,
+        [string[]]$ExcludeRootDirs = @(".git", "tests"),
+        [string[]]$ExcludeFilePatterns = @(".env", ".env.local", ".env.production", "*.key", "*.crt", "*.sqlite", "*.sqlite-wal", "*.sqlite-shm"),
+        [string]$FailureCode = "SUBTREE_ROBOCOPY_FAILED"
+    )
+    if (-not (Test-Path -LiteralPath $SourceDir -PathType Container)) {
+        throw "${FailureCode}: Source subtree '$SourceDir' does not exist."
+    }
+    Assert-SamAttUnifiedNoReparsePoint -TargetPath $SourceDir -FailureCode $FailureCode
+    if (-not (Test-Path -LiteralPath $DestDir -PathType Container)) {
+        New-Item -ItemType Directory -Path $DestDir -Force | Out-Null
+    }
+
+    $srcCanonical = [System.IO.Path]::GetFullPath($SourceDir).TrimEnd('\', '/')
+    $dstCanonical = [System.IO.Path]::GetFullPath($DestDir).TrimEnd('\', '/')
+
+    # Only exclude caller-specified subdirectories relative to this subtree (never root Config/Logs/Certs/Tools/State)
+    # so backend\src\config\ and package internal config\ folders are always preserved intact.
+    $xdArgs = New-Object System.Collections.Generic.List[string]
+    $seenXd = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($dirName in $ExcludeRootDirs) {
+        if ([string]::IsNullOrWhiteSpace($dirName)) { continue }
+        foreach ($rootBase in @($srcCanonical, $dstCanonical)) {
+            $fullExcl = Join-Path $rootBase $dirName
+            if ($seenXd.Add($fullExcl)) {
+                [void]$xdArgs.Add($fullExcl)
+            }
+        }
+    }
+
+    $roboArgs = New-Object System.Collections.Generic.List[string]
+    [void]$roboArgs.Add($srcCanonical)
+    [void]$roboArgs.Add($dstCanonical)
+    [void]$roboArgs.Add("/MIR")
+    [void]$roboArgs.Add("/XJ")
+    [void]$roboArgs.Add("/R:2")
+    [void]$roboArgs.Add("/W:1")
+    if ($xdArgs.Count -gt 0) {
+        [void]$roboArgs.Add("/XD")
+        foreach ($x in $xdArgs) { [void]$roboArgs.Add($x) }
+    }
+    if ($null -ne $ExcludeFilePatterns -and $ExcludeFilePatterns.Count -gt 0) {
+        [void]$roboArgs.Add("/XF")
+        foreach ($xf in $ExcludeFilePatterns) { [void]$roboArgs.Add($xf) }
+    }
+    [void]$roboArgs.Add("/NFL")
+    [void]$roboArgs.Add("/NDL")
+    [void]$roboArgs.Add("/NJH")
+    [void]$roboArgs.Add("/NJS")
+    [void]$roboArgs.Add("/NC")
+    [void]$roboArgs.Add("/NS")
+
+    $roboRes = Invoke-SamAttNativeCommand -Executable "robocopy.exe" -Arguments $roboArgs.ToArray() -WorkingDirectory $srcCanonical -AllowNonZeroExit -FailureCode $FailureCode
+    if ($roboRes.ExitCode -ge 8) {
+        throw "${FailureCode}: Subtree Robocopy failed with exit code $($roboRes.ExitCode).`n$($roboRes.SafeOut)`n$($roboRes.SafeErr)"
+    }
+    $global:LASTEXITCODE = 0
+}
+
+function Test-SamAttUpdateVerifierComplete {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$VerifierDir,
+        [switch]$CheckNoReparsePoint
+    )
+
+    $missingItems = New-Object System.Collections.Generic.List[string]
+    $reparseViolations = New-Object System.Collections.Generic.List[string]
+    $secretViolations = New-Object System.Collections.Generic.List[string]
+    $checkedPaths = New-Object System.Collections.Generic.List[string]
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+    $cliPath = Join-Path $VerifierDir "backend\src\modules\deployment\cli-stage.ts"
+    $tsxLoader = Join-Path $VerifierDir "node_modules\tsx\dist\loader.mjs"
+
+    if ([string]::IsNullOrWhiteSpace($VerifierDir) -or (-not (Test-Path -LiteralPath $VerifierDir -PathType Container))) {
+        [void]$missingItems.Add("Update\Engine\verifier")
+        return [PSCustomObject]@{
+            Complete          = $false
+            VerifierDir       = $VerifierDir
+            CliStagePath      = $cliPath
+            TsxLoaderPath     = $tsxLoader
+            MissingItems      = $missingItems.ToArray()
+            ReparseViolations = $reparseViolations.ToArray()
+            SecretViolations  = $secretViolations.ToArray()
+            CheckedPaths      = $checkedPaths.ToArray()
+            FailureCode       = "WORKER_VERIFIER_MISSING"
+            FailureReason     = ("Trusted verifier directory is missing at '" + $VerifierDir + "'.")
+        }
+    }
+
+    if ($CheckNoReparsePoint) {
+        try {
+            Assert-SamAttUnifiedNoReparsePoint -TargetPath $VerifierDir -FailureCode "WORKER_VERIFIER_SYMLINK_FORBIDDEN"
+            [void]$checkedPaths.Add($VerifierDir)
+        } catch {
+            [void]$reparseViolations.Add($_.Exception.Message)
+        }
+    }
+
+    $requiredRelFiles = @(Get-SamAttVerifierRequiredRelativeFiles)
 
     foreach ($relFile in $requiredRelFiles) {
         $absFile = Join-Path $VerifierDir $relFile
@@ -2084,6 +2153,20 @@ function Test-SamAttUpdateVerifierComplete {
         }
     }
 
+    # Verify zero forbidden secret files leaked into verifier directory tree
+    $backendCheckRoot = Join-Path $VerifierDir "backend"
+    foreach ($secretCand in @((Join-Path $VerifierDir ".env"), (Join-Path $VerifierDir "Config\.env"))) {
+        if (Test-Path -LiteralPath $secretCand) {
+            [void]$secretViolations.Add($secretCand)
+        }
+    }
+    if (Test-Path -LiteralPath $backendCheckRoot -PathType Container) {
+        $leakedBackendSecrets = @(Get-ChildItem -LiteralPath $backendCheckRoot -Include @(".env", ".env.local", ".env.production", "*.key", "*.crt") -Recurse -File -Force -ErrorAction SilentlyContinue)
+        foreach ($lbs in $leakedBackendSecrets) {
+            [void]$secretViolations.Add($lbs.FullName)
+        }
+    }
+
     # Verify native @esbuild platform binary package and transitive runtime dependencies
     $verifierModulesDir = Join-Path $VerifierDir "node_modules"
     $esbuildScopeDir = Join-Path $verifierModulesDir "@esbuild"
@@ -2096,6 +2179,7 @@ function Test-SamAttUpdateVerifierComplete {
     }
 
     if (Test-Path -LiteralPath $verifierModulesDir -PathType Container) {
+        $verifierNmCanonical = [System.IO.Path]::GetFullPath($verifierModulesDir).TrimEnd('\', '/')
         $depQueue = New-Object 'System.Collections.Generic.Queue[string]'
         $depSeen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
         foreach ($seedPkg in @("tsx", "esbuild", "dotenv", "mysql2")) {
@@ -2132,8 +2216,19 @@ function Test-SamAttUpdateVerifierComplete {
                             $depName = [string]$dProp.Name
                             if ([string]::IsNullOrWhiteSpace($depName)) { continue }
                             $depRel = ($depName -replace '/', '\')
-                            $nestedDepJson = Join-Path (Join-Path $inspectTarget.PkgDir "node_modules") (Join-Path $depRel "package.json")
-                            if (Test-Path -LiteralPath $nestedDepJson -PathType Leaf) { continue }
+                            $resolvedLocally = $false
+                            $walkDir = [System.IO.Path]::GetFullPath($inspectTarget.PkgDir).TrimEnd('\', '/')
+                            while (-not [string]::IsNullOrWhiteSpace($walkDir) -and $walkDir.StartsWith($verifierNmCanonical, [System.StringComparison]::OrdinalIgnoreCase)) {
+                                $candNm = Join-Path $walkDir "node_modules"
+                                if ($candNm.Equals($verifierNmCanonical, [System.StringComparison]::OrdinalIgnoreCase)) { break }
+                                $candDepJson = Join-Path (Join-Path $candNm $depRel) "package.json"
+                                if (Test-Path -LiteralPath $candDepJson -PathType Leaf) {
+                                    $resolvedLocally = $true
+                                    break
+                                }
+                                $walkDir = Split-Path -Parent $walkDir
+                            }
+                            if ($resolvedLocally) { continue }
                             if ($depSeen.Add($depName)) {
                                 $depQueue.Enqueue($depName)
                             }
@@ -2149,11 +2244,14 @@ function Test-SamAttUpdateVerifierComplete {
         }
     }
 
-    $isComplete = ($missingItems.Count -eq 0 -and $reparseViolations.Count -eq 0)
+    $isComplete = ($missingItems.Count -eq 0 -and $reparseViolations.Count -eq 0 -and $secretViolations.Count -eq 0)
     $failureCode = ""
     $failureReason = ""
     if (-not $isComplete) {
-        if ($reparseViolations.Count -gt 0 -and $missingItems.Count -eq 0) {
+        if ($secretViolations.Count -gt 0) {
+            $failureCode = "WORKER_VERIFIER_SECRET_FORBIDDEN"
+            $failureReason = ("Forbidden secret file(s) found inside verifier '" + $VerifierDir + "': " + ($secretViolations.ToArray() -join ", "))
+        } elseif ($reparseViolations.Count -gt 0 -and $missingItems.Count -eq 0) {
             $failureCode = "WORKER_VERIFIER_SYMLINK_FORBIDDEN"
             $failureReason = ($reparseViolations.ToArray() -join " | ")
         } elseif ($missingItems.Contains("backend\src\modules\deployment\cli-stage.ts")) {
@@ -2172,6 +2270,7 @@ function Test-SamAttUpdateVerifierComplete {
         TsxLoaderPath     = $tsxLoader
         MissingItems      = $missingItems.ToArray()
         ReparseViolations = $reparseViolations.ToArray()
+        SecretViolations  = $secretViolations.ToArray()
         CheckedPaths      = $checkedPaths.ToArray()
         FailureCode       = $failureCode
         FailureReason     = $failureReason
@@ -2277,7 +2376,7 @@ function Sync-SamAttUpdateEngineFiles {
             $verDstBackend = Join-Path $verifierDir "backend\src"
             $verDstModules = Join-Path $verifierDir "node_modules"
             New-Item -ItemType Directory -Path $verDstBackend -Force | Out-Null
-            Invoke-SamAttRobocopyMirror -SourceDir (Join-Path $backendSourceRoot "backend\src") -DestDir $verDstBackend -Mirror -ExtraExcludeRootDirs @(".git", "tests") | Out-Null
+            Invoke-SamAttSubtreeRobocopyMirror -SourceDir (Join-Path $backendSourceRoot "backend\src") -DestDir $verDstBackend -ExcludeRootDirs @(".git", ".github", "tests") -FailureCode "VERIFIER_BACKEND_MIRROR_FAILED"
             foreach ($metaFile in @("package.json", "tsconfig.json")) {
                 $mfSrc = Join-Path $backendSourceRoot $metaFile
                 if (Test-Path -LiteralPath $mfSrc -PathType Leaf) {
@@ -2304,7 +2403,7 @@ function Sync-SamAttUpdateEngineFiles {
                     if (-not [string]::IsNullOrWhiteSpace($pDstParent) -and (-not (Test-Path -LiteralPath $pDstParent -PathType Container))) {
                         New-Item -ItemType Directory -Path $pDstParent -Force | Out-Null
                     }
-                    Invoke-SamAttRobocopyMirror -SourceDir $pSrc -DestDir $pDst -Mirror -ExtraExcludeRootDirs @(".cache") | Out-Null
+                    Invoke-SamAttSubtreeRobocopyMirror -SourceDir $pSrc -DestDir $pDst -ExcludeRootDirs @(".cache", ".git") -FailureCode "VERIFIER_NODE_MODULE_MIRROR_FAILED"
 
                     $jsonFilesToWalk = New-Object System.Collections.Generic.List[string]
                     $rootPkgJson = Join-Path $pSrc "package.json"
@@ -2346,12 +2445,12 @@ function Sync-SamAttUpdateEngineFiles {
                 }
                 $esbuildScope = Join-Path $srcNodeModules "@esbuild"
                 if (Test-Path -LiteralPath $esbuildScope -PathType Container) {
-                    Invoke-SamAttRobocopyMirror -SourceDir $esbuildScope -DestDir (Join-Path $verDstModules "@esbuild") -Mirror -ExtraExcludeRootDirs @(".cache") | Out-Null
+                    Invoke-SamAttSubtreeRobocopyMirror -SourceDir $esbuildScope -DestDir (Join-Path $verDstModules "@esbuild") -ExcludeRootDirs @(".cache", ".git") -FailureCode "VERIFIER_ESBUILD_MIRROR_FAILED"
                 }
             }
-            $verifierCheck = Test-SamAttUpdateVerifierComplete -VerifierDir $verifierDir -CheckNoReparsePoint
-            $verifierStaged = [bool]$verifierCheck.Complete
         }
+        $verifierCheck = Test-SamAttUpdateVerifierComplete -VerifierDir $verifierDir -CheckNoReparsePoint
+        $verifierStaged = [bool]$verifierCheck.Complete
     }
 
     return [PSCustomObject]@{
