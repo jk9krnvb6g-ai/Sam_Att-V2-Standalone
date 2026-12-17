@@ -75,15 +75,15 @@ export function MyAttendanceView({
   const [sortKey, setSortKey] = useState('work_date');
   const [sortDir, setSortDir] = useState<'ASC' | 'DESC'>('DESC');
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState<PageSizeOption>(10);
+  const [pageSize, setPageSize] = useState<PageSizeOption>(25);
 
   const [shiftsSearch, setShiftsSearch] = useState('');
   const [shiftsPage, setShiftsPage] = useState(1);
-  const [shiftsPageSize, setShiftsPageSize] = useState<PageSizeOption>(10);
+  const [shiftsPageSize, setShiftsPageSize] = useState<PageSizeOption>(25);
 
   const [rawSearch, setRawSearch] = useState('');
   const [rawPage, setRawPage] = useState(1);
-  const [rawPageSize, setRawPageSize] = useState<PageSizeOption>(10);
+  const [rawPageSize, setRawPageSize] = useState<PageSizeOption>(25);
 
   // Slide-Over Detail Drawer for inspecting a single shift & its raw scan trace
   const [selectedRowModal, setSelectedRowModal] = useState<any | null>(null);
@@ -292,7 +292,7 @@ export function MyAttendanceView({
               disabled={exportingOwnExcel || !user.approvedPersonId}
               className="ent-btn-secondary whitespace-nowrap shrink-0"
             >
-              <Download className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
+              <Download className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
               <span>{exportingOwnExcel ? 'กำลังส่งออก...' : 'ดาวน์โหลด Excel (.xlsx)'}</span>
             </button>
             <PageHelpAction
@@ -327,9 +327,9 @@ export function MyAttendanceView({
           aria-label="สถานะเวรวันนี้แบบเรียลไทม์"
           className="his-surface overflow-hidden"
         >
-          <div className="px-5 py-4 border-b border-[#E8E4EF] flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#F8F7FC]">
+          <div className="px-5 py-4 border-b border-[var(--iw-border)] flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[var(--iw-surface-subtle)]">
             <div className="flex items-start gap-3 min-w-0">
-              <div className="w-9 h-9 rounded-lg bg-[#F1ECFA] text-[#4E3978] flex items-center justify-center shrink-0">
+              <div className="w-9 h-9 rounded-lg bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)] flex items-center justify-center shrink-0">
                 {todayCard.holiday ? (
                   <CalendarOff className="w-4.5 h-4.5" aria-hidden="true" />
                 ) : (
@@ -337,10 +337,10 @@ export function MyAttendanceView({
                 )}
               </div>
               <div className="min-w-0">
-                <div className="text-[12px] font-semibold text-[#8066B5]">
+                <div className="text-[12px] font-semibold text-[var(--iw-primary)]">
                   สถานะเวรวันนี้แบบเรียลไทม์ · {formatThaiDate(todayCard.workDate)}
                 </div>
-                <div className="text-[16px] font-bold text-[#292638] truncate">
+                <div className="text-[16px] font-bold text-[var(--iw-text)] truncate">
                   {todayCard.shiftCode ? `${todayCard.shiftCode} · ` : ''}
                   {todayCard.shiftName || 'ไม่มีตารางเวรวันนี้'}
                 </div>
@@ -362,25 +362,25 @@ export function MyAttendanceView({
           </div>
 
           <div className="p-5 space-y-4">
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 divide-y sm:divide-y-0 sm:divide-x divide-[#E8E4EF]">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 divide-y sm:divide-y-0 sm:divide-x divide-[var(--iw-border)]">
               <div className="pt-1 sm:pt-0">
-                <div className="text-[12px] text-[#777287]">เวลาตามตารางเวร</div>
-                <div className="font-mono font-bold text-[15px] text-[#292638] tabular-nums mt-0.5">
+                <div className="text-[12px] text-[var(--iw-text-secondary)]">เวลาตามตารางเวร</div>
+                <div className="font-mono font-bold text-[15px] text-[var(--iw-text)] tabular-nums mt-0.5">
                   {todayCard.scheduledStart && todayCard.scheduledEnd
                     ? `${String(todayCard.scheduledStart).slice(11, 16)} – ${String(todayCard.scheduledEnd).slice(11, 16)} น.`
                     : '—'}
                 </div>
               </div>
               <div className="pt-2 sm:pt-0 sm:pl-4">
-                <div className="text-[12px] text-[#777287]">เวลาสแกนเข้า / ออกจริง</div>
-                <div className="font-mono font-bold text-[15px] text-[#292638] tabular-nums mt-0.5">
+                <div className="text-[12px] text-[var(--iw-text-secondary)]">เวลาสแกนเข้า / ออกจริง</div>
+                <div className="font-mono font-bold text-[15px] text-[var(--iw-text)] tabular-nums mt-0.5">
                   {todayCard.checkInTime ? String(todayCard.checkInTime).slice(11, 16) : '—'} /{' '}
                   {todayCard.checkOutTime ? String(todayCard.checkOutTime).slice(11, 16) : '—'}
                 </div>
               </div>
               <div className="pt-2 sm:pt-0 sm:pl-4">
-                <div className="text-[12px] text-[#777287]">ช่วงรับสแกนเข้างานที่เหลือ</div>
-                <div className="font-mono font-bold text-[15px] text-[#4E3978] tabular-nums mt-0.5">
+                <div className="text-[12px] text-[var(--iw-text-secondary)]">ช่วงรับสแกนเข้างานที่เหลือ</div>
+                <div className="font-mono font-bold text-[15px] text-[var(--iw-primary-deep)] tabular-nums mt-0.5">
                   {typeof todayCard.remainingCheckinWindowMinutes === 'number'
                     ? `${todayCard.remainingCheckinWindowMinutes} นาที`
                     : todayCard.checkInTime
@@ -389,10 +389,10 @@ export function MyAttendanceView({
                 </div>
               </div>
               <div className="pt-2 sm:pt-0 sm:pl-4">
-                <div className="text-[12px] text-[#777287]">เวลาปฏิบัติงานคงเหลือ / สาย</div>
-                <div className="font-mono font-bold text-[15px] text-[#292638] tabular-nums mt-0.5">
+                <div className="text-[12px] text-[var(--iw-text-secondary)]">เวลาปฏิบัติงานคงเหลือ / สาย</div>
+                <div className="font-mono font-bold text-[15px] text-[var(--iw-text)] tabular-nums mt-0.5">
                   {Number(todayCard.lateMinutes || 0) > 0 ? (
-                    <span className="text-[#B87516]">สาย {todayCard.lateMinutes} นาที</span>
+                    <span className="text-[var(--iw-warning-fg)]">สาย {todayCard.lateMinutes} นาที</span>
                   ) : typeof todayCard.remainingShiftMinutes === 'number' ? (
                     `เหลือ ${todayCard.remainingShiftMinutes} นาที`
                   ) : todayCard.isFinalized ? (
@@ -405,17 +405,17 @@ export function MyAttendanceView({
             </div>
 
             {Array.isArray(todayCard.phases) && todayCard.phases.length > 0 && (
-              <div className="pt-4 border-t border-[#E8E4EF]">
+              <div className="pt-4 border-t border-[var(--iw-border)]">
                 <div className="grid grid-cols-1 sm:grid-cols-5 gap-2.5">
                   {todayCard.phases.map((p: any, idx: number) => (
                     <div
                       key={p.key || idx}
                       className={`px-3 py-2.5 rounded-lg border text-[12.5px] ${
                         p.active
-                          ? 'bg-[#F1ECFA] border-[#8066B5] text-[#4E3978]'
+                          ? 'bg-[var(--iw-primary-soft)] border-[var(--iw-primary)] text-[var(--iw-primary-deep)]'
                           : p.completed
-                            ? 'bg-[#EEF8F4] border-[#198568]/25 text-[#198568]'
-                            : 'bg-[#F8F7FC] border-[#E8E4EF] text-[#777287]'
+                            ? 'bg-[var(--iw-success-soft)] border-[var(--iw-success)]/30 text-[var(--iw-success-fg)]'
+                            : 'bg-[var(--iw-surface-subtle)] border-[var(--iw-border)] text-[var(--iw-text-secondary)]'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-1 font-semibold">
@@ -467,7 +467,7 @@ export function MyAttendanceView({
       )}
 
       {/* Underline Tab Navigation */}
-      <div className="border-b border-[#E8E4EF]">
+      <div className="border-b border-[var(--iw-border)]">
         <TabBar
           variant="underline"
           activeKey={activeTab}
@@ -499,9 +499,9 @@ export function MyAttendanceView({
       ) : activeTab === 'attendance' ? (
         <div className="his-surface overflow-hidden">
           {/* Mobile Card View (< md) */}
-          <div className="md:hidden divide-y divide-[#E8E4EF]">
+          <div className="md:hidden divide-y divide-[var(--iw-border)]">
             {pagedAttendance.length === 0 ? (
-              <div className="p-8 text-center text-[14px] text-[#777287]">
+              <div className="p-8 text-center text-[14px] text-[var(--iw-text-secondary)]">
                 ยังไม่มีข้อมูลผลการลงเวลาในช่วงวันที่เลือก
               </div>
             ) : (
@@ -510,13 +510,13 @@ export function MyAttendanceView({
                   (n: any) => n.attendance_id === row.id
                 );
                 return (
-                  <div key={row.id} className="p-4 space-y-3 bg-white">
+                  <div key={row.id} className="p-4 space-y-3 bg-[var(--iw-surface)]">
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <div className="font-bold text-[15px] text-[#292638]">
+                        <div className="font-bold text-[15px] text-[var(--iw-text)]">
                           {formatThaiDate(row.work_date)}
                         </div>
-                        <div className="text-[12.5px] text-[#777287] mt-0.5">
+                        <div className="text-[12.5px] text-[var(--iw-text-secondary)] mt-0.5">
                           {row.shift_name || row.shift_code || '—'} ·{' '}
                           <span className="font-mono tabular-nums">
                             {row.scheduled_start?.slice(11, 16)}–{row.scheduled_end?.slice(11, 16)} น.
@@ -530,16 +530,16 @@ export function MyAttendanceView({
                       />
                     </div>
 
-                    <div className="grid grid-cols-2 gap-3 pt-2.5 border-t border-[#E8E4EF] text-[13px]">
+                    <div className="grid grid-cols-2 gap-3 pt-2.5 border-t border-[var(--iw-border)] text-[13px]">
                       <div>
-                        <div className="text-[#777287] text-[12px]">เวลาสแกนเข้า</div>
-                        <div className="font-mono font-bold text-[#292638] mt-0.5 tabular-nums">
+                        <div className="text-[var(--iw-text-secondary)] text-[12px]">เวลาสแกนเข้า</div>
+                        <div className="font-mono font-bold text-[var(--iw-text)] mt-0.5 tabular-nums">
                           {row.check_in_time ? `${row.check_in_time.slice(11, 16)} น.` : 'ไม่พบสแกนเข้า'}
                         </div>
                       </div>
                       <div>
-                        <div className="text-[#777287] text-[12px]">เวลาสแกนออก</div>
-                        <div className="font-mono font-bold text-[#292638] mt-0.5 tabular-nums">
+                        <div className="text-[var(--iw-text-secondary)] text-[12px]">เวลาสแกนออก</div>
+                        <div className="font-mono font-bold text-[var(--iw-text)] mt-0.5 tabular-nums">
                           {row.check_out_time ? `${row.check_out_time.slice(11, 16)} น.` : 'ไม่พบสแกนออก'}
                         </div>
                       </div>
@@ -549,12 +549,12 @@ export function MyAttendanceView({
                       <ReviewStatusLabel status={row.review_status} />
                       <div className="flex items-center gap-3">
                         {row.late_minutes > 0 && (
-                          <span className="font-mono font-bold text-[#B87516] tabular-nums">
+                          <span className="font-mono font-bold text-[var(--iw-warning-fg)] tabular-nums">
                             สาย {row.late_minutes} น.
                           </span>
                         )}
                         {Number(row.early_checkout_minutes || 0) > 0 && (
-                          <span className="font-mono font-bold text-[#C74455] tabular-nums">
+                          <span className="font-mono font-bold text-[var(--iw-danger-fg)] tabular-nums">
                             ออกก่อน {row.early_checkout_minutes} น.
                           </span>
                         )}
@@ -562,7 +562,7 @@ export function MyAttendanceView({
                     </div>
 
                     {rowNotes.length > 0 && (
-                      <div className="p-2.5 rounded-lg bg-[#F1ECFA] border border-[#E8E4EF] text-[12.5px] text-[#4E3978] space-y-1">
+                      <div className="p-2.5 rounded-lg bg-[var(--iw-primary-soft)] border border-[var(--iw-border)] text-[12.5px] text-[var(--iw-primary-deep)] space-y-1">
                         {rowNotes.map((n: any) => (
                           <div key={n.id}>หมายเหตุ HR: {n.note_text}</div>
                         ))}
@@ -574,7 +574,7 @@ export function MyAttendanceView({
                       onClick={() => setSelectedRowModal({ row, rowNotes })}
                       className="ent-btn-secondary w-full"
                     >
-                      <PanelRightOpen className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
+                      <PanelRightOpen className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
                       <span>ดูหลักฐานเวลาสแกน</span>
                     </button>
                   </div>
@@ -602,9 +602,9 @@ export function MyAttendanceView({
                     sortDir={sortDir}
                     onSort={handleSort}
                   />
-                  <th>เวลาตามตารางเวร</th>
-                  <th>สแกนเข้า</th>
-                  <th>สแกนออก</th>
+                  <th className="text-center">เวลาตามตารางเวร</th>
+                  <th className="text-center">สแกนเข้า</th>
+                  <th className="text-center">สแกนออก</th>
                   <SortableHeader
                     label="นาทีสาย"
                     sortKey="late_minutes"
@@ -643,38 +643,38 @@ export function MyAttendanceView({
                     const earlyMins = Number(row.early_checkout_minutes || 0);
                     return (
                       <tr key={row.id}>
-                        <td>
-                          <div className="font-semibold text-[#292638]">
+                        <td className="whitespace-nowrap">
+                          <div className="font-semibold text-[var(--iw-text)]">
                             {formatThaiDate(row.work_date)}
                           </div>
-                          <div className="text-[12px] font-mono text-[#777287] tabular-nums mt-0.5">
+                          <div className="text-[12px] font-mono text-[var(--iw-text-secondary)] tabular-nums mt-0.5">
                             {row.work_date}
                           </div>
                         </td>
-                        <td className="font-semibold text-[#292638]">
+                        <td className="font-semibold text-[var(--iw-text)]">
                           {row.shift_name || row.shift_code || '—'}
                         </td>
-                        <td className="font-mono tabular-nums text-[#777287]">
+                        <td className="text-center font-mono tabular-nums text-[var(--iw-text-secondary)] whitespace-nowrap">
                           {row.scheduled_start?.slice(11, 16)}–{row.scheduled_end?.slice(11, 16)} น.
                         </td>
-                        <td className="font-mono tabular-nums text-[#292638] font-medium">
+                        <td className="text-center font-mono tabular-nums text-[var(--iw-text)] font-medium whitespace-nowrap">
                           {row.check_in_time ? `${row.check_in_time.slice(11, 16)} น.` : '—'}
                         </td>
-                        <td className="font-mono tabular-nums text-[#292638] font-medium">
+                        <td className="text-center font-mono tabular-nums text-[var(--iw-text)] font-medium whitespace-nowrap">
                           {row.check_out_time ? `${row.check_out_time.slice(11, 16)} น.` : '—'}
                         </td>
-                        <td className="text-right font-mono tabular-nums">
+                        <td className="text-right font-mono tabular-nums whitespace-nowrap">
                           {row.late_minutes > 0 ? (
-                            <span className="font-bold text-[#B87516]">{row.late_minutes} น.</span>
+                            <span className="font-bold text-[var(--iw-warning-fg)]">{row.late_minutes} น.</span>
                           ) : (
-                            <span className="text-[#777287]">0</span>
+                            <span className="text-[var(--iw-text-muted)]">0</span>
                           )}
                         </td>
-                        <td className="text-right font-mono tabular-nums">
+                        <td className="text-right font-mono tabular-nums whitespace-nowrap">
                           {earlyMins > 0 ? (
-                            <span className="font-bold text-[#C74455]">{earlyMins} น.</span>
+                            <span className="font-bold text-[var(--iw-danger-fg)]">{earlyMins} น.</span>
                           ) : (
-                            <span className="text-[#777287]">0</span>
+                            <span className="text-[var(--iw-text-muted)]">0</span>
                           )}
                         </td>
                         <td>
@@ -684,7 +684,7 @@ export function MyAttendanceView({
                             earlyCheckoutMinutes={row.early_checkout_minutes}
                           />
                           {row.leave_type && (
-                            <div className="text-[12px] text-[#4E3978] mt-1">
+                            <div className="text-[12px] text-[var(--iw-primary-deep)] mt-1">
                               ลาบางส่วน ({row.leave_start_time}–{row.leave_end_time} น.)
                             </div>
                           )}
@@ -692,7 +692,7 @@ export function MyAttendanceView({
                         <td>
                           <ReviewStatusLabel status={row.review_status} />
                           {rowNotes.map((n: any) => (
-                            <div key={n.id} className="text-[12.5px] text-[#4E3978] mt-1">
+                            <div key={n.id} className="text-[12.5px] text-[var(--iw-primary-deep)] mt-1">
                               {n.note_text}
                             </div>
                           ))}
@@ -703,7 +703,7 @@ export function MyAttendanceView({
                             onClick={() => setSelectedRowModal({ row, rowNotes })}
                             className="ent-btn-secondary h-8 px-3 text-[12.5px] whitespace-nowrap"
                           >
-                            <PanelRightOpen className="w-3.5 h-3.5 text-[#8066B5]" aria-hidden="true" />
+                            <PanelRightOpen className="w-3.5 h-3.5 text-[var(--iw-primary)]" aria-hidden="true" />
                             <span>ดูหลักฐาน</span>
                           </button>
                         </td>
@@ -726,8 +726,8 @@ export function MyAttendanceView({
       ) : activeTab === 'shifts' ? (
         <div className="his-surface overflow-hidden">
           {/* Sub-bar: List vs Monthly Calendar View Toggle */}
-          <div className="px-4 sm:px-5 py-3.5 border-b border-[#E8E4EF] bg-[#F8F7FC] flex flex-wrap items-center justify-between gap-3">
-            <div className="text-[14px] font-semibold text-[#292638]">
+          <div className="px-4 sm:px-5 py-3.5 border-b border-[var(--iw-border)] bg-[var(--iw-surface-subtle)] flex flex-wrap items-center justify-between gap-3">
+            <div className="text-[14px] font-semibold text-[var(--iw-text)]">
               ตารางเวรที่ได้รับมอบหมายทั้งหมด ({shiftsData.length} รายการ)
             </div>
             <div className="ent-tab-bar">
@@ -765,7 +765,7 @@ export function MyAttendanceView({
                   <ChevronLeft className="w-4 h-4" aria-hidden="true" />
                   <span>เดือนก่อน</span>
                 </button>
-                <div className="text-[16px] font-bold text-[#292638]">
+                <div className="text-[16px] font-bold text-[var(--iw-text)]">
                   {calendarModel.thaiLabel}
                 </div>
                 <button
@@ -780,41 +780,41 @@ export function MyAttendanceView({
 
               <div className="overflow-x-auto">
                 <div className="min-w-[640px]">
-                  <div className="grid grid-cols-7 border-t border-l border-[#E8E4EF] bg-[#F8F7FC]">
+                  <div className="grid grid-cols-7 border-t border-l border-[var(--iw-border)] bg-[var(--iw-surface-subtle)]">
                     {THAI_WEEKDAYS_SHORT.map((dayName, i) => (
                       <div
                         key={dayName}
-                        className={`py-2 px-2 text-center text-[12.5px] font-bold border-r border-b border-[#E8E4EF] ${
-                          i === 0 || i === 6 ? 'text-[#8066B5]' : 'text-[#4E3978]'
+                        className={`py-2 px-2 text-center text-[12.5px] font-bold border-r border-b border-[var(--iw-border)] ${
+                          i === 0 || i === 6 ? 'text-[var(--iw-primary)]' : 'text-[var(--iw-primary-deep)]'
                         }`}
                       >
                         {dayName}
                       </div>
                     ))}
                   </div>
-                  <div className="grid grid-cols-7 border-l border-[#E8E4EF]">
+                  <div className="grid grid-cols-7 border-l border-[var(--iw-border)]">
                     {calendarModel.cells.map((cell, idx) => (
                       <div
                         key={cell.ymd || `blank-${idx}`}
-                        className={`min-h-[88px] p-2 border-r border-b border-[#E8E4EF] ${
-                          cell.ymd ? 'bg-white' : 'bg-[#F8F7FC]/60'
+                        className={`min-h-[88px] p-2 border-r border-b border-[var(--iw-border)] ${
+                          cell.ymd ? 'bg-[var(--iw-surface)]' : 'bg-[var(--iw-surface-subtle)]/60'
                         }`}
                       >
                         {cell.day !== null && (
                           <>
-                            <div className="text-[12px] font-mono font-bold text-[#777287] tabular-nums mb-1.5">
+                            <div className="text-[12px] font-mono font-bold text-[var(--iw-text-secondary)] tabular-nums mb-1.5">
                               {cell.day}
                             </div>
                             <div className="space-y-1">
                               {cell.shifts.map((s) => (
                                 <div
                                   key={s.id}
-                                  className="px-2 py-1 rounded-md bg-[#F1ECFA] border border-[#D8D1E6] text-[11.5px] leading-tight"
+                                  className="px-2 py-1 rounded-md bg-[var(--iw-primary-soft)] border border-[var(--iw-border)] text-[11.5px] leading-tight"
                                 >
-                                  <div className="font-bold text-[#4E3978] truncate">
+                                  <div className="font-bold text-[var(--iw-primary-deep)] truncate">
                                     {s.snapshot_shift_code} · {s.snapshot_shift_name}
                                   </div>
-                                  <div className="font-mono text-[11px] text-[#777287] tabular-nums">
+                                  <div className="font-mono text-[11px] text-[var(--iw-text-secondary)] tabular-nums">
                                     {s.snapshot_start_time}–{s.snapshot_end_time}
                                   </div>
                                 </div>
@@ -830,9 +830,9 @@ export function MyAttendanceView({
             </div>
           ) : (
             <>
-              <div className="px-4 sm:px-5 py-3 border-b border-[#E8E4EF] bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="px-4 sm:px-5 py-3 border-b border-[var(--iw-border)] bg-[var(--iw-surface)] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                 <div className="relative flex-1 max-w-sm">
-                  <Search className="w-4 h-4 text-[#777287] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <Search className="w-4 h-4 text-[var(--iw-text-secondary)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
                     value={shiftsSearch}
@@ -844,41 +844,41 @@ export function MyAttendanceView({
                     className="ent-input ent-input-with-icon w-full"
                   />
                 </div>
-                <span className="text-[12.5px] text-[#777287] tabular-nums">
+                <span className="text-[12.5px] text-[var(--iw-text-secondary)] tabular-nums">
                   พบ {filteredShifts.length} รายการ
                 </span>
               </div>
 
               {/* Mobile Card View (< md) */}
-              <div className="md:hidden divide-y divide-[#E8E4EF]">
+              <div className="md:hidden divide-y divide-[var(--iw-border)]">
                 {pagedShifts.length === 0 ? (
-                  <div className="p-8 text-center text-[14px] text-[#777287]">
+                  <div className="p-8 text-center text-[14px] text-[var(--iw-text-secondary)]">
                     {shiftsSearch ? 'ไม่พบตารางเวรที่ตรงกับคำค้นหา' : 'ยังไม่มีตารางเวรที่มอบหมายให้คุณ'}
                   </div>
                 ) : (
                   pagedShifts.map((s) => (
-                    <div key={s.id} className="p-4 space-y-2 bg-white">
+                    <div key={s.id} className="p-4 space-y-2 bg-[var(--iw-surface)]">
                       <div className="flex items-center justify-between">
-                        <span className="font-bold text-[15px] text-[#292638]">
+                        <span className="font-bold text-[15px] text-[var(--iw-text)]">
                           {formatThaiDate(s.work_date)}
                         </span>
-                        <span className="font-mono text-[12.5px] font-bold text-[#4E3978]">
+                        <span className="font-mono text-[12.5px] font-bold text-[var(--iw-primary-deep)]">
                           {s.snapshot_shift_code}
                         </span>
                       </div>
-                      <div className="text-[14px] font-semibold text-[#292638]">
+                      <div className="text-[14px] font-semibold text-[var(--iw-text)]">
                         {s.snapshot_shift_name}
                       </div>
-                      <div className="grid grid-cols-2 gap-2 text-[13px] pt-1 text-[#777287]">
+                      <div className="grid grid-cols-2 gap-2 text-[13px] pt-1 text-[var(--iw-text-secondary)]">
                         <div>
                           เวลาเข้า–ออก:{' '}
-                          <strong className="font-mono text-[#292638] tabular-nums">
+                          <strong className="font-mono text-[var(--iw-text)] tabular-nums">
                             {s.snapshot_start_time}–{s.snapshot_end_time} น.
                           </strong>
                         </div>
                         <div>
                           ผ่อนผันสาย:{' '}
-                          <strong className="text-[#198568] tabular-nums">
+                          <strong className="text-[var(--iw-success-fg)] tabular-nums">
                             {s.snapshot_grace_minutes} นาที
                           </strong>
                         </div>
@@ -896,9 +896,9 @@ export function MyAttendanceView({
                       <th>วันที่ปฏิบัติงาน</th>
                       <th>รหัสกะ</th>
                       <th>ชื่อกะทำงาน</th>
-                      <th>เวลาเริ่ม–สิ้นสุด</th>
-                      <th>เวลาผ่อนผันสาย</th>
-                      <th>เวลาตัดรอบสแกน</th>
+                      <th className="text-center">เวลาเริ่ม–สิ้นสุด</th>
+                      <th className="text-right">เวลาผ่อนผันสาย</th>
+                      <th className="text-center">เวลาตัดรอบสแกน</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -914,25 +914,25 @@ export function MyAttendanceView({
                     ) : (
                       pagedShifts.map((s) => (
                         <tr key={s.id}>
-                          <td>
-                            <span className="font-semibold text-[#292638]">
+                          <td className="whitespace-nowrap">
+                            <span className="font-semibold text-[var(--iw-text)]">
                               {formatThaiDate(s.work_date)}
                             </span>{' '}
-                            <span className="font-mono text-[12px] text-[#777287]">
+                            <span className="font-mono text-[12px] text-[var(--iw-text-secondary)]">
                               ({s.work_date})
                             </span>
                           </td>
-                          <td className="font-mono font-bold text-[#4E3978]">
+                          <td className="font-mono font-bold text-[var(--iw-primary-deep)] whitespace-nowrap">
                             {s.snapshot_shift_code}
                           </td>
-                          <td className="font-semibold text-[#292638]">{s.snapshot_shift_name}</td>
-                          <td className="font-mono tabular-nums text-[#292638]">
+                          <td className="font-semibold text-[var(--iw-text)]">{s.snapshot_shift_name}</td>
+                          <td className="text-center font-mono tabular-nums text-[var(--iw-text)] whitespace-nowrap">
                             {s.snapshot_start_time} – {s.snapshot_end_time} น.
                           </td>
-                          <td className="tabular-nums text-[#777287]">
+                          <td className="text-right font-mono tabular-nums text-[var(--iw-text-secondary)] whitespace-nowrap">
                             {s.snapshot_grace_minutes} นาที
                           </td>
-                          <td className="font-mono tabular-nums text-[#777287]">
+                          <td className="text-center font-mono tabular-nums text-[var(--iw-text-secondary)] whitespace-nowrap">
                             {s.snapshot_cutoff_time} น.
                           </td>
                         </tr>
@@ -954,9 +954,9 @@ export function MyAttendanceView({
         </div>
       ) : (
         <div className="his-surface overflow-hidden">
-          <div className="px-4 sm:px-5 py-3 border-b border-[#E8E4EF] bg-[#F8F7FC] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="px-4 sm:px-5 py-3 border-b border-[var(--iw-border)] bg-[var(--iw-surface-subtle)] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
             <div className="relative flex-1 max-w-sm">
-              <Search className="w-4 h-4 text-[#777287] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-4 h-4 text-[var(--iw-text-secondary)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={rawSearch}
@@ -968,29 +968,29 @@ export function MyAttendanceView({
                 className="ent-input ent-input-with-icon w-full"
               />
             </div>
-            <span className="text-[12.5px] text-[#777287] tabular-nums">
+            <span className="text-[12.5px] text-[var(--iw-text-secondary)] tabular-nums">
               พบ {filteredRawScans.length} รายการ
             </span>
           </div>
 
           {/* Mobile Card View (< md) */}
-          <div className="md:hidden divide-y divide-[#E8E4EF]">
+          <div className="md:hidden divide-y divide-[var(--iw-border)]">
             {pagedRawScans.length === 0 ? (
-              <div className="p-8 text-center text-[14px] text-[#777287]">
+              <div className="p-8 text-center text-[14px] text-[var(--iw-text-secondary)]">
                 {rawSearch ? 'ไม่พบประวัติการสแกนที่ตรงกับคำค้นหา' : 'ไม่พบข้อมูลสแกนต้นฉบับของคุณ'}
               </div>
             ) : (
               pagedRawScans.map((r) => (
-                <div key={r.id} className="p-4 space-y-2 bg-white">
+                <div key={r.id} className="p-4 space-y-2 bg-[var(--iw-surface)]">
                   <div className="flex items-center justify-between">
-                    <span className="font-bold text-[14.5px] text-[#292638]">
+                    <span className="font-bold text-[14.5px] text-[var(--iw-text)]">
                       {formatThaiDateTime(r.canonical_bkk_time)}
                     </span>
-                    <span className="font-mono text-[12.5px] font-semibold text-[#4E3978]">
+                    <span className="font-mono text-[12.5px] font-semibold text-[var(--iw-primary-deep)]">
                       เครื่อง #{r.machine_no}
                     </span>
                   </div>
-                  <div className="text-[13px] text-[#292638] font-medium">
+                  <div className="text-[13px] text-[var(--iw-text)] font-medium">
                     {r.in_out_mode === 0 ? 'สแกนเข้างาน (โหมด 0)' : 'สแกนออกงาน (โหมด 1)'} · รหัสสแกน{' '}
                     <span className="font-mono">{r.enroll_number}</span>
                   </div>
@@ -1038,20 +1038,20 @@ export function MyAttendanceView({
                   pagedRawScans.map((r) => (
                     <tr key={r.id}>
                       <td>
-                        <div className="font-semibold text-[#292638]">
+                        <div className="font-semibold text-[var(--iw-text)]">
                           {formatThaiDateTime(r.canonical_bkk_time)}
                         </div>
-                        <div className="text-[12px] font-mono text-[#777287] tabular-nums">
+                        <div className="text-[12px] font-mono text-[var(--iw-text-secondary)] tabular-nums">
                           {r.canonical_bkk_time}
                         </div>
                       </td>
-                      <td className="font-mono tabular-nums font-semibold text-[#292638]">
+                      <td className="font-mono tabular-nums font-semibold text-[var(--iw-text)]">
                         เครื่อง #{r.machine_no}
                       </td>
-                      <td className="font-mono tabular-nums text-[#292638]">{r.enroll_number}</td>
-                      <td className="font-medium text-[#292638]">
+                      <td className="font-mono tabular-nums text-[var(--iw-text)]">{r.enroll_number}</td>
+                      <td className="font-medium text-[var(--iw-text)]">
                         <div>{r.in_out_mode === 0 ? 'สแกนเข้างาน (โหมด 0)' : 'สแกนออกงาน (โหมด 1)'}</div>
-                        <div className="text-[12px] font-mono text-[#777287]">
+                        <div className="text-[12px] font-mono text-[var(--iw-text-secondary)]">
                           วิธีสแกน={r.verify_mode} · รหัสงาน={r.work_code}
                         </div>
                       </td>
@@ -1103,24 +1103,24 @@ export function MyAttendanceView({
       >
         {selectedRowModal && (
           <div className="space-y-5">
-            <div className="divide-y divide-[#E8E4EF] border border-[#E8E4EF] rounded-xl bg-white overflow-hidden">
+            <div className="divide-y divide-[var(--iw-border)] border border-[var(--iw-border)] rounded-xl bg-[var(--iw-surface)] overflow-hidden">
               <div className="p-4">
-                <div className="text-[12px] text-[#777287]">เวลาเริ่ม–สิ้นสุดตามตารางเวร</div>
-                <div className="font-mono font-bold text-[#292638] text-[15px] mt-1 tabular-nums">
+                <div className="text-[12px] text-[var(--iw-text-secondary)]">เวลาเริ่ม–สิ้นสุดตามตารางเวร</div>
+                <div className="font-mono font-bold text-[var(--iw-text)] text-[15px] mt-1 tabular-nums">
                   {selectedRowModal.row.scheduled_start} ถึง {selectedRowModal.row.scheduled_end}
                 </div>
               </div>
               {selectedRowModal.row.leave_type && (
-                <div className="p-4 bg-[#F8F7FC]">
-                  <div className="text-[12px] text-[#777287]">ช่วงเวลาที่ใช้ประเมินจริง (หักช่วงลาครึ่งวัน)</div>
-                  <div className="font-mono font-semibold text-[#4E3978] text-[13.5px] mt-0.5 tabular-nums">
+                <div className="p-4 bg-[var(--iw-surface-subtle)]">
+                  <div className="text-[12px] text-[var(--iw-text-secondary)]">ช่วงเวลาที่ใช้ประเมินจริง (หักช่วงลาครึ่งวัน)</div>
+                  <div className="font-mono font-semibold text-[var(--iw-primary-deep)] text-[13.5px] mt-0.5 tabular-nums">
                     {selectedRowModal.row.evaluated_start_time} ถึง {selectedRowModal.row.evaluated_end_time} (ลา{' '}
                     {selectedRowModal.row.leave_start_time}–{selectedRowModal.row.leave_end_time} น.)
                   </div>
                 </div>
               )}
               <div className="p-4">
-                <div className="text-[12px] text-[#777287]">สถานะการลงเวลา / นาทีสาย / ออกก่อนเวลา</div>
+                <div className="text-[12px] text-[var(--iw-text-secondary)]">สถานะการลงเวลา / นาทีสาย / ออกก่อนเวลา</div>
                 <div className="mt-1.5 flex flex-wrap items-center gap-2.5">
                   <AttendanceStatusText
                     status={selectedRowModal.row.status}
@@ -1128,33 +1128,33 @@ export function MyAttendanceView({
                     earlyCheckoutMinutes={selectedRowModal.row.early_checkout_minutes}
                   />
                   {selectedRowModal.row.late_minutes > 0 && (
-                    <span className="font-mono font-bold text-[#B87516] text-[13px] tabular-nums">
+                    <span className="font-mono font-bold text-[var(--iw-warning-fg)] text-[13px] tabular-nums">
                       (สาย {selectedRowModal.row.late_minutes} นาที)
                     </span>
                   )}
                   {Number(selectedRowModal.row.early_checkout_minutes || 0) > 0 && (
-                    <span className="font-mono font-bold text-[#C74455] text-[13px] tabular-nums">
+                    <span className="font-mono font-bold text-[var(--iw-danger-fg)] text-[13px] tabular-nums">
                       (ออกก่อนเวลา {selectedRowModal.row.early_checkout_minutes} นาที)
                     </span>
                   )}
                 </div>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-[#E8E4EF] bg-[#F8F7FC]">
+              <div className="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-[var(--iw-border)] bg-[var(--iw-surface-subtle)]">
                 <div className="p-4">
-                  <div className="text-[12px] text-[#777287]">หลักฐานเวลาสแกนเข้า</div>
-                  <div className="font-mono font-semibold text-[#292638] mt-1 tabular-nums">
+                  <div className="text-[12px] text-[var(--iw-text-secondary)]">หลักฐานเวลาสแกนเข้า</div>
+                  <div className="font-mono font-semibold text-[var(--iw-text)] mt-1 tabular-nums">
                     {selectedRowModal.row.check_in_time || 'ไม่พบสแกนเข้า'}
                   </div>
-                  <div className="text-[11.5px] font-mono text-[#777287] mt-0.5">
+                  <div className="text-[11.5px] font-mono text-[var(--iw-text-secondary)] mt-0.5">
                     รหัสอ้างอิงสแกน: #{selectedRowModal.row.check_in_raw_scan_id || '—'}
                   </div>
                 </div>
                 <div className="p-4">
-                  <div className="text-[12px] text-[#777287]">หลักฐานเวลาสแกนออก</div>
-                  <div className="font-mono font-semibold text-[#292638] mt-1 tabular-nums">
+                  <div className="text-[12px] text-[var(--iw-text-secondary)]">หลักฐานเวลาสแกนออก</div>
+                  <div className="font-mono font-semibold text-[var(--iw-text)] mt-1 tabular-nums">
                     {selectedRowModal.row.check_out_time || 'ไม่พบสแกนออก'}
                   </div>
-                  <div className="text-[11.5px] font-mono text-[#777287] mt-0.5">
+                  <div className="text-[11.5px] font-mono text-[var(--iw-text-secondary)] mt-0.5">
                     รหัสอ้างอิงสแกน: #{selectedRowModal.row.check_out_raw_scan_id || '—'}
                   </div>
                 </div>
@@ -1163,17 +1163,17 @@ export function MyAttendanceView({
 
             {selectedRowModal.rowNotes?.length > 0 && (
               <div className="space-y-2">
-                <div className="font-bold text-[#292638] text-[14.5px]">
+                <div className="font-bold text-[var(--iw-text)] text-[14.5px]">
                   หมายเหตุรับรองจากเจ้าหน้าที่งานบุคคล (HR)
                 </div>
                 {selectedRowModal.rowNotes.map((n: any) => (
                   <div
                     key={n.id}
-                    className="p-4 bg-[#F1ECFA] border border-[#E8E4EF] rounded-xl text-[#292638]"
+                    className="p-4 bg-[var(--iw-primary-soft)] border border-[var(--iw-border)] rounded-xl text-[var(--iw-text)]"
                   >
-                    <div className="font-semibold text-[#4E3978]">{n.reason_type}</div>
+                    <div className="font-semibold text-[var(--iw-primary-deep)]">{n.reason_type}</div>
                     <div className="mt-1 text-[13.5px]">{n.note_text}</div>
-                    <div className="text-[12px] text-[#777287] mt-1">
+                    <div className="text-[12px] text-[var(--iw-text-secondary)] mt-1">
                       บันทึกโดย: {n.created_by}
                     </div>
                   </div>

@@ -111,7 +111,7 @@ export function HrWorkCenterView({
   const [data, setData] = useState<any>(null);
 
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState<PageSizeOption>(10);
+  const [pageSize, setPageSize] = useState<PageSizeOption>(25);
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const requestSeqRef = useRef(0);
@@ -396,16 +396,16 @@ export function HrWorkCenterView({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#E8E4EF]">
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--iw-border)]">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[12px] font-semibold text-[#777287]">มุมมองที่บันทึกไว้:</span>
+            <span className="text-[12px] font-semibold text-[var(--iw-text-secondary)]">มุมมองที่บันทึกไว้:</span>
             {presets.length === 0 ? (
-              <span className="text-[12px] text-[#777287]">ยังไม่มีมุมมองที่บันทึก</span>
+              <span className="text-[12px] text-[var(--iw-text-secondary)]">ยังไม่มีมุมมองที่บันทึก</span>
             ) : (
               presets.map((p) => (
                 <div
                   key={p.id}
-                  className="inline-flex items-center gap-1 rounded-lg border border-[#E8E4EF] bg-[#F8F7FC] px-2.5 py-1 text-[12px]"
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--iw-border)] bg-[var(--iw-surface-subtle)] px-2.5 py-1 text-[12px]"
                 >
                   <button
                     type="button"
@@ -413,7 +413,7 @@ export function HrWorkCenterView({
                       setDepartment(p.department);
                       setPage(1);
                     }}
-                    className="font-semibold text-[#4E3978] hover:underline cursor-pointer"
+                    className="font-semibold text-[var(--iw-primary-deep)] hover:underline cursor-pointer"
                   >
                     {p.name}
                   </button>
@@ -421,7 +421,7 @@ export function HrWorkCenterView({
                     type="button"
                     aria-label={`ลบมุมมอง ${p.name}`}
                     onClick={() => handleDeletePreset(p.id)}
-                    className="text-[#777287] hover:text-[#C74455] cursor-pointer"
+                    className="text-[var(--iw-text-secondary)] hover:text-[var(--iw-danger-fg)] cursor-pointer"
                   >
                     <Trash2 className="w-3 h-3" />
                   </button>
@@ -442,7 +442,7 @@ export function HrWorkCenterView({
               onClick={handleSavePreset}
               className="ent-btn-secondary h-8 px-3 text-[12.5px]"
             >
-              <Bookmark className="w-3.5 h-3.5 text-[#8066B5]" />
+              <Bookmark className="w-3.5 h-3.5 text-[var(--iw-primary)]" />
               <span>บันทึกตัวกรอง</span>
             </button>
           </div>
@@ -525,7 +525,7 @@ export function HrWorkCenterView({
           </div>
 
           <div className="relative w-full sm:w-64">
-            <Search className="w-4 h-4 text-[#777287] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Search className="w-4 h-4 text-[var(--iw-text-secondary)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               aria-label="ค้นหาในคิวงาน HR"
@@ -546,7 +546,7 @@ export function HrWorkCenterView({
                   setDebouncedSearch('');
                   setPage(1);
                 }}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#777287] hover:text-[#292638] p-0.5 cursor-pointer"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--iw-text-secondary)] hover:text-[var(--iw-text)] p-0.5 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -555,7 +555,7 @@ export function HrWorkCenterView({
         </div>
 
         <div className="ent-table-wrapper">
-          <div className="px-5 py-4 border-b border-[#E8E4EF] bg-white space-y-2">
+          <div className="px-5 py-4 border-b border-[var(--iw-border)] bg-[var(--iw-surface)] space-y-2">
             <SectionHeader
               title={
                 activeSearchTerm
@@ -565,7 +565,7 @@ export function HrWorkCenterView({
               subtitle="กดปุ่มทางขวาเพื่อเปิดหน้าตรวจสอบหรือบันทึกหมายเหตุสำหรับรายการนั้นได้ทันที"
             />
             {activeSearchTerm && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#F8F7FC] border border-[#E8E4EF] px-3 py-2 text-[12.5px] text-[#4E3978]">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)] px-3 py-2 text-[12.5px] text-[var(--iw-primary-deep)]">
                 <span className="font-mono tabular-nums">
                   พบตรงคำค้นหาทุกแท็บรวม {filteredBucketCounts.ALL} รายการ (เร่งด่วน{' '}
                   {filteredBucketCounts.URGENT} · วันนี้ {filteredBucketCounts.TODAY} · รอ HR ตรวจ{' '}
@@ -578,7 +578,7 @@ export function HrWorkCenterView({
                     setDebouncedSearch('');
                     setPage(1);
                   }}
-                  className="text-[12px] font-semibold text-[#8066B5] hover:underline cursor-pointer"
+                  className="text-[12px] font-semibold text-[var(--iw-primary)] hover:underline cursor-pointer"
                 >
                   ล้างคำค้นหา
                 </button>
@@ -615,23 +615,23 @@ export function HrWorkCenterView({
                   ) : (
                     pagedQueue.map((item) => (
                       <tr key={`${item.attendanceId}-${item.workDate}`}>
-                        <td className="font-mono tabular-nums font-semibold whitespace-nowrap text-[#292638]">
+                        <td className="font-mono tabular-nums font-semibold whitespace-nowrap text-[var(--iw-text)]">
                           {formatThaiDate(item.workDate)}
                         </td>
                         <td>
-                          <div className="font-semibold text-[#292638]">{item.fullName}</div>
-                          <div className="text-[12px] text-[#777287]">
+                          <div className="font-semibold text-[var(--iw-text)]">{item.fullName}</div>
+                          <div className="text-[12px] text-[var(--iw-text-secondary)]">
                             <span className="font-mono">{item.personId}</span> · {item.departmentName}
                           </div>
                         </td>
-                        <td className="font-mono text-[#292638]">{item.shiftCode || '—'}</td>
+                        <td className="font-mono text-[var(--iw-text)] whitespace-nowrap">{item.shiftCode || '—'}</td>
                         <td>
                           <AttendanceStatusText status={item.status} />
                         </td>
                         <td>
                           <ReviewStatusLabel status={item.reviewStatus} />
                         </td>
-                        <td className="text-[13px] text-[#292638]">{item.reasonThai}</td>
+                        <td className="text-[13px] text-[var(--iw-text)]">{item.reasonThai}</td>
                         <td className="text-right">
                           {onNavigate && (
                             <button
@@ -640,7 +640,7 @@ export function HrWorkCenterView({
                               className="ent-btn-secondary h-8 px-3 text-[12px] whitespace-nowrap"
                             >
                               <span>ตรวจสอบ</span>
-                              <ArrowRight className="w-3.5 h-3.5 text-[#8066B5]" />
+                              <ArrowRight className="w-3.5 h-3.5 text-[var(--iw-primary)]" />
                             </button>
                           )}
                         </td>

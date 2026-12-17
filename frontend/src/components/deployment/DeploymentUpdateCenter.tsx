@@ -1363,7 +1363,7 @@ export function DeploymentUpdateCenter({
       {!identityValid && (
         <div
           role="alert"
-          className="p-4 sm:p-5 rounded-xl bg-[#FDF2F4] border border-[#E5B8BF] text-[#8E2837] space-y-2"
+          className="p-4 sm:p-5 rounded-xl bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/35 text-[var(--iw-danger-fg)] space-y-2"
         >
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 font-bold text-[15px]">
@@ -1383,20 +1383,20 @@ export function DeploymentUpdateCenter({
       {deployStatus && !webUpdateEnabled && (
         <div
           role="status"
-          className="p-4 rounded-xl bg-[#FEF7EA] border border-[#F2DCBA] text-[#7C4E0E] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+          className="p-4 rounded-xl bg-[var(--iw-warning-soft)] border border-[var(--iw-warning)]/40 text-[var(--iw-warning-fg)] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
         >
           <div className="flex items-start gap-2.5">
-            <Lock className="w-5 h-5 shrink-0 mt-0.5 text-[#B87516]" aria-hidden="true" />
+            <Lock className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
             <div className="space-y-1 text-[13px]">
-              <div className="font-bold text-[14px] text-[#6B4209]">
+              <div className="font-bold text-[14px]">
                 ปิดการอัปเดตผ่านหน้าเว็บชั่วคราว (SAM_ATT_WEB_UPDATE_ENABLED=false)
               </div>
               <p>
                 ตั้งค่า <span className="font-mono font-semibold">SAM_ATT_WEB_UPDATE_ENABLED=false</span> โดยค่าเริ่มต้นเพื่อความปลอดภัย (ไม่ได้เกิดจาก{' '}
                 <span className="font-mono">autoUpdate=false</span> ของ Mode C) กรุณาใช้ Manual Update Fallback บนเซิร์ฟเวอร์:{' '}
-                <code className="px-1.5 py-0.5 rounded bg-white/80 border border-[#F2DCBA] font-mono text-[12px]">{manualUpdateCommand}</code>{' '}
+                <code className="px-1.5 py-0.5 rounded bg-[var(--iw-surface)] border border-[var(--iw-warning)]/40 font-mono text-[12px]">{manualUpdateCommand}</code>{' '}
                 หรือ{' '}
-                <code className="px-1.5 py-0.5 rounded bg-white/80 border border-[#F2DCBA] font-mono text-[12px]">{manualRollbackCommand}</code>
+                <code className="px-1.5 py-0.5 rounded bg-[var(--iw-surface)] border border-[var(--iw-warning)]/40 font-mono text-[12px]">{manualRollbackCommand}</code>
               </p>
             </div>
           </div>
@@ -1409,29 +1409,29 @@ export function DeploymentUpdateCenter({
         aria-label="สรุปโหมดการทำงานและแหล่งดาวน์โหลด Artifact"
         className="grid grid-cols-1 md:grid-cols-3 gap-3 text-[12.5px]"
       >
-        <div className="p-3.5 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] space-y-1">
-          <div className="flex items-center justify-between gap-2 font-bold text-[#292638]">
+        <div className="p-3.5 rounded-xl bg-[var(--iw-surface-2)] border border-[var(--iw-border)] space-y-1">
+          <div className="flex items-center justify-between gap-2 font-bold text-[var(--iw-text)]">
             <span>Mode A: ตรวจสอบเวอร์ชัน</span>
             <StatusBadge tone="success">เปิดใช้งาน (Read-Only)</StatusBadge>
           </div>
-          <p className="text-[#5B556B]">
+          <p className="text-[var(--iw-text-secondary)]">
             ตรวจสอบเวอร์ชันและ Changelog จาก GitHub API โดยไม่แก้ไขไฟล์ระบบหรือฐานข้อมูล
           </p>
         </div>
 
-        <div className="p-3.5 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] space-y-1">
-          <div className="flex items-center justify-between gap-2 font-bold text-[#292638]">
+        <div className="p-3.5 rounded-xl bg-[var(--iw-surface-2)] border border-[var(--iw-border)] space-y-1">
+          <div className="flex items-center justify-between gap-2 font-bold text-[var(--iw-text)]">
             <span>Mode B: สั่งอัปเดตผ่านหน้าเว็บ</span>
             <StatusBadge tone={canRunUpdate ? 'success' : 'warning'}>
               {canRunUpdate ? 'พร้อมอัปเดต (Manual)' : 'ปิดปุ่มชั่วคราว'}
             </StatusBadge>
           </div>
-          <p className="text-[#5B556B]">
+          <p className="text-[var(--iw-text-secondary)]">
             ขึ้นกับ <span className="font-mono">SAM_ATT_WEB_UPDATE_ENABLED</span>, รุ่นที่อนุมัติ และ Readiness Gate —{' '}
             <strong>ค่า <span className="font-mono">autoUpdate=false</span> จะไม่ปิด Mode B</strong>
           </p>
           {!canRunUpdate && manualUpdateDisabledReasons.length > 0 && (
-            <ul className="list-disc pl-4 text-[12px] text-[#8E2837] space-y-0.5 pt-1">
+            <ul className="list-disc pl-4 text-[12px] text-[var(--iw-danger-fg)] space-y-0.5 pt-1">
               {manualUpdateDisabledReasons.slice(0, 3).map((reason, idx) => (
                 <li key={idx}>{reason}</li>
               ))}
@@ -1439,12 +1439,12 @@ export function DeploymentUpdateCenter({
           )}
         </div>
 
-        <div className="p-3.5 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] space-y-1">
-          <div className="flex items-center justify-between gap-2 font-bold text-[#292638]">
+        <div className="p-3.5 rounded-xl bg-[var(--iw-surface-2)] border border-[var(--iw-border)] space-y-1">
+          <div className="flex items-center justify-between gap-2 font-bold text-[var(--iw-text)]">
             <span>Mode C &amp; Release Artifact</span>
             <StatusBadge tone="neutral">autoUpdate: false</StatusBadge>
           </div>
-          <p className="text-[#5B556B]">
+          <p className="text-[var(--iw-text-secondary)]">
             ปิดการอัปเดตอัตโนมัติไร้คนควบคุมถาวร · Mode B ดาวน์โหลดจาก GitHub Releases HTTPS พร้อมตรวจ{' '}
             <span className="font-mono">
               {artifactDelivery?.requiresSha256Sidecar ? '.sha256' : 'SHA-256'}
@@ -1459,12 +1459,12 @@ export function DeploymentUpdateCenter({
       {reconnectingRestart && (
         <div
           role="status"
-          className="p-4 rounded-xl bg-[#F1ECFA] border border-[#C7B8E8] text-[#4E3978] flex items-center gap-3"
+          className="p-4 rounded-xl bg-[var(--iw-primary-soft)] border border-[var(--iw-primary)]/40 text-[var(--iw-primary-deep)] flex items-center gap-3"
         >
-          <Loader2 className="w-5 h-5 animate-spin shrink-0 text-[#8066B5]" aria-hidden="true" />
+          <Loader2 className="w-5 h-5 animate-spin shrink-0 text-[var(--iw-primary)]" aria-hidden="true" />
           <div>
             <div className="font-bold text-[14px]">กำลังเริ่มต้นระบบเวอร์ชันใหม่ กรุณารอสักครู่</div>
-            <div className="text-[12.5px] text-[#5B556B]">
+            <div className="text-[12.5px] text-[var(--iw-text-secondary)]">
               สคริปต์อัปเดตกำลังรีสตาร์ทเฉพาะบริการ Sam_Att บนพอร์ต 4101 — หน้าจอนี้จะเชื่อมต่อและสรุปผลอัตโนมัติทันทีที่บริการพร้อม
             </div>
           </div>
@@ -1488,7 +1488,7 @@ export function DeploymentUpdateCenter({
       <section aria-labelledby="section-version-status" className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <h2 id="section-version-status" className="text-[16px] font-bold text-[#292638]">
+            <h2 id="section-version-status" className="text-[16px] font-bold text-[var(--iw-text)]">
               1. สถานะเวอร์ชันและการเชื่อมต่อ GitHub
             </h2>
             <StatusBadge tone={statusBadge.tone}>{statusBadge.label}</StatusBadge>
@@ -1498,12 +1498,12 @@ export function DeploymentUpdateCenter({
               </StatusBadge>
             )}
           </div>
-          <div className="flex flex-wrap items-center gap-3 text-[12.5px] text-[#777287]">
+          <div className="flex flex-wrap items-center gap-3 text-[12.5px] text-[var(--iw-text-muted)]">
             <a
               href={repositoryUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 font-mono text-[#4E3978] hover:underline"
+              className="inline-flex items-center gap-1 font-mono text-[var(--iw-primary-deep)] hover:underline"
             >
               <GitBranch className="w-3.5 h-3.5" aria-hidden="true" />
               <span>{repository}</span>
@@ -1520,11 +1520,11 @@ export function DeploymentUpdateCenter({
         </div>
 
         {/* Auth Mode, Rate Limit Quota & Cache Status Strip + Token Setup Toggle */}
-        <div className="p-3.5 sm:px-4 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 text-[13px]">
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[#5B556B]">
+        <div className="p-3.5 sm:px-4 rounded-xl bg-[var(--iw-surface-2)] border border-[var(--iw-border)] flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 text-[13px]">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[var(--iw-text-secondary)]">
             <span className="inline-flex items-center gap-1.5">
-              <KeyRound className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
-              <span className="font-semibold text-[#292638]">สิทธิ์เชื่อมต่อ GitHub:</span>
+              <KeyRound className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
+              <span className="font-semibold text-[var(--iw-text)]">สิทธิ์เชื่อมต่อ GitHub:</span>
               {tokenConfigured ? (
                 <StatusBadge tone="success">
                   ตั้งค่า GITHUB_TOKEN แล้ว (5,000 ครั้ง/ชม.{tokenMaskedHint ? ` · ${tokenMaskedHint}` : ''})
@@ -1537,14 +1537,14 @@ export function DeploymentUpdateCenter({
             </span>
 
             {rateLimit && (rateLimit.limit !== null || rateLimit.remaining !== null) && (
-              <span className="font-mono text-[12.5px] text-[#4E3978]">
+              <span className="font-mono text-[12.5px] text-[var(--iw-primary-deep)] tabular-nums">
                 โควตาคงเหลือ: {rateLimit.remaining ?? '?'} / {rateLimit.limit ?? '?'}
                 {rateLimit.resetAtThai ? ` · รีเซ็ต ${rateLimit.resetAtThai}` : ''}
               </span>
             )}
 
             {checkResult?.cacheTtlMinutes && (
-              <span className="text-[12px] text-[#777287]">
+              <span className="text-[12px] text-[var(--iw-text-muted)]">
                 แคชอัตโนมัติ {checkResult.cacheTtlMinutes} นาที + ETag (ประหยัดโควตาเมื่อรีเฟรชหน้า)
               </span>
             )}
@@ -1558,7 +1558,7 @@ export function DeploymentUpdateCenter({
             }}
             className="ent-btn-secondary h-8 px-3 text-[12.5px] shrink-0 self-start lg:self-auto"
           >
-            <KeyRound className="w-3.5 h-3.5 text-[#8066B5]" aria-hidden="true" />
+            <KeyRound className="w-3.5 h-3.5 text-[var(--iw-primary)]" aria-hidden="true" />
             <span>
               {tokenPanelOpen
                 ? 'ซ่อนการตั้งค่า GITHUB_TOKEN'
@@ -1573,7 +1573,7 @@ export function DeploymentUpdateCenter({
         {checkResult && checkResult.githubReachable === false && (
           <div
             role="alert"
-            className="p-4 sm:p-5 rounded-xl bg-[#FDF2F4] border border-[#E5B8BF] text-[#8E2837] space-y-2.5"
+            className="p-4 sm:p-5 rounded-xl bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/35 text-[var(--iw-danger-fg)] space-y-2.5"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 font-bold text-[14.5px]">
@@ -1597,13 +1597,13 @@ export function DeploymentUpdateCenter({
             </div>
             <p className="text-[13.5px] leading-relaxed">{checkResult.githubError}</p>
             {checkResult.isStale && checkResult.staleWarningThai && (
-              <div className="text-[13px] bg-[#FEF7EA] border border-[#F2DCBA] rounded-lg px-3.5 py-2.5 text-[#7C4E0E]">
+              <div className="text-[13px] bg-[var(--iw-warning-soft)] border border-[var(--iw-warning)]/40 rounded-lg px-3.5 py-2.5 text-[var(--iw-warning-fg)]">
                 <span className="font-bold">ข้อมูลแคชล่าสุด: </span>
                 {checkResult.staleWarningThai}
               </div>
             )}
             {checkResult.remediationThai && (
-              <div className="text-[13px] bg-white/80 border border-[#E5B8BF]/60 rounded-lg px-3.5 py-2.5 text-[#4E3978]">
+              <div className="text-[13px] bg-[var(--iw-surface)] border border-[var(--iw-danger)]/30 rounded-lg px-3.5 py-2.5 text-[var(--iw-primary-deep)]">
                 <span className="font-bold">แนวทางแก้ไข: </span>
                 {checkResult.remediationThai}
               </div>
@@ -1615,15 +1615,15 @@ export function DeploymentUpdateCenter({
         {tokenPanelOpen && (
           <form
             onSubmit={handleSaveGitHubToken}
-            className="p-4 sm:p-5 rounded-xl bg-white border border-[#D8CEEA] shadow-xs space-y-3.5"
+            className="p-4 sm:p-5 rounded-xl bg-[var(--iw-surface)] border border-[var(--iw-border-strong)] shadow-xs space-y-3.5"
           >
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
               <div>
-                <h3 className="text-[14.5px] font-bold text-[#292638] flex items-center gap-2">
-                  <KeyRound className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
+                <h3 className="text-[14.5px] font-bold text-[var(--iw-text)] flex items-center gap-2">
+                  <KeyRound className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
                   <span>ตั้งค่า GITHUB_TOKEN (บันทึกลงไฟล์ .env ฝั่ง Server และโหลดทันที)</span>
                 </h3>
-                <p className="text-[12.5px] text-[#777287] mt-0.5">
+                <p className="text-[12.5px] text-[var(--iw-text-muted)] mt-0.5">
                   ใช้สิทธิ์แบบอ่านอย่างเดียว (<span className="font-mono">Contents: Read-only</span> หรือ{' '}
                   <span className="font-mono">repo</span> สำหรับ Private Repository) เพื่อเพิ่มโควตาเป็น 5,000 ครั้ง/ชั่วโมง — Token จะถูกเก็บเฉพาะฝั่ง Server ไม่ส่งกลับไปยังเบราว์เซอร์
                 </p>
@@ -1633,7 +1633,7 @@ export function DeploymentUpdateCenter({
             {tokenFormError && (
               <div
                 role="alert"
-                className="p-3 rounded-lg bg-[#FDF2F4] border border-[#E5B8BF] text-[#8E2837] text-[13px]"
+                className="p-3 rounded-lg bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/35 text-[var(--iw-danger-fg)] text-[13px]"
               >
                 {tokenFormError}
               </div>
@@ -1657,13 +1657,13 @@ export function DeploymentUpdateCenter({
                         ? `กำลังใช้งาน (${tokenMaskedHint || 'ตั้งค่าแล้ว'}) — วาง Token ใหม่เพื่อแทนที่`
                         : 'วาง Token เช่น github_pat_... หรือ ghp_...'
                     }
-                    className="ent-input w-full pr-10 font-mono text-[13px]"
+                    className="ent-input ent-input-with-trailing-icon w-full font-mono text-[13px]"
                   />
                   <button
                     type="button"
                     onClick={() => setShowTokenInput((prev) => !prev)}
                     aria-label={showTokenInput ? 'ซ่อน Token' : 'แสดง Token'}
-                    className="absolute inset-y-0 right-0 px-3 flex items-center text-[#777287] hover:text-[#292638]"
+                    className="absolute inset-y-0 right-0 px-3 flex items-center text-[var(--iw-text-muted)] hover:text-[var(--iw-text)]"
                   >
                     {showTokenInput ? (
                       <EyeOff className="w-4 h-4" aria-hidden="true" />
@@ -1692,7 +1692,7 @@ export function DeploymentUpdateCenter({
                     type="button"
                     disabled={savingToken}
                     onClick={handleClearGitHubToken}
-                    className="ent-btn-secondary whitespace-nowrap text-[#8E2837]"
+                    className="ent-btn-danger whitespace-nowrap"
                   >
                     <Trash2 className="w-4 h-4" aria-hidden="true" />
                     <span>ล้าง Token</span>
@@ -1954,25 +1954,25 @@ export function DeploymentUpdateCenter({
         {/* Module 01.2: 4-Way Release Separation Summary Bar */}
         {releaseComparison && (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-[12.5px]">
-            <div className="p-3 rounded-xl bg-white border border-[#E8E4EF] space-y-1">
-              <div className="font-bold text-[#292638] flex items-center justify-between gap-1">
+            <div className="p-3 rounded-xl bg-[var(--iw-surface)] border border-[var(--iw-border)] space-y-1">
+              <div className="font-bold text-[var(--iw-text)] flex items-center justify-between gap-1">
                 <span>1. Installed Release</span>
                 <StatusBadge tone={identityValid ? 'primary' : 'danger'}>
                   {manifestStatus}
                 </StatusBadge>
               </div>
-              <div className="font-mono text-[#4E3978]">
+              <div className="font-mono text-[var(--iw-primary-deep)]">
                 {releaseComparison.installedRelease?.releaseId || installedVersion} ·{' '}
                 {releaseComparison.installedRelease?.commitShort || currentCommitShort}
               </div>
-              <div className="text-[11.5px] text-[#777287]">
+              <div className="text-[11.5px] text-[var(--iw-text-muted)]">
                 แหล่งอ้างอิง: {releaseComparison.installedRelease?.source || 'release-manifest.json'}
                 {installedReleaseApproval?.approved ? ' · อนุมัติแล้วใน Policy' : ''}
               </div>
             </div>
 
-            <div className="p-3 rounded-xl bg-white border border-[#E8E4EF] space-y-1">
-              <div className="font-bold text-[#292638] flex items-center justify-between gap-1">
+            <div className="p-3 rounded-xl bg-[var(--iw-surface)] border border-[var(--iw-border)] space-y-1">
+              <div className="font-bold text-[var(--iw-text)] flex items-center justify-between gap-1">
                 <span>2. Approved Update Candidate</span>
                 <StatusBadge
                   tone={
@@ -1990,39 +1990,39 @@ export function DeploymentUpdateCenter({
                       : 'ไม่มีรุ่นใหม่'}
                 </StatusBadge>
               </div>
-              <div className="font-mono text-[#4E3978]">
+              <div className="font-mono text-[var(--iw-primary-deep)]">
                 {approvedUpdateCandidate
                   ? `${approvedUpdateCandidate.releaseTag} · ${String(approvedUpdateCandidate.commitSha || '').slice(0, 8)}`
                   : 'ยังไม่มีรุ่นอัปเดตที่ผ่านการอนุมัติ'}
               </div>
-              <div className="text-[11.5px] text-[#777287]">
+              <div className="text-[11.5px] text-[var(--iw-text-muted)]">
                 {approvedUpdateCandidate
                   ? `minSchema: ${approvedUpdateCandidate.minSchemaVersion} · SHA-256 64-hex`
                   : historicalApprovedReleases.length > 0
-                    ? `พบรุ่นประวัติศาสตร์ ${historicalApprovedReleases.length} รุ่น (ใช้ได้เฉพาะ Rollback)`
+                    ? `พบรุ่นประวัติศาสตร์ ${historicalApprovedReleases.length.toLocaleString('th-TH')} รุ่น (ใช้ได้เฉพาะ Rollback)`
                     : 'ตรวจจาก approved-releases.json + Git Ancestry'}
               </div>
             </div>
 
-            <div className="p-3 rounded-xl bg-white border border-[#E8E4EF] space-y-1">
-              <div className="font-bold text-[#292638] flex items-center justify-between gap-1">
+            <div className="p-3 rounded-xl bg-[var(--iw-surface)] border border-[var(--iw-border)] space-y-1">
+              <div className="font-bold text-[var(--iw-text)] flex items-center justify-between gap-1">
                 <span>3. GitHub Latest</span>
                 <StatusBadge tone={informationalLatest?.approved ? 'success' : 'info'}>
                   {informationalLatest?.approved ? 'อนุมัติแล้ว · อ้างอิง' : 'ข้อมูลอ้างอิงเท่านั้น'}
                 </StatusBadge>
               </div>
-              <div className="font-mono text-[#4E3978]">
+              <div className="font-mono text-[var(--iw-primary-deep)]">
                 {releaseComparison.githubLatest?.version || releaseComparison.githubLatest?.commitShort || targetCommitShort}
               </div>
-              <div className="text-[11.5px] text-[#777287]">
+              <div className="text-[11.5px] text-[var(--iw-text-muted)]">
                 {informationalLatest?.approved
                   ? 'ตรงกับรายการใน approved-releases.json'
                   : 'แสดงข้อมูลอ้างอิงเท่านั้น (ไม่อนุญาตให้อัปเดตหากยังไม่อนุมัติใน Policy)'}
               </div>
             </div>
 
-            <div className="p-3 rounded-xl bg-white border border-[#E8E4EF] space-y-1">
-              <div className="font-bold text-[#292638] flex items-center justify-between gap-1">
+            <div className="p-3 rounded-xl bg-[var(--iw-surface)] border border-[var(--iw-border)] space-y-1">
+              <div className="font-bold text-[var(--iw-text)] flex items-center justify-between gap-1">
                 <span>4. Last Known Good</span>
                 <StatusBadge
                   tone={
@@ -2040,12 +2040,12 @@ export function DeploymentUpdateCenter({
                     : 'ยังไม่มี'}
                 </StatusBadge>
               </div>
-              <div className="font-mono text-[#4E3978] truncate">
+              <div className="font-mono text-[var(--iw-primary-deep)] truncate">
                 {releaseComparison.lastKnownGoodRelease
                   ? `${releaseComparison.lastKnownGoodRelease.snapshotName} (${releaseComparison.lastKnownGoodRelease.commitShort})`
                   : 'รอสำรอง Snapshot แรกก่อนอัปเดต'}
               </div>
-              <div className="text-[11.5px] text-[#777287]">
+              <div className="text-[11.5px] text-[var(--iw-text-muted)]">
                 ใช้สำหรับ Automatic &amp; Manual Rollback ที่ตรวจสอบ SHA-256 แล้ว
               </div>
             </div>
@@ -2054,18 +2054,18 @@ export function DeploymentUpdateCenter({
 
         {/* Historical Approved Releases (Read-Only / Rollback Only, never forward update) */}
         {historicalApprovedReleases.length > 0 && (
-          <div className="p-3.5 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] space-y-2 text-[12.5px]">
+          <div className="p-3.5 rounded-xl bg-[var(--iw-surface-2)] border border-[var(--iw-border)] space-y-2 text-[12.5px]">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-bold text-[#4E3978]">
+              <span className="font-bold text-[var(--iw-primary-deep)]">
                 ประวัติรุ่นที่เคยอนุมัติในนโยบาย (Historical / Rollback History — ไม่นับเป็นอัปเดตใหม่)
               </span>
-              <StatusBadge tone="neutral">{historicalApprovedReleases.length} รุ่น</StatusBadge>
+              <StatusBadge tone="neutral">{historicalApprovedReleases.length.toLocaleString('th-TH')} รุ่น</StatusBadge>
             </div>
             <div className="flex flex-wrap gap-2">
               {historicalApprovedReleases.map((item: any) => (
                 <div
                   key={item.release?.id}
-                  className="px-2.5 py-1.5 rounded-lg bg-white border border-[#E8E4EF] font-mono text-[12px] text-[#292638] flex items-center gap-2"
+                  className="px-2.5 py-1.5 rounded-lg bg-[var(--iw-surface)] border border-[var(--iw-border)] font-mono text-[12px] text-[var(--iw-text)] flex items-center gap-2"
                 >
                   <span>
                     {item.release?.releaseTag} ({String(item.release?.commitSha || '').slice(0, 8)})
@@ -2084,12 +2084,12 @@ export function DeploymentUpdateCenter({
           ส่วน B: รายละเอียดการเปลี่ยนแปลง (Thai Changelog)
          =================================================================== */}
       <section aria-labelledby="section-changelog" className="his-surface overflow-hidden">
-        <div className="px-5 py-4 bg-[#F8F7FC] border-b border-[#E8E4EF] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+        <div className="px-5 py-4 bg-[var(--iw-surface-2)] border-b border-[var(--iw-border)] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
           <div>
-            <h2 id="section-changelog" className="text-[15.5px] font-bold text-[#292638]">
+            <h2 id="section-changelog" className="text-[15.5px] font-bold text-[var(--iw-text)]">
               2. รายละเอียดการเปลี่ยนแปลง (Changelog ภาษาไทย)
             </h2>
-            <p className="text-[13px] text-[#777287] mt-0.5">
+            <p className="text-[13px] text-[var(--iw-text-muted)] mt-0.5">
               {changelog?.noticeThai || 'กด "ตรวจสอบเวอร์ชันล่าสุดใหม่" เพื่อดึงรายการเปลี่ยนแปลงจาก GitHub'}
             </p>
           </div>
@@ -2109,15 +2109,15 @@ export function DeploymentUpdateCenter({
           {loading ? (
             <TableLoadingSkeleton rows={3} cols={3} />
           ) : !changelog || changelog.totalEntries === 0 ? (
-            <div className="p-4 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] text-[13.5px] text-[#5B556B] flex items-start gap-3">
-              <Info className="w-5 h-5 text-[#8066B5] shrink-0 mt-0.5" aria-hidden="true" />
+            <div className="p-4 rounded-xl bg-[var(--iw-surface-2)] border border-[var(--iw-border)] text-[13.5px] text-[var(--iw-text-secondary)] flex items-start gap-3">
+              <Info className="w-5 h-5 text-[var(--iw-primary)] shrink-0 mt-0.5" aria-hidden="true" />
               <div className="space-y-1">
-                <div className="font-semibold text-[#292638]">
+                <div className="font-semibold text-[var(--iw-text)]">
                   {isAlreadyUpToDate
                     ? 'ไม่มีรายการเปลี่ยนแปลงเพิ่มเติม — ระบบเป็นเวอร์ชันล่าสุดแล้ว'
                     : 'ยังไม่มีรายการเปลี่ยนแปลงที่สามารถสรุปได้'}
                 </div>
-                <p className="text-[13px] text-[#777287]">
+                <p className="text-[13px] text-[var(--iw-text-muted)]">
                   {changelog?.noticeThai || 'กดปุ่ม "ตรวจสอบเวอร์ชันล่าสุดใหม่" เพื่อดึงข้อมูลล่าสุดจาก GitHub'}
                 </p>
               </div>
@@ -2125,8 +2125,8 @@ export function DeploymentUpdateCenter({
           ) : (
             <div className="space-y-3">
               {changelog.isAutomatedThaiSummary && (
-                <div className="px-3.5 py-2.5 rounded-lg bg-[#F1ECFA]/60 border border-[#E8E4EF] text-[12.5px] text-[#4E3978] flex items-center gap-2">
-                  <Info className="w-4 h-4 shrink-0 text-[#8066B5]" aria-hidden="true" />
+                <div className="px-3.5 py-2.5 rounded-lg bg-[var(--iw-primary-soft)] border border-[var(--iw-border)] text-[12.5px] text-[var(--iw-primary-deep)] flex items-center gap-2">
+                  <Info className="w-4 h-4 shrink-0 text-[var(--iw-primary)]" aria-hidden="true" />
                   <span>
                     {changelog.hasOfficialReleaseNotes
                       ? 'รายการบางส่วนถูกจัดหมวดหมู่ภาษาไทยอัตโนมัติจาก Release Notes ต้นฉบับ (แสดงข้อความต้นฉบับและรหัสอ้างอิงกำกับทุกข้อ)'
@@ -2140,51 +2140,51 @@ export function DeploymentUpdateCenter({
                 if (items.length === 0) return null;
                 const isOpen = expandedCategories[cat.key] !== false;
                 return (
-                  <div key={cat.key} className="border border-[#E8E4EF] rounded-xl overflow-hidden bg-white">
+                  <div key={cat.key} className="border border-[var(--iw-border)] rounded-xl overflow-hidden bg-[var(--iw-surface)]">
                     <button
                       type="button"
                       onClick={() =>
                         setExpandedCategories((prev) => ({ ...prev, [cat.key]: !isOpen }))
                       }
-                      className="w-full px-4 py-3 bg-[#F8F7FC] hover:bg-[#F1ECFA]/70 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer"
+                      className="w-full px-4 py-3 bg-[var(--iw-surface-2)] hover:bg-[var(--iw-surface-hover)] flex items-center justify-between gap-2 text-left transition-colors cursor-pointer"
                     >
                       <div className="flex items-center gap-2.5">
                         {isOpen ? (
-                          <ChevronDown className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
+                          <ChevronDown className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
                         ) : (
-                          <ChevronRight className="w-4 h-4 text-[#777287]" aria-hidden="true" />
+                          <ChevronRight className="w-4 h-4 text-[var(--iw-text-muted)]" aria-hidden="true" />
                         )}
-                        <span className="font-bold text-[14px] text-[#292638]">{cat.label}</span>
-                        <StatusBadge tone={cat.tone}>{items.length} รายการ</StatusBadge>
+                        <span className="font-bold text-[14px] text-[var(--iw-text)]">{cat.label}</span>
+                        <StatusBadge tone={cat.tone}>{items.length.toLocaleString('th-TH')} รายการ</StatusBadge>
                       </div>
                     </button>
                     {isOpen && (
-                      <ul className="divide-y divide-[#F1ECFA] px-4 py-1">
+                      <ul className="divide-y divide-[var(--iw-border)] px-4 py-1">
                         {items.map((item) => (
                           <li key={item.id} className="py-2.5 flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2">
                             <div className="space-y-0.5 min-w-0">
-                              <div className="text-[13.5px] font-medium text-[#292638] leading-snug">
+                              <div className="text-[13.5px] font-medium text-[var(--iw-text)] leading-snug">
                                 {item.title}
                               </div>
                               {item.rawText !== item.title && (
-                                <div className="text-[12px] font-mono text-[#777287] break-words">
+                                <div className="text-[12px] font-mono text-[var(--iw-text-muted)] break-words">
                                   ต้นฉบับ: {item.rawText}
                                 </div>
                               )}
                             </div>
-                            <div className="flex items-center gap-2 shrink-0 text-[12px] font-mono text-[#777287]">
+                            <div className="flex items-center gap-2 shrink-0 text-[12px] font-mono text-[var(--iw-text-muted)]">
                               {item.url ? (
                                 <a
                                   href={item.url}
                                   target="_blank"
                                   rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#F1ECFA] text-[#4E3978] hover:bg-[#E9DFF5]"
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)] hover:opacity-85"
                                 >
                                   <GitCommitHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
                                   <span>{item.sourceRef}</span>
                                 </a>
                               ) : (
-                                <span className="px-2 py-0.5 rounded bg-[#F8F7FC] border border-[#E8E4EF]">
+                                <span className="px-2 py-0.5 rounded bg-[var(--iw-surface-2)] border border-[var(--iw-border)]">
                                   {item.sourceRef}
                                 </span>
                               )}
@@ -2205,13 +2205,13 @@ export function DeploymentUpdateCenter({
           ส่วน C: ตรวจสอบความพร้อมก่อนอัปเดต (Readiness Gate Checklist)
          =================================================================== */}
       <section aria-labelledby="section-readiness" className="his-surface overflow-hidden">
-        <div className="px-5 py-4 bg-[#F8F7FC] border-b border-[#E8E4EF] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+        <div className="px-5 py-4 bg-[var(--iw-surface-2)] border-b border-[var(--iw-border)] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
           <div>
-            <h2 id="section-readiness" className="text-[15.5px] font-bold text-[#292638] flex items-center gap-2">
-              <ShieldCheck className="w-4.5 h-4.5 text-[#8066B5]" aria-hidden="true" />
+            <h2 id="section-readiness" className="text-[15.5px] font-bold text-[var(--iw-text)] flex items-center gap-2">
+              <ShieldCheck className="w-4.5 h-4.5 text-[var(--iw-primary)]" aria-hidden="true" />
               <span>3. ตรวจสอบความพร้อมก่อนอัปเดต (Readiness Gate)</span>
             </h2>
-            <p className="text-[13px] text-[#777287] mt-0.5">
+            <p className="text-[13px] text-[var(--iw-text-muted)] mt-0.5">
               ปุ่ม "อัปเดตระบบ" จะเปิดใช้งานได้เมื่อเงื่อนไขความปลอดภัยหลักผ่านครบทุกข้อและมีเวอร์ชันใหม่พร้อมอัปเดต
             </p>
           </div>
@@ -2229,35 +2229,35 @@ export function DeploymentUpdateCenter({
                 ? 'เป็นเวอร์ชันล่าสุดแล้ว'
                 : readiness.canDeploy && !hasDbSchemaBlock
                   ? `ผ่านเกณฑ์พร้อมอัปเดต (${readiness.passedCount}/${readiness.totalChecks})`
-                  : `ยังไม่พร้อมอัปเดต (ติดเงื่อนไข ${Math.max(1, readiness.blockingFailures)} ข้อ)`}
+                  : `ยังไม่พร้อมอัปเดต (ติดเงื่อนไข ${Math.max(1, readiness.blockingFailures).toLocaleString('th-TH')} ข้อ)`}
             </StatusBadge>
           )}
         </div>
 
-        <div className="divide-y divide-[#E8E4EF]">
+        <div className="divide-y divide-[var(--iw-border)]">
           {!readiness || !Array.isArray(readiness.checks) ? (
-            <div className="p-5 text-[13.5px] text-[#777287]">กำลังประเมินความพร้อมของระบบ...</div>
+            <div className="p-5 text-[13.5px] text-[var(--iw-text-muted)]">กำลังประเมินความพร้อมของระบบ...</div>
           ) : (
             readiness.checks.map((chk) => (
               <div
                 key={chk.id}
-                className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2.5 bg-white"
+                className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2.5 bg-[var(--iw-surface)]"
               >
                 <div className="flex items-start gap-3 min-w-0">
                   {chk.status === 'PASS' && (
-                    <CheckCircle2 className="w-5 h-5 text-[#198568] shrink-0 mt-0.5" aria-hidden="true" />
+                    <CheckCircle2 className="w-5 h-5 text-[var(--iw-success-fg)] shrink-0 mt-0.5" aria-hidden="true" />
                   )}
                   {chk.status === 'WARN' && (
-                    <AlertTriangle className="w-5 h-5 text-[#B87516] shrink-0 mt-0.5" aria-hidden="true" />
+                    <AlertTriangle className="w-5 h-5 text-[var(--iw-warning-fg)] shrink-0 mt-0.5" aria-hidden="true" />
                   )}
                   {chk.status === 'FAIL' && (
-                    <XCircle className="w-5 h-5 text-[#C74455] shrink-0 mt-0.5" aria-hidden="true" />
+                    <XCircle className="w-5 h-5 text-[var(--iw-danger-fg)] shrink-0 mt-0.5" aria-hidden="true" />
                   )}
                   <div className="space-y-0.5 min-w-0">
-                    <div className="font-semibold text-[14px] text-[#292638]">{chk.label}</div>
-                    <div className="text-[13px] text-[#5B556B]">{chk.detail}</div>
+                    <div className="font-semibold text-[14px] text-[var(--iw-text)]">{chk.label}</div>
+                    <div className="text-[13px] text-[var(--iw-text-secondary)]">{chk.detail}</div>
                     {chk.remediation && (
-                      <div className="text-[12.5px] text-[#4E3978] pt-0.5">
+                      <div className="text-[12.5px] text-[var(--iw-primary-deep)] pt-0.5">
                         แนวทางแก้ไข: {chk.remediation}
                       </div>
                     )}
@@ -2286,7 +2286,7 @@ export function DeploymentUpdateCenter({
       {hasChecksumMismatch && (
         <div
           role="alert"
-          className="p-4 sm:p-5 rounded-xl bg-[#FDF2F4] border border-[#E5B8BF] text-[#8E2837] space-y-2"
+          className="p-4 sm:p-5 rounded-xl bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/35 text-[var(--iw-danger-fg)] space-y-2"
         >
           <div className="flex items-center gap-2 font-bold text-[15px]">
             <ShieldAlert className="w-5 h-5 shrink-0" aria-hidden="true" />
@@ -2307,27 +2307,27 @@ export function DeploymentUpdateCenter({
       {pendingMigrations.length > 0 && !hasChecksumMismatch && (
         <div
           role="alert"
-          className="rounded-xl bg-[#FDF2F4] border border-[#E5B8BF] p-5 space-y-4 text-[#8E2837]"
+          className="rounded-xl bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/35 p-5 space-y-4 text-[var(--iw-danger-fg)]"
         >
           <div className="space-y-1">
             <div className="flex items-center gap-2 font-bold text-[15px]">
               <Database className="w-5 h-5 shrink-0" aria-hidden="true" />
               <span>เวอร์ชันนี้ต้องมีการปรับปรุงโครงสร้างฐานข้อมูล กรุณาติดต่อผู้ดูแลระบบก่อนอัปเดต</span>
             </div>
-            <p className="text-[13.5px] text-[#5B556B]">
+            <p className="text-[13.5px] text-[var(--iw-text-secondary)]">
               ระบบอัปเดตผ่านหน้าเว็บเป็นโหมด Application-Only จึงระงับการอัปเดตอัตโนมัติ (DB_SCHEMA_CHANGE_BLOCKED) เพื่อปกป้องฐานข้อมูล{' '}
               <span className="font-mono font-semibold">samchuk_attendance_v2</span> — ผู้ดูแลระบบ/DBA ต้องตรวจสอบและดำเนินการฐานข้อมูลแยกต่างหากก่อน
             </p>
           </div>
-          <div className="bg-white rounded-lg border border-[#E5B8BF]/70 divide-y divide-[#F1ECFA]">
+          <div className="bg-[var(--iw-surface)] rounded-lg border border-[var(--iw-danger)]/25 divide-y divide-[var(--iw-border)]">
             {pendingMigrations.map((filename) => {
               const detail = pendingMigrationDetails.find((d: any) => d.filename === filename);
               return (
                 <div key={filename} className="px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                   <div>
-                    <div className="font-mono font-bold text-[13.5px] text-[#292638]">{filename}</div>
+                    <div className="font-mono font-bold text-[13.5px] text-[var(--iw-text)]">{filename}</div>
                     {detail?.affectedTables?.length > 0 && (
-                      <div className="text-[12.5px] text-[#777287]">
+                      <div className="text-[12.5px] text-[var(--iw-text-muted)]">
                         ตารางที่เกี่ยวข้อง: {detail.affectedTables.join(', ')}
                       </div>
                     )}
@@ -2344,7 +2344,7 @@ export function DeploymentUpdateCenter({
       {schemaDrift?.detected && (
         <div
           role="status"
-          className="rounded-xl bg-[#FEF7EA] border border-[#F2DCBA] p-4 sm:p-5 space-y-2 text-[#7C4E0E]"
+          className="rounded-xl bg-[var(--iw-warning-soft)] border border-[var(--iw-warning)]/35 p-4 sm:p-5 space-y-2 text-[var(--iw-warning-fg)]"
         >
           <div className="flex items-center gap-2 font-bold text-[14.5px]">
             <AlertTriangle className="w-5 h-5 shrink-0" aria-hidden="true" />
@@ -2365,10 +2365,10 @@ export function DeploymentUpdateCenter({
       <section aria-labelledby="section-deploy-action" className="his-surface p-5 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div>
-            <h2 id="section-deploy-action" className="text-[15.5px] font-bold text-[#292638]">
+            <h2 id="section-deploy-action" className="text-[15.5px] font-bold text-[var(--iw-text)]">
               4. ดำเนินการอัปเดต Application 8 ขั้นตอน และย้อนกลับเวอร์ชัน (App-Only Rollback)
             </h2>
-            <p className="text-[13px] text-[#777287] mt-0.5">
+            <p className="text-[13px] text-[var(--iw-text-secondary)] mt-0.5">
               สำรองเฉพาะ Application Snapshot (<span className="font-mono">dist/</span> และ config) ไว้ที่{' '}
               <span className="font-mono">{snapshotRoot}</span> ก่อน <span className="font-mono">git pull</span> — ไม่แตะต้อง MySQL, <span className="font-mono">.env</span>, Procurement และไม่รัน <span className="font-mono">iisreset</span>
             </p>
@@ -2407,35 +2407,35 @@ export function DeploymentUpdateCenter({
             !approvedUpdateAvailable ||
             blockingReasons.length > 0 ||
             manualUpdateDisabledReasons.length > 0) && (
-            <div className="p-3.5 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] text-[13px] text-[#5B556B] space-y-1.5">
+            <div className="p-3.5 rounded-xl bg-[var(--iw-surface-2)] border border-[var(--iw-border)] text-[13px] text-[var(--iw-text-secondary)] space-y-1.5">
               {isAlreadyUpToDate ? (
                 <span>
-                  <span className="font-semibold text-[#198568]">เป็นเวอร์ชันล่าสุดแล้ว: </span>
+                  <span className="font-semibold text-[var(--iw-success-fg)]">เป็นเวอร์ชันล่าสุดแล้ว: </span>
                   Commit ปัจจุบัน ({currentCommitShort}) ตรงกับรุ่นล่าสุดและ Branch {branch} แล้ว จึงปิดปุ่มอัปเดตเพื่อป้องกันการรันซ้ำ
                 </span>
               ) : hasDbSchemaBlock ? (
-                <span className="text-[#8E2837]">
+                <span className="text-[var(--iw-danger-fg)]">
                   <span className="font-semibold">ระงับการอัปเดตผ่านหน้าเว็บ: </span>
                   เวอร์ชันนี้ต้องมีการปรับปรุงโครงสร้างฐานข้อมูล กรุณาติดต่อผู้ดูแลระบบก่อนอัปเดต
                 </span>
               ) : hasOrderingUnprovable ? (
-                <span className="text-[#8E2837]">
+                <span className="text-[var(--iw-danger-fg)]">
                   <span className="font-semibold">ระงับการอัปเดตอัตโนมัติ (ORDERING_UNPROVABLE): </span>
                   {releaseSelection?.selectionNoticeThai ||
                     'ไม่สามารถพิสูจน์ลำดับ Commit เทียบกับรุ่นที่ติดตั้งอยู่ได้ จึงปิดปุ่มอัปเดตแบบ Fail-Closed'}
                 </span>
               ) : !approvedUpdateAvailable && webUpdateEnabled ? (
                 <span>
-                  <span className="font-semibold text-[#4E3978]">ยังไม่มีรุ่นอัปเดตที่ผ่านการอนุมัติ: </span>
+                  <span className="font-semibold text-[var(--iw-primary-deep)]">ยังไม่มีรุ่นอัปเดตที่ผ่านการอนุมัติ: </span>
                   {releaseSelection?.selectionNoticeThai ||
                     'ยังไม่มีรุ่นใหม่กว่าปัจจุบันใน approved-releases.json (ข้อมูล GitHub Latest แสดงเพื่ออ้างอิงเท่านั้น)'}
                 </span>
               ) : (
                 <div className="space-y-1">
-                  <div className="font-semibold text-[#292638]">
+                  <div className="font-semibold text-[var(--iw-text)]">
                     ปุ่มอัปเดตผ่านหน้าเว็บ (Mode B) ถูกปิดชั่วคราวเนื่องจาก:
                   </div>
-                  <ul className="list-disc pl-5 space-y-0.5 text-[#8E2837]">
+                  <ul className="list-disc pl-5 space-y-0.5 text-[var(--iw-danger-fg)]">
                     {(manualUpdateDisabledReasons.length > 0
                       ? manualUpdateDisabledReasons
                       : blockingReasons.map((b) => `${b.label}: ${b.detail}`)
@@ -2444,9 +2444,9 @@ export function DeploymentUpdateCenter({
                     ))}
                   </ul>
                   {!webUpdateEnabled && (
-                    <div className="text-[12px] text-[#5B556B] pt-0.5">
+                    <div className="text-[12px] text-[var(--iw-text-secondary)] pt-0.5">
                       คำสั่งทางเลือกบน Windows Server:{' '}
-                      <code className="px-1.5 py-0.5 rounded bg-white border border-[#E8E4EF] font-mono">
+                      <code className="px-1.5 py-0.5 rounded bg-[var(--iw-surface)] border border-[var(--iw-border)] font-mono text-[var(--iw-text)]">
                         {manualUpdateCommand}
                       </code>
                     </div>
@@ -2458,15 +2458,15 @@ export function DeploymentUpdateCenter({
 
         {/* Real 8-Step Progress Checklist (Live during detached execution or showing latest job) */}
         {(activeJob || deployRunning) && (
-          <div className="rounded-xl border border-[#D8CEEA] bg-[#F8F7FC] p-4 space-y-3">
+          <div className="rounded-xl border border-[var(--iw-border-strong)] bg-[var(--iw-surface-2)] p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 font-bold text-[14px] text-[#292638]">
+              <div className="flex items-center gap-2 font-bold text-[14px] text-[var(--iw-text)]">
                 {activeJob?.status === 'RUNNING' || activeJob?.status === 'PENDING' ? (
-                  <Loader2 className="w-4 h-4 animate-spin text-[#8066B5]" aria-hidden="true" />
+                  <Loader2 className="w-4 h-4 animate-spin text-[var(--iw-primary)]" aria-hidden="true" />
                 ) : activeJob?.status === 'SUCCESS' || activeJob?.status === 'NO_CHANGES' ? (
-                  <CheckCircle2 className="w-4 h-4 text-[#198568]" aria-hidden="true" />
+                  <CheckCircle2 className="w-4 h-4 text-[var(--iw-success-fg)]" aria-hidden="true" />
                 ) : (
-                  <XCircle className="w-4 h-4 text-[#C74455]" aria-hidden="true" />
+                  <XCircle className="w-4 h-4 text-[var(--iw-danger-fg)]" aria-hidden="true" />
                 )}
                 <span>
                   {activeJob?.jobType === 'APP_ROLLBACK'
@@ -2475,7 +2475,7 @@ export function DeploymentUpdateCenter({
                 </span>
               </div>
               {activeJob && (
-                <div className="flex items-center gap-2 text-[12px] font-mono text-[#4E3978]">
+                <div className="flex items-center gap-2 text-[12px] font-mono text-[var(--iw-primary-deep)]">
                   <span>Job: {activeJob.jobId}</span>
                   <StatusBadge
                     tone={
@@ -2498,12 +2498,12 @@ export function DeploymentUpdateCenter({
                 return (
                   <div
                     key={step.stepNumber}
-                    className="px-3 py-2.5 rounded-lg bg-white border border-[#E8E4EF] flex items-center justify-between gap-2 text-[12.5px]"
+                    className="px-3 py-2.5 rounded-lg bg-[var(--iw-surface)] border border-[var(--iw-border)] flex items-center justify-between gap-2 text-[12.5px]"
                   >
                     <div className="min-w-0">
-                      <div className="font-semibold text-[#292638] truncate">{step.stepLabelThai}</div>
+                      <div className="font-semibold text-[var(--iw-text)] truncate">{step.stepLabelThai}</div>
                       {step.detail && (
-                        <div className="text-[11.5px] text-[#777287] truncate" title={step.detail}>
+                        <div className="text-[11.5px] text-[var(--iw-text-muted)] truncate" title={step.detail}>
                           {step.detail}
                         </div>
                       )}
@@ -2515,8 +2515,8 @@ export function DeploymentUpdateCenter({
             </div>
 
             {/* Module 09: Canonical 9-Stage Thai Update Progress Summary */}
-            <div className="pt-2 border-t border-[#E8E4EF] space-y-1.5">
-              <div className="text-[12px] font-bold text-[#4E3978]">
+            <div className="pt-2 border-t border-[var(--iw-border)] space-y-1.5">
+              <div className="text-[12px] font-bold text-[var(--iw-primary-deep)]">
                 ลำดับความคืบหน้ามาตรฐาน SAM-DEV V1.4 (9 ขั้นตอน):
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
@@ -2525,9 +2525,9 @@ export function DeploymentUpdateCenter({
                   return (
                     <div
                       key={stg.stageNumber}
-                      className="px-2.5 py-1.5 rounded bg-white/90 border border-[#E8E4EF] flex items-center justify-between gap-1.5 text-[11.5px]"
+                      className="px-2.5 py-1.5 rounded bg-[var(--iw-surface)] border border-[var(--iw-border)] flex items-center justify-between gap-1.5 text-[11.5px]"
                     >
-                      <span className="truncate font-medium text-[#292638]">{stg.labelThai}</span>
+                      <span className="truncate font-medium text-[var(--iw-text)]">{stg.labelThai}</span>
                       <StatusBadge tone={stgBadge.tone}>{stgBadge.label}</StatusBadge>
                     </div>
                   );
@@ -2541,10 +2541,10 @@ export function DeploymentUpdateCenter({
         {diagnostic && (
           <div
             role="alert"
-            className="rounded-xl bg-[#FDF2F4] border border-[#E5B8BF] p-4 sm:p-5 space-y-3 text-[#292638]"
+            className="rounded-xl bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/35 p-4 sm:p-5 space-y-3 text-[var(--iw-text)]"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-[#8E2837] font-bold text-[15px]">
+              <div className="flex items-center gap-2 text-[var(--iw-danger-fg)] font-bold text-[15px]">
                 <Wrench className="w-5 h-5 shrink-0" aria-hidden="true" />
                 <span>
                   วิเคราะห์สาเหตุการอัปเดตไม่สำเร็จ (Exit Code: {diagnostic.exitCode} · {diagnostic.errorCode})
@@ -2555,20 +2555,20 @@ export function DeploymentUpdateCenter({
               </StatusBadge>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-[13.5px]">
-              <div className="p-3.5 rounded-lg bg-white border border-[#E5B8BF]/60 space-y-1">
-                <div className="text-[12px] font-bold text-[#8E2837]">สาเหตุที่ตรวจพบ</div>
-                <div className="text-[#292638] leading-relaxed">{diagnostic.detectedCause}</div>
+              <div className="p-3.5 rounded-lg bg-[var(--iw-surface)] border border-[var(--iw-danger)]/25 space-y-1">
+                <div className="text-[12px] font-bold text-[var(--iw-danger-fg)]">สาเหตุที่ตรวจพบ</div>
+                <div className="text-[var(--iw-text)] leading-relaxed">{diagnostic.detectedCause}</div>
               </div>
-              <div className="p-3.5 rounded-lg bg-white border border-[#E5B8BF]/60 space-y-1">
-                <div className="text-[12px] font-bold text-[#4E3978]">แนวทางแก้ไขที่แนะนำ</div>
-                <div className="text-[#292638] leading-relaxed">{diagnostic.remediation}</div>
+              <div className="p-3.5 rounded-lg bg-[var(--iw-surface)] border border-[var(--iw-danger)]/25 space-y-1">
+                <div className="text-[12px] font-bold text-[var(--iw-primary-deep)]">แนวทางแก้ไขที่แนะนำ</div>
+                <div className="text-[var(--iw-text)] leading-relaxed">{diagnostic.remediation}</div>
               </div>
             </div>
-            <div className="text-[13px] text-[#5B556B] bg-white/80 px-3.5 py-2.5 rounded-lg border border-[#E5B8BF]/50">
-              <span className="font-semibold text-[#292638]">สถานะการย้อนกลับ: </span>
+            <div className="text-[13px] text-[var(--iw-text-secondary)] bg-[var(--iw-surface)] px-3.5 py-2.5 rounded-lg border border-[var(--iw-danger)]/25">
+              <span className="font-semibold text-[var(--iw-text)]">สถานะการย้อนกลับ: </span>
               {diagnostic.rollbackStatusThai}
               {(deployResult?.snapshotDir || deployResult?.backupDir) && (
-                <span className="block font-mono text-[12px] text-[#4E3978] mt-1">
+                <span className="block font-mono text-[12px] text-[var(--iw-primary-deep)] mt-1">
                   Snapshot Path: {deployResult.snapshotDir || deployResult.backupDir}
                 </span>
               )}
@@ -2580,7 +2580,7 @@ export function DeploymentUpdateCenter({
         {displayedLogText && (
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-[13px] font-bold text-[#4E3978]">
+              <div className="flex items-center gap-2 text-[13px] font-bold text-[var(--iw-primary-deep)]">
                 <Terminal className="w-4 h-4" aria-hidden="true" />
                 <span>บันทึกการทำงานล่าสุด (ปกปิดรหัสผ่านและ Token อัตโนมัติ)</span>
               </div>
@@ -2593,24 +2593,26 @@ export function DeploymentUpdateCenter({
                 <span>คัดลอก Log</span>
               </button>
             </div>
-            <pre className="p-4 rounded-xl bg-[#292638] text-[#F8F7FC] text-[12px] font-mono overflow-x-auto max-h-64 whitespace-pre-wrap">
+            <pre className="p-4 rounded-xl bg-slate-950 text-slate-100 border border-[var(--iw-border)] text-[12px] font-mono overflow-x-auto max-h-64 whitespace-pre-wrap">
               {displayedLogText}
             </pre>
           </div>
         )}
 
         {/* Application-Only Rollback Card & Safety Separation */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-[#E8E4EF]">
-          <div className="p-4 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] space-y-3">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-[var(--iw-border)]">
+          <div className="p-4 rounded-xl bg-[var(--iw-surface-2)] border border-[var(--iw-border)] space-y-3">
             <div className="flex items-start justify-between gap-2">
-              <div className="font-bold text-[13.5px] text-[#4E3978]">
+              <div className="font-bold text-[13.5px] text-[var(--iw-primary-deep)]">
                 ย้อนกลับ Application รุ่นก่อนหน้า (Application-Only Rollback)
               </div>
               <StatusBadge tone={rollbackAvailable ? 'info' : 'neutral'}>
-                {rollbackAvailable ? `${availableSnapshots.length} Snapshot` : 'ยังไม่มี Snapshot'}
+                {rollbackAvailable
+                  ? `${availableSnapshots.length.toLocaleString('th-TH')} Snapshot`
+                  : 'ยังไม่มี Snapshot'}
               </StatusBadge>
             </div>
-            <p className="text-[13px] text-[#5B556B] leading-relaxed">
+            <p className="text-[13px] text-[var(--iw-text-secondary)] leading-relaxed">
               หากพบปัญหาหลังอัปเดต Application สามารถสั่งย้อนกลับเฉพาะโค้ดและโฟลเดอร์{' '}
               <span className="font-mono">dist/</span> จาก{' '}
               <span className="font-mono">{snapshotRoot}</span> ได้ทันที —{' '}
@@ -2666,16 +2668,16 @@ export function DeploymentUpdateCenter({
               }
               className="ent-btn-secondary w-full justify-center"
             >
-              <RotateCcw className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
+              <RotateCcw className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
               <span>ย้อนกลับเวอร์ชันก่อนหน้า (Application Only)</span>
             </button>
           </div>
 
-          <div className="p-4 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] space-y-1.5">
-            <div className="font-bold text-[13.5px] text-[#4E3978]">
+          <div className="p-4 rounded-xl bg-[var(--iw-surface-2)] border border-[var(--iw-border)] space-y-1.5">
+            <div className="font-bold text-[13.5px] text-[var(--iw-primary-deep)]">
               การแยกส่วนฐานข้อมูลและการกู้คืน (Database Safety Boundary)
             </div>
-            <p className="text-[13px] text-[#5B556B] leading-relaxed">
+            <p className="text-[13px] text-[var(--iw-text-secondary)] leading-relaxed">
               ระบบอัปเดตหน้าเว็บจะไม่สำรองฐานข้อมูล (mysqldump), ไม่รัน Migration อัตโนมัติ, และไม่รัน{' '}
               <span className="font-mono">npm test</span> บน Production หากมีไฟล์ปรับโครงสร้างฐานข้อมูลใหม่ ผู้ดูแลระบบ/DBA ต้องตรวจและรัน{' '}
               <span className="font-mono">npm run db:migrate</span> แยกต่างหากก่อนสั่งอัปเดต Application
@@ -2688,10 +2690,10 @@ export function DeploymentUpdateCenter({
           ส่วน E: ประวัติการอัปเดต (Update History)
          =================================================================== */}
       <section aria-labelledby="section-history" className="his-surface overflow-hidden">
-        <div className="px-5 py-4 bg-[#F8F7FC] border-b border-[#E8E4EF] flex items-center justify-between gap-2">
-          <h2 id="section-history" className="text-[15.5px] font-bold text-[#292638] flex items-center gap-2">
-            <History className="w-4.5 h-4.5 text-[#8066B5]" aria-hidden="true" />
-            <span>5. ประวัติการอัปเดตระบบ ({historyRows.length} รายการล่าสุด)</span>
+        <div className="px-5 py-4 bg-[var(--iw-surface-2)] border-b border-[var(--iw-border)] flex items-center justify-between gap-2">
+          <h2 id="section-history" className="text-[15.5px] font-bold text-[var(--iw-text)] flex items-center gap-2">
+            <History className="w-4.5 h-4.5 text-[var(--iw-primary)]" aria-hidden="true" />
+            <span>5. ประวัติการอัปเดตระบบ ({historyRows.length.toLocaleString('th-TH')} รายการล่าสุด)</span>
           </h2>
         </div>
 
@@ -2700,20 +2702,20 @@ export function DeploymentUpdateCenter({
         ) : (
           <>
             {/* Mobile Card View */}
-            <div className="md:hidden divide-y divide-[#E8E4EF]">
+            <div className="md:hidden divide-y divide-[var(--iw-border)]">
               {historyRows.length === 0 ? (
-                <div className="p-8 text-center text-[13.5px] text-[#777287]">
+                <div className="p-8 text-center text-[13.5px] text-[var(--iw-text-muted)]">
                   ยังไม่มีประวัติการอัปเดตระบบ
                 </div>
               ) : (
                 historyRows.map((row) => (
-                  <div key={row.id} className="p-4 space-y-2 bg-white">
+                  <div key={row.id} className="p-4 space-y-2 bg-[var(--iw-surface)]">
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <div className="font-mono font-bold text-[13.5px] text-[#292638]">
+                        <div className="font-mono font-bold text-[13.5px] text-[var(--iw-text)]">
                           v{row.release_version} · {String(row.commit_sha || '').slice(0, 8)}
                         </div>
-                        <div className="text-[12.5px] font-mono text-[#777287]">
+                        <div className="text-[12.5px] font-mono text-[var(--iw-text-muted)]">
                           {row.executed_at ? formatThaiDateTime(row.executed_at) : '—'}
                         </div>
                       </div>
@@ -2721,11 +2723,11 @@ export function DeploymentUpdateCenter({
                         {row.status === 'SUCCESS' ? 'สำเร็จ' : row.status}
                       </StatusBadge>
                     </div>
-                    <div className="text-[12.5px] text-[#5B556B]">
-                      ผู้ดำเนินการ: <span className="font-semibold text-[#292638]">{row.executed_by}</span>
+                    <div className="text-[12.5px] text-[var(--iw-text-secondary)]">
+                      ผู้ดำเนินการ: <span className="font-semibold text-[var(--iw-text)]">{row.executed_by}</span>
                     </div>
                     {row.backup_archive_path && (
-                      <div className="text-[12px] font-mono text-[#777287] break-all">
+                      <div className="text-[12px] font-mono text-[var(--iw-text-muted)] break-all">
                         Snapshot: {row.backup_archive_path}
                       </div>
                     )}
@@ -2734,7 +2736,7 @@ export function DeploymentUpdateCenter({
                       onClick={() => setSelectedHistoryRow(row)}
                       className="ent-btn-secondary w-full h-8 text-[12.5px]"
                     >
-                      <PanelRightOpen className="w-3.5 h-3.5 text-[#8066B5]" aria-hidden="true" />
+                      <PanelRightOpen className="w-3.5 h-3.5 text-[var(--iw-primary)]" aria-hidden="true" />
                       <span>ดูรายละเอียดและ Log</span>
                     </button>
                   </div>
@@ -2765,20 +2767,20 @@ export function DeploymentUpdateCenter({
                         <td className="font-mono text-[13px] tabular-nums whitespace-nowrap">
                           {row.executed_at ? formatThaiDateTime(row.executed_at) : '—'}
                         </td>
-                        <td className="font-semibold text-[#292638] font-mono">{row.executed_by}</td>
+                        <td className="font-semibold text-[var(--iw-text)] font-mono">{row.executed_by}</td>
                         <td className="font-mono text-[13px]">
-                          <div className="font-bold text-[#292638]">{row.release_version}</div>
-                          <div className="text-[12px] text-[#777287]">
+                          <div className="font-bold text-[var(--iw-text)]">{row.release_version}</div>
+                          <div className="text-[12px] text-[var(--iw-text-muted)]">
                             {String(row.commit_sha || '').slice(0, 10)}
                           </div>
                         </td>
-                        <td className="text-[12.5px] text-[#5B556B]">{row.action_type}</td>
+                        <td className="text-[12.5px] text-[var(--iw-text-secondary)]">{row.action_type}</td>
                         <td>
                           <StatusBadge tone={row.status === 'SUCCESS' ? 'success' : 'danger'}>
                             {row.status === 'SUCCESS' ? 'สำเร็จ' : row.status}
                           </StatusBadge>
                         </td>
-                        <td className="font-mono text-[12px] text-[#777287] max-w-[260px] truncate" title={row.backup_archive_path || ''}>
+                        <td className="font-mono text-[12px] text-[var(--iw-text-muted)] max-w-[260px] truncate" title={row.backup_archive_path || ''}>
                           {row.backup_archive_path || '—'}
                         </td>
                         <td className="text-right">
@@ -2787,7 +2789,7 @@ export function DeploymentUpdateCenter({
                             onClick={() => setSelectedHistoryRow(row)}
                             className="ent-btn-secondary h-8 px-3 text-[12.5px] whitespace-nowrap"
                           >
-                            <PanelRightOpen className="w-3.5 h-3.5 text-[#8066B5]" aria-hidden="true" />
+                            <PanelRightOpen className="w-3.5 h-3.5 text-[var(--iw-primary)]" aria-hidden="true" />
                             <span>ดู Log</span>
                           </button>
                         </td>
@@ -2820,7 +2822,7 @@ export function DeploymentUpdateCenter({
         loading={deployRunning}
         confirmDisabled={!deployImpactAck || !deployConfirmPassword.trim()}
       >
-        <div className="space-y-3 text-[13px] text-[#292638]">
+        <div className="space-y-3 text-[13px] text-[var(--iw-text)]">
           {eligibleForwardCandidates.length > 0 ? (
             <div className="space-y-1">
               <label htmlFor="approved-release-select" className="ent-label">
@@ -2840,21 +2842,21 @@ export function DeploymentUpdateCenter({
               </select>
             </div>
           ) : (
-            <div className="p-3 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] text-[12.5px] text-[#5B556B]">
+            <div className="p-3 rounded-xl bg-[var(--iw-surface-2)] border border-[var(--iw-border)] text-[12.5px] text-[var(--iw-text-secondary)]">
               {approvedReleases.length > 0
                 ? 'ไม่มีรุ่นใหม่กว่าเวอร์ชันปัจจุบันใน approved-releases.json (รุ่นเดิมทั้งหมดถูกจำแนกเป็นประวัติ/Rollback)'
                 : 'ยังไม่มีรายการรุ่นอัปเดตที่ผ่านการอนุมัติใน approved-releases.json'}
             </div>
           )}
 
-          <label className="flex items-start gap-2.5 p-3 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] cursor-pointer">
+          <label className="flex items-start gap-2.5 p-3 rounded-xl bg-[var(--iw-surface-2)] border border-[var(--iw-border)] cursor-pointer">
             <input
               type="checkbox"
               checked={deployImpactAck}
               onChange={(e) => setDeployImpactAck(e.target.checked)}
-              className="mt-1 h-4 w-4 rounded border-[#C7B8E8] text-[#8066B5]"
+              className="mt-1 h-4 w-4 rounded border-[var(--iw-border-strong)] accent-[var(--iw-primary)]"
             />
-            <span className="text-[12.5px] leading-relaxed text-[#292638]">
+            <span className="text-[12.5px] leading-relaxed text-[var(--iw-text)]">
               ข้าพเจ้ารับทราบว่าบริการ <span className="font-mono font-semibold">SamAttV2Standalone</span> บนพอร์ต 4101 จะรีสตาร์ทชั่วคราวประมาณ 15–60 วินาที และฐานข้อมูลจะไม่ถูกแก้ไข
             </span>
           </label>
@@ -2895,15 +2897,15 @@ export function DeploymentUpdateCenter({
         loading={rollbackRunning}
         confirmDisabled={!rollbackImpactAck || !rollbackConfirmPassword.trim()}
       >
-        <div className="space-y-3 text-[13px] text-[#292638]">
-          <label className="flex items-start gap-2.5 p-3 rounded-xl bg-[#FDF2F4] border border-[#E5B8BF] cursor-pointer">
+        <div className="space-y-3 text-[13px] text-[var(--iw-text)]">
+          <label className="flex items-start gap-2.5 p-3 rounded-xl bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/35 cursor-pointer">
             <input
               type="checkbox"
               checked={rollbackImpactAck}
               onChange={(e) => setRollbackImpactAck(e.target.checked)}
-              className="mt-1 h-4 w-4 rounded border-[#E5B8BF] text-[#C74455]"
+              className="mt-1 h-4 w-4 rounded border-[var(--iw-danger)]/40 accent-[var(--iw-danger)]"
             />
-            <span className="text-[12.5px] leading-relaxed text-[#292638]">
+            <span className="text-[12.5px] leading-relaxed text-[var(--iw-text)]">
               ข้าพเจ้ารับทราบว่าจะคืนค่าเฉพาะ Application จาก Snapshot ที่เลือกและรีสตาร์ทบริการ Sam_Att โดยไม่แตะต้องฐานข้อมูล
             </span>
           </label>
@@ -2943,7 +2945,7 @@ export function DeploymentUpdateCenter({
         details={
           <div className="space-y-3">
             {reconnectingRestart && (
-              <div className="p-2.5 rounded-lg bg-[#F1ECFA] border border-[#C7B8E8] text-[12px] text-[#4E3978] font-medium">
+              <div className="p-2.5 rounded-lg bg-[var(--iw-primary-soft)] border border-[var(--iw-border-strong)] text-[12px] text-[var(--iw-primary-deep)] font-medium">
                 กำลังเริ่มต้นระบบเวอร์ชันใหม่ กรุณารอสักครู่ (ไม่ต้องรีเฟรชหน้าเว็บ)
               </div>
             )}
@@ -2953,16 +2955,16 @@ export function DeploymentUpdateCenter({
                 return (
                   <div
                     key={step.stepNumber}
-                    className="px-3 py-2 rounded-lg bg-[#F8F7FC] border border-[#E8E4EF] flex items-center justify-between gap-2 text-[12px]"
+                    className="px-3 py-2 rounded-lg bg-[var(--iw-surface-2)] border border-[var(--iw-border)] flex items-center justify-between gap-2 text-[12px]"
                   >
-                    <span className="font-medium text-[#292638] truncate">{step.stepLabelThai}</span>
+                    <span className="font-medium text-[var(--iw-text)] truncate">{step.stepLabelThai}</span>
                     <StatusBadge tone={badge.tone}>{badge.label}</StatusBadge>
                   </div>
                 );
               })}
             </div>
             {displayedLogText && (
-              <pre className="p-3 rounded-lg bg-[#292638] text-[#F8F7FC] font-mono text-[11px] max-h-40 overflow-auto whitespace-pre-wrap">
+              <pre className="p-3 rounded-lg bg-slate-950 text-slate-100 border border-[var(--iw-border)] font-mono text-[11px] max-h-40 overflow-auto whitespace-pre-wrap">
                 {displayedLogText}
               </pre>
             )}
@@ -2988,7 +2990,7 @@ export function DeploymentUpdateCenter({
       >
         {selectedHistoryRow && (
           <div className="space-y-4 text-[13.5px]">
-            <div className="p-4 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] space-y-2 font-mono text-[12.5px]">
+            <div className="p-4 rounded-xl bg-[var(--iw-surface-2)] border border-[var(--iw-border)] text-[var(--iw-text)] space-y-2 font-mono text-[12.5px]">
               <div>
                 เวลาดำเนินการ:{' '}
                 {selectedHistoryRow.executed_at
@@ -3002,10 +3004,10 @@ export function DeploymentUpdateCenter({
               <div>Artifact Verification: {selectedHistoryRow.artifact_sha256 || '—'}</div>
             </div>
             <div>
-              <div className="font-bold text-[#292638] mb-2">
+              <div className="font-bold text-[var(--iw-text)] mb-2">
                 บันทึกการทำงาน / สาเหตุข้อผิดพลาด (Masked Log)
               </div>
-              <pre className="p-4 rounded-xl bg-[#292638] text-[#F8F7FC] font-mono text-[12px] overflow-x-auto whitespace-pre-wrap">
+              <pre className="p-4 rounded-xl bg-slate-950 text-slate-100 border border-[var(--iw-border)] font-mono text-[12px] overflow-x-auto whitespace-pre-wrap">
                 {selectedHistoryRow.notes || 'ไม่มีบันทึกเพิ่มเติม'}
               </pre>
             </div>

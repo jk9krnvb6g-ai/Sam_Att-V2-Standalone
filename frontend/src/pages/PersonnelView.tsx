@@ -90,12 +90,12 @@ export function PersonnelView({
   const [sortKey, setSortKey] = useState('person_id');
   const [sortDir, setSortDir] = useState<'ASC' | 'DESC'>('ASC');
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState<PageSizeOption>(10);
+  const [pageSize, setPageSize] = useState<PageSizeOption>(25);
 
   const [issuesPage, setIssuesPage] = useState(1);
-  const [issuesPageSize, setIssuesPageSize] = useState<PageSizeOption>(10);
+  const [issuesPageSize, setIssuesPageSize] = useState<PageSizeOption>(25);
   const [logsPage, setLogsPage] = useState(1);
-  const [logsPageSize, setLogsPageSize] = useState<PageSizeOption>(10);
+  const [logsPageSize, setLogsPageSize] = useState<PageSizeOption>(25);
 
   // Resolve unmatched raw scans state
   const [resolveDateFrom, setResolveDateFrom] = useState(initialBkk.monthStartYmd);
@@ -564,13 +564,13 @@ export function PersonnelView({
         title="ทะเบียนบุคลากร HOSOffice"
         subtitle="ดึงข้อมูลบุคลากรแบบอ่านอย่างเดียว (Read-Only) จากตารางหลักของโรงพยาบาล พร้อมตรวจสอบความถูกต้องของรหัสสแกนลายนิ้วมือ (FINGLE_ID)"
         meta={
-          <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-[#777287]">
-            <Clock className="w-3.5 h-3.5 text-[#8066B5]" aria-hidden="true" />
+          <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-[var(--iw-text-muted)]">
+            <Clock className="w-3.5 h-3.5 text-[var(--iw-primary)]" aria-hidden="true" />
             <span>ซิงก์ล่าสุด:</span>
-            <span className="font-mono text-[#292638] font-medium tabular-nums">
+            <span className="font-mono text-[var(--iw-text)] font-medium tabular-nums">
               {latestSyncLog ? formatThaiDateTime(latestSyncLog.started_at) : 'ยังไม่มีประวัติการซิงก์'}
             </span>
-            <span className="text-[#D8D1E6]" aria-hidden="true">·</span>
+            <span className="text-[var(--iw-border-strong)]" aria-hidden="true">·</span>
             <span>โหมด Read-Only (แก้ไขข้อมูลที่ต้นทาง HOSOffice)</span>
           </div>
         }
@@ -599,7 +599,7 @@ export function PersonnelView({
 
       <ErrorBanner error={error} onRetry={loadPersonnel} />
       {syncNotice && (
-        <div className="px-4 py-3 rounded-xl bg-[#EEF8F4] border border-[#198568]/25 text-[13.5px] text-[#198568] flex items-center justify-between gap-3">
+        <div className="px-4 py-3 rounded-xl bg-[var(--iw-success-soft)] border border-[var(--iw-success)]/25 text-[13.5px] text-[var(--iw-success-fg)] flex items-center justify-between gap-3">
           <span className="font-medium">{syncNotice}</span>
           <button
             type="button"
@@ -659,7 +659,7 @@ export function PersonnelView({
       />
 
       {/* Underline Navigation Tabs */}
-      <div className="border-b border-[#E8E4EF]">
+      <div className="border-b border-[var(--iw-border)]">
         <TabBar
           variant="underline"
           activeKey={tab}
@@ -677,7 +677,7 @@ export function PersonnelView({
         <FilterBar>
           <div className="relative flex-1 min-w-[240px]">
             <Search
-              className="w-4 h-4 text-[#777287] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+              className="w-4 h-4 text-[var(--iw-text-muted)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
               aria-hidden="true"
             />
             <input
@@ -689,7 +689,7 @@ export function PersonnelView({
                 setPage(1);
               }}
               placeholder="ค้นหาชื่อ-นามสกุล, รหัสบุคลากร, รหัสสแกน (FINGLE_ID)..."
-              className="ent-input pl-10 pr-4 w-full"
+              className="ent-input ent-input-with-icon pr-4 w-full"
             />
           </div>
           {availableDepartments.length > 0 && (
@@ -726,14 +726,14 @@ export function PersonnelView({
               { value: 'DUPLICATE_FINGLE_ID', label: 'รหัสสแกนซ้ำซ้อนกัน' },
             ]}
           />
-          <div className="inline-flex items-center rounded-lg border border-[#E8E4EF] bg-[#F8F7FC] p-0.5 shrink-0">
+          <div className="inline-flex items-center rounded-lg border border-[var(--iw-border)] bg-[var(--iw-surface-subtle)] p-0.5 shrink-0">
             <button
               type="button"
               onClick={() => setListViewMode('table')}
               className={`h-8 px-2.5 rounded-md text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
                 listViewMode === 'table'
-                  ? 'bg-white text-[#4E3978] shadow-xs'
-                  : 'text-[#777287] hover:text-[#292638]'
+                  ? 'bg-[var(--iw-surface)] text-[var(--iw-primary-deep)] shadow-xs'
+                  : 'text-[var(--iw-text-muted)] hover:text-[var(--iw-text)]'
               }`}
             >
               <List className="w-3.5 h-3.5" aria-hidden="true" />
@@ -744,8 +744,8 @@ export function PersonnelView({
               onClick={() => setListViewMode('grouped')}
               className={`h-8 px-2.5 rounded-md text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
                 listViewMode === 'grouped'
-                  ? 'bg-white text-[#4E3978] shadow-xs'
-                  : 'text-[#777287] hover:text-[#292638]'
+                  ? 'bg-[var(--iw-surface)] text-[var(--iw-primary-deep)] shadow-xs'
+                  : 'text-[var(--iw-text-muted)] hover:text-[var(--iw-text)]'
               }`}
             >
               <Building2 className="w-3.5 h-3.5" aria-hidden="true" />
@@ -762,43 +762,43 @@ export function PersonnelView({
       ) : tab === 'list' && listViewMode === 'grouped' ? (
         <div className="space-y-4">
           {groupedByDepartment.length === 0 ? (
-            <div className="his-surface p-8 text-center text-[14px] text-[#777287]">
+            <div className="his-surface p-8 text-center text-[14px] text-[var(--iw-text-muted)]">
               ไม่พบรายชื่อบุคลากรตามเงื่อนไขที่ค้นหา
             </div>
           ) : (
             groupedByDepartment.map((group) => (
               <div key={group.deptName} className="his-surface overflow-hidden">
-                <div className="px-5 py-3.5 bg-[#F8F7FC] border-b border-[#E8E4EF] flex flex-wrap items-center justify-between gap-2">
+                <div className="px-5 py-3.5 bg-[var(--iw-surface-subtle)] border-b border-[var(--iw-border)] flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <Building2 className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
-                    <h3 className="text-[14.5px] font-bold text-[#292638]">{group.deptName}</h3>
+                    <Building2 className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
+                    <h3 className="text-[14.5px] font-bold text-[var(--iw-text)]">{group.deptName}</h3>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 text-[12px] font-mono tabular-nums">
-                    <StatusBadge tone="brand" compact label={`ทั้งหมด ${group.members.length} คน`} />
-                    <StatusBadge tone="success" compact label={`ปกติ ${group.validCount}`} />
+                    <StatusBadge tone="brand" compact label={`ทั้งหมด ${group.members.length.toLocaleString('th-TH')} คน`} />
+                    <StatusBadge tone="success" compact label={`ปกติ ${group.validCount.toLocaleString('th-TH')}`} />
                     {group.issueCount > 0 && (
-                      <StatusBadge tone="danger" compact label={`พบปัญหา ${group.issueCount}`} />
+                      <StatusBadge tone="danger" compact label={`พบปัญหา ${group.issueCount.toLocaleString('th-TH')}`} />
                     )}
                   </div>
                 </div>
-                <div className="divide-y divide-[#E8E4EF]">
+                <div className="divide-y divide-[var(--iw-border)]">
                   {group.members.map((p) => (
                     <button
                       key={p.person_id}
                       type="button"
                       onClick={() => setSelectedPersonnel(p)}
-                      className="w-full text-left px-5 py-3 hover:bg-[#F8F7FC] transition-colors flex flex-wrap items-center justify-between gap-3 cursor-pointer"
+                      className="w-full text-left px-5 py-3 hover:bg-[var(--iw-surface-hover)] transition-colors flex flex-wrap items-center justify-between gap-3 cursor-pointer"
                     >
                       <div className="min-w-0">
-                        <div className="font-semibold text-[14px] text-[#292638]">
+                        <div className="font-semibold text-[14px] text-[var(--iw-text)]">
                           {p.full_name}
                         </div>
-                        <div className="text-[12px] text-[#777287]">
+                        <div className="text-[12px] text-[var(--iw-text-muted)]">
                           <span className="font-mono">{p.person_id}</span> · {p.position_name || '—'} ({p.personnel_type_name || '—'})
                         </div>
                       </div>
                       <div className="flex items-center gap-3">
-                        <span className="font-mono text-[12.5px] text-[#4E3978] tabular-nums">
+                        <span className="font-mono text-[12.5px] text-[var(--iw-primary-deep)] tabular-nums">
                           {p.fingle_id ? `สแกน: ${p.fingle_id}` : 'ยังไม่ระบุรหัสสแกน'}
                         </span>
                         <StatusBadge
@@ -806,7 +806,7 @@ export function PersonnelView({
                           compact
                           label={p.mapping_status === 'VALID' ? 'พร้อมใช้งาน' : p.mapping_status}
                         />
-                        <Eye className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
+                        <Eye className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
                       </div>
                     </button>
                   ))}
@@ -817,9 +817,9 @@ export function PersonnelView({
         </div>
       ) : tab === 'list' ? (
         <div className="his-surface overflow-hidden">
-          <div className="md:hidden divide-y divide-[#E8E4EF]">
+          <div className="md:hidden divide-y divide-[var(--iw-border)]">
             {pagedItems.length === 0 ? (
-              <div className="p-8 text-center text-[14px] text-[#777287]">
+              <div className="p-8 text-center text-[14px] text-[var(--iw-text-muted)]">
                 ไม่พบรายชื่อบุคลากรตามเงื่อนไขที่ค้นหา
               </div>
             ) : (
@@ -827,12 +827,12 @@ export function PersonnelView({
                 <div
                   key={p.person_id}
                   onClick={() => setSelectedPersonnel(p)}
-                  className="p-4 space-y-2.5 bg-white cursor-pointer hover:bg-[#F8F7FC]"
+                  className="p-4 space-y-2.5 bg-[var(--iw-surface)] cursor-pointer hover:bg-[var(--iw-surface-hover)]"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div>
-                      <div className="font-bold text-[15px] text-[#292638]">{p.full_name}</div>
-                      <div className="text-[12.5px] font-mono text-[#777287] mt-0.5">
+                      <div className="font-bold text-[15px] text-[var(--iw-text)]">{p.full_name}</div>
+                      <div className="text-[12.5px] font-mono text-[var(--iw-text-muted)] mt-0.5">
                         รหัสบุคลากร: {p.person_id}
                       </div>
                     </div>
@@ -844,11 +844,11 @@ export function PersonnelView({
                       <StatusBadge tone="danger">ไม่มีรหัสสแกน</StatusBadge>
                     )}
                   </div>
-                  <div className="text-[13.5px] text-[#292638]">
+                  <div className="text-[13.5px] text-[var(--iw-text)]">
                     {p.position_name || '—'} ·{' '}
-                    <span className="text-[#777287]">{p.department_name}</span>
+                    <span className="text-[var(--iw-text-muted)]">{p.department_name}</span>
                   </div>
-                  <div className="text-[12.5px] text-[#777287]">{p.personnel_type_name}</div>
+                  <div className="text-[12.5px] text-[var(--iw-text-muted)]">{p.personnel_type_name}</div>
                   <div className="pt-1">
                     {p.mapping_status === 'VALID' ? (
                       <StatusBadge
@@ -924,11 +924,11 @@ export function PersonnelView({
                     <tr
                       key={p.person_id}
                       onClick={() => setSelectedPersonnel(p)}
-                      className="cursor-pointer hover:bg-[#F8F7FC]/90 transition-colors"
+                      className="cursor-pointer hover:bg-[var(--iw-surface-hover)] transition-colors"
                     >
                       <td>
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-semibold text-[14px] text-[#292638] hover:text-[#4E3978]">
+                          <span className="font-semibold text-[14px] text-[var(--iw-text)] hover:text-[var(--iw-primary-deep)]">
                             {p.full_name}
                           </span>
                           {Number(p.is_active) === 0 && (
@@ -937,24 +937,24 @@ export function PersonnelView({
                             </StatusBadge>
                           )}
                         </div>
-                        <div className="text-[12px] font-mono text-[#777287] mt-0.5">
+                        <div className="text-[12px] font-mono text-[var(--iw-text-muted)] mt-0.5">
                           รหัสบุคลากร: {p.person_id}
                         </div>
                       </td>
                       <td>
-                        <div className="font-medium text-[#292638]">{p.position_name || '—'}</div>
-                        <div className="text-[12.5px] text-[#777287] mt-0.5">
+                        <div className="font-medium text-[var(--iw-text)]">{p.position_name || '—'}</div>
+                        <div className="text-[12.5px] text-[var(--iw-text-muted)] mt-0.5">
                           {p.personnel_type_name}
                         </div>
                       </td>
-                      <td className="text-[#292638] font-medium">{p.department_name}</td>
+                      <td className="text-[var(--iw-text)] font-medium">{p.department_name}</td>
                       <td className="font-mono tabular-nums">
                         {p.fingle_id ? (
-                          <span className="font-semibold text-[13.5px] text-[#4E3978]">
+                          <span className="font-semibold text-[13.5px] text-[var(--iw-primary-deep)]">
                             {p.fingle_id}
                           </span>
                         ) : (
-                          <span className="text-[#C74455] font-sans text-[13px] font-medium">
+                          <span className="text-[var(--iw-danger-fg)] font-sans text-[13px] font-medium">
                             ยังไม่ระบุรหัสสแกน
                           </span>
                         )}
@@ -980,7 +980,7 @@ export function PersonnelView({
                                   : p.mapping_status}
                             </StatusBadge>
                             {p.mapping_issue_detail && (
-                              <div className="text-[12px] text-[#C74455]">
+                              <div className="text-[12px] text-[var(--iw-danger-fg)]">
                                 {p.mapping_issue_detail}
                               </div>
                             )}
@@ -1005,11 +1005,11 @@ export function PersonnelView({
         <div className="space-y-6">
           {/* PHASE 7: Admin-Only Initial Go-Live Mode Panel */}
           {userRole === 'ADMIN' && goLiveStatus && (
-            <div className="his-surface p-5 border-[#8066B5]/35 bg-[#F1ECFA]/60 space-y-3">
+            <div className="his-surface p-5 border-[var(--iw-primary)]/35 bg-[var(--iw-primary-soft)]/60 space-y-3">
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-[12px] font-bold uppercase tracking-wider text-[#4E3978]">
+                    <span className="text-[12px] font-bold uppercase tracking-wider text-[var(--iw-primary-deep)]">
                       โหมดขึ้นระบบครั้งแรก (Initial Go-Live Mode · เฉพาะ Admin)
                     </span>
                     <StatusBadge
@@ -1021,15 +1021,15 @@ export function PersonnelView({
                         : 'พร้อมปรับวันที่มีผลย้อนหลัง'}
                     </StatusBadge>
                   </div>
-                  <h2 className="text-[15.5px] font-bold text-[#292638]">
+                  <h2 className="text-[15.5px] font-bold text-[var(--iw-text)]">
                     จับคู่ข้อมูลสแกนย้อนหลังสำหรับบุคลากรที่มีวันเริ่มต้นมีผล (effective_from) หลังวันสแกนจริง
                   </h2>
-                  <p className="text-[13px] text-[#777287]">
+                  <p className="text-[13px] text-[var(--iw-text-muted)]">
                     พบข้อมูลสแกนค้างก่อนวันที่มีผลเริ่มต้น{' '}
-                    <strong className="text-[#C74455]">
-                      {goLiveStatus.totalUnmatchedBeforeEffective ?? 0} รายการ
+                    <strong className="text-[var(--iw-danger-fg)] font-mono tabular-nums">
+                      {(goLiveStatus.totalUnmatchedBeforeEffective ?? 0).toLocaleString('th-TH')} รายการ
                     </strong>{' '}
-                    ({goLiveStatus.affectedPersonnelCount ?? 0} คน)
+                    ({(goLiveStatus.affectedPersonnelCount ?? 0).toLocaleString('th-TH')} คน)
                     {goLiveStatus.earliestUnmatchedDate
                       ? ` · สแกนย้อนหลังเก่าสุดวันที่ ${formatThaiDate(goLiveStatus.earliestUnmatchedDate)}`
                       : ''}{' '}
@@ -1057,7 +1057,7 @@ export function PersonnelView({
                         onClick={handleCompleteGoLiveMode}
                         className="ent-btn-secondary h-9 px-3 text-[12.5px]"
                       >
-                        <CheckCircle2 className="w-4 h-4 text-[#198568]" />
+                        <CheckCircle2 className="w-4 h-4 text-[var(--iw-success-fg)]" />
                         <span>
                           {goLiveCompleting ? 'กำลังปิดโหมด...' : 'ยืนยันเสร็จสิ้นการขึ้นระบบ'}
                         </span>
@@ -1070,12 +1070,12 @@ export function PersonnelView({
           )}
 
           <div className="his-surface overflow-hidden">
-            <div className="px-5 py-4 border-b border-[#E8E4EF] bg-[#F8F7FC] flex flex-wrap items-center justify-between gap-3">
+            <div className="px-5 py-4 border-b border-[var(--iw-border)] bg-[var(--iw-surface-subtle)] flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 className="text-[16px] font-bold text-[#292638]">
-                  รายการบุคลากรที่พบปัญหาการเชื่อมโยงรหัสสแกน ({issueCount} รายการ)
+                <h2 className="text-[16px] font-bold text-[var(--iw-text)]">
+                  รายการบุคลากรที่พบปัญหาการเชื่อมโยงรหัสสแกน ({issueCount.toLocaleString('th-TH')} รายการ)
                 </h2>
-                <p className="text-[13px] text-[#777287] mt-0.5">
+                <p className="text-[13px] text-[var(--iw-text-muted)] mt-0.5">
                   บุคลากรที่ยังไม่ได้ระบุรหัสสแกนลายนิ้วมือ (EMPTY_FINGLE_ID) หรือมีรหัสสแกนซ้ำซ้อนกันในฐานข้อมูล HOSOffice
                 </p>
               </div>
@@ -1107,12 +1107,12 @@ export function PersonnelView({
                         )
                     ).map((issue: any) => (
                       <tr key={issue.person_id}>
-                        <td className="font-mono font-semibold text-[#292638]">
+                        <td className="font-mono font-semibold text-[var(--iw-text)]">
                           {issue.person_id}
                         </td>
-                        <td className="font-semibold text-[#292638]">{issue.full_name}</td>
-                        <td className="text-[#292638]">{issue.department_name}</td>
-                        <td className="font-mono tabular-nums font-semibold text-[#C74455]">
+                        <td className="font-semibold text-[var(--iw-text)]">{issue.full_name}</td>
+                        <td className="text-[var(--iw-text)]">{issue.department_name}</td>
+                        <td className="font-mono tabular-nums font-semibold text-[var(--iw-danger-fg)]">
                           {issue.fingle_id || 'ยังไม่ระบุรหัส'}
                         </td>
                         <td>
@@ -1127,7 +1127,7 @@ export function PersonnelView({
                                 : issue.mapping_status}
                           </StatusBadge>
                           {issue.mapping_issue_detail && (
-                            <div className="text-[12px] text-[#777287] mt-1">
+                            <div className="text-[12px] text-[var(--iw-text-muted)] mt-1">
                               {issue.mapping_issue_detail}
                             </div>
                           )}
@@ -1141,12 +1141,12 @@ export function PersonnelView({
           </div>
 
           <div className="his-surface overflow-hidden">
-            <div className="px-5 py-4 border-b border-[#E8E4EF] bg-[#F8F7FC] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="px-5 py-4 border-b border-[var(--iw-border)] bg-[var(--iw-surface-subtle)] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
               <div>
-                <h2 className="text-[16px] font-bold text-[#292638]">
+                <h2 className="text-[16px] font-bold text-[var(--iw-text)]">
                   ประวัติการเชื่อมโยงรหัสสแกนตามวันที่มีผลบังคับใช้
                 </h2>
-                <p className="text-[13px] text-[#777287] mt-0.5">
+                <p className="text-[13px] text-[var(--iw-text-muted)] mt-0.5">
                   ใช้สำหรับอ้างอิงการคำนวณเวลาย้อนหลังเมื่อบุคลากรมีการเปลี่ยนรหัสสแกนลายนิ้วมือ หรือมีสแกนย้อนหลังก่อนวันที่มีผลเริ่มต้น
                 </p>
               </div>
@@ -1158,7 +1158,7 @@ export function PersonnelView({
                   onChange={(e) => setResolveDateFrom(e.target.value)}
                   className="ent-input font-mono text-[12.5px] h-9"
                 />
-                <span className="text-[12.5px] text-[#777287]">ถึง</span>
+                <span className="text-[12.5px] text-[var(--iw-text-muted)]">ถึง</span>
                 <input
                   type="date"
                   aria-label="ถึงวันที่ตรวจสอบสแกนค้าง"
@@ -1172,7 +1172,7 @@ export function PersonnelView({
                   onClick={handleResolveUnmatchedScans}
                   className="ent-btn-secondary h-9 px-3 text-[12.5px]"
                 >
-                  <ShieldCheck className="w-4 h-4 text-[#8066B5]" />
+                  <ShieldCheck className="w-4 h-4 text-[var(--iw-primary)]" />
                   <span>{resolvingUnmatched ? 'กำลังตรวจสอบ...' : 'ตรวจสอบและจับคู่สแกนค้าง'}</span>
                 </button>
               </div>
@@ -1184,8 +1184,8 @@ export function PersonnelView({
                     <th>รหัสบุคลากร</th>
                     <th>ชื่อ-นามสกุล</th>
                     <th>รหัสสแกน (FINGLE_ID)</th>
-                    <th>มีผลตั้งแต่วันที่</th>
-                    <th>สิ้นสุดวันที่</th>
+                    <th className="text-center">มีผลตั้งแต่วันที่</th>
+                    <th className="text-center">สิ้นสุดวันที่</th>
                     <th>สแกนค้างก่อนวันที่มีผล</th>
                     <th>สถานะความถูกต้อง</th>
                     {userRole === 'ADMIN' && <th className="text-right">จัดการย้อนหลัง (Admin)</th>}
@@ -1196,11 +1196,11 @@ export function PersonnelView({
                     const unmatchedBefore = Number(m.unmatched_before_effective_count || 0);
                     return (
                       <tr key={m.id}>
-                        <td className="font-mono font-semibold text-[#292638]">{m.person_id}</td>
+                        <td className="font-mono font-semibold text-[var(--iw-text)]">{m.person_id}</td>
                         <td>
-                          <div className="font-semibold text-[#292638]">{m.full_name}</div>
+                          <div className="font-semibold text-[var(--iw-text)]">{m.full_name}</div>
                           {m.retroactive_adjusted_by && (
-                            <div className="text-[11.5px] text-[#8066B5] mt-0.5">
+                            <div className="text-[11.5px] text-[var(--iw-primary)] mt-0.5">
                               ปรับย้อนหลังโดย {m.retroactive_adjusted_by}
                               {m.original_effective_from
                                 ? ` (เดิม ${formatThaiDate(m.original_effective_from)})`
@@ -1209,23 +1209,23 @@ export function PersonnelView({
                             </div>
                           )}
                         </td>
-                        <td className="font-mono tabular-nums font-semibold text-[#4E3978]">
+                        <td className="font-mono tabular-nums font-semibold text-[var(--iw-primary-deep)]">
                           {m.fingle_id}
                         </td>
-                        <td className="font-mono tabular-nums text-[#292638]">
+                        <td className="text-center font-mono tabular-nums whitespace-nowrap text-[var(--iw-text)]">
                           {formatThaiDate(m.effective_from)}
                         </td>
-                        <td className="font-mono tabular-nums text-[#777287]">
+                        <td className="text-center font-mono tabular-nums whitespace-nowrap text-[var(--iw-text-muted)]">
                           {m.effective_to ? formatThaiDate(m.effective_to) : 'ใช้งานอยู่ในปัจจุบัน'}
                         </td>
                         <td>
                           {unmatchedBefore > 0 ? (
                             <div className="space-y-0.5">
                               <StatusBadge tone="warning" compact>
-                                ค้าง {unmatchedBefore} รายการ
+                                ค้าง {unmatchedBefore.toLocaleString('th-TH')} รายการ
                               </StatusBadge>
                               {m.earliest_unmatched_date && (
-                                <div className="text-[11.5px] font-mono text-[#777287]">
+                                <div className="text-[11.5px] font-mono text-[var(--iw-text-muted)] whitespace-nowrap">
                                   {formatThaiDate(m.earliest_unmatched_date)}
                                   {m.latest_unmatched_date &&
                                   m.latest_unmatched_date !== m.earliest_unmatched_date
@@ -1235,7 +1235,7 @@ export function PersonnelView({
                               )}
                             </div>
                           ) : (
-                            <span className="text-[12.5px] text-[#777287]">ไม่มี</span>
+                            <span className="text-[12.5px] text-[var(--iw-text-muted)]">ไม่มี</span>
                           )}
                         </td>
                         <td>
@@ -1248,9 +1248,9 @@ export function PersonnelView({
                             <button
                               type="button"
                               onClick={() => handleOpenRetroModal(m)}
-                              className="ent-btn-secondary h-8 px-3 text-[12.5px]"
+                              className="ent-btn-secondary h-8 px-3 text-[12.5px] whitespace-nowrap"
                             >
-                              <History className="w-3.5 h-3.5 text-[#8066B5]" />
+                              <History className="w-3.5 h-3.5 text-[var(--iw-primary)]" />
                               <span>ปรับวันที่มีผลย้อนหลัง</span>
                             </button>
                           </td>
@@ -1296,10 +1296,10 @@ export function PersonnelView({
                     : syncLogs.slice((logsPage - 1) * logsPageSize, logsPage * logsPageSize)
                   ).map((log) => (
                     <tr key={log.id}>
-                      <td className="font-mono tabular-nums font-semibold text-[#292638]">
+                      <td className="font-mono tabular-nums font-semibold text-[var(--iw-text)]">
                         #{log.id}
                       </td>
-                      <td className="font-mono tabular-nums text-[#292638]">
+                      <td className="font-mono tabular-nums whitespace-nowrap text-[var(--iw-text)]">
                         {formatThaiDateTime(log.started_at)}
                       </td>
                       <td>
@@ -1307,16 +1307,18 @@ export function PersonnelView({
                           {log.status === 'SUCCESS' ? 'สำเร็จ' : 'ไม่สำเร็จ'}
                         </StatusBadge>
                       </td>
-                      <td className="text-right font-mono tabular-nums">{log.records_fetched}</td>
-                      <td className="text-right font-mono tabular-nums font-bold text-[#292638]">
-                        {log.records_upserted}
+                      <td className="text-right font-mono tabular-nums">
+                        {Number(log.records_fetched ?? 0).toLocaleString('th-TH')}
                       </td>
-                      <td className="text-[#777287]">
+                      <td className="text-right font-mono tabular-nums font-bold text-[var(--iw-text)]">
+                        {Number(log.records_upserted ?? 0).toLocaleString('th-TH')}
+                      </td>
+                      <td className="text-[var(--iw-text-muted)]">
                         {log.error_code
                           ? `${log.error_code}: ${log.error_message}`
                           : 'ซิงก์ข้อมูลปกติ'}
                       </td>
-                      <td className="font-mono text-[#777287]">{log.triggered_by}</td>
+                      <td className="font-mono text-[var(--iw-text-muted)]">{log.triggered_by}</td>
                     </tr>
                   ))
                 )}
@@ -1371,22 +1373,22 @@ export function PersonnelView({
         >
           {retroMappingTarget && (
             <div className="space-y-4">
-              <div className="p-3.5 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] text-[13px] grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="p-3.5 rounded-xl bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)] text-[13px] grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <div className="text-[#777287]">รหัสบุคลากร</div>
-                  <div className="font-mono font-bold text-[#292638]">
+                  <div className="text-[var(--iw-text-muted)]">รหัสบุคลากร</div>
+                  <div className="font-mono font-bold text-[var(--iw-text)]">
                     {retroMappingTarget.person_id}
                   </div>
                 </div>
                 <div>
-                  <div className="text-[#777287]">รหัสสแกน (FINGLE_ID)</div>
-                  <div className="font-mono font-bold text-[#4E3978]">
+                  <div className="text-[var(--iw-text-muted)]">รหัสสแกน (FINGLE_ID)</div>
+                  <div className="font-mono font-bold text-[var(--iw-primary-deep)]">
                     {retroMappingTarget.fingle_id}
                   </div>
                 </div>
                 <div>
-                  <div className="text-[#777287]">วันที่มีผลเดิม</div>
-                  <div className="font-mono font-semibold text-[#292638]">
+                  <div className="text-[var(--iw-text-muted)]">วันที่มีผลเดิม</div>
+                  <div className="font-mono font-semibold text-[var(--iw-text)]">
                     {formatThaiDate(retroMappingTarget.effective_from)}
                   </div>
                 </div>
@@ -1432,7 +1434,7 @@ export function PersonnelView({
                   onClick={handlePreviewRetroMapping}
                   className="ent-btn-secondary"
                 >
-                  <ShieldCheck className="w-4 h-4 text-[#8066B5]" />
+                  <ShieldCheck className="w-4 h-4 text-[var(--iw-primary)]" />
                   <span>
                     {retroPreviewLoading
                       ? 'กำลังตรวจสอบผลกระทบและชนซ้ำ...'
@@ -1442,30 +1444,30 @@ export function PersonnelView({
               </div>
 
               {retroPreview && (
-                <div className="space-y-4 border-t border-[#E8E4EF] pt-4">
+                <div className="space-y-4 border-t border-[var(--iw-border)] pt-4">
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                    <div className="p-3 rounded-lg bg-[#EEF8F4] border border-[#198568]/20">
-                      <div className="text-[11.5px] text-[#777287]">จะจับคู่ได้เพิ่ม</div>
-                      <div className="font-mono font-bold text-[18px] text-[#198568]">
-                        {retroPreview.willBecomeMatchedCount ?? 0}
+                    <div className="p-3 rounded-lg bg-[var(--iw-success-soft)] border border-[var(--iw-success)]/20">
+                      <div className="text-[11.5px] text-[var(--iw-text-muted)]">จะจับคู่ได้เพิ่ม</div>
+                      <div className="font-mono tabular-nums font-bold text-[18px] text-[var(--iw-success-fg)]">
+                        {Number(retroPreview.willBecomeMatchedCount ?? 0).toLocaleString('th-TH')}
                       </div>
                     </div>
-                    <div className="p-3 rounded-lg bg-[#F8F7FC] border border-[#E8E4EF]">
-                      <div className="text-[11.5px] text-[#777287]">จับคู่ไว้แล้ว</div>
-                      <div className="font-mono font-bold text-[18px] text-[#292638]">
-                        {retroPreview.alreadyMatchedCount ?? 0}
+                    <div className="p-3 rounded-lg bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)]">
+                      <div className="text-[11.5px] text-[var(--iw-text-muted)]">จับคู่ไว้แล้ว</div>
+                      <div className="font-mono tabular-nums font-bold text-[18px] text-[var(--iw-text)]">
+                        {Number(retroPreview.alreadyMatchedCount ?? 0).toLocaleString('th-TH')}
                       </div>
                     </div>
-                    <div className="p-3 rounded-lg bg-[#FDF2F4] border border-[#C74455]/20">
-                      <div className="text-[11.5px] text-[#777287]">ติดขัดชนซ้ำ</div>
-                      <div className="font-mono font-bold text-[18px] text-[#C74455]">
-                        {retroPreview.blockedByConflictCount ?? 0}
+                    <div className="p-3 rounded-lg bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/20">
+                      <div className="text-[11.5px] text-[var(--iw-text-muted)]">ติดขัดชนซ้ำ</div>
+                      <div className="font-mono tabular-nums font-bold text-[18px] text-[var(--iw-danger-fg)]">
+                        {Number(retroPreview.blockedByConflictCount ?? 0).toLocaleString('th-TH')}
                       </div>
                     </div>
-                    <div className="p-3 rounded-lg bg-[#FEF7EA] border border-[#B87516]/20">
-                      <div className="text-[11.5px] text-[#777287]">ยังค้างนอกช่วง</div>
-                      <div className="font-mono font-bold text-[18px] text-[#B87516]">
-                        {retroPreview.outOfRangeRemainingUnmatchedCount ?? 0}
+                    <div className="p-3 rounded-lg bg-[var(--iw-warning-soft)] border border-[var(--iw-warning)]/20">
+                      <div className="text-[11.5px] text-[var(--iw-text-muted)]">ยังค้างนอกช่วง</div>
+                      <div className="font-mono tabular-nums font-bold text-[18px] text-[var(--iw-warning-fg)]">
+                        {Number(retroPreview.outOfRangeRemainingUnmatchedCount ?? 0).toLocaleString('th-TH')}
                       </div>
                     </div>
                   </div>
@@ -1473,13 +1475,13 @@ export function PersonnelView({
                   {!retroPreview.canApprove ? (
                     <div
                       role="alert"
-                      className="p-4 rounded-xl bg-[#FDF2F4] border border-[#C74455]/30 space-y-2"
+                      className="p-4 rounded-xl bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/30 space-y-2"
                     >
-                      <div className="font-bold text-[#C74455] text-[13.5px] flex items-center gap-2">
+                      <div className="font-bold text-[var(--iw-danger-fg)] text-[13.5px] flex items-center gap-2">
                         <AlertTriangle className="w-4 h-4 shrink-0" />
                         <span>ไม่อนุญาตให้อนุมัติ: พบการถือครองรหัสสแกนซ้ำซ้อนในช่วงเวลาดังกล่าว</span>
                       </div>
-                      <div className="text-[12.5px] text-[#292638] space-y-1">
+                      <div className="text-[12.5px] text-[var(--iw-text)] space-y-1">
                         {(retroPreview.conflicts || []).map((c: any, idx: number) => (
                           <div key={idx} className="font-mono">
                             • รหัสบุคลากร {c.person_id} ({c.full_name}) ถือครองรหัสนี้ช่วง{' '}
@@ -1506,24 +1508,24 @@ export function PersonnelView({
                         />
                       </div>
 
-                      <label className="flex items-center gap-2 text-[13px] text-[#292638] cursor-pointer select-none">
+                      <label className="flex items-center gap-2 text-[13px] text-[var(--iw-text)] cursor-pointer select-none">
                         <input
                           type="checkbox"
                           checked={retroReprocess}
                           onChange={(e) => setRetroReprocess(e.target.checked)}
-                          className="w-4 h-4 accent-[#8066B5]"
+                          className="w-4 h-4 accent-[var(--iw-primary)]"
                         />
                         <span>ประมวลผลตารางเวรและเวลาปฏิบัติงานในช่วงวันที่ได้รับผลกระทบให้อัตโนมัติ</span>
                       </label>
 
-                      <label className="flex items-start gap-2.5 p-3 rounded-xl border border-[#D8D1E6] bg-[#F8F7FC] cursor-pointer select-none">
+                      <label className="flex items-start gap-2.5 p-3 rounded-xl border border-[var(--iw-border-strong)] bg-[var(--iw-surface-subtle)] cursor-pointer select-none">
                         <input
                           type="checkbox"
                           checked={retroImpactAck}
                           onChange={(e) => setRetroImpactAck(e.target.checked)}
-                          className="w-4 h-4 mt-0.5 accent-[#8066B5]"
+                          className="w-4 h-4 mt-0.5 accent-[var(--iw-primary)]"
                         />
-                        <span className="text-[13px] font-medium text-[#292638]">
+                        <span className="text-[13px] font-medium text-[var(--iw-text)]">
                           ข้าพเจ้ารับทราบผลกระทบของการปรับวันที่มีผลย้อนหลัง การจับคู่สแกนค้าง และการประมวลผลเวลาปฏิบัติงานใหม่แล้ว
                         </span>
                       </label>
@@ -1543,7 +1545,7 @@ export function PersonnelView({
                         />
                       </div>
 
-                      <div className="flex justify-end gap-2 pt-2 border-t border-[#E8E4EF]">
+                      <div className="flex justify-end gap-2 pt-2 border-t border-[var(--iw-border)]">
                         <button
                           type="button"
                           disabled={retroSubmitting}
@@ -1578,7 +1580,7 @@ export function PersonnelView({
               {retroError && (
                 <div
                   role="alert"
-                  className="p-3 rounded-lg bg-[#FDF2F4] border border-[#C74455]/25 text-[#C74455] text-[13px] font-medium flex items-start gap-2"
+                  className="p-3 rounded-lg bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/25 text-[var(--iw-danger-fg)] text-[13px] font-medium flex items-start gap-2"
                 >
                   <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                   <span>{retroError}</span>
@@ -1622,7 +1624,7 @@ export function PersonnelView({
                 onClick={handlePreviewGoLive}
                 className="ent-btn-secondary h-10"
               >
-                <ShieldCheck className="w-4 h-4 text-[#8066B5]" />
+                <ShieldCheck className="w-4 h-4 text-[var(--iw-primary)]" />
                 <span>
                   {goLivePreviewLoading
                     ? 'กำลังจำลองผลกระทบ...'
@@ -1632,24 +1634,24 @@ export function PersonnelView({
             </div>
 
             {goLivePreview && (
-              <div className="space-y-4 border-t border-[#E8E4EF] pt-4">
+              <div className="space-y-4 border-t border-[var(--iw-border)] pt-4">
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                  <div className="p-3 rounded-lg bg-[#F1ECFA] border border-[#8066B5]/25">
-                    <div className="text-[11.5px] text-[#4E3978]">บุคลากรที่จะปรับวันที่มีผล</div>
-                    <div className="font-mono font-bold text-[18px] text-[#4E3978]">
-                      {goLivePreview.eligibleMappingsCount ?? 0} คน
+                  <div className="p-3 rounded-lg bg-[var(--iw-primary-soft)] border border-[var(--iw-primary)]/25">
+                    <div className="text-[11.5px] text-[var(--iw-primary-deep)]">บุคลากรที่จะปรับวันที่มีผล</div>
+                    <div className="font-mono tabular-nums font-bold text-[18px] text-[var(--iw-primary-deep)]">
+                      {Number(goLivePreview.eligibleMappingsCount ?? 0).toLocaleString('th-TH')} คน
                     </div>
                   </div>
-                  <div className="p-3 rounded-lg bg-[#EEF8F4] border border-[#198568]/20">
-                    <div className="text-[11.5px] text-[#777287]">สแกนย้อนหลังที่จะจับคู่ได้</div>
-                    <div className="font-mono font-bold text-[18px] text-[#198568]">
-                      {goLivePreview.totalWillMatchScans ?? 0} รายการ
+                  <div className="p-3 rounded-lg bg-[var(--iw-success-soft)] border border-[var(--iw-success)]/20">
+                    <div className="text-[11.5px] text-[var(--iw-text-muted)]">สแกนย้อนหลังที่จะจับคู่ได้</div>
+                    <div className="font-mono tabular-nums font-bold text-[18px] text-[var(--iw-success-fg)]">
+                      {Number(goLivePreview.totalWillMatchScans ?? 0).toLocaleString('th-TH')} รายการ
                     </div>
                   </div>
-                  <div className="p-3 rounded-lg bg-[#FDF2F4] border border-[#C74455]/20">
-                    <div className="text-[11.5px] text-[#777287]">รหัสสแกนชนซ้ำ</div>
-                    <div className="font-mono font-bold text-[18px] text-[#C74455]">
-                      {goLivePreview.conflictCount ?? 0} รายการ
+                  <div className="p-3 rounded-lg bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/20">
+                    <div className="text-[11.5px] text-[var(--iw-text-muted)]">รหัสสแกนชนซ้ำ</div>
+                    <div className="font-mono tabular-nums font-bold text-[18px] text-[var(--iw-danger-fg)]">
+                      {Number(goLivePreview.conflictCount ?? 0).toLocaleString('th-TH')} รายการ
                     </div>
                   </div>
                 </div>
@@ -1657,13 +1659,13 @@ export function PersonnelView({
                 {!goLivePreview.canExecute ? (
                   <div
                     role="alert"
-                    className="p-4 rounded-xl bg-[#FDF2F4] border border-[#C74455]/30 text-[13px] text-[#C74455] space-y-1"
+                    className="p-4 rounded-xl bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/30 text-[13px] text-[var(--iw-danger-fg)] space-y-1"
                   >
                     <div className="font-bold">
                       ไม่สามารถดำเนินการได้: พบรหัสสแกนชนซ้ำหรือไม่มีรายการที่ต้องปรับย้อนหลัง
                     </div>
                     {(goLivePreview.conflicts || []).map((c: any, idx: number) => (
-                      <div key={idx} className="font-mono text-[#292638]">
+                      <div key={idx} className="font-mono text-[var(--iw-text)]">
                         • FINGLE_ID {c.fingleId}: {c.personId} ชนกับ {c.conflictingPersonId} (
                         {c.conflictingFullName})
                       </div>
@@ -1685,14 +1687,14 @@ export function PersonnelView({
                       />
                     </div>
 
-                    <label className="flex items-start gap-2.5 p-3 rounded-xl border border-[#D8D1E6] bg-[#F8F7FC] cursor-pointer select-none">
+                    <label className="flex items-start gap-2.5 p-3 rounded-xl border border-[var(--iw-border-strong)] bg-[var(--iw-surface-subtle)] cursor-pointer select-none">
                       <input
                         type="checkbox"
                         checked={goLiveAck}
                         onChange={(e) => setGoLiveAck(e.target.checked)}
-                        className="w-4 h-4 mt-0.5 accent-[#8066B5]"
+                        className="w-4 h-4 mt-0.5 accent-[var(--iw-primary)]"
                       />
-                      <span className="text-[13px] font-medium text-[#292638]">
+                      <span className="text-[13px] font-medium text-[var(--iw-text)]">
                         ข้าพเจ้ารับทราบว่าระบบจะปรับวันที่มีผลเริ่มต้นเป็น {formatThaiDate(goLiveStartDate)}{' '}
                         จับคู่ข้อมูลสแกนย้อนหลัง และประมวลผลตารางเวรใหม่โดยเก็บบันทึก Audit Log ครบถ้วน
                       </span>
@@ -1713,7 +1715,7 @@ export function PersonnelView({
                       />
                     </div>
 
-                    <div className="flex justify-end gap-2 pt-2 border-t border-[#E8E4EF]">
+                    <div className="flex justify-end gap-2 pt-2 border-t border-[var(--iw-border)]">
                       <button
                         type="button"
                         disabled={goLiveSubmitting}
@@ -1748,7 +1750,7 @@ export function PersonnelView({
             {goLiveError && (
               <div
                 role="alert"
-                className="p-3 rounded-lg bg-[#FDF2F4] border border-[#C74455]/25 text-[#C74455] text-[13px] font-medium flex items-start gap-2"
+                className="p-3 rounded-lg bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/25 text-[var(--iw-danger-fg)] text-[13px] font-medium flex items-start gap-2"
               >
                 <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>{goLiveError}</span>
@@ -1776,7 +1778,7 @@ export function PersonnelView({
                 className="ent-btn-secondary"
               >
                 <span>ดูประวัติการลงเวลา</span>
-                <ArrowRight className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
+                <ArrowRight className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
               </button>
             ) : (
               <span />
@@ -1793,9 +1795,9 @@ export function PersonnelView({
       >
         {selectedPersonnel && (
           <div className="space-y-4">
-            <div className="p-4 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] space-y-2">
+            <div className="p-4 rounded-xl bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)] space-y-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[12px] font-semibold text-[#777287]">สถานะการเชื่อมโยงรหัสสแกน</span>
+                <span className="text-[12px] font-semibold text-[var(--iw-text-muted)]">สถานะการเชื่อมโยงรหัสสแกน</span>
                 <StatusBadge
                   tone={selectedPersonnel.mapping_status === 'VALID' ? 'success' : 'danger'}
                   label={
@@ -1810,53 +1812,53 @@ export function PersonnelView({
                 />
               </div>
               {selectedPersonnel.mapping_issue_detail && (
-                <div className="text-[12.5px] text-[#C74455] font-medium">
+                <div className="text-[12.5px] text-[var(--iw-danger-fg)] font-medium">
                   {selectedPersonnel.mapping_issue_detail}
                 </div>
               )}
             </div>
 
-            <dl className="divide-y divide-[#E8E4EF] text-[13.5px]">
+            <dl className="divide-y divide-[var(--iw-border)] text-[13.5px]">
               <div className="py-2.5 flex justify-between gap-4">
-                <dt className="text-[#777287]">รหัสบุคลากร (PERSON_ID)</dt>
-                <dd className="font-mono font-semibold text-[#292638] tabular-nums">
+                <dt className="text-[var(--iw-text-muted)]">รหัสบุคลากร (PERSON_ID)</dt>
+                <dd className="font-mono font-semibold text-[var(--iw-text)] tabular-nums">
                   {selectedPersonnel.person_id}
                 </dd>
               </div>
               <div className="py-2.5 flex justify-between gap-4">
-                <dt className="text-[#777287]">รหัสสแกนลายนิ้วมือ (FINGLE_ID)</dt>
-                <dd className="font-mono font-semibold text-[#4E3978] tabular-nums">
+                <dt className="text-[var(--iw-text-muted)]">รหัสสแกนลายนิ้วมือ (FINGLE_ID)</dt>
+                <dd className="font-mono font-semibold text-[var(--iw-primary-deep)] tabular-nums">
                   {selectedPersonnel.fingle_id || 'ยังไม่ระบุ'}
                 </dd>
               </div>
               <div className="py-2.5 flex justify-between gap-4">
-                <dt className="text-[#777287]">ตำแหน่ง</dt>
-                <dd className="font-medium text-[#292638] text-right">
+                <dt className="text-[var(--iw-text-muted)]">ตำแหน่ง</dt>
+                <dd className="font-medium text-[var(--iw-text)] text-right">
                   {selectedPersonnel.position_name || '—'}
                 </dd>
               </div>
               <div className="py-2.5 flex justify-between gap-4">
-                <dt className="text-[#777287]">กลุ่มงาน / หน่วยงาน</dt>
-                <dd className="font-medium text-[#292638] text-right">
+                <dt className="text-[var(--iw-text-muted)]">กลุ่มงาน / หน่วยงาน</dt>
+                <dd className="font-medium text-[var(--iw-text)] text-right">
                   {selectedPersonnel.department_name || '—'}
                 </dd>
               </div>
               <div className="py-2.5 flex justify-between gap-4">
-                <dt className="text-[#777287]">ประเภทบุคลากร</dt>
-                <dd className="font-medium text-[#292638] text-right">
+                <dt className="text-[var(--iw-text-muted)]">ประเภทบุคลากร</dt>
+                <dd className="font-medium text-[var(--iw-text)] text-right">
                   {selectedPersonnel.personnel_type_name || '—'}
                 </dd>
               </div>
               <div className="py-2.5 flex justify-between gap-4">
-                <dt className="text-[#777287]">สถานะปฏิบัติงาน</dt>
-                <dd className="font-medium text-[#292638]">
+                <dt className="text-[var(--iw-text-muted)]">สถานะปฏิบัติงาน</dt>
+                <dd className="font-medium text-[var(--iw-text)]">
                   {Number(selectedPersonnel.is_active) === 0 ? 'ไม่ปฏิบัติงาน' : 'ปฏิบัติงานปกติ'}
                 </dd>
               </div>
               {selectedPersonnel.synced_at && (
                 <div className="py-2.5 flex justify-between gap-4">
-                  <dt className="text-[#777287]">ซิงก์จาก HOSOffice ล่าสุด</dt>
-                  <dd className="font-mono text-[12.5px] text-[#5D576E] tabular-nums">
+                  <dt className="text-[var(--iw-text-muted)]">ซิงก์จาก HOSOffice ล่าสุด</dt>
+                  <dd className="font-mono text-[12.5px] text-[var(--iw-text-secondary)] tabular-nums">
                     {formatThaiDateTime(selectedPersonnel.synced_at)}
                   </dd>
                 </div>

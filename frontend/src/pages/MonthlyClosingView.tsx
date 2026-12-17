@@ -193,7 +193,7 @@ export function MonthlyClosingView({
               onClick={loadData}
               className="ent-btn-secondary"
             >
-              <RefreshCw className={`w-4 h-4 text-[#8066B5] ${loading ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-4 h-4 text-[var(--iw-primary)] ${loading ? 'animate-spin' : ''}`} />
               <span>ตรวจสอบความพร้อมใหม่</span>
             </button>
             {isClosed && userRole === 'ADMIN' && (
@@ -202,7 +202,7 @@ export function MonthlyClosingView({
                 onClick={() => setReopenModalOpen(true)}
                 className="ent-btn-secondary"
               >
-                <Unlock className="w-4 h-4 text-[#B87516]" />
+                <Unlock className="w-4 h-4 text-[var(--iw-warning-fg)]" />
                 <span>เปิดรอบเดือนใหม่ (ADMIN)</span>
               </button>
             )}
@@ -246,7 +246,7 @@ export function MonthlyClosingView({
 
         {!isClosed && (
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[12.5px] text-[#777287] mr-1">เปลี่ยนสถานะงวด:</span>
+            <span className="text-[12.5px] text-[var(--iw-text-secondary)] mr-1">เปลี่ยนสถานะงวด:</span>
             <button
               type="button"
               disabled={updatingStatus || currentStatus === 'REVIEWING'}
@@ -321,7 +321,7 @@ export function MonthlyClosingView({
       {/* Blocking Issues vs Warnings Panels */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         <section className="his-surface overflow-hidden flex flex-col">
-          <div className="px-5 py-4 border-b border-[#E8E4EF] flex items-center justify-between gap-2">
+          <div className="px-5 py-4 border-b border-[var(--iw-border)] flex items-center justify-between gap-2">
             <SectionHeader
               title={`รายการติดขัดที่ต้องแก้ไขก่อนปิดรอบ (${blockingIssues.length} หัวข้อ)`}
               subtitle="หากยังมีหัวข้อติดขัด ปุ่มปิดรอบเดือนจะถูกปิดกั้นเพื่อป้องกันข้อมูลไม่ครบ"
@@ -331,21 +331,21 @@ export function MonthlyClosingView({
             {loading ? (
               <TableLoadingSkeleton rows={3} cols={2} />
             ) : blockingIssues.length === 0 ? (
-              <div className="p-4 rounded-xl bg-[#EEF8F4] border border-[#198568]/20 text-[13.5px] text-[#198568] font-medium flex items-center gap-2">
+              <div className="p-4 rounded-xl bg-[var(--iw-success-soft)] border border-[var(--iw-success)]/25 text-[13.5px] text-[var(--iw-success-fg)] font-medium flex items-center gap-2">
                 <CheckCircle2 className="w-5 h-5 shrink-0" />
                 <span>ไม่พบรายการติดขัด งวดเดือนนี้พร้อมสำหรับการปิดรอบและล็อกข้อมูล</span>
               </div>
             ) : (
-              <div className="divide-y divide-[#E8E4EF] -my-2">
+              <div className="divide-y divide-[var(--iw-border)] -my-2">
                 {blockingIssues.map((issue) => (
                   <div key={issue.code} className="py-3 flex items-center justify-between gap-3">
                     <div className="flex items-start gap-2.5 min-w-0">
-                      <AlertCircle className="w-4 h-4 text-[#C74455] shrink-0 mt-0.5" />
+                      <AlertCircle className="w-4 h-4 text-[var(--iw-danger-fg)] shrink-0 mt-0.5" />
                       <div>
-                        <div className="font-semibold text-[13.5px] text-[#292638]">
+                        <div className="font-semibold text-[13.5px] text-[var(--iw-text)]">
                           {issue.labelThai}
                         </div>
-                        <div className="font-mono text-[12px] text-[#C74455] font-bold">
+                        <div className="font-mono text-[12px] text-[var(--iw-danger-fg)] font-bold">
                           จำนวน {issue.count} รายการ ({issue.code})
                         </div>
                       </div>
@@ -357,7 +357,7 @@ export function MonthlyClosingView({
                         className="ent-btn-secondary h-8 px-3 text-[12px] shrink-0"
                       >
                         <span>แก้ไข</span>
-                        <ArrowRight className="w-3.5 h-3.5 text-[#8066B5]" />
+                        <ArrowRight className="w-3.5 h-3.5 text-[var(--iw-primary)]" />
                       </button>
                     )}
                   </div>
@@ -368,7 +368,7 @@ export function MonthlyClosingView({
         </section>
 
         <section className="his-surface overflow-hidden flex flex-col">
-          <div className="px-5 py-4 border-b border-[#E8E4EF]">
+          <div className="px-5 py-4 border-b border-[var(--iw-border)]">
             <SectionHeader
               title={`คำเตือนและข้อสังเกต (${warnings.length} หัวข้อ)`}
               subtitle="รายการเพื่อการสอบทานเพิ่มเติมก่อนยืนยันปิดงวด"
@@ -378,20 +378,20 @@ export function MonthlyClosingView({
             {loading ? (
               <TableLoadingSkeleton rows={3} cols={2} />
             ) : warnings.length === 0 ? (
-              <div className="p-4 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] text-[13.5px] text-[#777287]">
+              <div className="p-4 rounded-xl bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)] text-[13.5px] text-[var(--iw-text-secondary)]">
                 ไม่มีคำเตือนเพิ่มเติมสำหรับงวดเดือน {selectedYm}
               </div>
             ) : (
-              <div className="divide-y divide-[#E8E4EF] -my-2">
+              <div className="divide-y divide-[var(--iw-border)] -my-2">
                 {warnings.map((w) => (
                   <div key={w.code} className="py-3 flex items-center justify-between gap-3">
                     <div className="flex items-start gap-2.5 min-w-0">
-                      <AlertTriangle className="w-4 h-4 text-[#B87516] shrink-0 mt-0.5" />
+                      <AlertTriangle className="w-4 h-4 text-[var(--iw-warning-fg)] shrink-0 mt-0.5" />
                       <div>
-                        <div className="font-semibold text-[13.5px] text-[#292638]">
+                        <div className="font-semibold text-[13.5px] text-[var(--iw-text)]">
                           {w.labelThai}
                         </div>
-                        <div className="font-mono text-[12px] text-[#B87516] font-bold">
+                        <div className="font-mono text-[12px] text-[var(--iw-warning-fg)] font-bold">
                           จำนวน {w.count} รายการ ({w.code})
                         </div>
                       </div>
@@ -403,7 +403,7 @@ export function MonthlyClosingView({
                         className="ent-btn-secondary h-8 px-3 text-[12px] shrink-0"
                       >
                         <span>ตรวจสอบ</span>
-                        <ArrowRight className="w-3.5 h-3.5 text-[#8066B5]" />
+                        <ArrowRight className="w-3.5 h-3.5 text-[var(--iw-primary)]" />
                       </button>
                     )}
                   </div>
@@ -416,8 +416,8 @@ export function MonthlyClosingView({
 
       {/* Period Closing History Table */}
       <div className="his-surface overflow-hidden">
-        <div className="px-5 py-4 border-b border-[#E8E4EF] bg-[#F8F7FC]">
-          <h2 className="text-[16px] font-bold text-[#292638]">
+        <div className="px-5 py-4 border-b border-[var(--iw-border)] bg-[var(--iw-surface-subtle)]">
+          <h2 className="text-[16px] font-bold text-[var(--iw-text)]">
             ประวัติการเปลี่ยนสถานะ ปิดรอบ และเปิดรอบเดือนใหม่ ({periodHistory.length} รายการ)
           </h2>
         </div>
@@ -439,16 +439,16 @@ export function MonthlyClosingView({
               ) : (
                 periodHistory.map((h) => (
                   <tr key={h.id}>
-                    <td className="font-mono tabular-nums text-[#777287] whitespace-nowrap">
+                    <td className="font-mono tabular-nums text-[var(--iw-text-secondary)] whitespace-nowrap">
                       {formatThaiDateTime(h.acted_at || h.created_at)}
                     </td>
-                    <td className="font-mono font-bold text-[#292638]">{h.period_ym}</td>
-                    <td className="font-mono text-[12px] text-[#4E3978]">{h.action_type}</td>
+                    <td className="font-mono font-bold text-[var(--iw-text)]">{h.period_ym}</td>
+                    <td className="font-mono text-[12px] text-[var(--iw-primary-deep)]">{h.action_type}</td>
                     <td className="font-mono text-[12.5px]">
                       {h.previous_status} → <strong>{h.new_status}</strong>
                     </td>
                     <td>{h.reason || '—'}</td>
-                    <td className="font-mono text-[#777287]">{h.acted_by}</td>
+                    <td className="font-mono text-[var(--iw-text-secondary)]">{h.acted_by}</td>
                   </tr>
                 ))
               )}
@@ -477,7 +477,7 @@ export function MonthlyClosingView({
               className="ent-input w-full"
             />
           </div>
-          <div className="flex flex-col-reverse sm:flex-row justify-end gap-2.5 pt-3 border-t border-[#E8E4EF]">
+          <div className="flex flex-col-reverse sm:flex-row justify-end gap-2.5 pt-3 border-t border-[var(--iw-border)]">
             <button
               type="button"
               disabled={closing}
@@ -522,7 +522,7 @@ export function MonthlyClosingView({
               className="ent-input w-full py-2"
             />
           </div>
-          <div className="flex flex-col-reverse sm:flex-row justify-end gap-2.5 pt-3 border-t border-[#E8E4EF]">
+          <div className="flex flex-col-reverse sm:flex-row justify-end gap-2.5 pt-3 border-t border-[var(--iw-border)]">
             <button
               type="button"
               disabled={reopening}

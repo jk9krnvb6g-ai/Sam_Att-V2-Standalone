@@ -101,7 +101,7 @@ export function DashboardView({
   const [rankSortKey, setRankSortKey] = useState('totalLateMinutes');
   const [rankSortDir, setRankSortDir] = useState<'ASC' | 'DESC'>('DESC');
   const [rankPage, setRankPage] = useState(1);
-  const [rankPageSize, setRankPageSize] = useState<PageSizeOption>(10);
+  const [rankPageSize, setRankPageSize] = useState<PageSizeOption>(25);
 
   const [drillModal, setDrillModal] = useState<{
     title: string;
@@ -250,7 +250,7 @@ export function DashboardView({
     ? data.availablePersonnelTypes
     : [];
   const [drillPage, setDrillPage] = useState(1);
-  const [drillPageSize, setDrillPageSize] = useState<PageSizeOption>(10);
+  const [drillPageSize, setDrillPageSize] = useState<PageSizeOption>(25);
 
   function handleSortRanking(key: string) {
     if (rankSortKey === key) {
@@ -1023,14 +1023,14 @@ export function DashboardView({
                   {statusMissingOutCount > 0 && (
                     <div
                       style={{ width: `${(statusMissingOutCount / totalShiftsSafe) * 100}%` }}
-                      className="bg-[#E5A93C] transition-all"
+                      className="bg-[var(--iw-warning)]/75 transition-all"
                       title={`ไม่สแกนออกงาน: ${statusMissingOutCount} เวร (${missingOutPct}%)`}
                     />
                   )}
                   {statusMissingInCount > 0 && (
                     <div
                       style={{ width: `${(statusMissingInCount / totalShiftsSafe) * 100}%` }}
-                      className="bg-[#D97757] transition-all"
+                      className="bg-[var(--iw-special)] transition-all"
                       title={`ไม่สแกนเข้างาน: ${statusMissingInCount} เวร (${missingInPct}%)`}
                     />
                   )}
@@ -1071,7 +1071,7 @@ export function DashboardView({
                     },
                     {
                       filter: 'MISSING_CHECKOUT' as DrillFilterType,
-                      barClass: 'bg-[#E5A93C]',
+                      barClass: 'bg-[var(--iw-warning)]/75',
                       label: 'ไม่สแกนออกงาน',
                       sub:
                         statusMissingOutAndLateCount > 0
@@ -1115,7 +1115,7 @@ export function DashboardView({
                       <span
                         className={`text-[13px] font-mono font-bold tabular-nums shrink-0 ${item.toneClass}`}
                       >
-                        {item.count} ({item.pct}%)
+                        {item.count.toLocaleString('th-TH')} ({item.pct}%)
                       </span>
                     </button>
                   ))}
@@ -1129,13 +1129,13 @@ export function DashboardView({
                       className="w-full py-3 flex items-center justify-between gap-3 text-left hover:bg-[var(--iw-surface-hover)] px-2 -mx-2 rounded-md transition-colors cursor-pointer"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <span className="w-1.5 h-4 rounded-xs bg-[#D97757] shrink-0" />
+                        <span className="w-1.5 h-4 rounded-xs bg-[var(--iw-special)] shrink-0" />
                         <span className="text-[13.5px] font-medium text-[var(--iw-text)]">
                           ไม่สแกนเข้างาน
                         </span>
                       </div>
                       <span className="text-[13px] font-mono font-bold text-[var(--iw-danger-fg)] tabular-nums shrink-0">
-                        {statusMissingInCount} ({missingInPct}%)
+                        {statusMissingInCount.toLocaleString('th-TH')} ({missingInPct}%)
                       </span>
                     </button>
                   )}

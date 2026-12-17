@@ -185,7 +185,7 @@ function renderUsageStatus(rs: any) {
           compact
         />
         {rs.unmatched_reason_thai && (
-          <div className="text-[12px] text-[#C74455] leading-snug font-medium">
+          <div className="text-[12px] text-[var(--iw-danger-fg)] leading-snug font-medium">
             สาเหตุ: {rs.unmatched_reason_thai}
           </div>
         )}
@@ -250,7 +250,7 @@ export function RawScansView({
   const [historyItems, setHistoryItems] = useState<any[]>([]);
   const [historyTotal, setHistoryTotal] = useState(0);
   const [historyPage, setHistoryPage] = useState(1);
-  const [historyPageSize, setHistoryPageSize] = useState<PageSizeOption>(10);
+  const [historyPageSize, setHistoryPageSize] = useState<PageSizeOption>(25);
   const [selectedSyncRunDetail, setSelectedSyncRunDetail] = useState<any | null>(null);
 
   // Immediate Scanner Sync Controls + Confirm & Reauth & Progress Dialog
@@ -283,7 +283,7 @@ export function RawScansView({
   const [sortKey, setSortKey] = useState('canonical_bkk_time');
   const [sortDir, setSortDir] = useState<'ASC' | 'DESC'>('DESC');
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState<PageSizeOption>(10);
+  const [pageSize, setPageSize] = useState<PageSizeOption>(25);
 
   // Raw Scan Payload Drawer
   const [selectedScanModal, setSelectedScanModal] = useState<any | null>(null);
@@ -1117,13 +1117,13 @@ export function RawScansView({
         meta={
           mode === 'rawScans' ? (
             <>
-              <span className="inline-flex items-center gap-1.5 text-[#4E3978] font-semibold">
-                <ShieldCheck className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
+              <span className="inline-flex items-center gap-1.5 text-[var(--iw-primary-deep)] font-semibold">
+                <ShieldCheck className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
                 คุ้มครองข้อมูลต้นฉบับ (Read-Only Immutable)
               </span>
               <span aria-hidden="true">·</span>
               <span className="tabular-nums">
-                รอเชื่อมโยงรหัสสแกน: <strong className={unmatchedRawCount > 0 ? 'text-[#C74455]' : 'text-[#292638]'}>{unmatchedRawCount} รายการ</strong>
+                รอเชื่อมโยงรหัสสแกน: <strong className={unmatchedRawCount > 0 ? 'text-[var(--iw-danger-fg)]' : 'text-[var(--iw-text)]'}>{unmatchedRawCount.toLocaleString('th-TH')} รายการ</strong>
               </span>
             </>
           ) : undefined
@@ -1155,7 +1155,7 @@ export function RawScansView({
 
       <ErrorBanner error={error} onRetry={() => loadData(true)} />
       {notice && (
-        <div className="px-4 py-3 rounded-xl bg-[#EEF8F4] border border-[#198568]/25 text-[13.5px] text-[#198568] flex items-center justify-between gap-3">
+        <div className="px-4 py-3 rounded-xl bg-[var(--iw-success-soft)] border border-[var(--iw-success)]/25 text-[13.5px] text-[var(--iw-success-fg)] flex items-center justify-between gap-3">
           <span className="font-medium">{notice}</span>
           <button
             type="button"
@@ -1385,12 +1385,12 @@ export function RawScansView({
           {/* Phase 4: 4-Dimension Scanner Command Strip */}
           <section
             aria-label="สรุปคำสั่งและสถานะเครื่องสแกน 4 มิติ"
-            className="his-surface px-4 py-3 bg-[#F8F7FC] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-[12.5px]"
+            className="his-surface px-4 py-3 bg-[var(--iw-surface-subtle)] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-[12.5px]"
           >
-            <div className="flex items-center justify-between gap-2 lg:border-r lg:border-[#E8E4EF] lg:pr-3">
+            <div className="flex items-center justify-between gap-2 lg:border-r lg:border-[var(--iw-border)] lg:pr-3">
               <div>
-                <div className="text-[11px] font-semibold text-[#777287]">1. สถานะเปิดใช้งานซิงก์</div>
-                <div className="font-bold text-[#292638] font-mono tabular-nums">
+                <div className="text-[11px] font-semibold text-[var(--iw-text-muted)]">1. สถานะเปิดใช้งานซิงก์</div>
+                <div className="font-bold text-[var(--iw-text)] font-mono tabular-nums">
                   {activeDevicesCount} / {devices.length} เครื่องเปิดใช้งาน
                 </div>
               </div>
@@ -1400,20 +1400,20 @@ export function RawScansView({
                 label={activeDevicesCount > 0 ? 'ACTIVE' : 'OFF'}
               />
             </div>
-            <div className="flex items-center justify-between gap-2 lg:border-r lg:border-[#E8E4EF] lg:pr-3">
+            <div className="flex items-center justify-between gap-2 lg:border-r lg:border-[var(--iw-border)] lg:pr-3">
               <div className="min-w-0">
-                <div className="text-[11px] font-semibold text-[#777287]">2. ผลเชื่อมต่อ/รันล่าสุด</div>
-                <div className="font-bold text-[#292638] truncate">
+                <div className="text-[11px] font-semibold text-[var(--iw-text-muted)]">2. ผลเชื่อมต่อ/รันล่าสุด</div>
+                <div className="font-bold text-[var(--iw-text)] truncate">
                   {historyItems[0]
                     ? `${historyItems[0].status} (${formatThaiDateTime(historyItems[0].started_at)})`
                     : 'ยังไม่มีประวัติการรัน'}
                 </div>
               </div>
             </div>
-            <div className="flex items-center justify-between gap-2 lg:border-r lg:border-[#E8E4EF] lg:pr-3">
+            <div className="flex items-center justify-between gap-2 lg:border-r lg:border-[var(--iw-border)] lg:pr-3">
               <div>
-                <div className="text-[11px] font-semibold text-[#777287]">3. ตารางเวลารอบอัตโนมัติ</div>
-                <div className="font-bold text-[#292638]">
+                <div className="text-[11px] font-semibold text-[var(--iw-text-muted)]">3. ตารางเวลารอบอัตโนมัติ</div>
+                <div className="font-bold text-[var(--iw-text)]">
                   {autoSyncEnabled
                     ? `อัตโนมัติทุก ${autoSyncIntervalMinutes} นาที`
                     : `กำหนดเวลาคงที่ ${activeSchedulesCount} รอบ/วัน`}
@@ -1422,22 +1422,22 @@ export function RawScansView({
             </div>
             <div className="flex items-center justify-between gap-2">
               <div>
-                <div className="text-[11px] font-semibold text-[#777287]">4. นาฬิกาเครื่อง & อัตโนมัติ</div>
+                <div className="text-[11px] font-semibold text-[var(--iw-text-muted)]">4. นาฬิกาเครื่อง & อัตโนมัติ</div>
                 <div className="flex flex-wrap items-center gap-2 mt-0.5">
                   <button
                     type="button"
                     onClick={() => setActiveScannerTab('TIME_MANAGEMENT')}
-                    className="text-[12px] font-semibold text-[#4E3978] hover:underline cursor-pointer"
+                    className="text-[12px] font-semibold text-[var(--iw-primary-deep)] hover:underline cursor-pointer"
                   >
                     ตรวจเวลาเครื่อง
                   </button>
                   {onNavigate && (
                     <>
-                      <span className="text-[#D8D1E6]" aria-hidden="true">·</span>
+                      <span className="text-[var(--iw-border-strong)]" aria-hidden="true">·</span>
                       <button
                         type="button"
                         onClick={() => onNavigate('automation')}
-                        className="text-[12px] font-semibold text-[#8066B5] hover:text-[#4E3978] inline-flex items-center gap-1 cursor-pointer"
+                        className="text-[12px] font-semibold text-[var(--iw-primary)] hover:text-[var(--iw-primary-deep)] inline-flex items-center gap-1 cursor-pointer"
                       >
                         <Cpu className="w-3.5 h-3.5" aria-hidden="true" />
                         <span>ศูนย์อัตโนมัติ</span>
@@ -1451,7 +1451,7 @@ export function RawScansView({
 
           {/* 4-Tab Underline Navigation Workspace */}
           <div className="his-surface overflow-hidden">
-            <div className="px-4 sm:px-6 bg-white">
+            <div className="px-4 sm:px-6 bg-[var(--iw-surface)]">
               <TabBar<ScannerTabKey>
                 variant="underline"
                 activeKey={activeScannerTab}
@@ -1494,7 +1494,7 @@ export function RawScansView({
                 แท็บ 1: ดึงข้อมูลสแกน (Step-by-step Sync Workspace)
                ================================================================= */}
             {activeScannerTab === 'SYNC' && (
-              <div className="divide-y divide-[#E8E4EF]">
+              <div className="divide-y divide-[var(--iw-border)]">
                 {/* Step 1: Select Sync Mode */}
                 <div className="p-5 sm:p-6 space-y-4">
                   <SectionHeader
@@ -1502,7 +1502,7 @@ export function RawScansView({
                     title="เลือกโหมดและช่วงเวลาที่ต้องการดึงข้อมูล"
                     subtitle="ระบบอ่านข้อมูลตามเวลาประเทศไทย (Asia/Bangkok) ตรวจสอบรายการซ้ำ และคำนวณเวลาปฏิบัติงานให้อัตโนมัติ"
                     actions={
-                      <span className="text-[12.5px] font-mono text-[#777287]">
+                      <span className="text-[12.5px] font-mono text-[var(--iw-text-muted)]">
                         UTC+07:00 · สูงสุด {maxSyncRangeDays} วัน/รอบ
                       </span>
                     }
@@ -1576,15 +1576,15 @@ export function RawScansView({
                           }}
                           className={`p-4 rounded-xl border text-left transition-colors disabled:opacity-60 cursor-pointer flex flex-col justify-between gap-2 ${
                             selected
-                              ? 'bg-[#F1ECFA] border-[#8066B5]'
-                              : 'bg-white border-[#E8E4EF] hover:border-[#8066B5]/50 hover:bg-[#F8F7FC]'
+                              ? 'bg-[var(--iw-primary-soft)] border-[var(--iw-primary)]'
+                              : 'bg-[var(--iw-surface)] border-[var(--iw-border)] hover:border-[var(--iw-primary)]/50 hover:bg-[var(--iw-surface-hover)]'
                           }`}
                         >
                           <div>
                             <div className="flex items-center justify-between gap-2">
                               <span
                                 className={`text-[14.5px] font-bold ${
-                                  selected ? 'text-[#4E3978]' : 'text-[#292638]'
+                                  selected ? 'text-[var(--iw-primary-deep)]' : 'text-[var(--iw-text)]'
                                 }`}
                               >
                                 {opt.title}
@@ -1592,19 +1592,19 @@ export function RawScansView({
                               <span
                                 className={`w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 ${
                                   selected
-                                    ? 'border-[#8066B5] bg-[#8066B5]'
-                                    : 'border-[#D8D1E6] bg-white'
+                                    ? 'border-[var(--iw-primary)] bg-[var(--iw-primary)]'
+                                    : 'border-[var(--iw-border-strong)] bg-[var(--iw-surface)]'
                                 }`}
                               >
                                 {selected && <span className="w-1.5 h-1.5 rounded-full bg-white" />}
                               </span>
                             </div>
-                            <p className="text-[12.5px] text-[#777287] mt-1 leading-snug">
+                            <p className="text-[12.5px] text-[var(--iw-text-muted)] mt-1 leading-snug">
                               {opt.desc}
                             </p>
                           </div>
                           {opt.badge && (
-                            <div className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-[#4E3978]">
+                            <div className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-[var(--iw-primary-deep)]">
                               <Lock className="w-3 h-3 shrink-0" />
                               <span>{opt.badge}</span>
                             </div>
@@ -1616,9 +1616,9 @@ export function RawScansView({
 
                   {/* Monthly Import Picker */}
                   {syncMode === 'MONTHLY' && (
-                    <div className="p-4 sm:p-5 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] space-y-3.5">
+                    <div className="p-4 sm:p-5 rounded-xl bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)] space-y-3.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-[13.5px] font-bold text-[#292638]">
+                        <span className="text-[13.5px] font-bold text-[var(--iw-text)]">
                           เลือกเดือนที่ต้องการดึงข้อมูลจากเครื่องสแกน (Asia/Bangkok)
                         </span>
                         <div className="flex flex-wrap items-center gap-1.5 text-[12.5px]">
@@ -1626,7 +1626,7 @@ export function RawScansView({
                             type="button"
                             disabled={syncingHardware}
                             onClick={() => setSyncYearMonth(roleSyncPolicy.currentYearMonth)}
-                            className="px-2.5 py-1 rounded-md bg-white border border-[#E8E4EF] hover:bg-[#F1ECFA] text-[#292638] font-medium cursor-pointer"
+                            className="px-2.5 py-1 rounded-md bg-[var(--iw-surface)] border border-[var(--iw-border)] hover:bg-[var(--iw-primary-soft)] text-[var(--iw-text)] font-medium cursor-pointer"
                           >
                             เดือนปัจจุบัน ({roleSyncPolicy.currentYearMonth})
                           </button>
@@ -1634,7 +1634,7 @@ export function RawScansView({
                             type="button"
                             disabled={syncingHardware}
                             onClick={() => setSyncYearMonth(roleSyncPolicy.previousYearMonth)}
-                            className="px-2.5 py-1 rounded-md bg-white border border-[#E8E4EF] hover:bg-[#F1ECFA] text-[#292638] font-medium cursor-pointer"
+                            className="px-2.5 py-1 rounded-md bg-[var(--iw-surface)] border border-[var(--iw-border)] hover:bg-[var(--iw-primary-soft)] text-[var(--iw-text)] font-medium cursor-pointer"
                           >
                             เดือนก่อนหน้า ({roleSyncPolicy.previousYearMonth})
                           </button>
@@ -1674,7 +1674,7 @@ export function RawScansView({
                             </select>
                           )}
                         </div>
-                        <div className="text-[12.5px] text-[#777287] bg-white p-3 rounded-lg border border-[#E8E4EF]">
+                        <div className="text-[12.5px] text-[var(--iw-text-muted)] bg-[var(--iw-surface)] p-3 rounded-lg border border-[var(--iw-border)]">
                           {isAdmin ? (
                             <>
                               ผู้ดูแลระบบ (ADMIN) สามารถเลือกดึงย้อนหลังได้ทุกเดือนภายใต้กรอบข้อมูลของโปรแกรมอ่านสแกน (สูงสุด {maxSyncRangeDays} วัน)
@@ -1682,7 +1682,7 @@ export function RawScansView({
                           ) : (
                             <>
                               สิทธิ์เจ้าหน้าที่ผู้รับผิดชอบ (RESPONSIBLE_STAFF) อนุญาตให้ดึงย้อนหลังได้เฉพาะ{' '}
-                              <strong className="text-[#292638]">เดือนปัจจุบันและเดือนก่อนหน้า 1 เดือน</strong> ตามเวลาประเทศไทยบนเซิร์ฟเวอร์เท่านั้น
+                              <strong className="text-[var(--iw-text)]">เดือนปัจจุบันและเดือนก่อนหน้า 1 เดือน</strong> ตามเวลาประเทศไทยบนเซิร์ฟเวอร์เท่านั้น
                             </>
                           )}
                         </div>
@@ -1691,7 +1691,7 @@ export function RawScansView({
                       {!syncRangeValidation.valid && syncRangeValidation.message && (
                         <div
                           role="alert"
-                          className="p-3 rounded-lg bg-[#FDF2F4] border border-[#C74455]/25 text-[#C74455] text-[13px] font-medium flex items-start gap-2"
+                          className="p-3 rounded-lg bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/25 text-[var(--iw-danger-fg)] text-[13px] font-medium flex items-start gap-2"
                         >
                           <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                           <span>{syncRangeValidation.message}</span>
@@ -1702,8 +1702,8 @@ export function RawScansView({
 
                   {/* Full Historical Honest Notice (ADMIN only) */}
                   {syncMode === 'FULL_HISTORICAL' && isAdmin && (
-                    <div className="p-4 rounded-xl bg-[#FEF7EA] border border-[#B87516]/30 text-[13px] text-[#292638] space-y-1.5">
-                      <div className="font-bold text-[#B87516] flex items-center gap-2">
+                    <div className="p-4 rounded-xl bg-[var(--iw-warning-soft)] border border-[var(--iw-warning)]/30 text-[13px] text-[var(--iw-text)] space-y-1.5">
+                      <div className="font-bold text-[var(--iw-warning-fg)] flex items-center gap-2">
                         <AlertTriangle className="w-4 h-4 shrink-0" />
                         <span>ข้อควรทราบเกี่ยวกับข้อจำกัดของโปรแกรมอ่านเครื่องสแกน (ScannerSyncCli.exe)</span>
                       </div>
@@ -1716,13 +1716,13 @@ export function RawScansView({
 
                   {/* Custom Range Inputs */}
                   {syncMode === 'CUSTOM_RANGE' && (
-                    <div className="p-4 sm:p-5 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] space-y-4">
+                    <div className="p-4 sm:p-5 rounded-xl bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)] space-y-4">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-[13.5px] font-bold text-[#292638]">
+                        <span className="text-[13.5px] font-bold text-[var(--iw-text)]">
                           กำหนดช่วงวันที่และเวลา (Asia/Bangkok)
                         </span>
                         <div className="flex flex-wrap items-center gap-1.5 text-[12.5px]">
-                          <span className="text-[#777287] mr-1">เลือกด่วน:</span>
+                          <span className="text-[var(--iw-text-muted)] mr-1">เลือกด่วน:</span>
                           {[
                             {
                               label: 'วันนี้',
@@ -1755,7 +1755,7 @@ export function RawScansView({
                                 setSyncDateTo(preset.to);
                                 setSyncTimeTo('23:59');
                               }}
-                              className="px-2.5 py-1 rounded-md bg-white border border-[#E8E4EF] hover:bg-[#F1ECFA] hover:border-[#8066B5]/40 text-[#292638] font-medium transition-colors cursor-pointer"
+                              className="px-2.5 py-1 rounded-md bg-[var(--iw-surface)] border border-[var(--iw-border)] hover:bg-[var(--iw-primary-soft)] hover:border-[var(--iw-primary)]/40 text-[var(--iw-text)] font-medium transition-colors cursor-pointer"
                             >
                               {preset.label}
                             </button>
@@ -1823,7 +1823,7 @@ export function RawScansView({
                       {!syncRangeValidation.valid && syncRangeValidation.message && (
                         <div
                           role="alert"
-                          className="p-3 rounded-lg bg-[#FDF2F4] border border-[#C74455]/25 text-[#C74455] text-[13px] font-medium flex items-start gap-2"
+                          className="p-3 rounded-lg bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/25 text-[var(--iw-danger-fg)] text-[13px] font-medium flex items-start gap-2"
                         >
                           <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                           <span>{syncRangeValidation.message}</span>
@@ -1834,7 +1834,7 @@ export function RawScansView({
                 </div>
 
                 {/* Step 2: Target Device & Execute Action */}
-                <div className="p-5 sm:p-6 bg-[#F8F7FC]/60 space-y-4">
+                <div className="p-5 sm:p-6 bg-[var(--iw-surface-subtle)]/60 space-y-4">
                   <SectionHeader
                     kicker="ขั้นตอนที่ 2"
                     title="เลือกเครื่องสแกนเป้าหมายและเริ่มดึงข้อมูล"
@@ -1872,7 +1872,7 @@ export function RawScansView({
                         {processingHistorical ? (
                           <Loader2 className="w-4 h-4 animate-spin" />
                         ) : (
-                          <RotateCcw className="w-4 h-4 text-[#4E3978]" />
+                          <RotateCcw className="w-4 h-4 text-[var(--iw-primary-deep)]" />
                         )}
                         <span>
                           {processingHistorical
@@ -1908,8 +1908,8 @@ export function RawScansView({
                   </div>
 
                   {/* Subtle Explanation Footer */}
-                  <div className="flex items-start gap-2 text-[12.5px] text-[#777287] pt-1">
-                    <Info className="w-4 h-4 text-[#8066B5] shrink-0 mt-0.5" aria-hidden="true" />
+                  <div className="flex items-start gap-2 text-[12.5px] text-[var(--iw-text-muted)] pt-1">
+                    <Info className="w-4 h-4 text-[var(--iw-primary)] shrink-0 mt-0.5" aria-hidden="true" />
                     <span>
                       {scannerData?.syncRangeCapabilities?.explanationTh ||
                         `ระบบอ่านข้อมูลจากโปรแกรมเครื่องสแกนเดิมของโรงพยาบาล แล้วคัดกรองเฉพาะรายการที่มีเวลา (Asia/Bangkok) อยู่ในช่วงที่เลือกบน Backend ก่อนบันทึก หรือกดประมวลผลจากสแกนดิบในฐานข้อมูลโดยตรงได้ทันที`}
@@ -1970,7 +1970,7 @@ export function RawScansView({
                   return (
                     <div
                       className={`p-5 sm:p-6 space-y-4 ${
-                        hasPartial ? 'bg-[#FEF7EA]/80' : 'bg-[#EEF8F4]/70'
+                        hasPartial ? 'bg-[var(--iw-warning-soft)]/80' : 'bg-[var(--iw-success-soft)]/70'
                       }`}
                     >
                       {lastSyncResult && scanImport && (
@@ -1979,8 +1979,8 @@ export function RawScansView({
                             <div
                               className={`inline-flex items-center gap-2 font-bold text-[14.5px] ${
                                 lastSyncResult.status === 'PARTIAL_SUCCESS'
-                                  ? 'text-[#B87516]'
-                                  : 'text-[#198568]'
+                                  ? 'text-[var(--iw-warning-fg)]'
+                                  : 'text-[var(--iw-success-fg)]'
                               }`}
                             >
                               {lastSyncResult.status === 'PARTIAL_SUCCESS' ? (
@@ -1995,41 +1995,41 @@ export function RawScansView({
                               </span>
                             </div>
                             {lastSyncResult.filterFromBkk && lastSyncResult.filterToBkk && (
-                              <span className="font-mono text-[12.5px] text-[#292638] tabular-nums">
+                              <span className="font-mono text-[12.5px] text-[var(--iw-text)] tabular-nums">
                                 {lastSyncResult.filterFromBkk} ถึง {lastSyncResult.filterToBkk}
                               </span>
                             )}
                           </div>
 
-                          <div className="his-surface grid grid-cols-2 sm:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x divide-[#E8E4EF]">
+                          <div className="his-surface grid grid-cols-2 sm:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x divide-[var(--iw-border)]">
                             <div className="p-3">
-                              <div className="text-[12px] text-[#777287]">อ่านจากเครื่อง</div>
-                              <div className="font-mono font-bold text-[18px] text-[#292638] tabular-nums mt-0.5">
-                                {scanImport.totalReadFromDevice ?? scanImport.totalRead ?? 0}
+                              <div className="text-[12px] text-[var(--iw-text-muted)]">อ่านจากเครื่อง</div>
+                              <div className="font-mono font-bold text-[18px] text-[var(--iw-text)] tabular-nums mt-0.5">
+                                {Number(scanImport.totalReadFromDevice ?? scanImport.totalRead ?? 0).toLocaleString('th-TH')}
                               </div>
                             </div>
                             <div className="p-3">
-                              <div className="text-[12px] text-[#777287]">ตรงช่วงที่เลือก</div>
-                              <div className="font-mono font-bold text-[18px] text-[#4E3978] tabular-nums mt-0.5">
-                                {scanImport.matchedInRange ?? scanImport.totalRead ?? 0}
+                              <div className="text-[12px] text-[var(--iw-text-muted)]">ตรงช่วงที่เลือก</div>
+                              <div className="font-mono font-bold text-[18px] text-[var(--iw-primary-deep)] tabular-nums mt-0.5">
+                                {Number(scanImport.matchedInRange ?? scanImport.totalRead ?? 0).toLocaleString('th-TH')}
                               </div>
                             </div>
                             <div className="p-3">
-                              <div className="text-[12px] text-[#777287]">บันทึกใหม่ลงฐานข้อมูล</div>
-                              <div className="font-mono font-bold text-[18px] text-[#198568] tabular-nums mt-0.5">
-                                {scanImport.newInserted ?? 0}
+                              <div className="text-[12px] text-[var(--iw-text-muted)]">บันทึกใหม่ลงฐานข้อมูล</div>
+                              <div className="font-mono font-bold text-[18px] text-[var(--iw-success-fg)] tabular-nums mt-0.5">
+                                {Number(scanImport.newInserted ?? 0).toLocaleString('th-TH')}
                               </div>
                             </div>
                             <div className="p-3">
-                              <div className="text-[12px] text-[#777287]">ข้ามรายการซ้ำ</div>
-                              <div className="font-mono font-bold text-[18px] text-[#777287] tabular-nums mt-0.5">
-                                {scanImport.duplicatesSkipped ?? 0}
+                              <div className="text-[12px] text-[var(--iw-text-muted)]">ข้ามรายการซ้ำ</div>
+                              <div className="font-mono font-bold text-[18px] text-[var(--iw-text-muted)] tabular-nums mt-0.5">
+                                {Number(scanImport.duplicatesSkipped ?? 0).toLocaleString('th-TH')}
                               </div>
                             </div>
                             <div className="p-3">
-                              <div className="text-[12px] text-[#777287]">อ่านไม่สำเร็จ</div>
-                              <div className="font-mono font-bold text-[18px] text-[#C74455] tabular-nums mt-0.5">
-                                {scanImport.failedCount ?? 0}
+                              <div className="text-[12px] text-[var(--iw-text-muted)]">อ่านไม่สำเร็จ</div>
+                              <div className="font-mono font-bold text-[18px] text-[var(--iw-danger-fg)] tabular-nums mt-0.5">
+                                {Number(scanImport.failedCount ?? 0).toLocaleString('th-TH')}
                               </div>
                             </div>
                           </div>
@@ -2055,80 +2055,80 @@ export function RawScansView({
                       )}
 
                       {attProc && (
-                        <div className="space-y-2.5 pt-2 border-t border-[#E8E4EF]">
+                        <div className="space-y-2.5 pt-2 border-t border-[var(--iw-border)]">
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="inline-flex items-center gap-2 font-bold text-[14.5px] text-[#4E3978]">
+                            <div className="inline-flex items-center gap-2 font-bold text-[14.5px] text-[var(--iw-primary-deep)]">
                               <ShieldCheck className="w-4.5 h-4.5 shrink-0" />
                               <span>
                                 {lastSyncResult ? '2) ' : ''}ผลการประมวลผลเวลาปฏิบัติงาน (Attendance Processing Result)
                               </span>
                             </div>
                             {attProc.dateFrom && attProc.dateTo && (
-                              <span className="font-mono text-[12.5px] text-[#292638] tabular-nums">
+                              <span className="font-mono text-[12.5px] text-[var(--iw-text)] tabular-nums">
                                 ช่วงประมวลผล: {attProc.dateFrom} ถึง {attProc.dateTo} · Batch {attProc.batchesCompleted ?? 1}/{attProc.batchesTotal ?? 1}
                               </span>
                             )}
                           </div>
 
-                          <div className="his-surface grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 divide-y sm:divide-y-0 sm:divide-x divide-[#E8E4EF]">
+                          <div className="his-surface grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 divide-y sm:divide-y-0 sm:divide-x divide-[var(--iw-border)]">
                             <div className="p-3">
-                              <div className="text-[12px] text-[#777287]">จับคู่บุคลากรได้</div>
-                              <div className="font-mono font-bold text-[18px] text-[#198568] tabular-nums mt-0.5">
-                                {attProc.matchedInRangeCount ?? attProc.matchedScansCount ?? 0}
+                              <div className="text-[12px] text-[var(--iw-text-muted)]">จับคู่บุคลากรได้</div>
+                              <div className="font-mono font-bold text-[18px] text-[var(--iw-success-fg)] tabular-nums mt-0.5">
+                                {Number(attProc.matchedInRangeCount ?? attProc.matchedScansCount ?? 0).toLocaleString('th-TH')}
                               </div>
                             </div>
                             <div className="p-3">
-                              <div className="text-[12px] text-[#777287]">ยังจับคู่ไม่ได้</div>
+                              <div className="text-[12px] text-[var(--iw-text-muted)]">ยังจับคู่ไม่ได้</div>
                               <div
                                 className={`font-mono font-bold text-[18px] tabular-nums mt-0.5 ${
                                   Number(attProc.unmappedCount ?? 0) > 0
-                                    ? 'text-[#B87516]'
-                                    : 'text-[#777287]'
+                                    ? 'text-[var(--iw-warning-fg)]'
+                                    : 'text-[var(--iw-text-muted)]'
                                 }`}
                               >
-                                {attProc.unmappedCount ?? 0}
+                                {Number(attProc.unmappedCount ?? 0).toLocaleString('th-TH')}
                               </div>
                             </div>
                             <div className="p-3">
-                              <div className="text-[12px] text-[#777287]">สร้าง/อัปเดตเวร</div>
-                              <div className="font-mono font-bold text-[18px] text-[#4E3978] tabular-nums mt-0.5">
-                                {Number(attProc.attendanceCreatedCount ?? 0) +
-                                  Number(attProc.attendanceUpdatedCount ?? 0)}
+                              <div className="text-[12px] text-[var(--iw-text-muted)]">สร้าง/อัปเดตเวร</div>
+                              <div className="font-mono font-bold text-[18px] text-[var(--iw-primary-deep)] tabular-nums mt-0.5">
+                                {(Number(attProc.attendanceCreatedCount ?? 0) +
+                                  Number(attProc.attendanceUpdatedCount ?? 0)).toLocaleString('th-TH')}
                               </div>
                             </div>
                             <div className="p-3">
-                              <div className="text-[12px] text-[#777287]">ไม่เปลี่ยนแปลง</div>
-                              <div className="font-mono font-bold text-[18px] text-[#777287] tabular-nums mt-0.5">
-                                {attProc.unchangedCount ?? 0}
+                              <div className="text-[12px] text-[var(--iw-text-muted)]">ไม่เปลี่ยนแปลง</div>
+                              <div className="font-mono font-bold text-[18px] text-[var(--iw-text-muted)] tabular-nums mt-0.5">
+                                {Number(attProc.unchangedCount ?? 0).toLocaleString('th-TH')}
                               </div>
                             </div>
                             <div className="p-3">
-                              <div className="text-[12px] text-[#777287]">ข้ามเดือนปิดงวด</div>
-                              <div className="font-mono font-bold text-[18px] text-[#B87516] tabular-nums mt-0.5">
-                                {closedSkipped.length}
+                              <div className="text-[12px] text-[var(--iw-text-muted)]">ข้ามเดือนปิดงวด</div>
+                              <div className="font-mono font-bold text-[18px] text-[var(--iw-warning-fg)] tabular-nums mt-0.5">
+                                {closedSkipped.length.toLocaleString('th-TH')}
                               </div>
                             </div>
                             <div className="p-3">
-                              <div className="text-[12px] text-[#777287]">Batch ล้มเหลว</div>
+                              <div className="text-[12px] text-[var(--iw-text-muted)]">Batch ล้มเหลว</div>
                               <div
                                 className={`font-mono font-bold text-[18px] tabular-nums mt-0.5 ${
-                                  failedBatches.length > 0 ? 'text-[#C74455]' : 'text-[#198568]'
+                                  failedBatches.length > 0 ? 'text-[var(--iw-danger-fg)]' : 'text-[var(--iw-success-fg)]'
                                 }`}
                               >
-                                {failedBatches.length}
+                                {failedBatches.length.toLocaleString('th-TH')}
                               </div>
                             </div>
                           </div>
 
                           {closedSkipped.length > 0 && (
-                            <p className="text-[12.5px] font-medium text-[#B87516]">
+                            <p className="text-[12.5px] font-medium text-[var(--iw-warning-fg)]">
                               ข้ามเดือนที่ปิดงวดแล้ว (Closed Periods Skipped): {closedSkipped.join(', ')}
                             </p>
                           )}
 
                           {failedBatches.length > 0 && (
-                            <div className="p-3 rounded-lg bg-[#FDF2F4] border border-[#C74455]/25 flex flex-wrap items-center justify-between gap-2">
-                              <div className="text-[12.5px] text-[#C74455] font-medium">
+                            <div className="p-3 rounded-lg bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/25 flex flex-wrap items-center justify-between gap-2">
+                              <div className="text-[12.5px] text-[var(--iw-danger-fg)] font-medium">
                                 พบ Batch ที่ประมวลผลไม่สำเร็จ {failedBatches.length} ช่วง:{' '}
                                 {failedBatches.map((b) => `${b.dateFrom}..${b.dateTo}`).join(', ')}
                               </div>
@@ -2154,19 +2154,19 @@ export function RawScansView({
                       )}
 
                       {lastSyncResult?.warningMessage && (
-                        <p className="text-[12.5px] font-medium text-[#B87516]">
+                        <p className="text-[12.5px] font-medium text-[var(--iw-warning-fg)]">
                           {lastSyncResult.warningMessage}
                         </p>
                       )}
 
                       {lastSyncResult?.exeLimitationWarning && (
-                        <p className="text-[12.5px] text-[#777287]">
+                        <p className="text-[12.5px] text-[var(--iw-text-muted)]">
                           {lastSyncResult.exeLimitationWarning}
                         </p>
                       )}
 
                       {lastSyncResult?.filterModeNotice && (
-                        <p className="text-[12.5px] text-[#292638]">
+                        <p className="text-[12.5px] text-[var(--iw-text)]">
                           {lastSyncResult.filterModeNotice}
                         </p>
                       )}
@@ -2176,25 +2176,25 @@ export function RawScansView({
 
                 {/* ADMIN-only Collapsible Advanced Tools (6-Field JSON Ingest) */}
                 {user.role === 'ADMIN' && (
-                  <div className="bg-white">
+                  <div className="bg-[var(--iw-surface)]">
                     <button
                       type="button"
                       aria-expanded={showAdvancedTools}
                       onClick={() => setShowAdvancedTools((prev) => !prev)}
-                      className="w-full px-5 sm:px-6 py-4 flex items-center justify-between gap-3 hover:bg-[#F8F7FC] transition-colors text-left cursor-pointer"
+                      className="w-full px-5 sm:px-6 py-4 flex items-center justify-between gap-3 hover:bg-[var(--iw-surface-hover)] transition-colors text-left cursor-pointer"
                     >
                       <div className="flex items-center gap-3 min-w-0">
-                        <Wrench className="w-4.5 h-4.5 text-[#8066B5] shrink-0" />
+                        <Wrench className="w-4.5 h-4.5 text-[var(--iw-primary)] shrink-0" />
                         <div className="min-w-0">
-                          <div className="text-[14.5px] font-bold text-[#292638]">
+                          <div className="text-[14.5px] font-bold text-[var(--iw-text)]">
                             เครื่องมือขั้นสูง (สำหรับผู้ดูแลระบบ)
                           </div>
-                          <div className="text-[12.5px] text-[#777287]">
+                          <div className="text-[12.5px] text-[var(--iw-text-muted)]">
                             นำเข้าข้อมูลสแกนตามสัญญา 6 ฟิลด์ด้วยชุดข้อมูล JSON (JSON Ingest จาก ScannerReader.exe)
                           </div>
                         </div>
                       </div>
-                      <div className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[#4E3978] shrink-0">
+                      <div className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[var(--iw-primary-deep)] shrink-0">
                         <span>{showAdvancedTools ? 'ซ่อนเครื่องมือ' : 'เปิดใช้งาน'}</span>
                         {showAdvancedTools ? (
                           <ChevronUp className="w-4 h-4" />
@@ -2207,13 +2207,13 @@ export function RawScansView({
                     {showAdvancedTools && (
                       <form
                         onSubmit={handleIngestContractJson}
-                        className="px-5 sm:px-6 pb-6 pt-2 space-y-4 border-t border-[#E8E4EF] bg-[#F8F7FC]/40"
+                        className="px-5 sm:px-6 pb-6 pt-2 space-y-4 border-t border-[var(--iw-border)] bg-[var(--iw-surface-subtle)]/40"
                       >
                         <div className="pt-2">
-                          <h3 className="text-[15px] font-bold text-[#292638]">
+                          <h3 className="text-[15px] font-bold text-[var(--iw-text)]">
                             นำเข้าข้อมูลสแกนตามสัญญา 6 ฟิลด์ (JSON Ingest)
                           </h3>
-                          <p className="text-[13px] text-[#777287] mt-0.5">
+                          <p className="text-[13px] text-[var(--iw-text-muted)] mt-0.5">
                             รองรับการส่งชุดข้อมูลจาก ScannerReader.exe พร้อมตรวจสอบโครงสร้างและคัดกรองรายการซ้ำอัตโนมัติ
                           </p>
                         </div>
@@ -2222,7 +2222,7 @@ export function RawScansView({
                           aria-label="ข้อมูล JSON 6 ฟิลด์ตามสัญญาโปรแกรมอ่านสแกน"
                           value={jsonPayloadText}
                           onChange={(e) => setJsonPayloadText(e.target.value)}
-                          className="w-full p-3.5 text-[13px] font-mono border border-[#D8D1E6] rounded-xl bg-white text-[#292638] focus:outline-none focus:border-[#8066B5] focus:ring-2 focus:ring-[#8066B5]/15"
+                          className="w-full p-3.5 text-[13px] font-mono border border-[var(--iw-border-strong)] rounded-xl bg-[var(--iw-surface)] text-[var(--iw-text)] focus:outline-none focus:border-[var(--iw-primary)] focus:ring-2 focus:ring-[var(--iw-primary)]/15"
                         />
                         <button type="submit" className="ent-btn-primary w-full sm:w-auto">
                           <Upload className="w-4 h-4" />
@@ -2239,8 +2239,8 @@ export function RawScansView({
                 แท็บ 2: เครื่องสแกน (Clean Hospital Device Directory + Modal Add)
                ================================================================= */}
             {activeScannerTab === 'DEVICES' && (
-              <div className="divide-y divide-[#E8E4EF]">
-                <div className="px-5 sm:px-6 py-4 bg-white">
+              <div className="divide-y divide-[var(--iw-border)]">
+                <div className="px-5 sm:px-6 py-4 bg-[var(--iw-surface)]">
                   <SectionHeader
                     title={`ทะเบียนเครื่องสแกนลายนิ้วมือ (${devices.length} เครื่อง)`}
                     subtitle="ตรวจสอบที่อยู่เครือข่าย สถานะการซิงก์ล่าสุด และเปิด-ปิดการใช้งานรายเครื่อง"
@@ -2340,13 +2340,13 @@ export function RawScansView({
                 แท็บ 3: รอบอัตโนมัติ (Automated Sync Schedules + 60-Min Interval Config)
                ================================================================= */}
             {activeScannerTab === 'SCHEDULES' && (
-              <div className="divide-y divide-[#E8E4EF]">
+              <div className="divide-y divide-[var(--iw-border)]">
                 {/* PHASE 4: Interval-Based Automatic Scanner Sync Configuration (Default 60 Minutes) */}
-                <div className="px-5 sm:px-6 py-5 bg-[#F8F7FC] space-y-4">
+                <div className="px-5 sm:px-6 py-5 bg-[var(--iw-surface-subtle)] space-y-4">
                   <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                     <div className="space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-[12px] font-bold uppercase tracking-wider text-[#4E3978]">
+                        <span className="text-[12px] font-bold uppercase tracking-wider text-[var(--iw-primary-deep)]">
                           ระบบซิงก์และประมวลผลอัตโนมัติ (Automatic Interval Sync)
                         </span>
                         <StatusBadge
@@ -2359,18 +2359,18 @@ export function RawScansView({
                           compact
                         />
                       </div>
-                      <h3 className="text-[15.5px] font-bold text-[#292638]">
+                      <h3 className="text-[15.5px] font-bold text-[var(--iw-text)]">
                         ดึงข้อมูลจากเครื่องสแกน จับคู่บุคลากร และคำนวณเวลาปฏิบัติงานอัตโนมัติ
                       </h3>
-                      <p className="text-[13px] text-[#777287]">
+                      <p className="text-[13px] text-[var(--iw-text-muted)]">
                         ซิงก์สำเร็จล่าสุด:{' '}
-                        <strong className="font-mono text-[#292638]">
+                        <strong className="font-mono text-[var(--iw-text)]">
                           {schedulerStatus?.lastSuccessAt
                             ? formatThaiDateTime(schedulerStatus.lastSuccessAt)
                             : 'รอการทำงานรอบแรก'}
                         </strong>{' '}
                         · รอบซิงก์อัตโนมัติถัดไป:{' '}
-                        <strong className="font-mono text-[#4E3978]">
+                        <strong className="font-mono text-[var(--iw-primary-deep)]">
                           {autoSyncEnabled && schedulerStatus?.nextSyncAt
                             ? formatThaiDateTime(schedulerStatus.nextSyncAt)
                             : '—'}
@@ -2380,7 +2380,7 @@ export function RawScansView({
 
                     {user.role === 'ADMIN' && (
                       <div className="flex flex-wrap items-center gap-2.5">
-                        <div className="inline-flex items-center p-1 bg-white border border-[#D8D1E6] rounded-lg">
+                        <div className="inline-flex items-center p-1 bg-[var(--iw-surface)] border border-[var(--iw-border-strong)] rounded-lg">
                           {[30, 60, 120, 240].map((mins) => (
                             <button
                               key={mins}
@@ -2389,8 +2389,8 @@ export function RawScansView({
                               onClick={() => handleUpdateAutoSyncConfig(true, mins)}
                               className={`px-3 py-1.5 rounded-md text-[12.5px] font-semibold font-mono transition-colors cursor-pointer ${
                                 autoSyncEnabled && autoSyncIntervalMinutes === mins
-                                  ? 'bg-[#8066B5] text-white'
-                                  : 'text-[#292638] hover:bg-[#F1ECFA]'
+                                  ? 'bg-[var(--iw-primary)] text-white'
+                                  : 'text-[var(--iw-text)] hover:bg-[var(--iw-primary-soft)]'
                               }`}
                             >
                               ทุก {mins} นาที
@@ -2412,7 +2412,7 @@ export function RawScansView({
                   </div>
                 </div>
 
-                <div className="px-5 sm:px-6 py-4 bg-white">
+                <div className="px-5 sm:px-6 py-4 bg-[var(--iw-surface)]">
                   <SectionHeader
                     title={`ตารางเวลาดึงข้อมูลประจำวัน (${schedules.length} รอบ/วัน)`}
                     subtitle="รอบเวลาคงที่เพิ่มเติมที่ทำงานควบคู่กับการซิงก์ตามช่วงเวลา (Interval Sync)"
@@ -2454,10 +2454,10 @@ export function RawScansView({
                           const enabled = Number(s.is_enabled) === 1;
                           return (
                             <tr key={s.id}>
-                              <td className="font-mono font-bold text-[#4E3978] tabular-nums whitespace-nowrap">
+                              <td className="font-mono font-bold text-[var(--iw-primary-deep)] tabular-nums whitespace-nowrap">
                                 {s.cron_time} น.
                               </td>
-                              <td className="font-medium text-[#292638]">{s.schedule_label}</td>
+                              <td className="font-medium text-[var(--iw-text)]">{s.schedule_label}</td>
                               <td className="text-right">
                                 {user.role === 'ADMIN' ? (
                                   <button
@@ -2465,8 +2465,8 @@ export function RawScansView({
                                     onClick={() => setConfirmToggleScheduleTarget(s)}
                                     className={`text-[12.5px] font-semibold px-3 py-1 rounded-md border whitespace-nowrap transition-colors cursor-pointer ${
                                       enabled
-                                        ? 'text-[#198568] border-[#198568]/25 bg-[#EEF8F4] hover:bg-[#198568]/10'
-                                        : 'text-[#777287] border-[#E8E4EF] bg-white hover:bg-[#F8F7FC]'
+                                        ? 'text-[var(--iw-success-fg)] border-[var(--iw-success)]/25 bg-[var(--iw-success-soft)] hover:bg-[var(--iw-success)]/15'
+                                        : 'text-[var(--iw-text-muted)] border-[var(--iw-border)] bg-[var(--iw-surface)] hover:bg-[var(--iw-surface-hover)]'
                                     }`}
                                   >
                                     {enabled ? 'เปิดใช้งาน' : 'ปิดชั่วคราว'}
@@ -2494,14 +2494,14 @@ export function RawScansView({
                ================================================================= */}
             {activeScannerTab === 'HISTORY' && (
               <div>
-                <div className="px-5 py-4 border-b border-[#E8E4EF] bg-[#F8F7FC]/60 flex flex-col xl:flex-row xl:items-center justify-between gap-3.5">
+                <div className="px-5 py-4 border-b border-[var(--iw-border)] bg-[var(--iw-surface-subtle)]/60 flex flex-col xl:flex-row xl:items-center justify-between gap-3.5">
                   <SectionHeader
                     title="ประวัติการดึงข้อมูลจากเครื่องสแกน"
                     subtitle="กรองตามช่วงเวลา เครื่องสแกน หรือสถานะ แล้วคลิกแต่ละแถวเพื่อดูรายละเอียดเชิงลึก"
                   />
 
                   <div className="flex flex-wrap items-center gap-2">
-                    <div className="inline-flex flex-wrap items-center p-1 bg-white border border-[#E8E4EF] rounded-lg">
+                    <div className="inline-flex flex-wrap items-center p-1 bg-[var(--iw-surface)] border border-[var(--iw-border)] rounded-lg">
                       {(
                         [
                           { key: 'TODAY', label: 'วันนี้' },
@@ -2520,8 +2520,8 @@ export function RawScansView({
                           }}
                           className={`px-2.5 py-1 rounded-md text-[12.5px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
                             historyPeriod === p.key
-                              ? 'bg-[#8066B5] text-white'
-                              : 'text-[#777287] hover:text-[#292638]'
+                              ? 'bg-[var(--iw-primary)] text-white'
+                              : 'text-[var(--iw-text-muted)] hover:text-[var(--iw-text)]'
                           }`}
                         >
                           {p.label}
@@ -2541,7 +2541,7 @@ export function RawScansView({
                           }}
                           className="ent-input font-mono text-[13px]"
                         />
-                        <span className="text-[12.5px] text-[#777287]">ถึง</span>
+                        <span className="text-[12.5px] text-[var(--iw-text-muted)]">ถึง</span>
                         <input
                           type="date"
                           aria-label="ถึงวันที่ประวัติซิงก์"
@@ -2617,20 +2617,20 @@ export function RawScansView({
                             className="cursor-pointer"
                           >
                             <td className="font-mono tabular-nums whitespace-nowrap">
-                              <span className="font-semibold text-[#4E3978]">#{r.id}</span> ·{' '}
+                              <span className="font-semibold text-[var(--iw-primary-deep)]">#{r.id}</span> ·{' '}
                               {formatThaiDateTime(r.started_at)}
                             </td>
                             <td>
-                              <div className="font-mono text-[13px] text-[#292638] font-semibold">
+                              <div className="font-mono text-[13px] text-[var(--iw-text)] font-semibold">
                                 {r.trigger_mode} · {formatSyncScopeLabel(r.sync_scope_mode)}
                                 {r.import_year_month ? ` (${r.import_year_month})` : ''}
                               </div>
                               {r.filter_from_bkk && r.filter_to_bkk ? (
-                                <div className="font-mono text-[12px] text-[#8066B5] mt-0.5 tabular-nums">
+                                <div className="font-mono text-[12px] text-[var(--iw-primary)] mt-0.5 tabular-nums">
                                   {r.filter_from_bkk} – {r.filter_to_bkk}
                                 </div>
                               ) : (
-                                <div className="text-[12px] text-[#777287] mt-0.5">
+                                <div className="text-[12px] text-[var(--iw-text-muted)] mt-0.5">
                                   ไม่จำกัดช่วงเวลาย่อย
                                 </div>
                               )}
@@ -2655,36 +2655,36 @@ export function RawScansView({
                               />
                             </td>
                             <td className="text-right font-mono tabular-nums whitespace-nowrap">
-                              <span className="font-semibold text-[#292638]">
-                                {r.total_events_read}
+                              <span className="font-semibold text-[var(--iw-text)]">
+                                {Number(r.total_events_read ?? 0).toLocaleString('th-TH')}
                               </span>
                               {Number(r.filtered_out_count || 0) > 0 && (
-                                <div className="text-[11.5px] text-[#8066B5]">
-                                  ตรงช่วง {r.matched_in_range_count ?? r.total_events_read}
+                                <div className="text-[11.5px] text-[var(--iw-primary)]">
+                                  ตรงช่วง {Number(r.matched_in_range_count ?? r.total_events_read ?? 0).toLocaleString('th-TH')}
                                 </div>
                               )}
                             </td>
-                            <td className="text-right font-mono tabular-nums font-bold text-[#198568]">
-                              {r.new_scans_inserted}
+                            <td className="text-right font-mono tabular-nums font-bold text-[var(--iw-success-fg)]">
+                              {Number(r.new_scans_inserted ?? 0).toLocaleString('th-TH')}
                               {(Number(r.attendance_created_count || 0) > 0 ||
                                 Number(r.attendance_updated_count || 0) > 0) && (
-                                <div className="text-[11px] font-normal text-[#4E3978]">
+                                <div className="text-[11px] font-normal text-[var(--iw-primary-deep)]">
                                   เวร +
-                                  {Number(r.attendance_created_count || 0) +
-                                    Number(r.attendance_updated_count || 0)}
+                                  {(Number(r.attendance_created_count || 0) +
+                                    Number(r.attendance_updated_count || 0)).toLocaleString('th-TH')}
                                 </div>
                               )}
                             </td>
-                            <td className="text-right font-mono tabular-nums text-[#777287] whitespace-nowrap">
-                              <span>{r.duplicate_scans_skipped}</span>
+                            <td className="text-right font-mono tabular-nums text-[var(--iw-text-muted)] whitespace-nowrap">
+                              <span>{Number(r.duplicate_scans_skipped ?? 0).toLocaleString('th-TH')}</span>
                               {Number(r.failed_events_count || 0) > 0 && (
-                                <span className="text-[#C74455] font-semibold">
+                                <span className="text-[var(--iw-danger-fg)] font-semibold">
                                   {' '}
-                                  / {r.failed_events_count}
+                                  / {Number(r.failed_events_count).toLocaleString('th-TH')}
                                 </span>
                               )}
                             </td>
-                            <td className="text-[#777287] text-[13px]">
+                            <td className="text-[var(--iw-text-muted)] text-[13px]">
                               {r.error_code
                                 ? `${r.error_code}: ${r.error_message}`
                                 : r.error_message || 'ทำงานปกติ'}
@@ -2696,9 +2696,9 @@ export function RawScansView({
                                   e.stopPropagation();
                                   handleInspectSyncRun(r);
                                 }}
-                                className="ent-btn-secondary h-8 px-3 text-[12.5px]"
+                                className="ent-btn-secondary h-8 px-3 text-[12.5px] whitespace-nowrap"
                               >
-                                <Eye className="w-3.5 h-3.5 text-[#8066B5]" />
+                                <Eye className="w-3.5 h-3.5 text-[var(--iw-primary)]" />
                                 <span>รายละเอียด</span>
                               </button>
                             </td>
@@ -2739,7 +2739,7 @@ export function RawScansView({
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3">
               <div className="relative lg:col-span-4">
                 <Search
-                  className="w-4 h-4 text-[#777287] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                  className="w-4 h-4 text-[var(--iw-text-muted)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
                   aria-hidden="true"
                 />
                 <input
@@ -2825,8 +2825,8 @@ export function RawScansView({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#E8E4EF]">
-              <label className="inline-flex items-center gap-2.5 text-[13.5px] text-[#292638] cursor-pointer select-none font-medium">
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[var(--iw-border)]">
+              <label className="inline-flex items-center gap-2.5 text-[13.5px] text-[var(--iw-text)] cursor-pointer select-none font-medium">
                 <input
                   type="checkbox"
                   checked={onlyMultiScan}
@@ -2834,14 +2834,14 @@ export function RawScansView({
                     setOnlyMultiScan(e.target.checked);
                     setPage(1);
                   }}
-                  className="w-4 h-4 rounded-xs border-[#D8D1E6] accent-[#8066B5]"
+                  className="w-4 h-4 rounded-xs border-[var(--iw-border-strong)] accent-[var(--iw-primary)]"
                 />
                 <span>แสดงเฉพาะผู้ที่สแกนมากกว่า 1 ครั้งในวันเดียวกัน</span>
               </label>
 
-              <div className="flex items-center gap-3 text-[13px] text-[#777287]">
+              <div className="flex items-center gap-3 text-[13px] text-[var(--iw-text-muted)]">
                 <span className="tabular-nums">
-                  พบ <strong className="text-[#292638]">{rawTotalCount}</strong> รายการ
+                  พบ <strong className="text-[var(--iw-text)] font-mono">{rawTotalCount.toLocaleString('th-TH')}</strong> รายการ
                 </span>
                 {hasActiveRawScanFilters && (
                   <button
@@ -2855,7 +2855,7 @@ export function RawScansView({
                       setOnlyMultiScan(false);
                       setPage(1);
                     }}
-                    className="inline-flex items-center gap-1 text-[#8066B5] hover:text-[#4E3978] font-semibold cursor-pointer"
+                    className="inline-flex items-center gap-1 text-[var(--iw-primary)] hover:text-[var(--iw-primary-deep)] font-semibold cursor-pointer"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
                     <span>ล้างตัวกรอง</span>
@@ -2867,46 +2867,46 @@ export function RawScansView({
 
           <div className="ent-table-wrapper">
             {/* Mobile View */}
-            <div className="md:hidden divide-y divide-[#E8E4EF]">
+            <div className="md:hidden divide-y divide-[var(--iw-border)]">
               {loading ? (
                 <div className="p-4">
                   <TableLoadingSkeleton rows={4} cols={2} />
                 </div>
               ) : pagedScans.length === 0 ? (
-                <div className="py-10 px-4 text-center text-[14px] text-[#777287]">
+                <div className="py-10 px-4 text-center text-[14px] text-[var(--iw-text-muted)]">
                   ไม่พบข้อมูลสแกนต้นฉบับตามตัวกรองที่เลือก
                 </div>
               ) : (
                 pagedScans.map((rs) => (
-                  <div key={rs.id} className="p-4 space-y-2.5 bg-white">
+                  <div key={rs.id} className="p-4 space-y-2.5 bg-[var(--iw-surface)]">
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <div className="font-mono text-[12.5px] font-semibold text-[#777287] tabular-nums">
+                        <div className="font-mono text-[12.5px] font-semibold text-[var(--iw-text-muted)] tabular-nums">
                           ลำดับสแกน #{rs.id} · เครื่อง #{rs.machine_no}
                         </div>
-                        <div className="font-bold text-[15px] text-[#292638] tabular-nums mt-0.5">
+                        <div className="font-bold text-[15px] text-[var(--iw-text)] tabular-nums mt-0.5">
                           {formatThaiDateTime(rs.canonical_bkk_time)}
                         </div>
                       </div>
-                      <span className="font-mono text-[13.5px] font-bold text-[#4E3978] tabular-nums shrink-0">
+                      <span className="font-mono text-[13.5px] font-bold text-[var(--iw-primary-deep)] tabular-nums shrink-0">
                         {rs.enroll_number}
                       </span>
                     </div>
 
                     <div className="space-y-1 text-[13px]">
-                      <div className="text-[#292638]">
+                      <div className="text-[var(--iw-text)]">
                         {rs.matched_person_id ? (
-                          <span className="font-semibold text-[#198568]">
+                          <span className="font-semibold text-[var(--iw-success-fg)]">
                             {rs.full_name} ({rs.matched_person_id})
                           </span>
                         ) : (
-                          <span className="font-semibold text-[#C74455]">
+                          <span className="font-semibold text-[var(--iw-danger-fg)]">
                             ยังไม่พบผู้ถือรหัสนี้ ({rs.mapping_state})
                           </span>
                         )}
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-[#777287]">
+                        <span className="text-[var(--iw-text-muted)]">
                           {rs.in_out_mode === 0 ? 'สแกนเข้างาน (0)' : 'สแกนออกงาน (1)'}
                         </span>
                         {renderUsageStatus(rs)}
@@ -2918,7 +2918,7 @@ export function RawScansView({
                       onClick={() => setSelectedScanModal(rs)}
                       className="ent-btn-secondary w-full h-9 text-[13px]"
                     >
-                      <PanelRightOpen className="w-4 h-4 text-[#8066B5]" />
+                      <PanelRightOpen className="w-4 h-4 text-[var(--iw-primary)]" />
                       <span>เปิดดูข้อมูล JSON 6 ฟิลด์ต้นฉบับ</span>
                     </button>
                   </div>
@@ -2978,37 +2978,37 @@ export function RawScansView({
                     ) : (
                       pagedScans.map((rs) => (
                         <tr key={rs.id}>
-                          <td className="font-mono tabular-nums font-semibold text-[#777287]">
+                          <td className="font-mono tabular-nums font-semibold text-[var(--iw-text-muted)]">
                             #{rs.id}
                           </td>
                           <td>
-                            <div className="font-semibold text-[#292638] tabular-nums">
+                            <div className="font-semibold text-[var(--iw-text)] tabular-nums">
                               {formatThaiDateTime(rs.canonical_bkk_time)}
                             </div>
-                            <div className="text-[12px] font-mono text-[#777287] tabular-nums mt-0.5">
+                            <div className="text-[12px] font-mono text-[var(--iw-text-muted)] tabular-nums mt-0.5">
                               {rs.canonical_bkk_time}
                             </div>
                           </td>
-                          <td className="font-mono tabular-nums font-semibold text-[#292638] whitespace-nowrap">
+                          <td className="font-mono tabular-nums font-semibold text-[var(--iw-text)] whitespace-nowrap">
                             เครื่อง #{rs.machine_no}
                           </td>
-                          <td className="font-mono tabular-nums font-semibold text-[#4E3978]">
+                          <td className="font-mono tabular-nums font-semibold text-[var(--iw-primary-deep)]">
                             {rs.enroll_number}
                           </td>
                           <td>
-                            <div className="font-medium text-[#292638]">
+                            <div className="font-medium text-[var(--iw-text)]">
                               {rs.in_out_mode === 0 ? 'สแกนเข้างาน (โหมด 0)' : 'สแกนออกงาน (โหมด 1)'}
                             </div>
-                            <div className="text-[12px] font-mono text-[#777287]">
+                            <div className="text-[12px] font-mono text-[var(--iw-text-muted)]">
                               verify={rs.verify_mode} · work={rs.work_code}
                             </div>
                           </td>
                           <td>
                             {rs.matched_person_id ? (
                               <div className="space-y-1">
-                                <div className="font-semibold text-[#292638]">
+                                <div className="font-semibold text-[var(--iw-text)]">
                                   {rs.full_name}{' '}
-                                  <span className="text-[12px] font-mono font-normal text-[#777287]">
+                                  <span className="text-[12px] font-mono font-normal text-[var(--iw-text-muted)]">
                                     ({rs.matched_person_id})
                                   </span>
                                 </div>
@@ -3022,9 +3022,9 @@ export function RawScansView({
                             <button
                               type="button"
                               onClick={() => setSelectedScanModal(rs)}
-                              className="ent-btn-secondary h-8 px-3 text-[12.5px]"
+                              className="ent-btn-secondary h-8 px-3 text-[12.5px] whitespace-nowrap"
                             >
-                              <PanelRightOpen className="w-3.5 h-3.5 text-[#8066B5]" />
+                              <PanelRightOpen className="w-3.5 h-3.5 text-[var(--iw-primary)]" />
                               <span>ดู JSON</span>
                             </button>
                           </td>
@@ -3068,48 +3068,48 @@ export function RawScansView({
       >
         {selectedScanModal && (
           <div className="space-y-5">
-            <div className="his-surface divide-y divide-[#E8E4EF]">
+            <div className="his-surface divide-y divide-[var(--iw-border)]">
               <div className="p-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <div className="text-[12.5px] text-[#777287]">รหัสลายนิ้วมือ (enrollNumber)</div>
-                  <div className="font-mono font-bold text-[16px] text-[#4E3978] mt-0.5 tabular-nums">
+                  <div className="text-[12.5px] text-[var(--iw-text-muted)]">รหัสลายนิ้วมือ (enrollNumber)</div>
+                  <div className="font-mono font-bold text-[16px] text-[var(--iw-primary-deep)] mt-0.5 tabular-nums">
                     {selectedScanModal.enroll_number}
                   </div>
                 </div>
                 <div>
-                  <div className="text-[12.5px] text-[#777287]">เวลาสแกนมาตรฐาน (Asia/Bangkok)</div>
-                  <div className="font-mono font-semibold text-[15px] text-[#292638] mt-0.5 tabular-nums">
+                  <div className="text-[12.5px] text-[var(--iw-text-muted)]">เวลาสแกนมาตรฐาน (Asia/Bangkok)</div>
+                  <div className="font-mono font-semibold text-[15px] text-[var(--iw-text)] mt-0.5 tabular-nums">
                     {selectedScanModal.canonical_bkk_time}
                   </div>
                 </div>
               </div>
               <div className="p-4">
-                <div className="text-[12.5px] text-[#777287]">บุคลากรที่เชื่อมโยง</div>
-                <div className="font-semibold text-[#292638] mt-0.5">
+                <div className="text-[12.5px] text-[var(--iw-text-muted)]">บุคลากรที่เชื่อมโยง</div>
+                <div className="font-semibold text-[var(--iw-text)] mt-0.5">
                   {selectedScanModal.matched_person_id
                     ? `${selectedScanModal.full_name} (${selectedScanModal.matched_person_id})`
                     : `ยังไม่เชื่อมโยงบุคลากร (${selectedScanModal.mapping_state})`}
                 </div>
               </div>
               <div className="p-4">
-                <div className="text-[12.5px] text-[#777287]">สถานะการใช้จับคู่เวร</div>
+                <div className="text-[12.5px] text-[var(--iw-text-muted)]">สถานะการใช้จับคู่เวร</div>
                 <div className="mt-1">{renderUsageStatus(selectedScanModal)}</div>
               </div>
               <div className="p-4">
-                <div className="text-[12.5px] text-[#777287]">
+                <div className="text-[12.5px] text-[var(--iw-text-muted)]">
                   รหัสป้องกันข้อมูลซ้ำ (SHA-256 Event Key)
                 </div>
-                <div className="font-mono text-[12px] text-[#777287] break-all mt-0.5">
+                <div className="font-mono text-[12px] text-[var(--iw-text-muted)] break-all mt-0.5">
                   {selectedScanModal.unique_event_key}
                 </div>
               </div>
             </div>
 
             <div>
-              <div className="text-[14px] font-bold text-[#292638] mb-2">
+              <div className="text-[14px] font-bold text-[var(--iw-text)] mb-2">
                 ข้อมูล JSON 6 ฟิลด์ตามสัญญาจากโปรแกรม ScannerReader.exe
               </div>
-              <pre className="p-4 bg-[#292638] text-[#F8F7FC] rounded-xl font-mono text-[12.5px] overflow-x-auto leading-relaxed">
+              <pre className="p-4 bg-slate-950 text-slate-100 border border-[var(--iw-border)] rounded-xl font-mono text-[12.5px] overflow-x-auto leading-relaxed">
                 {selectedScanModal.raw_payload_json}
               </pre>
             </div>
@@ -3130,21 +3130,21 @@ export function RawScansView({
         maxWidthClass="max-w-lg"
       >
         {selectedSyncRunDetail && (
-          <div className="his-surface divide-y divide-[#E8E4EF] text-[13.5px]">
+          <div className="his-surface divide-y divide-[var(--iw-border)] text-[13.5px]">
             <div className="p-4 space-y-2">
               <div className="flex justify-between gap-3">
-                <span className="text-[#777287]">วันและเวลาที่เริ่ม:</span>
-                <span className="font-mono font-bold text-[#292638] tabular-nums">
+                <span className="text-[var(--iw-text-muted)]">วันและเวลาที่เริ่ม:</span>
+                <span className="font-mono font-bold text-[var(--iw-text)] tabular-nums">
                   {formatThaiDateTime(selectedSyncRunDetail.started_at)}
                 </span>
               </div>
               <div className="flex justify-between gap-3">
-                <span className="text-[#777287]">ช่องทางการสั่งซิงก์:</span>
-                <span className="font-mono text-[#292638]">{selectedSyncRunDetail.trigger_mode}</span>
+                <span className="text-[var(--iw-text-muted)]">ช่องทางการสั่งซิงก์:</span>
+                <span className="font-mono text-[var(--iw-text)]">{selectedSyncRunDetail.trigger_mode}</span>
               </div>
               <div className="flex justify-between gap-3">
-                <span className="text-[#777287]">โหมดการดึงข้อมูล:</span>
-                <span className="font-semibold text-[#4E3978]">
+                <span className="text-[var(--iw-text-muted)]">โหมดการดึงข้อมูล:</span>
+                <span className="font-semibold text-[var(--iw-primary-deep)]">
                   {formatSyncScopeLabel(selectedSyncRunDetail.sync_scope_mode)}
                   {selectedSyncRunDetail.import_year_month
                     ? ` · ${formatThaiYearMonth(selectedSyncRunDetail.import_year_month)}`
@@ -3153,21 +3153,21 @@ export function RawScansView({
               </div>
               {selectedSyncRunDetail.filter_from_bkk && selectedSyncRunDetail.filter_to_bkk && (
                 <div className="flex justify-between gap-3">
-                  <span className="text-[#777287]">ช่วงเวลาที่เลือก (Asia/Bangkok):</span>
-                  <span className="font-mono font-semibold text-[#292638] text-right tabular-nums">
+                  <span className="text-[var(--iw-text-muted)]">ช่วงเวลาที่เลือก (Asia/Bangkok):</span>
+                  <span className="font-mono font-semibold text-[var(--iw-text)] text-right tabular-nums">
                     {selectedSyncRunDetail.filter_from_bkk} ถึง{' '}
                     {selectedSyncRunDetail.filter_to_bkk}
                   </span>
                 </div>
               )}
               <div className="flex justify-between gap-3">
-                <span className="text-[#777287]">กลไกการคัดกรอง:</span>
-                <span className="text-[#292638] text-right text-[13px]">
+                <span className="text-[var(--iw-text-muted)]">กลไกการคัดกรอง:</span>
+                <span className="text-[var(--iw-text)] text-right text-[13px]">
                   {formatFilterStrategyLabel(selectedSyncRunDetail.filter_strategy)}
                 </span>
               </div>
               <div className="flex justify-between items-center gap-3">
-                <span className="text-[#777287]">สถานะ:</span>
+                <span className="text-[var(--iw-text-muted)]">สถานะ:</span>
                 <StatusBadge
                   tone={
                     selectedSyncRunDetail.status === 'SUCCESS'
@@ -3190,61 +3190,64 @@ export function RawScansView({
 
             <div className="p-4 space-y-1.5">
               <div className="flex justify-between">
-                <span className="text-[#777287]">จำนวนข้อมูลที่อ่านจากเครื่องทั้งหมด:</span>
-                <span className="font-mono font-bold text-[#292638] tabular-nums">
-                  {selectedSyncRunDetail.total_events_read} รายการ
+                <span className="text-[var(--iw-text-muted)]">จำนวนข้อมูลที่อ่านจากเครื่องทั้งหมด:</span>
+                <span className="font-mono font-bold text-[var(--iw-text)] tabular-nums">
+                  {Number(selectedSyncRunDetail.total_events_read || 0).toLocaleString('th-TH')} รายการ
                 </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-[#777287]">รายการที่ตรงช่วงเวลาที่เลือก:</span>
-                <span className="font-mono font-bold text-[#4E3978] tabular-nums">
-                  {selectedSyncRunDetail.matched_in_range_count ??
-                    selectedSyncRunDetail.total_events_read}{' '}
+                <span className="text-[var(--iw-text-muted)]">รายการที่ตรงช่วงเวลาที่เลือก:</span>
+                <span className="font-mono font-bold text-[var(--iw-primary-deep)] tabular-nums">
+                  {Number(
+                    selectedSyncRunDetail.matched_in_range_count ??
+                      selectedSyncRunDetail.total_events_read ??
+                      0
+                  ).toLocaleString('th-TH')}{' '}
                   รายการ
                 </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-[#777287]">รายการนอกช่วงที่กรองออก (ไม่บันทึก):</span>
-                <span className="font-mono text-[#777287] tabular-nums">
-                  {selectedSyncRunDetail.filtered_out_count ?? 0} รายการ
+                <span className="text-[var(--iw-text-muted)]">รายการนอกช่วงที่กรองออก (ไม่บันทึก):</span>
+                <span className="font-mono text-[var(--iw-text-muted)] tabular-nums">
+                  {Number(selectedSyncRunDetail.filtered_out_count ?? 0).toLocaleString('th-TH')} รายการ
                 </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-[#777287]">บันทึกสแกนใหม่สำเร็จ:</span>
-                <span className="font-mono font-bold text-[#198568] tabular-nums">
-                  {selectedSyncRunDetail.new_scans_inserted} รายการ
+                <span className="text-[var(--iw-text-muted)]">บันทึกสแกนใหม่สำเร็จ:</span>
+                <span className="font-mono font-bold text-[var(--iw-success-fg)] tabular-nums">
+                  {Number(selectedSyncRunDetail.new_scans_inserted || 0).toLocaleString('th-TH')} รายการ
                 </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-[#777287]">ข้ามรายการซ้ำ:</span>
-                <span className="font-mono text-[#777287] tabular-nums">
-                  {selectedSyncRunDetail.duplicate_scans_skipped} รายการ
+                <span className="text-[var(--iw-text-muted)]">ข้ามรายการซ้ำ:</span>
+                <span className="font-mono text-[var(--iw-text-muted)] tabular-nums">
+                  {Number(selectedSyncRunDetail.duplicate_scans_skipped || 0).toLocaleString('th-TH')} รายการ
                 </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-[#777287]">จับคู่บุคลากรสำเร็จ / ซ้ำซ้อน:</span>
-                <span className="font-mono text-[#292638] tabular-nums">
-                  {selectedSyncRunDetail.matched_scans_count ?? 0} /{' '}
-                  {selectedSyncRunDetail.conflict_scans_count ?? 0} รายการ
+                <span className="text-[var(--iw-text-muted)]">จับคู่บุคลากรสำเร็จ / ซ้ำซ้อน:</span>
+                <span className="font-mono text-[var(--iw-text)] tabular-nums">
+                  {Number(selectedSyncRunDetail.matched_scans_count ?? 0).toLocaleString('th-TH')} /{' '}
+                  {Number(selectedSyncRunDetail.conflict_scans_count ?? 0).toLocaleString('th-TH')} รายการ
                 </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-[#777287]">อัปเดตตารางเวร (สร้างใหม่ / อัปเดต):</span>
-                <span className="font-mono text-[#4E3978] tabular-nums">
-                  {selectedSyncRunDetail.attendance_created_count ?? 0} /{' '}
-                  {selectedSyncRunDetail.attendance_updated_count ?? 0} รายการ
+                <span className="text-[var(--iw-text-muted)]">อัปเดตตารางเวร (สร้างใหม่ / อัปเดต):</span>
+                <span className="font-mono text-[var(--iw-primary-deep)] tabular-nums">
+                  {Number(selectedSyncRunDetail.attendance_created_count ?? 0).toLocaleString('th-TH')} /{' '}
+                  {Number(selectedSyncRunDetail.attendance_updated_count ?? 0).toLocaleString('th-TH')} รายการ
                 </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-[#777287]">นำเข้าไม่สำเร็จ / ข้อมูลผิดรูปแบบ:</span>
+                <span className="text-[var(--iw-text-muted)]">นำเข้าไม่สำเร็จ / ข้อมูลผิดรูปแบบ:</span>
                 <span
                   className={`font-mono font-semibold tabular-nums ${
                     Number(selectedSyncRunDetail.failed_events_count || 0) > 0
-                      ? 'text-[#C74455]'
-                      : 'text-[#777287]'
+                      ? 'text-[var(--iw-danger-fg)]'
+                      : 'text-[var(--iw-text-muted)]'
                   }`}
                 >
-                  {selectedSyncRunDetail.failed_events_count ?? 0} รายการ
+                  {Number(selectedSyncRunDetail.failed_events_count ?? 0).toLocaleString('th-TH')} รายการ
                 </span>
               </div>
             </div>
@@ -3255,25 +3258,27 @@ export function RawScansView({
                 if (!Array.isArray(parsed) || parsed.length === 0) return null;
                 return (
                   <div className="p-4 space-y-2">
-                    <div className="text-[#777287] font-semibold">สถานะรายเครื่องสแกน:</div>
+                    <div className="text-[var(--iw-text-muted)] font-semibold">สถานะรายเครื่องสแกน:</div>
                     <div className="space-y-1.5">
                       {parsed.map((mr: any, idx: number) => (
                         <div
                           key={`${mr.machineNo}-${idx}`}
-                          className="flex items-center justify-between gap-2 text-[12.5px] bg-[#F8F7FC] px-3 py-1.5 rounded-lg"
+                          className="flex items-center justify-between gap-2 text-[12.5px] bg-[var(--iw-surface-2)] px-3 py-1.5 rounded-lg"
                         >
-                          <span className="font-mono font-semibold text-[#292638]">
+                          <span className="font-mono font-semibold text-[var(--iw-text)]">
                             เครื่อง #{mr.machineNo}
                           </span>
                           <span
                             className={
                               String(mr.status || '').toUpperCase() === 'OK'
-                                ? 'text-[#198568] font-semibold'
-                                : 'text-[#C74455] font-semibold'
+                                ? 'text-[var(--iw-success-fg)] font-semibold'
+                                : 'text-[var(--iw-danger-fg)] font-semibold'
                             }
                           >
                             {mr.status}
-                            {typeof mr.eventsRead === 'number' ? ` (${mr.eventsRead} รายการ)` : ''}
+                            {typeof mr.eventsRead === 'number'
+                              ? ` (${mr.eventsRead.toLocaleString('th-TH')} รายการ)`
+                              : ''}
                             {mr.message ? ` — ${mr.message}` : ''}
                           </span>
                         </div>
@@ -3287,8 +3292,8 @@ export function RawScansView({
             })()}
 
             <div className="p-4">
-              <div className="text-[#777287] mb-1">หมายเหตุ / ข้อผิดพลาด:</div>
-              <div className="font-mono text-[13px] text-[#292638]">
+              <div className="text-[var(--iw-text-muted)] mb-1">หมายเหตุ / ข้อผิดพลาด:</div>
+              <div className="font-mono text-[13px] text-[var(--iw-text)]">
                 {selectedSyncRunDetail.error_code
                   ? `${selectedSyncRunDetail.error_code}: ${selectedSyncRunDetail.error_message}`
                   : selectedSyncRunDetail.error_message || 'ดึงข้อมูลและประมวลผลตามปกติ'}
@@ -3335,13 +3340,13 @@ export function RawScansView({
             }}
             className="space-y-4"
           >
-            <div className="p-3.5 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] text-[13.5px] space-y-1.5">
-              <div className="font-bold text-[#4E3978]">ขอบเขตการดำเนินการ</div>
-              <p className="text-[#292638] leading-relaxed">{syncScopeDescription}</p>
+            <div className="p-3.5 rounded-xl bg-[var(--iw-surface-2)] border border-[var(--iw-border)] text-[13.5px] space-y-1.5">
+              <div className="font-bold text-[var(--iw-primary-deep)]">ขอบเขตการดำเนินการ</div>
+              <p className="text-[var(--iw-text)] leading-relaxed">{syncScopeDescription}</p>
             </div>
 
-            <div className="p-3.5 rounded-xl bg-[#FEF7EA] border border-[#B87516]/30 text-[13px] text-[#292638] space-y-1.5">
-              <div className="font-bold text-[#B87516] flex items-center gap-2">
+            <div className="p-3.5 rounded-xl bg-[var(--iw-warning-soft)] border border-[var(--iw-warning)]/30 text-[13px] text-[var(--iw-text)] space-y-1.5">
+              <div className="font-bold text-[var(--iw-warning-fg)] flex items-center gap-2">
                 <AlertTriangle className="w-4 h-4 shrink-0" />
                 <span>ผลกระทบและข้อควรรับทราบก่อนดำเนินการ</span>
               </div>
@@ -3363,7 +3368,7 @@ export function RawScansView({
               </ul>
             </div>
 
-            <label className="flex items-start gap-2.5 p-3 rounded-xl border border-[#D8D1E6] bg-white cursor-pointer select-none">
+            <label className="flex items-start gap-2.5 p-3 rounded-xl border border-[var(--iw-border-strong)] bg-[var(--iw-surface)] cursor-pointer select-none">
               <input
                 type="checkbox"
                 checked={impactAcknowledged}
@@ -3371,9 +3376,9 @@ export function RawScansView({
                   setImpactAcknowledged(e.target.checked);
                   if (reauthError) setReauthError(null);
                 }}
-                className="w-4 h-4 mt-0.5 rounded-xs accent-[#8066B5]"
+                className="w-4 h-4 mt-0.5 rounded-xs accent-[var(--iw-primary)]"
               />
-              <span className="text-[13.5px] font-medium text-[#292638] leading-snug">
+              <span className="text-[13.5px] font-medium text-[var(--iw-text)] leading-snug">
                 ข้าพเจ้ารับทราบขอบเขตและผลกระทบของการดึงข้อมูลย้อนหลังและการประมวลผลเวลาปฏิบัติงานนี้แล้ว
               </span>
             </label>
@@ -3395,7 +3400,7 @@ export function RawScansView({
                 placeholder="กรอกรหัสผ่านของบัญชีที่เข้าสู่ระบบอยู่..."
                 className="ent-input w-full"
               />
-              <p className="text-[12px] text-[#777287] mt-1">
+              <p className="text-[12px] text-[var(--iw-text-muted)] mt-1">
                 ระบบตรวจสอบรหัสผ่านกับบัญชีปัจจุบันของคุณบนเซิร์ฟเวอร์เท่านั้น และจะไม่บันทึกรหัสผ่านไว้ใน Log
               </p>
             </div>
@@ -3403,14 +3408,14 @@ export function RawScansView({
             {reauthError && (
               <div
                 role="alert"
-                className="p-3 rounded-lg bg-[#FDF2F4] border border-[#C74455]/25 text-[#C74455] text-[13px] font-medium flex items-start gap-2"
+                className="p-3 rounded-lg bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/25 text-[var(--iw-danger-fg)] text-[13px] font-medium flex items-start gap-2"
               >
                 <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>{reauthError}</span>
               </div>
             )}
 
-            <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-[#E8E4EF]">
+            <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-[var(--iw-border)]">
               <button
                 type="button"
                 disabled={syncingHardware}
@@ -3459,7 +3464,7 @@ export function RawScansView({
           {scannerModalError && (
             <div
               role="alert"
-              className="p-3.5 rounded-xl bg-[#FDF2F4] border border-[#C74455]/25 text-[#C74455] text-[13px] font-medium"
+              className="p-3.5 rounded-xl bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/25 text-[var(--iw-danger-fg)] text-[13px] font-medium"
             >
               {scannerModalError}
             </div>
@@ -3521,7 +3526,7 @@ export function RawScansView({
               />
             </div>
           </div>
-          <div className="flex flex-col-reverse sm:flex-row justify-end gap-2.5 pt-3 border-t border-[#E8E4EF]">
+          <div className="flex flex-col-reverse sm:flex-row justify-end gap-2.5 pt-3 border-t border-[var(--iw-border)]">
             <button
               type="button"
               disabled={savingScanner}
@@ -3559,7 +3564,7 @@ export function RawScansView({
           {scheduleModalError && (
             <div
               role="alert"
-              className="p-3.5 rounded-xl bg-[#FDF2F4] border border-[#C74455]/25 text-[#C74455] text-[13px] font-medium"
+              className="p-3.5 rounded-xl bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/25 text-[var(--iw-danger-fg)] text-[13px] font-medium"
             >
               {scheduleModalError}
             </div>
@@ -3591,7 +3596,7 @@ export function RawScansView({
               className="ent-input font-mono w-full sm:w-48"
             />
           </div>
-          <div className="flex flex-col-reverse sm:flex-row justify-end gap-2.5 pt-3 border-t border-[#E8E4EF]">
+          <div className="flex flex-col-reverse sm:flex-row justify-end gap-2.5 pt-3 border-t border-[var(--iw-border)]">
             <button
               type="button"
               disabled={savingSchedule}

@@ -1365,7 +1365,7 @@ export function HospitalHolidaysTab({
                     onClick={handleDownloadTemplateXlsx}
                     className="ent-btn-secondary whitespace-nowrap"
                   >
-                    <FileSpreadsheet className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
+                    <FileSpreadsheet className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
                     <span>Template (.xlsx)</span>
                   </button>
                   <button
@@ -1373,7 +1373,7 @@ export function HospitalHolidaysTab({
                     onClick={handleExportXlsx}
                     className="ent-btn-secondary whitespace-nowrap"
                   >
-                    <Download className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
+                    <Download className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
                     <span>ส่งออก Excel</span>
                   </button>
                   <button
@@ -1381,7 +1381,7 @@ export function HospitalHolidaysTab({
                     onClick={handleExportCsv}
                     className="ent-btn-secondary whitespace-nowrap"
                   >
-                    <Download className="w-4 h-4 text-[#777287]" aria-hidden="true" />
+                    <Download className="w-4 h-4 text-[var(--iw-text-secondary)]" aria-hidden="true" />
                     <span>ส่งออก CSV</span>
                   </button>
                   <button
@@ -1398,7 +1398,7 @@ export function HospitalHolidaysTab({
           }
         />
 
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#E8E4EF]">
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[var(--iw-border)]">
           <div className="ent-tab-bar">
             <button
               type="button"
@@ -1408,7 +1408,7 @@ export function HospitalHolidaysTab({
               }`}
             >
               <CalendarDays className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>ปฏิทินวันหยุด ({holidays.length})</span>
+              <span>ปฏิทินวันหยุด ({holidays.length.toLocaleString('th-TH')})</span>
             </button>
             <button
               type="button"
@@ -1490,7 +1490,7 @@ export function HospitalHolidaysTab({
               </select>
 
               <button type="button" onClick={loadHolidays} className="ent-btn-secondary">
-                <RefreshCw className="w-4 h-4 text-[#777287]" aria-hidden="true" />
+                <RefreshCw className="w-4 h-4 text-[var(--iw-text-secondary)]" aria-hidden="true" />
                 <span>รีเฟรช</span>
               </button>
             </div>
@@ -1536,7 +1536,7 @@ export function HospitalHolidaysTab({
                   <ChevronLeft className="w-4 h-4" aria-hidden="true" />
                   <span>เดือนก่อน</span>
                 </button>
-                <div className="text-[16px] font-bold text-[#292638]">{calendarModel.thaiLabel}</div>
+                <div className="text-[16px] font-bold text-[var(--iw-text)]">{calendarModel.thaiLabel}</div>
                 <button
                   type="button"
                   onClick={() => stepCalendarMonth(1)}
@@ -1549,29 +1549,29 @@ export function HospitalHolidaysTab({
 
               <div className="overflow-x-auto">
                 <div className="min-w-[680px]">
-                  <div className="grid grid-cols-7 border-t border-l border-[#E8E4EF] bg-[#F8F7FC]">
+                  <div className="grid grid-cols-7 border-t border-l border-[var(--iw-border)] bg-[var(--iw-surface-2)]">
                     {THAI_WEEKDAYS_SHORT.map((d, i) => (
                       <div
                         key={d}
-                        className={`py-2 px-2 text-center text-[12.5px] font-bold border-r border-b border-[#E8E4EF] ${
-                          i === 0 || i === 6 ? 'text-[#8066B5]' : 'text-[#4E3978]'
+                        className={`py-2 px-2 text-center text-[12.5px] font-bold border-r border-b border-[var(--iw-border)] ${
+                          i === 0 || i === 6 ? 'text-[var(--iw-primary)]' : 'text-[var(--iw-primary-deep)]'
                         }`}
                       >
                         {d}
                       </div>
                     ))}
                   </div>
-                  <div className="grid grid-cols-7 border-l border-[#E8E4EF]">
+                  <div className="grid grid-cols-7 border-l border-[var(--iw-border)]">
                     {calendarModel.cells.map((cell, idx) => (
                       <div
                         key={cell.ymd || `blank-${idx}`}
-                        className={`min-h-[96px] p-2 border-r border-b border-[#E8E4EF] ${
-                          cell.ymd ? 'bg-white' : 'bg-[#F8F7FC]/60'
+                        className={`min-h-[96px] p-2 border-r border-b border-[var(--iw-border)] ${
+                          cell.ymd ? 'bg-[var(--iw-surface)]' : 'bg-[var(--iw-surface-2)]/60'
                         }`}
                       >
                         {cell.day !== null && (
                           <>
-                            <div className="text-[12px] font-mono font-bold text-[#777287] tabular-nums mb-1.5">
+                            <div className="text-[12px] font-mono font-bold text-[var(--iw-text-secondary)] tabular-nums mb-1.5">
                               {cell.day}
                             </div>
                             <div className="space-y-1">
@@ -1580,10 +1580,10 @@ export function HospitalHolidaysTab({
                                   key={h.id}
                                   type="button"
                                   onClick={() => canEdit && openEditModal(h)}
-                                  className="w-full text-left px-2 py-1 rounded-md bg-[#F1ECFA] border border-[#D8D1E6] hover:border-[#8066B5] text-[11.5px] leading-tight cursor-pointer"
+                                  className="w-full text-left px-2 py-1 rounded-md bg-[var(--iw-primary-soft)] border border-[var(--iw-primary)]/25 hover:border-[var(--iw-primary)] text-[11.5px] leading-tight cursor-pointer transition-colors"
                                 >
-                                  <div className="font-bold text-[#4E3978] truncate">{h.holiday_name}</div>
-                                  <div className="text-[10.5px] text-[#777287] truncate">
+                                  <div className="font-bold text-[var(--iw-primary-deep)] truncate">{h.holiday_name}</div>
+                                  <div className="text-[10.5px] text-[var(--iw-text-secondary)] truncate">
                                     {SCOPE_LABELS[h.scope_type] || h.scope_type} · {h.override_policy}
                                   </div>
                                 </button>
@@ -1624,27 +1624,27 @@ export function HospitalHolidaysTab({
                         const isLegacy = Number(h.id) >= 1_000_000;
                         return (
                           <tr key={h.id}>
-                            <td>
-                              <div className="font-semibold text-[#292638]">
+                            <td className="whitespace-nowrap">
+                              <div className="font-semibold text-[var(--iw-text)]">
                                 {formatThaiDate(h.holiday_date)}
                               </div>
-                              <div className="font-mono text-[12px] text-[#777287] tabular-nums">
+                              <div className="font-mono text-[12px] text-[var(--iw-text-secondary)] tabular-nums">
                                 {String(h.holiday_date).slice(0, 10)}
                               </div>
                             </td>
-                            <td className="font-semibold text-[#292638]">{h.holiday_name}</td>
-                            <td className="text-[13px] text-[#292638]">
+                            <td className="font-semibold text-[var(--iw-text)]">{h.holiday_name}</td>
+                            <td className="text-[13px] text-[var(--iw-text)]">
                               {CATEGORY_LABELS[h.category] || h.category}
                             </td>
                             <td className="text-[13px]">
-                              <div className="font-semibold text-[#4E3978]">
+                              <div className="font-semibold text-[var(--iw-primary-deep)]">
                                 {SCOPE_LABELS[h.scope_type] || h.scope_type}
                               </div>
                               {h.scope_type === 'DEPARTMENT' && h.department_name && (
-                                <div className="text-[12px] text-[#777287]">{h.department_name}</div>
+                                <div className="text-[12px] text-[var(--iw-text-secondary)]">{h.department_name}</div>
                               )}
                               {h.scope_type === 'PERSON' && h.person_id && (
-                                <div className="font-mono text-[12px] text-[#777287]">{h.person_id}</div>
+                                <div className="font-mono text-[12px] text-[var(--iw-text-secondary)]">{h.person_id}</div>
                               )}
                             </td>
                             <td>
@@ -1660,22 +1660,22 @@ export function HospitalHolidaysTab({
                                 compact
                               />
                             </td>
-                            <td className="text-[12px] text-[#5D576E]">
-                              <div className="font-medium text-[#292638]">
+                            <td className="text-[12px] text-[var(--iw-text-secondary)]">
+                              <div className="font-medium text-[var(--iw-text)]">
                                 {h.source_name || (isLegacy ? 'ข้อมูลระบบเดิม' : 'บันทึกโดย HR')}
                               </div>
                               {h.announcement_ref && (
-                                <div className="text-[11.5px] text-[#777287] truncate max-w-[200px]">
+                                <div className="text-[11.5px] text-[var(--iw-text-secondary)] truncate max-w-[200px]">
                                   อ้างอิง: {h.announcement_ref}
                                 </div>
                               )}
                               {h.approval_status && (
-                                <span className="inline-block mt-0.5 text-[10.5px] font-mono px-1.5 py-0.5 rounded bg-[#EDF7F3] text-[#116952] border border-[#BCE7D9]">
+                                <span className="inline-block mt-0.5 text-[10.5px] font-mono px-1.5 py-0.5 rounded bg-[var(--iw-success-soft)] text-[var(--iw-success-fg)] border border-[var(--iw-success)]/25">
                                   {h.approval_status}
                                 </span>
                               )}
                             </td>
-                            <td className="text-[12.5px] text-[#777287] max-w-[200px] truncate">
+                            <td className="text-[12.5px] text-[var(--iw-text-secondary)] max-w-[200px] truncate">
                               {h.notes || '—'}
                             </td>
                             {canEdit && (
@@ -1683,27 +1683,27 @@ export function HospitalHolidaysTab({
                                 <button
                                   type="button"
                                   onClick={() => openImpactPreview(h)}
-                                  className="ent-btn-secondary h-8 px-2.5 text-[12px]"
+                                  className="ent-btn-secondary !min-h-8 !h-8 !px-2.5 !text-[12px]"
                                   title="วิเคราะห์ผลกระทบและประมวลผลใหม่"
                                 >
-                                  <Eye className="w-3.5 h-3.5 text-[#8066B5]" aria-hidden="true" />
+                                  <Eye className="w-3.5 h-3.5 text-[var(--iw-primary)]" aria-hidden="true" />
                                   <span>ผลกระทบ</span>
                                 </button>
                                 {!isLegacy && (
                                   <button
                                     type="button"
                                     onClick={() => openEditModal(h)}
-                                    className="ent-btn-secondary h-8 px-2.5 text-[12px]"
+                                    className="ent-btn-secondary !min-h-8 !h-8 !px-2.5 !text-[12px]"
                                     title="แก้ไขวันหยุด"
                                   >
-                                    <Pencil className="w-3.5 h-3.5 text-[#4E3978]" aria-hidden="true" />
+                                    <Pencil className="w-3.5 h-3.5 text-[var(--iw-primary-deep)]" aria-hidden="true" />
                                     <span>แก้ไข</span>
                                   </button>
                                 )}
                                 <button
                                   type="button"
                                   onClick={() => setDeactivateTarget(h)}
-                                  className="h-8 px-2.5 rounded-md border border-[#C74455]/30 bg-[#FDF2F4] hover:bg-[#FCE6EA] text-[#C74455] text-[12px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                  className="h-8 px-2.5 rounded-md border border-[var(--iw-danger)]/30 bg-[var(--iw-danger-soft)] hover:opacity-90 text-[var(--iw-danger-fg)] text-[12px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-opacity"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                                   <span>ปิดใช้</span>
@@ -1737,20 +1737,20 @@ export function HospitalHolidaysTab({
                   onClick={handleDownloadTemplateXlsx}
                   className="ent-btn-secondary whitespace-nowrap"
                 >
-                  <Download className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
+                  <Download className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
                   <span>ดาวน์โหลด Template (.xlsx)</span>
                 </button>
               }
             />
 
             {!canEdit ? (
-              <div className="p-3 rounded-lg bg-[#F8F7FC] border border-[#E8E4EF] text-[13px] text-[#777287]">
+              <div className="p-3 rounded-lg bg-[var(--iw-surface-2)] border border-[var(--iw-border)] text-[13px] text-[var(--iw-text-secondary)]">
                 บัญชีของคุณมีสิทธิ์ดูข้อมูลเท่านั้น ไม่สามารถนำเข้าหรืออนุมัติวันหยุดได้
               </div>
             ) : (
-              <form onSubmit={handlePreviewImport} className="space-y-4 pt-3 border-t border-[#E8E4EF]">
+              <form onSubmit={handlePreviewImport} className="space-y-4 pt-3 border-t border-[var(--iw-border)]">
                 {importError && (
-                  <div className="p-3 rounded-lg bg-[#FDF2F4] border border-[#C74455]/30 text-[13px] text-[#C74455] flex items-start gap-2">
+                  <div className="p-3 rounded-lg bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/30 text-[13px] text-[var(--iw-danger-fg)] flex items-start gap-2">
                     <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                     <span>{importError}</span>
                   </div>
@@ -1758,7 +1758,7 @@ export function HospitalHolidaysTab({
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                   <div>
-                    <label className="block text-[12.5px] font-semibold text-[#292638] mb-1">
+                    <label className="block text-[12.5px] font-semibold text-[var(--iw-text)] mb-1">
                       รูปแบบการนำเข้า
                     </label>
                     <select
@@ -1773,7 +1773,7 @@ export function HospitalHolidaysTab({
                   </div>
 
                   <div>
-                    <label className="block text-[12.5px] font-semibold text-[#292638] mb-1">
+                    <label className="block text-[12.5px] font-semibold text-[var(--iw-text)] mb-1">
                       ปีเป้าหมาย (พ.ศ. / ค.ศ.)
                     </label>
                     <select
@@ -1794,7 +1794,7 @@ export function HospitalHolidaysTab({
                   </div>
 
                   <div>
-                    <label className="block text-[12.5px] font-semibold text-[#292638] mb-1">
+                    <label className="block text-[12.5px] font-semibold text-[var(--iw-text)] mb-1">
                       แหล่งที่มาข้อมูล (Source Name) <RequiredMark />
                     </label>
                     <input
@@ -1808,7 +1808,7 @@ export function HospitalHolidaysTab({
                   </div>
 
                   <div>
-                    <label className="block text-[12.5px] font-semibold text-[#292638] mb-1">
+                    <label className="block text-[12.5px] font-semibold text-[var(--iw-text)] mb-1">
                       เลขอ้างอิงประกาศ / วันที่ประกาศ
                     </label>
                     <div className="grid grid-cols-2 gap-1.5">
@@ -1832,17 +1832,17 @@ export function HospitalHolidaysTab({
 
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5 items-start">
                   <div>
-                    <label className="block text-[12.5px] font-semibold text-[#292638] mb-1">
+                    <label className="block text-[12.5px] font-semibold text-[var(--iw-text)] mb-1">
                       เลือกไฟล์ (.xlsx, .csv หรือ .json)
                     </label>
                     <input
                       type="file"
                       accept=".xlsx,.csv,.txt,.json"
                       onChange={handleSelectImportFile}
-                      className="w-full text-[13px] file:mr-3 file:py-2 file:px-3.5 file:rounded-lg file:border-0 file:text-[12.5px] file:font-semibold file:bg-[#F1ECFA] file:text-[#4E3978] hover:file:bg-[#E9DFF5]"
+                      className="w-full text-[13px] text-[var(--iw-text-secondary)] file:mr-3 file:py-2 file:px-3.5 file:rounded-lg file:border file:border-[var(--iw-primary)]/20 file:text-[12.5px] file:font-semibold file:bg-[var(--iw-primary-soft)] file:text-[var(--iw-primary-deep)] hover:file:opacity-90 file:cursor-pointer"
                     />
                     {importFileName && (
-                      <div className="text-[12px] text-[#116952] font-medium mt-1">
+                      <div className="text-[12px] text-[var(--iw-success-fg)] font-medium mt-1">
                         ไฟล์ที่เลือก: {importFileName}
                       </div>
                     )}
@@ -1850,7 +1850,7 @@ export function HospitalHolidaysTab({
 
                   {importMode === 'CSV' && (
                     <div>
-                      <label className="block text-[12.5px] font-semibold text-[#292638] mb-1">
+                      <label className="block text-[12.5px] font-semibold text-[var(--iw-text)] mb-1">
                         หรือวางข้อความ CSV โดยตรง (หัวตาราง: holiday_date, holiday_name, category, scope_type, override_policy)
                       </label>
                       <textarea
@@ -1866,13 +1866,13 @@ export function HospitalHolidaysTab({
                   {importMode === 'JSON' && (
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between gap-2">
-                        <label className="block text-[12.5px] font-semibold text-[#292638]">
+                        <label className="block text-[12.5px] font-semibold text-[var(--iw-text)]">
                           หรือวาง JSON Array (9 ฟิลด์มาตรฐาน)
                         </label>
                         <button
                           type="button"
                           onClick={fillSampleHolidayJson}
-                          className="text-[12px] font-semibold text-[#8066B5] hover:text-[#4E3978] underline cursor-pointer"
+                          className="text-[12px] font-semibold text-[var(--iw-primary)] hover:text-[var(--iw-primary-deep)] underline cursor-pointer"
                         >
                           ใส่ตัวอย่าง JSON 9 ฟิลด์
                         </button>
@@ -1888,8 +1888,8 @@ export function HospitalHolidaysTab({
                   )}
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#E8E4EF]">
-                  <span className="text-[12px] text-[#777287]">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--iw-border)]">
+                  <span className="text-[12px] text-[var(--iw-text-secondary)]">
                     คอลัมน์ที่รองรับ: holiday_date, holiday_name, category, scope_type, department_name, person_id, override_policy, announcement_ref, notes
                   </span>
                   <button
@@ -1908,11 +1908,11 @@ export function HospitalHolidaysTab({
           {/* Active Batch Diff Preview & Approval Table */}
           {activeBatch && (
             <div className="his-surface overflow-hidden">
-              <div className="p-4 sm:p-5 bg-[#F8F7FC] border-b border-[#E8E4EF] space-y-3">
+              <div className="p-4 sm:p-5 bg-[var(--iw-surface-2)] border-b border-[var(--iw-border)] space-y-3">
                 <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="text-[16px] font-bold text-[#292638]">
+                      <h3 className="text-[16px] font-bold text-[var(--iw-text)]">
                         ชุดตรวจสอบวันหยุด #{activeBatch.batchId} · {activeBatch.sourceName}
                       </h3>
                       <StatusBadge
@@ -1920,7 +1920,7 @@ export function HospitalHolidaysTab({
                         compact
                       />
                     </div>
-                    <div className="text-[12.5px] text-[#777287] mt-1 flex flex-wrap items-center gap-2">
+                    <div className="text-[12.5px] text-[var(--iw-text-secondary)] mt-1 flex flex-wrap items-center gap-2">
                       {activeBatch.announcementRef && (
                         <span>อ้างอิง: {activeBatch.announcementRef}</span>
                       )}
@@ -1943,7 +1943,7 @@ export function HospitalHolidaysTab({
                           type="button"
                           disabled={approvingBatch || rejectingBatch}
                           onClick={() => setRejectModalOpen(true)}
-                          className="h-9 px-3 rounded-lg border border-[#C74455]/30 bg-[#FDF2F4] hover:bg-[#FCE6EA] text-[#C74455] text-[12.5px] font-semibold inline-flex items-center gap-1.5"
+                          className="h-9 px-3 rounded-lg border border-[var(--iw-danger)]/30 bg-[var(--iw-danger-soft)] hover:opacity-90 text-[var(--iw-danger-fg)] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-opacity"
                         >
                           <XCircle className="w-4 h-4" aria-hidden="true" />
                           <span>ปฏิเสธชุดนี้</span>
@@ -1952,13 +1952,13 @@ export function HospitalHolidaysTab({
                           type="button"
                           disabled={approvingBatch || selectedBatchItemIds.length === 0}
                           onClick={() => handleApproveBatch(selectedBatchItemIds)}
-                          className="ent-btn-primary h-9 px-3.5 text-[12.5px] whitespace-nowrap"
+                          className="ent-btn-primary !min-h-9 !h-9 !px-3.5 !text-[12.5px] whitespace-nowrap"
                         >
                           <Check className="w-4 h-4" aria-hidden="true" />
                           <span>
                             {approvingBatch
                               ? 'กำลังอนุมัติ...'
-                              : `อนุมัติที่เลือก (${selectedBatchItemIds.length})`}
+                              : `อนุมัติที่เลือก (${selectedBatchItemIds.length.toLocaleString('th-TH')})`}
                           </span>
                         </button>
                       </div>
@@ -1967,64 +1967,64 @@ export function HospitalHolidaysTab({
 
                 {/* Diff Summary Strip */}
                 <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-2.5">
-                  <div className="p-2.5 rounded-lg bg-white border border-[#E8E4EF]">
-                    <div className="text-[11px] text-[#777287]">ทั้งหมด</div>
-                    <div className="font-mono font-bold text-[16px] text-[#292638] tabular-nums">
-                      {activeBatch.summary.total}
+                  <div className="p-2.5 rounded-lg bg-[var(--iw-surface)] border border-[var(--iw-border)]">
+                    <div className="text-[11px] text-[var(--iw-text-secondary)]">ทั้งหมด</div>
+                    <div className="font-mono font-bold text-[16px] text-[var(--iw-text)] tabular-nums">
+                      {activeBatch.summary.total.toLocaleString('th-TH')}
                     </div>
                   </div>
-                  <div className="p-2.5 rounded-lg bg-white border border-[#BCE7D9]">
-                    <div className="text-[11px] text-[#116952]">ใหม่ (NEW)</div>
-                    <div className="font-mono font-bold text-[16px] text-[#116952] tabular-nums">
-                      {activeBatch.summary.newCount}
+                  <div className="p-2.5 rounded-lg bg-[var(--iw-surface)] border border-[var(--iw-success)]/30">
+                    <div className="text-[11px] text-[var(--iw-success-fg)]">ใหม่ (NEW)</div>
+                    <div className="font-mono font-bold text-[16px] text-[var(--iw-success-fg)] tabular-nums">
+                      {activeBatch.summary.newCount.toLocaleString('th-TH')}
                     </div>
                   </div>
-                  <div className="p-2.5 rounded-lg bg-white border border-[#D8D1E6]">
-                    <div className="text-[11px] text-[#4E3978]">เปลี่ยน (CHANGED)</div>
-                    <div className="font-mono font-bold text-[16px] text-[#4E3978] tabular-nums">
-                      {activeBatch.summary.changedCount}
+                  <div className="p-2.5 rounded-lg bg-[var(--iw-surface)] border border-[var(--iw-primary)]/30">
+                    <div className="text-[11px] text-[var(--iw-primary-deep)]">เปลี่ยน (CHANGED)</div>
+                    <div className="font-mono font-bold text-[16px] text-[var(--iw-primary-deep)] tabular-nums">
+                      {activeBatch.summary.changedCount.toLocaleString('th-TH')}
                     </div>
                   </div>
-                  <div className="p-2.5 rounded-lg bg-white border border-[#F3D79E]">
-                    <div className="text-[11px] text-[#9A5B0C]">ติดเวร/งวด (CONFLICT)</div>
-                    <div className="font-mono font-bold text-[16px] text-[#9A5B0C] tabular-nums">
-                      {activeBatch.summary.conflictCount}
+                  <div className="p-2.5 rounded-lg bg-[var(--iw-surface)] border border-[var(--iw-warning)]/35">
+                    <div className="text-[11px] text-[var(--iw-warning-fg)]">ติดเวร/งวด (CONFLICT)</div>
+                    <div className="font-mono font-bold text-[16px] text-[var(--iw-warning-fg)] tabular-nums">
+                      {activeBatch.summary.conflictCount.toLocaleString('th-TH')}
                     </div>
                   </div>
-                  <div className="p-2.5 rounded-lg bg-white border border-[#F2DCBA]">
-                    <div className="text-[11px] text-[#7C4E0E]">หายจากต้นทาง (คงเดิม)</div>
-                    <div className="font-mono font-bold text-[16px] text-[#7C4E0E] tabular-nums">
-                      {activeBatch.summary.cancelledCount}
+                  <div className="p-2.5 rounded-lg bg-[var(--iw-surface)] border border-[var(--iw-warning)]/30">
+                    <div className="text-[11px] text-[var(--iw-warning-fg)]">หายจากต้นทาง (คงเดิม)</div>
+                    <div className="font-mono font-bold text-[16px] text-[var(--iw-warning-fg)] tabular-nums">
+                      {activeBatch.summary.cancelledCount.toLocaleString('th-TH')}
                     </div>
                   </div>
-                  <div className="p-2.5 rounded-lg bg-white border border-[#E8E4EF]">
-                    <div className="text-[11px] text-[#777287]">ซ้ำเดิม</div>
-                    <div className="font-mono font-bold text-[16px] text-[#777287] tabular-nums">
-                      {activeBatch.summary.duplicateCount}
+                  <div className="p-2.5 rounded-lg bg-[var(--iw-surface)] border border-[var(--iw-border)]">
+                    <div className="text-[11px] text-[var(--iw-text-secondary)]">ซ้ำเดิม</div>
+                    <div className="font-mono font-bold text-[16px] text-[var(--iw-text-secondary)] tabular-nums">
+                      {activeBatch.summary.duplicateCount.toLocaleString('th-TH')}
                     </div>
                   </div>
-                  <div className="p-2.5 rounded-lg bg-white border border-[#F2CDD3]">
-                    <div className="text-[11px] text-[#9E2A3A]">ไม่ถูกต้อง</div>
-                    <div className="font-mono font-bold text-[16px] text-[#9E2A3A] tabular-nums">
-                      {activeBatch.summary.invalidCount}
+                  <div className="p-2.5 rounded-lg bg-[var(--iw-surface)] border border-[var(--iw-danger)]/30">
+                    <div className="text-[11px] text-[var(--iw-danger-fg)]">ไม่ถูกต้อง</div>
+                    <div className="font-mono font-bold text-[16px] text-[var(--iw-danger-fg)] tabular-nums">
+                      {activeBatch.summary.invalidCount.toLocaleString('th-TH')}
                     </div>
                   </div>
                 </div>
 
                 {selectedManualProtectedCount > 0 && (
-                  <div className="p-3 rounded-lg bg-[#FDF8EC] border border-[#F3D79E] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[12.5px] text-[#9A5B0C]">
+                  <div className="p-3 rounded-lg bg-[var(--iw-warning-soft)] border border-[var(--iw-warning)]/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[12.5px] text-[var(--iw-warning-fg)]">
                     <div className="flex items-start gap-2">
-                      <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 text-[#B87516]" aria-hidden="true" />
+                      <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 text-[var(--iw-warning)]" aria-hidden="true" />
                       <span>
-                        มี <strong>{selectedManualProtectedCount}</strong> รายการที่ตรงกับวันหยุดซึ่ง HR เพิ่มหรืออนุมัติไว้ด้วยตนเอง — ระบบจะไม่เขียนทับโดยอัตโนมัติและจะไม่คำนวณเวรย้อนหลังเอง
+                        มี <strong>{selectedManualProtectedCount.toLocaleString('th-TH')}</strong> รายการที่ตรงกับวันหยุดซึ่ง HR เพิ่มหรืออนุมัติไว้ด้วยตนเอง — ระบบจะไม่เขียนทับโดยอัตโนมัติและจะไม่คำนวณเวรย้อนหลังเอง
                       </span>
                     </div>
-                    <label className="inline-flex items-center gap-2 font-semibold text-[#292638] shrink-0 cursor-pointer">
+                    <label className="inline-flex items-center gap-2 font-semibold text-[var(--iw-text)] shrink-0 cursor-pointer">
                       <input
                         type="checkbox"
                         checked={allowOverwriteManual}
                         onChange={(e) => setAllowOverwriteManual(e.target.checked)}
-                        className="w-4 h-4 rounded border-[#D8D1E6] text-[#4E3978]"
+                        className="w-4 h-4 rounded border-[var(--iw-border-strong)] accent-[var(--iw-primary)]"
                       />
                       <span>ยืนยันอนุญาตให้เขียนทับวันหยุดที่เพิ่มด้วยตนเอง</span>
                     </label>
@@ -2052,7 +2052,7 @@ export function HospitalHolidaysTab({
                               setSelectedBatchItemIds([]);
                             }
                           }}
-                          className="w-4 h-4 rounded border-[#D8D1E6] text-[#4E3978]"
+                          className="w-4 h-4 rounded border-[var(--iw-border-strong)] accent-[var(--iw-primary)]"
                         />
                       </th>
                       <th>วันที่</th>
@@ -2083,32 +2083,32 @@ export function HospitalHolidaysTab({
                                   );
                                 }
                               }}
-                              className="w-4 h-4 rounded border-[#D8D1E6] text-[#4E3978] disabled:opacity-40"
+                              className="w-4 h-4 rounded border-[var(--iw-border-strong)] accent-[var(--iw-primary)] disabled:opacity-40"
                             />
                           </td>
-                          <td>
-                            <div className="font-semibold text-[#292638]">
+                          <td className="whitespace-nowrap">
+                            <div className="font-semibold text-[var(--iw-text)]">
                               {item.holidayDate ? formatThaiDate(item.holidayDate) : '—'}
                             </div>
-                            <div className="font-mono text-[11.5px] text-[#777287] tabular-nums">
+                            <div className="font-mono text-[11.5px] text-[var(--iw-text-secondary)] tabular-nums">
                               {item.holidayDate || '—'}
                             </div>
                           </td>
-                          <td className="font-semibold text-[#292638]">{item.holidayName || '—'}</td>
-                          <td className="text-[12.5px] text-[#5D576E]">
+                          <td className="font-semibold text-[var(--iw-text)]">{item.holidayName || '—'}</td>
+                          <td className="text-[12.5px] text-[var(--iw-text-secondary)]">
                             <div>
                               {item.category} · {SCOPE_LABELS[item.scopeType] || item.scopeType}
                               {item.departmentName ? ` (${item.departmentName})` : ''}
                               {item.personId ? ` (${item.personId})` : ''}
                             </div>
-                            <div className="font-mono text-[11.5px] text-[#4E3978]">
+                            <div className="font-mono text-[11.5px] text-[var(--iw-primary-deep)]">
                               {item.overridePolicy}
                             </div>
                           </td>
                           <td>
                             <StatusBadge tone={badge.tone} label={badge.label} compact />
                           </td>
-                          <td className="text-[12.5px] text-[#5D576E] max-w-[260px]">
+                          <td className="text-[12.5px] text-[var(--iw-text-secondary)] max-w-[260px]">
                             <div className="space-y-1">
                               {item.isManualProtected && (
                                 <StatusBadge
@@ -2122,8 +2122,8 @@ export function HospitalHolidaysTab({
                                   <span
                                     className={
                                       item.periodClosed || item.diffStatus === 'INVALID'
-                                        ? 'text-[#C74455] font-medium'
-                                        : 'text-[#9A5B0C] font-medium'
+                                        ? 'text-[var(--iw-danger-fg)] font-medium'
+                                        : 'text-[var(--iw-warning-fg)] font-medium'
                                     }
                                   >
                                     {item.errorMessage}
@@ -2183,7 +2183,7 @@ export function HospitalHolidaysTab({
                     className="ent-btn-secondary"
                   >
                     <RefreshCw
-                      className={`w-4 h-4 text-[#777287] ${syncLoading ? 'animate-spin' : ''}`}
+                      className={`w-4 h-4 text-[var(--iw-text-secondary)] ${syncLoading ? 'animate-spin' : ''}`}
                       aria-hidden="true"
                     />
                     <span>รีเฟรชประวัติ</span>
@@ -2223,8 +2223,8 @@ export function HospitalHolidaysTab({
                 }}
                 className={`h-9 px-3.5 rounded-lg text-[13px] font-semibold border transition-colors cursor-pointer ${
                   syncSourceAdapter === 'KAPOOK_HOLIDAY_CALENDAR'
-                    ? 'bg-[#4E3978] text-white border-[#4E3978]'
-                    : 'bg-white text-[#4E3978] border-[#D8D1E6] hover:bg-[#F8F7FC]'
+                    ? 'bg-[var(--iw-primary)] text-white border-[var(--iw-primary)]'
+                    : 'bg-[var(--iw-surface)] text-[var(--iw-primary-deep)] border-[var(--iw-border-strong)] hover:bg-[var(--iw-surface-hover)]'
                 }`}
               >
                 Kapook Holiday Calendar (ค่าเริ่มต้น · ปี พ.ศ. อัตโนมัติ)
@@ -2238,8 +2238,8 @@ export function HospitalHolidaysTab({
                 }}
                 className={`h-9 px-3.5 rounded-lg text-[13px] font-semibold border transition-colors cursor-pointer ${
                   syncSourceAdapter === 'CUSTOM_OFFICIAL_URL'
-                    ? 'bg-[#4E3978] text-white border-[#4E3978]'
-                    : 'bg-white text-[#4E3978] border-[#D8D1E6] hover:bg-[#F8F7FC]'
+                    ? 'bg-[var(--iw-primary)] text-white border-[var(--iw-primary)]'
+                    : 'bg-[var(--iw-surface)] text-[var(--iw-primary-deep)] border-[var(--iw-border-strong)] hover:bg-[var(--iw-surface-hover)]'
                 }`}
               >
                 URL ราชการกำหนดเอง (JSON / CSV HTTPS)
@@ -2251,14 +2251,14 @@ export function HospitalHolidaysTab({
                 {/* Kapook Source Status & Auto-Generated BE URL */}
                 <div
                   data-testid="holiday-kapook-source-panel"
-                  className="p-4 rounded-xl border border-[#D8D1E6] bg-[#F8F7FC] space-y-3"
+                  className="p-4 rounded-xl border border-[var(--iw-border)] bg-[var(--iw-surface-2)] space-y-3"
                 >
                   <div
                     data-testid="holiday-sync-status-card"
-                    className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E8E4EF]"
+                    className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[var(--iw-border)]"
                   >
                     <div className="space-y-0.5">
-                      <div className="text-[14px] font-bold text-[#292638] flex flex-wrap items-center gap-2">
+                      <div className="text-[14px] font-bold text-[var(--iw-text)] flex flex-wrap items-center gap-2">
                         <span>แหล่งข้อมูล: {kapookDefaultMeta.sourceName}</span>
                         <StatusBadge
                           tone="info"
@@ -2266,7 +2266,7 @@ export function HospitalHolidaysTab({
                           compact
                         />
                       </div>
-                      <div className="text-[12px] text-[#5D576E]">
+                      <div className="text-[12px] text-[var(--iw-text-secondary)]">
                         ดึงเฉพาะวันหยุดราชการ (คัดกรองวันหยุดธนาคารอย่างเดียวออกอัตโนมัติ) และส่งเข้าตาราง Diff เพื่อรอ HR อนุมัติ
                       </div>
                     </div>
@@ -2293,7 +2293,7 @@ export function HospitalHolidaysTab({
                     <div>
                       <label
                         htmlFor="holiday-kapook-year-select"
-                        className="block text-[12.5px] font-semibold text-[#292638] mb-1"
+                        className="block text-[12.5px] font-semibold text-[var(--iw-text)] mb-1"
                       >
                         ปี พ.ศ. ที่ต้องการตรวจสอบ (สร้าง URL อัตโนมัติ)
                       </label>
@@ -2320,7 +2320,7 @@ export function HospitalHolidaysTab({
                     <div className="md:col-span-2">
                       <label
                         htmlFor="holiday-kapook-generated-url"
-                        className="block text-[12.5px] font-semibold text-[#292638] mb-1"
+                        className="block text-[12.5px] font-semibold text-[var(--iw-text)] mb-1"
                       >
                         URL อ้างอิงสำหรับปี พ.ศ. {kapookTargetYearBe} (สร้างอัตโนมัติ · อนุญาตเฉพาะ {kapookDefaultMeta.allowedHostname})
                       </label>
@@ -2330,37 +2330,37 @@ export function HospitalHolidaysTab({
                         type="text"
                         readOnly
                         value={kapookGeneratedUrl}
-                        className="ent-input w-full font-mono text-[12.5px] bg-white text-[#4E3978]"
+                        className="ent-input w-full font-mono text-[12.5px] text-[var(--iw-primary-deep)]"
                       />
                     </div>
                   </div>
 
                   {/* Connection Telemetry Summary */}
                   <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 pt-1">
-                    <div className="p-2.5 rounded-lg bg-white border border-[#E8E4EF]">
-                      <div className="text-[11px] text-[#777287]">วันที่ตรวจสอบล่าสุด</div>
-                      <div className="text-[12.5px] font-semibold text-[#292638] mt-0.5">
+                    <div className="p-2.5 rounded-lg bg-[var(--iw-surface)] border border-[var(--iw-border)]">
+                      <div className="text-[11px] text-[var(--iw-text-secondary)]">วันที่ตรวจสอบล่าสุด</div>
+                      <div className="text-[12.5px] font-semibold text-[var(--iw-text)] mt-0.5">
                         {syncLastInfo?.lastRunAt ? formatThaiDateTime(syncLastInfo.lastRunAt) : 'ยังไม่เคยตรวจสอบ'}
                       </div>
                     </div>
-                    <div className="p-2.5 rounded-lg bg-white border border-[#E8E4EF]">
-                      <div className="text-[11px] text-[#777287]">วันหยุดราชการที่พบ</div>
-                      <div className="font-mono font-bold text-[15px] text-[#292638] tabular-nums mt-0.5">
+                    <div className="p-2.5 rounded-lg bg-[var(--iw-surface)] border border-[var(--iw-border)]">
+                      <div className="text-[11px] text-[var(--iw-text-secondary)]">วันหยุดราชการที่พบ</div>
+                      <div className="font-mono font-bold text-[15px] text-[var(--iw-text)] tabular-nums mt-0.5">
                         {syncLastInfo?.itemsFound !== null && syncLastInfo?.itemsFound !== undefined
-                          ? `${syncLastInfo.itemsFound} วัน`
+                          ? `${syncLastInfo.itemsFound.toLocaleString('th-TH')} วัน`
                           : '—'}
                       </div>
                       {syncLastInfo?.excludedBankOnlyCount !== null &&
                         syncLastInfo?.excludedBankOnlyCount !== undefined && (
-                          <div className="text-[11px] text-[#777287]">
-                            คัดออก (เฉพาะธนาคาร): {syncLastInfo.excludedBankOnlyCount} วัน
+                          <div className="text-[11px] text-[var(--iw-text-secondary)]">
+                            คัดออก (เฉพาะธนาคาร): {syncLastInfo.excludedBankOnlyCount.toLocaleString('th-TH')} วัน
                           </div>
                         )}
                     </div>
-                    <div className="p-2.5 rounded-lg bg-white border border-[#E8E4EF] col-span-2">
-                      <div className="text-[11px] text-[#777287]">ผลการตรวจรายการซ้ำและเปลี่ยนแปลง (ล่าสุด)</div>
+                    <div className="p-2.5 rounded-lg bg-[var(--iw-surface)] border border-[var(--iw-border)] col-span-2">
+                      <div className="text-[11px] text-[var(--iw-text-secondary)]">ผลการตรวจรายการซ้ำและเปลี่ยนแปลง (ล่าสุด)</div>
                       {syncLastInfo?.duplicateCheck ? (
-                        <div className="font-mono text-[12px] text-[#292638] mt-0.5 tabular-nums">
+                        <div className="font-mono text-[12px] text-[var(--iw-text)] mt-0.5 tabular-nums">
                           ใหม่ {syncLastInfo.duplicateCheck.newCount} · เปลี่ยน{' '}
                           {syncLastInfo.duplicateCheck.changedCount} · ซ้ำเดิม{' '}
                           {syncLastInfo.duplicateCheck.duplicateCount} · ติดเวร{' '}
@@ -2368,7 +2368,7 @@ export function HospitalHolidaysTab({
                           {syncLastInfo.duplicateCheck.cancelledCount}
                         </div>
                       ) : (
-                        <div className="text-[12.5px] text-[#777287] mt-0.5">
+                        <div className="text-[12.5px] text-[var(--iw-text-secondary)] mt-0.5">
                           กดปุ่มซิงค์เพื่อเปรียบเทียบกับปฏิทินโรงพยาบาล
                         </div>
                       )}
@@ -2379,9 +2379,9 @@ export function HospitalHolidaysTab({
                 {/* Mandatory External Reference Disclaimer */}
                 <div
                   data-testid="holiday-kapook-disclaimer"
-                  className="p-3.5 rounded-xl bg-[#FEF7EA] border border-[#F2DCBA] text-[12.5px] text-[#7C4E0E] flex items-start gap-2.5"
+                  className="p-3.5 rounded-xl bg-[var(--iw-warning-soft)] border border-[var(--iw-warning)]/30 text-[12.5px] text-[var(--iw-warning-fg)] flex items-start gap-2.5"
                 >
-                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#B87516]" aria-hidden="true" />
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[var(--iw-warning)]" aria-hidden="true" />
                   <div className="space-y-1">
                     <div className="font-bold">
                       แหล่งข้อมูลอ้างอิงภายนอก ({KAPOOK_HOLIDAY_CLASSIFICATION}) — ต้องให้ HR ตรวจสอบก่อนอนุมัติ
@@ -2400,10 +2400,10 @@ export function HospitalHolidaysTab({
                   data-testid="holiday-sync-status-card"
                   className={`p-3.5 rounded-xl border text-[12.5px] space-y-2 ${
                     urlDiagnostic.tone === 'success'
-                      ? 'bg-[#EDF7F3] border-[#BCE7D9] text-[#116952]'
+                      ? 'bg-[var(--iw-success-soft)] border-[var(--iw-success)]/30 text-[var(--iw-success-fg)]'
                       : urlDiagnostic.tone === 'danger'
-                        ? 'bg-[#FDF2F4] border-[#E5B8BF] text-[#8E2837]'
-                        : 'bg-[#FEF7EA] border-[#F2DCBA] text-[#7C4E0E]'
+                        ? 'bg-[var(--iw-danger-soft)] border-[var(--iw-danger)]/30 text-[var(--iw-danger-fg)]'
+                        : 'bg-[var(--iw-warning-soft)] border-[var(--iw-warning)]/30 text-[var(--iw-warning-fg)]'
                   }`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2420,12 +2420,12 @@ export function HospitalHolidaysTab({
                     <StatusBadge tone={urlDiagnostic.tone} label={urlDiagnostic.badgeLabel} compact />
                   </div>
                   <p className="leading-relaxed">{urlDiagnostic.message}</p>
-                  <div className="text-[12px] bg-white/80 rounded-lg px-3 py-2 border border-black/10 text-[#292638] space-y-1">
+                  <div className="text-[12px] bg-[var(--iw-surface)]/90 rounded-lg px-3 py-2 border border-[var(--iw-border)] text-[var(--iw-text)] space-y-1">
                     <div>
                       <strong>แนวทางดำเนินการ:</strong> {urlDiagnostic.remediation}
                     </div>
                     {canEdit && !isAdmin && (
-                      <div className="text-[#4E3978]">
+                      <div className="text-[var(--iw-primary-deep)]">
                         <strong>สิทธิ์เจ้าหน้าที่ HR (RESPONSIBLE_STAFF):</strong> สามารถกรอก URL ไฟล์ JSON/CSV แบบ HTTPS จากโดเมนราชการที่อนุญาตด้านล่าง แล้วกดปุ่มตรวจสอบเพื่อสร้างชุด Diff รออนุมัติได้ทันที (การบันทึก URL ค่าเริ่มต้นถาวรสงวนสิทธิ์เฉพาะผู้ดูแลระบบ ADMIN)
                       </div>
                     )}
@@ -2435,7 +2435,7 @@ export function HospitalHolidaysTab({
                       <button
                         type="button"
                         onClick={() => syncUrlInputRef.current?.focus()}
-                        className="h-8 px-3 rounded-md bg-white border border-[#D8D1E6] text-[#4E3978] text-[12px] font-semibold inline-flex items-center gap-1.5 hover:bg-[#F8F7FC]"
+                        className="ent-btn-secondary !min-h-8 !h-8 !px-3 !text-[12px]"
                       >
                         <Globe className="w-3.5 h-3.5" aria-hidden="true" />
                         <span>ไปกรอก URL แหล่งข้อมูลราชการ (HTTPS)</span>
@@ -2443,7 +2443,7 @@ export function HospitalHolidaysTab({
                       <button
                         type="button"
                         onClick={() => setSubTab('IMPORT_DIFF')}
-                        className="h-8 px-3 rounded-md bg-white border border-[#D8D1E6] text-[#4E3978] text-[12px] font-semibold inline-flex items-center gap-1.5 hover:bg-[#F8F7FC]"
+                        className="ent-btn-secondary !min-h-8 !h-8 !px-3 !text-[12px]"
                       >
                         <Upload className="w-3.5 h-3.5" aria-hidden="true" />
                         <span>ไปยังหน้านำเข้าไฟล์ Excel / CSV เพื่อตรวจสอบ Diff</span>
@@ -2453,17 +2453,17 @@ export function HospitalHolidaysTab({
                 </div>
 
                 {/* Allowlist & Safety Policy Banner */}
-                <div className="p-3 rounded-xl bg-[#F1ECFA]/60 border border-[#D8D1E6] text-[12.5px] text-[#4E3978] flex items-start gap-2.5">
-                  <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 text-[#8066B5]" aria-hidden="true" />
+                <div className="p-3 rounded-xl bg-[var(--iw-primary-soft)]/70 border border-[var(--iw-primary)]/25 text-[12.5px] text-[var(--iw-primary-deep)] flex items-start gap-2.5">
+                  <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 text-[var(--iw-primary)]" aria-hidden="true" />
                   <div className="space-y-1">
                     <div className="font-semibold">
                       โดเมนราชการที่อนุญาต (Strict HTTPS Allowlist &amp; Block Private IP):
                     </div>
-                    <div className="font-mono text-[12px] text-[#292638] flex flex-wrap gap-1.5">
+                    <div className="font-mono text-[12px] text-[var(--iw-text)] flex flex-wrap gap-1.5">
                       {syncAllowedDomains.map((dom) => (
                         <span
                           key={dom}
-                          className="px-2 py-0.5 rounded bg-white border border-[#D8D1E6]"
+                          className="px-2 py-0.5 rounded bg-[var(--iw-surface)] border border-[var(--iw-border)]"
                         >
                           {dom}
                         </span>
@@ -2480,10 +2480,10 @@ export function HospitalHolidaysTab({
                 role="alert"
                 className={`p-3.5 rounded-xl border text-[13px] flex items-start justify-between gap-3 ${
                   syncNotice.tone === 'warning'
-                    ? 'bg-[#FEF7EA] border-[#B87516]/40 text-[#9A5B0C]'
+                    ? 'bg-[var(--iw-warning-soft)] border-[var(--iw-warning)]/35 text-[var(--iw-warning-fg)]'
                     : syncNotice.tone === 'danger'
-                      ? 'bg-[#FDF2F4] border-[#C74455]/30 text-[#9E2A3A]'
-                      : 'bg-[#F1ECFA] border-[#D8D1E6] text-[#4E3978]'
+                      ? 'bg-[var(--iw-danger-soft)] border-[var(--iw-danger)]/30 text-[var(--iw-danger-fg)]'
+                      : 'bg-[var(--iw-primary-soft)] border-[var(--iw-primary)]/25 text-[var(--iw-primary-deep)]'
                 }`}
               >
                 <div className="flex items-start gap-2.5">
@@ -2499,7 +2499,7 @@ export function HospitalHolidaysTab({
                       <button
                         type="button"
                         onClick={() => setSubTab('IMPORT_DIFF')}
-                        className="mt-2 h-8 px-3 rounded-md bg-white border border-[#D8D1E6] text-[#4E3978] text-[12px] font-semibold inline-flex items-center gap-1.5 hover:bg-[#F8F7FC]"
+                        className="mt-2 ent-btn-secondary !min-h-8 !h-8 !px-3 !text-[12px]"
                       >
                         <Upload className="w-3.5 h-3.5" aria-hidden="true" />
                         <span>ไปยังหน้านำเข้าไฟล์ Excel / CSV เพื่อตรวจสอบ Diff</span>
@@ -2511,10 +2511,10 @@ export function HospitalHolidaysTab({
             )}
 
             {syncSourceAdapter === 'CUSTOM_OFFICIAL_URL' && (
-              <form onSubmit={handleSaveSyncSettings} className="space-y-3 pt-3 border-t border-[#E8E4EF]">
+              <form onSubmit={handleSaveSyncSettings} className="space-y-3 pt-3 border-t border-[var(--iw-border)]">
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                   <div>
-                    <label className="block text-[12.5px] font-semibold text-[#292638] mb-1">
+                    <label className="block text-[12.5px] font-semibold text-[var(--iw-text)] mb-1">
                       ปีเป้าหมายสำหรับการดึงข้อมูล
                     </label>
                     <select
@@ -2535,7 +2535,7 @@ export function HospitalHolidaysTab({
                   </div>
 
                   <div>
-                    <label className="block text-[12.5px] font-semibold text-[#292638] mb-1">
+                    <label className="block text-[12.5px] font-semibold text-[var(--iw-text)] mb-1">
                       ชื่อแหล่งข้อมูล (Source Name)
                     </label>
                     <input
@@ -2550,7 +2550,7 @@ export function HospitalHolidaysTab({
                   <div className="sm:col-span-2">
                     <label
                       htmlFor="holiday-sync-source-url"
-                      className="block text-[12.5px] font-semibold text-[#292638] mb-1"
+                      className="block text-[12.5px] font-semibold text-[var(--iw-text)] mb-1"
                     >
                       Official HTTPS Endpoint URL (เฉพาะ URL ไฟล์ JSON / CSV โดยตรง จากโดเมนที่อนุญาต)
                     </label>
@@ -2569,10 +2569,10 @@ export function HospitalHolidaysTab({
                       id="holiday-sync-url-hint"
                       className={`mt-1 text-[11.5px] ${
                         urlDiagnostic.tone === 'danger'
-                          ? 'text-[#C74455] font-medium'
+                          ? 'text-[var(--iw-danger-fg)] font-medium'
                           : urlDiagnostic.tone === 'success'
-                            ? 'text-[#116952] font-medium'
-                            : 'text-[#777287]'
+                            ? 'text-[var(--iw-success-fg)] font-medium'
+                            : 'text-[var(--iw-text-secondary)]'
                       }`}
                     >
                       {urlDiagnostic.ready
@@ -2583,14 +2583,14 @@ export function HospitalHolidaysTab({
                 </div>
 
                 {isAdmin && (
-                  <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#E8E4EF]/70">
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--iw-border)]/70">
                     <div className="flex flex-wrap items-center gap-4">
-                      <label className="inline-flex items-center gap-2 text-[13px] font-medium text-[#292638] cursor-pointer">
+                      <label className="inline-flex items-center gap-2 text-[13px] font-medium text-[var(--iw-text)] cursor-pointer">
                         <input
                           type="checkbox"
                           checked={syncIsEnabled}
                           onChange={(e) => setSyncIsEnabled(e.target.checked)}
-                          className="w-4 h-4 rounded border-[#D8D1E6] text-[#4E3978]"
+                          className="w-4 h-4 rounded border-[var(--iw-border-strong)] accent-[var(--iw-primary)]"
                         />
                         <span>เปิดใช้งานการตั้งค่าแหล่งซิงค์ราชการ</span>
                       </label>
@@ -2601,7 +2601,7 @@ export function HospitalHolidaysTab({
                         onChange={(e) =>
                           setSyncFrequency(e.target.value as 'MANUAL' | 'WEEKLY' | 'MONTHLY')
                         }
-                        className="ent-input h-9 w-auto text-[13px]"
+                        className="ent-input !min-h-9 h-9 w-auto text-[13px]"
                       >
                         <option value="MANUAL">ตรวจสอบด้วยตนเอง (MANUAL)</option>
                         <option value="WEEKLY">รายสัปดาห์ (WEEKLY)</option>
@@ -2612,7 +2612,7 @@ export function HospitalHolidaysTab({
                     <button
                       type="submit"
                       disabled={savingSyncSettings}
-                      className="ent-btn-secondary h-9 px-3.5 text-[13px]"
+                      className="ent-btn-secondary !min-h-9 h-9 px-3.5 text-[13px]"
                     >
                       {savingSyncSettings ? 'กำลังบันทึก...' : 'บันทึกการตั้งค่าซิงค์ (Admin)'}
                     </button>
@@ -2620,9 +2620,9 @@ export function HospitalHolidaysTab({
                 )}
 
                 {syncLastInfo?.lastMessage && (
-                  <div className="text-[12px] text-[#777287] pt-1">
+                  <div className="text-[12px] text-[var(--iw-text-secondary)] pt-1">
                     สถานะล่าสุด:{' '}
-                    <strong className="text-[#292638]">{syncLastInfo.lastStatus || '—'}</strong> ·{' '}
+                    <strong className="text-[var(--iw-text)]">{syncLastInfo.lastStatus || '—'}</strong> ·{' '}
                     {syncLastInfo.lastMessage}
                     {syncLastInfo.lastRunAt ? ` (${formatThaiDateTime(syncLastInfo.lastRunAt)})` : ''}
                   </div>
@@ -2633,11 +2633,11 @@ export function HospitalHolidaysTab({
 
           {/* Import Batches History Table */}
           <div className="his-surface overflow-hidden">
-            <div className="px-4 sm:px-5 py-3.5 bg-[#F8F7FC] border-b border-[#E8E4EF] flex items-center justify-between">
+            <div className="px-4 sm:px-5 py-3.5 bg-[var(--iw-surface-2)] border-b border-[var(--iw-border)] flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <History className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
-                <h3 className="text-[15px] font-bold text-[#292638]">
-                  ประวัติชุดนำเข้าและตรวจสอบ Diff วันหยุด ({batchesHistory.length})
+                <History className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
+                <h3 className="text-[15px] font-bold text-[var(--iw-text)]">
+                  ประวัติชุดนำเข้าและตรวจสอบ Diff วันหยุด ({batchesHistory.length.toLocaleString('th-TH')})
                 </h3>
               </div>
             </div>
@@ -2665,10 +2665,10 @@ export function HospitalHolidaysTab({
                       const sb = batchStatusBadgeProps(String(b.status || ''));
                       return (
                         <tr key={b.id}>
-                          <td className="font-mono font-bold text-[#4E3978]">#{b.id}</td>
+                          <td className="font-mono font-bold text-[var(--iw-primary-deep)]">#{b.id}</td>
                           <td>
-                            <div className="font-semibold text-[#292638]">{b.source_name}</div>
-                            <div className="text-[11.5px] text-[#777287]">
+                            <div className="font-semibold text-[var(--iw-text)]">{b.source_name}</div>
+                            <div className="text-[11.5px] text-[var(--iw-text-secondary)]">
                               {b.source_type}
                               {b.announcement_ref ? ` · อ้างอิง: ${b.announcement_ref}` : ''}
                             </div>
@@ -2681,7 +2681,7 @@ export function HospitalHolidaysTab({
                           <td>
                             <StatusBadge tone={sb.tone} label={sb.label} compact />
                           </td>
-                          <td className="text-[12px] text-[#5D576E]">
+                          <td className="text-[12px] text-[var(--iw-text-secondary)]">
                             <div>สร้าง: {b.created_by}</div>
                             {b.approved_by && <div>ดำเนินการ: {b.approved_by}</div>}
                           </td>
@@ -2689,9 +2689,9 @@ export function HospitalHolidaysTab({
                             <button
                               type="button"
                               onClick={() => loadBatchDetails(Number(b.id), true)}
-                              className="ent-btn-secondary h-8 px-2.5 text-[12px]"
+                              className="ent-btn-secondary !min-h-8 h-8 !px-2.5 !text-[12px]"
                             >
-                              <Eye className="w-3.5 h-3.5 text-[#8066B5]" aria-hidden="true" />
+                              <Eye className="w-3.5 h-3.5 text-[var(--iw-primary)]" aria-hidden="true" />
                               <span>เปิดดู Diff</span>
                             </button>
                           </td>
@@ -2706,9 +2706,9 @@ export function HospitalHolidaysTab({
 
           {/* Official Sync Run Logs */}
           <div className="his-surface overflow-hidden">
-            <div className="px-4 sm:px-5 py-3.5 bg-[#F8F7FC] border-b border-[#E8E4EF]">
-              <h3 className="text-[15px] font-bold text-[#292638]">
-                บันทึกความพยายามเชื่อมต่อแหล่งข้อมูลราชการ ({syncRunsHistory.length})
+            <div className="px-4 sm:px-5 py-3.5 bg-[var(--iw-surface-2)] border-b border-[var(--iw-border)]">
+              <h3 className="text-[15px] font-bold text-[var(--iw-text)]">
+                บันทึกความพยายามเชื่อมต่อแหล่งข้อมูลราชการ ({syncRunsHistory.length.toLocaleString('th-TH')})
               </h3>
             </div>
             <div className="overflow-x-auto">
@@ -2731,7 +2731,7 @@ export function HospitalHolidaysTab({
                   ) : (
                     syncRunsHistory.map((r) => (
                       <tr key={r.id}>
-                        <td className="text-[12px] text-[#5D576E] whitespace-nowrap">
+                        <td className="text-[12px] text-[var(--iw-text-secondary)] whitespace-nowrap">
                           {r.created_at ? formatThaiDateTime(r.created_at) : '—'}
                         </td>
                         <td className="font-mono text-[12px]">{r.trigger_mode}</td>
@@ -2749,7 +2749,7 @@ export function HospitalHolidaysTab({
                             compact
                           />
                         </td>
-                        <td className="text-[12.5px] text-[#5D576E] max-w-[340px]">
+                        <td className="text-[12.5px] text-[var(--iw-text-secondary)] max-w-[340px]">
                           {r.message}
                         </td>
                       </tr>
@@ -2772,7 +2772,7 @@ export function HospitalHolidaysTab({
       >
         <form onSubmit={handleSaveHoliday} className="space-y-4">
           {formError && (
-            <div className="p-3 rounded-lg bg-[#FDF2F4] border border-[#C74455]/30 text-[13px] text-[#C74455] flex items-start gap-2">
+            <div className="p-3 rounded-lg bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/30 text-[13px] text-[var(--iw-danger-fg)] flex items-start gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{formError}</span>
             </div>
@@ -2780,7 +2780,7 @@ export function HospitalHolidaysTab({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
-              <label className="block text-[13px] font-semibold text-[#292638] mb-1">
+              <label className="block text-[13px] font-semibold text-[var(--iw-text)] mb-1">
                 วันที่ <RequiredMark />
               </label>
               <input
@@ -2792,7 +2792,7 @@ export function HospitalHolidaysTab({
               />
             </div>
             <div>
-              <label className="block text-[13px] font-semibold text-[#292638] mb-1">
+              <label className="block text-[13px] font-semibold text-[var(--iw-text)] mb-1">
                 ประเภทวันหยุด <RequiredMark />
               </label>
               <select
@@ -2810,7 +2810,7 @@ export function HospitalHolidaysTab({
           </div>
 
           <div>
-            <label className="block text-[13px] font-semibold text-[#292638] mb-1">
+            <label className="block text-[13px] font-semibold text-[var(--iw-text)] mb-1">
               ชื่อวันหยุด <RequiredMark />
             </label>
             <input
@@ -2825,7 +2825,7 @@ export function HospitalHolidaysTab({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
-              <label className="block text-[13px] font-semibold text-[#292638] mb-1">
+              <label className="block text-[13px] font-semibold text-[var(--iw-text)] mb-1">
                 ขอบเขตผลบังคับ <RequiredMark />
               </label>
               <select
@@ -2840,7 +2840,7 @@ export function HospitalHolidaysTab({
             </div>
 
             <div>
-              <label className="block text-[13px] font-semibold text-[#292638] mb-1">
+              <label className="block text-[13px] font-semibold text-[var(--iw-text)] mb-1">
                 นโยบายการจัดเวร <RequiredMark />
               </label>
               <select
@@ -2859,7 +2859,7 @@ export function HospitalHolidaysTab({
 
           {scopeType === 'DEPARTMENT' && (
             <div>
-              <label className="block text-[13px] font-semibold text-[#292638] mb-1">
+              <label className="block text-[13px] font-semibold text-[var(--iw-text)] mb-1">
                 เลือกกลุ่มงาน / หน่วยงาน <RequiredMark />
               </label>
               <select
@@ -2880,7 +2880,7 @@ export function HospitalHolidaysTab({
 
           {scopeType === 'PERSON' && (
             <div>
-              <label className="block text-[13px] font-semibold text-[#292638] mb-1">
+              <label className="block text-[13px] font-semibold text-[var(--iw-text)] mb-1">
                 เลือกบุคลากร <RequiredMark />
               </label>
               <select
@@ -2900,7 +2900,7 @@ export function HospitalHolidaysTab({
           )}
 
           <div>
-            <label className="block text-[13px] font-semibold text-[#292638] mb-1">
+            <label className="block text-[13px] font-semibold text-[var(--iw-text)] mb-1">
               หมายเหตุเพิ่มเติม
             </label>
             <textarea
@@ -2912,7 +2912,7 @@ export function HospitalHolidaysTab({
             />
           </div>
 
-          <div className="flex justify-end gap-2 pt-2 border-t border-[#E8E4EF]">
+          <div className="flex justify-end gap-2 pt-2 border-t border-[var(--iw-border)]">
             <button
               type="button"
               onClick={() => setFormModalOpen(false)}
@@ -2938,7 +2938,7 @@ export function HospitalHolidaysTab({
       >
         <form onSubmit={handleRejectBatch} className="space-y-4">
           <div>
-            <label className="block text-[13px] font-semibold text-[#292638] mb-1">
+            <label className="block text-[13px] font-semibold text-[var(--iw-text)] mb-1">
               เหตุผลการปฏิเสธ <RequiredMark />
             </label>
             <textarea
@@ -2950,7 +2950,7 @@ export function HospitalHolidaysTab({
               className="ent-input w-full py-2"
             />
           </div>
-          <div className="flex justify-end gap-2 pt-2 border-t border-[#E8E4EF]">
+          <div className="flex justify-end gap-2 pt-2 border-t border-[var(--iw-border)]">
             <button
               type="button"
               onClick={() => setRejectModalOpen(false)}
@@ -2962,7 +2962,7 @@ export function HospitalHolidaysTab({
             <button
               type="submit"
               disabled={rejectingBatch}
-              className="h-9 px-4 rounded-lg bg-[#C74455] hover:bg-[#AD3343] text-white text-[13px] font-semibold"
+              className="ent-btn-danger"
             >
               {rejectingBatch ? 'กำลังปฏิเสธ...' : 'ยืนยันปฏิเสธชุดนี้'}
             </button>
@@ -2986,14 +2986,14 @@ export function HospitalHolidaysTab({
           {impactLoading ? (
             <TableLoadingSkeleton rows={3} cols={3} />
           ) : impactError ? (
-            <div className="p-3.5 rounded-lg bg-[#FDF2F4] border border-[#C74455]/30 text-[13.5px] text-[#C74455] flex items-start gap-2">
+            <div className="p-3.5 rounded-lg bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/30 text-[13.5px] text-[var(--iw-danger-fg)] flex items-start gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{impactError}</span>
             </div>
           ) : impactData ? (
             <>
               {impactData.periodClosed && (
-                <div className="p-3.5 rounded-lg bg-[#FDF2F4] border border-[#C74455]/30 text-[13px] text-[#C74455] flex items-start gap-2">
+                <div className="p-3.5 rounded-lg bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/30 text-[13px] text-[var(--iw-danger-fg)] flex items-start gap-2">
                   <Lock className="w-4 h-4 shrink-0 mt-0.5" />
                   <span>
                     งวดเดือน {impactData.periodYm} ปิดรอบบัญชีเวลาแล้ว จึงไม่สามารถสั่งประมวลผลเวลาใหม่ในวันนี้ได้
@@ -3001,30 +3001,30 @@ export function HospitalHolidaysTab({
                 </div>
               )}
 
-              <div className="grid grid-cols-3 gap-3 border border-[#E8E4EF] rounded-xl divide-x divide-[#E8E4EF] bg-[#F8F7FC]">
+              <div className="grid grid-cols-3 gap-3 border border-[var(--iw-border)] rounded-xl divide-x divide-[var(--iw-border)] bg-[var(--iw-surface-2)]">
                 <div className="p-3.5">
-                  <div className="text-[12px] text-[#777287]">รายการลงเวลาที่เกี่ยวข้อง</div>
-                  <div className="text-[20px] font-bold font-mono text-[#292638] tabular-nums mt-0.5">
-                    {impactData.affectedAttendanceCount}
+                  <div className="text-[12px] text-[var(--iw-text-secondary)]">รายการลงเวลาที่เกี่ยวข้อง</div>
+                  <div className="text-[20px] font-bold font-mono text-[var(--iw-text)] tabular-nums mt-0.5">
+                    {impactData.affectedAttendanceCount.toLocaleString('th-TH')}
                   </div>
                 </div>
                 <div className="p-3.5">
-                  <div className="text-[12px] text-[#777287]">เวรที่จัดไว้แล้ว</div>
-                  <div className="text-[20px] font-bold font-mono text-[#4E3978] tabular-nums mt-0.5">
-                    {impactData.explicitShiftAssignmentCount}
+                  <div className="text-[12px] text-[var(--iw-text-secondary)]">เวรที่จัดไว้แล้ว</div>
+                  <div className="text-[20px] font-bold font-mono text-[var(--iw-primary-deep)] tabular-nums mt-0.5">
+                    {impactData.explicitShiftAssignmentCount.toLocaleString('th-TH')}
                   </div>
                 </div>
                 <div className="p-3.5">
-                  <div className="text-[12px] text-[#777287]">HR ตรวจแล้ว</div>
-                  <div className="text-[20px] font-bold font-mono text-[#198568] tabular-nums mt-0.5">
-                    {impactData.reviewedRecordsCount}
+                  <div className="text-[12px] text-[var(--iw-text-secondary)]">HR ตรวจแล้ว</div>
+                  <div className="text-[20px] font-bold font-mono text-[var(--iw-success-fg)] tabular-nums mt-0.5">
+                    {impactData.reviewedRecordsCount.toLocaleString('th-TH')}
                   </div>
                 </div>
               </div>
 
               {Array.isArray(impactData.sampleAffectedAttendance) &&
                 impactData.sampleAffectedAttendance.length > 0 && (
-                  <div className="border border-[#E8E4EF] rounded-xl overflow-hidden max-h-60 overflow-y-auto">
+                  <div className="border border-[var(--iw-border)] rounded-xl overflow-hidden max-h-60 overflow-y-auto">
                     <table className="his-table">
                       <thead>
                         <tr>
@@ -3037,8 +3037,8 @@ export function HospitalHolidaysTab({
                       <tbody>
                         {impactData.sampleAffectedAttendance.map((a: any) => (
                           <tr key={a.id}>
-                            <td className="font-medium text-[#292638]">{a.full_name}</td>
-                            <td className="text-[12.5px] text-[#777287]">{a.department_name}</td>
+                            <td className="font-medium text-[var(--iw-text)]">{a.full_name}</td>
+                            <td className="text-[12.5px] text-[var(--iw-text-secondary)]">{a.department_name}</td>
                             <td className="font-mono text-[12.5px]">{a.shift_code || '—'}</td>
                             <td className="font-mono text-[12.5px]">{a.status}</td>
                           </tr>
@@ -3048,7 +3048,7 @@ export function HospitalHolidaysTab({
                   </div>
                 )}
 
-              <div className="flex justify-end gap-2 pt-2 border-t border-[#E8E4EF]">
+              <div className="flex justify-end gap-2 pt-2 border-t border-[var(--iw-border)]">
                 <button
                   type="button"
                   onClick={() => setImpactTarget(null)}

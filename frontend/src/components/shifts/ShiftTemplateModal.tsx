@@ -55,13 +55,13 @@ export interface ShiftTemplateModalProps {
 }
 
 const INPUT_BASE_CLASS =
-  'w-full h-10 px-3 rounded-lg border bg-white text-[13.5px] text-[#292638] transition-colors focus:outline-none focus:ring-2';
+  'w-full h-10 px-3 rounded-lg border bg-[var(--iw-surface)] text-[13.5px] text-[var(--iw-text)] transition-colors focus:outline-none focus:ring-2';
 
 function getInputClass(hasError: boolean, extra = ''): string {
   return `${INPUT_BASE_CLASS} ${
     hasError
-      ? 'border-[#C74455] focus:border-[#C74455] focus:ring-[#C74455]/20 bg-[#FFFBFB]'
-      : 'border-[#D8D1E6] focus:border-[#8066B5] focus:ring-[#8066B5]/20'
+      ? 'border-[var(--iw-danger)] focus:border-[var(--iw-danger)] focus:ring-[var(--iw-danger)]/20 bg-[var(--iw-danger-soft)]'
+      : 'border-[var(--iw-border-strong)] focus:border-[var(--iw-primary)] focus:ring-[var(--iw-primary)]/20'
   } ${extra}`;
 }
 
@@ -304,7 +304,7 @@ export function ShiftTemplateModal({
               type="button"
               disabled={saving}
               onClick={handleRequestClose}
-              className="h-10 px-4 rounded-lg border border-[#D8D1E6] bg-white hover:bg-[#F8F7FC] disabled:opacity-50 text-[#292638] text-[13.5px] font-semibold transition-colors"
+              className="ent-btn-secondary h-10 px-4 text-[13.5px]"
             >
               ยกเลิก
             </button>
@@ -312,7 +312,7 @@ export function ShiftTemplateModal({
               type="submit"
               form="shift-template-modal-form"
               disabled={saving}
-              className="h-10 px-5 rounded-lg bg-[#8066B5] hover:bg-[#6E54A3] disabled:opacity-60 text-white text-[13.5px] font-semibold inline-flex items-center justify-center gap-2 transition-colors shadow-xs"
+              className="ent-btn-primary h-10 px-5 text-[13.5px]"
             >
               {saving ? (
                 <>
@@ -341,15 +341,15 @@ export function ShiftTemplateModal({
           className="space-y-5 text-[13.5px]"
         >
           {/* แถบสรุปประเภทเวลาและคำแนะนำด้านบน */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-lg bg-[#F8F7FC] border border-[#E8E4EF] px-3.5 py-2.5">
-            <p className="text-[12.5px] text-[#5D576E] leading-relaxed">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-lg bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)] px-3.5 py-2.5">
+            <p className="text-[12.5px] text-[var(--iw-text-secondary)] leading-relaxed">
               แม่แบบกะทำงานหนึ่งรายการสามารถนำไปใช้จัดเวรหรือกำหนดเป็นกะเริ่มต้นได้กับบุคลากรหลายประเภท
             </p>
             <span
               className={`inline-flex items-center gap-1.5 text-[12px] font-semibold px-2.5 py-1 rounded-md border shrink-0 self-start sm:self-center ${
                 isCrossMidnight
-                  ? 'bg-[#EEF5FD] border-[#C5DCF7] text-[#1D579B]'
-                  : 'bg-[#F1ECFA] border-[#D8D1E6] text-[#4E3978]'
+                  ? 'bg-[var(--iw-info-soft)] border-[var(--iw-info)]/25 text-[var(--iw-info-fg)]'
+                  : 'bg-[var(--iw-primary-soft)] border-[var(--iw-border-strong)] text-[var(--iw-primary-deep)]'
               }`}
             >
               {isCrossMidnight ? (
@@ -368,8 +368,8 @@ export function ShiftTemplateModal({
 
           {/* ข้อมูลแม่แบบกะทำงานและช่วงเวลาปฏิบัติงาน (7 ฟิลด์หลัก) */}
           <div className="space-y-4">
-            <div className="text-[13px] font-bold text-[#4E3978] flex items-center gap-1.5">
-              <Clock className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
+            <div className="text-[13px] font-bold text-[var(--iw-primary-deep)] flex items-center gap-1.5">
+              <Clock className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
               <span>ข้อมูลแม่แบบกะทำงานและช่วงเวลาปฏิบัติงาน</span>
             </div>
 
@@ -378,7 +378,7 @@ export function ShiftTemplateModal({
               <div className="sm:col-span-2">
                 <label
                   htmlFor="stm-shift-name"
-                  className="block text-[13px] font-semibold text-[#292638] mb-1.5"
+                  className="block text-[13px] font-semibold text-[var(--iw-text)] mb-1.5"
                 >
                   ชื่อแม่แบบกะทำงาน <RequiredMark />
                 </label>
@@ -395,7 +395,7 @@ export function ShiftTemplateModal({
                   className={getInputClass(Boolean(fieldErrors.shiftName))}
                 />
                 {fieldErrors.shiftName && (
-                  <p className="text-[12px] text-[#C74455] font-medium mt-1" role="alert">
+                  <p className="text-[12px] text-[var(--iw-danger-fg)] font-medium mt-1" role="alert">
                     {fieldErrors.shiftName}
                   </p>
                 )}
@@ -405,7 +405,7 @@ export function ShiftTemplateModal({
               <div>
                 <label
                   htmlFor="stm-shift-code"
-                  className="block text-[13px] font-semibold text-[#292638] mb-1.5"
+                  className="block text-[13px] font-semibold text-[var(--iw-text)] mb-1.5"
                 >
                   รหัสกะ {mode === 'edit' ? '(ไม่สามารถแก้ไขได้หลังสร้าง)' : '(ข้อมูลรอง)'}{' '}
                   <RequiredMark />
@@ -422,15 +422,15 @@ export function ShiftTemplateModal({
                   aria-invalid={Boolean(fieldErrors.shiftCode)}
                   className={getInputClass(
                     Boolean(fieldErrors.shiftCode),
-                    `font-mono ${mode === 'edit' ? 'bg-[#F5F3FA] text-[#5D576E] cursor-not-allowed' : ''}`
+                    `font-mono ${mode === 'edit' ? 'bg-[var(--iw-surface-subtle)] text-[var(--iw-text-secondary)] cursor-not-allowed' : ''}`
                   )}
                 />
                 {fieldErrors.shiftCode ? (
-                  <p className="text-[12px] text-[#C74455] font-medium mt-1" role="alert">
+                  <p className="text-[12px] text-[var(--iw-danger-fg)] font-medium mt-1" role="alert">
                     {fieldErrors.shiftCode}
                   </p>
                 ) : (
-                  <p className="text-[11.5px] text-[#777287] mt-1">
+                  <p className="text-[11.5px] text-[var(--iw-text-secondary)] mt-1">
                     {mode === 'edit'
                       ? 'รหัสกะถูกใช้อ้างอิงกับตารางเวรและรายงานย้อนหลังจึงไม่สามารถเปลี่ยนได้'
                       : 'ใช้ตัวอักษรภาษาอังกฤษ ตัวเลข หรือขีด (-, _) 2–32 ตัวอักษร'}
@@ -442,7 +442,7 @@ export function ShiftTemplateModal({
               <div>
                 <label
                   htmlFor="stm-shift-category"
-                  className="block text-[13px] font-semibold text-[#292638] mb-1.5"
+                  className="block text-[13px] font-semibold text-[var(--iw-text)] mb-1.5"
                 >
                   หมวดหมู่กะ <RequiredMark />
                 </label>
@@ -462,7 +462,7 @@ export function ShiftTemplateModal({
                   <option value="SPECIAL">เวรพิเศษ</option>
                 </select>
                 {fieldErrors.shiftCategory && (
-                  <p className="text-[12px] text-[#C74455] font-medium mt-1" role="alert">
+                  <p className="text-[12px] text-[var(--iw-danger-fg)] font-medium mt-1" role="alert">
                     {fieldErrors.shiftCategory}
                   </p>
                 )}
@@ -472,7 +472,7 @@ export function ShiftTemplateModal({
               <div>
                 <label
                   htmlFor="stm-start-time"
-                  className="block text-[13px] font-semibold text-[#292638] mb-1.5"
+                  className="block text-[13px] font-semibold text-[var(--iw-text)] mb-1.5"
                 >
                   เวลาเริ่มงาน (24 ชม.) <RequiredMark />
                 </label>
@@ -486,7 +486,7 @@ export function ShiftTemplateModal({
                   className={getInputClass(Boolean(fieldErrors.startTime), 'font-mono tabular-nums')}
                 />
                 {fieldErrors.startTime && (
-                  <p className="text-[12px] text-[#C74455] font-medium mt-1" role="alert">
+                  <p className="text-[12px] text-[var(--iw-danger-fg)] font-medium mt-1" role="alert">
                     {fieldErrors.startTime}
                   </p>
                 )}
@@ -496,7 +496,7 @@ export function ShiftTemplateModal({
               <div>
                 <label
                   htmlFor="stm-end-time"
-                  className="block text-[13px] font-semibold text-[#292638] mb-1.5"
+                  className="block text-[13px] font-semibold text-[var(--iw-text)] mb-1.5"
                 >
                   เวลาเลิกงาน (24 ชม.) <RequiredMark />
                 </label>
@@ -510,7 +510,7 @@ export function ShiftTemplateModal({
                   className={getInputClass(Boolean(fieldErrors.endTime), 'font-mono tabular-nums')}
                 />
                 {fieldErrors.endTime && (
-                  <p className="text-[12px] text-[#C74455] font-medium mt-1" role="alert">
+                  <p className="text-[12px] text-[var(--iw-danger-fg)] font-medium mt-1" role="alert">
                     {fieldErrors.endTime}
                   </p>
                 )}
@@ -520,7 +520,7 @@ export function ShiftTemplateModal({
               <div>
                 <label
                   htmlFor="stm-grace-minutes"
-                  className="block text-[13px] font-semibold text-[#292638] mb-1.5"
+                  className="block text-[13px] font-semibold text-[var(--iw-text)] mb-1.5"
                 >
                   เวลาผ่อนผันการมาสาย (นาที) <RequiredMark />
                 </label>
@@ -540,11 +540,11 @@ export function ShiftTemplateModal({
                   )}
                 />
                 {fieldErrors.graceMinutes ? (
-                  <p className="text-[12px] text-[#C74455] font-medium mt-1" role="alert">
+                  <p className="text-[12px] text-[var(--iw-danger-fg)] font-medium mt-1" role="alert">
                     {fieldErrors.graceMinutes}
                   </p>
                 ) : (
-                  <p className="text-[11.5px] text-[#777287] mt-1">
+                  <p className="text-[11.5px] text-[var(--iw-text-secondary)] mt-1">
                     กำหนดได้ตั้งแต่ 0 ถึง 180 นาที
                   </p>
                 )}
@@ -554,7 +554,7 @@ export function ShiftTemplateModal({
               <div>
                 <label
                   htmlFor="stm-cutoff-time"
-                  className="block text-[13px] font-semibold text-[#292638] mb-1.5"
+                  className="block text-[13px] font-semibold text-[var(--iw-text)] mb-1.5"
                 >
                   เวลาตัดรอบสแกน <RequiredMark />
                 </label>
@@ -568,7 +568,7 @@ export function ShiftTemplateModal({
                   className={getInputClass(Boolean(fieldErrors.cutoffTime), 'font-mono tabular-nums')}
                 />
                 {fieldErrors.cutoffTime && (
-                  <p className="text-[12px] text-[#C74455] font-medium mt-1" role="alert">
+                  <p className="text-[12px] text-[var(--iw-danger-fg)] font-medium mt-1" role="alert">
                     {fieldErrors.cutoffTime}
                   </p>
                 )}
@@ -582,8 +582,8 @@ export function ShiftTemplateModal({
               <label
                 className={`flex items-start gap-2.5 p-3 rounded-lg border transition-colors ${
                   fieldErrors.isActive
-                    ? 'border-[#C74455] bg-[#FFFBFB]'
-                    : 'border-[#E8E4EF] bg-[#F8F7FC]'
+                    ? 'border-[var(--iw-danger)] bg-[var(--iw-danger-soft)]'
+                    : 'border-[var(--iw-border)] bg-[var(--iw-surface-subtle)]'
                 }`}
               >
                 <input
@@ -591,12 +591,12 @@ export function ShiftTemplateModal({
                   disabled={saving}
                   checked={values.isActive}
                   onChange={(e) => updateField('isActive', e.target.checked, 'isActive')}
-                  className="mt-0.5 h-4 w-4 rounded border-[#D8D1E6] text-[#8066B5] focus:ring-[#8066B5]"
+                  className="mt-0.5 h-4 w-4 rounded border-[var(--iw-border-strong)] accent-[var(--iw-primary)]"
                 />
                 <div className="text-[13px] leading-snug">
-                  <span className="font-semibold text-[#292638]">เปิดใช้งานแม่แบบกะนี้</span>
+                  <span className="font-semibold text-[var(--iw-text)]">เปิดใช้งานแม่แบบกะนี้</span>
                   {referencedPersonnelTypes.length > 0 && !values.isActive && (
-                    <p className="text-[12px] text-amber-800 font-medium mt-0.5">
+                    <p className="text-[12px] text-[var(--iw-warning-fg)] font-medium mt-0.5">
                       หมายเหตุ: แม่แบบนี้ถูกใช้เป็นกะเริ่มต้นของ{' '}
                       {referencedPersonnelTypes
                         .map((r: { code: string; name: string }) => r.name)
@@ -607,7 +607,7 @@ export function ShiftTemplateModal({
                 </div>
               </label>
               {fieldErrors.isActive && (
-                <p className="text-[12px] text-[#C74455] font-medium" role="alert">
+                <p className="text-[12px] text-[var(--iw-danger-fg)] font-medium" role="alert">
                   {fieldErrors.isActive}
                 </p>
               )}
@@ -615,24 +615,24 @@ export function ShiftTemplateModal({
           )}
 
           {/* ข้อมูลอ้างอิงการกำหนดกะเริ่มต้น (อ่านอย่างเดียว ไม่มีการตั้งค่าซ้ำซ้อน) */}
-          <div className="rounded-lg border border-[#E8E4EF] bg-[#FAF9FD] px-3.5 py-2.5 flex items-start gap-2.5 text-[12.5px] text-[#5D576E]">
-            <Info className="w-4 h-4 text-[#8066B5] shrink-0 mt-0.5" aria-hidden="true" />
+          <div className="rounded-lg border border-[var(--iw-border)] bg-[var(--iw-surface-subtle)] px-3.5 py-2.5 flex items-start gap-2.5 text-[12.5px] text-[var(--iw-text-secondary)]">
+            <Info className="w-4 h-4 text-[var(--iw-primary)] shrink-0 mt-0.5" aria-hidden="true" />
             <div className="leading-relaxed">
               {mode === 'edit' && referencedPersonnelTypes.length > 0 ? (
                 <span>
                   แม่แบบกะนี้กำลังถูกใช้เป็นกะเริ่มต้นของ:{' '}
-                  <strong className="text-[#292638]">
+                  <strong className="text-[var(--iw-text)]">
                     {referencedPersonnelTypes
                       .map((r: { code: string; name: string }) => r.name)
                       .join(', ')}
                   </strong>{' '}
                   · หากต้องการเปลี่ยนกะเริ่มต้น ให้แก้ไขที่หัวข้อ{' '}
-                  <strong className="text-[#4E3978]">“กะเริ่มต้นตามประเภทบุคลากร”</strong>
+                  <strong className="text-[var(--iw-primary-deep)]">“กะเริ่มต้นตามประเภทบุคลากร”</strong>
                 </span>
               ) : (
                 <span>
                   การกำหนดกะเริ่มต้นและวันทำงานจะตั้งค่าจุดเดียวที่หัวข้อ{' '}
-                  <strong className="text-[#4E3978]">“กะเริ่มต้นตามประเภทบุคลากร”</strong>{' '}
+                  <strong className="text-[var(--iw-primary-deep)]">“กะเริ่มต้นตามประเภทบุคลากร”</strong>{' '}
                   เพื่อป้องกันการตั้งค่าซ้ำซ้อน
                 </span>
               )}

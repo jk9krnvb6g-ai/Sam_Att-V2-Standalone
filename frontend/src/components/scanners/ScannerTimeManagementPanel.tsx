@@ -552,11 +552,11 @@ export function ScannerTimeManagementPanel({
   }
 
   return (
-    <div className="divide-y divide-[#E8E4EF]">
+    <div className="divide-y divide-[var(--iw-border)]">
       {/* =====================================================================
           1. ส่วนบน: สถานะเวลาของ Server อ้างอิง (Server Time Trust Banner)
          ===================================================================== */}
-      <div className="p-5 sm:p-6 space-y-4 bg-[#FAF9FC]">
+      <div className="p-5 sm:p-6 space-y-4 bg-[var(--iw-surface-2)]">
         <SectionHeader
           kicker="เวลาอ้างอิงมาตรฐาน (Server Reference Clock)"
           title="ตรวจสอบและปรับเวลาเครื่องสแกนลายนิ้วมือ"
@@ -590,14 +590,14 @@ export function ScannerTimeManagementPanel({
                       ? 'ไม่สามารถปรับเวลาได้เนื่องจากสถานะเวลาของ Server ยังไม่น่าเชื่อถือ'
                       : strictlyDriftedDevices.length === 0
                         ? 'กรุณาตรวจสอบเวลาเครื่องสแกนก่อน หรือทุกเครื่องมีเวลาตรงกับ Server แล้ว'
-                        : `ปรับเวลาเครื่องสแกนที่คลาดเคลื่อน (${strictlyDriftedDevices.length} เครื่อง)`
+                        : `ปรับเวลาเครื่องสแกนที่คลาดเคลื่อน (${strictlyDriftedDevices.length.toLocaleString('th-TH')} เครื่อง)`
                   }
                 >
                   <Wrench className="w-4 h-4" />
                   <span>
                     ปรับเวลาทุกเครื่องที่คลาดเคลื่อน
                     {strictlyDriftedDevices.length > 0
-                      ? ` (${strictlyDriftedDevices.length})`
+                      ? ` (${strictlyDriftedDevices.length.toLocaleString('th-TH')})`
                       : ''}
                   </span>
                 </button>
@@ -607,21 +607,21 @@ export function ScannerTimeManagementPanel({
         />
 
         {/* Server Time Trust Info Card */}
-        <div className="p-4 rounded-xl bg-white border border-[#E8E4EF] grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+        <div className="p-4 rounded-xl bg-[var(--iw-surface)] border border-[var(--iw-border)] grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
           <div className="space-y-1">
-            <div className="text-[12px] font-semibold text-[#777287]">
+            <div className="text-[12px] font-semibold text-[var(--iw-text-muted)]">
               เวลาปัจจุบันของ Server
             </div>
-            <div className="font-mono text-[16px] font-bold text-[#292638] tabular-nums">
+            <div className="font-mono text-[16px] font-bold text-[var(--iw-text)] tabular-nums">
               {serverTimeStatus?.serverTimeBkk || '-'}
             </div>
-            <div className="text-[12px] text-[#4E3978] font-medium">
+            <div className="text-[12px] text-[var(--iw-primary-deep)] font-medium">
               เขตเวลา: {serverTimeStatus?.timezone || 'Asia/Bangkok (UTC+07:00)'}
             </div>
           </div>
 
           <div className="space-y-1">
-            <div className="text-[12px] font-semibold text-[#777287]">
+            <div className="text-[12px] font-semibold text-[var(--iw-text-muted)]">
               สถานะ Windows Time Sync (w32time)
             </div>
             <div className="flex items-center gap-2">
@@ -639,33 +639,33 @@ export function ScannerTimeManagementPanel({
                 />
               )}
             </div>
-            <div className="text-[12px] text-[#777287]">
-              แหล่งเวลา: <span className="font-mono text-[#292638]">{serverTimeStatus?.timeSource || '-'}</span>
+            <div className="text-[12px] text-[var(--iw-text-muted)]">
+              แหล่งเวลา: <span className="font-mono text-[var(--iw-text)]">{serverTimeStatus?.timeSource || '-'}</span>
             </div>
           </div>
 
           <div className="space-y-1">
-            <div className="text-[12px] font-semibold text-[#777287]">
+            <div className="text-[12px] font-semibold text-[var(--iw-text-muted)]">
               โปรแกรมจัดการเวลาแยกเฉพาะ
             </div>
-            <div className="font-mono text-[13.5px] font-bold text-[#4E3978]">
+            <div className="font-mono text-[13.5px] font-bold text-[var(--iw-primary-deep)]">
               ScannerTimeCli.exe (.NET 10 x86)
             </div>
-            <div className="text-[12px] text-[#777287]">
+            <div className="text-[12px] text-[var(--iw-text-muted)]">
               เกณฑ์ยอมรับความต่าง: ±{overview?.toleranceSeconds ?? 5} วินาที
             </div>
           </div>
 
           <div className="space-y-1">
-            <div className="text-[12px] font-semibold text-[#777287]">
+            <div className="text-[12px] font-semibold text-[var(--iw-text-muted)]">
               ตรวจสอบสถานะล่าสุด
             </div>
-            <div className="font-mono text-[13.5px] font-semibold text-[#292638] tabular-nums">
+            <div className="font-mono text-[13.5px] font-semibold text-[var(--iw-text)] tabular-nums">
               {serverTimeStatus?.checkedAtBkk
                 ? formatThaiDateTime(serverTimeStatus.checkedAtBkk)
                 : 'ยังไม่ได้ตรวจสอบ'}
             </div>
-            <div className="text-[12px] text-[#777287]">
+            <div className="text-[12px] text-[var(--iw-text-muted)]">
               {isAdmin
                 ? 'สิทธิ์ของคุณ (ADMIN): ตรวจสอบและปรับเวลาได้'
                 : 'สิทธิ์ของคุณ (RESPONSIBLE_STAFF): ตรวจสอบเวลาอย่างเดียว'}
@@ -675,7 +675,7 @@ export function ScannerTimeManagementPanel({
 
         {/* Untrusted Server Time Warning Banner */}
         {serverTimeStatus && !serverTimeStatus.trustedForScannerTimeSync && (
-          <div className="p-4 rounded-xl bg-[#FDF2F4] border border-[#C74455]/30 text-[#C74455] flex items-start gap-3">
+          <div className="p-4 rounded-xl bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/30 text-[var(--iw-danger-fg)] flex items-start gap-3">
             <ShieldAlert className="w-5 h-5 shrink-0 mt-0.5" />
             <div className="space-y-1 text-[13.5px]">
               <div className="font-bold">
@@ -690,7 +690,7 @@ export function ScannerTimeManagementPanel({
         )}
 
         {error && (
-          <div className="p-4 rounded-xl bg-[#FDF2F4] border border-[#C74455]/30 text-[#C74455] flex items-center justify-between gap-3 text-[13.5px]">
+          <div className="p-4 rounded-xl bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/30 text-[var(--iw-danger-fg)] flex items-center justify-between gap-3 text-[13.5px]">
             <div className="flex items-center gap-2.5 font-medium">
               <AlertTriangle className="w-4 h-4 shrink-0" />
               <span>{error}</span>
@@ -729,9 +729,9 @@ export function ScannerTimeManagementPanel({
                 : checkingAll || checkingDeviceId !== null
                   ? 'กำลังอ่านเวลาเครื่องสแกน'
                   : summary.driftedCount > 0
-                    ? `พบเวลาคลาดเคลื่อน ${summary.driftedCount} เครื่อง`
+                    ? `พบเวลาคลาดเคลื่อน ${summary.driftedCount.toLocaleString('th-TH')} เครื่อง`
                     : summary.inSyncCount > 0
-                      ? `เวลาตรงกัน ${summary.inSyncCount}/${summary.totalDevices} เครื่อง`
+                      ? `เวลาตรงกัน ${summary.inSyncCount.toLocaleString('th-TH')}/${summary.totalDevices.toLocaleString('th-TH')} เครื่อง`
                       : 'รอตรวจสอบเวลาเครื่องสแกน'
             }
             detail={`เกณฑ์คลาดเคลื่อน ±${overview?.toleranceSeconds ?? 5} วินาที`}
@@ -863,35 +863,35 @@ export function ScannerTimeManagementPanel({
 
         {/* Last Bulk Operation Result Banner */}
         {lastBulkBanner && (
-          <div className="p-4 rounded-xl border border-[#D8D1E6] bg-[#FAF9FC] space-y-3">
+          <div className="p-4 rounded-xl border border-[var(--iw-border-strong)] bg-[var(--iw-surface-2)] space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <ShieldCheck className="w-4 h-4 text-[#4E3978]" />
-                <span className="font-bold text-[14px] text-[#292638]">
+                <ShieldCheck className="w-4 h-4 text-[var(--iw-primary-deep)]" />
+                <span className="font-bold text-[14px] text-[var(--iw-text)]">
                   {lastBulkBanner.title}
                 </span>
               </div>
-              <div className="flex items-center gap-3 text-[12.5px] font-mono">
-                <span className="text-[#292638]">
-                  ทั้งหมด <strong>{lastBulkBanner.totalDevices}</strong> เครื่อง
+              <div className="flex items-center gap-3 text-[12.5px] font-mono tabular-nums">
+                <span className="text-[var(--iw-text)]">
+                  ทั้งหมด <strong>{lastBulkBanner.totalDevices.toLocaleString('th-TH')}</strong> เครื่อง
                 </span>
-                <span className="text-[#198568]">
-                  สำเร็จ <strong>{lastBulkBanner.successCount}</strong>
+                <span className="text-[var(--iw-success-fg)]">
+                  สำเร็จ <strong>{lastBulkBanner.successCount.toLocaleString('th-TH')}</strong>
                 </span>
                 {lastBulkBanner.skippedCount > 0 && (
-                  <span className="text-[#777287]">
-                    ข้าม <strong>{lastBulkBanner.skippedCount}</strong>
+                  <span className="text-[var(--iw-text-muted)]">
+                    ข้าม <strong>{lastBulkBanner.skippedCount.toLocaleString('th-TH')}</strong>
                   </span>
                 )}
                 {lastBulkBanner.failedCount > 0 && (
-                  <span className="text-[#C74455]">
-                    ไม่สำเร็จ <strong>{lastBulkBanner.failedCount}</strong>
+                  <span className="text-[var(--iw-danger-fg)]">
+                    ไม่สำเร็จ <strong>{lastBulkBanner.failedCount.toLocaleString('th-TH')}</strong>
                   </span>
                 )}
                 <button
                   type="button"
                   onClick={() => setLastBulkBanner(null)}
-                  className="text-[#8066B5] hover:text-[#4E3978] font-sans font-semibold underline cursor-pointer ml-2"
+                  className="text-[var(--iw-primary)] hover:text-[var(--iw-primary-deep)] font-sans font-semibold underline cursor-pointer ml-2"
                 >
                   ซ่อนสรุปผล
                 </button>
@@ -904,8 +904,8 @@ export function ScannerTimeManagementPanel({
                   key={item.machineNo}
                   className={`p-3 rounded-lg border text-[12.5px] ${
                     item.ok
-                      ? 'bg-white border-[#E8E4EF] text-[#292638]'
-                      : 'bg-[#FDF2F4] border-[#C74455]/30 text-[#C74455]'
+                      ? 'bg-[var(--iw-surface)] border-[var(--iw-border)] text-[var(--iw-text)]'
+                      : 'bg-[var(--iw-danger-soft)] border-[var(--iw-danger)]/30 text-[var(--iw-danger-fg)]'
                   }`}
                 >
                   <div className="font-bold">
@@ -923,15 +923,15 @@ export function ScannerTimeManagementPanel({
            =================================================================== */}
         <div className="space-y-3" data-testid="scanner-time-devices-section">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-[13px] font-semibold text-[var(--text-primary)]">
-              รายการเครื่องสแกนทั้งหมด ({devices.length} เครื่อง)
-              <span className="ml-2 text-[12px] font-normal text-[var(--text-secondary)]">
+            <div className="text-[13px] font-semibold text-[var(--iw-text)]">
+              รายการเครื่องสแกนทั้งหมด ({devices.length.toLocaleString('th-TH')} เครื่อง)
+              <span className="ml-2 text-[12px] font-normal text-[var(--iw-text-secondary)]">
                 · แยกสถานะ "การเปิดใช้งาน" และ "สถานะเครือข่าย (ออนไลน์/ออฟไลน์)" ชัดเจน
               </span>
             </div>
 
             <div
-              className="inline-flex items-center p-1 rounded-lg bg-[var(--lavender-soft)] border border-[var(--border-subtle)]"
+              className="inline-flex items-center p-1 rounded-lg bg-[var(--iw-primary-soft)] border border-[var(--iw-border)]"
               role="group"
               aria-label="เลือกรูปแบบการแสดงผลเครื่องสแกน"
             >
@@ -942,8 +942,8 @@ export function ScannerTimeManagementPanel({
                 onClick={() => handleChangeViewMode('card')}
                 className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-[12.5px] font-semibold transition-colors cursor-pointer ${
                   viewMode === 'card'
-                    ? 'bg-[var(--surface-card)] text-[var(--brand-primary-dark)] shadow-xs'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    ? 'bg-[var(--iw-surface)] text-[var(--iw-primary-deep)] shadow-xs'
+                    : 'text-[var(--iw-text-secondary)] hover:text-[var(--iw-text)]'
                 }`}
               >
                 <LayoutGrid className="w-3.5 h-3.5" aria-hidden="true" />
@@ -956,8 +956,8 @@ export function ScannerTimeManagementPanel({
                 onClick={() => handleChangeViewMode('table')}
                 className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-[12.5px] font-semibold transition-colors cursor-pointer ${
                   viewMode === 'table'
-                    ? 'bg-[var(--surface-card)] text-[var(--brand-primary-dark)] shadow-xs'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    ? 'bg-[var(--iw-surface)] text-[var(--iw-primary-deep)] shadow-xs'
+                    : 'text-[var(--iw-text-secondary)] hover:text-[var(--iw-text)]'
                 }`}
               >
                 <TableIcon className="w-3.5 h-3.5" aria-hidden="true" />
@@ -973,7 +973,7 @@ export function ScannerTimeManagementPanel({
                   <TableLoadingSkeleton rows={3} cols={3} />
                 </div>
               ) : devices.length === 0 ? (
-                <div className="his-surface p-8 text-center text-[13.5px] text-[var(--text-secondary)]">
+                <div className="his-surface p-8 text-center text-[13.5px] text-[var(--iw-text-secondary)]">
                   ยังไม่มีเครื่องสแกนที่ลงทะเบียนในระบบ
                 </div>
               ) : (
@@ -998,10 +998,10 @@ export function ScannerTimeManagementPanel({
                         <div className="space-y-2.5">
                           <div className="flex items-start justify-between gap-2">
                             <div className="min-w-0">
-                              <div className="font-bold text-[15px] text-[var(--text-primary)] truncate">
+                              <div className="font-bold text-[15px] text-[var(--iw-text)] truncate">
                                 เครื่อง #{d.machineNo} · {d.deviceName}
                               </div>
-                              <div className="font-mono text-[12px] text-[var(--text-secondary)] tabular-nums truncate mt-0.5">
+                              <div className="font-mono text-[12px] text-[var(--iw-text-secondary)] tabular-nums truncate mt-0.5">
                                 {d.ipAddress}:{d.devicePort} · {d.locationName}
                               </div>
                             </div>
@@ -1030,37 +1030,37 @@ export function ScannerTimeManagementPanel({
                           </div>
 
                           {/* Clock Comparison Box */}
-                          <div className="grid grid-cols-2 gap-2.5 p-3 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[12.5px]">
+                          <div className="grid grid-cols-2 gap-2.5 p-3 rounded-lg bg-[var(--iw-surface-2)] border border-[var(--iw-border)] text-[12.5px]">
                             <div className="min-w-0">
-                              <div className="text-[11.5px] text-[var(--text-secondary)]">
+                              <div className="text-[11.5px] text-[var(--iw-text-secondary)]">
                                 เวลาเครื่องสแกน
                               </div>
-                              <div className="font-mono font-bold text-[var(--text-primary)] tabular-nums mt-0.5 truncate">
+                              <div className="font-mono font-bold text-[var(--iw-text)] tabular-nums mt-0.5 truncate">
                                 {d.scannerTimeBkk || '-'}
                               </div>
                             </div>
                             <div className="min-w-0">
-                              <div className="text-[11.5px] text-[var(--text-secondary)]">
+                              <div className="text-[11.5px] text-[var(--iw-text-secondary)]">
                                 เวลาอ้างอิง Server
                               </div>
-                              <div className="font-mono font-semibold text-[var(--brand-primary-dark)] tabular-nums mt-0.5 truncate">
+                              <div className="font-mono font-semibold text-[var(--iw-primary-deep)] tabular-nums mt-0.5 truncate">
                                 {d.serverTimeBkk || '-'}
                               </div>
                             </div>
-                            <div className="col-span-2 pt-2 border-t border-[var(--border-subtle)] space-y-1">
-                              <div className="text-[11.5px] text-[var(--text-secondary)]">
+                            <div className="col-span-2 pt-2 border-t border-[var(--iw-border)] space-y-1">
+                              <div className="text-[11.5px] text-[var(--iw-text-secondary)]">
                                 ความต่างของเวลาเทียบกับ Server
                               </div>
                               <div
                                 data-testid={`scanner-offset-${d.deviceId}`}
                                 className={`font-semibold text-[13px] tabular-nums ${
                                   d.status === 'HIGH_DRIFT' || d.status === 'UNREACHABLE'
-                                    ? 'text-[var(--status-danger)]'
+                                    ? 'text-[var(--iw-danger-fg)]'
                                     : d.status === 'SLIGHT_DRIFT'
-                                      ? 'text-[var(--status-warning)]'
+                                      ? 'text-[var(--iw-warning-fg)]'
                                       : d.status === 'IN_SYNC'
-                                        ? 'text-[var(--status-success)]'
-                                        : 'text-[var(--text-secondary)]'
+                                        ? 'text-[var(--iw-success-fg)]'
+                                        : 'text-[var(--iw-text-secondary)]'
                                 }`}
                               >
                                 {formattedOffset}
@@ -1071,7 +1071,7 @@ export function ScannerTimeManagementPanel({
                                 )}
                               </div>
                               {typeof d.offsetSeconds === 'number' && d.offsetSeconds > 0 && (
-                                <div className="text-[11.5px] text-[var(--status-warning)] font-medium">
+                                <div className="text-[11.5px] text-[var(--iw-warning-fg)] font-medium">
                                   การปรับเวลาจะย้อนเวลาเครื่องกลับให้ตรง Server
                                 </div>
                               )}
@@ -1079,28 +1079,28 @@ export function ScannerTimeManagementPanel({
                           </div>
 
                           {d.lastErrorMessageTh && (
-                            <div className="p-2.5 rounded-lg bg-[var(--status-danger-bg)] border border-[#C74455]/25 text-[12px] text-[var(--status-danger)] font-medium break-words">
+                            <div className="p-2.5 rounded-lg bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/25 text-[12px] text-[var(--iw-danger-fg)] font-medium break-words">
                               สาเหตุ: {d.lastErrorMessageTh}
                             </div>
                           )}
 
-                          <div className="grid grid-cols-2 gap-2 text-[11.5px] text-[var(--text-secondary)]">
+                          <div className="grid grid-cols-2 gap-2 text-[11.5px] text-[var(--iw-text-secondary)]">
                             <div className="truncate">
                               ตรวจล่าสุด:{' '}
-                              <span className="font-mono text-[var(--text-primary)] tabular-nums">
+                              <span className="font-mono text-[var(--iw-text)] tabular-nums">
                                 {d.lastCheckedAtBkk ? formatThaiDateTime(d.lastCheckedAtBkk) : '-'}
                               </span>
                             </div>
                             <div className="truncate text-right">
                               ปรับล่าสุด:{' '}
-                              <span className="font-mono text-[var(--brand-primary-dark)] tabular-nums">
+                              <span className="font-mono text-[var(--iw-primary-deep)] tabular-nums">
                                 {d.lastSyncedAtBkk ? formatThaiDateTime(d.lastSyncedAtBkk) : '-'}
                               </span>
                             </div>
                           </div>
                         </div>
 
-                        <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[var(--border-subtle)]">
+                        <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[var(--iw-border)]">
                           <button
                             type="button"
                             data-testid={`scanner-check-btn-${d.deviceId}`}
@@ -1109,9 +1109,9 @@ export function ScannerTimeManagementPanel({
                             className="ent-btn-secondary h-8 px-3 text-[12.5px]"
                           >
                             {isCheckingThis ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--brand-primary)]" />
+                              <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--iw-primary)]" />
                             ) : (
-                              <Clock className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
+                              <Clock className="w-3.5 h-3.5 text-[var(--iw-primary)]" />
                             )}
                             <span>{isCheckingThis ? 'กำลังอ่านเวลา...' : 'ตรวจเวลา'}</span>
                           </button>
@@ -1159,7 +1159,7 @@ export function ScannerTimeManagementPanel({
                       <th>ความต่างของเวลา</th>
                       <th>สถานะเวลา</th>
                       <th>ตรวจสอบ / ปรับเวลาล่าสุด</th>
-                      <th className="text-right sticky right-0 bg-[var(--bg-canvas)] border-l border-[var(--border-subtle)] z-10">
+                      <th className="text-right sticky right-0 bg-[var(--iw-surface-2)] border-l border-[var(--iw-border)] z-10">
                         การดำเนินการ
                       </th>
                     </tr>
@@ -1189,14 +1189,14 @@ export function ScannerTimeManagementPanel({
                         const isSyncingThis = syncingDeviceId === d.deviceId;
                         return (
                           <tr key={d.deviceId}>
-                            <td className="font-mono font-bold text-[var(--brand-primary-dark)] whitespace-nowrap tabular-nums">
+                            <td className="font-mono font-bold text-[var(--iw-primary-deep)] whitespace-nowrap tabular-nums">
                               #{d.machineNo}
                             </td>
                             <td>
-                              <div className="font-semibold text-[var(--text-primary)]">{d.deviceName}</div>
-                              <div className="text-[12px] text-[var(--text-secondary)]">{d.locationName}</div>
+                              <div className="font-semibold text-[var(--iw-text)]">{d.deviceName}</div>
+                              <div className="text-[12px] text-[var(--iw-text-secondary)]">{d.locationName}</div>
                             </td>
-                            <td className="font-mono text-[13px] text-[var(--text-primary)] whitespace-nowrap tabular-nums">
+                            <td className="font-mono text-[13px] text-[var(--iw-text)] whitespace-nowrap tabular-nums">
                               {d.ipAddress}:{d.devicePort}
                             </td>
                             <td className="whitespace-nowrap">
@@ -1213,33 +1213,33 @@ export function ScannerTimeManagementPanel({
                                 />
                               </div>
                             </td>
-                            <td className="font-mono text-[13px] font-bold text-[var(--text-primary)] whitespace-nowrap tabular-nums">
+                            <td className="font-mono text-[13px] font-bold text-[var(--iw-text)] whitespace-nowrap tabular-nums">
                               {d.scannerTimeBkk || '-'}
                             </td>
-                            <td className="font-mono text-[13px] text-[var(--brand-primary-dark)] whitespace-nowrap tabular-nums">
+                            <td className="font-mono text-[13px] text-[var(--iw-primary-deep)] whitespace-nowrap tabular-nums">
                               {d.serverTimeBkk || '-'}
                             </td>
                             <td className="whitespace-nowrap">
                               <div
                                 className={`font-semibold text-[13px] tabular-nums ${
                                   d.status === 'HIGH_DRIFT' || d.status === 'UNREACHABLE'
-                                    ? 'text-[var(--status-danger)]'
+                                    ? 'text-[var(--iw-danger-fg)]'
                                     : d.status === 'SLIGHT_DRIFT'
-                                      ? 'text-[var(--status-warning)]'
+                                      ? 'text-[var(--iw-warning-fg)]'
                                       : d.status === 'IN_SYNC'
-                                        ? 'text-[var(--status-success)]'
-                                        : 'text-[var(--text-secondary)]'
+                                        ? 'text-[var(--iw-success-fg)]'
+                                        : 'text-[var(--iw-text-secondary)]'
                                 }`}
                               >
                                 {formattedOffset}
                               </div>
                               {rawSignedSec && d.status !== 'UNREACHABLE' && d.status !== 'DISABLED' && (
-                                <div className="font-mono text-[11.5px] text-[var(--text-secondary)] tabular-nums">
+                                <div className="font-mono text-[11.5px] text-[var(--iw-text-secondary)] tabular-nums">
                                   ({rawSignedSec})
                                 </div>
                               )}
                               {typeof d.offsetSeconds === 'number' && d.offsetSeconds > 0 && (
-                                <div className="text-[11.5px] text-[var(--status-warning)] font-medium">
+                                <div className="text-[11.5px] text-[var(--iw-warning-fg)] font-medium">
                                   ปรับเวลาจะย้อนเวลาเครื่องกลับ
                                 </div>
                               )}
@@ -1247,15 +1247,15 @@ export function ScannerTimeManagementPanel({
                             <td className="whitespace-nowrap">
                               <StatusBadge tone={badge.tone} label={badge.label} compact />
                               {d.lastErrorMessageTh && (
-                                <div className="text-[11.5px] text-[var(--status-danger)] mt-1 max-w-[220px] truncate" title={d.lastErrorMessageTh}>
+                                <div className="text-[11.5px] text-[var(--iw-danger-fg)] mt-1 max-w-[220px] truncate" title={d.lastErrorMessageTh}>
                                   {d.lastErrorMessageTh}
                                 </div>
                               )}
                             </td>
-                            <td className="text-[12px] text-[var(--text-secondary)] whitespace-nowrap">
+                            <td className="text-[12px] text-[var(--iw-text-secondary)] whitespace-nowrap">
                               <div>
                                 ตรวจ:{' '}
-                                <span className="font-mono text-[var(--text-primary)] tabular-nums">
+                                <span className="font-mono text-[var(--iw-text)] tabular-nums">
                                   {d.lastCheckedAtBkk
                                     ? formatThaiDateTime(d.lastCheckedAtBkk)
                                     : '-'}
@@ -1263,14 +1263,14 @@ export function ScannerTimeManagementPanel({
                               </div>
                               <div>
                                 ปรับ:{' '}
-                                <span className="font-mono text-[var(--brand-primary-dark)] tabular-nums">
+                                <span className="font-mono text-[var(--iw-primary-deep)] tabular-nums">
                                   {d.lastSyncedAtBkk
                                     ? formatThaiDateTime(d.lastSyncedAtBkk)
                                     : '-'}
                                 </span>
                               </div>
                             </td>
-                            <td className="text-right whitespace-nowrap sticky right-0 bg-[var(--surface-card)] border-l border-[var(--border-subtle)] z-10">
+                            <td className="text-right whitespace-nowrap sticky right-0 bg-[var(--iw-surface)] border-l border-[var(--iw-border)] z-10">
                               <div className="inline-flex items-center justify-end gap-2">
                                 <button
                                   type="button"
@@ -1280,9 +1280,9 @@ export function ScannerTimeManagementPanel({
                                   className="ent-btn-secondary h-8 px-3 text-[12.5px]"
                                 >
                                   {isCheckingThis ? (
-                                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--brand-primary)]" />
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--iw-primary)]" />
                                   ) : (
-                                    <Clock className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
+                                    <Clock className="w-3.5 h-3.5 text-[var(--iw-primary)]" />
                                   )}
                                   <span>{isCheckingThis ? 'กำลังอ่าน...' : 'ตรวจเวลา'}</span>
                                 </button>
@@ -1367,21 +1367,21 @@ export function ScannerTimeManagementPanel({
 
                   return (
                     <tr key={h.id}>
-                      <td className="font-mono text-[12.5px] text-[#292638] whitespace-nowrap tabular-nums">
+                      <td className="font-mono text-[12.5px] text-[var(--iw-text)] whitespace-nowrap tabular-nums">
                         {formatThaiDateTime(h.createdAt)}
                       </td>
                       <td className="whitespace-nowrap">
-                        <span className="font-semibold text-[#292638]">
+                        <span className="font-semibold text-[var(--iw-text)]">
                           {h.actorUsername}
                         </span>
-                        <span className="text-[11.5px] text-[#777287] ml-1.5">
+                        <span className="text-[11.5px] text-[var(--iw-text-muted)] ml-1.5">
                           ({h.actorRole})
                         </span>
                       </td>
-                      <td className="font-medium text-[#292638]">
+                      <td className="font-medium text-[var(--iw-text)]">
                         {getAuditActionLabelTh(h.action)}
                       </td>
-                      <td className="font-mono text-[12.5px] text-[#4E3978] whitespace-nowrap">
+                      <td className="font-mono text-[12.5px] text-[var(--iw-primary-deep)] whitespace-nowrap">
                         {h.targetId === 'ALL' ? 'ทุกเครื่อง' : `เครื่อง #${h.targetId}`}
                       </td>
                       <td className="whitespace-nowrap">
@@ -1405,28 +1405,28 @@ export function ScannerTimeManagementPanel({
                           compact
                         />
                       </td>
-                      <td className="text-[12.5px] text-[#777287]">
+                      <td className="text-[12.5px] text-[var(--iw-text-muted)]">
                         {afterBkk ? (
-                          <span className="font-mono text-[#292638]">
+                          <span className="font-mono text-[var(--iw-text)]">
                             {beforeBkk || '-'} →{' '}
-                            <strong className="text-[#198568]">{afterBkk}</strong>
+                            <strong className="text-[var(--iw-success-fg)]">{afterBkk}</strong>
                             {offsetSec !== null ? ` (ต่าง ${offsetSec} วินาที)` : ''}
                           </span>
                         ) : beforeBkk ? (
-                          <span className="font-mono text-[#292638]">
+                          <span className="font-mono text-[var(--iw-text)]">
                             เวลาเครื่อง: {beforeBkk}
                             {offsetSec !== null ? ` (ต่าง ${offsetSec} วินาที)` : ''}
                           </span>
                         ) : h.errorCode ? (
-                          <span className="text-[#C74455] font-medium">
+                          <span className="text-[var(--iw-danger-fg)] font-medium">
                             {h.errorCode}
                           </span>
                         ) : (
                           <span>
                             {typeof detail.checkedCount === 'number'
-                              ? `ตรวจสำเร็จ ${detail.checkedCount}/${detail.totalDevices} เครื่อง`
+                              ? `ตรวจสำเร็จ ${Number(detail.checkedCount).toLocaleString('th-TH')}/${Number(detail.totalDevices).toLocaleString('th-TH')} เครื่อง`
                               : typeof detail.syncedCount === 'number'
-                                ? `ปรับเวลาสำเร็จ ${detail.syncedCount}/${detail.totalDevices} เครื่อง`
+                                ? `ปรับเวลาสำเร็จ ${Number(detail.syncedCount).toLocaleString('th-TH')}/${Number(detail.totalDevices).toLocaleString('th-TH')} เครื่อง`
                                 : 'บันทึกเรียบร้อย'}
                           </span>
                         )}
@@ -1451,7 +1451,7 @@ export function ScannerTimeManagementPanel({
         title={
           syncConfirmModal?.mode === 'SINGLE'
             ? `ยืนยันการปรับตั้งเวลาเครื่องสแกน #${syncConfirmModal.targetDevices[0]?.machineNo}`
-            : `ยืนยันการปรับตั้งเวลาเครื่องสแกนที่คลาดเคลื่อน (${syncConfirmModal?.targetDevices.length || 0} เครื่อง)`
+            : `ยืนยันการปรับตั้งเวลาเครื่องสแกนที่คลาดเคลื่อน (${(syncConfirmModal?.targetDevices.length || 0).toLocaleString('th-TH')} เครื่อง)`
         }
         subtitle="ระบบจะอ่านเวลาปัจจุบันของเครื่อง ตั้งเวลาใหม่ตามเวลา Server (Asia/Bangkok) และอ่านค่ากลับเพื่อยืนยันผลทันที"
         maxWidthClass="max-w-xl"
@@ -1491,26 +1491,26 @@ export function ScannerTimeManagementPanel({
       >
         {syncConfirmModal && (
           <div className="space-y-4">
-            <div className="p-3.5 rounded-xl bg-[#FAF9FC] border border-[#E8E4EF] space-y-2 text-[13px]">
+            <div className="p-3.5 rounded-xl bg-[var(--iw-surface-2)] border border-[var(--iw-border)] space-y-2 text-[13px]">
               <div className="flex items-center justify-between">
-                <span className="text-[#777287]">เวลาอ้างอิงของ Server (Asia/Bangkok):</span>
-                <span className="font-mono font-bold text-[#4E3978]">
+                <span className="text-[var(--iw-text-muted)]">เวลาอ้างอิงของ Server (Asia/Bangkok):</span>
+                <span className="font-mono font-bold text-[var(--iw-primary-deep)]">
                   {serverTimeStatus?.serverTimeBkk || '-'}
                 </span>
               </div>
               <div className="flex items-center justify-between">
-                <span className="text-[#777287]">เกณฑ์ตรวจสอบหลังตั้งเวลา (Read-back Verify):</span>
-                <span className="font-mono font-semibold text-[#198568]">
+                <span className="text-[var(--iw-text-muted)]">เกณฑ์ตรวจสอบหลังตั้งเวลา (Read-back Verify):</span>
+                <span className="font-mono font-semibold text-[var(--iw-success-fg)]">
                   ไม่เกิน ±{overview?.toleranceSeconds ?? 5} วินาที
                 </span>
               </div>
             </div>
 
             <div className="space-y-2">
-              <div className="text-[13px] font-bold text-[#292638]">
-                เครื่องสแกนเป้าหมาย ({syncConfirmModal.targetDevices.length} เครื่อง):
+              <div className="text-[13px] font-bold text-[var(--iw-text)]">
+                เครื่องสแกนเป้าหมาย ({syncConfirmModal.targetDevices.length.toLocaleString('th-TH')} เครื่อง):
               </div>
-              <div className="max-h-56 overflow-y-auto divide-y divide-[#E8E4EF] border border-[#E8E4EF] rounded-xl bg-white">
+              <div className="max-h-56 overflow-y-auto divide-y divide-[var(--iw-border)] border border-[var(--iw-border)] rounded-xl bg-[var(--iw-surface)]">
                 {syncConfirmModal.targetDevices.map((d) => {
                   const modalOffsetTh = formatThaiTimeOffset(d.offsetSeconds, {
                     status: d.status,
@@ -1519,26 +1519,26 @@ export function ScannerTimeManagementPanel({
                   const modalRawSec = formatRawSignedSeconds(d.offsetSeconds);
                   return (
                     <div key={d.deviceId} className="p-3 text-[12.5px] space-y-1">
-                      <div className="flex items-center justify-between font-bold text-[#292638]">
+                      <div className="flex items-center justify-between font-bold text-[var(--iw-text)]">
                         <span>
                           เครื่อง #{d.machineNo} · {d.deviceName}
                         </span>
-                        <span className="font-mono text-[#777287] tabular-nums">
+                        <span className="font-mono text-[var(--iw-text-muted)] tabular-nums">
                           {d.ipAddress}:{d.devicePort}
                         </span>
                       </div>
                       <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
-                        <span className="text-[#777287]">
+                        <span className="text-[var(--iw-text-muted)]">
                           เวลาเครื่องปัจจุบัน:{' '}
-                          <strong className="font-mono text-[#292638] tabular-nums">
+                          <strong className="font-mono text-[var(--iw-text)] tabular-nums">
                             {d.scannerTimeBkk || 'ยังไม่ได้อ่านค่า'}
                           </strong>
                         </span>
                         <span
                           className={`font-semibold tabular-nums ${
                             typeof d.offsetSeconds === 'number' && d.offsetSeconds > 0
-                              ? 'text-[#C67D15]'
-                              : 'text-[#C74455]'
+                              ? 'text-[var(--iw-warning-fg)]'
+                              : 'text-[var(--iw-danger-fg)]'
                           }`}
                         >
                           {modalOffsetTh}
@@ -1552,9 +1552,9 @@ export function ScannerTimeManagementPanel({
             </div>
 
             {modalRequiresBackwardWarning && (
-              <div className="p-4 rounded-xl bg-[#FEF7EC] border border-[#C67D15]/40 space-y-3">
-                <div className="flex items-start gap-2.5 text-[#9A5B06] text-[13px]">
-                  <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5 text-[#C67D15]" />
+              <div className="p-4 rounded-xl bg-[var(--iw-warning-soft)] border border-[var(--iw-warning)]/40 space-y-3">
+                <div className="flex items-start gap-2.5 text-[var(--iw-warning-fg)] text-[13px]">
+                  <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5" />
                   <div className="space-y-1">
                     <div className="font-bold">
                       คำเตือนสำคัญ: พบเครื่องสแกนที่เวลาเดินเร็วกว่า Server (การปรับเวลาจะย้อนเวลาเครื่องสแกนกลับ)
@@ -1567,12 +1567,12 @@ export function ScannerTimeManagementPanel({
                   </div>
                 </div>
 
-                <label className="flex items-start gap-2.5 pt-2 border-t border-[#C67D15]/25 cursor-pointer select-none text-[13px] font-semibold text-[#292638]">
+                <label className="flex items-start gap-2.5 pt-2 border-t border-[var(--iw-warning)]/25 cursor-pointer select-none text-[13px] font-semibold text-[var(--iw-text)]">
                   <input
                     type="checkbox"
                     checked={backwardAcknowledged}
                     onChange={(e) => setBackwardAcknowledged(e.target.checked)}
-                    className="mt-0.5 w-4 h-4 accent-[#8066B5]"
+                    className="mt-0.5 w-4 h-4 accent-[var(--iw-primary)]"
                   />
                   <span>
                     ข้าพเจ้ารับทราบว่าการปรับครั้งนี้จะย้อนเวลาเครื่องสแกนที่เดินเร็วกว่า Server กลับมาให้ตรงกับเวลา Server มาตรฐาน
@@ -1581,7 +1581,7 @@ export function ScannerTimeManagementPanel({
               </div>
             )}
 
-            <div className="p-3 rounded-lg bg-[#EEF8F4] border border-[#198568]/25 text-[12.5px] text-[#198568] flex items-start gap-2">
+            <div className="p-3 rounded-lg bg-[var(--iw-success-soft)] border border-[var(--iw-success)]/30 text-[12.5px] text-[var(--iw-success-fg)] flex items-start gap-2">
               <Info className="w-4 h-4 shrink-0 mt-0.5" />
               <span>
                 การปรับเวลาเครื่องสแกนจะไม่แก้ไขหรือลบข้อมูลสแกนต้นฉบับ (raw_scans) และไม่คำนวณสรุปเวลาทำงานย้อนหลัง
@@ -1589,7 +1589,7 @@ export function ScannerTimeManagementPanel({
             </div>
 
             {syncModalError && (
-              <div className="p-3 rounded-lg bg-[#FDF2F4] border border-[#C74455]/30 text-[12.5px] text-[#C74455] font-medium">
+              <div className="p-3 rounded-lg bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/30 text-[12.5px] text-[var(--iw-danger-fg)] font-medium">
                 {syncModalError}
               </div>
             )}

@@ -106,7 +106,7 @@ export function HrAttendanceView({
   const [sortKey, setSortKey] = useState('work_date');
   const [sortDir, setSortDir] = useState<'ASC' | 'DESC'>('DESC');
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState<PageSizeOption>(10);
+  const [pageSize, setPageSize] = useState<PageSizeOption>(25);
 
   // Detail Drawer state
   const [selectedRow, setSelectedRow] = useState<any | null>(null);
@@ -878,7 +878,7 @@ export function HrAttendanceView({
           <>
             <div className="relative w-full sm:w-64">
               <Search
-                className="w-4 h-4 text-[#777287] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                className="w-4 h-4 text-[var(--iw-text-secondary)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
                 aria-hidden="true"
               />
               <input
@@ -890,7 +890,7 @@ export function HrAttendanceView({
                   setPage(1);
                 }}
                 placeholder="ค้นหาชื่อ หรือ รหัสบุคลากร..."
-                className="ent-input pl-10 pr-4 w-full"
+                className="ent-input ent-input-with-icon pr-4 w-full"
               />
             </div>
 
@@ -944,9 +944,9 @@ export function HrAttendanceView({
             >
               <span>ตัวกรองขั้นสูง</span>
               {showAdvancedFilters ? (
-                <ChevronUp className="w-3.5 h-3.5 text-[#777287]" aria-hidden="true" />
+                <ChevronUp className="w-3.5 h-3.5 text-[var(--iw-text-secondary)]" aria-hidden="true" />
               ) : (
-                <ChevronDown className="w-3.5 h-3.5 text-[#777287]" aria-hidden="true" />
+                <ChevronDown className="w-3.5 h-3.5 text-[var(--iw-text-secondary)]" aria-hidden="true" />
               )}
             </button>
 
@@ -1083,12 +1083,12 @@ export function HrAttendanceView({
             onClick={() => setReprocessExpanded((v) => !v)}
             className="ent-btn-secondary self-start sm:self-auto"
           >
-            <RefreshCw className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
+            <RefreshCw className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
             <span>คำนวณเวลาใหม่</span>
             {reprocessExpanded ? (
-              <ChevronUp className="w-4 h-4 text-[#777287]" aria-hidden="true" />
+              <ChevronUp className="w-4 h-4 text-[var(--iw-text-secondary)]" aria-hidden="true" />
             ) : (
-              <ChevronDown className="w-4 h-4 text-[#777287]" aria-hidden="true" />
+              <ChevronDown className="w-4 h-4 text-[var(--iw-text-secondary)]" aria-hidden="true" />
             )}
           </button>
         )}
@@ -1098,10 +1098,10 @@ export function HrAttendanceView({
         <div className="his-surface p-5 space-y-4">
           <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-4">
             <div className="space-y-0.5">
-              <h2 className="text-[15.5px] font-bold text-[#292638]">
+              <h2 className="text-[15.5px] font-bold text-[var(--iw-text)]">
                 คำนวณผลเวลาปฏิบัติงานซ้ำ (Reprocess)
               </h2>
-              <p className="text-[13px] text-[#777287]">
+              <p className="text-[13px] text-[var(--iw-text-secondary)]">
                 ใช้เมื่อปรับตารางเวรหรือเชื่อมโยงรหัสสแกนใหม่ โดยไม่แก้ไขข้อมูลสแกนต้นฉบับและหมายเหตุเดิม
               </p>
             </div>
@@ -1115,7 +1115,7 @@ export function HrAttendanceView({
                   onChange={(e) => setReprocessFrom(e.target.value)}
                   className="ent-input font-mono tabular-nums w-full sm:w-auto"
                 />
-                <span className="text-[13px] text-[#777287] text-center">ถึง</span>
+                <span className="text-[13px] text-[var(--iw-text-secondary)] text-center">ถึง</span>
                 <input
                   type="date"
                   aria-label="คำนวณซ้ำถึงวันที่"
@@ -1131,9 +1131,9 @@ export function HrAttendanceView({
                 className="ent-btn-secondary w-full sm:w-auto"
               >
                 {previewingReprocess ? (
-                  <Loader2 className="w-4 h-4 animate-spin text-[#8066B5]" aria-hidden="true" />
+                  <Loader2 className="w-4 h-4 animate-spin text-[var(--iw-primary)]" aria-hidden="true" />
                 ) : (
-                  <Eye className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
+                  <Eye className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
                 )}
                 <span>1. ดูตัวอย่างผลกระทบ</span>
               </button>
@@ -1150,12 +1150,12 @@ export function HrAttendanceView({
           </div>
 
           {previewResult && (
-            <div className="border border-[#D8D1E6] bg-[#F1ECFA] rounded-xl p-4 text-[13.5px] space-y-1">
-              <div className="font-bold text-[#4E3978]">
+            <div className="border border-[var(--iw-primary)]/30 bg-[var(--iw-primary-soft)] rounded-xl p-4 text-[13.5px] space-y-1">
+              <div className="font-bold text-[var(--iw-primary-deep)]">
                 ผลการจำลองการคำนวณซ้ำ ({formatThaiDate(previewResult.dateFrom)} ถึง{' '}
                 {formatThaiDate(previewResult.dateTo)}):
               </div>
-              <div className="text-[#292638] tabular-nums">
+              <div className="text-[var(--iw-text)] tabular-nums">
                 ประเมินทั้งหมด <strong>{previewResult.totalEvaluated}</strong> เวร · รายการใหม่{' '}
                 <strong>{previewResult.newRecordsCount}</strong> · เปลี่ยนแปลงสถานะ{' '}
                 <strong>{previewResult.changedCount}</strong> · คงเดิม{' '}
@@ -1171,24 +1171,24 @@ export function HrAttendanceView({
         <div
           role="region"
           aria-label="แถบดำเนินการตรวจสอบแบบกลุ่ม"
-          className="sticky top-[68px] z-20 rounded-xl border border-[#8066B5]/35 bg-[#F1ECFA] px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+          className="sticky top-[68px] z-20 rounded-xl border border-[var(--iw-primary)]/35 bg-[var(--iw-primary-soft)] px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
         >
           <div className="flex flex-wrap items-center gap-2.5 text-[13.5px]">
-            <ListChecks className="w-4 h-4 text-[#4E3978] shrink-0" aria-hidden="true" />
-            <span className="font-bold text-[#4E3978] tabular-nums">
+            <ListChecks className="w-4 h-4 text-[var(--iw-primary-deep)] shrink-0" aria-hidden="true" />
+            <span className="font-bold text-[var(--iw-primary-deep)] tabular-nums">
               เลือกแล้ว {selectedIds.size.toLocaleString('th-TH')} รายการ
             </span>
             <button
               type="button"
               onClick={toggleSelectAllOnPage}
-              className="text-[12.5px] font-semibold text-[#4E3978] underline underline-offset-2 cursor-pointer"
+              className="text-[12.5px] font-semibold text-[var(--iw-primary-deep)] underline underline-offset-2 cursor-pointer"
             >
               สลับเลือกทั้งหน้านี้ ({pagedItems.length})
             </button>
             <button
               type="button"
               onClick={() => setSelectedIds(new Set())}
-              className="text-[12.5px] font-medium text-[#777287] hover:text-[#292638] cursor-pointer"
+              className="text-[12.5px] font-medium text-[var(--iw-text-secondary)] hover:text-[var(--iw-text)] cursor-pointer"
             >
               ล้างที่เลือก
             </button>
@@ -1213,9 +1213,9 @@ export function HrAttendanceView({
         ) : (
           <>
             {/* Mobile Card View (< md) */}
-            <div className="md:hidden divide-y divide-[#E8E4EF]">
+            <div className="md:hidden divide-y divide-[var(--iw-border)]">
               {pagedItems.length === 0 ? (
-                <div className="p-8 text-center text-[14px] text-[#777287]">
+                <div className="p-8 text-center text-[14px] text-[var(--iw-text-secondary)]">
                   ไม่พบรายการลงเวลาตามตัวกรองที่เลือก
                 </div>
               ) : (
@@ -1225,7 +1225,7 @@ export function HrAttendanceView({
                   return (
                     <div
                       key={row.id}
-                      className={`p-4 space-y-3 ${isChecked ? 'bg-[#F1ECFA]/40' : 'bg-white'}`}
+                      className={`p-4 space-y-3 ${isChecked ? 'bg-[var(--iw-primary-soft)]/40' : 'bg-[var(--iw-surface)]'}`}
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex items-start gap-2.5 min-w-0">
@@ -1234,49 +1234,49 @@ export function HrAttendanceView({
                             aria-label={`เลือกรายการ ${row.full_name} วันที่ ${row.work_date}`}
                             checked={isChecked}
                             onChange={() => toggleRowSelected(Number(row.id))}
-                            className="mt-1 w-4 h-4 accent-[#8066B5] shrink-0 cursor-pointer"
+                            className="mt-1 w-4 h-4 accent-[var(--iw-primary)] shrink-0 cursor-pointer"
                           />
                           <div className="min-w-0">
-                            <div className="font-bold text-[15px] text-[#292638]">{row.full_name}</div>
-                            <div className="text-[12.5px] text-[#777287] mt-0.5">
+                            <div className="font-bold text-[15px] text-[var(--iw-text)]">{row.full_name}</div>
+                            <div className="text-[12.5px] text-[var(--iw-text-secondary)] mt-0.5">
                               <span className="font-mono">{row.person_id}</span> · สแกน{' '}
                               <span className="font-mono">{row.fingle_id || '—'}</span>
                             </div>
-                            <div className="text-[12.5px] text-[#777287] truncate">
+                            <div className="text-[12.5px] text-[var(--iw-text-secondary)] truncate">
                               {row.department_name}
                             </div>
                           </div>
                         </div>
                         <div className="text-right shrink-0">
-                          <div className="font-semibold text-[13.5px] text-[#292638]">
+                          <div className="font-semibold text-[13.5px] text-[var(--iw-text)]">
                             {formatThaiDate(row.work_date)}
                           </div>
-                          <div className="text-[12px] font-mono text-[#777287] tabular-nums">
+                          <div className="text-[12px] font-mono text-[var(--iw-text-secondary)] tabular-nums">
                             {row.shift_name} ({row.scheduled_start?.slice(11, 16)}–
                             {row.scheduled_end?.slice(11, 16)})
                           </div>
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-2 gap-3 pt-2.5 border-t border-[#E8E4EF] text-[13px]">
+                      <div className="grid grid-cols-2 gap-3 pt-2.5 border-t border-[var(--iw-border)] text-[13px]">
                         <div>
-                          <div className="text-[#777287] text-[12px]">เวลาสแกนเข้า</div>
+                          <div className="text-[var(--iw-text-secondary)] text-[12px]">เวลาสแกนเข้า</div>
                           {row.check_in_time ? (
-                            <div className="font-mono font-bold text-[#292638] mt-0.5 tabular-nums">
+                            <div className="font-mono font-bold text-[var(--iw-text)] mt-0.5 tabular-nums">
                               {row.check_in_time.slice(11, 16)} น.
                             </div>
                           ) : (
-                            <div className="font-semibold text-[#C74455] mt-0.5">ไม่พบสแกนเข้า</div>
+                            <div className="font-semibold text-[var(--iw-danger-fg)] mt-0.5">ไม่พบสแกนเข้า</div>
                           )}
                         </div>
                         <div>
-                          <div className="text-[#777287] text-[12px]">เวลาสแกนออก</div>
+                          <div className="text-[var(--iw-text-secondary)] text-[12px]">เวลาสแกนออก</div>
                           {row.check_out_time ? (
-                            <div className="font-mono font-bold text-[#292638] mt-0.5 tabular-nums">
+                            <div className="font-mono font-bold text-[var(--iw-text)] mt-0.5 tabular-nums">
                               {row.check_out_time.slice(11, 16)} น.
                             </div>
                           ) : (
-                            <div className="font-semibold text-[#B87516] mt-0.5">ไม่พบสแกนออก</div>
+                            <div className="font-semibold text-[var(--iw-warning-fg)] mt-0.5">ไม่พบสแกนออก</div>
                           )}
                         </div>
                       </div>
@@ -1289,12 +1289,12 @@ export function HrAttendanceView({
                             earlyCheckoutMinutes={row.early_checkout_minutes}
                           />
                           {row.late_minutes > 0 && (
-                            <span className="font-mono text-[12.5px] font-bold text-[#B87516] tabular-nums">
+                            <span className="font-mono text-[12.5px] font-bold text-[var(--iw-warning-fg)] tabular-nums">
                               · สาย {row.late_minutes} น.
                             </span>
                           )}
                           {Number(row.early_checkout_minutes || 0) > 0 && (
-                            <span className="font-mono text-[12.5px] font-bold text-[#C74455] tabular-nums">
+                            <span className="font-mono text-[12.5px] font-bold text-[var(--iw-danger-fg)] tabular-nums">
                               · ออกก่อน {row.early_checkout_minutes} น.
                             </span>
                           )}
@@ -1303,7 +1303,7 @@ export function HrAttendanceView({
                       </div>
 
                       {rowNotes.length > 0 && (
-                        <div className="p-2.5 rounded-lg bg-[#F1ECFA] border border-[#E8E4EF] text-[12.5px] text-[#4E3978] space-y-1">
+                        <div className="p-2.5 rounded-lg bg-[var(--iw-primary-soft)] border border-[var(--iw-border)] text-[12.5px] text-[var(--iw-primary-deep)] space-y-1">
                           {rowNotes.map((n) => (
                             <div key={n.id}>
                               <strong>{REASON_LABELS[n.reason_type] || n.reason_type}:</strong>{' '}
@@ -1318,7 +1318,7 @@ export function HrAttendanceView({
                         onClick={() => openReviewModal(row)}
                         className="ent-btn-secondary w-full"
                       >
-                        <PanelRightOpen className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
+                        <PanelRightOpen className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
                         <span>{mode === 'review' ? 'ตรวจสอบหลักฐาน / บันทึกหมายเหตุ' : 'ดูรายละเอียดหลักฐาน'}</span>
                       </button>
                     </div>
@@ -1341,7 +1341,7 @@ export function HrAttendanceView({
                           pagedItems.every((r) => selectedIds.has(Number(r.id)))
                         }
                         onChange={toggleSelectAllOnPage}
-                        className="w-4 h-4 accent-[#8066B5] cursor-pointer"
+                        className="w-4 h-4 accent-[var(--iw-primary)] cursor-pointer"
                       />
                     </th>
                     <SortableHeader
@@ -1365,8 +1365,8 @@ export function HrAttendanceView({
                       sortDir={sortDir}
                       onSort={handleSort}
                     />
-                    <th>เวลาเข้า</th>
-                    <th>เวลาออก</th>
+                    <th className="text-center">เวลาเข้า</th>
+                    <th className="text-center">เวลาออก</th>
                     <SortableHeader
                       label="นาทีสายสุทธิ"
                       sortKey="late_minutes"
@@ -1409,72 +1409,72 @@ export function HrAttendanceView({
                       const earlyMins = Number(row.early_checkout_minutes || 0);
                       const isChecked = selectedIds.has(Number(row.id));
                       return (
-                        <tr key={row.id} className={isChecked ? 'bg-[#F1ECFA]/40' : undefined}>
+                        <tr key={row.id} className={isChecked ? 'bg-[var(--iw-primary-soft)]/35' : undefined}>
                           <td className="text-center">
                             <input
                               type="checkbox"
                               aria-label={`เลือกรายการ ${row.full_name} วันที่ ${row.work_date}`}
                               checked={isChecked}
                               onChange={() => toggleRowSelected(Number(row.id))}
-                              className="w-4 h-4 accent-[#8066B5] cursor-pointer"
+                              className="w-4 h-4 accent-[var(--iw-primary)] cursor-pointer"
                             />
                           </td>
-                          <td>
-                            <div className="font-semibold text-[#292638]">
+                          <td className="whitespace-nowrap">
+                            <div className="font-semibold text-[var(--iw-text)]">
                               {formatThaiDate(row.work_date)}
                             </div>
                             {Number(row.is_locked_period || 0) === 1 && (
-                              <div className="text-[11.5px] text-[#C74455] font-semibold mt-0.5">
+                              <div className="text-[11.5px] text-[var(--iw-danger-fg)] font-semibold mt-0.5">
                                 ปิดงวดบัญชีแล้ว
                               </div>
                             )}
                           </td>
                           <td>
-                            <div className="font-semibold text-[14px] text-[#292638]">{row.full_name}</div>
-                            <div className="text-[12px] text-[#777287] mt-0.5">
+                            <div className="font-semibold text-[14px] text-[var(--iw-text)]">{row.full_name}</div>
+                            <div className="text-[12px] text-[var(--iw-text-secondary)] mt-0.5">
                               {row.department_name}
                             </div>
                           </td>
                           <td>
-                            <div className="font-semibold text-[#292638]">{row.shift_name}</div>
-                            <div className="text-[12px] font-mono text-[#777287] tabular-nums mt-0.5">
+                            <div className="font-semibold text-[var(--iw-text)]">{row.shift_name}</div>
+                            <div className="text-[12px] font-mono text-[var(--iw-text-secondary)] tabular-nums mt-0.5 whitespace-nowrap">
                               {row.scheduled_start?.slice(11, 16)}–{row.scheduled_end?.slice(11, 16)} น.
                             </div>
                           </td>
-                          <td className="font-mono tabular-nums">
+                          <td className="text-center font-mono tabular-nums whitespace-nowrap">
                             {row.check_in_time ? (
-                              <div className="font-semibold text-[#292638]">
+                              <div className="font-semibold text-[var(--iw-text)]">
                                 {row.check_in_time.slice(11, 16)} น.
                               </div>
                             ) : (
-                              <span className="text-[#C74455] font-sans text-[13px] font-medium">
+                              <span className="text-[var(--iw-danger-fg)] font-sans text-[13px] font-medium">
                                 ไม่พบสแกนเข้า
                               </span>
                             )}
                           </td>
-                          <td className="font-mono tabular-nums">
+                          <td className="text-center font-mono tabular-nums whitespace-nowrap">
                             {row.check_out_time ? (
-                              <div className="font-semibold text-[#292638]">
+                              <div className="font-semibold text-[var(--iw-text)]">
                                 {row.check_out_time.slice(11, 16)} น.
                               </div>
                             ) : (
-                              <span className="text-[#B87516] font-sans text-[13px] font-medium">
+                              <span className="text-[var(--iw-warning-fg)] font-sans text-[13px] font-medium">
                                 ไม่พบสแกนออก
                               </span>
                             )}
                           </td>
-                          <td className="text-right font-mono tabular-nums">
+                          <td className="text-right font-mono tabular-nums whitespace-nowrap">
                             {row.late_minutes > 0 ? (
-                              <span className="font-bold text-[#B87516]">{row.late_minutes} น.</span>
+                              <span className="font-bold text-[var(--iw-warning-fg)]">{row.late_minutes} น.</span>
                             ) : (
-                              <span className="text-[#777287]">0</span>
+                              <span className="text-[var(--iw-text-muted)]">0</span>
                             )}
                           </td>
-                          <td className="text-right font-mono tabular-nums">
+                          <td className="text-right font-mono tabular-nums whitespace-nowrap">
                             {earlyMins > 0 ? (
-                              <span className="font-bold text-[#C74455]">{earlyMins} น.</span>
+                              <span className="font-bold text-[var(--iw-danger-fg)]">{earlyMins} น.</span>
                             ) : (
-                              <span className="text-[#777287]">0</span>
+                              <span className="text-[var(--iw-text-muted)]">0</span>
                             )}
                           </td>
                           <td>
@@ -1484,12 +1484,12 @@ export function HrAttendanceView({
                               earlyCheckoutMinutes={row.early_checkout_minutes}
                             />
                             {getNoScanOrMappingHint(row) && (
-                              <div className="text-[11.5px] text-[#C74455] mt-1 leading-snug">
+                              <div className="text-[11.5px] text-[var(--iw-danger-fg)] mt-1 leading-snug">
                                 {getNoScanOrMappingHint(row)}
                               </div>
                             )}
                             {row.leave_type && (
-                              <div className="text-[12px] text-[#4E3978] mt-1">
+                              <div className="text-[12px] text-[var(--iw-primary-deep)] mt-1">
                                 ลาบางส่วน ({row.leave_start_time}–{row.leave_end_time} น.)
                               </div>
                             )}
@@ -1497,13 +1497,13 @@ export function HrAttendanceView({
                           <td>
                             <ReviewStatusLabel status={row.review_status} />
                             {row.review_reason && (
-                              <div className="text-[12px] text-[#777287] mt-1">{row.review_reason}</div>
+                              <div className="text-[12px] text-[var(--iw-text-secondary)] mt-1">{row.review_reason}</div>
                             )}
                             {rowNotes.map((n) => (
-                              <div key={n.id} className="text-[12px] text-[#4E3978] mt-1">
+                              <div key={n.id} className="text-[12px] text-[var(--iw-primary-deep)] mt-1">
                                 {REASON_LABELS[n.reason_type] || n.reason_type}: {n.note_text}
                                 {Number(n.needs_re_review) === 1 && (
-                                  <span className="ml-1 text-[#C74455] font-semibold">(ต้องตรวจซ้ำ)</span>
+                                  <span className="ml-1 text-[var(--iw-danger-fg)] font-semibold">(ต้องตรวจซ้ำ)</span>
                                 )}
                               </div>
                             ))}
@@ -1515,7 +1515,7 @@ export function HrAttendanceView({
                               onClick={() => openReviewModal(row)}
                               className="ent-btn-secondary h-8 px-3 text-[12.5px] whitespace-nowrap"
                             >
-                              <PanelRightOpen className="w-3.5 h-3.5 text-[#8066B5]" aria-hidden="true" />
+                              <PanelRightOpen className="w-3.5 h-3.5 text-[var(--iw-primary)]" aria-hidden="true" />
                               <span>{mode === 'review' ? 'ตรวจสอบ / หมายเหตุ' : 'ดูรายละเอียด'}</span>
                             </button>
                           </td>
@@ -1566,9 +1566,9 @@ export function HrAttendanceView({
                 title="คำนวณเวลาปฏิบัติงานเฉพาะบุคลากรและวันที่นี้ใหม่โดยไม่แก้ข้อมูลสแกนดิบ"
               >
                 {reprocessingSingle ? (
-                  <Loader2 className="w-4 h-4 animate-spin text-[#8066B5]" aria-hidden="true" />
+                  <Loader2 className="w-4 h-4 animate-spin text-[var(--iw-primary)]" aria-hidden="true" />
                 ) : (
-                  <RefreshCw className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
+                  <RefreshCw className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
                 )}
                 <span>{reprocessingSingle ? 'กำลังคำนวณใหม่...' : 'คำนวณเวรนี้ซ้ำ'}</span>
               </button>
@@ -1580,9 +1580,9 @@ export function HrAttendanceView({
                 className="ent-btn-secondary w-full sm:w-auto"
               >
                 {savingNote ? (
-                  <Loader2 className="w-4 h-4 animate-spin text-[#8066B5]" aria-hidden="true" />
+                  <Loader2 className="w-4 h-4 animate-spin text-[var(--iw-primary)]" aria-hidden="true" />
                 ) : (
-                  <FileText className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
+                  <FileText className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
                 )}
                 <span>{savingNote ? 'กำลังบันทึก...' : 'บันทึกหมายเหตุ'}</span>
               </button>
@@ -1622,7 +1622,7 @@ export function HrAttendanceView({
               <div
                 role="alert"
                 data-testid="hr-review-modal-error"
-                className="p-3.5 rounded-xl bg-[#FDF2F4] dark:bg-rose-950/40 border border-[#C74455]/25 text-[#C74455] dark:text-rose-300 text-[13px] font-medium"
+                className="p-3.5 rounded-xl bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/30 text-[var(--iw-danger-fg)] text-[13px] font-medium"
               >
                 {drawerError}
               </div>
@@ -1632,19 +1632,19 @@ export function HrAttendanceView({
               {/* Left Column: Employee/Shift Evidence, Work Schedule, Exception Reason, Late Breakdown & Raw Scan Usage Trace */}
               <div className="lg:col-span-6 space-y-5 min-w-0">
                 {/* Employee & Shift Summary (Flat Hairline Surface) */}
-                <div className="divide-y divide-[#E8E4EF] dark:divide-[#2F2A45] rounded-xl border border-[#E8E4EF] dark:border-[#2F2A45] bg-white dark:bg-[#191625] overflow-hidden">
+                <div className="divide-y divide-[var(--iw-border)] rounded-xl border border-[var(--iw-border)] bg-[var(--iw-surface)] overflow-hidden">
                   <div className="p-4 flex flex-wrap items-center justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="text-[12px] text-[#777287] dark:text-[#A8A1BF]">
+                      <div className="text-[12px] text-[var(--iw-text-secondary)]">
                         รหัสบุคลากร · รหัสลายนิ้วมือ · กลุ่มงาน
                       </div>
-                      <div className="font-mono font-bold text-[#292638] dark:text-[#F1EEF9] text-[13.5px] mt-0.5 break-words">
+                      <div className="font-mono font-bold text-[var(--iw-text)] text-[13.5px] mt-0.5 break-words">
                         {selectedRow.person_id} · สแกน{' '}
-                        <span className={!selectedRow.fingle_id ? 'text-[#C74455]' : ''}>
+                        <span className={!selectedRow.fingle_id ? 'text-[var(--iw-danger-fg)]' : ''}>
                           {selectedRow.fingle_id || 'ยังไม่ผูก'}
                         </span>{' '}
                         ·{' '}
-                        <span className="font-sans font-medium text-[#777287] dark:text-[#A8A1BF]">
+                        <span className="font-sans font-medium text-[var(--iw-text-secondary)]">
                           {selectedRow.department_name}
                         </span>
                       </div>
@@ -1657,28 +1657,28 @@ export function HrAttendanceView({
                   </div>
 
                   {/* IW-08: Work Schedule & Expected Working Hours */}
-                  <div className="px-4 py-3 bg-[#F8F7FC] dark:bg-[#221E33] grid grid-cols-1 sm:grid-cols-3 gap-3 text-[12.5px]">
+                  <div className="px-4 py-3 bg-[var(--iw-surface-subtle)] grid grid-cols-1 sm:grid-cols-3 gap-3 text-[12.5px]">
                     <div>
-                      <div className="text-[#777287] dark:text-[#A8A1BF]">ตารางเวรที่กำหนด</div>
-                      <div className="font-semibold text-[#292638] dark:text-[#F1EEF9] mt-0.5">
+                      <div className="text-[var(--iw-text-secondary)]">ตารางเวรที่กำหนด</div>
+                      <div className="font-semibold text-[var(--iw-text)] mt-0.5">
                         {selectedRow.shift_name}
                         {selectedRow.shift_code ? (
-                          <span className="font-mono text-[11.5px] text-[#777287] dark:text-[#A8A1BF] ml-1">
+                          <span className="font-mono text-[11.5px] text-[var(--iw-text-secondary)] ml-1">
                             ({selectedRow.shift_code})
                           </span>
                         ) : null}
                       </div>
                     </div>
                     <div>
-                      <div className="text-[#777287] dark:text-[#A8A1BF]">เวลาปฏิบัติงานตามแผน</div>
-                      <div className="font-mono font-semibold text-[#292638] dark:text-[#F1EEF9] mt-0.5 tabular-nums">
+                      <div className="text-[var(--iw-text-secondary)]">เวลาปฏิบัติงานตามแผน</div>
+                      <div className="font-mono font-semibold text-[var(--iw-text)] mt-0.5 tabular-nums">
                         {selectedRow.scheduled_start?.slice(11, 16) || '—'}–
                         {selectedRow.scheduled_end?.slice(11, 16) || '—'} น.
                       </div>
                     </div>
                     <div>
-                      <div className="text-[#777287] dark:text-[#A8A1BF]">ชั่วโมงปฏิบัติงานที่คาดหวัง</div>
-                      <div className="font-mono font-semibold text-[#4E3978] dark:text-[#C5B3EE] mt-0.5 tabular-nums">
+                      <div className="text-[var(--iw-text-secondary)]">ชั่วโมงปฏิบัติงานที่คาดหวัง</div>
+                      <div className="font-mono font-semibold text-[var(--iw-primary-deep)] mt-0.5 tabular-nums">
                         {formatExpectedWorkHours(
                           selectedRow.evaluated_start_time || selectedRow.scheduled_start,
                           selectedRow.evaluated_end_time || selectedRow.scheduled_end
@@ -1691,20 +1691,20 @@ export function HrAttendanceView({
                   {buildExceptionReasonSummary(selectedRow) && (
                     <div
                       data-testid="hr-review-exception-reason"
-                      className="px-4 py-2.5 bg-[#FEF7EA] dark:bg-amber-950/35 text-[12.5px] text-[#9A5B0C] dark:text-amber-200 font-medium"
+                      className="px-4 py-2.5 bg-[var(--iw-warning-soft)] text-[12.5px] text-[var(--iw-warning-fg)] font-medium"
                     >
                       <strong>เหตุผลความผิดปกติ:</strong> {buildExceptionReasonSummary(selectedRow)}
                     </div>
                   )}
 
                   {getNoScanOrMappingHint(selectedRow) && (
-                    <div className="px-4 py-2.5 bg-[#FDF2F4]/60 dark:bg-rose-950/35 text-[12.5px] text-[#C74455] dark:text-rose-300 font-medium">
+                    <div className="px-4 py-2.5 bg-[var(--iw-danger-soft)] text-[12.5px] text-[var(--iw-danger-fg)] font-medium">
                       {getNoScanOrMappingHint(selectedRow)}
                     </div>
                   )}
 
                   {(selectedRow.leave_type || Number(selectedRow.early_checkout_minutes || 0) > 0) && (
-                    <div className="px-4 py-2.5 flex flex-wrap gap-2 text-[12.5px] bg-[#F8F7FC]">
+                    <div className="px-4 py-2.5 flex flex-wrap gap-2 text-[12.5px] bg-[var(--iw-surface-subtle)]">
                       {selectedRow.leave_type && (
                         <StatusBadge tone="primary">
                           ลาบางส่วน {selectedRow.leave_start_time}–{selectedRow.leave_end_time} น. (ประเมินช่วง{' '}
@@ -1720,46 +1720,46 @@ export function HrAttendanceView({
                     </div>
                   )}
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-[#E8E4EF] text-[13px] bg-[#F8F7FC]">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-[var(--iw-border)] text-[13px] bg-[var(--iw-surface-subtle)]">
                     <div className="p-4">
-                      <div className="text-[12px] text-[#777287]">หลักฐานเวลาสแกนเข้า</div>
-                      <div className="font-mono font-semibold text-[#292638] mt-1 tabular-nums">
+                      <div className="text-[12px] text-[var(--iw-text-secondary)]">หลักฐานเวลาสแกนเข้า</div>
+                      <div className="font-mono font-semibold text-[var(--iw-text)] mt-1 tabular-nums">
                         {selectedRow.check_in_time
                           ? formatThaiDateTime(selectedRow.check_in_time)
                           : 'ไม่พบข้อมูลสแกนเข้า'}
                       </div>
-                      <div className="font-mono text-[11.5px] text-[#777287] mt-0.5">
+                      <div className="font-mono text-[11.5px] text-[var(--iw-text-secondary)] mt-0.5">
                         Raw Scan: #{selectedRow.check_in_raw_scan_id || '—'}
                       </div>
                     </div>
 
                     <div className="p-4">
-                      <div className="text-[12px] text-[#777287]">หลักฐานเวลาสแกนออก</div>
-                      <div className="font-mono font-semibold text-[#292638] mt-1 tabular-nums">
+                      <div className="text-[12px] text-[var(--iw-text-secondary)]">หลักฐานเวลาสแกนออก</div>
+                      <div className="font-mono font-semibold text-[var(--iw-text)] mt-1 tabular-nums">
                         {selectedRow.check_out_time
                           ? formatThaiDateTime(selectedRow.check_out_time)
                           : 'ไม่พบข้อมูลสแกนออก'}
                       </div>
-                      <div className="font-mono text-[11.5px] text-[#777287] mt-0.5">
+                      <div className="font-mono text-[11.5px] text-[var(--iw-text-secondary)] mt-0.5">
                         Raw Scan: #{selectedRow.check_out_raw_scan_id || '—'}
                       </div>
                     </div>
                   </div>
 
                   {/* Net Late Minutes & Deductible Grace Period Calculation Breakdown */}
-                  <div className="p-4 bg-white space-y-2 text-[13px]">
+                  <div className="p-4 bg-[var(--iw-surface)] space-y-2 text-[13px]">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-bold text-[#4E3978]">
+                      <span className="font-bold text-[var(--iw-primary-deep)]">
                         รายละเอียดการคำนวณนาทีสายสุทธิ (หักเวลาผ่อนผันตามกะ)
                       </span>
-                      <span className="text-[11.5px] font-mono text-[#777287]">
+                      <span className="text-[11.5px] font-mono text-[var(--iw-text-secondary)]">
                         เวร #{selectedRow.id} · เวอร์ชัน #{selectedRow.record_version ?? 1}
                       </span>
                     </div>
                     <div className="grid grid-cols-2 gap-2.5 pt-1">
-                      <div className="p-2.5 rounded-lg bg-[#F8F7FC] border border-[#E8E4EF]">
-                        <div className="text-[11.5px] text-[#777287]">เวลาเริ่มงานที่ประเมิน</div>
-                        <div className="font-mono font-bold text-[#292638] mt-0.5 tabular-nums">
+                      <div className="p-2.5 rounded-lg bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)]">
+                        <div className="text-[11.5px] text-[var(--iw-text-secondary)]">เวลาเริ่มงานที่ประเมิน</div>
+                        <div className="font-mono font-bold text-[var(--iw-text)] mt-0.5 tabular-nums">
                           {(
                             selectedRowLateBreakdown?.evaluatedStartTime ||
                             selectedRow.evaluated_start_time ||
@@ -1769,9 +1769,9 @@ export function HrAttendanceView({
                           น.
                         </div>
                       </div>
-                      <div className="p-2.5 rounded-lg bg-[#F8F7FC] border border-[#E8E4EF]">
-                        <div className="text-[11.5px] text-[#777287]">สายก่อนหักผ่อนผัน</div>
-                        <div className="font-mono font-bold text-[#292638] mt-0.5 tabular-nums">
+                      <div className="p-2.5 rounded-lg bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)]">
+                        <div className="text-[11.5px] text-[var(--iw-text-secondary)]">สายก่อนหักผ่อนผัน</div>
+                        <div className="font-mono font-bold text-[var(--iw-text)] mt-0.5 tabular-nums">
                           {selectedRowLateBreakdown?.actualLateMinutes ??
                             (Number(selectedRow.late_minutes || 0) > 0
                               ? Number(selectedRow.late_minutes || 0) +
@@ -1780,17 +1780,17 @@ export function HrAttendanceView({
                           นาที
                         </div>
                       </div>
-                      <div className="p-2.5 rounded-lg bg-[#F8F7FC] border border-[#E8E4EF]">
-                        <div className="text-[11.5px] text-[#777287]">ระยะเวลาผ่อนผัน</div>
-                        <div className="font-mono font-bold text-[#198568] mt-0.5 tabular-nums">
+                      <div className="p-2.5 rounded-lg bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)]">
+                        <div className="text-[11.5px] text-[var(--iw-text-secondary)]">ระยะเวลาผ่อนผัน</div>
+                        <div className="font-mono font-bold text-[var(--iw-success-fg)] mt-0.5 tabular-nums">
                           {selectedRowLateBreakdown?.graceMinutes ??
                             Number(selectedRow.grace_minutes ?? 15)}{' '}
                           นาที
                         </div>
                       </div>
-                      <div className="p-2.5 rounded-lg bg-[#F1ECFA] border border-[#8066B5]/30">
-                        <div className="text-[11.5px] font-semibold text-[#4E3978]">นาทีสายสุทธิ</div>
-                        <div className="font-mono font-bold text-[#4E3978] mt-0.5 tabular-nums">
+                      <div className="p-2.5 rounded-lg bg-[var(--iw-primary-soft)] border border-[var(--iw-primary)]/30">
+                        <div className="text-[11.5px] font-semibold text-[var(--iw-primary-deep)]">นาทีสายสุทธิ</div>
+                        <div className="font-mono font-bold text-[var(--iw-primary-deep)] mt-0.5 tabular-nums">
                           {selectedRowLateBreakdown?.netLateMinutes ??
                             Number(selectedRow.late_minutes || 0)}{' '}
                           นาที
@@ -1802,25 +1802,25 @@ export function HrAttendanceView({
 
                 {/* Raw Scan Usage Trace (ATT-09: Used vs Extra Unused Scans) */}
                 <div className="space-y-2.5">
-                  <div className="border-b border-[#E8E4EF] pb-1.5">
-                    <h4 className="text-[14.5px] font-bold text-[#292638]">
+                  <div className="border-b border-[var(--iw-border)] pb-1.5">
+                    <h4 className="text-[14.5px] font-bold text-[var(--iw-text)]">
                       รายการสแกนทั้งหมดของบุคลากรในช่วงเวรนี้ ({selectedRowScans.length} รายการ)
                     </h4>
-                    <p className="text-[12.5px] text-[#777287]">
+                    <p className="text-[12.5px] text-[var(--iw-text-secondary)]">
                       แสดงสแกนที่ถูกนำไปจับคู่เป็นเข้า/ออกงาน กะอื่น และสแกนเพิ่มเติมที่ไม่ได้ถูกใช้ซ้ำ
                     </p>
                   </div>
                   {loadingDrawerScans ? (
-                    <div className="text-[13px] text-[#777287] py-2">กำลังโหลดรายการสแกน...</div>
+                    <div className="text-[13px] text-[var(--iw-text-secondary)] py-2">กำลังโหลดรายการสแกน...</div>
                   ) : selectedRowScans.length === 0 ? (
-                    <div className="text-[13px] text-[#777287] py-2">ไม่พบข้อมูลสแกนดิบในช่วงเวลาใกล้เคียง</div>
+                    <div className="text-[13px] text-[var(--iw-text-secondary)] py-2">ไม่พบข้อมูลสแกนดิบในช่วงเวลาใกล้เคียง</div>
                   ) : (
-                    <div className="divide-y divide-[#E8E4EF] border border-[#E8E4EF] rounded-xl bg-white text-[13px]">
+                    <div className="divide-y divide-[var(--iw-border)] border border-[var(--iw-border)] rounded-xl bg-[var(--iw-surface)] text-[13px]">
                       {selectedRowScans.map((sc) => (
                         <div key={sc.id} className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
                           <div>
-                            <span className="font-mono font-bold text-[#292638] tabular-nums">{sc.canonical_bkk_time}</span>
-                            <span className="text-[12px] font-mono text-[#777287] ml-2">
+                            <span className="font-mono font-bold text-[var(--iw-text)] tabular-nums">{sc.canonical_bkk_time}</span>
+                            <span className="text-[12px] font-mono text-[var(--iw-text-secondary)] ml-2">
                               (สแกน #{sc.id} · เครื่อง #{sc.machine_no})
                             </span>
                           </div>
@@ -1848,8 +1848,8 @@ export function HrAttendanceView({
                     </div>
                   )}
                   {selectedRowHistory.length > 0 && (
-                    <div className="p-3 rounded-xl bg-[#FEF7EA] dark:bg-amber-950/35 border border-[#F2DCBA] dark:border-amber-800/50 text-[12.5px] text-[#292638] dark:text-amber-100 space-y-1">
-                      <div className="font-bold text-[#B87516] dark:text-amber-300">ประวัติการเปลี่ยนแปลงผลจับคู่ (Reprocess):</div>
+                    <div className="p-3 rounded-xl bg-[var(--iw-warning-soft)] border border-[var(--iw-warning)]/30 text-[12.5px] text-[var(--iw-text)] space-y-1">
+                      <div className="font-bold text-[var(--iw-warning-fg)]">ประวัติการเปลี่ยนแปลงผลจับคู่ (Reprocess):</div>
                       {selectedRowHistory.slice(0, 3).map((mh) => (
                         <div key={mh.id} className="font-mono">
                           {mh.previous_status} → {mh.new_status} ({mh.change_reason}) โดย {mh.triggered_by}
@@ -1867,16 +1867,16 @@ export function HrAttendanceView({
                     return (
                       <div
                         data-testid="hr-review-history-panel"
-                        className="p-3.5 rounded-xl bg-[#F8F7FC] dark:bg-[#221E33] border border-[#E8E4EF] dark:border-[#2F2A45] space-y-2 text-[12.5px]"
+                        className="p-3.5 rounded-xl bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)] space-y-2 text-[12.5px]"
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="font-bold text-[#292638] dark:text-[#F1EEF9]">
+                          <span className="font-bold text-[var(--iw-text)]">
                             ประวัติหมายเหตุและการรับรองผล HR ก่อนหน้า
                           </span>
                           <ReviewStatusLabel status={selectedRow.review_status} />
                         </div>
                         {recordNotes.length === 0 && recordReviews.length === 0 ? (
-                          <div className="text-[#777287] dark:text-[#A8A1BF]">
+                          <div className="text-[var(--iw-text-secondary)]">
                             ยังไม่มีหมายเหตุหรือประวัติการรับรองผล HR สำหรับเวรนี้
                           </div>
                         ) : (
@@ -1884,14 +1884,14 @@ export function HrAttendanceView({
                             {recordNotes.map((n) => (
                               <div
                                 key={`note-${n.id}`}
-                                className="p-2 rounded-lg bg-white dark:bg-[#191625] border border-[#E8E4EF] dark:border-[#2F2A45] text-[#292638] dark:text-[#F1EEF9]"
+                                className="p-2 rounded-lg bg-[var(--iw-surface)] border border-[var(--iw-border)] text-[var(--iw-text)]"
                               >
-                                <span className="font-semibold text-[#4E3978] dark:text-[#C5B3EE]">
+                                <span className="font-semibold text-[var(--iw-primary-deep)]">
                                   {REASON_LABELS[n.reason_type] || n.reason_type}:
                                 </span>{' '}
                                 {n.note_text}
                                 {n.created_by ? (
-                                  <span className="text-[11px] text-[#777287] dark:text-[#A8A1BF] ml-1.5">
+                                  <span className="text-[11px] text-[var(--iw-text-secondary)] ml-1.5">
                                     (โดย {n.created_by})
                                   </span>
                                 ) : null}
@@ -1900,14 +1900,14 @@ export function HrAttendanceView({
                             {recordReviews.slice(0, 5).map((rh) => (
                               <div
                                 key={`rev-${rh.id}`}
-                                className="p-2 rounded-lg bg-white dark:bg-[#191625] border border-[#E8E4EF] dark:border-[#2F2A45] text-[12px] text-[#292638] dark:text-[#F1EEF9]"
+                                className="p-2 rounded-lg bg-[var(--iw-surface)] border border-[var(--iw-border)] text-[12px] text-[var(--iw-text)]"
                               >
-                                <span className="font-mono font-semibold text-[#198568] dark:text-emerald-300">
+                                <span className="font-mono font-semibold text-[var(--iw-success-fg)]">
                                   {rh.new_review_status || rh.review_status}
                                 </span>{' '}
                                 {rh.review_comment ? `— ${rh.review_comment}` : ''}
                                 {rh.reviewed_by ? (
-                                  <span className="text-[11px] text-[#777287] dark:text-[#A8A1BF] ml-1.5">
+                                  <span className="text-[11px] text-[var(--iw-text-secondary)] ml-1.5">
                                     (โดย {rh.reviewed_by}
                                     {rh.reviewed_at ? ` · ${formatThaiDateTime(rh.reviewed_at)}` : ''})
                                   </span>
@@ -1925,12 +1925,12 @@ export function HrAttendanceView({
               {/* Right Column: Half-Day Leave Recording + HR Note & Verification Form */}
               <div className="lg:col-span-6 space-y-5 min-w-0">
                 {/* Compact Half-Day Leave Recording (ATT-15 — never modifies shift template) */}
-                <div className="space-y-3 p-4 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF]">
+                <div className="space-y-3 p-4 rounded-xl bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)]">
                   <div>
-                    <h4 className="text-[14.5px] font-bold text-[#292638]">
+                    <h4 className="text-[14.5px] font-bold text-[var(--iw-text)]">
                       บันทึกการลาครึ่งวันสำหรับเวรนี้ (ไม่แก้ไขแม่แบบกะ)
                     </h4>
-                    <p className="text-[12.5px] text-[#777287]">
+                    <p className="text-[12.5px] text-[var(--iw-text-secondary)]">
                       ระบบจะปรับช่วงเวลาที่ใช้ประเมินมาสาย/ออกก่อนเวลาเฉพาะรายการนี้และคำนวณเวลาใหม่ทันที
                     </p>
                   </div>
@@ -1994,12 +1994,12 @@ export function HrAttendanceView({
                 </div>
 
                 {/* HR Note & Verification Form */}
-                <div className="space-y-4 p-4 rounded-xl bg-white border border-[#E8E4EF]">
-                  <div className="border-b border-[#E8E4EF] pb-2">
-                    <h4 className="text-[15px] font-bold text-[#292638]">
+                <div className="space-y-4 p-4 rounded-xl bg-[var(--iw-surface)] border border-[var(--iw-border)]">
+                  <div className="border-b border-[var(--iw-border)] pb-2">
+                    <h4 className="text-[15px] font-bold text-[var(--iw-text)]">
                       บันทึกเหตุผลและรับรองผลการตรวจสอบ
                     </h4>
-                    <p className="text-[12.5px] text-[#777287]">
+                    <p className="text-[12.5px] text-[var(--iw-text-secondary)]">
                       การบันทึกหมายเหตุจะจัดเก็บแยกในตารางประวัติโดยไม่แก้ไขเวลาสแกนต้นฉบับจากเครื่องสแกน
                     </p>
                   </div>
@@ -2094,7 +2094,7 @@ export function HrAttendanceView({
           {bulkError && (
             <div
               role="alert"
-              className="p-3.5 rounded-xl bg-[#FDF2F4] border border-[#C74455]/25 text-[#C74455] text-[13px] font-medium"
+              className="p-3.5 rounded-xl bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/30 text-[var(--iw-danger-fg)] text-[13px] font-medium"
             >
               {bulkError}
             </div>
@@ -2158,9 +2158,9 @@ export function HrAttendanceView({
               className="ent-btn-secondary shrink-0"
             >
               {bulkPreviewLoading ? (
-                <Loader2 className="w-4 h-4 animate-spin text-[#8066B5]" aria-hidden="true" />
+                <Loader2 className="w-4 h-4 animate-spin text-[var(--iw-primary)]" aria-hidden="true" />
               ) : (
-                <Eye className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
+                <Eye className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
               )}
               <span>ตรวจสอบความพร้อมใหม่</span>
             </button>
@@ -2169,35 +2169,35 @@ export function HrAttendanceView({
           {bulkPreview && (
             <div className="space-y-3 pt-1">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="p-3.5 rounded-xl bg-[#EEF8F4] border border-[#198568]/20">
-                  <div className="text-[12px] font-semibold text-[#198568]">
+                <div className="p-3.5 rounded-xl bg-[var(--iw-success-soft)] border border-[var(--iw-success)]/25">
+                  <div className="text-[12px] font-semibold text-[var(--iw-success-fg)]">
                     พร้อมบันทึก (Eligible)
                   </div>
-                  <div className="text-[20px] font-bold font-mono tabular-nums text-[#198568] mt-0.5">
+                  <div className="text-[20px] font-bold font-mono tabular-nums text-[var(--iw-success-fg)] mt-0.5">
                     {bulkPreview.eligibleCount} รายการ
                   </div>
                 </div>
-                <div className="p-3.5 rounded-xl bg-[#FEF7EA] border border-[#B87516]/25">
-                  <div className="text-[12px] font-semibold text-[#B87516]">
+                <div className="p-3.5 rounded-xl bg-[var(--iw-warning-soft)] border border-[var(--iw-warning)]/25">
+                  <div className="text-[12px] font-semibold text-[var(--iw-warning-fg)]">
                     ข้าม / ไม่ผ่านเงื่อนไข (Ineligible)
                   </div>
-                  <div className="text-[20px] font-bold font-mono tabular-nums text-[#B87516] mt-0.5">
+                  <div className="text-[20px] font-bold font-mono tabular-nums text-[var(--iw-warning-fg)] mt-0.5">
                     {bulkPreview.ineligibleCount} รายการ
                   </div>
                 </div>
               </div>
 
               {bulkPreview.ineligibleItems?.length > 0 && (
-                <div className="rounded-xl border border-[#F2DCBA] bg-[#FEF7EA]/70 p-3.5 space-y-1.5 max-h-40 overflow-y-auto text-[12.5px]">
-                  <div className="font-bold text-[#B87516] flex items-center gap-1.5">
+                <div className="rounded-xl border border-[var(--iw-warning)]/30 bg-[var(--iw-warning-soft)]/70 p-3.5 space-y-1.5 max-h-40 overflow-y-auto text-[12.5px]">
+                  <div className="font-bold text-[var(--iw-warning-fg)] flex items-center gap-1.5">
                     <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
                     <span>รายการที่ไม่สามารถบันทึกได้ในรอบนี้:</span>
                   </div>
                   {bulkPreview.ineligibleItems.map((inv: any) => (
-                    <div key={inv.id} className="text-[#292638]">
+                    <div key={inv.id} className="text-[var(--iw-text)]">
                       <span className="font-mono font-semibold">เวร #{inv.id}</span>
                       {inv.fullName ? ` · ${inv.fullName}` : ''} —{' '}
-                      <span className="text-[#C74455]">{inv.reasonThai}</span>
+                      <span className="text-[var(--iw-danger-fg)]">{inv.reasonThai}</span>
                     </div>
                   ))}
                 </div>
@@ -2206,13 +2206,13 @@ export function HrAttendanceView({
           )}
 
           {bulkResult && (
-            <div className="rounded-xl border border-[#D8D1E6] bg-[#F1ECFA] p-4 space-y-2 text-[13px]">
-              <div className="font-bold text-[#4E3978]">
+            <div className="rounded-xl border border-[var(--iw-primary)]/30 bg-[var(--iw-primary-soft)] p-4 space-y-2 text-[13px]">
+              <div className="font-bold text-[var(--iw-primary-deep)]">
                 สรุปผลดำเนินการแบบกลุ่ม: สำเร็จ {bulkResult.succeededCount} รายการ · ไม่สำเร็จ{' '}
                 {bulkResult.failedCount} รายการ
               </div>
               {bulkResult.failed?.length > 0 && (
-                <div className="space-y-1 max-h-32 overflow-y-auto text-[#C74455]">
+                <div className="space-y-1 max-h-32 overflow-y-auto text-[var(--iw-danger-fg)]">
                   {bulkResult.failed.map((f: any) => (
                     <div key={f.id}>
                       เวร #{f.id}: {f.message} ({f.reasonCode})
@@ -2223,7 +2223,7 @@ export function HrAttendanceView({
             </div>
           )}
 
-          <div className="flex flex-col-reverse sm:flex-row justify-end gap-2.5 pt-3 border-t border-[#E8E4EF]">
+          <div className="flex flex-col-reverse sm:flex-row justify-end gap-2.5 pt-3 border-t border-[var(--iw-border)]">
             <button
               type="button"
               disabled={bulkSubmitting}
@@ -2259,8 +2259,8 @@ export function HrAttendanceView({
 
       {mode === 'review' && reviewHistory.length > 0 && (
         <div className="his-surface overflow-hidden">
-          <div className="px-5 py-4 border-b border-[#E8E4EF] bg-[#F8F7FC]">
-            <h2 className="text-[16px] font-bold text-[#292638]">
+          <div className="px-5 py-4 border-b border-[var(--iw-border)] bg-[var(--iw-surface-subtle)]">
+            <h2 className="text-[16px] font-bold text-[var(--iw-text)]">
               ประวัติการรับรองผลตรวจสอบล่าสุดโดยเจ้าหน้าที่ HR
             </h2>
           </div>
@@ -2278,17 +2278,17 @@ export function HrAttendanceView({
               <tbody>
                 {reviewHistory.map((h) => (
                   <tr key={h.id}>
-                    <td className="font-mono tabular-nums text-[#292638]">
+                    <td className="font-mono tabular-nums text-[var(--iw-text)] whitespace-nowrap">
                       {formatThaiDateTime(h.reviewed_at)}
                     </td>
-                    <td className="font-mono text-[#292638]">
+                    <td className="font-mono text-[var(--iw-text)]">
                       เวร #{h.attendance_id} · {h.person_id} ({formatThaiDate(h.work_date)})
                     </td>
                     <td>
                       <ReviewStatusLabel status={h.new_review_status} />
                     </td>
-                    <td className="text-[#292638]">{h.review_comment}</td>
-                    <td className="font-mono text-[#777287]">{h.reviewed_by}</td>
+                    <td className="text-[var(--iw-text)]">{h.review_comment}</td>
+                    <td className="font-mono text-[var(--iw-text-secondary)]">{h.reviewed_by}</td>
                   </tr>
                 ))}
               </tbody>

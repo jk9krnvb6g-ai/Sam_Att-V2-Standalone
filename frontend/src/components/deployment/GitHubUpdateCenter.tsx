@@ -108,7 +108,7 @@ export function GitHubUpdateCenter({
   const [showAppliedMigrations, setShowAppliedMigrations] = useState(false);
   const [selectedHistoryRow, setSelectedHistoryRow] = useState<any | null>(null);
   const [historyPage, setHistoryPage] = useState(1);
-  const [historyPageSize, setHistoryPageSize] = useState<PageSizeOption>(10);
+  const [historyPageSize, setHistoryPageSize] = useState<PageSizeOption>(25);
 
   // Safe Update Execution (Application-Only 8 Steps + Re-Auth)
   const [confirmDeployOpen, setConfirmDeployOpen] = useState(false);
@@ -682,21 +682,21 @@ export function GitHubUpdateCenter({
       {deployStatus && !webUpdateEnabled && (
         <div
           role="status"
-          className="p-4 rounded-xl bg-[#FEF7EA] border border-[#F2DCBA] text-[#7C4E0E] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-[13px]"
+          className="p-4 rounded-xl bg-[var(--iw-warning-soft)] border border-[var(--iw-warning)]/40 text-[var(--iw-warning-fg)] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-[13px]"
         >
           <div className="flex items-start gap-2">
-            <Lock className="w-4.5 h-4.5 shrink-0 mt-0.5 text-[#B87516]" aria-hidden="true" />
+            <Lock className="w-4.5 h-4.5 shrink-0 mt-0.5" aria-hidden="true" />
             <span>
               ปิดการอัปเดตผ่านหน้าเว็บชั่วคราว (ค่าเริ่มต้น <span className="font-mono font-semibold">SAM_ATT_WEB_UPDATE_ENABLED=false</span> · ไม่ได้เกิดจาก <span className="font-mono">autoUpdate=false</span> ของ Mode C) — ใช้ Manual Update Fallback บนเซิร์ฟเวอร์:{' '}
-              <code className="px-1.5 py-0.5 rounded bg-white/80 border border-[#F2DCBA] font-mono text-[12px]">{manualUpdateCommand}</code>
+              <code className="px-1.5 py-0.5 rounded bg-[var(--iw-surface)] border border-[var(--iw-warning)]/40 font-mono text-[12px]">{manualUpdateCommand}</code>
             </span>
           </div>
           <StatusBadge tone="warning">Web Update ปิดอยู่</StatusBadge>
         </div>
       )}
-      <div className="p-3.5 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] text-[12.5px] text-[#5B556B] flex flex-wrap items-center justify-between gap-2">
+      <div className="p-3.5 rounded-xl bg-[var(--iw-surface-2)] border border-[var(--iw-border)] text-[12.5px] text-[var(--iw-text-secondary)] flex flex-wrap items-center justify-between gap-2">
         <span>
-          <strong className="text-[#292638]">นโยบาย 3 โหมด:</strong> Mode A (ตรวจเวอร์ชัน) เปิดใช้งาน · Mode B (Manual Web Update){' '}
+          <strong className="text-[var(--iw-text)]">นโยบาย 3 โหมด:</strong> Mode A (ตรวจเวอร์ชัน) เปิดใช้งาน · Mode B (Manual Web Update){' '}
           {canExecuteUpdate ? 'พร้อมอัปเดต' : 'ปิดปุ่มชั่วคราว'} · Mode C (Auto-Update){' '}
           <span className="font-mono">autoUpdate=false</span> (ไม่มีผลปิด Mode B)
         </span>
@@ -705,7 +705,7 @@ export function GitHubUpdateCenter({
         </StatusBadge>
       </div>
       {reconnectingRestart && (
-        <div role="status" className="p-4 rounded-xl bg-[#F1ECFA] border border-[#C7B8E8] text-[#4E3978] font-medium text-[13.5px]">
+        <div role="status" className="p-4 rounded-xl bg-[var(--iw-primary-soft)] border border-[var(--iw-primary)]/40 text-[var(--iw-primary-deep)] font-medium text-[13.5px]">
           กำลังเริ่มต้นระบบเวอร์ชันใหม่ กรุณารอสักครู่
         </div>
       )}
@@ -716,7 +716,7 @@ export function GitHubUpdateCenter({
       <section className="his-surface p-5 sm:p-6 space-y-5" aria-label="สถานะเวอร์ชันระบบ">
         <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
           <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2 text-[12.5px] font-semibold text-[#8066B5]">
+            <div className="flex flex-wrap items-center gap-2 text-[12.5px] font-semibold text-[var(--iw-primary)]">
               <span>A. สถานะเวอร์ชันและแหล่งข้อมูล GitHub</span>
               <span aria-hidden="true">·</span>
               <a
@@ -729,13 +729,13 @@ export function GitHubUpdateCenter({
                 <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
               </a>
             </div>
-            <h2 className="text-[17px] font-bold text-[#292638]">
+            <h2 className="text-[17px] font-bold text-[var(--iw-text)]">
               {loadingInitial
                 ? 'กำลังตรวจสอบเวอร์ชันจาก GitHub...'
                 : updateReport?.statusLabelThai || 'ยังไม่ได้ตรวจสอบสถานะเวอร์ชัน'}
             </h2>
             {!loadingInitial && updateReport?.statusDescriptionThai && (
-              <p className="text-[13.5px] text-[#5B556B]">{updateReport.statusDescriptionThai}</p>
+              <p className="text-[13.5px] text-[var(--iw-text-secondary)]">{updateReport.statusDescriptionThai}</p>
             )}
           </div>
 
@@ -758,30 +758,30 @@ export function GitHubUpdateCenter({
 
         {/* Version & Commit Comparison Grid */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-          <div className="p-4 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] space-y-1">
-            <div className="text-[12px] font-medium text-[#777287] flex items-center gap-1.5">
-              <GitCommitHorizontal className="w-3.5 h-3.5 text-[#8066B5]" aria-hidden="true" />
+          <div className="p-4 rounded-xl bg-[var(--iw-surface-2)] border border-[var(--iw-border)] space-y-1">
+            <div className="text-[12px] font-medium text-[var(--iw-text-muted)] flex items-center gap-1.5">
+              <GitCommitHorizontal className="w-3.5 h-3.5 text-[var(--iw-primary)]" aria-hidden="true" />
               <span>เวอร์ชันที่ติดตั้งปัจจุบัน</span>
             </div>
-            <div className="text-[16px] font-bold text-[#292638] font-mono">
+            <div className="text-[16px] font-bold text-[var(--iw-text)] font-mono">
               v{installedVersion}
             </div>
-            <div className="text-[12px] text-[#5B556B] font-mono">
+            <div className="text-[12px] text-[var(--iw-text-secondary)] font-mono">
               Commit: {currentCommitSha !== 'unknown' ? currentCommitSha.slice(0, 8) : 'ไม่พบข้อมูล .git'}
             </div>
           </div>
 
-          <div className="p-4 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] space-y-1">
-            <div className="text-[12px] font-medium text-[#777287] flex items-center gap-1.5">
-              <Rocket className="w-3.5 h-3.5 text-[#8066B5]" aria-hidden="true" />
+          <div className="p-4 rounded-xl bg-[var(--iw-surface-2)] border border-[var(--iw-border)] space-y-1">
+            <div className="text-[12px] font-medium text-[var(--iw-text-muted)] flex items-center gap-1.5">
+              <Rocket className="w-3.5 h-3.5 text-[var(--iw-primary)]" aria-hidden="true" />
               <span>GitHub Latest (ข้อมูลอ้างอิงเท่านั้น)</span>
             </div>
-            <div className="text-[16px] font-bold text-[#4E3978] font-mono">
+            <div className="text-[16px] font-bold text-[var(--iw-primary-deep)] font-mono">
               {github?.remote?.reachable
                 ? latestReleaseTag || 'ยังไม่มี Release Tag'
                 : 'ไม่สามารถอ่านได้'}
             </div>
-            <div className="text-[12px] text-[#5B556B] font-mono">
+            <div className="text-[12px] text-[var(--iw-text-secondary)] font-mono">
               Target: {targetCommitSha !== 'unknown' ? targetCommitSha.slice(0, 8) : '—'}
               {typeof github?.remote?.aheadBy === 'number' && github.remote.aheadBy > 0
                 ? ` (+${github.remote.aheadBy} commits)`
@@ -792,29 +792,29 @@ export function GitHubUpdateCenter({
             </div>
           </div>
 
-          <div className="p-4 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] space-y-1">
-            <div className="text-[12px] font-medium text-[#777287] flex items-center gap-1.5">
-              <GitBranch className="w-3.5 h-3.5 text-[#8066B5]" aria-hidden="true" />
+          <div className="p-4 rounded-xl bg-[var(--iw-surface-2)] border border-[var(--iw-border)] space-y-1">
+            <div className="text-[12px] font-medium text-[var(--iw-text-muted)] flex items-center gap-1.5">
+              <GitBranch className="w-3.5 h-3.5 text-[var(--iw-primary)]" aria-hidden="true" />
               <span>Branch เป้าหมาย / สภาพแวดล้อม</span>
             </div>
-            <div className="text-[15px] font-bold text-[#292638] font-mono">
+            <div className="text-[15px] font-bold text-[var(--iw-text)] font-mono">
               {repoBranch} · HTTPS :{deployStatus?.httpsPort || 4101}
             </div>
-            <div className="text-[12px] text-[#5B556B]">
+            <div className="text-[12px] text-[var(--iw-text-secondary)]">
               Node {deployStatus?.runtimeNodeVersion || '—'} ·{' '}
               {deployStatus?.isWindowsServer ? 'Windows Server' : deployStatus?.osPlatform || '—'}
             </div>
           </div>
 
-          <div className="p-4 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] space-y-1">
-            <div className="text-[12px] font-medium text-[#777287] flex items-center gap-1.5">
-              <Clock className="w-3.5 h-3.5 text-[#8066B5]" aria-hidden="true" />
+          <div className="p-4 rounded-xl bg-[var(--iw-surface-2)] border border-[var(--iw-border)] space-y-1">
+            <div className="text-[12px] font-medium text-[var(--iw-text-muted)] flex items-center gap-1.5">
+              <Clock className="w-3.5 h-3.5 text-[var(--iw-primary)]" aria-hidden="true" />
               <span>ตรวจสอบล่าสุดเมื่อ</span>
             </div>
-            <div className="text-[14.5px] font-bold text-[#292638] tabular-nums">
+            <div className="text-[14.5px] font-bold text-[var(--iw-text)] tabular-nums">
               {checkedAt ? formatThaiDateTime(checkedAt) : '—'}
             </div>
-            <div className="text-[12px] text-[#5B556B]">
+            <div className="text-[12px] text-[var(--iw-text-secondary)]">
               {github?.repository?.tokenConfigured
                 ? 'เชื่อมต่อผ่าน Server GITHUB_TOKEN'
                 : 'เชื่อมต่อ GitHub Public Read-Only'}
@@ -829,10 +829,10 @@ export function GitHubUpdateCenter({
       <section className="his-surface p-5 sm:p-6 space-y-4" aria-label="รายละเอียดการเปลี่ยนแปลง">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
           <div>
-            <div className="text-[12.5px] font-semibold text-[#8066B5]">
+            <div className="text-[12.5px] font-semibold text-[var(--iw-primary)]">
               B. รายละเอียดการเปลี่ยนแปลงภาษาไทย (Changelog)
             </div>
-            <h2 className="text-[16.5px] font-bold text-[#292638]">
+            <h2 className="text-[16.5px] font-bold text-[var(--iw-text)]">
               {changelog?.sourceLabelThai || 'รายละเอียดการเปลี่ยนแปลงของเวอร์ชันเป้าหมาย'}
             </h2>
           </div>
@@ -848,19 +848,19 @@ export function GitHubUpdateCenter({
         </div>
 
         {changelog?.transparencyNotice && (
-          <div className="p-3.5 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] text-[13px] text-[#5B556B] flex items-start gap-2.5">
-            <Info className="w-4 h-4 text-[#8066B5] shrink-0 mt-0.5" aria-hidden="true" />
+          <div className="p-3.5 rounded-xl bg-[var(--iw-surface-2)] border border-[var(--iw-border)] text-[13px] text-[var(--iw-text-secondary)] flex items-start gap-2.5">
+            <Info className="w-4 h-4 text-[var(--iw-primary)] shrink-0 mt-0.5" aria-hidden="true" />
             <span>{changelog.transparencyNotice}</span>
           </div>
         )}
 
         {changelogReleases.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
-            <span className="text-[#777287] font-medium">เวอร์ชันที่รวมในการอัปเดตนี้:</span>
+            <span className="text-[var(--iw-text-muted)] font-medium">เวอร์ชันที่รวมในการอัปเดตนี้:</span>
             {changelogReleases.map((rel: any) => (
               <span
                 key={rel.tagName}
-                className="px-2.5 py-1 rounded-lg bg-[#F1ECFA] text-[#4E3978] font-mono font-semibold"
+                className="px-2.5 py-1 rounded-lg bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)] font-mono font-semibold"
               >
                 {rel.tagName}
                 {rel.publishedAt ? ` (${formatThaiDateTime(rel.publishedAt).split(' ')[0]})` : ''}
@@ -870,7 +870,7 @@ export function GitHubUpdateCenter({
         )}
 
         {changelogCategories.length === 0 ? (
-          <div className="p-5 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] text-[13.5px] text-[#777287] text-center">
+          <div className="p-5 rounded-xl bg-[var(--iw-surface-2)] border border-[var(--iw-border)] text-[13.5px] text-[var(--iw-text-muted)] text-center">
             {versionStatus === 'UP_TO_DATE'
               ? 'ไม่มีรายการเปลี่ยนแปลงเพิ่มเติม เนื่องจากระบบเป็นเวอร์ชันล่าสุดแล้ว'
               : versionStatus === 'GITHUB_UNREACHABLE'
@@ -882,22 +882,22 @@ export function GitHubUpdateCenter({
             {changelogCategories.map((cat) => (
               <div
                 key={cat.key}
-                className="p-4 rounded-xl bg-white border border-[#E8E4EF] space-y-2.5"
+                className="p-4 rounded-xl bg-[var(--iw-surface)] border border-[var(--iw-border)] space-y-2.5"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-[14.5px] font-bold text-[#292638]">{cat.labelThai}</h3>
+                  <h3 className="text-[14.5px] font-bold text-[var(--iw-text)]">{cat.labelThai}</h3>
                   <StatusBadge tone={getCategoryTone(cat.key)}>
-                    {cat.items.length} รายการ
+                    {cat.items.length.toLocaleString('th-TH')} รายการ
                   </StatusBadge>
                 </div>
-                <ul className="space-y-2 text-[13.5px] text-[#292638]">
+                <ul className="space-y-2 text-[13.5px] text-[var(--iw-text)]">
                   {cat.items.map((item, idx) => (
                     <li
                       key={`${cat.key}-${idx}`}
-                      className="pl-3 border-l-2 border-[#E8E4EF] space-y-0.5"
+                      className="pl-3 border-l-2 border-[var(--iw-border)] space-y-0.5"
                     >
                       <div className="leading-snug">{item.text}</div>
-                      <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-[#777287] font-mono">
+                      <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-[var(--iw-text-muted)] font-mono">
                         {item.releaseTag && <span>{item.releaseTag}</span>}
                         {item.commitSha && <span>#{item.commitSha}</span>}
                         {item.author && <span>โดย {item.author}</span>}
@@ -916,11 +916,11 @@ export function GitHubUpdateCenter({
         )}
 
         {changelogCommits.length > 0 && (
-          <div className="pt-2 border-t border-[#E8E4EF]">
+          <div className="pt-2 border-t border-[var(--iw-border)]">
             <button
               type="button"
               onClick={() => setShowOriginalCommitList((v) => !v)}
-              className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[#4E3978] hover:text-[#8066B5] cursor-pointer"
+              className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[var(--iw-primary-deep)] hover:text-[var(--iw-primary)] cursor-pointer"
             >
               {showOriginalCommitList ? (
                 <ChevronUp className="w-4 h-4" aria-hidden="true" />
@@ -930,12 +930,12 @@ export function GitHubUpdateCenter({
               <span>
                 {showOriginalCommitList
                   ? 'ซ่อนรายการ Commit ต้นฉบับจาก GitHub'
-                  : `ดูรายการ Commit ต้นฉบับทั้งหมด (${changelogCommits.length} รายการ)`}
+                  : `ดูรายการ Commit ต้นฉบับทั้งหมด (${changelogCommits.length.toLocaleString('th-TH')} รายการ)`}
               </span>
             </button>
 
             {showOriginalCommitList && (
-              <div className="mt-3 rounded-xl border border-[#E8E4EF] overflow-x-auto">
+              <div className="mt-3 rounded-xl border border-[var(--iw-border)] overflow-x-auto">
                 <table className="his-table">
                   <thead>
                     <tr>
@@ -948,10 +948,10 @@ export function GitHubUpdateCenter({
                   <tbody>
                     {changelogCommits.map((c) => (
                       <tr key={c.sha}>
-                        <td className="font-mono font-bold text-[#4E3978]">{c.shortSha}</td>
-                        <td className="text-[13px] text-[#292638]">{c.subject}</td>
-                        <td className="text-[12.5px] text-[#777287]">{c.author || '—'}</td>
-                        <td className="font-mono text-[12px] text-[#777287] tabular-nums whitespace-nowrap">
+                        <td className="font-mono font-bold text-[var(--iw-primary-deep)]">{c.shortSha}</td>
+                        <td className="text-[13px] text-[var(--iw-text)]">{c.subject}</td>
+                        <td className="text-[12.5px] text-[var(--iw-text-muted)]">{c.author || '—'}</td>
+                        <td className="font-mono text-[12px] text-[var(--iw-text-muted)] tabular-nums whitespace-nowrap">
                           {c.date ? formatThaiDateTime(c.date) : '—'}
                         </td>
                       </tr>
@@ -970,10 +970,10 @@ export function GitHubUpdateCenter({
       <section className="his-surface p-5 sm:p-6 space-y-4" aria-label="ตรวจสอบความพร้อมก่อนอัปเดต">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
           <div>
-            <div className="text-[12.5px] font-semibold text-[#8066B5]">
+            <div className="text-[12.5px] font-semibold text-[var(--iw-primary)]">
               C. ตรวจสอบความพร้อมก่อนอัปเดต (Readiness Checklist)
             </div>
-            <h2 className="text-[16.5px] font-bold text-[#292638]">
+            <h2 className="text-[16.5px] font-bold text-[var(--iw-text)]">
               เงื่อนไขความปลอดภัยและความพร้อมของเซิร์ฟเวอร์
             </h2>
           </div>
@@ -984,11 +984,11 @@ export function GitHubUpdateCenter({
                 ? 'ระงับการอัปเดต (ต้องปรับปรุงฐานข้อมูลก่อน)'
                 : canExecuteUpdate
                   ? 'ผ่านเกณฑ์พร้อมอัปเดต'
-                  : `ยังไม่พร้อมอัปเดต (${blockingReasons.length} เงื่อนไข)`}
+                  : `ยังไม่พร้อมอัปเดต (${blockingReasons.length.toLocaleString('th-TH')} เงื่อนไข)`}
           </StatusBadge>
         </div>
 
-        <div className="divide-y divide-[#E8E4EF] rounded-xl border border-[#E8E4EF] bg-white overflow-hidden">
+        <div className="divide-y divide-[var(--iw-border)] rounded-xl border border-[var(--iw-border)] bg-[var(--iw-surface)] overflow-hidden">
           {readinessChecks.map((item) => (
             <div
               key={item.id}
@@ -997,23 +997,23 @@ export function GitHubUpdateCenter({
               <div className="flex items-start gap-2.5 min-w-0">
                 {item.status === 'PASS' ? (
                   <CheckCircle2
-                    className="w-4.5 h-4.5 text-[#198568] shrink-0 mt-0.5"
+                    className="w-4.5 h-4.5 text-[var(--iw-success-fg)] shrink-0 mt-0.5"
                     aria-hidden="true"
                   />
                 ) : item.status === 'WARN' ? (
                   <AlertTriangle
-                    className="w-4.5 h-4.5 text-[#B87516] shrink-0 mt-0.5"
+                    className="w-4.5 h-4.5 text-[var(--iw-warning-fg)] shrink-0 mt-0.5"
                     aria-hidden="true"
                   />
                 ) : (
                   <XCircle
-                    className="w-4.5 h-4.5 text-[#C74455] shrink-0 mt-0.5"
+                    className="w-4.5 h-4.5 text-[var(--iw-danger-fg)] shrink-0 mt-0.5"
                     aria-hidden="true"
                   />
                 )}
                 <div className="min-w-0">
-                  <div className="text-[14px] font-semibold text-[#292638]">{item.label}</div>
-                  <div className="text-[13px] text-[#5B556B] break-words">{item.detail}</div>
+                  <div className="text-[14px] font-semibold text-[var(--iw-text)]">{item.label}</div>
+                  <div className="text-[13px] text-[var(--iw-text-secondary)] break-words">{item.detail}</div>
                 </div>
               </div>
               <div className="shrink-0">
@@ -1039,7 +1039,7 @@ export function GitHubUpdateCenter({
 
         {/* Checksum Mismatch Critical Alert */}
         {hasChecksumMismatch && (
-          <div className="p-4 sm:p-5 rounded-xl bg-[#FDF2F4] border border-[#E5B8BF] text-[#8E2837] space-y-2">
+          <div className="p-4 sm:p-5 rounded-xl bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/35 text-[var(--iw-danger-fg)] space-y-2">
             <div className="flex items-center gap-2 font-bold text-[14.5px]">
               <ShieldAlert className="w-5 h-5 shrink-0" aria-hidden="true" />
               <span>ระงับการอัปเดต: ตรวจพบไฟล์ Migration ที่เคยรันแล้วถูกแก้ไข (Checksum Mismatch)</span>
@@ -1057,34 +1057,34 @@ export function GitHubUpdateCenter({
 
         {/* Pending DB Schema Block Details (Application-Only Hard Block) */}
         {hasPendingMigrations && !hasChecksumMismatch && (
-          <div role="alert" className="rounded-xl bg-[#FDF2F4] border border-[#E5B8BF] p-4 sm:p-5 space-y-3.5 text-[#8E2837]">
+          <div role="alert" className="rounded-xl bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/35 p-4 sm:p-5 space-y-3.5 text-[var(--iw-danger-fg)]">
             <div className="space-y-1">
               <div className="flex items-center gap-2 font-bold text-[14.5px]">
                 <AlertTriangle className="w-4.5 h-4.5 shrink-0" aria-hidden="true" />
                 <span>เวอร์ชันนี้ต้องมีการปรับปรุงโครงสร้างฐานข้อมูล กรุณาติดต่อผู้ดูแลระบบก่อนอัปเดต</span>
               </div>
-              <p className="text-[13px] text-[#5B556B]">
+              <p className="text-[13px] text-[var(--iw-text-secondary)]">
                 ระบบอัปเดตหน้าเว็บเป็นโหมด Application-Only จึงระงับการอัปเดตอัตโนมัติ (DB_SCHEMA_CHANGE_BLOCKED) เพื่อความปลอดภัยของฐานข้อมูล
               </p>
             </div>
 
-            <div className="rounded-xl bg-white border border-[#E5B8BF] divide-y divide-[#E8E4EF]">
+            <div className="rounded-xl bg-[var(--iw-surface)] border border-[var(--iw-danger)]/35 divide-y divide-[var(--iw-border)]">
               {pendingMigrations.map((fname) => {
                 const detail = pendingMigrationDetails.find((d: any) => d.filename === fname);
                 return (
                   <div key={fname} className="p-3.5 space-y-1.5 text-[13px]">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-mono font-bold text-[#4E3978]">{fname}</span>
+                      <span className="font-mono font-bold text-[var(--iw-primary-deep)]">{fname}</span>
                       <StatusBadge tone="danger">ระงับการอัปเดตผ่านเว็บ</StatusBadge>
                     </div>
                     {detail && (
-                      <div className="text-[#5B556B] space-y-1">
+                      <div className="text-[var(--iw-text-secondary)] space-y-1">
                         <div>
-                          <strong className="text-[#292638]">ผลกระทบโครงสร้าง:</strong> {detail.summaryText}
+                          <strong className="text-[var(--iw-text)]">ผลกระทบโครงสร้าง:</strong> {detail.summaryText}
                         </div>
                         {detail.affectedTables?.length > 0 && (
                           <div>
-                            <strong className="text-[#292638]">ตารางที่เกี่ยวข้อง:</strong>{' '}
+                            <strong className="text-[var(--iw-text)]">ตารางที่เกี่ยวข้อง:</strong>{' '}
                             <span className="font-mono">{detail.affectedTables.join(', ')}</span>
                           </div>
                         )}
@@ -1104,10 +1104,10 @@ export function GitHubUpdateCenter({
       <section className="his-surface p-5 sm:p-6 space-y-5" aria-label="ดำเนินการอัปเดตและวิเคราะห์ข้อผิดพลาด">
         <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
           <div>
-            <div className="text-[12.5px] font-semibold text-[#8066B5]">
+            <div className="text-[12.5px] font-semibold text-[var(--iw-primary)]">
               D. ดำเนินการอัปเดตอย่างปลอดภัยและนโยบายการย้อนกลับ
             </div>
-            <h2 className="text-[16.5px] font-bold text-[#292638]">
+            <h2 className="text-[16.5px] font-bold text-[var(--iw-text)]">
               ขั้นตอนอัปเดต Sam_Att V2 Standalone (แยกอิสระจาก Procurement / HOSOffice)
             </h2>
           </div>
@@ -1138,7 +1138,7 @@ export function GitHubUpdateCenter({
         </div>
 
         {!canExecuteUpdate && blockingReasons.length > 0 && (
-          <div className="p-4 rounded-xl bg-[#FEF7EA]/70 border border-[#F2DCBA] text-[13px] text-[#7C4E0E] space-y-1">
+          <div className="p-4 rounded-xl bg-[var(--iw-warning-soft)] border border-[var(--iw-warning)]/40 text-[13px] text-[var(--iw-warning-fg)] space-y-1">
             <div className="font-bold">ปุ่ม "อัปเดตระบบ" ถูกปิดชั่วคราวเนื่องจากเงื่อนไขต่อไปนี้ยังไม่ผ่าน:</div>
             <ul className="list-disc pl-5 space-y-0.5">
               {blockingReasons.map((reason, idx) => (
@@ -1150,7 +1150,7 @@ export function GitHubUpdateCenter({
 
         {/* Structured Failure Diagnostics Panel */}
         {lastDiagnostics && (
-          <div className="p-4 sm:p-5 rounded-xl bg-[#FDF2F4] border border-[#E5B8BF] text-[#8E2837] space-y-3">
+          <div className="p-4 sm:p-5 rounded-xl bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/35 text-[var(--iw-danger-fg)] space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 font-bold text-[15px]">
                 <ShieldAlert className="w-5 h-5 shrink-0" aria-hidden="true" />
@@ -1159,14 +1159,14 @@ export function GitHubUpdateCenter({
               <StatusBadge tone="danger">Exit Code: {lastDiagnostics.exitCode}</StatusBadge>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-[13.5px] bg-white/80 rounded-lg p-3.5 border border-[#E5B8BF]/70">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-[13.5px] bg-[var(--iw-surface)] rounded-lg p-3.5 border border-[var(--iw-danger)]/30">
               <div>
-                <div className="text-[12px] text-[#777287] font-medium">ขั้นตอนที่ล้มเหลว</div>
-                <div className="font-semibold text-[#292638]">{lastDiagnostics.failedStep}</div>
+                <div className="text-[12px] text-[var(--iw-text-muted)] font-medium">ขั้นตอนที่ล้มเหลว</div>
+                <div className="font-semibold text-[var(--iw-text)]">{lastDiagnostics.failedStep}</div>
               </div>
               <div>
-                <div className="text-[12px] text-[#777287] font-medium">สถานะการย้อนกลับโค้ด</div>
-                <div className="font-semibold text-[#292638]">
+                <div className="text-[12px] text-[var(--iw-text-muted)] font-medium">สถานะการย้อนกลับโค้ด</div>
+                <div className="font-semibold text-[var(--iw-text)]">
                   {lastDiagnostics.requiresAdminDatabaseRestore
                     ? 'ย้อนโค้ดแล้ว — ต้องให้ผู้ดูแลระบบตรวจสอบฐานข้อมูล'
                     : lastDiagnostics.rolledBack
@@ -1175,15 +1175,15 @@ export function GitHubUpdateCenter({
                 </div>
               </div>
               <div className="md:col-span-2">
-                <div className="text-[12px] text-[#777287] font-medium">สาเหตุที่ตรวจพบ</div>
-                <div className="text-[#292638]">{lastDiagnostics.detectedCause}</div>
+                <div className="text-[12px] text-[var(--iw-text-muted)] font-medium">สาเหตุที่ตรวจพบ</div>
+                <div className="text-[var(--iw-text)]">{lastDiagnostics.detectedCause}</div>
               </div>
             </div>
 
             {lastDiagnostics.remediationSteps?.length > 0 && (
               <div className="text-[13px] space-y-1">
                 <div className="font-bold">แนวทางแก้ไขที่แนะนำ:</div>
-                <ol className="list-decimal pl-5 space-y-1 text-[#6F1D2A]">
+                <ol className="list-decimal pl-5 space-y-1 text-[var(--iw-danger-fg)]">
                   {lastDiagnostics.remediationSteps.map((step, i) => (
                     <li key={i}>{step}</li>
                   ))}
@@ -1195,24 +1195,24 @@ export function GitHubUpdateCenter({
 
         {/* Source Code Rollback vs Database Restore Policy */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 text-[13px]">
-          <div className="p-4 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] space-y-1">
-            <div className="font-bold text-[#4E3978] flex items-center gap-1.5">
-              <ShieldCheck className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
+          <div className="p-4 rounded-xl bg-[var(--iw-surface-2)] border border-[var(--iw-border)] space-y-1">
+            <div className="font-bold text-[var(--iw-primary-deep)] flex items-center gap-1.5">
+              <ShieldCheck className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
               <span>1. การย้อนกลับซอร์สโค้ด (Source Code Rollback)</span>
             </div>
-            <p className="text-[#5B556B] leading-relaxed">
+            <p className="text-[var(--iw-text-secondary)] leading-relaxed">
               หากการติดตั้ง Dependencies, Typecheck, Test หรือ Build ล้มเหลว ระบบจะย้อน Git Commit และไฟล์{' '}
               <code className="font-mono">dist/</code> กลับรุ่นก่อนหน้าโดยอัตโนมัติ (ไม่ใช้{' '}
               <code className="font-mono">git reset --hard</code>) และรีสตาร์ทเฉพาะ Sam_Att พอร์ต 4101 โดยไม่รัน{' '}
               <code className="font-mono">iisreset</code>
             </p>
           </div>
-          <div className="p-4 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] space-y-1">
-            <div className="font-bold text-[#4E3978] flex items-center gap-1.5">
-              <Database className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
+          <div className="p-4 rounded-xl bg-[var(--iw-surface-2)] border border-[var(--iw-border)] space-y-1">
+            <div className="font-bold text-[var(--iw-primary-deep)] flex items-center gap-1.5">
+              <Database className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
               <span>2. การแยกส่วนฐานข้อมูล (Database Boundary — Application-Only)</span>
             </div>
-            <p className="text-[#5B556B] leading-relaxed">
+            <p className="text-[var(--iw-text-secondary)] leading-relaxed">
               ระบบอัปเดตหน้าเว็บจะไม่สำรองฐานข้อมูล, ไม่รัน Migration อัตโนมัติ, และไม่รัน <code className="font-mono">npm test</code> บน Production
               ฐานข้อมูล <code className="font-mono">samchuk_attendance_v2</code> และไฟล์ <code className="font-mono">.env</code> จะไม่ถูกแก้ไข
             </p>
@@ -1221,22 +1221,22 @@ export function GitHubUpdateCenter({
 
         {/* Last Execution Output (Sanitized) */}
         {(lastDeployMeta || lastDeployOutput) && (
-          <div className="space-y-3 pt-3 border-t border-[#E8E4EF]">
+          <div className="space-y-3 pt-3 border-t border-[var(--iw-border)]">
             {lastDeployMeta && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[13px]">
-                <div className="p-3 rounded-lg bg-[#F8F7FC] border border-[#E8E4EF]">
-                  <div className="text-[#777287] text-[12px]">Exit Code ล่าสุด</div>
+                <div className="p-3 rounded-lg bg-[var(--iw-surface-2)] border border-[var(--iw-border)]">
+                  <div className="text-[var(--iw-text-muted)] text-[12px]">Exit Code ล่าสุด</div>
                   <div
                     className={`font-mono font-bold ${
-                      lastDeployMeta.exitCode === 0 ? 'text-[#198568]' : 'text-[#C74455]'
+                      lastDeployMeta.exitCode === 0 ? 'text-[var(--iw-success-fg)]' : 'text-[var(--iw-danger-fg)]'
                     }`}
                   >
                     {lastDeployMeta.exitCode}
                   </div>
                 </div>
-                <div className="p-3 rounded-lg bg-[#F8F7FC] border border-[#E8E4EF]">
-                  <div className="text-[#777287] text-[12px]">โฟลเดอร์ Application Snapshot</div>
-                  <div className="font-mono text-[12px] text-[#292638] break-all">
+                <div className="p-3 rounded-lg bg-[var(--iw-surface-2)] border border-[var(--iw-border)]">
+                  <div className="text-[var(--iw-text-muted)] text-[12px]">โฟลเดอร์ Application Snapshot</div>
+                  <div className="font-mono text-[12px] text-[var(--iw-text)] break-all">
                     {lastDeployMeta.backupDir || 'ยังไม่ได้สร้างในรอบนี้'}
                   </div>
                 </div>
@@ -1245,11 +1245,11 @@ export function GitHubUpdateCenter({
 
             {lastDeployOutput && (
               <div className="space-y-1.5">
-                <div className="flex items-center gap-2 text-[13.5px] font-bold text-[#292638]">
-                  <Terminal className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
+                <div className="flex items-center gap-2 text-[13.5px] font-bold text-[var(--iw-text)]">
+                  <Terminal className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
                   <span>ผลลัพธ์การอัปเดตล่าสุด (ปกปิดข้อมูลลับแล้ว)</span>
                 </div>
-                <pre className="p-4 rounded-xl bg-[#292638] text-[#F8F7FC] font-mono text-[12px] overflow-x-auto leading-relaxed max-h-72">
+                <pre className="p-4 rounded-xl bg-slate-950 text-slate-100 border border-[var(--iw-border)] font-mono text-[12px] overflow-x-auto leading-relaxed max-h-72">
                   {lastDeployOutput}
                 </pre>
               </div>
@@ -1262,13 +1262,13 @@ export function GitHubUpdateCenter({
       {/* E. ประวัติการอัปเดตระบบ & ประวัติ Database Migration */}
       {/* =================================================================== */}
       <section className="his-surface overflow-hidden" aria-label="ประวัติการอัปเดตระบบ">
-        <div className="px-5 py-4 border-b border-[#E8E4EF] bg-[#F8F7FC] flex flex-wrap items-center justify-between gap-2">
+        <div className="px-5 py-4 border-b border-[var(--iw-border)] bg-[var(--iw-surface-2)] flex flex-wrap items-center justify-between gap-2">
           <div>
-            <div className="text-[12px] font-semibold text-[#8066B5]">
+            <div className="text-[12px] font-semibold text-[var(--iw-primary)]">
               E. ประวัติการอัปเดตระบบ (Deployment History)
             </div>
-            <h3 className="text-[15.5px] font-bold text-[#292638]">
-              รายการอัปเดตและการตรวจสอบย้อนหลัง ({historyItems.length} รายการ)
+            <h3 className="text-[15.5px] font-bold text-[var(--iw-text)]">
+              รายการอัปเดตและการตรวจสอบย้อนหลัง ({historyItems.length.toLocaleString('th-TH')} รายการ)
             </h3>
           </div>
           <button
@@ -1276,11 +1276,11 @@ export function GitHubUpdateCenter({
             onClick={() => setShowAppliedMigrations((v) => !v)}
             className="ent-btn-secondary h-8 px-3 text-[12.5px]"
           >
-            <Database className="w-3.5 h-3.5 text-[#8066B5]" aria-hidden="true" />
+            <Database className="w-3.5 h-3.5 text-[var(--iw-primary)]" aria-hidden="true" />
             <span>
               {showAppliedMigrations
                 ? 'ซ่อนตาราง schema_migrations'
-                : `ดูประวัติ Migration (${appliedMigrations.length} รุ่น)`}
+                : `ดูประวัติ Migration (${appliedMigrations.length.toLocaleString('th-TH')} รุ่น)`}
             </span>
           </button>
         </div>
@@ -1307,19 +1307,19 @@ export function GitHubUpdateCenter({
               ) : (
                 pagedHistory.map((h: any) => (
                   <tr key={h.id}>
-                    <td className="font-mono font-bold text-[#292638]">
+                    <td className="font-mono font-bold text-[var(--iw-text)]">
                       #{h.id} · {h.release_version}{' '}
                       {h.commit_sha ? (
-                        <span className="text-[12px] text-[#777287]">
+                        <span className="text-[12px] text-[var(--iw-text-muted)]">
                           ({String(h.commit_sha).slice(0, 8)})
                         </span>
                       ) : null}
                     </td>
-                    <td className="font-mono text-[#777287] tabular-nums whitespace-nowrap">
+                    <td className="font-mono text-[var(--iw-text-muted)] tabular-nums whitespace-nowrap">
                       {h.executed_at ? formatThaiDateTime(h.executed_at) : '—'}
                     </td>
-                    <td className="font-mono text-[#292638]">{h.executed_by}</td>
-                    <td className="font-mono text-[12px] text-[#5B556B]">{h.action_type || 'DEPLOY'}</td>
+                    <td className="font-mono text-[var(--iw-text)]">{h.executed_by}</td>
+                    <td className="font-mono text-[12px] text-[var(--iw-text-secondary)]">{h.action_type || 'DEPLOY'}</td>
                     <td>
                       <StatusBadge tone={h.status === 'SUCCESS' ? 'success' : 'danger'}>
                         {h.status === 'SUCCESS' ? 'สำเร็จ' : h.status}
@@ -1331,7 +1331,7 @@ export function GitHubUpdateCenter({
                         onClick={() => setSelectedHistoryRow(h)}
                         className="ent-btn-secondary h-8 px-3 text-[12.5px] whitespace-nowrap"
                       >
-                        <PanelRightOpen className="w-3.5 h-3.5 text-[#8066B5]" aria-hidden="true" />
+                        <PanelRightOpen className="w-3.5 h-3.5 text-[var(--iw-primary)]" aria-hidden="true" />
                         <span>ดูบันทึก</span>
                       </button>
                     </td>
@@ -1354,18 +1354,18 @@ export function GitHubUpdateCenter({
       {/* Expandable Applied Migrations Table */}
       {showAppliedMigrations && (
         <div className="his-surface overflow-hidden">
-          <div className="px-5 py-4 border-b border-[#E8E4EF] bg-[#F8F7FC] flex flex-wrap items-center justify-between gap-2">
+          <div className="px-5 py-4 border-b border-[var(--iw-border)] bg-[var(--iw-surface-2)] flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <FileText className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
-              <h3 className="text-[15px] font-bold text-[#292638]">
-                ประวัติ Database Migration ที่ติดตั้งแล้ว (schema_migrations: {appliedMigrations.length} รุ่น)
+              <FileText className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
+              <h3 className="text-[15px] font-bold text-[var(--iw-text)]">
+                ประวัติ Database Migration ที่ติดตั้งแล้ว (schema_migrations: {appliedMigrations.length.toLocaleString('th-TH')} รุ่น)
               </h3>
             </div>
             {updateReport?.schemaVerification && (
               <StatusBadge tone={updateReport.schemaVerification.ok ? 'success' : 'danger'}>
                 {updateReport.schemaVerification.ok
                   ? 'โครงสร้างฐานข้อมูลตรงตาม Schema'
-                  : `พบข้อผิดพลาด Schema (${updateReport.schemaVerification.errors?.length || 0})`}
+                  : `พบข้อผิดพลาด Schema (${(updateReport.schemaVerification.errors?.length || 0).toLocaleString('th-TH')})`}
               </StatusBadge>
             )}
           </div>
@@ -1385,11 +1385,11 @@ export function GitHubUpdateCenter({
                 ) : (
                   appliedMigrations.map((m: any) => (
                     <tr key={`${m.version}-${m.filename}`}>
-                      <td className="font-mono font-bold text-[#4E3978]">{m.version}</td>
-                      <td className="font-mono text-[#292638]">{m.filename}</td>
+                      <td className="font-mono font-bold text-[var(--iw-primary-deep)]">{m.version}</td>
+                      <td className="font-mono text-[var(--iw-text)]">{m.filename}</td>
                       <td>
                         <div className="flex items-center gap-2">
-                          <span className="font-mono text-[12px] text-[#777287]">
+                          <span className="font-mono text-[12px] text-[var(--iw-text-muted)]">
                             {String(m.checksum || '').slice(0, 14)}
                           </span>
                           <StatusBadge tone={m.checksumMatch ? 'success' : 'danger'}>
@@ -1397,7 +1397,7 @@ export function GitHubUpdateCenter({
                           </StatusBadge>
                         </div>
                       </td>
-                      <td className="font-mono text-[#777287] tabular-nums">
+                      <td className="font-mono text-[var(--iw-text-muted)] tabular-nums whitespace-nowrap">
                         {m.appliedAt ? formatThaiDateTime(m.appliedAt) : '—'}
                       </td>
                     </tr>
@@ -1427,7 +1427,7 @@ export function GitHubUpdateCenter({
       >
         {selectedHistoryRow && (
           <div className="space-y-4 text-[13.5px]">
-            <div className="p-4 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] space-y-2 font-mono text-[12.5px]">
+            <div className="p-4 rounded-xl bg-[var(--iw-surface-2)] border border-[var(--iw-border)] space-y-2 font-mono text-[12.5px] text-[var(--iw-text)]">
               <div>ผู้ดำเนินการ: {selectedHistoryRow.executed_by}</div>
               <div>
                 เวลาที่ดำเนินการ:{' '}
@@ -1441,8 +1441,8 @@ export function GitHubUpdateCenter({
               </div>
             </div>
             <div>
-              <div className="font-bold text-[#292638] mb-2">บันทึกการทำงานและข้อผิดพลาด (Sanitized Log)</div>
-              <pre className="p-4 rounded-xl bg-[#292638] text-[#F8F7FC] font-mono text-[12px] overflow-x-auto whitespace-pre-wrap leading-relaxed">
+              <div className="font-bold text-[var(--iw-text)] mb-2">บันทึกการทำงานและข้อผิดพลาด (Sanitized Log)</div>
+              <pre className="p-4 rounded-xl bg-slate-950 text-slate-100 border border-[var(--iw-border)] font-mono text-[12px] overflow-x-auto whitespace-pre-wrap leading-relaxed">
                 {selectedHistoryRow.notes || 'ไม่มีบันทึกข้อความเพิ่มเติม'}
               </pre>
             </div>
@@ -1465,10 +1465,10 @@ export function GitHubUpdateCenter({
         loading={deployRunning}
         confirmDisabled={!deployImpactAck || !deployConfirmPassword.trim()}
       >
-        <div className="space-y-3 text-[13px] text-[#292638]">
-          <div className="p-4 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] space-y-2">
-            <div className="font-bold text-[#4E3978]">ขั้นตอน Application-Only 8 ขั้นตอน:</div>
-            <ul className="list-disc pl-5 space-y-1 text-[#5B556B]">
+        <div className="space-y-3 text-[13px] text-[var(--iw-text)]">
+          <div className="p-4 rounded-xl bg-[var(--iw-surface-2)] border border-[var(--iw-border)] space-y-2">
+            <div className="font-bold text-[var(--iw-primary-deep)]">ขั้นตอน Application-Only 8 ขั้นตอน:</div>
+            <ul className="list-disc pl-5 space-y-1 text-[var(--iw-text-secondary)]">
               <li>ตรวจความพร้อมและยืนยันว่าไม่มี Database Migration ค้างอยู่</li>
               <li>สำรอง Application Snapshot ไว้นอก Git Repo ก่อน git pull</li>
               <li>ตรวจสอบ lockfile (ข้าม npm ci หากไม่เปลี่ยน) · Typecheck · Build</li>
@@ -1476,14 +1476,14 @@ export function GitHubUpdateCenter({
             </ul>
           </div>
 
-          <label className="flex items-start gap-2.5 p-3 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] cursor-pointer">
+          <label className="flex items-start gap-2.5 p-3 rounded-xl bg-[var(--iw-surface-2)] border border-[var(--iw-border)] cursor-pointer">
             <input
               type="checkbox"
               checked={deployImpactAck}
               onChange={(e) => setDeployImpactAck(e.target.checked)}
-              className="mt-1 h-4 w-4 rounded border-[#C7B8E8] text-[#8066B5]"
+              className="mt-1 h-4 w-4 rounded border-[var(--iw-border-strong)] accent-[var(--iw-primary)]"
             />
-            <span className="text-[12.5px] leading-relaxed text-[#292638]">
+            <span className="text-[12.5px] leading-relaxed text-[var(--iw-text)]">
               ข้าพเจ้ารับทราบว่าบริการ Sam_Att บนพอร์ต 4101 จะรีสตาร์ทชั่วคราว และฐานข้อมูลจะไม่ถูกแก้ไข
             </span>
           </label>
@@ -1517,7 +1517,7 @@ export function GitHubUpdateCenter({
         onClose={() => setDeployProgressOpen(false)}
         details={
           lastDeployOutput ? (
-            <pre className="p-3 rounded-lg bg-[#292638] text-[#F8F7FC] font-mono text-[11.5px] max-h-48 overflow-auto">
+            <pre className="p-3 rounded-lg bg-slate-950 text-slate-100 border border-[var(--iw-border)] font-mono text-[11.5px] max-h-48 overflow-auto">
               {lastDeployOutput}
             </pre>
           ) : null

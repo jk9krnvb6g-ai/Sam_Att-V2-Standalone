@@ -89,30 +89,30 @@ export const DEPENDENCY_TYPE_META: Record<
   SEQUENTIAL: {
     label: 'ทำตามลำดับหลัก',
     shortDesc: 'ควรทำเรียงลำดับเพื่อให้ข้อมูลต้นทางพร้อมก่อนขั้นตอนถัดไป',
-    textColor: 'text-[#4E3978]',
-    bgColor: 'bg-[#F1ECFA]',
-    borderColor: 'border-[#E8E4EF]',
+    textColor: 'text-[var(--iw-primary-deep)]',
+    bgColor: 'bg-[var(--iw-primary-soft)]',
+    borderColor: 'border-[var(--iw-border)]',
   },
   INDEPENDENT: {
     label: 'ทำได้อย่างอิสระ',
     shortDesc: 'เปิดดูหรือตรวจสอบได้ตลอดเวลา ไม่ต้องรอครบทุกขั้นตอน',
-    textColor: 'text-[#5879BC]',
-    bgColor: 'bg-[#EFF4FC]',
-    borderColor: 'border-[#D2E0F5]',
+    textColor: 'text-[var(--iw-info-fg)]',
+    bgColor: 'bg-[var(--iw-info-soft)]',
+    borderColor: 'border-[var(--iw-info)]/25',
   },
   AS_NEEDED: {
     label: 'ทำเฉพาะเมื่อจำเป็น',
     shortDesc: 'ทำเมื่อมีการรับคนใหม่ เปลี่ยนเวร พบ NO_SCAN หรือปิดงวดประจำเดือน',
-    textColor: 'text-[#B87516]',
-    bgColor: 'bg-[#FEF8ED]',
-    borderColor: 'border-[#F3DFBC]',
+    textColor: 'text-[var(--iw-warning-fg)]',
+    bgColor: 'bg-[var(--iw-warning-soft)]',
+    borderColor: 'border-[var(--iw-warning)]/30',
   },
   ADMIN_ONLY: {
     label: 'เฉพาะผู้ดูแลระบบ (ADMIN)',
     shortDesc: 'จำกัดสิทธิ์เฉพาะผู้ดูแลระบบส่วนกลาง',
-    textColor: 'text-[#777287]',
-    bgColor: 'bg-[#F8F7FC]',
-    borderColor: 'border-[#E8E4EF]',
+    textColor: 'text-[var(--iw-text-secondary)]',
+    bgColor: 'bg-[var(--iw-surface-subtle)]',
+    borderColor: 'border-[var(--iw-border)]',
   },
 };
 
@@ -123,9 +123,9 @@ export const WORKFLOW_CATEGORIES: WorkflowCategory[] = [
     title: 'ตรวจสอบเวลาและตารางเวรส่วนตัว',
     shortDesc: 'สำหรับบุคลากรทุกคน ดูเวลาเข้า-ออกงาน ตารางเวร หมายเหตุ HR และประวัติสแกนของตนเอง',
     iconKey: 'userCheck',
-    accentBg: 'bg-[#F1ECFA]',
-    accentText: 'text-[#4E3978]',
-    accentBorder: 'border-[#E8E4EF]',
+    accentBg: 'bg-[var(--iw-primary-soft)]',
+    accentText: 'text-[var(--iw-primary-deep)]',
+    accentBorder: 'border-[var(--iw-border)]',
     roles: ['GENERAL_USER', 'RESPONSIBLE_STAFF', 'ADMIN'],
     steps: [
       {
@@ -174,9 +174,9 @@ export const WORKFLOW_CATEGORIES: WorkflowCategory[] = [
     title: 'บัญชีผู้ใช้งาน สิทธิ์ และความปลอดภัยระบบ',
     shortDesc: 'สร้างบัญชีผู้ใช้ ผูกรหัสบุคลากร ตรวจประวัติ Audit Trail และอัปเดตระบบสำหรับผู้ดูแลระบบ',
     iconKey: 'shield',
-    accentBg: 'bg-[#E9DFF5]',
-    accentText: 'text-[#4E3978]',
-    accentBorder: 'border-[#E8E4EF]',
+    accentBg: 'bg-[var(--iw-primary-soft)]',
+    accentText: 'text-[var(--iw-primary-deep)]',
+    accentBorder: 'border-[var(--iw-border)]',
     roles: ['ADMIN'],
     steps: [
       {
@@ -260,9 +260,9 @@ export const WORKFLOW_CATEGORIES: WorkflowCategory[] = [
     title: 'การจัดการข้อมูลบุคลากร (HOSOffice)',
     shortDesc: 'ซิงก์รายชื่อบุคลากรแบบ Read-Only จาก HOSOffice และตรวจสอบปัญหา FINGLE_ID ก่อนประมวลผล',
     iconKey: 'users',
-    accentBg: 'bg-[#F1ECFA]',
-    accentText: 'text-[#4E3978]',
-    accentBorder: 'border-[#E8E4EF]',
+    accentBg: 'bg-[var(--iw-primary-soft)]',
+    accentText: 'text-[var(--iw-primary-deep)]',
+    accentBorder: 'border-[var(--iw-border)]',
     roles: ['RESPONSIBLE_STAFF', 'ADMIN'],
     steps: [
       {
@@ -311,9 +311,9 @@ export const WORKFLOW_CATEGORIES: WorkflowCategory[] = [
     title: 'การกำหนดแม่แบบกะและจัดตารางเวร',
     shortDesc: 'จัดการแม่แบบกะ กฎกะเริ่มต้นตามประเภทบุคลากร จัดเวรรายบุคคล/หลายคน/หลายกะ และนำเข้า Excel',
     iconKey: 'calendar',
-    accentBg: 'bg-[#E9DFF5]',
-    accentText: 'text-[#4E3978]',
-    accentBorder: 'border-[#E8E4EF]',
+    accentBg: 'bg-[var(--iw-primary-soft)]',
+    accentText: 'text-[var(--iw-primary-deep)]',
+    accentBorder: 'border-[var(--iw-border)]',
     roles: ['RESPONSIBLE_STAFF', 'ADMIN'],
     steps: [
       {
@@ -380,9 +380,9 @@ export const WORKFLOW_CATEGORIES: WorkflowCategory[] = [
     title: 'การดึงข้อมูลเครื่องสแกนและข้อมูลต้นฉบับ',
     shortDesc: 'ดึงข้อมูลจากเครื่องสแกนตามช่วงวันที่/เวลา (Asia/Bangkok) ตรวจผลซิงก์ และตรวจ Raw Scans',
     iconKey: 'radio',
-    accentBg: 'bg-[#EFF4FC]',
-    accentText: 'text-[#5879BC]',
-    accentBorder: 'border-[#D2E0F5]',
+    accentBg: 'bg-[var(--iw-info-soft)]',
+    accentText: 'text-[var(--iw-info-fg)]',
+    accentBorder: 'border-[var(--iw-info)]/25',
     roles: ['RESPONSIBLE_STAFF', 'ADMIN'],
     steps: [
       {
@@ -432,9 +432,9 @@ export const WORKFLOW_CATEGORIES: WorkflowCategory[] = [
     title: 'การตรวจสอบการลงเวลาและการมาสาย',
     shortDesc: 'ตรวจสอบผลการเข้า-ออกงานทั้งโรงพยาบาล กรองสถานะมาสาย ขาดสแกน และตรวจสอบหลักฐานรายบุคคล',
     iconKey: 'clock',
-    accentBg: 'bg-[#F1ECFA]',
-    accentText: 'text-[#4E3978]',
-    accentBorder: 'border-[#E8E4EF]',
+    accentBg: 'bg-[var(--iw-primary-soft)]',
+    accentText: 'text-[var(--iw-primary-deep)]',
+    accentBorder: 'border-[var(--iw-border)]',
     roles: ['RESPONSIBLE_STAFF', 'ADMIN'],
     steps: [
       {
@@ -483,9 +483,9 @@ export const WORKFLOW_CATEGORIES: WorkflowCategory[] = [
     title: 'การจัดการ NO_SCAN หมายเหตุ และการประมวลผลใหม่',
     shortDesc: 'บันทึกเหตุผลประกอบการลา/ไปราชการ/ลืมสแกนออก รับรองผล HR และ Reprocess อย่างปลอดภัย',
     iconKey: 'clipboard',
-    accentBg: 'bg-[#FEF8ED]',
-    accentText: 'text-[#B87516]',
-    accentBorder: 'border-[#F3DFBC]',
+    accentBg: 'bg-[var(--iw-warning-soft)]',
+    accentText: 'text-[var(--iw-warning-fg)]',
+    accentBorder: 'border-[var(--iw-warning)]/30',
     roles: ['RESPONSIBLE_STAFF', 'ADMIN'],
     steps: [
       {
@@ -569,9 +569,9 @@ export const WORKFLOW_CATEGORIES: WorkflowCategory[] = [
     title: 'แดชบอร์ดภาพรวม ศูนย์รายงาน 11 ประเภท และส่งออก Excel/CSV',
     shortDesc: 'ติดตามตัวชี้วัดภาพรวมองค์กร เจาะลึกรายกลุ่มงาน ออกรายงานมาตรฐาน 11 ประเภท และส่งออก .xlsx / CSV',
     iconKey: 'barChart',
-    accentBg: 'bg-[#EDF8F4]',
-    accentText: 'text-[#198568]',
-    accentBorder: 'border-[#C2E6DA]',
+    accentBg: 'bg-[var(--iw-success-soft)]',
+    accentText: 'text-[var(--iw-success-fg)]',
+    accentBorder: 'border-[var(--iw-success)]/25',
     roles: ['RESPONSIBLE_STAFF', 'ADMIN'],
     steps: [
       {
@@ -619,9 +619,9 @@ export const WORKFLOW_CATEGORIES: WorkflowCategory[] = [
     title: 'การตรวจสอบและส่งข้อมูลกลับ HOSOffice',
     shortDesc: 'จำลองชุดข้อมูล Dry-Run Preview ตรวจความสมบูรณ์ และส่งข้อมูลจริงตามสิทธิ์และสถานะระบบ',
     iconKey: 'send',
-    accentBg: 'bg-[#F1ECFA]',
-    accentText: 'text-[#4E3978]',
-    accentBorder: 'border-[#E8E4EF]',
+    accentBg: 'bg-[var(--iw-primary-soft)]',
+    accentText: 'text-[var(--iw-primary-deep)]',
+    accentBorder: 'border-[var(--iw-border)]',
     roles: ['RESPONSIBLE_STAFF', 'ADMIN'],
     steps: [
       {

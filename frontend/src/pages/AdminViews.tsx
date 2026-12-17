@@ -179,7 +179,7 @@ function AdminUsersAndAuditViews({
   const [userSortKey, setUserSortKey] = useState('id');
   const [userSortDir, setUserSortDir] = useState<'ASC' | 'DESC'>('ASC');
   const [userPage, setUserPage] = useState(1);
-  const [userPageSize, setUserPageSize] = useState<PageSizeOption>(10);
+  const [userPageSize, setUserPageSize] = useState<PageSizeOption>(25);
   const [createUserModalOpen, setCreateUserModalOpen] = useState(false);
   const [creatingUser, setCreatingUser] = useState(false);
   const [createUserError, setCreateUserError] = useState<string | null>(null);
@@ -287,7 +287,7 @@ function AdminUsersAndAuditViews({
   const [sortKey, setSortKey] = useState('created_at');
   const [sortDir, setSortDir] = useState<'ASC' | 'DESC'>('DESC');
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState<PageSizeOption>(10);
+  const [pageSize, setPageSize] = useState<PageSizeOption>(25);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -846,7 +846,7 @@ function AdminUsersAndAuditViews({
                 }}
                 className="ent-btn-secondary"
               >
-                <Users className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
+                <Users className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
                 <span>สร้างบัญชีผู้ใช้แบบกลุ่ม</span>
               </button>
               <button
@@ -870,25 +870,25 @@ function AdminUsersAndAuditViews({
           items={[
             {
               label: 'บัญชีผู้ใช้ทั้งหมด',
-              value: `${userStats.total} บัญชี`,
+              value: `${userStats.total.toLocaleString('th-TH')} บัญชี`,
               subtext: 'รองรับสิทธิ์ RBAC 3 ระดับ',
               tone: 'primary',
             },
             {
               label: 'ผู้ดูแลระบบ / งานบุคคล',
-              value: `${userStats.adminHr} บัญชี`,
+              value: `${userStats.adminHr.toLocaleString('th-TH')} บัญชี`,
               subtext: 'ADMIN และ RESPONSIBLE_STAFF',
               tone: 'info',
             },
             {
               label: 'บุคลากรทั่วไป (Own-Only)',
-              value: `${userStats.general} บัญชี`,
+              value: `${userStats.general.toLocaleString('th-TH')} บัญชี`,
               subtext: 'ดูเฉพาะเวลาปฏิบัติงานของตนเอง',
               tone: 'success',
             },
             {
               label: 'ยังไม่ผูกชื่อบุคลากร',
-              value: `${userStats.unlinked} บัญชี`,
+              value: `${userStats.unlinked.toLocaleString('th-TH')} บัญชี`,
               subtext: userStats.unlinked > 0 ? 'ควรผูก approvedPersonId ให้ครบ' : 'เชื่อมโยงครบทุกบัญชี',
               tone: userStats.unlinked > 0 ? 'warning' : 'success',
             },
@@ -899,7 +899,7 @@ function AdminUsersAndAuditViews({
         <FilterBar>
           <div className="relative flex-1 min-w-[240px]">
             <Search
-              className="w-4 h-4 text-[#777287] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+              className="w-4 h-4 text-[var(--iw-text-muted)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
               aria-hidden="true"
             />
             <input
@@ -911,7 +911,7 @@ function AdminUsersAndAuditViews({
                 setUserPage(1);
               }}
               placeholder="ค้นหา Username, ชื่อ-นามสกุล, รหัสบุคลากร..."
-              className="ent-input pl-10 pr-4 w-full"
+              className="ent-input ent-input-with-icon pr-4 w-full"
             />
           </div>
           <select
@@ -945,9 +945,9 @@ function AdminUsersAndAuditViews({
         </FilterBar>
 
         <div className="his-surface overflow-hidden">
-          <div className="px-4 sm:px-5 py-3.5 border-b border-[#E8E4EF] bg-[#F8F7FC]">
-            <h2 className="text-[15.5px] font-bold text-[#292638]">
-              รายชื่อบัญชีผู้ใช้งานทั้งหมด ({filteredUsers.length} บัญชี)
+          <div className="px-4 sm:px-5 py-3.5 border-b border-[var(--iw-border)] bg-[var(--iw-surface-2)]">
+            <h2 className="text-[15.5px] font-bold text-[var(--iw-text)]">
+              รายชื่อบัญชีผู้ใช้งานทั้งหมด ({filteredUsers.length.toLocaleString('th-TH')} บัญชี)
             </h2>
           </div>
 
@@ -955,36 +955,36 @@ function AdminUsersAndAuditViews({
             <TableLoadingSkeleton rows={5} cols={6} />
           ) : (
             <>
-              <div className="md:hidden divide-y divide-[#E8E4EF]">
+              <div className="md:hidden divide-y divide-[var(--iw-border)]">
                 {pagedUsers.length === 0 ? (
-                  <div className="p-8 text-center text-[14px] text-[#777287]">
+                  <div className="p-8 text-center text-[14px] text-[var(--iw-text-muted)]">
                     ไม่พบบัญชีผู้ใช้งานตามเงื่อนไขที่ค้นหา
                   </div>
                 ) : (
                   pagedUsers.map((u) => (
-                    <div key={u.id} className="p-4 space-y-2.5 bg-white">
+                    <div key={u.id} className="p-4 space-y-2.5 bg-[var(--iw-surface)]">
                       <div className="flex items-start justify-between gap-2">
                         <div>
-                          <div className="font-bold text-[15px] text-[#292638]">{u.display_name}</div>
-                          <div className="font-mono text-[13px] font-semibold text-[#777287] tabular-nums">
+                          <div className="font-bold text-[15px] text-[var(--iw-text)]">{u.display_name}</div>
+                          <div className="font-mono text-[13px] font-semibold text-[var(--iw-text-muted)] tabular-nums">
                             #{u.id} · {u.username}
                           </div>
                         </div>
                         <RoleLabel role={u.role} />
                       </div>
-                      <div className="pt-2 border-t border-[#F1ECFA] text-[13px] space-y-1.5">
+                      <div className="pt-2 border-t border-[var(--iw-border)] text-[13px] space-y-1.5">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-[#777287]">บุคลากรที่เชื่อมโยง</span>
+                          <span className="text-[var(--iw-text-muted)]">บุคลากรที่เชื่อมโยง</span>
                           {u.approved_person_id ? (
-                            <span className="font-semibold text-[#292638]">
+                            <span className="font-semibold text-[var(--iw-text)]">
                               {u.full_name} ({u.approved_person_id})
                             </span>
                           ) : (
-                            <span className="text-[#C74455] font-medium">ยังไม่ผูกชื่อบุคลากร</span>
+                            <span className="text-[var(--iw-danger-fg)] font-medium">ยังไม่ผูกชื่อบุคลากร</span>
                           )}
                         </div>
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-[#777287]">สถานะบัญชี</span>
+                          <span className="text-[var(--iw-text-muted)]">สถานะบัญชี</span>
                           <div className="flex items-center gap-1.5">
                             <StatusBadge tone={Number(u.is_active) === 1 ? 'success' : 'danger'}>
                               {Number(u.is_active) === 1 ? 'ใช้งานปกติ' : 'ระงับการใช้งาน'}
@@ -995,7 +995,7 @@ function AdminUsersAndAuditViews({
                           </div>
                         </div>
                       </div>
-                      <div className="pt-2 border-t border-[#F1ECFA] grid grid-cols-3 gap-1.5">
+                      <div className="pt-2 border-t border-[var(--iw-border)] grid grid-cols-3 gap-1.5">
                         <button
                           type="button"
                           onClick={() => openEditUserModal(u)}
@@ -1018,9 +1018,9 @@ function AdminUsersAndAuditViews({
                           className="ent-btn-secondary h-8 px-2 text-[12px] justify-center"
                         >
                           {Number(u.is_active) === 1 ? (
-                            <UserX className="w-3.5 h-3.5 text-[#C74455]" aria-hidden="true" />
+                            <UserX className="w-3.5 h-3.5 text-[var(--iw-danger-fg)]" aria-hidden="true" />
                           ) : (
-                            <UserCheck className="w-3.5 h-3.5 text-[#198568]" aria-hidden="true" />
+                            <UserCheck className="w-3.5 h-3.5 text-[var(--iw-success-fg)]" aria-hidden="true" />
                           )}
                           <span>{Number(u.is_active) === 1 ? 'ระงับ' : 'เปิดใช้'}</span>
                         </button>
@@ -1079,23 +1079,23 @@ function AdminUsersAndAuditViews({
                     ) : (
                       pagedUsers.map((u) => (
                         <tr key={u.id}>
-                          <td className="font-mono font-bold text-[#292638] tabular-nums">
+                          <td className="font-mono font-bold text-[var(--iw-text)] tabular-nums whitespace-nowrap">
                             #{u.id} · {u.username}
                           </td>
-                          <td className="font-semibold text-[#292638]">{u.display_name}</td>
+                          <td className="font-semibold text-[var(--iw-text)]">{u.display_name}</td>
                           <td>
                             <RoleLabel role={u.role} />
                           </td>
                           <td>
                             {u.approved_person_id ? (
                               <div>
-                                <span className="font-semibold text-[#292638]">{u.full_name}</span>{' '}
-                                <span className="font-mono text-[12.5px] text-[#4E3978]">
+                                <span className="font-semibold text-[var(--iw-text)]">{u.full_name}</span>{' '}
+                                <span className="font-mono text-[12.5px] text-[var(--iw-primary-deep)]">
                                   ({u.approved_person_id})
                                 </span>
                               </div>
                             ) : (
-                              <span className="text-[#C74455] font-medium">ยังไม่ผูกชื่อบุคลากร</span>
+                              <span className="text-[var(--iw-danger-fg)] font-medium">ยังไม่ผูกชื่อบุคลากร</span>
                             )}
                           </td>
                           <td>
@@ -1108,7 +1108,7 @@ function AdminUsersAndAuditViews({
                               )}
                             </div>
                           </td>
-                          <td className="font-mono tabular-nums text-[#777287]">
+                          <td className="font-mono tabular-nums text-[var(--iw-text-muted)] whitespace-nowrap">
                             {u.last_login_at ? formatThaiDateTime(u.last_login_at) : '—'}
                           </td>
                           <td className="text-right">
@@ -1119,7 +1119,7 @@ function AdminUsersAndAuditViews({
                                 className="ent-btn-secondary h-8 px-2.5 text-[12px]"
                                 title="แก้ไขสิทธิ์และข้อมูลบัญชี"
                               >
-                                <Pencil className="w-3.5 h-3.5 text-[#8066B5]" aria-hidden="true" />
+                                <Pencil className="w-3.5 h-3.5 text-[var(--iw-primary)]" aria-hidden="true" />
                                 <span>แก้ไข</span>
                               </button>
                               <button
@@ -1128,7 +1128,7 @@ function AdminUsersAndAuditViews({
                                 className="ent-btn-secondary h-8 px-2.5 text-[12px]"
                                 title="รีเซ็ตรหัสผ่านชั่วคราว"
                               >
-                                <KeyRound className="w-3.5 h-3.5 text-[#B87516]" aria-hidden="true" />
+                                <KeyRound className="w-3.5 h-3.5 text-[var(--iw-warning-fg)]" aria-hidden="true" />
                                 <span>รีเซ็ตรหัส</span>
                               </button>
                               <button
@@ -1138,9 +1138,9 @@ function AdminUsersAndAuditViews({
                                 title={Number(u.is_active) === 1 ? 'ระงับการใช้งาน' : 'เปิดใช้งานบัญชี'}
                               >
                                 {Number(u.is_active) === 1 ? (
-                                  <UserX className="w-3.5 h-3.5 text-[#C74455]" aria-hidden="true" />
+                                  <UserX className="w-3.5 h-3.5 text-[var(--iw-danger-fg)]" aria-hidden="true" />
                                 ) : (
-                                  <UserCheck className="w-3.5 h-3.5 text-[#198568]" aria-hidden="true" />
+                                  <UserCheck className="w-3.5 h-3.5 text-[var(--iw-success-fg)]" aria-hidden="true" />
                                 )}
                                 <span>{Number(u.is_active) === 1 ? 'ระงับ' : 'เปิดใช้'}</span>
                               </button>
@@ -1182,14 +1182,14 @@ function AdminUsersAndAuditViews({
             {createUserError && (
               <div
                 role="alert"
-                className="p-3.5 rounded-xl bg-[#FDF2F4] border border-[#E5B8BF] text-[#8E2837] text-[13.5px] font-medium"
+                className="p-3.5 rounded-xl bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/25 text-[var(--iw-danger-fg)] text-[13.5px] font-medium"
               >
                 {createUserError}
               </div>
             )}
             {/* Section 1: Account Information */}
             <div className="space-y-4">
-              <div className="text-[13.5px] font-bold text-[#4E3978] border-b border-[#E8E4EF] pb-1.5">
+              <div className="text-[13.5px] font-bold text-[var(--iw-primary-deep)] border-b border-[var(--iw-border)] pb-1.5">
                 1. ข้อมูลบัญชีผู้ใช้ (Account Information)
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1238,7 +1238,7 @@ function AdminUsersAndAuditViews({
 
             {/* Section 2: Authorization */}
             <div className="space-y-4">
-              <div className="text-[13.5px] font-bold text-[#4E3978] border-b border-[#E8E4EF] pb-1.5">
+              <div className="text-[13.5px] font-bold text-[var(--iw-primary-deep)] border-b border-[var(--iw-border)] pb-1.5">
                 2. สิทธิ์การเข้าถึงและการเชื่อมโยงบุคลากร (Authorization)
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1295,7 +1295,7 @@ function AdminUsersAndAuditViews({
               </div>
             </div>
 
-            <div className="flex flex-col sm:flex-row justify-end gap-2.5 pt-3 border-t border-[#E8E4EF]">
+            <div className="flex flex-col sm:flex-row justify-end gap-2.5 pt-3 border-t border-[var(--iw-border)]">
               <button
                 type="button"
                 disabled={creatingUser}
@@ -1336,7 +1336,7 @@ function AdminUsersAndAuditViews({
             {editUserError && (
               <div
                 role="alert"
-                className="p-3.5 rounded-xl bg-[#FDF2F4] border border-[#E5B8BF] text-[#8E2837] text-[13.5px] font-medium"
+                className="p-3.5 rounded-xl bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/25 text-[var(--iw-danger-fg)] text-[13.5px] font-medium"
               >
                 {editUserError}
               </div>
@@ -1400,19 +1400,19 @@ function AdminUsersAndAuditViews({
                 />
               </div>
             </div>
-            <label className="flex items-center gap-2.5 p-3 rounded-xl border border-[#E8E4EF] bg-[#F8F7FC] cursor-pointer">
+            <label className="flex items-center gap-2.5 p-3 rounded-xl border border-[var(--iw-border)] bg-[var(--iw-surface-2)] cursor-pointer">
               <input
                 type="checkbox"
                 disabled={savingEditUser}
                 checked={editIsActive}
                 onChange={(e) => setEditIsActive(e.target.checked)}
-                className="w-4 h-4 accent-[#8066B5]"
+                className="w-4 h-4 accent-[var(--iw-primary)]"
               />
-              <span className="text-[13.5px] font-medium text-[#292638]">
+              <span className="text-[13.5px] font-medium text-[var(--iw-text)]">
                 เปิดใช้งานบัญชีผู้ใช้นี้ (Is Active)
               </span>
             </label>
-            <div className="flex flex-col-reverse sm:flex-row justify-end gap-2.5 pt-3 border-t border-[#E8E4EF]">
+            <div className="flex flex-col-reverse sm:flex-row justify-end gap-2.5 pt-3 border-t border-[var(--iw-border)]">
               <button
                 type="button"
                 disabled={savingEditUser}
@@ -1486,20 +1486,20 @@ function AdminUsersAndAuditViews({
         >
           {tempPasswordResult && (
             <div className="space-y-4">
-              <div className="p-4 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] space-y-2 text-[13.5px]">
+              <div className="p-4 rounded-xl bg-[var(--iw-surface-2)] border border-[var(--iw-border)] space-y-2 text-[13.5px]">
                 <div className="flex justify-between gap-2">
-                  <span className="text-[#777287]">ชื่อบัญชี (Username)</span>
-                  <span className="font-mono font-bold text-[#292638]">{tempPasswordResult.username}</span>
+                  <span className="text-[var(--iw-text-muted)]">ชื่อบัญชี (Username)</span>
+                  <span className="font-mono font-bold text-[var(--iw-text)]">{tempPasswordResult.username}</span>
                 </div>
                 <div className="flex justify-between gap-2">
-                  <span className="text-[#777287]">ชื่อที่แสดง</span>
-                  <span className="font-semibold text-[#292638]">{tempPasswordResult.displayName}</span>
+                  <span className="text-[var(--iw-text-muted)]">ชื่อที่แสดง</span>
+                  <span className="font-semibold text-[var(--iw-text)]">{tempPasswordResult.displayName}</span>
                 </div>
               </div>
-              <div className="p-4 rounded-xl bg-[#F1ECFA] border border-[#8066B5]/35 flex items-center justify-between gap-3">
+              <div className="p-4 rounded-xl bg-[var(--iw-primary-soft)] border border-[var(--iw-primary)]/35 flex items-center justify-between gap-3">
                 <div>
-                  <div className="text-[12px] text-[#4E3978] font-semibold">รหัสผ่านชั่วคราว (ใช้เข้าสู่ระบบครั้งแรก)</div>
-                  <div className="font-mono text-[18px] font-bold text-[#292638] tracking-wide mt-0.5 select-all">
+                  <div className="text-[12px] text-[var(--iw-primary-deep)] font-semibold">รหัสผ่านชั่วคราว (ใช้เข้าสู่ระบบครั้งแรก)</div>
+                  <div className="font-mono text-[18px] font-bold text-[var(--iw-text)] tracking-wide mt-0.5 select-all">
                     {tempPasswordResult.temporaryPassword}
                   </div>
                 </div>
@@ -1512,14 +1512,14 @@ function AdminUsersAndAuditViews({
                   className="ent-btn-secondary h-9 px-3 shrink-0"
                 >
                   {copiedTempPwd ? (
-                    <Check className="w-4 h-4 text-[#198568]" aria-hidden="true" />
+                    <Check className="w-4 h-4 text-[var(--iw-success-fg)]" aria-hidden="true" />
                   ) : (
-                    <Copy className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
+                    <Copy className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
                   )}
                   <span>{copiedTempPwd ? 'คัดลอกแล้ว' : 'คัดลอก'}</span>
                 </button>
               </div>
-              <div className="flex justify-end pt-2 border-t border-[#E8E4EF]">
+              <div className="flex justify-end pt-2 border-t border-[var(--iw-border)]">
                 <button
                   type="button"
                   onClick={() => setTempPasswordResult(null)}
@@ -1670,21 +1670,21 @@ function AdminUsersAndAuditViews({
                 {bulkError && (
                   <div
                     role="alert"
-                    className="p-3.5 rounded-xl bg-[#FDF2F4] border border-[#E5B8BF] text-[#8E2837] text-[13px] font-medium"
+                    className="p-3.5 rounded-xl bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/25 text-[var(--iw-danger-fg)] text-[13px] font-medium"
                   >
                     {bulkError}
                   </div>
                 )}
 
-                <div className="p-3.5 rounded-xl bg-[#F1ECFA]/70 border border-[#D8D1E6] text-[12.5px] text-[#4E3978] flex flex-wrap items-center justify-between gap-2">
+                <div className="p-3.5 rounded-xl bg-[var(--iw-primary-soft)] border border-[var(--iw-border-strong)] text-[12.5px] text-[var(--iw-primary-deep)] flex flex-wrap items-center justify-between gap-2">
                   <span>
                     เพื่อความปลอดภัย ไม่อนุญาตให้สร้างสิทธิ์ผู้ดูแลระบบ (ADMIN) แบบกลุ่ม — สร้างได้เฉพาะ{' '}
                     <strong>GENERAL_USER</strong> และ <strong>RESPONSIBLE_STAFF</strong> (สูงสุด 500 บัญชี/ครั้ง)
                   </span>
                   {bulkCandidateSummary && (
                     <span className="font-mono font-semibold tabular-nums">
-                      ยังไม่มีบัญชี {bulkCandidateSummary.availableCandidateCount} /{' '}
-                      {bulkCandidateSummary.totalActivePersonnel} คน
+                      ยังไม่มีบัญชี {bulkCandidateSummary.availableCandidateCount.toLocaleString('th-TH')} /{' '}
+                      {bulkCandidateSummary.totalActivePersonnel.toLocaleString('th-TH')} คน
                     </span>
                   )}
                 </div>
@@ -1692,20 +1692,20 @@ function AdminUsersAndAuditViews({
                 {bulkResult ? (
                   <div className="space-y-4">
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div className="p-3.5 rounded-xl bg-[#EEF8F4] border border-[#198568]/20">
-                        <div className="text-[12px] font-semibold text-[#198568]">
+                      <div className="p-3.5 rounded-xl bg-[var(--iw-success-soft)] border border-[var(--iw-success)]/20">
+                        <div className="text-[12px] font-semibold text-[var(--iw-success-fg)]">
                           สร้างบัญชีสำเร็จ (ต้องเปลี่ยนรหัสผ่านครั้งแรก)
                         </div>
-                        <div className="text-[22px] font-bold font-mono tabular-nums text-[#198568]">
-                          {bulkResult.createdCount} บัญชี
+                        <div className="text-[22px] font-bold font-mono tabular-nums text-[var(--iw-success-fg)]">
+                          {bulkResult.createdCount.toLocaleString('th-TH')} บัญชี
                         </div>
                       </div>
-                      <div className="p-3.5 rounded-xl bg-[#FEF7EA] border border-[#B87516]/25">
-                        <div className="text-[12px] font-semibold text-[#B87516]">
+                      <div className="p-3.5 rounded-xl bg-[var(--iw-warning-soft)] border border-[var(--iw-warning)]/25">
+                        <div className="text-[12px] font-semibold text-[var(--iw-warning-fg)]">
                           ไม่สำเร็จ / ข้าม
                         </div>
-                        <div className="text-[22px] font-bold font-mono tabular-nums text-[#B87516]">
-                          {bulkResult.failedCount} รายการ
+                        <div className="text-[22px] font-bold font-mono tabular-nums text-[var(--iw-warning-fg)]">
+                          {bulkResult.failedCount.toLocaleString('th-TH')} รายการ
                         </div>
                       </div>
                     </div>
@@ -1713,7 +1713,7 @@ function AdminUsersAndAuditViews({
                     {bulkResult.created.length > 0 && (
                       <div className="space-y-2.5">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="text-[13.5px] font-bold text-[#292638]">
+                          <div className="text-[13.5px] font-bold text-[var(--iw-text)]">
                             รหัสผ่านชั่วคราว (แสดงเพียงครั้งเดียว — ระบบไม่ได้บันทึกใน Audit Log)
                           </div>
                           <button
@@ -1725,7 +1725,7 @@ function AdminUsersAndAuditViews({
                             <span>ดาวน์โหลด CSV รหัสผ่านชั่วคราว</span>
                           </button>
                         </div>
-                        <div className="overflow-x-auto max-h-60 border border-[#E8E4EF] rounded-xl">
+                        <div className="overflow-x-auto max-h-60 border border-[var(--iw-border)] rounded-xl">
                           <table className="his-table text-[13px]">
                             <thead>
                               <tr>
@@ -1738,15 +1738,15 @@ function AdminUsersAndAuditViews({
                             <tbody>
                               {bulkResult.created.map((acc) => (
                                 <tr key={acc.id}>
-                                  <td className="font-mono font-bold text-[#292638]">{acc.username}</td>
+                                  <td className="font-mono font-bold text-[var(--iw-text)]">{acc.username}</td>
                                   <td>
-                                    <div className="font-semibold text-[#292638]">{acc.displayName}</div>
-                                    <div className="text-[12px] text-[#777287]">{acc.departmentName}</div>
+                                    <div className="font-semibold text-[var(--iw-text)]">{acc.displayName}</div>
+                                    <div className="text-[12px] text-[var(--iw-text-muted)]">{acc.departmentName}</div>
                                   </td>
                                   <td>
                                     <RoleLabel role={acc.role} />
                                   </td>
-                                  <td className="font-mono font-bold text-[#4E3978] select-all">
+                                  <td className="font-mono font-bold text-[var(--iw-primary-deep)] select-all">
                                     {acc.temporaryPassword}
                                   </td>
                                 </tr>
@@ -1758,9 +1758,9 @@ function AdminUsersAndAuditViews({
                     )}
 
                     {bulkResult.failed.length > 0 && (
-                      <div className="p-3.5 rounded-xl bg-[#FDF2F4] border border-[#E5B8BF] space-y-2 text-[13px]">
+                      <div className="p-3.5 rounded-xl bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/25 space-y-2 text-[13px]">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="font-bold text-[#8E2837]">
+                          <span className="font-bold text-[var(--iw-danger-fg)]">
                             รายการที่ไม่สำเร็จ ({bulkResult.failed.length} รายการ)
                           </span>
                           <button
@@ -1780,7 +1780,7 @@ function AdminUsersAndAuditViews({
                             <span>ลองใหม่เฉพาะรายการที่ล้มเหลว</span>
                           </button>
                         </div>
-                        <div className="max-h-32 overflow-y-auto space-y-1 text-[#8E2837]">
+                        <div className="max-h-32 overflow-y-auto space-y-1 text-[var(--iw-danger-fg)]">
                           {bulkResult.failed.map((f: any, idx: number) => (
                             <div key={`${f.personId}-${idx}`}>
                               <span className="font-mono font-semibold">{f.personId || '—'}</span> (
@@ -1794,14 +1794,20 @@ function AdminUsersAndAuditViews({
                 ) : (
                   <>
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-                      <input
-                        type="text"
-                        aria-label="ค้นหาบุคลากรในรายการสร้างบัญชีแบบกลุ่ม"
-                        value={bulkSearch}
-                        onChange={(e) => setBulkSearch(e.target.value)}
-                        placeholder="ค้นหาชื่อ รหัส หรือ Username..."
-                        className="ent-input w-full"
-                      />
+                      <div className="relative">
+                        <Search
+                          className="w-4 h-4 text-[var(--iw-text-muted)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                          aria-hidden="true"
+                        />
+                        <input
+                          type="text"
+                          aria-label="ค้นหาบุคลากรในรายการสร้างบัญชีแบบกลุ่ม"
+                          value={bulkSearch}
+                          onChange={(e) => setBulkSearch(e.target.value)}
+                          placeholder="ค้นหาชื่อ รหัส หรือ Username..."
+                          className="ent-input ent-input-with-icon pr-3 w-full"
+                        />
+                      </div>
                       <select
                         aria-label="กรองตามหน่วยงาน"
                         value={bulkDepartmentFilter}
@@ -1846,7 +1852,7 @@ function AdminUsersAndAuditViews({
                     {bulkLoadingCandidates ? (
                       <TableLoadingSkeleton rows={5} cols={4} />
                     ) : (
-                      <div className="overflow-x-auto max-h-80 border border-[#E8E4EF] rounded-xl">
+                      <div className="overflow-x-auto max-h-80 border border-[var(--iw-border)] rounded-xl">
                         <table className="his-table text-[13px]">
                           <thead>
                             <tr>
@@ -1867,7 +1873,7 @@ function AdminUsersAndAuditViews({
                                       return next;
                                     });
                                   }}
-                                  className="w-4 h-4 accent-[#8066B5] cursor-pointer"
+                                  className="w-4 h-4 accent-[var(--iw-primary)] cursor-pointer"
                                 />
                               </th>
                               <th>รหัส · ชื่อ-นามสกุล</th>
@@ -1894,7 +1900,7 @@ function AdminUsersAndAuditViews({
                                 return (
                                   <tr
                                     key={c.personId}
-                                    className={selected ? 'bg-[#F1ECFA]/40' : undefined}
+                                    className={selected ? 'bg-[var(--iw-primary-soft)]' : undefined}
                                   >
                                     <td className="text-center">
                                       <input
@@ -1909,18 +1915,18 @@ function AdminUsersAndAuditViews({
                                             return next;
                                           });
                                         }}
-                                        className="w-4 h-4 accent-[#8066B5] cursor-pointer"
+                                        className="w-4 h-4 accent-[var(--iw-primary)] cursor-pointer"
                                       />
                                     </td>
                                     <td>
-                                      <div className="font-semibold text-[#292638]">{c.fullName}</div>
-                                      <div className="font-mono text-[12px] text-[#777287]">
+                                      <div className="font-semibold text-[var(--iw-text)]">{c.fullName}</div>
+                                      <div className="font-mono text-[12px] text-[var(--iw-text-muted)]">
                                         {c.personId} · สแกน {c.fingleId || '—'}
                                       </div>
                                     </td>
                                     <td>
-                                      <div className="text-[#292638]">{c.departmentName}</div>
-                                      <div className="text-[12px] text-[#777287]">
+                                      <div className="text-[var(--iw-text)]">{c.departmentName}</div>
+                                      <div className="text-[12px] text-[var(--iw-text-muted)]">
                                         {c.personnelTypeName}
                                       </div>
                                     </td>
@@ -1956,9 +1962,9 @@ function AdminUsersAndAuditViews({
                   </>
                 )}
 
-                <div className="flex flex-col-reverse sm:flex-row justify-between items-center gap-2.5 pt-3 border-t border-[#E8E4EF]">
-                  <span className="text-[12.5px] text-[#777287] tabular-nums">
-                    เลือกแล้ว <strong className="text-[#4E3978]">{bulkSelectedPersonIds.size}</strong>{' '}
+                <div className="flex flex-col-reverse sm:flex-row justify-between items-center gap-2.5 pt-3 border-t border-[var(--iw-border)]">
+                  <span className="text-[12.5px] text-[var(--iw-text-muted)] tabular-nums">
+                    เลือกแล้ว <strong className="text-[var(--iw-primary-deep)] font-mono">{bulkSelectedPersonIds.size.toLocaleString('th-TH')}</strong>{' '}
                     รายการ (สูงสุด 500 รายการต่อครั้ง)
                   </span>
                   <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center gap-2.5 w-full sm:w-auto">
@@ -2057,7 +2063,7 @@ function AdminUsersAndAuditViews({
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3">
             <div className="relative">
               <Search
-                className="w-4 h-4 text-[#777287] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                className="w-4 h-4 text-[var(--iw-text-secondary)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
                 aria-hidden="true"
               />
               <input
@@ -2069,7 +2075,7 @@ function AdminUsersAndAuditViews({
                   setPage(1);
                 }}
                 placeholder="ค้นหาคำสำคัญ, รหัสอ้างอิง..."
-                className="ent-input pl-10 pr-4 w-full"
+                className="ent-input ent-input-with-icon w-full"
               />
             </div>
 
@@ -2133,7 +2139,7 @@ function AdminUsersAndAuditViews({
             </select>
           </div>
           {hasAuditFilter && (
-            <div className="flex justify-end pt-2 border-t border-[#F1ECFA]">
+            <div className="flex justify-end pt-2 border-t border-[var(--iw-border)]">
               <button
                 type="button"
                 onClick={() => {
@@ -2160,21 +2166,21 @@ function AdminUsersAndAuditViews({
             <TableLoadingSkeleton rows={6} cols={6} />
           ) : (
             <>
-              <div className="md:hidden divide-y divide-[#E8E4EF]">
+              <div className="md:hidden divide-y divide-[var(--iw-border)]">
                 {pagedLogs.length === 0 ? (
-                  <div className="py-10 px-4 text-center text-[14px] text-[#777287]">
+                  <div className="py-10 px-4 text-center text-[14px] text-[var(--iw-text-secondary)]">
                     ไม่พบประวัติการใช้งานตามตัวกรองที่เลือก
                   </div>
                 ) : (
                   pagedLogs.map((log) => (
-                    <div key={log.id} className="p-4 space-y-2.5 bg-white">
+                    <div key={log.id} className="p-4 space-y-2.5 bg-[var(--iw-surface)]">
                       <div className="flex items-start justify-between gap-2">
                         <div>
-                          <div className="font-bold text-[14.5px] text-[#4E3978]">
+                          <div className="font-bold text-[14.5px] text-[var(--iw-primary-deep)]">
                             {getAuditActionThaiLabel(log.action)}
                           </div>
-                          <div className="text-[12px] font-mono text-[#777287]">{log.action}</div>
-                          <div className="text-[12.5px] font-mono text-[#777287] mt-0.5 tabular-nums">
+                          <div className="text-[12px] font-mono text-[var(--iw-text-secondary)]">{log.action}</div>
+                          <div className="text-[12.5px] font-mono text-[var(--iw-text-secondary)] mt-0.5 tabular-nums">
                             {formatThaiDateTime(log.created_at)}
                           </div>
                         </div>
@@ -2196,16 +2202,16 @@ function AdminUsersAndAuditViews({
                                 : log.result}
                         </StatusBadge>
                       </div>
-                      <div className="pt-2 border-t border-[#F1ECFA] text-[13px] space-y-1 font-mono">
+                      <div className="pt-2 border-t border-[var(--iw-border)] text-[13px] space-y-1 font-mono">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-[#777287] font-sans">ผู้ดำเนินการ</span>
-                          <span className="font-bold text-[#292638]">
+                          <span className="text-[var(--iw-text-secondary)] font-sans">ผู้ดำเนินการ</span>
+                          <span className="font-bold text-[var(--iw-text)]">
                             {log.actor_username} ({log.actor_role})
                           </span>
                         </div>
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-[#777287] font-sans">เป้าหมาย</span>
-                          <span className="text-[#292638]">
+                          <span className="text-[var(--iw-text-secondary)] font-sans">เป้าหมาย</span>
+                          <span className="text-[var(--iw-text)]">
                             {log.target_type}:{log.target_id || '—'}
                           </span>
                         </div>
@@ -2215,7 +2221,7 @@ function AdminUsersAndAuditViews({
                         onClick={() => setSelectedAuditLog(log)}
                         className="ent-btn-secondary w-full"
                       >
-                        <PanelRightOpen className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
+                        <PanelRightOpen className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
                         <span>ดูข้อมูลรายละเอียด JSON</span>
                       </button>
                     </div>
@@ -2265,25 +2271,25 @@ function AdminUsersAndAuditViews({
                     ) : (
                       pagedLogs.map((log) => (
                         <tr key={log.id}>
-                          <td className="font-mono tabular-nums">
-                            <div className="font-semibold text-[#292638]">
+                          <td className="font-mono tabular-nums whitespace-nowrap">
+                            <div className="font-semibold text-[var(--iw-text)]">
                               {formatThaiDateTime(log.created_at)}
                             </div>
-                            <div className="text-[12px] text-[#777287]">
+                            <div className="text-[12px] text-[var(--iw-text-secondary)]">
                               ID: {String(log.request_id || '').slice(0, 12)}
                             </div>
                           </td>
                           <td>
-                            <div className="font-bold text-[#292638] font-mono">{log.actor_username}</div>
-                            <div className="text-[12px] text-[#777287]">{log.actor_role}</div>
+                            <div className="font-bold text-[var(--iw-text)] font-mono">{log.actor_username}</div>
+                            <div className="text-[12px] text-[var(--iw-text-secondary)]">{log.actor_role}</div>
                           </td>
                           <td>
-                            <div className="font-semibold text-[#4E3978]">
+                            <div className="font-semibold text-[var(--iw-primary-deep)]">
                               {getAuditActionThaiLabel(log.action)}
                             </div>
-                            <div className="font-mono text-[11.5px] text-[#777287]">{log.action}</div>
+                            <div className="font-mono text-[11.5px] text-[var(--iw-text-secondary)]">{log.action}</div>
                           </td>
-                          <td className="font-mono text-[#777287] text-[13px]">
+                          <td className="font-mono text-[var(--iw-text-secondary)] text-[13px]">
                             {log.target_type}:{log.target_id || '—'}
                           </td>
                           <td>
@@ -2314,7 +2320,7 @@ function AdminUsersAndAuditViews({
                               }}
                               className="ent-btn-secondary h-8 px-3 text-[12.5px] whitespace-nowrap"
                             >
-                              <PanelRightOpen className="w-3.5 h-3.5 text-[#8066B5]" aria-hidden="true" />
+                              <PanelRightOpen className="w-3.5 h-3.5 text-[var(--iw-primary)]" aria-hidden="true" />
                               <span>ดูข้อมูล</span>
                             </button>
                           </td>
@@ -2355,7 +2361,7 @@ function AdminUsersAndAuditViews({
             }
             return (
               <div className="space-y-4 text-[14px]">
-                <div className="p-4 bg-[#F8F7FC] border border-[#E8E4EF] rounded-xl space-y-2 font-mono text-[13px]">
+                <div className="p-4 bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)] rounded-xl space-y-2 font-mono text-[13px] text-[var(--iw-text)]">
                   <div>รหัสคำขอ (Request ID): {selectedAuditLog.request_id}</div>
                   <div>เวลาที่เกิดเหตุการณ์: {formatThaiDateTime(selectedAuditLog.created_at)}</div>
                   <div>
@@ -2368,7 +2374,7 @@ function AdminUsersAndAuditViews({
                 </div>
                 <div>
                   <div className="flex items-center justify-between gap-2 mb-2">
-                    <div className="font-bold text-[#292638]">ข้อมูลรายละเอียด (JSON)</div>
+                    <div className="font-bold text-[var(--iw-text)]">ข้อมูลรายละเอียด (JSON)</div>
                     <button
                       type="button"
                       onClick={() => {
@@ -2378,14 +2384,14 @@ function AdminUsersAndAuditViews({
                       className="ent-btn-secondary h-8 px-2.5 text-[12px]"
                     >
                       {copiedAuditJson ? (
-                        <Check className="w-3.5 h-3.5 text-[#198568]" aria-hidden="true" />
+                        <Check className="w-3.5 h-3.5 text-[var(--iw-success-fg)]" aria-hidden="true" />
                       ) : (
-                        <Copy className="w-3.5 h-3.5 text-[#8066B5]" aria-hidden="true" />
+                        <Copy className="w-3.5 h-3.5 text-[var(--iw-primary)]" aria-hidden="true" />
                       )}
                       <span>{copiedAuditJson ? 'คัดลอกแล้ว' : 'คัดลอก JSON'}</span>
                     </button>
                   </div>
-                  <pre className="p-4 bg-[#292638] text-[#F8F7FC] rounded-xl font-mono text-[12.5px] overflow-x-auto leading-relaxed">
+                  <pre className="p-4 bg-slate-950 text-slate-100 border border-[var(--iw-border)] rounded-xl font-mono text-[12.5px] overflow-x-auto leading-relaxed">
                     {formattedJson}
                   </pre>
                 </div>
@@ -2521,7 +2527,7 @@ function AdminUsersAndAuditViews({
 
       {/* Checksum Mismatch Critical Alert */}
       {hasChecksumMismatch && (
-        <div className="p-4 sm:p-5 rounded-xl bg-[#FDF2F4] border border-[#E5B8BF] text-[#8E2837] space-y-2">
+        <div className="p-4 sm:p-5 rounded-xl bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/25 text-[var(--iw-danger-fg)] space-y-2">
           <div className="flex items-center gap-2 font-bold text-[15px]">
             <ShieldAlert className="w-5 h-5 shrink-0" aria-hidden="true" />
             <span>ระงับการอัปเดตอัตโนมัติ: ตรวจพบไฟล์ Migration ที่เคยรันแล้วถูกแก้ไข (Checksum Mismatch)</span>
@@ -2539,14 +2545,14 @@ function AdminUsersAndAuditViews({
 
       {/* Pending Migration Gate Card */}
       {hasPendingMigrations && !hasChecksumMismatch && (
-        <div className="rounded-xl bg-[#FEF7EA]/55 border border-[#F2DCBA] p-5 sm:p-6 space-y-4">
+        <div className="rounded-xl bg-[var(--iw-warning-soft)] border border-[var(--iw-warning)]/30 p-5 sm:p-6 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
             <div className="space-y-1">
-              <div className="flex items-center gap-2 text-[#B87516] font-bold text-[15.5px]">
+              <div className="flex items-center gap-2 text-[var(--iw-warning-fg)] font-bold text-[15.5px]">
                 <AlertTriangle className="w-5 h-5 shrink-0" aria-hidden="true" />
-                <span>พบ Database Migration ที่ต้องได้รับการอนุมัติจากผู้ดูแลระบบ ({pendingMigrations.length} ไฟล์)</span>
+                <span>พบ Database Migration ที่ต้องได้รับการอนุมัติจากผู้ดูแลระบบ ({pendingMigrations.length.toLocaleString('th-TH')} ไฟล์)</span>
               </div>
-              <p className="text-[13.5px] text-[#5B556B]">
+              <p className="text-[13.5px] text-[var(--iw-text-secondary)]">
                 ระบบล็อกไม่ให้รัน Migration อัตโนมัติ (MIGRATION_APPROVAL_REQUIRED) กรุณาตรวจสอบตารางและคอลัมน์ที่จะเปลี่ยนแปลงด้านล่าง
                 ก่อนกดอนุมัติด้วยรหัสผ่านของบัญชีผู้ดูแลระบบ
               </p>
@@ -2562,28 +2568,28 @@ function AdminUsersAndAuditViews({
             </button>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 py-3.5 border-y border-[#F2DCBA] text-[13px]">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 py-3.5 border-y border-[var(--iw-warning)]/30 text-[13px]">
             <div className="space-y-0.5">
-              <div className="text-[#777287] font-medium">Commit เป้าหมายที่จะอนุมัติ (Approval Binding)</div>
-              <div className="font-mono font-bold text-[#292638] break-all">
+              <div className="text-[var(--iw-text-secondary)] font-medium">Commit เป้าหมายที่จะอนุมัติ (Approval Binding)</div>
+              <div className="font-mono font-bold text-[var(--iw-text)] break-all">
                 {currentCommitSha.slice(0, 10)} → {targetCommitSha.slice(0, 10)}
               </div>
             </div>
             <div className="space-y-0.5">
-              <div className="text-[#777287] font-medium">การสำรองข้อมูลก่อนเริ่มเปลี่ยนแปลง</div>
-              <div className="font-semibold text-[#292638]">
+              <div className="text-[var(--iw-text-secondary)] font-medium">การสำรองข้อมูลก่อนเริ่มเปลี่ยนแปลง</div>
+              <div className="font-semibold text-[var(--iw-text)]">
                 สำรอง MySQL <span className="font-mono">samchuk_attendance_v2</span> + โค้ดเดิมไว้นอก Git Repo ก่อน git pull ทุกครั้ง
               </div>
             </div>
           </div>
 
-          <div className="rounded-xl bg-white border border-[#E8E4EF] divide-y divide-[#E8E4EF] overflow-hidden">
+          <div className="rounded-xl bg-[var(--iw-surface)] border border-[var(--iw-border)] divide-y divide-[var(--iw-border)] overflow-hidden">
             {pendingMigrations.map((fname) => {
               const detail = pendingMigrationDetails.find((d: any) => d.filename === fname);
               return (
                 <div key={fname} className="p-4 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="font-mono font-bold text-[14px] text-[#4E3978]">{fname}</div>
+                    <div className="font-mono font-bold text-[14px] text-[var(--iw-primary-deep)]">{fname}</div>
                     <div className="flex items-center gap-2">
                       {detail?.partiallyApplied && (
                         <StatusBadge tone="warning">
@@ -2594,26 +2600,26 @@ function AdminUsersAndAuditViews({
                     </div>
                   </div>
                   {detail ? (
-                    <div className="text-[13px] text-[#5B556B] space-y-1.5">
+                    <div className="text-[13px] text-[var(--iw-text-secondary)] space-y-1.5">
                       <div>
-                        <strong className="text-[#292638]">ผลกระทบโครงสร้าง:</strong> {detail.summaryText}
+                        <strong className="text-[var(--iw-text)]">ผลกระทบโครงสร้าง:</strong> {detail.summaryText}
                       </div>
                       {detail.affectedTables?.length > 0 && (
                         <div>
-                          <strong className="text-[#292638]">ตารางที่เกี่ยวข้อง:</strong>{' '}
+                          <strong className="text-[var(--iw-text)]">ตารางที่เกี่ยวข้อง:</strong>{' '}
                           <span className="font-mono">{detail.affectedTables.join(', ')}</span>
                         </div>
                       )}
                       {detail.columnsAdded?.length > 0 && (
                         <div className="pt-1">
-                          <div className="font-semibold text-[#292638] mb-1">
-                            คอลัมน์ที่จะเพิ่ม ({detail.columnsAdded.length} คอลัมน์):
+                          <div className="font-semibold text-[var(--iw-text)] mb-1">
+                            คอลัมน์ที่จะเพิ่ม ({detail.columnsAdded.length.toLocaleString('th-TH')} คอลัมน์):
                           </div>
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 font-mono text-[12px]">
                             {detail.columnsAdded.map((c: any) => (
                               <div
                                 key={`${c.table}.${c.column}`}
-                                className="px-2.5 py-1 rounded bg-[#F8F7FC] text-[#292638]"
+                                className="px-2.5 py-1 rounded bg-[var(--iw-surface-subtle)] text-[var(--iw-text)]"
                               >
                                 {c.table}.{c.column} ({c.expectedType})
                               </div>
@@ -2622,13 +2628,13 @@ function AdminUsersAndAuditViews({
                         </div>
                       )}
                       {detail.schemaConflicts?.length > 0 && (
-                        <div className="p-2.5 rounded-lg bg-[#FDF2F4] border border-[#E5B8BF] text-[#8E2837] font-medium">
+                        <div className="p-2.5 rounded-lg bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/25 text-[var(--iw-danger-fg)] font-medium">
                           คำเตือนโครงสร้างไม่ตรงกัน: {detail.schemaConflicts.join(' | ')}
                         </div>
                       )}
                     </div>
                   ) : (
-                    <div className="text-[13px] text-[#777287]">
+                    <div className="text-[13px] text-[var(--iw-text-secondary)]">
                       ไฟล์ Migration ใหม่จาก GitHub Commit เป้าหมาย — ระบบจะตรวจสอบโครงสร้างและรันหลังสำรองฐานข้อมูลเสร็จสมบูรณ์
                     </div>
                   )}
@@ -2643,10 +2649,10 @@ function AdminUsersAndAuditViews({
       <div className="his-surface p-5 sm:p-6 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
           <div className="space-y-1">
-            <div className="text-[12.5px] font-semibold text-[#8066B5]">
+            <div className="text-[12.5px] font-semibold text-[var(--iw-primary)]">
               ขั้นตอนการทำงานจริงของระบบอัปเดต (Safe Deployment Pipeline)
             </div>
-            <h2 className="text-[16.5px] font-bold text-[#292638]">
+            <h2 className="text-[16.5px] font-bold text-[var(--iw-text)]">
               {pipelineDisplayLabel[deployPipelineStage]}
             </h2>
           </div>
@@ -2687,7 +2693,7 @@ function AdminUsersAndAuditViews({
           ].map((label) => (
             <li
               key={label}
-              className="px-3 py-2.5 rounded-lg bg-[#F8F7FC] border border-[#E8E4EF] text-[#292638] font-medium"
+              className="px-3 py-2.5 rounded-lg bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)] text-[var(--iw-text)] font-medium"
             >
               {label}
             </li>
@@ -2695,7 +2701,7 @@ function AdminUsersAndAuditViews({
         </ol>
 
         {lastDeployMeta?.requiresAdminDatabaseRestore && (
-          <div className="p-4 rounded-xl bg-[#FDF2F4] border border-[#E5B8BF] text-[#8E2837] space-y-1.5 text-[13.5px]">
+          <div className="p-4 rounded-xl bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/25 text-[var(--iw-danger-fg)] space-y-1.5 text-[13.5px]">
             <div className="font-bold flex items-center gap-2">
               <ShieldAlert className="w-4 h-4 shrink-0" aria-hidden="true" />
               <span>ต้องดำเนินการเพิ่มเติมโดยผู้ดูแลระบบ: ห้ามลดระดับ Schema อัตโนมัติ</span>
@@ -2714,26 +2720,26 @@ function AdminUsersAndAuditViews({
         )}
 
         {lastDeployMeta && (
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-[13px] pt-4 border-t border-[#E8E4EF]">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-[13px] pt-4 border-t border-[var(--iw-border)]">
             <div className="space-y-0.5">
-              <div className="text-[#777287]">Exit Code จริงจากสคริปต์</div>
+              <div className="text-[var(--iw-text-secondary)]">Exit Code จริงจากสคริปต์</div>
               <div
                 className={`font-mono font-bold ${
-                  lastDeployMeta.exitCode === 0 ? 'text-[#198568]' : 'text-[#C74455]'
+                  lastDeployMeta.exitCode === 0 ? 'text-[var(--iw-success-fg)]' : 'text-[var(--iw-danger-fg)]'
                 }`}
               >
                 {lastDeployMeta.exitCode}
               </div>
             </div>
-            <div className="space-y-0.5 sm:border-l sm:border-[#E8E4EF] sm:pl-4">
-              <div className="text-[#777287]">โฟลเดอร์สำรองข้อมูล (นอก Git Repo)</div>
-              <div className="font-mono text-[12px] font-semibold text-[#292638] break-all">
+            <div className="space-y-0.5 sm:border-l sm:border-[var(--iw-border)] sm:pl-4">
+              <div className="text-[var(--iw-text-secondary)]">โฟลเดอร์สำรองข้อมูล (นอก Git Repo)</div>
+              <div className="font-mono text-[12px] font-semibold text-[var(--iw-text)] break-all">
                 {lastDeployMeta.backupDir || 'ยังไม่ได้สร้างในรอบนี้'}
               </div>
             </div>
-            <div className="space-y-0.5 sm:border-l sm:border-[#E8E4EF] sm:pl-4">
-              <div className="text-[#777287]">Migration ที่รันในรอบนี้</div>
-              <div className="font-mono text-[12px] font-semibold text-[#292638]">
+            <div className="space-y-0.5 sm:border-l sm:border-[var(--iw-border)] sm:pl-4">
+              <div className="text-[var(--iw-text-secondary)]">Migration ที่รันในรอบนี้</div>
+              <div className="font-mono text-[12px] font-semibold text-[var(--iw-text)]">
                 {lastDeployMeta.migrationsApplied?.length
                   ? lastDeployMeta.migrationsApplied.join(', ')
                   : 'ไม่มี'}
@@ -2743,12 +2749,12 @@ function AdminUsersAndAuditViews({
         )}
 
         {(lastDeployOutput || latestDeploy?.rollback_note) && (
-          <div className="space-y-2 pt-3 border-t border-[#E8E4EF]">
-            <div className="flex items-center gap-2 text-[14px] font-bold text-[#292638]">
-              <Terminal className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
+          <div className="space-y-2 pt-3 border-t border-[var(--iw-border)]">
+            <div className="flex items-center gap-2 text-[14px] font-bold text-[var(--iw-text)]">
+              <Terminal className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
               <span>ผลการอัปเดตล่าสุด (Console Output)</span>
             </div>
-            <pre className="p-4 rounded-xl bg-[#292638] text-[#F8F7FC] font-mono text-[12.5px] overflow-x-auto leading-relaxed max-h-72">
+            <pre className="p-4 rounded-xl bg-slate-950 text-slate-100 border border-[var(--iw-border)] font-mono text-[12.5px] overflow-x-auto leading-relaxed max-h-72">
               {lastDeployOutput || latestDeploy?.rollback_note}
             </pre>
           </div>
@@ -2757,11 +2763,11 @@ function AdminUsersAndAuditViews({
 
       {/* Applied Migrations History (schema_migrations) */}
       <div className="his-surface overflow-hidden">
-        <div className="px-5 py-4 border-b border-[#E8E4EF] bg-[#F8F7FC] flex items-center justify-between gap-2">
+        <div className="px-5 py-4 border-b border-[var(--iw-border)] bg-[var(--iw-surface-subtle)] flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <Database className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
-            <h3 className="text-[15.5px] font-bold text-[#292638]">
-              ประวัติ Database Migration ที่ติดตั้งแล้ว (schema_migrations: {appliedMigrations.length} รายการ)
+            <Database className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
+            <h3 className="text-[15.5px] font-bold text-[var(--iw-text)]">
+              ประวัติ Database Migration ที่ติดตั้งแล้ว (schema_migrations: {appliedMigrations.length.toLocaleString('th-TH')} รายการ)
             </h3>
           </div>
           {migrationInfo?.schemaVerification && (
@@ -2792,11 +2798,11 @@ function AdminUsersAndAuditViews({
               ) : (
                 appliedMigrations.map((m: any) => (
                   <tr key={`${m.version}-${m.filename}`}>
-                    <td className="font-mono font-bold text-[#4E3978]">{m.version}</td>
-                    <td className="font-mono text-[#292638]">{m.filename}</td>
+                    <td className="font-mono font-bold text-[var(--iw-primary-deep)]">{m.version}</td>
+                    <td className="font-mono text-[var(--iw-text)]">{m.filename}</td>
                     <td>
                       <div className="flex items-center gap-2">
-                        <span className="font-mono text-[12px] text-[#777287]">
+                        <span className="font-mono text-[12px] text-[var(--iw-text-secondary)]">
                           {String(m.checksum || '').slice(0, 14)}
                         </span>
                         <StatusBadge tone={m.checksumMatch ? 'success' : 'danger'}>
@@ -2804,7 +2810,7 @@ function AdminUsersAndAuditViews({
                         </StatusBadge>
                       </div>
                     </td>
-                    <td className="font-mono text-[#777287] tabular-nums">
+                    <td className="font-mono text-[var(--iw-text-secondary)] tabular-nums whitespace-nowrap">
                       {m.appliedAt ? formatThaiDateTime(m.appliedAt) : '—'}
                     </td>
                   </tr>
@@ -2817,9 +2823,9 @@ function AdminUsersAndAuditViews({
 
       {/* ประวัติการอัปเดตย้อนหลัง */}
       <div className="his-surface overflow-hidden">
-        <div className="px-5 py-4 border-b border-[#E8E4EF] bg-[#F8F7FC]">
-          <h3 className="text-[15.5px] font-bold text-[#292638]">
-            ประวัติการอัปเดตระบบ ({deployStatus?.history?.length || 0} รายการล่าสุด)
+        <div className="px-5 py-4 border-b border-[var(--iw-border)] bg-[var(--iw-surface-subtle)]">
+          <h3 className="text-[15.5px] font-bold text-[var(--iw-text)]">
+            ประวัติการอัปเดตระบบ ({(deployStatus?.history?.length || 0).toLocaleString('th-TH')} รายการล่าสุด)
           </h3>
         </div>
         <div className="overflow-x-auto">
@@ -2843,19 +2849,19 @@ function AdminUsersAndAuditViews({
               ) : (
                 deployStatus.history.map((h: any) => (
                   <tr key={h.id}>
-                    <td className="font-mono font-bold text-[#292638]">
+                    <td className="font-mono font-bold text-[var(--iw-text)]">
                       #{h.id} · {h.release_version}{' '}
                       {h.commit_sha ? (
-                        <span className="text-[12px] text-[#777287]">
+                        <span className="text-[12px] text-[var(--iw-text-secondary)]">
                           ({String(h.commit_sha).slice(0, 8)})
                         </span>
                       ) : null}
                     </td>
-                    <td className="font-mono text-[#777287] tabular-nums">
+                    <td className="font-mono text-[var(--iw-text-secondary)] tabular-nums whitespace-nowrap">
                       {h.executed_at ? formatThaiDateTime(h.executed_at) : '—'}
                     </td>
-                    <td className="font-mono text-[#292638]">{h.executed_by}</td>
-                    <td className="font-mono text-[12px] text-[#777287] max-w-[240px] truncate">
+                    <td className="font-mono text-[var(--iw-text)]">{h.executed_by}</td>
+                    <td className="font-mono text-[12px] text-[var(--iw-text-secondary)] max-w-[240px] truncate">
                       {h.backup_archive_path || '—'}
                     </td>
                     <td>
@@ -2881,9 +2887,9 @@ function AdminUsersAndAuditViews({
         onConfirm={() => handleExecuteOneButtonUpdate()}
         onCancel={() => setConfirmDeployOpen(false)}
       >
-        <div className="p-4 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] space-y-2 text-[13.5px] text-[#292638]">
-          <div className="font-bold text-[#4E3978]">ขั้นตอนความปลอดภัยที่ระบบจะดำเนินการตามลำดับ:</div>
-          <ul className="list-disc pl-5 space-y-1 text-[#777287]">
+        <div className="p-4 rounded-xl bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)] space-y-2 text-[13.5px] text-[var(--iw-text)]">
+          <div className="font-bold text-[var(--iw-primary-deep)]">ขั้นตอนความปลอดภัยที่ระบบจะดำเนินการตามลำดับ:</div>
+          <ul className="list-disc pl-5 space-y-1 text-[var(--iw-text-secondary)]">
             <li>ตรวจสอบความพร้อมของระบบและยืนยันว่าไม่มี Database Migration ค้างรออนุมัติ</li>
             <li>สำรองฐานข้อมูล MySQL samchuk_attendance_v2 และไฟล์ระบบไว้นอก Git Repo ก่อน git pull</li>
             <li>ติดตั้ง Dependencies · Typecheck · Automated Tests · Build</li>
@@ -2930,51 +2936,51 @@ function AdminUsersAndAuditViews({
           className="space-y-4"
         >
           {migrationApprovalError && (
-            <div className="p-3.5 rounded-xl bg-[#FDF2F4] border border-[#E5B8BF] text-[#8E2837] text-[13.5px] font-medium">
+            <div className="p-3.5 rounded-xl bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/25 text-[var(--iw-danger-fg)] text-[13.5px] font-medium">
               {migrationApprovalError}
             </div>
           )}
 
-          <div className="p-4 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] space-y-2 text-[13px]">
+          <div className="p-4 rounded-xl bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)] space-y-2 text-[13px]">
             <div className="flex flex-wrap justify-between gap-2">
-              <span className="text-[#777287]">Target Commit ที่อนุมัติ:</span>
-              <span className="font-mono font-bold text-[#292638]">{targetCommitSha}</span>
+              <span className="text-[var(--iw-text-secondary)]">Target Commit ที่อนุมัติ:</span>
+              <span className="font-mono font-bold text-[var(--iw-text)]">{targetCommitSha}</span>
             </div>
             <div className="flex flex-wrap justify-between gap-2">
-              <span className="text-[#777287]">ฐานข้อมูลเป้าหมาย:</span>
-              <span className="font-mono font-bold text-[#292638]">
+              <span className="text-[var(--iw-text-secondary)]">ฐานข้อมูลเป้าหมาย:</span>
+              <span className="font-mono font-bold text-[var(--iw-text)]">
                 {migrationInfo?.backupPolicy?.databaseTarget || 'samchuk_attendance_v2'}
               </span>
             </div>
             <div className="flex flex-wrap justify-between gap-2">
-              <span className="text-[#777287]">การสำรองข้อมูลก่อนเริ่ม:</span>
-              <span className="font-semibold text-[#1F7A4D]">
+              <span className="text-[var(--iw-text-secondary)]">การสำรองข้อมูลก่อนเริ่ม:</span>
+              <span className="font-semibold text-[var(--iw-success-fg)]">
                 บังคับสำรอง MySQL นอก Git Repo ก่อน git pull และก่อนรัน Migration
               </span>
             </div>
             <div className="flex flex-wrap justify-between gap-2">
-              <span className="text-[#777287]">Migration ที่เคยติดตั้งแล้ว:</span>
-              <span className="font-mono text-[#292638]">
+              <span className="text-[var(--iw-text-secondary)]">Migration ที่เคยติดตั้งแล้ว:</span>
+              <span className="font-mono text-[var(--iw-text)]">
                 {appliedMigrations.map((m: any) => m.version).join(', ') || '—'}
               </span>
             </div>
           </div>
 
           <div className="space-y-2">
-            <div className="text-[13.5px] font-bold text-[#292638]">
-              รายการไฟล์ Migration ที่จะอนุมัติ ({pendingMigrations.length} ไฟล์):
+            <div className="text-[13.5px] font-bold text-[var(--iw-text)]">
+              รายการไฟล์ Migration ที่จะอนุมัติ ({pendingMigrations.length.toLocaleString('th-TH')} ไฟล์):
             </div>
             <div className="max-h-48 overflow-y-auto space-y-2 pr-1">
               {pendingMigrations.map((fname) => {
                 const detail = pendingMigrationDetails.find((d: any) => d.filename === fname);
                 return (
-                  <div key={fname} className="p-3 rounded-lg bg-white border border-[#E8E4EF] text-[12.5px] space-y-1">
-                    <div className="font-mono font-bold text-[#4E3978]">{fname}</div>
+                  <div key={fname} className="p-3 rounded-lg bg-[var(--iw-surface)] border border-[var(--iw-border)] text-[12.5px] space-y-1">
+                    <div className="font-mono font-bold text-[var(--iw-primary-deep)]">{fname}</div>
                     {detail && (
                       <>
-                        <div className="text-[#5B556B]">{detail.summaryText}</div>
+                        <div className="text-[var(--iw-text-secondary)]">{detail.summaryText}</div>
                         {detail.columnsAdded?.length > 0 && (
-                          <div className="font-mono text-[11.5px] text-[#777287]">
+                          <div className="font-mono text-[11.5px] text-[var(--iw-text-secondary)]">
                             คอลัมน์: {detail.columnsAdded.map((c: any) => `${c.table}.${c.column}`).join(', ')}
                           </div>
                         )}
@@ -2986,7 +2992,7 @@ function AdminUsersAndAuditViews({
             </div>
           </div>
 
-          <div className="p-3.5 rounded-xl bg-[#FFFBEB] border border-[#FCD34D] text-[#92400E] text-[13px] space-y-1">
+          <div className="p-3.5 rounded-xl bg-[var(--iw-warning-soft)] border border-[var(--iw-warning)]/30 text-[var(--iw-warning-fg)] text-[13px] space-y-1">
             <div className="font-bold">คำเตือนด้านความปลอดภัยของฐานข้อมูล:</div>
             <p>
               ระบบจะไม่ลบข้อมูลเดิมหรือรัน DROP/TRUNCATE และจะไม่ลดระดับ Schema อัตโนมัติหากเกิดข้อผิดพลาดหลังเริ่ม Migration
@@ -2994,14 +3000,14 @@ function AdminUsersAndAuditViews({
             </p>
           </div>
 
-          <label className="flex items-start gap-2.5 p-3 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] cursor-pointer">
+          <label className="flex items-start gap-2.5 p-3 rounded-xl bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)] cursor-pointer">
             <input
               type="checkbox"
               checked={migrationImpactAck}
               onChange={(e) => setMigrationImpactAck(e.target.checked)}
-              className="mt-1 h-4 w-4 accent-[#7C5CBF]"
+              className="mt-1 h-4 w-4 accent-[var(--iw-primary)]"
             />
-            <span className="text-[13.5px] text-[#292638]">
+            <span className="text-[13.5px] text-[var(--iw-text)]">
               ข้าพเจ้าได้ตรวจสอบรายการไฟล์ Migration ตาราง และคอลัมน์ที่จะเปลี่ยนแปลงแล้ว
               และยืนยันให้ระบบสำรองข้อมูลก่อนอัปเดตและรัน Migration ตามรายการข้างต้น
             </span>
@@ -3022,7 +3028,7 @@ function AdminUsersAndAuditViews({
             />
           </div>
 
-          <div className="flex flex-col sm:flex-row justify-end gap-2.5 pt-3 border-t border-[#E8E4EF]">
+          <div className="flex flex-col sm:flex-row justify-end gap-2.5 pt-3 border-t border-[var(--iw-border)]">
             <button
               type="button"
               disabled={deployRunning}
@@ -3058,7 +3064,7 @@ function AdminUsersAndAuditViews({
         onClose={() => setDeployProgressOpen(false)}
         details={
           lastDeployOutput ? (
-            <pre className="p-3 rounded-lg bg-[#292638] text-[#F8F7FC] font-mono text-[11.5px] overflow-x-auto max-h-48">
+            <pre className="p-3 rounded-lg bg-slate-950 text-slate-100 border border-[var(--iw-border)] font-mono text-[11.5px] overflow-x-auto max-h-48">
               {lastDeployOutput}
             </pre>
           ) : undefined

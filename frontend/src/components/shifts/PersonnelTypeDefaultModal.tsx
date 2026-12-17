@@ -313,7 +313,7 @@ export function PersonnelTypeDefaultModal({
               type="button"
               disabled={saving}
               onClick={handleRequestClose}
-              className="h-10 px-4 rounded-lg border border-[#D8D1E6] bg-white hover:bg-[#F8F7FC] disabled:opacity-50 text-[#292638] text-[13.5px] font-semibold transition-colors"
+              className="ent-btn-secondary h-10 px-4 text-[13.5px]"
             >
               ยกเลิก
             </button>
@@ -321,7 +321,7 @@ export function PersonnelTypeDefaultModal({
               type="submit"
               form="personnel-type-default-modal-form"
               disabled={saving}
-              className="h-10 px-5 rounded-lg bg-[#8066B5] hover:bg-[#6E54A3] disabled:opacity-60 text-white text-[13.5px] font-semibold inline-flex items-center justify-center gap-2 transition-colors shadow-xs"
+              className="ent-btn-primary h-10 px-5 text-[13.5px]"
             >
               {saving ? (
                 <>
@@ -347,16 +347,16 @@ export function PersonnelTypeDefaultModal({
           {submitError && <ErrorBanner error={submitError} />}
 
           {/* สรุปสถานะปัจจุบัน */}
-          <div className="rounded-lg border border-[#E8E4EF] bg-[#F8F7FC] px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="rounded-lg border border-[var(--iw-border)] bg-[var(--iw-surface-subtle)] px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
-              <div className="text-[12px] font-semibold text-[#777287]">กะเริ่มต้นปัจจุบัน</div>
-              <div className="text-[13.5px] font-bold text-[#292638] mt-0.5">
+              <div className="text-[12px] font-semibold text-[var(--iw-text-secondary)]">กะเริ่มต้นปัจจุบัน</div>
+              <div className="text-[13.5px] font-bold text-[var(--iw-text)] mt-0.5">
                 {previousShiftName ? previousShiftName : 'ยังไม่กำหนดกะเริ่มต้น'}
               </div>
             </div>
             <div className="text-left sm:text-right">
-              <div className="text-[12px] font-semibold text-[#777287]">วันทำงานที่มีผลเดิม</div>
-              <div className="text-[13px] font-semibold text-[#4E3978] mt-0.5">
+              <div className="text-[12px] font-semibold text-[var(--iw-text-secondary)]">วันทำงานที่มีผลเดิม</div>
+              <div className="text-[13px] font-semibold text-[var(--iw-primary-deep)] mt-0.5">
                 {previousShiftName
                   ? formatDefaultWorkdaysThai(rule?.default_workdays)
                   : '—'}
@@ -369,7 +369,7 @@ export function PersonnelTypeDefaultModal({
             <div>
               <label
                 htmlFor="ptd-type-name"
-                className="block text-[13px] font-semibold text-[#292638] mb-1.5"
+                className="block text-[13px] font-semibold text-[var(--iw-text)] mb-1.5"
               >
                 ชื่อประเภทบุคลากร <RequiredMark />
               </label>
@@ -384,14 +384,14 @@ export function PersonnelTypeDefaultModal({
                     setFieldErrors((prev) => ({ ...prev, personnelTypeName: undefined }));
                   }
                 }}
-                className={`w-full h-10 px-3 rounded-lg border bg-white text-[13.5px] text-[#292638] focus:outline-none focus:ring-2 ${
+                className={`w-full h-10 px-3 rounded-lg border bg-[var(--iw-surface)] text-[13.5px] text-[var(--iw-text)] focus:outline-none focus:ring-2 ${
                   fieldErrors.personnelTypeName
-                    ? 'border-[#C74455] focus:ring-[#C74455]/20'
-                    : 'border-[#D8D1E6] focus:border-[#8066B5] focus:ring-[#8066B5]/20'
+                    ? 'border-[var(--iw-danger)] focus:ring-[var(--iw-danger)]/20'
+                    : 'border-[var(--iw-border-strong)] focus:border-[var(--iw-primary)] focus:ring-[var(--iw-primary)]/20'
                 }`}
               />
               {fieldErrors.personnelTypeName && (
-                <p className="text-[12px] text-[#C74455] font-medium mt-1" role="alert">
+                <p className="text-[12px] text-[var(--iw-danger-fg)] font-medium mt-1" role="alert">
                   {fieldErrors.personnelTypeName}
                 </p>
               )}
@@ -400,7 +400,7 @@ export function PersonnelTypeDefaultModal({
             <div>
               <label
                 htmlFor="ptd-effective-from"
-                className="block text-[13px] font-semibold text-[#292638] mb-1.5"
+                className="block text-[13px] font-semibold text-[var(--iw-text)] mb-1.5"
               >
                 วันที่มีผลบังคับใช้ <RequiredMark />
               </label>
@@ -415,14 +415,14 @@ export function PersonnelTypeDefaultModal({
                     setFieldErrors((prev) => ({ ...prev, effectiveFrom: undefined }));
                   }
                 }}
-                className={`w-full h-10 px-3 rounded-lg border bg-white text-[13.5px] font-mono tabular-nums text-[#292638] focus:outline-none focus:ring-2 ${
+                className={`w-full h-10 px-3 rounded-lg border bg-[var(--iw-surface)] text-[13.5px] font-mono tabular-nums text-[var(--iw-text)] focus:outline-none focus:ring-2 ${
                   fieldErrors.effectiveFrom
-                    ? 'border-[#C74455] focus:ring-[#C74455]/20'
-                    : 'border-[#D8D1E6] focus:border-[#8066B5] focus:ring-[#8066B5]/20'
+                    ? 'border-[var(--iw-danger)] focus:ring-[var(--iw-danger)]/20'
+                    : 'border-[var(--iw-border-strong)] focus:border-[var(--iw-primary)] focus:ring-[var(--iw-primary)]/20'
                 }`}
               />
               {fieldErrors.effectiveFrom && (
-                <p className="text-[12px] text-[#C74455] font-medium mt-1" role="alert">
+                <p className="text-[12px] text-[var(--iw-danger-fg)] font-medium mt-1" role="alert">
                   {fieldErrors.effectiveFrom}
                 </p>
               )}
@@ -433,9 +433,9 @@ export function PersonnelTypeDefaultModal({
           <div className="space-y-2">
             <label
               htmlFor="ptd-default-shift"
-              className="text-[13px] font-bold text-[#4E3978] flex items-center gap-1.5"
+              className="text-[13px] font-bold text-[var(--iw-primary-deep)] flex items-center gap-1.5"
             >
-              <Clock className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
+              <Clock className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
               <span>เลือกแม่แบบกะเริ่มต้นสำหรับประเภทบุคลากรนี้</span>
             </label>
             <select
@@ -455,7 +455,7 @@ export function PersonnelTypeDefaultModal({
                 }));
                 if (submitError) setSubmitError(null);
               }}
-              className="w-full h-10 px-3 rounded-lg border border-[#D8D1E6] bg-white text-[13.5px] text-[#292638] focus:outline-none focus:border-[#8066B5] focus:ring-2 focus:ring-[#8066B5]/20"
+              className="ent-input w-full"
             >
               <option value="">-- ไม่กำหนดกะเริ่มต้น (ต้องจัดตารางเวรรายบุคคล) --</option>
               {activeShifts.map((s) => (
@@ -467,22 +467,22 @@ export function PersonnelTypeDefaultModal({
             </select>
 
             {selectedShift ? (
-              <div className="rounded-lg border border-[#D8D1E6] bg-[#F1ECFA]/60 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[12.5px]">
-                <div className="flex items-center gap-2 text-[#4E3978] font-semibold">
-                  <CheckCircle2 className="w-4 h-4 text-[#8066B5] shrink-0" aria-hidden="true" />
+              <div className="rounded-lg border border-[var(--iw-border-strong)] bg-[var(--iw-primary-soft)] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[12.5px]">
+                <div className="flex items-center gap-2 text-[var(--iw-primary-deep)] font-semibold">
+                  <CheckCircle2 className="w-4 h-4 text-[var(--iw-primary)] shrink-0" aria-hidden="true" />
                   <span>
                     {cleanShiftDisplayName(selectedShift.shift_name)} ({selectedShift.shift_code})
                   </span>
                 </div>
-                <span className="font-mono tabular-nums text-[#292638] font-semibold">
+                <span className="font-mono tabular-nums text-[var(--iw-text)] font-semibold">
                   {selectedShift.start_time}–{selectedShift.end_time} น. · ผ่อนผัน{' '}
                   {selectedShift.grace_minutes} นาที · ตัดรอบ {selectedShift.cutoff_time} น.
                 </span>
               </div>
             ) : (
-              <p className="text-[12px] text-[#777287] leading-relaxed">
+              <p className="text-[12px] text-[var(--iw-text-secondary)] leading-relaxed">
                 เมื่อเลือก “ไม่กำหนดกะเริ่มต้น” บุคลากรในประเภทนี้จะแสดงสถานะ{' '}
-                <strong className="text-[#292638]">“ยังไม่กำหนดกะ”</strong> ในวันที่ไม่มีตารางเวรรายบุคคล
+                <strong className="text-[var(--iw-text)]">“ยังไม่กำหนดกะ”</strong> ในวันที่ไม่มีตารางเวรรายบุคคล
                 และระบบจะไม่คำนวณเป็น NO_SCAN หรือ LATE โดยอัตโนมัติ
               </p>
             )}
@@ -492,19 +492,19 @@ export function PersonnelTypeDefaultModal({
           <div
             className={`rounded-xl border p-4 space-y-3 ${
               values.defaultShiftId === null
-                ? 'border-[#E8E4EF] bg-[#FAF9FD] opacity-65'
+                ? 'border-[var(--iw-border)] bg-[var(--iw-surface-subtle)] opacity-65'
                 : fieldErrors.defaultWorkdays
-                  ? 'border-[#C74455] bg-[#FFFBFB]'
-                  : 'border-[#D8D1E6] bg-[#F8F7FC]'
+                  ? 'border-[var(--iw-danger)] bg-[var(--iw-danger-soft)]'
+                  : 'border-[var(--iw-border-strong)] bg-[var(--iw-surface-subtle)]'
             }`}
           >
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div className="text-[13px] font-bold text-[#292638] flex items-center gap-1.5">
-                <CalendarDays className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
+              <div className="text-[13px] font-bold text-[var(--iw-text)] flex items-center gap-1.5">
+                <CalendarDays className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
                 <span>วันทำงานที่ให้ใช้กะเริ่มต้น</span>
               </div>
               {values.defaultShiftId !== null && (
-                <span className="text-[12px] font-semibold text-[#4E3978]">
+                <span className="text-[12px] font-semibold text-[var(--iw-primary-deep)]">
                   ที่เลือก: {currentWorkdaysLabel}
                 </span>
               )}
@@ -522,8 +522,8 @@ export function PersonnelTypeDefaultModal({
                     onClick={() => applyWorkdayPreset(preset.days)}
                     className={`h-8 px-3 rounded-lg text-[12px] font-semibold border transition-colors ${
                       isSelected && values.defaultShiftId !== null
-                        ? 'bg-[#8066B5] border-[#8066B5] text-white'
-                        : 'bg-white border-[#D8D1E6] text-[#292638] hover:border-[#8066B5] hover:bg-[#F1ECFA]/40'
+                        ? 'bg-[var(--iw-primary)] border-[var(--iw-primary)] text-white'
+                        : 'bg-[var(--iw-surface)] border-[var(--iw-border-strong)] text-[var(--iw-text)] hover:border-[var(--iw-primary)] hover:bg-[var(--iw-primary-soft)]'
                     } disabled:opacity-50 disabled:cursor-not-allowed`}
                   >
                     {preset.label}
@@ -545,8 +545,8 @@ export function PersonnelTypeDefaultModal({
                     aria-pressed={checked}
                     className={`h-10 rounded-lg border text-[13px] font-semibold transition-colors ${
                       checked && values.defaultShiftId !== null
-                        ? 'bg-[#F1ECFA] border-[#8066B5] text-[#4E3978]'
-                        : 'bg-white border-[#D8D1E6] text-[#777287] hover:border-[#8066B5]/60'
+                        ? 'bg-[var(--iw-primary-soft)] border-[var(--iw-primary)] text-[var(--iw-primary-deep)]'
+                        : 'bg-[var(--iw-surface)] border-[var(--iw-border-strong)] text-[var(--iw-text-secondary)] hover:border-[var(--iw-primary)]/60'
                     } disabled:opacity-50 disabled:cursor-not-allowed`}
                     title={day.fullLabel}
                   >
@@ -557,11 +557,11 @@ export function PersonnelTypeDefaultModal({
             </div>
 
             {fieldErrors.defaultWorkdays ? (
-              <p className="text-[12px] text-[#C74455] font-medium" role="alert">
+              <p className="text-[12px] text-[var(--iw-danger-fg)] font-medium" role="alert">
                 {fieldErrors.defaultWorkdays}
               </p>
             ) : (
-              <p className="text-[11.5px] text-[#777287] leading-relaxed">
+              <p className="text-[11.5px] text-[var(--iw-text-secondary)] leading-relaxed">
                 วันที่ไม่อยู่ในวันทำงานที่เลือก วันหยุดราชการ วันหยุดเฉพาะบุคคล และวันที่ยกเลิกเวร
                 จะไม่ถูกนำกะเริ่มต้นไปทับ (ยกเว้นมีการจัดตารางเวรรายบุคคลโดยเฉพาะ)
               </p>
@@ -572,9 +572,9 @@ export function PersonnelTypeDefaultModal({
           <div>
             <label
               htmlFor="ptd-reason"
-              className="text-[13px] font-semibold text-[#292638] mb-1.5 flex items-center gap-1.5"
+              className="text-[13px] font-semibold text-[var(--iw-text)] mb-1.5 flex items-center gap-1.5"
             >
-              <SlidersHorizontal className="w-3.5 h-3.5 text-[#8066B5]" aria-hidden="true" />
+              <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--iw-primary)]" aria-hidden="true" />
               <span>เหตุผลในการเปลี่ยนแปลง (บันทึกผู้แก้ไขและเวลาลง Audit Log — ไม่บังคับ)</span>
             </label>
             <input
@@ -585,13 +585,13 @@ export function PersonnelTypeDefaultModal({
               value={values.reason}
               onChange={(e) => setValues((prev) => ({ ...prev, reason: e.target.value }))}
               placeholder="เช่น ปรับกะเริ่มต้นกลุ่มข้าราชการเป็นเวรราชการ จันทร์–ศุกร์"
-              className="w-full h-10 px-3 rounded-lg border border-[#D8D1E6] bg-white text-[13px] text-[#292638] focus:outline-none focus:border-[#8066B5] focus:ring-2 focus:ring-[#8066B5]/20"
+              className="ent-input w-full"
             />
           </div>
 
           {/* ข้อความยืนยันความปลอดภัยต่อข้อมูลย้อนหลัง */}
-          <div className="rounded-lg border border-[#D8D1E6] bg-[#FAF9FD] px-3.5 py-2.5 flex items-start gap-2.5 text-[12px] text-[#5D576E] leading-relaxed">
-            <ShieldCheck className="w-4 h-4 text-[#8066B5] shrink-0 mt-0.5" aria-hidden="true" />
+          <div className="rounded-lg border border-[var(--iw-border)] bg-[var(--iw-surface-subtle)] px-3.5 py-2.5 flex items-start gap-2.5 text-[12px] text-[var(--iw-text-secondary)] leading-relaxed">
+            <ShieldCheck className="w-4 h-4 text-[var(--iw-primary)] shrink-0 mt-0.5" aria-hidden="true" />
             <span>
               การเปลี่ยนกะเริ่มต้นจะไม่ลบแม่แบบกะเดิม ไม่แก้ไขตารางเวรรายบุคคลย้อนหลัง
               ไม่ปรับผลเวลาทำงานที่ประมวลผลแล้วโดยอัตโนมัติ และไม่แก้ไขข้อมูลสแกนดิบ

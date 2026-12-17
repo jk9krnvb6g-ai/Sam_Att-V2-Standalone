@@ -24,6 +24,7 @@ import {
   Info,
   Loader2,
   Inbox,
+  BookmarkCheck,
 } from 'lucide-react';
 import {
   type PeriodMode,
@@ -31,7 +32,7 @@ import {
   getCurrentBangkokDateParts,
 } from '../../utils/thaiFormat.ts';
 
-export type PageSizeOption = 10 | 50 | 100 | 'ALL';
+export type PageSizeOption = 10 | 25 | 50 | 100 | 'ALL';
 
 /* -------------------------------------------------------------------------- */
 /* 1. PageHeader — ป้องกันการบีบหัวข้อแม้มีหลายปุ่มในหน้านั้น                    */
@@ -129,6 +130,7 @@ export type StatusTone =
   | 'success'
   | 'warning'
   | 'danger'
+  | 'special'
   | 'info'
   | 'brand'
   | 'primary'
@@ -157,20 +159,23 @@ export function StatusBadge({
       'bg-[var(--iw-warning-soft)] text-[var(--iw-warning-fg)] border-[var(--iw-warning)]/30',
     danger:
       'bg-[var(--iw-danger-soft)] text-[var(--iw-danger-fg)] border-[var(--iw-danger)]/25',
+    special:
+      'bg-[var(--iw-special-soft)] text-[var(--iw-special-fg)] border-[var(--iw-special)]/25',
     info: 'bg-[var(--iw-info-soft)] text-[var(--iw-info-fg)] border-[var(--iw-info)]/25',
     brand:
       'bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)] border-[var(--iw-primary)]/25',
     neutral:
-      'bg-[var(--iw-surface-subtle)] text-[var(--iw-text-secondary)] border-[var(--iw-border)]',
+      'bg-[var(--iw-neutral-soft)] text-[var(--iw-neutral-fg)] border-[var(--iw-border)]',
   };
 
   const dotColors: Record<Exclude<StatusTone, 'primary'>, string> = {
     success: 'bg-[var(--iw-success)]',
     warning: 'bg-[var(--iw-warning)]',
     danger: 'bg-[var(--iw-danger)]',
+    special: 'bg-[var(--iw-special)]',
     info: 'bg-[var(--iw-info)]',
     brand: 'bg-[var(--iw-primary)]',
-    neutral: 'bg-[var(--iw-text-secondary)]',
+    neutral: 'bg-[var(--iw-neutral)]',
   };
 
   const DefaultIcon =
@@ -180,9 +185,11 @@ export function StatusBadge({
         ? AlertTriangle
         : normalizedTone === 'danger'
           ? AlertCircle
-          : normalizedTone === 'info'
-            ? Info
-            : null;
+          : normalizedTone === 'special'
+            ? BookmarkCheck
+            : normalizedTone === 'info'
+              ? Info
+              : null;
 
   return (
     <span
@@ -215,7 +222,7 @@ export interface MetricStripItem {
   unit?: string;
   sublabel?: React.ReactNode;
   subtext?: React.ReactNode;
-  tone?: 'default' | 'neutral' | 'brand' | 'primary' | 'success' | 'warning' | 'danger' | 'info';
+  tone?: 'default' | 'neutral' | 'brand' | 'primary' | 'success' | 'warning' | 'danger' | 'special' | 'info';
   icon?: React.ReactNode;
   onClick?: () => void;
   actionHint?: string;
@@ -238,12 +245,13 @@ export function MetricStrip({
           ? 'grid-cols-1 sm:grid-cols-2 xl:grid-cols-4'
           : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5';
 
-  const valueColor: Record<'default' | 'brand' | 'success' | 'warning' | 'danger' | 'info', string> = {
+  const valueColor: Record<'default' | 'brand' | 'success' | 'warning' | 'danger' | 'special' | 'info', string> = {
     default: 'text-[var(--iw-text)]',
     brand: 'text-[var(--iw-primary-deep)]',
     success: 'text-[var(--iw-success-fg)]',
     warning: 'text-[var(--iw-warning-fg)]',
     danger: 'text-[var(--iw-danger-fg)]',
+    special: 'text-[var(--iw-special-fg)]',
     info: 'text-[var(--iw-info-fg)]',
   };
 
@@ -395,10 +403,10 @@ export function TabBar<T extends string>({
               <span>{tab.label}</span>
               {badgeVal !== undefined && (
                 <span
-                  className={`font-mono text-[11.5px] px-1.5 py-0.5 rounded ${
+                  className={`font-mono text-[11.5px] px-1.5 py-0.5 rounded tabular-nums ${
                     active
                       ? 'bg-white/20 text-white'
-                      : 'bg-white text-[#4E3978] border border-[#E8E4EF]'
+                      : 'bg-[var(--iw-surface)] text-[var(--iw-primary-deep)] border border-[var(--iw-border)]'
                   }`}
                 >
                   {badgeVal}
@@ -429,7 +437,7 @@ export function TabBar<T extends string>({
           >
             {tab.icon && (
               <span
-                className={active ? 'text-[#8066B5]' : 'text-[#777287]'}
+                className={active ? 'text-[var(--iw-primary)]' : 'text-[var(--iw-text-secondary)]'}
                 aria-hidden="true"
               >
                 {tab.icon}
@@ -438,10 +446,10 @@ export function TabBar<T extends string>({
             <span>{tab.label}</span>
             {badgeVal !== undefined && (
               <span
-                className={`font-mono text-[11.5px] px-1.5 py-0.5 rounded ${
+                className={`font-mono text-[11.5px] px-1.5 py-0.5 rounded tabular-nums ${
                   active
-                    ? 'bg-[#E9DFF5] text-[#4E3978]'
-                    : 'bg-[#F8F7FC] text-[#777287] border border-[#E8E4EF]'
+                    ? 'bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)]'
+                    : 'bg-[var(--iw-surface-subtle)] text-[var(--iw-text-secondary)] border border-[var(--iw-border)]'
                 }`}
               >
                 {badgeVal}
@@ -484,7 +492,7 @@ export function EmptyState({
 
 export function RequiredMark() {
   return (
-    <span className="text-[#C74455] ml-1 font-bold" title="ข้อมูลจำเป็นต้องกรอก" aria-hidden="true">
+    <span className="text-[var(--iw-danger-fg)] ml-1 font-bold" title="ข้อมูลจำเป็นต้องกรอก" aria-hidden="true">
       *
     </span>
   );
@@ -502,12 +510,12 @@ export function TableEmptyState({
   return (
     <tr>
       <td colSpan={colSpan} className="py-12 px-4 sm:px-6 text-center">
-        <div className="flex flex-col items-center justify-center gap-2 text-[#777287]">
-          <div className="w-11 h-11 rounded-full bg-[#F1ECFA] flex items-center justify-center text-[#8066B5]">
+        <div className="flex flex-col items-center justify-center gap-2 text-[var(--iw-text-secondary)]">
+          <div className="w-11 h-11 rounded-full bg-[var(--iw-primary-soft)] flex items-center justify-center text-[var(--iw-primary)]">
             <Inbox className="w-5 h-5" aria-hidden="true" />
           </div>
-          <div className="text-[15px] font-semibold text-[#292638] mt-1">{title}</div>
-          <div className="text-[13.5px] text-[#777287] max-w-md">{description}</div>
+          <div className="text-[15px] font-semibold text-[var(--iw-text)] mt-1">{title}</div>
+          <div className="text-[13.5px] text-[var(--iw-text-secondary)] max-w-md">{description}</div>
         </div>
       </td>
     </tr>
@@ -543,14 +551,14 @@ export function TableLoadingSkeleton({
       aria-busy="true"
       aria-label="กำลังโหลดข้อมูล"
     >
-      <div className="h-4 w-48 bg-[#E9DFF5] rounded animate-pulse" />
+      <div className="h-4 w-48 bg-[var(--iw-border)] rounded animate-pulse" />
       <div className="space-y-2.5 pt-2">
         {Array.from({ length: rows }).map((_, rIdx) => (
           <div key={rIdx} className={`grid gap-3 ${gridColsClass}`}>
             {Array.from({ length: colCount }).map((__, cIdx) => (
               <div
                 key={cIdx}
-                className="h-7 bg-[#F1ECFA] rounded-md animate-pulse"
+                className="h-7 bg-[var(--iw-surface-2)] rounded-md animate-pulse"
               />
             ))}
           </div>
@@ -623,27 +631,27 @@ export function SharedModal({
       aria-labelledby="shared-modal-title"
     >
       <div
-        className={`bg-white border border-[#E8E4EF] w-full ${maxWidthClass} max-h-[92vh] sm:max-h-[90vh] sm:rounded-xl rounded-t-2xl shadow-xl flex flex-col overflow-hidden`}
+        className={`bg-[var(--iw-surface)] border border-[var(--iw-border)] w-full ${maxWidthClass} max-h-[92vh] sm:max-h-[90vh] sm:rounded-xl rounded-t-2xl shadow-xl flex flex-col overflow-hidden text-[var(--iw-text)]`}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-4 sm:px-6 py-4 bg-[#F8F7FC] border-b border-[#E8E4EF] flex items-start justify-between gap-3 shrink-0">
+        <div className="px-4 sm:px-6 py-4 bg-[var(--iw-surface-2)] border-b border-[var(--iw-border)] flex items-start justify-between gap-3 shrink-0">
           <div className="space-y-1 min-w-0">
             {kickerText && (
-              <div className="text-[12px] font-semibold text-[#8066B5]">{kickerText}</div>
+              <div className="text-[12px] font-semibold text-[var(--iw-primary)]">{kickerText}</div>
             )}
             <h3
               id="shared-modal-title"
-              className="text-[17px] sm:text-[18px] font-bold text-[#292638] tracking-tight"
+              className="text-[17px] sm:text-[18px] font-bold text-[var(--iw-text)] tracking-tight"
             >
               {title}
             </h3>
-            {subtitle && <p className="text-[13px] text-[#777287]">{subtitle}</p>}
+            {subtitle && <p className="text-[13px] text-[var(--iw-text-secondary)]">{subtitle}</p>}
           </div>
           <button
             type="button"
             onClick={onClose}
             disabled={disableEscapeClose}
-            className="p-2 rounded-lg text-[#777287] hover:text-[#292638] hover:bg-[#E9DFF5] disabled:opacity-40 transition-colors shrink-0 cursor-pointer"
+            className="p-2 rounded-lg text-[var(--iw-text-secondary)] hover:text-[var(--iw-text)] hover:bg-[var(--iw-primary-soft)] disabled:opacity-40 transition-colors shrink-0 cursor-pointer"
             title="ปิดหน้าต่าง (Esc)"
             aria-label="ปิดหน้าต่าง"
           >
@@ -654,8 +662,8 @@ export function SharedModal({
         <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-5 text-[14px]">{children}</div>
 
         {!hideFooter && (
-          <div className="px-4 sm:px-6 py-3.5 bg-[#F8F7FC] border-t border-[#E8E4EF] flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 shrink-0">
-            <span className="hidden sm:inline text-[12.5px] text-[#777287]">
+          <div className="px-4 sm:px-6 py-3.5 bg-[var(--iw-surface-2)] border-t border-[var(--iw-border)] flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 shrink-0">
+            <span className="hidden sm:inline text-[12.5px] text-[var(--iw-text-secondary)]">
               {footerHint ?? 'กดปุ่ม Esc เพื่อปิดหน้าต่าง'}
             </span>
             <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center gap-2.5 w-full sm:w-auto sm:ml-auto">
@@ -861,7 +869,7 @@ export function CenteredModal({
   return (
     <div
       data-testid={`${testId}-backdrop`}
-      className="fixed inset-0 z-50 bg-[#292638]/45 backdrop-blur-[1px] flex items-center justify-center p-2 sm:p-5"
+      className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[1px] flex items-center justify-center p-2 sm:p-5"
       onClick={requestClose}
     >
       <div
@@ -871,28 +879,28 @@ export function CenteredModal({
         aria-labelledby={titleId}
         tabIndex={-1}
         data-testid={testId}
-        className={`bg-[var(--surface-card)] border border-[var(--border-subtle)] w-full ${maxWidthClass} ${maxHeightClass} rounded-xl shadow-2xl flex flex-col overflow-hidden outline-none`}
+        className={`bg-[var(--iw-surface)] border border-[var(--iw-border)] w-full ${maxWidthClass} ${maxHeightClass} rounded-xl shadow-2xl flex flex-col overflow-hidden outline-none text-[var(--iw-text)]`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Sticky Header */}
         <header
           data-testid={`${testId}-header`}
-          className="px-4 sm:px-6 py-4 bg-[var(--bg-canvas)] border-b border-[var(--border-subtle)] flex items-start justify-between gap-3 shrink-0"
+          className="px-4 sm:px-6 py-4 bg-[var(--iw-surface-2)] border-b border-[var(--iw-border)] flex items-start justify-between gap-3 shrink-0"
         >
           <div className="space-y-1 min-w-0">
             {kickerText && (
-              <div className="text-[12px] font-semibold text-[var(--brand-primary)]">
+              <div className="text-[12px] font-semibold text-[var(--iw-primary)]">
                 {kickerText}
               </div>
             )}
             <h3
               id={titleId}
-              className="text-[17px] sm:text-[18.5px] font-bold text-[var(--text-primary)] tracking-tight"
+              className="text-[17px] sm:text-[18.5px] font-bold text-[var(--iw-text)] tracking-tight"
             >
               {title}
             </h3>
             {subtitle && (
-              <p className="text-[13px] text-[var(--text-secondary)]">{subtitle}</p>
+              <p className="text-[13px] text-[var(--iw-text-secondary)]">{subtitle}</p>
             )}
           </div>
           <button
@@ -900,7 +908,7 @@ export function CenteredModal({
             data-testid={`${testId}-close-btn`}
             onClick={requestClose}
             disabled={disableClose}
-            className="p-2 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--lavender-light)] disabled:opacity-40 transition-colors shrink-0 cursor-pointer"
+            className="p-2 rounded-lg text-[var(--iw-text-secondary)] hover:text-[var(--iw-text)] hover:bg-[var(--iw-primary-soft)] disabled:opacity-40 transition-colors shrink-0 cursor-pointer"
             title="ปิดหน้าต่าง (Esc)"
             aria-label="ปิดหน้าต่าง"
           >
@@ -914,7 +922,7 @@ export function CenteredModal({
             role="alertdialog"
             aria-modal="false"
             data-testid={`${testId}-dirty-confirm`}
-            className="px-4 sm:px-6 py-3 bg-[var(--status-warning-bg)] border-b border-[#B87516]/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0"
+            className="px-4 sm:px-6 py-3 bg-[var(--iw-warning-soft)] border-b border-[var(--iw-warning)]/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0"
           >
             <div className="flex items-start gap-2.5 text-[13px] text-[var(--text-primary)]">
               <AlertTriangle className="w-4.5 h-4.5 text-[var(--status-warning)] shrink-0 mt-0.5" aria-hidden="true" />
@@ -1015,33 +1023,33 @@ export function SlideOverDrawer({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-[#292638]/35 backdrop-blur-xs flex justify-end"
+      className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-xs flex justify-end"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
       aria-labelledby="slide-drawer-title"
     >
       <div
-        className="bg-white border-l border-[#E8E4EF] w-full max-w-xl h-full shadow-xl flex flex-col overflow-hidden"
+        className="bg-[var(--iw-surface)] border-l border-[var(--iw-border)] w-full max-w-xl h-full shadow-xl flex flex-col overflow-hidden text-[var(--iw-text)]"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-4 sm:px-6 py-4 bg-[#F8F7FC] border-b border-[#E8E4EF] flex items-start justify-between gap-3 shrink-0">
+        <div className="px-4 sm:px-6 py-4 bg-[var(--iw-surface-2)] border-b border-[var(--iw-border)] flex items-start justify-between gap-3 shrink-0">
           <div className="space-y-1 min-w-0">
             {kickerText && (
-              <div className="text-[12px] font-semibold text-[#8066B5]">{kickerText}</div>
+              <div className="text-[12px] font-semibold text-[var(--iw-primary)]">{kickerText}</div>
             )}
             <h3
               id="slide-drawer-title"
-              className="text-[17.5px] sm:text-[18.5px] font-bold text-[#292638] tracking-tight"
+              className="text-[17.5px] sm:text-[18.5px] font-bold text-[var(--iw-text)] tracking-tight"
             >
               {title}
             </h3>
-            {subtitle && <p className="text-[13px] text-[#777287]">{subtitle}</p>}
+            {subtitle && <p className="text-[13px] text-[var(--iw-text-secondary)]">{subtitle}</p>}
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-2 rounded-lg text-[#777287] hover:text-[#292638] hover:bg-[#E9DFF5] transition-colors shrink-0 cursor-pointer"
+            className="p-2 rounded-lg text-[var(--iw-text-secondary)] hover:text-[var(--iw-text)] hover:bg-[var(--iw-primary-soft)] transition-colors shrink-0 cursor-pointer"
             title="ปิดแผงรายละเอียด (Esc)"
             aria-label="ปิดแผงรายละเอียด"
           >
@@ -1051,8 +1059,8 @@ export function SlideOverDrawer({
 
         <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-5 text-[14px]">{children}</div>
 
-        <div className="px-4 sm:px-6 py-3.5 bg-[#F8F7FC] border-t border-[#E8E4EF] flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 shrink-0">
-          <span className="hidden sm:inline text-[12.5px] text-[#777287]">
+        <div className="px-4 sm:px-6 py-3.5 bg-[var(--iw-surface-2)] border-t border-[var(--iw-border)] flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 shrink-0">
+          <span className="hidden sm:inline text-[12.5px] text-[var(--iw-text-secondary)]">
             กดปุ่ม Esc เพื่อปิดแผงรายละเอียด
           </span>
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full sm:w-auto sm:ml-auto">
@@ -1095,18 +1103,18 @@ export function SortableHeader({
       scope="col"
       aria-sort={isActive ? (sortDir === 'ASC' ? 'ascending' : 'descending') : 'none'}
       onClick={() => onSort(sortKey)}
-      className="py-3 px-4 text-[13px] font-semibold cursor-pointer select-none hover:bg-[#F1ECFA]/70 transition-colors whitespace-nowrap"
+      className="py-2.5 px-3.5 text-[12.5px] font-semibold cursor-pointer select-none hover:bg-[var(--iw-surface-hover)] transition-colors whitespace-nowrap"
     >
       <div className={`inline-flex items-center gap-1.5 w-full ${justifyClass}`}>
-        <span className={isActive ? 'text-[#4E3978] font-bold' : 'text-[#292638]'}>{label}</span>
+        <span className={isActive ? 'text-[var(--iw-primary-deep)] font-bold' : 'text-[var(--iw-text-secondary)]'}>{label}</span>
         {isActive ? (
           sortDir === 'ASC' ? (
-            <ArrowUp className="w-3.5 h-3.5 text-[#8066B5] shrink-0" aria-hidden="true" />
+            <ArrowUp className="w-3.5 h-3.5 text-[var(--iw-primary)] shrink-0" aria-hidden="true" />
           ) : (
-            <ArrowDown className="w-3.5 h-3.5 text-[#8066B5] shrink-0" aria-hidden="true" />
+            <ArrowDown className="w-3.5 h-3.5 text-[var(--iw-primary)] shrink-0" aria-hidden="true" />
           )
         ) : (
-          <ArrowUpDown className="w-3.5 h-3.5 text-[#777287]/60 shrink-0" aria-hidden="true" />
+          <ArrowUpDown className="w-3.5 h-3.5 text-[var(--iw-text-muted)]/70 shrink-0" aria-hidden="true" />
         )}
       </div>
     </th>
@@ -1136,6 +1144,7 @@ export function TablePaginationBar({
 
   const pageOptions: { label: string; value: PageSizeOption }[] = [
     { label: '10', value: 10 },
+    { label: '25', value: 25 },
     { label: '50', value: 50 },
     { label: '100', value: 100 },
     { label: 'ทั้งหมด', value: 'ALL' },
@@ -1262,7 +1271,7 @@ export function PeriodFilterBar({
   return (
     <div className="his-surface px-4 py-3 flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3">
       <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2.5">
-        <div className="grid grid-cols-2 sm:inline-flex items-center p-1 bg-[#F1ECFA] border border-[#E8E4EF] rounded-lg gap-1 sm:gap-0.5">
+        <div className="grid grid-cols-2 sm:inline-flex items-center p-1 bg-[var(--iw-primary-soft)] border border-[var(--iw-border)] rounded-lg gap-1 sm:gap-0.5">
           {modes.map((m) => (
             <button
               key={m.key}
@@ -1270,8 +1279,8 @@ export function PeriodFilterBar({
               onClick={() => onModeChange(m.key)}
               className={`px-3 py-1.5 text-[13px] font-semibold rounded-md transition-colors text-center whitespace-nowrap cursor-pointer ${
                 mode === m.key
-                  ? 'bg-[#8066B5] text-white'
-                  : 'text-[#777287] hover:text-[#292638]'
+                  ? 'bg-[var(--iw-primary)] text-white shadow-xs'
+                  : 'text-[var(--iw-text-secondary)] hover:text-[var(--iw-text)]'
               }`}
             >
               {m.label}
@@ -1330,7 +1339,7 @@ export function PeriodFilterBar({
               onChange={(e) => onCustomFromChange(e.target.value)}
               className="ent-input font-mono tabular-nums w-full sm:w-auto"
             />
-            <span className="text-[13px] text-[#777287] text-center">ถึง</span>
+            <span className="text-[13px] text-[var(--iw-text-secondary)] text-center">ถึง</span>
             <input
               type="date"
               aria-label="ถึงวันที่"
@@ -1341,8 +1350,8 @@ export function PeriodFilterBar({
           </div>
         )}
 
-        <div className="inline-flex items-center gap-1.5 text-[13px] text-[#4E3978] px-1.5 py-1">
-          <Calendar className="w-4 h-4 text-[#8066B5] shrink-0" aria-hidden="true" />
+        <div className="inline-flex items-center gap-1.5 text-[13px] text-[var(--iw-primary-deep)] px-1.5 py-1">
+          <Calendar className="w-4 h-4 text-[var(--iw-primary)] shrink-0" aria-hidden="true" />
           <span className="font-semibold truncate">{resolved.thaiPeriodLabel}</span>
         </div>
       </div>
@@ -1368,16 +1377,16 @@ export function NotificationBanner({
   return (
     <div
       role="status"
-      className="border border-[#198568]/25 bg-[#EEF8F4] px-4 sm:px-5 py-3 rounded-xl text-[13.5px] text-[#292638] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+      className="border border-[var(--iw-success)]/25 bg-[var(--iw-success-soft)] px-4 sm:px-5 py-3 rounded-xl text-[13.5px] text-[var(--iw-text)] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
     >
       <div className="flex items-start sm:items-center gap-2.5 font-medium">
-        <CheckCircle2 className="w-5 h-5 text-[#198568] shrink-0 mt-0.5 sm:mt-0" aria-hidden="true" />
+        <CheckCircle2 className="w-5 h-5 text-[var(--iw-success-fg)] shrink-0 mt-0.5 sm:mt-0" aria-hidden="true" />
         <span>{message}</span>
       </div>
       <button
         type="button"
         onClick={onClose}
-        className="px-3 py-1.5 bg-white border border-[#198568]/25 rounded-lg text-[13px] text-[#198568] hover:bg-[#198568]/5 font-semibold whitespace-nowrap w-full sm:w-auto text-center cursor-pointer"
+        className="px-3 py-1.5 bg-[var(--iw-surface)] border border-[var(--iw-success)]/30 rounded-lg text-[13px] text-[var(--iw-success-fg)] hover:bg-[var(--iw-success)]/10 font-semibold whitespace-nowrap w-full sm:w-auto text-center cursor-pointer"
       >
         รับทราบ
       </button>
@@ -1406,16 +1415,16 @@ export function ErrorToast({
   return (
     <div
       role="alert"
-      className="border border-[#C74455]/25 bg-[#FDF2F4] px-4 sm:px-5 py-3 rounded-xl text-[13.5px] text-[#C74455] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+      className="border border-[var(--iw-danger)]/25 bg-[var(--iw-danger-soft)] px-4 sm:px-5 py-3 rounded-xl text-[13.5px] text-[var(--iw-danger-fg)] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
     >
       <div className="flex items-start sm:items-center gap-2.5 font-medium">
-        <AlertCircle className="w-5 h-5 text-[#C74455] shrink-0 mt-0.5 sm:mt-0" aria-hidden="true" />
+        <AlertCircle className="w-5 h-5 text-[var(--iw-danger-fg)] shrink-0 mt-0.5 sm:mt-0" aria-hidden="true" />
         <span>{message}</span>
       </div>
       <button
         type="button"
         onClick={onClose}
-        className="px-3 py-1.5 bg-white border border-[#C74455]/25 rounded-lg text-[13px] text-[#C74455] hover:bg-[#C74455]/5 font-semibold whitespace-nowrap w-full sm:w-auto text-center cursor-pointer"
+        className="px-3 py-1.5 bg-[var(--iw-surface)] border border-[var(--iw-danger)]/30 rounded-lg text-[13px] text-[var(--iw-danger-fg)] hover:bg-[var(--iw-danger)]/10 font-semibold whitespace-nowrap w-full sm:w-auto text-center cursor-pointer"
       >
         รับทราบ
       </button>
@@ -1449,20 +1458,20 @@ export function FloatingToastStack({
         const isSuccess = t.variant === 'success';
         const isError = t.variant === 'error';
         const borderClass = isSuccess
-          ? 'border-[#198568]/30 bg-white'
+          ? 'border-[var(--iw-success)]/35 bg-[var(--iw-surface)]'
           : isError
-            ? 'border-[#C74455]/35 bg-white'
-            : 'border-[#B87516]/35 bg-white';
+            ? 'border-[var(--iw-danger)]/35 bg-[var(--iw-surface)]'
+            : 'border-[var(--iw-warning)]/35 bg-[var(--iw-surface)]';
         const iconWrapClass = isSuccess
-          ? 'bg-[#EEF8F4] text-[#198568]'
+          ? 'bg-[var(--iw-success-soft)] text-[var(--iw-success-fg)]'
           : isError
-            ? 'bg-[#FDF2F4] text-[#C74455]'
-            : 'bg-[#FEF7EA] text-[#B87516]';
+            ? 'bg-[var(--iw-danger-soft)] text-[var(--iw-danger-fg)]'
+            : 'bg-[var(--iw-warning-soft)] text-[var(--iw-warning-fg)]';
         const titleClass = isSuccess
-          ? 'text-[#198568]'
+          ? 'text-[var(--iw-success-fg)]'
           : isError
-            ? 'text-[#C74455]'
-            : 'text-[#B87516]';
+            ? 'text-[var(--iw-danger-fg)]'
+            : 'text-[var(--iw-warning-fg)]';
 
         return (
           <div
@@ -1488,12 +1497,12 @@ export function FloatingToastStack({
                 {t.message}
               </div>
               {t.detail && (
-                <div className="text-[12.5px] text-[#777287] leading-relaxed break-words">
+                <div className="text-[12.5px] text-[var(--iw-text-secondary)] leading-relaxed break-words">
                   {t.detail}
                 </div>
               )}
               {t.requestId && (
-                <div className="text-[11px] font-mono text-[#777287] pt-0.5">
+                <div className="text-[11px] font-mono text-[var(--iw-text-muted)] pt-0.5">
                   Ref: {t.requestId}
                 </div>
               )}
@@ -1501,7 +1510,7 @@ export function FloatingToastStack({
             <button
               type="button"
               onClick={() => onDismiss(t.id)}
-              className="p-1 rounded-md text-[#777287] hover:text-[#292638] hover:bg-[#F1ECFA] transition-colors shrink-0 cursor-pointer"
+              className="p-1 rounded-md text-[var(--iw-text-secondary)] hover:text-[var(--iw-text)] hover:bg-[var(--iw-primary-soft)] transition-colors shrink-0 cursor-pointer"
               aria-label="ปิดการแจ้งเตือน"
               title="ปิด"
             >
@@ -1544,7 +1553,7 @@ export function ConfirmDialog({
     variant === 'danger'
       ? 'ent-btn-danger'
       : variant === 'warning'
-        ? 'min-h-[38px] px-4 py-2 rounded-lg text-[14px] font-semibold bg-[#B87516] text-white hover:bg-[#9E6310] disabled:opacity-50 inline-flex items-center justify-center gap-2 cursor-pointer'
+        ? 'min-h-[38px] px-4 py-2 rounded-lg text-[14px] font-semibold bg-[var(--iw-warning-accent)] text-white hover:opacity-90 disabled:opacity-50 inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap shrink-0'
         : 'ent-btn-primary';
 
   return (
@@ -1581,7 +1590,7 @@ export function ConfirmDialog({
       }
     >
       {children || (
-        <div className="p-3.5 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] text-[14px] text-[#292638]">
+        <div className="p-3.5 rounded-xl bg-[var(--iw-surface-2)] border border-[var(--iw-border)] text-[14px] text-[var(--iw-text)]">
           กรุณาตรวจสอบรายละเอียดให้ถูกต้องก่อนกดยืนยันการดำเนินการ
         </div>
       )}
@@ -1612,9 +1621,9 @@ export function WarningDialog({
       maxWidthClass="max-w-lg"
     >
       <div className="space-y-3">
-        <div className="p-4 rounded-xl bg-[#FEF7EA] border border-[#B87516]/25 text-[#B87516] flex items-start gap-3">
+        <div className="p-4 rounded-xl bg-[var(--iw-warning-soft)] border border-[var(--iw-warning)]/25 text-[var(--iw-warning-fg)] flex items-start gap-3">
           <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5" />
-          <div className="text-[14px] font-medium leading-relaxed text-[#292638]">{message}</div>
+          <div className="text-[14px] font-medium leading-relaxed text-[var(--iw-text)]">{message}</div>
         </div>
         {children}
       </div>
@@ -1653,18 +1662,18 @@ export function ProgressDialog({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-[#292638]/40 backdrop-blur-xs flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="progress-dialog-title"
     >
-      <div className="bg-white border border-[#E8E4EF] w-full max-w-lg rounded-xl shadow-lg overflow-hidden">
-        <div className="px-6 py-4 bg-[#F8F7FC] border-b border-[#E8E4EF] flex items-center justify-between">
+      <div className="bg-[var(--iw-surface)] border border-[var(--iw-border)] w-full max-w-lg rounded-xl shadow-lg overflow-hidden text-[var(--iw-text)]">
+        <div className="px-6 py-4 bg-[var(--iw-surface-2)] border-b border-[var(--iw-border)] flex items-center justify-between">
           <div>
-            <div className="text-[12px] font-semibold text-[#8066B5]">
+            <div className="text-[12px] font-semibold text-[var(--iw-primary)]">
               {stageLabel ? `สถานะการทำงาน · ${stageLabel}` : 'สถานะการทำงานของระบบ'}
             </div>
-            <h3 id="progress-dialog-title" className="text-[17.5px] font-bold text-[#292638]">
+            <h3 id="progress-dialog-title" className="text-[17.5px] font-bold text-[var(--iw-text)]">
               {title}
             </h3>
           </div>
@@ -1672,7 +1681,7 @@ export function ProgressDialog({
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 rounded-lg text-[#777287] hover:text-[#292638] hover:bg-[#E9DFF5] cursor-pointer"
+              className="p-1.5 rounded-lg text-[var(--iw-text-secondary)] hover:text-[var(--iw-text)] hover:bg-[var(--iw-primary-soft)] cursor-pointer"
               aria-label="ปิดหน้าต่าง"
             >
               <X className="w-5 h-5" />
@@ -1682,25 +1691,25 @@ export function ProgressDialog({
 
         <div className="p-6 space-y-4">
           <div className="flex items-center justify-between gap-3 text-[14px]">
-            <div className="flex items-center gap-2.5 font-semibold text-[#292638]">
+            <div className="flex items-center gap-2.5 font-semibold text-[var(--iw-text)]">
               {status === 'RUNNING' && (
-                <Loader2 className="w-4.5 h-4.5 text-[#8066B5] animate-spin shrink-0" />
+                <Loader2 className="w-4.5 h-4.5 text-[var(--iw-primary)] animate-spin shrink-0" />
               )}
               {status === 'SUCCESS' && (
-                <CheckCircle2 className="w-5 h-5 text-[#198568] shrink-0" />
+                <CheckCircle2 className="w-5 h-5 text-[var(--iw-success-fg)] shrink-0" />
               )}
               {status === 'PARTIAL_SUCCESS' && (
-                <AlertTriangle className="w-5 h-5 text-[#B87516] shrink-0" />
+                <AlertTriangle className="w-5 h-5 text-[var(--iw-warning-fg)] shrink-0" />
               )}
-              {status === 'FAILED' && <AlertCircle className="w-5 h-5 text-[#C74455] shrink-0" />}
+              {status === 'FAILED' && <AlertCircle className="w-5 h-5 text-[var(--iw-danger-fg)] shrink-0" />}
               <span>{stepLabel}</span>
             </div>
             {safePercent !== null ? (
-              <span className="font-mono font-bold text-[#4E3978] shrink-0 tabular-nums">
+              <span className="font-mono font-bold text-[var(--iw-primary-deep)] shrink-0 tabular-nums">
                 {safePercent}%
               </span>
             ) : (
-              <span className="text-[12.5px] font-semibold text-[#4E3978] shrink-0">
+              <span className="text-[12.5px] font-semibold text-[var(--iw-primary-deep)] shrink-0">
                 {status === 'RUNNING'
                   ? 'กำลังดำเนินการ'
                   : status === 'SUCCESS'
@@ -1712,17 +1721,17 @@ export function ProgressDialog({
             )}
           </div>
 
-          <div className="w-full h-2.5 bg-[#F1ECFA] rounded-full overflow-hidden border border-[#E8E4EF]">
+          <div className="w-full h-2.5 bg-[var(--iw-surface-2)] rounded-full overflow-hidden border border-[var(--iw-border)]">
             {safePercent !== null ? (
               <div
                 className={`h-full transition-all duration-300 ${
                   status === 'FAILED'
-                    ? 'bg-[#C74455]'
+                    ? 'bg-[var(--iw-danger)]'
                     : status === 'PARTIAL_SUCCESS'
-                      ? 'bg-[#B87516]'
+                      ? 'bg-[var(--iw-warning)]'
                       : status === 'SUCCESS'
-                        ? 'bg-[#198568]'
-                        : 'bg-[#8066B5]'
+                        ? 'bg-[var(--iw-success)]'
+                        : 'bg-[var(--iw-primary)]'
                 }`}
                 style={{ width: `${safePercent}%` }}
               />
@@ -1730,31 +1739,31 @@ export function ProgressDialog({
               <div
                 className={`h-full w-full transition-colors ${
                   status === 'FAILED'
-                    ? 'bg-[#C74455]'
+                    ? 'bg-[var(--iw-danger)]'
                     : status === 'PARTIAL_SUCCESS'
-                      ? 'bg-[#B87516]'
+                      ? 'bg-[var(--iw-warning)]'
                       : status === 'SUCCESS'
-                        ? 'bg-[#198568]'
-                        : 'bg-[#8066B5]/65'
+                        ? 'bg-[var(--iw-success)]'
+                        : 'bg-[var(--iw-primary)]/70'
                 }`}
               />
             )}
           </div>
 
           {summaryText && status === 'SUCCESS' && (
-            <div className="p-3.5 rounded-xl bg-[#EEF8F4] border border-[#198568]/25 text-[13.5px] text-[#198568] font-medium">
+            <div className="p-3.5 rounded-xl bg-[var(--iw-success-soft)] border border-[var(--iw-success)]/25 text-[13.5px] text-[var(--iw-success-fg)] font-medium">
               {summaryText}
             </div>
           )}
 
           {summaryText && status === 'PARTIAL_SUCCESS' && (
-            <div className="p-3.5 rounded-xl bg-[#FEF7EA] border border-[#B87516]/25 text-[13.5px] text-[#B87516] font-medium">
+            <div className="p-3.5 rounded-xl bg-[var(--iw-warning-soft)] border border-[var(--iw-warning)]/25 text-[13.5px] text-[var(--iw-warning-fg)] font-medium">
               {summaryText}
             </div>
           )}
 
           {errorMessage && status === 'FAILED' && (
-            <div className="p-3.5 rounded-xl bg-[#FDF2F4] border border-[#C74455]/25 text-[13.5px] text-[#C74455] font-medium">
+            <div className="p-3.5 rounded-xl bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/25 text-[13.5px] text-[var(--iw-danger-fg)] font-medium">
               {errorMessage}
             </div>
           )}
@@ -1762,8 +1771,8 @@ export function ProgressDialog({
           {details}
         </div>
 
-        <div className="px-6 py-3.5 bg-[#F8F7FC] border-t border-[#E8E4EF] flex items-center justify-between gap-3">
-          <span className="text-[12.5px] text-[#777287]">
+        <div className="px-6 py-3.5 bg-[var(--iw-surface-2)] border-t border-[var(--iw-border)] flex items-center justify-between gap-3">
+          <span className="text-[12.5px] text-[var(--iw-text-secondary)]">
             {status === 'RUNNING'
               ? 'กำลังดำเนินการ กรุณาอย่าปิดหน้าต่าง...'
               : 'ดำเนินการเสร็จสิ้น สามารถปิดหน้าต่างนี้ได้'}
@@ -1798,7 +1807,7 @@ export function KpiCard({
   value: React.ReactNode;
   unit?: string;
   subtitle?: React.ReactNode;
-  tone?: 'default' | 'brand' | 'success' | 'warning' | 'danger' | 'info';
+  tone?: 'default' | 'brand' | 'success' | 'warning' | 'danger' | 'special' | 'info';
   icon?: React.ReactNode;
   onClick?: () => void;
   actionLabel?: string;
@@ -1810,6 +1819,7 @@ export function KpiCard({
     success: 'text-[var(--iw-success-fg)]',
     warning: 'text-[var(--iw-warning-fg)]',
     danger: 'text-[var(--iw-danger-fg)]',
+    special: 'text-[var(--iw-special-fg)]',
     info: 'text-[var(--iw-info-fg)]',
   };
 

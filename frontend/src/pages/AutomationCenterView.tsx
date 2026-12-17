@@ -1153,7 +1153,7 @@ export function AutomationCenterView({
 
           {jobs.length === 0 ? (
             <EmptyState
-              icon={<Cpu className="w-8 h-8 text-[#7965B2]" />}
+              icon={<Cpu className="w-8 h-8 text-[var(--iw-primary)]" />}
               title="ยังไม่มีประวัติงานอัตโนมัติตามเงื่อนไขที่เลือก"
               description="สามารถสั่งงานตรวจสอบความสมบูรณ์ข้อมูลหรือสุขภาพระบบได้จากแผงด้านบน"
             />
@@ -1179,7 +1179,7 @@ export function AutomationCenterView({
                         <button
                           type="button"
                           onClick={() => setSelectedJob(job)}
-                          className="h-8 px-2.5 rounded-lg text-[12px] font-semibold border border-[var(--his-border)] bg-[var(--his-surface)] text-[var(--his-text)] hover:border-[var(--his-primary)]/50 cursor-pointer"
+                          className="h-8 px-2.5 rounded-lg text-[12px] font-semibold border border-[var(--iw-border)] bg-[var(--iw-surface)] text-[var(--iw-text)] hover:border-[var(--iw-primary)]/50 cursor-pointer"
                         >
                           รายละเอียด
                         </button>
@@ -1187,7 +1187,7 @@ export function AutomationCenterView({
                           <button
                             type="button"
                             onClick={() => void handleRetryJob(job.jobId)}
-                            className="h-8 px-2.5 rounded-lg text-[12px] font-semibold bg-[var(--his-primary-soft)] text-[var(--his-primary-deep)] hover:bg-[var(--his-primary)] hover:text-white cursor-pointer"
+                            className="h-8 px-2.5 rounded-lg text-[12px] font-semibold bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)] hover:bg-[var(--iw-primary)] hover:text-white cursor-pointer"
                           >
                             รันซ้ำ
                           </button>
@@ -1198,7 +1198,7 @@ export function AutomationCenterView({
                             <button
                               type="button"
                               onClick={() => void handleAcknowledgeTermination(job.jobId)}
-                              className="h-8 px-2.5 rounded-lg text-[12px] font-semibold border border-[#C74455]/40 bg-[var(--his-danger-soft)] text-[var(--his-danger)] cursor-pointer"
+                              className="h-8 px-2.5 rounded-lg text-[12px] font-semibold border border-[var(--iw-danger)]/40 bg-[var(--iw-danger-soft)] text-[var(--iw-danger-fg)] cursor-pointer"
                             >
                               ยืนยันยุติและปลดล็อก
                             </button>
@@ -1207,7 +1207,7 @@ export function AutomationCenterView({
                           <button
                             type="button"
                             onClick={() => setPendingCancelJobId(job.jobId)}
-                            className="h-8 px-2.5 rounded-lg text-[12px] font-semibold border border-[#C74455]/30 text-[#C74455] hover:bg-[#FDF2F4] cursor-pointer"
+                            className="h-8 px-2.5 rounded-lg text-[12px] font-semibold border border-[var(--iw-danger)]/30 text-[var(--iw-danger-fg)] hover:bg-[var(--iw-danger-soft)] cursor-pointer"
                           >
                             ยกเลิก
                           </button>

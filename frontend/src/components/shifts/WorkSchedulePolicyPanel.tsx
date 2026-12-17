@@ -454,8 +454,8 @@ export function WorkSchedulePolicyPanel({
               onClick={() => setShowHistoryModal(true)}
               className="ent-btn-secondary whitespace-nowrap shrink-0"
             >
-              <History className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
-              <span>ประวัตินโยบาย ({history.length})</span>
+              <History className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
+              <span>ประวัตินโยบาย ({history.length.toLocaleString('th-TH')})</span>
             </button>
             {canEdit && legacyCandidates.some((c) => Number(c.uncoveredPersonnel || 0) > 0) && (
               <button
@@ -463,7 +463,7 @@ export function WorkSchedulePolicyPanel({
                 onClick={openLegacyWizard}
                 className="ent-btn-soft whitespace-nowrap shrink-0"
               >
-                <Wand2 className="w-4 h-4 text-[#4E3978]" aria-hidden="true" />
+                <Wand2 className="w-4 h-4 text-[var(--iw-primary-deep)]" aria-hidden="true" />
                 <span>ผู้ช่วยแปลงจากกติกาเดิม</span>
               </button>
             )}
@@ -482,34 +482,34 @@ export function WorkSchedulePolicyPanel({
       />
 
       {coverageSummary && (
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 bg-[#F8F7FC] border border-[#E8E4EF] rounded-xl p-3">
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)] rounded-xl p-3">
           <div>
-            <div className="text-[11.5px] text-[#777287]">บุคลากรที่ใช้งาน</div>
-            <div className="text-[18px] font-bold font-mono text-[#292638] tabular-nums">
+            <div className="text-[11.5px] text-[var(--iw-text-secondary)]">บุคลากรที่ใช้งาน</div>
+            <div className="text-[18px] font-bold font-mono text-[var(--iw-text)] tabular-nums">
               {coverageSummary.totalActivePersonnel.toLocaleString('th-TH')} คน
             </div>
           </div>
           <div>
-            <div className="text-[11.5px] text-[#777287]">โหมดคงที่ (FIXED)</div>
-            <div className="text-[18px] font-bold font-mono text-[#198568] tabular-nums">
+            <div className="text-[11.5px] text-[var(--iw-text-secondary)]">โหมดคงที่ (FIXED)</div>
+            <div className="text-[18px] font-bold font-mono text-[var(--iw-success-fg)] tabular-nums">
               {coverageSummary.FIXED.toLocaleString('th-TH')} คน
             </div>
           </div>
           <div>
-            <div className="text-[11.5px] text-[#777287]">โหมดขึ้นเวร (SHIFT)</div>
-            <div className="text-[18px] font-bold font-mono text-[#4E3978] tabular-nums">
+            <div className="text-[11.5px] text-[var(--iw-text-secondary)]">โหมดขึ้นเวร (SHIFT)</div>
+            <div className="text-[18px] font-bold font-mono text-[var(--iw-primary-deep)] tabular-nums">
               {coverageSummary.SHIFT.toLocaleString('th-TH')} คน
             </div>
           </div>
           <div>
-            <div className="text-[11.5px] text-[#777287]">กติกาเดิม (Fallback)</div>
-            <div className="text-[18px] font-bold font-mono text-[#B87516] tabular-nums">
+            <div className="text-[11.5px] text-[var(--iw-text-secondary)]">กติกาเดิม (Fallback)</div>
+            <div className="text-[18px] font-bold font-mono text-[var(--iw-warning-fg)] tabular-nums">
               {coverageSummary.LEGACY_RULE_FALLBACK.toLocaleString('th-TH')} คน
             </div>
           </div>
           <div>
-            <div className="text-[11.5px] text-[#777287]">รอตั้งค่านโยบาย</div>
-            <div className="text-[18px] font-bold font-mono text-[#777287] tabular-nums">
+            <div className="text-[11.5px] text-[var(--iw-text-secondary)]">รอตั้งค่านโยบาย</div>
+            <div className="text-[18px] font-bold font-mono text-[var(--iw-text-secondary)] tabular-nums">
               {(coverageSummary.LEGACY_UNCONFIRMED + coverageSummary.UNCONFIGURED).toLocaleString('th-TH')} คน
             </div>
           </div>
@@ -519,7 +519,7 @@ export function WorkSchedulePolicyPanel({
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
         <div className="ent-tab-bar">
           {[
-            { key: 'ALL', label: `ทั้งหมด (${policies.length})` },
+            { key: 'ALL', label: `ทั้งหมด (${policies.length.toLocaleString('th-TH')})` },
             { key: 'PERSONNEL', label: 'รายบุคคล' },
             { key: 'DEPARTMENT', label: 'ระดับหน่วยงาน' },
             { key: 'HOSPITAL', label: 'ทั้งโรงพยาบาล' },
@@ -537,7 +537,7 @@ export function WorkSchedulePolicyPanel({
       </div>
 
       {error && (
-        <div className="p-3 rounded-lg bg-[#FDF2F4] border border-[#C74455]/30 text-[13px] text-[#C74455] flex items-center gap-2">
+        <div className="p-3 rounded-lg bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/25 text-[13px] text-[var(--iw-danger-fg)] flex items-center gap-2">
           <AlertTriangle className="w-4 h-4 shrink-0" />
           <span>{error}</span>
         </div>
@@ -546,7 +546,7 @@ export function WorkSchedulePolicyPanel({
       {loading ? (
         <TableLoadingSkeleton rows={4} cols={6} />
       ) : (
-        <div className="border border-[#E8E4EF] rounded-xl overflow-x-auto">
+        <div className="border border-[var(--iw-border)] rounded-xl overflow-x-auto">
           <table className="his-table">
             <thead>
               <tr>
@@ -576,10 +576,10 @@ export function WorkSchedulePolicyPanel({
                   return (
                     <tr key={p.id}>
                       <td>
-                        <div className="font-semibold text-[#4E3978] text-[12.5px]">
+                        <div className="font-semibold text-[var(--iw-primary-deep)] text-[12.5px]">
                           {SCOPE_LABELS[p.scope_level] || p.scope_level}
                         </div>
-                        <div className="font-bold text-[#292638] text-[13.5px]">
+                        <div className="font-bold text-[var(--iw-text)] text-[13.5px]">
                           {targetDisplay}
                         </div>
                       </td>
@@ -599,32 +599,32 @@ export function WorkSchedulePolicyPanel({
                       <td className="text-[13px]">
                         {p.schedule_mode === 'FIXED' ? (
                           <div className="space-y-0.5">
-                            <div className="font-semibold text-[#292638]">
+                            <div className="font-semibold text-[var(--iw-text)]">
                               {p.default_shift_name || `กะ #${p.default_shift_id}`}
                               {p.default_shift_code ? ` (${p.default_shift_code})` : ''}
                             </div>
-                            <div className="text-[12px] text-[#777287]">
+                            <div className="text-[12px] text-[var(--iw-text-secondary)]">
                               {formatDefaultWorkdaysThai(p.workdays)}
                             </div>
                           </div>
                         ) : p.schedule_mode === 'SHIFT' ? (
-                          <span className="text-[12.5px] text-[#4E3978]">
+                          <span className="text-[12.5px] text-[var(--iw-primary-deep)]">
                             จัดเวรรายคนเท่านั้น (ไม่สร้างกะอัตโนมัติ)
                           </span>
                         ) : (
-                          <span className="text-[12.5px] text-[#777287]">รอยืนยันการตั้งค่า</span>
+                          <span className="text-[12.5px] text-[var(--iw-text-secondary)]">รอยืนยันการตั้งค่า</span>
                         )}
                       </td>
-                      <td className="text-[12.5px]">
+                      <td className="text-[12.5px] text-[var(--iw-text)]">
                         {p.schedule_mode === 'SHIFT'
                           ? 'จัดเวรตามตาราง (ไม่หยุดอัตโนมัติ)'
                           : Number(p.respect_hospital_holidays) === 1
                             ? 'หยุดตามปฏิทิน รพ.'
                             : 'ทำงานแม้วันหยุด รพ.'}
                       </td>
-                      <td className="font-mono text-[12.5px] tabular-nums whitespace-nowrap">
+                      <td className="font-mono text-[12.5px] tabular-nums whitespace-nowrap text-[var(--iw-text)]">
                         <div>{formatThaiDate(p.effective_from)}</div>
-                        <div className="text-[11.5px] text-[#777287]">
+                        <div className="text-[11.5px] text-[var(--iw-text-secondary)]">
                           ถึง {p.effective_to ? formatThaiDate(p.effective_to) : 'ไม่มีกำหนด'}
                         </div>
                       </td>
@@ -635,7 +635,7 @@ export function WorkSchedulePolicyPanel({
                             onClick={() => openEditPolicyModal(p)}
                             className="ent-btn-secondary h-8 px-2.5 text-[12px]"
                           >
-                            <Pencil className="w-3.5 h-3.5 text-[#4E3978]" aria-hidden="true" />
+                            <Pencil className="w-3.5 h-3.5 text-[var(--iw-primary-deep)]" aria-hidden="true" />
                             <span>แก้ไข</span>
                           </button>
                           {(p.scope_level === 'PERSONNEL' || p.scope_level === 'DEPARTMENT') && (
@@ -645,14 +645,14 @@ export function WorkSchedulePolicyPanel({
                               className="ent-btn-secondary h-8 px-2.5 text-[12px]"
                               title="ยกเลิกข้อยกเว้นและสืบทอดจากระดับแม่"
                             >
-                              <RotateCcw className="w-3.5 h-3.5 text-[#8066B5]" aria-hidden="true" />
+                              <RotateCcw className="w-3.5 h-3.5 text-[var(--iw-primary)]" aria-hidden="true" />
                               <span>คืนค่าระดับแม่</span>
                             </button>
                           )}
                           <button
                             type="button"
                             onClick={() => setDeactivateTarget(p)}
-                            className="h-8 px-2.5 rounded-md border border-[#C74455]/30 bg-[#FDF2F4] hover:bg-[#FCE6EA] text-[#C74455] text-[12px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            className="h-8 px-2.5 rounded-md border border-[var(--iw-danger)]/25 bg-[var(--iw-danger-soft)] hover:opacity-90 text-[var(--iw-danger-fg)] text-[12px] font-semibold inline-flex items-center gap-1 cursor-pointer"
                           >
                             <Power className="w-3.5 h-3.5" aria-hidden="true" />
                             <span>ปิดใช้</span>
@@ -678,7 +678,7 @@ export function WorkSchedulePolicyPanel({
       >
         <div className="space-y-4 text-[13.5px]">
           {modalError && (
-            <div className="p-3 rounded-lg bg-[#FDF2F4] border border-[#C74455]/30 text-[13px] text-[#C74455] flex items-start gap-2">
+            <div className="p-3 rounded-lg bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/25 text-[13px] text-[var(--iw-danger-fg)] flex items-start gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{modalError}</span>
             </div>
@@ -686,7 +686,7 @@ export function WorkSchedulePolicyPanel({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-[13px] font-semibold text-[#292638] mb-1">
+              <label className="block text-[13px] font-semibold text-[var(--iw-text)] mb-1">
                 ลำดับชั้นนโยบาย <RequiredMark />
               </label>
               <select
@@ -705,7 +705,7 @@ export function WorkSchedulePolicyPanel({
             </div>
 
             <div>
-              <label className="block text-[13px] font-semibold text-[#292638] mb-1">
+              <label className="block text-[13px] font-semibold text-[var(--iw-text)] mb-1">
                 รูปแบบการทำงาน <RequiredMark />
               </label>
               <select
@@ -725,7 +725,7 @@ export function WorkSchedulePolicyPanel({
 
           {scopeLevel === 'DEPARTMENT' && (
             <div>
-              <label className="block text-[13px] font-semibold text-[#292638] mb-1">
+              <label className="block text-[13px] font-semibold text-[var(--iw-text)] mb-1">
                 กลุ่มงาน / หน่วยงาน <RequiredMark />
               </label>
               <select
@@ -749,7 +749,7 @@ export function WorkSchedulePolicyPanel({
 
           {scopeLevel === 'PERSONNEL' && (
             <div>
-              <label className="block text-[13px] font-semibold text-[#292638] mb-1">
+              <label className="block text-[13px] font-semibold text-[var(--iw-text)] mb-1">
                 เลือกบุคลากร <RequiredMark />
               </label>
               <select
@@ -772,9 +772,9 @@ export function WorkSchedulePolicyPanel({
           )}
 
           {scheduleMode === 'FIXED' && (
-            <div className="p-3.5 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF] space-y-3">
+            <div className="p-3.5 rounded-xl bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)] space-y-3">
               <div>
-                <label className="block text-[13px] font-semibold text-[#292638] mb-1">
+                <label className="block text-[13px] font-semibold text-[var(--iw-text)] mb-1">
                   แม่แบบกะทำงานประจำ <RequiredMark />
                 </label>
                 <select
@@ -796,7 +796,7 @@ export function WorkSchedulePolicyPanel({
 
               <div>
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
-                  <label className="text-[13px] font-semibold text-[#292638]">
+                  <label className="text-[13px] font-semibold text-[var(--iw-text)]">
                     วันทำงานประจำสัปดาห์ <RequiredMark />
                   </label>
                   <div className="flex flex-wrap gap-1">
@@ -808,7 +808,7 @@ export function WorkSchedulePolicyPanel({
                           setPreviewData(null);
                           setWorkdaysList(preset.csv.split(','));
                         }}
-                        className="px-2 py-0.5 rounded border border-[#D8D1E6] bg-white text-[11.5px] text-[#4E3978] hover:bg-[#F1ECFA]"
+                        className="px-2 py-0.5 rounded border border-[var(--iw-border-strong)] bg-[var(--iw-surface)] text-[11.5px] text-[var(--iw-primary-deep)] hover:bg-[var(--iw-primary-soft)]"
                       >
                         {preset.label}
                       </button>
@@ -823,15 +823,15 @@ export function WorkSchedulePolicyPanel({
                         key={w.day}
                         className={`px-3 py-1.5 rounded-lg border text-[12.5px] font-semibold cursor-pointer inline-flex items-center gap-1.5 ${
                           checked
-                            ? 'bg-[#F1ECFA] border-[#8066B5] text-[#4E3978]'
-                            : 'bg-white border-[#E8E4EF] text-[#777287]'
+                            ? 'bg-[var(--iw-primary-soft)] border-[var(--iw-primary)] text-[var(--iw-primary-deep)]'
+                            : 'bg-[var(--iw-surface)] border-[var(--iw-border)] text-[var(--iw-text-secondary)]'
                         }`}
                       >
                         <input
                           type="checkbox"
                           checked={checked}
                           onChange={() => toggleWorkdayToken(w.day)}
-                          className="accent-[#4E3978]"
+                          className="accent-[var(--iw-primary)]"
                         />
                         <span>{w.label}</span>
                       </label>
@@ -840,7 +840,7 @@ export function WorkSchedulePolicyPanel({
                 </div>
               </div>
 
-              <label className="inline-flex items-center gap-2 text-[13px] text-[#292638] cursor-pointer">
+              <label className="inline-flex items-center gap-2 text-[13px] text-[var(--iw-text)] cursor-pointer">
                 <input
                   type="checkbox"
                   checked={respectHolidays}
@@ -848,7 +848,7 @@ export function WorkSchedulePolicyPanel({
                     setPreviewData(null);
                     setRespectHolidays(e.target.checked);
                   }}
-                  className="accent-[#4E3978] w-4 h-4"
+                  className="accent-[var(--iw-primary)] w-4 h-4"
                 />
                 <span>หยุดอัตโนมัติในวันหยุดโรงพยาบาล/นักขัตฤกษ์</span>
               </label>
@@ -856,14 +856,14 @@ export function WorkSchedulePolicyPanel({
           )}
 
           {scheduleMode === 'SHIFT' && (
-            <div className="p-3 rounded-lg bg-[#F1ECFA] border border-[#D8D1E6] text-[12.5px] text-[#4E3978]">
+            <div className="p-3 rounded-lg bg-[var(--iw-primary-soft)] border border-[var(--iw-border-strong)] text-[12.5px] text-[var(--iw-primary-deep)]">
               โหมดขึ้นเวร (SHIFT): ระบบจะไม่สร้างกะเช้าอัตโนมัติ วันที่ยังไม่จัดเวรจะแสดงเป็น “รอจัดเวร” และไม่ถือเป็นขาดงาน
             </div>
           )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-[13px] font-semibold text-[#292638] mb-1">
+              <label className="block text-[13px] font-semibold text-[var(--iw-text)] mb-1">
                 วันที่มีผลเริ่มต้น <RequiredMark />
               </label>
               <input
@@ -877,7 +877,7 @@ export function WorkSchedulePolicyPanel({
               />
             </div>
             <div>
-              <label className="block text-[13px] font-semibold text-[#292638] mb-1">
+              <label className="block text-[13px] font-semibold text-[var(--iw-text)] mb-1">
                 วันที่สิ้นสุด (ไม่บังคับ)
               </label>
               <input
@@ -893,7 +893,7 @@ export function WorkSchedulePolicyPanel({
           </div>
 
           <div>
-            <label className="block text-[13px] font-semibold text-[#292638] mb-1">
+            <label className="block text-[13px] font-semibold text-[var(--iw-text)] mb-1">
               หมายเหตุ / เลขที่คำสั่ง
             </label>
             <input
@@ -909,27 +909,27 @@ export function WorkSchedulePolicyPanel({
             <div
               className={`p-3.5 rounded-xl border space-y-2 ${
                 previewData.canProceed
-                  ? 'bg-[#F8F7FC] border-[#8066B5]/40'
-                  : 'bg-[#FDF2F4] border-[#C74455]/40'
+                  ? 'bg-[var(--iw-surface-subtle)] border-[var(--iw-primary)]/40'
+                  : 'bg-[var(--iw-danger-soft)] border-[var(--iw-danger)]/35'
               }`}
             >
-              <div className="font-bold text-[13.5px] text-[#292638] flex items-center gap-1.5">
+              <div className="font-bold text-[13.5px] text-[var(--iw-text)] flex items-center gap-1.5">
                 {previewData.canProceed ? (
-                  <CheckCircle2 className="w-4 h-4 text-[#198568]" />
+                  <CheckCircle2 className="w-4 h-4 text-[var(--iw-success-fg)]" />
                 ) : (
-                  <AlertTriangle className="w-4 h-4 text-[#C74455]" />
+                  <AlertTriangle className="w-4 h-4 text-[var(--iw-danger-fg)]" />
                 )}
                 <span>
                   {previewData.canProceed
-                    ? `ผลกระทบ: มีผลกับบุคลากร ${previewData.impact?.affectedCount ?? 0} คน`
+                    ? `ผลกระทบ: มีผลกับบุคลากร ${(previewData.impact?.affectedCount ?? 0).toLocaleString('th-TH')} คน`
                     : 'พบช่วงวันที่มีผลทับซ้อนกับนโยบายเดิมในขอบเขตเดียวกัน'}
                 </span>
               </div>
-              <p className="text-[12px] text-[#777287]">{previewData.notice}</p>
+              <p className="text-[12px] text-[var(--iw-text-secondary)]">{previewData.notice}</p>
             </div>
           )}
 
-          <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-[#E8E4EF]">
+          <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-[var(--iw-border)]">
             <button
               type="button"
               disabled={saveBusy}
@@ -968,7 +968,7 @@ export function WorkSchedulePolicyPanel({
         title="บันทึกประวัติและผู้แก้ไขนโยบายรูปแบบการทำงาน"
         maxWidthClass="max-w-3xl"
       >
-        <div className="max-h-96 overflow-y-auto border border-[#E8E4EF] rounded-xl">
+        <div className="max-h-96 overflow-y-auto border border-[var(--iw-border)] rounded-xl">
           <table className="his-table">
             <thead>
               <tr>
@@ -989,7 +989,7 @@ export function WorkSchedulePolicyPanel({
                     <td className="font-mono text-[12px] whitespace-nowrap">
                       {formatThaiDateTime(h.changed_at)}
                     </td>
-                    <td className="font-semibold text-[12.5px] text-[#4E3978]">{h.action_type}</td>
+                    <td className="font-semibold text-[12.5px] text-[var(--iw-primary-deep)]">{h.action_type}</td>
                     <td className="text-[12.5px]">
                       {h.scope_level}
                       {h.department_name ? `: ${h.department_name}` : ''}
@@ -997,9 +997,9 @@ export function WorkSchedulePolicyPanel({
                     </td>
                     <td className="font-mono text-[12px]">{h.new_schedule_mode}</td>
                     <td className="font-mono text-[12px] tabular-nums">
-                      {h.affected_personnel_count ?? 0} คน
+                      {(h.affected_personnel_count ?? 0).toLocaleString('th-TH')} คน
                     </td>
-                    <td className="font-mono text-[12px] text-[#777287]">{h.changed_by}</td>
+                    <td className="font-mono text-[12px] text-[var(--iw-text-secondary)]">{h.changed_by}</td>
                   </tr>
                 ))
               )}
@@ -1018,12 +1018,12 @@ export function WorkSchedulePolicyPanel({
       >
         <div className="space-y-4 text-[13px]">
           {legacyError && (
-            <div className="p-3 rounded-lg bg-[#FDF2F4] border border-[#C74455]/30 text-[#C74455]">
+            <div className="p-3 rounded-lg bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/25 text-[var(--iw-danger-fg)]">
               {legacyError}
             </div>
           )}
 
-          <div className="border border-[#E8E4EF] rounded-xl overflow-x-auto max-h-72">
+          <div className="border border-[var(--iw-border)] rounded-xl overflow-x-auto max-h-72">
             <table className="his-table">
               <thead>
                 <tr>
@@ -1047,11 +1047,11 @@ export function WorkSchedulePolicyPanel({
                             prev.map((x, i) => (i === idx ? { ...x, include: e.target.checked } : x))
                           );
                         }}
-                        className="accent-[#4E3978]"
+                        className="accent-[var(--iw-primary)]"
                       />
                     </td>
-                    <td className="font-semibold text-[#292638]">{d.personnelTypeName}</td>
-                    <td className="font-mono tabular-nums">{d.uncoveredPersonnel} คน</td>
+                    <td className="font-semibold text-[var(--iw-text)]">{d.personnelTypeName}</td>
+                    <td className="font-mono tabular-nums">{d.uncoveredPersonnel.toLocaleString('th-TH')} คน</td>
                     <td>
                       <select
                         value={d.scheduleMode}
@@ -1100,15 +1100,15 @@ export function WorkSchedulePolicyPanel({
           </div>
 
           {legacyPreview && (
-            <div className="p-3 rounded-xl bg-[#F8F7FC] border border-[#D8D1E6] space-y-1">
-              <div className="font-bold text-[#4E3978]">
-                จำนวนที่จะสร้างนโยบายรายบุคคล: {legacyPreview.totalWillCreate} รายการ
+            <div className="p-3 rounded-xl bg-[var(--iw-surface-subtle)] border border-[var(--iw-border-strong)] space-y-1">
+              <div className="font-bold text-[var(--iw-primary-deep)]">
+                จำนวนที่จะสร้างนโยบายรายบุคคล: {Number(legacyPreview.totalWillCreate ?? 0).toLocaleString('th-TH')} รายการ
               </div>
-              <div className="text-[12px] text-[#777287]">{legacyPreview.notice}</div>
+              <div className="text-[12px] text-[var(--iw-text-secondary)]">{legacyPreview.notice}</div>
             </div>
           )}
 
-          <div className="flex justify-end gap-2 pt-2 border-t border-[#E8E4EF]">
+          <div className="flex justify-end gap-2 pt-2 border-t border-[var(--iw-border)]">
             <button
               type="button"
               disabled={legacyBusy}

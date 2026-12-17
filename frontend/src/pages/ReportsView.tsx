@@ -29,7 +29,12 @@ import {
   ApiClientError,
   type UserRole,
 } from '../services/api.ts';
-import { ErrorBanner } from '../components/StatusText.tsx';
+import {
+  ErrorBanner,
+  ReviewStatusLabel,
+  getAttendanceStatusMeta,
+  isKnownAttendanceStatus,
+} from '../components/StatusText.tsx';
 import {
   PageHeader,
   SectionHeader,
@@ -44,6 +49,7 @@ import {
   ProgressDialog,
   SearchableComboBox,
   type PageSizeOption,
+  type MetricStripItem,
 } from '../components/common/SharedComponents.tsx';
 import { useToast } from '../components/common/ToastContext.tsx';
 import { PageHelpAction } from '../components/common/ContextualHelp.tsx';
@@ -55,6 +61,127 @@ import {
   getCurrentBangkokDateParts,
   type PeriodMode,
 } from '../utils/thaiFormat.ts';
+
+type ReportColumnKind = 'text' | 'code' | 'number' | 'status';
+
+interface ReportColumnMeta {
+  kind: ReportColumnKind;
+  align: 'left' | 'center' | 'right';
+  isAdditive: boolean;
+  isNonAdditiveStat: boolean;
+  riskTone: 'none' | 'warning' | 'danger';
+  decimals: number;
+}
+
+const ADDITIVE_NUMERIC_HEADERS = new Set([
+  'จำนวนเวร',
+  'จำนวนเวรทั้งหมด',
+  'เวรทั้งหมด',
+  'ครั้งที่สาย',
+  'ครั้งที่สายรวม',
+  'นาทีสายรวม',
+  'สาย (นาที)',
+  'ออกก่อน (นาที)',
+  'ไม่สแกน (NO_SCAN)',
+  'จำนวน NO_SCAN',
+]);
+
+const NON_ADDITIVE_STAT_HEADERS = new Set([
+  'จำนวนคนสาย',
+  'จำนวนคนที่สาย',
+  'นาทีสายเฉลี่ย/ครั้ง',
+]);
+
+const CODE_CENTER_HEADERS = new Set([
+  'วันที่',
+  'วันที่เวร',
+  'รหัสบุคลากร',
+  'รหัสกะ',
+  'กะ',
+  'เวลาเข้า',
+  'เวลาออก',
+  'สแกนเข้า',
+  'สแกนออก',
+  'ช่วงเวลา',
+]);
+
+const STATUS_HEADERS = new Set([
+  'สถานะ',
+  'สถานะเดิม',
+  'สถานะใหม่',
+  'สถานะตรวจ HR',
+  'ผลตรวจ HR',
+]);
+
+function classifyReportColumn(
+  header: string,
+  sampleRows: Array<Array<string | number>>,
+  colIdx: number
+): ReportColumnMeta {
+  const h = header.trim();
+
+  if (STATUS_HEADERS.has(h)) {
+    return {
+      kind: 'status',
+      align: 'left',
+      isAdditive: false,
+      isNonAdditiveStat: false,
+      riskTone: 'none',
+      decimals: 0,
+    };
+  }
+
+  if (CODE_CENTER_HEADERS.has(h)) {
+    return {
+      kind: 'code',
+      align: 'center',
+      isAdditive: false,
+      isNonAdditiveStat: false,
+      riskTone: 'none',
+      decimals: 0,
+    };
+  }
+
+  const isAdditive = ADDITIVE_NUMERIC_HEADERS.has(h);
+  const isNonAdditiveStat = NON_ADDITIVE_STAT_HEADERS.has(h);
+  const hasNumericSample = sampleRows.some((r) => typeof r[colIdx] === 'number');
+
+  if (isAdditive || isNonAdditiveStat || hasNumericSample) {
+    const riskTone: 'none' | 'warning' | 'danger' = h.includes('NO_SCAN') || h.includes('ไม่สแกน')
+      ? 'danger'
+      : h.includes('สาย') || h.includes('ออกก่อน')
+        ? 'warning'
+        : 'none';
+    const decimals = h.includes('เฉลี่ย') ? 2 : 0;
+    return {
+      kind: 'number',
+      align: 'right',
+      isAdditive,
+      isNonAdditiveStat,
+      riskTone,
+      decimals,
+    };
+  }
+
+  return {
+    kind: 'text',
+    align: 'left',
+    isAdditive: false,
+    isNonAdditiveStat: false,
+    riskTone: 'none',
+    decimals: 0,
+  };
+}
+
+function resolveSummaryMetricTone(metric: string, idx: number): MetricStripItem['tone'] {
+  const m = metric.toUpperCase();
+  if (m.includes('NO_SCAN') || m.includes('ขาดสแกน') || m.includes('ไม่สแกน')) return 'danger';
+  if (m.includes('สาย') || m.includes('ออกก่อน')) return 'warning';
+  if (m.includes('วันหยุด')) return 'special';
+  if (m.includes('ปกติ') || m.includes('ตรงเวลา')) return 'success';
+  if (m.includes('ระหว่างปฏิบัติงาน') || m.includes('เฉลี่ย')) return 'info';
+  return idx === 0 ? 'brand' : 'default';
+}
 
 export function ReportsView({
   mode,
@@ -107,10 +234,10 @@ export function ReportsView({
   const [sortColIdx, setSortColIdx] = useState<number | null>(null);
   const [sortDir, setSortDir] = useState<'ASC' | 'DESC'>('DESC');
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState<PageSizeOption>(10);
+  const [pageSize, setPageSize] = useState<PageSizeOption>(25);
 
   const [pushPage, setPushPage] = useState(1);
-  const [pushPageSize, setPushPageSize] = useState<PageSizeOption>(10);
+  const [pushPageSize, setPushPageSize] = useState<PageSizeOption>(25);
 
   function formatPushModeLabel(pushMode?: string): string {
     const m = String(pushMode || '').toUpperCase();
@@ -411,7 +538,7 @@ export function ReportsView({
         />
 
         {/* Unified Single-Elevation 4-Step Horizontal Stepper */}
-        <div className="his-surface grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[#E8E4EF] overflow-hidden">
+        <div className="his-surface grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[var(--iw-border)] overflow-hidden">
           {[
             { num: '1', title: 'เลือกช่วงข้อมูล', desc: effectiveRange.thaiPeriodLabel, active: true },
             {
@@ -435,21 +562,21 @@ export function ReportsView({
           ].map((step) => (
             <div
               key={step.num}
-              className={`px-4 py-3.5 ${step.active ? 'bg-[#F1ECFA]/50' : 'bg-white'}`}
+              className={`px-4 py-3.5 ${step.active ? 'bg-[var(--iw-primary-soft)]/70' : 'bg-[var(--iw-surface)]'}`}
             >
               <div className="flex items-center gap-2.5">
                 <span
-                  className={`w-6 h-6 rounded-full font-mono text-[12px] font-bold flex items-center justify-center shrink-0 ${
+                  className={`w-6 h-6 rounded-full font-mono text-[12px] font-bold flex items-center justify-center shrink-0 tabular-nums ${
                     step.active
-                      ? 'bg-[#8066B5] text-white'
-                      : 'bg-[#F1ECFA] text-[#4E3978]'
+                      ? 'bg-[var(--iw-primary)] text-white'
+                      : 'bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)]'
                   }`}
                 >
                   {step.num}
                 </span>
-                <span className="text-[13.5px] font-bold text-[#292638]">{step.title}</span>
+                <span className="text-[13.5px] font-bold text-[var(--iw-text)]">{step.title}</span>
               </div>
-              <div className="text-[12.5px] text-[#777287] mt-1 pl-8.5 truncate">{step.desc}</div>
+              <div className="text-[12.5px] text-[var(--iw-text-secondary)] mt-1 pl-8.5 truncate">{step.desc}</div>
             </div>
           ))}
         </div>
@@ -475,7 +602,7 @@ export function ReportsView({
                 onClick={handlePreviewHosOfficePush}
                 className="ent-btn-secondary w-full sm:w-auto"
               >
-                <Eye className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
+                <Eye className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
                 <span>ขั้นที่ 2: ตรวจสอบชุดข้อมูล (Preview)</span>
               </button>
               <button
@@ -505,13 +632,13 @@ export function ReportsView({
         />
 
         {!loading && !livePushEnabled && (
-          <div className="rounded-xl p-4 bg-[#FEF7EA] border border-[#B87516]/25 flex items-start gap-3 text-[13.5px]">
-            <Lock className="w-4.5 h-4.5 text-[#B87516] shrink-0 mt-0.5" aria-hidden="true" />
+          <div className="rounded-xl p-4 bg-[var(--iw-warning-soft)] border border-[var(--iw-warning)]/25 flex items-start gap-3 text-[13.5px]">
+            <Lock className="w-4.5 h-4.5 text-[var(--iw-warning-fg)] shrink-0 mt-0.5" aria-hidden="true" />
             <div className="space-y-0.5">
-              <div className="font-bold text-[#B87516]">
+              <div className="font-bold text-[var(--iw-warning-fg)]">
                 การส่งข้อมูลจริง (Live Push) ถูกล็อกไว้เพื่อความปลอดภัยของฐานข้อมูล HOSOffice
               </div>
-              <p className="text-[#292638] leading-relaxed">
+              <p className="text-[var(--iw-text)] leading-relaxed">
                 ท่านยังสามารถกด <strong>“ตรวจสอบชุดข้อมูล (Preview)”</strong> เพื่อตรวจสอบความครบถ้วนของข้อมูลได้ตลอดเวลา
                 โดยไม่กระทบฐานข้อมูลปลายทาง หากต้องการเปิดใช้งานส่งจริง โปรดประสานผู้ดูแลระบบส่วนกลาง
               </p>
@@ -520,20 +647,20 @@ export function ReportsView({
         )}
 
         {error && (
-          <div className="rounded-xl border border-[#C74455]/25 bg-[#FDF2F4] p-4 space-y-2 text-[13.5px]">
+          <div className="rounded-xl border border-[var(--iw-danger)]/25 bg-[var(--iw-danger-soft)] p-4 space-y-2 text-[13.5px]">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-start gap-2.5">
-                <AlertTriangle className="w-4.5 h-4.5 text-[#C74455] shrink-0 mt-0.5" aria-hidden="true" />
+                <AlertTriangle className="w-4.5 h-4.5 text-[var(--iw-danger-fg)] shrink-0 mt-0.5" aria-hidden="true" />
                 <div>
-                  <div className="font-bold text-[#C74455]">ไม่สามารถดำเนินการส่งข้อมูลได้</div>
-                  <div className="text-[#292638] mt-0.5">{error.message}</div>
+                  <div className="font-bold text-[var(--iw-danger-fg)]">ไม่สามารถดำเนินการส่งข้อมูลได้</div>
+                  <div className="text-[var(--iw-text)] mt-0.5">{error.message}</div>
                 </div>
               </div>
               {error.code && (
                 <button
                   type="button"
                   onClick={() => setShowTechnicalError((prev) => !prev)}
-                  className="text-[12px] font-semibold text-[#C74455] hover:underline inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                  className="text-[12px] font-semibold text-[var(--iw-danger-fg)] hover:underline inline-flex items-center gap-1 shrink-0 cursor-pointer"
                 >
                   <span>รายละเอียดทางเทคนิค</span>
                   {showTechnicalError ? (
@@ -545,7 +672,7 @@ export function ReportsView({
               )}
             </div>
             {showTechnicalError && error.code && (
-              <div className="p-2.5 rounded-lg bg-white border border-[#C74455]/20 font-mono text-[12px] text-[#777287]">
+              <div className="p-2.5 rounded-lg bg-[var(--iw-surface)] border border-[var(--iw-danger)]/20 font-mono text-[12px] text-[var(--iw-text-secondary)]">
                 Error Code: {error.code}
               </div>
             )}
@@ -560,46 +687,46 @@ export function ReportsView({
                 {
                   id: 'total-preview',
                   label: 'จำนวนข้อมูลที่ตรวจสอบทั้งหมด',
-                  value: totalPreviewCount,
+                  value: Number(totalPreviewCount).toLocaleString('th-TH'),
                   unit: 'รายการ',
                   tone: 'default',
                 },
                 {
                   id: 'valid-preview',
                   label: 'พร้อมส่งกลับ HOSOffice',
-                  value: previewBatch.validCount,
+                  value: Number(previewBatch.validCount || 0).toLocaleString('th-TH'),
                   unit: 'รายการ',
                   tone: 'success',
-                  icon: <CheckCircle2 className="w-4 h-4 text-[#198568]" />,
+                  icon: <CheckCircle2 className="w-4 h-4 text-[var(--iw-success-fg)]" />,
                 },
                 {
                   id: 'invalid-preview',
                   label: 'ไม่พร้อมส่ง (ต้องตรวจสอบก่อน)',
-                  value: previewBatch.invalidCount,
+                  value: Number(previewBatch.invalidCount || 0).toLocaleString('th-TH'),
                   unit: 'รายการ',
                   tone: Number(previewBatch.invalidCount) > 0 ? 'danger' : 'default',
-                  icon: <AlertTriangle className="w-4 h-4 text-[#C74455]" />,
+                  icon: <AlertTriangle className="w-4 h-4 text-[var(--iw-danger-fg)]" />,
                 },
               ]}
             />
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
               <div className="his-surface overflow-hidden flex flex-col">
-                <div className="px-5 py-4 border-b border-[#E8E4EF] flex items-center justify-between gap-3">
+                <div className="px-5 py-4 border-b border-[var(--iw-border)] flex items-center justify-between gap-3">
                   <SectionHeader
-                    title={`รายการที่พร้อมส่ง (${previewBatch.validCount} รายการ)`}
+                    title={`รายการที่พร้อมส่ง (${Number(previewBatch.validCount || 0).toLocaleString('th-TH')} รายการ)`}
                   />
                   <button
                     type="button"
                     onClick={() => setInspectPayloadModal(previewBatch)}
                     className="ent-btn-secondary h-8 px-3 text-[12.5px] shrink-0"
                   >
-                    <FileText className="w-3.5 h-3.5 text-[#8066B5]" aria-hidden="true" />
+                    <FileText className="w-3.5 h-3.5 text-[var(--iw-primary)]" aria-hidden="true" />
                     <span>ดู JSON Payload</span>
                   </button>
                 </div>
                 {!previewBatch.validItems || previewBatch.validItems.length === 0 ? (
-                  <div className="p-6 text-center text-[13.5px] text-[#777287]">
+                  <div className="p-6 text-center text-[13.5px] text-[var(--iw-text-secondary)]">
                     ไม่มีรายการที่พร้อมส่งในช่วงวันที่ที่เลือก
                   </div>
                 ) : (
@@ -609,7 +736,7 @@ export function ReportsView({
                         <tr>
                           <th>วันที่</th>
                           <th>บุคลากร</th>
-                          <th>เข้า–ออก</th>
+                          <th className="text-center">เข้า–ออก</th>
                           <th className="text-right">สถานะ</th>
                         </tr>
                       </thead>
@@ -620,14 +747,14 @@ export function ReportsView({
                               {formatThaiDate(item.workDate || item.work_date || item.WORK_DATE)}
                             </td>
                             <td>
-                              <div className="font-semibold text-[#292638]">
+                              <div className="font-semibold text-[var(--iw-text)]">
                                 {item.fullName || item.full_name || item.PERSON_ID || item.personId || item.person_id}
                               </div>
-                              <div className="text-[11.5px] font-mono text-[#777287]">
+                              <div className="text-[11.5px] font-mono text-[var(--iw-text-secondary)]">
                                 {item.personId || item.person_id || item.PERSON_ID}
                               </div>
                             </td>
-                            <td className="font-mono tabular-nums whitespace-nowrap text-[#777287]">
+                            <td className="text-center font-mono tabular-nums whitespace-nowrap text-[var(--iw-text-secondary)]">
                               {String(item.checkInTime || item.check_in_time || item.CHECK_IN_DATETIME || '—').slice(11, 16) || '—'} –{' '}
                               {String(item.checkOutTime || item.check_out_time || item.CHECK_OUT_DATETIME || '—').slice(11, 16) || '—'}
                             </td>
@@ -641,7 +768,7 @@ export function ReportsView({
                       </tbody>
                     </table>
                     {previewBatch.validItems.length > 50 && (
-                      <div className="px-4 py-2 text-[12px] text-[#777287] bg-[#F8F7FC] border-t border-[#E8E4EF]">
+                      <div className="px-4 py-2 text-[12px] text-[var(--iw-text-secondary)] bg-[var(--iw-surface-2)] border-t border-[var(--iw-border)]">
                         แสดง 50 รายการแรกจากทั้งหมด {previewBatch.validItems.length} รายการ (กดปุ่ม &ldquo;ดู JSON Payload&rdquo; เพื่อดูทั้งหมด)
                       </div>
                     )}
@@ -650,25 +777,25 @@ export function ReportsView({
               </div>
 
               <div className="his-surface overflow-hidden flex flex-col">
-                <div className="px-5 py-4 border-b border-[#E8E4EF]">
+                <div className="px-5 py-4 border-b border-[var(--iw-border)]">
                   <SectionHeader
-                    title={`รายการที่ไม่พร้อมส่งและเหตุผล (${previewBatch.invalidCount} รายการ)`}
+                    title={`รายการที่ไม่พร้อมส่งและเหตุผล (${Number(previewBatch.invalidCount || 0).toLocaleString('th-TH')} รายการ)`}
                   />
                 </div>
                 <div className="p-5 flex-1">
                   {previewBatch.invalidItems?.length === 0 ? (
-                    <div className="p-4 rounded-xl bg-[#EEF8F4] border border-[#198568]/20 text-[13.5px] text-[#198568] font-medium">
+                    <div className="p-4 rounded-xl bg-[var(--iw-success-soft)] border border-[var(--iw-success)]/25 text-[13.5px] text-[var(--iw-success-fg)] font-medium">
                       ข้อมูลทุกรายการผ่านเกณฑ์ความสมบูรณ์ พร้อมสำหรับการส่งกลับ HOSOffice
                     </div>
                   ) : (
-                    <div className="divide-y divide-[#E8E4EF] text-[13.5px] max-h-72 overflow-y-auto -my-2">
+                    <div className="divide-y divide-[var(--iw-border)] text-[13.5px] max-h-72 overflow-y-auto -my-2">
                       {previewBatch.invalidItems?.map((inv: any) => (
                         <div key={inv.attendanceId} className="py-3">
-                          <div className="font-semibold text-[#292638]">
+                          <div className="font-semibold text-[var(--iw-text)]">
                             เวร #{inv.attendanceId} · {inv.fullName} ({inv.personId}) —{' '}
                             {formatThaiDate(inv.workDate)}
                           </div>
-                          <div className="text-[#C74455] text-[13px] mt-0.5">{inv.reason}</div>
+                          <div className="text-[var(--iw-danger-fg)] text-[13px] mt-0.5">{inv.reason}</div>
                         </div>
                       ))}
                     </div>
@@ -681,7 +808,7 @@ export function ReportsView({
 
         {/* Step 4: Push History Table */}
         <div className="ent-table-wrapper">
-          <div className="px-5 py-4 border-b border-[#E8E4EF] bg-white">
+          <div className="px-5 py-4 border-b border-[var(--iw-border)] bg-[var(--iw-surface)]">
             <SectionHeader title="ขั้นที่ 4: ประวัติการตรวจสอบและส่งข้อมูลกลับ HOSOffice" />
           </div>
           {loading ? (
@@ -712,8 +839,8 @@ export function ReportsView({
                           )
                       ).map((p: any) => (
                         <tr key={p.id}>
-                          <td className="font-mono font-semibold text-[#292638]">{p.idempotency_key}</td>
-                          <td className="text-[#292638] font-medium whitespace-nowrap">
+                          <td className="font-mono font-semibold text-[var(--iw-text)]">{p.idempotency_key}</td>
+                          <td className="text-[var(--iw-text)] font-medium whitespace-nowrap">
                             {formatPushModeLabel(p.push_mode)}
                           </td>
                           <td className="font-mono tabular-nums whitespace-nowrap">
@@ -721,8 +848,8 @@ export function ReportsView({
                           </td>
                           <td className="text-right font-mono tabular-nums whitespace-nowrap">
                             {p.total_records} /{' '}
-                            <span className="text-[#198568] font-bold">{p.valid_records}</span> /{' '}
-                            <span className="text-[#C74455] font-bold">{p.invalid_records}</span>
+                            <span className="text-[var(--iw-success-fg)] font-bold">{p.valid_records}</span> /{' '}
+                            <span className="text-[var(--iw-danger-fg)] font-bold">{p.invalid_records}</span>
                           </td>
                           <td>
                             <StatusBadge
@@ -737,7 +864,7 @@ export function ReportsView({
                               compact
                             />
                           </td>
-                          <td className="font-mono tabular-nums text-[#777287] whitespace-nowrap">
+                          <td className="font-mono tabular-nums text-[var(--iw-text-secondary)] whitespace-nowrap">
                             {p.initiated_by} · {formatThaiDateTime(p.created_at)}
                           </td>
                         </tr>
@@ -765,7 +892,7 @@ export function ReportsView({
         >
           {inspectPayloadModal && (
             <div className="space-y-3 text-[14px]">
-              <pre className="p-4 bg-[#292638] text-[#F8F7FC] rounded-xl font-mono text-[12.5px] overflow-x-auto max-h-96">
+              <pre className="p-4 bg-slate-950 text-slate-100 rounded-xl font-mono text-[12.5px] overflow-x-auto max-h-96 border border-[var(--iw-border)]">
                 {JSON.stringify(inspectPayloadModal, null, 2)}
               </pre>
             </div>
@@ -851,6 +978,27 @@ export function ReportsView({
   const numericSize = pageSize === 'ALL' ? Math.max(1, filteredAndSortedRows.length) : pageSize;
   const pagedRows = filteredAndSortedRows.slice((page - 1) * numericSize, page * numericSize);
 
+  const columnMetas = useMemo(
+    () => headers.map((header, idx) => classifyReportColumn(header, rawRows, idx)),
+    [headers, rawRows]
+  );
+
+  const hasAdditiveColumns = useMemo(
+    () => columnMetas.some((meta) => meta.isAdditive),
+    [columnMetas]
+  );
+
+  const additiveTotals = useMemo(() => {
+    if (!hasAdditiveColumns || filteredAndSortedRows.length === 0) return null;
+    return columnMetas.map((meta, idx) => {
+      if (!meta.isAdditive) return null;
+      return filteredAndSortedRows.reduce((sum, row) => {
+        const n = typeof row[idx] === 'number' ? Number(row[idx]) : Number(row[idx] ?? 0);
+        return sum + (Number.isFinite(n) ? n : 0);
+      }, 0);
+    });
+  }, [hasAdditiveColumns, filteredAndSortedRows, columnMetas]);
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -874,7 +1022,7 @@ export function ReportsView({
               onClick={() => handleExportReport('csv')}
               className="ent-btn-secondary"
             >
-              <Download className="w-4 h-4 text-[#8066B5]" aria-hidden="true" />
+              <Download className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
               <span>{exportingFormat === 'csv' ? 'กำลังส่งออก CSV...' : 'ส่งออก CSV'}</span>
             </button>
             <button
@@ -896,16 +1044,16 @@ export function ReportsView({
       <section className="his-surface p-4 sm:p-5 space-y-3">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div>
-            <div className="text-[12px] font-semibold text-[#8066B5]">
+            <div className="text-[12px] font-semibold text-[var(--iw-primary)]">
               เลือกประเภทรายงานมาตรฐาน
             </div>
-            <h2 className="text-[16px] font-bold text-[#292638]">
+            <h2 className="text-[16px] font-bold text-[var(--iw-text)]">
               {reportData?.titleThai ||
                 availableReportTypes.find((t) => t.key === reportType)?.labelThai ||
                 'รายงานเวลาปฏิบัติงาน'}
             </h2>
             {reportData?.subtitleThai && (
-              <p className="text-[12.5px] text-[#777287] mt-0.5">{reportData.subtitleThai}</p>
+              <p className="text-[12.5px] text-[var(--iw-text-secondary)] mt-0.5">{reportData.subtitleThai}</p>
             )}
           </div>
           <div className="w-full lg:w-[380px]">
@@ -932,7 +1080,7 @@ export function ReportsView({
         </div>
 
         {userRole !== 'GENERAL_USER' && (
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 pt-2 border-t border-[#E8E4EF]">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 pt-2 border-t border-[var(--iw-border)]">
             {availableReportTypes.map((t) => {
               const active = reportType === t.key;
               return (
@@ -946,8 +1094,8 @@ export function ReportsView({
                   }}
                   className={`px-3 py-2 rounded-lg border text-left text-[12.5px] font-medium transition-colors cursor-pointer truncate ${
                     active
-                      ? 'bg-[#F1ECFA] border-[#8066B5] text-[#4E3978] font-semibold'
-                      : 'bg-[#F8F7FC] border-[#E8E4EF] text-[#292638] hover:bg-[#F1ECFA]/60'
+                      ? 'bg-[var(--iw-primary-soft)] border-[var(--iw-primary)] text-[var(--iw-primary-deep)] font-semibold'
+                      : 'bg-[var(--iw-surface-2)] border-[var(--iw-border)] text-[var(--iw-text)] hover:bg-[var(--iw-surface-hover)]'
                   }`}
                   title={t.labelThai}
                 >
@@ -1027,34 +1175,58 @@ export function ReportsView({
       {summaryRows.length > 0 && (
         <MetricStrip
           columns={summaryRows.length <= 2 ? 2 : summaryRows.length === 3 ? 3 : 4}
-          items={summaryRows.slice(0, 8).map((s, idx) => ({
-            id: `summary-${idx}`,
-            label: s.metric,
-            value: s.value,
-            unit: s.unit,
-            tone: idx === 0 ? 'brand' : 'default',
-            icon:
-              idx === 0 ? (
-                <Users className="w-4 h-4 text-[#8066B5]" />
-              ) : idx === 1 ? (
-                <Clock className="w-4 h-4 text-[#8066B5]" />
-              ) : (
-                <BarChart3 className="w-4 h-4 text-[#8066B5]" />
-              ),
-          }))}
+          items={summaryRows.slice(0, 8).map((s, idx) => {
+            const tone = resolveSummaryMetricTone(s.metric, idx);
+            const iconColorClass =
+              tone === 'danger'
+                ? 'text-[var(--iw-danger-fg)]'
+                : tone === 'warning'
+                  ? 'text-[var(--iw-warning-fg)]'
+                  : tone === 'success'
+                    ? 'text-[var(--iw-success-fg)]'
+                    : tone === 'special'
+                      ? 'text-[var(--iw-special-fg)]'
+                      : tone === 'info'
+                        ? 'text-[var(--iw-info-fg)]'
+                        : 'text-[var(--iw-primary)]';
+            const formattedVal =
+              typeof s.value === 'number' && Number.isFinite(s.value)
+                ? s.value.toLocaleString('th-TH', { maximumFractionDigits: 2 })
+                : s.value;
+
+            return {
+              id: `summary-${idx}`,
+              label: s.metric,
+              value: formattedVal,
+              unit: s.unit,
+              tone,
+              icon:
+                tone === 'danger' || tone === 'warning' ? (
+                  <AlertTriangle className={`w-4 h-4 ${iconColorClass}`} />
+                ) : tone === 'success' ? (
+                  <CheckCircle2 className={`w-4 h-4 ${iconColorClass}`} />
+                ) : idx === 0 ? (
+                  <Users className={`w-4 h-4 ${iconColorClass}`} />
+                ) : idx === 1 ? (
+                  <Clock className={`w-4 h-4 ${iconColorClass}`} />
+                ) : (
+                  <BarChart3 className={`w-4 h-4 ${iconColorClass}`} />
+                ),
+            };
+          })}
         />
       )}
 
       {/* Preview Table */}
       <div className="ent-table-wrapper">
-        <div className="px-5 py-4 border-b border-[#E8E4EF] bg-white flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div className="px-5 py-4 border-b border-[var(--iw-border)] bg-[var(--iw-surface)] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <SectionHeader
-            title={`พรีวิวข้อมูลรายงาน (${filteredAndSortedRows.length} รายการ)`}
+            title={`พรีวิวข้อมูลรายงาน (${filteredAndSortedRows.length.toLocaleString('th-TH')} รายการ)`}
             subtitle="ไฟล์ Excel (.xlsx) ที่ดาวน์โหลดจะแยกชีตสรุปภาพรวมและชีตรายละเอียดให้ครบถ้วนโดยป้องกันสูตรอันตรายอัตโนมัติ"
           />
           <div className="relative w-full sm:w-64">
             <Search
-              className="w-4 h-4 text-[#777287] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+              className="w-4 h-4 text-[var(--iw-text-muted)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
               aria-hidden="true"
             />
             <input
@@ -1074,28 +1246,52 @@ export function ReportsView({
         {loading ? (
           <TableLoadingSkeleton rows={6} cols={Math.max(headers.length, 5)} />
         ) : (
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto max-h-[68vh]">
             <table className="his-table">
               <thead>
                 <tr>
-                  <th className="w-12 text-center">#</th>
+                  <th scope="col" className="w-12 text-center">
+                    #
+                  </th>
                   {headers.map((header, idx) => {
                     const isActive = sortColIdx === idx;
+                    const meta = columnMetas[idx];
+                    const alignClass =
+                      meta?.align === 'right'
+                        ? 'text-right'
+                        : meta?.align === 'center'
+                          ? 'text-center'
+                          : 'text-left';
+                    const justifyClass =
+                      meta?.align === 'right'
+                        ? 'justify-end'
+                        : meta?.align === 'center'
+                          ? 'justify-center'
+                          : 'justify-start';
                     return (
                       <th
                         key={`${header}-${idx}`}
                         scope="col"
+                        aria-sort={isActive ? (sortDir === 'ASC' ? 'ascending' : 'descending') : 'none'}
                         onClick={() => handleSortColumn(idx)}
-                        className="cursor-pointer select-none hover:bg-[#F1ECFA]/70 whitespace-nowrap"
+                        className={`cursor-pointer select-none hover:bg-[var(--iw-surface-hover)] whitespace-nowrap ${alignClass}`}
                       >
-                        <span className={isActive ? 'text-[#4E3978] font-bold' : ''}>
-                          {header}
-                        </span>
-                        {isActive && (
-                          <span className="ml-1 text-[#8066B5] font-mono text-[11px]">
-                            {sortDir === 'ASC' ? '▲' : '▼'}
+                        <div className={`inline-flex items-center gap-1 w-full ${justifyClass}`}>
+                          <span
+                            className={
+                              isActive
+                                ? 'text-[var(--iw-primary-deep)] font-bold'
+                                : 'text-[var(--iw-text-secondary)]'
+                            }
+                          >
+                            {header}
                           </span>
-                        )}
+                          {isActive && (
+                            <span className="text-[var(--iw-primary)] font-mono text-[11px] shrink-0">
+                              {sortDir === 'ASC' ? '▲' : '▼'}
+                            </span>
+                          )}
+                        </div>
                       </th>
                     );
                   })}
@@ -1110,25 +1306,113 @@ export function ReportsView({
                 ) : (
                   pagedRows.map((row, rIdx) => (
                     <tr key={`row-${(page - 1) * numericSize + rIdx}`}>
-                      <td className="text-center font-mono tabular-nums text-[#777287] text-[12.5px]">
-                        {(page - 1) * numericSize + rIdx + 1}
+                      <td className="text-center font-mono tabular-nums text-[var(--iw-text-muted)] text-[12.5px]">
+                        {((page - 1) * numericSize + rIdx + 1).toLocaleString('th-TH')}
                       </td>
                       {row.map((cell, cIdx) => {
-                        const isNum = typeof cell === 'number';
-                        const str = String(cell ?? '—');
-                        const isTimestampLike = /^\d{4}-\d{2}-\d{2}|^\d{2}:\d{2}/.test(str);
+                        const meta = columnMetas[cIdx];
+                        const rawStr = cell === null || cell === undefined ? '' : String(cell).trim();
+
+                        if (meta?.kind === 'status') {
+                          const upper = rawStr.toUpperCase();
+                          const headerName = headers[cIdx]?.trim() || '';
+                          const isReviewCol =
+                            headerName.includes('ตรวจ HR') ||
+                            upper === 'PENDING' ||
+                            upper === 'REVIEWED' ||
+                            upper === 'VERIFIED_APPROVED' ||
+                            upper === 'NEEDS_RE_REVIEW';
+
+                          if (isReviewCol && rawStr) {
+                            return (
+                              <td key={`cell-${rIdx}-${cIdx}`} className="text-left whitespace-nowrap">
+                                <ReviewStatusLabel status={upper} />
+                              </td>
+                            );
+                          }
+                          if (isKnownAttendanceStatus(upper)) {
+                            const statusMeta = getAttendanceStatusMeta(upper);
+                            const StatusIcon = statusMeta.icon;
+                            return (
+                              <td key={`cell-${rIdx}-${cIdx}`} className="text-left whitespace-nowrap">
+                                <span
+                                  className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[12px] font-semibold whitespace-nowrap ${statusMeta.badgeClass}`}
+                                >
+                                  <StatusIcon
+                                    className={`w-3.5 h-3.5 shrink-0 ${statusMeta.iconColor}`}
+                                    aria-hidden="true"
+                                  />
+                                  <span>{statusMeta.thaiLabel}</span>
+                                </span>
+                              </td>
+                            );
+                          }
+                          return (
+                            <td key={`cell-${rIdx}-${cIdx}`} className="text-left text-[var(--iw-text)]">
+                              {rawStr || '—'}
+                            </td>
+                          );
+                        }
+
+                        if (meta?.kind === 'number') {
+                          const num = typeof cell === 'number' ? cell : Number(cell);
+                          const isValid = cell !== null && cell !== undefined && cell !== '' && Number.isFinite(num);
+                          const formatted = isValid
+                            ? num.toLocaleString('th-TH', {
+                                minimumFractionDigits: 0,
+                                maximumFractionDigits: meta.decimals,
+                              })
+                            : '—';
+
+                          const toneClass = !isValid
+                            ? 'text-[var(--iw-text-muted)]'
+                            : num === 0 && meta.riskTone !== 'none'
+                              ? 'text-[var(--iw-text-muted)] font-normal'
+                              : num > 0 && meta.riskTone === 'danger'
+                                ? 'text-[var(--iw-danger-fg)] font-semibold'
+                                : num > 0 && meta.riskTone === 'warning'
+                                  ? 'text-[var(--iw-warning-fg)] font-semibold'
+                                  : 'text-[var(--iw-text)] font-semibold';
+
+                          return (
+                            <td
+                              key={`cell-${rIdx}-${cIdx}`}
+                              className={`text-right font-mono tabular-nums whitespace-nowrap ${toneClass}`}
+                            >
+                              {formatted}
+                            </td>
+                          );
+                        }
+
+                        if (meta?.kind === 'code') {
+                          const displayVal = rawStr && rawStr !== '-' ? rawStr : '—';
+                          return (
+                            <td
+                              key={`cell-${rIdx}-${cIdx}`}
+                              className={`text-center font-mono tabular-nums whitespace-nowrap ${
+                                displayVal === '—'
+                                  ? 'text-[var(--iw-text-muted)]'
+                                  : 'text-[var(--iw-text)]'
+                              }`}
+                            >
+                              {displayVal}
+                            </td>
+                          );
+                        }
+
+                        const displayText = rawStr && rawStr !== '-' ? rawStr : '—';
                         return (
                           <td
                             key={`cell-${rIdx}-${cIdx}`}
-                            className={
-                              isNum
-                                ? 'font-mono tabular-nums font-semibold text-[#292638] whitespace-nowrap'
-                                : isTimestampLike
-                                  ? 'font-mono tabular-nums text-[#292638] whitespace-nowrap'
-                                  : 'text-[#292638]'
-                            }
+                            className={`text-left ${
+                              displayText === '—'
+                                ? 'text-[var(--iw-text-muted)]'
+                                : cIdx === 0 || headers[cIdx]?.includes('ชื่อ-สกุล')
+                                  ? 'font-medium text-[var(--iw-text)] min-w-[160px]'
+                                  : 'text-[var(--iw-text)]'
+                            }`}
                           >
-                            {str || '—'}
+                            {displayText}
                           </td>
                         );
                       })}
@@ -1136,6 +1420,70 @@ export function ReportsView({
                   ))
                 )}
               </tbody>
+              {additiveTotals && filteredAndSortedRows.length > 0 && (
+                <tfoot>
+                  <tr>
+                    <td className="text-center font-mono text-[12px] text-[var(--iw-text-muted)]">
+                      Σ
+                    </td>
+                    {headers.map((header, cIdx) => {
+                      const meta = columnMetas[cIdx];
+                      const sumVal = additiveTotals[cIdx];
+
+                      if (cIdx === 0) {
+                        return (
+                          <td key={`total-${cIdx}`} className="text-left">
+                            <span className="text-[var(--iw-primary-deep)] font-bold">
+                              รวมคอลัมน์ที่บวกได้
+                            </span>{' '}
+                            <span className="text-[12px] font-normal text-[var(--iw-text-secondary)] font-mono tabular-nums">
+                              ({filteredAndSortedRows.length.toLocaleString('th-TH')} รายการ)
+                            </span>
+                          </td>
+                        );
+                      }
+
+                      if (meta?.isAdditive && typeof sumVal === 'number') {
+                        const toneClass =
+                          sumVal > 0 && meta.riskTone === 'danger'
+                            ? 'text-[var(--iw-danger-fg)]'
+                            : sumVal > 0 && meta.riskTone === 'warning'
+                              ? 'text-[var(--iw-warning-fg)]'
+                              : 'text-[var(--iw-text)]';
+                        return (
+                          <td
+                            key={`total-${cIdx}`}
+                            className={`text-right font-mono tabular-nums font-bold whitespace-nowrap ${toneClass}`}
+                          >
+                            {sumVal.toLocaleString('th-TH', {
+                              maximumFractionDigits: meta.decimals,
+                            })}
+                          </td>
+                        );
+                      }
+
+                      if (meta?.kind === 'number') {
+                        return (
+                          <td
+                            key={`total-${cIdx}`}
+                            className="text-right font-mono text-[var(--iw-text-muted)] font-normal"
+                            title={`คอลัมน์ "${header}" ไม่นำมาบวกรวมข้ามแถวเพื่อป้องกันค่าบิดเบือน`}
+                          >
+                            —
+                          </td>
+                        );
+                      }
+
+                      return (
+                        <td
+                          key={`total-${cIdx}`}
+                          className={`${meta?.align === 'center' ? 'text-center' : 'text-left'} text-[var(--iw-text-muted)]`}
+                        />
+                      );
+                    })}
+                  </tr>
+                </tfoot>
+              )}
             </table>
           </div>
         )}

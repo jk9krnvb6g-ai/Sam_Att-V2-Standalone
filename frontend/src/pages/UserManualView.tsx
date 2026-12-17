@@ -147,7 +147,7 @@ export function UserManualView({
         <div className="flex flex-col md:flex-row md:items-center gap-3">
           <div className="relative flex-1">
             <Search
-              className="w-4 h-4 text-[#777287] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+              className="w-4 h-4 text-[var(--iw-text-muted)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
               aria-hidden="true"
             />
             <input
@@ -156,27 +156,27 @@ export function UserManualView({
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="ค้นหาหัวข้อคู่มือ ขั้นตอน หรือปัญหาที่พบ เช่น NO_SCAN, Excel, มาสาย, เครื่องสแกน, HOSOffice..."
               aria-label="ค้นหาหัวข้อคู่มือการใช้งาน"
-              className="ent-input pl-10 pr-10 w-full"
+              className="ent-input ent-input-with-icon pr-10 w-full"
             />
             {searchQuery && (
               <button
                 type="button"
                 onClick={() => setSearchQuery('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-[#777287] hover:text-[#292638] hover:bg-[#F1ECFA] cursor-pointer"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-[var(--iw-text-muted)] hover:text-[var(--iw-text)] hover:bg-[var(--iw-primary-soft)] cursor-pointer"
                 aria-label="ล้างคำค้นหา"
               >
                 <X className="w-4 h-4" />
               </button>
             )}
           </div>
-          <div className="text-[13px] text-[#777287] tabular-nums shrink-0">
-            พบ <strong className="text-[#4E3978]">{filteredGuides.length}</strong> หัวข้อคู่มือ ·{' '}
-            <strong className="text-[#4E3978]">{filteredFaqs.length}</strong> คำถามที่พบบ่อย
+          <div className="text-[13px] text-[var(--iw-text-muted)] tabular-nums shrink-0">
+            พบ <strong className="text-[var(--iw-primary-deep)] font-mono">{filteredGuides.length.toLocaleString('th-TH')}</strong> หัวข้อคู่มือ ·{' '}
+            <strong className="text-[var(--iw-primary-deep)] font-mono">{filteredFaqs.length.toLocaleString('th-TH')}</strong> คำถามที่พบบ่อย
           </div>
         </div>
 
         {/* แถบหมวดหมู่คู่มือแบบ Underline */}
-        <div className="border-b border-[#E8E4EF]">
+        <div className="border-b border-[var(--iw-border)]">
           <TabBar
             variant="underline"
             activeKey={selectedCategory}
@@ -198,17 +198,17 @@ export function UserManualView({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* คอลัมน์ซ้าย: รายการหัวข้อคู่มือตามเมนูจริง */}
           <aside className="lg:col-span-4 his-surface overflow-hidden lg:sticky lg:top-20">
-            <div className="px-4 py-3.5 bg-[#F8F7FC] border-b border-[#E8E4EF] flex items-center justify-between">
-              <span className="text-[14px] font-bold text-[#292638]">
+            <div className="px-4 py-3.5 bg-[var(--iw-surface-2)] border-b border-[var(--iw-border)] flex items-center justify-between">
+              <span className="text-[14px] font-bold text-[var(--iw-text)]">
                 หัวข้อคู่มือตามเมนูจริง
               </span>
-              <span className="text-[12.5px] font-mono text-[#4E3978] font-semibold tabular-nums">
-                {filteredGuides.length} หัวข้อ
+              <span className="text-[12.5px] font-mono text-[var(--iw-primary-deep)] font-semibold tabular-nums">
+                {filteredGuides.length.toLocaleString('th-TH')} หัวข้อ
               </span>
             </div>
 
             {filteredGuides.length === 0 ? (
-              <div className="p-6 text-center space-y-2 text-[13.5px] text-[#777287]">
+              <div className="p-6 text-center space-y-2 text-[13.5px] text-[var(--iw-text-muted)]">
                 <p>ไม่พบหัวข้อคู่มือที่ตรงกับคำค้นหา “{searchQuery}”</p>
                 <button
                   type="button"
@@ -216,13 +216,13 @@ export function UserManualView({
                     setSearchQuery('');
                     setSelectedCategory('ALL');
                   }}
-                  className="text-[#4E3978] font-semibold hover:underline cursor-pointer"
+                  className="text-[var(--iw-primary-deep)] font-semibold hover:underline cursor-pointer"
                 >
                   ล้างการค้นหาและแสดงทั้งหมด
                 </button>
               </div>
             ) : (
-              <div className="divide-y divide-[#F1ECFA] max-h-[580px] overflow-y-auto">
+              <div className="divide-y divide-[var(--iw-border)] max-h-[580px] overflow-y-auto">
                 {filteredGuides.map((g, idx) => {
                   const isSelected = activeGuide?.key === g.key;
                   return (
@@ -232,32 +232,32 @@ export function UserManualView({
                       onClick={() => handleSelectGuide(g.key)}
                       className={`w-full px-4 py-3.5 text-left transition-colors cursor-pointer flex items-start gap-3 ${
                         isSelected
-                          ? 'bg-[#F1ECFA] text-[#4E3978]'
-                          : 'bg-white hover:bg-[#F8F7FC] text-[#292638]'
+                          ? 'bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)]'
+                          : 'bg-[var(--iw-surface)] hover:bg-[var(--iw-surface-2)] text-[var(--iw-text)]'
                       }`}
                     >
                       <span
                         className={`w-6 h-6 rounded-full font-mono text-[12px] font-bold flex items-center justify-center shrink-0 mt-0.5 tabular-nums ${
                           isSelected
-                            ? 'bg-[#8066B5] text-white'
-                            : 'bg-[#E9DFF5] text-[#4E3978]'
+                            ? 'bg-[var(--iw-primary)] text-white'
+                            : 'bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)] border border-[var(--iw-border)]'
                         }`}
                       >
                         {idx + 1}
                       </span>
                       <div className="min-w-0 flex-1">
                         <div className="text-[14px] font-bold leading-snug">{g.menuLabel}</div>
-                        <div className="text-[12.5px] text-[#777287] mt-0.5 line-clamp-2 leading-snug">
+                        <div className="text-[12.5px] text-[var(--iw-text-muted)] mt-0.5 line-clamp-2 leading-snug">
                           {g.shortDesc}
                         </div>
-                        <div className="mt-1.5 flex flex-wrap items-center gap-x-2 text-[11.5px] text-[#777287] tabular-nums">
+                        <div className="mt-1.5 flex flex-wrap items-center gap-x-2 text-[11.5px] text-[var(--iw-text-muted)] tabular-nums">
                           <span>{g.steps.length} ขั้นตอน</span>
                           <span aria-hidden="true">·</span>
                           <span
                             className={
                               g.readinessStatus === 'READY'
-                                ? 'text-[#198568] font-semibold'
-                                : 'text-[#B87516] font-semibold'
+                                ? 'text-[var(--iw-success-fg)] font-semibold'
+                                : 'text-[var(--iw-warning-fg)] font-semibold'
                             }
                           >
                             {g.readinessStatus === 'READY' ? 'พร้อมใช้งาน' : 'มีเงื่อนไขระบบ'}
@@ -275,9 +275,9 @@ export function UserManualView({
           <article className="lg:col-span-8 space-y-5">
             {activeGuide ? (
               <div className="his-surface overflow-hidden">
-                <div className="p-5 sm:p-6 bg-[#F8F7FC] border-b border-[#E8E4EF] flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+                <div className="p-5 sm:p-6 bg-[var(--iw-surface-2)] border-b border-[var(--iw-border)] flex flex-col sm:flex-row sm:items-start justify-between gap-4">
                   <div className="space-y-1.5 min-w-0">
-                    <div className="flex flex-wrap items-center gap-2 text-[12.5px] font-semibold text-[#4E3978]">
+                    <div className="flex flex-wrap items-center gap-2 text-[12.5px] font-semibold text-[var(--iw-primary-deep)]">
                       <span>{activeGuide.menuLabel}</span>
                       <StatusBadge
                         tone={activeGuide.readinessStatus === 'READY' ? 'success' : 'warning'}
@@ -285,10 +285,10 @@ export function UserManualView({
                         {activeGuide.readinessLabel}
                       </StatusBadge>
                     </div>
-                    <h2 className="text-[19px] sm:text-[21px] font-bold text-[#292638] leading-snug">
+                    <h2 className="text-[19px] sm:text-[21px] font-bold text-[var(--iw-text)] leading-snug">
                       {activeGuide.title}
                     </h2>
-                    <p className="text-[13.5px] text-[#777287] leading-relaxed">
+                    <p className="text-[13.5px] text-[var(--iw-text-muted)] leading-relaxed">
                       {activeGuide.shortDesc}
                     </p>
                   </div>
@@ -309,30 +309,30 @@ export function UserManualView({
 
                 <div className="p-5 sm:p-6 space-y-6">
                   {activeGuide.readinessStatus === 'CONDITIONAL' && activeGuide.readinessNote && (
-                    <div className="p-4 rounded-xl bg-[#FEF7EA] border border-[#F2DCBA] text-[#B87516] flex items-start gap-2.5 text-[13.5px] leading-relaxed">
+                    <div className="p-4 rounded-xl bg-[var(--iw-warning-soft)] border border-[var(--iw-warning)]/30 text-[var(--iw-warning-fg)] flex items-start gap-2.5 text-[13.5px] leading-relaxed">
                       <Info className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
                       <div>
                         <div className="font-bold">{activeGuide.readinessLabel}</div>
-                        <p className="mt-0.5 text-[#292638]">{activeGuide.readinessNote}</p>
+                        <p className="mt-0.5 text-[var(--iw-text)]">{activeGuide.readinessNote}</p>
                       </div>
                     </div>
                   )}
 
                   {/* 1. เมนูนี้ใช้ทำอะไร & 2. ผู้ใช้งานที่มีสิทธิ์ */}
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pb-5 border-b border-[#E8E4EF]">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pb-5 border-b border-[var(--iw-border)]">
                     <div className="space-y-1.5">
-                      <h3 className="text-[14.5px] font-bold text-[#4E3978]">
+                      <h3 className="text-[14.5px] font-bold text-[var(--iw-primary-deep)]">
                         1. เมนูนี้ใช้ทำอะไร
                       </h3>
-                      <p className="text-[13.5px] text-[#292638] leading-relaxed">
+                      <p className="text-[13.5px] text-[var(--iw-text)] leading-relaxed">
                         {activeGuide.whatItDoes}
                       </p>
                     </div>
-                    <div className="space-y-1.5 md:border-l md:border-[#E8E4EF] md:pl-6">
-                      <h3 className="text-[14.5px] font-bold text-[#4E3978]">
+                    <div className="space-y-1.5 md:border-l md:border-[var(--iw-border)] md:pl-6">
+                      <h3 className="text-[14.5px] font-bold text-[var(--iw-primary-deep)]">
                         2. ผู้ใช้งานที่มีสิทธิ์
                       </h3>
-                      <p className="text-[13.5px] text-[#292638] leading-relaxed">
+                      <p className="text-[13.5px] text-[var(--iw-text)] leading-relaxed">
                         {activeGuide.allowedRolesSummary}
                       </p>
                     </div>
@@ -340,14 +340,14 @@ export function UserManualView({
 
                   {/* 3. สิ่งที่ต้องเตรียมก่อนเริ่ม */}
                   <div className="space-y-2">
-                    <h3 className="text-[15px] font-bold text-[#4E3978]">
+                    <h3 className="text-[15px] font-bold text-[var(--iw-primary-deep)]">
                       3. สิ่งที่ต้องเตรียมก่อนเริ่ม
                     </h3>
-                    <ul className="space-y-1.5 text-[13.5px] text-[#292638]">
+                    <ul className="space-y-1.5 text-[13.5px] text-[var(--iw-text)]">
                       {activeGuide.prerequisites.map((pre, idx) => (
                         <li key={idx} className="flex items-start gap-2">
                           <CheckCircle2
-                            className="w-4 h-4 text-[#198568] shrink-0 mt-0.5"
+                            className="w-4 h-4 text-[var(--iw-success-fg)] shrink-0 mt-0.5"
                             aria-hidden="true"
                           />
                           <span>{pre}</span>
@@ -357,9 +357,9 @@ export function UserManualView({
                   </div>
 
                   {/* 4. ขั้นตอนการใช้งานจริงตามลำดับ */}
-                  <div className="space-y-3 pt-4 border-t border-[#E8E4EF]">
+                  <div className="space-y-3 pt-4 border-t border-[var(--iw-border)]">
                     <div className="space-y-2">
-                      <h3 className="text-[15px] font-bold text-[#4E3978]">
+                      <h3 className="text-[15px] font-bold text-[var(--iw-primary-deep)]">
                         4. ขั้นตอนการใช้งานจริงตามลำดับ (กดเพื่อขยาย/ย่อแต่ละขั้นตอน)
                       </h3>
 
@@ -392,8 +392,8 @@ export function UserManualView({
 
                     {activeTaskGroup ? (
                       <div className="space-y-3">
-                        <div className="p-3.5 rounded-xl bg-[#F1ECFA] border border-[#E8E4EF] text-[13.5px] text-[#292638]">
-                          <strong className="text-[#4E3978]">{activeTaskGroup.label}:</strong>{' '}
+                        <div className="p-3.5 rounded-xl bg-[var(--iw-primary-soft)] border border-[var(--iw-border)] text-[13.5px] text-[var(--iw-text)]">
+                          <strong className="text-[var(--iw-primary-deep)]">{activeTaskGroup.label}:</strong>{' '}
                           {activeTaskGroup.summary}
                         </div>
                         <ExpandableStepList steps={activeTaskGroup.steps} defaultExpandedAll />
@@ -404,37 +404,37 @@ export function UserManualView({
                   </div>
 
                   {/* 5. ตัวอย่างการใช้งานจริง */}
-                  <div className="pt-5 border-t border-[#E8E4EF] space-y-2.5">
-                    <h3 className="text-[15px] font-bold text-[#4E3978]">
+                  <div className="pt-5 border-t border-[var(--iw-border)] space-y-2.5">
+                    <h3 className="text-[15px] font-bold text-[var(--iw-primary-deep)]">
                       5. ตัวอย่างการใช้งานจริง
                     </h3>
-                    <div className="p-4 rounded-lg bg-[#F8F7FC] space-y-1.5 text-[13.5px] text-[#292638] leading-relaxed">
+                    <div className="p-4 rounded-lg bg-[var(--iw-surface-2)] space-y-1.5 text-[13.5px] text-[var(--iw-text)] leading-relaxed">
                       <div>
-                        <span className="font-semibold text-[#777287]">สถานการณ์:</span>{' '}
+                        <span className="font-semibold text-[var(--iw-text-muted)]">สถานการณ์:</span>{' '}
                         {activeGuide.example.scenario}
                       </div>
                       <div>
-                        <span className="font-semibold text-[#777287]">วิธีดำเนินการ:</span>{' '}
+                        <span className="font-semibold text-[var(--iw-text-muted)]">วิธีดำเนินการ:</span>{' '}
                         {activeGuide.example.action}
                       </div>
                       <div>
-                        <span className="font-semibold text-[#198568]">ผลลัพธ์ที่ได้:</span>{' '}
+                        <span className="font-semibold text-[var(--iw-success-fg)]">ผลลัพธ์ที่ได้:</span>{' '}
                         {activeGuide.example.outcome}
                       </div>
                     </div>
                   </div>
 
                   {/* 6. ผลลัพธ์ที่ควรปรากฏ & 7. ข้อควรระวัง */}
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-5 pt-5 border-t border-[#E8E4EF]">
-                    <div className="p-4 rounded-lg bg-[#EEF8F4]/65 space-y-2">
-                      <h3 className="text-[14.5px] font-bold text-[#198568]">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-5 pt-5 border-t border-[var(--iw-border)]">
+                    <div className="p-4 rounded-lg bg-[var(--iw-success-soft)] border border-[var(--iw-success)]/20 space-y-2">
+                      <h3 className="text-[14.5px] font-bold text-[var(--iw-success-fg)]">
                         6. ผลลัพธ์หลังทำสำเร็จ
                       </h3>
-                      <ul className="space-y-1.5 text-[13.5px] text-[#292638]">
+                      <ul className="space-y-1.5 text-[13.5px] text-[var(--iw-text)]">
                         {activeGuide.expectedResults.map((res, idx) => (
                           <li key={idx} className="flex items-start gap-2">
                             <CheckCircle2
-                              className="w-4 h-4 text-[#198568] shrink-0 mt-0.5"
+                              className="w-4 h-4 text-[var(--iw-success-fg)] shrink-0 mt-0.5"
                               aria-hidden="true"
                             />
                             <span>{res}</span>
@@ -443,12 +443,12 @@ export function UserManualView({
                       </ul>
                     </div>
 
-                    <div className="p-4 rounded-lg bg-[#FEF7EA]/75 space-y-2">
-                      <h3 className="text-[14.5px] font-bold text-[#B87516] flex items-center gap-1.5">
+                    <div className="p-4 rounded-lg bg-[var(--iw-warning-soft)] border border-[var(--iw-warning)]/25 space-y-2">
+                      <h3 className="text-[14.5px] font-bold text-[var(--iw-warning-fg)] flex items-center gap-1.5">
                         <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
                         <span>7. ข้อควรระวัง</span>
                       </h3>
-                      <ul className="space-y-1.5 text-[13.5px] text-[#292638] list-disc pl-5">
+                      <ul className="space-y-1.5 text-[13.5px] text-[var(--iw-text)] list-disc pl-5">
                         {activeGuide.precautions.map((item, idx) => (
                           <li key={idx}>{item}</li>
                         ))}
@@ -457,16 +457,16 @@ export function UserManualView({
                   </div>
 
                   {/* 8. ปัญหาที่พบบ่อยและแนวทางแก้ไข */}
-                  <div className="space-y-3 pt-5 border-t border-[#E8E4EF]">
-                    <h3 className="text-[15px] font-bold text-[#4E3978] flex items-center gap-1.5">
-                      <Wrench className="w-4 h-4 text-[#8066B5] shrink-0" aria-hidden="true" />
+                  <div className="space-y-3 pt-5 border-t border-[var(--iw-border)]">
+                    <h3 className="text-[15px] font-bold text-[var(--iw-primary-deep)] flex items-center gap-1.5">
+                      <Wrench className="w-4 h-4 text-[var(--iw-primary)] shrink-0" aria-hidden="true" />
                       <span>8. ปัญหาที่พบบ่อยและแนวทางแก้ไข</span>
                     </h3>
-                    <div className="divide-y divide-[#F1ECFA]">
+                    <div className="divide-y divide-[var(--iw-border)]">
                       {activeGuide.troubleshooting.map((tb, idx) => (
                         <div key={idx} className="py-3 first:pt-1 last:pb-0 space-y-1 text-[13.5px]">
-                          <div className="font-semibold text-[#292638]">ปัญหา: {tb.problem}</div>
-                          <div className="text-[#777287]">แนวทางแก้ไข: {tb.solution}</div>
+                          <div className="font-semibold text-[var(--iw-text)]">ปัญหา: {tb.problem}</div>
+                          <div className="text-[var(--iw-text-muted)]">แนวทางแก้ไข: {tb.solution}</div>
                         </div>
                       ))}
                     </div>
@@ -474,7 +474,7 @@ export function UserManualView({
                 </div>
               </div>
             ) : (
-              <div className="his-surface p-10 text-center text-[#777287]">
+              <div className="his-surface p-10 text-center text-[var(--iw-text-muted)]">
                 เลือกหัวข้อคู่มือจากรายการด้านซ้ายเพื่ออ่านรายละเอียด
               </div>
             )}
@@ -484,28 +484,28 @@ export function UserManualView({
 
       {/* FAQ Accordion */}
       <section aria-labelledby="manual-faq-heading" className="his-surface overflow-hidden">
-        <div className="px-5 py-4 bg-[#F8F7FC] border-b border-[#E8E4EF] flex flex-wrap items-center justify-between gap-2">
+        <div className="px-5 py-4 bg-[var(--iw-surface-2)] border-b border-[var(--iw-border)] flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-[#E9DFF5] text-[#4E3978] flex items-center justify-center shrink-0">
+            <div className="w-9 h-9 rounded-xl bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)] border border-[var(--iw-border)] flex items-center justify-center shrink-0">
               <HelpCircle className="w-5 h-5" aria-hidden="true" />
             </div>
             <div>
-              <h2 id="manual-faq-heading" className="text-[16px] font-bold text-[#292638]">
+              <h2 id="manual-faq-heading" className="text-[16px] font-bold text-[var(--iw-text)]">
                 คำถามที่พบบ่อยและแนวทางแก้ปัญหาเบื้องต้น (FAQ)
               </h2>
-              <p className="text-[13px] text-[#777287]">
+              <p className="text-[13px] text-[var(--iw-text-muted)]">
                 รวมปัญหาที่เจ้าหน้าที่โรงพยาบาลพบบ่อยพร้อมคำตอบที่ทำตามได้ทันที
               </p>
             </div>
           </div>
-          <span className="text-[13px] font-mono font-semibold text-[#4E3978] tabular-nums">
-            {filteredFaqs.length} ข้อ
+          <span className="text-[13px] font-mono font-semibold text-[var(--iw-primary-deep)] tabular-nums">
+            {filteredFaqs.length.toLocaleString('th-TH')} ข้อ
           </span>
         </div>
 
-        <div className="divide-y divide-[#F1ECFA]">
+        <div className="divide-y divide-[var(--iw-border)]">
           {filteredFaqs.length === 0 ? (
-            <div className="p-8 text-center text-[14px] text-[#777287]">
+            <div className="p-8 text-center text-[14px] text-[var(--iw-text-muted)]">
               ไม่พบคำถามที่ตรงกับคำค้นหา “{searchQuery}”
             </div>
           ) : (
@@ -515,33 +515,33 @@ export function UserManualView({
                 faq.relatedView && canRoleAccessView(faq.relatedView, user.role);
 
               return (
-                <div key={faq.id} className="bg-white">
+                <div key={faq.id} className="bg-[var(--iw-surface)]">
                   <button
                     type="button"
                     aria-expanded={isOpen}
                     onClick={() =>
                       setOpenFaqIds((prev) => ({ ...prev, [faq.id]: !prev[faq.id] }))
                     }
-                    className="w-full px-5 py-4 flex items-start justify-between gap-4 text-left hover:bg-[#F8F7FC] transition-colors cursor-pointer"
+                    className="w-full px-5 py-4 flex items-start justify-between gap-4 text-left hover:bg-[var(--iw-surface-2)] transition-colors cursor-pointer"
                   >
                     <div className="flex items-start gap-3 min-w-0">
-                      <span className="w-6 h-6 rounded-full bg-[#E9DFF5] text-[#4E3978] font-mono text-[12px] font-bold flex items-center justify-center shrink-0 mt-0.5 tabular-nums">
+                      <span className="w-6 h-6 rounded-full bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)] border border-[var(--iw-border)] font-mono text-[12px] font-bold flex items-center justify-center shrink-0 mt-0.5 tabular-nums">
                         {idx + 1}
                       </span>
-                      <span className="text-[14.5px] font-semibold text-[#292638] leading-snug">
+                      <span className="text-[14.5px] font-semibold text-[var(--iw-text)] leading-snug">
                         {faq.question}
                       </span>
                     </div>
                     {isOpen ? (
-                      <ChevronUp className="w-4 h-4 text-[#8066B5] shrink-0 mt-0.5" aria-hidden="true" />
+                      <ChevronUp className="w-4 h-4 text-[var(--iw-primary)] shrink-0 mt-0.5" aria-hidden="true" />
                     ) : (
-                      <ChevronDown className="w-4 h-4 text-[#777287] shrink-0 mt-0.5" aria-hidden="true" />
+                      <ChevronDown className="w-4 h-4 text-[var(--iw-text-muted)] shrink-0 mt-0.5" aria-hidden="true" />
                     )}
                   </button>
 
                   {isOpen && (
-                    <div className="px-5 pb-4 pl-14 space-y-3 text-[13.5px] text-[#777287] leading-relaxed">
-                      <p className="text-[#292638]">{faq.answer}</p>
+                    <div className="px-5 pb-4 pl-14 space-y-3 text-[13.5px] text-[var(--iw-text-muted)] leading-relaxed">
+                      <p className="text-[var(--iw-text)]">{faq.answer}</p>
                       <div className="flex flex-wrap items-center gap-2.5">
                         {faq.relatedGuideKey && (
                           <button
@@ -551,7 +551,7 @@ export function UserManualView({
                               handleSelectGuide(faq.relatedGuideKey!);
                               window.scrollTo({ top: 0, behavior: 'smooth' });
                             }}
-                            className="text-[13px] font-semibold text-[#4E3978] hover:text-[#6E54A3] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                            className="text-[13px] font-semibold text-[var(--iw-primary-deep)] hover:text-[var(--iw-primary)] hover:underline inline-flex items-center gap-1 cursor-pointer"
                           >
                             <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
                             <span>อ่านคู่มือหัวข้อที่เกี่ยวข้อง</span>

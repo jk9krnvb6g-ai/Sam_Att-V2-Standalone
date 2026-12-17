@@ -74,7 +74,7 @@ export function CompletenessView({
   const [snapshot, setSnapshot] = useState<any>(null);
 
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState<PageSizeOption>(10);
+  const [pageSize, setPageSize] = useState<PageSizeOption>(25);
 
   // Process modal state
   const [processModalOpen, setProcessModalOpen] = useState(false);
@@ -243,7 +243,7 @@ export function CompletenessView({
               onClick={loadSnapshot}
               className="ent-btn-secondary"
             >
-              <RefreshCw className={`w-4 h-4 text-[#8066B5] ${loading ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-4 h-4 text-[var(--iw-primary)] ${loading ? 'animate-spin' : ''}`} />
               <span>รีเฟรชผลตรวจ</span>
             </button>
             <button
@@ -330,14 +330,14 @@ export function CompletenessView({
       {closedPeriods.length > 0 && (
         <div
           role="status"
-          className="p-4 rounded-xl bg-[#FEF7EA] border border-[#B87516]/30 flex items-start gap-3 text-[13.5px] text-[#292638]"
+          className="p-4 rounded-xl bg-[var(--iw-warning-soft)] border border-[var(--iw-warning)]/30 flex items-start gap-3 text-[13.5px] text-[var(--iw-text)]"
         >
-          <Lock className="w-5 h-5 text-[#B87516] shrink-0 mt-0.5" aria-hidden="true" />
+          <Lock className="w-5 h-5 text-[var(--iw-warning-fg)] shrink-0 mt-0.5" aria-hidden="true" />
           <div>
-            <div className="font-bold text-[#B87516]">
+            <div className="font-bold text-[var(--iw-warning-fg)]">
               ช่วงวันที่ที่เลือกครอบคลุมเดือนที่ปิดรอบบัญชีแล้ว: {closedPeriods.join(', ')}
             </div>
-            <div className="text-[#777287] mt-0.5">
+            <div className="text-[var(--iw-text-secondary)] mt-0.5">
               ระบบอนุญาตให้ตรวจดูรายการช่องว่างแบบอ่านอย่างเดียว แต่จะป้องกันการประมวลผลอัตโนมัติในเดือนที่ปิดรอบแล้วจนกว่าผู้ดูแลระบบจะเปิดรอบใหม่
             </div>
           </div>
@@ -394,7 +394,7 @@ export function CompletenessView({
 
       {/* Gap Items Table */}
       <div className="ent-table-wrapper">
-        <div className="px-5 py-4 border-b border-[#E8E4EF] bg-white flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="px-5 py-4 border-b border-[var(--iw-border)] bg-[var(--iw-surface)] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <SectionHeader
             title={`รายการช่องว่างและข้อมูลที่ต้องตรวจสอบ (${filteredGaps.length} รายการ)`}
             subtitle="แสดงช่องว่างจริงจากการเปรียบเทียบตารางเวรและข้อมูลสแกนต้นฉบับ โดยไม่สร้างข้อมูลลงเวลาเทียม"
@@ -416,7 +416,7 @@ export function CompletenessView({
               <option value="CONFLICT_MAPPING">FINGLE_ID ซ้ำซ้อน</option>
             </select>
             <div className="relative w-full sm:w-60">
-              <Search className="w-4 h-4 text-[#777287] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-4 h-4 text-[var(--iw-text-secondary)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 aria-label="ค้นหาในรายการช่องว่าง"
@@ -465,28 +465,28 @@ export function CompletenessView({
                         : 'attendanceReview';
                     return (
                       <tr key={`${g.gapType}-${g.workDate}-${g.personId || g.fingleId || idx}`}>
-                        <td className="font-mono tabular-nums whitespace-nowrap font-semibold text-[#292638]">
+                        <td className="font-mono tabular-nums whitespace-nowrap font-semibold text-[var(--iw-text)]">
                           {formatThaiDate(g.workDate)}
                         </td>
                         <td>
                           <StatusBadge tone={meta.tone} label={meta.label} compact />
                         </td>
                         <td>
-                          <div className="font-semibold text-[#292638]">
+                          <div className="font-semibold text-[var(--iw-text)]">
                             {g.fullName || 'ยังไม่ระบุตัวบุคคล'}
                           </div>
-                          <div className="font-mono text-[12px] text-[#777287]">
+                          <div className="font-mono text-[12px] text-[var(--iw-text-secondary)]">
                             {g.personId ? `รหัส ${g.personId}` : 'ไม่มี Person ID'}
                             {g.fingleId ? ` · สแกน ${g.fingleId}` : ''}
                           </div>
                         </td>
                         <td>
-                          <div className="text-[#292638]">{g.departmentName || '—'}</div>
-                          <div className="font-mono text-[12px] text-[#777287]">
+                          <div className="text-[var(--iw-text)]">{g.departmentName || '—'}</div>
+                          <div className="font-mono text-[12px] text-[var(--iw-text-secondary)]">
                             {g.shiftCode ? `${g.shiftCode} (${g.shiftName || ''})` : '—'}
                           </div>
                         </td>
-                        <td className="text-[13px] text-[#292638]">{g.reasonThai}</td>
+                        <td className="text-[13px] text-[var(--iw-text)]">{g.reasonThai}</td>
                         <td className="text-right">
                           {onNavigate && (
                             <button
@@ -497,7 +497,7 @@ export function CompletenessView({
                               <span>
                                 {targetView === 'personnel' ? 'ไปแก้ทะเบียน' : 'ไปหน้าตรวจเวลา'}
                               </span>
-                              <ArrowRight className="w-3.5 h-3.5 text-[#8066B5]" />
+                              <ArrowRight className="w-3.5 h-3.5 text-[var(--iw-primary)]" />
                             </button>
                           )}
                         </td>
@@ -522,8 +522,8 @@ export function CompletenessView({
       {/* Recent Completeness Runs */}
       {recentRuns.length > 0 && (
         <div className="his-surface overflow-hidden">
-          <div className="px-5 py-4 border-b border-[#E8E4EF] bg-[#F8F7FC]">
-            <h2 className="text-[16px] font-bold text-[#292638]">
+          <div className="px-5 py-4 border-b border-[var(--iw-border)] bg-[var(--iw-surface-subtle)]">
+            <h2 className="text-[16px] font-bold text-[var(--iw-text)]">
               ประวัติการประมวลผลเติมข้อมูลความครบถ้วนล่าสุด
             </h2>
           </div>
@@ -543,23 +543,23 @@ export function CompletenessView({
               <tbody>
                 {recentRuns.map((run) => (
                   <tr key={run.id}>
-                    <td className="font-mono tabular-nums text-[#777287]">
+                    <td className="font-mono tabular-nums text-[var(--iw-text-secondary)] whitespace-nowrap">
                       {formatThaiDateTime(run.completed_at || run.created_at)}
                     </td>
                     <td className="font-mono tabular-nums whitespace-nowrap">
                       {formatThaiDate(run.date_from)} – {formatThaiDate(run.date_to)}
                     </td>
                     <td>{run.department_name || run.department_filter || 'ทุกหน่วยงาน'}</td>
-                    <td className="text-right font-mono tabular-nums">
+                    <td className="text-right font-mono tabular-nums whitespace-nowrap">
                       {run.expected_count ?? run.expected_shifts ?? 0} /{' '}
                       {(run.expected_count ?? run.expected_shifts ?? 0) -
                         (run.missing_before_count ?? run.missing_attendance_before ?? 0)}{' '}
                       /{' '}
-                      <span className="text-[#B87516] font-semibold">
+                      <span className="text-[var(--iw-warning-fg)] font-semibold">
                         {run.missing_before_count ?? run.missing_attendance_before ?? 0}
                       </span>
                     </td>
-                    <td className="text-right font-mono tabular-nums font-bold text-[#198568]">
+                    <td className="text-right font-mono tabular-nums font-bold text-[var(--iw-success-fg)] whitespace-nowrap">
                       {run.processed_count}
                     </td>
                     <td>
@@ -575,7 +575,7 @@ export function CompletenessView({
                         compact
                       />
                     </td>
-                    <td className="font-mono text-[#777287]">{run.triggered_by}</td>
+                    <td className="font-mono text-[var(--iw-text-secondary)]">{run.triggered_by}</td>
                   </tr>
                 ))}
               </tbody>
@@ -597,42 +597,42 @@ export function CompletenessView({
           {modalError && (
             <div
               role="alert"
-              className="p-3.5 rounded-xl bg-[#FDF2F4] border border-[#C74455]/25 text-[#C74455] text-[13px] font-medium"
+              className="p-3.5 rounded-xl bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/30 text-[var(--iw-danger-fg)] text-[13px] font-medium"
             >
               {modalError}
             </div>
           )}
 
           {previewLoading ? (
-            <div className="py-8 flex items-center justify-center gap-2 text-[14px] text-[#777287]">
-              <Loader2 className="w-5 h-5 animate-spin text-[#8066B5]" />
+            <div className="py-8 flex items-center justify-center gap-2 text-[14px] text-[var(--iw-text-secondary)]">
+              <Loader2 className="w-5 h-5 animate-spin text-[var(--iw-primary)]" />
               <span>กำลังจำลองผลกระทบการประมวลผลความครบถ้วน...</span>
             </div>
           ) : previewData ? (
             <div className="space-y-3">
               {!previewData.canExecute && previewData.blockedReasonThai && (
-                <div className="p-3.5 rounded-xl bg-[#FDF2F4] border border-[#C74455]/30 text-[#C74455] text-[13px] font-medium flex items-start gap-2">
+                <div className="p-3.5 rounded-xl bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/30 text-[var(--iw-danger-fg)] text-[13px] font-medium flex items-start gap-2">
                   <Lock className="w-4 h-4 shrink-0 mt-0.5" />
                   <span>{previewData.blockedReasonThai}</span>
                 </div>
               )}
 
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                <div className="p-3.5 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF]">
-                  <div className="text-[12px] text-[#777287]">ขาดผลลงเวลา</div>
-                  <div className="text-[20px] font-bold font-mono tabular-nums text-[#B87516]">
+                <div className="p-3.5 rounded-xl bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)]">
+                  <div className="text-[12px] text-[var(--iw-text-secondary)]">ขาดผลลงเวลา</div>
+                  <div className="text-[20px] font-bold font-mono tabular-nums text-[var(--iw-warning-fg)]">
                     {previewData.metrics?.missingAttendanceCount ?? 0} เวร
                   </div>
                 </div>
-                <div className="p-3.5 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF]">
-                  <div className="text-[12px] text-[#777287]">สแกนดิบค้างประมวลผล</div>
-                  <div className="text-[20px] font-bold font-mono tabular-nums text-[#4E3978]">
+                <div className="p-3.5 rounded-xl bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)]">
+                  <div className="text-[12px] text-[var(--iw-text-secondary)]">สแกนดิบค้างประมวลผล</div>
+                  <div className="text-[20px] font-bold font-mono tabular-nums text-[var(--iw-primary-deep)]">
                     {previewData.metrics?.unprocessedScanCount ?? 0} สแกน
                   </div>
                 </div>
-                <div className="p-3.5 rounded-xl bg-[#F8F7FC] border border-[#E8E4EF]">
-                  <div className="text-[12px] text-[#777287]">ปัญหา FINGLE_ID</div>
-                  <div className="text-[20px] font-bold font-mono tabular-nums text-[#C74455]">
+                <div className="p-3.5 rounded-xl bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)]">
+                  <div className="text-[12px] text-[var(--iw-text-secondary)]">ปัญหา FINGLE_ID</div>
+                  <div className="text-[20px] font-bold font-mono tabular-nums text-[var(--iw-danger-fg)]">
                     {(previewData.metrics?.missingMappingCount ?? 0) +
                       (previewData.metrics?.conflictCount ?? 0)}{' '}
                     รายการ
@@ -643,18 +643,18 @@ export function CompletenessView({
           ) : null}
 
           {processResult && (
-            <div className="p-4 rounded-xl bg-[#EEF8F4] border border-[#198568]/25 space-y-2 text-[13px]">
-              <div className="font-bold text-[#198568] flex items-center gap-1.5">
+            <div className="p-4 rounded-xl bg-[var(--iw-success-soft)] border border-[var(--iw-success)]/25 space-y-2 text-[13px]">
+              <div className="font-bold text-[var(--iw-success-fg)] flex items-center gap-1.5">
                 <CheckCircle2 className="w-4 h-4" />
                 <span>ผลดำเนินการ: {processResult.status}</span>
               </div>
-              <div className="text-[#292638] tabular-nums">
+              <div className="text-[var(--iw-text)] tabular-nums">
                 ขาดผลลงเวลาก่อนทำ {processResult.beforeMetrics?.missingAttendanceCount ?? 0} เวร → คงเหลือ{' '}
                 {processResult.afterSnapshot?.metrics?.missingAttendanceCount ?? 0} เวร
               </div>
               {processResult.failedItems?.length > 0 && (
-                <div className="pt-2 border-t border-[#198568]/20 space-y-2">
-                  <div className="font-semibold text-[#C74455] flex items-center gap-1.5">
+                <div className="pt-2 border-t border-[var(--iw-success)]/20 space-y-2">
+                  <div className="font-semibold text-[var(--iw-danger-fg)] flex items-center gap-1.5">
                     <AlertTriangle className="w-4 h-4" />
                     <span>พบรายการที่ไม่สำเร็จ {processResult.failedItems.length} รายการ</span>
                   </div>
@@ -677,7 +677,7 @@ export function CompletenessView({
             </div>
           )}
 
-          <div className="flex flex-col-reverse sm:flex-row justify-end gap-2.5 pt-3 border-t border-[#E8E4EF]">
+          <div className="flex flex-col-reverse sm:flex-row justify-end gap-2.5 pt-3 border-t border-[var(--iw-border)]">
             <button
               type="button"
               disabled={processing}

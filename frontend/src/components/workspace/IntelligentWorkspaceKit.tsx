@@ -97,14 +97,18 @@ export type MetricTone =
   | 'warning'
   | 'error'
   | 'danger'
+  | 'special'
   | 'info';
 
 export type MetricCardTone = MetricTone;
 
-function normalizeMetricTone(tone: MetricTone | undefined): 'primary' | 'neutral' | 'success' | 'warning' | 'error' | 'info' {
+function normalizeMetricTone(
+  tone: MetricTone | undefined
+): 'primary' | 'neutral' | 'success' | 'warning' | 'error' | 'special' | 'info' {
   if (!tone || tone === 'primary' || tone === 'brand') return 'primary';
   if (tone === 'default' || tone === 'neutral') return 'neutral';
   if (tone === 'danger' || tone === 'error') return 'error';
+  if (tone === 'special') return 'special';
   return tone;
 }
 
@@ -145,22 +149,24 @@ export function MetricCard({
   const resolvedTone = normalizeMetricTone(tone);
   const resolvedSupport = supportingText ?? subtitle;
 
-  const iconBgMap: Record<'primary' | 'neutral' | 'success' | 'warning' | 'error' | 'info', string> = {
+  const iconBgMap: Record<'primary' | 'neutral' | 'success' | 'warning' | 'error' | 'special' | 'info', string> = {
     primary: 'bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)]',
     neutral: 'bg-[var(--iw-surface-2)] text-[var(--iw-text-secondary)]',
-    success: 'bg-[var(--iw-success-soft)] text-[var(--iw-success)]',
-    warning: 'bg-[var(--iw-warning-soft)] text-[var(--iw-warning)]',
-    error: 'bg-[var(--iw-error-soft)] text-[var(--iw-error)]',
-    info: 'bg-[var(--iw-info-soft)] text-[var(--iw-info)]',
+    success: 'bg-[var(--iw-success-soft)] text-[var(--iw-success-fg)]',
+    warning: 'bg-[var(--iw-warning-soft)] text-[var(--iw-warning-fg)]',
+    error: 'bg-[var(--iw-danger-soft)] text-[var(--iw-danger-fg)]',
+    special: 'bg-[var(--iw-special-soft)] text-[var(--iw-special-fg)]',
+    info: 'bg-[var(--iw-info-soft)] text-[var(--iw-info-fg)]',
   };
 
-  const valueColorMap: Record<'primary' | 'neutral' | 'success' | 'warning' | 'error' | 'info', string> = {
+  const valueColorMap: Record<'primary' | 'neutral' | 'success' | 'warning' | 'error' | 'special' | 'info', string> = {
     primary: 'text-[var(--iw-primary-deep)]',
     neutral: 'text-[var(--iw-text)]',
-    success: 'text-[var(--iw-success)]',
-    warning: 'text-[var(--iw-warning)]',
-    error: 'text-[var(--iw-error)]',
-    info: 'text-[var(--iw-info)]',
+    success: 'text-[var(--iw-success-fg)]',
+    warning: 'text-[var(--iw-warning-fg)]',
+    error: 'text-[var(--iw-danger-fg)]',
+    special: 'text-[var(--iw-special-fg)]',
+    info: 'text-[var(--iw-info-fg)]',
   };
 
   const renderedValue =

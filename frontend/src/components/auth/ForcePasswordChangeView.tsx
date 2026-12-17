@@ -69,18 +69,18 @@ export function ForcePasswordChangeView({
   }
 
   return (
-    <div className="min-h-screen bg-[#F8F7FC] flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-white border border-[#E8E4EF] rounded-2xl shadow-sm overflow-hidden">
-        <div className="px-6 py-5 border-b border-[#E8E4EF] bg-[#F8F7FC]">
+    <div className="min-h-screen bg-[var(--iw-bg)] flex items-center justify-center p-4">
+      <div className="w-full max-w-md bg-[var(--iw-surface)] border border-[var(--iw-border)] rounded-2xl shadow-sm overflow-hidden text-[var(--iw-text)]">
+        <div className="px-6 py-5 border-b border-[var(--iw-border)] bg-[var(--iw-surface-2)]">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-[#8066B5] text-white flex items-center justify-center shrink-0">
+            <div className="w-10 h-10 rounded-xl bg-[var(--iw-primary)] text-white flex items-center justify-center shrink-0">
               <KeyRound className="w-5 h-5" aria-hidden="true" />
             </div>
             <div>
-              <div className="text-[12.5px] font-semibold text-[#4E3978]">
+              <div className="text-[12.5px] font-semibold text-[var(--iw-primary-deep)]">
                 ความปลอดภัยบัญชีผู้ใช้งาน
               </div>
-              <h1 className="text-[18px] font-bold text-[#292638]">
+              <h1 className="text-[18px] font-bold text-[var(--iw-text)]">
                 กรุณาตั้งรหัสผ่านใหม่ก่อนเข้าใช้งาน
               </h1>
             </div>
@@ -88,11 +88,11 @@ export function ForcePasswordChangeView({
         </div>
 
         <form onSubmit={handleSubmit} className="p-6 space-y-4">
-          <div className="p-3.5 rounded-xl bg-[#F1ECFA] border border-[#E8E4EF] text-[13px] text-[#4E3978] space-y-1">
+          <div className="p-3.5 rounded-xl bg-[var(--iw-primary-soft)] border border-[var(--iw-primary)]/20 text-[13px] text-[var(--iw-primary-deep)] space-y-1">
             <div className="font-bold">
               บัญชี: {user.displayName} ({user.username})
             </div>
-            <p className="text-[#292638] leading-relaxed">
+            <p className="text-[var(--iw-text)] leading-relaxed">
               บัญชีนี้ใช้รหัสผ่านชั่วคราวจากการสร้างหรือรีเซ็ตโดยผู้ดูแลระบบ กรุณากำหนดรหัสผ่านส่วนตัวใหม่ (อย่างน้อย 8 ตัวอักษร และประกอบด้วยตัวอักษรพิมพ์ใหญ่/เล็ก ตัวเลข หรือสัญลักษณ์อย่างน้อย 2 ประเภท)
             </p>
           </div>
@@ -100,7 +100,7 @@ export function ForcePasswordChangeView({
           {error && (
             <div
               role="alert"
-              className="p-3.5 rounded-xl bg-[#FDF2F4] border border-[#E5B8BF] text-[#8E2837] text-[13px] font-medium flex items-start gap-2"
+              className="p-3.5 rounded-xl bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/25 text-[var(--iw-danger-fg)] text-[13px] font-medium flex items-start gap-2"
             >
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
               <span>{error}</span>
@@ -167,7 +167,7 @@ export function ForcePasswordChangeView({
               onClick={onLogout}
               className="ent-btn-secondary w-full sm:w-auto"
             >
-              <LogOut className="w-4 h-4 text-[#777287]" aria-hidden="true" />
+              <LogOut className="w-4 h-4 text-[var(--iw-text-secondary)]" aria-hidden="true" />
               <span>ออกจากระบบ</span>
             </button>
             <button

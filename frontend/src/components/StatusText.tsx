@@ -3,9 +3,10 @@
  * คอมโพเนนต์แสดงสถานะการลงเวลา ระดับสิทธิ์ และกล่องแจ้งเตือนข้อผิดพลาด
  * ไฟล์: frontend/src/components/StatusText.tsx
  * ============================================================================
- * หลักการออกแบบ:
+ * หลักการออกแบบ (SAM Design System V1.0):
  * - ใช้สีตามความหมายร่วมกับไอคอนและข้อความภาษาไทยชัดเจน (ไม่ใช้สีเพียงอย่างเดียว)
- * - ใช้สีจาก Design System กลาง (#8066B5, #4E3978, #292638, #777287, #198568, #B87516, #C74455, #5879BC)
+ * - ใช้ Semantic CSS Tokens (--iw-success*, --iw-warning*, --iw-danger*, --iw-special*, --iw-info*, --iw-neutral*)
+ * - รองรับทั้ง Light Mode และ Dark Mode ด้วยความคมชัดระดับ WCAG AA
  */
 import React from 'react';
 import {
@@ -13,8 +14,10 @@ import {
   RotateCw,
   CheckCircle2,
   Clock,
+  ClockAlert,
   AlertCircle,
   CalendarOff,
+  CalendarCheck,
   Link2Off,
   ShieldCheck,
   UserCheck,
@@ -23,7 +26,193 @@ import {
   Briefcase,
   FileCheck2,
   Hourglass,
+  HelpCircle,
 } from 'lucide-react';
+
+export interface AttendanceStatusMeta {
+  thaiLabel: string;
+  semantic: 'success' | 'warning' | 'danger' | 'special' | 'info' | 'neutral';
+  icon: React.ComponentType<{ className?: string }>;
+  badgeClass: string;
+  iconColor: string;
+}
+
+const ATTENDANCE_STATUS_MAP: Record<string, AttendanceStatusMeta> = {
+  NORMAL: {
+    thaiLabel: 'ลงเวลาปกติ',
+    semantic: 'success',
+    icon: CheckCircle2,
+    badgeClass:
+      'bg-[var(--iw-success-soft)] text-[var(--iw-success-fg)] border-[var(--iw-success)]/25',
+    iconColor: 'text-[var(--iw-success-fg)]',
+  },
+  COMPLETE: {
+    thaiLabel: 'ลงเวลาครบเข้า–ออก',
+    semantic: 'success',
+    icon: CheckCircle2,
+    badgeClass:
+      'bg-[var(--iw-success-soft)] text-[var(--iw-success-fg)] border-[var(--iw-success)]/25',
+    iconColor: 'text-[var(--iw-success-fg)]',
+  },
+  ON_TIME: {
+    thaiLabel: 'ตรงเวลา',
+    semantic: 'success',
+    icon: CheckCircle2,
+    badgeClass:
+      'bg-[var(--iw-success-soft)] text-[var(--iw-success-fg)] border-[var(--iw-success)]/25',
+    iconColor: 'text-[var(--iw-success-fg)]',
+  },
+  NOT_STARTED: {
+    thaiLabel: 'ยังไม่ถึงเวลาเข้างาน',
+    semantic: 'neutral',
+    icon: Hourglass,
+    badgeClass:
+      'bg-[var(--iw-neutral-soft)] text-[var(--iw-neutral-fg)] border-[var(--iw-border)]',
+    iconColor: 'text-[var(--iw-neutral)]',
+  },
+  AWAITING_CHECKIN: {
+    thaiLabel: 'รอสแกนเข้างาน',
+    semantic: 'info',
+    icon: Clock,
+    badgeClass: 'bg-[var(--iw-info-soft)] text-[var(--iw-info-fg)] border-[var(--iw-info)]/25',
+    iconColor: 'text-[var(--iw-info-fg)]',
+  },
+  IN_PROGRESS: {
+    thaiLabel: 'กำลังปฏิบัติงาน',
+    semantic: 'info',
+    icon: PlayCircle,
+    badgeClass: 'bg-[var(--iw-info-soft)] text-[var(--iw-info-fg)] border-[var(--iw-info)]/25',
+    iconColor: 'text-[var(--iw-info-fg)]',
+  },
+  LATE_IN_PROGRESS: {
+    thaiLabel: 'เข้าสาย (กำลังปฏิบัติงาน)',
+    semantic: 'warning',
+    icon: ClockAlert,
+    badgeClass:
+      'bg-[var(--iw-warning-soft)] text-[var(--iw-warning-fg)] border-[var(--iw-warning)]/30',
+    iconColor: 'text-[var(--iw-warning-fg)]',
+  },
+  LATE: {
+    thaiLabel: 'มาสาย',
+    semantic: 'warning',
+    icon: ClockAlert,
+    badgeClass:
+      'bg-[var(--iw-warning-soft)] text-[var(--iw-warning-fg)] border-[var(--iw-warning)]/30',
+    iconColor: 'text-[var(--iw-warning-fg)]',
+  },
+  EARLY_CHECKOUT: {
+    thaiLabel: 'ออกก่อนเวลา',
+    semantic: 'warning',
+    icon: AlertTriangle,
+    badgeClass:
+      'bg-[var(--iw-warning-soft)] text-[var(--iw-warning-fg)] border-[var(--iw-warning)]/30',
+    iconColor: 'text-[var(--iw-warning-fg)]',
+  },
+  NO_SCAN: {
+    thaiLabel: 'ไม่พบข้อมูลสแกน',
+    semantic: 'danger',
+    icon: AlertCircle,
+    badgeClass:
+      'bg-[var(--iw-danger-soft)] text-[var(--iw-danger-fg)] border-[var(--iw-danger)]/25',
+    iconColor: 'text-[var(--iw-danger-fg)]',
+  },
+  MISSING_CHECKIN: {
+    thaiLabel: 'ไม่สแกนเข้างาน',
+    semantic: 'danger',
+    icon: AlertTriangle,
+    badgeClass:
+      'bg-[var(--iw-danger-soft)] text-[var(--iw-danger-fg)] border-[var(--iw-danger)]/25',
+    iconColor: 'text-[var(--iw-danger-fg)]',
+  },
+  MISSING_CHECKOUT: {
+    thaiLabel: 'ไม่สแกนออกงาน',
+    semantic: 'warning',
+    icon: AlertTriangle,
+    badgeClass:
+      'bg-[var(--iw-warning-soft)] text-[var(--iw-warning-fg)] border-[var(--iw-warning)]/30',
+    iconColor: 'text-[var(--iw-warning-fg)]',
+  },
+  OFF_DAY: {
+    thaiLabel: 'วันหยุด / นอกวันทำการ',
+    semantic: 'special',
+    icon: CalendarCheck,
+    badgeClass:
+      'bg-[var(--iw-special-soft)] text-[var(--iw-special-fg)] border-[var(--iw-special)]/25',
+    iconColor: 'text-[var(--iw-special-fg)]',
+  },
+  HOLIDAY: {
+    thaiLabel: 'วันหยุดราชการ',
+    semantic: 'special',
+    icon: CalendarCheck,
+    badgeClass:
+      'bg-[var(--iw-special-soft)] text-[var(--iw-special-fg)] border-[var(--iw-special)]/25',
+    iconColor: 'text-[var(--iw-special-fg)]',
+  },
+  APPROVED_LEAVE: {
+    thaiLabel: 'ลางานที่อนุมัติแล้ว',
+    semantic: 'special',
+    icon: FileCheck2,
+    badgeClass:
+      'bg-[var(--iw-special-soft)] text-[var(--iw-special-fg)] border-[var(--iw-special)]/25',
+    iconColor: 'text-[var(--iw-special-fg)]',
+  },
+  OFFICIAL_DUTY: {
+    thaiLabel: 'ไปราชการ',
+    semantic: 'info',
+    icon: Briefcase,
+    badgeClass: 'bg-[var(--iw-info-soft)] text-[var(--iw-info-fg)] border-[var(--iw-info)]/25',
+    iconColor: 'text-[var(--iw-info-fg)]',
+  },
+  NO_SHIFT: {
+    thaiLabel: 'ไม่มีตารางเวร',
+    semantic: 'neutral',
+    icon: CalendarOff,
+    badgeClass:
+      'bg-[var(--iw-neutral-soft)] text-[var(--iw-neutral-fg)] border-[var(--iw-border)]',
+    iconColor: 'text-[var(--iw-neutral)]',
+  },
+  NO_SCHEDULE: {
+    thaiLabel: 'ไม่มีตารางเวร',
+    semantic: 'neutral',
+    icon: CalendarOff,
+    badgeClass:
+      'bg-[var(--iw-neutral-soft)] text-[var(--iw-neutral-fg)] border-[var(--iw-border)]',
+    iconColor: 'text-[var(--iw-neutral)]',
+  },
+  PENDING_MAPPING: {
+    thaiLabel: 'รอเชื่อมโยงรหัสสแกน',
+    semantic: 'info',
+    icon: Link2Off,
+    badgeClass: 'bg-[var(--iw-info-soft)] text-[var(--iw-info-fg)] border-[var(--iw-info)]/25',
+    iconColor: 'text-[var(--iw-info-fg)]',
+  },
+  NEEDS_RE_REVIEW: {
+    thaiLabel: 'ต้องตรวจสอบซ้ำ',
+    semantic: 'danger',
+    icon: AlertTriangle,
+    badgeClass:
+      'bg-[var(--iw-danger-soft)] text-[var(--iw-danger-fg)] border-[var(--iw-danger)]/25',
+    iconColor: 'text-[var(--iw-danger-fg)]',
+  },
+};
+
+export function getAttendanceStatusMeta(status: string): AttendanceStatusMeta {
+  const key = String(status || '').trim().toUpperCase();
+  return (
+    ATTENDANCE_STATUS_MAP[key] || {
+      thaiLabel: status || 'ไม่ระบุสถานะ',
+      semantic: 'neutral',
+      icon: HelpCircle,
+      badgeClass:
+        'bg-[var(--iw-neutral-soft)] text-[var(--iw-text)] border-[var(--iw-border)]',
+      iconColor: 'text-[var(--iw-neutral)]',
+    }
+  );
+}
+
+export function isKnownAttendanceStatus(status: string): boolean {
+  return String(status || '').trim().toUpperCase() in ATTENDANCE_STATUS_MAP;
+}
 
 export function AttendanceStatusText({
   status,
@@ -34,120 +223,7 @@ export function AttendanceStatusText({
   secondaryFlags?: string | null;
   earlyCheckoutMinutes?: number | null;
 }) {
-  const map: Record<
-    string,
-    {
-      thaiLabel: string;
-      icon: React.ComponentType<{ className?: string }>;
-      badgeClass: string;
-      iconColor: string;
-    }
-  > = {
-    NORMAL: {
-      thaiLabel: 'ลงเวลาปกติ',
-      icon: CheckCircle2,
-      badgeClass: 'bg-[#EEF8F4] text-[#198568] border-[#198568]/20',
-      iconColor: 'text-[#198568]',
-    },
-    COMPLETE: {
-      thaiLabel: 'ลงเวลาครบเข้า–ออก',
-      icon: CheckCircle2,
-      badgeClass: 'bg-[#EEF8F4] text-[#198568] border-[#198568]/20',
-      iconColor: 'text-[#198568]',
-    },
-    NOT_STARTED: {
-      thaiLabel: 'ยังไม่ถึงเวลาเข้างาน',
-      icon: Hourglass,
-      badgeClass: 'bg-[#F8F7FC] text-[#777287] border-[#E8E4EF]',
-      iconColor: 'text-[#777287]',
-    },
-    AWAITING_CHECKIN: {
-      thaiLabel: 'รอสแกนเข้างาน',
-      icon: Clock,
-      badgeClass: 'bg-[#EFF4FB] text-[#5879BC] border-[#5879BC]/25',
-      iconColor: 'text-[#5879BC]',
-    },
-    IN_PROGRESS: {
-      thaiLabel: 'กำลังปฏิบัติงาน',
-      icon: PlayCircle,
-      badgeClass: 'bg-[#EEF8F4] text-[#198568] border-[#198568]/25',
-      iconColor: 'text-[#198568]',
-    },
-    LATE_IN_PROGRESS: {
-      thaiLabel: 'เข้าสาย (กำลังปฏิบัติงาน)',
-      icon: PlayCircle,
-      badgeClass: 'bg-[#FEF7EA] text-[#B87516] border-[#B87516]/25',
-      iconColor: 'text-[#B87516]',
-    },
-    LATE: {
-      thaiLabel: 'มาสาย',
-      icon: Clock,
-      badgeClass: 'bg-[#FEF7EA] text-[#B87516] border-[#B87516]/25',
-      iconColor: 'text-[#B87516]',
-    },
-    NO_SCAN: {
-      thaiLabel: 'ไม่พบข้อมูลสแกน',
-      icon: AlertCircle,
-      badgeClass: 'bg-[#FDF2F4] text-[#C74455] border-[#C74455]/25',
-      iconColor: 'text-[#C74455]',
-    },
-    MISSING_CHECKIN: {
-      thaiLabel: 'ไม่สแกนเข้างาน',
-      icon: AlertTriangle,
-      badgeClass: 'bg-[#FDF2F4] text-[#C74455] border-[#C74455]/25',
-      iconColor: 'text-[#C74455]',
-    },
-    MISSING_CHECKOUT: {
-      thaiLabel: 'ไม่สแกนออกงาน',
-      icon: AlertTriangle,
-      badgeClass: 'bg-[#FEF7EA] text-[#B87516] border-[#B87516]/25',
-      iconColor: 'text-[#B87516]',
-    },
-    OFF_DAY: {
-      thaiLabel: 'วันหยุด / นอกวันทำการ',
-      icon: CalendarOff,
-      badgeClass: 'bg-[#F1ECFA] text-[#4E3978] border-[#8066B5]/25',
-      iconColor: 'text-[#4E3978]',
-    },
-    APPROVED_LEAVE: {
-      thaiLabel: 'ลางานที่อนุมัติแล้ว',
-      icon: FileCheck2,
-      badgeClass: 'bg-[#EFF4FB] text-[#5879BC] border-[#5879BC]/25',
-      iconColor: 'text-[#5879BC]',
-    },
-    OFFICIAL_DUTY: {
-      thaiLabel: 'ไปราชการ',
-      icon: Briefcase,
-      badgeClass: 'bg-[#EFF4FB] text-[#5879BC] border-[#5879BC]/25',
-      iconColor: 'text-[#5879BC]',
-    },
-    NO_SHIFT: {
-      thaiLabel: 'ไม่มีตารางเวร',
-      icon: CalendarOff,
-      badgeClass: 'bg-[#F8F7FC] text-[#777287] border-[#E8E4EF]',
-      iconColor: 'text-[#777287]',
-    },
-    NO_SCHEDULE: {
-      thaiLabel: 'ไม่มีตารางเวร',
-      icon: CalendarOff,
-      badgeClass: 'bg-[#F8F7FC] text-[#777287] border-[#E8E4EF]',
-      iconColor: 'text-[#777287]',
-    },
-    PENDING_MAPPING: {
-      thaiLabel: 'รอเชื่อมโยงรหัสสแกน',
-      icon: Link2Off,
-      badgeClass: 'bg-[#EFF4FB] text-[#5879BC] border-[#5879BC]/25',
-      iconColor: 'text-[#5879BC]',
-    },
-  };
-
-  const info = map[status] || {
-    thaiLabel: status,
-    icon: Clock,
-    badgeClass: 'bg-[#F8F7FC] text-[#292638] border-[#E8E4EF]',
-    iconColor: 'text-[#777287]',
-  };
-
+  const info = getAttendanceStatusMeta(status);
   const Icon = info.icon;
   const earlyMin = Number(earlyCheckoutMinutes || 0);
 
@@ -177,7 +253,7 @@ export function AttendanceStatusText({
         <span>{info.thaiLabel}</span>
       </span>
       {secondaryFlagThai && (
-        <span className="text-[12px] text-[#B87516] leading-snug">
+        <span className="text-[12px] text-[var(--iw-warning-fg)] leading-snug">
           {secondaryFlagThai}
         </span>
       )}
@@ -186,25 +262,26 @@ export function AttendanceStatusText({
 }
 
 export function ReviewStatusLabel({ status }: { status: string }) {
-  if (status === 'VERIFIED_APPROVED' || status === 'REVIEWED') {
+  const normalized = String(status || '').trim().toUpperCase();
+  if (normalized === 'VERIFIED_APPROVED' || normalized === 'REVIEWED') {
     return (
-      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[#EEF8F4] border border-[#198568]/20 text-[12.5px] font-semibold text-[#198568] whitespace-nowrap">
-        <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-[#198568]" aria-hidden="true" />
+      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-[var(--iw-success-soft)] border border-[var(--iw-success)]/25 text-[12.5px] font-semibold text-[var(--iw-success-fg)] whitespace-nowrap">
+        <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-[var(--iw-success-fg)]" aria-hidden="true" />
         <span>ตรวจสอบแล้ว</span>
       </span>
     );
   }
-  if (status === 'NEEDS_RE_REVIEW') {
+  if (normalized === 'NEEDS_RE_REVIEW') {
     return (
-      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[#FDF2F4] border border-[#C74455]/20 text-[12.5px] font-semibold text-[#C74455] whitespace-nowrap">
-        <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-[#C74455]" aria-hidden="true" />
+      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/25 text-[12.5px] font-semibold text-[var(--iw-danger-fg)] whitespace-nowrap">
+        <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-[var(--iw-danger-fg)]" aria-hidden="true" />
         <span>ต้องตรวจสอบซ้ำ</span>
       </span>
     );
   }
   return (
-    <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[#F8F7FC] border border-[#E8E4EF] text-[12.5px] font-medium text-[#777287] whitespace-nowrap">
-      <Clock className="w-3.5 h-3.5 shrink-0 text-[#777287]" aria-hidden="true" />
+    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-[var(--iw-neutral-soft)] border border-[var(--iw-border)] text-[12.5px] font-medium text-[var(--iw-neutral-fg)] whitespace-nowrap">
+      <Clock className="w-3.5 h-3.5 shrink-0 text-[var(--iw-neutral)]" aria-hidden="true" />
       <span>รอตรวจสอบ</span>
     </span>
   );
@@ -213,23 +290,23 @@ export function ReviewStatusLabel({ status }: { status: string }) {
 export function RoleLabel({ role }: { role: string }) {
   if (role === 'ADMIN') {
     return (
-      <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[#4E3978] whitespace-nowrap">
-        <ShieldCheck className="w-4 h-4 text-[#8066B5] shrink-0" aria-hidden="true" />
+      <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[var(--iw-special-fg)] whitespace-nowrap">
+        <ShieldCheck className="w-4 h-4 text-[var(--iw-special)] shrink-0" aria-hidden="true" />
         <span>ผู้ดูแลระบบ</span>
       </span>
     );
   }
   if (role === 'RESPONSIBLE_STAFF') {
     return (
-      <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[#5879BC] whitespace-nowrap">
-        <UserCheck className="w-4 h-4 text-[#5879BC] shrink-0" aria-hidden="true" />
+      <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[var(--iw-primary-deep)] whitespace-nowrap">
+        <UserCheck className="w-4 h-4 text-[var(--iw-primary)] shrink-0" aria-hidden="true" />
         <span>เจ้าหน้าที่งานบุคคล (HR)</span>
       </span>
     );
   }
   return (
-    <span className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#777287] whitespace-nowrap">
-      <User className="w-4 h-4 text-[#777287] shrink-0" aria-hidden="true" />
+    <span className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[var(--iw-text-secondary)] whitespace-nowrap">
+      <User className="w-4 h-4 text-[var(--iw-text-muted)] shrink-0" aria-hidden="true" />
       <span>บุคลากรทั่วไป</span>
     </span>
   );
@@ -247,32 +324,32 @@ export function ErrorBanner({
   return (
     <div
       role="alert"
-      className="border border-[#C74455]/25 bg-[#FDF2F4] px-4 sm:px-5 py-3.5 rounded-xl text-[13.5px] text-[#292638] flex flex-col sm:flex-row sm:items-center justify-between gap-3.5"
+      className="border border-[var(--iw-danger)]/30 bg-[var(--iw-danger-soft)] px-4 sm:px-5 py-3.5 rounded-xl text-[13.5px] text-[var(--iw-text)] flex flex-col sm:flex-row sm:items-center justify-between gap-3.5"
     >
       <div className="flex items-start gap-3 min-w-0">
-        <AlertTriangle className="w-5 h-5 text-[#C74455] shrink-0 mt-0.5" aria-hidden="true" />
+        <AlertTriangle className="w-5 h-5 text-[var(--iw-danger-fg)] shrink-0 mt-0.5" aria-hidden="true" />
         <div className="space-y-1 min-w-0">
-          <div className="font-semibold flex flex-wrap items-center gap-2 text-[14px] text-[#C74455]">
+          <div className="font-semibold flex flex-wrap items-center gap-2 text-[14px] text-[var(--iw-danger-fg)]">
             <span>ไม่สามารถดำเนินการได้</span>
             {error.code && (
-              <span className="font-mono text-[12px] text-[#777287] font-medium">
+              <span className="font-mono text-[12px] text-[var(--iw-text-secondary)] font-medium">
                 · รหัส: {error.code}
               </span>
             )}
             {error.requestId && (
-              <span className="font-mono text-[12px] text-[#777287] font-medium">
+              <span className="font-mono text-[12px] text-[var(--iw-text-secondary)] font-medium">
                 · Ref: {error.requestId}
               </span>
             )}
           </div>
-          <p className="text-[#292638] leading-relaxed">{error.message}</p>
+          <p className="text-[var(--iw-text)] leading-relaxed">{error.message}</p>
         </div>
       </div>
       {onRetry && (
         <button
           type="button"
           onClick={onRetry}
-          className="h-9 px-3.5 text-[13px] font-semibold bg-white border border-[#C74455]/30 text-[#C74455] rounded-lg hover:bg-[#C74455]/5 transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+          className="h-9 px-3.5 text-[13px] font-semibold bg-[var(--iw-surface)] border border-[var(--iw-danger)]/30 text-[var(--iw-danger-fg)] rounded-lg hover:bg-[var(--iw-danger)]/10 transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
         >
           <RotateCw className="w-3.5 h-3.5" />
           <span>ลองใหม่อีกครั้ง</span>

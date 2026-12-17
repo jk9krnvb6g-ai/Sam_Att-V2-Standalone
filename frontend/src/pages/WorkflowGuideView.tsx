@@ -161,11 +161,11 @@ export function WorkflowGuideView({
           <div className="space-y-1">
             <h2
               id="workflow-relationship-heading"
-              className="text-[17px] font-bold text-[#292638]"
+              className="text-[17px] font-bold text-[var(--iw-text)]"
             >
               ภาพรวมความสัมพันธ์ระหว่างขั้นตอนการทำงาน
             </h2>
-            <p className="text-[13px] text-[#777287] leading-relaxed">
+            <p className="text-[13px] text-[var(--iw-text-muted)] leading-relaxed">
               ไม่จำเป็นต้องทำทุกขั้นตอนทุกวัน — แยกประเภทงานชัดเจนระหว่างงานตามลำดับ งานอิสระ และงานเฉพาะเมื่อจำเป็น
             </p>
           </div>
@@ -213,12 +213,12 @@ export function WorkflowGuideView({
                 onClick={() => handleSelectCategory(node.categoryId, node.stepId)}
                 className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between gap-2.5 ${
                   isCurrentCategory
-                    ? 'bg-[#F1ECFA] border-[#8066B5] ring-1 ring-[#8066B5]/25'
-                    : 'bg-white border-[#E8E4EF] hover:border-[#8066B5]/50 hover:bg-[#F8F7FC]'
+                    ? 'bg-[var(--iw-primary-soft)] border-[var(--iw-primary)] ring-1 ring-[var(--iw-primary)]/25'
+                    : 'bg-[var(--iw-surface)] border-[var(--iw-border)] hover:border-[var(--iw-primary)]/50 hover:bg-[var(--iw-surface-2)]'
                 } ${isDimmed ? 'opacity-35' : 'opacity-100'}`}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="w-6 h-6 rounded-full bg-[#E9DFF5] text-[#4E3978] font-mono text-[12px] font-bold flex items-center justify-center tabular-nums shrink-0">
+                  <span className="w-6 h-6 rounded-full bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)] border border-[var(--iw-border)] font-mono text-[12px] font-bold flex items-center justify-center tabular-nums shrink-0">
                     {node.order}
                   </span>
                   <span className={`text-[11.5px] font-semibold ${meta.textColor} truncate`}>
@@ -226,10 +226,10 @@ export function WorkflowGuideView({
                   </span>
                 </div>
                 <div>
-                  <div className="text-[13.5px] font-bold text-[#292638] leading-snug">
+                  <div className="text-[13.5px] font-bold text-[var(--iw-text)] leading-snug">
                     {node.label}
                   </div>
-                  <div className="text-[12px] text-[#777287] mt-0.5 leading-snug">
+                  <div className="text-[12px] text-[var(--iw-text-muted)] mt-0.5 leading-snug">
                     {node.shortNote}
                   </div>
                 </div>
@@ -239,13 +239,13 @@ export function WorkflowGuideView({
         </div>
 
         {/* Legend */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-3 border-t border-[#E8E4EF] text-[12.5px]">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-3 border-t border-[var(--iw-border)] text-[12.5px]">
           {visibleDependencyTypes.map((dt) => {
             const meta = DEPENDENCY_TYPE_META[dt];
             return (
-              <div key={dt} className="px-3 py-2 rounded-lg bg-[#F8F7FC] space-y-0.5">
+              <div key={dt} className="px-3 py-2 rounded-lg bg-[var(--iw-surface-2)] space-y-0.5">
                 <div className={`font-bold ${meta.textColor}`}>{meta.label}</div>
-                <div className="text-[#777287] leading-snug">{meta.shortDesc}</div>
+                <div className="text-[var(--iw-text-muted)] leading-snug">{meta.shortDesc}</div>
               </div>
             );
           })}
@@ -259,11 +259,11 @@ export function WorkflowGuideView({
         <div>
           <h2
             id="workflow-categories-heading"
-            className="text-[17px] font-bold text-[#292638]"
+            className="text-[17px] font-bold text-[var(--iw-text)]"
           >
             เลือกหมวดงานเพื่อดูลำดับขั้นตอน ({categories.length} หมวดตามสิทธิ์ของคุณ)
           </h2>
-          <p className="text-[13px] text-[#777287]">
+          <p className="text-[13px] text-[var(--iw-text-muted)]">
             คลิกที่การ์ดหมวดงานเพื่อแสดง Timeline ขั้นตอนการทำงานและจุดที่ต้องระวังด้านล่าง
           </p>
         </div>
@@ -279,42 +279,42 @@ export function WorkflowGuideView({
                 onClick={() => handleSelectCategory(cat.id, null)}
                 className={`p-5 rounded-xl border text-left transition-all flex flex-col justify-between gap-4 cursor-pointer ${
                   isSelected
-                    ? 'bg-[#F1ECFA]/70 border-[#8066B5] ring-1 ring-[#8066B5]/25'
-                    : 'bg-white border-[#E8E4EF] hover:border-[#8066B5]/50 hover:bg-[#F8F7FC]'
+                    ? 'bg-[var(--iw-primary-soft)] border-[var(--iw-primary)] ring-1 ring-[var(--iw-primary)]/25'
+                    : 'bg-[var(--iw-surface)] border-[var(--iw-border)] hover:border-[var(--iw-primary)]/50 hover:bg-[var(--iw-surface-2)]'
                 }`}
               >
                 <div className="space-y-3">
                   <div className="flex items-center justify-between gap-2">
-                    <div className="w-10 h-10 rounded-xl bg-[#F1ECFA] text-[#8066B5] border border-[#E8E4EF] flex items-center justify-center shrink-0">
+                    <div className="w-10 h-10 rounded-xl bg-[var(--iw-primary-soft)] text-[var(--iw-primary)] border border-[var(--iw-border)] flex items-center justify-center shrink-0">
                       <CategoryIcon iconKey={cat.iconKey} className="w-5 h-5" />
                     </div>
                     <div className="text-right">
-                      <div className="text-[12px] font-semibold text-[#4E3978] tabular-nums">
+                      <div className="text-[12px] font-semibold text-[var(--iw-primary-deep)] tabular-nums">
                         หมวดที่ {cat.number}
                       </div>
-                      <div className="text-[12px] text-[#777287] tabular-nums">
+                      <div className="text-[12px] text-[var(--iw-text-muted)] tabular-nums">
                         {cat.steps.length} ขั้นตอน
                       </div>
                     </div>
                   </div>
 
                   <div className="space-y-1">
-                    <h3 className="text-[15px] font-bold text-[#292638] leading-snug">
+                    <h3 className="text-[15px] font-bold text-[var(--iw-text)] leading-snug">
                       {cat.title}
                     </h3>
-                    <p className="text-[13px] text-[#777287] leading-relaxed line-clamp-3">
+                    <p className="text-[13px] text-[var(--iw-text-muted)] leading-relaxed line-clamp-3">
                       {cat.shortDesc}
                     </p>
                   </div>
                 </div>
 
-                <div className="pt-3 border-t border-[#E8E4EF] flex items-center justify-between text-[13px] font-semibold">
-                  <span className={isSelected ? 'text-[#4E3978]' : 'text-[#777287]'}>
+                <div className="pt-3 border-t border-[var(--iw-border)] flex items-center justify-between text-[13px] font-semibold">
+                  <span className={isSelected ? 'text-[var(--iw-primary-deep)]' : 'text-[var(--iw-text-muted)]'}>
                     {isSelected ? 'กำลังแสดงด้านล่าง' : 'ดูขั้นตอนการทำงาน'}
                   </span>
                   <ArrowRight
                     className={`w-4 h-4 transition-transform ${
-                      isSelected ? 'text-[#8066B5] translate-x-0.5' : 'text-[#777287]'
+                      isSelected ? 'text-[var(--iw-primary)] translate-x-0.5' : 'text-[var(--iw-text-muted)]'
                     }`}
                     aria-hidden="true"
                   />
@@ -334,29 +334,29 @@ export function WorkflowGuideView({
           aria-labelledby="selected-category-timeline-heading"
           className="his-surface overflow-hidden"
         >
-          <div className="px-5 sm:px-6 py-5 bg-[#F8F7FC] border-b border-[#E8E4EF] flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="px-5 sm:px-6 py-5 bg-[var(--iw-surface-2)] border-b border-[var(--iw-border)] flex flex-col md:flex-row md:items-center justify-between gap-3">
             <div className="flex items-start gap-3.5">
-              <div className="w-11 h-11 rounded-xl bg-[#F1ECFA] text-[#8066B5] border border-[#E8E4EF] flex items-center justify-center shrink-0 mt-0.5">
+              <div className="w-11 h-11 rounded-xl bg-[var(--iw-primary-soft)] text-[var(--iw-primary)] border border-[var(--iw-border)] flex items-center justify-center shrink-0 mt-0.5">
                 <CategoryIcon iconKey={selectedCategory.iconKey} className="w-5 h-5" />
               </div>
               <div className="space-y-1">
-                <div className="text-[12.5px] font-semibold text-[#4E3978]">
+                <div className="text-[12.5px] font-semibold text-[var(--iw-primary-deep)]">
                   หมวดที่ {selectedCategory.number} · {selectedCategory.steps.length} ขั้นตอน
                 </div>
                 <h2
                   id="selected-category-timeline-heading"
-                  className="text-[18.5px] sm:text-[20px] font-bold text-[#292638]"
+                  className="text-[18.5px] sm:text-[20px] font-bold text-[var(--iw-text)]"
                 >
                   {selectedCategory.title}
                 </h2>
-                <p className="text-[13px] text-[#777287]">{selectedCategory.shortDesc}</p>
+                <p className="text-[13px] text-[var(--iw-text-muted)]">{selectedCategory.shortDesc}</p>
               </div>
             </div>
           </div>
 
           <div className="p-5 sm:p-6 lg:p-7 grid grid-cols-1 lg:grid-cols-3 gap-6 lg:gap-8">
             <div className="lg:col-span-2">
-              <ol className="relative divide-y divide-[#F1ECFA]">
+              <ol className="relative divide-y divide-[var(--iw-border)]">
                 {selectedCategory.steps.map((step, idx) => {
                   const isLast = idx === selectedCategory.steps.length - 1;
                   const meta = DEPENDENCY_TYPE_META[step.dependencyType];
@@ -369,13 +369,13 @@ export function WorkflowGuideView({
                     <li
                       key={step.id}
                       className={`relative pl-12 sm:pl-14 py-5 first:pt-1 last:pb-1 transition-colors ${
-                        isHighlighted ? 'bg-[#F8F7FC] -mx-3 px-3 pl-15 sm:pl-17 rounded-xl' : ''
+                        isHighlighted ? 'bg-[var(--iw-surface-2)] -mx-3 px-3 pl-15 sm:pl-17 rounded-xl' : ''
                       }`}
                     >
                       {!isLast && (
                         <span
                           aria-hidden="true"
-                          className={`absolute top-11 bottom-0 w-[2px] bg-[#E9DFF5] ${
+                          className={`absolute top-11 bottom-0 w-[2px] bg-[var(--iw-border)] ${
                             isHighlighted ? 'left-[30px] sm:left-[32px]' : 'left-[18px] sm:left-[20px]'
                           }`}
                         />
@@ -385,8 +385,8 @@ export function WorkflowGuideView({
                         aria-hidden="true"
                         className={`absolute top-5 first:top-1 w-9 h-9 sm:w-10 sm:h-10 rounded-full font-mono text-[14px] font-bold flex items-center justify-center tabular-nums border-2 ${
                           isHighlighted
-                            ? 'left-3 bg-[#8066B5] text-white border-[#8066B5]'
-                            : 'left-0 bg-[#E9DFF5] text-[#4E3978] border-white ring-1 ring-[#E8E4EF]'
+                            ? 'left-3 bg-[var(--iw-primary)] text-white border-[var(--iw-primary)]'
+                            : 'left-0 bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)] border-[var(--iw-surface)] ring-1 ring-[var(--iw-border)]'
                         }`}
                       >
                         {step.stepNumber}
@@ -396,8 +396,8 @@ export function WorkflowGuideView({
                         <div className="space-y-1.5">
                           <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
                             <span className={`font-bold ${meta.textColor}`}>{meta.label}</span>
-                            <span aria-hidden="true" className="text-[#D8D1E6]">·</span>
-                            <span className="text-[#777287]">{step.frequencyHint}</span>
+                            <span aria-hidden="true" className="text-[var(--iw-border-strong)]">·</span>
+                            <span className="text-[var(--iw-text-muted)]">{step.frequencyHint}</span>
                             <StatusBadge
                               tone={step.readinessStatus === 'READY' ? 'success' : 'warning'}
                             >
@@ -405,30 +405,30 @@ export function WorkflowGuideView({
                             </StatusBadge>
                           </div>
 
-                          <h3 className="text-[16px] font-bold text-[#292638] leading-snug">
+                          <h3 className="text-[16px] font-bold text-[var(--iw-text)] leading-snug">
                             {step.title}
                           </h3>
-                          <p className="text-[13.5px] text-[#777287] leading-relaxed">
+                          <p className="text-[13.5px] text-[var(--iw-text-muted)] leading-relaxed">
                             {step.description}
                           </p>
                         </div>
 
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2.5 text-[13px]">
                           <div>
-                            <div className="font-semibold text-[#4E3978]">
+                            <div className="font-semibold text-[var(--iw-primary-deep)]">
                               บทบาทผู้ใช้งานที่เกี่ยวข้อง
                             </div>
-                            <div className="text-[#292638] mt-0.5">{step.roleLabel}</div>
+                            <div className="text-[var(--iw-text)] mt-0.5">{step.roleLabel}</div>
                           </div>
                           <div>
-                            <div className="font-semibold text-[#4E3978]">
+                            <div className="font-semibold text-[var(--iw-primary-deep)]">
                               สิ่งที่ต้องเตรียมก่อนเริ่ม
                             </div>
-                            <ul className="mt-0.5 space-y-1 text-[#292638]">
+                            <ul className="mt-0.5 space-y-1 text-[var(--iw-text)]">
                               {step.prerequisites.map((pre, pIdx) => (
                                 <li key={pIdx} className="flex items-start gap-1.5">
                                   <CheckCircle2
-                                    className="w-3.5 h-3.5 text-[#198568] shrink-0 mt-1"
+                                    className="w-3.5 h-3.5 text-[var(--iw-success-fg)] shrink-0 mt-1"
                                     aria-hidden="true"
                                   />
                                   <span>{pre}</span>
@@ -448,7 +448,7 @@ export function WorkflowGuideView({
                                 [step.id]: !prev[step.id],
                               }))
                             }
-                            className="text-[13px] font-semibold text-[#4E3978] hover:text-[#6E54A3] hover:underline inline-flex items-center gap-1.5 cursor-pointer"
+                            className="text-[13px] font-semibold text-[var(--iw-primary-deep)] hover:text-[var(--iw-primary)] hover:underline inline-flex items-center gap-1.5 cursor-pointer"
                           >
                             {isChecklistOpen ? (
                               <>
@@ -464,11 +464,11 @@ export function WorkflowGuideView({
                           </button>
 
                           {isChecklistOpen && (
-                            <ol className="mt-2.5 space-y-1.5 pl-5 list-decimal text-[13px] text-[#292638] bg-[#F8F7FC] rounded-lg p-3.5">
+                            <ol className="mt-2.5 space-y-1.5 pl-5 list-decimal text-[13px] text-[var(--iw-text)] bg-[var(--iw-surface-2)] rounded-lg p-3.5">
                               {linkedGuide.steps.map((sub, sIdx) => (
                                 <li key={sIdx} className="leading-relaxed">
                                   <span className="font-semibold">{sub.title}:</span>{' '}
-                                  <span className="text-[#777287]">{sub.detail}</span>
+                                  <span className="text-[var(--iw-text-muted)]">{sub.detail}</span>
                                 </li>
                               ))}
                             </ol>
@@ -486,7 +486,7 @@ export function WorkflowGuideView({
                               <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
                             </button>
                           ) : (
-                            <div className="px-3.5 py-2 rounded-lg bg-[#F8F7FC] text-[13px] text-[#777287] inline-flex items-center gap-2">
+                            <div className="px-3.5 py-2 rounded-lg bg-[var(--iw-surface-2)] text-[13px] text-[var(--iw-text-muted)] inline-flex items-center gap-2">
                               <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
                               <span>จำกัดสิทธิ์เฉพาะ {step.roleLabel}</span>
                             </div>
@@ -497,7 +497,7 @@ export function WorkflowGuideView({
                             onClick={() => setDrawerGuideKey(step.guideKey)}
                             className="ent-btn-secondary"
                           >
-                            <BookOpen className="w-4 h-4 text-[#8066B5] shrink-0" aria-hidden="true" />
+                            <BookOpen className="w-4 h-4 text-[var(--iw-primary)] shrink-0" aria-hidden="true" />
                             <span>ดูวิธีใช้งานละเอียด</span>
                           </button>
                         </div>
@@ -508,27 +508,27 @@ export function WorkflowGuideView({
               </ol>
             </div>
 
-            <aside className="space-y-4 lg:border-l lg:border-[#E8E4EF] lg:pl-7">
-              <div className="rounded-xl bg-[#FEF7EA]/75 border border-[#F2DCBA] p-4 sm:p-5 space-y-3">
-                <div className="flex items-center gap-2 text-[#B87516]">
+            <aside className="space-y-4 lg:border-l lg:border-[var(--iw-border)] lg:pl-7">
+              <div className="rounded-xl bg-[var(--iw-warning-soft)] border border-[var(--iw-warning)]/30 p-4 sm:p-5 space-y-3">
+                <div className="flex items-center gap-2 text-[var(--iw-warning-fg)]">
                   <AlertTriangle className="w-5 h-5 shrink-0" aria-hidden="true" />
                   <h3 className="text-[15px] font-bold">จุดที่ต้องระวังในสายงานนี้</h3>
                 </div>
-                <ul className="space-y-2 text-[13.5px] text-[#292638] leading-relaxed list-disc pl-5">
+                <ul className="space-y-2 text-[13.5px] text-[var(--iw-text)] leading-relaxed list-disc pl-5">
                   {selectedCategory.precautions.map((item, idx) => (
                     <li key={idx}>{item}</li>
                   ))}
                 </ul>
               </div>
 
-              <div className="pt-3 border-t border-[#E8E4EF] space-y-2">
-                <div className="flex items-center gap-2 text-[#4E3978]">
-                  <Info className="w-4 h-4 text-[#8066B5] shrink-0" aria-hidden="true" />
+              <div className="pt-3 border-t border-[var(--iw-border)] space-y-2">
+                <div className="flex items-center gap-2 text-[var(--iw-primary-deep)]">
+                  <Info className="w-4 h-4 text-[var(--iw-primary)] shrink-0" aria-hidden="true" />
                   <h3 className="text-[14.5px] font-bold">วิธีใช้งานร่วมกับคู่มือประจำหน้า</h3>
                 </div>
-                <p className="text-[13px] text-[#777287] leading-relaxed">
-                  เมื่อกดปุ่ม <strong className="text-[#292638]">“ไปยังเมนู”</strong> เพื่อไปปฏิบัติงานจริง ท่านสามารถกดปุ่ม{' '}
-                  <strong className="text-[#4E3978]">“วิธีใช้งานหน้านี้”</strong> บริเวณส่วนหัวของทุกหน้าเพื่อเปิดดูขั้นตอนข้างหน้าจอได้ตลอดเวลา โดยไม่ทำให้ข้อมูลที่กำลังกรอกหายไป
+                <p className="text-[13px] text-[var(--iw-text-muted)] leading-relaxed">
+                  เมื่อกดปุ่ม <strong className="text-[var(--iw-text)]">“ไปยังเมนู”</strong> เพื่อไปปฏิบัติงานจริง ท่านสามารถกดปุ่ม{' '}
+                  <strong className="text-[var(--iw-primary-deep)]">“วิธีใช้งานหน้านี้”</strong> บริเวณส่วนหัวของทุกหน้าเพื่อเปิดดูขั้นตอนข้างหน้าจอได้ตลอดเวลา โดยไม่ทำให้ข้อมูลที่กำลังกรอกหายไป
                 </p>
               </div>
             </aside>

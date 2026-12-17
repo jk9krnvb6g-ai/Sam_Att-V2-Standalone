@@ -38,6 +38,8 @@ import {
   ChevronDown,
   ChevronRight,
   Search,
+  ChartNoAxesCombined,
+  ScanLine,
 } from 'lucide-react';
 import { type AuthUser, type UserRole } from '../../services/api.ts';
 
@@ -157,7 +159,7 @@ export const SIDEBAR_GROUPS: SidebarNavGroup[] = [
         label: 'ข้อมูลสแกนต้นฉบับ',
         subLabel: 'ประวัติสแกนลายนิ้วมือต้นฉบับ (Immutable)',
         roles: ['RESPONSIBLE_STAFF', 'ADMIN'],
-        icon: Fingerprint,
+        icon: ScanLine,
       },
       {
         key: 'completeness',
@@ -184,7 +186,7 @@ export const SIDEBAR_GROUPS: SidebarNavGroup[] = [
         label: 'ศูนย์รายงานและส่งออก',
         subLabel: '11 รายงานมาตรฐาน ส่งออก Excel (.xlsx) และ CSV',
         roles: ['GENERAL_USER', 'RESPONSIBLE_STAFF', 'ADMIN'],
-        icon: BarChart3,
+        icon: ChartNoAxesCombined,
       },
       {
         key: 'hosofficePush',
@@ -339,7 +341,7 @@ export const WORKSPACE_SIDEBAR_GROUPS: SidebarNavGroup[] = [
         label: 'ข้อมูลสแกนต้นฉบับ',
         subLabel: 'ประวัติสแกนลายนิ้วมือต้นฉบับ (Immutable)',
         roles: ['RESPONSIBLE_STAFF', 'ADMIN'],
-        icon: Fingerprint,
+        icon: ScanLine,
       },
       {
         key: 'completeness',
@@ -366,7 +368,7 @@ export const WORKSPACE_SIDEBAR_GROUPS: SidebarNavGroup[] = [
         label: 'ศูนย์รายงานและส่งออก',
         subLabel: '11 รายงานมาตรฐาน ส่งออก Excel (.xlsx) และ CSV',
         roles: ['GENERAL_USER', 'RESPONSIBLE_STAFF', 'ADMIN'],
-        icon: BarChart3,
+        icon: ChartNoAxesCombined,
       },
       {
         key: 'hosofficePush',
@@ -624,7 +626,7 @@ export function Sidebar({
     <>
       {mobileOpen && (
         <div
-          className="fixed inset-0 z-40 bg-[#29263B]/40 backdrop-blur-xs lg:hidden"
+          className="fixed inset-0 z-40 bg-slate-950/50 backdrop-blur-xs lg:hidden"
           onClick={onCloseMobile}
           aria-hidden="true"
         />

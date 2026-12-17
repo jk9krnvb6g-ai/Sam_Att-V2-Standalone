@@ -197,55 +197,61 @@ export function AnimatedMetricCard({
       icon: 'bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)]',
       value: 'text-[var(--iw-primary-deep)]',
       stroke: 'var(--iw-primary)',
-      accentBar: 'from-[#7965B2] via-[#60CDE9] to-[#5ADBB2]',
+      accentBar: 'from-[var(--iw-primary)] via-[var(--iw-info)] to-[var(--iw-success)]',
     },
     brand: {
       icon: 'bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)]',
       value: 'text-[var(--iw-primary-deep)]',
       stroke: 'var(--iw-primary)',
-      accentBar: 'from-[#7965B2] via-[#60CDE9] to-[#5ADBB2]',
+      accentBar: 'from-[var(--iw-primary)] via-[var(--iw-info)] to-[var(--iw-success)]',
     },
     success: {
-      icon: 'bg-[var(--iw-success-soft)] text-[var(--iw-success)]',
-      value: 'text-[var(--iw-success)]',
-      stroke: 'var(--iw-accent-teal)',
-      accentBar: 'from-[#19866C] to-[#5ADBB2]',
+      icon: 'bg-[var(--iw-success-soft)] text-[var(--iw-success-fg)]',
+      value: 'text-[var(--iw-success-fg)]',
+      stroke: 'var(--iw-success)',
+      accentBar: 'from-[var(--iw-success-accent)] to-[var(--iw-accent-teal)]',
     },
     warning: {
-      icon: 'bg-[var(--iw-warning-soft)] text-[var(--iw-warning)]',
-      value: 'text-[var(--iw-warning)]',
+      icon: 'bg-[var(--iw-warning-soft)] text-[var(--iw-warning-fg)]',
+      value: 'text-[var(--iw-warning-fg)]',
       stroke: 'var(--iw-warning)',
-      accentBar: 'from-[#D69A32] to-[#F2BA54]',
+      accentBar: 'from-[var(--iw-warning-accent)] to-[var(--iw-warning)]',
     },
     error: {
-      icon: 'bg-[var(--iw-error-soft)] text-[var(--iw-error)]',
-      value: 'text-[var(--iw-error)]',
-      stroke: 'var(--iw-error)',
-      accentBar: 'from-[#C54F5C] to-[#F37D8B]',
+      icon: 'bg-[var(--iw-danger-soft)] text-[var(--iw-danger-fg)]',
+      value: 'text-[var(--iw-danger-fg)]',
+      stroke: 'var(--iw-danger)',
+      accentBar: 'from-[var(--iw-danger)] to-[var(--iw-error)]',
     },
     danger: {
-      icon: 'bg-[var(--iw-error-soft)] text-[var(--iw-error)]',
-      value: 'text-[var(--iw-error)]',
-      stroke: 'var(--iw-error)',
-      accentBar: 'from-[#C54F5C] to-[#F37D8B]',
+      icon: 'bg-[var(--iw-danger-soft)] text-[var(--iw-danger-fg)]',
+      value: 'text-[var(--iw-danger-fg)]',
+      stroke: 'var(--iw-danger)',
+      accentBar: 'from-[var(--iw-danger)] to-[var(--iw-error)]',
+    },
+    special: {
+      icon: 'bg-[var(--iw-special-soft)] text-[var(--iw-special-fg)]',
+      value: 'text-[var(--iw-special-fg)]',
+      stroke: 'var(--iw-special)',
+      accentBar: 'from-[var(--iw-special)] to-[var(--iw-primary)]',
     },
     info: {
-      icon: 'bg-[var(--iw-info-soft)] text-[var(--iw-info)]',
-      value: 'text-[var(--iw-info)]',
-      stroke: 'var(--iw-accent-cyan)',
-      accentBar: 'from-[#5278C4] to-[#60CDE9]',
+      icon: 'bg-[var(--iw-info-soft)] text-[var(--iw-info-fg)]',
+      value: 'text-[var(--iw-info-fg)]',
+      stroke: 'var(--iw-info)',
+      accentBar: 'from-[var(--iw-info)] to-[var(--iw-accent-cyan)]',
     },
     neutral: {
       icon: 'bg-[var(--iw-surface-2)] text-[var(--iw-text-secondary)]',
       value: 'text-[var(--iw-text)]',
-      stroke: 'var(--iw-accent-cyan)',
-      accentBar: 'from-[#7965B2] to-[#60CDE9]',
+      stroke: 'var(--iw-neutral)',
+      accentBar: 'from-[var(--iw-primary)] to-[var(--iw-info)]',
     },
     default: {
       icon: 'bg-[var(--iw-surface-2)] text-[var(--iw-text-secondary)]',
       value: 'text-[var(--iw-text)]',
-      stroke: 'var(--iw-accent-cyan)',
-      accentBar: 'from-[#7965B2] to-[#60CDE9]',
+      stroke: 'var(--iw-neutral)',
+      accentBar: 'from-[var(--iw-primary)] to-[var(--iw-info)]',
     },
   };
 
@@ -404,11 +410,11 @@ export function AnimatedChart({
   const maxVal = Math.max(1, ...items.map((i) => Math.max(i.value, i.secondaryValue || 0)));
 
   const barColor: Record<NonNullable<AnimatedChartSeriesItem['tone']>, string> = {
-    primary: 'bg-gradient-to-r from-[#7965B2] to-[#9B85D6]',
-    teal: 'bg-gradient-to-r from-[#19866C] to-[#5ADBB2]',
-    cyan: 'bg-gradient-to-r from-[#5278C4] to-[#60CDE9]',
-    warning: 'bg-gradient-to-r from-[#D69A32] to-[#F2BA54]',
-    error: 'bg-gradient-to-r from-[#C54F5C] to-[#F37D8B]',
+    primary: 'bg-gradient-to-r from-[var(--iw-primary)] to-[var(--iw-info)]',
+    teal: 'bg-gradient-to-r from-[var(--iw-success-accent)] to-[var(--iw-accent-teal)]',
+    cyan: 'bg-gradient-to-r from-[var(--iw-info)] to-[var(--iw-accent-cyan)]',
+    warning: 'bg-gradient-to-r from-[var(--iw-warning-accent)] to-[var(--iw-warning)]',
+    error: 'bg-gradient-to-r from-[var(--iw-danger)] to-[var(--iw-error)]',
   };
 
   return (
@@ -503,15 +509,15 @@ export function LiveStatusIndicator({
   const isPulsing = !motionReduced && (state === 'live' || state === 'active' || state === 'reconnecting');
 
   const dotClass: Record<LiveIndicatorState, string> = {
-    live: 'bg-[#5ADBB2]',
-    active: 'bg-[#60CDE9]',
-    polling: 'bg-[#60CDE9]',
-    reconnecting: 'bg-[#D69A32]',
-    stale: 'bg-[#D69A32]',
-    paused: 'bg-[#D69A32]',
-    error: 'bg-[#C54F5C]',
-    offline: 'bg-[#777487]',
-    idle: 'bg-[#777487]',
+    live: 'bg-[var(--iw-success)]',
+    active: 'bg-[var(--iw-info)]',
+    polling: 'bg-[var(--iw-info)]',
+    reconnecting: 'bg-[var(--iw-warning)]',
+    stale: 'bg-[var(--iw-warning)]',
+    paused: 'bg-[var(--iw-warning)]',
+    error: 'bg-[var(--iw-danger)]',
+    offline: 'bg-[var(--iw-neutral)]',
+    idle: 'bg-[var(--iw-neutral)]',
   };
 
   return (

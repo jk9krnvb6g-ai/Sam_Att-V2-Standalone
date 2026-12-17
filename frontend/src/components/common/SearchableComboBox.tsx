@@ -3,13 +3,13 @@
  * คอมโพเนนต์มาตรฐาน Searchable ComboBox สำหรับระบบ Sam_Att V2 Standalone
  * ไฟล์: frontend/src/components/common/SearchableComboBox.tsx
  * ============================================================================
- * หน้าที่หลัก (PHASE 1 — Searchable ComboBox Global Standard):
+ * หน้าที่หลัก:
  * 1. รองรับการพิมพ์ค้นหาทั้งภาษาไทยและภาษาอังกฤษแบบบางส่วน (Partial Search / Case-Insensitive)
  *    ค้นหาได้ทั้งจากชื่อ, นามสกุล, รหัสบุคลากร (person_id), รหัสสแกน (fingle_id), คำอธิบายย่อย และคีย์เวิร์ด
  * 2. รองรับการใช้คีย์บอร์ดครบถ้วน: ArrowDown, ArrowUp, Enter, Escape, Tab
  * 3. มีปุ่มล้างค่าที่เลือก (Clear Selection) และแสดงข้อความ "ไม่พบข้อมูลที่ค้นหา" เมื่อไม่มีรายการตรงกัน
  * 4. รองรับการพิมพ์ภาษาไทย (Thai IME) อย่างลื่นไหลโดยตัวอักษรไม่เพี้ยน
- * 5. ส่งค่า ID / Value เดิมกลับไปยัง Backend โดยไม่เปลี่ยนโครงสร้าง API
+ * 5. ใช้ Semantic CSS Tokens รองรับ Light Mode & Dark Mode อย่างสมบูรณ์
  */
 import React, { useState, useRef, useEffect, useMemo, useId, useCallback } from 'react';
 import { ChevronDown, Search, X, Check } from 'lucide-react';
@@ -278,20 +278,24 @@ export function SearchableComboBox({
         }}
         className={`ent-input flex items-center justify-between gap-2 w-full select-none ${
           compact ? 'min-h-[34px] py-1 px-2.5 text-[13px]' : 'min-h-[38px] py-1.5 px-3 text-[13.5px]'
-        } ${disabled ? 'opacity-60 cursor-not-allowed bg-[#F8F7FC]' : 'cursor-pointer bg-white'}`}
+        } ${
+          disabled
+            ? 'opacity-60 cursor-not-allowed bg-[var(--iw-surface-2)]'
+            : 'cursor-pointer bg-[var(--iw-surface)]'
+        }`}
       >
         <div className="truncate flex items-center gap-1.5 min-w-0">
           {selectedOption ? (
             <>
-              <span className="font-medium text-[#292638] truncate">{selectedOption.label}</span>
+              <span className="font-medium text-[var(--iw-text)] truncate">{selectedOption.label}</span>
               {selectedOption.badge && (
-                <span className="text-[11.5px] font-mono text-[#4E3978] bg-[#F1ECFA] px-1.5 py-0.5 rounded shrink-0">
+                <span className="text-[11.5px] font-mono text-[var(--iw-primary-deep)] bg-[var(--iw-primary-soft)] px-1.5 py-0.5 rounded shrink-0">
                   {selectedOption.badge}
                 </span>
               )}
             </>
           ) : (
-            <span className="text-[#777287] truncate">{clearOptionLabel || placeholder}</span>
+            <span className="text-[var(--iw-text-muted)] truncate">{clearOptionLabel || placeholder}</span>
           )}
         </div>
 
@@ -302,13 +306,13 @@ export function SearchableComboBox({
               onClick={handleClear}
               aria-label="ล้างค่าที่เลือก"
               title="ล้างค่าที่เลือก"
-              className="p-0.5 rounded hover:bg-[#F1ECFA] text-[#777287] hover:text-[#292638] cursor-pointer"
+              className="p-0.5 rounded hover:bg-[var(--iw-primary-soft)] text-[var(--iw-text-muted)] hover:text-[var(--iw-text)] cursor-pointer"
             >
               <X className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
           )}
           <ChevronDown
-            className={`w-4 h-4 text-[#777287] transition-transform ${open ? 'rotate-180' : ''}`}
+            className={`w-4 h-4 text-[var(--iw-text-muted)] transition-transform ${open ? 'rotate-180' : ''}`}
             aria-hidden="true"
           />
         </div>
@@ -334,12 +338,12 @@ export function SearchableComboBox({
           }
           className={`${
             fixedPos ? '' : 'absolute z-50 mt-1.5 w-full min-w-[260px] max-w-[92vw] sm:max-w-[420px]'
-          } rounded-xl border border-[#D8D1E6] bg-white shadow-lg overflow-hidden`}
+          } rounded-xl border border-[var(--iw-border-strong)] bg-[var(--iw-surface)] shadow-lg overflow-hidden`}
         >
-          <div className="p-2 border-b border-[#E8E4EF] bg-[#F8F7FC]">
+          <div className="p-2 border-b border-[var(--iw-border)] bg-[var(--iw-surface-2)]">
             <div className="relative">
               <Search
-                className="w-3.5 h-3.5 text-[#777287] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                className="w-3.5 h-3.5 text-[var(--iw-text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
                 aria-hidden="true"
               />
               <input
@@ -349,14 +353,14 @@ export function SearchableComboBox({
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder={searchPlaceholder}
                 aria-label={searchPlaceholder}
-                className="w-full rounded-lg border border-[#D8D1E6] bg-white pl-8 pr-7 py-1.5 text-[13px] text-[#292638] placeholder:text-[#777287] focus:outline-none focus:border-[#8066B5]"
+                className="w-full rounded-lg border border-[var(--iw-border-strong)] bg-[var(--iw-surface)] pl-8 pr-7 py-1.5 text-[13px] text-[var(--iw-text)] placeholder:text-[var(--iw-text-muted)] focus:outline-none focus:border-[var(--iw-primary)]"
               />
               {searchQuery && (
                 <button
                   type="button"
                   onClick={() => setSearchQuery('')}
                   aria-label="ล้างคำค้นหา"
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-[#777287] hover:text-[#292638] cursor-pointer"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--iw-text-muted)] hover:text-[var(--iw-text)] cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" aria-hidden="true" />
                 </button>
@@ -364,24 +368,30 @@ export function SearchableComboBox({
             </div>
           </div>
 
-          <div ref={listRef} className="max-h-64 overflow-y-auto divide-y divide-[#F1ECFA]">
+          <div ref={listRef} className="max-h-64 overflow-y-auto divide-y divide-[var(--iw-border)]">
             {clearOptionLabel && !searchQuery.trim() && (
               <button
                 type="button"
                 role="option"
                 aria-selected={value === clearOptionValue}
                 onClick={() => handleSelectOption(clearOptionValue)}
-                className={`w-full px-3 py-2 text-left text-[13px] flex items-center justify-between gap-2 hover:bg-[#F8F7FC] cursor-pointer ${
-                  value === clearOptionValue ? 'bg-[#F1ECFA]/60 font-semibold text-[#4E3978]' : 'text-[#777287]'
+                className={`w-full px-3 py-2 text-left text-[13px] flex items-center justify-between gap-2 hover:bg-[var(--iw-surface-hover)] cursor-pointer ${
+                  value === clearOptionValue
+                    ? 'bg-[var(--iw-primary-soft)] font-semibold text-[var(--iw-primary-deep)]'
+                    : 'text-[var(--iw-text-secondary)]'
                 }`}
               >
                 <span>{clearOptionLabel}</span>
-                {value === clearOptionValue && <Check className="w-3.5 h-3.5 text-[#8066B5] shrink-0" />}
+                {value === clearOptionValue && (
+                  <Check className="w-3.5 h-3.5 text-[var(--iw-primary)] shrink-0" />
+                )}
               </button>
             )}
 
             {filteredOptions.length === 0 ? (
-              <div className="px-3.5 py-5 text-center text-[13px] text-[#777287]">{emptyMessage}</div>
+              <div className="px-3.5 py-5 text-center text-[13px] text-[var(--iw-text-muted)]">
+                {emptyMessage}
+              </div>
             ) : (
               filteredOptions.map((opt, idx) => {
                 const isSelected = String(opt.value) === String(value);
@@ -397,10 +407,10 @@ export function SearchableComboBox({
                     onClick={() => !opt.disabled && handleSelectOption(opt.value)}
                     className={`w-full px-3 py-2 text-left transition-colors flex items-start justify-between gap-2 cursor-pointer ${
                       isSelected
-                        ? 'bg-[#F1ECFA]/80 text-[#4E3978]'
+                        ? 'bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)]'
                         : isHighlighted
-                          ? 'bg-[#F8F7FC] text-[#292638]'
-                          : 'bg-white text-[#292638]'
+                          ? 'bg-[var(--iw-surface-hover)] text-[var(--iw-text)]'
+                          : 'bg-[var(--iw-surface)] text-[var(--iw-text)]'
                     } ${opt.disabled ? 'opacity-50 cursor-not-allowed' : ''}`}
                   >
                     <div className="min-w-0 flex-1">
@@ -409,16 +419,18 @@ export function SearchableComboBox({
                           {opt.label}
                         </span>
                         {opt.badge && (
-                          <span className="text-[11px] font-mono text-[#4E3978] bg-[#F1ECFA] px-1.5 py-0.5 rounded">
+                          <span className="text-[11px] font-mono text-[var(--iw-primary-deep)] bg-[var(--iw-primary-soft)] px-1.5 py-0.5 rounded">
                             {opt.badge}
                           </span>
                         )}
                       </div>
                       {opt.subLabel && (
-                        <div className="text-[11.5px] text-[#777287] truncate mt-0.5">{opt.subLabel}</div>
+                        <div className="text-[11.5px] text-[var(--iw-text-muted)] truncate mt-0.5">
+                          {opt.subLabel}
+                        </div>
                       )}
                     </div>
-                    {isSelected && <Check className="w-4 h-4 text-[#8066B5] shrink-0 mt-0.5" />}
+                    {isSelected && <Check className="w-4 h-4 text-[var(--iw-primary)] shrink-0 mt-0.5" />}
                   </button>
                 );
               })
