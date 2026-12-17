@@ -16,7 +16,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { AddressInfo } from 'node:net';
 
 const TEST_RUN_ID = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 const TEST_TMP_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'sam_att_hf09_'));
@@ -36,6 +35,7 @@ process.env.JWT_SECRET = 'hf09_uat_stabilization_jwt_secret_min_32_chars_2026';
 process.env.SCANNER_INGEST_SHARED_TOKEN = 'hf09_uat_scanner_ingest_token_min_24_chars';
 
 import {
+  closeDatabaseConnections,
   resetSqliteInstanceForTests,
   runMigrations,
   ensureBaselineSystemCatalog,
@@ -44,6 +44,16 @@ import {
   dbExecute,
 } from '../src/database/adapter.ts';
 import { createExpressApp } from '../src/app.ts';
+import {
+  startIsolatedTestServer,
+  type IsolatedHttpTestServer,
+} from './helpers/httpTestServer.ts';
+import {
+  clearGitHubUpdateCacheForTests,
+  setGitHubFetcherForTests,
+  type GitHubHttpResponse,
+} from '../src/modules/deployment/githubUpdateCenter.ts';
+import { setDeploymentGitInspectorForTests } from '../src/modules/settings/routes.ts';
 import { evaluateCompletenessSnapshot } from '../src/modules/attendance/completeness.ts';
 import { getCurrentBangkokDateParts } from '../src/utils/crypto.ts';
 import {
@@ -52,28 +62,21 @@ import {
 } from '../../frontend/src/utils/thaiFormat.ts';
 
 const REPO_ROOT = path.resolve(process.cwd());
-let serverUrl = '';
+let testServer: IsolatedHttpTestServer | null = null;
 
 async function apiCall(
   endpoint: string,
   options: { method?: string; token?: string; body?: unknown } = {}
 ): Promise<{ status: number; data: any }> {
-  const headers: Record<string, string> = {};
-  if (options.body !== undefined) headers['Content-Type'] = 'application/json';
-  if (options.token) headers.Authorization = `Bearer ${options.token}`;
-  const res = await fetch(`${serverUrl}${endpoint}`, {
-    method: options.method || 'GET',
-    headers,
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-  });
-  const text = await res.text();
-  let data: any = text;
-  try {
-    data = JSON.parse(text);
-  } catch {
-    // keep raw text
+  if (!testServer) {
+    throw new Error('Isolated HTTP test server is not initialized');
   }
-  return { status: res.status, data };
+  const res = await testServer.request(endpoint, {
+    method: options.method || 'GET',
+    token: options.token,
+    body: options.body,
+  });
+  return { status: res.status, data: res.data };
 }
 
 test('MASTER HOTFIX #09 — UAT Stabilization Regression Suite (HF09-01 .. HF09-06)', async (t) => {
@@ -83,11 +86,7 @@ test('MASTER HOTFIX #09 — UAT Stabilization Regression Suite (HF09-01 .. HF09-
   await seedDemoSyntheticData();
 
   const app = createExpressApp();
-  const srv = await new Promise<import('http').Server>((resolve) => {
-    const s = app.listen(0, '127.0.0.1', () => resolve(s));
-  });
-  const addr = srv.address() as AddressInfo;
-  serverUrl = `http://127.0.0.1:${addr.port}`;
+  testServer = await startIsolatedTestServer(app);
 
   try {
     const adminLogin = await apiCall('/api/Sam_Att/auth/login', {
@@ -305,10 +304,50 @@ test('MASTER HOTFIX #09 — UAT Stabilization Regression Suite (HF09-01 .. HF09-
       const statusRes = await apiCall('/api/Sam_Att/deployment/status', { token: adminToken });
       assert.equal(statusRes.status, 200);
       assert.equal(statusRes.data.approvedPolicy?.autoUpdate, false);
+      assert.equal(statusRes.data.webUpdateEnabled, false);
 
       const readinessRes = await apiCall('/api/Sam_Att/deployment/readiness', { token: adminToken });
       assert.equal(readinessRes.status, 200);
       assert.ok(Array.isArray(readinessRes.data.checks));
+
+      const staffDenied = await apiCall('/api/Sam_Att/deployment/status', { token: staffToken });
+      assert.equal(staffDenied.status, 403);
+
+      const sampleSha = '9999222233334444555566667777888899990009';
+      clearGitHubUpdateCacheForTests();
+      setDeploymentGitInspectorForTests(async () => ({
+        available: false,
+        branch: 'main',
+        currentCommit: sampleSha,
+        targetCommit: sampleSha,
+        hasUpdates: false,
+        gitMigrationFiles: [],
+        warning: 'ไม่พบข้อมูล Git ในเครื่อง — ทำงานด้วยโหมด Release Manifest',
+      }));
+      setGitHubFetcherForTests(async (url): Promise<GitHubHttpResponse> => {
+        if (url.endsWith('/commits/main')) {
+          return { status: 200, ok: true, json: { sha: sampleSha, commit: { message: 'chore: hf09 isolated check' } } };
+        }
+        if (url.includes('/releases')) {
+          return { status: 200, ok: true, json: [] };
+        }
+        return { status: 404, ok: false, json: {} };
+      });
+      try {
+        const checkUpdatesRes = await apiCall('/api/Sam_Att/deployment/check-updates', {
+          method: 'POST',
+          token: adminToken,
+          body: { force: true },
+        });
+        assert.equal(checkUpdatesRes.status, 200);
+        assert.equal(checkUpdatesRes.data.approvedPolicy?.autoUpdate, false);
+        assert.equal(checkUpdatesRes.data.webUpdateEnabled, false);
+        assert.ok(Array.isArray(checkUpdatesRes.data.readiness?.checks));
+      } finally {
+        setGitHubFetcherForTests(null);
+        setDeploymentGitInspectorForTests(null);
+        clearGitHubUpdateCacheForTests();
+      }
 
       // Verify read-only lock check did not crash even though TEST_MISSING_DEPLOY_JOBS_DIR parent does not exist
       assert.equal(fs.existsSync(TEST_MISSING_DEPLOY_JOBS_DIR), false);
@@ -349,7 +388,15 @@ test('MASTER HOTFIX #09 — UAT Stabilization Regression Suite (HF09-01 .. HF09-
       assert.equal(otherDateLogs.data.items.length, 0);
     });
   } finally {
-    await new Promise<void>((resolve) => srv.close(() => resolve()));
+    setGitHubFetcherForTests(null);
+    setDeploymentGitInspectorForTests(null);
+    clearGitHubUpdateCacheForTests();
+    if (testServer) {
+      await testServer.close();
+      testServer = null;
+    }
+    await closeDatabaseConnections();
+    resetSqliteInstanceForTests();
     try {
       fs.rmSync(TEST_TMP_DIR, { recursive: true, force: true });
     } catch {
