@@ -114,6 +114,7 @@ function normalizeBatchItem(raw: any, index: number): NormalizedDiffItem {
         approvalStatus !== 'REJECTED' &&
         diffStatus !== 'INVALID' &&
         diffStatus !== 'DUPLICATE' &&
+        diffStatus !== 'CANCELLED' &&
         !periodClosed;
 
   return {
@@ -153,6 +154,8 @@ function diffStatusBadgeProps(status: string): {
       return { tone: 'success', label: 'รายการใหม่ (NEW)' };
     case 'CHANGED':
       return { tone: 'info', label: 'เปลี่ยนแปลง (CHANGED)' };
+    case 'CANCELLED':
+      return { tone: 'warning', label: 'หายไปจากต้นทาง (CANCELLED)' };
     case 'CONFLICT':
       return { tone: 'warning', label: 'มีเวร/ปิดงวด (CONFLICT)' };
     case 'DUPLICATE':
@@ -180,6 +183,15 @@ function batchStatusBadgeProps(status: string): {
     default:
       return { tone: 'neutral', label: status };
   }
+}
+
+export const KAPOOK_HOLIDAY_SOURCE_NAME = 'Kapook Holiday Calendar';
+export const KAPOOK_HOLIDAY_CLASSIFICATION = 'THIRD_PARTY_REFERENCE';
+
+export function buildKapookHolidayUrlForYearCe(yearCe: number | string): string {
+  const numericCe = Math.trunc(Number(yearCe));
+  const beYear = Number.isInteger(numericCe) && numericCe > 2000 ? numericCe + 543 : 2569;
+  return `https://calendar.kapook.com/${beYear}/holiday`;
 }
 
 export interface HolidaySourceUrlDiagnostic {
@@ -432,6 +444,7 @@ export function HospitalHolidaysTab({
       total: number;
       newCount: number;
       changedCount: number;
+      cancelledCount: number;
       duplicateCount: number;
       conflictCount: number;
       invalidCount: number;
@@ -445,8 +458,25 @@ export function HospitalHolidaysTab({
   const [rejectReason, setRejectReason] = useState('');
   const [rejectingBatch, setRejectingBatch] = useState(false);
 
-  // Official Gov Sync Settings & Audit History State
+  // Official Gov & Kapook Sync Settings & Audit History State
   const [syncLoading, setSyncLoading] = useState(false);
+  const [syncSourceAdapter, setSyncSourceAdapter] = useState<
+    'KAPOOK_HOLIDAY_CALENDAR' | 'CUSTOM_OFFICIAL_URL'
+  >('KAPOOK_HOLIDAY_CALENDAR');
+  const [kapookDefaultMeta, setKapookDefaultMeta] = useState<{
+    sourceName: string;
+    sourceType: string;
+    classification: string;
+    allowedHostname: string;
+    disclaimerThai: string;
+  }>({
+    sourceName: KAPOOK_HOLIDAY_SOURCE_NAME,
+    sourceType: 'HTML',
+    classification: KAPOOK_HOLIDAY_CLASSIFICATION,
+    allowedHostname: 'calendar.kapook.com',
+    disclaimerThai:
+      'ข้อมูลนี้ดึงจากแหล่งอ้างอิงภายนอก (Kapook Holiday Calendar · Third-Party Reference) ไม่ใช่ประกาศราชกิจจานุเบกษาโดยตรง กรุณาตรวจสอบกับมติ ครม. / ประกาศโรงพยาบาลก่อนกดอนุมัติ',
+  });
   const [syncAllowedDomains, setSyncAllowedDomains] = useState<string[]>([
     'soc.go.th',
     'thaigov.go.th',
@@ -461,7 +491,17 @@ export function HospitalHolidaysTab({
   const [syncLastInfo, setSyncLastInfo] = useState<{
     lastRunAt?: string | null;
     lastStatus?: string | null;
+    lastReasonCode?: string | null;
     lastMessage?: string | null;
+    itemsFound?: number | null;
+    excludedBankOnlyCount?: number | null;
+    duplicateCheck?: {
+      newCount: number;
+      changedCount: number;
+      duplicateCount: number;
+      conflictCount: number;
+      cancelledCount: number;
+    } | null;
   } | null>(null);
   const [savingSyncSettings, setSavingSyncSettings] = useState(false);
   const [runningSyncNow, setRunningSyncNow] = useState(false);
@@ -479,6 +519,15 @@ export function HospitalHolidaysTab({
   const urlDiagnostic = useMemo(
     () => diagnoseHolidaySourceUrl(syncSourceUrl, syncAllowedDomains),
     [syncSourceUrl, syncAllowedDomains]
+  );
+
+  const kapookTargetYearBe = useMemo(
+    () => (Number(syncTargetYearCe) || Number(initialBkk.currentYear)) + 543,
+    [syncTargetYearCe, initialBkk.currentYear]
+  );
+  const kapookGeneratedUrl = useMemo(
+    () => buildKapookHolidayUrlForYearCe(syncTargetYearCe || initialBkk.currentYear),
+    [syncTargetYearCe, initialBkk.currentYear]
   );
 
   const loadHolidays = useCallback(async () => {
@@ -510,6 +559,28 @@ export function HospitalHolidaysTab({
         apiRequest<{
           settings: any;
           allowedDomains: string[];
+          kapookDefaultSource?: {
+            adapter: string;
+            sourceName: string;
+            sourceType: string;
+            classification: string;
+            allowedHostname: string;
+            disclaimerThai: string;
+          };
+          latestRunStats?: {
+            status?: string | null;
+            reasonCode?: string | null;
+            itemsFound?: number | null;
+            createdAt?: string | null;
+            message?: string | null;
+          } | null;
+          latestBatchSummary?: {
+            newCount: number;
+            changedCount: number;
+            duplicateCount: number;
+            conflictCount: number;
+            cancelledCount: number;
+          } | null;
           recentRuns: any[];
         }>('/holidays/sync-settings'),
         apiRequest<{ batches: any[]; syncRuns: any[] }>('/holidays/import-batches'),
@@ -517,6 +588,17 @@ export function HospitalHolidaysTab({
 
       if (Array.isArray(settingsRes.allowedDomains) && settingsRes.allowedDomains.length > 0) {
         setSyncAllowedDomains(settingsRes.allowedDomains);
+      }
+      if (settingsRes.kapookDefaultSource) {
+        setKapookDefaultMeta({
+          sourceName: settingsRes.kapookDefaultSource.sourceName || KAPOOK_HOLIDAY_SOURCE_NAME,
+          sourceType: settingsRes.kapookDefaultSource.sourceType || 'HTML',
+          classification:
+            settingsRes.kapookDefaultSource.classification || KAPOOK_HOLIDAY_CLASSIFICATION,
+          allowedHostname:
+            settingsRes.kapookDefaultSource.allowedHostname || 'calendar.kapook.com',
+          disclaimerThai: settingsRes.kapookDefaultSource.disclaimerThai || '',
+        });
       }
       if (settingsRes.settings) {
         const s = settingsRes.settings;
@@ -527,12 +609,37 @@ export function HospitalHolidaysTab({
             : 'MANUAL') as 'MANUAL' | 'WEEKLY' | 'MONTHLY'
         );
         if (s.source_name) setSyncSourceName(String(s.source_name));
-        setSyncSourceUrl(s.official_source_url ? String(s.official_source_url) : '');
-        setSyncLastInfo({
-          lastRunAt: s.last_run_at,
-          lastStatus: s.last_status,
-          lastMessage: s.last_message,
-        });
+        const configuredUrl = s.official_source_url ? String(s.official_source_url) : '';
+        setSyncSourceUrl(configuredUrl);
+
+        if (configuredUrl) {
+          setSyncSourceAdapter('CUSTOM_OFFICIAL_URL');
+        } else if (!settingsRes.kapookDefaultSource) {
+          setSyncSourceAdapter('CUSTOM_OFFICIAL_URL');
+        } else {
+          setSyncSourceAdapter('KAPOOK_HOLIDAY_CALENDAR');
+        }
+
+        setSyncLastInfo((prev) => ({
+          lastRunAt: settingsRes.latestRunStats?.createdAt || s.last_run_at || null,
+          lastStatus: settingsRes.latestRunStats?.status || s.last_status || null,
+          lastReasonCode: settingsRes.latestRunStats?.reasonCode || null,
+          lastMessage: settingsRes.latestRunStats?.message || s.last_message || null,
+          itemsFound:
+            settingsRes.latestRunStats?.itemsFound !== undefined
+              ? settingsRes.latestRunStats.itemsFound
+              : prev?.itemsFound ?? null,
+          excludedBankOnlyCount: prev?.excludedBankOnlyCount ?? null,
+          duplicateCheck: settingsRes.latestBatchSummary
+            ? {
+                newCount: Number(settingsRes.latestBatchSummary.newCount || 0),
+                changedCount: Number(settingsRes.latestBatchSummary.changedCount || 0),
+                duplicateCount: Number(settingsRes.latestBatchSummary.duplicateCount || 0),
+                conflictCount: Number(settingsRes.latestBatchSummary.conflictCount || 0),
+                cancelledCount: Number(settingsRes.latestBatchSummary.cancelledCount || 0),
+              }
+            : prev?.duplicateCheck ?? null,
+        }));
       }
       setBatchesHistory(batchesRes.batches || []);
       setSyncRunsHistory(batchesRes.syncRuns || settingsRes.recentRuns || []);
@@ -813,6 +920,7 @@ export function HospitalHolidaysTab({
         total: Number(payload.summary?.total ?? normalizedItems.length),
         newCount: Number(payload.summary?.newCount ?? 0),
         changedCount: Number(payload.summary?.changedCount ?? 0),
+        cancelledCount: Number(payload.summary?.cancelledCount ?? 0),
         duplicateCount: Number(payload.summary?.duplicateCount ?? 0),
         conflictCount: Number(payload.summary?.conflictCount ?? 0),
         invalidCount: Number(payload.summary?.invalidCount ?? 0),
@@ -892,6 +1000,7 @@ export function HospitalHolidaysTab({
           total: Number(b.total_items ?? res.items.length),
           newCount: Number(b.new_count ?? 0),
           changedCount: Number(b.changed_count ?? 0),
+          cancelledCount: Number(b.cancelled_count ?? 0),
           duplicateCount: Number(b.duplicate_count ?? 0),
           conflictCount: Number(b.conflict_count ?? 0),
           invalidCount: Number(b.invalid_count ?? 0),
@@ -1016,6 +1125,98 @@ export function HospitalHolidaysTab({
   }
 
   async function handleRunSyncNow() {
+    if (syncSourceAdapter === 'KAPOOK_HOLIDAY_CALENDAR') {
+      const targetYearCe = Number(syncTargetYearCe) || Number(initialBkk.currentYear);
+      const targetYearBe = targetYearCe + 543;
+      const targetUrl = buildKapookHolidayUrlForYearCe(targetYearCe);
+
+      setRunningSyncNow(true);
+      setSyncNotice(null);
+      try {
+        const res = await apiRequest<{
+          status: string;
+          batchId?: number;
+          itemsFound?: number;
+          excludedBankOnlyCount?: number;
+          duplicateCheck?: {
+            newCount: number;
+            changedCount: number;
+            duplicateCount: number;
+            conflictCount: number;
+            cancelledCount: number;
+          };
+          summary?: any;
+          message?: string;
+        }>('/holidays/sync-now', {
+          method: 'POST',
+          body: JSON.stringify({
+            sourceAdapter: 'KAPOOK_HOLIDAY_CALENDAR',
+            targetYearCe,
+            targetYearBe,
+            sourceUrl: targetUrl,
+            sourceName: kapookDefaultMeta.sourceName || KAPOOK_HOLIDAY_SOURCE_NAME,
+          }),
+        });
+        setSyncLastInfo({
+          lastRunAt: getCurrentBangkokDateParts().nowDateTimeBkk,
+          lastStatus: res.status || 'STAGED_PENDING_APPROVAL',
+          lastReasonCode: 'OK',
+          lastMessage: res.message || null,
+          itemsFound: res.itemsFound ?? res.summary?.total ?? null,
+          excludedBankOnlyCount: res.excludedBankOnlyCount ?? null,
+          duplicateCheck: res.duplicateCheck || null,
+        });
+        setSyncNotice({
+          tone: 'info',
+          title: `ดึงข้อมูลวันหยุดจาก ${kapookDefaultMeta.sourceName} (พ.ศ. ${targetYearBe}) สำเร็จ — รอ HR อนุมัติ`,
+          message:
+            res.message ||
+            'ระบบสร้างรายการตรวจสอบ Diff เรียบร้อยแล้ว กรุณาตรวจสอบและกดอนุมัติก่อนมีผลในปฏิทินจริง',
+        });
+        toast.showSuccess('ดึงข้อมูลวันหยุดจาก Kapook สำเร็จ', res.message);
+        await loadSyncAndHistory();
+        if (res.batchId) {
+          await loadBatchDetails(res.batchId, true);
+        }
+      } catch (err) {
+        if (err instanceof ApiClientError) {
+          const isFallbackNeeded =
+            err.code === 'FETCH_TIMEOUT' ||
+            err.code === 'SOURCE_UNAVAILABLE' ||
+            err.code === 'SOURCE_ACCESS_RESTRICTED' ||
+            err.code === 'SOURCE_EMPTY' ||
+            err.code === 'SOURCE_FORMAT_CHANGED' ||
+            err.code === 'SOURCE_YEAR_NOT_AVAILABLE' ||
+            err.code === 'SOURCE_VALIDATION_FAILED';
+          setSyncLastInfo((prev) => ({
+            ...(prev || {}),
+            lastRunAt: getCurrentBangkokDateParts().nowDateTimeBkk,
+            lastStatus: 'UNAVAILABLE',
+            lastReasonCode: err.code,
+            lastMessage: err.message,
+          }));
+          setSyncNotice({
+            tone: isFallbackNeeded ? 'warning' : 'danger',
+            title: `ไม่สามารถดึงข้อมูลจาก Kapook Holiday Calendar ได้ (${err.code})`,
+            message: err.message,
+            honestLimitation: isFallbackNeeded,
+          });
+          toast.showWarning('ไม่สามารถซิงค์ข้อมูลจาก Kapook ได้', err.message);
+        } else {
+          setSyncNotice({
+            tone: 'danger',
+            title: 'เกิดข้อผิดพลาดในการเชื่อมต่อ Kapook Holiday Calendar',
+            message: 'กรุณาลองใหม่อีกครั้ง หรือใช้การนำเข้าผ่านไฟล์ Excel (.xlsx) / CSV แทน',
+            honestLimitation: true,
+          });
+        }
+        await loadSyncAndHistory();
+      } finally {
+        setRunningSyncNow(false);
+      }
+      return;
+    }
+
     const diag = diagnoseHolidaySourceUrl(syncSourceUrl, syncAllowedDomains);
     if (!diag.ready) {
       setSyncNotice({
@@ -1044,6 +1245,7 @@ export function HospitalHolidaysTab({
       }>('/holidays/sync-now', {
         method: 'POST',
         body: JSON.stringify({
+          sourceAdapter: 'CUSTOM_OFFICIAL_URL',
           targetYearCe: Number(syncTargetYearCe) || Number(initialBkk.currentYear),
           sourceUrl: syncSourceUrl.trim(),
           sourceName: syncSourceName.trim() || 'แหล่งข้อมูลราชการ (HTTPS)',
@@ -1764,7 +1966,7 @@ export function HospitalHolidaysTab({
                 </div>
 
                 {/* Diff Summary Strip */}
-                <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5">
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-2.5">
                   <div className="p-2.5 rounded-lg bg-white border border-[#E8E4EF]">
                     <div className="text-[11px] text-[#777287]">ทั้งหมด</div>
                     <div className="font-mono font-bold text-[16px] text-[#292638] tabular-nums">
@@ -1787,6 +1989,12 @@ export function HospitalHolidaysTab({
                     <div className="text-[11px] text-[#9A5B0C]">ติดเวร/งวด (CONFLICT)</div>
                     <div className="font-mono font-bold text-[16px] text-[#9A5B0C] tabular-nums">
                       {activeBatch.summary.conflictCount}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-white border border-[#F2DCBA]">
+                    <div className="text-[11px] text-[#7C4E0E]">หายจากต้นทาง (คงเดิม)</div>
+                    <div className="font-mono font-bold text-[16px] text-[#7C4E0E] tabular-nums">
+                      {activeBatch.summary.cancelledCount}
                     </div>
                   </div>
                   <div className="p-2.5 rounded-lg bg-white border border-[#E8E4EF]">
@@ -1961,10 +2169,10 @@ export function HospitalHolidaysTab({
          ===================================================================== */}
       {subTab === 'SYNC_HISTORY' && (
         <div className="space-y-5">
-          {/* Official Gov HTTPS Sync Card */}
+          {/* Official Gov / Kapook HTTPS Sync Card */}
           <div className="his-surface p-4 sm:p-5 space-y-4">
             <SectionHeader
-              title="การซิงค์วันหยุดราชการจากแหล่งข้อมูลภาครัฐ (HTTPS + Allowlist + SSRF Protection)"
+              title="การซิงค์วันหยุดราชการ (Kapook Holiday Calendar / HTTPS Allowlist)"
               subtitle="ดึงข้อมูลเพื่อตรวจสอบ Diff และรออนุมัติจาก HR เสมอ — ไม่เขียนทับปฏิทินวันหยุดหรือตารางเวรที่จัดไว้แล้วโดยอัตโนมัติ"
               actions={
                 <div className="flex items-center gap-2">
@@ -1992,9 +2200,11 @@ export function HospitalHolidaysTab({
                       <span>
                         {runningSyncNow
                           ? 'กำลังดึงและตรวจสอบ...'
-                          : urlDiagnostic.ready
-                            ? 'ซิงค์และสร้างชุดตรวจสอบตอนนี้'
-                            : 'ตรวจสอบ / ซิงค์วันหยุด (ต้องตั้งค่า URL ก่อน)'}
+                          : syncSourceAdapter === 'KAPOOK_HOLIDAY_CALENDAR'
+                            ? `ซิงค์วันหยุด Kapook (พ.ศ. ${kapookTargetYearBe})`
+                            : urlDiagnostic.ready
+                              ? 'ซิงค์และสร้างชุดตรวจสอบตอนนี้'
+                              : 'ตรวจสอบ / ซิงค์วันหยุด (ต้องตั้งค่า URL ก่อน)'}
                       </span>
                     </button>
                   )}
@@ -2002,82 +2212,267 @@ export function HospitalHolidaysTab({
               }
             />
 
-            {/* Clear Sync Configuration Status & Remediation Guide */}
-            <div
-              data-testid="holiday-sync-status-card"
-              className={`p-3.5 rounded-xl border text-[12.5px] space-y-2 ${
-                urlDiagnostic.tone === 'success'
-                  ? 'bg-[#EDF7F3] border-[#BCE7D9] text-[#116952]'
-                  : urlDiagnostic.tone === 'danger'
-                    ? 'bg-[#FDF2F4] border-[#E5B8BF] text-[#8E2837]'
-                    : 'bg-[#FEF7EA] border-[#F2DCBA] text-[#7C4E0E]'
-              }`}
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="font-bold text-[13.5px] flex items-center gap-2">
-                  {urlDiagnostic.tone === 'success' ? (
-                    <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  ) : urlDiagnostic.tone === 'danger' ? (
-                    <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  ) : (
-                    <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  )}
-                  <span>{urlDiagnostic.title}</span>
-                </div>
-                <StatusBadge tone={urlDiagnostic.tone} label={urlDiagnostic.badgeLabel} compact />
-              </div>
-              <p className="leading-relaxed">{urlDiagnostic.message}</p>
-              <div className="text-[12px] bg-white/80 rounded-lg px-3 py-2 border border-black/10 text-[#292638] space-y-1">
-                <div>
-                  <strong>แนวทางดำเนินการ:</strong> {urlDiagnostic.remediation}
-                </div>
-                {canEdit && !isAdmin && (
-                  <div className="text-[#4E3978]">
-                    <strong>สิทธิ์เจ้าหน้าที่ HR (RESPONSIBLE_STAFF):</strong> สามารถกรอก URL ไฟล์ JSON/CSV แบบ HTTPS จากโดเมนราชการที่อนุญาตด้านล่าง แล้วกดปุ่มตรวจสอบเพื่อสร้างชุด Diff รออนุมัติได้ทันที (การบันทึก URL ค่าเริ่มต้นถาวรสงวนสิทธิ์เฉพาะผู้ดูแลระบบ ADMIN)
-                  </div>
-                )}
-              </div>
-              {!urlDiagnostic.ready && (
-                <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                  <button
-                    type="button"
-                    onClick={() => syncUrlInputRef.current?.focus()}
-                    className="h-8 px-3 rounded-md bg-white border border-[#D8D1E6] text-[#4E3978] text-[12px] font-semibold inline-flex items-center gap-1.5 hover:bg-[#F8F7FC]"
-                  >
-                    <Globe className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>ไปกรอก URL แหล่งข้อมูลราชการ (HTTPS)</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSubTab('IMPORT_DIFF')}
-                    className="h-8 px-3 rounded-md bg-white border border-[#D8D1E6] text-[#4E3978] text-[12px] font-semibold inline-flex items-center gap-1.5 hover:bg-[#F8F7FC]"
-                  >
-                    <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>ไปยังหน้านำเข้าไฟล์ Excel / CSV เพื่อตรวจสอบ Diff</span>
-                  </button>
-                </div>
-              )}
+            {/* Source Adapter Switcher */}
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                type="button"
+                data-testid="holiday-sync-source-kapook"
+                onClick={() => {
+                  setSyncSourceAdapter('KAPOOK_HOLIDAY_CALENDAR');
+                  setSyncNotice(null);
+                }}
+                className={`h-9 px-3.5 rounded-lg text-[13px] font-semibold border transition-colors cursor-pointer ${
+                  syncSourceAdapter === 'KAPOOK_HOLIDAY_CALENDAR'
+                    ? 'bg-[#4E3978] text-white border-[#4E3978]'
+                    : 'bg-white text-[#4E3978] border-[#D8D1E6] hover:bg-[#F8F7FC]'
+                }`}
+              >
+                Kapook Holiday Calendar (ค่าเริ่มต้น · ปี พ.ศ. อัตโนมัติ)
+              </button>
+              <button
+                type="button"
+                data-testid="holiday-sync-source-custom"
+                onClick={() => {
+                  setSyncSourceAdapter('CUSTOM_OFFICIAL_URL');
+                  setSyncNotice(null);
+                }}
+                className={`h-9 px-3.5 rounded-lg text-[13px] font-semibold border transition-colors cursor-pointer ${
+                  syncSourceAdapter === 'CUSTOM_OFFICIAL_URL'
+                    ? 'bg-[#4E3978] text-white border-[#4E3978]'
+                    : 'bg-white text-[#4E3978] border-[#D8D1E6] hover:bg-[#F8F7FC]'
+                }`}
+              >
+                URL ราชการกำหนดเอง (JSON / CSV HTTPS)
+              </button>
             </div>
 
-            {/* Allowlist & Safety Policy Banner */}
-            <div className="p-3 rounded-xl bg-[#F1ECFA]/60 border border-[#D8D1E6] text-[12.5px] text-[#4E3978] flex items-start gap-2.5">
-              <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 text-[#8066B5]" aria-hidden="true" />
-              <div className="space-y-1">
-                <div className="font-semibold">
-                  โดเมนราชการที่อนุญาต (Strict HTTPS Allowlist &amp; Block Private IP):
+            {syncSourceAdapter === 'KAPOOK_HOLIDAY_CALENDAR' ? (
+              <div className="space-y-4">
+                {/* Kapook Source Status & Auto-Generated BE URL */}
+                <div
+                  data-testid="holiday-kapook-source-panel"
+                  className="p-4 rounded-xl border border-[#D8D1E6] bg-[#F8F7FC] space-y-3"
+                >
+                  <div
+                    data-testid="holiday-sync-status-card"
+                    className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E8E4EF]"
+                  >
+                    <div className="space-y-0.5">
+                      <div className="text-[14px] font-bold text-[#292638] flex flex-wrap items-center gap-2">
+                        <span>แหล่งข้อมูล: {kapookDefaultMeta.sourceName}</span>
+                        <StatusBadge
+                          tone="info"
+                          label={`${kapookDefaultMeta.classification} (${kapookDefaultMeta.sourceType})`}
+                          compact
+                        />
+                      </div>
+                      <div className="text-[12px] text-[#5D576E]">
+                        ดึงเฉพาะวันหยุดราชการ (คัดกรองวันหยุดธนาคารอย่างเดียวออกอัตโนมัติ) และส่งเข้าตาราง Diff เพื่อรอ HR อนุมัติ
+                      </div>
+                    </div>
+                    <StatusBadge
+                      tone={
+                        syncLastInfo?.lastStatus === 'UNAVAILABLE'
+                          ? 'warning'
+                          : syncLastInfo?.lastStatus === 'STAGED_PENDING_APPROVAL'
+                            ? 'success'
+                            : 'info'
+                      }
+                      label={
+                        syncLastInfo?.lastStatus === 'STAGED_PENDING_APPROVAL'
+                          ? 'เชื่อมต่อได้ · รอ HR อนุมัติ'
+                          : syncLastInfo?.lastStatus === 'UNAVAILABLE'
+                            ? `ขัดข้อง (${syncLastInfo.lastReasonCode || 'UNAVAILABLE'})`
+                            : 'พร้อมดึงข้อมูลจาก Kapook'
+                      }
+                      compact
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    <div>
+                      <label
+                        htmlFor="holiday-kapook-year-select"
+                        className="block text-[12.5px] font-semibold text-[#292638] mb-1"
+                      >
+                        ปี พ.ศ. ที่ต้องการตรวจสอบ (สร้าง URL อัตโนมัติ)
+                      </label>
+                      <select
+                        id="holiday-kapook-year-select"
+                        data-testid="holiday-kapook-year-select"
+                        value={syncTargetYearCe}
+                        onChange={(e) => setSyncTargetYearCe(e.target.value)}
+                        className="ent-input w-full"
+                      >
+                        {[
+                          String(Number(initialBkk.currentYear) - 1),
+                          initialBkk.currentYear,
+                          String(Number(initialBkk.currentYear) + 1),
+                          String(Number(initialBkk.currentYear) + 2),
+                        ].map((y) => (
+                          <option key={y} value={y}>
+                            พ.ศ. {Number(y) + 543} ({y})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="md:col-span-2">
+                      <label
+                        htmlFor="holiday-kapook-generated-url"
+                        className="block text-[12.5px] font-semibold text-[#292638] mb-1"
+                      >
+                        URL อ้างอิงสำหรับปี พ.ศ. {kapookTargetYearBe} (สร้างอัตโนมัติ · อนุญาตเฉพาะ {kapookDefaultMeta.allowedHostname})
+                      </label>
+                      <input
+                        id="holiday-kapook-generated-url"
+                        data-testid="holiday-kapook-generated-url"
+                        type="text"
+                        readOnly
+                        value={kapookGeneratedUrl}
+                        className="ent-input w-full font-mono text-[12.5px] bg-white text-[#4E3978]"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Connection Telemetry Summary */}
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 pt-1">
+                    <div className="p-2.5 rounded-lg bg-white border border-[#E8E4EF]">
+                      <div className="text-[11px] text-[#777287]">วันที่ตรวจสอบล่าสุด</div>
+                      <div className="text-[12.5px] font-semibold text-[#292638] mt-0.5">
+                        {syncLastInfo?.lastRunAt ? formatThaiDateTime(syncLastInfo.lastRunAt) : 'ยังไม่เคยตรวจสอบ'}
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-white border border-[#E8E4EF]">
+                      <div className="text-[11px] text-[#777287]">วันหยุดราชการที่พบ</div>
+                      <div className="font-mono font-bold text-[15px] text-[#292638] tabular-nums mt-0.5">
+                        {syncLastInfo?.itemsFound !== null && syncLastInfo?.itemsFound !== undefined
+                          ? `${syncLastInfo.itemsFound} วัน`
+                          : '—'}
+                      </div>
+                      {syncLastInfo?.excludedBankOnlyCount !== null &&
+                        syncLastInfo?.excludedBankOnlyCount !== undefined && (
+                          <div className="text-[11px] text-[#777287]">
+                            คัดออก (เฉพาะธนาคาร): {syncLastInfo.excludedBankOnlyCount} วัน
+                          </div>
+                        )}
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-white border border-[#E8E4EF] col-span-2">
+                      <div className="text-[11px] text-[#777287]">ผลการตรวจรายการซ้ำและเปลี่ยนแปลง (ล่าสุด)</div>
+                      {syncLastInfo?.duplicateCheck ? (
+                        <div className="font-mono text-[12px] text-[#292638] mt-0.5 tabular-nums">
+                          ใหม่ {syncLastInfo.duplicateCheck.newCount} · เปลี่ยน{' '}
+                          {syncLastInfo.duplicateCheck.changedCount} · ซ้ำเดิม{' '}
+                          {syncLastInfo.duplicateCheck.duplicateCount} · ติดเวร{' '}
+                          {syncLastInfo.duplicateCheck.conflictCount} · หายจากต้นทาง{' '}
+                          {syncLastInfo.duplicateCheck.cancelledCount}
+                        </div>
+                      ) : (
+                        <div className="text-[12.5px] text-[#777287] mt-0.5">
+                          กดปุ่มซิงค์เพื่อเปรียบเทียบกับปฏิทินโรงพยาบาล
+                        </div>
+                      )}
+                    </div>
+                  </div>
                 </div>
-                <div className="font-mono text-[12px] text-[#292638] flex flex-wrap gap-1.5">
-                  {syncAllowedDomains.map((dom) => (
-                    <span
-                      key={dom}
-                      className="px-2 py-0.5 rounded bg-white border border-[#D8D1E6]"
-                    >
-                      {dom}
-                    </span>
-                  ))}
+
+                {/* Mandatory External Reference Disclaimer */}
+                <div
+                  data-testid="holiday-kapook-disclaimer"
+                  className="p-3.5 rounded-xl bg-[#FEF7EA] border border-[#F2DCBA] text-[12.5px] text-[#7C4E0E] flex items-start gap-2.5"
+                >
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#B87516]" aria-hidden="true" />
+                  <div className="space-y-1">
+                    <div className="font-bold">
+                      แหล่งข้อมูลอ้างอิงภายนอก ({KAPOOK_HOLIDAY_CLASSIFICATION}) — ต้องให้ HR ตรวจสอบก่อนอนุมัติ
+                    </div>
+                    <p className="leading-relaxed">
+                      {kapookDefaultMeta.disclaimerThai ||
+                        'ข้อมูลจาก Kapook Holiday Calendar เป็นข้อมูลอ้างอิงภายนอก ไม่ใช่ประกาศราชกิจจานุเบกษาโดยตรง ระบบจะไม่บันทึกหรือแก้ไขปฏิทินวันหยุดโรงพยาบาลและตารางเวรจนกว่า HR จะตรวจสอบและกดอนุมัติ'}
+                    </p>
+                  </div>
                 </div>
               </div>
-            </div>
+            ) : (
+              <>
+                {/* Clear Sync Configuration Status & Remediation Guide */}
+                <div
+                  data-testid="holiday-sync-status-card"
+                  className={`p-3.5 rounded-xl border text-[12.5px] space-y-2 ${
+                    urlDiagnostic.tone === 'success'
+                      ? 'bg-[#EDF7F3] border-[#BCE7D9] text-[#116952]'
+                      : urlDiagnostic.tone === 'danger'
+                        ? 'bg-[#FDF2F4] border-[#E5B8BF] text-[#8E2837]'
+                        : 'bg-[#FEF7EA] border-[#F2DCBA] text-[#7C4E0E]'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-bold text-[13.5px] flex items-center gap-2">
+                      {urlDiagnostic.tone === 'success' ? (
+                        <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      ) : urlDiagnostic.tone === 'danger' ? (
+                        <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      ) : (
+                        <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      )}
+                      <span>{urlDiagnostic.title}</span>
+                    </div>
+                    <StatusBadge tone={urlDiagnostic.tone} label={urlDiagnostic.badgeLabel} compact />
+                  </div>
+                  <p className="leading-relaxed">{urlDiagnostic.message}</p>
+                  <div className="text-[12px] bg-white/80 rounded-lg px-3 py-2 border border-black/10 text-[#292638] space-y-1">
+                    <div>
+                      <strong>แนวทางดำเนินการ:</strong> {urlDiagnostic.remediation}
+                    </div>
+                    {canEdit && !isAdmin && (
+                      <div className="text-[#4E3978]">
+                        <strong>สิทธิ์เจ้าหน้าที่ HR (RESPONSIBLE_STAFF):</strong> สามารถกรอก URL ไฟล์ JSON/CSV แบบ HTTPS จากโดเมนราชการที่อนุญาตด้านล่าง แล้วกดปุ่มตรวจสอบเพื่อสร้างชุด Diff รออนุมัติได้ทันที (การบันทึก URL ค่าเริ่มต้นถาวรสงวนสิทธิ์เฉพาะผู้ดูแลระบบ ADMIN)
+                      </div>
+                    )}
+                  </div>
+                  {!urlDiagnostic.ready && (
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => syncUrlInputRef.current?.focus()}
+                        className="h-8 px-3 rounded-md bg-white border border-[#D8D1E6] text-[#4E3978] text-[12px] font-semibold inline-flex items-center gap-1.5 hover:bg-[#F8F7FC]"
+                      >
+                        <Globe className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>ไปกรอก URL แหล่งข้อมูลราชการ (HTTPS)</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSubTab('IMPORT_DIFF')}
+                        className="h-8 px-3 rounded-md bg-white border border-[#D8D1E6] text-[#4E3978] text-[12px] font-semibold inline-flex items-center gap-1.5 hover:bg-[#F8F7FC]"
+                      >
+                        <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>ไปยังหน้านำเข้าไฟล์ Excel / CSV เพื่อตรวจสอบ Diff</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* Allowlist & Safety Policy Banner */}
+                <div className="p-3 rounded-xl bg-[#F1ECFA]/60 border border-[#D8D1E6] text-[12.5px] text-[#4E3978] flex items-start gap-2.5">
+                  <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 text-[#8066B5]" aria-hidden="true" />
+                  <div className="space-y-1">
+                    <div className="font-semibold">
+                      โดเมนราชการที่อนุญาต (Strict HTTPS Allowlist &amp; Block Private IP):
+                    </div>
+                    <div className="font-mono text-[12px] text-[#292638] flex flex-wrap gap-1.5">
+                      {syncAllowedDomains.map((dom) => (
+                        <span
+                          key={dom}
+                          className="px-2 py-0.5 rounded bg-white border border-[#D8D1E6]"
+                        >
+                          {dom}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </>
+            )}
 
             {syncNotice && (
               <div
@@ -2115,123 +2510,125 @@ export function HospitalHolidaysTab({
               </div>
             )}
 
-            <form onSubmit={handleSaveSyncSettings} className="space-y-3 pt-3 border-t border-[#E8E4EF]">
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                <div>
-                  <label className="block text-[12.5px] font-semibold text-[#292638] mb-1">
-                    ปีเป้าหมายสำหรับการดึงข้อมูล
-                  </label>
-                  <select
-                    value={syncTargetYearCe}
-                    onChange={(e) => setSyncTargetYearCe(e.target.value)}
-                    className="ent-input w-full"
-                  >
-                    {[
-                      String(Number(initialBkk.currentYear) - 1),
-                      initialBkk.currentYear,
-                      String(Number(initialBkk.currentYear) + 1),
-                    ].map((y) => (
-                      <option key={y} value={y}>
-                        พ.ศ. {Number(y) + 543} ({y})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-[12.5px] font-semibold text-[#292638] mb-1">
-                    ชื่อแหล่งข้อมูล (Source Name)
-                  </label>
-                  <input
-                    type="text"
-                    value={syncSourceName}
-                    onChange={(e) => setSyncSourceName(e.target.value)}
-                    disabled={!isAdmin && !canEdit}
-                    className="ent-input w-full"
-                  />
-                </div>
-
-                <div className="sm:col-span-2">
-                  <label
-                    htmlFor="holiday-sync-source-url"
-                    className="block text-[12.5px] font-semibold text-[#292638] mb-1"
-                  >
-                    Official HTTPS Endpoint URL (เฉพาะ URL ไฟล์ JSON / CSV โดยตรง จากโดเมนที่อนุญาต)
-                  </label>
-                  <input
-                    id="holiday-sync-source-url"
-                    ref={syncUrlInputRef}
-                    type="url"
-                    value={syncSourceUrl}
-                    onChange={(e) => setSyncSourceUrl(e.target.value)}
-                    disabled={!canEdit && !isAdmin}
-                    aria-describedby="holiday-sync-url-hint"
-                    placeholder="https://data.go.th/dataset/.../holidays.json (ยังไม่ตั้งค่าค่าเริ่มต้น)"
-                    className="ent-input w-full font-mono text-[12.5px]"
-                  />
-                  <div
-                    id="holiday-sync-url-hint"
-                    className={`mt-1 text-[11.5px] ${
-                      urlDiagnostic.tone === 'danger'
-                        ? 'text-[#C74455] font-medium'
-                        : urlDiagnostic.tone === 'success'
-                          ? 'text-[#116952] font-medium'
-                          : 'text-[#777287]'
-                    }`}
-                  >
-                    {urlDiagnostic.ready
-                      ? 'URL ถูกต้องตามเกณฑ์ HTTPS Allowlist — พร้อมกดปุ่ม "ซิงค์และสร้างชุดตรวจสอบตอนนี้"'
-                      : `${urlDiagnostic.code}: ${urlDiagnostic.message}`}
-                  </div>
-                </div>
-              </div>
-
-              {isAdmin && (
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#E8E4EF]/70">
-                  <div className="flex flex-wrap items-center gap-4">
-                    <label className="inline-flex items-center gap-2 text-[13px] font-medium text-[#292638] cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={syncIsEnabled}
-                        onChange={(e) => setSyncIsEnabled(e.target.checked)}
-                        className="w-4 h-4 rounded border-[#D8D1E6] text-[#4E3978]"
-                      />
-                      <span>เปิดใช้งานการตั้งค่าแหล่งซิงค์ราชการ</span>
+            {syncSourceAdapter === 'CUSTOM_OFFICIAL_URL' && (
+              <form onSubmit={handleSaveSyncSettings} className="space-y-3 pt-3 border-t border-[#E8E4EF]">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div>
+                    <label className="block text-[12.5px] font-semibold text-[#292638] mb-1">
+                      ปีเป้าหมายสำหรับการดึงข้อมูล
                     </label>
-
                     <select
-                      aria-label="ความถี่การตรวจสอบ"
-                      value={syncFrequency}
-                      onChange={(e) =>
-                        setSyncFrequency(e.target.value as 'MANUAL' | 'WEEKLY' | 'MONTHLY')
-                      }
-                      className="ent-input h-9 w-auto text-[13px]"
+                      value={syncTargetYearCe}
+                      onChange={(e) => setSyncTargetYearCe(e.target.value)}
+                      className="ent-input w-full"
                     >
-                      <option value="MANUAL">ตรวจสอบด้วยตนเอง (MANUAL)</option>
-                      <option value="WEEKLY">รายสัปดาห์ (WEEKLY)</option>
-                      <option value="MONTHLY">รายเดือน (MONTHLY)</option>
+                      {[
+                        String(Number(initialBkk.currentYear) - 1),
+                        initialBkk.currentYear,
+                        String(Number(initialBkk.currentYear) + 1),
+                      ].map((y) => (
+                        <option key={y} value={y}>
+                          พ.ศ. {Number(y) + 543} ({y})
+                        </option>
+                      ))}
                     </select>
                   </div>
 
-                  <button
-                    type="submit"
-                    disabled={savingSyncSettings}
-                    className="ent-btn-secondary h-9 px-3.5 text-[13px]"
-                  >
-                    {savingSyncSettings ? 'กำลังบันทึก...' : 'บันทึกการตั้งค่าซิงค์ (Admin)'}
-                  </button>
-                </div>
-              )}
+                  <div>
+                    <label className="block text-[12.5px] font-semibold text-[#292638] mb-1">
+                      ชื่อแหล่งข้อมูล (Source Name)
+                    </label>
+                    <input
+                      type="text"
+                      value={syncSourceName}
+                      onChange={(e) => setSyncSourceName(e.target.value)}
+                      disabled={!isAdmin && !canEdit}
+                      className="ent-input w-full"
+                    />
+                  </div>
 
-              {syncLastInfo?.lastMessage && (
-                <div className="text-[12px] text-[#777287] pt-1">
-                  สถานะล่าสุด:{' '}
-                  <strong className="text-[#292638]">{syncLastInfo.lastStatus || '—'}</strong> ·{' '}
-                  {syncLastInfo.lastMessage}
-                  {syncLastInfo.lastRunAt ? ` (${formatThaiDateTime(syncLastInfo.lastRunAt)})` : ''}
+                  <div className="sm:col-span-2">
+                    <label
+                      htmlFor="holiday-sync-source-url"
+                      className="block text-[12.5px] font-semibold text-[#292638] mb-1"
+                    >
+                      Official HTTPS Endpoint URL (เฉพาะ URL ไฟล์ JSON / CSV โดยตรง จากโดเมนที่อนุญาต)
+                    </label>
+                    <input
+                      id="holiday-sync-source-url"
+                      ref={syncUrlInputRef}
+                      type="url"
+                      value={syncSourceUrl}
+                      onChange={(e) => setSyncSourceUrl(e.target.value)}
+                      disabled={!canEdit && !isAdmin}
+                      aria-describedby="holiday-sync-url-hint"
+                      placeholder="https://data.go.th/dataset/.../holidays.json (ยังไม่ตั้งค่าค่าเริ่มต้น)"
+                      className="ent-input w-full font-mono text-[12.5px]"
+                    />
+                    <div
+                      id="holiday-sync-url-hint"
+                      className={`mt-1 text-[11.5px] ${
+                        urlDiagnostic.tone === 'danger'
+                          ? 'text-[#C74455] font-medium'
+                          : urlDiagnostic.tone === 'success'
+                            ? 'text-[#116952] font-medium'
+                            : 'text-[#777287]'
+                      }`}
+                    >
+                      {urlDiagnostic.ready
+                        ? 'URL ถูกต้องตามเกณฑ์ HTTPS Allowlist — พร้อมกดปุ่ม "ซิงค์และสร้างชุดตรวจสอบตอนนี้"'
+                        : `${urlDiagnostic.code}: ${urlDiagnostic.message}`}
+                    </div>
+                  </div>
                 </div>
-              )}
-            </form>
+
+                {isAdmin && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#E8E4EF]/70">
+                    <div className="flex flex-wrap items-center gap-4">
+                      <label className="inline-flex items-center gap-2 text-[13px] font-medium text-[#292638] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={syncIsEnabled}
+                          onChange={(e) => setSyncIsEnabled(e.target.checked)}
+                          className="w-4 h-4 rounded border-[#D8D1E6] text-[#4E3978]"
+                        />
+                        <span>เปิดใช้งานการตั้งค่าแหล่งซิงค์ราชการ</span>
+                      </label>
+
+                      <select
+                        aria-label="ความถี่การตรวจสอบ"
+                        value={syncFrequency}
+                        onChange={(e) =>
+                          setSyncFrequency(e.target.value as 'MANUAL' | 'WEEKLY' | 'MONTHLY')
+                        }
+                        className="ent-input h-9 w-auto text-[13px]"
+                      >
+                        <option value="MANUAL">ตรวจสอบด้วยตนเอง (MANUAL)</option>
+                        <option value="WEEKLY">รายสัปดาห์ (WEEKLY)</option>
+                        <option value="MONTHLY">รายเดือน (MONTHLY)</option>
+                      </select>
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={savingSyncSettings}
+                      className="ent-btn-secondary h-9 px-3.5 text-[13px]"
+                    >
+                      {savingSyncSettings ? 'กำลังบันทึก...' : 'บันทึกการตั้งค่าซิงค์ (Admin)'}
+                    </button>
+                  </div>
+                )}
+
+                {syncLastInfo?.lastMessage && (
+                  <div className="text-[12px] text-[#777287] pt-1">
+                    สถานะล่าสุด:{' '}
+                    <strong className="text-[#292638]">{syncLastInfo.lastStatus || '—'}</strong> ·{' '}
+                    {syncLastInfo.lastMessage}
+                    {syncLastInfo.lastRunAt ? ` (${formatThaiDateTime(syncLastInfo.lastRunAt)})` : ''}
+                  </div>
+                )}
+              </form>
+            )}
           </div>
 
           {/* Import Batches History Table */}

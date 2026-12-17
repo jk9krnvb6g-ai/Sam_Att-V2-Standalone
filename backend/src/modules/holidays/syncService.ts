@@ -57,6 +57,532 @@ export const ALLOWED_HOLIDAY_SYNC_MIME_TYPES = new Set([
   'text/plain',
 ]);
 
+export const KAPOOK_ALLOWED_HOSTNAME = 'calendar.kapook.com';
+export const KAPOOK_SOURCE_NAME = 'Kapook Holiday Calendar';
+export const KAPOOK_SOURCE_TYPE = 'HTML';
+export const KAPOOK_SOURCE_CLASSIFICATION = 'THIRD_PARTY_REFERENCE';
+export const KAPOOK_DISCLAIMER_THAI =
+  'ข้อมูลนี้ดึงจากแหล่งอ้างอิงภายนอก (Kapook Holiday Calendar · Third-Party Reference) ไม่ใช่ประกาศราชกิจจานุเบกษาโดยตรง กรุณาตรวจสอบกับมติ ครม. / ประกาศสำนักนายกรัฐมนตรี หรือประกาศโรงพยาบาลก่อนกดอนุมัติ';
+
+const THAI_MONTH_NAME_TO_NUMBER: Record<string, number> = {
+  มกราคม: 1,
+  กุมภาพันธ์: 2,
+  มีนาคม: 3,
+  เมษายน: 4,
+  พฤษภาคม: 5,
+  มิถุนายน: 6,
+  กรกฎาคม: 7,
+  สิงหาคม: 8,
+  กันยายน: 9,
+  ตุลาคม: 10,
+  พฤศจิกายน: 11,
+  ธันวาคม: 12,
+};
+
+export function buildKapookHolidayUrl(targetYearBe: number): string {
+  const yr = Math.trunc(Number(targetYearBe));
+  if (!Number.isInteger(yr) || yr < 2500 || yr > 2699) {
+    throw new HolidaySyncHttpError(
+      400,
+      'INVALID_YEAR_BE',
+      'ปี พ.ศ. สำหรับดึงวันหยุด Kapook ต้องอยู่ระหว่าง 2500 ถึง 2699'
+    );
+  }
+  return `https://${KAPOOK_ALLOWED_HOSTNAME}/${yr}/holiday`;
+}
+
+function isKapookRelatedHostname(rawHost: string): boolean {
+  const cleaned = rawHost.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.$/, '');
+  const asciiHost = domainToASCII(cleaned).toLowerCase().replace(/\.$/, '');
+  return asciiHost === 'kapook.com' || asciiHost.endsWith('.kapook.com');
+}
+
+export function isKapookHolidayUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(String(rawUrl || '').trim());
+    const rawHost = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.$/, '');
+    const asciiHost = domainToASCII(rawHost).toLowerCase().replace(/\.$/, '');
+    return asciiHost === KAPOOK_ALLOWED_HOSTNAME;
+  } catch {
+    return false;
+  }
+}
+
+export async function validateKapookHolidayUrl(
+  rawUrl: string,
+  expectedTargetYearBe?: number
+): Promise<{
+  ok: boolean;
+  normalizedUrl?: string;
+  hostname?: string;
+  targetYearBe?: number;
+  pinnedAddresses?: Array<{ address: string; family: number }>;
+  errorCode?: string;
+  detailCode?: string;
+  message?: string;
+}> {
+  const rawInput = String(rawUrl || '').trim();
+  if (!rawInput || /[\x00-\x1f\x7f\s]/.test(rawInput)) {
+    return {
+      ok: false,
+      errorCode: 'SOURCE_NOT_ALLOWED',
+      detailCode: 'INVALID_URL',
+      message: 'รูปแบบ URL สำหรับ Kapook Holiday Calendar ไม่ถูกต้อง',
+    };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(rawInput);
+  } catch {
+    return {
+      ok: false,
+      errorCode: 'SOURCE_NOT_ALLOWED',
+      detailCode: 'INVALID_URL',
+      message: 'ไม่สามารถอ่านรูปแบบ URL สำหรับ Kapook Holiday Calendar ได้',
+    };
+  }
+
+  if (parsed.protocol !== 'https:') {
+    return {
+      ok: false,
+      errorCode: 'SOURCE_NOT_ALLOWED',
+      detailCode: 'SSRF_HTTPS_REQUIRED',
+      message: 'ไม่อนุญาตโปรโตคอลอื่น — ต้องใช้ https://calendar.kapook.com เท่านั้น',
+    };
+  }
+
+  if (parsed.username || parsed.password) {
+    return {
+      ok: false,
+      errorCode: 'SOURCE_NOT_ALLOWED',
+      detailCode: 'SSRF_CREDENTIALS_FORBIDDEN',
+      message: 'ไม่อนุญาตให้ฝังข้อมูลรับรองตัวตนใน URL',
+    };
+  }
+
+  if (parsed.port && parsed.port !== '443') {
+    return {
+      ok: false,
+      errorCode: 'SOURCE_NOT_ALLOWED',
+      detailCode: 'SSRF_PORT_FORBIDDEN',
+      message: 'อนุญาตเฉพาะพอร์ต HTTPS มาตรฐาน (443) เท่านั้น',
+    };
+  }
+
+  const rawHost = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.$/, '');
+  const asciiHost = domainToASCII(rawHost).toLowerCase().replace(/\.$/, '');
+  if (!asciiHost || net.isIP(rawHost) !== 0 || net.isIP(asciiHost) !== 0) {
+    return {
+      ok: false,
+      errorCode: 'SOURCE_NOT_ALLOWED',
+      detailCode: 'SSRF_IP_FORBIDDEN',
+      message: 'ไม่อนุญาตให้เชื่อมต่อด้วย IP Address โดยตรง ต้องใช้ https://calendar.kapook.com เท่านั้น',
+    };
+  }
+
+  if (asciiHost !== KAPOOK_ALLOWED_HOSTNAME) {
+    return {
+      ok: false,
+      errorCode: 'SOURCE_NOT_ALLOWED',
+      detailCode: 'SSRF_DOMAIN_NOT_ALLOWED',
+      message: `ไม่อนุญาตโฮสต์ "${asciiHost}" — อนุญาตเฉพาะโดเมน ${KAPOOK_ALLOWED_HOSTNAME} แบบเจาะจงเท่านั้น`,
+    };
+  }
+
+  if (parsed.search || parsed.hash) {
+    return {
+      ok: false,
+      errorCode: 'SOURCE_NOT_ALLOWED',
+      detailCode: 'INVALID_KAPOOK_PATH',
+      message: 'ไม่อนุญาต Query String หรือ Fragment บน URL ของ Kapook Holiday Calendar',
+    };
+  }
+
+  const pathMatch = /^\/(25\d{2}|26\d{2})\/holiday$/.exec(parsed.pathname);
+  if (!pathMatch) {
+    return {
+      ok: false,
+      errorCode: 'SOURCE_NOT_ALLOWED',
+      detailCode: 'INVALID_KAPOOK_PATH',
+      message: 'พาธ URL ของ Kapook ต้องอยู่ในรูปแบบ /{BE_YEAR}/holiday เท่านั้น (เช่น /2569/holiday)',
+    };
+  }
+
+  const pathYearBe = Number(pathMatch[1]);
+  if (
+    expectedTargetYearBe !== undefined &&
+    Number.isInteger(expectedTargetYearBe) &&
+    pathYearBe !== expectedTargetYearBe
+  ) {
+    return {
+      ok: false,
+      errorCode: 'SOURCE_NOT_ALLOWED',
+      detailCode: 'KAPOOK_YEAR_MISMATCH',
+      message: `ปี พ.ศ. ใน URL (${pathYearBe}) ไม่ตรงกับปีเป้าหมายที่เลือก (${expectedTargetYearBe})`,
+    };
+  }
+
+  let resolved: Array<{ address: string; family: number }>;
+  try {
+    resolved = customDnsLookupForTests
+      ? await customDnsLookupForTests(asciiHost)
+      : await dns.promises.lookup(asciiHost, { all: true });
+    if (!resolved || resolved.length === 0) {
+      return {
+        ok: false,
+        errorCode: 'SOURCE_UNAVAILABLE',
+        detailCode: 'DNS_RESOLUTION_FAILED',
+        message: `ไม่พบข้อมูล DNS ของโดเมน ${asciiHost}`,
+      };
+    }
+    const blocked = resolved.find((entry) => isPrivateOrReservedIp(entry.address));
+    if (blocked) {
+      return {
+        ok: false,
+        errorCode: 'SOURCE_NOT_ALLOWED',
+        detailCode: 'SSRF_PRIVATE_IP_BLOCKED',
+        message: `ปฏิเสธการเชื่อมต่อ: โดเมน ${asciiHost} ชี้ไปยัง IP ภายในหรือ IP ต้องห้าม`,
+      };
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      errorCode: 'SOURCE_UNAVAILABLE',
+      detailCode: 'DNS_LOOKUP_ERROR',
+      message: `ไม่สามารถตรวจสอบ DNS ของ ${asciiHost}: ${(err as Error).message}`,
+    };
+  }
+
+  parsed.hostname = asciiHost;
+  return {
+    ok: true,
+    normalizedUrl: parsed.toString(),
+    hostname: asciiHost,
+    targetYearBe: pathYearBe,
+    pinnedAddresses: resolved,
+  };
+}
+
+function decodeHtmlEntities(input: string): string {
+  return String(input || '')
+    .replace(/&nbsp;|&#160;|&#xA0;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#(\d+);/g, (_m, dec) => {
+      const code = Number(dec);
+      return Number.isInteger(code) && code > 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : '';
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_m, hex) => {
+      const code = parseInt(hex, 16);
+      return Number.isInteger(code) && code > 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : '';
+    });
+}
+
+function stripHtmlToPlainText(htmlFragment: string): string {
+  const withoutScripts = String(htmlFragment || '')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ');
+  return decodeHtmlEntities(withoutScripts)
+    .replace(/[\u00a0\s]+/g, ' ')
+    .trim();
+}
+
+function normalizeThaiDigits(input: string): string {
+  const thaiDigits = '๐๑๒๓๔๕๖๗๘๙';
+  return String(input || '').replace(/[๐-๙]/g, (ch) => String(thaiDigits.indexOf(ch)));
+}
+
+function isKapookHolidayCellActive(cellText: string): boolean {
+  const cleaned = stripHtmlToPlainText(cellText);
+  if (!cleaned || cleaned === '-' || cleaned === '—') {
+    return false;
+  }
+  if (cleaned.includes('ไม่หยุด') || cleaned.includes('ไม่ใช่')) {
+    return false;
+  }
+  return cleaned.includes('วันหยุด') || cleaned === '✓' || cleaned === '✔' || cleaned === 'ใช่';
+}
+
+export function classifyKapookGovHolidayCategory(holidayName: string): 'NATIONAL' | 'COMPENSATORY' | 'SPECIAL' {
+  const text = String(holidayName || '').trim();
+  if (text.includes('ชดเชย')) {
+    return 'COMPENSATORY';
+  }
+  if (
+    text.includes('กรณีพิเศษ') ||
+    text.includes('วันหยุดพิเศษ') ||
+    text.includes('เพิ่มเป็นกรณีพิเศษ') ||
+    text.includes('พิเศษ')
+  ) {
+    return 'SPECIAL';
+  }
+  return 'NATIONAL';
+}
+
+export interface KapookParseResultOk {
+  ok: true;
+  rows: ParsedHolidayImportRow[];
+  targetYearCe: number;
+  targetYearBe: number;
+  govHolidaysCount: number;
+  bankOnlyExcludedCount: number;
+  nonHolidaySkippedCount: number;
+  outOfYearSkippedCount: number;
+  excludedBankOnlyHolidays: Array<{ holidayDate: string; holidayName: string }>;
+}
+
+export interface KapookParseResultError {
+  ok: false;
+  reasonCode:
+    | 'SOURCE_EMPTY'
+    | 'SOURCE_ACCESS_RESTRICTED'
+    | 'SOURCE_FORMAT_CHANGED'
+    | 'SOURCE_YEAR_NOT_AVAILABLE'
+    | 'SOURCE_VALIDATION_FAILED';
+  message: string;
+}
+
+export function parseKapookHolidayHtml(
+  html: string,
+  options: { targetYearCe: number }
+): KapookParseResultOk | KapookParseResultError {
+  const rawHtml = String(html || '');
+  const trimmed = rawHtml.trim();
+  const targetYearCe = Number(options.targetYearCe);
+  const targetYearBe = targetYearCe + 543;
+
+  if (!trimmed) {
+    return {
+      ok: false,
+      reasonCode: 'SOURCE_EMPTY',
+      message: 'แหล่งข้อมูล Kapook ส่งข้อมูลว่างเปล่า (SOURCE_EMPTY)',
+    };
+  }
+
+  const lower = trimmed.toLowerCase();
+  const wrapIdx = rawHtml.search(/id\s*=\s*["']?holiday_wrap["']?/i);
+  if (wrapIdx === -1) {
+    if (
+      lower.includes('cf-browser-verification') ||
+      lower.includes('just a moment...') ||
+      lower.includes('access denied') ||
+      lower.includes('captcha') ||
+      lower.includes('cloudflare')
+    ) {
+      return {
+        ok: false,
+        reasonCode: 'SOURCE_ACCESS_RESTRICTED',
+        message: 'ไม่สามารถเข้าถึงหน้าปฏิทินวันหยุด Kapook ได้เนื่องจากติดข้อจำกัดการเข้าถึงหรือระบบป้องกันบอท',
+      };
+    }
+    return {
+      ok: false,
+      reasonCode: 'SOURCE_FORMAT_CHANGED',
+      message: 'ไม่พบโครงสร้างตารางวันหยุด (#holiday_wrap) ในหน้า HTML จาก Kapook Holiday Calendar — โครงสร้างต้นทางอาจเปลี่ยนแปลง',
+    };
+  }
+
+  const afterWrap = rawHtml.slice(wrapIdx);
+  const ulMatch = /<ul\b[^>]*>([\s\S]*?)<\/ul>/i.exec(afterWrap);
+  if (!ulMatch) {
+    return {
+      ok: false,
+      reasonCode: 'SOURCE_FORMAT_CHANGED',
+      message: 'ไม่พบรายการ <ul> ภายในส่วนแสดงวันหยุดของ Kapook Holiday Calendar',
+    };
+  }
+
+  const liMatches = Array.from(ulMatch[1].matchAll(/<li\b[^>]*>([\s\S]*?)<\/li>/gi)).map((m) => m[1]);
+  if (liMatches.length === 0) {
+    return {
+      ok: false,
+      reasonCode: 'SOURCE_EMPTY',
+      message: 'รายการวันหยุดภายในหน้า Kapook Holiday Calendar ว่างเปล่า',
+    };
+  }
+
+  // Locate header row dynamically to identify "ธนาคาร" and "ราชการ" column indexes
+  let headerIdx = -1;
+  let govColIdx = -1;
+  let bankColIdx = -1;
+  for (let i = 0; i < liMatches.length; i++) {
+    const emMatches = Array.from(liMatches[i].matchAll(/<em\b[^>]*>([\s\S]*?)<\/em>/gi)).map((m) =>
+      stripHtmlToPlainText(m[1])
+    );
+    const foundGov = emMatches.findIndex((txt) => txt.includes('ราชการ'));
+    const foundBank = emMatches.findIndex((txt) => txt.includes('ธนาคาร'));
+    if (foundGov !== -1 && foundBank !== -1) {
+      headerIdx = i;
+      govColIdx = foundGov;
+      bankColIdx = foundBank;
+      break;
+    }
+  }
+
+  if (headerIdx === -1 || govColIdx === -1 || bankColIdx === -1) {
+    return {
+      ok: false,
+      reasonCode: 'SOURCE_FORMAT_CHANGED',
+      message: 'ไม่พบหัวคอลัมน์ "ธนาคาร" และ "ราชการ" ในโครงสร้างหน้า Kapook Holiday Calendar',
+    };
+  }
+
+  const dataItems = liMatches.slice(headerIdx + 1);
+  if (dataItems.length === 0) {
+    return {
+      ok: false,
+      reasonCode: 'SOURCE_YEAR_NOT_AVAILABLE',
+      message: `ยังไม่มีข้อมูลวันหยุดสำหรับปี พ.ศ. ${targetYearBe} (${targetYearCe}) บน Kapook Holiday Calendar`,
+    };
+  }
+
+  const rows: ParsedHolidayImportRow[] = [];
+  const excludedBankOnlyHolidays: Array<{ holidayDate: string; holidayName: string }> = [];
+  let bankOnlyExcludedCount = 0;
+  let nonHolidaySkippedCount = 0;
+  let outOfYearSkippedCount = 0;
+  let invalidRowError: string | null = null;
+
+  for (const liHtml of dataItems) {
+    const dateSpanMatch = /<span\b[^>]*class\s*=\s*["'][^"']*\bdate\b[^"']*["'][^>]*>([\s\S]*?)<\/span>/i.exec(
+      liHtml
+    );
+    const emCells = Array.from(liHtml.matchAll(/<em\b[^>]*>([\s\S]*?)<\/em>/gi)).map((m) => m[1]);
+
+    // Ignore non-holiday promo/ad list items that have neither date span nor holiday columns
+    if (!dateSpanMatch && emCells.length === 0) {
+      nonHolidaySkippedCount++;
+      continue;
+    }
+
+    if (!dateSpanMatch) {
+      nonHolidaySkippedCount++;
+      continue;
+    }
+
+    const rawDateText = normalizeThaiDigits(stripHtmlToPlainText(dateSpanMatch[1]));
+    const datePartsMatch = /^(\d{1,2})\s+([^\s\d]+)\s+(\d{4})$/.exec(rawDateText);
+    if (!datePartsMatch) {
+      invalidRowError = `พบข้อมูลวันที่รูปแบบไม่ถูกต้องในหน้าเว็บ Kapook: "${rawDateText}"`;
+      break;
+    }
+
+    const dayNum = Number(datePartsMatch[1]);
+    const thaiMonthName = datePartsMatch[2].trim();
+    const beYearNum = Number(datePartsMatch[3]);
+    const monthNum = THAI_MONTH_NAME_TO_NUMBER[thaiMonthName];
+    if (!monthNum) {
+      invalidRowError = `ไม่พบชื่อเดือนภาษาไทยที่ถูกต้อง: "${thaiMonthName}"`;
+      break;
+    }
+
+    const ceYearNum = beYearNum - 543;
+    const ymd = `${String(ceYearNum).padStart(4, '0')}-${String(monthNum).padStart(2, '0')}-${String(
+      dayNum
+    ).padStart(2, '0')}`;
+    if (!isValidCalendarYmd(ymd)) {
+      invalidRowError = `วันที่ "${rawDateText}" (${ymd}) ไม่ถูกต้องตามปฏิทิน`;
+      break;
+    }
+
+    const strongMatch = /<strong\b[^>]*>([\s\S]*?)<\/strong>/i.exec(liHtml);
+    const anchorMatch = /<a\b[^>]*>([\s\S]*?)<\/a>/i.exec(liHtml);
+    const holidayName = stripHtmlToPlainText(strongMatch?.[1] || anchorMatch?.[1] || '');
+    if (!holidayName) {
+      invalidRowError = `ไม่พบชื่อวันหยุดสำหรับวันที่ ${rawDateText}`;
+      break;
+    }
+
+    if (emCells.length <= Math.max(govColIdx, bankColIdx)) {
+      invalidRowError = `จำนวนคอลัมน์สถานะวันหยุดไม่ครบถ้วนในแถว "${holidayName}" (${ymd})`;
+      break;
+    }
+
+    if (ceYearNum !== targetYearCe) {
+      outOfYearSkippedCount++;
+      continue;
+    }
+
+    const isGovHoliday = isKapookHolidayCellActive(emCells[govColIdx]);
+    const isBankHoliday = isKapookHolidayCellActive(emCells[bankColIdx]);
+
+    if (!isGovHoliday) {
+      if (isBankHoliday) {
+        bankOnlyExcludedCount++;
+        excludedBankOnlyHolidays.push({ holidayDate: ymd, holidayName });
+      } else {
+        nonHolidaySkippedCount++;
+      }
+      continue;
+    }
+
+    const category = classifyKapookGovHolidayCategory(holidayName);
+    rows.push({
+      rowNumber: rows.length + 1,
+      holidayDate: ymd,
+      holidayName,
+      category,
+      scopeType: 'ALL',
+      departmentName: null,
+      personId: null,
+      overridePolicy: 'EXEMPT',
+      announcementRef: null,
+      notes: isBankHoliday
+        ? `วันหยุดราชการและธนาคาร (อ้างอิง Kapook พ.ศ. ${targetYearBe})`
+        : `วันหยุดราชการ (อ้างอิง Kapook พ.ศ. ${targetYearBe})`,
+    });
+  }
+
+  if (invalidRowError) {
+    return {
+      ok: false,
+      reasonCode: 'SOURCE_VALIDATION_FAILED',
+      message: `${invalidRowError} — ยกเลิกการแปลงข้อมูลเพื่อป้องกันการนำเข้าข้อมูลคลาดเคลื่อน`,
+    };
+  }
+
+  if (rows.length === 0) {
+    if (outOfYearSkippedCount > 0 && bankOnlyExcludedCount === 0) {
+      return {
+        ok: false,
+        reasonCode: 'SOURCE_YEAR_NOT_AVAILABLE',
+        message: `ยังไม่มีข้อมูลวันหยุดสำหรับปี พ.ศ. ${targetYearBe} (${targetYearCe}) บน Kapook Holiday Calendar`,
+      };
+    }
+    return {
+      ok: false,
+      reasonCode: 'SOURCE_EMPTY',
+      message: `ไม่พบวันหยุดราชการในปี พ.ศ. ${targetYearBe} จากข้อมูล Kapook Holiday Calendar (คัดกรองวันหยุดธนาคารออก ${bankOnlyExcludedCount} วัน)`,
+    };
+  }
+
+  rows.sort((a, b) => a.holidayDate.localeCompare(b.holidayDate));
+  rows.forEach((r, idx) => {
+    r.rowNumber = idx + 1;
+  });
+
+  return {
+    ok: true,
+    rows,
+    targetYearCe,
+    targetYearBe,
+    govHolidaysCount: rows.length,
+    bankOnlyExcludedCount,
+    nonHolidaySkippedCount,
+    outOfYearSkippedCount,
+    excludedBankOnlyHolidays,
+  };
+}
+
 export interface HolidaySyncHttpResponse {
   status: number;
   contentType: string;
@@ -415,10 +941,23 @@ function normalizeMimeType(rawContentType: string | undefined | null): string {
     .toLowerCase();
 }
 
-function classifyMimeType(rawContentType: string | undefined | null):
+function classifyMimeType(
+  rawContentType: string | undefined | null,
+  mode: 'OFFICIAL' | 'KAPOOK' = 'OFFICIAL'
+):
   | { ok: true; mime: string }
   | { ok: false; reasonCode: string; message: string } {
   const mime = normalizeMimeType(rawContentType);
+  if (mode === 'KAPOOK') {
+    if (mime === 'text/html' || mime === 'application/xhtml+xml') {
+      return { ok: true, mime };
+    }
+    return {
+      ok: false,
+      reasonCode: 'SOURCE_FORMAT_CHANGED',
+      message: `รูปแบบข้อมูลจาก Kapook ไม่ใช่หน้าเว็บ HTML (${mime || 'ไม่ระบุ'})`,
+    };
+  }
   if (mime === 'text/html' || mime === 'application/xhtml+xml') {
     return {
       ok: false,
@@ -453,10 +992,12 @@ async function performSinglePinnedHttpsRequest(params: {
   pinnedHostname: string;
   pinnedAddress: { address: string; family: number };
   remainingMs: number;
+  mode?: 'OFFICIAL' | 'KAPOOK';
 }): Promise<
   | { kind: 'redirect'; status: number; location: string }
   | { kind: 'ok'; status: number; contentType: string; bodyText: string }
 > {
+  const fetchMode = params.mode || 'OFFICIAL';
   const parsed = new URL(params.targetUrl);
   const agent = new https.Agent({ keepAlive: false });
   const requester: HolidayHttpsRequester =
@@ -522,8 +1063,10 @@ async function performSinglePinnedHttpsRequest(params: {
     const deadlineTimer = setTimeout(() => {
       fail(
         new SyncFetchRejectionError(
-          'HONEST_UPSTREAM_LIMITATION',
-          'การเชื่อมต่อแหล่งข้อมูลราชการเกินเวลาที่กำหนด (8 วินาที)',
+          fetchMode === 'KAPOOK' ? 'FETCH_TIMEOUT' : 'HONEST_UPSTREAM_LIMITATION',
+          fetchMode === 'KAPOOK'
+            ? 'การเชื่อมต่อ Kapook Holiday Calendar เกินเวลาที่กำหนด (8 วินาที)'
+            : 'การเชื่อมต่อแหล่งข้อมูลราชการเกินเวลาที่กำหนด (8 วินาที)',
           null
         )
       );
@@ -537,7 +1080,10 @@ async function performSinglePinnedHttpsRequest(params: {
         rejectUnauthorized: true,
         headers: {
           Host: parsed.host,
-          Accept: 'application/json, text/csv, text/plain',
+          Accept:
+            fetchMode === 'KAPOOK'
+              ? 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
+              : 'application/json, text/csv, text/plain',
           'Accept-Encoding': 'gzip, deflate, br',
           'User-Agent': 'SamAtt-Hospital-HolidaySync/2.2',
         },
@@ -600,6 +1146,36 @@ async function performSinglePinnedHttpsRequest(params: {
         }
 
         if (status < 200 || status >= 300) {
+          if (fetchMode === 'KAPOOK') {
+            if (status === 401 || status === 403 || status === 429) {
+              fail(
+                new SyncFetchRejectionError(
+                  'SOURCE_ACCESS_RESTRICTED',
+                  `Kapook ปฏิเสธการเข้าถึงหรือจำกัดอัตราการเรียกข้อมูล (HTTP ${status})`,
+                  status
+                )
+              );
+              return;
+            }
+            if (status === 404) {
+              fail(
+                new SyncFetchRejectionError(
+                  'SOURCE_YEAR_NOT_AVAILABLE',
+                  `ไม่พบหน้าวันหยุดสำหรับปีที่เลือกบน Kapook Holiday Calendar (HTTP 404)`,
+                  status
+                )
+              );
+              return;
+            }
+            fail(
+              new SyncFetchRejectionError(
+                'SOURCE_UNAVAILABLE',
+                `แหล่งข้อมูล Kapook ตอบกลับสถานะ HTTP ${status}`,
+                status
+              )
+            );
+            return;
+          }
           fail(
             new SyncFetchRejectionError(
               'UPSTREAM_HTTP_ERROR',
@@ -628,7 +1204,7 @@ async function performSinglePinnedHttpsRequest(params: {
 
         const rawCt = res.headers['content-type'];
         const ctHeader = Array.isArray(rawCt) ? rawCt[0] : String(rawCt || '');
-        const mimeCheck = classifyMimeType(ctHeader);
+        const mimeCheck = classifyMimeType(ctHeader, fetchMode);
         if (!mimeCheck.ok) {
           fail(new SyncFetchRejectionError(mimeCheck.reasonCode, mimeCheck.message, status));
           return;
@@ -765,8 +1341,10 @@ async function performSinglePinnedHttpsRequest(params: {
         }
         fail(
           new SyncFetchRejectionError(
-            'HONEST_UPSTREAM_LIMITATION',
-            `ไม่สามารถเชื่อมต่อแหล่งข้อมูลราชการได้ (${err.message}) — ระบบไม่มีการสร้างวันหยุดจำลอง กรุณานำเข้าผ่านไฟล์ CSV / Excel (.xlsx) ที่มีประกาศอ้างอิง`,
+            fetchMode === 'KAPOOK' ? 'SOURCE_UNAVAILABLE' : 'HONEST_UPSTREAM_LIMITATION',
+            fetchMode === 'KAPOOK'
+              ? `ไม่สามารถเชื่อมต่อ Kapook Holiday Calendar ได้ (${err.message})`
+              : `ไม่สามารถเชื่อมต่อแหล่งข้อมูลราชการได้ (${err.message}) — ระบบไม่มีการสร้างวันหยุดจำลอง กรุณานำเข้าผ่านไฟล์ CSV / Excel (.xlsx) ที่มีประกาศอ้างอิง`,
             null
           )
         );
@@ -777,6 +1355,281 @@ async function performSinglePinnedHttpsRequest(params: {
       fail(err instanceof Error ? err : new Error(String(err)));
     }
   });
+}
+
+export async function fetchKapookHolidaySource(params: {
+  targetYearCe: number;
+  sourceUrl?: string;
+}): Promise<
+  | {
+      ok: true;
+      rows: ParsedHolidayImportRow[];
+      sourceHash: string;
+      httpStatus: number;
+      sourceUrl: string;
+      targetYearCe: number;
+      targetYearBe: number;
+      govHolidaysCount: number;
+      bankOnlyExcludedCount: number;
+      excludedBankOnlyHolidays: Array<{ holidayDate: string; holidayName: string }>;
+    }
+  | {
+      ok: false;
+      reasonCode: string;
+      detailCode?: string;
+      httpStatus: number | null;
+      message: string;
+      sourceUrl: string;
+    }
+> {
+  const targetYearCe = Number(params.targetYearCe);
+  const targetYearBe = targetYearCe + 543;
+  let candidateUrl = params.sourceUrl ? String(params.sourceUrl).trim() : '';
+  if (!candidateUrl) {
+    try {
+      candidateUrl = buildKapookHolidayUrl(targetYearBe);
+    } catch (err) {
+      return {
+        ok: false,
+        reasonCode: 'SOURCE_NOT_ALLOWED',
+        detailCode: 'INVALID_YEAR_BE',
+        httpStatus: null,
+        message: (err as Error).message,
+        sourceUrl: '',
+      };
+    }
+  }
+
+  let urlCheck = await validateKapookHolidayUrl(
+    candidateUrl,
+    params.sourceUrl ? undefined : targetYearBe
+  );
+  if (!urlCheck.ok || !urlCheck.normalizedUrl || !urlCheck.hostname || !urlCheck.pinnedAddresses?.length) {
+    return {
+      ok: false,
+      reasonCode: urlCheck.errorCode || 'SOURCE_NOT_ALLOWED',
+      detailCode: urlCheck.detailCode,
+      httpStatus: null,
+      message: urlCheck.message || 'URL สำหรับ Kapook ไม่ผ่านการตรวจสอบความปลอดภัย',
+      sourceUrl: candidateUrl,
+    };
+  }
+
+  let currentUrl = urlCheck.normalizedUrl;
+  const effectiveTargetYearBe = urlCheck.targetYearBe ?? targetYearBe;
+  const effectiveTargetYearCe = effectiveTargetYearBe - 543;
+  let httpStatus: number | null = null;
+  let contentType = '';
+  let bodyText = '';
+  const effectiveTimeoutMs =
+    customSyncTimeoutMsForTests !== null ? customSyncTimeoutMsForTests : SYNC_TIMEOUT_MS;
+  const deadlineAt = Date.now() + effectiveTimeoutMs;
+
+  try {
+    if (customHttpFetcherForTests) {
+      const fetcher = customHttpFetcherForTests;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const resp = await Promise.race([
+        fetcher(currentUrl, { timeoutMs: effectiveTimeoutMs }),
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => {
+            reject(
+              new SyncFetchRejectionError(
+                'FETCH_TIMEOUT',
+                'การเชื่อมต่อ Kapook Holiday Calendar เกินเวลาที่กำหนด (8 วินาที)',
+                null
+              )
+            );
+          }, Math.max(1, effectiveTimeoutMs));
+        }),
+      ]).finally(() => {
+        if (timer) clearTimeout(timer);
+      });
+
+      httpStatus = Number(resp.status || 0);
+      if (httpStatus === 401 || httpStatus === 403 || httpStatus === 429) {
+        return {
+          ok: false,
+          reasonCode: 'SOURCE_ACCESS_RESTRICTED',
+          httpStatus,
+          message: `Kapook ปฏิเสธการเข้าถึงหรือจำกัดอัตราการเรียกข้อมูล (HTTP ${httpStatus})`,
+          sourceUrl: currentUrl,
+        };
+      }
+      if (httpStatus === 404) {
+        return {
+          ok: false,
+          reasonCode: 'SOURCE_YEAR_NOT_AVAILABLE',
+          httpStatus,
+          message: `ไม่พบหน้าวันหยุดสำหรับปี พ.ศ. ${effectiveTargetYearBe} บน Kapook Holiday Calendar (HTTP 404)`,
+          sourceUrl: currentUrl,
+        };
+      }
+      if (httpStatus < 200 || httpStatus >= 300) {
+        return {
+          ok: false,
+          reasonCode: 'SOURCE_UNAVAILABLE',
+          httpStatus,
+          message: `แหล่งข้อมูล Kapook ตอบกลับสถานะ HTTP ${httpStatus}`,
+          sourceUrl: currentUrl,
+        };
+      }
+      const clHeader = resp.headers?.['content-length'];
+      if (clHeader !== undefined && Number(clHeader) > MAX_SYNC_RESPONSE_BYTES) {
+        return {
+          ok: false,
+          reasonCode: 'SOURCE_VALIDATION_FAILED',
+          httpStatus,
+          message: 'ข้อมูลที่ตอบกลับจากแหล่งข้อมูลมีขนาดเกิน 2 MB',
+          sourceUrl: currentUrl,
+        };
+      }
+      contentType = String(resp.contentType || '').toLowerCase();
+      const mimeCheck = classifyMimeType(contentType, 'KAPOOK');
+      if (!mimeCheck.ok) {
+        return {
+          ok: false,
+          reasonCode: mimeCheck.reasonCode,
+          httpStatus,
+          message: mimeCheck.message,
+          sourceUrl: currentUrl,
+        };
+      }
+      bodyText = String(resp.bodyText || '');
+      if (Buffer.byteLength(bodyText, 'utf8') > MAX_SYNC_RESPONSE_BYTES) {
+        return {
+          ok: false,
+          reasonCode: 'SOURCE_VALIDATION_FAILED',
+          httpStatus,
+          message: 'ข้อมูลที่ตอบกลับจากแหล่งข้อมูลมีขนาดเกิน 2 MB',
+          sourceUrl: currentUrl,
+        };
+      }
+    } else {
+      let redirectsFollowed = 0;
+      while (true) {
+        const remainingMs = deadlineAt - Date.now();
+        if (remainingMs <= 0) {
+          return {
+            ok: false,
+            reasonCode: 'FETCH_TIMEOUT',
+            httpStatus,
+            message: 'การเชื่อมต่อ Kapook Holiday Calendar เกินเวลาที่กำหนด (8 วินาที)',
+            sourceUrl: currentUrl,
+          };
+        }
+
+        const hopRes = await performSinglePinnedHttpsRequest({
+          targetUrl: currentUrl,
+          pinnedHostname: urlCheck.hostname!,
+          pinnedAddress: urlCheck.pinnedAddresses![0],
+          remainingMs,
+          mode: 'KAPOOK',
+        });
+
+        if (hopRes.kind === 'redirect') {
+          httpStatus = hopRes.status;
+          redirectsFollowed += 1;
+          if (redirectsFollowed > MAX_SYNC_REDIRECTS) {
+            return {
+              ok: false,
+              reasonCode: 'SOURCE_NOT_ALLOWED',
+              httpStatus,
+              message: `แหล่งข้อมูลส่ง Redirect เกินจำนวนสูงสุดที่อนุญาต (${MAX_SYNC_REDIRECTS} ครั้ง)`,
+              sourceUrl: currentUrl,
+            };
+          }
+          let nextUrl: string;
+          try {
+            nextUrl = new URL(hopRes.location, currentUrl).toString();
+          } catch {
+            return {
+              ok: false,
+              reasonCode: 'SOURCE_NOT_ALLOWED',
+              httpStatus,
+              message: 'รูปแบบ Location Redirect ไม่ถูกต้อง',
+              sourceUrl: currentUrl,
+            };
+          }
+          const redirectCheck = await validateKapookHolidayUrl(nextUrl);
+          if (
+            !redirectCheck.ok ||
+            !redirectCheck.normalizedUrl ||
+            !redirectCheck.hostname ||
+            !redirectCheck.pinnedAddresses?.length
+          ) {
+            return {
+              ok: false,
+              reasonCode: redirectCheck.errorCode || 'SOURCE_NOT_ALLOWED',
+              detailCode: redirectCheck.detailCode,
+              httpStatus,
+              message: redirectCheck.message || 'Redirect ปลายทางไม่อยู่ในรายการที่อนุญาต',
+              sourceUrl: currentUrl,
+            };
+          }
+          urlCheck = redirectCheck;
+          currentUrl = redirectCheck.normalizedUrl;
+          continue;
+        }
+
+        httpStatus = hopRes.status;
+        contentType = hopRes.contentType.toLowerCase();
+        bodyText = hopRes.bodyText;
+        break;
+      }
+    }
+  } catch (err) {
+    if (err instanceof SyncFetchRejectionError) {
+      return {
+        ok: false,
+        reasonCode: err.reasonCode,
+        httpStatus: err.httpStatus ?? httpStatus,
+        message: err.message,
+        sourceUrl: currentUrl,
+      };
+    }
+    const errMsg = (err as Error)?.message || String(err);
+    const errCode = (err as { code?: string; name?: string })?.code || (err as { name?: string })?.name || '';
+    const isTimeout =
+      errCode === 'ETIMEDOUT' ||
+      errCode === 'ESOCKETTIMEDOUT' ||
+      errCode === 'AbortError' ||
+      /timeout|timed out/i.test(errMsg);
+    return {
+      ok: false,
+      reasonCode: isTimeout ? 'FETCH_TIMEOUT' : 'SOURCE_UNAVAILABLE',
+      httpStatus,
+      message: isTimeout
+        ? 'การเชื่อมต่อ Kapook Holiday Calendar เกินเวลาที่กำหนด (8 วินาที)'
+        : `ไม่สามารถเชื่อมต่อ Kapook Holiday Calendar ได้ (${errMsg})`,
+      sourceUrl: currentUrl,
+    };
+  }
+
+  const parsedResult = parseKapookHolidayHtml(bodyText, { targetYearCe: effectiveTargetYearCe });
+  if (!parsedResult.ok) {
+    return {
+      ok: false,
+      reasonCode: parsedResult.reasonCode,
+      httpStatus,
+      message: parsedResult.message,
+      sourceUrl: currentUrl,
+    };
+  }
+
+  const sourceHash = crypto.createHash('sha256').update(bodyText, 'utf8').digest('hex');
+  return {
+    ok: true,
+    rows: parsedResult.rows,
+    sourceHash,
+    httpStatus: httpStatus ?? 200,
+    sourceUrl: currentUrl,
+    targetYearCe: parsedResult.targetYearCe,
+    targetYearBe: parsedResult.targetYearBe,
+    govHolidaysCount: parsedResult.govHolidaysCount,
+    bankOnlyExcludedCount: parsedResult.bankOnlyExcludedCount,
+    excludedBankOnlyHolidays: parsedResult.excludedBankOnlyHolidays,
+  };
 }
 
 export async function fetchOfficialHolidaySource(params: {
@@ -1249,7 +2102,7 @@ export function parseHolidayImportRowsFromJson(input: {
 export async function evaluateHolidayImportDiff(
   queryRunner: <T = Record<string, unknown>>(sql: string, params?: unknown[]) => Promise<T[]>,
   parsedRows: ParsedHolidayImportRow[],
-  options?: { targetYearCe?: number }
+  options?: { targetYearCe?: number; detectMissingFromSource?: boolean }
 ): Promise<{
   items: EvaluatedHolidayDiffItem[];
   summary: {
@@ -1267,17 +2120,21 @@ export async function evaluateHolidayImportDiff(
     .filter((d) => isValidCalendarYmd(d));
 
   const minDate =
-    options?.targetYearCe && validDates.length === 0
+    options?.detectMissingFromSource && options?.targetYearCe
       ? `${options.targetYearCe}-01-01`
-      : validDates.length > 0
-        ? [...validDates].sort()[0]
-        : '2026-01-01';
+      : options?.targetYearCe && validDates.length === 0
+        ? `${options.targetYearCe}-01-01`
+        : validDates.length > 0
+          ? [...validDates].sort()[0]
+          : '2026-01-01';
   const maxDate =
-    options?.targetYearCe && validDates.length === 0
+    options?.detectMissingFromSource && options?.targetYearCe
       ? `${options.targetYearCe}-12-31`
-      : validDates.length > 0
-        ? [...validDates].sort()[validDates.length - 1]
-        : '2026-12-31';
+      : options?.targetYearCe && validDates.length === 0
+        ? `${options.targetYearCe}-12-31`
+        : validDates.length > 0
+          ? [...validDates].sort()[validDates.length - 1]
+          : '2026-12-31';
 
   const existingHolidays = await loadHospitalHolidaysForRange(minDate, maxDate, {
     includeInactive: false,
@@ -1586,6 +2443,47 @@ export async function evaluateHolidayImportDiff(
     }
   }
 
+  if (options?.detectMissingFromSource && options?.targetYearCe) {
+    const yearPrefix = `${options.targetYearCe}-`;
+    for (const eh of existingHolidays) {
+      if (eh.scope_type !== 'ALL') continue;
+      if (!eh.holiday_date.startsWith(yearPrefix)) continue;
+      const key = `${eh.holiday_date}|ALL||`;
+      if (seenKeysInBatch.has(key)) continue;
+      const isSyncedOrGovCategory =
+        (eh.import_batch_id !== null && eh.import_batch_id !== undefined) ||
+        eh.category === 'NATIONAL' ||
+        eh.category === 'COMPENSATORY';
+      if (!isSyncedOrGovCategory) continue;
+
+      cancelledCount++;
+      const isManualProtected = eh.import_batch_id === null || eh.import_batch_id === undefined;
+      items.push({
+        rowNumber: items.length + 1,
+        holidayDate: eh.holiday_date,
+        holidayName: eh.holiday_name,
+        category: eh.category,
+        scopeType: eh.scope_type,
+        departmentName: eh.department_name || null,
+        personId: eh.person_id || null,
+        overridePolicy: eh.override_policy,
+        announcementRef: null,
+        notes: 'วันหยุดเดิมที่ไม่ปรากฏในแหล่งข้อมูลล่าสุด (คงข้อมูลเดิมไว้)',
+        diffStatus: 'CANCELLED',
+        existingHolidayId: eh.id,
+        existingHolidayName: eh.holiday_name,
+        isManualProtected,
+        hasShiftConflict: false,
+        shiftConflictCount: 0,
+        attendanceConflictCount: 0,
+        periodClosed: false,
+        errorMessage:
+          'ไม่พบวันหยุดนี้ในแหล่งข้อมูลล่าสุด — ระบบคงข้อมูลเดิมไว้ให้ HR ตรวจสอบ (ไม่ลบอัตโนมัติ)',
+        canApprove: false,
+      });
+    }
+  }
+
   return {
     items,
     summary: {
@@ -1884,9 +2782,9 @@ holidaySyncRouter.post(
           `INSERT INTO holiday_import_batches (
             source_type, source_name, source_url, announcement_ref, published_date,
             retrieved_date, target_year_ce, source_hash, status,
-            total_items, new_count, changed_count, duplicate_count, conflict_count, invalid_count,
+            total_items, new_count, changed_count, cancelled_count, duplicate_count, conflict_count, invalid_count,
             created_by
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_APPROVAL', ?, ?, ?, ?, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_APPROVAL', ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             normalizedSourceType,
             sourceName,
@@ -1899,6 +2797,7 @@ holidaySyncRouter.post(
             diffResult.summary.total,
             diffResult.summary.newCount,
             diffResult.summary.changedCount,
+            diffResult.summary.cancelledCount,
             diffResult.summary.duplicateCount,
             diffResult.summary.conflictCount,
             diffResult.summary.invalidCount,
@@ -2090,7 +2989,13 @@ holidaySyncRouter.post(
 
         const targetItems = requestedItems.filter((item) => {
           if (item.approval_status !== 'PENDING') return false;
-          if (item.diff_status === 'INVALID' || item.diff_status === 'DUPLICATE') return false;
+          if (
+            item.diff_status === 'INVALID' ||
+            item.diff_status === 'DUPLICATE' ||
+            item.diff_status === 'CANCELLED'
+          ) {
+            return false;
+          }
           return true;
         });
 
@@ -2252,7 +3157,7 @@ holidaySyncRouter.post(
         const remainingPending = await tx.query<{ cnt: number }>(
           `SELECT COUNT(*) AS cnt FROM holiday_import_items
            WHERE batch_id = ? AND approval_status = 'PENDING'
-             AND diff_status NOT IN ('INVALID', 'DUPLICATE')`,
+             AND diff_status NOT IN ('INVALID', 'DUPLICATE', 'CANCELLED')`,
           [batchId]
         );
         const nextStatus = Number(remainingPending[0]?.cnt || 0) === 0 ? 'APPROVED' : 'PARTIAL_APPROVED';
@@ -2435,9 +3340,19 @@ holidaySyncRouter.get('/holidays/import-batches/:batchId', requireAuth, async (r
 
 holidaySyncRouter.get('/holidays/sync-settings', requireAuth, async (_req, res, next) => {
   try {
-    const rows = await dbQuery<Record<string, unknown>>(
-      'SELECT * FROM holiday_sync_settings WHERE id = 1 LIMIT 1'
-    );
+    const bkk = getCurrentBangkokDateParts();
+    const currentBeYear = Number(bkk.currentYear) + 543;
+    const [rows, runs, latestBatches] = await Promise.all([
+      dbQuery<Record<string, unknown>>(
+        'SELECT * FROM holiday_sync_settings WHERE id = 1 LIMIT 1'
+      ),
+      dbQuery<Record<string, unknown>>(
+        'SELECT * FROM holiday_sync_runs ORDER BY id DESC LIMIT 15'
+      ),
+      dbQuery<Record<string, unknown>>(
+        'SELECT * FROM holiday_import_batches ORDER BY id DESC LIMIT 1'
+      ),
+    ]);
     const rawSettings = rows[0] || {
       id: 1,
       is_enabled: 0,
@@ -2458,14 +3373,54 @@ holidaySyncRouter.get('/holidays/sync-settings', requireAuth, async (_req, res, 
       official_source_url: isUnconfiguredOrBareHomepage ? null : storedUrl,
       source_status: isUnconfiguredOrBareHomepage ? 'SOURCE_NOT_CONFIGURED' : 'CONFIGURED',
     };
-    const runs = await dbQuery<Record<string, unknown>>(
-      'SELECT * FROM holiday_sync_runs ORDER BY id DESC LIMIT 15'
-    );
+
+    const latestRun = runs[0] || null;
+    const latestBatch = latestBatches[0] || null;
     res.json({
       settings: sanitizedSettings,
       sourceStatus: sanitizedSettings.source_status,
       autoSyncSupported: false,
       allowedDomains: OFFICIAL_HOLIDAY_ALLOWED_DOMAINS,
+      kapookDefaultSource: {
+        adapter: 'KAPOOK_HOLIDAY_CALENDAR',
+        sourceName: KAPOOK_SOURCE_NAME,
+        sourceType: KAPOOK_SOURCE_TYPE,
+        classification: KAPOOK_SOURCE_CLASSIFICATION,
+        allowedHostname: KAPOOK_ALLOWED_HOSTNAME,
+        defaultTargetYearCe: Number(bkk.currentYear),
+        defaultTargetYearBe: currentBeYear,
+        defaultUrl: buildKapookHolidayUrl(currentBeYear),
+        urlTemplate: `https://${KAPOOK_ALLOWED_HOSTNAME}/{BE_YEAR}/holiday`,
+        disclaimerThai: KAPOOK_DISCLAIMER_THAI,
+      },
+      latestRunStats: latestRun
+        ? {
+            id: Number(latestRun.id),
+            sourceUrl: latestRun.source_url,
+            status: latestRun.status,
+            reasonCode: latestRun.reason_code,
+            itemsFound: Number(latestRun.items_found || 0),
+            batchId: latestRun.batch_id ? Number(latestRun.batch_id) : null,
+            createdAt: latestRun.created_at,
+            message: latestRun.message,
+          }
+        : null,
+      latestBatchSummary: latestBatch
+        ? {
+            batchId: Number(latestBatch.id),
+            sourceName: latestBatch.source_name,
+            sourceUrl: latestBatch.source_url,
+            targetYearCe: Number(latestBatch.target_year_ce || bkk.currentYear),
+            status: latestBatch.status,
+            totalItems: Number(latestBatch.total_items || 0),
+            newCount: Number(latestBatch.new_count || 0),
+            changedCount: Number(latestBatch.changed_count || 0),
+            cancelledCount: Number(latestBatch.cancelled_count || 0),
+            duplicateCount: Number(latestBatch.duplicate_count || 0),
+            conflictCount: Number(latestBatch.conflict_count || 0),
+            invalidCount: Number(latestBatch.invalid_count || 0),
+          }
+        : null,
       recentRuns: runs,
     });
   } catch (err) {
@@ -2566,7 +3521,37 @@ holidaySyncRouter.post(
   async (req, res, next) => {
     let lockAcquired = false;
     try {
-      const targetYearCe = Number(req.body?.targetYearCe || getCurrentBangkokDateParts().currentYear);
+      const bkk = getCurrentBangkokDateParts();
+      const rawYearBe =
+        req.body?.targetYearBe !== undefined && req.body?.targetYearBe !== null
+          ? Number(req.body.targetYearBe)
+          : null;
+      const targetYearCe =
+        rawYearBe !== null && Number.isInteger(rawYearBe) && rawYearBe > 2400
+          ? rawYearBe - 543
+          : Number(req.body?.targetYearCe || bkk.currentYear);
+
+      const requestedAdapter = String(req.body?.sourceAdapter || '')
+        .trim()
+        .toUpperCase();
+      const explicitSourceUrl = req.body?.sourceUrl ? String(req.body.sourceUrl).trim() : '';
+
+      let explicitHostIsKapook = false;
+      if (explicitSourceUrl) {
+        try {
+          const parsedExplicit = new URL(explicitSourceUrl);
+          explicitHostIsKapook = isKapookRelatedHostname(parsedExplicit.hostname);
+        } catch {
+          explicitHostIsKapook = false;
+        }
+      }
+
+      const useKapookAdapter =
+        requestedAdapter === 'KAPOOK_HOLIDAY_CALENDAR' ||
+        (requestedAdapter !== 'CUSTOM_OFFICIAL_URL' &&
+          explicitSourceUrl !== '' &&
+          (isKapookHolidayUrl(explicitSourceUrl) || explicitHostIsKapook));
+
       const settingsRows = await dbQuery<{
         id: number;
         is_enabled: number;
@@ -2597,7 +3582,200 @@ holidaySyncRouter.post(
       }
       lockAcquired = true;
 
-      const explicitSourceUrl = req.body?.sourceUrl ? String(req.body.sourceUrl).trim() : '';
+      if (useKapookAdapter) {
+        const kapookName = String(req.body?.sourceName || KAPOOK_SOURCE_NAME).trim() || KAPOOK_SOURCE_NAME;
+        const kapookFetchRes = await fetchKapookHolidaySource({
+          targetYearCe,
+          sourceUrl: explicitSourceUrl || undefined,
+        });
+
+        if (!kapookFetchRes.ok) {
+          await dbExecute(
+            `INSERT INTO holiday_sync_runs (
+              trigger_mode, source_url, status, reason_code, http_status, message, items_found, triggered_by, created_at
+            ) VALUES ('MANUAL', ?, 'UNAVAILABLE', ?, ?, ?, 0, ?, ?)`,
+            [
+              kapookFetchRes.sourceUrl,
+              kapookFetchRes.reasonCode,
+              kapookFetchRes.httpStatus,
+              kapookFetchRes.message.slice(0, 480),
+              req.user!.username,
+              bkk.nowDateTimeBkk,
+            ]
+          );
+          await dbExecute(
+            `UPDATE holiday_sync_settings
+             SET last_run_at = ?, last_status = ?, last_message = ?
+             WHERE id = 1`,
+            [bkk.nowDateTimeBkk, kapookFetchRes.reasonCode, kapookFetchRes.message.slice(0, 480)]
+          );
+          await writeAuditLog({
+            requestId: req.requestId,
+            actorUsername: req.user!.username,
+            actorRole: req.user!.role,
+            ipAddress: req.ip || '127.0.0.1',
+            action: 'HOLIDAY_SYNC_FETCH_FAILED',
+            targetType: 'HOLIDAY_SYNC_SETTINGS',
+            targetId: '1',
+            result: 'FAILURE',
+            detail: {
+              sourceAdapter: 'KAPOOK_HOLIDAY_CALENDAR',
+              sourceClassification: KAPOOK_SOURCE_CLASSIFICATION,
+              sourceUrl: kapookFetchRes.sourceUrl,
+              reasonCode: kapookFetchRes.reasonCode,
+              detailCode: kapookFetchRes.detailCode || null,
+              httpStatus: kapookFetchRes.httpStatus,
+            },
+          });
+
+          const isClientBlocked =
+            kapookFetchRes.reasonCode === 'SOURCE_NOT_ALLOWED' ||
+            kapookFetchRes.reasonCode.startsWith('SSRF') ||
+            kapookFetchRes.reasonCode === 'INVALID_URL';
+          res.status(isClientBlocked ? 400 : 422).json({
+            error: kapookFetchRes.reasonCode,
+            detailCode: kapookFetchRes.detailCode || null,
+            sourceAdapter: 'KAPOOK_HOLIDAY_CALENDAR',
+            sourceClassification: KAPOOK_SOURCE_CLASSIFICATION,
+            sourceUrl: kapookFetchRes.sourceUrl,
+            message: kapookFetchRes.message,
+            requestId: req.requestId,
+          });
+          return;
+        }
+
+        const diffResult = await evaluateHolidayImportDiff(dbQuery, kapookFetchRes.rows, {
+          targetYearCe: kapookFetchRes.targetYearCe,
+          detectMissingFromSource: true,
+        });
+        const retrievedDate = bkk.todayYmd;
+        const announcementRef = `อ้างอิง ${KAPOOK_SOURCE_NAME} (${KAPOOK_SOURCE_CLASSIFICATION}) พ.ศ. ${kapookFetchRes.targetYearBe}`;
+
+        const batchId = await dbTransaction(async (tx: DbTransactionContext) => {
+          const ins = await tx.execute(
+            `INSERT INTO holiday_import_batches (
+              source_type, source_name, source_url, announcement_ref, retrieved_date, target_year_ce,
+              source_hash, status, total_items, new_count, changed_count, cancelled_count,
+              duplicate_count, conflict_count, invalid_count, created_by
+            ) VALUES ('GOV_WEB_SYNC', ?, ?, ?, ?, ?, ?, 'PENDING_APPROVAL', ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              kapookName,
+              kapookFetchRes.sourceUrl,
+              announcementRef,
+              retrievedDate,
+              kapookFetchRes.targetYearCe,
+              kapookFetchRes.sourceHash,
+              diffResult.summary.total,
+              diffResult.summary.newCount,
+              diffResult.summary.changedCount,
+              diffResult.summary.cancelledCount,
+              diffResult.summary.duplicateCount,
+              diffResult.summary.conflictCount,
+              diffResult.summary.invalidCount,
+              req.user!.username,
+            ]
+          );
+          const createdBatchId = Number(ins.insertId);
+          for (const item of diffResult.items) {
+            await tx.execute(
+              `INSERT INTO holiday_import_items (
+                batch_id, holiday_date, holiday_name, category, scope_type,
+                department_name, person_id, override_policy, announcement_ref, notes,
+                diff_status, existing_holiday_id, has_shift_conflict, conflict_detail, approval_status
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')`,
+              [
+                createdBatchId,
+                item.holidayDate,
+                item.holidayName,
+                item.category,
+                item.scopeType,
+                item.departmentName,
+                item.personId,
+                item.overridePolicy,
+                item.announcementRef || announcementRef,
+                item.notes,
+                item.diffStatus,
+                item.existingHolidayId,
+                item.hasShiftConflict ? 1 : 0,
+                item.errorMessage,
+              ]
+            );
+          }
+          return createdBatchId;
+        });
+
+        const statusMsg = `ดึงวันหยุดราชการจาก Kapook ปี พ.ศ. ${kapookFetchRes.targetYearBe} สำเร็จ ${kapookFetchRes.govHolidaysCount} วัน (คัดกรองวันหยุดธนาคารออก ${kapookFetchRes.bankOnlyExcludedCount} วัน · รอ HR อนุมัติก่อนนำเข้าจริง)`;
+        await dbExecute(
+          `INSERT INTO holiday_sync_runs (
+            trigger_mode, source_url, status, reason_code, http_status, message,
+            items_found, batch_id, triggered_by, created_at
+          ) VALUES ('MANUAL', ?, 'STAGED_PENDING_APPROVAL', 'OK', ?, ?, ?, ?, ?, ?)`,
+          [
+            kapookFetchRes.sourceUrl,
+            kapookFetchRes.httpStatus,
+            statusMsg.slice(0, 480),
+            kapookFetchRes.govHolidaysCount,
+            batchId,
+            req.user!.username,
+            bkk.nowDateTimeBkk,
+          ]
+        );
+        await dbExecute(
+          `UPDATE holiday_sync_settings
+           SET last_run_at = ?, last_status = 'STAGED_PENDING_APPROVAL', last_message = ?
+           WHERE id = 1`,
+          [bkk.nowDateTimeBkk, statusMsg.slice(0, 480)]
+        );
+        await writeAuditLog({
+          requestId: req.requestId,
+          actorUsername: req.user!.username,
+          actorRole: req.user!.role,
+          ipAddress: req.ip || '127.0.0.1',
+          action: 'HOLIDAY_SYNC_FETCH_PREVIEW',
+          targetType: 'HOLIDAY_IMPORT_BATCH',
+          targetId: String(batchId),
+          result: 'SUCCESS',
+          detail: {
+            batchId,
+            sourceAdapter: 'KAPOOK_HOLIDAY_CALENDAR',
+            sourceClassification: KAPOOK_SOURCE_CLASSIFICATION,
+            sourceUrl: kapookFetchRes.sourceUrl,
+            targetYearCe: kapookFetchRes.targetYearCe,
+            targetYearBe: kapookFetchRes.targetYearBe,
+            itemsFound: kapookFetchRes.govHolidaysCount,
+            excludedBankOnlyCount: kapookFetchRes.bankOnlyExcludedCount,
+            summary: diffResult.summary,
+          },
+        });
+
+        res.json({
+          status: 'STAGED_PENDING_APPROVAL',
+          sourceAdapter: 'KAPOOK_HOLIDAY_CALENDAR',
+          sourceName: kapookName,
+          sourceType: KAPOOK_SOURCE_TYPE,
+          sourceClassification: KAPOOK_SOURCE_CLASSIFICATION,
+          sourceUrl: kapookFetchRes.sourceUrl,
+          targetYearCe: kapookFetchRes.targetYearCe,
+          targetYearBe: kapookFetchRes.targetYearBe,
+          batchId,
+          itemsFound: kapookFetchRes.govHolidaysCount,
+          excludedBankOnlyCount: kapookFetchRes.bankOnlyExcludedCount,
+          summary: diffResult.summary,
+          duplicateCheck: {
+            newCount: diffResult.summary.newCount,
+            changedCount: diffResult.summary.changedCount,
+            duplicateCount: diffResult.summary.duplicateCount,
+            conflictCount: diffResult.summary.conflictCount,
+            cancelledCount: diffResult.summary.cancelledCount,
+            invalidCount: diffResult.summary.invalidCount,
+          },
+          disclaimerThai: KAPOOK_DISCLAIMER_THAI,
+          message: statusMsg,
+          requestId: req.requestId,
+        });
+        return;
+      }
+
       const savedSourceUrl = settingsRows[0]?.official_source_url
         ? String(settingsRows[0].official_source_url).trim()
         : '';
@@ -2612,9 +3790,9 @@ holidaySyncRouter.post(
         const msg = 'ยังไม่ได้ตั้งค่า Endpoint ข้อมูลวันหยุดราชการ (HTTPS JSON/CSV) — กรุณาระบุ URL ไฟล์ข้อมูลหรือนำเข้าผ่าน CSV/XLSX';
         await dbExecute(
           `INSERT INTO holiday_sync_runs (
-            trigger_mode, source_url, status, reason_code, message, items_found, triggered_by
-          ) VALUES ('MANUAL', '', 'UNAVAILABLE', 'SOURCE_NOT_CONFIGURED', ?, 0, ?)`,
-          [msg, req.user!.username]
+            trigger_mode, source_url, status, reason_code, message, items_found, triggered_by, created_at
+          ) VALUES ('MANUAL', '', 'UNAVAILABLE', 'SOURCE_NOT_CONFIGURED', ?, 0, ?, ?)`,
+          [msg, req.user!.username, bkk.nowDateTimeBkk]
         );
         res.status(400).json({
           error: 'SOURCE_NOT_CONFIGURED',
@@ -2629,9 +3807,9 @@ holidaySyncRouter.post(
           'URL ที่ระบุเป็นเพียงหน้าแรกของเว็บไซต์ราชการ ไม่ใช่ Endpoint ข้อมูล JSON/CSV — กรุณาระบุ URL ไฟล์ข้อมูลโดยตรง หรือนำเข้าผ่าน CSV / Excel (.xlsx)';
         await dbExecute(
           `INSERT INTO holiday_sync_runs (
-            trigger_mode, source_url, status, reason_code, message, items_found, triggered_by
-          ) VALUES ('MANUAL', ?, 'UNAVAILABLE', 'INVALID_HOMEPAGE_ENDPOINT', ?, 0, ?)`,
-          [sourceUrl, msg, req.user!.username]
+            trigger_mode, source_url, status, reason_code, message, items_found, triggered_by, created_at
+          ) VALUES ('MANUAL', ?, 'UNAVAILABLE', 'INVALID_HOMEPAGE_ENDPOINT', ?, 0, ?, ?)`,
+          [sourceUrl, msg, req.user!.username, bkk.nowDateTimeBkk]
         );
         res.status(400).json({
           error: 'INVALID_HOMEPAGE_ENDPOINT',
@@ -2645,15 +3823,22 @@ holidaySyncRouter.post(
       if (!fetchRes.ok) {
         await dbExecute(
           `INSERT INTO holiday_sync_runs (
-            trigger_mode, source_url, status, reason_code, http_status, message, items_found, triggered_by
-          ) VALUES ('MANUAL', ?, 'UNAVAILABLE', ?, ?, ?, 0, ?)`,
-          [sourceUrl, fetchRes.reasonCode, fetchRes.httpStatus, fetchRes.message, req.user!.username]
+            trigger_mode, source_url, status, reason_code, http_status, message, items_found, triggered_by, created_at
+          ) VALUES ('MANUAL', ?, 'UNAVAILABLE', ?, ?, ?, 0, ?, ?)`,
+          [
+            sourceUrl,
+            fetchRes.reasonCode,
+            fetchRes.httpStatus,
+            fetchRes.message,
+            req.user!.username,
+            bkk.nowDateTimeBkk,
+          ]
         );
         await dbExecute(
           `UPDATE holiday_sync_settings
-           SET last_run_at = CURRENT_TIMESTAMP, last_status = 'UNAVAILABLE', last_message = ?
+           SET last_run_at = ?, last_status = 'UNAVAILABLE', last_message = ?
            WHERE id = 1`,
-          [fetchRes.message.slice(0, 480)]
+          [bkk.nowDateTimeBkk, fetchRes.message.slice(0, 480)]
         );
         const isClientBlocked =
           fetchRes.reasonCode.startsWith('SSRF') ||
@@ -2670,15 +3855,15 @@ holidaySyncRouter.post(
       }
 
       const diffResult = await evaluateHolidayImportDiff(dbQuery, fetchRes.rows, { targetYearCe });
-      const retrievedDate = getCurrentBangkokDateParts().todayYmd;
+      const retrievedDate = bkk.todayYmd;
 
       const batchId = await dbTransaction(async (tx: DbTransactionContext) => {
         const ins = await tx.execute(
           `INSERT INTO holiday_import_batches (
             source_type, source_name, source_url, retrieved_date, target_year_ce,
-            source_hash, status, total_items, new_count, changed_count, duplicate_count,
-            conflict_count, invalid_count, created_by
-          ) VALUES ('GOV_WEB_SYNC', ?, ?, ?, ?, ?, 'PENDING_APPROVAL', ?, ?, ?, ?, ?, ?, ?)`,
+            source_hash, status, total_items, new_count, changed_count, cancelled_count,
+            duplicate_count, conflict_count, invalid_count, created_by
+          ) VALUES ('GOV_WEB_SYNC', ?, ?, ?, ?, ?, 'PENDING_APPROVAL', ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             sourceName,
             sourceUrl,
@@ -2688,6 +3873,7 @@ holidaySyncRouter.post(
             diffResult.summary.total,
             diffResult.summary.newCount,
             diffResult.summary.changedCount,
+            diffResult.summary.cancelledCount,
             diffResult.summary.duplicateCount,
             diffResult.summary.conflictCount,
             diffResult.summary.invalidCount,
@@ -2726,15 +3912,23 @@ holidaySyncRouter.post(
       await dbExecute(
         `INSERT INTO holiday_sync_runs (
           trigger_mode, source_url, status, reason_code, http_status, message,
-          items_found, batch_id, triggered_by
-        ) VALUES ('MANUAL', ?, 'STAGED_PENDING_APPROVAL', 'OK', ?, 'ดึงรายการวันหยุดสำเร็จ (รอ HR ตรวจสอบและอนุมัติ)', ?, ?, ?)`,
-        [sourceUrl, fetchRes.httpStatus, diffResult.summary.total, batchId, req.user!.username]
+          items_found, batch_id, triggered_by, created_at
+        ) VALUES ('MANUAL', ?, 'STAGED_PENDING_APPROVAL', 'OK', ?, 'ดึงรายการวันหยุดสำเร็จ (รอ HR ตรวจสอบและอนุมัติ)', ?, ?, ?, ?)`,
+        [
+          sourceUrl,
+          fetchRes.httpStatus,
+          diffResult.summary.total,
+          batchId,
+          req.user!.username,
+          bkk.nowDateTimeBkk,
+        ]
       );
       await dbExecute(
         `UPDATE holiday_sync_settings
-         SET last_run_at = CURRENT_TIMESTAMP, last_status = 'STAGED_PENDING_APPROVAL',
+         SET last_run_at = ?, last_status = 'STAGED_PENDING_APPROVAL',
              last_message = 'ดึงข้อมูลสำเร็จ — รอ HR อนุมัติก่อนนำเข้าจริง'
-         WHERE id = 1`
+         WHERE id = 1`,
+        [bkk.nowDateTimeBkk]
       );
 
       res.json({

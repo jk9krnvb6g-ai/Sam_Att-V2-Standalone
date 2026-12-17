@@ -151,14 +151,14 @@ Master Hotfix #09 resolves all confirmed API 404/500 faults, CSS cascade/layout 
 - **Remaining Limitations:** Visual browser verification pending UAT sign-off.
 - **Final Status:** `FIXED_PENDING_USER_UAT`
 
-### BUG-015 — Hospital Official Holiday Sync Requires Configured Structured Upstream URL
+### BUG-015 — Hospital Official Holiday Sync Compatibility (`Kapook Holiday Calendar` Primary Reference Source)
 - **Original Observation:** Pressing immediate sync on Hospital Holidays without configuring an approved HTTPS JSON/CSV source returned `SOURCE_NOT_CONFIGURED` / `HONEST_UPSTREAM_LIMITATION`.
-- **Confirmed Root Cause:** Not a defect: SSRF protection and honest-source verification intentionally block unconfigured URLs or HTML homepages rather than fabricating holiday data (`HospitalHolidaysTab.tsx` already surfaces clear guidance and Excel/CSV import fallback).
-- **Changed Files:** None (audited `frontend/src/components/shifts/HospitalHolidaysTab.tsx`).
-- **Implementation Summary:** Confirmed fail-closed allowlist/SSRF validation, `SOURCE_NOT_CONFIGURED` prompt focus, and Excel/CSV import path remain intact.
-- **Test Evidence:** Code inspection + existing `smart-shift-and-holiday.test.ts` and `intelligent-workspace-phases.test.ts`.
-- **Remaining Limitations:** Requires hospital IT/HR to supply a real HTTPS JSON/CSV endpoint on the allowlist or continue using the Excel/CSV batch import workflow.
-- **Final Status:** `CONFIGURATION_REQUIRED`
+- **Confirmed Root Cause:** No preconfigured default holiday calendar source existed when hospital IT did not supply a structured government JSON/CSV feed. Live probing of `https://calendar.kapook.com/{BE_YEAR}/holiday` (including `2569`, `2570`, `2571`, and `robots.txt`/`disclaimer`) confirmed structured HTML availability (`#holiday_wrap` with `ธนาคาร` / `ราชการ` columns) with no crawler prohibition for `/holiday`.
+- **Changed Files:** `backend/src/modules/holidays/syncService.ts`, `frontend/src/components/shifts/HospitalHolidaysTab.tsx`, `backend/tests/hotfix-09-1-holiday-sync.test.ts`, `package.json`.
+- **Implementation Summary:** Added dedicated Kapook HTML Source Adapter (`THIRD_PARTY_REFERENCE`, auto BE-year URL `https://calendar.kapook.com/{BE_YEAR}/holiday`), dynamic header column inspection (`ราชการ` vs `ธนาคาร`) filtering out Bank-only holidays (`1 พฤษภาคม`, `16 ตุลาคม`), Thai BE->CE conversion, strict `calendar.kapook.com` HTTPS-only + private-IP/redirect/timeout (`8s`)/2 MB SSRF controls, structured failure reason codes (`FETCH_TIMEOUT`, `SOURCE_ACCESS_RESTRICTED`, `SOURCE_EMPTY`, `SOURCE_FORMAT_CHANGED`, `SOURCE_YEAR_NOT_AVAILABLE`, `SOURCE_VALIDATION_FAILED`, `SOURCE_UNAVAILABLE`, `SOURCE_NOT_ALLOWED`), advisory `CANCELLED` diff rows without auto-deletion, and HR approval-gate preservation. Kept Custom Official HTTPS JSON/CSV configuration and Excel/CSV/JSON batch import intact.
+- **Test Evidence:** Verified against a real sanitized Kapook 2569 HTML fixture and UI harness in `backend/tests/hotfix-09-1-holiday-sync.test.ts` plus full regression suites (`smart-shift-and-holiday.test.ts`, `security-integrity-hf221.test.ts`, `hotfix-24-4-production-acceptance.test.ts`, `intelligent-workspace-phases.test.ts`, `intelligent-workspace-hotfix01.test.ts`).
+- **Remaining Limitations:** Live outbound connection from the hospital Windows Server 2025 network to `https://calendar.kapook.com/2569/holiday` depends on hospital internet/firewall policy and awaits human HR UAT review before final approval.
+- **Final Status:** `FIXED_AND_VERIFIED_WITH_FIXTURE_PENDING_LIVE_UAT`
 
 ---
 
@@ -193,4 +193,4 @@ Master Hotfix #09 resolves all confirmed API 404/500 faults, CSS cascade/layout 
 - [ ] **Completeness Audit (`BUG-008`, `BUG-009`, `BUG-006`):** Run full-month completeness check against production MariaDB (>19,000 raw scans); verify metric counters match actual unmatched/unprocessed totals and `.his-table` rows have balanced padding.
 - [ ] **Timestamps & Audit Logs (`BUG-010`, `BUG-012`):** Perform login and review `users.last_login_at`, `audit_logs.created_at`, and `/system-logs` filters (Date in Bangkok time, Actor, Action, Non-Success `FAILED`).
 - [ ] **Update Center Read-Only Status (`BUG-011`, `BUG-007`):** Open Admin Deployment / Update Center; confirm HTTP `200` response (no `500`), `autoUpdate = false` (`DEFERRED`), and `SAM-DEV V1.4` badges across UI/Preflight.
-- [ ] **Workflow Guide & Holidays (`BUG-014`, `BUG-015`):** Verify Workflow Guide shows a symmetric `3×3` category grid; confirm Hospital Holidays Excel/CSV batch import and honest `SOURCE_NOT_CONFIGURED` notice when external HTTPS feed is unset.
+- [ ] **Workflow Guide & Holidays (`BUG-014`, `BUG-015`):** Verify Workflow Guide shows a symmetric `3×3` category grid; confirm Kapook Holiday Calendar sync stages `2569` government holidays (excluding Bank-only days such as May 1 and Oct 16) into the Diff preview with third-party disclaimer and requires HR approval before updating `hospital_holidays`, while Excel/CSV batch import and Custom Official URL mode remain available.
