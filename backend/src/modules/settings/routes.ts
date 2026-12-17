@@ -134,6 +134,7 @@ import {
   verifyBackupArchiveFile,
 } from '../deployment/backupEngine.ts';
 import { buildLegacyToUnifiedMigrationPlan } from '../deployment/migrationEngine.ts';
+import { appLogger } from '../../utils/logger.ts';
 import crypto from 'crypto';
 
 export const settingsRouter = Router();
@@ -512,7 +513,13 @@ settingsRouter.get('/system-logs', requireAuth, requireRoles('ADMIN'), async (re
   try {
     const actionFilter = String(req.query.action || '').trim();
     const resultFilter = String(req.query.result || '').trim();
+    const actorFilter = String(req.query.actor || '').trim();
+    const dateFilter = String(req.query.date || '').trim();
     const search = String(req.query.search || '').trim();
+    const rawLimit = Number(req.query.limit);
+    const boundedLimit = Number.isFinite(rawLimit)
+      ? Math.min(500, Math.max(25, Math.floor(rawLimit)))
+      : 250;
 
     const conditions = ['1=1'];
     const params: unknown[] = [];
@@ -522,12 +529,24 @@ settingsRouter.get('/system-logs', requireAuth, requireRoles('ADMIN'), async (re
       params.push(`%${actionFilter}%`);
     }
     if (resultFilter) {
-      conditions.push('result = ?');
-      params.push(resultFilter);
+      if (resultFilter.toUpperCase() === 'FAILED' || resultFilter.toUpperCase() === 'NON_SUCCESS') {
+        conditions.push("result <> 'SUCCESS'");
+      } else {
+        conditions.push('result = ?');
+        params.push(resultFilter);
+      }
+    }
+    if (actorFilter) {
+      conditions.push('actor_username LIKE ?');
+      params.push(`%${actorFilter}%`);
+    }
+    if (/^\d{4}-\d{2}-\d{2}$/.test(dateFilter)) {
+      conditions.push('created_at >= ? AND created_at <= ?');
+      params.push(`${dateFilter} 00:00:00`, `${dateFilter} 23:59:59`);
     }
     if (search) {
-      conditions.push('(actor_username LIKE ? OR target_id LIKE ? OR request_id LIKE ?)');
-      params.push(`%${search}%`, `%${search}%`, `%${search}%`);
+      conditions.push('(actor_username LIKE ? OR target_id LIKE ? OR request_id LIKE ? OR action LIKE ?)');
+      params.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
     }
 
     const items = await dbQuery(
@@ -536,7 +555,7 @@ settingsRouter.get('/system-logs', requireAuth, requireRoles('ADMIN'), async (re
        FROM audit_logs
        WHERE ${conditions.join(' AND ')}
        ORDER BY id DESC
-       LIMIT 150`,
+       LIMIT ${boundedLimit}`,
       params
     );
 
@@ -759,29 +778,183 @@ settingsRouter.get(
   async (req, res, next) => {
     try {
       const cfg = loadConfig();
-      const syncedDiskJob = await syncFinishedDiskJobToHistory(req.user?.username || 'admin');
-      const lockInfo = getDeployLockStatus();
+      const nonFatalWarnings: string[] = [];
+
+      let syncedDiskJob: ReturnType<typeof readLatestPersistentDeployJob> = null;
+      try {
+        syncedDiskJob = await syncFinishedDiskJobToHistory(req.user?.username || 'admin');
+      } catch (err) {
+        appLogger.warn('DEPLOYMENT_STATUS_SYNC_JOB_DEGRADED', 'Degraded deployment status while syncing latest disk job', {
+          error: err instanceof Error ? err.message : String(err),
+        });
+        nonFatalWarnings.push('ไม่สามารถอ่านสถานะ Deploy Job ล่าสุดบนดิสก์ได้');
+      }
+
+      let lockInfo: ReturnType<typeof getDeployLockStatus>;
+      try {
+        lockInfo = getDeployLockStatus();
+      } catch (err) {
+        appLogger.warn('DEPLOYMENT_STATUS_LOCK_READ_DEGRADED', 'Degraded deployment status while reading deploy lock', {
+          error: err instanceof Error ? err.message : String(err),
+        });
+        nonFatalWarnings.push('ไม่สามารถตรวจสอบไฟล์ Lock ของการอัปเดตได้');
+        lockInfo = {
+          locked: false,
+          staleCleaned: false,
+          lockFilePath: '',
+          jobId: null,
+          pid: null,
+          startedAt: null,
+          actorUsername: null,
+        };
+      }
+
       const [history, installed, dbInspection] = await Promise.all([
-        dbQuery('SELECT * FROM deployment_history ORDER BY id DESC LIMIT 20'),
-        readInstalledVersionInfo(),
-        inspectMigrationsDetailedReadOnly(),
+        dbQuery('SELECT * FROM deployment_history ORDER BY id DESC LIMIT 20').catch((err) => {
+          appLogger.warn('DEPLOYMENT_STATUS_HISTORY_READ_DEGRADED', 'Degraded deployment status while querying deployment_history', {
+            error: err instanceof Error ? err.message : String(err),
+          });
+          nonFatalWarnings.push('ไม่สามารถอ่านตาราง deployment_history ได้');
+          return [];
+        }),
+        readInstalledVersionInfo().catch((err) => {
+          appLogger.warn('DEPLOYMENT_STATUS_VERSION_READ_DEGRADED', 'Degraded deployment status while reading installed version info', {
+            error: err instanceof Error ? err.message : String(err),
+          });
+          nonFatalWarnings.push('ไม่สามารถอ่านข้อมูลเวอร์ชันที่ติดตั้งจาก Git/Manifest ได้');
+          return {
+            packageVersion: readPackageVersion(),
+            installedReleaseTag: null,
+            currentCommit: 'unknown',
+            currentCommitShort: 'unknown',
+            branch: cfg.github.branch,
+            localGitAvailable: false,
+            workingTreeClean: null,
+            dirtyFiles: [],
+            gitWarning: 'ไม่พบข้อมูล Git ในเครื่อง — ใช้ข้อมูล Release Manifest แทน',
+          };
+        }),
+        inspectMigrationsDetailedReadOnly().catch((err): DetailedMigrationInspection => {
+          const message = err instanceof Error ? err.message : 'ไม่สามารถตรวจสอบสคีมาฐานข้อมูลได้';
+          appLogger.warn('DEPLOYMENT_STATUS_MIGRATION_INSPECT_DEGRADED', 'Degraded deployment status while inspecting migrations', {
+            error: message,
+          });
+          nonFatalWarnings.push('ไม่สามารถตรวจสอบสถานะ Schema Migration ได้ครบถ้วน');
+          return {
+            appliedVersions: [],
+            pendingFiles: [],
+            appliedMigrations: [],
+            pendingDetails: [],
+            checksumMismatches: [],
+            schemaVerification: {
+              ok: false,
+              verifiedTables: [],
+              missingTables: [],
+              verifiedColumns: [],
+              errors: [message],
+            },
+            schemaDrift: {
+              detected: false,
+              exactMatchFiles: [],
+              candidates: [],
+            },
+            hasPendingMigrations: false,
+            migrationApprovalRequired: false,
+          };
+        }),
       ]);
+
       const policyStatus = loadApprovedReleasePolicy();
       const appliedSchemaVersions = dbInspection.appliedMigrations.map((m) => m.version);
-      const snapshotRoot = resolveSnapshotRootDir();
-      const availableSnapshots = listAvailableAppSnapshots(snapshotRoot, {
-        policyStatus,
-        appliedSchemaVersions,
-      });
-      const lastKnownGood = readLastKnownGoodSnapshotInfo(snapshotRoot);
+      const snapshotRoot = (() => {
+        try {
+          return resolveSnapshotRootDir();
+        } catch {
+          return cfg.paths.backupDir;
+        }
+      })();
+      const availableSnapshots = (() => {
+        try {
+          return listAvailableAppSnapshots(snapshotRoot, {
+            policyStatus,
+            appliedSchemaVersions,
+          });
+        } catch (err) {
+          appLogger.warn('DEPLOYMENT_STATUS_SNAPSHOTS_DEGRADED', 'Degraded deployment status while listing snapshots', {
+            error: err instanceof Error ? err.message : String(err),
+          });
+          nonFatalWarnings.push('ไม่สามารถตรวจสอบโฟลเดอร์ Snapshot สำหรับ Rollback ได้');
+          return [];
+        }
+      })();
+      const lastKnownGood = (() => {
+        try {
+          return readLastKnownGoodSnapshotInfo(snapshotRoot);
+        } catch {
+          return {
+            present: false,
+            snapshotName: null,
+            snapshotDir: null,
+            commitSha: null,
+            version: null,
+            releaseId: null,
+            recordedAt: null,
+            integrityVerified: false,
+          };
+        }
+      })();
       const activeDiskJob =
         syncedDiskJob && (syncedDiskJob.status === 'PENDING' || syncedDiskJob.status === 'RUNNING')
           ? syncedDiskJob
           : null;
       const installedRelease = getInstalledReleaseMetadata();
       const installationIdentity = inspectInstalledReleaseIdentity();
-      const updateWorkerQueue = getDeployQueueSummary();
-      const workerHeartbeat = getUpdateWorkerHeartbeatStatus();
+      const updateWorkerQueue = (() => {
+        try {
+          return getDeployQueueSummary();
+        } catch {
+          return {
+            baseDir: '',
+            pendingCount: 0,
+            processingCount: 0,
+            processedCount: 0,
+            rejectedCount: 0,
+            pendingRequestIds: [],
+          };
+        }
+      })();
+      const workerHeartbeat = (() => {
+        try {
+          return getUpdateWorkerHeartbeatStatus();
+        } catch (err) {
+          appLogger.warn('DEPLOYMENT_STATUS_HEARTBEAT_DEGRADED', 'Degraded deployment status while reading worker heartbeat', {
+            error: err instanceof Error ? err.message : String(err),
+          });
+          return {
+            heartbeatPath: '',
+            heartbeatPresent: false,
+            workerOnline: false,
+            workerStatus: 'OFFLINE' as const,
+            lastHeartbeatAt: null,
+            ageSeconds: null,
+            activeJobId: null,
+            activeRequestId: null,
+            interruptedProcessingCount: 0,
+            detail: 'ไม่สามารถอ่านสถานะ Heartbeat ของ SamAttUpdateWorker ได้ในขณะนี้',
+            taskName: 'SamAttUpdateWorker',
+            reasonCode: 'WORKER_STATUS_UNREADABLE',
+            messageThai: 'ไม่สามารถอ่านสถานะ Heartbeat ของ SamAttUpdateWorker ได้ในขณะนี้',
+            workerFilesPresent: false,
+            workerScriptPath: '',
+            taskRegistered: null,
+            registrationStatePath: null,
+            lastExecutionResult: null,
+            securityBoundaryOk: null,
+            policyValid: null,
+            architectureStandard: 'SAM-DEV V1.4',
+          };
+        }
+      })();
       const resolvedLatestJob = syncedDiskJob || getLatestJobByType('DEPLOYMENT_RUN');
       const canonical9Stages = mapJobToCanonical9Stages(syncedDiskJob);
       const releaseSelection = await resolveCentralReleaseSelection({
@@ -792,6 +965,53 @@ settingsRouter.get(
         lastKnownGood,
         githubCheck: null,
         allowGitHubCompare: false,
+      }).catch((err) => {
+        appLogger.warn('DEPLOYMENT_STATUS_SELECTION_DEGRADED', 'Degraded deployment status while resolving release selection', {
+          error: err instanceof Error ? err.message : String(err),
+        });
+        nonFatalWarnings.push('ไม่สามารถประเมิน Approved Release Policy ได้ครบถ้วน');
+        return {
+          installedRelease: {
+            releaseId: installationIdentity.releaseId,
+            version: installationIdentity.version,
+            commitSha: installationIdentity.commitSha || 'unknown',
+            commitShort:
+              installationIdentity.commitSha && installationIdentity.commitSha !== 'unknown'
+                ? installationIdentity.commitSha.slice(0, 8)
+                : 'unknown',
+            manifestStatus: installationIdentity.manifestStatus,
+            identityValid: installationIdentity.identityValid,
+            source: installationIdentity.source,
+            capability: 'SCANNER_TIME_CAPABLE' as const,
+          },
+          installedReleaseApproval: {
+            approved: false,
+            matchedRelease: null,
+            notesThai: 'ไม่สามารถประเมิน Approved Release ได้ชั่วคราว',
+          },
+          informationalLatest: {
+            repository: cfg.github.repo,
+            branch: cfg.github.branch,
+            commitSha: 'unknown',
+            commitShort: 'unknown',
+            latestVersion: null,
+            publishedAt: null,
+            reachable: false,
+            approved: false,
+            informationalOnly: true as const,
+            statusLabelThai: 'ยังไม่ได้ตรวจสอบข้อมูลล่าสุดจาก GitHub',
+          },
+          approvedUpdateCandidate: null,
+          approvedUpdateAvailable: false,
+          eligibleForwardCandidates: [],
+          historicalApprovedReleases: [],
+          rollbackCandidates: [],
+          evaluatedReleases: [],
+          lastKnownGood,
+          selectionStatus: 'SELECTION_DEGRADED' as const,
+          selectionReasonCode: 'SELECTION_DEGRADED',
+          selectionNoticeThai: 'ไม่สามารถประเมิน Approved Release Selection ได้ชั่วคราว',
+        };
       });
       const statusReadiness = evaluateDeploymentReadiness({
         actorRole: req.user!.role,
@@ -895,6 +1115,7 @@ settingsRouter.get(
         updateWorker: updateWorkerQueue,
         uiDeployNotice:
           'Application-Only Deployment (Isolated Staging + Worker Isolation): ตรวจนโยบายรุ่นที่อนุมัติ & Schema -> Build/Test/Verify ใน Staging แยกอิสระโดยไม่ใช้ SYSTEM -> Worker สำรอง Snapshot & สลับเวอร์ชัน -> Health Check (ไม่แตะต้องฐานข้อมูลและ Procurement)',
+        nonFatalWarnings,
         history,
       });
     } catch (err) {
@@ -967,24 +1188,68 @@ settingsRouter.get(
   requireRoles('ADMIN'),
   async (req, res, next) => {
     try {
+      const cfg = loadConfig();
       const [dbInspection, gitState] = await Promise.all([
-        inspectMigrationsDetailedReadOnly(),
-        inspectGitDeploymentState(false),
+        inspectMigrationsDetailedReadOnly().catch((err): DetailedMigrationInspection => {
+          const message = err instanceof Error ? err.message : 'ไม่สามารถตรวจสอบสคีมาได้';
+          appLogger.warn('DEPLOYMENT_READINESS_MIGRATION_DEGRADED', 'Degraded deployment readiness while inspecting migrations', {
+            error: message,
+          });
+          return {
+            appliedVersions: [],
+            pendingFiles: [],
+            appliedMigrations: [],
+            pendingDetails: [],
+            checksumMismatches: [],
+            schemaVerification: {
+              ok: false,
+              verifiedTables: [],
+              missingTables: [],
+              verifiedColumns: [],
+              errors: [message],
+            },
+            schemaDrift: {
+              detected: false,
+              exactMatchFiles: [],
+              candidates: [],
+            },
+            hasPendingMigrations: false,
+            migrationApprovalRequired: false,
+          };
+        }),
+        inspectGitDeploymentState(false).catch(
+          (): DeploymentGitInspection => ({
+            available: false,
+            branch: cfg.github.branch,
+            currentCommit: 'unknown',
+            targetCommit: 'unknown',
+            hasUpdates: false,
+            gitMigrationFiles: [],
+            warning: 'ไม่พบข้อมูล Git ในเครื่อง — ทำงานด้วยโหมด Release Manifest',
+          })
+        ),
       ]);
 
       let githubCheck: GitHubVersionCheckResult | null = null;
       if (!(process.env.NODE_ENV === 'test' && customGitInspector && !hasCustomGitHubFetcherForTests())) {
-        githubCheck = await checkGitHubUpdates({
-          forceRefresh: false,
-          overrideGit: customGitInspector
-            ? {
-                available: gitState.available,
-                branch: gitState.branch,
-                currentCommit: gitState.currentCommit,
-                warning: gitState.warning,
-              }
-            : undefined,
-        });
+        try {
+          githubCheck = await checkGitHubUpdates({
+            forceRefresh: false,
+            overrideGit: customGitInspector
+              ? {
+                  available: gitState.available,
+                  branch: gitState.branch,
+                  currentCommit: gitState.currentCommit,
+                  warning: gitState.warning,
+                }
+              : undefined,
+          });
+        } catch (err) {
+          appLogger.warn('DEPLOYMENT_READINESS_GITHUB_DEGRADED', 'Degraded deployment readiness while checking GitHub updates', {
+            error: err instanceof Error ? err.message : String(err),
+          });
+          githubCheck = null;
+        }
       }
 
       const mergedPending = Array.from(
@@ -997,12 +1262,39 @@ settingsRouter.get(
       const policyStatus = loadApprovedReleasePolicy();
       const installationIdentity = inspectInstalledReleaseIdentity();
       const appliedSchemaVersions = dbInspection.appliedMigrations.map((m) => m.version);
-      const snapshotRoot = resolveSnapshotRootDir();
-      const availableSnapshots = listAvailableAppSnapshots(snapshotRoot, {
-        policyStatus,
-        appliedSchemaVersions,
-      });
-      const lastKnownGood = readLastKnownGoodSnapshotInfo(snapshotRoot);
+      const snapshotRoot = (() => {
+        try {
+          return resolveSnapshotRootDir();
+        } catch {
+          return cfg.paths.backupDir;
+        }
+      })();
+      const availableSnapshots = (() => {
+        try {
+          return listAvailableAppSnapshots(snapshotRoot, {
+            policyStatus,
+            appliedSchemaVersions,
+          });
+        } catch {
+          return [];
+        }
+      })();
+      const lastKnownGood = (() => {
+        try {
+          return readLastKnownGoodSnapshotInfo(snapshotRoot);
+        } catch {
+          return {
+            present: false,
+            snapshotName: null,
+            snapshotDir: null,
+            commitSha: null,
+            version: null,
+            releaseId: null,
+            recordedAt: null,
+            integrityVerified: false,
+          };
+        }
+      })();
       const releaseSelection = await resolveCentralReleaseSelection({
         policyStatus,
         installedIdentity: installationIdentity,
@@ -1011,7 +1303,10 @@ settingsRouter.get(
         lastKnownGood,
         githubCheck,
         allowGitHubCompare: false,
-      });
+      }).catch(() => ({
+        approvedUpdateAvailable: false,
+        selectionStatus: 'SELECTION_DEGRADED' as const,
+      }));
 
       const readiness = evaluateDeploymentReadiness({
         actorRole: req.user!.role,
@@ -1072,8 +1367,44 @@ settingsRouter.post(
         req.body?.force === 'true';
 
       const [dbInspection, gitState] = await Promise.all([
-        inspectMigrationsDetailedReadOnly(),
-        inspectGitDeploymentState(forceRefresh),
+        inspectMigrationsDetailedReadOnly().catch((err): DetailedMigrationInspection => {
+          const message = err instanceof Error ? err.message : 'ไม่สามารถตรวจสอบสคีมาฐานข้อมูลได้';
+          appLogger.warn('DEPLOYMENT_CHECK_UPDATES_MIGRATION_DEGRADED', 'Degraded check-updates while inspecting migrations', {
+            error: message,
+          });
+          return {
+            appliedVersions: [],
+            pendingFiles: [],
+            appliedMigrations: [],
+            pendingDetails: [],
+            checksumMismatches: [],
+            schemaVerification: {
+              ok: false,
+              verifiedTables: [],
+              missingTables: [],
+              verifiedColumns: [],
+              errors: [message],
+            },
+            schemaDrift: {
+              detected: false,
+              exactMatchFiles: [],
+              candidates: [],
+            },
+            hasPendingMigrations: false,
+            migrationApprovalRequired: false,
+          };
+        }),
+        inspectGitDeploymentState(forceRefresh).catch(
+          (): DeploymentGitInspection => ({
+            available: false,
+            branch: cfg.github.branch,
+            currentCommit: 'unknown',
+            targetCommit: 'unknown',
+            hasUpdates: false,
+            gitMigrationFiles: [],
+            warning: 'ไม่พบข้อมูล Git ในเครื่อง — ทำงานด้วยโหมด Release Manifest',
+          })
+        ),
       ]);
 
       const skipExternalGithubInLegacyMockTest =
@@ -1081,17 +1412,24 @@ settingsRouter.post(
 
       let githubCheck: GitHubVersionCheckResult | null = null;
       if (!skipExternalGithubInLegacyMockTest) {
-        githubCheck = await checkGitHubUpdates({
-          forceRefresh,
-          overrideGit: customGitInspector
-            ? {
-                available: gitState.available,
-                branch: gitState.branch,
-                currentCommit: gitState.currentCommit,
-                warning: gitState.warning,
-              }
-            : undefined,
-        });
+        try {
+          githubCheck = await checkGitHubUpdates({
+            forceRefresh,
+            overrideGit: customGitInspector
+              ? {
+                  available: gitState.available,
+                  branch: gitState.branch,
+                  currentCommit: gitState.currentCommit,
+                  warning: gitState.warning,
+                }
+              : undefined,
+          });
+        } catch (err) {
+          appLogger.warn('DEPLOYMENT_CHECK_UPDATES_GITHUB_DEGRADED', 'Degraded check-updates while checking GitHub updates', {
+            error: err instanceof Error ? err.message : String(err),
+          });
+          githubCheck = null;
+        }
       }
 
       const combinedPending = Array.from(
@@ -1117,15 +1455,83 @@ settingsRouter.post(
       const installationIdentity = inspectInstalledReleaseIdentity();
       const policyStatus = loadApprovedReleasePolicy();
       const approvedReleases = policyStatus.policy.approvedReleases;
-      const snapshotRoot = resolveSnapshotRootDir();
+      const snapshotRoot = (() => {
+        try {
+          return resolveSnapshotRootDir();
+        } catch {
+          return cfg.paths.backupDir;
+        }
+      })();
       const appliedSchemaVersions = dbInspection.appliedMigrations.map((m) => m.version);
-      const availableSnapshots = listAvailableAppSnapshots(snapshotRoot, {
-        policyStatus,
-        appliedSchemaVersions,
-      });
-      const lastKnownGood = readLastKnownGoodSnapshotInfo(snapshotRoot);
-      const updateWorkerQueue = getDeployQueueSummary();
-      const workerHeartbeat = getUpdateWorkerHeartbeatStatus();
+      const availableSnapshots = (() => {
+        try {
+          return listAvailableAppSnapshots(snapshotRoot, {
+            policyStatus,
+            appliedSchemaVersions,
+          });
+        } catch {
+          return [];
+        }
+      })();
+      const lastKnownGood = (() => {
+        try {
+          return readLastKnownGoodSnapshotInfo(snapshotRoot);
+        } catch {
+          return {
+            present: false,
+            snapshotName: null,
+            snapshotDir: null,
+            commitSha: null,
+            version: null,
+            releaseId: null,
+            recordedAt: null,
+            integrityVerified: false,
+          };
+        }
+      })();
+      const updateWorkerQueue = (() => {
+        try {
+          return getDeployQueueSummary();
+        } catch {
+          return {
+            baseDir: '',
+            pendingCount: 0,
+            processingCount: 0,
+            processedCount: 0,
+            rejectedCount: 0,
+            pendingRequestIds: [],
+          };
+        }
+      })();
+      const workerHeartbeat = (() => {
+        try {
+          return getUpdateWorkerHeartbeatStatus();
+        } catch {
+          return {
+            heartbeatPath: '',
+            heartbeatPresent: false,
+            workerOnline: false,
+            workerStatus: 'OFFLINE' as const,
+            lastHeartbeatAt: null,
+            ageSeconds: null,
+            activeJobId: null,
+            activeRequestId: null,
+            interruptedProcessingCount: 0,
+            detail: 'ไม่สามารถอ่านสถานะ Heartbeat ของ SamAttUpdateWorker ได้ในขณะนี้',
+            taskName: 'SamAttUpdateWorker',
+            reasonCode: 'WORKER_STATUS_UNREADABLE',
+            messageThai: 'ไม่สามารถอ่านสถานะ Heartbeat ของ SamAttUpdateWorker ได้ในขณะนี้',
+            workerFilesPresent: false,
+            workerScriptPath: '',
+            taskRegistered: null,
+            registrationStatePath: null,
+            lastExecutionResult: null,
+            securityBoundaryOk: null,
+            policyValid: null,
+            architectureStandard: 'SAM-DEV V1.4',
+          };
+        }
+      })();
 
       const releaseSelection = await resolveCentralReleaseSelection({
         policyStatus,
@@ -1135,7 +1541,51 @@ settingsRouter.post(
         lastKnownGood,
         githubCheck,
         allowGitHubCompare: !skipExternalGithubInLegacyMockTest,
-      });
+      }).catch(() => ({
+        installedRelease: {
+          releaseId: installationIdentity.releaseId,
+          version: installationIdentity.version,
+          commitSha: resolvedCurrentCommit || 'unknown',
+          commitShort:
+            resolvedCurrentCommit && resolvedCurrentCommit !== 'unknown'
+              ? resolvedCurrentCommit.slice(0, 8)
+              : 'unknown',
+          manifestStatus: installationIdentity.manifestStatus,
+          identityValid: installationIdentity.identityValid,
+          source: installationIdentity.source,
+          capability: 'SCANNER_TIME_CAPABLE' as const,
+        },
+        installedReleaseApproval: {
+          approved: false,
+          matchedRelease: null,
+          notesThai: 'ไม่สามารถประเมิน Approved Release ได้ชั่วคราว',
+        },
+        informationalLatest: {
+          repository: cfg.github.repo,
+          branch: cfg.github.branch,
+          commitSha: resolvedTargetCommit || 'unknown',
+          commitShort:
+            resolvedTargetCommit && resolvedTargetCommit !== 'unknown'
+              ? resolvedTargetCommit.slice(0, 8)
+              : 'unknown',
+          latestVersion: githubCheck?.latestVersion || null,
+          publishedAt: null,
+          reachable: Boolean(githubCheck?.githubReachable),
+          approved: false,
+          informationalOnly: true as const,
+          statusLabelThai: 'ไม่สามารถเปรียบเทียบข้อมูล Release Policy ได้ชั่วคราว',
+        },
+        approvedUpdateCandidate: null,
+        approvedUpdateAvailable: false,
+        eligibleForwardCandidates: [],
+        historicalApprovedReleases: [],
+        rollbackCandidates: [],
+        evaluatedReleases: [],
+        lastKnownGood,
+        selectionStatus: 'SELECTION_DEGRADED' as const,
+        selectionReasonCode: 'SELECTION_DEGRADED',
+        selectionNoticeThai: 'ไม่สามารถประเมิน Approved Release Selection ได้ชั่วคราว',
+      }));
       const latestApprovedRelease = releaseSelection.approvedUpdateCandidate;
       const approvedUpdateAvailable = releaseSelection.approvedUpdateAvailable;
 
@@ -1652,7 +2102,7 @@ settingsRouter.post(
           const passed = autoState.healthy && !prodInsideApp;
           return {
             id: 'AUTOMATION_EXTERNAL_STATE',
-            label: 'สถานะจัดเก็บ Automation State นอกโฟลเดอร์ App (SAM-DEV V1.3)',
+            label: 'สถานะจัดเก็บ Automation State นอกโฟลเดอร์ App (SAM-DEV V1.4)',
             passed,
             detail: !autoState.healthy
               ? `สถานะ Automation State ไม่พร้อมใช้งาน (${autoState.lastLoadStatus}: ${autoState.lastPersistError || 'unconfirmed lock'})`

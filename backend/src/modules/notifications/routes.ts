@@ -15,7 +15,11 @@ import {
 
 export const notificationsRouter = Router();
 
-notificationsRouter.get('/notifications', requireAuth, async (req, res, next) => {
+async function handleGetNotifications(
+  req: Parameters<Parameters<typeof notificationsRouter.get>[1]>[0],
+  res: Parameters<Parameters<typeof notificationsRouter.get>[1]>[1],
+  next: Parameters<Parameters<typeof notificationsRouter.get>[1]>[2]
+) {
   try {
     const result = await generateNotificationsForUser({
       username: req.user!.username,
@@ -29,7 +33,10 @@ notificationsRouter.get('/notifications', requireAuth, async (req, res, next) =>
   } catch (err) {
     next(err);
   }
-});
+}
+
+notificationsRouter.get('/notifications', requireAuth, handleGetNotifications);
+notificationsRouter.get('/notifications/center', requireAuth, handleGetNotifications);
 
 notificationsRouter.post('/notifications/:id/read', requireAuth, (req, res) => {
   const id = String(req.params.id || '').trim();

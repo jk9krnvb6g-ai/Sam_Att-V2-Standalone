@@ -288,10 +288,10 @@ export function AnimatedMetricCard({
         )}
       </div>
 
-      <div className="flex items-end justify-between gap-3">
-        <div className="space-y-1 min-w-0">
-          <div className="flex items-baseline gap-1.5">
-            <span className={`text-[28px] sm:text-[30px] font-bold tracking-tight leading-none ${st.value}`}>
+      <div className="flex flex-wrap items-end justify-between gap-2.5">
+        <div className="space-y-1 min-w-[110px] flex-1">
+          <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+            <span className={`text-[26px] sm:text-[28px] xl:text-[30px] font-bold tracking-tight leading-none tabular-nums ${st.value}`}>
               {loading ? (
                 <span className="inline-block h-8 w-20 rounded-md bg-[var(--iw-border)] animate-pulse" />
               ) : resolvedNumeric !== null ? (
@@ -303,7 +303,9 @@ export function AnimatedMetricCard({
               )}
             </span>
             {unit && !loading && (
-              <span className="text-[13px] font-medium text-[var(--iw-text-muted)]">{unit}</span>
+              <span className="text-[12.5px] font-medium text-[var(--iw-text-muted)] whitespace-nowrap">
+                {unit}
+              </span>
             )}
           </div>
           {subtitle && (
@@ -312,13 +314,13 @@ export function AnimatedMetricCard({
         </div>
 
         {sparklineCoords && !loading && (
-          <div className="shrink-0 iw-sparkline-enter" title={sparklineLabel || 'แนวโน้มจากข้อมูลจริง'}>
+          <div className="shrink-0 iw-sparkline-enter max-w-[96px] sm:max-w-[112px]" title={sparklineLabel || 'แนวโน้มจากข้อมูลจริง'}>
             <svg
               width={sparklineCoords.width}
               height={sparklineCoords.height}
               viewBox={`0 0 ${sparklineCoords.width} ${sparklineCoords.height}`}
               aria-hidden="true"
-              className="overflow-visible"
+              className="w-20 sm:w-24 h-7 overflow-visible"
             >
               <defs>
                 <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">

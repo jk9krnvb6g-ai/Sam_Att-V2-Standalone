@@ -197,20 +197,21 @@ export function createInitialSteps(jobType: PersistentDeployJobType = 'APP_UPDAT
   }));
 }
 
-export function getDeployJobsDir(): string {
+function resolveDeployJobsDirPath(): string {
   const custom = process.env.SAM_ATT_DEPLOY_JOBS_DIR?.trim();
-  let dir: string;
   if (custom) {
-    dir = path.resolve(custom);
-  } else {
-    const cfg = loadConfig();
-    if (!isAutomatedTestRuntime() && (cfg.nodeEnv === 'production' || fs.existsSync(cfg.paths.deploymentsDir))) {
-      const joinFn = /^[A-Za-z]:\\/.test(cfg.paths.deploymentsDir) ? path.win32.join : path.join;
-      dir = joinFn(cfg.paths.deploymentsDir, 'state', 'deploy_jobs');
-    } else {
-      dir = path.resolve(process.cwd(), 'logs', 'deploy_jobs');
-    }
+    return path.resolve(custom);
   }
+  const cfg = loadConfig();
+  if (!isAutomatedTestRuntime() && (cfg.nodeEnv === 'production' || fs.existsSync(cfg.paths.deploymentsDir))) {
+    const joinFn = /^[A-Za-z]:\\/.test(cfg.paths.deploymentsDir) ? path.win32.join : path.join;
+    return joinFn(cfg.paths.deploymentsDir, 'state', 'deploy_jobs');
+  }
+  return path.resolve(process.cwd(), 'logs', 'deploy_jobs');
+}
+
+export function getDeployJobsDir(): string {
+  const dir = resolveDeployJobsDirPath();
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
   }
@@ -218,25 +219,25 @@ export function getDeployJobsDir(): string {
   return dir;
 }
 
-export function resolveWebSubmissionsDir(): string {
+function resolveWebSubmissionsDirPath(): string {
   const custom = process.env.SAM_ATT_WEB_SUBMISSIONS_DIR?.trim();
-  let dir: string;
   if (custom) {
-    dir = path.resolve(custom);
-  } else {
-    const jobsDir = process.env.SAM_ATT_DEPLOY_JOBS_DIR?.trim();
-    if (jobsDir) {
-      dir = path.join(path.dirname(path.resolve(jobsDir)), 'web_submissions');
-    } else {
-      const cfg = loadConfig();
-      if (!isAutomatedTestRuntime() && (cfg.nodeEnv === 'production' || fs.existsSync(cfg.paths.deploymentsDir))) {
-        const joinFn = /^[A-Za-z]:\\/.test(cfg.paths.deploymentsDir) ? path.win32.join : path.join;
-        dir = joinFn(cfg.paths.deploymentsDir, 'state', 'web_submissions');
-      } else {
-        dir = path.resolve(process.cwd(), 'logs', 'web_submissions');
-      }
-    }
+    return path.resolve(custom);
   }
+  const jobsDir = process.env.SAM_ATT_DEPLOY_JOBS_DIR?.trim();
+  if (jobsDir) {
+    return path.join(path.dirname(path.resolve(jobsDir)), 'web_submissions');
+  }
+  const cfg = loadConfig();
+  if (!isAutomatedTestRuntime() && (cfg.nodeEnv === 'production' || fs.existsSync(cfg.paths.deploymentsDir))) {
+    const joinFn = /^[A-Za-z]:\\/.test(cfg.paths.deploymentsDir) ? path.win32.join : path.join;
+    return joinFn(cfg.paths.deploymentsDir, 'state', 'web_submissions');
+  }
+  return path.resolve(process.cwd(), 'logs', 'web_submissions');
+}
+
+export function resolveWebSubmissionsDir(): string {
+  const dir = resolveWebSubmissionsDirPath();
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
   }
@@ -256,6 +257,23 @@ export function getDeployLockFilePath(): string {
     return resolved;
   }
   return path.join(getDeployJobsDir(), 'deploy_active.lock');
+}
+
+function resolveDeployLockFilePathReadOnly(): string {
+  const custom = process.env.SAM_ATT_DEPLOY_LOCK_FILE?.trim();
+  if (custom) {
+    const resolved = path.resolve(custom);
+    const parent = path.dirname(resolved);
+    if (fs.existsSync(parent)) {
+      assertNoReparsePoint(parent, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+    }
+    return resolved;
+  }
+  const dir = resolveDeployJobsDirPath();
+  if (fs.existsSync(dir)) {
+    assertNoReparsePoint(dir, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+  }
+  return path.join(dir, 'deploy_active.lock');
 }
 
 function sanitizeSafeJobId(rawId: string): string {
@@ -447,23 +465,27 @@ export function readLatestPersistentDeployJob(): PersistentDeployJob | null {
   let webLatest: PersistentDeployJob | null = null;
 
   try {
-    const latestPath = getLatestJobFilePath();
-    if (fs.existsSync(latestPath)) {
-      assertNoReparsePoint(latestPath, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
-      const raw = JSON.parse(fs.readFileSync(latestPath, 'utf8').replace(/^\uFEFF/, '')) as Record<string, unknown>;
-      const normalized = normalizeJobFromDisk(raw);
-      if (normalized.jobId && normalized.jobId !== 'unknown') {
-        const individual = readPersistentDeployJob(normalized.jobId);
-        if (individual) {
-          workerLatest =
-            new Date(individual.updatedAt).getTime() >= new Date(normalized.updatedAt).getTime()
-              ? individual
-              : normalized;
+    const jobsDir = resolveDeployJobsDirPath();
+    if (fs.existsSync(jobsDir)) {
+      assertNoReparsePoint(jobsDir, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+      const latestPath = path.join(jobsDir, 'latest_job.json');
+      if (fs.existsSync(latestPath)) {
+        assertNoReparsePoint(latestPath, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+        const raw = JSON.parse(fs.readFileSync(latestPath, 'utf8').replace(/^\uFEFF/, '')) as Record<string, unknown>;
+        const normalized = normalizeJobFromDisk(raw);
+        if (normalized.jobId && normalized.jobId !== 'unknown') {
+          const individual = readPersistentDeployJob(normalized.jobId);
+          if (individual) {
+            workerLatest =
+              new Date(individual.updatedAt).getTime() >= new Date(normalized.updatedAt).getTime()
+                ? individual
+                : normalized;
+          } else {
+            workerLatest = normalized;
+          }
         } else {
           workerLatest = normalized;
         }
-      } else {
-        workerLatest = normalized;
       }
     }
   } catch {
@@ -471,16 +493,20 @@ export function readLatestPersistentDeployJob(): PersistentDeployJob | null {
   }
 
   try {
-    const webLatestPath = getLatestWebSubmissionJobFilePath();
-    if (fs.existsSync(webLatestPath)) {
-      assertNoReparsePoint(webLatestPath, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
-      const raw = JSON.parse(fs.readFileSync(webLatestPath, 'utf8').replace(/^\uFEFF/, '')) as Record<string, unknown>;
-      const normalized = normalizeJobFromDisk(raw);
-      if (normalized.jobId && normalized.jobId !== 'unknown') {
-        const workerOverride = readPersistentDeployJob(normalized.jobId);
-        webLatest = workerOverride || normalized;
-      } else {
-        webLatest = normalized;
+    const webDir = resolveWebSubmissionsDirPath();
+    if (fs.existsSync(webDir)) {
+      assertNoReparsePoint(webDir, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+      const webLatestPath = path.join(webDir, 'latest_job.json');
+      if (fs.existsSync(webLatestPath)) {
+        assertNoReparsePoint(webLatestPath, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+        const raw = JSON.parse(fs.readFileSync(webLatestPath, 'utf8').replace(/^\uFEFF/, '')) as Record<string, unknown>;
+        const normalized = normalizeJobFromDisk(raw);
+        if (normalized.jobId && normalized.jobId !== 'unknown') {
+          const workerOverride = readPersistentDeployJob(normalized.jobId);
+          webLatest = workerOverride || normalized;
+        } else {
+          webLatest = normalized;
+        }
       }
     }
   } catch {
@@ -664,7 +690,23 @@ function evaluateDeployLockFile(lockFilePath: string): EvaluatedLockState {
 }
 
 export function getDeployLockStatus(): DeployLockInfo {
-  const lockFilePath = getDeployLockFilePath();
+  let lockFilePath = '';
+  try {
+    lockFilePath = resolveDeployLockFilePathReadOnly();
+  } catch (err) {
+    if ((err as { code?: string })?.code === 'SYMLINK_OR_JUNCTION_FORBIDDEN') {
+      throw err;
+    }
+    return {
+      locked: false,
+      staleCleaned: false,
+      lockFilePath: '',
+      jobId: null,
+      pid: null,
+      startedAt: null,
+      actorUsername: null,
+    };
+  }
   const evaluated = evaluateDeployLockFile(lockFilePath);
 
   if (evaluated.state === 'MISSING') {
@@ -964,7 +1006,7 @@ export function resolveSnapshotRootDir(snapshotRootDir?: string): string {
     }
     return 'C:\\SamAttDeploySnapshots';
   }
-  return path.join(getDeployJobsDir(), '_snapshots');
+  return path.join(resolveDeployJobsDirPath(), '_snapshots');
 }
 
 export interface LastKnownGoodSnapshotInfo {

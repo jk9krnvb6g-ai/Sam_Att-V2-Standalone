@@ -1261,7 +1261,7 @@ function normalizeDeployStageState(
 
 export function DeploymentTimeline({
   stages,
-  title = 'ขั้นตอนมาตรฐานการอัปเดตและกู้คืนระบบ (SAM-DEV V1.3)',
+  title = 'ขั้นตอนมาตรฐานการอัปเดตและกู้คืนระบบ (SAM-DEV V1.4)',
   subtitle = 'แสดงสถานะตามข้อมูลจริงจากระบบ ไม่มีขั้นตอนอัตโนมัติหรือจำลองความสำเร็จ',
   testId,
 }: {

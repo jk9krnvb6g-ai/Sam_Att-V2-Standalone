@@ -742,7 +742,7 @@ export function DashboardView({
           {/* ROW 2: 5 Executive KPI AnimatedMetricCards (Smart Motion Engine) */}
           <section
             aria-label="ตัวชี้วัดสำคัญประจำช่วงเวลา"
-            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4"
+            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-5 gap-4"
           >
             <AnimatedMetricCard
               label="บุคลากรที่มีตารางเวร"

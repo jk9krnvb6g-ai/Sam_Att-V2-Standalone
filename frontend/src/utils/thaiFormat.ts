@@ -64,13 +64,38 @@ export function formatThaiDate(dateStr?: string | null): string {
 }
 
 /**
- * แปลงสตริงวันและเวลา 'YYYY-MM-DD HH:mm:ss' เป็นรูปแบบภาษาไทยพร้อมเวลา
+ * แปลงสตริงวันและเวลาให้เป็นเวลาประเทศไทย (Asia/Bangkok +07:00)
+ * รองรับทั้งสตริง canonical 'YYYY-MM-DD HH:mm:ss' (ซึ่งเป็นเวลาไทยอยู่แล้ว)
+ * และสตริง ISO ที่มีโซนเวลา เช่น '2026-11-15T10:00:00.000Z' หรือ '+00:00'
  * ตัวอย่างผลลัพธ์: '13 พ.ย. 2569 · 07:50:12 น.'
  */
+export function extractBangkokYmd(tsStr?: string | null): string {
+  if (!tsStr) return '';
+  const raw = tsStr.trim();
+  if (!raw) return '';
+  if (/(Z|[+-]\d{2}:?\d{2})$/i.test(raw)) {
+    const parsed = new Date(raw);
+    if (!Number.isNaN(parsed.getTime())) {
+      return getCurrentBangkokDateParts(parsed).todayYmd;
+    }
+  }
+  return raw.slice(0, 10);
+}
+
 export function formatThaiDateTime(tsStr?: string | null): string {
   if (!tsStr) return '-';
-  const trimmed = tsStr.trim().replace('T', ' ');
-  const [datePart, timePart] = trimmed.split(' ');
+  const raw = tsStr.trim();
+  if (!raw) return '-';
+
+  let normalizedBkk = raw.replace('T', ' ');
+  if (/(Z|[+-]\d{2}:?\d{2})$/i.test(raw)) {
+    const parsed = new Date(raw);
+    if (!Number.isNaN(parsed.getTime())) {
+      normalizedBkk = getCurrentBangkokDateParts(parsed).nowDateTimeBkk;
+    }
+  }
+
+  const [datePart, timePart] = normalizedBkk.split(' ');
   const thaiDate = formatThaiDate(datePart);
   if (!timePart) return thaiDate;
   return `${thaiDate} · ${timePart.slice(0, 8)} น.`;

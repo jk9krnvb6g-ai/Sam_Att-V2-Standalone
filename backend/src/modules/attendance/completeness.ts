@@ -280,7 +280,9 @@ export async function evaluateCompletenessSnapshot(params: {
     }
   }
 
-  // Evaluate raw scans in range: UNMATCHED / CONFLICT / MATCHED unprocessed
+  // Evaluate all actionable raw scans in range without LIMIT 2000 distortion:
+  // Exclude MATCHED scans already linked in attendance_raw_scan_usage so high-volume months (10k–100k+ scans)
+  // are counted 100% accurately while gapItems displayed in the UI stay capped at 500.
   const rawScanRows = await dbQuery<{
     id: number;
     fingle_id: string;
@@ -296,8 +298,12 @@ export async function evaluateCompletenessSnapshot(params: {
      LEFT JOIN raw_scan_mappings rsm ON rsm.raw_scan_id = rs.id
      LEFT JOIN attendance_raw_scan_usage u ON u.raw_scan_id = rs.id
      WHERE rs.canonical_bkk_time >= ? AND rs.canonical_bkk_time <= ?
-     ORDER BY rs.canonical_bkk_time DESC
-     LIMIT 2000`,
+       AND (
+         rsm.mapping_state IS NULL
+         OR UPPER(rsm.mapping_state) IN ('UNMATCHED', 'CONFLICT')
+         OR (UPPER(rsm.mapping_state) = 'MATCHED' AND u.attendance_id IS NULL)
+       )
+     ORDER BY rs.canonical_bkk_time DESC`,
     [`${dateFrom} 00:00:00`, `${dateTo} 23:59:59`]
   );
 

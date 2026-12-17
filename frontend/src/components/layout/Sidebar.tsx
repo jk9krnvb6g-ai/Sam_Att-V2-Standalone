@@ -634,7 +634,7 @@ export function Sidebar({
         aria-label="เมนูนำทางหลัก"
         data-testid="iw-sidebar"
         className={`fixed lg:sticky lg:top-0 lg:h-screen top-0 bottom-0 left-0 z-50 bg-[var(--iw-surface)] border-r border-[var(--iw-border)] flex flex-col shrink-0 transition-[width,transform] duration-200 ease-out ${
-          collapsed ? 'w-[240px] lg:w-[72px]' : 'w-[240px]'
+          collapsed ? 'w-[268px] lg:w-[72px]' : 'w-[268px]'
         } ${mobileOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}`}
       >
         {/* Top Brand Area — 64px aligned with Topbar */}
@@ -779,7 +779,7 @@ export function Sidebar({
                             aria-current={isActive ? 'page' : undefined}
                             onClick={() => handleSelect(item.key)}
                             onKeyDown={(e) => handleNavKeyDown(e, item.key)}
-                            title={collapsed ? `${item.label} — ${item.subLabel}` : item.subLabel}
+                            title={`${item.label} — ${item.subLabel}`}
                             className={`relative w-full flex items-center rounded-lg transition-colors cursor-pointer ${
                               collapsed
                                 ? 'justify-center px-2 py-2.5'
@@ -860,7 +860,7 @@ export function Sidebar({
         >
           {!collapsed && (
             <div className="min-w-0 pl-0.5">
-              <div className="text-[13px] font-semibold text-[var(--iw-text)] truncate">
+              <div className="text-[13px] font-semibold text-[var(--iw-text)] truncate" title={user.displayName}>
                 {user.displayName}
               </div>
               <div className="text-[11.5px] text-[var(--iw-text-secondary)] flex items-center gap-1.5 truncate">

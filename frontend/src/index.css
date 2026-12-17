@@ -3,7 +3,7 @@
 
 /* ============================================================================
  * SAM_ATT V2 — INTELLIGENT WORKSPACE DESIGN SYSTEM (MASTER HOTFIX #02 FINAL)
- * Standard: SAM-DEV V1.3 · Organization: โรงพยาบาลสามชุก (Samchuk Hospital)
+ * Standard: SAM-DEV V1.4 · Organization: โรงพยาบาลสามชุก (Samchuk Hospital)
  * Typography: Noto Sans Thai + Plus Jakarta Sans + IBM Plex Mono (tabular-nums)
  * Theme Policy: Light Mode (default) + Complete Dark Mode + Reduced-Motion Guard
  * ============================================================================ */
@@ -21,6 +21,7 @@
   --iw-bg: #F5F6FA;
   --iw-surface: #FFFFFF;
   --iw-surface-2: #F8F7FC;
+  --iw-surface-subtle: #F8F7FC;
   --iw-surface-hover: #F3EFFA;
   --iw-border: #E6E3ED;
   --iw-border-strong: #D2CBE2;
@@ -31,15 +32,21 @@
 
   /* Accessible Semantic Status Tokens (WCAG AA Foreground Contrast) */
   --iw-success: #14735C;
+  --iw-success-fg: #14735C;
   --iw-success-accent: #19866C;
   --iw-success-soft: #E9F6F2;
   --iw-warning: #9A670E;
+  --iw-warning-fg: #9A670E;
   --iw-warning-accent: #D69A32;
   --iw-warning-soft: #FEF6E6;
   --iw-error: #B33C4A;
   --iw-error-accent: #C54F5C;
   --iw-error-soft: #FDEEEF;
+  --iw-danger: #B33C4A;
+  --iw-danger-soft: #FDEEEF;
+  --iw-danger-fg: #B33C4A;
   --iw-info: #3D62AD;
+  --iw-info-fg: #3D62AD;
   --iw-info-accent: #5278C4;
   --iw-info-soft: #EDF3FC;
 
@@ -121,6 +128,7 @@
   --iw-surface: #182334;
   --iw-surface-elevated: #1B2535;
   --iw-surface-2: #1B2535;
+  --iw-surface-subtle: #1B2535;
   --iw-surface-hover: #223047;
   --iw-border: #26344B;
   --iw-border-strong: #344766;
@@ -135,15 +143,21 @@
   --iw-accent-teal-soft: rgba(90, 219, 178, 0.16);
 
   --iw-success: #5ADBB2;
+  --iw-success-fg: #5ADBB2;
   --iw-success-accent: #38B991;
   --iw-success-soft: rgba(90, 219, 178, 0.14);
   --iw-warning: #F2BA54;
+  --iw-warning-fg: #F2BA54;
   --iw-warning-accent: #E2A63C;
   --iw-warning-soft: rgba(242, 186, 84, 0.14);
   --iw-error: #F37D8B;
   --iw-error-accent: #E26574;
   --iw-error-soft: rgba(243, 125, 139, 0.15);
+  --iw-danger: #F37D8B;
+  --iw-danger-soft: rgba(243, 125, 139, 0.15);
+  --iw-danger-fg: #F37D8B;
   --iw-info: #60CDE9;
+  --iw-info-fg: #60CDE9;
   --iw-info-accent: #45B5D4;
   --iw-info-soft: rgba(96, 205, 233, 0.15);
 
@@ -389,6 +403,7 @@ html[data-motion='reduced'] *::after {
 /* ============================================================================
  * Enterprise Surfaces, Cards & Tables (12px radius, soft 1px border)
  * ============================================================================ */
+@layer components {
 .his-surface,
 .ent-card,
 .iw-card {
@@ -432,6 +447,12 @@ html[data-motion='reduced'] *::after {
   letter-spacing: 0.01em;
 }
 
+.his-table th,
+.his-table td {
+  padding: 0.75rem 1rem;
+  vertical-align: middle;
+}
+
 .his-table tbody tr {
   border-bottom: 1px solid var(--iw-border);
   transition: background-color 140ms ease;
@@ -457,6 +478,14 @@ html[data-motion='reduced'] *::after {
   font-size: 0.875rem;
   line-height: 1.45;
   transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.ent-input-with-icon {
+  padding-left: 2.5rem;
+}
+
+.ent-input-with-trailing-icon {
+  padding-right: 2.75rem;
 }
 
 .ent-input::placeholder {
@@ -657,6 +686,7 @@ html[data-motion='reduced'] *::after {
 .his-tab-underline-btn-active {
   color: var(--iw-primary-deep);
   border-bottom-color: var(--iw-primary);
+}
 }
 
 /* Scrollbars */

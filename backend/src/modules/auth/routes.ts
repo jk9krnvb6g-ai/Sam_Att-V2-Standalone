@@ -20,6 +20,7 @@ import {
   generateTemporaryPassword,
   signJwt,
   computeCsrfToken,
+  getCurrentBangkokDateParts,
   repairThaiMojibakeIfCorrupted,
   type UserRole,
 } from '../../utils/crypto.ts';
@@ -71,7 +72,7 @@ authRouter.post('/auth/login', async (req, res, next) => {
 
     const cfg = loadConfig();
     const rateKey = `login:${username.toLowerCase()}`;
-    const nowIso = new Date().toISOString().slice(0, 19).replace('T', ' ');
+    const nowBkk = getCurrentBangkokDateParts().nowDateTimeBkk;
 
     // Check rate limit lockout
     const rateRows = await dbQuery<{
@@ -82,7 +83,7 @@ authRouter.post('/auth/login', async (req, res, next) => {
       rateKey,
     ]);
 
-    if (rateRows.length > 0 && rateRows[0].locked_until && rateRows[0].locked_until > nowIso) {
+    if (rateRows.length > 0 && rateRows[0].locked_until && rateRows[0].locked_until > nowBkk) {
       await writeAuditLog({
         requestId: req.requestId,
         actorUsername: username,
@@ -124,21 +125,19 @@ authRouter.post('/auth/login', async (req, res, next) => {
       const currentFails = rateRows.length > 0 ? Number(rateRows[0].failed_attempts) + 1 : 1;
       const shouldLock = currentFails >= cfg.auth.rateLimitMaxAttempts;
       const lockedUntil = shouldLock
-        ? new Date(Date.now() + cfg.auth.rateLimitWindowMinutes * 60000)
-            .toISOString()
-            .slice(0, 19)
-            .replace('T', ' ')
+        ? getCurrentBangkokDateParts(new Date(Date.now() + cfg.auth.rateLimitWindowMinutes * 60000))
+            .nowDateTimeBkk
         : null;
 
       if (rateRows.length === 0) {
         await dbExecute(
           'INSERT INTO auth_rate_limits (rate_key, failed_attempts, first_failed_at, locked_until, updated_at) VALUES (?, ?, ?, ?, ?)',
-          [rateKey, currentFails, nowIso, lockedUntil, nowIso]
+          [rateKey, currentFails, nowBkk, lockedUntil, nowBkk]
         );
       } else {
         await dbExecute(
           'UPDATE auth_rate_limits SET failed_attempts = ?, locked_until = ?, updated_at = ? WHERE rate_key = ?',
-          [currentFails, lockedUntil, nowIso, rateKey]
+          [currentFails, lockedUntil, nowBkk, rateKey]
         );
       }
 
@@ -185,7 +184,7 @@ authRouter.post('/auth/login', async (req, res, next) => {
 
     // Clear rate limit on successful login
     await dbExecute('DELETE FROM auth_rate_limits WHERE rate_key = ?', [rateKey]);
-    await dbExecute('UPDATE users SET last_login_at = ? WHERE id = ?', [nowIso, user.id]);
+    await dbExecute('UPDATE users SET last_login_at = ? WHERE id = ?', [nowBkk, user.id]);
 
     const ttlSeconds = cfg.auth.sessionTtlMinutes * 60;
     const { token, jti, expiresAtIso } = signJwt(

@@ -58,11 +58,14 @@ import { useToast } from '../components/common/ToastContext.tsx';
 import { PageHelpAction } from '../components/common/ContextualHelp.tsx';
 import { DeploymentUpdateCenter } from '../components/deployment/DeploymentUpdateCenter.tsx';
 import type { NavViewKey, SidebarUpdateBadge } from '../components/layout/Sidebar.tsx';
-import { formatThaiDateTime } from '../utils/thaiFormat.ts';
+import { extractBangkokYmd, formatThaiDateTime } from '../utils/thaiFormat.ts';
 
 const AUDIT_ACTION_THAI_LABELS: Record<string, string> = {
   AUTH_LOGIN_SUCCESS: 'เข้าสู่ระบบสำเร็จ',
   AUTH_LOGIN_FAILED: 'เข้าสู่ระบบไม่สำเร็จ',
+  AUTH_LOGIN_FAILURE: 'เข้าสู่ระบบไม่สำเร็จ',
+  AUTH_LOGIN_LOCKED: 'ระงับการเข้าสู่ระบบชั่วคราว',
+  AUTH_LOGIN_DISABLED_ACCOUNT: 'บัญชีถูกปิดการใช้งาน',
   AUTH_LOGOUT: 'ออกจากระบบ',
   USER_CREATE: 'สร้างบัญชีผู้ใช้งานใหม่',
   USER_UPDATE: 'แก้ไขบัญชีผู้ใช้งาน',
@@ -295,7 +298,13 @@ function AdminUsersAndAuditViews({
         setUsers(uRes.items || []);
         setPersonnel(pRes.items || []);
       } else if (mode === 'auditLogs') {
-        const qs = new URLSearchParams(logSearch ? { search: logSearch } : {});
+        const qs = new URLSearchParams();
+        if (logSearch.trim()) qs.set('search', logSearch.trim());
+        if (logDateFilter) qs.set('date', logDateFilter);
+        if (logActorFilter) qs.set('actor', logActorFilter);
+        if (logActionFilter) qs.set('action', logActionFilter);
+        if (logResultFilter) qs.set('result', logResultFilter);
+        qs.set('limit', '250');
         const res = await apiRequest(`/system-logs?${qs.toString()}`);
         setAuditLogs(res.items || []);
       } else if (mode === 'deployment') {
@@ -320,7 +329,7 @@ function AdminUsersAndAuditViews({
     } finally {
       setLoading(false);
     }
-  }, [mode, logSearch]);
+  }, [mode, logSearch, logDateFilter, logActorFilter, logActionFilter, logResultFilter]);
 
   useEffect(() => {
     loadData();
@@ -749,7 +758,7 @@ function AdminUsersAndAuditViews({
   const filteredAndSortedLogs = useMemo(() => {
     let list = [...auditLogs];
     if (logDateFilter) {
-      list = list.filter((l) => String(l.created_at || '').slice(0, 10) === logDateFilter);
+      list = list.filter((l) => extractBangkokYmd(l.created_at) === logDateFilter);
     }
     if (logActorFilter) {
       list = list.filter((l) => String(l.actor_username || '') === logActorFilter);
@@ -2045,7 +2054,7 @@ function AdminUsersAndAuditViews({
 
         {/* Comprehensive Audit Filter Bar */}
         <div className="his-surface p-4 space-y-3">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3">
             <div className="relative">
               <Search
                 className="w-4 h-4 text-[#777287] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"

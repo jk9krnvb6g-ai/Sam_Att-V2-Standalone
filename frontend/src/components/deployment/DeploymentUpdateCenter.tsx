@@ -2517,7 +2517,7 @@ export function DeploymentUpdateCenter({
             {/* Module 09: Canonical 9-Stage Thai Update Progress Summary */}
             <div className="pt-2 border-t border-[#E8E4EF] space-y-1.5">
               <div className="text-[12px] font-bold text-[#4E3978]">
-                ลำดับความคืบหน้ามาตรฐาน SAM-DEV V1.3 (9 ขั้นตอน):
+                ลำดับความคืบหน้ามาตรฐาน SAM-DEV V1.4 (9 ขั้นตอน):
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
                 {canonical9Stages.map((stg) => {

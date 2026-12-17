@@ -616,7 +616,7 @@ export function AutomationCenterView({
       <PageHeader
         category="ศูนย์ควบคุมปฏิบัติการอัตโนมัติ"
         title="Intelligent Operations Command Center"
-        subtitle="ควบคุมและติดตามการทำงานระบบอัตโนมัติแบบ Event-Driven Real-Time ภายใต้ขอบเขตความปลอดภัย SAM-DEV V1.3"
+        subtitle="ควบคุมและติดตามการทำงานระบบอัตโนมัติแบบ Event-Driven Real-Time ภายใต้ขอบเขตความปลอดภัย SAM-DEV V1.4"
         meta={
           <LiveStatusIndicator
             state={streamIndicatorState}

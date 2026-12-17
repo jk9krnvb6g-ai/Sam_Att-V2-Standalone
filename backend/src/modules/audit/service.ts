@@ -1,4 +1,5 @@
 import { dbExecute } from '../../database/adapter.ts';
+import { getCurrentBangkokDateParts } from '../../utils/crypto.ts';
 import { appLogger } from '../../utils/logger.ts';
 
 export interface AuditLogInput {
@@ -65,11 +66,12 @@ export async function writeAuditLog(input: AuditLogInput): Promise<void> {
     }
   );
   try {
+    const createdAtBkk = getCurrentBangkokDateParts().nowDateTimeBkk;
     await dbExecute(
       `INSERT INTO audit_logs (
         request_id, actor_username, actor_role, ip_address, action,
-        target_type, target_id, result, error_code, detail_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        target_type, target_id, result, error_code, detail_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         input.requestId || 'req-internal',
         input.actorUsername || 'anonymous',
@@ -81,6 +83,7 @@ export async function writeAuditLog(input: AuditLogInput): Promise<void> {
         input.result,
         input.errorCode ?? null,
         scrubbedDetailJson,
+        createdAtBkk,
       ]
     );
   } catch {
