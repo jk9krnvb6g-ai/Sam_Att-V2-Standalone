@@ -1202,11 +1202,21 @@ function Resolve-SamAttPreferredNodeRuntime {
         [switch]$RequirePrivateRuntime,
         [switch]$AllowLegacySystemRuntime,
         [string]$ExpectedArch = "x64",
+        [string]$ExpectedVersion = "",
         [switch]$VerifyManifest
     )
 
     $privateNodeExe = Join-Path $Paths.RuntimeNodeDir "node.exe"
     $runtimeManifestPath = Join-Path $Paths.RuntimeNodeDir "runtime-manifest.json"
+    $normalizedExpectedVersion = ""
+    if (-not [string]::IsNullOrWhiteSpace($ExpectedVersion)) {
+        $tmpExpectedVer = $ExpectedVersion.Trim()
+        $normalizedExpectedVersion = if ($tmpExpectedVer.StartsWith("v", [System.StringComparison]::OrdinalIgnoreCase)) {
+            "v" + $tmpExpectedVer.Substring(1)
+        } else {
+            "v" + $tmpExpectedVer
+        }
+    }
 
     $candidates = New-Object System.Collections.Generic.List[string]
     if (-not [string]::IsNullOrWhiteSpace($ExplicitNodeExe)) {
@@ -1240,7 +1250,7 @@ function Resolve-SamAttPreferredNodeRuntime {
             continue
         }
 
-        # Verify runtime-manifest.json SHA-256 for private runtime when present or strictly required
+        # Verify runtime-manifest.json SHA-256 (and version/arch metadata when declared) for private runtime
         $manifestVerified = $false
         if ($isPrivate) {
             if (Test-Path -LiteralPath $runtimeManifestPath -PathType Leaf) {
@@ -1257,6 +1267,21 @@ function Resolve-SamAttPreferredNodeRuntime {
                         $lastFailureReason = "PRIVATE_RUNTIME_HASH_MISMATCH"
                         continue
                     }
+                    if (-not [string]::IsNullOrWhiteSpace($normalizedExpectedVersion) -and ($null -ne $rmObj.PSObject.Properties["nodeVersion"]) -and (-not [string]::IsNullOrWhiteSpace([string]$rmObj.nodeVersion))) {
+                        $manifestVer = ([string]$rmObj.nodeVersion).Trim()
+                        if (-not $manifestVer.StartsWith("v", [System.StringComparison]::OrdinalIgnoreCase)) { $manifestVer = "v" + $manifestVer }
+                        if ($manifestVer -ne $normalizedExpectedVersion) {
+                            $lastFailureReason = "RUNTIME_MANIFEST_VERSION_MISMATCH: expected=$normalizedExpectedVersion manifest=$manifestVer"
+                            continue
+                        }
+                    }
+                    if (-not [string]::IsNullOrWhiteSpace($ExpectedArch) -and ($null -ne $rmObj.PSObject.Properties["nodeArch"]) -and (-not [string]::IsNullOrWhiteSpace([string]$rmObj.nodeArch))) {
+                        $manifestArch = ([string]$rmObj.nodeArch).Trim().ToLowerInvariant()
+                        if ($manifestArch -ne $ExpectedArch.ToLowerInvariant()) {
+                            $lastFailureReason = "RUNTIME_MANIFEST_ARCH_MISMATCH: expected=$ExpectedArch manifest=$manifestArch"
+                            continue
+                        }
+                    }
                     $manifestVerified = $true
                 } catch {
                     $lastFailureReason = "RUNTIME_MANIFEST_PARSE_FAILED"
@@ -1269,8 +1294,10 @@ function Resolve-SamAttPreferredNodeRuntime {
         }
 
         try {
+            $global:LASTEXITCODE = 0
             $probeRaw = & $fullCand -p "process.version + '|' + process.arch" 2>$null
             $probeExit = $LASTEXITCODE
+            $global:LASTEXITCODE = 0
             if ($probeExit -ne 0) {
                 $lastFailureReason = "RUNTIME_EXEC_FAILED"
                 continue
@@ -1287,6 +1314,12 @@ function Resolve-SamAttPreferredNodeRuntime {
                 }
             }
 
+            $resolvedVersion = "v$verClean"
+            if (-not [string]::IsNullOrWhiteSpace($normalizedExpectedVersion) -and ($resolvedVersion -ne $normalizedExpectedVersion)) {
+                $lastFailureReason = "RUNTIME_VERSION_MISMATCH: expected=$normalizedExpectedVersion actual=$resolvedVersion"
+                continue
+            }
+
             $major = 0
             if ([int]::TryParse(($verClean.Split('.')[0]), [ref]$major)) {
                 if ($major -ge 22 -and $major -lt 27) {
@@ -1294,7 +1327,7 @@ function Resolve-SamAttPreferredNodeRuntime {
                     return [PSCustomObject]@{
                         Found            = $true
                         ExecutablePath   = $fullCand
-                        Version          = "v$verClean"
+                        Version          = $resolvedVersion
                         Architecture     = $archClean
                         IsPrivate        = $isPrivate
                         SelfContained    = $isPrivate
@@ -1303,10 +1336,11 @@ function Resolve-SamAttPreferredNodeRuntime {
                         FailureReason    = ""
                     }
                 } else {
-                    $lastFailureReason = "RUNTIME_VERSION_UNSUPPORTED: v$verClean"
+                    $lastFailureReason = "RUNTIME_VERSION_UNSUPPORTED: $resolvedVersion"
                 }
             }
         } catch {
+            $global:LASTEXITCODE = 0
             $lastFailureReason = "RUNTIME_PROBE_EXCEPTION: $($_.Exception.Message)"
         }
     }
@@ -2104,12 +2138,17 @@ function Test-SamAttWorkerSecurityBoundary {
         [string]$ServiceAccount = "NT AUTHORITY\NetworkService",
         [string]$NodeExecutablePath = "",
         [switch]$RequireVerifier,
-        [switch]$RequirePrivateRuntime
+        [switch]$RequirePrivateRuntime,
+        [switch]$AllowLegacySystemRuntime,
+        [string]$ExpectedNodeVersion = ""
     )
 
     $violations = New-Object System.Collections.Generic.List[string]
     $checkedPaths = New-Object System.Collections.Generic.List[string]
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    $runtimeConsts = Get-SamAttRuntimeConstants
+    $effExpectedArch = $runtimeConsts.TargetNodeArch
+    $effExpectedVersion = if (-not [string]::IsNullOrWhiteSpace($ExpectedNodeVersion)) { $ExpectedNodeVersion } else { $runtimeConsts.TargetNodeVersion }
 
     $ps51Exe = Join-Path $PSHOME "powershell.exe"
     if (-not (Test-Path -LiteralPath $ps51Exe -PathType Leaf)) {
@@ -2124,7 +2163,7 @@ function Test-SamAttWorkerSecurityBoundary {
     }
 
     # Resolve & verify Node runtime
-    $nodeRes = Resolve-SamAttPreferredNodeRuntime -Paths $Paths -ExplicitNodeExe $NodeExecutablePath -RequirePrivateRuntime:$RequirePrivateRuntime -ExpectedArch "x64" -VerifyManifest:$RequirePrivateRuntime
+    $nodeRes = Resolve-SamAttPreferredNodeRuntime -Paths $Paths -ExplicitNodeExe $NodeExecutablePath -RequirePrivateRuntime:$RequirePrivateRuntime -AllowLegacySystemRuntime:$AllowLegacySystemRuntime -ExpectedArch $effExpectedArch -ExpectedVersion $effExpectedVersion -VerifyManifest:$RequirePrivateRuntime
     if (-not $nodeRes.Found) {
         [void]$violations.Add(("WORKER_NODE_RUNTIME_INVALID: " + $nodeRes.FailureReason))
     } else {
@@ -2244,14 +2283,18 @@ function Test-SamAttWorkerSecurityBoundary {
     }
 
     return [PSCustomObject]@{
-        Passed          = ($violations.Count -eq 0)
-        PowerShellHost  = $ps51Exe
-        NodeExecutable  = $nodeRes.ExecutablePath
-        NodeIsPrivate   = $nodeRes.IsPrivate
-        VerifierPresent = $verifierPresent
-        ServiceSid      = if ($null -ne $svcPrincipal) { $svcPrincipal.SidValue } else { "" }
-        CheckedPaths    = $checkedPaths.ToArray()
-        Violations      = $violations.ToArray()
+        Passed             = ($violations.Count -eq 0)
+        PowerShellHost     = $ps51Exe
+        NodeExecutable     = $nodeRes.ExecutablePath
+        NodeVersion        = $nodeRes.Version
+        NodeArchitecture   = $nodeRes.Architecture
+        NodeIsPrivate      = $nodeRes.IsPrivate
+        NodeComplianceMode = $nodeRes.ComplianceMode
+        RuntimeVerified    = [bool]$nodeRes.Found
+        VerifierPresent    = $verifierPresent
+        ServiceSid         = if ($null -ne $svcPrincipal) { $svcPrincipal.SidValue } else { "" }
+        CheckedPaths       = $checkedPaths.ToArray()
+        Violations         = $violations.ToArray()
     }
 }
 

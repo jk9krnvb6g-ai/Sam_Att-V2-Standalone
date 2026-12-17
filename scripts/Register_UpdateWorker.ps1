@@ -195,6 +195,9 @@ function Get-SamAttScheduledTaskSnapshot {
     }
 }
 
+$runtimeConsts = Get-SamAttRuntimeConstants
+$expectedNodeVersion = $runtimeConsts.TargetNodeVersion
+$expectedNodeArch = $runtimeConsts.TargetNodeArch
 $requirePrivate = (-not $AllowLegacySystemRuntime)
 $stepsExecuted = New-Object System.Collections.Generic.List[string]
 
@@ -212,11 +215,20 @@ $result = [ordered]@{
     powerShellHost           = $ps51Exe
     serviceAccount           = $ServiceAccount
     serviceAccountSid        = ""
+    runtimeVerified          = $false
+    expectedNodeVersion      = $expectedNodeVersion
+    expectedNodeArch         = $expectedNodeArch
     nodeExecutablePath       = ""
+    nodeVersion              = ""
+    nodeArch                 = ""
     nodeIsPrivate            = $false
+    nodeComplianceMode       = "UNAVAILABLE"
     verifierStaged           = $false
     taskRegistered           = $false
+    taskRegistrationPlanned  = $false
     taskState                = "NOT_REGISTERED"
+    securityBoundaryAudited  = $false
+    securityBoundaryPlanned  = $false
     securityBoundaryPassed   = $false
     securityViolations       = @()
     databaseDumpToolFound    = $false
@@ -224,6 +236,7 @@ $result = [ordered]@{
     autoUpdate               = $false
     webUpdateEnabledByScript = $false
     dryRun                   = $isDryRun
+    productionReady          = $false
     stepsExecuted            = @()
     ok                       = $false
 }
@@ -239,7 +252,9 @@ if ($Action -eq "Verify") {
         -Paths $paths `
         -ServiceAccount $ServiceAccount `
         -NodeExecutablePath $NodeExecutablePath `
-        -RequirePrivateRuntime:$requirePrivate
+        -RequirePrivateRuntime:$requirePrivate `
+        -AllowLegacySystemRuntime:$AllowLegacySystemRuntime `
+        -ExpectedNodeVersion $expectedNodeVersion
 
     $taskSnap = Get-SamAttScheduledTaskSnapshot -Name $TaskName
     $dbToolRes = Resolve-SamAttDatabaseToolPath -Paths $paths -ToolKind "Dump"
@@ -254,18 +269,26 @@ if ($Action -eq "Verify") {
         }
     }
 
+    $result.runtimeVerified = [bool]$boundary.RuntimeVerified
     $result.nodeExecutablePath = $boundary.NodeExecutable
+    $result.nodeVersion = $boundary.NodeVersion
+    $result.nodeArch = $boundary.NodeArchitecture
     $result.nodeIsPrivate = $boundary.NodeIsPrivate
+    $result.nodeComplianceMode = $boundary.NodeComplianceMode
     $result.verifierStaged = $boundary.VerifierPresent
+    $result.securityBoundaryAudited = $true
+    $result.securityBoundaryPlanned = $false
     $result.securityBoundaryPassed = $boundary.Passed
     $result.securityViolations = $boundary.Violations
     $result.taskRegistered = $taskSnap.Exists
+    $result.taskRegistrationPlanned = $false
     $result.taskState = $taskSnap.State
     $result.databaseDumpToolFound = $dbToolRes.Found
     $result.databaseDumpToolSource = $dbToolRes.Source
     $result["heartbeatPresent"] = $hbPresent
     $result["heartbeatPath"] = $hbPathFound
     $result["workerRegistrationFileExists"] = (Test-Path -LiteralPath $paths.WorkerRegistrationPath -PathType Leaf)
+    $result.productionReady = ($boundary.Passed -and $boundary.NodeIsPrivate -and $taskSnap.Exists)
     $result.stepsExecuted = @("VERIFY_SECURITY_BOUNDARY", "VERIFY_SCHEDULED_TASK", "VERIFY_DB_TOOL_READINESS")
     $result.ok = $boundary.Passed
 
@@ -317,7 +340,9 @@ if ($Action -eq "Unregister") {
     }
 
     $result.taskRegistered = $false
-    $result.taskState = "UNREGISTERED"
+    $result.taskRegistrationPlanned = $false
+    $result.taskState = if ($isDryRun) { "DRYRUN_UNREGISTER_PLANNED" } else { "UNREGISTERED" }
+    $result.productionReady = $false
     $result.stepsExecuted = $stepsExecuted.ToArray()
     $result.ok = $true
     if ($Json) {
@@ -349,20 +374,25 @@ foreach ($reqSrc in $requiredWorkerSourceCheck) {
     }
 }
 
-# Resolve Node.js runtime (prefers Private Runtime\Node\node.exe with runtime-manifest.json verification)
+# Resolve Node.js runtime (prefers Private Runtime\Node\node.exe with runtime-manifest.json verification; fails closed unless -AllowLegacySystemRuntime is explicitly specified)
 $nodeRes = Resolve-SamAttPreferredNodeRuntime `
     -Paths $paths `
     -ExplicitNodeExe $NodeExecutablePath `
     -RequirePrivateRuntime:$requirePrivate `
     -AllowLegacySystemRuntime:$AllowLegacySystemRuntime `
-    -ExpectedArch "x64" `
+    -ExpectedArch $expectedNodeArch `
+    -ExpectedVersion $expectedNodeVersion `
     -VerifyManifest:$requirePrivate
 
 if (-not $nodeRes.Found) {
     throw ("WORKER_NODE_RUNTIME_MISSING: Could not resolve verified Node.js runtime (" + $nodeRes.FailureReason + ").")
 }
+$result.runtimeVerified = $true
 $result.nodeExecutablePath = $nodeRes.ExecutablePath
+$result.nodeVersion = $nodeRes.Version
+$result.nodeArch = $nodeRes.Architecture
 $result.nodeIsPrivate = $nodeRes.IsPrivate
+$result.nodeComplianceMode = $nodeRes.ComplianceMode
 
 $dbToolAudit = Resolve-SamAttDatabaseToolPath -Paths $paths -ToolKind "Dump"
 $result.databaseDumpToolFound = $dbToolAudit.Found
@@ -376,13 +406,19 @@ if ($isDryRun) {
     if (-not $SkipTaskRegistration) {
         [void]$stepsExecuted.Add(("DRYRUN_PLAN_REGISTER_TASK:" + $TaskName))
     }
-    $result.securityBoundaryPassed = $true
+    $result.securityBoundaryAudited = $false
+    $result.securityBoundaryPlanned = $true
+    $result.securityBoundaryPassed = $false
+    $result.taskRegistered = $false
+    $result.taskRegistrationPlanned = (-not $SkipTaskRegistration)
+    $result.taskState = "DRYRUN_PLANNED"
+    $result.productionReady = $false
     $result.stepsExecuted = $stepsExecuted.ToArray()
     $result.ok = $true
     if ($Json) {
         $result | ConvertTo-Json -Depth 6
     } else {
-        Write-Host ("[DRY-RUN] Register_UpdateWorker (" + $Action + ") planned for '" + $paths.ApplicationRoot + "' using Node='" + $nodeRes.ExecutablePath + "' and SID='" + $servicePrincipal.SidValue + "' (zero mutations).") -ForegroundColor Yellow
+        Write-Host ("[DRY-RUN] Register_UpdateWorker (" + $Action + ") planned for '" + $paths.ApplicationRoot + "' using Node='" + $nodeRes.ExecutablePath + "' (" + $nodeRes.Version + "/" + $nodeRes.Architecture + ", Private=" + $nodeRes.IsPrivate + ") and SID='" + $servicePrincipal.SidValue + "' (SecurityBoundary=PLANNED_NOT_AUDITED, TaskRegistered=false, ProductionReady=false, zero mutations).") -ForegroundColor Yellow
     }
     exit 0
 }
@@ -442,8 +478,12 @@ $boundaryCheck = Test-SamAttWorkerSecurityBoundary `
     -Paths $paths `
     -ServiceAccount $ServiceAccount `
     -NodeExecutablePath $nodeRes.ExecutablePath `
-    -RequirePrivateRuntime:$requirePrivate
+    -RequirePrivateRuntime:$requirePrivate `
+    -AllowLegacySystemRuntime:$AllowLegacySystemRuntime `
+    -ExpectedNodeVersion $expectedNodeVersion
 
+$result.securityBoundaryAudited = $true
+$result.securityBoundaryPlanned = $false
 $result.securityBoundaryPassed = $boundaryCheck.Passed
 $result.securityViolations = $boundaryCheck.Violations
 if (-not $boundaryCheck.Passed) {
@@ -517,12 +557,14 @@ if (-not $SkipTaskRegistration) {
     [void]$stepsExecuted.Add("TASK_REGISTRATION_SKIPPED_BY_SWITCH")
 }
 
+$result.taskRegistrationPlanned = $false
+$result.productionReady = ($boundaryCheck.Passed -and $nodeRes.IsPrivate -and (-not $SkipTaskRegistration) -and $result.taskRegistered)
 $result.stepsExecuted = $stepsExecuted.ToArray()
 $result.ok = $true
 
 if ($Json) {
     $result | ConvertTo-Json -Depth 6
 } else {
-    Write-Host ("[OK] Register_UpdateWorker (" + $Action + ") completed for '" + $paths.ApplicationRoot + "' (TaskRegistered=" + $result.taskRegistered + ", NodeIsPrivate=" + $result.nodeIsPrivate + ", autoUpdate=false, SAM_ATT_WEB_UPDATE_ENABLED unchanged).") -ForegroundColor Green
+    Write-Host ("[OK] Register_UpdateWorker (" + $Action + ") completed for '" + $paths.ApplicationRoot + "' (TaskRegistered=" + $result.taskRegistered + ", NodeIsPrivate=" + $result.nodeIsPrivate + ", ProductionReady=" + $result.productionReady + ", autoUpdate=false, SAM_ATT_WEB_UPDATE_ENABLED unchanged).") -ForegroundColor Green
 }
 exit 0

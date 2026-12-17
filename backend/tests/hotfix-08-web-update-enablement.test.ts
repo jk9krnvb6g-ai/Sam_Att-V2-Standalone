@@ -734,4 +734,36 @@ test('MASTER HOTFIX #08 — Web Update Center Production Enablement', async (t) 
       cleanupEnvVar('SAM_ATT_WORKER_HEARTBEAT_PATH', prevHbPath);
     }
   });
+
+  await t.test('HF08-T08: Register_UpdateWorker runtime resolution & honest DryRun contract (HOTFIX #08.2)', () => {
+    const repoRoot = process.cwd();
+    const regText = fs.readFileSync(path.join(repoRoot, 'scripts/Register_UpdateWorker.ps1'), 'utf8').replace(/\r\n/g, '\n');
+    const rootResText = fs.readFileSync(path.join(repoRoot, 'scripts/RootResolver.ps1'), 'utf8').replace(/\r\n/g, '\n');
+
+    // 1. Strict private runtime contract must never infer legacy fallback from DryRun
+    assert.ok(regText.includes('$requirePrivate = (-not $AllowLegacySystemRuntime)'));
+    assert.equal(/\$requirePrivate\s*=.*DryRun/i.test(regText), false, 'Register_UpdateWorker.ps1 must never relax private runtime requirement during -DryRun');
+    assert.equal(/\$AllowLegacySystemRuntime\s*=\s*\$true/i.test(regText), false, 'Register_UpdateWorker.ps1 must never default AllowLegacySystemRuntime to true');
+    assert.ok(regText.includes('Get-SamAttRuntimeConstants'));
+    assert.ok(regText.includes('-ExpectedArch $expectedNodeArch'));
+    assert.ok(regText.includes('-ExpectedVersion $expectedNodeVersion'));
+
+    // 2. DryRun block must remain strictly read-only and must NEVER fake securityBoundaryPassed = $true or productionReady = $true
+    const dryRunMatch = regText.match(/^if\s*\(\$isDryRun\)\s*\{([\s\S]*?)^\}/m);
+    assert.ok(dryRunMatch && dryRunMatch[1], 'Register_UpdateWorker.ps1 must contain $isDryRun handler');
+    const dryRunBlock = dryRunMatch[1];
+    assert.equal(/\$result\.securityBoundaryPassed\s*=\s*\$true/.test(dryRunBlock), false, 'DryRun must NEVER set securityBoundaryPassed = $true without auditing');
+    assert.ok(dryRunBlock.includes('$result.securityBoundaryAudited = $false'));
+    assert.ok(dryRunBlock.includes('$result.securityBoundaryPlanned = $true'));
+    assert.ok(dryRunBlock.includes('$result.securityBoundaryPassed = $false'));
+    assert.ok(dryRunBlock.includes('$result.productionReady = $false'));
+    assert.ok(dryRunBlock.includes('$result.runtimeVerified = $true') || regText.includes('$result.runtimeVerified = $true'));
+
+    // 3. RootResolver supports ExpectedVersion validation and manifest version/arch validation
+    assert.ok(rootResText.includes('[string]$ExpectedVersion = ""'));
+    assert.ok(rootResText.includes('RUNTIME_VERSION_MISMATCH'));
+    assert.ok(rootResText.includes('RUNTIME_MANIFEST_VERSION_MISMATCH'));
+    assert.ok(rootResText.includes('RUNTIME_MANIFEST_ARCH_MISMATCH'));
+  });
 });
+

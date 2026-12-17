@@ -3379,6 +3379,65 @@ jobs:
       assert.ok(liveCiSrc.includes(token), `scripts/Test_Live_Lifecycle_CI.ps1 missing HOTFIX #07.6.3 token: ${token}`);
     }
   });
+
+  await t.test('37) HOTFIX #08.2 (CI #133/#134): Worker runtime resolution, v26.13.1/x64 enforcement, honest DryRun contract, and pre-package CI gates', () => {
+    const psFiles = [
+      'scripts/RootResolver.ps1',
+      'scripts/Register_UpdateWorker.ps1',
+      'scripts/Build_SamDev_V14_Package_CI.ps1',
+      'scripts/Test_Live_Lifecycle_CI.ps1',
+    ];
+    for (const rel of psFiles) {
+      const rawBuf = fs.readFileSync(path.resolve(repoRoot, rel));
+      assert.equal(rawBuf.length >= 3 && rawBuf[0] === 0xef && rawBuf[1] === 0xbb && rawBuf[2] === 0xbf, false, `${rel} must not contain UTF-8 BOM`);
+      for (let i = 0; i < rawBuf.length; i += 1) {
+        assert.ok(rawBuf[i] <= 0x7f, `${rel} must remain strict 7-bit ASCII (found 0x${rawBuf[i].toString(16)} at ${i})`);
+      }
+      const txt = rawBuf.toString('utf8');
+      assert.equal(txt.includes('::new('), false, `${rel} must remain Windows PowerShell 5.1 compatible (no ::new())`);
+    }
+
+    const ciYmlSrc = fs.readFileSync(path.resolve(repoRoot, '.github/workflows/ci.yml'), 'utf8').replace(/\r\n/g, '\n');
+    const regWorkerSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/Register_UpdateWorker.ps1'), 'utf8').replace(/\r\n/g, '\n');
+    const rootResSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/RootResolver.ps1'), 'utf8').replace(/\r\n/g, '\n');
+    const pkgCiSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/Build_SamDev_V14_Package_CI.ps1'), 'utf8').replace(/\r\n/g, '\n');
+    const liveCiSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/Test_Live_Lifecycle_CI.ps1'), 'utf8').replace(/\r\n/g, '\n');
+
+    // 1. Pre-package Step 16 Register_UpdateWorker.ps1 DryRun MUST explicitly validate v26.13.1|x64 and pass -NodeExecutablePath + -AllowLegacySystemRuntime
+    assert.ok(
+      ciYmlSrc.includes('$ciStep16NodeProbe -ne "v26.13.1|x64"') &&
+        ciYmlSrc.includes('& .\\scripts\\Register_UpdateWorker.ps1 -Action Register -SamAttRoot $dryRunWebRoot -DeploymentsDir $testDeploy -NodeExecutablePath $ciStep16NodeExe -AllowLegacySystemRuntime -SkipTaskRegistration -DryRun -Json') &&
+        ciYmlSrc.includes('REGISTER_WORKER_DRYRUN_CONTRACT_INVALID'),
+      'ci.yml Step 16 pre-package Register_UpdateWorker DryRun must verify v26.13.1|x64 and pass explicit -NodeExecutablePath + -AllowLegacySystemRuntime'
+    );
+
+    // 2. Step 16 must verify strict Register_UpdateWorker.ps1 WITHOUT -AllowLegacySystemRuntime fails closed with WORKER_NODE_RUNTIME_MISSING and creates zero files
+    assert.ok(
+      ciYmlSrc.includes('STRICT_WORKER_PREPKG_CONTRACT_FAILED') &&
+        ciYmlSrc.includes('STRICT_WORKER_RUNTIME_CONTRACT_FAILED') &&
+        ciYmlSrc.includes('WORKER_NODE_RUNTIME_MISSING'),
+      'ci.yml Step 16 must verify strict Register_UpdateWorker.ps1 without private runtime or -AllowLegacySystemRuntime fails closed with WORKER_NODE_RUNTIME_MISSING'
+    );
+
+    // 3. Register_UpdateWorker.ps1 must NEVER set securityBoundaryPassed = $true during DryRun or fake runtime/manifest files
+    const dryRunMatch = regWorkerSrc.match(/^if\s*\(\$isDryRun\)\s*\{([\s\S]*?)^\}/m);
+    assert.ok(dryRunMatch && dryRunMatch[1], 'Register_UpdateWorker.ps1 must contain $isDryRun block');
+    const dryRunBlock = dryRunMatch[1];
+    assert.equal(/\$result\.securityBoundaryPassed\s*=\s*\$true/.test(dryRunBlock), false, 'Register_UpdateWorker.ps1 DryRun must never fake securityBoundaryPassed = $true');
+    assert.ok(dryRunBlock.includes('$result.securityBoundaryAudited = $false'));
+    assert.ok(dryRunBlock.includes('$result.securityBoundaryPlanned = $true'));
+    assert.ok(dryRunBlock.includes('$result.securityBoundaryPassed = $false'));
+    assert.ok(dryRunBlock.includes('$result.productionReady = $false'));
+    assert.equal(/runtime-manifest\.json/i.test(ciYmlSrc.slice(ciYmlSrc.indexOf('Validate Windows PowerShell 5.1 AST'), ciYmlSrc.indexOf('Run Real Windows Production Upgrade Pipeline'))), false, 'Step 16 must not fabricate fake runtime-manifest.json');
+
+    // 4. RootResolver enforces ExpectedVersion / manifest metadata and Test-SamAttWorkerSecurityBoundary checks TargetNodeVersion & TargetNodeArch
+    assert.ok(rootResSrc.includes('RUNTIME_VERSION_MISMATCH') && rootResSrc.includes('RUNTIME_MANIFEST_VERSION_MISMATCH') && rootResSrc.includes('RUNTIME_MANIFEST_ARCH_MISMATCH'));
+    assert.ok(regWorkerSrc.includes('-ExpectedVersion $expectedNodeVersion') && regWorkerSrc.includes('-ExpectedArch $expectedNodeArch'));
+
+    // 5. Post-package Build_SamDev_V14_Package_CI.ps1 and Test_Live_Lifecycle_CI.ps1 enforce self-contained private runtime AND fail-closed missing-runtime Worker checks
+    assert.ok(pkgCiSrc.includes('SAMDEV_V14_EXTRACT_WORKER_DRYRUN_INVALID') && pkgCiSrc.includes('SAMDEV_V14_ISOLATED_WORKER_MISSING_RT_NOT_BLOCKED'));
+    assert.ok(liveCiSrc.includes('HF08-07C') && liveCiSrc.includes('$hf08DryObj.securityBoundaryAudited -eq $false') && liveCiSrc.includes('$hf08DryObj.securityBoundaryPassed -eq $false'));
+  });
 });
 
 

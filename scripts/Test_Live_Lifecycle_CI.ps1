@@ -1030,7 +1030,7 @@ try {
     ) -WorkingDirectory $spaceAppRoot -FailureCode "LIVE_CI_HF08_02_FAILED"
     Assert-LiveCondition ($hf08DryProc.ExitCode -eq 0) ("HF08-02: DryRun Register_UpdateWorker must exit 0 (got " + $hf08DryProc.ExitCode + "): " + $hf08DryProc.StdErr)
     $hf08DryObj = ($hf08DryProc.StdOut | ConvertFrom-Json)
-    Assert-LiveCondition ($hf08DryObj.dryRun -eq $true -and $hf08DryObj.autoUpdate -eq $false -and $hf08DryObj.taskRegistered -eq $false) "HF08-02: DryRun must not register task and must report autoUpdate=false"
+    Assert-LiveCondition ($hf08DryObj.dryRun -eq $true -and $hf08DryObj.autoUpdate -eq $false -and $hf08DryObj.taskRegistered -eq $false -and $hf08DryObj.runtimeVerified -eq $true -and $hf08DryObj.nodeIsPrivate -eq $true -and $hf08DryObj.nodeVersion -eq "v26.13.1" -and $hf08DryObj.nodeArch -eq "x64" -and $hf08DryObj.securityBoundaryAudited -eq $false -and $hf08DryObj.securityBoundaryPlanned -eq $true -and $hf08DryObj.securityBoundaryPassed -eq $false -and $hf08DryObj.productionReady -eq $false) "HF08-02: DryRun must verify private v26.13.1 x64 runtime, mark security boundary planned/not-audited, keep taskRegistered=false, productionReady=false, and autoUpdate=false"
     Write-Host "[PASS] HF08-02: Register_UpdateWorker.ps1 -DryRun validated path with spaces and Private Runtime." -ForegroundColor Green
 
     # HF08-03: Live Register_UpdateWorker.ps1 -Action Register + Verify with SID ACLs and Security Boundary Audit
@@ -1127,6 +1127,12 @@ try {
     Invoke-LiveNegativeExpectFail -TestId "HF08-07B" -ExpectedPattern "DB_TOOL_EXPLICIT_PATH_NOT_FOUND" -Action {
         $null = Resolve-SamAttDatabaseToolPath -ToolKind "Dump" -ExplicitPath (Join-Path $ciLiveRoot "missing-mariadb-dump.exe") -ApplicationRoot $spaceAppRoot
     }
+
+    $hf08MissingRtRoot = Join-Path $ciLiveRoot "hf08_missing_rt_target"
+    Invoke-LiveNegativeExpectFail -TestId "HF08-07C" -ExpectedPattern "WORKER_NODE_RUNTIME_MISSING" -Action {
+        & $hf08RegScript -Action Register -ApplicationRoot $hf08MissingRtRoot -TaskName $hf08TestTaskName -ServiceName $TestServiceName -DryRun
+    }
+    Assert-LiveCondition (-not (Test-Path -LiteralPath $hf08MissingRtRoot)) "HF08-07C: Failed strict DryRun must not create target directory"
 
     # Unapproved / malformed request placed in pending must be rejected by UpdateWorker.ps1 into rejected/
     $hf08BadReqPath = Join-Path $spaceAppRoot "Update\Requests\pending\req_hf08_unapproved.json"

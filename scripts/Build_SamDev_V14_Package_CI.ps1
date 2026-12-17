@@ -720,6 +720,23 @@ try {
     if (Test-Path -LiteralPath $spaceInstallRoot) {
       throw "SAMDEV_V14_ISOLATED_TAMPER_RT_MUTATED_DISK: Tampered-runtime DryRun created $spaceInstallRoot"
     }
+
+    # Verify extracted ZIP runs strict Register_UpdateWorker.ps1 -DryRun against bundled private Runtime\Node\node.exe (NO -AllowLegacySystemRuntime)
+    $extWorkerDryRes = Invoke-SamAttNativeCommand -Executable $WindowsPowerShellExe -Arguments @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $verifyExtractDir "scripts\Register_UpdateWorker.ps1"), "-Action", "Register", "-ApplicationRoot", $verifyExtractDir, "-DryRun", "-Json") -WorkingDirectory $verifyExtractDir -FailureCode "SAMDEV_V14_EXTRACT_WORKER_DRYRUN_FAILED"
+    $extWorkerDryObj = ($extWorkerDryRes.StdOut -join "`n") | ConvertFrom-Json
+    if ((-not $extWorkerDryObj.ok) -or (-not $extWorkerDryObj.dryRun) -or (-not $extWorkerDryObj.runtimeVerified) -or (-not $extWorkerDryObj.nodeIsPrivate) -or ($extWorkerDryObj.nodeVersion -ne "v26.13.1") -or ($extWorkerDryObj.nodeArch -ne "x64") -or $extWorkerDryObj.securityBoundaryAudited -or (-not $extWorkerDryObj.securityBoundaryPlanned) -or $extWorkerDryObj.securityBoundaryPassed -or $extWorkerDryObj.taskRegistered -or $extWorkerDryObj.productionReady -or $extWorkerDryObj.autoUpdate) {
+      throw "SAMDEV_V14_EXTRACT_WORKER_DRYRUN_INVALID: Extracted Register_UpdateWorker.ps1 DryRun must verify private v26.13.1 x64 runtime cleanly without faking securityBoundaryPassed or productionReady: $($extWorkerDryRes.StdOut)"
+    }
+
+    # Regression check: Register_UpdateWorker.ps1 -DryRun without private runtime and without -AllowLegacySystemRuntime fails closed
+    $missingWorkerRtRes = Invoke-SamAttNativeCommand -Executable $WindowsPowerShellExe -Arguments @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $verifyExtractDir "scripts\Register_UpdateWorker.ps1"), "-Action", "Register", "-ApplicationRoot", $spaceInstallRoot, "-SourceRoot", $verifyExtractDir, "-DryRun", "-Json") -WorkingDirectory $verifyExtractDir -AllowNonZeroExit
+    $missingWorkerCombined = $missingWorkerRtRes.StdOut + "`n" + $missingWorkerRtRes.StdErr
+    if ($missingWorkerRtRes.ExitCode -eq 0 -or ($missingWorkerCombined -notmatch 'WORKER_NODE_RUNTIME_MISSING')) {
+      throw "SAMDEV_V14_ISOLATED_WORKER_MISSING_RT_NOT_BLOCKED: Register_UpdateWorker.ps1 without private runtime must fail closed with WORKER_NODE_RUNTIME_MISSING (Exit=$($missingWorkerRtRes.ExitCode)): $missingWorkerCombined"
+    }
+    if (Test-Path -LiteralPath $spaceInstallRoot) {
+      throw "SAMDEV_V14_ISOLATED_WORKER_MISSING_RT_MUTATED_DISK: Missing-runtime Worker DryRun created $spaceInstallRoot"
+    }
     $global:LASTEXITCODE = 0
   } finally {
     $env:PATH = $prevPath2
