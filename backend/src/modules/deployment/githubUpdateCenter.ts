@@ -22,8 +22,7 @@ import {
   type ReleaseManifestStatus,
 } from '../../config/release.ts';
 import type { DetailedMigrationInspection } from '../../database/adapter.ts';
-import { getUpdateWorkerHeartbeatStatus, loadApprovedReleasePolicy } from './releasePolicy.ts';
-import { resolveSnapshotRootDir } from './jobStore.ts';
+import { getUpdateWorkerHeartbeatStatus } from './releasePolicy.ts';
 
 export type UpdateStatus =
   | 'UP_TO_DATE'
@@ -2517,18 +2516,11 @@ export function evaluateDeploymentReadiness(params: {
     });
   }
 
-  // 3. สภาพแวดล้อม Windows Server และสคริปต์ Deployment (รองรับ SAM-DEV V1.4 Unified Update\Engine และ Legacy)
+  // 3. สภาพแวดล้อม Windows Server และสคริปต์ Deployment
   const winPs1 = 'C:\\inetpub\\wwwroot\\Sam_Att\\deployment\\Deploy_Sam_Att.ps1';
   const localPs1 = path.resolve(cwd, 'deployment', 'Deploy_Sam_Att.ps1');
   const migrationPs1 = path.resolve(cwd, 'scripts', 'migration', 'Deploy_Sam_Att.ps1');
-  const unifiedWorkerPs1 = path.join(cfg.paths.samAttRoot, 'Update', 'Engine', 'UpdateWorker.ps1');
-  const unifiedUpdatePs1 = path.join(cfg.paths.samAttRoot, 'scripts', 'Update.ps1');
-  const scriptExists =
-    fs.existsSync(unifiedWorkerPs1) ||
-    fs.existsSync(unifiedUpdatePs1) ||
-    fs.existsSync(winPs1) ||
-    fs.existsSync(localPs1) ||
-    fs.existsSync(migrationPs1);
+  const scriptExists = fs.existsSync(winPs1) || fs.existsSync(localPs1) || fs.existsSync(migrationPs1);
   const osSupported = process.platform === 'win32' || params.hasCustomDeployRunner;
   checks.push({
     id: 'DEPLOY_ENVIRONMENT',
@@ -2536,14 +2528,14 @@ export function evaluateDeploymentReadiness(params: {
     status: scriptExists && osSupported ? 'PASS' : 'FAIL',
     blocking: true,
     detail: !scriptExists
-      ? 'ไม่พบสคริปต์อัปเดต (Update\\Engine\\UpdateWorker.ps1, scripts\\Update.ps1 หรือ scripts\\migration\\Deploy_Sam_Att.ps1)'
+      ? 'ไม่พบไฟล์ deployment/Deploy_Sam_Att.ps1 หรือ scripts/migration/Deploy_Sam_Att.ps1'
       : !osSupported
-        ? `สภาพแวดล้อมปัจจุบันคือ ${process.platform} (การสั่งรัน Update Worker รองรับเฉพาะเครื่อง Windows Server จริงเท่านั้น)`
+        ? `สภาพแวดล้อมปัจจุบันคือ ${process.platform} (การสั่งรัน Deploy_Sam_Att.ps1 รองรับเฉพาะเครื่อง Windows Server จริงเท่านั้น)`
         : 'พบสคริปต์ Safe Deployment ครบถ้วนและพร้อมเรียกทำงานแบบ Non-Interactive',
     remediation: !osSupported
       ? 'บนเครื่อง Preview/Linux สามารถตรวจสอบเวอร์ชันและ Changelog ได้เท่านั้น การอัปเดตจริงต้องทำบน Windows Server ของโรงพยาบาล'
       : !scriptExists
-        ? 'รัน scripts\\Install.ps1 -Mode Repair เพื่อให้ระบบติดตั้งไฟล์ Update\\Engine ครบถ้วน'
+        ? 'ตรวจสอบให้แน่ใจว่าโฟลเดอร์ deployment/ มีไฟล์ Deploy_Sam_Att.ps1 ครบถ้วน'
         : null,
   });
 
@@ -2655,7 +2647,10 @@ export function evaluateDeploymentReadiness(params: {
   }
 
   // 7. นโยบาย Application Snapshot นอก Git Repo และ Isolation Guard
-  const snapshotRoot = resolveSnapshotRootDir();
+  const snapshotRoot =
+    process.env.SAM_ATT_DEPLOY_SNAPSHOT_DIR ||
+    process.env.SAM_ATT_BACKUP_DIR ||
+    'C:\\SamAttDeploySnapshots';
   const snapshotInsideRepo = path.resolve(snapshotRoot).toLowerCase().startsWith(path.resolve(cwd).toLowerCase());
   checks.push({
     id: 'BACKUP_AND_ISOLATION',
@@ -2663,14 +2658,14 @@ export function evaluateDeploymentReadiness(params: {
     status: snapshotInsideRepo ? 'FAIL' : 'PASS',
     blocking: snapshotInsideRepo,
     detail: snapshotInsideRepo
-      ? `พาธสำรอง Application Snapshot (${snapshotRoot}) อยู่ภายในโฟลเดอร์แอปพลิเคชันซึ่งผิดนโยบายความปลอดภัย`
-      : `สำรองไฟล์ dist/ และ Manifest ของ Application ที่ ${snapshotRoot} ก่อนสลับเวอร์ชัน โดยไม่ยุ่งเกี่ยวกับฐานข้อมูล ${cfg.samAttDb.database} และไม่กระทบระบบอื่น`,
+      ? `พาธสำรอง Application Snapshot (${snapshotRoot}) อยู่ภายใน Git Repository ซึ่งผิดนโยบายความปลอดภัย`
+      : `สำรองไฟล์ dist/ และ Manifest ของ Application ที่ ${snapshotRoot} ก่อนสลับเวอร์ชัน โดยไม่ยุ่งเกี่ยวกับฐานข้อมูล ${cfg.samAttDb.database} และไม่กระทบ Procurement / iisreset`,
     remediation: snapshotInsideRepo
-      ? 'ตั้งค่า SAM_ATT_BACKUP_DIR หรือ SAM_ATT_DEPLOY_SNAPSHOT_DIR ให้อยู่นอกโฟลเดอร์ App เช่น <ApplicationRoot>\\Backups'
+      ? 'ตั้งค่า SAM_ATT_DEPLOY_SNAPSHOT_DIR ให้อยู่นอกโฟลเดอร์โปรเจกต์ เช่น C:\\SamAttDeploySnapshots'
       : null,
   });
 
-  // 8. สถานะ Web Update Gate (SAM-DEV V1.4: Fail-Closed จนกว่าผู้ดูแลจะเปิดใช้งานอย่างชัดเจน)
+  // 8. สถานะ Web Update Gate (SAM-DEV V1.2: Fail-Closed จนกว่าจะผ่าน Security & Recovery Acceptance)
   const webEnabled = isWebUpdateEnabled();
   checks.push({
     id: 'WEB_UPDATE_GATE',
@@ -2679,53 +2674,17 @@ export function evaluateDeploymentReadiness(params: {
     blocking: !webEnabled,
     detail: webEnabled
       ? 'เปิดใช้งาน Web Update Queue ที่ผ่าน Isolated Staging & Worker Approval Policy แล้ว'
-      : 'ระงับการสั่งอัปเดตและ Rollback ผ่านหน้าเว็บไว้ตามค่าเริ่มต้น (SAM_ATT_WEB_UPDATE_ENABLED=false) — ใช้ scripts\\Update.ps1 หรือเปิดใช้งานหลังตรวจรับ Worker',
+      : 'ระงับการสั่งอัปเดตและ Rollback ผ่านหน้าเว็บไว้ชั่วคราว (SAM_ATT_WEB_UPDATE_ENABLED=false) จนกว่าจะผ่านการตรวจรับ Security & Recovery Acceptance — ใช้ Update.ps1 บนเซิร์ฟเวอร์แทน',
     remediation: webEnabled
       ? null
-      : 'รัน Manual Update Fallback บน Windows Server: .\\scripts\\Update.ps1 (หรือเปิด SAM_ATT_WEB_UPDATE_ENABLED=true ใน Config\\.env หลังลงทะเบียนและทดสอบ Update Worker ผ่านแล้ว)',
+      : 'รัน Manual Update Fallback บน Windows Server: .\\Update.ps1 หรือ .\\Update.ps1 -Rollback (หลังผ่านตรวจรับแล้วจึงตั้ง SAM_ATT_WEB_UPDATE_ENABLED=true)',
   });
 
-  // 8b. ตรวจสอบนโยบาย approved-releases.json ใน Update\Policy (autoUpdate ต้องเป็น false เสมอ)
-  const policyStatus = loadApprovedReleasePolicy(cwd);
-  if (!policyStatus.policyValid) {
-    checks.push({
-      id: 'APPROVED_RELEASE_POLICY',
-      label: 'นโยบายรุ่นที่ผ่านการอนุมัติ (Update\\Policy\\approved-releases.json)',
-      status: 'FAIL',
-      blocking: true,
-      detail: policyStatus.policyError || `ไฟล์นโยบาย ${policyStatus.policyPath} ไม่ถูกต้อง`,
-      remediation:
-        'แก้ไขไฟล์ Update\\Policy\\approved-releases.json ด้วยสิทธิ์ Administrator ให้ถูกต้องและคงค่า autoUpdate=false เสมอ',
-    });
-  } else if (!policyStatus.policyPresent || policyStatus.policy.approvedReleases.length === 0) {
-    checks.push({
-      id: 'APPROVED_RELEASE_POLICY',
-      label: 'นโยบายรุ่นที่ผ่านการอนุมัติ (Update\\Policy\\approved-releases.json)',
-      status: 'WARN',
-      blocking: false,
-      detail: !policyStatus.policyPresent
-        ? `ยังไม่พบไฟล์ ${policyStatus.policyPath} (autoUpdate=false · ยังไม่มีรายการรุ่นที่อนุมัติ)`
-        : `พบไฟล์ ${policyStatus.policyPath} (autoUpdate=false) แต่ยังไม่มีรายการรุ่นที่อนุมัติใน approvedReleases`,
-      remediation:
-        'เพิ่มรายการรุ่นที่ตรวจสอบ SHA-256 และ Commit SHA แล้วใน Update\\Policy\\approved-releases.json ด้วยสิทธิ์ Administrator ก่อนสั่งอัปเดต',
-    });
-  } else {
-    checks.push({
-      id: 'APPROVED_RELEASE_POLICY',
-      label: 'นโยบายรุ่นที่ผ่านการอนุมัติ (Update\\Policy\\approved-releases.json)',
-      status: 'PASS',
-      blocking: false,
-      detail: `ตรวจสอบนโยบายสำเร็จ (${policyStatus.policy.approvedReleases.length} รุ่นที่อนุมัติ · autoUpdate=false · ${policyStatus.policyPath})`,
-      remediation: null,
-    });
-  }
-
-  // 9. สถานะ Independent Update Worker Heartbeat (HOTFIX #08: รายงานความจริงจากไฟล์/Task/Heartbeat เท่านั้น)
+  // 9. สถานะ Independent Update Worker Heartbeat (HF23-13: SamAttUpdateWorker availability & interrupted job check)
   const workerHb = getUpdateWorkerHeartbeatStatus();
   const requireOnlineWorker =
     webEnabled &&
     (process.platform === 'win32' ||
-      cfg.nodeEnv === 'production' ||
       process.env.SAM_ATT_REQUIRE_WORKER_HEARTBEAT === 'true' ||
       fs.existsSync(workerHb.heartbeatPath) ||
       workerHb.interruptedProcessingCount > 0);
@@ -2737,7 +2696,7 @@ export function evaluateDeploymentReadiness(params: {
       blocking: true,
       detail: `ตรวจพบคำขอที่ถูกขัดจังหวะค้างอยู่ใน processing/ (${workerHb.interruptedProcessingCount} รายการ) — ต้องให้ Worker หรือผู้ดูแลระบบกู้คืนก่อน`,
       remediation:
-        'รันสคริปต์ .\\Update\\Engine\\UpdateWorker.ps1 -SingleRun หรือตรวจสอบสถานะด้วย .\\scripts\\Register_UpdateWorker.ps1 -Action Verify',
+        'รันสคริปต์ .\\scripts\\UpdateWorker.ps1 -SingleRun หรือตรวจสอบสถานะด้วย .\\Check.bat เพื่อกู้คืนคำขอที่ค้าง',
     });
   } else if (requireOnlineWorker && !workerHb.workerOnline) {
     checks.push({
@@ -2747,7 +2706,7 @@ export function evaluateDeploymentReadiness(params: {
       blocking: true,
       detail: `Update Worker (SamAttUpdateWorker) ไม่พร้อมทำงาน (${workerHb.reasonCode}: ${workerHb.messageThai})`,
       remediation:
-        'ลงทะเบียนและตรวจสอบ Worker ด้วย .\\scripts\\Register_UpdateWorker.ps1 -Action Register และ -Action Verify บน Windows Server',
+        'ลงทะเบียนและเริ่มการทำงานของ Worker บน Windows Server ด้วย .\\scripts\\Register_UpdateWorker.ps1 หรือใช้วิธี Manual Update (.\\Update.bat)',
     });
   } else {
     checks.push({
@@ -2757,10 +2716,8 @@ export function evaluateDeploymentReadiness(params: {
       blocking: false,
       detail: workerHb.workerOnline
         ? `Update Worker ออนไลน์ (${workerHb.taskName} · Heartbeat ล่าสุด ${workerHb.ageSeconds ?? 0} วินาทีก่อน)`
-        : `${workerHb.reasonCode}: ${workerHb.messageThai}`,
-      remediation: workerHb.workerOnline
-        ? null
-        : 'ลงทะเบียนและเริ่มการทำงานของ Worker ด้วย .\\scripts\\Register_UpdateWorker.ps1 -Action Register บน Windows Server',
+        : 'ทำงานในโหมด Manual / Queue-Only (Worker จะประมวลผลตามรอบ Scheduled Task หรือเมื่อสั่งรัน)',
+      remediation: null,
     });
   }
 

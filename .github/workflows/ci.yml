@@ -1107,34 +1107,8 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "scripts\migration\Deploy_Sam_Att.ps1 -DryRun failed" }
             & .\scripts\UpdateWorker.ps1 -SamAttRoot $dryRunWebRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -DryRun
             if ($LASTEXITCODE -ne 0) { throw "scripts\UpdateWorker.ps1 -DryRun failed" }
-            $ciStep16NodeCmd = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-            if ($null -eq $ciStep16NodeCmd) { $ciStep16NodeCmd = Get-Command node -ErrorAction SilentlyContinue | Select-Object -First 1 }
-            if ($null -eq $ciStep16NodeCmd -or [string]::IsNullOrWhiteSpace($ciStep16NodeCmd.Source)) {
-              throw "CI_NODE_NOT_FOUND: Unable to resolve Node.js executable in Step 16."
-            }
-            $ciStep16NodeExe = [System.IO.Path]::GetFullPath($ciStep16NodeCmd.Source)
-            $ciStep16NodeProbeRaw = (& $ciStep16NodeExe -p "process.version + '|' + process.arch")
-            if ($LASTEXITCODE -ne 0) { throw "CI_NODE_PROBE_FAILED: Unable to probe Node.js runtime at '$ciStep16NodeExe'." }
-            $ciStep16NodeProbe = ([string]($ciStep16NodeProbeRaw | Select-Object -Last 1)).Trim()
-            if ($ciStep16NodeProbe -ne "v26.13.1|x64") {
-              throw "CI_NODE_VERSION_ARCH_MISMATCH: Expected 'v26.13.1|x64' at '$ciStep16NodeExe', got '$ciStep16NodeProbe'."
-            }
-            $regWorkerDryOut = & .\scripts\Register_UpdateWorker.ps1 -Action Register -SamAttRoot $dryRunWebRoot -DeploymentsDir $testDeploy -NodeExecutablePath $ciStep16NodeExe -AllowLegacySystemRuntime -SkipTaskRegistration -DryRun -Json
+            & .\scripts\Register_UpdateWorker.ps1 -SamAttRoot $dryRunWebRoot -DeploymentsDir $testDeploy -DryRun
             if ($LASTEXITCODE -ne 0) { throw "scripts\Register_UpdateWorker.ps1 -DryRun failed" }
-            $regWorkerDryObj = ($regWorkerDryOut -join "`n") | ConvertFrom-Json
-            if ((-not $regWorkerDryObj.ok) -or (-not $regWorkerDryObj.dryRun) -or (-not $regWorkerDryObj.runtimeVerified) -or ($regWorkerDryObj.nodeVersion -ne "v26.13.1") -or ($regWorkerDryObj.nodeArch -ne "x64") -or $regWorkerDryObj.nodeIsPrivate -or $regWorkerDryObj.securityBoundaryPassed -or $regWorkerDryObj.securityBoundaryAudited -or (-not $regWorkerDryObj.securityBoundaryPlanned) -or $regWorkerDryObj.taskRegistered -or $regWorkerDryObj.productionReady -or $regWorkerDryObj.autoUpdate) {
-              throw "REGISTER_WORKER_DRYRUN_CONTRACT_INVALID: Unexpected pre-package Register_UpdateWorker -DryRun output: $($regWorkerDryOut -join ' ')"
-            }
-            $strictPrePkgWorkerBlocked = $false
-            try {
-              & .\scripts\Register_UpdateWorker.ps1 -Action Register -SamAttRoot $dryRunWebRoot -DeploymentsDir $testDeploy -DryRun | Out-Null
-            } catch {
-              if ($_.Exception.Message -match "WORKER_NODE_RUNTIME_MISSING") { $strictPrePkgWorkerBlocked = $true }
-            }
-            $global:LASTEXITCODE = 0
-            if (-not $strictPrePkgWorkerBlocked) {
-              throw "STRICT_WORKER_PREPKG_CONTRACT_FAILED: Register_UpdateWorker.ps1 -DryRun without -AllowLegacySystemRuntime or private runtime must fail closed with WORKER_NODE_RUNTIME_MISSING"
-            }
 
             # 1b. Direct powershell.exe -File DryRun verification for unified scripts\ and migration scripts
             powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PWD "scripts\Update.ps1") -SamAttRoot $dryRunWebRoot -BackupRootDir $testBackup -DeploymentsDir $testDeploy -TargetCommit $testCommitSha -ApprovedReleaseId $testReleaseId -ApprovedReleasesPath $testPolicyPath -DryRun
@@ -1862,13 +1836,6 @@ jobs:
           }
           if (Test-Path -LiteralPath $v14DryRoot) {
             throw "SAM-DEV V1.4 strict missing-runtime DryRun must not create '$v14DryRoot' on disk."
-          }
-          $strictWorkerRtRes = Invoke-SamAttNativeCommand -Executable (Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe") -Arguments @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $PWD "scripts\Register_UpdateWorker.ps1"), "-Action", "Register", "-ApplicationRoot", $v14DryRoot, "-DryRun", "-Json") -WorkingDirectory $PWD.Path -AllowNonZeroExit
-          if ($strictWorkerRtRes.ExitCode -eq 0 -or (($strictWorkerRtRes.StdOut + "`n" + $strictWorkerRtRes.StdErr) -notmatch 'WORKER_NODE_RUNTIME_MISSING')) {
-            throw "STRICT_WORKER_RUNTIME_CONTRACT_FAILED: Register_UpdateWorker.ps1 without private runtime or -AllowLegacySystemRuntime must fail closed with WORKER_NODE_RUNTIME_MISSING (Exit=$($strictWorkerRtRes.ExitCode)): $($strictWorkerRtRes.StdOut) $($strictWorkerRtRes.StdErr)"
-          }
-          if (Test-Path -LiteralPath $v14DryRoot) {
-            throw "SAM-DEV V1.4 strict missing-runtime Worker DryRun must not create '$v14DryRoot' on disk."
           }
           $global:LASTEXITCODE = 0
           if ($LASTEXITCODE -ne 0) {

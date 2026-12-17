@@ -374,19 +374,6 @@ try {
         }
     }
 
-    # 11b. Stage trusted Update Worker files & verifier into Update\Engine (does NOT register Scheduled Task or enable SAM_ATT_WEB_UPDATE_ENABLED)
-    if (Test-Path -LiteralPath (Join-Path $dstScriptsDir "UpdateWorker.ps1") -PathType Leaf) {
-        $engineSyncSource = if (Test-Path -LiteralPath (Join-Path $resolvedSource "scripts\UpdateWorker.ps1") -PathType Leaf) { $resolvedSource } else { $paths.ApplicationRoot }
-        $engineSync = Sync-SamAttUpdateEngineFiles -Paths $paths -SourceRoot $engineSyncSource
-        [void]$stepsList.Add("SyncUpdateEngine($($engineSync.CopiedFilesCount) files, Verifier=$($engineSync.VerifierStaged))")
-        if ((-not $AllowLegacySystemRuntime) -and (-not $engineSync.VerifierStaged)) {
-            $missingVerText = if ($null -ne $engineSync.VerifierMissing -and $engineSync.VerifierMissing.Count -gt 0) { ($engineSync.VerifierMissing -join ", ") } else { "Update\Engine\verifier incomplete" }
-            throw ("UPDATE_VERIFIER_STAGING_FAILED: Install failed to stage complete Update\Engine\verifier: " + $missingVerText)
-        }
-    } elseif (-not $AllowLegacySystemRuntime) {
-        throw "UPDATE_VERIFIER_STAGING_FAILED: Install failed to stage Update\Engine: required source scripts\UpdateWorker.ps1 not found."
-    }
-
     # 12. Render WinSW Service XML + executable
     $svcTemplate = Join-Path $resolvedSource "Config\winsw-sam-att.template.xml"
     if (-not (Test-Path -LiteralPath $svcTemplate -PathType Leaf)) {

@@ -89,7 +89,6 @@ export interface ReplayLedgerEntry {
 
 export interface UpdateWorkerHeartbeatRecord {
   schemaVersion: 1;
-  architectureStandard?: string;
   serviceName: string;
   workerStatus: 'ONLINE' | 'BUSY' | 'OFFLINE' | 'ERROR';
   lastHeartbeatAt: string;
@@ -97,12 +96,6 @@ export interface UpdateWorkerHeartbeatRecord {
   activeJobId: string | null;
   activeRequestId: string | null;
   message?: string | null;
-  applicationRoot?: string | null;
-  workerScriptPath?: string | null;
-  lastExecutionResult?: string | null;
-  policyValid?: boolean | null;
-  autoUpdate?: boolean | null;
-  securityBoundaryOk?: boolean | null;
 }
 
 export interface UpdateWorkerHeartbeatStatus {
@@ -119,14 +112,6 @@ export interface UpdateWorkerHeartbeatStatus {
   taskName: string;
   reasonCode: string;
   messageThai: string;
-  workerFilesPresent: boolean;
-  workerScriptPath: string | null;
-  taskRegistered: boolean | null;
-  registrationStatePath: string | null;
-  lastExecutionResult: string | null;
-  securityBoundaryOk: boolean | null;
-  policyValid: boolean | null;
-  architectureStandard: string;
 }
 
 export const MAX_PENDING_QUEUE_SIZE = 5;
@@ -228,58 +213,13 @@ export function resolveApprovedReleasesPolicyPath(cwd: string = process.cwd()): 
   if (custom) {
     return path.resolve(custom);
   }
-
-  const explicitPolicyDir = process.env.SAM_ATT_UPDATE_POLICY_DIR?.trim();
-  if (explicitPolicyDir) {
-    return path.join(path.resolve(explicitPolicyDir), 'approved-releases.json');
-  }
-
-  const joinPathFor = (baseDir: string, ...parts: string[]): string =>
-    /^[A-Za-z]:\\/.test(baseDir) ? path.win32.join(baseDir, ...parts) : path.join(baseDir, ...parts);
-
-  const envDeployDir = process.env.SAM_ATT_DEPLOYMENTS_DIR?.trim();
-  if (envDeployDir) {
-    const unifiedPolicyPath = joinPathFor(envDeployDir, 'Policy', 'approved-releases.json');
-    if (fs.existsSync(unifiedPolicyPath)) {
-      return unifiedPolicyPath;
-    }
-    const directPolicyPath = joinPathFor(envDeployDir, 'approved-releases.json');
-    if (fs.existsSync(directPolicyPath)) {
-      return directPolicyPath;
-    }
-    if (process.env.SAM_ATT_UNIFIED_ROOT === 'true' || /[\\/]Update$/i.test(envDeployDir)) {
-      return unifiedPolicyPath;
-    }
-  }
-
-  const envRoot = process.env.SAM_ATT_ROOT?.trim();
-  if (envRoot) {
-    const rootPolicyPath = joinPathFor(envRoot, 'Update', 'Policy', 'approved-releases.json');
-    if (fs.existsSync(rootPolicyPath) || process.env.SAM_ATT_UNIFIED_ROOT === 'true') {
-      return rootPolicyPath;
-    }
-  }
-
   if (!isAutomatedTestRuntime()) {
-    const cfg = loadConfig();
-    const unifiedFromCfg = joinPathFor(cfg.paths.deploymentsDir, 'Policy', 'approved-releases.json');
-    if (fs.existsSync(unifiedFromCfg)) {
-      return unifiedFromCfg;
-    }
-    const rootFromCfg = joinPathFor(cfg.paths.samAttRoot, 'Update', 'Policy', 'approved-releases.json');
-    if (fs.existsSync(rootFromCfg)) {
-      return rootFromCfg;
-    }
-    const prodDeployDir = envDeployDir || DEFAULT_PRODUCTION_DEPLOYMENTS_DIR;
-    const prodPolicyPath = joinPathFor(prodDeployDir, 'approved-releases.json');
+    const prodDeployDir = process.env.SAM_ATT_DEPLOYMENTS_DIR?.trim() || DEFAULT_PRODUCTION_DEPLOYMENTS_DIR;
+    const prodPolicyPath = path.join(prodDeployDir, 'approved-releases.json');
     if (fs.existsSync(prodPolicyPath)) {
       return prodPolicyPath;
     }
-    if (/[\\/]Update$/i.test(cfg.paths.deploymentsDir)) {
-      return unifiedFromCfg;
-    }
   }
-
   return path.join(cwd, 'approved-releases.json');
 }
 
@@ -602,117 +542,7 @@ export function resolveWorkerHeartbeatPath(): string {
     return path.resolve(custom);
   }
   const reqBase = resolveDeployRequestsBaseDir();
-  const updateStateHbPath = path.join(path.dirname(reqBase), 'state', 'worker_heartbeat.json');
-
-  const candidates: string[] = [updateStateHbPath];
-  const envRoot = process.env.SAM_ATT_ROOT?.trim();
-  if (envRoot) {
-    const rootStateHb = path.join(path.resolve(envRoot), 'State', 'worker_heartbeat.json');
-    if (!candidates.includes(rootStateHb)) {
-      candidates.push(rootStateHb);
-    }
-  }
-  if (!isAutomatedTestRuntime()) {
-    const cfg = loadConfig();
-    const cfgStateHb = path.join(cfg.paths.samAttRoot, 'State', 'worker_heartbeat.json');
-    if (!candidates.includes(cfgStateHb)) {
-      candidates.push(cfgStateHb);
-    }
-  }
-
-  const existing = candidates
-    .filter((candidate) => {
-      try {
-        return fs.existsSync(candidate);
-      } catch {
-        return false;
-      }
-    })
-    .map((candidate) => {
-      try {
-        return { candidate, mtimeMs: fs.statSync(candidate).mtimeMs };
-      } catch {
-        return { candidate, mtimeMs: 0 };
-      }
-    })
-    .sort((a, b) => b.mtimeMs - a.mtimeMs);
-
-  if (existing.length > 0) {
-    return existing[0].candidate;
-  }
-  return updateStateHbPath;
-}
-
-function inspectWorkerEvidencePaths(reqBase: string): {
-  workerFilesPresent: boolean;
-  workerScriptPath: string | null;
-  taskRegistered: boolean | null;
-  registrationStatePath: string | null;
-} {
-  const updateDir = path.dirname(reqBase);
-  const envRoot = process.env.SAM_ATT_ROOT?.trim();
-  const scriptCandidates: string[] = [
-    path.join(updateDir, 'Engine', 'UpdateWorker.ps1'),
-    path.join(updateDir, 'worker', 'UpdateWorker.ps1'),
-  ];
-  if (envRoot) {
-    scriptCandidates.unshift(path.join(path.resolve(envRoot), 'Update', 'Engine', 'UpdateWorker.ps1'));
-  } else if (!isAutomatedTestRuntime()) {
-    const cfg = loadConfig();
-    scriptCandidates.unshift(path.join(cfg.paths.samAttRoot, 'Update', 'Engine', 'UpdateWorker.ps1'));
-  }
-
-  let workerScriptPath: string | null = null;
-  let workerFilesPresent = false;
-  for (const candidate of scriptCandidates) {
-    try {
-      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-        workerScriptPath = candidate;
-        workerFilesPresent = true;
-        break;
-      }
-    } catch {
-      // ignore inaccessible candidate
-    }
-  }
-  if (!workerScriptPath && scriptCandidates.length > 0) {
-    workerScriptPath = scriptCandidates[0];
-  }
-
-  const regCandidates: string[] = [];
-  if (envRoot) {
-    regCandidates.push(path.join(path.resolve(envRoot), 'State', 'worker-registration.json'));
-  } else if (!isAutomatedTestRuntime()) {
-    const cfg = loadConfig();
-    regCandidates.push(path.join(cfg.paths.samAttRoot, 'State', 'worker-registration.json'));
-  }
-  regCandidates.push(path.join(updateDir, 'state', 'worker-registration.json'));
-
-  let registrationStatePath: string | null = regCandidates[0] || null;
-  let taskRegistered: boolean | null = null;
-  for (const regCandidate of regCandidates) {
-    try {
-      if (fs.existsSync(regCandidate) && fs.statSync(regCandidate).isFile()) {
-        registrationStatePath = regCandidate;
-        const parsed = JSON.parse(fs.readFileSync(regCandidate, 'utf8').replace(/^\uFEFF/, '')) as {
-          registered?: unknown;
-        };
-        if (typeof parsed.registered === 'boolean') {
-          taskRegistered = parsed.registered;
-        }
-        break;
-      }
-    } catch {
-      // ignore parse failure and continue
-    }
-  }
-
-  return {
-    workerFilesPresent,
-    workerScriptPath,
-    taskRegistered,
-    registrationStatePath,
-  };
+  return path.join(path.dirname(reqBase), 'state', 'worker_heartbeat.json');
 }
 
 export function writeUpdateWorkerHeartbeat(input: {
@@ -722,9 +552,6 @@ export function writeUpdateWorkerHeartbeat(input: {
   message?: string | null;
   pid?: number;
   heartbeatAt?: string;
-  lastExecutionResult?: string | null;
-  securityBoundaryOk?: boolean | null;
-  policyValid?: boolean | null;
 }): UpdateWorkerHeartbeatRecord {
   const hbPath = resolveWorkerHeartbeatPath();
   const hbDir = path.dirname(hbPath);
@@ -734,7 +561,6 @@ export function writeUpdateWorkerHeartbeat(input: {
   assertNoReparsePoint(hbDir, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
   const record: UpdateWorkerHeartbeatRecord = {
     schemaVersion: 1,
-    architectureStandard: 'SAM-DEV V1.4',
     serviceName: 'SamAttUpdateWorker',
     workerStatus: input.workerStatus,
     lastHeartbeatAt: input.heartbeatAt || new Date().toISOString(),
@@ -742,9 +568,6 @@ export function writeUpdateWorkerHeartbeat(input: {
     activeJobId: input.activeJobId ?? null,
     activeRequestId: input.activeRequestId ?? null,
     message: input.message ?? null,
-    lastExecutionResult: input.lastExecutionResult ?? null,
-    securityBoundaryOk: input.securityBoundaryOk ?? null,
-    policyValid: input.policyValid ?? null,
   };
   const tmpPath = `${hbPath}.${process.pid}.${Date.now()}.tmp`;
   fs.writeFileSync(tmpPath, JSON.stringify(record, null, 2) + '\n', 'utf8');
@@ -758,7 +581,6 @@ export function getUpdateWorkerHeartbeatStatus(options?: {
   const hbPath = resolveWorkerHeartbeatPath();
   const maxAgeMs = options?.maxAgeMs ?? DEFAULT_WORKER_HEARTBEAT_TTL_MS;
   const reqBase = resolveDeployRequestsBaseDir();
-  const evidence = inspectWorkerEvidencePaths(reqBase);
   const processingDir = path.join(reqBase, 'processing');
   let interruptedProcessingCount = 0;
   try {
@@ -772,28 +594,15 @@ export function getUpdateWorkerHeartbeatStatus(options?: {
   }
 
   if (!fs.existsSync(hbPath)) {
-    let reasonCode = 'WORKER_HEARTBEAT_MISSING';
-    let detailMsg =
-      'ไม่พบไฟล์ Heartbeat ของ SamAttUpdateWorker — Worker ยังไม่เคยรันหรือยังไม่ได้ลงทะเบียน Scheduled Task';
-
-    if (!evidence.workerFilesPresent) {
-      reasonCode = 'WORKER_FILES_MISSING';
-      detailMsg =
-        'ไม่พบไฟล์ SamAttUpdateWorker ใน Update\\Engine (UpdateWorker.ps1 สูญหาย) — กรุณารัน Repair Install ก่อนลงทะเบียน Worker';
-    } else if (evidence.taskRegistered !== true) {
-      reasonCode = 'WORKER_TASK_NOT_REGISTERED';
-      detailMsg =
-        'พบไฟล์ Worker แล้ว แต่ยังไม่ได้ลงทะเบียน Scheduled Task SamAttUpdateWorker — กรุณารัน scripts\\Register_UpdateWorker.ps1 -Action Register';
-    } else if (process.env.SAM_ATT_REQUIRE_WORKER_HEARTBEAT === 'true') {
-      reasonCode = 'UPDATE_WORKER_OFFLINE';
-      detailMsg = 'ไม่พบไฟล์ Heartbeat ของ SamAttUpdateWorker (UPDATE_WORKER_OFFLINE)';
-    }
-
+    const forceOffline = process.env.SAM_ATT_REQUIRE_WORKER_HEARTBEAT === 'true';
+    const detailMsg = forceOffline
+      ? 'ไม่พบไฟล์ Heartbeat ของ SamAttUpdateWorker (UPDATE_WORKER_OFFLINE)'
+      : 'SamAttUpdateWorker ทำงานแบบ On-Demand Scheduled Task (พร้อมรับคำขอเมื่อมีรายการในคิว)';
     return {
       heartbeatPath: hbPath,
       heartbeatPresent: false,
-      workerOnline: false,
-      workerStatus: 'OFFLINE',
+      workerOnline: !forceOffline && interruptedProcessingCount === 0,
+      workerStatus: forceOffline ? 'OFFLINE' : 'STANDBY_ON_DEMAND',
       lastHeartbeatAt: null,
       ageSeconds: null,
       activeJobId: null,
@@ -801,131 +610,19 @@ export function getUpdateWorkerHeartbeatStatus(options?: {
       interruptedProcessingCount,
       detail: detailMsg,
       taskName: 'SamAttUpdateWorker',
-      reasonCode,
+      reasonCode: forceOffline ? 'UPDATE_WORKER_OFFLINE' : 'WORKER_STANDBY_ON_DEMAND',
       messageThai: detailMsg,
-      workerFilesPresent: evidence.workerFilesPresent,
-      workerScriptPath: evidence.workerScriptPath,
-      taskRegistered: evidence.taskRegistered,
-      registrationStatePath: evidence.registrationStatePath,
-      lastExecutionResult: null,
-      securityBoundaryOk: null,
-      policyValid: null,
-      architectureStandard: 'SAM-DEV V1.4',
     };
   }
 
   try {
     assertNoReparsePoint(hbPath, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
-    const parsedRaw = JSON.parse(fs.readFileSync(hbPath, 'utf8').replace(/^\uFEFF/, '')) as unknown;
-    if (!parsedRaw || typeof parsedRaw !== 'object' || Array.isArray(parsedRaw)) {
-      const detailMsg = 'ไฟล์ Heartbeat ของ SamAttUpdateWorker มีโครงสร้างไม่ถูกต้อง (ต้องเป็น JSON Object)';
-      return {
-        heartbeatPath: hbPath,
-        heartbeatPresent: true,
-        workerOnline: false,
-        workerStatus: 'OFFLINE',
-        lastHeartbeatAt: null,
-        ageSeconds: null,
-        activeJobId: null,
-        activeRequestId: null,
-        interruptedProcessingCount,
-        detail: detailMsg,
-        taskName: 'SamAttUpdateWorker',
-        reasonCode: 'WORKER_HEARTBEAT_INVALID',
-        messageThai: detailMsg,
-        workerFilesPresent: evidence.workerFilesPresent,
-        workerScriptPath: evidence.workerScriptPath,
-        taskRegistered: evidence.taskRegistered,
-        registrationStatePath: evidence.registrationStatePath,
-        lastExecutionResult: null,
-        securityBoundaryOk: null,
-        policyValid: null,
-        architectureStandard: 'SAM-DEV V1.4',
-      };
-    }
-
-    const raw = parsedRaw as Partial<UpdateWorkerHeartbeatRecord> & { taskName?: unknown };
-    const serviceName = typeof raw.serviceName === 'string' ? raw.serviceName.trim() : '';
-    const taskNameField = typeof raw.taskName === 'string' ? raw.taskName.trim() : '';
-    if (
-      serviceName !== 'SamAttUpdateWorker' ||
-      (taskNameField.length > 0 && taskNameField !== 'SamAttUpdateWorker')
-    ) {
-      const detailMsg = `ตัวตนของ Update Worker ไม่ถูกต้อง (คาดหวัง SamAttUpdateWorker แต่ได้รับ '${serviceName || taskNameField || 'empty'}')`;
-      return {
-        heartbeatPath: hbPath,
-        heartbeatPresent: true,
-        workerOnline: false,
-        workerStatus: 'OFFLINE',
-        lastHeartbeatAt: typeof raw.lastHeartbeatAt === 'string' ? raw.lastHeartbeatAt : null,
-        ageSeconds: null,
-        activeJobId: raw.activeJobId ?? null,
-        activeRequestId: raw.activeRequestId ?? null,
-        interruptedProcessingCount,
-        detail: detailMsg,
-        taskName: 'SamAttUpdateWorker',
-        reasonCode: 'WORKER_IDENTITY_INVALID',
-        messageThai: detailMsg,
-        workerFilesPresent: evidence.workerFilesPresent,
-        workerScriptPath: evidence.workerScriptPath,
-        taskRegistered: evidence.taskRegistered,
-        registrationStatePath: evidence.registrationStatePath,
-        lastExecutionResult: typeof raw.lastExecutionResult === 'string' ? raw.lastExecutionResult : null,
-        securityBoundaryOk: typeof raw.securityBoundaryOk === 'boolean' ? raw.securityBoundaryOk : null,
-        policyValid: typeof raw.policyValid === 'boolean' ? raw.policyValid : null,
-        architectureStandard:
-          typeof raw.architectureStandard === 'string' && raw.architectureStandard.trim()
-            ? raw.architectureStandard.trim()
-            : 'SAM-DEV V1.4',
-      };
-    }
-
+    const raw = JSON.parse(fs.readFileSync(hbPath, 'utf8').replace(/^\uFEFF/, '')) as Partial<UpdateWorkerHeartbeatRecord>;
     const lastHeartbeatAt = typeof raw.lastHeartbeatAt === 'string' ? raw.lastHeartbeatAt : null;
     const ts = lastHeartbeatAt ? Date.parse(lastHeartbeatAt) : NaN;
     const ageMs = Number.isFinite(ts) ? Math.max(0, Date.now() - ts) : Infinity;
     const ageSeconds = Number.isFinite(ageMs) ? Math.round(ageMs / 1000) : null;
-    const rawStatus = typeof raw.workerStatus === 'string' ? raw.workerStatus : '';
-    const lastExecutionResult =
-      typeof raw.lastExecutionResult === 'string' ? raw.lastExecutionResult : null;
-    const securityBoundaryOk =
-      typeof raw.securityBoundaryOk === 'boolean' ? raw.securityBoundaryOk : null;
-    const policyValid = typeof raw.policyValid === 'boolean' ? raw.policyValid : null;
-    const architectureStandard =
-      typeof raw.architectureStandard === 'string' && raw.architectureStandard.trim()
-        ? raw.architectureStandard.trim()
-        : 'SAM-DEV V1.4';
-
-    if (
-      rawStatus !== 'ONLINE' &&
-      rawStatus !== 'BUSY' &&
-      rawStatus !== 'OFFLINE' &&
-      rawStatus !== 'ERROR'
-    ) {
-      const detailMsg = `สถานะในไฟล์ Heartbeat ไม่ถูกต้อง ('${rawStatus || 'empty'}')`;
-      return {
-        heartbeatPath: hbPath,
-        heartbeatPresent: true,
-        workerOnline: false,
-        workerStatus: 'OFFLINE',
-        lastHeartbeatAt,
-        ageSeconds,
-        activeJobId: raw.activeJobId ?? null,
-        activeRequestId: raw.activeRequestId ?? null,
-        interruptedProcessingCount,
-        detail: detailMsg,
-        taskName: 'SamAttUpdateWorker',
-        reasonCode: 'WORKER_HEARTBEAT_INVALID',
-        messageThai: detailMsg,
-        workerFilesPresent: evidence.workerFilesPresent,
-        workerScriptPath: evidence.workerScriptPath,
-        taskRegistered: evidence.taskRegistered,
-        registrationStatePath: evidence.registrationStatePath,
-        lastExecutionResult,
-        securityBoundaryOk,
-        policyValid,
-        architectureStandard,
-      };
-    }
+    const rawStatus = raw.workerStatus || 'OFFLINE';
 
     if (rawStatus === 'OFFLINE' || rawStatus === 'ERROR') {
       const detailMsg = raw.message || `SamAttUpdateWorker อยู่ในสถานะ ${rawStatus}`;
@@ -943,69 +640,6 @@ export function getUpdateWorkerHeartbeatStatus(options?: {
         taskName: 'SamAttUpdateWorker',
         reasonCode: 'UPDATE_WORKER_OFFLINE',
         messageThai: detailMsg,
-        workerFilesPresent: evidence.workerFilesPresent,
-        workerScriptPath: evidence.workerScriptPath,
-        taskRegistered: evidence.taskRegistered,
-        registrationStatePath: evidence.registrationStatePath,
-        lastExecutionResult,
-        securityBoundaryOk,
-        policyValid,
-        architectureStandard,
-      };
-    }
-
-    if (securityBoundaryOk === false) {
-      const detailMsg =
-        raw.message || 'SamAttUpdateWorker ไม่ผ่านการตรวจสอบ Security Boundary Audit — ระงับการรับคำขออัปเดต';
-      return {
-        heartbeatPath: hbPath,
-        heartbeatPresent: true,
-        workerOnline: false,
-        workerStatus: 'OFFLINE',
-        lastHeartbeatAt,
-        ageSeconds,
-        activeJobId: raw.activeJobId ?? null,
-        activeRequestId: raw.activeRequestId ?? null,
-        interruptedProcessingCount,
-        detail: detailMsg,
-        taskName: 'SamAttUpdateWorker',
-        reasonCode: 'WORKER_SECURITY_BOUNDARY_FAILED',
-        messageThai: detailMsg,
-        workerFilesPresent: evidence.workerFilesPresent,
-        workerScriptPath: evidence.workerScriptPath,
-        taskRegistered: evidence.taskRegistered,
-        registrationStatePath: evidence.registrationStatePath,
-        lastExecutionResult,
-        securityBoundaryOk,
-        policyValid,
-        architectureStandard,
-      };
-    }
-
-    if (!Number.isFinite(ts)) {
-      const detailMsg = 'ไฟล์ Heartbeat ของ SamAttUpdateWorker ขาด lastHeartbeatAt ที่ถูกต้อง';
-      return {
-        heartbeatPath: hbPath,
-        heartbeatPresent: true,
-        workerOnline: false,
-        workerStatus: 'OFFLINE',
-        lastHeartbeatAt,
-        ageSeconds: null,
-        activeJobId: raw.activeJobId ?? null,
-        activeRequestId: raw.activeRequestId ?? null,
-        interruptedProcessingCount,
-        detail: detailMsg,
-        taskName: 'SamAttUpdateWorker',
-        reasonCode: 'WORKER_HEARTBEAT_INVALID',
-        messageThai: detailMsg,
-        workerFilesPresent: evidence.workerFilesPresent,
-        workerScriptPath: evidence.workerScriptPath,
-        taskRegistered: evidence.taskRegistered,
-        registrationStatePath: evidence.registrationStatePath,
-        lastExecutionResult,
-        securityBoundaryOk,
-        policyValid,
-        architectureStandard,
       };
     }
 
@@ -1027,14 +661,6 @@ export function getUpdateWorkerHeartbeatStatus(options?: {
         taskName: 'SamAttUpdateWorker',
         reasonCode: 'WORKER_HEARTBEAT_STALE',
         messageThai: detailMsg,
-        workerFilesPresent: evidence.workerFilesPresent,
-        workerScriptPath: evidence.workerScriptPath,
-        taskRegistered: evidence.taskRegistered,
-        registrationStatePath: evidence.registrationStatePath,
-        lastExecutionResult,
-        securityBoundaryOk,
-        policyValid,
-        architectureStandard,
       };
     }
 
@@ -1055,14 +681,6 @@ export function getUpdateWorkerHeartbeatStatus(options?: {
       taskName: 'SamAttUpdateWorker',
       reasonCode: rawStatus === 'BUSY' ? 'WORKER_BUSY' : 'WORKER_ONLINE',
       messageThai: detailMsg,
-      workerFilesPresent: evidence.workerFilesPresent,
-      workerScriptPath: evidence.workerScriptPath,
-      taskRegistered: evidence.taskRegistered,
-      registrationStatePath: evidence.registrationStatePath,
-      lastExecutionResult,
-      securityBoundaryOk,
-      policyValid,
-      architectureStandard,
     };
   } catch (err: unknown) {
     const detailMsg = `ไม่สามารถอ่าน Worker Heartbeat ได้: ${err instanceof Error ? err.message : String(err)}`;
@@ -1080,14 +698,6 @@ export function getUpdateWorkerHeartbeatStatus(options?: {
       taskName: 'SamAttUpdateWorker',
       reasonCode: 'WORKER_HEARTBEAT_READ_ERROR',
       messageThai: detailMsg,
-      workerFilesPresent: evidence.workerFilesPresent,
-      workerScriptPath: evidence.workerScriptPath,
-      taskRegistered: evidence.taskRegistered,
-      registrationStatePath: evidence.registrationStatePath,
-      lastExecutionResult: null,
-      securityBoundaryOk: null,
-      policyValid: null,
-      architectureStandard: 'SAM-DEV V1.4',
     };
   }
 }

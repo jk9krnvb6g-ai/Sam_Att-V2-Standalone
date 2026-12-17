@@ -48,8 +48,6 @@ export interface CentralApplicationConfigFile {
     port: number;
     name: string;
     backupTool: string;
-    dumpExecutablePath?: string;
-    clientExecutablePath?: string;
   };
   hosoffice: {
     host: string;
@@ -138,8 +136,6 @@ export interface SanitizedCentralConfigurationView {
     database: CentralApplicationConfigFile['database'] & {
       user: string;
       passwordConfigured: boolean;
-      dumpExecutablePath: string;
-      clientExecutablePath: string;
     };
     hosoffice: CentralApplicationConfigFile['hosoffice'] & {
       readUser: string;
@@ -332,14 +328,6 @@ export function loadCentralConfiguration(options?: {
         port: cfg.samAttDb.port,
         name: cfg.samAttDb.database,
         backupTool: centralJson?.database?.backupTool || 'mariadb-dump',
-        dumpExecutablePath:
-          process.env.SAM_ATT_DB_DUMP_PATH?.trim() ||
-          centralJson?.database?.dumpExecutablePath?.trim() ||
-          '',
-        clientExecutablePath:
-          process.env.SAM_ATT_DB_CLIENT_PATH?.trim() ||
-          centralJson?.database?.clientExecutablePath?.trim() ||
-          '',
         user: cfg.samAttDb.user,
         passwordConfigured: Boolean(cfg.samAttDb.password && cfg.samAttDb.password !== 'CHANGE_ME'),
       },

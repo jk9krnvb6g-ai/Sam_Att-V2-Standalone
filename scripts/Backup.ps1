@@ -168,11 +168,19 @@ try {
             }
             $dbDumpSha256 = (Get-FileHash -LiteralPath $dbDumpFile -Algorithm SHA256).Hash.ToLowerInvariant()
         } else {
-            $dumpToolRes = Resolve-SamAttDatabaseToolPath -Paths $paths -ToolKind "Dump" -ExplicitPath $DumpExecutablePath -EnvMap $envVars
-            if (-not $dumpToolRes.Found) {
-                throw ($dumpToolRes.ErrorCode + ": " + $dumpToolRes.ErrorMessage)
+            $dumpExe = $DumpExecutablePath
+            if ([string]::IsNullOrWhiteSpace($dumpExe)) {
+                foreach ($cand in @("mariadb-dump", "mysqldump")) {
+                    $found = Get-Command $cand -ErrorAction SilentlyContinue | Select-Object -First 1
+                    if ($null -ne $found -and -not [string]::IsNullOrWhiteSpace($found.Source)) {
+                        $dumpExe = $found.Source
+                        break
+                    }
+                }
             }
-            $dumpExe = $dumpToolRes.ExecutablePath
+            if ([string]::IsNullOrWhiteSpace($dumpExe) -or (-not (Test-Path -LiteralPath $dumpExe -PathType Leaf))) {
+                throw "DB_DUMP_TOOL_MISSING: Could not find mariadb-dump or mysqldump executable."
+            }
 
             $dbHost = if ($envVars.ContainsKey("SAM_ATT_DB_HOST")) { $envVars["SAM_ATT_DB_HOST"] } else { "127.0.0.1" }
             $dbPort = if ($envVars.ContainsKey("SAM_ATT_DB_PORT")) { $envVars["SAM_ATT_DB_PORT"] } else { "3306" }

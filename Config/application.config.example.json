@@ -18,9 +18,7 @@
     "host": "CHANGE_ME_DB_HOST",
     "port": 3306,
     "name": "samchuk_attendance_v2",
-    "backupTool": "mariadb-dump",
-    "dumpExecutablePath": "",
-    "clientExecutablePath": ""
+    "backupTool": "mariadb-dump"
   },
   "hosoffice": {
     "host": "CHANGE_ME_HOSOFFICE_HOST",
