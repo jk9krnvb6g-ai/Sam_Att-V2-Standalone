@@ -1014,6 +1014,37 @@ export function ShiftsView({
     return publicHolidays;
   }, [hospitalHolidays, publicHolidays]);
 
+  // แผนที่วันหยุดราชการและวันหยุดโรงพยาบาลรายวันจากข้อมูลจริงในระบบ (ใช้ไฮไลต์คอลัมน์ตารางเวรรายเดือน)
+  const calendarHolidayByDateMap = useMemo(() => {
+    const map = new Map<string, { names: string[]; tooltipText: string }>();
+    for (const h of holidayListForResolver) {
+      if (Number(h.is_active ?? 1) !== 1) continue;
+      const dateStr = String(h.holiday_date ?? h.holidayDate ?? '').slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) continue;
+      const scope = String(h.scope_type ?? h.scopeType ?? 'ALL').trim().toUpperCase();
+      const deptName = String(h.department_name ?? h.departmentName ?? '').trim();
+      const appliesToColumn =
+        scope === 'ALL' ||
+        (scope === 'DEPARTMENT' && departmentFilter !== 'ALL' && deptName === departmentFilter);
+      if (!appliesToColumn) continue;
+
+      const name = String(h.holiday_name ?? h.holidayName ?? 'วันหยุดราชการ/โรงพยาบาล').trim();
+      const existing = map.get(dateStr);
+      if (existing) {
+        if (name && !existing.names.includes(name)) {
+          existing.names.push(name);
+        }
+        existing.tooltipText = `วันหยุดราชการ/โรงพยาบาล: ${existing.names.join(' · ')}`;
+      } else {
+        map.set(dateStr, {
+          names: [name],
+          tooltipText: `วันหยุดราชการ/โรงพยาบาล: ${name}`,
+        });
+      }
+    }
+    return map;
+  }, [holidayListForResolver, departmentFilter]);
+
   // หาวันหยุดที่มีผลกับบุคลากรตามลำดับความสำคัญ: PERSON > DEPARTMENT > ALL
   const resolveHolidayForPersonDateClient = useCallback(
     (person: any, dateStr: string) => {
@@ -3113,6 +3144,21 @@ export function ShiftsView({
                     </span>
                     <span>รอนโยบาย</span>
                   </span>
+                  <span className="text-[var(--iw-border-strong)]" aria-hidden="true">|</span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span
+                      className="w-4 h-4 rounded border border-[var(--iw-cal-weekend-fg)]/35 bg-[var(--iw-cal-weekend-bg)] inline-block shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span>วันหยุดสุดสัปดาห์ (เสาร์–อาทิตย์)</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span
+                      className="w-4 h-4 rounded border border-[var(--iw-cal-holiday-fg)]/45 bg-[var(--iw-cal-holiday-header-bg)] inline-block shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span>วันหยุดราชการ/โรงพยาบาล (ในระบบ)</span>
+                  </span>
                 </div>
               </div>
 
@@ -3129,23 +3175,46 @@ export function ShiftsView({
                       {visibleMonthDates.map((d) => {
                         const isToday = d.dateStr === initialBkk.todayYmd;
                         const isDayClosed = closedPeriodYmSet.has(d.dateStr.slice(0, 7));
+                        const holidayInfo = calendarHolidayByDateMap.get(d.dateStr) || null;
+                        const isHoliday = Boolean(holidayInfo);
+
+                        const headerBgTextClass = isHoliday
+                          ? 'bg-[var(--iw-cal-holiday-header-bg)] text-[var(--iw-cal-holiday-fg)]'
+                          : d.isWeekend
+                            ? 'bg-[var(--iw-cal-weekend-header-bg)] text-[var(--iw-cal-weekend-fg)]'
+                            : isToday
+                              ? 'bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)]'
+                              : 'bg-[var(--iw-surface-2)] text-[var(--iw-text)]';
+
+                        const weekdayLabelClass = isHoliday
+                          ? 'text-[var(--iw-cal-holiday-fg)]'
+                          : d.isWeekend
+                            ? 'text-[var(--iw-cal-weekend-fg)]'
+                            : isToday
+                              ? 'text-[var(--iw-primary-deep)]'
+                              : 'text-[var(--iw-text-muted)]';
+
+                        const tooltipParts: string[] = [];
+                        if (holidayInfo) tooltipParts.push(holidayInfo.tooltipText);
+                        if (isToday) tooltipParts.push('วันนี้');
+                        if (isDayClosed) {
+                          tooltipParts.push(
+                            `งวดเดือน ${d.dateStr.slice(0, 7)} ปิดรอบบัญชีเวลาแล้ว (อ่านอย่างเดียว)`
+                          );
+                        }
+                        const headerTooltip = tooltipParts.length > 0 ? tooltipParts.join(' · ') : undefined;
+
                         return (
                           <th
                             key={d.dateStr}
-                            title={
-                              isDayClosed
-                                ? `งวดเดือน ${d.dateStr.slice(0, 7)} ปิดรอบบัญชีเวลาแล้ว (อ่านอย่างเดียว)`
-                                : undefined
-                            }
-                            className={`py-2 px-0.5 text-center min-w-[42px] w-[42px] sm:min-w-[46px] sm:w-[46px] border-r border-[var(--iw-border)] font-mono tabular-nums ${
-                              isToday
-                                ? 'bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)]'
-                                : d.isWeekend
-                                  ? 'bg-[var(--iw-surface-hover)] text-[var(--iw-text)]'
-                                  : 'bg-[var(--iw-surface-2)] text-[var(--iw-text)]'
+                            title={headerTooltip}
+                            className={`py-2 px-0.5 text-center min-w-[42px] w-[42px] sm:min-w-[46px] sm:w-[46px] border-r border-[var(--iw-border)] font-mono tabular-nums ${headerBgTextClass} ${
+                              isToday ? 'ring-2 ring-inset ring-[var(--iw-primary)]' : ''
                             }`}
                           >
-                            <div className="text-[10.5px] font-sans font-medium text-[var(--iw-text-muted)] leading-tight flex items-center justify-center gap-0.5">
+                            <div
+                              className={`text-[10.5px] font-sans font-medium leading-tight flex items-center justify-center gap-0.5 ${weekdayLabelClass}`}
+                            >
                               <span>{d.weekdayShort}</span>
                               {isDayClosed && (
                                 <Lock className="w-2.5 h-2.5 text-[var(--iw-warning-fg)]" aria-label="ปิดงวดแล้ว" />
@@ -3239,23 +3308,48 @@ export function ShiftsView({
                                 2
                               );
                               const isToday = d.dateStr === initialBkk.todayYmd;
+                              const holidayInfo = calendarHolidayByDateMap.get(d.dateStr) || null;
+                              const isHoliday = Boolean(holidayInfo);
+                              const isSelectedCell =
+                                Boolean(quickCellTarget) &&
+                                String(quickCellTarget?.person?.person_id ?? '').trim() === pid &&
+                                quickCellTarget?.workDate === d.dateStr;
+
+                              const tdColumnBgClass = isHoliday
+                                ? 'bg-[var(--iw-cal-holiday-bg)] group-hover:bg-[var(--iw-cal-holiday-hover-bg)]'
+                                : d.isWeekend
+                                  ? 'bg-[var(--iw-cal-weekend-bg)] group-hover:bg-[var(--iw-cal-weekend-hover-bg)]'
+                                  : isToday
+                                    ? 'bg-[var(--iw-primary-soft)]/45 group-hover:bg-[var(--iw-primary-soft)]/70'
+                                    : '';
+
+                              const tdFocusRingClass = isSelectedCell
+                                ? 'ring-2 ring-inset ring-[var(--iw-primary)]'
+                                : isToday && (isHoliday || d.isWeekend)
+                                  ? 'shadow-[inset_1.5px_0_0_0_var(--iw-primary),inset_-1.5px_0_0_0_var(--iw-primary)]'
+                                  : '';
+
+                              const cellTooltip =
+                                holidayInfo && !holidayInfo.names.some((n) => vm.tooltipText.includes(n))
+                                  ? `${vm.tooltipText}\n${holidayInfo.tooltipText}`
+                                  : vm.tooltipText;
+
+                              const emptyDashTextClass = isHoliday
+                                ? 'text-[var(--iw-cal-holiday-fg)]'
+                                : d.isWeekend
+                                  ? 'text-[var(--iw-cal-weekend-fg)]'
+                                  : 'text-[var(--iw-text-muted)]';
 
                               return (
                                 <td
                                   key={d.dateStr}
-                                  className={`p-1 border-r border-[var(--iw-border)] align-middle text-center ${
-                                    isToday
-                                      ? 'bg-[var(--iw-primary-soft)]/45'
-                                      : d.isWeekend
-                                        ? 'bg-[var(--iw-surface-2)]'
-                                        : ''
-                                  }`}
+                                  className={`p-1 border-r border-[var(--iw-border)] align-middle text-center transition-colors ${tdColumnBgClass} ${tdFocusRingClass}`}
                                 >
                                   {vm.kind === 'EMPTY_DASH' ? (
                                     <button
                                       type="button"
                                       onClick={() => openQuickCellModal(person, d.dateStr)}
-                                      title={vm.tooltipText}
+                                      title={cellTooltip}
                                       aria-label={vm.ariaLabel}
                                       className={`w-full h-9 rounded-lg flex items-center justify-center transition-colors ${
                                         vm.statusTag === 'WAITING_SCHEDULE'
@@ -3266,7 +3360,7 @@ export function ShiftsView({
                                               ? 'border border-dashed border-[var(--iw-warning)]/60 bg-[var(--iw-warning-soft)] text-[var(--iw-warning-fg)] hover:opacity-90'
                                               : vm.isClearedByStaff
                                                 ? 'border border-dashed border-[var(--iw-warning)]/60 bg-[var(--iw-warning-soft)] text-[var(--iw-warning-fg)] hover:opacity-90'
-                                                : 'border border-transparent text-[var(--iw-text-muted)] hover:border-[var(--iw-primary)]/60 hover:bg-[var(--iw-primary-soft)] hover:text-[var(--iw-primary-deep)]'
+                                                : `border border-transparent ${emptyDashTextClass} hover:border-[var(--iw-primary)]/60 hover:bg-[var(--iw-primary-soft)] hover:text-[var(--iw-primary-deep)]`
                                       }`}
                                     >
                                       {vm.statusTag === 'WAITING_SCHEDULE' ? (
@@ -3291,7 +3385,7 @@ export function ShiftsView({
                                     <button
                                       type="button"
                                       onClick={() => openQuickCellModal(person, d.dateStr)}
-                                      title={vm.tooltipText}
+                                      title={cellTooltip}
                                       aria-label={vm.ariaLabel}
                                       className="w-full h-9 rounded-lg border border-dashed border-[var(--iw-success)]/60 bg-[var(--iw-success-soft)] hover:opacity-90 flex items-center justify-center transition-colors"
                                     >
@@ -3301,7 +3395,7 @@ export function ShiftsView({
                                     <button
                                       type="button"
                                       onClick={() => openQuickCellModal(person, d.dateStr)}
-                                      title={vm.tooltipText}
+                                      title={cellTooltip}
                                       aria-label={vm.ariaLabel}
                                       className="relative w-full h-9 rounded-lg border border-[var(--iw-primary)] bg-[var(--iw-primary-soft)] hover:opacity-90 flex items-center justify-center gap-0.5 px-0.5 transition-colors"
                                     >

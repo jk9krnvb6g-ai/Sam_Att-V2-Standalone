@@ -62,6 +62,17 @@
   --iw-neutral-fg: #475569;
   --iw-neutral-soft: #F8FAFC;
 
+  /* Monthly Shift Calendar Highlight Tokens (Weekend & Holiday Columns) */
+  --iw-cal-weekend-bg: #FEE2E2;
+  --iw-cal-weekend-header-bg: #FEE2E2;
+  --iw-cal-weekend-hover-bg: #FECACA;
+  --iw-cal-weekend-fg: #B91C1C;
+
+  --iw-cal-holiday-bg: #FEE2E2;
+  --iw-cal-holiday-header-bg: #FECACA;
+  --iw-cal-holiday-hover-bg: #FECACA;
+  --iw-cal-holiday-fg: #991B1B;
+
   --iw-accent-cyan: #60CDE9;
   --iw-accent-cyan-soft: rgba(96, 205, 233, 0.14);
   --iw-accent-teal: #5ADBB2;
@@ -194,6 +205,17 @@
   --iw-neutral: #94A3B8;
   --iw-neutral-fg: #CBD5E1;
   --iw-neutral-soft: rgba(148, 163, 184, 0.14);
+
+  /* Monthly Shift Calendar Highlight Tokens (Dark Mode, opaque for sticky headers) */
+  --iw-cal-weekend-bg: #2B1F2C;
+  --iw-cal-weekend-header-bg: #31212F;
+  --iw-cal-weekend-hover-bg: #3B2636;
+  --iw-cal-weekend-fg: #FCA5A5;
+
+  --iw-cal-holiday-bg: #31212E;
+  --iw-cal-holiday-header-bg: #472531;
+  --iw-cal-holiday-hover-bg: #422836;
+  --iw-cal-holiday-fg: #FECACA;
 
   --iw-glow-primary: radial-gradient(120% 90% at 100% 0%, rgba(59, 130, 246, 0.20) 0%, rgba(96, 205, 233, 0.10) 45%, transparent 75%);
   --iw-glow-accent: linear-gradient(135deg, rgba(59, 130, 246, 0.20) 0%, rgba(96, 205, 233, 0.14) 55%, rgba(90, 219, 178, 0.10) 100%);
