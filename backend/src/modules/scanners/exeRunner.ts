@@ -180,7 +180,7 @@ export function buildScannerExeArgs(options: {
 }): string[] {
   const args: string[] = [];
   if (options.isScannerSyncCli) {
-    const safeDays = Math.max(1, Math.min(365, Math.floor(Number(options.exeDaysArg) || 1)));
+    const safeDays = Math.max(1, Math.min(3650, Math.floor(Number(options.exeDaysArg) || 1)));
     args.push('--days', String(safeDays));
     if (options.previewMode) {
       args.push('--preview');

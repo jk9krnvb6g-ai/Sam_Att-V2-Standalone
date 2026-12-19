@@ -4207,20 +4207,18 @@ describe('Sam_Att V2 Standalone — Full Verification Matrix (Phase 0 to Phase 6
       (err: unknown) => err instanceof ScannerSyncRangeError && err.code === 'INVALID_DATE_TIME_RANGE'
     );
 
-    assert.throws(
-      () =>
-        validateAndNormalizeScannerSyncRange(
-          {
-            syncMode: 'CUSTOM_RANGE',
-            dateFrom: '2026-01-01',
-            timeFrom: '00:00',
-            dateTo: '2026-06-01',
-            timeTo: '23:59',
-          },
-          { maxRangeDays: 90, defaultExeSyncDays: 3, isScannerSyncCli: true }
-        ),
-      (err: unknown) => err instanceof ScannerSyncRangeError && err.code === 'DATE_RANGE_EXCEEDED'
+    // HOTFIX #11: >90-day range is now allowed without DATE_RANGE_EXCEEDED
+    const longRangeResolved = validateAndNormalizeScannerSyncRange(
+      {
+        syncMode: 'CUSTOM_RANGE',
+        dateFrom: '2026-01-01',
+        timeFrom: '00:00',
+        dateTo: '2026-06-01',
+        timeTo: '23:59',
+      },
+      { maxRangeDays: 3650, defaultExeSyncDays: 3, isScannerSyncCli: true }
     );
+    assert.ok(longRangeResolved.spanDays && longRangeResolved.spanDays > 90);
 
     assert.equal(
       isCanonicalBkkTimeInRange('2026-12-20 19:00:00', '2026-12-20 19:00:00', '2026-12-21 09:00:59'),
@@ -4263,7 +4261,8 @@ describe('Sam_Att V2 Standalone — Full Verification Matrix (Phase 0 to Phase 6
     assert.equal(invalidDateRes.status, 400);
     assert.equal(invalidDateRes.data.error, 'INVALID_DATE_TIME_RANGE');
 
-    const exceededRangeRes = await apiCall('/api/Sam_Att/scanners/sync', {
+    // HOTFIX #11: Non-Admin (RESPONSIBLE_STAFF) calling CUSTOM_RANGE/DATE_RANGE is blocked with 403 DATE_RANGE_ADMIN_ONLY
+    const staffRangeDeniedRes = await apiCall('/api/Sam_Att/scanners/sync', {
       method: 'POST',
       token: staffToken,
       body: {
@@ -4274,8 +4273,8 @@ describe('Sam_Att V2 Standalone — Full Verification Matrix (Phase 0 to Phase 6
         timeTo: '23:59',
       },
     });
-    assert.equal(exceededRangeRes.status, 400);
-    assert.equal(exceededRangeRes.data.error, 'DATE_RANGE_EXCEEDED');
+    assert.equal(staffRangeDeniedRes.status, 403);
+    assert.equal(staffRangeDeniedRes.data.error, 'DATE_RANGE_ADMIN_ONLY');
 
     const invalidModeRes = await apiCall('/api/Sam_Att/scanners/sync', {
       method: 'POST',
@@ -4401,13 +4400,15 @@ describe('Sam_Att V2 Standalone — Full Verification Matrix (Phase 0 to Phase 6
 
       const crossDaySyncRes = await apiCall('/api/Sam_Att/scanners/sync', {
         method: 'POST',
-        token: staffToken,
+        token: adminToken,
         body: {
           syncMode: 'CUSTOM_RANGE',
           dateFrom: '2026-12-20',
           timeFrom: '19:00',
           dateTo: '2026-12-21',
           timeTo: '09:00',
+          impactAcknowledged: true,
+          confirmPassword: 'Admin@SamAtt2026',
         },
       });
       assert.equal(crossDaySyncRes.status, 200);
@@ -4490,13 +4491,15 @@ describe('Sam_Att V2 Standalone — Full Verification Matrix (Phase 0 to Phase 6
 
       const crossMonthRes = await apiCall('/api/Sam_Att/scanners/sync', {
         method: 'POST',
-        token: staffToken,
+        token: adminToken,
         body: {
           syncMode: 'CUSTOM_RANGE',
           dateFrom: '2026-12-30',
           timeFrom: '07:00',
           dateTo: '2027-01-02',
           timeTo: '18:00',
+          impactAcknowledged: true,
+          confirmPassword: 'Admin@SamAtt2026',
         },
       });
       assert.equal(crossMonthRes.status, 200);
@@ -4568,13 +4571,15 @@ describe('Sam_Att V2 Standalone — Full Verification Matrix (Phase 0 to Phase 6
       setScannerExeTestDouble(simErr);
       const failedSyncRes = await apiCall('/api/Sam_Att/scanners/sync', {
         method: 'POST',
-        token: staffToken,
+        token: adminToken,
         body: {
           syncMode: 'CUSTOM_RANGE',
           dateFrom: '2026-12-26',
           timeFrom: '06:00',
           dateTo: '2026-12-26',
           timeTo: '18:00',
+          impactAcknowledged: true,
+          confirmPassword: 'Admin@SamAtt2026',
         },
       });
       assert.equal(failedSyncRes.status, 503);

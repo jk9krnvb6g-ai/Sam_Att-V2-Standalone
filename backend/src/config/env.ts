@@ -800,7 +800,7 @@ export function loadConfig(): AppConfig {
         backwardDriftScopeMaxDeltaSeconds,
         maxBufferBytes,
         syncDays: parseBoundedPositiveInteger(process.env.SCANNER_SYNC_DAYS, 3, 1, 365),
-        maxRangeDays: parseBoundedPositiveInteger(process.env.SCANNER_SYNC_MAX_RANGE_DAYS, 90, 1, 365),
+        maxRangeDays: parseBoundedPositiveInteger(process.env.SCANNER_SYNC_MAX_RANGE_DAYS, 3650, 1, 3650),
         previewMode: process.env.SCANNER_CLI_PREVIEW_MODE !== 'false',
         mysqlConnectionString:
           process.env.SCANNER_MYSQL_CONNECTION_STRING?.trim() || fallbackScannerMysqlConn,

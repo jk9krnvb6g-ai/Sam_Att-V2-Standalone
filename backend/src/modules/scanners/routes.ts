@@ -27,6 +27,8 @@ import {
   chunkedReprocessAttendanceRange,
   getRawScansHistoricalDateBounds,
   type ChunkedBatchOutcome,
+  type UnmatchedReasonBreakdown,
+  type UnmatchedScanSample,
 } from '../attendance/processor.ts';
 import { addDaysYmd } from '../attendance/matchingEngine.ts';
 import { writeAuditLog } from '../audit/service.ts';
@@ -94,9 +96,23 @@ import {
 // Test Double hook strictly for automated integration tests (never active in production)
 let testDoubleScannerOutput: string | Error | null = null;
 let scannerSyncMutexLocked = false;
+export type ScannerProcessingFailureHookForTests = {
+  mode: 'MAPPING_FAILURE' | 'ATTENDANCE_PARTIAL_FAILURE' | 'ATTENDANCE_TOTAL_FAILURE';
+  errorMessage?: string;
+} | null;
+let testProcessingFailureHook: ScannerProcessingFailureHookForTests = null;
 
 export function setScannerExeTestDouble(output: string | Error | null): void {
   testDoubleScannerOutput = output;
+}
+
+export function setScannerProcessingFailureHookForTests(
+  hook: ScannerProcessingFailureHookForTests
+): void {
+  if (process.env.NODE_ENV === 'production' && !process.env.SAM_ATT_ALLOW_TEST_HOOKS) {
+    return;
+  }
+  testProcessingFailureHook = hook;
 }
 
 export function isScannerSyncLocked(): boolean {
@@ -187,20 +203,27 @@ export async function ingestSixFieldEventsBatch(
   }
 ): Promise<{
   syncRunId: number;
-  status: 'SUCCESS' | 'PARTIAL_SUCCESS';
+  status: 'SUCCESS' | 'PARTIAL_SUCCESS' | 'FAILED';
   totalRead: number;
   totalReadFromDevice: number;
   matchedInRange: number;
   filteredOutCount: number;
   newInserted: number;
   duplicatesSkipped: number;
+  existingRawReprocessedCount: number;
   failedCount: number;
+  errorCount: number;
   failedSamples: string[];
   matchedScansCount: number;
+  newlyMatchedScansCount: number;
   unmatchedCount: number;
   conflictScansCount: number;
+  unmatchedReasons: UnmatchedReasonBreakdown;
+  unmatchedSamples: UnmatchedScanSample[];
   attendanceCreatedCount: number;
   attendanceUpdatedCount: number;
+  manualEditsPreservedCount: number;
+  durationMs: number;
   affectedDates: string[];
   syncMode: string;
   canonicalImportType: string;
@@ -224,6 +247,20 @@ export async function ingestSixFieldEventsBatch(
     failedSamples: string[];
     machineResults: ScannerMachineStatusReport[];
   };
+  mappingSummary: {
+    status: 'SUCCESS' | 'FAILED' | 'SKIPPED';
+    totalEvaluated: number;
+    matchedCount: number;
+    newlyMatchedCount: number;
+    existingRawReprocessedCount: number;
+    unmatchedCount: number;
+    conflictCount: number;
+    batchesProcessed: number;
+    unmatchedReasons: UnmatchedReasonBreakdown;
+    unmatchedSamples: UnmatchedScanSample[];
+    errorCode: string | null;
+    errorMessage: string | null;
+  };
   attendanceProcessingSummary: {
     status: 'SUCCESS' | 'PARTIAL_SUCCESS' | 'FAILED' | 'SKIPPED';
     dateFrom: string | null;
@@ -233,6 +270,7 @@ export async function ingestSixFieldEventsBatch(
     updatedCount: number;
     changedCount: number;
     unchangedCount: number;
+    manualEditsPreservedCount: number;
     closedPeriodSkippedCount: number;
     closedPeriodsSkipped: string[];
     batchesTotal: number;
@@ -243,6 +281,7 @@ export async function ingestSixFieldEventsBatch(
     errorMessage: string | null;
   };
 }> {
+  const pipelineStartedAtMs = Date.now();
   const rangeFilter = options?.rangeFilter ?? null;
   const allowPartialInvalid = Boolean(options?.allowPartialInvalidEvents);
   const totalReadFromDevice = rawEvents.length;
@@ -294,8 +333,8 @@ export async function ingestSixFieldEventsBatch(
   }
 
   const matchedInRange = inRangeEvents.length;
-  const syncScopeMode = rangeFilter?.syncMode || 'ALL';
-  const canonicalImportType = rangeFilter?.canonicalImportType || 'FULL_HISTORICAL';
+  const syncScopeMode = rangeFilter?.syncMode || 'ALL_RECORDS';
+  const canonicalImportType = rangeFilter?.canonicalImportType || 'ALL_RECORDS';
   const importYearMonth = rangeFilter?.yearMonth ?? null;
   const filterFromBkk = rangeFilter?.filterFromBkk ?? null;
   const filterToBkk = rangeFilter?.filterToBkk ?? null;
@@ -333,64 +372,72 @@ export async function ingestSixFieldEventsBatch(
     'DEDUPLICATING'
   );
 
+  // Stage 3 & 4: Deduplication + Append-Only RAW Persistence in bounded batches (250/batch)
+  const RAW_INGEST_BATCH_SIZE = 250;
   let newInserted = 0;
   let duplicatesSkipped = 0;
+  const newlyInsertedRawScanIds = new Set<number>();
   const affectedDateSet = new Set<string>();
 
-  for (let i = 0; i < inRangeEvents.length; i++) {
-    const { event, dedupKey, canonicalBkkTime } = inRangeEvents[i];
-    const scanDate = canonicalBkkTime.slice(0, 10);
-    if (scanDate) {
-      // รวมวันที่ของทุกรายการในช่วง (แม้จะเป็น duplicate) เพื่อให้ mapping & attendance recovery ทำงานครบ
-      affectedDateSet.add(scanDate);
-    }
+  for (let batchStart = 0; batchStart < inRangeEvents.length; batchStart += RAW_INGEST_BATCH_SIZE) {
+    const batchSlice = inRangeEvents.slice(batchStart, batchStart + RAW_INGEST_BATCH_SIZE);
+    for (let j = 0; j < batchSlice.length; j++) {
+      const { event, dedupKey, canonicalBkkTime } = batchSlice[j];
+      const scanDate = canonicalBkkTime.slice(0, 10);
+      if (scanDate) {
+        // รวมวันที่ของทุกรายการในช่วง (แม้จะเป็น duplicate) เพื่อให้ mapping & attendance recovery ทำงานครบ
+        affectedDateSet.add(scanDate);
+      }
 
-    const payloadJson = JSON.stringify(event);
-    try {
-      const insertRes = await dbExecute(
-        `INSERT IGNORE INTO raw_scans (
-          event_dedup_key, machine_no, enroll_number, scan_date_time, canonical_bkk_time,
-          verify_mode, in_out_mode, work_code, raw_payload_json, matched_person_id, mapping_state, sync_run_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'IMMUTABLE_RAW', ?)`,
-        [
-          dedupKey,
-          event.machineNo,
-          event.enrollNumber,
-          event.scanDateTime,
-          canonicalBkkTime,
-          event.verifyMode,
-          event.inOutMode,
-          event.workCode,
-          payloadJson,
-          syncRunId,
-        ]
-      );
+      const payloadJson = JSON.stringify(event);
+      try {
+        const insertRes = await dbExecute(
+          `INSERT IGNORE INTO raw_scans (
+            event_dedup_key, machine_no, enroll_number, scan_date_time, canonical_bkk_time,
+            verify_mode, in_out_mode, work_code, raw_payload_json, matched_person_id, mapping_state, sync_run_id
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'IMMUTABLE_RAW', ?)`,
+          [
+            dedupKey,
+            event.machineNo,
+            event.enrollNumber,
+            event.scanDateTime,
+            canonicalBkkTime,
+            event.verifyMode,
+            event.inOutMode,
+            event.workCode,
+            payloadJson,
+            syncRunId,
+          ]
+        );
 
-      if (Number(insertRes.affectedRows || 0) === 0) {
-        duplicatesSkipped++;
-      } else {
-        if (insertRes.insertId) {
-          await dbExecute(
-            `INSERT IGNORE INTO raw_scan_mappings (
-              raw_scan_id, event_dedup_key, enroll_number, matched_person_id, mapping_state, mapping_rule_note
-            ) VALUES (?, ?, ?, NULL, 'UNMATCHED', 'PENDING_INITIAL_RESOLUTION')`,
-            [insertRes.insertId, dedupKey, event.enrollNumber]
-          );
+        if (Number(insertRes.affectedRows || 0) === 0) {
+          duplicatesSkipped++;
+        } else {
+          if (insertRes.insertId) {
+            newlyInsertedRawScanIds.add(Number(insertRes.insertId));
+            await dbExecute(
+              `INSERT IGNORE INTO raw_scan_mappings (
+                raw_scan_id, event_dedup_key, enroll_number, matched_person_id, mapping_state, mapping_rule_note
+              ) VALUES (?, ?, ?, NULL, 'UNMATCHED', 'PENDING_INITIAL_RESOLUTION')`,
+              [insertRes.insertId, dedupKey, event.enrollNumber]
+            );
+          }
+          newInserted++;
         }
-        newInserted++;
-      }
-    } catch (insErr: unknown) {
-      if (isDuplicateKeyError(insErr)) {
-        duplicatesSkipped++;
-      } else {
-        throw insErr;
+      } catch (insErr: unknown) {
+        if (isDuplicateKeyError(insErr)) {
+          duplicatesSkipped++;
+        } else {
+          throw insErr;
+        }
       }
     }
 
-    if (matchedInRange > 0 && ((i + 1) % 100 === 0 || i + 1 === matchedInRange)) {
+    const processedSoFar = Math.min(inRangeEvents.length, batchStart + batchSlice.length);
+    if (matchedInRange > 0) {
       options?.onProgress?.(
-        `ตรวจสอบรายการซ้ำและบันทึกสแกนดิบแล้ว ${i + 1}/${matchedInRange} รายการ (ใหม่ ${newInserted}, ซ้ำ ${duplicatesSkipped})...`,
-        i + 1,
+        `ตรวจสอบรายการซ้ำและบันทึกสแกนดิบแล้ว ${processedSoFar}/${matchedInRange} รายการ (ใหม่ ${newInserted}, ซ้ำ ${duplicatesSkipped})...`,
+        processedSoFar,
         matchedInRange,
         'DEDUPLICATING'
       );
@@ -399,10 +446,25 @@ export async function ingestSixFieldEventsBatch(
 
   const sortedDates = Array.from(affectedDateSet).sort();
   let matchedScansCount = 0;
+  let newlyMatchedScansCount = 0;
+  let existingRawReprocessedCount = 0;
   let unmatchedCount = 0;
   let conflictScansCount = 0;
+  let mappingTotalEvaluated = 0;
+  let mappingBatchesProcessed = 0;
+  let mappingStatus: 'SUCCESS' | 'FAILED' | 'SKIPPED' = 'SKIPPED';
+  let mappingErrorCode: string | null = null;
+  let mappingErrorMessage: string | null = null;
+  let unmatchedReasons: UnmatchedReasonBreakdown = {
+    NO_FINGERPRINT_MAPPING: 0,
+    BEFORE_EFFECTIVE_FROM: 0,
+    AFTER_EFFECTIVE_TO: 0,
+    DUPLICATE_CONFLICT: 0,
+  };
+  let unmatchedSamples: UnmatchedScanSample[] = [];
   let attendanceCreatedCount = 0;
   let attendanceUpdatedCount = 0;
+  let manualEditsPreservedCount = 0;
 
   let processFrom: string | null = sortedDates.length > 0 ? sortedDates[0] : null;
   let processTo: string | null = sortedDates.length > 0 ? sortedDates[sortedDates.length - 1] : null;
@@ -412,7 +474,15 @@ export async function ingestSixFieldEventsBatch(
     if (!processTo || rangeFilter.dateTo > processTo) processTo = rangeFilter.dateTo;
   }
 
-  if (rangeFilter && (canonicalImportType === 'FULL_HISTORICAL' || syncScopeMode === 'FULL_HISTORICAL' || syncScopeMode === 'ALL')) {
+  const isAllRecordsScope =
+    !rangeFilter ||
+    canonicalImportType === 'ALL_RECORDS' ||
+    canonicalImportType === 'FULL_HISTORICAL' ||
+    syncScopeMode === 'ALL_RECORDS' ||
+    syncScopeMode === 'FULL_HISTORICAL' ||
+    syncScopeMode === 'ALL';
+
+  if (isAllRecordsScope) {
     const dbBounds = await getRawScansHistoricalDateBounds();
     if (dbBounds.minDate && (!processFrom || dbBounds.minDate < processFrom)) {
       processFrom = dbBounds.minDate;
@@ -437,99 +507,195 @@ export async function ingestSixFieldEventsBatch(
   let effectiveProcessFrom: string | null = processFrom;
 
   if (processFrom && processTo && processFrom <= processTo) {
-    // Expand by -1 day when new/scanned events arrived so post-midnight OUT scans update previous day's cross-midnight shift (ATT-01)
-    effectiveProcessFrom = sortedDates.length > 0 ? addDaysYmd(processFrom, -1) : processFrom;
+    // Expand by -1 day whenever incoming OR existing RAW scans exist in scope
+    // so post-midnight OUT scans always link to the previous day's cross-midnight shift (ATT-01)
+    let hasRawInScope = sortedDates.length > 0;
+    if (!hasRawInScope) {
+      const existingCheck = await dbQuery<{ cnt: number }>(
+        `SELECT COUNT(*) AS cnt FROM raw_scans WHERE canonical_bkk_time >= ? AND canonical_bkk_time <= ?`,
+        [`${processFrom} 00:00:00`, `${processTo} 23:59:59`]
+      );
+      hasRawInScope = Number(existingCheck[0]?.cnt ?? 0) > 0;
+    }
+    effectiveProcessFrom = hasRawInScope ? addDaysYmd(processFrom, -1) : processFrom;
 
+    // Stage 5: Unified Personnel Mapping (always runs for new + existing unmapped RAW in job scope, batched 500/batch)
+    let mappingFailed = false;
     try {
       options?.onProgress?.(
         `กำลังจับคู่รหัสลายนิ้วมือกับทะเบียนบุคลากร (${processFrom} ถึง ${processTo})...`,
-        Math.max(1, matchedInRange - 1),
+        0,
         Math.max(1, matchedInRange),
         'MAPPING'
       );
 
-      const mapStats = await resolveRawScanPersonnelMappings(effectiveProcessFrom, processTo);
+      if (testProcessingFailureHook?.mode === 'MAPPING_FAILURE') {
+        const err = new Error(
+          testProcessingFailureHook.errorMessage ||
+            'SIMULATED_MAPPING_FAILURE: Simulated personnel mapping failure'
+        ) as Error & { code?: string };
+        err.code = 'MAPPING_PROCESSING_FAILED';
+        throw err;
+      }
+
+      const mapStats = await resolveRawScanPersonnelMappings(effectiveProcessFrom, processTo, {
+        batchSize: 500,
+        excludeRawScanIdsFromExistingCount: newlyInsertedRawScanIds,
+        scopeDateFrom: processFrom,
+        scopeDateTo: processTo,
+        onBatchProgress: (processedTotal, batchNumber) => {
+          options?.onProgress?.(
+            `กำลังจับคู่รหัสสแกนกับทะเบียนบุคลากร Batch #${batchNumber} (ประมวลผลแล้ว ${processedTotal} รายการ)...`,
+            processedTotal,
+            Math.max(processedTotal + 1, matchedInRange),
+            'MAPPING'
+          );
+        },
+      });
+      mappingTotalEvaluated = mapStats.totalEvaluated;
       matchedScansCount = mapStats.matchedCount;
+      newlyMatchedScansCount = mapStats.newlyMatched;
+      existingRawReprocessedCount = mapStats.existingUnmappedReprocessed;
       unmatchedCount = mapStats.unmatchedCount;
       conflictScansCount = mapStats.conflictCount;
-
-      options?.onProgress?.(
-        `กำลังคำนวณและจับคู่เวลาเข้า-ออกงานกับตารางเวร (${processFrom} ถึง ${processTo})...`,
-        Math.max(1, matchedInRange - 1),
-        Math.max(1, matchedInRange),
-        'PROCESSING_ATTENDANCE'
+      unmatchedReasons = mapStats.unmatchedReasons;
+      unmatchedSamples = mapStats.unmatchedSamples;
+      mappingBatchesProcessed = mapStats.batchesProcessed;
+      mappingStatus = 'SUCCESS';
+    } catch (mapErr: unknown) {
+      mappingFailed = true;
+      mappingStatus = 'FAILED';
+      mappingErrorCode = (mapErr as { code?: string })?.code || 'MAPPING_PROCESSING_FAILED';
+      mappingErrorMessage = sanitizeScannerErrorMessage(
+        mapErr instanceof Error ? mapErr.message : String(mapErr)
       );
+    }
 
-      const reprocessRes = await chunkedReprocessAttendanceRange({
-        dateFrom: effectiveProcessFrom,
-        dateTo: processTo,
-        actorUsername: triggeredBy,
-        chunkDays: 14,
-        onBatchProgress: ({ completedBatches, totalBatches, currentRange }) => {
-          if (totalBatches > 1) {
+    // Stage 6: Unified Chunked Attendance Processing (skips duplicate mapping pass since Stage 5 already ran)
+    if (!mappingFailed) {
+      try {
+        options?.onProgress?.(
+          `กำลังคำนวณและจับคู่เวลาเข้า-ออกงานกับตารางเวร (${processFrom} ถึง ${processTo})...`,
+          0,
+          1,
+          'PROCESSING_ATTENDANCE'
+        );
+
+        const activeHook = testProcessingFailureHook;
+        const simulateBatchFailureForTests =
+          activeHook?.mode === 'ATTENDANCE_PARTIAL_FAILURE'
+            ? (batch: { batchIndex: number }) => {
+                if (batch.batchIndex === 2) {
+                  throw new Error(
+                    activeHook.errorMessage ||
+                      'SIMULATED_ATTENDANCE_PARTIAL_FAILURE: Batch 2 failed'
+                  );
+                }
+              }
+            : activeHook?.mode === 'ATTENDANCE_TOTAL_FAILURE'
+              ? () => {
+                  throw new Error(
+                    activeHook.errorMessage ||
+                      'SIMULATED_ATTENDANCE_TOTAL_FAILURE: All attendance batches failed'
+                  );
+                }
+              : undefined;
+
+        const reprocessRes = await chunkedReprocessAttendanceRange({
+          dateFrom: effectiveProcessFrom,
+          dateTo: processTo,
+          actorUsername: triggeredBy,
+          chunkDays: 14,
+          skipMappingResolution: true,
+          simulateBatchFailureForTests,
+          onBatchProgress: ({ completedBatches, totalBatches, currentRange }) => {
             options?.onProgress?.(
               `กำลังประมวลผลตารางเวร Batch ${Math.min(totalBatches, completedBatches + 1)}/${totalBatches} (${currentRange})...`,
               completedBatches,
               totalBatches,
               'PROCESSING_ATTENDANCE'
             );
-          }
-        },
-      });
-      attendanceCreatedCount = reprocessRes.insertedCount;
-      attendanceUpdatedCount = reprocessRes.updatedCount;
-      attendanceTotalProcessed = reprocessRes.totalProcessed;
-      attendanceChangedCount = reprocessRes.changedCount;
-      attendanceUnchangedCount = reprocessRes.unchangedCount;
-      closedPeriodSkippedCount = reprocessRes.closedPeriodSkippedCount;
-      closedPeriodsSkipped = reprocessRes.closedPeriodsSkipped;
-      batchesTotal = reprocessRes.batchesTotal;
-      batchesCompleted = reprocessRes.batchesCompleted;
-      batchesFailed = reprocessRes.batchesFailed;
-      failedBatches = reprocessRes.failedBatches;
-      attendanceStatus = reprocessRes.status;
-      if (batchesFailed > 0) {
-        attendanceErrorCode = reprocessRes.failedBatches[0]?.errorCode || 'ATTENDANCE_BATCH_PARTIAL_FAILED';
-        attendanceErrorMessage = `ประมวลผลเวลาปฏิบัติงานสำเร็จ ${batchesCompleted}/${batchesTotal} ช่วง (${batchesFailed} ช่วงไม่สำเร็จ)`;
+          },
+        });
+        attendanceCreatedCount = reprocessRes.insertedCount;
+        attendanceUpdatedCount = reprocessRes.updatedCount;
+        attendanceTotalProcessed = reprocessRes.totalProcessed;
+        attendanceChangedCount = reprocessRes.changedCount;
+        attendanceUnchangedCount = reprocessRes.unchangedCount;
+        manualEditsPreservedCount = reprocessRes.manualEditsPreservedCount;
+        closedPeriodSkippedCount = reprocessRes.closedPeriodSkippedCount;
+        closedPeriodsSkipped = reprocessRes.closedPeriodsSkipped;
+        batchesTotal = reprocessRes.batchesTotal;
+        batchesCompleted = reprocessRes.batchesCompleted;
+        batchesFailed = reprocessRes.batchesFailed;
+        failedBatches = reprocessRes.failedBatches;
+        attendanceStatus = reprocessRes.status;
+        if (batchesFailed > 0) {
+          attendanceErrorCode =
+            reprocessRes.failedBatches[0]?.errorCode ||
+            (attendanceStatus === 'FAILED'
+              ? 'ATTENDANCE_PROCESSING_FAILED'
+              : 'ATTENDANCE_BATCH_PARTIAL_FAILED');
+          attendanceErrorMessage =
+            attendanceStatus === 'FAILED'
+              ? `การประมวลผลเวลาปฏิบัติงานล้มเหลวทั้งหมด (${batchesFailed}/${batchesTotal} ช่วง): ${reprocessRes.failedBatches[0]?.errorMessage || 'กรุณาตรวจสอบและลองประมวลผลซ้ำ'}`
+              : `ประมวลผลเวลาปฏิบัติงานสำเร็จ ${batchesCompleted}/${batchesTotal} ช่วง (${batchesFailed} ช่วงไม่สำเร็จ)`;
+        }
+      } catch (attErr: unknown) {
+        // Preserve saved raw_scans and update sync_runs cleanly instead of leaving RUNNING orphan row
+        attendanceStatus = 'FAILED';
+        attendanceErrorCode = (attErr as { code?: string })?.code || 'ATTENDANCE_PROCESSING_FAILED';
+        attendanceErrorMessage = sanitizeScannerErrorMessage(
+          attErr instanceof Error ? attErr.message : String(attErr)
+        );
+        batchesTotal = Math.max(1, batchesTotal);
+        batchesFailed = Math.max(1, batchesFailed);
+        failedBatches = [
+          {
+            batchIndex: 1,
+            dateFrom: effectiveProcessFrom,
+            dateTo: processTo,
+            status: 'FAILED',
+            totalProcessed: 0,
+            insertedCount: 0,
+            updatedCount: 0,
+            closedPeriodSkippedCount: 0,
+            errorCode: attendanceErrorCode,
+            errorMessage: attendanceErrorMessage,
+            retryable: true,
+          },
+        ];
       }
-    } catch (attErr: unknown) {
-      // Preserve saved raw_scans and update sync_runs cleanly instead of leaving RUNNING orphan row
-      attendanceStatus = 'FAILED';
-      attendanceErrorCode = (attErr as { code?: string })?.code || 'ATTENDANCE_PROCESSING_FAILED';
-      attendanceErrorMessage = sanitizeScannerErrorMessage(
-        attErr instanceof Error ? attErr.message : String(attErr)
-      );
-      batchesTotal = Math.max(1, batchesTotal);
-      batchesFailed = Math.max(1, batchesFailed);
-      failedBatches = [
-        {
-          batchIndex: 1,
-          dateFrom: effectiveProcessFrom,
-          dateTo: processTo,
-          status: 'FAILED',
-          totalProcessed: 0,
-          insertedCount: 0,
-          updatedCount: 0,
-          closedPeriodSkippedCount: 0,
-          errorCode: attendanceErrorCode,
-          errorMessage: attendanceErrorMessage,
-          retryable: true,
-        },
-      ];
+    } else {
+      attendanceStatus = 'SKIPPED';
+      attendanceErrorCode = mappingErrorCode;
+      attendanceErrorMessage = 'ข้ามขั้นตอนคำนวณเวลาปฏิบัติงาน เนื่องจากขั้นตอนจับคู่บุคลากรล้มเหลว';
     }
   }
+
+  const failedMachinesCount = machineResults.filter(
+    (m) => String(m.status || '').toUpperCase() !== 'OK'
+  ).length;
+  const errorCount =
+    failedCount +
+    failedMachinesCount +
+    batchesFailed +
+    (mappingStatus === 'FAILED' ? 1 : 0);
 
   const scannerImportStatus: 'SUCCESS' | 'PARTIAL_SUCCESS' =
     Boolean(options?.partialFailure) || (failedCount > 0 && matchedInRange > 0)
       ? 'PARTIAL_SUCCESS'
       : 'SUCCESS';
 
-  const finalStatus: 'SUCCESS' | 'PARTIAL_SUCCESS' =
-    scannerImportStatus === 'PARTIAL_SUCCESS' ||
-    attendanceStatus === 'PARTIAL_SUCCESS' ||
-    attendanceStatus === 'FAILED'
-      ? 'PARTIAL_SUCCESS'
-      : 'SUCCESS';
+  // Honest final status: NEVER report SUCCESS if mapping or attendance processing failed!
+  const finalStatus: 'SUCCESS' | 'PARTIAL_SUCCESS' | 'FAILED' =
+    mappingStatus === 'FAILED' || attendanceStatus === 'FAILED'
+      ? 'FAILED'
+      : scannerImportStatus === 'PARTIAL_SUCCESS' ||
+          attendanceStatus === 'PARTIAL_SUCCESS' ||
+          failedCount > 0
+        ? 'PARTIAL_SUCCESS'
+        : 'SUCCESS';
 
   const warningParts: string[] = [];
   if (options?.warningMessage) {
@@ -540,13 +706,20 @@ export async function ingestSixFieldEventsBatch(
       `พบข้อมูลสแกนที่ไม่ตรงตามรูปแบบสัญญา EXE จำนวน ${failedCount} รายการ ระบบได้ข้ามรายการที่ผิดรูปแบบและบันทึกรายการที่ถูกต้องครบถ้วนแล้ว`
     );
   }
-  if (attendanceStatus === 'FAILED' || attendanceStatus === 'PARTIAL_SUCCESS') {
+  if (mappingStatus === 'FAILED') {
+    warningParts.push(
+      mappingErrorMessage ||
+        'ดึงและบันทึกข้อมูลสแกนดิบเรียบร้อยแล้ว แต่ขั้นตอนจับคู่รหัสลายนิ้วมือกับบุคลากรล้มเหลว สามารถกดประมวลผลซ้ำจากฐานข้อมูลได้โดยไม่เสียข้อมูลดิบ'
+    );
+  } else if (attendanceStatus === 'FAILED' || attendanceStatus === 'PARTIAL_SUCCESS') {
     warningParts.push(
       attendanceErrorMessage ||
         'ดึงและบันทึกข้อมูลสแกนดิบเรียบร้อยแล้ว แต่การประมวลผลเวลาปฏิบัติงานบางช่วงไม่สำเร็จ สามารถกดลองประมวลผลซ้ำได้โดยไม่ต้องดึงจากเครื่องสแกนใหม่'
     );
   }
   const warningMessage = warningParts.length > 0 ? warningParts.join(' · ') : null;
+  const runErrorCode = mappingErrorCode || attendanceErrorCode || null;
+  const durationMs = Math.max(0, Date.now() - pipelineStartedAtMs);
 
   await dbExecute(
     `UPDATE sync_runs
@@ -570,20 +743,30 @@ export async function ingestSixFieldEventsBatch(
       attendanceCreatedCount,
       attendanceUpdatedCount,
       machineResults.length > 0 ? JSON.stringify(machineResults) : null,
-      attendanceErrorCode,
+      runErrorCode,
       warningMessage,
       syncRunId,
     ]
   );
 
   if (machineNoFilter) {
-    await dbExecute(
-      `UPDATE scanner_devices
-       SET last_sync_at = CURRENT_TIMESTAMP, last_success_at = CURRENT_TIMESTAMP,
-           last_sync_status = ?, last_error_message = ?
-       WHERE machine_no = ?`,
-      [finalStatus === 'PARTIAL_SUCCESS' ? 'PARTIAL_SUCCESS' : 'SUCCESS', warningMessage, machineNoFilter]
-    );
+    if (finalStatus === 'FAILED') {
+      await dbExecute(
+        `UPDATE scanner_devices
+         SET last_sync_at = CURRENT_TIMESTAMP,
+             last_sync_status = 'FAILED', last_error_message = ?
+         WHERE machine_no = ?`,
+        [warningMessage, machineNoFilter]
+      );
+    } else {
+      await dbExecute(
+        `UPDATE scanner_devices
+         SET last_sync_at = CURRENT_TIMESTAMP, last_success_at = CURRENT_TIMESTAMP,
+             last_sync_status = ?, last_error_message = ?
+         WHERE machine_no = ?`,
+        [finalStatus === 'PARTIAL_SUCCESS' ? 'PARTIAL_SUCCESS' : 'SUCCESS', warningMessage, machineNoFilter]
+      );
+    }
   }
 
   const scannerImportSummary = {
@@ -598,6 +781,21 @@ export async function ingestSixFieldEventsBatch(
     machineResults,
   };
 
+  const mappingSummary = {
+    status: mappingStatus,
+    totalEvaluated: mappingTotalEvaluated,
+    matchedCount: matchedScansCount,
+    newlyMatchedCount: newlyMatchedScansCount,
+    existingRawReprocessedCount,
+    unmatchedCount,
+    conflictCount: conflictScansCount,
+    batchesProcessed: mappingBatchesProcessed,
+    unmatchedReasons,
+    unmatchedSamples,
+    errorCode: mappingErrorCode,
+    errorMessage: mappingErrorMessage,
+  };
+
   const attendanceProcessingSummary = {
     status: attendanceStatus,
     dateFrom: effectiveProcessFrom,
@@ -607,6 +805,7 @@ export async function ingestSixFieldEventsBatch(
     updatedCount: attendanceUpdatedCount,
     changedCount: attendanceChangedCount,
     unchangedCount: attendanceUnchangedCount,
+    manualEditsPreservedCount,
     closedPeriodSkippedCount,
     closedPeriodsSkipped,
     batchesTotal,
@@ -626,13 +825,20 @@ export async function ingestSixFieldEventsBatch(
     filteredOutCount,
     newInserted,
     duplicatesSkipped,
+    existingRawReprocessedCount,
     failedCount,
+    errorCount,
     failedSamples,
     matchedScansCount,
+    newlyMatchedScansCount,
     unmatchedCount,
     conflictScansCount,
+    unmatchedReasons,
+    unmatchedSamples,
     attendanceCreatedCount,
     attendanceUpdatedCount,
+    manualEditsPreservedCount,
+    durationMs,
     affectedDates: sortedDates,
     syncMode: syncScopeMode,
     canonicalImportType,
@@ -646,6 +852,7 @@ export async function ingestSixFieldEventsBatch(
     machineResults,
     warningMessage,
     scannerImportSummary,
+    mappingSummary,
     attendanceProcessingSummary,
   };
 }
@@ -910,7 +1117,12 @@ export async function executeScannerReaderSync(options: {
       stderrBytes: lastStderrBytes,
       bufferLimitBytes: cfg.scanner.maxBufferBytes,
       timeoutMs: cfg.scanner.timeoutMs,
-      errorCode: result.status === 'PARTIAL_SUCCESS' ? 'PARTIAL_SUCCESS' : null,
+      errorCode:
+        result.status === 'FAILED'
+          ? result.mappingSummary.errorCode || result.attendanceProcessingSummary.errorCode || 'PIPELINE_FAILED'
+          : result.status === 'PARTIAL_SUCCESS'
+            ? 'PARTIAL_SUCCESS'
+            : null,
     });
 
     await writeAuditLog({
@@ -919,13 +1131,37 @@ export async function executeScannerReaderSync(options: {
       actorRole: options.actorRole,
       ipAddress: options.ipAddress || '127.0.0.1',
       action:
-        result.status === 'PARTIAL_SUCCESS'
-          ? 'SCANNER_SYNC_PARTIAL_SUCCESS'
-          : 'SCANNER_SYNC_SUCCESS',
+        result.status === 'FAILED'
+          ? 'SCANNER_SYNC_FAILED'
+          : result.status === 'PARTIAL_SUCCESS'
+            ? 'SCANNER_SYNC_PARTIAL_SUCCESS'
+            : 'SCANNER_SYNC_SUCCESS',
       targetType: 'SCANNER',
       targetId: machineNo ? String(machineNo) : 'ALL',
-      result: result.status,
-      detail: result,
+      result: result.status === 'FAILED' ? 'FAILURE' : result.status,
+      errorCode:
+        result.status === 'FAILED'
+          ? result.mappingSummary.errorCode || result.attendanceProcessingSummary.errorCode || 'PIPELINE_FAILED'
+          : undefined,
+      detail: {
+        syncRunId: result.syncRunId,
+        syncMode: result.syncMode,
+        machineNo: machineNo ?? 'ALL',
+        filterFromBkk: result.filterFromBkk,
+        filterToBkk: result.filterToBkk,
+        status: result.status,
+        totalReadFromDevice: result.totalReadFromDevice,
+        newInserted: result.newInserted,
+        duplicatesSkipped: result.duplicatesSkipped,
+        existingRawReprocessedCount: result.existingRawReprocessedCount,
+        matchedScansCount: result.matchedScansCount,
+        unmatchedCount: result.unmatchedCount,
+        attendanceCreatedCount: result.attendanceCreatedCount,
+        attendanceUpdatedCount: result.attendanceUpdatedCount,
+        manualEditsPreservedCount: result.manualEditsPreservedCount,
+        errorCount: result.errorCount,
+        durationMs: result.durationMs,
+      },
     });
 
     recordScannerSyncCompletionForScheduler({
@@ -1077,27 +1313,41 @@ scannersRouter.get(
           previousYearMonth: staffWindow.previousYearMonth,
           earliestAllowedYmd: isAdmin ? null : staffWindow.earliestAllowedYmd,
           allowedYearMonths: isAdmin ? null : staffWindow.allowedYearMonths,
+          canDateRangeImport: isAdmin,
+          canAllRecordsImport: isAdmin,
           canFullHistoricalImport: isAdmin,
           canAnyPastMonthImport: isAdmin,
-          requiresPasswordConfirmationFor: ['MONTHLY', 'FULL_HISTORICAL', 'ALL'],
+          requiresPasswordConfirmationFor: [
+            'DATE_RANGE',
+            'ALL_RECORDS',
+            'CUSTOM_RANGE',
+            'FULL_HISTORICAL',
+            'ALL',
+            'MONTHLY',
+          ],
         },
         syncRangeCapabilities: {
           timezone: 'Asia/Bangkok',
           maxRangeDays: cfg.scanner.maxRangeDays,
+          has90DayLimit: false,
+          supportedUiModes: ['TODAY', 'DATE_RANGE', 'ALL_RECORDS'],
           defaultScheduledSyncDays: cfg.scanner.syncDays,
           maxBufferBytes: cfg.scanner.maxBufferBytes,
           timeoutMs: cfg.scanner.timeoutMs,
           supportsTodayMode: true,
+          supportsDateRangeMode: true,
+          supportsAllRecordsMode: true,
           supportsCustomRangeMode: true,
           supportsMonthlyMode: true,
           supportsFullHistoricalMode: true,
           supportsAllMode: true,
           exeSupportsNativeDateTimeRange: false,
+          exeSupportsNativePagination: false,
           filterStrategy: 'BACKEND_POST_READ_FILTER',
           exeBinaryName: isScannerSyncCli ? 'ScannerSyncCli.exe' : 'ScannerReader.exe',
           explanationTh: isScannerSyncCli
-            ? `โปรแกรม ScannerSyncCli.exe เดิมรองรับเฉพาะพารามิเตอร์จำนวนวันย้อนหลัง (--days สูงสุด 365 วัน) และไม่ได้รับช่วงเวลาตรงจากตัวเครื่อง ระบบจึงอ่านข้อมูลย้อนหลังให้ครอบคลุมแล้วคัดกรองเฉพาะรายการสแกนที่มีเวลา (scanDateTime เขตเวลา Asia/Bangkok) อยู่ในช่วงวันที่และเวลาหรือเดือนที่เลือกบน Backend ก่อนบันทึกลงฐานข้อมูล พร้อมป้องกันข้อมูลซ้ำระดับฐานข้อมูล`
-            : `ระบบอ่านข้อมูลจากโปรแกรมเครื่องสแกนเดิม แล้วคัดกรองเฉพาะรายการสแกนที่มีเวลา (scanDateTime เขตเวลา Asia/Bangkok) อยู่ในช่วงวันที่และเวลาหรือเดือนที่เลือกบน Backend ก่อนบันทึกลงฐานข้อมูล พร้อมป้องกันข้อมูลซ้ำระดับฐานข้อมูล`,
+            ? `ระบบดึงข้อมูลผ่าน ScannerSyncCli.exe (ไม่จำกัด 90 วันบน Backend) แล้วคัดกรองช่วงวันที่ตามเวลาประเทศไทย (Asia/Bangkok) ตรวจสอบรายการซ้ำ จับคู่รหัสสแกนกับบุคลากรทั้ง RAW ใหม่และ RAW เดิมที่ค้าง และประมวลผลตารางเวรแบบ Batch ทั้งนี้โปรแกรม EXE เดิมไม่รองรับ native pagination/streaming และจำนวนสแกนย้อนหลังที่ดึงได้จากตัวเครื่องขึ้นอยู่กับหน่วยความจำของเครื่องสแกนแต่ละเครื่อง`
+            : `ระบบอ่านข้อมูลจากโปรแกรมเครื่องสแกนเดิม แล้วคัดกรองช่วงวันที่ตามเวลาประเทศไทย (Asia/Bangkok) ตรวจสอบรายการซ้ำ จับคู่รหัสสแกนกับบุคลากรทั้ง RAW ใหม่และ RAW เดิมที่ค้าง และประมวลผลตารางเวรแบบ Batch`,
         },
       });
     } catch (err) {
@@ -1580,7 +1830,9 @@ scannersRouter.post(
       return;
     }
 
-    // 2. บังคับตรวจสิทธิ์ตาม Role และกรอบเดือนปฏิทินฝั่ง Server (Asia/Bangkok) ก่อนเรียก EXE เสมอ
+    // 2. บังคับตรวจสิทธิ์ตาม Role ฝั่ง Server (Asia/Bangkok) ก่อนเรียก EXE เสมอ (ป้องกัน UI Bypass)
+    //    - TODAY: ADMIN และ RESPONSIBLE_STAFF
+    //    - DATE_RANGE / CUSTOM_RANGE / ALL_RECORDS / FULL_HISTORICAL / ALL: ADMIN เท่านั้น
     try {
       assertRoleAuthorizedForDateRange({
         role: req.user!.role,
@@ -1588,6 +1840,7 @@ scannersRouter.post(
         yearMonth: previewRange.yearMonth,
         dateFrom: previewRange.dateFrom,
         dateTo: previewRange.dateTo,
+        context: 'SCANNER_SYNC',
       });
     } catch (authErr: unknown) {
       if (authErr instanceof ScannerSyncRangeError) {
@@ -1623,21 +1876,25 @@ scannersRouter.post(
       return;
     }
 
-    // 3. บังคับยืนยันผลกระทบ + รหัสผ่านของผู้ดำเนินการปัจจุบันสำหรับ MONTHLY และ FULL_HISTORICAL / ALL
-    if (
-      previewRange.canonicalImportType === 'MONTHLY' ||
-      previewRange.canonicalImportType === 'FULL_HISTORICAL'
-    ) {
+    // 3. บังคับยืนยันผลกระทบ + รหัสผ่านของผู้ดำเนินการปัจจุบันสำหรับทุกโหมดยกเว้น TODAY
+    //    (DATE_RANGE, CUSTOM_RANGE, ALL_RECORDS, FULL_HISTORICAL, MONTHLY)
+    if (previewRange.canonicalImportType !== 'TODAY') {
+      const opName =
+        previewRange.canonicalImportType === 'ALL_RECORDS' ||
+        previewRange.canonicalImportType === 'FULL_HISTORICAL'
+          ? 'SCANNER_ALL_RECORDS_SYNC'
+          : previewRange.canonicalImportType === 'DATE_RANGE' ||
+              previewRange.canonicalImportType === 'CUSTOM_RANGE'
+            ? 'SCANNER_DATE_RANGE_SYNC'
+            : 'SCANNER_MONTHLY_SYNC';
+
       const reauth = await verifyActorReauthentication({
         userId: req.user!.id,
         username: req.user!.username,
         role: req.user!.role,
         ipAddress: req.ip || '127.0.0.1',
         requestId: req.requestId,
-        operationName:
-          previewRange.canonicalImportType === 'FULL_HISTORICAL'
-            ? 'SCANNER_FULL_HISTORICAL_SYNC'
-            : 'SCANNER_MONTHLY_SYNC',
+        operationName: opName,
         targetType: 'SCANNER',
         targetId: machineNo ? String(machineNo) : 'ALL',
         confirmPassword: req.body?.confirmPassword,
@@ -1710,16 +1967,28 @@ scannersRouter.post(
       });
 
       if (trackedJobId) {
-        completeCentralJob(trackedJobId, {
-          status: result.status === 'PARTIAL_SUCCESS' ? 'PARTIAL_SUCCESS' : 'SUCCESS',
-          currentStep:
-            result.status === 'PARTIAL_SUCCESS'
-              ? 'ดึงข้อมูลเสร็จสิ้นบางส่วน (บางเครื่องหรือบางรายการไม่สำเร็จ กรุณาตรวจสอบรายละเอียด)'
-              : 'ดึงข้อมูลจากเครื่องสแกนและคำนวณเวลาเสร็จสมบูรณ์',
-          processedCount: Number(result.matchedInRange ?? result.totalRead ?? 0),
-          totalCount: Number(result.totalReadFromDevice ?? result.totalRead ?? 0),
-          resultSummary: result as unknown as Record<string, unknown>,
-        });
+        if (result.status === 'FAILED') {
+          failCentralJob(trackedJobId, {
+            currentStep: 'ขั้นตอนจับคู่บุคลากรหรือประมวลผลเวลาปฏิบัติงานไม่สำเร็จ (ข้อมูลสแกนดิบถูกเก็บอย่างปลอดภัย)',
+            errorCode:
+              result.mappingSummary.errorCode ||
+              result.attendanceProcessingSummary.errorCode ||
+              'PIPELINE_FAILED',
+            errorMessage:
+              result.warningMessage || 'การประมวลผลหลังดึงข้อมูลเครื่องสแกนไม่สำเร็จ',
+          });
+        } else {
+          completeCentralJob(trackedJobId, {
+            status: result.status === 'PARTIAL_SUCCESS' ? 'PARTIAL_SUCCESS' : 'SUCCESS',
+            currentStep:
+              result.status === 'PARTIAL_SUCCESS'
+                ? 'ดึงข้อมูลเสร็จสิ้นบางส่วน (บางเครื่องหรือบางช่วงเวลาไม่สำเร็จ กรุณาตรวจสอบรายละเอียด)'
+                : 'ดึงข้อมูลจากเครื่องสแกน จับคู่บุคลากร และคำนวณเวลาเสร็จสมบูรณ์',
+            processedCount: Number(result.matchedInRange ?? result.totalRead ?? 0),
+            totalCount: Number(result.totalReadFromDevice ?? result.totalRead ?? 0),
+            resultSummary: result as unknown as Record<string, unknown>,
+          });
+        }
       }
 
       res.json({

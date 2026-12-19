@@ -316,16 +316,18 @@ describe('Scanner Sync Backend — Multi-Day Buffer, Timeout, Fail-Closed Parsin
       assert.deepEqual(capturedCalls.at(-1)?.args, ['--days', '1', '--preview']);
       assert.equal(capturedCalls.at(-1)?.maxBufferBytes, SCANNER_MAX_BUFFER_DEFAULT_BYTES);
 
-      // SCAN-02: CUSTOM_RANGE 1 day
+      // SCAN-02: CUSTOM_RANGE 1 day (Admin + Reauth per HOTFIX #11)
       const res1d = await apiCall('/api/Sam_Att/scanners/sync', {
         method: 'POST',
-        token: staffToken,
+        token: adminToken,
         body: {
           syncMode: 'CUSTOM_RANGE',
           dateFrom: bkkToday,
           timeFrom: '00:00',
           dateTo: bkkToday,
           timeTo: '23:59',
+          impactAcknowledged: true,
+          confirmPassword: 'Admin@SamAtt2026',
         },
       });
       assert.equal(res1d.status, 200);
@@ -336,13 +338,15 @@ describe('Scanner Sync Backend — Multi-Day Buffer, Timeout, Fail-Closed Parsin
       // SCAN-03: CUSTOM_RANGE 2 days
       const res2d = await apiCall('/api/Sam_Att/scanners/sync', {
         method: 'POST',
-        token: staffToken,
+        token: adminToken,
         body: {
           syncMode: 'CUSTOM_RANGE',
           dateFrom: shiftYmd(bkkToday, -1),
           timeFrom: '00:00',
           dateTo: bkkToday,
           timeTo: '23:59',
+          impactAcknowledged: true,
+          confirmPassword: 'Admin@SamAtt2026',
         },
       });
       assert.equal(res2d.status, 200);
@@ -353,13 +357,15 @@ describe('Scanner Sync Backend — Multi-Day Buffer, Timeout, Fail-Closed Parsin
       // SCAN-04: CUSTOM_RANGE 7 days
       const res7d = await apiCall('/api/Sam_Att/scanners/sync', {
         method: 'POST',
-        token: staffToken,
+        token: adminToken,
         body: {
           syncMode: 'CUSTOM_RANGE',
           dateFrom: shiftYmd(bkkToday, -6),
           timeFrom: '00:00',
           dateTo: bkkToday,
           timeTo: '23:59',
+          impactAcknowledged: true,
+          confirmPassword: 'Admin@SamAtt2026',
         },
       });
       assert.equal(res7d.status, 200);
@@ -370,13 +376,15 @@ describe('Scanner Sync Backend — Multi-Day Buffer, Timeout, Fail-Closed Parsin
       // SCAN-05: CUSTOM_RANGE 30 days
       const res30d = await apiCall('/api/Sam_Att/scanners/sync', {
         method: 'POST',
-        token: staffToken,
+        token: adminToken,
         body: {
           syncMode: 'CUSTOM_RANGE',
           dateFrom: shiftYmd(bkkToday, -29),
           timeFrom: '00:00',
           dateTo: bkkToday,
           timeTo: '23:59',
+          impactAcknowledged: true,
+          confirmPassword: 'Admin@SamAtt2026',
         },
       });
       assert.equal(res30d.status, 200);
@@ -384,8 +392,8 @@ describe('Scanner Sync Backend — Multi-Day Buffer, Timeout, Fail-Closed Parsin
       assert.equal(res30d.data.matchedInRange, 4);
       assert.deepEqual(capturedCalls.at(-1)?.args, ['--days', '30', '--preview']);
 
-      // SCAN-06: ALL_SUPPORTED (alias -> ALL, 90 days, ADMIN + Reauth)
-      const res90d = await apiCall('/api/Sam_Att/scanners/sync', {
+      // SCAN-06: ALL_SUPPORTED (alias -> ALL, no 90-day cap -> --days 3650, ADMIN + Reauth)
+      const resAllSupported = await apiCall('/api/Sam_Att/scanners/sync', {
         method: 'POST',
         token: adminToken,
         body: {
@@ -394,12 +402,12 @@ describe('Scanner Sync Backend — Multi-Day Buffer, Timeout, Fail-Closed Parsin
           confirmPassword: 'Admin@SamAtt2026',
         },
       });
-      assert.equal(res90d.status, 200);
-      assert.equal(res90d.data.syncMode, 'ALL');
-      assert.equal(res90d.data.exeDaysArgUsed, 90);
-      assert.equal(res90d.data.matchedInRange, 5);
-      assert.equal(res90d.data.filteredOutCount, 0);
-      assert.deepEqual(capturedCalls.at(-1)?.args, ['--days', '90', '--preview']);
+      assert.equal(resAllSupported.status, 200);
+      assert.equal(resAllSupported.data.syncMode, 'ALL');
+      assert.equal(resAllSupported.data.exeDaysArgUsed, 3650);
+      assert.equal(resAllSupported.data.matchedInRange, 5);
+      assert.equal(resAllSupported.data.filteredOutCount, 0);
+      assert.deepEqual(capturedCalls.at(-1)?.args, ['--days', '3650', '--preview']);
 
       // ตรวจสอบว่า Scheduled Sync ยังคงใช้ defaultExeSyncDays=3
       const schedRange = validateAndNormalizeScannerSyncRange(
@@ -467,13 +475,15 @@ describe('Scanner Sync Backend — Multi-Day Buffer, Timeout, Fail-Closed Parsin
       }));
       const res = await apiCall('/api/Sam_Att/scanners/sync', {
         method: 'POST',
-        token: staffToken,
+        token: adminToken,
         body: {
           syncMode: 'CUSTOM_RANGE',
           dateFrom: bkkToday,
           timeFrom: '00:00',
           dateTo: bkkToday,
           timeTo: '23:59',
+          impactAcknowledged: true,
+          confirmPassword: 'Admin@SamAtt2026',
         },
       });
       assert.equal(res.status, 200);
@@ -776,13 +786,15 @@ describe('Scanner Sync Backend — Multi-Day Buffer, Timeout, Fail-Closed Parsin
       // รอบแรก: บันทึกเฉพาะ 2 รายการในช่วยข้ามเดือน กรองออก 2 รายการ
       const run1 = await apiCall('/api/Sam_Att/scanners/sync', {
         method: 'POST',
-        token: staffToken,
+        token: adminToken,
         body: {
           syncMode: 'CUSTOM_RANGE',
           dateFrom: '2026-12-30',
           timeFrom: '00:00',
           dateTo: '2027-01-02',
           timeTo: '23:59',
+          impactAcknowledged: true,
+          confirmPassword: 'Admin@SamAtt2026',
         },
       });
       assert.equal(run1.status, 200);
@@ -802,13 +814,15 @@ describe('Scanner Sync Backend — Multi-Day Buffer, Timeout, Fail-Closed Parsin
       // รอบสอง (SCAN-13): ดึงซ้ำต้องข้ามรายการซ้ำ 100%
       const run2 = await apiCall('/api/Sam_Att/scanners/sync', {
         method: 'POST',
-        token: staffToken,
+        token: adminToken,
         body: {
           syncMode: 'CUSTOM_RANGE',
           dateFrom: '2026-12-30',
           timeFrom: '00:00',
           dateTo: '2027-01-02',
           timeTo: '23:59',
+          impactAcknowledged: true,
+          confirmPassword: 'Admin@SamAtt2026',
         },
       });
       assert.equal(run2.status, 200);

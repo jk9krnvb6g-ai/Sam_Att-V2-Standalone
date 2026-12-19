@@ -3,33 +3,43 @@
  * โมดูลตรวจสอบและจัดการช่วงวันที่และเวลาสำหรับการดึงข้อมูลเครื่องสแกน
  * ไฟล์: backend/src/modules/scanners/syncRange.ts
  * ============================================================================
- * หน้าที่หลัก:
- * - รองรับ 4 โหมดการดึงข้อมูล:
- *   1. TODAY           : ดึงเฉพาะข้อมูลสแกนของวันนี้ (00:00:00 - 23:59:59 เขตเวลา Asia/Bangkok)
- *   2. CUSTOM_RANGE    : ดึงตามช่วงวันที่และเวลาที่ผู้ใช้ระบุ (รองรับข้ามวันและข้ามเดือน)
- *   3. MONTHLY         : ดึงข้อมูลแบบรายเดือน (YYYY-MM) ตามปฏิทินเขตเวลา Asia/Bangkok
- *   4. FULL_HISTORICAL : ดึงข้อมูลทั้งหมดที่เครื่องรองรับ (ADMIN ONLY, รองรับ alias ALL / ALL_SUPPORTED)
- * - บังคับสิทธิ์ตาม Role ฝั่ง Server โดยอ้างอิงเวลาปัจจุบันของ Server ในเขตเวลา Asia/Bangkok:
- *   - ADMIN             : ดึงได้ทุกโหมดรวมถึง FULL_HISTORICAL และรายเดือนย้อนหลัง
- *   - RESPONSIBLE_STAFF : ห้ามสั่ง FULL_HISTORICAL และจำกัดเฉพาะเดือนปัจจุบัน + เดือนก่อนหน้า 1 เดือนปฏิทิน
- * - คำนวณ `--days` สำหรับ ScannerSyncCli.exe และระบุข้อจำกัด EXE อย่างโปร่งใส
+ * หน้าที่หลัก (MASTER HOTFIX #11):
+ * - โหมดหลักบน UI มี 3 โหมดชัดเจน:
+ *   1. TODAY       : ดึงข้อมูลเฉพาะวันนี้ (00:00:00 - 23:59:59 เขตเวลา Asia/Bangkok) · สิทธิ์ ADMIN / RESPONSIBLE_STAFF · ไม่ต้องยืนยันรหัสผ่าน
+ *   2. DATE_RANGE  : ดึงข้อมูลตามช่วงวันที่ที่เลือก (รองรับข้ามเดือน/ข้ามปี ไม่จำกัด 90 วัน) · เฉพาะ ADMIN · ต้องยืนยันรหัสผ่าน
+ *   3. ALL_RECORDS : ดึงข้อมูลทั้งหมดจากเครื่องสแกนและประมวลผล RAW ค้างในฐานข้อมูล · เฉพาะ ADMIN · ต้องยืนยันรหัสผ่าน
+ * - คงการรองรับชื่อโหมดเดิมฝั่ง Backend API (CUSTOM_RANGE, FULL_HISTORICAL, ALL, ALL_SUPPORTED,
+ *   MONTHLY, THIS_MONTH, PREVIOUS_MONTH) เพื่อความเข้ากันได้ย้อนหลังของระบบอัตโนมัติและ API เดิม
+ *   โดยบังคับสิทธิ์ ADMIN + รหัสผ่านกับ CUSTOM_RANGE / DATE_RANGE / ALL_RECORDS / FULL_HISTORICAL / ALL บน /scanners/sync อย่างเคร่งครัดเพื่อป้องกัน Bypass
+ * - รายงานข้อจำกัดจริงของ ScannerSyncCli.exe อย่างโปร่งใส (--days ไม่มี native pagination/streaming)
  */
 import { getCurrentBangkokDateParts } from '../../utils/crypto.ts';
 
 export type ScannerSyncMode =
   | 'TODAY'
+  | 'DATE_RANGE'
+  | 'ALL_RECORDS'
   | 'THIS_MONTH'
   | 'PREVIOUS_MONTH'
   | 'CUSTOM_RANGE'
   | 'MONTHLY'
   | 'FULL_HISTORICAL'
   | 'ALL';
-export type CanonicalImportType = 'TODAY' | 'CUSTOM_RANGE' | 'MONTHLY' | 'FULL_HISTORICAL';
+
+export type CanonicalImportType =
+  | 'TODAY'
+  | 'DATE_RANGE'
+  | 'CUSTOM_RANGE'
+  | 'MONTHLY'
+  | 'ALL_RECORDS'
+  | 'FULL_HISTORICAL';
 
 export type ScannerFilterStrategy =
   | 'BACKEND_POST_READ_FILTER'
   | 'EXE_DAYS_WINDOW_NO_POST_FILTER'
   | 'ALL_DEVICE_EVENTS_NO_POST_FILTER';
+
+export const SCANNER_ALL_RECORDS_EXE_DAYS = 3650;
 
 export interface ScannerSyncRangeInput {
   syncMode?: string | null;
@@ -152,9 +162,13 @@ export function getResponsibleStaffMonthWindow(referenceDate?: Date): Responsibl
 }
 
 /**
- * บังคับตรวจสิทธิ์ตาม Role และกรอบเดือนปฏิทินฝั่ง Server (Asia/Bangkok)
- * ใช้ร่วมกันทั้งการดึงข้อมูลจากเครื่องสแกน (TODAY / CUSTOM_RANGE / MONTHLY / FULL_HISTORICAL),
- * การ Reprocess Attendance และการ Resolve Unmatched Raw Scans เพื่อป้องกันการ Bypass
+ * บังคับตรวจสิทธิ์ตาม Role และกรอบเวลาฝั่ง Server (Asia/Bangkok)
+ * - สำหรับ context = 'SCANNER_SYNC' (POST /scanners/sync):
+ *   - TODAY: ADMIN และ RESPONSIBLE_STAFF
+ *   - DATE_RANGE / CUSTOM_RANGE: ADMIN เท่านั้น (ป้องกัน Bypass โหมดเลือกช่วงวันที่)
+ *   - ALL_RECORDS / FULL_HISTORICAL / ALL / ALL_SUPPORTED: ADMIN เท่านั้น
+ * - สำหรับ Attendance Reprocess / Resolve Unmatched:
+ *   - คงนโยบายให้ RESPONSIBLE_STAFF ทำงานได้เฉพาะเดือนปัจจุบันและเดือนก่อนหน้า 1 เดือนปฏิทิน
  */
 export function assertRoleAuthorizedForDateRange(params: {
   role: string;
@@ -163,6 +177,7 @@ export function assertRoleAuthorizedForDateRange(params: {
   dateFrom?: string | null;
   dateTo?: string | null;
   referenceDate?: Date;
+  context?: 'SCANNER_SYNC' | 'ATTENDANCE_REPROCESS';
 }): ResponsibleStaffMonthWindow {
   const role = String(params.role || '').trim().toUpperCase();
   const window = getResponsibleStaffMonthWindow(params.referenceDate);
@@ -183,11 +198,23 @@ export function assertRoleAuthorizedForDateRange(params: {
   if (
     normalizedMode === 'ALL' ||
     normalizedMode === 'ALL_SUPPORTED' ||
+    normalizedMode === 'ALL_RECORDS' ||
     normalizedMode === 'FULL_HISTORICAL'
   ) {
     throw new ScannerSyncRangeError(
       'FULL_HISTORICAL_ADMIN_ONLY',
-      'การดึงข้อมูลทั้งหมดย้อนหลัง (Full Historical Import) อนุญาตเฉพาะผู้ดูแลระบบ (ADMIN) เท่านั้น สิทธิ์เจ้าหน้าที่ผู้รับผิดชอบสามารถดึงข้อมูลรายวันหรือรายเดือนได้เฉพาะเดือนปัจจุบันและเดือนก่อนหน้า 1 เดือน',
+      'โหมดดึงข้อมูลทั้งหมด (ALL_RECORDS / Full Historical) อนุญาตเฉพาะผู้ดูแลระบบ (ADMIN) เท่านั้น สิทธิ์เจ้าหน้าที่ผู้รับผิดชอบสามารถดึงข้อมูลจากเครื่องสแกนได้เฉพาะโหมดวันนี้ (TODAY)',
+      403
+    );
+  }
+
+  if (
+    normalizedMode === 'DATE_RANGE' ||
+    (normalizedMode === 'CUSTOM_RANGE' && params.context === 'SCANNER_SYNC')
+  ) {
+    throw new ScannerSyncRangeError(
+      'DATE_RANGE_ADMIN_ONLY',
+      'โหมดเลือกช่วงวันที่ (DATE_RANGE) สำหรับดึงข้อมูลจากเครื่องสแกนอนุญาตเฉพาะผู้ดูแลระบบ (ADMIN) เท่านั้น สิทธิ์เจ้าหน้าที่ผู้รับผิดชอบสามารถดึงข้อมูลจากเครื่องสแกนได้เฉพาะโหมดวันนี้ (TODAY)',
       403
     );
   }
@@ -271,20 +298,19 @@ export function diffCalendarDaysYmd(startYmd: string, endYmd: string): number {
 /**
  * ตรวจสอบและแปลงพารามิเตอร์ช่วงวันที่และเวลาสำหรับสั่งดึงข้อมูลจากเครื่องสแกน
  * ใช้เขตเวลา Asia/Bangkok (UTC+07:00) อย่างสม่ำเสมอ
+ * ยกเลิกข้อจำกัด 90 วันสำหรับ DATE_RANGE / CUSTOM_RANGE และ ALL_RECORDS / FULL_HISTORICAL / ALL
  */
 export function validateAndNormalizeScannerSyncRange(
   input: ScannerSyncRangeInput | undefined,
   options: {
-    maxRangeDays: number;
+    maxRangeDays?: number;
     defaultExeSyncDays: number;
     isScannerSyncCli: boolean;
     isScheduledSync?: boolean;
     referenceDate?: Date;
   }
 ): ResolvedScannerSyncRange {
-  const maxCap = options.isScannerSyncCli ? 365 : 3660;
-  const maxRangeDays = Math.max(1, Math.min(maxCap, Math.floor(options.maxRangeDays || 90)));
-  const defaultExeSyncDays = Math.max(1, Math.min(maxRangeDays, Math.floor(options.defaultExeSyncDays || 3)));
+  const defaultExeSyncDays = Math.max(1, Math.min(365, Math.floor(options.defaultExeSyncDays || 3)));
   const bkk = getCurrentBangkokDateParts(options.referenceDate || new Date());
 
   const hasExplicitRangeFields = Boolean(
@@ -299,12 +325,14 @@ export function validateAndNormalizeScannerSyncRange(
     if (hasYearMonth) {
       syncMode = 'MONTHLY';
     } else if (hasExplicitRangeFields) {
-      syncMode = 'CUSTOM_RANGE';
+      syncMode = 'DATE_RANGE';
     } else {
       syncMode = 'ALL';
     }
   } else if (
     rawMode === 'TODAY' ||
+    rawMode === 'DATE_RANGE' ||
+    rawMode === 'ALL_RECORDS' ||
     rawMode === 'THIS_MONTH' ||
     rawMode === 'PREVIOUS_MONTH' ||
     rawMode === 'CUSTOM_RANGE' ||
@@ -318,7 +346,7 @@ export function validateAndNormalizeScannerSyncRange(
   } else {
     throw new ScannerSyncRangeError(
       'INVALID_SYNC_MODE',
-      `โหมดการดึงข้อมูลไม่ถูกต้อง (${rawMode}) รองรับเฉพาะ TODAY, THIS_MONTH, PREVIOUS_MONTH, CUSTOM_RANGE, MONTHLY, FULL_HISTORICAL หรือ ALL`
+      `โหมดการดึงข้อมูลไม่ถูกต้อง (${rawMode}) รองรับเฉพาะ TODAY, DATE_RANGE หรือ ALL_RECORDS`
     );
   }
 
@@ -327,8 +355,8 @@ export function validateAndNormalizeScannerSyncRange(
     const filterToBkk = `${bkk.todayYmd} 23:59:59`;
     const exeDaysArg = 1;
     const filterModeNotice = options.isScannerSyncCli
-      ? `โปรแกรม ScannerSyncCli.exe อ่านข้อมูลย้อนหลัง 1 วัน (--days 1) แล้วระบบ Backend คัดกรองเฉพาะเวลาสแกนในวันนี้ (${filterFromBkk} ถึง ${filterToBkk} เวลาประเทศไทย) ก่อนบันทึกลงฐานข้อมูล`
-      : `ระบบอ่านข้อมูลจากโปรแกรมเครื่องสแกน แล้วคัดกรองเฉพาะเวลาสแกนในวันนี้ (${filterFromBkk} ถึง ${filterToBkk} เวลาประเทศไทย) บน Backend ก่อนบันทึกลงฐานข้อมูล`;
+      ? `โปรแกรม ScannerSyncCli.exe อ่านข้อมูลย้อนหลัง 1 วัน (--days 1) แล้วระบบ Backend คัดกรองเฉพาะเวลาสแกนในวันนี้ (${filterFromBkk} ถึง ${filterToBkk} เวลาประเทศไทย) จับคู่บุคลากร และประมวลผลเวลาปฏิบัติงานอัตโนมัติ`
+      : `ระบบอ่านข้อมูลจากโปรแกรมเครื่องสแกน แล้วคัดกรองเฉพาะเวลาสแกนในวันนี้ (${filterFromBkk} ถึง ${filterToBkk} เวลาประเทศไทย) บน Backend ก่อนบันทึก จับคู่บุคลากร และประมวลผลเวลาปฏิบัติงาน`;
 
     return {
       syncMode: 'TODAY',
@@ -369,17 +397,15 @@ export function validateAndNormalizeScannerSyncRange(
     const filterFromBkk = `${bounds.dateFrom} 00:00:00`;
     const filterToBkk = `${bounds.dateTo} 23:59:59`;
     const daysBackFromToday = Math.max(1, diffCalendarDaysYmd(bounds.dateFrom, bkk.todayYmd) + 1);
-    const exeDaysArg = Math.max(1, Math.min(365, Math.max(daysBackFromToday, bounds.daysInMonth)));
+    const exeDaysArg = Math.max(1, Math.min(SCANNER_ALL_RECORDS_EXE_DAYS, Math.max(daysBackFromToday, bounds.daysInMonth)));
     const exeLimitationWarning =
       options.isScannerSyncCli && daysBackFromToday > 365
-        ? `โปรแกรม ScannerSyncCli.exe เดิมรองรับพารามิเตอร์ --days สูงสุด 365 วัน (เดือนที่เลือกย้อนหลัง ${daysBackFromToday} วัน) ข้อมูลที่เก่ากว่า 365 วันหรือถูกลบจากหน่วยความจำเครื่องสแกนอาจไม่สามารถดึงกลับมาได้`
-        : options.isScannerSyncCli && daysBackFromToday > maxRangeDays
-          ? `เดือนที่เลือกย้อนหลัง ${daysBackFromToday} วัน ระบบจะส่ง --days ${exeDaysArg} ให้ ScannerSyncCli.exe และคัดกรองเฉพาะเดือน ${bounds.yearMonth} ทั้งนี้ข้อมูลที่ดึงได้ขึ้นกับความจุหน่วยความจำของเครื่องสแกนแต่ละเครื่อง`
-          : null;
+        ? `โปรแกรม ScannerSyncCli.exe รับพารามิเตอร์ --days ${exeDaysArg} (ไม่มี native date range/pagination บนตัวเครื่อง) ข้อมูลที่ดึงได้จริงขึ้นกับความจุหน่วยความจำของเครื่องสแกนแต่ละเครื่อง โดยข้อมูลสแกนดิบเดิมในฐานข้อมูลจะถูกจับคู่และประมวลผลครบถ้วน`
+        : null;
 
     const filterModeNotice = options.isScannerSyncCli
-      ? `ดึงข้อมูลรายเดือน ${bounds.yearMonth} (${filterFromBkk} ถึง ${filterToBkk} เวลาประเทศไทย) โดยส่ง --days ${exeDaysArg} ให้ ScannerSyncCli.exe แล้วคัดกรองเฉพาะรายการในเดือนที่เลือกบน Backend พร้อมกันข้อมูลซ้ำอัตโนมัติ`
-      : `ดึงข้อมูลรายเดือน ${bounds.yearMonth} (${filterFromBkk} ถึง ${filterToBkk} เวลาประเทศไทย) โดยคัดกรองเฉพาะรายการในเดือนที่เลือกบน Backend พร้อมกันข้อมูลซ้ำอัตโนมัติ`;
+      ? `ดึงข้อมูลรายเดือน ${bounds.yearMonth} (${filterFromBkk} ถึง ${filterToBkk} เวลาประเทศไทย) โดยส่ง --days ${exeDaysArg} ให้ ScannerSyncCli.exe แล้วคัดกรองเฉพาะรายการในเดือนที่เลือกบน Backend พร้อมกันข้อมูลซ้ำ จับคู่บุคลากร และประมวลผลเวลาปฏิบัติงาน`
+      : `ดึงข้อมูลรายเดือน ${bounds.yearMonth} (${filterFromBkk} ถึง ${filterToBkk} เวลาประเทศไทย) โดยคัดกรองเฉพาะรายการในเดือนที่เลือกบน Backend พร้อมกันข้อมูลซ้ำ จับคู่บุคลากร และประมวลผลเวลาปฏิบัติงาน`;
 
     return {
       syncMode,
@@ -401,25 +427,23 @@ export function validateAndNormalizeScannerSyncRange(
     };
   }
 
-  if (syncMode === 'ALL' || syncMode === 'FULL_HISTORICAL') {
+  if (syncMode === 'ALL_RECORDS' || syncMode === 'ALL' || syncMode === 'FULL_HISTORICAL') {
     const exeDaysArg = options.isScheduledSync
       ? defaultExeSyncDays
-      : syncMode === 'FULL_HISTORICAL'
-        ? Math.max(maxRangeDays, 365)
-        : maxRangeDays;
+      : SCANNER_ALL_RECORDS_EXE_DAYS;
     const filterStrategy: ScannerFilterStrategy = options.isScannerSyncCli
       ? 'EXE_DAYS_WINDOW_NO_POST_FILTER'
       : 'ALL_DEVICE_EVENTS_NO_POST_FILTER';
     const exeLimitationWarning = options.isScannerSyncCli
-      ? `ข้อจำกัดจริงของ ScannerSyncCli.exe เดิม: รองรับเฉพาะพารามิเตอร์ --days สูงสุด ${exeDaysArg} วันย้อนหลัง และจำนวนข้อมูลที่ได้จริงขึ้นกับความจุหน่วยความจำของเครื่องสแกนแต่ละเครื่อง (ไม่แก้ไขไฟล์ EXE เดิม)`
-      : 'จำนวนข้อมูลย้อนหลังที่ได้จริงขึ้นกับความจุหน่วยความจำของเครื่องสแกนแต่ละเครื่องและไฟล์โปรแกรมอ่านเครื่องสแกนเดิม';
+      ? `ข้อจำกัดจริงของ ScannerSyncCli.exe / SDK เครื่องสแกน: โปรแกรมอ่านสแกนรับพารามิเตอร์ --days ${exeDaysArg} โดยไม่มี native pagination หรือ streaming บนตัวเครื่อง (ไม่ลบข้อมูลในเครื่องและไม่ปรับเวลาเครื่อง) จำนวนข้อมูลย้อนหลังที่อ่านได้จริงขึ้นอยู่กับหน่วยความจำที่เหลืออยู่ในเครื่องสแกนแต่ละเครื่อง และข้อมูลสแกนดิบเดิมทั้งหมดในฐานข้อมูลจะถูกตรวจสอบ Mapping และประมวลผลเป็น Batch อัตโนมัติ`
+      : 'จำนวนข้อมูลย้อนหลังที่ได้จริงขึ้นอยู่กับความจุหน่วยความจำของเครื่องสแกนแต่ละเครื่อง โดยระบบจะนำเข้าแบบ Batch ตรวจสอบ Mapping ของ RAW เดิมที่ค้างทั้งหมด และประมวลผลเวลาปฏิบัติงานอัตโนมัติ';
     const filterModeNotice = options.isScannerSyncCli
-      ? `ดึงข้อมูลทั้งหมดที่โปรแกรม ScannerSyncCli.exe รองรับภายในกรอบสูงสุด ${exeDaysArg} วันย้อนหลัง (--days ${exeDaysArg}) โดยไม่ตัดช่วงเวลาย่อย และตรวจสอบรายการซ้ำอัตโนมัติ`
-      : 'ดึงข้อมูลทั้งหมดที่โปรแกรมอ่านเครื่องสแกนส่งกลับมาโดยไม่ตัดช่วงเวลา และตรวจสอบรายการซ้ำอัตโนมัติ';
+      ? `ดึงข้อมูลทั้งหมดจากเครื่องสแกนที่เลือก (--days ${exeDaysArg} ไม่จำกัด 90 วัน) โดยไม่ตัดช่วงเวลาย่อย ตรวจสอบรายการซ้ำ จับคู่บุคลากร (รวม RAW เดิมที่ยังไม่ Map) และประมวลผลเวลาปฏิบัติงานแบบ Batch อัตโนมัติ`
+      : 'ดึงข้อมูลทั้งหมดจากเครื่องสแกนที่เลือกโดยไม่จำกัดช่วงวัน ตรวจสอบรายการซ้ำ จับคู่บุคลากร และประมวลผลเวลาปฏิบัติงานแบบ Batch อัตโนมัติ';
 
     return {
       syncMode,
-      canonicalImportType: 'FULL_HISTORICAL',
+      canonicalImportType: syncMode === 'ALL_RECORDS' ? 'ALL_RECORDS' : 'FULL_HISTORICAL',
       yearMonth: null,
       timezone: 'Asia/Bangkok',
       filterFromBkk: null,
@@ -437,7 +461,7 @@ export function validateAndNormalizeScannerSyncRange(
     };
   }
 
-  // CUSTOM_RANGE
+  // DATE_RANGE / CUSTOM_RANGE (ไม่จำกัด 90 วัน — รองรับข้ามเดือนและข้ามปี)
   const dateFrom = String(input?.dateFrom || '').trim();
   const dateTo = String(input?.dateTo || '').trim();
   const rawTimeFrom = String(input?.timeFrom ?? '00:00').trim() || '00:00';
@@ -446,7 +470,7 @@ export function validateAndNormalizeScannerSyncRange(
   if (!dateFrom || !dateTo) {
     throw new ScannerSyncRangeError(
       'INVALID_DATE_TIME_RANGE',
-      'กรุณาระบุทั้งตั้งแต่วันที่และถึงวันที่สำหรับการดึงข้อมูลแบบเลือกช่วงเวลา'
+      'กรุณาระบุทั้งตั้งแต่วันที่และถึงวันที่สำหรับการดึงข้อมูลแบบเลือกช่วงวันที่'
     );
   }
 
@@ -490,27 +514,25 @@ export function validateAndNormalizeScannerSyncRange(
   }
 
   const spanDays = diffCalendarDaysYmd(dateFrom, dateTo) + 1;
-  if (spanDays > maxRangeDays) {
-    throw new ScannerSyncRangeError(
-      'DATE_RANGE_EXCEEDED',
-      `ช่วงวันที่ที่เลือก (${spanDays} วัน) เกินขีดจำกัดสูงสุดที่ระบบรองรับ (${maxRangeDays} วันต่อรอบ) กรุณาแบ่งดึงข้อมูลเป็นช่วงไม่เกิน ${maxRangeDays} วัน`
-    );
-  }
-
   const filterFromBkk = `${dateFrom} ${parsedStart.normalized}`;
   const filterToBkk = `${dateTo} ${parsedEnd.normalized}`;
 
-  // คำนวณจำนวนวันย้อนหลังจากวันนี้ (Asia/Bangkok) เพื่อให้ ScannerSyncCli.exe ดึงย้อนหลังครอบคลุมถึง dateFrom
-  const daysBackFromToday = diffCalendarDaysYmd(dateFrom, bkk.todayYmd) + 1;
-  const exeDaysArg = Math.max(1, Math.min(365, Math.max(daysBackFromToday, spanDays)));
+  // คำนวณจำนวนวันย้อนหลังจากวันนี้ (Asia/Bangkok) เพื่อให้ ScannerSyncCli.exe ดึงย้อนหลังครอบคลุมถึง dateFrom โดยไม่จำกัดที่ 90 วัน
+  const daysBackFromToday = Math.max(1, diffCalendarDaysYmd(dateFrom, bkk.todayYmd) + 1);
+  const exeDaysArg = Math.max(1, Math.min(SCANNER_ALL_RECORDS_EXE_DAYS, Math.max(daysBackFromToday, spanDays)));
+
+  const exeLimitationWarning =
+    options.isScannerSyncCli && (daysBackFromToday > 90 || spanDays > 90)
+      ? `โปรแกรม ScannerSyncCli.exe ไม่รองรับพารามิเตอร์ช่วงวันที่ตรงบนตัวเครื่อง (ไม่มี native pagination/streaming) ระบบจะส่ง --days ${exeDaysArg} แล้วคัดกรองช่วง ${dateFrom} ถึง ${dateTo} บน Backend ทั้งนี้จำนวนสแกนย้อนหลังที่ดึงได้จากเครื่องขึ้นอยู่กับความจุหน่วยความจำของเครื่องสแกนแต่ละเครื่อง ส่วนข้อมูล RAW ที่มีอยู่ในฐานข้อมูลแล้วในช่วงนี้จะถูกนำมา Mapping และประมวลผลครบถ้วน`
+      : null;
 
   const filterModeNotice = options.isScannerSyncCli
-    ? `โปรแกรม ScannerSyncCli.exe ไม่รองรับพารามิเตอร์ช่วงเวลาตรงบนตัวเครื่อง ระบบจะอ่านข้อมูลย้อนหลังครอบคลุม (--days ${exeDaysArg}) แล้วคัดกรองเฉพาะรายการสแกนในช่วง ${filterFromBkk} ถึง ${filterToBkk} (Asia/Bangkok) บน Backend ก่อนบันทึกลงฐานข้อมูล`
-    : `ระบบอ่านข้อมูลจากโปรแกรมเครื่องสแกน แล้วคัดกรองเฉพาะรายการสแกนในช่วง ${filterFromBkk} ถึง ${filterToBkk} (Asia/Bangkok) บน Backend ก่อนบันทึกลงฐานข้อมูล`;
+    ? `โปรแกรม ScannerSyncCli.exe อ่านข้อมูลย้อนหลังครอบคลุม (--days ${exeDaysArg}) แล้วระบบ Backend คัดกรองเฉพาะรายการสแกนในช่วง ${filterFromBkk} ถึง ${filterToBkk} (Asia/Bangkok, ${spanDays} วัน) ตรวจสอบรายการซ้ำ จับคู่บุคลากร (รวม RAW เดิมที่ค้าง) และประมวลผลเวลาปฏิบัติงานแบบ Batch`
+    : `ระบบอ่านข้อมูลจากโปรแกรมเครื่องสแกน แล้วคัดกรองเฉพาะรายการสแกนในช่วง ${filterFromBkk} ถึง ${filterToBkk} (Asia/Bangkok, ${spanDays} วัน) บน Backend พร้อมตรวจสอบรายการซ้ำ จับคู่บุคลากร และประมวลผลเวลาปฏิบัติงานแบบ Batch`;
 
   return {
-    syncMode: 'CUSTOM_RANGE',
-    canonicalImportType: 'CUSTOM_RANGE',
+    syncMode: syncMode === 'CUSTOM_RANGE' ? 'CUSTOM_RANGE' : 'DATE_RANGE',
+    canonicalImportType: syncMode === 'CUSTOM_RANGE' ? 'CUSTOM_RANGE' : 'DATE_RANGE',
     yearMonth: null,
     timezone: 'Asia/Bangkok',
     filterFromBkk,
@@ -524,7 +546,7 @@ export function validateAndNormalizeScannerSyncRange(
     filterStrategy: 'BACKEND_POST_READ_FILTER',
     exeSupportsNativeDateTimeRange: false,
     filterModeNotice,
-    exeLimitationWarning: null,
+    exeLimitationWarning,
   };
 }
 

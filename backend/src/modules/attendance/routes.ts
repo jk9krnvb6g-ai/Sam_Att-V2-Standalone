@@ -1091,11 +1091,11 @@ attendanceRouter.post(
       let dateTo = String(req.body?.dateTo || '').trim();
       let yearMonth = req.body?.yearMonth ? String(req.body.yearMonth).trim() : null;
 
-      if (rawDateMode === 'FULL_HISTORICAL' || rawDateMode === 'ALL') {
+      if (rawDateMode === 'FULL_HISTORICAL' || rawDateMode === 'ALL' || rawDateMode === 'ALL_RECORDS') {
         try {
           assertRoleAuthorizedForDateRange({
             role: req.user!.role,
-            syncMode: 'FULL_HISTORICAL',
+            syncMode: rawDateMode === 'ALL_RECORDS' ? 'ALL_RECORDS' : 'FULL_HISTORICAL',
           });
         } catch (authErr: unknown) {
           if (authErr instanceof ScannerSyncRangeError) {

@@ -292,7 +292,7 @@ describe('Historical Sync, RBAC Window, Reauth, Historical Mapping & Idempotent 
     assert.equal(oldMonthly.status, 403);
     assert.equal(oldMonthly.data.error, 'STAFF_MONTHLY_WINDOW_FORBIDDEN');
 
-    // Staff blocked from bypassing via CUSTOM_RANGE, reprocess, reprocess/preview, resolve-unmatched
+    // Staff blocked from bypassing via CUSTOM_RANGE (ADMIN-only per HOTFIX #11), reprocess, reprocess/preview, resolve-unmatched
     const bypassCustom = await apiCall('/api/Sam_Att/scanners/sync', {
       method: 'POST',
       token: staffToken,
@@ -303,7 +303,7 @@ describe('Historical Sync, RBAC Window, Reauth, Historical Mapping & Idempotent 
       },
     });
     assert.equal(bypassCustom.status, 403);
-    assert.equal(bypassCustom.data.error, 'STAFF_DATE_WINDOW_FORBIDDEN');
+    assert.equal(bypassCustom.data.error, 'DATE_RANGE_ADMIN_ONLY');
 
     const bypassReprocess = await apiCall('/api/Sam_Att/attendance/reprocess', {
       method: 'POST',
