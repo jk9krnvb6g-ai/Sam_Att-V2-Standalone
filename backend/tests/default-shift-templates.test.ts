@@ -19,8 +19,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type http from 'node:http';
-import type { AddressInfo } from 'node:net';
 
 const TEST_DB_FILE = path.join(
   os.tmpdir(),
@@ -41,6 +39,7 @@ process.env.HOSOFFICE_DB_PASSWORD = 'CHANGE_ME';
 
 import { createExpressApp } from '../src/app.ts';
 import {
+  closeDatabaseConnections,
   resetSqliteInstanceForTests,
   runMigrations,
   seedBaselineAndSyntheticData,
@@ -49,12 +48,15 @@ import {
   parseMigrationSqlFile,
   verifyMigrationSchemaPostApply,
 } from '../src/database/adapter.ts';
+import {
+  startIsolatedTestServer,
+  type IsolatedHttpTestServer,
+} from './helpers/httpTestServer.ts';
 import { reprocessAttendanceRange } from '../src/modules/attendance/processor.ts';
 import { ingestSixFieldEventsBatch } from '../src/modules/scanners/routes.ts';
 import { buildCompactMonthlyCellViewModel } from '../../frontend/src/utils/shiftDisplay.ts';
 
-let server: http.Server;
-let baseUrl = '';
+let testServer: IsolatedHttpTestServer | null = null;
 let adminToken = '';
 let staffToken = '';
 let generalUserToken = '';
@@ -63,20 +65,16 @@ async function apiCall(
   routePath: string,
   options: { method?: string; token?: string; body?: unknown } = {}
 ): Promise<{ status: number; data: any }> {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (options.token) headers.Authorization = `Bearer ${options.token}`;
-  const res = await fetch(`${baseUrl}${routePath}`, {
-    method: options.method || 'GET',
-    headers,
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-  });
-  const text = await res.text();
-  let data: any = {};
-  try {
-    data = JSON.parse(text);
-  } catch {
-    data = { raw: text };
+  if (!testServer) {
+    throw new Error('Isolated HTTP test server is not initialized');
   }
+  const res = await testServer.request(routePath, {
+    method: options.method || 'GET',
+    token: options.token,
+    body: options.body,
+  });
+  const data =
+    typeof res.data === 'object' && res.data !== null ? res.data : { raw: res.rawText };
   return { status: res.status, data };
 }
 
@@ -86,10 +84,7 @@ describe('Default Shift Template Governance & Resolution (DEF-01..DEF-09)', () =
     await runMigrations();
     await seedBaselineAndSyntheticData();
     const app = createExpressApp();
-    server = app.listen(0);
-    await new Promise<void>((resolve) => server.once('listening', resolve));
-    const addr = server.address() as AddressInfo;
-    baseUrl = `http://127.0.0.1:${addr.port}`;
+    testServer = await startIsolatedTestServer(app);
 
     const adminLogin = await apiCall('/api/Sam_Att/auth/login', {
       method: 'POST',
@@ -114,7 +109,12 @@ describe('Default Shift Template Governance & Resolution (DEF-01..DEF-09)', () =
   });
 
   after(async () => {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    if (testServer) {
+      await testServer.close();
+      testServer = null;
+    }
+    await closeDatabaseConnections();
+    resetSqliteInstanceForTests();
     try {
       if (fs.existsSync(TEST_DB_FILE)) fs.unlinkSync(TEST_DB_FILE);
     } catch {
