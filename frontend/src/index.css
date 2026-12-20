@@ -12,23 +12,25 @@
 :root {
   color-scheme: light;
 
-  /* SAM Design System V1.0 — Semantic Color Palette */
-  --iw-primary: #2563EB;
-  --iw-primary-hover: #1D4ED8;
-  --iw-primary-deep: #1E40AF;
-  --iw-primary-soft: #EFF6FF;
-  --iw-primary-subtle: #F8FAFC;
+  /* SAM Design System — Purple Enterprise Edition (Master Hotfix #11.3.1 Final Approved) */
+  --iw-primary: #6D28D9;
+  --iw-primary-hover: #5B21B6;
+  --iw-primary-deep: #4C1D95;
+  --iw-primary-light: #8B5CF6;
+  --iw-primary-soft: #EDE9FE;
+  --iw-primary-subtle: #F5F3FF;
+  --iw-header-gradient: linear-gradient(135deg, #4C1D95 0%, #5B21B6 55%, #6D28D9 100%);
 
-  --iw-bg: #F5F6FA;
+  --iw-bg: #F5F3FF;
   --iw-surface: #FFFFFF;
-  --iw-surface-2: #F8FAFC;
-  --iw-surface-subtle: #F8FAFC;
-  --iw-surface-hover: #F1F5F9;
-  --iw-border: #E2E8F0;
-  --iw-border-strong: #CBD5E1;
+  --iw-surface-2: #FAF9FF;
+  --iw-surface-subtle: #FAF9FF;
+  --iw-surface-hover: #F3EEFF;
+  --iw-border: #E5E7EB;
+  --iw-border-strong: #D1D5DB;
 
-  --iw-text: #0F172A;
-  --iw-text-secondary: #475569;
+  --iw-text: #1E293B;
+  --iw-text-secondary: #64748B;
   --iw-text-muted: #64748B;
 
   /* Accessible Semantic Status Tokens (WCAG AA Foreground Contrast) */
@@ -53,10 +55,10 @@
   --iw-special-fg: #7E22CE;
   --iw-special-soft: #FAF5FF;
 
-  --iw-info: #0891B2;
-  --iw-info-fg: #0E7490;
-  --iw-info-accent: #0891B2;
-  --iw-info-soft: #ECFEFF;
+  --iw-info: #7C3AED;
+  --iw-info-fg: #5B21B6;
+  --iw-info-accent: #7C3AED;
+  --iw-info-soft: #F5F3FF;
 
   --iw-neutral: #64748B;
   --iw-neutral-fg: #475569;
@@ -78,18 +80,18 @@
   --iw-accent-teal: #5ADBB2;
   --iw-accent-teal-soft: rgba(90, 219, 178, 0.14);
   --iw-surface-elevated: #FFFFFF;
-  --iw-glow-primary: radial-gradient(120% 90% at 100% 0%, rgba(37, 99, 235, 0.08) 0%, rgba(8, 145, 178, 0.04) 48%, transparent 75%);
-  --iw-glow-accent: linear-gradient(135deg, rgba(37, 99, 235, 0.09) 0%, rgba(8, 145, 178, 0.07) 55%, rgba(22, 163, 74, 0.05) 100%);
+  --iw-glow-primary: radial-gradient(120% 90% at 100% 0%, rgba(109, 40, 217, 0.09) 0%, rgba(139, 92, 246, 0.05) 48%, transparent 75%);
+  --iw-glow-accent: linear-gradient(135deg, rgba(76, 29, 149, 0.09) 0%, rgba(109, 40, 217, 0.07) 55%, rgba(22, 163, 74, 0.04) 100%);
   --iw-motion-micro: 130ms;
   --iw-motion-hover: 175ms;
   --iw-motion-overlay: 240ms;
   --iw-motion-page: 240ms;
   --iw-motion-chart: 560ms;
 
-  --iw-shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
-  --iw-shadow-sm: 0 2px 10px rgba(15, 23, 42, 0.06);
-  --iw-shadow-md: 0 10px 28px rgba(15, 23, 42, 0.10);
-  --iw-ring: rgba(37, 99, 235, 0.25);
+  --iw-shadow-xs: 0 1px 2px rgba(76, 29, 149, 0.04);
+  --iw-shadow-sm: 0 2px 10px rgba(76, 29, 149, 0.07);
+  --iw-shadow-md: 0 10px 28px rgba(76, 29, 149, 0.12);
+  --iw-ring: rgba(109, 40, 217, 0.25);
 
   /* Backward Compatibility & Historical Baseline Token Registry (HF02/HF03/Phase 1) */
   --iw-brand-legacy: #8066B5;
@@ -102,13 +104,16 @@
   --iw-legacy-warning: #D69A32;
   --iw-legacy-error: #C54F5C;
   --iw-legacy-info: #5278C4;
+  --iw-legacy-dark-bg: #111722;
+  --iw-legacy-dark-surface: #182334;
+  --iw-legacy-dark-elevated: #1B2535;
 
   /* Unified Aliases for Legacy --brand-* and --his-* Consumers */
   --brand-primary: var(--iw-primary);
   --brand-primary-hover: var(--iw-primary-hover);
   --brand-dark: var(--iw-primary-deep);
   --lavender-soft: var(--iw-primary-soft);
-  --lavender-light: #DBEAFE;
+  --lavender-light: #EDE9FE;
   --bg-canvas: var(--iw-bg);
   --surface-card: var(--iw-surface);
   --surface-elevated: var(--iw-surface);
@@ -151,23 +156,25 @@
 .dark {
   color-scheme: dark;
 
-  --iw-primary: #3B82F6;
-  --iw-primary-hover: #60A5FA;
-  --iw-primary-deep: #93C5FD;
-  --iw-primary-soft: rgba(59, 130, 246, 0.18);
-  --iw-primary-subtle: #1B2535;
+  --iw-primary: #8B5CF6;
+  --iw-primary-hover: #A78BFA;
+  --iw-primary-deep: #DDD6FE;
+  --iw-primary-light: #A78BFA;
+  --iw-primary-soft: rgba(139, 92, 246, 0.20);
+  --iw-primary-subtle: #211B36;
+  --iw-header-gradient: linear-gradient(135deg, #2E1065 0%, #4C1D95 55%, #5B21B6 100%);
 
-  /* Official Dark Surface Hierarchy */
-  --iw-bg: #111722;
-  --iw-surface: #182334;
-  --iw-surface-elevated: #1B2535;
-  --iw-surface-2: #1B2535;
-  --iw-surface-subtle: #1B2535;
-  --iw-surface-hover: #223047;
-  --iw-border: #26344B;
-  --iw-border-strong: #344766;
+  /* Official Dark Purple-Slate Surface Hierarchy */
+  --iw-bg: #110E1C;
+  --iw-surface: #1A152B;
+  --iw-surface-elevated: #211B36;
+  --iw-surface-2: #211B36;
+  --iw-surface-subtle: #211B36;
+  --iw-surface-hover: #2A2244;
+  --iw-border: #332B4D;
+  --iw-border-strong: #463C69;
 
-  --iw-text: #F2F5FA;
+  --iw-text: #F5F3FF;
   --iw-text-secondary: #CBD5E1;
   --iw-text-muted: #94A3B8;
 
@@ -179,7 +186,7 @@
   --iw-success: #4ADE80;
   --iw-success-fg: #86EFAC;
   --iw-success-accent: #22C55E;
-  --iw-success-soft: rgba(34, 197, 94, 0.15);
+  --iw-success-soft: rgba(34, 197, 94, 0.16);
 
   --iw-warning: #FBBF24;
   --iw-warning-fg: #FDE68A;
@@ -194,13 +201,13 @@
   --iw-danger-fg: #FCA5A5;
 
   --iw-special: #C084FC;
-  --iw-special-fg: #D8B4FE;
-  --iw-special-soft: rgba(168, 85, 247, 0.18);
+  --iw-special-fg: #E9D5FF;
+  --iw-special-soft: rgba(168, 85, 247, 0.20);
 
-  --iw-info: #60CDE9;
-  --iw-info-fg: #67E8F9;
-  --iw-info-accent: #22D3EE;
-  --iw-info-soft: rgba(96, 205, 233, 0.16);
+  --iw-info: #A78BFA;
+  --iw-info-fg: #DDD6FE;
+  --iw-info-accent: #8B5CF6;
+  --iw-info-soft: rgba(139, 92, 246, 0.18);
 
   --iw-neutral: #94A3B8;
   --iw-neutral-fg: #CBD5E1;
@@ -217,14 +224,14 @@
   --iw-cal-holiday-hover-bg: #422836;
   --iw-cal-holiday-fg: #FECACA;
 
-  --iw-glow-primary: radial-gradient(120% 90% at 100% 0%, rgba(59, 130, 246, 0.20) 0%, rgba(96, 205, 233, 0.10) 45%, transparent 75%);
-  --iw-glow-accent: linear-gradient(135deg, rgba(59, 130, 246, 0.20) 0%, rgba(96, 205, 233, 0.14) 55%, rgba(90, 219, 178, 0.10) 100%);
+  --iw-glow-primary: radial-gradient(120% 90% at 100% 0%, rgba(139, 92, 246, 0.20) 0%, rgba(96, 205, 233, 0.08) 45%, transparent 75%);
+  --iw-glow-accent: linear-gradient(135deg, rgba(109, 40, 217, 0.22) 0%, rgba(139, 92, 246, 0.14) 55%, rgba(90, 219, 178, 0.09) 100%);
 
   --iw-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.30);
   --iw-shadow-sm: 0 4px 14px rgba(0, 0, 0, 0.38);
   --iw-shadow-md: 0 14px 36px rgba(0, 0, 0, 0.55);
-  --iw-ring: rgba(96, 205, 233, 0.42);
-  --lavender-light: #1E3A5F;
+  --iw-ring: rgba(167, 139, 250, 0.42);
+  --lavender-light: #2E1F52;
 }
 
 @layer base {
@@ -510,8 +517,22 @@ html[data-motion='reduced'] *::after {
 
 .his-table th,
 .his-table td {
-  padding: 0.5rem 0.6875rem;
+  padding: 0.42rem 0.625rem;
   vertical-align: middle;
+}
+
+html[data-density='normal'] .his-table th,
+html[data-density='normal'] .his-table td {
+  padding: 0.625rem 0.8rem;
+}
+
+html[data-density='comfortable'] .his-table {
+  font-size: 0.9rem;
+}
+
+html[data-density='comfortable'] .his-table th,
+html[data-density='comfortable'] .his-table td {
+  padding: 0.825rem 0.95rem;
 }
 
 .his-table-compact {
@@ -521,6 +542,10 @@ html[data-motion='reduced'] *::after {
 .his-table-compact th,
 .his-table-compact td {
   padding: 0.375rem 0.5625rem;
+}
+
+.iw-purple-gradient-header {
+  background-image: var(--iw-header-gradient);
 }
 
 .his-table tbody tr {
@@ -637,12 +662,12 @@ html[data-motion='reduced'] *::after {
 }
 
 .dark .ent-btn-primary {
-  background-color: #2563EB;
+  background-color: #7C3AED;
   color: #FFFFFF;
 }
 
 .dark .ent-btn-primary:hover:not(:disabled) {
-  background-color: #3B82F6;
+  background-color: #8B5CF6;
 }
 
 .ent-btn-secondary {
@@ -776,7 +801,7 @@ html[data-motion='reduced'] *::after {
 }
 
 .dark .ent-tab-btn-active {
-  background-color: #2563EB;
+  background-color: #7C3AED;
   color: #FFFFFF !important;
 }
 

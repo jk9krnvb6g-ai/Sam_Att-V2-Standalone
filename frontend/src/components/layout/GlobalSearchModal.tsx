@@ -8,6 +8,7 @@ import {
   Bell,
   Sun,
   Moon,
+  HelpCircle,
 } from 'lucide-react';
 import { SIDEBAR_GROUPS, type NavViewKey } from './Sidebar.tsx';
 import type { UserRole } from '../../services/api.ts';
@@ -26,6 +27,7 @@ export function GlobalSearchModal({
   onClose,
   userRole,
   onNavigate,
+  onOpenSystemHelp,
   onToggleTheme,
   isDark,
 }: {
@@ -33,6 +35,7 @@ export function GlobalSearchModal({
   onClose: () => void;
   userRole: UserRole;
   onNavigate: (view: NavViewKey) => void;
+  onOpenSystemHelp?: () => void;
   onToggleTheme?: () => void;
   isDark?: boolean;
 }) {
@@ -73,6 +76,20 @@ export function GlobalSearchModal({
       });
     }
 
+    if (onOpenSystemHelp) {
+      list.push({
+        id: 'action-system-help',
+        label: 'เปิดคู่มือและความช่วยเหลือระบบ (Help Center)',
+        subLabel: 'อ่านคู่มือทีละขั้นตอน ผังการทำงาน และคำถามที่พบบ่อยตามสิทธิ์',
+        category: 'ช่วยเหลือระบบ',
+        keywords: ['help', 'manual', 'faq', 'คู่มือ', 'ช่วยเหลือ', 'คำถาม'],
+        action: () => {
+          onClose();
+          onOpenSystemHelp();
+        },
+      });
+    }
+
     if (onToggleTheme) {
       list.push({
         id: 'action-theme',
@@ -88,7 +105,7 @@ export function GlobalSearchModal({
     }
 
     return list;
-  }, [userRole, onNavigate, onClose, onToggleTheme, isDark]);
+  }, [userRole, onNavigate, onOpenSystemHelp, onClose, onToggleTheme, isDark]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -195,6 +212,9 @@ export function GlobalSearchModal({
                     <div className="flex items-center gap-2">
                       {item.id === 'nav-automation' && (
                         <Cpu className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" />
+                      )}
+                      {item.id === 'action-system-help' && (
+                        <HelpCircle className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" />
                       )}
                       {item.id === 'action-theme' &&
                         (isDark ? (

@@ -38,6 +38,8 @@ import { PageHelpAction } from '../components/common/ContextualHelp.tsx';
 import { type NavViewKey } from '../components/layout/Sidebar.tsx';
 import { isAbortError } from '../hooks/useAsyncRequest.ts';
 import { useEffectiveDatePolicy } from '../hooks/useEffectiveDatePolicy.ts';
+import { useHolidayCalendarForDate } from '../hooks/useHolidayCalendar.ts';
+import { resolveWorkDateHolidayMeta } from '../utils/holidayDateDisplay.ts';
 import {
   formatThaiDate,
   formatThaiDateTime,
@@ -104,8 +106,10 @@ export function MyAttendanceView({
   const [selectedRowModal, setSelectedRowModal] = useState<any | null>(null);
   const [selectedShiftModal, setSelectedShiftModal] = useState<any | null>(null);
   const [selectedRawScanModal, setSelectedRawScanModal] = useState<any | null>(null);
+  const [selectedCalendarDayModal, setSelectedCalendarDayModal] = useState<any | null>(null);
   const [exportingOwnExcel, setExportingOwnExcel] = useState(false);
   const toast = useToast();
+  const monthHolidays = useHolidayCalendarForDate(`${calendarMonth}-01`);
 
   const filteredShifts = useMemo(() => {
     const q = shiftsSearch.trim().toLowerCase();
@@ -263,7 +267,7 @@ export function MyAttendanceView({
     return sortedAttendanceItems.slice(start, start + pageSize);
   }, [sortedAttendanceItems, page, pageSize]);
 
-  // Client-side monthly calendar cells built purely from existing shiftsData
+  // Client-side monthly attendance status heatmap calendar built from shiftsData + attendanceData + holiday calendar
   const calendarModel = useMemo(() => {
     const [yrStr, moStr] = calendarMonth.split('-');
     const yr = Number(yrStr) || Number(initialBkk.currentYear);
@@ -278,17 +282,75 @@ export function MyAttendanceView({
       byDate.get(key)!.push(s);
     }
 
-    const cells: Array<{ ymd: string | null; day: number | null; shifts: any[] }> = [];
+    const attByDate = new Map<string, any[]>();
+    for (const a of attendanceData?.items || []) {
+      const key = String(a.work_date || '').slice(0, 10);
+      if (!attByDate.has(key)) attByDate.set(key, []);
+      attByDate.get(key)!.push(a);
+    }
+
+    const ownPid = user.approvedPersonId || user.personProfile?.person_id || null;
+    const ownDept = user.personProfile?.department_name || null;
+
+    const cells: Array<{
+      ymd: string | null;
+      day: number | null;
+      shifts: any[];
+      attendanceRows: any[];
+      holidayMeta: ReturnType<typeof resolveWorkDateHolidayMeta> | null;
+      statusTone: 'normal' | 'late' | 'missing' | 'holiday' | 'scheduled' | 'empty';
+    }> = [];
+
     for (let i = 0; i < firstWeekday; i++) {
-      cells.push({ ymd: null, day: null, shifts: [] });
+      cells.push({
+        ymd: null,
+        day: null,
+        shifts: [],
+        attendanceRows: [],
+        holidayMeta: null,
+        statusTone: 'empty',
+      });
     }
     for (let d = 1; d <= daysInMonth; d++) {
       const ymd = `${yr}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-      cells.push({ ymd, day: d, shifts: byDate.get(ymd) || [] });
+      const dayShifts = byDate.get(ymd) || [];
+      const dayAtt = attByDate.get(ymd) || [];
+      const holidayMeta = resolveWorkDateHolidayMeta({
+        workDate: ymd,
+        personId: ownPid,
+        departmentName: ownDept,
+        holidays: monthHolidays,
+      });
+
+      let statusTone: 'normal' | 'late' | 'missing' | 'holiday' | 'scheduled' | 'empty' = 'empty';
+      const statuses = dayAtt.map((r) => String(r.status || '').toUpperCase());
+      if (statuses.some((st) => st === 'NO_SCAN' || st === 'MISSING_CHECKIN' || st === 'MISSING_CHECKOUT')) {
+        statusTone = 'missing';
+      } else if (
+        statuses.some((st) => st === 'LATE' || st === 'LATE_IN_PROGRESS' || st === 'EARLY_CHECKOUT') ||
+        dayAtt.some((r) => Number(r.is_late || 0) === 1 || Number(r.late_minutes || 0) > 0)
+      ) {
+        statusTone = 'late';
+      } else if (statuses.some((st) => st === 'NORMAL')) {
+        statusTone = 'normal';
+      } else if (holidayMeta.isSpecialRedDate) {
+        statusTone = 'holiday';
+      } else if (dayShifts.length > 0) {
+        statusTone = 'scheduled';
+      }
+
+      cells.push({
+        ymd,
+        day: d,
+        shifts: dayShifts,
+        attendanceRows: dayAtt,
+        holidayMeta,
+        statusTone,
+      });
     }
     const thaiLabel = `${THAI_MONTHS[mo - 1] || ''} ${yr + 543}`;
     return { yr, mo, thaiLabel, cells };
-  }, [calendarMonth, shiftsData, initialBkk.currentYear]);
+  }, [calendarMonth, shiftsData, attendanceData?.items, monthHolidays, initialBkk.currentYear, user.approvedPersonId, user.personProfile?.person_id, user.personProfile?.department_name]);
 
   function stepCalendarMonth(delta: number) {
     const dt = new Date(Date.UTC(calendarModel.yr, calendarModel.mo - 1 + delta, 1));
@@ -929,6 +991,34 @@ export function MyAttendanceView({
                 </button>
               </div>
 
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-[var(--iw-text-secondary)]">
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-3 h-3 rounded-xs bg-[var(--iw-success-soft)] border border-[var(--iw-success)]/50" />
+                    ลงเวลาปกติ
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-3 h-3 rounded-xs bg-[var(--iw-warning-soft)] border border-[var(--iw-warning)]/50" />
+                    มาสาย / ออกก่อนเวลา
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-3 h-3 rounded-xs bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/50" />
+                    ไม่สแกน / ขาดสแกน
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-3 h-3 rounded-xs bg-[#FEE2E2] dark:bg-rose-950/50 border border-rose-300 dark:border-rose-800" />
+                    วันหยุด / เสาร์–อาทิตย์
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-3 h-3 rounded-xs bg-[var(--iw-primary-soft)] border border-[var(--iw-primary)]/40" />
+                    มีตารางเวร
+                  </span>
+                </div>
+                <span className="text-[11.5px] text-[var(--iw-text-muted)]">
+                  คลิกวันที่เพื่อดูรายละเอียดเวรและหลักฐานสแกน
+                </span>
+              </div>
+
               <div className="overflow-x-auto">
                 <div className="min-w-[640px]">
                   <div className="grid grid-cols-7 border-t border-l border-[var(--iw-border)] bg-[var(--iw-surface-subtle)]">
@@ -936,45 +1026,104 @@ export function MyAttendanceView({
                       <div
                         key={dayName}
                         className={`py-2 px-2 text-center text-[12.5px] font-bold border-r border-b border-[var(--iw-border)] ${
-                          i === 0 || i === 6 ? 'text-[var(--iw-primary)]' : 'text-[var(--iw-primary-deep)]'
+                          i === 0 || i === 6 ? 'text-[var(--iw-danger-fg)] bg-[#FEE2E2]/70 dark:bg-rose-950/35' : 'text-[var(--iw-primary-deep)]'
                         }`}
                       >
                         {dayName}
                       </div>
                     ))}
                   </div>
-                  <div className="grid grid-cols-7 border-l border-[var(--iw-border)]">
-                    {calendarModel.cells.map((cell, idx) => (
-                      <div
-                        key={cell.ymd || `blank-${idx}`}
-                        className={`min-h-[88px] p-2 border-r border-b border-[var(--iw-border)] ${
-                          cell.ymd ? 'bg-[var(--iw-surface)]' : 'bg-[var(--iw-surface-subtle)]/60'
-                        }`}
-                      >
-                        {cell.day !== null && (
-                          <>
-                            <div className="text-[12px] font-mono font-bold text-[var(--iw-text-secondary)] tabular-nums mb-1.5">
-                              {cell.day}
-                            </div>
-                            <div className="space-y-1">
-                              {cell.shifts.map((s) => (
-                                <div
-                                  key={s.id}
-                                  className="px-2 py-1 rounded-md bg-[var(--iw-primary-soft)] border border-[var(--iw-border)] text-[11.5px] leading-tight"
+                  <div className="grid grid-cols-7 border-l border-[var(--iw-border)]" data-testid="my-attendance-heatmap-calendar">
+                    {calendarModel.cells.map((cell, idx) => {
+                      const hasDetail = Boolean(
+                        cell.ymd && (cell.shifts.length > 0 || cell.attendanceRows.length > 0 || cell.holidayMeta?.isSpecialRedDate)
+                      );
+                      const cellBgClass = !cell.ymd
+                        ? 'bg-[var(--iw-surface-subtle)]/60'
+                        : cell.statusTone === 'missing'
+                          ? 'bg-[var(--iw-danger-soft)]/70'
+                          : cell.statusTone === 'late'
+                            ? 'bg-[var(--iw-warning-soft)]/70'
+                            : cell.statusTone === 'normal'
+                              ? 'bg-[var(--iw-success-soft)]/70'
+                              : cell.holidayMeta?.isSpecialRedDate
+                                ? 'bg-[#FEE2E2]/65 dark:bg-rose-950/30'
+                                : cell.statusTone === 'scheduled'
+                                  ? 'bg-[var(--iw-primary-soft)]/45'
+                                  : 'bg-[var(--iw-surface)]';
+                      return (
+                        <div
+                          key={cell.ymd || `blank-${idx}`}
+                          role={hasDetail ? 'button' : undefined}
+                          tabIndex={hasDetail ? 0 : undefined}
+                          onClick={hasDetail ? () => setSelectedCalendarDayModal(cell) : undefined}
+                          onKeyDown={
+                            hasDetail
+                              ? (e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    setSelectedCalendarDayModal(cell);
+                                  }
+                                }
+                              : undefined
+                          }
+                          className={`min-h-[94px] p-2 border-r border-b border-[var(--iw-border)] transition-colors ${cellBgClass} ${
+                            hasDetail
+                              ? 'cursor-pointer hover:ring-1 hover:ring-inset hover:ring-[var(--iw-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--iw-primary)]'
+                              : ''
+                          }`}
+                        >
+                          {cell.day !== null && (
+                            <>
+                              <div className="flex items-center justify-between gap-1 mb-1.5">
+                                <span
+                                  className={`text-[12px] font-mono font-bold tabular-nums ${
+                                    cell.holidayMeta?.isSpecialRedDate
+                                      ? 'text-[var(--iw-danger-fg)]'
+                                      : 'text-[var(--iw-text-secondary)]'
+                                  }`}
                                 >
-                                  <div className="font-bold text-[var(--iw-primary-deep)] truncate">
-                                    {s.snapshot_shift_code} · {s.snapshot_shift_name}
+                                  {cell.day}
+                                </span>
+                                {cell.holidayMeta?.isHoliday && (
+                                  <span
+                                    className="text-[10px] font-semibold text-[var(--iw-danger-fg)] truncate max-w-[85px]"
+                                    title={cell.holidayMeta.combinedRedLabel || undefined}
+                                  >
+                                    {cell.holidayMeta.holidayNames[0] || 'วันหยุด'}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="space-y-1">
+                                {cell.shifts.map((s) => (
+                                  <div
+                                    key={s.id}
+                                    className="px-2 py-1 rounded-md bg-[var(--iw-surface)]/90 border border-[var(--iw-border)] text-[11.5px] leading-tight"
+                                  >
+                                    <div className="font-bold text-[var(--iw-primary-deep)] truncate">
+                                      {s.snapshot_shift_code} · {s.snapshot_shift_name}
+                                    </div>
+                                    <div className="font-mono text-[10.5px] text-[var(--iw-text-secondary)] tabular-nums">
+                                      {s.snapshot_start_time}–{s.snapshot_end_time}
+                                    </div>
                                   </div>
-                                  <div className="font-mono text-[11px] text-[var(--iw-text-secondary)] tabular-nums">
-                                    {s.snapshot_start_time}–{s.snapshot_end_time}
+                                ))}
+                                {cell.attendanceRows.map((a) => (
+                                  <div key={`att-${a.id}`} className="pt-0.5">
+                                    <AttendanceStatusText
+                                      status={a.status}
+                                      secondaryFlags={a.secondary_flags}
+                                      earlyCheckoutMinutes={a.early_checkout_minutes}
+                                      compact
+                                    />
                                   </div>
-                                </div>
-                              ))}
-                            </div>
-                          </>
-                        )}
-                      </div>
-                    ))}
+                                ))}
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               </div>
@@ -1438,6 +1587,83 @@ export function MyAttendanceView({
               </dd>
             </div>
           </dl>
+        )}
+      </CenteredModal>
+
+      {/* Personal Calendar Day Detail Modal (UX-10) */}
+      <CenteredModal
+        open={Boolean(selectedCalendarDayModal)}
+        onClose={() => setSelectedCalendarDayModal(null)}
+        size="md"
+        testId="my-calendar-day-modal"
+        kickerText="รายละเอียดปฏิทินปฏิบัติงานรายวัน"
+        title={selectedCalendarDayModal?.ymd ? `วันที่ ${formatThaiDate(selectedCalendarDayModal.ymd)}` : ''}
+        subtitle={selectedCalendarDayModal?.holidayMeta?.combinedRedLabel || undefined}
+      >
+        {selectedCalendarDayModal && (
+          <div className="space-y-4 text-[13.5px]">
+            {selectedCalendarDayModal.shifts.length > 0 && (
+              <div className="space-y-2">
+                <div className="font-bold text-[var(--iw-text)]">ตารางเวรที่ได้รับมอบหมาย</div>
+                <div className="divide-y divide-[var(--iw-border)] border border-[var(--iw-border)] rounded-xl bg-[var(--iw-surface)]">
+                  {selectedCalendarDayModal.shifts.map((s: any) => (
+                    <div key={s.id} className="p-3.5 flex items-center justify-between gap-3">
+                      <div>
+                        <div className="font-bold text-[var(--iw-primary-deep)]">
+                          {s.snapshot_shift_code} · {s.snapshot_shift_name}
+                        </div>
+                        <div className="text-[12px] text-[var(--iw-text-muted)]">
+                          ผ่อนผันสาย {s.snapshot_grace_minutes} น. · ตัดรอบ {s.snapshot_cutoff_time || '—'}
+                        </div>
+                      </div>
+                      <div className="font-mono font-bold text-[var(--iw-text)] tabular-nums">
+                        {s.snapshot_start_time}–{s.snapshot_end_time} น.
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {selectedCalendarDayModal.attendanceRows.length > 0 && (
+              <div className="space-y-2">
+                <div className="font-bold text-[var(--iw-text)]">ผลการสแกนและการรับรองผล</div>
+                <div className="divide-y divide-[var(--iw-border)] border border-[var(--iw-border)] rounded-xl bg-[var(--iw-surface)]">
+                  {selectedCalendarDayModal.attendanceRows.map((a: any) => (
+                    <div key={a.id} className="p-3.5 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold text-[var(--iw-text)]">{a.shift_name}</span>
+                        <AttendanceStatusText
+                          status={a.status}
+                          secondaryFlags={a.secondary_flags}
+                          earlyCheckoutMinutes={a.early_checkout_minutes}
+                        />
+                      </div>
+                      <div className="grid grid-cols-2 gap-2 text-[12.5px] font-mono tabular-nums text-[var(--iw-text-secondary)]">
+                        <div>เข้า: {a.check_in_time || '—'}</div>
+                        <div>ออก: {a.check_out_time || '—'}</div>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                        <ReviewStatusLabel status={a.review_status} />
+                        {Number(a.late_minutes || 0) > 0 && (
+                          <span className="font-mono font-semibold text-[var(--iw-warning-fg)]">
+                            สาย {a.late_minutes} นาที
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {selectedCalendarDayModal.shifts.length === 0 &&
+              selectedCalendarDayModal.attendanceRows.length === 0 && (
+                <div className="p-4 rounded-xl bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)] text-[var(--iw-text-secondary)]">
+                  ไม่มีตารางเวรที่ได้รับมอบหมายในวันนี้
+                </div>
+              )}
+          </div>
         )}
       </CenteredModal>
     </div>

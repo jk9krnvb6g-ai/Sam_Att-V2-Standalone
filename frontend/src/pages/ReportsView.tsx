@@ -49,6 +49,10 @@ import {
   ProgressDialog,
   SearchableComboBox,
   WorkDateHolidayCell,
+  ActiveFilterChips,
+  AttendanceAnalyticsHeatmap,
+  type FilterChipItem,
+  type AnalyticsHeatmapRow,
   type NavViewFilter,
   type PageSizeOption,
   type MetricStripItem,
@@ -203,6 +207,14 @@ export function ReportsView({
   const effectivePolicy = useEffectiveDatePolicy();
   const toast = useToast();
 
+  const [workspaceMode, setWorkspaceMode] = useState<'reports' | 'hosofficePush'>(
+    userRole === 'GENERAL_USER' ? 'reports' : mode
+  );
+
+  useEffect(() => {
+    setWorkspaceMode(userRole === 'GENERAL_USER' ? 'reports' : mode);
+  }, [mode, userRole]);
+
   const [periodMode, setPeriodMode] = useState<PeriodMode>('MONTHLY');
   const [dailyDate, setDailyDate] = useState(initialBkk.todayYmd);
   const [monthValue, setMonthValue] = useState(initialBkk.currentYearMonth);
@@ -312,7 +324,7 @@ export function ReportsView({
   }, [userRole]);
 
   useEffect(() => {
-    if (!initialFilter || mode !== 'reports') return;
+    if (!initialFilter || workspaceMode !== 'reports') return;
     if (initialFilter.periodMode) setPeriodMode(initialFilter.periodMode);
     if (initialFilter.dailyDate) setDailyDate(initialFilter.dailyDate);
     if (initialFilter.monthValue) setMonthValue(initialFilter.monthValue);
@@ -330,7 +342,7 @@ export function ReportsView({
       setReportType(initialFilter.tab);
     }
     setPage(1);
-  }, [initialFilter, mode, userRole]);
+  }, [initialFilter, workspaceMode, userRole]);
 
   const loadData = useCallback(async () => {
     loadAbortRef.current?.abort();
@@ -341,7 +353,7 @@ export function ReportsView({
     setLoading(true);
     setError(null);
     try {
-      if (mode === 'reports') {
+      if (workspaceMode === 'reports') {
         const effectiveType = userRole === 'GENERAL_USER' ? 'OWN_ATTENDANCE' : reportType;
         const qs = new URLSearchParams({
           reportType: effectiveType,
@@ -382,7 +394,7 @@ export function ReportsView({
       }
     }
   }, [
-    mode,
+    workspaceMode,
     userRole,
     reportType,
     effectiveRange.dateFrom,
@@ -402,7 +414,7 @@ export function ReportsView({
   }, [loadData]);
 
   useEffect(() => {
-    if (mode !== 'hosofficePush') return;
+    if (workspaceMode !== 'hosofficePush') return;
     let timer: ReturnType<typeof setInterval> | null = null;
     async function checkActivePushJob() {
       try {
@@ -433,7 +445,7 @@ export function ReportsView({
     return () => {
       if (timer) clearInterval(timer);
     };
-  }, [mode, pushingLive, loadData]);
+  }, [workspaceMode, pushingLive, loadData]);
 
   function handleSortColumn(colIdx: number) {
     if (sortColIdx === colIdx) {
@@ -566,7 +578,7 @@ export function ReportsView({
   // =========================================================================
   // โหมด 'hosofficePush': ส่งข้อมูลกลับ HOSOffice แบบ 4 ขั้นตอน
   // =========================================================================
-  if (mode === 'hosofficePush') {
+  if (workspaceMode === 'hosofficePush') {
     const livePushEnabled = Boolean(pushHistoryData?.livePushEnabled);
     const totalPreviewCount = previewBatch
       ? Number(previewBatch.validCount || 0) + Number(previewBatch.invalidCount || 0)
@@ -586,6 +598,34 @@ export function ReportsView({
             />
           }
         />
+
+        {userRole !== 'GENERAL_USER' && (
+          <div
+            data-testid="workspace-f-tabs"
+            role="tablist"
+            aria-label="ศูนย์รายงานและส่งข้อมูล HOSOffice"
+            className="ent-tab-bar"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={false}
+              onClick={() => setWorkspaceMode('reports')}
+              className="ent-tab-btn whitespace-nowrap"
+            >
+              1. ศูนย์รายงานและสถิติ (11 รายงาน)
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected
+              onClick={() => setWorkspaceMode('hosofficePush')}
+              className="ent-tab-btn ent-tab-btn-active whitespace-nowrap"
+            >
+              2. ส่งข้อมูลกลับ HOSOffice
+            </button>
+          </div>
+        )}
 
         {/* Unified Single-Elevation 4-Step Horizontal Stepper */}
         <div className="his-surface grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[var(--iw-border)] overflow-hidden">
@@ -1110,6 +1150,34 @@ export function ReportsView({
         }
       />
 
+      {userRole !== 'GENERAL_USER' && (
+        <div
+          data-testid="workspace-f-tabs"
+          role="tablist"
+          aria-label="ศูนย์รายงานและส่งข้อมูล HOSOffice"
+          className="ent-tab-bar"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected
+            onClick={() => setWorkspaceMode('reports')}
+            className="ent-tab-btn ent-tab-btn-active whitespace-nowrap"
+          >
+            1. ศูนย์รายงานและสถิติ (11 รายงาน)
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={false}
+            onClick={() => setWorkspaceMode('hosofficePush')}
+            className="ent-tab-btn whitespace-nowrap"
+          >
+            2. ส่งข้อมูลกลับ HOSOffice
+          </button>
+        </div>
+      )}
+
       {/* Report Type Selector Card */}
       <section className="his-surface p-4 sm:p-5 space-y-3">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -1259,6 +1327,60 @@ export function ReportsView({
         }
       />
 
+      {(() => {
+        const chips: FilterChipItem[] = [];
+        if (userRole !== 'GENERAL_USER' && departmentFilter) {
+          chips.push({
+            id: 'dept',
+            label: 'กลุ่มงาน',
+            value: departmentFilter,
+            onRemove: () => {
+              setDepartmentFilter('');
+              setPage(1);
+            },
+          });
+        }
+        if (userRole !== 'GENERAL_USER' && personnelType) {
+          const ptLabel =
+            filterOptions.personnelTypes.find((pt) => pt.code === personnelType)?.name || personnelType;
+          chips.push({
+            id: 'ptype',
+            label: 'ประเภทบุคลากร',
+            value: ptLabel,
+            onRemove: () => {
+              setPersonnelType('');
+              setPage(1);
+            },
+          });
+        }
+        if (rankSearch.trim()) {
+          chips.push({
+            id: 'search',
+            label: 'ค้นหา',
+            value: rankSearch.trim(),
+            onRemove: () => {
+              setRankSearch('');
+              setPage(1);
+            },
+          });
+        }
+        return (
+          <ActiveFilterChips
+            chips={chips}
+            resultCount={effectiveTotalRows}
+            resultLabel="รายการ"
+            onClearAll={() => {
+              if (userRole !== 'GENERAL_USER') {
+                setDepartmentFilter('');
+                setPersonnelType('');
+              }
+              setRankSearch('');
+              setPage(1);
+            }}
+          />
+        );
+      })()}
+
       <ErrorBanner error={error} onRetry={loadData} />
 
       {/* Summary Strip */}
@@ -1329,6 +1451,64 @@ export function ReportsView({
           })}
         />
       )}
+
+      {reportType === 'DEPARTMENT_SUMMARY' && filteredAndSortedRows.length > 0 && (() => {
+        const heatmapRows: AnalyticsHeatmapRow[] = filteredAndSortedRows.slice(0, 20).map((row) => {
+          const deptName = String(row[0] ?? 'ไม่ระบุ');
+          const totalShifts = Number(row[1] ?? 0);
+          const lateOcc = Number(row[3] ?? 0);
+          const noScan = Number(row[5] ?? 0);
+          const onTime = Math.max(0, totalShifts - lateOcc - noScan);
+          const safeTotal = Math.max(1, totalShifts);
+          return {
+            id: deptName,
+            label: deptName,
+            subtitle: `${totalShifts.toLocaleString('th-TH')} เวร · สาย ${Number(row[4] ?? 0).toLocaleString('th-TH')} น.`,
+            cells: [
+              {
+                key: 'ontime',
+                label: 'ปกติ',
+                count: onTime,
+                total: totalShifts,
+                rate: Math.round((onTime / safeTotal) * 1000) / 10,
+                tone: 'success',
+                onClick: userRole !== 'GENERAL_USER' ? () => setDepartmentFilter((p) => (p === deptName ? '' : deptName)) : undefined,
+              },
+              {
+                key: 'late',
+                label: 'สาย',
+                count: lateOcc,
+                total: totalShifts,
+                rate: Math.round((lateOcc / safeTotal) * 1000) / 10,
+                tone: 'warning',
+                onClick: userRole !== 'GENERAL_USER' ? () => setDepartmentFilter((p) => (p === deptName ? '' : deptName)) : undefined,
+              },
+              {
+                key: 'noscan',
+                label: 'ขาดสแกน',
+                count: noScan,
+                total: totalShifts,
+                rate: Math.round((noScan / safeTotal) * 1000) / 10,
+                tone: 'danger',
+                onClick: userRole !== 'GENERAL_USER' ? () => setDepartmentFilter((p) => (p === deptName ? '' : deptName)) : undefined,
+              },
+            ],
+          };
+        });
+        return (
+          <AttendanceAnalyticsHeatmap
+            title="แผนที่ความหนาแน่นสถิติการลงเวลารายกลุ่มงาน (Heatmap)"
+            subtitle="เปรียบเทียบอัตราการลงเวลาปกติ มาสาย และขาดสแกนของแต่ละหน่วยงานจากข้อมูลจริง"
+            columns={[
+              { key: 'ontime', label: 'ลงเวลาปกติ' },
+              { key: 'late', label: 'มาสาย' },
+              { key: 'noscan', label: 'ขาดสแกน' },
+            ]}
+            rows={heatmapRows}
+            testId="reports-department-heatmap"
+          />
+        );
+      })()}
 
       {/* Preview Table */}
       <div className="ent-table-wrapper">

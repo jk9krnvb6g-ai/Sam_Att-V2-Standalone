@@ -18,6 +18,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Archive,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -68,6 +69,7 @@ import { PageHelpAction } from '../common/ContextualHelp.tsx';
 import type { NavViewKey, SidebarUpdateBadge } from '../layout/Sidebar.tsx';
 import { formatThaiDateTime } from '../../utils/thaiFormat.ts';
 import { UniversalUpdateModesPanel } from './UniversalUpdateModesPanel.tsx';
+import { SystemHealthView } from '../../pages/SystemHealthView.tsx';
 
 type ChangelogCategoryKey =
   | 'features'
@@ -291,6 +293,10 @@ export function DeploymentUpdateCenter({
 }) {
   const { showToast } = useToast();
 
+  const [workspaceGTab, setWorkspaceGTab] = useState<'UPDATES' | 'BACKUP' | 'HEALTH'>('UPDATES');
+  const [backupStatus, setBackupStatus] = useState<any>(null);
+  const [backupLoading, setBackupLoading] = useState(false);
+
   const [loading, setLoading] = useState(true);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [error, setError] = useState<{ code?: string; message: string } | null>(null);
@@ -299,6 +305,24 @@ export function DeploymentUpdateCenter({
   const [deployStatus, setDeployStatus] = useState<any>(null);
   const [checkResult, setCheckResult] = useState<any>(null);
   const [readiness, setReadiness] = useState<DeploymentReadinessReport | null>(null);
+
+  const loadBackupStatus = useCallback(async () => {
+    setBackupLoading(true);
+    try {
+      const res = await apiRequest('/backup-recovery/status');
+      setBackupStatus(res);
+    } catch {
+      setBackupStatus(null);
+    } finally {
+      setBackupLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (workspaceGTab === 'BACKUP' && !backupStatus && !backupLoading) {
+      void loadBackupStatus();
+    }
+  }, [workspaceGTab, backupStatus, backupLoading, loadBackupStatus]);
 
   // Expandable changelog categories
   const [expandedCategories, setExpandedCategories] = useState<Record<string, boolean>>({
@@ -1358,6 +1382,188 @@ export function DeploymentUpdateCenter({
 
       <ErrorBanner error={error} onRetry={handleRecheckVersion} />
       <NotificationBanner message={notice} onClose={() => setNotice(null)} />
+
+      <div
+        data-testid="workspace-g-tabs"
+        role="tablist"
+        aria-label="ศูนย์บำรุงรักษา อัปเดต สำรองข้อมูล และสุขภาพระบบ"
+        className="ent-tab-bar"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={workspaceGTab === 'UPDATES'}
+          onClick={() => setWorkspaceGTab('UPDATES')}
+          className={`ent-tab-btn whitespace-nowrap ${
+            workspaceGTab === 'UPDATES' ? 'ent-tab-btn-active' : ''
+          }`}
+        >
+          1. เวอร์ชันและ Pipeline อัปเดต
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={workspaceGTab === 'BACKUP'}
+          onClick={() => setWorkspaceGTab('BACKUP')}
+          className={`ent-tab-btn whitespace-nowrap ${
+            workspaceGTab === 'BACKUP' ? 'ent-tab-btn-active' : ''
+          }`}
+        >
+          2. สำรองและกู้คืนข้อมูล
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={workspaceGTab === 'HEALTH'}
+          onClick={() => setWorkspaceGTab('HEALTH')}
+          className={`ent-tab-btn whitespace-nowrap ${
+            workspaceGTab === 'HEALTH' ? 'ent-tab-btn-active' : ''
+          }`}
+        >
+          3. สุขภาพระบบ (Topology &amp; Console)
+        </button>
+      </div>
+
+      {workspaceGTab === 'HEALTH' ? (
+        <SystemHealthView embedded userRole={userRole} onNavigate={onNavigate} />
+      ) : workspaceGTab === 'BACKUP' ? (
+        <section
+          aria-label="ศูนย์สำรองและกู้คืนข้อมูล"
+          className="his-surface overflow-hidden"
+        >
+          <div className="px-5 py-4 bg-[var(--iw-surface-subtle)] border-b border-[var(--iw-border)] flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <div className="w-9 h-9 rounded-lg bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)] flex items-center justify-center shrink-0 mt-0.5">
+                <Archive className="w-4.5 h-4.5" aria-hidden="true" />
+              </div>
+              <div>
+                <h2 className="text-[16px] font-bold text-[var(--iw-text)]">
+                  ศูนย์สำรองและกู้คืนข้อมูล (Backup &amp; Recovery Status)
+                </h2>
+                <p className="text-[12.5px] text-[var(--iw-text-secondary)] mt-0.5">
+                  แยก Application Snapshots ออกจาก Database Backups (.sql) อย่างชัดเจน — ปิด Auto-Restore บนหน้าเว็บเพื่อความปลอดภัย
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <StatusBadge tone="brand" compact label="Auto-Restore: ปิด (Manual CLI Only)" />
+              <button
+                type="button"
+                disabled={backupLoading}
+                onClick={loadBackupStatus}
+                className="ent-btn-secondary h-8 px-3 text-[12.5px]"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${backupLoading ? 'animate-spin' : ''}`} />
+                <span>รีเฟรช</span>
+              </button>
+            </div>
+          </div>
+
+          {backupLoading && !backupStatus ? (
+            <div className="p-5">
+              <TableLoadingSkeleton rows={4} cols={2} />
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-[var(--iw-border)]">
+              <div className="p-5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <ShieldCheck className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
+                    <h3 className="text-[14.5px] font-bold text-[var(--iw-text)]">
+                      1. Application Snapshots &amp; Last Known Good
+                    </h3>
+                  </div>
+                  <StatusBadge
+                    tone={backupStatus?.applicationSnapshots?.rollbackReady ? 'success' : 'warning'}
+                    compact
+                    label={
+                      backupStatus?.applicationSnapshots?.rollbackReady
+                        ? 'พร้อม Rollback'
+                        : 'ยังไม่พบ Snapshot ที่ยืนยัน'
+                    }
+                  />
+                </div>
+                <dl className="divide-y divide-[var(--iw-border)] text-[12.5px]">
+                  <div className="py-2 flex justify-between gap-3">
+                    <dt className="text-[var(--iw-text-secondary)]">โฟลเดอร์ Snapshot</dt>
+                    <dd className="font-mono text-[var(--iw-text)] truncate max-w-[260px]">
+                      {backupStatus?.applicationSnapshots?.snapshotRoot || 'ไม่ได้กำหนด'}
+                    </dd>
+                  </div>
+                  <div className="py-2 flex justify-between gap-3">
+                    <dt className="text-[var(--iw-text-secondary)]">จำนวน Snapshot / ผ่าน Integrity</dt>
+                    <dd className="font-mono font-semibold text-[var(--iw-text)] tabular-nums">
+                      {backupStatus?.applicationSnapshots?.verifiedRollbackEligibleCount ?? 0} /{' '}
+                      {backupStatus?.applicationSnapshots?.totalCount ?? 0} ชุด
+                    </dd>
+                  </div>
+                  <div className="py-2 flex justify-between gap-3">
+                    <dt className="text-[var(--iw-text-secondary)]">Last Known Good Snapshot</dt>
+                    <dd className="font-mono text-[var(--iw-text-secondary)] tabular-nums truncate max-w-[240px]">
+                      {backupStatus?.applicationSnapshots?.lastKnownGood?.snapshotName || 'ยังไม่มีข้อมูล'}
+                    </dd>
+                  </div>
+                </dl>
+                <div className="p-3 rounded-lg bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)] text-[12px] text-[var(--iw-text-secondary)] space-y-1">
+                  <div className="font-semibold text-[var(--iw-text)]">
+                    คำสั่งกู้คืนแบบ Manual (PowerShell บน Server):
+                  </div>
+                  <code className="block font-mono text-[11.5px] text-[var(--iw-primary-deep)] bg-[var(--iw-surface)] px-2.5 py-1.5 rounded border border-[var(--iw-border)]">
+                    {backupStatus?.applicationSnapshots?.manualRollbackCommand || '.\\Update.ps1 -Rollback'}
+                  </code>
+                </div>
+              </div>
+
+              <div className="p-5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Database className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
+                    <h3 className="text-[14.5px] font-bold text-[var(--iw-text)]">
+                      2. Database Backups (MySQL .sql)
+                    </h3>
+                  </div>
+                  <StatusBadge
+                    tone={
+                      backupStatus?.databaseBackups?.recoveryReadiness === 'CHECKSUM_MISMATCH'
+                        ? 'danger'
+                        : backupStatus?.databaseBackups?.recoveryReadiness === 'UNVERIFIED_FILE_ONLY'
+                          ? 'warning'
+                          : 'neutral'
+                    }
+                    compact
+                    label={backupStatus?.databaseBackups?.recoveryReadiness || 'ยังไม่ได้กำหนดโฟลเดอร์'}
+                  />
+                </div>
+                <div className="p-3 rounded-lg bg-[var(--iw-warning-soft)] border border-[var(--iw-warning)]/30 text-[12px] text-[var(--iw-warning-fg)] flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>
+                    {backupStatus?.databaseBackups?.honestLimitationThai ||
+                      'การพบไฟล์ .sql เพียงอย่างเดียวไม่ได้ยืนยันความพร้อมในการกู้คืนฐานข้อมูล ต้องทดสอบกู้คืนลงฐานข้อมูลแยกต่างหาก (Isolated Restore Drill)'}
+                  </span>
+                </div>
+                <dl className="divide-y divide-[var(--iw-border)] text-[12.5px]">
+                  <div className="py-2 flex justify-between gap-3">
+                    <dt className="text-[var(--iw-text-secondary)]">โฟลเดอร์สำรองฐานข้อมูล</dt>
+                    <dd className="font-mono text-[var(--iw-text)] truncate max-w-[260px]">
+                      {backupStatus?.databaseBackups?.backupDir || 'ไม่ได้กำหนด (SAM_ATT_BACKUP_DIR)'}
+                    </dd>
+                  </div>
+                  <div className="py-2 flex justify-between gap-3">
+                    <dt className="text-[var(--iw-text-secondary)]">จำนวนไฟล์สำรอง / ยืนยัน Restore</dt>
+                    <dd className="font-mono font-semibold text-[var(--iw-text)] tabular-nums">
+                      {backupStatus?.databaseBackups?.fileCount ?? 0} ไฟล์ ·{' '}
+                      <span className="text-[var(--iw-warning-fg)]">
+                        Restore Verified: {backupStatus?.databaseBackups?.recoveryVerified ? 'YES' : 'NO'}
+                      </span>
+                    </dd>
+                  </div>
+                </dl>
+              </div>
+            </div>
+          )}
+        </section>
+      ) : (
+        <>
 
       {/* Invalid Installation Identity Alert (HF23-06: Corrupt/Missing release-manifest.json blocks update & rollback) */}
       {!identityValid && (
@@ -3016,6 +3222,8 @@ export function DeploymentUpdateCenter({
           </div>
         )}
       </CenteredModal>
+        </>
+      )}
     </div>
   );
 }

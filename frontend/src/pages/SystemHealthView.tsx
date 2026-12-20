@@ -89,16 +89,30 @@ function getComponentIcon(key: string) {
 export function SystemHealthView({
   userRole,
   onNavigate,
+  initialSection,
+  embedded = false,
 }: {
   userRole?: UserRole;
   onNavigate?: (view: NavViewKey) => void;
+  initialSection?: 'topology' | 'console' | 'configuration';
+  embedded?: boolean;
 }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<{ code?: string; message: string } | null>(null);
   const [health, setHealth] = useState<any>(null);
   const [backupStatus, setBackupStatus] = useState<any>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
-  const [viewMode, setViewMode] = useState<'topology' | 'console'>('topology');
+  const [viewMode, setViewMode] = useState<'topology' | 'console'>(
+    initialSection === 'console' || initialSection === 'configuration' ? 'console' : 'topology'
+  );
+
+  useEffect(() => {
+    if (initialSection === 'console' || initialSection === 'configuration') {
+      setViewMode('console');
+    } else if (initialSection === 'topology') {
+      setViewMode('topology');
+    }
+  }, [initialSection]);
 
   const loadHealth = useCallback(async () => {
     if (userRole !== 'ADMIN') {
@@ -223,37 +237,79 @@ export function SystemHealthView({
 
   return (
     <div className="space-y-6" data-testid="system-health-workspace">
-      <PageHeader
-        category="บริหารจัดการระบบ · System Health"
-        title="ศูนย์ตรวจสอบสุขภาพระบบและสำรองข้อมูล"
-        subtitle="แผนผัง 2D System Topology แสดงสถานะองค์ประกอบหลักทั้งหมดแบบอ่านอย่างเดียว พร้อมศูนย์สำรองและกู้คืนข้อมูล (ไม่มี Auto-Restore)"
-        actions={
-          <>
+      {!embedded ? (
+        <PageHeader
+          category="บริหารจัดการระบบ · System Health"
+          title="ศูนย์ตรวจสอบสุขภาพระบบและสำรองข้อมูล"
+          subtitle="แผนผัง 2D System Topology แสดงสถานะองค์ประกอบหลักทั้งหมดแบบอ่านอย่างเดียว พร้อมศูนย์สำรองและกู้คืนข้อมูล (ไม่มี Auto-Restore)"
+          actions={
+            <>
+              <PageHelpAction
+                guideKey="systemHealth"
+                userRole={userRole}
+                onNavigate={onNavigate}
+              />
+              {onNavigate && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('automation')}
+                  className="ent-btn-secondary"
+                >
+                  <Cpu className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
+                  <span>ศูนย์ระบบอัตโนมัติ</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setViewMode((v) => (v === 'topology' ? 'console' : 'topology'))}
+                data-testid="toggle-sam-dev-console"
+                className="ent-btn-secondary"
+              >
+                <Server className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
+                <span>
+                  {viewMode === 'topology'
+                    ? 'คอนโซลจัดการระบบกลาง SAM-DEV V1.4 (10 ส่วน)'
+                    : 'ศูนย์สุขภาพระบบ & Topology'}
+                </span>
+              </button>
+              <button
+                type="button"
+                disabled={loading}
+                onClick={loadHealth}
+                className="ent-btn-primary"
+              >
+                <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+                <span>ตรวจสอบสุขภาพระบบอีกครั้ง</span>
+              </button>
+            </>
+          }
+        />
+      ) : (
+        <div className="his-surface px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-[15.5px] font-bold text-[var(--iw-text)]">
+              สุขภาพระบบ 2D Topology &amp; คอนโซลจัดการกลาง
+            </h2>
+            <p className="text-[12.5px] text-[var(--iw-text-secondary)]">
+              แสดงสถานะองค์ประกอบหลักทั้งหมดแบบอ่านอย่างเดียว พร้อมตรวจความพร้อมระบบอัตโนมัติ
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
             <PageHelpAction
               guideKey="systemHealth"
               userRole={userRole}
               onNavigate={onNavigate}
             />
-            {onNavigate && (
-              <button
-                type="button"
-                onClick={() => onNavigate('automation')}
-                className="ent-btn-secondary"
-              >
-                <Cpu className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
-                <span>ศูนย์ระบบอัตโนมัติ</span>
-              </button>
-            )}
             <button
               type="button"
               onClick={() => setViewMode((v) => (v === 'topology' ? 'console' : 'topology'))}
               data-testid="toggle-sam-dev-console"
-              className="ent-btn-secondary"
+              className="ent-btn-secondary h-9 px-3 text-[13px]"
             >
               <Server className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
               <span>
                 {viewMode === 'topology'
-                  ? 'คอนโซลจัดการระบบกลาง SAM-DEV V1.4 (10 ส่วน)'
+                  ? 'คอนโซลจัดการระบบกลาง (10 ส่วน)'
                   : 'ศูนย์สุขภาพระบบ & Topology'}
               </span>
             </button>
@@ -261,19 +317,20 @@ export function SystemHealthView({
               type="button"
               disabled={loading}
               onClick={loadHealth}
-              className="ent-btn-primary"
+              className="ent-btn-primary h-9 px-3.5 text-[13px]"
             >
               <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-              <span>ตรวจสอบสุขภาพระบบอีกครั้ง</span>
+              <span>ตรวจสอบสุขภาพอีกครั้ง</span>
             </button>
-          </>
-        }
-      />
+          </div>
+        </div>
+      )}
 
       {viewMode === 'console' ? (
         <SystemManagementConsole
           onNavigate={onNavigate}
           onSwitchToTopology={() => setViewMode('topology')}
+          initialSection={initialSection === 'configuration' ? 'configuration' : undefined}
         />
       ) : (
         <>
@@ -319,7 +376,7 @@ export function SystemHealthView({
       {summary && (
         <section
           aria-label="สรุปจำนวนสถานะสุขภาพระบบ"
-          className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-5 gap-4"
+          className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 2xl:grid-cols-5 gap-4"
         >
           <AnimatedMetricCard
             label="รายการตรวจทั้งหมด"
@@ -633,7 +690,7 @@ export function SystemHealthView({
         </section>
       )}
 
-      {/* Topology Node Inspector MotionDrawer */}
+      {/* Topology Node Inspector Centered Modal (MotionDrawer -> DetailDrawer) */}
       <MotionDrawer
         open={Boolean(selectedNode)}
         onClose={() => setSelectedNodeId(null)}

@@ -36,8 +36,10 @@ export interface WorkspaceNotificationItem {
 
 export function NotificationCenterPopover({
   onNavigate,
+  headerTone = 'surface',
 }: {
   onNavigate: (view: NavViewKey) => void;
+  headerTone?: 'surface' | 'gradient';
 }) {
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -144,6 +146,11 @@ export function NotificationCenterPopover({
     }
   }
 
+  const bellBtnClass =
+    headerTone === 'gradient'
+      ? 'relative h-9 w-9 rounded-lg border border-white/25 bg-white/12 text-white hover:bg-white/22 inline-flex items-center justify-center transition-colors cursor-pointer shrink-0'
+      : 'relative p-2 rounded-lg text-[var(--text-secondary)] hover:text-[var(--brand-dark)] hover:bg-[var(--lavender-soft)] transition-colors cursor-pointer';
+
   return (
     <div ref={containerRef} className="relative">
       <button
@@ -156,13 +163,13 @@ export function NotificationCenterPopover({
         aria-label="ศูนย์การแจ้งเตือนระบบ"
         aria-expanded={open}
         title="ศูนย์การแจ้งเตือน (Notification Center)"
-        className="relative p-2 rounded-lg text-[var(--text-secondary)] hover:text-[var(--brand-dark)] hover:bg-[var(--lavender-soft)] transition-colors cursor-pointer"
+        className={bellBtnClass}
       >
         <Bell className="w-[18px] h-[18px]" aria-hidden="true" />
         {unreadCount > 0 && (
           <span
             data-testid="notification-unread-badge"
-            className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--status-danger)] text-white text-[10.5px] font-bold font-mono tabular-nums flex items-center justify-center"
+            className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--iw-danger)] text-white text-[10.5px] font-bold font-mono tabular-nums flex items-center justify-center ring-2 ring-[#4C1D95]/60"
           >
             {unreadCount > 99 ? '99+' : unreadCount}
           </span>

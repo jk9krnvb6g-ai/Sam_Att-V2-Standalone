@@ -1,9 +1,11 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 
 export type ThemeMode = 'light' | 'dark';
+export type TableDensity = 'compact' | 'normal' | 'comfortable';
 
 const STORAGE_KEY = 'sam_att_theme_mode';
 const MOTION_STORAGE_KEY = 'sam_att_motion_reduced';
+const DENSITY_STORAGE_KEY = 'sam_att_table_density';
 
 interface ThemeContextValue {
   theme: ThemeMode;
@@ -13,6 +15,8 @@ interface ThemeContextValue {
   motionReduced: boolean;
   setMotionReduced: (reduced: boolean) => void;
   toggleMotionReduced: () => void;
+  density: TableDensity;
+  setDensity: (density: TableDensity) => void;
 }
 
 const ThemeContext = createContext<ThemeContextValue>({
@@ -23,6 +27,8 @@ const ThemeContext = createContext<ThemeContextValue>({
   motionReduced: false,
   setMotionReduced: () => {},
   toggleMotionReduced: () => {},
+  density: 'compact',
+  setDensity: () => {},
 });
 
 function readInitialTheme(): ThemeMode {
@@ -55,6 +61,20 @@ function readInitialMotionReduced(): boolean {
   return false;
 }
 
+function readInitialDensity(): TableDensity {
+  try {
+    if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
+      const saved = localStorage.getItem(DENSITY_STORAGE_KEY);
+      if (saved === 'compact' || saved === 'normal' || saved === 'comfortable') {
+        return saved;
+      }
+    }
+  } catch {
+    // ignore storage access issues
+  }
+  return 'compact';
+}
+
 export function applyThemeToDocument(mode: ThemeMode): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
@@ -77,9 +97,15 @@ export function applyMotionPreferenceToDocument(reduced: boolean): void {
   }
 }
 
+export function applyDensityToDocument(density: TableDensity): void {
+  if (typeof document === 'undefined') return;
+  document.documentElement.setAttribute('data-density', density);
+}
+
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [theme, setThemeState] = useState<ThemeMode>(readInitialTheme);
   const [motionReduced, setMotionReducedState] = useState<boolean>(readInitialMotionReduced);
+  const [density, setDensityState] = useState<TableDensity>(readInitialDensity);
 
   useEffect(() => {
     applyThemeToDocument(theme);
@@ -103,6 +129,17 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     }
   }, [motionReduced]);
 
+  useEffect(() => {
+    applyDensityToDocument(density);
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(DENSITY_STORAGE_KEY, density);
+      }
+    } catch {
+      // ignore storage write errors
+    }
+  }, [density]);
+
   const setTheme = useCallback((mode: ThemeMode) => {
     setThemeState(mode === 'dark' ? 'dark' : 'light');
   }, []);
@@ -119,6 +156,10 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     setMotionReducedState((prev) => !prev);
   }, []);
 
+  const setDensity = useCallback((next: TableDensity) => {
+    setDensityState(next === 'normal' || next === 'comfortable' ? next : 'compact');
+  }, []);
+
   return (
     <ThemeContext.Provider
       value={{
@@ -129,6 +170,8 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
         motionReduced,
         setMotionReduced,
         toggleMotionReduced,
+        density,
+        setDensity,
       }}
     >
       {children}

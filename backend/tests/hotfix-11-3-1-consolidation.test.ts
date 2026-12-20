@@ -56,6 +56,9 @@ import {
   SIDEBAR_GROUPS,
   WORKSPACE_SIDEBAR_GROUPS,
   CONSOLIDATED_SIDEBAR_GROUPS,
+  TOP_NAV_GROUPS,
+  getVisibleTopNavGroups,
+  resolveActiveTopNavGroupId,
   resolveSafeNavView,
   getNavBreadcrumb,
 } from '../../frontend/src/components/layout/Sidebar.tsx';
@@ -484,5 +487,113 @@ describe('MASTER HOTFIX #11.3.1 — Global UX Consolidation & Final Stabilizatio
 
     const repSrc = readFrontendSource('frontend/src/pages/ReportsView.tsx');
     assert.match(repSrc, /resolveTargetReportType/);
+  });
+
+  test('HF1131-11 (ADDENDUM): Top Navigation uses 7 role-filtered groups, Topbar Row1+Row2, Full Width AppShell, and SystemHelpModal', () => {
+    assert.equal(TOP_NAV_GROUPS.length, 7, 'TOP_NAV_GROUPS must define 7 streamlined top navigation groups');
+    assert.equal(getVisibleTopNavGroups('GENERAL_USER').length, 2, 'GENERAL_USER sees 2 visible top nav groups (ลงเวลาของฉัน & รายงาน)');
+    assert.equal(getVisibleTopNavGroups('RESPONSIBLE_STAFF').length, 7, 'RESPONSIBLE_STAFF sees 7 visible top nav groups with RBAC-filtered items');
+    assert.equal(getVisibleTopNavGroups('ADMIN').length, 7, 'ADMIN sees all 7 top nav groups');
+    assert.equal(resolveActiveTopNavGroupId('deployment'), 'top_system');
+    assert.equal(resolveActiveTopNavGroupId('myAttendance'), 'top_attendance');
+    assert.equal(resolveActiveTopNavGroupId('systemHealth', 'configuration'), 'top_system');
+    assert.equal(resolveActiveTopNavGroupId('systemHealth', 'topology'), 'top_home');
+
+    const appSrc = readFrontendSource('frontend/src/App.tsx');
+    assert.doesNotMatch(appSrc, /max-w-\[1440px\]/);
+    assert.match(appSrc, /SystemHelpModal/);
+    assert.match(appSrc, /onOpenSystemHelp/);
+
+    const helpSrc = readFrontendSource('frontend/src/components/common/ContextualHelp.tsx');
+    assert.match(helpSrc, /export function SystemHelpModal/);
+    assert.match(helpSrc, /system-help-modal/);
+  });
+
+  test('HF1131-12 (PURPLE EDITION): Global Purple Enterprise tokens, gradient header, and zero primary blue/indigo classes', () => {
+    const cssSrc = readFrontendSource('frontend/src/index.css');
+    for (const token of ['#6D28D9', '#5B21B6', '#4C1D95', '#8B5CF6', '#EDE9FE', '#F5F3FF', '.iw-purple-gradient-header']) {
+      assert.ok(cssSrc.includes(token), `index.css must include Purple Enterprise token/class ${token}`);
+    }
+    assert.ok(cssSrc.includes('[data-density='), 'index.css must define table density padding rules');
+
+    const topbarSrc = readFrontendSource('frontend/src/components/layout/Topbar.tsx');
+    assert.match(topbarSrc, /iw-purple-gradient-header/);
+    assert.match(topbarSrc, /DensityControl/);
+
+    const loginSrc = readFrontendSource('frontend/src/pages/LoginView.tsx');
+    assert.match(loginSrc, /iw-purple-gradient-header/);
+
+    // Verify no leftover primary blue or indigo utility classes exist in frontend/src
+    const frontendSrcDir = path.resolve(process.cwd(), 'frontend/src');
+    const stack = [frontendSrcDir];
+    const violations: string[] = [];
+    const forbiddenRegex = /#2563EB|#1D4ED8|text-blue-|bg-blue-|text-indigo-|bg-indigo-|border-blue-|border-indigo-/i;
+    while (stack.length > 0) {
+      const dir = stack.pop()!;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          stack.push(full);
+        } else if (/\.(ts|tsx|css)$/.test(entry.name)) {
+          const content = fs.readFileSync(full, 'utf8');
+          if (forbiddenRegex.test(content)) {
+            violations.push(path.relative(process.cwd(), full));
+          }
+        }
+      }
+    }
+    assert.deepEqual(violations, [], `Found forbidden blue/indigo tokens in: ${violations.join(', ')}`);
+  });
+
+  test('HF1131-13 (WORKSPACES A/C/E/F/G): Consolidated 5 operational workspaces expose unified mode tabs', () => {
+    assert.match(readFrontendSource('frontend/src/pages/HrAttendanceView.tsx'), /workspace-a-tabs/);
+    assert.match(readFrontendSource('frontend/src/pages/RawScansView.tsx'), /workspace-c-tabs/);
+    assert.match(readFrontendSource('frontend/src/pages/HrWorkCenterView.tsx'), /workspace-e-tabs/);
+    assert.match(readFrontendSource('frontend/src/pages/ReportsView.tsx'), /workspace-f-tabs/);
+    assert.match(readFrontendSource('frontend/src/components/deployment/DeploymentUpdateCenter.tsx'), /workspace-g-tabs/);
+  });
+
+  test('HF1131-14 (UX-01..UX-18 PRIMITIVES): DensityControl (compact default), ActiveFilterChips, SmartEmptyState, StickyActionBar, BeforeAfterDiff, QuickPreviewPopover, Heatmap', () => {
+    const themeCtxSrc = readFrontendSource('frontend/src/components/common/ThemeContext.tsx');
+    assert.match(themeCtxSrc, /sam_att_table_density/);
+    assert.match(themeCtxSrc, /return 'compact'/);
+
+    const sharedSrc = readFrontendSource('frontend/src/components/common/SharedComponents.tsx');
+    for (const sym of [
+      'export function DensityControl',
+      'export function ActiveFilterChips',
+      'export function SmartEmptyState',
+      'export function StickyActionBar',
+      'export function BeforeAfterDiff',
+      'export function QuickPreviewPopover',
+      'export function AttendanceAnalyticsHeatmap',
+    ]) {
+      assert.ok(sharedSrc.includes(sym), `SharedComponents.tsx must export ${sym}`);
+    }
+
+    assert.match(readFrontendSource('frontend/src/pages/PersonnelView.tsx'), /ActiveFilterChips/);
+    assert.match(readFrontendSource('frontend/src/pages/PersonnelView.tsx'), /QuickPreviewPopover/);
+    assert.match(readFrontendSource('frontend/src/pages/PersonnelView.tsx'), /SmartEmptyState/);
+    assert.match(readFrontendSource('frontend/src/pages/PersonnelView.tsx'), /BeforeAfterDiff/);
+    assert.match(readFrontendSource('frontend/src/pages/HrAttendanceView.tsx'), /ActiveFilterChips/);
+    assert.match(readFrontendSource('frontend/src/pages/HrAttendanceView.tsx'), /BeforeAfterDiff/);
+    assert.match(readFrontendSource('frontend/src/pages/RawScansView.tsx'), /ActiveFilterChips/);
+    assert.match(readFrontendSource('frontend/src/pages/RawScansView.tsx'), /QuickPreviewPopover/);
+    assert.match(readFrontendSource('frontend/src/pages/ShiftsView.tsx'), /StickyActionBar/);
+    assert.match(readFrontendSource('frontend/src/components/management/SystemManagementConsole.tsx'), /StickyActionBar/);
+    assert.match(readFrontendSource('frontend/src/components/management/SystemManagementConsole.tsx'), /BeforeAfterDiff/);
+  });
+
+  test('HF1131-15 (DASHBOARD & CALENDAR): 5-column KPI grid, symmetric stretch rows, Heatmap, and MyAttendance calendar heatmap + modal', () => {
+    const dashSrc = readFrontendSource('frontend/src/pages/DashboardView.tsx');
+    assert.match(dashSrc, /lg:grid-cols-5/);
+    assert.match(dashSrc, /items-stretch/);
+    assert.match(dashSrc, /AttendanceAnalyticsHeatmap/);
+
+    const mySrc = readFrontendSource('frontend/src/pages/MyAttendanceView.tsx');
+    assert.match(mySrc, /my-attendance-heatmap-calendar/);
+    assert.match(mySrc, /my-calendar-day-modal/);
+    assert.match(mySrc, /#FEE2E2/);
+    assert.match(mySrc, /resolveWorkDateHolidayMeta/);
   });
 });

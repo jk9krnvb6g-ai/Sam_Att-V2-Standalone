@@ -50,6 +50,9 @@ import {
   ProgressDialog,
   SearchableComboBox,
   IconActionButton,
+  ActiveFilterChips,
+  QuickPreviewPopover,
+  type FilterChipItem,
   type PageSizeOption,
   type WorkflowStageItem,
 } from '../components/common/SharedComponents.tsx';
@@ -231,8 +234,13 @@ export function RawScansView({
   onNavigate?: (view: NavViewKey) => void;
 }) {
   const initialBkk = useMemo(() => getCurrentBangkokDateParts(), []);
+  const [workspaceMode, setWorkspaceMode] = useState<'rawScans' | 'scanners'>(mode);
   const [activeScannerTab, setActiveScannerTab] = useState<ScannerTabKey>('SYNC');
   const [showAdvancedTools, setShowAdvancedTools] = useState(false);
+
+  useEffect(() => {
+    setWorkspaceMode(mode);
+  }, [mode]);
 
   const [rawScans, setRawScans] = useState<any[]>([]);
   const [rawTotalCount, setRawTotalCount] = useState(0);
@@ -1349,13 +1357,13 @@ export function RawScansView({
       <PageHeader
         category="เครื่องสแกนและข้อมูลต้นฉบับ"
         title={
-          mode === 'rawScans'
+          workspaceMode === 'rawScans'
             ? 'ข้อมูลสแกนลายนิ้วมือต้นฉบับ (Raw Scans)'
             : 'เครื่องสแกนและการดึงข้อมูล'
         }
         subtitle="รับข้อมูลเหตุการณ์สแกน 6 ฟิลด์จากโปรแกรมอ่านเครื่องสแกนของโรงพยาบาล ข้อมูลต้นฉบับถูกคุ้มครองแบบห้ามแก้ไขหรือลบ (Immutable)"
         meta={
-          mode === 'rawScans' ? (
+          workspaceMode === 'rawScans' ? (
             <>
               <span className="inline-flex items-center gap-1.5 text-[var(--iw-primary-deep)] font-semibold">
                 <ShieldCheck className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
@@ -1371,14 +1379,14 @@ export function RawScansView({
         actions={
           <>
             <PageHelpAction
-              guideKey={mode === 'scanners' ? 'scanners' : 'rawScans'}
-              activeTabKey={mode === 'scanners' ? activeScannerTab : undefined}
+              guideKey={workspaceMode === 'scanners' ? 'scanners' : 'rawScans'}
+              activeTabKey={workspaceMode === 'scanners' ? activeScannerTab : undefined}
               userRole={user.role}
               onNavigate={onNavigate}
             />
             <button
               type="button"
-              disabled={syncingHardware || (mode === 'scanners' && !syncRangeValidation.valid)}
+              disabled={syncingHardware || (workspaceMode === 'scanners' && !syncRangeValidation.valid)}
               onClick={handleRequestOpenSyncConfirm}
               className="ent-btn-primary"
             >
@@ -1392,6 +1400,36 @@ export function RawScansView({
           </>
         }
       />
+
+      <div
+        data-testid="workspace-c-tabs"
+        role="tablist"
+        aria-label="ศูนย์เครื่องสแกนและข้อมูลสแกนต้นฉบับ"
+        className="ent-tab-bar"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={workspaceMode === 'scanners'}
+          onClick={() => setWorkspaceMode('scanners')}
+          className={`ent-tab-btn whitespace-nowrap ${
+            workspaceMode === 'scanners' ? 'ent-tab-btn-active' : ''
+          }`}
+        >
+          1. ศูนย์เครื่องสแกนและรอบดึงข้อมูล
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={workspaceMode === 'rawScans'}
+          onClick={() => setWorkspaceMode('rawScans')}
+          className={`ent-tab-btn whitespace-nowrap ${
+            workspaceMode === 'rawScans' ? 'ent-tab-btn-active' : ''
+          }`}
+        >
+          2. ข้อมูลสแกนต้นฉบับ (RAW Scan 6 ฟิลด์)
+        </button>
+      </div>
 
       <ErrorBanner error={error} onRetry={() => loadData(true)} />
       {notice && (
@@ -1407,7 +1445,7 @@ export function RawScansView({
         </div>
       )}
 
-      {mode === 'scanners' ? (
+      {workspaceMode === 'scanners' ? (
         <div className="space-y-5">
           {/* 5 Prominent Scanner Command Center KPI MetricCards (never confusing registered/enabled with online, never hardcoding port 4370) */}
           {(() => {
@@ -3183,6 +3221,82 @@ export function RawScansView({
             </div>
           </div>
 
+          {(() => {
+            const chips: FilterChipItem[] = [];
+            if (search.trim()) {
+              chips.push({
+                id: 'search',
+                label: 'คำค้นหา',
+                value: search.trim(),
+                onRemove: () => {
+                  setSearch('');
+                  setPage(1);
+                },
+              });
+            }
+            if (scanDateFrom || scanDateTo) {
+              chips.push({
+                id: 'dates',
+                label: 'ช่วงวันที่สแกน',
+                value: `${scanDateFrom || '...'} ถึง ${scanDateTo || '...'}`,
+                onRemove: () => {
+                  setScanDateFrom('');
+                  setScanDateTo('');
+                  setPage(1);
+                },
+              });
+            }
+            if (machineFilter) {
+              chips.push({
+                id: 'machine',
+                label: 'เครื่องสแกน',
+                value: `#${machineFilter}`,
+                onRemove: () => {
+                  setMachineFilter('');
+                  setPage(1);
+                },
+              });
+            }
+            if (mappingState) {
+              chips.push({
+                id: 'mapping',
+                label: 'สถานะเชื่อมโยง',
+                value: mappingState,
+                onRemove: () => {
+                  setMappingState('');
+                  setPage(1);
+                },
+              });
+            }
+            if (onlyMultiScan) {
+              chips.push({
+                id: 'multi',
+                label: 'เงื่อนไข',
+                value: 'สแกนซ้ำ > 1 ครั้ง/วัน',
+                onRemove: () => {
+                  setOnlyMultiScan(false);
+                  setPage(1);
+                },
+              });
+            }
+            return (
+              <ActiveFilterChips
+                chips={chips}
+                resultCount={rawTotalCount}
+                resultLabel="รายการ"
+                onClearAll={() => {
+                  setSearch('');
+                  setMachineFilter('');
+                  setMappingState('');
+                  setScanDateFrom('');
+                  setScanDateTo('');
+                  setOnlyMultiScan(false);
+                  setPage(1);
+                }}
+              />
+            );
+          })()}
+
           <div className="ent-table-wrapper">
             {/* Mobile View */}
             <div className="md:hidden divide-y divide-[var(--iw-border)]">
@@ -3352,11 +3466,26 @@ export function RawScansView({
                             )}
                           </td>
                           <td className="text-right">
-                            <IconActionButton
-                              icon={<PanelRightOpen className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />}
-                              label="ดูข้อมูล JSON 6 ฟิลด์ต้นฉบับ"
-                              onClick={() => setSelectedScanModal(rs)}
-                            />
+                            <div className="inline-flex items-center justify-end gap-1">
+                              <QuickPreviewPopover
+                                title={`Raw Scan #${rs.id}`}
+                                items={[
+                                  { label: 'เวลาสแกน (BKK)', value: formatThaiDateTime(rs.canonical_bkk_time) },
+                                  { label: 'เครื่องสแกน', value: `#${rs.machine_no}` },
+                                  { label: 'Enroll / FINGLE', value: rs.enroll_number },
+                                  { label: 'โหมดเข้า/ออก', value: rs.in_out_mode === 0 ? 'เข้า (0)' : 'ออก (1)' },
+                                  { label: 'บุคลากร', value: rs.matched_person_id ? `${rs.full_name} (${rs.matched_person_id})` : 'ยังไม่เชื่อมโยง' },
+                                  { label: 'สถานะ', value: rs.mapping_state },
+                                ]}
+                                openFullDetailLabel="ดู JSON 6 ฟิลด์เต็ม"
+                                onOpenFullDetail={() => setSelectedScanModal(rs)}
+                              />
+                              <IconActionButton
+                                icon={<PanelRightOpen className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />}
+                                label="ดูข้อมูล JSON 6 ฟิลด์ต้นฉบับ"
+                                onClick={() => setSelectedScanModal(rs)}
+                              />
+                            </div>
                           </td>
                         </tr>
                       ))

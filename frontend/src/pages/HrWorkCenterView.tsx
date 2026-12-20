@@ -41,6 +41,8 @@ import {
   getFiscalYearBeForDate,
   resolveFiscalYearRange,
 } from '../utils/thaiFormat.ts';
+import { HrAttendanceView } from './HrAttendanceView.tsx';
+import { MonthlyClosingView } from './MonthlyClosingView.tsx';
 
 export type QueueBucketTab = 'URGENT' | 'TODAY' | 'PENDING' | 'COMPLETED' | 'ALL';
 
@@ -97,6 +99,9 @@ export function HrWorkCenterView({
     getFiscalYearBeForDate(initialBkk.todayYmd)
   );
 
+  const [workspaceETab, setWorkspaceETab] = useState<'WORK_CENTER' | 'REVIEW' | 'CLOSING'>(
+    'WORK_CENTER'
+  );
   const [targetDate, setTargetDate] = useState(initialBkk.todayYmd);
   const [dateFrom, setDateFrom] = useState(initialBkk.monthStartYmd);
   const [dateTo, setDateTo] = useState(initialBkk.todayYmd);
@@ -277,26 +282,93 @@ export function HrWorkCenterView({
       <PageHeader
         category="บริหารเวลาปฏิบัติงาน"
         title="ศูนย์ปฏิบัติการ HR รายวัน"
-        subtitle="รวมสถานะการลงเวลาประจำวัน คิวงานเร่งด่วน การซิงก์เครื่องสแกน สถานะปิดรอบเดือน และความพร้อมของ HOSOffice Preview ในหน้าเดียว"
+        subtitle="รวมสถานะการลงเวลาประจำวัน คิวงานเร่งด่วน การตรวจสอบรับรองผล และการปิดรอบเวลาประจำเดือนไว้ในจุดเดียว"
         actions={
           <>
             <PageHelpAction
-              guideKey="hrWorkCenter"
+              guideKey={
+                workspaceETab === 'REVIEW'
+                  ? 'attendanceReview'
+                  : workspaceETab === 'CLOSING'
+                    ? 'monthlyClosing'
+                    : 'hrWorkCenter'
+              }
               userRole={userRole}
               onNavigate={onNavigate}
             />
-            <button
-              type="button"
-              disabled={loading}
-              onClick={loadOverview}
-              className="ent-btn-primary"
-            >
-              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-              <span>รีเฟรชศูนย์ปฏิบัติการ</span>
-            </button>
+            {workspaceETab === 'WORK_CENTER' && (
+              <button
+                type="button"
+                disabled={loading}
+                onClick={loadOverview}
+                className="ent-btn-primary"
+              >
+                <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+                <span>รีเฟรชศูนย์ปฏิบัติการ</span>
+              </button>
+            )}
           </>
         }
       />
+
+      <div
+        data-testid="workspace-e-tabs"
+        role="tablist"
+        aria-label="ขั้นตอนศูนย์ปฏิบัติการ HR และปิดรอบ"
+        className="ent-tab-bar"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={workspaceETab === 'WORK_CENTER'}
+          onClick={() => setWorkspaceETab('WORK_CENTER')}
+          className={`ent-tab-btn whitespace-nowrap ${
+            workspaceETab === 'WORK_CENTER' ? 'ent-tab-btn-active' : ''
+          }`}
+        >
+          1. ศูนย์ปฏิบัติงาน HR รายวัน
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={workspaceETab === 'REVIEW'}
+          onClick={() => setWorkspaceETab('REVIEW')}
+          className={`ent-tab-btn whitespace-nowrap ${
+            workspaceETab === 'REVIEW' ? 'ent-tab-btn-active' : ''
+          }`}
+        >
+          2. ตรวจสอบและรับรองข้อมูล
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={workspaceETab === 'CLOSING'}
+          onClick={() => setWorkspaceETab('CLOSING')}
+          className={`ent-tab-btn whitespace-nowrap ${
+            workspaceETab === 'CLOSING' ? 'ent-tab-btn-active' : ''
+          }`}
+        >
+          3. ปิดรอบลงเวลาประจำเดือน
+        </button>
+      </div>
+
+      {workspaceETab === 'REVIEW' ? (
+        <HrAttendanceView
+          embedded
+          mode="review"
+          userRole={userRole}
+          onNavigate={onNavigate}
+          initialFilter={{
+            periodMode: 'CUSTOM',
+            customFrom: dateFrom,
+            customTo: dateTo,
+            department,
+          }}
+        />
+      ) : workspaceETab === 'CLOSING' ? (
+        <MonthlyClosingView embedded userRole={userRole} onNavigate={onNavigate} />
+      ) : (
+        <>
 
       {/* Governance Readiness Strip */}
       {data && (
@@ -713,6 +785,8 @@ export function HrWorkCenterView({
           />
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 }

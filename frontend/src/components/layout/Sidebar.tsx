@@ -40,6 +40,9 @@ import {
   Search,
   ChartNoAxesCombined,
   ScanLine,
+  Settings,
+  Wrench,
+  HelpCircle,
 } from 'lucide-react';
 import { type AuthUser, type UserRole } from '../../services/api.ts';
 
@@ -638,6 +641,261 @@ export const CONSOLIDATED_SIDEBAR_GROUPS: SidebarNavGroup[] = [
   },
 ];
 
+export interface TopNavItem {
+  id: string;
+  key: NavViewKey;
+  label: string;
+  subLabel: string;
+  roles: UserRole[];
+  icon: React.ComponentType<{ className?: string }>;
+  filterTab?: string;
+  matchViews?: NavViewKey[];
+}
+
+export interface TopNavGroup {
+  id: string;
+  orderLabel: string;
+  title: string;
+  icon: React.ComponentType<{ className?: string }>;
+  items: TopNavItem[];
+}
+
+/**
+ * MASTER HOTFIX #11.3.1 — APPROVED UI/UX DESIGN ADDENDUM (§3)
+ * 7-Group Top Navigation + 1-Level Dropdown Menu Architecture (Role-Based)
+ * - Removes Help/Manual from primary Top Nav (moved to Header Help Icon -> Center Modal)
+ * - Uses One Business Domain — One Primary Workspace mapping while preserving all 20 routes
+ */
+export const TOP_NAV_GROUPS: TopNavGroup[] = [
+  {
+    id: 'top_home',
+    orderLabel: '01',
+    title: 'หน้าหลัก',
+    icon: LayoutDashboard,
+    items: [
+      {
+        id: 'nav-dashboard',
+        key: 'dashboard',
+        label: 'แดชบอร์ดภาพรวม',
+        subLabel: 'สรุปผลการลงเวลา สถิติสำคัญ และรายการต้องดูแล',
+        roles: ['ADMIN', 'RESPONSIBLE_STAFF'],
+        icon: LayoutDashboard,
+      },
+      {
+        id: 'nav-system-overview',
+        key: 'systemHealth',
+        label: 'ภาพรวมระบบ',
+        subLabel: 'System Topology และสถานะโครงสร้างบริการหลัก',
+        roles: ['ADMIN'],
+        icon: Activity,
+        filterTab: 'topology',
+      },
+    ],
+  },
+  {
+    id: 'top_attendance',
+    orderLabel: '02',
+    title: 'ลงเวลา',
+    icon: Clock,
+    items: [
+      {
+        id: 'nav-attendance-workspace',
+        key: 'hrAttendance',
+        label: 'การลงเวลาปฏิบัติงาน',
+        subLabel: 'รายการลงเวลา ความครบถ้วน และรายการผิดปกติ',
+        roles: ['ADMIN', 'RESPONSIBLE_STAFF'],
+        icon: FileBarChart2,
+        matchViews: ['hrAttendance', 'completeness'],
+      },
+      {
+        id: 'nav-my-attendance',
+        key: 'myAttendance',
+        label: 'การลงเวลาของฉัน',
+        subLabel: 'ประวัติการลงเวลา ตารางเวร และข้อมูลสแกนส่วนตัว',
+        roles: ['GENERAL_USER', 'RESPONSIBLE_STAFF', 'ADMIN'],
+        icon: Clock,
+      },
+    ],
+  },
+  {
+    id: 'top_personnel',
+    orderLabel: '03',
+    title: 'บุคลากร',
+    icon: Users,
+    items: [
+      {
+        id: 'nav-personnel-workspace',
+        key: 'personnel',
+        label: 'จัดการบุคลากรแบบรวมศูนย์',
+        subLabel: 'ทะเบียนบุคลากร HOSOffice การเชื่อมโยงรหัสสแกน และสถานะ Mapping',
+        roles: ['ADMIN', 'RESPONSIBLE_STAFF'],
+        icon: Users,
+      },
+    ],
+  },
+  {
+    id: 'top_shifts',
+    orderLabel: '04',
+    title: 'ตารางเวร',
+    icon: CalendarDays,
+    items: [
+      {
+        id: 'nav-shifts-workspace',
+        key: 'shifts',
+        label: 'จัดการตารางเวรและวันหยุด',
+        subLabel: 'ตารางเวร รูปแบบกะ กะเริ่มต้นตามประเภทบุคลากร และปฏิทินวันหยุด',
+        roles: ['ADMIN', 'RESPONSIBLE_STAFF'],
+        icon: CalendarDays,
+      },
+    ],
+  },
+  {
+    id: 'top_hr',
+    orderLabel: '05',
+    title: 'งาน HR',
+    icon: Briefcase,
+    items: [
+      {
+        id: 'nav-hr-workcenter',
+        key: 'hrWorkCenter',
+        label: 'ศูนย์ปฏิบัติงาน HR',
+        subLabel: 'คิวงานรายวัน ตรวจสอบ รับรองข้อมูล และปิดรอบลงเวลา',
+        roles: ['ADMIN', 'RESPONSIBLE_STAFF'],
+        icon: Briefcase,
+      },
+      {
+        id: 'nav-hr-review',
+        key: 'attendanceReview',
+        label: 'ตรวจสอบและรับรองข้อมูล',
+        subLabel: 'ตรวจหลักฐาน บันทึกหมายเหตุ และรับรองผล HR (เดี่ยว/กลุ่ม)',
+        roles: ['ADMIN', 'RESPONSIBLE_STAFF'],
+        icon: UserCheck,
+      },
+      {
+        id: 'nav-hr-closing',
+        key: 'monthlyClosing',
+        label: 'ปิดรอบลงเวลาประจำเดือน',
+        subLabel: 'ตรวจความพร้อมและล็อกงวดเวลาปฏิบัติงานประจำเดือน',
+        roles: ['ADMIN', 'RESPONSIBLE_STAFF'],
+        icon: Lock,
+      },
+    ],
+  },
+  {
+    id: 'top_reports',
+    orderLabel: '06',
+    title: 'รายงาน',
+    icon: ChartNoAxesCombined,
+    items: [
+      {
+        id: 'nav-reports-center',
+        key: 'reports',
+        label: 'ศูนย์รายงานและสถิติ',
+        subLabel: '11 รายงานมาตรฐาน กรองรายวัน/เดือน/ปีงบฯ และส่งออก Excel/CSV',
+        roles: ['GENERAL_USER', 'RESPONSIBLE_STAFF', 'ADMIN'],
+        icon: ChartNoAxesCombined,
+        matchViews: ['reports'],
+      },
+      {
+        id: 'nav-hosoffice-push',
+        key: 'hosofficePush',
+        label: 'ส่งข้อมูลกลับ HOSOffice',
+        subLabel: 'ตรวจสอบและส่งข้อมูลสรุปเวลาปฏิบัติงานกลับ HOSOffice',
+        roles: ['ADMIN', 'RESPONSIBLE_STAFF'],
+        icon: Send,
+      },
+    ],
+  },
+  {
+    id: 'top_system',
+    orderLabel: '07',
+    title: 'จัดการระบบ',
+    icon: Settings,
+    items: [
+      {
+        id: 'nav-scanners-workspace',
+        key: 'scanners',
+        label: 'ศูนย์จัดการเครื่องสแกน',
+        subLabel: 'เครื่องสแกน ดึงข้อมูล RAW Scan ประวัติการซิงก์ และตั้งเวลา',
+        roles: ['ADMIN', 'RESPONSIBLE_STAFF'],
+        icon: Radio,
+        matchViews: ['scanners', 'rawScans'],
+      },
+      {
+        id: 'nav-automation-center',
+        key: 'automation',
+        label: 'ศูนย์ระบบอัตโนมัติ',
+        subLabel: 'Workflow Monitor คิวงาน กฎความปลอดภัย และประวัติรัน',
+        roles: ['ADMIN', 'RESPONSIBLE_STAFF'],
+        icon: Cpu,
+      },
+      {
+        id: 'nav-admin-users',
+        key: 'adminUsers',
+        label: 'ผู้ใช้งานและสิทธิ์',
+        subLabel: 'จัดการบัญชีผู้ใช้ 3 ระดับและผูกชื่อบุคลากร',
+        roles: ['ADMIN'],
+        icon: UserCog,
+      },
+      {
+        id: 'nav-system-settings',
+        key: 'systemHealth',
+        label: 'ตั้งค่าระบบ',
+        subLabel: 'กำหนดค่าวันเริ่มใช้งานจริง (Effective Date) และคอนโซลตั้งค่ากลาง',
+        roles: ['ADMIN'],
+        icon: Settings,
+        filterTab: 'configuration',
+      },
+      {
+        id: 'nav-system-maintenance',
+        key: 'deployment',
+        label: 'บำรุงรักษาระบบ',
+        subLabel: 'สำรองข้อมูล กู้คืนข้อมูล ตรวจสอบสุขภาพ และข้อมูลเวอร์ชัน',
+        roles: ['ADMIN'],
+        icon: Wrench,
+      },
+      {
+        id: 'nav-system-logs',
+        key: 'systemLogs',
+        label: 'ประวัติการใช้งาน (Audit)',
+        subLabel: 'บันทึกกิจกรรมและความปลอดภัยระบบทั้งหมด',
+        roles: ['ADMIN'],
+        icon: FileClock,
+      },
+    ],
+  },
+];
+
+export function getVisibleTopNavGroups(role: UserRole): TopNavGroup[] {
+  return TOP_NAV_GROUPS.map((g) => ({
+    ...g,
+    items: g.items.filter((item) => item.roles.includes(role)),
+  })).filter((g) => g.items.length > 0);
+}
+
+export function resolveActiveTopNavGroupId(
+  view: NavViewKey,
+  activeFilterTab?: string
+): string | null {
+  if (view === 'systemHealth' && activeFilterTab === 'configuration') {
+    return 'top_system';
+  }
+  for (const group of TOP_NAV_GROUPS) {
+    for (const item of group.items) {
+      if (item.filterTab && item.filterTab !== activeFilterTab && view === 'systemHealth') {
+        if (item.filterTab === 'topology' && !activeFilterTab) {
+          return group.id;
+        }
+        continue;
+      }
+      if (item.key === view || item.matchViews?.includes(view)) {
+        return group.id;
+      }
+    }
+  }
+  return null;
+}
+
 export const ALLOWED_NAV_VIEWS: readonly NavViewKey[] = SIDEBAR_GROUPS.flatMap((g) =>
   g.items.map((item) => item.key)
 );
@@ -1078,5 +1336,202 @@ export function Sidebar({
         </div>
       </aside>
     </>
+  );
+}
+
+/**
+ * Mobile / Tablet Hamburger Navigation Drawer (< lg only)
+ * ใช้ชุดเมนู Top Navigation 7 กลุ่มตามสิทธิ์จริง พร้อมปุ่มเปิดคู่มือระบบ (System Help Modal)
+ */
+export function MobileNavDrawer({
+  user,
+  activeView,
+  activeFilterTab,
+  onSelectView,
+  mobileOpen,
+  onCloseMobile,
+  onOpenSystemHelp,
+  updateBadge,
+  notificationCounts,
+}: {
+  user: AuthUser;
+  activeView: NavViewKey;
+  activeFilterTab?: string;
+  onSelectView: (view: NavViewKey, filter?: { tab?: string }) => void;
+  mobileOpen: boolean;
+  onCloseMobile: () => void;
+  onOpenSystemHelp?: () => void;
+  updateBadge?: SidebarUpdateBadge | null;
+  notificationCounts?: Partial<Record<NavViewKey, number>>;
+}) {
+  const [menuQuery, setMenuQuery] = useState('');
+  const visibleGroups = useMemo(() => {
+    const q = menuQuery.trim().toLowerCase();
+    return getVisibleTopNavGroups(user.role)
+      .map((group) => ({
+        ...group,
+        items: group.items.filter((item) => {
+          if (!q) return true;
+          return (
+            item.label.toLowerCase().includes(q) ||
+            item.subLabel.toLowerCase().includes(q) ||
+            group.title.toLowerCase().includes(q)
+          );
+        }),
+      }))
+      .filter((g) => g.items.length > 0);
+  }, [menuQuery, user.role]);
+
+  useEffect(() => {
+    if (!mobileOpen) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onCloseMobile();
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileOpen, onCloseMobile]);
+
+  if (!mobileOpen) return null;
+
+  return (
+    <div className="fixed inset-0 z-50 lg:hidden" data-testid="mobile-nav-drawer">
+      <div
+        className="fixed inset-0 bg-slate-950/55 backdrop-blur-xs"
+        onClick={onCloseMobile}
+        aria-hidden="true"
+      />
+      <aside
+        aria-label="เมนูนำทางมือถือ"
+        className="fixed top-0 bottom-0 left-0 w-[min(300px,86vw)] bg-[var(--iw-surface)] border-r border-[var(--iw-border)] flex flex-col shadow-2xl iw-drawer-enter"
+      >
+        <div className="h-[56px] px-4 iw-purple-gradient-header text-white border-b border-[var(--iw-border)] flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-white/18 border border-white/25 text-white flex items-center justify-center shrink-0">
+              <HeartHandshake className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[14px] font-bold text-white truncate">
+                SAM_ATT V2
+              </div>
+              <div className="text-[11px] text-white/80 truncate">
+                โรงพยาบาลสามชุก
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onCloseMobile}
+            className="p-2 rounded-lg text-white/85 hover:text-white hover:bg-white/15 cursor-pointer"
+            aria-label="ปิดเมนูนำทาง"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="px-3 pt-3 pb-2 shrink-0">
+          <div className="relative flex items-center">
+            <Search
+              className="w-3.5 h-3.5 text-[var(--iw-text-muted)] absolute left-3 pointer-events-none"
+              aria-hidden="true"
+            />
+            <input
+              type="text"
+              value={menuQuery}
+              onChange={(e) => setMenuQuery(e.target.value)}
+              placeholder="ค้นหาเมนู..."
+              aria-label="ค้นหาเมนูบนมือถือ"
+              className="w-full h-9 pl-8 pr-8 rounded-lg text-[13px] bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)] text-[var(--iw-text)] placeholder:text-[var(--iw-text-muted)] focus:outline-none focus:border-[var(--iw-primary)]"
+            />
+            {menuQuery && (
+              <button
+                type="button"
+                onClick={() => setMenuQuery('')}
+                aria-label="ล้างคำค้นหา"
+                className="absolute right-2 p-1 text-[var(--iw-text-muted)] cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        <nav className="flex-1 overflow-y-auto px-3 py-2 space-y-4">
+          {visibleGroups.map((group) => (
+            <div key={group.id} className="space-y-1">
+              <div className="px-2 text-[11.5px] font-bold text-[var(--iw-text-muted)]">
+                {group.orderLabel} · {group.title}
+              </div>
+              <div className="space-y-0.5">
+                {group.items.map((item) => {
+                  const Icon = item.icon;
+                  const isActive =
+                    (item.key === activeView &&
+                      (!item.filterTab || item.filterTab === activeFilterTab)) ||
+                    Boolean(item.matchViews?.includes(activeView));
+                  const badgeNum = notificationCounts?.[item.key] ?? 0;
+
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        onSelectView(
+                          item.key,
+                          item.filterTab ? { tab: item.filterTab } : undefined
+                        );
+                        onCloseMobile();
+                      }}
+                      className={`w-full px-3 py-2.5 rounded-lg flex items-center gap-2.5 text-left transition-colors cursor-pointer ${
+                        isActive
+                          ? 'bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)] font-semibold'
+                          : 'text-[var(--iw-text)] hover:bg-[var(--iw-surface-hover)] font-medium'
+                      }`}
+                    >
+                      <Icon
+                        className={`w-4.5 h-4.5 shrink-0 ${
+                          isActive ? 'text-[var(--iw-primary)]' : 'text-[var(--iw-text-secondary)]'
+                        }`}
+                      />
+                      <span className="text-[13.5px] truncate flex-1">{item.label}</span>
+                      {badgeNum > 0 && (
+                        <span className="px-1.5 py-0.5 rounded text-[11px] font-mono font-bold bg-[var(--iw-danger-soft)] text-[var(--iw-danger-fg)] tabular-nums">
+                          {badgeNum > 99 ? '99+' : badgeNum}
+                        </span>
+                      )}
+                      {user.role === 'ADMIN' &&
+                        item.key === 'deployment' &&
+                        updateBadge?.hasUpdate && (
+                          <span className="px-1.5 py-0.5 rounded text-[10.5px] font-bold bg-[var(--iw-primary)] text-white">
+                            ใหม่
+                          </span>
+                        )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </nav>
+
+        {onOpenSystemHelp && (
+          <div className="p-3 border-t border-[var(--iw-border)] shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                onCloseMobile();
+                onOpenSystemHelp();
+              }}
+              className="ent-btn-secondary w-full justify-center"
+            >
+              <HelpCircle className="w-4 h-4 text-[var(--iw-primary)]" />
+              <span>คู่มือและความช่วยเหลือระบบ</span>
+            </button>
+          </div>
+        )}
+      </aside>
+    </div>
   );
 }

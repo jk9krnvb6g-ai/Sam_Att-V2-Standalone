@@ -77,6 +77,8 @@ import {
   SearchableComboBox,
   WorkDateHolidayCell,
   IconActionButton,
+  StickyActionBar,
+  BeforeAfterDiff,
   type FloatingToastData,
   type PageSizeOption,
 } from '../components/common/SharedComponents.tsx';
@@ -134,11 +136,11 @@ function renderShiftIcon(kind: ShiftIconKind, className = 'w-3.5 h-3.5') {
     case 'AFTERNOON':
       return <Sunset className={`${className} text-orange-600 dark:text-orange-400 shrink-0`} aria-hidden="true" />;
     case 'NIGHT':
-      return <Moon className={`${className} text-indigo-700 dark:text-indigo-400 shrink-0`} aria-hidden="true" />;
+      return <Moon className={`${className} text-[var(--iw-primary-deep)] shrink-0`} aria-hidden="true" />;
     case 'MORNING_AFTERNOON':
       return <Sunrise className={`${className} text-[var(--iw-primary-deep)] shrink-0`} aria-hidden="true" />;
     case 'AFTERNOON_NIGHT':
-      return <CloudMoon className={`${className} text-indigo-600 dark:text-indigo-400 shrink-0`} aria-hidden="true" />;
+      return <CloudMoon className={`${className} text-[var(--iw-primary)] shrink-0`} aria-hidden="true" />;
     case 'SPECIAL':
       return <MoonStar className={`${className} text-fuchsia-700 dark:text-fuchsia-400 shrink-0`} aria-hidden="true" />;
     case 'FULL_DAY':
@@ -3109,7 +3111,7 @@ export function ShiftsView({
                     <span>กะบ่าย</span>
                   </span>
                   <span className="inline-flex items-center gap-1">
-                    <Moon className="w-3.5 h-3.5 text-indigo-700 dark:text-indigo-400" />
+                    <Moon className="w-3.5 h-3.5 text-[var(--iw-primary-deep)]" />
                     <span>กะดึก</span>
                   </span>
                   <span className="inline-flex items-center gap-1">
@@ -3117,7 +3119,7 @@ export function ShiftsView({
                     <span>เช้า–บ่าย</span>
                   </span>
                   <span className="inline-flex items-center gap-1">
-                    <CloudMoon className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                    <CloudMoon className="w-3.5 h-3.5 text-[var(--iw-primary)]" />
                     <span>บ่าย–ดึก</span>
                   </span>
                   <span className="inline-flex items-center gap-1">
@@ -3572,7 +3574,7 @@ export function ShiftsView({
                     <span>กะบ่าย</span>
                   </span>
                   <span className="inline-flex items-center gap-1">
-                    <Moon className="w-3.5 h-3.5 text-indigo-700 dark:text-indigo-400" />
+                    <Moon className="w-3.5 h-3.5 text-[var(--iw-primary-deep)]" />
                     <span>กะดึก</span>
                   </span>
                   <span className="inline-flex items-center gap-1">
@@ -3580,7 +3582,7 @@ export function ShiftsView({
                     <span>เช้า–บ่าย</span>
                   </span>
                   <span className="inline-flex items-center gap-1">
-                    <CloudMoon className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                    <CloudMoon className="w-3.5 h-3.5 text-[var(--iw-primary)]" />
                     <span>บ่าย–ดึก</span>
                   </span>
                   <span className="inline-flex items-center gap-1">
@@ -5444,6 +5446,55 @@ export function ShiftsView({
               )}
             </div>
           </section>
+
+          <StickyActionBar
+            open={
+              selectedPersonIds.length > 0 ||
+              selectedShiftIds.length > 0 ||
+              bulkOperationMode === 'CLEAR_ALL_SHIFTS'
+            }
+            dirtyCount={selectedPersonIds.length}
+            message={`เลือก ${selectedPersonIds.length.toLocaleString('th-TH')} คน · ${
+              bulkOperationMode === 'CLEAR_ALL_SHIFTS'
+                ? 'ล้างกะทั้งหมด'
+                : `${selectedShiftIds.length.toLocaleString('th-TH')} กะ`
+            } · ${effectiveSelectedDates.length.toLocaleString('th-TH')} วัน`}
+            cancelLabel="กลับหน้าตารางเวร"
+            onCancel={() => setActiveTab('ROSTER')}
+            extraActions={
+              <button
+                type="button"
+                onClick={handleRunConflictPreview}
+                disabled={previewLoading || submittingBulk}
+                className="ent-btn-secondary h-9 text-[12.5px] px-3 whitespace-nowrap"
+              >
+                <FileCheck2 className="w-3.5 h-3.5 text-[var(--iw-primary)]" />
+                <span>{previewLoading ? 'กำลังตรวจ Preview...' : '1. ตรวจสอบ Preview'}</span>
+              </button>
+            }
+            confirmLabel={
+              submittingBulk
+                ? 'กำลังบันทึก...'
+                : previewData
+                  ? `2. ยืนยัน (${previewData.summary.readyCount.toLocaleString('th-TH')} รายการ)`
+                  : '2. ยืนยันดำเนินการ'
+            }
+            loading={submittingBulk}
+            disabled={
+              submittingBulk ||
+              previewLoading ||
+              hasSameDayClientShiftOverlap ||
+              Boolean(previewError) ||
+              !previewData ||
+              previewData.summary.readyCount === 0 ||
+              ((bulkOperationMode === 'ADD_SHIFTS' ||
+                bulkOperationMode === 'REPLACE_SHIFTS') &&
+                conflictStrategy === 'ABORT_ON_CONFLICT' &&
+                previewData.summary.conflictCount > 0)
+            }
+            onConfirm={handleRequestConfirmBulkAssign}
+            testId="shifts-assign-sticky-bar"
+          />
         </div>
       )}
 
@@ -6839,6 +6890,37 @@ export function ShiftsView({
               ระบบจะไม่สร้างกะเช้าเริ่มต้นกลับมาเอง
             </div>
           )}
+
+          <BeforeAfterDiff
+            title="สรุปการเปลี่ยนแปลงตารางเวร (Before / After)"
+            changes={[
+              {
+                field: 'การดำเนินการ',
+                before: `ตารางเวรเดิม (${effectiveSelectedDates.length.toLocaleString('th-TH')} วัน)`,
+                after:
+                  bulkOperationMode === 'CLEAR_ALL_SHIFTS'
+                    ? 'ลบกะทั้งหมด (ตั้งเป็นไม่มีเวร)'
+                    : bulkOperationMode === 'REMOVE_SELECTED_SHIFTS'
+                      ? 'ลบเฉพาะกะที่เลือก'
+                      : 'แทนที่กะเดิมทั้งหมดในวันที่เลือก',
+              },
+              {
+                field: 'แม่แบบกะ',
+                before:
+                  bulkOperationMode === 'REPLACE_SHIFTS' &&
+                  previewData &&
+                  (previewData.summary.replaceAffectedCells || 0) > 0
+                    ? `กะเดิมที่จะถูกแทนที่ (${Number(previewData.summary.replaceAffectedCells).toLocaleString('th-TH')} วัน-คน)`
+                    : 'สถานะเดิมในระบบ',
+                after:
+                  bulkOperationMode === 'CLEAR_ALL_SHIFTS'
+                    ? 'ไม่มีเวร'
+                    : selectedShiftTemplates
+                        .map((s) => `${formatCleanShiftName(s.shift_name)} (${s.start_time}–${s.end_time})`)
+                        .join(', ') || '—',
+              },
+            ]}
+          />
         </div>
       </ConfirmDialog>
 

@@ -1,13 +1,14 @@
 /**
  * ============================================================================
- * คอมโพเนนต์โครงสร้างหลักของแอปพลิเคชัน (Intelligent Workspace Shell & Router)
+ * คอมโพเนนต์โครงสร้างหลักของแอปพลิเคชัน (Top Navigation + Full Width Shell)
  * ไฟล์: frontend/src/App.tsx
  * ============================================================================
- * Master Hotfix #02:
- * - Responsive Application Shell (Sidebar 240px/72px + Topbar 64px + Fluid Full-Width Content)
- * - Persist sidebar collapse state in localStorage (`sam_att_sidebar_collapsed`)
- * - Pass real notification counts into Sidebar (never fabricated)
- * - Smart Motion page transitions respecting user motionReduced & prefers-reduced-motion
+ * MASTER HOTFIX #11.3.1 — APPROVED UI/UX DESIGN ADDENDUM:
+ * - โครงสร้างหลักแบบ Top Navigation (Row 1 Header + Row 2 7-Group Nav) + Full Width Content
+ * - ลบ Left Desktop Sidebar ออกเพื่อคืนพื้นที่หน้าจอ 100% บน Desktop (1366px - 2560px+)
+ * - ใช้ MobileNavDrawer บนหน้าจอ < lg พร้อม Bottom Quick-Access Bar
+ * - Global Help Center Modal เปิดจากไอคอนช่วยเหลือ (?) บน Topbar
+ * - คงการรองรับครบทั้ง 20 Routes, RBAC, Smart Motion และ Theme Light/Dark
  */
 
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
@@ -25,7 +26,7 @@ import {
   type AuthUser,
 } from './services/api.ts';
 import {
-  Sidebar,
+  MobileNavDrawer,
   getNavBreadcrumb,
   resolveSafeNavView,
   type NavViewKey,
@@ -34,6 +35,7 @@ import {
 import { Topbar } from './components/layout/Topbar.tsx';
 import { GlobalSearchModal } from './components/layout/GlobalSearchModal.tsx';
 import { NotificationCenterPopover } from './components/layout/NotificationCenterPopover.tsx';
+import { SystemHelpModal } from './components/common/ContextualHelp.tsx';
 import { LoginView } from './pages/LoginView.tsx';
 import { ForcePasswordChangeView } from './components/auth/ForcePasswordChangeView.tsx';
 import { ToastProvider } from './components/common/ToastContext.tsx';
@@ -100,6 +102,18 @@ function readInitialSidebarCollapsed(): boolean {
   }
 }
 
+function readRequestedDeepLinkView(): NavViewKey | null {
+  try {
+    if (typeof window === 'undefined') return null;
+    const params = new URLSearchParams(window.location.search);
+    const v = params.get('view');
+    if (v) return v as NavViewKey;
+  } catch {
+    // ignore URL parse issues
+  }
+  return null;
+}
+
 function WorkspaceLoadingFallback() {
   return (
     <div className="space-y-6">
@@ -118,8 +132,10 @@ export function AppShell() {
   const [systemHealthState, setSystemHealthState] = useState<'OK' | 'DEGRADED' | 'UNKNOWN'>('UNKNOWN');
   const [activeView, setActiveView] = useState<NavViewKey>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(readInitialSidebarCollapsed);
+  const [sidebarCollapsed] = useState<boolean>(readInitialSidebarCollapsed);
+  void sidebarCollapsed;
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
+  const [systemHelpOpen, setSystemHelpOpen] = useState(false);
   const [initializing, setInitializing] = useState(true);
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
@@ -147,18 +163,6 @@ export function AppShell() {
   useEffect(() => {
     userRoleRef.current = user?.role ?? null;
   }, [user?.role]);
-
-  const handleToggleSidebarCollapsed = useCallback(() => {
-    setSidebarCollapsed((prev) => {
-      const next = !prev;
-      try {
-        window.localStorage.setItem(SIDEBAR_COLLAPSED_KEY, String(next));
-      } catch {
-        // ignore storage errors
-      }
-      return next;
-    });
-  }, []);
 
   // Keyboard shortcut Ctrl+K / Cmd+K for Global Search
   useEffect(() => {
@@ -209,9 +213,10 @@ export function AppShell() {
           setDataMode(res.dataMode);
         }
         setUser(res.user);
+        const deepView = readRequestedDeepLinkView();
         setActiveView(
           resolveSafeNavView(
-            res.user.role === 'GENERAL_USER' ? 'myAttendance' : 'dashboard',
+            deepView || (res.user.role === 'GENERAL_USER' ? 'myAttendance' : 'dashboard'),
             res.user.role
           )
         );
@@ -224,7 +229,7 @@ export function AppShell() {
     restoreSession();
   }, []);
 
-  // Load real lightweight sidebar notification badges once on authenticated session
+  // Load real lightweight navigation notification badges once on authenticated session
   useEffect(() => {
     if (!user) {
       setSidebarCounts({});
@@ -388,7 +393,13 @@ export function AppShell() {
       setDataMode(resolvedMode);
     }
     setUser(loggedInUser);
-    setActiveView(loggedInUser.role === 'GENERAL_USER' ? 'myAttendance' : 'dashboard');
+    const deepView = readRequestedDeepLinkView();
+    setActiveView(
+      resolveSafeNavView(
+        deepView || (loggedInUser.role === 'GENERAL_USER' ? 'myAttendance' : 'dashboard'),
+        loggedInUser.role
+      )
+    );
   }
 
   const handleSelectView = useCallback(
@@ -434,150 +445,164 @@ export function AppShell() {
 
   const breadcrumb = getNavBreadcrumb(activeView);
   const isStaffOrAdmin = user.role === 'ADMIN' || user.role === 'RESPONSIBLE_STAFF';
+  const activeFilterTab =
+    navFilterState?.view === activeView ? navFilterState.filter.tab : undefined;
 
   return (
     <ToastProvider>
-      <div className="min-h-screen bg-[var(--iw-bg)] flex flex-col lg:flex-row overflow-x-hidden">
-        {/* Left Navigation Rail (240px Expanded / 72px Collapsed) */}
-        <Sidebar
+      <div className="min-h-screen bg-[var(--iw-bg)] flex flex-col overflow-x-hidden">
+        {dataMode === 'DEMO' && (
+          <div
+            role="status"
+            aria-label="แถบแจ้งเตือนโหมดข้อมูลตัวอย่าง"
+            className="bg-[var(--iw-warning-soft)] border-b border-[var(--iw-warning)]/25 px-4 py-1.5 text-center text-[12.5px] font-medium text-[var(--iw-warning-fg)] flex flex-wrap items-center justify-center gap-2"
+          >
+            <span className="font-bold">โหมดข้อมูลตัวอย่าง (DEMO)</span>
+            <span aria-hidden="true">·</span>
+            <span>ฐานข้อมูลจำลองเพื่อการทดสอบ ไม่ปะปนกับข้อมูลจริงและปิดการส่งข้อมูล HOSOffice จริง</span>
+          </div>
+        )}
+
+        {/* Two-Row Sticky Top Navigation Header (Row 1 Brand/Utilities + Row 2 7-Group Nav) */}
+        <Topbar
           user={user}
           activeView={activeView}
+          activeFilterTab={activeFilterTab}
+          breadcrumb={breadcrumb}
+          dataMode={dataMode}
+          systemHealthState={systemHealthState}
+          theme={theme}
+          motionReduced={motionReduced}
+          onToggleTheme={toggleTheme}
+          onToggleMotionReduced={toggleMotionReduced}
+          onOpenMobileMenu={() => setMobileMenuOpen(true)}
+          onOpenGlobalSearch={() => setGlobalSearchOpen(true)}
+          onOpenSystemHelp={() => setSystemHelpOpen(true)}
           onSelectView={handleSelectView}
-          mobileOpen={mobileMenuOpen}
-          onCloseMobile={() => setMobileMenuOpen(false)}
-          collapsed={sidebarCollapsed}
-          onToggleCollapse={handleToggleSidebarCollapsed}
+          onRequestLogout={() => setLogoutConfirmOpen(true)}
           updateBadge={user.role === 'ADMIN' ? updateBadge : null}
           notificationCounts={sidebarCounts}
         />
 
-        {/* Main Workspace Column */}
-        <div className="flex-1 flex flex-col min-w-0 min-h-screen">
-          {dataMode === 'DEMO' && (
-            <div
-              role="status"
-              aria-label="แถบแจ้งเตือนโหมดข้อมูลตัวอย่าง"
-              className="bg-[var(--iw-warning-soft)] border-b border-[var(--iw-warning)]/25 px-4 py-1.5 text-center text-[12.5px] font-medium text-[var(--iw-warning-fg)] flex flex-wrap items-center justify-center gap-2"
-            >
-              <span className="font-bold">โหมดข้อมูลตัวอย่าง (DEMO)</span>
-              <span aria-hidden="true">·</span>
-              <span>ฐานข้อมูลจำลองเพื่อการทดสอบ ไม่ปะปนกับข้อมูลจริงและปิดการส่งข้อมูล HOSOffice จริง</span>
-            </div>
-          )}
+        {/* Mobile / Tablet Hamburger Drawer (< lg only) */}
+        <MobileNavDrawer
+          user={user}
+          activeView={activeView}
+          activeFilterTab={activeFilterTab}
+          onSelectView={handleSelectView}
+          mobileOpen={mobileMenuOpen}
+          onCloseMobile={() => setMobileMenuOpen(false)}
+          onOpenSystemHelp={() => setSystemHelpOpen(true)}
+          updateBadge={user.role === 'ADMIN' ? updateBadge : null}
+          notificationCounts={sidebarCounts}
+        />
 
-          {/* 64px Sticky Topbar */}
-          <Topbar
-            user={user}
-            activeView={activeView}
-            breadcrumb={breadcrumb}
-            dataMode={dataMode}
-            systemHealthState={systemHealthState}
-            theme={theme}
-            motionReduced={motionReduced}
-            onToggleTheme={toggleTheme}
-            onToggleMotionReduced={toggleMotionReduced}
-            onOpenMobileMenu={() => setMobileMenuOpen(true)}
-            onOpenGlobalSearch={() => setGlobalSearchOpen(true)}
-            onSelectView={handleSelectView}
-            onRequestLogout={() => setLogoutConfirmOpen(true)}
-          />
+        {/* Fluid Full-Width Main Content Viewport (Zero Desktop Left Sidebar Rail) */}
+        <main className="flex-1 w-full px-4 sm:px-6 lg:px-8 py-4 sm:py-5 pb-20 lg:pb-8 min-w-0">
+          <div key={activeView} className="iw-fade-in w-full min-w-0">
+            <Suspense fallback={<WorkspaceLoadingFallback />}>
+              {activeView === 'dashboard' && (
+                <DashboardView user={user} onNavigate={handleSelectView} />
+              )}
+              {activeView === 'myAttendance' && (
+                <MyAttendanceView user={user} onNavigate={handleSelectView} />
+              )}
+              {activeView === 'personnel' && (
+                <PersonnelView userRole={user.role} onNavigate={handleSelectView} />
+              )}
+              {activeView === 'shifts' && (
+                <ShiftsView userRole={user.role} onNavigate={handleSelectView} />
+              )}
+              {activeView === 'hrAttendance' && (
+                <HrAttendanceView
+                  mode="management"
+                  userRole={user.role}
+                  onNavigate={handleSelectView}
+                  initialFilter={
+                    navFilterState?.view === 'hrAttendance' ? navFilterState.filter : undefined
+                  }
+                />
+              )}
+              {activeView === 'attendanceReview' && (
+                <HrAttendanceView
+                  mode="review"
+                  userRole={user.role}
+                  onNavigate={handleSelectView}
+                  initialFilter={
+                    navFilterState?.view === 'attendanceReview' ? navFilterState.filter : undefined
+                  }
+                />
+              )}
+              {activeView === 'rawScans' && (
+                <RawScansView mode="rawScans" user={user} onNavigate={handleSelectView} />
+              )}
+              {activeView === 'scanners' && (
+                <RawScansView mode="scanners" user={user} onNavigate={handleSelectView} />
+              )}
+              {activeView === 'reports' && (
+                <ReportsView
+                  mode="reports"
+                  userRole={user.role}
+                  onNavigate={handleSelectView}
+                  initialFilter={
+                    navFilterState?.view === 'reports' ? navFilterState.filter : undefined
+                  }
+                />
+              )}
+              {activeView === 'hosofficePush' && (
+                <ReportsView mode="hosofficePush" userRole={user.role} onNavigate={handleSelectView} />
+              )}
+              {activeView === 'adminUsers' && (
+                <AdminViews mode="users" userRole={user.role} onNavigate={handleSelectView} />
+              )}
+              {activeView === 'systemLogs' && (
+                <AdminViews mode="auditLogs" userRole={user.role} onNavigate={handleSelectView} />
+              )}
+              {activeView === 'deployment' && (
+                <AdminViews
+                  mode="deployment"
+                  userRole={user.role}
+                  onNavigate={handleSelectView}
+                  onNotificationChange={handleNotificationChange}
+                />
+              )}
+              {activeView === 'workflowGuide' && (
+                <WorkflowGuideView user={user} onNavigate={handleSelectView} />
+              )}
+              {activeView === 'userManual' && (
+                <UserManualView user={user} onNavigate={handleSelectView} />
+              )}
+              {activeView === 'hrWorkCenter' && (
+                <HrWorkCenterView userRole={user.role} onNavigate={handleSelectView} />
+              )}
+              {activeView === 'completeness' && (
+                <CompletenessView userRole={user.role} onNavigate={handleSelectView} />
+              )}
+              {activeView === 'monthlyClosing' && (
+                <MonthlyClosingView userRole={user.role} onNavigate={handleSelectView} />
+              )}
+              {activeView === 'systemHealth' && (
+                <SystemHealthView
+                  userRole={user.role}
+                  onNavigate={handleSelectView}
+                  initialSection={
+                    navFilterState?.view === 'systemHealth' &&
+                    (navFilterState.filter.tab === 'console' ||
+                      navFilterState.filter.tab === 'configuration' ||
+                      navFilterState.filter.tab === 'topology')
+                      ? navFilterState.filter.tab
+                      : undefined
+                  }
+                />
+              )}
+              {activeView === 'automation' && (
+                <AutomationCenterView user={user} onNavigate={handleSelectView} />
+              )}
+            </Suspense>
+          </div>
+        </main>
 
-          {/* Fluid Full-Width Main Content Viewport (24px desktop padding, zero overflow) */}
-          <main className="flex-1 w-full px-4 sm:px-6 py-5 sm:py-6 pb-24 lg:pb-10 min-w-0">
-            <div key={activeView} className="iw-fade-in w-full min-w-0">
-              <Suspense fallback={<WorkspaceLoadingFallback />}>
-                {activeView === 'dashboard' && (
-                  <DashboardView user={user} onNavigate={handleSelectView} />
-                )}
-                {activeView === 'myAttendance' && (
-                  <MyAttendanceView user={user} onNavigate={handleSelectView} />
-                )}
-                {activeView === 'personnel' && (
-                  <PersonnelView userRole={user.role} onNavigate={handleSelectView} />
-                )}
-                {activeView === 'shifts' && (
-                  <ShiftsView userRole={user.role} onNavigate={handleSelectView} />
-                )}
-                {activeView === 'hrAttendance' && (
-                  <HrAttendanceView
-                    mode="management"
-                    userRole={user.role}
-                    onNavigate={handleSelectView}
-                    initialFilter={
-                      navFilterState?.view === 'hrAttendance' ? navFilterState.filter : undefined
-                    }
-                  />
-                )}
-                {activeView === 'attendanceReview' && (
-                  <HrAttendanceView
-                    mode="review"
-                    userRole={user.role}
-                    onNavigate={handleSelectView}
-                    initialFilter={
-                      navFilterState?.view === 'attendanceReview' ? navFilterState.filter : undefined
-                    }
-                  />
-                )}
-                {activeView === 'rawScans' && (
-                  <RawScansView mode="rawScans" user={user} onNavigate={handleSelectView} />
-                )}
-                {activeView === 'scanners' && (
-                  <RawScansView mode="scanners" user={user} onNavigate={handleSelectView} />
-                )}
-                {activeView === 'reports' && (
-                  <ReportsView
-                    mode="reports"
-                    userRole={user.role}
-                    onNavigate={handleSelectView}
-                    initialFilter={
-                      navFilterState?.view === 'reports' ? navFilterState.filter : undefined
-                    }
-                  />
-                )}
-                {activeView === 'hosofficePush' && (
-                  <ReportsView mode="hosofficePush" userRole={user.role} onNavigate={handleSelectView} />
-                )}
-                {activeView === 'adminUsers' && (
-                  <AdminViews mode="users" userRole={user.role} onNavigate={handleSelectView} />
-                )}
-                {activeView === 'systemLogs' && (
-                  <AdminViews mode="auditLogs" userRole={user.role} onNavigate={handleSelectView} />
-                )}
-                {activeView === 'deployment' && (
-                  <AdminViews
-                    mode="deployment"
-                    userRole={user.role}
-                    onNavigate={handleSelectView}
-                    onNotificationChange={handleNotificationChange}
-                  />
-                )}
-                {activeView === 'workflowGuide' && (
-                  <WorkflowGuideView user={user} onNavigate={handleSelectView} />
-                )}
-                {activeView === 'userManual' && (
-                  <UserManualView user={user} onNavigate={handleSelectView} />
-                )}
-                {activeView === 'hrWorkCenter' && (
-                  <HrWorkCenterView userRole={user.role} onNavigate={handleSelectView} />
-                )}
-                {activeView === 'completeness' && (
-                  <CompletenessView userRole={user.role} onNavigate={handleSelectView} />
-                )}
-                {activeView === 'monthlyClosing' && (
-                  <MonthlyClosingView userRole={user.role} onNavigate={handleSelectView} />
-                )}
-                {activeView === 'systemHealth' && (
-                  <SystemHealthView userRole={user.role} onNavigate={handleSelectView} />
-                )}
-                {activeView === 'automation' && (
-                  <AutomationCenterView user={user} onNavigate={handleSelectView} />
-                )}
-              </Suspense>
-            </div>
-          </main>
-        </div>
-
-        {/* Mobile & Tablet Compact Bottom Quick-Access Bar */}
+        {/* Mobile & Tablet Compact Bottom Quick-Access Bar (< lg only) */}
         <nav
           aria-label="แถบเมนูลัดสำหรับมือถือ"
           className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-[var(--iw-surface)]/95 backdrop-blur-md border-t border-[var(--iw-border)] px-2 py-1.5"
@@ -678,6 +703,17 @@ export function AppShell() {
           open={globalSearchOpen}
           userRole={user.role}
           onClose={() => setGlobalSearchOpen(false)}
+          onNavigate={handleSelectView}
+          onOpenSystemHelp={() => setSystemHelpOpen(true)}
+          onToggleTheme={toggleTheme}
+          isDark={theme === 'dark'}
+        />
+
+        {/* Global Help Center Modal (Header Help Icon) */}
+        <SystemHelpModal
+          open={systemHelpOpen}
+          onClose={() => setSystemHelpOpen(false)}
+          userRole={user.role}
           onNavigate={handleSelectView}
         />
 

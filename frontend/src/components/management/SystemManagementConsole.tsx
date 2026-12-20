@@ -36,7 +36,7 @@ import {
 import { apiRequest, ApiClientError } from '../../services/api.ts';
 import { setEffectiveDatePolicyCache } from '../../hooks/useEffectiveDatePolicy.ts';
 import { ErrorBanner } from '../StatusText.tsx';
-import { StatusBadge } from '../common/SharedComponents.tsx';
+import { BeforeAfterDiff, StatusBadge, StickyActionBar } from '../common/SharedComponents.tsx';
 import type { NavViewKey } from '../layout/Sidebar.tsx';
 
 type ConsoleSectionKey =
@@ -72,11 +72,19 @@ const SECTION_TABS: Array<{
 export function SystemManagementConsole({
   onNavigate,
   onSwitchToTopology,
+  initialSection,
 }: {
   onNavigate?: (view: NavViewKey) => void;
   onSwitchToTopology?: () => void;
+  initialSection?: ConsoleSectionKey;
 }) {
-  const [activeSection, setActiveSection] = useState<ConsoleSectionKey>('overview');
+  const [activeSection, setActiveSection] = useState<ConsoleSectionKey>(initialSection || 'overview');
+
+  useEffect(() => {
+    if (initialSection) {
+      setActiveSection(initialSection);
+    }
+  }, [initialSection]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<{ code?: string; message: string } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -88,6 +96,13 @@ export function SystemManagementConsole({
   const [backupEncryption, setBackupEncryption] = useState<boolean>(true);
   const [samMonitorEnabled, setSamMonitorEnabled] = useState<boolean>(true);
   const [logLevel, setLogLevel] = useState<'info' | 'warn' | 'error' | 'debug'>('info');
+  const [savedConfigSnapshot, setSavedConfigSnapshot] = useState<{
+    retentionCount: number;
+    externalBackupDir: string;
+    backupEncryption: boolean;
+    samMonitorEnabled: boolean;
+    logLevel: 'info' | 'warn' | 'error' | 'debug';
+  } | null>(null);
   const [savingConfig, setSavingConfig] = useState(false);
 
   // Backup Verify & Restore Preview state
@@ -123,11 +138,23 @@ export function SystemManagementConsole({
       setOverview(data);
       const domains = data?.centralConfig?.domains;
       if (domains) {
-        setRetentionCount(Number(domains.backup?.retentionCount || 10));
-        setExternalBackupDir(String(domains.backup?.externalDestination || ''));
-        setBackupEncryption(Boolean(domains.backup?.encryptionEnabled));
-        setSamMonitorEnabled(Boolean(domains.monitoring?.samMonitorEnabled));
-        setLogLevel((domains.logging?.level || 'info') as 'info' | 'warn' | 'error' | 'debug');
+        const nextRetention = Number(domains.backup?.retentionCount || 10);
+        const nextExt = String(domains.backup?.externalDestination || '');
+        const nextEnc = Boolean(domains.backup?.encryptionEnabled);
+        const nextMon = Boolean(domains.monitoring?.samMonitorEnabled);
+        const nextLevel = (domains.logging?.level || 'info') as 'info' | 'warn' | 'error' | 'debug';
+        setRetentionCount(nextRetention);
+        setExternalBackupDir(nextExt);
+        setBackupEncryption(nextEnc);
+        setSamMonitorEnabled(nextMon);
+        setLogLevel(nextLevel);
+        setSavedConfigSnapshot({
+          retentionCount: nextRetention,
+          externalBackupDir: nextExt,
+          backupEncryption: nextEnc,
+          samMonitorEnabled: nextMon,
+          logLevel: nextLevel,
+        });
       }
       if (!selectedArchivePath && data?.backups?.items?.length > 0) {
         setSelectedArchivePath(data.backups.items[0].relativePath);
@@ -572,6 +599,35 @@ export function SystemManagementConsole({
                 <span>{savingConfig ? 'กำลังบันทึก...' : 'บันทึกค่าตั้งค่าที่ไม่ใช่ความลับ'}</span>
               </button>
             </div>
+            {savedConfigSnapshot &&
+              (retentionCount !== savedConfigSnapshot.retentionCount ||
+                externalBackupDir !== savedConfigSnapshot.externalBackupDir ||
+                backupEncryption !== savedConfigSnapshot.backupEncryption ||
+                samMonitorEnabled !== savedConfigSnapshot.samMonitorEnabled ||
+                logLevel !== savedConfigSnapshot.logLevel) && (
+                <div className="md:col-span-3">
+                  <BeforeAfterDiff
+                    title="รายการค่าตั้งค่าที่มีการแก้ไข (Before / After)"
+                    changes={[
+                      ...(retentionCount !== savedConfigSnapshot.retentionCount
+                        ? [{ field: 'Backup Retention', before: savedConfigSnapshot.retentionCount, after: retentionCount }]
+                        : []),
+                      ...(externalBackupDir !== savedConfigSnapshot.externalBackupDir
+                        ? [{ field: 'External Backup Dir', before: savedConfigSnapshot.externalBackupDir || '—', after: externalBackupDir || '—' }]
+                        : []),
+                      ...(backupEncryption !== savedConfigSnapshot.backupEncryption
+                        ? [{ field: 'AES-256-GCM Encryption', before: savedConfigSnapshot.backupEncryption ? 'เปิด' : 'ปิด', after: backupEncryption ? 'เปิด' : 'ปิด' }]
+                        : []),
+                      ...(samMonitorEnabled !== savedConfigSnapshot.samMonitorEnabled
+                        ? [{ field: 'SAM-MONITOR Endpoint', before: savedConfigSnapshot.samMonitorEnabled ? 'เปิด' : 'ปิด', after: samMonitorEnabled ? 'เปิด' : 'ปิด' }]
+                        : []),
+                      ...(logLevel !== savedConfigSnapshot.logLevel
+                        ? [{ field: 'Log Level', before: savedConfigSnapshot.logLevel, after: logLevel }]
+                        : []),
+                    ]}
+                  />
+                </div>
+              )}
           </form>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-[12px]">
@@ -717,6 +773,32 @@ export function SystemManagementConsole({
                 </div>
               )}
 
+              {effectivePolicyData?.policy &&
+                (effDateInput !== (effectivePolicyData.policy.effectiveDate || '2026-10-01') ||
+                  effHidePreData !== Boolean(effectivePolicyData.policy.hidePreEffectiveData) ||
+                  effExcludePreProc !== Boolean(effectivePolicyData.policy.excludePreEffectiveProcessing)) && (
+                  <BeforeAfterDiff
+                    title="สรุปการเปลี่ยนแปลงนโยบายวันเริ่มใช้งานระบบจริง"
+                    changes={[
+                      {
+                        field: 'Effective Date',
+                        before: effectivePolicyData.policy.effectiveDate || '2026-10-01',
+                        after: effDateInput,
+                      },
+                      {
+                        field: 'ซ่อนข้อมูลก่อนวันเริ่มใช้',
+                        before: effectivePolicyData.policy.hidePreEffectiveData ? 'ซ่อน' : 'แสดง',
+                        after: effHidePreData ? 'ซ่อน' : 'แสดง',
+                      },
+                      {
+                        field: 'งดประมวลผลย้อนหลัง',
+                        before: effectivePolicyData.policy.excludePreEffectiveProcessing ? 'งดประมวลผล' : 'ประมวลผลปกติ',
+                        after: effExcludePreProc ? 'งดประมวลผล' : 'ประมวลผลปกติ',
+                      },
+                    ]}
+                  />
+                )}
+
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end pt-2 border-t border-[var(--iw-border)]">
                 <div>
                   <label htmlFor="cfg-eff-password" className="ent-label flex items-center gap-1">
@@ -756,6 +838,33 @@ export function SystemManagementConsole({
               </div>
             </form>
           </div>
+
+          <StickyActionBar
+            open={Boolean(
+              savedConfigSnapshot &&
+                (retentionCount !== savedConfigSnapshot.retentionCount ||
+                  externalBackupDir !== savedConfigSnapshot.externalBackupDir ||
+                  backupEncryption !== savedConfigSnapshot.backupEncryption ||
+                  samMonitorEnabled !== savedConfigSnapshot.samMonitorEnabled ||
+                  logLevel !== savedConfigSnapshot.logLevel)
+            )}
+            message="มีการแก้ไขค่าตั้งค่ากลางของระบบที่ยังไม่ได้บันทึก"
+            confirmLabel={savingConfig ? 'กำลังบันทึก...' : 'บันทึกการตั้งค่ากลาง'}
+            cancelLabel="คืนค่าเดิม"
+            loading={savingConfig}
+            onCancel={() => {
+              if (!savedConfigSnapshot) return;
+              setRetentionCount(savedConfigSnapshot.retentionCount);
+              setExternalBackupDir(savedConfigSnapshot.externalBackupDir);
+              setBackupEncryption(savedConfigSnapshot.backupEncryption);
+              setSamMonitorEnabled(savedConfigSnapshot.samMonitorEnabled);
+              setLogLevel(savedConfigSnapshot.logLevel);
+            }}
+            onConfirm={() => {
+              void handleSaveNonSecretConfig({ preventDefault: () => {} } as React.FormEvent);
+            }}
+            testId="system-config-sticky-bar"
+          />
         </section>
       )}
 

@@ -52,12 +52,26 @@ const GAP_TYPE_LABELS: Record<string, { label: string; tone: 'warning' | 'danger
   LATE_SCAN_CLOSED: { label: 'สแกนเข้ามาภายหลังในเดือนปิดรอบ', tone: 'brand' },
 };
 
+export interface CompletenessExternalFilters {
+  dateFrom?: string;
+  dateTo?: string;
+  department?: string;
+  personnelType?: string;
+  search?: string;
+}
+
 export function CompletenessView({
   userRole,
   onNavigate,
+  embedded = false,
+  externalFilters,
+  onExternalFiltersChange,
 }: {
   userRole?: UserRole;
   onNavigate?: (view: NavViewKey) => void;
+  embedded?: boolean;
+  externalFilters?: CompletenessExternalFilters;
+  onExternalFiltersChange?: (patch: CompletenessExternalFilters) => void;
 }) {
   const initialBkk = useMemo(() => getCurrentBangkokDateParts(), []);
   const effectivePolicy = useEffectiveDatePolicy();
@@ -75,12 +89,37 @@ export function CompletenessView({
     { label: `ก.ค.–ก.ย. ${currentFyBe} (Q4 งบ ${currentFyBe})`, from: `${currentFyCeStart + 1}-07-01`, to: `${currentFyCeStart + 1}-09-30` },
   ];
 
-  const [dateFrom, setDateFrom] = useState(initialBkk.monthStartYmd);
-  const [dateTo, setDateTo] = useState(initialBkk.todayYmd);
-  const [department, setDepartment] = useState('');
-  const [personnelType, setPersonnelType] = useState('');
+  const [dateFrom, setDateFrom] = useState(externalFilters?.dateFrom || initialBkk.monthStartYmd);
+  const [dateTo, setDateTo] = useState(externalFilters?.dateTo || initialBkk.todayYmd);
+  const [department, setDepartment] = useState(externalFilters?.department ?? '');
+  const [personnelType, setPersonnelType] = useState(externalFilters?.personnelType ?? '');
   const [gapFilter, setGapFilter] = useState('');
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useState(externalFilters?.search ?? '');
+
+  useEffect(() => {
+    if (!externalFilters) return;
+    if (externalFilters.dateFrom && externalFilters.dateFrom !== dateFrom) {
+      setDateFrom(externalFilters.dateFrom);
+    }
+    if (externalFilters.dateTo && externalFilters.dateTo !== dateTo) {
+      setDateTo(externalFilters.dateTo);
+    }
+    if (externalFilters.department !== undefined && externalFilters.department !== department) {
+      setDepartment(externalFilters.department);
+    }
+    if (externalFilters.personnelType !== undefined && externalFilters.personnelType !== personnelType) {
+      setPersonnelType(externalFilters.personnelType);
+    }
+    if (externalFilters.search !== undefined && externalFilters.search !== search) {
+      setSearch(externalFilters.search);
+    }
+  }, [
+    externalFilters?.dateFrom,
+    externalFilters?.dateTo,
+    externalFilters?.department,
+    externalFilters?.personnelType,
+    externalFilters?.search,
+  ]);
 
   const [filterOptions, setFilterOptions] = useState<{
     departments: string[];
@@ -265,12 +304,50 @@ export function CompletenessView({
 
   return (
     <div className="space-y-6">
-      <PageHeader
-        category="บริหารเวลาปฏิบัติงาน"
-        title="ศูนย์ตรวจสอบความครบถ้วนและเติมข้อมูลเวลา"
-        subtitle="ตรวจสอบช่องว่างระหว่างตารางเวร ข้อมูลสแกนดิบ และการจับคู่ลงเวลาโดยไม่สร้างแถวหลอก พร้อมสั่งเติมข้อมูลย้อนหลังอย่างปลอดภัย"
-        actions={
-          <>
+      {!embedded ? (
+        <PageHeader
+          category="บริหารเวลาปฏิบัติงาน"
+          title="ศูนย์ตรวจสอบความครบถ้วนและเติมข้อมูลเวลา"
+          subtitle="ตรวจสอบช่องว่างระหว่างตารางเวร ข้อมูลสแกนดิบ และการจับคู่ลงเวลาโดยไม่สร้างแถวหลอก พร้อมสั่งเติมข้อมูลย้อนหลังอย่างปลอดภัย"
+          actions={
+            <>
+              <PageHelpAction
+                guideKey="completeness"
+                userRole={userRole}
+                onNavigate={onNavigate}
+              />
+              <button
+                type="button"
+                disabled={loading}
+                onClick={loadSnapshot}
+                className="ent-btn-secondary"
+              >
+                <RefreshCw className={`w-4 h-4 text-[var(--iw-primary)] ${loading ? 'animate-spin' : ''}`} />
+                <span>รีเฟรชผลตรวจ</span>
+              </button>
+              <button
+                type="button"
+                disabled={loading}
+                onClick={openProcessPreviewModal}
+                className="ent-btn-primary"
+              >
+                <Play className="w-4 h-4" aria-hidden="true" />
+                <span>พรีวิวและเติมข้อมูลที่ขาด</span>
+              </button>
+            </>
+          }
+        />
+      ) : (
+        <div className="his-surface px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-[15.5px] font-bold text-[var(--iw-text)]">
+              ตรวจความครบถ้วนและเติมข้อมูลเวลาที่ขาดย้อนหลัง
+            </h2>
+            <p className="text-[12.5px] text-[var(--iw-text-secondary)]">
+              เทียบตารางเวรกับข้อมูลสแกนดิบโดยไม่สร้างแถวหลอก และพรีวิวก่อนเติมข้อมูลจริง
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
             <PageHelpAction
               guideKey="completeness"
               userRole={userRole}
@@ -280,7 +357,7 @@ export function CompletenessView({
               type="button"
               disabled={loading}
               onClick={loadSnapshot}
-              className="ent-btn-secondary"
+              className="ent-btn-secondary h-9 px-3 text-[13px]"
             >
               <RefreshCw className={`w-4 h-4 text-[var(--iw-primary)] ${loading ? 'animate-spin' : ''}`} />
               <span>รีเฟรชผลตรวจ</span>
@@ -289,14 +366,14 @@ export function CompletenessView({
               type="button"
               disabled={loading}
               onClick={openProcessPreviewModal}
-              className="ent-btn-primary"
+              className="ent-btn-primary h-9 px-3.5 text-[13px]"
             >
               <Play className="w-4 h-4" aria-hidden="true" />
               <span>พรีวิวและเติมข้อมูลที่ขาด</span>
             </button>
-          </>
-        }
-      />
+          </div>
+        </div>
+      )}
 
       {/* Filter Card */}
       <section className="his-surface p-4 flex flex-col xl:flex-row xl:items-end justify-between gap-3">
@@ -308,6 +385,7 @@ export function CompletenessView({
               value={dateFrom}
               onChange={(e) => {
                 setDateFrom(e.target.value);
+                onExternalFiltersChange?.({ dateFrom: e.target.value });
                 setPage(1);
               }}
               className="ent-input font-mono tabular-nums w-full"
@@ -320,6 +398,7 @@ export function CompletenessView({
               value={dateTo}
               onChange={(e) => {
                 setDateTo(e.target.value);
+                onExternalFiltersChange?.({ dateTo: e.target.value });
                 setPage(1);
               }}
               className="ent-input font-mono tabular-nums w-full"
@@ -331,6 +410,7 @@ export function CompletenessView({
               value={department}
               onChange={(e) => {
                 setDepartment(e.target.value);
+                onExternalFiltersChange?.({ department: e.target.value });
                 setPage(1);
               }}
               className="ent-input w-full"
@@ -349,6 +429,7 @@ export function CompletenessView({
               value={personnelType}
               onChange={(e) => {
                 setPersonnelType(e.target.value);
+                onExternalFiltersChange?.({ personnelType: e.target.value });
                 setPage(1);
               }}
               className="ent-input w-full"
@@ -537,6 +618,7 @@ export function CompletenessView({
                 value={search}
                 onChange={(e) => {
                   setSearch(e.target.value);
+                  onExternalFiltersChange?.({ search: e.target.value });
                   setPage(1);
                 }}
                 placeholder="ค้นหาชื่อ รหัส หรือ FINGLE_ID..."

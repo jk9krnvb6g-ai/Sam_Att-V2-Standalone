@@ -48,6 +48,10 @@ import {
   TableEmptyState,
   SearchableComboBox,
   WorkDateHolidayCell,
+  ActiveFilterChips,
+  AttendanceAnalyticsHeatmap,
+  type FilterChipItem,
+  type AnalyticsHeatmapRow,
   type PageSizeOption,
   type NavViewFilter,
   type ActionCenterItem,
@@ -798,6 +802,44 @@ export function DashboardView({
         }
       />
 
+      {(() => {
+        const chips: FilterChipItem[] = [];
+        if (department) {
+          chips.push({
+            id: 'dept',
+            label: 'กลุ่มงาน',
+            value: department,
+            onRemove: () => {
+              setDepartment('');
+              setRankPage(1);
+            },
+          });
+        }
+        if (personnelType) {
+          const ptLabel =
+            availablePersonnelTypes.find((pt) => pt.code === personnelType)?.name || personnelType;
+          chips.push({
+            id: 'ptype',
+            label: 'ประเภทบุคลากร',
+            value: ptLabel,
+            onRemove: () => {
+              setPersonnelType('');
+              setRankPage(1);
+            },
+          });
+        }
+        return (
+          <ActiveFilterChips
+            chips={chips}
+            onClearAll={() => {
+              setDepartment('');
+              setPersonnelType('');
+              setRankPage(1);
+            }}
+          />
+        );
+      })()}
+
       <ErrorBanner error={error} onRetry={loadSummary} />
 
       {loading ? (
@@ -838,7 +880,7 @@ export function DashboardView({
           {/* ROW 2: 5 Executive KPI AnimatedMetricCards (Smart Motion Engine) */}
           <section
             aria-label="ตัวชี้วัดสำคัญประจำช่วงเวลา"
-            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-5 gap-4"
+            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 2xl:grid-cols-5 gap-4"
           >
             <AnimatedMetricCard
               label="บุคลากรที่มีตารางเวร"
@@ -1000,9 +1042,9 @@ export function DashboardView({
           </div>
 
           {/* ROW 4: Department Summary Table (7 cols) + Attendance Status Distribution (5 cols) */}
-          <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-stretch">
             {/* Left 7 Cols: Department Summary */}
-            <div className="xl:col-span-7 ent-table-wrapper">
+            <div className="xl:col-span-7 ent-table-wrapper h-full flex flex-col">
               <div className="px-5 py-4 border-b border-[var(--iw-border)] flex flex-wrap items-center justify-between gap-2 bg-[var(--iw-surface)]">
                 <SectionHeader
                   title="สรุปผลการลงเวลาแยกตามกลุ่มงาน / หน่วยงาน"
@@ -1124,7 +1166,7 @@ export function DashboardView({
             </div>
 
             {/* Right 5 Cols: Mutually Exclusive 100% Status Distribution */}
-            <section className="xl:col-span-5 his-surface flex flex-col justify-between overflow-hidden">
+            <section className="xl:col-span-5 his-surface h-full flex flex-col justify-between overflow-hidden">
               <div className="px-5 py-4 border-b border-[var(--iw-border)]">
                 <SectionHeader
                   title="สัดส่วนสถานะการลงเวลา"
@@ -1280,12 +1322,71 @@ export function DashboardView({
             </section>
           </div>
 
+          {/* Department Attendance Analytics Heatmap (UX-11) */}
+          {Array.isArray(data?.departmentBreakdown) && data.departmentBreakdown.length > 0 && (() => {
+            const heatmapRows: AnalyticsHeatmapRow[] = data.departmentBreakdown.slice(0, 12).map((d: any) => {
+              const total = Number(d.totalShifts || 0);
+              const lateOcc = Number(d.lateOccurrences || 0);
+              const noScan = Number(d.noScanCount || 0);
+              const onTime = Math.max(0, total - lateOcc - noScan);
+              const safeTotal = Math.max(1, total);
+              const deptName = String(d.departmentName || 'ไม่ระบุ');
+              return {
+                id: deptName,
+                label: deptName,
+                subtitle: `${total.toLocaleString('th-TH')} เวร · สาย ${Number(d.totalLateMinutes || 0).toLocaleString('th-TH')} น.`,
+                cells: [
+                  {
+                    key: 'ontime',
+                    label: 'ปกติ',
+                    count: onTime,
+                    total,
+                    rate: Math.round((onTime / safeTotal) * 1000) / 10,
+                    tone: 'success',
+                    onClick: () => setDepartment((prev) => (prev === deptName ? '' : deptName)),
+                  },
+                  {
+                    key: 'late',
+                    label: 'มาสาย',
+                    count: lateOcc,
+                    total,
+                    rate: Math.round((lateOcc / safeTotal) * 1000) / 10,
+                    tone: 'warning',
+                    onClick: () => setDepartment((prev) => (prev === deptName ? '' : deptName)),
+                  },
+                  {
+                    key: 'noscan',
+                    label: 'ขาดสแกน',
+                    count: noScan,
+                    total,
+                    rate: Math.round((noScan / safeTotal) * 1000) / 10,
+                    tone: 'danger',
+                    onClick: () => setDepartment((prev) => (prev === deptName ? '' : deptName)),
+                  },
+                ],
+              };
+            });
+            return (
+              <AttendanceAnalyticsHeatmap
+                title="แผนที่ความหนาแน่นสถิติการลงเวลารายกลุ่มงาน (Attendance Analytics Heatmap)"
+                subtitle="แสดงสัดส่วนการลงเวลาปกติ มาสาย และขาดสแกนแยกตามกลุ่มงานจริง (คลิกที่ช่องเพื่อกรองข้อมูล)"
+                columns={[
+                  { key: 'ontime', label: 'ลงเวลาปกติ' },
+                  { key: 'late', label: 'มาสาย' },
+                  { key: 'noscan', label: 'ขาดสแกน' },
+                ]}
+                rows={heatmapRows}
+                testId="dashboard-analytics-heatmap"
+              />
+            );
+          })()}
+
           {/* ROW 5: System Operational Status + Recent Activity */}
-          <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-stretch">
             {/* System Operational Status (ADMIN full / Staff scanner + automation summary) */}
             <section
               aria-label="สถานะการทำงานของระบบ"
-              className="xl:col-span-6 his-surface overflow-hidden"
+              className="xl:col-span-6 his-surface h-full flex flex-col justify-between overflow-hidden"
             >
               <div className="px-5 py-4 border-b border-[var(--iw-border)] flex items-center justify-between gap-2">
                 <SectionHeader
@@ -1444,7 +1545,7 @@ export function DashboardView({
             {/* Recent Activity Timeline */}
             <section
               aria-label="กิจกรรมและแจ้งเตือนล่าสุด"
-              className="xl:col-span-6 his-surface overflow-hidden"
+              className="xl:col-span-6 his-surface h-full flex flex-col overflow-hidden"
             >
               <div className="px-5 py-4 border-b border-[var(--iw-border)]">
                 <SectionHeader

@@ -25,7 +25,15 @@ import {
   Loader2,
   Inbox,
   BookmarkCheck,
+  SlidersHorizontal,
+  ShieldAlert,
+  WifiOff,
+  Search,
+  RefreshCw,
+  ArrowRight,
+  Eye,
 } from 'lucide-react';
+import { useTheme, type TableDensity } from './ThemeContext.tsx';
 import {
   type PeriodMode,
   resolvePeriodRange,
@@ -1312,6 +1320,7 @@ export function TablePaginationBar({
   onPageChange,
   onPageSizeChange,
   extraControls,
+  showDensityControl = true,
 }: {
   totalItems: number;
   currentPage: number;
@@ -1319,6 +1328,7 @@ export function TablePaginationBar({
   onPageChange: (page: number) => void;
   onPageSizeChange: (size: PageSizeOption) => void;
   extraControls?: React.ReactNode;
+  showDensityControl?: boolean;
 }) {
   const numericPageSize = pageSize === 'ALL' ? Math.max(1, totalItems) : pageSize;
   const totalPages = Math.max(1, Math.ceil(totalItems / numericPageSize));
@@ -1360,6 +1370,12 @@ export function TablePaginationBar({
             );
           })}
         </div>
+        {showDensityControl && (
+          <>
+            <span className="hidden sm:inline text-[var(--iw-border)] mx-0.5">·</span>
+            <DensityControl compact />
+          </>
+        )}
         {extraControls && (
           <>
             <span className="hidden sm:inline text-[var(--iw-border)] mx-1">·</span>
@@ -2652,6 +2668,651 @@ export function IconActionButton({
         {label}
       </span>
     </span>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* UX-16: DensityControl — ตัวสลับความหนาแน่นของตารางข้อมูล (บันทึกลงเบราว์เซอร์) */
+/* -------------------------------------------------------------------------- */
+const DENSITY_OPTIONS: Array<{ value: TableDensity; label: string; title: string }> = [
+  { value: 'compact', label: 'กระชับ', title: 'มุมมองกระชับ (แสดงหลายรายการในหน้าจอเดียว)' },
+  { value: 'normal', label: 'มาตรฐาน', title: 'มุมมองมาตรฐาน' },
+  { value: 'comfortable', label: 'โปร่ง', title: 'มุมมองโปร่ง อ่านสบายตา' },
+];
+
+export function DensityControl({
+  compact = false,
+  className = '',
+}: {
+  compact?: boolean;
+  className?: string;
+}) {
+  const { density, setDensity } = useTheme();
+  return (
+    <div
+      role="group"
+      aria-label="ความหนาแน่นการแสดงผลตาราง"
+      data-testid="table-density-control"
+      className={`inline-flex items-center gap-0.5 rounded-lg border border-[var(--iw-border)] bg-[var(--iw-primary-soft)] p-0.5 ${className}`}
+    >
+      <SlidersHorizontal
+        className="w-3.5 h-3.5 text-[var(--iw-primary)] mx-1.5 shrink-0"
+        aria-hidden="true"
+      />
+      {DENSITY_OPTIONS.map((opt) => {
+        const active = density === opt.value;
+        return (
+          <button
+            key={opt.value}
+            type="button"
+            data-testid={`density-option-${opt.value}`}
+            aria-pressed={active}
+            title={opt.title}
+            onClick={() => setDensity(opt.value)}
+            className={`${
+              compact ? 'px-2 py-0.5 text-[11.5px]' : 'px-2.5 py-1 text-[12px]'
+            } rounded-md font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              active
+                ? 'bg-[var(--iw-surface)] text-[var(--iw-primary-deep)] font-semibold shadow-xs'
+                : 'text-[var(--iw-text-secondary)] hover:text-[var(--iw-text)]'
+            }`}
+          >
+            {opt.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* UX-09: ActiveFilterChips — แสดงตัวกรองที่ใช้งานอยู่พร้อมปุ่มลบและล้างทั้งหมด     */
+/* -------------------------------------------------------------------------- */
+export interface FilterChipItem {
+  id: string;
+  label: string;
+  value: string;
+  onRemove: () => void;
+}
+
+export function ActiveFilterChips({
+  chips,
+  onClearAll,
+  resultCount,
+  resultLabel = 'รายการ',
+  className = '',
+}: {
+  chips: FilterChipItem[];
+  onClearAll?: () => void;
+  resultCount?: number;
+  resultLabel?: string;
+  className?: string;
+}) {
+  if (!chips || chips.length === 0) return null;
+
+  return (
+    <div
+      data-testid="active-filter-chips"
+      className={`flex flex-wrap items-center gap-2 px-3.5 py-2.5 rounded-xl bg-[var(--iw-surface)] border border-[var(--iw-border)] shadow-[var(--iw-shadow-xs)] ${className}`}
+    >
+      <span className="text-[12px] font-semibold text-[var(--iw-text-secondary)] shrink-0">
+        ตัวกรองที่เลือก:
+      </span>
+      <div className="flex flex-wrap items-center gap-1.5 min-w-0 flex-1">
+        {chips.map((chip) => (
+          <span
+            key={chip.id}
+            data-testid={`filter-chip-${chip.id}`}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12px] font-medium bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)] border border-[var(--iw-primary)]/25"
+          >
+            <span className="text-[var(--iw-text-secondary)]">{chip.label}:</span>
+            <span className="font-semibold">{chip.value}</span>
+            <button
+              type="button"
+              onClick={chip.onRemove}
+              aria-label={`ลบตัวกรอง ${chip.label}: ${chip.value}`}
+              title={`เอาตัวกรอง ${chip.label} ออก`}
+              className="p-0.5 rounded hover:bg-[var(--iw-primary)]/15 text-[var(--iw-primary-deep)] cursor-pointer"
+            >
+              <X className="w-3 h-3" aria-hidden="true" />
+            </button>
+          </span>
+        ))}
+      </div>
+      {typeof resultCount === 'number' && (
+        <span className="text-[12px] font-mono tabular-nums text-[var(--iw-text-secondary)] shrink-0">
+          พบ {resultCount.toLocaleString('th-TH')} {resultLabel}
+        </span>
+      )}
+      {onClearAll && chips.length > 0 && (
+        <button
+          type="button"
+          onClick={onClearAll}
+          data-testid="clear-all-filter-chips-btn"
+          className="text-[12px] font-semibold text-[var(--iw-primary)] hover:text-[var(--iw-primary-hover)] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          ล้างตัวกรองทั้งหมด
+        </button>
+      )}
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* UX-14: SmartEmptyState — แยกสถานะ No Data / Search / Permission / Error     */
+/* -------------------------------------------------------------------------- */
+export type SmartEmptyVariant =
+  | 'no-data'
+  | 'no-search'
+  | 'no-permission'
+  | 'api-error'
+  | 'loading'
+  | 'connection-error';
+
+export function SmartEmptyState({
+  variant = 'no-data',
+  title,
+  description,
+  onRetry,
+  onResetFilters,
+  action,
+  testId = 'smart-empty-state',
+}: {
+  variant?: SmartEmptyVariant;
+  title?: string;
+  description?: string;
+  onRetry?: () => void;
+  onResetFilters?: () => void;
+  action?: React.ReactNode;
+  testId?: string;
+}) {
+  const presets: Record<
+    SmartEmptyVariant,
+    {
+      defaultTitle: string;
+      defaultDesc: string;
+      icon: React.ReactNode;
+      toneClass: string;
+    }
+  > = {
+    'no-data': {
+      defaultTitle: 'ยังไม่มีข้อมูลในช่วงเวลาที่เลือก',
+      defaultDesc: 'ลองปรับช่วงวันที่หรือตรวจสอบตารางเวรในฐานข้อมูลจริง',
+      icon: <Inbox className="w-5 h-5" aria-hidden="true" />,
+      toneClass: 'bg-[var(--iw-primary-soft)] text-[var(--iw-primary)]',
+    },
+    'no-search': {
+      defaultTitle: 'ไม่พบข้อมูลที่ตรงกับคำค้นหาหรือตัวกรอง',
+      defaultDesc: 'ลองเปลี่ยนคำค้นหาหรือกดปุ่มล้างตัวกรองเพื่อแสดงรายการทั้งหมด',
+      icon: <Search className="w-5 h-5" aria-hidden="true" />,
+      toneClass: 'bg-[var(--iw-primary-soft)] text-[var(--iw-primary)]',
+    },
+    'no-permission': {
+      defaultTitle: 'บัญชีของคุณไม่มีสิทธิ์เข้าถึงข้อมูลส่วนนี้',
+      defaultDesc: 'สิทธิ์การใช้งานถูกจำกัดตามบทบาท (RBAC) กรุณาติดต่อผู้ดูแลระบบหากจำเป็นต้องใช้งาน',
+      icon: <ShieldAlert className="w-5 h-5" aria-hidden="true" />,
+      toneClass: 'bg-[var(--iw-warning-soft)] text-[var(--iw-warning-fg)]',
+    },
+    'api-error': {
+      defaultTitle: 'เกิดข้อผิดพลาดระหว่างโหลดข้อมูลจากระบบ',
+      defaultDesc: 'ระบบไม่สามารถดึงข้อมูลล่าสุดได้ในขณะนี้ กรุณากดลองใหม่อีกครั้ง',
+      icon: <AlertCircle className="w-5 h-5" aria-hidden="true" />,
+      toneClass: 'bg-[var(--iw-danger-soft)] text-[var(--iw-danger-fg)]',
+    },
+    loading: {
+      defaultTitle: 'กำลังโหลดข้อมูลจากฐานข้อมูล...',
+      defaultDesc: 'กรุณารอสักครู่ ระบบกำลังเตรียมข้อมูลล่าสุด',
+      icon: <Loader2 className="w-5 h-5 animate-spin" aria-hidden="true" />,
+      toneClass: 'bg-[var(--iw-primary-soft)] text-[var(--iw-primary)]',
+    },
+    'connection-error': {
+      defaultTitle: 'ไม่สามารถเชื่อมต่อกับเซิร์ฟเวอร์หรืออุปกรณ์ได้',
+      defaultDesc: 'กรุณาตรวจสอบการเชื่อมต่อเครือข่ายโรงพยาบาลแล้วลองใหม่อีกครั้ง',
+      icon: <WifiOff className="w-5 h-5" aria-hidden="true" />,
+      toneClass: 'bg-[var(--iw-danger-soft)] text-[var(--iw-danger-fg)]',
+    },
+  };
+
+  const preset = presets[variant];
+
+  return (
+    <div
+      data-testid={testId}
+      data-empty-variant={variant}
+      className="his-surface py-10 px-6 flex flex-col items-center justify-center text-center gap-2.5"
+    >
+      <div className={`w-11 h-11 rounded-full flex items-center justify-center ${preset.toneClass}`}>
+        {preset.icon}
+      </div>
+      <div className="text-[15px] font-bold text-[var(--iw-text)]">{title || preset.defaultTitle}</div>
+      <p className="text-[13.5px] text-[var(--iw-text-secondary)] max-w-md leading-relaxed">
+        {description || preset.defaultDesc}
+      </p>
+      {(onResetFilters || onRetry || action) && (
+        <div className="pt-2 flex flex-wrap items-center justify-center gap-2">
+          {onResetFilters && (
+            <button
+              type="button"
+              onClick={onResetFilters}
+              className="ent-btn-secondary h-9 px-3.5 text-[13px]"
+            >
+              ล้างตัวกรองทั้งหมด
+            </button>
+          )}
+          {onRetry && (
+            <button
+              type="button"
+              onClick={onRetry}
+              className="ent-btn-primary h-9 px-3.5 text-[13px]"
+            >
+              <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>ลองใหม่อีกครั้ง</span>
+            </button>
+          )}
+          {action}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* UX-15: StickyActionBar — แถบปุ่มบันทึกติดล่างหน้าจอสำหรับฟอร์มแก้ไขขนาดใหญ่    */
+/* -------------------------------------------------------------------------- */
+export function StickyActionBar({
+  open = true,
+  dirtyCount,
+  message = 'มีการแก้ไขข้อมูลที่ยังไม่ได้บันทึก',
+  onCancel,
+  onConfirm,
+  confirmLabel = 'บันทึกการเปลี่ยนแปลง',
+  cancelLabel = 'ยกเลิกการแก้ไข',
+  loading = false,
+  disabled = false,
+  extraActions,
+  testId = 'sticky-action-bar',
+}: {
+  open?: boolean;
+  dirtyCount?: number;
+  message?: string;
+  onCancel?: () => void;
+  onConfirm: () => void;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  loading?: boolean;
+  disabled?: boolean;
+  extraActions?: React.ReactNode;
+  testId?: string;
+}) {
+  if (!open) return null;
+  return (
+    <div
+      data-testid={testId}
+      role="region"
+      aria-label="แถบดำเนินการบันทึกข้อมูล"
+      className="sticky bottom-3 z-20 rounded-xl border border-[var(--iw-primary)]/40 bg-[var(--iw-surface)]/95 backdrop-blur-md px-4 sm:px-5 py-3 shadow-[var(--iw-shadow-md)] flex flex-col sm:flex-row sm:items-center justify-between gap-3 iw-slide-up"
+    >
+      <div className="flex items-center gap-2.5 min-w-0">
+        <span className="w-2.5 h-2.5 rounded-full bg-[var(--iw-warning)] shrink-0" aria-hidden="true" />
+        <span className="text-[13.5px] font-semibold text-[var(--iw-text)] truncate">{message}</span>
+        {typeof dirtyCount === 'number' && dirtyCount > 0 && (
+          <span className="px-2 py-0.5 rounded-md bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)] font-mono text-[12px] font-bold tabular-nums shrink-0">
+            {dirtyCount.toLocaleString('th-TH')} รายการ
+          </span>
+        )}
+      </div>
+      <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
+        {extraActions}
+        {onCancel && (
+          <button
+            type="button"
+            disabled={loading}
+            onClick={onCancel}
+            className="ent-btn-secondary h-9 px-3.5 text-[13px]"
+          >
+            {cancelLabel}
+          </button>
+        )}
+        <button
+          type="button"
+          disabled={loading || disabled}
+          onClick={onConfirm}
+          className="ent-btn-primary h-9 px-4 text-[13px]"
+        >
+          {loading && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}
+          <span>{confirmLabel}</span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* UX-17: BeforeAfterDiff — เปรียบเทียบข้อมูลก่อนและหลังแก้ไขอย่างชัดเจน            */
+/* -------------------------------------------------------------------------- */
+export interface BeforeAfterDiffItem {
+  field: string;
+  before: React.ReactNode;
+  after: React.ReactNode;
+}
+
+export function BeforeAfterDiff({
+  changes,
+  title = 'สรุปการเปลี่ยนแปลง (ก่อนแก้ไข → หลังแก้ไข)',
+  impactSummary,
+  testId = 'before-after-diff',
+}: {
+  changes: BeforeAfterDiffItem[];
+  title?: string;
+  impactSummary?: string;
+  testId?: string;
+}) {
+  return (
+    <div
+      data-testid={testId}
+      className="rounded-xl border border-[var(--iw-primary)]/25 bg-[var(--iw-primary-subtle)] p-3.5 space-y-2.5"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-[12.5px] font-bold text-[var(--iw-primary-deep)]">{title}</span>
+        <span className="text-[11.5px] font-mono font-semibold text-[var(--iw-text-secondary)] tabular-nums">
+          {changes.length} ฟิลด์ที่เปลี่ยน
+        </span>
+      </div>
+      {changes.length === 0 ? (
+        <div className="text-[12.5px] text-[var(--iw-text-secondary)] py-1">
+          ยังไม่มีฟิลด์ที่เปลี่ยนแปลงจากค่าเดิม
+        </div>
+      ) : (
+        <div className="divide-y divide-[var(--iw-border)] rounded-lg border border-[var(--iw-border)] bg-[var(--iw-surface)] overflow-hidden">
+          {changes.map((c, idx) => (
+            <div
+              key={`${c.field}-${idx}`}
+              className="px-3 py-2 grid grid-cols-1 sm:grid-cols-12 items-center gap-2 text-[12.5px]"
+            >
+              <span className="sm:col-span-4 font-semibold text-[var(--iw-text)]">{c.field}</span>
+              <div className="sm:col-span-8 flex flex-wrap items-center gap-2 min-w-0">
+                <span className="px-2 py-0.5 rounded bg-[var(--iw-neutral-soft)] text-[var(--iw-text-secondary)] font-mono line-through decoration-[var(--iw-danger)]/60">
+                  {c.before || '—'}
+                </span>
+                <ArrowRight className="w-3.5 h-3.5 text-[var(--iw-primary)] shrink-0" aria-hidden="true" />
+                <span className="px-2 py-0.5 rounded bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)] font-mono font-semibold">
+                  {c.after || '—'}
+                </span>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      {impactSummary && (
+        <div className="text-[12px] text-[var(--iw-text-secondary)] leading-relaxed">{impactSummary}</div>
+      )}
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* UX-13: QuickPreviewPopover — Popover แสดงสรุปด่วนก่อนเปิด Modal เต็ม         */
+/* -------------------------------------------------------------------------- */
+export function QuickPreviewPopover({
+  title,
+  items,
+  triggerLabel = 'ดูตัวอย่างด่วน',
+  onOpenFullDetail,
+  openFullDetailLabel = 'เปิดรายละเอียดเต็ม',
+  testId = 'quick-preview-popover',
+}: {
+  title: string;
+  items: Array<{ label: string; value: React.ReactNode }>;
+  triggerLabel?: string;
+  onOpenFullDetail?: () => void;
+  openFullDetailLabel?: string;
+  testId?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', onDocClick);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+
+  return (
+    <div ref={wrapRef} className="relative inline-flex">
+      <button
+        type="button"
+        data-testid={`${testId}-trigger`}
+        aria-expanded={open}
+        aria-label={triggerLabel}
+        title={triggerLabel}
+        onClick={(e) => {
+          e.stopPropagation();
+          setOpen((prev) => !prev);
+        }}
+        className="w-8 h-8 rounded-lg border border-[var(--iw-border-strong)] bg-[var(--iw-surface)] text-[var(--iw-text)] hover:bg-[var(--iw-primary-soft)] hover:text-[var(--iw-primary-deep)] inline-flex items-center justify-center transition-colors cursor-pointer"
+      >
+        <Eye className="w-4 h-4" aria-hidden="true" />
+      </button>
+      {open && (
+        <div
+          role="dialog"
+          aria-label={title}
+          data-testid={testId}
+          onClick={(e) => e.stopPropagation()}
+          className="absolute right-0 top-full mt-1.5 w-72 rounded-xl bg-[var(--iw-surface)] border border-[var(--iw-border)] shadow-xl z-40 p-3.5 space-y-2.5 text-left iw-slide-up"
+        >
+          <div className="flex items-center justify-between gap-2 pb-2 border-b border-[var(--iw-border)]">
+            <span className="text-[13px] font-bold text-[var(--iw-text)] truncate">{title}</span>
+            <button
+              type="button"
+              onClick={() => setOpen(false)}
+              className="p-1 rounded text-[var(--iw-text-muted)] hover:text-[var(--iw-text)] cursor-pointer"
+              aria-label="ปิดหน้าต่างตัวอย่าง"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="space-y-1.5 text-[12px]">
+            {items.map((it, idx) => (
+              <div key={idx} className="flex items-start justify-between gap-2">
+                <span className="text-[var(--iw-text-secondary)] shrink-0">{it.label}</span>
+                <span className="font-semibold text-[var(--iw-text)] text-right break-words">
+                  {it.value}
+                </span>
+              </div>
+            ))}
+          </div>
+          {onOpenFullDetail && (
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                onOpenFullDetail();
+              }}
+              className="ent-btn-soft w-full justify-center h-8 text-[12px]"
+            >
+              <span>{openFullDetailLabel}</span>
+              <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* UX-18: AttendanceAnalyticsHeatmap — แผนที่ความเข้มสถิติการลงเวลาจากข้อมูลจริง */
+/* -------------------------------------------------------------------------- */
+export interface AnalyticsHeatmapCell {
+  key: string;
+  label: string;
+  count: number;
+  total: number;
+  rate: number;
+  tone?: 'success' | 'warning' | 'danger' | 'brand';
+  tooltip?: string;
+  onClick?: () => void;
+}
+
+export interface AnalyticsHeatmapRow {
+  id: string;
+  label: string;
+  subtitle?: string;
+  cells: AnalyticsHeatmapCell[];
+}
+
+export function AttendanceAnalyticsHeatmap({
+  title,
+  subtitle,
+  columns,
+  rows,
+  emptyText = 'ยังไม่มีข้อมูลเพียงพอสำหรับสร้างแผนที่ความเข้ม',
+  testId = 'attendance-analytics-heatmap',
+}: {
+  title: string;
+  subtitle?: string;
+  columns: Array<{ key: string; label: string }>;
+  rows: AnalyticsHeatmapRow[];
+  emptyText?: string;
+  testId?: string;
+}) {
+  function getIntensityStyle(cell: AnalyticsHeatmapCell): string {
+    const tone = cell.tone || 'brand';
+    const r = Math.max(0, Math.min(100, cell.rate));
+    if (cell.count <= 0) {
+      return 'bg-[var(--iw-surface-subtle)] text-[var(--iw-text-muted)] border-[var(--iw-border)]';
+    }
+    if (tone === 'danger') {
+      if (r >= 25) return 'bg-red-600 text-white border-red-700';
+      if (r >= 10) return 'bg-red-200 text-red-900 border-red-300 dark:bg-red-900/55 dark:text-red-100 dark:border-red-700';
+      return 'bg-red-50 text-red-800 border-red-200 dark:bg-red-950/45 dark:text-red-200 dark:border-red-800/60';
+    }
+    if (tone === 'warning') {
+      if (r >= 25) return 'bg-amber-600 text-white border-amber-700';
+      if (r >= 10) return 'bg-amber-200 text-amber-950 border-amber-300 dark:bg-amber-900/55 dark:text-amber-100 dark:border-amber-700';
+      return 'bg-amber-50 text-amber-900 border-amber-200 dark:bg-amber-950/45 dark:text-amber-200 dark:border-amber-800/60';
+    }
+    if (tone === 'success') {
+      if (r >= 85) return 'bg-emerald-600 text-white border-emerald-700';
+      if (r >= 60) return 'bg-emerald-200 text-emerald-950 border-emerald-300 dark:bg-emerald-900/55 dark:text-emerald-100 dark:border-emerald-700';
+      return 'bg-emerald-50 text-emerald-900 border-emerald-200 dark:bg-emerald-950/45 dark:text-emerald-200 dark:border-emerald-800/60';
+    }
+    if (r >= 50) return 'bg-[#6D28D9] text-white border-[#5B21B6]';
+    if (r >= 20) return 'bg-[#DDD6FE] text-[#4C1D95] border-[#C4B5FD] dark:bg-violet-900/55 dark:text-violet-100 dark:border-violet-700';
+    return 'bg-[#F5F3FF] text-[#4C1D95] border-[#DDD6FE] dark:bg-violet-950/45 dark:text-violet-200 dark:border-violet-800/60';
+  }
+
+  return (
+    <section
+      data-testid={testId}
+      className="his-surface overflow-hidden"
+      aria-label={title}
+    >
+      <div className="px-5 py-4 border-b border-[var(--iw-border)] flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 className="text-[16px] font-bold text-[var(--iw-text)]">{title}</h3>
+          {subtitle && (
+            <p className="text-[12.5px] text-[var(--iw-text-secondary)] mt-0.5">{subtitle}</p>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-[var(--iw-text-secondary)]">
+          <span className="inline-flex items-center gap-1">
+            <span className="w-2.5 h-2.5 rounded-xs bg-emerald-600 inline-block" /> ปกติสูง
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="w-2.5 h-2.5 rounded-xs bg-amber-500 inline-block" /> มาสาย
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="w-2.5 h-2.5 rounded-xs bg-red-600 inline-block" /> ขาดสแกน
+          </span>
+        </div>
+      </div>
+
+      {rows.length === 0 ? (
+        <div className="p-8 text-center text-[13.5px] text-[var(--iw-text-secondary)]">{emptyText}</div>
+      ) : (
+        <div className="overflow-x-auto p-4">
+          <table className="w-full border-separate border-spacing-1.5 text-[12.5px]">
+            <thead>
+              <tr>
+                <th className="text-left px-2 py-1.5 font-semibold text-[var(--iw-text-secondary)] min-w-[180px]">
+                  กลุ่มงาน / หน่วยงาน
+                </th>
+                {columns.map((col) => (
+                  <th
+                    key={col.key}
+                    className="text-center px-2 py-1.5 font-semibold text-[var(--iw-text-secondary)] min-w-[110px]"
+                  >
+                    {col.label}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => (
+                <tr key={row.id}>
+                  <td className="px-2 py-1.5 font-semibold text-[var(--iw-text)]">
+                    <div className="truncate max-w-[240px]" title={row.label}>
+                      {row.label}
+                    </div>
+                    {row.subtitle && (
+                      <div className="text-[11px] font-mono text-[var(--iw-text-muted)] tabular-nums">
+                        {row.subtitle}
+                      </div>
+                    )}
+                  </td>
+                  {row.cells.map((cell) => {
+                    const cls = `w-full px-2.5 py-2 rounded-lg border text-center transition-transform ${getIntensityStyle(
+                      cell
+                    )} ${cell.onClick ? 'cursor-pointer hover:scale-[1.02]' : ''}`;
+                    const content = (
+                      <div className="font-mono tabular-nums leading-tight">
+                        <div className="font-bold text-[13px]">{cell.count.toLocaleString('th-TH')}</div>
+                        <div className="text-[10.5px] opacity-90">{cell.rate.toFixed(1)}%</div>
+                      </div>
+                    );
+                    return (
+                      <td key={cell.key}>
+                        {cell.onClick ? (
+                          <button
+                            type="button"
+                            onClick={cell.onClick}
+                            title={cell.tooltip || `${row.label} · ${cell.label}: ${cell.count} (${cell.rate.toFixed(1)}%)`}
+                            className={cls}
+                          >
+                            {content}
+                          </button>
+                        ) : (
+                          <div
+                            title={cell.tooltip || `${row.label} · ${cell.label}: ${cell.count} (${cell.rate.toFixed(1)}%)`}
+                            className={cls}
+                          >
+                            {content}
+                          </div>
+                        )}
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
   );
 }
 

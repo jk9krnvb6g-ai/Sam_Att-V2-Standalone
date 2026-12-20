@@ -47,6 +47,10 @@ import {
   SearchableComboBox,
   WorkDateHolidayCell,
   IconActionButton,
+  ActiveFilterChips,
+  BeforeAfterDiff,
+  QuickPreviewPopover,
+  type FilterChipItem,
   type PageSizeOption,
   type NavViewFilter,
 } from '../components/common/SharedComponents.tsx';
@@ -63,6 +67,7 @@ import {
 } from '../utils/thaiFormat.ts';
 import { useDebouncedValue, isAbortError } from '../hooks/useAsyncRequest.ts';
 import { useEffectiveDatePolicy } from '../hooks/useEffectiveDatePolicy.ts';
+import { CompletenessView, type CompletenessExternalFilters } from './CompletenessView.tsx';
 
 const REASON_LABELS: Record<string, string> = {
   OFFICIAL_DUTY: 'ไปราชการ / อบรมภายนอก',
@@ -80,15 +85,19 @@ export function HrAttendanceView({
   userRole,
   onNavigate,
   initialFilter,
+  embedded = false,
 }: {
   mode: 'management' | 'review';
   userRole?: UserRole;
   onNavigate?: (view: NavViewKey) => void;
   initialFilter?: NavViewFilter;
+  embedded?: boolean;
 }) {
   const initialBkk = useMemo(() => getCurrentBangkokDateParts(), []);
   const effectivePolicy = useEffectiveDatePolicy();
   const toast = useToast();
+  const [workspaceATab, setWorkspaceATab] = useState<'ALL' | 'ABNORMAL' | 'COMPLETENESS'>('ALL');
+  const savedNonAbnormalStatusRef = useRef<string>('');
 
   const [periodMode, setPeriodMode] = useState<PeriodMode>('MONTHLY');
   const [dailyDate, setDailyDate] = useState(initialBkk.todayYmd);
@@ -200,6 +209,12 @@ export function HrAttendanceView({
   }, [mode, initialFilter?.reviewQueue]);
 
   useEffect(() => {
+    if (mode !== 'management') {
+      setWorkspaceATab('ALL');
+    }
+  }, [mode]);
+
+  useEffect(() => {
     if (!initialFilter) return;
     if (initialFilter.periodMode) setPeriodMode(initialFilter.periodMode);
     if (initialFilter.dailyDate) setDailyDate(initialFilter.dailyDate);
@@ -212,8 +227,11 @@ export function HrAttendanceView({
     if (initialFilter.personnelType !== undefined) setPersonnelTypeFilter(initialFilter.personnelType);
     if (initialFilter.status !== undefined) setStatusFilter(initialFilter.status);
     if (initialFilter.reviewQueue) setReviewQueueFilter(initialFilter.reviewQueue);
+    if (initialFilter.tab === 'completeness' && mode === 'management') {
+      setWorkspaceATab('COMPLETENESS');
+    }
     setPage(1);
-  }, [initialFilter]);
+  }, [initialFilter, mode]);
 
   useEffect(() => {
     setMobileVisibleLimit(50);
@@ -922,24 +940,125 @@ export function HrAttendanceView({
     }
   }
 
+  function handleSelectWorkspaceATab(nextTab: 'ALL' | 'ABNORMAL' | 'COMPLETENESS') {
+    if (nextTab === workspaceATab) return;
+    if (nextTab === 'ABNORMAL') {
+      if (workspaceATab === 'ALL') {
+        savedNonAbnormalStatusRef.current = statusFilter;
+      }
+      if (!statusFilter || statusFilter === 'NORMAL') {
+        setStatusFilter('MISSING_OR_NO_SCAN');
+      }
+      setPage(1);
+    } else if (nextTab === 'ALL') {
+      if (workspaceATab === 'ABNORMAL' && statusFilter === 'MISSING_OR_NO_SCAN') {
+        setStatusFilter(savedNonAbnormalStatusRef.current || '');
+      }
+      setPage(1);
+    }
+    setWorkspaceATab(nextTab);
+  }
+
+  function handleSyncFromCompleteness(patch: CompletenessExternalFilters) {
+    if (patch.dateFrom !== undefined || patch.dateTo !== undefined) {
+      setPeriodMode('CUSTOM');
+      if (patch.dateFrom !== undefined) setCustomFrom(patch.dateFrom);
+      if (patch.dateTo !== undefined) setCustomTo(patch.dateTo);
+    }
+    if (patch.department !== undefined) setDepartmentFilter(patch.department);
+    if (patch.personnelType !== undefined) setPersonnelTypeFilter(patch.personnelType);
+    if (patch.search !== undefined) setSearch(patch.search);
+    setPage(1);
+  }
+
   return (
     <div className="space-y-6">
-      <PageHeader
-        category="บริหารเวลาปฏิบัติงาน"
-        title={
-          mode === 'management'
-            ? 'รายการลงเวลาปฏิบัติงานทั้งหมด'
-            : 'ตรวจสอบเวลาปฏิบัติงาน บันทึกเหตุผล และคำนวณเวลาซ้ำ'
-        }
-        subtitle="ตรวจสอบเวลาสแกนเข้า–ออกงานเทียบกับตารางเวร บันทึกหมายเหตุการลาหรือไปราชการ และรับรองผลตรวจสอบโดยไม่แก้ไขข้อมูลสแกนต้นฉบับ"
-        actions={
-          <PageHelpAction
-            guideKey={mode === 'management' ? 'hrAttendance' : 'attendanceReview'}
-            userRole={userRole}
-            onNavigate={onNavigate}
-          />
-        }
-      />
+      {!embedded && (
+        <PageHeader
+          category="บริหารเวลาปฏิบัติงาน"
+          title={
+            mode === 'management'
+              ? workspaceATab === 'COMPLETENESS'
+                ? 'ศูนย์ตรวจสอบความครบถ้วนและเติมข้อมูลเวลา'
+                : 'รายการลงเวลาปฏิบัติงานทั้งหมด'
+              : 'ตรวจสอบเวลาปฏิบัติงาน บันทึกเหตุผล และคำนวณเวลาซ้ำ'
+          }
+          subtitle="ตรวจสอบเวลาสแกนเข้า–ออกงานเทียบกับตารางเวร บันทึกหมายเหตุการลาหรือไปราชการ และรับรองผลตรวจสอบโดยไม่แก้ไขข้อมูลสแกนต้นฉบับ"
+          actions={
+            <PageHelpAction
+              guideKey={
+                mode === 'management'
+                  ? workspaceATab === 'COMPLETENESS'
+                    ? 'completeness'
+                    : 'hrAttendance'
+                  : 'attendanceReview'
+              }
+              userRole={userRole}
+              onNavigate={onNavigate}
+            />
+          }
+        />
+      )}
+
+      {mode === 'management' && !embedded && (
+        <div
+          data-testid="workspace-a-tabs"
+          role="tablist"
+          aria-label="มุมมองการทำงานด้านลงเวลา"
+          className="ent-tab-bar"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={workspaceATab === 'ALL'}
+            onClick={() => handleSelectWorkspaceATab('ALL')}
+            className={`ent-tab-btn whitespace-nowrap ${
+              workspaceATab === 'ALL' ? 'ent-tab-btn-active' : ''
+            }`}
+          >
+            รายการลงเวลาทั้งหมด
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={workspaceATab === 'ABNORMAL'}
+            onClick={() => handleSelectWorkspaceATab('ABNORMAL')}
+            className={`ent-tab-btn whitespace-nowrap ${
+              workspaceATab === 'ABNORMAL' ? 'ent-tab-btn-active' : ''
+            }`}
+          >
+            รายการผิดปกติ / รอตรวจ
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={workspaceATab === 'COMPLETENESS'}
+            onClick={() => handleSelectWorkspaceATab('COMPLETENESS')}
+            className={`ent-tab-btn whitespace-nowrap ${
+              workspaceATab === 'COMPLETENESS' ? 'ent-tab-btn-active' : ''
+            }`}
+          >
+            ตรวจความครบถ้วนย้อนหลัง
+          </button>
+        </div>
+      )}
+
+      {mode === 'management' && !embedded && workspaceATab === 'COMPLETENESS' ? (
+        <CompletenessView
+          embedded
+          userRole={userRole}
+          onNavigate={onNavigate}
+          externalFilters={{
+            dateFrom: resolvedRange.dateFrom,
+            dateTo: resolvedRange.dateTo,
+            department: departmentFilter,
+            personnelType: personnelTypeFilter,
+            search,
+          }}
+          onExternalFiltersChange={handleSyncFromCompleteness}
+        />
+      ) : (
+        <>
 
       <PeriodFilterBar
         mode={periodMode}
@@ -1076,6 +1195,82 @@ export function HrAttendanceView({
           </>
         }
       />
+
+      {(() => {
+        const chips: FilterChipItem[] = [];
+        if (search.trim()) {
+          chips.push({
+            id: 'search',
+            label: 'ค้นหา',
+            value: search.trim(),
+            onRemove: () => {
+              setSearch('');
+              setPage(1);
+            },
+          });
+        }
+        if (departmentFilter) {
+          chips.push({
+            id: 'dept',
+            label: 'กลุ่มงาน',
+            value: departmentFilter,
+            onRemove: () => {
+              setDepartmentFilter('');
+              setPage(1);
+            },
+          });
+        }
+        if (personnelTypeFilter) {
+          const ptLabel =
+            availablePersonnelTypes.find((pt) => pt.code === personnelTypeFilter)?.name || personnelTypeFilter;
+          chips.push({
+            id: 'ptype',
+            label: 'ประเภทบุคลากร',
+            value: ptLabel,
+            onRemove: () => {
+              setPersonnelTypeFilter('');
+              setPage(1);
+            },
+          });
+        }
+        if (statusFilter) {
+          chips.push({
+            id: 'status',
+            label: 'สถานะลงเวลา',
+            value: statusFilter,
+            onRemove: () => {
+              setStatusFilter('');
+              setPage(1);
+            },
+          });
+        }
+        if (reviewQueueFilter !== 'ALL') {
+          chips.push({
+            id: 'queue',
+            label: 'คิวตรวจ HR',
+            value: reviewQueueFilter,
+            onRemove: () => {
+              setReviewQueueFilter('ALL');
+              setPage(1);
+            },
+          });
+        }
+        return (
+          <ActiveFilterChips
+            chips={chips}
+            resultCount={totalCount}
+            resultLabel="เวร"
+            onClearAll={() => {
+              setSearch('');
+              setDepartmentFilter('');
+              setPersonnelTypeFilter('');
+              setStatusFilter('');
+              setReviewQueueFilter('ALL');
+              setPage(1);
+            }}
+          />
+        );
+      })()}
 
       <ErrorBanner error={error} onRetry={loadData} />
 
@@ -1776,13 +1971,27 @@ export function HrAttendanceView({
                             ))}
                           </td>
                           <td className="text-right">
-                            <IconActionButton
-                              testId={`hr-review-open-btn-${row.id}`}
-                              icon={<PanelRightOpen className="w-4 h-4" aria-hidden="true" />}
-                              label={mode === 'review' ? 'ตรวจสอบหลักฐาน / บันทึกหมายเหตุ' : 'ดูรายละเอียดและหลักฐาน'}
-                              tone="primary"
-                              onClick={() => openReviewModal(row)}
-                            />
+                            <div className="inline-flex items-center justify-end gap-1">
+                              <QuickPreviewPopover
+                                title={`${row.full_name} · ${formatThaiDate(row.work_date)}`}
+                                items={[
+                                  { label: 'กะปฏิบัติงาน', value: `${row.shift_name || row.shift_code} (${row.start_time}–${row.end_time})` },
+                                  { label: 'สแกนเข้างาน', value: row.checkin_time ? formatThaiDateTime(row.checkin_time) : 'ไม่มีสแกนเข้า' },
+                                  { label: 'สแกนออกงาน', value: row.checkout_time ? formatThaiDateTime(row.checkout_time) : 'ไม่มีสแกนออก' },
+                                  { label: 'นาทีสาย', value: `${Number(row.late_minutes || 0)} นาที` },
+                                  { label: 'สถานะรับรอง HR', value: row.review_status || 'PENDING' },
+                                  { label: 'หมายเหตุ HR', value: `${rowNotes.length} รายการ` },
+                                ]}
+                                onOpenFullDetail={() => openReviewModal(row)}
+                              />
+                              <IconActionButton
+                                testId={`hr-review-open-btn-${row.id}`}
+                                icon={<PanelRightOpen className="w-4 h-4" aria-hidden="true" />}
+                                label={mode === 'review' ? 'ตรวจสอบหลักฐาน / บันทึกหมายเหตุ' : 'ดูรายละเอียดและหลักฐาน'}
+                                tone="primary"
+                                onClick={() => openReviewModal(row)}
+                              />
+                            </div>
                           </td>
                         </tr>
                       );
@@ -2338,6 +2547,29 @@ export function HrAttendanceView({
                       className="ent-input w-full"
                     />
                   </div>
+
+                  {(noteText.trim().length > 0 || reviewComment.trim().length > 0) && (
+                    <BeforeAfterDiff
+                      title="ตัวอย่างผลที่จะบันทึก (Before / After)"
+                      changes={[
+                        {
+                          field: 'สถานะรับรองผล HR',
+                          before: selectedRow.review_status || 'PENDING',
+                          after: 'VERIFIED_APPROVED',
+                        },
+                        {
+                          field: 'เหตุผลประกอบ',
+                          before: '—',
+                          after: REASON_LABELS[reasonType] || reasonType,
+                        },
+                        {
+                          field: 'หมายเหตุ / ความเห็น',
+                          before: `${notes.filter((n) => Number(n.attendance_id) === Number(selectedRow.id)).length} รายการเดิม`,
+                          after: noteText.trim() || reviewComment.trim(),
+                        },
+                      ]}
+                    />
+                  )}
                 </div>
               </div>
             </div>
@@ -2440,6 +2672,28 @@ export function HrAttendanceView({
               <span>ตรวจสอบความพร้อมใหม่</span>
             </button>
           </div>
+
+          <BeforeAfterDiff
+            title="สรุปการปรับสถานะแบบกลุ่ม (Before / After)"
+            impactSummary={`ดำเนินการกับ ${selectedIds.size.toLocaleString('th-TH')} รายการที่เลือก`}
+            changes={[
+              {
+                field: 'สถานะรับรองผล HR',
+                before: `สถานะเดิม (${selectedIds.size} รายการ)`,
+                after: bulkTargetStatus,
+              },
+              {
+                field: 'หมวดเหตุผล',
+                before: '—',
+                after: bulkReasonCategory,
+              },
+              {
+                field: 'ความเห็น / หมายเหตุ HR',
+                before: '—',
+                after: bulkComment.trim() || 'ไม่ได้ระบุข้อความเพิ่มเติม',
+              },
+            ]}
+          />
 
           {bulkPreview && (
             <div className="space-y-3 pt-1">
@@ -2570,6 +2824,8 @@ export function HrAttendanceView({
             </table>
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   );

@@ -42,6 +42,11 @@ import {
   CenteredModal,
   RequiredMark,
   SearchableComboBox,
+  ActiveFilterChips,
+  BeforeAfterDiff,
+  QuickPreviewPopover,
+  SmartEmptyState,
+  type FilterChipItem,
   type PageSizeOption,
 } from '../components/common/SharedComponents.tsx';
 import { useToast } from '../components/common/ToastContext.tsx';
@@ -803,15 +808,85 @@ export function PersonnelView({
         </FilterBar>
       )}
 
+      {tab === 'list' && (() => {
+        const chips: FilterChipItem[] = [];
+        if (search.trim()) {
+          chips.push({
+            id: 'search',
+            label: 'คำค้นหา',
+            value: search.trim(),
+            onRemove: () => {
+              setSearch('');
+              setPage(1);
+            },
+          });
+        }
+        if (departmentFilter) {
+          chips.push({
+            id: 'dept',
+            label: 'หน่วยงาน',
+            value: departmentFilter,
+            onRemove: () => {
+              setDepartmentFilter('');
+              setPage(1);
+            },
+          });
+        }
+        if (mappingStatus) {
+          chips.push({
+            id: 'mapping',
+            label: 'สถานะรหัสสแกน',
+            value:
+              mappingStatus === 'VALID'
+                ? 'พร้อมใช้งาน'
+                : mappingStatus === 'EMPTY_FINGLE_ID'
+                  ? 'ไม่มีรหัสสแกน'
+                  : mappingStatus === 'DUPLICATE_FINGLE_ID'
+                    ? 'รหัสสแกนซ้ำซ้อน'
+                    : mappingStatus,
+            onRemove: () => {
+              setMappingStatus('');
+              setPage(1);
+            },
+          });
+        }
+        return (
+          <ActiveFilterChips
+            chips={chips}
+            resultCount={sortedItems.length}
+            resultLabel="คน"
+            onClearAll={() => {
+              setSearch('');
+              setDepartmentFilter('');
+              setMappingStatus('');
+              setPage(1);
+            }}
+          />
+        );
+      })()}
+
       {loading ? (
         <div className="his-surface overflow-hidden">
-          <TableLoadingSkeleton rows={6} cols={5} />
+          <TableLoadingSkeleton rows={6} cols={6} />
         </div>
       ) : tab === 'list' && listViewMode === 'grouped' ? (
         <div className="space-y-4">
           {groupedByDepartment.length === 0 ? (
-            <div className="his-surface p-8 text-center text-[14px] text-[var(--iw-text-muted)]">
-              ไม่พบรายชื่อบุคลากรตามเงื่อนไขที่ค้นหา
+            <div className="his-surface overflow-hidden">
+              <SmartEmptyState
+                variant={search || departmentFilter || mappingStatus ? 'no-search' : 'no-data'}
+                title="ไม่พบรายชื่อบุคลากรตามเงื่อนไขที่ค้นหา"
+                onResetFilters={
+                  search || departmentFilter || mappingStatus
+                    ? () => {
+                        setSearch('');
+                        setDepartmentFilter('');
+                        setMappingStatus('');
+                        setPage(1);
+                      }
+                    : undefined
+                }
+              />
             </div>
           ) : (
             groupedByDepartment.map((group) => (
@@ -867,9 +942,20 @@ export function PersonnelView({
         <div className="his-surface overflow-hidden">
           <div className="md:hidden divide-y divide-[var(--iw-border)]">
             {pagedItems.length === 0 ? (
-              <div className="p-8 text-center text-[14px] text-[var(--iw-text-muted)]">
-                ไม่พบรายชื่อบุคลากรตามเงื่อนไขที่ค้นหา
-              </div>
+              <SmartEmptyState
+                variant={search || departmentFilter || mappingStatus ? 'no-search' : 'no-data'}
+                title="ไม่พบรายชื่อบุคลากรตามเงื่อนไขที่ค้นหา"
+                onResetFilters={
+                  search || departmentFilter || mappingStatus
+                    ? () => {
+                        setSearch('');
+                        setDepartmentFilter('');
+                        setMappingStatus('');
+                        setPage(1);
+                      }
+                    : undefined
+                }
+              />
             ) : (
               pagedItems.map((p) => (
                 <div
@@ -970,11 +1056,12 @@ export function PersonnelView({
                     sortDir={sortDir}
                     onSort={handleSort}
                   />
+                  <th className="text-right w-20">ดูด่วน</th>
                 </tr>
               </thead>
               <tbody>
                 {pagedItems.length === 0 ? (
-                  <TableEmptyState colSpan={5} title="ไม่พบรายชื่อบุคลากรตามเงื่อนไขที่ค้นหา" />
+                  <TableEmptyState colSpan={6} title="ไม่พบรายชื่อบุคลากรตามเงื่อนไขที่ค้นหา" />
                 ) : (
                   pagedItems.map((p) => (
                     <tr
@@ -1042,6 +1129,19 @@ export function PersonnelView({
                             )}
                           </div>
                         )}
+                      </td>
+                      <td className="text-right" onClick={(e) => e.stopPropagation()}>
+                        <QuickPreviewPopover
+                          title={p.full_name}
+                          items={[
+                            { label: 'รหัสบุคลากร', value: p.person_id },
+                            { label: 'FINGLE_ID', value: p.fingle_id || 'ยังไม่ระบุ' },
+                            { label: 'หน่วยงาน', value: p.department_name || '—' },
+                            { label: 'ตำแหน่ง', value: p.position_name || '—' },
+                            { label: 'สถานะจับคู่', value: p.mapping_status === 'VALID' ? 'พร้อมใช้งาน' : p.mapping_status },
+                          ]}
+                          onOpenFullDetail={() => setSelectedPersonnel(p)}
+                        />
                       </td>
                     </tr>
                   ))
@@ -1493,6 +1593,24 @@ export function PersonnelView({
                   />
                 </div>
               </div>
+
+              <BeforeAfterDiff
+                title="สรุปการเปลี่ยนแปลงช่วงเวลาจับคู่รหัสสแกน"
+                changes={[
+                  {
+                    field: 'วันที่มีผล (ตั้งแต่)',
+                    before: formatThaiDate(retroMappingTarget.effective_from),
+                    after: retroEffectiveFrom ? formatThaiDate(retroEffectiveFrom) : '—',
+                  },
+                  {
+                    field: 'วันที่สิ้นสุด',
+                    before: retroMappingTarget.effective_to
+                      ? formatThaiDate(retroMappingTarget.effective_to)
+                      : 'ไม่จำกัด',
+                    after: retroEffectiveTo ? formatThaiDate(retroEffectiveTo) : 'ไม่จำกัด',
+                  },
+                ]}
+              />
 
               <div className="flex justify-end">
                 <button

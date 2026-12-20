@@ -54,9 +54,11 @@ function getPeriodStatusThai(status?: string): string {
 export function MonthlyClosingView({
   userRole,
   onNavigate,
+  embedded = false,
 }: {
   userRole?: UserRole;
   onNavigate?: (view: NavViewKey) => void;
+  embedded?: boolean;
 }) {
   const initialBkk = useMemo(() => getCurrentBangkokDateParts(), []);
   const toast = useToast();
@@ -192,12 +194,62 @@ export function MonthlyClosingView({
 
   return (
     <div className="space-y-6">
-      <PageHeader
-        category="บริหารเวลาปฏิบัติงาน"
-        title="ศูนย์ปิดรอบเวลาปฏิบัติงานประจำเดือน (Period Lock)"
-        subtitle="ตรวจสอบรายการติดขัดก่อนปิดบัญชีเวลาประจำเดือน ล็อกรายการไม่ให้ถูกแก้ไขหรือ Reprocess ทับ และสงวนสิทธิ์เปิดรอบใหม่เฉพาะผู้ดูแลระบบ"
-        actions={
-          <>
+      {!embedded ? (
+        <PageHeader
+          category="บริหารเวลาปฏิบัติงาน"
+          title="ศูนย์ปิดรอบเวลาปฏิบัติงานประจำเดือน (Period Lock)"
+          subtitle="ตรวจสอบรายการติดขัดก่อนปิดบัญชีเวลาประจำเดือน ล็อกรายการไม่ให้ถูกแก้ไขหรือ Reprocess ทับ และสงวนสิทธิ์เปิดรอบใหม่เฉพาะผู้ดูแลระบบ"
+          actions={
+            <>
+              <PageHelpAction
+                guideKey="monthlyClosing"
+                userRole={userRole}
+                onNavigate={onNavigate}
+              />
+              <button
+                type="button"
+                disabled={loading}
+                onClick={loadData}
+                className="ent-btn-secondary"
+              >
+                <RefreshCw className={`w-4 h-4 text-[var(--iw-primary)] ${loading ? 'animate-spin' : ''}`} />
+                <span>ตรวจสอบความพร้อมใหม่</span>
+              </button>
+              {isClosed && userRole === 'ADMIN' && (
+                <button
+                  type="button"
+                  onClick={() => setReopenModalOpen(true)}
+                  className="ent-btn-secondary"
+                >
+                  <Unlock className="w-4 h-4 text-[var(--iw-warning-fg)]" />
+                  <span>เปิดรอบเดือนใหม่ (ADMIN)</span>
+                </button>
+              )}
+              {!isClosed && (
+                <button
+                  type="button"
+                  disabled={loading || !readiness?.canClose}
+                  onClick={() => setCloseModalOpen(true)}
+                  className="ent-btn-primary disabled:opacity-50"
+                >
+                  <Lock className="w-4 h-4" />
+                  <span>ปิดรอบเดือน {selectedYm}</span>
+                </button>
+              )}
+            </>
+          }
+        />
+      ) : (
+        <div className="his-surface px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-[15.5px] font-bold text-[var(--iw-text)]">
+              ปิดรอบเวลาปฏิบัติงานประจำเดือน (Period Lock)
+            </h2>
+            <p className="text-[12.5px] text-[var(--iw-text-secondary)]">
+              ตรวจสอบรายการติดขัดก่อนปิดบัญชีเวลาประจำเดือนและล็อกข้อมูลอย่างปลอดภัย
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
             <PageHelpAction
               guideKey="monthlyClosing"
               userRole={userRole}
@@ -207,7 +259,7 @@ export function MonthlyClosingView({
               type="button"
               disabled={loading}
               onClick={loadData}
-              className="ent-btn-secondary"
+              className="ent-btn-secondary h-9 px-3 text-[13px]"
             >
               <RefreshCw className={`w-4 h-4 text-[var(--iw-primary)] ${loading ? 'animate-spin' : ''}`} />
               <span>ตรวจสอบความพร้อมใหม่</span>
@@ -216,7 +268,7 @@ export function MonthlyClosingView({
               <button
                 type="button"
                 onClick={() => setReopenModalOpen(true)}
-                className="ent-btn-secondary"
+                className="ent-btn-secondary h-9 px-3 text-[13px]"
               >
                 <Unlock className="w-4 h-4 text-[var(--iw-warning-fg)]" />
                 <span>เปิดรอบเดือนใหม่ (ADMIN)</span>
@@ -227,15 +279,15 @@ export function MonthlyClosingView({
                 type="button"
                 disabled={loading || !readiness?.canClose}
                 onClick={() => setCloseModalOpen(true)}
-                className="ent-btn-primary disabled:opacity-50"
+                className="ent-btn-primary h-9 px-3.5 text-[13px] disabled:opacity-50"
               >
                 <Lock className="w-4 h-4" />
                 <span>ปิดรอบเดือน {selectedYm}</span>
               </button>
             )}
-          </>
-        }
-      />
+          </div>
+        </div>
+      )}
 
       {/* Month & Pre-close Status Controls */}
       <section className="his-surface p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
