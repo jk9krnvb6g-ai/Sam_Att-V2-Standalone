@@ -150,6 +150,7 @@ async function queryAggregatedAttendanceSql(params: {
       missingCheckoutLateCount: number;
       earlyCheckoutCount: number;
       pendingMappingCount: number;
+      inProgressOrPendingCount: number;
       pendingReviewCount: number;
       needsReReviewCount: number;
     }>(
@@ -167,9 +168,10 @@ async function queryAggregatedAttendanceSql(params: {
         COALESCE(SUM(CASE WHEN a.status = 'NO_SCAN' THEN 1 ELSE 0 END), 0) AS noScanCount,
         COALESCE(SUM(CASE WHEN a.status = 'MISSING_CHECKIN' OR a.attendance_status = 'MISSING_CHECKIN' THEN 1 ELSE 0 END), 0) AS missingCheckinCount,
         COALESCE(SUM(CASE WHEN a.status = 'MISSING_CHECKOUT' THEN 1 ELSE 0 END), 0) AS missingCheckoutCount,
-        COALESCE(SUM(CASE WHEN a.status = 'MISSING_CHECKOUT' AND (a.is_late = 1 OR a.status = 'LATE') THEN 1 ELSE 0 END), 0) AS missingCheckoutLateCount,
+        COALESCE(SUM(CASE WHEN a.status = 'MISSING_CHECKOUT' AND (a.is_late = 1 OR COALESCE(a.late_minutes, 0) > 0) THEN 1 ELSE 0 END), 0) AS missingCheckoutLateCount,
         COALESCE(SUM(CASE WHEN COALESCE(a.early_checkout_indicator, 0) = 1 THEN 1 ELSE 0 END), 0) AS earlyCheckoutCount,
         COALESCE(SUM(CASE WHEN a.status = 'PENDING_MAPPING' THEN 1 ELSE 0 END), 0) AS pendingMappingCount,
+        COALESCE(SUM(CASE WHEN a.status NOT IN ('NORMAL', 'LATE', 'NO_SCAN', 'MISSING_CHECKIN', 'MISSING_CHECKOUT') THEN 1 ELSE 0 END), 0) AS inProgressOrPendingCount,
         COALESCE(SUM(CASE WHEN (a.review_status = 'PENDING' AND (a.status <> 'NORMAL' OR a.is_late = 1 OR COALESCE(a.early_checkout_indicator, 0) = 1)) OR a.review_status = 'NEEDS_RE_REVIEW' THEN 1 ELSE 0 END), 0) AS pendingReviewCount,
         COALESCE(SUM(CASE WHEN a.review_status = 'NEEDS_RE_REVIEW' THEN 1 ELSE 0 END), 0) AS needsReReviewCount
        FROM attendance a
@@ -295,6 +297,7 @@ async function queryAggregatedAttendanceSql(params: {
       missingCheckoutLateCount: Number(k?.missingCheckoutLateCount || 0),
       earlyCheckoutCount: Number(k?.earlyCheckoutCount || 0),
       pendingMappingCount: Number(k?.pendingMappingCount || 0),
+      inProgressOrPendingCount: Number(k?.inProgressOrPendingCount || 0),
       pendingReviewCount: Number(k?.pendingReviewCount || 0),
       needsReReviewCount: Number(k?.needsReReviewCount || 0),
     },
@@ -599,11 +602,15 @@ reportsRouter.get(
           rows: [
             ['จำนวนบุคลากรที่ประมวลผล', aggregated.kpi.evaluatedPersonnelCount, 'คน'],
             ['จำนวนเวรทั้งหมด', aggregated.kpi.totalShifts, 'เวร'],
+            ['ปกติ (NORMAL)', aggregated.kpi.normalCount, 'รายการ'],
+            ['มาสายเป็นสถานะหลัก (LATE)', aggregated.kpi.lateOnlyCount, 'รายการ'],
             ['จำนวนบุคลากรที่มาสาย (ไม่ซ้ำ)', aggregated.kpi.latePeople, 'คน'],
-            ['จำนวนครั้งที่มาสายรวม', aggregated.kpi.lateOccurrences, 'ครั้ง'],
+            ['จำนวนครั้งที่มาสายรวม (รวมขาดสแกนออกที่สาย)', aggregated.kpi.lateOccurrences, 'ครั้ง'],
+            ['ขาดสแกนออกแต่มาสาย (ซ้อนกับขาดสแกน)', aggregated.kpi.missingCheckoutLateCount, 'รายการ'],
             ['นาทีสายรวมทั้งหมด', aggregated.kpi.totalLateMinutes, 'นาที'],
             ['นาทีสายเฉลี่ยต่อครั้ง', aggregated.kpi.avgLateMinutesPerOccurrence, 'นาที/ครั้ง'],
             ['ไม่สแกน (NO_SCAN)', aggregated.kpi.noScanCount, 'รายการ'],
+            ['ขาดสแกนเข้า (MISSING_CHECKIN)', aggregated.kpi.missingCheckinCount, 'รายการ'],
             ['ขาดสแกนออก (MISSING_CHECKOUT)', aggregated.kpi.missingCheckoutCount, 'รายการ'],
           ],
           autoFilter: false,
@@ -785,10 +792,14 @@ async function buildReportCenterDataset(params: {
   const buildBaseSummary = (agg: Awaited<ReturnType<typeof queryAggregatedAttendanceSql>>) => [
     { metric: 'จำนวนบุคลากรในรายงาน', value: agg.kpi.evaluatedPersonnelCount, unit: 'คน' },
     { metric: 'จำนวนเวรทั้งหมด', value: agg.kpi.totalShifts, unit: 'เวร' },
-    { metric: 'ครบถ้วน (COMPLETE)', value: agg.kpi.completeCount, unit: 'รายการ' },
-    { metric: 'มาสายรวม', value: agg.kpi.lateOccurrences, unit: 'ครั้ง' },
-    { metric: 'นาทีสายรวม', value: agg.kpi.totalLateMinutes, unit: 'นาที' },
+    { metric: 'ปกติ (NORMAL)', value: agg.kpi.normalCount, unit: 'รายการ' },
+    { metric: 'มาสายเป็นสถานะหลัก (LATE)', value: agg.kpi.lateOnlyCount, unit: 'รายการ' },
     { metric: 'ไม่สแกน / ขาดสแกนเข้า-ออก', value: agg.kpi.missingOrNoScanCount, unit: 'รายการ' },
+    { metric: 'อยู่ระหว่างปฏิบัติงาน / รอจับคู่', value: agg.kpi.inProgressOrPendingCount, unit: 'รายการ' },
+    { metric: 'มาสายรวม', value: agg.kpi.lateOccurrences, unit: 'ครั้ง' },
+    { metric: 'ขาดสแกนออกแต่มาสาย (ทับซ้อน)', value: agg.kpi.missingCheckoutLateCount, unit: 'รายการ' },
+    { metric: 'นาทีสายรวม', value: agg.kpi.totalLateMinutes, unit: 'นาที' },
+    { metric: 'ครบถ้วน (COMPLETE)', value: agg.kpi.completeCount, unit: 'รายการ' },
     { metric: 'ออกก่อนเวลากะ', value: agg.kpi.earlyCheckoutCount, unit: 'รายการ' },
     { metric: 'รอ HR ตรวจสอบ', value: agg.kpi.pendingReviewCount, unit: 'รายการ' },
   ];

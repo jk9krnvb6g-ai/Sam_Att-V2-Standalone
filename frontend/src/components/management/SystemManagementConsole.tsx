@@ -153,8 +153,14 @@ export function SystemManagementConsole({
             initialFiscalYearBe: Number(effRes.policy.initialFiscalYearBe) || 2570,
           });
         }
-      } catch {
-        // Non-blocking fallback
+      } catch (effErr) {
+        setEffectivePolicyData(null);
+        setEffPreviewData(null);
+        if (effErr instanceof ApiClientError) {
+          setError({ code: effErr.code, message: effErr.message });
+        } else {
+          setError({ message: 'ไม่สามารถโหลดนโยบายวันเริ่มใช้งานระบบจริงได้' });
+        }
       }
     } catch (err) {
       if (err instanceof ApiClientError) {
@@ -186,6 +192,7 @@ export function SystemManagementConsole({
       });
       setEffPreviewData(res);
     } catch (err) {
+      setEffPreviewData(null);
       if (err instanceof ApiClientError) {
         setError({ code: err.code, message: err.message });
       } else {

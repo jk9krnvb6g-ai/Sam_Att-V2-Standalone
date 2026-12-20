@@ -39,7 +39,7 @@ import {
   DeviceCard,
   StatusBadge,
   TabBar,
-  SlideOverDrawer,
+  CenteredModal,
   SortableHeader,
   TablePaginationBar,
   TableEmptyState,
@@ -309,8 +309,9 @@ export function RawScansView({
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<PageSizeOption>(25);
 
-  // Raw Scan Payload Drawer
+  // Raw Scan Payload & Device Inspector Modals
   const [selectedScanModal, setSelectedScanModal] = useState<any | null>(null);
+  const [selectedDeviceDetail, setSelectedDeviceDetail] = useState<any | null>(null);
 
   // New Scanner Device form (ADMIN only)
   const [machineNo, setMachineNo] = useState(4);
@@ -2599,6 +2600,7 @@ export function RawScansView({
                           return (
                             <DeviceCard
                               key={d.id}
+                              onInspect={() => setSelectedDeviceDetail(d)}
                               device={{
                                 id: d.id,
                                 machineNo: d.machine_no,
@@ -2615,7 +2617,10 @@ export function RawScansView({
                                   <>
                                     <button
                                       type="button"
-                                      onClick={() => setActiveScannerTab('TIME_MANAGEMENT')}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setActiveScannerTab('TIME_MANAGEMENT');
+                                      }}
                                       className="ent-btn-secondary h-8 px-2.5 text-[12px]"
                                     >
                                       <Clock className="w-3.5 h-3.5 text-[var(--iw-primary)]" />
@@ -2624,7 +2629,10 @@ export function RawScansView({
                                     {user.role === 'ADMIN' && (
                                       <button
                                         type="button"
-                                        onClick={() => setConfirmToggleScannerTarget(d)}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setConfirmToggleScannerTarget(d);
+                                        }}
                                         className="ent-btn-secondary h-8 px-2.5 text-[12px]"
                                       >
                                         {isEnabled ? 'ปิดใช้งาน' : 'เปิดใช้งาน'}
@@ -3188,7 +3196,19 @@ export function RawScansView({
                 </div>
               ) : (
                 pagedScans.map((rs) => (
-                  <div key={rs.id} className="p-4 space-y-2.5 bg-[var(--iw-surface)]">
+                  <div
+                    key={rs.id}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => setSelectedScanModal(rs)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSelectedScanModal(rs);
+                      }
+                    }}
+                    className="p-4 space-y-2.5 bg-[var(--iw-surface)] cursor-pointer transition-colors hover:bg-[var(--iw-surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--iw-primary)]"
+                  >
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <div className="font-mono text-[12.5px] font-semibold text-[var(--iw-text-muted)] tabular-nums">
@@ -3225,7 +3245,10 @@ export function RawScansView({
 
                     <button
                       type="button"
-                      onClick={() => setSelectedScanModal(rs)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelectedScanModal(rs);
+                      }}
                       className="ent-btn-secondary w-full h-9 text-[13px]"
                     >
                       <PanelRightOpen className="w-4 h-4 text-[var(--iw-primary)]" />
@@ -3357,10 +3380,12 @@ export function RawScansView({
         </div>
       )}
 
-      {/* Raw Scan 6-Field Contract Slide-Over Inspector Drawer */}
-      <SlideOverDrawer
+      {/* Raw Scan 6-Field Contract Inspector Modal */}
+      <CenteredModal
         open={Boolean(selectedScanModal)}
         onClose={() => setSelectedScanModal(null)}
+        size="lg"
+        testId="raw-scan-inspector-modal"
         kickerText="ข้อมูลสแกนต้นฉบับจากเครื่องสแกน (ห้ามแก้ไขหรือลบ)"
         title={
           selectedScanModal
@@ -3422,7 +3447,57 @@ export function RawScansView({
             </div>
           </div>
         )}
-      </SlideOverDrawer>
+      </CenteredModal>
+
+      {/* Modal แสดงรายละเอียดเครื่องสแกน */}
+      <CenteredModal
+        open={Boolean(selectedDeviceDetail)}
+        onClose={() => setSelectedDeviceDetail(null)}
+        size="md"
+        testId="scanner-device-detail-modal"
+        kickerText="ข้อมูลเครื่องสแกนลายนิ้วมือ"
+        title={
+          selectedDeviceDetail
+            ? `เครื่อง #${selectedDeviceDetail.machine_no} · ${selectedDeviceDetail.device_name}`
+            : ''
+        }
+        subtitle={selectedDeviceDetail?.location_name || 'ไม่ระบุสถานที่ติดตั้ง'}
+      >
+        {selectedDeviceDetail && (
+          <dl className="his-surface divide-y divide-[var(--iw-border)] text-[13.5px]">
+            <div className="p-3.5 flex justify-between gap-4">
+              <dt className="text-[var(--iw-text-muted)]">IP / Port</dt>
+              <dd className="font-mono font-semibold text-[var(--iw-text)] tabular-nums">
+                {selectedDeviceDetail.ip_address}:{selectedDeviceDetail.device_port || 4370}
+              </dd>
+            </div>
+            <div className="p-3.5 flex justify-between gap-4">
+              <dt className="text-[var(--iw-text-muted)]">สถานะการเปิดใช้งาน</dt>
+              <dd>
+                <StatusBadge
+                  compact
+                  tone={Number(selectedDeviceDetail.is_enabled) === 1 ? 'success' : 'neutral'}
+                  label={Number(selectedDeviceDetail.is_enabled) === 1 ? 'เปิดใช้งาน' : 'ปิดใช้งาน'}
+                />
+              </dd>
+            </div>
+            <div className="p-3.5 flex justify-between gap-4">
+              <dt className="text-[var(--iw-text-muted)]">สถานะซิงก์ล่าสุด</dt>
+              <dd className="font-mono font-semibold text-[var(--iw-text)]">
+                {selectedDeviceDetail.last_sync_status || 'ยังไม่เคยซิงก์'}
+              </dd>
+            </div>
+            <div className="p-3.5 flex justify-between gap-4">
+              <dt className="text-[var(--iw-text-muted)]">ซิงก์สำเร็จล่าสุด</dt>
+              <dd className="font-mono text-[var(--iw-text-secondary)] tabular-nums">
+                {selectedDeviceDetail.last_success_at
+                  ? formatThaiDateTime(selectedDeviceDetail.last_success_at)
+                  : '—'}
+              </dd>
+            </div>
+          </dl>
+        )}
+      </CenteredModal>
 
       {/* Modal แสดงรายละเอียดของรอบการดึงข้อมูลจากเครื่องสแกน */}
       <SharedModal

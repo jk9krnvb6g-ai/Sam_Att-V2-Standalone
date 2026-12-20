@@ -461,6 +461,183 @@ export const WORKSPACE_SIDEBAR_GROUPS: SidebarNavGroup[] = [
   },
 ];
 
+/**
+ * MASTER HOTFIX #11.3.1 (REQ-08) — Consolidated 6-Group Operational Sidebar
+ * Streamlines 10 fragmented groups into 6 clear clinical/HR functional domains and
+ * consolidates workflowGuide inside userManual center while preserving all 20 routes.
+ */
+export const CONSOLIDATED_SIDEBAR_GROUPS: SidebarNavGroup[] = [
+  {
+    id: 'cg_overview',
+    title: 'ภาพรวม',
+    items: [
+      {
+        key: 'dashboard',
+        label: 'แดชบอร์ดภาพรวม',
+        subLabel: 'สรุปผลการลงเวลา สถิติสำคัญ และสถานะระบบ',
+        roles: ['ADMIN', 'RESPONSIBLE_STAFF'],
+        icon: LayoutDashboard,
+      },
+      {
+        key: 'myAttendance',
+        label: 'เวลาปฏิบัติงานของฉัน',
+        subLabel: 'ประวัติการลงเวลา ตารางเวร และสแกนส่วนตัว',
+        roles: ['GENERAL_USER', 'RESPONSIBLE_STAFF', 'ADMIN'],
+        icon: Clock,
+      },
+    ],
+  },
+  {
+    id: 'cg_daily_hr',
+    title: 'งานประจำวัน HR',
+    items: [
+      {
+        key: 'hrWorkCenter',
+        label: 'ศูนย์ปฏิบัติงาน HR',
+        subLabel: 'คิวงานรายวัน รายการเร่งด่วน และงานค้างรับรอง',
+        roles: ['RESPONSIBLE_STAFF', 'ADMIN'],
+        icon: Briefcase,
+      },
+      {
+        key: 'attendanceReview',
+        label: 'ตรวจสอบเวลาและหมายเหตุ',
+        subLabel: 'รับรองผล HR (เดี่ยว/กลุ่ม) และคำนวณเวลาใหม่',
+        roles: ['RESPONSIBLE_STAFF', 'ADMIN'],
+        icon: UserCheck,
+      },
+    ],
+  },
+  {
+    id: 'cg_schedule_attendance',
+    title: 'บุคลากรและเวลาปฏิบัติงาน',
+    items: [
+      {
+        key: 'personnel',
+        label: 'ทะเบียนบุคลากรและรหัสสแกน',
+        subLabel: 'รายชื่อจาก HOSOffice และการจับคู่รหัสเครื่องสแกน',
+        roles: ['RESPONSIBLE_STAFF', 'ADMIN'],
+        icon: Users,
+      },
+      {
+        key: 'shifts',
+        label: 'ตารางเวร กะ และวันหยุด',
+        subLabel: 'ตารางเวร แม่แบบกะ และปฏิทินวันหยุดโรงพยาบาล',
+        roles: ['RESPONSIBLE_STAFF', 'ADMIN'],
+        icon: CalendarDays,
+      },
+      {
+        key: 'hrAttendance',
+        label: 'รายการลงเวลาทั้งหมด',
+        subLabel: 'ข้อมูลเวลาเข้า–ออกงานทั้งโรงพยาบาล',
+        roles: ['RESPONSIBLE_STAFF', 'ADMIN'],
+        icon: FileBarChart2,
+      },
+      {
+        key: 'rawScans',
+        label: 'ข้อมูลสแกนต้นฉบับ',
+        subLabel: 'ประวัติสแกนลายนิ้วมือต้นฉบับ (Immutable)',
+        roles: ['RESPONSIBLE_STAFF', 'ADMIN'],
+        icon: ScanLine,
+      },
+    ],
+  },
+  {
+    id: 'cg_closing_reports',
+    title: 'ปิดงวดและรายงาน',
+    items: [
+      {
+        key: 'completeness',
+        label: 'ตรวจความครบถ้วนย้อนหลัง',
+        subLabel: 'หาเวรที่ขาดบันทึกและเติมข้อมูลอย่างปลอดภัย',
+        roles: ['RESPONSIBLE_STAFF', 'ADMIN'],
+        icon: Layers,
+      },
+      {
+        key: 'monthlyClosing',
+        label: 'ปิดรอบประจำเดือน',
+        subLabel: 'ตรวจความพร้อมและล็อกงวดเวลาปฏิบัติงาน',
+        roles: ['RESPONSIBLE_STAFF', 'ADMIN'],
+        icon: Lock,
+      },
+      {
+        key: 'reports',
+        label: 'ศูนย์รายงานและส่งออก',
+        subLabel: '11 รายงานมาตรฐาน ส่งออก Excel (.xlsx) และ CSV',
+        roles: ['GENERAL_USER', 'RESPONSIBLE_STAFF', 'ADMIN'],
+        icon: ChartNoAxesCombined,
+      },
+      {
+        key: 'hosofficePush',
+        label: 'ส่งข้อมูล HOSOffice',
+        subLabel: 'ตรวจสอบและจำลองข้อมูลสรุปส่งกลับ HOSOffice',
+        roles: ['RESPONSIBLE_STAFF', 'ADMIN'],
+        icon: Send,
+      },
+    ],
+  },
+  {
+    id: 'cg_devices_auto',
+    title: 'เครื่องสแกนและอัตโนมัติ',
+    items: [
+      {
+        key: 'scanners',
+        label: 'ศูนย์ควบคุมเครื่องสแกน',
+        subLabel: 'สถานะเครื่อง ดึงสแกน และจัดการเวลาเครื่องสแกน',
+        roles: ['RESPONSIBLE_STAFF', 'ADMIN'],
+        icon: Radio,
+      },
+      {
+        key: 'automation',
+        label: 'ศูนย์ระบบอัตโนมัติ',
+        subLabel: 'Workflow Monitor คิวงาน กฎความปลอดภัย และประวัติรัน',
+        roles: ['RESPONSIBLE_STAFF', 'ADMIN'],
+        icon: Cpu,
+      },
+    ],
+  },
+  {
+    id: 'cg_admin_help',
+    title: 'ระบบและช่วยเหลือ',
+    items: [
+      {
+        key: 'adminUsers',
+        label: 'ผู้ใช้และสิทธิ์',
+        subLabel: 'จัดการบัญชี สร้างหลายคน และผูกชื่อบุคลากร',
+        roles: ['ADMIN'],
+        icon: UserCog,
+      },
+      {
+        key: 'systemLogs',
+        label: 'ประวัติการใช้งาน (Audit)',
+        subLabel: 'บันทึกการใช้งานและความปลอดภัยระบบ',
+        roles: ['ADMIN'],
+        icon: FileClock,
+      },
+      {
+        key: 'systemHealth',
+        label: 'ศูนย์ตรวจสอบสถานะระบบ',
+        subLabel: 'System Topology สุขภาพเซิร์ฟเวอร์ และฐานข้อมูล',
+        roles: ['ADMIN'],
+        icon: Activity,
+      },
+      {
+        key: 'deployment',
+        label: 'สำรองข้อมูลและอัปเดต',
+        subLabel: 'Deployment Pipeline การสำรองข้อมูล และตรวจสอบอัปเดต',
+        roles: ['ADMIN'],
+        icon: Rocket,
+      },
+      {
+        key: 'userManual',
+        label: 'คู่มือและผังการทำงาน',
+        subLabel: 'คู่มือแบบทีละขั้นตอน ผังขั้นตอนการทำงาน และคำถามที่พบบ่อย',
+        roles: ['GENERAL_USER', 'RESPONSIBLE_STAFF', 'ADMIN'],
+        icon: BookOpen,
+      },
+    ],
+  },
+];
+
 export const ALLOWED_NAV_VIEWS: readonly NavViewKey[] = SIDEBAR_GROUPS.flatMap((g) =>
   g.items.map((item) => item.key)
 );
@@ -555,7 +732,7 @@ export function Sidebar({
 
   const visibleGroups = useMemo(() => {
     const q = menuQuery.trim().toLowerCase();
-    return WORKSPACE_SIDEBAR_GROUPS.map((group) => {
+    return CONSOLIDATED_SIDEBAR_GROUPS.map((group) => {
       const items = group.items.filter((item) => {
         if (!item.roles.includes(user.role)) return false;
         if (!q) return true;
@@ -576,8 +753,9 @@ export function Sidebar({
 
   // Ensure the group containing the activeView is always expanded when navigating
   useEffect(() => {
-    const ownerGroup = WORKSPACE_SIDEBAR_GROUPS.find((g) =>
-      g.items.some((item) => item.key === activeView)
+    const effectiveKey: NavViewKey = activeView === 'workflowGuide' ? 'userManual' : activeView;
+    const ownerGroup = CONSOLIDATED_SIDEBAR_GROUPS.find((g) =>
+      g.items.some((item) => item.key === effectiveKey)
     );
     if (ownerGroup && collapsedGroups[ownerGroup.id]) {
       setCollapsedGroups((prev) => {
@@ -767,7 +945,9 @@ export function Sidebar({
                     <div className="space-y-0.5">
                       {group.items.map((item) => {
                         const Icon = item.icon;
-                        const isActive = activeView === item.key;
+                        const isActive =
+                          activeView === item.key ||
+                          (activeView === 'workflowGuide' && item.key === 'userManual');
                         const badgeNum = notificationCounts?.[item.key] ?? 0;
 
                         return (

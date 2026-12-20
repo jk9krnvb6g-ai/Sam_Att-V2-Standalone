@@ -35,7 +35,7 @@ import {
   Activity,
 } from 'lucide-react';
 import { useTheme } from '../common/ThemeContext.tsx';
-import { SlideOverDrawer, StatusBadge, type StatusTone } from '../common/SharedComponents.tsx';
+import { CenteredModal, StatusBadge, type StatusTone } from '../common/SharedComponents.tsx';
 
 /* -------------------------------------------------------------------------- */
 /* 1. Smart Motion Hook — KPI Count-Up (only for real loaded numeric values)  */
@@ -531,18 +531,20 @@ export function DetailDrawer({
   children: React.ReactNode;
 }) {
   return (
-    <SlideOverDrawer
+    <CenteredModal
       open={open}
       onClose={onClose}
       title={title}
       subtitle={subtitle}
       kickerText={kicker}
       footer={footer}
+      size="lg"
+      testId={testId || 'detail-centered-modal'}
     >
-      <div data-testid={testId} className="iw-drawer-enter">
+      <div className="iw-drawer-enter">
         {children}
       </div>
-    </SlideOverDrawer>
+    </CenteredModal>
   );
 }
 
@@ -824,6 +826,7 @@ export interface ScannerDeviceCardData {
   hasClockDrift?: boolean;
   busy?: boolean;
   actions?: React.ReactNode;
+  onInspect?: () => void;
 }
 
 export type DeviceCardData = ScannerDeviceCardData;
@@ -834,13 +837,16 @@ export function DeviceCard({
   onAdjustTime,
   canAdjustTime = false,
   onSyncDevice,
+  onInspect,
 }: {
   device: ScannerDeviceCardData;
   onReadTime?: () => void;
   onAdjustTime?: () => void;
   canAdjustTime?: boolean;
   onSyncDevice?: () => void;
+  onInspect?: () => void;
 }) {
+  const effectiveOnInspect = onInspect ?? device.onInspect;
   const displayLocation = device.location ?? device.locationName;
   const effectiveNetwork = String(device.networkState ?? device.networkStatus ?? 'UNKNOWN').toUpperCase();
   const effectiveLastSync = device.lastSuccessfulSync ?? device.lastSyncAt;
@@ -861,7 +867,26 @@ export function DeviceCard({
           : 'ยังไม่ตรวจสอบเครือข่าย';
 
   return (
-    <article className="iw-card iw-card-interactive p-5 flex flex-col justify-between gap-4">
+    <article
+      role={effectiveOnInspect ? 'button' : undefined}
+      tabIndex={effectiveOnInspect ? 0 : undefined}
+      onClick={effectiveOnInspect}
+      onKeyDown={
+        effectiveOnInspect
+          ? (e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                effectiveOnInspect();
+              }
+            }
+          : undefined
+      }
+      className={`iw-card iw-card-interactive p-5 flex flex-col justify-between gap-4 ${
+        effectiveOnInspect
+          ? 'cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--iw-primary)]'
+          : ''
+      }`}
+    >
       <div className="space-y-3">
         {/* Header: Title + Distinct Enabled vs Network State */}
         <div className="flex items-start justify-between gap-3">
@@ -950,7 +975,11 @@ export function DeviceCard({
       </div>
 
       {/* Actions */}
-      <div className="pt-2 border-t border-[var(--iw-border)] flex flex-wrap items-center gap-2">
+      <div
+        className="pt-2 border-t border-[var(--iw-border)] flex flex-wrap items-center gap-2"
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => e.stopPropagation()}
+      >
         {device.actions}
         {onReadTime && (
           <button

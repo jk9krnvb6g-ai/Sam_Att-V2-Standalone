@@ -40,7 +40,7 @@ import {
   NotificationBanner,
   PageHeader,
   ProgressDialog,
-  SlideOverDrawer,
+  CenteredModal,
   StatusBadge,
   TableEmptyState,
   TablePaginationBar,
@@ -1409,10 +1409,12 @@ export function GitHubUpdateCenter({
         </div>
       )}
 
-      {/* History Log Drawer (reads real `notes` column, safely redacted on server) */}
-      <SlideOverDrawer
+      {/* History Log Modal (reads real `notes` column, safely redacted on server) */}
+      <CenteredModal
         open={Boolean(selectedHistoryRow)}
         onClose={() => setSelectedHistoryRow(null)}
+        size="lg"
+        testId="github-history-detail-modal"
         kickerText="รายละเอียดประวัติการอัปเดตระบบ"
         title={
           selectedHistoryRow
@@ -1448,7 +1450,7 @@ export function GitHubUpdateCenter({
             </div>
           </div>
         )}
-      </SlideOverDrawer>
+      </CenteredModal>
 
       {/* ConfirmDialog ก่อนอัปเดต Application พร้อม Re-Auth */}
       <ConfirmDialog

@@ -870,7 +870,9 @@ export function DashboardView({
               label="จำนวนครั้งที่มาสาย"
               numericValue={Number(kpi.lateOccurrences ?? 0)}
               unit="ครั้ง"
-              subtitle={`${kpi.latePeople ?? 0} คน · สะสม ${kpi.totalLateMinutes ?? 0} น. (เฉลี่ย ${kpi.avgLateMinutesPerOccurrence ?? 0} น.)`}
+              subtitle={`${kpi.latePeople ?? 0} คน · สถานะสาย ${statusLateOnlyCount}${
+                statusMissingOutAndLateCount > 0 ? ` + ออกสายร่วม ${statusMissingOutAndLateCount}` : ''
+              } · สะสม ${kpi.totalLateMinutes ?? 0} น.`}
               tone="warning"
               sparkline={deptSparklines.late}
               sparklineLabel="จำนวนครั้งมาสายแยกตามกลุ่มงานจริง"
@@ -1017,29 +1019,53 @@ export function DashboardView({
                     ไม่มีข้อมูลการลงเวลาในช่วงเวลาที่เลือก
                   </div>
                 ) : (
-                  data.departmentBreakdown?.map((d: any) => (
-                    <div key={d.departmentName} className="p-4 space-y-2 bg-[var(--iw-surface)]">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-bold text-[14px] text-[var(--iw-text)]">
-                          {d.departmentName}
-                        </span>
-                        <span className="font-mono text-[13px] font-semibold text-[var(--iw-text-secondary)] tabular-nums">
-                          {d.totalShifts} เวร
-                        </span>
+                  data.departmentBreakdown?.map((d: any) => {
+                    const isDeptSelected = department === d.departmentName;
+                    return (
+                      <div
+                        key={d.departmentName}
+                        role="button"
+                        tabIndex={0}
+                        aria-pressed={isDeptSelected}
+                        onClick={() =>
+                          setDepartment((prev) =>
+                            prev === d.departmentName ? '' : d.departmentName
+                          )
+                        }
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setDepartment((prev) =>
+                              prev === d.departmentName ? '' : d.departmentName
+                            );
+                          }
+                        }}
+                        className={`p-4 space-y-2 cursor-pointer transition-colors hover:bg-[var(--iw-surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--iw-primary)] ${
+                          isDeptSelected ? 'bg-[var(--iw-primary-soft)]/50' : 'bg-[var(--iw-surface)]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-[14px] text-[var(--iw-text)]">
+                            {d.departmentName}
+                          </span>
+                          <span className="font-mono text-[13px] font-semibold text-[var(--iw-text-secondary)] tabular-nums">
+                            {d.totalShifts} เวร
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12.5px] font-mono tabular-nums">
+                          <span className="text-[var(--iw-warning-fg)] font-semibold">
+                            สาย {d.latePeople} คน ({d.lateOccurrences} ครั้ง)
+                          </span>
+                          <span className="text-[var(--iw-text)] font-semibold">
+                            {d.totalLateMinutes} น.
+                          </span>
+                          <span className="text-[var(--iw-danger-fg)] font-semibold">
+                            ขาดสแกน {d.noScanCount} เวร
+                          </span>
+                        </div>
                       </div>
-                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12.5px] font-mono tabular-nums">
-                        <span className="text-[var(--iw-warning-fg)] font-semibold">
-                          สาย {d.latePeople} คน ({d.lateOccurrences} ครั้ง)
-                        </span>
-                        <span className="text-[var(--iw-text)] font-semibold">
-                          {d.totalLateMinutes} น.
-                        </span>
-                        <span className="text-[var(--iw-danger-fg)] font-semibold">
-                          ขาดสแกน {d.noScanCount} เวร
-                        </span>
-                      </div>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
 
@@ -1059,24 +1085,38 @@ export function DashboardView({
                     {data.departmentBreakdown?.length === 0 ? (
                       <TableEmptyState colSpan={6} title="ไม่มีข้อมูลการลงเวลาในช่วงเวลาที่เลือก" />
                     ) : (
-                      data.departmentBreakdown?.map((d: any) => (
-                        <tr key={d.departmentName}>
-                          <td className="font-semibold text-[var(--iw-text)]">
-                            {d.departmentName}
-                          </td>
-                          <td className="text-right font-mono tabular-nums">{d.totalShifts}</td>
-                          <td className="text-right font-mono tabular-nums text-[var(--iw-warning-fg)] font-semibold">
-                            {d.latePeople}
-                          </td>
-                          <td className="text-right font-mono tabular-nums">{d.lateOccurrences}</td>
-                          <td className="text-right font-mono tabular-nums font-bold">
-                            {d.totalLateMinutes} น.
-                          </td>
-                          <td className="text-right font-mono tabular-nums text-[var(--iw-danger-fg)] font-semibold">
-                            {d.noScanCount}
-                          </td>
-                        </tr>
-                      ))
+                      data.departmentBreakdown?.map((d: any) => {
+                        const isDeptSelected = department === d.departmentName;
+                        return (
+                          <tr
+                            key={d.departmentName}
+                            onClick={() =>
+                              setDepartment((prev) =>
+                                prev === d.departmentName ? '' : d.departmentName
+                              )
+                            }
+                            title="คลิกเพื่อกรองตามกลุ่มงานนี้"
+                            className={`cursor-pointer transition-colors hover:bg-[var(--iw-surface-hover)] ${
+                              isDeptSelected ? 'bg-[var(--iw-primary-soft)]/50' : ''
+                            }`}
+                          >
+                            <td className="font-semibold text-[var(--iw-text)]">
+                              {d.departmentName}
+                            </td>
+                            <td className="text-right font-mono tabular-nums">{d.totalShifts}</td>
+                            <td className="text-right font-mono tabular-nums text-[var(--iw-warning-fg)] font-semibold">
+                              {d.latePeople}
+                            </td>
+                            <td className="text-right font-mono tabular-nums">{d.lateOccurrences}</td>
+                            <td className="text-right font-mono tabular-nums font-bold">
+                              {d.totalLateMinutes} น.
+                            </td>
+                            <td className="text-right font-mono tabular-nums text-[var(--iw-danger-fg)] font-semibold">
+                              {d.noScanCount}
+                            </td>
+                          </tr>
+                        );
+                      })
                     )}
                   </tbody>
                 </table>
@@ -1257,7 +1297,12 @@ export function DashboardView({
 
               <div className="p-5 space-y-4">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="p-3.5 rounded-xl bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)] space-y-1">
+                  <button
+                    type="button"
+                    onClick={onNavigate ? () => onNavigate('scanners') : undefined}
+                    disabled={!onNavigate}
+                    className="p-3.5 rounded-xl bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)] space-y-1 text-left w-full transition-colors hover:border-[var(--iw-primary)]/45 hover:bg-[var(--iw-surface-hover)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--iw-primary)] disabled:cursor-default"
+                  >
                     <div className="flex items-center justify-between text-[12px] text-[var(--iw-text-secondary)]">
                       <span>เครื่องสแกนลายนิ้วมือ</span>
                       <Radio className="w-3.5 h-3.5 text-[var(--iw-primary)]" />
@@ -1270,10 +1315,15 @@ export function DashboardView({
                     <div className="text-[11.5px] text-[var(--iw-text-secondary)] truncate">
                       ซิงก์ล่าสุด: {lastSyncLabel}
                     </div>
-                  </div>
+                  </button>
 
                   {user?.role === 'ADMIN' && adminOpsSummary?.healthStatus ? (
-                    <div className="p-3.5 rounded-xl bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)] space-y-1">
+                    <button
+                      type="button"
+                      onClick={onNavigate ? () => onNavigate('systemHealth') : undefined}
+                      disabled={!onNavigate}
+                      className="p-3.5 rounded-xl bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)] space-y-1 text-left w-full transition-colors hover:border-[var(--iw-primary)]/45 hover:bg-[var(--iw-surface-hover)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--iw-primary)] disabled:cursor-default"
+                    >
                       <div className="flex items-center justify-between text-[12px] text-[var(--iw-text-secondary)]">
                         <span>สุขภาพระบบ (Health Center)</span>
                         <Activity className="w-3.5 h-3.5 text-[var(--iw-primary)]" />
@@ -1298,7 +1348,7 @@ export function DashboardView({
                           {adminOpsSummary.healthCounts.critical}
                         </div>
                       )}
-                    </div>
+                    </button>
                   ) : (
                     <div className="p-3.5 rounded-xl bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)] space-y-1">
                       <div className="flex items-center justify-between text-[12px] text-[var(--iw-text-secondary)]">
@@ -1469,7 +1519,50 @@ export function DashboardView({
                 </div>
               ) : (
                 pagedRanking.map((p: any, idx: number) => (
-                  <div key={p.personId} className="p-4 space-y-2 bg-[var(--iw-surface)]">
+                  <div
+                    key={p.personId}
+                    role={onNavigate ? 'button' : undefined}
+                    tabIndex={onNavigate ? 0 : undefined}
+                    onClick={
+                      onNavigate
+                        ? () =>
+                            onNavigate('hrAttendance', {
+                              periodMode,
+                              dailyDate,
+                              monthValue,
+                              yearValue,
+                              fiscalYear,
+                              customFrom,
+                              customTo,
+                              ...(p.departmentName ? { department: p.departmentName } : {}),
+                            })
+                        : undefined
+                    }
+                    onKeyDown={
+                      onNavigate
+                        ? (e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              onNavigate('hrAttendance', {
+                                periodMode,
+                                dailyDate,
+                                monthValue,
+                                yearValue,
+                                fiscalYear,
+                                customFrom,
+                                customTo,
+                                ...(p.departmentName ? { department: p.departmentName } : {}),
+                              });
+                            }
+                          }
+                        : undefined
+                    }
+                    className={`p-4 space-y-2 bg-[var(--iw-surface)] ${
+                      onNavigate
+                        ? 'cursor-pointer transition-colors hover:bg-[var(--iw-surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--iw-primary)]'
+                        : ''
+                    }`}
+                  >
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <span className="font-mono text-[12.5px] font-bold text-[var(--iw-primary)] mr-1.5 tabular-nums">
@@ -1569,7 +1662,26 @@ export function DashboardView({
                     <TableEmptyState colSpan={8} title="ไม่พบข้อมูลบุคลากรตามเงื่อนไขที่ค้นหา" />
                   ) : (
                     pagedRanking.map((p: any, idx: number) => (
-                      <tr key={p.personId}>
+                      <tr
+                        key={p.personId}
+                        onClick={
+                          onNavigate
+                            ? () =>
+                                onNavigate('hrAttendance', {
+                                  periodMode,
+                                  dailyDate,
+                                  monthValue,
+                                  yearValue,
+                                  fiscalYear,
+                                  customFrom,
+                                  customTo,
+                                  ...(p.departmentName ? { department: p.departmentName } : {}),
+                                })
+                            : undefined
+                        }
+                        title={onNavigate ? 'คลิกเพื่อดูรายการลงเวลาของกลุ่มงานนี้' : undefined}
+                        className={onNavigate ? 'cursor-pointer hover:bg-[var(--iw-surface-hover)]' : ''}
+                      >
                         <td className="font-mono tabular-nums font-semibold text-[var(--iw-text-secondary)]">
                           #{(rankPageSize === 'ALL' ? 0 : (rankPage - 1) * rankPageSize) + idx + 1}
                         </td>

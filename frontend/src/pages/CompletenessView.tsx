@@ -437,6 +437,11 @@ export function CompletenessView({
               unit: 'เวร',
               sublabel: `ตรวจจากบุคลากร ${metrics.totalPersonnelEvaluated} คน`,
               tone: 'brand',
+              active: gapFilter === '',
+              onClick: () => {
+                setGapFilter('');
+                setPage(1);
+              },
             },
             {
               id: 'existing',
@@ -445,6 +450,10 @@ export function CompletenessView({
               unit: 'รายการ',
               sublabel: `รอ HR ตรวจ ${metrics.pendingReviewCount} รายการ`,
               tone: 'success',
+              onClick: () => {
+                setGapFilter('');
+                setPage(1);
+              },
             },
             {
               id: 'missing-att',

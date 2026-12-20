@@ -57,7 +57,7 @@ import {
   NotificationBanner,
   PageHeader,
   ProgressDialog,
-  SlideOverDrawer,
+  CenteredModal,
   StatusBadge,
   TableEmptyState,
   TableLoadingSkeleton,
@@ -2972,10 +2972,12 @@ export function DeploymentUpdateCenter({
         }
       />
 
-      {/* History Detail Slide-Over Drawer */}
-      <SlideOverDrawer
+      {/* History Detail Centered Modal */}
+      <CenteredModal
         open={Boolean(selectedHistoryRow)}
         onClose={() => setSelectedHistoryRow(null)}
+        size="lg"
+        testId="deployment-history-detail-modal"
         kickerText="รายละเอียดประวัติการอัปเดตระบบ"
         title={
           selectedHistoryRow
@@ -3013,7 +3015,7 @@ export function DeploymentUpdateCenter({
             </div>
           </div>
         )}
-      </SlideOverDrawer>
+      </CenteredModal>
     </div>
   );
 }

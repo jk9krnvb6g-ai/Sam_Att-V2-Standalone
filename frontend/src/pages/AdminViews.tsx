@@ -44,7 +44,7 @@ import {
   SortableHeader,
   TablePaginationBar,
   NotificationBanner,
-  SlideOverDrawer,
+  CenteredModal,
   SharedModal,
   TableEmptyState,
   TableLoadingSkeleton,
@@ -1022,7 +1022,19 @@ function AdminUsersAndAuditViews({
                   </div>
                 ) : (
                   pagedUsers.map((u) => (
-                    <div key={u.id} className="p-4 space-y-2.5 bg-[var(--iw-surface)]">
+                    <div
+                      key={u.id}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => openEditUserModal(u)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          openEditUserModal(u);
+                        }
+                      }}
+                      className="p-4 space-y-2.5 bg-[var(--iw-surface)] cursor-pointer transition-colors hover:bg-[var(--iw-surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--iw-primary)]"
+                    >
                       <div className="flex items-start justify-between gap-2">
                         <div>
                           <div className="font-bold text-[15px] text-[var(--iw-text)]">{u.display_name}</div>
@@ -1055,7 +1067,11 @@ function AdminUsersAndAuditViews({
                           </div>
                         </div>
                       </div>
-                      <div className="pt-2 border-t border-[var(--iw-border)] grid grid-cols-3 gap-1.5">
+                      <div
+                        className="pt-2 border-t border-[var(--iw-border)] grid grid-cols-3 gap-1.5"
+                        onClick={(e) => e.stopPropagation()}
+                        onKeyDown={(e) => e.stopPropagation()}
+                      >
                         <button
                           type="button"
                           onClick={() => openEditUserModal(u)}
@@ -1228,6 +1244,9 @@ function AdminUsersAndAuditViews({
           title="เพิ่มบัญชีผู้ใช้งานใหม่"
           subtitle="สำหรับบุคลากรทั่วไป ระบบจะใช้รหัสบุคลากรที่ผูกไว้นี้เพื่อจำกัดให้ดูได้เฉพาะข้อมูลเวลาของตนเองเท่านั้น"
           maxWidthClass="max-w-2xl"
+          isDirty={Boolean(
+            newUsername.trim() || newDisplayName.trim() || newPassword || newPersonId
+          )}
         >
           <form onSubmit={handleCreateUser} className="space-y-6">
             {createUserError && (
@@ -1382,6 +1401,13 @@ function AdminUsersAndAuditViews({
           title={editUserTarget ? `แก้ไขบัญชี ${editUserTarget.username}` : 'แก้ไขบัญชี'}
           subtitle="ปรับระดับสิทธิ์ ชื่อที่แสดง การเชื่อมโยงรหัสบุคลากร และสถานะการใช้งาน (ป้องกันการลดสิทธิ์ผู้ดูแลระบบคนสุดท้าย)"
           maxWidthClass="max-w-xl"
+          isDirty={Boolean(
+            editUserTarget &&
+              (editDisplayName !== String(editUserTarget.display_name || '') ||
+                editRole !== (editUserTarget.role || 'GENERAL_USER') ||
+                editPersonId !== String(editUserTarget.approved_person_id || '') ||
+                editIsActive !== (Number(editUserTarget.is_active) === 1))
+          )}
         >
           <form onSubmit={handleSaveEditUser} className="space-y-4">
             {editUserError && (
@@ -2239,7 +2265,19 @@ function AdminUsersAndAuditViews({
                   </div>
                 ) : (
                   pagedLogs.map((log) => (
-                    <div key={log.id} className="p-4 space-y-2.5 bg-[var(--iw-surface)]">
+                    <div
+                      key={log.id}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => setSelectedAuditLog(log)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setSelectedAuditLog(log);
+                        }
+                      }}
+                      className="p-4 space-y-2.5 bg-[var(--iw-surface)] cursor-pointer transition-colors hover:bg-[var(--iw-surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--iw-primary)]"
+                    >
                       <div className="flex items-start justify-between gap-2">
                         <div>
                           <div className="font-bold text-[14.5px] text-[var(--iw-primary-deep)]">
@@ -2284,7 +2322,10 @@ function AdminUsersAndAuditViews({
                       </div>
                       <button
                         type="button"
-                        onClick={() => setSelectedAuditLog(log)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelectedAuditLog(log);
+                        }}
                         className="ent-btn-secondary w-full"
                       >
                         <PanelRightOpen className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
@@ -2405,9 +2446,11 @@ function AdminUsersAndAuditViews({
           />
         </div>
 
-        <SlideOverDrawer
+        <CenteredModal
           open={Boolean(selectedAuditLog)}
           onClose={() => setSelectedAuditLog(null)}
+          size="lg"
+          testId="audit-log-detail-modal"
           kickerText="รายละเอียดบันทึกการตรวจสอบระบบ"
           title={selectedAuditLog ? getAuditActionThaiLabel(selectedAuditLog.action) : ''}
           subtitle={
@@ -2461,7 +2504,7 @@ function AdminUsersAndAuditViews({
               </div>
             );
           })()}
-        </SlideOverDrawer>
+        </CenteredModal>
       </div>
     );
   }

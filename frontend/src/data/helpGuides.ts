@@ -865,7 +865,7 @@ export const HELP_GUIDES: Record<GuideContextKey, HelpGuideEntry> = {
     steps: [
       {
         title: 'เลือกช่วงเวลาที่ต้องการตรวจสอบ',
-        detail: 'เลือกมุมมอง รายวัน / รายเดือน / รายปี / กำหนดช่วงวันที่ จากแถบ PeriodFilterBar ด้านบน',
+        detail: 'เลือกมุมมอง รายวัน / รายเดือน / ปีงบประมาณ / กำหนดช่วงวันที่ จากแถบ PeriodFilterBar ด้านบน',
         uiLocation: 'แถบ "มุมมองช่วงเวลา" ด้านบนหน้าจอ',
       },
       {
@@ -1354,7 +1354,7 @@ export const HELP_GUIDES: Record<GuideContextKey, HelpGuideEntry> = {
       },
       {
         title: 'เรียงลำดับและเปิดดูรายละเอียดเหตุการณ์',
-        detail: 'คลิกหัวคอลัมน์เพื่อจัดเรียงตามเวลาหรือผู้กระทำ และกดปุ่มดูรายละเอียดเพื่อเปิดแผงด้านข้าง (SlideOverDrawer) อ่านข้อมูล Metadata และ IP Address ที่เกี่ยวข้อง',
+        detail: 'คลิกหัวคอลัมน์เพื่อจัดเรียงตามเวลาหรือผู้กระทำ และกดปุ่มดูรายละเอียดเพื่อเปิดหน้าต่างรายละเอียด (Centered Modal) อ่านข้อมูล Metadata และ IP Address ที่เกี่ยวข้อง',
         uiLocation: 'ตารางประวัติการใช้งานและปุ่มดูรายละเอียดท้ายแถว',
       },
     ],

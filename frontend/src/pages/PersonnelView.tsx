@@ -39,7 +39,7 @@ import {
   ConfirmDialog,
   ProgressDialog,
   SharedModal,
-  SlideOverDrawer,
+  CenteredModal,
   RequiredMark,
   SearchableComboBox,
   type PageSizeOption,
@@ -874,8 +874,16 @@ export function PersonnelView({
               pagedItems.map((p) => (
                 <div
                   key={p.person_id}
+                  role="button"
+                  tabIndex={0}
                   onClick={() => setSelectedPersonnel(p)}
-                  className="p-4 space-y-2.5 bg-[var(--iw-surface)] cursor-pointer hover:bg-[var(--iw-surface-hover)]"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setSelectedPersonnel(p);
+                    }
+                  }}
+                  className="p-4 space-y-2.5 bg-[var(--iw-surface)] cursor-pointer transition-colors hover:bg-[var(--iw-surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--iw-primary)]"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div>
@@ -1420,6 +1428,15 @@ export function PersonnelView({
               : 'ปรับวันที่มีผลย้อนหลัง'
           }
           maxWidthClass="max-w-2xl"
+          isDirty={Boolean(
+            retroMappingTarget &&
+              (retroEffectiveFrom !==
+                String(retroMappingTarget.effective_from || '').slice(0, 10) ||
+                retroEffectiveTo !==
+                  String(retroMappingTarget.effective_to || '').slice(0, 10) ||
+                retroReason.trim() ||
+                retroPassword)
+          )}
         >
           {retroMappingTarget && (
             <div className="space-y-4">
@@ -1810,10 +1827,13 @@ export function PersonnelView({
         </SharedModal>
       )}
 
-      {/* Read-Only Personnel Detail Inspector Drawer (Phase 2) */}
-      <SlideOverDrawer
+      {/* Read-Only Personnel Detail Inspector Modal */}
+      <CenteredModal
         open={Boolean(selectedPersonnel)}
         onClose={() => setSelectedPersonnel(null)}
+        size="md"
+        hideDefaultCloseButton
+        testId="personnel-inspector-modal"
         title={selectedPersonnel?.full_name || 'ข้อมูลบุคลากร'}
         subtitle="ข้อมูลทะเบียนบุคลากรแบบอ่านอย่างเดียว (ซิงก์จาก HOSOffice · ห้ามแก้ไขต้นทางจากหน้านี้)"
         footer={
@@ -1916,7 +1936,7 @@ export function PersonnelView({
             </dl>
           </div>
         )}
-      </SlideOverDrawer>
+      </CenteredModal>
     </div>
   );
 }

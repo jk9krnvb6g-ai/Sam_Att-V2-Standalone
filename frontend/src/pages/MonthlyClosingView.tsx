@@ -296,6 +296,7 @@ export function MonthlyClosingView({
               unit: 'เวร',
               sublabel: `ผลลงเวลา ${summary.totalAttendanceRecords} รายการ`,
               tone: 'brand',
+              onClick: onNavigate ? () => onNavigate('hrAttendance') : undefined,
             },
             {
               id: 'complete',
@@ -304,6 +305,7 @@ export function MonthlyClosingView({
               unit: 'รายการ',
               sublabel: `รับรองผล HR แล้ว ${summary.approvedCount} รายการ`,
               tone: 'success',
+              onClick: onNavigate ? () => onNavigate('hrAttendance') : undefined,
             },
             {
               id: 'late-missing',
@@ -313,6 +315,7 @@ export function MonthlyClosingView({
               sublabel: `สาย ${summary.lateCount} · ขาด ${summary.noScanCount + summary.missingScanCount}`,
               tone:
                 summary.noScanCount + summary.missingScanCount > 0 ? 'warning' : 'default',
+              onClick: onNavigate ? () => onNavigate('hrAttendance') : undefined,
             },
             {
               id: 'blocking',
@@ -321,6 +324,11 @@ export function MonthlyClosingView({
               unit: 'รายการ',
               sublabel: blockingIssues.length === 0 ? 'ผ่านเกณฑ์พร้อมปิดรอบ' : 'ต้องแก้ก่อนปิดรอบ',
               tone: readiness.blockingIssuesCount > 0 ? 'danger' : 'success',
+              onClick: () => {
+                document
+                  .getElementById('closing-blocking-panel')
+                  ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              },
             },
             {
               id: 'warnings',
@@ -329,13 +337,18 @@ export function MonthlyClosingView({
               unit: 'รายการ',
               sublabel: `สแกนเข้าหลังปิด ${summary.lateScanReviewRequiredCount} รายการ`,
               tone: readiness.warningsCount > 0 ? 'warning' : 'success',
+              onClick: () => {
+                document
+                  .getElementById('closing-blocking-panel')
+                  ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              },
             },
           ]}
         />
       )}
 
       {/* Blocking Issues vs Warnings Panels */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+      <div id="closing-blocking-panel" className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         <section className="his-surface overflow-hidden flex flex-col">
           <div className="px-5 py-4 border-b border-[var(--iw-border)] flex items-center justify-between gap-2">
             <SectionHeader
@@ -481,6 +494,7 @@ export function MonthlyClosingView({
         title={`ปิดรอบเดือน ${selectedYm} และล็อกรายการลงเวลา`}
         subtitle="เมื่อปิดรอบแล้ว ข้อมูลในเดือนนี้จะถูกล็อกไม่ให้แก้ไขวันหยุด หมายเหตุ ผลตรวจ HR หรือ Reprocess ทับ (ไม่มีการส่งข้อมูลเข้า HOSOffice โดยอัตโนมัติ)"
         maxWidthClass="max-w-lg"
+        isDirty={Boolean(closeNote.trim())}
       >
         <form onSubmit={handleConfirmClosePeriod} className="space-y-4">
           <div>
@@ -522,6 +536,7 @@ export function MonthlyClosingView({
         title={`เปิดรอบเดือน ${selectedYm} ใหม่ (Reopen)`}
         subtitle="คำเตือน: รายงานหรือตัวเลขสรุปของเดือนนี้ที่ส่งออกไว้ก่อนหน้าอาจเปลี่ยนแปลงได้หลังเปิดรอบและแก้ไขข้อมูล"
         maxWidthClass="max-w-lg"
+        isDirty={Boolean(reopenReason.trim())}
       >
         <form onSubmit={handleConfirmReopenPeriod} className="space-y-4">
           <div>

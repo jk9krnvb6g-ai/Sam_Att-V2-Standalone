@@ -25,7 +25,7 @@ import {
   TabBar,
   StatusBadge,
   PeriodFilterBar,
-  SlideOverDrawer,
+  CenteredModal,
   SortableHeader,
   TablePaginationBar,
   TableEmptyState,
@@ -100,8 +100,10 @@ export function MyAttendanceView({
   const [rawPage, setRawPage] = useState(1);
   const [rawPageSize, setRawPageSize] = useState<PageSizeOption>(25);
 
-  // Slide-Over Detail Drawer for inspecting a single shift & its raw scan trace
+  // Detail Modals for inspecting attendance evidence, assigned shifts, and raw scans
   const [selectedRowModal, setSelectedRowModal] = useState<any | null>(null);
+  const [selectedShiftModal, setSelectedShiftModal] = useState<any | null>(null);
+  const [selectedRawScanModal, setSelectedRawScanModal] = useState<any | null>(null);
   const [exportingOwnExcel, setExportingOwnExcel] = useState(false);
   const toast = useToast();
 
@@ -641,7 +643,19 @@ export function MyAttendanceView({
                   (n: any) => n.attendance_id === row.id
                 );
                 return (
-                  <div key={row.id} className="p-4 space-y-3 bg-[var(--iw-surface)]">
+                  <div
+                    key={row.id}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => setSelectedRowModal({ row, rowNotes })}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSelectedRowModal({ row, rowNotes });
+                      }
+                    }}
+                    className="p-4 space-y-3 bg-[var(--iw-surface)] cursor-pointer transition-colors hover:bg-[var(--iw-surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--iw-primary)]"
+                  >
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <WorkDateHolidayCell
@@ -704,7 +718,10 @@ export function MyAttendanceView({
 
                     <button
                       type="button"
-                      onClick={() => setSelectedRowModal({ row, rowNotes })}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelectedRowModal({ row, rowNotes });
+                      }}
                       className="ent-btn-secondary w-full"
                     >
                       <PanelRightOpen className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
@@ -991,7 +1008,19 @@ export function MyAttendanceView({
                   </div>
                 ) : (
                   pagedShifts.map((s) => (
-                    <div key={s.id} className="p-4 space-y-2 bg-[var(--iw-surface)]">
+                    <div
+                      key={s.id}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => setSelectedShiftModal(s)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setSelectedShiftModal(s);
+                        }
+                      }}
+                      className="p-4 space-y-2 bg-[var(--iw-surface)] cursor-pointer transition-colors hover:bg-[var(--iw-surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--iw-primary)]"
+                    >
                       <div className="flex items-center justify-between">
                         <WorkDateHolidayCell
                           workDate={s.work_date}
@@ -1117,7 +1146,19 @@ export function MyAttendanceView({
               </div>
             ) : (
               pagedRawScans.map((r) => (
-                <div key={r.id} className="p-4 space-y-2 bg-[var(--iw-surface)]">
+                <div
+                  key={r.id}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => setSelectedRawScanModal(r)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setSelectedRawScanModal(r);
+                    }
+                  }}
+                  className="p-4 space-y-2 bg-[var(--iw-surface)] cursor-pointer transition-colors hover:bg-[var(--iw-surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--iw-primary)]"
+                >
                   <div className="flex items-center justify-between">
                     <span className="font-bold text-[14.5px] text-[var(--iw-text)]">
                       {formatThaiDateTime(r.canonical_bkk_time)}
@@ -1221,10 +1262,12 @@ export function MyAttendanceView({
         </div>
       )}
 
-      {/* Personal Shift & Raw Scan Evidence Drawer */}
-      <SlideOverDrawer
+      {/* Personal Shift & Raw Scan Evidence Modal */}
+      <CenteredModal
         open={Boolean(selectedRowModal)}
         onClose={() => setSelectedRowModal(null)}
+        size="md"
+        testId="my-attendance-evidence-modal"
         kickerText="หลักฐานการลงเวลาปฏิบัติงานส่วนบุคคล"
         title={
           selectedRowModal
@@ -1318,7 +1361,85 @@ export function MyAttendanceView({
             )}
           </div>
         )}
-      </SlideOverDrawer>
+      </CenteredModal>
+
+      {/* Personal Shift Detail Modal */}
+      <CenteredModal
+        open={Boolean(selectedShiftModal)}
+        onClose={() => setSelectedShiftModal(null)}
+        size="sm"
+        testId="my-shift-detail-modal"
+        kickerText="รายละเอียดตารางเวรที่ได้รับมอบหมาย"
+        title={selectedShiftModal ? `วันที่ ${formatThaiDate(selectedShiftModal.work_date)}` : ''}
+        subtitle={
+          selectedShiftModal
+            ? `${selectedShiftModal.snapshot_shift_code} · ${selectedShiftModal.snapshot_shift_name}`
+            : ''
+        }
+      >
+        {selectedShiftModal && (
+          <dl className="his-surface divide-y divide-[var(--iw-border)] text-[13.5px]">
+            <div className="p-3.5 flex justify-between gap-4">
+              <dt className="text-[var(--iw-text-muted)]">เวลาเข้า–ออกเวร</dt>
+              <dd className="font-mono font-bold text-[var(--iw-text)] tabular-nums">
+                {selectedShiftModal.snapshot_start_time}–{selectedShiftModal.snapshot_end_time} น.
+              </dd>
+            </div>
+            <div className="p-3.5 flex justify-between gap-4">
+              <dt className="text-[var(--iw-text-muted)]">ผ่อนผันสาย</dt>
+              <dd className="font-mono font-semibold text-[var(--iw-success-fg)] tabular-nums">
+                {selectedShiftModal.snapshot_grace_minutes} นาที
+              </dd>
+            </div>
+            <div className="p-3.5 flex justify-between gap-4">
+              <dt className="text-[var(--iw-text-muted)]">เวลาตัดรอบวัน</dt>
+              <dd className="font-mono text-[var(--iw-text)] tabular-nums">
+                {selectedShiftModal.snapshot_cutoff_time || '—'}
+              </dd>
+            </div>
+          </dl>
+        )}
+      </CenteredModal>
+
+      {/* Personal Raw Scan Detail Modal */}
+      <CenteredModal
+        open={Boolean(selectedRawScanModal)}
+        onClose={() => setSelectedRawScanModal(null)}
+        size="sm"
+        testId="my-raw-scan-detail-modal"
+        kickerText="หลักฐานการสแกนนิ้วส่วนบุคคล"
+        title={
+          selectedRawScanModal
+            ? formatThaiDateTime(selectedRawScanModal.canonical_bkk_time)
+            : ''
+        }
+        subtitle={selectedRawScanModal ? `เครื่องสแกน #${selectedRawScanModal.machine_no}` : ''}
+      >
+        {selectedRawScanModal && (
+          <dl className="his-surface divide-y divide-[var(--iw-border)] text-[13.5px]">
+            <div className="p-3.5 flex justify-between gap-4">
+              <dt className="text-[var(--iw-text-muted)]">รหัสสแกน (Enroll)</dt>
+              <dd className="font-mono font-bold text-[var(--iw-primary-deep)] tabular-nums">
+                {selectedRawScanModal.enroll_number}
+              </dd>
+            </div>
+            <div className="p-3.5 flex justify-between gap-4">
+              <dt className="text-[var(--iw-text-muted)]">โหมดการสแกน</dt>
+              <dd className="text-[var(--iw-text)]">
+                {selectedRawScanModal.in_out_mode === 0
+                  ? 'สแกนเข้างาน (โหมด 0)'
+                  : 'สแกนออกงาน (โหมด 1)'}
+              </dd>
+            </div>
+            <div className="p-3.5 flex justify-between gap-4">
+              <dt className="text-[var(--iw-text-muted)]">สถานะการจับคู่เวร</dt>
+              <dd className="font-mono text-[var(--iw-text)]">
+                {selectedRawScanModal.usage_role || 'สแกนเพิ่มเติม'}
+              </dd>
+            </div>
+          </dl>
+        )}
+      </CenteredModal>
     </div>
   );
 }

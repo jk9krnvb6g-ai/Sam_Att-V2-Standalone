@@ -1284,12 +1284,35 @@ export function ReportsView({
                 ? s.value.toLocaleString('th-TH', { maximumFractionDigits: 2 })
                 : s.value;
 
+            const resolveTargetReportType = (): string | undefined => {
+              if (userRole === 'GENERAL_USER') return undefined;
+              const label = String(s.metric || '');
+              if (label.includes('สาย')) return 'LATENESS';
+              if (label.includes('ออกก่อน')) return 'EARLY_CHECKOUT';
+              if (label.includes('ไม่สแกน') || label.includes('ขาด')) return 'MISSING_SCANS';
+              if (label.includes('ระหว่างกะ') || label.includes('กำลังปฏิบัติงาน')) {
+                return 'IN_PROGRESS_TODAY';
+              }
+              if (label.includes('วันหยุด')) return 'HOLIDAY_WORK';
+              if (label.includes('ลาครึ่งวัน')) return 'HALF_DAY_LEAVE';
+              return 'DAILY_ATTENDANCE';
+            };
+            const targetReportType = resolveTargetReportType();
+
             return {
               id: `summary-${idx}`,
               label: s.metric,
               value: formattedVal,
               unit: s.unit,
               tone,
+              active: targetReportType ? reportType === targetReportType : false,
+              onClick: targetReportType
+                ? () => {
+                    setReportType(targetReportType);
+                    setSortColIdx(null);
+                    setPage(1);
+                  }
+                : undefined,
               icon:
                 tone === 'danger' || tone === 'warning' ? (
                   <AlertTriangle className={`w-4 h-4 ${iconColorClass}`} />

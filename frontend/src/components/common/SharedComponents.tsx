@@ -598,13 +598,84 @@ export function TableLoadingSkeleton({
   );
 }
 
+export type ModalSize = 'sm' | 'md' | 'lg' | 'xl';
+
+const MODAL_SIZE_MAP: Record<ModalSize, string> = {
+  sm: 'max-w-[460px]',
+  md: 'max-w-[740px]',
+  lg: 'max-w-[min(1120px,94vw)]',
+  xl: 'max-w-[95vw]',
+};
+
+const activeModalStack: symbol[] = [];
+const modalStackListeners = new Set<() => void>();
+let modalBodyScrollLockCount = 0;
+let savedBodyOverflow = '';
+
+function notifyModalStackChanged() {
+  modalStackListeners.forEach((fn) => fn());
+}
+
+function useModalStackSlot(open: boolean): { zIndex: number; isTopmost: boolean } {
+  const tokenRef = useRef<symbol | null>(null);
+  if (!tokenRef.current) {
+    tokenRef.current = Symbol('sam-att-modal');
+  }
+  const [, setVersion] = useState(0);
+
+  useEffect(() => {
+    const listener = () => setVersion((v) => v + 1);
+    modalStackListeners.add(listener);
+    return () => {
+      modalStackListeners.delete(listener);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!open || typeof document === 'undefined') return;
+    const token = tokenRef.current!;
+
+    if (modalBodyScrollLockCount === 0) {
+      savedBodyOverflow = document.body.style.overflow;
+      document.body.style.overflow = 'hidden';
+    }
+    modalBodyScrollLockCount += 1;
+
+    if (!activeModalStack.includes(token)) {
+      activeModalStack.push(token);
+      notifyModalStackChanged();
+    }
+
+    return () => {
+      modalBodyScrollLockCount = Math.max(0, modalBodyScrollLockCount - 1);
+      if (modalBodyScrollLockCount === 0) {
+        document.body.style.overflow = savedBodyOverflow;
+      }
+      const idx = activeModalStack.indexOf(token);
+      if (idx !== -1) {
+        activeModalStack.splice(idx, 1);
+        notifyModalStackChanged();
+      }
+    };
+  }, [open]);
+
+  const idx = open ? activeModalStack.indexOf(tokenRef.current!) : -1;
+  const effectiveIdx = idx >= 0 ? idx : 0;
+  return {
+    zIndex: 50 + effectiveIdx * 10,
+    isTopmost: idx === -1 ? true : idx === activeModalStack.length - 1,
+  };
+}
+
 export interface SharedModalProps {
   open: boolean;
   onClose: () => void;
   title: string;
   subtitle?: string;
   kickerText?: string;
+  size?: ModalSize;
   maxWidthClass?: string;
+  maxHeightClass?: string;
   children: React.ReactNode;
   footer?: React.ReactNode;
   footerHint?: string;
@@ -612,7 +683,12 @@ export interface SharedModalProps {
   hideFooter?: boolean;
   disableEscapeClose?: boolean;
   closeOnBackdrop?: boolean;
+  closeLabel?: string;
+  isDirty?: boolean;
+  dirtyWarningTitle?: string;
+  dirtyWarningMessage?: string;
   overlayClassName?: string;
+  testId?: string;
 }
 
 export function SharedModal({
@@ -621,7 +697,9 @@ export function SharedModal({
   title,
   subtitle,
   kickerText,
-  maxWidthClass = 'max-w-4xl',
+  size,
+  maxWidthClass,
+  maxHeightClass = 'max-h-[100dvh] sm:max-h-[90dvh]',
   children,
   footer,
   footerHint,
@@ -629,48 +707,138 @@ export function SharedModal({
   hideFooter = false,
   disableEscapeClose = false,
   closeOnBackdrop = true,
-  overlayClassName = 'bg-black/45 backdrop-blur-[1px]',
+  closeLabel = 'ปิดหน้าต่าง',
+  isDirty = false,
+  dirtyWarningTitle = 'มีการแก้ไขข้อมูลที่ยังไม่ได้บันทึก',
+  dirtyWarningMessage = 'หากปิดหน้าต่างตอนนี้ ข้อมูลที่แก้ไขค้างไว้จะไม่ถูกบันทึก ต้องการละทิ้งการเปลี่ยนแปลงและปิดหน้าต่างหรือไม่?',
+  overlayClassName = 'bg-slate-950/50 backdrop-blur-[1px]',
+  testId,
 }: SharedModalProps) {
+  const titleId = useId();
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
+  const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
+  const { zIndex, isTopmost } = useModalStackSlot(open);
+  const resolvedWidthClass = maxWidthClass ?? (size ? MODAL_SIZE_MAP[size] : 'max-w-4xl');
+
+  const requestClose = useCallback(() => {
+    if (disableEscapeClose) return;
+    if (isDirty) {
+      setConfirmDiscardOpen(true);
+      return;
+    }
+    setConfirmDiscardOpen(false);
+    onClose();
+  }, [disableEscapeClose, isDirty, onClose]);
+
+  const confirmDiscardAndClose = useCallback(() => {
+    if (disableEscapeClose) return;
+    setConfirmDiscardOpen(false);
+    onClose();
+  }, [disableEscapeClose, onClose]);
+
+  useEffect(() => {
+    if (open && !wasOpenRef.current) {
+      wasOpenRef.current = true;
+      setConfirmDiscardOpen(false);
+      previousFocusRef.current =
+        typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
+
+      const timer = window.setTimeout(() => {
+        const focusables = collectFocusableElements(dialogRef.current);
+        if (focusables.length > 0) {
+          focusables[0].focus?.();
+        } else {
+          dialogRef.current?.focus?.();
+        }
+      }, 0);
+
+      return () => window.clearTimeout(timer);
+    }
+
+    if (!open && wasOpenRef.current) {
+      wasOpenRef.current = false;
+      setConfirmDiscardOpen(false);
+      const prev = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (prev && typeof prev.focus === 'function') {
+        prev.focus();
+      }
+    }
+  }, [open]);
+
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (!isTopmost) return;
       if (e.key === 'Escape' && !disableEscapeClose) {
         e.preventDefault();
-        onClose();
+        if (confirmDiscardOpen) {
+          setConfirmDiscardOpen(false);
+        } else {
+          requestClose();
+        }
+        return;
+      }
+
+      if (e.key === 'Tab') {
+        const focusables = collectFocusableElements(dialogRef.current);
+        if (focusables.length === 0) {
+          e.preventDefault();
+          dialogRef.current?.focus?.();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement as HTMLElement | null;
+        const activeIndex = active ? focusables.indexOf(active) : -1;
+
+        if (e.shiftKey) {
+          if (activeIndex <= 0) {
+            e.preventDefault();
+            last.focus?.();
+          }
+        } else if (activeIndex === -1 || activeIndex >= focusables.length - 1) {
+          e.preventDefault();
+          first.focus?.();
+        }
       }
     };
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
     window.addEventListener('keydown', handleKeyDown);
     return () => {
-      document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [open, onClose, disableEscapeClose]);
+  }, [open, isTopmost, disableEscapeClose, confirmDiscardOpen, requestClose]);
 
   if (!open) return null;
 
   return (
     <div
-      className={`fixed inset-0 z-50 ${overlayClassName} flex items-end sm:items-center justify-center p-0 sm:p-4`}
+      style={{ zIndex }}
+      data-testid={testId ? `${testId}-backdrop` : undefined}
+      className={`fixed inset-0 ${overlayClassName} flex items-center justify-center p-0 sm:p-4`}
       onClick={() => {
-        if (closeOnBackdrop) onClose();
+        if (closeOnBackdrop) requestClose();
       }}
       role="dialog"
       aria-modal="true"
-      aria-labelledby="shared-modal-title"
+      aria-labelledby={titleId}
     >
       <div
-        className={`bg-[var(--iw-surface)] border border-[var(--iw-border)] w-full ${maxWidthClass} max-h-[92vh] sm:max-h-[90vh] sm:rounded-xl rounded-t-2xl shadow-xl flex flex-col overflow-hidden text-[var(--iw-text)]`}
+        ref={dialogRef}
+        tabIndex={-1}
+        data-testid={testId}
+        className={`bg-[var(--iw-surface)] border border-[var(--iw-border)] w-full ${resolvedWidthClass} ${maxHeightClass} max-sm:h-[100dvh] max-sm:max-h-[100dvh] max-sm:rounded-none sm:rounded-xl shadow-2xl flex flex-col overflow-hidden outline-none text-[var(--iw-text)]`}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-4 sm:px-6 py-4 bg-[var(--iw-surface-2)] border-b border-[var(--iw-border)] flex items-start justify-between gap-3 shrink-0">
+        <header className="px-4 sm:px-6 py-4 bg-[var(--iw-surface-2)] border-b border-[var(--iw-border)] flex items-start justify-between gap-3 shrink-0">
           <div className="space-y-1 min-w-0">
             {kickerText && (
               <div className="text-[12px] font-semibold text-[var(--iw-primary)]">{kickerText}</div>
             )}
             <h3
-              id="shared-modal-title"
+              id={titleId}
               className="text-[17px] sm:text-[18px] font-bold text-[var(--iw-text)] tracking-tight"
             >
               {title}
@@ -679,36 +847,69 @@ export function SharedModal({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={requestClose}
             disabled={disableEscapeClose}
             className="p-2 rounded-lg text-[var(--iw-text-secondary)] hover:text-[var(--iw-text)] hover:bg-[var(--iw-primary-soft)] disabled:opacity-40 transition-colors shrink-0 cursor-pointer"
             title="ปิดหน้าต่าง (Esc)"
             aria-label="ปิดหน้าต่าง"
           >
-            <X className="w-5 h-5" />
+            <X className="w-5 h-5" aria-hidden="true" />
           </button>
-        </div>
+        </header>
+
+        {confirmDiscardOpen && (
+          <div
+            role="alertdialog"
+            aria-modal="false"
+            className="px-4 sm:px-6 py-3 bg-[var(--iw-warning-soft)] border-b border-[var(--iw-warning)]/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0"
+          >
+            <div className="flex items-start gap-2.5 text-[13px] text-[var(--iw-text)]">
+              <AlertTriangle className="w-4.5 h-4.5 text-[var(--iw-warning-fg)] shrink-0 mt-0.5" aria-hidden="true" />
+              <div>
+                <div className="font-bold text-[var(--iw-warning-fg)]">{dirtyWarningTitle}</div>
+                <div className="text-[12.5px] text-[var(--iw-text-secondary)]">{dirtyWarningMessage}</div>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setConfirmDiscardOpen(false)}
+                className="ent-btn-secondary h-8 px-3 text-[12.5px]"
+              >
+                กลับไปแก้ไขต่อ
+              </button>
+              <button
+                type="button"
+                onClick={confirmDiscardAndClose}
+                className="ent-btn-danger h-8 px-3 text-[12.5px]"
+              >
+                ละทิ้งการเปลี่ยนแปลงและปิด
+              </button>
+            </div>
+          </div>
+        )}
 
         <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-5 text-[14px]">{children}</div>
 
         {!hideFooter && (
-          <div className="px-4 sm:px-6 py-3.5 bg-[var(--iw-surface-2)] border-t border-[var(--iw-border)] flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 shrink-0">
+          <footer className="px-4 sm:px-6 py-3.5 bg-[var(--iw-surface-2)] border-t border-[var(--iw-border)] flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 shrink-0">
             <span className="hidden sm:inline text-[12.5px] text-[var(--iw-text-secondary)]">
-              {footerHint ?? 'กดปุ่ม Esc เพื่อปิดหน้าต่าง'}
+              {footerHint ?? 'กดปุ่ม Esc เพื่อปิดหน้าต่าง · Tab เพื่อสลับช่องข้อมูล'}
             </span>
             <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center gap-2.5 w-full sm:w-auto sm:ml-auto">
               {footer}
               {!hideDefaultCloseButton && (
                 <button
                   type="button"
-                  onClick={onClose}
+                  disabled={disableEscapeClose}
+                  onClick={requestClose}
                   className="ent-btn-secondary w-full sm:w-auto"
                 >
-                  ปิดหน้าต่าง
+                  {closeLabel}
                 </button>
               )}
             </div>
-          </div>
+          </footer>
         )}
       </div>
     </div>
@@ -760,6 +961,7 @@ export interface CenteredModalProps {
   title: string;
   subtitle?: string;
   kickerText?: string;
+  size?: ModalSize;
   maxWidthClass?: string;
   maxHeightClass?: string;
   children: React.ReactNode;
@@ -780,8 +982,9 @@ export function CenteredModal({
   title,
   subtitle,
   kickerText,
-  maxWidthClass = 'max-w-[min(1160px,95vw)]',
-  maxHeightClass = 'max-h-[90dvh]',
+  size = 'lg',
+  maxWidthClass,
+  maxHeightClass = 'max-h-[100dvh] sm:max-h-[90dvh]',
   children,
   footer,
   footerHint,
@@ -798,6 +1001,8 @@ export function CenteredModal({
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
   const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
+  const { zIndex, isTopmost } = useModalStackSlot(open);
+  const resolvedMaxWidth = maxWidthClass ?? MODAL_SIZE_MAP[size] ?? 'max-w-[min(1160px,95vw)]';
 
   const requestClose = useCallback(() => {
     if (disableClose) return;
@@ -847,10 +1052,9 @@ export function CenteredModal({
 
   useEffect(() => {
     if (!open) return;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (!isTopmost) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         if (confirmDiscardOpen) {
@@ -889,17 +1093,17 @@ export function CenteredModal({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => {
-      document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [open, confirmDiscardOpen, requestClose]);
+  }, [open, isTopmost, confirmDiscardOpen, requestClose]);
 
   if (!open) return null;
 
   return (
     <div
+      style={{ zIndex }}
       data-testid={`${testId}-backdrop`}
-      className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[1px] flex items-center justify-center p-2 sm:p-5"
+      className="fixed inset-0 bg-slate-950/50 backdrop-blur-[1px] flex items-center justify-center p-0 sm:p-5"
       onClick={requestClose}
     >
       <div
@@ -909,7 +1113,7 @@ export function CenteredModal({
         aria-labelledby={titleId}
         tabIndex={-1}
         data-testid={testId}
-        className={`bg-[var(--iw-surface)] border border-[var(--iw-border)] w-full ${maxWidthClass} ${maxHeightClass} rounded-xl shadow-2xl flex flex-col overflow-hidden outline-none text-[var(--iw-text)]`}
+        className={`bg-[var(--iw-surface)] border border-[var(--iw-border)] w-full ${resolvedMaxWidth} ${maxHeightClass} max-sm:h-[100dvh] max-sm:max-h-[100dvh] max-sm:rounded-none sm:rounded-xl shadow-2xl flex flex-col overflow-hidden outline-none text-[var(--iw-text)]`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Sticky Header */}
@@ -993,9 +1197,9 @@ export function CenteredModal({
         {/* Sticky Footer */}
         <footer
           data-testid={`${testId}-footer`}
-          className="px-4 sm:px-6 py-3.5 bg-[var(--bg-canvas)] border-t border-[var(--border-subtle)] flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 shrink-0"
+          className="px-4 sm:px-6 py-3.5 bg-[var(--iw-surface-2)] border-t border-[var(--iw-border)] flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 shrink-0"
         >
-          <span className="hidden sm:inline text-[12.5px] text-[var(--text-secondary)]">
+          <span className="hidden sm:inline text-[12.5px] text-[var(--iw-text-secondary)]">
             {footerHint ?? 'กดปุ่ม Esc เพื่อปิดหน้าต่าง · Tab เพื่อสลับช่องข้อมูล'}
           </span>
           <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center gap-2.5 w-full sm:w-auto sm:ml-auto">
@@ -1018,6 +1222,10 @@ export function CenteredModal({
   );
 }
 
+/**
+ * Backward-compatible export: routes any legacy SlideOverDrawer consumer
+ * to the unified CenteredModal standard (REQ-07).
+ */
 export function SlideOverDrawer({
   open,
   onClose,
@@ -1026,6 +1234,8 @@ export function SlideOverDrawer({
   kickerText,
   children,
   footer,
+  size = 'lg',
+  testId = 'detail-centered-modal',
 }: {
   open: boolean;
   onClose: () => void;
@@ -1034,78 +1244,22 @@ export function SlideOverDrawer({
   kickerText?: string;
   children: React.ReactNode;
   footer?: React.ReactNode;
+  size?: ModalSize;
+  testId?: string;
 }) {
-  useEffect(() => {
-    if (!open) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.body.style.overflow = prevOverflow;
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [open, onClose]);
-
-  if (!open) return null;
-
   return (
-    <div
-      className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-xs flex justify-end"
-      onClick={onClose}
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="slide-drawer-title"
+    <CenteredModal
+      open={open}
+      onClose={onClose}
+      title={title}
+      subtitle={subtitle}
+      kickerText={kickerText}
+      size={size}
+      footer={footer}
+      testId={testId}
     >
-      <div
-        className="bg-[var(--iw-surface)] border-l border-[var(--iw-border)] w-full max-w-xl h-full shadow-xl flex flex-col overflow-hidden text-[var(--iw-text)]"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="px-4 sm:px-6 py-4 bg-[var(--iw-surface-2)] border-b border-[var(--iw-border)] flex items-start justify-between gap-3 shrink-0">
-          <div className="space-y-1 min-w-0">
-            {kickerText && (
-              <div className="text-[12px] font-semibold text-[var(--iw-primary)]">{kickerText}</div>
-            )}
-            <h3
-              id="slide-drawer-title"
-              className="text-[17.5px] sm:text-[18.5px] font-bold text-[var(--iw-text)] tracking-tight"
-            >
-              {title}
-            </h3>
-            {subtitle && <p className="text-[13px] text-[var(--iw-text-secondary)]">{subtitle}</p>}
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-2 rounded-lg text-[var(--iw-text-secondary)] hover:text-[var(--iw-text)] hover:bg-[var(--iw-primary-soft)] transition-colors shrink-0 cursor-pointer"
-            title="ปิดแผงรายละเอียด (Esc)"
-            aria-label="ปิดแผงรายละเอียด"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-
-        <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-5 text-[14px]">{children}</div>
-
-        <div className="px-4 sm:px-6 py-3.5 bg-[var(--iw-surface-2)] border-t border-[var(--iw-border)] flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 shrink-0">
-          <span className="hidden sm:inline text-[12.5px] text-[var(--iw-text-secondary)]">
-            กดปุ่ม Esc เพื่อปิดแผงรายละเอียด
-          </span>
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full sm:w-auto sm:ml-auto">
-            {footer}
-            <button
-              type="button"
-              onClick={onClose}
-              className="ent-btn-secondary w-full sm:w-auto"
-            >
-              ปิดแผงนี้
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>
+      {children}
+    </CenteredModal>
   );
 }
 
@@ -1331,7 +1485,6 @@ export function PeriodFilterBar({
     { key: 'DAILY', label: 'รายวัน' },
     { key: 'MONTHLY', label: 'รายเดือน' },
     { key: 'FISCAL_YEAR', label: 'ปีงบประมาณ' },
-    { key: 'YEARLY', label: 'รายปี' },
     { key: 'CUSTOM', label: 'กำหนดช่วงวันที่' },
   ];
 
@@ -1746,6 +1899,19 @@ export function ProgressDialog({
   details?: React.ReactNode;
   onClose: () => void;
 }) {
+  const { zIndex, isTopmost } = useModalStackSlot(open);
+  useEffect(() => {
+    if (!open || status === 'RUNNING') return;
+    const onKey = (e: KeyboardEvent) => {
+      if (isTopmost && e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, status, isTopmost, onClose]);
+
   if (!open) return null;
   const hasMeasuredPercent = typeof percent === 'number' && Number.isFinite(percent);
   const rawPercent = hasMeasuredPercent ? Math.max(0, Math.min(100, Math.round(percent))) : null;
@@ -1754,7 +1920,8 @@ export function ProgressDialog({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4"
+      style={{ zIndex }}
+      className="fixed inset-0 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="progress-dialog-title"

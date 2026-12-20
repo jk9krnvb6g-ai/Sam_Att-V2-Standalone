@@ -25,6 +25,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { type UserRole } from '../../services/api.ts';
+import { CenteredModal } from './SharedComponents.tsx';
 import { SIDEBAR_GROUPS, type NavViewKey } from '../layout/Sidebar.tsx';
 import {
   getGuideEntry,
@@ -236,22 +237,6 @@ export function ContextualHelpDrawer({
     setSelectedTaskGroupId('ALL');
   }, [open, activeTabKey, guideKey, guide.taskGroups]);
 
-  useEffect(() => {
-    if (!open) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.body.style.overflow = prevOverflow;
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [open, onClose]);
-
-  if (!open) return null;
-
   const activeTaskGroup =
     selectedTaskGroupId !== 'ALL'
       ? guide.taskGroups?.find((tg) => tg.id === selectedTaskGroupId) || null
@@ -268,48 +253,52 @@ export function ContextualHelpDrawer({
   }
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex justify-end"
-      onClick={onClose}
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="contextual-help-drawer-title"
-      data-testid="contextual-help-drawer"
-    >
-      <div
-        className="bg-[var(--iw-bg)] border-l border-[var(--iw-border)] w-full max-w-2xl h-full shadow-xl flex flex-col overflow-hidden text-[var(--iw-text)]"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="px-4 sm:px-6 py-4 bg-[var(--iw-surface)] border-b border-[var(--iw-border)] flex items-start justify-between gap-3 shrink-0">
-          <div className="space-y-1 min-w-0">
-            <div className="flex flex-wrap items-center gap-2 text-[12.5px] font-semibold text-[var(--iw-primary-deep)]">
-              <span>คู่มือการใช้งานประจำหน้า</span>
-              <span aria-hidden="true" className="text-[var(--iw-border-strong)]">·</span>
-              <span className="text-[var(--iw-primary)]">{guide.menuLabel}</span>
-            </div>
-            <h2
-              id="contextual-help-drawer-title"
-              className="text-[17.5px] sm:text-[19px] font-bold text-[var(--iw-text)] tracking-tight leading-snug"
-            >
-              {guide.title}
-            </h2>
-            <p className="text-[13px] text-[var(--iw-text-secondary)]">
-              เปิดอ่านและปิดกลับไปทำงานต่อได้ทันที ข้อมูลที่กรอกค้างไว้ในหน้าจอจะไม่สูญหาย
-            </p>
+    <CenteredModal
+      open={open}
+      onClose={onClose}
+      size="lg"
+      kickerText={`คู่มือการใช้งานประจำหน้า · ${guide.menuLabel}`}
+      title={guide.title}
+      subtitle="เปิดอ่านและปิดกลับไปทำงานต่อได้ทันที ข้อมูลที่กรอกค้างไว้ในหน้าจอจะไม่สูญหาย"
+      testId="contextual-help-drawer"
+      hideDefaultCloseButton
+      footerHint="กด Esc เพื่อปิดคู่มือและทำงานต่อ"
+      footer={
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 w-full">
+          <div className="flex flex-wrap items-center gap-2">
+            {onNavigate && canRoleAccessView('workflowGuide', userRole) && guideKey !== 'workflowGuide' && (
+              <button
+                type="button"
+                onClick={() => handleSafeNavigate('workflowGuide')}
+                className="px-3 py-2 rounded-lg text-[13px] font-semibold text-[var(--iw-primary-deep)] bg-[var(--iw-primary-soft)] hover:opacity-90 inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Compass className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>ผังขั้นตอนการทำงาน</span>
+              </button>
+            )}
+            {onNavigate && canRoleAccessView('userManual', userRole) && guideKey !== 'userManual' && (
+              <button
+                type="button"
+                onClick={() => handleSafeNavigate('userManual')}
+                className="px-3 py-2 rounded-lg text-[13px] font-semibold text-[var(--iw-primary-deep)] bg-[var(--iw-surface)] border border-[var(--iw-border)] hover:bg-[var(--iw-surface-hover)] inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <BookOpen className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>เปิดศูนย์คู่มือทั้งหมด</span>
+              </button>
+            )}
           </div>
 
           <button
             type="button"
             onClick={onClose}
-            className="p-2 rounded-lg text-[var(--iw-text-secondary)] hover:text-[var(--iw-text)] hover:bg-[var(--iw-primary-soft)] transition-colors shrink-0 cursor-pointer"
-            title="ปิดคู่มือ (Esc)"
-            aria-label="ปิดคู่มือการใช้งาน"
+            className="ent-btn-primary w-full sm:w-auto"
           >
-            <X className="w-5 h-5" />
+            ปิดคู่มือและทำงานต่อ
           </button>
         </div>
-
-        <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-5 text-[14px]">
+      }
+    >
+      <div className="space-y-5 text-[14px]">
           {guide.readinessStatus === 'CONDITIONAL' && guide.readinessNote && (
             <div className="p-3.5 rounded-xl bg-[var(--iw-warning-soft)] border border-[var(--iw-warning)]/25 text-[var(--iw-warning-fg)] flex items-start gap-2.5 text-[13px] leading-relaxed">
               <Info className="w-4.5 h-4.5 shrink-0 mt-0.5 text-[var(--iw-warning-fg)]" aria-hidden="true" />
@@ -482,41 +471,7 @@ export function ContextualHelpDrawer({
               </div>
             </div>
           )}
-        </div>
-
-        <div className="px-4 sm:px-6 py-3.5 bg-[var(--iw-surface)] border-t border-[var(--iw-border)] flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 shrink-0">
-          <div className="flex flex-wrap items-center gap-2">
-            {onNavigate && canRoleAccessView('workflowGuide', userRole) && guideKey !== 'workflowGuide' && (
-              <button
-                type="button"
-                onClick={() => handleSafeNavigate('workflowGuide')}
-                className="px-3 py-2 rounded-lg text-[13px] font-semibold text-[var(--iw-primary-deep)] bg-[var(--iw-primary-soft)] hover:opacity-90 inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Compass className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>ผังขั้นตอนการทำงาน</span>
-              </button>
-            )}
-            {onNavigate && canRoleAccessView('userManual', userRole) && guideKey !== 'userManual' && (
-              <button
-                type="button"
-                onClick={() => handleSafeNavigate('userManual')}
-                className="px-3 py-2 rounded-lg text-[13px] font-semibold text-[var(--iw-primary-deep)] bg-[var(--iw-surface)] border border-[var(--iw-border)] hover:bg-[var(--iw-surface-hover)] inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <BookOpen className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>เปิดศูนย์คู่มือทั้งหมด</span>
-              </button>
-            )}
-          </div>
-
-          <button
-            type="button"
-            onClick={onClose}
-            className="ent-btn-primary w-full sm:w-auto"
-          >
-            ปิดคู่มือและทำงานต่อ
-          </button>
-        </div>
       </div>
-    </div>
+    </CenteredModal>
   );
 }

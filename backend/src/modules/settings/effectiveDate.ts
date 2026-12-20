@@ -12,7 +12,13 @@
  */
 
 import { Router } from 'express';
-import { dbExecute, dbQuery } from '../../database/adapter.ts';
+import {
+  DatabaseUnavailableError,
+  dbTransaction,
+  dbQuery,
+  listExistingTableNames,
+  type DbTransactionContext,
+} from '../../database/adapter.ts';
 import { requireAuth, requireRoles } from '../../middleware/auth.ts';
 import { verifyActorReauthentication } from '../auth/reauth.ts';
 import { writeAuditLog } from '../audit/service.ts';
@@ -121,8 +127,15 @@ export async function getSystemEffectiveDatePolicy(): Promise<SystemEffectiveDat
         excludePreEffectiveProcessing = parseBooleanSetting(row.setting_value, true);
       }
     }
-  } catch {
-    // Fallback cleanly to default policy if table is unavailable during early startup
+  } catch (err: unknown) {
+    if (err instanceof DatabaseUnavailableError) {
+      throw err;
+    }
+    const existingTables = await listExistingTableNames();
+    if (existingTables.has('attendance_settings')) {
+      throw err;
+    }
+    // Fallback cleanly to default policy only if attendance_settings does not yet exist (pre-migration startup)
   }
 
   return {
@@ -192,24 +205,25 @@ export function applyEffectiveDateRangeGuard(
   };
 }
 
-async function upsertSettingKey(
+async function upsertSettingKeyTx(
+  tx: DbTransactionContext,
   key: string,
   value: string,
   description: string,
   actorUsername: string
 ): Promise<void> {
-  const existing = await dbQuery<{ setting_key: string }>(
+  const existing = await tx.query<{ setting_key: string }>(
     'SELECT setting_key FROM attendance_settings WHERE setting_key = ? LIMIT 1',
     [key]
   );
   if (existing.length === 0) {
-    await dbExecute(
+    await tx.execute(
       `INSERT INTO attendance_settings (setting_key, setting_value, description, updated_by)
        VALUES (?, ?, ?, ?)`,
       [key, value, description, actorUsername]
     );
   } else {
-    await dbExecute(
+    await tx.execute(
       `UPDATE attendance_settings
        SET setting_value = ?, description = ?, updated_by = ?, updated_at = CURRENT_TIMESTAMP
        WHERE setting_key = ?`,
@@ -231,23 +245,23 @@ async function computeEffectiveDateImpactCounts(candidateDate: string): Promise<
       dbQuery<{ cnt: number }>(
         'SELECT COUNT(*) AS cnt FROM attendance WHERE work_date < ?',
         [candidateDate]
-      ).catch(() => [{ cnt: 0 }]),
+      ),
       dbQuery<{ cnt: number }>(
         'SELECT COUNT(*) AS cnt FROM attendance WHERE work_date >= ?',
         [candidateDate]
-      ).catch(() => [{ cnt: 0 }]),
+      ),
       dbQuery<{ cnt: number }>(
         "SELECT COUNT(*) AS cnt FROM shift_assignments WHERE work_date < ? AND status = 'ACTIVE'",
         [candidateDate]
-      ).catch(() => [{ cnt: 0 }]),
+      ),
       dbQuery<{ cnt: number }>(
         'SELECT COUNT(*) AS cnt FROM raw_scans WHERE canonical_bkk_time < ?',
         [`${candidateDate} 00:00:00`]
-      ).catch(() => [{ cnt: 0 }]),
+      ),
       dbQuery<{ cnt: number }>(
         'SELECT COUNT(*) AS cnt FROM raw_scans WHERE canonical_bkk_time >= ?',
         [`${candidateDate} 00:00:00`]
-      ).catch(() => [{ cnt: 0 }]),
+      ),
     ]);
 
   return {
@@ -368,7 +382,7 @@ effectiveDateRouter.put(
         targetType: 'ATTENDANCE_SETTINGS',
         targetId: SETTING_KEY_EFFECTIVE_DATE,
         confirmPassword: req.body?.confirmPassword,
-        impactAcknowledged: req.body?.impactAcknowledged !== false,
+        impactAcknowledged: req.body?.impactAcknowledged === true,
       });
 
       if (!reauth.ok) {
@@ -391,26 +405,29 @@ effectiveDateRouter.put(
         previousPolicy.excludePreEffectiveProcessing
       );
 
-      await Promise.all([
-        upsertSettingKey(
+      await dbTransaction(async (tx) => {
+        await upsertSettingKeyTx(
+          tx,
           SETTING_KEY_EFFECTIVE_DATE,
           candidateDate,
           'วันเริ่มใช้งานระบบลงเวลาปฏิบัติงานจริง (YYYY-MM-DD, Asia/Bangkok)',
           req.user!.username
-        ),
-        upsertSettingKey(
+        );
+        await upsertSettingKeyTx(
+          tx,
           SETTING_KEY_HIDE_PRE_EFFECTIVE,
           hidePreEffectiveData ? '1' : '0',
           'ซ่อนข้อมูลลงเวลาก่อนวันเริ่มใช้งานจริงออกจากหน้าปฏิบัติงานและรายงาน (1=ซ่อน, 0=แสดง)',
           req.user!.username
-        ),
-        upsertSettingKey(
+        );
+        await upsertSettingKeyTx(
+          tx,
           SETTING_KEY_EXCLUDE_PRE_EFFECTIVE,
           excludePreEffectiveProcessing ? '1' : '0',
           'งดประมวลผล Attendance / Default Shift / Historical Mapping ก่อนวันเริ่มใช้งานจริง (1=งด, 0=ประมวลผล)',
           req.user!.username
-        ),
-      ]);
+        );
+      });
 
       const updatedPolicy = await getSystemEffectiveDatePolicy();
       const impact = await computeEffectiveDateImpactCounts(updatedPolicy.effectiveDate);

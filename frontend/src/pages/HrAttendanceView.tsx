@@ -149,6 +149,7 @@ export function HrAttendanceView({
   const [sortDir, setSortDir] = useState<'ASC' | 'DESC'>('DESC');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<PageSizeOption>(25);
+  const [mobileVisibleLimit, setMobileVisibleLimit] = useState(50);
 
   // Detail Drawer state
   const [selectedRow, setSelectedRow] = useState<any | null>(null);
@@ -213,6 +214,26 @@ export function HrAttendanceView({
     if (initialFilter.reviewQueue) setReviewQueueFilter(initialFilter.reviewQueue);
     setPage(1);
   }, [initialFilter]);
+
+  useEffect(() => {
+    setMobileVisibleLimit(50);
+  }, [
+    mode,
+    periodMode,
+    dailyDate,
+    monthValue,
+    yearValue,
+    fiscalYear,
+    customFrom,
+    customTo,
+    statusFilter,
+    reviewQueueFilter,
+    departmentFilter,
+    personnelTypeFilter,
+    debouncedSearch,
+    page,
+    pageSize,
+  ]);
 
   function getNoScanOrMappingHint(row: any): string | null {
     if (!row.fingle_id || row.mapping_status === 'EMPTY_FINGLE_ID' || row.status === 'PENDING_MAPPING') {
@@ -1402,13 +1423,22 @@ export function HrAttendanceView({
                   ไม่พบรายการลงเวลาตามตัวกรองที่เลือก
                 </div>
               ) : (
-                (useVirtualizedAll ? pagedItems.slice(0, 100) : pagedItems).map((row) => {
+                (useVirtualizedAll ? pagedItems.slice(0, mobileVisibleLimit) : pagedItems).map((row) => {
                   const rowNotes = notes.filter((n) => n.attendance_id === row.id);
                   const isChecked = selectedIds.has(Number(row.id));
                   return (
                     <div
                       key={row.id}
-                      className={`p-4 space-y-3 ${isChecked ? 'bg-[var(--iw-primary-soft)]/40' : 'bg-[var(--iw-surface)]'}`}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => openReviewModal(row)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          openReviewModal(row);
+                        }
+                      }}
+                      className={`p-4 space-y-3 cursor-pointer transition-colors hover:bg-[var(--iw-surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--iw-primary)] ${isChecked ? 'bg-[var(--iw-primary-soft)]/40' : 'bg-[var(--iw-surface)]'}`}
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex items-start gap-2.5 min-w-0">
@@ -1416,6 +1446,7 @@ export function HrAttendanceView({
                             type="checkbox"
                             aria-label={`เลือกรายการ ${row.full_name} วันที่ ${row.work_date}`}
                             checked={isChecked}
+                            onClick={(e) => e.stopPropagation()}
                             onChange={() => toggleRowSelected(Number(row.id))}
                             className="mt-1 w-4 h-4 accent-[var(--iw-primary)] shrink-0 cursor-pointer"
                           />
@@ -1503,7 +1534,10 @@ export function HrAttendanceView({
 
                       <button
                         type="button"
-                        onClick={() => openReviewModal(row)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openReviewModal(row);
+                        }}
                         className="ent-btn-secondary w-full"
                       >
                         <PanelRightOpen className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
@@ -1512,6 +1546,30 @@ export function HrAttendanceView({
                     </div>
                   );
                 })
+              )}
+              {useVirtualizedAll && pagedItems.length > mobileVisibleLimit && (
+                <div className="p-4 bg-[var(--iw-surface-2)] flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2">
+                  <span className="text-[12.5px] text-[var(--iw-text-secondary)] tabular-nums text-center sm:text-left">
+                    กำลังแสดง {mobileVisibleLimit.toLocaleString('th-TH')} จาก{' '}
+                    {pagedItems.length.toLocaleString('th-TH')} รายการ
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setMobileVisibleLimit((prev) => prev + 50)}
+                      className="ent-btn-secondary flex-1 sm:flex-initial h-9 px-3 text-[12.5px]"
+                    >
+                      แสดงเพิ่มอีก 50 รายการ
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMobileVisibleLimit(pagedItems.length)}
+                      className="ent-btn-secondary flex-1 sm:flex-initial h-9 px-3 text-[12.5px]"
+                    >
+                      แสดงทั้งหมด ({pagedItems.length.toLocaleString('th-TH')})
+                    </button>
+                  </div>
+                </div>
               )}
             </div>
 

@@ -2774,6 +2774,15 @@ export function HospitalHolidaysTab({
         kickerText="ปฏิทินวันหยุดโรงพยาบาล"
         title={editingHoliday ? 'แก้ไขข้อมูลวันหยุดโรงพยาบาล' : 'เพิ่มวันหยุดโรงพยาบาลใหม่'}
         maxWidthClass="max-w-lg"
+        isDirty={
+          editingHoliday
+            ? Boolean(
+                holidayName !== String(editingHoliday.holiday_name || '') ||
+                  holidayDate !== String(editingHoliday.holiday_date || '').slice(0, 10) ||
+                  notes !== String(editingHoliday.notes || '')
+              )
+            : Boolean(holidayName.trim() || notes.trim() || personId.trim())
+        }
       >
         <form onSubmit={handleSaveHoliday} className="space-y-4">
           {formError && (
@@ -2940,6 +2949,7 @@ export function HospitalHolidaysTab({
         kickerText="ชุดตรวจสอบนำเข้าวันหยุด"
         title={`ปฏิเสธชุดนำเข้าวันหยุด #${activeBatch?.batchId || ''}`}
         maxWidthClass="max-w-md"
+        isDirty={Boolean(rejectReason.trim())}
       >
         <form onSubmit={handleRejectBatch} className="space-y-4">
           <div>
