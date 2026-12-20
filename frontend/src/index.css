@@ -489,7 +489,7 @@ html[data-motion='reduced'] *::after {
 .his-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.875rem; /* 14px crisp table content */
+  font-size: 0.84375rem; /* 13.5px crisp compact table content */
 }
 
 .his-table thead {
@@ -504,14 +504,23 @@ html[data-motion='reduced'] *::after {
   background-color: var(--iw-surface-2);
   color: var(--iw-text-secondary);
   font-weight: 700;
-  font-size: 0.8125rem;
+  font-size: 0.78125rem;
   letter-spacing: 0.01em;
 }
 
 .his-table th,
 .his-table td {
-  padding: 0.6875rem 0.875rem;
+  padding: 0.5rem 0.6875rem;
   vertical-align: middle;
+}
+
+.his-table-compact {
+  font-size: 0.8125rem;
+}
+
+.his-table-compact th,
+.his-table-compact td {
+  padding: 0.375rem 0.5625rem;
 }
 
 .his-table tbody tr {

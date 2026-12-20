@@ -26,15 +26,20 @@ import {
   TableEmptyState,
   TableLoadingSkeleton,
   TablePaginationBar,
+  WorkDateHolidayCell,
+  IconActionButton,
   type PageSizeOption,
 } from '../components/common/SharedComponents.tsx';
 import { useToast } from '../components/common/ToastContext.tsx';
 import { PageHelpAction } from '../components/common/ContextualHelp.tsx';
 import type { NavViewKey } from '../components/layout/Sidebar.tsx';
+import { useEffectiveDatePolicy } from '../hooks/useEffectiveDatePolicy.ts';
 import {
   formatThaiDate,
   formatThaiDateTime,
   getCurrentBangkokDateParts,
+  getFiscalYearBeForDate,
+  resolveFiscalYearRange,
 } from '../utils/thaiFormat.ts';
 
 export type QueueBucketTab = 'URGENT' | 'TODAY' | 'PENDING' | 'COMPLETED' | 'ALL';
@@ -85,7 +90,12 @@ export function HrWorkCenterView({
   onNavigate?: (view: NavViewKey) => void;
 }) {
   const initialBkk = useMemo(() => getCurrentBangkokDateParts(), []);
+  const effectivePolicy = useEffectiveDatePolicy();
   const toast = useToast();
+  const activeFyBe = Math.max(
+    effectivePolicy.initialFiscalYearBe,
+    getFiscalYearBeForDate(initialBkk.todayYmd)
+  );
 
   const [targetDate, setTargetDate] = useState(initialBkk.todayYmd);
   const [dateFrom, setDateFrom] = useState(initialBkk.monthStartYmd);
@@ -124,7 +134,7 @@ export function HrWorkCenterView({
     }
     const timer = window.setTimeout(() => {
       setDebouncedSearch(trimmed);
-    }, 200);
+    }, 280);
     return () => window.clearTimeout(timer);
   }, [search]);
 
@@ -398,6 +408,27 @@ export function HrWorkCenterView({
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--iw-border)]">
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                const fyRange = resolveFiscalYearRange(activeFyBe);
+                const guardedFrom =
+                  effectivePolicy.hidePreEffectiveData && fyRange.dateFrom < effectivePolicy.effectiveDate
+                    ? effectivePolicy.effectiveDate
+                    : fyRange.dateFrom;
+                setDateFrom(guardedFrom);
+                setDateTo(fyRange.dateTo < guardedFrom ? guardedFrom : fyRange.dateTo);
+                setPage(1);
+              }}
+              className="px-2.5 py-1 rounded-md border border-[var(--iw-primary)]/30 bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)] text-[12px] font-semibold cursor-pointer"
+            >
+              ทั้งปีงบประมาณ {activeFyBe}
+            </button>
+            <span className="text-[11.5px] text-[var(--iw-text-secondary)]">
+              วันเริ่มใช้งานระบบจริง: <strong className="text-[var(--iw-text)]">{effectivePolicy.effectiveDateThaiLabel}</strong>
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
             <span className="text-[12px] font-semibold text-[var(--iw-text-secondary)]">มุมมองที่บันทึกไว้:</span>
             {presets.length === 0 ? (
               <span className="text-[12px] text-[var(--iw-text-secondary)]">ยังไม่มีมุมมองที่บันทึก</span>
@@ -462,6 +493,12 @@ export function HrWorkCenterView({
             unit="เวร"
             subtitle={`กำลังปฏิบัติงาน ${overview.inProgress} เวร`}
             tone="brand"
+            active={activeTab === 'TODAY'}
+            onClick={() => {
+              setActiveTab((prev) => (prev === 'TODAY' ? 'ALL' : 'TODAY'));
+              setPage(1);
+            }}
+            actionLabel="กรองคิววันนี้"
           />
           <MetricCard
             label="สแกนครบถ้วนวันนี้"
@@ -469,6 +506,12 @@ export function HrWorkCenterView({
             unit="เวร"
             subtitle={`มาสายวันนี้ ${overview.late} เวร`}
             tone="success"
+            active={activeTab === 'COMPLETED'}
+            onClick={() => {
+              setActiveTab((prev) => (prev === 'COMPLETED' ? 'ALL' : 'COMPLETED'));
+              setPage(1);
+            }}
+            actionLabel="ดูรายการเสร็จสิ้น"
           />
           <MetricCard
             label="ขาดสแกน / ไม่ครบวันนี้"
@@ -485,8 +528,12 @@ export function HrWorkCenterView({
             unit="รายการ"
             subtitle={`สแกนเข้าเดือนปิดรอบ ${overview.lateScanReviewRequiredCount}`}
             tone={overview.pendingReview > 0 ? 'warning' : 'success'}
-            onClick={onNavigate ? () => onNavigate('attendanceReview') : undefined}
-            actionLabel={onNavigate ? 'รับรองผล' : undefined}
+            active={activeTab === 'PENDING'}
+            onClick={() => {
+              setActiveTab((prev) => (prev === 'PENDING' ? 'URGENT' : 'PENDING'));
+              setPage(1);
+            }}
+            actionLabel="กรองคิวรอตรวจ"
           />
           <MetricCard
             label="สแกนยังไม่ผูก / ซ้ำซ้อน"
@@ -593,13 +640,13 @@ export function HrWorkCenterView({
               <table className="his-table">
                 <thead>
                   <tr>
-                    <th>วันที่เวร</th>
-                    <th>บุคลากร · หน่วยงาน</th>
+                    <th>วันที่</th>
+                    <th>บุคลากร</th>
                     <th>กะ</th>
-                    <th>สถานะลงเวลา</th>
-                    <th>ผลตรวจ HR</th>
-                    <th>สาเหตุ / ประเด็น</th>
-                    <th className="text-right">ดำเนินการ</th>
+                    <th>สถานะ</th>
+                    <th>ตรวจ HR</th>
+                    <th>สาเหตุ</th>
+                    <th className="text-right">ตรวจ</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -615,33 +662,35 @@ export function HrWorkCenterView({
                   ) : (
                     pagedQueue.map((item) => (
                       <tr key={`${item.attendanceId}-${item.workDate}`}>
-                        <td className="font-mono tabular-nums font-semibold whitespace-nowrap text-[var(--iw-text)]">
-                          {formatThaiDate(item.workDate)}
+                        <td className="whitespace-nowrap">
+                          <WorkDateHolidayCell
+                            workDate={item.workDate}
+                            personId={item.personId}
+                            departmentName={item.departmentName}
+                            compact
+                          />
                         </td>
                         <td>
                           <div className="font-semibold text-[var(--iw-text)]">{item.fullName}</div>
-                          <div className="text-[12px] text-[var(--iw-text-secondary)]">
+                          <div className="text-[11.5px] text-[var(--iw-text-secondary)]">
                             <span className="font-mono">{item.personId}</span> · {item.departmentName}
                           </div>
                         </td>
                         <td className="font-mono text-[var(--iw-text)] whitespace-nowrap">{item.shiftCode || '—'}</td>
                         <td>
-                          <AttendanceStatusText status={item.status} />
+                          <AttendanceStatusText status={item.status} compact />
                         </td>
                         <td>
-                          <ReviewStatusLabel status={item.reviewStatus} />
+                          <ReviewStatusLabel status={item.reviewStatus} compact />
                         </td>
-                        <td className="text-[13px] text-[var(--iw-text)]">{item.reasonThai}</td>
+                        <td className="text-[12.5px] text-[var(--iw-text)]">{item.reasonThai}</td>
                         <td className="text-right">
                           {onNavigate && (
-                            <button
-                              type="button"
+                            <IconActionButton
+                              icon={<ArrowRight className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />}
+                              label="เปิดหน้าตรวจสอบรายการนี้"
                               onClick={() => onNavigate((item.targetView as NavViewKey) || 'attendanceReview')}
-                              className="ent-btn-secondary h-8 px-3 text-[12px] whitespace-nowrap"
-                            >
-                              <span>ตรวจสอบ</span>
-                              <ArrowRight className="w-3.5 h-3.5 text-[var(--iw-primary)]" />
-                            </button>
+                            />
                           )}
                         </td>
                       </tr>

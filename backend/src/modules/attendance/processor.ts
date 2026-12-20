@@ -38,6 +38,10 @@ import {
   resolveHolidayForPersonDate,
 } from '../holidays/service.ts';
 import { loadActiveWorkSchedulePolicies } from '../shifts/resolver.ts';
+import {
+  applyEffectiveDateRangeGuard,
+  getSystemEffectiveDatePolicy,
+} from '../settings/effectiveDate.ts';
 import { extractYearMonth, findClosedPeriodsInRange } from '../periods/lock.ts';
 import {
   addDaysYmd,
@@ -488,8 +492,39 @@ export async function inspectHistoricalMappingScope(params: {
   machineNo?: number | null;
   personId?: string;
 }): Promise<HistoricalScopeInspectionResult> {
-  const normFrom = normalizeWorkDateString(params.dateFrom);
-  const normTo = normalizeWorkDateString(params.dateTo);
+  const effectivePolicy = await getSystemEffectiveDatePolicy();
+  const guard = applyEffectiveDateRangeGuard(
+    params.dateFrom,
+    params.dateTo,
+    effectivePolicy,
+    'PROCESS'
+  );
+  if (guard.fullyExcluded) {
+    return {
+      dateFrom: normalizeWorkDateString(params.dateFrom),
+      dateTo: normalizeWorkDateString(params.dateTo),
+      machineNo: params.machineNo ?? null,
+      totalRawInScope: 0,
+      existingRawInScopeCount: 0,
+      alreadyMappedCount: 0,
+      normalEligibleCount: 0,
+      historicalEligibleCount: 0,
+      historicalEligibleRawScanIds: [],
+      historicalEligibleSamples: [],
+      unmatchedCount: 0,
+      conflictCount: 0,
+      unmatchedReasons: {
+        NO_FINGERPRINT_MAPPING: 0,
+        BEFORE_EFFECTIVE_FROM: 0,
+        AFTER_EFFECTIVE_TO: 0,
+        DUPLICATE_CONFLICT: 0,
+      },
+      protectedAttendanceCount: 0,
+      closedPeriods: [],
+    };
+  }
+  const normFrom = guard.effectiveFrom;
+  const normTo = guard.effectiveTo;
   const machineNo = params.machineNo ?? null;
 
   const normalizedMappings = await loadNormalizedFingerprintMappings();
@@ -701,12 +736,18 @@ export async function resolveRawScanPersonnelMappings(
   const scopeTo = options?.scopeDateTo ? normalizeWorkDateString(options.scopeDateTo) : null;
   const reportMachineNo = options?.machineNo ?? null;
   const historicalMode = options?.historicalMappingMode ?? 'NONE';
-  const histFrom = options?.historicalScopeDateFrom
-    ? normalizeWorkDateString(options.historicalScopeDateFrom)
-    : scopeFrom || normFrom;
+  const effectivePolicy = await getSystemEffectiveDatePolicy();
+  const histFrom =
+    options?.historicalScopeDateFrom
+      ? normalizeWorkDateString(options.historicalScopeDateFrom)
+      : scopeFrom || normFrom;
   const histTo = options?.historicalScopeDateTo
     ? normalizeWorkDateString(options.historicalScopeDateTo)
     : scopeTo || normTo;
+  const guardedHistFrom =
+    effectivePolicy.excludePreEffectiveProcessing && histFrom < effectivePolicy.effectiveDate
+      ? effectivePolicy.effectiveDate
+      : histFrom;
   const histMachineNo = options?.historicalMachineNo ?? null;
   const batchSize = Math.max(50, Math.min(2000, Math.floor(options?.batchSize || 500)));
 
@@ -878,9 +919,13 @@ export async function resolveRawScanPersonnelMappings(
           normalOutcome,
         });
 
+        const isPostEffectiveForHistory =
+          !effectivePolicy.excludePreEffectiveProcessing ||
+          scanDate >= effectivePolicy.effectiveDate;
         const inHistoricalJobScope =
+          isPostEffectiveForHistory &&
           historicalMode === 'AUTHORIZED_SCOPE' &&
-          (!histFrom || scanDate >= histFrom) &&
+          (!guardedHistFrom || scanDate >= guardedHistFrom) &&
           (!histTo || scanDate <= histTo) &&
           (histMachineNo === null || scanMachineNo === histMachineNo) &&
           (!options?.historicalAllowedRawScanIds || options.historicalAllowedRawScanIds.has(scanId));
@@ -891,7 +936,7 @@ export async function resolveRawScanPersonnelMappings(
           finalRuleNote = buildHistoricalAuthorizedRuleNote({
             enrollNumber: trimmedEnroll,
             effectiveFrom: eligibility.effectiveFrom || '-',
-            scopeFrom: histFrom,
+            scopeFrom: guardedHistFrom,
             scopeTo: histTo,
             actor: options?.historicalActor,
           });
@@ -926,7 +971,7 @@ export async function resolveRawScanPersonnelMappings(
             finalReasonCode = 'AFTER_EFFECTIVE_TO';
             finalReasonThai = `รหัสสแกน ${trimmedEnroll} ขัดแย้งกับวันสิ้นสุดการถือครองหรือสถานะลาออก (${scanDate})`;
           }
-        } else if (eligibility.eligible && inReportingScope) {
+        } else if (eligibility.eligible && inReportingScope && isPostEffectiveForHistory) {
           historicalEligibleRemainingCount++;
           historicalEligibleRawScanIds.push(scanId);
         }
@@ -1149,9 +1194,21 @@ export async function computeAttendanceOutcomes(
 ): Promise<CalculatedShiftAttendance[]> {
   const nowBkk = normalizeBkkTimestamp(options.referenceNowBkk || getBangkokNowString());
   const halfDayPreCheckinWindowMinutes = await getHalfDayPreCheckinWindowMinutes();
+  const effectivePolicy = await getSystemEffectiveDatePolicy();
+  const effectiveGuard = applyEffectiveDateRangeGuard(
+    options.dateFrom,
+    options.dateTo,
+    effectivePolicy,
+    'PROCESS'
+  );
+  if (effectiveGuard.fullyExcluded) {
+    return [];
+  }
 
-  const evalDateFrom = addDaysYmd(options.dateFrom, -1);
-  const evalDateTo = addDaysYmd(options.dateTo, 1);
+  const boundedFrom = effectiveGuard.effectiveFrom;
+  const boundedTo = effectiveGuard.effectiveTo;
+  const evalDateFrom = addDaysYmd(boundedFrom, -1);
+  const evalDateTo = addDaysYmd(boundedTo, 1);
   const prevDayBeforeEval = addDaysYmd(evalDateFrom, -1);
 
   const assignmentParams: unknown[] = [prevDayBeforeEval, evalDateTo];
@@ -1352,6 +1409,36 @@ export async function computeAttendanceOutcomes(
       const pid = String(person.person_id ?? '').trim();
       const key = `${pid}:${workDate}`;
       const dayAssignments = assignmentsByPersonDate.get(key) || [];
+      // REQ-04: Do not generate default shifts or NO_SCAN before System Effective Date;
+      // keep explicit cross-midnight assignments on eval boundary (effectiveDate - 1) solely to prevent scan reuse across boundary.
+      if (effectivePolicy.excludePreEffectiveProcessing && workDate < effectivePolicy.effectiveDate) {
+        for (const sa of dayAssignments) {
+          if (Number(sa.snapshot_is_cross_midnight ?? 0) !== 1) continue;
+          const win = assignmentWindowById.get(sa.id);
+          const typeRule = rulesByCode.get(String(person.personnel_type_code || '').trim().toUpperCase());
+          const list = shiftsByPerson.get(pid) || [];
+          list.push({
+            personId: pid,
+            workDate,
+            shiftAssignmentId: sa.id,
+            shiftCode: sa.snapshot_shift_code,
+            shiftName: sa.snapshot_shift_name,
+            startTime: sa.snapshot_start_time,
+            endTime: sa.snapshot_end_time,
+            graceMinutes: Number(sa.snapshot_grace_minutes ?? 0),
+            cutoffTime: String(sa.snapshot_cutoff_time || '11:00'),
+            isCrossMidnight: 1,
+            mappingStatus: person.mapping_status,
+            checkinWindowBeforeMin: win?.inBefore ?? Number((typeRule as any)?.CheckinWindowBeforeMinutes ?? 120),
+            checkinWindowAfterMin: win?.inAfter ?? 240,
+            checkoutWindowBeforeMin: win?.outBefore ?? 180,
+            checkoutWindowAfterMin: win?.outAfter ?? Number((typeRule as any)?.CheckoutWindowAfterMinutes ?? 240),
+          });
+          shiftsByPerson.set(pid, list);
+        }
+        continue;
+      }
+
       const dayOverride = overridesByPersonDate.get(key) || null;
       const dayPersonalHoliday = personalHolidayByPersonDate.get(key) || null;
       const dayScopedHoliday = resolveHolidayForPersonDate({
@@ -1452,9 +1539,9 @@ export async function computeAttendanceOutcomes(
     }
   }
 
-  // Load all raw scans across [evalDateFrom 00:00:00 .. dateTo + 2 23:59:59] sorted by (canonical_bkk_time ASC, id ASC) (ATT-02, TC-29)
+  // Load all raw scans across [evalDateFrom 00:00:00 .. boundedTo + 2 23:59:59] sorted by (canonical_bkk_time ASC, id ASC) (ATT-02, TC-29)
   const scanWindowStart = `${evalDateFrom} 00:00:00`;
-  const scanWindowEnd = `${addDaysYmd(options.dateTo, 2)} 23:59:59`;
+  const scanWindowEnd = `${addDaysYmd(boundedTo, 2)} 23:59:59`;
   const scanParams: unknown[] = [scanWindowStart, scanWindowEnd];
   let scanPersonClause = '';
   if (options.personId) {
@@ -1545,7 +1632,11 @@ export async function computeAttendanceOutcomes(
     });
 
     for (const outcome of matchResult.outcomes) {
-      if (outcome.workDate >= options.dateFrom && outcome.workDate <= options.dateTo) {
+      if (
+        outcome.workDate >= boundedFrom &&
+        outcome.workDate <= boundedTo &&
+        (!effectivePolicy.excludePreEffectiveProcessing || outcome.workDate >= effectivePolicy.effectiveDate)
+      ) {
         results.push(mapOutcomeToCalculated(outcome));
       }
     }
@@ -1639,19 +1730,49 @@ function hasMaterialAttendanceChange(
  * พรีวิวผลการ Reprocess แบบ Read-Only (ไม่แก้ไข raw_scan_mappings, attendance หรือตารางใดๆ)
  */
 export async function previewReprocessRange(options: ReprocessOptions) {
-  const inMemoryMatchedPersonByScanId = await resolveRawScanMappingsInMemory(
+  const effectivePolicy = await getSystemEffectiveDatePolicy();
+  const effectiveGuard = applyEffectiveDateRangeGuard(
     options.dateFrom,
-    options.dateTo
+    options.dateTo,
+    effectivePolicy,
+    'PROCESS'
   );
-  const projected = await computeAttendanceOutcomes(options, {
+  if (effectiveGuard.fullyExcluded) {
+    return {
+      dateFrom: options.dateFrom,
+      dateTo: options.dateTo,
+      effectiveDate: effectivePolicy.effectiveDate,
+      clampedFromEffectiveDate: true,
+      skippedPreEffective: true,
+      ruleVersion: ATTENDANCE_RULE_VERSION,
+      totalEvaluated: 0,
+      newRecordsCount: 0,
+      changedCount: 0,
+      unchangedCount: 0,
+      willFlagReReviewCount: 0,
+      diffs: [],
+    };
+  }
+
+  const boundedOptions: ReprocessOptions = {
+    ...options,
+    dateFrom: effectiveGuard.effectiveFrom,
+    dateTo: effectiveGuard.effectiveTo,
+  };
+
+  const inMemoryMatchedPersonByScanId = await resolveRawScanMappingsInMemory(
+    boundedOptions.dateFrom,
+    boundedOptions.dateTo
+  );
+  const projected = await computeAttendanceOutcomes(boundedOptions, {
     inMemoryMatchedPersonByScanId,
   });
 
-  const existingParams: unknown[] = [options.dateFrom, options.dateTo];
+  const existingParams: unknown[] = [boundedOptions.dateFrom, boundedOptions.dateTo];
   let personClause = '';
-  if (options.personId) {
+  if (boundedOptions.personId) {
     personClause = ' AND person_id = ?';
-    existingParams.push(options.personId);
+    existingParams.push(boundedOptions.personId);
   }
 
   const existing = await dbQuery<{
@@ -1777,7 +1898,69 @@ export function reprocessAttendanceRange(options: ReprocessOptions) {
 }
 
 async function runReprocessAttendanceRangeInternal(options: ReprocessOptions) {
-  const mappingStats: MappingResolutionStats = options.skipMappingResolution
+  const effectivePolicy = await getSystemEffectiveDatePolicy();
+  const effectiveGuard = applyEffectiveDateRangeGuard(
+    options.dateFrom,
+    options.dateTo,
+    effectivePolicy,
+    'PROCESS'
+  );
+  if (effectiveGuard.fullyExcluded) {
+    return {
+      dateFrom: options.dateFrom,
+      dateTo: options.dateTo,
+      effectiveDate: effectivePolicy.effectiveDate,
+      skippedPreEffective: true,
+      clampedFromEffectiveDate: true,
+      ruleVersion: ATTENDANCE_RULE_VERSION,
+      totalProcessed: 0,
+      insertedCount: 0,
+      updatedCount: 0,
+      changedCount: 0,
+      unchangedCount: 0,
+      reReviewFlaggedCount: 0,
+      manualEditsPreservedCount: 0,
+      closedPeriodSkippedCount: 0,
+      closedPeriodsSkipped: [],
+      lateScanReviewFlaggedCount: 0,
+      earlyCheckoutCount: 0,
+      missingCheckinCount: 0,
+      usageRowsCount: 0,
+      mappingStats: {
+        totalEvaluated: 0,
+        newlyMatched: 0,
+        existingUnmappedReprocessed: 0,
+        matchedCount: 0,
+        normalMappedCount: 0,
+        historicalMappedCount: 0,
+        historicalNewlyMatchedCount: 0,
+        historicalEligibleRemainingCount: 0,
+        historicalEligibleRawScanIds: [],
+        unmatchedCount: 0,
+        conflictCount: 0,
+        batchesProcessed: 0,
+        unmatchedReasons: {
+          NO_FINGERPRINT_MAPPING: 0,
+          BEFORE_EFFECTIVE_FROM: 0,
+          AFTER_EFFECTIVE_TO: 0,
+          DUPLICATE_CONFLICT: 0,
+        },
+        unmatchedSamples: [],
+      },
+    };
+  }
+
+  const effectiveOptions: ReprocessOptions = {
+    ...options,
+    dateFrom: effectiveGuard.effectiveFrom,
+    dateTo: effectiveGuard.effectiveTo,
+    historicalScopeDateFrom:
+      options.historicalScopeDateFrom && options.historicalScopeDateFrom < effectiveGuard.effectiveFrom
+        ? effectiveGuard.effectiveFrom
+        : options.historicalScopeDateFrom,
+  };
+
+  const mappingStats: MappingResolutionStats = effectiveOptions.skipMappingResolution
     ? {
         totalEvaluated: 0,
         newlyMatched: 0,
@@ -1799,18 +1982,18 @@ async function runReprocessAttendanceRangeInternal(options: ReprocessOptions) {
         },
         unmatchedSamples: [],
       }
-    : await resolveRawScanPersonnelMappings(options.dateFrom, options.dateTo, {
-        machineNo: options.machineNo ?? null,
-        historicalMappingMode: options.historicalMappingMode,
-        historicalScopeDateFrom: options.historicalScopeDateFrom ?? options.dateFrom,
-        historicalScopeDateTo: options.historicalScopeDateTo ?? options.dateTo,
-        historicalMachineNo: options.historicalMachineNo ?? options.machineNo ?? null,
-        historicalAllowedRawScanIds: options.historicalAllowedRawScanIds,
-        historicalActor: options.actorUsername,
+    : await resolveRawScanPersonnelMappings(effectiveOptions.dateFrom, effectiveOptions.dateTo, {
+        machineNo: effectiveOptions.machineNo ?? null,
+        historicalMappingMode: effectiveOptions.historicalMappingMode,
+        historicalScopeDateFrom: effectiveOptions.historicalScopeDateFrom ?? effectiveOptions.dateFrom,
+        historicalScopeDateTo: effectiveOptions.historicalScopeDateTo ?? effectiveOptions.dateTo,
+        historicalMachineNo: effectiveOptions.historicalMachineNo ?? effectiveOptions.machineNo ?? null,
+        historicalAllowedRawScanIds: effectiveOptions.historicalAllowedRawScanIds,
+        historicalActor: effectiveOptions.actorUsername,
       });
-  const closedPeriods = await findClosedPeriodsInRange(options.dateFrom, options.dateTo);
+  const closedPeriods = await findClosedPeriodsInRange(effectiveOptions.dateFrom, effectiveOptions.dateTo);
   const closedPeriodSet = new Set(closedPeriods);
-  const projected = await computeAttendanceOutcomes(options);
+  const projected = await computeAttendanceOutcomes(effectiveOptions);
 
   let insertedCount = 0;
   let updatedCount = 0;
@@ -2149,10 +2332,10 @@ async function runReprocessAttendanceRangeInternal(options: ReprocessOptions) {
   }>(
     `SELECT id, person_id, work_date, review_status, COALESCE(is_locked_period, 0) AS is_locked_period
      FROM attendance
-     WHERE work_date >= ? AND work_date <= ?${options.personId ? ' AND person_id = ?' : ''}`,
-    options.personId
-      ? [options.dateFrom, options.dateTo, options.personId]
-      : [options.dateFrom, options.dateTo]
+     WHERE work_date >= ? AND work_date <= ?${effectiveOptions.personId ? ' AND person_id = ?' : ''}`,
+    effectiveOptions.personId
+      ? [effectiveOptions.dateFrom, effectiveOptions.dateTo, effectiveOptions.personId]
+      : [effectiveOptions.dateFrom, effectiveOptions.dateTo]
   );
 
   const isLockedAttendanceRow = (r: { work_date: string; is_locked_period?: number }) =>

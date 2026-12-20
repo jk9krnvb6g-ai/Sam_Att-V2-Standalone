@@ -223,6 +223,10 @@ describe('Sam_Att V2 Standalone — Full Verification Matrix (Phase 0 to Phase 6
     const mig = await runMigrations();
     assert.ok(mig.totalTables >= 21, 'Must create at least 21 baseline tables including raw_scan_mappings');
     await seedBaselineAndSyntheticData();
+    await dbExecute(
+      `INSERT OR REPLACE INTO attendance_settings (setting_key, setting_value, description, updated_by)
+       VALUES ('system_effective_date', '2025-01-01', 'Legacy test isolated fixture date range', 'test_setup')`
+    );
     await reprocessAttendanceRange({
       dateFrom: '2026-11-12',
       dateTo: '2026-11-13',
@@ -2821,13 +2825,13 @@ describe('Sam_Att V2 Standalone — Full Verification Matrix (Phase 0 to Phase 6
     // ------------------------------------------------------------------
     // B. INTEGRATION: Multi-select ADD_SHIFT preserving DEFAULT_FROM_TYPE
     // ------------------------------------------------------------------
-    // SAM-CIVIL-01 has default morning shift 08:00-16:00 on 2026-08-01
+    // SAM-CIVIL-01 has default morning shift 08:00-16:00 on 2026-08-03
     const previewAddOnDefault = await apiCall('/api/Sam_Att/shift-assignments/daily-cell-preview', {
       method: 'POST',
       token,
       body: {
         personId: 'SAM-CIVIL-01',
-        workDate: '2026-08-01',
+        workDate: '2026-08-03',
         action: 'ADD_SHIFT',
         shiftIds: [aftShift.id],
       },
@@ -2842,7 +2846,7 @@ describe('Sam_Att V2 Standalone — Full Verification Matrix (Phase 0 to Phase 6
       token,
       body: {
         personId: 'SAM-CIVIL-01',
-        workDate: '2026-08-01',
+        workDate: '2026-08-03',
         action: 'ADD_SHIFT',
         shiftIds: [aftShift.id],
         reason: 'เพิ่มกะบ่ายโดยเก็บกะเช้าเริ่มต้นไว้',
@@ -2857,7 +2861,7 @@ describe('Sam_Att V2 Standalone — Full Verification Matrix (Phase 0 to Phase 6
 
     const activeAug1 = await dbQuery<{ snapshot_shift_code: string }>(
       `SELECT snapshot_shift_code FROM shift_assignments
-       WHERE person_id = 'SAM-CIVIL-01' AND work_date = '2026-08-01' AND status = 'ACTIVE'
+       WHERE person_id = 'SAM-CIVIL-01' AND work_date = '2026-08-03' AND status = 'ACTIVE'
        ORDER BY snapshot_start_time ASC`
     );
     assert.equal(activeAug1.length, 2);
@@ -2874,7 +2878,7 @@ describe('Sam_Att V2 Standalone — Full Verification Matrix (Phase 0 to Phase 6
       token,
       body: {
         personId: 'SAM-CIVIL-01',
-        workDate: '2026-08-01',
+        workDate: '2026-08-03',
         action: 'ADD_SHIFT',
         shiftIds: [aftShift.id],
       },
@@ -2888,7 +2892,7 @@ describe('Sam_Att V2 Standalone — Full Verification Matrix (Phase 0 to Phase 6
       token,
       body: {
         personId: 'SAM-CIVIL-01',
-        workDate: '2026-08-01',
+        workDate: '2026-08-03',
         action: 'ADD_SHIFT',
         shiftIds: [aftShift.id],
       },
@@ -3282,7 +3286,7 @@ describe('Sam_Att V2 Standalone — Full Verification Matrix (Phase 0 to Phase 6
     // Scenario 1: เปิด Modal (GET /daily-cell) แล้ว Checkbox ตรงกับกะเดิม (DEFAULT_FROM_TYPE)
     // -------------------------------------------------------------------------
     const openDefault = await apiCall(
-      '/api/Sam_Att/shift-assignments/daily-cell?personId=SAM-CIVIL-01&workDate=2026-11-01',
+      '/api/Sam_Att/shift-assignments/daily-cell?personId=SAM-CIVIL-01&workDate=2026-11-04',
       { token }
     );
     assert.equal(openDefault.status, 200);
@@ -3304,7 +3308,7 @@ describe('Sam_Att V2 Standalone — Full Verification Matrix (Phase 0 to Phase 6
       token,
       body: {
         personId: 'SAM-CIVIL-01',
-        workDate: '2026-11-01',
+        workDate: '2026-11-04',
         selectedTemplateIds: [morShift.id, aftShift.id],
         reason: 'เพิ่มกะบ่ายโดยเก็บกะเช้าเดิม',
       },
@@ -3316,7 +3320,7 @@ describe('Sam_Att V2 Standalone — Full Verification Matrix (Phase 0 to Phase 6
 
     // Scenario 14: Re-open modal -> checkboxes MUST match [MOR, AFT]
     const reopenAfterAdd = await apiCall(
-      '/api/Sam_Att/shift-assignments/daily-cell?personId=SAM-CIVIL-01&workDate=2026-11-01',
+      '/api/Sam_Att/shift-assignments/daily-cell?personId=SAM-CIVIL-01&workDate=2026-11-04',
       { token }
     );
     assert.equal(reopenAfterAdd.status, 200);
@@ -3340,7 +3344,7 @@ describe('Sam_Att V2 Standalone — Full Verification Matrix (Phase 0 to Phase 6
       token,
       body: {
         personId: 'SAM-CIVIL-01',
-        workDate: '2026-11-01',
+        workDate: '2026-11-04',
         selectedTemplateIds: [morShift.id],
         reason: 'เอาติ๊กกะบ่ายออก เก็บกะเช้าไว้',
       },
@@ -3350,7 +3354,7 @@ describe('Sam_Att V2 Standalone — Full Verification Matrix (Phase 0 to Phase 6
     assert.equal(syncRemoveAft.data.keptCount, 1);
 
     const reopenAfterRemove = await apiCall(
-      '/api/Sam_Att/shift-assignments/daily-cell?personId=SAM-CIVIL-01&workDate=2026-11-01',
+      '/api/Sam_Att/shift-assignments/daily-cell?personId=SAM-CIVIL-01&workDate=2026-11-04',
       { token }
     );
     assert.deepEqual(reopenAfterRemove.data.selectedTemplateIds, [morShift.id]);
@@ -3370,7 +3374,7 @@ describe('Sam_Att V2 Standalone — Full Verification Matrix (Phase 0 to Phase 6
         token,
         body: {
           personId: 'SAM-CIVIL-01',
-          workDate: '2026-11-01',
+          workDate: '2026-11-04',
           selectedTemplateIds: [nigShift.id],
         },
       }
@@ -3386,14 +3390,14 @@ describe('Sam_Att V2 Standalone — Full Verification Matrix (Phase 0 to Phase 6
       token,
       body: {
         personId: 'SAM-CIVIL-01',
-        workDate: '2026-11-01',
+        workDate: '2026-11-04',
         selectedTemplateIds: [nigShift.id],
         reason: 'เปลี่ยนจากกะเช้าเป็นกะดึก',
       },
     });
     assert.equal(syncChangeToNight.status, 200);
     const reopenNight = await apiCall(
-      '/api/Sam_Att/shift-assignments/daily-cell?personId=SAM-CIVIL-01&workDate=2026-11-01',
+      '/api/Sam_Att/shift-assignments/daily-cell?personId=SAM-CIVIL-01&workDate=2026-11-04',
       { token }
     );
     assert.deepEqual(reopenNight.data.selectedTemplateIds, [nigShift.id]);

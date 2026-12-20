@@ -164,6 +164,7 @@ export function AnimatedMetricCard({
   sparklineLabel,
   loading = false,
   onClick,
+  active = false,
   actionLabel,
   testId,
 }: {
@@ -178,6 +179,7 @@ export function AnimatedMetricCard({
   sparklineLabel?: string;
   loading?: boolean;
   onClick?: () => void;
+  active?: boolean;
   actionLabel?: string;
   testId?: string;
 }) {
@@ -362,8 +364,11 @@ export function AnimatedMetricCard({
       <button
         type="button"
         onClick={onClick}
+        aria-pressed={Boolean(active)}
         data-testid={testId}
-        className="iw-glow-card iw-glow-card-interactive p-5 text-left w-full cursor-pointer focus-visible:outline-none overflow-hidden"
+        className={`iw-glow-card iw-glow-card-interactive p-5 text-left w-full cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--iw-primary)] overflow-hidden ${
+          active ? 'ring-2 ring-[var(--iw-primary)] border-[var(--iw-primary)] bg-[var(--iw-primary-soft)]/45' : ''
+        }`}
       >
         {content}
       </button>

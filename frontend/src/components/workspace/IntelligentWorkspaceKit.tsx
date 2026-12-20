@@ -123,6 +123,7 @@ export function MetricCard({
   tone = 'primary',
   loading = false,
   onClick,
+  active = false,
   actionLabel,
   testId,
 }: {
@@ -136,6 +137,7 @@ export function MetricCard({
   tone?: MetricTone;
   loading?: boolean;
   onClick?: () => void;
+  active?: boolean;
   actionLabel?: string;
   testId?: string;
 }) {
@@ -216,7 +218,7 @@ export function MetricCard({
 
       {onClick && (
         <div className="pt-2 border-t border-[var(--iw-border)] flex items-center justify-between text-[12px] font-semibold text-[var(--iw-primary)]">
-          <span>{actionLabel || 'ดูรายละเอียด'}</span>
+          <span>{active ? 'กำลังกรอง · คลิกเพื่อล้าง' : actionLabel || 'ดูรายละเอียด'}</span>
           <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
         </div>
       )}
@@ -228,8 +230,13 @@ export function MetricCard({
       <button
         type="button"
         onClick={onClick}
+        aria-pressed={Boolean(active)}
         data-testid={testId}
-        className="iw-card iw-card-interactive p-5 text-left w-full cursor-pointer focus-visible:outline-none"
+        className={`iw-card iw-card-interactive p-5 text-left w-full cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--iw-primary)] ${
+          active
+            ? 'ring-2 ring-[var(--iw-primary)] border-[var(--iw-primary)] bg-[var(--iw-primary-soft)]/50'
+            : ''
+        }`}
       >
         {body}
       </button>

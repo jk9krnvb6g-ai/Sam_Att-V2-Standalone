@@ -5,7 +5,7 @@
  * ============================================================================
  */
 
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import {
   Download,
   Eye,
@@ -48,17 +48,22 @@ import {
   ConfirmDialog,
   ProgressDialog,
   SearchableComboBox,
+  WorkDateHolidayCell,
+  type NavViewFilter,
   type PageSizeOption,
   type MetricStripItem,
 } from '../components/common/SharedComponents.tsx';
 import { useToast } from '../components/common/ToastContext.tsx';
 import { PageHelpAction } from '../components/common/ContextualHelp.tsx';
 import type { NavViewKey } from '../components/layout/Sidebar.tsx';
+import { useDebouncedValue, isAbortError } from '../hooks/useAsyncRequest.ts';
+import { useEffectiveDatePolicy } from '../hooks/useEffectiveDatePolicy.ts';
 import {
   formatThaiDate,
   formatThaiDateTime,
   resolvePeriodRange,
   getCurrentBangkokDateParts,
+  getFiscalYearBeForDate,
   type PeriodMode,
 } from '../utils/thaiFormat.ts';
 
@@ -187,18 +192,29 @@ export function ReportsView({
   mode,
   userRole,
   onNavigate,
+  initialFilter,
 }: {
   mode: 'reports' | 'hosofficePush';
   userRole?: UserRole;
   onNavigate?: (view: NavViewKey) => void;
+  initialFilter?: NavViewFilter;
 }) {
   const initialBkk = useMemo(() => getCurrentBangkokDateParts(), []);
+  const effectivePolicy = useEffectiveDatePolicy();
   const toast = useToast();
 
   const [periodMode, setPeriodMode] = useState<PeriodMode>('MONTHLY');
   const [dailyDate, setDailyDate] = useState(initialBkk.todayYmd);
   const [monthValue, setMonthValue] = useState(initialBkk.currentYearMonth);
   const [yearValue, setYearValue] = useState(initialBkk.currentYear);
+  const [fiscalYear, setFiscalYear] = useState(() =>
+    String(
+      Math.max(
+        effectivePolicy.initialFiscalYearBe,
+        getFiscalYearBeForDate(initialBkk.todayYmd)
+      )
+    )
+  );
   const [customFrom, setCustomFrom] = useState(initialBkk.monthStartYmd);
   const [customTo, setCustomTo] = useState(initialBkk.monthEndYmd);
   const [personnelType, setPersonnelType] = useState('');
@@ -262,11 +278,30 @@ export function ReportsView({
         dailyDate,
         monthValue,
         yearValue,
+        fiscalYear,
         customFrom,
         customTo,
+        effectiveDateGuard: {
+          effectiveDate: effectivePolicy.effectiveDate,
+          hidePreEffectiveData: effectivePolicy.hidePreEffectiveData,
+        },
       }),
-    [periodMode, dailyDate, monthValue, yearValue, customFrom, customTo]
+    [
+      periodMode,
+      dailyDate,
+      monthValue,
+      yearValue,
+      fiscalYear,
+      customFrom,
+      customTo,
+      effectivePolicy.effectiveDate,
+      effectivePolicy.hidePreEffectiveData,
+    ]
   );
+
+  const debouncedRankSearch = useDebouncedValue(rankSearch, 280);
+  const loadAbortRef = useRef<AbortController | null>(null);
+  const loadSeqRef = useRef(0);
 
   useEffect(() => {
     if (userRole === 'GENERAL_USER') {
@@ -277,39 +312,32 @@ export function ReportsView({
   }, [userRole]);
 
   useEffect(() => {
-    if (mode !== 'reports' || userRole === 'GENERAL_USER') return;
-    let cancelled = false;
-    apiRequest<{ items?: any[] }>('/personnel')
-      .then((res) => {
-        if (cancelled) return;
-        const list = res.items || [];
-        const deptSet = new Set<string>();
-        const ptMap = new Map<string, string>();
-        for (const p of list) {
-          if (p.department_name) deptSet.add(String(p.department_name));
-          if (p.personnel_type_code) {
-            ptMap.set(
-              String(p.personnel_type_code),
-              String(p.personnel_type_name || p.personnel_type_code)
-            );
-          }
-        }
-        setFilterOptions({
-          departments: Array.from(deptSet).sort((a, b) => a.localeCompare(b, 'th')),
-          personnelTypes: Array.from(ptMap.entries())
-            .map(([code, name]) => ({ code, name }))
-            .sort((a, b) => a.name.localeCompare(b.name, 'th')),
-        });
-      })
-      .catch(() => {
-        // non-blocking metadata load
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [mode, userRole]);
+    if (!initialFilter || mode !== 'reports') return;
+    if (initialFilter.periodMode) setPeriodMode(initialFilter.periodMode);
+    if (initialFilter.dailyDate) setDailyDate(initialFilter.dailyDate);
+    if (initialFilter.monthValue) setMonthValue(initialFilter.monthValue);
+    if (initialFilter.yearValue) setYearValue(initialFilter.yearValue);
+    if (initialFilter.fiscalYear) setFiscalYear(initialFilter.fiscalYear);
+    if (initialFilter.customFrom) setCustomFrom(initialFilter.customFrom);
+    if (initialFilter.customTo) setCustomTo(initialFilter.customTo);
+    if (initialFilter.department !== undefined && userRole !== 'GENERAL_USER') {
+      setDepartmentFilter(initialFilter.department);
+    }
+    if (initialFilter.personnelType !== undefined && userRole !== 'GENERAL_USER') {
+      setPersonnelType(initialFilter.personnelType);
+    }
+    if (initialFilter.tab && userRole !== 'GENERAL_USER') {
+      setReportType(initialFilter.tab);
+    }
+    setPage(1);
+  }, [initialFilter, mode, userRole]);
 
   const loadData = useCallback(async () => {
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
+    const seq = ++loadSeqRef.current;
+
     setLoading(true);
     setError(null);
     try {
@@ -319,23 +347,39 @@ export function ReportsView({
           reportType: effectiveType,
           dateFrom: effectiveRange.dateFrom,
           dateTo: effectiveRange.dateTo,
+          page: String(page),
+          pageSize: String(pageSize),
           ...(userRole !== 'GENERAL_USER' && departmentFilter ? { department: departmentFilter } : {}),
           ...(userRole !== 'GENERAL_USER' && personnelType ? { personnelType } : {}),
+          ...(debouncedRankSearch ? { search: debouncedRankSearch } : {}),
         });
-        const res = await apiRequest(`/reports/center?${qs.toString()}`);
+        const res = await apiRequest(`/reports/center?${qs.toString()}`, {
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted || seq !== loadSeqRef.current) return;
         setReportData(res);
+        if (Array.isArray(res.availableDepartments) || Array.isArray(res.availablePersonnelTypes)) {
+          setFilterOptions({
+            departments: res.availableDepartments || [],
+            personnelTypes: res.availablePersonnelTypes || [],
+          });
+        }
       } else {
-        const res = await apiRequest('/hosoffice/push-history');
+        const res = await apiRequest('/hosoffice/push-history', { signal: controller.signal });
+        if (controller.signal.aborted || seq !== loadSeqRef.current) return;
         setPushHistoryData(res);
       }
     } catch (err) {
+      if (isAbortError(err) || controller.signal.aborted || seq !== loadSeqRef.current) return;
       if (err instanceof ApiClientError) {
         setError({ code: err.code, message: err.message });
       } else {
         setError({ message: 'ไม่สามารถดึงข้อมูลรายงานได้' });
       }
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current && !controller.signal.aborted) {
+        setLoading(false);
+      }
     }
   }, [
     mode,
@@ -345,10 +389,16 @@ export function ReportsView({
     effectiveRange.dateTo,
     departmentFilter,
     personnelType,
+    page,
+    pageSize,
+    debouncedRankSearch,
   ]);
 
   useEffect(() => {
-    loadData();
+    void loadData();
+    return () => {
+      loadAbortRef.current?.abort();
+    };
   }, [loadData]);
 
   useEffect(() => {
@@ -591,6 +641,8 @@ export function ReportsView({
           onMonthValueChange={setMonthValue}
           yearValue={yearValue}
           onYearValueChange={setYearValue}
+          fiscalYear={fiscalYear}
+          onFiscalYearChange={setFiscalYear}
           customFrom={customFrom}
           onCustomFromChange={setCustomFrom}
           customTo={customTo}
@@ -731,7 +783,7 @@ export function ReportsView({
                   </div>
                 ) : (
                   <div className="overflow-x-auto max-h-72">
-                    <table className="his-table text-[13px]">
+                    <table className="his-table his-table-compact">
                       <thead>
                         <tr>
                           <th>วันที่</th>
@@ -743,8 +795,13 @@ export function ReportsView({
                       <tbody>
                         {(previewBatch.previewItems || previewBatch.validItems).slice(0, 50).map((item: any, idx: number) => (
                           <tr key={item.attendanceId || item.PERSON_ID || item.personId || idx}>
-                            <td className="font-mono tabular-nums whitespace-nowrap">
-                              {formatThaiDate(item.workDate || item.work_date || item.WORK_DATE)}
+                            <td className="whitespace-nowrap">
+                              <WorkDateHolidayCell
+                                workDate={item.workDate || item.work_date || item.WORK_DATE}
+                                personId={item.personId || item.person_id || item.PERSON_ID}
+                                departmentName={item.departmentName || item.department_name}
+                                compact
+                              />
                             </td>
                             <td>
                               <div className="font-semibold text-[var(--iw-text)]">
@@ -819,9 +876,9 @@ export function ReportsView({
                 <table className="his-table">
                   <thead>
                     <tr>
-                      <th>รหัสอ้างอิงชุดข้อมูล</th>
-                      <th>โหมดการทำงาน</th>
-                      <th>ช่วงวันที่ข้อมูล</th>
+                      <th>รหัสชุดข้อมูล</th>
+                      <th>โหมด</th>
+                      <th>ช่วงวันที่</th>
                       <th className="text-right">ทั้งหมด / ผ่าน / ไม่ผ่าน</th>
                       <th>สถานะ</th>
                       <th>ผู้ดำเนินการ · วันเวลา</th>
@@ -950,10 +1007,20 @@ export function ReportsView({
   const headers: string[] = reportData?.headers || [];
   const rawRows: Array<Array<string | number>> = reportData?.rows || [];
 
+  const serverPaginatedDetailTypes = new Set([
+    'DAILY_ATTENDANCE',
+    'OWN_ATTENDANCE',
+    'EARLY_CHECKOUT',
+    'MISSING_SCANS',
+    'HOLIDAY_WORK',
+  ]);
+  const isServerPaginated = serverPaginatedDetailTypes.has(reportType) && pageSize !== 'ALL';
+  const serverTotalRows = Number(reportData?.totalRows ?? rawRows.length);
+
   const filteredAndSortedRows = useMemo(() => {
     const q = rankSearch.trim().toLowerCase();
     let list = [...rawRows];
-    if (q) {
+    if (q && !isServerPaginated) {
       list = list.filter((row) =>
         row.some((cell) => String(cell ?? '').toLowerCase().includes(q))
       );
@@ -973,10 +1040,13 @@ export function ReportsView({
       });
     }
     return list;
-  }, [rawRows, rankSearch, sortColIdx, sortDir, headers.length]);
+  }, [rawRows, rankSearch, isServerPaginated, sortColIdx, sortDir, headers.length]);
 
   const numericSize = pageSize === 'ALL' ? Math.max(1, filteredAndSortedRows.length) : pageSize;
-  const pagedRows = filteredAndSortedRows.slice((page - 1) * numericSize, page * numericSize);
+  const pagedRows = isServerPaginated
+    ? filteredAndSortedRows
+    : filteredAndSortedRows.slice((page - 1) * numericSize, page * numericSize);
+  const effectiveTotalRows = isServerPaginated ? serverTotalRows : filteredAndSortedRows.length;
 
   const columnMetas = useMemo(
     () => headers.map((header, idx) => classifyReportColumn(header, rawRows, idx)),
@@ -1114,15 +1184,35 @@ export function ReportsView({
           setPage(1);
         }}
         dailyDate={dailyDate}
-        onDailyDateChange={setDailyDate}
+        onDailyDateChange={(d) => {
+          setDailyDate(d);
+          setPage(1);
+        }}
         monthValue={monthValue}
-        onMonthValueChange={setMonthValue}
+        onMonthValueChange={(m) => {
+          setMonthValue(m);
+          setPage(1);
+        }}
         yearValue={yearValue}
-        onYearValueChange={setYearValue}
+        onYearValueChange={(y) => {
+          setYearValue(y);
+          setPage(1);
+        }}
+        fiscalYear={fiscalYear}
+        onFiscalYearChange={(fy) => {
+          setFiscalYear(fy);
+          setPage(1);
+        }}
         customFrom={customFrom}
-        onCustomFromChange={setCustomFrom}
+        onCustomFromChange={(d) => {
+          setCustomFrom(d);
+          setPage(1);
+        }}
         customTo={customTo}
-        onCustomToChange={setCustomTo}
+        onCustomToChange={(d) => {
+          setCustomTo(d);
+          setPage(1);
+        }}
         extraFilters={
           userRole !== 'GENERAL_USER' ? (
             <>
@@ -1221,7 +1311,7 @@ export function ReportsView({
       <div className="ent-table-wrapper">
         <div className="px-5 py-4 border-b border-[var(--iw-border)] bg-[var(--iw-surface)] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <SectionHeader
-            title={`พรีวิวข้อมูลรายงาน (${filteredAndSortedRows.length.toLocaleString('th-TH')} รายการ)`}
+            title={`พรีวิวข้อมูลรายงาน (${effectiveTotalRows.toLocaleString('th-TH')} รายการ)`}
             subtitle="ไฟล์ Excel (.xlsx) ที่ดาวน์โหลดจะแยกชีตสรุปภาพรวมและชีตรายละเอียดให้ครบถ้วนโดยป้องกันสูตรอันตรายอัตโนมัติ"
           />
           <div className="relative w-full sm:w-64">
@@ -1336,10 +1426,10 @@ export function ReportsView({
                             return (
                               <td key={`cell-${rIdx}-${cIdx}`} className="text-left whitespace-nowrap">
                                 <span
-                                  className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[12px] font-semibold whitespace-nowrap ${statusMeta.badgeClass}`}
+                                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[11.5px] font-semibold whitespace-nowrap ${statusMeta.badgeClass}`}
                                 >
                                   <StatusIcon
-                                    className={`w-3.5 h-3.5 shrink-0 ${statusMeta.iconColor}`}
+                                    className={`w-3 h-3 shrink-0 ${statusMeta.iconColor}`}
                                     aria-hidden="true"
                                   />
                                   <span>{statusMeta.thaiLabel}</span>
@@ -1385,6 +1475,24 @@ export function ReportsView({
                         }
 
                         if (meta?.kind === 'code') {
+                          const headerName = headers[cIdx]?.trim() || '';
+                          const isWorkDateCol =
+                            (headerName === 'วันที่' || headerName === 'วันที่เวร') &&
+                            /^\d{4}-\d{2}-\d{2}/.test(rawStr);
+                          if (isWorkDateCol) {
+                            const personIdx = headers.findIndex((h) => h.trim() === 'รหัสบุคลากร');
+                            const deptIdx = headers.findIndex((h) => h.trim() === 'หน่วยงาน');
+                            return (
+                              <td key={`cell-${rIdx}-${cIdx}`} className="text-left whitespace-nowrap">
+                                <WorkDateHolidayCell
+                                  workDate={rawStr}
+                                  personId={personIdx >= 0 ? String(row[personIdx] || '') : undefined}
+                                  departmentName={deptIdx >= 0 ? String(row[deptIdx] || '') : undefined}
+                                  compact
+                                />
+                              </td>
+                            );
+                          }
                           const displayVal = rawStr && rawStr !== '-' ? rawStr : '—';
                           return (
                             <td
@@ -1491,9 +1599,12 @@ export function ReportsView({
         <TablePaginationBar
           currentPage={page}
           pageSize={pageSize}
-          totalItems={filteredAndSortedRows.length}
+          totalItems={effectiveTotalRows}
           onPageChange={setPage}
-          onPageSizeChange={setPageSize}
+          onPageSizeChange={(next) => {
+            setPageSize(next);
+            setPage(1);
+          }}
         />
       </div>
     </div>

@@ -708,12 +708,24 @@ personnelRouter.get(
       const personnelType = String(req.query.personnelType || '').trim();
       const mappingStatus = String(req.query.mappingStatus || '').trim();
 
+      const hasPaging = req.query.page !== undefined || req.query.pageSize !== undefined;
+      const page = Math.max(1, Number.parseInt(String(req.query.page || '1'), 10) || 1);
+      const rawPageSize = String(req.query.pageSize || '').trim().toUpperCase();
+      const parsedPageSize = Number.parseInt(rawPageSize || '25', 10);
+      const pageSize: number | 'ALL' | undefined = hasPaging
+        ? rawPageSize === 'ALL'
+          ? 'ALL'
+          : Number.isFinite(parsedPageSize)
+            ? Math.min(500, Math.max(1, parsedPageSize))
+            : 25
+        : undefined;
+
       const conditions: string[] = ['1=1'];
       const params: unknown[] = [];
 
       if (search) {
-        conditions.push('(person_id LIKE ? OR full_name LIKE ? OR fingle_id LIKE ?)');
-        params.push(`%${search}%`, `%${search}%`, `%${search}%`);
+        conditions.push('(person_id LIKE ? OR full_name LIKE ? OR fingle_id LIKE ? OR department_name LIKE ?)');
+        params.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
       }
       if (department) {
         conditions.push('department_name = ?');
@@ -728,16 +740,45 @@ personnelRouter.get(
         params.push(mappingStatus);
       }
 
-      const items = await dbQuery(
-        `SELECT * FROM personnel WHERE ${conditions.join(' AND ')} ORDER BY person_id ASC`,
-        params
-      );
+      const whereSql = conditions.join(' AND ');
+      const isLimited = typeof pageSize === 'number';
+      const limitClause = isLimited ? 'LIMIT ? OFFSET ?' : '';
+      const queryParams = isLimited ? [...params, pageSize, (page - 1) * (pageSize as number)] : params;
 
-      const syncLogs = await dbQuery(
-        'SELECT * FROM hosoffice_sync_logs ORDER BY id DESC LIMIT 10'
-      );
+      const [items, countRows, syncLogs, deptRows, ptRows] = await Promise.all([
+        dbQuery(
+          `SELECT * FROM personnel WHERE ${whereSql} ORDER BY person_id ASC ${limitClause}`,
+          queryParams
+        ),
+        isLimited
+          ? dbQuery<{ cnt: number }>(`SELECT COUNT(*) AS cnt FROM personnel WHERE ${whereSql}`, params)
+          : Promise.resolve(null),
+        dbQuery('SELECT * FROM hosoffice_sync_logs ORDER BY id DESC LIMIT 10'),
+        dbQuery<{ department_name: string }>(
+          "SELECT DISTINCT department_name FROM personnel WHERE is_active = 1 AND department_name <> '' ORDER BY department_name ASC"
+        ),
+        dbQuery<{ personnel_type_code: string; personnel_type_name: string }>(
+          `SELECT DISTINCT personnel_type_code, personnel_type_name
+           FROM personnel
+           WHERE is_active = 1 AND personnel_type_code <> ''
+           ORDER BY personnel_type_name ASC`
+        ),
+      ]);
 
-      res.json({ items, syncLogs });
+      const totalCount = countRows ? Number(countRows[0]?.cnt || 0) : items.length;
+
+      res.json({
+        items,
+        totalCount,
+        page: hasPaging ? page : 1,
+        pageSize: pageSize ?? items.length,
+        availableDepartments: deptRows.map((d) => d.department_name),
+        availablePersonnelTypes: ptRows.map((t) => ({
+          code: t.personnel_type_code,
+          name: t.personnel_type_name || t.personnel_type_code,
+        })),
+        syncLogs,
+      });
     } catch (err) {
       next(err);
     }

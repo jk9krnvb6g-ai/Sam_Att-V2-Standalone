@@ -75,6 +75,8 @@ import {
   TableEmptyState,
   RequiredMark,
   SearchableComboBox,
+  WorkDateHolidayCell,
+  IconActionButton,
   type FloatingToastData,
   type PageSizeOption,
 } from '../components/common/SharedComponents.tsx';
@@ -92,6 +94,7 @@ import {
   isDateInWorkdays,
   type ShiftTemplateModalMode,
 } from '../utils/shiftTemplateForm.ts';
+import { isAbortError } from '../hooks/useAsyncRequest.ts';
 import { PageHelpAction } from '../components/common/ContextualHelp.tsx';
 import type { NavViewKey } from '../components/layout/Sidebar.tsx';
 import {
@@ -766,17 +769,27 @@ export function ShiftsView({
     }
   }, [monthBounds.weeks.length, selectedWeekIndex]);
 
+  const loadAbortRef = useRef<AbortController | null>(null);
+  const loadSeqRef = useRef(0);
+
   const loadData = useCallback(async () => {
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
+    const seq = ++loadSeqRef.current;
+
     setLoading(true);
     setError(null);
     try {
       const [shRes, saRes, pRes] = await Promise.all([
-        apiRequest('/shifts'),
+        apiRequest('/shifts', { signal: controller.signal }),
         apiRequest(
-          `/shift-assignments?dateFrom=${encodeURIComponent(monthBounds.dateFrom)}&dateTo=${encodeURIComponent(monthBounds.dateTo)}`
+          `/shift-assignments?dateFrom=${encodeURIComponent(monthBounds.dateFrom)}&dateTo=${encodeURIComponent(monthBounds.dateTo)}`,
+          { signal: controller.signal }
         ),
-        apiRequest('/personnel'),
+        apiRequest('/personnel', { signal: controller.signal }),
       ]);
+      if (controller.signal.aborted || seq !== loadSeqRef.current) return;
       const loadedShifts = shRes.items || [];
       const loadedPersonnel = pRes.items || [];
       const loadedRules = shRes.personnelTypeRules || saRes.personnelTypeRules || [];
@@ -801,6 +814,7 @@ export function ShiftsView({
         });
       }
     } catch (err) {
+      if (isAbortError(err) || controller.signal.aborted || seq !== loadSeqRef.current) return;
       if (err instanceof ApiClientError) {
         setError({
           code: err.code,
@@ -811,12 +825,17 @@ export function ShiftsView({
         setError({ message: 'ไม่สามารถดึงข้อมูลตารางเวรและแม่แบบกะทำงานได้' });
       }
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current && !controller.signal.aborted) {
+        setLoading(false);
+      }
     }
   }, [monthBounds.dateFrom, monthBounds.dateTo]);
 
   useEffect(() => {
-    loadData();
+    void loadData();
+    return () => {
+      loadAbortRef.current?.abort();
+    };
   }, [loadData]);
 
   // รายชื่อกลุ่มงาน/แผนกทั้งหมดจากข้อมูลบุคลากรจริง
@@ -1661,7 +1680,7 @@ export function ShiftsView({
           personnelTypeCode: newRuleCode.trim(),
           personnelTypeName: newRuleName.trim(),
           defaultShiftId: chosenShiftId,
-          defaultWorkdays: chosenShiftId !== null ? newRuleDefaultWorkdays : '1,2,3,4,5,6,0',
+          defaultWorkdays: chosenShiftId !== null ? newRuleDefaultWorkdays : '1,2,3,4,5',
           effectiveFrom: newRuleEffectiveFrom,
           isActive: true,
         }),
@@ -2724,7 +2743,8 @@ export function ShiftsView({
             {
               label: 'แม่แบบกะที่พร้อมใช้',
               value: `${shifts.length.toLocaleString('th-TH')} แม่แบบ`,
-              subtext: 'คลิกแท็บ 3 เพื่อตั้งค่านโยบายและแม่แบบกะ',
+              subtext: 'คลิกเพื่อตั้งค่านโยบายและแม่แบบกะ',
+              onClick: () => setActiveTab('TEMPLATES'),
             },
           ]}
         />
@@ -3854,9 +3874,14 @@ export function ShiftsView({
                           <div className="p-3 rounded-lg bg-[var(--iw-surface-2)] border border-[var(--iw-border)] text-[13px] space-y-1.5">
                             <div className="flex items-center justify-between">
                               <span className="text-[var(--iw-text-muted)]">วันที่ปฏิบัติงาน:</span>
-                              <span className="font-mono font-bold text-[var(--iw-text)]">
-                                {formatThaiDate(a.work_date)}
-                              </span>
+                              <WorkDateHolidayCell
+                                workDate={a.work_date}
+                                personId={a.person_id}
+                                departmentName={a.department_name}
+                                holidays={hospitalHolidays}
+                                compact
+                                className="items-end"
+                              />
                             </div>
                             <div className="flex items-center justify-between">
                               <span className="text-[var(--iw-text-muted)]">กะทำงาน:</span>
@@ -3898,32 +3923,32 @@ export function ShiftsView({
 
                 {/* ตารางสำหรับ Desktop และ Tablet (>= 768px) */}
                 <div className="hidden md:block overflow-x-auto">
-                  <table className="w-full text-left border-collapse text-[13.5px]">
+                  <table className="his-table">
                     <thead>
-                      <tr className="border-b border-[var(--iw-border)] bg-[var(--iw-surface-2)] text-[var(--iw-text)]">
+                      <tr>
                         <SortableHeader
-                          label="วันที่ปฏิบัติงาน"
+                          label="วันที่"
                           sortKey="work_date"
                           activeSortKey={sortKey}
                           sortDir={sortDir}
                           onSort={handleSort}
                         />
                         <SortableHeader
-                          label="บุคลากร · กลุ่มงาน"
+                          label="บุคลากร"
                           sortKey="full_name"
                           activeSortKey={sortKey}
                           sortDir={sortDir}
                           onSort={handleSort}
                         />
                         <SortableHeader
-                          label="กะทำงาน (Snapshot)"
+                          label="กะ"
                           sortKey="snapshot_shift_code"
                           activeSortKey={sortKey}
                           sortDir={sortDir}
                           onSort={handleSort}
                         />
-                        <th className="py-3.5 px-4 font-semibold">เวลาเริ่ม–เลิกงาน</th>
-                        <th className="py-3.5 px-4 font-semibold">ผ่อนผันสาย / ตัดรอบ</th>
+                        <th>เวลา</th>
+                        <th>ผ่อนผัน / ตัดรอบ</th>
                         <SortableHeader
                           label="สถานะ"
                           sortKey="status"
@@ -3931,10 +3956,10 @@ export function ShiftsView({
                           sortDir={sortDir}
                           onSort={handleSort}
                         />
-                        <th className="py-3.5 px-4 font-semibold text-right">การจัดการ</th>
+                        <th className="text-right">จัดการ</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-[var(--iw-border)]">
+                    <tbody>
                       {loading ? (
                         <tr>
                           <td colSpan={7} className="py-12 text-center text-[14px] text-[var(--iw-text-muted)]">
@@ -3951,61 +3976,60 @@ export function ShiftsView({
                         pagedAssignments.map((a) => {
                           const isCross = Number(a.snapshot_is_cross_midnight) === 1;
                           return (
-                            <tr key={a.id} className="hover:bg-[var(--iw-surface-hover)] transition-colors">
-                              <td className="py-3.5 px-4 font-mono tabular-nums font-semibold text-[var(--iw-text)] whitespace-nowrap">
-                                {formatThaiDate(a.work_date)}
+                            <tr key={a.id}>
+                              <td className="whitespace-nowrap">
+                                <WorkDateHolidayCell
+                                  workDate={a.work_date}
+                                  personId={a.person_id}
+                                  departmentName={a.department_name}
+                                  holidays={hospitalHolidays}
+                                  compact
+                                />
                               </td>
-                              <td className="py-3.5 px-4">
+                              <td>
                                 <div className="font-bold text-[var(--iw-text)]">{a.full_name}</div>
-                                <div className="text-[12px] text-[var(--iw-text-muted)] mt-0.5">
+                                <div className="text-[11.5px] text-[var(--iw-text-muted)]">
                                   <span className="font-mono">{a.person_id}</span> ·{' '}
                                   {a.department_name}
                                 </div>
                               </td>
-                              <td className="py-3.5 px-4">
+                              <td>
                                 <div className="font-semibold text-[var(--iw-text)]">
                                   {formatCleanShiftName(a.snapshot_shift_name)}
                                 </div>
-                                <div className="text-[12px] font-mono text-[var(--iw-primary-deep)] mt-0.5">
-                                  รหัสกะ: {a.snapshot_shift_code}
-                                  {isCross ? ' · เวรข้ามวัน (+1 วัน)' : ''}
+                                <div className="text-[11.5px] font-mono text-[var(--iw-primary-deep)]">
+                                  {a.snapshot_shift_code}
+                                  {isCross ? ' · ข้ามวัน (+1)' : ''}
                                 </div>
                               </td>
-                              <td className="py-3.5 px-4 font-mono tabular-nums text-[var(--iw-text)] whitespace-nowrap">
-                                {a.snapshot_start_time}–{a.snapshot_end_time} น.
+                              <td className="font-mono tabular-nums text-[var(--iw-text)] whitespace-nowrap">
+                                {a.snapshot_start_time}–{a.snapshot_end_time}
                               </td>
-                              <td className="py-3.5 px-4 font-mono tabular-nums text-[12.5px] text-[var(--iw-text-muted)] whitespace-nowrap">
-                                ผ่อนผัน {a.snapshot_grace_minutes} นาที · ตัดรอบ{' '}
-                                {a.snapshot_cutoff_time} น.
+                              <td className="font-mono tabular-nums text-[12px] text-[var(--iw-text-muted)] whitespace-nowrap">
+                                ผ่อนผัน {a.snapshot_grace_minutes} น. · ตัดรอบ{' '}
+                                {a.snapshot_cutoff_time}
                               </td>
-                              <td className="py-3.5 px-4 whitespace-nowrap">
-                                <span
-                                  className={`font-semibold text-[13px] ${
-                                    a.status === 'ACTIVE' ? 'text-[var(--iw-success-fg)]' : 'text-[var(--iw-danger-fg)]'
-                                  }`}
-                                >
-                                  {a.status === 'ACTIVE' ? 'ใช้งานปกติ' : 'ยกเลิกแล้ว'}
-                                </span>
+                              <td className="whitespace-nowrap">
+                                <StatusBadge
+                                  tone={a.status === 'ACTIVE' ? 'success' : 'danger'}
+                                  label={a.status === 'ACTIVE' ? 'ปกติ' : 'ยกเลิก'}
+                                  compact
+                                />
                               </td>
-                              <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                                <div className="inline-flex items-center justify-end gap-2">
-                                  <button
-                                    type="button"
+                              <td className="text-right whitespace-nowrap">
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  <IconActionButton
+                                    icon={<Eye className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />}
+                                    label="ดูรายละเอียดเวร"
                                     onClick={() => setInspectTarget(a)}
-                                    className="ent-btn-secondary h-9 px-3 text-[12.5px]"
-                                  >
-                                    <Eye className="w-3.5 h-3.5" />
-                                    <span>ดูข้อมูล</span>
-                                  </button>
+                                  />
                                   {a.status === 'ACTIVE' && (
-                                    <button
-                                      type="button"
+                                    <IconActionButton
+                                      icon={<Trash2 className="w-4 h-4 text-[var(--iw-danger-fg)]" aria-hidden="true" />}
+                                      label="ยกเลิกตารางเวร"
+                                      tone="danger"
                                       onClick={() => setCancelTarget(a)}
-                                      className="h-9 px-3 text-[12.5px] text-[var(--iw-danger-fg)] bg-[var(--iw-surface)] border border-[var(--iw-danger)]/35 rounded-lg hover:bg-[var(--iw-danger-soft)] inline-flex items-center gap-1 font-semibold transition-colors"
-                                    >
-                                      <Trash2 className="w-3.5 h-3.5" />
-                                      <span>ยกเลิกเวร</span>
-                                    </button>
+                                    />
                                   )}
                                 </div>
                               </td>

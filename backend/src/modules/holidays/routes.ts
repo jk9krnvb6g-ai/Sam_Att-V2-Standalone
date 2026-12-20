@@ -6,6 +6,7 @@ import { writeAuditLog } from '../audit/service.ts';
 import { isPeriodClosed } from '../periods/lock.ts';
 import { normalizeWorkDateString, type PublicHolidayRow } from '../shifts/routes.ts';
 import { reprocessAttendanceRange } from '../attendance/processor.ts';
+import { getSystemEffectiveDatePolicy } from '../settings/effectiveDate.ts';
 
 import { isValidCalendarYmd } from '../../utils/xlsx.ts';
 import {
@@ -824,6 +825,17 @@ holidaysRouter.post(
         res.status(404).json({
           error: 'HOLIDAY_NOT_FOUND',
           message: 'ไม่พบวันหยุดที่ต้องการประมวลผลเวลาใหม่',
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const effectivePolicy = await getSystemEffectiveDatePolicy();
+      if (effectivePolicy.excludePreEffectiveProcessing && target.holidayDate < effectivePolicy.effectiveDate) {
+        res.status(409).json({
+          error: 'BEFORE_SYSTEM_EFFECTIVE_DATE',
+          message: `ไม่สามารถประมวลผลเวลาปฏิบัติงานใหม่ก่อนวันเริ่มใช้งานระบบจริง (${effectivePolicy.effectiveDateThaiLabel}) ได้`,
+          effectiveDate: effectivePolicy.effectiveDate,
           requestId: req.requestId,
         });
         return;

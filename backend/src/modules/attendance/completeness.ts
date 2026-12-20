@@ -24,6 +24,10 @@ import {
   chunkedReprocessAttendanceRange,
   resolveRawScanPersonnelMappings,
 } from './processor.ts';
+import {
+  applyEffectiveDateRangeGuard,
+  getSystemEffectiveDatePolicy,
+} from '../settings/effectiveDate.ts';
 
 export const completenessRouter = Router();
 
@@ -68,11 +72,15 @@ export async function evaluateCompletenessSnapshot(params: {
   department?: string;
   personnelType?: string;
 }) {
-  const dateFrom = normalizeWorkDateString(params.dateFrom);
-  const dateTo = normalizeWorkDateString(params.dateTo);
+  const rawDateFrom = normalizeWorkDateString(params.dateFrom);
+  const rawDateTo = normalizeWorkDateString(params.dateTo);
+  const effectivePolicy = await getSystemEffectiveDatePolicy();
+  const guard = applyEffectiveDateRangeGuard(rawDateFrom, rawDateTo, effectivePolicy, 'HIDE');
+  const dateFrom = guard.effectiveFrom;
+  const dateTo = guard.effectiveTo;
   const department = String(params.department || '').trim();
   const personnelType = String(params.personnelType || '').trim();
-  const dates = enumerateYmdDates(dateFrom, dateTo);
+  const dates = guard.fullyExcluded ? [] : enumerateYmdDates(dateFrom, dateTo);
 
   const pConditions = ['is_active = 1'];
   const pParams: unknown[] = [];
@@ -111,46 +119,48 @@ export async function evaluateCompletenessSnapshot(params: {
     rawLeaves,
     existingAttendance,
     closedPeriods,
-  ] = await Promise.all([
-    dbQuery<ExistingAssignmentRow>(
-      `SELECT id, person_id, shift_id, work_date, snapshot_shift_code, snapshot_shift_name,
-              snapshot_start_time, snapshot_end_time, snapshot_grace_minutes,
-              snapshot_cutoff_time, snapshot_is_cross_midnight, status
-       FROM shift_assignments
-       WHERE work_date >= ? AND work_date <= ? AND status = 'ACTIVE'`,
-      [dateFrom, dateTo]
-    ),
-    dbQuery<DailyOverrideRow>(
-      `SELECT * FROM shift_daily_overrides WHERE work_date >= ? AND work_date <= ?`,
-      [dateFrom, dateTo]
-    ),
-    loadPersonnelTypeRulesWithDefaultShifts(),
-    loadActiveWorkSchedulePolicies(),
-    loadHospitalHolidaysForRange(dateFrom, dateTo),
-    dbQuery<{ person_id: string; work_date: string; leave_type: string; reason: string | null }>(
-      `SELECT person_id, work_date, leave_type, reason
-       FROM attendance_leaves
-       WHERE status = 'ACTIVE' AND work_date >= ? AND work_date <= ?`,
-      [dateFrom, dateTo]
-    ),
-    dbQuery<{
-      id: number;
-      person_id: string;
-      work_date: string;
-      shift_assignment_id: number | null;
-      shift_code: string | null;
-      status: string;
-      review_status: string;
-      late_scan_review_required: number | null;
-    }>(
-      `SELECT id, person_id, work_date, shift_assignment_id, shift_code, status, review_status,
-              COALESCE(late_scan_review_required, 0) AS late_scan_review_required
-       FROM attendance
-       WHERE work_date >= ? AND work_date <= ?`,
-      [dateFrom, dateTo]
-    ),
-    findClosedPeriodsInRange(dateFrom, dateTo),
-  ]);
+  ] = guard.fullyExcluded
+    ? [[], [], [], [], [], [], [], []]
+    : await Promise.all([
+        dbQuery<ExistingAssignmentRow>(
+          `SELECT id, person_id, shift_id, work_date, snapshot_shift_code, snapshot_shift_name,
+                  snapshot_start_time, snapshot_end_time, snapshot_grace_minutes,
+                  snapshot_cutoff_time, snapshot_is_cross_midnight, status
+           FROM shift_assignments
+           WHERE work_date >= ? AND work_date <= ? AND status = 'ACTIVE'`,
+          [dateFrom, dateTo]
+        ),
+        dbQuery<DailyOverrideRow>(
+          `SELECT * FROM shift_daily_overrides WHERE work_date >= ? AND work_date <= ?`,
+          [dateFrom, dateTo]
+        ),
+        loadPersonnelTypeRulesWithDefaultShifts(),
+        loadActiveWorkSchedulePolicies(),
+        loadHospitalHolidaysForRange(dateFrom, dateTo),
+        dbQuery<{ person_id: string; work_date: string; leave_type: string; reason: string | null }>(
+          `SELECT person_id, work_date, leave_type, reason
+           FROM attendance_leaves
+           WHERE status = 'ACTIVE' AND work_date >= ? AND work_date <= ?`,
+          [dateFrom, dateTo]
+        ),
+        dbQuery<{
+          id: number;
+          person_id: string;
+          work_date: string;
+          shift_assignment_id: number | null;
+          shift_code: string | null;
+          status: string;
+          review_status: string;
+          late_scan_review_required: number | null;
+        }>(
+          `SELECT id, person_id, work_date, shift_assignment_id, shift_code, status, review_status,
+                  COALESCE(late_scan_review_required, 0) AS late_scan_review_required
+           FROM attendance
+           WHERE work_date >= ? AND work_date <= ?`,
+          [dateFrom, dateTo]
+        ),
+        findClosedPeriodsInRange(dateFrom, dateTo),
+      ]);
 
   const rulesByCode = new Map<string, PersonnelTypeRuleRow>();
   for (const r of allTypeRules) {
@@ -283,29 +293,31 @@ export async function evaluateCompletenessSnapshot(params: {
   // Evaluate all actionable raw scans in range without LIMIT 2000 distortion:
   // Exclude MATCHED scans already linked in attendance_raw_scan_usage so high-volume months (10k–100k+ scans)
   // are counted 100% accurately while gapItems displayed in the UI stay capped at 500.
-  const rawScanRows = await dbQuery<{
-    id: number;
-    fingle_id: string;
-    canonical_bkk_time: string;
-    mapping_state: string | null;
-    matched_person_id: string | null;
-    used_attendance_id: number | null;
-  }>(
-    `SELECT rs.id, rs.enroll_number AS fingle_id, rs.canonical_bkk_time,
-            rsm.mapping_state, rsm.matched_person_id,
-            u.attendance_id AS used_attendance_id
-     FROM raw_scans rs
-     LEFT JOIN raw_scan_mappings rsm ON rsm.raw_scan_id = rs.id
-     LEFT JOIN attendance_raw_scan_usage u ON u.raw_scan_id = rs.id
-     WHERE rs.canonical_bkk_time >= ? AND rs.canonical_bkk_time <= ?
-       AND (
-         rsm.mapping_state IS NULL
-         OR UPPER(rsm.mapping_state) IN ('UNMATCHED', 'CONFLICT')
-         OR (UPPER(rsm.mapping_state) = 'MATCHED' AND u.attendance_id IS NULL)
-       )
-     ORDER BY rs.canonical_bkk_time DESC`,
-    [`${dateFrom} 00:00:00`, `${dateTo} 23:59:59`]
-  );
+  const rawScanRows = guard.fullyExcluded
+    ? []
+    : await dbQuery<{
+        id: number;
+        fingle_id: string;
+        canonical_bkk_time: string;
+        mapping_state: string | null;
+        matched_person_id: string | null;
+        used_attendance_id: number | null;
+      }>(
+        `SELECT rs.id, rs.enroll_number AS fingle_id, rs.canonical_bkk_time,
+                rsm.mapping_state, rsm.matched_person_id,
+                u.attendance_id AS used_attendance_id
+         FROM raw_scans rs
+         LEFT JOIN raw_scan_mappings rsm ON rsm.raw_scan_id = rs.id
+         LEFT JOIN attendance_raw_scan_usage u ON u.raw_scan_id = rs.id
+         WHERE rs.canonical_bkk_time >= ? AND rs.canonical_bkk_time <= ?
+           AND (
+             rsm.mapping_state IS NULL
+             OR UPPER(rsm.mapping_state) IN ('UNMATCHED', 'CONFLICT')
+             OR (UPPER(rsm.mapping_state) = 'MATCHED' AND u.attendance_id IS NULL)
+           )
+         ORDER BY rs.canonical_bkk_time DESC`,
+        [`${dateFrom} 00:00:00`, `${dateTo} 23:59:59`]
+      );
 
   let missingMappingCount = 0;
   let conflictCount = 0;
@@ -375,8 +387,11 @@ export async function evaluateCompletenessSnapshot(params: {
   }
 
   return {
-    dateFrom,
-    dateTo,
+    dateFrom: guard.fullyExcluded ? rawDateFrom : dateFrom,
+    dateTo: guard.fullyExcluded ? rawDateTo : dateTo,
+    effectiveDatePolicy: effectivePolicy,
+    clampedFromEffectiveDate: guard.clamped,
+    fullyBeforeEffectiveDate: guard.fullyExcluded,
     department: department || null,
     personnelType: personnelType || null,
     closedPeriods,
@@ -558,8 +573,22 @@ completenessRouter.post(
         return;
       }
 
-      const monthsInRange = enumerateMonthsInRange(dateFrom, dateTo);
-      const closedPeriods = await findClosedPeriodsInRange(dateFrom, dateTo);
+      const effectivePolicy = await getSystemEffectiveDatePolicy();
+      const effectiveGuard = applyEffectiveDateRangeGuard(dateFrom, dateTo, effectivePolicy, 'PROCESS');
+      if (effectiveGuard.fullyExcluded) {
+        res.status(409).json({
+          error: 'BEFORE_SYSTEM_EFFECTIVE_DATE',
+          message: `ไม่สามารถประมวลผลความครบถ้วนก่อนวันเริ่มใช้งานระบบจริง (${effectivePolicy.effectiveDateThaiLabel}) ได้`,
+          effectiveDate: effectivePolicy.effectiveDate,
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const processDateFrom = effectiveGuard.effectiveFrom;
+      const processDateTo = effectiveGuard.effectiveTo;
+      const monthsInRange = enumerateMonthsInRange(processDateFrom, processDateTo);
+      const closedPeriods = await findClosedPeriodsInRange(processDateFrom, processDateTo);
       if (
         closedPeriods.length > 0 &&
         closedPeriods.length >= Math.max(1, monthsInRange.length)
@@ -574,13 +603,13 @@ completenessRouter.post(
       }
 
       const beforeSnapshot = await evaluateCompletenessSnapshot({
-        dateFrom,
-        dateTo,
+        dateFrom: processDateFrom,
+        dateTo: processDateTo,
         department,
         personnelType,
       });
 
-      const mappingStats = await resolveRawScanPersonnelMappings(dateFrom, dateTo);
+      const mappingStats = await resolveRawScanPersonnelMappings(processDateFrom, processDateTo);
 
       const processedItems: Array<{ personId: string | null; workDate: string; processedCount: number }> = [];
       const failedItems: Array<{ personId: string | null; workDate: string; reason: string }> = [];
@@ -615,8 +644,8 @@ completenessRouter.post(
         }
       } else {
         const outcome = await chunkedReprocessAttendanceRange({
-          dateFrom,
-          dateTo,
+          dateFrom: processDateFrom,
+          dateTo: processDateTo,
           chunkDays: 14,
           actorUsername: req.user!.username,
           actorRole: req.user!.role,
@@ -641,8 +670,8 @@ completenessRouter.post(
       }
 
       const afterSnapshot = await evaluateCompletenessSnapshot({
-        dateFrom,
-        dateTo,
+        dateFrom: processDateFrom,
+        dateTo: processDateTo,
         department,
         personnelType,
       });

@@ -4,7 +4,7 @@
  * ไฟล์: frontend/src/pages/CompletenessView.tsx
  * ============================================================================
  */
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   AlertTriangle,
@@ -28,15 +28,20 @@ import {
   TableEmptyState,
   TableLoadingSkeleton,
   TablePaginationBar,
+  WorkDateHolidayCell,
+  IconActionButton,
   type PageSizeOption,
 } from '../components/common/SharedComponents.tsx';
 import { useToast } from '../components/common/ToastContext.tsx';
 import { PageHelpAction } from '../components/common/ContextualHelp.tsx';
 import type { NavViewKey } from '../components/layout/Sidebar.tsx';
+import { isAbortError } from '../hooks/useAsyncRequest.ts';
+import { useEffectiveDatePolicy } from '../hooks/useEffectiveDatePolicy.ts';
 import {
   formatThaiDate,
   formatThaiDateTime,
   getCurrentBangkokDateParts,
+  getFiscalYearBeForDate,
 } from '../utils/thaiFormat.ts';
 
 const GAP_TYPE_LABELS: Record<string, { label: string; tone: 'warning' | 'danger' | 'info' | 'brand' }> = {
@@ -55,7 +60,20 @@ export function CompletenessView({
   onNavigate?: (view: NavViewKey) => void;
 }) {
   const initialBkk = useMemo(() => getCurrentBangkokDateParts(), []);
+  const effectivePolicy = useEffectiveDatePolicy();
   const toast = useToast();
+
+  const currentFyBe = Math.max(
+    effectivePolicy.initialFiscalYearBe,
+    getFiscalYearBeForDate(initialBkk.todayYmd)
+  );
+  const currentFyCeStart = currentFyBe - 544;
+  const fyQuarters = [
+    { label: `ต.ค.–ธ.ค. ${currentFyBe - 1} (Q1 งบ ${currentFyBe})`, from: `${currentFyCeStart}-10-01`, to: `${currentFyCeStart}-12-31` },
+    { label: `ม.ค.–มี.ค. ${currentFyBe} (Q2 งบ ${currentFyBe})`, from: `${currentFyCeStart + 1}-01-01`, to: `${currentFyCeStart + 1}-03-31` },
+    { label: `เม.ย.–มิ.ย. ${currentFyBe} (Q3 งบ ${currentFyBe})`, from: `${currentFyCeStart + 1}-04-01`, to: `${currentFyCeStart + 1}-06-30` },
+    { label: `ก.ค.–ก.ย. ${currentFyBe} (Q4 งบ ${currentFyBe})`, from: `${currentFyCeStart + 1}-07-01`, to: `${currentFyCeStart + 1}-09-30` },
+  ];
 
   const [dateFrom, setDateFrom] = useState(initialBkk.monthStartYmd);
   const [dateTo, setDateTo] = useState(initialBkk.todayYmd);
@@ -113,7 +131,15 @@ export function CompletenessView({
     };
   }, []);
 
+  const loadAbortRef = useRef<AbortController | null>(null);
+  const loadSeqRef = useRef(0);
+
   const loadSnapshot = useCallback(async () => {
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
+    const seq = ++loadSeqRef.current;
+
     setLoading(true);
     setError(null);
     try {
@@ -123,21 +149,30 @@ export function CompletenessView({
         ...(department ? { department } : {}),
         ...(personnelType ? { personnelType } : {}),
       });
-      const res = await apiRequest(`/attendance/completeness?${qs.toString()}`);
+      const res = await apiRequest(`/attendance/completeness?${qs.toString()}`, {
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted || seq !== loadSeqRef.current) return;
       setSnapshot(res);
     } catch (err) {
+      if (isAbortError(err) || controller.signal.aborted || seq !== loadSeqRef.current) return;
       if (err instanceof ApiClientError) {
         setError({ code: err.code, message: err.message });
       } else {
         setError({ message: 'ไม่สามารถตรวจสอบความครบถ้วนของข้อมูลเวลาได้' });
       }
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current && !controller.signal.aborted) {
+        setLoading(false);
+      }
     }
   }, [dateFrom, dateTo, department, personnelType]);
 
   useEffect(() => {
-    loadSnapshot();
+    void loadSnapshot();
+    return () => {
+      loadAbortRef.current?.abort();
+    };
   }, [loadSnapshot]);
 
   async function openProcessPreviewModal() {
@@ -207,7 +242,11 @@ export function CompletenessView({
   const filteredGaps = useMemo(() => {
     const q = search.trim().toLowerCase();
     return rawGaps.filter((g) => {
-      if (gapFilter && g.gapType !== gapFilter) return false;
+      if (gapFilter === 'MAPPING_ALL') {
+        if (g.gapType !== 'MISSING_MAPPING' && g.gapType !== 'CONFLICT_MAPPING') return false;
+      } else if (gapFilter && g.gapType !== gapFilter) {
+        return false;
+      }
       if (q) {
         return (
           String(g.fullName || '').toLowerCase().includes(q) ||
@@ -323,7 +362,50 @@ export function CompletenessView({
             </select>
           </div>
         </div>
+        <div className="flex flex-wrap items-center gap-2 pt-2 xl:pt-0 xl:border-l xl:border-[var(--iw-border)] xl:pl-3">
+          <span className="text-[11.5px] font-semibold text-[var(--iw-text-secondary)]">ช่วงปีงบประมาณ {currentFyBe}:</span>
+          {fyQuarters.map((q) => (
+            <button
+              key={q.from}
+              type="button"
+              onClick={() => {
+                const guardedFrom =
+                  effectivePolicy.hidePreEffectiveData && q.from < effectivePolicy.effectiveDate
+                    ? effectivePolicy.effectiveDate
+                    : q.from;
+                setDateFrom(guardedFrom);
+                setDateTo(q.to < guardedFrom ? guardedFrom : q.to);
+                setPage(1);
+              }}
+              className="px-2 py-1 text-[11.5px] font-semibold rounded border border-[var(--iw-border)] bg-[var(--iw-surface-subtle)] hover:bg-[var(--iw-primary-soft)] text-[var(--iw-text)] cursor-pointer"
+            >
+              {q.label}
+            </button>
+          ))}
+        </div>
       </section>
+
+      {effectivePolicy.hidePreEffectiveData && dateFrom < effectivePolicy.effectiveDate && (
+        <div
+          role="status"
+          className="px-3.5 py-2.5 rounded-lg bg-[var(--iw-primary-soft)] border border-[var(--iw-primary)]/25 text-[12.5px] text-[var(--iw-primary-deep)] flex flex-wrap items-center justify-between gap-2"
+        >
+          <span>
+            ระบบกำหนดวันเริ่มใช้งานจริง: <strong>{effectivePolicy.effectiveDateThaiLabel}</strong> (ปีงบประมาณ {effectivePolicy.initialFiscalYearBe}) · ข้อมูลก่อนวันดังกล่าวจะถูกซ่อนและงดประมวลผลย้อนหลังโดยคงข้อมูลเดิมไว้ครบถ้วน
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setDateFrom(effectivePolicy.effectiveDate);
+              if (dateTo < effectivePolicy.effectiveDate) setDateTo(effectivePolicy.effectiveDate);
+              setPage(1);
+            }}
+            className="text-[12px] font-bold underline cursor-pointer"
+          >
+            ปรับเป็นวันเริ่มใช้งานจริง ({effectivePolicy.effectiveDate})
+          </button>
+        </div>
+      )}
 
       <ErrorBanner error={error} onRetry={loadSnapshot} />
 
@@ -369,16 +451,30 @@ export function CompletenessView({
               label: 'ขาดผลลงเวลา (Gap)',
               value: metrics.missingAttendanceCount,
               unit: 'เวร',
-              sublabel: 'ยังไม่ถูกสร้างใน attendance',
+              sublabel: 'คลิกเพื่อกรองรายการนี้',
               tone: metrics.missingAttendanceCount > 0 ? 'warning' : 'success',
+              active: gapFilter === 'MISSING_ATTENDANCE',
+              onClick: () => {
+                setGapFilter((prev) =>
+                  prev === 'MISSING_ATTENDANCE' ? '' : 'MISSING_ATTENDANCE'
+                );
+                setPage(1);
+              },
             },
             {
               id: 'unprocessed-scan',
               label: 'สแกนค้างจับคู่',
               value: metrics.unprocessedScanCount,
               unit: 'สแกน',
-              sublabel: 'ผูกชื่อแล้วแต่ยังไม่ลงเวลา',
+              sublabel: 'คลิกเพื่อกรองสแกนค้าง',
               tone: metrics.unprocessedScanCount > 0 ? 'info' : 'success',
+              active: gapFilter === 'UNPROCESSED_SCAN',
+              onClick: () => {
+                setGapFilter((prev) =>
+                  prev === 'UNPROCESSED_SCAN' ? '' : 'UNPROCESSED_SCAN'
+                );
+                setPage(1);
+              },
             },
             {
               id: 'mapping-issues',
@@ -387,6 +483,14 @@ export function CompletenessView({
               unit: 'รายการ',
               sublabel: `ไม่พบ ${metrics.missingMappingCount} · ซ้ำซ้อน ${metrics.conflictCount}`,
               tone: metrics.missingMappingCount + metrics.conflictCount > 0 ? 'danger' : 'success',
+              active:
+                gapFilter === 'MAPPING_ALL' ||
+                gapFilter === 'MISSING_MAPPING' ||
+                gapFilter === 'CONFLICT_MAPPING',
+              onClick: () => {
+                setGapFilter((prev) => (prev === 'MAPPING_ALL' ? '' : 'MAPPING_ALL'));
+                setPage(1);
+              },
             },
           ]}
         />
@@ -412,6 +516,7 @@ export function CompletenessView({
               <option value="">ทุกประเภทปัญหา</option>
               <option value="MISSING_ATTENDANCE">ขาดผลลงเวลา</option>
               <option value="UNPROCESSED_SCAN">มีสแกนค้างประมวลผล</option>
+              <option value="MAPPING_ALL">ไม่ผูก / ซ้ำ FINGLE_ID</option>
               <option value="MISSING_MAPPING">ยังไม่ผูก FINGLE_ID</option>
               <option value="CONFLICT_MAPPING">FINGLE_ID ซ้ำซ้อน</option>
             </select>
@@ -441,10 +546,10 @@ export function CompletenessView({
                 <tr>
                   <th>วันที่</th>
                   <th>ประเภทช่องว่าง</th>
-                  <th>บุคลากร · รหัสสแกน</th>
+                  <th>บุคลากร</th>
                   <th>กะ / หน่วยงาน</th>
-                  <th>รายละเอียดสาเหตุ</th>
-                  <th className="text-right">แก้ไขที่เมนู</th>
+                  <th>สาเหตุ</th>
+                  <th className="text-right">จัดการ</th>
                 </tr>
               </thead>
               <tbody>
@@ -465,8 +570,13 @@ export function CompletenessView({
                         : 'attendanceReview';
                     return (
                       <tr key={`${g.gapType}-${g.workDate}-${g.personId || g.fingleId || idx}`}>
-                        <td className="font-mono tabular-nums whitespace-nowrap font-semibold text-[var(--iw-text)]">
-                          {formatThaiDate(g.workDate)}
+                        <td className="whitespace-nowrap">
+                          <WorkDateHolidayCell
+                            workDate={g.workDate}
+                            personId={g.personId}
+                            departmentName={g.departmentName}
+                            compact
+                          />
                         </td>
                         <td>
                           <StatusBadge tone={meta.tone} label={meta.label} compact />
@@ -475,30 +585,25 @@ export function CompletenessView({
                           <div className="font-semibold text-[var(--iw-text)]">
                             {g.fullName || 'ยังไม่ระบุตัวบุคคล'}
                           </div>
-                          <div className="font-mono text-[12px] text-[var(--iw-text-secondary)]">
-                            {g.personId ? `รหัส ${g.personId}` : 'ไม่มี Person ID'}
+                          <div className="font-mono text-[11.5px] text-[var(--iw-text-secondary)]">
+                            {g.personId || 'ไม่มี Person ID'}
                             {g.fingleId ? ` · สแกน ${g.fingleId}` : ''}
                           </div>
                         </td>
                         <td>
                           <div className="text-[var(--iw-text)]">{g.departmentName || '—'}</div>
-                          <div className="font-mono text-[12px] text-[var(--iw-text-secondary)]">
+                          <div className="font-mono text-[11.5px] text-[var(--iw-text-secondary)]">
                             {g.shiftCode ? `${g.shiftCode} (${g.shiftName || ''})` : '—'}
                           </div>
                         </td>
-                        <td className="text-[13px] text-[var(--iw-text)]">{g.reasonThai}</td>
+                        <td className="text-[12.5px] text-[var(--iw-text)]">{g.reasonThai}</td>
                         <td className="text-right">
                           {onNavigate && (
-                            <button
-                              type="button"
+                            <IconActionButton
+                              icon={<ArrowRight className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />}
+                              label={targetView === 'personnel' ? 'ไปแก้ทะเบียนบุคลากร' : 'ไปหน้าตรวจเวลา'}
                               onClick={() => onNavigate(targetView)}
-                              className="ent-btn-secondary h-8 px-3 text-[12px] whitespace-nowrap"
-                            >
-                              <span>
-                                {targetView === 'personnel' ? 'ไปแก้ทะเบียน' : 'ไปหน้าตรวจเวลา'}
-                              </span>
-                              <ArrowRight className="w-3.5 h-3.5 text-[var(--iw-primary)]" />
-                            </button>
+                            />
                           )}
                         </td>
                       </tr>
@@ -528,7 +633,7 @@ export function CompletenessView({
             </h2>
           </div>
           <div className="overflow-x-auto">
-            <table className="his-table text-[13px]">
+            <table className="his-table his-table-compact">
               <thead>
                 <tr>
                   <th>วันเวลาที่ประมวลผล</th>

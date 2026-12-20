@@ -10,7 +10,7 @@
  * ============================================================================
  */
 
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import {
   Plus,
   Rocket,
@@ -52,12 +52,14 @@ import {
   ConfirmDialog,
   ProgressDialog,
   SearchableComboBox,
+  IconActionButton,
   type PageSizeOption,
 } from '../components/common/SharedComponents.tsx';
 import { useToast } from '../components/common/ToastContext.tsx';
 import { PageHelpAction } from '../components/common/ContextualHelp.tsx';
 import { DeploymentUpdateCenter } from '../components/deployment/DeploymentUpdateCenter.tsx';
 import type { NavViewKey, SidebarUpdateBadge } from '../components/layout/Sidebar.tsx';
+import { useDebouncedValue, isAbortError } from '../hooks/useAsyncRequest.ts';
 import { extractBangkokYmd, formatThaiDateTime } from '../utils/thaiFormat.ts';
 
 const AUDIT_ACTION_THAI_LABELS: Record<string, string> = {
@@ -176,6 +178,7 @@ function AdminUsersAndAuditViews({
   const [personnel, setPersonnel] = useState<any[]>([]);
   const [userSearch, setUserSearch] = useState('');
   const [userRoleFilter, setUserRoleFilter] = useState('');
+  const [unlinkedOnlyFilter, setUnlinkedOnlyFilter] = useState(false);
   const [userSortKey, setUserSortKey] = useState('id');
   const [userSortDir, setUserSortDir] = useState<'ASC' | 'DESC'>('ASC');
   const [userPage, setUserPage] = useState(1);
@@ -289,29 +292,44 @@ function AdminUsersAndAuditViews({
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<PageSizeOption>(25);
 
+  const debouncedLogSearch = useDebouncedValue(logSearch, 280);
+  const loadAbortRef = useRef<AbortController | null>(null);
+  const loadSeqRef = useRef(0);
+
   const loadData = useCallback(async () => {
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
+    const seq = ++loadSeqRef.current;
+
     setLoading(true);
     setError(null);
     try {
       if (mode === 'users') {
-        const [uRes, pRes] = await Promise.all([apiRequest('/users'), apiRequest('/personnel')]);
+        const [uRes, pRes] = await Promise.all([
+          apiRequest('/users', { signal: controller.signal }),
+          apiRequest('/personnel', { signal: controller.signal }),
+        ]);
+        if (controller.signal.aborted || seq !== loadSeqRef.current) return;
         setUsers(uRes.items || []);
         setPersonnel(pRes.items || []);
       } else if (mode === 'auditLogs') {
         const qs = new URLSearchParams();
-        if (logSearch.trim()) qs.set('search', logSearch.trim());
+        if (debouncedLogSearch.trim()) qs.set('search', debouncedLogSearch.trim());
         if (logDateFilter) qs.set('date', logDateFilter);
         if (logActorFilter) qs.set('actor', logActorFilter);
         if (logActionFilter) qs.set('action', logActionFilter);
         if (logResultFilter) qs.set('result', logResultFilter);
         qs.set('limit', '250');
-        const res = await apiRequest(`/system-logs?${qs.toString()}`);
+        const res = await apiRequest(`/system-logs?${qs.toString()}`, { signal: controller.signal });
+        if (controller.signal.aborted || seq !== loadSeqRef.current) return;
         setAuditLogs(res.items || []);
       } else if (mode === 'deployment') {
         const [statusRes, migRes] = await Promise.all([
-          apiRequest('/deployment/status'),
-          apiRequest('/deployment/migrations').catch(() => null),
+          apiRequest('/deployment/status', { signal: controller.signal }),
+          apiRequest('/deployment/migrations', { signal: controller.signal }).catch(() => null),
         ]);
+        if (controller.signal.aborted || seq !== loadSeqRef.current) return;
         setDeployStatus(statusRes);
         if (migRes) {
           setMigrationInfo(migRes);
@@ -321,18 +339,24 @@ function AdminUsersAndAuditViews({
         }
       }
     } catch (err) {
+      if (isAbortError(err) || controller.signal.aborted || seq !== loadSeqRef.current) return;
       if (err instanceof ApiClientError) {
         setError({ code: err.code, message: err.message });
       } else {
         setError({ message: 'ไม่สามารถโหลดข้อมูลส่วนผู้ดูแลระบบได้' });
       }
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current && !controller.signal.aborted) {
+        setLoading(false);
+      }
     }
-  }, [mode, logSearch, logDateFilter, logActorFilter, logActionFilter, logResultFilter]);
+  }, [mode, debouncedLogSearch, logDateFilter, logActorFilter, logActionFilter, logResultFilter]);
 
   useEffect(() => {
-    loadData();
+    void loadData();
+    return () => {
+      loadAbortRef.current?.abort();
+    };
   }, [loadData]);
 
   function handleSort(key: string) {
@@ -710,7 +734,12 @@ function AdminUsersAndAuditViews({
   const filteredUsers = useMemo(() => {
     const q = userSearch.trim().toLowerCase();
     const list = users.filter((u) => {
-      if (userRoleFilter && u.role !== userRoleFilter) return false;
+      if (userRoleFilter === 'ADMIN_OR_HR') {
+        if (u.role !== 'ADMIN' && u.role !== 'RESPONSIBLE_STAFF') return false;
+      } else if (userRoleFilter && u.role !== userRoleFilter) {
+        return false;
+      }
+      if (unlinkedOnlyFilter && u.approved_person_id) return false;
       if (!q) return true;
       return (
         String(u.username || '').toLowerCase().includes(q) ||
@@ -730,7 +759,7 @@ function AdminUsersAndAuditViews({
         ? valA.localeCompare(valB, 'th')
         : valB.localeCompare(valA, 'th');
     });
-  }, [users, userSearch, userRoleFilter, userSortKey, userSortDir]);
+  }, [users, userSearch, userRoleFilter, unlinkedOnlyFilter, userSortKey, userSortDir]);
 
   const userStats = useMemo(() => {
     const adminHr = users.filter((u) => u.role === 'ADMIN' || u.role === 'RESPONSIBLE_STAFF').length;
@@ -755,7 +784,7 @@ function AdminUsersAndAuditViews({
     return Array.from(set).sort();
   }, [auditLogs]);
 
-  const filteredAndSortedLogs = useMemo(() => {
+  const scopedAuditLogs = useMemo(() => {
     let list = [...auditLogs];
     if (logDateFilter) {
       list = list.filter((l) => extractBangkokYmd(l.created_at) === logDateFilter);
@@ -766,6 +795,11 @@ function AdminUsersAndAuditViews({
     if (logActionFilter) {
       list = list.filter((l) => String(l.action || '') === logActionFilter);
     }
+    return list;
+  }, [auditLogs, logDateFilter, logActorFilter, logActionFilter]);
+
+  const filteredAndSortedLogs = useMemo(() => {
+    let list = [...scopedAuditLogs];
     if (logResultFilter) {
       list = list.filter((l) =>
         logResultFilter === 'SUCCESS' ? l.result === 'SUCCESS' : l.result !== 'SUCCESS'
@@ -779,18 +813,18 @@ function AdminUsersAndAuditViews({
         : String(valB || '').localeCompare(String(valA || ''), 'th');
     });
     return list;
-  }, [auditLogs, logDateFilter, logActorFilter, logActionFilter, logResultFilter, sortKey, sortDir]);
+  }, [scopedAuditLogs, logResultFilter, sortKey, sortDir]);
 
   const auditStats = useMemo(() => {
-    const ok = filteredAndSortedLogs.filter((l) => l.result === 'SUCCESS').length;
-    const fail = filteredAndSortedLogs.length - ok;
+    const ok = scopedAuditLogs.filter((l) => l.result === 'SUCCESS').length;
+    const fail = scopedAuditLogs.length - ok;
     return {
-      total: filteredAndSortedLogs.length,
+      total: scopedAuditLogs.length,
       ok,
       fail,
       actors: availableAuditActors.length,
     };
-  }, [filteredAndSortedLogs, availableAuditActors.length]);
+  }, [scopedAuditLogs, availableAuditActors.length]);
 
   // =========================================================================
   // โหมด 'users': ผู้ใช้งานและสิทธิ์
@@ -802,7 +836,7 @@ function AdminUsersAndAuditViews({
       (userPage - 1) * numericUserSize,
       userPage * numericUserSize
     );
-    const hasUserFilter = Boolean(userSearch || userRoleFilter);
+    const hasUserFilter = Boolean(userSearch || userRoleFilter || unlinkedOnlyFilter);
 
     return (
       <div className="space-y-6">
@@ -871,26 +905,50 @@ function AdminUsersAndAuditViews({
             {
               label: 'บัญชีผู้ใช้ทั้งหมด',
               value: `${userStats.total.toLocaleString('th-TH')} บัญชี`,
-              subtext: 'รองรับสิทธิ์ RBAC 3 ระดับ',
+              subtext: 'แสดงทั้งหมด (RBAC 3 ระดับ)',
               tone: 'primary',
+              active: !userRoleFilter && !unlinkedOnlyFilter,
+              onClick: () => {
+                setUserRoleFilter('');
+                setUnlinkedOnlyFilter(false);
+                setUserPage(1);
+              },
             },
             {
               label: 'ผู้ดูแลระบบ / งานบุคคล',
               value: `${userStats.adminHr.toLocaleString('th-TH')} บัญชี`,
-              subtext: 'ADMIN และ RESPONSIBLE_STAFF',
+              subtext: 'คลิกเพื่อกรอง ADMIN & HR',
               tone: 'info',
+              active: userRoleFilter === 'ADMIN_OR_HR' && !unlinkedOnlyFilter,
+              onClick: () => {
+                setUnlinkedOnlyFilter(false);
+                setUserRoleFilter((prev) => (prev === 'ADMIN_OR_HR' ? '' : 'ADMIN_OR_HR'));
+                setUserPage(1);
+              },
             },
             {
               label: 'บุคลากรทั่วไป (Own-Only)',
               value: `${userStats.general.toLocaleString('th-TH')} บัญชี`,
-              subtext: 'ดูเฉพาะเวลาปฏิบัติงานของตนเอง',
+              subtext: 'คลิกเพื่อกรองบัญชีบุคลากร',
               tone: 'success',
+              active: userRoleFilter === 'GENERAL_USER' && !unlinkedOnlyFilter,
+              onClick: () => {
+                setUnlinkedOnlyFilter(false);
+                setUserRoleFilter((prev) => (prev === 'GENERAL_USER' ? '' : 'GENERAL_USER'));
+                setUserPage(1);
+              },
             },
             {
               label: 'ยังไม่ผูกชื่อบุคลากร',
               value: `${userStats.unlinked.toLocaleString('th-TH')} บัญชี`,
-              subtext: userStats.unlinked > 0 ? 'ควรผูก approvedPersonId ให้ครบ' : 'เชื่อมโยงครบทุกบัญชี',
+              subtext: userStats.unlinked > 0 ? 'คลิกเพื่อดูบัญชีที่ยังไม่ผูก' : 'เชื่อมโยงครบทุกบัญชี',
               tone: userStats.unlinked > 0 ? 'warning' : 'success',
+              active: unlinkedOnlyFilter,
+              onClick: () => {
+                setUserRoleFilter('');
+                setUnlinkedOnlyFilter((prev) => !prev);
+                setUserPage(1);
+              },
             },
           ]}
         />
@@ -924,6 +982,7 @@ function AdminUsersAndAuditViews({
             className="ent-input w-full sm:w-64"
           >
             <option value="">ทุกระดับสิทธิ์ (3 ระดับ)</option>
+            <option value="ADMIN_OR_HR">ผู้ดูแลระบบ / งานบุคคล (Admin &amp; HR)</option>
             <option value="ADMIN">ผู้ดูแลระบบ (ADMIN)</option>
             <option value="RESPONSIBLE_STAFF">เจ้าหน้าที่งานบุคคล (HR)</option>
             <option value="GENERAL_USER">บุคลากรทั่วไป (User)</option>
@@ -934,6 +993,7 @@ function AdminUsersAndAuditViews({
               onClick={() => {
                 setUserSearch('');
                 setUserRoleFilter('');
+                setUnlinkedOnlyFilter(false);
                 setUserPage(1);
               }}
               className="ent-btn-secondary w-full sm:w-auto"
@@ -1113,37 +1173,28 @@ function AdminUsersAndAuditViews({
                           </td>
                           <td className="text-right">
                             <div className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">
-                              <button
-                                type="button"
+                              <IconActionButton
+                                icon={<Pencil className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />}
+                                label="แก้ไขสิทธิ์และข้อมูลบัญชี"
                                 onClick={() => openEditUserModal(u)}
-                                className="ent-btn-secondary h-8 px-2.5 text-[12px]"
-                                title="แก้ไขสิทธิ์และข้อมูลบัญชี"
-                              >
-                                <Pencil className="w-3.5 h-3.5 text-[var(--iw-primary)]" aria-hidden="true" />
-                                <span>แก้ไข</span>
-                              </button>
-                              <button
-                                type="button"
+                              />
+                              <IconActionButton
+                                icon={<KeyRound className="w-4 h-4 text-[var(--iw-warning-fg)]" aria-hidden="true" />}
+                                label="รีเซ็ตรหัสผ่านชั่วคราว"
                                 onClick={() => setResetConfirmTarget(u)}
-                                className="ent-btn-secondary h-8 px-2.5 text-[12px]"
-                                title="รีเซ็ตรหัสผ่านชั่วคราว"
-                              >
-                                <KeyRound className="w-3.5 h-3.5 text-[var(--iw-warning-fg)]" aria-hidden="true" />
-                                <span>รีเซ็ตรหัส</span>
-                              </button>
-                              <button
-                                type="button"
+                              />
+                              <IconActionButton
+                                icon={
+                                  Number(u.is_active) === 1 ? (
+                                    <UserX className="w-4 h-4 text-[var(--iw-danger-fg)]" aria-hidden="true" />
+                                  ) : (
+                                    <UserCheck className="w-4 h-4 text-[var(--iw-success-fg)]" aria-hidden="true" />
+                                  )
+                                }
+                                label={Number(u.is_active) === 1 ? 'ระงับการใช้งานบัญชี' : 'เปิดใช้งานบัญชี'}
+                                tone={Number(u.is_active) === 1 ? 'danger' : 'default'}
                                 onClick={() => setStatusToggleTarget(u)}
-                                className="ent-btn-secondary h-8 px-2.5 text-[12px]"
-                                title={Number(u.is_active) === 1 ? 'ระงับการใช้งาน' : 'เปิดใช้งานบัญชี'}
-                              >
-                                {Number(u.is_active) === 1 ? (
-                                  <UserX className="w-3.5 h-3.5 text-[var(--iw-danger-fg)]" aria-hidden="true" />
-                                ) : (
-                                  <UserCheck className="w-3.5 h-3.5 text-[var(--iw-success-fg)]" aria-hidden="true" />
-                                )}
-                                <span>{Number(u.is_active) === 1 ? 'ระงับ' : 'เปิดใช้'}</span>
-                              </button>
+                              />
                             </div>
                           </td>
                         </tr>
@@ -2033,22 +2084,37 @@ function AdminUsersAndAuditViews({
         <MetricStrip
           items={[
             {
-              label: 'รายการบันทึกที่แสดง',
+              label: 'รายการบันทึกในขอบเขต',
               value: `${auditStats.total.toLocaleString('th-TH')} รายการ`,
               subtext: 'จัดเก็บแบบ Read-Only Audit Trail',
               tone: 'primary',
+              active: !logResultFilter,
+              onClick: () => {
+                setLogResultFilter('');
+                setPage(1);
+              },
             },
             {
               label: 'ดำเนินการสำเร็จ',
               value: `${auditStats.ok.toLocaleString('th-TH')} รายการ`,
-              subtext: 'ผลลัพธ์ SUCCESS',
+              subtext: 'คลิกเพื่อกรอง SUCCESS',
               tone: 'success',
+              active: logResultFilter === 'SUCCESS',
+              onClick: () => {
+                setLogResultFilter((prev) => (prev === 'SUCCESS' ? '' : 'SUCCESS'));
+                setPage(1);
+              },
             },
             {
               label: 'ไม่สำเร็จ / ผิดพลาด',
               value: `${auditStats.fail.toLocaleString('th-TH')} รายการ`,
-              subtext: auditStats.fail > 0 ? 'ควรตรวจสอบรายละเอียด JSON' : 'ไม่พบเหตุการณ์ผิดพลาด',
+              subtext: auditStats.fail > 0 ? 'คลิกเพื่อกรองรายการผิดพลาด' : 'ไม่พบเหตุการณ์ผิดพลาด',
               tone: auditStats.fail > 0 ? 'danger' : 'success',
+              active: logResultFilter === 'FAILED',
+              onClick: () => {
+                setLogResultFilter((prev) => (prev === 'FAILED' ? '' : 'FAILED'));
+                setPage(1);
+              },
             },
             {
               label: 'บัญชีผู้ดำเนินการ',
@@ -2312,17 +2378,14 @@ function AdminUsersAndAuditViews({
                             </StatusBadge>
                           </td>
                           <td className="text-right">
-                            <button
-                              type="button"
+                            <IconActionButton
+                              icon={<PanelRightOpen className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />}
+                              label="ดูข้อมูลรายละเอียด JSON"
                               onClick={() => {
                                 setCopiedAuditJson(false);
                                 setSelectedAuditLog(log);
                               }}
-                              className="ent-btn-secondary h-8 px-3 text-[12.5px] whitespace-nowrap"
-                            >
-                              <PanelRightOpen className="w-3.5 h-3.5 text-[var(--iw-primary)]" aria-hidden="true" />
-                              <span>ดูข้อมูล</span>
-                            </button>
+                            />
                           </td>
                         </tr>
                       ))

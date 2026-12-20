@@ -59,7 +59,7 @@ function createInitialValues(rule: any | null): PersonnelTypeDefaultFormValues {
     return {
       personnelTypeName: '',
       defaultShiftId: null,
-      defaultWorkdays: [1, 2, 3, 4, 5, 6, 0],
+      defaultWorkdays: [1, 2, 3, 4, 5],
       effectiveFrom: '2026-01-01',
       reason: '',
       isActive: true,
@@ -215,7 +215,7 @@ export function PersonnelTypeDefaultModal({
           personnelTypeName: values.personnelTypeName.trim(),
           defaultShiftId: values.defaultShiftId,
           defaultWorkdays:
-            values.defaultShiftId !== null ? currentWorkdaysCsv : '1,2,3,4,5,6,0',
+            values.defaultShiftId !== null ? currentWorkdaysCsv : '1,2,3,4,5',
           effectiveFrom: values.effectiveFrom,
           reason: values.reason.trim() || undefined,
           isActive: values.isActive,

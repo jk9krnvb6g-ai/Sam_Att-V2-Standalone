@@ -218,42 +218,66 @@ export function AttendanceStatusText({
   status,
   secondaryFlags,
   earlyCheckoutMinutes,
+  compact = false,
 }: {
   status: string;
   secondaryFlags?: string | null;
   earlyCheckoutMinutes?: number | null;
+  compact?: boolean;
 }) {
   const info = getAttendanceStatusMeta(status);
   const Icon = info.icon;
   const earlyMin = Number(earlyCheckoutMinutes || 0);
+  const statusUpper = String(status || '').trim().toUpperCase();
+
+  const conciseLabelMap: Record<string, string> = {
+    NORMAL: 'ปกติ',
+    NO_SCAN: 'ขาดสแกน',
+    MISSING_CHECKIN: 'ไม่สแกนเข้า',
+    MISSING_CHECKOUT: 'ไม่สแกนออก',
+    IN_PROGRESS: 'กำลังปฏิบัติงาน',
+    LATE_IN_PROGRESS: 'เข้าสาย (ทำงาน)',
+    PENDING_MAPPING: 'รอเชื่อมสแกน',
+    NEEDS_RE_REVIEW: 'ต้องตรวจซ้ำ',
+  };
+  const displayLabel = compact && conciseLabelMap[statusUpper] ? conciseLabelMap[statusUpper] : info.thaiLabel;
 
   const secondaryFlagThai =
     secondaryFlags === 'LATE_AND_MISSING_CHECKOUT'
-      ? 'เข้างานสายร่วมกับไม่สแกนออก'
+      ? compact
+        ? 'เข้าสาย + ไม่สแกนออก'
+        : 'เข้างานสายร่วมกับไม่สแกนออก'
       : secondaryFlags === 'LATE_AND_EARLY_CHECKOUT'
       ? earlyMin > 0
-        ? `เข้าสายและออกก่อนเวลา ${earlyMin} นาที`
-        : 'เข้าสายและออกก่อนเวลา'
+        ? `สาย + ออกก่อน ${earlyMin} น.`
+        : 'สาย + ออกก่อนเวลา'
       : secondaryFlags === 'EARLY_CHECKOUT'
       ? earlyMin > 0
-        ? `ออกก่อนเวลา ${earlyMin} นาที`
+        ? `ออกก่อน ${earlyMin} น.`
         : 'ออกก่อนเวลา'
       : secondaryFlags === 'EMPTY_FINGLE_ID'
-      ? 'ยังไม่มีรหัสลายนิ้วมือในระบบ'
+      ? compact
+        ? 'ไม่มีรหัสสแกน'
+        : 'ยังไม่มีรหัสลายนิ้วมือในระบบ'
       : secondaryFlags === 'DUPLICATE_FINGLE_ID'
-      ? 'พบรหัสลายนิ้วมือซ้ำซ้อน'
+      ? compact
+        ? 'รหัสสแกนซ้ำ'
+        : 'พบรหัสลายนิ้วมือซ้ำซ้อน'
       : secondaryFlags;
 
   return (
-    <div className="flex flex-col items-start gap-1">
+    <div className="flex flex-col items-start gap-0.5">
       <span
-        className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border text-[12.5px] font-semibold whitespace-nowrap ${info.badgeClass}`}
+        title={info.thaiLabel}
+        className={`inline-flex items-center gap-1 rounded-md border font-semibold whitespace-nowrap ${
+          compact ? 'px-2 py-0.5 text-[11.5px]' : 'px-2.5 py-0.5 text-[12.5px]'
+        } ${info.badgeClass}`}
       >
         <Icon className={`w-3.5 h-3.5 shrink-0 ${info.iconColor}`} aria-hidden="true" />
-        <span>{info.thaiLabel}</span>
+        <span>{displayLabel}</span>
       </span>
       {secondaryFlagThai && (
-        <span className="text-[12px] text-[var(--iw-warning-fg)] leading-snug">
+        <span className="text-[11.5px] text-[var(--iw-warning-fg)] leading-snug">
           {secondaryFlagThai}
         </span>
       )}
@@ -261,28 +285,49 @@ export function AttendanceStatusText({
   );
 }
 
-export function ReviewStatusLabel({ status }: { status: string }) {
+export function ReviewStatusLabel({
+  status,
+  compact = false,
+}: {
+  status: string;
+  compact?: boolean;
+}) {
   const normalized = String(status || '').trim().toUpperCase();
   if (normalized === 'VERIFIED_APPROVED' || normalized === 'REVIEWED') {
     return (
-      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-[var(--iw-success-soft)] border border-[var(--iw-success)]/25 text-[12.5px] font-semibold text-[var(--iw-success-fg)] whitespace-nowrap">
+      <span
+        title="ตรวจสอบและรับรองผลแล้ว"
+        className={`inline-flex items-center gap-1 rounded-md bg-[var(--iw-success-soft)] border border-[var(--iw-success)]/25 font-semibold text-[var(--iw-success-fg)] whitespace-nowrap ${
+          compact ? 'px-2 py-0.5 text-[11.5px]' : 'px-2.5 py-0.5 text-[12.5px]'
+        }`}
+      >
         <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-[var(--iw-success-fg)]" aria-hidden="true" />
-        <span>ตรวจสอบแล้ว</span>
+        <span>{compact ? 'ตรวจแล้ว' : 'ตรวจสอบแล้ว'}</span>
       </span>
     );
   }
   if (normalized === 'NEEDS_RE_REVIEW') {
     return (
-      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/25 text-[12.5px] font-semibold text-[var(--iw-danger-fg)] whitespace-nowrap">
+      <span
+        title="ต้องตรวจสอบซ้ำหลังคำนวณเวลาใหม่"
+        className={`inline-flex items-center gap-1 rounded-md bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/25 font-semibold text-[var(--iw-danger-fg)] whitespace-nowrap ${
+          compact ? 'px-2 py-0.5 text-[11.5px]' : 'px-2.5 py-0.5 text-[12.5px]'
+        }`}
+      >
         <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-[var(--iw-danger-fg)]" aria-hidden="true" />
-        <span>ต้องตรวจสอบซ้ำ</span>
+        <span>{compact ? 'ตรวจซ้ำ' : 'ต้องตรวจสอบซ้ำ'}</span>
       </span>
     );
   }
   return (
-    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-[var(--iw-neutral-soft)] border border-[var(--iw-border)] text-[12.5px] font-medium text-[var(--iw-neutral-fg)] whitespace-nowrap">
+    <span
+      title="รอการตรวจสอบโดย HR"
+      className={`inline-flex items-center gap-1 rounded-md bg-[var(--iw-neutral-soft)] border border-[var(--iw-border)] font-medium text-[var(--iw-neutral-fg)] whitespace-nowrap ${
+        compact ? 'px-2 py-0.5 text-[11.5px]' : 'px-2.5 py-0.5 text-[12.5px]'
+      }`}
+    >
       <Clock className="w-3.5 h-3.5 shrink-0 text-[var(--iw-neutral)]" aria-hidden="true" />
-      <span>รอตรวจสอบ</span>
+      <span>{compact ? 'รอตรวจ' : 'รอตรวจสอบ'}</span>
     </span>
   );
 }

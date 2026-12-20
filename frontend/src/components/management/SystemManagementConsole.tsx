@@ -15,8 +15,10 @@ import {
   Activity,
   Archive,
   ArrowRight,
+  CalendarCheck2,
   CheckCircle2,
   Cpu,
+  Eye,
   FileText,
   FolderSync,
   Info,
@@ -27,10 +29,12 @@ import {
   Save,
   Server,
   Settings,
+  ShieldAlert,
   ShieldCheck,
   Terminal,
 } from 'lucide-react';
 import { apiRequest, ApiClientError } from '../../services/api.ts';
+import { setEffectiveDatePolicyCache } from '../../hooks/useEffectiveDatePolicy.ts';
 import { ErrorBanner } from '../StatusText.tsx';
 import { StatusBadge } from '../common/SharedComponents.tsx';
 import type { NavViewKey } from '../layout/Sidebar.tsx';
@@ -100,6 +104,17 @@ export function SystemManagementConsole({
   const [migrationPlan, setMigrationPlan] = useState<any>(null);
   const [planningMigration, setPlanningMigration] = useState(false);
 
+  // REQ-04: System Effective Date Admin Configuration state
+  const [effectivePolicyData, setEffectivePolicyData] = useState<any>(null);
+  const [effDateInput, setEffDateInput] = useState<string>('2026-10-01');
+  const [effHidePreData, setEffHidePreData] = useState<boolean>(true);
+  const [effExcludePreProc, setEffExcludePreProc] = useState<boolean>(true);
+  const [effPreviewData, setEffPreviewData] = useState<any>(null);
+  const [effPreviewing, setEffPreviewing] = useState<boolean>(false);
+  const [effPassword, setEffPassword] = useState<string>('');
+  const [effAck, setEffAck] = useState<boolean>(false);
+  const [effSaving, setEffSaving] = useState<boolean>(false);
+
   const loadOverview = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -123,6 +138,24 @@ export function SystemManagementConsole({
       if (data?.migration) {
         setMigrationPlan(data.migration);
       }
+      try {
+        const effRes = await apiRequest<any>('/attendance/system-effective-date');
+        if (effRes?.policy) {
+          setEffectivePolicyData(effRes);
+          setEffDateInput(effRes.policy.effectiveDate || '2026-10-01');
+          setEffHidePreData(Boolean(effRes.policy.hidePreEffectiveData));
+          setEffExcludePreProc(Boolean(effRes.policy.excludePreEffectiveProcessing));
+          setEffectiveDatePolicyCache({
+            effectiveDate: effRes.policy.effectiveDate,
+            hidePreEffectiveData: Boolean(effRes.policy.hidePreEffectiveData),
+            excludePreEffectiveProcessing: Boolean(effRes.policy.excludePreEffectiveProcessing),
+            effectiveDateThaiLabel: effRes.policy.effectiveDateThaiLabel,
+            initialFiscalYearBe: Number(effRes.policy.initialFiscalYearBe) || 2570,
+          });
+        }
+      } catch {
+        // Non-blocking fallback
+      }
     } catch (err) {
       if (err instanceof ApiClientError) {
         setError({ code: err.code, message: err.message });
@@ -137,6 +170,81 @@ export function SystemManagementConsole({
   useEffect(() => {
     void loadOverview();
   }, [loadOverview]);
+
+  async function handlePreviewEffectiveDate() {
+    setEffPreviewing(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await apiRequest<any>('/attendance/system-effective-date/preview', {
+        method: 'POST',
+        body: JSON.stringify({
+          systemEffectiveDate: effDateInput,
+          hidePreEffectiveData: effHidePreData,
+          excludePreEffectiveProcessing: effExcludePreProc,
+        }),
+      });
+      setEffPreviewData(res);
+    } catch (err) {
+      if (err instanceof ApiClientError) {
+        setError({ code: err.code, message: err.message });
+      } else {
+        setError({ message: 'ไม่สามารถจำลองผลกระทบวันเริ่มใช้งานระบบจริงได้' });
+      }
+    } finally {
+      setEffPreviewing(false);
+    }
+  }
+
+  async function handleSaveEffectiveDate(e: React.FormEvent) {
+    e.preventDefault();
+    if (!effPassword.trim() || !effAck) {
+      setError({
+        code: 'CONFIRMATION_REQUIRED',
+        message: 'กรุณายืนยันรหัสผ่านผู้ดูแลระบบและทำเครื่องหมายรับทราบผลกระทบก่อนบันทึก',
+      });
+      return;
+    }
+    setEffSaving(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await apiRequest<any>('/attendance/system-effective-date', {
+        method: 'PUT',
+        body: JSON.stringify({
+          systemEffectiveDate: effDateInput,
+          hidePreEffectiveData: effHidePreData,
+          excludePreEffectiveProcessing: effExcludePreProc,
+          confirmPassword: effPassword,
+          impactAcknowledged: effAck,
+        }),
+      });
+      if (res?.policy) {
+        setEffectivePolicyData(res);
+        setEffectiveDatePolicyCache({
+          effectiveDate: res.policy.effectiveDate,
+          hidePreEffectiveData: Boolean(res.policy.hidePreEffectiveData),
+          excludePreEffectiveProcessing: Boolean(res.policy.excludePreEffectiveProcessing),
+          effectiveDateThaiLabel: res.policy.effectiveDateThaiLabel,
+          initialFiscalYearBe: Number(res.policy.initialFiscalYearBe) || 2570,
+        });
+      }
+      setEffPassword('');
+      setEffAck(false);
+      setEffPreviewData(null);
+      setNotice(
+        `อัปเดตวันเริ่มใช้งานระบบจริงเป็น ${res?.policy?.effectiveDateThaiLabel || effDateInput} (ปีงบประมาณเริ่มต้น ${res?.policy?.initialFiscalYearBe || 2570}) สำเร็จ โดยข้อมูลเดิมทั้งหมดยังคงถูกเก็บรักษาไว้ครบถ้วน`
+      );
+    } catch (err) {
+      if (err instanceof ApiClientError) {
+        setError({ code: err.code, message: err.message });
+      } else {
+        setError({ message: 'ไม่สามารถบันทึกวันเริ่มใช้งานระบบจริงได้' });
+      }
+    } finally {
+      setEffSaving(false);
+    }
+  }
 
   async function handleSaveNonSecretConfig(e: React.FormEvent) {
     e.preventDefault();
@@ -480,6 +588,166 @@ export function SystemManagementConsole({
                 {central.domains?.github?.tokenConfigured ? central.domains.github.tokenMaskedHint : 'PUBLIC_UNAUTHENTICATED'}
               </span>
             </div>
+          </div>
+
+          {/* REQ-04: System Effective Date Admin Policy Panel */}
+          <div className="pt-4 border-t border-[var(--iw-border)] space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h4 className="text-[14.5px] font-bold text-[var(--iw-text)] flex items-center gap-2">
+                  <CalendarCheck2 className="w-4.5 h-4.5 text-[var(--iw-primary)]" />
+                  <span>วันเริ่มใช้งานระบบลงเวลาจริง (System Effective Date Policy)</span>
+                </h4>
+                <p className="text-[12.5px] text-[var(--iw-text-secondary)] mt-0.5">
+                  ค่าเริ่มต้น 1 ตุลาคม 2569 (เริ่มต้นปีงบประมาณ 2570) · ซ่อนข้อมูลก่อนวันเริ่มใช้และงดประมวลผลย้อนหลังโดยไม่ลบข้อมูลต้นฉบับ (<code className="font-mono">raw_scans</code>, <code className="font-mono">attendance</code>)
+                </p>
+              </div>
+              {effectivePolicyData?.policy && (
+                <StatusBadge tone="brand">
+                  ปัจจุบัน: {effectivePolicyData.policy.effectiveDateThaiLabel} (ปีงบ {effectivePolicyData.policy.initialFiscalYearBe})
+                </StatusBadge>
+              )}
+            </div>
+
+            {effectivePolicyData?.impact && (
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 text-[12px]">
+                <div className="p-2.5 rounded-lg border border-[var(--iw-border)] bg-[var(--iw-surface-subtle)]">
+                  <div className="text-[var(--iw-text-secondary)]">ผลลงเวลาก่อนวันเริ่มใช้ (ซ่อน/เก็บไว้)</div>
+                  <div className="font-mono font-bold text-[14px] text-[var(--iw-text)]">
+                    {Number(effectivePolicyData.impact.preEffectiveAttendanceCount || 0).toLocaleString('th-TH')} รายการ
+                  </div>
+                </div>
+                <div className="p-2.5 rounded-lg border border-[var(--iw-border)] bg-[var(--iw-surface-subtle)]">
+                  <div className="text-[var(--iw-text-secondary)]">ตารางเวรก่อนวันเริ่มใช้ (เก็บไว้)</div>
+                  <div className="font-mono font-bold text-[14px] text-[var(--iw-text)]">
+                    {Number(effectivePolicyData.impact.preEffectiveShiftAssignmentCount || 0).toLocaleString('th-TH')} รายการ
+                  </div>
+                </div>
+                <div className="p-2.5 rounded-lg border border-[var(--iw-border)] bg-[var(--iw-surface-subtle)]">
+                  <div className="text-[var(--iw-text-secondary)]">สแกนดิบก่อนวันเริ่มใช้ (รักษา 100%)</div>
+                  <div className="font-mono font-bold text-[14px] text-[var(--iw-text)]">
+                    {Number(effectivePolicyData.impact.preEffectiveRawScanCount || 0).toLocaleString('th-TH')} รายการ
+                  </div>
+                </div>
+                <div className="p-2.5 rounded-lg border border-[var(--iw-border)] bg-[var(--iw-surface-subtle)]">
+                  <div className="text-[var(--iw-text-secondary)]">ผลลงเวลาตั้งแต่วันเริ่มใช้</div>
+                  <div className="font-mono font-bold text-[14px] text-[var(--iw-primary-deep)]">
+                    {Number(effectivePolicyData.impact.fromEffectiveAttendanceCount || 0).toLocaleString('th-TH')} รายการ
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <form
+              onSubmit={handleSaveEffectiveDate}
+              className="p-4 rounded-lg bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)] space-y-3"
+            >
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+                <div>
+                  <label htmlFor="cfg-effective-date" className="ent-label">
+                    วันเริ่มใช้งานระบบจริง (YYYY-MM-DD, Asia/Bangkok)
+                  </label>
+                  <input
+                    id="cfg-effective-date"
+                    type="date"
+                    value={effDateInput}
+                    onChange={(e) => {
+                      setEffDateInput(e.target.value);
+                      setEffPreviewData(null);
+                    }}
+                    className="ent-input font-mono tabular-nums w-full"
+                  />
+                </div>
+                <div className="md:col-span-2 flex flex-wrap items-center gap-4 text-[13px] pb-1.5">
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={effHidePreData}
+                      onChange={(e) => {
+                        setEffHidePreData(e.target.checked);
+                        setEffPreviewData(null);
+                      }}
+                    />
+                    <span>ซ่อนข้อมูลลงเวลาก่อนวันเริ่มใช้งานจริง</span>
+                  </label>
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={effExcludePreProc}
+                      onChange={(e) => {
+                        setEffExcludePreProc(e.target.checked);
+                        setEffPreviewData(null);
+                      }}
+                    />
+                    <span>งดประมวลผล Attendance / Default Shift / Mapping ย้อนหลังก่อนวันเริ่มใช้</span>
+                  </label>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  disabled={effPreviewing || !effDateInput}
+                  onClick={() => void handlePreviewEffectiveDate()}
+                  className="ent-btn-secondary"
+                >
+                  <Eye className="w-4 h-4 text-[var(--iw-primary)]" />
+                  <span>{effPreviewing ? 'กำลังประเมินผลกระทบ...' : 'ตรวจสอบผลกระทบ (Impact Preview)'}</span>
+                </button>
+              </div>
+
+              {effPreviewData && (
+                <div className="p-3.5 rounded-lg border border-[var(--iw-primary)]/30 bg-[var(--iw-primary-soft)]/50 text-[12.5px] space-y-1.5">
+                  <div className="font-bold text-[var(--iw-primary-deep)]">
+                    ผลการจำลองผลกระทบ: วันเริ่มใช้ใหม่ {effPreviewData.proposedEffectiveDateThaiLabel} (ปีงบประมาณเริ่มต้น {effPreviewData.proposedInitialFiscalYearBe})
+                  </div>
+                  <div className="text-[var(--iw-text)]">
+                    • Attendance ก่อนวันเริ่มใช้: <strong>{Number(effPreviewData.impact?.preEffectiveAttendanceCount || 0).toLocaleString('th-TH')}</strong> รายการ · Raw Scans ก่อนวันเริ่มใช้: <strong>{Number(effPreviewData.impact?.preEffectiveRawScanCount || 0).toLocaleString('th-TH')}</strong> รายการ
+                  </div>
+                  <div className="text-[var(--iw-success-fg)] font-semibold">
+                    ✓ {effPreviewData.nonDestructiveGuarantee}
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end pt-2 border-t border-[var(--iw-border)]">
+                <div>
+                  <label htmlFor="cfg-eff-password" className="ent-label flex items-center gap-1">
+                    <ShieldAlert className="w-3.5 h-3.5 text-[var(--iw-warning-fg)]" />
+                    <span>ยืนยันรหัสผ่าน ADMIN (Reauthentication)</span>
+                  </label>
+                  <input
+                    id="cfg-eff-password"
+                    type="password"
+                    value={effPassword}
+                    onChange={(e) => setEffPassword(e.target.value)}
+                    placeholder="กรอกรหัสผ่านผู้ดูแลระบบ..."
+                    className="ent-input w-full"
+                    autoComplete="current-password"
+                  />
+                </div>
+                <div className="flex items-center pb-1.5">
+                  <label className="inline-flex items-center gap-2 text-[12.5px] cursor-pointer text-[var(--iw-text)]">
+                    <input
+                      type="checkbox"
+                      checked={effAck}
+                      onChange={(e) => setEffAck(e.target.checked)}
+                    />
+                    <span>รับทราบผลกระทบการแสดงผลและประมวลผล (ไม่ลบข้อมูลเดิม)</span>
+                  </label>
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={effSaving || !effPassword.trim() || !effAck}
+                    className="ent-btn-primary w-full md:w-auto"
+                  >
+                    <Save className="w-4 h-4" />
+                    <span>{effSaving ? 'กำลังบันทึก...' : 'บันทึกวันเริ่มใช้งานระบบจริง'}</span>
+                  </button>
+                </div>
+              </div>
+            </form>
           </div>
         </section>
       )}

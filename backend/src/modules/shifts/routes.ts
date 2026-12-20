@@ -146,6 +146,7 @@ export interface PublicHolidayRow {
 }
 
 export const DEFAULT_ALL_WORKDAYS = '1,2,3,4,5,6,0';
+export const DEFAULT_WEEKDAY_WORKDAYS = '1,2,3,4,5';
 const WORKDAY_DISPLAY_ORDER = [1, 2, 3, 4, 5, 6, 0];
 
 /**
@@ -154,7 +155,7 @@ const WORKDAY_DISPLAY_ORDER = [1, 2, 3, 4, 5, 6, 0];
  */
 export function normalizeDefaultWorkdays(
   raw: unknown,
-  fallback: string = DEFAULT_ALL_WORKDAYS
+  fallback: string = DEFAULT_WEEKDAY_WORKDAYS
 ): string {
   if (raw === undefined || raw === null) {
     return fallback;
@@ -355,8 +356,8 @@ export async function loadPersonnelTypeRulesWithDefaultShifts(
       effective_from: normalizeWorkDateString(r.effective_from || '2026-01-01'),
       default_workdays:
         r.default_workdays !== undefined && r.default_workdays !== null
-          ? normalizeDefaultWorkdays(r.default_workdays, DEFAULT_ALL_WORKDAYS)
-          : DEFAULT_ALL_WORKDAYS,
+          ? normalizeDefaultWorkdays(r.default_workdays, DEFAULT_WEEKDAY_WORKDAYS)
+          : DEFAULT_WEEKDAY_WORKDAYS,
       default_shift_id:
         r.resolved_default_shift_id !== undefined && r.resolved_default_shift_id !== null
           ? Number(r.resolved_default_shift_id)
@@ -374,8 +375,8 @@ export async function loadPersonnelTypeRulesWithDefaultShifts(
       effective_from: normalizeWorkDateString(r.effective_from || '2026-01-01'),
       default_workdays:
         r.default_workdays !== undefined && r.default_workdays !== null
-          ? normalizeDefaultWorkdays(r.default_workdays, DEFAULT_ALL_WORKDAYS)
-          : DEFAULT_ALL_WORKDAYS,
+          ? normalizeDefaultWorkdays(r.default_workdays, DEFAULT_WEEKDAY_WORKDAYS)
+          : DEFAULT_WEEKDAY_WORKDAYS,
       default_shift_id: null,
     }));
   }
@@ -2185,7 +2186,7 @@ shiftsRouter.post(
 
       const defaultWorkdays = normalizeDefaultWorkdays(
         req.body?.defaultWorkdays,
-        DEFAULT_ALL_WORKDAYS
+        DEFAULT_WEEKDAY_WORKDAYS
       );
 
       let linkedShift: ShiftRow | null = null;
@@ -2310,7 +2311,7 @@ shiftsRouter.post(
               effectiveFrom,
               isActive,
               linkedShift ? linkedShift.id : null,
-              defaultWorkdays || DEFAULT_ALL_WORKDAYS,
+              defaultWorkdays || DEFAULT_WEEKDAY_WORKDAYS,
             ]
           );
 
@@ -2341,7 +2342,7 @@ shiftsRouter.post(
               isActive,
               req.user!.username,
               linkedShift ? linkedShift.id : null,
-              defaultWorkdays || DEFAULT_ALL_WORKDAYS,
+              defaultWorkdays || DEFAULT_WEEKDAY_WORKDAYS,
             ]
           );
 
@@ -2363,7 +2364,7 @@ shiftsRouter.post(
           personnelTypeName,
           defaultShiftId: linkedShift ? linkedShift.id : null,
           defaultShiftCode: linkedShift ? linkedShift.shift_code : null,
-          defaultWorkdays: defaultWorkdays || DEFAULT_ALL_WORKDAYS,
+          defaultWorkdays: defaultWorkdays || DEFAULT_WEEKDAY_WORKDAYS,
           defaultStartTime,
           defaultEndTime,
           defaultGraceMinutes,
@@ -2379,7 +2380,7 @@ shiftsRouter.post(
         personnelTypeCode,
         personnelTypeName,
         defaultShiftId: linkedShift ? linkedShift.id : null,
-        defaultWorkdays: defaultWorkdays || DEFAULT_ALL_WORKDAYS,
+        defaultWorkdays: defaultWorkdays || DEFAULT_WEEKDAY_WORKDAYS,
         defaultStartTime,
         defaultEndTime,
         defaultGraceMinutes,
@@ -2430,7 +2431,7 @@ shiftsRouter.put(
 
       const nextDefaultWorkdays = hasDefaultWorkdaysKey
         ? normalizeDefaultWorkdays(req.body.defaultWorkdays, '')
-        : normalizeDefaultWorkdays(current.default_workdays, DEFAULT_ALL_WORKDAYS);
+        : normalizeDefaultWorkdays(current.default_workdays, DEFAULT_WEEKDAY_WORKDAYS);
 
       let targetShift: ShiftRow | null = null;
       let clearingDefaultShift = false;
@@ -2621,7 +2622,7 @@ shiftsRouter.put(
             [
               personnelTypeName,
               nextDefaultShiftId,
-              nextDefaultWorkdays || DEFAULT_ALL_WORKDAYS,
+              nextDefaultWorkdays || DEFAULT_WEEKDAY_WORKDAYS,
               defaultStartTime,
               defaultEndTime,
               defaultGraceMinutes,
@@ -2651,7 +2652,7 @@ shiftsRouter.put(
               actionType,
               req.user!.username,
               nextDefaultShiftId,
-              nextDefaultWorkdays || DEFAULT_ALL_WORKDAYS,
+              nextDefaultWorkdays || DEFAULT_WEEKDAY_WORKDAYS,
             ]
           );
 
@@ -2688,7 +2689,7 @@ shiftsRouter.put(
             defaultShiftId: txOutcome.prevBinding ? Number(txOutcome.prevBinding.shift_id) : null,
             defaultShiftCode: txOutcome.prevBinding?.shift_code || null,
             defaultShiftName: txOutcome.prevBinding?.shift_name || null,
-            defaultWorkdays: normalizeDefaultWorkdays(current.default_workdays, DEFAULT_ALL_WORKDAYS),
+            defaultWorkdays: normalizeDefaultWorkdays(current.default_workdays, DEFAULT_WEEKDAY_WORKDAYS),
             defaultStartTime: current.default_start_time,
             defaultEndTime: current.default_end_time,
             defaultGraceMinutes: current.default_grace_minutes,
@@ -2701,7 +2702,7 @@ shiftsRouter.put(
             defaultShiftId: txOutcome.nextDefaultShiftId,
             defaultShiftCode: targetShift ? targetShift.shift_code : null,
             defaultShiftName: targetShift ? targetShift.shift_name : null,
-            defaultWorkdays: nextDefaultWorkdays || DEFAULT_ALL_WORKDAYS,
+            defaultWorkdays: nextDefaultWorkdays || DEFAULT_WEEKDAY_WORKDAYS,
             defaultStartTime,
             defaultEndTime,
             defaultGraceMinutes,
@@ -2720,7 +2721,7 @@ shiftsRouter.put(
         defaultShiftId: txOutcome.nextDefaultShiftId,
         defaultShiftCode: targetShift ? targetShift.shift_code : null,
         defaultShiftName: targetShift ? targetShift.shift_name : null,
-        defaultWorkdays: nextDefaultWorkdays || DEFAULT_ALL_WORKDAYS,
+        defaultWorkdays: nextDefaultWorkdays || DEFAULT_WEEKDAY_WORKDAYS,
         defaultStartTime,
         defaultEndTime,
         defaultGraceMinutes,
@@ -2885,7 +2886,7 @@ shiftsRouter.get(
           personnelTypeName: r.personnel_type_name,
           isRuleActive,
           effectiveFrom,
-          defaultWorkdays: normalizeDefaultWorkdays(r.default_workdays, DEFAULT_ALL_WORKDAYS),
+          defaultWorkdays: normalizeDefaultWorkdays(r.default_workdays, DEFAULT_WEEKDAY_WORKDAYS),
           defaultShiftId: shiftId,
           defaultShiftCode: r.default_shift_code || null,
           defaultShiftName: r.default_shift_name || null,

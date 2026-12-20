@@ -32,6 +32,10 @@ import {
   type UnmatchedScanSample,
 } from '../attendance/processor.ts';
 import { addDaysYmd } from '../attendance/matchingEngine.ts';
+import {
+  applyEffectiveDateRangeGuard,
+  getSystemEffectiveDatePolicy,
+} from '../settings/effectiveDate.ts';
 import { writeAuditLog } from '../audit/service.ts';
 import {
   ALLOWED_AUTO_SYNC_INTERVALS,
@@ -546,6 +550,19 @@ export async function ingestSixFieldEventsBatch(
   let attendanceErrorCode: string | null = null;
   let attendanceErrorMessage: string | null = null;
   let effectiveProcessFrom: string | null = processFrom;
+
+  const effectivePolicy = await getSystemEffectiveDatePolicy();
+  if (processFrom && processTo && effectivePolicy.excludePreEffectiveProcessing) {
+    const effGuard = applyEffectiveDateRangeGuard(processFrom, processTo, effectivePolicy, 'PROCESS');
+    if (effGuard.fullyExcluded) {
+      processFrom = null;
+      processTo = null;
+      effectiveProcessFrom = null;
+    } else if (effGuard.clamped) {
+      processFrom = effGuard.effectiveFrom;
+      processTo = effGuard.effectiveTo;
+    }
+  }
 
   if (processFrom && processTo && processFrom <= processTo) {
     // Expand by -1 day whenever incoming OR existing RAW scans exist in scope
@@ -2426,18 +2443,38 @@ scannersRouter.post(
 
     const startedAt = Date.now();
     try {
-      const confirmAction = actionRaw === 'CONFIRM';
-      const mapStats = await resolveRawScanPersonnelMappings(
+      const effectivePolicy = await getSystemEffectiveDatePolicy();
+      const effectiveGuard = applyEffectiveDateRangeGuard(
         rec.effectiveProcessFrom,
         rec.processTo,
+        effectivePolicy,
+        'PROCESS'
+      );
+      if (effectiveGuard.fullyExcluded) {
+        completeHistoricalConfirmation(rec.challengeId);
+        res.status(409).json({
+          error: 'BEFORE_SYSTEM_EFFECTIVE_DATE',
+          message: `ไม่สามารถประมวลผลหรือจับคู่ข้อมูลย้อนหลังก่อนวันเริ่มใช้งานระบบจริง (${effectivePolicy.effectiveDateThaiLabel}) ได้`,
+          effectiveDate: effectivePolicy.effectiveDate,
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const guardedProcessFrom = effectiveGuard.effectiveFrom;
+      const guardedProcessTo = effectiveGuard.effectiveTo;
+      const confirmAction = actionRaw === 'CONFIRM';
+      const mapStats = await resolveRawScanPersonnelMappings(
+        guardedProcessFrom,
+        guardedProcessTo,
         {
           machineNo: rec.machineNo,
           batchSize: 500,
-          scopeDateFrom: rec.dateFrom,
-          scopeDateTo: rec.dateTo,
+          scopeDateFrom: guardedProcessFrom,
+          scopeDateTo: guardedProcessTo,
           historicalMappingMode: confirmAction ? 'AUTHORIZED_SCOPE' : 'NONE',
-          historicalScopeDateFrom: rec.dateFrom,
-          historicalScopeDateTo: rec.dateTo,
+          historicalScopeDateFrom: guardedProcessFrom,
+          historicalScopeDateTo: guardedProcessTo,
           historicalMachineNo: rec.machineNo,
           historicalAllowedRawScanIds: confirmAction ? new Set(rec.eligibleRawScanIds) : undefined,
           historicalActor: req.user!.username,
@@ -2445,8 +2482,8 @@ scannersRouter.post(
       );
 
       const attRes = await chunkedReprocessAttendanceRange({
-        dateFrom: rec.effectiveProcessFrom,
-        dateTo: rec.processTo,
+        dateFrom: guardedProcessFrom,
+        dateTo: guardedProcessTo,
         machineNo: rec.machineNo,
         actorUsername: req.user!.username,
         actorRole: req.user!.role,

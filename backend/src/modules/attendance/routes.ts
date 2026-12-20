@@ -33,6 +33,10 @@ import {
   resolveHolidayForPersonDate,
   type HospitalHolidayRow,
 } from '../holidays/service.ts';
+import {
+  applyEffectiveDateRangeGuard,
+  getSystemEffectiveDatePolicy,
+} from '../settings/effectiveDate.ts';
 import { enumerateMonthsInRange, findClosedPeriodsInRange, isPeriodClosed } from '../periods/lock.ts';
 
 export const attendanceRouter = Router();
@@ -52,22 +56,34 @@ function applyAttendanceStatusFilter(
   params: unknown[]
 ): void {
   const normalized = statusFilter.trim().toUpperCase();
-  if (!normalized) return;
+  if (!normalized || normalized === 'ALL') return;
 
   if (normalized === 'EARLY_CHECKOUT') {
     conditions.push('a.early_checkout_indicator = 1');
   } else if (normalized === 'NEEDS_RE_REVIEW') {
     conditions.push("a.review_status = 'NEEDS_RE_REVIEW'");
+  } else if (normalized === 'PENDING_REVIEW') {
+    conditions.push(
+      "(a.review_status IN ('PENDING', 'PENDING_REVIEW', 'NEEDS_RE_REVIEW') OR a.review_status IS NULL OR a.review_status = '')"
+    );
   } else if (normalized === 'COMPLETE') {
     conditions.push("a.attendance_status = 'COMPLETE'");
   } else if (normalized === 'MISSING_CHECKIN') {
     conditions.push("a.status = 'MISSING_CHECKIN'");
+  } else if (normalized === 'MISSING_OR_NO_SCAN') {
+    conditions.push("a.status IN ('NO_SCAN', 'MISSING_CHECKIN', 'MISSING_CHECKOUT')");
+  } else if (normalized === 'LATE_PRIMARY') {
+    conditions.push("a.status = 'LATE'");
   } else if (normalized === 'LATE') {
     conditions.push("(a.is_late = 1 OR a.status = 'LATE')");
   } else if (normalized === 'IN_PROGRESS') {
     conditions.push("(a.status = 'IN_PROGRESS' OR a.attendance_status = 'IN_PROGRESS')");
   } else if (normalized === 'LATE_IN_PROGRESS') {
     conditions.push("(a.status = 'LATE_IN_PROGRESS' OR a.attendance_status = 'LATE_IN_PROGRESS')");
+  } else if (normalized === 'IN_PROGRESS_OR_PENDING') {
+    conditions.push(
+      "a.status NOT IN ('NORMAL', 'LATE', 'NO_SCAN', 'MISSING_CHECKIN', 'MISSING_CHECKOUT')"
+    );
   } else {
     conditions.push('a.status = ?');
     params.push(normalized);
@@ -80,6 +96,7 @@ function resolveAttendanceSort(sortByRaw: unknown, sortDirRaw: unknown): { col: 
     work_date: 'a.work_date',
     person_id: 'a.person_id',
     full_name: 'p.full_name',
+    department_name: 'p.department_name',
     late_minutes: 'a.late_minutes',
     early_checkout_minutes: 'a.early_checkout_minutes',
     status: 'a.status',
@@ -88,6 +105,80 @@ function resolveAttendanceSort(sortByRaw: unknown, sortDirRaw: unknown): { col: 
   return {
     col: map[String(sortByRaw || '').trim()] || 'a.work_date',
     dir,
+  };
+}
+
+interface AttendanceSummaryRow {
+  totalCount: number;
+  pendingCount: number;
+  inProgressCount: number;
+  verifiedCount: number;
+  normalCount: number;
+  latePrimaryCount: number;
+  lateOccurrencesCount: number;
+  missingOrNoScanCount: number;
+  noScanCount: number;
+  missingCheckinCount: number;
+  missingCheckoutCount: number;
+  missingCheckoutAndLateCount: number;
+  earlyCheckoutCount: number;
+  inProgressOrPendingCount: number;
+}
+
+function mapAttendanceSummaryRow(row: Partial<AttendanceSummaryRow> | undefined) {
+  const total = Number(row?.totalCount || 0);
+  const normal = Number(row?.normalCount || 0);
+  const late = Number(row?.latePrimaryCount || 0);
+  const missingOrNoScan = Number(row?.missingOrNoScanCount || 0);
+  const inProgressOrPending = Number(row?.inProgressOrPendingCount || 0);
+  return {
+    total,
+    normal,
+    late,
+    lateOrEarly: late,
+    lateOccurrences: Number(row?.lateOccurrencesCount || 0),
+    missingOrNoScan,
+    noScan: Number(row?.noScanCount || 0),
+    missingCheckin: Number(row?.missingCheckinCount || 0),
+    missingCheckout: Number(row?.missingCheckoutCount || 0),
+    missingCheckoutAndLate: Number(row?.missingCheckoutAndLateCount || 0),
+    earlyCheckout: Number(row?.earlyCheckoutCount || 0),
+    inProgressOrPending,
+    pendingReview: Number(row?.pendingCount || 0),
+  };
+}
+
+async function queryAttendanceFilterMeta(
+  dateFrom: string,
+  dateTo: string,
+  includeMeta: boolean
+): Promise<{
+  availableDepartments: string[];
+  availablePersonnelTypes: Array<{ code: string; name: string }>;
+  holidays: HospitalHolidayRow[];
+}> {
+  if (!includeMeta) {
+    return { availableDepartments: [], availablePersonnelTypes: [], holidays: [] };
+  }
+  const [deptRows, typeRows, holidays] = await Promise.all([
+    dbQuery<{ department_name: string }>(
+      "SELECT DISTINCT department_name FROM personnel WHERE is_active = 1 AND department_name <> '' ORDER BY department_name ASC"
+    ),
+    dbQuery<{ personnel_type_code: string; personnel_type_name: string }>(
+      `SELECT DISTINCT personnel_type_code, personnel_type_name
+       FROM personnel
+       WHERE is_active = 1 AND personnel_type_code <> ''
+       ORDER BY personnel_type_name ASC`
+    ),
+    loadHospitalHolidaysForRange(dateFrom, dateTo).catch(() => [] as HospitalHolidayRow[]),
+  ]);
+  return {
+    availableDepartments: deptRows.map((d) => d.department_name),
+    availablePersonnelTypes: typeRows.map((t) => ({
+      code: t.personnel_type_code,
+      name: t.personnel_type_name || t.personnel_type_code,
+    })),
+    holidays,
   };
 }
 
@@ -100,48 +191,54 @@ attendanceRouter.get(
     try {
       const personId = req.user!.approvedPersonId!;
       const bkk = getCurrentBangkokDateParts();
-      const dateFrom = String(req.query.dateFrom || `${bkk.currentYear}-01-01`).trim();
-      const dateTo = String(req.query.dateTo || `${bkk.currentYear}-12-31`).trim();
+      const rawDateFrom = String(req.query.dateFrom || `${bkk.currentYear}-01-01`).trim();
+      const rawDateTo = String(req.query.dateTo || `${bkk.currentYear}-12-31`).trim();
+      const effectivePolicy = await getSystemEffectiveDatePolicy();
+      const guard = applyEffectiveDateRangeGuard(rawDateFrom, rawDateTo, effectivePolicy, 'HIDE');
+      const dateFrom = guard.effectiveFrom;
+      const dateTo = guard.effectiveTo;
 
-      const rawItems = await dbQuery<{
-        id: number;
-        person_id: string;
-        work_date: string;
-        shift_code: string | null;
-        shift_name: string | null;
-        scheduled_start: string | null;
-        scheduled_end: string | null;
-        evaluated_start_time: string | null;
-        evaluated_end_time: string | null;
-        check_in_time: string | null;
-        check_out_time: string | null;
-        status: string;
-        attendance_status: string | null;
-        secondary_flags: string | null;
-        is_late: number;
-        late_minutes: number;
-        early_checkout_indicator: number;
-        early_checkout_minutes: number;
-        review_status: string;
-        review_reason: string | null;
-        leave_type: string | null;
-        leave_start_time: string | null;
-        leave_end_time: string | null;
-        cutoff_timestamp?: string | null;
-        mapping_status?: string | null;
-      }>(
-        `SELECT * FROM attendance
-         WHERE person_id = ? AND work_date >= ? AND work_date <= ?
-         ORDER BY work_date DESC, scheduled_start ASC`,
-        [personId, dateFrom, dateTo]
-      );
+      const rawItems = guard.fullyExcluded
+        ? []
+        : await dbQuery<{
+            id: number;
+            person_id: string;
+            work_date: string;
+            shift_code: string | null;
+            shift_name: string | null;
+            scheduled_start: string | null;
+            scheduled_end: string | null;
+            evaluated_start_time: string | null;
+            evaluated_end_time: string | null;
+            check_in_time: string | null;
+            check_out_time: string | null;
+            status: string;
+            attendance_status: string | null;
+            secondary_flags: string | null;
+            is_late: number;
+            late_minutes: number;
+            early_checkout_indicator: number;
+            early_checkout_minutes: number;
+            review_status: string;
+            review_reason: string | null;
+            leave_type: string | null;
+            leave_start_time: string | null;
+            leave_end_time: string | null;
+            cutoff_timestamp?: string | null;
+            mapping_status?: string | null;
+          }>(
+            `SELECT * FROM attendance
+             WHERE person_id = ? AND work_date >= ? AND work_date <= ?
+             ORDER BY work_date DESC, scheduled_start ASC`,
+            [personId, dateFrom, dateTo]
+          );
 
       const personRows = await dbQuery<{ department_name: string }>(
         'SELECT department_name FROM personnel WHERE person_id = ? LIMIT 1',
         [personId]
       );
       const deptName = personRows[0]?.department_name || '';
-      const allHolidays = await loadHospitalHolidaysForRange(dateFrom, dateTo);
+      const allHolidays = await loadHospitalHolidaysForRange(rawDateFrom, rawDateTo);
       const holidays: HospitalHolidayRow[] = allHolidays.filter(
         (h) =>
           h.scope_type === 'ALL' ||
@@ -191,14 +288,20 @@ attendanceRouter.get(
 
       // Build todayStatusCard from today's attendance row, today's shift assignment, or holiday
       let todayStatusCard: Record<string, unknown> | null = null;
-      const todayItem = items.find((i) => String(i.work_date).slice(0, 10) === bkk.todayYmd);
+      const isTodayPreEffective =
+        effectivePolicy.hidePreEffectiveData && bkk.todayYmd < effectivePolicy.effectiveDate;
+      const todayItem = isTodayPreEffective
+        ? undefined
+        : items.find((i) => String(i.work_date).slice(0, 10) === bkk.todayYmd);
       const todayHoliday = resolveHolidayForPersonDate({
         workDate: bkk.todayYmd,
         personId,
         departmentName: deptName,
         holidays,
       });
-      if (todayItem) {
+      if (isTodayPreEffective) {
+        todayStatusCard = null;
+      } else if (todayItem) {
         todayStatusCard = {
           workDate: bkk.todayYmd,
           shiftCode: todayItem.shift_code,
@@ -305,13 +408,15 @@ attendanceRouter.get(
         [personId]
       );
 
-      const leaves = await dbQuery(
-        `SELECT id, person_id, work_date, shift_assignment_id, leave_type, leave_start_time, leave_end_time, reason, status
-         FROM attendance_leaves
-         WHERE person_id = ? AND status = 'ACTIVE' AND work_date >= ? AND work_date <= ?
-         ORDER BY work_date DESC`,
-        [personId, dateFrom, dateTo]
-      );
+      const leaves = guard.fullyExcluded
+        ? []
+        : await dbQuery(
+            `SELECT id, person_id, work_date, shift_assignment_id, leave_type, leave_start_time, leave_end_time, reason, status
+             FROM attendance_leaves
+             WHERE person_id = ? AND status = 'ACTIVE' AND work_date >= ? AND work_date <= ?
+             ORDER BY work_date DESC`,
+            [personId, dateFrom, dateTo]
+          );
 
       const totalShifts = items.length;
       const lateOccurrences = items.filter((i) => Number(i.is_late) === 1).length;
@@ -327,6 +432,7 @@ attendanceRouter.get(
 
       res.json({
         personId,
+        effectiveDatePolicy: effectivePolicy,
         todayStatusCard,
         holidays,
         summary: {
@@ -334,6 +440,7 @@ attendanceRouter.get(
           lateOccurrences,
           totalLateMinutes,
           normalCount: items.filter((i) => i.status === 'NORMAL').length,
+          lateOnlyCount: items.filter((i) => i.status === 'LATE').length,
           completeCount,
           inProgressCount: items.filter((i) => i.lifecycleState === 'IN_PROGRESS' || i.lifecycleState === 'LATE_IN_PROGRESS').length,
           noScanCount: items.filter((i) => i.status === 'NO_SCAN').length,
@@ -372,7 +479,23 @@ attendanceRouter.get(
   }
 );
 
-// B6. HR Attendance Management (Organization-Wide, optional server pagination)
+const ATTENDANCE_SUMMARY_SELECT_SQL = `
+  COUNT(*) AS totalCount,
+  SUM(CASE WHEN a.review_status IN ('PENDING', 'PENDING_REVIEW', 'NEEDS_RE_REVIEW') OR a.review_status IS NULL OR a.review_status = '' THEN 1 ELSE 0 END) AS pendingCount,
+  SUM(CASE WHEN a.status IN ('IN_PROGRESS', 'LATE_IN_PROGRESS') THEN 1 ELSE 0 END) AS inProgressCount,
+  SUM(CASE WHEN a.review_status IN ('REVIEWED', 'VERIFIED_APPROVED', 'VERIFIED', 'APPROVED') THEN 1 ELSE 0 END) AS verifiedCount,
+  SUM(CASE WHEN a.status = 'NORMAL' THEN 1 ELSE 0 END) AS normalCount,
+  SUM(CASE WHEN a.status = 'LATE' THEN 1 ELSE 0 END) AS latePrimaryCount,
+  SUM(CASE WHEN a.is_late = 1 OR a.status = 'LATE' THEN 1 ELSE 0 END) AS lateOccurrencesCount,
+  SUM(CASE WHEN a.status IN ('NO_SCAN', 'MISSING_CHECKIN', 'MISSING_CHECKOUT') THEN 1 ELSE 0 END) AS missingOrNoScanCount,
+  SUM(CASE WHEN a.status = 'NO_SCAN' THEN 1 ELSE 0 END) AS noScanCount,
+  SUM(CASE WHEN a.status = 'MISSING_CHECKIN' THEN 1 ELSE 0 END) AS missingCheckinCount,
+  SUM(CASE WHEN a.status = 'MISSING_CHECKOUT' THEN 1 ELSE 0 END) AS missingCheckoutCount,
+  SUM(CASE WHEN a.status = 'MISSING_CHECKOUT' AND (a.is_late = 1 OR a.late_minutes > 0) THEN 1 ELSE 0 END) AS missingCheckoutAndLateCount,
+  SUM(CASE WHEN a.early_checkout_indicator = 1 THEN 1 ELSE 0 END) AS earlyCheckoutCount,
+  SUM(CASE WHEN a.status NOT IN ('NORMAL', 'LATE', 'NO_SCAN', 'MISSING_CHECKIN', 'MISSING_CHECKOUT') THEN 1 ELSE 0 END) AS inProgressOrPendingCount`;
+
+// B6. HR Attendance Management (Organization-Wide, server-side filter/sort/pagination + SQL summary)
 attendanceRouter.get(
   '/attendance',
   requireAuth,
@@ -387,70 +510,87 @@ attendanceRouter.get(
       const status = String(req.query.status || '').trim();
       const reviewStatus = String(req.query.reviewStatus || '').trim().toUpperCase();
       const search = String(req.query.search || '').trim();
+      const includeMeta = req.query.includeMeta !== '0';
+      const rawPageSizeStr = String(req.query.pageSize || '').trim().toUpperCase();
+      const isAllMode = rawPageSizeStr === 'ALL';
       const hasPagination = req.query.page !== undefined || req.query.pageSize !== undefined;
       const page = Math.max(1, Number.parseInt(String(req.query.page || '1'), 10) || 1);
-      const rawPageSize = Number.parseInt(String(req.query.pageSize || '50'), 10);
-      const pageSize = Number.isFinite(rawPageSize) ? Math.min(200, Math.max(1, rawPageSize)) : 50;
+      const rawPageSize = Number.parseInt(rawPageSizeStr || '25', 10);
+      const pageSize = Number.isFinite(rawPageSize) ? Math.min(500, Math.max(1, rawPageSize)) : 25;
+      const effectivePolicy = await getSystemEffectiveDatePolicy();
       const sort = resolveAttendanceSort(req.query.sortBy, req.query.sortDir);
 
-      const baseConditions = ['a.work_date >= ?', 'a.work_date <= ?'];
-      const baseParams: unknown[] = [dateFrom, dateTo];
+      // Base conditions WITHOUT status/reviewStatus so summary cards & queue tabs remain stable within the same scope
+      const scopeConditions = ['a.work_date >= ?', 'a.work_date <= ?'];
+      const scopeParams: unknown[] = [dateFrom, dateTo];
+      if (effectivePolicy.hidePreEffectiveData) {
+        scopeConditions.push('a.work_date >= ?');
+        scopeParams.push(effectivePolicy.effectiveDate);
+      }
 
       if (department) {
-        baseConditions.push('p.department_name = ?');
-        baseParams.push(department);
+        scopeConditions.push('p.department_name = ?');
+        scopeParams.push(department);
       }
       if (personnelType) {
-        baseConditions.push('p.personnel_type_code = ?');
-        baseParams.push(personnelType);
-      }
-      if (status) {
-        applyAttendanceStatusFilter(status, baseConditions, baseParams);
+        scopeConditions.push('(p.personnel_type_code = ? OR p.personnel_type_name = ?)');
+        scopeParams.push(personnelType, personnelType);
       }
       if (search) {
-        baseConditions.push('(a.person_id LIKE ? OR p.full_name LIKE ?)');
-        baseParams.push(`%${search}%`, `%${search}%`);
+        scopeConditions.push('(a.person_id LIKE ? OR p.full_name LIKE ? OR p.department_name LIKE ?)');
+        scopeParams.push(`%${search}%`, `%${search}%`, `%${search}%`);
       }
 
-      const tabCountRows = await dbQuery<{
-        totalCount: number;
-        pendingCount: number;
-        verifiedCount: number;
-      }>(
-        `SELECT COUNT(*) AS totalCount,
-                SUM(CASE WHEN a.review_status IN ('PENDING', 'PENDING_REVIEW', 'NEEDS_RE_REVIEW') THEN 1 ELSE 0 END) AS pendingCount,
-                SUM(CASE WHEN a.review_status IN ('REVIEWED', 'VERIFIED_APPROVED') THEN 1 ELSE 0 END) AS verifiedCount
-         FROM attendance a
-         INNER JOIN personnel p ON p.person_id = a.person_id
-         WHERE ${baseConditions.join(' AND ')}`,
-        baseParams
-      );
-
-      const conditions = [...baseConditions];
-      const params = [...baseParams];
+      const conditions = [...scopeConditions];
+      const params = [...scopeParams];
+      if (status) {
+        applyAttendanceStatusFilter(status, conditions, params);
+      }
       if (reviewStatus === 'PENDING') {
-        conditions.push("a.review_status IN ('PENDING', 'PENDING_REVIEW', 'NEEDS_RE_REVIEW')");
+        conditions.push(
+          "(a.review_status IN ('PENDING', 'PENDING_REVIEW', 'NEEDS_RE_REVIEW') OR a.review_status IS NULL OR a.review_status = '')"
+        );
+      } else if (reviewStatus === 'IN_PROGRESS') {
+        conditions.push("a.status IN ('IN_PROGRESS', 'LATE_IN_PROGRESS')");
       } else if (reviewStatus === 'VERIFIED') {
-        conditions.push("a.review_status IN ('REVIEWED', 'VERIFIED_APPROVED')");
-      } else if (reviewStatus) {
+        conditions.push("a.review_status IN ('REVIEWED', 'VERIFIED_APPROVED', 'VERIFIED', 'APPROVED')");
+      } else if (reviewStatus && reviewStatus !== 'ALL') {
         conditions.push('a.review_status = ?');
         params.push(reviewStatus);
       }
 
+      const hasSubFilters = Boolean(status || (reviewStatus && reviewStatus !== 'ALL'));
+
+      const [scopeSummaryRows, meta, filteredCountRows] = await Promise.all([
+        dbQuery<AttendanceSummaryRow>(
+          `SELECT ${ATTENDANCE_SUMMARY_SELECT_SQL}
+           FROM attendance a
+           INNER JOIN personnel p ON p.person_id = a.person_id
+           WHERE ${scopeConditions.join(' AND ')}`,
+          scopeParams
+        ),
+        queryAttendanceFilterMeta(dateFrom, dateTo, includeMeta),
+        hasPagination && !isAllMode && hasSubFilters
+          ? dbQuery<{ cnt: number }>(
+              `SELECT COUNT(*) AS cnt
+               FROM attendance a
+               INNER JOIN personnel p ON p.person_id = a.person_id
+               WHERE ${conditions.join(' AND ')}`,
+              params
+            )
+          : Promise.resolve(null),
+      ]);
+
+      const scopeSummaryRow = scopeSummaryRows[0];
       let items: Array<Record<string, unknown>>;
       let totalCount: number;
 
-      if (hasPagination) {
-        const cntRows = await dbQuery<{ cnt: number }>(
-          `SELECT COUNT(*) AS cnt
-           FROM attendance a
-           INNER JOIN personnel p ON p.person_id = a.person_id
-           WHERE ${conditions.join(' AND ')}`,
-          params
-        );
-        totalCount = Number(cntRows[0]?.cnt || 0);
+      if (hasPagination && !isAllMode) {
+        totalCount = hasSubFilters
+          ? Number(filteredCountRows?.[0]?.cnt || 0)
+          : Number(scopeSummaryRow?.totalCount || 0);
         items = await dbQuery(
-          `SELECT a.*, p.full_name, p.department_name, p.personnel_type_name, p.fingle_id
+          `SELECT a.*, p.full_name, p.department_name, p.personnel_type_code, p.personnel_type_name, p.fingle_id
            FROM attendance a
            INNER JOIN personnel p ON p.person_id = a.person_id
            WHERE ${conditions.join(' AND ')}
@@ -460,7 +600,7 @@ attendanceRouter.get(
         );
       } else {
         items = await dbQuery(
-          `SELECT a.*, p.full_name, p.department_name, p.personnel_type_name, p.fingle_id
+          `SELECT a.*, p.full_name, p.department_name, p.personnel_type_code, p.personnel_type_name, p.fingle_id
            FROM attendance a
            INNER JOIN personnel p ON p.person_id = a.person_id
            WHERE ${conditions.join(' AND ')}
@@ -473,14 +613,18 @@ attendanceRouter.get(
       res.json({
         items,
         totalCount,
-        page: hasPagination ? page : 1,
-        pageSize: hasPagination ? pageSize : totalCount || 50,
-        totalPages: hasPagination ? Math.max(1, Math.ceil(totalCount / pageSize)) : 1,
+        page: hasPagination && !isAllMode ? page : 1,
+        pageSize: isAllMode ? 'ALL' : hasPagination ? pageSize : totalCount || 25,
+        totalPages: hasPagination && !isAllMode ? Math.max(1, Math.ceil(totalCount / pageSize)) : 1,
+        summary: mapAttendanceSummaryRow(scopeSummaryRow),
         tabCounts: {
-          all: Number(tabCountRows[0]?.totalCount || 0),
-          pending: Number(tabCountRows[0]?.pendingCount || 0),
-          verified: Number(tabCountRows[0]?.verifiedCount || 0),
+          all: Number(scopeSummaryRow?.totalCount || 0),
+          pending: Number(scopeSummaryRow?.pendingCount || 0),
+          inProgress: Number(scopeSummaryRow?.inProgressCount || 0),
+          verified: Number(scopeSummaryRow?.verifiedCount || 0),
         },
+        effectiveDatePolicy: effectivePolicy,
+        ...(includeMeta ? meta : {}),
       });
     } catch (err) {
       next(err);
@@ -488,7 +632,7 @@ attendanceRouter.get(
   }
 );
 
-// B7. Attendance Review Queue & Notes / Review / Reprocess
+// B7. Attendance Review Queue & Notes / Review / Reprocess (Server-Side Filter/Sort/Pagination + Scoped Notes)
 attendanceRouter.get(
   '/attendance-review',
   requireAuth,
@@ -498,68 +642,94 @@ attendanceRouter.get(
       const bkk = getCurrentBangkokDateParts();
       const dateFrom = String(req.query.dateFrom || bkk.monthStartYmd).trim();
       const dateTo = String(req.query.dateTo || bkk.monthEndYmd).trim();
+      const department = String(req.query.department || '').trim();
+      const personnelType = String(req.query.personnelType || '').trim();
       const statusFilter = String(req.query.status || '').trim();
       const reviewStatus = String(req.query.reviewStatus || '').trim().toUpperCase();
       const search = String(req.query.search || '').trim();
+      const includeMeta = req.query.includeMeta !== '0';
+      const rawPageSizeStr = String(req.query.pageSize || '').trim().toUpperCase();
+      const isAllMode = rawPageSizeStr === 'ALL';
       const hasPagination = req.query.page !== undefined || req.query.pageSize !== undefined;
       const page = Math.max(1, Number.parseInt(String(req.query.page || '1'), 10) || 1);
-      const rawPageSize = Number.parseInt(String(req.query.pageSize || '50'), 10);
-      const pageSize = Number.isFinite(rawPageSize) ? Math.min(200, Math.max(1, rawPageSize)) : 50;
+      const rawPageSize = Number.parseInt(rawPageSizeStr || '25', 10);
+      const pageSize = Number.isFinite(rawPageSize) ? Math.min(500, Math.max(1, rawPageSize)) : 25;
+      const effectivePolicy = await getSystemEffectiveDatePolicy();
       const sort = resolveAttendanceSort(req.query.sortBy, req.query.sortDir);
 
-      const baseConditions = [
+      const scopeConditions = [
         'a.work_date >= ?',
         'a.work_date <= ?',
         "(a.status IN ('NO_SCAN', 'MISSING_CHECKIN', 'MISSING_CHECKOUT', 'LATE', 'PENDING_MAPPING') OR a.is_late = 1 OR a.early_checkout_indicator = 1 OR a.review_status = 'NEEDS_RE_REVIEW')",
       ];
-      const baseParams: unknown[] = [dateFrom, dateTo];
+      const scopeParams: unknown[] = [dateFrom, dateTo];
+      if (effectivePolicy.hidePreEffectiveData) {
+        scopeConditions.push('a.work_date >= ?');
+        scopeParams.push(effectivePolicy.effectiveDate);
+      }
 
-      if (statusFilter) {
-        applyAttendanceStatusFilter(statusFilter, baseConditions, baseParams);
+      if (department) {
+        scopeConditions.push('p.department_name = ?');
+        scopeParams.push(department);
+      }
+      if (personnelType) {
+        scopeConditions.push('(p.personnel_type_code = ? OR p.personnel_type_name = ?)');
+        scopeParams.push(personnelType, personnelType);
       }
       if (search) {
-        baseConditions.push('(a.person_id LIKE ? OR p.full_name LIKE ?)');
-        baseParams.push(`%${search}%`, `%${search}%`);
+        scopeConditions.push('(a.person_id LIKE ? OR p.full_name LIKE ? OR p.department_name LIKE ?)');
+        scopeParams.push(`%${search}%`, `%${search}%`, `%${search}%`);
       }
 
-      const tabCountRows = await dbQuery<{
-        totalCount: number;
-        pendingCount: number;
-        verifiedCount: number;
-      }>(
-        `SELECT COUNT(*) AS totalCount,
-                SUM(CASE WHEN a.review_status IN ('PENDING', 'PENDING_REVIEW', 'NEEDS_RE_REVIEW') THEN 1 ELSE 0 END) AS pendingCount,
-                SUM(CASE WHEN a.review_status IN ('REVIEWED', 'VERIFIED_APPROVED') THEN 1 ELSE 0 END) AS verifiedCount
-         FROM attendance a
-         INNER JOIN personnel p ON p.person_id = a.person_id
-         WHERE ${baseConditions.join(' AND ')}`,
-        baseParams
-      );
-
-      const conditions = [...baseConditions];
-      const params = [...baseParams];
+      const conditions = [...scopeConditions];
+      const params = [...scopeParams];
+      if (statusFilter) {
+        applyAttendanceStatusFilter(statusFilter, conditions, params);
+      }
       if (reviewStatus === 'PENDING') {
-        conditions.push("a.review_status IN ('PENDING', 'PENDING_REVIEW', 'NEEDS_RE_REVIEW')");
+        conditions.push(
+          "(a.review_status IN ('PENDING', 'PENDING_REVIEW', 'NEEDS_RE_REVIEW') OR a.review_status IS NULL OR a.review_status = '')"
+        );
+      } else if (reviewStatus === 'IN_PROGRESS') {
+        conditions.push("a.status IN ('IN_PROGRESS', 'LATE_IN_PROGRESS')");
       } else if (reviewStatus === 'VERIFIED') {
-        conditions.push("a.review_status IN ('REVIEWED', 'VERIFIED_APPROVED')");
-      } else if (reviewStatus) {
+        conditions.push("a.review_status IN ('REVIEWED', 'VERIFIED_APPROVED', 'VERIFIED', 'APPROVED')");
+      } else if (reviewStatus && reviewStatus !== 'ALL') {
         conditions.push('a.review_status = ?');
         params.push(reviewStatus);
       }
 
-      let items: Array<Record<string, unknown>>;
-      let totalCount: number;
-      if (hasPagination) {
-        const cntRows = await dbQuery<{ cnt: number }>(
-          `SELECT COUNT(*) AS cnt
+      const hasSubFilters = Boolean(statusFilter || (reviewStatus && reviewStatus !== 'ALL'));
+
+      const [scopeSummaryRows, meta, filteredCountRows] = await Promise.all([
+        dbQuery<AttendanceSummaryRow>(
+          `SELECT ${ATTENDANCE_SUMMARY_SELECT_SQL}
            FROM attendance a
            INNER JOIN personnel p ON p.person_id = a.person_id
-           WHERE ${conditions.join(' AND ')}`,
-          params
-        );
-        totalCount = Number(cntRows[0]?.cnt || 0);
+           WHERE ${scopeConditions.join(' AND ')}`,
+          scopeParams
+        ),
+        queryAttendanceFilterMeta(dateFrom, dateTo, includeMeta),
+        hasPagination && !isAllMode && hasSubFilters
+          ? dbQuery<{ cnt: number }>(
+              `SELECT COUNT(*) AS cnt
+               FROM attendance a
+               INNER JOIN personnel p ON p.person_id = a.person_id
+               WHERE ${conditions.join(' AND ')}`,
+              params
+            )
+          : Promise.resolve(null),
+      ]);
+
+      const scopeSummaryRow = scopeSummaryRows[0];
+      let items: Array<Record<string, unknown>>;
+      let totalCount: number;
+      if (hasPagination && !isAllMode) {
+        totalCount = hasSubFilters
+          ? Number(filteredCountRows?.[0]?.cnt || 0)
+          : Number(scopeSummaryRow?.totalCount || 0);
         items = await dbQuery(
-          `SELECT a.*, p.full_name, p.department_name, p.personnel_type_name, p.fingle_id
+          `SELECT a.*, p.full_name, p.department_name, p.personnel_type_code, p.personnel_type_name, p.fingle_id
            FROM attendance a
            INNER JOIN personnel p ON p.person_id = a.person_id
            WHERE ${conditions.join(' AND ')}
@@ -569,7 +739,7 @@ attendanceRouter.get(
         );
       } else {
         items = await dbQuery(
-          `SELECT a.*, p.full_name, p.department_name, p.personnel_type_name, p.fingle_id
+          `SELECT a.*, p.full_name, p.department_name, p.personnel_type_code, p.personnel_type_name, p.fingle_id
            FROM attendance a
            INNER JOIN personnel p ON p.person_id = a.person_id
            WHERE ${conditions.join(' AND ')}
@@ -579,29 +749,81 @@ attendanceRouter.get(
         totalCount = items.length;
       }
 
-      const notes = await dbQuery('SELECT * FROM attendance_notes ORDER BY id DESC LIMIT 200');
-      const reviewHistory = await dbQuery('SELECT * FROM hr_review_history ORDER BY id DESC LIMIT 50');
-      const matchingHistory = await dbQuery(
-        'SELECT * FROM attendance_matching_history ORDER BY id DESC LIMIT 50'
+      // Scope notes, review history, and leaves to the current page rows to avoid scanning/returning unrelated data
+      const itemIds = items.map((it) => Number(it.id)).filter((id) => Number.isFinite(id) && id > 0);
+      const itemPersonIds = Array.from(
+        new Set(items.map((it) => String(it.person_id || '').trim()).filter(Boolean))
       );
-      const leaves = await dbQuery(
-        `SELECT * FROM attendance_leaves
-         WHERE status = 'ACTIVE' AND work_date >= ? AND work_date <= ?
-         ORDER BY work_date DESC, id DESC`,
-        [dateFrom, dateTo]
-      );
+
+      let notes: Array<Record<string, unknown>> = [];
+      let reviewHistory: Array<Record<string, unknown>> = [];
+      let matchingHistory: Array<Record<string, unknown>> = [];
+      let leaves: Array<Record<string, unknown>> = [];
+
+      if (itemIds.length > 0 && itemIds.length <= 500) {
+        const idPlaceholders = itemIds.map(() => '?').join(', ');
+        const personPlaceholders = itemPersonIds.map(() => '?').join(', ');
+        [notes, reviewHistory, matchingHistory, leaves] = await Promise.all([
+          dbQuery(
+            `SELECT * FROM attendance_notes WHERE attendance_id IN (${idPlaceholders}) ORDER BY id DESC`,
+            itemIds
+          ),
+          dbQuery(
+            `SELECT * FROM hr_review_history WHERE attendance_id IN (${idPlaceholders}) ORDER BY id DESC LIMIT 100`,
+            itemIds
+          ),
+          dbQuery(
+            `SELECT * FROM attendance_matching_history WHERE attendance_id IN (${idPlaceholders}) ORDER BY id DESC LIMIT 100`,
+            itemIds
+          ),
+          itemPersonIds.length > 0
+            ? dbQuery(
+                `SELECT * FROM attendance_leaves
+                 WHERE status = 'ACTIVE' AND work_date >= ? AND work_date <= ?
+                   AND person_id IN (${personPlaceholders})
+                 ORDER BY work_date DESC, id DESC`,
+                [dateFrom, dateTo, ...itemPersonIds]
+              )
+            : Promise.resolve([]),
+        ]);
+      } else if (itemIds.length > 500) {
+        [notes, reviewHistory, matchingHistory, leaves] = await Promise.all([
+          dbQuery(
+            'SELECT * FROM attendance_notes WHERE work_date >= ? AND work_date <= ? ORDER BY id DESC LIMIT 500',
+            [dateFrom, dateTo]
+          ),
+          dbQuery(
+            'SELECT * FROM hr_review_history WHERE work_date >= ? AND work_date <= ? ORDER BY id DESC LIMIT 100',
+            [dateFrom, dateTo]
+          ),
+          dbQuery(
+            'SELECT * FROM attendance_matching_history WHERE work_date >= ? AND work_date <= ? ORDER BY id DESC LIMIT 100',
+            [dateFrom, dateTo]
+          ),
+          dbQuery(
+            `SELECT * FROM attendance_leaves
+             WHERE status = 'ACTIVE' AND work_date >= ? AND work_date <= ?
+             ORDER BY work_date DESC, id DESC LIMIT 500`,
+            [dateFrom, dateTo]
+          ),
+        ]);
+      }
 
       res.json({
         items,
         totalCount,
-        page: hasPagination ? page : 1,
-        pageSize: hasPagination ? pageSize : totalCount || 50,
-        totalPages: hasPagination ? Math.max(1, Math.ceil(totalCount / pageSize)) : 1,
+        page: hasPagination && !isAllMode ? page : 1,
+        pageSize: isAllMode ? 'ALL' : hasPagination ? pageSize : totalCount || 25,
+        totalPages: hasPagination && !isAllMode ? Math.max(1, Math.ceil(totalCount / pageSize)) : 1,
+        summary: mapAttendanceSummaryRow(scopeSummaryRow),
         tabCounts: {
-          all: Number(tabCountRows[0]?.totalCount || 0),
-          pending: Number(tabCountRows[0]?.pendingCount || 0),
-          verified: Number(tabCountRows[0]?.verifiedCount || 0),
+          all: Number(scopeSummaryRow?.totalCount || 0),
+          pending: Number(scopeSummaryRow?.pendingCount || 0),
+          inProgress: Number(scopeSummaryRow?.inProgressCount || 0),
+          verified: Number(scopeSummaryRow?.verifiedCount || 0),
         },
+        effectiveDatePolicy: effectivePolicy,
+        ...(includeMeta ? meta : {}),
         notes,
         reviewHistory,
         matchingHistory,
@@ -621,12 +843,18 @@ attendanceRouter.get(
   async (req, res, next) => {
     try {
       const bkk = getCurrentBangkokDateParts();
-      const dateFrom = String(req.query.dateFrom || bkk.monthStartYmd).trim();
-      const dateTo = String(req.query.dateTo || bkk.monthEndYmd).trim();
+      const rawDateFrom = String(req.query.dateFrom || bkk.monthStartYmd).trim();
+      const rawDateTo = String(req.query.dateTo || bkk.monthEndYmd).trim();
       const personId = String(req.query.personId || '').trim();
+      const effectivePolicy = await getSystemEffectiveDatePolicy();
+      const guard = applyEffectiveDateRangeGuard(rawDateFrom, rawDateTo, effectivePolicy, 'HIDE');
+      if (guard.fullyExcluded) {
+        res.json({ items: [], effectiveDatePolicy: effectivePolicy });
+        return;
+      }
 
       const conditions = ["l.status = 'ACTIVE'", 'l.work_date >= ?', 'l.work_date <= ?'];
-      const params: unknown[] = [dateFrom, dateTo];
+      const params: unknown[] = [guard.effectiveFrom, guard.effectiveTo];
       if (personId) {
         conditions.push('l.person_id = ?');
         params.push(personId);
@@ -640,7 +868,7 @@ attendanceRouter.get(
          ORDER BY l.work_date DESC, l.id DESC`,
         params
       );
-      res.json({ items });
+      res.json({ items, effectiveDatePolicy: effectivePolicy });
     } catch (err) {
       next(err);
     }
@@ -989,15 +1217,31 @@ attendanceRouter.post(
         throw authErr;
       }
 
+      const effectivePolicy = await getSystemEffectiveDatePolicy();
+      const guard = applyEffectiveDateRangeGuard(dateFrom, dateTo, effectivePolicy, 'PROCESS');
+      if (guard.fullyExcluded) {
+        res.status(409).json({
+          error: 'BEFORE_SYSTEM_EFFECTIVE_DATE',
+          message: `ไม่สามารถประมวลผลเวลาปฏิบัติงานก่อนวันเริ่มใช้งานระบบจริง (${effectivePolicy.effectiveDateThaiLabel}) ได้`,
+          effectiveDate: effectivePolicy.effectiveDate,
+          requestId: req.requestId,
+        });
+        return;
+      }
+
       const preview = await previewReprocessRange({
-        dateFrom,
-        dateTo,
+        dateFrom: guard.effectiveFrom,
+        dateTo: guard.effectiveTo,
         personId,
         referenceNowBkk,
         actorUsername: req.user!.username,
       });
 
-      res.json(preview);
+      res.json({
+        ...preview,
+        clampedFromEffectiveDate: guard.clamped,
+        effectiveDate: effectivePolicy.effectiveDate,
+      });
     } catch (err) {
       next(err);
     }
@@ -1040,8 +1284,22 @@ attendanceRouter.post(
         throw authErr;
       }
 
-      const monthsInRange = enumerateMonthsInRange(dateFrom, dateTo);
-      const closedMonths = await findClosedPeriodsInRange(dateFrom, dateTo);
+      const effectivePolicy = await getSystemEffectiveDatePolicy();
+      const guard = applyEffectiveDateRangeGuard(dateFrom, dateTo, effectivePolicy, 'PROCESS');
+      if (guard.fullyExcluded) {
+        res.status(409).json({
+          error: 'BEFORE_SYSTEM_EFFECTIVE_DATE',
+          message: `ไม่สามารถประมวลผลเวลาปฏิบัติงานก่อนวันเริ่มใช้งานระบบจริง (${effectivePolicy.effectiveDateThaiLabel}) ได้`,
+          effectiveDate: effectivePolicy.effectiveDate,
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const effectiveFrom = guard.effectiveFrom;
+      const effectiveTo = guard.effectiveTo;
+      const monthsInRange = enumerateMonthsInRange(effectiveFrom, effectiveTo);
+      const closedMonths = await findClosedPeriodsInRange(effectiveFrom, effectiveTo);
       if (
         closedMonths.length > 0 &&
         (strictClosedPeriodBlock || closedMonths.length >= Math.max(1, monthsInRange.length))
@@ -1056,8 +1314,8 @@ attendanceRouter.post(
       }
 
       const result = await chunkedReprocessAttendanceRange({
-        dateFrom,
-        dateTo,
+        dateFrom: effectiveFrom,
+        dateTo: effectiveTo,
         personId,
         referenceNowBkk,
         chunkDays,
@@ -1071,6 +1329,8 @@ attendanceRouter.post(
       const httpStatus = result.status === 'FAILED' ? 500 : 200;
       res.status(httpStatus).json({
         ...result,
+        clampedFromEffectiveDate: guard.clamped,
+        effectiveDate: effectivePolicy.effectiveDate,
         status: result.status === 'PARTIAL_SUCCESS' ? 'PARTIAL_SUCCESS' : result.status === 'FAILED' ? 'FAILED' : 'REPROCESSED',
         attendanceProcessingSummary: result,
       });
@@ -1295,9 +1555,26 @@ attendanceRouter.post(
         return;
       }
 
+      const effectivePolicy = await getSystemEffectiveDatePolicy();
+      const effectiveGuard = applyEffectiveDateRangeGuard(
+        scope.dateFrom,
+        scope.dateTo,
+        effectivePolicy,
+        'PROCESS'
+      );
+      if (effectiveGuard.fullyExcluded) {
+        res.status(409).json({
+          error: 'BEFORE_SYSTEM_EFFECTIVE_DATE',
+          message: `ไม่สามารถประมวลผลหรือจับคู่ข้อมูลย้อนหลังก่อนวันเริ่มใช้งานระบบจริง (${effectivePolicy.effectiveDateThaiLabel}) ได้`,
+          effectiveDate: effectivePolicy.effectiveDate,
+          requestId: req.requestId,
+        });
+        return;
+      }
+
       const inspection = await inspectHistoricalMappingScope({
-        dateFrom: scope.dateFrom,
-        dateTo: scope.dateTo,
+        dateFrom: effectiveGuard.effectiveFrom,
+        dateTo: effectiveGuard.effectiveTo,
         machineNo: scope.machineNo,
         personId: scope.personId,
       });
@@ -1307,6 +1584,8 @@ attendanceRouter.post(
         dateMode: scope.rawDateMode,
         yearMonth: scope.yearMonth,
         personId: scope.personId ?? null,
+        clampedFromEffectiveDate: effectiveGuard.clamped,
+        effectiveDate: effectivePolicy.effectiveDate,
         hardwarePullExecuted: false,
         requiresPasswordConfirmation: scope.requiresPasswordReauth,
         willRequireHistoricalConfirmation:
@@ -1344,7 +1623,26 @@ attendanceRouter.post(
         return;
       }
 
-      const { rawDateMode, dateFrom, dateTo, yearMonth, machineNo, personId, isHistoricalScope, requiresPasswordReauth } = scope;
+      const effectivePolicy = await getSystemEffectiveDatePolicy();
+      const effectiveGuard = applyEffectiveDateRangeGuard(
+        scope.dateFrom,
+        scope.dateTo,
+        effectivePolicy,
+        'PROCESS'
+      );
+      if (effectiveGuard.fullyExcluded) {
+        res.status(409).json({
+          error: 'BEFORE_SYSTEM_EFFECTIVE_DATE',
+          message: `ไม่สามารถประมวลผลหรือจับคู่ข้อมูลย้อนหลังก่อนวันเริ่มใช้งานระบบจริง (${effectivePolicy.effectiveDateThaiLabel}) ได้`,
+          effectiveDate: effectivePolicy.effectiveDate,
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const { rawDateMode, yearMonth, machineNo, personId, isHistoricalScope, requiresPasswordReauth } = scope;
+      const dateFrom = effectiveGuard.effectiveFrom;
+      const dateTo = effectiveGuard.effectiveTo;
       const referenceNowBkk = req.body?.referenceNowBkk
         ? String(req.body.referenceNowBkk).trim()
         : undefined;
@@ -1725,23 +2023,43 @@ attendanceRouter.post(
     }
 
     try {
+      const effectivePolicy = await getSystemEffectiveDatePolicy();
+      const effectiveGuard = applyEffectiveDateRangeGuard(
+        rec.dateFrom,
+        rec.dateTo,
+        effectivePolicy,
+        'PROCESS'
+      );
+      if (effectiveGuard.fullyExcluded) {
+        completeHistoricalConfirmation(rec.challengeId);
+        res.status(409).json({
+          error: 'BEFORE_SYSTEM_EFFECTIVE_DATE',
+          message: `ไม่สามารถประมวลผลหรือจับคู่ข้อมูลย้อนหลังก่อนวันเริ่มใช้งานระบบจริง (${effectivePolicy.effectiveDateThaiLabel}) ได้`,
+          effectiveDate: effectivePolicy.effectiveDate,
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const effectiveProcessFrom = effectiveGuard.effectiveFrom;
+      const effectiveProcessTo = effectiveGuard.effectiveTo;
       const confirmAction = actionRaw === 'CONFIRM';
-      const mapStats = await resolveRawScanPersonnelMappings(rec.dateFrom, rec.dateTo, {
+      const mapStats = await resolveRawScanPersonnelMappings(effectiveProcessFrom, effectiveProcessTo, {
         machineNo: rec.machineNo,
         batchSize: 500,
-        scopeDateFrom: rec.dateFrom,
-        scopeDateTo: rec.dateTo,
+        scopeDateFrom: effectiveProcessFrom,
+        scopeDateTo: effectiveProcessTo,
         historicalMappingMode: confirmAction ? 'AUTHORIZED_SCOPE' : 'NONE',
-        historicalScopeDateFrom: rec.dateFrom,
-        historicalScopeDateTo: rec.dateTo,
+        historicalScopeDateFrom: effectiveProcessFrom,
+        historicalScopeDateTo: effectiveProcessTo,
         historicalMachineNo: rec.machineNo,
         historicalAllowedRawScanIds: confirmAction ? new Set(rec.eligibleRawScanIds) : undefined,
         historicalActor: req.user!.username,
       });
 
       const summary = await chunkedReprocessAttendanceRange({
-        dateFrom: rec.dateFrom,
-        dateTo: rec.dateTo,
+        dateFrom: effectiveProcessFrom,
+        dateTo: effectiveProcessTo,
         personId: rec.personId,
         machineNo: rec.machineNo,
         chunkDays: 14,

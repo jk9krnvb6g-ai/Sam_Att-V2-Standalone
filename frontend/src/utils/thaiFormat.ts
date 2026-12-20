@@ -101,8 +101,72 @@ export function formatThaiDateTime(tsStr?: string | null): string {
   return `${thaiDate} · ${timePart.slice(0, 8)} น.`;
 }
 
-// โหมดการเลือกช่วงเวลาทั้ง 4 รูปแบบที่ใช้ร่วมกันทุกหน้า
-export type PeriodMode = 'DAILY' | 'MONTHLY' | 'YEARLY' | 'CUSTOM';
+// โหมดการเลือกช่วงเวลาทั้ง 5 รูปแบบที่ใช้ร่วมกันทุกหน้า (รวมปีงบประมาณไทย)
+export type PeriodMode = 'DAILY' | 'MONTHLY' | 'YEARLY' | 'FISCAL_YEAR' | 'CUSTOM';
+
+/**
+ * คำนวณปีงบประมาณ พ.ศ. สำหรับวันที่ YYYY-MM-DD (1 ต.ค. - 30 ก.ย.)
+ * เช่น 2026-10-01 -> ปีงบประมาณ พ.ศ. 2570
+ */
+export function getFiscalYearBeForDate(ymd?: string | null): number {
+  const fallback = getCurrentBangkokDateParts().todayYmd;
+  const clean = String(ymd || fallback).trim().slice(0, 10);
+  const [yStr, mStr] = clean.split('-');
+  const year = Number(yStr);
+  const month = Number(mStr);
+  if (!Number.isFinite(year) || !Number.isFinite(month) || month < 1 || month > 12) {
+    return 2570;
+  }
+  return month >= 10 ? year + 544 : year + 543;
+}
+
+/**
+ * แปลงปีงบประมาณ พ.ศ. เป็นช่วงวันที่ค.ศ. (1 ต.ค. ปีก่อนหน้า - 30 ก.ย. ปีงบประมาณ)
+ */
+export function resolveFiscalYearRange(fiscalYearBe: number | string): {
+  fiscalYearBe: number;
+  dateFrom: string;
+  dateTo: string;
+  thaiLabel: string;
+} {
+  const parsed = Number.parseInt(String(fiscalYearBe || ''), 10);
+  const fyBe = Number.isFinite(parsed) && parsed >= 2500 && parsed <= 2700 ? parsed : getFiscalYearBeForDate();
+  const endCe = fyBe - 543;
+  const startCe = endCe - 1;
+  return {
+    fiscalYearBe: fyBe,
+    dateFrom: `${startCe}-10-01`,
+    dateTo: `${endCe}-09-30`,
+    thaiLabel: `ปีงบประมาณ ${fyBe} (1 ต.ค. ${fyBe - 1} – 30 ก.ย. ${fyBe})`,
+  };
+}
+
+/**
+ * สร้างรายการปีงบประมาณแบบไดนามิกโดยเคารพวันเริ่มใช้งานระบบจริง
+ */
+export function getFiscalYearOptions(
+  effectiveDate?: string | null,
+  extraSelectedBe?: number | string | null
+): Array<{ value: string; label: string; fyBe: number }> {
+  const todayFy = getFiscalYearBeForDate(getCurrentBangkokDateParts().todayYmd);
+  const minFy = effectiveDate ? getFiscalYearBeForDate(effectiveDate) : 2570;
+  const maxFy = Math.max(todayFy + 1, minFy + 2);
+  const set = new Set<number>();
+  for (let fy = minFy; fy <= maxFy; fy++) {
+    set.add(fy);
+  }
+  const extraParsed = Number.parseInt(String(extraSelectedBe || ''), 10);
+  if (Number.isFinite(extraParsed) && extraParsed >= 2500 && extraParsed <= 2700) {
+    set.add(extraParsed);
+  }
+  return Array.from(set)
+    .sort((a, b) => b - a)
+    .map((fyBe) => ({
+      value: String(fyBe),
+      fyBe,
+      label: `ปีงบประมาณ พ.ศ. ${fyBe} (ต.ค. ${fyBe - 1} – ก.ย. ${fyBe})`,
+    }));
+}
 
 /**
  * ดึงค่าวันที่ปัจจุบันตามเขตเวลา Asia/Bangkok (+07:00) สำหรับใช้เป็นค่าเริ่มต้นแทนการ Hardcode วันที่คงที่
@@ -159,50 +223,85 @@ export function resolvePeriodRange(params: {
   dailyDate: string;
   monthValue: string; // รูปแบบ YYYY-MM
   yearValue: string;  // รูปแบบ YYYY
+  fiscalYear?: string; // รูปแบบ พ.ศ. เช่น '2570'
   customFrom: string;
   customTo: string;
-}): { dateFrom: string; dateTo: string; thaiPeriodLabel: string } {
-  const { mode, dailyDate, monthValue, yearValue, customFrom, customTo } = params;
+  effectiveDateGuard?: {
+    effectiveDate: string;
+    hidePreEffectiveData: boolean;
+  };
+}): {
+  dateFrom: string;
+  dateTo: string;
+  rawDateFrom: string;
+  rawDateTo: string;
+  thaiPeriodLabel: string;
+  clampedByEffectiveDate: boolean;
+  fullyBeforeEffectiveDate: boolean;
+} {
+  const { mode, dailyDate, monthValue, yearValue, fiscalYear, customFrom, customTo, effectiveDateGuard } = params;
   const bkk = getCurrentBangkokDateParts();
+
+  let rawDateFrom: string;
+  let rawDateTo: string;
+  let thaiPeriodLabel: string;
 
   if (mode === 'DAILY') {
     const activeDay = dailyDate || bkk.todayYmd;
-    return {
-      dateFrom: activeDay,
-      dateTo: activeDay,
-      thaiPeriodLabel: `รายวัน: ${formatThaiDate(activeDay)}`,
-    };
-  }
-
-  if (mode === 'MONTHLY') {
+    rawDateFrom = activeDay;
+    rawDateTo = activeDay;
+    thaiPeriodLabel = `รายวัน: ${formatThaiDate(activeDay)}`;
+  } else if (mode === 'MONTHLY') {
     const [yStr, mStr] = (monthValue || bkk.currentYearMonth).split('-');
     const year = Number(yStr);
     const month = Number(mStr);
-    // หาวันสุดท้ายของเดือนนั้น (เช่น 28, 29, 30 หรือ 31)
     const lastDay = new Date(year, month, 0).getDate();
     const mm = String(month).padStart(2, '0');
     const dd = String(lastDay).padStart(2, '0');
     const monthName = THAI_FULL_MONTHS[month - 1] || '';
-    return {
-      dateFrom: `${year}-${mm}-01`,
-      dateTo: `${year}-${mm}-${dd}`,
-      thaiPeriodLabel: `ประจำเดือน ${monthName} พ.ศ. ${year + 543}`,
-    };
+    rawDateFrom = `${year}-${mm}-01`;
+    rawDateTo = `${year}-${mm}-${dd}`;
+    thaiPeriodLabel = `ประจำเดือน ${monthName} พ.ศ. ${year + 543}`;
+  } else if (mode === 'YEARLY') {
+    const year = Number(yearValue || bkk.currentYear);
+    rawDateFrom = `${year}-01-01`;
+    rawDateTo = `${year}-12-31`;
+    thaiPeriodLabel = `ประจำปี พ.ศ. ${year + 543}`;
+  } else if (mode === 'FISCAL_YEAR') {
+    const fyRange = resolveFiscalYearRange(fiscalYear || String(getFiscalYearBeForDate(bkk.todayYmd)));
+    rawDateFrom = fyRange.dateFrom;
+    rawDateTo = fyRange.dateTo;
+    thaiPeriodLabel = fyRange.thaiLabel;
+  } else {
+    rawDateFrom = customFrom || bkk.monthStartYmd;
+    rawDateTo = customTo || bkk.monthEndYmd;
+    thaiPeriodLabel = `ช่วงวันที่ ${formatThaiDate(rawDateFrom)} ถึง ${formatThaiDate(rawDateTo)}`;
   }
 
-  if (mode === 'YEARLY') {
-    const year = Number(yearValue || bkk.currentYear);
-    return {
-      dateFrom: `${year}-01-01`,
-      dateTo: `${year}-12-31`,
-      thaiPeriodLabel: `ประจำปี พ.ศ. ${year + 543}`,
-    };
+  let dateFrom = rawDateFrom;
+  const dateTo = rawDateTo;
+  let clampedByEffectiveDate = false;
+  let fullyBeforeEffectiveDate = false;
+
+  if (effectiveDateGuard?.hidePreEffectiveData && effectiveDateGuard.effectiveDate) {
+    const eff = effectiveDateGuard.effectiveDate;
+    if (rawDateTo < eff) {
+      fullyBeforeEffectiveDate = true;
+      clampedByEffectiveDate = true;
+    } else if (rawDateFrom < eff) {
+      dateFrom = eff;
+      clampedByEffectiveDate = true;
+    }
   }
 
   return {
-    dateFrom: customFrom || bkk.monthStartYmd,
-    dateTo: customTo || bkk.monthEndYmd,
-    thaiPeriodLabel: `ช่วงวันที่ ${formatThaiDate(customFrom || bkk.monthStartYmd)} ถึง ${formatThaiDate(customTo || bkk.monthEndYmd)}`,
+    dateFrom,
+    dateTo,
+    rawDateFrom,
+    rawDateTo,
+    thaiPeriodLabel,
+    clampedByEffectiveDate,
+    fullyBeforeEffectiveDate,
   };
 }
 

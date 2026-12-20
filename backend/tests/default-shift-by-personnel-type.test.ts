@@ -134,6 +134,10 @@ describe('Default Shift by Personnel Type — 12 Mandatory Scenarios (PTD-01..PT
     resetSqliteInstanceForTests(TEST_DB_FILE);
     await runMigrations();
     await seedBaselineAndSyntheticData();
+    await dbExecute(
+      `INSERT OR REPLACE INTO attendance_settings (setting_key, setting_value, description, updated_by)
+       VALUES ('system_effective_date', '2025-01-01', 'Legacy test isolated fixture date range', 'test_setup')`
+    );
 
     const app = createExpressApp();
     server = app.listen(0);

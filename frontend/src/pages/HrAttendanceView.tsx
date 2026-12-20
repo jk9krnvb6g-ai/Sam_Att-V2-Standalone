@@ -45,7 +45,10 @@ import {
   SharedModal,
   RequiredMark,
   SearchableComboBox,
+  WorkDateHolidayCell,
+  IconActionButton,
   type PageSizeOption,
+  type NavViewFilter,
 } from '../components/common/SharedComponents.tsx';
 import { useToast } from '../components/common/ToastContext.tsx';
 import { PageHelpAction } from '../components/common/ContextualHelp.tsx';
@@ -55,8 +58,11 @@ import {
   formatThaiDateTime,
   resolvePeriodRange,
   getCurrentBangkokDateParts,
+  getFiscalYearBeForDate,
   type PeriodMode,
 } from '../utils/thaiFormat.ts';
+import { useDebouncedValue, isAbortError } from '../hooks/useAsyncRequest.ts';
+import { useEffectiveDatePolicy } from '../hooks/useEffectiveDatePolicy.ts';
 
 const REASON_LABELS: Record<string, string> = {
   OFFICIAL_DUTY: 'ไปราชการ / อบรมภายนอก',
@@ -73,18 +79,29 @@ export function HrAttendanceView({
   mode,
   userRole,
   onNavigate,
+  initialFilter,
 }: {
   mode: 'management' | 'review';
   userRole?: UserRole;
   onNavigate?: (view: NavViewKey) => void;
+  initialFilter?: NavViewFilter;
 }) {
   const initialBkk = useMemo(() => getCurrentBangkokDateParts(), []);
+  const effectivePolicy = useEffectiveDatePolicy();
   const toast = useToast();
 
   const [periodMode, setPeriodMode] = useState<PeriodMode>('MONTHLY');
   const [dailyDate, setDailyDate] = useState(initialBkk.todayYmd);
   const [monthValue, setMonthValue] = useState(initialBkk.currentYearMonth);
   const [yearValue, setYearValue] = useState(initialBkk.currentYear);
+  const [fiscalYear, setFiscalYear] = useState(() =>
+    String(
+      Math.max(
+        effectivePolicy.initialFiscalYearBe,
+        getFiscalYearBeForDate(initialBkk.todayYmd)
+      )
+    )
+  );
   const [customFrom, setCustomFrom] = useState(initialBkk.monthStartYmd);
   const [customTo, setCustomTo] = useState(initialBkk.monthEndYmd);
 
@@ -96,11 +113,36 @@ export function HrAttendanceView({
   const [departmentFilter, setDepartmentFilter] = useState('');
   const [personnelTypeFilter, setPersonnelTypeFilter] = useState('');
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebouncedValue(search, 280);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<{ code?: string; message: string } | null>(null);
   const [items, setItems] = useState<any[]>([]);
+  const [totalCount, setTotalCount] = useState(0);
+  const [serverSummary, setServerSummary] = useState<{
+    total: number;
+    normal: number;
+    late: number;
+    lateOccurrences: number;
+    missingOrNoScan: number;
+    inProgressOrPending: number;
+    pendingReview: number;
+  } | null>(null);
+  const [serverTabCounts, setServerTabCounts] = useState<{
+    all: number;
+    pending: number;
+    inProgress: number;
+    verified: number;
+  } | null>(null);
+  const [serverDepartments, setServerDepartments] = useState<string[]>([]);
+  const [serverPersonnelTypes, setServerPersonnelTypes] = useState<Array<{ code: string; name: string }>>([]);
+  const [rangeHolidays, setRangeHolidays] = useState<any[]>([]);
   const [notes, setNotes] = useState<any[]>([]);
   const [reviewHistory, setReviewHistory] = useState<any[]>([]);
+
+  const loadAbortRef = useRef<AbortController | null>(null);
+  const loadSeqRef = useRef(0);
+  const virtualContainerRef = useRef<HTMLDivElement | null>(null);
+  const [virtualScrollTop, setVirtualScrollTop] = useState(0);
 
   // Sorting & Pagination
   const [sortKey, setSortKey] = useState('work_date');
@@ -152,9 +194,25 @@ export function HrAttendanceView({
   const [bulkError, setBulkError] = useState<string | null>(null);
 
   useEffect(() => {
-    setReviewQueueFilter(mode === 'review' ? 'PENDING' : 'ALL');
+    setReviewQueueFilter(initialFilter?.reviewQueue ?? (mode === 'review' ? 'PENDING' : 'ALL'));
     setPage(1);
-  }, [mode]);
+  }, [mode, initialFilter?.reviewQueue]);
+
+  useEffect(() => {
+    if (!initialFilter) return;
+    if (initialFilter.periodMode) setPeriodMode(initialFilter.periodMode);
+    if (initialFilter.dailyDate) setDailyDate(initialFilter.dailyDate);
+    if (initialFilter.monthValue) setMonthValue(initialFilter.monthValue);
+    if (initialFilter.yearValue) setYearValue(initialFilter.yearValue);
+    if (initialFilter.fiscalYear) setFiscalYear(initialFilter.fiscalYear);
+    if (initialFilter.customFrom) setCustomFrom(initialFilter.customFrom);
+    if (initialFilter.customTo) setCustomTo(initialFilter.customTo);
+    if (initialFilter.department !== undefined) setDepartmentFilter(initialFilter.department);
+    if (initialFilter.personnelType !== undefined) setPersonnelTypeFilter(initialFilter.personnelType);
+    if (initialFilter.status !== undefined) setStatusFilter(initialFilter.status);
+    if (initialFilter.reviewQueue) setReviewQueueFilter(initialFilter.reviewQueue);
+    setPage(1);
+  }, [initialFilter]);
 
   function getNoScanOrMappingHint(row: any): string | null {
     if (!row.fingle_id || row.mapping_status === 'EMPTY_FINGLE_ID' || row.status === 'PENDING_MAPPING') {
@@ -179,44 +237,111 @@ export function HrAttendanceView({
         dailyDate,
         monthValue,
         yearValue,
+        fiscalYear,
         customFrom,
         customTo,
+        effectiveDateGuard: {
+          effectiveDate: effectivePolicy.effectiveDate,
+          hidePreEffectiveData: effectivePolicy.hidePreEffectiveData,
+        },
       }),
-    [periodMode, dailyDate, monthValue, yearValue, customFrom, customTo]
+    [
+      periodMode,
+      dailyDate,
+      monthValue,
+      yearValue,
+      fiscalYear,
+      customFrom,
+      customTo,
+      effectivePolicy.effectiveDate,
+      effectivePolicy.hidePreEffectiveData,
+    ]
   );
 
   const loadData = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
+    if (loadAbortRef.current) {
+      loadAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
+
     setLoading(true);
     setError(null);
     try {
       const qs = new URLSearchParams({
         dateFrom: resolvedRange.dateFrom,
         dateTo: resolvedRange.dateTo,
+        page: String(page),
+        pageSize: String(pageSize),
+        sortBy: sortKey,
+        sortDir,
+        ...(departmentFilter ? { department: departmentFilter } : {}),
+        ...(personnelTypeFilter ? { personnelType: personnelTypeFilter } : {}),
         ...(statusFilter ? { status: statusFilter } : {}),
-        ...(search ? { search } : {}),
+        ...(reviewQueueFilter && reviewQueueFilter !== 'ALL' ? { reviewStatus: reviewQueueFilter } : {}),
+        ...(debouncedSearch.trim() ? { search: debouncedSearch.trim() } : {}),
       });
-      if (mode === 'management') {
-        const res = await apiRequest(`/attendance?${qs.toString()}`);
-        setItems(res.items || []);
-      } else {
-        const res = await apiRequest(`/attendance-review?${qs.toString()}`);
-        setItems(res.items || []);
+      const endpoint = mode === 'management' ? '/attendance' : '/attendance-review';
+      const res = await apiRequest(`${endpoint}?${qs.toString()}`, {
+        signal: controller.signal,
+      });
+      if (seq !== loadSeqRef.current) return;
+
+      setItems(res.items || []);
+      setTotalCount(Number(res.totalCount ?? (res.items || []).length));
+      setServerSummary(res.summary || null);
+      setServerTabCounts(res.tabCounts || null);
+      if (Array.isArray(res.availableDepartments)) {
+        setServerDepartments(res.availableDepartments);
+      }
+      if (Array.isArray(res.availablePersonnelTypes)) {
+        setServerPersonnelTypes(res.availablePersonnelTypes);
+      }
+      if (Array.isArray(res.holidays)) {
+        setRangeHolidays(res.holidays);
+      }
+      if (mode === 'review') {
         setNotes(res.notes || []);
         setReviewHistory(res.reviewHistory || []);
+      } else {
+        setNotes([]);
+        setReviewHistory([]);
       }
     } catch (err) {
+      if (isAbortError(err) || seq !== loadSeqRef.current) return;
       if (err instanceof ApiClientError) {
         setError({ code: err.code, message: err.message });
       } else {
         setError({ message: 'ไม่สามารถดึงข้อมูลผลการลงเวลาได้' });
       }
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [resolvedRange.dateFrom, resolvedRange.dateTo, statusFilter, search, mode]);
+  }, [
+    resolvedRange.dateFrom,
+    resolvedRange.dateTo,
+    departmentFilter,
+    personnelTypeFilter,
+    statusFilter,
+    reviewQueueFilter,
+    debouncedSearch,
+    sortKey,
+    sortDir,
+    page,
+    pageSize,
+    mode,
+  ]);
 
   useEffect(() => {
     loadData();
+    return () => {
+      if (loadAbortRef.current) {
+        loadAbortRef.current.abort();
+      }
+    };
   }, [loadData]);
 
   useEffect(() => {
@@ -251,23 +376,28 @@ export function HrAttendanceView({
     };
   }, [selectedRow?.id]);
 
-  // Dynamic client-side filter options derived strictly from real loaded items
+  // Dynamic filter options derived from backend catalog (fallback to loaded rows)
   const availableDepartments = useMemo(() => {
+    if (serverDepartments.length > 0) return serverDepartments;
     const set = new Set<string>();
     items.forEach((row) => {
       if (row.department_name) set.add(String(row.department_name));
     });
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'th'));
-  }, [items]);
+  }, [serverDepartments, items]);
 
   const availablePersonnelTypes = useMemo(() => {
-    const set = new Set<string>();
+    if (serverPersonnelTypes.length > 0) return serverPersonnelTypes;
+    const map = new Map<string, string>();
     items.forEach((row) => {
-      const label = row.personnel_type_name || row.personnel_type_code;
-      if (label) set.add(String(label));
+      const code = String(row.personnel_type_code || row.personnel_type_name || '').trim();
+      const name = String(row.personnel_type_name || row.personnel_type_code || '').trim();
+      if (code) map.set(code, name);
     });
-    return Array.from(set).sort((a, b) => a.localeCompare(b, 'th'));
-  }, [items]);
+    return Array.from(map.entries())
+      .map(([code, name]) => ({ code, name }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'th'));
+  }, [serverPersonnelTypes, items]);
 
   function handleSort(key: string) {
     if (sortKey === key) {
@@ -279,122 +409,51 @@ export function HrAttendanceView({
     setPage(1);
   }
 
-  const filteredAndSortedItems = useMemo(() => {
-    let list = [...items];
-    if (departmentFilter) {
-      list = list.filter((row) => String(row.department_name || '') === departmentFilter);
-    }
-    if (personnelTypeFilter) {
-      list = list.filter(
-        (row) => String(row.personnel_type_name || row.personnel_type_code || '') === personnelTypeFilter
-      );
-    }
-    list.sort((a, b) => {
-      const valA = a[sortKey];
-      const valB = b[sortKey];
-      if (typeof valA === 'number' && typeof valB === 'number') {
-        return sortDir === 'ASC' ? valA - valB : valB - valA;
-      }
-      return sortDir === 'ASC'
-        ? String(valA || '').localeCompare(String(valB || ''), 'th')
-        : String(valB || '').localeCompare(String(valA || ''), 'th');
-    });
-    if (reviewQueueFilter === 'PENDING') {
-      list = list.filter(
-        (r) =>
-          r.review_status === 'PENDING' ||
-          r.review_status === 'PENDING_REVIEW' ||
-          r.review_status === 'NEEDS_RE_REVIEW' ||
-          r.status === 'NEEDS_RE_REVIEW' ||
-          !r.review_status
-      );
-    } else if (reviewQueueFilter === 'IN_PROGRESS') {
-      list = list.filter(
-        (r) => r.status === 'IN_PROGRESS' || r.status === 'LATE_IN_PROGRESS'
-      );
-    } else if (reviewQueueFilter === 'VERIFIED') {
-      list = list.filter(
-        (r) =>
-          r.review_status === 'VERIFIED_APPROVED' ||
-          r.review_status === 'REVIEWED' ||
-          r.review_status === 'VERIFIED' ||
-          r.review_status === 'APPROVED'
-      );
-    }
-    return list;
-  }, [items, departmentFilter, personnelTypeFilter, reviewQueueFilter, sortKey, sortDir]);
+  const filteredAndSortedItems = items;
+  const pagedItems = items;
 
   const queueCounts = useMemo(() => {
-    let base = [...items];
-    if (departmentFilter) base = base.filter((r) => r.department_name === departmentFilter);
-    if (personnelTypeFilter) {
-      base = base.filter(
-        (r) => String(r.personnel_type_name || r.personnel_type_code || '') === personnelTypeFilter
-      );
+    if (serverTabCounts) {
+      return serverTabCounts;
     }
-    let pending = 0;
-    let inProgress = 0;
-    let verified = 0;
-    for (const r of base) {
-      if (r.status === 'IN_PROGRESS' || r.status === 'LATE_IN_PROGRESS') {
-        inProgress += 1;
-      }
-      if (
-        r.review_status === 'VERIFIED_APPROVED' ||
-        r.review_status === 'REVIEWED' ||
-        r.review_status === 'VERIFIED' ||
-        r.review_status === 'APPROVED'
-      ) {
-        verified += 1;
-      } else {
-        pending += 1;
-      }
-    }
-    return { all: base.length, pending, inProgress, verified };
-  }, [items, departmentFilter, personnelTypeFilter]);
+    return { all: totalCount, pending: 0, inProgress: 0, verified: 0 };
+  }, [serverTabCounts, totalCount]);
 
-  const pagedItems = useMemo(() => {
-    if (pageSize === 'ALL') return filteredAndSortedItems;
-    const start = (page - 1) * pageSize;
-    return filteredAndSortedItems.slice(start, start + pageSize);
-  }, [filteredAndSortedItems, page, pageSize]);
-
-  // Operational summary metrics derived from filtered rows
+  // Operational summary metrics derived from SQL aggregation (CHK-01 mutually exclusive primary statuses)
   const stats = useMemo(() => {
-    let normal = 0;
-    let lateOrEarly = 0;
-    let missingOrNoScan = 0;
-    let pendingReview = 0;
-    for (const r of filteredAndSortedItems) {
-      if (r.status === 'NORMAL') normal += 1;
-      if (r.status === 'LATE' || r.status === 'EARLY_CHECKOUT' || Number(r.late_minutes) > 0) {
-        lateOrEarly += 1;
-      }
-      if (
-        r.status === 'NO_SCAN' ||
-        r.status === 'MISSING_CHECKIN' ||
-        r.status === 'MISSING_CHECKOUT'
-      ) {
-        missingOrNoScan += 1;
-      }
-      if (
-        r.review_status === 'PENDING' ||
-        r.review_status === 'PENDING_REVIEW' ||
-        r.review_status === 'NEEDS_RE_REVIEW' ||
-        r.status === 'NEEDS_RE_REVIEW' ||
-        !r.review_status
-      ) {
-        pendingReview += 1;
-      }
+    if (serverSummary) {
+      return serverSummary;
     }
     return {
-      total: filteredAndSortedItems.length,
-      normal,
-      lateOrEarly,
-      missingOrNoScan,
-      pendingReview,
+      total: totalCount,
+      normal: 0,
+      late: 0,
+      lateOccurrences: 0,
+      missingOrNoScan: 0,
+      inProgressOrPending: 0,
+      pendingReview: 0,
     };
-  }, [filteredAndSortedItems]);
+  }, [serverSummary, totalCount]);
+
+  // Windowed virtualization for ALL mode so large annual sets never freeze browser DOM
+  const useVirtualizedAll = pageSize === 'ALL' && pagedItems.length > 80;
+  const VIRTUAL_ROW_HEIGHT = 60;
+  const VIRTUAL_VIEWPORT_HEIGHT = 560;
+  const VIRTUAL_OVERSCAN = 8;
+  const virtualStartIdx = useVirtualizedAll
+    ? Math.max(0, Math.floor(virtualScrollTop / VIRTUAL_ROW_HEIGHT) - VIRTUAL_OVERSCAN)
+    : 0;
+  const virtualVisibleCount = Math.ceil(VIRTUAL_VIEWPORT_HEIGHT / VIRTUAL_ROW_HEIGHT) + VIRTUAL_OVERSCAN * 2;
+  const virtualEndIdx = useVirtualizedAll
+    ? Math.min(pagedItems.length, virtualStartIdx + virtualVisibleCount)
+    : pagedItems.length;
+  const renderedRows = useVirtualizedAll
+    ? pagedItems.slice(virtualStartIdx, virtualEndIdx)
+    : pagedItems;
+  const virtualTopSpacer = useVirtualizedAll ? virtualStartIdx * VIRTUAL_ROW_HEIGHT : 0;
+  const virtualBottomSpacer = useVirtualizedAll
+    ? Math.max(0, (pagedItems.length - virtualEndIdx) * VIRTUAL_ROW_HEIGHT)
+    : 0;
 
   function openReviewModal(row: any) {
     setSelectedRow(row);
@@ -863,17 +922,40 @@ export function HrAttendanceView({
 
       <PeriodFilterBar
         mode={periodMode}
-        onModeChange={setPeriodMode}
+        onModeChange={(m) => {
+          setPeriodMode(m);
+          setPage(1);
+        }}
         dailyDate={dailyDate}
-        onDailyDateChange={setDailyDate}
+        onDailyDateChange={(d) => {
+          setDailyDate(d);
+          setPage(1);
+        }}
         monthValue={monthValue}
-        onMonthValueChange={setMonthValue}
+        onMonthValueChange={(m) => {
+          setMonthValue(m);
+          setPage(1);
+        }}
         yearValue={yearValue}
-        onYearValueChange={setYearValue}
+        onYearValueChange={(y) => {
+          setYearValue(y);
+          setPage(1);
+        }}
+        fiscalYear={fiscalYear}
+        onFiscalYearChange={(fy) => {
+          setFiscalYear(fy);
+          setPage(1);
+        }}
         customFrom={customFrom}
-        onCustomFromChange={setCustomFrom}
+        onCustomFromChange={(d) => {
+          setCustomFrom(d);
+          setPage(1);
+        }}
         customTo={customTo}
-        onCustomToChange={setCustomTo}
+        onCustomToChange={(d) => {
+          setCustomTo(d);
+          setPage(1);
+        }}
         extraFilters={
           <>
             <div className="relative w-full sm:w-64">
@@ -925,9 +1007,12 @@ export function HrAttendanceView({
               options={[
                 { value: '', label: 'ทุกสถานะการลงเวลา' },
                 { value: 'NORMAL', label: 'ลงเวลาปกติ' },
+                { value: 'LATE_PRIMARY', label: 'มาสาย (สถานะหลัก)' },
+                { value: 'LATE', label: 'มาสายทั้งหมด (รวมร่วมสถานะอื่น)' },
+                { value: 'MISSING_OR_NO_SCAN', label: 'ขาดสแกน / ไม่ครบคู่ (ทั้งหมด)' },
+                { value: 'IN_PROGRESS_OR_PENDING', label: 'กำลังปฏิบัติงาน / รอจับคู่' },
                 { value: 'IN_PROGRESS', label: 'กำลังปฏิบัติงาน (ยังไม่ถึงเวลาออก)' },
                 { value: 'LATE_IN_PROGRESS', label: 'เข้าสาย (กำลังปฏิบัติงาน)' },
-                { value: 'LATE', label: 'มาสาย' },
                 { value: 'EARLY_CHECKOUT', label: 'ออกก่อนเวลา' },
                 { value: 'NO_SCAN', label: 'ไม่พบข้อมูลสแกน' },
                 { value: 'MISSING_CHECKIN', label: 'ไม่สแกนเข้างาน' },
@@ -963,7 +1048,7 @@ export function HrAttendanceView({
                 className="w-full sm:w-56"
                 options={[
                   { value: '', label: 'ทุกประเภทบุคลากร' },
-                  ...availablePersonnelTypes.map((pt) => ({ value: pt, label: pt })),
+                  ...availablePersonnelTypes.map((pt) => ({ value: pt.code, label: pt.name })),
                 ]}
               />
             )}
@@ -973,43 +1058,141 @@ export function HrAttendanceView({
 
       <ErrorBanner error={error} onRetry={loadData} />
 
-      {/* Unified Operational Metric Strip */}
+      {/* Unified Operational Metric Strip (REQ-03 Clickable Summary Filter Cards) */}
       <MetricStrip
-        items={[
-          {
-            label: 'รายการเวรที่แสดง',
-            value: `${stats.total.toLocaleString('th-TH')} เวร`,
-            subtext: `${formatThaiDate(resolvedRange.dateFrom)} – ${formatThaiDate(resolvedRange.dateTo)}`,
-            tone: 'primary',
-          },
-          {
-            label: 'ลงเวลาปกติ',
-            value: `${stats.normal.toLocaleString('th-TH')} เวร`,
-            subtext:
-              stats.total > 0
-                ? `${stats.normal === stats.total ? '100' : ((stats.normal / stats.total) * 100).toFixed(1)}% ของรายการที่กรอง`
-                : 'สแกนเข้า–ออกครบถ้วน',
-            tone: 'success',
-          },
-          {
-            label: 'มาสาย / ออกก่อนเวลา',
-            value: `${stats.lateOrEarly.toLocaleString('th-TH')} เวร`,
-            subtext: 'เกินเวลาผ่อนผันหรือออกก่อนเลิกงาน',
-            tone: stats.lateOrEarly > 0 ? 'warning' : 'neutral',
-          },
-          {
-            label: mode === 'review' ? 'รอตรวจ / ต้องตรวจซ้ำ' : 'ขาดสแกน / ไม่ครบคู่',
-            value: `${(mode === 'review' ? stats.pendingReview : stats.missingOrNoScan).toLocaleString('th-TH')} เวร`,
-            subtext:
-              mode === 'review'
-                ? 'รายการที่ยังไม่รับรองผล HR'
-                : 'ไม่พบสแกนเข้า–ออกหรือขาดฝั่งใดฝั่งหนึ่ง',
-            tone:
-              (mode === 'review' ? stats.pendingReview : stats.missingOrNoScan) > 0
-                ? 'danger'
-                : 'success',
-          },
-        ]}
+        columns={mode === 'review' ? 4 : 5}
+        items={
+          mode === 'review'
+            ? [
+                {
+                  id: 'review-all',
+                  label: 'ในคิวตรวจทั้งหมด',
+                  value: `${stats.total.toLocaleString('th-TH')} เวร`,
+                  subtext: `${formatThaiDate(resolvedRange.dateFrom)} – ${formatThaiDate(resolvedRange.dateTo)}`,
+                  tone: 'primary',
+                  active: !statusFilter && reviewQueueFilter === 'ALL',
+                  onClick: () => {
+                    setStatusFilter('');
+                    setReviewQueueFilter('ALL');
+                    setPage(1);
+                  },
+                },
+                {
+                  id: 'review-late',
+                  label: 'มาสาย (สถานะหลัก)',
+                  value: `${stats.late.toLocaleString('th-TH')} เวร`,
+                  subtext:
+                    stats.lateOccurrences > stats.late
+                      ? `รวมสายร่วมสถานะอื่น ${stats.lateOccurrences.toLocaleString('th-TH')} ครั้ง`
+                      : 'คลิกเพื่อกรองเฉพาะมาสาย',
+                  tone: stats.late > 0 ? 'warning' : 'neutral',
+                  active: statusFilter === 'LATE_PRIMARY',
+                  onClick: () => {
+                    setStatusFilter((prev) => (prev === 'LATE_PRIMARY' ? '' : 'LATE_PRIMARY'));
+                    setPage(1);
+                  },
+                },
+                {
+                  id: 'review-missing',
+                  label: 'ขาดสแกน / ไม่ครบคู่',
+                  value: `${stats.missingOrNoScan.toLocaleString('th-TH')} เวร`,
+                  subtext: 'ไม่พบสแกนหรือขาดเข้า/ออก',
+                  tone: stats.missingOrNoScan > 0 ? 'danger' : 'success',
+                  active: statusFilter === 'MISSING_OR_NO_SCAN',
+                  onClick: () => {
+                    setStatusFilter((prev) =>
+                      prev === 'MISSING_OR_NO_SCAN' ? '' : 'MISSING_OR_NO_SCAN'
+                    );
+                    setPage(1);
+                  },
+                },
+                {
+                  id: 'review-pending',
+                  label: 'รอตรวจ / ต้องตรวจซ้ำ',
+                  value: `${stats.pendingReview.toLocaleString('th-TH')} เวร`,
+                  subtext: 'รายการที่ยังไม่รับรองผล HR',
+                  tone: stats.pendingReview > 0 ? 'danger' : 'success',
+                  active: reviewQueueFilter === 'PENDING' && !statusFilter,
+                  onClick: () => {
+                    setStatusFilter('');
+                    setReviewQueueFilter((prev) => (prev === 'PENDING' ? 'ALL' : 'PENDING'));
+                    setPage(1);
+                  },
+                },
+              ]
+            : [
+                {
+                  id: 'att-all',
+                  label: 'รายการเวรทั้งหมด',
+                  value: `${stats.total.toLocaleString('th-TH')} เวร`,
+                  subtext: `${formatThaiDate(resolvedRange.dateFrom)} – ${formatThaiDate(resolvedRange.dateTo)}`,
+                  tone: 'primary',
+                  active: !statusFilter,
+                  onClick: () => {
+                    setStatusFilter('');
+                    setPage(1);
+                  },
+                },
+                {
+                  id: 'att-normal',
+                  label: 'ลงเวลาปกติ',
+                  value: `${stats.normal.toLocaleString('th-TH')} เวร`,
+                  subtext:
+                    stats.total > 0
+                      ? `${stats.normal === stats.total ? '100' : ((stats.normal / stats.total) * 100).toFixed(1)}% ของทั้งหมด`
+                      : 'สแกนเข้า–ออกครบถ้วน',
+                  tone: 'success',
+                  active: statusFilter === 'NORMAL',
+                  onClick: () => {
+                    setStatusFilter((prev) => (prev === 'NORMAL' ? '' : 'NORMAL'));
+                    setPage(1);
+                  },
+                },
+                {
+                  id: 'att-late',
+                  label: 'มาสาย (สถานะหลัก)',
+                  value: `${stats.late.toLocaleString('th-TH')} เวร`,
+                  subtext:
+                    stats.lateOccurrences > stats.late
+                      ? `รวมสายร่วมสถานะอื่น ${stats.lateOccurrences.toLocaleString('th-TH')} ครั้ง`
+                      : 'เข้างานเกินเวลาผ่อนผัน',
+                  tone: stats.late > 0 ? 'warning' : 'neutral',
+                  active: statusFilter === 'LATE_PRIMARY',
+                  onClick: () => {
+                    setStatusFilter((prev) => (prev === 'LATE_PRIMARY' ? '' : 'LATE_PRIMARY'));
+                    setPage(1);
+                  },
+                },
+                {
+                  id: 'att-missing',
+                  label: 'ขาดสแกน / ไม่ครบคู่',
+                  value: `${stats.missingOrNoScan.toLocaleString('th-TH')} เวร`,
+                  subtext: 'ไม่พบสแกนหรือขาดฝั่งใดฝั่งหนึ่ง',
+                  tone: stats.missingOrNoScan > 0 ? 'danger' : 'success',
+                  active: statusFilter === 'MISSING_OR_NO_SCAN',
+                  onClick: () => {
+                    setStatusFilter((prev) =>
+                      prev === 'MISSING_OR_NO_SCAN' ? '' : 'MISSING_OR_NO_SCAN'
+                    );
+                    setPage(1);
+                  },
+                },
+                {
+                  id: 'att-inprogress',
+                  label: 'กำลังปฏิบัติงาน / รอจับคู่',
+                  value: `${stats.inProgressOrPending.toLocaleString('th-TH')} เวร`,
+                  subtext: 'ยังไม่ปิดกะหรือรอเชื่อมรหัสสแกน',
+                  tone: stats.inProgressOrPending > 0 ? 'info' : 'neutral',
+                  active: statusFilter === 'IN_PROGRESS_OR_PENDING',
+                  onClick: () => {
+                    setStatusFilter((prev) =>
+                      prev === 'IN_PROGRESS_OR_PENDING' ? '' : 'IN_PROGRESS_OR_PENDING'
+                    );
+                    setPage(1);
+                  },
+                },
+              ]
+        }
       />
 
       {/* Quick Review Queue Switcher (Separates Pending vs Verified cleanly) + Collapsible Reprocess Trigger */}
@@ -1219,7 +1402,7 @@ export function HrAttendanceView({
                   ไม่พบรายการลงเวลาตามตัวกรองที่เลือก
                 </div>
               ) : (
-                pagedItems.map((row) => {
+                (useVirtualizedAll ? pagedItems.slice(0, 100) : pagedItems).map((row) => {
                   const rowNotes = notes.filter((n) => n.attendance_id === row.id);
                   const isChecked = selectedIds.has(Number(row.id));
                   return (
@@ -1248,9 +1431,14 @@ export function HrAttendanceView({
                           </div>
                         </div>
                         <div className="text-right shrink-0">
-                          <div className="font-semibold text-[13.5px] text-[var(--iw-text)]">
-                            {formatThaiDate(row.work_date)}
-                          </div>
+                          <WorkDateHolidayCell
+                            workDate={row.work_date}
+                            personId={row.person_id}
+                            departmentName={row.department_name}
+                            holidays={rangeHolidays}
+                            compact
+                            className="items-end"
+                          />
                           <div className="text-[12px] font-mono text-[var(--iw-text-secondary)] tabular-nums">
                             {row.shift_name} ({row.scheduled_start?.slice(11, 16)}–
                             {row.scheduled_end?.slice(11, 16)})
@@ -1327,8 +1515,16 @@ export function HrAttendanceView({
               )}
             </div>
 
-            {/* Desktop Table View (>= md) */}
-            <div className="hidden md:block overflow-x-auto">
+            {/* Desktop Table View (>= md) with Virtualized Windowing in ALL mode */}
+            <div
+              ref={virtualContainerRef}
+              onScroll={
+                useVirtualizedAll
+                  ? (e) => setVirtualScrollTop((e.currentTarget as HTMLDivElement).scrollTop)
+                  : undefined
+              }
+              className={`hidden md:block overflow-x-auto ${useVirtualizedAll ? 'max-h-[560px] overflow-y-auto' : ''}`}
+            >
               <table className="his-table">
                 <thead>
                   <tr>
@@ -1345,7 +1541,7 @@ export function HrAttendanceView({
                       />
                     </th>
                     <SortableHeader
-                      label="วันที่ปฏิบัติงาน"
+                      label="วันที่"
                       sortKey="work_date"
                       activeSortKey={sortKey}
                       sortDir={sortDir}
@@ -1359,16 +1555,16 @@ export function HrAttendanceView({
                       onSort={handleSort}
                     />
                     <SortableHeader
-                      label="กะปฏิบัติงาน"
+                      label="กะ"
                       sortKey="shift_name"
                       activeSortKey={sortKey}
                       sortDir={sortDir}
                       onSort={handleSort}
                     />
-                    <th className="text-center">เวลาเข้า</th>
-                    <th className="text-center">เวลาออก</th>
+                    <th className="text-center">เข้า</th>
+                    <th className="text-center">ออก</th>
                     <SortableHeader
-                      label="นาทีสายสุทธิ"
+                      label="สาย"
                       sortKey="late_minutes"
                       activeSortKey={sortKey}
                       sortDir={sortDir}
@@ -1376,7 +1572,7 @@ export function HrAttendanceView({
                       align="right"
                     />
                     <SortableHeader
-                      label="นาทีออกก่อนเวลา"
+                      label="ออกก่อน"
                       sortKey="early_checkout_minutes"
                       activeSortKey={sortKey}
                       sortDir={sortDir}
@@ -1391,20 +1587,26 @@ export function HrAttendanceView({
                       onSort={handleSort}
                     />
                     <SortableHeader
-                      label="ผลตรวจ HR"
+                      label="ตรวจ HR"
                       sortKey="review_status"
                       activeSortKey={sortKey}
                       sortDir={sortDir}
                       onSort={handleSort}
                     />
-                    <th className="text-right">ตรวจสอบ</th>
+                    <th className="text-right w-14">จัดการ</th>
                   </tr>
                 </thead>
                 <tbody>
                   {pagedItems.length === 0 ? (
                     <TableEmptyState colSpan={11} title="ไม่พบรายการลงเวลาตามตัวกรองที่เลือก" />
                   ) : (
-                    pagedItems.map((row) => {
+                    <>
+                      {virtualTopSpacer > 0 && (
+                        <tr aria-hidden="true">
+                          <td colSpan={11} style={{ height: virtualTopSpacer, padding: 0, border: 0 }} />
+                        </tr>
+                      )}
+                      {renderedRows.map((row) => {
                       const rowNotes = notes.filter((n) => n.attendance_id === row.id);
                       const earlyMins = Number(row.early_checkout_minutes || 0);
                       const isChecked = selectedIds.has(Number(row.id));
@@ -1420,61 +1622,61 @@ export function HrAttendanceView({
                             />
                           </td>
                           <td className="whitespace-nowrap">
-                            <div className="font-semibold text-[var(--iw-text)]">
-                              {formatThaiDate(row.work_date)}
-                            </div>
+                            <WorkDateHolidayCell
+                              workDate={row.work_date}
+                              personId={row.person_id}
+                              departmentName={row.department_name}
+                              holidays={rangeHolidays}
+                              compact
+                            />
                             {Number(row.is_locked_period || 0) === 1 && (
-                              <div className="text-[11.5px] text-[var(--iw-danger-fg)] font-semibold mt-0.5">
-                                ปิดงวดบัญชีแล้ว
+                              <div className="text-[11px] text-[var(--iw-danger-fg)] font-semibold mt-0.5">
+                                ปิดงวด
                               </div>
                             )}
                           </td>
                           <td>
-                            <div className="font-semibold text-[14px] text-[var(--iw-text)]">{row.full_name}</div>
-                            <div className="text-[12px] text-[var(--iw-text-secondary)] mt-0.5">
+                            <div className="font-semibold text-[13.5px] text-[var(--iw-text)] leading-snug">{row.full_name}</div>
+                            <div className="text-[11.5px] text-[var(--iw-text-secondary)]">
                               {row.department_name}
                             </div>
                           </td>
                           <td>
-                            <div className="font-semibold text-[var(--iw-text)]">{row.shift_name}</div>
-                            <div className="text-[12px] font-mono text-[var(--iw-text-secondary)] tabular-nums mt-0.5 whitespace-nowrap">
+                            <div className="font-semibold text-[13px] text-[var(--iw-text)] leading-snug">{row.shift_name}</div>
+                            <div className="text-[11.5px] font-mono text-[var(--iw-text-secondary)] tabular-nums whitespace-nowrap">
                               {row.scheduled_start?.slice(11, 16)}–{row.scheduled_end?.slice(11, 16)} น.
                             </div>
                           </td>
-                          <td className="text-center font-mono tabular-nums whitespace-nowrap">
+                          <td className="text-center font-mono tabular-nums whitespace-nowrap text-[13px]">
                             {row.check_in_time ? (
-                              <div className="font-semibold text-[var(--iw-text)]">
-                                {row.check_in_time.slice(11, 16)} น.
-                              </div>
-                            ) : (
-                              <span className="text-[var(--iw-danger-fg)] font-sans text-[13px] font-medium">
-                                ไม่พบสแกนเข้า
+                              <span className="font-semibold text-[var(--iw-text)]">
+                                {row.check_in_time.slice(11, 16)}
                               </span>
+                            ) : (
+                              <span className="text-[var(--iw-danger-fg)] font-semibold" title="ไม่พบสแกนเข้า">—</span>
                             )}
                           </td>
-                          <td className="text-center font-mono tabular-nums whitespace-nowrap">
+                          <td className="text-center font-mono tabular-nums whitespace-nowrap text-[13px]">
                             {row.check_out_time ? (
-                              <div className="font-semibold text-[var(--iw-text)]">
-                                {row.check_out_time.slice(11, 16)} น.
-                              </div>
-                            ) : (
-                              <span className="text-[var(--iw-warning-fg)] font-sans text-[13px] font-medium">
-                                ไม่พบสแกนออก
+                              <span className="font-semibold text-[var(--iw-text)]">
+                                {row.check_out_time.slice(11, 16)}
                               </span>
+                            ) : (
+                              <span className="text-[var(--iw-warning-fg)] font-semibold" title="ไม่พบสแกนออก">—</span>
                             )}
                           </td>
-                          <td className="text-right font-mono tabular-nums whitespace-nowrap">
+                          <td className="text-right font-mono tabular-nums whitespace-nowrap text-[12.5px]">
                             {row.late_minutes > 0 ? (
                               <span className="font-bold text-[var(--iw-warning-fg)]">{row.late_minutes} น.</span>
                             ) : (
-                              <span className="text-[var(--iw-text-muted)]">0</span>
+                              <span className="text-[var(--iw-text-muted)]">—</span>
                             )}
                           </td>
-                          <td className="text-right font-mono tabular-nums whitespace-nowrap">
+                          <td className="text-right font-mono tabular-nums whitespace-nowrap text-[12.5px]">
                             {earlyMins > 0 ? (
                               <span className="font-bold text-[var(--iw-danger-fg)]">{earlyMins} น.</span>
                             ) : (
-                              <span className="text-[var(--iw-text-muted)]">0</span>
+                              <span className="text-[var(--iw-text-muted)]">—</span>
                             )}
                           </td>
                           <td>
@@ -1482,46 +1684,57 @@ export function HrAttendanceView({
                               status={row.status}
                               secondaryFlags={row.secondary_flags}
                               earlyCheckoutMinutes={row.early_checkout_minutes}
+                              compact
                             />
                             {getNoScanOrMappingHint(row) && (
-                              <div className="text-[11.5px] text-[var(--iw-danger-fg)] mt-1 leading-snug">
+                              <div className="text-[11px] text-[var(--iw-danger-fg)] mt-0.5 leading-snug max-w-[200px] truncate" title={getNoScanOrMappingHint(row) || undefined}>
                                 {getNoScanOrMappingHint(row)}
                               </div>
                             )}
                             {row.leave_type && (
-                              <div className="text-[12px] text-[var(--iw-primary-deep)] mt-1">
-                                ลาบางส่วน ({row.leave_start_time}–{row.leave_end_time} น.)
+                              <div className="text-[11px] text-[var(--iw-primary-deep)] mt-0.5">
+                                ลา {row.leave_start_time}–{row.leave_end_time} น.
                               </div>
                             )}
                           </td>
                           <td>
-                            <ReviewStatusLabel status={row.review_status} />
+                            <ReviewStatusLabel status={row.review_status} compact />
                             {row.review_reason && (
-                              <div className="text-[12px] text-[var(--iw-text-secondary)] mt-1">{row.review_reason}</div>
+                              <div className="text-[11px] text-[var(--iw-text-secondary)] mt-0.5 max-w-[160px] truncate" title={row.review_reason}>
+                                {row.review_reason}
+                              </div>
                             )}
                             {rowNotes.map((n) => (
-                              <div key={n.id} className="text-[12px] text-[var(--iw-primary-deep)] mt-1">
+                              <div
+                                key={n.id}
+                                className="text-[11px] text-[var(--iw-primary-deep)] mt-0.5 max-w-[160px] truncate"
+                                title={`${REASON_LABELS[n.reason_type] || n.reason_type}: ${n.note_text}`}
+                              >
                                 {REASON_LABELS[n.reason_type] || n.reason_type}: {n.note_text}
                                 {Number(n.needs_re_review) === 1 && (
-                                  <span className="ml-1 text-[var(--iw-danger-fg)] font-semibold">(ต้องตรวจซ้ำ)</span>
+                                  <span className="ml-1 text-[var(--iw-danger-fg)] font-semibold">(ตรวจซ้ำ)</span>
                                 )}
                               </div>
                             ))}
                           </td>
                           <td className="text-right">
-                            <button
-                              type="button"
-                              data-testid={`hr-review-open-btn-${row.id}`}
+                            <IconActionButton
+                              testId={`hr-review-open-btn-${row.id}`}
+                              icon={<PanelRightOpen className="w-4 h-4" aria-hidden="true" />}
+                              label={mode === 'review' ? 'ตรวจสอบหลักฐาน / บันทึกหมายเหตุ' : 'ดูรายละเอียดและหลักฐาน'}
+                              tone="primary"
                               onClick={() => openReviewModal(row)}
-                              className="ent-btn-secondary h-8 px-3 text-[12.5px] whitespace-nowrap"
-                            >
-                              <PanelRightOpen className="w-3.5 h-3.5 text-[var(--iw-primary)]" aria-hidden="true" />
-                              <span>{mode === 'review' ? 'ตรวจสอบ / หมายเหตุ' : 'ดูรายละเอียด'}</span>
-                            </button>
+                            />
                           </td>
                         </tr>
                       );
-                    })
+                    })}
+                      {virtualBottomSpacer > 0 && (
+                        <tr aria-hidden="true">
+                          <td colSpan={11} style={{ height: virtualBottomSpacer, padding: 0, border: 0 }} />
+                        </tr>
+                      )}
+                    </>
                   )}
                 </tbody>
               </table>
@@ -1530,11 +1743,15 @@ export function HrAttendanceView({
         )}
 
         <TablePaginationBar
-          totalItems={filteredAndSortedItems.length}
+          totalItems={totalCount}
           currentPage={page}
           pageSize={pageSize}
           onPageChange={setPage}
-          onPageSizeChange={setPageSize}
+          onPageSizeChange={(nextSize) => {
+            setPageSize(nextSize);
+            setPage(1);
+            setVirtualScrollTop(0);
+          }}
         />
       </div>
 

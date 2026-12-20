@@ -41,6 +41,7 @@ import {
 import { useToast } from '../common/ToastContext.tsx';
 import { ErrorBanner } from '../StatusText.tsx';
 import { formatThaiDate, formatThaiDateTime, getCurrentBangkokDateParts, THAI_MONTHS } from '../../utils/thaiFormat.ts';
+import { invalidateHolidayCalendarCache } from '../../hooks/useHolidayCalendar.ts';
 
 const THAI_WEEKDAYS_SHORT = ['อา', 'จ', 'อ', 'พ', 'พฤ', 'ศ', 'ส'];
 
@@ -722,6 +723,7 @@ export function HospitalHolidaysTab({
         toast.showSuccess('บันทึกวันหยุดโรงพยาบาลเรียบร้อยแล้ว');
       }
       setFormModalOpen(false);
+      invalidateHolidayCalendarCache();
       await loadHolidays();
       onHolidaysChanged?.();
     } catch (err) {
@@ -740,6 +742,7 @@ export function HospitalHolidaysTab({
       await apiRequest(`/holidays/${deactivateTarget.id}`, { method: 'DELETE' });
       toast.showSuccess('ปิดใช้งานวันหยุดเรียบร้อยแล้ว');
       setDeactivateTarget(null);
+      invalidateHolidayCalendarCache();
       await loadHolidays();
       onHolidaysChanged?.();
     } catch (err) {
@@ -797,6 +800,7 @@ export function HospitalHolidaysTab({
         `ประมวลผล ${res?.reprocessResult?.totalProcessed ?? 0} รายการ`
       );
       setImpactTarget(null);
+      invalidateHolidayCalendarCache();
       onHolidaysChanged?.();
     } catch (err) {
       const msg = err instanceof ApiClientError ? err.message : 'ไม่สามารถประมวลผลเวลาใหม่ได้';
@@ -1044,6 +1048,7 @@ export function HospitalHolidaysTab({
         }),
       });
       toast.showSuccess('อนุมัติและนำเข้าวันหยุดสำเร็จ', res.message);
+      invalidateHolidayCalendarCache();
       await Promise.all([
         loadBatchDetails(activeBatch.batchId, false),
         loadHolidays(),

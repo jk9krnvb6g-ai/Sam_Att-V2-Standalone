@@ -194,6 +194,10 @@ describe('MASTER HOTFIX #11.2 — Historical Mapping & HR Authorization', () => 
 
     await runMigrations();
     await seedBaselineAndSyntheticData();
+    await dbExecute(
+      `INSERT OR REPLACE INTO attendance_settings (setting_key, setting_value, description, updated_by)
+       VALUES ('system_effective_date', '2020-01-01', 'Legacy test isolated fixture date range', 'test_setup')`
+    );
 
     // Ensure SAM-P001 (enroll 1001) & SAM-P002 (enroll 1002) have effective_from = '2025-06-01'
     await dbExecute(

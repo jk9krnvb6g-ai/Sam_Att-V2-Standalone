@@ -4,7 +4,7 @@
  * ไฟล์: frontend/src/pages/RawScansView.tsx
  * ============================================================================
  */
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import {
   RefreshCw,
   Upload,
@@ -49,20 +49,25 @@ import {
   ConfirmDialog,
   ProgressDialog,
   SearchableComboBox,
+  IconActionButton,
   type PageSizeOption,
   type WorkflowStageItem,
 } from '../components/common/SharedComponents.tsx';
 import { useToast } from '../components/common/ToastContext.tsx';
 import { PageHelpAction } from '../components/common/ContextualHelp.tsx';
 import type { NavViewKey } from '../components/layout/Sidebar.tsx';
+import { useDebouncedValue, isAbortError } from '../hooks/useAsyncRequest.ts';
+import { useEffectiveDatePolicy } from '../hooks/useEffectiveDatePolicy.ts';
 import {
   formatThaiDate,
   formatThaiDateTime,
   getCurrentBangkokDateParts,
+  getFiscalYearBeForDate,
+  resolveFiscalYearRange,
 } from '../utils/thaiFormat.ts';
 import { ScannerTimeManagementPanel } from '../components/scanners/ScannerTimeManagementPanel.tsx';
 
-type SyncHistoryPeriod = 'TODAY' | '7D' | '30D' | 'CUSTOM' | 'ALL';
+type SyncHistoryPeriod = 'TODAY' | '7D' | '30D' | 'FISCAL_YEAR' | 'CUSTOM' | 'ALL';
 type ScannerSyncMode = 'TODAY' | 'DATE_RANGE' | 'ALL_RECORDS';
 type ScannerTabKey = 'SYNC' | 'DEVICES' | 'SCHEDULES' | 'HISTORY' | 'TIME_MANAGEMENT';
 
@@ -343,19 +348,48 @@ export function RawScansView({
     )
   );
 
+  const debouncedSearch = useDebouncedValue(search, 280);
+  const rawAbortRef = useRef<AbortController | null>(null);
+  const rawSeqRef = useRef(0);
+  const historyAbortRef = useRef<AbortController | null>(null);
+  const historySeqRef = useRef(0);
+
+  const loadScannersOnly = useCallback(async () => {
+    try {
+      const scRes = await apiRequest('/scanners');
+      setScannerData(scRes);
+    } catch {
+      // handled on main loadData when needed
+    }
+  }, []);
+
+  const effectivePolicy = useEffectiveDatePolicy();
+  const activeFyBe = Math.max(
+    effectivePolicy.initialFiscalYearBe,
+    getFiscalYearBeForDate(getCurrentBangkokDateParts().todayYmd)
+  );
+  const activeFyRange = useMemo(() => resolveFiscalYearRange(activeFyBe), [activeFyBe]);
+
   const loadSyncHistory = useCallback(async () => {
+    historyAbortRef.current?.abort();
+    const controller = new AbortController();
+    historyAbortRef.current = controller;
+    const seq = ++historySeqRef.current;
     try {
       const qs = new URLSearchParams({
-        period: historyPeriod,
+        period: historyPeriod === 'FISCAL_YEAR' ? 'CUSTOM' : historyPeriod,
         status: historyStatus,
         page: String(historyPage),
         pageSize: String(historyPageSize === 'ALL' ? 200 : historyPageSize),
         ...(historyPeriod === 'CUSTOM'
           ? { dateFrom: historyDateFrom, dateTo: historyDateTo }
-          : {}),
+          : historyPeriod === 'FISCAL_YEAR'
+            ? { dateFrom: activeFyRange.dateFrom, dateTo: activeFyRange.dateTo }
+            : {}),
         ...(historyMachineNo ? { machineNo: historyMachineNo } : {}),
       });
-      const res = await apiRequest(`/sync-runs?${qs.toString()}`);
+      const res = await apiRequest(`/sync-runs?${qs.toString()}`, { signal: controller.signal });
+      if (controller.signal.aborted || seq !== historySeqRef.current) return;
       setHistoryItems(res.items || []);
       setHistoryTotal(Number(res.total || (res.items || []).length));
     } catch {
@@ -369,10 +403,17 @@ export function RawScansView({
     historyDateFrom,
     historyDateTo,
     historyMachineNo,
+    activeFyRange.dateFrom,
+    activeFyRange.dateTo,
   ]);
 
   const loadData = useCallback(
     async (clearError = true) => {
+      rawAbortRef.current?.abort();
+      const controller = new AbortController();
+      rawAbortRef.current = controller;
+      const seq = ++rawSeqRef.current;
+
       setLoading(true);
       if (clearError) {
         setError(null);
@@ -384,32 +425,34 @@ export function RawScansView({
           pageSize: String(effectivePageSize),
           sortBy: sortKey,
           sortDir,
-          ...(search ? { search } : {}),
+          ...(debouncedSearch ? { search: debouncedSearch } : {}),
           ...(machineFilter ? { machineNo: machineFilter } : {}),
           ...(mappingState ? { mappingState } : {}),
           ...(scanDateFrom ? { dateFrom: scanDateFrom } : {}),
           ...(scanDateTo ? { dateTo: scanDateTo } : {}),
           ...(onlyMultiScan ? { onlyMultiScan: '1' } : {}),
         });
-        const [rsRes, scRes] = await Promise.all([
-          apiRequest(`/raw-scans?${qs.toString()}`),
-          apiRequest('/scanners'),
-        ]);
+        const rsRes = await apiRequest(`/raw-scans?${qs.toString()}`, {
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted || seq !== rawSeqRef.current) return;
         const items = rsRes.items || [];
         setRawScans(items);
         setRawTotalCount(Number(rsRes.totalCount ?? items.length));
         setRawUnmatchedCount(
           Number(rsRes.unmatchedCount ?? items.filter((r: any) => !r.matched_person_id).length)
         );
-        setScannerData(scRes);
       } catch (err) {
+        if (isAbortError(err) || controller.signal.aborted || seq !== rawSeqRef.current) return;
         if (err instanceof ApiClientError) {
           setError({ code: err.code, message: err.message });
         } else {
           setError({ message: 'ไม่สามารถดึงข้อมูลสแกนต้นฉบับหรือเครื่องสแกนได้' });
         }
       } finally {
-        setLoading(false);
+        if (seq === rawSeqRef.current && !controller.signal.aborted) {
+          setLoading(false);
+        }
       }
     },
     [
@@ -417,7 +460,7 @@ export function RawScansView({
       pageSize,
       sortKey,
       sortDir,
-      search,
+      debouncedSearch,
       machineFilter,
       mappingState,
       scanDateFrom,
@@ -427,11 +470,21 @@ export function RawScansView({
   );
 
   useEffect(() => {
-    loadData();
+    void loadScannersOnly();
+  }, [loadScannersOnly]);
+
+  useEffect(() => {
+    void loadData();
+    return () => {
+      rawAbortRef.current?.abort();
+    };
   }, [loadData]);
 
   useEffect(() => {
-    loadSyncHistory();
+    void loadSyncHistory();
+    return () => {
+      historyAbortRef.current?.abort();
+    };
   }, [loadSyncHistory]);
 
   // กู้คืนสถานะการซิงก์เครื่องสแกนหากรีเฟรชหน้าจอระหว่างทำงาน
@@ -1447,6 +1500,7 @@ export function RawScansView({
                     subtitle={portSummary}
                     tone="brand"
                     icon={<Radio className="w-4.5 h-4.5" />}
+                    active={activeScannerTab === 'DEVICES'}
                     onClick={() => setActiveScannerTab('DEVICES')}
                     actionLabel="ดูเครื่องทั้งหมด"
                   />
@@ -1457,6 +1511,7 @@ export function RawScansView({
                     subtitle="ยืนยันจากผลเชื่อมต่อครั้งล่าสุด"
                     tone={onlineOrSuccessCount > 0 ? 'success' : 'default'}
                     icon={<CheckCircle2 className="w-4.5 h-4.5" />}
+                    active={activeScannerTab === 'DEVICES'}
                     onClick={() => setActiveScannerTab('DEVICES')}
                   />
                   <AnimatedMetricCard
@@ -1466,6 +1521,7 @@ export function RawScansView({
                     subtitle={`ยังไม่เคยซิงก์ ${uncheckedDeviceCount} เครื่อง`}
                     tone={offlineOrFailedCount > 0 ? 'danger' : 'default'}
                     icon={<AlertTriangle className="w-4.5 h-4.5" />}
+                    active={activeScannerTab === 'TIME_MANAGEMENT'}
                     onClick={() => setActiveScannerTab('TIME_MANAGEMENT')}
                     actionLabel="ตรวจเวลา/เครือข่าย"
                   />
@@ -1480,6 +1536,7 @@ export function RawScansView({
                     }
                     tone="info"
                     icon={<Clock className="w-4.5 h-4.5" />}
+                    active={activeScannerTab === 'SCHEDULES'}
                     onClick={() => setActiveScannerTab('SCHEDULES')}
                     actionLabel="ตั้งค่ารอบ"
                   />
@@ -2757,6 +2814,7 @@ export function RawScansView({
                           { key: 'TODAY', label: 'วันนี้' },
                           { key: '7D', label: '7 วัน' },
                           { key: '30D', label: '30 วัน' },
+                          { key: 'FISCAL_YEAR', label: `ปีงบ ${activeFyBe}` },
                           { key: 'CUSTOM', label: 'เลือกช่วงวันที่' },
                           { key: 'ALL', label: 'ทั้งหมด' },
                         ] as Array<{ key: SyncHistoryPeriod; label: string }>
@@ -3189,36 +3247,36 @@ export function RawScansView({
                   <thead>
                     <tr>
                       <SortableHeader
-                        label="ลำดับสแกน"
+                        label="#"
                         sortKey="id"
                         activeSortKey={sortKey}
                         sortDir={sortDir}
                         onSort={handleSort}
                       />
                       <SortableHeader
-                        label="วันและเวลาที่สแกน"
+                        label="เวลาสแกน"
                         sortKey="canonical_bkk_time"
                         activeSortKey={sortKey}
                         sortDir={sortDir}
                         onSort={handleSort}
                       />
                       <SortableHeader
-                        label="เครื่องสแกน"
+                        label="เครื่อง"
                         sortKey="machine_no"
                         activeSortKey={sortKey}
                         sortDir={sortDir}
                         onSort={handleSort}
                       />
                       <SortableHeader
-                        label="รหัสสแกน (enrollNumber)"
+                        label="enrollNumber"
                         sortKey="enroll_number"
                         activeSortKey={sortKey}
                         sortDir={sortDir}
                         onSort={handleSort}
                       />
-                      <th>ประเภทสแกน / โหมดยืนยัน</th>
-                      <th>บุคลากรและสถานะการใช้จับคู่</th>
-                      <th className="text-right">ข้อมูลต้นฉบับ</th>
+                      <th>โหมด</th>
+                      <th>บุคลากร / สถานะ</th>
+                      <th className="text-right">ต้นฉบับ</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -3237,30 +3295,30 @@ export function RawScansView({
                             <div className="font-semibold text-[var(--iw-text)] tabular-nums">
                               {formatThaiDateTime(rs.canonical_bkk_time)}
                             </div>
-                            <div className="text-[12px] font-mono text-[var(--iw-text-muted)] tabular-nums mt-0.5">
+                            <div className="text-[11.5px] font-mono text-[var(--iw-text-muted)] tabular-nums">
                               {rs.canonical_bkk_time}
                             </div>
                           </td>
                           <td className="font-mono tabular-nums font-semibold text-[var(--iw-text)] whitespace-nowrap">
-                            เครื่อง #{rs.machine_no}
+                            #{rs.machine_no}
                           </td>
                           <td className="font-mono tabular-nums font-semibold text-[var(--iw-primary-deep)]">
                             {rs.enroll_number}
                           </td>
                           <td>
                             <div className="font-medium text-[var(--iw-text)]">
-                              {rs.in_out_mode === 0 ? 'สแกนเข้างาน (โหมด 0)' : 'สแกนออกงาน (โหมด 1)'}
+                              {rs.in_out_mode === 0 ? 'เข้า (0)' : 'ออก (1)'}
                             </div>
-                            <div className="text-[12px] font-mono text-[var(--iw-text-muted)]">
-                              verify={rs.verify_mode} · work={rs.work_code}
+                            <div className="text-[11.5px] font-mono text-[var(--iw-text-muted)]">
+                              v={rs.verify_mode} · w={rs.work_code}
                             </div>
                           </td>
                           <td>
                             {rs.matched_person_id ? (
-                              <div className="space-y-1">
+                              <div className="space-y-0.5">
                                 <div className="font-semibold text-[var(--iw-text)]">
                                   {rs.full_name}{' '}
-                                  <span className="text-[12px] font-mono font-normal text-[var(--iw-text-muted)]">
+                                  <span className="text-[11.5px] font-mono font-normal text-[var(--iw-text-muted)]">
                                     ({rs.matched_person_id})
                                   </span>
                                 </div>
@@ -3271,14 +3329,11 @@ export function RawScansView({
                             )}
                           </td>
                           <td className="text-right">
-                            <button
-                              type="button"
+                            <IconActionButton
+                              icon={<PanelRightOpen className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />}
+                              label="ดูข้อมูล JSON 6 ฟิลด์ต้นฉบับ"
                               onClick={() => setSelectedScanModal(rs)}
-                              className="ent-btn-secondary h-8 px-3 text-[12.5px] whitespace-nowrap"
-                            >
-                              <PanelRightOpen className="w-3.5 h-3.5 text-[var(--iw-primary)]" />
-                              <span>ดู JSON</span>
-                            </button>
+                            />
                           </td>
                         </tr>
                       ))

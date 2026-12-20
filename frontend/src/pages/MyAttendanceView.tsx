@@ -10,7 +10,7 @@
  *   2. ตารางเวรที่ได้รับมอบหมาย (สลับมุมมองรายการ / ปฏิทินรายเดือนได้จากข้อมูลจริง)
  *   3. ประวัติการสแกนลายนิ้วมือต้นฉบับของตนเอง
  */
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { PanelRightOpen, CalendarDays, List, ChevronLeft, ChevronRight, Search, Download, Clock, CheckCircle2, CalendarOff } from 'lucide-react';
 import { apiRequest, ApiClientError, downloadReportCenterXlsx, type AuthUser } from '../services/api.ts';
 import {
@@ -30,15 +30,20 @@ import {
   TablePaginationBar,
   TableEmptyState,
   TableLoadingSkeleton,
+  WorkDateHolidayCell,
+  IconActionButton,
   type PageSizeOption,
 } from '../components/common/SharedComponents.tsx';
 import { PageHelpAction } from '../components/common/ContextualHelp.tsx';
 import { type NavViewKey } from '../components/layout/Sidebar.tsx';
+import { isAbortError } from '../hooks/useAsyncRequest.ts';
+import { useEffectiveDatePolicy } from '../hooks/useEffectiveDatePolicy.ts';
 import {
   formatThaiDate,
   formatThaiDateTime,
   resolvePeriodRange,
   getCurrentBangkokDateParts,
+  getFiscalYearBeForDate,
   THAI_MONTHS,
   type PeriodMode,
 } from '../utils/thaiFormat.ts';
@@ -53,11 +58,20 @@ export function MyAttendanceView({
   onNavigate?: (view: NavViewKey) => void;
 }) {
   const initialBkk = useMemo(() => getCurrentBangkokDateParts(), []);
+  const effectivePolicy = useEffectiveDatePolicy();
 
   const [periodMode, setPeriodMode] = useState<PeriodMode>('MONTHLY');
   const [dailyDate, setDailyDate] = useState(initialBkk.todayYmd);
   const [monthValue, setMonthValue] = useState(initialBkk.currentYearMonth);
   const [yearValue, setYearValue] = useState(initialBkk.currentYear);
+  const [fiscalYear, setFiscalYear] = useState(() =>
+    String(
+      Math.max(
+        effectivePolicy.initialFiscalYearBe,
+        getFiscalYearBeForDate(initialBkk.todayYmd)
+      )
+    )
+  );
   const [customFrom, setCustomFrom] = useState(initialBkk.monthStartYmd);
   const [customTo, setCustomTo] = useState(initialBkk.monthEndYmd);
 
@@ -72,6 +86,7 @@ export function MyAttendanceView({
   const [rawScansData, setRawScansData] = useState<any[]>([]);
 
   // Pagination & Sorting state
+  const [statusFilter, setStatusFilter] = useState<'' | 'NORMAL' | 'LATE' | 'MISSING_OR_NO_SCAN'>('');
   const [sortKey, setSortKey] = useState('work_date');
   const [sortDir, setSortDir] = useState<'ASC' | 'DESC'>('DESC');
   const [page, setPage] = useState(1);
@@ -132,13 +147,36 @@ export function MyAttendanceView({
         dailyDate,
         monthValue,
         yearValue,
+        fiscalYear,
         customFrom,
         customTo,
+        effectiveDateGuard: {
+          effectiveDate: effectivePolicy.effectiveDate,
+          hidePreEffectiveData: effectivePolicy.hidePreEffectiveData,
+        },
       }),
-    [periodMode, dailyDate, monthValue, yearValue, customFrom, customTo]
+    [
+      periodMode,
+      dailyDate,
+      monthValue,
+      yearValue,
+      fiscalYear,
+      customFrom,
+      customTo,
+      effectivePolicy.effectiveDate,
+      effectivePolicy.hidePreEffectiveData,
+    ]
   );
 
+  const loadAbortRef = useRef<AbortController | null>(null);
+  const loadSeqRef = useRef(0);
+
   const loadOwnData = useCallback(async () => {
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
+    const seq = ++loadSeqRef.current;
+
     setLoading(true);
     setError(null);
     try {
@@ -147,26 +185,34 @@ export function MyAttendanceView({
         dateTo: resolvedRange.dateTo,
       });
       const [att, sh, rs] = await Promise.all([
-        apiRequest(`/me/attendance?${qs.toString()}`),
-        apiRequest('/me/shifts'),
-        apiRequest('/me/raw-scans'),
+        apiRequest(`/me/attendance?${qs.toString()}`, { signal: controller.signal }),
+        apiRequest('/me/shifts', { signal: controller.signal }),
+        apiRequest('/me/raw-scans', { signal: controller.signal }),
       ]);
+      if (controller.signal.aborted || seq !== loadSeqRef.current) return;
       setAttendanceData(att);
       setShiftsData(sh.items || []);
       setRawScansData(rs.items || []);
+      setPage(1);
     } catch (err) {
+      if (isAbortError(err) || controller.signal.aborted || seq !== loadSeqRef.current) return;
       if (err instanceof ApiClientError) {
         setError({ code: err.code, message: err.message });
       } else {
         setError({ message: 'ไม่สามารถดึงข้อมูลการลงเวลาของคุณได้' });
       }
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current && !controller.signal.aborted) {
+        setLoading(false);
+      }
     }
   }, [resolvedRange.dateFrom, resolvedRange.dateTo]);
 
   useEffect(() => {
-    loadOwnData();
+    void loadOwnData();
+    return () => {
+      loadAbortRef.current?.abort();
+    };
   }, [loadOwnData]);
 
   const summary = attendanceData?.summary;
@@ -182,8 +228,21 @@ export function MyAttendanceView({
   }
 
   const sortedAttendanceItems = useMemo(() => {
-    const list = [...(attendanceData?.items || [])];
-    list.sort((a, b) => {
+    const rawItems = attendanceData?.items || [];
+    const list = statusFilter
+      ? rawItems.filter((row: any) => {
+          const st = String(row.status || '').toUpperCase();
+          if (statusFilter === 'NORMAL') return st === 'NORMAL';
+          if (statusFilter === 'LATE') {
+            return st === 'LATE' || Number(row.is_late || 0) === 1 || Number(row.late_minutes || 0) > 0;
+          }
+          if (statusFilter === 'MISSING_OR_NO_SCAN') {
+            return st === 'NO_SCAN' || st === 'MISSING_CHECKIN' || st === 'MISSING_CHECKOUT';
+          }
+          return true;
+        })
+      : [...rawItems];
+    list.sort((a: any, b: any) => {
       const valA = a[sortKey];
       const valB = b[sortKey];
       if (typeof valA === 'number' && typeof valB === 'number') {
@@ -194,7 +253,7 @@ export function MyAttendanceView({
         : String(valB || '').localeCompare(String(valA || ''), 'th');
     });
     return list;
-  }, [attendanceData?.items, sortKey, sortDir]);
+  }, [attendanceData?.items, statusFilter, sortKey, sortDir]);
 
   const pagedAttendance = useMemo(() => {
     if (pageSize === 'ALL') return sortedAttendanceItems;
@@ -307,17 +366,40 @@ export function MyAttendanceView({
 
       <PeriodFilterBar
         mode={periodMode}
-        onModeChange={setPeriodMode}
+        onModeChange={(m) => {
+          setPeriodMode(m);
+          setPage(1);
+        }}
         dailyDate={dailyDate}
-        onDailyDateChange={setDailyDate}
+        onDailyDateChange={(d) => {
+          setDailyDate(d);
+          setPage(1);
+        }}
         monthValue={monthValue}
-        onMonthValueChange={setMonthValue}
+        onMonthValueChange={(m) => {
+          setMonthValue(m);
+          setPage(1);
+        }}
         yearValue={yearValue}
-        onYearValueChange={setYearValue}
+        onYearValueChange={(y) => {
+          setYearValue(y);
+          setPage(1);
+        }}
+        fiscalYear={fiscalYear}
+        onFiscalYearChange={(fy) => {
+          setFiscalYear(fy);
+          setPage(1);
+        }}
         customFrom={customFrom}
-        onCustomFromChange={setCustomFrom}
+        onCustomFromChange={(d) => {
+          setCustomFrom(d);
+          setPage(1);
+        }}
         customTo={customTo}
-        onCustomToChange={setCustomTo}
+        onCustomToChange={(d) => {
+          setCustomTo(d);
+          setPage(1);
+        }}
       />
 
       <ErrorBanner error={error} onRetry={loadOwnData} />
@@ -440,27 +522,53 @@ export function MyAttendanceView({
             {
               label: 'เวรปฏิบัติงานทั้งหมด',
               value: `${summary.totalShifts} เวร`,
-              subtext: 'ในช่วงวันที่เลือก',
+              subtext: 'แสดงทั้งหมดในช่วงวันที่เลือก',
               tone: 'primary',
+              active: activeTab === 'attendance' && statusFilter === '',
+              onClick: () => {
+                setActiveTab('attendance');
+                setStatusFilter('');
+                setPage(1);
+              },
             },
             {
               label: 'ลงเวลาปกติ',
               value: `${summary.normalCount} เวร`,
-              subtext: 'สแกนเข้า–ออกครบถ้วน',
+              subtext: 'คลิกเพื่อกรองเฉพาะเวรปกติ',
               tone: 'success',
+              active: activeTab === 'attendance' && statusFilter === 'NORMAL',
+              onClick: () => {
+                setActiveTab('attendance');
+                setStatusFilter((prev) => (prev === 'NORMAL' ? '' : 'NORMAL'));
+                setPage(1);
+              },
             },
             {
               label: 'จำนวนครั้งที่มาสาย',
               value: `${summary.lateOccurrences} ครั้ง`,
-              subtext: `สะสม ${summary.totalLateMinutes} นาที`,
+              subtext: `สะสม ${summary.totalLateMinutes} นาที · คลิกเพื่อกรอง`,
               tone: summary.lateOccurrences > 0 ? 'warning' : 'neutral',
+              active: activeTab === 'attendance' && statusFilter === 'LATE',
+              onClick: () => {
+                setActiveTab('attendance');
+                setStatusFilter((prev) => (prev === 'LATE' ? '' : 'LATE'));
+                setPage(1);
+              },
             },
             {
               label: 'ขาดสแกน / ไม่สแกนออก',
               value: `${summary.noScanCount} / ${summary.missingCheckoutCount}`,
-              subtext: 'ขาดสแกน · ลืมสแกนออก',
+              subtext: 'คลิกเพื่อกรองรายการขาดสแกน',
               tone:
                 summary.noScanCount + summary.missingCheckoutCount > 0 ? 'danger' : 'success',
+              active: activeTab === 'attendance' && statusFilter === 'MISSING_OR_NO_SCAN',
+              onClick: () => {
+                setActiveTab('attendance');
+                setStatusFilter((prev) =>
+                  prev === 'MISSING_OR_NO_SCAN' ? '' : 'MISSING_OR_NO_SCAN'
+                );
+                setPage(1);
+              },
             },
           ]}
         />
@@ -498,6 +606,29 @@ export function MyAttendanceView({
         </div>
       ) : activeTab === 'attendance' ? (
         <div className="his-surface overflow-hidden">
+          {statusFilter && (
+            <div className="px-4 sm:px-5 py-2.5 border-b border-[var(--iw-border)] bg-[var(--iw-primary-soft)]/50 flex flex-wrap items-center justify-between gap-2 text-[12.5px]">
+              <span className="font-semibold text-[var(--iw-primary-deep)]">
+                กำลังกรองแสดง:{' '}
+                {statusFilter === 'NORMAL'
+                  ? 'ลงเวลาปกติ'
+                  : statusFilter === 'LATE'
+                    ? 'มาสาย'
+                    : 'ขาดสแกน / ไม่สแกนออก'}{' '}
+                ({sortedAttendanceItems.length.toLocaleString('th-TH')} รายการ)
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setStatusFilter('');
+                  setPage(1);
+                }}
+                className="font-semibold text-[var(--iw-primary)] hover:underline cursor-pointer"
+              >
+                แสดงทั้งหมด
+              </button>
+            </div>
+          )}
           {/* Mobile Card View (< md) */}
           <div className="md:hidden divide-y divide-[var(--iw-border)]">
             {pagedAttendance.length === 0 ? (
@@ -513,9 +644,11 @@ export function MyAttendanceView({
                   <div key={row.id} className="p-4 space-y-3 bg-[var(--iw-surface)]">
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <div className="font-bold text-[15px] text-[var(--iw-text)]">
-                          {formatThaiDate(row.work_date)}
-                        </div>
+                        <WorkDateHolidayCell
+                          workDate={row.work_date}
+                          personId={row.person_id || user.approvedPersonId || user.personProfile?.person_id}
+                          departmentName={row.department_name}
+                        />
                         <div className="text-[12.5px] text-[var(--iw-text-secondary)] mt-0.5">
                           {row.shift_name || row.shift_code || '—'} ·{' '}
                           <span className="font-mono tabular-nums">
@@ -589,24 +722,24 @@ export function MyAttendanceView({
               <thead>
                 <tr>
                   <SortableHeader
-                    label="วันที่ปฏิบัติงาน"
+                    label="วันที่"
                     sortKey="work_date"
                     activeSortKey={sortKey}
                     sortDir={sortDir}
                     onSort={handleSort}
                   />
                   <SortableHeader
-                    label="กะปฏิบัติงาน"
+                    label="กะ"
                     sortKey="shift_name"
                     activeSortKey={sortKey}
                     sortDir={sortDir}
                     onSort={handleSort}
                   />
-                  <th className="text-center">เวลาตามตารางเวร</th>
-                  <th className="text-center">สแกนเข้า</th>
-                  <th className="text-center">สแกนออก</th>
+                  <th className="text-center">ตารางเวร</th>
+                  <th className="text-center">เข้า</th>
+                  <th className="text-center">ออก</th>
                   <SortableHeader
-                    label="นาทีสาย"
+                    label="สาย"
                     sortKey="late_minutes"
                     activeSortKey={sortKey}
                     sortDir={sortDir}
@@ -614,7 +747,7 @@ export function MyAttendanceView({
                     align="right"
                   />
                   <SortableHeader
-                    label="ออกก่อนเวลา"
+                    label="ออกก่อน"
                     sortKey="early_checkout_minutes"
                     activeSortKey={sortKey}
                     sortDir={sortDir}
@@ -628,7 +761,7 @@ export function MyAttendanceView({
                     sortDir={sortDir}
                     onSort={handleSort}
                   />
-                  <th>ผลตรวจ HR / หมายเหตุ</th>
+                  <th>ตรวจ HR</th>
                   <th className="text-right">หลักฐาน</th>
                 </tr>
               </thead>
@@ -644,37 +777,37 @@ export function MyAttendanceView({
                     return (
                       <tr key={row.id}>
                         <td className="whitespace-nowrap">
-                          <div className="font-semibold text-[var(--iw-text)]">
-                            {formatThaiDate(row.work_date)}
-                          </div>
-                          <div className="text-[12px] font-mono text-[var(--iw-text-secondary)] tabular-nums mt-0.5">
-                            {row.work_date}
-                          </div>
+                          <WorkDateHolidayCell
+                            workDate={row.work_date}
+                            personId={row.person_id || user.approvedPersonId || user.personProfile?.person_id}
+                            departmentName={row.department_name}
+                            compact
+                          />
                         </td>
                         <td className="font-semibold text-[var(--iw-text)]">
                           {row.shift_name || row.shift_code || '—'}
                         </td>
                         <td className="text-center font-mono tabular-nums text-[var(--iw-text-secondary)] whitespace-nowrap">
-                          {row.scheduled_start?.slice(11, 16)}–{row.scheduled_end?.slice(11, 16)} น.
+                          {row.scheduled_start?.slice(11, 16)}–{row.scheduled_end?.slice(11, 16)}
                         </td>
                         <td className="text-center font-mono tabular-nums text-[var(--iw-text)] font-medium whitespace-nowrap">
-                          {row.check_in_time ? `${row.check_in_time.slice(11, 16)} น.` : '—'}
+                          {row.check_in_time ? `${row.check_in_time.slice(11, 16)}` : '—'}
                         </td>
                         <td className="text-center font-mono tabular-nums text-[var(--iw-text)] font-medium whitespace-nowrap">
-                          {row.check_out_time ? `${row.check_out_time.slice(11, 16)} น.` : '—'}
+                          {row.check_out_time ? `${row.check_out_time.slice(11, 16)}` : '—'}
                         </td>
                         <td className="text-right font-mono tabular-nums whitespace-nowrap">
                           {row.late_minutes > 0 ? (
                             <span className="font-bold text-[var(--iw-warning-fg)]">{row.late_minutes} น.</span>
                           ) : (
-                            <span className="text-[var(--iw-text-muted)]">0</span>
+                            <span className="text-[var(--iw-text-muted)]">—</span>
                           )}
                         </td>
                         <td className="text-right font-mono tabular-nums whitespace-nowrap">
                           {earlyMins > 0 ? (
                             <span className="font-bold text-[var(--iw-danger-fg)]">{earlyMins} น.</span>
                           ) : (
-                            <span className="text-[var(--iw-text-muted)]">0</span>
+                            <span className="text-[var(--iw-text-muted)]">—</span>
                           )}
                         </td>
                         <td>
@@ -682,30 +815,31 @@ export function MyAttendanceView({
                             status={row.status}
                             secondaryFlags={row.secondary_flags}
                             earlyCheckoutMinutes={row.early_checkout_minutes}
+                            compact
                           />
                           {row.leave_type && (
-                            <div className="text-[12px] text-[var(--iw-primary-deep)] mt-1">
-                              ลาบางส่วน ({row.leave_start_time}–{row.leave_end_time} น.)
+                            <div className="text-[11.5px] text-[var(--iw-primary-deep)] mt-0.5 whitespace-nowrap">
+                              ลา {row.leave_start_time}–{row.leave_end_time}
                             </div>
                           )}
                         </td>
                         <td>
-                          <ReviewStatusLabel status={row.review_status} />
-                          {rowNotes.map((n: any) => (
-                            <div key={n.id} className="text-[12.5px] text-[var(--iw-primary-deep)] mt-1">
-                              {n.note_text}
+                          <ReviewStatusLabel status={row.review_status} compact />
+                          {rowNotes.length > 0 && (
+                            <div
+                              className="text-[11.5px] text-[var(--iw-primary-deep)] mt-0.5 truncate max-w-[160px]"
+                              title={rowNotes.map((n: any) => n.note_text).join(' / ')}
+                            >
+                              {rowNotes[0].note_text}
                             </div>
-                          ))}
+                          )}
                         </td>
                         <td className="text-right">
-                          <button
-                            type="button"
+                          <IconActionButton
+                            icon={<PanelRightOpen className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />}
+                            label="ดูหลักฐานเวลาสแกน"
                             onClick={() => setSelectedRowModal({ row, rowNotes })}
-                            className="ent-btn-secondary h-8 px-3 text-[12.5px] whitespace-nowrap"
-                          >
-                            <PanelRightOpen className="w-3.5 h-3.5 text-[var(--iw-primary)]" aria-hidden="true" />
-                            <span>ดูหลักฐาน</span>
-                          </button>
+                          />
                         </td>
                       </tr>
                     );
@@ -859,9 +993,11 @@ export function MyAttendanceView({
                   pagedShifts.map((s) => (
                     <div key={s.id} className="p-4 space-y-2 bg-[var(--iw-surface)]">
                       <div className="flex items-center justify-between">
-                        <span className="font-bold text-[15px] text-[var(--iw-text)]">
-                          {formatThaiDate(s.work_date)}
-                        </span>
+                        <WorkDateHolidayCell
+                          workDate={s.work_date}
+                          personId={s.person_id || user.approvedPersonId || user.personProfile?.person_id}
+                          departmentName={s.department_name}
+                        />
                         <span className="font-mono text-[12.5px] font-bold text-[var(--iw-primary-deep)]">
                           {s.snapshot_shift_code}
                         </span>
@@ -893,12 +1029,12 @@ export function MyAttendanceView({
                 <table className="his-table">
                   <thead>
                     <tr>
-                      <th>วันที่ปฏิบัติงาน</th>
+                      <th>วันที่</th>
                       <th>รหัสกะ</th>
                       <th>ชื่อกะทำงาน</th>
-                      <th className="text-center">เวลาเริ่ม–สิ้นสุด</th>
-                      <th className="text-right">เวลาผ่อนผันสาย</th>
-                      <th className="text-center">เวลาตัดรอบสแกน</th>
+                      <th className="text-center">เวลา</th>
+                      <th className="text-right">ผ่อนผัน</th>
+                      <th className="text-center">ตัดรอบ</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -915,25 +1051,25 @@ export function MyAttendanceView({
                       pagedShifts.map((s) => (
                         <tr key={s.id}>
                           <td className="whitespace-nowrap">
-                            <span className="font-semibold text-[var(--iw-text)]">
-                              {formatThaiDate(s.work_date)}
-                            </span>{' '}
-                            <span className="font-mono text-[12px] text-[var(--iw-text-secondary)]">
-                              ({s.work_date})
-                            </span>
+                            <WorkDateHolidayCell
+                              workDate={s.work_date}
+                              personId={s.person_id || user.approvedPersonId || user.personProfile?.person_id}
+                              departmentName={s.department_name}
+                              compact
+                            />
                           </td>
                           <td className="font-mono font-bold text-[var(--iw-primary-deep)] whitespace-nowrap">
                             {s.snapshot_shift_code}
                           </td>
                           <td className="font-semibold text-[var(--iw-text)]">{s.snapshot_shift_name}</td>
                           <td className="text-center font-mono tabular-nums text-[var(--iw-text)] whitespace-nowrap">
-                            {s.snapshot_start_time} – {s.snapshot_end_time} น.
+                            {s.snapshot_start_time}–{s.snapshot_end_time}
                           </td>
                           <td className="text-right font-mono tabular-nums text-[var(--iw-text-secondary)] whitespace-nowrap">
-                            {s.snapshot_grace_minutes} นาที
+                            {s.snapshot_grace_minutes} น.
                           </td>
                           <td className="text-center font-mono tabular-nums text-[var(--iw-text-secondary)] whitespace-nowrap">
-                            {s.snapshot_cutoff_time} น.
+                            {s.snapshot_cutoff_time}
                           </td>
                         </tr>
                       ))
@@ -1017,11 +1153,11 @@ export function MyAttendanceView({
             <table className="his-table">
               <thead>
                 <tr>
-                  <th>วันและเวลาที่สแกน</th>
-                  <th>เครื่องสแกน</th>
-                  <th>รหัสลายนิ้วมือ</th>
-                  <th>ประเภทการสแกน</th>
-                  <th>การใช้จับคู่กับตารางเวร</th>
+                  <th>เวลาที่สแกน</th>
+                  <th>เครื่อง</th>
+                  <th>รหัสสแกน</th>
+                  <th>โหมด</th>
+                  <th>การจับคู่เวร</th>
                 </tr>
               </thead>
               <tbody>
@@ -1041,31 +1177,31 @@ export function MyAttendanceView({
                         <div className="font-semibold text-[var(--iw-text)]">
                           {formatThaiDateTime(r.canonical_bkk_time)}
                         </div>
-                        <div className="text-[12px] font-mono text-[var(--iw-text-secondary)] tabular-nums">
+                        <div className="text-[11.5px] font-mono text-[var(--iw-text-secondary)] tabular-nums">
                           {r.canonical_bkk_time}
                         </div>
                       </td>
-                      <td className="font-mono tabular-nums font-semibold text-[var(--iw-text)]">
-                        เครื่อง #{r.machine_no}
+                      <td className="font-mono tabular-nums font-semibold text-[var(--iw-text)] whitespace-nowrap">
+                        #{r.machine_no}
                       </td>
                       <td className="font-mono tabular-nums text-[var(--iw-text)]">{r.enroll_number}</td>
                       <td className="font-medium text-[var(--iw-text)]">
-                        <div>{r.in_out_mode === 0 ? 'สแกนเข้างาน (โหมด 0)' : 'สแกนออกงาน (โหมด 1)'}</div>
-                        <div className="text-[12px] font-mono text-[var(--iw-text-secondary)]">
-                          วิธีสแกน={r.verify_mode} · รหัสงาน={r.work_code}
+                        <div>{r.in_out_mode === 0 ? 'เข้า (0)' : 'ออก (1)'}</div>
+                        <div className="text-[11.5px] font-mono text-[var(--iw-text-secondary)]">
+                          v={r.verify_mode} · w={r.work_code}
                         </div>
                       </td>
                       <td>
                         {r.usage_role === 'CHECK_IN' ? (
-                          <StatusBadge tone="success">
-                            ใช้เป็นสแกนเข้า ({r.used_shift_code || `เวร #${r.used_attendance_id}`})
+                          <StatusBadge tone="success" compact>
+                            เข้า ({r.used_shift_code || `#${r.used_attendance_id}`})
                           </StatusBadge>
                         ) : r.usage_role === 'CHECK_OUT' ? (
-                          <StatusBadge tone="info">
-                            ใช้เป็นสแกนออก ({r.used_shift_code || `เวร #${r.used_attendance_id}`})
+                          <StatusBadge tone="info" compact>
+                            ออก ({r.used_shift_code || `#${r.used_attendance_id}`})
                           </StatusBadge>
                         ) : (
-                          <StatusBadge tone="neutral">สแกนเพิ่มเติม (ไม่ถูกใช้จับคู่)</StatusBadge>
+                          <StatusBadge tone="neutral" compact>สแกนเพิ่มเติม</StatusBadge>
                         )}
                       </td>
                     </tr>

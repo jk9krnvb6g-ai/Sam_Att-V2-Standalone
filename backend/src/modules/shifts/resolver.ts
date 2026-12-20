@@ -156,6 +156,7 @@ export interface ResolvedPolicySource {
 }
 
 export const RESOLVER_ALL_WORKDAYS = '1,2,3,4,5,6,0';
+export const RESOLVER_WEEKDAY_WORKDAYS = '1,2,3,4,5';
 const WORKDAY_ORDER = [1, 2, 3, 4, 5, 6, 0];
 
 export function resolverNormalizeYmd(raw: unknown): string {
@@ -202,7 +203,7 @@ export function isValidGregorianYmd(ymd: string): boolean {
 
 export function normalizeWorkdaysCsv(
   raw: unknown,
-  fallback: string = RESOLVER_ALL_WORKDAYS
+  fallback: string = RESOLVER_WEEKDAY_WORKDAYS
 ): string {
   if (raw === undefined || raw === null) return fallback;
   const tokens: string[] = Array.isArray(raw)
@@ -483,7 +484,7 @@ export function buildPolicySourceSummary(
       defaultShiftId: spec?.shiftId ?? null,
       defaultShiftCode: spec?.shiftCode ?? null,
       defaultShiftName: spec?.shiftName ?? null,
-      workdays: legacyRule.default_workdays || RESOLVER_ALL_WORKDAYS,
+      workdays: legacyRule.default_workdays || RESOLVER_WEEKDAY_WORKDAYS,
       respectHospitalHolidays: true,
       effectiveFrom: legacyRule.effective_from || null,
       effectiveTo: null,

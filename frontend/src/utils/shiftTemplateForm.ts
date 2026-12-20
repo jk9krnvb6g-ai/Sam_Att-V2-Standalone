@@ -69,6 +69,7 @@ export const DEFAULT_WARNING_TOAST_MS = 5000;
 export const DEFAULT_ERROR_TOAST_MS = 6500;
 
 export const DEFAULT_ALL_WORKDAYS_CSV = '1,2,3,4,5,6,0';
+export const DEFAULT_WEEKDAY_WORKDAYS_CSV = '1,2,3,4,5';
 
 export const WEEKDAY_OPTIONS: ReadonlyArray<{
   value: number;
@@ -100,7 +101,7 @@ const HHMM_REGEX = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
 export function parseWorkdaysCsv(csv: string | null | undefined): number[] {
   if (csv === null || csv === undefined || String(csv).trim() === '') {
-    return [1, 2, 3, 4, 5, 6, 0];
+    return [1, 2, 3, 4, 5];
   }
   const tokens = String(csv)
     .split(',')

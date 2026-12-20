@@ -38,7 +38,7 @@ import { LoginView } from './pages/LoginView.tsx';
 import { ForcePasswordChangeView } from './components/auth/ForcePasswordChangeView.tsx';
 import { ToastProvider } from './components/common/ToastContext.tsx';
 import { ThemeProvider, useTheme } from './components/common/ThemeContext.tsx';
-import { ConfirmDialog, SkeletonLoader } from './components/common/SharedComponents.tsx';
+import { ConfirmDialog, SkeletonLoader, type NavViewFilter } from './components/common/SharedComponents.tsx';
 
 // Keep explicit symbol reference for NotificationCenterPopover contract verification
 void NotificationCenterPopover;
@@ -125,6 +125,10 @@ export function AppShell() {
   const [loggingOut, setLoggingOut] = useState(false);
   const [updateBadge, setUpdateBadge] = useState<SidebarUpdateBadge | null>(null);
   const [sidebarCounts, setSidebarCounts] = useState<Partial<Record<NavViewKey, number>>>({});
+  const [navFilterState, setNavFilterState] = useState<{
+    view: NavViewKey;
+    filter: NavViewFilter;
+  } | null>(null);
   const userRoleRef = useRef<AuthUser['role'] | null>(null);
   const notificationAbortRef = useRef<AbortController | null>(null);
   const inFlightNotificationRef = useRef<Promise<void> | null>(null);
@@ -388,9 +392,18 @@ export function AppShell() {
   }
 
   const handleSelectView = useCallback(
-    (v: NavViewKey) => {
+    (v: NavViewKey, filter?: NavViewFilter) => {
       if (!user) return;
-      setActiveView(resolveSafeNavView(v, user.role));
+      const safeView = resolveSafeNavView(v, user.role);
+      if (filter) {
+        setNavFilterState({
+          view: safeView,
+          filter: { ...filter, nonce: Date.now() },
+        });
+      } else {
+        setNavFilterState(null);
+      }
+      setActiveView(safeView);
     },
     [user]
   );
@@ -486,10 +499,24 @@ export function AppShell() {
                   <ShiftsView userRole={user.role} onNavigate={handleSelectView} />
                 )}
                 {activeView === 'hrAttendance' && (
-                  <HrAttendanceView mode="management" userRole={user.role} onNavigate={handleSelectView} />
+                  <HrAttendanceView
+                    mode="management"
+                    userRole={user.role}
+                    onNavigate={handleSelectView}
+                    initialFilter={
+                      navFilterState?.view === 'hrAttendance' ? navFilterState.filter : undefined
+                    }
+                  />
                 )}
                 {activeView === 'attendanceReview' && (
-                  <HrAttendanceView mode="review" userRole={user.role} onNavigate={handleSelectView} />
+                  <HrAttendanceView
+                    mode="review"
+                    userRole={user.role}
+                    onNavigate={handleSelectView}
+                    initialFilter={
+                      navFilterState?.view === 'attendanceReview' ? navFilterState.filter : undefined
+                    }
+                  />
                 )}
                 {activeView === 'rawScans' && (
                   <RawScansView mode="rawScans" user={user} onNavigate={handleSelectView} />
@@ -498,7 +525,14 @@ export function AppShell() {
                   <RawScansView mode="scanners" user={user} onNavigate={handleSelectView} />
                 )}
                 {activeView === 'reports' && (
-                  <ReportsView mode="reports" userRole={user.role} onNavigate={handleSelectView} />
+                  <ReportsView
+                    mode="reports"
+                    userRole={user.role}
+                    onNavigate={handleSelectView}
+                    initialFilter={
+                      navFilterState?.view === 'reports' ? navFilterState.filter : undefined
+                    }
+                  />
                 )}
                 {activeView === 'hosofficePush' && (
                   <ReportsView mode="hosofficePush" userRole={user.role} onNavigate={handleSelectView} />

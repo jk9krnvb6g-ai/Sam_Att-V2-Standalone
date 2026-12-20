@@ -9,7 +9,7 @@
  *    พร้อม ConfirmDialog, ProgressDialog และการกู้คืนสถานะงานอัตโนมัติเมื่อรีเฟรชหน้า
  * 3. ตรวจสอบและแจ้งเตือนรายการที่มีปัญหาการผูกรหัสลายนิ้วมือ (เช่น ยังไม่มี FINGLE_ID หรือรหัสซ้ำกัน)
  */
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import {
   RefreshCw,
   Search,
@@ -47,6 +47,7 @@ import {
 import { useToast } from '../components/common/ToastContext.tsx';
 import { PageHelpAction } from '../components/common/ContextualHelp.tsx';
 import type { NavViewKey } from '../components/layout/Sidebar.tsx';
+import { useDebouncedValue, isAbortError } from '../hooks/useAsyncRequest.ts';
 import {
   formatThaiDate,
   formatThaiDateTime,
@@ -130,23 +131,18 @@ export function PersonnelView({
   const [goLiveCompleting, setGoLiveCompleting] = useState(false);
   const [goLiveError, setGoLiveError] = useState<string | null>(null);
 
-  const loadPersonnel = useCallback(async () => {
-    setLoading(true);
-    setError(null);
+  const debouncedSearch = useDebouncedValue(search, 280);
+  const listAbortRef = useRef<AbortController | null>(null);
+  const listSeqRef = useRef(0);
+
+  const loadPersonnelMeta = useCallback(async () => {
     try {
-      const qs = new URLSearchParams({
-        ...(search ? { search } : {}),
-        ...(mappingStatus ? { mappingStatus } : {}),
-      });
-      const [listRes, issuesRes, goLiveRes] = await Promise.all([
-        apiRequest(`/personnel?${qs.toString()}`),
+      const [issuesRes, goLiveRes] = await Promise.all([
         apiRequest('/personnel/mapping-issues'),
         userRole === 'ADMIN'
           ? apiRequest('/personnel/go-live/status').catch(() => null)
           : Promise.resolve(null),
       ]);
-      setItems(listRes.items || []);
-      setSyncLogs(listRes.syncLogs || []);
       setIssuesData(issuesRes);
       if (goLiveRes) {
         setGoLiveStatus(goLiveRes);
@@ -154,20 +150,58 @@ export function PersonnelView({
           setGoLiveStartDate(goLiveRes.earliestUnmatchedDate);
         }
       }
+    } catch {
+      // non-blocking metadata load
+    }
+  }, [userRole]);
+
+  const loadPersonnelList = useCallback(async () => {
+    listAbortRef.current?.abort();
+    const controller = new AbortController();
+    listAbortRef.current = controller;
+    const seq = ++listSeqRef.current;
+
+    setLoading(true);
+    setError(null);
+    try {
+      const qs = new URLSearchParams({
+        ...(debouncedSearch ? { search: debouncedSearch } : {}),
+        ...(mappingStatus ? { mappingStatus } : {}),
+      });
+      const listRes = await apiRequest(`/personnel?${qs.toString()}`, {
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted || seq !== listSeqRef.current) return;
+      setItems(listRes.items || []);
+      setSyncLogs(listRes.syncLogs || []);
     } catch (err) {
+      if (isAbortError(err) || controller.signal.aborted || seq !== listSeqRef.current) return;
       if (err instanceof ApiClientError) {
         setError({ code: err.code, message: err.message });
       } else {
         setError({ message: 'ไม่สามารถดึงข้อมูลบุคลากรได้' });
       }
     } finally {
-      setLoading(false);
+      if (seq === listSeqRef.current && !controller.signal.aborted) {
+        setLoading(false);
+      }
     }
-  }, [search, mappingStatus, userRole]);
+  }, [debouncedSearch, mappingStatus]);
+
+  const loadPersonnel = useCallback(async () => {
+    await Promise.all([loadPersonnelList(), loadPersonnelMeta()]);
+  }, [loadPersonnelList, loadPersonnelMeta]);
 
   useEffect(() => {
-    loadPersonnel();
-  }, [loadPersonnel]);
+    void loadPersonnelList();
+    return () => {
+      listAbortRef.current?.abort();
+    };
+  }, [loadPersonnelList]);
+
+  useEffect(() => {
+    void loadPersonnelMeta();
+  }, [loadPersonnelMeta]);
 
   // กู้คืนสถานะงานซิงก์หากเปิดหน้าจอขณะกำลังซิงก์อยู่
   useEffect(() => {
@@ -619,22 +653,35 @@ export function PersonnelView({
             value: `${items.length.toLocaleString('th-TH')} คน`,
             subtext: 'ซิงก์จาก hr_person (HOSOffice)',
             tone: 'primary',
+            active: tab === 'list' && !mappingStatus,
+            onClick: () => {
+              setTab('list');
+              setMappingStatus('');
+              setPage(1);
+            },
           },
           {
             label: 'เชื่อมโยงรหัสสแกนสมบูรณ์',
             value: `${validMappedCount.toLocaleString('th-TH')} คน`,
             subtext:
               items.length > 0
-                ? `${validMappedCount === items.length ? '100' : ((validMappedCount / items.length) * 100).toFixed(1)}% ของทะเบียนทั้งหมด`
+                ? `${validMappedCount === items.length ? '100' : ((validMappedCount / items.length) * 100).toFixed(1)}% · คลิกเพื่อกรอง`
                 : 'พร้อมจับคู่สแกนลายนิ้วมือ',
             tone: 'success',
+            active: tab === 'list' && mappingStatus === 'VALID',
+            onClick: () => {
+              setTab('list');
+              setMappingStatus((prev) => (prev === 'VALID' ? '' : 'VALID'));
+              setPage(1);
+            },
           },
           {
             label: 'พบปัญหาการจับคู่รหัสสแกน',
             value: `${issueCount.toLocaleString('th-TH')} รายการ`,
             subtext: issueCount > 0 ? 'คลิกเพื่อดูรายการที่ต้องแก้ไข' : 'ไม่พบปัญหารหัสซ้ำหรือว่าง',
             tone: issueCount > 0 ? 'danger' : 'success',
-            onClick: () => setTab('issues'),
+            active: tab === 'issues',
+            onClick: () => setTab((prev) => (prev === 'issues' ? 'list' : 'issues')),
           },
           {
             label: 'สถานะการซิงก์ล่าสุด',
@@ -653,7 +700,8 @@ export function PersonnelView({
                 ? 'success'
                 : 'danger'
               : 'neutral',
-            onClick: () => setTab('syncHistory'),
+            active: tab === 'syncHistory',
+            onClick: () => setTab((prev) => (prev === 'syncHistory' ? 'list' : 'syncHistory')),
           },
         ]}
       />
@@ -880,35 +928,35 @@ export function PersonnelView({
               <thead>
                 <tr>
                   <SortableHeader
-                    label="ชื่อ-นามสกุล · รหัสบุคลากร"
+                    label="บุคลากร"
                     sortKey="full_name"
                     activeSortKey={sortKey}
                     sortDir={sortDir}
                     onSort={handleSort}
                   />
                   <SortableHeader
-                    label="ตำแหน่งและประเภทบุคลากร"
+                    label="ตำแหน่ง / ประเภท"
                     sortKey="position_name"
                     activeSortKey={sortKey}
                     sortDir={sortDir}
                     onSort={handleSort}
                   />
                   <SortableHeader
-                    label="กลุ่มงาน / หน่วยงาน"
+                    label="หน่วยงาน"
                     sortKey="department_name"
                     activeSortKey={sortKey}
                     sortDir={sortDir}
                     onSort={handleSort}
                   />
                   <SortableHeader
-                    label="รหัสสแกน (FINGLE_ID)"
+                    label="FINGLE_ID"
                     sortKey="fingle_id"
                     activeSortKey={sortKey}
                     sortDir={sortDir}
                     onSort={handleSort}
                   />
                   <SortableHeader
-                    label="สถานะการเชื่อมโยงรหัสสแกน"
+                    label="สถานะ"
                     sortKey="mapping_status"
                     activeSortKey={sortKey}
                     sortDir={sortDir}
@@ -927,8 +975,8 @@ export function PersonnelView({
                       className="cursor-pointer hover:bg-[var(--iw-surface-hover)] transition-colors"
                     >
                       <td>
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-semibold text-[14px] text-[var(--iw-text)] hover:text-[var(--iw-primary-deep)]">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-semibold text-[var(--iw-text)] hover:text-[var(--iw-primary-deep)]">
                             {p.full_name}
                           </span>
                           {Number(p.is_active) === 0 && (
@@ -937,50 +985,50 @@ export function PersonnelView({
                             </StatusBadge>
                           )}
                         </div>
-                        <div className="text-[12px] font-mono text-[var(--iw-text-muted)] mt-0.5">
-                          รหัสบุคลากร: {p.person_id}
+                        <div className="text-[11.5px] font-mono text-[var(--iw-text-muted)] mt-0.5">
+                          {p.person_id}
                         </div>
                       </td>
                       <td>
                         <div className="font-medium text-[var(--iw-text)]">{p.position_name || '—'}</div>
-                        <div className="text-[12.5px] text-[var(--iw-text-muted)] mt-0.5">
-                          {p.personnel_type_name}
+                        <div className="text-[12px] text-[var(--iw-text-muted)]">
+                          {p.personnel_type_name || '—'}
                         </div>
                       </td>
-                      <td className="text-[var(--iw-text)] font-medium">{p.department_name}</td>
-                      <td className="font-mono tabular-nums">
+                      <td className="text-[var(--iw-text)] font-medium">{p.department_name || '—'}</td>
+                      <td className="font-mono tabular-nums whitespace-nowrap">
                         {p.fingle_id ? (
-                          <span className="font-semibold text-[13.5px] text-[var(--iw-primary-deep)]">
+                          <span className="font-semibold text-[var(--iw-primary-deep)]">
                             {p.fingle_id}
                           </span>
                         ) : (
-                          <span className="text-[var(--iw-danger-fg)] font-sans text-[13px] font-medium">
-                            ยังไม่ระบุรหัสสแกน
-                          </span>
+                          <span className="text-[var(--iw-text-muted)]">—</span>
                         )}
                       </td>
                       <td>
                         {p.mapping_status === 'VALID' ? (
                           <StatusBadge
                             tone="success"
-                            icon={<CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />}
+                            compact
+                            icon={<CheckCircle2 className="w-3 h-3" aria-hidden="true" />}
                           >
-                            พร้อมใช้งาน
+                            เชื่อมแล้ว
                           </StatusBadge>
                         ) : (
-                          <div className="space-y-1">
+                          <div className="space-y-0.5">
                             <StatusBadge
                               tone="danger"
-                              icon={<AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />}
+                              compact
+                              icon={<AlertTriangle className="w-3 h-3" aria-hidden="true" />}
                             >
                               {p.mapping_status === 'EMPTY_FINGLE_ID'
-                                ? 'ไม่มีรหัสสแกนลายนิ้วมือ'
+                                ? 'ไม่มีสแกน'
                                 : p.mapping_status === 'DUPLICATE_FINGLE_ID'
-                                  ? 'รหัสสแกนซ้ำซ้อนกัน'
+                                  ? 'รหัสซ้ำ'
                                   : p.mapping_status}
                             </StatusBadge>
                             {p.mapping_issue_detail && (
-                              <div className="text-[12px] text-[var(--iw-danger-fg)]">
+                              <div className="text-[11.5px] text-[var(--iw-danger-fg)] truncate max-w-[200px]" title={p.mapping_issue_detail}>
                                 {p.mapping_issue_detail}
                               </div>
                             )}
@@ -1086,11 +1134,11 @@ export function PersonnelView({
               <table className="his-table">
                 <thead>
                   <tr>
-                    <th>รหัสบุคลากร</th>
+                    <th>รหัส</th>
                     <th>ชื่อ-นามสกุล</th>
-                    <th>กลุ่มงาน / หน่วยงาน</th>
-                    <th>รหัสสแกน (FINGLE_ID)</th>
-                    <th>สาเหตุที่ตรวจพบ</th>
+                    <th>หน่วยงาน</th>
+                    <th>FINGLE_ID</th>
+                    <th>สาเหตุ</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1114,21 +1162,22 @@ export function PersonnelView({
                         <td className="font-semibold text-[var(--iw-text)]">{issue.full_name}</td>
                         <td className="text-[var(--iw-text)]">{issue.department_name}</td>
                         <td className="font-mono tabular-nums font-semibold text-[var(--iw-danger-fg)]">
-                          {issue.fingle_id || 'ยังไม่ระบุรหัส'}
+                          {issue.fingle_id || '—'}
                         </td>
                         <td>
                           <StatusBadge
                             tone="danger"
-                            icon={<AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />}
+                            compact
+                            icon={<AlertTriangle className="w-3 h-3" aria-hidden="true" />}
                           >
                             {issue.mapping_status === 'EMPTY_FINGLE_ID'
-                              ? 'ไม่มีรหัสสแกนลายนิ้วมือ'
+                              ? 'ไม่มีสแกน'
                               : issue.mapping_status === 'DUPLICATE_FINGLE_ID'
-                                ? 'รหัสสแกนซ้ำซ้อนกัน'
+                                ? 'รหัสซ้ำ'
                                 : issue.mapping_status}
                           </StatusBadge>
                           {issue.mapping_issue_detail && (
-                            <div className="text-[12px] text-[var(--iw-text-muted)] mt-1">
+                            <div className="text-[11.5px] text-[var(--iw-text-muted)] mt-0.5">
                               {issue.mapping_issue_detail}
                             </div>
                           )}
@@ -1279,12 +1328,12 @@ export function PersonnelView({
             <table className="his-table">
               <thead>
                 <tr>
-                  <th>รอบการซิงก์</th>
-                  <th>วันและเวลาที่ดำเนินการ</th>
+                  <th>รอบ</th>
+                  <th>วันเวลา</th>
                   <th>สถานะ</th>
-                  <th className="text-right">จำนวนที่อ่าน</th>
-                  <th className="text-right">อัปเดตสำเร็จ</th>
-                  <th>รายละเอียดผลการเชื่อมต่อ</th>
+                  <th className="text-right">อ่าน</th>
+                  <th className="text-right">อัปเดต</th>
+                  <th>รายละเอียด</th>
                   <th>ผู้ดำเนินการ</th>
                 </tr>
               </thead>
@@ -1304,7 +1353,7 @@ export function PersonnelView({
                         {formatThaiDateTime(log.started_at)}
                       </td>
                       <td>
-                        <StatusBadge tone={log.status === 'SUCCESS' ? 'success' : 'danger'}>
+                        <StatusBadge tone={log.status === 'SUCCESS' ? 'success' : 'danger'} compact>
                           {log.status === 'SUCCESS' ? 'สำเร็จ' : 'ไม่สำเร็จ'}
                         </StatusBadge>
                       </td>

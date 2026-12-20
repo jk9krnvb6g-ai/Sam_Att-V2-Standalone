@@ -11,7 +11,7 @@
  * - Row 5: System Operational Status + Recent Activity Timeline (ข้อมูลจริงเท่านั้น)
  * - Row 6: Personnel Attendance Ranking Table & Drill-Down Modal
  */
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import {
   RefreshCw,
   Search,
@@ -28,6 +28,8 @@ import {
   BarChart3,
 } from 'lucide-react';
 import { apiRequest, ApiClientError, type AuthUser } from '../services/api.ts';
+import { useDebouncedValue, isAbortError } from '../hooks/useAsyncRequest.ts';
+import { useEffectiveDatePolicy } from '../hooks/useEffectiveDatePolicy.ts';
 import { AttendanceStatusText, ErrorBanner } from '../components/StatusText.tsx';
 import {
   PageHeader,
@@ -45,7 +47,9 @@ import {
   TablePaginationBar,
   TableEmptyState,
   SearchableComboBox,
+  WorkDateHolidayCell,
   type PageSizeOption,
+  type NavViewFilter,
   type ActionCenterItem,
   type ActivityTimelineItem,
   type AnimatedChartSeriesItem,
@@ -56,6 +60,7 @@ import {
   formatThaiDateTime,
   resolvePeriodRange,
   getCurrentBangkokDateParts,
+  getFiscalYearBeForDate,
   type PeriodMode,
 } from '../utils/thaiFormat.ts';
 import { type NavViewKey } from '../components/layout/Sidebar.tsx';
@@ -78,14 +83,23 @@ export function DashboardView({
   onNavigate,
 }: {
   user?: AuthUser;
-  onNavigate?: (view: NavViewKey) => void;
+  onNavigate?: (view: NavViewKey, filter?: NavViewFilter) => void;
 }) {
   const initialBkk = useMemo(() => getCurrentBangkokDateParts(), []);
+  const effectivePolicy = useEffectiveDatePolicy();
 
   const [periodMode, setPeriodMode] = useState<PeriodMode>('MONTHLY');
   const [dailyDate, setDailyDate] = useState(initialBkk.todayYmd);
   const [monthValue, setMonthValue] = useState(initialBkk.currentYearMonth);
   const [yearValue, setYearValue] = useState(initialBkk.currentYear);
+  const [fiscalYear, setFiscalYear] = useState(() =>
+    String(
+      Math.max(
+        effectivePolicy.initialFiscalYearBe,
+        getFiscalYearBeForDate(initialBkk.todayYmd)
+      )
+    )
+  );
   const [customFrom, setCustomFrom] = useState(initialBkk.monthStartYmd);
   const [customTo, setCustomTo] = useState(initialBkk.monthEndYmd);
 
@@ -98,10 +112,14 @@ export function DashboardView({
 
   const [rankTab, setRankTab] = useState<RankTabKey>('LATE_MINS');
   const [rankSearch, setRankSearch] = useState('');
+  const debouncedRankSearch = useDebouncedValue(rankSearch, 280);
   const [rankSortKey, setRankSortKey] = useState('totalLateMinutes');
   const [rankSortDir, setRankSortDir] = useState<'ASC' | 'DESC'>('DESC');
   const [rankPage, setRankPage] = useState(1);
   const [rankPageSize, setRankPageSize] = useState<PageSizeOption>(25);
+
+  const loadAbortRef = useRef<AbortController | null>(null);
+  const loadSeqRef = useRef(0);
 
   const [drillModal, setDrillModal] = useState<{
     title: string;
@@ -110,6 +128,7 @@ export function DashboardView({
     loading?: boolean;
     targetNav?: NavViewKey;
     targetNavLabel?: string;
+    targetFilter?: NavViewFilter;
   } | null>(null);
 
   const [recentActivities, setRecentActivities] = useState<ActivityTimelineItem[]>([]);
@@ -121,13 +140,33 @@ export function DashboardView({
         dailyDate,
         monthValue,
         yearValue,
+        fiscalYear,
         customFrom,
         customTo,
+        effectiveDateGuard: {
+          effectiveDate: effectivePolicy.effectiveDate,
+          hidePreEffectiveData: effectivePolicy.hidePreEffectiveData,
+        },
       }),
-    [periodMode, dailyDate, monthValue, yearValue, customFrom, customTo]
+    [
+      periodMode,
+      dailyDate,
+      monthValue,
+      yearValue,
+      fiscalYear,
+      customFrom,
+      customTo,
+      effectivePolicy.effectiveDate,
+      effectivePolicy.hidePreEffectiveData,
+    ]
   );
 
   const loadSummary = useCallback(async () => {
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
+    const seq = ++loadSeqRef.current;
+
     setLoading(true);
     setError(null);
     try {
@@ -137,9 +176,13 @@ export function DashboardView({
         ...(department ? { department } : {}),
         ...(personnelType ? { personnelType } : {}),
       });
-      const summaryRes = await apiRequest(`/dashboard/summary?${qs.toString()}`);
+      const summaryRes = await apiRequest(`/dashboard/summary?${qs.toString()}`, {
+        signal: controller.signal,
+      });
+      if (seq !== loadSeqRef.current) return;
       setData(summaryRes);
     } catch (err) {
+      if (isAbortError(err) || seq !== loadSeqRef.current) return;
       setData(null);
       if (err instanceof ApiClientError) {
         setError({ code: err.code, message: err.message });
@@ -147,12 +190,17 @@ export function DashboardView({
         setError({ message: 'ไม่สามารถดึงข้อมูลสรุปแดชบอร์ดจากฐานข้อมูลได้' });
       }
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [resolvedRange.dateFrom, resolvedRange.dateTo, department, personnelType]);
 
   useEffect(() => {
     loadSummary();
+    return () => {
+      loadAbortRef.current?.abort();
+    };
   }, [loadSummary]);
 
   // Real operational status (ADMIN) + real recent activity feed from notifications center
@@ -264,7 +312,7 @@ export function DashboardView({
 
   const filteredAndSortedRanking = useMemo(() => {
     const rawList: any[] = data?.ranking || [];
-    const q = rankSearch.trim().toLowerCase();
+    const q = debouncedRankSearch.trim().toLowerCase();
     const searched = q
       ? rawList.filter(
           (p) =>
@@ -298,7 +346,7 @@ export function DashboardView({
     });
 
     return searched;
-  }, [data?.ranking, rankSearch, rankTab, rankSortKey, rankSortDir]);
+  }, [data?.ranking, debouncedRankSearch, rankTab, rankSortKey, rankSortDir]);
 
   const pagedRanking = useMemo(() => {
     if (rankPageSize === 'ALL') return filteredAndSortedRanking;
@@ -320,42 +368,64 @@ export function DashboardView({
       ...(personnelType ? { personnelType } : {}),
     });
 
+    const baseNavFilter: NavViewFilter = {
+      periodMode,
+      dailyDate,
+      monthValue,
+      yearValue,
+      fiscalYear,
+      customFrom,
+      customTo,
+      ...(department ? { department } : {}),
+      ...(personnelType ? { personnelType } : {}),
+    };
+    const targetFilter: NavViewFilter = { ...baseNavFilter };
+
     if (filterType === 'NORMAL') {
       qs.set('status', 'NORMAL');
+      targetFilter.status = 'NORMAL';
       title = 'รายการลงเวลาปกติ';
     } else if (filterType === 'LATE') {
       qs.set('status', 'LATE');
+      targetFilter.status = 'LATE';
+      targetFilter.tab = 'LATENESS';
       title = `รายการมาสาย (${kpi?.latePeople || 0} คนไม่ซ้ำ · รวม ${kpi?.lateOccurrences || 0} ครั้ง)`;
-      targetNav = 'reports';
-      targetNavLabel = 'ไปที่หน้ารายงานการมาสาย';
+      targetNav = 'hrAttendance';
+      targetNavLabel = 'ไปที่หน้ารายการลงเวลา (กรองมาสาย)';
     } else if (filterType === 'NO_SCAN') {
       qs.set('status', 'NO_SCAN');
+      targetFilter.status = 'NO_SCAN';
       title = 'รายการไม่พบข้อมูลสแกนหลังเวลาตัดรอบ';
       targetNav = 'attendanceReview';
       targetNavLabel = 'ไปที่หน้าตรวจสอบและหมายเหตุ';
     } else if (filterType === 'MISSING_CHECKIN') {
       qs.set('status', 'MISSING_CHECKIN');
+      targetFilter.status = 'MISSING_CHECKIN';
       title = 'รายการไม่พบข้อมูลสแกนเข้างาน';
       targetNav = 'attendanceReview';
       targetNavLabel = 'ไปที่หน้าตรวจสอบและหมายเหตุ';
     } else if (filterType === 'MISSING_CHECKOUT') {
       qs.set('status', 'MISSING_CHECKOUT');
+      targetFilter.status = 'MISSING_CHECKOUT';
       title = 'รายการไม่สแกนออกงาน';
       targetNav = 'attendanceReview';
       targetNavLabel = 'ไปที่หน้าตรวจสอบและหมายเหตุ';
     } else if (filterType === 'EARLY_CHECKOUT') {
       qs.set('status', 'EARLY_CHECKOUT');
+      targetFilter.status = 'EARLY_CHECKOUT';
       title = 'รายการออกงานก่อนเวลา';
       targetNav = 'attendanceReview';
       targetNavLabel = 'ไปที่หน้าตรวจสอบและหมายเหตุ';
     } else if (filterType === 'NEEDS_RE_REVIEW') {
       qs.set('status', 'NEEDS_RE_REVIEW');
+      targetFilter.status = 'NEEDS_RE_REVIEW';
       title = 'รายการที่ต้องตรวจสอบซ้ำ (หลังคำนวณเวลาใหม่)';
       targetNav = 'attendanceReview';
       targetNavLabel = 'ไปที่หน้าตรวจสอบและหมายเหตุ';
     } else if (filterType === 'PENDING_REVIEW') {
       endpoint = '/attendance-review';
       qs.set('reviewStatus', 'PENDING');
+      targetFilter.reviewQueue = 'PENDING';
       title = 'รายการผิดปกติที่รอการตรวจสอบโดยเจ้าหน้าที่ HR';
       targetNav = 'attendanceReview';
       targetNavLabel = 'ไปที่หน้าตรวจสอบและหมายเหตุ';
@@ -369,6 +439,7 @@ export function DashboardView({
       loading: true,
       targetNav,
       targetNavLabel,
+      targetFilter,
     });
 
     try {
@@ -387,6 +458,7 @@ export function DashboardView({
         loading: false,
         targetNav,
         targetNavLabel,
+        targetFilter,
       });
     } catch {
       setDrillModal({
@@ -396,6 +468,7 @@ export function DashboardView({
         loading: false,
         targetNav,
         targetNavLabel,
+        targetFilter,
       });
     }
   }
@@ -644,17 +717,40 @@ export function DashboardView({
 
       <PeriodFilterBar
         mode={periodMode}
-        onModeChange={setPeriodMode}
+        onModeChange={(m) => {
+          setPeriodMode(m);
+          setRankPage(1);
+        }}
         dailyDate={dailyDate}
-        onDailyDateChange={setDailyDate}
+        onDailyDateChange={(d) => {
+          setDailyDate(d);
+          setRankPage(1);
+        }}
         monthValue={monthValue}
-        onMonthValueChange={setMonthValue}
+        onMonthValueChange={(m) => {
+          setMonthValue(m);
+          setRankPage(1);
+        }}
         yearValue={yearValue}
-        onYearValueChange={setYearValue}
+        onYearValueChange={(y) => {
+          setYearValue(y);
+          setRankPage(1);
+        }}
+        fiscalYear={fiscalYear}
+        onFiscalYearChange={(fy) => {
+          setFiscalYear(fy);
+          setRankPage(1);
+        }}
         customFrom={customFrom}
-        onCustomFromChange={setCustomFrom}
+        onCustomFromChange={(d) => {
+          setCustomFrom(d);
+          setRankPage(1);
+        }}
         customTo={customTo}
-        onCustomToChange={setCustomTo}
+        onCustomToChange={(d) => {
+          setCustomTo(d);
+          setRankPage(1);
+        }}
         extraFilters={
           <>
             <SearchableComboBox
@@ -1530,8 +1626,9 @@ export function DashboardView({
               type="button"
               onClick={() => {
                 const target = drillModal.targetNav!;
+                const targetFilter = drillModal.targetFilter;
                 setDrillModal(null);
-                onNavigate(target);
+                onNavigate(target, targetFilter);
               }}
               className="ent-btn-primary w-full sm:w-auto"
             >
@@ -1550,14 +1647,14 @@ export function DashboardView({
           return (
             <div className="-mx-5 sm:-mx-6 -my-5">
               <div className="overflow-x-auto">
-                <table className="his-table text-[13.5px]">
+                <table className="his-table his-table-compact">
                   <thead>
                     <tr>
-                      <th>วันที่ปฏิบัติงาน</th>
-                      <th>ชื่อ-นามสกุล · รหัสบุคลากร</th>
-                      <th>กะปฏิบัติงาน</th>
-                      <th>เวลาเข้า / เวลาออก</th>
-                      <th className="text-right">นาทีสาย</th>
+                      <th>วันที่</th>
+                      <th>บุคลากร</th>
+                      <th>กะ</th>
+                      <th>เข้า / ออก</th>
+                      <th className="text-right">สาย</th>
                       <th>สถานะ</th>
                     </tr>
                   </thead>
@@ -1576,28 +1673,34 @@ export function DashboardView({
                     ) : (
                       pagedDrillRows.map((r: any) => (
                         <tr key={r.id}>
-                          <td className="font-mono tabular-nums whitespace-nowrap">
-                            {formatThaiDate(r.work_date)}
+                          <td className="whitespace-nowrap">
+                            <WorkDateHolidayCell
+                              workDate={r.work_date}
+                              personId={r.person_id}
+                              departmentName={r.department_name}
+                              compact
+                            />
                           </td>
                           <td>
                             <div className="font-semibold text-[var(--iw-text)]">{r.full_name}</div>
-                            <div className="text-[12px] font-mono text-[var(--iw-text-secondary)]">
+                            <div className="text-[11.5px] font-mono text-[var(--iw-text-secondary)]">
                               {r.person_id}
                             </div>
                           </td>
-                          <td className="whitespace-nowrap">{r.shift_name}</td>
-                          <td className="font-mono tabular-nums whitespace-nowrap">
+                          <td className="whitespace-nowrap text-[12.5px]">{r.shift_name}</td>
+                          <td className="font-mono tabular-nums whitespace-nowrap text-[12.5px]">
                             {r.check_in_time?.slice(11, 16) || '—'} /{' '}
                             {r.check_out_time?.slice(11, 16) || '—'}
                           </td>
-                          <td className="text-right font-mono tabular-nums font-bold text-[var(--iw-warning-fg)] whitespace-nowrap">
-                            {r.late_minutes > 0 ? `${r.late_minutes} นาที` : '0'}
+                          <td className="text-right font-mono tabular-nums font-bold text-[var(--iw-warning-fg)] whitespace-nowrap text-[12.5px]">
+                            {r.late_minutes > 0 ? `${r.late_minutes} น.` : '—'}
                           </td>
                           <td className="whitespace-nowrap">
                             <AttendanceStatusText
                               status={r.status}
                               secondaryFlags={r.secondary_flags}
                               earlyCheckoutMinutes={r.early_checkout_minutes}
+                              compact
                             />
                           </td>
                         </tr>

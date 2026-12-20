@@ -2115,8 +2115,8 @@ export async function ensureBaselineSystemCatalog(
         personnel_type_code, personnel_type_name, default_start_time, default_end_time,
         default_grace_minutes, default_cutoff_time, effective_from, is_active,
         CheckinWindowBeforeMinutes, CheckoutWindowAfterMinutes, require_checkout,
-        allow_overlapping_shifts, rule_version
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
+        allow_overlapping_shifts, rule_version, default_workdays
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, '1,2,3,4,5')`,
       [
         r.code,
         r.name,
@@ -2228,6 +2228,29 @@ export async function ensureBaselineSystemCatalog(
       await dbExecute(
         'UPDATE personnel_type_rules SET default_shift_id = ? WHERE personnel_type_code = ? AND default_shift_id IS NULL',
         [shiftRows[0].id, bind.personnelTypeCode]
+      );
+    }
+
+    // REQ-01: ปรับ default_workdays ของกติกาพื้นฐานที่ยังไม่เคยถูกปรับแต่งเองจาก 7 วัน เป็น จันทร์-ศุกร์ (1,2,3,4,5) เพียงครั้งเดียว
+    // ไม่แตะต้องตารางเวรที่บันทึกไว้ (shift_assignments) และไม่แก้ไขผลลงเวลาหรือสั่ง Reprocess อัตโนมัติ
+    const req01Flag = await dbQuery<{ setting_value: string }>(
+      "SELECT setting_value FROM attendance_settings WHERE setting_key = 'req01_weekday_default_v1' LIMIT 1"
+    );
+    if (req01Flag.length === 0) {
+      await dbExecute(
+        `UPDATE personnel_type_rules
+         SET default_workdays = '1,2,3,4,5'
+         WHERE default_workdays = '1,2,3,4,5,6,0'
+           AND personnel_type_code NOT IN (
+             SELECT DISTINCT personnel_type_code
+             FROM personnel_type_rule_history
+             WHERE default_workdays = '1,2,3,4,5,6,0'
+               AND action_type IN ('DEFAULT_WORKDAYS_UPDATED', 'DEFAULT_SHIFT_ASSIGNED', 'DEFAULT_SHIFT_CHANGED', 'PERSONNEL_TYPE_RULE_UPDATED')
+           )`
+      );
+      await dbExecute(
+        `INSERT IGNORE INTO attendance_settings (setting_key, setting_value, description, updated_by)
+         VALUES ('req01_weekday_default_v1', '1', 'REQ-01 Weekday Default Mon-Fri applied safely without mutating saved schedules/attendance', 'system')`
       );
     }
   } catch {

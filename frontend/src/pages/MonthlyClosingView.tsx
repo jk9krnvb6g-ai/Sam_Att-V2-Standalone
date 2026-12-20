@@ -4,7 +4,7 @@
  * ไฟล์: frontend/src/pages/MonthlyClosingView.tsx
  * ============================================================================
  */
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Lock,
   Unlock,
@@ -30,6 +30,7 @@ import {
 import { useToast } from '../components/common/ToastContext.tsx';
 import { PageHelpAction } from '../components/common/ContextualHelp.tsx';
 import type { NavViewKey } from '../components/layout/Sidebar.tsx';
+import { isAbortError } from '../hooks/useAsyncRequest.ts';
 import { formatThaiDateTime, getCurrentBangkokDateParts } from '../utils/thaiFormat.ts';
 
 function getPeriodStatusTone(status?: string): 'success' | 'warning' | 'danger' | 'brand' | 'info' {
@@ -75,29 +76,44 @@ export function MonthlyClosingView({
   const [reopenReason, setReopenReason] = useState('');
   const [reopening, setReopening] = useState(false);
 
+  const loadAbortRef = useRef<AbortController | null>(null);
+  const loadSeqRef = useRef(0);
+
   const loadData = useCallback(async () => {
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
+    const seq = ++loadSeqRef.current;
+
     setLoading(true);
     setError(null);
     try {
       const [listRes, readyRes] = await Promise.all([
-        apiRequest('/attendance-periods'),
-        apiRequest(`/attendance-periods/${selectedYm}/readiness`),
+        apiRequest('/attendance-periods', { signal: controller.signal }),
+        apiRequest(`/attendance-periods/${selectedYm}/readiness`, { signal: controller.signal }),
       ]);
+      if (controller.signal.aborted || seq !== loadSeqRef.current) return;
       setPeriodsData(listRes);
       setReadiness(readyRes);
     } catch (err) {
+      if (isAbortError(err) || controller.signal.aborted || seq !== loadSeqRef.current) return;
       if (err instanceof ApiClientError) {
         setError({ code: err.code, message: err.message });
       } else {
         setError({ message: 'ไม่สามารถโหลดข้อมูลความพร้อมก่อนปิดรอบเดือนได้' });
       }
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current && !controller.signal.aborted) {
+        setLoading(false);
+      }
     }
   }, [selectedYm]);
 
   useEffect(() => {
-    loadData();
+    void loadData();
+    return () => {
+      loadAbortRef.current?.abort();
+    };
   }, [loadData]);
 
   async function handleChangePreCloseStatus(nextStatus: 'REVIEWING' | 'READY_TO_CLOSE' | 'OPEN') {
@@ -422,7 +438,7 @@ export function MonthlyClosingView({
           </h2>
         </div>
         <div className="overflow-x-auto">
-          <table className="his-table text-[13px]">
+          <table className="his-table his-table-compact">
             <thead>
               <tr>
                 <th>วันเวลาที่ดำเนินการ</th>

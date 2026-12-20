@@ -83,6 +83,10 @@ describe('Default Shift Template Governance & Resolution (DEF-01..DEF-09)', () =
     resetSqliteInstanceForTests(TEST_DB_FILE);
     await runMigrations();
     await seedBaselineAndSyntheticData();
+    await dbExecute(
+      `INSERT OR REPLACE INTO attendance_settings (setting_key, setting_value, description, updated_by)
+       VALUES ('system_effective_date', '2025-01-01', 'Legacy test isolated fixture date range', 'test_setup')`
+    );
     const app = createExpressApp();
     testServer = await startIsolatedTestServer(app);
 

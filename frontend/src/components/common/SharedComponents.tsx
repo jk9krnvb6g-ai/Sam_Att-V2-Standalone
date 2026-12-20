@@ -30,9 +30,34 @@ import {
   type PeriodMode,
   resolvePeriodRange,
   getCurrentBangkokDateParts,
+  getFiscalYearBeForDate,
+  getFiscalYearOptions,
+  formatThaiDate,
 } from '../../utils/thaiFormat.ts';
+import { useEffectiveDatePolicy } from '../../hooks/useEffectiveDatePolicy.ts';
+import { useHolidayCalendarForDate } from '../../hooks/useHolidayCalendar.ts';
+import {
+  resolveWorkDateHolidayMeta,
+  type HolidayCalendarEntry,
+} from '../../utils/holidayDateDisplay.ts';
 
 export type PageSizeOption = 10 | 25 | 50 | 100 | 'ALL';
+
+export interface NavViewFilter {
+  nonce?: number;
+  status?: string;
+  reviewQueue?: 'ALL' | 'PENDING' | 'IN_PROGRESS' | 'VERIFIED';
+  department?: string;
+  personnelType?: string;
+  periodMode?: PeriodMode;
+  dailyDate?: string;
+  monthValue?: string;
+  yearValue?: string;
+  fiscalYear?: string;
+  customFrom?: string;
+  customTo?: string;
+  tab?: string;
+}
 
 /* -------------------------------------------------------------------------- */
 /* 1. PageHeader — ป้องกันการบีบหัวข้อแม้มีหลายปุ่มในหน้านั้น                    */
@@ -225,6 +250,7 @@ export interface MetricStripItem {
   tone?: 'default' | 'neutral' | 'brand' | 'primary' | 'success' | 'warning' | 'danger' | 'special' | 'info';
   icon?: React.ReactNode;
   onClick?: () => void;
+  active?: boolean;
   actionHint?: string;
 }
 
@@ -262,6 +288,7 @@ export function MetricStrip({
       >
         {items.map((item, idx) => {
           const clickable = Boolean(item.onClick);
+          const isActive = Boolean(clickable && item.active);
           const rawTone = item.tone ?? 'default';
           const normalizedTone =
             rawTone === 'primary'
@@ -278,11 +305,14 @@ export function MetricStrip({
                 ? {
                     type: 'button' as const,
                     onClick: item.onClick,
+                    'aria-pressed': isActive,
                   }
                 : {})}
-              className={`px-5 py-4.5 text-left flex flex-col justify-between gap-2.5 min-w-0 ${
+              className={`px-5 py-4 text-left flex flex-col justify-between gap-2 min-w-0 transition-colors ${
                 clickable
-                  ? 'hover:bg-[var(--iw-surface-hover)] transition-colors cursor-pointer group'
+                  ? isActive
+                    ? 'bg-[var(--iw-primary-soft)]/70 ring-2 ring-inset ring-[var(--iw-primary)] cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--iw-primary)]'
+                    : 'hover:bg-[var(--iw-surface-hover)] cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--iw-primary)]'
                   : ''
               }`}
             >
@@ -299,7 +329,7 @@ export function MetricStrip({
 
               <div className="flex items-baseline gap-1.5 min-w-0">
                 <span
-                  className={`text-[28px] sm:text-[30px] font-bold font-mono tabular-nums tracking-tight leading-none ${valueColor[normalizedTone]}`}
+                  className={`text-[26px] sm:text-[28px] font-bold font-mono tabular-nums tracking-tight leading-none ${valueColor[normalizedTone]}`}
                 >
                   {item.value}
                 </span>
@@ -310,12 +340,12 @@ export function MetricStrip({
                 )}
               </div>
 
-              {(secondaryLine || item.actionHint) && (
+              {(secondaryLine || item.actionHint || isActive) && (
                 <div className="flex items-center justify-between gap-2 text-[12px] text-[var(--iw-text-secondary)] min-w-0">
                   <span className="truncate">{secondaryLine}</span>
-                  {item.actionHint && (
-                    <span className="text-[var(--iw-primary)] font-semibold shrink-0 group-hover:underline">
-                      {item.actionHint}
+                  {(item.actionHint || isActive) && (
+                    <span className="text-[var(--iw-primary-deep)] font-semibold shrink-0 group-hover:underline">
+                      {isActive ? 'กำลังกรอง · คลิกเพื่อล้าง' : item.actionHint}
                     </span>
                   )}
                 </div>
@@ -1232,11 +1262,14 @@ export function PeriodFilterBar({
   onMonthValueChange,
   yearValue,
   onYearValueChange,
+  fiscalYear,
+  onFiscalYearChange,
   customFrom,
   onCustomFromChange,
   customTo,
   onCustomToChange,
   extraFilters,
+  enforceEffectiveDateGuard = true,
 }: {
   mode: PeriodMode;
   onModeChange: (m: PeriodMode) => void;
@@ -1246,24 +1279,58 @@ export function PeriodFilterBar({
   onMonthValueChange: (m: string) => void;
   yearValue: string;
   onYearValueChange: (y: string) => void;
+  fiscalYear?: string;
+  onFiscalYearChange?: (fy: string) => void;
   customFrom: string;
   onCustomFromChange: (d: string) => void;
   customTo: string;
   onCustomToChange: (d: string) => void;
   extraFilters?: React.ReactNode;
+  enforceEffectiveDateGuard?: boolean;
 }) {
+  const effectivePolicy = useEffectiveDatePolicy();
+  const defaultFy = String(
+    Math.max(
+      effectivePolicy.initialFiscalYearBe,
+      getFiscalYearBeForDate(getCurrentBangkokDateParts().todayYmd)
+    )
+  );
+  const [internalFy, setInternalFy] = useState(defaultFy);
+  const activeFiscalYear = fiscalYear || internalFy;
+  const handleFiscalYearChange = (nextFy: string) => {
+    setInternalFy(nextFy);
+    onFiscalYearChange?.(nextFy);
+  };
+
   const resolved = resolvePeriodRange({
     mode,
     dailyDate,
     monthValue,
     yearValue,
+    fiscalYear: activeFiscalYear,
     customFrom,
     customTo,
+    ...(enforceEffectiveDateGuard
+      ? {
+          effectiveDateGuard: {
+            effectiveDate: effectivePolicy.effectiveDate,
+            hidePreEffectiveData: effectivePolicy.hidePreEffectiveData,
+          },
+        }
+      : {}),
   });
+
+  const fiscalYearOptions = getFiscalYearOptions(
+    enforceEffectiveDateGuard && effectivePolicy.hidePreEffectiveData
+      ? effectivePolicy.effectiveDate
+      : null,
+    activeFiscalYear
+  );
 
   const modes: { key: PeriodMode; label: string }[] = [
     { key: 'DAILY', label: 'รายวัน' },
     { key: 'MONTHLY', label: 'รายเดือน' },
+    { key: 'FISCAL_YEAR', label: 'ปีงบประมาณ' },
     { key: 'YEARLY', label: 'รายปี' },
     { key: 'CUSTOM', label: 'กำหนดช่วงวันที่' },
   ];
@@ -1308,6 +1375,21 @@ export function PeriodFilterBar({
           />
         )}
 
+        {mode === 'FISCAL_YEAR' && (
+          <select
+            aria-label="เลือกปีงบประมาณ"
+            value={activeFiscalYear}
+            onChange={(e) => handleFiscalYearChange(e.target.value)}
+            className="ent-input font-mono tabular-nums w-full sm:w-auto"
+          >
+            {fiscalYearOptions.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        )}
+
         {mode === 'YEARLY' && (
           <select
             aria-label="เลือกปี พ.ศ."
@@ -1350,9 +1432,19 @@ export function PeriodFilterBar({
           </div>
         )}
 
-        <div className="inline-flex items-center gap-1.5 text-[13px] text-[var(--iw-primary-deep)] px-1.5 py-1">
+        <div className="inline-flex flex-wrap items-center gap-1.5 text-[13px] text-[var(--iw-primary-deep)] px-1.5 py-1">
           <Calendar className="w-4 h-4 text-[var(--iw-primary)] shrink-0" aria-hidden="true" />
           <span className="font-semibold truncate">{resolved.thaiPeriodLabel}</span>
+          {resolved.clampedByEffectiveDate && (
+            <span
+              className="text-[11.5px] font-medium px-2 py-0.5 rounded bg-[var(--iw-warning-soft)] text-[var(--iw-warning-fg)] border border-[var(--iw-warning)]/25"
+              title={`ระบบเริ่มแสดงผลข้อมูลลงเวลาตั้งแต่ ${effectivePolicy.effectiveDateThaiLabel}`}
+            >
+              {resolved.fullyBeforeEffectiveDate
+                ? `ก่อนวันเริ่มใช้งานระบบ (${effectivePolicy.effectiveDateThaiLabel})`
+                : `แสดงผลตั้งแต่ ${effectivePolicy.effectiveDateThaiLabel}`}
+            </span>
+          )}
         </div>
       </div>
 
@@ -1800,6 +1892,7 @@ export function KpiCard({
   tone = 'default',
   icon,
   onClick,
+  active = false,
   actionLabel,
   className = '',
 }: {
@@ -1810,6 +1903,7 @@ export function KpiCard({
   tone?: 'default' | 'brand' | 'success' | 'warning' | 'danger' | 'special' | 'info';
   icon?: React.ReactNode;
   onClick?: () => void;
+  active?: boolean;
   actionLabel?: string;
   className?: string;
 }) {
@@ -1826,10 +1920,14 @@ export function KpiCard({
   const Wrapper = onClick ? 'button' : 'div';
   return (
     <Wrapper
-      {...(onClick ? { type: 'button' as const, onClick } : {})}
+      {...(onClick
+        ? { type: 'button' as const, onClick, 'aria-pressed': Boolean(active) }
+        : {})}
       className={`his-surface iw-card-hover p-5 text-left flex flex-col justify-between gap-2.5 min-w-0 ${
         onClick
-          ? 'hover:border-[var(--iw-primary)]/45 cursor-pointer group'
+          ? active
+            ? 'border-[var(--iw-primary)] ring-2 ring-[var(--iw-primary)]/40 bg-[var(--iw-primary-soft)]/50 cursor-pointer group'
+            : 'hover:border-[var(--iw-primary)]/45 cursor-pointer group'
           : ''
       } ${className}`}
     >
@@ -2263,4 +2361,130 @@ export {
   type RealStageStatus,
   type RealWorkflowStageData,
 } from '../motion/SmartMotionEngine.tsx';
+
+/* -------------------------------------------------------------------------- */
+/* REQ-02: WorkDateHolidayCell — แสดงวันที่ทำงานพร้อมวันเสาร์/อาทิตย์/วันหยุดสีแดง  */
+/* -------------------------------------------------------------------------- */
+export function WorkDateHolidayCell({
+  workDate,
+  personId,
+  departmentName,
+  holidays,
+  compact = false,
+  className = '',
+}: {
+  workDate: string | null | undefined;
+  personId?: string | null;
+  departmentName?: string | null;
+  holidays?: ReadonlyArray<HolidayCalendarEntry> | null;
+  compact?: boolean;
+  className?: string;
+}) {
+  const calendarHolidays = useHolidayCalendarForDate(workDate, holidays);
+  const meta = resolveWorkDateHolidayMeta({
+    workDate,
+    personId,
+    departmentName,
+    holidays: calendarHolidays,
+  });
+
+  if (!meta.ymd) {
+    return <span className={`font-mono tabular-nums text-[var(--iw-text-muted)] ${className}`}>—</span>;
+  }
+
+  return (
+    <div className={`inline-flex flex-col leading-tight ${className}`}>
+      <span
+        className={`font-mono tabular-nums whitespace-nowrap ${
+          compact ? 'text-[12.5px]' : 'text-[13px]'
+        } font-semibold ${
+          meta.isSpecialRedDate ? 'text-[var(--iw-danger-fg)]' : 'text-[var(--iw-text)]'
+        }`}
+      >
+        {formatThaiDate(meta.ymd)}
+      </span>
+      {meta.combinedRedLabel && (
+        <span
+          className="text-[11px] font-semibold text-[var(--iw-danger-fg)] truncate max-w-[190px]"
+          title={meta.combinedRedLabel}
+        >
+          {meta.combinedRedLabel}
+        </span>
+      )}
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* REQ-06: IconActionButton — ปุ่มไอคอนขนาดกะทัดรัดพร้อม Tooltip ภาษาไทย         */
+/* รองรับ Hover, Focus-Visible และ Touch Fallback                              */
+/* -------------------------------------------------------------------------- */
+export function IconActionButton({
+  icon,
+  label,
+  onClick,
+  disabled = false,
+  tone = 'default',
+  testId,
+  className = '',
+}: {
+  icon: React.ReactNode;
+  label: string;
+  onClick: (e: React.MouseEvent<HTMLButtonElement>) => void;
+  disabled?: boolean;
+  tone?: 'default' | 'primary' | 'danger' | 'success';
+  testId?: string;
+  className?: string;
+}) {
+  const [touchTipOpen, setTouchTipOpen] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+    };
+  }, []);
+
+  const toneClasses =
+    tone === 'danger'
+      ? 'border-[var(--iw-danger)]/35 text-[var(--iw-danger-fg)] hover:bg-[var(--iw-danger-soft)]'
+      : tone === 'success'
+        ? 'border-[var(--iw-success)]/35 text-[var(--iw-success-fg)] hover:bg-[var(--iw-success-soft)]'
+        : tone === 'primary'
+          ? 'border-[var(--iw-primary)]/35 text-[var(--iw-primary-deep)] hover:bg-[var(--iw-primary-soft)]'
+          : 'border-[var(--iw-border-strong)] text-[var(--iw-text)] hover:bg-[var(--iw-surface-hover)] hover:border-[var(--iw-primary)]/50';
+
+  return (
+    <span className="relative inline-flex items-center group/act">
+      <button
+        type="button"
+        data-testid={testId}
+        disabled={disabled}
+        aria-label={label}
+        title={label}
+        onClick={onClick}
+        onTouchStart={() => {
+          setTouchTipOpen(true);
+          if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+          timerRef.current = window.setTimeout(() => setTouchTipOpen(false), 1600);
+        }}
+        className={`w-8 h-8 rounded-lg border bg-[var(--iw-surface)] inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--iw-primary)] ${toneClasses} ${className}`}
+      >
+        {icon}
+      </button>
+      <span
+        role="tooltip"
+        className={`pointer-events-none absolute bottom-full right-0 mb-1.5 z-40 whitespace-nowrap rounded-md bg-slate-900 text-white px-2 py-1 text-[11px] font-medium shadow-md transition-opacity duration-150 ${
+          touchTipOpen
+            ? 'opacity-100'
+            : 'opacity-0 group-hover/act:opacity-100 group-focus-within/act:opacity-100'
+        }`}
+      >
+        {label}
+      </span>
+    </span>
+  );
+}
 

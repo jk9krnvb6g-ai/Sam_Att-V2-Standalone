@@ -79,6 +79,10 @@ test('BUG-05: Historical Attendance Processing, 6 Date Modes, Chunking & Isolati
   await runMigrations();
   await ensureBaselineSystemCatalog();
   await seedDemoSyntheticData();
+  await dbExecute(
+    `INSERT OR REPLACE INTO attendance_settings (setting_key, setting_value, description, updated_by)
+     VALUES ('system_effective_date', '2020-01-01', 'Legacy test isolated fixture date range', 'test_setup')`
+  );
 
   // Seed dedicated historical personnel + >450-day scans + closed payroll period test fixture
   const bkk = getCurrentBangkokDateParts();

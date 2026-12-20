@@ -28,6 +28,7 @@ import { attendanceRouter } from './modules/attendance/routes.ts';
 import { reportsRouter } from './modules/reports/routes.ts';
 import { hosofficeRouter } from './modules/hosoffice/routes.ts';
 import { settingsRouter } from './modules/settings/routes.ts';
+import { effectiveDateRouter } from './modules/settings/effectiveDate.ts';
 import { holidaysRouter } from './modules/holidays/routes.ts';
 import { HolidayDataUnavailableError } from './modules/holidays/service.ts';
 import { periodsRouter } from './modules/periods/routes.ts';
@@ -214,6 +215,7 @@ export function createExpressApp(options?: { serveStaticBuild?: boolean }): Expr
   app.use(apiPrefix, shiftsRouter);       // โมดูลแม่แบบกะทำงานและมอบหมายตารางเวร
   app.use(apiPrefix, scannersRouter);     // โมดูลเครื่องสแกนและรับข้อมูลสแกนดิบ 6 ฟิลด์
   app.use(apiPrefix, completenessRouter); // โมดูลตรวจสอบความครบถ้วนข้อมูลย้อนหลัง (B3)
+  app.use(apiPrefix, effectiveDateRouter); // โมดูลวันเริ่มใช้งานระบบจริง (REQ-04)
   app.use(apiPrefix, attendanceRouter);   // โมดูลตรวจสอบเวลาปฏิบัติงานและ Reprocess
   app.use(apiPrefix, hrWorkCenterRouter); // โมดูลศูนย์ปฏิบัติการ HR รายวัน (B4)
   app.use(apiPrefix, reportsRouter);      // โมดูลรายงานสถิติ 11 ประเภทและส่งออก .xlsx/.csv

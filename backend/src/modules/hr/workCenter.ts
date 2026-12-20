@@ -6,6 +6,7 @@ import { getCurrentBangkokDateParts } from '../../utils/crypto.ts';
 import { evaluateCompletenessSnapshot } from '../attendance/completeness.ts';
 import { isPeriodClosed } from '../periods/lock.ts';
 import { normalizeWorkDateString } from '../shifts/routes.ts';
+import { getSystemEffectiveDatePolicy } from '../settings/effectiveDate.ts';
 
 export const hrWorkCenterRouter = Router();
 
@@ -262,11 +263,15 @@ hrWorkCenterRouter.get(
       const requestedPage = Number.parseInt(String(req.query.page || '1'), 10);
       const pageSize = resolveWorkCenterPageSize(req.query.pageSize);
 
+      const effectivePolicy = await getSystemEffectiveDatePolicy();
+      const hidePreEffective = effectivePolicy.hidePreEffectiveData;
+      const isTargetPreEffective = hidePreEffective && targetDate < effectivePolicy.effectiveDate;
       const deptWhere = department ? ' AND p.department_name = ?' : '';
       const todayParams: unknown[] = department ? [targetDate, department] : [targetDate];
-      const rangeParams: unknown[] = department
-        ? [dateFrom, dateTo, department]
-        : [dateFrom, dateTo];
+      const effectiveWhere = hidePreEffective ? ' AND a.work_date >= ?' : '';
+      const rangeParams: unknown[] = [dateFrom, dateTo];
+      if (hidePreEffective) rangeParams.push(effectivePolicy.effectiveDate);
+      if (department) rangeParams.push(department);
 
       const [
         todayRows,
@@ -277,7 +282,9 @@ hrWorkCenterRouter.get(
         completenessSnapshot,
         lastSyncRows,
       ] = await Promise.all([
-        dbQuery<{
+        isTargetPreEffective
+          ? Promise.resolve([])
+          : dbQuery<{
           id: number;
           person_id: string;
           full_name: string | null;
@@ -322,7 +329,7 @@ hrWorkCenterRouter.get(
                   COALESCE(a.late_scan_review_required, 0) AS late_scan_review_required
            FROM attendance a
            LEFT JOIN personnel p ON p.person_id = a.person_id
-           WHERE a.work_date >= ? AND a.work_date <= ?${deptWhere}
+           WHERE a.work_date >= ? AND a.work_date <= ?${effectiveWhere}${deptWhere}
            ORDER BY a.work_date DESC, a.id DESC`,
           rangeParams
         ),
@@ -389,6 +396,7 @@ hrWorkCenterRouter.get(
       const pendingReviewCount = bucketCounts.URGENT + bucketCounts.PENDING;
 
       res.json({
+        effectiveDatePolicy: effectivePolicy,
         targetDate,
         dateFrom,
         dateTo,
