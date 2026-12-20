@@ -8,10 +8,21 @@ import {
   reprocessAttendanceRange,
   chunkedReprocessAttendanceRange,
   getRawScansHistoricalDateBounds,
+  inspectHistoricalMappingScope,
+  resolveRawScanPersonnelMappings,
+  type MappingResolutionStats,
 } from './processor.ts';
 import { addDaysYmd } from './matchingEngine.ts';
 import { evaluateAttendanceLifecycle } from './lifecycle.ts';
 import { writeAuditLog } from '../audit/service.ts';
+import { verifyActorReauthentication } from '../auth/reauth.ts';
+import {
+  issueHistoricalConfirmationChallenge,
+  verifyAndAcquireHistoricalConfirmation,
+  completeHistoricalConfirmation,
+  releaseHistoricalConfirmationOnError,
+  HistoricalConfirmationError,
+} from '../scanners/historicalConfirmation.ts';
 import {
   assertRoleAuthorizedForDateRange,
   validateAndNormalizeScannerSyncRange,
@@ -1069,6 +1080,246 @@ attendanceRouter.post(
   }
 );
 
+async function resolveExistingRawScope(params: {
+  role: string;
+  username: string;
+  ipAddress: string;
+  requestId: string;
+  body: Record<string, unknown>;
+}): Promise<
+  | {
+      ok: true;
+      rawDateMode: string;
+      dateFrom: string;
+      dateTo: string;
+      yearMonth: string | null;
+      machineNo: number | null;
+      personId?: string;
+      isHistoricalScope: boolean;
+      requiresPasswordReauth: boolean;
+    }
+  | {
+      ok: false;
+      statusCode: number;
+      error: string;
+      message: string;
+    }
+> {
+  const bkk = getCurrentBangkokDateParts();
+  const rawDateMode = String(params.body?.dateMode || params.body?.syncMode || 'CUSTOM_RANGE')
+    .trim()
+    .toUpperCase();
+  const personId = params.body?.personId ? String(params.body.personId).trim() : undefined;
+
+  const rawMachineNo = params.body?.machineNo;
+  const machineNo =
+    rawMachineNo !== undefined && rawMachineNo !== null && String(rawMachineNo).trim() !== ''
+      ? Number(rawMachineNo)
+      : null;
+
+  if (machineNo !== null && (!Number.isInteger(machineNo) || machineNo <= 0)) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: 'INVALID_MACHINE_NO',
+      message: 'หมายเลขเครื่องสแกน (machineNo) ต้องเป็นจำนวนเต็มบวก',
+    };
+  }
+
+  let dateFrom = String(params.body?.dateFrom || '').trim();
+  let dateTo = String(params.body?.dateTo || '').trim();
+  let yearMonth = params.body?.yearMonth ? String(params.body.yearMonth).trim() : null;
+
+  if (rawDateMode === 'FULL_HISTORICAL' || rawDateMode === 'ALL' || rawDateMode === 'ALL_RECORDS') {
+    try {
+      assertRoleAuthorizedForDateRange({
+        role: params.role,
+        syncMode: rawDateMode === 'ALL_RECORDS' ? 'ALL_RECORDS' : 'FULL_HISTORICAL',
+        context: 'EXISTING_RAW_REPROCESS',
+      });
+    } catch (authErr: unknown) {
+      if (authErr instanceof ScannerSyncRangeError) {
+        await writeAuditLog({
+          requestId: params.requestId,
+          actorUsername: params.username,
+          actorRole: params.role,
+          ipAddress: params.ipAddress,
+          action: 'EXISTING_RAW_REPROCESS_FORBIDDEN_POLICY',
+          targetType: 'RAW_SCANS',
+          targetId: machineNo ? String(machineNo) : 'ALL',
+          result: 'DENIED',
+          errorCode: authErr.code,
+          detail: { rawDateMode, machineNo: machineNo ?? 'ALL' },
+        });
+        return {
+          ok: false,
+          statusCode: authErr.statusCode,
+          error: authErr.code,
+          message: authErr.message,
+        };
+      }
+      throw authErr;
+    }
+
+    if (!dateFrom || !dateTo) {
+      const bounds = await getRawScansHistoricalDateBounds();
+      const assignRows = await dbQuery<{ minDate: unknown; maxDate: unknown }>(
+        `SELECT MIN(work_date) AS minDate, MAX(work_date) AS maxDate FROM shift_assignments WHERE status = 'ACTIVE'`
+      );
+      const aMin = assignRows[0]?.minDate ? String(assignRows[0].minDate).slice(0, 10) : null;
+      const aMax = assignRows[0]?.maxDate ? String(assignRows[0].maxDate).slice(0, 10) : null;
+      const minCandidates = [bounds.minDate, aMin, dateFrom].filter(
+        (v): v is string => Boolean(v && /^\d{4}-\d{2}-\d{2}$/.test(v))
+      );
+      const maxCandidates = [bounds.maxDate, aMax, dateTo].filter(
+        (v): v is string => Boolean(v && /^\d{4}-\d{2}-\d{2}$/.test(v))
+      );
+      dateFrom = minCandidates.length > 0 ? minCandidates.sort()[0] : bkk.monthStartYmd;
+      dateTo = maxCandidates.length > 0 ? maxCandidates.sort()[maxCandidates.length - 1] : bkk.todayYmd;
+    }
+
+    return {
+      ok: true,
+      rawDateMode,
+      dateFrom,
+      dateTo,
+      yearMonth,
+      machineNo,
+      personId,
+      isHistoricalScope: true,
+      requiresPasswordReauth: true,
+    };
+  }
+
+  let resolved;
+  try {
+    resolved = validateAndNormalizeScannerSyncRange(
+      {
+        syncMode: rawDateMode,
+        yearMonth: yearMonth || undefined,
+        dateFrom: dateFrom || undefined,
+        dateTo: dateTo || undefined,
+      },
+      {
+        maxRangeDays: 3660,
+        defaultExeSyncDays: 3,
+        isScannerSyncCli: false,
+      }
+    );
+  } catch (rangeErr: unknown) {
+    if (rangeErr instanceof ScannerSyncRangeError) {
+      return {
+        ok: false,
+        statusCode: rangeErr.statusCode,
+        error: rangeErr.code,
+        message: rangeErr.message,
+      };
+    }
+    throw rangeErr;
+  }
+
+  try {
+    assertRoleAuthorizedForDateRange({
+      role: params.role,
+      syncMode: resolved.syncMode,
+      yearMonth: resolved.yearMonth,
+      dateFrom: resolved.dateFrom,
+      dateTo: resolved.dateTo,
+      context: 'EXISTING_RAW_REPROCESS',
+    });
+  } catch (authErr: unknown) {
+    if (authErr instanceof ScannerSyncRangeError) {
+      await writeAuditLog({
+        requestId: params.requestId,
+        actorUsername: params.username,
+        actorRole: params.role,
+        ipAddress: params.ipAddress,
+        action: 'EXISTING_RAW_REPROCESS_FORBIDDEN_POLICY',
+        targetType: 'RAW_SCANS',
+        targetId: machineNo ? String(machineNo) : 'ALL',
+        result: 'DENIED',
+        errorCode: authErr.code,
+        detail: {
+          rawDateMode,
+          dateFrom: resolved.dateFrom,
+          dateTo: resolved.dateTo,
+          machineNo: machineNo ?? 'ALL',
+        },
+      });
+      return {
+        ok: false,
+        statusCode: authErr.statusCode,
+        error: authErr.code,
+        message: authErr.message,
+      };
+    }
+    throw authErr;
+  }
+
+  const isRangeScope = rawDateMode === 'DATE_RANGE' || rawDateMode === 'CUSTOM_RANGE';
+
+  return {
+    ok: true,
+    rawDateMode,
+    dateFrom: resolved.dateFrom || bkk.todayYmd,
+    dateTo: resolved.dateTo || bkk.todayYmd,
+    yearMonth: resolved.yearMonth,
+    machineNo,
+    personId,
+    isHistoricalScope: isRangeScope,
+    requiresPasswordReauth: isRangeScope,
+  };
+}
+
+// Read-only Historical Mapping & Existing RAW Inspection Preview (NO mutation, NO hardware pull)
+attendanceRouter.post(
+  '/attendance/process-historical/preview',
+  requireAuth,
+  requireRoles('ADMIN', 'RESPONSIBLE_STAFF'),
+  async (req, res, next) => {
+    try {
+      const scope = await resolveExistingRawScope({
+        role: req.user!.role,
+        username: req.user!.username,
+        ipAddress: req.ip || '127.0.0.1',
+        requestId: req.requestId,
+        body: (req.body || {}) as Record<string, unknown>,
+      });
+
+      if (!scope.ok) {
+        res.status(scope.statusCode).json({
+          error: scope.error,
+          message: scope.message,
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const inspection = await inspectHistoricalMappingScope({
+        dateFrom: scope.dateFrom,
+        dateTo: scope.dateTo,
+        machineNo: scope.machineNo,
+        personId: scope.personId,
+      });
+
+      res.json({
+        ...inspection,
+        dateMode: scope.rawDateMode,
+        yearMonth: scope.yearMonth,
+        personId: scope.personId ?? null,
+        hardwarePullExecuted: false,
+        requiresPasswordConfirmation: scope.requiresPasswordReauth,
+        willRequireHistoricalConfirmation:
+          req.user!.role === 'RESPONSIBLE_STAFF' &&
+          scope.isHistoricalScope &&
+          inspection.historicalEligibleCount > 0,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 // Standalone Historical Attendance Processing from existing DB raw_scans (NO hardware pull)
 attendanceRouter.post(
   '/attendance/process-historical',
@@ -1076,106 +1327,56 @@ attendanceRouter.post(
   requireRoles('ADMIN', 'RESPONSIBLE_STAFF'),
   async (req, res, next) => {
     try {
-      const bkk = getCurrentBangkokDateParts();
-      const rawDateMode = String(req.body?.dateMode || req.body?.syncMode || 'CUSTOM_RANGE')
-        .trim()
-        .toUpperCase();
-      const personId = req.body?.personId ? String(req.body.personId).trim() : undefined;
+      const scope = await resolveExistingRawScope({
+        role: req.user!.role,
+        username: req.user!.username,
+        ipAddress: req.ip || '127.0.0.1',
+        requestId: req.requestId,
+        body: (req.body || {}) as Record<string, unknown>,
+      });
+
+      if (!scope.ok) {
+        res.status(scope.statusCode).json({
+          error: scope.error,
+          message: scope.message,
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const { rawDateMode, dateFrom, dateTo, yearMonth, machineNo, personId, isHistoricalScope, requiresPasswordReauth } = scope;
       const referenceNowBkk = req.body?.referenceNowBkk
         ? String(req.body.referenceNowBkk).trim()
         : undefined;
       const retryBatches = Array.isArray(req.body?.retryBatches) ? req.body.retryBatches : undefined;
       const chunkDays = req.body?.chunkDays ? Number(req.body.chunkDays) : 14;
 
-      let dateFrom = String(req.body?.dateFrom || '').trim();
-      let dateTo = String(req.body?.dateTo || '').trim();
-      let yearMonth = req.body?.yearMonth ? String(req.body.yearMonth).trim() : null;
+      if (requiresPasswordReauth) {
+        const reauth = await verifyActorReauthentication({
+          userId: req.user!.id,
+          username: req.user!.username,
+          role: req.user!.role,
+          ipAddress: req.ip || '127.0.0.1',
+          requestId: req.requestId,
+          operationName:
+            rawDateMode === 'ALL_RECORDS' || rawDateMode === 'FULL_HISTORICAL' || rawDateMode === 'ALL'
+              ? 'EXISTING_RAW_ALL_RECORDS_REPROCESS'
+              : 'EXISTING_RAW_DATE_RANGE_REPROCESS',
+          targetType: 'RAW_SCANS',
+          targetId: machineNo ? String(machineNo) : 'ALL',
+          confirmPassword: req.body?.confirmPassword,
+          impactAcknowledged: req.body?.impactAcknowledged,
+        });
 
-      if (rawDateMode === 'FULL_HISTORICAL' || rawDateMode === 'ALL' || rawDateMode === 'ALL_RECORDS') {
-        try {
-          assertRoleAuthorizedForDateRange({
-            role: req.user!.role,
-            syncMode: rawDateMode === 'ALL_RECORDS' ? 'ALL_RECORDS' : 'FULL_HISTORICAL',
+        if (!reauth.ok) {
+          res.status(reauth.statusCode || 401).json({
+            error: reauth.errorCode,
+            message: reauth.message,
+            lockedUntil: reauth.lockedUntil ?? undefined,
+            requestId: req.requestId,
           });
-        } catch (authErr: unknown) {
-          if (authErr instanceof ScannerSyncRangeError) {
-            res.status(authErr.statusCode).json({
-              error: authErr.code,
-              message: authErr.message,
-              requestId: req.requestId,
-            });
-            return;
-          }
-          throw authErr;
+          return;
         }
-
-        if (!dateFrom || !dateTo) {
-          const bounds = await getRawScansHistoricalDateBounds();
-          const assignRows = await dbQuery<{ minDate: unknown; maxDate: unknown }>(
-            `SELECT MIN(work_date) AS minDate, MAX(work_date) AS maxDate FROM shift_assignments WHERE status = 'ACTIVE'`
-          );
-          const aMin = assignRows[0]?.minDate ? String(assignRows[0].minDate).slice(0, 10) : null;
-          const aMax = assignRows[0]?.maxDate ? String(assignRows[0].maxDate).slice(0, 10) : null;
-          const minCandidates = [bounds.minDate, aMin, dateFrom].filter(
-            (v): v is string => Boolean(v && /^\d{4}-\d{2}-\d{2}$/.test(v))
-          );
-          const maxCandidates = [bounds.maxDate, aMax, dateTo].filter(
-            (v): v is string => Boolean(v && /^\d{4}-\d{2}-\d{2}$/.test(v))
-          );
-          dateFrom = minCandidates.length > 0 ? minCandidates.sort()[0] : bkk.monthStartYmd;
-          dateTo = maxCandidates.length > 0 ? maxCandidates.sort()[maxCandidates.length - 1] : bkk.todayYmd;
-        }
-      } else {
-        let resolved;
-        try {
-          resolved = validateAndNormalizeScannerSyncRange(
-            {
-              syncMode: rawDateMode,
-              yearMonth: yearMonth || undefined,
-              dateFrom: dateFrom || undefined,
-              dateTo: dateTo || undefined,
-            },
-            {
-              maxRangeDays: 3660,
-              defaultExeSyncDays: 3,
-              isScannerSyncCli: false,
-            }
-          );
-        } catch (rangeErr: unknown) {
-          if (rangeErr instanceof ScannerSyncRangeError) {
-            res.status(rangeErr.statusCode).json({
-              error: rangeErr.code,
-              message: rangeErr.message,
-              requestId: req.requestId,
-            });
-            return;
-          }
-          throw rangeErr;
-        }
-
-        try {
-          assertRoleAuthorizedForDateRange({
-            role: req.user!.role,
-            syncMode: resolved.syncMode,
-            yearMonth: resolved.yearMonth,
-            dateFrom: resolved.dateFrom,
-            dateTo: resolved.dateTo,
-          });
-        } catch (authErr: unknown) {
-          if (authErr instanceof ScannerSyncRangeError) {
-            res.status(authErr.statusCode).json({
-              error: authErr.code,
-              message: authErr.message,
-              requestId: req.requestId,
-            });
-            return;
-          }
-          throw authErr;
-        }
-
-        dateFrom = resolved.dateFrom || bkk.todayYmd;
-        dateTo = resolved.dateTo || bkk.todayYmd;
-        yearMonth = resolved.yearMonth;
       }
 
       const monthsInRange = enumerateMonthsInRange(dateFrom, dateTo);
@@ -1193,27 +1394,452 @@ attendanceRouter.post(
         return;
       }
 
+      const isAdmin = req.user!.role === 'ADMIN';
+      const isHr = req.user!.role === 'RESPONSIBLE_STAFF';
+
+      const scopeCntRows = await dbQuery<{ cnt: number }>(
+        `SELECT COUNT(*) AS cnt
+         FROM raw_scans
+         WHERE canonical_bkk_time >= ? AND canonical_bkk_time <= ?${machineNo ? ' AND machine_no = ?' : ''}`,
+        machineNo
+          ? [`${dateFrom} 00:00:00`, `${dateTo} 23:59:59`, machineNo]
+          : [`${dateFrom} 00:00:00`, `${dateTo} 23:59:59`]
+      );
+      const totalRawInScope = Number(scopeCntRows[0]?.cnt ?? 0);
+
+      let mapStats: MappingResolutionStats | null = null;
+      if (!retryBatches) {
+        mapStats = await resolveRawScanPersonnelMappings(dateFrom, dateTo, {
+          machineNo,
+          batchSize: 500,
+          scopeDateFrom: dateFrom,
+          scopeDateTo: dateTo,
+          historicalMappingMode: isAdmin && isHistoricalScope ? 'AUTHORIZED_SCOPE' : 'NONE',
+          historicalScopeDateFrom: dateFrom,
+          historicalScopeDateTo: dateTo,
+          historicalMachineNo: machineNo,
+          historicalActor: req.user!.username,
+        });
+
+        if (isHr && isHistoricalScope && mapStats.historicalEligibleRemainingCount > 0) {
+          const inspection = await inspectHistoricalMappingScope({
+            dateFrom,
+            dateTo,
+            machineNo,
+            personId,
+          });
+          const eligibleIds =
+            inspection.historicalEligibleRawScanIds.length > 0
+              ? inspection.historicalEligibleRawScanIds
+              : mapStats.historicalEligibleRawScanIds;
+
+          const challenge = issueHistoricalConfirmationChallenge({
+            operation: 'EXISTING_RAW_HISTORICAL',
+            userId: req.user!.id,
+            username: req.user!.username,
+            role: req.user!.role,
+            machineNo,
+            dateFrom,
+            dateTo,
+            effectiveProcessFrom: dateFrom,
+            processTo: dateTo,
+            syncRunId: null,
+            syncMode: rawDateMode,
+            canonicalImportType: rawDateMode,
+            yearMonth,
+            existingRawInScopeCount: inspection.existingRawInScopeCount,
+            normalMappedCount: mapStats.normalMappedCount,
+            unmatchedRemainingCount: mapStats.unmatchedCount,
+            conflictCount: mapStats.conflictCount,
+            protectedAttendanceCount: inspection.protectedAttendanceCount,
+            personId,
+            eligibleRawScanIds: eligibleIds,
+          });
+
+          await writeAuditLog({
+            requestId: req.requestId,
+            actorUsername: req.user!.username,
+            actorRole: req.user!.role,
+            ipAddress: req.ip || '127.0.0.1',
+            action: 'EXISTING_RAW_REPROCESS_AWAITING_HISTORICAL_CONFIRMATION',
+            targetType: 'RAW_SCANS',
+            targetId: machineNo ? String(machineNo) : 'ALL',
+            result: 'AWAITING_CONFIRMATION',
+            detail: {
+              actorUserId: req.user!.id,
+              actorRole: req.user!.role,
+              actionType: 'EXISTING_RAW_REPROCESS',
+              syncMode: rawDateMode,
+              machineNo: machineNo ?? 'ALL',
+              dateFrom,
+              dateTo,
+              passwordReauthVerified: requiresPasswordReauth,
+              historicalMappingConfirmed: false,
+              totalRawInScope: inspection.totalRawInScope,
+              newRawInserted: 0,
+              existingRawReprocessed: inspection.existingRawInScopeCount,
+              normalMappedCount: mapStats.normalMappedCount,
+              historicalMappedCount: mapStats.historicalMappedCount,
+              unmatchedCount: mapStats.unmatchedCount,
+              conflictCount: mapStats.conflictCount,
+              attendanceProcessedCount: 0,
+              manualEditsPreservedCount: 0,
+              resultStatus: 'AWAITING_CONFIRMATION',
+              timestamp: new Date().toISOString(),
+            },
+          });
+
+          res.json({
+            status: 'AWAITING_CONFIRMATION',
+            requiresHistoricalConfirmation: true,
+            historicalMappingConfirmed: false,
+            hardwarePullExecuted: false,
+            dateMode: rawDateMode,
+            yearMonth,
+            machineNo,
+            dateFrom,
+            dateTo,
+            confirmationToken: challenge.confirmationToken,
+            confirmationSummary: {
+              challengeId: challenge.challengeId,
+              expiresAtIso: challenge.expiresAtIso,
+              machineNo,
+              dateFrom,
+              dateTo,
+              totalRawInScope: inspection.totalRawInScope,
+              newInserted: 0,
+              existingRawInScopeCount: inspection.existingRawInScopeCount,
+              duplicatesSkipped: 0,
+              normalMappedCount: mapStats.normalMappedCount,
+              historicalEligibleCount: eligibleIds.length,
+              unmatchedCount: mapStats.unmatchedCount,
+              conflictCount: mapStats.conflictCount,
+              protectedAttendanceCount: inspection.protectedAttendanceCount,
+              closedPeriods: inspection.closedPeriods,
+              samples: inspection.historicalEligibleSamples,
+            },
+            totalRawInScope: inspection.totalRawInScope,
+            newInserted: 0,
+            duplicatesSkipped: 0,
+            existingRawInScopeCount: inspection.existingRawInScopeCount,
+            normalMappedCount: mapStats.normalMappedCount,
+            historicalMappedCount: mapStats.historicalMappedCount,
+            historicalNewlyMatchedCount: mapStats.historicalNewlyMatchedCount,
+            historicalEligibleRemainingCount: eligibleIds.length,
+            matchedScansCount: mapStats.matchedCount,
+            unmatchedCount: mapStats.unmatchedCount,
+            conflictScansCount: mapStats.conflictCount,
+            attendanceCreatedCount: 0,
+            attendanceUpdatedCount: 0,
+            manualEditsPreservedCount: 0,
+            mappingSummary: {
+              status: 'AWAITING_CONFIRMATION',
+              totalEvaluated: mapStats.totalEvaluated,
+              matchedCount: mapStats.matchedCount,
+              normalMappedCount: mapStats.normalMappedCount,
+              historicalMappedCount: mapStats.historicalMappedCount,
+              historicalEligibleRemainingCount: eligibleIds.length,
+              existingRawInScopeCount: inspection.existingRawInScopeCount,
+              unmatchedCount: mapStats.unmatchedCount,
+              conflictCount: mapStats.conflictCount,
+              unmatchedReasons: mapStats.unmatchedReasons,
+              unmatchedSamples: mapStats.unmatchedSamples,
+            },
+          });
+          return;
+        }
+      }
+
       const summary = await chunkedReprocessAttendanceRange({
         dateFrom,
         dateTo,
         personId,
+        machineNo,
         referenceNowBkk,
         chunkDays,
         retryBatches,
+        skipMappingResolution: Boolean(mapStats),
+        historicalMappingMode: isAdmin && isHistoricalScope ? 'AUTHORIZED_SCOPE' : 'NONE',
+        historicalScopeDateFrom: dateFrom,
+        historicalScopeDateTo: dateTo,
+        historicalMachineNo: machineNo,
         actorUsername: req.user!.username,
         actorRole: req.user!.role,
         requestId: req.requestId,
         ipAddress: req.ip || '127.0.0.1',
       });
 
+      const resolvedNormalMapped = mapStats?.normalMappedCount ?? summary.mappingStats.matchedCount;
+      const resolvedHistoricalMapped = mapStats?.historicalMappedCount ?? 0;
+      const resolvedMatched = mapStats?.matchedCount ?? summary.mappingStats.matchedCount;
+      const resolvedUnmatched = mapStats?.unmatchedCount ?? summary.mappingStats.unmatchedCount;
+      const resolvedConflict = mapStats?.conflictCount ?? summary.mappingStats.conflictCount;
+
+      await writeAuditLog({
+        requestId: req.requestId,
+        actorUsername: req.user!.username,
+        actorRole: req.user!.role,
+        ipAddress: req.ip || '127.0.0.1',
+        action: 'EXISTING_RAW_REPROCESS',
+        targetType: 'RAW_SCANS',
+        targetId: machineNo ? String(machineNo) : 'ALL',
+        result: summary.status === 'FAILED' ? 'FAILURE' : summary.status,
+        detail: {
+          actorUserId: req.user!.id,
+          actorRole: req.user!.role,
+          actionType: 'EXISTING_RAW_REPROCESS',
+          syncMode: rawDateMode,
+          machineNo: machineNo ?? 'ALL',
+          dateFrom,
+          dateTo,
+          passwordReauthVerified: requiresPasswordReauth,
+          historicalMappingConfirmed: isAdmin && isHistoricalScope,
+          totalRawInScope,
+          newRawInserted: 0,
+          existingRawReprocessed: totalRawInScope,
+          normalMappedCount: resolvedNormalMapped,
+          historicalMappedCount: resolvedHistoricalMapped,
+          unmatchedCount: resolvedUnmatched,
+          conflictCount: resolvedConflict,
+          attendanceProcessedCount: summary.totalProcessed,
+          manualEditsPreservedCount: summary.manualEditsPreservedCount,
+          resultStatus: summary.status,
+          timestamp: new Date().toISOString(),
+        },
+      });
+
       res.status(summary.status === 'FAILED' ? 500 : 200).json({
         ...summary,
         dateMode: rawDateMode,
         yearMonth,
+        machineNo,
         hardwarePullExecuted: false,
+        requiresHistoricalConfirmation: false,
+        historicalMappingConfirmed: isAdmin && isHistoricalScope,
+        totalRawInScope,
+        newInserted: 0,
+        duplicatesSkipped: 0,
+        existingRawInScopeCount: totalRawInScope,
+        normalMappedCount: resolvedNormalMapped,
+        historicalMappedCount: resolvedHistoricalMapped,
+        matchedScansCount: resolvedMatched,
+        unmatchedCount: resolvedUnmatched,
+        conflictScansCount: resolvedConflict,
+        attendanceCreatedCount: summary.insertedCount,
+        attendanceUpdatedCount: summary.updatedCount,
+        errorCount: summary.batchesFailed,
+        mappingSummary: mapStats
+          ? {
+              status: 'SUCCESS',
+              totalEvaluated: mapStats.totalEvaluated,
+              matchedCount: mapStats.matchedCount,
+              newlyMatchedCount: mapStats.newlyMatched,
+              normalMappedCount: mapStats.normalMappedCount,
+              historicalMappedCount: mapStats.historicalMappedCount,
+              historicalNewlyMatchedCount: mapStats.historicalNewlyMatchedCount,
+              historicalEligibleRemainingCount: mapStats.historicalEligibleRemainingCount,
+              existingRawInScopeCount: totalRawInScope,
+              unmatchedCount: mapStats.unmatchedCount,
+              conflictCount: mapStats.conflictCount,
+              unmatchedReasons: mapStats.unmatchedReasons,
+              unmatchedSamples: mapStats.unmatchedSamples,
+            }
+          : summary.mappingStats,
         attendanceProcessingSummary: summary,
       });
     } catch (err) {
+      next(err);
+    }
+  }
+);
+
+attendanceRouter.post(
+  '/attendance/process-historical/historical-confirm',
+  requireAuth,
+  requireRoles('ADMIN', 'RESPONSIBLE_STAFF'),
+  async (req, res, next) => {
+    const actionRaw = String(req.body?.action || '').trim().toUpperCase();
+    if (actionRaw !== 'CONFIRM' && actionRaw !== 'DECLINE') {
+      res.status(400).json({
+        error: 'VALIDATION_ERROR',
+        message: 'กรุณาระบุ action เป็น CONFIRM หรือ DECLINE',
+        requestId: req.requestId,
+      });
+      return;
+    }
+
+    const rawMachineNo = req.body?.machineNo;
+    const reqMachineNo =
+      rawMachineNo !== undefined && rawMachineNo !== null && String(rawMachineNo).trim() !== ''
+        ? Number(rawMachineNo)
+        : rawMachineNo === null
+          ? null
+          : undefined;
+    const reqDateFrom = req.body?.dateFrom ? String(req.body.dateFrom).trim() : undefined;
+    const reqDateTo = req.body?.dateTo ? String(req.body.dateTo).trim() : undefined;
+
+    let rec;
+    try {
+      rec = verifyAndAcquireHistoricalConfirmation({
+        confirmationToken: req.body?.confirmationToken,
+        operation: 'EXISTING_RAW_HISTORICAL',
+        userId: req.user!.id,
+        username: req.user!.username,
+        role: req.user!.role,
+        action: actionRaw,
+        confirmedCheckbox: req.body?.confirmedCheckbox,
+        dateFrom: reqDateFrom,
+        dateTo: reqDateTo,
+        machineNo: reqMachineNo,
+      });
+    } catch (confErr: unknown) {
+      if (confErr instanceof HistoricalConfirmationError) {
+        await writeAuditLog({
+          requestId: req.requestId,
+          actorUsername: req.user!.username,
+          actorRole: req.user!.role,
+          ipAddress: req.ip || '127.0.0.1',
+          action: 'EXISTING_RAW_HISTORICAL_CONFIRM_DENIED',
+          targetType: 'RAW_SCANS',
+          targetId: reqMachineNo ? String(reqMachineNo) : 'ALL',
+          result: 'DENIED',
+          errorCode: confErr.code,
+          detail: {
+            actorUserId: req.user!.id,
+            actorRole: req.user!.role,
+            actionType: 'EXISTING_RAW_HISTORICAL_CONFIRM',
+            requestedAction: actionRaw,
+            errorCode: confErr.code,
+            timestamp: new Date().toISOString(),
+          },
+        });
+        res.status(confErr.statusCode).json({
+          error: confErr.code,
+          message: confErr.message,
+          requestId: req.requestId,
+        });
+        return;
+      }
+      next(confErr);
+      return;
+    }
+
+    try {
+      const confirmAction = actionRaw === 'CONFIRM';
+      const mapStats = await resolveRawScanPersonnelMappings(rec.dateFrom, rec.dateTo, {
+        machineNo: rec.machineNo,
+        batchSize: 500,
+        scopeDateFrom: rec.dateFrom,
+        scopeDateTo: rec.dateTo,
+        historicalMappingMode: confirmAction ? 'AUTHORIZED_SCOPE' : 'NONE',
+        historicalScopeDateFrom: rec.dateFrom,
+        historicalScopeDateTo: rec.dateTo,
+        historicalMachineNo: rec.machineNo,
+        historicalAllowedRawScanIds: confirmAction ? new Set(rec.eligibleRawScanIds) : undefined,
+        historicalActor: req.user!.username,
+      });
+
+      const summary = await chunkedReprocessAttendanceRange({
+        dateFrom: rec.dateFrom,
+        dateTo: rec.dateTo,
+        personId: rec.personId,
+        machineNo: rec.machineNo,
+        chunkDays: 14,
+        skipMappingResolution: true,
+        actorUsername: req.user!.username,
+        actorRole: req.user!.role,
+        requestId: req.requestId,
+        ipAddress: req.ip || '127.0.0.1',
+      });
+
+      const scopeCntRows = await dbQuery<{ cnt: number }>(
+        `SELECT COUNT(*) AS cnt
+         FROM raw_scans
+         WHERE canonical_bkk_time >= ? AND canonical_bkk_time <= ?${rec.machineNo ? ' AND machine_no = ?' : ''}`,
+        rec.machineNo
+          ? [`${rec.dateFrom} 00:00:00`, `${rec.dateTo} 23:59:59`, rec.machineNo]
+          : [`${rec.dateFrom} 00:00:00`, `${rec.dateTo} 23:59:59`]
+      );
+      const totalRawInScope = Number(scopeCntRows[0]?.cnt ?? rec.existingRawInScopeCount);
+
+      completeHistoricalConfirmation(rec.challengeId);
+
+      await writeAuditLog({
+        requestId: req.requestId,
+        actorUsername: req.user!.username,
+        actorRole: req.user!.role,
+        ipAddress: req.ip || '127.0.0.1',
+        action: confirmAction
+          ? 'EXISTING_RAW_HISTORICAL_CONFIRMED'
+          : 'EXISTING_RAW_HISTORICAL_DECLINED',
+        targetType: 'RAW_SCANS',
+        targetId: rec.machineNo ? String(rec.machineNo) : 'ALL',
+        result: summary.status === 'FAILED' ? 'FAILURE' : summary.status,
+        detail: {
+          actorUserId: req.user!.id,
+          actorRole: req.user!.role,
+          actionType: 'EXISTING_RAW_HISTORICAL_CONFIRM',
+          syncMode: rec.syncMode,
+          machineNo: rec.machineNo ?? 'ALL',
+          dateFrom: rec.dateFrom,
+          dateTo: rec.dateTo,
+          passwordReauthVerified: true,
+          historicalMappingConfirmed: confirmAction,
+          totalRawInScope,
+          newRawInserted: 0,
+          existingRawReprocessed: totalRawInScope,
+          normalMappedCount: mapStats.normalMappedCount,
+          historicalMappedCount: mapStats.historicalMappedCount,
+          unmatchedCount: mapStats.unmatchedCount,
+          conflictCount: mapStats.conflictCount,
+          attendanceProcessedCount: summary.totalProcessed,
+          manualEditsPreservedCount: summary.manualEditsPreservedCount,
+          resultStatus: summary.status,
+          timestamp: new Date().toISOString(),
+        },
+      });
+
+      res.status(summary.status === 'FAILED' ? 500 : 200).json({
+        ...summary,
+        dateMode: rec.syncMode,
+        yearMonth: rec.yearMonth,
+        machineNo: rec.machineNo,
+        hardwarePullExecuted: false,
+        requiresHistoricalConfirmation: false,
+        historicalMappingConfirmed: confirmAction,
+        totalRawInScope,
+        newInserted: 0,
+        duplicatesSkipped: 0,
+        existingRawInScopeCount: totalRawInScope,
+        normalMappedCount: mapStats.normalMappedCount,
+        historicalMappedCount: mapStats.historicalMappedCount,
+        historicalNewlyMatchedCount: mapStats.historicalNewlyMatchedCount,
+        historicalEligibleRemainingCount: mapStats.historicalEligibleRemainingCount,
+        matchedScansCount: mapStats.matchedCount,
+        unmatchedCount: mapStats.unmatchedCount,
+        conflictScansCount: mapStats.conflictCount,
+        attendanceCreatedCount: summary.insertedCount,
+        attendanceUpdatedCount: summary.updatedCount,
+        errorCount: summary.batchesFailed,
+        mappingSummary: {
+          status: 'SUCCESS',
+          totalEvaluated: mapStats.totalEvaluated,
+          matchedCount: mapStats.matchedCount,
+          newlyMatchedCount: mapStats.newlyMatched,
+          normalMappedCount: mapStats.normalMappedCount,
+          historicalMappedCount: mapStats.historicalMappedCount,
+          historicalNewlyMatchedCount: mapStats.historicalNewlyMatchedCount,
+          historicalEligibleRemainingCount: mapStats.historicalEligibleRemainingCount,
+          existingRawInScopeCount: totalRawInScope,
+          unmatchedCount: mapStats.unmatchedCount,
+          conflictCount: mapStats.conflictCount,
+          unmatchedReasons: mapStats.unmatchedReasons,
+          unmatchedSamples: mapStats.unmatchedSamples,
+        },
+        attendanceProcessingSummary: summary,
+      });
+    } catch (err) {
+      releaseHistoricalConfirmationOnError(rec.challengeId);
       next(err);
     }
   }

@@ -292,8 +292,21 @@ describe('Historical Sync, RBAC Window, Reauth, Historical Mapping & Idempotent 
     assert.equal(oldMonthly.status, 403);
     assert.equal(oldMonthly.data.error, 'STAFF_MONTHLY_WINDOW_FORBIDDEN');
 
-    // Staff blocked from bypassing via CUSTOM_RANGE (ADMIN-only per HOTFIX #11), reprocess, reprocess/preview, resolve-unmatched
-    const bypassCustom = await apiCall('/api/Sam_Att/scanners/sync', {
+    // Under HOTFIX #11.2, HR can use DATE_RANGE/CUSTOM_RANGE with password reauth (so missing impact/pwd -> 400),
+    // while ALL_RECORDS -> 403 FULL_HISTORICAL_ADMIN_ONLY and legacy reprocess/reprocess/preview/resolve-unmatched -> 403 STAFF_DATE_WINDOW_FORBIDDEN
+    const staffAllBlocked = await apiCall('/api/Sam_Att/scanners/sync', {
+      method: 'POST',
+      token: staffToken,
+      body: {
+        syncMode: 'ALL_RECORDS',
+        impactAcknowledged: true,
+        confirmPassword: 'Staff@SamAtt2026',
+      },
+    });
+    assert.equal(staffAllBlocked.status, 403);
+    assert.equal(staffAllBlocked.data.error, 'FULL_HISTORICAL_ADMIN_ONLY');
+
+    const bypassCustomNoReauth = await apiCall('/api/Sam_Att/scanners/sync', {
       method: 'POST',
       token: staffToken,
       body: {
@@ -302,8 +315,8 @@ describe('Historical Sync, RBAC Window, Reauth, Historical Mapping & Idempotent 
         dateTo: `${twoMonthsAgoYm}-16`,
       },
     });
-    assert.equal(bypassCustom.status, 403);
-    assert.equal(bypassCustom.data.error, 'DATE_RANGE_ADMIN_ONLY');
+    assert.equal(bypassCustomNoReauth.status, 400);
+    assert.equal(bypassCustomNoReauth.data.error, 'IMPACT_CONFIRMATION_REQUIRED');
 
     const bypassReprocess = await apiCall('/api/Sam_Att/attendance/reprocess', {
       method: 'POST',

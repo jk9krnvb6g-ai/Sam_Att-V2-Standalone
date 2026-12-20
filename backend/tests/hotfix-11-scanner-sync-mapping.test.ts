@@ -563,25 +563,26 @@ describe('MASTER HOTFIX #11 — Scanner Sync, Mapping & Attendance Pipeline', ()
         })
       );
 
-      const res = await apiCall('/api/Sam_Att/scanners/sync', {
+      // Without historical authorization (HR DATE_RANGE before confirmation), both remain UNMATCHED with explicit reasons
+      const hrRes = await apiCall('/api/Sam_Att/scanners/sync', {
         method: 'POST',
-        token: adminToken,
+        token: staffToken,
         body: {
           syncMode: 'DATE_RANGE',
           dateFrom: d,
           dateTo: d,
           impactAcknowledged: true,
-          confirmPassword: 'Admin@SamAtt2026',
+          confirmPassword: 'Staff@SamAtt2026',
         },
       });
-      assert.equal(res.status, 200);
-      assert.equal(res.data.status, 'SUCCESS');
-      assert.equal(res.data.unmatchedCount, 2);
-      assert.equal(res.data.unmatchedReasons.NO_FINGERPRINT_MAPPING, 1);
-      assert.equal(res.data.unmatchedReasons.BEFORE_EFFECTIVE_FROM, 1);
-      assert.ok(Array.isArray(res.data.unmatchedSamples) && res.data.unmatchedSamples.length === 2);
+      assert.equal(hrRes.status, 200);
+      assert.equal(hrRes.data.status, 'AWAITING_CONFIRMATION');
+      assert.equal(hrRes.data.unmatchedCount, 2);
+      assert.equal(hrRes.data.unmatchedReasons.NO_FINGERPRINT_MAPPING, 1);
+      assert.equal(hrRes.data.unmatchedReasons.BEFORE_EFFECTIVE_FROM, 1);
+      assert.ok(Array.isArray(hrRes.data.unmatchedSamples) && hrRes.data.unmatchedSamples.length === 2);
 
-      // Verify neither was guessed to a person_id
+      // Verify neither was guessed to a person_id while awaiting confirmation
       const rsmRows = await dbQuery<{ enroll_number: string; matched_person_id: string | null; mapping_state: string; mapping_rule_note: string }>(
         `SELECT rsm.enroll_number, rsm.matched_person_id, rsm.mapping_state, rsm.mapping_rule_note
          FROM raw_scan_mappings rsm
@@ -593,6 +594,15 @@ describe('MASTER HOTFIX #11 — Scanner Sync, Mapping & Attendance Pipeline', ()
       assert.ok(rsmRows.every((r) => r.matched_person_id === null && r.mapping_state === 'UNMATCHED'));
       assert.ok(rsmRows.some((r) => r.enroll_number === '998877' && r.mapping_rule_note.includes('NO_FINGERPRINT_MAPPING')));
       assert.ok(rsmRows.some((r) => r.enroll_number === '1001' && r.mapping_rule_note.includes('BEFORE_EFFECTIVE_FROM')));
+
+      // Clean up pending confirmation by declining so unknown 998877 & unconfirmed 1001 remain UNMATCHED
+      const decRes = await apiCall('/api/Sam_Att/scanners/sync/historical-confirm', {
+        method: 'POST',
+        token: staffToken,
+        body: { confirmationToken: hrRes.data.confirmationToken, action: 'DECLINE' },
+      });
+      assert.equal(decRes.status, 200);
+      assert.equal(decRes.data.unmatchedCount, 2);
     } finally {
       setScannerExeTestDouble(null);
     }
@@ -751,21 +761,26 @@ describe('MASTER HOTFIX #11 — Scanner Sync, Mapping & Attendance Pipeline', ()
     }
   });
 
-  test('HF11-13 & HF11-14: Server-side Admin RBAC & Password Reauth (UI bypass blocked, password never logged)', async () => {
+  test('HF11-13 & HF11-14: Server-side RBAC & Password Reauth (UI bypass blocked, password never logged)', async () => {
     const today = getCurrentBangkokDateParts().todayYmd;
 
-    // Non-admin (RESPONSIBLE_STAFF) blocked on DATE_RANGE, CUSTOM_RANGE, and ALL_RECORDS
-    for (const body of [
-      { syncMode: 'DATE_RANGE', dateFrom: today, dateTo: today, impactAcknowledged: true, confirmPassword: 'Staff@SamAtt2026' },
-      { syncMode: 'CUSTOM_RANGE', dateFrom: today, dateTo: today, impactAcknowledged: true, confirmPassword: 'Staff@SamAtt2026' },
-      { syncMode: 'ALL_RECORDS', impactAcknowledged: true, confirmPassword: 'Staff@SamAtt2026' },
-    ]) {
-      const r = await apiCall('/api/Sam_Att/scanners/sync', {
+    // Non-admin (RESPONSIBLE_STAFF) is blocked from ALL_RECORDS, while DATE_RANGE / CUSTOM_RANGE require HR password reauth
+    const staffAllRes = await apiCall('/api/Sam_Att/scanners/sync', {
+      method: 'POST',
+      token: staffToken,
+      body: { syncMode: 'ALL_RECORDS', impactAcknowledged: true, confirmPassword: 'Staff@SamAtt2026' },
+    });
+    assert.equal(staffAllRes.status, 403, 'Expected 403 for staff on ALL_RECORDS');
+    assert.equal(staffAllRes.data.error, 'FULL_HISTORICAL_ADMIN_ONLY');
+
+    for (const mode of ['DATE_RANGE', 'CUSTOM_RANGE']) {
+      const noPwdRes = await apiCall('/api/Sam_Att/scanners/sync', {
         method: 'POST',
         token: staffToken,
-        body,
+        body: { syncMode: mode, dateFrom: today, dateTo: today, impactAcknowledged: true },
       });
-      assert.equal(r.status, 403, `Expected 403 for staff on ${body.syncMode}`);
+      assert.equal(noPwdRes.status, 400, `Expected 400 password required for staff on ${mode}`);
+      assert.equal(noPwdRes.data.error, 'PASSWORD_CONFIRMATION_REQUIRED');
     }
 
     // GENERAL_USER blocked on all scanner sync modes
@@ -1012,8 +1027,9 @@ describe('MASTER HOTFIX #11 — Scanner Sync, Mapping & Attendance Pipeline', ()
 
     const scStaff = await apiCall('/api/Sam_Att/scanners', { token: staffToken });
     assert.equal(scStaff.status, 200);
-    assert.equal(scStaff.data.roleSyncPolicy.canDateRangeImport, false);
+    assert.equal(scStaff.data.roleSyncPolicy.canDateRangeImport, true);
     assert.equal(scStaff.data.roleSyncPolicy.canAllRecordsImport, false);
+    assert.equal(scStaff.data.roleSyncPolicy.requiresHistoricalConfirmationForHr, true);
 
     // Verify RawScansView.tsx strictly exposes ONLY the 3 simplified modes (TODAY, DATE_RANGE, ALL_RECORDS)
     const rawScansViewSrc = fs.readFileSync(

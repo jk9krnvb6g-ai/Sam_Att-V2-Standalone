@@ -4261,8 +4261,19 @@ describe('Sam_Att V2 Standalone — Full Verification Matrix (Phase 0 to Phase 6
     assert.equal(invalidDateRes.status, 400);
     assert.equal(invalidDateRes.data.error, 'INVALID_DATE_TIME_RANGE');
 
-    // HOTFIX #11: Non-Admin (RESPONSIBLE_STAFF) calling CUSTOM_RANGE/DATE_RANGE is blocked with 403 DATE_RANGE_ADMIN_ONLY
-    const staffRangeDeniedRes = await apiCall('/api/Sam_Att/scanners/sync', {
+    // HOTFIX #11.2: Non-Admin (RESPONSIBLE_STAFF) calling ALL_RECORDS is blocked with 403 FULL_HISTORICAL_ADMIN_ONLY,
+    // while CUSTOM_RANGE/DATE_RANGE is allowed for HR with impact acknowledgment + password reauthentication.
+    const staffAllDeniedRes = await apiCall('/api/Sam_Att/scanners/sync', {
+      method: 'POST',
+      token: staffToken,
+      body: {
+        syncMode: 'ALL_RECORDS',
+      },
+    });
+    assert.equal(staffAllDeniedRes.status, 403);
+    assert.equal(staffAllDeniedRes.data.error, 'FULL_HISTORICAL_ADMIN_ONLY');
+
+    const staffRangeNeedsReauthRes = await apiCall('/api/Sam_Att/scanners/sync', {
       method: 'POST',
       token: staffToken,
       body: {
@@ -4273,8 +4284,8 @@ describe('Sam_Att V2 Standalone — Full Verification Matrix (Phase 0 to Phase 6
         timeTo: '23:59',
       },
     });
-    assert.equal(staffRangeDeniedRes.status, 403);
-    assert.equal(staffRangeDeniedRes.data.error, 'DATE_RANGE_ADMIN_ONLY');
+    assert.equal(staffRangeNeedsReauthRes.status, 400);
+    assert.equal(staffRangeNeedsReauthRes.data.error, 'IMPACT_CONFIRMATION_REQUIRED');
 
     const invalidModeRes = await apiCall('/api/Sam_Att/scanners/sync', {
       method: 'POST',

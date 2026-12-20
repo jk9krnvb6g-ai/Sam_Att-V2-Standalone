@@ -283,6 +283,8 @@ test('BUG-05: Historical Attendance Processing, 6 Date Modes, Chunking & Isolati
           dateTo: '2025-12-31',
           personId: testPersonId,
           chunkDays: 60,
+          impactAcknowledged: true,
+          confirmPassword: 'Admin@SamAtt2026',
         },
       });
       assert.equal(customRes.status, 200);
@@ -334,7 +336,13 @@ test('BUG-05: Historical Attendance Processing, 6 Date Modes, Chunking & Isolati
       const adminFull = await apiCall(baseUrl, '/api/Sam_Att/attendance/process-historical', {
         method: 'POST',
         token: adminToken,
-        body: { dateMode: 'FULL_HISTORICAL', personId: testPersonId, chunkDays: 90 },
+        body: {
+          dateMode: 'FULL_HISTORICAL',
+          personId: testPersonId,
+          chunkDays: 90,
+          impactAcknowledged: true,
+          confirmPassword: 'Admin@SamAtt2026',
+        },
       });
       assert.equal(adminFull.status, 200);
       assert.equal(adminFull.data.dateMode, 'FULL_HISTORICAL');
@@ -372,6 +380,8 @@ test('BUG-05: Historical Attendance Processing, 6 Date Modes, Chunking & Isolati
           dateFrom: '2024-06-01',
           dateTo: '2024-07-15',
           personId: testPersonId,
+          impactAcknowledged: true,
+          confirmPassword: 'Admin@SamAtt2026',
           retryBatches: partialRes.failedBatches.map((b) => ({
             dateFrom: b.dateFrom,
             dateTo: b.dateTo,

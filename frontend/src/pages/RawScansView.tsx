@@ -267,9 +267,26 @@ export function RawScansView({
   const [processingHistorical, setProcessingHistorical] = useState(false);
   const [lastHistoricalProcessResult, setLastHistoricalProcessResult] = useState<any | null>(null);
   const [confirmSyncOpen, setConfirmSyncOpen] = useState(false);
+  const [reauthActionMode, setReauthActionMode] = useState<'SCANNER_SYNC' | 'EXISTING_RAW_REPROCESS'>(
+    'SCANNER_SYNC'
+  );
+  const [pendingRetryBatches, setPendingRetryBatches] = useState<Array<{
+    dateFrom: string;
+    dateTo: string;
+  }> | null>(null);
+  const [existingRawPreview, setExistingRawPreview] = useState<any | null>(null);
+  const [loadingPreview, setLoadingPreview] = useState(false);
   const [impactAcknowledged, setImpactAcknowledged] = useState(false);
   const [confirmPassword, setConfirmPassword] = useState('');
   const [reauthError, setReauthError] = useState<string | null>(null);
+  const [historicalConfirmData, setHistoricalConfirmData] = useState<{
+    source: 'SCANNER_SYNC' | 'EXISTING_RAW';
+    confirmationToken: string;
+    summary: any;
+  } | null>(null);
+  const [historicalConfirmChecked, setHistoricalConfirmChecked] = useState(false);
+  const [historicalConfirmSubmitting, setHistoricalConfirmSubmitting] = useState(false);
+  const [historicalConfirmError, setHistoricalConfirmError] = useState<string | null>(null);
   const [syncingHardware, setSyncingHardware] = useState(false);
   const [syncProgressOpen, setSyncProgressOpen] = useState(false);
   const [syncStepLabel, setSyncStepLabel] = useState('กำลังเชื่อมต่อเครื่องสแกนลายนิ้วมือ...');
@@ -501,14 +518,7 @@ export function RawScansView({
       }
       return { valid: true, message: null as string | null, spanDays: null };
     }
-    // DATE_RANGE (Admin only, NO 90-day limit, supports cross-month & cross-year)
-    if (!isAdmin) {
-      return {
-        valid: false,
-        message: 'โหมดเลือกช่วงวันที่สงวนสิทธิ์เฉพาะผู้ดูแลระบบ (ADMIN) เท่านั้น',
-        spanDays: null,
-      };
-    }
+    // DATE_RANGE (Admin & RESPONSIBLE_STAFF, NO 90-day limit, supports cross-month & cross-year)
     if (!syncDateFrom || !syncDateTo) {
       return {
         valid: false,
@@ -554,11 +564,12 @@ export function RawScansView({
       return `โหมดวันนี้ (${formatThaiDate(initialBkk.todayYmd)} เวลา 00:00 – 23:59 น. · Asia/Bangkok) · เป้าหมาย: ${machineText}`;
     }
     if (syncMode === 'DATE_RANGE') {
-      return `โหมดเลือกช่วงวันที่ (Admin): ${formatThaiDate(syncDateFrom)} ${syncTimeFrom} น. ถึง ${formatThaiDate(syncDateTo)} ${syncTimeTo} น. (${(syncRangeValidation.spanDays || 1).toLocaleString('th-TH')} วัน · Asia/Bangkok) · เป้าหมาย: ${machineText}`;
+      return `โหมดเลือกช่วงวันที่ (${isAdmin ? 'Admin' : 'เจ้าหน้าที่ HR'}): ${formatThaiDate(syncDateFrom)} ${syncTimeFrom} น. ถึง ${formatThaiDate(syncDateTo)} ${syncTimeTo} น. (${(syncRangeValidation.spanDays || 1).toLocaleString('th-TH')} วัน · Asia/Bangkok) · เป้าหมาย: ${machineText}`;
     }
     return `โหมดดึงข้อมูลทั้งหมด (Admin): อ่านข้อมูลทั้งหมดที่เก็บอยู่บนเครื่องสแกนที่เลือก และจับคู่/ประมวลผล RAW ทั้งหมดในฐานข้อมูลแบบ Batch · เป้าหมาย: ${machineText}`;
   }, [
     syncMode,
+    isAdmin,
     syncMachineNo,
     initialBkk.todayYmd,
     syncDateFrom,
@@ -569,7 +580,7 @@ export function RawScansView({
   ]);
 
   function handleRequestOpenSyncConfirm() {
-    if (syncingHardware || processingHistorical) return;
+    if (syncingHardware || processingHistorical || loadingPreview) return;
     if (!syncRangeValidation.valid) {
       setError({
         code: 'INVALID_DATE_TIME_RANGE',
@@ -579,6 +590,9 @@ export function RawScansView({
     }
     setError(null);
     setReauthError(null);
+    setReauthActionMode('SCANNER_SYNC');
+    setPendingRetryBatches(null);
+    setExistingRawPreview(null);
     setImpactAcknowledged(false);
     setConfirmPassword('');
     setConfirmSyncOpen(true);
@@ -589,10 +603,141 @@ export function RawScansView({
     setImpactAcknowledged(false);
     setConfirmPassword('');
     setReauthError(null);
+    setPendingRetryBatches(null);
+    setExistingRawPreview(null);
+  }
+
+  async function executeExistingRawReprocess(
+    passwordToSend?: string,
+    ack?: boolean,
+    retryFailedBatches?: Array<{ dateFrom: string; dateTo: string }>
+  ) {
+    setProcessingHistorical(true);
+    setError(null);
+    setNotice(null);
+    setReauthError(null);
+
+    try {
+      const payload: Record<string, unknown> = {
+        dateMode: syncMode,
+        chunkDays: 14,
+      };
+      if (syncMachineNo) {
+        payload.machineNo = Number(syncMachineNo);
+      }
+      if (syncMode === 'DATE_RANGE') {
+        payload.dateFrom = syncDateFrom;
+        payload.dateTo = syncDateTo;
+      }
+      if (retryFailedBatches && retryFailedBatches.length > 0) {
+        payload.retryBatches = retryFailedBatches;
+      }
+      if (requiresReauth) {
+        payload.impactAcknowledged = Boolean(ack);
+        payload.confirmPassword = passwordToSend || '';
+      }
+
+      setConfirmPassword('');
+
+      const res = await apiRequest('/attendance/process-historical', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+
+      setConfirmSyncOpen(false);
+      setImpactAcknowledged(false);
+      setPendingRetryBatches(null);
+      setExistingRawPreview(null);
+
+      if (res.status === 'AWAITING_CONFIRMATION' && res.confirmationToken) {
+        setHistoricalConfirmChecked(false);
+        setHistoricalConfirmError(null);
+        setHistoricalConfirmData({
+          source: 'EXISTING_RAW',
+          confirmationToken: String(res.confirmationToken),
+          summary: res.confirmationSummary || {
+            machineNo: syncMachineNo ? Number(syncMachineNo) : null,
+            dateFrom: res.dateFrom || syncDateFrom,
+            dateTo: res.dateTo || syncDateTo,
+            totalRawInScope: res.totalRawInScope ?? 0,
+            newInserted: 0,
+            existingRawInScopeCount: res.existingRawInScopeCount ?? res.totalRawInScope ?? 0,
+            normalMappedCount: res.normalMappedCount ?? 0,
+            historicalEligibleCount: res.historicalEligibleRemainingCount ?? 0,
+            unmatchedCount: res.unmatchedCount ?? 0,
+            conflictCount: res.conflictScansCount ?? 0,
+            protectedAttendanceCount: 0,
+            samples: [],
+          },
+        });
+        toast.showInfo(
+          'พบข้อมูลสแกนย้อนหลังที่ต้องยืนยัน',
+          'กรุณาตรวจสอบสรุปข้อมูลและยืนยันการจับคู่ย้อนหลังก่อนประมวลผลเวลาปฏิบัติงาน'
+        );
+        await loadData(false);
+        return;
+      }
+
+      setLastHistoricalProcessResult(res);
+      setLastSyncResult(null);
+      const summaryObj = res.attendanceProcessingSummary || res;
+      const attChanged =
+        Number(summaryObj.attendanceCreatedCount ?? res.createdCount ?? 0) +
+        Number(summaryObj.attendanceUpdatedCount ?? res.updatedCount ?? 0);
+      const histMapped = Number(res.historicalMappedCount ?? res.mappingSummary?.historicalMappedCount ?? 0);
+      const normalMapped = Number(res.normalMappedCount ?? res.mappingSummary?.normalMappedCount ?? 0);
+      const closedSkipped = Array.isArray(res.closedPeriodsSkipped)
+        ? res.closedPeriodsSkipped.length
+        : Number(res.closedPeriodSkippedCount ?? 0);
+      const summaryNotice = `ประมวลผลจาก RAW ในฐานข้อมูลเสร็จสิ้น (ไม่เรียกเครื่องสแกน · ${res.dateFrom || '-'} ถึง ${res.dateTo || '-'}): จับคู่ปกติ ${normalMapped.toLocaleString('th-TH')} · จับคู่ย้อนหลัง ${histMapped.toLocaleString('th-TH')} · สร้าง/อัปเดตเวร ${attChanged.toLocaleString('th-TH')} รายการ${
+        closedSkipped > 0 ? ` · ข้ามเดือนปิดงวด ${closedSkipped} เดือน` : ''
+      }`;
+      setNotice(res.warningMessage ? `${summaryNotice} — ${res.warningMessage}` : summaryNotice);
+      toast.showSuccess('ประมวลผลจาก RAW ในฐานข้อมูลสำเร็จ', summaryNotice);
+      await loadData(false);
+    } catch (err) {
+      setConfirmPassword('');
+      const errCode = err instanceof ApiClientError ? err.code : undefined;
+      const msg =
+        err instanceof ApiClientError
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : 'ไม่สามารถประมวลผลเวลาปฏิบัติงานย้อนหลังจากฐานข้อมูลได้';
+
+      const isReauthOrPolicyError =
+        requiresReauth &&
+        err instanceof ApiClientError &&
+        (err.status === 400 ||
+          err.status === 401 ||
+          err.status === 403 ||
+          err.status === 429 ||
+          errCode === 'INVALID_CONFIRM_PASSWORD' ||
+          errCode === 'PASSWORD_CONFIRMATION_REQUIRED' ||
+          errCode === 'IMPACT_CONFIRMATION_REQUIRED' ||
+          errCode === 'REAUTH_PASSWORD_REQUIRED' ||
+          errCode === 'IMPACT_ACK_REQUIRED' ||
+          errCode === 'REAUTH_RATE_LIMITED' ||
+          errCode === 'DATE_RANGE_ADMIN_ONLY' ||
+          errCode === 'FULL_HISTORICAL_ADMIN_ONLY');
+
+      if (isReauthOrPolicyError) {
+        setReauthError(msg);
+      } else {
+        setConfirmSyncOpen(false);
+        setError({
+          code: errCode,
+          message: msg,
+        });
+        toast.showError('ประมวลผลจาก RAW ในฐานข้อมูลไม่สำเร็จ', msg);
+      }
+    } finally {
+      setProcessingHistorical(false);
+    }
   }
 
   async function handleConfirmTriggerHardwareSync() {
-    if (!syncRangeValidation.valid) {
+    if (!pendingRetryBatches && !syncRangeValidation.valid) {
       handleCloseSyncConfirm();
       setError({
         code: 'INVALID_DATE_TIME_RANGE',
@@ -603,13 +748,22 @@ export function RawScansView({
 
     if (requiresReauth) {
       if (!impactAcknowledged) {
-        setReauthError('กรุณาทำเครื่องหมายรับทราบผลกระทบของการดึงข้อมูลย้อนหลังก่อนดำเนินการ');
+        setReauthError('กรุณาทำเครื่องหมายรับทราบผลกระทบก่อนดำเนินการ');
         return;
       }
       if (!confirmPassword.trim()) {
         setReauthError('กรุณากรอกรหัสผ่านบัญชีปัจจุบันของคุณเพื่อยืนยันตัวตน');
         return;
       }
+    }
+
+    if (reauthActionMode === 'EXISTING_RAW_REPROCESS') {
+      await executeExistingRawReprocess(
+        confirmPassword,
+        impactAcknowledged,
+        pendingRetryBatches || undefined
+      );
+      return;
     }
 
     const passwordToSend = confirmPassword;
@@ -657,6 +811,41 @@ export function RawScansView({
 
       setConfirmSyncOpen(false);
       setImpactAcknowledged(false);
+
+      if (res.status === 'AWAITING_CONFIRMATION' && res.confirmationToken) {
+        setSyncProgressOpen(false);
+        setSyncStatus('SUCCESS');
+        setHistoricalConfirmChecked(false);
+        setHistoricalConfirmError(null);
+        setHistoricalConfirmData({
+          source: 'SCANNER_SYNC',
+          confirmationToken: String(res.confirmationToken),
+          summary: res.confirmationSummary || {
+            machineNo: syncMachineNo ? Number(syncMachineNo) : null,
+            dateFrom: res.filterFromBkk ? String(res.filterFromBkk).slice(0, 10) : syncDateFrom,
+            dateTo: res.filterToBkk ? String(res.filterToBkk).slice(0, 10) : syncDateTo,
+            totalRawInScope: res.totalRawInScope ?? 0,
+            totalReadFromDevice: res.totalReadFromDevice ?? res.totalRead ?? 0,
+            newInserted: res.newInserted ?? 0,
+            existingRawInScopeCount: res.existingRawInScopeCount ?? 0,
+            duplicatesSkipped: res.duplicatesSkipped ?? 0,
+            normalMappedCount: res.normalMappedCount ?? 0,
+            historicalEligibleCount: res.historicalEligibleRemainingCount ?? 0,
+            unmatchedCount: res.unmatchedCount ?? 0,
+            conflictCount: res.conflictScansCount ?? 0,
+            protectedAttendanceCount: 0,
+            samples: [],
+          },
+        });
+        toast.showInfo(
+          'พบข้อมูลสแกนย้อนหลังที่ต้องยืนยัน',
+          'กรุณาตรวจสอบสรุปข้อมูลและเลือกยืนยันหรือยังไม่ Mapping ก่อนคำนวณเวลาปฏิบัติงาน'
+        );
+        await loadData(false);
+        await loadSyncHistory();
+        return;
+      }
+
       setSyncProgressOpen(true);
 
       const readDevice = Number(res.totalReadFromDevice ?? res.totalRead ?? 0);
@@ -758,7 +947,7 @@ export function RawScansView({
   async function handleStandaloneHistoricalProcess(
     retryFailedBatches?: Array<{ dateFrom: string; dateTo: string }>
   ) {
-    if (syncingHardware || processingHistorical) return;
+    if (syncingHardware || processingHistorical || loadingPreview) return;
     if (!retryFailedBatches && !syncRangeValidation.valid) {
       setError({
         code: 'INVALID_DATE_TIME_RANGE',
@@ -767,56 +956,130 @@ export function RawScansView({
       return;
     }
 
-    setProcessingHistorical(true);
+    if (!requiresReauth && !retryFailedBatches) {
+      await executeExistingRawReprocess();
+      return;
+    }
+
+    // สำหรับ DATE_RANGE / ALL_RECORDS เรียก Preview (Read-Only, ไม่ดึงเครื่องสแกน) แล้วเปิดหน้าต่างยืนยัน
+    setLoadingPreview(true);
     setError(null);
-    setNotice(null);
-
+    setReauthError(null);
     try {
-      const payload: Record<string, unknown> = {
+      const previewPayload: Record<string, unknown> = {
         dateMode: syncMode,
-        chunkDays: 14,
       };
+      if (syncMachineNo) {
+        previewPayload.machineNo = Number(syncMachineNo);
+      }
       if (syncMode === 'DATE_RANGE') {
-        payload.dateFrom = syncDateFrom;
-        payload.dateTo = syncDateTo;
+        previewPayload.dateFrom = syncDateFrom;
+        previewPayload.dateTo = syncDateTo;
       }
-      if (retryFailedBatches && retryFailedBatches.length > 0) {
-        payload.retryBatches = retryFailedBatches;
-      }
-
-      const res = await apiRequest('/attendance/process-historical', {
+      const previewRes = await apiRequest('/attendance/process-historical/preview', {
         method: 'POST',
-        body: JSON.stringify(payload),
+        body: JSON.stringify(previewPayload),
       });
 
-      setLastHistoricalProcessResult(res);
-      const summaryObj = res.attendanceProcessingSummary || res;
-      const attChanged =
-        Number(summaryObj.attendanceCreatedCount ?? res.createdCount ?? 0) +
-        Number(summaryObj.attendanceUpdatedCount ?? res.updatedCount ?? 0);
-      const closedSkipped = Array.isArray(res.closedPeriodsSkipped)
-        ? res.closedPeriodsSkipped.length
-        : Number(res.closedPeriodSkippedCount ?? 0);
-      const summaryNotice = `ประมวลผลเวลาปฏิบัติงานจากข้อมูลสแกนดิบในฐานข้อมูลเสร็จสิ้น (${res.dateFrom || '-'} ถึง ${res.dateTo || '-'}): อัปเดตตารางเวร ${attChanged} รายการ${
-        closedSkipped > 0 ? ` · ข้ามเดือนปิดงวด ${closedSkipped} เดือน` : ''
-      }`;
-      setNotice(res.warningMessage ? `${summaryNotice} — ${res.warningMessage}` : summaryNotice);
-      toast.showSuccess('ประมวลผลย้อนหลังจากฐานข้อมูลสำเร็จ', summaryNotice);
-      await loadData(false);
+      setExistingRawPreview(previewRes);
+      setReauthActionMode('EXISTING_RAW_REPROCESS');
+      setPendingRetryBatches(retryFailedBatches || null);
+      setImpactAcknowledged(false);
+      setConfirmPassword('');
+      setConfirmSyncOpen(true);
     } catch (err) {
       const msg =
         err instanceof ApiClientError
           ? err.message
           : err instanceof Error
             ? err.message
-            : 'ไม่สามารถประมวลผลเวลาปฏิบัติงานย้อนหลังจากฐานข้อมูลได้';
+            : 'ไม่สามารถตรวจสอบขอบเขตข้อมูล RAW เดิมได้';
       setError({
         code: err instanceof ApiClientError ? err.code : undefined,
         message: msg,
       });
-      toast.showError('ประมวลผลย้อนหลังไม่สำเร็จ', msg);
+      toast.showError('ตรวจสอบขอบเขตข้อมูล RAW เดิมไม่สำเร็จ', msg);
     } finally {
-      setProcessingHistorical(false);
+      setLoadingPreview(false);
+    }
+  }
+
+  async function handleSubmitHistoricalConfirmation(action: 'CONFIRM' | 'DECLINE') {
+    if (!historicalConfirmData || historicalConfirmSubmitting) return;
+    if (action === 'CONFIRM' && !historicalConfirmChecked) {
+      setHistoricalConfirmError('กรุณาทำเครื่องหมายยืนยันการจับคู่ข้อมูลย้อนหลังตามช่วงวันที่ที่เลือกก่อน');
+      return;
+    }
+    setHistoricalConfirmSubmitting(true);
+    setHistoricalConfirmError(null);
+    setError(null);
+
+    try {
+      const endpoint =
+        historicalConfirmData.source === 'SCANNER_SYNC'
+          ? '/scanners/sync/historical-confirm'
+          : '/attendance/process-historical/historical-confirm';
+
+      const payload: Record<string, unknown> = {
+        confirmationToken: historicalConfirmData.confirmationToken,
+        action,
+        confirmedCheckbox: action === 'CONFIRM',
+      };
+      if (historicalConfirmData.summary?.dateFrom) {
+        payload.dateFrom = historicalConfirmData.summary.dateFrom;
+      }
+      if (historicalConfirmData.summary?.dateTo) {
+        payload.dateTo = historicalConfirmData.summary.dateTo;
+      }
+      if (historicalConfirmData.summary?.machineNo) {
+        payload.machineNo = Number(historicalConfirmData.summary.machineNo);
+      }
+
+      const res = await apiRequest(endpoint, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+
+      const wasScannerSync = historicalConfirmData.source === 'SCANNER_SYNC';
+      setHistoricalConfirmData(null);
+      setHistoricalConfirmChecked(false);
+
+      if (wasScannerSync) {
+        setLastSyncResult(res);
+        setLastHistoricalProcessResult(null);
+      } else {
+        setLastHistoricalProcessResult(res);
+        setLastSyncResult(null);
+      }
+
+      const attTotal =
+        Number(res.attendanceCreatedCount ?? res.createdCount ?? 0) +
+        Number(res.attendanceUpdatedCount ?? res.updatedCount ?? 0);
+      const histCount = Number(res.historicalMappedCount ?? 0);
+      const normCount = Number(res.normalMappedCount ?? 0);
+      const actionMsg =
+        action === 'CONFIRM'
+          ? `ยืนยันจับคู่ข้อมูลย้อนหลังสำเร็จ: จับคู่ปกติ ${normCount.toLocaleString('th-TH')} · จับคู่ย้อนหลัง ${histCount.toLocaleString('th-TH')} · อัปเดตเวร ${attTotal.toLocaleString('th-TH')} รายการ`
+          : `เลือกยังไม่ Mapping ย้อนหลัง: จับคู่เฉพาะช่วงปกติ ${normCount.toLocaleString('th-TH')} · ค้างจับคู่ ${Number(res.unmatchedCount ?? 0).toLocaleString('th-TH')} รายการ`;
+
+      setNotice(actionMsg);
+      toast.showSuccess(
+        action === 'CONFIRM' ? 'จับคู่ข้อมูลย้อนหลังสำเร็จ' : 'ดำเนินการเฉพาะข้อมูลปกติสำเร็จ',
+        actionMsg
+      );
+      await loadData(false);
+      await loadSyncHistory();
+    } catch (err) {
+      const msg =
+        err instanceof ApiClientError
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : 'ไม่สามารถยืนยันการจับคู่ข้อมูลย้อนหลังได้';
+      setHistoricalConfirmError(msg);
+      toast.showError('ดำเนินการยืนยันไม่สำเร็จ', msg);
+    } finally {
+      setHistoricalConfirmSubmitting(false);
     }
   }
 
@@ -1445,8 +1708,10 @@ export function RawScansView({
                           key: 'DATE_RANGE',
                           title: 'เลือกช่วงวันที่',
                           desc: 'เลือกวันที่เริ่มต้นและวันที่สิ้นสุด รองรับข้ามเดือนและข้ามปี (ไม่จำกัด 90 วัน) พร้อมจับคู่และคำนวณเวรครบทั้งช่วง',
-                          badge: 'เฉพาะ Admin · ต้องยืนยันรหัสผ่าน',
-                          adminOnly: true,
+                          badge: isAdmin
+                            ? 'Admin & เจ้าหน้าที่ · ต้องยืนยันรหัสผ่าน'
+                            : 'เจ้าหน้าที่ (HR) · ยืนยันรหัสผ่าน + ยืนยันจับคู่ย้อนหลัง',
+                          adminOnly: false,
                         },
                         {
                           key: 'ALL_RECORDS',
@@ -1508,12 +1773,12 @@ export function RawScansView({
                           </div>
                           <div
                             className={`inline-flex items-center gap-1.5 text-[11.5px] font-semibold ${
-                              opt.adminOnly
+                              opt.adminOnly || opt.key === 'DATE_RANGE'
                                 ? 'text-[var(--iw-warning-fg)]'
                                 : 'text-[var(--iw-primary-deep)]'
                             }`}
                           >
-                            {opt.adminOnly ? (
+                            {opt.adminOnly || opt.key === 'DATE_RANGE' ? (
                               <Lock className="w-3.5 h-3.5 shrink-0" />
                             ) : (
                               <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
@@ -1529,8 +1794,8 @@ export function RawScansView({
                     })}
                   </div>
 
-                  {/* DATE_RANGE Inputs (Admin only, cross-month & cross-year, NO 90-day cap) */}
-                  {syncMode === 'DATE_RANGE' && isAdmin && (
+                  {/* DATE_RANGE Inputs (Admin & RESPONSIBLE_STAFF, cross-month & cross-year, NO 90-day cap) */}
+                  {syncMode === 'DATE_RANGE' && (
                     <div className="p-4 sm:p-5 rounded-xl bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)] space-y-4">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-[13.5px] font-bold text-[var(--iw-text)]">
@@ -1641,7 +1906,9 @@ export function RawScansView({
                       <div className="text-[12.5px] text-[var(--iw-text-muted)] flex items-start gap-2">
                         <Lock className="w-4 h-4 text-[var(--iw-warning-fg)] shrink-0 mt-0.5" />
                         <span>
-                          โหมดเลือกช่วงวันที่ไม่จำกัด 90 วันและจะนำข้อมูลสแกนดิบเดิมที่ยังค้างจับคู่ในช่วงนี้มาจับคู่บุคลากรและคำนวณเวลาปฏิบัติงานให้ครบถ้วนโดยอัตโนมัติ (ต้องยืนยันรหัสผ่านผู้ดูแลระบบก่อนเริ่มทำงาน)
+                          {isAdmin
+                            ? 'โหมดเลือกช่วงวันที่ไม่จำกัด 90 วันและจะจับคู่บุคลากรทั้ง RAW ใหม่และ RAW เดิมในช่วงนี้โดยอัตโนมัติ (ต้องยืนยันรหัสผ่านก่อนเริ่มทำงาน)'
+                            : 'โหมดเลือกช่วงวันที่อนุญาตให้เจ้าหน้าที่ HR ตรวจสอบและจับคู่ข้อมูลในช่วงวันที่ที่เลือก (ต้องยืนยันรหัสผ่าน และหากมีข้อมูลสแกนก่อนวันเริ่มมีผลรหัสสแกน ระบบจะแสดงหน้าต่างให้ตรวจสอบและยืนยันก่อน Mapping ย้อนหลัง)'}
                         </span>
                       </div>
 
@@ -1711,25 +1978,27 @@ export function RawScansView({
                     <div className="flex flex-wrap items-center gap-2.5 w-full md:w-auto">
                       <button
                         type="button"
-                        disabled={syncingHardware || processingHistorical || !syncRangeValidation.valid}
+                        disabled={syncingHardware || processingHistorical || loadingPreview || !syncRangeValidation.valid}
                         onClick={() => handleStandaloneHistoricalProcess()}
                         className="ent-btn-secondary w-full md:w-auto h-10 px-4"
                       >
-                        {processingHistorical ? (
+                        {processingHistorical || loadingPreview ? (
                           <Loader2 className="w-4 h-4 animate-spin" />
                         ) : (
                           <RotateCcw className="w-4 h-4 text-[var(--iw-primary-deep)]" />
                         )}
                         <span>
-                          {processingHistorical
-                            ? 'กำลังประมวลผลจากฐานข้อมูล...'
-                            : 'ประมวลผลจาก RAW ในฐานข้อมูล (ไม่ดึงเครื่อง)'}
+                          {loadingPreview
+                            ? 'กำลังตรวจสอบข้อมูล RAW ในฐานข้อมูล...'
+                            : processingHistorical
+                              ? 'กำลังประมวลผลจากฐานข้อมูล...'
+                              : 'ประมวลผลจาก RAW ในฐานข้อมูล (ไม่ดึงเครื่อง)'}
                         </span>
                       </button>
 
                       <button
                         type="button"
-                        disabled={syncingHardware || processingHistorical || !syncRangeValidation.valid}
+                        disabled={syncingHardware || processingHistorical || loadingPreview || !syncRangeValidation.valid}
                         onClick={handleRequestOpenSyncConfirm}
                         className="ent-btn-primary w-full md:w-auto h-10 px-5"
                       >
@@ -1740,7 +2009,7 @@ export function RawScansView({
                             : syncMode === 'TODAY'
                               ? 'ดึงข้อมูลวันนี้จากเครื่องสแกน'
                               : syncMode === 'DATE_RANGE'
-                                ? 'ดึงข้อมูลตามช่วงวันที่ที่เลือก (Admin)'
+                                ? 'ดึงข้อมูลตามช่วงวันที่ที่เลือก'
                                 : 'ดึงข้อมูลทั้งหมดจากเครื่องสแกน (Admin)'}
                         </span>
                       </button>
@@ -1760,7 +2029,11 @@ export function RawScansView({
                 {/* Unified Pipeline Result Summary Panel (SUCCESS / PARTIAL_SUCCESS / FAILED + Full Metrics) */}
                 {(lastSyncResult || lastHistoricalProcessResult) && (() => {
                   const scanImport = lastSyncResult?.scannerImportSummary || lastSyncResult || null;
-                  const mapProc = lastSyncResult?.mappingSummary || null;
+                  const mapProc =
+                    lastSyncResult?.mappingSummary ||
+                    lastHistoricalProcessResult?.mappingSummary ||
+                    null;
+                  const activeRes = lastSyncResult || lastHistoricalProcessResult;
                   const attProc =
                     lastHistoricalProcessResult?.attendanceProcessingSummary ||
                     lastSyncResult?.attendanceProcessingSummary ||
@@ -1788,7 +2061,7 @@ export function RawScansView({
                     ? attProc.closedPeriodsSkipped
                     : [];
                   const unmatchedReasons =
-                    mapProc?.unmatchedReasons || lastSyncResult?.unmatchedReasons || null;
+                    mapProc?.unmatchedReasons || activeRes?.unmatchedReasons || null;
                   const hasFailed =
                     lastSyncResult?.status === 'FAILED' ||
                     mapProc?.status === 'FAILED' ||
@@ -1944,14 +2217,35 @@ export function RawScansView({
                             )}
                           </div>
 
-                          <div className="his-surface grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 divide-y sm:divide-y-0 sm:divide-x divide-[var(--iw-border)]">
+                          <div className="his-surface grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 divide-y sm:divide-y-0 sm:divide-x divide-[var(--iw-border)]">
                             <div className="p-3">
-                              <div className="text-[12px] text-[var(--iw-text-muted)]">Mapping สำเร็จ</div>
+                              <div className="text-[12px] text-[var(--iw-text-muted)]">RAW ในช่วง</div>
+                              <div className="font-mono font-bold text-[18px] text-[var(--iw-text)] tabular-nums mt-0.5">
+                                {Number(
+                                  activeRes?.totalRawInScope ??
+                                    mapProc?.totalEvaluated ??
+                                    0
+                                ).toLocaleString('th-TH')}
+                              </div>
+                            </div>
+                            <div className="p-3">
+                              <div className="text-[12px] text-[var(--iw-text-muted)]">จับคู่ปกติ</div>
                               <div className="font-mono font-bold text-[18px] text-[var(--iw-success-fg)] tabular-nums mt-0.5">
                                 {Number(
-                                  mapProc?.matchedCount ??
-                                    lastSyncResult?.matchedScansCount ??
-                                    attProc?.matchedInRangeCount ??
+                                  mapProc?.normalMappedCount ??
+                                    activeRes?.normalMappedCount ??
+                                    mapProc?.matchedCount ??
+                                    activeRes?.matchedScansCount ??
+                                    0
+                                ).toLocaleString('th-TH')}
+                              </div>
+                            </div>
+                            <div className="p-3">
+                              <div className="text-[12px] text-[var(--iw-text-muted)]">จับคู่ย้อนหลัง</div>
+                              <div className="font-mono font-bold text-[18px] text-[var(--iw-primary-deep)] tabular-nums mt-0.5">
+                                {Number(
+                                  mapProc?.historicalMappedCount ??
+                                    activeRes?.historicalMappedCount ??
                                     0
                                 ).toLocaleString('th-TH')}
                               </div>
@@ -1962,7 +2256,7 @@ export function RawScansView({
                                 className={`font-mono font-bold text-[18px] tabular-nums mt-0.5 ${
                                   Number(
                                     mapProc?.unmatchedCount ??
-                                      lastSyncResult?.unmatchedCount ??
+                                      activeRes?.unmatchedCount ??
                                       attProc?.unmappedCount ??
                                       0
                                   ) > 0
@@ -1972,7 +2266,7 @@ export function RawScansView({
                               >
                                 {Number(
                                   mapProc?.unmatchedCount ??
-                                    lastSyncResult?.unmatchedCount ??
+                                    activeRes?.unmatchedCount ??
                                     attProc?.unmappedCount ??
                                     0
                                 ).toLocaleString('th-TH')}
@@ -1984,7 +2278,7 @@ export function RawScansView({
                                 {Number(
                                   attProc?.insertedCount ??
                                     attProc?.attendanceCreatedCount ??
-                                    lastSyncResult?.attendanceCreatedCount ??
+                                    activeRes?.attendanceCreatedCount ??
                                     0
                                 ).toLocaleString('th-TH')}
                               </div>
@@ -1995,31 +2289,37 @@ export function RawScansView({
                                 {Number(
                                   attProc?.updatedCount ??
                                     attProc?.attendanceUpdatedCount ??
-                                    lastSyncResult?.attendanceUpdatedCount ??
+                                    activeRes?.attendanceUpdatedCount ??
                                     0
                                 ).toLocaleString('th-TH')}
                               </div>
                             </div>
                             <div className="p-3">
-                              <div className="text-[12px] text-[var(--iw-text-muted)]">คงการแก้ไข/อนุมัติ HR</div>
+                              <div className="text-[12px] text-[var(--iw-text-muted)]">คงการแก้ไข HR</div>
                               <div className="font-mono font-bold text-[18px] text-[var(--iw-success-fg)] tabular-nums mt-0.5">
                                 {Number(
                                   attProc?.manualEditsPreservedCount ??
-                                    lastSyncResult?.manualEditsPreservedCount ??
+                                    activeRes?.manualEditsPreservedCount ??
                                     0
                                 ).toLocaleString('th-TH')}
                               </div>
                             </div>
                             <div className="p-3">
-                              <div className="text-[12px] text-[var(--iw-text-muted)]">Batch ล้มเหลว</div>
+                              <div className="text-[12px] text-[var(--iw-text-muted)]">ซ้ำซ้อน / ล้มเหลว</div>
                               <div
                                 className={`font-mono font-bold text-[18px] tabular-nums mt-0.5 ${
-                                  failedBatches.length > 0 || mapProc?.status === 'FAILED'
+                                  failedBatches.length > 0 ||
+                                  mapProc?.status === 'FAILED' ||
+                                  Number(mapProc?.conflictCount ?? activeRes?.conflictScansCount ?? 0) > 0
                                     ? 'text-[var(--iw-danger-fg)]'
                                     : 'text-[var(--iw-success-fg)]'
                                 }`}
                               >
-                                {(failedBatches.length + (mapProc?.status === 'FAILED' ? 1 : 0)).toLocaleString('th-TH')}
+                                {(
+                                  Number(mapProc?.conflictCount ?? activeRes?.conflictScansCount ?? 0) +
+                                  failedBatches.length +
+                                  (mapProc?.status === 'FAILED' ? 1 : 0)
+                                ).toLocaleString('th-TH')}
                               </div>
                             </div>
                           </div>
@@ -2590,7 +2890,7 @@ export function RawScansView({
                                 tone={
                                   r.status === 'SUCCESS'
                                     ? 'success'
-                                    : r.status === 'PARTIAL_SUCCESS'
+                                    : r.status === 'PARTIAL_SUCCESS' || r.status === 'AWAITING_CONFIRMATION'
                                       ? 'warning'
                                       : 'danger'
                                 }
@@ -2599,7 +2899,9 @@ export function RawScansView({
                                     ? 'สำเร็จ'
                                     : r.status === 'PARTIAL_SUCCESS'
                                       ? 'สำเร็จบางส่วน'
-                                      : 'ขัดข้อง'
+                                      : r.status === 'AWAITING_CONFIRMATION'
+                                        ? 'รอยืนยันจับคู่ย้อนหลัง'
+                                        : 'ขัดข้อง'
                                 }
                                 compact
                               />
@@ -3122,7 +3424,8 @@ export function RawScansView({
                   tone={
                     selectedSyncRunDetail.status === 'SUCCESS'
                       ? 'success'
-                      : selectedSyncRunDetail.status === 'PARTIAL_SUCCESS'
+                      : selectedSyncRunDetail.status === 'PARTIAL_SUCCESS' ||
+                          selectedSyncRunDetail.status === 'AWAITING_CONFIRMATION'
                         ? 'warning'
                         : 'danger'
                   }
@@ -3131,7 +3434,9 @@ export function RawScansView({
                       ? 'สำเร็จ (SUCCESS)'
                       : selectedSyncRunDetail.status === 'PARTIAL_SUCCESS'
                         ? 'สำเร็จบางส่วน (PARTIAL_SUCCESS)'
-                        : 'ขัดข้อง (FAILED)'
+                        : selectedSyncRunDetail.status === 'AWAITING_CONFIRMATION'
+                          ? 'รอยืนยันจับคู่ย้อนหลัง (AWAITING_CONFIRMATION)'
+                          : 'ขัดข้อง (FAILED)'
                   }
                   compact
                 />
@@ -3266,16 +3571,24 @@ export function RawScansView({
         />
       )}
 
-      {/* Admin Password Reauthentication Modal สำหรับ DATE_RANGE และ ALL_RECORDS */}
+      {/* Password Reauthentication Modal สำหรับ DATE_RANGE และ ALL_RECORDS (ทั้งดึงเครื่องและประมวลผล RAW เดิม) */}
       {requiresReauth && (
         <SharedModal
           open={confirmSyncOpen}
           onClose={handleCloseSyncConfirm}
-          kickerText="ยืนยันสิทธิ์ผู้ดูแลระบบและยืนยันตัวตนด้วยรหัสผ่าน"
+          kickerText={
+            reauthActionMode === 'EXISTING_RAW_REPROCESS'
+              ? 'ยืนยันการประมวลผลข้อมูลเดิมในฐานข้อมูล (ไม่เรียกเครื่องสแกน)'
+              : 'ยืนยันสิทธิ์และยืนยันตัวตนด้วยรหัสผ่าน'
+          }
           title={
-            syncMode === 'ALL_RECORDS'
-              ? 'ยืนยันการดึงข้อมูลทั้งหมดจากเครื่องสแกน (Admin เท่านั้น)'
-              : 'ยืนยันการดึงข้อมูลตามช่วงวันที่ (Admin เท่านั้น)'
+            reauthActionMode === 'EXISTING_RAW_REPROCESS'
+              ? syncMode === 'ALL_RECORDS'
+                ? 'ยืนยันประมวลผล RAW เดิมทั้งหมดในฐานข้อมูล (Admin เท่านั้น)'
+                : 'ยืนยันประมวลผล RAW เดิมตามช่วงวันที่ (ไม่ดึงเครื่องสแกน)'
+              : syncMode === 'ALL_RECORDS'
+                ? 'ยืนยันการดึงข้อมูลทั้งหมดจากเครื่องสแกน (Admin เท่านั้น)'
+                : 'ยืนยันการดึงข้อมูลตามช่วงวันที่'
           }
           maxWidthClass="max-w-xl"
         >
@@ -3289,7 +3602,46 @@ export function RawScansView({
             <div className="p-3.5 rounded-xl bg-[var(--iw-surface-2)] border border-[var(--iw-border)] text-[13.5px] space-y-1.5">
               <div className="font-bold text-[var(--iw-primary-deep)]">ขอบเขตการดำเนินการ</div>
               <p className="text-[var(--iw-text)] leading-relaxed">{syncScopeDescription}</p>
+              {reauthActionMode === 'EXISTING_RAW_REPROCESS' && (
+                <div className="pt-1.5 text-[12.5px] font-semibold text-[var(--iw-success-fg)]">
+                  โหมดประมวลผลจากฐานข้อมูลเท่านั้น — ระบบจะไม่เชื่อมต่อหรือเรียกโปรแกรมเครื่องสแกน (ScannerSyncCli.exe)
+                </div>
+              )}
             </div>
+
+            {reauthActionMode === 'EXISTING_RAW_REPROCESS' && existingRawPreview && (
+              <div className="p-3.5 rounded-xl bg-[var(--iw-primary-soft)]/60 border border-[var(--iw-primary)]/30 text-[13px] space-y-2">
+                <div className="font-bold text-[var(--iw-primary-deep)]">
+                  สรุปผลสำรวจข้อมูล RAW เดิมในช่วงที่เลือก (Read-Only Preview)
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[12.5px]">
+                  <div className="p-2 rounded-lg bg-[var(--iw-surface)] border border-[var(--iw-border)]">
+                    <div className="text-[var(--iw-text-muted)]">RAW ในช่วง</div>
+                    <div className="font-mono font-bold text-[15px] text-[var(--iw-text)] tabular-nums">
+                      {Number(existingRawPreview.totalRawInScope ?? 0).toLocaleString('th-TH')}
+                    </div>
+                  </div>
+                  <div className="p-2 rounded-lg bg-[var(--iw-surface)] border border-[var(--iw-border)]">
+                    <div className="text-[var(--iw-text-muted)]">จับคู่ปกติได้</div>
+                    <div className="font-mono font-bold text-[15px] text-[var(--iw-success-fg)] tabular-nums">
+                      {Number(existingRawPreview.normalEligibleCount ?? 0).toLocaleString('th-TH')}
+                    </div>
+                  </div>
+                  <div className="p-2 rounded-lg bg-[var(--iw-surface)] border border-[var(--iw-border)]">
+                    <div className="text-[var(--iw-text-muted)]">เข้าข่ายย้อนหลัง</div>
+                    <div className="font-mono font-bold text-[15px] text-[var(--iw-warning-fg)] tabular-nums">
+                      {Number(existingRawPreview.historicalEligibleCount ?? 0).toLocaleString('th-TH')}
+                    </div>
+                  </div>
+                  <div className="p-2 rounded-lg bg-[var(--iw-surface)] border border-[var(--iw-border)]">
+                    <div className="text-[var(--iw-text-muted)]">เวรที่ HR อนุมัติแล้ว</div>
+                    <div className="font-mono font-bold text-[15px] text-[var(--iw-primary-deep)] tabular-nums">
+                      {Number(existingRawPreview.protectedAttendanceCount ?? 0).toLocaleString('th-TH')}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
 
             <div className="p-3.5 rounded-xl bg-[var(--iw-warning-soft)] border border-[var(--iw-warning)]/30 text-[13px] text-[var(--iw-text)] space-y-1.5">
               <div className="font-bold text-[var(--iw-warning-fg)] flex items-center gap-2">
@@ -3298,15 +3650,15 @@ export function RawScansView({
               </div>
               <ul className="list-disc pl-5 space-y-1 text-[12.5px] leading-relaxed">
                 <li>
-                  ระบบอาจใช้เวลาประมวลผลนานกว่าปกติ เนื่องจากต้องอ่านข้อมูล คัดกรองรายการซ้ำ จับคู่บุคลากรทั้ง RAW ใหม่และ RAW เดิมที่ค้าง และคำนวณตารางเวรแบบ Batch
+                  ระบบจะตรวจสอบและจับคู่รหัสสแกนกับทะเบียนบุคลากรและคำนวณตารางเวรแบบ Batch โดยไม่แก้ไขหรือลบข้อมูลสแกนต้นฉบับ (raw_scans)
                 </li>
                 <li>
-                  ข้อมูลสแกนต้นฉบับ (Raw Scans) จะไม่ถูกแก้ไขหรือลบ รายการซ้ำจะถูกข้ามอัตโนมัติ และจะไม่ล้าง Log หรือปรับนาฬิกาบนเครื่องสแกน
+                  วันเริ่มต้นมีผลของรหัสสแกน (effective_from) ในทะเบียนบุคลากรจะไม่ถูกแก้ไขถาวร หากเป็นการจับคู่ย้อนหลังจะมีผลเฉพาะรายการในช่วงที่ยืนยันเท่านั้น
                 </li>
                 <li>
                   การแก้ไข/อนุมัติของ HR, หมายเหตุ HR, ข้อมูลการลา และงวดที่ปิดรอบแล้วจะได้รับการคุ้มครองครบถ้วน
                 </li>
-                {syncMode === 'ALL_RECORDS' && (
+                {reauthActionMode === 'SCANNER_SYNC' && syncMode === 'ALL_RECORDS' && (
                   <li>
                     โปรแกรม <code className="font-mono">ScannerSyncCli.exe</code> เดิมไม่รองรับ native pagination/streaming ปริมาณข้อมูลย้อนหลังที่ดึงได้จากตัวเครื่องจึงขึ้นอยู่กับความจุหน่วยความจำของเครื่องสแกนและขีดจำกัด Buffer ที่ปลอดภัย
                   </li>
@@ -3325,7 +3677,7 @@ export function RawScansView({
                 className="w-4 h-4 mt-0.5 rounded-xs accent-[var(--iw-primary)]"
               />
               <span className="text-[13.5px] font-medium text-[var(--iw-text)] leading-snug">
-                ข้าพเจ้ารับทราบขอบเขตและผลกระทบของการดึงข้อมูลย้อนหลังและการประมวลผลเวลาปฏิบัติงานนี้แล้ว
+                ข้าพเจ้ารับทราบขอบเขตและผลกระทบของการดำเนินการและการประมวลผลเวลาปฏิบัติงานนี้แล้ว
               </span>
             </label>
 
@@ -3337,7 +3689,7 @@ export function RawScansView({
                 id="sync-reauth-password"
                 type="password"
                 autoComplete="current-password"
-                disabled={syncingHardware}
+                disabled={syncingHardware || processingHistorical}
                 value={confirmPassword}
                 onChange={(e) => {
                   setConfirmPassword(e.target.value);
@@ -3364,7 +3716,7 @@ export function RawScansView({
             <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-[var(--iw-border)]">
               <button
                 type="button"
-                disabled={syncingHardware}
+                disabled={syncingHardware || processingHistorical}
                 onClick={handleCloseSyncConfirm}
                 className="ent-btn-secondary"
               >
@@ -3372,18 +3724,179 @@ export function RawScansView({
               </button>
               <button
                 type="submit"
-                disabled={syncingHardware || !impactAcknowledged || !confirmPassword.trim()}
+                disabled={
+                  syncingHardware ||
+                  processingHistorical ||
+                  !impactAcknowledged ||
+                  !confirmPassword.trim()
+                }
                 className="ent-btn-primary"
               >
                 <Lock className="w-4 h-4" />
                 <span>
-                  {syncingHardware ? 'กำลังตรวจสอบและดึงข้อมูล...' : 'ยืนยันและเริ่มดึงข้อมูล'}
+                  {syncingHardware || processingHistorical
+                    ? 'กำลังตรวจสอบและดำเนินการ...'
+                    : reauthActionMode === 'EXISTING_RAW_REPROCESS'
+                      ? 'ยืนยันและประมวลผลจากฐานข้อมูล'
+                      : 'ยืนยันและเริ่มดึงข้อมูล'}
                 </span>
               </button>
             </div>
           </form>
         </SharedModal>
       )}
+
+      {/* HR Confirmation Dialog เมื่อพบข้อมูลสแกนย้อนหลังก่อน effective_from */}
+      <SharedModal
+        open={Boolean(historicalConfirmData)}
+        onClose={() => {
+          if (!historicalConfirmSubmitting) {
+            handleSubmitHistoricalConfirmation('DECLINE');
+          }
+        }}
+        kickerText="ขั้นตอนยืนยันการจับคู่ข้อมูลสแกนย้อนหลัง (HR Authorization)"
+        title="พบข้อมูลสแกนที่เกิดก่อนวันเริ่มมีผลของรหัสสแกน (effective_from)"
+        maxWidthClass="max-w-2xl"
+      >
+        {historicalConfirmData && (() => {
+          const s = historicalConfirmData.summary || {};
+          const samples: any[] = Array.isArray(s.samples) ? s.samples : [];
+          return (
+            <div className="space-y-4">
+              <div className="p-3.5 rounded-xl bg-[var(--iw-surface-2)] border border-[var(--iw-border)] text-[13px] space-y-1.5">
+                <div className="font-bold text-[var(--iw-primary-deep)]">
+                  ขอบเขตข้อมูลที่ตรวจสอบพบ
+                </div>
+                <div className="flex flex-wrap gap-x-4 gap-y-1 text-[var(--iw-text)]">
+                  <span>
+                    ช่วงวันที่:{' '}
+                    <strong className="font-mono">
+                      {s.dateFrom || '-'} ถึง {s.dateTo || '-'}
+                    </strong>
+                  </span>
+                  <span>
+                    เครื่องสแกน:{' '}
+                    <strong className="font-mono">
+                      {s.machineNo ? `เครื่อง #${s.machineNo}` : 'ทุกเครื่องที่เปิดใช้งาน'}
+                    </strong>
+                  </span>
+                </div>
+                <p className="text-[12.5px] text-[var(--iw-text-muted)] leading-relaxed">
+                  ข้อมูลสแกนในช่วงวันที่นี้มีบางรายการที่เกิดก่อนวันเริ่มมีผลรหัสสแกน (effective_from) ของบุคลากร ระบบจะไม่แก้ไขค่า effective_from ถาวร และจะจับคู่ย้อนหลังเฉพาะรายการที่อยู่ในขอบเขตนี้เมื่อท่านกดยืนยัน
+                </p>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-[12.5px]">
+                <div className="p-2.5 rounded-lg bg-[var(--iw-surface)] border border-[var(--iw-border)]">
+                  <div className="text-[var(--iw-text-muted)]">RAW เดิมในฐานข้อมูล (ช่วงนี้)</div>
+                  <div className="font-mono font-bold text-[16px] text-[var(--iw-text)] tabular-nums">
+                    {Number(s.existingRawInScopeCount ?? 0).toLocaleString('th-TH')} รายการ
+                  </div>
+                </div>
+                <div className="p-2.5 rounded-lg bg-[var(--iw-surface)] border border-[var(--iw-border)]">
+                  <div className="text-[var(--iw-text-muted)]">RAW ใหม่ที่บันทึกเพิ่ม</div>
+                  <div className="font-mono font-bold text-[16px] text-[var(--iw-primary-deep)] tabular-nums">
+                    {Number(s.newInserted ?? 0).toLocaleString('th-TH')} รายการ
+                  </div>
+                </div>
+                <div className="p-2.5 rounded-lg bg-[var(--iw-surface)] border border-[var(--iw-border)]">
+                  <div className="text-[var(--iw-text-muted)]">จับคู่ปกติได้ทันที</div>
+                  <div className="font-mono font-bold text-[16px] text-[var(--iw-success-fg)] tabular-nums">
+                    {Number(s.normalMappedCount ?? 0).toLocaleString('th-TH')} รายการ
+                  </div>
+                </div>
+                <div className="p-2.5 rounded-lg bg-[var(--iw-warning-soft)] border border-[var(--iw-warning)]/35">
+                  <div className="text-[var(--iw-warning-fg)] font-semibold">เข้าข่ายจับคู่ย้อนหลัง</div>
+                  <div className="font-mono font-bold text-[16px] text-[var(--iw-warning-fg)] tabular-nums">
+                    {Number(s.historicalEligibleCount ?? 0).toLocaleString('th-TH')} รายการ
+                  </div>
+                </div>
+                <div className="p-2.5 rounded-lg bg-[var(--iw-surface)] border border-[var(--iw-border)]">
+                  <div className="text-[var(--iw-text-muted)]">ไม่พบ/รหัสซ้ำซ้อน</div>
+                  <div className="font-mono font-bold text-[16px] text-[var(--iw-text)] tabular-nums">
+                    {Number(s.unmatchedCount ?? 0).toLocaleString('th-TH')} /{' '}
+                    {Number(s.conflictCount ?? 0).toLocaleString('th-TH')}
+                  </div>
+                </div>
+                <div className="p-2.5 rounded-lg bg-[var(--iw-surface)] border border-[var(--iw-border)]">
+                  <div className="text-[var(--iw-text-muted)]">เวรอนุมัติแล้ว (คุ้มครอง)</div>
+                  <div className="font-mono font-bold text-[16px] text-[var(--iw-primary-deep)] tabular-nums">
+                    {Number(s.protectedAttendanceCount ?? 0).toLocaleString('th-TH')} รายการ
+                  </div>
+                </div>
+              </div>
+
+              {samples.length > 0 && (
+                <div className="p-3 rounded-xl bg-[var(--iw-surface)] border border-[var(--iw-border)] space-y-1.5">
+                  <div className="text-[12.5px] font-bold text-[var(--iw-text)]">
+                    ตัวอย่างรายการที่เข้าข่ายจับคู่ย้อนหลัง (แสดงสูงสุด {samples.length} รายการ)
+                  </div>
+                  <div className="max-h-32 overflow-y-auto divide-y divide-[var(--iw-border)] text-[12px]">
+                    {samples.map((sp: any, i: number) => (
+                      <div key={`${sp.rawScanId ?? i}`} className="py-1 flex flex-wrap justify-between gap-2">
+                        <span className="font-medium text-[var(--iw-text)]">
+                          {sp.fullName ? `${sp.fullName} (${sp.personId})` : sp.personId} · FINGLE_ID:{' '}
+                          <span className="font-mono">{sp.fingleId}</span>
+                        </span>
+                        <span className="font-mono text-[var(--iw-text-muted)]">
+                          สแกน {sp.scanDate} (effective_from: {sp.effectiveFrom})
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <label className="flex items-start gap-2.5 p-3 rounded-xl border border-[var(--iw-border-strong)] bg-[var(--iw-surface)] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={historicalConfirmChecked}
+                  onChange={(e) => {
+                    setHistoricalConfirmChecked(e.target.checked);
+                    if (historicalConfirmError) setHistoricalConfirmError(null);
+                  }}
+                  className="w-4 h-4 mt-0.5 rounded-xs accent-[var(--iw-primary)]"
+                />
+                <span className="text-[13.5px] font-medium text-[var(--iw-text)] leading-snug">
+                  ข้าพเจ้าตรวจสอบและยืนยันการจับคู่ข้อมูลย้อนหลังตามช่วงวันที่ที่เลือก
+                </span>
+              </label>
+
+              {historicalConfirmError && (
+                <div
+                  role="alert"
+                  className="p-3 rounded-lg bg-[var(--iw-danger-soft)] border border-[var(--iw-danger)]/25 text-[var(--iw-danger-fg)] text-[13px] font-medium flex items-start gap-2"
+                >
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{historicalConfirmError}</span>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2 border-t border-[var(--iw-border)]">
+                <button
+                  type="button"
+                  disabled={historicalConfirmSubmitting}
+                  onClick={() => handleSubmitHistoricalConfirmation('DECLINE')}
+                  className="ent-btn-secondary"
+                >
+                  ยังไม่ Mapping
+                </button>
+                <button
+                  type="button"
+                  disabled={historicalConfirmSubmitting || !historicalConfirmChecked}
+                  onClick={() => handleSubmitHistoricalConfirmation('CONFIRM')}
+                  className="ent-btn-primary"
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  <span>
+                    {historicalConfirmSubmitting ? 'กำลังจับคู่และประมวลผล...' : 'ยืนยัน Mapping'}
+                  </span>
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+      </SharedModal>
 
       <ProgressDialog
         open={syncProgressOpen}

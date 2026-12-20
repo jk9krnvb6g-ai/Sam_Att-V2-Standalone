@@ -26,6 +26,7 @@ import {
   resolveRawScanPersonnelMappings,
   chunkedReprocessAttendanceRange,
   getRawScansHistoricalDateBounds,
+  inspectHistoricalMappingScope,
   type ChunkedBatchOutcome,
   type UnmatchedReasonBreakdown,
   type UnmatchedScanSample,
@@ -69,6 +70,13 @@ import {
   type ScannerMachineStatusReport,
 } from './exeRunner.ts';
 import { verifyActorReauthentication } from '../auth/reauth.ts';
+import {
+  issueHistoricalConfirmationChallenge,
+  verifyAndAcquireHistoricalConfirmation,
+  completeHistoricalConfirmation,
+  releaseHistoricalConfirmationOnError,
+  HistoricalConfirmationError,
+} from './historicalConfirmation.ts';
 import {
   ScannerTimeError,
   acquireScannerDeviceLock,
@@ -194,6 +202,10 @@ export async function ingestSixFieldEventsBatch(
     machineResults?: ScannerMachineStatusReport[];
     partialFailure?: boolean;
     warningMessage?: string | null;
+    actorRole?: string;
+    actorUserId?: number;
+    historicalMappingMode?: 'NONE' | 'AUTHORIZED_SCOPE';
+    pauseIfHrHistoricalEligible?: boolean;
     onProgress?: (
       step: string,
       processed?: number,
@@ -203,19 +215,29 @@ export async function ingestSixFieldEventsBatch(
   }
 ): Promise<{
   syncRunId: number;
-  status: 'SUCCESS' | 'PARTIAL_SUCCESS' | 'FAILED';
+  status: 'SUCCESS' | 'PARTIAL_SUCCESS' | 'FAILED' | 'AWAITING_CONFIRMATION';
+  requiresHistoricalConfirmation?: boolean;
+  historicalMappingConfirmed?: boolean;
+  confirmationToken?: string | null;
+  confirmationSummary?: Record<string, unknown> | null;
   totalRead: number;
   totalReadFromDevice: number;
+  totalRawInScope: number;
   matchedInRange: number;
   filteredOutCount: number;
   newInserted: number;
   duplicatesSkipped: number;
   existingRawReprocessedCount: number;
+  existingRawInScopeCount: number;
   failedCount: number;
   errorCount: number;
   failedSamples: string[];
   matchedScansCount: number;
   newlyMatchedScansCount: number;
+  normalMappedCount: number;
+  historicalMappedCount: number;
+  historicalNewlyMatchedCount: number;
+  historicalEligibleRemainingCount: number;
   unmatchedCount: number;
   conflictScansCount: number;
   unmatchedReasons: UnmatchedReasonBreakdown;
@@ -248,11 +270,16 @@ export async function ingestSixFieldEventsBatch(
     machineResults: ScannerMachineStatusReport[];
   };
   mappingSummary: {
-    status: 'SUCCESS' | 'FAILED' | 'SKIPPED';
+    status: 'SUCCESS' | 'FAILED' | 'SKIPPED' | 'AWAITING_CONFIRMATION';
     totalEvaluated: number;
     matchedCount: number;
     newlyMatchedCount: number;
+    normalMappedCount: number;
+    historicalMappedCount: number;
+    historicalNewlyMatchedCount: number;
+    historicalEligibleRemainingCount: number;
     existingRawReprocessedCount: number;
+    existingRawInScopeCount: number;
     unmatchedCount: number;
     conflictCount: number;
     batchesProcessed: number;
@@ -447,12 +474,19 @@ export async function ingestSixFieldEventsBatch(
   const sortedDates = Array.from(affectedDateSet).sort();
   let matchedScansCount = 0;
   let newlyMatchedScansCount = 0;
+  let normalMappedCount = 0;
+  let historicalMappedCount = 0;
+  let historicalNewlyMatchedCount = 0;
+  let historicalEligibleRemainingCount = 0;
+  let historicalEligibleRawScanIds: number[] = [];
   let existingRawReprocessedCount = 0;
+  let totalRawInScope = 0;
+  let existingRawInScopeCount = 0;
   let unmatchedCount = 0;
   let conflictScansCount = 0;
   let mappingTotalEvaluated = 0;
   let mappingBatchesProcessed = 0;
-  let mappingStatus: 'SUCCESS' | 'FAILED' | 'SKIPPED' = 'SKIPPED';
+  let mappingStatus: 'SUCCESS' | 'FAILED' | 'SKIPPED' | 'AWAITING_CONFIRMATION' = 'SKIPPED';
   let mappingErrorCode: string | null = null;
   let mappingErrorMessage: string | null = null;
   let unmatchedReasons: UnmatchedReasonBreakdown = {
@@ -465,6 +499,13 @@ export async function ingestSixFieldEventsBatch(
   let attendanceCreatedCount = 0;
   let attendanceUpdatedCount = 0;
   let manualEditsPreservedCount = 0;
+
+  const actorRoleUpper = String(options?.actorRole || '').trim().toUpperCase();
+  const isDateRangeScope =
+    canonicalImportType === 'DATE_RANGE' ||
+    canonicalImportType === 'CUSTOM_RANGE' ||
+    syncScopeMode === 'DATE_RANGE' ||
+    syncScopeMode === 'CUSTOM_RANGE';
 
   let processFrom: string | null = sortedDates.length > 0 ? sortedDates[0] : null;
   let processTo: string | null = sortedDates.length > 0 ? sortedDates[sortedDates.length - 1] : null;
@@ -519,6 +560,24 @@ export async function ingestSixFieldEventsBatch(
     }
     effectiveProcessFrom = hasRawInScope ? addDaysYmd(processFrom, -1) : processFrom;
 
+    const scopeCntRows = await dbQuery<{ cnt: number }>(
+      `SELECT COUNT(*) AS cnt
+       FROM raw_scans
+       WHERE canonical_bkk_time >= ? AND canonical_bkk_time <= ?${machineNoFilter ? ' AND machine_no = ?' : ''}`,
+      machineNoFilter
+        ? [`${processFrom} 00:00:00`, `${processTo} 23:59:59`, machineNoFilter]
+        : [`${processFrom} 00:00:00`, `${processTo} 23:59:59`]
+    );
+    totalRawInScope = Number(scopeCntRows[0]?.cnt ?? 0);
+    existingRawInScopeCount = Math.max(0, totalRawInScope - newInserted);
+
+    const effectiveHistoricalMode: 'NONE' | 'AUTHORIZED_SCOPE' =
+      options?.historicalMappingMode === 'AUTHORIZED_SCOPE'
+        ? 'AUTHORIZED_SCOPE'
+        : actorRoleUpper === 'ADMIN' && (isAllRecordsScope || isDateRangeScope)
+          ? 'AUTHORIZED_SCOPE'
+          : 'NONE';
+
     // Stage 5: Unified Personnel Mapping (always runs for new + existing unmapped RAW in job scope, batched 500/batch)
     let mappingFailed = false;
     try {
@@ -539,10 +598,16 @@ export async function ingestSixFieldEventsBatch(
       }
 
       const mapStats = await resolveRawScanPersonnelMappings(effectiveProcessFrom, processTo, {
+        machineNo: machineNoFilter ?? null,
         batchSize: 500,
         excludeRawScanIdsFromExistingCount: newlyInsertedRawScanIds,
         scopeDateFrom: processFrom,
         scopeDateTo: processTo,
+        historicalMappingMode: effectiveHistoricalMode,
+        historicalScopeDateFrom: processFrom,
+        historicalScopeDateTo: processTo,
+        historicalMachineNo: machineNoFilter ?? null,
+        historicalActor: triggeredBy,
         onBatchProgress: (processedTotal, batchNumber) => {
           options?.onProgress?.(
             `กำลังจับคู่รหัสสแกนกับทะเบียนบุคลากร Batch #${batchNumber} (ประมวลผลแล้ว ${processedTotal} รายการ)...`,
@@ -555,6 +620,11 @@ export async function ingestSixFieldEventsBatch(
       mappingTotalEvaluated = mapStats.totalEvaluated;
       matchedScansCount = mapStats.matchedCount;
       newlyMatchedScansCount = mapStats.newlyMatched;
+      normalMappedCount = mapStats.normalMappedCount;
+      historicalMappedCount = mapStats.historicalMappedCount;
+      historicalNewlyMatchedCount = mapStats.historicalNewlyMatchedCount;
+      historicalEligibleRemainingCount = mapStats.historicalEligibleRemainingCount;
+      historicalEligibleRawScanIds = mapStats.historicalEligibleRawScanIds;
       existingRawReprocessedCount = mapStats.existingUnmappedReprocessed;
       unmatchedCount = mapStats.unmatchedCount;
       conflictScansCount = mapStats.conflictCount;
@@ -569,6 +639,212 @@ export async function ingestSixFieldEventsBatch(
       mappingErrorMessage = sanitizeScannerErrorMessage(
         mapErr instanceof Error ? mapErr.message : String(mapErr)
       );
+    }
+
+    if (
+      !mappingFailed &&
+      options?.pauseIfHrHistoricalEligible &&
+      historicalEligibleRemainingCount > 0
+    ) {
+      const inspection = await inspectHistoricalMappingScope({
+        dateFrom: processFrom,
+        dateTo: processTo,
+        machineNo: machineNoFilter ?? null,
+      });
+      const eligibleIdsForConfirm =
+        inspection.historicalEligibleRawScanIds.length > 0
+          ? inspection.historicalEligibleRawScanIds
+          : historicalEligibleRawScanIds;
+
+      const scannerImportStatusOnPause: 'SUCCESS' | 'PARTIAL_SUCCESS' =
+        Boolean(options?.partialFailure) || (failedCount > 0 && matchedInRange > 0)
+          ? 'PARTIAL_SUCCESS'
+          : 'SUCCESS';
+
+      await dbExecute(
+        `UPDATE sync_runs
+         SET status = 'AWAITING_CONFIRMATION',
+             matched_in_range_count = ?, filtered_out_count = ?, failed_events_count = ?,
+             new_scans_inserted = ?, duplicate_scans_skipped = ?,
+             matched_scans_count = ?, unmatched_scans_count = ?, conflict_scans_count = ?,
+             machine_results_json = ?, error_message = ?
+         WHERE id = ?`,
+        [
+          matchedInRange,
+          filteredOutCount,
+          failedCount,
+          newInserted,
+          duplicatesSkipped,
+          matchedScansCount,
+          unmatchedCount,
+          conflictScansCount,
+          machineResults.length > 0 ? JSON.stringify(machineResults) : null,
+          'รอเจ้าหน้าที่ยืนยันการจับคู่ข้อมูลย้อนหลัง (AWAITING_CONFIRMATION)',
+          syncRunId,
+        ]
+      );
+
+      const challenge = issueHistoricalConfirmationChallenge({
+        operation: 'SCANNER_SYNC_HISTORICAL',
+        userId: Number(options?.actorUserId || 0),
+        username: triggeredBy,
+        role: actorRoleUpper || 'RESPONSIBLE_STAFF',
+        machineNo: machineNoFilter ?? null,
+        dateFrom: processFrom,
+        dateTo: processTo,
+        effectiveProcessFrom: effectiveProcessFrom || processFrom,
+        processTo,
+        syncRunId,
+        syncMode: syncScopeMode,
+        canonicalImportType,
+        yearMonth: importYearMonth,
+        filterFromBkk,
+        filterToBkk,
+        filterStrategy,
+        filterModeNotice: rangeFilter?.filterModeNotice ?? null,
+        exeLimitationWarning: rangeFilter?.exeLimitationWarning ?? null,
+        exeDaysArgUsed: rangeFilter?.exeDaysArg ?? null,
+        totalReadFromDevice,
+        matchedInRange,
+        filteredOutCount,
+        newInserted,
+        duplicatesSkipped,
+        existingRawInScopeCount,
+        normalMappedCount,
+        unmatchedRemainingCount: unmatchedCount,
+        conflictCount: conflictScansCount,
+        protectedAttendanceCount: inspection.protectedAttendanceCount,
+        failedCount,
+        failedSamples,
+        machineResults: machineResults as unknown as Array<Record<string, unknown>>,
+        partialFailure: Boolean(options?.partialFailure),
+        warningMessage: options?.warningMessage ?? null,
+        scannerImportStatus: scannerImportStatusOnPause,
+        durationMs: Math.max(0, Date.now() - pipelineStartedAtMs),
+        affectedDates: sortedDates,
+        eligibleRawScanIds: eligibleIdsForConfirm,
+      });
+
+      const failedMachinesOnPause = machineResults.filter(
+        (m) => String(m.status || '').toUpperCase() !== 'OK'
+      ).length;
+      const pauseDurationMs = Math.max(0, Date.now() - pipelineStartedAtMs);
+
+      return {
+        syncRunId,
+        status: 'AWAITING_CONFIRMATION',
+        requiresHistoricalConfirmation: true,
+        historicalMappingConfirmed: false,
+        confirmationToken: challenge.confirmationToken,
+        confirmationSummary: {
+          challengeId: challenge.challengeId,
+          expiresAtIso: challenge.expiresAtIso,
+          machineNo: machineNoFilter ?? null,
+          dateFrom: processFrom,
+          dateTo: processTo,
+          totalRawInScope,
+          totalReadFromDevice,
+          newInserted,
+          existingRawInScopeCount,
+          duplicatesSkipped,
+          normalMappedCount,
+          historicalEligibleCount: eligibleIdsForConfirm.length,
+          unmatchedCount,
+          conflictCount: conflictScansCount,
+          protectedAttendanceCount: inspection.protectedAttendanceCount,
+          closedPeriods: inspection.closedPeriods,
+          samples: inspection.historicalEligibleSamples,
+        },
+        totalRead: totalReadFromDevice,
+        totalReadFromDevice,
+        totalRawInScope,
+        matchedInRange,
+        filteredOutCount,
+        newInserted,
+        duplicatesSkipped,
+        existingRawReprocessedCount,
+        existingRawInScopeCount,
+        failedCount,
+        errorCount: failedCount + failedMachinesOnPause,
+        failedSamples,
+        matchedScansCount,
+        newlyMatchedScansCount,
+        normalMappedCount,
+        historicalMappedCount,
+        historicalNewlyMatchedCount,
+        historicalEligibleRemainingCount: eligibleIdsForConfirm.length,
+        unmatchedCount,
+        conflictScansCount,
+        unmatchedReasons,
+        unmatchedSamples,
+        attendanceCreatedCount: 0,
+        attendanceUpdatedCount: 0,
+        manualEditsPreservedCount: 0,
+        durationMs: pauseDurationMs,
+        affectedDates: sortedDates,
+        syncMode: syncScopeMode,
+        canonicalImportType,
+        yearMonth: importYearMonth,
+        filterFromBkk,
+        filterToBkk,
+        filterStrategy,
+        filterModeNotice: rangeFilter?.filterModeNotice ?? null,
+        exeLimitationWarning: rangeFilter?.exeLimitationWarning ?? null,
+        exeDaysArgUsed: rangeFilter?.exeDaysArg ?? null,
+        machineResults,
+        warningMessage:
+          options?.warningMessage ??
+          `พบข้อมูลสแกนที่เกิดก่อนวันที่มีผลของรหัสสแกนจำนวน ${eligibleIdsForConfirm.length} รายการ รอการยืนยันการจับคู่ย้อนหลัง`,
+        scannerImportSummary: {
+          status: scannerImportStatusOnPause,
+          totalReadFromDevice,
+          matchedInRange,
+          filteredOutCount,
+          newInserted,
+          duplicatesSkipped,
+          failedCount,
+          failedSamples,
+          machineResults,
+        },
+        mappingSummary: {
+          status: 'AWAITING_CONFIRMATION',
+          totalEvaluated: mappingTotalEvaluated,
+          matchedCount: matchedScansCount,
+          newlyMatchedCount: newlyMatchedScansCount,
+          normalMappedCount,
+          historicalMappedCount,
+          historicalNewlyMatchedCount,
+          historicalEligibleRemainingCount: eligibleIdsForConfirm.length,
+          existingRawReprocessedCount,
+          existingRawInScopeCount,
+          unmatchedCount,
+          conflictCount: conflictScansCount,
+          batchesProcessed: mappingBatchesProcessed,
+          unmatchedReasons,
+          unmatchedSamples,
+          errorCode: null,
+          errorMessage: null,
+        },
+        attendanceProcessingSummary: {
+          status: 'SKIPPED',
+          dateFrom: effectiveProcessFrom,
+          dateTo: processTo,
+          totalProcessed: 0,
+          insertedCount: 0,
+          updatedCount: 0,
+          changedCount: 0,
+          unchangedCount: 0,
+          manualEditsPreservedCount: 0,
+          closedPeriodSkippedCount: 0,
+          closedPeriodsSkipped: [],
+          batchesTotal: 0,
+          batchesCompleted: 0,
+          batchesFailed: 0,
+          failedBatches: [],
+          errorCode: null,
+          errorMessage: 'รอเจ้าหน้าที่ยืนยันการจับคู่ข้อมูลย้อนหลังก่อนคำนวณเวลาปฏิบัติงาน',
+        },
+      };
     }
 
     // Stage 6: Unified Chunked Attendance Processing (skips duplicate mapping pass since Stage 5 already ran)
@@ -786,7 +1062,12 @@ export async function ingestSixFieldEventsBatch(
     totalEvaluated: mappingTotalEvaluated,
     matchedCount: matchedScansCount,
     newlyMatchedCount: newlyMatchedScansCount,
+    normalMappedCount,
+    historicalMappedCount,
+    historicalNewlyMatchedCount,
+    historicalEligibleRemainingCount,
     existingRawReprocessedCount,
+    existingRawInScopeCount,
     unmatchedCount,
     conflictCount: conflictScansCount,
     batchesProcessed: mappingBatchesProcessed,
@@ -819,18 +1100,28 @@ export async function ingestSixFieldEventsBatch(
   return {
     syncRunId,
     status: finalStatus,
+    requiresHistoricalConfirmation: false,
+    historicalMappingConfirmed:
+      options?.historicalMappingMode === 'AUTHORIZED_SCOPE' ||
+      (actorRoleUpper === 'ADMIN' && (isAllRecordsScope || isDateRangeScope)),
     totalRead: totalReadFromDevice,
     totalReadFromDevice,
+    totalRawInScope,
     matchedInRange,
     filteredOutCount,
     newInserted,
     duplicatesSkipped,
     existingRawReprocessedCount,
+    existingRawInScopeCount,
     failedCount,
     errorCount,
     failedSamples,
     matchedScansCount,
     newlyMatchedScansCount,
+    normalMappedCount,
+    historicalMappedCount,
+    historicalNewlyMatchedCount,
+    historicalEligibleRemainingCount,
     unmatchedCount,
     conflictScansCount,
     unmatchedReasons,
@@ -867,6 +1158,7 @@ export async function executeScannerReaderSync(options: {
   triggerMode: string;
   actorUsername: string;
   actorRole: string;
+  actorUserId?: number;
   machineNo?: number | null;
   requestId?: string;
   jobId?: string | null;
@@ -875,6 +1167,7 @@ export async function executeScannerReaderSync(options: {
   referenceDate?: Date;
   signal?: AbortSignal;
   heldSharedLockOwnerId?: string;
+  pauseIfHrHistoricalEligible?: boolean;
   onProgress?: (
     step: string,
     processed?: number,
@@ -1096,6 +1389,9 @@ export async function executeScannerReaderSync(options: {
         machineResults: contractPayload.machines,
         partialFailure: contractPayload.partialFailure,
         warningMessage: contractPayload.warningMessage,
+        actorRole: options.actorRole,
+        actorUserId: options.actorUserId,
+        pauseIfHrHistoricalEligible: options.pauseIfHrHistoricalEligible,
         onProgress: options.onProgress,
       }
     );
@@ -1131,11 +1427,13 @@ export async function executeScannerReaderSync(options: {
       actorRole: options.actorRole,
       ipAddress: options.ipAddress || '127.0.0.1',
       action:
-        result.status === 'FAILED'
-          ? 'SCANNER_SYNC_FAILED'
-          : result.status === 'PARTIAL_SUCCESS'
-            ? 'SCANNER_SYNC_PARTIAL_SUCCESS'
-            : 'SCANNER_SYNC_SUCCESS',
+        result.status === 'AWAITING_CONFIRMATION'
+          ? 'SCANNER_SYNC_AWAITING_HISTORICAL_CONFIRMATION'
+          : result.status === 'FAILED'
+            ? 'SCANNER_SYNC_FAILED'
+            : result.status === 'PARTIAL_SUCCESS'
+              ? 'SCANNER_SYNC_PARTIAL_SUCCESS'
+              : 'SCANNER_SYNC_SUCCESS',
       targetType: 'SCANNER',
       targetId: machineNo ? String(machineNo) : 'ALL',
       result: result.status === 'FAILED' ? 'FAILURE' : result.status,
@@ -1144,29 +1442,45 @@ export async function executeScannerReaderSync(options: {
           ? result.mappingSummary.errorCode || result.attendanceProcessingSummary.errorCode || 'PIPELINE_FAILED'
           : undefined,
       detail: {
+        actorUserId: options.actorUserId ?? null,
+        actorRole: options.actorRole,
+        actionType: 'SCANNER_SYNC',
         syncRunId: result.syncRunId,
         syncMode: result.syncMode,
         machineNo: machineNo ?? 'ALL',
+        dateFrom: resolvedRange.dateFrom,
+        dateTo: resolvedRange.dateTo,
         filterFromBkk: result.filterFromBkk,
         filterToBkk: result.filterToBkk,
-        status: result.status,
+        passwordReauthVerified: resolvedRange.canonicalImportType !== 'TODAY',
+        historicalMappingConfirmed: Boolean(result.historicalMappingConfirmed),
+        totalRawInScope: result.totalRawInScope,
         totalReadFromDevice: result.totalReadFromDevice,
+        newRawInserted: result.newInserted,
         newInserted: result.newInserted,
         duplicatesSkipped: result.duplicatesSkipped,
+        existingRawReprocessed: result.existingRawInScopeCount,
         existingRawReprocessedCount: result.existingRawReprocessedCount,
+        normalMappedCount: result.normalMappedCount,
+        historicalMappedCount: result.historicalMappedCount,
         matchedScansCount: result.matchedScansCount,
         unmatchedCount: result.unmatchedCount,
+        conflictCount: result.conflictScansCount,
+        attendanceProcessedCount: result.attendanceProcessingSummary.totalProcessed,
         attendanceCreatedCount: result.attendanceCreatedCount,
         attendanceUpdatedCount: result.attendanceUpdatedCount,
         manualEditsPreservedCount: result.manualEditsPreservedCount,
+        resultStatus: result.status,
+        status: result.status,
         errorCount: result.errorCount,
         durationMs: result.durationMs,
+        timestamp: new Date().toISOString(),
       },
     });
 
     recordScannerSyncCompletionForScheduler({
       finishedAtBkk: getCurrentBangkokDateParts().nowDateTimeBkk,
-      success: result.status === 'SUCCESS' || result.status === 'PARTIAL_SUCCESS',
+      success: result.status !== 'FAILED',
     });
 
     return result;
@@ -1313,10 +1627,12 @@ scannersRouter.get(
           previousYearMonth: staffWindow.previousYearMonth,
           earliestAllowedYmd: isAdmin ? null : staffWindow.earliestAllowedYmd,
           allowedYearMonths: isAdmin ? null : staffWindow.allowedYearMonths,
-          canDateRangeImport: isAdmin,
+          canDateRangeImport: isAdmin || req.user!.role === 'RESPONSIBLE_STAFF',
           canAllRecordsImport: isAdmin,
           canFullHistoricalImport: isAdmin,
           canAnyPastMonthImport: isAdmin,
+          canHistoricalMappingAuto: isAdmin,
+          requiresHistoricalConfirmationForHr: req.user!.role === 'RESPONSIBLE_STAFF',
           requiresPasswordConfirmationFor: [
             'DATE_RANGE',
             'ALL_RECORDS',
@@ -1832,7 +2148,8 @@ scannersRouter.post(
 
     // 2. บังคับตรวจสิทธิ์ตาม Role ฝั่ง Server (Asia/Bangkok) ก่อนเรียก EXE เสมอ (ป้องกัน UI Bypass)
     //    - TODAY: ADMIN และ RESPONSIBLE_STAFF
-    //    - DATE_RANGE / CUSTOM_RANGE / ALL_RECORDS / FULL_HISTORICAL / ALL: ADMIN เท่านั้น
+    //    - DATE_RANGE / CUSTOM_RANGE: ADMIN และ RESPONSIBLE_STAFF (ต้องยืนยันรหัสผ่าน + ยืนยัน Historical Confirmation Dialog สำหรับ HR)
+    //    - ALL_RECORDS / FULL_HISTORICAL / ALL: ADMIN เท่านั้น
     try {
       assertRoleAuthorizedForDateRange({
         role: req.user!.role,
@@ -1945,15 +2262,22 @@ scannersRouter.post(
     }
 
     try {
+      const pauseIfHrHistoricalEligible =
+        req.user!.role === 'RESPONSIBLE_STAFF' &&
+        (previewRange.canonicalImportType === 'DATE_RANGE' ||
+          previewRange.canonicalImportType === 'CUSTOM_RANGE');
+
       const result = await executeScannerReaderSync({
         triggerMode: 'MANUAL_EXE_SYNC',
         actorUsername: actor,
         actorRole: req.user!.role,
+        actorUserId: req.user!.id,
         machineNo,
         requestId: req.requestId,
         jobId: trackedJobId,
         ipAddress: req.ip || '127.0.0.1',
         rangeInput,
+        pauseIfHrHistoricalEligible,
         onProgress: (step, processed, total, stage) => {
           if (trackedJobId) {
             updateCentralJobStep(trackedJobId, {
@@ -1976,6 +2300,14 @@ scannersRouter.post(
               'PIPELINE_FAILED',
             errorMessage:
               result.warningMessage || 'การประมวลผลหลังดึงข้อมูลเครื่องสแกนไม่สำเร็จ',
+          });
+        } else if (result.status === 'AWAITING_CONFIRMATION') {
+          completeCentralJob(trackedJobId, {
+            status: 'SUCCESS',
+            currentStep: 'ดึงข้อมูลจากเครื่องสแกนเรียบร้อย รอเจ้าหน้าที่ยืนยันการจับคู่ข้อมูลย้อนหลัง',
+            processedCount: Number(result.matchedInRange ?? result.totalRead ?? 0),
+            totalCount: Number(result.totalReadFromDevice ?? result.totalRead ?? 0),
+            resultSummary: result as unknown as Record<string, unknown>,
           });
         } else {
           completeCentralJob(trackedJobId, {
@@ -2017,6 +2349,324 @@ scannersRouter.post(
         failClosed: true,
         requestId: req.requestId,
       });
+    }
+  }
+);
+
+scannersRouter.post(
+  '/scanners/sync/historical-confirm',
+  requireAuth,
+  requireRoles('ADMIN', 'RESPONSIBLE_STAFF'),
+  async (req, res, next) => {
+    const actionRaw = String(req.body?.action || '').trim().toUpperCase();
+    if (actionRaw !== 'CONFIRM' && actionRaw !== 'DECLINE') {
+      res.status(400).json({
+        error: 'VALIDATION_ERROR',
+        message: 'กรุณาระบุ action เป็น CONFIRM หรือ DECLINE',
+        requestId: req.requestId,
+      });
+      return;
+    }
+
+    const rawMachineNo = req.body?.machineNo;
+    const reqMachineNo =
+      rawMachineNo !== undefined && rawMachineNo !== null && String(rawMachineNo).trim() !== ''
+        ? Number(rawMachineNo)
+        : rawMachineNo === null
+          ? null
+          : undefined;
+    const reqDateFrom = req.body?.dateFrom ? String(req.body.dateFrom).trim() : undefined;
+    const reqDateTo = req.body?.dateTo ? String(req.body.dateTo).trim() : undefined;
+
+    let rec;
+    try {
+      rec = verifyAndAcquireHistoricalConfirmation({
+        confirmationToken: req.body?.confirmationToken,
+        operation: 'SCANNER_SYNC_HISTORICAL',
+        userId: req.user!.id,
+        username: req.user!.username,
+        role: req.user!.role,
+        action: actionRaw,
+        confirmedCheckbox: req.body?.confirmedCheckbox,
+        dateFrom: reqDateFrom,
+        dateTo: reqDateTo,
+        machineNo: reqMachineNo,
+      });
+    } catch (confErr: unknown) {
+      if (confErr instanceof HistoricalConfirmationError) {
+        await writeAuditLog({
+          requestId: req.requestId,
+          actorUsername: req.user!.username,
+          actorRole: req.user!.role,
+          ipAddress: req.ip || '127.0.0.1',
+          action: 'SCANNER_SYNC_HISTORICAL_CONFIRM_DENIED',
+          targetType: 'SCANNER',
+          targetId: reqMachineNo ? String(reqMachineNo) : 'ALL',
+          result: 'DENIED',
+          errorCode: confErr.code,
+          detail: {
+            actorUserId: req.user!.id,
+            actorRole: req.user!.role,
+            actionType: 'SCANNER_SYNC_HISTORICAL_CONFIRM',
+            requestedAction: actionRaw,
+            errorCode: confErr.code,
+            timestamp: new Date().toISOString(),
+          },
+        });
+        res.status(confErr.statusCode).json({
+          error: confErr.code,
+          message: confErr.message,
+          requestId: req.requestId,
+        });
+        return;
+      }
+      next(confErr);
+      return;
+    }
+
+    const startedAt = Date.now();
+    try {
+      const confirmAction = actionRaw === 'CONFIRM';
+      const mapStats = await resolveRawScanPersonnelMappings(
+        rec.effectiveProcessFrom,
+        rec.processTo,
+        {
+          machineNo: rec.machineNo,
+          batchSize: 500,
+          scopeDateFrom: rec.dateFrom,
+          scopeDateTo: rec.dateTo,
+          historicalMappingMode: confirmAction ? 'AUTHORIZED_SCOPE' : 'NONE',
+          historicalScopeDateFrom: rec.dateFrom,
+          historicalScopeDateTo: rec.dateTo,
+          historicalMachineNo: rec.machineNo,
+          historicalAllowedRawScanIds: confirmAction ? new Set(rec.eligibleRawScanIds) : undefined,
+          historicalActor: req.user!.username,
+        }
+      );
+
+      const attRes = await chunkedReprocessAttendanceRange({
+        dateFrom: rec.effectiveProcessFrom,
+        dateTo: rec.processTo,
+        machineNo: rec.machineNo,
+        actorUsername: req.user!.username,
+        actorRole: req.user!.role,
+        requestId: req.requestId,
+        ipAddress: req.ip || '127.0.0.1',
+        chunkDays: 14,
+        skipMappingResolution: true,
+      });
+
+      const finalStatus: 'SUCCESS' | 'PARTIAL_SUCCESS' | 'FAILED' =
+        attRes.status === 'FAILED'
+          ? 'FAILED'
+          : rec.scannerImportStatus === 'PARTIAL_SUCCESS' ||
+              attRes.status === 'PARTIAL_SUCCESS' ||
+              rec.failedCount > 0
+            ? 'PARTIAL_SUCCESS'
+            : 'SUCCESS';
+
+      const warningParts: string[] = [];
+      if (rec.warningMessage) warningParts.push(rec.warningMessage);
+      if (attRes.batchesFailed > 0) {
+        warningParts.push(
+          attRes.status === 'FAILED'
+            ? `การประมวลผลเวลาปฏิบัติงานล้มเหลว (${attRes.batchesFailed}/${attRes.batchesTotal} ช่วง)`
+            : `ประมวลผลเวลาปฏิบัติงานสำเร็จ ${attRes.batchesCompleted}/${attRes.batchesTotal} ช่วง`
+        );
+      }
+      const finalWarningMessage = warningParts.length > 0 ? warningParts.join(' · ') : null;
+      const runErrorCode =
+        attRes.batchesFailed > 0
+          ? attRes.failedBatches[0]?.errorCode ||
+            (attRes.status === 'FAILED' ? 'ATTENDANCE_PROCESSING_FAILED' : 'ATTENDANCE_BATCH_PARTIAL_FAILED')
+          : null;
+
+      if (rec.syncRunId) {
+        await dbExecute(
+          `UPDATE sync_runs
+           SET finished_at = CURRENT_TIMESTAMP, status = ?,
+               matched_scans_count = ?, unmatched_scans_count = ?, conflict_scans_count = ?,
+               attendance_created_count = ?, attendance_updated_count = ?,
+               error_code = ?, error_message = ?
+           WHERE id = ?`,
+          [
+            finalStatus,
+            mapStats.matchedCount,
+            mapStats.unmatchedCount,
+            mapStats.conflictCount,
+            attRes.insertedCount,
+            attRes.updatedCount,
+            runErrorCode,
+            finalWarningMessage,
+            rec.syncRunId,
+          ]
+        );
+      }
+
+      if (rec.machineNo) {
+        await dbExecute(
+          `UPDATE scanner_devices
+           SET last_sync_at = CURRENT_TIMESTAMP,
+               ${finalStatus === 'FAILED' ? '' : 'last_success_at = CURRENT_TIMESTAMP,'}
+               last_sync_status = ?, last_error_message = ?
+           WHERE machine_no = ?`,
+          [finalStatus, finalWarningMessage, rec.machineNo]
+        );
+      }
+
+      const scopeCntRows = await dbQuery<{ cnt: number }>(
+        `SELECT COUNT(*) AS cnt
+         FROM raw_scans
+         WHERE canonical_bkk_time >= ? AND canonical_bkk_time <= ?${rec.machineNo ? ' AND machine_no = ?' : ''}`,
+        rec.machineNo
+          ? [`${rec.dateFrom} 00:00:00`, `${rec.dateTo} 23:59:59`, rec.machineNo]
+          : [`${rec.dateFrom} 00:00:00`, `${rec.dateTo} 23:59:59`]
+      );
+      const totalRawInScope = Number(scopeCntRows[0]?.cnt ?? rec.existingRawInScopeCount + rec.newInserted);
+      const existingRawInScopeCount = Math.max(0, totalRawInScope - rec.newInserted);
+
+      completeHistoricalConfirmation(rec.challengeId);
+
+      const failedMachinesCount = rec.machineResults.filter(
+        (m) => String(m.status || '').toUpperCase() !== 'OK'
+      ).length;
+      const errorCount = rec.failedCount + failedMachinesCount + attRes.batchesFailed;
+      const totalDurationMs = rec.durationMs + Math.max(0, Date.now() - startedAt);
+
+      await writeAuditLog({
+        requestId: req.requestId,
+        actorUsername: req.user!.username,
+        actorRole: req.user!.role,
+        ipAddress: req.ip || '127.0.0.1',
+        action: confirmAction
+          ? 'SCANNER_SYNC_HISTORICAL_CONFIRMED'
+          : 'SCANNER_SYNC_HISTORICAL_DECLINED',
+        targetType: 'SCANNER',
+        targetId: rec.machineNo ? String(rec.machineNo) : 'ALL',
+        result: finalStatus === 'FAILED' ? 'FAILURE' : finalStatus,
+        errorCode: runErrorCode || undefined,
+        detail: {
+          actorUserId: req.user!.id,
+          actorRole: req.user!.role,
+          actionType: 'SCANNER_SYNC_HISTORICAL_CONFIRM',
+          syncRunId: rec.syncRunId,
+          syncMode: rec.syncMode,
+          machineNo: rec.machineNo ?? 'ALL',
+          dateFrom: rec.dateFrom,
+          dateTo: rec.dateTo,
+          passwordReauthVerified: true,
+          historicalMappingConfirmed: confirmAction,
+          totalRawInScope,
+          newRawInserted: rec.newInserted,
+          existingRawReprocessed: existingRawInScopeCount,
+          normalMappedCount: mapStats.normalMappedCount,
+          historicalMappedCount: mapStats.historicalMappedCount,
+          unmatchedCount: mapStats.unmatchedCount,
+          conflictCount: mapStats.conflictCount,
+          attendanceProcessedCount: attRes.totalProcessed,
+          manualEditsPreservedCount: attRes.manualEditsPreservedCount,
+          resultStatus: finalStatus,
+          timestamp: new Date().toISOString(),
+        },
+      });
+
+      res.json({
+        syncRunId: rec.syncRunId,
+        status: finalStatus,
+        requiresHistoricalConfirmation: false,
+        historicalMappingConfirmed: confirmAction,
+        hardwarePullExecuted: false,
+        totalRead: rec.totalReadFromDevice,
+        totalReadFromDevice: rec.totalReadFromDevice,
+        totalRawInScope,
+        matchedInRange: rec.matchedInRange,
+        filteredOutCount: rec.filteredOutCount,
+        newInserted: rec.newInserted,
+        duplicatesSkipped: rec.duplicatesSkipped,
+        existingRawReprocessedCount: mapStats.existingUnmappedReprocessed,
+        existingRawInScopeCount,
+        failedCount: rec.failedCount,
+        errorCount,
+        failedSamples: rec.failedSamples,
+        matchedScansCount: mapStats.matchedCount,
+        newlyMatchedScansCount: mapStats.newlyMatched,
+        normalMappedCount: mapStats.normalMappedCount,
+        historicalMappedCount: mapStats.historicalMappedCount,
+        historicalNewlyMatchedCount: mapStats.historicalNewlyMatchedCount,
+        historicalEligibleRemainingCount: mapStats.historicalEligibleRemainingCount,
+        unmatchedCount: mapStats.unmatchedCount,
+        conflictScansCount: mapStats.conflictCount,
+        unmatchedReasons: mapStats.unmatchedReasons,
+        unmatchedSamples: mapStats.unmatchedSamples,
+        attendanceCreatedCount: attRes.insertedCount,
+        attendanceUpdatedCount: attRes.updatedCount,
+        manualEditsPreservedCount: attRes.manualEditsPreservedCount,
+        durationMs: totalDurationMs,
+        affectedDates: rec.affectedDates,
+        syncMode: rec.syncMode,
+        canonicalImportType: rec.canonicalImportType,
+        yearMonth: rec.yearMonth,
+        filterFromBkk: rec.filterFromBkk,
+        filterToBkk: rec.filterToBkk,
+        filterStrategy: rec.filterStrategy,
+        filterModeNotice: rec.filterModeNotice,
+        exeLimitationWarning: rec.exeLimitationWarning,
+        exeDaysArgUsed: rec.exeDaysArgUsed,
+        machineResults: rec.machineResults,
+        warningMessage: finalWarningMessage,
+        scannerImportSummary: {
+          status: rec.scannerImportStatus,
+          totalReadFromDevice: rec.totalReadFromDevice,
+          matchedInRange: rec.matchedInRange,
+          filteredOutCount: rec.filteredOutCount,
+          newInserted: rec.newInserted,
+          duplicatesSkipped: rec.duplicatesSkipped,
+          failedCount: rec.failedCount,
+          failedSamples: rec.failedSamples,
+          machineResults: rec.machineResults,
+        },
+        mappingSummary: {
+          status: 'SUCCESS',
+          totalEvaluated: mapStats.totalEvaluated,
+          matchedCount: mapStats.matchedCount,
+          newlyMatchedCount: mapStats.newlyMatched,
+          normalMappedCount: mapStats.normalMappedCount,
+          historicalMappedCount: mapStats.historicalMappedCount,
+          historicalNewlyMatchedCount: mapStats.historicalNewlyMatchedCount,
+          historicalEligibleRemainingCount: mapStats.historicalEligibleRemainingCount,
+          existingRawReprocessedCount: mapStats.existingUnmappedReprocessed,
+          existingRawInScopeCount,
+          unmatchedCount: mapStats.unmatchedCount,
+          conflictCount: mapStats.conflictCount,
+          batchesProcessed: mapStats.batchesProcessed,
+          unmatchedReasons: mapStats.unmatchedReasons,
+          unmatchedSamples: mapStats.unmatchedSamples,
+          errorCode: null,
+          errorMessage: null,
+        },
+        attendanceProcessingSummary: {
+          status: attRes.status,
+          dateFrom: rec.effectiveProcessFrom,
+          dateTo: rec.processTo,
+          totalProcessed: attRes.totalProcessed,
+          insertedCount: attRes.insertedCount,
+          updatedCount: attRes.updatedCount,
+          changedCount: attRes.changedCount,
+          unchangedCount: attRes.unchangedCount,
+          manualEditsPreservedCount: attRes.manualEditsPreservedCount,
+          closedPeriodSkippedCount: attRes.closedPeriodSkippedCount,
+          closedPeriodsSkipped: attRes.closedPeriodsSkipped,
+          batchesTotal: attRes.batchesTotal,
+          batchesCompleted: attRes.batchesCompleted,
+          batchesFailed: attRes.batchesFailed,
+          failedBatches: attRes.failedBatches,
+          errorCode: runErrorCode,
+          errorMessage: finalWarningMessage,
+        },
+      });
+    } catch (err) {
+      releaseHistoricalConfirmationOnError(rec.challengeId);
+      next(err);
     }
   }
 );
@@ -2294,7 +2944,7 @@ scannersRouter.get(
             return {
               ...it,
               unmatched_reason_code: 'BEFORE_EFFECTIVE_FROM',
-              unmatched_reason_thai: `สแกนเกิดก่อนวันที่มีผลของรหัสสแกน (${c.full_name} · มีผลตั้งแต่ ${effFrom} — สามารถเปิดโหมดขึ้นระบบครั้งแรกเพื่อจับคู่ย้อนหลังได้)`,
+              unmatched_reason_thai: `สแกนเกิดก่อนวันที่มีผลของรหัสสแกน (${c.full_name} · มีผลตั้งแต่ ${effFrom} — สามารถใช้การดึงข้อมูลเลือกช่วงวันที่ (DATE_RANGE) หรือประมวลผลข้อมูลเดิมเพื่อขอจับคู่ข้อมูลย้อนหลังตามสิทธิ์)`,
               candidate_person_id: c.person_id,
               candidate_full_name: c.full_name,
               candidate_effective_from: effFrom,

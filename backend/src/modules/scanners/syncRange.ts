@@ -163,11 +163,12 @@ export function getResponsibleStaffMonthWindow(referenceDate?: Date): Responsibl
 
 /**
  * บังคับตรวจสิทธิ์ตาม Role และกรอบเวลาฝั่ง Server (Asia/Bangkok)
- * - สำหรับ context = 'SCANNER_SYNC' (POST /scanners/sync):
- *   - TODAY: ADMIN และ RESPONSIBLE_STAFF
- *   - DATE_RANGE / CUSTOM_RANGE: ADMIN เท่านั้น (ป้องกัน Bypass โหมดเลือกช่วงวันที่)
+ * - สำหรับ context = 'SCANNER_SYNC' (POST /scanners/sync) และ 'EXISTING_RAW_REPROCESS':
+ *   - TODAY: ADMIN และ RESPONSIBLE_STAFF (ไม่ต้องยืนยันรหัสผ่าน)
+ *   - DATE_RANGE / CUSTOM_RANGE: ADMIN (Historical Mapping อัตโนมัติ) และ RESPONSIBLE_STAFF (ต้องยืนยันรหัสผ่าน + ยืนยัน Historical Confirmation Dialog หากพบข้อมูลก่อน effective_from)
  *   - ALL_RECORDS / FULL_HISTORICAL / ALL / ALL_SUPPORTED: ADMIN เท่านั้น
- * - สำหรับ Attendance Reprocess / Resolve Unmatched:
+ *   - GENERAL_USER: ห้ามทุกโหมด (403)
+ * - สำหรับ Attendance Reprocess / Resolve Unmatched ('ATTENDANCE_REPROCESS'):
  *   - คงนโยบายให้ RESPONSIBLE_STAFF ทำงานได้เฉพาะเดือนปัจจุบันและเดือนก่อนหน้า 1 เดือนปฏิทิน
  */
 export function assertRoleAuthorizedForDateRange(params: {
@@ -177,7 +178,7 @@ export function assertRoleAuthorizedForDateRange(params: {
   dateFrom?: string | null;
   dateTo?: string | null;
   referenceDate?: Date;
-  context?: 'SCANNER_SYNC' | 'ATTENDANCE_REPROCESS';
+  context?: 'SCANNER_SYNC' | 'ATTENDANCE_REPROCESS' | 'EXISTING_RAW_REPROCESS';
 }): ResponsibleStaffMonthWindow {
   const role = String(params.role || '').trim().toUpperCase();
   const window = getResponsibleStaffMonthWindow(params.referenceDate);
@@ -203,23 +204,29 @@ export function assertRoleAuthorizedForDateRange(params: {
   ) {
     throw new ScannerSyncRangeError(
       'FULL_HISTORICAL_ADMIN_ONLY',
-      'โหมดดึงข้อมูลทั้งหมด (ALL_RECORDS / Full Historical) อนุญาตเฉพาะผู้ดูแลระบบ (ADMIN) เท่านั้น สิทธิ์เจ้าหน้าที่ผู้รับผิดชอบสามารถดึงข้อมูลจากเครื่องสแกนได้เฉพาะโหมดวันนี้ (TODAY)',
+      'โหมดดึงข้อมูลทั้งหมด (ALL_RECORDS / Full Historical) อนุญาตเฉพาะผู้ดูแลระบบ (ADMIN) เท่านั้น สิทธิ์เจ้าหน้าที่ผู้รับผิดชอบสามารถดำเนินการได้เฉพาะโหมดวันนี้ (TODAY) และโหมดเลือกช่วงวันที่ (DATE_RANGE)',
       403
     );
   }
 
+  // MASTER HOTFIX #11.2: เจ้าหน้าที่ผู้รับผิดชอบ (RESPONSIBLE_STAFF / HR) ได้รับอนุญาตให้ใช้ DATE_RANGE / CUSTOM_RANGE
+  // ทั้งใน Scanner Sync (POST /scanners/sync) และ Existing RAW Reprocessing โดยต้องยืนยันรหัสผ่านและยืนยัน Historical Confirmation Dialog
   if (
-    normalizedMode === 'DATE_RANGE' ||
-    (normalizedMode === 'CUSTOM_RANGE' && params.context === 'SCANNER_SYNC')
+    (normalizedMode === 'DATE_RANGE' || normalizedMode === 'CUSTOM_RANGE') &&
+    (params.context === 'SCANNER_SYNC' || params.context === 'EXISTING_RAW_REPROCESS')
   ) {
+    return window;
+  }
+
+  if (normalizedMode === 'DATE_RANGE') {
     throw new ScannerSyncRangeError(
       'DATE_RANGE_ADMIN_ONLY',
-      'โหมดเลือกช่วงวันที่ (DATE_RANGE) สำหรับดึงข้อมูลจากเครื่องสแกนอนุญาตเฉพาะผู้ดูแลระบบ (ADMIN) เท่านั้น สิทธิ์เจ้าหน้าที่ผู้รับผิดชอบสามารถดึงข้อมูลจากเครื่องสแกนได้เฉพาะโหมดวันนี้ (TODAY)',
+      'โหมดเลือกช่วงวันที่ (DATE_RANGE) บนบริบทนี้อนุญาตเฉพาะผู้ดูแลระบบ (ADMIN) เท่านั้น',
       403
     );
   }
 
-  if (normalizedMode === 'THIS_MONTH' || normalizedMode === 'PREVIOUS_MONTH') {
+  if (normalizedMode === 'TODAY' || normalizedMode === 'THIS_MONTH' || normalizedMode === 'PREVIOUS_MONTH') {
     return window;
   }
 

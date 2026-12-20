@@ -1022,7 +1022,7 @@ export function PersonnelView({
                     </StatusBadge>
                   </div>
                   <h2 className="text-[15.5px] font-bold text-[var(--iw-text)]">
-                    จับคู่ข้อมูลสแกนย้อนหลังสำหรับบุคลากรที่มีวันเริ่มต้นมีผล (effective_from) หลังวันสแกนจริง
+                    ปรับวันที่มีผลเริ่มต้น (effective_from) สำหรับช่วงขึ้นระบบครั้งแรก
                   </h2>
                   <p className="text-[13px] text-[var(--iw-text-muted)]">
                     พบข้อมูลสแกนค้างก่อนวันที่มีผลเริ่มต้น{' '}
@@ -1033,7 +1033,8 @@ export function PersonnelView({
                     {goLiveStatus.earliestUnmatchedDate
                       ? ` · สแกนย้อนหลังเก่าสุดวันที่ ${formatThaiDate(goLiveStatus.earliestUnmatchedDate)}`
                       : ''}{' '}
-                    — ระบบจะตรวจสอบรหัสซ้ำซ้อน เก็บค่าเดิมไว้ในประวัติ และคำนวณเวลาปฏิบัติงานใหม่โดยไม่แก้ไข raw_scans
+                    — ใช้เฉพาะการตั้งค่าขึ้นระบบครั้งแรก หากต้องการจับคู่ข้อมูลสแกนย้อนหลังแบบเลือกช่วงวันที่โดยไม่แก้ effective_from สามารถใช้โหมด{' '}
+                    <strong className="text-[var(--iw-primary-deep)]">เลือกช่วงวันที่ (DATE_RANGE)</strong> ในหน้าดึงข้อมูลเครื่องสแกนหรือประมวลผลข้อมูลเดิมได้ทันที
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 shrink-0">

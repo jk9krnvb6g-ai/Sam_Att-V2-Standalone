@@ -56,12 +56,18 @@ export interface ReprocessOptions {
   dateFrom: string; // YYYY-MM-DD
   dateTo: string;   // YYYY-MM-DD
   personId?: string;
+  machineNo?: number | null;
   referenceNowBkk?: string; // YYYY-MM-DD HH:mm:ss (defaults to current Asia/Bangkok time)
   actorUsername: string;
   actorRole?: string;
   requestId?: string;
   ipAddress?: string;
   skipMappingResolution?: boolean;
+  historicalMappingMode?: 'NONE' | 'AUTHORIZED_SCOPE';
+  historicalScopeDateFrom?: string | null;
+  historicalScopeDateTo?: string | null;
+  historicalMachineNo?: number | null;
+  historicalAllowedRawScanIds?: Set<number>;
 }
 
 export interface CalculatedShiftAttendance {
@@ -184,16 +190,53 @@ export interface UnmatchedScanSample {
   reasonThai: string;
 }
 
+export const HISTORICAL_AUTHORIZED_NOTE_PREFIX = '[HISTORICAL_AUTHORIZED]';
+
+export interface PersonnelMappingGuardRow {
+  person_id: string;
+  fingle_id: string | null;
+  is_active: number;
+  mapping_status: string;
+}
+
 export interface MappingResolutionStats {
   totalEvaluated: number;
   newlyMatched: number;
   existingUnmappedReprocessed: number;
   matchedCount: number;
+  normalMappedCount: number;
+  historicalMappedCount: number;
+  historicalNewlyMatchedCount: number;
+  historicalEligibleRemainingCount: number;
+  historicalEligibleRawScanIds: number[];
   unmatchedCount: number;
   conflictCount: number;
   batchesProcessed: number;
   unmatchedReasons: UnmatchedReasonBreakdown;
   unmatchedSamples: UnmatchedScanSample[];
+}
+
+export interface HistoricalScopeInspectionResult {
+  dateFrom: string;
+  dateTo: string;
+  machineNo: number | null;
+  totalRawInScope: number;
+  existingRawInScopeCount: number;
+  alreadyMappedCount: number;
+  normalEligibleCount: number;
+  historicalEligibleCount: number;
+  historicalEligibleRawScanIds: number[];
+  historicalEligibleSamples: Array<{
+    personId: string;
+    fingleId: string;
+    scanDate: string;
+    effectiveFrom: string;
+  }>;
+  unmatchedCount: number;
+  conflictCount: number;
+  unmatchedReasons: UnmatchedReasonBreakdown;
+  protectedAttendanceCount: number;
+  closedPeriods: string[];
 }
 
 function evaluateScanMappingAgainstRows(
@@ -274,6 +317,141 @@ function evaluateScanMappingAgainstRows(
   };
 }
 
+function buildHistoricalAuthorizedRuleNote(params: {
+  enrollNumber: string;
+  effectiveFrom: string;
+  scopeFrom?: string | null;
+  scopeTo?: string | null;
+  actor?: string | null;
+}): string {
+  const scopeLabel =
+    params.scopeFrom && params.scopeTo
+      ? `${params.scopeFrom}..${params.scopeTo}`
+      : 'AUTHORIZED_SCOPE';
+  const raw = `${HISTORICAL_AUTHORIZED_NOTE_PREFIX} Historical scan matched for FINGLE_ID ${params.enrollNumber} (effective_from=${params.effectiveFrom}, scope=${scopeLabel}, by=${params.actor || 'SYSTEM'})`;
+  return raw.length > 480 ? raw.slice(0, 480) : raw;
+}
+
+function evaluateHistoricalMappingEligibility(params: {
+  enrollNumber: string;
+  scanDateYmd: string;
+  enrollRows: NormalizedFingerprintMappingRow[];
+  personnelById: Map<string, PersonnelMappingGuardRow>;
+  personIdsByFingleId: Map<string, Set<string>>;
+  normalOutcome: ReturnType<typeof evaluateScanMappingAgainstRows>;
+}): {
+  eligible: boolean;
+  personId: string | null;
+  effectiveFrom: string | null;
+  blockingReasonCode: UnmatchedReasonCode | null;
+} {
+  const { enrollNumber, scanDateYmd, enrollRows, personnelById, personIdsByFingleId, normalOutcome } = params;
+  const trimmedEnroll = String(enrollNumber || '').trim();
+
+  if (normalOutcome.state !== 'UNMATCHED' || normalOutcome.reasonCode !== 'BEFORE_EFFECTIVE_FROM') {
+    return {
+      eligible: false,
+      personId: null,
+      effectiveFrom: null,
+      blockingReasonCode: normalOutcome.reasonCode,
+    };
+  }
+
+  if (enrollRows.length === 0) {
+    return { eligible: false, personId: null, effectiveFrom: null, blockingReasonCode: 'NO_FINGERPRINT_MAPPING' };
+  }
+
+  // Must map cleanly to ONE unique person_id with zero conflicts
+  const distinctPersonIds = new Set(enrollRows.map((r) => r.person_id).filter(Boolean));
+  if (distinctPersonIds.size !== 1) {
+    return { eligible: false, personId: null, effectiveFrom: null, blockingReasonCode: 'DUPLICATE_CONFLICT' };
+  }
+
+  if (enrollRows.some((r) => r.conflict_state !== 'NONE')) {
+    return { eligible: false, personId: null, effectiveFrom: null, blockingReasonCode: 'DUPLICATE_CONFLICT' };
+  }
+
+  const candidatePersonId = Array.from(distinctPersonIds)[0];
+
+  // Cross-check personnel table so no other person currently holds the same FINGLE_ID
+  const holders = personIdsByFingleId.get(trimmedEnroll);
+  if (holders) {
+    for (const holderPid of holders) {
+      if (holderPid !== candidatePersonId) {
+        return { eligible: false, personId: null, effectiveFrom: null, blockingReasonCode: 'DUPLICATE_CONFLICT' };
+      }
+    }
+  }
+
+  const personRow = personnelById.get(candidatePersonId);
+  if (!personRow) {
+    return { eligible: false, personId: null, effectiveFrom: null, blockingReasonCode: 'NO_FINGERPRINT_MAPPING' };
+  }
+  if (String(personRow.mapping_status || '').trim().toUpperCase() === 'DUPLICATE_FINGLE_ID') {
+    return { eligible: false, personId: null, effectiveFrom: null, blockingReasonCode: 'DUPLICATE_CONFLICT' };
+  }
+
+  // Never bypass AFTER_EFFECTIVE_TO or inactive/resigned personnel without valid effective_to coverage
+  const hasEndedBeforeScan = enrollRows.some((r) => Boolean(r.effective_to && scanDateYmd > r.effective_to));
+  if (hasEndedBeforeScan) {
+    return { eligible: false, personId: null, effectiveFrom: null, blockingReasonCode: 'AFTER_EFFECTIVE_TO' };
+  }
+  if (Number(personRow.is_active) === 0) {
+    const hasCoveringEffectiveTo = enrollRows.some((r) => Boolean(r.effective_to && scanDateYmd <= r.effective_to));
+    if (!hasCoveringEffectiveTo) {
+      return { eligible: false, personId: null, effectiveFrom: null, blockingReasonCode: 'AFTER_EFFECTIVE_TO' };
+    }
+  }
+
+  const earliestFrom = enrollRows
+    .map((r) => r.effective_from)
+    .filter(Boolean)
+    .sort()[0] || null;
+
+  return {
+    eligible: true,
+    personId: candidatePersonId,
+    effectiveFrom: earliestFrom,
+    blockingReasonCode: null,
+  };
+}
+
+async function loadPersonnelMappingGuards(): Promise<{
+  personnelById: Map<string, PersonnelMappingGuardRow>;
+  personIdsByFingleId: Map<string, Set<string>>;
+}> {
+  const rows = await dbQuery<{
+    person_id: string;
+    fingle_id: string | null;
+    is_active: number;
+    mapping_status: string;
+  }>('SELECT person_id, fingle_id, is_active, mapping_status FROM personnel');
+
+  const personnelById = new Map<string, PersonnelMappingGuardRow>();
+  const personIdsByFingleId = new Map<string, Set<string>>();
+
+  for (const r of rows) {
+    const pid = String(r.person_id ?? '').trim();
+    if (!pid) continue;
+    const fingle = r.fingle_id !== null && r.fingle_id !== undefined && String(r.fingle_id).trim() !== ''
+      ? String(r.fingle_id).trim()
+      : null;
+    personnelById.set(pid, {
+      person_id: pid,
+      fingle_id: fingle,
+      is_active: Number(r.is_active ?? 1),
+      mapping_status: String(r.mapping_status || 'VALID').trim(),
+    });
+    if (fingle) {
+      const set = personIdsByFingleId.get(fingle) || new Set<string>();
+      set.add(pid);
+      personIdsByFingleId.set(fingle, set);
+    }
+  }
+
+  return { personnelById, personIdsByFingleId };
+}
+
 async function loadNormalizedFingerprintMappings(): Promise<NormalizedFingerprintMappingRow[]> {
   const rawMappings = await dbQuery<{
     id?: number;
@@ -300,22 +478,218 @@ async function loadNormalizedFingerprintMappings(): Promise<NormalizedFingerprin
 }
 
 /**
+ * ตรวจสอบขอบเขตข้อมูลสแกนย้อนหลังแบบอ่านอย่างเดียว (Read-Only สำหรับ Preview & HR Confirmation Dialog)
+ * - ใช้ Logic เดียวกับ Unified Mapping Engine ทุกประการ
+ * - ไม่แก้ไข raw_scans, raw_scan_mappings หรือ fingerprint_mappings
+ */
+export async function inspectHistoricalMappingScope(params: {
+  dateFrom: string;
+  dateTo: string;
+  machineNo?: number | null;
+  personId?: string;
+}): Promise<HistoricalScopeInspectionResult> {
+  const normFrom = normalizeWorkDateString(params.dateFrom);
+  const normTo = normalizeWorkDateString(params.dateTo);
+  const machineNo = params.machineNo ?? null;
+
+  const normalizedMappings = await loadNormalizedFingerprintMappings();
+  const mappingsByEnroll = new Map<string, NormalizedFingerprintMappingRow[]>();
+  for (const m of normalizedMappings) {
+    const list = mappingsByEnroll.get(m.fingle_id) || [];
+    list.push(m);
+    mappingsByEnroll.set(m.fingle_id, list);
+  }
+  const { personnelById, personIdsByFingleId } = await loadPersonnelMappingGuards();
+
+  const scanSqlParams: unknown[] = [`${normFrom} 00:00:00`, `${normTo} 23:59:59`];
+  let machineClause = '';
+  if (machineNo !== null) {
+    machineClause = ' AND rs.machine_no = ?';
+    scanSqlParams.push(machineNo);
+  }
+  const personEnrollFilter = params.personId
+    ? personnelById.get(String(params.personId).trim())?.fingle_id || null
+    : null;
+  let enrollClause = '';
+  if (personEnrollFilter) {
+    enrollClause = ' AND TRIM(rs.enroll_number) = ?';
+    scanSqlParams.push(personEnrollFilter);
+  }
+
+  const scans = await dbQuery<{
+    id: number;
+    machine_no: number;
+    enroll_number: string;
+    canonical_bkk_time: unknown;
+    matched_person_id: string | null;
+    mapping_state: string | null;
+    mapping_rule_note: string | null;
+  }>(
+    `SELECT rs.id, rs.machine_no, rs.enroll_number, rs.canonical_bkk_time,
+            rsm.matched_person_id, rsm.mapping_state, rsm.mapping_rule_note
+     FROM raw_scans rs
+     LEFT JOIN raw_scan_mappings rsm ON rsm.raw_scan_id = rs.id
+     WHERE rs.canonical_bkk_time >= ? AND rs.canonical_bkk_time <= ?${machineClause}${enrollClause}
+     ORDER BY rs.canonical_bkk_time ASC, rs.id ASC`,
+    scanSqlParams
+  );
+
+  let alreadyMappedCount = 0;
+  let normalEligibleCount = 0;
+  let historicalEligibleCount = 0;
+  let unmatchedCount = 0;
+  let conflictCount = 0;
+  const historicalEligibleRawScanIds: number[] = [];
+  const historicalEligibleSamples: Array<{
+    personId: string;
+    fingleId: string;
+    scanDate: string;
+    effectiveFrom: string;
+  }> = [];
+  const sampleKeys = new Set<string>();
+  const unmatchedReasons: UnmatchedReasonBreakdown = {
+    NO_FINGERPRINT_MAPPING: 0,
+    BEFORE_EFFECTIVE_FROM: 0,
+    AFTER_EFFECTIVE_TO: 0,
+    DUPLICATE_CONFLICT: 0,
+  };
+
+  for (const s of scans) {
+    const scanId = Number(s.id);
+    const scanDate = normalizeBkkTimestamp(s.canonical_bkk_time).slice(0, 10);
+    const trimmedEnroll = String(s.enroll_number || '').trim();
+    const enrollRows = mappingsByEnroll.get(trimmedEnroll) || [];
+    const normalOutcome = evaluateScanMappingAgainstRows(trimmedEnroll, scanDate, enrollRows);
+    const alreadyHistoricalAuthorized =
+      s.mapping_state === 'MATCHED' &&
+      Boolean(s.matched_person_id) &&
+      String(s.mapping_rule_note || '').startsWith(HISTORICAL_AUTHORIZED_NOTE_PREFIX);
+
+    if (normalOutcome.state === 'MATCHED' && normalOutcome.personId) {
+      normalEligibleCount++;
+      if (s.mapping_state === 'MATCHED' && s.matched_person_id) {
+        alreadyMappedCount++;
+      }
+      continue;
+    }
+
+    if (normalOutcome.reasonCode === 'BEFORE_EFFECTIVE_FROM') {
+      const eligibility = evaluateHistoricalMappingEligibility({
+        enrollNumber: trimmedEnroll,
+        scanDateYmd: scanDate,
+        enrollRows,
+        personnelById,
+        personIdsByFingleId,
+        normalOutcome,
+      });
+
+      if (alreadyHistoricalAuthorized && eligibility.eligible && String(s.matched_person_id).trim() === eligibility.personId) {
+        alreadyMappedCount++;
+        continue;
+      }
+
+      if (eligibility.eligible && eligibility.personId) {
+        historicalEligibleCount++;
+        historicalEligibleRawScanIds.push(scanId);
+        unmatchedReasons.BEFORE_EFFECTIVE_FROM++;
+        const sk = `${eligibility.personId}:${trimmedEnroll}`;
+        if (historicalEligibleSamples.length < 10 && !sampleKeys.has(sk)) {
+          sampleKeys.add(sk);
+          historicalEligibleSamples.push({
+            personId: eligibility.personId,
+            fingleId: trimmedEnroll,
+            scanDate,
+            effectiveFrom: eligibility.effectiveFrom || '-',
+          });
+        }
+      } else {
+        const blockReason = eligibility.blockingReasonCode || 'DUPLICATE_CONFLICT';
+        if (blockReason === 'DUPLICATE_CONFLICT') {
+          conflictCount++;
+        } else {
+          unmatchedCount++;
+        }
+        unmatchedReasons[blockReason]++;
+      }
+      continue;
+    }
+
+    if (normalOutcome.state === 'CONFLICT') {
+      conflictCount++;
+      unmatchedReasons.DUPLICATE_CONFLICT++;
+    } else {
+      unmatchedCount++;
+      if (normalOutcome.reasonCode) {
+        unmatchedReasons[normalOutcome.reasonCode]++;
+      }
+    }
+  }
+
+  // Count protected attendance rows (VERIFIED_APPROVED / REVIEWED / NEEDS_RE_REVIEW / locked / noted)
+  const attParams: unknown[] = [normFrom, normTo];
+  let attPersonClause = '';
+  if (params.personId) {
+    attPersonClause = ' AND a.person_id = ?';
+    attParams.push(String(params.personId).trim());
+  }
+  const protectedRows = await dbQuery<{ cnt: number }>(
+    `SELECT COUNT(*) AS cnt
+     FROM attendance a
+     WHERE a.work_date >= ? AND a.work_date <= ?${attPersonClause}
+       AND (
+         a.review_status IN ('REVIEWED', 'VERIFIED_APPROVED', 'NEEDS_RE_REVIEW')
+         OR COALESCE(a.is_locked_period, 0) = 1
+         OR EXISTS (SELECT 1 FROM attendance_notes n WHERE n.attendance_id = a.id)
+         OR EXISTS (SELECT 1 FROM hr_review_history h WHERE h.attendance_id = a.id)
+       )`,
+    attParams
+  );
+  const protectedAttendanceCount = Number(protectedRows[0]?.cnt ?? 0);
+  const closedPeriods = await findClosedPeriodsInRange(normFrom, normTo);
+
+  return {
+    dateFrom: normFrom,
+    dateTo: normTo,
+    machineNo,
+    totalRawInScope: scans.length,
+    existingRawInScopeCount: scans.length,
+    alreadyMappedCount,
+    normalEligibleCount,
+    historicalEligibleCount,
+    historicalEligibleRawScanIds,
+    historicalEligibleSamples,
+    unmatchedCount,
+    conflictCount,
+    unmatchedReasons,
+    protectedAttendanceCount,
+    closedPeriods,
+  };
+}
+
+/**
  * จับคู่ข้อมูลสแกนดิบ (raw_scans) เข้ากับบุคลากรผ่านตาราง fingerprint_mappings ตามช่วงวันที่ที่มีผล
- * กฎสำคัญ (MASTER HOTFIX #11):
+ * กฎสำคัญ (MASTER HOTFIX #11 & #11.2):
  * - ห้ามแก้ไขตาราง raw_scans เด็ดขาด บันทึกผลการจับคู่ลง raw_scan_mappings เท่านั้น
- * - ประมวลผลแบบ Keyset Batch (ค่าเริ่มต้น 500 รายการ/Batch) เพื่อควบคุมหน่วยความจำแม้ดึงข้อมูลหลายปี
- * - ประเมิน RAW เก่าที่ยังไม่ Map ครบทุกรายการในขอบเขต ไม่ข้ามเพียงเพราะ RAW มีอยู่ในฐานข้อมูลแล้ว
- * - ไม่เดาข้อมูลบุคลากร และแยก Unmapped พร้อมระบุเหตุผลชัดเจน (NO_FINGERPRINT_MAPPING / BEFORE_EFFECTIVE_FROM / AFTER_EFFECTIVE_TO / DUPLICATE_CONFLICT)
+ * - ห้ามแก้ไข effective_from / effective_to ใน fingerprint_mappings
+ * - โหมดปกติ (NONE): คงการคุ้มครอง [HISTORICAL_AUTHORIZED] ที่เคยอนุญาตไว้แล้วหากยังไม่เกิดความขัดแย้งหรือ AFTER_EFFECTIVE_TO
+ * - โหมด Historical (AUTHORIZED_SCOPE): จับคู่ BEFORE_EFFECTIVE_FROM เฉพาะในขอบเขต job/date/machine/ID ที่ได้รับสิทธิ์เท่านั้น
  */
 export async function resolveRawScanPersonnelMappings(
   dateFrom: string,
   dateTo: string,
   options?: {
     fingleId?: string;
+    machineNo?: number | null;
     batchSize?: number;
     excludeRawScanIdsFromExistingCount?: Set<number>;
     scopeDateFrom?: string;
     scopeDateTo?: string;
+    historicalMappingMode?: 'NONE' | 'AUTHORIZED_SCOPE';
+    historicalScopeDateFrom?: string | null;
+    historicalScopeDateTo?: string | null;
+    historicalMachineNo?: number | null;
+    historicalAllowedRawScanIds?: Set<number>;
+    historicalActor?: string;
     onBatchProgress?: (processed: number, batchIndex: number) => void;
   }
 ): Promise<MappingResolutionStats> {
@@ -325,6 +699,15 @@ export async function resolveRawScanPersonnelMappings(
   const extendedEnd = addDaysYmd(normTo, 2);
   const scopeFrom = options?.scopeDateFrom ? normalizeWorkDateString(options.scopeDateFrom) : null;
   const scopeTo = options?.scopeDateTo ? normalizeWorkDateString(options.scopeDateTo) : null;
+  const reportMachineNo = options?.machineNo ?? null;
+  const historicalMode = options?.historicalMappingMode ?? 'NONE';
+  const histFrom = options?.historicalScopeDateFrom
+    ? normalizeWorkDateString(options.historicalScopeDateFrom)
+    : scopeFrom || normFrom;
+  const histTo = options?.historicalScopeDateTo
+    ? normalizeWorkDateString(options.historicalScopeDateTo)
+    : scopeTo || normTo;
+  const histMachineNo = options?.historicalMachineNo ?? null;
   const batchSize = Math.max(50, Math.min(2000, Math.floor(options?.batchSize || 500)));
 
   const normalizedMappings = await loadNormalizedFingerprintMappings();
@@ -334,11 +717,17 @@ export async function resolveRawScanPersonnelMappings(
     list.push(m);
     mappingsByEnroll.set(m.fingle_id, list);
   }
+  const { personnelById, personIdsByFingleId } = await loadPersonnelMappingGuards();
 
   let totalEvaluated = 0;
   let newlyMatched = 0;
   let existingUnmappedReprocessed = 0;
   let matchedCount = 0;
+  let normalMappedCount = 0;
+  let historicalMappedCount = 0;
+  let historicalNewlyMatchedCount = 0;
+  let historicalEligibleRemainingCount = 0;
+  const historicalEligibleRawScanIds: number[] = [];
   let unmatchedCount = 0;
   let conflictCount = 0;
   let batchesProcessed = 0;
@@ -394,6 +783,7 @@ export async function resolveRawScanPersonnelMappings(
     const scans = await dbQuery<{
       id: number;
       event_dedup_key: string;
+      machine_no: number;
       enroll_number: string;
       canonical_bkk_time: unknown;
       rsm_raw_scan_id: number | null;
@@ -401,7 +791,7 @@ export async function resolveRawScanPersonnelMappings(
       mapping_state: string | null;
       mapping_rule_note: string | null;
     }>(
-      `SELECT rs.id, rs.event_dedup_key, rs.enroll_number, rs.canonical_bkk_time,
+      `SELECT rs.id, rs.event_dedup_key, rs.machine_no, rs.enroll_number, rs.canonical_bkk_time,
               rsm.raw_scan_id AS rsm_raw_scan_id,
               rsm.matched_person_id, rsm.mapping_state, rsm.mapping_rule_note
        FROM raw_scans rs
@@ -418,6 +808,7 @@ export async function resolveRawScanPersonnelMappings(
     }
 
     batchesProcessed++;
+
     for (const scan of scans) {
       const scanId = Number(scan.id);
       lastId = scanId;
@@ -425,51 +816,166 @@ export async function resolveRawScanPersonnelMappings(
 
       const scanBkkTs = normalizeBkkTimestamp(scan.canonical_bkk_time);
       const scanDate = scanBkkTs.slice(0, 10);
+      const scanMachineNo = Number(scan.machine_no);
       const trimmedEnroll = String(scan.enroll_number ?? '').trim();
       const enrollMappings = mappingsByEnroll.get(trimmedEnroll) || [];
-      const outcome = evaluateScanMappingAgainstRows(trimmedEnroll, scanDate, enrollMappings);
+      const normalOutcome = evaluateScanMappingAgainstRows(trimmedEnroll, scanDate, enrollMappings);
+
       const hasExistingRow = scan.rsm_raw_scan_id !== null && scan.rsm_raw_scan_id !== undefined;
       const wasPreviouslyUnmapped = !hasExistingRow || scan.mapping_state !== 'MATCHED' || !scan.matched_person_id;
+      const alreadyHistoricalAuthorized =
+        scan.mapping_state === 'MATCHED' &&
+        Boolean(scan.matched_person_id) &&
+        String(scan.mapping_rule_note || '').startsWith(HISTORICAL_AUTHORIZED_NOTE_PREFIX);
       const isNewlyInsertedThisRun = options?.excludeRawScanIdsFromExistingCount?.has(scanId) ?? false;
       const inReportingScope =
-        (!scopeFrom || scanDate >= scopeFrom) && (!scopeTo || scanDate <= scopeTo);
+        (!scopeFrom || scanDate >= scopeFrom) &&
+        (!scopeTo || scanDate <= scopeTo) &&
+        (reportMachineNo === null || scanMachineNo === reportMachineNo);
 
       if (wasPreviouslyUnmapped && !isNewlyInsertedThisRun && inReportingScope) {
         existingUnmappedReprocessed++;
       }
 
-      if (outcome.state === 'MATCHED' && outcome.personId) {
+      let finalState: 'MATCHED' | 'UNMATCHED' | 'CONFLICT' = normalOutcome.state;
+      let finalPersonId: string | null = normalOutcome.personId;
+      let finalRuleNote: string = normalOutcome.ruleNote;
+      let finalReasonCode: UnmatchedReasonCode | null = normalOutcome.reasonCode;
+      let finalReasonThai: string | null = normalOutcome.reasonThai;
+      let matchedViaHistorical = false;
+      let isNewlyMatchedHistorical = false;
+
+      if (normalOutcome.state === 'MATCHED' && normalOutcome.personId) {
         if (inReportingScope) {
           matchedCount++;
+          normalMappedCount++;
         }
         const currentPersonId = scan.matched_person_id ? String(scan.matched_person_id).trim() : null;
-        if (currentPersonId !== outcome.personId || scan.mapping_state !== 'MATCHED') {
+        if (currentPersonId !== normalOutcome.personId || scan.mapping_state !== 'MATCHED') {
           await upsertDerivedMapping(
             scanId,
             scan.event_dedup_key,
             trimmedEnroll,
-            outcome.personId,
+            normalOutcome.personId,
             'MATCHED',
-            outcome.ruleNote,
+            normalOutcome.ruleNote,
             hasExistingRow
           );
           if (inReportingScope) {
             newlyMatched++;
           }
         }
-      } else if (outcome.state === 'CONFLICT') {
+        continue;
+      }
+
+      if (normalOutcome.reasonCode === 'BEFORE_EFFECTIVE_FROM') {
+        const eligibility = evaluateHistoricalMappingEligibility({
+          enrollNumber: trimmedEnroll,
+          scanDateYmd: scanDate,
+          enrollRows: enrollMappings,
+          personnelById,
+          personIdsByFingleId,
+          normalOutcome,
+        });
+
+        const inHistoricalJobScope =
+          historicalMode === 'AUTHORIZED_SCOPE' &&
+          (!histFrom || scanDate >= histFrom) &&
+          (!histTo || scanDate <= histTo) &&
+          (histMachineNo === null || scanMachineNo === histMachineNo) &&
+          (!options?.historicalAllowedRawScanIds || options.historicalAllowedRawScanIds.has(scanId));
+
+        if (inHistoricalJobScope && eligibility.eligible && eligibility.personId) {
+          finalState = 'MATCHED';
+          finalPersonId = eligibility.personId;
+          finalRuleNote = buildHistoricalAuthorizedRuleNote({
+            enrollNumber: trimmedEnroll,
+            effectiveFrom: eligibility.effectiveFrom || '-',
+            scopeFrom: histFrom,
+            scopeTo: histTo,
+            actor: options?.historicalActor,
+          });
+          finalReasonCode = null;
+          finalReasonThai = null;
+          matchedViaHistorical = true;
+          isNewlyMatchedHistorical = !alreadyHistoricalAuthorized || String(scan.matched_person_id || '').trim() !== eligibility.personId;
+        } else if (
+          alreadyHistoricalAuthorized &&
+          eligibility.eligible &&
+          eligibility.personId &&
+          String(scan.matched_person_id || '').trim() === eligibility.personId
+        ) {
+          // Preserve previously authorized historical mapping during normal reprocessing
+          finalState = 'MATCHED';
+          finalPersonId = eligibility.personId;
+          finalRuleNote = String(scan.mapping_rule_note);
+          finalReasonCode = null;
+          finalReasonThai = null;
+          matchedViaHistorical = true;
+        } else if (!eligibility.eligible && eligibility.blockingReasonCode && eligibility.blockingReasonCode !== 'BEFORE_EFFECTIVE_FROM') {
+          if (eligibility.blockingReasonCode === 'DUPLICATE_CONFLICT') {
+            finalState = 'CONFLICT';
+            finalPersonId = null;
+            finalRuleNote = 'DUPLICATE_ACTIVE_MAPPING: Duplicate or conflicting FINGLE_ID mapping';
+            finalReasonCode = 'DUPLICATE_CONFLICT';
+            finalReasonThai = `รหัสสแกน ${trimmedEnroll} ผูกซ้ำหรือขัดแย้งกันในช่วงวันที่ ${scanDate}`;
+          } else if (eligibility.blockingReasonCode === 'AFTER_EFFECTIVE_TO') {
+            finalState = 'UNMATCHED';
+            finalPersonId = null;
+            finalRuleNote = `AFTER_EFFECTIVE_TO: Scan date ${scanDate} conflicts with resignation or effective_to`;
+            finalReasonCode = 'AFTER_EFFECTIVE_TO';
+            finalReasonThai = `รหัสสแกน ${trimmedEnroll} ขัดแย้งกับวันสิ้นสุดการถือครองหรือสถานะลาออก (${scanDate})`;
+          }
+        } else if (eligibility.eligible && inReportingScope) {
+          historicalEligibleRemainingCount++;
+          historicalEligibleRawScanIds.push(scanId);
+        }
+      }
+
+      if (finalState === 'MATCHED' && finalPersonId) {
+        if (inReportingScope) {
+          matchedCount++;
+          if (matchedViaHistorical) {
+            historicalMappedCount++;
+          } else {
+            normalMappedCount++;
+          }
+        }
+        const currentPersonId = scan.matched_person_id ? String(scan.matched_person_id).trim() : null;
+        if (
+          currentPersonId !== finalPersonId ||
+          scan.mapping_state !== 'MATCHED' ||
+          scan.mapping_rule_note !== finalRuleNote
+        ) {
+          await upsertDerivedMapping(
+            scanId,
+            scan.event_dedup_key,
+            trimmedEnroll,
+            finalPersonId,
+            'MATCHED',
+            finalRuleNote,
+            hasExistingRow
+          );
+          if (inReportingScope) {
+            newlyMatched++;
+            if (isNewlyMatchedHistorical) {
+              historicalNewlyMatchedCount++;
+            }
+          }
+        }
+      } else if (finalState === 'CONFLICT') {
         if (inReportingScope) {
           conflictCount++;
-          if (outcome.reasonCode) {
-            unmatchedReasons[outcome.reasonCode]++;
-            const sampleKey = `${trimmedEnroll}:${outcome.reasonCode}`;
-            if (unmatchedSamples.length < 10 && !sampledKeys.has(sampleKey) && outcome.reasonThai) {
+          if (finalReasonCode) {
+            unmatchedReasons[finalReasonCode]++;
+            const sampleKey = `${trimmedEnroll}:${finalReasonCode}`;
+            if (unmatchedSamples.length < 10 && !sampledKeys.has(sampleKey) && finalReasonThai) {
               sampledKeys.add(sampleKey);
               unmatchedSamples.push({
                 enrollNumber: trimmedEnroll,
                 scanDate,
-                reasonCode: outcome.reasonCode,
-                reasonThai: outcome.reasonThai,
+                reasonCode: finalReasonCode,
+                reasonThai: finalReasonThai,
               });
             }
           }
@@ -478,7 +984,7 @@ export async function resolveRawScanPersonnelMappings(
           !hasExistingRow ||
           scan.mapping_state !== 'CONFLICT' ||
           scan.matched_person_id !== null ||
-          scan.mapping_rule_note !== outcome.ruleNote
+          scan.mapping_rule_note !== finalRuleNote
         ) {
           await upsertDerivedMapping(
             scanId,
@@ -486,23 +992,23 @@ export async function resolveRawScanPersonnelMappings(
             trimmedEnroll,
             null,
             'CONFLICT',
-            outcome.ruleNote,
+            finalRuleNote,
             hasExistingRow
           );
         }
       } else {
         if (inReportingScope) {
           unmatchedCount++;
-          if (outcome.reasonCode) {
-            unmatchedReasons[outcome.reasonCode]++;
-            const sampleKey = `${trimmedEnroll}:${outcome.reasonCode}`;
-            if (unmatchedSamples.length < 10 && !sampledKeys.has(sampleKey) && outcome.reasonThai) {
+          if (finalReasonCode) {
+            unmatchedReasons[finalReasonCode]++;
+            const sampleKey = `${trimmedEnroll}:${finalReasonCode}`;
+            if (unmatchedSamples.length < 10 && !sampledKeys.has(sampleKey) && finalReasonThai) {
               sampledKeys.add(sampleKey);
               unmatchedSamples.push({
                 enrollNumber: trimmedEnroll,
                 scanDate,
-                reasonCode: outcome.reasonCode,
-                reasonThai: outcome.reasonThai,
+                reasonCode: finalReasonCode,
+                reasonThai: finalReasonThai,
               });
             }
           }
@@ -511,7 +1017,7 @@ export async function resolveRawScanPersonnelMappings(
           !hasExistingRow ||
           scan.mapping_state !== 'UNMATCHED' ||
           scan.matched_person_id !== null ||
-          scan.mapping_rule_note !== outcome.ruleNote
+          scan.mapping_rule_note !== finalRuleNote
         ) {
           await upsertDerivedMapping(
             scanId,
@@ -519,7 +1025,7 @@ export async function resolveRawScanPersonnelMappings(
             trimmedEnroll,
             null,
             'UNMATCHED',
-            outcome.ruleNote,
+            finalRuleNote,
             hasExistingRow
           );
         }
@@ -537,6 +1043,11 @@ export async function resolveRawScanPersonnelMappings(
     newlyMatched,
     existingUnmappedReprocessed,
     matchedCount,
+    normalMappedCount,
+    historicalMappedCount,
+    historicalNewlyMatchedCount,
+    historicalEligibleRemainingCount,
+    historicalEligibleRawScanIds,
     unmatchedCount,
     conflictCount,
     batchesProcessed,
@@ -547,6 +1058,7 @@ export async function resolveRawScanPersonnelMappings(
 
 /**
  * จำลองผลการจับคู่ Raw Scan กับบุคลากรในหน่วยความจำเท่านั้น (Read-Only สำหรับ Preview ห้ามเขียนลง DB)
+ * คงสถานะของ [HISTORICAL_AUTHORIZED] ที่ได้รับอนุญาตแล้วหากยังไม่เกิด Conflict / AFTER_EFFECTIVE_TO
  */
 async function resolveRawScanMappingsInMemory(
   dateFrom: string,
@@ -558,20 +1070,51 @@ async function resolveRawScanMappingsInMemory(
     id: number;
     enroll_number: string;
     canonical_bkk_time: unknown;
+    matched_person_id: string | null;
+    mapping_state: string | null;
+    mapping_rule_note: string | null;
   }>(
-    `SELECT id, enroll_number, canonical_bkk_time
-     FROM raw_scans
-     WHERE canonical_bkk_time >= ? AND canonical_bkk_time <= ?
-     ORDER BY canonical_bkk_time ASC, id ASC`,
+    `SELECT rs.id, rs.enroll_number, rs.canonical_bkk_time,
+            rsm.matched_person_id, rsm.mapping_state, rsm.mapping_rule_note
+     FROM raw_scans rs
+     LEFT JOIN raw_scan_mappings rsm ON rsm.raw_scan_id = rs.id
+     WHERE rs.canonical_bkk_time >= ? AND rs.canonical_bkk_time <= ?
+     ORDER BY rs.canonical_bkk_time ASC, rs.id ASC`,
     [`${extendedStart} 00:00:00`, `${extendedEnd} 23:59:59`]
   );
   const normalizedMappings = await loadNormalizedFingerprintMappings();
+  const mappingsByEnroll = new Map<string, NormalizedFingerprintMappingRow[]>();
+  for (const m of normalizedMappings) {
+    const list = mappingsByEnroll.get(m.fingle_id) || [];
+    list.push(m);
+    mappingsByEnroll.set(m.fingle_id, list);
+  }
+  const { personnelById, personIdsByFingleId } = await loadPersonnelMappingGuards();
   const matchedMap = new Map<number, string>();
   for (const scan of scans) {
     const scanDate = normalizeBkkTimestamp(scan.canonical_bkk_time).slice(0, 10);
-    const outcome = evaluateScanMappingAgainstRows(scan.enroll_number, scanDate, normalizedMappings);
+    const trimmedEnroll = String(scan.enroll_number || '').trim();
+    const enrollRows = mappingsByEnroll.get(trimmedEnroll) || [];
+    const outcome = evaluateScanMappingAgainstRows(trimmedEnroll, scanDate, enrollRows);
     if (outcome.state === 'MATCHED' && outcome.personId) {
       matchedMap.set(Number(scan.id), outcome.personId);
+    } else if (
+      outcome.reasonCode === 'BEFORE_EFFECTIVE_FROM' &&
+      scan.mapping_state === 'MATCHED' &&
+      scan.matched_person_id &&
+      String(scan.mapping_rule_note || '').startsWith(HISTORICAL_AUTHORIZED_NOTE_PREFIX)
+    ) {
+      const eligibility = evaluateHistoricalMappingEligibility({
+        enrollNumber: trimmedEnroll,
+        scanDateYmd: scanDate,
+        enrollRows,
+        personnelById,
+        personIdsByFingleId,
+        normalOutcome: outcome,
+      });
+      if (eligibility.eligible && eligibility.personId === String(scan.matched_person_id).trim()) {
+        matchedMap.set(Number(scan.id), eligibility.personId);
+      }
     }
   }
   return matchedMap;
@@ -1240,6 +1783,11 @@ async function runReprocessAttendanceRangeInternal(options: ReprocessOptions) {
         newlyMatched: 0,
         existingUnmappedReprocessed: 0,
         matchedCount: 0,
+        normalMappedCount: 0,
+        historicalMappedCount: 0,
+        historicalNewlyMatchedCount: 0,
+        historicalEligibleRemainingCount: 0,
+        historicalEligibleRawScanIds: [],
         unmatchedCount: 0,
         conflictCount: 0,
         batchesProcessed: 0,
@@ -1251,7 +1799,15 @@ async function runReprocessAttendanceRangeInternal(options: ReprocessOptions) {
         },
         unmatchedSamples: [],
       }
-    : await resolveRawScanPersonnelMappings(options.dateFrom, options.dateTo);
+    : await resolveRawScanPersonnelMappings(options.dateFrom, options.dateTo, {
+        machineNo: options.machineNo ?? null,
+        historicalMappingMode: options.historicalMappingMode,
+        historicalScopeDateFrom: options.historicalScopeDateFrom ?? options.dateFrom,
+        historicalScopeDateTo: options.historicalScopeDateTo ?? options.dateTo,
+        historicalMachineNo: options.historicalMachineNo ?? options.machineNo ?? null,
+        historicalAllowedRawScanIds: options.historicalAllowedRawScanIds,
+        historicalActor: options.actorUsername,
+      });
   const closedPeriods = await findClosedPeriodsInRange(options.dateFrom, options.dateTo);
   const closedPeriodSet = new Set(closedPeriods);
   const projected = await computeAttendanceOutcomes(options);

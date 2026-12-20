@@ -10,7 +10,7 @@ export interface AuditLogInput {
   action: string;
   targetType: string;
   targetId?: string | null;
-  result: 'SUCCESS' | 'PARTIAL_SUCCESS' | 'FAILURE' | 'DENIED' | 'BLOCKED';
+  result: 'SUCCESS' | 'PARTIAL_SUCCESS' | 'FAILURE' | 'DENIED' | 'BLOCKED' | 'AWAITING_CONFIRMATION';
   errorCode?: string | null;
   detail?: Record<string, unknown> | null;
 }
