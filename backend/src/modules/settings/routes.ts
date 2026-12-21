@@ -59,6 +59,7 @@ import {
   getDeployQueueSummary,
   getUpdateWorkerHeartbeatStatus,
   loadApprovedReleasePolicy,
+  shouldRequireOnlineUpdateWorker,
   verifyApprovedReleaseForUpdate,
   type ApprovedReleaseEntry,
 } from '../deployment/releasePolicy.ts';
@@ -2510,33 +2511,6 @@ settingsRouter.post(
         return;
       }
 
-      const workerHb = getUpdateWorkerHeartbeatStatus();
-      const requireOnlineWorker =
-        process.platform === 'win32' ||
-        process.env.SAM_ATT_REQUIRE_WORKER_HEARTBEAT === 'true' ||
-        fs.existsSync(workerHb.heartbeatPath) ||
-        workerHb.interruptedProcessingCount > 0;
-      if (workerHb.interruptedProcessingCount > 0) {
-        res.status(409).json({
-          status: 'FAILED',
-          error: 'WORKER_INTERRUPTED_RECOVERY_REQUIRED',
-          workerHeartbeat: workerHb,
-          message: `ตรวจพบคำขอที่ถูกขัดจังหวะค้างอยู่ใน processing/ (${workerHb.interruptedProcessingCount} รายการ) กรุณาให้ Worker หรือผู้ดูแลระบบกู้คืนก่อน`,
-          requestId: req.requestId,
-        });
-        return;
-      }
-      if (requireOnlineWorker && !workerHb.workerOnline) {
-        res.status(409).json({
-          status: 'FAILED',
-          error: 'UPDATE_WORKER_OFFLINE',
-          workerHeartbeat: workerHb,
-          message: `Update Worker (SamAttUpdateWorker) ไม่พร้อมทำงาน (${workerHb.reasonCode}: ${workerHb.messageThai})`,
-          requestId: req.requestId,
-        });
-        return;
-      }
-
       try {
         assertNoInfiniteUpdateRollbackLoop(resolveSnapshotRootDir(), approvedEntry.commitSha);
       } catch (loopErr: unknown) {
@@ -2626,6 +2600,32 @@ settingsRouter.post(
               : orderingProof.detailThai,
           currentCommit: installedIdentity.commitSha,
           targetCommit: approvedEntry.commitSha,
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const workerHb = getUpdateWorkerHeartbeatStatus();
+      const requireOnlineWorker = shouldRequireOnlineUpdateWorker({
+        webEnabled: true,
+        workerHb,
+      });
+      if (workerHb.interruptedProcessingCount > 0) {
+        res.status(409).json({
+          status: 'FAILED',
+          error: 'WORKER_INTERRUPTED_RECOVERY_REQUIRED',
+          workerHeartbeat: workerHb,
+          message: `ตรวจพบคำขอที่ถูกขัดจังหวะค้างอยู่ใน processing/ (${workerHb.interruptedProcessingCount} รายการ) กรุณาให้ Worker หรือผู้ดูแลระบบกู้คืนก่อน`,
+          requestId: req.requestId,
+        });
+        return;
+      }
+      if (requireOnlineWorker && !workerHb.workerOnline) {
+        res.status(409).json({
+          status: 'FAILED',
+          error: 'UPDATE_WORKER_OFFLINE',
+          workerHeartbeat: workerHb,
+          message: `Update Worker (SamAttUpdateWorker) ไม่พร้อมทำงาน (${workerHb.reasonCode}: ${workerHb.messageThai})`,
           requestId: req.requestId,
         });
         return;
@@ -2809,33 +2809,6 @@ settingsRouter.post(
         return;
       }
 
-      const workerHb = getUpdateWorkerHeartbeatStatus();
-      const requireOnlineWorker =
-        process.platform === 'win32' ||
-        process.env.SAM_ATT_REQUIRE_WORKER_HEARTBEAT === 'true' ||
-        fs.existsSync(workerHb.heartbeatPath) ||
-        workerHb.interruptedProcessingCount > 0;
-      if (workerHb.interruptedProcessingCount > 0) {
-        res.status(409).json({
-          status: 'FAILED',
-          error: 'WORKER_INTERRUPTED_RECOVERY_REQUIRED',
-          workerHeartbeat: workerHb,
-          message: `ตรวจพบคำขอที่ถูกขัดจังหวะค้างอยู่ใน processing/ (${workerHb.interruptedProcessingCount} รายการ) กรุณาให้ Worker หรือผู้ดูแลระบบกู้คืนก่อน`,
-          requestId: req.requestId,
-        });
-        return;
-      }
-      if (requireOnlineWorker && !workerHb.workerOnline) {
-        res.status(409).json({
-          status: 'FAILED',
-          error: 'UPDATE_WORKER_OFFLINE',
-          workerHeartbeat: workerHb,
-          message: `Update Worker (SamAttUpdateWorker) ไม่พร้อมทำงาน (${workerHb.reasonCode}: ${workerHb.messageThai})`,
-          requestId: req.requestId,
-        });
-        return;
-      }
-
       const activeLock = getDeployLockStatus();
       const currentDiskJob = readLatestPersistentDeployJob();
       const diskRunning =
@@ -2911,6 +2884,32 @@ settingsRouter.post(
           status: 'FAILED',
           error: errCode,
           message: rbPolicyErr instanceof Error ? rbPolicyErr.message : String(rbPolicyErr),
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      const workerHb = getUpdateWorkerHeartbeatStatus();
+      const requireOnlineWorker = shouldRequireOnlineUpdateWorker({
+        webEnabled: true,
+        workerHb,
+      });
+      if (workerHb.interruptedProcessingCount > 0) {
+        res.status(409).json({
+          status: 'FAILED',
+          error: 'WORKER_INTERRUPTED_RECOVERY_REQUIRED',
+          workerHeartbeat: workerHb,
+          message: `ตรวจพบคำขอที่ถูกขัดจังหวะค้างอยู่ใน processing/ (${workerHb.interruptedProcessingCount} รายการ) กรุณาให้ Worker หรือผู้ดูแลระบบกู้คืนก่อน`,
+          requestId: req.requestId,
+        });
+        return;
+      }
+      if (requireOnlineWorker && !workerHb.workerOnline) {
+        res.status(409).json({
+          status: 'FAILED',
+          error: 'UPDATE_WORKER_OFFLINE',
+          workerHeartbeat: workerHb,
+          message: `Update Worker (SamAttUpdateWorker) ไม่พร้อมทำงาน (${workerHb.reasonCode}: ${workerHb.messageThai})`,
           requestId: req.requestId,
         });
         return;

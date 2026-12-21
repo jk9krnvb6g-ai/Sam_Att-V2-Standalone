@@ -95,6 +95,9 @@ import {
 import {
   setDeployBatRunnerForTests,
 } from '../src/modules/settings/routes.ts';
+import {
+  shouldRequireOnlineUpdateWorker,
+} from '../src/modules/deployment/releasePolicy.ts';
 import { ToastProvider } from '../../frontend/src/components/common/ToastContext.tsx';
 import { DeploymentUpdateCenter } from '../../frontend/src/components/deployment/DeploymentUpdateCenter.tsx';
 import { GitHubUpdateCenter } from '../../frontend/src/components/deployment/GitHubUpdateCenter.tsx';
@@ -920,6 +923,115 @@ test('BUG-06: 3-Mode Decoupling, Exact Disabled Reasons, GitHub Asset Delivery &
         assert.equal(readinessRes.data.modeStatus?.modeC_AutoUpdate?.enabled, false);
       } finally {
         setGitHubFetcherForTests(null);
+      }
+    });
+
+    await t.test('10. CI #150 Regression: Windows test runtime isolates missing worker heartbeat while preserving production win32 enforcement and security gate precedence', async () => {
+      const missingHbPath = path.join(TEST_SANDBOX_DIR, 'missing_worker_heartbeat.json');
+      const existingHbPath = path.join(TEST_SANDBOX_DIR, 'present_worker_heartbeat.json');
+      fs.writeFileSync(existingHbPath, JSON.stringify({ workerStatus: 'OFFLINE' }), 'utf8');
+
+      const prevRequireHb = process.env.SAM_ATT_REQUIRE_WORKER_HEARTBEAT;
+      const prevWebGate = process.env.SAM_ATT_WEB_UPDATE_ENABLED;
+      const prevSnapshotDir = process.env.SAM_ATT_DEPLOY_SNAPSHOT_DIR;
+      delete process.env.SAM_ATT_REQUIRE_WORKER_HEARTBEAT;
+
+      try {
+        // Windows automated test runtime without heartbeat file must NOT block Mode B or queue routes
+        assert.equal(
+          shouldRequireOnlineUpdateWorker({
+            webEnabled: true,
+            platform: 'win32',
+            automatedTestRuntime: true,
+            workerHb: { heartbeatPath: missingHbPath, interruptedProcessingCount: 0 },
+          }),
+          false
+        );
+
+        // Windows production runtime (!automatedTestRuntime) MUST strictly require online worker
+        assert.equal(
+          shouldRequireOnlineUpdateWorker({
+            webEnabled: true,
+            platform: 'win32',
+            automatedTestRuntime: false,
+            workerHb: { heartbeatPath: missingHbPath, interruptedProcessingCount: 0 },
+          }),
+          true
+        );
+
+        // Existing heartbeat file or interrupted processing or explicit env flag enforces online worker even in tests
+        assert.equal(
+          shouldRequireOnlineUpdateWorker({
+            webEnabled: true,
+            platform: 'win32',
+            automatedTestRuntime: true,
+            workerHb: { heartbeatPath: existingHbPath, interruptedProcessingCount: 0 },
+          }),
+          true
+        );
+        assert.equal(
+          shouldRequireOnlineUpdateWorker({
+            webEnabled: true,
+            platform: 'win32',
+            automatedTestRuntime: true,
+            workerHb: { heartbeatPath: missingHbPath, interruptedProcessingCount: 1 },
+          }),
+          true
+        );
+
+        // Gate precedence check: even when SAM_ATT_REQUIRE_WORKER_HEARTBEAT=true (offline worker):
+        // - valid forward update still fails closed with 409 UPDATE_WORKER_OFFLINE
+        // - same-commit / unapproved rollback fail with their specific security codes BEFORE UPDATE_WORKER_OFFLINE
+        process.env.SAM_ATT_WEB_UPDATE_ENABLED = 'true';
+        process.env.SAM_ATT_REQUIRE_WORKER_HEARTBEAT = 'true';
+
+        setGitHubFetcherForTests(async (url: string) => {
+          if (url.includes('/compare/')) {
+            return { status: 200, ok: true, json: { status: 'ahead', ahead_by: 1, behind_by: 0 }, headers: {} };
+          }
+          return { status: 404, ok: false, json: { message: 'Not Found' }, headers: {} };
+        });
+
+        const validForwardOffline = await apiCall(baseUrl, '/api/Sam_Att/deployment/request-update', {
+          method: 'POST',
+          token: adminToken,
+          body: {
+            approvedReleaseId: 'rel-v2.1.38',
+            confirmPassword: 'Admin@SamAtt2026',
+            impactAcknowledged: true,
+          },
+        });
+        assert.equal(validForwardOffline.status, 409);
+        assert.equal(validForwardOffline.data.error, 'UPDATE_WORKER_OFFLINE');
+
+        // Unapproved rollback snapshot returns 403 ROLLBACK_NOT_APPROVED rather than 409 UPDATE_WORKER_OFFLINE
+        const rbSnapDir = path.join(TEST_SANDBOX_DIR, 'app_snapshot_ci150_unapproved');
+        fs.mkdirSync(path.join(rbSnapDir, 'AppSnapshot', 'dist'), { recursive: true });
+        fs.writeFileSync(path.join(rbSnapDir, 'AppSnapshot', 'dist', 'index.html'), '<html>old</html>', 'utf8');
+        fs.writeFileSync(
+          path.join(rbSnapDir, 'backup-manifest.json'),
+          JSON.stringify({ snapshotName: 'app_snapshot_ci150_unapproved', commitHash: makeCommit('9999') }),
+          'utf8'
+        );
+        const unapprovedRbOffline = await apiCall(baseUrl, '/api/Sam_Att/deployment/request-rollback', {
+          method: 'POST',
+          token: adminToken,
+          body: {
+            snapshotDir: rbSnapDir,
+            confirmPassword: 'Admin@SamAtt2026',
+            impactAcknowledged: true,
+          },
+        });
+        assert.equal(unapprovedRbOffline.status, 403);
+        assert.equal(unapprovedRbOffline.data.error, 'ROLLBACK_NOT_APPROVED');
+      } finally {
+        setGitHubFetcherForTests(null);
+        if (prevRequireHb === undefined) delete process.env.SAM_ATT_REQUIRE_WORKER_HEARTBEAT;
+        else process.env.SAM_ATT_REQUIRE_WORKER_HEARTBEAT = prevRequireHb;
+        if (prevWebGate === undefined) delete process.env.SAM_ATT_WEB_UPDATE_ENABLED;
+        else process.env.SAM_ATT_WEB_UPDATE_ENABLED = prevWebGate;
+        if (prevSnapshotDir === undefined) delete process.env.SAM_ATT_DEPLOY_SNAPSHOT_DIR;
+        else process.env.SAM_ATT_DEPLOY_SNAPSHOT_DIR = prevSnapshotDir;
       }
     });
   } finally {

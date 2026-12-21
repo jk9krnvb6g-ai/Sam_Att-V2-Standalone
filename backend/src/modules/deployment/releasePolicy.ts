@@ -702,6 +702,25 @@ export function getUpdateWorkerHeartbeatStatus(options?: {
   }
 }
 
+export function shouldRequireOnlineUpdateWorker(options: {
+  webEnabled?: boolean;
+  platform?: NodeJS.Platform;
+  automatedTestRuntime?: boolean;
+  workerHb: Pick<UpdateWorkerHeartbeatStatus, 'heartbeatPath' | 'interruptedProcessingCount'>;
+}): boolean {
+  if (options.webEnabled === false) {
+    return false;
+  }
+  const platform = options.platform ?? process.platform;
+  const isTestRuntime = options.automatedTestRuntime ?? isAutomatedTestRuntime();
+  return (
+    (platform === 'win32' && !isTestRuntime) ||
+    process.env.SAM_ATT_REQUIRE_WORKER_HEARTBEAT === 'true' ||
+    (Boolean(options.workerHb.heartbeatPath) && fs.existsSync(options.workerHb.heartbeatPath)) ||
+    options.workerHb.interruptedProcessingCount > 0
+  );
+}
+
 export function ensureDeployQueueDirectories(): {
   baseDir: string;
   pendingDir: string;

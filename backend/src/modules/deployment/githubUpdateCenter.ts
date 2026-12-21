@@ -22,7 +22,7 @@ import {
   type ReleaseManifestStatus,
 } from '../../config/release.ts';
 import type { DetailedMigrationInspection } from '../../database/adapter.ts';
-import { getUpdateWorkerHeartbeatStatus } from './releasePolicy.ts';
+import { getUpdateWorkerHeartbeatStatus, shouldRequireOnlineUpdateWorker } from './releasePolicy.ts';
 
 export type UpdateStatus =
   | 'UP_TO_DATE'
@@ -2682,12 +2682,10 @@ export function evaluateDeploymentReadiness(params: {
 
   // 9. สถานะ Independent Update Worker Heartbeat (HF23-13: SamAttUpdateWorker availability & interrupted job check)
   const workerHb = getUpdateWorkerHeartbeatStatus();
-  const requireOnlineWorker =
-    webEnabled &&
-    (process.platform === 'win32' ||
-      process.env.SAM_ATT_REQUIRE_WORKER_HEARTBEAT === 'true' ||
-      fs.existsSync(workerHb.heartbeatPath) ||
-      workerHb.interruptedProcessingCount > 0);
+  const requireOnlineWorker = shouldRequireOnlineUpdateWorker({
+    webEnabled,
+    workerHb,
+  });
   if (workerHb.interruptedProcessingCount > 0) {
     checks.push({
       id: 'UPDATE_WORKER_STATUS',
