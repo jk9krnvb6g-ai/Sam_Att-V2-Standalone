@@ -24,6 +24,7 @@ import {
   CheckSquare,
   ListChecks,
   AlertTriangle,
+  X,
 } from 'lucide-react';
 import { apiRequest, ApiClientError, type UserRole } from '../services/api.ts';
 import {
@@ -55,6 +56,7 @@ import {
   type NavViewFilter,
 } from '../components/common/SharedComponents.tsx';
 import { useToast } from '../components/common/ToastContext.tsx';
+import { useTheme } from '../components/common/ThemeContext.tsx';
 import { PageHelpAction } from '../components/common/ContextualHelp.tsx';
 import type { NavViewKey } from '../components/layout/Sidebar.tsx';
 import {
@@ -474,11 +476,16 @@ export function HrAttendanceView({
     };
   }, [serverSummary, totalCount]);
 
-  // Windowed virtualization for ALL mode so large annual sets never freeze browser DOM
+  // Windowed virtualization for ALL mode — dynamically adapts row height to Global Font Size & Table Density
+  const { density: tableDensity, fontOffset } = useTheme();
   const useVirtualizedAll = pageSize === 'ALL' && pagedItems.length > 80;
-  const VIRTUAL_ROW_HEIGHT = 60;
+  const VIRTUAL_ROW_HEIGHT = useMemo(() => {
+    const baseHeight =
+      tableDensity === 'comfortable' ? 76 : tableDensity === 'compact' ? 56 : 64;
+    return Math.round(baseHeight + fontOffset * 2.75);
+  }, [tableDensity, fontOffset]);
   const VIRTUAL_VIEWPORT_HEIGHT = 560;
-  const VIRTUAL_OVERSCAN = 8;
+  const VIRTUAL_OVERSCAN = 10;
   const virtualStartIdx = useVirtualizedAll
     ? Math.max(0, Math.floor(virtualScrollTop / VIRTUAL_ROW_HEIGHT) - VIRTUAL_OVERSCAN)
     : 0;
@@ -1112,8 +1119,21 @@ export function HrAttendanceView({
                   setPage(1);
                 }}
                 placeholder="ค้นหาชื่อ หรือ รหัสบุคลากร..."
-                className="ent-input ent-input-with-icon pr-4 w-full"
+                className="ent-input ent-input-with-icon pr-9 w-full"
               />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearch('');
+                    setPage(1);
+                  }}
+                  aria-label="ล้างคำค้นหาบุคลากร"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded text-[var(--iw-text-muted)] hover:text-[var(--iw-text)] hover:bg-[var(--iw-surface-hover)] cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              )}
             </div>
 
             {availableDepartments.length > 0 && (

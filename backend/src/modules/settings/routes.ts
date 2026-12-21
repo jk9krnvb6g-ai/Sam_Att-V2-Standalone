@@ -4356,18 +4356,21 @@ settingsRouter.get(
           finished_at: string | null;
         }>('SELECT id, status, release_version AS target_version, executed_at AS finished_at FROM deployment_history ORDER BY id DESC LIMIT 1');
         const tokenConfigured = cfg.github.tokenConfigured;
+        const webUpdateEnabled = cfg.deployment.webUpdateEnabled;
         const status: ComponentHealthState = tokenConfigured ? 'HEALTHY' : 'WARNING';
         githubHealth = {
           key: 'githubUpdater',
-          labelThai: 'ระบบอัปเดต GitHub Update Center',
+          labelThai: 'ศูนย์อัปเดตระบบ (GitHub Update Center)',
           status,
           detailThai: tokenConfigured
-            ? `ตั้งค่า GITHUB_TOKEN พร้อมใช้งาน (${cfg.github.repo} / ${cfg.github.branch})`
-            : `ยังไม่ได้ตั้งค่า GITHUB_TOKEN (จำกัด Rate Limit 60 ครั้ง/ชั่วโมง)`,
+            ? `ตั้งค่า GITHUB_TOKEN แล้ว (${cfg.github.repo} / ${cfg.github.branch}) · Web Update: ${webUpdateEnabled ? 'เปิดใช้งาน' : 'ปิดชั่วคราว (DEFERRED)'} · Auto-Update: OFF`
+            : `ยังไม่ได้ตั้งค่า GITHUB_TOKEN (จำกัด 60 ครั้ง/ชม.) · Web Update: ${webUpdateEnabled ? 'เปิดใช้งาน' : 'ปิดชั่วคราว (DEFERRED)'} · Auto-Update: OFF`,
           metrics: {
             repo: cfg.github.repo,
             branch: cfg.github.branch,
             tokenConfigured,
+            webUpdateEnabled,
+            autoUpdate: false,
             lastDeployment: lastDeploys[0] || null,
           },
         };
@@ -4434,8 +4437,8 @@ settingsRouter.get(
                 dbBk.recoveryReadiness === 'NO_FILES_FOUND'
               ? 'WARNING'
               : dbBk.recoveryReadiness === 'NOT_CONFIGURED'
-                ? 'UNKNOWN'
-                : 'HEALTHY';
+                ? 'NOT_CONFIGURED'
+                : 'WARNING';
         backupHealth = {
           key: 'backup',
           labelThai: 'การสำรองข้อมูล (Backup Verification)',
@@ -4722,8 +4725,16 @@ async function buildSamMonitorSnapshotPayload() {
       version: installedRelease.version,
       releaseId: installedRelease.releaseId,
       commitShort: installedRelease.commitShort,
+      manifestStatus: installedRelease.manifestStatus ?? 'UNKNOWN',
+      identityValid: Boolean(installedRelease.identityValid),
+      dataMode: cfg.dataMode,
+      environmentMode: cfg.dataMode === 'DEMO' ? 'DEMO' : 'PRODUCTION',
+      webUpdateEnabled: cfg.deployment.webUpdateEnabled,
+      autoUpdate: false,
       layoutMode: central.layoutMode,
       applicationRoot: central.applicationRoot,
+      updateDir: central.paths.updateDir,
+      backupDir: central.paths.backupsDir,
       httpsPort: cfg.port,
       uptimeSeconds: Math.floor(process.uptime()),
     },

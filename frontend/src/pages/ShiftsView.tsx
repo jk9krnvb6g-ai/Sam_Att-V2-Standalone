@@ -107,16 +107,21 @@ import {
 import {
   classifyShiftIconKind,
   buildCompactMonthlyCellViewModel,
+  buildMonthlyCalendarViewModel,
+  readSavedShiftsViewMode,
+  saveShiftsViewMode,
+  getPersonInitials,
   computeClientShiftInterval,
   intervalsOverlapHalfOpen,
   computeFilteredSelectionState,
   toggleSelectAllFiltered,
   findAllClientSelectedShiftsOverlaps,
   type ShiftIconKind,
+  type ShiftsRosterViewMode,
 } from '../utils/shiftDisplay.ts';
 
 type WorkspaceTabKey = 'ROSTER' | 'ASSIGN_WORKSPACE' | 'TEMPLATES' | 'HOLIDAYS';
-type RosterViewMode = 'MONTHLY_GRID' | 'WEEKLY_GRID' | 'DETAIL_LIST';
+type RosterViewMode = ShiftsRosterViewMode;
 type MonthDayRangeMode = 'ALL' | 'FIRST_HALF' | 'SECOND_HALF';
 type AssignMethodMode = 'SINGLE_PERSON' | 'MULTI_PERSON';
 type DatePickStrategy = 'SINGLE_DAY' | 'MULTI_PICK' | 'DATE_RANGE';
@@ -142,10 +147,10 @@ function renderShiftIcon(kind: ShiftIconKind, className = 'w-3.5 h-3.5') {
     case 'AFTERNOON_NIGHT':
       return <CloudMoon className={`${className} text-[var(--iw-primary)] shrink-0`} aria-hidden="true" />;
     case 'SPECIAL':
-      return <MoonStar className={`${className} text-fuchsia-700 dark:text-fuchsia-400 shrink-0`} aria-hidden="true" />;
+      return <MoonStar className={`${className} text-teal-700 dark:text-teal-300 shrink-0`} aria-hidden="true" />;
     case 'FULL_DAY':
     default:
-      return <Clock className={`${className} text-[var(--iw-primary-deep)] shrink-0`} aria-hidden="true" />;
+      return <Clock className={`${className} text-teal-700 dark:text-teal-300 shrink-0`} aria-hidden="true" />;
   }
 }
 
@@ -350,10 +355,23 @@ export function ShiftsView({
   // แท็บหลัก: ตารางเวร (ROSTER) | จัดเวร/เพิ่มเวรใหม่ (ASSIGN_WORKSPACE) | แม่แบบกะทำงาน (TEMPLATES)
   const [activeTab, setActiveTab] = useState<WorkspaceTabKey>('ROSTER');
 
-  // มุมมองภายในหน้าตารางเวร: รายเดือน (ค่าเริ่มต้น) | รายสัปดาห์ | มุมมองรายการ
-  const [rosterViewMode, setRosterViewMode] = useState<RosterViewMode>('MONTHLY_GRID');
+  // มุมมองภายในหน้าตารางเวร: แบบตารางเวร (Matrix) | แบบปฏิทิน (Calendar) | รายสัปดาห์ | มุมมองรายการ
+  const [rosterViewMode, setRosterViewMode] = useState<RosterViewMode>(() =>
+    readSavedShiftsViewMode()
+  );
+  useEffect(() => {
+    saveShiftsViewMode(rosterViewMode);
+  }, [rosterViewMode]);
   const [dayRangeMode, setDayRangeMode] = useState<MonthDayRangeMode>('ALL');
   const [selectedWeekIndex, setSelectedWeekIndex] = useState<number>(0);
+  const [selectedCalendarDayDate, setSelectedCalendarDayDate] = useState<string | null>(null);
+  const [focusedCalendarDayDate, setFocusedCalendarDayDate] = useState<string | null>(null);
+  const [calendarModalSearch, setCalendarModalSearch] = useState<string>('');
+  const [calendarModalFilter, setCalendarModalFilter] = useState<
+    'ALL' | 'WORKING' | 'OFF_OR_WAITING'
+  >('ALL');
+  const rosterScrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const savedRosterScrollRef = useRef<{ left: number; top: number } | null>(null);
 
   // ข้อมูลจาก Backend API
   const [shifts, setShifts] = useState<any[]>([]);
@@ -453,9 +471,9 @@ export function ShiftsView({
   const [shiftFilter, setShiftFilter] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ACTIVE' | 'CANCELLED' | 'ALL'>('ACTIVE');
 
-  // การแบ่งหน้าบุคลากรในตารางเวรรายเดือน/รายสัปดาห์ เพื่อรองรับหลายร้อยคนโดยไม่กระตุก
+  // การแบ่งหน้าบุคลากรในตารางเวรรายเดือน/รายสัปดาห์ เพื่อรองรับหลายร้อยคนและโหมด ALL
   const [rosterPersonPage, setRosterPersonPage] = useState(1);
-  const [rosterPersonPageSize, setRosterPersonPageSize] = useState<number>(25);
+  const [rosterPersonPageSize, setRosterPersonPageSize] = useState<PageSizeOption>(25);
 
   // ตัวกรองและสถานะ Modal ในแท็บแม่แบบกะทำงาน (Unified Create / Edit Modal)
   const [templateSearch, setTemplateSearch] = useState('');
@@ -1297,7 +1315,19 @@ export function ShiftsView({
     ]
   );
 
-  // ปิด Quick Daily Shift Cell Modal และรีเซ็ตค่าทุกอย่างไม่ให้ค้างไปรอบถัดไป
+  function restoreRosterScrollPosition() {
+    const pos = savedRosterScrollRef.current;
+    if (!pos) return;
+    window.requestAnimationFrame(() => {
+      if (rosterScrollContainerRef.current) {
+        rosterScrollContainerRef.current.scrollLeft = pos.left;
+        rosterScrollContainerRef.current.scrollTop = pos.top;
+      }
+      savedRosterScrollRef.current = null;
+    });
+  }
+
+  // ปิด Quick Daily Shift Cell Modal และรีเซ็ตค่าทุกอย่างไม่ให้ค้างไปรอบถัดไป พร้อมคืนตำแหน่ง Scroll ของ Matrix
   function closeQuickCellModal() {
     if (quickCellBusy) return;
     quickCellLoadSeqRef.current += 1;
@@ -1312,10 +1342,17 @@ export function ShiftsView({
     setQuickCellReason('');
     setQuickCellLoading(false);
     setQuickCellPreviewLoading(false);
+    restoreRosterScrollPosition();
   }
 
   // เปิด Quick Daily Shift Cell Modal และโหลดสถานะจริงล่าสุดจาก Backend ทันที
   function openQuickCellModal(person: any, workDate: string) {
+    if (rosterScrollContainerRef.current) {
+      savedRosterScrollRef.current = {
+        left: rosterScrollContainerRef.current.scrollLeft,
+        top: rosterScrollContainerRef.current.scrollTop,
+      };
+    }
     const seq = quickCellLoadSeqRef.current + 1;
     quickCellLoadSeqRef.current = seq;
 
@@ -1533,6 +1570,7 @@ export function ShiftsView({
       setQuickCellConfirmStep(false);
       setQuickCellReason('');
       await loadData();
+      restoreRosterScrollPosition();
     } catch (err) {
       // บันทึกไม่สำเร็จ: ไม่ปิด Modal, รักษาค่าที่ผู้ใช้เลือกไว้เพื่อแก้ไข, ไม่แสดงข้อความสำเร็จ
       if (err instanceof ApiClientError) {
@@ -1781,6 +1819,14 @@ export function ShiftsView({
       if (shiftFilter !== 'ALL') {
         const personDateMap = assignmentsByPersonAndDate.get(pid);
         if (!personDateMap || personDateMap.size === 0) return false;
+        const hasMatch = Array.from(personDateMap.values()).some((dayItems) =>
+          dayItems.some(
+            (a) =>
+              (statusFilter === 'ALL' || a.status === statusFilter) &&
+              (String(a.shift_id) === shiftFilter || a.snapshot_shift_code === shiftFilter)
+          )
+        );
+        if (!hasMatch) return false;
       }
       if (q) {
         const hay = `${p.full_name || ''} ${pid} ${p.fingle_id || ''} ${p.position_name || ''} ${p.department_name || ''} ${p.work_group_name || ''}`.toLowerCase();
@@ -1796,20 +1842,78 @@ export function ShiftsView({
     scheduleModeFilter,
     getPersonScheduleMode,
     shiftFilter,
+    statusFilter,
     searchText,
     assignmentsByPersonAndDate,
   ]);
 
-  // แบ่งหน้าบุคลากรในตารางรายเดือน/รายสัปดาห์
-  const rosterTotalPages = Math.max(
-    1,
-    Math.ceil(filteredPersonnelForRoster.length / rosterPersonPageSize)
-  );
+  // แบ่งหน้าบุคลากรในตารางรายเดือน/รายสัปดาห์ (รองรับ 10/25/50/100/ALL)
+  const effectiveRosterPageSize =
+    rosterPersonPageSize === 'ALL'
+      ? Math.max(1, filteredPersonnelForRoster.length)
+      : rosterPersonPageSize;
+  const rosterTotalPages =
+    rosterPersonPageSize === 'ALL'
+      ? 1
+      : Math.max(1, Math.ceil(filteredPersonnelForRoster.length / effectiveRosterPageSize));
   const pagedPersonnelForRoster = useMemo(() => {
+    if (rosterPersonPageSize === 'ALL') return filteredPersonnelForRoster;
     const safePage = Math.min(rosterPersonPage, rosterTotalPages);
-    const start = (safePage - 1) * rosterPersonPageSize;
-    return filteredPersonnelForRoster.slice(start, start + rosterPersonPageSize);
-  }, [filteredPersonnelForRoster, rosterPersonPage, rosterTotalPages, rosterPersonPageSize]);
+    const start = (safePage - 1) * effectiveRosterPageSize;
+    return filteredPersonnelForRoster.slice(start, start + effectiveRosterPageSize);
+  }, [
+    filteredPersonnelForRoster,
+    rosterPersonPage,
+    rosterTotalPages,
+    rosterPersonPageSize,
+    effectiveRosterPageSize,
+  ]);
+
+  // ViewModel สำหรับปฏิทินรายเดือนสมัยใหม่ (ใช้ชุดข้อมูลและ Logic เดียวกับ Matrix 100%)
+  const monthlyCalendarModel = useMemo(
+    () =>
+      buildMonthlyCalendarViewModel({
+        year: monthBounds.year,
+        month: monthBounds.month,
+        dates: monthBounds.allDates,
+        personnel: filteredPersonnelForRoster,
+        todayYmd: initialBkk.todayYmd,
+        closedPeriodYmSet,
+        holidaysByDateMap: calendarHolidayByDateMap,
+        getEffectiveCellState,
+        getPersonScheduleMode,
+      }),
+    [
+      monthBounds.year,
+      monthBounds.month,
+      monthBounds.allDates,
+      filteredPersonnelForRoster,
+      initialBkk.todayYmd,
+      closedPeriodYmSet,
+      calendarHolidayByDateMap,
+      getEffectiveCellState,
+      getPersonScheduleMode,
+    ]
+  );
+
+  const selectedCalendarDayCell = useMemo(
+    () =>
+      selectedCalendarDayDate
+        ? monthlyCalendarModel.dayByDate[selectedCalendarDayDate] || null
+        : null,
+    [selectedCalendarDayDate, monthlyCalendarModel]
+  );
+
+  const selectedMonthHolidayList = useMemo(() => {
+    const items: Array<{ dateStr: string; dayNum: number; names: string[] }> = [];
+    for (const d of monthBounds.allDates) {
+      const info = calendarHolidayByDateMap.get(d.dateStr);
+      if (info && info.names.length > 0) {
+        items.push({ dateStr: d.dateStr, dayNum: d.dayNum, names: info.names });
+      }
+    }
+    return items;
+  }, [monthBounds.allDates, calendarHolidayByDateMap]);
 
   // วันที่ที่จะแสดงในคอลัมน์ของตารางเวรรายเดือน
   const visibleMonthDates = useMemo(() => {
@@ -2671,33 +2775,56 @@ export function ShiftsView({
           ]}
         />
 
-        {/* สลับมุมมองภายในหน้าตารางเวร: รายเดือน | รายสัปดาห์ | รายการ */}
+        {/* สลับมุมมองภายในหน้าตารางเวร: แบบตารางเวร (Matrix) | แบบปฏิทิน (Calendar) | รายสัปดาห์ | รายการ */}
         {activeTab === 'ROSTER' && (
-          <div className="ent-tab-bar self-start lg:self-auto mb-2">
+          <div className="ent-tab-bar self-start lg:self-auto mb-2 flex-wrap" role="tablist" aria-label="สลับมุมมองตารางเวร">
             <button
               type="button"
+              role="tab"
+              aria-selected={rosterViewMode === 'MONTHLY_GRID'}
+              data-testid="roster-view-tab-matrix"
               onClick={() => setRosterViewMode('MONTHLY_GRID')}
               className={`ent-tab-btn text-[13px] ${
                 rosterViewMode === 'MONTHLY_GRID' ? 'ent-tab-btn-active' : ''
               }`}
             >
               <Calendar className="w-3.5 h-3.5" />
-              <span>ตารางรายเดือน</span>
+              <span>แบบตารางเวร</span>
             </button>
 
             <button
               type="button"
+              role="tab"
+              aria-selected={rosterViewMode === 'MONTHLY_CALENDAR'}
+              data-testid="roster-view-tab-calendar"
+              onClick={() => setRosterViewMode('MONTHLY_CALENDAR')}
+              className={`ent-tab-btn text-[13px] ${
+                rosterViewMode === 'MONTHLY_CALENDAR' ? 'ent-tab-btn-active' : ''
+              }`}
+            >
+              <CalendarDays className="w-3.5 h-3.5" />
+              <span>แบบปฏิทิน</span>
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={rosterViewMode === 'WEEKLY_GRID'}
+              data-testid="roster-view-tab-weekly"
               onClick={() => setRosterViewMode('WEEKLY_GRID')}
               className={`ent-tab-btn text-[13px] ${
                 rosterViewMode === 'WEEKLY_GRID' ? 'ent-tab-btn-active' : ''
               }`}
             >
-              <CalendarDays className="w-3.5 h-3.5" />
-              <span>ตารางรายสัปดาห์</span>
+              <Clock className="w-3.5 h-3.5" />
+              <span>รายสัปดาห์</span>
             </button>
 
             <button
               type="button"
+              role="tab"
+              aria-selected={rosterViewMode === 'DETAIL_LIST'}
+              data-testid="roster-view-tab-list"
               onClick={() => setRosterViewMode('DETAIL_LIST')}
               className={`ent-tab-btn text-[13px] ${
                 rosterViewMode === 'DETAIL_LIST' ? 'ent-tab-btn-active' : ''
@@ -2925,6 +3052,7 @@ export function ShiftsView({
                 <Search className="w-4 h-4 text-[var(--iw-text-muted)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
+                  aria-label="ค้นหาบุคลากรในตารางเวร"
                   value={searchText}
                   onChange={(e) => {
                     setSearchText(e.target.value);
@@ -2932,8 +3060,23 @@ export function ShiftsView({
                     setRosterPersonPage(1);
                   }}
                   placeholder="ค้นหาชื่อ-สกุล, รหัสบุคลากร, รหัสสแกนนิ้ว..."
-                  className="ent-input ent-input-with-icon"
+                  className={`ent-input ent-input-with-icon w-full ${searchText ? 'pr-9' : ''}`}
                 />
+                {searchText && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchText('');
+                      setPage(1);
+                      setRosterPersonPage(1);
+                    }}
+                    aria-label="ล้างคำค้นหาตารางเวร"
+                    title="ล้างคำค้นหา"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-[var(--iw-text-muted)] hover:text-[var(--iw-text)] hover:bg-[var(--iw-surface-2)] cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
 
               <div className="lg:col-span-3">
@@ -3084,24 +3227,28 @@ export function ShiftsView({
           />
 
           {/* =================================================================
-              มุมมองที่ 1.1: ตารางเวรรายเดือน (MONTHLY ROSTER GRID)
+              มุมมองที่ 1.1: แบบตารางเวรรายเดือน (VIEW A — MONTHLY MATRIX)
              ================================================================= */}
           {rosterViewMode === 'MONTHLY_GRID' && (
-            <div className="his-surface overflow-hidden">
+            <div className="his-surface overflow-hidden" data-testid="shifts-matrix-view">
               <div className="px-4 sm:px-5 py-3.5 bg-[var(--iw-surface-2)] border-b border-[var(--iw-border)] flex flex-col gap-2.5">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div>
                     <h2 className="text-[16px] font-bold text-[var(--iw-text)]">
-                      ตารางเวรรายเดือน · {formatThaiMonthTitle(selectedMonth)}
+                      ตารางเวรรายเดือน (Matrix) · {formatThaiMonthTitle(selectedMonth)}
                     </h2>
                     <p className="text-[12.5px] text-[var(--iw-text-muted)]">
                       วางเมาส์บนไอคอนเพื่อดูชื่อกะและเวลาจริง หรือคลิกช่องวันที่เพื่อเปิดรายละเอียดและแก้ไขกะได้ทันที
                     </p>
                   </div>
+                  <div className="text-[12px] text-[var(--iw-text-muted)] tabular-nums shrink-0">
+                    รวมทั้งหมด <strong className="text-[var(--iw-text)]">{monthlyCalendarModel.summary.totalShiftsCount.toLocaleString('th-TH')}</strong> เวร ·{' '}
+                    <strong className="text-[var(--iw-text)]">{monthlyCalendarModel.summary.workingPersonDays.toLocaleString('th-TH')}</strong> คน-วันทำงาน
+                  </div>
                 </div>
 
-                {/* คำอธิบายสัญลักษณ์ Icon กะทัดรัด (แยกกะเริ่มต้น vs กะที่เจ้าหน้าที่กำหนดเองชัดเจน) */}
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[12px] text-[var(--iw-text)] pt-1 border-t border-[var(--iw-border)]">
+                {/* คำอธิบายสัญลักษณ์ Icon กะทัดรัด (Concise Legend) */}
+                <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1.5 text-[12px] text-[var(--iw-text)] pt-1.5 border-t border-[var(--iw-border)]">
                   <span className="inline-flex items-center gap-1">
                     <Sun className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
                     <span>กะเช้า</span>
@@ -3123,76 +3270,56 @@ export function ShiftsView({
                     <span>บ่าย–ดึก</span>
                   </span>
                   <span className="inline-flex items-center gap-1">
-                    <Clock className="w-3.5 h-3.5 text-[var(--iw-primary-deep)]" />
+                    <Clock className="w-3.5 h-3.5 text-teal-700 dark:text-teal-300" />
                     <span>กะอื่น/ทั้งวัน</span>
                   </span>
                   <span className="inline-flex items-center gap-1">
-                    <MoonStar className="w-3.5 h-3.5 text-fuchsia-700 dark:text-fuchsia-400" />
-                    <span>กะพิเศษข้ามวัน</span>
+                    <MoonStar className="w-3.5 h-3.5 text-teal-700 dark:text-teal-300" />
+                    <span>พิเศษข้ามวัน</span>
                   </span>
                   <span className="text-[var(--iw-border-strong)]" aria-hidden="true">|</span>
                   <span className="inline-flex items-center gap-1.5">
                     <span className="w-5 h-5 rounded-md border border-dashed border-[var(--iw-success)]/60 bg-[var(--iw-success-soft)] inline-flex items-center justify-center">
                       <Sun className="w-3 h-3 text-amber-600 dark:text-amber-400" />
                     </span>
-                    <span>กรอบเส้นประ: กะเริ่มต้นอัตโนมัติ</span>
+                    <span>กะเริ่มต้นอัตโนมัติ</span>
                   </span>
                   <span className="inline-flex items-center gap-1.5">
                     <span className="relative w-5 h-5 rounded-md border border-[var(--iw-primary)] bg-[var(--iw-primary-soft)] inline-flex items-center justify-center">
                       <Sun className="w-3 h-3 text-amber-600 dark:text-amber-400" />
                       <span className="w-1.5 h-1.5 rounded-full bg-[var(--iw-primary-deep)] absolute -top-0.5 -right-0.5" />
                     </span>
-                    <span>กรอบทึบ+จุดมุมขวา: กะที่เจ้าหน้าที่กำหนดเอง</span>
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="font-mono font-bold text-[var(--iw-text-muted)] px-1">—</span>
-                    <span>ไม่มีเวร / นอกวันทำงาน</span>
+                    <span>กะที่กำหนดเอง</span>
                   </span>
                   <span className="inline-flex items-center gap-1.5">
                     <span className="px-1.5 py-0.5 rounded border border-dashed border-[var(--iw-primary)]/60 bg-[var(--iw-primary-soft)] text-[10px] font-semibold text-[var(--iw-primary-deep)]">
                       รอเวร
                     </span>
-                    <span>โหมดขึ้นเวร (รอจัดเวร)</span>
+                    <span>โหมดขึ้นเวร (รอจัด)</span>
                   </span>
                   <span className="inline-flex items-center gap-1.5">
-                    <span className="px-1.5 py-0.5 rounded border border-[var(--iw-success)]/45 bg-[var(--iw-success-soft)] text-[10px] font-semibold text-[var(--iw-success-fg)]">
-                      หยุด
-                    </span>
+                    <span className="w-3.5 h-3.5 rounded border border-[var(--iw-cal-weekend-fg)]/35 bg-[var(--iw-cal-weekend-bg)] inline-block shrink-0" aria-hidden="true" />
+                    <span>เสาร์–อาทิตย์</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-3.5 h-3.5 rounded border border-[var(--iw-cal-holiday-fg)]/45 bg-[var(--iw-cal-holiday-header-bg)] inline-block shrink-0" aria-hidden="true" />
                     <span>วันหยุดโรงพยาบาล/ราชการ</span>
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="px-1.5 py-0.5 rounded border border-dashed border-[var(--iw-warning)]/60 bg-[var(--iw-warning-soft)] text-[10px] font-semibold text-[var(--iw-warning-fg)]">
-                      ?
-                    </span>
-                    <span>รอนโยบาย</span>
-                  </span>
-                  <span className="text-[var(--iw-border-strong)]" aria-hidden="true">|</span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <span
-                      className="w-4 h-4 rounded border border-[var(--iw-cal-weekend-fg)]/35 bg-[var(--iw-cal-weekend-bg)] inline-block shrink-0"
-                      aria-hidden="true"
-                    />
-                    <span>วันหยุดสุดสัปดาห์ (เสาร์–อาทิตย์)</span>
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <span
-                      className="w-4 h-4 rounded border border-[var(--iw-cal-holiday-fg)]/45 bg-[var(--iw-cal-holiday-header-bg)] inline-block shrink-0"
-                      aria-hidden="true"
-                    />
-                    <span>วันหยุดราชการ/โรงพยาบาล (ในระบบ)</span>
                   </span>
                 </div>
               </div>
 
-              <div className="overflow-x-auto max-h-[680px]">
+              <div ref={rosterScrollContainerRef} className="overflow-x-auto max-h-[680px]">
                 <table className="w-full border-collapse text-left text-[13px]">
                   <thead className="sticky top-0 z-20">
                     <tr className="border-b border-[var(--iw-border)] bg-[var(--iw-surface-2)] text-[var(--iw-text)]">
-                      <th className="sticky left-0 z-30 bg-[var(--iw-surface-2)] py-2.5 px-3.5 font-semibold min-w-[215px] max-w-[245px] border-r border-[var(--iw-border)]">
-                        บุคลากร / กลุ่มงาน ({filteredPersonnelForRoster.length.toLocaleString('th-TH')} คน)
+                      <th className="sticky left-0 z-30 bg-[var(--iw-surface-2)] py-2.5 px-3.5 font-semibold min-w-[260px] max-w-[340px] border-r border-[var(--iw-border)]">
+                        บุคลากร ({filteredPersonnelForRoster.length.toLocaleString('th-TH')} คน)
                       </th>
-                      <th className="py-2.5 px-2 font-semibold text-center min-w-[54px] w-[54px] border-r border-[var(--iw-border)] bg-[var(--iw-surface-2)] text-[12px]">
-                        รวม
+                      <th className="py-2.5 px-2.5 font-semibold text-center min-w-[108px] w-[112px] border-r border-[var(--iw-border)] bg-[var(--iw-surface-2)] text-[12px]">
+                        ประเภท
+                      </th>
+                      <th className="py-2.5 px-2 font-semibold text-center min-w-[88px] w-[92px] border-r border-[var(--iw-border)] bg-[var(--iw-surface-2)] text-[12px]">
+                        วันทำงาน
                       </th>
                       {visibleMonthDates.map((d) => {
                         const isToday = d.dateStr === initialBkk.todayYmd;
@@ -3230,12 +3357,12 @@ export function ShiftsView({
                           <th
                             key={d.dateStr}
                             title={headerTooltip}
-                            className={`py-2 px-0.5 text-center min-w-[42px] w-[42px] sm:min-w-[46px] sm:w-[46px] border-r border-[var(--iw-border)] font-mono tabular-nums ${headerBgTextClass} ${
+                            className={`py-2 px-0.5 text-center min-w-[38px] w-[40px] sm:min-w-[42px] sm:w-[42px] border-r border-[var(--iw-border)] font-mono tabular-nums ${headerBgTextClass} ${
                               isToday ? 'ring-2 ring-inset ring-[var(--iw-primary)]' : ''
                             }`}
                           >
                             <div
-                              className={`text-[10.5px] font-sans font-medium leading-tight flex items-center justify-center gap-0.5 ${weekdayLabelClass}`}
+                              className={`text-[10px] font-sans font-medium leading-tight flex items-center justify-center gap-0.5 ${weekdayLabelClass}`}
                             >
                               <span>{d.weekdayShort}</span>
                               {isDayClosed && (
@@ -3245,16 +3372,27 @@ export function ShiftsView({
                             <div className="text-[12.5px] font-bold leading-tight mt-0.5">
                               {d.dayNum}
                             </div>
+                            {isHoliday && (
+                              <div
+                                className="text-[9.5px] font-sans font-semibold leading-none mt-0.5 truncate max-w-[38px] mx-auto"
+                                aria-label="วันหยุด"
+                              >
+                                หยุด
+                              </div>
+                            )}
                           </th>
                         );
                       })}
+                      <th className="py-2.5 px-2.5 font-semibold text-center min-w-[96px] w-[104px] bg-[var(--iw-surface-2)] text-[12px]">
+                        การดำเนินการ
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--iw-border)]">
                     {loading ? (
                       <tr>
                         <td
-                          colSpan={visibleMonthDates.length + 2}
+                          colSpan={visibleMonthDates.length + 4}
                           className="py-12 text-center text-[14px] text-[var(--iw-text-muted)]"
                         >
                           กำลังโหลดตารางเวรรายเดือน...
@@ -3262,7 +3400,7 @@ export function ShiftsView({
                       </tr>
                     ) : pagedPersonnelForRoster.length === 0 ? (
                       <TableEmptyState
-                        colSpan={visibleMonthDates.length + 2}
+                        colSpan={visibleMonthDates.length + 4}
                         title="ไม่พบบุคลากรตามเงื่อนไขที่ค้นหา"
                         description="ลองเปลี่ยนคำค้นหาหรือเลือกทุกกลุ่มงานเพื่อแสดงตารางเวรทั้งหมด"
                       />
@@ -3278,47 +3416,76 @@ export function ShiftsView({
                               : { text: 'รอนโยบาย', cls: 'bg-[var(--iw-warning-soft)] text-[var(--iw-warning-fg)] border-[var(--iw-warning)]/40' };
 
                         let personTotalShifts = 0;
+                        let personWorkingDays = 0;
                         for (const d of visibleMonthDates) {
                           const eff = getEffectiveCellState(person, d.dateStr);
                           if (eff.mode === 'CUSTOM_ASSIGNED') {
                             personTotalShifts += eff.activeItems.length;
+                            if (eff.activeItems.length > 0) personWorkingDays += 1;
                           } else if (eff.mode === 'DEFAULT_FROM_TYPE' || eff.mode === 'RESTORED_DEFAULT') {
                             personTotalShifts += 1;
+                            personWorkingDays += 1;
                           }
                         }
+
+                        const rowActionDate = initialBkk.todayYmd.startsWith(selectedMonth)
+                          ? initialBkk.todayYmd
+                          : monthBounds.dateFrom;
 
                         return (
                           <tr
                             key={pid}
                             className="hover:bg-[var(--iw-surface-hover)] transition-colors group"
                           >
-                            {/* คอลัมน์รายชื่อบุคลากรทางซ้าย (Sticky Left) */}
-                            <td className="sticky left-0 z-10 bg-[var(--iw-surface)] group-hover:bg-[var(--iw-surface-hover)] py-2 px-3.5 border-r border-[var(--iw-border)] align-middle">
-                              <div className="flex items-center justify-between gap-1.5 max-w-[225px]">
-                                <div className="font-bold text-[13px] text-[var(--iw-text)] leading-snug truncate">
-                                  {person.full_name}
-                                </div>
-                                <span
-                                  className={`shrink-0 px-1.5 py-0.5 rounded border text-[10px] font-semibold ${personModeBadge.cls}`}
+                            {/* คอลัมน์รายชื่อบุคลากรทางซ้าย (Sticky Left: 260-340px + Initial Avatar + ชื่อไม่ถูกตัด) */}
+                            <td className="sticky left-0 z-10 bg-[var(--iw-surface)] group-hover:bg-[var(--iw-surface-hover)] py-2 px-3 border-r border-[var(--iw-border)] align-middle min-w-[260px] max-w-[340px]">
+                              <div className="flex items-start gap-2.5">
+                                <div
+                                  className="w-8 h-8 rounded-lg bg-[var(--iw-primary-soft)] border border-[var(--iw-border-strong)] text-[var(--iw-primary-deep)] font-bold text-[12px] flex items-center justify-center shrink-0 mt-0.5"
+                                  aria-hidden="true"
                                 >
-                                  {personModeBadge.text}
-                                </span>
+                                  {getPersonInitials(person.full_name)}
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                  <div className="font-bold text-[13px] text-[var(--iw-text)] leading-snug break-words">
+                                    {person.full_name}
+                                  </div>
+                                  <div className="text-[11.5px] text-[var(--iw-text-muted)] mt-0.5 flex flex-wrap items-center gap-x-1">
+                                    <span className="font-mono">{pid}</span>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="truncate max-w-[180px]" title={person.department_name || ''}>
+                                      {person.department_name || '-'}
+                                    </span>
+                                  </div>
+                                </div>
                               </div>
-                              <div className="text-[11.5px] text-[var(--iw-text-muted)] mt-0.5 flex items-center gap-1 truncate max-w-[225px]">
-                                <span className="font-mono">{pid}</span>
-                                <span aria-hidden="true">·</span>
-                                <span className="truncate">{person.department_name}</span>
-                              </div>
+                            </td>
+
+                            {/* คอลัมน์ประเภท */}
+                            <td className="py-2 px-2 text-center border-r border-[var(--iw-border)] align-middle bg-[var(--iw-surface)] group-hover:bg-[var(--iw-surface-hover)]">
+                              <span
+                                className={`inline-block px-2 py-0.5 rounded border text-[10.5px] font-semibold whitespace-nowrap ${personModeBadge.cls}`}
+                              >
+                                {personModeBadge.text}
+                              </span>
                               {person.personnel_type_name && (
-                                <div className="text-[10.5px] text-[var(--iw-primary-deep)] font-medium truncate max-w-[225px]">
+                                <div
+                                  className="text-[10.5px] text-[var(--iw-text-muted)] font-medium mt-0.5 truncate max-w-[100px] mx-auto"
+                                  title={person.personnel_type_name}
+                                >
                                   {person.personnel_type_name}
                                 </div>
                               )}
                             </td>
 
-                            {/* จำนวนเวรรวมในเดือนนี้ */}
-                            <td className="py-2 px-1 text-center font-mono tabular-nums font-bold text-[var(--iw-primary-deep)] border-r border-[var(--iw-border)] align-middle bg-[var(--iw-surface-2)] text-[12.5px]">
-                              {personTotalShifts.toLocaleString('th-TH')}
+                            {/* คอลัมน์วันทำงานและจำนวนเวร (แยกหน่วยชัดเจน) */}
+                            <td className="py-2 px-1.5 text-center border-r border-[var(--iw-border)] align-middle bg-[var(--iw-surface-2)]">
+                              <div className="font-mono tabular-nums font-bold text-[var(--iw-primary-deep)] text-[12.5px] leading-tight">
+                                {personWorkingDays.toLocaleString('th-TH')} วัน
+                              </div>
+                              <div className="font-mono tabular-nums text-[10.5px] text-[var(--iw-text-muted)] leading-tight mt-0.5">
+                                {personTotalShifts.toLocaleString('th-TH')} เวร
+                              </div>
                             </td>
 
                             {/* ช่องวันที่แต่ละวันในเดือน (Compact Icon Mode) */}
@@ -3373,7 +3540,7 @@ export function ShiftsView({
                                       onClick={() => openQuickCellModal(person, d.dateStr)}
                                       title={cellTooltip}
                                       aria-label={vm.ariaLabel}
-                                      className={`w-full h-9 rounded-lg flex items-center justify-center transition-colors ${
+                                      className={`w-full h-9 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
                                         vm.statusTag === 'WAITING_SCHEDULE'
                                           ? 'border border-dashed border-[var(--iw-primary)]/60 bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)] hover:bg-[var(--iw-surface-hover)]'
                                           : vm.statusTag === 'PUBLIC_HOLIDAY'
@@ -3409,7 +3576,7 @@ export function ShiftsView({
                                       onClick={() => openQuickCellModal(person, d.dateStr)}
                                       title={cellTooltip}
                                       aria-label={vm.ariaLabel}
-                                      className="w-full h-9 rounded-lg border border-dashed border-[var(--iw-success)]/60 bg-[var(--iw-success-soft)] hover:opacity-90 flex items-center justify-center transition-colors"
+                                      className="w-full h-9 rounded-lg border border-dashed border-[var(--iw-success)]/60 bg-[var(--iw-success-soft)] hover:opacity-90 flex items-center justify-center transition-colors cursor-pointer"
                                     >
                                       {renderShiftIcon(vm.visibleIcons[0].iconKind, 'w-4 h-4')}
                                     </button>
@@ -3419,7 +3586,7 @@ export function ShiftsView({
                                       onClick={() => openQuickCellModal(person, d.dateStr)}
                                       title={cellTooltip}
                                       aria-label={vm.ariaLabel}
-                                      className="relative w-full h-9 rounded-lg border border-[var(--iw-primary)] bg-[var(--iw-primary-soft)] hover:opacity-90 flex items-center justify-center gap-0.5 px-0.5 transition-colors"
+                                      className="relative w-full h-9 rounded-lg border border-[var(--iw-primary)] bg-[var(--iw-primary-soft)] hover:opacity-90 flex items-center justify-center gap-0.5 px-0.5 transition-colors cursor-pointer"
                                     >
                                       <span
                                         className="w-1.5 h-1.5 rounded-full bg-[var(--iw-primary-deep)] absolute top-1 right-1"
@@ -3447,6 +3614,34 @@ export function ShiftsView({
                                 </td>
                               );
                             })}
+
+                            {/* คอลัมน์การดำเนินการ */}
+                            <td className="py-2 px-2 text-center align-middle whitespace-nowrap bg-[var(--iw-surface)] group-hover:bg-[var(--iw-surface-hover)]">
+                              <button
+                                type="button"
+                                data-testid={`matrix-row-action-${pid}`}
+                                onClick={() => {
+                                  if (canEditShifts) {
+                                    openAssignWorkspace({
+                                      method: 'SINGLE_PERSON',
+                                      personId: pid,
+                                      workDate: rowActionDate,
+                                    });
+                                  } else {
+                                    openQuickCellModal(person, rowActionDate);
+                                  }
+                                }}
+                                title={canEditShifts ? `จัดตารางเวรของ ${person.full_name}` : `ดูรายละเอียดเวรของ ${person.full_name}`}
+                                className="ent-btn-soft h-8 px-2.5 text-[11.5px] font-semibold inline-flex items-center gap-1"
+                              >
+                                {canEditShifts ? (
+                                  <Edit3 className="w-3.5 h-3.5 text-[var(--iw-primary)]" aria-hidden="true" />
+                                ) : (
+                                  <Eye className="w-3.5 h-3.5 text-[var(--iw-primary)]" aria-hidden="true" />
+                                )}
+                                <span>{canEditShifts ? 'จัดเวร' : 'ดูเวร'}</span>
+                              </button>
+                            </td>
                           </tr>
                         );
                       })
@@ -3455,71 +3650,394 @@ export function ShiftsView({
                 </table>
               </div>
 
-              {/* แถบแบ่งหน้าบุคลากรในตารางเวรรายเดือน */}
-              <div className="px-4 py-3 bg-[var(--iw-surface-2)] border-t border-[var(--iw-border)] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-[13px] text-[var(--iw-text-muted)]">
-                <div>
-                  แสดงบุคลากร{' '}
-                  <span className="font-semibold text-[var(--iw-text)] tabular-nums">
-                    {(filteredPersonnelForRoster.length === 0
-                      ? 0
-                      : (rosterPersonPage - 1) * rosterPersonPageSize + 1
-                    ).toLocaleString('th-TH')}
-                  </span>{' '}
-                  ถึง{' '}
-                  <span className="font-semibold text-[var(--iw-text)] tabular-nums">
-                    {Math.min(
-                      rosterPersonPage * rosterPersonPageSize,
-                      filteredPersonnelForRoster.length
-                    ).toLocaleString('th-TH')}
-                  </span>{' '}
-                  จากทั้งหมด{' '}
-                  <span className="font-semibold text-[var(--iw-text)] tabular-nums">
-                    {filteredPersonnelForRoster.length.toLocaleString('th-TH')}
-                  </span>{' '}
-                  คน
-                </div>
+              <TablePaginationBar
+                totalItems={filteredPersonnelForRoster.length}
+                currentPage={rosterPersonPage}
+                pageSize={rosterPersonPageSize}
+                onPageChange={setRosterPersonPage}
+                onPageSizeChange={(next) => {
+                  setRosterPersonPageSize(next);
+                  setRosterPersonPage(1);
+                }}
+              />
+            </div>
+          )}
 
-                <div className="flex flex-wrap items-center gap-2">
-                  <label className="text-[12.5px] text-[var(--iw-text-muted)]">จำนวนคนต่อหน้า:</label>
-                  <select
-                    value={rosterPersonPageSize}
-                    onChange={(e) => {
-                      setRosterPersonPageSize(Number(e.target.value));
-                      setRosterPersonPage(1);
-                    }}
-                    className="h-8 px-2 rounded border border-[var(--iw-border-strong)] bg-[var(--iw-surface)] text-[var(--iw-text)] text-[12.5px] font-mono"
-                  >
-                    <option value={15}>15 คน</option>
-                    <option value={25}>25 คน</option>
-                    <option value={50}>50 คน</option>
-                    <option value={100}>100 คน</option>
-                  </select>
-
-                  <div className="inline-flex items-center gap-1">
-                    <button
-                      type="button"
-                      disabled={rosterPersonPage <= 1}
-                      onClick={() => setRosterPersonPage((p) => Math.max(1, p - 1))}
-                      className="ent-btn-secondary h-8 px-2.5 text-[12.5px]"
-                    >
-                      ก่อนหน้า
-                    </button>
-                    <span className="px-2 font-mono text-[12.5px] text-[var(--iw-text)] tabular-nums">
-                      หน้า {rosterPersonPage.toLocaleString('th-TH')} / {rosterTotalPages.toLocaleString('th-TH')}
+          {/* =================================================================
+              มุมมองที่ 1.1B: แบบปฏิทินรายเดือนสมัยใหม่ (VIEW B — MODERN CALENDAR)
+             ================================================================= */}
+          {rosterViewMode === 'MONTHLY_CALENDAR' && (
+            <div
+              className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start"
+              data-testid="shifts-calendar-view"
+            >
+              {/* คอลัมน์ซ้าย: ตารางปฏิทิน 7 วัน (Compact & Scannable) */}
+              <div className="xl:col-span-9 his-surface overflow-hidden">
+                <div className="px-4 py-3 bg-[var(--iw-surface-2)] border-b border-[var(--iw-border)] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <h2 className="text-[15.5px] font-bold text-[var(--iw-text)] truncate">
+                      ปฏิทินตารางเวร · {formatThaiMonthTitle(selectedMonth)}
+                    </h2>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3 text-[11.5px] text-[var(--iw-text-secondary)]">
+                    <span className="inline-flex items-center gap-1">
+                      <Sun className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+                      <span>เช้า</span>
                     </span>
-                    <button
-                      type="button"
-                      disabled={rosterPersonPage >= rosterTotalPages}
-                      onClick={() =>
-                        setRosterPersonPage((p) => Math.min(rosterTotalPages, p + 1))
-                      }
-                      className="ent-btn-secondary h-8 px-2.5 text-[12.5px]"
-                    >
-                      ถัดไป
-                    </button>
+                    <span className="inline-flex items-center gap-1">
+                      <Sunset className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400" aria-hidden="true" />
+                      <span>บ่าย</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <Moon className="w-3.5 h-3.5 text-[var(--iw-primary)]" aria-hidden="true" />
+                      <span>ดึก</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <Clock className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" aria-hidden="true" />
+                      <span>อื่นๆ</span>
+                    </span>
+                    <span className="text-[var(--iw-border-strong)]" aria-hidden="true">|</span>
+                    <span className="inline-flex items-center gap-1">
+                      <span className="w-2.5 h-2.5 rounded-xs bg-[var(--iw-cal-holiday-bg)] border border-[var(--iw-cal-holiday-fg)]/45" aria-hidden="true" />
+                      <span>วันหยุด</span>
+                    </span>
                   </div>
                 </div>
+
+                {loading ? (
+                  <div className="py-12 text-center text-[13.5px] text-[var(--iw-text-muted)]">
+                    กำลังโหลดข้อมูลปฏิทินตารางเวร...
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <div className="min-w-[660px]">
+                      {/* หัวตารางวันอาทิตย์ - เสาร์ */}
+                      <div className="grid grid-cols-7 border-b border-[var(--iw-border)] bg-[var(--iw-surface-2)]">
+                        {THAI_SHORT_WEEKDAYS.map((wdLabel, idx) => {
+                          const isWknd = idx === 0 || idx === 6;
+                          return (
+                            <div
+                              key={wdLabel}
+                              className={`py-2 px-2 text-center text-[12px] font-bold border-r last:border-r-0 border-[var(--iw-border)] ${
+                                isWknd
+                                  ? 'text-[var(--iw-cal-weekend-fg)] bg-[var(--iw-cal-weekend-header-bg)]'
+                                  : 'text-[var(--iw-text-secondary)]'
+                              }`}
+                            >
+                              {wdLabel}
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {/* ตารางวันรายสัปดาห์ */}
+                      <div className="divide-y divide-[var(--iw-border)]">
+                        {monthlyCalendarModel.weeks.map((weekRow, wIdx) => (
+                          <div key={`cal-wk-${wIdx}`} className="grid grid-cols-7 divide-x divide-[var(--iw-border)]">
+                            {weekRow.map((dayCell, cIdx) => {
+                              if (!dayCell) {
+                                return (
+                                  <div
+                                    key={`cal-empty-${wIdx}-${cIdx}`}
+                                    className="min-h-[86px] bg-[var(--iw-surface-2)]/50"
+                                    aria-hidden="true"
+                                  />
+                                );
+                              }
+
+                              const hasHoliday = dayCell.holidayNames.length > 0;
+                              const isSelectedDay = focusedCalendarDayDate === dayCell.dateStr;
+                              const cellBgClass = isSelectedDay
+                                ? hasHoliday || dayCell.isWeekend
+                                  ? 'bg-[var(--iw-cal-holiday-hover-bg)]/85'
+                                  : 'bg-[var(--iw-primary-soft)]/45 hover:bg-[var(--iw-primary-soft)]/65'
+                                : hasHoliday
+                                  ? 'bg-[var(--iw-cal-holiday-bg)] hover:bg-[var(--iw-cal-holiday-hover-bg)]'
+                                  : dayCell.isWeekend
+                                    ? 'bg-[var(--iw-cal-weekend-bg)] hover:bg-[var(--iw-cal-weekend-hover-bg)]'
+                                    : 'bg-[var(--iw-surface)] hover:bg-[var(--iw-surface-hover)]';
+
+                              const dayFocusRing = isSelectedDay
+                                ? 'ring-2 ring-inset ring-[var(--iw-primary)]'
+                                : dayCell.isToday
+                                  ? 'ring-1 ring-inset ring-[var(--iw-primary)]/50'
+                                  : '';
+
+                              return (
+                                <button
+                                  key={dayCell.dateStr}
+                                  type="button"
+                                  data-testid={`calendar-day-cell-${dayCell.dateStr}`}
+                                  data-is-today={dayCell.isToday ? 'true' : 'false'}
+                                  data-is-selected={isSelectedDay ? 'true' : 'false'}
+                                  onClick={() => {
+                                    setFocusedCalendarDayDate(dayCell.dateStr);
+                                    setSelectedCalendarDayDate(dayCell.dateStr);
+                                    setCalendarModalSearch('');
+                                    setCalendarModalFilter('ALL');
+                                  }}
+                                  title={
+                                    dayCell.holidayTooltip
+                                      ? `${formatThaiDate(dayCell.dateStr)} · ${dayCell.holidayTooltip}`
+                                      : `${formatThaiDate(dayCell.dateStr)} · คลิกเพื่อดูรายชื่อผู้ปฏิบัติงาน`
+                                  }
+                                  className={`min-h-[86px] p-1.5 sm:p-2 text-left flex flex-col justify-between gap-1 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--iw-primary)] ${cellBgClass} ${dayFocusRing}`}
+                                >
+                                  {/* Row 1: Day Number + Today Indicator | Closed Lock + Single Headcount */}
+                                  <div className="flex items-center justify-between gap-1 w-full">
+                                    <div className="flex items-center gap-1 min-w-0">
+                                      <span
+                                        className={`font-mono text-[12.5px] font-bold tabular-nums leading-none min-w-[22px] h-[22px] px-1 inline-flex items-center justify-center rounded-md ${
+                                          dayCell.isToday
+                                            ? 'bg-[var(--iw-primary)] text-white'
+                                            : isSelectedDay
+                                              ? 'bg-[var(--iw-primary-deep)] text-white'
+                                              : hasHoliday
+                                                ? 'text-[var(--iw-cal-holiday-fg)]'
+                                                : dayCell.isWeekend
+                                                  ? 'text-[var(--iw-cal-weekend-fg)]'
+                                                  : 'text-[var(--iw-text)]'
+                                        }`}
+                                      >
+                                        {dayCell.dayNum}
+                                      </span>
+                                      {dayCell.isToday && (
+                                        <span className="text-[10px] font-bold text-[var(--iw-primary-deep)] leading-none whitespace-nowrap">
+                                          วันนี้
+                                        </span>
+                                      )}
+                                      {!dayCell.isToday && isSelectedDay && (
+                                        <span className="text-[10px] font-bold text-[var(--iw-primary-deep)] leading-none whitespace-nowrap">
+                                          เลือก
+                                        </span>
+                                      )}
+                                    </div>
+
+                                    <div className="flex items-center gap-1 shrink-0">
+                                      {dayCell.isClosedPeriod && (
+                                        <Lock
+                                          className="w-3 h-3 text-[var(--iw-warning-fg)] shrink-0"
+                                          aria-label="ปิดงวดแล้ว"
+                                        />
+                                      )}
+                                      {dayCell.counts.workingPersonnelCount > 0 && (
+                                        <span
+                                          className={`inline-flex items-center gap-0.5 text-[10.5px] font-semibold font-mono tabular-nums whitespace-nowrap ${
+                                            hasHoliday || dayCell.isWeekend
+                                              ? 'text-[var(--iw-cal-holiday-fg)]'
+                                              : 'text-[var(--iw-text-secondary)]'
+                                          }`}
+                                          title={`ผู้ปฏิบัติงาน ${dayCell.counts.workingPersonnelCount.toLocaleString('th-TH')} คน`}
+                                        >
+                                          <Users className="w-3 h-3 opacity-80 shrink-0" aria-hidden="true" />
+                                          <span>{dayCell.counts.workingPersonnelCount.toLocaleString('th-TH')}</span>
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  {/* Row 2: Official Holiday Name (from real holiday calendar) */}
+                                  {hasHoliday && (
+                                    <div className="flex items-center gap-1 text-[10.5px] font-semibold text-[var(--iw-cal-holiday-fg)] leading-tight min-w-0">
+                                      <CalendarDays className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                      <span className="truncate">{dayCell.holidayNames[0]}</span>
+                                    </div>
+                                  )}
+
+                                  {/* Row 3: Distinct Color-Coded Shift Category Chips */}
+                                  <div className="mt-auto w-full">
+                                    {dayCell.counts.totalShifts > 0 ? (
+                                      <div className="grid grid-cols-2 gap-1 text-[10.5px]">
+                                        {dayCell.counts.morning > 0 && (
+                                          <span className="inline-flex items-center justify-between gap-1 px-1.5 py-0.5 rounded bg-amber-500/12 border border-amber-500/25 text-amber-900 dark:text-amber-200 font-semibold tabular-nums min-w-0">
+                                            <span className="inline-flex items-center gap-0.5 truncate">
+                                              <Sun className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
+                                              <span>เช้า</span>
+                                            </span>
+                                            <span className="font-mono">{dayCell.counts.morning}</span>
+                                          </span>
+                                        )}
+                                        {dayCell.counts.afternoon > 0 && (
+                                          <span className="inline-flex items-center justify-between gap-1 px-1.5 py-0.5 rounded bg-orange-500/12 border border-orange-500/25 text-orange-900 dark:text-orange-200 font-semibold tabular-nums min-w-0">
+                                            <span className="inline-flex items-center gap-0.5 truncate">
+                                              <Sunset className="w-3 h-3 text-orange-600 dark:text-orange-400 shrink-0" aria-hidden="true" />
+                                              <span>บ่าย</span>
+                                            </span>
+                                            <span className="font-mono">{dayCell.counts.afternoon}</span>
+                                          </span>
+                                        )}
+                                        {dayCell.counts.night > 0 && (
+                                          <span className="inline-flex items-center justify-between gap-1 px-1.5 py-0.5 rounded bg-[var(--iw-primary-soft)] border border-[var(--iw-primary)]/25 text-[var(--iw-primary-deep)] font-semibold tabular-nums min-w-0">
+                                            <span className="inline-flex items-center gap-0.5 truncate">
+                                              <Moon className="w-3 h-3 text-[var(--iw-primary)] shrink-0" aria-hidden="true" />
+                                              <span>ดึก</span>
+                                            </span>
+                                            <span className="font-mono">{dayCell.counts.night}</span>
+                                          </span>
+                                        )}
+                                        {dayCell.counts.other > 0 && (
+                                          <span className="inline-flex items-center justify-between gap-1 px-1.5 py-0.5 rounded bg-teal-500/12 border border-teal-500/25 text-teal-900 dark:text-teal-200 font-semibold tabular-nums min-w-0">
+                                            <span className="inline-flex items-center gap-0.5 truncate">
+                                              <Clock className="w-3 h-3 text-teal-700 dark:text-teal-300 shrink-0" aria-hidden="true" />
+                                              <span>อื่นๆ</span>
+                                            </span>
+                                            <span className="font-mono">{dayCell.counts.other}</span>
+                                          </span>
+                                        )}
+                                      </div>
+                                    ) : (
+                                      <div className="text-[10.5px] text-[var(--iw-text-muted)] truncate">
+                                        {hasHoliday
+                                          ? 'วันหยุด'
+                                          : dayCell.counts.waitingCount > 0
+                                            ? `รอจัด ${dayCell.counts.waitingCount} คน`
+                                            : '—'}
+                                      </div>
+                                    )}
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
+
+              {/* คอลัมน์ขวา: แผงสรุปเดือน (Single-Elevation Flattened Summary) */}
+              <aside className="xl:col-span-3">
+                <div className="his-surface overflow-hidden divide-y divide-[var(--iw-border)]">
+                  <div className="px-4 py-3 bg-[var(--iw-surface-2)]">
+                    <h3 className="text-[14.5px] font-bold text-[var(--iw-text)]">
+                      สรุปตารางเวรประจำเดือน
+                    </h3>
+                    <p className="text-[12px] text-[var(--iw-text-muted)] mt-0.5">
+                      {formatThaiMonthTitle(selectedMonth)}
+                    </p>
+                  </div>
+
+                  <div className="px-4 py-2.5 divide-y divide-[var(--iw-border)] text-[13px]">
+                    <div className="py-2 flex items-center justify-between gap-2">
+                      <span className="text-[var(--iw-text-secondary)]">จำนวนบุคลากร</span>
+                      <span className="font-mono font-bold text-[var(--iw-text)] tabular-nums">
+                        {monthlyCalendarModel.summary.personnelCount.toLocaleString('th-TH')} คน
+                      </span>
+                    </div>
+                    <div className="py-2 flex items-center justify-between gap-2">
+                      <span className="text-[var(--iw-primary-deep)] font-medium">จำนวนเวรรวม</span>
+                      <span className="font-mono font-bold text-[var(--iw-primary-deep)] tabular-nums">
+                        {monthlyCalendarModel.summary.totalShiftsCount.toLocaleString('th-TH')} เวร
+                      </span>
+                    </div>
+                    <div className="py-2 flex items-center justify-between gap-2">
+                      <span className="text-[var(--iw-success-fg)] font-medium">วันทำงานรวม</span>
+                      <span className="font-mono font-bold text-[var(--iw-success-fg)] tabular-nums">
+                        {monthlyCalendarModel.summary.workingPersonDays.toLocaleString('th-TH')} คน-วัน
+                      </span>
+                    </div>
+                    <div className="py-2 flex items-center justify-between gap-2">
+                      <span className="text-[var(--iw-text-secondary)]">วันหยุด / ไม่มีเวร</span>
+                      <span className="font-mono font-bold text-[var(--iw-text)] tabular-nums">
+                        {monthlyCalendarModel.summary.offPersonDays.toLocaleString('th-TH')} คน-วัน
+                      </span>
+                    </div>
+                    {monthlyCalendarModel.summary.waitingPersonDays > 0 && (
+                      <div className="py-2 flex items-center justify-between gap-2">
+                        <span className="text-[var(--iw-warning-fg)] font-medium">รอจัดเวร / นโยบาย</span>
+                        <span className="font-mono font-bold text-[var(--iw-warning-fg)] tabular-nums">
+                          {monthlyCalendarModel.summary.waitingPersonDays.toLocaleString('th-TH')} คน-วัน
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* แยกจำนวนเวรตามประเภทกะจริง */}
+                  <div className="p-4 space-y-2">
+                    <div className="text-[12px] font-bold text-[var(--iw-text-secondary)]">
+                      จำแนกตามช่วงกะ (เวร)
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5 text-[12px]">
+                      <div className="px-2.5 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/20 flex items-center justify-between">
+                        <span className="inline-flex items-center gap-1 text-amber-900 dark:text-amber-200 font-medium">
+                          <Sun className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                          <span>เช้า</span>
+                        </span>
+                        <strong className="font-mono tabular-nums text-amber-950 dark:text-amber-100">
+                          {monthlyCalendarModel.summary.categoryTotals.morning.toLocaleString('th-TH')}
+                        </strong>
+                      </div>
+                      <div className="px-2.5 py-1.5 rounded-lg bg-orange-500/10 border border-orange-500/20 flex items-center justify-between">
+                        <span className="inline-flex items-center gap-1 text-orange-900 dark:text-orange-200 font-medium">
+                          <Sunset className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400" />
+                          <span>บ่าย</span>
+                        </span>
+                        <strong className="font-mono tabular-nums text-orange-950 dark:text-orange-100">
+                          {monthlyCalendarModel.summary.categoryTotals.afternoon.toLocaleString('th-TH')}
+                        </strong>
+                      </div>
+                      <div className="px-2.5 py-1.5 rounded-lg bg-[var(--iw-primary-soft)] border border-[var(--iw-primary)]/20 flex items-center justify-between">
+                        <span className="inline-flex items-center gap-1 text-[var(--iw-primary-deep)] font-medium">
+                          <Moon className="w-3.5 h-3.5 text-[var(--iw-primary)]" />
+                          <span>ดึก</span>
+                        </span>
+                        <strong className="font-mono tabular-nums text-[var(--iw-primary-deep)]">
+                          {monthlyCalendarModel.summary.categoryTotals.night.toLocaleString('th-TH')}
+                        </strong>
+                      </div>
+                      <div className="px-2.5 py-1.5 rounded-lg bg-teal-500/10 border border-teal-500/20 flex items-center justify-between">
+                        <span className="inline-flex items-center gap-1 text-teal-900 dark:text-teal-200 font-medium">
+                          <Clock className="w-3.5 h-3.5 text-teal-700 dark:text-teal-300" />
+                          <span>อื่นๆ</span>
+                        </span>
+                        <strong className="font-mono tabular-nums text-teal-950 dark:text-teal-100">
+                          {monthlyCalendarModel.summary.categoryTotals.other.toLocaleString('th-TH')}
+                        </strong>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* วันหยุดโรงพยาบาล/ราชการในเดือน */}
+                  <div className="p-4 space-y-2">
+                    <div className="text-[12px] font-bold text-[var(--iw-text-secondary)] flex items-center justify-between">
+                      <span>วันหยุดในเดือนนี้</span>
+                      <span className="font-mono text-[11.5px] font-bold text-[var(--iw-cal-holiday-fg)]">
+                        {selectedMonthHolidayList.length.toLocaleString('th-TH')} วัน
+                      </span>
+                    </div>
+                    {selectedMonthHolidayList.length === 0 ? (
+                      <div className="text-[12px] text-[var(--iw-text-muted)]">
+                        ไม่มีวันหยุดราชการหรือโรงพยาบาลในเดือนนี้
+                      </div>
+                    ) : (
+                      <ul className="space-y-1.5 max-h-44 overflow-y-auto pr-1 text-[12px]">
+                        {selectedMonthHolidayList.map((h) => (
+                          <li key={h.dateStr}>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setFocusedCalendarDayDate(h.dateStr);
+                                setSelectedCalendarDayDate(h.dateStr);
+                                setCalendarModalSearch('');
+                                setCalendarModalFilter('ALL');
+                              }}
+                              className="w-full text-left px-2.5 py-1.5 rounded-lg bg-[var(--iw-cal-holiday-bg)] border border-[var(--iw-cal-holiday-fg)]/25 hover:bg-[var(--iw-cal-holiday-hover-bg)] flex items-center justify-between gap-2 cursor-pointer transition-colors"
+                            >
+                              <span className="font-medium text-[var(--iw-cal-holiday-fg)] truncate">
+                                {h.names.join(' · ')}
+                              </span>
+                              <span className="font-mono text-[11px] font-bold text-[var(--iw-cal-holiday-fg)] shrink-0">
+                                วันที่ {h.dayNum}
+                              </span>
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </div>
+              </aside>
             </div>
           )}
 
@@ -3586,11 +4104,11 @@ export function ShiftsView({
                     <span>บ่าย–ดึก</span>
                   </span>
                   <span className="inline-flex items-center gap-1">
-                    <Clock className="w-3.5 h-3.5 text-[var(--iw-primary-deep)]" />
+                    <Clock className="w-3.5 h-3.5 text-teal-700 dark:text-teal-300" />
                     <span>กะอื่น/ทั้งวัน</span>
                   </span>
                   <span className="inline-flex items-center gap-1">
-                    <MoonStar className="w-3.5 h-3.5 text-fuchsia-700 dark:text-fuchsia-400" />
+                    <MoonStar className="w-3.5 h-3.5 text-teal-700 dark:text-teal-300" />
                     <span>กะพิเศษข้ามวัน</span>
                   </span>
                   <span className="text-[var(--iw-border-strong)]" aria-hidden="true">|</span>
@@ -3820,6 +4338,17 @@ export function ShiftsView({
                   </tbody>
                 </table>
               </div>
+
+              <TablePaginationBar
+                totalItems={filteredPersonnelForRoster.length}
+                currentPage={rosterPersonPage}
+                pageSize={rosterPersonPageSize}
+                onPageChange={setRosterPersonPage}
+                onPageSizeChange={(next) => {
+                  setRosterPersonPageSize(next);
+                  setRosterPersonPage(1);
+                }}
+              />
             </div>
           )}
 
@@ -6655,6 +7184,225 @@ export function ShiftsView({
                   )}
                 </>
               )}
+            </div>
+          );
+        })()}
+      </SharedModal>
+
+      {/* =====================================================================
+          DIALOG 3B: รายละเอียดเวรประจำวันจากปฏิทินรายเดือน (Calendar Day Modal)
+         ===================================================================== */}
+      <SharedModal
+        open={Boolean(selectedCalendarDayCell)}
+        onClose={() => setSelectedCalendarDayDate(null)}
+        kickerText="รายละเอียดตารางเวรประจำวัน (จากมุมมองปฏิทิน)"
+        title={
+          selectedCalendarDayCell
+            ? `${selectedCalendarDayCell.weekdayFull}ที่ ${formatThaiDate(selectedCalendarDayCell.dateStr)}`
+            : ''
+        }
+        subtitle={
+          selectedCalendarDayCell
+            ? `ปฏิบัติงาน ${selectedCalendarDayCell.counts.workingPersonnelCount.toLocaleString('th-TH')} คน · ${selectedCalendarDayCell.counts.totalShifts.toLocaleString('th-TH')} เวร · ไม่มีเวร/หยุด ${selectedCalendarDayCell.counts.offCount.toLocaleString('th-TH')} คน`
+            : ''
+        }
+        maxWidthClass="max-w-3xl"
+        testId="shifts-calendar-day-modal"
+      >
+        {selectedCalendarDayCell && (() => {
+          const modalQ = calendarModalSearch.trim().toLowerCase();
+          const filteredEntries = selectedCalendarDayCell.entries.filter((entry) => {
+            if (calendarModalFilter === 'WORKING' && !entry.isWorking) return false;
+            if (calendarModalFilter === 'OFF_OR_WAITING' && entry.isWorking) return false;
+            if (modalQ) {
+              const hay = `${entry.fullName} ${entry.personId} ${entry.departmentName} ${entry.statusLabel}`.toLowerCase();
+              if (!hay.includes(modalQ)) return false;
+            }
+            return true;
+          });
+
+          return (
+            <div className="space-y-3.5 text-[13.5px]">
+              {selectedCalendarDayCell.holidayNames.length > 0 && (
+                <div className="p-3 rounded-xl bg-[var(--iw-cal-holiday-bg)] border border-[var(--iw-cal-holiday-fg)]/35 text-[var(--iw-cal-holiday-fg)] font-semibold flex items-center gap-2">
+                  <CalendarDays className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>วันหยุดโรงพยาบาล/ราชการ: {selectedCalendarDayCell.holidayNames.join(' · ')}</span>
+                </div>
+              )}
+
+              {selectedCalendarDayCell.isClosedPeriod && (
+                <div className="p-3 rounded-xl bg-[var(--iw-warning-soft)] border border-[var(--iw-warning)]/40 text-[var(--iw-warning-fg)] font-semibold flex items-center gap-2">
+                  <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>งวดเดือนนี้ปิดรอบบัญชีเวลาแล้ว (อ่านอย่างเดียว)</span>
+                </div>
+              )}
+
+              {/* สรุปจำนวนเวรแยกกะของวัน */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[12px]">
+                <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/20 flex items-center justify-between">
+                  <span className="inline-flex items-center gap-1.5 text-amber-900 dark:text-amber-200 font-medium">
+                    <Sun className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                    <span>กะเช้า</span>
+                  </span>
+                  <strong className="font-mono text-amber-950 dark:text-amber-100 tabular-nums">
+                    {selectedCalendarDayCell.counts.morning.toLocaleString('th-TH')} เวร
+                  </strong>
+                </div>
+                <div className="p-2.5 rounded-lg bg-orange-500/10 border border-orange-500/20 flex items-center justify-between">
+                  <span className="inline-flex items-center gap-1.5 text-orange-900 dark:text-orange-200 font-medium">
+                    <Sunset className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400" />
+                    <span>กะบ่าย</span>
+                  </span>
+                  <strong className="font-mono text-orange-950 dark:text-orange-100 tabular-nums">
+                    {selectedCalendarDayCell.counts.afternoon.toLocaleString('th-TH')} เวร
+                  </strong>
+                </div>
+                <div className="p-2.5 rounded-lg bg-[var(--iw-primary-soft)] border border-[var(--iw-primary)]/20 flex items-center justify-between">
+                  <span className="inline-flex items-center gap-1.5 text-[var(--iw-primary-deep)] font-medium">
+                    <Moon className="w-3.5 h-3.5 text-[var(--iw-primary)]" />
+                    <span>กะดึก</span>
+                  </span>
+                  <strong className="font-mono text-[var(--iw-primary-deep)] tabular-nums">
+                    {selectedCalendarDayCell.counts.night.toLocaleString('th-TH')} เวร
+                  </strong>
+                </div>
+                <div className="p-2.5 rounded-lg bg-teal-500/10 border border-teal-500/20 flex items-center justify-between">
+                  <span className="inline-flex items-center gap-1.5 text-teal-900 dark:text-teal-200 font-medium">
+                    <Clock className="w-3.5 h-3.5 text-teal-700 dark:text-teal-300" />
+                    <span>กะอื่นๆ</span>
+                  </span>
+                  <strong className="font-mono text-teal-950 dark:text-teal-100 tabular-nums">
+                    {selectedCalendarDayCell.counts.other.toLocaleString('th-TH')} เวร
+                  </strong>
+                </div>
+              </div>
+
+              {/* ค้นหาและตัวกรองภายใน Modal */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 text-[var(--iw-text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    aria-label="ค้นหารายชื่อบุคลากรในวันดังกล่าว"
+                    value={calendarModalSearch}
+                    onChange={(e) => setCalendarModalSearch(e.target.value)}
+                    placeholder="ค้นหาชื่อ-สกุล, รหัส, กลุ่มงาน..."
+                    className={`ent-input ent-input-with-icon w-full h-9 text-[13px] ${calendarModalSearch ? 'pr-8' : ''}`}
+                  />
+                  {calendarModalSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setCalendarModalSearch('')}
+                      aria-label="ล้างคำค้นหาในหน้าต่างรายวัน"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded text-[var(--iw-text-muted)] hover:text-[var(--iw-text)] cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                <div className="ent-tab-bar shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setCalendarModalFilter('ALL')}
+                    className={`ent-tab-btn text-[12px] ${calendarModalFilter === 'ALL' ? 'ent-tab-btn-active' : ''}`}
+                  >
+                    ทั้งหมด ({selectedCalendarDayCell.entries.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCalendarModalFilter('WORKING')}
+                    className={`ent-tab-btn text-[12px] ${calendarModalFilter === 'WORKING' ? 'ent-tab-btn-active' : ''}`}
+                  >
+                    มีเวร ({selectedCalendarDayCell.counts.workingPersonnelCount})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCalendarModalFilter('OFF_OR_WAITING')}
+                    className={`ent-tab-btn text-[12px] ${calendarModalFilter === 'OFF_OR_WAITING' ? 'ent-tab-btn-active' : ''}`}
+                  >
+                    หยุด/รอเวร ({selectedCalendarDayCell.counts.offCount + selectedCalendarDayCell.counts.waitingCount})
+                  </button>
+                </div>
+              </div>
+
+              {/* รายการบุคลากรในวันนั้น */}
+              <div className="max-h-[420px] overflow-y-auto divide-y divide-[var(--iw-border)] border border-[var(--iw-border)] rounded-xl">
+                {filteredEntries.length === 0 ? (
+                  <div className="py-10 text-center text-[var(--iw-text-muted)]">
+                    ไม่พบบุคลากรตามเงื่อนไขที่ค้นหา
+                  </div>
+                ) : (
+                  filteredEntries.map((entry) => (
+                    <div
+                      key={entry.personId}
+                      className="p-3 bg-[var(--iw-surface)] hover:bg-[var(--iw-surface-hover)] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                    >
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        <div
+                          className="w-8 h-8 rounded-lg bg-[var(--iw-primary-soft)] border border-[var(--iw-border-strong)] text-[var(--iw-primary-deep)] font-bold text-[12px] flex items-center justify-center shrink-0"
+                          aria-hidden="true"
+                        >
+                          {getPersonInitials(entry.fullName)}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="font-bold text-[13.5px] text-[var(--iw-text)]">
+                            {entry.fullName}{' '}
+                            <span className="font-mono text-[11.5px] font-normal text-[var(--iw-text-muted)]">
+                              ({entry.personId})
+                            </span>
+                          </div>
+                          <div className="text-[12px] text-[var(--iw-text-muted)] truncate">
+                            {entry.departmentName}
+                            {entry.personnelTypeName ? ` · ${entry.personnelTypeName}` : ''}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                            {entry.shifts.length > 0 ? (
+                              entry.shifts.map((s) => (
+                                <span
+                                  key={s.id}
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11.5px] font-semibold border ${
+                                    s.isDefault
+                                      ? 'border-dashed border-[var(--iw-success)]/50 bg-[var(--iw-success-soft)] text-[var(--iw-success-fg)]'
+                                      : 'border-[var(--iw-primary)] bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)]'
+                                  }`}
+                                >
+                                  {renderShiftIcon(s.iconKind, 'w-3 h-3')}
+                                  <span>{s.cleanName}</span>
+                                  <span className="font-mono text-[11px]">{s.timeRange} น.</span>
+                                </span>
+                              ))
+                            ) : (
+                              <span
+                                className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11.5px] font-semibold border ${
+                                  entry.isWaiting
+                                    ? 'border-[var(--iw-warning)]/40 bg-[var(--iw-warning-soft)] text-[var(--iw-warning-fg)]'
+                                    : 'border-[var(--iw-border)] bg-[var(--iw-surface-2)] text-[var(--iw-text-muted)]'
+                                }`}
+                              >
+                                {entry.statusLabel}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => openQuickCellModal(entry.person, selectedCalendarDayCell.dateStr)}
+                        className="ent-btn-soft h-8 px-3 text-[12px] shrink-0 self-end sm:self-center"
+                      >
+                        {canEditShifts ? (
+                          <Edit3 className="w-3.5 h-3.5 text-[var(--iw-primary)]" />
+                        ) : (
+                          <Eye className="w-3.5 h-3.5 text-[var(--iw-primary)]" />
+                        )}
+                        <span>{canEditShifts ? 'แก้ไขเวร' : 'ดูรายละเอียด'}</span>
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
             </div>
           );
         })()}

@@ -211,6 +211,8 @@ export type DataMode = 'REAL' | 'DEMO';
 export interface AppConfig {
   nodeEnv: string;
   dataMode: DataMode;
+  hospitalName: string;
+  hospitalProvince: string;
   host: string;
   port: number;
   previewHttpPort: number;
@@ -614,9 +616,39 @@ export function loadConfig(): AppConfig {
   // เพื่อไม่ให้ไปเขียนทับฐานข้อมูล HOSOffice โดยตรง (เว้นแต่ตั้งค่า SCANNER_MYSQL_CONNECTION_STRING เอง)
   const fallbackScannerMysqlConn = `Server=${samAttHost};Port=${samAttPort};Database=${samAttDatabase};User ID=${samAttUser};Password=${samAttPassword};CharSet=utf8mb4;`;
 
+  const manifestMeta = (() => {
+    try {
+      const manifestPath = path.join(PROJECT_ROOT_DIR, 'application-manifest.json');
+      if (fs.existsSync(manifestPath)) {
+        const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as {
+          hospitalDisplayName?: string;
+          hospitalProvince?: string;
+        };
+        return {
+          hospitalDisplayName: String(parsed.hospitalDisplayName || '').trim(),
+          hospitalProvince: String(parsed.hospitalProvince || '').trim(),
+        };
+      }
+    } catch {
+      // ignore invalid manifest and fall back cleanly
+    }
+    return { hospitalDisplayName: '', hospitalProvince: '' };
+  })();
+
+  const hospitalName =
+    process.env.SAM_ATT_HOSPITAL_NAME?.trim() ||
+    manifestMeta.hospitalDisplayName ||
+    'โรงพยาบาลสามชุก';
+  const hospitalProvince =
+    process.env.SAM_ATT_HOSPITAL_PROVINCE?.trim() ||
+    manifestMeta.hospitalProvince ||
+    'จังหวัดสุพรรณบุรี';
+
   return {
     nodeEnv,
     dataMode,
+    hospitalName,
+    hospitalProvince,
     host: process.env.HOST || '0.0.0.0',
     port: httpsPort,
     previewHttpPort: Number(process.env.PREVIEW_HTTP_PORT || 3000),

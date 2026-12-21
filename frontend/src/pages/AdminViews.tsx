@@ -33,6 +33,7 @@ import {
   Check,
   Users,
   Download,
+  X,
 } from 'lucide-react';
 import { apiRequest, ApiClientError, type UserRole } from '../services/api.ts';
 import { ErrorBanner, RoleLabel } from '../components/StatusText.tsx';
@@ -969,8 +970,21 @@ function AdminUsersAndAuditViews({
                 setUserPage(1);
               }}
               placeholder="ค้นหา Username, ชื่อ-นามสกุล, รหัสบุคลากร..."
-              className="ent-input ent-input-with-icon pr-4 w-full"
+              className="ent-input ent-input-with-icon pr-9 w-full"
             />
+            {userSearch && (
+              <button
+                type="button"
+                onClick={() => {
+                  setUserSearch('');
+                  setUserPage(1);
+                }}
+                aria-label="ล้างคำค้นหาบัญชีผู้ใช้"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded text-[var(--iw-text-muted)] hover:text-[var(--iw-text)] hover:bg-[var(--iw-surface-hover)] cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            )}
           </div>
           <select
             aria-label="กรองตามระดับสิทธิ์"
@@ -2167,8 +2181,21 @@ function AdminUsersAndAuditViews({
                   setPage(1);
                 }}
                 placeholder="ค้นหาคำสำคัญ, รหัสอ้างอิง..."
-                className="ent-input ent-input-with-icon w-full"
+                className="ent-input ent-input-with-icon pr-9 w-full"
               />
+              {logSearch && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLogSearch('');
+                    setPage(1);
+                  }}
+                  aria-label="ล้างคำค้นหาประวัติการใช้งาน"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded text-[var(--iw-text-muted)] hover:text-[var(--iw-text)] hover:bg-[var(--iw-surface-hover)] cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              )}
             </div>
 
             <input

@@ -180,7 +180,7 @@ export function NotificationCenterPopover({
         <div
           role="dialog"
           aria-label="รายการแจ้งเตือนเชิงปฏิบัติการ"
-          className="fixed sm:absolute right-3 sm:right-0 left-3 sm:left-auto top-[62px] sm:top-full sm:mt-2 sm:w-[430px] bg-[var(--surface-card)] border border-[var(--border-subtle)] rounded-xl shadow-2xl z-[60] overflow-hidden iw-slide-up"
+          className="fixed sm:absolute right-3 sm:right-0 left-3 sm:left-auto top-[62px] sm:top-full sm:mt-2 sm:w-[430px] max-w-[calc(100vw-1.5rem)] max-h-[80vh] bg-[var(--surface-card)] border border-[var(--border-subtle)] rounded-xl shadow-2xl z-[60] overflow-hidden iw-slide-up"
         >
           <div className="px-4 py-3 bg-[var(--bg-canvas)] border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
             <div>

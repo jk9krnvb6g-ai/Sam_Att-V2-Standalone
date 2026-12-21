@@ -84,9 +84,11 @@ type DrillFilterType =
 
 export function DashboardView({
   user,
+  hospitalName = 'โรงพยาบาลสามชุก',
   onNavigate,
 }: {
   user?: AuthUser;
+  hospitalName?: string;
   onNavigate?: (view: NavViewKey, filter?: NavViewFilter) => void;
 }) {
   const initialBkk = useMemo(() => getCurrentBangkokDateParts(), []);
@@ -666,7 +668,7 @@ export function DashboardView({
     <div className="space-y-6" data-testid="executive-dashboard">
       {/* ROW 1: Executive Header + Period & Filter Controls */}
       <PageHeader
-        category="Executive Workspace · โรงพยาบาลสามชุก"
+        category={`Executive Workspace · ${hospitalName}`}
         title={user ? `สวัสดีคุณ${user.displayName}` : 'แดชบอร์ดภาพรวมการลงเวลาปฏิบัติงาน'}
         subtitle="สรุปภาพรวมการปฏิบัติงานของบุคลากร รายการที่ต้องตรวจสอบ สถานะเครื่องสแกน และสุขภาพระบบจากฐานข้อมูลจริง"
         meta={

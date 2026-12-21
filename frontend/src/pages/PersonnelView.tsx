@@ -23,6 +23,7 @@ import {
   List,
   Eye,
   ArrowRight,
+  X,
 } from 'lucide-react';
 import { apiRequest, ApiClientError, type UserRole } from '../services/api.ts';
 import { ErrorBanner } from '../components/StatusText.tsx';
@@ -742,8 +743,21 @@ export function PersonnelView({
                 setPage(1);
               }}
               placeholder="ค้นหาชื่อ-นามสกุล, รหัสบุคลากร, รหัสสแกน (FINGLE_ID)..."
-              className="ent-input ent-input-with-icon pr-4 w-full"
+              className="ent-input ent-input-with-icon pr-9 w-full"
             />
+            {search && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch('');
+                  setPage(1);
+                }}
+                aria-label="ล้างคำค้นหาบุคลากร"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded text-[var(--iw-text-muted)] hover:text-[var(--iw-text)] hover:bg-[var(--iw-surface-hover)] cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            )}
           </div>
           {availableDepartments.length > 0 && (
             <SearchableComboBox

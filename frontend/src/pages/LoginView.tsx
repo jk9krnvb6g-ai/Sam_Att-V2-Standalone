@@ -19,9 +19,13 @@ import { PageHelpAction } from '../components/common/ContextualHelp.tsx';
 
 export function LoginView({
   dataMode = 'REAL',
+  hospitalName = 'โรงพยาบาลสามชุก',
+  hospitalProvince = 'จังหวัดสุพรรณบุรี',
   onLoginSuccess,
 }: {
   dataMode?: 'REAL' | 'DEMO';
+  hospitalName?: string;
+  hospitalProvince?: string;
   onLoginSuccess: (user: AuthUser, resolvedMode?: 'REAL' | 'DEMO') => void;
 }) {
   const [username, setUsername] = useState('');
@@ -81,7 +85,7 @@ export function LoginView({
               </div>
               <div className="min-w-0">
                 <div className="text-[13px] font-bold text-white">
-                  โรงพยาบาลสามชุก · จังหวัดสุพรรณบุรี
+                  {hospitalName} · {hospitalProvince}
                 </div>
                 <div className="text-[12px] text-white/80">
                   Sam_Att V2 · Purple Enterprise Edition

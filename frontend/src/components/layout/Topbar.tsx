@@ -1,15 +1,15 @@
 /**
  * ============================================================================
- * Two-Row Sticky Top Navigation Header — Master Hotfix #11.3.1 UI/UX Addendum
+ * Adaptive Two-Row Sticky Top Navigation Header — Master Hotfix #11.3.1
  * ไฟล์: frontend/src/components/layout/Topbar.tsx
  * ============================================================================
- * โครงสร้าง Top Navigation + Dropdown + Full Width Content:
- * - Row 1 (56px): แบรนด์ SAM_ATT V2 · โรงพยาบาลสามชุก, Breadcrumb (2xl+),
- *                 ค้นหาด่วน (Ctrl+K), โหมด (DEMO/PRODUCTION), ทางลัดสุขภาพระบบ (ADMIN),
- *                 ทางลัดระบบอัตโนมัติ (HR/ADMIN), ไอคอนช่วยเหลือระบบ (?),
- *                 ศูนย์แจ้งเตือน, ลดแอนิเมชัน, สลับธีม Light/Dark, เมนูบัญชีผู้ใช้
- * - Row 2 (44px, lg+): เมนูหลัก 7 กลุ่มตามสิทธิ์ (หน้าหลัก, ลงเวลา, บุคลากร, ตารางเวร,
- *                      งาน HR, รายงาน, จัดการระบบ) พร้อม Dropdown ระดับเดียว
+ * โครงสร้าง Top Navigation + Dropdown + Full Width Content แบบ Adaptive:
+ * - วัดพื้นที่ความกว้างจริงของ Header (ResizeObserver) ร่วมกับขนาดตัวอักษร (fontOffset)
+ *   เพื่อปรับระดับการแสดงผลอัตโนมัติ (Full -> Compact Icon-Only -> Overflow Menu)
+ * - Row 1 (56px): แบรนด์ SAM_ATT V2 · โรงพยาบาล, ค้นหาด่วน (Ctrl+K), โหมด (DEMO/PRODUCTION),
+ *                 ทางลัดสุขภาพระบบ (ADMIN), ระบบอัตโนมัติ (HR/ADMIN), ช่วยเหลือ, ศูนย์แจ้งเตือน,
+ *                 ลดแอนิเมชัน, ขนาดตัวอักษร A− | A | A+, สลับธีม Light/Dark,Overflow Tools, บัญชีผู้ใช้
+ * - Row 2 (44px, lg+): เมนูหลัก 7 กลุ่มตามสิทธิ์ + Breadcrumb ตำแหน่งปัจจุบันชุดเดียว (ไม่ซ้ำซ้อน)
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -22,6 +22,7 @@ import {
   LogOut,
   Menu,
   Moon,
+  MoreHorizontal,
   Search,
   Sparkles,
   Sun,
@@ -29,7 +30,12 @@ import {
 } from 'lucide-react';
 import { type AuthUser } from '../../services/api.ts';
 import { RoleLabel } from '../StatusText.tsx';
-import { DensityControl, type NavViewFilter } from '../common/SharedComponents.tsx';
+import {
+  DensityControl,
+  FontSizeControl,
+  type NavViewFilter,
+} from '../common/SharedComponents.tsx';
+import { useTheme } from '../common/ThemeContext.tsx';
 import { NotificationCenterPopover } from './NotificationCenterPopover.tsx';
 import {
   getVisibleTopNavGroups,
@@ -41,6 +47,7 @@ import {
 
 export interface TopbarProps {
   user: AuthUser;
+  hospitalName?: string;
   activeView: NavViewKey;
   activeFilterTab?: string;
   breadcrumb: { groupTitle: string; itemLabel: string; subLabel?: string };
@@ -59,8 +66,21 @@ export interface TopbarProps {
   notificationCounts?: Partial<Record<NavViewKey, number>>;
 }
 
+export type HeaderAdaptTier = 'full' | 'compact' | 'tight';
+
+export function resolveHeaderAdaptTier(
+  measuredWidth: number,
+  fontOffset: number
+): HeaderAdaptTier {
+  const effectiveWidth = measuredWidth - fontOffset * 28;
+  if (effectiveWidth >= 1260) return 'full';
+  if (effectiveWidth >= 860) return 'compact';
+  return 'tight';
+}
+
 export function Topbar({
   user,
+  hospitalName = 'โรงพยาบาลสามชุก',
   activeView,
   activeFilterTab,
   breadcrumb,
@@ -78,9 +98,17 @@ export function Topbar({
   updateBadge,
   notificationCounts,
 }: TopbarProps) {
+  const { fontOffset } = useTheme();
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [overflowMenuOpen, setOverflowMenuOpen] = useState(false);
   const [openDropdownGroupId, setOpenDropdownGroupId] = useState<string | null>(null);
+  const [row1Width, setRow1Width] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1280
+  );
+
+  const row1Ref = useRef<HTMLDivElement>(null);
   const profileMenuRef = useRef<HTMLDivElement>(null);
+  const overflowMenuRef = useRef<HTMLDivElement>(null);
   const navBarRef = useRef<HTMLDivElement>(null);
   const dropdownItemRefs = useRef<HTMLButtonElement[]>([]);
 
@@ -90,6 +118,37 @@ export function Topbar({
     () => resolveActiveTopNavGroupId(activeView, activeFilterTab),
     [activeView, activeFilterTab]
   );
+
+  // Measure actual header container width dynamically via ResizeObserver
+  useEffect(() => {
+    const el = row1Ref.current;
+    if (!el) return;
+    const syncWidth = () => {
+      const next = Math.round(el.getBoundingClientRect().width);
+      if (next > 0) setRow1Width(next);
+    };
+    syncWidth();
+    if (typeof ResizeObserver === 'function') {
+      const ro = new ResizeObserver((entries) => {
+        for (const entry of entries) {
+          const w = Math.round(entry.contentRect.width);
+          if (w > 0) setRow1Width(w);
+        }
+      });
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', syncWidth);
+    return () => window.removeEventListener('resize', syncWidth);
+  }, []);
+
+  const headerTier = useMemo(
+    () => resolveHeaderAdaptTier(row1Width, fontOffset),
+    [row1Width, fontOffset]
+  );
+  const isFullHeader = headerTier === 'full';
+  const isTightHeader = headerTier === 'tight';
+  const showDesktopBreadcrumb = row1Width - fontOffset * 28 >= 1180;
 
   // Close profile menu on outside click / Escape
   useEffect(() => {
@@ -109,6 +168,25 @@ export function Topbar({
       document.removeEventListener('keydown', handleEsc);
     };
   }, [profileMenuOpen]);
+
+  // Close overflow menu on outside click / Escape
+  useEffect(() => {
+    if (!overflowMenuOpen) return;
+    function handleOutside(e: MouseEvent) {
+      if (overflowMenuRef.current && !overflowMenuRef.current.contains(e.target as Node)) {
+        setOverflowMenuOpen(false);
+      }
+    }
+    function handleEsc(e: KeyboardEvent) {
+      if (e.key === 'Escape') setOverflowMenuOpen(false);
+    }
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [overflowMenuOpen]);
 
   // Close Top Nav dropdown on outside click / Escape / view change
   useEffect(() => {
@@ -131,6 +209,7 @@ export function Topbar({
 
   useEffect(() => {
     setOpenDropdownGroupId(null);
+    setOverflowMenuOpen(false);
   }, [activeView, activeFilterTab]);
 
   function isItemActive(item: TopNavItem): boolean {
@@ -165,17 +244,28 @@ export function Topbar({
     }
   }
 
+  const healthLabel =
+    systemHealthState === 'OK'
+      ? 'ระบบปกติ'
+      : systemHealthState === 'DEGRADED'
+        ? 'ระบบขัดข้อง'
+        : 'ตรวจสถานะ';
+
   return (
     <header
       data-testid="iw-topbar"
+      data-header-tier={headerTier}
       className="bg-[var(--iw-surface)] border-b border-[var(--iw-border)] sticky top-0 z-30 shrink-0 shadow-[var(--iw-shadow-xs)]"
     >
       {/* ====================================================================
-          HEADER ROW 1: Purple Enterprise Gradient Brand Bar + Utilities
+          HEADER ROW 1: Adaptive Enterprise Brand Bar + Utilities
          ==================================================================== */}
-      <div className="iw-purple-gradient-header text-white px-4 sm:px-6 h-[56px] flex items-center justify-between gap-3">
-        {/* Left: Mobile Trigger + Brand Identity + Optional Desktop Breadcrumb */}
-        <div className="flex items-center gap-3 min-w-0">
+      <div
+        ref={row1Ref}
+        className="iw-purple-gradient-header text-white px-3 sm:px-5 min-h-[56px] py-1.5 flex flex-nowrap items-center justify-between gap-2"
+      >
+        {/* Left: Mobile Trigger + Brand Identity */}
+        <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
           <button
             type="button"
             onClick={onOpenMobileMenu}
@@ -192,64 +282,60 @@ export function Topbar({
             onClick={() =>
               onSelectView(user.role === 'GENERAL_USER' ? 'myAttendance' : 'dashboard')
             }
-            className="flex items-center gap-2.5 min-w-0 text-left group cursor-pointer shrink-0"
-            title="Sam_Att V2 — ระบบบริหารเวลาปฏิบัติงาน โรงพยาบาลสามชุก"
+            className="flex items-center gap-2.5 min-w-0 text-left group cursor-pointer"
+            title={`Sam_Att V2 — ระบบบริหารเวลาปฏิบัติงาน ${hospitalName}`}
           >
-            <div className="w-8 h-8 rounded-lg bg-white/18 border border-white/25 text-white flex items-center justify-center group-hover:bg-white/28 transition-colors shrink-0 shadow-xs">
+            <div className="w-8 h-8 rounded-lg bg-white/16 border border-white/25 text-white flex items-center justify-center group-hover:bg-white/24 transition-colors shrink-0">
               <HeartHandshake className="w-4.5 h-4.5" />
             </div>
             <div className="min-w-0 leading-tight">
-              <div className="flex items-center gap-1.5 whitespace-nowrap">
-                <span className="text-[14.5px] font-bold tracking-tight text-white">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="text-[14.5px] font-bold tracking-tight text-white whitespace-nowrap shrink-0">
                   SAM_ATT V2
                 </span>
-                <span className="hidden sm:inline text-[12px] font-semibold text-white/80">
-                  · โรงพยาบาลสามชุก
-                </span>
+                {!isTightHeader && (
+                  <span className="hidden sm:inline text-[12px] font-medium text-white/85 truncate">
+                    · {hospitalName}
+                  </span>
+                )}
               </div>
-              <div className="sm:hidden text-[11px] font-medium text-white/80 truncate">
-                โรงพยาบาลสามชุก
-              </div>
+              {isTightHeader && (
+                <div className="text-[10.5px] font-medium text-white/80 truncate max-w-[140px] sm:max-w-[200px]">
+                  {hospitalName}
+                </div>
+              )}
             </div>
           </button>
-
-          <nav
-            aria-label="ตำแหน่งหน้าจอปัจจุบัน"
-            className="hidden 2xl:flex items-center gap-1.5 pl-3 ml-1 border-l border-white/25 text-[13px] text-white/80 min-w-0 truncate"
-          >
-            <span className="truncate whitespace-nowrap">{breadcrumb.groupTitle}</span>
-            <ChevronRight
-              className="w-3.5 h-3.5 text-white/60 shrink-0"
-              aria-hidden="true"
-            />
-            <span className="font-semibold text-white truncate whitespace-nowrap">
-              {breadcrumb.itemLabel}
-            </span>
-          </nav>
         </div>
 
-        {/* Right: Search + Environment Mode + Health + Automation + Help + Notifications + Motion + Theme + Profile */}
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        {/* Right: Adaptive Utility Controls (Labels collapse to Icon-Only or Overflow Menu) */}
+        <div className="flex items-center gap-1.5 shrink-0">
           {/* Global Search (Ctrl+K) */}
           <button
             type="button"
             onClick={onOpenGlobalSearch}
             data-testid="topbar-global-search-btn"
-            className="h-9 px-2.5 sm:px-3 rounded-lg border border-white/25 bg-white/12 text-white hover:bg-white/22 inline-flex items-center gap-2 text-[12.5px] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            title="ค้นหาเมนูและคำสั่งด่วน (Ctrl+K)"
+            className={`h-9 rounded-lg border border-white/25 bg-white/12 text-white hover:bg-white/22 inline-flex items-center justify-center gap-2 text-[12.5px] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              isFullHeader ? 'px-3' : 'w-9 px-0'
+            }`}
+            title="ค้นหาเมนูและข้อมูล (Ctrl+K)"
             aria-label="ค้นหาเมนูและข้อมูล (Ctrl+K)"
           >
-            <Search className="w-3.5 h-3.5 shrink-0" />
-            <span className="hidden xl:inline text-white/95">ค้นหาเมนู...</span>
-            <kbd className="hidden xl:inline px-1.5 py-0.5 text-[10.5px] font-mono rounded bg-white/18 border border-white/25 text-white">
-              Ctrl+K
-            </kbd>
+            <Search className="w-4 h-4 shrink-0" />
+            {isFullHeader && (
+              <>
+                <span className="text-white/95">ค้นหาเมนู</span>
+                <kbd className="px-1.5 py-0.5 text-[10.5px] font-mono rounded bg-white/18 border border-white/25 text-white">
+                  Ctrl+K
+                </kbd>
+              </>
+            )}
           </button>
 
-          {/* Environment Indicator (DEMO vs PRODUCTION) */}
+          {/* Environment Indicator (Always visible across all tiers) */}
           <span
             data-testid="topbar-env-badge"
-            className={`hidden sm:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border text-[11px] font-bold tracking-wide uppercase whitespace-nowrap shrink-0 shadow-xs ${
+            className={`inline-flex items-center gap-1.5 h-8 px-2 sm:px-2.5 rounded-md border text-[11px] font-bold tracking-wide uppercase whitespace-nowrap shrink-0 ${
               dataMode === 'DEMO'
                 ? 'bg-[var(--iw-warning-soft)] text-[var(--iw-warning-fg)] border-white/40'
                 : 'bg-[var(--iw-success-soft)] text-[var(--iw-success-fg)] border-white/40'
@@ -261,116 +347,245 @@ export function Topbar({
             }
           >
             <span
-              className={`w-1.5 h-1.5 rounded-full ${
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                 dataMode === 'DEMO' ? 'bg-[var(--iw-warning)]' : 'bg-[var(--iw-success)]'
               }`}
               aria-hidden="true"
             />
-            {dataMode === 'DEMO' ? 'DEMO' : 'PRODUCTION'}
+            <span>{dataMode === 'DEMO' ? 'DEMO' : 'PRODUCTION'}</span>
           </span>
 
-          {/* System Health Quick Access (ADMIN ONLY) */}
-          {user.role === 'ADMIN' && (
-            <button
-              type="button"
-              onClick={() => onSelectView('systemHealth', { tab: 'topology' })}
-              data-testid="topbar-health-btn"
-              className={`hidden md:inline-flex items-center gap-1.5 h-9 px-2.5 rounded-lg border text-[12px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                systemHealthState === 'OK'
-                  ? 'bg-emerald-500/20 text-emerald-50 border-emerald-300/35 hover:bg-emerald-500/30'
-                  : systemHealthState === 'DEGRADED'
-                    ? 'bg-red-500/25 text-red-50 border-red-300/45 hover:bg-red-500/35'
-                    : 'bg-white/12 text-white border-white/25 hover:bg-white/22'
-              }`}
-              title="เปิดศูนย์ตรวจสอบสุขภาพระบบ (ADMIN)"
-            >
-              <Activity className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden xl:inline">
-                {systemHealthState === 'OK'
-                  ? 'ระบบปกติ'
-                  : systemHealthState === 'DEGRADED'
-                    ? 'ระบบขัดข้อง'
-                    : 'ตรวจสถานะ'}
-              </span>
-            </button>
+          {/* Desktop/Tablet Primary Utilities (Collapse cleanly into Overflow Menu in 'tight' tier) */}
+          {!isTightHeader && (
+            <>
+              {/* System Health Quick Access (ADMIN ONLY) */}
+              {user.role === 'ADMIN' && (
+                <button
+                  type="button"
+                  onClick={() => onSelectView('systemHealth', { tab: 'topology' })}
+                  data-testid="topbar-health-btn"
+                  className={`h-9 rounded-lg border text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    isFullHeader ? 'px-2.5' : 'w-9 px-0'
+                  } ${
+                    systemHealthState === 'OK'
+                      ? 'bg-emerald-500/20 text-emerald-50 border-emerald-300/35 hover:bg-emerald-500/30'
+                      : systemHealthState === 'DEGRADED'
+                        ? 'bg-red-500/25 text-red-50 border-red-300/45 hover:bg-red-500/35'
+                        : 'bg-white/12 text-white border-white/25 hover:bg-white/22'
+                  }`}
+                  title={`สุขภาพระบบ: ${healthLabel}`}
+                  aria-label={`สุขภาพระบบ: ${healthLabel}`}
+                >
+                  <Activity className="w-4 h-4 shrink-0" />
+                  {isFullHeader && <span>{healthLabel}</span>}
+                </button>
+              )}
+
+              {/* Automation Quick Access (ADMIN & RESPONSIBLE_STAFF ONLY) */}
+              {isStaffOrAdmin && (
+                <button
+                  type="button"
+                  onClick={() => onSelectView('automation')}
+                  data-testid="topbar-automation-btn"
+                  className={`h-9 rounded-lg border text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    isFullHeader ? 'px-2.5' : 'w-9 px-0'
+                  } ${
+                    activeView === 'automation'
+                      ? 'bg-white text-[var(--iw-primary-deep)] border-white'
+                      : 'bg-white/12 text-white border-white/25 hover:bg-white/22'
+                  }`}
+                  title="ศูนย์ควบคุมระบบอัตโนมัติ"
+                  aria-label="ศูนย์ควบคุมระบบอัตโนมัติ"
+                >
+                  <Cpu className="w-4 h-4 shrink-0" />
+                  {isFullHeader && <span>ระบบอัตโนมัติ</span>}
+                </button>
+              )}
+
+              {/* Global Help Icon (?) */}
+              <button
+                type="button"
+                onClick={() => {
+                  if (onOpenSystemHelp) {
+                    onOpenSystemHelp();
+                  } else {
+                    onSelectView('userManual');
+                  }
+                }}
+                data-testid="topbar-help-btn"
+                className={`h-9 rounded-lg border border-white/25 bg-white/12 text-white hover:bg-white/22 inline-flex items-center justify-center gap-1.5 text-[12.5px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  isFullHeader ? 'px-2.5' : 'w-9 px-0'
+                }`}
+                aria-label="คู่มือและความช่วยเหลือระบบ"
+                title="คู่มือและความช่วยเหลือระบบ"
+              >
+                <HelpCircle className="w-4 h-4 text-white shrink-0" />
+                {isFullHeader && <span>ช่วยเหลือ</span>}
+              </button>
+            </>
           )}
 
-          {/* Automation Quick Access (ADMIN & RESPONSIBLE_STAFF ONLY) */}
-          {isStaffOrAdmin && (
-            <button
-              type="button"
-              onClick={() => onSelectView('automation')}
-              data-testid="topbar-automation-btn"
-              className={`hidden md:inline-flex h-9 px-2.5 rounded-lg border text-[12px] font-semibold items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                activeView === 'automation'
-                  ? 'bg-white text-[var(--iw-primary-deep)] border-white shadow-xs'
-                  : 'bg-white/12 text-white border-white/25 hover:bg-white/22'
-              }`}
-              title="ศูนย์ควบคุมระบบอัตโนมัติ (Automation Center)"
-            >
-              <Cpu className="w-4 h-4 shrink-0" />
-              <span className="hidden 2xl:inline">ระบบอัตโนมัติ</span>
-            </button>
-          )}
-
-          {/* Global Help Icon (?) -> Opens Center Modal */}
-          <button
-            type="button"
-            onClick={() => {
-              if (onOpenSystemHelp) {
-                onOpenSystemHelp();
-              } else {
-                onSelectView('userManual');
-              }
-            }}
-            data-testid="topbar-help-btn"
-            className="h-9 px-2.5 rounded-lg border border-white/25 bg-white/15 text-white hover:bg-white/25 inline-flex items-center justify-center gap-1.5 text-[12.5px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            aria-label="คู่มือและความช่วยเหลือระบบ"
-            title="คู่มือการใช้งาน ผังขั้นตอน และคำถามที่พบบ่อย"
-          >
-            <HelpCircle className="w-4 h-4 text-white shrink-0" />
-            <span className="hidden xl:inline">ช่วยเหลือ</span>
-          </button>
-
-          {/* Notification Center */}
+          {/* Notification Center (Always visible with badge count) */}
           <NotificationCenterPopover onNavigate={onSelectView} headerTone="gradient" />
 
-          {/* Smart Motion Reduce Toggle */}
-          <button
-            type="button"
-            onClick={onToggleMotionReduced}
-            data-testid="topbar-motion-toggle"
-            aria-pressed={motionReduced}
-            className={`hidden sm:inline-flex h-9 w-9 rounded-lg border items-center justify-center transition-colors shrink-0 cursor-pointer ${
-              motionReduced
-                ? 'border-white bg-white text-[var(--iw-primary-deep)]'
-                : 'border-white/25 bg-white/12 text-white hover:bg-white/22'
-            }`}
-            aria-label={motionReduced ? 'เปิดแอนิเมชันปกติ' : 'ลดการเคลื่อนไหว (Reduced Motion)'}
-            title={
-              motionReduced
-                ? 'กำลังลดการเคลื่อนไหว (คลิกเพื่อเปิดแอนิเมชันปกติ)'
-                : 'ลดการเคลื่อนไหวบนหน้าจอ (Reduced Motion)'
-            }
-          >
-            <Sparkles className="w-4 h-4" />
-          </button>
+          {/* Secondary Utilities: Inline on full/compact; cleanly grouped in Overflow Menu on tight */}
+          {!isTightHeader && (
+            <>
+              <button
+                type="button"
+                onClick={onToggleMotionReduced}
+                data-testid="topbar-motion-toggle"
+                aria-pressed={motionReduced}
+                className={`h-9 w-9 rounded-lg border inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer ${
+                  motionReduced
+                    ? 'border-white bg-white text-[var(--iw-primary-deep)]'
+                    : 'border-white/25 bg-white/12 text-white hover:bg-white/22'
+                }`}
+                aria-label={motionReduced ? 'เปิดแอนิเมชันปกติ' : 'ลดการเคลื่อนไหว'}
+                title={motionReduced ? 'เปิดแอนิเมชันปกติ' : 'ลดการเคลื่อนไหวบนหน้าจอ'}
+              >
+                <Sparkles className="w-4 h-4" />
+              </button>
 
-          {/* Light / Dark Theme Toggle */}
-          <button
-            type="button"
-            onClick={onToggleTheme}
-            data-testid="topbar-theme-toggle"
-            className="h-9 w-9 rounded-lg border border-white/25 bg-white/12 text-white hover:bg-white/22 inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer"
-            aria-label={theme === 'dark' ? 'เปลี่ยนเป็นโหมดสว่าง' : 'เปลี่ยนเป็นโหมดมืด'}
-            title={
-              theme === 'dark'
-                ? 'เปลี่ยนเป็นโหมดสว่าง (Light Mode)'
-                : 'เปลี่ยนเป็นโหมดมืด (Dark Mode)'
-            }
-          >
-            {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-          </button>
+              <FontSizeControl variant="header" />
+
+              <button
+                type="button"
+                onClick={onToggleTheme}
+                data-testid="topbar-theme-toggle"
+                className="h-9 w-9 rounded-lg border border-white/25 bg-white/12 text-white hover:bg-white/22 inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer"
+                aria-label={theme === 'dark' ? 'เปลี่ยนเป็นโหมดสว่าง' : 'เปลี่ยนเป็นโหมดมืด'}
+                title={theme === 'dark' ? 'เปลี่ยนเป็นโหมดสว่าง' : 'เปลี่ยนเป็นโหมดมืด'}
+              >
+                {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              </button>
+            </>
+          )}
+
+          {/* Adaptive Overflow Menu Button (Active in tight viewport / enlarged font tier) */}
+          {isTightHeader && (
+            <div className="relative" ref={overflowMenuRef}>
+              <button
+                type="button"
+                onClick={() => {
+                  setProfileMenuOpen(false);
+                  setOpenDropdownGroupId(null);
+                  setOverflowMenuOpen((o) => !o);
+                }}
+                data-testid="topbar-overflow-btn"
+                aria-expanded={overflowMenuOpen}
+                aria-label="เครื่องมือเพิ่มเติม"
+                title="เครื่องมือและการแสดงผลเพิ่มเติม"
+                className={`h-9 w-9 rounded-lg border inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer ${
+                  overflowMenuOpen
+                    ? 'border-white bg-white text-[var(--iw-primary-deep)]'
+                    : 'border-white/25 bg-white/12 text-white hover:bg-white/22'
+                }`}
+              >
+                <MoreHorizontal className="w-4 h-4" />
+              </button>
+
+              {overflowMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label="เครื่องมือเพิ่มเติม"
+                  data-testid="topbar-overflow-menu"
+                  className="absolute right-0 mt-2 w-72 max-w-[calc(100vw-1.5rem)] max-h-[80vh] overflow-y-auto rounded-xl bg-[var(--iw-surface)] border border-[var(--iw-border)] shadow-lg z-50 p-2 space-y-1.5 iw-slide-up text-[var(--iw-text)]"
+                >
+                  {user.role === 'ADMIN' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOverflowMenuOpen(false);
+                        onSelectView('systemHealth', { tab: 'topology' });
+                      }}
+                      className="w-full px-3 py-2 rounded-lg text-left text-[13px] hover:bg-[var(--iw-surface-hover)] flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Activity className="w-4 h-4 text-[var(--iw-primary)]" />
+                        <span>สุขภาพระบบ</span>
+                      </span>
+                      <span
+                        className={`text-[11.5px] font-semibold ${
+                          systemHealthState === 'OK'
+                            ? 'text-[var(--iw-success-fg)]'
+                            : systemHealthState === 'DEGRADED'
+                              ? 'text-[var(--iw-danger-fg)]'
+                              : 'text-[var(--iw-text-muted)]'
+                        }`}
+                      >
+                        {healthLabel}
+                      </span>
+                    </button>
+                  )}
+
+                  {isStaffOrAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOverflowMenuOpen(false);
+                        onSelectView('automation');
+                      }}
+                      className="w-full px-3 py-2 rounded-lg text-left text-[13px] hover:bg-[var(--iw-surface-hover)] flex items-center gap-2 cursor-pointer"
+                    >
+                      <Cpu className="w-4 h-4 text-[var(--iw-primary)]" />
+                      <span>ศูนย์ควบคุมระบบอัตโนมัติ</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOverflowMenuOpen(false);
+                      if (onOpenSystemHelp) onOpenSystemHelp();
+                      else onSelectView('userManual');
+                    }}
+                    className="w-full px-3 py-2 rounded-lg text-left text-[13px] hover:bg-[var(--iw-surface-hover)] flex items-center gap-2 cursor-pointer"
+                  >
+                    <HelpCircle className="w-4 h-4 text-[var(--iw-primary)]" />
+                    <span>คู่มือและความช่วยเหลือระบบ</span>
+                  </button>
+
+                  <div className="border-t border-[var(--iw-border)] my-1" />
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onToggleTheme();
+                      setOverflowMenuOpen(false);
+                    }}
+                    className="w-full px-3 py-2 rounded-lg text-left text-[13px] hover:bg-[var(--iw-surface-hover)] flex items-center gap-2 cursor-pointer"
+                  >
+                    {theme === 'dark' ? (
+                      <Sun className="w-4 h-4 text-[var(--iw-warning)]" />
+                    ) : (
+                      <Moon className="w-4 h-4 text-[var(--iw-primary)]" />
+                    )}
+                    <span>{theme === 'dark' ? 'เปลี่ยนเป็นโหมดสว่าง' : 'เปลี่ยนเป็นโหมดมืด'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onToggleMotionReduced();
+                      setOverflowMenuOpen(false);
+                    }}
+                    className="w-full px-3 py-2 rounded-lg text-left text-[13px] hover:bg-[var(--iw-surface-hover)] flex items-center gap-2 cursor-pointer"
+                  >
+                    <Sparkles className="w-4 h-4 text-[var(--iw-primary)]" />
+                    <span>{motionReduced ? 'เปิดแอนิเมชันปกติ' : 'ลดการเคลื่อนไหว'}</span>
+                  </button>
+
+                  <div className="px-3 py-2 rounded-lg bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)] flex items-center justify-between gap-2">
+                    <span className="text-[12px] font-semibold text-[var(--iw-text-secondary)]">
+                      ขนาดตัวอักษร
+                    </span>
+                    <FontSizeControl variant="surface" />
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* User Profile & Role Dropdown */}
           <div className="relative" ref={profileMenuRef}>
@@ -378,37 +593,39 @@ export function Topbar({
               type="button"
               onClick={() => {
                 setOpenDropdownGroupId(null);
+                setOverflowMenuOpen(false);
                 setProfileMenuOpen((o) => !o);
               }}
               data-testid="topbar-profile-btn"
-              className="h-9 pl-2 pr-2 rounded-lg border border-white/25 bg-white/12 hover:bg-white/22 text-white inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="h-9 px-2 rounded-lg border border-white/25 bg-white/12 hover:bg-white/22 text-white inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               aria-expanded={profileMenuOpen}
-              aria-label="เมนูบัญชีผู้ใช้"
+              aria-label={`บัญชีผู้ใช้: ${user.displayName}`}
               title={`${user.displayName} (${user.username})`}
             >
               <div className="w-6 h-6 rounded-md bg-white/20 text-white flex items-center justify-center shrink-0">
                 <UserIcon className="w-3.5 h-3.5" />
               </div>
-              <div className="hidden md:flex items-center gap-1.5 text-[12.5px] whitespace-nowrap">
-                <span className="font-semibold text-white max-w-[140px] truncate">
-                  {user.displayName}
-                </span>
-                <span aria-hidden="true" className="text-white/50">
-                  ·
-                </span>
-                <span className="text-[11px] font-semibold px-1.5 py-0.25 rounded bg-white/18 text-white">
-                  {user.role === 'ADMIN'
-                    ? 'ผู้ดูแลระบบ'
-                    : user.role === 'RESPONSIBLE_STAFF'
-                      ? 'งานบุคคล'
-                      : 'บุคลากร'}
-                </span>
-              </div>
+              {!isTightHeader && (
+                <div className="hidden md:flex items-center gap-1.5 text-[12.5px] whitespace-nowrap">
+                  <span className="font-semibold text-white max-w-[120px] truncate">
+                    {user.displayName}
+                  </span>
+                  {isFullHeader && (
+                    <span className="text-[11px] font-semibold px-1.5 py-0.25 rounded bg-white/18 text-white">
+                      {user.role === 'ADMIN'
+                        ? 'ผู้ดูแลระบบ'
+                        : user.role === 'RESPONSIBLE_STAFF'
+                          ? 'งานบุคคล'
+                          : 'บุคลากร'}
+                    </span>
+                  )}
+                </div>
+              )}
               <ChevronDown className="w-3.5 h-3.5 text-white/80 shrink-0" />
             </button>
 
             {profileMenuOpen && (
-              <div className="absolute right-0 mt-2 w-72 rounded-xl bg-[var(--iw-surface)] border border-[var(--iw-border)] shadow-xl z-50 overflow-hidden iw-slide-up">
+              <div className="absolute right-0 mt-2 w-80 max-w-[calc(100vw-1.5rem)] max-h-[80vh] overflow-y-auto rounded-xl bg-[var(--iw-surface)] border border-[var(--iw-border)] shadow-lg z-50 iw-slide-up">
                 <div className="px-4 py-3 border-b border-[var(--iw-border)] bg-[var(--iw-surface-subtle)]">
                   <div className="text-[13.5px] font-bold text-[var(--iw-text)] truncate">
                     {user.displayName}
@@ -438,7 +655,7 @@ export function Topbar({
                       <Moon className="w-4 h-4 text-[var(--iw-primary)]" />
                     )}
                     <span>
-                      {theme === 'dark' ? 'สลับเป็นโหมดสว่าง (Light)' : 'สลับเป็นโหมดมืด (Dark)'}
+                      {theme === 'dark' ? 'เปลี่ยนเป็นโหมดสว่าง' : 'เปลี่ยนเป็นโหมดมืด'}
                     </span>
                   </button>
                   <button
@@ -451,9 +668,7 @@ export function Topbar({
                   >
                     <Sparkles className="w-4 h-4 text-[var(--iw-primary)]" />
                     <span>
-                      {motionReduced
-                        ? 'เปิดใช้แอนิเมชันปกติ'
-                        : 'ลดการเคลื่อนไหว (Reduced Motion)'}
+                      {motionReduced ? 'เปิดใช้แอนิเมชันปกติ' : 'ลดการเคลื่อนไหว'}
                     </span>
                   </button>
                   <button
@@ -468,9 +683,15 @@ export function Topbar({
                     <HelpCircle className="w-4 h-4 text-[var(--iw-primary)]" />
                     <span>คู่มือและความช่วยเหลือระบบ</span>
                   </button>
+                  <div className="px-3 py-2 rounded-lg bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)] my-1 flex items-center justify-between gap-2">
+                    <span className="text-[11.5px] font-semibold text-[var(--iw-text-secondary)]">
+                      ขนาดตัวอักษร
+                    </span>
+                    <FontSizeControl variant="surface" showLevelSelector />
+                  </div>
                   <div className="px-3 py-2 rounded-lg bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)] my-1">
                     <div className="text-[11.5px] font-semibold text-[var(--iw-text-secondary)] mb-1.5">
-                      ความหนาแน่นของตาราง (Density)
+                      ความหนาแน่นของตาราง
                     </div>
                     <DensityControl compact />
                   </div>
@@ -494,15 +715,15 @@ export function Topbar({
       </div>
 
       {/* ====================================================================
-          HEADER ROW 2: 7-Group Top Navigation Bar + 1-Level Dropdown (lg+)
+          HEADER ROW 2: 7-Group Top Navigation Bar + Single Breadcrumb (lg+)
          ==================================================================== */}
       <nav
         ref={navBarRef}
         aria-label="เมนูนำทางหลักระดับบน"
         data-testid="top-nav-row"
-        className="hidden lg:flex items-center justify-between gap-3 px-4 sm:px-6 h-[44px] border-t border-[var(--iw-border)] bg-[var(--iw-surface)]"
+        className="hidden lg:flex flex-nowrap items-center justify-between gap-2 px-3 sm:px-5 min-h-[44px] py-1 border-t border-[var(--iw-border)] bg-[var(--iw-surface)]"
       >
-        <div className="flex items-center gap-1 min-w-0">
+        <div className="flex flex-wrap items-center gap-1 min-w-0">
           {visibleGroups.map((group) => {
             const GroupIcon = group.icon;
             const isGroupActive = activeGroupId === group.id;
@@ -530,6 +751,7 @@ export function Topbar({
                       handleNavigateItem(group.items[0]);
                     } else {
                       setProfileMenuOpen(false);
+                      setOverflowMenuOpen(false);
                       setOpenDropdownGroupId((prev) => (prev === group.id ? null : group.id));
                     }
                   }}
@@ -538,7 +760,9 @@ export function Topbar({
                       ? `${group.title} (${group.items.length} เมนู)`
                       : `${group.title} — ${group.items[0].subLabel}`
                   }
-                  className={`relative h-9 px-3 rounded-lg inline-flex items-center gap-1.5 text-[13px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`relative min-h-[34px] py-1 rounded-lg inline-flex items-center gap-1.5 font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    fontOffset >= 8 ? 'px-2 text-[12.5px]' : 'px-2.5 xl:px-3 text-[13px]'
+                  } ${
                     isGroupActive || isOpen
                       ? 'bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)]'
                       : 'text-[var(--iw-text)] hover:bg-[var(--iw-surface-hover)] hover:text-[var(--iw-primary-deep)]'
@@ -577,13 +801,13 @@ export function Topbar({
                   )}
                 </button>
 
-                {/* 1-Level Dropdown Menu (Zero nested sub-dropdowns) */}
+                {/* 1-Level Dropdown Menu */}
                 {isMulti && isOpen && (
                   <div
                     role="menu"
                     aria-label={group.title}
                     data-testid={`top-nav-dropdown-${group.id}`}
-                    className={`absolute top-full mt-1.5 w-80 rounded-xl bg-[var(--iw-surface)] border border-[var(--iw-border)] shadow-xl z-50 p-1.5 space-y-0.5 iw-slide-up ${
+                    className={`absolute top-full mt-1.5 w-80 max-w-[calc(100vw-1.5rem)] max-h-[75vh] overflow-y-auto rounded-xl bg-[var(--iw-surface)] border border-[var(--iw-border)] shadow-lg z-50 p-1.5 space-y-0.5 iw-slide-up ${
                       group.id === 'top_system' ? 'right-0' : 'left-0'
                     }`}
                   >
@@ -652,14 +876,20 @@ export function Topbar({
           })}
         </div>
 
-        {/* Right summary indicator for active workspace on desktop */}
-        <div className="hidden xl:flex items-center gap-2 text-[12px] text-[var(--iw-text-secondary)] whitespace-nowrap shrink-0">
-          <span className="text-[var(--iw-text-muted)]">{breadcrumb.groupTitle}</span>
-          <ChevronRight className="w-3.5 h-3.5 text-[var(--iw-text-muted)]" aria-hidden="true" />
-          <span className="font-semibold text-[var(--iw-primary-deep)]">
-            {breadcrumb.itemLabel}
-          </span>
-        </div>
+        {/* Single Concise Location Breadcrumb (shown only when Row 2 has ample room) */}
+        {showDesktopBreadcrumb && (
+          <nav
+            aria-label="ตำแหน่งหน้าจอปัจจุบัน"
+            data-testid="topbar-breadcrumb"
+            className="flex items-center gap-1.5 text-[12px] text-[var(--iw-text-secondary)] whitespace-nowrap shrink-0 max-w-[280px] truncate"
+          >
+            <span className="text-[var(--iw-text-muted)] truncate">{breadcrumb.groupTitle}</span>
+            <ChevronRight className="w-3.5 h-3.5 text-[var(--iw-text-muted)] shrink-0" aria-hidden="true" />
+            <span className="font-semibold text-[var(--iw-primary-deep)] truncate">
+              {breadcrumb.itemLabel}
+            </span>
+          </nav>
+        )}
       </nav>
     </header>
   );

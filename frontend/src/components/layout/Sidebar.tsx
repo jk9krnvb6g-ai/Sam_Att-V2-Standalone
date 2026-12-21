@@ -45,6 +45,7 @@ import {
   HelpCircle,
 } from 'lucide-react';
 import { type AuthUser, type UserRole } from '../../services/api.ts';
+import { FontSizeControl } from '../common/SharedComponents.tsx';
 
 export type NavViewKey =
   | 'dashboard'
@@ -1345,6 +1346,7 @@ export function Sidebar({
  */
 export function MobileNavDrawer({
   user,
+  hospitalName = 'โรงพยาบาลสามชุก',
   activeView,
   activeFilterTab,
   onSelectView,
@@ -1355,6 +1357,7 @@ export function MobileNavDrawer({
   notificationCounts,
 }: {
   user: AuthUser;
+  hospitalName?: string;
   activeView: NavViewKey;
   activeFilterTab?: string;
   onSelectView: (view: NavViewKey, filter?: { tab?: string }) => void;
@@ -1417,7 +1420,7 @@ export function MobileNavDrawer({
                 SAM_ATT V2
               </div>
               <div className="text-[11px] text-white/80 truncate">
-                โรงพยาบาลสามชุก
+                {hospitalName}
               </div>
             </div>
           </div>
@@ -1516,8 +1519,14 @@ export function MobileNavDrawer({
           ))}
         </nav>
 
-        {onOpenSystemHelp && (
-          <div className="p-3 border-t border-[var(--iw-border)] shrink-0">
+        <div className="p-3 border-t border-[var(--iw-border)] shrink-0 space-y-2.5 bg-[var(--iw-surface-subtle)]">
+          <div className="space-y-1.5">
+            <div className="text-[11.5px] font-semibold text-[var(--iw-text-secondary)]">
+              ขนาดตัวอักษรทั้งระบบ
+            </div>
+            <FontSizeControl variant="surface" />
+          </div>
+          {onOpenSystemHelp && (
             <button
               type="button"
               onClick={() => {
@@ -1529,8 +1538,8 @@ export function MobileNavDrawer({
               <HelpCircle className="w-4 h-4 text-[var(--iw-primary)]" />
               <span>คู่มือและความช่วยเหลือระบบ</span>
             </button>
-          </div>
-        )}
+          )}
+        </div>
       </aside>
     </div>
   );

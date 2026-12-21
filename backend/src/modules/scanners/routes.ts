@@ -1936,8 +1936,15 @@ scannersRouter.get(
       let dateTo = String(req.query.dateTo || '').trim();
       const machineNo = String(req.query.machineNo || '').trim();
       const status = String(req.query.status || '').trim();
-      const page = Math.max(1, Number(req.query.page || 1));
-      const pageSize = Math.min(200, Math.max(5, Number(req.query.pageSize || 50)));
+      const rawPageSizeStr = String(req.query.pageSize || '50').trim().toUpperCase();
+      const isAllPageSize = rawPageSizeStr === 'ALL';
+      const page = isAllPageSize ? 1 : Math.max(1, Number(req.query.page || 1) || 1);
+      const parsedPageSize = Number.parseInt(rawPageSizeStr, 10);
+      const pageSize = isAllPageSize
+        ? null
+        : Number.isFinite(parsedPageSize)
+          ? Math.min(200, Math.max(5, parsedPageSize))
+          : 50;
 
       if (!dateFrom && !dateTo && (period === 'TODAY' || period === '7D' || period === '30D')) {
         const bkk = getCurrentBangkokDateParts();
@@ -1974,23 +1981,30 @@ scannersRouter.get(
         params
       );
       const totalCount = Number(countRows[0]?.cnt ?? 0);
-      const offset = (page - 1) * pageSize;
+      const offset = isAllPageSize ? 0 : (page - 1) * (pageSize as number);
 
-      const items = await dbQuery(
-        `SELECT * FROM sync_runs WHERE ${whereSql} ORDER BY id DESC LIMIT ${pageSize} OFFSET ${offset}`,
-        params
-      );
+      const items = isAllPageSize
+        ? await dbQuery(
+            `SELECT * FROM sync_runs WHERE ${whereSql} ORDER BY id DESC`,
+            params
+          )
+        : await dbQuery(
+            `SELECT * FROM sync_runs WHERE ${whereSql} ORDER BY id DESC LIMIT ? OFFSET ?`,
+            [...params, pageSize, offset]
+          );
 
-      const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
+      const totalPages = isAllPageSize
+        ? 1
+        : Math.max(1, Math.ceil(totalCount / (pageSize as number)));
       res.json({
         items,
         total: totalCount,
         totalCount,
         page,
-        pageSize,
+        pageSize: isAllPageSize ? 'ALL' : pageSize,
         pagination: {
           page,
-          pageSize,
+          pageSize: isAllPageSize ? 'ALL' : pageSize,
           totalCount,
           totalPages,
         },
@@ -2807,12 +2821,18 @@ scannersRouter.get(
         String(req.query.onlyMultiScan || '').toLowerCase() === 'true' ||
         String(req.query.onlyMultiScan || '') === '1';
 
-      const page = Math.max(1, Number.parseInt(String(req.query.page || '1'), 10) || 1);
-      const rawPageSize = Number.parseInt(String(req.query.pageSize || '50'), 10);
-      const pageSize = Number.isFinite(rawPageSize)
-        ? Math.min(200, Math.max(1, rawPageSize))
-        : 50;
-      const offset = (page - 1) * pageSize;
+      const rawPageSizeStr = String(req.query.pageSize || '50').trim().toUpperCase();
+      const isAllPageSize = rawPageSizeStr === 'ALL';
+      const page = isAllPageSize
+        ? 1
+        : Math.max(1, Number.parseInt(String(req.query.page || '1'), 10) || 1);
+      const rawPageSize = Number.parseInt(rawPageSizeStr, 10);
+      const pageSize = isAllPageSize
+        ? null
+        : Number.isFinite(rawPageSize)
+          ? Math.min(200, Math.max(1, rawPageSize))
+          : 50;
+      const offset = isAllPageSize ? 0 : (page - 1) * (pageSize as number);
 
       const sortKeyRaw = String(req.query.sortBy || 'canonical_bkk_time').trim();
       const sortDir = String(req.query.sortDir || 'DESC').toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
@@ -2881,25 +2901,44 @@ scannersRouter.get(
       );
       const totalCount = Number(countRows[0]?.totalCount || 0);
       const unmatchedCount = Number(countRows[0]?.unmatchedCount || 0);
-      const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
+      const totalPages = isAllPageSize
+        ? 1
+        : Math.max(1, Math.ceil(totalCount / (pageSize as number)));
 
-      const rawItems = await dbQuery<Record<string, unknown>>(
-        `SELECT rs.id, rs.event_dedup_key, rs.machine_no, rs.enroll_number,
-                rs.scan_date_time, rs.canonical_bkk_time, rs.verify_mode,
-                rs.in_out_mode, rs.work_code, rs.raw_payload_json, rs.sync_run_id, rs.imported_at,
-                rsm.matched_person_id,
-                COALESCE(rsm.mapping_state, 'UNMATCHED') AS mapping_state,
-                rsm.mapping_rule_note,
-                p.full_name, p.department_name,
-                u.usage_role,
-                u.attendance_id AS used_attendance_id,
-                u.work_date AS used_work_date,
-                u.shift_code AS used_shift_code
-         ${fromJoinSql}
-         ORDER BY ${sortColumn} ${sortDir}, rs.id DESC
-         LIMIT ? OFFSET ?`,
-        [...params, pageSize, offset]
-      );
+      const rawItems = isAllPageSize
+        ? await dbQuery<Record<string, unknown>>(
+            `SELECT rs.id, rs.event_dedup_key, rs.machine_no, rs.enroll_number,
+                    rs.scan_date_time, rs.canonical_bkk_time, rs.verify_mode,
+                    rs.in_out_mode, rs.work_code, rs.raw_payload_json, rs.sync_run_id, rs.imported_at,
+                    rsm.matched_person_id,
+                    COALESCE(rsm.mapping_state, 'UNMATCHED') AS mapping_state,
+                    rsm.mapping_rule_note,
+                    p.full_name, p.department_name,
+                    u.usage_role,
+                    u.attendance_id AS used_attendance_id,
+                    u.work_date AS used_work_date,
+                    u.shift_code AS used_shift_code
+             ${fromJoinSql}
+             ORDER BY ${sortColumn} ${sortDir}, rs.id DESC`,
+            params
+          )
+        : await dbQuery<Record<string, unknown>>(
+            `SELECT rs.id, rs.event_dedup_key, rs.machine_no, rs.enroll_number,
+                    rs.scan_date_time, rs.canonical_bkk_time, rs.verify_mode,
+                    rs.in_out_mode, rs.work_code, rs.raw_payload_json, rs.sync_run_id, rs.imported_at,
+                    rsm.matched_person_id,
+                    COALESCE(rsm.mapping_state, 'UNMATCHED') AS mapping_state,
+                    rsm.mapping_rule_note,
+                    p.full_name, p.department_name,
+                    u.usage_role,
+                    u.attendance_id AS used_attendance_id,
+                    u.work_date AS used_work_date,
+                    u.shift_code AS used_shift_code
+             ${fromJoinSql}
+             ORDER BY ${sortColumn} ${sortDir}, rs.id DESC
+             LIMIT ? OFFSET ?`,
+            [...params, pageSize, offset]
+          );
 
       // Enrich unmatched scans with clear Thai diagnostic reasons and candidate owner info
       const unmatchedEnrolls = Array.from(
@@ -2921,28 +2960,31 @@ scannersRouter.get(
       >();
 
       if (unmatchedEnrolls.length > 0) {
-        const placeholders = unmatchedEnrolls.map(() => '?').join(', ');
-        const fmRows = await dbQuery<{
-          fingle_id: string;
-          person_id: string;
-          full_name: string;
-          department_name: string;
-          effective_from: string;
-          effective_to: string | null;
-        }>(
-          `SELECT fm.fingle_id, fm.person_id, COALESCE(p.full_name, fm.person_id) AS full_name,
-                  COALESCE(p.department_name, '') AS department_name,
-                  fm.effective_from, fm.effective_to
-           FROM fingerprint_mappings fm
-           LEFT JOIN personnel p ON p.person_id = fm.person_id
-           WHERE fm.fingle_id IN (${placeholders})
-           ORDER BY fm.effective_from ASC`,
-          unmatchedEnrolls
-        );
-        for (const fm of fmRows) {
-          const list = mappingByEnroll.get(fm.fingle_id) || [];
-          list.push(fm);
-          mappingByEnroll.set(fm.fingle_id, list);
+        for (let i = 0; i < unmatchedEnrolls.length; i += 400) {
+          const chunk = unmatchedEnrolls.slice(i, i + 400);
+          const placeholders = chunk.map(() => '?').join(', ');
+          const fmRows = await dbQuery<{
+            fingle_id: string;
+            person_id: string;
+            full_name: string;
+            department_name: string;
+            effective_from: string;
+            effective_to: string | null;
+          }>(
+            `SELECT fm.fingle_id, fm.person_id, COALESCE(p.full_name, fm.person_id) AS full_name,
+                    COALESCE(p.department_name, '') AS department_name,
+                    fm.effective_from, fm.effective_to
+             FROM fingerprint_mappings fm
+             LEFT JOIN personnel p ON p.person_id = fm.person_id
+             WHERE fm.fingle_id IN (${placeholders})
+             ORDER BY fm.effective_from ASC`,
+            chunk
+          );
+          for (const fm of fmRows) {
+            const list = mappingByEnroll.get(fm.fingle_id) || [];
+            list.push(fm);
+            mappingByEnroll.set(fm.fingle_id, list);
+          }
         }
       }
 
@@ -3014,7 +3056,7 @@ scannersRouter.get(
         totalCount,
         unmatchedCount,
         page,
-        pageSize,
+        pageSize: isAllPageSize ? 'ALL' : pageSize,
         totalPages,
       });
     } catch (err) {

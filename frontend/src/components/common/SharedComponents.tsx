@@ -33,7 +33,11 @@ import {
   ArrowRight,
   Eye,
 } from 'lucide-react';
-import { useTheme, type TableDensity } from './ThemeContext.tsx';
+import {
+  useTheme,
+  FONT_SIZE_META,
+  type TableDensity,
+} from './ThemeContext.tsx';
 import {
   type PeriodMode,
   resolvePeriodRange,
@@ -84,30 +88,30 @@ export function PageHeader({
   actions?: React.ReactNode;
 }) {
   return (
-    <header className="flex flex-col gap-3.5 pb-5 border-b border-[var(--iw-border)]">
-      <div className="flex flex-col xl:flex-row xl:items-start xl:justify-between gap-4">
-        <div className="space-y-1.5 min-w-0 flex-1">
+    <header className="flex flex-col gap-3 pb-4 border-b border-[var(--iw-border)]">
+      <div className="flex flex-col xl:flex-row xl:items-start xl:justify-between gap-3.5">
+        <div className="space-y-1 min-w-0 flex-1">
           {category && (
             <div className="text-[12px] font-semibold text-[var(--iw-primary)] tracking-wide">
               {category}
             </div>
           )}
-          <h1 className="text-[26px] sm:text-[28px] font-bold text-[var(--iw-text)] tracking-tight leading-[1.24]">
+          <h1 className="text-[24px] sm:text-[26px] font-bold text-[var(--iw-text)] tracking-tight leading-[1.24]">
             {title}
           </h1>
           {subtitle && (
-            <p className="text-[14px] text-[var(--iw-text-secondary)] leading-relaxed max-w-3xl">
+            <p className="text-[13.5px] text-[var(--iw-text-secondary)] leading-relaxed max-w-3xl">
               {subtitle}
             </p>
           )}
           {meta && (
-            <div className="pt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[12.5px] text-[var(--iw-text-secondary)]">
+            <div className="pt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[12.5px] text-[var(--iw-text-secondary)]">
               {meta}
             </div>
           )}
         </div>
         {actions && (
-          <div className="flex flex-wrap items-center xl:justify-end gap-2.5 shrink-0 w-full xl:w-auto">
+          <div className="flex flex-wrap items-center xl:justify-end gap-2 shrink-0 w-full xl:w-auto">
             {actions}
           </div>
         )}
@@ -3111,7 +3115,7 @@ export function QuickPreviewPopover({
           aria-label={title}
           data-testid={testId}
           onClick={(e) => e.stopPropagation()}
-          className="absolute right-0 top-full mt-1.5 w-72 rounded-xl bg-[var(--iw-surface)] border border-[var(--iw-border)] shadow-xl z-40 p-3.5 space-y-2.5 text-left iw-slide-up"
+          className="absolute right-0 top-full mt-1.5 w-72 max-w-[calc(100vw-1.5rem)] max-h-[70vh] overflow-y-auto rounded-xl bg-[var(--iw-surface)] border border-[var(--iw-border)] shadow-xl z-40 p-3.5 space-y-2.5 text-left iw-slide-up"
         >
           <div className="flex items-center justify-between gap-2 pb-2 border-b border-[var(--iw-border)]">
             <span className="text-[13px] font-bold text-[var(--iw-text)] truncate">{title}</span>
@@ -3315,4 +3319,105 @@ export function AttendanceAnalyticsHeatmap({
     </section>
   );
 }
+
+/**
+ * ============================================================================
+ * ปุ่มปรับขนาดตัวอักษรทั้งระบบ (Global Font Size Control — A− / A / A+)
+ * ============================================================================
+ * ใช้ State กลางจาก ThemeContext (Single Shared State) ร่วมกันระหว่าง Header,
+ * เมนูโปรไฟล์ผู้ใช้งาน และเมนูมือถือ
+ * - A− ลดขนาดตัวอักษร (ปิดใช้งานเมื่ออยู่ที่ระดับมาตรฐาน)
+ * - A  คืนค่าขนาดมาตรฐาน
+ * - A+ เพิ่มขนาดตัวอักษร (ปิดใช้งานเมื่ออยู่ที่ระดับสูงสุด)
+ */
+export function FontSizeControl({
+  variant = 'header',
+  showLevelSelector: _showLevelSelector = false,
+  className = '',
+}: {
+  variant?: 'header' | 'surface';
+  showLevelSelector?: boolean;
+  className?: string;
+}) {
+  const {
+    fontOffset,
+    increaseFontOffset,
+    decreaseFontOffset,
+    resetFontOffset,
+    canIncreaseFont,
+    canDecreaseFont,
+  } = useTheme();
+
+  const currentMeta = FONT_SIZE_META[fontOffset];
+  const isHeader = variant === 'header';
+
+  const groupClass = isHeader
+    ? 'inline-flex items-center rounded-lg border border-white/25 bg-white/10 p-0.5 gap-0.5 shrink-0'
+    : 'inline-flex items-center rounded-lg border border-[var(--iw-border)] bg-[var(--iw-surface-subtle)] p-0.5 gap-0.5 shrink-0';
+
+  const btnBase = isHeader
+    ? 'inline-flex items-center justify-center rounded-md px-2 min-h-[28px] min-w-[28px] text-[12px] font-bold transition-colors focus:outline-none focus:ring-2 focus:ring-white/60 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap'
+    : 'inline-flex items-center justify-center rounded-md px-2.5 min-h-[30px] min-w-[32px] text-[12px] font-bold transition-colors focus:outline-none focus:ring-2 focus:ring-[var(--iw-primary)]/40 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap';
+
+  const btnIdle = isHeader
+    ? 'text-white/95 hover:bg-white/20'
+    : 'text-[var(--iw-text)] hover:bg-[var(--iw-surface)] hover:text-[var(--iw-primary-deep)]';
+
+  const btnActiveReset = isHeader
+    ? fontOffset === 0
+      ? 'bg-white/25 text-white'
+      : 'text-white/95 hover:bg-white/20'
+    : fontOffset === 0
+      ? 'bg-[var(--iw-primary)] text-white'
+      : 'text-[var(--iw-text)] hover:bg-[var(--iw-surface)]';
+
+  return (
+    <div
+      className={`inline-flex items-center ${className}`}
+      data-testid={isHeader ? 'header-font-size-control' : 'profile-font-size-control'}
+    >
+      <div
+        role="group"
+        aria-label={`ปรับขนาดตัวอักษรทั้งระบบ (ปัจจุบัน: ${currentMeta.shortLabelThai})`}
+        className={groupClass}
+      >
+        <button
+          type="button"
+          onClick={decreaseFontOffset}
+          disabled={!canDecreaseFont}
+          title={canDecreaseFont ? 'ลดขนาดตัวอักษร' : 'อยู่ที่ขนาดตัวอักษรมาตรฐานแล้ว'}
+          aria-label="ลดขนาดตัวอักษร"
+          data-testid={isHeader ? 'font-size-decrease-btn' : 'profile-font-size-decrease-btn'}
+          className={`${btnBase} ${btnIdle}`}
+        >
+          A−
+        </button>
+        <button
+          type="button"
+          onClick={resetFontOffset}
+          title={`คืนค่าขนาดตัวอักษรมาตรฐาน (ปัจจุบัน: ${currentMeta.shortLabelThai})`}
+          aria-label={`คืนค่าขนาดตัวอักษรมาตรฐาน (ปัจจุบัน: ${currentMeta.shortLabelThai})`}
+          aria-pressed={fontOffset === 0}
+          data-testid={isHeader ? 'font-size-reset-btn' : 'profile-font-size-reset-btn'}
+          className={`${btnBase} ${btnActiveReset}`}
+        >
+          A
+        </button>
+        <button
+          type="button"
+          onClick={increaseFontOffset}
+          disabled={!canIncreaseFont}
+          title={canIncreaseFont ? 'เพิ่มขนาดตัวอักษร' : 'อยู่ที่ขนาดตัวอักษรใหญ่สูงสุดแล้ว'}
+          aria-label="เพิ่มขนาดตัวอักษร"
+          data-testid={isHeader ? 'font-size-increase-btn' : 'profile-font-size-increase-btn'}
+          className={`${btnBase} ${btnIdle}`}
+        >
+          A+
+        </button>
+      </div>
+    </div>
+  );
+}
+
+
 

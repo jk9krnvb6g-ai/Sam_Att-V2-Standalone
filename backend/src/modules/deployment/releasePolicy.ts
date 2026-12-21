@@ -597,11 +597,11 @@ export function getUpdateWorkerHeartbeatStatus(options?: {
     const forceOffline = process.env.SAM_ATT_REQUIRE_WORKER_HEARTBEAT === 'true';
     const detailMsg = forceOffline
       ? 'ไม่พบไฟล์ Heartbeat ของ SamAttUpdateWorker (UPDATE_WORKER_OFFLINE)'
-      : 'SamAttUpdateWorker ทำงานแบบ On-Demand Scheduled Task (พร้อมรับคำขอเมื่อมีรายการในคิว)';
+      : 'ยังไม่พบไฟล์ Heartbeat ของ SamAttUpdateWorker (โหมด On-Demand — ยังไม่ยืนยันว่า Worker ออนไลน์)';
     return {
       heartbeatPath: hbPath,
       heartbeatPresent: false,
-      workerOnline: !forceOffline && interruptedProcessingCount === 0,
+      workerOnline: false,
       workerStatus: forceOffline ? 'OFFLINE' : 'STANDBY_ON_DEMAND',
       lastHeartbeatAt: null,
       ageSeconds: null,

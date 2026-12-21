@@ -3,6 +3,8 @@
   "architectureStandard": "SAM-DEV V1.4",
   "framework": "Unified Standalone Application Framework",
   "organization": "Samchuk Hospital — Digital Health",
+  "hospitalDisplayName": "โรงพยาบาลสามชุก",
+  "hospitalProvince": "จังหวัดสุพรรณบุรี",
   "applicationId": "sam-att-v2-standalone",
   "serviceName": "Sam_Att V2 Standalone",
   "windowsServiceId": "SamAttV2Standalone",

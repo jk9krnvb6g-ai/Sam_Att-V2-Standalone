@@ -126,9 +126,11 @@ function WorkspaceLoadingFallback() {
 export const UPDATE_NOTIFICATION_POLL_INTERVAL_MS = 30 * 60 * 1000;
 
 export function AppShell() {
-  const { theme, toggleTheme, motionReduced, toggleMotionReduced } = useTheme();
+  const { theme, toggleTheme, motionReduced, toggleMotionReduced, setFontUserScope } = useTheme();
   const [user, setUser] = useState<AuthUser | null>(null);
   const [dataMode, setDataMode] = useState<'REAL' | 'DEMO'>('REAL');
+  const [hospitalName, setHospitalName] = useState('โรงพยาบาลสามชุก');
+  const [hospitalProvince, setHospitalProvince] = useState('จังหวัดสุพรรณบุรี');
   const [systemHealthState, setSystemHealthState] = useState<'OK' | 'DEGRADED' | 'UNKNOWN'>('UNKNOWN');
   const [activeView, setActiveView] = useState<NavViewKey>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -162,7 +164,8 @@ export function AppShell() {
 
   useEffect(() => {
     userRoleRef.current = user?.role ?? null;
-  }, [user?.role]);
+    setFontUserScope(user ? `${user.id}_${user.username}` : null);
+  }, [user, setFontUserScope]);
 
   // Keyboard shortcut Ctrl+K / Cmd+K for Global Search
   useEffect(() => {
@@ -193,9 +196,20 @@ export function AppShell() {
   useEffect(() => {
     async function restoreSession() {
       try {
-        const health = await apiRequest<{ status?: string; dataMode?: 'REAL' | 'DEMO' }>('/health');
+        const health = await apiRequest<{
+          status?: string;
+          dataMode?: 'REAL' | 'DEMO';
+          hospitalName?: string;
+          hospitalProvince?: string;
+        }>('/health');
         if (health.dataMode === 'DEMO' || health.dataMode === 'REAL') {
           setDataMode(health.dataMode);
+        }
+        if (health.hospitalName?.trim()) {
+          setHospitalName(health.hospitalName.trim());
+        }
+        if (health.hospitalProvince?.trim()) {
+          setHospitalProvince(health.hospitalProvince.trim());
         }
         setSystemHealthState(health.status === 'OK' ? 'OK' : 'DEGRADED');
       } catch {
@@ -422,13 +436,20 @@ export function AppShell() {
   if (initializing) {
     return (
       <div className="min-h-screen bg-[var(--iw-bg)] flex items-center justify-center p-4 text-center text-[15px] text-[var(--iw-text-secondary)]">
-        กำลังเตรียมพื้นที่ทำงานระบบบริหารเวลาปฏิบัติงาน โรงพยาบาลสามชุก...
+        กำลังเตรียมพื้นที่ทำงานระบบบริหารเวลาปฏิบัติงาน {hospitalName}...
       </div>
     );
   }
 
   if (!user) {
-    return <LoginView dataMode={dataMode} onLoginSuccess={handleLoginSuccess} />;
+    return (
+      <LoginView
+        dataMode={dataMode}
+        hospitalName={hospitalName}
+        hospitalProvince={hospitalProvince}
+        onLoginSuccess={handleLoginSuccess}
+      />
+    );
   }
 
   if (user.mustChangePassword) {
@@ -466,6 +487,7 @@ export function AppShell() {
         {/* Two-Row Sticky Top Navigation Header (Row 1 Brand/Utilities + Row 2 7-Group Nav) */}
         <Topbar
           user={user}
+          hospitalName={hospitalName}
           activeView={activeView}
           activeFilterTab={activeFilterTab}
           breadcrumb={breadcrumb}
@@ -487,6 +509,7 @@ export function AppShell() {
         {/* Mobile / Tablet Hamburger Drawer (< lg only) */}
         <MobileNavDrawer
           user={user}
+          hospitalName={hospitalName}
           activeView={activeView}
           activeFilterTab={activeFilterTab}
           onSelectView={handleSelectView}
@@ -502,7 +525,11 @@ export function AppShell() {
           <div key={activeView} className="iw-fade-in w-full min-w-0">
             <Suspense fallback={<WorkspaceLoadingFallback />}>
               {activeView === 'dashboard' && (
-                <DashboardView user={user} onNavigate={handleSelectView} />
+                <DashboardView
+                  user={user}
+                  hospitalName={hospitalName}
+                  onNavigate={handleSelectView}
+                />
               )}
               {activeView === 'myAttendance' && (
                 <MyAttendanceView user={user} onNavigate={handleSelectView} />

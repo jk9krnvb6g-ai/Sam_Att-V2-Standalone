@@ -143,7 +143,20 @@ export function SystemHealthView({
     loadHealth();
   }, [loadHealth]);
 
+  const [componentStatusFilter, setComponentStatusFilter] = useState<
+    'ALL' | 'HEALTHY' | 'WARNING' | 'CRITICAL' | 'OTHER'
+  >('ALL');
+
   const components: any[] = useMemo(() => health?.components || [], [health?.components]);
+  const filteredComponents: any[] = useMemo(() => {
+    if (componentStatusFilter === 'ALL') return components;
+    if (componentStatusFilter === 'OTHER') {
+      return components.filter(
+        (c) => c.status === 'UNKNOWN' || c.status === 'NOT_CONFIGURED' || c.status === 'NOT_AVAILABLE'
+      );
+    }
+    return components.filter((c) => c.status === componentStatusFilter);
+  }, [components, componentStatusFilter]);
 
   // Build interactive 2D SystemTopology nodes strictly from real backend health checks
   const topologyNodes: TopologyNodeData[] = useMemo(() => {
@@ -268,7 +281,7 @@ export function SystemHealthView({
                 <Server className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
                 <span>
                   {viewMode === 'topology'
-                    ? 'คอนโซลจัดการระบบกลาง SAM-DEV V1.4 (10 ส่วน)'
+                    ? 'คอนโซลจัดการระบบกลาง (6 กลุ่มงาน)'
                     : 'ศูนย์สุขภาพระบบ & Topology'}
                 </span>
               </button>
@@ -309,7 +322,7 @@ export function SystemHealthView({
               <Server className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
               <span>
                 {viewMode === 'topology'
-                  ? 'คอนโซลจัดการระบบกลาง (10 ส่วน)'
+                  ? 'คอนโซลจัดการระบบกลาง (6 กลุ่มงาน)'
                   : 'ศูนย์สุขภาพระบบ & Topology'}
               </span>
             </button>
@@ -384,6 +397,8 @@ export function SystemHealthView({
             unit="องค์ประกอบ"
             tone="brand"
             icon={<Activity className="w-4.5 h-4.5" />}
+            active={componentStatusFilter === 'ALL'}
+            onClick={() => setComponentStatusFilter('ALL')}
           />
           <AnimatedMetricCard
             label="สถานะปกติ (Healthy)"
@@ -391,6 +406,10 @@ export function SystemHealthView({
             unit="รายการ"
             tone="success"
             icon={<CheckCircle2 className="w-4.5 h-4.5" />}
+            active={componentStatusFilter === 'HEALTHY'}
+            onClick={() =>
+              setComponentStatusFilter((prev) => (prev === 'HEALTHY' ? 'ALL' : 'HEALTHY'))
+            }
           />
           <AnimatedMetricCard
             label="ต้องตรวจสอบ (Warning)"
@@ -398,6 +417,10 @@ export function SystemHealthView({
             unit="รายการ"
             tone={summary.warningCount > 0 ? 'warning' : 'success'}
             icon={<AlertTriangle className="w-4.5 h-4.5" />}
+            active={componentStatusFilter === 'WARNING'}
+            onClick={() =>
+              setComponentStatusFilter((prev) => (prev === 'WARNING' ? 'ALL' : 'WARNING'))
+            }
           />
           <AnimatedMetricCard
             label="วิกฤต (Critical)"
@@ -405,6 +428,10 @@ export function SystemHealthView({
             unit="รายการ"
             tone={summary.criticalCount > 0 ? 'danger' : 'success'}
             icon={<ShieldAlert className="w-4.5 h-4.5" />}
+            active={componentStatusFilter === 'CRITICAL'}
+            onClick={() =>
+              setComponentStatusFilter((prev) => (prev === 'CRITICAL' ? 'ALL' : 'CRITICAL'))
+            }
           />
           <AnimatedMetricCard
             label="ไม่ทราบ / ยังไม่ตั้งค่า"
@@ -412,6 +439,10 @@ export function SystemHealthView({
             unit="รายการ"
             tone="default"
             icon={<Server className="w-4.5 h-4.5" />}
+            active={componentStatusFilter === 'OTHER'}
+            onClick={() =>
+              setComponentStatusFilter((prev) => (prev === 'OTHER' ? 'ALL' : 'OTHER'))
+            }
           />
         </section>
       )}
@@ -428,9 +459,34 @@ export function SystemHealthView({
             testId="system-health-topology"
           />
 
+          {componentStatusFilter !== 'ALL' && (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-lg bg-[var(--iw-primary-soft)] border border-[var(--iw-primary)]/30 text-[12.5px] text-[var(--iw-primary-deep)]">
+              <span>
+                กำลังกรององค์ประกอบระบบ:{' '}
+                <strong>
+                  {componentStatusFilter === 'HEALTHY'
+                    ? 'สถานะปกติ'
+                    : componentStatusFilter === 'WARNING'
+                      ? 'ต้องตรวจสอบ'
+                      : componentStatusFilter === 'CRITICAL'
+                        ? 'วิกฤต'
+                        : 'ไม่ทราบ / ยังไม่ตั้งค่า'}
+                </strong>{' '}
+                (พบ {filteredComponents.length} จาก {components.length} รายการ)
+              </span>
+              <button
+                type="button"
+                onClick={() => setComponentStatusFilter('ALL')}
+                className="font-semibold underline hover:opacity-80 cursor-pointer"
+              >
+                แสดงทั้งหมด
+              </button>
+            </div>
+          )}
+
           {/* Detailed Component Grid */}
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-            {components.map((comp) => {
+            {filteredComponents.map((comp) => {
               const Icon = getComponentIcon(comp.key);
               const badge = getHealthBadgeProps(comp.status);
               const metricEntries = Object.entries(comp.metrics || {}).filter(

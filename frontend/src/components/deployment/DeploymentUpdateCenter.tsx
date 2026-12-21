@@ -2131,16 +2131,22 @@ export function DeploymentUpdateCenter({
               label: 'Last Known Good & Update Worker',
               value: lastKnownGood?.present
                 ? `${lastKnownGood.releaseId || lastKnownGood.snapshotName || 'Verified Backup'}`
-                : workerHeartbeat?.workerOnline
+                : workerHeartbeat?.heartbeatPresent && workerHeartbeat?.workerOnline
                   ? `Worker ออนไลน์`
-                  : `ไม่แตะต้องฐานข้อมูล`,
+                  : `รอคำสั่ง (ยังไม่พบ Heartbeat)`,
               subtext: [
                 lastKnownGood?.present
                   ? `LKG: ${lastKnownGood.integrityVerified ? 'VERIFIED' : 'INVALID'}`
                   : 'LKG: รอสร้าง Snapshot แรก',
                 workerHeartbeat
-                  ? `Worker: ${workerHeartbeat.workerOnline ? 'ONLINE' : workerHeartbeat.reasonCode}`
-                  : null,
+                  ? `Worker: ${
+                      workerHeartbeat.heartbeatPresent && workerHeartbeat.workerOnline
+                        ? 'ONLINE'
+                        : workerHeartbeat.workerStatus === 'STANDBY_ON_DEMAND'
+                          ? 'STANDBY (ยังไม่พบ Heartbeat)'
+                          : workerHeartbeat.reasonCode || workerHeartbeat.workerStatus || 'NOT_AVAILABLE'
+                    }`
+                  : 'Worker: NOT_AVAILABLE',
                 updateWorkerQueue
                   ? `คิว: รอ ${updateWorkerQueue.pendingCount} · สำเร็จ ${updateWorkerQueue.processedCount}`
                   : null,
@@ -2152,7 +2158,9 @@ export function DeploymentUpdateCenter({
                 pendingMigrations.length > 0 ||
                 (lastKnownGood?.present && !lastKnownGood?.integrityVerified)
                   ? 'danger'
-                  : 'success',
+                  : lastKnownGood?.present && lastKnownGood?.integrityVerified
+                    ? 'success'
+                    : 'neutral',
             },
           ]}
         />

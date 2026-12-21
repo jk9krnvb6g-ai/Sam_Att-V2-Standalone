@@ -11,7 +11,7 @@
  *   3. ประวัติการสแกนลายนิ้วมือต้นฉบับของตนเอง
  */
 import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
-import { PanelRightOpen, CalendarDays, List, ChevronLeft, ChevronRight, Search, Download, Clock, CheckCircle2, CalendarOff } from 'lucide-react';
+import { PanelRightOpen, CalendarDays, List, ChevronLeft, ChevronRight, Search, Download, Clock, CheckCircle2, CalendarOff, X } from 'lucide-react';
 import { apiRequest, ApiClientError, downloadReportCenterXlsx, type AuthUser } from '../services/api.ts';
 import {
   AttendanceStatusText,
@@ -1135,14 +1135,28 @@ export function MyAttendanceView({
                   <Search className="w-4 h-4 text-[var(--iw-text-secondary)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
+                    aria-label="ค้นหาตารางเวรของฉัน"
                     value={shiftsSearch}
                     onChange={(e) => {
                       setShiftsSearch(e.target.value);
                       setShiftsPage(1);
                     }}
                     placeholder="ค้นหาวันที่ รหัสกะ หรือชื่อกะ..."
-                    className="ent-input ent-input-with-icon w-full"
+                    className="ent-input ent-input-with-icon pr-9 w-full"
                   />
+                  {shiftsSearch && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShiftsSearch('');
+                        setShiftsPage(1);
+                      }}
+                      aria-label="ล้างคำค้นหาตารางเวร"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded text-[var(--iw-text-muted)] hover:text-[var(--iw-text)] hover:bg-[var(--iw-surface-hover)] cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  )}
                 </div>
                 <span className="text-[12.5px] text-[var(--iw-text-secondary)] tabular-nums">
                   พบ {filteredShifts.length} รายการ
@@ -1273,14 +1287,28 @@ export function MyAttendanceView({
               <Search className="w-4 h-4 text-[var(--iw-text-secondary)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
+                aria-label="ค้นหาประวัติการสแกนของฉัน"
                 value={rawSearch}
                 onChange={(e) => {
                   setRawSearch(e.target.value);
                   setRawPage(1);
                 }}
                 placeholder="ค้นหาเวลาสแกน หมายเลขเครื่อง หรือรหัสกะ..."
-                className="ent-input ent-input-with-icon w-full"
+                className="ent-input ent-input-with-icon pr-9 w-full"
               />
+              {rawSearch && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRawSearch('');
+                    setRawPage(1);
+                  }}
+                  aria-label="ล้างคำค้นหาประวัติการสแกน"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded text-[var(--iw-text-muted)] hover:text-[var(--iw-text)] hover:bg-[var(--iw-surface-hover)] cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              )}
             </div>
             <span className="text-[12.5px] text-[var(--iw-text-secondary)] tabular-nums">
               พบ {filteredRawScans.length} รายการ

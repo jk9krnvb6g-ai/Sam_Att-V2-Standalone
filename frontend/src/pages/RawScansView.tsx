@@ -27,6 +27,7 @@ import {
   Lock,
   Loader2,
   Cpu,
+  X,
 } from 'lucide-react';
 import { apiRequest, ApiClientError, type AuthUser } from '../services/api.ts';
 import { ErrorBanner } from '../components/StatusText.tsx';
@@ -316,6 +317,7 @@ export function RawScansView({
   const [sortDir, setSortDir] = useState<'ASC' | 'DESC'>('DESC');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<PageSizeOption>(25);
+  const [rawDisplayLimit, setRawDisplayLimit] = useState(100);
 
   // Raw Scan Payload & Device Inspector Modals
   const [selectedScanModal, setSelectedScanModal] = useState<any | null>(null);
@@ -388,8 +390,8 @@ export function RawScansView({
       const qs = new URLSearchParams({
         period: historyPeriod === 'FISCAL_YEAR' ? 'CUSTOM' : historyPeriod,
         status: historyStatus,
-        page: String(historyPage),
-        pageSize: String(historyPageSize === 'ALL' ? 200 : historyPageSize),
+        page: String(historyPageSize === 'ALL' ? 1 : historyPage),
+        pageSize: historyPageSize === 'ALL' ? 'ALL' : String(historyPageSize),
         ...(historyPeriod === 'CUSTOM'
           ? { dateFrom: historyDateFrom, dateTo: historyDateTo }
           : historyPeriod === 'FISCAL_YEAR'
@@ -428,9 +430,9 @@ export function RawScansView({
         setError(null);
       }
       try {
-        const effectivePageSize = pageSize === 'ALL' ? 200 : pageSize;
+        const effectivePageSize = pageSize === 'ALL' ? 'ALL' : pageSize;
         const qs = new URLSearchParams({
-          page: String(page),
+          page: String(pageSize === 'ALL' ? 1 : page),
           pageSize: String(effectivePageSize),
           sortBy: sortKey,
           sortDir,
@@ -552,6 +554,16 @@ export function RawScansView({
   }
 
   const pagedScans = rawScans;
+  const visibleScans = useMemo(() => {
+    if (pageSize === 'ALL' && pagedScans.length > rawDisplayLimit) {
+      return pagedScans.slice(0, rawDisplayLimit);
+    }
+    return pagedScans;
+  }, [pagedScans, pageSize, rawDisplayLimit]);
+
+  useEffect(() => {
+    setRawDisplayLimit(100);
+  }, [pageSize, page, debouncedSearch, machineFilter, mappingState, scanDateFrom, scanDateTo, onlyMultiScan]);
 
   const devices: any[] = scannerData?.devices || [];
   const schedules: any[] = scannerData?.schedules || [];
@@ -3107,8 +3119,21 @@ export function RawScansView({
                     setPage(1);
                   }}
                   placeholder="ค้นหารหัสสแกน, รหัสบุคลากร หรือชื่อ..."
-                  className="ent-input ent-input-with-icon pr-4 w-full"
+                  className="ent-input ent-input-with-icon pr-9 w-full"
                 />
+                {search && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearch('');
+                      setPage(1);
+                    }}
+                    aria-label="ล้างคำค้นหาข้อมูลสแกนต้นฉบับ"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded text-[var(--iw-text-muted)] hover:text-[var(--iw-text)] hover:bg-[var(--iw-surface-hover)] cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                )}
               </div>
 
               <div className="lg:col-span-2">
@@ -3304,12 +3329,12 @@ export function RawScansView({
                 <div className="p-4">
                   <TableLoadingSkeleton rows={4} cols={2} />
                 </div>
-              ) : pagedScans.length === 0 ? (
+              ) : visibleScans.length === 0 ? (
                 <div className="py-10 px-4 text-center text-[14px] text-[var(--iw-text-muted)]">
                   ไม่พบข้อมูลสแกนต้นฉบับตามตัวกรองที่เลือก
                 </div>
               ) : (
-                pagedScans.map((rs) => (
+                visibleScans.map((rs) => (
                   <div
                     key={rs.id}
                     role="button"
@@ -3417,13 +3442,13 @@ export function RawScansView({
                     </tr>
                   </thead>
                   <tbody>
-                    {pagedScans.length === 0 ? (
+                    {visibleScans.length === 0 ? (
                       <TableEmptyState
                         colSpan={7}
                         title="ไม่พบข้อมูลสแกนต้นฉบับตามตัวกรองที่เลือก"
                       />
                     ) : (
-                      pagedScans.map((rs) => (
+                      visibleScans.map((rs) => (
                         <tr key={rs.id}>
                           <td className="font-mono tabular-nums font-semibold text-[var(--iw-text-muted)]">
                             #{rs.id}
@@ -3494,6 +3519,22 @@ export function RawScansView({
                 </table>
               )}
             </div>
+
+            {pageSize === 'ALL' && pagedScans.length > visibleScans.length && (
+              <div className="px-4 py-3 border-t border-[var(--iw-border)] bg-[var(--iw-surface-subtle)] flex flex-wrap items-center justify-between gap-2 text-[13px]">
+                <span className="text-[var(--iw-text-secondary)]">
+                  กำลังแสดง {visibleScans.length.toLocaleString('th-TH')} จากทั้งหมด{' '}
+                  {pagedScans.length.toLocaleString('th-TH')} รายการ (โหมดทั้งหมด)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setRawDisplayLimit((prev) => prev + 100)}
+                  className="ent-btn-secondary h-8 px-3 text-[12.5px]"
+                >
+                  โหลดเพิ่มอีก 100 รายการ
+                </button>
+              </div>
+            )}
 
             <TablePaginationBar
               totalItems={rawTotalCount}

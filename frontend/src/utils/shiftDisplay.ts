@@ -795,3 +795,359 @@ export function findAllClientSelectedShiftsOverlaps(
   return overlaps;
 }
 
+/* ============================================================================
+ * DUAL VIEW SHIFT SCHEDULE HELPERS (View A: Monthly Matrix & View B: Modern Calendar)
+ * ============================================================================ */
+
+export type ShiftsRosterViewMode =
+  | 'MONTHLY_GRID'
+  | 'MONTHLY_CALENDAR'
+  | 'WEEKLY_GRID'
+  | 'DETAIL_LIST';
+
+export const SHIFTS_VIEW_MODE_STORAGE_KEY = 'sam_att_shifts_view_mode';
+
+export function readSavedShiftsViewMode(): ShiftsRosterViewMode {
+  try {
+    if (typeof window === 'undefined') return 'MONTHLY_GRID';
+    const raw = window.localStorage.getItem(SHIFTS_VIEW_MODE_STORAGE_KEY);
+    if (
+      raw === 'MONTHLY_GRID' ||
+      raw === 'MONTHLY_CALENDAR' ||
+      raw === 'WEEKLY_GRID' ||
+      raw === 'DETAIL_LIST'
+    ) {
+      return raw;
+    }
+  } catch {
+    // ignore storage access issues
+  }
+  return 'MONTHLY_GRID';
+}
+
+export function saveShiftsViewMode(mode: ShiftsRosterViewMode): void {
+  try {
+    if (typeof window === 'undefined') return;
+    window.localStorage.setItem(SHIFTS_VIEW_MODE_STORAGE_KEY, mode);
+  } catch {
+    // ignore storage access issues
+  }
+}
+
+const THAI_TITLE_PREFIXES = [
+  'นางสาว',
+  'น.ส.',
+  'นาย',
+  'นาง',
+  'พญ.',
+  'นพ.',
+  'ทพญ.',
+  'ทพ.',
+  'ภญ.',
+  'ภก.',
+  'ดร.',
+  'ว่าที่ร้อยตรี',
+];
+
+export function getPersonInitials(fullName: string | null | undefined): string {
+  let clean = String(fullName || '').trim();
+  if (!clean) return 'บ';
+  for (const prefix of THAI_TITLE_PREFIXES) {
+    if (clean.startsWith(prefix)) {
+      clean = clean.slice(prefix.length).trim();
+      break;
+    }
+  }
+  const parts = clean.split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'บ';
+  if (parts.length === 1) {
+    return Array.from(parts[0]).slice(0, 2).join('').toUpperCase();
+  }
+  const firstChar = Array.from(parts[0])[0] || '';
+  const secondChar = Array.from(parts[1])[0] || '';
+  return `${firstChar}${secondChar}`.toUpperCase() || 'บ';
+}
+
+export interface CalendarDateDescriptorInput {
+  dateStr: string;
+  dayNum: number;
+  weekdayIdx: number;
+  weekdayShort: string;
+  weekdayFull: string;
+  isWeekend: boolean;
+}
+
+export interface CalendarDayCategoryCounts {
+  morning: number;
+  afternoon: number;
+  night: number;
+  other: number;
+  offCount: number;
+  waitingCount: number;
+  workingPersonnelCount: number;
+  totalShifts: number;
+}
+
+export interface CalendarDayPersonEntry<TPerson = unknown> {
+  person: TPerson;
+  personId: string;
+  fullName: string;
+  departmentName: string;
+  personnelTypeName: string;
+  scheduleMode: string;
+  cellMode: EffectiveCellLike['mode'];
+  shifts: CompactShiftIconItem[];
+  isWorking: boolean;
+  isOff: boolean;
+  isWaiting: boolean;
+  statusLabel: string;
+}
+
+export interface CalendarDayCellViewModel<TPerson = unknown> {
+  dateStr: string;
+  dayNum: number;
+  weekdayIdx: number;
+  weekdayShort: string;
+  weekdayFull: string;
+  isWeekend: boolean;
+  isToday: boolean;
+  isClosedPeriod: boolean;
+  holidayNames: string[];
+  holidayTooltip: string | null;
+  counts: CalendarDayCategoryCounts;
+  entries: Array<CalendarDayPersonEntry<TPerson>>;
+}
+
+export interface MonthlyCalendarSummary {
+  personnelCount: number;
+  calendarDaysInMonth: number;
+  workingPersonDays: number;
+  totalShiftsCount: number;
+  offPersonDays: number;
+  waitingPersonDays: number;
+  holidayDatesCount: number;
+  categoryTotals: {
+    morning: number;
+    afternoon: number;
+    night: number;
+    other: number;
+  };
+}
+
+export interface MonthlyCalendarViewModel<TPerson = unknown> {
+  year: number;
+  month: number;
+  daysInMonth: number;
+  weeks: Array<Array<CalendarDayCellViewModel<TPerson> | null>>;
+  dayByDate: Record<string, CalendarDayCellViewModel<TPerson>>;
+  summary: MonthlyCalendarSummary;
+}
+
+function getCalendarStatusLabel(
+  mode: EffectiveCellLike['mode'],
+  holidayLabel?: string | null
+): string {
+  switch (mode) {
+    case 'CUSTOM_ASSIGNED':
+      return 'จัดเวรกำหนดเอง';
+    case 'DEFAULT_FROM_TYPE':
+    case 'RESTORED_DEFAULT':
+      return 'กะเริ่มต้นตามนโยบาย';
+    case 'CLEARED_ALL_SHIFTS':
+      return 'ยกเลิกเวร (ไม่มีเวร)';
+    case 'PUBLIC_HOLIDAY':
+      return holidayLabel ? `วันหยุด (${holidayLabel})` : 'วันหยุดโรงพยาบาล/ราชการ';
+    case 'PERSONAL_HOLIDAY':
+      return holidayLabel ? `วันหยุด/ลา (${holidayLabel})` : 'วันหยุดเฉพาะบุคคล';
+    case 'NON_WORKING_DAY':
+      return 'วันหยุดประจำสัปดาห์';
+    case 'WAITING_SCHEDULE':
+      return 'รอจัดเวร (โหมดขึ้นเวร)';
+    case 'WAITING_POLICY':
+      return 'รอตั้งค่านโยบาย';
+    case 'UNCONFIGURED_DEFAULT_RULE':
+    case 'UNCONFIGURED':
+    default:
+      return 'ยังไม่กำหนดกะ';
+  }
+}
+
+/**
+ * สร้าง ViewModel สำหรับ Modern Monthly Calendar (View B) จากข้อมูลชุดเดียวกับตาราง Matrix (View A)
+ * เพื่อให้จำนวนเวร วันทำงาน และสถานะวันหยุดตรงกัน 100% (ไม่มีข้อมูลจำลองหรือ On-call)
+ */
+export function buildMonthlyCalendarViewModel<
+  TPerson extends {
+    person_id?: string | number;
+    full_name?: string;
+    department_name?: string;
+    personnel_type_name?: string;
+  },
+>(params: {
+  year: number;
+  month: number;
+  dates: CalendarDateDescriptorInput[];
+  personnel: TPerson[];
+  todayYmd?: string;
+  closedPeriodYmSet?: Set<string>;
+  holidaysByDateMap?: Map<string, { names: string[]; tooltipText: string }>;
+  getEffectiveCellState: (person: TPerson, dateStr: string) => EffectiveCellLike;
+  getPersonScheduleMode: (person: TPerson) => string;
+}): MonthlyCalendarViewModel<TPerson> {
+  const {
+    year,
+    month,
+    dates,
+    personnel,
+    todayYmd,
+    closedPeriodYmSet,
+    holidaysByDateMap,
+    getEffectiveCellState,
+    getPersonScheduleMode,
+  } = params;
+
+  const dayByDate: Record<string, CalendarDayCellViewModel<TPerson>> = {};
+  let workingPersonDays = 0;
+  let totalShiftsCount = 0;
+  let offPersonDays = 0;
+  let waitingPersonDays = 0;
+  let holidayDatesCount = 0;
+  const categoryTotals = {
+    morning: 0,
+    afternoon: 0,
+    night: 0,
+    other: 0,
+  };
+
+  for (const d of dates) {
+    const holidayInfo = holidaysByDateMap?.get(d.dateStr) || null;
+    if (holidayInfo) holidayDatesCount++;
+
+    const counts: CalendarDayCategoryCounts = {
+      morning: 0,
+      afternoon: 0,
+      night: 0,
+      other: 0,
+      offCount: 0,
+      waitingCount: 0,
+      workingPersonnelCount: 0,
+      totalShifts: 0,
+    };
+    const entries: Array<CalendarDayPersonEntry<TPerson>> = [];
+
+    for (const person of personnel) {
+      const personId = String(person.person_id ?? '').trim();
+      const eff = getEffectiveCellState(person, d.dateStr);
+      const vm = buildCompactMonthlyCellViewModel(eff, d.dateStr, 20);
+      const shifts = vm.visibleIcons;
+      const isWorking = shifts.length > 0;
+      const isWaiting =
+        eff.mode === 'WAITING_SCHEDULE' ||
+        eff.mode === 'WAITING_POLICY' ||
+        eff.mode === 'UNCONFIGURED_DEFAULT_RULE' ||
+        eff.mode === 'UNCONFIGURED';
+      const isOff = !isWorking && !isWaiting;
+
+      if (isWorking) {
+        counts.workingPersonnelCount += 1;
+        counts.totalShifts += shifts.length;
+        workingPersonDays += 1;
+        totalShiftsCount += shifts.length;
+
+        for (const s of shifts) {
+          if (s.iconKind === 'MORNING') {
+            counts.morning += 1;
+            categoryTotals.morning += 1;
+          } else if (s.iconKind === 'AFTERNOON') {
+            counts.afternoon += 1;
+            categoryTotals.afternoon += 1;
+          } else if (s.iconKind === 'NIGHT') {
+            counts.night += 1;
+            categoryTotals.night += 1;
+          } else {
+            counts.other += 1;
+            categoryTotals.other += 1;
+          }
+        }
+      } else if (isWaiting) {
+        counts.waitingCount += 1;
+        waitingPersonDays += 1;
+      } else {
+        counts.offCount += 1;
+        offPersonDays += 1;
+      }
+
+      entries.push({
+        person,
+        personId,
+        fullName: String(person.full_name || personId),
+        departmentName: String(person.department_name || '-'),
+        personnelTypeName: String(person.personnel_type_name || ''),
+        scheduleMode: getPersonScheduleMode(person),
+        cellMode: eff.mode,
+        shifts,
+        isWorking,
+        isOff,
+        isWaiting,
+        statusLabel: getCalendarStatusLabel(eff.mode, eff.holidayLabel),
+      });
+    }
+
+    dayByDate[d.dateStr] = {
+      dateStr: d.dateStr,
+      dayNum: d.dayNum,
+      weekdayIdx: d.weekdayIdx,
+      weekdayShort: d.weekdayShort,
+      weekdayFull: d.weekdayFull,
+      isWeekend: d.isWeekend,
+      isToday: Boolean(todayYmd && d.dateStr === todayYmd),
+      isClosedPeriod: Boolean(closedPeriodYmSet?.has(d.dateStr.slice(0, 7))),
+      holidayNames: holidayInfo?.names || [],
+      holidayTooltip: holidayInfo?.tooltipText || null,
+      counts,
+      entries,
+    };
+  }
+
+  const weeks: Array<Array<CalendarDayCellViewModel<TPerson> | null>> = [];
+  if (dates.length > 0) {
+    let currentWeek: Array<CalendarDayCellViewModel<TPerson> | null> = [];
+    const leadingBlanks = dates[0].weekdayIdx; // Sunday = 0 .. Saturday = 6
+    for (let i = 0; i < leadingBlanks; i++) {
+      currentWeek.push(null);
+    }
+    for (const d of dates) {
+      currentWeek.push(dayByDate[d.dateStr]);
+      if (currentWeek.length === 7) {
+        weeks.push(currentWeek);
+        currentWeek = [];
+      }
+    }
+    if (currentWeek.length > 0) {
+      while (currentWeek.length < 7) {
+        currentWeek.push(null);
+      }
+      weeks.push(currentWeek);
+    }
+  }
+
+  return {
+    year,
+    month,
+    daysInMonth: dates.length,
+    weeks,
+    dayByDate,
+    summary: {
+      personnelCount: personnel.length,
+      calendarDaysInMonth: dates.length,
+      workingPersonDays,
+      totalShiftsCount,
+      offPersonDays,
+      waitingPersonDays,
+      holidayDatesCount,
+      categoryTotals,
+    },
+  };
+}
+
+

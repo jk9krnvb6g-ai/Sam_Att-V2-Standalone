@@ -21,11 +21,11 @@
   --iw-primary-subtle: #F5F3FF;
   --iw-header-gradient: linear-gradient(135deg, #4C1D95 0%, #5B21B6 55%, #6D28D9 100%);
 
-  --iw-bg: #F5F3FF;
+  --iw-bg: #F7F5FD;
   --iw-surface: #FFFFFF;
-  --iw-surface-2: #FAF9FF;
-  --iw-surface-subtle: #FAF9FF;
-  --iw-surface-hover: #F3EEFF;
+  --iw-surface-2: #FAF9FE;
+  --iw-surface-subtle: #FAF9FE;
+  --iw-surface-hover: #F3EFFD;
   --iw-border: #E5E7EB;
   --iw-border-strong: #D1D5DB;
 
@@ -64,10 +64,10 @@
   --iw-neutral-fg: #475569;
   --iw-neutral-soft: #F8FAFC;
 
-  /* Monthly Shift Calendar Highlight Tokens (Weekend & Holiday Columns) */
-  --iw-cal-weekend-bg: #FEE2E2;
-  --iw-cal-weekend-header-bg: #FEE2E2;
-  --iw-cal-weekend-hover-bg: #FECACA;
+  /* Monthly Shift Calendar Highlight Tokens (Weekend & Holiday Columns — Soft Light Red) */
+  --iw-cal-weekend-bg: #FEF2F2;
+  --iw-cal-weekend-header-bg: #FEF2F2;
+  --iw-cal-weekend-hover-bg: #FEE2E2;
   --iw-cal-weekend-fg: #B91C1C;
 
   --iw-cal-holiday-bg: #FEE2E2;
@@ -76,22 +76,22 @@
   --iw-cal-holiday-fg: #991B1B;
 
   --iw-accent-cyan: #60CDE9;
-  --iw-accent-cyan-soft: rgba(96, 205, 233, 0.14);
+  --iw-accent-cyan-soft: rgba(96, 205, 233, 0.12);
   --iw-accent-teal: #5ADBB2;
-  --iw-accent-teal-soft: rgba(90, 219, 178, 0.14);
+  --iw-accent-teal-soft: rgba(90, 219, 178, 0.12);
   --iw-surface-elevated: #FFFFFF;
-  --iw-glow-primary: radial-gradient(120% 90% at 100% 0%, rgba(109, 40, 217, 0.09) 0%, rgba(139, 92, 246, 0.05) 48%, transparent 75%);
-  --iw-glow-accent: linear-gradient(135deg, rgba(76, 29, 149, 0.09) 0%, rgba(109, 40, 217, 0.07) 55%, rgba(22, 163, 74, 0.04) 100%);
+  --iw-glow-primary: radial-gradient(120% 90% at 100% 0%, rgba(109, 40, 217, 0.05) 0%, rgba(139, 92, 246, 0.03) 48%, transparent 75%);
+  --iw-glow-accent: linear-gradient(135deg, rgba(76, 29, 149, 0.06) 0%, rgba(109, 40, 217, 0.04) 55%, rgba(22, 163, 74, 0.02) 100%);
   --iw-motion-micro: 130ms;
   --iw-motion-hover: 175ms;
   --iw-motion-overlay: 240ms;
   --iw-motion-page: 240ms;
   --iw-motion-chart: 560ms;
 
-  --iw-shadow-xs: 0 1px 2px rgba(76, 29, 149, 0.04);
-  --iw-shadow-sm: 0 2px 10px rgba(76, 29, 149, 0.07);
-  --iw-shadow-md: 0 10px 28px rgba(76, 29, 149, 0.12);
-  --iw-ring: rgba(109, 40, 217, 0.25);
+  --iw-shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --iw-shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.06);
+  --iw-shadow-md: 0 8px 20px rgba(15, 23, 42, 0.09);
+  --iw-ring: rgba(109, 40, 217, 0.22);
 
   /* Backward Compatibility & Historical Baseline Token Registry (HF02/HF03/Phase 1) */
   --iw-brand-legacy: #8066B5;
@@ -224,13 +224,13 @@
   --iw-cal-holiday-hover-bg: #422836;
   --iw-cal-holiday-fg: #FECACA;
 
-  --iw-glow-primary: radial-gradient(120% 90% at 100% 0%, rgba(139, 92, 246, 0.20) 0%, rgba(96, 205, 233, 0.08) 45%, transparent 75%);
-  --iw-glow-accent: linear-gradient(135deg, rgba(109, 40, 217, 0.22) 0%, rgba(139, 92, 246, 0.14) 55%, rgba(90, 219, 178, 0.09) 100%);
+  --iw-glow-primary: radial-gradient(120% 90% at 100% 0%, rgba(139, 92, 246, 0.12) 0%, rgba(96, 205, 233, 0.05) 45%, transparent 75%);
+  --iw-glow-accent: linear-gradient(135deg, rgba(109, 40, 217, 0.14) 0%, rgba(139, 92, 246, 0.09) 55%, rgba(90, 219, 178, 0.05) 100%);
 
-  --iw-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.30);
-  --iw-shadow-sm: 0 4px 14px rgba(0, 0, 0, 0.38);
-  --iw-shadow-md: 0 14px 36px rgba(0, 0, 0, 0.55);
-  --iw-ring: rgba(167, 139, 250, 0.42);
+  --iw-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.22);
+  --iw-shadow-sm: 0 3px 10px rgba(0, 0, 0, 0.28);
+  --iw-shadow-md: 0 10px 24px rgba(0, 0, 0, 0.40);
+  --iw-ring: rgba(167, 139, 250, 0.36);
   --lavender-light: #2E1F52;
 }
 
@@ -944,3 +944,177 @@ html[data-density='comfortable'] .his-table td {
 .dark .bg-\[\#EDF3FC\] {
   background-color: var(--iw-info-soft);
 }
+
+/* ============================================================================
+ * MASTER FINAL UI/UX & PRODUCTION STABILIZATION (§2, §7, §8, §9, §18)
+ * Centralized Design Tokens + Global Font Size Scaling (+0/+4/+8/+12 px)
+ * - Zero Browser Zoom / Zero transform: scale()
+ * - Independent from Table Density (compact / normal / comfortable)
+ * - Strictly isolated from Print / PDF / Export layouts
+ * ============================================================================ */
+
+:root {
+  --iw-font-offset: 0px;
+  --iw-radius-sm: 6px;
+  --iw-radius-md: 8px;
+  --iw-radius-lg: 12px;
+  --iw-radius-xl: 14px;
+  --iw-space-xs: 4px;
+  --iw-space-sm: 8px;
+  --iw-space-md: 16px;
+  --iw-space-lg: 24px;
+  --iw-control-h-sm: calc(32px + var(--iw-font-offset));
+  --iw-control-h-md: calc(36px + var(--iw-font-offset));
+  --iw-control-h-lg: calc(40px + var(--iw-font-offset));
+  --iw-text-xs: calc(12px + var(--iw-font-offset));
+  --iw-text-sm: calc(13px + var(--iw-font-offset));
+  --iw-text-base: calc(14px + var(--iw-font-offset));
+  --iw-text-md: calc(15px + var(--iw-font-offset));
+  --iw-text-lg: calc(18px + var(--iw-font-offset));
+  --iw-text-xl: calc(20px + var(--iw-font-offset));
+  --iw-text-2xl: calc(24px + var(--iw-font-offset));
+}
+
+/* Base root font-size scales all rem-based utilities proportionally without browser zoom */
+html[data-font-offset="4"] {
+  --iw-font-offset: 4px;
+  font-size: 20px;
+}
+
+html[data-font-offset="8"] {
+  --iw-font-offset: 8px;
+  font-size: 24px;
+}
+
+html[data-font-offset="12"] {
+  --iw-font-offset: 12px;
+  font-size: 28px;
+}
+
+/* Preserve standard font size inside dedicated print/export preview wrappers */
+.print-preserve-font,
+[data-print-preserve="true"] {
+  --iw-font-offset: 0px !important;
+  font-size: 14px !important;
+}
+
+/* Strict Print / PDF / Export isolation — never alter printed or exported document font sizes */
+@media print {
+  html,
+  html[data-font-offset] {
+    --iw-font-offset: 0px !important;
+    font-size: 16px !important;
+  }
+  body {
+    font-size: 14px !important;
+  }
+}
+
+/* Screen-only Global Font Size scaling for arbitrary px utilities, charts, and dynamic control heights */
+@media screen {
+  html[data-font-offset]:not([data-font-offset="0"]) body {
+    font-size: calc(14px + var(--iw-font-offset));
+    line-height: 1.55;
+  }
+
+  /* Scale every Tailwind arbitrary text-[Npx] utility cleanly using calc(Npx + --iw-font-offset) */
+  html[data-font-offset]:not([data-font-offset="0"]) .text-\[9px\] { font-size: calc(9px + var(--iw-font-offset)); line-height: 1.4; }
+  html[data-font-offset]:not([data-font-offset="0"]) .text-\[9\.5px\] { font-size: calc(9.5px + var(--iw-font-offset)); line-height: 1.4; }
+  html[data-font-offset]:not([data-font-offset="0"]) .text-\[10px\] { font-size: calc(10px + var(--iw-font-offset)); line-height: 1.4; }
+  html[data-font-offset]:not([data-font-offset="0"]) .text-\[10\.5px\] { font-size: calc(10.5px + var(--iw-font-offset)); line-height: 1.4; }
+  html[data-font-offset]:not([data-font-offset="0"]) .text-\[11px\] { font-size: calc(11px + var(--iw-font-offset)); line-height: 1.45; }
+  html[data-font-offset]:not([data-font-offset="0"]) .text-\[11\.5px\] { font-size: calc(11.5px + var(--iw-font-offset)); line-height: 1.45; }
+  html[data-font-offset]:not([data-font-offset="0"]) .text-\[12px\] { font-size: calc(12px + var(--iw-font-offset)); line-height: 1.45; }
+  html[data-font-offset]:not([data-font-offset="0"]) .text-\[12\.5px\] { font-size: calc(12.5px + var(--iw-font-offset)); line-height: 1.45; }
+  html[data-font-offset]:not([data-font-offset="0"]) .text-\[13px\] { font-size: calc(13px + var(--iw-font-offset)); line-height: 1.5; }
+  html[data-font-offset]:not([data-font-offset="0"]) .text-\[13\.5px\] { font-size: calc(13.5px + var(--iw-font-offset)); line-height: 1.5; }
+  html[data-font-offset]:not([data-font-offset="0"]) .text-\[14px\] { font-size: calc(14px + var(--iw-font-offset)); line-height: 1.5; }
+  html[data-font-offset]:not([data-font-offset="0"]) .text-\[14\.5px\] { font-size: calc(14.5px + var(--iw-font-offset)); line-height: 1.5; }
+  html[data-font-offset]:not([data-font-offset="0"]) .text-\[15px\] { font-size: calc(15px + var(--iw-font-offset)); line-height: 1.45; }
+  html[data-font-offset]:not([data-font-offset="0"]) .text-\[15\.5px\] { font-size: calc(15.5px + var(--iw-font-offset)); line-height: 1.45; }
+  html[data-font-offset]:not([data-font-offset="0"]) .text-\[16px\] { font-size: calc(16px + var(--iw-font-offset)); line-height: 1.45; }
+  html[data-font-offset]:not([data-font-offset="0"]) .text-\[16\.5px\] { font-size: calc(16.5px + var(--iw-font-offset)); line-height: 1.45; }
+  html[data-font-offset]:not([data-font-offset="0"]) .text-\[17px\] { font-size: calc(17px + var(--iw-font-offset)); line-height: 1.4; }
+  html[data-font-offset]:not([data-font-offset="0"]) .text-\[17\.5px\] { font-size: calc(17.5px + var(--iw-font-offset)); line-height: 1.4; }
+  html[data-font-offset]:not([data-font-offset="0"]) .text-\[18px\] { font-size: calc(18px + var(--iw-font-offset)); line-height: 1.38; }
+  html[data-font-offset]:not([data-font-offset="0"]) .text-\[18\.5px\] { font-size: calc(18.5px + var(--iw-font-offset)); line-height: 1.38; }
+  html[data-font-offset]:not([data-font-offset="0"]) .text-\[19px\] { font-size: calc(19px + var(--iw-font-offset)); line-height: 1.35; }
+  html[data-font-offset]:not([data-font-offset="0"]) .text-\[20px\] { font-size: calc(20px + var(--iw-font-offset)); line-height: 1.35; }
+  html[data-font-offset]:not([data-font-offset="0"]) .text-\[21px\] { font-size: calc(21px + var(--iw-font-offset)); line-height: 1.3; }
+  html[data-font-offset]:not([data-font-offset="0"]) .text-\[22px\] { font-size: calc(22px + var(--iw-font-offset)); line-height: 1.3; }
+  html[data-font-offset]:not([data-font-offset="0"]) .text-\[24px\] { font-size: calc(24px + var(--iw-font-offset)); line-height: 1.25; }
+  html[data-font-offset]:not([data-font-offset="0"]) .text-\[26px\] { font-size: calc(26px + var(--iw-font-offset)); line-height: 1.22; }
+  html[data-font-offset]:not([data-font-offset="0"]) .text-\[28px\] { font-size: calc(28px + var(--iw-font-offset)); line-height: 1.2; }
+  html[data-font-offset]:not([data-font-offset="0"]) .text-\[30px\] { font-size: calc(30px + var(--iw-font-offset)); line-height: 1.18; }
+
+  /* Scale SVG chart labels & tooltips smoothly */
+  html[data-font-offset]:not([data-font-offset="0"]) svg text {
+    font-size: calc(11px + (var(--iw-font-offset) * 0.55));
+  }
+
+  /* Dynamic control heights so buttons, inputs, tabs, and badges never clip when font grows */
+  html[data-font-offset]:not([data-font-offset="0"]) .ent-btn-primary,
+  html[data-font-offset]:not([data-font-offset="0"]) .ent-btn-secondary,
+  html[data-font-offset]:not([data-font-offset="0"]) .ent-btn-danger,
+  html[data-font-offset]:not([data-font-offset="0"]) .ent-btn-ghost {
+    height: auto;
+    min-height: calc(36px + var(--iw-font-offset));
+    padding-top: 6px;
+    padding-bottom: 6px;
+    line-height: 1.35;
+  }
+
+  html[data-font-offset]:not([data-font-offset="0"]) .ent-input {
+    height: auto;
+    min-height: calc(38px + var(--iw-font-offset));
+    padding-top: 6px;
+    padding-bottom: 6px;
+    line-height: 1.4;
+  }
+
+  html[data-font-offset]:not([data-font-offset="0"]) .ent-tab-btn {
+    height: auto;
+    min-height: calc(36px + var(--iw-font-offset));
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
+
+  html[data-font-offset]:not([data-font-offset="0"]) .ent-badge {
+    min-height: calc(24px + (var(--iw-font-offset) * 0.6));
+    padding-top: 3px;
+    padding-bottom: 3px;
+    line-height: 1.35;
+  }
+
+  /* Ensure table rows expand vertically with font size and never clip multi-line Thai cells */
+  html[data-font-offset]:not([data-font-offset="0"]) .his-table th,
+  html[data-font-offset]:not([data-font-offset="0"]) .his-table td {
+    height: auto;
+    line-height: 1.45;
+  }
+
+  /* Prevent fixed-height Tailwind utilities on interactive controls from clipping scaled text */
+  html[data-font-offset]:not([data-font-offset="0"]) button.h-8,
+  html[data-font-offset]:not([data-font-offset="0"]) button.h-9,
+  html[data-font-offset]:not([data-font-offset="0"]) button.h-10,
+  html[data-font-offset]:not([data-font-offset="0"]) input.h-8,
+  html[data-font-offset]:not([data-font-offset="0"]) input.h-9,
+  html[data-font-offset]:not([data-font-offset="0"]) input.h-10,
+  html[data-font-offset]:not([data-font-offset="0"]) select.h-8,
+  html[data-font-offset]:not([data-font-offset="0"]) select.h-9,
+  html[data-font-offset]:not([data-font-offset="0"]) select.h-10 {
+    height: auto;
+    min-height: calc(34px + var(--iw-font-offset));
+    padding-top: 4px;
+    padding-bottom: 4px;
+  }
+
+  /* Guarantee zero horizontal page overflow across all font levels */
+  html,
+  body,
+  #root {
+    max-width: 100%;
+    overflow-x: clip;
+  }
+}
+
