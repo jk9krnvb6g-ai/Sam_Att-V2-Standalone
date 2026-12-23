@@ -3379,6 +3379,80 @@ jobs:
       assert.ok(liveCiSrc.includes(token), `scripts/Test_Live_Lifecycle_CI.ps1 missing HOTFIX #07.6.3 token: ${token}`);
     }
   });
+
+  await t.test('32. MASTER HOTFIX V1.0.1: ReleaseIdentity.ps1 & Build_Verify_Release_CI.ps1 Migration 008 Rollback Compatibility Parity & Fail-Closed Guards', () => {
+    const releaseIdPath = path.resolve(repoRoot, 'scripts', 'ReleaseIdentity.ps1');
+    const buildVerifyPath = path.resolve(repoRoot, 'scripts', 'Build_Verify_Release_CI.ps1');
+    const mig008Path = path.resolve(repoRoot, 'database', 'migrations', '008_department_shift_submissions.sql');
+
+    assert.equal(fs.existsSync(releaseIdPath), true, 'Missing scripts/ReleaseIdentity.ps1');
+    assert.equal(fs.existsSync(buildVerifyPath), true, 'Missing scripts/Build_Verify_Release_CI.ps1');
+    assert.equal(fs.existsSync(mig008Path), true, 'Missing database/migrations/008_department_shift_submissions.sql');
+
+    const releaseIdBuf = fs.readFileSync(releaseIdPath);
+    const buildVerifyBuf = fs.readFileSync(buildVerifyPath);
+    const releaseIdSrc = releaseIdBuf.toString('utf8');
+    const buildVerifySrc = buildVerifyBuf.toString('utf8');
+
+    for (const [label, buf, text] of [
+      ['scripts/ReleaseIdentity.ps1', releaseIdBuf, releaseIdSrc],
+      ['scripts/Build_Verify_Release_CI.ps1', buildVerifyBuf, buildVerifySrc],
+    ] as const) {
+      assert.equal(buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf, false, `${label} must not contain UTF-8 BOM`);
+      for (let i = 0; i < buf.length; i++) {
+        assert.ok(buf[i] <= 0x7f, `${label} must be strict 7-bit ASCII (byte 0x${buf[i].toString(16)} at offset ${i})`);
+      }
+      assert.equal(text.includes('[System.Text.Encoding]::new('), false, `${label} must not use [System.Text.Encoding]::new( syntax`);
+    }
+    assert.equal(releaseIdSrc.includes('::new('), false, 'scripts/ReleaseIdentity.ps1 must not use ::new( syntax');
+
+    // Verify ReleaseIdentity.ps1 defines Inspect-SamAttMigration008BackwardCompatibility with exact normalized SHA-256 of 008 SQL
+    const raw008Sql = fs.readFileSync(mig008Path, 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    const expected008Sha = crypto.createHash('sha256').update(raw008Sql, 'utf8').digest('hex').toLowerCase();
+    assert.equal(expected008Sha, 'b66ac74ee11d46351cdcc4105092ca55554a25476c9a36cd3251cee6fabdfc5a');
+
+    for (const marker of [
+      'function Inspect-SamAttMigration008BackwardCompatibility',
+      expected008Sha,
+      'MIGRATION_008_DESTRUCTIVE_DDL_DETECTED',
+      'MIGRATION_008_HASH_MISMATCH',
+      'MIGRATION_008_EXPECTED_TABLE_MISSING',
+      'MIGRATION_008_UNSAFE_NOT_NULL_COLUMN',
+      'MIGRATION_008_ADDITIVE_BACKWARD_COMPATIBLE',
+      'can_submit_department_shift',
+      'ForwardMigration008BridgeUsed',
+      'Migration008Analysis',
+      '008_department_shift_submissions.sql',
+      'ADD\\s+COLUMN\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?([a-zA-Z0-9_]+)\\s+([^\\r\\n,;]+)',
+    ]) {
+      assert.equal(
+        releaseIdSrc.includes(marker),
+        true,
+        `scripts/ReleaseIdentity.ps1 must include Migration 008 parity marker: ${marker}`
+      );
+    }
+
+    // P0-02 safety invariant must never regress
+    assert.equal(
+      releaseIdSrc.includes('SqliteSandboxVerificationStatus = "VERIFIED"'),
+      false,
+      'scripts/ReleaseIdentity.ps1 must NEVER hardcode SqliteSandboxVerificationStatus = "VERIFIED"'
+    );
+
+    // Verify Build_Verify_Release_CI.ps1 tests BOTH 007 and 008 plus fail-closed negative guards (009, RequireMariaDbRuntimeVerification)
+    for (const ciMarker of [
+      '@{ Label = "008"; Versions = @("001","002","003","004","005","006","007","008") }',
+      'ForwardMigration008BridgeUsed',
+      '"009"',
+      '-RequireMariaDbRuntimeVerification',
+    ]) {
+      assert.equal(
+        buildVerifySrc.includes(ciMarker),
+        true,
+        `scripts/Build_Verify_Release_CI.ps1 must enforce V1.0.1 CI verification token: ${ciMarker}`
+      );
+    }
+  });
 });
 
 

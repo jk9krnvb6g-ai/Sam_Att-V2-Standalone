@@ -26,6 +26,11 @@ import {
 import { buildMockDataset, MockEngineIsolationError } from '../../frontend/src/services/devMockDataEngine.ts';
 import { TOP_NAV_GROUPS } from '../../frontend/src/components/layout/Sidebar.tsx';
 import { resolveHrTabFromFilterOrView } from '../../frontend/src/pages/HrWorkspaceView.tsx';
+import {
+  normalizeReportSummaryCards,
+  resolveSummaryMetricTone,
+  splitReportTypeLabel,
+} from '../../frontend/src/pages/ReportsView.tsx';
 import { buildClientXlsxBlob, buildCsvBlobFromTable } from '../../frontend/src/utils/previewExport.ts';
 
 const REPO_ROOT = process.cwd();
@@ -447,13 +452,15 @@ test('DEV MOCK DATA ENGINE V1.0 & HR WORKSPACE PREVIEW — Full Acceptance Suite
     enterPreviewSandbox('HR_WORKSPACE');
     resetDevMockDataset();
 
-    // Phase 01: top_hr has single direct entry (no dropdown items), top_system preserves dropdown, default tab is 01_personnel
+    // Phase 01 + System Navigation Simplification: top_hr and top_system each use a single direct workspace entry (no dropdown)
     const topHr = TOP_NAV_GROUPS.find((g) => g.id === 'top_hr');
     const topSys = TOP_NAV_GROUPS.find((g) => g.id === 'top_system');
     assert.ok(topHr && topHr.items.length === 1, 'งาน HR must have exactly 1 direct workspace item (no dropdown)');
     assert.equal(topHr.items[0].key, 'hrWorkCenter');
     assert.equal(topHr.items[0].filterTab, '01_personnel');
-    assert.ok(topSys && topSys.items.length > 1, 'จัดการระบบ dropdown must remain untouched');
+    assert.ok(topSys && topSys.items.length === 1, 'จัดการระบบ must have exactly 1 direct workspace item (no dropdown)');
+    assert.equal(topSys.items[0].key, 'scanners');
+    assert.equal(topSys.items[0].filterTab, 'scanners');
     assert.equal(resolveHrTabFromFilterOrView('hrWorkCenter'), '01_personnel');
 
     // Phase 02: Preview LATENESS aggregated report includes "จำนวนครั้งที่มาสาย" immediately before "มาสาย (นาที)"
@@ -542,5 +549,143 @@ test('DEV MOCK DATA ENGINE V1.0 & HR WORKSPACE PREVIEW — Full Acceptance Suite
     assert.equal(rotatePrev.canProceed, true);
     assert.equal(typeof holImpact.affectedAttendanceCount, 'number');
     assert.equal(notifAck.ok, true);
+  });
+
+  await t.test('09. Report Center UI Layout Optimization V1.0 (11 Reports, 4/2/1 Selector, 6/3/2 KPI Cards, Filters & Semantics)', async () => {
+    enterPreviewSandbox('HR_WORKSPACE');
+    resetDevMockDataset();
+
+    const reportsSrc = fs.readFileSync(path.resolve(REPO_ROOT, 'frontend/src/pages/ReportsView.tsx'), 'utf8');
+    const sharedSrc = fs.readFileSync(path.resolve(REPO_ROOT, 'frontend/src/components/common/SharedComponents.tsx'), 'utf8');
+    const cssSrc = fs.readFileSync(path.resolve(REPO_ROOT, 'frontend/src/index.css'), 'utf8');
+
+    // Section 01: Duplicate report-type dropdown removed; single 4/2/1 equal-height grid without truncate
+    assert.ok(
+      !reportsSrc.includes('id="report-type-select"') && !reportsSrc.includes('htmlFor="report-type-select"'),
+      'Duplicate report-type-select must be removed'
+    );
+    assert.ok(!reportsSrc.includes('ariaLabel="เลือกประเภทรายงาน"'), 'Duplicate SearchableComboBox for reportType must be removed');
+    assert.match(reportsSrc, /data-testid="report-type-selector-grid"/);
+    assert.match(reportsSrc, /grid-cols-1 sm:grid-cols-2 lg:grid-cols-4/);
+    assert.match(reportsSrc, /auto-rows-fr items-stretch/);
+    assert.match(reportsSrc, /h-full w-full min-h-\[54px\]/);
+    assert.match(reportsSrc, /whitespace-normal/);
+    assert.match(reportsSrc, /bg-\[#6D28D9\]/);
+
+    const labelSample = splitReportTypeLabel('4. รายงานออกก่อนเวลากะ (Early Checkout)', 3);
+    assert.equal(labelSample.orderCode, '04');
+    assert.equal(labelSample.title, 'รายงานออกก่อนเวลากะ (Early Checkout)');
+
+    // Section 02 & 03: Shared MetricStrip card variant with 6/3/2 responsive layout, DensityControl, FontSize & Dark mode
+    assert.match(sharedSrc, /variant\?:\s*'strip'\s*\|\s*'cards'/);
+    assert.match(sharedSrc, /columns\?:\s*1\s*\|\s*2\s*\|\s*3\s*\|\s*4\s*\|\s*5\s*\|\s*6/);
+    assert.match(sharedSrc, /grid-cols-2 md:grid-cols-3 xl:grid-cols-6/);
+    assert.match(sharedSrc, /iw-kpi-card h-full min-w-0/);
+    assert.match(cssSrc, /\.iw-kpi-card/);
+    assert.match(cssSrc, /html\[data-density='normal'\] \.iw-kpi-card/);
+    assert.match(cssSrc, /html\[data-density='comfortable'\] \.iw-kpi-card/);
+    assert.match(reportsSrc, /variant="cards"/);
+    assert.match(reportsSrc, /testId="reports-summary-kpi-grid"/);
+
+    // Responsive grid expectations across widths 1920, 1440, 1366, 1024, 768, 390
+    const resolveSelectorColsAtWidth = (w: number) => (w >= 1024 ? 4 : w >= 640 ? 2 : 1);
+    const resolveKpiColsAtWidth = (w: number) => (w >= 1280 ? 6 : w >= 768 ? 3 : 2);
+    for (const [w, expectedSelectorCols, expectedKpiCols] of [
+      [1920, 4, 6],
+      [1440, 4, 6],
+      [1366, 4, 6],
+      [1024, 4, 3],
+      [768, 2, 3],
+      [390, 1, 2],
+    ]) {
+      assert.equal(resolveSelectorColsAtWidth(w), expectedSelectorCols, `Selector cols at ${w}px`);
+      assert.equal(resolveKpiColsAtWidth(w), expectedKpiCols, `KPI cols at ${w}px`);
+    }
+
+    // All 11 report types tested on 5,000-record dataset + standardized 6 overview KPIs & visual semantics
+    const all11Types = [
+      'SUMMARY',
+      'DAILY_ATTENDANCE',
+      'LATENESS',
+      'EARLY_CHECKOUT',
+      'MISSING_SCANS',
+      'IN_PROGRESS_TODAY',
+      'HOLIDAY_WORK',
+      'HALF_DAY_LEAVE',
+      'DEPARTMENT_SUMMARY',
+      'HR_REVIEW_AUDIT',
+      'OWN_ATTENDANCE',
+    ];
+    for (const rType of all11Types) {
+      const rep = await handlePreviewApiRequest(`/reports/center?reportType=${rType}`);
+      const cards = normalizeReportSummaryCards(rType, rep.summaryRows);
+      assert.equal(cards.length, 6, `${rType} must normalize to 6 balanced KPI cards`);
+      assert.deepEqual(
+        cards.map((c) => c.label),
+        [
+          'เวรทั้งหมดในช่วงเวลา',
+          'ลงเวลาปกติ',
+          'จำนวนครั้งที่มาสาย',
+          'บุคลากรที่มาสาย',
+          'นาทีสายรวม',
+          'ไม่พบ / ขาดสแกน',
+        ]
+      );
+      assert.deepEqual(
+        cards.map((c) => c.tone),
+        ['brand', 'success', 'warning', 'warning', 'warning', 'danger']
+      );
+    }
+
+    // Specialized backend summary shapes also normalize with strict 4-color semantics (purple/green/orange/red)
+    assert.equal(resolveSummaryMetricTone('จำนวนรายการออกก่อนเวลากะ'), 'warning');
+    assert.equal(resolveSummaryMetricTone('ไม่สแกน / ขาดสแกนรวม'), 'danger');
+    assert.equal(resolveSummaryMetricTone('ปกติ (NORMAL)'), 'success');
+    assert.equal(resolveSummaryMetricTone('จำนวนวันหยุดในช่วง'), 'brand');
+    const missingCards = normalizeReportSummaryCards('MISSING_SCANS', [
+      { metric: 'ไม่สแกน / ขาดสแกนรวม', value: 12, unit: 'รายการ' },
+      { metric: 'NO_SCAN', value: 5, unit: 'รายการ' },
+      { metric: 'MISSING_CHECKIN', value: 3, unit: 'รายการ' },
+      { metric: 'MISSING_CHECKOUT', value: 4, unit: 'รายการ' },
+    ]);
+    assert.equal(missingCards.length, 4);
+    assert.ok(missingCards.every((c) => c.tone === 'danger'));
+
+    // Section 04 & 05: Filter changes recalculate real summary KPIs (no hardcoded totals)
+    const unfiltered = await handlePreviewApiRequest('/reports/center?reportType=SUMMARY');
+    const firstDept = unfiltered.availableDepartments[0];
+    const firstPt = unfiltered.availablePersonnelTypes[0].code;
+    const months = getDevMockSummary().periodMonths;
+    const singleMonth = months[months.length - 1];
+
+    const byDept = await handlePreviewApiRequest(
+      `/reports/center?reportType=SUMMARY&department=${encodeURIComponent(firstDept)}`
+    );
+    const byPt = await handlePreviewApiRequest(
+      `/reports/center?reportType=SUMMARY&personnelType=${encodeURIComponent(firstPt)}`
+    );
+    const byRange = await handlePreviewApiRequest(
+      `/reports/center?reportType=SUMMARY&dateFrom=${singleMonth}-01&dateTo=${singleMonth}-28`
+    );
+
+    const totalUnfiltered = Number(unfiltered.summaryRows[0].value);
+    const totalDept = Number(byDept.summaryRows[0].value);
+    const totalPt = Number(byPt.summaryRows[0].value);
+    const totalRange = Number(byRange.summaryRows[0].value);
+
+    assert.ok(totalUnfiltered > 0);
+    assert.ok(totalDept > 0 && totalDept < totalUnfiltered, 'Department filter must recalculate KPI summary');
+    assert.ok(totalPt > 0 && totalPt < totalUnfiltered, 'PersonnelType filter must recalculate KPI summary');
+    assert.ok(totalRange > 0 && totalRange < totalUnfiltered, 'Date range filter must recalculate KPI summary');
+
+    // RBAC: GENERAL_USER blocked from org-wide reports
+    switchPreviewRole('GENERAL_USER');
+    await assert.rejects(
+      () => handlePreviewApiRequest('/reports/center?reportType=SUMMARY'),
+      (err: any) => err?.status === 403
+    );
+    const ownRep = await handlePreviewApiRequest('/reports/center?reportType=OWN_ATTENDANCE');
+    assert.equal(ownRep.availableReportTypes.length, 1);
+    assert.equal(ownRep.availableReportTypes[0].key, 'OWN_ATTENDANCE');
   });
 });

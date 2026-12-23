@@ -90,6 +90,72 @@ export function GlobalSearchModal({
       }
     }
 
+    if (userRole === 'ADMIN') {
+      const systemTabs: Array<{
+        view: NavViewKey;
+        tab: string;
+        label: string;
+        subLabel: string;
+        keywords: string[];
+      }> = [
+        {
+          view: 'scanners',
+          tab: 'scanners',
+          label: 'เครื่องสแกน (IP / Schedule / เวลา)',
+          subLabel: 'เพิ่ม/แก้ไขเครื่องสแกน IP/Port ตั้งค่ารอบซิงก์อัตโนมัติ และตั้งเวลาเครื่อง',
+          keywords: ['scanner', 'scanners', 'ip', 'port', 'schedule', 'time', 'เครื่องสแกน', 'ตั้งเวลา'],
+        },
+        {
+          view: 'systemHealth',
+          tab: 'settings',
+          label: 'HOSOffice และระบบกลาง',
+          subLabel: 'ตรวจสอบสุขภาพระบบ 2D Topology การเชื่อมต่อ HOSOffice และนโยบายระบบ',
+          keywords: ['hosoffice', 'settings', 'systemHealth', 'topology', 'effective date', 'ระบบกลาง', 'ตั้งค่า'],
+        },
+        {
+          view: 'adminUsers',
+          tab: 'users',
+          label: 'ผู้ใช้งานและสิทธิ์',
+          subLabel: 'จัดการบัญชีผู้ใช้งานทั้ง 3 ระดับและสิทธิ์ส่งตารางเวรหน่วยงาน',
+          keywords: ['users', 'adminUsers', 'rbac', 'role', 'ผู้ใช้งาน', 'สิทธิ์'],
+        },
+        {
+          view: 'automation',
+          tab: 'automation',
+          label: 'ระบบอัตโนมัติ (Automation)',
+          subLabel: 'Intelligent Operations Command Center & Guardrails',
+          keywords: ['automation', 'workflow', 'jobs', 'guardrails', 'ระบบอัตโนมัติ'],
+        },
+        {
+          view: 'systemLogs',
+          tab: 'auditLogs',
+          label: 'บันทึกตรวจสอบ (Audit Logs)',
+          subLabel: 'บันทึกตรวจสอบเหตุการณ์ความปลอดภัยและการใช้งานระบบทั้งหมดแบบ Read-Only',
+          keywords: ['audit', 'logs', 'systemLogs', 'security', 'บันทึกตรวจสอบ'],
+        },
+        {
+          view: 'deployment',
+          tab: 'deployment',
+          label: 'สำรอง กู้คืน และอัปเดต',
+          subLabel: 'ศูนย์อัปเดตระบบ สำรองข้อมูล กู้คืนข้อมูล และตรวจสอบเวอร์ชัน',
+          keywords: ['backup', 'restore', 'deployment', 'update', 'สำรอง', 'กู้คืน', 'อัปเดต'],
+        },
+      ];
+      for (const s of systemTabs) {
+        list.push({
+          id: `system-tab-${s.tab}`,
+          label: s.label,
+          subLabel: s.subLabel,
+          category: 'จัดการระบบ (ADMIN)',
+          keywords: ['จัดการระบบ', 'admin', 'system', ...s.keywords],
+          action: () => {
+            onNavigate(s.view, { tab: s.tab });
+            onClose();
+          },
+        });
+      }
+    }
+
     if (onOpenSystemHelp) {
       list.push({
         id: 'action-system-help',

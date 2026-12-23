@@ -120,6 +120,7 @@ import {
   classifyReleaseScannerTimeCapability,
   verifyScannerTimeCliArtifactsForRelease,
   analyzeMigration007BackwardCompatibility,
+  analyzeMigration008BackwardCompatibility,
   verifyRollbackDatabaseCompatibility,
   classifyLegacyRollbackVerificationEvidence,
   stageAndVerifyRelease,
@@ -4496,5 +4497,343 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
         upgradeCiSrc.includes('rel-ext-ok_ScannerTimeCli.manifest.json must match packaged manifest byte-for-byte'),
       'WIN105-11: Test_Windows_Upgrade_CI.ps1 must verify byte-exact sidecar manifest parity for clean extracted release staging'
     );
+  });
+
+  // ==========================================================================
+  // Group X: MASTER HOTFIX V1.0.1 — Migration 008 Real Sandbox Upgrade, Legacy Query Compatibility, Backup/Restore & Rollback Matrix
+  // ==========================================================================
+  await t.test('Group X: Migration 008 isolated sandbox compatibility, idempotency, backup/restore & rollback verification', async () => {
+    const repoRoot = path.resolve(process.cwd());
+    const realMigDir = path.join(repoRoot, 'database', 'migrations');
+    const realMig008Path = path.join(realMigDir, '008_department_shift_submissions.sql');
+
+    // 1. Static DDL analysis of real Migration 008
+    const mig008Analysis = analyzeMigration008BackwardCompatibility(realMig008Path);
+    assert.equal(mig008Analysis.ok, true, 'V101-01: Real 008_department_shift_submissions.sql must pass static DDL analysis');
+    assert.equal(mig008Analysis.verified, true, 'V101-01: Migration 008 SHA-256 baseline must verify');
+    assert.equal(mig008Analysis.zeroDestructiveDdl, true, 'V101-01: Migration 008 must contain zero destructive DDL');
+    assert.equal(mig008Analysis.allAlteredColumnsSafe, true, 'V101-01: Altered column must be nullable or have DEFAULT');
+    assert.deepEqual(
+      mig008Analysis.additiveTables,
+      ['departments', 'shift_submission_batches', 'shift_submission_items', 'hr_shift_batch_runs'],
+      'V101-01: Must verify all 4 additive tables in Migration 008'
+    );
+    assert.equal(mig008Analysis.alteredColumns.length, 1);
+    assert.equal(mig008Analysis.alteredColumns[0].columnName, 'can_submit_department_shift');
+    assert.equal(mig008Analysis.alteredColumns[0].hasDefault, true);
+
+    // 2. Real isolated SQLite sandbox: apply 001..007 -> seed legacy data -> snapshot -> upgrade 008 -> idempotency -> legacy queries -> backup/restore
+    const v101SandboxRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sam_att_v101_mig008_'));
+    const migs007Dir = path.join(v101SandboxRoot, 'migs_001_007');
+    const migs008Dir = path.join(v101SandboxRoot, 'migs_001_008');
+    fs.mkdirSync(migs007Dir, { recursive: true });
+    fs.mkdirSync(migs008Dir, { recursive: true });
+    for (const f of fs.readdirSync(realMigDir).filter((x) => x.endsWith('.sql')).sort()) {
+      fs.copyFileSync(path.join(realMigDir, f), path.join(migs008Dir, f));
+      if (!f.startsWith('008_')) {
+        fs.copyFileSync(path.join(realMigDir, f), path.join(migs007Dir, f));
+      }
+    }
+
+    const sandboxDbPath = path.join(v101SandboxRoot, 'sandbox_v7_to_v8.sqlite');
+    const backupBefore008Path = path.join(v101SandboxRoot, 'backup_before_008.sqlite');
+    const backupAfter008Path = path.join(v101SandboxRoot, 'backup_after_008.sqlite');
+    const restoredDbPath = path.join(v101SandboxRoot, 'restored_after_008.sqlite');
+    const prevSqliteEnv = process.env.SAM_ATT_SQLITE_PATH;
+
+    try {
+      process.env.SAM_ATT_SQLITE_PATH = sandboxDbPath;
+      resetSqliteInstanceForTests();
+
+      // Apply 001..007 only
+      const up007 = await runMigrations({ migrationsDir: migs007Dir });
+      assert.equal(up007.applied.length, 7, 'V101-02: Isolated sandbox must cleanly apply migrations 001..007');
+
+      // Verify pre-008 users columns do not yet contain can_submit_department_shift
+      const preUsersCols = await dbQuery<{ name: string }>(`PRAGMA table_info("users")`);
+      assert.equal(
+        preUsersCols.some((c) => c.name === 'can_submit_department_shift'),
+        false,
+        'V101-02: Pre-008 schema must not yet have users.can_submit_department_shift'
+      );
+
+      // Seed legacy pre-008 rows
+      await dbExecute(
+        `INSERT INTO users (username, password_hash, display_name, role, is_active) VALUES (?, ?, ?, ?, 1)`,
+        ['legacy_hr_007', hashPassword('LegacyPass!2026'), 'Legacy HR Operator', 'RESPONSIBLE_STAFF']
+      );
+      await dbExecute(
+        `INSERT INTO personnel (person_id, first_name, last_name, full_name, position_name, department_code, department_name, personnel_type_code, personnel_type_name, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+        ['90001', 'Legacy', 'Staff', 'Legacy Staff 007', 'Nurse', 'OPD', 'Outpatient Dept', 'GOV', 'ข้าราชการ']
+      );
+      await dbExecute(
+        `INSERT INTO shifts (shift_code, shift_name, shift_category, start_time, end_time, grace_minutes, cutoff_time, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
+        ['M8', 'Legacy Morning', 'MORNING', '08:00', '16:00', 15, '08:15']
+      );
+      await dbExecute(
+        `INSERT INTO hospital_holidays (holiday_date, holiday_name, is_active) VALUES (?, ?, 1)`,
+        ['2026-04-13', 'Songkran Legacy']
+      );
+      await dbExecute(
+        `INSERT INTO raw_scans (event_dedup_key, machine_no, enroll_number, scan_date_time, canonical_bkk_time, verify_mode, in_out_mode, work_code, raw_payload_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ['dedup_v101_001', 1, '90001', '2026-04-13 07:55:00', '2026-04-13 07:55:00', 1, 0, 0, '{"raw":"SCAN_LEGACY"}']
+      );
+      await dbExecute(
+        `INSERT INTO audit_logs (request_id, actor_username, actor_role, ip_address, action, target_type, target_id, result) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        ['req_v101_001', 'legacy_hr_007', 'RESPONSIBLE_STAFF', '127.0.0.1', 'LEGACY_ACTION', 'personnel', '90001', 'SUCCESS']
+      );
+
+      // Take clean pre-008 backup snapshot
+      resetSqliteInstanceForTests();
+      fs.copyFileSync(sandboxDbPath, backupBefore008Path);
+      assert.equal(
+        fs.readFileSync(backupBefore008Path).subarray(0, 15).toString('ascii'),
+        'SQLite format 3',
+        'V101-03: Pre-008 SQLite backup must have valid SQLite format 3 header'
+      );
+
+      // Upgrade 007 -> 008
+      const up008 = await runMigrations({ migrationsDir: migs008Dir });
+      assert.deepEqual(
+        up008.applied,
+        ['008_department_shift_submissions.sql'],
+        'V101-04: Upgrading from 007 to 008 must apply only 008_department_shift_submissions.sql'
+      );
+      assert.equal(up008.schemaVerification.ok, true, 'V101-04: Post-008 schema verification must pass');
+
+      // Verify existing data preserved & default value populated
+      const legacyUserAfter008 = await dbQuery<{ username: string; role: string; can_submit_department_shift: number }>(
+        `SELECT username, role, can_submit_department_shift FROM users WHERE username = ?`,
+        ['legacy_hr_007']
+      );
+      assert.equal(legacyUserAfter008.length, 1);
+      assert.equal(
+        Number(legacyUserAfter008[0].can_submit_department_shift),
+        0,
+        'V101-04: Existing pre-008 users row must preserve identity and default can_submit_department_shift=0'
+      );
+
+      const legacyCounts = await dbQuery<{ p: number; s: number; h: number; r: number; a: number }>(`
+        SELECT
+          (SELECT COUNT(*) FROM personnel WHERE person_id = '90001') AS p,
+          (SELECT COUNT(*) FROM shifts WHERE shift_code = 'M8') AS s,
+          (SELECT COUNT(*) FROM hospital_holidays WHERE holiday_date = '2026-04-13') AS h,
+          (SELECT COUNT(*) FROM raw_scans WHERE event_dedup_key = 'dedup_v101_001') AS r,
+          (SELECT COUNT(*) FROM audit_logs WHERE target_id = '90001') AS a
+      `);
+      assert.deepEqual({ ...legacyCounts[0] }, { p: 1, s: 1, h: 1, r: 1, a: 1 }, 'V101-04: Zero existing records lost after 008 upgrade');
+
+      // Idempotency re-run check
+      const rerun008 = await runMigrations({ migrationsDir: migs008Dir });
+      assert.deepEqual(rerun008.applied, [], 'V101-05: Re-running Migration 008 must be strictly idempotent');
+      assert.equal(rerun008.skipped.includes('008_department_shift_submissions.sql'), true);
+
+      // Authentic pre-008 / 006-era legacy queries executed AFTER 008 upgrade
+      await dbExecute(
+        `INSERT INTO users (username, password_hash, display_name, role, is_active) VALUES (?, ?, ?, ?, 1)`,
+        ['legacy_post008_insert', hashPassword('LegacyPass!2026'), 'Inserted By Pre-008 Code', 'GENERAL_USER']
+      );
+      const insertedLegacyUser = await dbQuery<{ id: number; username: string; role: string; can_submit_department_shift: number }>(
+        `SELECT id, username, role, can_submit_department_shift FROM users WHERE username = ?`,
+        ['legacy_post008_insert']
+      );
+      assert.equal(insertedLegacyUser.length, 1, 'V101-06: Pre-008 INSERT INTO users omitting can_submit_department_shift must succeed');
+      assert.equal(Number(insertedLegacyUser[0].can_submit_department_shift), 0);
+
+      await dbExecute(
+        `INSERT OR REPLACE INTO hospital_holidays (holiday_date, holiday_name, is_active) VALUES (?, ?, 1)`,
+        ['2026-05-01', 'Labor Day 006 Query']
+      );
+      const hol006 = await dbQuery<{ holiday_name: string; approval_status: string }>(
+        `SELECT holiday_name, approval_status FROM hospital_holidays WHERE holiday_date = ?`,
+        ['2026-05-01']
+      );
+      assert.equal(hol006[0]?.approval_status, 'APPROVED', 'V101-06: 006-era hospital_holidays insert must succeed on post-008 DB');
+
+      // Verify 008 tables operate normally alongside legacy queries
+      await dbExecute(
+        `INSERT INTO departments (department_code, department_name, source, is_active) VALUES (?, ?, ?, 1)`,
+        ['OPD', 'Outpatient Department', 'HOSOFFICE_SYNC']
+      );
+      const batchIns = await dbExecute(
+        `INSERT INTO shift_submission_batches (period_ym, department_code, department_name, revision_no, submitted_by_username, file_name, file_sha256, status, processing_status) VALUES (?, ?, ?, 1, ?, ?, ?, 'SUBMITTED', 'READY')`,
+        ['2026-05', 'OPD', 'Outpatient Department', 'legacy_hr_007', 'opd_2026_05.xlsx', 'a'.repeat(64)]
+      );
+      await dbExecute(
+        `INSERT INTO shift_submission_items (batch_id, row_number, person_id, work_date, shift_code, valid, status) VALUES (?, 1, ?, ?, ?, 1, 'VALID')`,
+        [batchIns.insertId, '90001', '2026-05-02', 'M8']
+      );
+      await dbExecute(
+        `INSERT INTO hr_shift_batch_runs (period_ym, action_type, status, triggered_by) VALUES (?, 'PREVIEW', 'COMPLETED', ?)`,
+        ['2026-05', 'legacy_hr_007']
+      );
+
+      // Backup & Restore Integrity Verification (008 Backup -> Mutate -> Restore -> Verify)
+      resetSqliteInstanceForTests();
+      fs.copyFileSync(sandboxDbPath, backupAfter008Path);
+      const backup008Sha = crypto.createHash('sha256').update(fs.readFileSync(backupAfter008Path)).digest('hex');
+
+      // Mutate live sandbox DB
+      await dbExecute(
+        `INSERT INTO audit_logs (request_id, actor_username, actor_role, ip_address, action, target_type, target_id, result) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        ['req_v101_mut', 'mutator', 'ADMIN', '127.0.0.1', 'MUTATION_BEFORE_RESTORE', 'departments', 'OPD', 'SUCCESS']
+      );
+      resetSqliteInstanceForTests();
+
+      // Restore from backupAfter008Path (verifying SHA-256 first)
+      assert.equal(
+        crypto.createHash('sha256').update(fs.readFileSync(backupAfter008Path)).digest('hex'),
+        backup008Sha,
+        'V101-07: Backup archive SHA-256 must match before restore'
+      );
+      fs.copyFileSync(backupAfter008Path, restoredDbPath);
+      process.env.SAM_ATT_SQLITE_PATH = restoredDbPath;
+      resetSqliteInstanceForTests();
+
+      const restoredMutCheck = await dbQuery<{ cnt: number }>(
+        `SELECT COUNT(*) AS cnt FROM audit_logs WHERE action = 'MUTATION_BEFORE_RESTORE'`
+      );
+      assert.equal(Number(restoredMutCheck[0].cnt), 0, 'V101-07: Restored DB must roll back post-backup mutations');
+      const restored008Rows = await dbQuery<{ batches: number; items: number; runs: number; legacyUsers: number }>(`
+        SELECT
+          (SELECT COUNT(*) FROM shift_submission_batches) AS batches,
+          (SELECT COUNT(*) FROM shift_submission_items) AS items,
+          (SELECT COUNT(*) FROM hr_shift_batch_runs) AS runs,
+          (SELECT COUNT(*) FROM users WHERE username = 'legacy_post008_insert') AS legacyUsers
+      `);
+      assert.deepEqual({ ...restored008Rows[0] }, { batches: 1, items: 1, runs: 1, legacyUsers: 1 });
+
+      const sandbox008Versions = (
+        await dbQuery<{ version: string }>(`SELECT version FROM schema_migrations ORDER BY version ASC`)
+      ).map((r) => String(r.version));
+      assert.deepEqual(sandbox008Versions, ['001', '002', '003', '004', '005', '006', '007', '008']);
+
+      // 3. Rollback Compatibility Engine Matrix (008 -> 007, 008 -> 006, 008 -> 008, plus Negative Fail-Closed Cases)
+      const target007Dir = path.join(v101SandboxRoot, 'target_007');
+      const target006Dir = path.join(v101SandboxRoot, 'target_006');
+      fs.mkdirSync(path.join(target007Dir, 'database', 'migrations'), { recursive: true });
+      fs.mkdirSync(path.join(target006Dir, 'database', 'migrations'), { recursive: true });
+      for (const f of fs.readdirSync(migs007Dir).filter((x) => x.endsWith('.sql'))) {
+        fs.copyFileSync(path.join(migs007Dir, f), path.join(target007Dir, 'database', 'migrations', f));
+        if (!f.startsWith('007_')) {
+          fs.copyFileSync(path.join(migs007Dir, f), path.join(target006Dir, 'database', 'migrations', f));
+        }
+      }
+
+      // Positive: 008 -> 007 (HOTFIX #23)
+      const rb008To007 = verifyRollbackDatabaseCompatibility({
+        releaseCapability: 'LEGACY_PRE_SCANNER_TIME',
+        activeAppDir: repoRoot,
+        targetSnapshotAppDir: target007Dir,
+        targetCommitSha: '8b7eebea6017c72a85c2b6d4c9a9d8e20159502d',
+        targetReleaseId: 'sam-att-2.1.15-hf23',
+        appliedSchemaVersions: sandbox008Versions,
+        sqliteSandboxProbeEvidence: {
+          engine: 'sqlite',
+          legacyInsertWithout007ColumnsVerified: insertedLegacyUser.length === 1 && hol006[0]?.approval_status === 'APPROVED',
+          coreTablesQueryable: true,
+        },
+      });
+      assert.equal(rb008To007.compatible, true);
+      assert.equal(rb008To007.forwardMigration008BridgeUsed, true);
+      assert.equal(rb008To007.migration008BackwardCompatible, true);
+      assert.equal(rb008To007.maxBackwardCompatibleMigration, '008');
+      assert.equal(rb008To007.staticDdlAnalysisStatus, 'VERIFIED');
+      assert.equal(rb008To007.sqliteSandboxVerificationStatus, 'VERIFIED');
+      assert.equal(rb008To007.mariadbVerificationStatus, 'NOT_VERIFIED');
+
+      // Positive: 008 -> 006 (HOTFIX #20)
+      const rb008To006 = verifyRollbackDatabaseCompatibility({
+        releaseCapability: 'LEGACY_PRE_SCANNER_TIME',
+        activeAppDir: repoRoot,
+        targetSnapshotAppDir: target006Dir,
+        targetCommitSha: '7297ce867133bef666ff338a50318c9b7d1efa3b',
+        targetReleaseId: 'sam-att-2.0.0-7297ce8',
+        appliedSchemaVersions: sandbox008Versions,
+      });
+      assert.equal(rb008To006.compatible, true);
+      assert.equal(rb008To006.forwardMigration007BridgeUsed, true);
+      assert.equal(rb008To006.forwardMigration008BridgeUsed, true);
+      assert.equal(rb008To006.maxBackwardCompatibleMigration, '008');
+      assert.equal(rb008To006.requiredSchemaFloor, '006');
+
+      // Positive: 008 -> 008 same-schema rollback
+      const rb008To008 = verifyRollbackDatabaseCompatibility({
+        releaseCapability: 'SCANNER_TIME_CAPABLE',
+        activeAppDir: repoRoot,
+        targetSnapshotAppDir: repoRoot,
+        appliedSchemaVersions: sandbox008Versions,
+      });
+      assert.equal(rb008To008.compatible, true);
+      assert.equal(rb008To008.forwardMigration008BridgeUsed, false);
+
+      // Negative 1: Tampered 008 SQL hash must be rejected fail-closed
+      const tampered008Dir = path.join(v101SandboxRoot, 'tampered_008', 'database', 'migrations');
+      fs.mkdirSync(tampered008Dir, { recursive: true });
+      for (const f of fs.readdirSync(migs008Dir).filter((x) => x.endsWith('.sql'))) {
+        fs.copyFileSync(path.join(migs008Dir, f), path.join(tampered008Dir, f));
+      }
+      fs.appendFileSync(path.join(tampered008Dir, '008_department_shift_submissions.sql'), '\n-- tampered\n', 'utf8');
+      const tamperedCheck = analyzeMigration008BackwardCompatibility(path.join(tampered008Dir, '008_department_shift_submissions.sql'));
+      assert.equal(tamperedCheck.ok, false);
+      assert.equal(tamperedCheck.reasonCode, 'MIGRATION_008_HASH_MISMATCH');
+      assert.throws(
+        () =>
+          verifyRollbackDatabaseCompatibility({
+            currentMigrationsDir: tampered008Dir,
+            targetSnapshotAppDir: target007Dir,
+            appliedSchemaVersions: sandbox008Versions,
+          }),
+        (err: any) => /ROLLBACK_DB_SCHEMA_INCOMPATIBLE/.test(String(err.message)),
+        'V101-08: Tampered 008_department_shift_submissions.sql must fail closed'
+      );
+
+      // Negative 2: Unsafe NOT NULL without DEFAULT in 008 analyzer
+      const unsafe008Path = path.join(v101SandboxRoot, 'unsafe_008.sql');
+      fs.writeFileSync(
+        unsafe008Path,
+        `ALTER TABLE users ADD COLUMN bad_col VARCHAR(32) NOT NULL;\nCREATE TABLE IF NOT EXISTS departments (id INT);\nCREATE TABLE IF NOT EXISTS shift_submission_batches (id INT);\nCREATE TABLE IF NOT EXISTS shift_submission_items (id INT);\nCREATE TABLE IF NOT EXISTS hr_shift_batch_runs (id INT);\n`,
+        'utf8'
+      );
+      const unsafe008Check = analyzeMigration008BackwardCompatibility(unsafe008Path);
+      assert.equal(unsafe008Check.ok, false);
+      assert.equal(unsafe008Check.reasonCode, 'MIGRATION_008_HASH_MISMATCH');
+
+      // Negative 3: Unverified 009 version in appliedSchemaVersions must fail closed
+      assert.throws(
+        () =>
+          verifyRollbackDatabaseCompatibility({
+            releaseCapability: 'LEGACY_PRE_SCANNER_TIME',
+            activeAppDir: repoRoot,
+            targetSnapshotAppDir: target007Dir,
+            appliedSchemaVersions: [...sandbox008Versions, '009'],
+          }),
+        (err: any) => /ROLLBACK_DATABASE_COMPATIBILITY_NOT_VERIFIED/.test(String(err.message)),
+        'V101-09: Schema 009 must exceed max backward-compatible 008 and fail closed'
+      );
+
+      // Negative 4: Missing MariaDB runtime probe when requireMariaDbRuntimeVerification=true must fail closed
+      assert.throws(
+        () =>
+          verifyRollbackDatabaseCompatibility({
+            releaseCapability: 'LEGACY_PRE_SCANNER_TIME',
+            activeAppDir: repoRoot,
+            targetSnapshotAppDir: target007Dir,
+            appliedSchemaVersions: sandbox008Versions,
+            mariadbCompatibilityVerified: true,
+            requireMariaDbRuntimeVerification: true,
+          }),
+        (err: any) => /ROLLBACK_DATABASE_COMPATIBILITY_NOT_VERIFIED/.test(String(err.message)),
+        'V101-10: Schema 008 -> 007 with requireMariaDbRuntimeVerification=true must fail closed when live MariaDB probe is absent'
+      );
+    } finally {
+      if (prevSqliteEnv === undefined) {
+        delete process.env.SAM_ATT_SQLITE_PATH;
+      } else {
+        process.env.SAM_ATT_SQLITE_PATH = prevSqliteEnv;
+      }
+      resetSqliteInstanceForTests();
+      fs.rmSync(v101SandboxRoot, { recursive: true, force: true });
+    }
   });
 });

@@ -485,6 +485,21 @@ html[data-motion='reduced'] *::after {
   overflow: hidden;
 }
 
+.iw-kpi-card {
+  padding: 12px 14px;
+  gap: 8px;
+}
+
+html[data-density='normal'] .iw-kpi-card {
+  padding: 15px 17px;
+  gap: 10px;
+}
+
+html[data-density='comfortable'] .iw-kpi-card {
+  padding: 18px 20px;
+  gap: 12px;
+}
+
 .ent-table-wrapper {
   background-color: var(--iw-surface);
   border: 1px solid var(--iw-border);

@@ -1361,6 +1361,155 @@ function Inspect-SamAttMigration007BackwardCompatibility {
     }
 }
 
+function Inspect-SamAttMigration008BackwardCompatibility {
+    param(
+        [Parameter(Mandatory = $true)][string]$Migration008Path
+    )
+    if (-not (Test-Path -LiteralPath $Migration008Path -PathType Leaf)) {
+        return [PSCustomObject]@{
+            ok                      = $false
+            ReasonCode              = "MIGRATION_008_FILE_MISSING"
+            Message                 = "Migration 008 file not found at '$Migration008Path'."
+            NormalizedSha256        = ""
+            AdditiveTables          = @()
+            AlteredColumns          = @()
+            AllAlteredColumnsSafe   = $false
+            ZeroDestructiveDdl      = $false
+        }
+    }
+
+    $rawSql = [System.IO.File]::ReadAllText($Migration008Path, [System.Text.Encoding]::UTF8)
+    if ($rawSql.Length -gt 0 -and [int][char]$rawSql[0] -eq 0xFEFF) {
+        $rawSql = $rawSql.Substring(1)
+    }
+    $normSql = $rawSql.Replace("`r`n", "`n").Replace("`r", "`n")
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $hashBytes = $sha.ComputeHash($utf8NoBom.GetBytes($normSql))
+        $normSha = ([System.BitConverter]::ToString($hashBytes)).Replace("-", "").ToLowerInvariant()
+    } finally {
+        $sha.Dispose()
+    }
+
+    # Strip SQL line comments before scanning for destructive DDL
+    $uncommentedLines = @($normSql -split "`n" | Where-Object { $_ -notmatch '^\s*--' })
+    $sqlBody = ($uncommentedLines -join "`n")
+
+    if ($sqlBody -match '(?i)\b(DROP\s+TABLE|DROP\s+COLUMN|RENAME\s+COLUMN|TRUNCATE\s+TABLE|ALTER\s+COLUMN)\b') {
+        return [PSCustomObject]@{
+            ok                      = $false
+            ReasonCode              = "MIGRATION_008_DESTRUCTIVE_DDL_DETECTED"
+            Message                 = "Migration 008 contains destructive DDL (DROP/RENAME/TRUNCATE)."
+            NormalizedSha256        = $normSha
+            AdditiveTables          = @()
+            AlteredColumns          = @()
+            AllAlteredColumnsSafe   = $false
+            ZeroDestructiveDdl      = $false
+        }
+    }
+
+    $expectedSha = "b66ac74ee11d46351cdcc4105092ca55554a25476c9a36cd3251cee6fabdfc5a"
+    if ($normSha -ne $expectedSha) {
+        return [PSCustomObject]@{
+            ok                      = $false
+            ReasonCode              = "MIGRATION_008_HASH_MISMATCH"
+            Message                 = "Migration 008 normalized SHA-256 '$normSha' does not match verified baseline '$expectedSha'."
+            NormalizedSha256        = $normSha
+            AdditiveTables          = @()
+            AlteredColumns          = @()
+            AllAlteredColumnsSafe   = $false
+            ZeroDestructiveDdl      = $true
+        }
+    }
+
+    $expectedTables = @(
+        "departments",
+        "shift_submission_batches",
+        "shift_submission_items",
+        "hr_shift_batch_runs"
+    )
+    $foundTables = New-Object System.Collections.Generic.List[string]
+    $tableMatches = [regex]::Matches($sqlBody, '(?i)CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+([a-zA-Z0-9_]+)')
+    foreach ($tm in $tableMatches) {
+        [void]$foundTables.Add($tm.Groups[1].Value.ToLowerInvariant())
+    }
+    foreach ($reqTable in $expectedTables) {
+        if (-not $foundTables.Contains($reqTable)) {
+            return [PSCustomObject]@{
+                ok                      = $false
+                ReasonCode              = "MIGRATION_008_EXPECTED_TABLE_MISSING"
+                Message                 = "Migration 008 is missing expected additive table '$reqTable'."
+                NormalizedSha256        = $normSha
+                AdditiveTables          = $foundTables.ToArray()
+                AlteredColumns          = @()
+                AllAlteredColumnsSafe   = $false
+                ZeroDestructiveDdl      = $true
+            }
+        }
+    }
+
+    # Inspect every ADD COLUMN clause (with or without IF NOT EXISTS)
+    $addColMatches = [regex]::Matches($sqlBody, '(?i)ADD\s+COLUMN\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-zA-Z0-9_]+)\s+([^\r\n,;]+)')
+    if ($addColMatches.Count -eq 0) {
+        return [PSCustomObject]@{
+            ok                      = $false
+            ReasonCode              = "MIGRATION_008_ALTER_COLUMNS_UNVERIFIED"
+            Message                 = "Could not verify ADD COLUMN clauses in Migration 008."
+            NormalizedSha256        = $normSha
+            AdditiveTables          = $foundTables.ToArray()
+            AlteredColumns          = @()
+            AllAlteredColumnsSafe   = $false
+            ZeroDestructiveDdl      = $true
+        }
+    }
+
+    $alteredCols = New-Object System.Collections.Generic.List[string]
+    foreach ($cm in $addColMatches) {
+        $colName = $cm.Groups[1].Value
+        $colDef  = $cm.Groups[2].Value.Trim()
+        $hasNotNull = $colDef -match '(?i)\bNOT\s+NULL\b'
+        $hasDefault = $colDef -match '(?i)\bDEFAULT\b'
+        if ($hasNotNull -and (-not $hasDefault)) {
+            return [PSCustomObject]@{
+                ok                      = $false
+                ReasonCode              = "MIGRATION_008_UNSAFE_NOT_NULL_COLUMN"
+                Message                 = "Column '$colName' in Migration 008 specifies NOT NULL without a DEFAULT value, breaking backward inserts from older releases."
+                NormalizedSha256        = $normSha
+                AdditiveTables          = $foundTables.ToArray()
+                AlteredColumns          = $alteredCols.ToArray()
+                AllAlteredColumnsSafe   = $false
+                ZeroDestructiveDdl      = $true
+            }
+        }
+        [void]$alteredCols.Add($colName.ToLowerInvariant())
+    }
+
+    if (-not $alteredCols.Contains("can_submit_department_shift")) {
+        return [PSCustomObject]@{
+            ok                      = $false
+            ReasonCode              = "MIGRATION_008_EXPECTED_COLUMN_MISSING"
+            Message                 = "Migration 008 is missing expected defaulted column 'can_submit_department_shift'."
+            NormalizedSha256        = $normSha
+            AdditiveTables          = $foundTables.ToArray()
+            AlteredColumns          = $alteredCols.ToArray()
+            AllAlteredColumnsSafe   = $false
+            ZeroDestructiveDdl      = $true
+        }
+    }
+
+    return [PSCustomObject]@{
+        ok                      = $true
+        ReasonCode              = "MIGRATION_008_ADDITIVE_BACKWARD_COMPATIBLE"
+        Message                 = "Migration 008 verified as strictly additive (4 new tables, $($alteredCols.Count) defaulted column(s) on users)."
+        NormalizedSha256        = $normSha
+        AdditiveTables          = $foundTables.ToArray()
+        AlteredColumns          = $alteredCols.ToArray()
+        AllAlteredColumnsSafe   = $true
+        ZeroDestructiveDdl      = $true
+    }
+}
+
 function Get-SamAttAppliedDatabaseMigrations {
     param(
         [string]$SamAttRoot = "D:\WebApps\Sam_Att",
@@ -1650,7 +1799,7 @@ function Test-SamAttRollbackDatabaseCompatibility {
         $targetMaxMigrationOnDisk = $requiredSchemaFloorNum
     }
 
-    # Locate Migration 007 SQL file from ActiveAppDir, TargetSnapshotAppDir, or repository root for actual SQL inspection
+    # Locate Migration 007 and 008 SQL files from ActiveAppDir, TargetSnapshotAppDir, or repository root for actual SQL inspection
     $repoRootCandidate = Split-Path -Parent $PSScriptRoot
     $mig007Candidates = @()
     if (-not [string]::IsNullOrWhiteSpace($ActiveAppDir)) {
@@ -1674,9 +1823,64 @@ function Test-SamAttRollbackDatabaseCompatibility {
         $mig007Analysis = Inspect-SamAttMigration007BackwardCompatibility -Migration007Path $resolvedMig007Path
     }
 
+    # Inspect any >= 008 migration files in ActiveAppDir fail-closed before evaluating bridges
+    if (-not [string]::IsNullOrWhiteSpace($ActiveAppDir)) {
+        $activeMigDir = Join-Path $ActiveAppDir "database\migrations"
+        if (Test-Path -LiteralPath $activeMigDir -PathType Container) {
+            $activeSqlFiles = @(Get-ChildItem -LiteralPath $activeMigDir -Filter "*.sql" -File -ErrorAction SilentlyContinue | Sort-Object Name)
+            $active008Files = @($activeSqlFiles | Where-Object { $_.Name -match '^0*8_' })
+            if ($active008Files.Count -gt 1) {
+                $joined008 = ($active008Files | ForEach-Object { $_.Name }) -join ", "
+                throw "${FailureCode}: Multiple 008_* migration files detected ($joined008) in '$activeMigDir'; cannot verify rollback compatibility."
+            }
+            foreach ($amf in $activeSqlFiles) {
+                if ($amf.Name -match '^(\d+)_') {
+                    $aNum = [int]$Matches[1]
+                    if ($aNum -ge 9) {
+                        throw "${FailureCode}: Active application contains unverified forward migration '$($amf.Name)' (version $aNum); rollback blocked fail-closed."
+                    }
+                    if ($aNum -eq 8) {
+                        if ($amf.Name -ne "008_department_shift_submissions.sql") {
+                            throw "${FailureCode}: Unverified migration 008 file '$($amf.Name)' detected in '$activeMigDir'; rollback blocked fail-closed."
+                        }
+                        $active008Check = Inspect-SamAttMigration008BackwardCompatibility -Migration008Path $amf.FullName
+                        if (-not $active008Check.ok) {
+                            throw "${FailureCode}: Migration 008 backward-compatibility verification failed ($($active008Check.Message))."
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    $mig008Candidates = @()
+    if (-not [string]::IsNullOrWhiteSpace($ActiveAppDir)) {
+        $mig008Candidates += (Join-Path $ActiveAppDir "database\migrations\008_department_shift_submissions.sql")
+    }
+    if (-not [string]::IsNullOrWhiteSpace($TargetSnapshotAppDir)) {
+        $mig008Candidates += (Join-Path $TargetSnapshotAppDir "database\migrations\008_department_shift_submissions.sql")
+    }
+    $mig008Candidates += (Join-Path $repoRootCandidate "database\migrations\008_department_shift_submissions.sql")
+
+    $resolvedMig008Path = ""
+    foreach ($candPath008 in $mig008Candidates) {
+        if (Test-Path -LiteralPath $candPath008 -PathType Leaf) {
+            $resolvedMig008Path = $candPath008
+            break
+        }
+    }
+
+    $mig008Analysis = $null
+    if (-not [string]::IsNullOrWhiteSpace($resolvedMig008Path)) {
+        $mig008Analysis = Inspect-SamAttMigration008BackwardCompatibility -Migration008Path $resolvedMig008Path
+    }
+
     $maxBackwardCompatibleMigration = $targetMaxMigrationOnDisk
-    if ($targetMaxMigrationOnDisk -eq 6 -and $null -ne $mig007Analysis -and $mig007Analysis.ok) {
+    if ($targetMaxMigrationOnDisk -le 6 -and $null -ne $mig007Analysis -and $mig007Analysis.ok) {
         $maxBackwardCompatibleMigration = 7
+    }
+    if ($maxBackwardCompatibleMigration -ge 7 -and $null -ne $mig008Analysis -and $mig008Analysis.ok) {
+        $maxBackwardCompatibleMigration = 8
     }
 
     # Check if active app introduced any migration > maxBackwardCompatibleMigration
@@ -1707,6 +1911,7 @@ function Test-SamAttRollbackDatabaseCompatibility {
     )
 
     $forwardMigration007BridgeUsed = $false
+    $forwardMigration008BridgeUsed = $false
     if ($hasAppliedVersions) {
         $maxApplied = 0
         foreach ($verStr in @($AppliedSchemaVersions)) {
@@ -1726,14 +1931,25 @@ function Test-SamAttRollbackDatabaseCompatibility {
             throw "${FailureCode}: Database max applied schema version (00$maxApplied) is below required schema floor (00$requiredSchemaFloorNum) for target release."
         }
 
-        if ($maxApplied -eq 7 -and $targetMaxMigrationOnDisk -eq 6) {
+        if (($maxApplied -eq 7 -or $maxApplied -eq 8) -and $targetMaxMigrationOnDisk -le 6) {
             $forwardMigration007BridgeUsed = $true
             if ($null -eq $mig007Analysis -or (-not $mig007Analysis.ok)) {
                 $reason = if ($null -ne $mig007Analysis) { $mig007Analysis.Message } else { "007_smart_shift_and_holiday_management.sql not found for backward compatibility inspection." }
-                throw "${FailureCode}: Cannot roll back from Schema 007 to Schema 006 target because Migration 007 backward-compatibility analysis failed ($reason)."
+                throw "${FailureCode}: Cannot roll back from Schema 00$maxApplied to Schema 006 target because Migration 007 backward-compatibility analysis failed ($reason)."
             }
             if ($RequireMariaDbRuntimeVerification -and (-not $mariaDbEvidenceVerified)) {
-                throw "${FailureCode}: Rollback from Schema 007 to Schema 006 target (HOTFIX #20) requires verified MariaDB runtime compatibility evidence (caller-supplied boolean flags alone are not accepted), which is currently NOT_VERIFIED."
+                throw "${FailureCode}: Rollback from Schema 00$maxApplied to Schema 006 target (HOTFIX #20) requires verified MariaDB runtime compatibility evidence (caller-supplied boolean flags alone are not accepted), which is currently NOT_VERIFIED."
+            }
+        }
+
+        if ($maxApplied -eq 8 -and $targetMaxMigrationOnDisk -le 7) {
+            $forwardMigration008BridgeUsed = $true
+            if ($null -eq $mig008Analysis -or (-not $mig008Analysis.ok)) {
+                $reason008 = if ($null -ne $mig008Analysis) { $mig008Analysis.Message } else { "008_department_shift_submissions.sql not found for backward compatibility inspection." }
+                throw "${FailureCode}: Cannot roll back from Schema 008 to Schema 00$targetMaxMigrationOnDisk target because Migration 008 backward-compatibility analysis failed ($reason008)."
+            }
+            if ($RequireMariaDbRuntimeVerification -and (-not $mariaDbEvidenceVerified)) {
+                throw "${FailureCode}: Rollback from Schema 008 to Schema 00$targetMaxMigrationOnDisk target requires verified MariaDB runtime compatibility evidence (caller-supplied boolean flags alone are not accepted), which is currently NOT_VERIFIED."
             }
         }
     } elseif ($RequireMariaDbRuntimeVerification.IsPresent) {
@@ -1744,6 +1960,11 @@ function Test-SamAttRollbackDatabaseCompatibility {
         throw "${FailureCode}: MariaDB runtime database verification was required before rollback but live MariaDB inspection evidence is NOT_VERIFIED."
     }
 
+    $staticDdlVerified = ($null -ne $mig007Analysis -and $mig007Analysis.ok) -and (
+        ((-not $forwardMigration008BridgeUsed) -and ($null -eq $mig008Analysis)) -or
+        ($null -ne $mig008Analysis -and $mig008Analysis.ok)
+    )
+
     return [PSCustomObject]@{
         ok                              = $true
         ReleaseCapability               = $ReleaseCapability
@@ -1753,8 +1974,10 @@ function Test-SamAttRollbackDatabaseCompatibility {
         TargetMinSchemaVersion          = ("{0:D3}" -f $requiredSchemaFloorNum)
         AppliedSchemaVersions           = @($AppliedSchemaVersions)
         ForwardMigration007BridgeUsed   = $forwardMigration007BridgeUsed
+        ForwardMigration008BridgeUsed   = $forwardMigration008BridgeUsed
         Migration007Analysis            = $mig007Analysis
-        StaticDdlAnalysisStatus         = if ($null -ne $mig007Analysis -and $mig007Analysis.ok) { "VERIFIED" } else { "NOT_VERIFIED" }
+        Migration008Analysis            = $mig008Analysis
+        StaticDdlAnalysisStatus         = if ($staticDdlVerified) { "VERIFIED" } else { "NOT_VERIFIED" }
         SqliteSandboxVerificationStatus = if ($sqliteEvidenceVerified) { "VERIFIED" } else { "NOT_VERIFIED" }
         MariaDbVerificationStatus       = if ($mariaDbEvidenceVerified) { "VERIFIED" } else { "NOT_VERIFIED" }
     }

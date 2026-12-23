@@ -328,7 +328,9 @@ describe('MASTER UX/UI & WORKFLOW SIMPLIFICATION V1.2 — Department Shift Workf
 
   test('1. Navigation uses 5 V1.3 TOP_NAV_GROUPS, 4-tier visibility, and preserves V1.2 department shift UI components', () => {
     assert.equal(TOP_NAV_GROUPS.length, 5);
-    const allKeys = TOP_NAV_GROUPS.flatMap((g) => g.items.map((i) => i.key));
+    const allKeys = TOP_NAV_GROUPS.flatMap((g) =>
+      g.items.flatMap((i) => [i.key, ...(i.matchViews ?? [])])
+    );
     assert.ok(allKeys.includes('myAttendance'));
     assert.ok(allKeys.includes('shifts'));
     assert.ok(allKeys.includes('adminUsers'));

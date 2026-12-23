@@ -107,13 +107,32 @@ export function resolveSystemTabFromView(view: NavViewKey): SystemManagementTabK
     case 'deployment':
       return 'deployment';
     default:
-      return 'settings';
+      return 'scanners';
+  }
+}
+
+export function resolveViewFromSystemTab(tab: SystemManagementTabKey): NavViewKey {
+  switch (tab) {
+    case 'scanners':
+      return 'scanners';
+    case 'settings':
+      return 'systemHealth';
+    case 'users':
+      return 'adminUsers';
+    case 'automation':
+      return 'automation';
+    case 'auditLogs':
+      return 'systemLogs';
+    case 'deployment':
+      return 'deployment';
+    default:
+      return 'scanners';
   }
 }
 
 export function SystemManagementWorkspaceView({
   user,
-  initialTab = 'settings',
+  initialTab = 'scanners',
   initialSystemSection,
   onNavigate,
   onNotificationChange,
@@ -141,7 +160,7 @@ export function SystemManagementWorkspaceView({
     );
   }
 
-  const activeMeta = SYSTEM_TABS.find((t) => t.key === activeTab) || SYSTEM_TABS[1];
+  const activeMeta = SYSTEM_TABS.find((t) => t.key === activeTab) || SYSTEM_TABS[0];
 
   function handleInternalNavigate(targetView: NavViewKey, filter?: NavViewFilter) {
     if (
@@ -152,7 +171,9 @@ export function SystemManagementWorkspaceView({
       targetView === 'systemLogs' ||
       targetView === 'deployment'
     ) {
-      setActiveTab(resolveSystemTabFromView(targetView));
+      const targetTab = resolveSystemTabFromView(targetView);
+      setActiveTab(targetTab);
+      onNavigate(targetView, filter ?? { tab: targetTab });
       return;
     }
     onNavigate(targetView, filter);
@@ -190,7 +211,10 @@ export function SystemManagementWorkspaceView({
                 role="tab"
                 data-testid={`system-tab-${tab.key}`}
                 aria-selected={selected}
-                onClick={() => setActiveTab(tab.key)}
+                onClick={() => {
+                  setActiveTab(tab.key);
+                  onNavigate(resolveViewFromSystemTab(tab.key), { tab: tab.key });
+                }}
                 className={`px-3.5 py-2.5 rounded-xl text-[13px] font-semibold inline-flex items-center gap-2 transition-all whitespace-nowrap cursor-pointer border ${
                   selected
                     ? 'bg-[var(--iw-primary)] text-white border-[var(--iw-primary)] shadow-[var(--iw-shadow-sm)]'

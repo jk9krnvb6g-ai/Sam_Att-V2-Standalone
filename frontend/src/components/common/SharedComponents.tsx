@@ -269,19 +269,41 @@ export interface MetricStripItem {
 export function MetricStrip({
   items,
   columns,
+  variant = 'strip',
+  testId,
 }: {
   items: MetricStripItem[];
-  columns?: 2 | 3 | 4 | 5;
+  columns?: 1 | 2 | 3 | 4 | 5 | 6;
+  variant?: 'strip' | 'cards';
+  testId?: string;
 }) {
-  const colCount = columns ?? Math.min(Math.max(items.length, 2), 5);
-  const gridClass =
-    colCount === 2
-      ? 'grid-cols-1 sm:grid-cols-2'
-      : colCount === 3
-        ? 'grid-cols-1 sm:grid-cols-3'
-        : colCount === 4
-          ? 'grid-cols-1 sm:grid-cols-2 xl:grid-cols-4'
-          : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5';
+  const colCount = columns ?? Math.min(Math.max(items.length, 1), 6);
+
+  const stripGridClass =
+    colCount === 1
+      ? 'grid-cols-1'
+      : colCount === 2
+        ? 'grid-cols-1 sm:grid-cols-2'
+        : colCount === 3
+          ? 'grid-cols-1 sm:grid-cols-3'
+          : colCount === 4
+            ? 'grid-cols-1 sm:grid-cols-2 xl:grid-cols-4'
+            : colCount === 6
+              ? 'grid-cols-2 md:grid-cols-3 xl:grid-cols-6'
+              : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5';
+
+  const cardGridClass =
+    colCount === 1
+      ? 'grid-cols-1'
+      : colCount === 2
+        ? 'grid-cols-2'
+        : colCount === 3
+          ? 'grid-cols-2 md:grid-cols-3'
+          : colCount === 4
+            ? 'grid-cols-2 lg:grid-cols-4'
+            : colCount === 6
+              ? 'grid-cols-2 md:grid-cols-3 xl:grid-cols-6'
+              : 'grid-cols-2 md:grid-cols-3 xl:grid-cols-5';
 
   const valueColor: Record<'default' | 'brand' | 'success' | 'warning' | 'danger' | 'special' | 'info', string> = {
     default: 'text-[var(--iw-text)]',
@@ -293,10 +315,112 @@ export function MetricStrip({
     info: 'text-[var(--iw-info-fg)]',
   };
 
+  const cardBorderTone: Record<'default' | 'brand' | 'success' | 'warning' | 'danger' | 'special' | 'info', string> = {
+    default: 'border-[var(--iw-border)]',
+    brand: 'border-[var(--iw-primary)]/25',
+    success: 'border-[var(--iw-success)]/30',
+    warning: 'border-[var(--iw-warning)]/35',
+    danger: 'border-[var(--iw-danger)]/30',
+    special: 'border-[var(--iw-special)]/30',
+    info: 'border-[var(--iw-info)]/30',
+  };
+
+  const iconChipTone: Record<'default' | 'brand' | 'success' | 'warning' | 'danger' | 'special' | 'info', string> = {
+    default: 'bg-[var(--iw-neutral-soft)] text-[var(--iw-text-secondary)]',
+    brand: 'bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)]',
+    success: 'bg-[var(--iw-success-soft)] text-[var(--iw-success-fg)]',
+    warning: 'bg-[var(--iw-warning-soft)] text-[var(--iw-warning-fg)]',
+    danger: 'bg-[var(--iw-danger-soft)] text-[var(--iw-danger-fg)]',
+    special: 'bg-[var(--iw-special-soft)] text-[var(--iw-special-fg)]',
+    info: 'bg-[var(--iw-info-soft)] text-[var(--iw-info-fg)]',
+  };
+
+  if (variant === 'cards') {
+    return (
+      <section aria-label="สรุปตัวชี้วัดสำคัญ" data-testid={testId}>
+        <div className={`grid ${cardGridClass} gap-3 auto-rows-fr items-stretch`}>
+          {items.map((item, idx) => {
+            const clickable = Boolean(item.onClick);
+            const isActive = Boolean(clickable && item.active);
+            const rawTone = item.tone ?? 'default';
+            const normalizedTone =
+              rawTone === 'primary'
+                ? 'brand'
+                : rawTone === 'neutral'
+                  ? 'default'
+                  : rawTone;
+            const secondaryLine = item.sublabel ?? item.subtext;
+            const Wrapper = clickable ? 'button' : 'div';
+            return (
+              <Wrapper
+                key={item.id ?? `${item.label}-${idx}`}
+                data-testid={item.id ? `kpi-card-${item.id}` : undefined}
+                {...(clickable
+                  ? {
+                      type: 'button' as const,
+                      onClick: item.onClick,
+                      'aria-pressed': isActive,
+                    }
+                  : {})}
+                className={`iw-kpi-card h-full min-w-0 rounded-xl border bg-[var(--iw-surface)] shadow-[var(--iw-shadow-xs)] text-left flex flex-col justify-between transition-all overflow-hidden ${
+                  isActive
+                    ? 'border-[var(--iw-primary)] bg-[var(--iw-primary-soft)]/50 ring-2 ring-[var(--iw-primary)]/30'
+                    : cardBorderTone[normalizedTone]
+                } ${
+                  clickable
+                    ? 'cursor-pointer hover:border-[var(--iw-primary)]/60 hover:bg-[var(--iw-surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--iw-primary)]'
+                    : ''
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2 min-h-[38px]">
+                  <span className="text-[13px] font-semibold text-[var(--iw-text-secondary)] leading-snug break-words min-w-0 flex-1">
+                    {item.label}
+                  </span>
+                  {item.icon && (
+                    <span
+                      className={`w-7 h-7 rounded-lg inline-flex items-center justify-center shrink-0 ${iconChipTone[normalizedTone]}`}
+                      aria-hidden="true"
+                    >
+                      {item.icon}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-baseline gap-1.5 min-w-0 flex-wrap mt-auto">
+                  <span
+                    className={`text-[22px] sm:text-[24px] font-bold font-mono tabular-nums tracking-tight leading-none ${valueColor[normalizedTone]}`}
+                  >
+                    {item.value}
+                  </span>
+                  {item.unit && (
+                    <span className="text-[12px] font-medium text-[var(--iw-text-secondary)] leading-none shrink-0">
+                      {item.unit}
+                    </span>
+                  )}
+                </div>
+
+                {(secondaryLine || item.actionHint || isActive) && (
+                  <div className="flex items-center justify-between gap-2 text-[11.5px] text-[var(--iw-text-secondary)] min-w-0 pt-0.5">
+                    <span className="truncate">{secondaryLine}</span>
+                    {(item.actionHint || isActive) && (
+                      <span className="text-[var(--iw-primary-deep)] font-semibold shrink-0">
+                        {isActive ? 'กำลังดูรายงานนี้' : item.actionHint}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </Wrapper>
+            );
+          })}
+        </div>
+      </section>
+    );
+  }
+
   return (
-    <section className="his-metric-strip" aria-label="สรุปตัวชี้วัดสำคัญ">
+    <section className="his-metric-strip" aria-label="สรุปตัวชี้วัดสำคัญ" data-testid={testId}>
       <div
-        className={`grid ${gridClass} divide-y sm:divide-y-0 sm:divide-x divide-[var(--iw-border)]`}
+        className={`grid ${stripGridClass} divide-y sm:divide-y-0 sm:divide-x divide-[var(--iw-border)]`}
       >
         {items.map((item, idx) => {
           const clickable = Boolean(item.onClick);

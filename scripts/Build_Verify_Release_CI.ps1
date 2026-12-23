@@ -410,15 +410,45 @@ foreach ($histSpec in @(
             if (-not $histCap.ok -or $histCap.Classification -ne "LEGACY_PRE_SCANNER_TIME") {
                 throw "Authentic historical commit $histCommit ($($histSpec.Label)) failed LEGACY_PRE_SCANNER_TIME classification: $($histCap | ConvertTo-Json -Compress)"
             }
-            $histDbCompat = Test-SamAttRollbackDatabaseCompatibility -ReleaseCapability "LEGACY_PRE_SCANNER_TIME" -TargetSnapshotAppDir $histWorktree -ActiveAppDir $PWD.Path -AppliedSchemaVersions @("001","002","003","004","005","006","007") -TargetCommitSha $histCommit -MariaDbCompatibilityVerified
-            if (-not $histDbCompat.ok -or $histDbCompat.RequiredSchemaFloor -ne $histSpec.ExpectedSchemaFloor) {
-                throw "Authentic historical commit $histCommit ($($histSpec.Label)) DB compatibility check failed"
+            foreach ($schemaCase in @(
+                @{ Label = "007"; Versions = @("001","002","003","004","005","006","007") },
+                @{ Label = "008"; Versions = @("001","002","003","004","005","006","007","008") }
+            )) {
+                $histDbCompat = Test-SamAttRollbackDatabaseCompatibility -ReleaseCapability "LEGACY_PRE_SCANNER_TIME" -TargetSnapshotAppDir $histWorktree -ActiveAppDir $PWD.Path -AppliedSchemaVersions $schemaCase.Versions -TargetCommitSha $histCommit -MariaDbCompatibilityVerified
+                if (-not $histDbCompat.ok -or $histDbCompat.RequiredSchemaFloor -ne $histSpec.ExpectedSchemaFloor) {
+                    throw "Authentic historical commit $histCommit ($($histSpec.Label)) DB compatibility check failed for applied schema $($schemaCase.Label)"
+                }
+                if ($histDbCompat.SqliteSandboxVerificationStatus -ne "NOT_VERIFIED" -or $histDbCompat.MariaDbVerificationStatus -ne "NOT_VERIFIED") {
+                    throw "P0-02 violation: SqliteSandboxVerificationStatus must not be hardcoded to VERIFIED and bare -MariaDbCompatibilityVerified flag without runtime probe evidence must remain NOT_VERIFIED"
+                }
+                if ($schemaCase.Label -eq "008" -and (-not $histDbCompat.ForwardMigration008BridgeUsed -or $histDbCompat.MaxBackwardCompatibleSchema -ne "008")) {
+                    throw "Migration 008 backward-compatibility bridge telemetry mismatch for $histCommit ($($histSpec.Label))"
+                }
             }
-            if ($histDbCompat.SqliteSandboxVerificationStatus -ne "NOT_VERIFIED" -or $histDbCompat.MariaDbVerificationStatus -ne "NOT_VERIFIED") {
-                throw "P0-02 violation: SqliteSandboxVerificationStatus must not be hardcoded to VERIFIED and bare -MariaDbCompatibilityVerified flag without runtime probe evidence must remain NOT_VERIFIED"
+
+            # Negative fail-closed verification: unverified schema 009 & unverified MariaDB runtime evidence must throw
+            $neg009Blocked = $false
+            try {
+                [void](Test-SamAttRollbackDatabaseCompatibility -ReleaseCapability "LEGACY_PRE_SCANNER_TIME" -TargetSnapshotAppDir $histWorktree -ActiveAppDir $PWD.Path -AppliedSchemaVersions @("001","002","003","004","005","006","007","008","009") -TargetCommitSha $histCommit)
+            } catch {
+                if ($_.Exception.Message -match "ROLLBACK_DATABASE_COMPATIBILITY_NOT_VERIFIED") { $neg009Blocked = $true }
             }
+            if (-not $neg009Blocked) {
+                throw "Fail-closed guard failure: Applied schema 009 was not blocked by Test-SamAttRollbackDatabaseCompatibility"
+            }
+
+            $negMariaBlocked = $false
+            try {
+                [void](Test-SamAttRollbackDatabaseCompatibility -ReleaseCapability "LEGACY_PRE_SCANNER_TIME" -TargetSnapshotAppDir $histWorktree -ActiveAppDir $PWD.Path -AppliedSchemaVersions @("001","002","003","004","005","006","007","008") -TargetCommitSha $histCommit -MariaDbCompatibilityVerified -RequireMariaDbRuntimeVerification)
+            } catch {
+                if ($_.Exception.Message -match "ROLLBACK_DATABASE_COMPATIBILITY_NOT_VERIFIED") { $negMariaBlocked = $true }
+            }
+            if (-not $negMariaBlocked) {
+                throw "Fail-closed guard failure: RequireMariaDbRuntimeVerification without runtime probe evidence was not blocked"
+            }
+
             $verifiedHistCommits += $histCommit
-            Write-Host "[PASS] [HISTORICAL_CHECKOUT_STATIC_VERIFICATION] Verified $($histSpec.Label) ($histCommit, requiredSchemaFloor=$($histDbCompat.RequiredSchemaFloor), SqliteSandboxVerificationStatus=NOT_VERIFIED, MariaDbVerificationStatus=NOT_VERIFIED)." -ForegroundColor Green
+            Write-Host "[PASS] [HISTORICAL_CHECKOUT_STATIC_VERIFICATION] Verified $($histSpec.Label) ($histCommit, requiredSchemaFloor=$($histSpec.ExpectedSchemaFloor), schemas=007+008, negativeGuards=009+MariaDBRuntime, SqliteSandboxVerificationStatus=NOT_VERIFIED, MariaDbVerificationStatus=NOT_VERIFIED)." -ForegroundColor Green
         } finally {
             & git worktree remove --force $histWorktree 2>$null
             Remove-Item -LiteralPath $histWorktree -Recurse -Force -ErrorAction SilentlyContinue

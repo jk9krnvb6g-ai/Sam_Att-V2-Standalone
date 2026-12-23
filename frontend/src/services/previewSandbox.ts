@@ -3219,10 +3219,10 @@ export async function handlePreviewApiRequest<T = any>(
       summaryRows: [
         { metric: 'เวรทั้งหมดในช่วงเวลา', value: sum.totalShifts, unit: 'เวร' },
         { metric: 'ลงเวลาปกติ', value: sum.normalCount, unit: 'เวร' },
-        { metric: 'มาสาย', value: sum.lateOccurrences, unit: 'ครั้ง' },
-        { metric: 'นาทีสายรวม', value: sum.totalLateMinutes, unit: 'นาที' },
+        { metric: 'จำนวนครั้งที่มาสาย', value: sum.lateOccurrences, unit: 'ครั้ง' },
         { metric: 'บุคลากรที่มาสาย', value: sum.latePeople, unit: 'คน' },
-        { metric: 'ไม่พบ/ขาดสแกน', value: sum.missingOrNoScan, unit: 'เวร' },
+        { metric: 'นาทีสายรวม', value: sum.totalLateMinutes, unit: 'นาที' },
+        { metric: 'ไม่พบ / ขาดสแกน', value: sum.missingOrNoScan, unit: 'เวร' },
       ],
       headers,
       rows: rows.slice(0, 250),

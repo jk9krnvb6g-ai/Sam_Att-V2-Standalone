@@ -2741,8 +2741,11 @@ export function verifyRollbackDatabaseCompatibility(params: {
   discoveredCurrentMigrationNumbers: string[];
   maxBackwardCompatibleMigration: string;
   forwardMigration007BridgeUsed: boolean;
+  forwardMigration008BridgeUsed: boolean;
   migration007BackwardCompatible: boolean;
+  migration008BackwardCompatible: boolean;
   migration007Analysis: Migration007CompatibilityAnalysis | null;
+  migration008Analysis: Migration007CompatibilityAnalysis | null;
   staticDdlAnalysisStatus: 'VERIFIED' | 'NOT_VERIFIED';
   sqliteSandboxVerificationStatus: 'VERIFIED' | 'NOT_VERIFIED';
   mariadbVerificationStatus: 'VERIFIED' | 'NOT_VERIFIED';
@@ -3028,6 +3031,8 @@ export function verifyRollbackDatabaseCompatibility(params: {
 
   let forwardMigration007BridgeUsed =
     (currentMaxOnDisk === 7 || currentMaxOnDisk === 8) && targetMaxMigrationOnDisk <= 6;
+  let forwardMigration008BridgeUsed =
+    currentMaxOnDisk === 8 && targetMaxMigrationOnDisk <= 7;
   let effectiveMaxApplied = currentMaxOnDisk;
   const hasAppliedVersions = Boolean(effectiveAppliedVersions && effectiveAppliedVersions.length > 0);
 
@@ -3074,6 +3079,9 @@ export function verifyRollbackDatabaseCompatibility(params: {
     if ((maxApplied === 7 || maxApplied === 8) && targetMaxMigrationOnDisk <= 6) {
       forwardMigration007BridgeUsed = true;
     }
+    if (maxApplied === 8 && targetMaxMigrationOnDisk <= 7) {
+      forwardMigration008BridgeUsed = true;
+    }
   }
 
   const sqliteEvidenceVerified = Boolean(
@@ -3097,14 +3105,30 @@ export function verifyRollbackDatabaseCompatibility(params: {
     if (!mig007Analysis || !mig007Analysis.ok) {
       throw makeError(
         schemaErrCode,
-        `${schemaErrCode}: Cannot roll back from Schema 007 to Schema 006 target because Migration 007 backward-compatibility analysis failed (${mig007Analysis?.message || '007 SQL missing'}).`,
+        `${schemaErrCode}: Cannot roll back from Schema 00${effectiveMaxApplied} to Schema 006 target because Migration 007 backward-compatibility analysis failed (${mig007Analysis?.message || '007 SQL missing'}).`,
         409
       );
     }
     if (params.requireMariaDbRuntimeVerification && !mariadbEvidenceVerified) {
       throw makeError(
         schemaErrCode,
-        `${schemaErrCode}: Schema 007 -> HOTFIX #20 rollback requires verified MariaDB runtime compatibility evidence (caller-supplied boolean flags alone are not accepted; mariadbVerificationStatus=NOT_VERIFIED).`,
+        `${schemaErrCode}: Schema 00${effectiveMaxApplied} -> HOTFIX #20 rollback requires verified MariaDB runtime compatibility evidence (caller-supplied boolean flags alone are not accepted; mariadbVerificationStatus=NOT_VERIFIED).`,
+        409
+      );
+    }
+  }
+  if (forwardMigration008BridgeUsed) {
+    if (!mig008Analysis || !mig008Analysis.ok) {
+      throw makeError(
+        schemaErrCode,
+        `${schemaErrCode}: Cannot roll back from Schema 008 to Schema 00${targetMaxMigrationOnDisk} target because Migration 008 backward-compatibility analysis failed (${mig008Analysis?.message || '008 SQL missing'}).`,
+        409
+      );
+    }
+    if (params.requireMariaDbRuntimeVerification && !mariadbEvidenceVerified) {
+      throw makeError(
+        schemaErrCode,
+        `${schemaErrCode}: Schema 008 -> Schema 00${targetMaxMigrationOnDisk} rollback requires verified MariaDB runtime compatibility evidence (caller-supplied boolean flags alone are not accepted; mariadbVerificationStatus=NOT_VERIFIED).`,
         409
       );
     }
@@ -3115,6 +3139,10 @@ export function verifyRollbackDatabaseCompatibility(params: {
       409
     );
   }
+
+  const staticDdlVerified =
+    Boolean(mig007Analysis?.ok) &&
+    ((!forwardMigration008BridgeUsed && !mig008Analysis) || Boolean(mig008Analysis?.ok));
 
   return {
     ok: true,
@@ -3128,9 +3156,12 @@ export function verifyRollbackDatabaseCompatibility(params: {
     discoveredCurrentMigrationNumbers: discoveredCurrentNumbers.map((n) => String(n).padStart(3, '0')),
     maxBackwardCompatibleMigration: String(maxKnownBackwardCompatible).padStart(3, '0'),
     forwardMigration007BridgeUsed,
+    forwardMigration008BridgeUsed,
     migration007BackwardCompatible: Boolean(mig007Analysis?.ok),
+    migration008BackwardCompatible: Boolean(mig008Analysis?.ok),
     migration007Analysis: mig007Analysis,
-    staticDdlAnalysisStatus: mig007Analysis?.ok ? 'VERIFIED' : 'NOT_VERIFIED',
+    migration008Analysis: mig008Analysis,
+    staticDdlAnalysisStatus: staticDdlVerified ? 'VERIFIED' : 'NOT_VERIFIED',
     sqliteSandboxVerificationStatus: sqliteEvidenceVerified ? 'VERIFIED' : 'NOT_VERIFIED',
     mariadbVerificationStatus: mariadbEvidenceVerified ? 'VERIFIED' : 'NOT_VERIFIED',
   };

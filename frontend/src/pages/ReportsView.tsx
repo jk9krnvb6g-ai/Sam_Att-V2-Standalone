@@ -186,14 +186,146 @@ function classifyReportColumn(
   };
 }
 
-function resolveSummaryMetricTone(metric: string, idx: number): MetricStripItem['tone'] {
+export type ReportSemanticTone = 'brand' | 'success' | 'warning' | 'danger';
+
+export interface ReportSummaryCardSpec {
+  id: string;
+  label: string;
+  value: number | string;
+  unit: string;
+  tone: ReportSemanticTone;
+}
+
+export function resolveSummaryMetricTone(metric: string, _idx = 0): ReportSemanticTone {
   const m = metric.toUpperCase();
-  if (m.includes('NO_SCAN') || m.includes('ขาดสแกน') || m.includes('ไม่สแกน')) return 'danger';
-  if (m.includes('สาย') || m.includes('ออกก่อน')) return 'warning';
-  if (m.includes('วันหยุด')) return 'special';
-  if (m.includes('ปกติ') || m.includes('ตรงเวลา')) return 'success';
-  if (m.includes('ระหว่างปฏิบัติงาน') || m.includes('เฉลี่ย')) return 'info';
-  return idx === 0 ? 'brand' : 'default';
+  if (
+    m.includes('NO_SCAN') ||
+    m.includes('MISSING_') ||
+    m.includes('ขาดสแกน') ||
+    m.includes('ไม่สแกน') ||
+    m.includes('ไม่พบ') ||
+    m.includes('ข้อผิดพลาด') ||
+    m.includes('ผิดพลาด') ||
+    m.includes('ERROR')
+  ) {
+    return 'danger';
+  }
+  if (
+    m.includes('สาย') ||
+    m.includes('ออกก่อน') ||
+    m.includes('รอ HR') ||
+    m.includes('รอตรวจ') ||
+    m.includes('เฝ้าระวัง') ||
+    m.includes('ลาครึ่งวัน') ||
+    m.includes('PENDING')
+  ) {
+    return 'warning';
+  }
+  if (m.includes('ปกติ') || m.includes('ตรงเวลา') || m.includes('ครบถ้วน') || m.includes('NORMAL')) {
+    return 'success';
+  }
+  return 'brand';
+}
+
+export function normalizeReportSummaryCards(
+  _reportType: string,
+  summaryRows: Array<{ metric: string; value: number | string; unit: string }>
+): ReportSummaryCardSpec[] {
+  if (!Array.isArray(summaryRows) || summaryRows.length === 0) return [];
+  const byMetric = new Map(summaryRows.map((row) => [row.metric.trim(), row]));
+
+  const hasOverviewMetrics =
+    byMetric.has('เวรทั้งหมดในช่วงเวลา') || byMetric.has('จำนวนเวรทั้งหมด');
+
+  if (hasOverviewMetrics) {
+    const pick = (keys: string[], fallbackUnit: string) => {
+      for (const k of keys) {
+        const found = byMetric.get(k);
+        if (found) return found;
+      }
+      return { metric: keys[0], value: 0, unit: fallbackUnit };
+    };
+
+    const totalShifts = pick(['เวรทั้งหมดในช่วงเวลา', 'จำนวนเวรทั้งหมด'], 'เวร');
+    const normalRow = pick(['ลงเวลาปกติ', 'ปกติ (NORMAL)'], 'เวร');
+    const lateOccRow = pick(['จำนวนครั้งที่มาสาย', 'มาสายรวม', 'มาสาย'], 'ครั้ง');
+    const latePeopleRow = pick(['บุคลากรที่มาสาย'], 'คน');
+    const lateMinsRow = pick(['นาทีสายรวม'], 'นาที');
+    const missingRow = pick(
+      ['ไม่พบ / ขาดสแกน', 'ไม่พบ/ขาดสแกน', 'ไม่สแกน / ขาดสแกนเข้า-ออก'],
+      'เวร'
+    );
+
+    return [
+      {
+        id: 'overview-total-shifts',
+        label: 'เวรทั้งหมดในช่วงเวลา',
+        value: totalShifts.value,
+        unit: totalShifts.unit || 'เวร',
+        tone: 'brand',
+      },
+      {
+        id: 'overview-normal',
+        label: 'ลงเวลาปกติ',
+        value: normalRow.value,
+        unit: normalRow.unit || 'เวร',
+        tone: 'success',
+      },
+      {
+        id: 'overview-late-count',
+        label: 'จำนวนครั้งที่มาสาย',
+        value: lateOccRow.value,
+        unit: lateOccRow.unit || 'ครั้ง',
+        tone: 'warning',
+      },
+      {
+        id: 'overview-late-people',
+        label: 'บุคลากรที่มาสาย',
+        value: latePeopleRow.value,
+        unit: latePeopleRow.unit || 'คน',
+        tone: 'warning',
+      },
+      {
+        id: 'overview-late-minutes',
+        label: 'นาทีสายรวม',
+        value: lateMinsRow.value,
+        unit: lateMinsRow.unit || 'นาที',
+        tone: 'warning',
+      },
+      {
+        id: 'overview-missing-scans',
+        label: 'ไม่พบ / ขาดสแกน',
+        value: missingRow.value,
+        unit: missingRow.unit || 'เวร',
+        tone: 'danger',
+      },
+    ];
+  }
+
+  return summaryRows.slice(0, 6).map((row, idx) => ({
+    id: `metric-${idx}`,
+    label: row.metric,
+    value: row.value,
+    unit: row.unit,
+    tone: resolveSummaryMetricTone(row.metric, idx),
+  }));
+}
+
+export function splitReportTypeLabel(
+  labelThai: string,
+  fallbackIndex: number
+): { orderCode: string; title: string } {
+  const match = String(labelThai || '').match(/^\s*(\d+)\.\s*(.+)$/);
+  if (match) {
+    return {
+      orderCode: match[1].padStart(2, '0'),
+      title: match[2].trim(),
+    };
+  }
+  return {
+    orderCode: String(fallbackIndex + 1).padStart(2, '0'),
+    title: String(labelThai || '').trim(),
+  };
 }
 
 export function ReportsView({
@@ -1060,6 +1192,10 @@ export function ReportsView({
 
   const summaryRows: Array<{ metric: string; value: number | string; unit: string }> =
     reportData?.summaryRows || [];
+  const normalizedSummaryCards = useMemo(
+    () => normalizeReportSummaryCards(reportType, summaryRows),
+    [reportType, summaryRows]
+  );
   const headers: string[] = reportData?.headers || [];
   const rawRows: Array<Array<string | number>> = reportData?.rows || [];
 
@@ -1253,71 +1389,81 @@ export function ReportsView({
         </div>
       )}
 
-      {/* Report Type Selector Card */}
-      <section className="his-surface p-4 sm:p-5 space-y-3 print:hidden">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div>
+      {/* Report Type Selector Card (Single Unified Responsive Grid — No Duplicate Dropdown) */}
+      <section className="his-surface p-4 sm:p-5 space-y-3.5 print:hidden" data-testid="report-type-selector-section">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="min-w-0">
             <div className="text-[12px] font-semibold text-[var(--iw-primary)]">
               เลือกประเภทรายงานมาตรฐาน
             </div>
-            <h2 className="text-[16px] font-bold text-[var(--iw-text)]">
+            <h2 className="text-[16px] font-bold text-[var(--iw-text)] leading-snug break-words">
               {reportData?.titleThai ||
                 availableReportTypes.find((t) => t.key === reportType)?.labelThai ||
                 'รายงานเวลาปฏิบัติงาน'}
             </h2>
             {reportData?.subtitleThai && (
-              <p className="text-[12.5px] text-[var(--iw-text-secondary)] mt-0.5">{reportData.subtitleThai}</p>
+              <p className="text-[12.5px] text-[var(--iw-text-secondary)] mt-0.5 leading-relaxed break-words">
+                {reportData.subtitleThai}
+              </p>
             )}
           </div>
-          <div className="w-full lg:w-[380px]">
-            <label htmlFor="report-type-select" className="sr-only">
-              เลือกประเภทรายงาน
-            </label>
-            <SearchableComboBox
-              ariaLabel="เลือกประเภทรายงาน"
-              value={userRole === 'GENERAL_USER' ? 'OWN_ATTENDANCE' : reportType}
-              disabled={userRole === 'GENERAL_USER'}
-              allowClear={false}
-              searchPlaceholder="พิมพ์ค้นหาประเภทรายงาน..."
-              onChange={(val) => {
-                setReportType(val);
-                setSortColIdx(null);
-                setPage(1);
-              }}
-              options={availableReportTypes.map((t) => ({
-                value: t.key,
-                label: t.labelThai,
-              }))}
-            />
+          <div className="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)] text-[12px] font-semibold self-start sm:self-center">
+            <BarChart3 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>
+              {userRole === 'GENERAL_USER'
+                ? 'รายงานส่วนบุคคล'
+                : `${availableReportTypes.length} รายงานมาตรฐาน`}
+            </span>
           </div>
         </div>
 
-        {userRole !== 'GENERAL_USER' && (
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 pt-2 border-t border-[var(--iw-border)]">
-            {availableReportTypes.map((t) => {
-              const active = reportType === t.key;
-              return (
-                <button
-                  key={t.key}
-                  type="button"
-                  onClick={() => {
-                    setReportType(t.key);
-                    setSortColIdx(null);
-                    setPage(1);
-                  }}
-                  className={`px-3 py-2 rounded-lg border text-left text-[12.5px] font-medium transition-colors cursor-pointer truncate ${
+        <div
+          data-testid="report-type-selector-grid"
+          className={`grid gap-2.5 auto-rows-fr items-stretch pt-3 border-t border-[var(--iw-border)] ${
+            userRole === 'GENERAL_USER'
+              ? 'grid-cols-1'
+              : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4'
+          }`}
+        >
+          {availableReportTypes.map((t, idx) => {
+            const effectiveSelected = userRole === 'GENERAL_USER' ? 'OWN_ATTENDANCE' : reportType;
+            const active = effectiveSelected === t.key;
+            const { orderCode, title } = splitReportTypeLabel(t.labelThai, idx);
+            return (
+              <button
+                key={t.key}
+                type="button"
+                data-testid={`report-type-btn-${t.key}`}
+                aria-pressed={active}
+                disabled={userRole === 'GENERAL_USER'}
+                onClick={() => {
+                  if (userRole === 'GENERAL_USER') return;
+                  setReportType(t.key);
+                  setSortColIdx(null);
+                  setPage(1);
+                }}
+                className={`h-full w-full min-h-[54px] px-3.5 py-2.5 rounded-xl border text-left flex items-center gap-2.5 transition-all cursor-pointer disabled:cursor-default ${
+                  active
+                    ? 'bg-[#6D28D9] border-[#5B21B6] text-white shadow-[var(--iw-shadow-sm)] font-semibold dark:bg-[#6D28D9] dark:border-[#A78BFA]'
+                    : 'bg-[var(--iw-surface-2)] border-[var(--iw-border)] text-[var(--iw-text)] hover:bg-[var(--iw-primary-subtle)] hover:border-[var(--iw-primary)]/45 hover:text-[var(--iw-primary-deep)] font-medium'
+                }`}
+              >
+                <span
+                  className={`w-7 h-7 rounded-lg font-mono text-[11.5px] font-bold inline-flex items-center justify-center shrink-0 tabular-nums ${
                     active
-                      ? 'bg-[var(--iw-primary-soft)] border-[var(--iw-primary)] text-[var(--iw-primary-deep)] font-semibold'
-                      : 'bg-[var(--iw-surface-2)] border-[var(--iw-border)] text-[var(--iw-text)] hover:bg-[var(--iw-surface-hover)]'
+                      ? 'bg-white/20 text-white'
+                      : 'bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)]'
                   }`}
-                  title={t.labelThai}
                 >
-                  {t.labelThai}
-                </button>
-              );
-            })}
-          </div>
-        )}
+                  {orderCode}
+                </span>
+                <span className="text-[13px] leading-snug break-words whitespace-normal flex-1 min-w-0">
+                  {title}
+                </span>
+              </button>
+            );
+          })}
+        </div>
       </section>
 
       <PeriodFilterBar
@@ -1458,24 +1604,25 @@ export function ReportsView({
 
       <ErrorBanner error={error} onRetry={loadData} />
 
-      {/* Summary Strip */}
-      {summaryRows.length > 0 && (
+      {/* Standardized Responsive KPI Summary Cards across all 11 Report Types */}
+      {normalizedSummaryCards.length > 0 && (
         <MetricStrip
-          columns={summaryRows.length <= 2 ? 2 : summaryRows.length === 3 ? 3 : 4}
-          items={summaryRows.slice(0, 8).map((s, idx) => {
-            const tone = resolveSummaryMetricTone(s.metric, idx);
+          variant="cards"
+          testId="reports-summary-kpi-grid"
+          columns={
+            normalizedSummaryCards.length >= 6
+              ? 6
+              : (Math.min(Math.max(normalizedSummaryCards.length, 1), 5) as 1 | 2 | 3 | 4 | 5)
+          }
+          items={normalizedSummaryCards.map((s) => {
             const iconColorClass =
-              tone === 'danger'
+              s.tone === 'danger'
                 ? 'text-[var(--iw-danger-fg)]'
-                : tone === 'warning'
+                : s.tone === 'warning'
                   ? 'text-[var(--iw-warning-fg)]'
-                  : tone === 'success'
+                  : s.tone === 'success'
                     ? 'text-[var(--iw-success-fg)]'
-                    : tone === 'special'
-                      ? 'text-[var(--iw-special-fg)]'
-                      : tone === 'info'
-                        ? 'text-[var(--iw-info-fg)]'
-                        : 'text-[var(--iw-primary)]';
+                    : 'text-[var(--iw-primary-deep)]';
             const formattedVal =
               typeof s.value === 'number' && Number.isFinite(s.value)
                 ? s.value.toLocaleString('th-TH', { maximumFractionDigits: 2 })
@@ -1483,7 +1630,7 @@ export function ReportsView({
 
             const resolveTargetReportType = (): string | undefined => {
               if (userRole === 'GENERAL_USER') return undefined;
-              const label = String(s.metric || '');
+              const label = String(s.label || '');
               if (label.includes('สาย')) return 'LATENESS';
               if (label.includes('ออกก่อน')) return 'EARLY_CHECKOUT';
               if (label.includes('ไม่สแกน') || label.includes('ขาด')) return 'MISSING_SCANS';
@@ -1496,12 +1643,29 @@ export function ReportsView({
             };
             const targetReportType = resolveTargetReportType();
 
+            const cardIcon =
+              s.tone === 'danger' ? (
+                <AlertTriangle className={`w-4 h-4 ${iconColorClass}`} />
+              ) : s.tone === 'warning' ? (
+                s.label.includes('นาที') ? (
+                  <Clock className={`w-4 h-4 ${iconColorClass}`} />
+                ) : s.label.includes('บุคลากร') ? (
+                  <Users className={`w-4 h-4 ${iconColorClass}`} />
+                ) : (
+                  <AlertTriangle className={`w-4 h-4 ${iconColorClass}`} />
+                )
+              ) : s.tone === 'success' ? (
+                <CheckCircle2 className={`w-4 h-4 ${iconColorClass}`} />
+              ) : (
+                <BarChart3 className={`w-4 h-4 ${iconColorClass}`} />
+              );
+
             return {
-              id: `summary-${idx}`,
-              label: s.metric,
+              id: s.id,
+              label: s.label,
               value: formattedVal,
               unit: s.unit,
-              tone,
+              tone: s.tone,
               active: targetReportType ? reportType === targetReportType : false,
               onClick: targetReportType
                 ? () => {
@@ -1510,18 +1674,7 @@ export function ReportsView({
                     setPage(1);
                   }
                 : undefined,
-              icon:
-                tone === 'danger' || tone === 'warning' ? (
-                  <AlertTriangle className={`w-4 h-4 ${iconColorClass}`} />
-                ) : tone === 'success' ? (
-                  <CheckCircle2 className={`w-4 h-4 ${iconColorClass}`} />
-                ) : idx === 0 ? (
-                  <Users className={`w-4 h-4 ${iconColorClass}`} />
-                ) : idx === 1 ? (
-                  <Clock className={`w-4 h-4 ${iconColorClass}`} />
-                ) : (
-                  <BarChart3 className={`w-4 h-4 ${iconColorClass}`} />
-                ),
+              icon: cardIcon,
             };
           })}
         />
@@ -1914,11 +2067,21 @@ export function ReportsView({
           </div>
         </div>
 
-        {summaryRows.length > 0 && (
-          <div className="grid grid-cols-4 gap-2 text-[11.5px]">
-            {summaryRows.slice(0, 8).map((s, idx) => (
-              <div key={`print-kpi-${idx}`} className="border border-slate-300 rounded px-2 py-1.5">
-                <div className="text-slate-600">{s.metric}</div>
+        {normalizedSummaryCards.length > 0 && (
+          <div
+            className={`grid gap-2 text-[11.5px] ${
+              normalizedSummaryCards.length >= 6
+                ? 'grid-cols-3'
+                : normalizedSummaryCards.length === 4
+                  ? 'grid-cols-4'
+                  : normalizedSummaryCards.length === 2
+                    ? 'grid-cols-2'
+                    : 'grid-cols-1'
+            }`}
+          >
+            {normalizedSummaryCards.map((s) => (
+              <div key={`print-${s.id}`} className="border border-slate-300 rounded px-2 py-1.5">
+                <div className="text-slate-600">{s.label}</div>
                 <div className="font-bold font-mono">
                   {typeof s.value === 'number' ? s.value.toLocaleString('th-TH') : s.value} {s.unit}
                 </div>

@@ -797,6 +797,7 @@ async function buildReportCenterDataset(params: {
     { metric: 'ไม่สแกน / ขาดสแกนเข้า-ออก', value: agg.kpi.missingOrNoScanCount, unit: 'รายการ' },
     { metric: 'อยู่ระหว่างปฏิบัติงาน / รอจับคู่', value: agg.kpi.inProgressOrPendingCount, unit: 'รายการ' },
     { metric: 'มาสายรวม', value: agg.kpi.lateOccurrences, unit: 'ครั้ง' },
+    { metric: 'บุคลากรที่มาสาย', value: agg.kpi.latePeople, unit: 'คน' },
     { metric: 'ขาดสแกนออกแต่มาสาย (ทับซ้อน)', value: agg.kpi.missingCheckoutLateCount, unit: 'รายการ' },
     { metric: 'นาทีสายรวม', value: agg.kpi.totalLateMinutes, unit: 'นาที' },
     { metric: 'ครบถ้วน (COMPLETE)', value: agg.kpi.completeCount, unit: 'รายการ' },

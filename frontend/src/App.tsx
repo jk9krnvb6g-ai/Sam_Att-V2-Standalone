@@ -115,6 +115,34 @@ function readRequestedDeepLinkView(): NavViewKey | null {
   return null;
 }
 
+function readRequestedDeepLinkTab(): string | null {
+  try {
+    if (typeof window === 'undefined') return null;
+    const params = new URLSearchParams(window.location.search);
+    const t = params.get('tab');
+    return t ? t.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function syncUrlQueryForView(view: NavViewKey, filter?: NavViewFilter) {
+  try {
+    if (typeof window === 'undefined') return;
+    if (isShiftSubmitPortalPath()) return;
+    const url = new URL(window.location.href);
+    url.searchParams.set('view', view);
+    if (filter?.tab) {
+      url.searchParams.set('tab', filter.tab);
+    } else {
+      url.searchParams.delete('tab');
+    }
+    window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+  } catch {
+    // ignore URL history error
+  }
+}
+
 function isShiftSubmitPortalPath(): boolean {
   try {
     if (typeof window === 'undefined') return false;
@@ -306,7 +334,18 @@ export function AppShell() {
           setIsPortalRoute(true);
         } else {
           setIsPortalRoute(false);
-          setActiveView('hrWorkCenter');
+          const deepView = readRequestedDeepLinkView();
+          const deepTab = readRequestedDeepLinkTab();
+          const safeView = resolveSafeNavView(deepView || 'hrWorkCenter', previewUser.role, {
+            canSubmitDepartmentShift: getCanSubmitDepartmentShift(previewUser),
+          });
+          setActiveView(safeView);
+          if (deepTab) {
+            setNavFilterState({ view: safeView, filter: { tab: deepTab, nonce: Date.now() } });
+          }
+          if (deepView) {
+            syncUrlQueryForView(safeView, deepTab ? { tab: deepTab } : undefined);
+          }
         }
         setInitializing(false);
         return;
@@ -324,11 +363,17 @@ export function AppShell() {
         }
         setUser(res.user);
         const deepView = readRequestedDeepLinkView();
-        setActiveView(
-          resolveSafeNavView(deepView || 'dashboard', res.user.role, {
-            canSubmitDepartmentShift: getCanSubmitDepartmentShift(res.user),
-          })
-        );
+        const deepTab = readRequestedDeepLinkTab();
+        const safeView = resolveSafeNavView(deepView || 'dashboard', res.user.role, {
+          canSubmitDepartmentShift: getCanSubmitDepartmentShift(res.user),
+        });
+        setActiveView(safeView);
+        if (deepTab) {
+          setNavFilterState({ view: safeView, filter: { tab: deepTab, nonce: Date.now() } });
+        }
+        if (deepView) {
+          syncUrlQueryForView(safeView, deepTab ? { tab: deepTab } : undefined);
+        }
       } catch {
         setStoredToken(null);
       } finally {
@@ -587,11 +632,17 @@ export function AppShell() {
     }
     setUser(loggedInUser);
     const deepView = readRequestedDeepLinkView();
-    setActiveView(
-      resolveSafeNavView(deepView || 'dashboard', loggedInUser.role, {
-        canSubmitDepartmentShift: getCanSubmitDepartmentShift(loggedInUser),
-      })
-    );
+    const deepTab = readRequestedDeepLinkTab();
+    const safeView = resolveSafeNavView(deepView || 'dashboard', loggedInUser.role, {
+      canSubmitDepartmentShift: getCanSubmitDepartmentShift(loggedInUser),
+    });
+    setActiveView(safeView);
+    if (deepTab) {
+      setNavFilterState({ view: safeView, filter: { tab: deepTab, nonce: Date.now() } });
+    }
+    if (deepView) {
+      syncUrlQueryForView(safeView, deepTab ? { tab: deepTab } : undefined);
+    }
   }
 
   const handleSelectView = useCallback(
@@ -609,6 +660,7 @@ export function AppShell() {
         setNavFilterState(null);
       }
       setActiveView(safeView);
+      syncUrlQueryForView(safeView, filter);
     },
     [user]
   );
@@ -699,7 +751,7 @@ export function AppShell() {
   const canSubmitDeptShift = getCanSubmitDepartmentShift(user);
   const activeFilterTab =
     navFilterState?.view === activeView ? navFilterState.filter.tab : undefined;
-  const breadcrumb = getNavBreadcrumb(activeView, activeFilterTab);
+  const breadcrumb = getNavBreadcrumb(activeView, activeFilterTab, user.role);
   const isStaffOrAdmin = user.role === 'ADMIN' || user.role === 'RESPONSIBLE_STAFF';
 
   const isHrRoute =
@@ -823,7 +875,10 @@ export function AppShell() {
 
         {/* Fluid Full-Width Main Content Viewport */}
         <main className="flex-1 w-full px-4 sm:px-6 lg:px-8 py-4 sm:py-5 pb-20 lg:pb-8 min-w-0">
-          <div key={`${activeView}-${mockVersion}-${activePreviewRoleKey}`} className="iw-fade-in w-full min-w-0">
+          <div
+            key={`${isSystemAdminRoute ? 'system-workspace' : isHrRoute ? 'hr-workspace' : activeView}-${mockVersion}-${activePreviewRoleKey}`}
+            className="iw-fade-in w-full min-w-0"
+          >
             <Suspense fallback={<WorkspaceLoadingFallback />}>
               {activeView === 'dashboard' && (
                 <DashboardView

@@ -758,54 +758,22 @@ export const TOP_NAV_GROUPS: TopNavGroup[] = [
     icon: Settings,
     items: [
       {
-        id: 'nav-scanners-config',
+        id: 'nav-system-workspace',
         key: 'scanners',
-        label: 'เครื่องสแกน (IP / Schedule / ตั้งเวลา)',
-        subLabel: 'เพิ่ม/แก้ไขเครื่องสแกน IP/Port ตั้งค่ารอบซิงก์อัตโนมัติ และตั้งเวลาเครื่อง',
-        roles: ['ADMIN'],
-        icon: Radio,
-      },
-      {
-        id: 'nav-system-settings',
-        key: 'systemHealth',
-        label: 'ตั้งค่า HOSOffice และระบบกลาง',
-        subLabel: 'การเชื่อมต่อฐานข้อมูล HOSOffice, Effective Date และคอนโซลระบบกลาง',
+        filterTab: 'scanners',
+        label: 'ศูนย์จัดการระบบ (ADMIN)',
+        subLabel:
+          'เครื่องสแกน HOSOffice และระบบกลาง ผู้ใช้งาน ระบบอัตโนมัติ Audit Logs และสำรอง/อัปเดต',
         roles: ['ADMIN'],
         icon: Settings,
-        filterTab: 'configuration',
-        matchViews: ['systemHealth'],
-      },
-      {
-        id: 'nav-admin-users',
-        key: 'adminUsers',
-        label: 'ผู้ใช้งานและสิทธิ์',
-        subLabel: 'จัดการบัญชีผู้ใช้ 3 ระดับ สิทธิ์ส่งตารางเวรหน่วยงาน และผูกชื่อบุคลากร',
-        roles: ['ADMIN'],
-        icon: UserCog,
-      },
-      {
-        id: 'nav-automation-center',
-        key: 'automation',
-        label: 'ระบบอัตโนมัติ (Automation)',
-        subLabel: 'Workflow Monitor คิวงาน กฎความปลอดภัย และประวัติการทำงานอัตโนมัติ',
-        roles: ['ADMIN'],
-        icon: Cpu,
-      },
-      {
-        id: 'nav-system-logs',
-        key: 'systemLogs',
-        label: 'บันทึกตรวจสอบ (Audit Logs)',
-        subLabel: 'บันทึกกิจกรรมและความปลอดภัยระบบทั้งหมด',
-        roles: ['ADMIN'],
-        icon: FileClock,
-      },
-      {
-        id: 'nav-system-maintenance',
-        key: 'deployment',
-        label: 'สำรอง กู้คืน และอัปเดต',
-        subLabel: 'สำรองข้อมูล กู้คืนข้อมูล ตรวจสอบสุขภาพระบบ และข้อมูลเวอร์ชัน',
-        roles: ['ADMIN'],
-        icon: Wrench,
+        matchViews: [
+          'scanners',
+          'systemHealth',
+          'adminUsers',
+          'automation',
+          'systemLogs',
+          'deployment',
+        ],
       },
     ],
   },
@@ -872,6 +840,18 @@ export function resolveActiveTopNavGroupId(
   }
   if (activeFilterTab && activeFilterTab.startsWith('0')) {
     return 'top_hr';
+  }
+  if (
+    role !== 'RESPONSIBLE_STAFF' &&
+    (activeFilterTab === 'scanners' ||
+      activeFilterTab === 'settings' ||
+      activeFilterTab === 'users' ||
+      activeFilterTab === 'auditLogs' ||
+      activeFilterTab === 'configuration' ||
+      activeFilterTab === 'topology' ||
+      activeFilterTab === 'console')
+  ) {
+    return 'top_system';
   }
   return null;
 }
@@ -946,13 +926,18 @@ export function resolveSafeNavView(
 
 export function getNavBreadcrumb(
   view: NavViewKey,
-  activeFilterTab?: string
+  activeFilterTab?: string,
+  role?: UserRole
 ): {
   groupTitle: string;
   itemLabel: string;
   subLabel: string;
 } {
-  if (view === 'hrWorkCenter' || HR_WORKSPACE_ROUTE_VIEWS.has(view)) {
+  if (
+    view === 'hrWorkCenter' ||
+    HR_WORKSPACE_ROUTE_VIEWS.has(view) ||
+    (view === 'scanners' && role === 'RESPONSIBLE_STAFF')
+  ) {
     const hrTabLabels: Record<string, { itemLabel: string; subLabel: string }> = {
       '01_personnel': {
         itemLabel: '01 — บุคลากร',
@@ -1000,6 +985,57 @@ export function getNavBreadcrumb(
     const meta = hrTabLabels[resolvedTabKey] || hrTabLabels['01_personnel'];
     return {
       groupTitle: 'งาน HR',
+      itemLabel: meta.itemLabel,
+      subLabel: meta.subLabel,
+    };
+  }
+  if (
+    (view === 'scanners' && role !== 'RESPONSIBLE_STAFF') ||
+    ADMIN_SYSTEM_ROUTE_VIEWS.has(view)
+  ) {
+    const systemTabLabels: Record<string, { itemLabel: string; subLabel: string }> = {
+      scanners: {
+        itemLabel: 'เครื่องสแกน (IP / Schedule / เวลา)',
+        subLabel: 'เพิ่ม/แก้ไขเครื่องสแกน IP/Port ตั้งค่ารอบซิงก์อัตโนมัติ และตั้งเวลาเครื่อง',
+      },
+      settings: {
+        itemLabel: 'HOSOffice และระบบกลาง',
+        subLabel: 'ตรวจสอบสุขภาพระบบ 2D Topology การเชื่อมต่อ HOSOffice และนโยบายระบบ',
+      },
+      users: {
+        itemLabel: 'ผู้ใช้งานและสิทธิ์',
+        subLabel: 'จัดการบัญชีผู้ใช้ 3 ระดับ สิทธิ์ส่งตารางเวรหน่วยงาน และผูกชื่อบุคลากร',
+      },
+      automation: {
+        itemLabel: 'ระบบอัตโนมัติ',
+        subLabel: 'Workflow Monitor คิวงาน กฎความปลอดภัย และประวัติการทำงานอัตโนมัติ',
+      },
+      auditLogs: {
+        itemLabel: 'Audit Logs',
+        subLabel: 'บันทึกกิจกรรมและความปลอดภัยระบบทั้งหมดแบบ Read-Only',
+      },
+      deployment: {
+        itemLabel: 'สำรอง กู้คืน และอัปเดต',
+        subLabel: 'สำรองข้อมูล กู้คืนข้อมูล ตรวจสอบสุขภาพระบบ และข้อมูลเวอร์ชัน',
+      },
+    };
+    const resolvedSystemTab =
+      activeFilterTab && systemTabLabels[activeFilterTab]
+        ? activeFilterTab
+        : view === 'scanners'
+          ? 'scanners'
+          : view === 'adminUsers'
+            ? 'users'
+            : view === 'automation'
+              ? 'automation'
+              : view === 'systemLogs'
+                ? 'auditLogs'
+                : view === 'deployment'
+                  ? 'deployment'
+                  : 'settings';
+    const meta = systemTabLabels[resolvedSystemTab] || systemTabLabels.scanners;
+    return {
+      groupTitle: 'จัดการระบบ',
       itemLabel: meta.itemLabel,
       subLabel: meta.subLabel,
     };
@@ -1564,9 +1600,14 @@ export function MobileNavDrawer({
                   const Icon = item.icon;
                   const isActive =
                     (item.key === activeView &&
-                      (!item.filterTab || item.filterTab === activeFilterTab)) ||
+                      (!item.filterTab ||
+                        item.filterTab === activeFilterTab ||
+                        item.id === 'nav-system-workspace')) ||
                     Boolean(item.matchViews?.includes(activeView));
-                  const badgeNum = notificationCounts?.[item.key] ?? 0;
+                  const badgeNum =
+                    item.id === 'nav-system-workspace'
+                      ? (notificationCounts?.scanners ?? 0) + (notificationCounts?.automation ?? 0)
+                      : (notificationCounts?.[item.key] ?? 0);
 
                   return (
                     <button
@@ -1597,7 +1638,7 @@ export function MobileNavDrawer({
                         </span>
                       )}
                       {user.role === 'ADMIN' &&
-                        item.key === 'deployment' &&
+                        (item.key === 'deployment' || item.matchViews?.includes('deployment')) &&
                         updateBadge?.hasUpdate && (
                           <span className="px-1.5 py-0.5 rounded text-[10.5px] font-bold bg-[var(--iw-primary)] text-white">
                             ใหม่

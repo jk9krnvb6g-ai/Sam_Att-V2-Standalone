@@ -48,6 +48,7 @@ import {
 } from './helpers/httpTestServer.ts';
 import {
   TOP_NAV_GROUPS,
+  getNavBreadcrumb,
   getVisibleTopNavGroups,
   resolveActiveTopNavGroupId,
   resolveSafeNavView,
@@ -57,6 +58,11 @@ import {
   resolveHrTabFromFilterOrView,
   resolveAttendanceSubTabFromView,
 } from '../../frontend/src/pages/HrWorkspaceView.tsx';
+import {
+  resolveSystemTabFromView,
+  resolveViewFromSystemTab,
+} from '../../frontend/src/pages/SystemManagementWorkspaceView.tsx';
+import { HELP_GUIDES } from '../../frontend/src/data/helpGuides.ts';
 
 const REPO_ROOT = path.resolve(process.cwd());
 
@@ -208,10 +214,15 @@ describe('MASTER UX/UI V1.3 & Department Shift Portal Addendum Suite', () => {
     // Role-aware active top nav resolution
     assert.equal(resolveActiveTopNavGroupId('scanners', undefined, 'RESPONSIBLE_STAFF'), 'top_hr');
     assert.equal(resolveActiveTopNavGroupId('scanners', undefined, 'ADMIN'), 'top_system');
+    assert.equal(resolveActiveTopNavGroupId('systemHealth', 'settings', 'ADMIN'), 'top_system');
+    assert.equal(resolveActiveTopNavGroupId('adminUsers', 'users', 'ADMIN'), 'top_system');
+    assert.equal(resolveActiveTopNavGroupId('automation', 'automation', 'ADMIN'), 'top_system');
+    assert.equal(resolveActiveTopNavGroupId('systemLogs', 'auditLogs', 'ADMIN'), 'top_system');
+    assert.equal(resolveActiveTopNavGroupId('deployment', 'deployment', 'ADMIN'), 'top_system');
     assert.equal(resolveActiveTopNavGroupId('hrWorkCenter', '05_hosoffice', 'RESPONSIBLE_STAFF'), 'top_hr');
   });
 
-  test('V1.3-02: Unified 7-Tab HR Workspace & ADMIN System Management contracts + Purple Enterprise compliance', () => {
+  test('V1.3-02: Unified 7-Tab HR Workspace & Simplified System Management (Default เครื่องสแกน) + Search/Help/DeepLink + Purple Enterprise compliance', () => {
     assert.equal(HR_WORKSPACE_TABS.length, 7);
     assert.deepEqual(
       HR_WORKSPACE_TABS.map((t) => t.key),
@@ -233,16 +244,82 @@ describe('MASTER UX/UI V1.3 & Department Shift Portal Addendum Suite', () => {
     assert.equal(resolveAttendanceSubTabFromView('rawScans'), 'RAW_SCANS');
     assert.equal(resolveAttendanceSubTabFromView('completeness'), 'COMPLETENESS');
 
+    // System Management Navigation Simplification: top_system has 1 direct item (no dropdown, no ChevronDown)
+    const topSystemGroup = TOP_NAV_GROUPS.find((g) => g.id === 'top_system');
+    assert.ok(topSystemGroup, 'top_system must exist');
+    assert.equal(topSystemGroup.items.length, 1, 'จัดการระบบ must have 1 direct workspace item (no dropdown)');
+    assert.equal(topSystemGroup.items[0].key, 'scanners');
+    assert.equal(topSystemGroup.items[0].filterTab, 'scanners');
+    assert.deepEqual(topSystemGroup.items[0].roles, ['ADMIN']);
+    assert.deepEqual(topSystemGroup.items[0].matchViews, [
+      'scanners',
+      'systemHealth',
+      'adminUsers',
+      'automation',
+      'systemLogs',
+      'deployment',
+    ]);
+
+    // Default tab is เครื่องสแกน (scanners), all 6 tabs + deep links + breadcrumbs preserved
+    assert.equal(resolveSystemTabFromView('scanners'), 'scanners');
+    assert.equal(resolveSystemTabFromView('dashboard'), 'scanners');
+    assert.equal(resolveSystemTabFromView('systemHealth'), 'settings');
+    assert.equal(resolveSystemTabFromView('adminUsers'), 'users');
+    assert.equal(resolveSystemTabFromView('automation'), 'automation');
+    assert.equal(resolveSystemTabFromView('systemLogs'), 'auditLogs');
+    assert.equal(resolveSystemTabFromView('deployment'), 'deployment');
+
+    assert.equal(resolveViewFromSystemTab('scanners'), 'scanners');
+    assert.equal(resolveViewFromSystemTab('settings'), 'systemHealth');
+    assert.equal(resolveViewFromSystemTab('users'), 'adminUsers');
+    assert.equal(resolveViewFromSystemTab('automation'), 'automation');
+    assert.equal(resolveViewFromSystemTab('auditLogs'), 'systemLogs');
+    assert.equal(resolveViewFromSystemTab('deployment'), 'deployment');
+
+    assert.equal(getNavBreadcrumb('scanners', 'scanners', 'ADMIN').groupTitle, 'จัดการระบบ');
+    assert.match(getNavBreadcrumb('scanners', 'scanners', 'ADMIN').itemLabel, /เครื่องสแกน/);
+    assert.equal(getNavBreadcrumb('systemHealth', 'settings', 'ADMIN').groupTitle, 'จัดการระบบ');
+    assert.equal(getNavBreadcrumb('adminUsers', 'users', 'ADMIN').groupTitle, 'จัดการระบบ');
+    assert.equal(getNavBreadcrumb('automation', 'automation', 'ADMIN').groupTitle, 'จัดการระบบ');
+    assert.equal(getNavBreadcrumb('systemLogs', 'auditLogs', 'ADMIN').groupTitle, 'จัดการระบบ');
+    assert.equal(getNavBreadcrumb('deployment', 'deployment', 'ADMIN').groupTitle, 'จัดการระบบ');
+    assert.equal(getNavBreadcrumb('scanners', undefined, 'RESPONSIBLE_STAFF').groupTitle, 'งาน HR');
+
     const topbarSrc = readRepoFile('frontend/src/components/layout/Topbar.tsx');
+    assert.match(topbarSrc, /const isMulti = group\.items\.length > 1/);
     assert.match(topbarSrc, /user\.role === 'ADMIN'[\s\S]{0,400}topbar-automation-btn|topbar-automation-btn[\s\S]{0,400}ADMIN/);
+    assert.match(topbarSrc, /matchViews\?\.includes\('deployment'\)/);
+
     const hrWsSrc = readRepoFile('frontend/src/pages/HrWorkspaceView.tsx');
     assert.match(hrWsSrc, /accessScope="operational"/);
     assert.doesNotMatch(hrWsSrc, /\.scrollIntoView\s*\(/);
 
     const sysWsSrc = readRepoFile('frontend/src/pages/SystemManagementWorkspaceView.tsx');
+    assert.match(sysWsSrc, /initialTab = 'scanners'/);
     assert.match(sysWsSrc, /accessScope="admin_config"/);
     assert.match(sysWsSrc, /user\.role !== 'ADMIN'/);
+    assert.match(sysWsSrc, /onNavigate\(resolveViewFromSystemTab\(tab\.key\)/);
+    for (const tabKey of ['scanners', 'settings', 'users', 'automation', 'auditLogs', 'deployment']) {
+      assert.ok(sysWsSrc.includes(`key: '${tabKey}'`), `Missing System tab ${tabKey}`);
+    }
     assert.doesNotMatch(sysWsSrc, /\.scrollIntoView\s*\(/);
+
+    // Global Search & Contextual Help preserve all 6 System Management tabs for ADMIN only
+    const searchSrc = readRepoFile('frontend/src/components/layout/GlobalSearchModal.tsx');
+    assert.match(searchSrc, /if \(userRole === 'ADMIN'\)/);
+    for (const tabId of ['scanners', 'settings', 'users', 'automation', 'auditLogs', 'deployment']) {
+      assert.ok(searchSrc.includes(`tab: '${tabId}'`), `Global Search missing ADMIN system tab ${tabId}`);
+    }
+    for (const guideKey of ['scanners', 'systemHealth', 'adminUsers', 'automation', 'systemLogs', 'deployment'] as const) {
+      assert.ok(HELP_GUIDES[guideKey], `HELP_GUIDES missing ${guideKey}`);
+    }
+
+    // App.tsx syncs ?view= & ?tab= deep links & keeps system-workspace mounted on tab switches
+    const appSrc = readRepoFile('frontend/src/App.tsx');
+    assert.match(appSrc, /readRequestedDeepLinkView/);
+    assert.match(appSrc, /readRequestedDeepLinkTab/);
+    assert.match(appSrc, /syncUrlQueryForView/);
+    assert.match(appSrc, /isSystemAdminRoute \? 'system-workspace'/);
 
     const kitSrc = readRepoFile('frontend/src/components/workspace/IntelligentWorkspaceKit.tsx');
     assert.match(kitSrc, /hideNetworkAddress\?: boolean/);
@@ -331,29 +408,45 @@ describe('MASTER UX/UI V1.3 & Department Shift Portal Addendum Suite', () => {
       assert.equal(timeHr.data.devices[0].devicePort, undefined);
     }
 
-    // 4. HR blocked from ADMIN configuration & governance endpoints (403)
-    const hrBlocked = await Promise.all([
-      apiCall('/api/Sam_Att/scanners', {
-        method: 'POST',
-        token: staffToken,
-        body: { machineNo: 99, deviceName: 'Test', ipAddress: '127.0.0.1', devicePort: 4370 },
-      }),
-      apiCall('/api/Sam_Att/scanners/1', {
-        method: 'PUT',
-        token: staffToken,
-        body: { deviceName: 'Hacked' },
-      }),
-      apiCall('/api/Sam_Att/users', { token: staffToken }),
-      apiCall('/api/Sam_Att/system-logs', { token: staffToken }),
-      apiCall('/api/Sam_Att/attendance/system-effective-date', {
-        method: 'PUT',
-        token: staffToken,
-        body: { systemEffectiveDate: '2026-01-01' },
-      }),
-    ]);
-    for (const res of hrBlocked) {
-      assert.equal(res.status, 403, `Expected 403 for HR on ADMIN endpoint, got ${res.status}`);
+    // 4. HR and GENERAL_USER blocked from ADMIN System Management endpoints (403 across all 6 categories)
+    const adminOnlyRequests = [
+      { path: '/api/Sam_Att/scanners', method: 'POST', body: { machineNo: 99, deviceName: 'Test', ipAddress: '127.0.0.1', devicePort: 4370 } },
+      { path: '/api/Sam_Att/scanners/1', method: 'PUT', body: { deviceName: 'Hacked' } },
+      { path: '/api/Sam_Att/scanners/1/enabled', method: 'PATCH', body: { isEnabled: false } },
+      { path: '/api/Sam_Att/scanners/scheduler/config', method: 'PUT', body: { autoSyncEnabled: false } },
+      { path: '/api/Sam_Att/scanners/time/sync-all', method: 'POST', body: {} },
+      { path: '/api/Sam_Att/scanners/1/time/sync', method: 'POST', body: {} },
+      { path: '/api/Sam_Att/system/health-center', method: 'GET' },
+      { path: '/api/Sam_Att/management/overview', method: 'GET' },
+      { path: '/api/Sam_Att/settings/connections', method: 'GET' },
+      { path: '/api/Sam_Att/attendance/system-effective-date', method: 'PUT', body: { systemEffectiveDate: '2026-01-01' } },
+      { path: '/api/Sam_Att/users', method: 'GET' },
+      { path: '/api/Sam_Att/automation/control/pause', method: 'POST', body: { reason: 'unauthorized' } },
+      { path: '/api/Sam_Att/automation/rules/SCANNER_AUTO_SYNC', method: 'PUT', body: { enabled: false } },
+      { path: '/api/Sam_Att/system-logs', method: 'GET' },
+      { path: '/api/Sam_Att/deployment/status', method: 'GET' },
+      { path: '/api/Sam_Att/deployment/update-notification', method: 'GET' },
+    ];
+    for (const reqSpec of adminOnlyRequests) {
+      const [hrRes, stdRes] = await Promise.all([
+        apiCall(reqSpec.path, { method: reqSpec.method, token: staffToken, body: reqSpec.body }),
+        apiCall(reqSpec.path, { method: reqSpec.method, token: userToken, body: reqSpec.body }),
+      ]);
+      assert.equal(hrRes.status, 403, `Expected 403 for HR on ADMIN endpoint ${reqSpec.method} ${reqSpec.path}, got ${hrRes.status}`);
+      assert.equal(stdRes.status, 403, `Expected 403 for GENERAL_USER on ADMIN endpoint ${reqSpec.method} ${reqSpec.path}, got ${stdRes.status}`);
     }
+
+    // 4b. Preserve HR operational endpoints inside HrWorkspaceView (scanner pull, personnel sync, HOSOffice preview/push)
+    const [hrSyncRuns, hrPersonnelSync, hrHosPreview, userScannersRes] = await Promise.all([
+      apiCall('/api/Sam_Att/sync-runs', { token: staffToken }),
+      apiCall('/api/Sam_Att/personnel/sync', { method: 'POST', token: staffToken, body: {} }),
+      apiCall('/api/Sam_Att/hosoffice/push/preview', { method: 'POST', token: staffToken, body: { periodYm: '2026-08' } }),
+      apiCall('/api/Sam_Att/scanners', { token: userToken }),
+    ]);
+    assert.equal(hrSyncRuns.status, 200, 'HR must retain scanner sync-runs operational read');
+    assert.notEqual(hrPersonnelSync.status, 403, 'HR must retain HOSOffice personnel sync trigger');
+    assert.notEqual(hrHosPreview.status, 403, 'HR must retain HOSOffice push preview access');
+    assert.equal(userScannersRes.status, 403, 'GENERAL_USER must still be blocked from /scanners');
 
     // 5. Shift Portal backend eligibility enforcement
     const [ineligibleStatus, eligibleStatus] = await Promise.all([

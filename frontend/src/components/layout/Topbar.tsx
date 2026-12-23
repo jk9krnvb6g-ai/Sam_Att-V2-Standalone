@@ -733,12 +733,17 @@ export function Topbar({
             const isMulti = group.items.length > 1;
             const isOpen = isMulti && openDropdownGroupId === group.id;
             const groupAlertCount = group.items.reduce(
-              (sum, item) => sum + (notificationCounts?.[item.key] ?? 0),
+              (sum, item) =>
+                sum +
+                (notificationCounts?.[item.key] ?? 0) +
+                (item.id === 'nav-system-workspace' ? (notificationCounts?.automation ?? 0) : 0),
               0
             );
             const hasAdminUpdate =
               user.role === 'ADMIN' &&
-              group.items.some((item) => item.key === 'deployment') &&
+              group.items.some(
+                (item) => item.key === 'deployment' || item.matchViews?.includes('deployment')
+              ) &&
               Boolean(updateBadge?.hasUpdate);
 
             return (
