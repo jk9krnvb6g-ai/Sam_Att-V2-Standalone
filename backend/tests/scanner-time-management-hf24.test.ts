@@ -1044,13 +1044,13 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
     assert.equal(verifyPeHeader32BitX86(timeExePath), true, 'HF24-38: ScannerTimeCli.exe must be 32-bit x86 PE (0x014c)');
     assert.equal(verifyPeHeader32BitX86(fkDllPath), true, 'HF24-38: FK623Attend.dll must be 32-bit x86 PE (0x014c)');
 
-    // HF24-39: Database migrations remain strictly 001..007 (no 008 migration added)
+    // HF24-39: Database migrations remain strictly 001..008
     const migFiles = fs
       .readdirSync(path.resolve(process.cwd(), 'database', 'migrations'))
       .filter((f) => f.endsWith('.sql'))
       .sort();
-    assert.equal(migFiles.length, 7, 'HF24-39: Must have exactly 7 SQL migration files (001..007)');
-    assert.equal(migFiles[6], '007_smart_shift_and_holiday_management.sql', 'HF24-39: Latest migration must be 007');
+    assert.equal(migFiles.length, 8, 'HF24-39: Must have exactly 8 SQL migration files (001..008)');
+    assert.equal(migFiles[7], '008_department_shift_submissions.sql', 'HF24-39: Latest migration must be 008');
 
     // HF24-40: 6-field raw scan contract validation remains 100% preserved
     const validEvent = validateSixFieldEvent({
@@ -1939,16 +1939,22 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
     const realMigDir = path.resolve(repoRoot, 'database', 'migrations');
     const mig007Path = path.join(realMigDir, '007_smart_shift_and_holiday_management.sql');
 
-    // HF2431-17: migration scanner detects real SQL files 001..007 instead of hardcoded 7
+    // HF2431-17: migration scanner detects real SQL files 001..008 and verifies rollback to HF23 (007)
+    const tmpHf23TargetDir = path.join(TMP_ROOT, 'hf2431_hf23_db_target');
+    const tmpHf23MigDir = path.join(tmpHf23TargetDir, 'database', 'migrations');
+    fs.mkdirSync(tmpHf23MigDir, { recursive: true });
+    for (const f of fs.readdirSync(realMigDir).filter((x) => x.endsWith('.sql') && !x.startsWith('008_'))) {
+      fs.copyFileSync(path.join(realMigDir, f), path.join(tmpHf23MigDir, f));
+    }
     const dbCompatHf23 = verifyRollbackDatabaseCompatibility({
       activeAppDir: repoRoot,
-      targetSnapshotAppDir: repoRoot,
+      targetSnapshotAppDir: tmpHf23TargetDir,
       targetReleaseId: 'sam-att-2.1.15-hf23',
       targetCommitSha: '8b7eebea6017c72a85c2b6d4c9a9d8e20159502d',
     });
-    assert.equal(dbCompatHf23.compatible, true, 'HF2431-17: Rollback from 007 to HF23 (007) must be compatible');
-    assert.equal(dbCompatHf23.currentMigrationCount, 7, 'HF2431-17: Must scan 7 actual migration files');
-    assert.equal(dbCompatHf23.currentMaxMigration, '007', 'HF2431-17: Current max migration must be 007');
+    assert.equal(dbCompatHf23.compatible, true, 'HF2431-17: Rollback from 008 to HF23 (007) must be compatible');
+    assert.equal(dbCompatHf23.currentMigrationCount, 8, 'HF2431-17: Must scan 8 actual migration files');
+    assert.equal(dbCompatHf23.currentMaxMigration, '008', 'HF2431-17: Current max migration must be 008');
     assert.equal(dbCompatHf23.requiredSchemaFloor, '007', 'HF2431-17: HF23 requiredSchemaFloor must be 007');
 
     // HF2431-18: migration 007 static DDL analyzer confirms only additive tables and nullable/defaulted columns on hospital_holidays
@@ -2042,7 +2048,7 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
     const tmpHf20TargetDir = path.join(TMP_ROOT, 'hf2431_hf20_db_target');
     const tmpHf20MigDir = path.join(tmpHf20TargetDir, 'database', 'migrations');
     fs.mkdirSync(tmpHf20MigDir, { recursive: true });
-    for (const f of fs.readdirSync(realMigDir).filter((x) => x.endsWith('.sql') && !x.startsWith('007_'))) {
+    for (const f of fs.readdirSync(realMigDir).filter((x) => x.endsWith('.sql') && !x.startsWith('007_') && !x.startsWith('008_'))) {
       fs.copyFileSync(path.join(realMigDir, f), path.join(tmpHf20MigDir, f));
     }
     const dbCompatHf20 = verifyRollbackDatabaseCompatibility({

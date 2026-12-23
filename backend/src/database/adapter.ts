@@ -1731,6 +1731,8 @@ export async function ensureBaselineSystemCatalog(
       'ALTER TABLE hospital_holidays ADD COLUMN approved_by VARCHAR(64) NULL',
       'ALTER TABLE hospital_holidays ADD COLUMN approved_at DATETIME NULL',
       'ALTER TABLE hospital_holidays ADD COLUMN source_hash VARCHAR(64) NULL',
+      // Migration 008 additive column (Granular Department Shift Submission RBAC)
+      'ALTER TABLE users ADD COLUMN can_submit_department_shift TINYINT(1) NOT NULL DEFAULT 0',
     ];
     const tableColumnsCache = new Map<string, Map<string, LiveColumnMetadata>>();
     for (const alterSql of additiveAlterStatements) {
@@ -2015,6 +2017,112 @@ export async function ensureBaselineSystemCatalog(
         triggered_by VARCHAR(64) NOT NULL DEFAULT 'system',
         created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
         INDEX idx_hsr_created (created_at)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+    await dbExecute(`
+      CREATE TABLE IF NOT EXISTS departments (
+        department_code VARCHAR(64) NOT NULL PRIMARY KEY,
+        department_name VARCHAR(150) NOT NULL,
+        source VARCHAR(32) NOT NULL DEFAULT 'HOSOFFICE_SYNC',
+        is_active TINYINT(1) NOT NULL DEFAULT 1,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        INDEX idx_departments_active_name (is_active, department_name)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+    await dbExecute(`
+      CREATE TABLE IF NOT EXISTS shift_submission_batches (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        period_ym VARCHAR(7) NOT NULL,
+        department_code VARCHAR(64) NOT NULL,
+        department_name VARCHAR(150) NOT NULL,
+        revision_no INT NOT NULL DEFAULT 1,
+        active_submission_slot VARCHAR(32) NULL,
+        idempotency_key VARCHAR(128) NULL,
+        submitted_by_user_id INT NULL,
+        submitted_by_person_id VARCHAR(64) NULL,
+        submitted_by_username VARCHAR(64) NOT NULL,
+        file_name VARCHAR(255) NOT NULL,
+        file_sha256 VARCHAR(64) NOT NULL,
+        file_size_bytes INT NOT NULL DEFAULT 0,
+        status VARCHAR(32) NOT NULL,
+        processing_status VARCHAR(32) NOT NULL,
+        conflict_policy VARCHAR(32) NOT NULL DEFAULT 'REPLACE_DATE',
+        total_rows INT NOT NULL DEFAULT 0,
+        valid_rows INT NOT NULL DEFAULT 0,
+        invalid_rows INT NOT NULL DEFAULT 0,
+        new_shifts_count INT NOT NULL DEFAULT 0,
+        replaced_shifts_count INT NOT NULL DEFAULT 0,
+        unchanged_count INT NOT NULL DEFAULT 0,
+        protected_count INT NOT NULL DEFAULT 0,
+        issue_summary_json TEXT NULL,
+        processed_at DATETIME NULL,
+        submitted_at DATETIME NULL,
+        confirmed_at DATETIME NULL,
+        confirmed_by VARCHAR(64) NULL,
+        hr_batch_run_id INT NULL,
+        superseded_by_id INT NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_ssb_dept_rev (period_ym, department_code, revision_no),
+        UNIQUE KEY uq_ssb_active_slot (period_ym, department_code, active_submission_slot),
+        UNIQUE KEY uq_ssb_idempotency (idempotency_key),
+        INDEX idx_ssb_period_status (period_ym, status, processing_status),
+        INDEX idx_ssb_dept_period (department_code, period_ym, created_at)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+    await dbExecute(`
+      CREATE TABLE IF NOT EXISTS shift_submission_items (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        batch_id INT NOT NULL,
+        row_number INT NOT NULL,
+        person_id VARCHAR(64) NOT NULL,
+        full_name VARCHAR(200) NULL,
+        department_code VARCHAR(64) NULL,
+        work_date VARCHAR(64) NOT NULL,
+        shift_code VARCHAR(32) NOT NULL,
+        shift_id INT NULL,
+        shift_name VARCHAR(120) NULL,
+        start_time VARCHAR(5) NULL,
+        end_time VARCHAR(5) NULL,
+        note VARCHAR(255) NULL,
+        is_clear_day_off TINYINT(1) NOT NULL DEFAULT 0,
+        valid TINYINT(1) NOT NULL DEFAULT 0,
+        status VARCHAR(32) NOT NULL,
+        error_code VARCHAR(64) NULL,
+        error_message VARCHAR(500) NULL,
+        conflict_action VARCHAR(32) NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        INDEX idx_ssi_batch_valid (batch_id, valid, row_number),
+        INDEX idx_ssi_person_date (person_id, work_date),
+        CONSTRAINT fk_ssi_batch FOREIGN KEY (batch_id) REFERENCES shift_submission_batches(id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+    await dbExecute(`
+      CREATE TABLE IF NOT EXISTS hr_shift_batch_runs (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        period_ym VARCHAR(7) NOT NULL,
+        action_type VARCHAR(32) NOT NULL,
+        idempotency_key VARCHAR(128) NULL,
+        conflict_policy VARCHAR(32) NOT NULL DEFAULT 'REPLACE_DATE',
+        status VARCHAR(32) NOT NULL,
+        manifest_json TEXT NULL,
+        summary_json TEXT NULL,
+        departments_total INT NOT NULL DEFAULT 0,
+        departments_ready INT NOT NULL DEFAULT 0,
+        departments_not_submitted INT NOT NULL DEFAULT 0,
+        departments_issue INT NOT NULL DEFAULT 0,
+        departments_confirmed INT NOT NULL DEFAULT 0,
+        new_shifts_count INT NOT NULL DEFAULT 0,
+        replaced_shifts_count INT NOT NULL DEFAULT 0,
+        unchanged_count INT NOT NULL DEFAULT 0,
+        protected_count INT NOT NULL DEFAULT 0,
+        issue_count INT NOT NULL DEFAULT 0,
+        triggered_by VARCHAR(64) NOT NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        confirmed_at DATETIME NULL,
+        UNIQUE KEY uq_hsbr_idempotency (idempotency_key),
+        INDEX idx_hsbr_period_created (period_ym, created_at)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     `);
   }
@@ -2504,6 +2612,19 @@ export async function seedDemoSyntheticData(): Promise<{
         [p.person_id, p.fingle_id]
       );
     }
+
+    if (p.department_code) {
+      try {
+        await dbExecute(
+          `INSERT IGNORE INTO departments (
+            department_code, department_name, source, is_active
+          ) VALUES (?, ?, 'DEMO_SEED', 1)`,
+          [p.department_code, p.department_name]
+        );
+      } catch {
+        // ปลอดภัยกรณีฐานข้อมูลทดสอบยังไม่ได้รัน Migration 008
+      }
+    }
   }
 
   const accounts = [
@@ -2963,6 +3084,10 @@ export const REQUIRED_PRODUCTION_TABLES = [
   'push_history',
   'deployment_history',
   'audit_logs',
+  'departments',
+  'shift_submission_batches',
+  'shift_submission_items',
+  'hr_shift_batch_runs',
 ] as const;
 
 export const OPTIONAL_INTEGRATION_TABLES = ['fingle_scan'] as const;
@@ -2976,7 +3101,14 @@ export const REQUIRED_PRODUCTION_COLUMNS: Array<{ table: string; column: string 
   { table: 'users', column: 'role' },
   { table: 'users', column: 'must_change_password' },
   { table: 'users', column: 'password_updated_at' },
+  { table: 'users', column: 'can_submit_department_shift' },
   { table: 'users', column: 'is_active' },
+  { table: 'departments', column: 'department_code' },
+  { table: 'departments', column: 'department_name' },
+  { table: 'shift_submission_batches', column: 'period_ym' },
+  { table: 'shift_submission_batches', column: 'department_code' },
+  { table: 'shift_submission_items', column: 'batch_id' },
+  { table: 'hr_shift_batch_runs', column: 'period_ym' },
   { table: 'personnel', column: 'person_id' },
   { table: 'personnel', column: 'fingle_id' },
   { table: 'personnel', column: 'personnel_type_code' },

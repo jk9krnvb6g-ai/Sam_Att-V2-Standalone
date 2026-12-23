@@ -1615,13 +1615,28 @@ scannersRouter.get(
   requireRoles('ADMIN', 'RESPONSIBLE_STAFF'),
   async (req, res, next) => {
     try {
-      const devices = await dbQuery('SELECT * FROM scanner_devices ORDER BY machine_no ASC');
-      const schedules = await dbQuery('SELECT * FROM sync_schedules ORDER BY cron_time ASC');
+      const rawDevices = await dbQuery('SELECT * FROM scanner_devices ORDER BY machine_no ASC');
+      const isAdmin = req.user!.role === 'ADMIN';
+      const devices = isAdmin
+        ? rawDevices
+        : rawDevices.map((d: any) => ({
+            id: d.id,
+            machine_no: d.machine_no,
+            device_name: d.device_name,
+            location_name: d.location_name,
+            is_enabled: d.is_enabled,
+            last_sync_status: d.last_sync_status,
+            last_success_at: d.last_success_at,
+            created_at: d.created_at,
+            updated_at: d.updated_at,
+          }));
+      const schedules = isAdmin
+        ? await dbQuery('SELECT * FROM sync_schedules ORDER BY cron_time ASC')
+        : [];
       const syncRuns = await dbQuery('SELECT * FROM sync_runs ORDER BY id DESC LIMIT 25');
       const cfg = loadConfig();
       const isScannerSyncCli = /ScannerSyncCli\.exe$/i.test(cfg.scanner.readerExePath);
       const staffWindow = getResponsibleStaffMonthWindow();
-      const isAdmin = req.user!.role === 'ADMIN';
 
       await refreshScannerAutoSyncConfigFromDb();
 
@@ -1632,7 +1647,7 @@ scannersRouter.get(
         schedulerStatus: getScannerSchedulerStatus(),
         exeContractStatus: {
           syncEnabled: cfg.scanner.syncEnabled,
-          readerExePath: cfg.scanner.readerExePath,
+          readerExePath: isAdmin ? cfg.scanner.readerExePath : undefined,
           exeBinaryPresent: fs.existsSync(cfg.scanner.readerExePath),
           contractFields: ['machineNo', 'enrollNumber', 'scanDateTime', 'verifyMode', 'inOutMode', 'workCode'],
         },
@@ -2746,6 +2761,7 @@ async function requireScannerTokenOrStaffAuth(req: Request, res: Response, next:
       role: 'ADMIN',
       approvedPersonId: null,
       mustChangePassword: false,
+      canSubmitDepartmentShift: false,
       jti: 'scanner-token-auth',
       exp: Math.floor(Date.now() / 1000) + 300,
     };
@@ -3171,6 +3187,39 @@ scannersRouter.get(
   }
 );
 
+function redactScannerTimeDataForRole(payload: any, role: string) {
+  if (role === 'ADMIN' || !payload || typeof payload !== 'object') {
+    return payload;
+  }
+  const redactDevice = (d: any) => {
+    if (!d || typeof d !== 'object') return d;
+    const { ipAddress: _ip, devicePort: _port, ...safe } = d;
+    return safe;
+  };
+  return {
+    ...payload,
+    cliExecutablePath: undefined,
+    devices: Array.isArray(payload.devices) ? payload.devices.map(redactDevice) : payload.devices,
+    results: Array.isArray(payload.results)
+      ? payload.results.map((r: any) => ({
+          ...r,
+          ipAddress: undefined,
+          snapshot: r?.snapshot ? redactDevice(r.snapshot) : r?.snapshot,
+        }))
+      : payload.results,
+    snapshot: payload.snapshot ? redactDevice(payload.snapshot) : payload.snapshot,
+    history: Array.isArray(payload.history)
+      ? payload.history.map((h: any) => ({
+          ...h,
+          detail:
+            h?.detail && typeof h.detail === 'object'
+              ? { ...h.detail, ipAddress: undefined, devicePort: undefined }
+              : h?.detail,
+        }))
+      : payload.history,
+  };
+}
+
 scannersRouter.get(
   '/scanners/time/status',
   requireAuth,
@@ -3179,7 +3228,7 @@ scannersRouter.get(
     try {
       const overview = await getScannerTimeManagementOverview();
       res.json({
-        ...overview,
+        ...redactScannerTimeDataForRole(overview, req.user!.role),
         requestId: req.requestId,
       });
     } catch (err) {
@@ -3214,7 +3263,7 @@ scannersRouter.post(
       });
 
       res.json({
-        ...result,
+        ...redactScannerTimeDataForRole(result, req.user!.role),
         requestId: req.requestId,
       });
     } catch (err) {
@@ -3251,7 +3300,7 @@ scannersRouter.post(
       });
 
       res.json({
-        ...result,
+        ...redactScannerTimeDataForRole(result, req.user!.role),
         requestId: req.requestId,
       });
     } catch (err) {

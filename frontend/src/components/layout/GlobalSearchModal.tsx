@@ -10,7 +10,8 @@ import {
   Moon,
   HelpCircle,
 } from 'lucide-react';
-import { SIDEBAR_GROUPS, type NavViewKey } from './Sidebar.tsx';
+import { getVisibleTopNavGroups, type NavViewKey } from './Sidebar.tsx';
+import type { NavViewFilter } from '../common/SharedComponents.tsx';
 import type { UserRole } from '../../services/api.ts';
 
 interface SearchEntry {
@@ -26,6 +27,7 @@ export function GlobalSearchModal({
   open,
   onClose,
   userRole,
+  canSubmitDepartmentShift = false,
   onNavigate,
   onOpenSystemHelp,
   onToggleTheme,
@@ -34,7 +36,8 @@ export function GlobalSearchModal({
   open: boolean;
   onClose: () => void;
   userRole: UserRole;
-  onNavigate: (view: NavViewKey) => void;
+  canSubmitDepartmentShift?: boolean;
+  onNavigate: (view: NavViewKey, filter?: NavViewFilter) => void;
   onOpenSystemHelp?: () => void;
   onToggleTheme?: () => void;
   isDark?: boolean;
@@ -45,17 +48,17 @@ export function GlobalSearchModal({
 
   const entries = useMemo<SearchEntry[]>(() => {
     const list: SearchEntry[] = [];
-    for (const group of SIDEBAR_GROUPS) {
+    const visibleGroups = getVisibleTopNavGroups(userRole, { canSubmitDepartmentShift });
+    for (const group of visibleGroups) {
       for (const item of group.items) {
-        if (!item.roles.includes(userRole)) continue;
         list.push({
-          id: `nav-${item.key}`,
+          id: item.id,
           label: item.label,
           subLabel: item.subLabel,
           category: group.title,
-          keywords: [item.key, item.label, item.subLabel, group.title],
+          keywords: [item.key, item.label, item.subLabel, group.title, item.filterTab || ''].filter(Boolean),
           action: () => {
-            onNavigate(item.key);
+            onNavigate(item.key, item.filterTab ? { tab: item.filterTab } : undefined);
             onClose();
           },
         });
@@ -63,17 +66,28 @@ export function GlobalSearchModal({
     }
 
     if (userRole === 'ADMIN' || userRole === 'RESPONSIBLE_STAFF') {
-      list.push({
-        id: 'nav-automation',
-        label: 'ศูนย์ควบคุมระบบอัตโนมัติ (Automation Center)',
-        subLabel: 'ดูคิวงาน ประวัติการรัน กฎอัตโนมัติ และการตรวจสอบความปลอดภัย',
-        category: 'ระบบอัตโนมัติ',
-        keywords: ['automation', 'jobs', 'queue', 'scheduler', 'อัตโนมัติ', 'คิวงาน'],
-        action: () => {
-          onNavigate('automation');
-          onClose();
-        },
-      });
+      const hrTabs: Array<{ tab: string; label: string; subLabel: string; keywords: string[] }> = [
+        { tab: '01_personnel', label: '01 — บุคลากร (HR)', subLabel: 'ทะเบียนบุคลากร HOSOffice และรหัสสแกนนิ้ว', keywords: ['personnel', 'บุคลากร', 'fingle'] },
+        { tab: '02_shifts', label: '02 — ตารางเวร (HR)', subLabel: 'รับส่งข้อมูลตารางเวรหน่วยงาน แม่แบบกะ และวันหยุด', keywords: ['shifts', 'ตารางเวร', 'วันหยุด'] },
+        { tab: '03_attendance', label: '03 — ข้อมูลลงเวลา (HR)', subLabel: 'ดึงสแกน ข้อมูลสแกน RAW และตรวจความครบถ้วน', keywords: ['attendance', 'raw', 'สแกน', 'ลงเวลา'] },
+        { tab: '04_review', label: '04 — ตรวจสอบและรับรอง (HR)', subLabel: 'คิวงานรายวันและรับรองเวลาปฏิบัติงาน', keywords: ['review', 'รับรอง', 'ตรวจสอบ'] },
+        { tab: '05_hosoffice', label: '05 — HOSOffice (HR)', subLabel: 'จำลอง Dry-Run และส่งข้อมูลกลับ HOSOffice', keywords: ['hosoffice', 'push', 'ส่งข้อมูล'] },
+        { tab: '06_closing', label: '06 — ปิดรอบรายเดือน (HR)', subLabel: 'ตรวจสอบความพร้อมและปิดรอบบัญชีเวลา', keywords: ['closing', 'ปิดรอบ', 'ล็อกงวด'] },
+        { tab: '07_reports', label: '07 — รายงาน (HR)', subLabel: 'รายงานมาตรฐาน 11 ประเภท ส่งออก Excel/CSV/PDF', keywords: ['reports', 'รายงาน', 'มาสาย', 'excel', 'pdf'] },
+      ];
+      for (const h of hrTabs) {
+        list.push({
+          id: `hr-tab-${h.tab}`,
+          label: h.label,
+          subLabel: h.subLabel,
+          category: 'งาน HR (Workspace)',
+          keywords: ['hr', 'งาน hr', ...h.keywords],
+          action: () => {
+            onNavigate('hrWorkCenter', { tab: h.tab });
+            onClose();
+          },
+        });
+      }
     }
 
     if (onOpenSystemHelp) {
@@ -105,7 +119,7 @@ export function GlobalSearchModal({
     }
 
     return list;
-  }, [userRole, onNavigate, onOpenSystemHelp, onClose, onToggleTheme, isDark]);
+  }, [userRole, canSubmitDepartmentShift, onNavigate, onOpenSystemHelp, onClose, onToggleTheme, isDark]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

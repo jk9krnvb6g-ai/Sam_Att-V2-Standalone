@@ -129,7 +129,24 @@ function createZipArchive(entries: Array<{ name: string; content: Buffer }>): Bu
   return Buffer.concat([...localFileParts, centralDirBuf, eocd]);
 }
 
-export function readZipArchiveEntries(zipBuffer: Buffer): Map<string, Buffer> {
+export const MAX_XLSX_ZIP_BYTES = 5 * 1024 * 1024;
+export const MAX_XLSX_ZIP_ENTRIES = 250;
+export const MAX_XLSX_ENTRY_UNCOMPRESSED_BYTES = 10 * 1024 * 1024;
+export const MAX_XLSX_TOTAL_UNCOMPRESSED_BYTES = 25 * 1024 * 1024;
+export const MAX_XLSX_PARSED_ROWS = 10000;
+
+export function readZipArchiveEntries(
+  zipBuffer: Buffer,
+  options?: { maxZipBytes?: number; maxEntries?: number; maxTotalUncompressedBytes?: number }
+): Map<string, Buffer> {
+  const maxZipBytes = options?.maxZipBytes ?? MAX_XLSX_ZIP_BYTES;
+  const maxEntries = options?.maxEntries ?? MAX_XLSX_ZIP_ENTRIES;
+  const maxTotalUncompressed = options?.maxTotalUncompressedBytes ?? MAX_XLSX_TOTAL_UNCOMPRESSED_BYTES;
+
+  if (zipBuffer.byteLength > maxZipBytes) {
+    throw new Error(`FILE_TOO_LARGE: ขนาดไฟล์ .xlsx ต้องไม่เกิน ${Math.round(maxZipBytes / (1024 * 1024))} MB`);
+  }
+
   const entries = new Map<string, Buffer>();
   if (zipBuffer.length < 22 || zipBuffer.readUInt32LE(0) !== 0x04034b50) {
     throw new Error('INVALID_XLSX_ZIP_FORMAT: ไฟล์ที่อัปโหลดไม่ใช่ไฟล์ Excel (.xlsx) ที่ถูกต้อง');
@@ -149,15 +166,24 @@ export function readZipArchiveEntries(zipBuffer: Buffer): Map<string, Buffer> {
   }
 
   const totalEntries = zipBuffer.readUInt16LE(eocdOffset + 10);
+  if (totalEntries > maxEntries) {
+    throw new Error(`XLSX_TOO_MANY_ENTRIES: ไฟล์ .xlsx มีองค์ประกอบภายในมากเกินไป (${totalEntries} > ${maxEntries})`);
+  }
   const centralDirOffset = zipBuffer.readUInt32LE(eocdOffset + 16);
+  if (centralDirOffset >= zipBuffer.length) {
+    throw new Error('INVALID_XLSX_CENTRAL_DIR: โครงสร้างสารบัญไฟล์ .xlsx ไม่ถูกต้อง');
+  }
 
   let ptr = centralDirOffset;
+  let totalUncompressedBytes = 0;
+
   for (let i = 0; i < totalEntries; i++) {
     if (ptr + 46 > zipBuffer.length || zipBuffer.readUInt32LE(ptr) !== 0x02014b50) {
       break;
     }
     const compressionMethod = zipBuffer.readUInt16LE(ptr + 10);
     const compressedSize = zipBuffer.readUInt32LE(ptr + 20);
+    const declaredUncompressedSize = zipBuffer.readUInt32LE(ptr + 24);
     const fileNameLen = zipBuffer.readUInt16LE(ptr + 28);
     const extraLen = zipBuffer.readUInt16LE(ptr + 30);
     const commentLen = zipBuffer.readUInt16LE(ptr + 32);
@@ -167,17 +193,61 @@ export function readZipArchiveEntries(zipBuffer: Buffer): Map<string, Buffer> {
       .toString('utf8')
       .replace(/\\/g, '/');
 
+    const normalizedName = fileName.toLowerCase();
+    if (fileName.startsWith('/') || fileName.includes('..')) {
+      throw new Error('UNSAFE_XLSX_PATH: พบเส้นทางไฟล์ที่ไม่ปลอดภัยภายใน .xlsx');
+    }
+    if (normalizedName.includes('vbaproject.bin') || normalizedName.endsWith('.bin')) {
+      throw new Error('MACRO_WORKBOOK_FORBIDDEN: ไม่อนุญาตไฟล์ที่มี Macro (.xlsm / vbaProject.bin) กรุณาบันทึกเป็น .xlsx มาตรฐาน');
+    }
+    if (normalizedName.startsWith('xl/externallinks/')) {
+      throw new Error('EXTERNAL_LINKS_FORBIDDEN: ไม่อนุญาตไฟล์ .xlsx ที่อ้างอิง External Links ภายนอก');
+    }
+
+    if (declaredUncompressedSize > MAX_XLSX_ENTRY_UNCOMPRESSED_BYTES) {
+      throw new Error('XLSX_ZIP_BOMB_DETECTED: ขนาดข้อมูลภายในไฟล์ .xlsx เกินขีดจำกัดความปลอดภัย');
+    }
+    if (localHeaderOffset + 30 > zipBuffer.length || zipBuffer.readUInt32LE(localHeaderOffset) !== 0x04034b50) {
+      throw new Error('INVALID_XLSX_LOCAL_HEADER: โครงสร้างไฟล์ .xlsx เสียหาย');
+    }
+
     const localNameLen = zipBuffer.readUInt16LE(localHeaderOffset + 26);
     const localExtraLen = zipBuffer.readUInt16LE(localHeaderOffset + 28);
     const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+    if (dataStart + compressedSize > zipBuffer.length) {
+      throw new Error('INVALID_XLSX_ENTRY_BOUNDS: ข้อมูลภายในไฟล์ .xlsx ไม่สมบูรณ์');
+    }
     const rawSlice = zipBuffer.subarray(dataStart, dataStart + compressedSize);
 
+    let extracted: Buffer;
     if (compressionMethod === 0) {
-      entries.set(fileName, Buffer.from(rawSlice));
+      if (rawSlice.byteLength > MAX_XLSX_ENTRY_UNCOMPRESSED_BYTES) {
+        throw new Error('XLSX_ZIP_BOMB_DETECTED: ขนาดข้อมูลภายในไฟล์ .xlsx เกินขีดจำกัดความปลอดภัย');
+      }
+      extracted = Buffer.from(rawSlice);
     } else if (compressionMethod === 8) {
-      entries.set(fileName, zlib.inflateRawSync(rawSlice));
+      try {
+        extracted = zlib.inflateRawSync(rawSlice, {
+          maxOutputLength: MAX_XLSX_ENTRY_UNCOMPRESSED_BYTES,
+        });
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/buffer length|maxOutputLength|ERR_BUFFER_TOO_LARGE/i.test(msg)) {
+          throw new Error('XLSX_ZIP_BOMB_DETECTED: ตรวจพบขนาดการแตกไฟล์ .xlsx เกินขีดจำกัดความปลอดภัย');
+        }
+        throw new Error('INVALID_XLSX_DEFLATE_STREAM: ไม่สามารถอ่านข้อมูลที่บีบอัดในไฟล์ .xlsx ได้');
+      }
+    } else {
+      ptr += 46 + fileNameLen + extraLen + commentLen;
+      continue;
     }
 
+    totalUncompressedBytes += extracted.byteLength;
+    if (totalUncompressedBytes > maxTotalUncompressed) {
+      throw new Error('XLSX_ZIP_BOMB_DETECTED: ขนาดรวมหลังแตกไฟล์ .xlsx เกินขีดจำกัดความปลอดภัย');
+    }
+
+    entries.set(fileName, extracted);
     ptr += 46 + fileNameLen + extraLen + commentLen;
   }
 
@@ -337,6 +407,9 @@ export function parseXlsxToRows(fileBuffer: Buffer): string[][] {
 
     if (rowCells.some((c) => c !== '')) {
       rows.push(rowCells);
+      if (rows.length > MAX_XLSX_PARSED_ROWS + 1) {
+        throw new Error(`TOO_MANY_ROWS: รองรับข้อมูลไม่เกิน ${MAX_XLSX_PARSED_ROWS} แถวต่อไฟล์`);
+      }
     }
   }
 
@@ -871,5 +944,81 @@ export function parseHolidayImportRowsFromCsvOrXlsx(params: {
   }
   return parsed;
 }
+
+export function buildDepartmentTemplateXlsxBuffer(params: {
+  departmentName?: string;
+  periodYm?: string;
+  personnel?: Array<{ personId: string; fullName?: string }>;
+  shifts?: Array<{ shiftCode: string; shiftName: string; startTime: string; endTime: string }>;
+}): Buffer {
+  const ym = /^\d{4}-\d{2}$/.test(String(params.periodYm || '').trim())
+    ? String(params.periodYm).trim()
+    : '2026-11';
+  const sampleDate1 = `${ym}-01`;
+  const sampleDate2 = `${ym}-02`;
+  const samplePeople = (params.personnel || []).slice(0, 10);
+  const sampleShift1 = params.shifts?.[0]?.shiftCode || 'ช';
+  const sampleShift2 = params.shifts?.[1]?.shiftCode || sampleShift1;
+
+  const scheduleRows: Array<Array<string | number>> = [];
+  if (samplePeople.length > 0) {
+    samplePeople.forEach((p, idx) => {
+      scheduleRows.push([
+        p.personId,
+        sampleDate1,
+        idx % 2 === 0 ? sampleShift1 : sampleShift2,
+        p.fullName ? `ตัวอย่าง: ${p.fullName}` : 'ตัวอย่างตารางเวร',
+      ]);
+    });
+  } else {
+    scheduleRows.push(['SAM-P001', sampleDate1, sampleShift1, 'ตัวอย่างเวรที่ 1']);
+    scheduleRows.push(['SAM-P001', sampleDate2, 'OFF', 'ตัวอย่างล้างเวร / วันหยุด']);
+  }
+
+  const guideRows: Array<Array<string | number>> = [
+    ['คอลัมน์', 'ความหมาย', 'ตัวอย่าง', 'หมายเหตุ'],
+    ['person_id', 'รหัสบุคลากรในหน่วยงานของท่าน', 'SAM-P001', 'ต้องเป็นบุคลากรที่สังกัดหน่วยงานเดียวกันเท่านั้น'],
+    ['work_date', 'วันที่ปฏิบัติงาน (YYYY-MM-DD)', sampleDate1, `ต้องอยู่ในเดือน ${ym}`],
+    ['shift_code', 'รหัสกะมาตรฐาน หรือ OFF เพื่อล้างเวร', sampleShift1, 'ระบุ OFF หากต้องการล้างเวรเดิมในวันที่ระบุ'],
+    ['note', 'หมายเหตุเพิ่มเติม (ไม่บังคับ)', 'เวรประจำเดือน', 'ระบุข้อความอธิบายสั้นๆ'],
+  ];
+
+  const shiftRows: Array<Array<string | number>> = (params.shifts || []).map((s) => [
+    s.shiftCode,
+    s.shiftName,
+    `${s.startTime}-${s.endTime}`,
+  ]);
+  if (shiftRows.length === 0) {
+    shiftRows.push(['ช', 'กะเช้า', '08:00-16:00']);
+    shiftRows.push(['OFF', 'วันหยุด / ล้างเวร', '-']);
+  } else {
+    shiftRows.push(['OFF', 'วันหยุด / ล้างเวร (ยกเลิกกะเดิมของวันนั้น)', '-']);
+  }
+
+  return buildWorkbookBuffer([
+    {
+      name: 'ตารางเวร',
+      headers: ['person_id', 'work_date', 'shift_code', 'note'],
+      rows: scheduleRows,
+      columnWidths: [18, 16, 14, 34],
+    },
+    {
+      name: 'รหัสกะที่ใช้ได้',
+      title: `รหัสกะมาตรฐาน${params.departmentName ? ` — ${params.departmentName}` : ''}`,
+      subtitle: `รอบเดือน ${ym}`,
+      headers: ['shift_code', 'ชื่อกะ', 'เวลาปฏิบัติงาน'],
+      rows: shiftRows,
+      columnWidths: [16, 36, 18],
+    },
+    {
+      name: 'คำแนะนำ',
+      title: 'คำแนะนำการกรอกไฟล์ตารางเวรหน่วยงาน',
+      headers: ['คอลัมน์', 'คำอธิบาย', 'ตัวอย่าง', 'ข้อกำหนด'],
+      rows: guideRows.slice(1),
+      columnWidths: [16, 32, 18, 40],
+    },
+  ]);
+}
+
 
 

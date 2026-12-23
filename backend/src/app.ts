@@ -23,6 +23,7 @@ import { attachRequestId } from './middleware/auth.ts';
 import { authRouter } from './modules/auth/routes.ts';
 import { personnelRouter } from './modules/personnel/routes.ts';
 import { shiftsRouter } from './modules/shifts/routes.ts';
+import { shiftSubmissionsRouter } from './modules/shifts/submissions.ts';
 import { scannersRouter } from './modules/scanners/routes.ts';
 import { attendanceRouter } from './modules/attendance/routes.ts';
 import { reportsRouter } from './modules/reports/routes.ts';
@@ -158,6 +159,9 @@ export function createExpressApp(options?: { serveStaticBuild?: boolean }): Expr
         uptimeSeconds: Math.floor(process.uptime()),
         timestamp: new Date().toISOString(),
         dataMode: cfg.dataMode,
+        nodeEnv: cfg.nodeEnv,
+        isProduction: cfg.nodeEnv === 'production',
+        previewModeAvailable: cfg.nodeEnv !== 'production',
         targetNodeEngine: '26.13.1',
         runtimeNodeVersion: process.version,
         httpsPort: cfg.port,
@@ -217,6 +221,7 @@ export function createExpressApp(options?: { serveStaticBuild?: boolean }): Expr
   app.use(apiPrefix, holidaysRouter);     // โมดูลปฏิทินวันหยุดโรงพยาบาลและขอบเขต (B1)
   app.use(apiPrefix, periodsRouter);      // โมดูลปิดรอบบัญชีเวลาประจำเดือนและล็อกงวด (B8)
   app.use(apiPrefix, shiftsRouter);       // โมดูลแม่แบบกะทำงานและมอบหมายตารางเวร
+  app.use(apiPrefix, shiftSubmissionsRouter); // โมดูลส่งและประมวลผลตารางเวรระดับหน่วยงาน (V1.2)
   app.use(apiPrefix, scannersRouter);     // โมดูลเครื่องสแกนและรับข้อมูลสแกนดิบ 6 ฟิลด์
   app.use(apiPrefix, completenessRouter); // โมดูลตรวจสอบความครบถ้วนข้อมูลย้อนหลัง (B3)
   app.use(apiPrefix, effectiveDateRouter); // โมดูลวันเริ่มใช้งานระบบจริง (REQ-04)
@@ -260,6 +265,10 @@ export function createExpressApp(options?: { serveStaticBuild?: boolean }): Expr
     app.use('/', express.static(distDir, { index: 'index.html' }));
 
     app.get('/Sam_Att/*', (_req: Request, res: Response) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+
+    app.get(['/shift-submit', '/shift-submit/*'], (_req: Request, res: Response) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

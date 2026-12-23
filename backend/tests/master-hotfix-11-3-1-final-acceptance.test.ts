@@ -623,15 +623,17 @@ describe('MASTER HOTFIX #11.3.1 — Final Consolidated Acceptance & 100K Benchma
     assert.equal(cfg.hosofficePush.livePushEnabled, false);
     // HF1131-28: MySQL test host isolation
     assert.notEqual(cfg.samAttDb.host, '10.1.0.201');
-    // HF1131-29: Top Navigation 7 groups & Role matrix
-    assert.equal(TOP_NAV_GROUPS.length, 7);
+    // HF1131-29: Top Navigation 5 groups & 4-Tier Role matrix
+    assert.equal(TOP_NAV_GROUPS.length, 5);
     assert.equal(getVisibleTopNavGroups('GENERAL_USER').length, 2);
-    // HF1131-30: GENERAL_USER cannot resolve privileged views
-    for (const privView of ['dashboard', 'personnel', 'shifts', 'hrAttendance', 'scanners', 'adminUsers', 'auditLogs'] as const) {
+    assert.equal(getVisibleTopNavGroups('GENERAL_USER', { canSubmitDepartmentShift: true }).length, 3);
+    // HF1131-30: GENERAL_USER gets Personal Dashboard and cannot resolve privileged views
+    assert.equal(resolveSafeNavView('dashboard', 'GENERAL_USER'), 'dashboard');
+    for (const privView of ['personnel', 'shifts', 'hrAttendance', 'scanners', 'adminUsers', 'auditLogs'] as const) {
       assert.equal(resolveSafeNavView(privView, 'GENERAL_USER'), 'myAttendance');
     }
     // HF1131-31: RESPONSIBLE_STAFF cannot resolve ADMIN-only views
-    for (const adminView of ['adminUsers', 'deployment', 'auditLogs', 'systemHealth'] as const) {
+    for (const adminView of ['adminUsers', 'deployment', 'auditLogs', 'systemHealth', 'automation'] as const) {
       assert.equal(resolveSafeNavView(adminView, 'RESPONSIBLE_STAFF'), 'dashboard');
     }
     // HF1131-32: Auth me preserves own identity

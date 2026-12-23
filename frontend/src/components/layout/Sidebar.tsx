@@ -651,6 +651,11 @@ export interface TopNavItem {
   icon: React.ComponentType<{ className?: string }>;
   filterTab?: string;
   matchViews?: NavViewKey[];
+  requiresDeptSubmitForGeneral?: boolean;
+}
+
+export interface NavAccessOptions {
+  canSubmitDepartmentShift?: boolean;
 }
 
 export interface TopNavGroup {
@@ -662,10 +667,12 @@ export interface TopNavGroup {
 }
 
 /**
- * MASTER HOTFIX #11.3.1 — APPROVED UI/UX DESIGN ADDENDUM (§3)
- * 7-Group Top Navigation + 1-Level Dropdown Menu Architecture (Role-Based)
- * - Removes Help/Manual from primary Top Nav (moved to Header Help Icon -> Center Modal)
- * - Uses One Business Domain — One Primary Workspace mapping while preserving all 20 routes
+ * MASTER UX/UI & WORKFLOW SIMPLIFICATION V1.3 — FINAL NAVIGATION (5 GROUPS)
+ * 1. หน้าหลัก (top_home) — Personal Overview (GENERAL_USER) / Hospital Overview (HR, ADMIN)
+ * 2. ลงเวลา (top_attendance) — Personal Attendance
+ * 3. ตารางเวร (top_shifts) — Dept Submit (eligible GENERAL_USER) / Roster & HR Submissions (HR, ADMIN)
+ * 4. งาน HR (top_hr) — Unified 7-Tab HR Workspace (HR, ADMIN)
+ * 5. จัดการระบบ (top_system) — System Configuration & Maintenance (ADMIN ONLY)
  */
 export const TOP_NAV_GROUPS: TopNavGroup[] = [
   {
@@ -677,19 +684,10 @@ export const TOP_NAV_GROUPS: TopNavGroup[] = [
       {
         id: 'nav-dashboard',
         key: 'dashboard',
-        label: 'แดชบอร์ดภาพรวม',
-        subLabel: 'สรุปผลการลงเวลา สถิติสำคัญ และรายการต้องดูแล',
-        roles: ['ADMIN', 'RESPONSIBLE_STAFF'],
+        label: 'หน้าหลัก',
+        subLabel: 'สรุปสถานะการลงเวลา ตารางเวร และแจ้งเตือนสำคัญตามสิทธิ์',
+        roles: ['GENERAL_USER', 'RESPONSIBLE_STAFF', 'ADMIN'],
         icon: LayoutDashboard,
-      },
-      {
-        id: 'nav-system-overview',
-        key: 'systemHealth',
-        label: 'ภาพรวมระบบ',
-        subLabel: 'System Topology และสถานะโครงสร้างบริการหลัก',
-        roles: ['ADMIN'],
-        icon: Activity,
-        filterTab: 'topology',
       },
     ],
   },
@@ -700,199 +698,180 @@ export const TOP_NAV_GROUPS: TopNavGroup[] = [
     icon: Clock,
     items: [
       {
-        id: 'nav-attendance-workspace',
-        key: 'hrAttendance',
-        label: 'การลงเวลาปฏิบัติงาน',
-        subLabel: 'รายการลงเวลา ความครบถ้วน และรายการผิดปกติ',
-        roles: ['ADMIN', 'RESPONSIBLE_STAFF'],
-        icon: FileBarChart2,
-        matchViews: ['hrAttendance', 'completeness'],
-      },
-      {
         id: 'nav-my-attendance',
         key: 'myAttendance',
         label: 'การลงเวลาของฉัน',
-        subLabel: 'ประวัติการลงเวลา ตารางเวร และข้อมูลสแกนส่วนตัว',
+        subLabel: 'ข้อมูลลงเวลา ตารางเวร ประวัติการสแกน และสถานะรับรองเวลาของฉัน',
         roles: ['GENERAL_USER', 'RESPONSIBLE_STAFF', 'ADMIN'],
         icon: Clock,
       },
     ],
   },
   {
-    id: 'top_personnel',
-    orderLabel: '03',
-    title: 'บุคลากร',
-    icon: Users,
-    items: [
-      {
-        id: 'nav-personnel-workspace',
-        key: 'personnel',
-        label: 'จัดการบุคลากรแบบรวมศูนย์',
-        subLabel: 'ทะเบียนบุคลากร HOSOffice การเชื่อมโยงรหัสสแกน และสถานะ Mapping',
-        roles: ['ADMIN', 'RESPONSIBLE_STAFF'],
-        icon: Users,
-      },
-    ],
-  },
-  {
     id: 'top_shifts',
-    orderLabel: '04',
+    orderLabel: '03',
     title: 'ตารางเวร',
     icon: CalendarDays,
     items: [
       {
         id: 'nav-shifts-workspace',
         key: 'shifts',
-        label: 'จัดการตารางเวรและวันหยุด',
-        subLabel: 'ตารางเวร รูปแบบกะ กะเริ่มต้นตามประเภทบุคลากร และปฏิทินวันหยุด',
-        roles: ['ADMIN', 'RESPONSIBLE_STAFF'],
+        label: 'ตารางเวร',
+        subLabel: 'ส่งตารางเวรหน่วยงาน จัดตารางเวร แม่แบบกะ และปฏิทินวันหยุด',
+        roles: ['GENERAL_USER', 'RESPONSIBLE_STAFF', 'ADMIN'],
+        requiresDeptSubmitForGeneral: true,
         icon: CalendarDays,
       },
     ],
   },
   {
     id: 'top_hr',
-    orderLabel: '05',
+    orderLabel: '04',
     title: 'งาน HR',
     icon: Briefcase,
     items: [
       {
-        id: 'nav-hr-workcenter',
+        id: 'nav-hr-workspace',
         key: 'hrWorkCenter',
+        filterTab: '01_personnel',
         label: 'ศูนย์ปฏิบัติงาน HR',
-        subLabel: 'คิวงานรายวัน ตรวจสอบ รับรองข้อมูล และปิดรอบลงเวลา',
+        subLabel: 'บุคลากร ตารางเวร ข้อมูลลงเวลา ตรวจสอบและรับรอง HOSOffice ปิดรอบรายเดือน และรายงาน',
         roles: ['ADMIN', 'RESPONSIBLE_STAFF'],
         icon: Briefcase,
-      },
-      {
-        id: 'nav-hr-review',
-        key: 'attendanceReview',
-        label: 'ตรวจสอบและรับรองข้อมูล',
-        subLabel: 'ตรวจหลักฐาน บันทึกหมายเหตุ และรับรองผล HR (เดี่ยว/กลุ่ม)',
-        roles: ['ADMIN', 'RESPONSIBLE_STAFF'],
-        icon: UserCheck,
-      },
-      {
-        id: 'nav-hr-closing',
-        key: 'monthlyClosing',
-        label: 'ปิดรอบลงเวลาประจำเดือน',
-        subLabel: 'ตรวจความพร้อมและล็อกงวดเวลาปฏิบัติงานประจำเดือน',
-        roles: ['ADMIN', 'RESPONSIBLE_STAFF'],
-        icon: Lock,
-      },
-    ],
-  },
-  {
-    id: 'top_reports',
-    orderLabel: '06',
-    title: 'รายงาน',
-    icon: ChartNoAxesCombined,
-    items: [
-      {
-        id: 'nav-reports-center',
-        key: 'reports',
-        label: 'ศูนย์รายงานและสถิติ',
-        subLabel: '11 รายงานมาตรฐาน กรองรายวัน/เดือน/ปีงบฯ และส่งออก Excel/CSV',
-        roles: ['GENERAL_USER', 'RESPONSIBLE_STAFF', 'ADMIN'],
-        icon: ChartNoAxesCombined,
-        matchViews: ['reports'],
-      },
-      {
-        id: 'nav-hosoffice-push',
-        key: 'hosofficePush',
-        label: 'ส่งข้อมูลกลับ HOSOffice',
-        subLabel: 'ตรวจสอบและส่งข้อมูลสรุปเวลาปฏิบัติงานกลับ HOSOffice',
-        roles: ['ADMIN', 'RESPONSIBLE_STAFF'],
-        icon: Send,
+        matchViews: [
+          'personnel',
+          'hrAttendance',
+          'completeness',
+          'rawScans',
+          'attendanceReview',
+          'hosofficePush',
+          'monthlyClosing',
+          'reports',
+        ],
       },
     ],
   },
   {
     id: 'top_system',
-    orderLabel: '07',
+    orderLabel: '05',
     title: 'จัดการระบบ',
     icon: Settings,
     items: [
       {
-        id: 'nav-scanners-workspace',
+        id: 'nav-scanners-config',
         key: 'scanners',
-        label: 'ศูนย์จัดการเครื่องสแกน',
-        subLabel: 'เครื่องสแกน ดึงข้อมูล RAW Scan ประวัติการซิงก์ และตั้งเวลา',
-        roles: ['ADMIN', 'RESPONSIBLE_STAFF'],
+        label: 'เครื่องสแกน (IP / Schedule / ตั้งเวลา)',
+        subLabel: 'เพิ่ม/แก้ไขเครื่องสแกน IP/Port ตั้งค่ารอบซิงก์อัตโนมัติ และตั้งเวลาเครื่อง',
+        roles: ['ADMIN'],
         icon: Radio,
-        matchViews: ['scanners', 'rawScans'],
       },
       {
-        id: 'nav-automation-center',
-        key: 'automation',
-        label: 'ศูนย์ระบบอัตโนมัติ',
-        subLabel: 'Workflow Monitor คิวงาน กฎความปลอดภัย และประวัติรัน',
-        roles: ['ADMIN', 'RESPONSIBLE_STAFF'],
-        icon: Cpu,
+        id: 'nav-system-settings',
+        key: 'systemHealth',
+        label: 'ตั้งค่า HOSOffice และระบบกลาง',
+        subLabel: 'การเชื่อมต่อฐานข้อมูล HOSOffice, Effective Date และคอนโซลระบบกลาง',
+        roles: ['ADMIN'],
+        icon: Settings,
+        filterTab: 'configuration',
+        matchViews: ['systemHealth'],
       },
       {
         id: 'nav-admin-users',
         key: 'adminUsers',
         label: 'ผู้ใช้งานและสิทธิ์',
-        subLabel: 'จัดการบัญชีผู้ใช้ 3 ระดับและผูกชื่อบุคลากร',
+        subLabel: 'จัดการบัญชีผู้ใช้ 3 ระดับ สิทธิ์ส่งตารางเวรหน่วยงาน และผูกชื่อบุคลากร',
         roles: ['ADMIN'],
         icon: UserCog,
       },
       {
-        id: 'nav-system-settings',
-        key: 'systemHealth',
-        label: 'ตั้งค่าระบบ',
-        subLabel: 'กำหนดค่าวันเริ่มใช้งานจริง (Effective Date) และคอนโซลตั้งค่ากลาง',
+        id: 'nav-automation-center',
+        key: 'automation',
+        label: 'ระบบอัตโนมัติ (Automation)',
+        subLabel: 'Workflow Monitor คิวงาน กฎความปลอดภัย และประวัติการทำงานอัตโนมัติ',
         roles: ['ADMIN'],
-        icon: Settings,
-        filterTab: 'configuration',
-      },
-      {
-        id: 'nav-system-maintenance',
-        key: 'deployment',
-        label: 'บำรุงรักษาระบบ',
-        subLabel: 'สำรองข้อมูล กู้คืนข้อมูล ตรวจสอบสุขภาพ และข้อมูลเวอร์ชัน',
-        roles: ['ADMIN'],
-        icon: Wrench,
+        icon: Cpu,
       },
       {
         id: 'nav-system-logs',
         key: 'systemLogs',
-        label: 'ประวัติการใช้งาน (Audit)',
+        label: 'บันทึกตรวจสอบ (Audit Logs)',
         subLabel: 'บันทึกกิจกรรมและความปลอดภัยระบบทั้งหมด',
         roles: ['ADMIN'],
         icon: FileClock,
+      },
+      {
+        id: 'nav-system-maintenance',
+        key: 'deployment',
+        label: 'สำรอง กู้คืน และอัปเดต',
+        subLabel: 'สำรองข้อมูล กู้คืนข้อมูล ตรวจสอบสุขภาพระบบ และข้อมูลเวอร์ชัน',
+        roles: ['ADMIN'],
+        icon: Wrench,
       },
     ],
   },
 ];
 
-export function getVisibleTopNavGroups(role: UserRole): TopNavGroup[] {
+export function isTopNavItemVisible(
+  item: TopNavItem,
+  role: UserRole,
+  options?: NavAccessOptions
+): boolean {
+  if (!item.roles.includes(role)) return false;
+  if (role === 'GENERAL_USER' && item.requiresDeptSubmitForGeneral) {
+    return Boolean(options?.canSubmitDepartmentShift);
+  }
+  return true;
+}
+
+export function getVisibleTopNavGroups(
+  role: UserRole,
+  options?: NavAccessOptions
+): TopNavGroup[] {
   return TOP_NAV_GROUPS.map((g) => ({
     ...g,
-    items: g.items.filter((item) => item.roles.includes(role)),
+    items: g.items.filter((item) => isTopNavItemVisible(item, role, options)),
   })).filter((g) => g.items.length > 0);
 }
 
+const HR_WORKSPACE_ROUTE_VIEWS: ReadonlySet<NavViewKey> = new Set([
+  'hrWorkCenter',
+  'personnel',
+  'hrAttendance',
+  'completeness',
+  'rawScans',
+  'attendanceReview',
+  'hosofficePush',
+  'monthlyClosing',
+  'reports',
+]);
+
+const ADMIN_SYSTEM_ROUTE_VIEWS: ReadonlySet<NavViewKey> = new Set([
+  'systemHealth',
+  'adminUsers',
+  'automation',
+  'systemLogs',
+  'deployment',
+]);
+
 export function resolveActiveTopNavGroupId(
   view: NavViewKey,
-  activeFilterTab?: string
+  activeFilterTab?: string,
+  role?: UserRole
 ): string | null {
-  if (view === 'systemHealth' && activeFilterTab === 'configuration') {
+  if (view === 'dashboard') return 'top_home';
+  if (view === 'myAttendance') return 'top_attendance';
+  if (view === 'shifts') return 'top_shifts';
+  if (view === 'scanners') {
+    return role === 'RESPONSIBLE_STAFF' ? 'top_hr' : 'top_system';
+  }
+  if (HR_WORKSPACE_ROUTE_VIEWS.has(view)) {
+    return 'top_hr';
+  }
+  if (ADMIN_SYSTEM_ROUTE_VIEWS.has(view)) {
     return 'top_system';
   }
-  for (const group of TOP_NAV_GROUPS) {
-    for (const item of group.items) {
-      if (item.filterTab && item.filterTab !== activeFilterTab && view === 'systemHealth') {
-        if (item.filterTab === 'topology' && !activeFilterTab) {
-          return group.id;
-        }
-        continue;
-      }
-      if (item.key === view || item.matchViews?.includes(view)) {
-        return group.id;
-      }
-    }
+  if (activeFilterTab && activeFilterTab.startsWith('0')) {
+    return 'top_hr';
   }
   return null;
 }
@@ -901,31 +880,141 @@ export const ALLOWED_NAV_VIEWS: readonly NavViewKey[] = SIDEBAR_GROUPS.flatMap((
   g.items.map((item) => item.key)
 );
 
+const STAFF_ALLOWED_VIEWS: ReadonlySet<NavViewKey> = new Set([
+  'dashboard',
+  'myAttendance',
+  'shifts',
+  'hrWorkCenter',
+  'personnel',
+  'hrAttendance',
+  'completeness',
+  'rawScans',
+  'scanners',
+  'attendanceReview',
+  'hosofficePush',
+  'monthlyClosing',
+  'reports',
+  'userManual',
+  'workflowGuide',
+]);
+
+const GENERAL_USER_BASE_VIEWS: ReadonlySet<NavViewKey> = new Set([
+  'dashboard',
+  'myAttendance',
+  'userManual',
+  'workflowGuide',
+]);
+
 /**
- * ตรวจสอบสิทธิ์และปิดกั้นเส้นทางที่ถูกนำออกแล้ว (เช่น 'settings' หรือ 'connection-status')
- * หากไม่ถูกต้องหรือไม่ตรงสิทธิ์ จะคืนค่าหน้าจอเริ่มต้นที่ปลอดภัยตามบทบาทผู้ใช้
+ * ตรวจสอบสิทธิ์และปิดกั้นเส้นทางที่ไม่มีสิทธิ์เข้าถึง (4-Tier RBAC V1.3)
+ * - GENERAL_USER: หน้าหลัก + ลงเวลา (+ ตารางเวร เฉพาะผู้มีสิทธิ์ส่งข้อมูลตารางเวรของหน่วยงาน)
+ * - RESPONSIBLE_STAFF: ห้ามเข้าหน้าจัดการระบบ (จัดการผู้ใช้, ตั้งค่าระบบ, Automation, Audit Logs, สำรอง/อัปเดต)
+ * - ADMIN: เข้าได้ทุกหน้า
  */
-export function resolveSafeNavView(requestedView: unknown, role: UserRole): NavViewKey {
+export function resolveSafeNavView(
+  requestedView: unknown,
+  role: UserRole,
+  options?: NavAccessOptions
+): NavViewKey {
   const defaultView: NavViewKey = role === 'GENERAL_USER' ? 'myAttendance' : 'dashboard';
   if (typeof requestedView !== 'string') {
     return defaultView;
   }
-  const normalized = requestedView.trim();
-  for (const group of WORKSPACE_SIDEBAR_GROUPS) {
-    for (const item of group.items) {
-      if (item.key === normalized && item.roles.includes(role)) {
-        return item.key;
+  const normalized = requestedView.trim() as NavViewKey;
+  if (role === 'ADMIN') {
+    for (const group of WORKSPACE_SIDEBAR_GROUPS) {
+      for (const item of group.items) {
+        if (item.key === normalized) {
+          return item.key;
+        }
       }
     }
+    return defaultView;
   }
-  return defaultView;
+  if (role === 'RESPONSIBLE_STAFF') {
+    return STAFF_ALLOWED_VIEWS.has(normalized) ? normalized : 'dashboard';
+  }
+  // GENERAL_USER
+  if (GENERAL_USER_BASE_VIEWS.has(normalized)) {
+    return normalized;
+  }
+  if (normalized === 'shifts' && options?.canSubmitDepartmentShift) {
+    return 'shifts';
+  }
+  return 'myAttendance';
 }
 
-export function getNavBreadcrumb(view: NavViewKey): {
+export function getNavBreadcrumb(
+  view: NavViewKey,
+  activeFilterTab?: string
+): {
   groupTitle: string;
   itemLabel: string;
   subLabel: string;
 } {
+  if (view === 'hrWorkCenter' || HR_WORKSPACE_ROUTE_VIEWS.has(view)) {
+    const hrTabLabels: Record<string, { itemLabel: string; subLabel: string }> = {
+      '01_personnel': {
+        itemLabel: '01 — บุคลากร',
+        subLabel: 'ซิงก์ทะเบียนบุคลากร HOSOffice และตรวจสอบรหัสสแกนนิ้ว',
+      },
+      '02_shifts': {
+        itemLabel: '02 — ตารางเวร',
+        subLabel: 'รับส่งข้อมูลตารางเวรจากหน่วยงาน จัดเวร แม่แบบกะ และวันหยุด',
+      },
+      '03_attendance': {
+        itemLabel: '03 — ข้อมูลลงเวลา',
+        subLabel: 'ดึงข้อมูลจากเครื่องสแกน ข้อมูลสแกน RAW และตรวจสอบความครบถ้วน',
+      },
+      '04_review': {
+        itemLabel: '04 — ตรวจสอบและรับรอง',
+        subLabel: 'คิวงานรายวัน ตรวจสอบหลักฐาน อนุมัติ/รับรองผล และบันทึกการลา',
+      },
+      '05_hosoffice': {
+        itemLabel: '05 — HOSOffice',
+        subLabel: 'ตรวจสอบ Pre-Push และส่งข้อมูลสรุปเวลาปฏิบัติงานกลับ HOSOffice',
+      },
+      '06_closing': {
+        itemLabel: '06 — ปิดรอบรายเดือน',
+        subLabel: 'ตรวจความพร้อม ล็อกงวดบัญชีเวลาประจำเดือน และประวัติปิดรอบ',
+      },
+      '07_reports': {
+        itemLabel: '07 — รายงาน',
+        subLabel: 'รายงานมาตรฐาน 11 ประเภท กรองช่วงเวลา และส่งออก Excel/CSV/PDF',
+      },
+    };
+    const resolvedTabKey =
+      activeFilterTab && hrTabLabels[activeFilterTab]
+        ? activeFilterTab
+        : view === 'attendanceReview'
+          ? '04_review'
+          : view === 'hrAttendance' || view === 'completeness' || view === 'rawScans' || view === 'scanners'
+            ? '03_attendance'
+            : view === 'hosofficePush'
+              ? '05_hosoffice'
+              : view === 'monthlyClosing'
+                ? '06_closing'
+                : view === 'reports'
+                  ? '07_reports'
+                  : '01_personnel';
+    const meta = hrTabLabels[resolvedTabKey] || hrTabLabels['01_personnel'];
+    return {
+      groupTitle: 'งาน HR',
+      itemLabel: meta.itemLabel,
+      subLabel: meta.subLabel,
+    };
+  }
+  for (const group of TOP_NAV_GROUPS) {
+    for (const item of group.items) {
+      if (item.key === view || item.matchViews?.includes(view)) {
+        return {
+          groupTitle: group.title,
+          itemLabel: item.label,
+          subLabel: item.subLabel,
+        };
+      }
+    }
+  }
   for (const group of WORKSPACE_SIDEBAR_GROUPS) {
     for (const item of group.items) {
       if (item.key === view) {
@@ -938,8 +1027,8 @@ export function getNavBreadcrumb(view: NavViewKey): {
     }
   }
   return {
-    groupTitle: 'ภาพรวม',
-    itemLabel: 'แดชบอร์ดภาพรวม',
+    groupTitle: 'หน้าหลัก',
+    itemLabel: 'หน้าหลัก',
     subLabel: '',
   };
 }
@@ -1368,9 +1457,12 @@ export function MobileNavDrawer({
   notificationCounts?: Partial<Record<NavViewKey, number>>;
 }) {
   const [menuQuery, setMenuQuery] = useState('');
+  const canSubmitDepartmentShift = Boolean(
+    user.canSubmitDepartmentShift && user.departmentSubmitEligibility?.allowed
+  );
   const visibleGroups = useMemo(() => {
     const q = menuQuery.trim().toLowerCase();
-    return getVisibleTopNavGroups(user.role)
+    return getVisibleTopNavGroups(user.role, { canSubmitDepartmentShift })
       .map((group) => ({
         ...group,
         items: group.items.filter((item) => {
@@ -1383,7 +1475,7 @@ export function MobileNavDrawer({
         }),
       }))
       .filter((g) => g.items.length > 0);
-  }, [menuQuery, user.role]);
+  }, [menuQuery, user.role, canSubmitDepartmentShift]);
 
   useEffect(() => {
     if (!mobileOpen) return;

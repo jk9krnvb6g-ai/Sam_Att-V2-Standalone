@@ -37,6 +37,7 @@ export interface AuthenticatedUser {
   role: UserRole;
   approvedPersonId: string | null;
   mustChangePassword: boolean;
+  canSubmitDepartmentShift: boolean;
   jti: string;
   exp: number;
   authSource?: 'COOKIE' | 'BEARER';
@@ -145,8 +146,9 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
       approved_person_id: string | null;
       is_active: number;
       must_change_password?: number;
+      can_submit_department_shift?: number;
     }>(
-      'SELECT id, username, display_name, role, approved_person_id, is_active, must_change_password FROM users WHERE id = ? AND username = ? LIMIT 1',
+      'SELECT id, username, display_name, role, approved_person_id, is_active, must_change_password, can_submit_department_shift FROM users WHERE id = ? AND username = ? LIMIT 1',
       [payload.userId, payload.sub]
     );
 
@@ -188,6 +190,7 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
       role: dbUser.role,
       approvedPersonId: dbUser.approved_person_id,
       mustChangePassword,
+      canSubmitDepartmentShift: Number(dbUser.can_submit_department_shift || 0) === 1,
       jti: payload.jti,
       exp: payload.exp,
       authSource: source,

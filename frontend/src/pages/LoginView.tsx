@@ -11,28 +11,40 @@ import {
   FileBarChart2,
   ShieldCheck,
   Loader2,
+  FlaskConical,
+  Briefcase,
 } from 'lucide-react';
 import { apiRequest, setStoredToken, type AuthUser, ApiClientError } from '../services/api.ts';
+import type { PreviewModeKind, PreviewRoleKey } from '../services/previewSandbox.ts';
 import { ErrorBanner } from '../components/StatusText.tsx';
 import { RequiredMark } from '../components/common/SharedComponents.tsx';
 import { PageHelpAction } from '../components/common/ContextualHelp.tsx';
 
 export function LoginView({
   dataMode = 'REAL',
+  isProduction = true,
+  previewModeAvailable = false,
+  portalMode = 'MAIN',
   hospitalName = 'โรงพยาบาลสามชุก',
   hospitalProvince = 'จังหวัดสุพรรณบุรี',
   onLoginSuccess,
+  onEnterPreview,
 }: {
   dataMode?: 'REAL' | 'DEMO';
+  isProduction?: boolean;
+  previewModeAvailable?: boolean;
+  portalMode?: 'MAIN' | 'SHIFT_SUBMIT';
   hospitalName?: string;
   hospitalProvince?: string;
   onLoginSuccess: (user: AuthUser, resolvedMode?: 'REAL' | 'DEMO') => void;
+  onEnterPreview?: (kindOrRole: PreviewModeKind | PreviewRoleKey) => void;
 }) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<{ code?: string; message: string } | null>(null);
+  const canShowPreviewAccess = !isProduction && previewModeAvailable && Boolean(onEnterPreview);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -137,11 +149,17 @@ export function LoginView({
         <div className="lg:col-span-7 bg-[var(--iw-surface)] p-6 sm:p-8 lg:p-10 flex flex-col justify-center space-y-6">
           <div className="flex items-start justify-between gap-3 pb-4 border-b border-[var(--iw-border)]">
             <div className="space-y-0.5">
-              <h2 className="text-[22px] font-bold text-[var(--iw-text)]">ลงชื่อเข้าใช้งานระบบ</h2>
+              <h2 className="text-[22px] font-bold text-[var(--iw-text)]">
+                {portalMode === 'SHIFT_SUBMIT'
+                  ? 'ลงชื่อเข้าใช้พอร์ทัลส่งตารางเวรหน่วยงาน'
+                  : 'ลงชื่อเข้าใช้งานระบบ'}
+              </h2>
               <p className="text-[13.5px] text-[var(--iw-text-secondary)]">
-                ระบุชื่อผู้ใช้งานและรหัสผ่านที่ได้รับจากกลุ่มงานบริหารทั่วไป
+                {portalMode === 'SHIFT_SUBMIT'
+                  ? 'สำหรับผู้รับผิดชอบส่งตารางเวรประจำหน่วยงาน (/shift-submit) · ตรวจสอบสิทธิ์จากเซิร์ฟเวอร์'
+                  : 'ระบุชื่อผู้ใช้งานและรหัสผ่านที่ได้รับจากกลุ่มงานบริหารทั่วไป'}
               </p>
-              {dataMode === 'DEMO' && (
+              {dataMode === 'DEMO' && !isProduction && (
                 <div className="inline-block mt-1.5 px-2.5 py-0.5 rounded-[8px] bg-[var(--iw-warning-soft)] border border-[var(--iw-warning)]/30 text-[12px] font-semibold text-[var(--iw-warning-fg)]">
                   โหมดข้อมูลตัวอย่าง (DEMO)
                 </div>
@@ -219,8 +237,65 @@ export function LoginView({
             </button>
           </form>
 
-          {/* DEMO-Only Quick Role Switcher (Never rendered in REAL mode) */}
-          {dataMode === 'DEMO' && (
+          {/* Development / AI Studio Preview Sandbox Buttons (Strictly NEVER rendered in Production Mode) */}
+          {canShowPreviewAccess && (
+            <div
+              data-testid="login-preview-access-panel"
+              className="pt-4 border-t border-[var(--iw-border)] space-y-2.5"
+            >
+              <div className="flex items-center gap-2 text-[12.5px] font-semibold text-[var(--iw-primary-deep)]">
+                <FlaskConical className="w-4 h-4 text-[var(--iw-primary)] shrink-0" aria-hidden="true" />
+                <span>ทางเข้าทดลองใช้งาน (Development / Preview Sandbox — ไม่เชื่อมต่อฐานข้อมูลจริง)</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  data-testid="preview-dept-shift-btn"
+                  onClick={() => onEnterPreview?.('DEPT_SHIFT')}
+                  className="ent-btn-secondary h-auto py-2.5 px-3.5 justify-start text-left border-[var(--iw-primary)]/35 hover:border-[var(--iw-primary)]"
+                >
+                  <CalendarDays className="w-4 h-4 text-[var(--iw-primary)] shrink-0" aria-hidden="true" />
+                  <span className="text-[13px] font-semibold text-[var(--iw-text)]">
+                    ทดลองหน้าส่งตารางเวรหน่วยงาน
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="preview-hr-workspace-btn"
+                  onClick={() => onEnterPreview?.('HR_WORKSPACE')}
+                  className="ent-btn-secondary h-auto py-2.5 px-3.5 justify-start text-left border-[var(--iw-primary)]/35 hover:border-[var(--iw-primary)]"
+                >
+                  <Briefcase className="w-4 h-4 text-[var(--iw-primary)] shrink-0" aria-hidden="true" />
+                  <span className="text-[13px] font-semibold text-[var(--iw-text)]">
+                    ทดลองหน้า HR Workspace
+                  </span>
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  data-testid="preview-admin-btn"
+                  onClick={() => onEnterPreview?.('ADMIN')}
+                  className="ent-btn-secondary h-8 px-3 justify-start text-left text-[12px]"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 text-[var(--iw-primary)] shrink-0" aria-hidden="true" />
+                  <span>ทดลองสิทธิ์ ADMIN (ทุกเมนู)</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="preview-general-user-btn"
+                  onClick={() => onEnterPreview?.('GENERAL_USER')}
+                  className="ent-btn-secondary h-8 px-3 justify-start text-left text-[12px]"
+                >
+                  <User className="w-3.5 h-3.5 text-[var(--iw-text-secondary)] shrink-0" aria-hidden="true" />
+                  <span>ทดลองสิทธิ์ผู้ใช้ทั่วไป (GENERAL_USER)</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* DEMO-Only Quick Role Switcher (Never rendered in REAL mode or Production Mode) */}
+          {dataMode === 'DEMO' && !isProduction && (
             <div className="pt-4 border-t border-[var(--iw-border)] space-y-2.5">
               <div className="text-[12.5px] font-semibold text-[var(--iw-text-secondary)]">
                 บัญชีทดสอบตามระดับสิทธิ์ (แสดงเฉพาะโหมด DEMO):

@@ -275,14 +275,14 @@ test('SAM-DEV V1.2 Compliance Suite (A4, A5, A7, A8 & B2-B6)', async (t) => {
     assert.equal(staffLogin.status, 200);
     const staffToken: string = staffLogin.data.token;
 
-    await t.test('A4: 35-Table Core Readiness, users.must_change_password, and MariaDB 006 ADD COLUMN IF NOT EXISTS', async () => {
+    await t.test('A4: 39-Table Core Readiness, users.must_change_password, and MariaDB 006 ADD COLUMN IF NOT EXISTS', async () => {
       const report = await runProductionDatabasePreflightReadOnly();
       assert.equal(report.ok, true);
-      assert.equal(report.requiredTablesExpected.length, 35);
+      assert.equal(report.requiredTablesExpected.length, 39);
       assert.equal(report.missingTables.length, 0);
       assert.equal(report.missingColumns.length, 0);
-      assert.equal(report.categories.coreApplicationReadiness.expectedTablesCount, 35);
-      assert.equal(report.categories.coreApplicationReadiness.existingCoreTablesCount, 35);
+      assert.equal(report.categories.coreApplicationReadiness.expectedTablesCount, 39);
+      assert.equal(report.categories.coreApplicationReadiness.existingCoreTablesCount, 39);
 
       const mig006 = fs.readFileSync(
         path.resolve(process.cwd(), 'database/migrations/006_part_b_governance.sql'),

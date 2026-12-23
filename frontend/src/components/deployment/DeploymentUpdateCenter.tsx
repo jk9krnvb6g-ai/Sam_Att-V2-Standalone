@@ -286,10 +286,12 @@ export function DeploymentUpdateCenter({
   userRole,
   onNavigate,
   onNotificationChange,
+  embedded = false,
 }: {
   userRole?: UserRole;
   onNavigate?: (view: NavViewKey) => void;
   onNotificationChange?: (badge?: SidebarUpdateBadge | null) => void;
+  embedded?: boolean;
 }) {
   const { showToast } = useToast();
 
@@ -1335,50 +1337,52 @@ export function DeploymentUpdateCenter({
 
   return (
     <div className="space-y-6">
-      <PageHeader
-        category="ระบบและผู้ดูแล"
-        title="ศูนย์อัปเดตระบบ (GitHub Update Center)"
-        subtitle="อัปเดต Application จาก GitHub ผ่านหน้าเว็บแบบ 8 ขั้นตอน (ไม่แตะต้องฐานข้อมูล MySQL หรือ .env พร้อม Snapshot และ App Rollback)"
-        actions={
-          <>
-            <PageHelpAction guideKey="deployment" userRole={userRole} onNavigate={onNavigate} />
-            <button
-              type="button"
-              disabled={checkingUpdates || deployRunning}
-              onClick={handleRecheckVersion}
-              className="ent-btn-secondary"
-            >
-              <RefreshCw
-                className={`w-4 h-4 ${checkingUpdates ? 'animate-spin' : ''}`}
-                aria-hidden="true"
-              />
-              <span>{checkingUpdates ? 'กำลังตรวจสอบ...' : 'ตรวจสอบเวอร์ชันล่าสุดใหม่'}</span>
-            </button>
-            <button
-              type="button"
-              disabled={!canRunUpdate}
-              onClick={handleClickUpdateButton}
-              title={
-                isAlreadyUpToDate
-                  ? 'ระบบเป็นเวอร์ชันล่าสุดแล้ว'
-                  : hasDbSchemaBlock
-                    ? 'เวอร์ชันนี้ต้องมีการปรับปรุงโครงสร้างฐานข้อมูล กรุณาติดต่อผู้ดูแลระบบก่อนอัปเดต'
-                    : !canRunUpdate && blockingReasons.length > 0
-                      ? `ยังไม่พร้อมอัปเดต: ${blockingReasons[0].label}`
-                      : 'เริ่มขั้นตอนอัปเดต Application 8 ขั้นตอน'
-              }
-              className="ent-btn-primary"
-            >
-              {hasDbSchemaBlock ? (
-                <Lock className="w-4 h-4" aria-hidden="true" />
-              ) : (
-                <Rocket className="w-4 h-4" aria-hidden="true" />
-              )}
-              <span>{primaryUpdateButtonLabel}</span>
-            </button>
-          </>
-        }
-      />
+      {!embedded && (
+        <PageHeader
+          category="ระบบและผู้ดูแล"
+          title="ศูนย์อัปเดตระบบ (GitHub Update Center)"
+          subtitle="อัปเดต Application จาก GitHub ผ่านหน้าเว็บแบบ 8 ขั้นตอน (ไม่แตะต้องฐานข้อมูล MySQL หรือ .env พร้อม Snapshot และ App Rollback)"
+          actions={
+            <>
+              <PageHelpAction guideKey="deployment" userRole={userRole} onNavigate={onNavigate} />
+              <button
+                type="button"
+                disabled={checkingUpdates || deployRunning}
+                onClick={handleRecheckVersion}
+                className="ent-btn-secondary"
+              >
+                <RefreshCw
+                  className={`w-4 h-4 ${checkingUpdates ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                <span>{checkingUpdates ? 'กำลังตรวจสอบ...' : 'ตรวจสอบเวอร์ชันล่าสุดใหม่'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={!canRunUpdate}
+                onClick={handleClickUpdateButton}
+                title={
+                  isAlreadyUpToDate
+                    ? 'ระบบเป็นเวอร์ชันล่าสุดแล้ว'
+                    : hasDbSchemaBlock
+                      ? 'เวอร์ชันนี้ต้องมีการปรับปรุงโครงสร้างฐานข้อมูล กรุณาติดต่อผู้ดูแลระบบก่อนอัปเดต'
+                      : !canRunUpdate && blockingReasons.length > 0
+                        ? `ยังไม่พร้อมอัปเดต: ${blockingReasons[0].label}`
+                        : 'เริ่มขั้นตอนอัปเดต Application 8 ขั้นตอน'
+                }
+                className="ent-btn-primary"
+              >
+                {hasDbSchemaBlock ? (
+                  <Lock className="w-4 h-4" aria-hidden="true" />
+                ) : (
+                  <Rocket className="w-4 h-4" aria-hidden="true" />
+                )}
+                <span>{primaryUpdateButtonLabel}</span>
+              </button>
+            </>
+          }
+        />
+      )}
 
       <ErrorBanner error={error} onRetry={handleRecheckVersion} />
       <NotificationBanner message={notice} onClose={() => setNotice(null)} />

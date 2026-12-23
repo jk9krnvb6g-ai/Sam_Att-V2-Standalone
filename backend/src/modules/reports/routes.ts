@@ -525,8 +525,8 @@ reportsRouter.get(
         'กลุ่มงาน/หน่วยงาน',
         'ประเภทบุคลากร',
         'จำนวนเวรทั้งหมด',
-        'จำนวนครั้งที่สาย (Occurrences)',
-        'นาทีสายรวม (Minutes)',
+        'จำนวนครั้งที่มาสาย',
+        'มาสาย (นาที)',
         'นาทีสายเฉลี่ยต่อครั้ง',
         'จำนวนครั้ง NO_SCAN',
         'จำนวนครั้ง MISSING_CHECKOUT',
@@ -625,8 +625,8 @@ reportsRouter.get(
             'กลุ่มงาน/หน่วยงาน',
             'ประเภทบุคลากร',
             'เวรทั้งหมด',
-            'ครั้งที่สาย',
-            'นาทีสายรวม',
+            'จำนวนครั้งที่มาสาย',
+            'มาสาย (นาที)',
             'นาทีสายเฉลี่ยต่อครั้ง',
             'NO_SCAN',
             'ขาดสแกนออก',
@@ -846,16 +846,18 @@ async function buildReportCenterDataset(params: {
         ownPersonId: params.ownPersonId,
         effectiveDate: minWorkDate,
       });
-      const rows = agg.ranking.map((r) => [
-        r.personId,
-        r.fullName,
-        r.departmentName,
-        r.personnelTypeName,
-        r.totalShifts,
-        r.lateOccurrences,
-        r.totalLateMinutes,
-        r.avgLateMinutesPerOccurrence,
-      ]);
+      const rows = agg.ranking
+        .filter((r) => r.lateOccurrences > 0 || r.totalLateMinutes > 0)
+        .map((r) => [
+          r.personId,
+          r.fullName,
+          r.departmentName,
+          r.personnelTypeName,
+          r.totalShifts,
+          r.lateOccurrences,
+          r.totalLateMinutes,
+          r.avgLateMinutesPerOccurrence,
+        ]);
       return {
         reportType,
         titleThai: catalogMeta.labelThai,
@@ -867,8 +869,8 @@ async function buildReportCenterDataset(params: {
           'หน่วยงาน',
           'ประเภทบุคลากร',
           'เวรทั้งหมด',
-          'ครั้งที่สาย',
-          'นาทีสายรวม',
+          'จำนวนครั้งที่มาสาย',
+          'มาสาย (นาที)',
           'นาทีสายเฉลี่ย/ครั้ง',
         ],
         rows,

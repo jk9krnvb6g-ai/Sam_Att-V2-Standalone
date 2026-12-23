@@ -14,6 +14,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiRequest, getAuthRequestHeaders } from '../services/api';
+import { isPreviewModeActive } from '../services/previewSandbox';
 
 export type StreamConnectionMode =
   | 'CONNECTING'
@@ -288,9 +289,14 @@ export function useAutomationEventStream(
       }
     }, 5_000);
 
-    // Seed initial recent events immediately so UI is populated without waiting
-    void pollOnce();
-    void connectSse();
+    // In Preview Sandbox mode, avoid calling raw SSE backend endpoint and use controlled polling via apiRequest
+    if (isPreviewModeActive()) {
+      startFallbackPolling();
+    } else {
+      // Seed initial recent events immediately so UI is populated without waiting
+      void pollOnce();
+      void connectSse();
+    }
 
     return () => {
       disposed = true;

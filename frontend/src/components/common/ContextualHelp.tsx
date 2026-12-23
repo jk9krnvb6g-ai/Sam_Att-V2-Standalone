@@ -28,7 +28,11 @@ import {
 } from 'lucide-react';
 import { type UserRole } from '../../services/api.ts';
 import { CenteredModal, StatusBadge } from './SharedComponents.tsx';
-import { SIDEBAR_GROUPS, type NavViewKey } from '../layout/Sidebar.tsx';
+import {
+  resolveSafeNavView,
+  type NavAccessOptions,
+  type NavViewKey,
+} from '../layout/Sidebar.tsx';
 import {
   getGuideEntry,
   getVisibleFaqsForRole,
@@ -41,16 +45,13 @@ import {
 } from '../../data/helpGuides.ts';
 import { getVisibleWorkflowCategories } from '../../data/workflowConfig.ts';
 
-export function canRoleAccessView(view: NavViewKey, role?: UserRole | null): boolean {
+export function canRoleAccessView(
+  view: NavViewKey,
+  role?: UserRole | null,
+  options?: NavAccessOptions
+): boolean {
   if (!role) return false;
-  for (const group of SIDEBAR_GROUPS) {
-    for (const item of group.items) {
-      if (item.key === view) {
-        return item.roles.includes(role);
-      }
-    }
-  }
-  return false;
+  return resolveSafeNavView(view, role, options) === view;
 }
 
 /**
@@ -492,11 +493,13 @@ export function SystemHelpModal({
   open,
   onClose,
   userRole,
+  canSubmitDepartmentShift = false,
   onNavigate,
 }: {
   open: boolean;
   onClose: () => void;
   userRole: UserRole;
+  canSubmitDepartmentShift?: boolean;
   onNavigate: (view: NavViewKey) => void;
 }) {
   const allVisibleGuides = useMemo(() => getVisibleGuidesForRole(userRole), [userRole]);
@@ -550,7 +553,7 @@ export function SystemHelpModal({
     filteredGuides.find((g) => g.key === selectedGuideKey) || filteredGuides[0] || null;
 
   function handleSafeNav(view: NavViewKey) {
-    if (!canRoleAccessView(view, userRole)) return;
+    if (!canRoleAccessView(view, userRole, { canSubmitDepartmentShift })) return;
     onClose();
     onNavigate(view);
   }
@@ -746,7 +749,9 @@ export function SystemHelpModal({
                       </div>
                       {activeGuide.targetView &&
                         activeGuide.targetView !== 'userManual' &&
-                        canRoleAccessView(activeGuide.targetView, userRole) && (
+                        canRoleAccessView(activeGuide.targetView, userRole, {
+                          canSubmitDepartmentShift,
+                        }) && (
                           <button
                             type="button"
                             onClick={() => handleSafeNav(activeGuide.targetView!)}
@@ -794,7 +799,9 @@ export function SystemHelpModal({
             ) : (
               filteredFaqs.map((faq, idx) => {
                 const isOpen = Boolean(openFaqIds[faq.id]) || Boolean(q);
-                const canGo = faq.relatedView && canRoleAccessView(faq.relatedView, userRole);
+                const canGo =
+                  faq.relatedView &&
+                  canRoleAccessView(faq.relatedView, userRole, { canSubmitDepartmentShift });
                 return (
                   <div key={faq.id}>
                     <button
@@ -874,7 +881,10 @@ export function SystemHelpModal({
                       {cat.shortDesc}
                     </p>
                   </div>
-                  {cat.steps[0] && canRoleAccessView(cat.steps[0].targetView, userRole) && (
+                  {cat.steps[0] &&
+                    canRoleAccessView(cat.steps[0].targetView, userRole, {
+                      canSubmitDepartmentShift,
+                    }) && (
                     <button
                       type="button"
                       onClick={() => handleSafeNav(cat.steps[0].targetView)}

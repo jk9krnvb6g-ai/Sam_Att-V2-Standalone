@@ -112,11 +112,16 @@ export function Topbar({
   const navBarRef = useRef<HTMLDivElement>(null);
   const dropdownItemRefs = useRef<HTMLButtonElement[]>([]);
 
-  const isStaffOrAdmin = user.role === 'ADMIN' || user.role === 'RESPONSIBLE_STAFF';
-  const visibleGroups = useMemo(() => getVisibleTopNavGroups(user.role), [user.role]);
+  const canSubmitDepartmentShift = Boolean(
+    user.canSubmitDepartmentShift && user.departmentSubmitEligibility?.allowed
+  );
+  const visibleGroups = useMemo(
+    () => getVisibleTopNavGroups(user.role, { canSubmitDepartmentShift }),
+    [user.role, canSubmitDepartmentShift]
+  );
   const activeGroupId = useMemo(
-    () => resolveActiveTopNavGroupId(activeView, activeFilterTab),
-    [activeView, activeFilterTab]
+    () => resolveActiveTopNavGroupId(activeView, activeFilterTab, user.role),
+    [activeView, activeFilterTab, user.role]
   );
 
   // Measure actual header container width dynamically via ResizeObserver
@@ -279,9 +284,7 @@ export function Topbar({
 
           <button
             type="button"
-            onClick={() =>
-              onSelectView(user.role === 'GENERAL_USER' ? 'myAttendance' : 'dashboard')
-            }
+            onClick={() => onSelectView('dashboard')}
             className="flex items-center gap-2.5 min-w-0 text-left group cursor-pointer"
             title={`Sam_Att V2 — ระบบบริหารเวลาปฏิบัติงาน ${hospitalName}`}
           >
@@ -381,8 +384,8 @@ export function Topbar({
                 </button>
               )}
 
-              {/* Automation Quick Access (ADMIN & RESPONSIBLE_STAFF ONLY) */}
-              {isStaffOrAdmin && (
+              {/* Automation Quick Access (ADMIN ONLY) */}
+              {user.role === 'ADMIN' && (
                 <button
                   type="button"
                   onClick={() => onSelectView('automation')}
@@ -519,7 +522,7 @@ export function Topbar({
                     </button>
                   )}
 
-                  {isStaffOrAdmin && (
+                  {user.role === 'ADMIN' && (
                     <button
                       type="button"
                       onClick={() => {

@@ -105,6 +105,11 @@ const AUDIT_ACTION_THAI_LABELS: Record<string, string> = {
   SCANNER_TIME_SYNC: 'ปรับตั้งเวลาเครื่องสแกนลายนิ้วมือ (รายเครื่อง)',
   SCANNER_TIME_SYNC_ALL: 'ปรับตั้งเวลาเครื่องสแกนลายนิ้วมือแบบกลุ่ม',
   SCANNER_TIME_SYNC_DENIED: 'ปฏิเสธคำขอปรับเวลาเครื่องสแกน (ไม่มีสิทธิ์ ADMIN)',
+  USER_DEPARTMENT_SUBMIT_PERMISSION_UPDATED: 'ปรับสิทธิ์ส่งข้อมูลตารางเวรของหน่วยงาน',
+  DEPARTMENT_SHIFT_DRAFT_PROCESSED: 'อัปโหลดและตรวจสอบตารางเวรหน่วยงาน (Draft)',
+  DEPARTMENT_SHIFT_SUBMITTED: 'ยืนยันส่งตารางเวรของหน่วยงานให้ HR',
+  HR_SHIFT_BATCH_PROCESSED: 'HR ประมวลผลข้อมูลตารางเวรทุกหน่วยงาน',
+  HR_SHIFT_BATCH_CONFIRMED: 'HR ยืนยันนำเข้าตารางเวรหน่วยงานที่พร้อม',
 };
 
 function sanitizeCsvCell(val: unknown): string {
@@ -136,11 +141,13 @@ export function AdminViews({
   userRole,
   onNavigate,
   onNotificationChange,
+  embedded = false,
 }: {
   mode: 'users' | 'auditLogs' | 'deployment';
   userRole?: UserRole;
   onNavigate?: (view: NavViewKey) => void;
   onNotificationChange?: (badge?: SidebarUpdateBadge | null) => void;
+  embedded?: boolean;
 }) {
   if (mode === 'deployment') {
     return (
@@ -148,6 +155,7 @@ export function AdminViews({
         userRole={userRole}
         onNavigate={onNavigate}
         onNotificationChange={onNotificationChange}
+        embedded={embedded}
       />
     );
   }
@@ -156,6 +164,7 @@ export function AdminViews({
       mode={mode}
       userRole={userRole}
       onNavigate={onNavigate}
+      embedded={embedded}
     />
   );
 }
@@ -164,10 +173,12 @@ function AdminUsersAndAuditViews({
   mode,
   userRole,
   onNavigate,
+  embedded = false,
 }: {
   mode: 'users' | 'auditLogs' | 'deployment';
   userRole?: UserRole;
   onNavigate?: (view: NavViewKey) => void;
+  embedded?: boolean;
 }) {
   const toast = useToast();
   const [loading, setLoading] = useState(true);
@@ -192,6 +203,7 @@ function AdminUsersAndAuditViews({
   const [newDisplayName, setNewDisplayName] = useState('');
   const [newRole, setNewRole] = useState<UserRole>('GENERAL_USER');
   const [newPersonId, setNewPersonId] = useState('');
+  const [newCanSubmitDepartmentShift, setNewCanSubmitDepartmentShift] = useState(false);
 
   // Edit User / Status Toggle / Password Reset state
   const [editUserTarget, setEditUserTarget] = useState<any | null>(null);
@@ -199,6 +211,7 @@ function AdminUsersAndAuditViews({
   const [editRole, setEditRole] = useState<UserRole>('GENERAL_USER');
   const [editPersonId, setEditPersonId] = useState('');
   const [editIsActive, setEditIsActive] = useState(true);
+  const [editCanSubmitDepartmentShift, setEditCanSubmitDepartmentShift] = useState(false);
   const [editUserError, setEditUserError] = useState<string | null>(null);
   const [savingEditUser, setSavingEditUser] = useState(false);
 
@@ -393,6 +406,7 @@ function AdminUsersAndAuditViews({
           displayName: newDisplayName.trim(),
           role: newRole,
           approvedPersonId: newPersonId || null,
+          canSubmitDepartmentShift: newCanSubmitDepartmentShift,
         }),
       });
       setNewUsername('');
@@ -400,6 +414,7 @@ function AdminUsersAndAuditViews({
       setNewDisplayName('');
       setNewRole('GENERAL_USER');
       setNewPersonId('');
+      setNewCanSubmitDepartmentShift(false);
       setCreateUserModalOpen(false);
       toast.success('สร้างบัญชีผู้ใช้งานเรียบร้อยแล้ว', 'ผูกสิทธิ์การเข้าถึงและข้อมูลบุคลากรแล้ว');
       await loadData();
@@ -421,6 +436,7 @@ function AdminUsersAndAuditViews({
     setEditRole((u.role || 'GENERAL_USER') as UserRole);
     setEditPersonId(String(u.approved_person_id || ''));
     setEditIsActive(Number(u.is_active) === 1);
+    setEditCanSubmitDepartmentShift(Number(u.can_submit_department_shift || 0) === 1);
     setEditUserError(null);
   }
 
@@ -437,6 +453,7 @@ function AdminUsersAndAuditViews({
           role: editRole,
           approvedPersonId: editPersonId || null,
           isActive: editIsActive,
+          canSubmitDepartmentShift: editCanSubmitDepartmentShift,
         }),
       });
       setEditUserTarget(null);
@@ -841,17 +858,18 @@ function AdminUsersAndAuditViews({
 
     return (
       <div className="space-y-6">
-        <PageHeader
-          category="ระบบและผู้ดูแล"
-          title="ผู้ใช้งานและสิทธิ์การเข้าถึง"
-          subtitle="จัดการบัญชีผู้ใช้ทั้ง 3 ระดับและเชื่อมโยงบัญชีเข้ากับรหัสบุคลากรของโรงพยาบาล"
-          actions={
-            <>
-              <PageHelpAction
-                guideKey="adminUsers"
-                userRole={userRole}
-                onNavigate={onNavigate}
-              />
+        {!embedded && (
+          <PageHeader
+            category="ระบบและผู้ดูแล"
+            title="ผู้ใช้งานและสิทธิ์การเข้าถึง"
+            subtitle="จัดการบัญชีผู้ใช้ทั้ง 3 ระดับและเชื่อมโยงบัญชีเข้ากับรหัสบุคลากรของโรงพยาบาล"
+            actions={
+              <>
+                <PageHelpAction
+                  guideKey="adminUsers"
+                  userRole={userRole}
+                  onNavigate={onNavigate}
+                />
               <button
                 type="button"
                 onClick={() => {
@@ -898,6 +916,54 @@ function AdminUsersAndAuditViews({
             </>
           }
         />
+        )}
+        {embedded && (
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setBulkError(null);
+                setBulkResult(null);
+                setBulkSelectedPersonIds(new Set());
+                setBulkUsernameEdits({});
+                setBulkDepartmentFilter('');
+                setBulkPersonnelTypeFilter('');
+                setBulkSearch('');
+                setBulkDefaultRole('GENERAL_USER');
+                setBulkModalOpen(true);
+                setBulkLoadingCandidates(true);
+                apiRequest('/users/bulk-candidates')
+                  .then((res) => {
+                    setBulkCandidates(res.items || []);
+                    setBulkCandidateSummary(res.summary || null);
+                  })
+                  .catch((err) => {
+                    setBulkError(
+                      err instanceof ApiClientError
+                        ? err.message
+                        : 'ไม่สามารถโหลดรายชื่อบุคลากรที่ยังไม่มีบัญชีได้'
+                    );
+                  })
+                  .finally(() => setBulkLoadingCandidates(false));
+              }}
+              className="ent-btn-secondary"
+            >
+              <Users className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
+              <span>สร้างบัญชีผู้ใช้แบบกลุ่ม</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setCreateUserError(null);
+                setCreateUserModalOpen(true);
+              }}
+              className="ent-btn-primary"
+            >
+              <Plus className="w-4 h-4" aria-hidden="true" />
+              <span>เพิ่มบัญชีผู้ใช้งาน</span>
+            </button>
+          </div>
+        )}
 
         <ErrorBanner error={error} onRetry={loadData} />
 
@@ -1071,10 +1137,13 @@ function AdminUsersAndAuditViews({
                         </div>
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-[var(--iw-text-muted)]">สถานะบัญชี</span>
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex flex-wrap items-center justify-end gap-1.5">
                             <StatusBadge tone={Number(u.is_active) === 1 ? 'success' : 'danger'}>
                               {Number(u.is_active) === 1 ? 'ใช้งานปกติ' : 'ระงับการใช้งาน'}
                             </StatusBadge>
+                            {Number(u.can_submit_department_shift || 0) === 1 && (
+                              <StatusBadge tone="brand" label="ส่งเวรหน่วยงาน" compact />
+                            )}
                             {Number(u.must_change_password || 0) === 1 && (
                               <StatusBadge tone="warning" label="ต้องเปลี่ยนรหัส" compact />
                             )}
@@ -1193,6 +1262,9 @@ function AdminUsersAndAuditViews({
                               <StatusBadge tone={Number(u.is_active) === 1 ? 'success' : 'danger'}>
                                 {Number(u.is_active) === 1 ? 'ใช้งานปกติ' : 'ระงับการใช้งาน'}
                               </StatusBadge>
+                              {Number(u.can_submit_department_shift || 0) === 1 && (
+                                <StatusBadge tone="brand" label="ส่งเวรหน่วยงาน" compact />
+                              )}
                               {Number(u.must_change_password || 0) === 1 && (
                                 <StatusBadge tone="warning" label="ต้องเปลี่ยนรหัส" compact />
                               )}
@@ -1259,7 +1331,11 @@ function AdminUsersAndAuditViews({
           subtitle="สำหรับบุคลากรทั่วไป ระบบจะใช้รหัสบุคลากรที่ผูกไว้นี้เพื่อจำกัดให้ดูได้เฉพาะข้อมูลเวลาของตนเองเท่านั้น"
           maxWidthClass="max-w-2xl"
           isDirty={Boolean(
-            newUsername.trim() || newDisplayName.trim() || newPassword || newPersonId
+            newUsername.trim() ||
+              newDisplayName.trim() ||
+              newPassword ||
+              newPersonId ||
+              newCanSubmitDepartmentShift
           )}
         >
           <form onSubmit={handleCreateUser} className="space-y-6">
@@ -1377,6 +1453,22 @@ function AdminUsersAndAuditViews({
                   />
                 </div>
               </div>
+              <label className="flex items-start gap-2.5 p-3 rounded-xl border border-[var(--iw-border)] bg-[var(--iw-surface-2)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={newCanSubmitDepartmentShift}
+                  onChange={(e) => setNewCanSubmitDepartmentShift(e.target.checked)}
+                  className="w-4 h-4 mt-0.5 accent-[var(--iw-primary)] shrink-0"
+                />
+                <div className="space-y-0.5">
+                  <div className="text-[13.5px] font-medium text-[var(--iw-text)]">
+                    อนุญาตให้ส่งข้อมูลตารางเวรของหน่วยงาน
+                  </div>
+                  <div className="text-[12px] text-[var(--iw-text-secondary)]">
+                    ใช้ได้เฉพาะบัญชีที่เชื่อมโยงกับบุคลากรซึ่งมีรหัสหน่วยงานชัดเจน และส่งได้เฉพาะตารางเวรของหน่วยงานตนเองเท่านั้น
+                  </div>
+                </div>
+              </label>
             </div>
 
             <div className="flex flex-col sm:flex-row justify-end gap-2.5 pt-3 border-t border-[var(--iw-border)]">
@@ -1420,7 +1512,9 @@ function AdminUsersAndAuditViews({
               (editDisplayName !== String(editUserTarget.display_name || '') ||
                 editRole !== (editUserTarget.role || 'GENERAL_USER') ||
                 editPersonId !== String(editUserTarget.approved_person_id || '') ||
-                editIsActive !== (Number(editUserTarget.is_active) === 1))
+                editIsActive !== (Number(editUserTarget.is_active) === 1) ||
+                editCanSubmitDepartmentShift !==
+                  (Number(editUserTarget.can_submit_department_shift || 0) === 1))
           )}
         >
           <form onSubmit={handleSaveEditUser} className="space-y-4">
@@ -1502,6 +1596,23 @@ function AdminUsersAndAuditViews({
               <span className="text-[13.5px] font-medium text-[var(--iw-text)]">
                 เปิดใช้งานบัญชีผู้ใช้นี้ (Is Active)
               </span>
+            </label>
+            <label className="flex items-start gap-2.5 p-3 rounded-xl border border-[var(--iw-border)] bg-[var(--iw-surface-2)] cursor-pointer">
+              <input
+                type="checkbox"
+                disabled={savingEditUser}
+                checked={editCanSubmitDepartmentShift}
+                onChange={(e) => setEditCanSubmitDepartmentShift(e.target.checked)}
+                className="w-4 h-4 mt-0.5 accent-[var(--iw-primary)] shrink-0"
+              />
+              <div className="space-y-0.5">
+                <div className="text-[13.5px] font-medium text-[var(--iw-text)]">
+                  อนุญาตให้ส่งข้อมูลตารางเวรของหน่วยงาน
+                </div>
+                <div className="text-[12px] text-[var(--iw-text-secondary)]">
+                  ใช้ได้เฉพาะบัญชีที่เชื่อมโยงกับบุคลากรซึ่งมีรหัสหน่วยงานชัดเจน และส่งได้เฉพาะตารางเวรของหน่วยงานตนเองเท่านั้น
+                </div>
+              </div>
             </label>
             <div className="flex flex-col-reverse sm:flex-row justify-end gap-2.5 pt-3 border-t border-[var(--iw-border)]">
               <button
@@ -2108,18 +2219,20 @@ function AdminUsersAndAuditViews({
 
     return (
       <div className="space-y-6">
-        <PageHeader
-          category="ระบบและผู้ดูแล"
-          title="ประวัติการใช้งานระบบ (Audit Logs)"
-          subtitle="บันทึกกิจกรรมการเข้าสู่ระบบ การตรวจสอบเวลา การซิงก์ข้อมูล และการอัปเดตระบบแบบอ่านอย่างเดียว"
-          actions={
-            <PageHelpAction
-              guideKey="systemLogs"
-              userRole={userRole}
-              onNavigate={onNavigate}
-            />
-          }
-        />
+        {!embedded && (
+          <PageHeader
+            category="ระบบและผู้ดูแล"
+            title="ประวัติการใช้งานระบบ (Audit Logs)"
+            subtitle="บันทึกกิจกรรมการเข้าสู่ระบบ การตรวจสอบเวลา การซิงก์ข้อมูล และการอัปเดตระบบแบบอ่านอย่างเดียว"
+            actions={
+              <PageHelpAction
+                guideKey="systemLogs"
+                userRole={userRole}
+                onNavigate={onNavigate}
+              />
+            }
+          />
+        )}
 
         <MetricStrip
           items={[

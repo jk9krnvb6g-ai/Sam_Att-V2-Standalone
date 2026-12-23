@@ -63,9 +63,11 @@ import {
 export function PersonnelView({
   userRole,
   onNavigate,
+  embedded = false,
 }: {
   userRole?: UserRole;
   onNavigate?: (view: NavViewKey) => void;
+  embedded?: boolean;
 }) {
   const [search, setSearch] = useState('');
   const [mappingStatus, setMappingStatus] = useState('');
@@ -599,43 +601,68 @@ export function PersonnelView({
 
   return (
     <div className="space-y-6">
-      <PageHeader
-        category="บริหารเวลาปฏิบัติงาน"
-        title="ทะเบียนบุคลากร HOSOffice"
-        subtitle="ดึงข้อมูลบุคลากรแบบอ่านอย่างเดียว (Read-Only) จากตารางหลักของโรงพยาบาล พร้อมตรวจสอบความถูกต้องของรหัสสแกนลายนิ้วมือ (FINGLE_ID)"
-        meta={
-          <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-[var(--iw-text-muted)]">
-            <Clock className="w-3.5 h-3.5 text-[var(--iw-primary)]" aria-hidden="true" />
-            <span>ซิงก์ล่าสุด:</span>
-            <span className="font-mono text-[var(--iw-text)] font-medium tabular-nums">
+      {!embedded ? (
+        <PageHeader
+          category="บริหารเวลาปฏิบัติงาน"
+          title="ทะเบียนบุคลากร HOSOffice"
+          subtitle="ดึงข้อมูลบุคลากรแบบอ่านอย่างเดียว (Read-Only) จากตารางหลักของโรงพยาบาล พร้อมตรวจสอบความถูกต้องของรหัสสแกนลายนิ้วมือ (FINGLE_ID)"
+          meta={
+            <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-[var(--iw-text-muted)]">
+              <Clock className="w-3.5 h-3.5 text-[var(--iw-primary)]" aria-hidden="true" />
+              <span>ซิงก์ล่าสุด:</span>
+              <span className="font-mono text-[var(--iw-text)] font-medium tabular-nums">
+                {latestSyncLog ? formatThaiDateTime(latestSyncLog.started_at) : 'ยังไม่มีประวัติการซิงก์'}
+              </span>
+              <span className="text-[var(--iw-border-strong)]" aria-hidden="true">·</span>
+              <span>โหมด Read-Only (แก้ไขข้อมูลที่ต้นทาง HOSOffice)</span>
+            </div>
+          }
+          actions={
+            <>
+              <PageHelpAction
+                guideKey="personnel"
+                activeTabKey={tab}
+                userRole={userRole}
+                onNavigate={onNavigate}
+              />
+              <button
+                type="button"
+                disabled={syncing}
+                onClick={() => setConfirmSyncOpen(true)}
+                className="ent-btn-primary"
+              >
+                <RefreshCw className={`w-4 h-4 ${syncing ? 'animate-spin' : ''}`} aria-hidden="true" />
+                <span>
+                  {syncing ? 'กำลังซิงก์ข้อมูลจาก HOSOffice...' : 'ซิงก์บุคลากรจาก HOSOffice'}
+                </span>
+              </button>
+            </>
+          }
+        />
+      ) : (
+        <div className="his-surface px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2 text-[13px] text-[var(--iw-text-secondary)]">
+            <Clock className="w-4 h-4 text-[var(--iw-primary)] shrink-0" aria-hidden="true" />
+            <span>ซิงก์ทะเบียนบุคลากรล่าสุด:</span>
+            <span className="font-mono text-[var(--iw-text)] font-semibold tabular-nums">
               {latestSyncLog ? formatThaiDateTime(latestSyncLog.started_at) : 'ยังไม่มีประวัติการซิงก์'}
             </span>
             <span className="text-[var(--iw-border-strong)]" aria-hidden="true">·</span>
-            <span>โหมด Read-Only (แก้ไขข้อมูลที่ต้นทาง HOSOffice)</span>
+            <span>Read-Only จาก HOSOffice</span>
           </div>
-        }
-        actions={
-          <>
-            <PageHelpAction
-              guideKey="personnel"
-              activeTabKey={tab}
-              userRole={userRole}
-              onNavigate={onNavigate}
-            />
-            <button
-              type="button"
-              disabled={syncing}
-              onClick={() => setConfirmSyncOpen(true)}
-              className="ent-btn-primary"
-            >
-              <RefreshCw className={`w-4 h-4 ${syncing ? 'animate-spin' : ''}`} aria-hidden="true" />
-              <span>
-                {syncing ? 'กำลังซิงก์ข้อมูลจาก HOSOffice...' : 'ซิงก์บุคลากรจาก HOSOffice'}
-              </span>
-            </button>
-          </>
-        }
-      />
+          <button
+            type="button"
+            disabled={syncing}
+            onClick={() => setConfirmSyncOpen(true)}
+            className="ent-btn-primary h-9 px-3.5 text-[13px]"
+          >
+            <RefreshCw className={`w-4 h-4 ${syncing ? 'animate-spin' : ''}`} aria-hidden="true" />
+            <span>
+              {syncing ? 'กำลังซิงก์ข้อมูล...' : 'ซิงก์บุคลากรจาก HOSOffice'}
+            </span>
+          </button>
+        </div>
+      )}
 
       <ErrorBanner error={error} onRetry={loadPersonnel} />
       {syncNotice && (

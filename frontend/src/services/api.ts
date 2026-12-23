@@ -12,6 +12,9 @@
  * 5. ฟังก์ชัน downloadLatenessCsv(): ดาวน์โหลดไฟล์รายงาน CSV สำหรับเปิดในโปรแกรม Excel
  */
 
+import { isPreviewModeActive, handlePreviewApiRequest } from './previewSandbox.ts';
+import { buildClientXlsxBlob, buildCsvBlobFromTable } from '../utils/previewExport.ts';
+
 export type UserRole = 'ADMIN' | 'RESPONSIBLE_STAFF' | 'GENERAL_USER';
 
 export interface AuthUser {
@@ -21,11 +24,19 @@ export interface AuthUser {
   role: UserRole;
   approvedPersonId: string | null;
   mustChangePassword?: boolean;
+  canSubmitDepartmentShift?: boolean;
+  departmentSubmitEligibility?: {
+    allowed: boolean;
+    departmentCode: string | null;
+    departmentName: string | null;
+    reasonCode?: string;
+  };
   personProfile?: {
     person_id: string;
     fingle_id: string | null;
     full_name: string;
     position_name: string | null;
+    department_code?: string | null;
     department_name: string;
     personnel_type_name: string;
   } | null;
@@ -142,6 +153,16 @@ export async function apiRequest<T = any>(
   endpoint: string,
   options: RequestInit = {}
 ): Promise<T> {
+  if (isPreviewModeActive()) {
+    try {
+      return await handlePreviewApiRequest<T>(endpoint, options);
+    } catch (err: any) {
+      if (err && err.isPreviewApiError) {
+        throw new ApiClientError(err.status || 400, err.code || 'PREVIEW_ERROR', err.message);
+      }
+      throw err;
+    }
+  }
   const headers = getAuthRequestHeaders(options.headers as Record<string, string> | undefined);
 
   if (options.body && !headers['Content-Type']) {
@@ -218,6 +239,22 @@ export async function downloadLatenessCsv(params: {
  * ฟังก์ชันดาวน์โหลดไฟล์แม่แบบตารางเวร Excel (.xlsx)
  */
 export async function downloadShiftImportTemplateXlsx(): Promise<void> {
+  if (isPreviewModeActive()) {
+    const csvSample =
+      'person_id,full_name,work_date,shift_code\nSAM-1001,นางสาวณัฐธิดา สุขสวัสดิ์,2026-12-01,M\nSAM-1002,นายธนกฤต วงศ์สุวรรณ,2026-12-01,A\n';
+    const blob = new Blob([csvSample], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'Preview_Sam_Att_Schedule_Import_Template.xlsx';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    return;
+  }
   const csrfToken = inMemoryCsrfToken || readCsrfCookie();
   const headers: Record<string, string> = {
     'X-Requested-With': 'SamAttV2Client',
@@ -259,6 +296,116 @@ async function downloadAuthenticatedBlob(
   fallbackFilename: string,
   errorMessage: string
 ): Promise<void> {
+  if (isPreviewModeActive()) {
+    const queryIdx = endpoint.indexOf('?');
+    const pathOnly = queryIdx >= 0 ? endpoint.slice(0, queryIdx) : endpoint;
+    const rawQs = queryIdx >= 0 ? endpoint.slice(queryIdx + 1) : '';
+    let blob: Blob | null = null;
+
+    if (
+      pathOnly === '/reports/center/export.xlsx' ||
+      pathOnly === '/reports/center/export.csv' ||
+      pathOnly === '/reports/lateness/export.xlsx' ||
+      pathOnly === '/reports/lateness/export.csv'
+    ) {
+      const qs = new URLSearchParams(rawQs);
+      if (
+        pathOnly === '/reports/lateness/export.xlsx' ||
+        pathOnly === '/reports/lateness/export.csv'
+      ) {
+        qs.set('reportType', 'LATENESS');
+      }
+      qs.set('page', '1');
+      qs.set('pageSize', 'ALL');
+      const reportRes = await handlePreviewApiRequest<any>(`/reports/center?${qs.toString()}`);
+      const headers: string[] = reportRes.headers || [];
+      const rows: Array<Array<string | number>> = reportRes.rows || [];
+      const summaryRows: Array<{ metric: string; value: string | number; unit: string }> =
+        reportRes.summaryRows || [];
+      if (pathOnly.endsWith('.csv')) {
+        blob = buildCsvBlobFromTable(headers, rows);
+      } else {
+        blob = buildClientXlsxBlob([
+          {
+            name: 'สรุปภาพรวม',
+            title: `${reportRes.titleThai || 'รายงาน'} — โรงพยาบาลสามชุก`,
+            subtitle: reportRes.subtitleThai || 'Preview Sandbox',
+            headers: ['ตัวชี้วัดสรุป', 'ค่า / จำนวน', 'หน่วย'],
+            rows: summaryRows.map((s) => [s.metric, s.value, s.unit]),
+          },
+          {
+            name: 'รายละเอียดรายงาน',
+            title: reportRes.titleThai || 'รายละเอียดรายงาน',
+            subtitle: reportRes.subtitleThai || 'Preview Sandbox',
+            headers,
+            rows,
+          },
+        ]);
+      }
+    } else if (pathOnly === '/holidays/export.csv' || pathOnly === '/holidays/export.xlsx') {
+      const holRes = await handlePreviewApiRequest<any>(
+        `/holidays${rawQs ? `?${rawQs}` : ''}`
+      );
+      const headers = ['วันที่', 'ชื่อวันหยุด', 'หมวดหมู่', 'ขอบเขต', 'สถานะ'];
+      const rows = (holRes.items || []).map((h: any) => [
+        h.holiday_date,
+        h.holiday_name,
+        h.category,
+        h.scope_type,
+        Number(h.is_active ?? 1) === 1 ? 'ใช้งาน' : 'ปิดใช้งาน',
+      ]);
+      blob = pathOnly.endsWith('.csv')
+        ? buildCsvBlobFromTable(headers, rows)
+        : buildClientXlsxBlob([
+            { name: 'ปฏิทินวันหยุด', title: 'ปฏิทินวันหยุดโรงพยาบาล (Preview Sandbox)', headers, rows },
+          ]);
+    } else if (pathOnly === '/shift-assignments/export.xlsx') {
+      const saRes = await handlePreviewApiRequest<any>(
+        `/shift-assignments${rawQs ? `?${rawQs}` : ''}`
+      );
+      const headers = ['วันที่เวร', 'รหัสบุคลากร', 'ชื่อ-สกุล', 'หน่วยงาน', 'รหัสกะ', 'เวลากะ', 'สถานะ'];
+      const rows = (saRes.items || []).map((sa: any) => [
+        sa.work_date,
+        sa.person_id,
+        sa.full_name,
+        sa.department_name,
+        sa.shift_code,
+        `${sa.start_time || ''}-${sa.end_time || ''}`,
+        sa.status,
+      ]);
+      blob = buildClientXlsxBlob([
+        { name: 'ตารางเวร', title: 'ตารางเวรบุคลากร (Preview Sandbox)', headers, rows },
+      ]);
+    } else if (pathOnly === '/holidays/import-template.xlsx') {
+      blob = buildClientXlsxBlob([
+        {
+          name: 'HolidayTemplate',
+          title: 'แม่แบบนำเข้าปฏิทินวันหยุด (Preview Sandbox)',
+          headers: ['holiday_date', 'holiday_name', 'category', 'scope_type', 'override_policy'],
+          rows: [['2026-12-05', 'วันพ่อแห่งชาติ', 'PUBLIC', 'ALL', 'EXEMPT']],
+        },
+      ]);
+    }
+
+    if (!blob) {
+      const previewNotice = `\ufeffSAM_ATT Preview Sandbox Export (${fallbackFilename})\nหมายเหตุ: ไฟล์จำลองเพื่อทดสอบการส่งออกใน Preview Mode ไม่ใช่ข้อมูลจริงจากฐานข้อมูล Production\nendpoint,${endpoint}\n`;
+      blob = new Blob([previewNotice], {
+        type: fallbackFilename.endsWith('.csv')
+          ? 'text/csv;charset=utf-8;'
+          : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+    }
+
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Preview_${fallbackFilename}`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    return;
+  }
   const csrfToken = inMemoryCsrfToken || readCsrfCookie();
   const headers: Record<string, string> = {
     'X-Requested-With': 'SamAttV2Client',
@@ -434,3 +581,38 @@ export async function downloadHolidaysXlsx(params: {
     'ไม่สามารถส่งออกปฏิทินวันหยุด Excel (.xlsx) ได้'
   );
 }
+
+export async function downloadDepartmentShiftTemplateXlsx(periodYm?: string): Promise<void> {
+  if (isPreviewModeActive()) {
+    const ym = periodYm || '2026-12';
+    const blob = buildClientXlsxBlob([
+      {
+        name: 'ShiftTemplate',
+        title: `แม่แบบส่งตารางเวรหน่วยงาน (${ym})`,
+        headers: ['person_id', 'full_name', 'work_date', 'shift_code'],
+        rows: [
+          ['SAM-1001', 'นางสาวณัฐธิดา สุขสวัสดิ์', `${ym}-01`, 'M'],
+          ['SAM-1001', 'นางสาวณัฐธิดา สุขสวัสดิ์', `${ym}-02`, 'A'],
+        ],
+      },
+    ]);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Preview_Department_Shift_Template_${ym}.xlsx`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    return;
+  }
+  const qs = new URLSearchParams();
+  if (periodYm) qs.set('periodYm', periodYm);
+  const query = qs.toString();
+  await downloadAuthenticatedBlob(
+    `/shift-submissions/template.xlsx${query ? `?${query}` : ''}`,
+    `Sam_Att_Department_Shift_Template${periodYm ? `_${periodYm}` : ''}.xlsx`,
+    'ไม่สามารถดาวน์โหลดไฟล์ Template ตารางเวรหน่วยงาน (.xlsx) ได้'
+  );
+}
+

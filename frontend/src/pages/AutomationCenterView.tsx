@@ -309,9 +309,11 @@ function mapServerStageToRealStatus(
 export function AutomationCenterView({
   user,
   onNavigate,
+  embedded = false,
 }: {
   user: AuthUser;
   onNavigate: (view: NavViewKey) => void;
+  embedded?: boolean;
 }) {
   const { showSuccess, showError } = useToast();
   const isAdmin = user.role === 'ADMIN';
@@ -613,18 +615,19 @@ export function AutomationCenterView({
 
   return (
     <div className="space-y-5 iw-fade-in">
-      <PageHeader
-        category="ศูนย์ควบคุมปฏิบัติการอัตโนมัติ"
-        title="Intelligent Operations Command Center"
-        subtitle="ควบคุมและติดตามการทำงานระบบอัตโนมัติแบบ Event-Driven Real-Time ภายใต้ขอบเขตความปลอดภัย SAM-DEV V1.4"
-        meta={
-          <LiveStatusIndicator
-            state={streamIndicatorState}
-            label={streamStateLabel}
-            detail={stream.lastHeartbeatAt ? `Seq #${stream.lastSequence}` : undefined}
-            testId="automation-live-stream-indicator"
-          />
-        }
+      {!embedded && (
+        <PageHeader
+          category="ศูนย์ควบคุมปฏิบัติการอัตโนมัติ"
+          title="Intelligent Operations Command Center"
+          subtitle="ควบคุมและติดตามการทำงานระบบอัตโนมัติแบบ Event-Driven Real-Time ภายใต้ขอบเขตความปลอดภัย SAM-DEV V1.4"
+          meta={
+            <LiveStatusIndicator
+              state={streamIndicatorState}
+              label={streamStateLabel}
+              detail={stream.lastHeartbeatAt ? `Seq #${stream.lastSequence}` : undefined}
+              testId="automation-live-stream-indicator"
+            />
+          }
         actions={
           <div className="flex flex-wrap items-center gap-2">
             {isAdmin && (
@@ -677,7 +680,8 @@ export function AutomationCenterView({
             </button>
           </div>
         }
-      />
+        />
+      )}
 
       {errorMsg && <ErrorState message={errorMsg} onRetry={() => void loadData()} />}
 

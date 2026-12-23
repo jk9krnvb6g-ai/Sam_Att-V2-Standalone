@@ -21,6 +21,7 @@ import {
   Users,
   BarChart3,
   FileSpreadsheet,
+  Printer,
   X,
 } from 'lucide-react';
 import {
@@ -88,8 +89,10 @@ const ADDITIVE_NUMERIC_HEADERS = new Set([
   'จำนวนเวรทั้งหมด',
   'เวรทั้งหมด',
   'ครั้งที่สาย',
+  'จำนวนครั้งที่มาสาย',
   'ครั้งที่สายรวม',
   'นาทีสายรวม',
+  'มาสาย (นาที)',
   'สาย (นาที)',
   'ออกก่อน (นาที)',
   'ไม่สแกน (NO_SCAN)',
@@ -198,11 +201,15 @@ export function ReportsView({
   userRole,
   onNavigate,
   initialFilter,
+  embedded = false,
+  hideModeSwitcher = false,
 }: {
   mode: 'reports' | 'hosofficePush';
   userRole?: UserRole;
   onNavigate?: (view: NavViewKey) => void;
   initialFilter?: NavViewFilter;
+  embedded?: boolean;
+  hideModeSwitcher?: boolean;
 }) {
   const initialBkk = useMemo(() => getCurrentBangkokDateParts(), []);
   const effectivePolicy = useEffectiveDatePolicy();
@@ -496,6 +503,12 @@ export function ReportsView({
     }
   }
 
+  function handleExportPdfPrint() {
+    if (typeof window !== 'undefined' && typeof window.print === 'function') {
+      window.print();
+    }
+  }
+
   async function handlePreviewHosOfficePush() {
     setError(null);
     setShowTechnicalError(false);
@@ -587,20 +600,22 @@ export function ReportsView({
 
     return (
       <div className="space-y-6">
-        <PageHeader
-          category="ระบบและผู้ดูแล"
-          title="ส่งข้อมูลกลับ HOSOffice"
-          subtitle="ตรวจสอบความสมบูรณ์ของข้อมูลด้วยโหมดจำลอง (Dry-Run Preview) ก่อนส่งข้อมูลจริงตามลำดับขั้นตอนอย่างปลอดภัย"
-          actions={
-            <PageHelpAction
-              guideKey="hosofficePush"
-              userRole={userRole}
-              onNavigate={onNavigate}
-            />
-          }
-        />
+        {!embedded && (
+          <PageHeader
+            category="ระบบและผู้ดูแล"
+            title="ส่งข้อมูลกลับ HOSOffice"
+            subtitle="ตรวจสอบความสมบูรณ์ของข้อมูลด้วยโหมดจำลอง (Dry-Run Preview) ก่อนส่งข้อมูลจริงตามลำดับขั้นตอนอย่างปลอดภัย"
+            actions={
+              <PageHelpAction
+                guideKey="hosofficePush"
+                userRole={userRole}
+                onNavigate={onNavigate}
+              />
+            }
+          />
+        )}
 
-        {userRole !== 'GENERAL_USER' && (
+        {userRole !== 'GENERAL_USER' && !hideModeSwitcher && (
           <div
             data-testid="workspace-f-tabs"
             role="tablist"
@@ -1112,26 +1127,84 @@ export function ReportsView({
 
   return (
     <div className="space-y-6">
-      <PageHeader
-        category="บริหารเวลาปฏิบัติงาน"
-        title="ศูนย์รายงานและส่งออก Excel"
-        subtitle={
-          userRole === 'GENERAL_USER'
-            ? 'ดูพรีวิวและดาวน์โหลดรายงานเวลาปฏิบัติงานส่วนบุคคลเป็นไฟล์ Excel (.xlsx) หรือ CSV'
-            : 'เลือกรายงานมาตรฐานโรงพยาบาล 11 ประเภท กรองตามงวดวันที่ หน่วยงาน ประเภทบุคลากร ดูพรีวิว และส่งออกไฟล์ Excel (.xlsx) แบบหลายชีตหรือ CSV'
-        }
-        actions={
-          <>
-            <PageHelpAction
-              guideKey="reports"
-              userRole={userRole}
-              onNavigate={onNavigate}
-            />
+      {!embedded ? (
+        <PageHeader
+          category="บริหารเวลาปฏิบัติงาน"
+          title="ศูนย์รายงานและส่งออก Excel"
+          subtitle={
+            userRole === 'GENERAL_USER'
+              ? 'ดูพรีวิวและดาวน์โหลดรายงานเวลาปฏิบัติงานส่วนบุคคลเป็นไฟล์ Excel (.xlsx) หรือ CSV'
+              : 'เลือกรายงานมาตรฐานโรงพยาบาล 11 ประเภท กรองตามงวดวันที่ หน่วยงาน ประเภทบุคลากร ดูพรีวิว และส่งออกไฟล์ Excel (.xlsx) แบบหลายชีตหรือ CSV'
+          }
+          actions={
+            <>
+              <PageHelpAction
+                guideKey="reports"
+                userRole={userRole}
+                onNavigate={onNavigate}
+              />
+              <button
+                type="button"
+                disabled={loading || headers.length === 0}
+                onClick={handleExportPdfPrint}
+                data-testid="report-export-pdf-btn"
+                className="ent-btn-secondary print:hidden"
+              >
+                <Printer className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
+                <span>ส่งออก PDF / พิมพ์</span>
+              </button>
+              <button
+                type="button"
+                disabled={exportingFormat !== null || loading}
+                onClick={() => handleExportReport('csv')}
+                data-testid="report-export-csv-btn"
+                className="ent-btn-secondary print:hidden"
+              >
+                <Download className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
+                <span>{exportingFormat === 'csv' ? 'กำลังส่งออก CSV...' : 'ส่งออก CSV'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={exportingFormat !== null || loading}
+                onClick={() => handleExportReport('xlsx')}
+                data-testid="report-export-xlsx-btn"
+                className="ent-btn-primary print:hidden"
+              >
+                <FileSpreadsheet className="w-4 h-4" aria-hidden="true" />
+                <span>
+                  {exportingFormat === 'xlsx' ? 'กำลังสร้าง Excel...' : 'ดาวน์โหลด Excel (.xlsx)'}
+                </span>
+              </button>
+            </>
+          }
+        />
+      ) : (
+        <div className="his-surface px-4 py-3 flex flex-wrap items-center justify-between gap-3 print:hidden">
+          <div>
+            <div className="text-[14px] font-bold text-[var(--iw-text)]">
+              ศูนย์รายงานมาตรฐานโรงพยาบาล 11 ประเภท
+            </div>
+            <div className="text-[12px] text-[var(--iw-text-muted)]">
+              ดูพรีวิวและส่งออกไฟล์ Excel (.xlsx), CSV หรือ PDF
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={loading || headers.length === 0}
+              onClick={handleExportPdfPrint}
+              data-testid="report-export-pdf-btn"
+              className="ent-btn-secondary h-9 px-3 text-[13px]"
+            >
+              <Printer className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
+              <span>ส่งออก PDF / พิมพ์</span>
+            </button>
             <button
               type="button"
               disabled={exportingFormat !== null || loading}
               onClick={() => handleExportReport('csv')}
-              className="ent-btn-secondary"
+              data-testid="report-export-csv-btn"
+              className="ent-btn-secondary h-9 px-3 text-[13px]"
             >
               <Download className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
               <span>{exportingFormat === 'csv' ? 'กำลังส่งออก CSV...' : 'ส่งออก CSV'}</span>
@@ -1140,18 +1213,19 @@ export function ReportsView({
               type="button"
               disabled={exportingFormat !== null || loading}
               onClick={() => handleExportReport('xlsx')}
-              className="ent-btn-primary"
+              data-testid="report-export-xlsx-btn"
+              className="ent-btn-primary h-9 px-3.5 text-[13px]"
             >
               <FileSpreadsheet className="w-4 h-4" aria-hidden="true" />
               <span>
                 {exportingFormat === 'xlsx' ? 'กำลังสร้าง Excel...' : 'ดาวน์โหลด Excel (.xlsx)'}
               </span>
             </button>
-          </>
-        }
-      />
+          </div>
+        </div>
+      )}
 
-      {userRole !== 'GENERAL_USER' && (
+      {userRole !== 'GENERAL_USER' && !hideModeSwitcher && (
         <div
           data-testid="workspace-f-tabs"
           role="tablist"
@@ -1180,7 +1254,7 @@ export function ReportsView({
       )}
 
       {/* Report Type Selector Card */}
-      <section className="his-surface p-4 sm:p-5 space-y-3">
+      <section className="his-surface p-4 sm:p-5 space-y-3 print:hidden">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div>
             <div className="text-[12px] font-semibold text-[var(--iw-primary)]">
@@ -1512,7 +1586,7 @@ export function ReportsView({
       })()}
 
       {/* Preview Table */}
-      <div className="ent-table-wrapper">
+      <div className="ent-table-wrapper print:hidden">
         <div className="px-5 py-4 border-b border-[var(--iw-border)] bg-[var(--iw-surface)] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <SectionHeader
             title={`พรีวิวข้อมูลรายงาน (${effectiveTotalRows.toLocaleString('th-TH')} รายการ)`}
@@ -1824,6 +1898,78 @@ export function ReportsView({
           }}
         />
       </div>
+
+      {/* Dedicated Print / PDF Report Sheet (isolated font & layout for @media print) */}
+      <section
+        data-testid="report-print-sheet"
+        data-print-preserve="true"
+        className="hidden print:block print-preserve-font text-slate-900 bg-white p-2 space-y-3"
+      >
+        <div className="border-b-2 border-slate-800 pb-2">
+          <div className="text-[16px] font-bold">
+            โรงพยาบาลสามชุก — {reportData?.titleThai || 'รายงานเวลาปฏิบัติงาน'}
+          </div>
+          <div className="text-[12px] text-slate-700 mt-0.5">
+            {reportData?.subtitleThai || effectiveRange.thaiPeriodLabel}
+          </div>
+        </div>
+
+        {summaryRows.length > 0 && (
+          <div className="grid grid-cols-4 gap-2 text-[11.5px]">
+            {summaryRows.slice(0, 8).map((s, idx) => (
+              <div key={`print-kpi-${idx}`} className="border border-slate-300 rounded px-2 py-1.5">
+                <div className="text-slate-600">{s.metric}</div>
+                <div className="font-bold font-mono">
+                  {typeof s.value === 'number' ? s.value.toLocaleString('th-TH') : s.value} {s.unit}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <table className="w-full border-collapse text-[11.5px]">
+          <thead>
+            <tr className="bg-slate-100">
+              <th className="border border-slate-400 px-2 py-1 text-center">#</th>
+              {headers.map((h, i) => (
+                <th key={`ph-${i}`} className="border border-slate-400 px-2 py-1 text-left">
+                  {h}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {filteredAndSortedRows.map((row, rIdx) => (
+              <tr key={`pr-${rIdx}`}>
+                <td className="border border-slate-300 px-2 py-1 text-center font-mono">
+                  {(rIdx + 1).toLocaleString('th-TH')}
+                </td>
+                {row.map((cell, cIdx) => {
+                  const meta = columnMetas[cIdx];
+                  const val =
+                    typeof cell === 'number' && Number.isFinite(cell)
+                      ? cell.toLocaleString('th-TH', { maximumFractionDigits: meta?.decimals || 0 })
+                      : String(cell ?? '—');
+                  return (
+                    <td
+                      key={`pc-${rIdx}-${cIdx}`}
+                      className={`border border-slate-300 px-2 py-1 ${
+                        meta?.align === 'right'
+                          ? 'text-right font-mono'
+                          : meta?.align === 'center'
+                            ? 'text-center font-mono'
+                            : 'text-left'
+                      }`}
+                    >
+                      {val}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </section>
     </div>
   );
 }

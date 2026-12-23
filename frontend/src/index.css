@@ -1007,6 +1007,14 @@ html[data-font-offset="12"] {
   }
   body {
     font-size: 14px !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+  header,
+  nav,
+  [data-testid="preview-mode-banner"],
+  [data-testid="hr-workspace-tabs"] {
+    display: none !important;
   }
 }
 

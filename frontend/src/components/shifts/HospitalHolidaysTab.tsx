@@ -1975,43 +1975,43 @@ export function HospitalHolidaysTab({
                   <div className="p-2.5 rounded-lg bg-[var(--iw-surface)] border border-[var(--iw-border)]">
                     <div className="text-[11px] text-[var(--iw-text-secondary)]">ทั้งหมด</div>
                     <div className="font-mono font-bold text-[16px] text-[var(--iw-text)] tabular-nums">
-                      {activeBatch.summary.total.toLocaleString('th-TH')}
+                      {Number(activeBatch.summary?.total ?? 0).toLocaleString('th-TH')}
                     </div>
                   </div>
                   <div className="p-2.5 rounded-lg bg-[var(--iw-surface)] border border-[var(--iw-success)]/30">
                     <div className="text-[11px] text-[var(--iw-success-fg)]">ใหม่ (NEW)</div>
                     <div className="font-mono font-bold text-[16px] text-[var(--iw-success-fg)] tabular-nums">
-                      {activeBatch.summary.newCount.toLocaleString('th-TH')}
+                      {Number(activeBatch.summary?.newCount ?? 0).toLocaleString('th-TH')}
                     </div>
                   </div>
                   <div className="p-2.5 rounded-lg bg-[var(--iw-surface)] border border-[var(--iw-primary)]/30">
                     <div className="text-[11px] text-[var(--iw-primary-deep)]">เปลี่ยน (CHANGED)</div>
                     <div className="font-mono font-bold text-[16px] text-[var(--iw-primary-deep)] tabular-nums">
-                      {activeBatch.summary.changedCount.toLocaleString('th-TH')}
+                      {Number(activeBatch.summary?.changedCount ?? 0).toLocaleString('th-TH')}
                     </div>
                   </div>
                   <div className="p-2.5 rounded-lg bg-[var(--iw-surface)] border border-[var(--iw-warning)]/35">
                     <div className="text-[11px] text-[var(--iw-warning-fg)]">ติดเวร/งวด (CONFLICT)</div>
                     <div className="font-mono font-bold text-[16px] text-[var(--iw-warning-fg)] tabular-nums">
-                      {activeBatch.summary.conflictCount.toLocaleString('th-TH')}
+                      {Number(activeBatch.summary?.conflictCount ?? 0).toLocaleString('th-TH')}
                     </div>
                   </div>
                   <div className="p-2.5 rounded-lg bg-[var(--iw-surface)] border border-[var(--iw-warning)]/30">
                     <div className="text-[11px] text-[var(--iw-warning-fg)]">หายจากต้นทาง (คงเดิม)</div>
                     <div className="font-mono font-bold text-[16px] text-[var(--iw-warning-fg)] tabular-nums">
-                      {activeBatch.summary.cancelledCount.toLocaleString('th-TH')}
+                      {Number(activeBatch.summary?.cancelledCount ?? 0).toLocaleString('th-TH')}
                     </div>
                   </div>
                   <div className="p-2.5 rounded-lg bg-[var(--iw-surface)] border border-[var(--iw-border)]">
                     <div className="text-[11px] text-[var(--iw-text-secondary)]">ซ้ำเดิม</div>
                     <div className="font-mono font-bold text-[16px] text-[var(--iw-text-secondary)] tabular-nums">
-                      {activeBatch.summary.duplicateCount.toLocaleString('th-TH')}
+                      {Number(activeBatch.summary?.duplicateCount ?? 0).toLocaleString('th-TH')}
                     </div>
                   </div>
                   <div className="p-2.5 rounded-lg bg-[var(--iw-surface)] border border-[var(--iw-danger)]/30">
                     <div className="text-[11px] text-[var(--iw-danger-fg)]">ไม่ถูกต้อง</div>
                     <div className="font-mono font-bold text-[16px] text-[var(--iw-danger-fg)] tabular-nums">
-                      {activeBatch.summary.invalidCount.toLocaleString('th-TH')}
+                      {Number(activeBatch.summary?.invalidCount ?? 0).toLocaleString('th-TH')}
                     </div>
                   </div>
                 </div>
@@ -3020,19 +3020,19 @@ export function HospitalHolidaysTab({
                 <div className="p-3.5">
                   <div className="text-[12px] text-[var(--iw-text-secondary)]">รายการลงเวลาที่เกี่ยวข้อง</div>
                   <div className="text-[20px] font-bold font-mono text-[var(--iw-text)] tabular-nums mt-0.5">
-                    {impactData.affectedAttendanceCount.toLocaleString('th-TH')}
+                    {Number(impactData.affectedAttendanceCount ?? 0).toLocaleString('th-TH')}
                   </div>
                 </div>
                 <div className="p-3.5">
                   <div className="text-[12px] text-[var(--iw-text-secondary)]">เวรที่จัดไว้แล้ว</div>
                   <div className="text-[20px] font-bold font-mono text-[var(--iw-primary-deep)] tabular-nums mt-0.5">
-                    {impactData.explicitShiftAssignmentCount.toLocaleString('th-TH')}
+                    {Number(impactData.explicitShiftAssignmentCount ?? 0).toLocaleString('th-TH')}
                   </div>
                 </div>
                 <div className="p-3.5">
                   <div className="text-[12px] text-[var(--iw-text-secondary)]">HR ตรวจแล้ว</div>
                   <div className="text-[20px] font-bold font-mono text-[var(--iw-success-fg)] tabular-nums mt-0.5">
-                    {impactData.reviewedRecordsCount.toLocaleString('th-TH')}
+                    {Number(impactData.reviewedRecordsCount ?? 0).toLocaleString('th-TH')}
                   </div>
                 </div>
               </div>

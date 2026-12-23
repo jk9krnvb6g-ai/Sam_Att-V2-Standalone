@@ -489,15 +489,16 @@ describe('MASTER HOTFIX #11.3.1 — Global UX Consolidation & Final Stabilizatio
     assert.match(repSrc, /resolveTargetReportType/);
   });
 
-  test('HF1131-11 (ADDENDUM): Top Navigation uses 7 role-filtered groups, Topbar Row1+Row2, Full Width AppShell, and SystemHelpModal', () => {
-    assert.equal(TOP_NAV_GROUPS.length, 7, 'TOP_NAV_GROUPS must define 7 streamlined top navigation groups');
-    assert.equal(getVisibleTopNavGroups('GENERAL_USER').length, 2, 'GENERAL_USER sees 2 visible top nav groups (ลงเวลาของฉัน & รายงาน)');
-    assert.equal(getVisibleTopNavGroups('RESPONSIBLE_STAFF').length, 7, 'RESPONSIBLE_STAFF sees 7 visible top nav groups with RBAC-filtered items');
-    assert.equal(getVisibleTopNavGroups('ADMIN').length, 7, 'ADMIN sees all 7 top nav groups');
+  test('HF1131-11 (ADDENDUM + V1.3): Top Navigation uses 5 role-filtered groups across 4 tiers, Topbar Row1+Row2, Full Width AppShell, and SystemHelpModal', () => {
+    assert.equal(TOP_NAV_GROUPS.length, 5, 'TOP_NAV_GROUPS must define 5 streamlined V1.3 top navigation groups');
+    assert.equal(getVisibleTopNavGroups('GENERAL_USER').length, 2, 'Standard GENERAL_USER sees 2 visible top nav groups (หน้าหลัก & ลงเวลา)');
+    assert.equal(getVisibleTopNavGroups('GENERAL_USER', { canSubmitDepartmentShift: true }).length, 3, 'Dept-submit GENERAL_USER sees 3 visible top nav groups (หน้าหลัก, ลงเวลา, ตารางเวร)');
+    assert.equal(getVisibleTopNavGroups('RESPONSIBLE_STAFF').length, 4, 'RESPONSIBLE_STAFF sees 4 visible top nav groups (excludes จัดการระบบ)');
+    assert.equal(getVisibleTopNavGroups('ADMIN').length, 5, 'ADMIN sees all 5 top nav groups');
     assert.equal(resolveActiveTopNavGroupId('deployment'), 'top_system');
     assert.equal(resolveActiveTopNavGroupId('myAttendance'), 'top_attendance');
     assert.equal(resolveActiveTopNavGroupId('systemHealth', 'configuration'), 'top_system');
-    assert.equal(resolveActiveTopNavGroupId('systemHealth', 'topology'), 'top_home');
+    assert.equal(resolveActiveTopNavGroupId('systemHealth', 'topology'), 'top_system');
 
     const appSrc = readFrontendSource('frontend/src/App.tsx');
     assert.doesNotMatch(appSrc, /max-w-\[1440px\]/);

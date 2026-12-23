@@ -813,9 +813,10 @@ export interface ScannerDeviceCardData {
   model?: string | null;
   location?: string | null;
   locationName?: string | null;
-  ipAddress: string;
+  ipAddress?: string;
   port?: number | null;
   devicePort?: number | null;
+  hideNetworkAddress?: boolean;
   isEnabled: boolean;
   networkState?: 'ONLINE' | 'OFFLINE' | 'UNKNOWN' | 'DISABLED';
   networkStatus?: 'ONLINE' | 'OFFLINE' | 'UNKNOWN' | 'DISABLED' | 'online' | 'offline' | 'unknown' | 'disabled';
@@ -939,11 +940,22 @@ export function DeviceCard({
         {/* Network Endpoint & Real Telemetry */}
         <div className="rounded-lg bg-[var(--iw-surface-2)] border border-[var(--iw-border)] p-3 grid grid-cols-2 gap-2.5 text-[12.5px]">
           <div>
-            <div className="text-[var(--iw-text-muted)]">ที่อยู่ IP : พอร์ต</div>
-            <div className="font-mono font-semibold text-[var(--iw-text)] tabular-nums mt-0.5">
-              {device.ipAddress}
-              {(device.port ?? device.devicePort) ? `:${device.port ?? device.devicePort}` : ' (ไม่ระบุพอร์ต)'}
-            </div>
+            {device.hideNetworkAddress ? (
+              <>
+                <div className="text-[var(--iw-text-muted)]">รหัสเครื่อง / รุ่น</div>
+                <div className="font-mono font-semibold text-[var(--iw-text)] tabular-nums mt-0.5">
+                  #{device.machineNo} · {device.model || 'เครื่องสแกน'}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="text-[var(--iw-text-muted)]">ที่อยู่ IP : พอร์ต</div>
+                <div className="font-mono font-semibold text-[var(--iw-text)] tabular-nums mt-0.5">
+                  {device.ipAddress}
+                  {(device.port ?? device.devicePort) ? `:${device.port ?? device.devicePort}` : ' (ไม่ระบุพอร์ต)'}
+                </div>
+              </>
+            )}
           </div>
           <div>
             <div className="text-[var(--iw-text-muted)]">ส่วนต่างเวลาเครื่อง</div>

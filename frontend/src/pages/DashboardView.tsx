@@ -91,6 +91,288 @@ export function DashboardView({
   hospitalName?: string;
   onNavigate?: (view: NavViewKey, filter?: NavViewFilter) => void;
 }) {
+  if (user?.role === 'GENERAL_USER') {
+    return (
+      <PersonalDashboardView
+        user={user}
+        hospitalName={hospitalName}
+        onNavigate={onNavigate}
+      />
+    );
+  }
+
+  return (
+    <ExecutiveDashboardView
+      user={user}
+      hospitalName={hospitalName}
+      onNavigate={onNavigate}
+    />
+  );
+}
+
+function PersonalDashboardView({
+  user,
+  hospitalName,
+  onNavigate,
+}: {
+  user: AuthUser;
+  hospitalName: string;
+  onNavigate?: (view: NavViewKey, filter?: NavViewFilter) => void;
+}) {
+  const initialBkk = useMemo(() => getCurrentBangkokDateParts(), []);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<{ code?: string; message: string } | null>(null);
+  const [attendanceItems, setAttendanceItems] = useState<any[]>([]);
+  const [shiftsItems, setShiftsItems] = useState<any[]>([]);
+  const [notifications, setNotifications] = useState<ActivityTimelineItem[]>([]);
+  const [deptSubStatus, setDeptSubStatus] = useState<any | null>(null);
+
+  const canSubmitDeptShift = Boolean(
+    user.canSubmitDepartmentShift && user.departmentSubmitEligibility?.allowed
+  );
+
+  const loadPersonalData = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const qs = new URLSearchParams({
+        dateFrom: initialBkk.monthStartYmd,
+        dateTo: initialBkk.monthEndYmd,
+      }).toString();
+      const [attRes, shiftRes, notifRes, deptRes] = await Promise.all([
+        apiRequest<any>(`/me/attendance?${qs}`),
+        apiRequest<any>(`/me/shifts?${qs}`).catch(() => ({ items: [] })),
+        apiRequest<{ items?: any[] }>('/notifications').catch(() => ({ items: [] })),
+        canSubmitDeptShift
+          ? apiRequest<any>(
+              `/shift-submissions/my-department/status?periodYm=${encodeURIComponent(
+                initialBkk.currentYearMonth
+              )}`
+            ).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      setAttendanceItems(Array.isArray(attRes?.items) ? attRes.items : []);
+      setShiftsItems(Array.isArray(shiftRes?.items) ? shiftRes.items : []);
+      setDeptSubStatus(deptRes);
+      const list = Array.isArray(notifRes?.items) ? notifRes.items : [];
+      setNotifications(
+        list.slice(0, 5).map((item, idx) => ({
+          id: String(item.id || `me-notif-${idx}`),
+          title: String(item.title || item.message || 'แจ้งเตือนส่วนตัว'),
+          description: item.message || item.detail || undefined,
+          timestamp: item.createdAt ? formatThaiDateTime(item.createdAt) : 'ล่าสุด',
+          tone:
+            item.severity === 'CRITICAL' || item.severity === 'HIGH'
+              ? 'danger'
+              : item.severity === 'WARNING' || item.severity === 'MEDIUM'
+                ? 'warning'
+                : 'info',
+          statusLabel: item.source || undefined,
+        }))
+      );
+    } catch (err) {
+      if (err instanceof ApiClientError) {
+        setError({ code: err.code, message: err.message });
+      } else {
+        setError({ message: 'ไม่สามารถโหลดข้อมูลส่วนตัวได้' });
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [initialBkk.monthStartYmd, initialBkk.monthEndYmd, initialBkk.currentYearMonth, canSubmitDeptShift]);
+
+  useEffect(() => {
+    void loadPersonalData();
+  }, [loadPersonalData]);
+
+  const personalStats = useMemo(() => {
+    const total = attendanceItems.length;
+    const normal = attendanceItems.filter((r) => r.status === 'NORMAL').length;
+    const late = attendanceItems.filter(
+      (r) => r.status === 'LATE' || r.status === 'MISSING_CHECKOUT_AND_LATE'
+    ).length;
+    const issues = attendanceItems.filter((r) =>
+      ['NO_SCAN', 'MISSING_CHECKIN', 'MISSING_CHECKOUT', 'EARLY_CHECKOUT', 'NEEDS_RE_REVIEW'].includes(
+        String(r.status || '')
+      )
+    ).length;
+    const todayRecord =
+      attendanceItems.find((r) => String(r.work_date || '').slice(0, 10) === initialBkk.todayYmd) ||
+      null;
+    const todayShift =
+      shiftsItems.find((s) => String(s.work_date || '').slice(0, 10) === initialBkk.todayYmd) ||
+      null;
+    return { total, normal, late, issues, todayRecord, todayShift };
+  }, [attendanceItems, shiftsItems, initialBkk.todayYmd]);
+
+  return (
+    <div className="space-y-6" data-testid="personal-dashboard-view">
+      <PageHeader
+        category={`หน้าหลักบุคลากร · ${hospitalName}`}
+        title={`สวัสดีคุณ ${user.displayName}`}
+        subtitle={`ข้อมูลส่วนบุคคลเดือนปัจจุบัน (${formatThaiDate(initialBkk.monthStartYmd)} – ${formatThaiDate(initialBkk.monthEndYmd)}) · รหัสบุคลากร: ${user.approvedPersonId || 'ยังไม่ได้ผูกชื่อ'}`}
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" onClick={() => void loadPersonalData()} className="ent-btn-secondary">
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+              <span>รีเฟรช</span>
+            </button>
+            {onNavigate && (
+              <button
+                type="button"
+                onClick={() => onNavigate('myAttendance')}
+                className="ent-btn-primary"
+              >
+                <Clock className="w-4 h-4" aria-hidden="true" />
+                <span>ดูเวลาปฏิบัติงานของฉัน</span>
+              </button>
+            )}
+          </div>
+        }
+      />
+
+      <ErrorBanner error={error} onRetry={loadPersonalData} />
+
+      {loading ? (
+        <SkeletonLoader variant="kpi" count={4} />
+      ) : (
+        <>
+          <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <AnimatedMetricCard
+              label="เวรที่มีข้อมูลเดือนนี้"
+              numericValue={personalStats.total}
+              unit="เวร"
+              subtitle={`ตารางเวรเดือนนี้ ${shiftsItems.length} รายการ`}
+              tone="default"
+              icon={<Users className="w-4.5 h-4.5" />}
+              onClick={onNavigate ? () => onNavigate('myAttendance') : undefined}
+              actionLabel="ดูรายละเอียด"
+            />
+            <AnimatedMetricCard
+              label="สแกนเข้า–ออกปกติ"
+              numericValue={personalStats.normal}
+              unit="เวร"
+              subtitle="ลงเวลาครบถ้วนตามกะ"
+              tone="success"
+              icon={<CheckCircle2 className="w-4.5 h-4.5" />}
+              onClick={onNavigate ? () => onNavigate('myAttendance') : undefined}
+            />
+            <AnimatedMetricCard
+              label="มาสาย"
+              numericValue={personalStats.late}
+              unit="ครั้ง"
+              subtitle="นับจากบันทึกเวลาปฏิบัติงานของคุณ"
+              tone={personalStats.late > 0 ? 'warning' : 'success'}
+              icon={<Clock className="w-4.5 h-4.5" />}
+              onClick={onNavigate ? () => onNavigate('myAttendance') : undefined}
+            />
+            <AnimatedMetricCard
+              label="รายการต้องตรวจสอบ"
+              numericValue={personalStats.issues}
+              unit="รายการ"
+              subtitle="ขาดสแกน / ไม่สแกนออก / ออกก่อน"
+              tone={personalStats.issues > 0 ? 'danger' : 'success'}
+              icon={<AlertTriangle className="w-4.5 h-4.5" />}
+              onClick={onNavigate ? () => onNavigate('myAttendance') : undefined}
+            />
+          </section>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <section className="lg:col-span-7 his-surface p-5 space-y-4">
+              <SectionHeader
+                title={`สถานะวันนี้ (${formatThaiDate(initialBkk.todayYmd)})`}
+                subtitle="ข้อมูลกะปฏิบัติงานและเวลาสแกนล่าสุดเฉพาะบัญชีของคุณ"
+              />
+              {personalStats.todayRecord || personalStats.todayShift ? (
+                <div className="rounded-xl bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="text-[14.5px] font-bold text-[var(--iw-text)]">
+                      {personalStats.todayShift?.snapshot_shift_name ||
+                        personalStats.todayRecord?.snapshot_shift_name ||
+                        'เวรปฏิบัติงาน'}
+                    </div>
+                    <div className="text-[13px] font-mono text-[var(--iw-text-secondary)]">
+                      เวลาสแกนเข้า:{' '}
+                      <strong className="text-[var(--iw-text)]">
+                        {personalStats.todayRecord?.check_in_time
+                          ? String(personalStats.todayRecord.check_in_time).slice(11, 16)
+                          : '—'}
+                      </strong>{' '}
+                      · สแกนออก:{' '}
+                      <strong className="text-[var(--iw-text)]">
+                        {personalStats.todayRecord?.check_out_time
+                          ? String(personalStats.todayRecord.check_out_time).slice(11, 16)
+                          : '—'}
+                      </strong>
+                    </div>
+                  </div>
+                  {personalStats.todayRecord?.status ? (
+                    <AttendanceStatusText status={personalStats.todayRecord.status} />
+                  ) : (
+                    <StatusBadge tone="brand" label="มีเวรวันนี้" compact />
+                  )}
+                </div>
+              ) : (
+                <div className="rounded-xl bg-[var(--iw-surface-subtle)] border border-[var(--iw-border)] p-4 text-[13.5px] text-[var(--iw-text-secondary)]">
+                  ไม่มีรายการเวรหรือข้อมูลสแกนสำหรับวันนี้
+                </div>
+              )}
+
+              {canSubmitDeptShift && (
+                <div className="rounded-xl bg-[var(--iw-primary-soft)]/60 border border-[var(--iw-primary)]/30 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <div className="text-[14px] font-bold text-[var(--iw-primary-deep)]">
+                      สถานะการส่งตารางเวรหน่วยงาน ({user.departmentSubmitEligibility?.departmentName || 'หน่วยงานของคุณ'})
+                    </div>
+                    <div className="text-[12.5px] text-[var(--iw-text-secondary)]">
+                      {deptSubStatus?.activeSubmission
+                        ? `ส่งรอบ ${initialBkk.currentYearMonth} แล้ว (ครั้งที่ ${deptSubStatus.activeSubmission.revisionNo}) · สถานะ: ${deptSubStatus.activeSubmission.processingStatus || deptSubStatus.activeSubmission.status}`
+                        : `ยังไม่ได้ส่งข้อมูลตารางเวรประจำเดือน ${initialBkk.currentYearMonth} ให้ HR`}
+                    </div>
+                  </div>
+                  {onNavigate && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('shifts')}
+                      className="ent-btn-primary shrink-0"
+                    >
+                      <span>ไปส่งตารางเวรหน่วยงาน</span>
+                      <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+              )}
+            </section>
+
+            <section className="lg:col-span-5 his-surface p-5 space-y-4">
+              <SectionHeader
+                title="การแจ้งเตือนล่าสุดของฉัน"
+                subtitle="แสดงเฉพาะแจ้งเตือนตามสิทธิ์บัญชีของคุณ"
+              />
+              {notifications.length === 0 ? (
+                <div className="text-[13.5px] text-[var(--iw-text-secondary)] py-6 text-center">
+                  ยังไม่มีรายการแจ้งเตือนใหม่
+                </div>
+              ) : (
+                <ActivityTimeline items={notifications} />
+              )}
+            </section>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function ExecutiveDashboardView({
+  user,
+  hospitalName = 'โรงพยาบาลสามชุก',
+  onNavigate,
+}: {
+  user?: AuthUser;
+  hospitalName?: string;
+  onNavigate?: (view: NavViewKey, filter?: NavViewFilter) => void;
+}) {
   const initialBkk = useMemo(() => getCurrentBangkokDateParts(), []);
   const effectivePolicy = useEffectiveDatePolicy();
 
@@ -951,7 +1233,14 @@ export function DashboardView({
               subtitle={`ซิงก์ล่าสุด: ${lastSyncLabel}`}
               tone="brand"
               icon={<Radio className="w-4.5 h-4.5" />}
-              onClick={onNavigate ? () => onNavigate('scanners') : undefined}
+              onClick={
+                onNavigate
+                  ? () =>
+                      user?.role === 'ADMIN'
+                        ? onNavigate('scanners')
+                        : onNavigate('hrWorkCenter', { tab: '03_attendance' })
+                  : undefined
+              }
               actionLabel={onNavigate ? 'ศูนย์เครื่องสแกน' : undefined}
               testId="dashboard-kpi-scanners"
             />
@@ -983,7 +1272,7 @@ export function DashboardView({
               {onNavigate && (
                 <button
                   type="button"
-                  onClick={() => onNavigate('hrWorkCenter')}
+                  onClick={() => onNavigate('hrWorkCenter', { tab: '04_review' })}
                   className="ent-btn-secondary h-8 px-3 text-[12.5px] shrink-0 self-start xl:self-auto"
                 >
                   <span>เปิดศูนย์ปฏิบัติการ HR วันนี้</span>

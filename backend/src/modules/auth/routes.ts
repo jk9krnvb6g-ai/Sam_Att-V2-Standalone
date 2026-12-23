@@ -113,8 +113,9 @@ authRouter.post('/auth/login', async (req, res, next) => {
       approved_person_id: string | null;
       is_active: number;
       must_change_password?: number;
+      can_submit_department_shift?: number;
     }>(
-      'SELECT id, username, password_hash, display_name, role, approved_person_id, is_active, must_change_password FROM users WHERE username = ? LIMIT 1',
+      'SELECT id, username, password_hash, display_name, role, approved_person_id, is_active, must_change_password, can_submit_department_shift FROM users WHERE username = ? LIMIT 1',
       [username]
     );
 
@@ -229,6 +230,7 @@ authRouter.post('/auth/login', async (req, res, next) => {
         role: user.role,
         approvedPersonId: user.approved_person_id,
         mustChangePassword: Number(user.must_change_password || 0) === 1,
+        canSubmitDepartmentShift: Number(user.can_submit_department_shift || 0) === 1,
       },
     });
   } catch (err) {
@@ -241,25 +243,67 @@ authRouter.get('/auth/me', requireAuth, async (req, res, next) => {
     const u = req.user!;
     const cfg = loadConfig();
     let personProfile = null;
+    let departmentSubmitEligibility: {
+      allowed: boolean;
+      departmentCode: string | null;
+      departmentName: string | null;
+      reasonCode?: string;
+    } = {
+      allowed: false,
+      departmentCode: null,
+      departmentName: null,
+      reasonCode: u.canSubmitDepartmentShift ? 'PERSON_MAPPING_REQUIRED' : 'PERMISSION_DISABLED',
+    };
+
     if (u.approvedPersonId) {
       const rows = await dbQuery<{
         person_id: string;
         fingle_id: string | null;
         full_name: string;
         position_name: string | null;
+        department_code: string | null;
         department_name: string;
         personnel_type_name: string;
+        is_active: number;
       }>(
-        'SELECT person_id, fingle_id, full_name, position_name, department_name, personnel_type_name FROM personnel WHERE person_id = ? LIMIT 1',
+        'SELECT person_id, fingle_id, full_name, position_name, department_code, department_name, personnel_type_name, is_active FROM personnel WHERE person_id = ? LIMIT 1',
         [u.approvedPersonId]
       );
       if (rows[0]) {
+        const deptName = repairThaiMojibakeIfCorrupted(rows[0].department_name, '-').text;
+        const deptCode = rows[0].department_code ? String(rows[0].department_code).trim() : null;
+        const personActive = Number(rows[0].is_active) === 1;
+        const validDeptCode = Boolean(deptCode && deptCode !== 'DEP-GEN' && deptCode !== '-');
         personProfile = {
           ...rows[0],
+          department_code: deptCode,
           full_name: repairThaiMojibakeIfCorrupted(rows[0].full_name, rows[0].person_id).text,
-          department_name: repairThaiMojibakeIfCorrupted(rows[0].department_name, '-').text,
+          department_name: deptName,
           personnel_type_name: repairThaiMojibakeIfCorrupted(rows[0].personnel_type_name, '-').text,
         };
+        if (u.canSubmitDepartmentShift) {
+          if (!personActive) {
+            departmentSubmitEligibility = {
+              allowed: false,
+              departmentCode: deptCode,
+              departmentName: deptName,
+              reasonCode: 'PERSONNEL_INACTIVE',
+            };
+          } else if (!validDeptCode) {
+            departmentSubmitEligibility = {
+              allowed: false,
+              departmentCode: null,
+              departmentName: deptName,
+              reasonCode: 'DEPARTMENT_IDENTITY_UNRESOLVED',
+            };
+          } else {
+            departmentSubmitEligibility = {
+              allowed: true,
+              departmentCode: deptCode,
+              departmentName: deptName,
+            };
+          }
+        }
       }
     }
 
@@ -275,6 +319,8 @@ authRouter.get('/auth/me', requireAuth, async (req, res, next) => {
         role: u.role,
         approvedPersonId: u.approvedPersonId,
         mustChangePassword: u.mustChangePassword,
+        canSubmitDepartmentShift: u.canSubmitDepartmentShift,
+        departmentSubmitEligibility,
         personProfile,
       },
     });
@@ -416,16 +462,18 @@ authRouter.get('/users', requireAuth, requireRoles('ADMIN'), async (_req, res, n
       approved_person_id: string | null;
       is_active: number;
       must_change_password?: number;
+      can_submit_department_shift?: number;
       password_updated_at?: string | null;
       last_login_at: string | null;
       created_at: string;
       full_name: string | null;
+      department_code: string | null;
       department_name: string | null;
     }>(
       `SELECT u.id, u.username, u.display_name, u.role, u.approved_person_id,
-              u.is_active, u.must_change_password, u.password_updated_at,
+              u.is_active, u.must_change_password, u.can_submit_department_shift, u.password_updated_at,
               u.last_login_at, u.created_at,
-              p.full_name, p.department_name
+              p.full_name, p.department_code, p.department_name
        FROM users u
        LEFT JOIN personnel p ON p.person_id = u.approved_person_id
        ORDER BY u.id ASC`
@@ -434,8 +482,11 @@ authRouter.get('/users', requireAuth, requireRoles('ADMIN'), async (_req, res, n
       ...r,
       display_name: repairThaiMojibakeIfCorrupted(r.display_name, r.username).text,
       full_name: r.full_name ? repairThaiMojibakeIfCorrupted(r.full_name, r.approved_person_id || '').text : null,
+      department_code: r.department_code ? String(r.department_code).trim() : null,
       department_name: r.department_name ? repairThaiMojibakeIfCorrupted(r.department_name, '-').text : null,
       must_change_password: Number(r.must_change_password || 0),
+      can_submit_department_shift: Number(r.can_submit_department_shift || 0),
+      canSubmitDepartmentShift: Number(r.can_submit_department_shift || 0) === 1,
     }));
     res.json({ items });
   } catch (err) {
@@ -451,6 +502,7 @@ authRouter.post('/users', requireAuth, requireRoles('ADMIN'), async (req, res, n
     const role = String(req.body?.role || '') as UserRole;
     const approvedPersonId = req.body?.approvedPersonId ? String(req.body.approvedPersonId).trim() : null;
     const mustChangePassword = req.body?.mustChangePassword ? 1 : 0;
+    const canSubmitDepartmentShift = req.body?.canSubmitDepartmentShift ? 1 : 0;
 
     if (!username || !password || !displayName) {
       res.status(400).json({
@@ -506,9 +558,17 @@ authRouter.post('/users', requireAuth, requireRoles('ADMIN'), async (req, res, n
     }
 
     const result = await dbExecute(
-      `INSERT INTO users (username, password_hash, display_name, role, approved_person_id, is_active, must_change_password)
-       VALUES (?, ?, ?, ?, ?, 1, ?)`,
-      [username, hashPassword(password), displayName, role, approvedPersonId, mustChangePassword]
+      `INSERT INTO users (username, password_hash, display_name, role, approved_person_id, is_active, must_change_password, can_submit_department_shift)
+       VALUES (?, ?, ?, ?, ?, 1, ?, ?)`,
+      [
+        username,
+        hashPassword(password),
+        displayName,
+        role,
+        approvedPersonId,
+        mustChangePassword,
+        canSubmitDepartmentShift,
+      ]
     );
 
     await writeAuditLog({
@@ -520,8 +580,33 @@ authRouter.post('/users', requireAuth, requireRoles('ADMIN'), async (req, res, n
       targetType: 'USER',
       targetId: String(result.insertId),
       result: 'SUCCESS',
-      detail: { username, role, approvedPersonId, mustChangePassword: Boolean(mustChangePassword) },
+      detail: {
+        username,
+        role,
+        approvedPersonId,
+        mustChangePassword: Boolean(mustChangePassword),
+        canSubmitDepartmentShift: Boolean(canSubmitDepartmentShift),
+      },
     });
+
+    if (canSubmitDepartmentShift === 1) {
+      await writeAuditLog({
+        requestId: req.requestId,
+        actorUsername: req.user!.username,
+        actorRole: req.user!.role,
+        ipAddress: req.ip || '127.0.0.1',
+        action: 'USER_DEPARTMENT_SUBMIT_PERMISSION_UPDATED',
+        targetType: 'USER',
+        targetId: String(result.insertId),
+        result: 'SUCCESS',
+        detail: {
+          username,
+          approvedPersonId,
+          previous: false,
+          next: true,
+        },
+      });
+    }
 
     res.status(201).json({
       id: result.insertId,
@@ -531,6 +616,7 @@ authRouter.post('/users', requireAuth, requireRoles('ADMIN'), async (req, res, n
       approvedPersonId,
       isActive: 1,
       mustChangePassword: Boolean(mustChangePassword),
+      canSubmitDepartmentShift: Boolean(canSubmitDepartmentShift),
     });
   } catch (err) {
     next(err);
@@ -559,8 +645,9 @@ authRouter.put('/users/:id', requireAuth, requireRoles('ADMIN'), async (req, res
       role: UserRole;
       approved_person_id: string | null;
       is_active: number;
+      can_submit_department_shift?: number;
     }>(
-      'SELECT id, username, display_name, role, approved_person_id, is_active FROM users WHERE id = ? LIMIT 1',
+      'SELECT id, username, display_name, role, approved_person_id, is_active, can_submit_department_shift FROM users WHERE id = ? LIMIT 1',
       [targetId]
     );
     const existing = existingRows[0];
@@ -573,6 +660,13 @@ authRouter.put('/users/:id', requireAuth, requireRoles('ADMIN'), async (req, res
       return;
     }
 
+    const prevCanSubmit = Number(existing.can_submit_department_shift || 0) === 1 ? 1 : 0;
+    const nextCanSubmit =
+      req.body?.canSubmitDepartmentShift !== undefined
+        ? req.body.canSubmitDepartmentShift
+          ? 1
+          : 0
+        : prevCanSubmit;
     const nextRole = (req.body?.role !== undefined ? String(req.body.role) : existing.role) as UserRole;
     const nextIsActive =
       req.body?.isActive !== undefined ? (req.body.isActive ? 1 : 0) : Number(existing.is_active);
@@ -657,8 +751,8 @@ authRouter.put('/users/:id', requireAuth, requireRoles('ADMIN'), async (req, res
     }
 
     await dbExecute(
-      'UPDATE users SET display_name = ?, role = ?, approved_person_id = ?, is_active = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
-      [nextDisplayName, nextRole, nextApprovedPersonId, nextIsActive, targetId]
+      'UPDATE users SET display_name = ?, role = ?, approved_person_id = ?, is_active = ?, can_submit_department_shift = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+      [nextDisplayName, nextRole, nextApprovedPersonId, nextIsActive, nextCanSubmit, targetId]
     );
 
     await writeAuditLog({
@@ -676,8 +770,28 @@ authRouter.put('/users/:id', requireAuth, requireRoles('ADMIN'), async (req, res
         role: nextRole,
         approvedPersonId: nextApprovedPersonId,
         isActive: nextIsActive,
+        canSubmitDepartmentShift: Boolean(nextCanSubmit),
       },
     });
+
+    if (nextCanSubmit !== prevCanSubmit) {
+      await writeAuditLog({
+        requestId: req.requestId,
+        actorUsername: req.user!.username,
+        actorRole: req.user!.role,
+        ipAddress: req.ip || '127.0.0.1',
+        action: 'USER_DEPARTMENT_SUBMIT_PERMISSION_UPDATED',
+        targetType: 'USER',
+        targetId: String(targetId),
+        result: 'SUCCESS',
+        detail: {
+          username: existing.username,
+          approvedPersonId: nextApprovedPersonId,
+          previous: Boolean(prevCanSubmit),
+          next: Boolean(nextCanSubmit),
+        },
+      });
+    }
 
     res.json({
       status: 'UPDATED',
@@ -686,6 +800,7 @@ authRouter.put('/users/:id', requireAuth, requireRoles('ADMIN'), async (req, res
       role: nextRole,
       approvedPersonId: nextApprovedPersonId,
       isActive: nextIsActive,
+      canSubmitDepartmentShift: Boolean(nextCanSubmit),
     });
   } catch (err) {
     next(err);

@@ -3,21 +3,24 @@
  * คอมโพเนนต์โครงสร้างหลักของแอปพลิเคชัน (Top Navigation + Full Width Shell)
  * ไฟล์: frontend/src/App.tsx
  * ============================================================================
- * MASTER HOTFIX #11.3.1 — APPROVED UI/UX DESIGN ADDENDUM:
- * - โครงสร้างหลักแบบ Top Navigation (Row 1 Header + Row 2 7-Group Nav) + Full Width Content
- * - ลบ Left Desktop Sidebar ออกเพื่อคืนพื้นที่หน้าจอ 100% บน Desktop (1366px - 2560px+)
- * - ใช้ MobileNavDrawer บนหน้าจอ < lg พร้อม Bottom Quick-Access Bar
- * - Global Help Center Modal เปิดจากไอคอนช่วยเหลือ (?) บน Topbar
- * - คงการรองรับครบทั้ง 20 Routes, RBAC, Smart Motion และ Theme Light/Dark
+ * MASTER UX/UI & WORKFLOW SIMPLIFICATION V1.3 + ADDENDUM:
+ * - เมนูหลักบน Desktop เหลือ 5 กลุ่มตามสิทธิ์ 4 ระดับ (ADMIN, HR, Dept-Submit User, Standard User)
+ * - ศูนย์ปฏิบัติงาน HR ครบวงจร 7 แท็บ (HrWorkspaceView)
+ * - ศูนย์จัดการระบบเฉพาะ ADMIN (SystemManagementWorkspaceView)
+ * - พอร์ทัลส่งข้อมูลตารางเวรหน่วยงานเฉพาะทาง (/shift-submit และ /Sam_Att/shift-submit)
+ * - ทางเข้า Preview Sandbox ใน Non-Production เท่านั้น (ไม่เชื่อมต่อ Production DB)
  */
 
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import {
   LayoutDashboard,
-  UserCheck,
+  Briefcase,
   Clock,
   CalendarDays,
   Grid,
+  FlaskConical,
+  ArrowLeft,
+  Database,
 } from 'lucide-react';
 import {
   apiRequest,
@@ -25,6 +28,15 @@ import {
   setStoredToken,
   type AuthUser,
 } from './services/api.ts';
+import {
+  enterPreviewSandbox,
+  exitPreviewSandbox,
+  getActivePreviewRoleKey,
+  setPreviewEnvironmentContext,
+  switchPreviewRole,
+  type PreviewModeKind,
+  type PreviewRoleKey,
+} from './services/previewSandbox.ts';
 import {
   MobileNavDrawer,
   getNavBreadcrumb,
@@ -38,9 +50,15 @@ import { NotificationCenterPopover } from './components/layout/NotificationCente
 import { SystemHelpModal } from './components/common/ContextualHelp.tsx';
 import { LoginView } from './pages/LoginView.tsx';
 import { ForcePasswordChangeView } from './components/auth/ForcePasswordChangeView.tsx';
+import { DepartmentShiftPortalPage } from './components/portal/DepartmentShiftPortalPage.tsx';
 import { ToastProvider } from './components/common/ToastContext.tsx';
 import { ThemeProvider, useTheme } from './components/common/ThemeContext.tsx';
 import { ConfirmDialog, SkeletonLoader, type NavViewFilter } from './components/common/SharedComponents.tsx';
+import {
+  resolveHrTabFromFilterOrView,
+  resolveAttendanceSubTabFromView,
+} from './pages/HrWorkspaceView.tsx';
+import { resolveSystemTabFromView } from './pages/SystemManagementWorkspaceView.tsx';
 
 // Keep explicit symbol reference for NotificationCenterPopover contract verification
 void NotificationCenterPopover;
@@ -51,23 +69,16 @@ const DashboardView = lazy(() =>
 const MyAttendanceView = lazy(() =>
   import('./pages/MyAttendanceView.tsx').then((m) => ({ default: m.MyAttendanceView }))
 );
-const PersonnelView = lazy(() =>
-  import('./pages/PersonnelView.tsx').then((m) => ({ default: m.PersonnelView }))
-);
 const ShiftsView = lazy(() =>
   import('./pages/ShiftsView.tsx').then((m) => ({ default: m.ShiftsView }))
 );
-const HrAttendanceView = lazy(() =>
-  import('./pages/HrAttendanceView.tsx').then((m) => ({ default: m.HrAttendanceView }))
+const HrWorkspaceView = lazy(() =>
+  import('./pages/HrWorkspaceView.tsx').then((m) => ({ default: m.HrWorkspaceView }))
 );
-const RawScansView = lazy(() =>
-  import('./pages/RawScansView.tsx').then((m) => ({ default: m.RawScansView }))
-);
-const ReportsView = lazy(() =>
-  import('./pages/ReportsView.tsx').then((m) => ({ default: m.ReportsView }))
-);
-const AdminViews = lazy(() =>
-  import('./pages/AdminViews.tsx').then((m) => ({ default: m.AdminViews }))
+const SystemManagementWorkspaceView = lazy(() =>
+  import('./pages/SystemManagementWorkspaceView.tsx').then((m) => ({
+    default: m.SystemManagementWorkspaceView,
+  }))
 );
 const WorkflowGuideView = lazy(() =>
   import('./pages/WorkflowGuideView.tsx').then((m) => ({ default: m.WorkflowGuideView }))
@@ -75,20 +86,10 @@ const WorkflowGuideView = lazy(() =>
 const UserManualView = lazy(() =>
   import('./pages/UserManualView.tsx').then((m) => ({ default: m.UserManualView }))
 );
-const HrWorkCenterView = lazy(() =>
-  import('./pages/HrWorkCenterView.tsx').then((m) => ({ default: m.HrWorkCenterView }))
-);
-const CompletenessView = lazy(() =>
-  import('./pages/CompletenessView.tsx').then((m) => ({ default: m.CompletenessView }))
-);
-const MonthlyClosingView = lazy(() =>
-  import('./pages/MonthlyClosingView.tsx').then((m) => ({ default: m.MonthlyClosingView }))
-);
-const SystemHealthView = lazy(() =>
-  import('./pages/SystemHealthView.tsx').then((m) => ({ default: m.SystemHealthView }))
-);
-const AutomationCenterView = lazy(() =>
-  import('./pages/AutomationCenterView.tsx').then((m) => ({ default: m.AutomationCenterView }))
+const DevMockDataCenterModal = lazy(() =>
+  import('./components/dev/DevMockDataCenterModal.tsx').then((m) => ({
+    default: m.DevMockDataCenterModal,
+  }))
 );
 
 const SIDEBAR_COLLAPSED_KEY = 'sam_att_sidebar_collapsed';
@@ -114,6 +115,53 @@ function readRequestedDeepLinkView(): NavViewKey | null {
   return null;
 }
 
+function isShiftSubmitPortalPath(): boolean {
+  try {
+    if (typeof window === 'undefined') return false;
+    const p = window.location.pathname || '';
+    return /^(?:\/Sam_Att)?\/shift-submit(?:\/|$)/i.test(p);
+  } catch {
+    return false;
+  }
+}
+
+function resolveRelativePortalPath(): string {
+  try {
+    if (typeof window === 'undefined') return '/shift-submit';
+    const p = window.location.pathname || '';
+    return p.startsWith('/Sam_Att') ? '/Sam_Att/shift-submit' : '/shift-submit';
+  } catch {
+    return '/shift-submit';
+  }
+}
+
+function resolveRelativeAppRootPath(): string {
+  try {
+    if (typeof window === 'undefined') return '/Sam_Att/';
+    const p = window.location.pathname || '';
+    return p.startsWith('/Sam_Att') ? '/Sam_Att/' : '/';
+  } catch {
+    return '/Sam_Att/';
+  }
+}
+
+function readRequestedPreviewParam(): PreviewModeKind | null {
+  try {
+    if (typeof window === 'undefined') return null;
+    const params = new URLSearchParams(window.location.search);
+    const mode = params.get('preview');
+    if (mode === 'dept-shift') return 'DEPT_SHIFT';
+    if (mode === 'hr-workspace') return 'HR_WORKSPACE';
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function getCanSubmitDepartmentShift(u: AuthUser | null): boolean {
+  return Boolean(u?.canSubmitDepartmentShift && u?.departmentSubmitEligibility?.allowed);
+}
+
 function WorkspaceLoadingFallback() {
   return (
     <div className="space-y-6">
@@ -129,6 +177,11 @@ export function AppShell() {
   const { theme, toggleTheme, motionReduced, toggleMotionReduced, setFontUserScope } = useTheme();
   const [user, setUser] = useState<AuthUser | null>(null);
   const [dataMode, setDataMode] = useState<'REAL' | 'DEMO'>('REAL');
+  const [isProductionRuntime, setIsProductionRuntime] = useState<boolean>(true);
+  const [previewModeAvailable, setPreviewModeAvailable] = useState<boolean>(false);
+  const [activePreviewMode, setActivePreviewMode] = useState<PreviewModeKind | null>(null);
+  const [isPortalRoute, setIsPortalRoute] = useState<boolean>(isShiftSubmitPortalPath);
+
   const [hospitalName, setHospitalName] = useState('โรงพยาบาลสามชุก');
   const [hospitalProvince, setHospitalProvince] = useState('จังหวัดสุพรรณบุรี');
   const [systemHealthState, setSystemHealthState] = useState<'OK' | 'DEGRADED' | 'UNKNOWN'>('UNKNOWN');
@@ -147,6 +200,9 @@ export function AppShell() {
     view: NavViewKey;
     filter: NavViewFilter;
   } | null>(null);
+  const [activePreviewRoleKey, setActivePreviewRoleKey] = useState<PreviewRoleKey>('RESPONSIBLE_STAFF');
+  const [mockCenterOpen, setMockCenterOpen] = useState(false);
+  const [mockVersion, setMockVersion] = useState(0);
   const userRoleRef = useRef<AuthUser['role'] | null>(null);
   const notificationAbortRef = useRef<AbortController | null>(null);
   const inFlightNotificationRef = useRef<Promise<void> | null>(null);
@@ -154,8 +210,13 @@ export function AppShell() {
 
   useEffect(() => {
     mountedRef.current = true;
+    const handlePopState = () => {
+      setIsPortalRoute(isShiftSubmitPortalPath());
+    };
+    window.addEventListener('popstate', handlePopState);
     return () => {
       mountedRef.current = false;
+      window.removeEventListener('popstate', handlePopState);
       notificationAbortRef.current?.abort();
       notificationAbortRef.current = null;
       inFlightNotificationRef.current = null;
@@ -169,7 +230,7 @@ export function AppShell() {
 
   // Keyboard shortcut Ctrl+K / Cmd+K for Global Search
   useEffect(() => {
-    if (!user) return;
+    if (!user || isPortalRoute || activePreviewMode === 'DEPT_SHIFT') return;
     function onKeyDown(e: KeyboardEvent) {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -178,7 +239,7 @@ export function AppShell() {
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [user]);
+  }, [user, isPortalRoute, activePreviewMode]);
 
   // ปิดการเข้าถึงเส้นทางหน้าตั้งค่าระบบหรือตรวจสอบสถานะการเชื่อมต่อเดิมหากผู้ใช้พิมพ์ URL/Hash โดยตรง
   useEffect(() => {
@@ -188,23 +249,36 @@ export function AppShell() {
       /(?:^|\/)(settings|connection-status|connections)(?:\/|$)/i.test(rawPath) ||
       /^#\/?(settings|connection-status|connections)(?:\/|$)/i.test(rawHash);
     if (isBlockedSettingsUrl) {
-      const basePath = rawPath.startsWith('/Sam_Att') ? '/Sam_Att/' : '/';
-      window.history.replaceState(null, '', basePath);
+      window.history.replaceState(null, '', resolveRelativeAppRootPath());
     }
   }, []);
 
   useEffect(() => {
     async function restoreSession() {
+      let resolvedProd = true;
+      let resolvedPreviewAllowed = false;
       try {
         const health = await apiRequest<{
           status?: string;
           dataMode?: 'REAL' | 'DEMO';
+          isProduction?: boolean;
+          previewModeAvailable?: boolean;
           hospitalName?: string;
           hospitalProvince?: string;
         }>('/health');
         if (health.dataMode === 'DEMO' || health.dataMode === 'REAL') {
           setDataMode(health.dataMode);
         }
+        resolvedProd = health.isProduction !== false;
+        resolvedPreviewAllowed = Boolean(health.previewModeAvailable && !resolvedProd);
+        setIsProductionRuntime(resolvedProd);
+        setPreviewModeAvailable(resolvedPreviewAllowed);
+        setPreviewEnvironmentContext({
+          isProduction: resolvedProd,
+          previewModeAvailable: resolvedPreviewAllowed,
+          source: 'API_HEALTH',
+        });
+
         if (health.hospitalName?.trim()) {
           setHospitalName(health.hospitalName.trim());
         }
@@ -213,7 +287,29 @@ export function AppShell() {
         }
         setSystemHealthState(health.status === 'OK' ? 'OK' : 'DEGRADED');
       } catch {
+        setPreviewEnvironmentContext({
+          isProduction: true,
+          previewModeAvailable: false,
+          source: 'HEALTH_FAILED_FAIL_CLOSED',
+        });
         setSystemHealthState('DEGRADED');
+      }
+
+      // Preview query auto-launch ONLY in Non-Production when explicitly allowed
+      const requestedPreview = readRequestedPreviewParam();
+      if (requestedPreview && resolvedPreviewAllowed && !resolvedProd) {
+        const previewUser = enterPreviewSandbox(requestedPreview);
+        setActivePreviewMode(requestedPreview);
+        setActivePreviewRoleKey(getActivePreviewRoleKey());
+        setUser(previewUser);
+        if (requestedPreview === 'DEPT_SHIFT') {
+          setIsPortalRoute(true);
+        } else {
+          setIsPortalRoute(false);
+          setActiveView('hrWorkCenter');
+        }
+        setInitializing(false);
+        return;
       }
 
       const token = getStoredToken();
@@ -229,10 +325,9 @@ export function AppShell() {
         setUser(res.user);
         const deepView = readRequestedDeepLinkView();
         setActiveView(
-          resolveSafeNavView(
-            deepView || (res.user.role === 'GENERAL_USER' ? 'myAttendance' : 'dashboard'),
-            res.user.role
-          )
+          resolveSafeNavView(deepView || 'dashboard', res.user.role, {
+            canSubmitDepartmentShift: getCanSubmitDepartmentShift(res.user),
+          })
         );
       } catch {
         setStoredToken(null);
@@ -245,7 +340,7 @@ export function AppShell() {
 
   // Load real lightweight navigation notification badges once on authenticated session
   useEffect(() => {
-    if (!user) {
+    if (!user || activePreviewMode) {
       setSidebarCounts({});
       return;
     }
@@ -270,14 +365,14 @@ export function AppShell() {
         }
         setSidebarCounts(next);
       } catch {
-        // Silent — never fabricate notification counts if API fails
+        // Silent
       }
     }
     void loadRealSidebarCounts();
     return () => {
       cancelled = true;
     };
-  }, [user]);
+  }, [user, activePreviewMode]);
 
   const applyUpdateBadge = useCallback((next: SidebarUpdateBadge | null) => {
     setUpdateBadge((prev) => {
@@ -298,7 +393,7 @@ export function AppShell() {
 
   const refreshAdminUpdateNotification = useCallback(
     async (role: AuthUser['role']) => {
-      if (role !== 'ADMIN') {
+      if (role !== 'ADMIN' || activePreviewMode) {
         applyUpdateBadge(null);
         return;
       }
@@ -345,7 +440,7 @@ export function AppShell() {
       inFlightNotificationRef.current = task;
       return task;
     },
-    [applyUpdateBadge]
+    [applyUpdateBadge, activePreviewMode]
   );
 
   const handleNotificationChange = useCallback(
@@ -368,7 +463,7 @@ export function AppShell() {
   const userRole = user?.role ?? null;
 
   useEffect(() => {
-    if (userId && userRole === 'ADMIN') {
+    if (userId && userRole === 'ADMIN' && !activePreviewMode) {
       void refreshAdminUpdateNotification('ADMIN');
       const timerId = window.setInterval(() => {
         void refreshAdminUpdateNotification('ADMIN');
@@ -384,15 +479,19 @@ export function AppShell() {
 
     applyUpdateBadge(null);
     return undefined;
-  }, [userId, userRole, applyUpdateBadge, refreshAdminUpdateNotification]);
+  }, [userId, userRole, activePreviewMode, applyUpdateBadge, refreshAdminUpdateNotification]);
 
   async function handleLogout() {
     setLoggingOut(true);
     try {
-      await apiRequest('/auth/logout', { method: 'POST' });
+      if (!activePreviewMode) {
+        await apiRequest('/auth/logout', { method: 'POST' });
+      }
     } catch {
       // ignore if already expired
     } finally {
+      exitPreviewSandbox();
+      setActivePreviewMode(null);
       setLoggingOut(false);
       setLogoutConfirmOpen(false);
       setStoredToken(null);
@@ -402,24 +501,105 @@ export function AppShell() {
     }
   }
 
+  function handleEnterPreview(kindOrRole: PreviewModeKind | PreviewRoleKey) {
+    // Hard guard: never enter preview in production runtime
+    if (isProductionRuntime || !previewModeAvailable) {
+      return;
+    }
+    const previewUser = enterPreviewSandbox(kindOrRole);
+    const resolvedMode: PreviewModeKind =
+      kindOrRole === 'DEPT_SHIFT' || kindOrRole === 'DEPT_SUBMITTER'
+        ? 'DEPT_SHIFT'
+        : 'HR_WORKSPACE';
+    setActivePreviewMode(resolvedMode);
+    setActivePreviewRoleKey(getActivePreviewRoleKey());
+    setUser(previewUser);
+    if (resolvedMode === 'DEPT_SHIFT') {
+      const targetUrl = `${resolveRelativePortalPath()}?preview=dept-shift`;
+      window.history.pushState(null, '', targetUrl);
+      setIsPortalRoute(true);
+    } else {
+      const targetUrl = `${resolveRelativeAppRootPath()}?preview=hr-workspace`;
+      window.history.pushState(null, '', targetUrl);
+      setIsPortalRoute(false);
+      if (kindOrRole === 'GENERAL_USER') {
+        setNavFilterState(null);
+        setActiveView('dashboard');
+      } else if (kindOrRole === 'ADMIN') {
+        setNavFilterState(null);
+        setActiveView('dashboard');
+      } else {
+        setNavFilterState({
+          view: 'hrWorkCenter',
+          filter: { tab: '01_personnel', nonce: Date.now() },
+        });
+        setActiveView('hrWorkCenter');
+      }
+    }
+  }
+
+  function handleSwitchPreviewRole(nextRole: PreviewRoleKey) {
+    if (isProductionRuntime || !previewModeAvailable || !activePreviewMode) {
+      return;
+    }
+    const nextUser = switchPreviewRole(nextRole);
+    setActivePreviewRoleKey(nextRole);
+    setUser(nextUser);
+    if (nextRole === 'DEPT_SUBMITTER') {
+      setActivePreviewMode('DEPT_SHIFT');
+      setIsPortalRoute(true);
+      window.history.pushState(null, '', `${resolveRelativePortalPath()}?preview=dept-shift`);
+    } else {
+      setActivePreviewMode('HR_WORKSPACE');
+      setIsPortalRoute(false);
+      window.history.pushState(null, '', `${resolveRelativeAppRootPath()}?preview=hr-workspace`);
+      if (nextRole === 'RESPONSIBLE_STAFF') {
+        setNavFilterState({
+          view: 'hrWorkCenter',
+          filter: { tab: '01_personnel', nonce: Date.now() },
+        });
+        setActiveView('hrWorkCenter');
+      } else {
+        setNavFilterState(null);
+        setActiveView('dashboard');
+      }
+    }
+    setMockVersion((v) => v + 1);
+  }
+
+  function handleExitPreview() {
+    exitPreviewSandbox();
+    setMockCenterOpen(false);
+    setActivePreviewMode(null);
+    setUser(null);
+    setNavFilterState(null);
+    setUpdateBadge(null);
+    setSidebarCounts({});
+    window.history.pushState(null, '', resolveRelativeAppRootPath());
+    setIsPortalRoute(false);
+  }
+
   function handleLoginSuccess(loggedInUser: AuthUser, resolvedMode?: 'REAL' | 'DEMO') {
+    exitPreviewSandbox();
+    setActivePreviewMode(null);
     if (resolvedMode === 'DEMO' || resolvedMode === 'REAL') {
       setDataMode(resolvedMode);
     }
     setUser(loggedInUser);
     const deepView = readRequestedDeepLinkView();
     setActiveView(
-      resolveSafeNavView(
-        deepView || (loggedInUser.role === 'GENERAL_USER' ? 'myAttendance' : 'dashboard'),
-        loggedInUser.role
-      )
+      resolveSafeNavView(deepView || 'dashboard', loggedInUser.role, {
+        canSubmitDepartmentShift: getCanSubmitDepartmentShift(loggedInUser),
+      })
     );
   }
 
   const handleSelectView = useCallback(
     (v: NavViewKey, filter?: NavViewFilter) => {
       if (!user) return;
-      const safeView = resolveSafeNavView(v, user.role);
+      const safeView = resolveSafeNavView(v, user.role, {
+        canSubmitDepartmentShift: getCanSubmitDepartmentShift(user),
+      });
       if (filter) {
         setNavFilterState({
           view: safeView,
@@ -445,9 +625,13 @@ export function AppShell() {
     return (
       <LoginView
         dataMode={dataMode}
+        isProduction={isProductionRuntime}
+        previewModeAvailable={previewModeAvailable}
+        portalMode={isPortalRoute ? 'SHIFT_SUBMIT' : 'MAIN'}
         hospitalName={hospitalName}
         hospitalProvince={hospitalProvince}
         onLoginSuccess={handleLoginSuccess}
+        onEnterPreview={handleEnterPreview}
       />
     );
   }
@@ -464,15 +648,132 @@ export function AppShell() {
     );
   }
 
-  const breadcrumb = getNavBreadcrumb(activeView);
-  const isStaffOrAdmin = user.role === 'ADMIN' || user.role === 'RESPONSIBLE_STAFF';
+  // Dedicated Department Shift Portal Route (/shift-submit or PREVIEW_DEPT_SHIFT)
+  if (isPortalRoute || activePreviewMode === 'DEPT_SHIFT') {
+    return (
+      <ToastProvider>
+        <DepartmentShiftPortalPage
+          key={`portal-${mockVersion}-${activePreviewRoleKey}`}
+          user={user}
+          hospitalName={hospitalName}
+          hospitalProvince={hospitalProvince}
+          theme={theme}
+          onToggleTheme={toggleTheme}
+          isPreviewMode={activePreviewMode === 'DEPT_SHIFT'}
+          activePreviewRoleKey={activePreviewRoleKey}
+          onSwitchPreviewRole={!isProductionRuntime && previewModeAvailable ? handleSwitchPreviewRole : undefined}
+          onOpenMockCenter={!isProductionRuntime && previewModeAvailable ? () => setMockCenterOpen(true) : undefined}
+          onExitPreview={handleExitPreview}
+          onRequestLogout={() => setLogoutConfirmOpen(true)}
+          onSwitchToMainApp={() => {
+            window.history.pushState(null, '', resolveRelativeAppRootPath());
+            setIsPortalRoute(false);
+          }}
+        />
+        {!isProductionRuntime && previewModeAvailable && activePreviewMode && (
+          <Suspense fallback={null}>
+            <DevMockDataCenterModal
+              open={mockCenterOpen}
+              onClose={() => setMockCenterOpen(false)}
+              activeRoleKey={activePreviewRoleKey}
+              onSwitchRole={handleSwitchPreviewRole}
+              onDatasetMutated={() => setMockVersion((v) => v + 1)}
+            />
+          </Suspense>
+        )}
+        <ConfirmDialog
+          open={logoutConfirmOpen}
+          onCancel={() => !loggingOut && setLogoutConfirmOpen(false)}
+          onConfirm={handleLogout}
+          title="ยืนยันการออกจากระบบ"
+          description={`ต้องการออกจากระบบในชื่อบัญชี "${user.displayName}" ใช่หรือไม่?`}
+          confirmLabel={loggingOut ? 'กำลังออกจากระบบ...' : 'ออกจากระบบ'}
+          cancelLabel="ใช้งานต่อ"
+          variant="primary"
+          loading={loggingOut}
+        />
+      </ToastProvider>
+    );
+  }
+
+  const canSubmitDeptShift = getCanSubmitDepartmentShift(user);
   const activeFilterTab =
     navFilterState?.view === activeView ? navFilterState.filter.tab : undefined;
+  const breadcrumb = getNavBreadcrumb(activeView, activeFilterTab);
+  const isStaffOrAdmin = user.role === 'ADMIN' || user.role === 'RESPONSIBLE_STAFF';
+
+  const isHrRoute =
+    activeView === 'hrWorkCenter' ||
+    activeView === 'personnel' ||
+    activeView === 'hrAttendance' ||
+    activeView === 'completeness' ||
+    activeView === 'rawScans' ||
+    activeView === 'attendanceReview' ||
+    activeView === 'hosofficePush' ||
+    activeView === 'monthlyClosing' ||
+    activeView === 'reports' ||
+    (activeView === 'scanners' && user.role === 'RESPONSIBLE_STAFF');
+
+  const isSystemAdminRoute =
+    user.role === 'ADMIN' &&
+    (activeView === 'systemHealth' ||
+      activeView === 'adminUsers' ||
+      activeView === 'automation' ||
+      activeView === 'systemLogs' ||
+      activeView === 'deployment' ||
+      activeView === 'scanners');
 
   return (
     <ToastProvider>
       <div className="min-h-screen bg-[var(--iw-bg)] flex flex-col overflow-x-hidden">
-        {dataMode === 'DEMO' && (
+        {activePreviewMode === 'HR_WORKSPACE' && !isProductionRuntime && previewModeAvailable && (
+          <div
+            role="status"
+            data-testid="preview-mode-banner"
+            className="bg-[var(--iw-primary-soft)] border-b border-[var(--iw-primary)]/25 px-4 py-2 text-[12.5px] font-medium text-[var(--iw-primary-deep)] flex flex-wrap items-center justify-between gap-3"
+          >
+            <div className="flex items-center gap-2">
+              <FlaskConical className="w-4 h-4 text-[var(--iw-primary)] shrink-0" aria-hidden="true" />
+              <span>
+                <strong>โหมดทดลองใช้งาน (Preview Sandbox)</strong> · ข้อมูลจำลองเชื่อมโยงทุกโมดูล (ไม่เชื่อมต่อ Production)
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                aria-label="สลับบทบาททดลองใช้งาน"
+                data-testid="preview-role-switcher"
+                value={activePreviewRoleKey}
+                onChange={(e) => handleSwitchPreviewRole(e.target.value as PreviewRoleKey)}
+                className="ent-input h-8 !py-0 px-2.5 text-[12px] font-semibold bg-[var(--iw-surface)]"
+              >
+                <option value="ADMIN">บทบาท: ADMIN (ผู้ดูแลระบบ)</option>
+                <option value="RESPONSIBLE_STAFF">บทบาท: HR (RESPONSIBLE_STAFF)</option>
+                <option value="DEPT_SUBMITTER">บทบาท: ผู้ส่งเวรหน่วยงาน (Portal)</option>
+                <option value="GENERAL_USER">บทบาท: ผู้ใช้ทั่วไป (GENERAL_USER)</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => setMockCenterOpen(true)}
+                data-testid="open-dev-mock-center-btn"
+                className="ent-btn-secondary h-8 px-3 text-[12px]"
+              >
+                <Database className="w-3.5 h-3.5 text-[var(--iw-primary)]" aria-hidden="true" />
+                <span>Dev Mock Data Center</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleExitPreview}
+                data-testid="exit-preview-btn"
+                className="ent-btn-secondary h-8 px-3 text-[12px]"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>กลับหน้าเข้าสู่ระบบ</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {!activePreviewMode && dataMode === 'DEMO' && (
           <div
             role="status"
             aria-label="แถบแจ้งเตือนโหมดข้อมูลตัวอย่าง"
@@ -484,7 +785,7 @@ export function AppShell() {
           </div>
         )}
 
-        {/* Two-Row Sticky Top Navigation Header (Row 1 Brand/Utilities + Row 2 7-Group Nav) */}
+        {/* Two-Row Sticky Top Navigation Header (Row 1 Brand/Utilities + Row 2 5-Group Nav) */}
         <Topbar
           user={user}
           hospitalName={hospitalName}
@@ -520,9 +821,9 @@ export function AppShell() {
           notificationCounts={sidebarCounts}
         />
 
-        {/* Fluid Full-Width Main Content Viewport (Zero Desktop Left Sidebar Rail) */}
+        {/* Fluid Full-Width Main Content Viewport */}
         <main className="flex-1 w-full px-4 sm:px-6 lg:px-8 py-4 sm:py-5 pb-20 lg:pb-8 min-w-0">
-          <div key={activeView} className="iw-fade-in w-full min-w-0">
+          <div key={`${activeView}-${mockVersion}-${activePreviewRoleKey}`} className="iw-fade-in w-full min-w-0">
             <Suspense fallback={<WorkspaceLoadingFallback />}>
               {activeView === 'dashboard' && (
                 <DashboardView
@@ -534,61 +835,38 @@ export function AppShell() {
               {activeView === 'myAttendance' && (
                 <MyAttendanceView user={user} onNavigate={handleSelectView} />
               )}
-              {activeView === 'personnel' && (
-                <PersonnelView userRole={user.role} onNavigate={handleSelectView} />
-              )}
               {activeView === 'shifts' && (
-                <ShiftsView userRole={user.role} onNavigate={handleSelectView} />
-              )}
-              {activeView === 'hrAttendance' && (
-                <HrAttendanceView
-                  mode="management"
+                <ShiftsView
+                  user={user}
                   userRole={user.role}
+                  initialTab={user.role === 'GENERAL_USER' ? undefined : 'SUBMISSIONS_HR'}
                   onNavigate={handleSelectView}
-                  initialFilter={
-                    navFilterState?.view === 'hrAttendance' ? navFilterState.filter : undefined
-                  }
                 />
               )}
-              {activeView === 'attendanceReview' && (
-                <HrAttendanceView
-                  mode="review"
-                  userRole={user.role}
+              {isHrRoute && (
+                <HrWorkspaceView
+                  user={user}
+                  initialTab={resolveHrTabFromFilterOrView(activeView, activeFilterTab)}
+                  initialAttendanceSubTab={resolveAttendanceSubTabFromView(
+                    activeView,
+                    activeFilterTab
+                  )}
+                  filter={navFilterState?.view === activeView ? navFilterState.filter : undefined}
                   onNavigate={handleSelectView}
-                  initialFilter={
-                    navFilterState?.view === 'attendanceReview' ? navFilterState.filter : undefined
-                  }
                 />
               )}
-              {activeView === 'rawScans' && (
-                <RawScansView mode="rawScans" user={user} onNavigate={handleSelectView} />
-              )}
-              {activeView === 'scanners' && (
-                <RawScansView mode="scanners" user={user} onNavigate={handleSelectView} />
-              )}
-              {activeView === 'reports' && (
-                <ReportsView
-                  mode="reports"
-                  userRole={user.role}
-                  onNavigate={handleSelectView}
-                  initialFilter={
-                    navFilterState?.view === 'reports' ? navFilterState.filter : undefined
+              {isSystemAdminRoute && (
+                <SystemManagementWorkspaceView
+                  user={user}
+                  initialTab={resolveSystemTabFromView(activeView)}
+                  initialSystemSection={
+                    navFilterState?.view === 'systemHealth' &&
+                    (navFilterState.filter.tab === 'console' ||
+                      navFilterState.filter.tab === 'configuration' ||
+                      navFilterState.filter.tab === 'topology')
+                      ? navFilterState.filter.tab
+                      : undefined
                   }
-                />
-              )}
-              {activeView === 'hosofficePush' && (
-                <ReportsView mode="hosofficePush" userRole={user.role} onNavigate={handleSelectView} />
-              )}
-              {activeView === 'adminUsers' && (
-                <AdminViews mode="users" userRole={user.role} onNavigate={handleSelectView} />
-              )}
-              {activeView === 'systemLogs' && (
-                <AdminViews mode="auditLogs" userRole={user.role} onNavigate={handleSelectView} />
-              )}
-              {activeView === 'deployment' && (
-                <AdminViews
-                  mode="deployment"
-                  userRole={user.role}
                   onNavigate={handleSelectView}
                   onNotificationChange={handleNotificationChange}
                 />
@@ -598,32 +876,6 @@ export function AppShell() {
               )}
               {activeView === 'userManual' && (
                 <UserManualView user={user} onNavigate={handleSelectView} />
-              )}
-              {activeView === 'hrWorkCenter' && (
-                <HrWorkCenterView userRole={user.role} onNavigate={handleSelectView} />
-              )}
-              {activeView === 'completeness' && (
-                <CompletenessView userRole={user.role} onNavigate={handleSelectView} />
-              )}
-              {activeView === 'monthlyClosing' && (
-                <MonthlyClosingView userRole={user.role} onNavigate={handleSelectView} />
-              )}
-              {activeView === 'systemHealth' && (
-                <SystemHealthView
-                  userRole={user.role}
-                  onNavigate={handleSelectView}
-                  initialSection={
-                    navFilterState?.view === 'systemHealth' &&
-                    (navFilterState.filter.tab === 'console' ||
-                      navFilterState.filter.tab === 'configuration' ||
-                      navFilterState.filter.tab === 'topology')
-                      ? navFilterState.filter.tab
-                      : undefined
-                  }
-                />
-              )}
-              {activeView === 'automation' && (
-                <AutomationCenterView user={user} onNavigate={handleSelectView} />
               )}
             </Suspense>
           </div>
@@ -635,93 +887,78 @@ export function AppShell() {
           className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-[var(--iw-surface)]/95 backdrop-blur-md border-t border-[var(--iw-border)] px-2 py-1.5"
         >
           <div className="grid grid-cols-5 gap-1 max-w-md mx-auto">
-            {isStaffOrAdmin ? (
-              <>
-                <button
-                  type="button"
-                  onClick={() => handleSelectView('dashboard')}
-                  className={`flex flex-col items-center justify-center py-1.5 px-1 rounded-lg text-[11.5px] font-semibold transition-colors ${
-                    activeView === 'dashboard'
-                      ? 'bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)]'
-                      : 'text-[var(--iw-text-secondary)] hover:text-[var(--iw-text)]'
-                  }`}
-                >
-                  <LayoutDashboard className="w-4.5 h-4.5 mb-0.5" />
-                  <span className="truncate w-full text-center">ภาพรวม</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSelectView('attendanceReview')}
-                  className={`flex flex-col items-center justify-center py-1.5 px-1 rounded-lg text-[11.5px] font-semibold transition-colors ${
-                    activeView === 'attendanceReview' || activeView === 'hrAttendance'
-                      ? 'bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)]'
-                      : 'text-[var(--iw-text-secondary)] hover:text-[var(--iw-text)]'
-                  }`}
-                >
-                  <UserCheck className="w-4.5 h-4.5 mb-0.5" />
-                  <span className="truncate w-full text-center">ตรวจเวลา</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSelectView('myAttendance')}
-                  className={`flex flex-col items-center justify-center py-1.5 px-1 rounded-lg text-[11.5px] font-semibold transition-colors ${
-                    activeView === 'myAttendance'
-                      ? 'bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)]'
-                      : 'text-[var(--iw-text-secondary)] hover:text-[var(--iw-text)]'
-                  }`}
-                >
-                  <Clock className="w-4.5 h-4.5 mb-0.5" />
-                  <span className="truncate w-full text-center">เวลาของฉัน</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSelectView('shifts')}
-                  className={`flex flex-col items-center justify-center py-1.5 px-1 rounded-lg text-[11.5px] font-semibold transition-colors ${
-                    activeView === 'shifts'
-                      ? 'bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)]'
-                      : 'text-[var(--iw-text-secondary)] hover:text-[var(--iw-text)]'
-                  }`}
-                >
-                  <CalendarDays className="w-4.5 h-4.5 mb-0.5" />
-                  <span className="truncate w-full text-center">ตารางเวร</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setMobileMenuOpen(true)}
-                  className={`flex flex-col items-center justify-center py-1.5 px-1 rounded-lg text-[11.5px] font-semibold transition-colors ${
-                    mobileMenuOpen
-                      ? 'bg-[var(--iw-primary)] text-white'
-                      : 'text-[var(--iw-primary-deep)] bg-[var(--iw-primary-soft)]'
-                  }`}
-                >
-                  <Grid className="w-4.5 h-4.5 mb-0.5" />
-                  <span className="truncate w-full text-center">เมนูทั้งหมด</span>
-                </button>
-              </>
+            <button
+              type="button"
+              onClick={() => handleSelectView('dashboard')}
+              className={`flex flex-col items-center justify-center py-1.5 px-1 rounded-lg text-[11.5px] font-semibold transition-colors ${
+                activeView === 'dashboard'
+                  ? 'bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)]'
+                  : 'text-[var(--iw-text-secondary)] hover:text-[var(--iw-text)]'
+              }`}
+            >
+              <LayoutDashboard className="w-4.5 h-4.5 mb-0.5" />
+              <span className="truncate w-full text-center">หน้าหลัก</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleSelectView('myAttendance')}
+              className={`flex flex-col items-center justify-center py-1.5 px-1 rounded-lg text-[11.5px] font-semibold transition-colors ${
+                activeView === 'myAttendance'
+                  ? 'bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)]'
+                  : 'text-[var(--iw-text-secondary)] hover:text-[var(--iw-text)]'
+              }`}
+            >
+              <Clock className="w-4.5 h-4.5 mb-0.5" />
+              <span className="truncate w-full text-center">ลงเวลา</span>
+            </button>
+
+            {isStaffOrAdmin || canSubmitDeptShift ? (
+              <button
+                type="button"
+                onClick={() => handleSelectView('shifts')}
+                className={`flex flex-col items-center justify-center py-1.5 px-1 rounded-lg text-[11.5px] font-semibold transition-colors ${
+                  activeView === 'shifts'
+                    ? 'bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)]'
+                    : 'text-[var(--iw-text-secondary)] hover:text-[var(--iw-text)]'
+                }`}
+              >
+                <CalendarDays className="w-4.5 h-4.5 mb-0.5" />
+                <span className="truncate w-full text-center">ตารางเวร</span>
+              </button>
             ) : (
-              <>
-                <button
-                  type="button"
-                  onClick={() => handleSelectView('myAttendance')}
-                  className={`col-span-3 flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-[13px] font-semibold transition-colors ${
-                    activeView === 'myAttendance'
-                      ? 'bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)]'
-                      : 'text-[var(--iw-text-secondary)] hover:text-[var(--iw-text)]'
-                  }`}
-                >
-                  <Clock className="w-4.5 h-4.5" />
-                  <span>เวลาปฏิบัติงานของฉัน</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setMobileMenuOpen(true)}
-                  className="col-span-2 flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-[13px] font-semibold text-[var(--iw-primary-deep)] bg-[var(--iw-primary-soft)]"
-                >
-                  <Grid className="w-4.5 h-4.5" />
-                  <span>เมนู / คู่มือ</span>
-                </button>
-              </>
+              <div />
             )}
+
+            {isStaffOrAdmin ? (
+              <button
+                type="button"
+                onClick={() => handleSelectView('hrWorkCenter', { tab: '01_personnel' })}
+                className={`flex flex-col items-center justify-center py-1.5 px-1 rounded-lg text-[11.5px] font-semibold transition-colors ${
+                  isHrRoute
+                    ? 'bg-[var(--iw-primary-soft)] text-[var(--iw-primary-deep)]'
+                    : 'text-[var(--iw-text-secondary)] hover:text-[var(--iw-text)]'
+                }`}
+              >
+                <Briefcase className="w-4.5 h-4.5 mb-0.5" />
+                <span className="truncate w-full text-center">งาน HR</span>
+              </button>
+            ) : (
+              <div />
+            )}
+
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className={`flex flex-col items-center justify-center py-1.5 px-1 rounded-lg text-[11.5px] font-semibold transition-colors ${
+                mobileMenuOpen
+                  ? 'bg-[var(--iw-primary)] text-white'
+                  : 'text-[var(--iw-primary-deep)] bg-[var(--iw-primary-soft)]'
+              }`}
+            >
+              <Grid className="w-4.5 h-4.5 mb-0.5" />
+              <span className="truncate w-full text-center">เมนูทั้งหมด</span>
+            </button>
           </div>
         </nav>
 
@@ -729,6 +966,7 @@ export function AppShell() {
         <GlobalSearchModal
           open={globalSearchOpen}
           userRole={user.role}
+          canSubmitDepartmentShift={canSubmitDeptShift}
           onClose={() => setGlobalSearchOpen(false)}
           onNavigate={handleSelectView}
           onOpenSystemHelp={() => setSystemHelpOpen(true)}
@@ -741,8 +979,21 @@ export function AppShell() {
           open={systemHelpOpen}
           onClose={() => setSystemHelpOpen(false)}
           userRole={user.role}
+          canSubmitDepartmentShift={canSubmitDeptShift}
           onNavigate={handleSelectView}
         />
+
+        {!isProductionRuntime && previewModeAvailable && activePreviewMode && (
+          <Suspense fallback={null}>
+            <DevMockDataCenterModal
+              open={mockCenterOpen}
+              onClose={() => setMockCenterOpen(false)}
+              activeRoleKey={activePreviewRoleKey}
+              onSwitchRole={handleSwitchPreviewRole}
+              onDatasetMutated={() => setMockVersion((v) => v + 1)}
+            />
+          </Suspense>
+        )}
 
         <ConfirmDialog
           open={logoutConfirmOpen}

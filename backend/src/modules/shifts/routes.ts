@@ -71,7 +71,7 @@ class VerifiedAttendanceProtectedError extends Error {
   }
 }
 
-async function isAttendanceProtectedForShiftCancelInTx(
+export async function isAttendanceProtectedForShiftCancelInTx(
   tx: DbTransactionContext,
   personId: string,
   workDate: string
@@ -638,7 +638,7 @@ function parseDateToUtcDayIndex(dateInput: unknown): number {
   return Math.floor(utcMs / 86_400_000);
 }
 
-function addDaysToDateString(dateInput: unknown, offsetDays: number): string {
+export function addDaysToDateString(dateInput: unknown, offsetDays: number): string {
   const dateStr = normalizeWorkDateString(dateInput);
   const [yStr, mStr, dStr] = dateStr.split('-');
   const dt = new Date(Date.UTC(Number(yStr), Number(mStr) - 1, Number(dStr) + offsetDays));
@@ -664,7 +664,7 @@ export function computeAbsoluteIntervalMinutes(
   };
 }
 
-async function upsertDailyOverrideRecord(
+export async function upsertDailyOverrideRecord(
   executor: (sql: string, params?: unknown[]) => Promise<unknown>,
   queryRunner: <T = Record<string, unknown>>(sql: string, params?: unknown[]) => Promise<T[]>,
   params: {
@@ -6052,9 +6052,9 @@ export interface ExcelImportEvaluatedRow {
   errorMessage: string | null;
 }
 
-const EXCEL_CLEAR_DAY_OFF_CODES = new Set(['OFF', 'NONE', 'CLEAR', 'DAYOFF', 'วันหยุด', 'ไม่มีเวร']);
+export const EXCEL_CLEAR_DAY_OFF_CODES = new Set(['OFF', 'NONE', 'CLEAR', 'DAYOFF', 'วันหยุด', 'ไม่มีเวร']);
 
-function resolveExcelShiftTemplate(rawCode: string, allShifts: ShiftRow[]): ShiftRow | null {
+export function resolveExcelShiftTemplate(rawCode: string, allShifts: ShiftRow[]): ShiftRow | null {
   const code = String(rawCode || '').trim().toUpperCase();
   if (!code) return null;
 
@@ -6506,7 +6506,7 @@ async function evaluateExcelImportRows(
   };
 }
 
-function parseExcelPayloadFromBody(body: Record<string, unknown>): {
+export function parseExcelPayloadFromBody(body: Record<string, unknown>): {
   filename: string;
   parsedRows: ParsedScheduleExcelRow[];
 } {

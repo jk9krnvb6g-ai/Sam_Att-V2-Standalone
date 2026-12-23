@@ -229,11 +229,18 @@ export function RawScansView({
   mode,
   user,
   onNavigate,
+  embedded = false,
+  accessScope,
 }: {
   mode: 'rawScans' | 'scanners';
   user: AuthUser;
   onNavigate?: (view: NavViewKey) => void;
+  embedded?: boolean;
+  accessScope?: 'operational' | 'admin_config';
 }) {
+  const effectiveScope: 'operational' | 'admin_config' =
+    user.role === 'ADMIN' && accessScope !== 'operational' ? 'admin_config' : 'operational';
+  const isAdminConfigScope = effectiveScope === 'admin_config';
   const initialBkk = useMemo(() => getCurrentBangkokDateParts(), []);
   const [workspaceMode, setWorkspaceMode] = useState<'rawScans' | 'scanners'>(mode);
   const [activeScannerTab, setActiveScannerTab] = useState<ScannerTabKey>('SYNC');
@@ -1366,52 +1373,54 @@ export function RawScansView({
 
   return (
     <div className="space-y-6">
-      <PageHeader
-        category="เครื่องสแกนและข้อมูลต้นฉบับ"
-        title={
-          workspaceMode === 'rawScans'
-            ? 'ข้อมูลสแกนลายนิ้วมือต้นฉบับ (Raw Scans)'
-            : 'เครื่องสแกนและการดึงข้อมูล'
-        }
-        subtitle="รับข้อมูลเหตุการณ์สแกน 6 ฟิลด์จากโปรแกรมอ่านเครื่องสแกนของโรงพยาบาล ข้อมูลต้นฉบับถูกคุ้มครองแบบห้ามแก้ไขหรือลบ (Immutable)"
-        meta={
-          workspaceMode === 'rawScans' ? (
+      {!embedded && (
+        <PageHeader
+          category="เครื่องสแกนและข้อมูลต้นฉบับ"
+          title={
+            workspaceMode === 'rawScans'
+              ? 'ข้อมูลสแกนลายนิ้วมือต้นฉบับ (Raw Scans)'
+              : 'เครื่องสแกนและการดึงข้อมูล'
+          }
+          subtitle="รับข้อมูลเหตุการณ์สแกน 6 ฟิลด์จากโปรแกรมอ่านเครื่องสแกนของโรงพยาบาล ข้อมูลต้นฉบับถูกคุ้มครองแบบห้ามแก้ไขหรือลบ (Immutable)"
+          meta={
+            workspaceMode === 'rawScans' ? (
+              <>
+                <span className="inline-flex items-center gap-1.5 text-[var(--iw-primary-deep)] font-semibold">
+                  <ShieldCheck className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
+                  คุ้มครองข้อมูลต้นฉบับ (Read-Only Immutable)
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="tabular-nums">
+                  รอเชื่อมโยงรหัสสแกน: <strong className={unmatchedRawCount > 0 ? 'text-[var(--iw-danger-fg)]' : 'text-[var(--iw-text)]'}>{unmatchedRawCount.toLocaleString('th-TH')} รายการ</strong>
+                </span>
+              </>
+            ) : undefined
+          }
+          actions={
             <>
-              <span className="inline-flex items-center gap-1.5 text-[var(--iw-primary-deep)] font-semibold">
-                <ShieldCheck className="w-4 h-4 text-[var(--iw-primary)]" aria-hidden="true" />
-                คุ้มครองข้อมูลต้นฉบับ (Read-Only Immutable)
-              </span>
-              <span aria-hidden="true">·</span>
-              <span className="tabular-nums">
-                รอเชื่อมโยงรหัสสแกน: <strong className={unmatchedRawCount > 0 ? 'text-[var(--iw-danger-fg)]' : 'text-[var(--iw-text)]'}>{unmatchedRawCount.toLocaleString('th-TH')} รายการ</strong>
-              </span>
+              <PageHelpAction
+                guideKey={workspaceMode === 'scanners' ? 'scanners' : 'rawScans'}
+                activeTabKey={workspaceMode === 'scanners' ? activeScannerTab : undefined}
+                userRole={user.role}
+                onNavigate={onNavigate}
+              />
+              <button
+                type="button"
+                disabled={syncingHardware || (workspaceMode === 'scanners' && !syncRangeValidation.valid)}
+                onClick={handleRequestOpenSyncConfirm}
+                className="ent-btn-primary"
+              >
+                <RefreshCw className={`w-4 h-4 ${syncingHardware ? 'animate-spin' : ''}`} />
+                <span>
+                  {syncingHardware
+                    ? 'กำลังดึงข้อมูลจากเครื่องสแกน...'
+                    : 'สั่งดึงข้อมูลจากเครื่องสแกนทันที'}
+                </span>
+              </button>
             </>
-          ) : undefined
-        }
-        actions={
-          <>
-            <PageHelpAction
-              guideKey={workspaceMode === 'scanners' ? 'scanners' : 'rawScans'}
-              activeTabKey={workspaceMode === 'scanners' ? activeScannerTab : undefined}
-              userRole={user.role}
-              onNavigate={onNavigate}
-            />
-            <button
-              type="button"
-              disabled={syncingHardware || (workspaceMode === 'scanners' && !syncRangeValidation.valid)}
-              onClick={handleRequestOpenSyncConfirm}
-              className="ent-btn-primary"
-            >
-              <RefreshCw className={`w-4 h-4 ${syncingHardware ? 'animate-spin' : ''}`} />
-              <span>
-                {syncingHardware
-                  ? 'กำลังดึงข้อมูลจากเครื่องสแกน...'
-                  : 'สั่งดึงข้อมูลจากเครื่องสแกนทันที'}
-              </span>
-            </button>
-          </>
-        }
-      />
+          }
+        />
+      )}
 
       <div
         data-testid="workspace-c-tabs"
@@ -1481,13 +1490,17 @@ export function RawScansView({
                   String(d.last_sync_status || '').toUpperCase()
                 )
             ).length;
-            const uniquePorts = Array.from(
-              new Set(devices.map((d) => d.device_port).filter((p) => p !== null && p !== undefined))
-            );
+            const uniquePorts = isAdminConfigScope
+              ? Array.from(
+                  new Set(devices.map((d) => d.device_port).filter((p) => p !== null && p !== undefined))
+                )
+              : [];
             const portSummary =
-              uniquePorts.length > 0
+              isAdminConfigScope && uniquePorts.length > 0
                 ? `พอร์ตจริงในระบบ: ${uniquePorts.join(', ')}`
-                : 'อ้างอิงตาม IP:Port ของแต่ละเครื่อง';
+                : isAdminConfigScope
+                  ? 'อ้างอิงตาม IP:Port ของแต่ละเครื่อง'
+                  : 'เลือกดูสถานะหรือสั่งดึงข้อมูลรายเครื่องได้';
 
             const lastSuccessDeviceTs = devices
               .map((d) => d.last_success_at)
@@ -1535,7 +1548,11 @@ export function RawScansView({
                   <StatusBadge
                     tone="info"
                     compact
-                    label="Read-Only Clock Drift Check · ห้ามปรับเวลาอัตโนมัติ"
+                    label={
+                      isAdminConfigScope
+                        ? 'Read-Only Clock Drift Check · ห้ามปรับเวลาอัตโนมัติ'
+                        : 'Operational Sync · HR ดึงและตรวจข้อมูลสแกนเท่านั้น'
+                    }
                   />
                 </div>
 
@@ -1572,9 +1589,11 @@ export function RawScansView({
                     subtitle={`ยังไม่เคยซิงก์ ${uncheckedDeviceCount} เครื่อง`}
                     tone={offlineOrFailedCount > 0 ? 'danger' : 'default'}
                     icon={<AlertTriangle className="w-4.5 h-4.5" />}
-                    active={activeScannerTab === 'TIME_MANAGEMENT'}
-                    onClick={() => setActiveScannerTab('TIME_MANAGEMENT')}
-                    actionLabel="ตรวจเวลา/เครือข่าย"
+                    active={isAdminConfigScope ? activeScannerTab === 'TIME_MANAGEMENT' : activeScannerTab === 'HISTORY'}
+                    onClick={() =>
+                      setActiveScannerTab(isAdminConfigScope ? 'TIME_MANAGEMENT' : 'HISTORY')
+                    }
+                    actionLabel={isAdminConfigScope ? 'ตรวจเวลา/เครือข่าย' : 'ดูประวัติซิงก์'}
                   />
                   <AnimatedMetricCard
                     label="ซิงก์อัตโนมัติตามช่วงเวลา"
@@ -1587,9 +1606,9 @@ export function RawScansView({
                     }
                     tone="info"
                     icon={<Clock className="w-4.5 h-4.5" />}
-                    active={activeScannerTab === 'SCHEDULES'}
-                    onClick={() => setActiveScannerTab('SCHEDULES')}
-                    actionLabel="ตั้งค่ารอบ"
+                    active={isAdminConfigScope ? activeScannerTab === 'SCHEDULES' : undefined}
+                    onClick={isAdminConfigScope ? () => setActiveScannerTab('SCHEDULES') : undefined}
+                    actionLabel={isAdminConfigScope ? 'ตั้งค่ารอบ' : undefined}
                   />
                   <AnimatedMetricCard
                     label="สแกนที่ยังไม่จับคู่บุคลากร"
@@ -1602,8 +1621,8 @@ export function RawScansView({
                     }
                     tone={unmatchedRawCount > 0 ? 'warning' : 'default'}
                     icon={<History className="w-4.5 h-4.5" />}
-                    onClick={onNavigate ? () => onNavigate('rawScans') : undefined}
-                    actionLabel={onNavigate ? 'ตรวจสอบ' : undefined}
+                    onClick={() => setWorkspaceMode('rawScans')}
+                    actionLabel="ตรวจสอบ"
                   />
                 </section>
               </div>
@@ -1716,71 +1735,107 @@ export function RawScansView({
             </div>
             <div className="flex items-center justify-between gap-2">
               <div>
-                <div className="text-[11px] font-semibold text-[var(--iw-text-muted)]">4. นาฬิกาเครื่อง & อัตโนมัติ</div>
+                <div className="text-[11px] font-semibold text-[var(--iw-text-muted)]">
+                  {isAdminConfigScope ? '4. นาฬิกาเครื่อง & อัตโนมัติ' : '4. การปฏิบัติการสแกน (HR)'}
+                </div>
                 <div className="flex flex-wrap items-center gap-2 mt-0.5">
-                  <button
-                    type="button"
-                    onClick={() => setActiveScannerTab('TIME_MANAGEMENT')}
-                    className="text-[12px] font-semibold text-[var(--iw-primary-deep)] hover:underline cursor-pointer"
-                  >
-                    ตรวจเวลาเครื่อง
-                  </button>
-                  {onNavigate && (
+                  {isAdminConfigScope ? (
                     <>
-                      <span className="text-[var(--iw-border-strong)]" aria-hidden="true">·</span>
                       <button
                         type="button"
-                        onClick={() => onNavigate('automation')}
-                        className="text-[12px] font-semibold text-[var(--iw-primary)] hover:text-[var(--iw-primary-deep)] inline-flex items-center gap-1 cursor-pointer"
+                        onClick={() => setActiveScannerTab('TIME_MANAGEMENT')}
+                        className="text-[12px] font-semibold text-[var(--iw-primary-deep)] hover:underline cursor-pointer"
                       >
-                        <Cpu className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>ศูนย์อัตโนมัติ</span>
+                        ตรวจเวลาเครื่อง
                       </button>
+                      {onNavigate && (
+                        <>
+                          <span className="text-[var(--iw-border-strong)]" aria-hidden="true">·</span>
+                          <button
+                            type="button"
+                            onClick={() => onNavigate('automation')}
+                            className="text-[12px] font-semibold text-[var(--iw-primary)] hover:text-[var(--iw-primary-deep)] inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Cpu className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>ศูนย์อัตโนมัติ</span>
+                          </button>
+                        </>
+                      )}
                     </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setWorkspaceMode('rawScans')}
+                      className="text-[12px] font-semibold text-[var(--iw-primary-deep)] hover:underline cursor-pointer"
+                    >
+                      ดูข้อมูลสแกนต้นฉบับ (RAW)
+                    </button>
                   )}
                 </div>
               </div>
             </div>
           </section>
 
-          {/* 4-Tab Underline Navigation Workspace */}
+          {/* Underline Navigation Workspace */}
           <div className="his-surface overflow-hidden">
             <div className="px-4 sm:px-6 bg-[var(--iw-surface)]">
               <TabBar<ScannerTabKey>
                 variant="underline"
                 activeKey={activeScannerTab}
                 onChange={setActiveScannerTab}
-                tabs={[
-                  {
-                    key: 'DEVICES',
-                    label: 'จัดการเครื่องสแกน',
-                    icon: <Radio className="w-4 h-4" />,
-                    badge: devices.length,
-                  },
-                  {
-                    key: 'SYNC',
-                    label: 'ดึงข้อมูลและซิงก์อัตโนมัติ',
-                    icon: <CalendarClock className="w-4 h-4" />,
-                  },
-                  {
-                    key: 'TIME_MANAGEMENT',
-                    label: 'ตรวจสอบและปรับเวลาเครื่องสแกน',
-                    icon: <Wrench className="w-4 h-4" />,
-                    badge: devices.length,
-                  },
-                  {
-                    key: 'SCHEDULES',
-                    label: 'รอบอัตโนมัติ',
-                    icon: <Clock className="w-4 h-4" />,
-                    badge: schedules.length,
-                  },
-                  {
-                    key: 'HISTORY',
-                    label: 'ประวัติการดึงข้อมูล',
-                    icon: <History className="w-4 h-4" />,
-                    badge: historyTotal,
-                  },
-                ]}
+                tabs={
+                  isAdminConfigScope
+                    ? [
+                        {
+                          key: 'DEVICES',
+                          label: 'จัดการเครื่องสแกน',
+                          icon: <Radio className="w-4 h-4" />,
+                          badge: devices.length,
+                        },
+                        {
+                          key: 'SYNC',
+                          label: 'ดึงข้อมูลและซิงก์อัตโนมัติ',
+                          icon: <CalendarClock className="w-4 h-4" />,
+                        },
+                        {
+                          key: 'TIME_MANAGEMENT',
+                          label: 'ตรวจสอบและปรับเวลาเครื่องสแกน',
+                          icon: <Wrench className="w-4 h-4" />,
+                          badge: devices.length,
+                        },
+                        {
+                          key: 'SCHEDULES',
+                          label: 'รอบอัตโนมัติ',
+                          icon: <Clock className="w-4 h-4" />,
+                          badge: schedules.length,
+                        },
+                        {
+                          key: 'HISTORY',
+                          label: 'ประวัติการดึงข้อมูล',
+                          icon: <History className="w-4 h-4" />,
+                          badge: historyTotal,
+                        },
+                      ]
+                    : [
+                        {
+                          key: 'SYNC',
+                          label: 'ดึงข้อมูลจากเครื่องสแกน',
+                          icon: <CalendarClock className="w-4 h-4" />,
+                        },
+                        {
+                          key: 'DEVICES',
+                          label: 'สถานะเครื่องสแกน',
+                          icon: <Radio className="w-4 h-4" />,
+                          badge: devices.length,
+                        },
+                        {
+                          key: 'HISTORY',
+                          label: 'ประวัติการดึงข้อมูล',
+                          icon: <History className="w-4 h-4" />,
+                          badge: historyTotal,
+                        },
+                      ]
+                }
               />
             </div>
 
@@ -2600,10 +2655,18 @@ export function RawScansView({
               <div className="divide-y divide-[var(--iw-border)]">
                 <div className="px-5 sm:px-6 py-4 bg-[var(--iw-surface)]">
                   <SectionHeader
-                    title={`ทะเบียนเครื่องสแกนลายนิ้วมือ (${devices.length} เครื่อง)`}
-                    subtitle="ตรวจสอบที่อยู่เครือข่าย สถานะการซิงก์ล่าสุด และเปิด-ปิดการใช้งานรายเครื่อง"
+                    title={
+                      isAdminConfigScope
+                        ? `ทะเบียนเครื่องสแกนลายนิ้วมือ (${devices.length} เครื่อง)`
+                        : `สถานะเครื่องสแกนลายนิ้วมือ (${devices.length} เครื่อง)`
+                    }
+                    subtitle={
+                      isAdminConfigScope
+                        ? 'ตรวจสอบที่อยู่เครือข่าย สถานะการซิงก์ล่าสุด และเปิด-ปิดการใช้งานรายเครื่อง'
+                        : 'ดูสถานะการทำงานและผลการดึงข้อมูลล่าสุดของแต่ละเครื่องสแกน (ตั้งค่า IP/พอร์ตจำกัดเฉพาะผู้ดูแลระบบ)'
+                    }
                     actions={
-                      user.role === 'ADMIN' ? (
+                      isAdminConfigScope ? (
                         <button
                           type="button"
                           onClick={() => {
@@ -2626,7 +2689,7 @@ export function RawScansView({
                   </div>
                 ) : (
                   <>
-                    {/* Enterprise DeviceCard Grid (Actual IP & Port from DB, distinct Enabled vs Network badges) */}
+                    {/* Enterprise DeviceCard Grid */}
                     {devices.length === 0 ? (
                       <div className="p-10 text-center text-[14px] text-[var(--iw-text-secondary)]">
                         ยังไม่มีข้อมูลเครื่องสแกนที่ลงทะเบียนในระบบ
@@ -2656,14 +2719,15 @@ export function RawScansView({
                                 machineNo: d.machine_no,
                                 deviceName: d.device_name,
                                 locationName: d.location_name,
-                                ipAddress: d.ip_address,
-                                devicePort: d.device_port,
+                                ipAddress: isAdminConfigScope ? d.ip_address : undefined,
+                                devicePort: isAdminConfigScope ? d.device_port : undefined,
+                                hideNetworkAddress: !isAdminConfigScope,
                                 isEnabled,
                                 networkStatus,
                                 lastSyncAt: d.last_success_at
                                   ? formatThaiDateTime(d.last_success_at)
                                   : d.last_sync_status || null,
-                                actions: (
+                                actions: isAdminConfigScope ? (
                                   <>
                                     <button
                                       type="button"
@@ -2676,19 +2740,30 @@ export function RawScansView({
                                       <Clock className="w-3.5 h-3.5 text-[var(--iw-primary)]" />
                                       <span>ตรวจเวลาเครื่อง</span>
                                     </button>
-                                    {user.role === 'ADMIN' && (
-                                      <button
-                                        type="button"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          setConfirmToggleScannerTarget(d);
-                                        }}
-                                        className="ent-btn-secondary h-8 px-2.5 text-[12px]"
-                                      >
-                                        {isEnabled ? 'ปิดใช้งาน' : 'เปิดใช้งาน'}
-                                      </button>
-                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setConfirmToggleScannerTarget(d);
+                                      }}
+                                      className="ent-btn-secondary h-8 px-2.5 text-[12px]"
+                                    >
+                                      {isEnabled ? 'ปิดใช้งาน' : 'เปิดใช้งาน'}
+                                    </button>
                                   </>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setSyncMachineNo(String(d.machine_no));
+                                      setActiveScannerTab('SYNC');
+                                    }}
+                                    className="ent-btn-secondary h-8 px-2.5 text-[12px]"
+                                  >
+                                    <RefreshCw className="w-3.5 h-3.5 text-[var(--iw-primary)]" />
+                                    <span>เลือกดึงเครื่องนี้</span>
+                                  </button>
                                 ),
                               }}
                             />
@@ -2704,7 +2779,7 @@ export function RawScansView({
             {/* =================================================================
                 แท็บ 3: รอบอัตโนมัติ (Automated Sync Schedules + 60-Min Interval Config)
                ================================================================= */}
-            {activeScannerTab === 'SCHEDULES' && (
+            {isAdminConfigScope && activeScannerTab === 'SCHEDULES' && (
               <div className="divide-y divide-[var(--iw-border)]">
                 {/* PHASE 4: Interval-Based Automatic Scanner Sync Configuration (Default 60 Minutes) */}
                 <div className="px-5 sm:px-6 py-5 bg-[var(--iw-surface-subtle)] space-y-4">
@@ -3090,7 +3165,7 @@ export function RawScansView({
             {/* =================================================================
                 แท็บ: ตรวจสอบและปรับเวลาเครื่องสแกน (HOTFIX #24: ScannerTimeCli.exe)
                ================================================================= */}
-            {activeScannerTab === 'TIME_MANAGEMENT' && (
+            {isAdminConfigScope && activeScannerTab === 'TIME_MANAGEMENT' && (
               <ScannerTimeManagementPanel
                 userRole={user.role}
                 externalSyncBusy={syncingHardware}
@@ -3635,12 +3710,14 @@ export function RawScansView({
       >
         {selectedDeviceDetail && (
           <dl className="his-surface divide-y divide-[var(--iw-border)] text-[13.5px]">
-            <div className="p-3.5 flex justify-between gap-4">
-              <dt className="text-[var(--iw-text-muted)]">IP / Port</dt>
-              <dd className="font-mono font-semibold text-[var(--iw-text)] tabular-nums">
-                {selectedDeviceDetail.ip_address}:{selectedDeviceDetail.device_port || 4370}
-              </dd>
-            </div>
+            {isAdminConfigScope && (
+              <div className="p-3.5 flex justify-between gap-4">
+                <dt className="text-[var(--iw-text-muted)]">IP / Port</dt>
+                <dd className="font-mono font-semibold text-[var(--iw-text)] tabular-nums">
+                  {selectedDeviceDetail.ip_address}:{selectedDeviceDetail.device_port || 4370}
+                </dd>
+              </div>
+            )}
             <div className="p-3.5 flex justify-between gap-4">
               <dt className="text-[var(--iw-text-muted)]">สถานะการเปิดใช้งาน</dt>
               <dd>
@@ -4391,7 +4468,11 @@ export function RawScansView({
         }
         description={
           confirmToggleScannerTarget
-            ? `เครื่อง #${confirmToggleScannerTarget.machine_no} — ${confirmToggleScannerTarget.device_name} (${confirmToggleScannerTarget.ip_address})`
+            ? `เครื่อง #${confirmToggleScannerTarget.machine_no} — ${confirmToggleScannerTarget.device_name}${
+                isAdminConfigScope && confirmToggleScannerTarget.ip_address
+                  ? ` (${confirmToggleScannerTarget.ip_address})`
+                  : ''
+              }`
             : ''
         }
         confirmLabel={

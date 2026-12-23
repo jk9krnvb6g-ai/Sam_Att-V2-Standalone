@@ -277,8 +277,9 @@ export function normalizeHosOfficeRow(
   }
 
   // 3. กลุ่มงานหลัก (Department)
-  const deptCode = pickField(raw, ['DEPARTMENT_CODE', 'HR_DEPARTMENT_ID', 'DEPT_CODE'], 'DEP-GEN');
+  const rawDeptCode = pickField(raw, ['DEPARTMENT_CODE', 'HR_DEPARTMENT_ID', 'DEPT_CODE'], '');
   const explicitDeptName = pickField(raw, ['DEPARTMENT_NAME', 'HR_DEPARTMENT_NAME', 'DEPT_NAME']);
+  const deptCode = rawDeptCode || (explicitDeptName ? '' : 'DEP-GEN');
   let deptName = explicitDeptName || lookupByCode(lookups?.departments, deptCode);
   if (!deptName || /^\d+$/.test(deptName)) {
     deptName = deptCode && deptCode !== 'DEP-GEN' ? `กลุ่มงาน (${deptCode})` : 'ไม่ระบุกลุ่มงาน';
@@ -2147,6 +2148,44 @@ personnelRouter.post(
           );
         }
         upsertedCount++;
+
+        const normalizedDeptCode = row.DEPARTMENT_CODE ? String(row.DEPARTMENT_CODE).trim() : '';
+        if (normalizedDeptCode && normalizedDeptCode !== 'DEP-GEN' && normalizedDeptCode !== '-') {
+          try {
+            await dbExecute(
+              `INSERT INTO departments (
+                 department_code, department_name, source, is_active
+               ) VALUES (?, ?, 'HOSOFFICE_SYNC', 1)
+               ON DUPLICATE KEY UPDATE
+                 department_name = VALUES(department_name),
+                 source = 'HOSOFFICE_SYNC',
+                 is_active = 1,
+                 updated_at = CURRENT_TIMESTAMP`,
+              [normalizedDeptCode, row.DEPARTMENT_NAME]
+            );
+          } catch {
+            // SQLite upsert fallback if needed
+            try {
+              const existingDept = await dbQuery<{ department_code: string }>(
+                'SELECT department_code FROM departments WHERE department_code = ? LIMIT 1',
+                [normalizedDeptCode]
+              );
+              if (existingDept.length === 0) {
+                await dbExecute(
+                  `INSERT INTO departments (department_code, department_name, source, is_active) VALUES (?, ?, 'HOSOFFICE_SYNC', 1)`,
+                  [normalizedDeptCode, row.DEPARTMENT_NAME]
+                );
+              } else {
+                await dbExecute(
+                  `UPDATE departments SET department_name = ?, source = 'HOSOFFICE_SYNC', is_active = 1, updated_at = CURRENT_TIMESTAMP WHERE department_code = ?`,
+                  [row.DEPARTMENT_NAME, normalizedDeptCode]
+                );
+              }
+            } catch {
+              // ปลอดภัยกรณีตาราง departments ยังไม่อยู่ใน schema บางการทดสอบย้อนหลัง
+            }
+          }
+        }
 
         // Maintain effective-dated fingerprint_mappings without corrupting historical mappings
         if (fingleId) {

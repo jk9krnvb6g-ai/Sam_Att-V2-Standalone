@@ -87,9 +87,11 @@ const PRESET_STORAGE_KEY = 'sam_att_hr_work_center_presets_v1';
 export function HrWorkCenterView({
   userRole,
   onNavigate,
+  embedded = false,
 }: {
   userRole?: UserRole;
   onNavigate?: (view: NavViewKey) => void;
+  embedded?: boolean;
 }) {
   const initialBkk = useMemo(() => getCurrentBangkokDateParts(), []);
   const effectivePolicy = useEffectiveDatePolicy();
@@ -279,37 +281,61 @@ export function HrWorkCenterView({
 
   return (
     <div className="space-y-6">
-      <PageHeader
-        category="บริหารเวลาปฏิบัติงาน"
-        title="ศูนย์ปฏิบัติการ HR รายวัน"
-        subtitle="รวมสถานะการลงเวลาประจำวัน คิวงานเร่งด่วน การตรวจสอบรับรองผล และการปิดรอบเวลาประจำเดือนไว้ในจุดเดียว"
-        actions={
-          <>
-            <PageHelpAction
-              guideKey={
-                workspaceETab === 'REVIEW'
-                  ? 'attendanceReview'
-                  : workspaceETab === 'CLOSING'
-                    ? 'monthlyClosing'
-                    : 'hrWorkCenter'
-              }
-              userRole={userRole}
-              onNavigate={onNavigate}
-            />
-            {workspaceETab === 'WORK_CENTER' && (
-              <button
-                type="button"
-                disabled={loading}
-                onClick={loadOverview}
-                className="ent-btn-primary"
-              >
-                <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-                <span>รีเฟรชศูนย์ปฏิบัติการ</span>
-              </button>
-            )}
-          </>
-        }
-      />
+      {!embedded ? (
+        <PageHeader
+          category="บริหารเวลาปฏิบัติงาน"
+          title="ศูนย์ปฏิบัติการ HR รายวัน"
+          subtitle="รวมสถานะการลงเวลาประจำวัน คิวงานเร่งด่วน การตรวจสอบรับรองผล และการปิดรอบเวลาประจำเดือนไว้ในจุดเดียว"
+          actions={
+            <>
+              <PageHelpAction
+                guideKey={
+                  workspaceETab === 'REVIEW'
+                    ? 'attendanceReview'
+                    : workspaceETab === 'CLOSING'
+                      ? 'monthlyClosing'
+                      : 'hrWorkCenter'
+                }
+                userRole={userRole}
+                onNavigate={onNavigate}
+              />
+              {workspaceETab === 'WORK_CENTER' && (
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={loadOverview}
+                  className="ent-btn-primary"
+                >
+                  <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+                  <span>รีเฟรชศูนย์ปฏิบัติการ</span>
+                </button>
+              )}
+            </>
+          }
+        />
+      ) : (
+        workspaceETab === 'WORK_CENTER' && (
+          <div className="his-surface px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="text-[14px] font-bold text-[var(--iw-text)]">
+                ตรวจสอบและรับรองข้อมูลปฏิบัติงาน
+              </div>
+              <div className="text-[12px] text-[var(--iw-text-muted)]">
+                สลับดูคิวงานเร่งด่วนรายวันหรือหน้าจอตรวจสอบและรับรองเวลา
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={loading}
+              onClick={loadOverview}
+              className="ent-btn-primary h-9 px-3.5 text-[13px]"
+            >
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+              <span>รีเฟรชคิวงาน</span>
+            </button>
+          </div>
+        )
+      )}
 
       <div
         data-testid="workspace-e-tabs"

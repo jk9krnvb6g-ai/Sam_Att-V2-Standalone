@@ -1114,8 +1114,8 @@ test('HOTFIX #23 FINAL — Secure Web Update & Rollback (SAM-DEV V1.3 FINAL EDIT
 
     // HF23-30: Automatic rollback does not modify database or schema_migrations
     const migRows = await dbQuery<{ version: string }>('SELECT version FROM schema_migrations ORDER BY version ASC');
-    assert.ok(migRows.length >= 7);
-    assert.equal(migRows[migRows.length - 1].version, '007');
+    assert.ok(migRows.length >= 8);
+    assert.equal(migRows[migRows.length - 1].version, '008');
 
     // HF23-31: Config/.env and Certs/* remain byte-for-byte unchanged across update and rollback
     assert.equal(computeFileSha256(envFilePath), envShaBefore);

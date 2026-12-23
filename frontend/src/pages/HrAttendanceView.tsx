@@ -455,18 +455,37 @@ export function HrAttendanceView({
 
   const queueCounts = useMemo(() => {
     if (serverTabCounts) {
-      return serverTabCounts;
+      return {
+        all: Number(serverTabCounts.all ?? totalCount ?? 0),
+        pending: Number(serverTabCounts.pending ?? 0),
+        inProgress: Number(serverTabCounts.inProgress ?? 0),
+        verified: Number(serverTabCounts.verified ?? 0),
+      };
     }
-    return { all: totalCount, pending: 0, inProgress: 0, verified: 0 };
+    return { all: Number(totalCount ?? 0), pending: 0, inProgress: 0, verified: 0 };
   }, [serverTabCounts, totalCount]);
 
   // Operational summary metrics derived from SQL aggregation (CHK-01 mutually exclusive primary statuses)
   const stats = useMemo(() => {
     if (serverSummary) {
-      return serverSummary;
+      const s = serverSummary as Record<string, unknown>;
+      return {
+        total: Number(s.total ?? s.totalShifts ?? totalCount ?? 0),
+        normal: Number(s.normal ?? s.normalCount ?? 0),
+        late: Number(s.late ?? s.lateOnlyCount ?? 0),
+        lateOccurrences: Number(s.lateOccurrences ?? s.late ?? 0),
+        missingOrNoScan: Number(
+          s.missingOrNoScan ??
+            Number(s.noScanCount ?? 0) +
+              Number(s.missingCheckinCount ?? 0) +
+              Number(s.missingCheckoutCount ?? 0)
+        ),
+        inProgressOrPending: Number(s.inProgressOrPending ?? s.inProgressCount ?? 0),
+        pendingReview: Number(s.pendingReview ?? s.pendingReviewCount ?? 0),
+      };
     }
     return {
-      total: totalCount,
+      total: Number(totalCount ?? 0),
       normal: 0,
       late: 0,
       lateOccurrences: 0,
@@ -1299,11 +1318,11 @@ export function HrAttendanceView({
         columns={mode === 'review' ? 4 : 5}
         items={
           mode === 'review'
-            ? [
+              ? [
                 {
                   id: 'review-all',
                   label: 'ในคิวตรวจทั้งหมด',
-                  value: `${stats.total.toLocaleString('th-TH')} เวร`,
+                  value: `${Number(stats.total ?? 0).toLocaleString('th-TH')} เวร`,
                   subtext: `${formatThaiDate(resolvedRange.dateFrom)} – ${formatThaiDate(resolvedRange.dateTo)}`,
                   tone: 'primary',
                   active: !statusFilter && reviewQueueFilter === 'ALL',
@@ -1316,12 +1335,12 @@ export function HrAttendanceView({
                 {
                   id: 'review-late',
                   label: 'มาสาย (สถานะหลัก)',
-                  value: `${stats.late.toLocaleString('th-TH')} เวร`,
+                  value: `${Number(stats.late ?? 0).toLocaleString('th-TH')} เวร`,
                   subtext:
-                    stats.lateOccurrences > stats.late
-                      ? `รวมสายร่วมสถานะอื่น ${stats.lateOccurrences.toLocaleString('th-TH')} ครั้ง`
+                    Number(stats.lateOccurrences ?? 0) > Number(stats.late ?? 0)
+                      ? `รวมสายร่วมสถานะอื่น ${Number(stats.lateOccurrences ?? 0).toLocaleString('th-TH')} ครั้ง`
                       : 'คลิกเพื่อกรองเฉพาะมาสาย',
-                  tone: stats.late > 0 ? 'warning' : 'neutral',
+                  tone: Number(stats.late ?? 0) > 0 ? 'warning' : 'neutral',
                   active: statusFilter === 'LATE_PRIMARY',
                   onClick: () => {
                     setStatusFilter((prev) => (prev === 'LATE_PRIMARY' ? '' : 'LATE_PRIMARY'));
@@ -1331,9 +1350,9 @@ export function HrAttendanceView({
                 {
                   id: 'review-missing',
                   label: 'ขาดสแกน / ไม่ครบคู่',
-                  value: `${stats.missingOrNoScan.toLocaleString('th-TH')} เวร`,
+                  value: `${Number(stats.missingOrNoScan ?? 0).toLocaleString('th-TH')} เวร`,
                   subtext: 'ไม่พบสแกนหรือขาดเข้า/ออก',
-                  tone: stats.missingOrNoScan > 0 ? 'danger' : 'success',
+                  tone: Number(stats.missingOrNoScan ?? 0) > 0 ? 'danger' : 'success',
                   active: statusFilter === 'MISSING_OR_NO_SCAN',
                   onClick: () => {
                     setStatusFilter((prev) =>
@@ -1345,9 +1364,9 @@ export function HrAttendanceView({
                 {
                   id: 'review-pending',
                   label: 'รอตรวจ / ต้องตรวจซ้ำ',
-                  value: `${stats.pendingReview.toLocaleString('th-TH')} เวร`,
+                  value: `${Number(stats.pendingReview ?? 0).toLocaleString('th-TH')} เวร`,
                   subtext: 'รายการที่ยังไม่รับรองผล HR',
-                  tone: stats.pendingReview > 0 ? 'danger' : 'success',
+                  tone: Number(stats.pendingReview ?? 0) > 0 ? 'danger' : 'success',
                   active: reviewQueueFilter === 'PENDING' && !statusFilter,
                   onClick: () => {
                     setStatusFilter('');
@@ -1360,7 +1379,7 @@ export function HrAttendanceView({
                 {
                   id: 'att-all',
                   label: 'รายการเวรทั้งหมด',
-                  value: `${stats.total.toLocaleString('th-TH')} เวร`,
+                  value: `${Number(stats.total ?? 0).toLocaleString('th-TH')} เวร`,
                   subtext: `${formatThaiDate(resolvedRange.dateFrom)} – ${formatThaiDate(resolvedRange.dateTo)}`,
                   tone: 'primary',
                   active: !statusFilter,
@@ -1372,10 +1391,10 @@ export function HrAttendanceView({
                 {
                   id: 'att-normal',
                   label: 'ลงเวลาปกติ',
-                  value: `${stats.normal.toLocaleString('th-TH')} เวร`,
+                  value: `${Number(stats.normal ?? 0).toLocaleString('th-TH')} เวร`,
                   subtext:
-                    stats.total > 0
-                      ? `${stats.normal === stats.total ? '100' : ((stats.normal / stats.total) * 100).toFixed(1)}% ของทั้งหมด`
+                    Number(stats.total ?? 0) > 0
+                      ? `${stats.normal === stats.total ? '100' : ((Number(stats.normal ?? 0) / Number(stats.total ?? 1)) * 100).toFixed(1)}% ของทั้งหมด`
                       : 'สแกนเข้า–ออกครบถ้วน',
                   tone: 'success',
                   active: statusFilter === 'NORMAL',
@@ -1387,12 +1406,12 @@ export function HrAttendanceView({
                 {
                   id: 'att-late',
                   label: 'มาสาย (สถานะหลัก)',
-                  value: `${stats.late.toLocaleString('th-TH')} เวร`,
+                  value: `${Number(stats.late ?? 0).toLocaleString('th-TH')} เวร`,
                   subtext:
-                    stats.lateOccurrences > stats.late
-                      ? `รวมสายร่วมสถานะอื่น ${stats.lateOccurrences.toLocaleString('th-TH')} ครั้ง`
+                    Number(stats.lateOccurrences ?? 0) > Number(stats.late ?? 0)
+                      ? `รวมสายร่วมสถานะอื่น ${Number(stats.lateOccurrences ?? 0).toLocaleString('th-TH')} ครั้ง`
                       : 'เข้างานเกินเวลาผ่อนผัน',
-                  tone: stats.late > 0 ? 'warning' : 'neutral',
+                  tone: Number(stats.late ?? 0) > 0 ? 'warning' : 'neutral',
                   active: statusFilter === 'LATE_PRIMARY',
                   onClick: () => {
                     setStatusFilter((prev) => (prev === 'LATE_PRIMARY' ? '' : 'LATE_PRIMARY'));
@@ -1402,9 +1421,9 @@ export function HrAttendanceView({
                 {
                   id: 'att-missing',
                   label: 'ขาดสแกน / ไม่ครบคู่',
-                  value: `${stats.missingOrNoScan.toLocaleString('th-TH')} เวร`,
+                  value: `${Number(stats.missingOrNoScan ?? 0).toLocaleString('th-TH')} เวร`,
                   subtext: 'ไม่พบสแกนหรือขาดฝั่งใดฝั่งหนึ่ง',
-                  tone: stats.missingOrNoScan > 0 ? 'danger' : 'success',
+                  tone: Number(stats.missingOrNoScan ?? 0) > 0 ? 'danger' : 'success',
                   active: statusFilter === 'MISSING_OR_NO_SCAN',
                   onClick: () => {
                     setStatusFilter((prev) =>
@@ -1416,9 +1435,9 @@ export function HrAttendanceView({
                 {
                   id: 'att-inprogress',
                   label: 'กำลังปฏิบัติงาน / รอจับคู่',
-                  value: `${stats.inProgressOrPending.toLocaleString('th-TH')} เวร`,
+                  value: `${Number(stats.inProgressOrPending ?? 0).toLocaleString('th-TH')} เวร`,
                   subtext: 'ยังไม่ปิดกะหรือรอเชื่อมรหัสสแกน',
-                  tone: stats.inProgressOrPending > 0 ? 'info' : 'neutral',
+                  tone: Number(stats.inProgressOrPending ?? 0) > 0 ? 'info' : 'neutral',
                   active: statusFilter === 'IN_PROGRESS_OR_PENDING',
                   onClick: () => {
                     setStatusFilter((prev) =>

@@ -58,6 +58,7 @@ import {
   apiRequest,
   ApiClientError,
   downloadShiftImportTemplateXlsx,
+  type AuthUser,
   type UserRole,
 } from '../services/api.ts';
 import { ErrorBanner } from '../components/StatusText.tsx';
@@ -87,6 +88,8 @@ import { PersonnelTypeDefaultModal } from '../components/shifts/PersonnelTypeDef
 import { HospitalHolidaysTab } from '../components/shifts/HospitalHolidaysTab.tsx';
 import { WorkSchedulePolicyPanel } from '../components/shifts/WorkSchedulePolicyPanel.tsx';
 import { SmartSchedulingTools } from '../components/shifts/SmartSchedulingTools.tsx';
+import { HrShiftSubmissionsWorkspace } from '../components/shifts/HrShiftSubmissionsWorkspace.tsx';
+import { DepartmentShiftSubmitWorkspace } from '../components/shifts/DepartmentShiftSubmitWorkspace.tsx';
 import {
   DEFAULT_ERROR_TOAST_MS,
   DEFAULT_SUCCESS_TOAST_MS,
@@ -120,7 +123,7 @@ import {
   type ShiftsRosterViewMode,
 } from '../utils/shiftDisplay.ts';
 
-type WorkspaceTabKey = 'ROSTER' | 'ASSIGN_WORKSPACE' | 'TEMPLATES' | 'HOLIDAYS';
+type WorkspaceTabKey = 'ROSTER' | 'ASSIGN_WORKSPACE' | 'TEMPLATES' | 'HOLIDAYS' | 'SUBMISSIONS_HR';
 type RosterViewMode = ShiftsRosterViewMode;
 type MonthDayRangeMode = 'ALL' | 'FIRST_HALF' | 'SECOND_HALF';
 type AssignMethodMode = 'SINGLE_PERSON' | 'MULTI_PERSON';
@@ -344,16 +347,80 @@ function buildDatesFromRange(
 
 export function ShiftsView({
   userRole = 'ADMIN',
+  user,
+  embedded = false,
+  initialTab,
   onNavigate,
 }: {
   userRole?: UserRole;
+  user?: AuthUser;
+  embedded?: boolean;
+  initialTab?: WorkspaceTabKey;
+  onNavigate?: (view: NavViewKey) => void;
+}) {
+  const effectiveRole = user?.role ?? userRole;
+  const canSubmitDepartmentShift = Boolean(
+    user?.canSubmitDepartmentShift && user?.departmentSubmitEligibility?.allowed
+  );
+  if (effectiveRole === 'GENERAL_USER') {
+    if (user && canSubmitDepartmentShift) {
+      return <DepartmentShiftSubmitWorkspace user={user} />;
+    }
+    return (
+      <div className="his-surface p-8 text-center space-y-3" data-testid="shifts-access-denied">
+        <Lock className="w-8 h-8 mx-auto text-[var(--iw-danger-fg)]" aria-hidden="true" />
+        <h2 className="text-[16px] font-bold text-[var(--iw-text)]">
+          คุณยังไม่ได้รับสิทธิ์ส่งข้อมูลตารางเวรของหน่วยงาน
+        </h2>
+        <p className="text-[13.5px] text-[var(--iw-text-secondary)]">
+          กรุณาติดต่อผู้ดูแลระบบเพื่อขอเปิดสิทธิ์การส่งตารางเวรของหน่วยงาน หรือดูตารางเวรส่วนตัวได้ในเมนู &ldquo;ลงเวลา&rdquo;
+        </p>
+        {onNavigate && (
+          <div className="pt-2">
+            <button
+              type="button"
+              onClick={() => onNavigate('myAttendance')}
+              className="ent-btn-primary"
+            >
+              กลับหน้าการลงเวลาของฉัน
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <StaffShiftsView
+      userRole={effectiveRole}
+      embedded={embedded}
+      initialTab={initialTab}
+      onNavigate={onNavigate}
+    />
+  );
+}
+
+function StaffShiftsView({
+  userRole = 'ADMIN',
+  embedded = false,
+  initialTab,
+  onNavigate,
+}: {
+  userRole?: UserRole;
+  embedded?: boolean;
+  initialTab?: WorkspaceTabKey;
   onNavigate?: (view: NavViewKey) => void;
 }) {
   const canEditShifts = userRole === 'ADMIN' || userRole === 'RESPONSIBLE_STAFF';
   const initialBkk = useMemo(() => getCurrentBangkokDateParts(), []);
 
-  // แท็บหลัก: ตารางเวร (ROSTER) | จัดเวร/เพิ่มเวรใหม่ (ASSIGN_WORKSPACE) | แม่แบบกะทำงาน (TEMPLATES)
-  const [activeTab, setActiveTab] = useState<WorkspaceTabKey>('ROSTER');
+  // แท็บหลัก: ตารางเวร (ROSTER) | จัดเวร/เพิ่มเวรใหม่ (ASSIGN_WORKSPACE) | แม่แบบกะทำงาน (TEMPLATES) | วันหยุด (HOLIDAYS) | ส่งข้อมูลตารางเวรหน่วยงาน (SUBMISSIONS_HR)
+  const [activeTab, setActiveTab] = useState<WorkspaceTabKey>(initialTab || 'ROSTER');
+  useEffect(() => {
+    if (initialTab) {
+      setActiveTab(initialTab);
+    }
+  }, [initialTab]);
 
   // มุมมองภายในหน้าตารางเวร: แบบตารางเวร (Matrix) | แบบปฏิทิน (Calendar) | รายสัปดาห์ | มุมมองรายการ
   const [rosterViewMode, setRosterViewMode] = useState<RosterViewMode>(() =>
@@ -2641,94 +2708,134 @@ export function ShiftsView({
       <FloatingToastStack toasts={toasts} onDismiss={dismissToast} />
 
       {/* =====================================================================
-          ส่วนหัวหลักของโมดูล (Modern HIS PageHeader — ไม่บีบหัวข้อเมื่อมีหลายปุ่ม)
+          ส่วนหัวหลักของโมดูล (Modern HIS PageHeader — ซ่อนเมื่อ embedded ในงาน HR)
          ===================================================================== */}
-      <PageHeader
-        category="บริหารเวลาปฏิบัติงาน"
-        title="ตารางเวรและแม่แบบกะทำงาน"
-        subtitle="ดูตารางเวรรายเดือน/รายสัปดาห์ จัดเวรรายบุคคลหรือหลายคน และจัดการแม่แบบกะพร้อมกะเริ่มต้นตามประเภทบุคลากร"
-        meta={
-          <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-[var(--iw-text-muted)]">
-            <span>รอบเดือนปัจจุบัน:</span>
-            <span className="font-semibold text-[var(--iw-primary-deep)]">{formatThaiMonthTitle(selectedMonth)}</span>
-            <span className="text-[var(--iw-border-strong)]" aria-hidden="true">·</span>
-            <span className="tabular-nums">
-              บุคลากรที่แสดง <strong className="text-[var(--iw-text)]">{filteredPersonnelForRoster.length.toLocaleString('th-TH')}</strong> คน
-            </span>
+      {!embedded && (
+        <PageHeader
+          category="บริหารเวลาปฏิบัติงาน"
+          title="ตารางเวรและแม่แบบกะทำงาน"
+          subtitle="ดูตารางเวรรายเดือน/รายสัปดาห์ จัดเวรรายบุคคลหรือหลายคน และจัดการแม่แบบกะพร้อมกะเริ่มต้นตามประเภทบุคลากร"
+          meta={
+            <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-[var(--iw-text-muted)]">
+              <span>รอบเดือนปัจจุบัน:</span>
+              <span className="font-semibold text-[var(--iw-primary-deep)]">{formatThaiMonthTitle(selectedMonth)}</span>
+              <span className="text-[var(--iw-border-strong)]" aria-hidden="true">·</span>
+              <span className="tabular-nums">
+                บุคลากรที่แสดง <strong className="text-[var(--iw-text)]">{filteredPersonnelForRoster.length.toLocaleString('th-TH')}</strong> คน
+              </span>
+            </div>
+          }
+          actions={
+            <>
+              <PageHelpAction
+                guideKey="shifts"
+                activeTabKey={activeTab}
+                userRole={userRole}
+                onNavigate={onNavigate}
+                compact
+              />
+              {activeTab === 'ASSIGN_WORKSPACE' ? (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('ROSTER')}
+                  className="ent-btn-secondary whitespace-nowrap"
+                >
+                  <ArrowLeft className="w-4 h-4 text-[var(--iw-text-muted)]" />
+                  <span>กลับไปหน้าตารางเวร</span>
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleDownloadExcelTemplate}
+                    className="ent-btn-secondary text-[13px] whitespace-nowrap"
+                  >
+                    <Download className="w-4 h-4 text-[var(--iw-primary)]" />
+                    <span>ดาวน์โหลด Template Excel</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExcelPreview(null);
+                      setExcelError(null);
+                      setShowExcelImportModal(true);
+                    }}
+                    className="ent-btn-soft text-[13px] whitespace-nowrap"
+                  >
+                    <Upload className="w-4 h-4 text-[var(--iw-primary)]" />
+                    <span>นำเข้าตารางเวรจาก Excel</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openAssignWorkspace({
+                        method: 'SINGLE_PERSON',
+                      })
+                    }
+                    className="ent-btn-soft text-[13px] whitespace-nowrap"
+                  >
+                    <User className="w-4 h-4 text-[var(--iw-primary)]" />
+                    <span>เพิ่มเวรรายบุคคล (1 คน)</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openAssignWorkspace({
+                        method: 'MULTI_PERSON',
+                      })
+                    }
+                    className="ent-btn-primary whitespace-nowrap"
+                  >
+                    <Users className="w-4 h-4" />
+                    <span>เพิ่มเวรหลายคนพร้อมกัน</span>
+                  </button>
+                </>
+              )}
+            </>
+          }
+        />
+      )}
+
+      {embedded && activeTab !== 'SUBMISSIONS_HR' && (
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+          <div className="text-[13px] text-[var(--iw-text-secondary)]">
+            รอบเดือน <strong className="text-[var(--iw-primary-deep)]">{formatThaiMonthTitle(selectedMonth)}</strong> · แสดง {filteredPersonnelForRoster.length.toLocaleString('th-TH')} คน
           </div>
-        }
-        actions={
-          <>
-            <PageHelpAction
-              guideKey="shifts"
-              activeTabKey={activeTab}
-              userRole={userRole}
-              onNavigate={onNavigate}
-              compact
-            />
-            {activeTab === 'ASSIGN_WORKSPACE' ? (
-              <button
-                type="button"
-                onClick={() => setActiveTab('ROSTER')}
-                className="ent-btn-secondary whitespace-nowrap"
-              >
-                <ArrowLeft className="w-4 h-4 text-[var(--iw-text-muted)]" />
-                <span>กลับไปหน้าตารางเวร</span>
-              </button>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  onClick={handleDownloadExcelTemplate}
-                  className="ent-btn-secondary text-[13px] whitespace-nowrap"
-                >
-                  <Download className="w-4 h-4 text-[var(--iw-primary)]" />
-                  <span>ดาวน์โหลด Template Excel</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setExcelPreview(null);
-                    setExcelError(null);
-                    setShowExcelImportModal(true);
-                  }}
-                  className="ent-btn-soft text-[13px] whitespace-nowrap"
-                >
-                  <Upload className="w-4 h-4 text-[var(--iw-primary)]" />
-                  <span>นำเข้าตารางเวรจาก Excel</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() =>
-                    openAssignWorkspace({
-                      method: 'SINGLE_PERSON',
-                    })
-                  }
-                  className="ent-btn-soft text-[13px] whitespace-nowrap"
-                >
-                  <User className="w-4 h-4 text-[var(--iw-primary)]" />
-                  <span>เพิ่มเวรรายบุคคล (1 คน)</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() =>
-                    openAssignWorkspace({
-                      method: 'MULTI_PERSON',
-                    })
-                  }
-                  className="ent-btn-primary whitespace-nowrap"
-                >
-                  <Users className="w-4 h-4" />
-                  <span>เพิ่มเวรหลายคนพร้อมกัน</span>
-                </button>
-              </>
-            )}
-          </>
-        }
-      />
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleDownloadExcelTemplate}
+              className="ent-btn-secondary h-9 px-3 text-[12.5px] whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5 text-[var(--iw-primary)]" />
+              <span>Template Excel</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setExcelPreview(null);
+                setExcelError(null);
+                setShowExcelImportModal(true);
+              }}
+              className="ent-btn-soft h-9 px-3 text-[12.5px] whitespace-nowrap"
+            >
+              <Upload className="w-3.5 h-3.5 text-[var(--iw-primary)]" />
+              <span>นำเข้า Excel</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openAssignWorkspace({ method: 'MULTI_PERSON' })}
+              className="ent-btn-primary h-9 px-3 text-[12.5px] whitespace-nowrap"
+            >
+              <Users className="w-3.5 h-3.5" />
+              <span>จัดเวรเพิ่ม</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       <ErrorBanner error={error} onRetry={loadData} />
       <NotificationBanner message={notice} onClose={() => setNotice(null)} />
@@ -2771,6 +2878,11 @@ export function ShiftsView({
               key: 'HOLIDAYS',
               label: '4. ปฏิทินวันหยุดโรงพยาบาล',
               icon: <CalendarDays className="w-4 h-4" />,
+            },
+            {
+              key: 'SUBMISSIONS_HR',
+              label: 'ส่งข้อมูลตารางเวรหน่วยงาน',
+              icon: <Upload className="w-4 h-4" />,
             },
           ]}
         />
@@ -2843,31 +2955,31 @@ export function ShiftsView({
           items={[
             {
               label: 'เวรที่มีผลในเดือนนี้',
-              value: `${(rosterSummary?.totalEffectiveShiftsCount ?? activeCountInMonth).toLocaleString('th-TH')} เวร`,
+              value: `${Number(rosterSummary?.totalEffectiveShiftsCount ?? activeCountInMonth).toLocaleString('th-TH')} เวร`,
               subtext: rosterSummary
-                ? `จัดเวรเอง ${rosterSummary.manualShiftsCount.toLocaleString('th-TH')} · อัตโนมัติ ${rosterSummary.autoShiftsCount.toLocaleString('th-TH')}`
+                ? `จัดเวรเอง ${Number(rosterSummary.manualShiftsCount ?? activeCountInMonth).toLocaleString('th-TH')} · อัตโนมัติ ${Number(rosterSummary.autoShiftsCount ?? 0).toLocaleString('th-TH')}`
                 : `รอบเดือน ${formatThaiMonthTitle(selectedMonth)}`,
               tone: 'primary',
             },
             {
               label: 'นโยบาย Fixed vs ขึ้นเวร',
               value: rosterSummary
-                ? `${rosterSummary.fixedPersonnelCount.toLocaleString('th-TH')} / ${rosterSummary.shiftPersonnelCount.toLocaleString('th-TH')} คน`
+                ? `${Number(rosterSummary.fixedPersonnelCount ?? 0).toLocaleString('th-TH')} / ${Number(rosterSummary.shiftPersonnelCount ?? 0).toLocaleString('th-TH')} คน`
                 : `${filteredPersonnelForRoster.length.toLocaleString('th-TH')} คน`,
               subtext: rosterSummary
-                ? `แสดง ${filteredPersonnelForRoster.length.toLocaleString('th-TH')} คน · รอตั้งค่า ${(rosterSummary.legacyUnconfirmedCount + rosterSummary.unconfiguredPersonnelCount).toLocaleString('th-TH')} คน`
+                ? `แสดง ${filteredPersonnelForRoster.length.toLocaleString('th-TH')} คน · รอตั้งค่า ${(Number(rosterSummary.legacyUnconfirmedCount ?? 0) + Number(rosterSummary.unconfiguredPersonnelCount ?? 0)).toLocaleString('th-TH')} คน`
                 : departmentFilter === 'ALL'
                   ? 'ทุกกลุ่มงาน / หน่วยงาน'
                   : departmentFilter,
             },
             {
               label: 'วันรอจัดเวร (โหมดขึ้นเวร)',
-              value: `${(rosterSummary?.waitingSchedulePersonDays ?? 0).toLocaleString('th-TH')} คน-วัน`,
+              value: `${Number(rosterSummary?.waitingSchedulePersonDays ?? 0).toLocaleString('th-TH')} คน-วัน`,
               subtext:
-                (rosterSummary?.waitingPolicyPersonDays ?? 0) > 0
-                  ? `รอนโยบาย ${rosterSummary!.waitingPolicyPersonDays.toLocaleString('th-TH')} คน-วัน`
+                Number(rosterSummary?.waitingPolicyPersonDays ?? 0) > 0
+                  ? `รอนโยบาย ${Number(rosterSummary?.waitingPolicyPersonDays ?? 0).toLocaleString('th-TH')} คน-วัน`
                   : `เวรข้ามคืน ${crossMidnightCountInMonth.toLocaleString('th-TH')} เวร`,
-              tone: (rosterSummary?.waitingSchedulePersonDays ?? 0) > 0 ? 'info' : 'neutral',
+              tone: Number(rosterSummary?.waitingSchedulePersonDays ?? 0) > 0 ? 'info' : 'neutral',
             },
             {
               label: 'แม่แบบกะที่พร้อมใช้',
@@ -6481,6 +6593,17 @@ export function ShiftsView({
           departments={departments}
           personnel={personnel}
           onHolidaysChanged={loadData}
+        />
+      )}
+
+      {activeTab === 'SUBMISSIONS_HR' && (
+        <HrShiftSubmissionsWorkspace
+          selectedMonth={selectedMonth}
+          onMonthChange={(m) => {
+            setSelectedMonth(m);
+            setRosterPersonPage(1);
+          }}
+          onShiftsConfirmed={() => void loadData()}
         />
       )}
 

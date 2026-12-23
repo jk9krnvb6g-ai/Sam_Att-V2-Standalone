@@ -2546,6 +2546,160 @@ export function analyzeMigration007BackwardCompatibility(
   };
 }
 
+const EXPECTED_MIGRATION_008_NORMALIZED_SHA256 =
+  'b66ac74ee11d46351cdcc4105092ca55554a25476c9a36cd3251cee6fabdfc5a';
+
+export function analyzeMigration008BackwardCompatibility(
+  migration008FilePath?: string
+): Migration007CompatibilityAnalysis {
+  const resolvedPath =
+    migration008FilePath ||
+    path.resolve(process.cwd(), 'database', 'migrations', '008_department_shift_submissions.sql');
+  if (!fs.existsSync(resolvedPath)) {
+    return {
+      ok: false,
+      verified: false,
+      reasonCode: 'MIGRATION_008_FILE_MISSING',
+      message: `Migration 008 file not found at '${resolvedPath}'.`,
+      normalizedSha256: '',
+      additiveTables: [],
+      alteredColumns: [],
+      addedColumns: [],
+      allAlteredColumnsSafe: false,
+      zeroDestructiveDdl: false,
+      hasDestructiveStatements: false,
+    };
+  }
+
+  const rawSql = fs.readFileSync(resolvedPath, 'utf8').replace(/^\uFEFF/, '');
+  const normSql = rawSql.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const normSha256 = crypto.createHash('sha256').update(normSql, 'utf8').digest('hex').toLowerCase();
+
+  const uncommentedSql = normSql
+    .split('\n')
+    .filter((line) => !/^\s*--/.test(line))
+    .join('\n');
+
+  if (/\b(DROP\s+TABLE|DROP\s+COLUMN|RENAME\s+COLUMN|TRUNCATE\s+TABLE|ALTER\s+COLUMN)\b/i.test(uncommentedSql)) {
+    return {
+      ok: false,
+      verified: false,
+      reasonCode: 'MIGRATION_008_DESTRUCTIVE_DDL_DETECTED',
+      message: 'Migration 008 contains destructive DDL statements (DROP/RENAME/TRUNCATE).',
+      normalizedSha256: normSha256,
+      additiveTables: [],
+      alteredColumns: [],
+      addedColumns: [],
+      allAlteredColumnsSafe: false,
+      zeroDestructiveDdl: false,
+      hasDestructiveStatements: true,
+    };
+  }
+
+  if (normSha256 !== EXPECTED_MIGRATION_008_NORMALIZED_SHA256) {
+    return {
+      ok: false,
+      verified: false,
+      reasonCode: 'MIGRATION_008_HASH_MISMATCH',
+      message: `Migration 008 normalized SHA-256 '${normSha256}' does not match verified baseline '${EXPECTED_MIGRATION_008_NORMALIZED_SHA256}'.`,
+      normalizedSha256: normSha256,
+      additiveTables: [],
+      alteredColumns: [],
+      addedColumns: [],
+      allAlteredColumnsSafe: false,
+      zeroDestructiveDdl: true,
+      hasDestructiveStatements: false,
+    };
+  }
+
+  const expectedTables = [
+    'departments',
+    'shift_submission_batches',
+    'shift_submission_items',
+    'hr_shift_batch_runs',
+  ];
+  const additiveTables: string[] = [];
+  const createTableRe = /CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+([a-zA-Z0-9_]+)/gi;
+  let m: RegExpExecArray | null;
+  while ((m = createTableRe.exec(uncommentedSql)) !== null) {
+    additiveTables.push(m[1].toLowerCase());
+  }
+
+  for (const reqTable of expectedTables) {
+    if (!additiveTables.includes(reqTable)) {
+      return {
+        ok: false,
+        verified: false,
+        reasonCode: 'MIGRATION_008_EXPECTED_TABLE_MISSING',
+        message: `Migration 008 is missing expected additive table '${reqTable}'.`,
+        normalizedSha256: normSha256,
+        additiveTables,
+        alteredColumns: [],
+        addedColumns: [],
+        allAlteredColumnsSafe: false,
+        zeroDestructiveDdl: true,
+        hasDestructiveStatements: false,
+      };
+    }
+  }
+
+  const alteredColumns: Array<{ columnName: string; nullable: boolean; hasDefault: boolean }> = [];
+  const addColRe = /ADD\s+COLUMN\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-zA-Z0-9_]+)\s+([^\r\n,;]+)/gi;
+  while ((m = addColRe.exec(uncommentedSql)) !== null) {
+    const columnName = m[1];
+    const colDef = m[2].trim();
+    const hasNotNull = /\bNOT\s+NULL\b/i.test(colDef);
+    const hasDefault = /\bDEFAULT\b/i.test(colDef);
+    const nullable = !hasNotNull;
+    if (hasNotNull && !hasDefault) {
+      return {
+        ok: false,
+        verified: false,
+        reasonCode: 'MIGRATION_008_UNSAFE_NOT_NULL_COLUMN',
+        message: `Column '${columnName}' in Migration 008 specifies NOT NULL without a DEFAULT value, breaking legacy inserts.`,
+        normalizedSha256: normSha256,
+        additiveTables,
+        alteredColumns,
+        addedColumns: alteredColumns,
+        allAlteredColumnsSafe: false,
+        zeroDestructiveDdl: true,
+        hasDestructiveStatements: false,
+      };
+    }
+    alteredColumns.push({ columnName, nullable, hasDefault });
+  }
+
+  if (alteredColumns.length === 0) {
+    return {
+      ok: false,
+      verified: false,
+      reasonCode: 'MIGRATION_008_ALTER_COLUMNS_UNVERIFIED',
+      message: 'Could not verify ADD COLUMN statements in Migration 008.',
+      normalizedSha256: normSha256,
+      additiveTables,
+      alteredColumns: [],
+      addedColumns: [],
+      allAlteredColumnsSafe: false,
+      zeroDestructiveDdl: true,
+      hasDestructiveStatements: false,
+    };
+  }
+
+  return {
+    ok: true,
+    verified: true,
+    reasonCode: 'MIGRATION_008_ADDITIVE_BACKWARD_COMPATIBLE',
+    message: `Migration 008 verified as strictly additive (${additiveTables.length} tables, ${alteredColumns.length} nullable/defaulted columns on users).`,
+    normalizedSha256: normSha256,
+    additiveTables,
+    alteredColumns,
+    addedColumns: alteredColumns,
+    allAlteredColumnsSafe: true,
+    zeroDestructiveDdl: true,
+    hasDestructiveStatements: false,
+  };
+}
+
 export function verifyRollbackDatabaseCompatibility(params: {
   releaseCapability?: 'LEGACY_PRE_SCANNER_TIME' | 'SCANNER_TIME_CAPABLE' | 'UNKNOWN_OR_UNTRUSTED';
   targetCapabilityMode?: 'LEGACY_PRE_SCANNER_TIME' | 'SCANNER_TIME_CAPABLE' | 'UNKNOWN_OR_UNTRUSTED';
@@ -2746,9 +2900,95 @@ export function verifyRollbackDatabaseCompatibility(params: {
     ? analyzeMigration007BackwardCompatibility(resolvedMig007Path)
     : null;
 
+  // Inspect any >= 008 migration files in current/active dirs for unverified forward migrations
+  const dirsToInspectForward: string[] = [];
+  if (resolvedCurrentMigDir && fs.existsSync(resolvedCurrentMigDir)) {
+    dirsToInspectForward.push(resolvedCurrentMigDir);
+  }
+  if (params.activeAppDir) {
+    const activeMigDir = path.join(params.activeAppDir, 'database', 'migrations');
+    if (fs.existsSync(activeMigDir) && !dirsToInspectForward.includes(activeMigDir)) {
+      dirsToInspectForward.push(activeMigDir);
+    }
+  }
+  for (const dirPath of dirsToInspectForward) {
+    const sqlFiles = fs.readdirSync(dirPath).filter((f) => f.endsWith('.sql')).sort();
+    const mig008Files = sqlFiles.filter((f) => /^0*8_/.test(f));
+    if (mig008Files.length > 1) {
+      throw makeError(
+        schemaErrCode,
+        `${schemaErrCode}: Multiple 008_* migration files detected (${mig008Files.join(', ')}); cannot verify rollback compatibility.`,
+        409
+      );
+    }
+    for (const f of sqlFiles) {
+      const m = /^(\d+)_/.exec(f);
+      if (!m) continue;
+      const n = Number(m[1]);
+      if (n >= 9) {
+        throw makeError(
+          schemaErrCode,
+          `${schemaErrCode}: Unverified forward migration '${f}' (version ${n}) detected; rollback blocked fail-closed.`,
+          409
+        );
+      }
+      if (n === 8) {
+        if (f !== '008_department_shift_submissions.sql') {
+          throw makeError(
+            schemaErrCode,
+            `${schemaErrCode}: Unverified migration 008 file '${f}' detected; rollback blocked fail-closed.`,
+            409
+          );
+        }
+        const check008 = analyzeMigration008BackwardCompatibility(path.join(dirPath, f));
+        if (!check008.ok) {
+          throw makeError(
+            schemaErrCode,
+            `${schemaErrCode}: Migration 008 backward-compatibility verification failed (${check008.message}).`,
+            409
+          );
+        }
+      }
+    }
+  }
+
+  // Locate Migration 008 SQL file for static DDL & nullability analysis
+  const mig008Candidates: string[] = [];
+  if (params.currentMigrationsDir) {
+    mig008Candidates.push(
+      path.join(params.currentMigrationsDir, '008_department_shift_submissions.sql')
+    );
+  }
+  if (params.activeAppDir) {
+    mig008Candidates.push(
+      path.join(params.activeAppDir, 'database', 'migrations', '008_department_shift_submissions.sql')
+    );
+  }
+  if (params.targetMigrationsDir) {
+    mig008Candidates.push(
+      path.join(params.targetMigrationsDir, '008_department_shift_submissions.sql')
+    );
+  }
+  if (params.targetSnapshotAppDir) {
+    mig008Candidates.push(
+      path.join(params.targetSnapshotAppDir, 'database', 'migrations', '008_department_shift_submissions.sql')
+    );
+  }
+  mig008Candidates.push(
+    path.resolve(process.cwd(), 'database', 'migrations', '008_department_shift_submissions.sql')
+  );
+
+  const resolvedMig008Path = mig008Candidates.find((p) => fs.existsSync(p));
+  const mig008Analysis = resolvedMig008Path
+    ? analyzeMigration008BackwardCompatibility(resolvedMig008Path)
+    : null;
+
   let maxKnownBackwardCompatible = targetMaxMigrationOnDisk;
   if (targetMaxMigrationOnDisk <= 6 && mig007Analysis?.ok) {
     maxKnownBackwardCompatible = 7;
+  }
+  if (maxKnownBackwardCompatible >= 7 && mig008Analysis?.ok) {
+    maxKnownBackwardCompatible = 8;
   }
 
   if (directMigrationsMode && currentMaxOnDisk < requiredSchemaFloorNum) {
@@ -2786,7 +3026,8 @@ export function verifyRollbackDatabaseCompatibility(params: {
     }
   }
 
-  let forwardMigration007BridgeUsed = currentMaxOnDisk === 7 && targetMaxMigrationOnDisk <= 6;
+  let forwardMigration007BridgeUsed =
+    (currentMaxOnDisk === 7 || currentMaxOnDisk === 8) && targetMaxMigrationOnDisk <= 6;
   let effectiveMaxApplied = currentMaxOnDisk;
   const hasAppliedVersions = Boolean(effectiveAppliedVersions && effectiveAppliedVersions.length > 0);
 
@@ -2830,7 +3071,7 @@ export function verifyRollbackDatabaseCompatibility(params: {
       );
     }
 
-    if (maxApplied === 7 && targetMaxMigrationOnDisk <= 6) {
+    if ((maxApplied === 7 || maxApplied === 8) && targetMaxMigrationOnDisk <= 6) {
       forwardMigration007BridgeUsed = true;
     }
   }

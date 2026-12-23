@@ -335,7 +335,10 @@ export async function startStandaloneServers(): Promise<{
   const hasBuiltDist = fs.existsSync(path.join(distPath, 'index.html'));
 
   // ขั้นตอนที่ 5: สร้างอินสแตนซ์ของ Express Application
-  const app = createExpressApp({ serveStaticBuild: hasBuiltDist });
+  // สำคัญ: ในโหมด development ต้องให้ Vite Middleware เสิร์ฟโค้ดล่าสุดเสมอ ห้ามเอา dist/ เก่ามาบัง
+  const app = createExpressApp({
+    serveStaticBuild: cfg.nodeEnv !== 'development' && hasBuiltDist,
+  });
 
   // ขั้นตอนที่ 6: ในโหมดพัฒนา (Development) ให้เชื่อมต่อ Vite Middleware (Production และ Isolated CI Test เสิร์ฟ dist/ โดยไม่พึ่งพา Vite)
   if (cfg.nodeEnv === 'development') {
@@ -344,10 +347,18 @@ export async function startStandaloneServers(): Promise<{
       server: { middlewareMode: true },
       appType: 'spa',
     });
-    if (hasBuiltDist) {
-      app.use('/Sam_Att', express.static(distPath));
-    }
     app.use(vite.middlewares);
+
+    const rootIndexPath = path.resolve(process.cwd(), 'index.html');
+    app.get(['/', '/shift-submit', '/shift-submit/*'], async (req, res, next) => {
+      try {
+        const template = fs.readFileSync(rootIndexPath, 'utf8');
+        const html = await vite.transformIndexHtml(req.originalUrl, template);
+        res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').end(html);
+      } catch (err) {
+        next(err);
+      }
+    });
   }
 
   const tlsOptions = {

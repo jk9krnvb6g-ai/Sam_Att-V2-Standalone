@@ -11,8 +11,9 @@
  *   3. ประวัติการสแกนลายนิ้วมือต้นฉบับของตนเอง
  */
 import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
-import { PanelRightOpen, CalendarDays, List, ChevronLeft, ChevronRight, Search, Download, Clock, CheckCircle2, CalendarOff, X } from 'lucide-react';
+import { PanelRightOpen, CalendarDays, List, ChevronLeft, ChevronRight, Search, Download, Upload, Clock, CheckCircle2, CalendarOff, X } from 'lucide-react';
 import { apiRequest, ApiClientError, downloadReportCenterXlsx, type AuthUser } from '../services/api.ts';
+import { DepartmentShiftSubmitWorkspace } from '../components/shifts/DepartmentShiftSubmitWorkspace.tsx';
 import {
   AttendanceStatusText,
   ReviewStatusLabel,
@@ -108,8 +109,13 @@ export function MyAttendanceView({
   const [selectedRawScanModal, setSelectedRawScanModal] = useState<any | null>(null);
   const [selectedCalendarDayModal, setSelectedCalendarDayModal] = useState<any | null>(null);
   const [exportingOwnExcel, setExportingOwnExcel] = useState(false);
+  const [showDeptSubmitWorkspace, setShowDeptSubmitWorkspace] = useState(false);
   const toast = useToast();
   const monthHolidays = useHolidayCalendarForDate(`${calendarMonth}-01`);
+
+  const canSubmitDeptShift = Boolean(
+    user.canSubmitDepartmentShift && user.departmentSubmitEligibility?.allowed
+  );
 
   const filteredShifts = useMemo(() => {
     const q = shiftsSearch.trim().toLowerCase();
@@ -401,6 +407,15 @@ export function MyAttendanceView({
     }
   }
 
+  if (showDeptSubmitWorkspace && canSubmitDeptShift) {
+    return (
+      <DepartmentShiftSubmitWorkspace
+        user={user}
+        onBackToAttendance={() => setShowDeptSubmitWorkspace(false)}
+      />
+    );
+  }
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -409,6 +424,17 @@ export function MyAttendanceView({
         subtitle={`แสดงข้อมูลการลงเวลาเฉพาะของ ${user.displayName} (รหัสบุคลากร: ${user.approvedPersonId || 'ยังไม่ได้ผูกชื่อบุคลากร'})`}
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            {canSubmitDeptShift && (
+              <button
+                type="button"
+                data-testid="my-attendance-dept-shift-submit-btn"
+                onClick={() => setShowDeptSubmitWorkspace(true)}
+                className="ent-btn-primary whitespace-nowrap shrink-0"
+              >
+                <Upload className="w-4 h-4" aria-hidden="true" />
+                <span>ส่งข้อมูลตารางเวร</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={handleExportOwnExcel}

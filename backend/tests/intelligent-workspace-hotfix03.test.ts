@@ -619,7 +619,7 @@ test('MASTER HOTFIX #03 FINAL — Intelligent Automation Experience Verification
       .readdirSync(path.resolve(process.cwd(), 'database', 'migrations'))
       .filter((f) => f.endsWith('.sql'))
       .sort();
-    assert.equal(migrations.length, 7, 'HF03-12: Migrations must remain strictly 001..007');
+    assert.equal(migrations.length, 8, 'HF03-12: Migrations must remain strictly 001..008');
 
     const syncExeSha = crypto
       .createHash('sha256')

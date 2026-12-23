@@ -211,16 +211,21 @@ test('Phase 1 — Design system tokens, dark mode variant, reduced motion, and S
   const totalNavItems = SIDEBAR_GROUPS.reduce((acc, g) => acc + g.items.length, 0);
   assert.equal(totalNavItems, 19, 'SIDEBAR_GROUPS must remain 19 items');
 
-  // RBAC route resolution for 'automation'
+  // RBAC route resolution for 'automation' (ADMIN-only per V1.3)
   assert.equal(resolveSafeNavView('automation', 'ADMIN'), 'automation');
-  assert.equal(resolveSafeNavView('automation', 'RESPONSIBLE_STAFF'), 'automation');
+  assert.equal(resolveSafeNavView('automation', 'RESPONSIBLE_STAFF'), 'dashboard');
   assert.equal(resolveSafeNavView('automation', 'GENERAL_USER'), 'myAttendance');
 
   const appSrc = fs.readFileSync(path.join(REPO_ROOT, 'frontend/src/App.tsx'), 'utf8');
+  const sysMgmtSrc = fs.readFileSync(
+    path.join(REPO_ROOT, 'frontend/src/pages/SystemManagementWorkspaceView.tsx'),
+    'utf8'
+  );
   assert.ok(appSrc.includes('ThemeProvider'), 'App.tsx must wrap shell with ThemeProvider');
   assert.ok(appSrc.includes('GlobalSearchModal'), 'App.tsx must mount GlobalSearchModal (Ctrl+K)');
   assert.ok(appSrc.includes('NotificationCenterPopover'), 'App.tsx must mount NotificationCenterPopover');
-  assert.ok(appSrc.includes('AutomationCenterView'), 'App.tsx must wire AutomationCenterView');
+  assert.ok(appSrc.includes('SystemManagementWorkspaceView'), 'App.tsx must wire SystemManagementWorkspaceView');
+  assert.ok(sysMgmtSrc.includes('AutomationCenterView'), 'SystemManagementWorkspaceView.tsx must wire AutomationCenterView');
 });
 
 /* ============================================================================
