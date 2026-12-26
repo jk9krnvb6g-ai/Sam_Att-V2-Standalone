@@ -3495,8 +3495,38 @@ jobs:
     assert.ok(
       upgradeCiSrc.includes('Gate7n:WinswNestedHashTamper') &&
         upgradeCiSrc.includes('GATE7N_UPGRADE_SAFE_DRYRUN_FAILED') &&
-        upgradeCiSrc.includes('AfterWorkerBootstrapRefresh'),
-      'Test_Windows_Upgrade_CI.ps1 Gate 7n must test nested winsw.sha256 tamper, real 12-check DryRun, and Worker+Bootstrap recovery'
+        upgradeCiSrc.includes('AfterWorkerBootstrapRefresh') &&
+        upgradeCiSrc.includes('GATE7N_SHORTPATH_REL_ERROR') &&
+        upgradeCiSrc.includes('GetShortPathNameW'),
+      'Test_Windows_Upgrade_CI.ps1 Gate 7n must test nested winsw.sha256 tamper, 8.3 short/long path relative normalization, real 12-check DryRun, and Worker+Bootstrap recovery'
+    );
+    assert.equal(
+      upgradeCiSrc.includes('.Substring($pbStageProbe.Length)') ||
+        upgradeCiSrc.includes('.Substring($dry7nPkg.Length)') ||
+        buildV14Src.includes('.Substring($stageDir.Length)'),
+      false,
+      'Manifest generators must NEVER slice relative paths via raw .Substring($dir.Length) (use Get-SamAttCanonicalRelativePath)'
+    );
+    const bootstrapSrc38 = fs.readFileSync(path.resolve(repoRoot, 'scripts/BootstrapRuntime.ps1'), 'utf8');
+    const backupSrc38 = fs.readFileSync(path.resolve(repoRoot, 'scripts/Backup.ps1'), 'utf8');
+    const adapterSrc38 = fs.readFileSync(path.resolve(repoRoot, 'backend/src/database/adapter.ts'), 'utf8');
+    assert.ok(
+      bootstrapSrc38.includes('function Resolve-SamAttCanonicalLongPath') &&
+        bootstrapSrc38.includes('function Get-SamAttCanonicalRelativePath') &&
+        backupSrc38.includes('Get-SamAttCanonicalRelativePath') &&
+        upgSafeSrc.includes('function ConvertTo-SamAttUpgradeNodeFileUri') &&
+        upgSafeSrc.includes('function Get-SamAttUpgradeRelativePath'),
+      'BootstrapRuntime.ps1, Backup.ps1, and Upgrade_Production_Safe.ps1 must enforce V1.0.2 canonical long-path relative normalization & ESM file URI conversion'
+    );
+    assert.equal(
+      liveCiSrc.includes('New-Object System.Uri(') || upgSafeSrc.includes('$tsxLoaderUri = (New-Object System.Uri('),
+      false,
+      'Test_Live_Lifecycle_CI.ps1 and Upgrade_Production_Safe.ps1 must use ConvertTo-SamAttNodeFileUri / ConvertTo-SamAttUpgradeNodeFileUri instead of raw System.Uri for --import'
+    );
+    assert.equal(
+      adapterSrc38.includes("liveIdx.startsWith('sqlite_autoindex_')"),
+      false,
+      'backend/src/database/adapter.ts must NEVER treat sqlite_autoindex_* as an automatic substitute for a required named UNIQUE index'
     );
     assert.ok(
       liveCiSrc.includes('LIVE-12') &&

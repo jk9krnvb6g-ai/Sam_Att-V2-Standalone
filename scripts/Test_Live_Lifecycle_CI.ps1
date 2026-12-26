@@ -1036,7 +1036,7 @@ try {
 
     # Initialize SQLite schema using the CI artifact's own private Node.js runtime
     $live12PrivNode = Join-Path $extractVerify "Runtime\Node\node.exe"
-    $live12TsxLoaderUri = (New-Object System.Uri((Join-Path $extractVerify "node_modules\tsx\dist\loader.mjs"))).AbsoluteUri
+    $live12TsxLoaderUri = ConvertTo-SamAttNodeFileUri -Path (Join-Path $extractVerify "node_modules\tsx\dist\loader.mjs")
     $live12PrevEnvPath = $env:SAM_ATT_ENV_PATH
     try {
         $env:SAM_ATT_ENV_PATH = $live12EnvPath

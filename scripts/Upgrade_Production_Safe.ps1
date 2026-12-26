@@ -291,16 +291,122 @@ function Get-OptionalSha256 {
     return (Get-FileHash -LiteralPath $FilePath -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 
+function Resolve-SamAttUpgradeCanonicalLongPath {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    if ($null -ne (Get-Command -Name "Resolve-SamAttCanonicalLongPath" -CommandType Function -ErrorAction SilentlyContinue)) {
+        return (Resolve-SamAttCanonicalLongPath -Path $Path)
+    }
+    $full = [System.IO.Path]::GetFullPath($Path)
+    $isWin = ($PSVersionTable.PSVersion.Major -le 5) -or ($env:OS -eq "Windows_NT") -or ([System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT)
+    if (-not $isWin) {
+        return $full
+    }
+    if (-not ([System.Management.Automation.PSTypeName]'SamAttWin32PathUtil').Type) {
+        $win32Src = @"
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class SamAttWin32PathUtil {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern uint GetLongPathNameW(string lpszShortPath, StringBuilder lpszLongPath, uint cchBuffer);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern uint GetShortPathNameW(string lpszLongPath, StringBuilder lpszShortPath, uint cchBuffer);
+}
+"@
+        Add-Type -TypeDefinition $win32Src -Language CSharp -ErrorAction Stop | Out-Null
+    }
+    $probePath = $full
+    $suffixParts = New-Object System.Collections.Generic.List[string]
+    while (-not [string]::IsNullOrWhiteSpace($probePath) -and (-not (Test-Path -LiteralPath $probePath))) {
+        $leaf = Split-Path -Leaf $probePath
+        $parent = Split-Path -Parent $probePath
+        if ([string]::IsNullOrWhiteSpace($parent) -or $parent -eq $probePath) { break }
+        [void]$suffixParts.Add($leaf)
+        $probePath = $parent
+    }
+    $expandedBase = $probePath
+    if (-not [string]::IsNullOrWhiteSpace($probePath) -and (Test-Path -LiteralPath $probePath)) {
+        $cap = [uint32]4096
+        $sb = New-Object System.Text.StringBuilder([int]$cap)
+        $needed = [SamAttWin32PathUtil]::GetLongPathNameW($probePath, $sb, $cap)
+        if ($needed -gt $cap) {
+            $sb = New-Object System.Text.StringBuilder([int]($needed + 16))
+            $needed = [SamAttWin32PathUtil]::GetLongPathNameW($probePath, $sb, [uint32]($needed + 16))
+        }
+        if ($needed -gt 0) { $expandedBase = $sb.ToString() }
+    }
+    $resultPath = $expandedBase
+    for ($i = $suffixParts.Count - 1; $i -ge 0; $i--) {
+        $resultPath = Join-Path $resultPath $suffixParts[$i]
+    }
+    return [System.IO.Path]::GetFullPath($resultPath)
+}
+
+function Get-SamAttUpgradeRelativePath {
+    param(
+        [Parameter(Mandatory = $true)][string]$BaseDir,
+        [Parameter(Mandatory = $true)][string]$FullPath,
+        [string]$FailureCode = "RELATIVE_PATH_BASE_MISMATCH"
+    )
+    if ($null -ne (Get-Command -Name "Get-SamAttCanonicalRelativePath" -CommandType Function -ErrorAction SilentlyContinue)) {
+        return (Get-SamAttCanonicalRelativePath -BaseDir $BaseDir -FullPath $FullPath -FailureCode $FailureCode)
+    }
+    $canonicalBase = (Resolve-SamAttUpgradeCanonicalLongPath -Path $BaseDir).TrimEnd('\', '/')
+    $canonicalFull = (Resolve-SamAttUpgradeCanonicalLongPath -Path $FullPath).TrimEnd('\', '/')
+    $basePrefix = $canonicalBase + [System.IO.Path]::DirectorySeparatorChar
+    if (-not $canonicalFull.StartsWith($basePrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "${FailureCode}: Path '$canonicalFull' is outside base directory '$canonicalBase'."
+    }
+    $rel = $canonicalFull.Substring($basePrefix.Length).Replace('\', '/')
+    if ([string]::IsNullOrWhiteSpace($rel) -or $rel.StartsWith("/") -or $rel.Contains(":") -or ($rel -split '/' | Where-Object { $_ -eq "" -or $_ -eq "." -or $_ -eq ".." })) {
+        throw "${FailureCode}: Normalized relative path '$rel' is invalid."
+    }
+    return $rel
+}
+
+function ConvertTo-SamAttUpgradeNodeFileUri {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    if ($null -ne (Get-Command -Name "ConvertTo-SamAttNodeFileUri" -CommandType Function -ErrorAction SilentlyContinue)) {
+        return (ConvertTo-SamAttNodeFileUri -Path $Path)
+    }
+    if ([string]::IsNullOrWhiteSpace($Path) -or (-not (Test-Path -LiteralPath $Path -PathType Leaf))) {
+        throw "NODE_IMPORT_FILE_NOT_FOUND: Resolved --import module file '$Path' does not exist."
+    }
+    $normalized = Resolve-SamAttUpgradeCanonicalLongPath -Path $Path
+    $encodedUri = ""
+    if ($normalized -match '^\\\\([^\\]+)\\(.+)$') {
+        $uncHost = $Matches[1]
+        $uncRest = $Matches[2] -replace '\\', '/'
+        $segs = @($uncRest.Split('/') | Where-Object { $_ -ne "" }) | ForEach-Object { [System.Uri]::EscapeDataString($_) }
+        $encodedUri = "file://$uncHost/" + ($segs -join "/")
+    } elseif ($normalized -match '^([A-Za-z]:)[\\/](.*)$') {
+        $drive = $Matches[1]
+        $rest = $Matches[2] -replace '\\', '/'
+        $segs = @($rest.Split('/') | Where-Object { $_ -ne "" }) | ForEach-Object { [System.Uri]::EscapeDataString($_) }
+        $encodedUri = "file:///$drive/" + ($segs -join "/")
+    } elseif ($normalized.StartsWith('/')) {
+        $segs = @($normalized.TrimStart('/').Split('/') | Where-Object { $_ -ne "" }) | ForEach-Object { [System.Uri]::EscapeDataString($_) }
+        $encodedUri = "file:///" + ($segs -join "/")
+    } else {
+        $encodedUri = (New-Object System.Uri($normalized)).AbsoluteUri
+    }
+    $uriObj = New-Object System.Uri($encodedUri)
+    if (-not $uriObj.IsAbsoluteUri -or -not $uriObj.IsFile) {
+        throw "NODE_IMPORT_INVALID_URI: Failed to build valid file:// URI for '$normalized'."
+    }
+    return $uriObj.AbsoluteUri
+}
+
 function Get-SamAttDirectoryFileHashMap {
     param([Parameter(Mandatory = $true)][string]$DirectoryPath)
     $map = [ordered]@{}
     if (-not (Test-Path -LiteralPath $DirectoryPath -PathType Container)) {
         return $map
     }
-    $rootFull = [System.IO.Path]::GetFullPath($DirectoryPath).TrimEnd('\', '/')
-    $files = @(Get-ChildItem -LiteralPath $DirectoryPath -Recurse -File -Force | Sort-Object FullName)
+    $rootFull = (Resolve-SamAttUpgradeCanonicalLongPath -Path $DirectoryPath).TrimEnd('\', '/')
+    $files = @(Get-ChildItem -LiteralPath $rootFull -Recurse -File -Force | Sort-Object FullName)
     foreach ($f in $files) {
-        $rel = $f.FullName.Substring($rootFull.Length).TrimStart('\', '/').Replace('\', '/')
+        $rel = Get-SamAttUpgradeRelativePath -BaseDir $rootFull -FullPath $f.FullName -FailureCode "SNAPSHOT_RELPATH_ERROR"
         $map[$rel] = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
     }
     return $map
@@ -580,7 +686,8 @@ function Invoke-SamAttUpgradeVerifyFileIntegrity {
     if ([int]$intObj.schemaVersion -ne 1 -or [string]$intObj.algorithm -ne "SHA-256" -or $null -eq $intObj.files) {
         throw "INVALID_INTEGRITY_MANIFEST: Invalid file-integrity-manifest.json header."
     }
-    $rootPrefix = [System.IO.Path]::GetFullPath($PackageRoot).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+    $rootCanonical = (Resolve-SamAttUpgradeCanonicalLongPath -Path $PackageRoot).TrimEnd('\', '/')
+    $rootPrefix = $rootCanonical + [System.IO.Path]::DirectorySeparatorChar
     $props = @($intObj.files.PSObject.Properties)
     if ($props.Count -eq 0 -or ($null -ne $intObj.PSObject.Properties["fileCount"] -and [int]$intObj.fileCount -ne $props.Count)) {
         throw "INVALID_INTEGRITY_MANIFEST: file-integrity-manifest.json fileCount mismatch."
@@ -594,7 +701,7 @@ function Invoke-SamAttUpgradeVerifyFileIntegrity {
         if ($relF -match '(?i)(^|/)\.env(\.production|\.local)?$|\.(pem|key|pfx|p12)$|(^|/)id_rsa$') {
             throw "UNEXPECTED_FORBIDDEN_FILE_IN_ARTIFACT: Forbidden secret path '$relF' in file-integrity-manifest.json."
         }
-        $fullF = [System.IO.Path]::GetFullPath((Join-Path $PackageRoot ($relF.Replace('/', '\'))))
+        $fullF = Resolve-SamAttUpgradeCanonicalLongPath -Path (Join-Path $rootCanonical ($relF.Replace('/', '\')))
         if (-not $fullF.StartsWith($rootPrefix, [System.StringComparison]::OrdinalIgnoreCase) -or (-not (Test-Path -LiteralPath $fullF -PathType Leaf))) {
             throw "PREBUILT_INTEGRITY_HASH_MISMATCH: Listed file '$relF' missing."
         }
@@ -1096,7 +1203,7 @@ function Invoke-SamAttVerifyAllPreconditions {
             if ([string]::IsNullOrWhiteSpace($nodeForPreflight) -or (-not (Test-Path -LiteralPath $tsxLoaderPath -PathType Leaf))) {
                 throw "DB_PREFLIGHT_RUNTIME_MISSING: Missing Node.js runtime or tsx loader in verified package for read-only DB inspection."
             }
-            $tsxLoaderUri = (New-Object System.Uri($tsxLoaderPath)).AbsoluteUri
+            $tsxLoaderUri = ConvertTo-SamAttUpgradeNodeFileUri -Path $tsxLoaderPath
 
             # Read-only check 1: cli-migrate.ts --check-only
             $checkOnlyProc = Invoke-SamAttNodeCliWithEnv -NodeExe $nodeForPreflight -Arguments @("--import", $tsxLoaderUri, $cliMigrateRel, "--check-only", ("--migrations-dir=" + $migDir)) -WorkingDirectory $pkgRoot -EnvFilePath $EnvFile
@@ -1344,7 +1451,7 @@ try {
     $nodeExeResolved = $verifyCtx.nodeExeResolved
     $pendingMigrations = @($verifyCtx.pendingMigrations)
     $migDir = Join-Path $pkgRoot "database\migrations"
-    $tsxLoaderUri = (New-Object System.Uri((Join-Path $pkgRoot "node_modules\tsx\dist\loader.mjs"))).AbsoluteUri
+    $tsxLoaderUri = ConvertTo-SamAttUpgradeNodeFileUri -Path (Join-Path $pkgRoot "node_modules\tsx\dist\loader.mjs")
 
     Write-SamAttDeployLog -Message ("[Step 1-4/9] Verified Mode={0}, Commit={1}, CurrentSchema={2}, PendingMigrations=[{3}], Migration008Status={4}" -f $pkgClassification.Mode, $TargetCommit, $verifyCtx.currentSchemaVersion, ($pendingMigrations -join ", "), $verifyCtx.migration008Status) -LogFilePath $LogFilePath -Level "INFO"
 

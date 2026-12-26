@@ -16,6 +16,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 
 import { loadApprovedReleasePolicy } from '../src/modules/deployment/releasePolicy.ts';
 import {
@@ -31,6 +32,10 @@ import {
 } from '../src/modules/deployment/isolatedStaging.ts';
 
 const REPO_ROOT = process.cwd();
+
+function toEsmImportUrl(filePath: string): string {
+  return pathToFileURL(path.resolve(filePath)).href;
+}
 
 function sha256File(filePath: string): string {
   return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex').toLowerCase();
@@ -1297,20 +1302,34 @@ test('SAM-DEV V1.4 Prebuilt & Self-Contained Deployment Compatibility (Scenarios
       delete cliEnv.SAM_ATT_SQLITE_PATH;
       delete cliEnv.SAM_ATT_AUTO_MIGRATE;
 
-      const tsxLoader = path.resolve(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'loader.mjs');
+      const tsxLoaderUrl = toEsmImportUrl(path.resolve(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'loader.mjs'));
       const migrateCli = path.resolve(REPO_ROOT, 'backend', 'src', 'database', 'cli-migrate.ts');
       const preflightCli = path.resolve(REPO_ROOT, 'backend', 'src', 'database', 'cli-preflight.ts');
 
       // Seed DB to schema 008 cleanly
-      const initRes = spawnSync(process.execPath, ['--import', tsxLoader, migrateCli, '--no-seed', '--json'], {
+      const initRes = spawnSync(process.execPath, ['--import', tsxLoaderUrl, migrateCli, '--no-seed', '--json'], {
         cwd: REPO_ROOT,
         env: cliEnv,
         encoding: 'utf8',
       });
       assert.equal(initRes.status, 0, `Case A init failed: ${initRes.stderr} ${initRes.stdout}`);
 
+      const readSchemaVersion = (): number => {
+        const res = spawnSync(
+          process.execPath,
+          [
+            '-e',
+            `const { DatabaseSync } = require('node:sqlite'); const db = new DatabaseSync(${JSON.stringify(dbPath)}, { readOnly: true }); const row = db.prepare('PRAGMA schema_version').get(); console.log(String(row.schema_version)); db.close();`,
+          ],
+          { cwd: REPO_ROOT, encoding: 'utf8' }
+        );
+        assert.equal(res.status, 0, `PRAGMA schema_version read failed: ${res.stderr}`);
+        return Number(res.stdout.trim());
+      };
+      const schemaVersionBefore = readSchemaVersion();
+
       // Step 2-3: Read-only check-only reports schema 008 applied and 0 pending
-      const checkRes = spawnSync(process.execPath, ['--import', tsxLoader, migrateCli, '--check-only'], {
+      const checkRes = spawnSync(process.execPath, ['--import', tsxLoaderUrl, migrateCli, '--check-only'], {
         cwd: REPO_ROOT,
         env: cliEnv,
         encoding: 'utf8',
@@ -1321,8 +1340,19 @@ test('SAM-DEV V1.4 Prebuilt & Self-Contained Deployment Compatibility (Scenarios
       assert.deepEqual(checkObj.pendingFiles, [], 'Case A must report zero pending migrations');
       assert.deepEqual(checkObj.checksumMismatches, []);
 
-      // Step 7: Verify tables, columns, AND all 10 Migration 008 indexes
-      const verifyRes = spawnSync(process.execPath, ['--import', tsxLoader, migrateCli, '--verify-schema'], {
+      // Re-running cli-migrate on an already-008 DB must execute ZERO DDL and apply nothing
+      const rerunRes = spawnSync(process.execPath, ['--import', tsxLoaderUrl, migrateCli, '--no-seed', '--json'], {
+        cwd: REPO_ROOT,
+        env: cliEnv,
+        encoding: 'utf8',
+      });
+      assert.equal(rerunRes.status, 0, `Case A idempotent rerun failed: ${rerunRes.stderr} ${rerunRes.stdout}`);
+      const rerunObj = JSON.parse(rerunRes.stdout.trim());
+      assert.equal(rerunObj.ok, true);
+      assert.deepEqual(rerunObj.migrationResult.applied, [], 'Case A already at schema 008 must apply zero migrations');
+
+      // Step 7: Verify tables, columns, AND all 10 Migration 008 indexes with exact columns, order, and uniqueness
+      const verifyRes = spawnSync(process.execPath, ['--import', tsxLoaderUrl, migrateCli, '--verify-schema'], {
         cwd: REPO_ROOT,
         env: cliEnv,
         encoding: 'utf8',
@@ -1332,31 +1362,37 @@ test('SAM-DEV V1.4 Prebuilt & Self-Contained Deployment Compatibility (Scenarios
       assert.equal(verifyObj.ok, true);
       assert.deepEqual(verifyObj.schemaVerification.missingTables, []);
       assert.deepEqual(verifyObj.schemaVerification.missingIndexes, []);
+      assert.deepEqual(verifyObj.schemaVerification.mismatchedIndexes || [], []);
       for (const tbl of ['departments', 'shift_submission_batches', 'shift_submission_items', 'hr_shift_batch_runs']) {
         assert.ok(verifyObj.schemaVerification.verifiedTables.includes(tbl), `Case A missing verified table ${tbl}`);
       }
-      const verifiedIdxKeys = new Set(
-        (verifyObj.schemaVerification.verifiedIndexes || [])
-          .filter((i: any) => i.status === 'OK')
-          .map((i: any) => `${i.table}.${i.indexName}`)
-      );
-      for (const expectedIdx of [
-        'departments.idx_departments_active_name',
-        'shift_submission_batches.uq_ssb_dept_rev',
-        'shift_submission_batches.uq_ssb_active_slot',
-        'shift_submission_batches.uq_ssb_idempotency',
-        'shift_submission_batches.idx_ssb_period_status',
-        'shift_submission_batches.idx_ssb_dept_period',
-        'shift_submission_items.idx_ssi_batch_valid',
-        'shift_submission_items.idx_ssi_person_date',
-        'hr_shift_batch_runs.uq_hsbr_idempotency',
-        'hr_shift_batch_runs.idx_hsbr_period_created',
-      ]) {
-        assert.ok(verifiedIdxKeys.has(expectedIdx), `Case A must verify Migration 008 index ${expectedIdx}`);
+      const verifiedIdxMap = new Map<string, any>();
+      for (const item of verifyObj.schemaVerification.verifiedIndexes || []) {
+        verifiedIdxMap.set(`${item.table}.${item.indexName}`, item);
+      }
+      const expectedMig008Indexes: Array<{ key: string; unique: boolean; columns: string[] }> = [
+        { key: 'departments.idx_departments_active_name', unique: false, columns: ['is_active', 'department_name'] },
+        { key: 'shift_submission_batches.uq_ssb_dept_rev', unique: true, columns: ['period_ym', 'department_code', 'revision_no'] },
+        { key: 'shift_submission_batches.uq_ssb_active_slot', unique: true, columns: ['period_ym', 'department_code', 'active_submission_slot'] },
+        { key: 'shift_submission_batches.uq_ssb_idempotency', unique: true, columns: ['idempotency_key'] },
+        { key: 'shift_submission_batches.idx_ssb_period_status', unique: false, columns: ['period_ym', 'status', 'processing_status'] },
+        { key: 'shift_submission_batches.idx_ssb_dept_period', unique: false, columns: ['department_code', 'period_ym', 'created_at'] },
+        { key: 'shift_submission_items.idx_ssi_batch_valid', unique: false, columns: ['batch_id', 'valid', 'row_number'] },
+        { key: 'shift_submission_items.idx_ssi_person_date', unique: false, columns: ['person_id', 'work_date'] },
+        { key: 'hr_shift_batch_runs.uq_hsbr_idempotency', unique: true, columns: ['idempotency_key'] },
+        { key: 'hr_shift_batch_runs.idx_hsbr_period_created', unique: false, columns: ['period_ym', 'created_at'] },
+      ];
+      for (const spec of expectedMig008Indexes) {
+        const entry = verifiedIdxMap.get(spec.key);
+        assert.ok(entry, `Case A must include Migration 008 index ${spec.key}`);
+        assert.equal(entry.status, 'OK', `Case A index ${spec.key} must have status OK`);
+        assert.equal(entry.expectedUnique, spec.unique, `Case A index ${spec.key} expectedUnique mismatch`);
+        assert.equal(entry.actualUnique, spec.unique, `Case A index ${spec.key} actualUnique mismatch`);
+        assert.deepEqual(entry.actualColumns, spec.columns, `Case A index ${spec.key} column list/order mismatch`);
       }
 
-      // Preflight passes cleanly (so Stage_Build_Sam_Att.ps1 Path B passes without bypassing DB_SCHEMA_CHANGE_BLOCKED)
-      const pfRes = spawnSync(process.execPath, ['--import', tsxLoader, preflightCli, '--json'], {
+      // Preflight passes cleanly and SQLite schema_version remained unchanged (zero DDL executed)
+      const pfRes = spawnSync(process.execPath, ['--import', tsxLoaderUrl, preflightCli, '--json'], {
         cwd: REPO_ROOT,
         env: cliEnv,
         encoding: 'utf8',
@@ -1365,9 +1401,10 @@ test('SAM-DEV V1.4 Prebuilt & Self-Contained Deployment Compatibility (Scenarios
       const pfObj = JSON.parse(pfRes.stdout.trim());
       assert.equal(pfObj.ok, true);
       assert.deepEqual(pfObj.pendingMigrations, []);
+      assert.equal(readSchemaVersion(), schemaVersionBefore, 'Case A must execute ZERO DDL on an already-008 database');
     });
 
-    await t.test('Scenario 17 (Case B): Isolated DB at schema 007 detects Migration 008 pending, applies approved 008 preserving existing rows, verifies all tables/columns/indexes, and catches dropped index', () => {
+    await t.test('Scenario 17 (Case B): Isolated DB at schema 007 detects Migration 008 pending, applies approved 008 preserving existing rows, strictly verifies tables/columns/indexes (name, column order, unique, no autoindex bypass)', () => {
       const caseBDir = path.join(tmpDir, 'caseB-007-to-008');
       fs.mkdirSync(caseBDir, { recursive: true });
       const dbPath = path.join(caseBDir, 'caseB.sqlite');
@@ -1393,7 +1430,7 @@ test('SAM-DEV V1.4 Prebuilt & Self-Contained Deployment Compatibility (Scenarios
       delete cliEnv.SAM_ATT_SQLITE_PATH;
       delete cliEnv.SAM_ATT_AUTO_MIGRATE;
 
-      const tsxLoader = path.resolve(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'loader.mjs');
+      const tsxLoaderUrl = toEsmImportUrl(path.resolve(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'loader.mjs'));
       const migrateCli = path.resolve(REPO_ROOT, 'backend', 'src', 'database', 'cli-migrate.ts');
       const preflightCli = path.resolve(REPO_ROOT, 'backend', 'src', 'database', 'cli-preflight.ts');
       const mig007Dir = path.join(caseBDir, 'migrations_007');
@@ -1411,7 +1448,7 @@ test('SAM-DEV V1.4 Prebuilt & Self-Contained Deployment Compatibility (Scenarios
         process.execPath,
         [
           '--import',
-          tsxLoader,
+          tsxLoaderUrl,
           migrateCli,
           `--migrations-dir=${mig007Dir}`,
           `--approved-migrations=${migFiles001To007.join(',')}`,
@@ -1434,7 +1471,7 @@ test('SAM-DEV V1.4 Prebuilt & Self-Contained Deployment Compatibility (Scenarios
       assert.equal(seedSentinel.status, 0, `Case B sentinel insert failed: ${seedSentinel.stderr}`);
 
       // Read-only check detects 008 pending
-      const preCheck = spawnSync(process.execPath, ['--import', tsxLoader, migrateCli, '--check-only'], {
+      const preCheck = spawnSync(process.execPath, ['--import', tsxLoaderUrl, migrateCli, '--check-only'], {
         cwd: REPO_ROOT,
         env: cliEnv,
         encoding: 'utf8',
@@ -1445,7 +1482,7 @@ test('SAM-DEV V1.4 Prebuilt & Self-Contained Deployment Compatibility (Scenarios
       assert.equal(preCheckObj.appliedVersions.includes('008'), false);
 
       // Preflight BEFORE approved migration detects pending 008 (what Stage_Build_Sam_Att.ps1 blocks as DB_SCHEMA_CHANGE_BLOCKED)
-      const pfBefore = spawnSync(process.execPath, ['--import', tsxLoader, preflightCli, '--json'], {
+      const pfBefore = spawnSync(process.execPath, ['--import', tsxLoaderUrl, preflightCli, '--json'], {
         cwd: REPO_ROOT,
         env: cliEnv,
         encoding: 'utf8',
@@ -1456,7 +1493,7 @@ test('SAM-DEV V1.4 Prebuilt & Self-Contained Deployment Compatibility (Scenarios
       // Execute ONLY approved Migration 008 (--no-seed)
       const apply008 = spawnSync(
         process.execPath,
-        ['--import', tsxLoader, migrateCli, '--approved-migrations=008_department_shift_submissions.sql', '--no-seed', '--json'],
+        ['--import', tsxLoaderUrl, migrateCli, '--approved-migrations=008_department_shift_submissions.sql', '--no-seed', '--json'],
         { cwd: REPO_ROOT, env: cliEnv, encoding: 'utf8' }
       );
       assert.equal(apply008.status, 0, `Case B apply 008 failed: ${apply008.stderr} ${apply008.stdout}`);
@@ -1465,7 +1502,7 @@ test('SAM-DEV V1.4 Prebuilt & Self-Contained Deployment Compatibility (Scenarios
       assert.deepEqual(applyObj.migrationResult.applied, ['008_department_shift_submissions.sql']);
 
       // Post-apply verify-schema & preflight both PASS
-      const postVerify = spawnSync(process.execPath, ['--import', tsxLoader, migrateCli, '--verify-schema'], {
+      const postVerify = spawnSync(process.execPath, ['--import', tsxLoaderUrl, migrateCli, '--verify-schema'], {
         cwd: REPO_ROOT,
         env: cliEnv,
         encoding: 'utf8',
@@ -1475,8 +1512,9 @@ test('SAM-DEV V1.4 Prebuilt & Self-Contained Deployment Compatibility (Scenarios
       assert.equal(postVerifyObj.ok, true);
       assert.ok(postVerifyObj.appliedVersions.includes('008'));
       assert.deepEqual(postVerifyObj.schemaVerification.missingIndexes, []);
+      assert.deepEqual(postVerifyObj.schemaVerification.mismatchedIndexes || [], []);
 
-      const pfAfter = spawnSync(process.execPath, ['--import', tsxLoader, preflightCli, '--json'], {
+      const pfAfter = spawnSync(process.execPath, ['--import', tsxLoaderUrl, preflightCli, '--json'], {
         cwd: REPO_ROOT,
         env: cliEnv,
         encoding: 'utf8',
@@ -1501,17 +1539,21 @@ test('SAM-DEV V1.4 Prebuilt & Self-Contained Deployment Compatibility (Scenarios
       assert.equal(sentinelRow.display_name, 'Sentinel User');
       assert.equal(sentinelRow.can_submit_department_shift, 0);
 
-      // Negative index check: dropping a Migration 008 index must cause --verify-schema to FAIL CLOSED
-      const dropIdx = spawnSync(
-        process.execPath,
-        [
-          '-e',
-          `const { DatabaseSync } = require('node:sqlite'); const db = new DatabaseSync(${JSON.stringify(dbPath)}); db.exec("DROP INDEX idx_ssb_period_status;"); db.close();`,
-        ],
-        { cwd: REPO_ROOT, encoding: 'utf8' }
-      );
-      assert.equal(dropIdx.status, 0, `Case B drop index failed: ${dropIdx.stderr}`);
-      const verifyAfterDrop = spawnSync(process.execPath, ['--import', tsxLoader, migrateCli, '--verify-schema'], {
+      const execSqliteOnCaseB = (sql: string) => {
+        const r = spawnSync(
+          process.execPath,
+          [
+            '-e',
+            `const { DatabaseSync } = require('node:sqlite'); const db = new DatabaseSync(${JSON.stringify(dbPath)}); db.exec(${JSON.stringify(sql)}); db.close();`,
+          ],
+          { cwd: REPO_ROOT, encoding: 'utf8' }
+        );
+        assert.equal(r.status, 0, `SQLite exec failed (${sql}): ${r.stderr}`);
+      };
+
+      // Negative index check 1: dropping a Migration 008 index must cause --verify-schema to FAIL CLOSED (MISSING)
+      execSqliteOnCaseB('DROP INDEX idx_ssb_period_status;');
+      const verifyAfterDrop = spawnSync(process.execPath, ['--import', tsxLoaderUrl, migrateCli, '--verify-schema'], {
         cwd: REPO_ROOT,
         env: cliEnv,
         encoding: 'utf8',
@@ -1522,6 +1564,88 @@ test('SAM-DEV V1.4 Prebuilt & Self-Contained Deployment Compatibility (Scenarios
       assert.ok(
         (dropVerifyObj.schemaVerification.missingIndexes || []).includes('shift_submission_batches.idx_ssb_period_status'),
         'missingIndexes must identify dropped shift_submission_batches.idx_ssb_period_status'
+      );
+
+      // Negative index check 2: wrong column order on idx_ssb_period_status must FAIL CLOSED (MISMATCH)
+      execSqliteOnCaseB(
+        'CREATE INDEX idx_ssb_period_status ON shift_submission_batches (status, period_ym, processing_status);'
+      );
+      const verifyWrongOrder = spawnSync(process.execPath, ['--import', tsxLoaderUrl, migrateCli, '--verify-schema'], {
+        cwd: REPO_ROOT,
+        env: cliEnv,
+        encoding: 'utf8',
+      });
+      assert.equal(verifyWrongOrder.status, 1, 'Wrong index column order must cause --verify-schema to exit 1');
+      const wrongOrderObj = JSON.parse(verifyWrongOrder.stdout.trim());
+      assert.equal(wrongOrderObj.ok, false);
+      assert.ok(
+        (wrongOrderObj.schemaVerification.mismatchedIndexes || []).includes('shift_submission_batches.idx_ssb_period_status'),
+        'mismatchedIndexes must identify wrong column order on shift_submission_batches.idx_ssb_period_status'
+      );
+      // Restore correct idx_ssb_period_status
+      execSqliteOnCaseB(
+        'DROP INDEX idx_ssb_period_status; CREATE INDEX idx_ssb_period_status ON shift_submission_batches (period_ym, status, processing_status);'
+      );
+
+      // Negative index check 3: NON-UNIQUE index masquerading as required UNIQUE index uq_ssb_idempotency must FAIL CLOSED (MISMATCH)
+      execSqliteOnCaseB(
+        'DROP INDEX uq_ssb_idempotency; CREATE INDEX uq_ssb_idempotency ON shift_submission_batches (idempotency_key);'
+      );
+      const verifyNonUnique = spawnSync(process.execPath, ['--import', tsxLoaderUrl, migrateCli, '--verify-schema'], {
+        cwd: REPO_ROOT,
+        env: cliEnv,
+        encoding: 'utf8',
+      });
+      assert.equal(verifyNonUnique.status, 1, 'Non-unique index masquerading as UNIQUE must cause --verify-schema to exit 1');
+      const nonUniqueObj = JSON.parse(verifyNonUnique.stdout.trim());
+      assert.equal(nonUniqueObj.ok, false);
+      assert.ok(
+        (nonUniqueObj.schemaVerification.mismatchedIndexes || []).includes('shift_submission_batches.uq_ssb_idempotency'),
+        'mismatchedIndexes must identify non-unique shift_submission_batches.uq_ssb_idempotency'
+      );
+      // Restore correct UNIQUE index
+      execSqliteOnCaseB(
+        'DROP INDEX uq_ssb_idempotency; CREATE UNIQUE INDEX uq_ssb_idempotency ON shift_submission_batches (idempotency_key);'
+      );
+
+      // Negative index check 4: SQLite sqlite_autoindex_* must NEVER substitute for an expected named unique index
+      const autoIdxCheck = spawnSync(
+        process.execPath,
+        [
+          '--import',
+          tsxLoaderUrl,
+          '-e',
+          `import { DatabaseSync } from 'node:sqlite';
+           import { verifyMigrationSchemaPostApply, closeDatabaseConnections } from './backend/src/database/adapter.ts';
+           (async () => {
+             const db = new DatabaseSync(${JSON.stringify(dbPath)});
+             db.exec('CREATE TABLE IF NOT EXISTS autoindex_neg_probe (code TEXT PRIMARY KEY, val TEXT UNIQUE)');
+             db.close();
+             const res = await verifyMigrationSchemaPostApply([{
+               version: '999',
+               filename: '999_autoindex_probe.sql',
+               checksum: '0'.repeat(64),
+               tablesCreated: ['autoindex_neg_probe'],
+               columnsAdded: [],
+               indexesExpected: [{ table: 'autoindex_neg_probe', indexName: 'uq_autoindex_neg_probe_val', columns: ['val'], unique: true }],
+               affectedTables: ['autoindex_neg_probe'],
+               statementCount: 1,
+               hasDestructiveStatements: false,
+               destructiveWarnings: [],
+               summaryText: 'probe',
+             }]);
+             await closeDatabaseConnections();
+             console.log(JSON.stringify(res));
+           })();`,
+        ],
+        { cwd: REPO_ROOT, env: cliEnv, encoding: 'utf8' }
+      );
+      assert.equal(autoIdxCheck.status, 0, `Autoindex probe subprocess failed: ${autoIdxCheck.stderr}`);
+      const autoIdxObj = JSON.parse(autoIdxCheck.stdout.trim());
+      assert.equal(autoIdxObj.ok, false, 'sqlite_autoindex_* MUST NEVER automatically satisfy a required named UNIQUE index');
+      assert.ok(
+        (autoIdxObj.missingIndexes || []).includes('autoindex_neg_probe.uq_autoindex_neg_probe_val'),
+        'Missing named unique index must be reported in missingIndexes even when sqlite_autoindex_* exists on the table'
       );
     });
 
@@ -1551,7 +1675,7 @@ test('SAM-DEV V1.4 Prebuilt & Self-Contained Deployment Compatibility (Scenarios
       delete cliEnv.SAM_ATT_SQLITE_PATH;
       delete cliEnv.SAM_ATT_AUTO_MIGRATE;
 
-      const tsxLoader = path.resolve(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'loader.mjs');
+      const tsxLoaderUrl = toEsmImportUrl(path.resolve(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'loader.mjs'));
       const migrateCli = path.resolve(REPO_ROOT, 'backend', 'src', 'database', 'cli-migrate.ts');
       const mig007DirC = path.join(caseCDir, 'migrations_007');
       fs.mkdirSync(mig007DirC, { recursive: true });
@@ -1567,7 +1691,7 @@ test('SAM-DEV V1.4 Prebuilt & Self-Contained Deployment Compatibility (Scenarios
         process.execPath,
         [
           '--import',
-          tsxLoader,
+          tsxLoaderUrl,
           migrateCli,
           `--migrations-dir=${mig007DirC}`,
           `--approved-migrations=${migFiles001To007.join(',')}`,
@@ -1583,7 +1707,7 @@ test('SAM-DEV V1.4 Prebuilt & Self-Contained Deployment Compatibility (Scenarios
         process.execPath,
         [
           '--import',
-          tsxLoader,
+          tsxLoaderUrl,
           '-e',
           `import { runMigrations, closeDatabaseConnections } from './backend/src/database/adapter.ts';
            (async () => {
@@ -1603,7 +1727,7 @@ test('SAM-DEV V1.4 Prebuilt & Self-Contained Deployment Compatibility (Scenarios
       assert.equal(failRun.status, 1, 'Simulated Migration 008 failure must fail closed with non-zero exit');
 
       // Verify 008 was NOT recorded in schema_migrations and --verify-schema fails closed
-      const postFailVerify = spawnSync(process.execPath, ['--import', tsxLoader, migrateCli, '--verify-schema'], {
+      const postFailVerify = spawnSync(process.execPath, ['--import', tsxLoaderUrl, migrateCli, '--verify-schema'], {
         cwd: REPO_ROOT,
         env: cliEnv,
         encoding: 'utf8',
@@ -1699,6 +1823,63 @@ test('SAM-DEV V1.4 Prebuilt & Self-Contained Deployment Compatibility (Scenarios
       assert.equal(sha256File(path.join(configDir, '.env')), preEnvSha);
       assert.equal(sha256File(path.join(certsDir, 'server.crt')), preCertSha);
       assert.equal(sha256File(path.join(certsDir, 'server.key')), preKeySha);
+    });
+
+    await t.test('Scenario 20 (V1.0.2): Cross-platform ESM --import URL conversion (Windows drive letters, spaces, Linux) & zero raw filesystem loader paths in backend/tests', () => {
+      const pathToFileUrlCompat = pathToFileURL as (p: string, opts?: { windows?: boolean }) => URL;
+
+      // Windows drive letter path
+      const winDriveUrl = pathToFileUrlCompat(
+        'D:\\a\\Sam_Att-V2-Standalone\\Sam_Att-V2-Standalone\\node_modules\\tsx\\dist\\loader.mjs',
+        { windows: true }
+      ).href;
+      assert.equal(
+        winDriveUrl,
+        'file:///D:/a/Sam_Att-V2-Standalone/Sam_Att-V2-Standalone/node_modules/tsx/dist/loader.mjs'
+      );
+
+      // Windows drive letter path containing spaces
+      const winSpaceUrl = pathToFileUrlCompat(
+        'C:\\Program Files\\Sam Att V2\\node_modules\\tsx\\dist\\loader.mjs',
+        { windows: true }
+      ).href;
+      assert.equal(
+        winSpaceUrl,
+        'file:///C:/Program%20Files/Sam%20Att%20V2/node_modules/tsx/dist/loader.mjs'
+      );
+
+      // POSIX Linux path containing spaces
+      const posixSpaceUrl = pathToFileUrlCompat(
+        '/opt/Sam Att/node_modules/tsx/dist/loader.mjs',
+        { windows: false }
+      ).href;
+      assert.equal(posixSpaceUrl, 'file:///opt/Sam%20Att/node_modules/tsx/dist/loader.mjs');
+
+      // Real runtime execution of a loader file inside a directory with spaces using toEsmImportUrl
+      const spaceLoaderDir = path.join(tmpDir, 'esm space loader dir');
+      fs.mkdirSync(spaceLoaderDir, { recursive: true });
+      const spaceLoaderFile = path.join(spaceLoaderDir, 'preload hook.mjs');
+      fs.writeFileSync(spaceLoaderFile, 'globalThis.__samAttV102SpaceLoader = "LOADED_OK";\n', 'utf8');
+      const spaceRun = spawnSync(
+        process.execPath,
+        ['--import', toEsmImportUrl(spaceLoaderFile), '-e', 'process.stdout.write(String(globalThis.__samAttV102SpaceLoader || ""));'],
+        { cwd: REPO_ROOT, encoding: 'utf8' }
+      );
+      assert.equal(spaceRun.status, 0, `ESM space-path --import failed: ${spaceRun.stderr}`);
+      assert.equal(spaceRun.stdout, 'LOADED_OK');
+
+      // Guard: no test in backend/tests may pass raw filesystem path variable (e.g. tsxLoader) directly to --import or --loader
+      const testFiles = fs
+        .readdirSync(path.resolve(REPO_ROOT, 'backend', 'tests'))
+        .filter((f) => f.endsWith('.ts') || f.endsWith('.mjs') || f.endsWith('.js'));
+      for (const tf of testFiles) {
+        const src = fs.readFileSync(path.resolve(REPO_ROOT, 'backend', 'tests', tf), 'utf8');
+        assert.equal(
+          /['"]--(?:import|loader)['"]\s*,\s*tsxLoader\b(?!Url)/i.test(src),
+          false,
+          `backend/tests/${tf} must never pass raw filesystem path tsxLoader directly to --import/--loader (use pathToFileURL)`
+        );
+      }
     });
   } finally {
     if (prevPolicyEnv === undefined) {

@@ -250,7 +250,7 @@ try {
     $stagedFiles = @(Get-ChildItem -LiteralPath $stagingWorkDir -Recurse -File | Sort-Object FullName)
     foreach ($sf in $stagedFiles) {
         if ($sf.Name -eq "backup-manifest.json" -or $sf.Name -eq "RESTORE_INSTRUCTIONS.md") { continue }
-        $relPath = $sf.FullName.Substring($stagingWorkDir.Length).TrimStart('\', '/').Replace('\', '/')
+        $relPath = Get-SamAttCanonicalRelativePath -BaseDir $stagingWorkDir -FullPath $sf.FullName -FailureCode "BACKUP_RELPATH_ERROR"
         $fileHashes[$relPath] = (Get-FileHash -LiteralPath $sf.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
     }
 

@@ -33,7 +33,9 @@ if (-not (Test-Path -LiteralPath $rootResolverPath -PathType Leaf)) {
   "Assert-SamAttApprovedConfigTemplatesComplete",
   "Assert-SamAttScannerTimeCliIntegrity",
   "Get-SamAttRuntimeConstants",
-  "Assert-SamAttZipEntriesSafe"
+  "Assert-SamAttZipEntriesSafe",
+  "Resolve-SamAttCanonicalLongPath",
+  "Get-SamAttCanonicalRelativePath"
 ))
 
 function Resolve-SamAttWindowsPowerShell51Host {
@@ -538,7 +540,7 @@ try {
   $allStageFiles = @(Get-ChildItem -LiteralPath $stageDir -Recurse -File | Sort-Object FullName)
   foreach ($sf in $allStageFiles) {
     if ($sf.Name -eq "file-integrity-manifest.json") { continue }
-    $relP = $sf.FullName.Substring($stageDir.Length).TrimStart('\', '/').Replace('\', '/')
+    $relP = Get-SamAttCanonicalRelativePath -BaseDir $stageDir -FullPath $sf.FullName -FailureCode "SAMDEV_V14_RELPATH_ERROR"
     $fileHashMap[$relP] = (Get-FileHash -LiteralPath $sf.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
   }
   Assert-SamAttApprovedConfigTemplatesComplete -RootDir $stageDir -ForbidExtraConfigFiles -FailureCode "SAMDEV_V14_CONFIG_TEMPLATE_MISSING"

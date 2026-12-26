@@ -242,6 +242,91 @@ function ConvertTo-SamAttNodeFileUri {
     return $uri.AbsoluteUri
 }
 
+function Resolve-SamAttCanonicalLongPath {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path
+    )
+    if ([string]::IsNullOrWhiteSpace($Path)) {
+        throw "CANONICAL_PATH_EMPTY: Cannot canonicalize an empty filesystem path."
+    }
+    $full = [System.IO.Path]::GetFullPath($Path)
+    $isWin = ($PSVersionTable.PSVersion.Major -le 5) -or ($env:OS -eq "Windows_NT") -or ([System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT)
+    if (-not $isWin) {
+        return $full
+    }
+    if (-not ([System.Management.Automation.PSTypeName]'SamAttWin32PathUtil').Type) {
+        $win32Src = @"
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class SamAttWin32PathUtil {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern uint GetLongPathNameW(string lpszShortPath, StringBuilder lpszLongPath, uint cchBuffer);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern uint GetShortPathNameW(string lpszLongPath, StringBuilder lpszShortPath, uint cchBuffer);
+}
+"@
+        Add-Type -TypeDefinition $win32Src -Language CSharp -ErrorAction Stop | Out-Null
+    }
+
+    $probePath = $full
+    $suffixParts = New-Object System.Collections.Generic.List[string]
+    while (-not [string]::IsNullOrWhiteSpace($probePath) -and (-not (Test-Path -LiteralPath $probePath))) {
+        $leaf = Split-Path -Leaf $probePath
+        $parent = Split-Path -Parent $probePath
+        if ([string]::IsNullOrWhiteSpace($parent) -or $parent -eq $probePath) {
+            break
+        }
+        [void]$suffixParts.Add($leaf)
+        $probePath = $parent
+    }
+
+    $expandedBase = $probePath
+    if (-not [string]::IsNullOrWhiteSpace($probePath) -and (Test-Path -LiteralPath $probePath)) {
+        $cap = [uint32]4096
+        $sb = New-Object System.Text.StringBuilder([int]$cap)
+        $needed = [SamAttWin32PathUtil]::GetLongPathNameW($probePath, $sb, $cap)
+        if ($needed -gt $cap) {
+            $sb = New-Object System.Text.StringBuilder([int]($needed + 16))
+            $needed = [SamAttWin32PathUtil]::GetLongPathNameW($probePath, $sb, [uint32]($needed + 16))
+        }
+        if ($needed -gt 0) {
+            $expandedBase = $sb.ToString()
+        } else {
+            try {
+                $expandedBase = (Get-Item -LiteralPath $probePath -Force -ErrorAction Stop).FullName
+            } catch {
+                $expandedBase = $probePath
+            }
+        }
+    }
+
+    $resultPath = $expandedBase
+    for ($i = $suffixParts.Count - 1; $i -ge 0; $i--) {
+        $resultPath = Join-Path $resultPath $suffixParts[$i]
+    }
+    return [System.IO.Path]::GetFullPath($resultPath)
+}
+
+function Get-SamAttCanonicalRelativePath {
+    param(
+        [Parameter(Mandatory = $true)][string]$BaseDir,
+        [Parameter(Mandatory = $true)][string]$FullPath,
+        [string]$FailureCode = "RELATIVE_PATH_BASE_MISMATCH"
+    )
+    $canonicalBase = (Resolve-SamAttCanonicalLongPath -Path $BaseDir).TrimEnd('\', '/')
+    $canonicalFull = (Resolve-SamAttCanonicalLongPath -Path $FullPath).TrimEnd('\', '/')
+    $basePrefix = $canonicalBase + [System.IO.Path]::DirectorySeparatorChar
+    if (-not $canonicalFull.StartsWith($basePrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "${FailureCode}: Path '$canonicalFull' is outside base directory '$canonicalBase'."
+    }
+    $rel = $canonicalFull.Substring($basePrefix.Length).Replace('\', '/')
+    if ([string]::IsNullOrWhiteSpace($rel) -or $rel.StartsWith("/") -or $rel.Contains(":") -or ($rel -split '/' | Where-Object { $_ -eq "" -or $_ -eq "." -or $_ -eq ".." })) {
+        throw "${FailureCode}: Normalized relative path '$rel' is invalid (base='$canonicalBase', path='$canonicalFull')."
+    }
+    return $rel
+}
+
 function Write-SamAttNodeRuntimeSummary {
     param(
         [Parameter(Mandatory = $true)]$NodeRuntime,
@@ -501,7 +586,8 @@ function Assert-SamAttFileIntegrityManifestValid {
     if ($null -eq $parsed -or [int]$parsed.schemaVersion -ne 1 -or [string]$parsed.algorithm -ne "SHA-256" -or $null -eq $parsed.files) {
         throw "${FailureCode}: file-integrity-manifest.json must specify schemaVersion=1, algorithm='SHA-256', and files map."
     }
-    $canonicalRoot = [System.IO.Path]::GetFullPath($RootDir).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+    $canonicalRootNoSlash = (Resolve-SamAttCanonicalLongPath -Path $RootDir).TrimEnd('\', '/')
+    $canonicalRoot = $canonicalRootNoSlash + [System.IO.Path]::DirectorySeparatorChar
     $props = @($parsed.files.PSObject.Properties)
     if ($props.Count -eq 0) {
         throw "${FailureCode}: file-integrity-manifest.json contains zero file entries."
@@ -522,7 +608,7 @@ function Assert-SamAttFileIntegrityManifestValid {
         if ($expectedSha -notmatch '^[a-f0-9]{64}$') {
             throw "${FailureCode}: Invalid SHA-256 hex digest for '$rel' in file-integrity-manifest.json."
         }
-        $targetFull = [System.IO.Path]::GetFullPath((Join-Path $RootDir ($rel.Replace('/', '\'))))
+        $targetFull = Resolve-SamAttCanonicalLongPath -Path (Join-Path $canonicalRootNoSlash ($rel.Replace('/', '\')))
         if (-not $targetFull.StartsWith($canonicalRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
             throw "${FailureCode}: Manifest entry '$rel' escapes package root."
         }

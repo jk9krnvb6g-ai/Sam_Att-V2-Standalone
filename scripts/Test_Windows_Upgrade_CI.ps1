@@ -32,8 +32,9 @@ if (-not [string]::IsNullOrWhiteSpace($nodeInfo.NodeDir) -and (Test-Path -Litera
 }
 Write-Host "[WIN CI RUNTIME] NodeExe='$($nodeInfo.NodeExe)', NodeVersion='$($nodeInfo.NodeVersion)', npmVersion='$($nodeInfo.NpmVersion)'" -ForegroundColor Cyan
 
-$ciTemp   = Join-Path $env:TEMP ("sam_att_win_upg_ci_" + [Guid]::NewGuid().ToString("N").Substring(0, 8))
-New-Item -ItemType Directory -Path $ciTemp -Force | Out-Null
+$ciTempRaw = Join-Path $env:TEMP ("sam_att_win_upg_ci_" + [Guid]::NewGuid().ToString("N").Substring(0, 8))
+New-Item -ItemType Directory -Path $ciTempRaw -Force | Out-Null
+$ciTemp = Resolve-SamAttCanonicalLongPath -Path $ciTempRaw
 
 function Assert-Condition {
     param(
@@ -2601,7 +2602,7 @@ try {
             [System.IO.File]::WriteAllText((Join-Path $pbStageProbe "release-manifest.json"), ("{`"schemaVersion`":1,`"version`":`"2.0.0`",`"commitSha`":`"$targetCommit`",`"prebuilt`":true,`"selfContained`":false,`"autoUpdate`":false}"), $utf8NoBom7n)
             $pbMap7n = [ordered]@{}
             foreach ($pf7n in @(Get-ChildItem -LiteralPath $pbStageProbe -Recurse -File | Sort-Object FullName)) {
-                $rel7n = $pf7n.FullName.Substring($pbStageProbe.Length).TrimStart('\', '/').Replace('\', '/')
+                $rel7n = Get-SamAttCanonicalRelativePath -BaseDir $pbStageProbe -FullPath $pf7n.FullName -FailureCode "GATE7N_RELPATH_ERROR"
                 $pbMap7n[$rel7n] = (Get-FileHash -LiteralPath $pf7n.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             }
             $pbIntJson = ([ordered]@{ schemaVersion = 1; algorithm = "SHA-256"; fileCount = $pbMap7n.Count; files = $pbMap7n } | ConvertTo-Json -Depth 4) + "`n"
@@ -2610,6 +2611,18 @@ try {
             $pbClass7n = Resolve-SamAttPackageDeploymentMode -RootDir $pbStageProbe -ExpectedCommitSha $targetCommit -FailureCode "GATE7N_PREBUILT_FAIL"
             Assert-Condition ($pbClass7n.Mode -eq "VERIFIED_PREBUILT" -and $pbClass7n.IsPrebuilt) "7n-02: Prebuilt fixture without vite.config.ts/index.html must classify as VERIFIED_PREBUILT"
             Assert-SamAttRequiredFilesComplete -RootDir $pbStageProbe -RequireDist -PackageMode AUTO -FailureCode "GATE7N_REQ_FAIL"
+
+            # 7n-02b: CI #154 regression guard - Windows 8.3 short path ($env:TEMP / GetShortPathNameW) vs long path MUST never corrupt manifest relative paths (e.g. 'obe/approved-releases.json')
+            $shortProbeBuf = New-Object System.Text.StringBuilder(4096)
+            $shortProbeLen = [SamAttWin32PathUtil]::GetShortPathNameW($pbStageProbe, $shortProbeBuf, [uint32]4096)
+            $pbStageProbeShort = if ($shortProbeLen -gt 0) { $shortProbeBuf.ToString() } else { Join-Path $ciTempRaw "gate7n_prebuilt_probe" }
+            $longApprovedChild = Resolve-SamAttCanonicalLongPath -Path (Join-Path $pbStageProbe "approved-releases.json")
+            $relFromShortBase = Get-SamAttCanonicalRelativePath -BaseDir $pbStageProbeShort -FullPath $longApprovedChild -FailureCode "GATE7N_SHORTPATH_REL_ERROR"
+            Assert-Condition ($relFromShortBase -ceq "approved-releases.json") "7n-02b: Short-path base vs long-path child must resolve to exact 'approved-releases.json' (got '$relFromShortBase')"
+            Assert-Condition ((Assert-SamAttFileIntegrityManifestValid -RootDir $pbStageProbeShort).Ok -eq $true) "7n-02b: Assert-SamAttFileIntegrityManifestValid must succeed when invoked with 8.3 short-path RootDir"
+            [void](Invoke-WinCiExpectedNegativeAction -SiteName "Gate7n:OutsideBaseRelPath" -RequiredErrorPatterns @("RELATIVE_PATH_BASE_MISMATCH") -Action {
+                Get-SamAttCanonicalRelativePath -BaseDir $pbStageProbe -FullPath (Join-Path $WorkspaceRoot "package.json")
+            })
 
             # Negative 7n-a: tamper server.ts vs file-integrity-manifest.json -> PREBUILT_INTEGRITY_HASH_MISMATCH
             [System.IO.File]::WriteAllText((Join-Path $pbStageProbe "server.ts"), 'export const tampered = true;', $utf8NoBom7n)
@@ -2679,7 +2692,7 @@ try {
             [System.IO.File]::WriteAllText($dry7nEnvPath, ($dry7nEnvBody + "`r`n"), $utf8NoBom7n)
 
             # Seed dry7n SQLite DB to schema 008 using repo node + tsx
-            $dry7nTsxUri = (New-Object System.Uri((Join-Path $WorkspaceRoot "node_modules\tsx\dist\loader.mjs"))).AbsoluteUri
+            $dry7nTsxUri = ConvertTo-SamAttNodeFileUri -Path (Join-Path $WorkspaceRoot "node_modules\tsx\dist\loader.mjs")
             $dry7nSnap = Save-SamAttProcessEnvSnapshot -Names @("SAM_ATT_ENV_PATH", "SAM_ATT_DB_ENGINE", "SAM_ATT_SQLITE_PATH", "SAM_ATT_TEST_ISOLATION")
             try {
                 [System.Environment]::SetEnvironmentVariable("SAM_ATT_ENV_PATH", $dry7nEnvPath, "Process")
@@ -2708,7 +2721,7 @@ try {
             [System.IO.File]::WriteAllText((Join-Path $dry7nPkg "release-manifest.json"), ("{`"schemaVersion`":1,`"version`":`"2.1.19`",`"commitSha`":`"$targetCommit`",`"prebuilt`":true,`"selfContained`":false,`"autoUpdate`":false}"), $utf8NoBom7n)
             $dry7nMap = [ordered]@{}
             foreach ($pfD in @(Get-ChildItem -LiteralPath $dry7nPkg -Recurse -File | Sort-Object FullName)) {
-                $relD = $pfD.FullName.Substring($dry7nPkg.Length).TrimStart('\', '/').Replace('\', '/')
+                $relD = Get-SamAttCanonicalRelativePath -BaseDir $dry7nPkg -FullPath $pfD.FullName -FailureCode "GATE7N_DRY_RELPATH_ERROR"
                 $dry7nMap[$relD] = (Get-FileHash -LiteralPath $pfD.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             }
             [System.IO.File]::WriteAllText((Join-Path $dry7nPkg "file-integrity-manifest.json"), (([ordered]@{ schemaVersion = 1; algorithm = "SHA-256"; fileCount = $dry7nMap.Count; files = $dry7nMap } | ConvertTo-Json -Depth 4) + "`n"), $utf8NoBom7n)

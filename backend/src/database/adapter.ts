@@ -207,7 +207,7 @@ function convertMysqlDdlToSqliteStatements(sql: string): string[] {
       continue;
     }
 
-    const tableMatch = /CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+(\w+)\s*\(([\s\S]*)\)\s*ENGINE=/i.exec(stmt);
+    const tableMatch = /CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+`?(\w+)`?\s*\(([\s\S]*)\)\s*ENGINE=/i.exec(stmt);
     if (tableMatch) {
       const tableName = tableMatch[1];
       const body = tableMatch[2];
@@ -218,12 +218,12 @@ function convertMysqlDdlToSqliteStatements(sql: string): string[] {
 
       const keepLines: string[] = [];
       for (const line of bodyLines) {
-        const idxMatch = /^INDEX\s+(\w+)\s*\(([^)]+)\)$/i.exec(line);
+        const idxMatch = /^(?:INDEX|KEY)\s+`?(\w+)`?\s*\(([^)]+)\)$/i.exec(line);
         if (idxMatch) {
           extraIndexes.push(`CREATE INDEX IF NOT EXISTS ${idxMatch[1]} ON ${tableName} (${idxMatch[2]});`);
           continue;
         }
-        const uqMatch = /^UNIQUE\s+KEY\s+(\w+)\s*\(([^)]+)\)$/i.exec(line);
+        const uqMatch = /^UNIQUE\s+(?:KEY|INDEX)\s+`?(\w+)`?\s*\(([^)]+)\)$/i.exec(line);
         if (uqMatch) {
           extraIndexes.push(`CREATE UNIQUE INDEX IF NOT EXISTS ${uqMatch[1]} ON ${tableName} (${uqMatch[2]});`);
           continue;
@@ -451,6 +451,14 @@ export interface MigrationColumnSpec {
 export interface MigrationIndexSpec {
   table: string;
   indexName: string;
+  columns: string[];
+  unique: boolean;
+}
+
+export interface LiveIndexMetadata {
+  name: string;
+  unique: boolean;
+  columns: string[];
 }
 
 export interface ParsedMigrationImpact {
@@ -487,7 +495,11 @@ export interface ColumnVerificationItem {
 export interface IndexVerificationItem {
   table: string;
   indexName: string;
-  status: 'OK' | 'MISSING';
+  expectedColumns?: string[];
+  actualColumns?: string[] | null;
+  expectedUnique?: boolean;
+  actualUnique?: boolean | null;
+  status: 'OK' | 'MISSING' | 'MISMATCH';
   detail?: string;
 }
 
@@ -498,6 +510,7 @@ export interface SchemaVerificationResult {
   verifiedColumns: ColumnVerificationItem[];
   verifiedIndexes?: IndexVerificationItem[];
   missingIndexes?: string[];
+  mismatchedIndexes?: string[];
   errors: string[];
 }
 
@@ -668,20 +681,32 @@ export function parseMigrationSqlFile(filePath: string, filename: string): Parse
       affectedTableSet.add(tbl);
       const bodyLines = createMatch[2].split('\n');
       for (const line of bodyLines) {
-        const idxMatch = line.trim().match(/^(?:INDEX|KEY|UNIQUE\s+KEY)\s+`?([a-zA-Z0-9_]+)`?\s*\(/i);
+        const idxMatch = line
+          .trim()
+          .match(/^(UNIQUE\s+(?:KEY|INDEX)|INDEX|KEY)\s+`?([a-zA-Z0-9_]+)`?\s*\(([^)]+)\)/i);
         if (idxMatch) {
-          indexesExpected.push({ table: tbl, indexName: idxMatch[1] });
+          indexesExpected.push({
+            table: tbl,
+            indexName: idxMatch[2],
+            columns: parseIndexColumnList(idxMatch[3]),
+            unique: /^UNIQUE\b/i.test(idxMatch[1]),
+          });
         }
       }
       continue;
     }
 
     const createIndexMatch = stmt.match(
-      /^CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?`?([a-zA-Z0-9_]+)`?\s+ON\s+`?([a-zA-Z0-9_]+)`?/i
+      /^CREATE\s+(UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?`?([a-zA-Z0-9_]+)`?\s+ON\s+`?([a-zA-Z0-9_]+)`?\s*\(([^)]+)\)/i
     );
     if (createIndexMatch) {
-      indexesExpected.push({ table: createIndexMatch[2], indexName: createIndexMatch[1] });
-      affectedTableSet.add(createIndexMatch[2]);
+      indexesExpected.push({
+        table: createIndexMatch[3],
+        indexName: createIndexMatch[2],
+        columns: parseIndexColumnList(createIndexMatch[4]),
+        unique: Boolean(createIndexMatch[1]),
+      });
+      affectedTableSet.add(createIndexMatch[3]);
       continue;
     }
 
@@ -810,8 +835,22 @@ export async function getTableColumnsMetadata(tableName: string): Promise<Map<st
   }
 }
 
-export async function listTableIndexNames(tableName: string): Promise<Set<string>> {
-  const indexes = new Set<string>();
+function parseIndexColumnList(rawCols: string): string[] {
+  return String(rawCols || '')
+    .split(',')
+    .map((part) =>
+      part
+        .trim()
+        .replace(/[`"']/g, '')
+        .replace(/\(\s*\d+\s*\)$/, '')
+        .replace(/\s+(?:ASC|DESC)$/i, '')
+        .trim()
+    )
+    .filter((col) => col.length > 0);
+}
+
+export async function getTableIndexesMetadata(tableName: string): Promise<Map<string, LiveIndexMetadata>> {
+  const indexes = new Map<string, LiveIndexMetadata>();
   if (!/^[a-zA-Z0-9_]+$/.test(tableName)) {
     return indexes;
   }
@@ -820,11 +859,33 @@ export async function listTableIndexNames(tableName: string): Promise<Set<string
     try {
       const pool = await getMysqlPool();
       const [rows] = await pool.execute(
-        `SELECT DISTINCT INDEX_NAME FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?`,
+        `SELECT INDEX_NAME, NON_UNIQUE, SEQ_IN_INDEX, COLUMN_NAME
+         FROM INFORMATION_SCHEMA.STATISTICS
+         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
+         ORDER BY INDEX_NAME ASC, SEQ_IN_INDEX ASC`,
         [cfg.samAttDb.database, tableName]
       );
-      for (const r of rows as Array<{ INDEX_NAME: string }>) {
-        indexes.add(String(r.INDEX_NAME).toLowerCase());
+      for (const r of rows as Array<{
+        INDEX_NAME: string;
+        NON_UNIQUE: number;
+        SEQ_IN_INDEX: number;
+        COLUMN_NAME: string | null;
+      }>) {
+        const rawName = String(r.INDEX_NAME || '');
+        if (!rawName) continue;
+        const key = rawName.toLowerCase();
+        let entry = indexes.get(key);
+        if (!entry) {
+          entry = {
+            name: rawName,
+            unique: Number(r.NON_UNIQUE) === 0,
+            columns: [],
+          };
+          indexes.set(key, entry);
+        }
+        if (r.COLUMN_NAME) {
+          entry.columns.push(String(r.COLUMN_NAME));
+        }
       }
       return indexes;
     } catch (err: unknown) {
@@ -838,11 +899,96 @@ export async function listTableIndexNames(tableName: string): Promise<Set<string
   }
 
   const db = getSqliteInstance();
-  const rows = db.prepare(`PRAGMA index_list("${tableName}")`).all() as Array<{ name: string }>;
+  const rows = db.prepare(`PRAGMA index_list("${tableName}")`).all() as Array<{
+    name: string;
+    unique: number;
+    origin?: string;
+  }>;
   for (const r of rows) {
-    indexes.add(String(r.name).toLowerCase());
+    const rawName = String(r.name || '');
+    if (!rawName) continue;
+    const escapedIndexName = rawName.replace(/"/g, '""');
+    const infoRows = db.prepare(`PRAGMA index_info("${escapedIndexName}")`).all() as Array<{
+      seqno: number;
+      name: string | null;
+    }>;
+    const orderedCols = infoRows
+      .slice()
+      .sort((a, b) => Number(a.seqno) - Number(b.seqno))
+      .map((c) => (c.name !== null && c.name !== undefined ? String(c.name) : ''))
+      .filter((c) => c.length > 0);
+    indexes.set(rawName.toLowerCase(), {
+      name: rawName,
+      unique: Number(r.unique) === 1,
+      columns: orderedCols,
+    });
   }
   return indexes;
+}
+
+export async function listTableIndexNames(tableName: string): Promise<Set<string>> {
+  const meta = await getTableIndexesMetadata(tableName);
+  return new Set(meta.keys());
+}
+
+function evaluateIndexSpecMatch(
+  idxSpec: MigrationIndexSpec,
+  liveIndexMap: Map<string, LiveIndexMetadata>
+): IndexVerificationItem {
+  // Strict named lookup ONLY: NEVER treat sqlite_autoindex_* as an automatic substitute for an expected named index.
+  const live = liveIndexMap.get(idxSpec.indexName.toLowerCase());
+  if (!live) {
+    return {
+      table: idxSpec.table,
+      indexName: idxSpec.indexName,
+      expectedColumns: idxSpec.columns,
+      actualColumns: null,
+      expectedUnique: idxSpec.unique,
+      actualUnique: null,
+      status: 'MISSING',
+      detail: `ไม่พบดัชนี ${idxSpec.table}.${idxSpec.indexName} (คาดหวัง ${idxSpec.unique ? 'UNIQUE ' : ''}INDEX (${idxSpec.columns.join(', ')}))`,
+    };
+  }
+
+  const issues: string[] = [];
+  if (live.unique !== idxSpec.unique) {
+    issues.push(
+      `คุณสมบัติ Unique ไม่ตรงกัน (คาดหวัง ${idxSpec.unique ? 'UNIQUE' : 'NON-UNIQUE'} แต่พบ ${live.unique ? 'UNIQUE' : 'NON-UNIQUE'})`
+    );
+  }
+  const expectedColsNorm = idxSpec.columns.map((c) => c.toLowerCase());
+  const actualColsNorm = live.columns.map((c) => c.toLowerCase());
+  const columnsMatch =
+    expectedColsNorm.length === actualColsNorm.length &&
+    expectedColsNorm.every((col, idx) => col === actualColsNorm[idx]);
+  if (!columnsMatch) {
+    issues.push(
+      `คอลัมน์หรือลำดับคอลัมน์ไม่ตรงกัน (คาดหวัง (${idxSpec.columns.join(', ')}) แต่พบ (${live.columns.join(', ')}))`
+    );
+  }
+
+  if (issues.length > 0) {
+    return {
+      table: idxSpec.table,
+      indexName: idxSpec.indexName,
+      expectedColumns: idxSpec.columns,
+      actualColumns: live.columns,
+      expectedUnique: idxSpec.unique,
+      actualUnique: live.unique,
+      status: 'MISMATCH',
+      detail: `ดัชนี ${idxSpec.table}.${idxSpec.indexName} ไม่ตรงตามข้อกำหนด: ${issues.join('; ')}`,
+    };
+  }
+
+  return {
+    table: idxSpec.table,
+    indexName: idxSpec.indexName,
+    expectedColumns: idxSpec.columns,
+    actualColumns: live.columns,
+    expectedUnique: idxSpec.unique,
+    actualUnique: live.unique,
+    status: 'OK',
+  };
 }
 
 export async function listExistingTableNames(): Promise<Set<string>> {
@@ -892,9 +1038,10 @@ export async function verifyMigrationSchemaPostApply(
   const verifiedColumns: ColumnVerificationItem[] = [];
   const verifiedIndexes: IndexVerificationItem[] = [];
   const missingIndexes: string[] = [];
+  const mismatchedIndexes: string[] = [];
   const errors: string[] = [];
   const colCache = new Map<string, Map<string, LiveColumnMetadata>>();
-  const idxCache = new Map<string, Set<string>>();
+  const idxCache = new Map<string, Map<string, LiveIndexMetadata>>();
 
   for (const impact of impacts) {
     for (const tbl of impact.tablesCreated) {
@@ -955,49 +1102,34 @@ export async function verifyMigrationSchemaPostApply(
 
     for (const idxSpec of impact.indexesExpected) {
       const tblLower = idxSpec.table.toLowerCase();
+      const key = `${idxSpec.table}.${idxSpec.indexName}`;
       if (!existingTables.has(tblLower)) {
-        const key = `${idxSpec.table}.${idxSpec.indexName}`;
         if (!missingIndexes.includes(key)) missingIndexes.push(key);
         verifiedIndexes.push({
           table: idxSpec.table,
           indexName: idxSpec.indexName,
+          expectedColumns: idxSpec.columns,
+          actualColumns: null,
+          expectedUnique: idxSpec.unique,
+          actualUnique: null,
           status: 'MISSING',
           detail: `ไม่พบตาราง '${idxSpec.table}' สำหรับดัชนี '${idxSpec.indexName}'`,
         });
-        errors.push(`ไม่พบดัชนี ${idxSpec.table}.${idxSpec.indexName} (ไม่พบตาราง '${idxSpec.table}')`);
+        errors.push(`ไม่พบดัชนี ${key} (ไม่พบตาราง '${idxSpec.table}')`);
         continue;
       }
       if (!idxCache.has(tblLower)) {
-        idxCache.set(tblLower, await listTableIndexNames(idxSpec.table));
+        idxCache.set(tblLower, await getTableIndexesMetadata(idxSpec.table));
       }
-      const liveIdxSet = idxCache.get(tblLower)!;
-      const idxLower = idxSpec.indexName.toLowerCase();
-      let found = liveIdxSet.has(idxLower);
-      if (!found && engine === 'sqlite' && idxLower.startsWith('uq_')) {
-        // Backward compatibility with legacy SQLite DBs created with inline CONSTRAINT ... UNIQUE (sqlite_autoindex_*)
-        for (const liveIdx of liveIdxSet) {
-          if (liveIdx.startsWith('sqlite_autoindex_')) {
-            found = true;
-            break;
-          }
-        }
-      }
-      if (found) {
-        verifiedIndexes.push({
-          table: idxSpec.table,
-          indexName: idxSpec.indexName,
-          status: 'OK',
-        });
-      } else {
-        const key = `${idxSpec.table}.${idxSpec.indexName}`;
+      const liveIndexMap = idxCache.get(tblLower)!;
+      const evalResult = evaluateIndexSpecMatch(idxSpec, liveIndexMap);
+      verifiedIndexes.push(evalResult);
+      if (evalResult.status === 'MISSING') {
         if (!missingIndexes.includes(key)) missingIndexes.push(key);
-        verifiedIndexes.push({
-          table: idxSpec.table,
-          indexName: idxSpec.indexName,
-          status: 'MISSING',
-          detail: `ไม่พบดัชนี ${idxSpec.table}.${idxSpec.indexName}`,
-        });
-        errors.push(`ไม่พบดัชนี ${idxSpec.table}.${idxSpec.indexName} หลังรัน Migration ${impact.filename}`);
+        errors.push(`${evalResult.detail} หลังรัน Migration ${impact.filename}`);
+      } else if (evalResult.status === 'MISMATCH') {
+        if (!mismatchedIndexes.includes(key)) mismatchedIndexes.push(key);
+        errors.push(`${evalResult.detail} หลังรัน Migration ${impact.filename}`);
       }
     }
   }
@@ -1009,6 +1141,7 @@ export async function verifyMigrationSchemaPostApply(
     verifiedColumns,
     verifiedIndexes,
     missingIndexes,
+    mismatchedIndexes,
     errors,
   };
 }
@@ -1131,7 +1264,7 @@ export async function inspectMigrationsDetailedReadOnly(options?: {
   const driftCandidates: SchemaDriftCandidate[] = [];
   const exactMatchFiles: string[] = [];
   const colCache = new Map<string, Map<string, LiveColumnMetadata>>();
-  const idxCache = new Map<string, Set<string>>();
+  const idxCache = new Map<string, Map<string, LiveIndexMetadata>>();
   const existingTablesLive = await listExistingTableNames();
 
   for (const file of pendingFiles) {
@@ -1199,15 +1332,16 @@ export async function inspectMigrationsDetailedReadOnly(options?: {
       }
       if (!idxCache.has(tblLower)) {
         try {
-          idxCache.set(tblLower, await listTableIndexNames(idxSpec.table));
+          idxCache.set(tblLower, await getTableIndexesMetadata(idxSpec.table));
         } catch {
-          idxCache.set(tblLower, new Set());
+          idxCache.set(tblLower, new Map());
         }
       }
-      const tblIndexes = idxCache.get(tblLower)!;
-      if (!tblIndexes.has(idxSpec.indexName.toLowerCase())) {
+      const liveIndexMap = idxCache.get(tblLower)!;
+      const evalIdx = evaluateIndexSpecMatch(idxSpec, liveIndexMap);
+      if (evalIdx.status !== 'OK') {
         indexesVerified = false;
-        driftIssues.push(`ไม่พบ Index '${idxSpec.indexName}' บนตาราง ${idxSpec.table}`);
+        driftIssues.push(evalIdx.detail || `ไม่พบ Index '${idxSpec.indexName}' บนตาราง ${idxSpec.table}`);
       }
     }
 
@@ -1248,7 +1382,7 @@ export async function inspectMigrationsDetailedReadOnly(options?: {
   const schemaVerification =
     appliedImpactsToVerify.length > 0
       ? await verifyMigrationSchemaPostApply(appliedImpactsToVerify)
-      : { ok: true, verifiedTables: [], missingTables: [], verifiedColumns: [], verifiedIndexes: [], missingIndexes: [], errors: [] };
+      : { ok: true, verifiedTables: [], missingTables: [], verifiedColumns: [], verifiedIndexes: [], missingIndexes: [], mismatchedIndexes: [], errors: [] };
 
   return {
     appliedVersions,
