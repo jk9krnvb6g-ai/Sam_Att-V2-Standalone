@@ -19,16 +19,26 @@ function parseCsvArg(argv: string[], prefix: string): string[] | undefined {
     .filter(Boolean);
 }
 
+function parseStringArg(argv: string[], prefix: string): string | undefined {
+  const pref = argv.find((a) => a.startsWith(prefix));
+  if (!pref) return undefined;
+  const raw = pref.slice(prefix.length).trim();
+  return raw ? raw : undefined;
+}
+
 async function runCli(): Promise<number> {
   const isCheckOnly = process.argv.includes('--check-only');
   const isVerifySchemaOnly = process.argv.includes('--verify-schema');
   const isReconcile = process.argv.includes('--reconcile');
   const isConfirm = process.argv.includes('--confirm');
+  const isNoSeed = process.argv.includes('--no-seed');
+  const isJson = process.argv.includes('--json');
   const approvedFiles = parseCsvArg(process.argv, '--approved-migrations=');
   const reconcileFiles = parseCsvArg(process.argv, '--files=');
+  const migrationsDir = parseStringArg(process.argv, '--migrations-dir=');
 
   if (isCheckOnly) {
-    const detailed = await inspectMigrationsDetailedReadOnly();
+    const detailed = await inspectMigrationsDetailedReadOnly({ migrationsDir });
     console.log(JSON.stringify(detailed));
     if (detailed.checksumMismatches.length > 0) {
       return 2;
@@ -37,7 +47,7 @@ async function runCli(): Promise<number> {
   }
 
   if (isVerifySchemaOnly) {
-    const detailed = await inspectMigrationsDetailedReadOnly();
+    const detailed = await inspectMigrationsDetailedReadOnly({ migrationsDir });
     console.log(
       JSON.stringify({
         ok:
@@ -63,7 +73,7 @@ async function runCli(): Promise<number> {
 
   if (isReconcile) {
     if (!isConfirm) {
-      const preview = await inspectMigrationsDetailedReadOnly();
+      const preview = await inspectMigrationsDetailedReadOnly({ migrationsDir });
       console.log(
         JSON.stringify({
           mode: 'RECONCILE_DRY_RUN_PREVIEW',
@@ -78,6 +88,7 @@ async function runCli(): Promise<number> {
     const reconciled = await reconcileAppliedMigrationsReadOnlyAndRecord({
       confirm: true,
       targetFiles: reconcileFiles,
+      migrationsDir,
     });
     console.log('[db:reconcile] Completed:', JSON.stringify(reconciled));
     return 0;
@@ -86,25 +97,35 @@ async function runCli(): Promise<number> {
   const cfg = loadConfig();
   const result = await runMigrations({
     approvedFiles,
+    migrationsDir,
     verifyChecksumStrict: true,
     verifySchemaPostApply: true,
     forceRunInProductionCli: true,
   });
-  console.log('[db:migrate] Migrations completed:', JSON.stringify(result));
-  await ensureBaselineSystemCatalog({ forceRunInProductionCli: true });
-
-  if (cfg.dataMode === 'DEMO') {
-    await seedDemoSyntheticData();
-    const { reprocessAttendanceRange } = await import('../modules/attendance/processor.ts');
-    const calc = await reprocessAttendanceRange({
-      dateFrom: '2026-11-12',
-      dateTo: '2026-11-13',
-      referenceNowBkk: '2026-11-13 18:00:00',
-      actorUsername: 'system_migrate_demo',
-    });
-    console.log('[db:migrate] DEMO mode synthetic attendance calculation:', JSON.stringify(calc));
+  if (isJson) {
+    console.log(JSON.stringify({ ok: true, migrationResult: result, seeded: !isNoSeed }));
   } else {
-    console.log('[db:migrate] REAL mode active — baseline system catalog ready without synthetic data.');
+    console.log('[db:migrate] Migrations completed:', JSON.stringify(result));
+  }
+
+  if (!isNoSeed) {
+    await ensureBaselineSystemCatalog({ forceRunInProductionCli: true });
+
+    if (cfg.dataMode === 'DEMO') {
+      await seedDemoSyntheticData();
+      const { reprocessAttendanceRange } = await import('../modules/attendance/processor.ts');
+      const calc = await reprocessAttendanceRange({
+        dateFrom: '2026-11-12',
+        dateTo: '2026-11-13',
+        referenceNowBkk: '2026-11-13 18:00:00',
+        actorUsername: 'system_migrate_demo',
+      });
+      if (!isJson) {
+        console.log('[db:migrate] DEMO mode synthetic attendance calculation:', JSON.stringify(calc));
+      }
+    } else if (!isJson) {
+      console.log('[db:migrate] REAL mode active — baseline system catalog ready without synthetic data.');
+    }
   }
   return 0;
 }

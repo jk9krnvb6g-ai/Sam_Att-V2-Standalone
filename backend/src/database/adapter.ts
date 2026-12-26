@@ -225,7 +225,7 @@ function convertMysqlDdlToSqliteStatements(sql: string): string[] {
         }
         const uqMatch = /^UNIQUE\s+KEY\s+(\w+)\s*\(([^)]+)\)$/i.exec(line);
         if (uqMatch) {
-          keepLines.push(`CONSTRAINT ${uqMatch[1]} UNIQUE (${uqMatch[2]})`);
+          extraIndexes.push(`CREATE UNIQUE INDEX IF NOT EXISTS ${uqMatch[1]} ON ${tableName} (${uqMatch[2]});`);
           continue;
         }
         const transformed = line
@@ -484,11 +484,20 @@ export interface ColumnVerificationItem {
   detail?: string;
 }
 
+export interface IndexVerificationItem {
+  table: string;
+  indexName: string;
+  status: 'OK' | 'MISSING';
+  detail?: string;
+}
+
 export interface SchemaVerificationResult {
   ok: boolean;
   verifiedTables: string[];
   missingTables: string[];
   verifiedColumns: ColumnVerificationItem[];
+  verifiedIndexes?: IndexVerificationItem[];
+  missingIndexes?: string[];
   errors: string[];
 }
 
@@ -881,8 +890,11 @@ export async function verifyMigrationSchemaPostApply(
   const verifiedTables: string[] = [];
   const missingTables: string[] = [];
   const verifiedColumns: ColumnVerificationItem[] = [];
+  const verifiedIndexes: IndexVerificationItem[] = [];
+  const missingIndexes: string[] = [];
   const errors: string[] = [];
   const colCache = new Map<string, Map<string, LiveColumnMetadata>>();
+  const idxCache = new Map<string, Set<string>>();
 
   for (const impact of impacts) {
     for (const tbl of impact.tablesCreated) {
@@ -940,6 +952,54 @@ export async function verifyMigrationSchemaPostApply(
         });
       }
     }
+
+    for (const idxSpec of impact.indexesExpected) {
+      const tblLower = idxSpec.table.toLowerCase();
+      if (!existingTables.has(tblLower)) {
+        const key = `${idxSpec.table}.${idxSpec.indexName}`;
+        if (!missingIndexes.includes(key)) missingIndexes.push(key);
+        verifiedIndexes.push({
+          table: idxSpec.table,
+          indexName: idxSpec.indexName,
+          status: 'MISSING',
+          detail: `ไม่พบตาราง '${idxSpec.table}' สำหรับดัชนี '${idxSpec.indexName}'`,
+        });
+        errors.push(`ไม่พบดัชนี ${idxSpec.table}.${idxSpec.indexName} (ไม่พบตาราง '${idxSpec.table}')`);
+        continue;
+      }
+      if (!idxCache.has(tblLower)) {
+        idxCache.set(tblLower, await listTableIndexNames(idxSpec.table));
+      }
+      const liveIdxSet = idxCache.get(tblLower)!;
+      const idxLower = idxSpec.indexName.toLowerCase();
+      let found = liveIdxSet.has(idxLower);
+      if (!found && engine === 'sqlite' && idxLower.startsWith('uq_')) {
+        // Backward compatibility with legacy SQLite DBs created with inline CONSTRAINT ... UNIQUE (sqlite_autoindex_*)
+        for (const liveIdx of liveIdxSet) {
+          if (liveIdx.startsWith('sqlite_autoindex_')) {
+            found = true;
+            break;
+          }
+        }
+      }
+      if (found) {
+        verifiedIndexes.push({
+          table: idxSpec.table,
+          indexName: idxSpec.indexName,
+          status: 'OK',
+        });
+      } else {
+        const key = `${idxSpec.table}.${idxSpec.indexName}`;
+        if (!missingIndexes.includes(key)) missingIndexes.push(key);
+        verifiedIndexes.push({
+          table: idxSpec.table,
+          indexName: idxSpec.indexName,
+          status: 'MISSING',
+          detail: `ไม่พบดัชนี ${idxSpec.table}.${idxSpec.indexName}`,
+        });
+        errors.push(`ไม่พบดัชนี ${idxSpec.table}.${idxSpec.indexName} หลังรัน Migration ${impact.filename}`);
+      }
+    }
   }
 
   return {
@@ -947,6 +1007,8 @@ export async function verifyMigrationSchemaPostApply(
     verifiedTables,
     missingTables,
     verifiedColumns,
+    verifiedIndexes,
+    missingIndexes,
     errors,
   };
 }
@@ -1186,7 +1248,7 @@ export async function inspectMigrationsDetailedReadOnly(options?: {
   const schemaVerification =
     appliedImpactsToVerify.length > 0
       ? await verifyMigrationSchemaPostApply(appliedImpactsToVerify)
-      : { ok: true, verifiedTables: [], missingTables: [], verifiedColumns: [], errors: [] };
+      : { ok: true, verifiedTables: [], missingTables: [], verifiedColumns: [], verifiedIndexes: [], missingIndexes: [], errors: [] };
 
   return {
     appliedVersions,

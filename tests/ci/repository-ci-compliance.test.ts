@@ -3454,10 +3454,20 @@ jobs:
     }
   });
 
-  await t.test('38. MASTER HOTFIX PREBUILT DEPLOYMENT COMPATIBILITY V1.0: CI AST wiring, archive-bound provenance sidecars, Gate 7n & LIVE-12 controlled Path B staging', () => {
+  await t.test('38. MASTER HOTFIX PREBUILT DEPLOYMENT COMPATIBILITY V1.0 / V1.0.1: CI AST wiring, archive-bound provenance sidecars, Gate 7n, Migration 008 flow, real 12-check DryRun, Worker+Bootstrap recovery & LIVE-12/13', () => {
     const buildV14Src = fs.readFileSync(path.resolve(repoRoot, 'scripts/Build_SamDev_V14_Package_CI.ps1'), 'utf8');
     const liveCiSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/Test_Live_Lifecycle_CI.ps1'), 'utf8');
     const upgradeCiSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/Test_Windows_Upgrade_CI.ps1'), 'utf8');
+    const upgSafePath = path.resolve(repoRoot, 'scripts/Upgrade_Production_Safe.ps1');
+    const upgSafeBuf = fs.readFileSync(upgSafePath);
+    const upgSafeSrc = upgSafeBuf.toString('utf8');
+
+    assert.equal(upgSafeBuf[0] === 0xef && upgSafeBuf[1] === 0xbb && upgSafeBuf[2] === 0xbf, false, 'scripts/Upgrade_Production_Safe.ps1 must not contain UTF-8 BOM');
+    for (let i = 0; i < upgSafeBuf.length; i++) {
+      assert.ok(upgSafeBuf[i] <= 0x7f, `scripts/Upgrade_Production_Safe.ps1 must be strict 7-bit ASCII (byte 0x${upgSafeBuf[i].toString(16)} at offset ${i})`);
+    }
+    assert.equal(upgSafeSrc.includes('::new('), false, 'scripts/Upgrade_Production_Safe.ps1 must not use ::new( syntax');
+    assert.equal(liveCiSrc.includes('::new('), false, 'scripts/Test_Live_Lifecycle_CI.ps1 must not use ::new( syntax');
 
     assert.ok(ciYaml.includes('"scripts\\Upgrade_Production_Safe.ps1"'), '.github/workflows/ci.yml must AST-check scripts\\Upgrade_Production_Safe.ps1');
     assert.ok(buildV14Src.includes('"scripts\\Upgrade_Production_Safe.ps1"'), 'Build_SamDev_V14_Package_CI.ps1 must AST-check scripts\\Upgrade_Production_Safe.ps1');
@@ -3465,13 +3475,38 @@ jobs:
       buildV14Src.includes('.provenance.json') && buildV14Src.includes('build-provenance-selfcontained.json') && buildV14Src.includes('if (-not (Test-Path -LiteralPath $sharedProvDst -PathType Leaf))'),
       'Build_SamDev_V14_Package_CI.ps1 must emit archive-bound provenance sidecars without overwriting existing source build-provenance.json'
     );
+    for (const token of [
+      'ApproveSchemaMigration',
+      'ApprovedMigrations',
+      'AcknowledgeNoDatabaseBackup',
+      'DatabaseBackupVerified',
+      'MIGRATION_APPROVAL_REQUIRED',
+      'DATABASE_BACKUP_ACK_REQUIRED',
+      'New-SamAttDirectoryHashSnapshot',
+      'Restore-SamAttDirectoryHashSnapshot',
+      'worker-manifest.json',
+      'bootstrap-manifest.json',
+      'RECOVERY_VERIFICATION_FAILED',
+      'Invoke-SamAttReadOnlyLifecycleLockCheck',
+      'allPreconditionsVerified',
+    ]) {
+      assert.ok(upgSafeSrc.includes(token), `scripts/Upgrade_Production_Safe.ps1 missing V1.0.1 token: ${token}`);
+    }
     assert.ok(
-      upgradeCiSrc.includes('Gate7n:WinswNestedHashTamper') && upgradeCiSrc.includes('GATE7N_UPGRADE_SAFE_DRYRUN_FAILED'),
-      'Test_Windows_Upgrade_CI.ps1 Gate 7n must test nested winsw.sha256 tamper and Upgrade_Production_Safe.ps1 -DryRun'
+      upgradeCiSrc.includes('Gate7n:WinswNestedHashTamper') &&
+        upgradeCiSrc.includes('GATE7N_UPGRADE_SAFE_DRYRUN_FAILED') &&
+        upgradeCiSrc.includes('AfterWorkerBootstrapRefresh'),
+      'Test_Windows_Upgrade_CI.ps1 Gate 7n must test nested winsw.sha256 tamper, real 12-check DryRun, and Worker+Bootstrap recovery'
     );
     assert.ok(
-      liveCiSrc.includes('LIVE-12') && liveCiSrc.includes('VERIFIED_SELF_CONTAINED') && liveCiSrc.includes('LIVE12_STAGE_BUILD_FAILED'),
-      'Test_Live_Lifecycle_CI.ps1 must execute LIVE-12 controlled Path B staging against actual CI-generated self-contained ZIP'
+      liveCiSrc.includes('LIVE-12') &&
+        liveCiSrc.includes('LIVE-13') &&
+        liveCiSrc.includes('VERIFIED_SELF_CONTAINED') &&
+        liveCiSrc.includes('LIVE12_STAGE_BUILD_FAILED') &&
+        liveCiSrc.includes('LIVE13_CASEB3_EXEC') &&
+        liveCiSrc.includes('LIVE13_CASEA_EXEC') &&
+        liveCiSrc.includes('LIVE13_RECOVERY_EXEC'),
+      'Test_Live_Lifecycle_CI.ps1 must execute LIVE-12 and LIVE-13 end-to-end against actual CI-generated self-contained ZIP'
     );
   });
 });

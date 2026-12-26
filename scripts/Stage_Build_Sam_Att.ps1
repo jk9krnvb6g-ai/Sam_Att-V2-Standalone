@@ -1255,7 +1255,8 @@ try {
             }
             $hasPendingMigrations = ($null -ne $preflightObj) -and ($null -ne $preflightObj.PSObject.Properties["pendingMigrations"]) -and ($null -ne $preflightObj.pendingMigrations) -and (@($preflightObj.pendingMigrations).Count -gt 0)
             if ($hasPendingMigrations) {
-                throw "DB_SCHEMA_CHANGE_BLOCKED: Candidate release introduces pending migrations ($(@($preflightObj.pendingMigrations) -join ', ')). Log: $LogFilePath"
+                $pendingCsv = (@($preflightObj.pendingMigrations) -join ', ')
+                throw "DB_SCHEMA_CHANGE_BLOCKED: Candidate release introduces pending migrations ($pendingCsv). Stage_Build_Sam_Att.ps1 never executes DDL; run Upgrade_Production_Safe.ps1 with -ApproveSchemaMigration and -ApprovedMigrations '$pendingCsv' before staging. Log: $LogFilePath"
             }
             if ($preflightRes.ExitCode -ne 0 -or $null -eq $preflightObj -or -not $preflightObj.ok) {
                 throw "STAGING_DB_PREFLIGHT_FAILED: Candidate database preflight failed (ExitCode=$($preflightRes.ExitCode)). Log: $LogFilePath"

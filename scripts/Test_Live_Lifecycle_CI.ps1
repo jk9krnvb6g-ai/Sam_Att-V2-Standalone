@@ -1071,7 +1071,7 @@ try {
     }
     [System.IO.File]::WriteAllText($live12PolicyPath, (($live12PolicyObj | ConvertTo-Json -Depth 6) + "`n"), $utf8NoBom)
 
-    # Verify Upgrade_Production_Safe.ps1 -DryRun -Json from extracted CI artifact
+    # Verify Upgrade_Production_Safe.ps1 -DryRun -Json from extracted CI artifact (all 12 real read-only checks + zero mutation)
     $upgSafeCi12 = Join-Path $extractVerify "scripts\Upgrade_Production_Safe.ps1"
     Assert-LiveCondition (Test-Path -LiteralPath $upgSafeCi12 -PathType Leaf) "LIVE-12: Extracted CI artifact must include scripts\Upgrade_Production_Safe.ps1"
     $upgDryProc12 = Invoke-CiNativeProcessSafe -Executable $ps51Exe -Arguments @(
@@ -1087,7 +1087,48 @@ try {
     ) -WorkingDirectory $extractVerify -FailureCode "LIVE12_UPGRADE_SAFE_DRYRUN_FAILED"
     Assert-LiveCondition ($upgDryProc12.ExitCode -eq 0) "LIVE-12: Upgrade_Production_Safe.ps1 -DryRun failed (Exit=$($upgDryProc12.ExitCode)): $($upgDryProc12.StdErr)"
     $upgDryJson12 = $upgDryProc12.StdOut | ConvertFrom-Json
-    Assert-LiveCondition ($upgDryJson12.ok -eq $true -and $upgDryJson12.dryRun -eq $true) "LIVE-12: Upgrade_Production_Safe.ps1 -DryRun must return ok=true, dryRun=true"
+    Assert-LiveCondition ($upgDryJson12.ok -eq $true -and $upgDryJson12.dryRun -eq $true -and $upgDryJson12.readOnlyVerified -eq $true -and $upgDryJson12.allPreconditionsVerified -eq $true -and $upgDryJson12.packageMode -eq "VERIFIED_SELF_CONTAINED") "LIVE-12: Upgrade_Production_Safe.ps1 -DryRun must verify all 12 checks and classify VERIFIED_SELF_CONTAINED"
+    Assert-LiveCondition ($upgDryJson12.checks.buildProvenance.sidecarChecked -eq $true -and $upgDryJson12.checks.migrationInventoryAndPreflight.currentSchemaVersion -eq "008" -and (-not (Test-Path -LiteralPath (Join-Path $live12DeployDir "lifecycle.lock")))) "LIVE-12: DryRun must verify archive provenance sidecar, schema 008, and leave lifecycle.lock absent"
+
+    # Negative DryRun Cases D, E, G against actual CI artifact
+    # Case D: Tampered archive SHA-256 -> DryRun exit 1 with artifactSha256 failed
+    $badShaZip12 = Join-Path $live12Root "caseD_tampered.zip"
+    Copy-Item -LiteralPath $resolvedZip -Destination $badShaZip12 -Force
+    Add-Content -LiteralPath $badShaZip12 -Value "tamper" -NoNewline
+    $caseDProc = Invoke-CiNativeProcessSafe -Executable $ps51Exe -Arguments @(
+        "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+        "-File", $upgSafeCi12,
+        "-SamAttRoot", $live12SamRoot, "-DeploymentsDir", $live12DeployDir,
+        "-SourceArchivePath", $badShaZip12, "-ApprovedReleaseId", "rel-live12-selfcontained",
+        "-ApprovedReleasesPath", $live12PolicyPath, "-TargetCommit", $live12Commit, "-DryRun", "-Json"
+    ) -WorkingDirectory $extractVerify -FailureCode "LIVE12_CASED_EXEC"
+    $caseDJson = $caseDProc.StdOut | ConvertFrom-Json
+    Assert-LiveCondition ($caseDProc.ExitCode -eq 1 -and $caseDJson.ok -eq $false -and ($caseDJson.failedChecks -contains "artifactSha256")) "LIVE-12 Case D: Invalid artifact SHA-256 must fail closed in DryRun"
+
+    # Case E: Tampered provenance sidecar -> DryRun exit 1 with buildProvenance failed
+    $caseEZip = Join-Path $live12Root "caseE_badprov.zip"
+    Copy-Item -LiteralPath $resolvedZip -Destination $caseEZip -Force
+    [System.IO.File]::WriteAllText("$caseEZip.provenance.json", '{"commitSha":"0000000000000000000000000000000000000000","releasePackageSha256":"0000000000000000000000000000000000000000000000000000000000000000"}', $utf8NoBom)
+    $caseEProc = Invoke-CiNativeProcessSafe -Executable $ps51Exe -Arguments @(
+        "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+        "-File", $upgSafeCi12,
+        "-SamAttRoot", $live12SamRoot, "-DeploymentsDir", $live12DeployDir,
+        "-SourceArchivePath", $caseEZip, "-ApprovedReleaseId", "rel-live12-selfcontained",
+        "-ApprovedReleasesPath", $live12PolicyPath, "-TargetCommit", $live12Commit, "-DryRun", "-Json"
+    ) -WorkingDirectory $extractVerify -FailureCode "LIVE12_CASEE_EXEC"
+    $caseEJson = $caseEProc.StdOut | ConvertFrom-Json
+    Assert-LiveCondition ($caseEProc.ExitCode -eq 1 -and $caseEJson.ok -eq $false -and ($caseEJson.failedChecks -contains "buildProvenance")) "LIVE-12 Case E: Tampered provenance sidecar must fail closed in DryRun"
+
+    # Case G: Unapproved release ID -> DryRun exit 1 with approvedReleasePolicy failed
+    $caseGProc = Invoke-CiNativeProcessSafe -Executable $ps51Exe -Arguments @(
+        "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+        "-File", $upgSafeCi12,
+        "-SamAttRoot", $live12SamRoot, "-DeploymentsDir", $live12DeployDir,
+        "-SourceArchivePath", $resolvedZip, "-ApprovedReleaseId", "rel-unapproved-999",
+        "-ApprovedReleasesPath", $live12PolicyPath, "-TargetCommit", $live12Commit, "-DryRun", "-Json"
+    ) -WorkingDirectory $extractVerify -FailureCode "LIVE12_CASEG_EXEC"
+    $caseGJson = $caseGProc.StdOut | ConvertFrom-Json
+    Assert-LiveCondition ($caseGProc.ExitCode -eq 1 -and $caseGJson.ok -eq $false -and ($caseGJson.failedChecks -contains "approvedReleasePolicy")) "LIVE-12 Case G: Unapproved release ID must fail closed in DryRun"
 
     # Run Stage_Build_Sam_Att.ps1 Path B directly against the actual CI-generated self-contained ZIP
     $stageResult12 = Join-Path $live12Root "live12_stage_result.json"
@@ -1112,7 +1153,161 @@ try {
     Assert-LiveCondition ($stageMeta12.packageMode -eq "VERIFIED_SELF_CONTAINED" -and $stageMeta12.isPrebuilt -eq $true) "LIVE-12: Stage_Build_Sam_Att.ps1 must classify actual CI artifact as VERIFIED_SELF_CONTAINED"
     $live12PostEnvSha = (Get-FileHash -LiteralPath $live12EnvPath -Algorithm SHA256).Hash.ToLowerInvariant()
     Assert-LiveCondition ($live12PostEnvSha -eq $live12PreEnvSha) "LIVE-12: Isolated Path B staging must leave Config\.env byte-for-byte untouched"
-    Write-Host "[PASS] LIVE-12: Controlled Path B isolated staging & Upgrade_Production_Safe.ps1 verified against actual CI self-contained ZIP." -ForegroundColor Green
+    Write-Host "[PASS] LIVE-12: Controlled Path B isolated staging & real 12-check DryRun (incl. Cases D, E, G) verified against actual CI self-contained ZIP." -ForegroundColor Green
+
+    # -------------------------------------------------------------------------
+    # LIVE-13: Full End-to-End Upgrade_Production_Safe.ps1 Lifecycle on Live WinSW Service
+    # Covers: Case B (007->008 Migration approval + backup ack + execution + index verify),
+    #         Worker+Bootstrap hash-verified recovery on injected failure, real WinSW restart
+    #         + strict HealthCheck, and Case A (idempotent re-run at schema 008)
+    # -------------------------------------------------------------------------
+    $live13UpdateDir  = $livePaths.UpdateDir
+    $live13BackupsDir = $livePaths.BackupsDir
+    $live13WorkerDir  = Join-Path $live13UpdateDir "worker"
+    $live13BootDir    = Join-Path $live13UpdateDir "bootstrap\runtime"
+    $live13PolicyPath = Join-Path $live13UpdateDir "approved-releases.json"
+    New-Item -ItemType Directory -Path (Join-Path $live13WorkerDir "scripts"), $live13BootDir -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $extractVerify "scripts\LifecycleLock.ps1") -Destination (Join-Path $live13WorkerDir "scripts\LifecycleLock.ps1") -Force
+    [System.IO.File]::WriteAllText((Join-Path $live13WorkerDir "live13_worker_marker.txt"), "pre-upgrade-worker-state", $utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $live13BootDir ".bootstrap-stamp.json"), '{"commit":"cd04898cb9d94ca67aaa0c2d880c7da73da8c2c4"}', $utf8NoBom)
+    Copy-Item -LiteralPath $live12PolicyPath -Destination $live13PolicyPath -Force
+
+    # Stop live WinSW service briefly to reset isolated CI SQLite DB cleanly to schema 007 (001..007)
+    Stop-Service -Name $TestServiceName -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 2
+    if (Test-Path -LiteralPath $sqliteDbPath -PathType Leaf) {
+        Remove-Item -LiteralPath $sqliteDbPath -Force
+    }
+    $live13Mig007Dir = Join-Path $ciLiveRoot "live13_migrations_007"
+    New-Item -ItemType Directory -Path $live13Mig007Dir -Force | Out-Null
+    $mig001To007Files = @(Get-ChildItem -LiteralPath (Join-Path $extractVerify "database\migrations") -File | Where-Object { $_.Extension -ieq ".sql" -and (-not $_.Name.StartsWith("008_")) } | Sort-Object Name)
+    foreach ($mf13 in $mig001To007Files) {
+        Copy-Item -LiteralPath $mf13.FullName -Destination (Join-Path $live13Mig007Dir $mf13.Name) -Force
+    }
+    $mig001To007Csv = (@($mig001To007Files | ForEach-Object { $_.Name })) -join ","
+    $live13PrevEnv = $env:SAM_ATT_ENV_PATH
+    try {
+        $env:SAM_ATT_ENV_PATH = $livePaths.EnvFilePath
+        $seed007Out = & $live12PrivNode --import $live12TsxLoaderUri (Join-Path $extractVerify "backend\src\database\cli-migrate.ts") ("--migrations-dir=" + $live13Mig007Dir) ("--approved-migrations=" + $mig001To007Csv) "--no-seed" "--json" 2>&1
+        Assert-LiveCondition ($LASTEXITCODE -eq 0) "LIVE-13: Seeding isolated SQLite DB to schema 007 failed: $($seed007Out -join ' ')"
+    } finally {
+        $env:SAM_ATT_ENV_PATH = $live13PrevEnv
+    }
+
+    $live13PreEnvSha   = (Get-FileHash -LiteralPath $livePaths.EnvFilePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $live13PreCertSha  = (Get-FileHash -LiteralPath $livePaths.TlsCertPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $live13PreKeySha   = (Get-FileHash -LiteralPath $livePaths.TlsKeyPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $live13PreWkrSha   = (Get-FileHash -LiteralPath (Join-Path $live13WorkerDir "live13_worker_marker.txt") -Algorithm SHA256).Hash.ToLowerInvariant()
+    $live13PreBootSha  = (Get-FileHash -LiteralPath (Join-Path $live13BootDir ".bootstrap-stamp.json") -Algorithm SHA256).Hash.ToLowerInvariant()
+
+    # Prepare genuine forward-only ancestry state (HEAD~1 -> HEAD) with HMAC-signed ancestry proof
+    $prevCommit13 = (& git -C $resolvedWorkspace rev-parse HEAD~1 2>$null | Out-String).Trim().ToLowerInvariant()
+    $live13AncestryProofPath = Join-Path $live13UpdateDir "live13_ancestry_proof.json"
+    $live13InstalledManifest = Join-Path $livePaths.AppDir "release-manifest.json"
+    $live13AncestryArgs = @()
+    if ($prevCommit13 -match '^[a-f0-9]{40}$' -and $prevCommit13 -ne $live12Commit) {
+        $prevManifest13Json = ([ordered]@{
+            serviceName    = "Sam_Att V2 Standalone"
+            version        = "2.1.17"
+            releaseId      = "rel-live13-prev"
+            commitSha      = $prevCommit13
+            buildTimestamp = (Get-Date).ToUniversalTime().ToString("o")
+            provenance     = "ci-live13-baseline"
+            autoUpdate     = $false
+        } | ConvertTo-Json -Depth 4) + "`n"
+        [System.IO.File]::WriteAllText($live13InstalledManifest, $prevManifest13Json, $utf8NoBom)
+        $proofGenOut13 = & $live12PrivNode --import $live12TsxLoaderUri (Join-Path $extractVerify "backend\src\modules\deployment\cli-stage.ts") "create-ancestry-proof" "--installed-commit" $prevCommit13 "--target-commit" $live12Commit "--git-repo-dir" $resolvedWorkspace "--env-file" $livePaths.EnvFilePath "--out" $live13AncestryProofPath "--no-github-compare" 2>&1
+        Assert-LiveCondition ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $live13AncestryProofPath -PathType Leaf)) "LIVE-13: Creating signed forward-only ancestry proof failed: $($proofGenOut13 -join ' ')"
+        $live13AncestryArgs = @("-AncestryProofPath", $live13AncestryProofPath)
+    } else {
+        # Shallow clone without HEAD~1: remove installed release-manifest.json so baseline acts as initial install
+        if (Test-Path -LiteralPath $live13InstalledManifest -PathType Leaf) {
+            Remove-Item -LiteralPath $live13InstalledManifest -Force
+        }
+    }
+
+    # Case B-1: Refusal without -ApproveSchemaMigration
+    $caseB1Proc = Invoke-CiNativeProcessSafe -Executable $ps51Exe -Arguments (@(
+        "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+        "-File", $upgSafeCi12,
+        "-SamAttRoot", $spaceAppRoot, "-DeploymentsDir", $live13UpdateDir, "-BackupRootDir", $live13BackupsDir,
+        "-ServiceName", $TestServiceName, "-HostName", "localhost", "-HttpsPort", ([string]$TestHttpsPort),
+        "-SourceArchivePath", $resolvedZip, "-ApprovedReleaseId", "rel-live12-selfcontained",
+        "-ApprovedReleasesPath", $live13PolicyPath, "-TargetCommit", $live12Commit, "-Json"
+    ) + $live13AncestryArgs) -WorkingDirectory $extractVerify -FailureCode "LIVE13_CASEB1_EXEC"
+    $caseB1Obj = $caseB1Proc.StdOut | ConvertFrom-Json
+    Assert-LiveCondition ($caseB1Proc.ExitCode -eq 1 -and $caseB1Obj.ok -eq $false -and ($caseB1Obj.error -match "MIGRATION_APPROVAL_REQUIRED")) "LIVE-13 Case B-1: Pending Migration 008 without -ApproveSchemaMigration must fail closed with MIGRATION_APPROVAL_REQUIRED"
+
+    # Case B-2: Refusal without -AcknowledgeNoDatabaseBackup or -DatabaseBackupVerified
+    $caseB2Proc = Invoke-CiNativeProcessSafe -Executable $ps51Exe -Arguments (@(
+        "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+        "-File", $upgSafeCi12,
+        "-SamAttRoot", $spaceAppRoot, "-DeploymentsDir", $live13UpdateDir, "-BackupRootDir", $live13BackupsDir,
+        "-ServiceName", $TestServiceName, "-HostName", "localhost", "-HttpsPort", ([string]$TestHttpsPort),
+        "-SourceArchivePath", $resolvedZip, "-ApprovedReleaseId", "rel-live12-selfcontained",
+        "-ApprovedReleasesPath", $live13PolicyPath, "-TargetCommit", $live12Commit,
+        "-ApproveSchemaMigration", "-ApprovedMigrations", "008_department_shift_submissions.sql", "-Json"
+    ) + $live13AncestryArgs) -WorkingDirectory $extractVerify -FailureCode "LIVE13_CASEB2_EXEC"
+    $caseB2Obj = $caseB2Proc.StdOut | ConvertFrom-Json
+    Assert-LiveCondition ($caseB2Proc.ExitCode -eq 1 -and $caseB2Obj.ok -eq $false -and ($caseB2Obj.error -match "DATABASE_BACKUP_ACK_REQUIRED")) "LIVE-13 Case B-2: Pending Migration 008 without backup acknowledgement must fail closed with DATABASE_BACKUP_ACK_REQUIRED"
+
+    # Case B-3 (Full Live 007 -> 008 Upgrade + Path B Staging + ActivateOnly + Real WinSW Restart + Strict HealthCheck)
+    $caseB3Proc = Invoke-CiNativeProcessSafe -Executable $ps51Exe -Arguments (@(
+        "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+        "-File", $upgSafeCi12,
+        "-SamAttRoot", $spaceAppRoot, "-DeploymentsDir", $live13UpdateDir, "-BackupRootDir", $live13BackupsDir,
+        "-ServiceName", $TestServiceName, "-HostName", "localhost", "-HttpsPort", ([string]$TestHttpsPort),
+        "-SourceArchivePath", $resolvedZip, "-ApprovedReleaseId", "rel-live12-selfcontained",
+        "-ApprovedReleasesPath", $live13PolicyPath, "-TargetCommit", $live12Commit,
+        "-ApproveSchemaMigration", "-ApprovedMigrations", "008_department_shift_submissions.sql",
+        "-AcknowledgeNoDatabaseBackup", "-Json"
+    ) + $live13AncestryArgs) -WorkingDirectory $extractVerify -FailureCode "LIVE13_CASEB3_EXEC"
+    if ($caseB3Proc.ExitCode -ne 0) {
+        Write-Host ("[DIAG] LIVE-13 Case B-3 StdOut:`n" + (Protect-CiDiagnosticOutput -Text $caseB3Proc.StdOut)) -ForegroundColor Yellow
+        Write-Host ("[DIAG] LIVE-13 Case B-3 StdErr:`n" + (Protect-CiDiagnosticOutput -Text $caseB3Proc.StdErr)) -ForegroundColor Yellow
+    }
+    Assert-LiveCondition ($caseB3Proc.ExitCode -eq 0) "LIVE-13 Case B-3: Full live Upgrade_Production_Safe.ps1 (007->008 + WinSW restart + HealthCheck) failed"
+    $caseB3Obj = $caseB3Proc.StdOut | ConvertFrom-Json
+    Assert-LiveCondition ($caseB3Obj.ok -eq $true -and $caseB3Obj.packageMode -eq "VERIFIED_SELF_CONTAINED" -and ($caseB3Obj.migrationSummary.executedMigrations -contains "008_department_shift_submissions.sql") -and ($caseB3Obj.migrationSummary.verifiedAppliedVersions -contains "008") -and $caseB3Obj.migrationSummary.databaseBackupRiskStatus -eq "EXPLICITLY_SKIPPED_ACKNOWLEDGED_BY_OPERATOR") "LIVE-13 Case B-3: Migration 008 execution, version 008 verification, and backup-risk acknowledgement must be recorded"
+    Assert-LiveCondition ((Get-FileHash -LiteralPath $livePaths.EnvFilePath -Algorithm SHA256).Hash.ToLowerInvariant() -eq $live13PreEnvSha) "LIVE-13 Case B-3: Config\.env must remain byte-for-byte untouched"
+    Assert-LiveCondition ((Get-FileHash -LiteralPath $livePaths.TlsCertPath -Algorithm SHA256).Hash.ToLowerInvariant() -eq $live13PreCertSha) "LIVE-13 Case B-3: Certs\server.crt must remain byte-for-byte untouched"
+    Assert-LiveCondition ((Get-FileHash -LiteralPath $livePaths.TlsKeyPath -Algorithm SHA256).Hash.ToLowerInvariant() -eq $live13PreKeySha) "LIVE-13 Case B-3: Certs\server.key must remain byte-for-byte untouched"
+
+    # Reset installed release-manifest.json back to ancestor commit (DB remains at 008) for Recovery & Case A forward-only runs
+    if ($prevCommit13 -match '^[a-f0-9]{40}$' -and $prevCommit13 -ne $live12Commit) {
+        [System.IO.File]::WriteAllText($live13InstalledManifest, $prevManifest13Json, $utf8NoBom)
+    }
+
+    # Case H/Recovery: Inject failure after Worker+Bootstrap refresh and verify BOTH restore with verified SHA-256 hashes
+    [System.IO.File]::WriteAllText((Join-Path $live13WorkerDir "live13_worker_marker.txt"), "pre-upgrade-worker-state", $utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $live13BootDir ".bootstrap-stamp.json"), '{"commit":"cd04898cb9d94ca67aaa0c2d880c7da73da8c2c4"}', $utf8NoBom)
+    $caseRecProc = Invoke-CiNativeProcessSafe -Executable $ps51Exe -Arguments (@(
+        "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+        "-File", $upgSafeCi12,
+        "-SamAttRoot", $spaceAppRoot, "-DeploymentsDir", $live13UpdateDir, "-BackupRootDir", $live13BackupsDir,
+        "-ServiceName", $TestServiceName, "-HostName", "localhost", "-HttpsPort", ([string]$TestHttpsPort),
+        "-SourceArchivePath", $resolvedZip, "-ApprovedReleaseId", "rel-live12-selfcontained",
+        "-ApprovedReleasesPath", $live13PolicyPath, "-TargetCommit", $live12Commit,
+        "-FaultInjectStage", "AfterWorkerBootstrapRefresh", "-AllowTestFaultInjection", "-Json"
+    ) + $live13AncestryArgs) -WorkingDirectory $extractVerify -FailureCode "LIVE13_RECOVERY_EXEC"
+    $caseRecObj = $caseRecProc.StdOut | ConvertFrom-Json
+    Assert-LiveCondition ($caseRecProc.ExitCode -eq 1 -and $caseRecObj.ok -eq $false -and $caseRecObj.recovery.attempted -eq $true -and $caseRecObj.recovery.ok -eq $true -and $caseRecObj.recovery.allHashesVerified -eq $true) "LIVE-13 Recovery: Injected failure must restore & SHA-256 verify BOTH Worker and Bootstrap"
+    Assert-LiveCondition ((Get-FileHash -LiteralPath (Join-Path $live13WorkerDir "live13_worker_marker.txt") -Algorithm SHA256).Hash.ToLowerInvariant() -eq $live13PreWkrSha) "LIVE-13 Recovery: Worker marker file must match pre-upgrade SHA-256"
+    Assert-LiveCondition ((Get-FileHash -LiteralPath (Join-Path $live13BootDir ".bootstrap-stamp.json") -Algorithm SHA256).Hash.ToLowerInvariant() -eq $live13PreBootSha) "LIVE-13 Recovery: Bootstrap .bootstrap-stamp.json must match pre-upgrade SHA-256"
+
+    # Case A: Re-run live Upgrade_Production_Safe.ps1 when DB is ALREADY at schema 008 (no -ApproveSchemaMigration required)
+    $caseAProc = Invoke-CiNativeProcessSafe -Executable $ps51Exe -Arguments (@(
+        "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+        "-File", $upgSafeCi12,
+        "-SamAttRoot", $spaceAppRoot, "-DeploymentsDir", $live13UpdateDir, "-BackupRootDir", $live13BackupsDir,
+        "-ServiceName", $TestServiceName, "-HostName", "localhost", "-HttpsPort", ([string]$TestHttpsPort),
+        "-SourceArchivePath", $resolvedZip, "-ApprovedReleaseId", "rel-live12-selfcontained",
+        "-ApprovedReleasesPath", $live13PolicyPath, "-TargetCommit", $live12Commit, "-Json"
+    ) + $live13AncestryArgs) -WorkingDirectory $extractVerify -FailureCode "LIVE13_CASEA_EXEC"
+    Assert-LiveCondition ($caseAProc.ExitCode -eq 0) "LIVE-13 Case A: Live Upgrade_Production_Safe.ps1 when DB is already at schema 008 must succeed"
+    $caseAObj = $caseAProc.StdOut | ConvertFrom-Json
+    Assert-LiveCondition ($caseAObj.ok -eq $true -and @($caseAObj.migrationSummary.executedMigrations).Count -eq 0 -and $caseAObj.migrationSummary.skippedReason -eq "ALREADY_APPLIED_AT_SCHEMA_008") "LIVE-13 Case A: Schema 008 already applied must skip DDL cleanly and pass full Path B + ActivateOnly + HealthCheck"
+    Write-Host "[PASS] LIVE-13: Full end-to-end Upgrade_Production_Safe.ps1 (Cases A, B-1/2/3, Worker+Bootstrap hash-verified rollback, WinSW restart & strict HealthCheck) verified under Windows PowerShell 5.1." -ForegroundColor Green
 
     Write-Host "=== ALL SAM-DEV V1.4 LIVE WINDOWS LIFECYCLE & NEGATIVE TESTS PASSED ===" -ForegroundColor Green
 } catch {

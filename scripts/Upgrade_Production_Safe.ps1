@@ -1,24 +1,30 @@
 <#
 .SYNOPSIS
-    Sam_Att V2 Standalone - Production Safe Prebuilt/Self-Contained Upgrade Script (SAM-DEV V1.4)
+    Sam_Att V2 Standalone - Production Safe Prebuilt/Self-Contained Upgrade Script (SAM-DEV V1.4 / V1.0.1)
 .DESCRIPTION
     Standalone-safe production upgrade script compatible with existing installations running older
     updaters (including commit cd04898cb9d94ca67aaa0c2d880c7da73da8c2c4) when deploying verified
     prebuilt or Windows self-contained packages (CI #153+):
     - Refuses NT AUTHORITY\SYSTEM execution (BUILD_AS_SYSTEM_FORBIDDEN) and floating refs.
-    - Works standalone even when host D:\WebApps\Sam_Att\App\scripts\BootstrapRuntime.ps1 is older cd04898
-      (provides self-contained PS 5.1 fallback integrity/ZIP/manifest verifiers).
-    - Acquires LifecycleLock from ALREADY-INSTALLED host scripts (never untrusted candidate code).
-    - Verifies approved-releases.json (autoUpdate=false), 40-char commit SHA, archive SHA-256,
-      and forward-only commit ancestry via the ALREADY-INSTALLED trusted verifier BEFORE extraction.
-    - Scans ZIP entries safely (traversal, reserved names, case collisions) BEFORE Expand-Archive.
-    - Verifies release-manifest.json, build-provenance.json, dist/index.html + assets,
-      file-integrity-manifest.json, database/migrations, ScannerReader manifest, and private
-      Runtime\Node\node.exe + Service\WinSW\SamAttV2Standalone.exe vs runtime-manifest.json
-      BEFORE touching D:\Deployments\Sam_Att\worker.
-    - Backs up worker/bootstrap scripts, runs Stage_Build_Sam_Att.ps1 (Path B) and
-      Deploy_Sam_Att.ps1 -ActivateOnly (preserving Config\.env, Certs\server.crt, Certs\server.key,
-      and Database), and restores worker backup automatically if staging or activation fails.
+    - Real read-only -DryRun mode verifies all 12 preconditions (approved policy, release ID & commit SHA,
+      artifact SHA-256, ZIP path safety, package classification, release-manifest, build provenance +
+      archive-bound sidecar, file-integrity-manifest, dist/index.html + assets, private Node + WinSW
+      manifests, migration inventory & read-only DB preflight, and read-only LifecycleLock status) with
+      ZERO mutations to App, Worker, Bootstrap, Database, Service, Logs, or lifecycle.lock.
+    - Explicit 9-step deployment & Migration 008 flow:
+      1. Verify artifact, policy, provenance, integrity manifest, and forward-only commit ancestry.
+      2. Inspect current DB schema & migration history (read-only).
+      3. Determine whether Migration 008 is already applied or pending.
+      4. Verify migration compatibility & DB connectivity.
+      5. Enforce explicit operator approval (-ApproveSchemaMigration + -ApprovedMigrations + explicit
+         -DatabaseBackupVerified or -AcknowledgeNoDatabaseBackup when DB backup is skipped).
+      6. Execute approved Migration 008 via trusted backend/src/database/cli-migrate.ts (NEVER in DryRun).
+      7. Verify all expected tables, columns, indexes, and schema version 008 post-apply + DB preflight.
+      8. Snapshot BOTH Worker and Bootstrap with full SHA-256 manifests, refresh helpers, run
+         Stage_Build_Sam_Att.ps1 (Path B, strict DB_SCHEMA_CHANGE_BLOCKED guard intact) and
+         Deploy_Sam_Att.ps1 -ActivateOnly (preserving Config\.env, Certs\*, and Database).
+      9. Verify protected files untouched and strict HealthCheck passed. On ANY failure, restore BOTH
+         Worker and Bootstrap and verify every restored file's SHA-256 hash and exact file set.
 #>
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
@@ -35,6 +41,12 @@ param(
     [string]$NodeExecutablePath = "",
     [string]$AncestryProofPath = "",
     [string]$LogFilePath = "",
+    [switch]$ApproveSchemaMigration,
+    [string[]]$ApprovedMigrations = @("008_department_shift_submissions.sql"),
+    [switch]$DatabaseBackupVerified,
+    [switch]$AcknowledgeNoDatabaseBackup,
+    [string]$FaultInjectStage = "",
+    [switch]$AllowTestFaultInjection,
     [switch]$DryRun,
     [switch]$Json
 )
@@ -82,6 +94,13 @@ if ($useUnifiedLayout) {
     if ($BackupRootDir -eq "D:\Backups\Sam_Att") { $BackupRootDir = $unifiedBackupsDir }
 }
 
+if (-not [string]::IsNullOrWhiteSpace($FaultInjectStage)) {
+    $normRootCheck = [System.IO.Path]::GetFullPath($SamAttRoot).TrimEnd('\', '/')
+    if ((-not $AllowTestFaultInjection) -or ($normRootCheck -ieq "D:\WebApps\Sam_Att")) {
+        throw "FAULT_INJECTION_FORBIDDEN_IN_PRODUCTION: -FaultInjectStage is strictly prohibited for production root '$SamAttRoot'."
+    }
+}
+
 $AppDir       = Join-Path $SamAttRoot "App"
 $ConfigDir    = Join-Path $SamAttRoot "Config"
 $CertsDir     = Join-Path $SamAttRoot "Certs"
@@ -95,6 +114,7 @@ $LockFilePath = Join-Path $DeploymentsDir "lifecycle.lock"
 
 $isInScriptsDir = ((Split-Path -Leaf $PSScriptRoot) -ieq "scripts")
 $scriptsDir = if ($isInScriptsDir) { $PSScriptRoot } else { Join-Path $PSScriptRoot "scripts" }
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 # Load local RootResolver / BootstrapRuntime when present (tolerates older cd04898 BootstrapRuntime.ps1)
 foreach ($rrCand in @((Join-Path $scriptsDir "RootResolver.ps1"), (Join-Path $WorkerDir "scripts\RootResolver.ps1"), (Join-Path $AppDir "scripts\RootResolver.ps1"))) {
@@ -110,6 +130,22 @@ foreach ($brCand in @((Join-Path $scriptsDir "BootstrapRuntime.ps1"), (Join-Path
         $loadedBootstrapPath = $brCand
         break
     }
+}
+
+# Load trusted host LifecycleLock module early (read-only inspection uses it in DryRun too)
+$trustedLockModule = ""
+foreach ($lmCand in @(
+    (Join-Path $scriptsDir "LifecycleLock.ps1"),
+    (Join-Path $WorkerDir "scripts\LifecycleLock.ps1"),
+    (Join-Path $AppDir "scripts\LifecycleLock.ps1")
+)) {
+    if (Test-Path -LiteralPath $lmCand -PathType Leaf) {
+        $trustedLockModule = $lmCand
+        break
+    }
+}
+if (-not [string]::IsNullOrWhiteSpace($trustedLockModule)) {
+    . $trustedLockModule
 }
 
 # Self-contained PS 5.1 fallback helpers so Upgrade_Production_Safe.ps1 works standalone on cd04898 hosts
@@ -238,54 +274,280 @@ if ($null -eq (Get-Command -Name "Invoke-SamAttRobocopyMirror" -CommandType Func
     }
 }
 
-function Invoke-SamAttUpgradeVerifyPrebuiltPackage {
+function Read-SamAttJsonFileNoBom {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    $raw = [System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::UTF8)
+    if ($raw.Length -gt 0 -and $raw[0] -eq [char]0xFEFF) {
+        $raw = $raw.Substring(1)
+    }
+    return ($raw | ConvertFrom-Json)
+}
+
+function Get-OptionalSha256 {
+    param([string]$FilePath)
+    if ([string]::IsNullOrWhiteSpace($FilePath) -or (-not (Test-Path -LiteralPath $FilePath -PathType Leaf))) {
+        return ""
+    }
+    return (Get-FileHash -LiteralPath $FilePath -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
+function Get-SamAttDirectoryFileHashMap {
+    param([Parameter(Mandatory = $true)][string]$DirectoryPath)
+    $map = [ordered]@{}
+    if (-not (Test-Path -LiteralPath $DirectoryPath -PathType Container)) {
+        return $map
+    }
+    $rootFull = [System.IO.Path]::GetFullPath($DirectoryPath).TrimEnd('\', '/')
+    $files = @(Get-ChildItem -LiteralPath $DirectoryPath -Recurse -File -Force | Sort-Object FullName)
+    foreach ($f in $files) {
+        $rel = $f.FullName.Substring($rootFull.Length).TrimStart('\', '/').Replace('\', '/')
+        $map[$rel] = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+    return $map
+}
+
+function New-SamAttDirectoryHashSnapshot {
     param(
-        [Parameter(Mandatory = $true)][string]$PackageRoot,
-        [Parameter(Mandatory = $true)][string]$ExpectedCommitSha
+        [Parameter(Mandatory = $true)][string]$Label,
+        [Parameter(Mandatory = $true)][string]$SourceDirectory,
+        [Parameter(Mandatory = $true)][string]$BackupDirectory,
+        [Parameter(Mandatory = $true)][string]$ManifestPath,
+        [string]$LogFilePath = ""
     )
-    if ($null -ne (Get-Command -Name "Resolve-SamAttPackageDeploymentMode" -CommandType Function -ErrorAction SilentlyContinue)) {
-        $cls = Resolve-SamAttPackageDeploymentMode -RootDir $PackageRoot -ExpectedCommitSha $ExpectedCommitSha -FailureCode "PACKAGE_VERIFICATION_FAILED"
-        return $cls
+    $existed = Test-Path -LiteralPath $SourceDirectory -PathType Container
+    $fileMap = [ordered]@{}
+    if ($existed) {
+        $fileMap = Get-SamAttDirectoryFileHashMap -DirectoryPath $SourceDirectory
+        Invoke-SamAttRobocopyMirror -SourceDir $SourceDirectory -DestDir $BackupDirectory -Mirror -LogFilePath $LogFilePath -FailureCode ("{0}_SNAPSHOT_BACKUP_FAILED" -f $Label.ToUpperInvariant())
+        # Verify backup copy matches source hashes 1:1 BEFORE we ever touch live directory
+        $backupMap = Get-SamAttDirectoryFileHashMap -DirectoryPath $BackupDirectory
+        if ($backupMap.Count -ne $fileMap.Count) {
+            throw ("{0}_SNAPSHOT_VERIFY_FAILED: Backup file count ({1}) != source file count ({2})." -f $Label.ToUpperInvariant(), $backupMap.Count, $fileMap.Count)
+        }
+        foreach ($k in $fileMap.Keys) {
+            if ((-not $backupMap.Contains($k)) -or ($backupMap[$k] -ne $fileMap[$k])) {
+                throw ("{0}_SNAPSHOT_VERIFY_FAILED: Backup SHA-256 verification failed for '{1}'." -f $Label.ToUpperInvariant(), $k)
+            }
+        }
+    }
+    $manifestObj = [ordered]@{
+        schemaVersion   = 1
+        label           = $Label
+        algorithm       = "SHA-256"
+        capturedAtUtc   = (Get-Date).ToUniversalTime().ToString("o")
+        sourceDirectory = $SourceDirectory
+        backupDirectory = $BackupDirectory
+        existed         = $existed
+        fileCount       = $fileMap.Count
+        files           = $fileMap
+    }
+    $manParent = Split-Path -Parent $ManifestPath
+    if (-not [string]::IsNullOrWhiteSpace($manParent) -and (-not (Test-Path -LiteralPath $manParent))) {
+        New-Item -ItemType Directory -Path $manParent -Force | Out-Null
+    }
+    [System.IO.File]::WriteAllText($ManifestPath, (($manifestObj | ConvertTo-Json -Depth 6) + "`n"), $utf8NoBom)
+    return [PSCustomObject]@{
+        Label           = $Label
+        Existed         = $existed
+        SourceDirectory = $SourceDirectory
+        BackupDirectory = $BackupDirectory
+        ManifestPath    = $ManifestPath
+        FileCount       = $fileMap.Count
+        Files           = $fileMap
+    }
+}
+
+function Restore-SamAttDirectoryHashSnapshot {
+    param(
+        [Parameter(Mandatory = $true)]$Snapshot,
+        [string]$LogFilePath = ""
+    )
+    $errors = New-Object System.Collections.Generic.List[string]
+    $missingFiles = New-Object System.Collections.Generic.List[string]
+    $mismatchedFiles = New-Object System.Collections.Generic.List[string]
+    $extraFiles = New-Object System.Collections.Generic.List[string]
+    $verifiedCount = 0
+    $targetDir = [string]$Snapshot.SourceDirectory
+
+    try {
+        if (-not $Snapshot.Existed) {
+            if (Test-Path -LiteralPath $targetDir) {
+                Remove-Item -LiteralPath $targetDir -Recurse -Force -ErrorAction Stop
+            }
+            if (Test-Path -LiteralPath $targetDir) {
+                [void]$errors.Add("Target directory '$targetDir' still exists after non-existent snapshot cleanup.")
+            }
+        } else {
+            if (-not (Test-Path -LiteralPath $Snapshot.BackupDirectory -PathType Container)) {
+                [void]$errors.Add("Backup directory '$($Snapshot.BackupDirectory)' is missing.")
+            } else {
+                Invoke-SamAttRobocopyMirror -SourceDir $Snapshot.BackupDirectory -DestDir $targetDir -Mirror -LogFilePath $LogFilePath -FailureCode ("{0}_RESTORE_MIRROR_FAILED" -f ([string]$Snapshot.Label).ToUpperInvariant())
+                $postMap = Get-SamAttDirectoryFileHashMap -DirectoryPath $targetDir
+                foreach ($k in $Snapshot.Files.Keys) {
+                    if (-not $postMap.Contains($k)) {
+                        [void]$missingFiles.Add($k)
+                    } elseif ($postMap[$k] -ne $Snapshot.Files[$k]) {
+                        [void]$mismatchedFiles.Add($k)
+                    } else {
+                        $verifiedCount++
+                    }
+                }
+                foreach ($pk in $postMap.Keys) {
+                    if (-not $Snapshot.Files.Contains($pk)) {
+                        [void]$extraFiles.Add($pk)
+                    }
+                }
+                if ($missingFiles.Count -gt 0) {
+                    [void]$errors.Add("Missing restored files ($($missingFiles.Count)): $($missingFiles -join ', ')")
+                }
+                if ($mismatchedFiles.Count -gt 0) {
+                    [void]$errors.Add("SHA-256 mismatched restored files ($($mismatchedFiles.Count)): $($mismatchedFiles -join ', ')")
+                }
+                if ($extraFiles.Count -gt 0) {
+                    [void]$errors.Add("Unexpected extra files remained after restore ($($extraFiles.Count)): $($extraFiles -join ', ')")
+                }
+            }
+        }
+    } catch {
+        [void]$errors.Add($_.Exception.Message)
     }
 
-    # Standalone cd04898 fallback verifier (verifies metadata, provenance, dist assets, file-integrity-manifest, migrations, private runtime + WinSW)
-    Assert-SamAttPathNoReparsePointHierarchy -TargetPath $PackageRoot -FailureCode "PACKAGE_VERIFICATION_FAILED"
-    $relManPath = Join-Path $PackageRoot "release-manifest.json"
-    if (-not (Test-Path -LiteralPath $relManPath -PathType Leaf)) {
-        throw "INVALID_RELEASE_MANIFEST: Missing release-manifest.json in '$PackageRoot'."
+    $restoreOk = ($errors.Count -eq 0 -and $missingFiles.Count -eq 0 -and $mismatchedFiles.Count -eq 0 -and $extraFiles.Count -eq 0)
+    return [ordered]@{
+        label             = $Snapshot.Label
+        ok                = $restoreOk
+        existedBefore     = [bool]$Snapshot.Existed
+        expectedFileCount = [int]$Snapshot.FileCount
+        verifiedFileCount = $verifiedCount
+        missingFiles      = @($missingFiles)
+        mismatchedFiles   = @($mismatchedFiles)
+        extraFiles        = @($extraFiles)
+        manifestPath      = $Snapshot.ManifestPath
+        errors            = @($errors)
     }
-    $relText = [System.IO.File]::ReadAllText($relManPath, [System.Text.Encoding]::UTF8)
-    if ($relText.Length -gt 0 -and $relText[0] -eq [char]0xFEFF) { $relText = $relText.Substring(1) }
-    $relMan = $relText | ConvertFrom-Json
-    $isPrebuilt = ($null -ne $relMan.PSObject.Properties["prebuilt"]) -and ($relMan.prebuilt -eq $true)
-    if (-not $isPrebuilt) {
-        if ((Test-Path -LiteralPath (Join-Path $PackageRoot "vite.config.ts") -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $PackageRoot "index.html") -PathType Leaf)) {
-            return [PSCustomObject]@{ Mode = "SOURCE_BUILD"; AssertMode = "SOURCE"; IsPrebuilt = $false; IsSelfContained = $false; CommitSha = $ExpectedCommitSha }
+}
+
+function ConvertTo-SamAttProcessArgString {
+    param([string[]]$Arguments)
+    $parts = New-Object System.Collections.Generic.List[string]
+    foreach ($arg in $Arguments) {
+        if ($null -eq $arg) {
+            [void]$parts.Add('""')
+            continue
         }
-        throw "REQUIRED_SOURCE_FILE_MISSING: Package lacks vite.config.ts/index.html and release-manifest.json does not declare prebuilt=true."
+        $s = [string]$arg
+        if ($s.Length -eq 0) {
+            [void]$parts.Add('""')
+        } elseif ($s -match '[\s"]') {
+            $escaped = $s -replace '(\\*)"', '$1$1\"'
+            $escaped = $escaped -replace '(\\+)$', '$1$1'
+            [void]$parts.Add('"' + $escaped + '"')
+        } else {
+            [void]$parts.Add($s)
+        }
     }
-    if ($null -eq $relMan.PSObject.Properties["autoUpdate"] -or ($relMan.autoUpdate -ne $false)) {
-        throw "PREBUILT_AUTO_UPDATE_FORBIDDEN: release-manifest.json must declare autoUpdate=false."
+    return ($parts -join ' ')
+}
+
+function Invoke-SamAttNodeCliWithEnv {
+    param(
+        [Parameter(Mandatory = $true)][string]$NodeExe,
+        [Parameter(Mandatory = $true)][string[]]$Arguments,
+        [Parameter(Mandatory = $true)][string]$WorkingDirectory,
+        [string]$EnvFilePath = ""
+    )
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $NodeExe
+    $psi.Arguments = ConvertTo-SamAttProcessArgString -Arguments $Arguments
+    $psi.WorkingDirectory = $WorkingDirectory
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+
+    foreach ($scrubKey in @("SAM_ATT_AUTO_MIGRATE", "SAM_ATT_DB_ENGINE", "SAM_ATT_SQLITE_PATH", "SAM_ATT_TEST_ISOLATION")) {
+        if ($psi.EnvironmentVariables.ContainsKey($scrubKey)) {
+            $psi.EnvironmentVariables.Remove($scrubKey)
+        }
     }
-    $manCommit = ([string]$relMan.commitSha).Trim().ToLowerInvariant()
-    if ($manCommit -ne $ExpectedCommitSha.Trim().ToLowerInvariant()) {
-        throw "COMMIT_MISMATCH: release-manifest.json commitSha '$manCommit' != '$ExpectedCommitSha'."
+    if (-not [string]::IsNullOrWhiteSpace($EnvFilePath) -and (Test-Path -LiteralPath $EnvFilePath -PathType Leaf)) {
+        $psi.EnvironmentVariables["SAM_ATT_ENV_PATH"] = $EnvFilePath
+        $rawEnv = [System.IO.File]::ReadAllText($EnvFilePath, [System.Text.Encoding]::UTF8)
+        if ($rawEnv -match '(?m)^\s*NODE_ENV\s*=') {
+            if ($psi.EnvironmentVariables.ContainsKey("NODE_ENV")) {
+                $psi.EnvironmentVariables.Remove("NODE_ENV")
+            }
+        } else {
+            $psi.EnvironmentVariables["NODE_ENV"] = "production"
+        }
     }
-    $provPath = Join-Path $PackageRoot "build-provenance.json"
-    if (-not (Test-Path -LiteralPath $provPath -PathType Leaf)) {
-        throw "PROVENANCE_REQUIRED: Missing build-provenance.json in prebuilt package."
+
+    $proc = New-Object System.Diagnostics.Process
+    $proc.StartInfo = $psi
+    [void]$proc.Start()
+    $stdOutTask = $proc.StandardOutput.ReadToEndAsync()
+    $stdErrTask = $proc.StandardError.ReadToEndAsync()
+    $proc.WaitForExit()
+    return [PSCustomObject]@{
+        ExitCode = $proc.ExitCode
+        StdOut   = $stdOutTask.GetAwaiter().GetResult()
+        StdErr   = $stdErrTask.GetAwaiter().GetResult()
     }
-    $provObj = ([System.IO.File]::ReadAllText($provPath, [System.Text.Encoding]::UTF8).TrimStart([char]0xFEFF)) | ConvertFrom-Json
-    $provCommit = if ($null -ne $provObj.PSObject.Properties["commitSha"]) { ([string]$provObj.commitSha).Trim().ToLowerInvariant() } else { ([string]$provObj.sourceCommitSha).Trim().ToLowerInvariant() }
-    if ($provCommit -ne $ExpectedCommitSha.Trim().ToLowerInvariant()) {
-        throw "PROVENANCE_MISMATCH: build-provenance.json commit '$provCommit' != '$ExpectedCommitSha'."
+}
+
+function ConvertFrom-SamAttLastJsonLine {
+    param([string]$Text)
+    if ([string]::IsNullOrWhiteSpace($Text)) { return $null }
+    $trimmed = $Text.Trim()
+    try {
+        return ($trimmed | ConvertFrom-Json)
+    } catch {}
+    $lines = $trimmed -split "`r?`n"
+    for ($i = $lines.Length - 1; $i -ge 0; $i--) {
+        $ln = $lines[$i].Trim()
+        if ($ln.StartsWith("{") -and $ln.EndsWith("}")) {
+            try {
+                return ($ln | ConvertFrom-Json)
+            } catch {}
+        }
     }
+    return $null
+}
+
+function Resolve-SamAttUpgradeNodeRuntime {
+    param(
+        [string]$ExplicitNodeExe = "",
+        [string]$PackageRoot = ""
+    )
+    if (-not [string]::IsNullOrWhiteSpace($ExplicitNodeExe) -and (Test-Path -LiteralPath $ExplicitNodeExe -PathType Leaf)) {
+        return $ExplicitNodeExe
+    }
+    if (-not [string]::IsNullOrWhiteSpace($PackageRoot)) {
+        $privateCandidate = Join-Path $PackageRoot "Runtime\Node\node.exe"
+        if ((Test-Path -LiteralPath $privateCandidate -PathType Leaf) -and ((Get-Item -LiteralPath $privateCandidate -Force).Length -gt 1048576)) {
+            return $privateCandidate
+        }
+    }
+    if ($null -ne (Get-Command -Name "Resolve-SamAttNodeRuntime" -CommandType Function -ErrorAction SilentlyContinue)) {
+        try {
+            $rtResolved = Resolve-SamAttNodeRuntime
+            if ($null -ne $rtResolved -and (-not [string]::IsNullOrWhiteSpace($rtResolved.NodeExe)) -and (Test-Path -LiteralPath $rtResolved.NodeExe -PathType Leaf)) {
+                return $rtResolved.NodeExe
+            }
+        } catch {}
+    }
+    return ""
+}
+
+function Invoke-SamAttUpgradeVerifyDistAssets {
+    param([Parameter(Mandatory = $true)][string]$PackageRoot)
     $distIndex = Join-Path $PackageRoot "dist\index.html"
     if (-not (Test-Path -LiteralPath $distIndex -PathType Leaf) -or (Get-Item -LiteralPath $distIndex -Force).Length -le 0) {
         throw "PREBUILT_DIST_INDEX_MISSING: Missing or empty dist\index.html."
     }
     $html = [System.IO.File]::ReadAllText($distIndex, [System.Text.Encoding]::UTF8)
     $distDirFull = [System.IO.Path]::GetFullPath((Join-Path $PackageRoot "dist")).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+    $checkedCount = 0
     foreach ($m in [regex]::Matches($html, '(?i)<(?:script|link)\b[^>]*(?:src|href)\s*=\s*(?:"([^"]+)"|''([^'']+)'')[^>]*>')) {
         $rawVal = if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value }
         if ([string]::IsNullOrWhiteSpace($rawVal)) { continue }
@@ -300,16 +562,21 @@ function Invoke-SamAttUpgradeVerifyPrebuiltPackage {
         if (-not $assetFull.StartsWith($distDirFull, [System.StringComparison]::OrdinalIgnoreCase) -or (-not (Test-Path -LiteralPath $assetFull -PathType Leaf))) {
             throw "PREBUILT_DIST_ASSET_MISSING: Missing referenced dist asset '$relA'."
         }
+        $checkedCount++
     }
-    $migDir = Join-Path $PackageRoot "database\migrations"
-    if (-not (Test-Path -LiteralPath $migDir -PathType Container) -or @(Get-ChildItem -LiteralPath $migDir -File | Where-Object { $_.Extension -ieq ".sql" }).Count -eq 0) {
-        throw "PREBUILT_MIGRATIONS_MISSING: Prebuilt package missing database\migrations\*.sql."
+    return [PSCustomObject]@{ Ok = $true; CheckedAssets = $checkedCount }
+}
+
+function Invoke-SamAttUpgradeVerifyFileIntegrity {
+    param([Parameter(Mandatory = $true)][string]$PackageRoot)
+    if ($null -ne (Get-Command -Name "Assert-SamAttFileIntegrityManifestValid" -CommandType Function -ErrorAction SilentlyContinue)) {
+        return (Assert-SamAttFileIntegrityManifestValid -RootDir $PackageRoot)
     }
     $intPath = Join-Path $PackageRoot "file-integrity-manifest.json"
     if (-not (Test-Path -LiteralPath $intPath -PathType Leaf)) {
         throw "INVALID_INTEGRITY_MANIFEST: Missing file-integrity-manifest.json."
     }
-    $intObj = ([System.IO.File]::ReadAllText($intPath, [System.Text.Encoding]::UTF8).TrimStart([char]0xFEFF)) | ConvertFrom-Json
+    $intObj = Read-SamAttJsonFileNoBom -Path $intPath
     if ([int]$intObj.schemaVersion -ne 1 -or [string]$intObj.algorithm -ne "SHA-256" -or $null -eq $intObj.files) {
         throw "INVALID_INTEGRITY_MANIFEST: Invalid file-integrity-manifest.json header."
     }
@@ -336,51 +603,606 @@ function Invoke-SamAttUpgradeVerifyPrebuiltPackage {
             throw "PREBUILT_INTEGRITY_HASH_MISMATCH: SHA-256 mismatch for '$relF'."
         }
     }
-    $isSelfContained = ($null -ne $relMan.PSObject.Properties["selfContained"] -and $relMan.selfContained -eq $true) -or (Test-Path -LiteralPath (Join-Path $PackageRoot "Runtime\Node"))
-    if ($isSelfContained) {
-        $nodeP = Join-Path $PackageRoot "Runtime\Node\node.exe"
-        $rtMP  = Join-Path $PackageRoot "Runtime\Node\runtime-manifest.json"
-        $winP  = Join-Path $PackageRoot "Service\WinSW\SamAttV2Standalone.exe"
-        if ((-not (Test-Path -LiteralPath $nodeP -PathType Leaf)) -or (-not (Test-Path -LiteralPath $rtMP -PathType Leaf)) -or (-not (Test-Path -LiteralPath $winP -PathType Leaf))) {
-            throw "PRIVATE_RUNTIME_MISSING: Missing Runtime\Node\node.exe, runtime-manifest.json, or Service\WinSW\SamAttV2Standalone.exe."
-        }
-        $rtO = ([System.IO.File]::ReadAllText($rtMP, [System.Text.Encoding]::UTF8).TrimStart([char]0xFEFF)) | ConvertFrom-Json
-        $expNode = ([string]$rtO.nodeExeSha256).Trim().ToLowerInvariant()
-        $actNode = (Get-FileHash -LiteralPath $nodeP -Algorithm SHA256).Hash.ToLowerInvariant()
-        if ($expNode -notmatch '^[a-f0-9]{64}$' -or $actNode -ne $expNode) {
-            throw "PRIVATE_RUNTIME_HASH_MISMATCH: Runtime\Node\node.exe SHA-256 mismatch."
-        }
-        $actWin = (Get-FileHash -LiteralPath $winP -Algorithm SHA256).Hash.ToLowerInvariant()
-        $expWin = ""
-        if ($null -ne $rtO.PSObject.Properties["winsw"] -and $null -ne $rtO.winsw -and $null -ne $rtO.winsw.PSObject.Properties["sha256"]) {
-            $expWin = ([string]$rtO.winsw.sha256).Trim().ToLowerInvariant()
-        } elseif ($null -ne $rtO.PSObject.Properties["winswSha256"]) {
-            $expWin = ([string]$rtO.winswSha256).Trim().ToLowerInvariant()
-        }
-        if (-not [string]::IsNullOrWhiteSpace($expWin) -and $actWin -ne $expWin) {
-            throw "PRIVATE_RUNTIME_HASH_MISMATCH: Service\WinSW\SamAttV2Standalone.exe SHA-256 mismatch."
-        }
+    return [PSCustomObject]@{ Ok = $true; VerifiedFileCount = $props.Count }
+}
+
+function Invoke-SamAttUpgradeVerifyPrivateRuntime {
+    param([Parameter(Mandatory = $true)][string]$PackageRoot)
+    if ($null -ne (Get-Command -Name "Assert-SamAttPrivateRuntimeManifestValid" -CommandType Function -ErrorAction SilentlyContinue)) {
+        $rtRes = Assert-SamAttPrivateRuntimeManifestValid -RootDir $PackageRoot
         foreach ($nmPkg in @("dotenv", "express", "mysql2", "tsx")) {
             if (-not (Test-Path -LiteralPath (Join-Path $PackageRoot ("node_modules\" + $nmPkg + "\package.json")) -PathType Leaf)) {
                 throw "PREBUILT_RUNTIME_MODULES_MISSING: Missing node_modules\$nmPkg\package.json."
             }
         }
+        return $rtRes
     }
-    return [PSCustomObject]@{
-        Mode            = if ($isSelfContained) { "VERIFIED_SELF_CONTAINED" } else { "VERIFIED_PREBUILT" }
-        AssertMode      = if ($isSelfContained) { "SELF_CONTAINED" } else { "PREBUILT" }
-        IsPrebuilt      = $true
-        IsSelfContained = $isSelfContained
-        CommitSha       = $manCommit
+    $nodeP = Join-Path $PackageRoot "Runtime\Node\node.exe"
+    $rtMP  = Join-Path $PackageRoot "Runtime\Node\runtime-manifest.json"
+    $winP  = Join-Path $PackageRoot "Service\WinSW\SamAttV2Standalone.exe"
+    if ((-not (Test-Path -LiteralPath $nodeP -PathType Leaf)) -or (-not (Test-Path -LiteralPath $rtMP -PathType Leaf)) -or (-not (Test-Path -LiteralPath $winP -PathType Leaf))) {
+        throw "PRIVATE_RUNTIME_MISSING: Missing Runtime\Node\node.exe, runtime-manifest.json, or Service\WinSW\SamAttV2Standalone.exe."
     }
+    $rtO = Read-SamAttJsonFileNoBom -Path $rtMP
+    $expNode = ([string]$rtO.nodeExeSha256).Trim().ToLowerInvariant()
+    $actNode = (Get-FileHash -LiteralPath $nodeP -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($expNode -notmatch '^[a-f0-9]{64}$' -or $actNode -ne $expNode) {
+        throw "PRIVATE_RUNTIME_HASH_MISMATCH: Runtime\Node\node.exe SHA-256 mismatch."
+    }
+    $actWin = (Get-FileHash -LiteralPath $winP -Algorithm SHA256).Hash.ToLowerInvariant()
+    $expWin = ""
+    if ($null -ne $rtO.PSObject.Properties["winsw"] -and $null -ne $rtO.winsw -and $null -ne $rtO.winsw.PSObject.Properties["sha256"]) {
+        $expWin = ([string]$rtO.winsw.sha256).Trim().ToLowerInvariant()
+    } elseif ($null -ne $rtO.PSObject.Properties["winswSha256"]) {
+        $expWin = ([string]$rtO.winswSha256).Trim().ToLowerInvariant()
+    }
+    if (-not [string]::IsNullOrWhiteSpace($expWin) -and $actWin -ne $expWin) {
+        throw "PRIVATE_RUNTIME_HASH_MISMATCH: Service\WinSW\SamAttV2Standalone.exe SHA-256 mismatch."
+    }
+    foreach ($nmPkg in @("dotenv", "express", "mysql2", "tsx")) {
+        if (-not (Test-Path -LiteralPath (Join-Path $PackageRoot ("node_modules\" + $nmPkg + "\package.json")) -PathType Leaf)) {
+            throw "PREBUILT_RUNTIME_MODULES_MISSING: Missing node_modules\$nmPkg\package.json."
+        }
+    }
+    return [PSCustomObject]@{ Ok = $true; NodeExeSha256 = $actNode; WinswSha256 = $actWin }
+}
+
+function Invoke-SamAttReadOnlyLifecycleLockCheck {
+    param([Parameter(Mandatory = $true)][string]$LockPath)
+    if (-not (Test-Path -LiteralPath $LockPath -PathType Leaf)) {
+        return [ordered]@{
+            ok        = $true
+            status    = "AVAILABLE"
+            lockPath  = $LockPath
+            lockFound = $false
+            detail    = "No active lifecycle.lock present (read-only check)."
+        }
+    }
+    $meta = $null
+    if ($null -ne (Get-Command -Name "Read-LifecycleLockMetadataSafe" -CommandType Function -ErrorAction SilentlyContinue)) {
+        $meta = Read-LifecycleLockMetadataSafe -LockFilePath $LockPath
+    } else {
+        try {
+            $meta = Read-SamAttJsonFileNoBom -Path $LockPath
+        } catch {}
+    }
+    if ($null -eq $meta) {
+        return [ordered]@{
+            ok        = $false
+            status    = "UNREADABLE_LOCK"
+            lockPath  = $LockPath
+            lockFound = $true
+            detail    = "Existing lifecycle.lock could not be parsed cleanly (read-only check; not modified)."
+        }
+    }
+    $ownerAlive = $false
+    if ($null -ne (Get-Command -Name "Test-LockOwnerProcessAlive" -CommandType Function -ErrorAction SilentlyContinue)) {
+        $ownerAlive = Test-LockOwnerProcessAlive -OwnerPid ([int]$meta.ownerPid) -RecordedStartTimeUtc ([string]$meta.ownerStartTimeUtc)
+    } else {
+        try {
+            $pObj = Get-Process -Id ([int]$meta.ownerPid) -ErrorAction SilentlyContinue
+            $ownerAlive = ($null -ne $pObj)
+        } catch {
+            $ownerAlive = $false
+        }
+    }
+    if ($ownerAlive) {
+        return [ordered]@{
+            ok        = $false
+            status    = "LOCKED_BY_ACTIVE_PROCESS"
+            lockPath  = $LockPath
+            lockFound = $true
+            ownerPid  = [int]$meta.ownerPid
+            operation = [string]$meta.operation
+            detail    = ("Active lifecycle lock held by PID {0} (Operation={1})." -f $meta.ownerPid, $meta.operation)
+        }
+    }
+    return [ordered]@{
+        ok        = $true
+        status    = "STALE_LOCK_DETECTED_RECLAIMABLE"
+        lockPath  = $LockPath
+        lockFound = $true
+        ownerPid  = [int]$meta.ownerPid
+        operation = [string]$meta.operation
+        detail    = "Stale lifecycle.lock detected (owner PID not alive); left untouched during read-only check."
+    }
+}
+
+function Invoke-SamAttVerifyAllPreconditions {
+    param(
+        [Parameter(Mandatory = $true)][string]$TempExtractRoot,
+        [switch]$IsDryRun
+    )
+    $checks = [ordered]@{
+        approvedReleasePolicy          = [ordered]@{ ok = $false; status = "NOT_RUN"; detail = "" }
+        releaseIdAndCommitSha          = [ordered]@{ ok = $false; status = "NOT_RUN"; detail = "" }
+        artifactSha256                 = [ordered]@{ ok = $false; status = "NOT_RUN"; detail = "" }
+        archiveStructureAndPathSafety  = [ordered]@{ ok = $false; status = "NOT_RUN"; detail = "" }
+        packageClassification          = [ordered]@{ ok = $false; status = "NOT_RUN"; detail = "" }
+        releaseManifest                = [ordered]@{ ok = $false; status = "NOT_RUN"; detail = "" }
+        buildProvenance                = [ordered]@{ ok = $false; status = "NOT_RUN"; detail = "" }
+        fileIntegrityManifest          = [ordered]@{ ok = $false; status = "NOT_RUN"; detail = "" }
+        distAssets                     = [ordered]@{ ok = $false; status = "NOT_RUN"; detail = "" }
+        privateRuntimeAndWinSW         = [ordered]@{ ok = $false; status = "NOT_RUN"; detail = "" }
+        migrationInventoryAndPreflight = [ordered]@{ ok = $false; status = "NOT_RUN"; detail = "" }
+        lifecycleLockAvailability      = [ordered]@{ ok = $false; status = "NOT_RUN"; detail = "" }
+    }
+
+    $ctx = [ordered]@{
+        approvedEntry            = $null
+        expectedCommit           = ""
+        expectedZipSha           = ""
+        actualZipSha             = ""
+        pkgRoot                  = ""
+        classification           = $null
+        nodeExeResolved          = ""
+        migrationFiles           = @()
+        appliedVersions          = @()
+        currentSchemaVersion     = ""
+        pendingMigrations        = @()
+        checksumMismatches       = @()
+        migration008Status       = "UNKNOWN"
+        databaseBackupRiskStatus = "NOT_EVALUATED"
+        preflightResult          = $null
+        checkOnlyResult          = $null
+        checks                   = $checks
+    }
+
+    # Check 12 (read-only lock check can always run independently)
+    $checks.lifecycleLockAvailability = Invoke-SamAttReadOnlyLifecycleLockCheck -LockPath $LockFilePath
+
+    # Check 1: Approved Release Policy
+    try {
+        if ([string]::IsNullOrWhiteSpace($ApprovedReleasesPath) -or (-not (Test-Path -LiteralPath $ApprovedReleasesPath -PathType Leaf))) {
+            throw "POLICY_MISSING: Approved release policy '$ApprovedReleasesPath' not found."
+        }
+        Assert-SamAttPathNoReparsePointHierarchy -TargetPath $ApprovedReleasesPath -FailureCode "UPGRADE_PATH_UNSAFE"
+        $policyObj = Read-SamAttJsonFileNoBom -Path $ApprovedReleasesPath
+        if ($null -eq $policyObj -or $policyObj.autoUpdate -eq $true) {
+            throw "POLICY_AUTO_UPDATE_FORBIDDEN: approved-releases.json must keep autoUpdate=false."
+        }
+        if ([string]::IsNullOrWhiteSpace($ApprovedReleaseId)) {
+            throw "APPROVED_RELEASE_ID_REQUIRED: Specify -ApprovedReleaseId matching approved-releases.json."
+        }
+        $approvedEntry = @($policyObj.approvedReleases) | Where-Object { ([string]$_.id) -eq $ApprovedReleaseId.Trim() } | Select-Object -First 1
+        if ($null -eq $approvedEntry) {
+            throw "RELEASE_NOT_APPROVED: ReleaseId '$ApprovedReleaseId' is not present in approved-releases.json."
+        }
+        $ctx.approvedEntry = $approvedEntry
+        $checks.approvedReleasePolicy = [ordered]@{
+            ok                = $true
+            status            = "PASS"
+            policyPath        = $ApprovedReleasesPath
+            autoUpdate        = $false
+            approvedReleaseId = $ApprovedReleaseId.Trim()
+            detail            = "Approved release policy valid and autoUpdate=false."
+        }
+    } catch {
+        $checks.approvedReleasePolicy = [ordered]@{ ok = $false; status = "FAIL"; detail = $_.Exception.Message }
+    }
+
+    # Check 2: Release ID, Commit SHA & Installed Host Forward-Only Ancestry
+    if ($checks.approvedReleasePolicy.ok) {
+        try {
+            $expCommit = ([string]$ctx.approvedEntry.commitSha).Trim().ToLowerInvariant()
+            if ($expCommit -notmatch '^[a-f0-9]{40}$') {
+                throw "INVALID_APPROVED_COMMIT: Release '$ApprovedReleaseId' has invalid commitSha '$expCommit'."
+            }
+            if (-not [string]::IsNullOrWhiteSpace($TargetCommit) -and ($TargetCommit.Trim().ToLowerInvariant() -ne $expCommit)) {
+                throw "COMMIT_MISMATCH: Specified -TargetCommit '$TargetCommit' != approved '$expCommit'."
+            }
+            $ctx.expectedCommit = $expCommit
+
+            $ancestryDetail = "No existing installed release-manifest.json or verifier; initial/fresh baseline."
+            $installedManifestPath = Join-Path $AppDir "release-manifest.json"
+            if (
+                (Test-Path -LiteralPath $installedManifestPath -PathType Leaf) -and
+                ($null -ne (Get-Command -Name "Resolve-SamAttTrustedVerifierRuntime" -CommandType Function -ErrorAction SilentlyContinue)) -and
+                ($null -ne (Get-Command -Name "Invoke-SamAttForwardAncestryCheck" -CommandType Function -ErrorAction SilentlyContinue))
+            ) {
+                $hostVerifier = Resolve-SamAttTrustedVerifierRuntime -SamAttRoot $SamAttRoot -DeploymentsDir $DeploymentsDir -PreferWorkerFirst
+                if ($null -ne $hostVerifier) {
+                    $hostNodeExe = Resolve-SamAttUpgradeNodeRuntime -ExplicitNodeExe $NodeExecutablePath
+                    if (-not [string]::IsNullOrWhiteSpace($hostNodeExe)) {
+                        $ancRes = Invoke-SamAttForwardAncestryCheck `
+                            -NodeExe $hostNodeExe `
+                            -VerifierRuntime $hostVerifier `
+                            -ApprovedReleasesPath $ApprovedReleasesPath `
+                            -AppDir $AppDir `
+                            -TargetCommit $expCommit `
+                            -ApprovedReleaseId $ApprovedReleaseId `
+                            -EnvFilePath $EnvFile `
+                            -ProofFilePath $AncestryProofPath `
+                            -LogFilePath $(if ($IsDryRun) { "" } else { $LogFilePath })
+                        $ancestryDetail = ("Forward-only ancestry verified via installed verifier ({0})." -f $ancRes.relation)
+                    }
+                }
+            }
+            $checks.releaseIdAndCommitSha = [ordered]@{
+                ok        = $true
+                status    = "PASS"
+                releaseId = $ApprovedReleaseId.Trim()
+                commitSha = $expCommit
+                detail    = $ancestryDetail
+            }
+        } catch {
+            $checks.releaseIdAndCommitSha = [ordered]@{ ok = $false; status = "FAIL"; detail = $_.Exception.Message }
+        }
+    } else {
+        $checks.releaseIdAndCommitSha = [ordered]@{ ok = $false; status = "BLOCKED"; detail = "Skipped because approvedReleasePolicy failed." }
+    }
+
+    # Check 3: Artifact SHA-256
+    if ($checks.approvedReleasePolicy.ok) {
+        try {
+            if ([string]::IsNullOrWhiteSpace($SourceArchivePath) -or (-not (Test-Path -LiteralPath $SourceArchivePath -PathType Leaf))) {
+                throw "ARTIFACT_ARCHIVE_REQUIRED: Specify -SourceArchivePath pointing to the verified release ZIP package."
+            }
+            Assert-SamAttPathNoReparsePointHierarchy -TargetPath $SourceArchivePath -FailureCode "UPGRADE_PATH_UNSAFE"
+            Assert-SamAttPathNoReparsePointHierarchy -TargetPath $SamAttRoot -FailureCode "UPGRADE_PATH_UNSAFE"
+            $expZipSha = ([string]$ctx.approvedEntry.artifactSha256).Trim().ToLowerInvariant()
+            if ($expZipSha -notmatch '^[a-f0-9]{64}$') {
+                throw "INVALID_ARTIFACT_SHA256: Approved entry '$ApprovedReleaseId' missing valid 64-hex artifactSha256."
+            }
+            $actZipSha = (Get-FileHash -LiteralPath $SourceArchivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actZipSha -ne $expZipSha) {
+                throw "ARTIFACT_SHA256_MISMATCH: Expected archive SHA-256 '$expZipSha', got '$actZipSha'."
+            }
+            $ctx.expectedZipSha = $expZipSha
+            $ctx.actualZipSha = $actZipSha
+            $checks.artifactSha256 = [ordered]@{
+                ok             = $true
+                status         = "PASS"
+                artifactSha256 = $actZipSha
+                detail         = "Archive SHA-256 matches approved-releases.json."
+            }
+        } catch {
+            $checks.artifactSha256 = [ordered]@{ ok = $false; status = "FAIL"; detail = $_.Exception.Message }
+        }
+    } else {
+        $checks.artifactSha256 = [ordered]@{ ok = $false; status = "BLOCKED"; detail = "Skipped because approvedReleasePolicy failed." }
+    }
+
+    # Check 4: Archive structure & ZIP safety + isolated temp extract (OS %TEMP% only)
+    if ($checks.artifactSha256.ok) {
+        try {
+            $zipScan = Assert-SamAttZipEntriesSafe -ZipPath $SourceArchivePath -FailureCode "UPGRADE_ZIP_UNSAFE"
+            New-Item -ItemType Directory -Path $TempExtractRoot -Force | Out-Null
+            $prevProg = $ProgressPreference
+            try {
+                $ProgressPreference = "SilentlyContinue"
+                Expand-Archive -LiteralPath $SourceArchivePath -DestinationPath $TempExtractRoot -Force
+            } finally {
+                $ProgressPreference = $prevProg
+            }
+            $pkgRoot = $TempExtractRoot
+            $topEntries = @(Get-ChildItem -LiteralPath $TempExtractRoot -Force)
+            if ($topEntries.Count -eq 1 -and $topEntries[0].PSIsContainer -and (-not (Test-Path -LiteralPath (Join-Path $TempExtractRoot "package.json") -PathType Leaf))) {
+                $pkgRoot = $topEntries[0].FullName
+            }
+            Assert-SamAttPathNoReparsePointHierarchy -TargetPath $pkgRoot -FailureCode "PACKAGE_VERIFICATION_FAILED"
+            $ctx.pkgRoot = $pkgRoot
+            $checks.archiveStructureAndPathSafety = [ordered]@{
+                ok        = $true
+                status    = "PASS"
+                fileCount = [int]$zipScan.FileCount
+                detail    = "ZIP entries passed traversal, reserved name, and case-collision safety checks."
+            }
+        } catch {
+            $checks.archiveStructureAndPathSafety = [ordered]@{ ok = $false; status = "FAIL"; detail = $_.Exception.Message }
+        }
+    } else {
+        $checks.archiveStructureAndPathSafety = [ordered]@{ ok = $false; status = "BLOCKED"; detail = "Skipped because artifactSha256 failed." }
+    }
+
+    # Checks 5-11 operate on extracted isolated temp package ($ctx.pkgRoot)
+    if ($checks.archiveStructureAndPathSafety.ok) {
+        $pkgRoot = $ctx.pkgRoot
+        $expCommit = $ctx.expectedCommit
+
+        # Check 6: Release Manifest (evaluated before/alongside classification)
+        $relMan = $null
+        try {
+            $relManPath = Join-Path $pkgRoot "release-manifest.json"
+            if (-not (Test-Path -LiteralPath $relManPath -PathType Leaf)) {
+                throw "INVALID_RELEASE_MANIFEST: Missing release-manifest.json in package."
+            }
+            $relMan = Read-SamAttJsonFileNoBom -Path $relManPath
+            $manCommit = ([string]$relMan.commitSha).Trim().ToLowerInvariant()
+            if ($manCommit -ne $expCommit) {
+                throw "COMMIT_MISMATCH: release-manifest.json commitSha '$manCommit' != '$expCommit'."
+            }
+            if ($null -eq $relMan.PSObject.Properties["autoUpdate"] -or ($relMan.autoUpdate -ne $false)) {
+                throw "PREBUILT_AUTO_UPDATE_FORBIDDEN: release-manifest.json must declare autoUpdate=false."
+            }
+            $checks.releaseManifest = [ordered]@{
+                ok            = $true
+                status        = "PASS"
+                version       = [string]$relMan.version
+                commitSha     = $manCommit
+                prebuilt      = [bool]($null -ne $relMan.PSObject.Properties["prebuilt"] -and $relMan.prebuilt -eq $true)
+                selfContained = [bool]($null -ne $relMan.PSObject.Properties["selfContained"] -and $relMan.selfContained -eq $true)
+                autoUpdate    = $false
+                detail        = "release-manifest.json verified."
+            }
+        } catch {
+            $checks.releaseManifest = [ordered]@{ ok = $false; status = "FAIL"; detail = $_.Exception.Message }
+        }
+
+        # Check 7: Build Provenance (internal build-provenance.json + archive-bound sidecar if present)
+        try {
+            $provPath = Join-Path $pkgRoot "build-provenance.json"
+            if (-not (Test-Path -LiteralPath $provPath -PathType Leaf)) {
+                throw "PROVENANCE_REQUIRED: Missing build-provenance.json in package."
+            }
+            $provObj = Read-SamAttJsonFileNoBom -Path $provPath
+            $provCommit = ""
+            if ($null -ne $provObj.PSObject.Properties["commitSha"] -and (-not [string]::IsNullOrWhiteSpace([string]$provObj.commitSha))) {
+                $provCommit = ([string]$provObj.commitSha).Trim().ToLowerInvariant()
+            } elseif ($null -ne $provObj.PSObject.Properties["sourceCommitSha"] -and (-not [string]::IsNullOrWhiteSpace([string]$provObj.sourceCommitSha))) {
+                $provCommit = ([string]$provObj.sourceCommitSha).Trim().ToLowerInvariant()
+            }
+            if ($provCommit -ne $expCommit) {
+                throw "PROVENANCE_MISMATCH: build-provenance.json commit '$provCommit' != '$expCommit'."
+            }
+            $sidecarPath = "$SourceArchivePath.provenance.json"
+            $sidecarChecked = $false
+            if (Test-Path -LiteralPath $sidecarPath -PathType Leaf) {
+                $sideObj = Read-SamAttJsonFileNoBom -Path $sidecarPath
+                $sideZipSha = ""
+                if ($null -ne $sideObj.PSObject.Properties["releasePackageSha256"]) {
+                    $sideZipSha = ([string]$sideObj.releasePackageSha256).Trim().ToLowerInvariant()
+                }
+                if ($sideZipSha -ne $ctx.actualZipSha) {
+                    throw "PROVENANCE_ARCHIVE_HASH_MISMATCH: Archive sidecar releasePackageSha256 '$sideZipSha' != '$($ctx.actualZipSha)'."
+                }
+                $sideCommit = ""
+                if ($null -ne $sideObj.PSObject.Properties["commitSha"]) {
+                    $sideCommit = ([string]$sideObj.commitSha).Trim().ToLowerInvariant()
+                } elseif ($null -ne $sideObj.PSObject.Properties["sourceCommitSha"]) {
+                    $sideCommit = ([string]$sideObj.sourceCommitSha).Trim().ToLowerInvariant()
+                }
+                if (-not [string]::IsNullOrWhiteSpace($sideCommit) -and $sideCommit -ne $expCommit) {
+                    throw "PROVENANCE_MISMATCH: Archive sidecar commitSha '$sideCommit' != '$expCommit'."
+                }
+                $sidecarChecked = $true
+            }
+            $checks.buildProvenance = [ordered]@{
+                ok             = $true
+                status         = "PASS"
+                commitSha      = $provCommit
+                sidecarChecked = $sidecarChecked
+                detail         = if ($sidecarChecked) { "Internal build-provenance.json and archive-bound .provenance.json sidecar verified." } else { "Internal build-provenance.json verified." }
+            }
+        } catch {
+            $checks.buildProvenance = [ordered]@{ ok = $false; status = "FAIL"; detail = $_.Exception.Message }
+        }
+
+        # Check 8: File-Integrity Manifest
+        try {
+            $intRes = Invoke-SamAttUpgradeVerifyFileIntegrity -PackageRoot $pkgRoot
+            $verifiedFilesCount = if ($null -ne $intRes -and $null -ne $intRes.PSObject.Properties["VerifiedFileCount"]) { [int]$intRes.VerifiedFileCount } else { 0 }
+            $checks.fileIntegrityManifest = [ordered]@{
+                ok                = $true
+                status            = "PASS"
+                verifiedFileCount = $verifiedFilesCount
+                detail            = "file-integrity-manifest.json SHA-256 verification passed."
+            }
+        } catch {
+            $checks.fileIntegrityManifest = [ordered]@{ ok = $false; status = "FAIL"; detail = $_.Exception.Message }
+        }
+
+        # Check 9: dist/index.html + Referenced Assets
+        try {
+            $distRes = Invoke-SamAttUpgradeVerifyDistAssets -PackageRoot $pkgRoot
+            $checks.distAssets = [ordered]@{
+                ok            = $true
+                status        = "PASS"
+                checkedAssets = [int]$distRes.CheckedAssets
+                detail        = "dist/index.html and all referenced local assets verified."
+            }
+        } catch {
+            $checks.distAssets = [ordered]@{ ok = $false; status = "FAIL"; detail = $_.Exception.Message }
+        }
+
+        # Check 5: Package Classification
+        $isPrebuiltFlag = ($null -ne $relMan) -and ($null -ne $relMan.PSObject.Properties["prebuilt"]) -and ($relMan.prebuilt -eq $true)
+        $isSelfContainedFlag = (($null -ne $relMan) -and ($null -ne $relMan.PSObject.Properties["selfContained"]) -and ($relMan.selfContained -eq $true)) -or (Test-Path -LiteralPath (Join-Path $pkgRoot "Runtime\Node"))
+        try {
+            if ($null -ne (Get-Command -Name "Resolve-SamAttPackageDeploymentMode" -CommandType Function -ErrorAction SilentlyContinue)) {
+                $cls = Resolve-SamAttPackageDeploymentMode -RootDir $pkgRoot -ExpectedCommitSha $expCommit -FailureCode "PACKAGE_VERIFICATION_FAILED"
+            } elseif ($isPrebuiltFlag) {
+                $cls = [PSCustomObject]@{
+                    Mode            = if ($isSelfContainedFlag) { "VERIFIED_SELF_CONTAINED" } else { "VERIFIED_PREBUILT" }
+                    AssertMode      = if ($isSelfContainedFlag) { "SELF_CONTAINED" } else { "PREBUILT" }
+                    IsPrebuilt      = $true
+                    IsSelfContained = $isSelfContainedFlag
+                    CommitSha       = $expCommit
+                }
+            } elseif ((Test-Path -LiteralPath (Join-Path $pkgRoot "vite.config.ts") -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $pkgRoot "index.html") -PathType Leaf)) {
+                $cls = [PSCustomObject]@{
+                    Mode            = "SOURCE_BUILD"
+                    AssertMode      = "SOURCE"
+                    IsPrebuilt      = $false
+                    IsSelfContained = $false
+                    CommitSha       = $expCommit
+                }
+            } else {
+                throw "REQUIRED_SOURCE_FILE_MISSING: Package lacks vite.config.ts/index.html and release-manifest.json does not declare prebuilt=true."
+            }
+            $ctx.classification = $cls
+            $checks.packageClassification = [ordered]@{
+                ok              = $true
+                status          = "PASS"
+                mode            = [string]$cls.Mode
+                isPrebuilt      = [bool]$cls.IsPrebuilt
+                isSelfContained = [bool]$cls.IsSelfContained
+                detail          = ("Classified as {0}." -f $cls.Mode)
+            }
+        } catch {
+            $checks.packageClassification = [ordered]@{ ok = $false; status = "FAIL"; detail = $_.Exception.Message }
+        }
+
+        # Check 10: Private Runtime & WinSW Manifests
+        try {
+            if ($isSelfContainedFlag) {
+                $rtVerify = Invoke-SamAttUpgradeVerifyPrivateRuntime -PackageRoot $pkgRoot
+                $checks.privateRuntimeAndWinSW = [ordered]@{
+                    ok            = $true
+                    status        = "PASS"
+                    selfContained = $true
+                    nodeExeSha256 = [string]$rtVerify.NodeExeSha256
+                    winswSha256   = [string]$rtVerify.WinswSha256
+                    detail        = "Private Runtime\Node\node.exe, Service\WinSW\SamAttV2Standalone.exe, and production node_modules verified."
+                }
+            } else {
+                $nodeRes = Resolve-SamAttUpgradeNodeRuntime -ExplicitNodeExe $NodeExecutablePath -PackageRoot $pkgRoot
+                if ([string]::IsNullOrWhiteSpace($nodeRes)) {
+                    throw "PRIVATE_RUNTIME_MISSING: Non-self-contained package and no verified host Node.js executable found."
+                }
+                $checks.privateRuntimeAndWinSW = [ordered]@{
+                    ok            = $true
+                    status        = "PASS"
+                    selfContained = $false
+                    hostNodeExe   = $nodeRes
+                    detail        = "Prebuilt/source package verified with resolved host Node.js runtime."
+                }
+            }
+        } catch {
+            $checks.privateRuntimeAndWinSW = [ordered]@{ ok = $false; status = "FAIL"; detail = $_.Exception.Message }
+        }
+
+        # Check 11: Migration Inventory & Read-Only DB Compatibility Preflight
+        try {
+            $migDir = Join-Path $pkgRoot "database\migrations"
+            if (-not (Test-Path -LiteralPath $migDir -PathType Container)) {
+                throw "PREBUILT_MIGRATIONS_MISSING: Package missing database\migrations directory."
+            }
+            $sqlFiles = @(Get-ChildItem -LiteralPath $migDir -File | Where-Object { $_.Extension -ieq ".sql" } | Sort-Object Name)
+            if ($sqlFiles.Count -eq 0) {
+                throw "PREBUILT_MIGRATIONS_MISSING: Package database\migrations contains no .sql files."
+            }
+            $ctx.migrationFiles = @($sqlFiles | ForEach-Object { $_.Name })
+
+            $nodeForPreflight = Resolve-SamAttUpgradeNodeRuntime -ExplicitNodeExe $NodeExecutablePath -PackageRoot $pkgRoot
+            $ctx.nodeExeResolved = $nodeForPreflight
+            $tsxLoaderPath = Join-Path $pkgRoot "node_modules\tsx\dist\loader.mjs"
+            $cliMigrateRel = "backend/src/database/cli-migrate.ts"
+            $cliPreflightRel = "backend/src/database/cli-preflight.ts"
+
+            if (-not (Test-Path -LiteralPath $EnvFile -PathType Leaf)) {
+                throw "CONFIG_ENV_MISSING: Protected environment file '$EnvFile' not found; cannot verify database schema compatibility."
+            }
+            if ([string]::IsNullOrWhiteSpace($nodeForPreflight) -or (-not (Test-Path -LiteralPath $tsxLoaderPath -PathType Leaf))) {
+                throw "DB_PREFLIGHT_RUNTIME_MISSING: Missing Node.js runtime or tsx loader in verified package for read-only DB inspection."
+            }
+            $tsxLoaderUri = (New-Object System.Uri($tsxLoaderPath)).AbsoluteUri
+
+            # Read-only check 1: cli-migrate.ts --check-only
+            $checkOnlyProc = Invoke-SamAttNodeCliWithEnv -NodeExe $nodeForPreflight -Arguments @("--import", $tsxLoaderUri, $cliMigrateRel, "--check-only", ("--migrations-dir=" + $migDir)) -WorkingDirectory $pkgRoot -EnvFilePath $EnvFile
+            $checkOnlyObj = ConvertFrom-SamAttLastJsonLine -Text $checkOnlyProc.StdOut
+            if ($checkOnlyProc.ExitCode -eq 2) {
+                throw ("MIGRATION_CHECKSUM_MISMATCH: Existing applied migration checksum mismatch detected during read-only inspection.")
+            }
+            if ($checkOnlyProc.ExitCode -ne 0 -or $null -eq $checkOnlyObj) {
+                throw ("DB_MIGRATION_INSPECTION_FAILED: Read-only cli-migrate --check-only failed (ExitCode={0}): {1}" -f $checkOnlyProc.ExitCode, ($checkOnlyProc.StdErr.Trim()))
+            }
+
+            # Read-only check 2: cli-preflight.ts --json
+            $preflightProc = Invoke-SamAttNodeCliWithEnv -NodeExe $nodeForPreflight -Arguments @("--import", $tsxLoaderUri, $cliPreflightRel, "--json") -WorkingDirectory $pkgRoot -EnvFilePath $EnvFile
+            $preflightObj = ConvertFrom-SamAttLastJsonLine -Text $preflightProc.StdOut
+            if ($null -eq $preflightObj) {
+                throw ("DB_PREFLIGHT_UNREADABLE: Read-only cli-preflight.ts returned non-JSON output (ExitCode={0}): {1}" -f $preflightProc.ExitCode, ($preflightProc.StdErr.Trim()))
+            }
+            $connFailed = ($null -ne $preflightObj.PSObject.Properties["databaseReachable"] -and $preflightObj.databaseReachable -eq $false)
+            if ($connFailed) {
+                throw "DB_CONNECTIVITY_FAILED: Database is unreachable during read-only preflight."
+            }
+
+            $appliedVers = @()
+            if ($null -ne $checkOnlyObj.PSObject.Properties["appliedVersions"] -and $null -ne $checkOnlyObj.appliedVersions) {
+                $appliedVers = @($checkOnlyObj.appliedVersions | ForEach-Object { [string]$_ })
+            }
+            $pendingList = @()
+            if ($null -ne $checkOnlyObj.PSObject.Properties["pendingFiles"] -and $null -ne $checkOnlyObj.pendingFiles) {
+                $pendingList = @($checkOnlyObj.pendingFiles | ForEach-Object { [string]$_ })
+            }
+            $mismatches = @()
+            if ($null -ne $checkOnlyObj.PSObject.Properties["checksumMismatches"] -and $null -ne $checkOnlyObj.checksumMismatches) {
+                $mismatches = @($checkOnlyObj.checksumMismatches)
+            }
+            if ($mismatches.Count -gt 0) {
+                throw "MIGRATION_CHECKSUM_MISMATCH: $($mismatches.Count) applied migration checksum mismatch(es) detected."
+            }
+
+            $sortedVers = @($appliedVers | Sort-Object)
+            $curSchemaVer = if ($sortedVers.Count -gt 0) { $sortedVers[$sortedVers.Count - 1] } else { "000" }
+            $ctx.appliedVersions = $appliedVers
+            $ctx.currentSchemaVersion = $curSchemaVer
+            $ctx.pendingMigrations = $pendingList
+            $ctx.checksumMismatches = $mismatches
+            $ctx.checkOnlyResult = $checkOnlyObj
+            $ctx.preflightResult = $preflightObj
+
+            $has008InPkg = ($ctx.migrationFiles -contains "008_department_shift_submissions.sql")
+            $is008Pending = ($pendingList -contains "008_department_shift_submissions.sql")
+            $is008Applied = ($appliedVers -contains "008")
+            if (-not $has008InPkg) {
+                $ctx.migration008Status = "NOT_IN_PACKAGE"
+            } elseif ($is008Applied -and (-not $is008Pending)) {
+                $ctx.migration008Status = "ALREADY_APPLIED"
+            } elseif ($is008Pending) {
+                $ctx.migration008Status = if ($ApproveSchemaMigration) { "PENDING_APPROVED" } else { "PENDING_REQUIRES_APPROVAL" }
+            } else {
+                $ctx.migration008Status = "UNKNOWN"
+            }
+
+            # Evaluate backup risk acknowledgement status
+            if ($pendingList.Count -eq 0) {
+                $ctx.databaseBackupRiskStatus = "NOT_REQUIRED_NO_PENDING_MIGRATIONS"
+            } elseif ($DatabaseBackupVerified) {
+                $ctx.databaseBackupRiskStatus = "DATABASE_BACKUP_VERIFIED"
+            } elseif ($AcknowledgeNoDatabaseBackup) {
+                $ctx.databaseBackupRiskStatus = "EXPLICITLY_SKIPPED_ACKNOWLEDGED_BY_OPERATOR"
+            } else {
+                $ctx.databaseBackupRiskStatus = "BACKUP_OR_RISK_ACK_REQUIRED"
+            }
+
+            $unapprovedPending = @()
+            foreach ($pf in $pendingList) {
+                if ($ApprovedMigrations -notcontains $pf) {
+                    $unapprovedPending += $pf
+                }
+            }
+            $approvalReady = ($pendingList.Count -eq 0) -or ($ApproveSchemaMigration -and $unapprovedPending.Count -eq 0 -and ($DatabaseBackupVerified -or $AcknowledgeNoDatabaseBackup))
+
+            $checks.migrationInventoryAndPreflight = [ordered]@{
+                ok                       = $true
+                status                   = if ($pendingList.Count -eq 0) { "PASS_SCHEMA_UP_TO_DATE" } elseif ($approvalReady) { "PASS_PENDING_MIGRATION_APPROVED" } else { "PASS_PENDING_MIGRATION_REQUIRES_APPROVAL" }
+                migrationFilesCount      = $ctx.migrationFiles.Count
+                currentSchemaVersion     = $curSchemaVer
+                appliedVersions          = $appliedVers
+                pendingMigrations        = $pendingList
+                checksumMismatchesCount  = $mismatches.Count
+                migration008Status       = $ctx.migration008Status
+                databaseBackupRiskStatus = $ctx.databaseBackupRiskStatus
+                approvalReadyForLiveRun  = $approvalReady
+                unapprovedPending        = $unapprovedPending
+                detail                   = if ($pendingList.Count -eq 0) { "Database schema ($curSchemaVer) is already up to date; no pending migrations." } else { ("Database schema ($curSchemaVer) has pending migration(s): {0}. DryRun executed zero DDL." -f ($pendingList -join ", ")) }
+            }
+        } catch {
+            $checks.migrationInventoryAndPreflight = [ordered]@{ ok = $false; status = "FAIL"; detail = $_.Exception.Message }
+        }
+    } else {
+        foreach ($blockedName in @("packageClassification", "releaseManifest", "buildProvenance", "fileIntegrityManifest", "distAssets", "privateRuntimeAndWinSW", "migrationInventoryAndPreflight")) {
+            $checks[$blockedName] = [ordered]@{ ok = $false; status = "BLOCKED"; detail = "Skipped because archive extraction/safety check failed." }
+        }
+    }
+
+    return $ctx
 }
 
 [void](Assert-SamAttCoHostedIsolation -CandidatePath $SamAttRoot -ServiceName $ServiceName -HttpsPort $HttpsPort)
-
-if ([string]::IsNullOrWhiteSpace($LogFilePath)) {
-    $stampNow = (Get-Date).ToUniversalTime().ToString("yyyyMMdd_HHmmss")
-    $LogFilePath = Join-Path $LogsRootDir ("production_safe_upgrade_{0}_{1}.log" -f $stampNow, $PID)
-}
 
 if ([string]::IsNullOrWhiteSpace($ApprovedReleasesPath)) {
     $policyCandidates = @(
@@ -396,93 +1218,84 @@ if ([string]::IsNullOrWhiteSpace($ApprovedReleasesPath)) {
     }
 }
 
+# =============================================================================
+# REAL READ-ONLY DRY-RUN MODE (ZERO MUTATIONS TO HOST, WORKER, BOOTSTRAP, DB, LOCK)
+# =============================================================================
 if ($isDryRunMode) {
-    $dryResult = [ordered]@{
-        ok                   = $true
-        dryRun               = $true
-        standaloneSafe       = $true
-        loadedBootstrapPath  = $loadedBootstrapPath
-        samAttRoot           = $SamAttRoot
-        deploymentsDir       = $DeploymentsDir
-        backupRootDir        = $BackupRootDir
-        sourceArchivePath    = $SourceArchivePath
-        approvedReleaseId    = $ApprovedReleaseId
-        approvedReleasesPath = $ApprovedReleasesPath
-        targetCommit         = $TargetCommit
-        preservesProtected   = @("Config\.env", "Certs\server.crt", "Certs\server.key", "Database")
-        message              = "DryRun: Would verify archive SHA-256 against approved-releases.json, acquire host LifecycleLock, verify forward-only ancestry via installed verifier, scan ZIP entries safely, verify prebuilt/self-contained integrity manifest in isolated temp extract, back up & refresh stale cd04898 worker/bootstrap helpers with automatic catch-rollback, and run Stage_Build_Sam_Att.ps1 (Path B) + Deploy_Sam_Att.ps1 -ActivateOnly."
+    $dryTempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("sam_att_dryrun_" + [Guid]::NewGuid().ToString("N").Substring(0, 10))
+    try {
+        $verifyCtx = Invoke-SamAttVerifyAllPreconditions -TempExtractRoot $dryTempRoot -IsDryRun
+        $failedChecks = @()
+        foreach ($k in $verifyCtx.checks.Keys) {
+            if (-not $verifyCtx.checks[$k].ok) {
+                $failedChecks += $k
+            }
+        }
+        $allOk = ($failedChecks.Count -eq 0)
+        $dryResult = [ordered]@{
+            ok                      = $allOk
+            dryRun                  = $true
+            standaloneSafe          = $true
+            readOnlyVerified        = $true
+            allPreconditionsVerified = $allOk
+            failedChecks            = $failedChecks
+            loadedBootstrapPath     = $loadedBootstrapPath
+            samAttRoot              = $SamAttRoot
+            deploymentsDir          = $DeploymentsDir
+            backupRootDir           = $BackupRootDir
+            sourceArchivePath       = $SourceArchivePath
+            approvedReleaseId       = $ApprovedReleaseId
+            approvedReleasesPath    = $ApprovedReleasesPath
+            targetCommit            = if (-not [string]::IsNullOrWhiteSpace($verifyCtx.expectedCommit)) { $verifyCtx.expectedCommit } else { $TargetCommit }
+            packageMode             = if ($null -ne $verifyCtx.classification) { [string]$verifyCtx.classification.Mode } else { "UNVERIFIED" }
+            migrationPlan           = [ordered]@{
+                currentSchemaVersion     = $verifyCtx.currentSchemaVersion
+                pendingMigrations        = $verifyCtx.pendingMigrations
+                migration008Status       = $verifyCtx.migration008Status
+                approvalRequired         = ($verifyCtx.pendingMigrations.Count -gt 0)
+                approvalProvided         = [bool]$ApproveSchemaMigration
+                approvedMigrations       = @($ApprovedMigrations)
+                databaseBackupRiskStatus = $verifyCtx.databaseBackupRiskStatus
+                willExecuteMigration008  = ($verifyCtx.pendingMigrations -contains "008_department_shift_submissions.sql")
+                executedInDryRun         = $false
+            }
+            preservesProtected      = @("Config\.env", "Certs\server.crt", "Certs\server.key", "Database (read-only in DryRun)")
+            checks                  = $verifyCtx.checks
+        }
+        if ($Json) {
+            Write-Output ($dryResult | ConvertTo-Json -Depth 8)
+        } else {
+            if ($allOk) {
+                Write-Host ("[DRY-RUN PASS] All 12 preconditions verified read-only (Mode=$($dryResult.packageMode), Schema=$($verifyCtx.currentSchemaVersion), Pending=$($verifyCtx.pendingMigrations -join ',')).") -ForegroundColor Green
+            } else {
+                Write-Host ("[DRY-RUN FAIL] Preconditions failed: $($failedChecks -join ', ')") -ForegroundColor Red
+                foreach ($fc in $failedChecks) {
+                    Write-Host ("  - {0}: {1}" -f $fc, $verifyCtx.checks[$fc].detail) -ForegroundColor Red
+                }
+            }
+        }
+        if (-not $allOk) {
+            $dryExitCode = 1
+        } else {
+            $dryExitCode = 0
+        }
+    } finally {
+        if (Test-Path -LiteralPath $dryTempRoot) {
+            Remove-Item -LiteralPath $dryTempRoot -Recurse -Force -ErrorAction SilentlyContinue
+        }
     }
-    if ($Json) {
-        Write-Output ($dryResult | ConvertTo-Json -Depth 5)
-    } else {
-        Write-Host ("[DRY-RUN] " + $dryResult.message) -ForegroundColor Yellow
-    }
-    exit 0
+    exit $dryExitCode
 }
 
-if ([string]::IsNullOrWhiteSpace($SourceArchivePath) -or (-not (Test-Path -LiteralPath $SourceArchivePath -PathType Leaf))) {
-    throw "ARTIFACT_ARCHIVE_REQUIRED: Specify -SourceArchivePath pointing to the verified release ZIP package."
-}
-if ([string]::IsNullOrWhiteSpace($ApprovedReleasesPath) -or (-not (Test-Path -LiteralPath $ApprovedReleasesPath -PathType Leaf))) {
-    throw "POLICY_MISSING: Approved release policy '$ApprovedReleasesPath' not found."
-}
-if ([string]::IsNullOrWhiteSpace($ApprovedReleaseId)) {
-    throw "APPROVED_RELEASE_ID_REQUIRED: Specify -ApprovedReleaseId matching approved-releases.json."
-}
-
-Assert-SamAttPathNoReparsePointHierarchy -TargetPath $SourceArchivePath -FailureCode "UPGRADE_PATH_UNSAFE"
-Assert-SamAttPathNoReparsePointHierarchy -TargetPath $ApprovedReleasesPath -FailureCode "UPGRADE_PATH_UNSAFE"
-Assert-SamAttPathNoReparsePointHierarchy -TargetPath $SamAttRoot -FailureCode "UPGRADE_PATH_UNSAFE"
-
-$policyObj = (Get-Content -LiteralPath $ApprovedReleasesPath -Raw -Encoding UTF8) | ConvertFrom-Json
-if ($null -eq $policyObj -or $policyObj.autoUpdate -eq $true) {
-    throw "POLICY_AUTO_UPDATE_FORBIDDEN: approved-releases.json must keep autoUpdate=false."
-}
-$approvedEntry = @($policyObj.approvedReleases) | Where-Object { ([string]$_.id) -eq $ApprovedReleaseId.Trim() } | Select-Object -First 1
-if ($null -eq $approvedEntry) {
-    throw "RELEASE_NOT_APPROVED: ReleaseId '$ApprovedReleaseId' is not present in approved-releases.json."
-}
-$expectedCommit = ([string]$approvedEntry.commitSha).Trim().ToLowerInvariant()
-if ($expectedCommit -notmatch '^[a-f0-9]{40}$') {
-    throw "INVALID_APPROVED_COMMIT: Release '$ApprovedReleaseId' has invalid commitSha '$expectedCommit'."
-}
-if (-not [string]::IsNullOrWhiteSpace($TargetCommit) -and ($TargetCommit.Trim().ToLowerInvariant() -ne $expectedCommit)) {
-    throw "COMMIT_MISMATCH: Specified -TargetCommit '$TargetCommit' != approved '$expectedCommit'."
-}
-$TargetCommit = $expectedCommit
-$expectedZipSha = ([string]$approvedEntry.artifactSha256).Trim().ToLowerInvariant()
-if ($expectedZipSha -notmatch '^[a-f0-9]{64}$') {
-    throw "INVALID_ARTIFACT_SHA256: Approved entry '$ApprovedReleaseId' missing valid 64-hex artifactSha256."
-}
-
-$actualZipSha = (Get-FileHash -LiteralPath $SourceArchivePath -Algorithm SHA256).Hash.ToLowerInvariant()
-if ($actualZipSha -ne $expectedZipSha) {
-    throw "ARTIFACT_SHA256_MISMATCH: Expected archive SHA-256 '$expectedZipSha', got '$actualZipSha'."
-}
-
-# Acquire LifecycleLock strictly from ALREADY-INSTALLED trusted host scripts (never candidate archive)
-$trustedLockModule = ""
-foreach ($lmCand in @(
-    (Join-Path $scriptsDir "LifecycleLock.ps1"),
-    (Join-Path $WorkerDir "scripts\LifecycleLock.ps1"),
-    (Join-Path $AppDir "scripts\LifecycleLock.ps1")
-)) {
-    if (Test-Path -LiteralPath $lmCand -PathType Leaf) {
-        $trustedLockModule = $lmCand
-        break
-    }
+# =============================================================================
+# LIVE EXECUTION MODE
+# =============================================================================
+if ([string]::IsNullOrWhiteSpace($LogFilePath)) {
+    $stampNow = (Get-Date).ToUniversalTime().ToString("yyyyMMdd_HHmmss")
+    $LogFilePath = Join-Path $LogsRootDir ("production_safe_upgrade_{0}_{1}.log" -f $stampNow, $PID)
 }
 if ([string]::IsNullOrWhiteSpace($trustedLockModule)) {
     throw "LIFECYCLE_LOCK_ENGINE_MISSING: Could not locate trusted installed scripts\LifecycleLock.ps1 on host."
-}
-. $trustedLockModule
-
-function Get-OptionalSha256 {
-    param([string]$FilePath)
-    if ([string]::IsNullOrWhiteSpace($FilePath) -or (-not (Test-Path -LiteralPath $FilePath -PathType Leaf))) {
-        return ""
-    }
-    return (Get-FileHash -LiteralPath $FilePath -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 
 $preEnvSha  = Get-OptionalSha256 -FilePath $EnvFile
@@ -491,76 +1304,151 @@ $preKeySha  = Get-OptionalSha256 -FilePath $KeyFile
 
 $lockHandle = Acquire-AtomicLifecycleLock -Path $LockFilePath -Operation "PRODUCTION_SAFE_UPGRADE"
 $tempExtractRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("sam_att_upg_verify_" + [Guid]::NewGuid().ToString("N").Substring(0, 10))
-$workerBackupDst = ""
-$workerMutated   = $false
+$workerSnapshot = $null
+$bootstrapSnapshot = $null
+$workerOrBootstrapMutated = $false
+$updBackupDir = ""
+$migrationExecutedFiles = @()
+$migrationPostVerifyObj = $null
+$migrationSkippedReason = ""
+$scriptExitCode = 0
 
 try {
-    # Pre-extraction forward-only ancestry verification using ALREADY-INSTALLED trusted host verifier (cd04898 trust boundary)
-    $installedManifestPath = Join-Path $AppDir "release-manifest.json"
-    if (
-        (Test-Path -LiteralPath $installedManifestPath -PathType Leaf) -and
-        ($null -ne (Get-Command -Name "Resolve-SamAttTrustedVerifierRuntime" -CommandType Function -ErrorAction SilentlyContinue)) -and
-        ($null -ne (Get-Command -Name "Invoke-SamAttForwardAncestryCheck" -CommandType Function -ErrorAction SilentlyContinue))
-    ) {
-        $hostVerifier = Resolve-SamAttTrustedVerifierRuntime -SamAttRoot $SamAttRoot -DeploymentsDir $DeploymentsDir -PreferWorkerFirst
-        if ($null -ne $hostVerifier) {
-            $hostNodeExe = $NodeExecutablePath
-            if ([string]::IsNullOrWhiteSpace($hostNodeExe) -and ($null -ne (Get-Command -Name "Resolve-SamAttNodeRuntime" -CommandType Function -ErrorAction SilentlyContinue))) {
-                try {
-                    $hostRt = Resolve-SamAttNodeRuntime
-                    $hostNodeExe = $hostRt.NodeExe
-                } catch {}
-            }
-            if (-not [string]::IsNullOrWhiteSpace($hostNodeExe) -and (Test-Path -LiteralPath $hostNodeExe -PathType Leaf)) {
-                Write-SamAttDeployLog -Message "[1/7] Verifying forward-only ancestry against installed host via trusted verifier '$($hostVerifier.RuntimeDir)' BEFORE extracting candidate..." -LogFilePath $LogFilePath -Level "STEP"
-                [void](Invoke-SamAttForwardAncestryCheck `
-                    -NodeExe $hostNodeExe `
-                    -VerifierRuntime $hostVerifier `
-                    -ApprovedReleasesPath $ApprovedReleasesPath `
-                    -AppDir $AppDir `
-                    -TargetCommit $TargetCommit `
-                    -ApprovedReleaseId $ApprovedReleaseId `
-                    -EnvFilePath $EnvFile `
-                    -ProofFilePath $AncestryProofPath `
-                    -LogFilePath $LogFilePath)
-            }
+    Write-SamAttDeployLog -Message "[Step 1-4/9] Verifying policy, release identity, SHA-256, ancestry, ZIP safety, provenance, integrity manifest, private runtime, and read-only DB schema..." -LogFilePath $LogFilePath -Level "STEP"
+    $verifyCtx = Invoke-SamAttVerifyAllPreconditions -TempExtractRoot $tempExtractRoot
+
+    # Checks 1-11 must ALL pass (check 12 is already enforced by our acquired atomic LifecycleLock!)
+    $mandatoryCheckKeys = @(
+        "approvedReleasePolicy",
+        "releaseIdAndCommitSha",
+        "artifactSha256",
+        "archiveStructureAndPathSafety",
+        "releaseManifest",
+        "buildProvenance",
+        "fileIntegrityManifest",
+        "distAssets",
+        "packageClassification",
+        "privateRuntimeAndWinSW",
+        "migrationInventoryAndPreflight"
+    )
+    foreach ($ck in $mandatoryCheckKeys) {
+        if (-not $verifyCtx.checks[$ck].ok) {
+            throw ("PRECONDITION_FAILED[{0}]: {1}" -f $ck, $verifyCtx.checks[$ck].detail)
         }
     }
 
-    Write-SamAttDeployLog -Message "[2/7] Scanning archive ZIP entries safely and extracting verified archive ($actualZipSha) into isolated temp dir '$tempExtractRoot'..." -LogFilePath $LogFilePath -Level "STEP"
-    [void](Assert-SamAttZipEntriesSafe -ZipPath $SourceArchivePath -FailureCode "UPGRADE_ZIP_UNSAFE")
-    New-Item -ItemType Directory -Path $tempExtractRoot -Force | Out-Null
-    $prevProg = $ProgressPreference
-    try {
-        $ProgressPreference = "SilentlyContinue"
-        Expand-Archive -LiteralPath $SourceArchivePath -DestinationPath $tempExtractRoot -Force
-    } finally {
-        $ProgressPreference = $prevProg
+    $TargetCommit = $verifyCtx.expectedCommit
+    $actualZipSha = $verifyCtx.actualZipSha
+    $pkgRoot = $verifyCtx.pkgRoot
+    $pkgClassification = $verifyCtx.classification
+    $nodeExeResolved = $verifyCtx.nodeExeResolved
+    $pendingMigrations = @($verifyCtx.pendingMigrations)
+    $migDir = Join-Path $pkgRoot "database\migrations"
+    $tsxLoaderUri = (New-Object System.Uri((Join-Path $pkgRoot "node_modules\tsx\dist\loader.mjs"))).AbsoluteUri
+
+    Write-SamAttDeployLog -Message ("[Step 1-4/9] Verified Mode={0}, Commit={1}, CurrentSchema={2}, PendingMigrations=[{3}], Migration008Status={4}" -f $pkgClassification.Mode, $TargetCommit, $verifyCtx.currentSchemaVersion, ($pendingMigrations -join ", "), $verifyCtx.migration008Status) -LogFilePath $LogFilePath -Level "INFO"
+
+    # Step 5: Verify Approved Migration Execution Plan (NEVER silently skip or silently run pending migrations)
+    Write-SamAttDeployLog -Message "[Step 5/9] Verifying approved database migration plan & backup risk acknowledgement..." -LogFilePath $LogFilePath -Level "STEP"
+    if ($pendingMigrations.Count -gt 0) {
+        if (-not $ApproveSchemaMigration) {
+            throw ("MIGRATION_APPROVAL_REQUIRED: Pending database migration(s) detected ({0}). Re-run with -ApproveSchemaMigration -ApprovedMigrations '{0}' and explicit -DatabaseBackupVerified or -AcknowledgeNoDatabaseBackup." -f ($pendingMigrations -join ", "))
+        }
+        $unapproved = @()
+        foreach ($pm in $pendingMigrations) {
+            if ($ApprovedMigrations -notcontains $pm) {
+                $unapproved += $pm
+            }
+        }
+        if ($unapproved.Count -gt 0) {
+            throw ("MIGRATION_APPROVAL_MISMATCH: Pending migration(s) [{0}] not included in -ApprovedMigrations [{1}]." -f ($unapproved -join ", "), ($ApprovedMigrations -join ", "))
+        }
+        if ((-not $DatabaseBackupVerified) -and (-not $AcknowledgeNoDatabaseBackup)) {
+            throw ("DATABASE_BACKUP_ACK_REQUIRED: Pending migration(s) [{0}] require either -DatabaseBackupVerified (after verified mysqldump) or explicit operator risk approval -AcknowledgeNoDatabaseBackup." -f ($pendingMigrations -join ", "))
+        }
+        Write-SamAttDeployLog -Message ("[Step 5/9] Approved migration plan verified: Files=[{0}], BackupRiskStatus={1}" -f ($pendingMigrations -join ", "), $verifyCtx.databaseBackupRiskStatus) -LogFilePath $LogFilePath -Level "WARN"
+    } else {
+        $migrationSkippedReason = ("ALREADY_APPLIED_AT_SCHEMA_{0}" -f $verifyCtx.currentSchemaVersion)
+        Write-SamAttDeployLog -Message "[Step 5/9] Database already at schema $($verifyCtx.currentSchemaVersion); no pending migrations to apply." -LogFilePath $LogFilePath -Level "INFO"
     }
 
-    $pkgRoot = $tempExtractRoot
-    $topEntries = @(Get-ChildItem -LiteralPath $tempExtractRoot -Force)
-    if ($topEntries.Count -eq 1 -and $topEntries[0].PSIsContainer -and (-not (Test-Path -LiteralPath (Join-Path $tempExtractRoot "package.json") -PathType Leaf))) {
-        $pkgRoot = $topEntries[0].FullName
-    }
-
-    $pkgClassification = Invoke-SamAttUpgradeVerifyPrebuiltPackage -PackageRoot $pkgRoot -ExpectedCommitSha $TargetCommit
-    Write-SamAttDeployLog -Message "[3/7] Verified package classification & full integrity manifest: Mode=$($pkgClassification.Mode), Prebuilt=$($pkgClassification.IsPrebuilt), SelfContained=$($pkgClassification.IsSelfContained)" -LogFilePath $LogFilePath -Level "INFO"
-
-    Write-SamAttDeployLog -Message "[4/7] Backing up existing worker/bootstrap scripts and refreshing updater helpers from verified package..." -LogFilePath $LogFilePath -Level "STEP"
+    # Capture complete hash-verified snapshots of BOTH Worker AND Bootstrap BEFORE any mutation
     $updBackupStamp = (Get-Date).ToUniversalTime().ToString("yyyyMMddHHmmss")
-    $updBackupDir = Join-Path $BackupRootDir ("updater_scripts_preupgrade_{0}" -f $updBackupStamp)
+    $updBackupDir = Join-Path $BackupRootDir ("updater_scripts_preupgrade_{0}_{1}" -f $updBackupStamp, $PID)
     New-Item -ItemType Directory -Path $updBackupDir -Force | Out-Null
-    if (Test-Path -LiteralPath $WorkerDir -PathType Container) {
-        $workerBackupDst = Join-Path $updBackupDir "worker"
-        Invoke-SamAttRobocopyMirror -SourceDir $WorkerDir -DestDir $workerBackupDst -Mirror -LogFilePath $LogFilePath -FailureCode "WORKER_BACKUP_FAILED"
+    Write-SamAttDeployLog -Message "[Snapshot] Capturing hash-verified pre-upgrade snapshots of BOTH Worker and Bootstrap into '$updBackupDir'..." -LogFilePath $LogFilePath -Level "STEP"
+    $workerSnapshot = New-SamAttDirectoryHashSnapshot `
+        -Label "worker" `
+        -SourceDirectory $WorkerDir `
+        -BackupDirectory (Join-Path $updBackupDir "worker") `
+        -ManifestPath (Join-Path $updBackupDir "worker-manifest.json") `
+        -LogFilePath $LogFilePath
+    $bootstrapSnapshot = New-SamAttDirectoryHashSnapshot `
+        -Label "bootstrap" `
+        -SourceDirectory $BootstrapDir `
+        -BackupDirectory (Join-Path $updBackupDir "bootstrap") `
+        -ManifestPath (Join-Path $updBackupDir "bootstrap-manifest.json") `
+        -LogFilePath $LogFilePath
+    Write-SamAttDeployLog -Message ("[Snapshot] Verified snapshots ready: WorkerFiles={0} (Existed={1}), BootstrapFiles={2} (Existed={3})" -f $workerSnapshot.FileCount, $workerSnapshot.Existed, $bootstrapSnapshot.FileCount, $bootstrapSnapshot.Existed) -LogFilePath $LogFilePath -Level "INFO"
+
+    # Step 6: Execute Approved Migration 008 (ONLY when pending + explicitly approved, NEVER in DryRun)
+    if ($pendingMigrations.Count -gt 0) {
+        if ($AllowTestFaultInjection -and $FaultInjectStage -eq "BeforeMigration") {
+            throw "FAULT_INJECTED_BEFORE_MIGRATION: Simulated failure prior to migration execution."
+        }
+        $approvedCsv = ($pendingMigrations -join ",")
+        Write-SamAttDeployLog -Message "[Step 6/9] Executing approved migration(s) [$approvedCsv] via trusted backend/src/database/cli-migrate.ts (--no-seed)..." -LogFilePath $LogFilePath -Level "STEP"
+        $migExecProc = Invoke-SamAttNodeCliWithEnv `
+            -NodeExe $nodeExeResolved `
+            -Arguments @("--import", $tsxLoaderUri, "backend/src/database/cli-migrate.ts", ("--approved-migrations=" + $approvedCsv), ("--migrations-dir=" + $migDir), "--no-seed", "--json") `
+            -WorkingDirectory $pkgRoot `
+            -EnvFilePath $EnvFile
+        $migExecObj = ConvertFrom-SamAttLastJsonLine -Text $migExecProc.StdOut
+        if ($migExecProc.ExitCode -ne 0 -or $null -eq $migExecObj -or (-not $migExecObj.ok)) {
+            throw ("MIGRATION_EXECUTION_FAILED: Approved migration execution failed (ExitCode={0}): {1} {2}" -f $migExecProc.ExitCode, $migExecProc.StdOut.Trim(), $migExecProc.StdErr.Trim())
+        }
+        $migrationExecutedFiles = @($pendingMigrations)
+        Write-SamAttDeployLog -Message "[Step 6/9] Approved migration(s) executed cleanly: [$approvedCsv]" -LogFilePath $LogFilePath -Level "INFO"
+    } else {
+        Write-SamAttDeployLog -Message "[Step 6/9] Skipping DDL execution (Migration 008 already applied)." -LogFilePath $LogFilePath -Level "INFO"
     }
+
+    # Step 7: Strict Post-Migration Verification (tables, columns, indexes, version 008 + read-only preflight)
+    Write-SamAttDeployLog -Message "[Step 7/9] Verifying expected tables, columns, indexes, migration version 008, and DB preflight..." -LogFilePath $LogFilePath -Level "STEP"
+    $verifySchemaProc = Invoke-SamAttNodeCliWithEnv `
+        -NodeExe $nodeExeResolved `
+        -Arguments @("--import", $tsxLoaderUri, "backend/src/database/cli-migrate.ts", "--verify-schema", ("--migrations-dir=" + $migDir)) `
+        -WorkingDirectory $pkgRoot `
+        -EnvFilePath $EnvFile
+    $migrationPostVerifyObj = ConvertFrom-SamAttLastJsonLine -Text $verifySchemaProc.StdOut
+    if ($verifySchemaProc.ExitCode -ne 0 -or $null -eq $migrationPostVerifyObj -or (-not $migrationPostVerifyObj.ok)) {
+        throw ("POST_MIGRATION_SCHEMA_VERIFY_FAILED: cli-migrate --verify-schema failed (ExitCode={0}): {1} {2}" -f $verifySchemaProc.ExitCode, $verifySchemaProc.StdOut.Trim(), $verifySchemaProc.StdErr.Trim())
+    }
+    $postAppliedVers = @($migrationPostVerifyObj.appliedVersions | ForEach-Object { [string]$_ })
+    if (($verifyCtx.migrationFiles -contains "008_department_shift_submissions.sql") -and ($postAppliedVers -notcontains "008")) {
+        throw "POST_MIGRATION_VERSION_008_MISSING: schema_migrations does not record version 008 after migration verification."
+    }
+    if ($null -ne $migrationPostVerifyObj.schemaVerification.PSObject.Properties["missingIndexes"] -and @($migrationPostVerifyObj.schemaVerification.missingIndexes).Count -gt 0) {
+        throw ("POST_MIGRATION_INDEX_MISSING: Missing expected index(es): {0}" -f (@($migrationPostVerifyObj.schemaVerification.missingIndexes) -join ", "))
+    }
+    $postPreflightProc = Invoke-SamAttNodeCliWithEnv `
+        -NodeExe $nodeExeResolved `
+        -Arguments @("--import", $tsxLoaderUri, "backend/src/database/cli-preflight.ts", "--json") `
+        -WorkingDirectory $pkgRoot `
+        -EnvFilePath $EnvFile
+    $postPreflightObj = ConvertFrom-SamAttLastJsonLine -Text $postPreflightProc.StdOut
+    if ($postPreflightProc.ExitCode -ne 0 -or $null -eq $postPreflightObj -or (-not $postPreflightObj.ok) -or (@($postPreflightObj.pendingMigrations).Count -gt 0)) {
+        throw ("POST_MIGRATION_PREFLIGHT_FAILED: cli-preflight.ts failed after migration (ExitCode={0}): {1}" -f $postPreflightProc.ExitCode, $postPreflightProc.StdOut.Trim())
+    }
+    Write-SamAttDeployLog -Message ("[Step 7/9] Schema verification PASS: AppliedVersions=[{0}], VerifiedTables={1}, VerifiedIndexes={2}, Pending=0" -f ($postAppliedVers -join ","), @($migrationPostVerifyObj.schemaVerification.verifiedTables).Count, @($migrationPostVerifyObj.schemaVerification.verifiedIndexes).Count) -LogFilePath $LogFilePath -Level "INFO"
+
+    # Step 8: Refresh Worker & Bootstrap helpers, Stage (Path B, strict guard intact), ActivateOnly
+    Write-SamAttDeployLog -Message "[Step 8/9] Refreshing Worker & Bootstrap helpers and running Stage_Build_Sam_Att.ps1 (Path B) + Deploy_Sam_Att.ps1 -ActivateOnly..." -LogFilePath $LogFilePath -Level "STEP"
+    $workerOrBootstrapMutated = $true
 
     if (Test-Path -LiteralPath $BootstrapDir -PathType Container) {
         Remove-Item -LiteralPath (Join-Path $BootstrapDir ".bootstrap-stamp.json") -Force -ErrorAction SilentlyContinue
     }
-
-    $workerMutated = $true
     $pkgWorkerDir = $WorkerDir
     $pkgWorkerScriptsDir = Join-Path $pkgWorkerDir "scripts"
     New-Item -ItemType Directory -Path $pkgWorkerDir, $pkgWorkerScriptsDir -Force | Out-Null
@@ -584,17 +1472,8 @@ try {
         Invoke-SamAttRobocopyMirror -SourceDir $pkgRoot -DestDir $workerVerifierDir -Mirror -IncludeApprovedConfigTemplates -LogFilePath $LogFilePath -FailureCode "WORKER_VERIFIER_REFRESH_FAILED"
     }
 
-    $nodeExeResolved = $NodeExecutablePath
-    if ([string]::IsNullOrWhiteSpace($nodeExeResolved)) {
-        $privateCandidate = Join-Path $pkgRoot "Runtime\Node\node.exe"
-        if ((Test-Path -LiteralPath $privateCandidate -PathType Leaf) -and ((Get-Item -LiteralPath $privateCandidate -Force).Length -gt 1048576)) {
-            $nodeExeResolved = $privateCandidate
-        } elseif ($null -ne (Get-Command -Name "Resolve-SamAttNodeRuntime" -CommandType Function -ErrorAction SilentlyContinue)) {
-            $rtResolved = Resolve-SamAttNodeRuntime
-            $nodeExeResolved = $rtResolved.NodeExe
-        } else {
-            throw "PRIVATE_RUNTIME_MISSING: Could not resolve Node.js runtime executable."
-        }
+    if ($AllowTestFaultInjection -and $FaultInjectStage -eq "AfterWorkerBootstrapRefresh") {
+        throw "FAULT_INJECTED_AFTER_WORKER_BOOTSTRAP_REFRESH: Simulated failure after Worker/Bootstrap mutation to verify hash-checked rollback."
     }
 
     $stageScript = Join-Path $pkgRoot "scripts\Stage_Build_Sam_Att.ps1"
@@ -613,12 +1492,15 @@ try {
     if (-not [string]::IsNullOrWhiteSpace($AncestryProofPath)) {
         $stageParams["AncestryProofPath"] = $AncestryProofPath
     }
-    Write-SamAttDeployLog -Message "[5/7] Running verified isolated staging ($($pkgClassification.Mode)) via Stage_Build_Sam_Att.ps1..." -LogFilePath $LogFilePath -Level "STEP"
     & $stageScript @stageParams
     if ($LASTEXITCODE -ne 0 -or (-not (Test-Path -LiteralPath $stageResultPath -PathType Leaf))) {
         throw "UPGRADE_STAGING_FAILED: Stage_Build_Sam_Att.ps1 failed (ExitCode=$LASTEXITCODE)."
     }
-    $stageMeta = (Get-Content -LiteralPath $stageResultPath -Raw -Encoding UTF8) | ConvertFrom-Json
+    $stageMeta = Read-SamAttJsonFileNoBom -Path $stageResultPath
+
+    if ($AllowTestFaultInjection -and $FaultInjectStage -eq "BeforeActivation") {
+        throw "FAULT_INJECTED_BEFORE_ACTIVATION: Simulated failure after staging before activation."
+    }
 
     $deployScript = Join-Path $pkgRoot "scripts\migration\Deploy_Sam_Att.ps1"
     $deployParams = @{
@@ -641,12 +1523,12 @@ try {
     if (-not [string]::IsNullOrWhiteSpace($AncestryProofPath)) {
         $deployParams["AncestryProofPath"] = $AncestryProofPath
     }
-    Write-SamAttDeployLog -Message "[6/7] Activating verified release via Deploy_Sam_Att.ps1 -ActivateOnly (preserving Config\.env and Certs\)..." -LogFilePath $LogFilePath -Level "STEP"
     & $deployScript @deployParams
     if ($LASTEXITCODE -ne 0) {
         throw "UPGRADE_ACTIVATION_FAILED: Deploy_Sam_Att.ps1 failed with exit code $LASTEXITCODE."
     }
 
+    # Step 9: Protected files & final verification
     $postEnvSha  = Get-OptionalSha256 -FilePath $EnvFile
     $postCertSha = Get-OptionalSha256 -FilePath $CertFile
     $postKeySha  = Get-OptionalSha256 -FilePath $KeyFile
@@ -654,36 +1536,101 @@ try {
         throw "PROTECTED_FILES_MUTATED: Config\.env or Certs\ fingerprint changed during upgrade."
     }
 
-    $workerMutated = $false
-    Write-SamAttDeployLog -Message "[7/7] Production upgrade completed and verified cleanly (Commit=$TargetCommit, Mode=$($pkgClassification.Mode))." -LogFilePath $LogFilePath -Level "SUCCESS"
+    $workerOrBootstrapMutated = $false
+    Write-SamAttDeployLog -Message "[Step 9/9] Production upgrade completed and verified cleanly (Commit=$TargetCommit, Mode=$($pkgClassification.Mode))." -LogFilePath $LogFilePath -Level "SUCCESS"
     $finalObj = [ordered]@{
         ok                 = $true
-        packageMode        = $pkgClassification.Mode
+        packageMode        = [string]$pkgClassification.Mode
         approvedReleaseId  = $ApprovedReleaseId
         commitSha          = $TargetCommit
         artifactSha256     = $actualZipSha
         stagedReleaseDir   = [string]$stageMeta.stagedReleaseDir
         updaterBackupDir   = $updBackupDir
         protectedUntouched = $true
+        migrationSummary   = [ordered]@{
+            initialSchemaVersion     = $verifyCtx.currentSchemaVersion
+            executedMigrations       = $migrationExecutedFiles
+            skippedReason            = $migrationSkippedReason
+            databaseBackupRiskStatus = $verifyCtx.databaseBackupRiskStatus
+            verifiedAppliedVersions  = $postAppliedVers
+            verifiedTablesCount      = @($migrationPostVerifyObj.schemaVerification.verifiedTables).Count
+            verifiedIndexesCount     = @($migrationPostVerifyObj.schemaVerification.verifiedIndexes).Count
+        }
+        snapshots          = [ordered]@{
+            workerManifest    = $workerSnapshot.ManifestPath
+            workerFileCount   = $workerSnapshot.FileCount
+            bootstrapManifest = $bootstrapSnapshot.ManifestPath
+            bootstrapFileCount = $bootstrapSnapshot.FileCount
+        }
+        recovery           = $null
         logFilePath        = $LogFilePath
     }
     if ($Json) {
-        Write-Output ($finalObj | ConvertTo-Json -Depth 5)
+        Write-Output ($finalObj | ConvertTo-Json -Depth 8)
     }
 } catch {
-    if ($workerMutated -and (-not [string]::IsNullOrWhiteSpace($workerBackupDst)) -and (Test-Path -LiteralPath $workerBackupDst -PathType Container)) {
-        try {
-            Write-SamAttDeployLog -Message "Upgrade failed; automatically restoring previous worker directory from '$workerBackupDst'..." -LogFilePath $LogFilePath -Level "WARN"
-            Invoke-SamAttRobocopyMirror -SourceDir $workerBackupDst -DestDir $WorkerDir -Mirror -LogFilePath $LogFilePath -FailureCode "WORKER_ROLLBACK_FAILED"
-        } catch {
-            Write-SamAttDeployLog -Message "WARN: Automatic worker backup restoration encountered error: $($_.Exception.Message)" -LogFilePath $LogFilePath -Level "WARN"
+    $primaryError = $_.Exception.Message
+    $recoveryReport = [ordered]@{
+        attempted         = $false
+        ok                = $true
+        allHashesVerified = $true
+        worker            = $null
+        bootstrap         = $null
+        reportPath        = ""
+    }
+    if ($workerOrBootstrapMutated) {
+        $recoveryReport.attempted = $true
+        Write-SamAttDeployLog -Message ("Upgrade failed ({0}); restoring BOTH Worker and Bootstrap snapshots with SHA-256 verification..." -f $primaryError) -LogFilePath $LogFilePath -Level "WARN"
+        if ($null -ne $workerSnapshot) {
+            $recoveryReport.worker = Restore-SamAttDirectoryHashSnapshot -Snapshot $workerSnapshot -LogFilePath $LogFilePath
+        } else {
+            $recoveryReport.worker = [ordered]@{ label = "worker"; ok = $false; errors = @("Worker snapshot was not captured.") }
+        }
+        if ($null -ne $bootstrapSnapshot) {
+            $recoveryReport.bootstrap = Restore-SamAttDirectoryHashSnapshot -Snapshot $bootstrapSnapshot -LogFilePath $LogFilePath
+        } else {
+            $recoveryReport.bootstrap = [ordered]@{ label = "bootstrap"; ok = $false; errors = @("Bootstrap snapshot was not captured.") }
+        }
+        $workerOk = ($null -ne $recoveryReport.worker -and $recoveryReport.worker.ok -eq $true)
+        $bootOk = ($null -ne $recoveryReport.bootstrap -and $recoveryReport.bootstrap.ok -eq $true)
+        $recoveryReport.ok = ($workerOk -and $bootOk)
+        $recoveryReport.allHashesVerified = $recoveryReport.ok
+        if (-not [string]::IsNullOrWhiteSpace($updBackupDir) -and (Test-Path -LiteralPath $updBackupDir -PathType Container)) {
+            $recPath = Join-Path $updBackupDir "recovery-verification-report.json"
+            $recoveryReport.reportPath = $recPath
+            [System.IO.File]::WriteAllText($recPath, (($recoveryReport | ConvertTo-Json -Depth 8) + "`n"), $utf8NoBom)
+        }
+        if ($recoveryReport.ok) {
+            Write-SamAttDeployLog -Message ("[RECOVERY VERIFIED] Both Worker ({0} files) and Bootstrap ({1} files) restored and SHA-256 verified." -f $recoveryReport.worker.verifiedFileCount, $recoveryReport.bootstrap.verifiedFileCount) -LogFilePath $LogFilePath -Level "WARN"
+        } else {
+            Write-SamAttDeployLog -Message ("[RECOVERY_VERIFICATION_FAILED] WorkerOk={0}, BootstrapOk={1}. Report: {2}" -f $workerOk, $bootOk, $recoveryReport.reportPath) -LogFilePath $LogFilePath -Level "ERROR"
         }
     }
-    throw
+    if ($Json) {
+        $errOut = [ordered]@{
+            ok          = $false
+            error       = $primaryError
+            recovery    = $recoveryReport
+            logFilePath = $LogFilePath
+        }
+        Write-Output ($errOut | ConvertTo-Json -Depth 8)
+        $scriptExitCode = 1
+    } else {
+        if ($recoveryReport.attempted -and (-not $recoveryReport.ok)) {
+            throw ("{0} | RECOVERY_VERIFICATION_FAILED: Worker/Bootstrap recovery verification did not fully pass (Report={1})." -f $primaryError, $recoveryReport.reportPath)
+        }
+        throw
+    }
 } finally {
-    Release-AtomicLifecycleLock -Path $LockFilePath -LockHandle $lockHandle
+    # Strict LifecycleLock ownership rule: Release-AtomicLifecycleLock only deletes if $lockHandle.lockId matches
+    if ($null -ne $lockHandle) {
+        Release-AtomicLifecycleLock -Path $LockFilePath -LockHandle $lockHandle
+    }
     if (Test-Path -LiteralPath $tempExtractRoot) {
         Remove-Item -LiteralPath $tempExtractRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
+}
+if ($scriptExitCode -ne 0) {
+    exit $scriptExitCode
 }
 exit 0
