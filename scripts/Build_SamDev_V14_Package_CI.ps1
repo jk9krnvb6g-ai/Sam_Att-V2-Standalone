@@ -79,7 +79,8 @@ $v14Scripts = @(
   "scripts\Migrate.ps1",
   "scripts\Master_Migrate_SamAtt.ps1",
   "scripts\RootResolver.ps1",
-  "scripts\UpdateWorker.ps1"
+  "scripts\UpdateWorker.ps1",
+  "scripts\Upgrade_Production_Safe.ps1"
 )
 
 foreach ($relScript in $v14Scripts) {
@@ -583,8 +584,29 @@ try {
   $zipSha = (Get-FileHash -LiteralPath $selfContainedZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
   [System.IO.File]::WriteAllText(($selfContainedZipPath + ".sha256"), ("$zipSha  $selfContainedZipName`n"), $utf8NoBom)
 
-  # Emit standalone provenance & SBOM copies alongside ZIP in CI release bundle directory
-  Copy-Item -LiteralPath (Join-Path $stageDir "build-provenance.json") -Destination (Join-Path $bundleOutDir "build-provenance.json") -Force
+  # Emit archive-bound provenance sidecars & SBOM copies alongside ZIP in CI release bundle directory
+  # Do NOT overwrite an existing source-package build-provenance.json produced by Build_Verify_Release_CI.ps1
+  $stageProvObj = ([System.IO.File]::ReadAllText((Join-Path $stageDir "build-provenance.json"), $utf8NoBom)) | ConvertFrom-Json
+  $scProvSidecar = [ordered]@{
+    schemaVersion          = 1
+    artifactRole           = "SAMDEV_V14_SELF_CONTAINED_RELEASE"
+    commitSha              = $resolvedCommit
+    sourceCommitSha        = $resolvedCommit
+    packageVersion         = [string]$stageProvObj.packageVersion
+    builtAt                = [string]$stageProvObj.builtAt
+    releasePackageFileName = $selfContainedZipName
+    releasePackageSha256   = $zipSha
+    archiveSha256          = $zipSha
+    prebuilt               = $true
+    selfContained          = $true
+  }
+  $scProvJson = (($scProvSidecar | ConvertTo-Json -Depth 5).Replace("`r`n", "`n").Replace("`r", "`n") + "`n")
+  [System.IO.File]::WriteAllText(($selfContainedZipPath + ".provenance.json"), $scProvJson, $utf8NoBom)
+  [System.IO.File]::WriteAllText((Join-Path $bundleOutDir "build-provenance-selfcontained.json"), $scProvJson, $utf8NoBom)
+  $sharedProvDst = Join-Path $bundleOutDir "build-provenance.json"
+  if (-not (Test-Path -LiteralPath $sharedProvDst -PathType Leaf)) {
+    [System.IO.File]::WriteAllText($sharedProvDst, $scProvJson, $utf8NoBom)
+  }
   Copy-Item -LiteralPath (Join-Path $stageDir "runtime-manifest.json") -Destination (Join-Path $bundleOutDir "runtime-manifest.json") -Force
   Copy-Item -LiteralPath (Join-Path $stageDir "dependency-manifest.json") -Destination (Join-Path $bundleOutDir "dependency-manifest.json") -Force
 
@@ -593,6 +615,21 @@ try {
   $compatPrebuiltPath = Join-Path $bundleOutDir $compatPrebuiltName
   Copy-Item -LiteralPath $selfContainedZipPath -Destination $compatPrebuiltPath -Force
   [System.IO.File]::WriteAllText(($compatPrebuiltPath + ".sha256"), ("$zipSha  $compatPrebuiltName`n"), $utf8NoBom)
+  $compatProvSidecar = [ordered]@{
+    schemaVersion          = 1
+    artifactRole           = "SAMDEV_V14_SELF_CONTAINED_RELEASE"
+    commitSha              = $resolvedCommit
+    sourceCommitSha        = $resolvedCommit
+    packageVersion         = [string]$stageProvObj.packageVersion
+    builtAt                = [string]$stageProvObj.builtAt
+    releasePackageFileName = $compatPrebuiltName
+    releasePackageSha256   = $zipSha
+    archiveSha256          = $zipSha
+    prebuilt               = $true
+    selfContained          = $true
+  }
+  $compatProvJson = (($compatProvSidecar | ConvertTo-Json -Depth 5).Replace("`r`n", "`n").Replace("`r", "`n") + "`n")
+  [System.IO.File]::WriteAllText(($compatPrebuiltPath + ".provenance.json"), $compatProvJson, $utf8NoBom)
 
   # 7. Clean-extract assembled self-contained ZIP and verify SHA-256 integrity, offline private runtime boot, Config templates, Scanner artifacts, and approved policy
   $verifyExtractDir = Join-Path $ciTempRoot "verify_v14_pkg_extract"
@@ -617,6 +654,11 @@ try {
       throw "SAMDEV_V14_EXTRACT_HASH_MISMATCH: '$checkRel' hash mismatch in extracted self-contained ZIP (expected=$expectedHash, actual=$actualHash)."
     }
   }
+  $ciPkgClass = Resolve-SamAttPackageDeploymentMode -RootDir $verifyExtractDir -ExpectedCommitSha $resolvedCommit -FailureCode "SAMDEV_V14_EXTRACT_PREBUILT_CLASSIFICATION_FAILED"
+  if ($ciPkgClass.Mode -ne "VERIFIED_SELF_CONTAINED" -or (-not $ciPkgClass.IsPrebuilt) -or (-not $ciPkgClass.IsSelfContained)) {
+    throw "SAMDEV_V14_EXTRACT_MODE_INVALID: Expected VERIFIED_SELF_CONTAINED from self-contained ZIP, got '$($ciPkgClass.Mode)'."
+  }
+  Assert-SamAttRequiredFilesComplete -RootDir $verifyExtractDir -RequireDist -PackageMode AUTO -FailureCode "SAMDEV_V14_EXTRACT_PREBUILT_INCOMPLETE"
 
   # 8. Offline Private Runtime Smoke Test + Strict Self-Contained Install DryRun (PATH completely scrubbed of system Node.js & WindowsPowerShell!)
   $extractedNodeExe = Join-Path $verifyExtractDir "Runtime\Node\node.exe"

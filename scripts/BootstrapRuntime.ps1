@@ -383,6 +383,409 @@ function Get-SamAttRequiredSourceFiles {
     )
 }
 
+function Get-SamAttRequiredPrebuiltFiles {
+    return @(
+        "package.json",
+        "server.ts",
+        "release-manifest.json",
+        "approved-releases.json",
+        "build-provenance.json",
+        "file-integrity-manifest.json",
+        "dist/index.html",
+        "backend/src/app.ts",
+        "backend/src/server.ts",
+        "backend/src/config/env.ts",
+        "backend/src/config/release.ts",
+        "backend/src/database/adapter.ts",
+        "backend/src/database/cli-preflight.ts",
+        "backend/src/modules/deployment/cli-stage.ts",
+        "backend/src/modules/deployment/isolatedStaging.ts",
+        "backend/src/modules/deployment/releasePolicy.ts"
+    )
+}
+
+function Assert-SamAttDistAssetsComplete {
+    param(
+        [Parameter(Mandatory = $true)][string]$RootDir,
+        [string]$FailureCode = "PREBUILT_DIST_ASSET_MISSING"
+    )
+    $distDir = Join-Path $RootDir "dist"
+    $indexHtml = Join-Path $distDir "index.html"
+    if (-not (Test-Path -LiteralPath $indexHtml -PathType Leaf)) {
+        throw "PREBUILT_DIST_INDEX_MISSING: Missing prebuilt frontend entrypoint 'dist/index.html' in '$RootDir'."
+    }
+    Assert-SamAttPathNoReparsePointHierarchy -TargetPath $indexHtml -FailureCode $FailureCode
+    $indexInfo = Get-Item -LiteralPath $indexHtml -Force
+    if ($indexInfo.Length -le 0) {
+        throw "PREBUILT_DIST_INDEX_MISSING: 'dist/index.html' is empty in '$RootDir'."
+    }
+    $html = [System.IO.File]::ReadAllText($indexHtml, [System.Text.Encoding]::UTF8)
+    if ($html -notmatch '(?i)(<html|<script|<div)') {
+        throw "PREBUILT_DIST_INDEX_MISSING: 'dist/index.html' does not contain valid HTML markup in '$RootDir'."
+    }
+    $canonicalDist = [System.IO.Path]::GetFullPath($distDir).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+    $attrMatches = [regex]::Matches($html, '(?i)<(?:script|link)\b[^>]*(?:src|href)\s*=\s*(?:"([^"]+)"|''([^'']+)'')[^>]*>')
+    $verifiedAssets = New-Object System.Collections.Generic.List[string]
+    foreach ($m in $attrMatches) {
+        $rawVal = if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value }
+        if ([string]::IsNullOrWhiteSpace($rawVal)) { continue }
+        $trimmed = $rawVal.Trim()
+        $lower = $trimmed.ToLowerInvariant()
+        if (
+            $lower.StartsWith("http://") -or
+            $lower.StartsWith("https://") -or
+            $lower.StartsWith("//") -or
+            $lower.StartsWith("data:") -or
+            $lower.StartsWith("blob:") -or
+            $lower.StartsWith("mailto:") -or
+            $trimmed.StartsWith("#")
+        ) {
+            continue
+        }
+        $cleanTarget = ($trimmed -split '[?#]')[0].Trim()
+        if ([string]::IsNullOrWhiteSpace($cleanTarget)) { continue }
+        $rel = $cleanTarget.Replace('\', '/')
+        if ($rel.StartsWith("/Sam_Att/", [System.StringComparison]::OrdinalIgnoreCase)) {
+            $rel = $rel.Substring(9)
+        } elseif ($rel.StartsWith("./")) {
+            $rel = $rel.Substring(2)
+        } elseif ($rel.StartsWith("/")) {
+            $rel = $rel.Substring(1)
+        }
+        if ([string]::IsNullOrWhiteSpace($rel)) { continue }
+        if ($rel -match '^[a-zA-Z]:' -or $rel.Contains("..") -or ($rel.IndexOf([char]0) -ge 0)) {
+            throw "${FailureCode}: Unsafe asset reference '$rawVal' in dist/index.html."
+        }
+        $assetFull = [System.IO.Path]::GetFullPath((Join-Path $distDir ($rel.Replace('/', '\'))))
+        if (-not $assetFull.StartsWith($canonicalDist, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "${FailureCode}: Asset reference '$rawVal' escapes dist directory."
+        }
+        if (-not (Test-Path -LiteralPath $assetFull -PathType Leaf)) {
+            throw "${FailureCode}: dist/index.html references missing asset '$rel' in '$distDir'."
+        }
+        Assert-SamAttPathNoReparsePointHierarchy -TargetPath $assetFull -FailureCode $FailureCode
+        $assetInfo = Get-Item -LiteralPath $assetFull -Force
+        if ($assetInfo.Length -le 0) {
+            throw "${FailureCode}: Referenced dist asset '$rel' is empty."
+        }
+        [void]$verifiedAssets.Add($rel)
+    }
+    return [PSCustomObject]@{
+        Ok             = $true
+        IndexHtmlPath  = $indexHtml
+        VerifiedAssets = @($verifiedAssets)
+    }
+}
+
+function Assert-SamAttFileIntegrityManifestValid {
+    param(
+        [Parameter(Mandatory = $true)][string]$RootDir,
+        [switch]$RequireSelfContainedEntries,
+        [string]$FailureCode = "INVALID_INTEGRITY_MANIFEST"
+    )
+    $manifestPath = Join-Path $RootDir "file-integrity-manifest.json"
+    if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+        throw "${FailureCode}: Missing file-integrity-manifest.json in '$RootDir'."
+    }
+    Assert-SamAttPathNoReparsePointHierarchy -TargetPath $manifestPath -FailureCode $FailureCode
+    $rawText = [System.IO.File]::ReadAllText($manifestPath, [System.Text.Encoding]::UTF8)
+    if ($rawText.Length -gt 0 -and $rawText[0] -eq [char]0xFEFF) {
+        $rawText = $rawText.Substring(1)
+    }
+    $parsed = $null
+    try {
+        $parsed = $rawText | ConvertFrom-Json
+    } catch {
+        throw "${FailureCode}: Malformed file-integrity-manifest.json: $($_.Exception.Message)"
+    }
+    if ($null -eq $parsed -or [int]$parsed.schemaVersion -ne 1 -or [string]$parsed.algorithm -ne "SHA-256" -or $null -eq $parsed.files) {
+        throw "${FailureCode}: file-integrity-manifest.json must specify schemaVersion=1, algorithm='SHA-256', and files map."
+    }
+    $canonicalRoot = [System.IO.Path]::GetFullPath($RootDir).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+    $props = @($parsed.files.PSObject.Properties)
+    if ($props.Count -eq 0) {
+        throw "${FailureCode}: file-integrity-manifest.json contains zero file entries."
+    }
+    if ($null -ne $parsed.PSObject.Properties["fileCount"] -and [int]$parsed.fileCount -ne $props.Count) {
+        throw "${FailureCode}: fileCount ($($parsed.fileCount)) does not match actual entries ($($props.Count))."
+    }
+    $entrySet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+    foreach ($p in $props) {
+        $rel = ([string]$p.Name).Replace('\', '/')
+        $expectedSha = ([string]$p.Value).Trim().ToLowerInvariant()
+        if ([string]::IsNullOrWhiteSpace($rel) -or $rel.StartsWith("/") -or $rel -match '^[a-zA-Z]:' -or $rel.Contains("..") -or ($rel.IndexOf([char]0) -ge 0)) {
+            throw "${FailureCode}: Invalid relative path '$($p.Name)' in file-integrity-manifest.json."
+        }
+        if ($rel -match '(?i)(^|/)\.env(\.production|\.local)?$|\.(pem|key|pfx|p12)$|(^|/)id_rsa$') {
+            throw "UNEXPECTED_FORBIDDEN_FILE_IN_ARTIFACT: Forbidden secret path '$rel' listed in file-integrity-manifest.json."
+        }
+        if ($expectedSha -notmatch '^[a-f0-9]{64}$') {
+            throw "${FailureCode}: Invalid SHA-256 hex digest for '$rel' in file-integrity-manifest.json."
+        }
+        $targetFull = [System.IO.Path]::GetFullPath((Join-Path $RootDir ($rel.Replace('/', '\'))))
+        if (-not $targetFull.StartsWith($canonicalRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "${FailureCode}: Manifest entry '$rel' escapes package root."
+        }
+        if (-not (Test-Path -LiteralPath $targetFull -PathType Leaf)) {
+            throw "PREBUILT_INTEGRITY_HASH_MISMATCH: Listed file '$rel' missing from '$RootDir'."
+        }
+        Assert-SamAttPathNoReparsePointHierarchy -TargetPath $targetFull -FailureCode "PREBUILT_INTEGRITY_HASH_MISMATCH"
+        $actualSha = (Get-FileHash -LiteralPath $targetFull -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actualSha -ne $expectedSha) {
+            throw "PREBUILT_INTEGRITY_HASH_MISMATCH: SHA-256 mismatch for '$rel' (expected $expectedSha, got $actualSha)."
+        }
+        [void]$entrySet.Add($rel)
+    }
+
+    $mandatoryEntries = New-Object System.Collections.Generic.List[string]
+    foreach ($baseEntry in @(
+        "package.json",
+        "server.ts",
+        "release-manifest.json",
+        "approved-releases.json",
+        "build-provenance.json",
+        "dist/index.html",
+        "Config/application.config.example.json",
+        "Config/winsw-sam-att.template.xml"
+    )) {
+        [void]$mandatoryEntries.Add($baseEntry)
+    }
+    if ($RequireSelfContainedEntries) {
+        foreach ($scEntry in @(
+            "Runtime/Node/node.exe",
+            "Runtime/Node/runtime-manifest.json",
+            "Service/WinSW/SamAttV2Standalone.exe",
+            "dependency-manifest.json"
+        )) {
+            [void]$mandatoryEntries.Add($scEntry)
+        }
+    }
+    foreach ($reqEntry in $mandatoryEntries) {
+        if (-not $entrySet.Contains($reqEntry)) {
+            throw "${FailureCode}: file-integrity-manifest.json missing mandatory entry '$reqEntry'."
+        }
+    }
+    return [PSCustomObject]@{
+        Ok        = $true
+        FileCount = $props.Count
+    }
+}
+
+function Assert-SamAttPrivateRuntimeManifestValid {
+    param(
+        [Parameter(Mandatory = $true)][string]$RootDir,
+        [string]$FailureCode = "PRIVATE_RUNTIME_HASH_MISMATCH"
+    )
+    $nodeExePath = Join-Path $RootDir "Runtime\Node\node.exe"
+    $rtManPath   = Join-Path $RootDir "Runtime\Node\runtime-manifest.json"
+    $rootRtPath  = Join-Path $RootDir "runtime-manifest.json"
+    $winswPath   = Join-Path $RootDir "Service\WinSW\SamAttV2Standalone.exe"
+    if ((-not (Test-Path -LiteralPath $nodeExePath -PathType Leaf)) -or (-not (Test-Path -LiteralPath $rtManPath -PathType Leaf)) -or (-not (Test-Path -LiteralPath $winswPath -PathType Leaf))) {
+        throw "PRIVATE_RUNTIME_MISSING: Self-contained package '$RootDir' missing Runtime\Node\node.exe, Runtime\Node\runtime-manifest.json, or Service\WinSW\SamAttV2Standalone.exe."
+    }
+    Assert-SamAttPathNoReparsePointHierarchy -TargetPath $nodeExePath -FailureCode $FailureCode
+    Assert-SamAttPathNoReparsePointHierarchy -TargetPath $rtManPath -FailureCode $FailureCode
+    Assert-SamAttPathNoReparsePointHierarchy -TargetPath $winswPath -FailureCode $FailureCode
+    $rawBytes = [System.IO.File]::ReadAllBytes($rtManPath)
+    if ($rawBytes.Length -ge 3 -and $rawBytes[0] -eq 0xEF -and $rawBytes[1] -eq 0xBB -and $rawBytes[2] -eq 0xBF) {
+        throw "${FailureCode}: UTF-8 BOM forbidden in Runtime\Node\runtime-manifest.json."
+    }
+    $rtObj = ([System.Text.Encoding]::UTF8.GetString($rawBytes)) | ConvertFrom-Json
+    $expectedNodeSha = ""
+    if ($null -ne $rtObj.PSObject.Properties["nodeExeSha256"]) {
+        $expectedNodeSha = ([string]$rtObj.nodeExeSha256).Trim().ToLowerInvariant()
+    } elseif ($null -ne $rtObj.PSObject.Properties["nodeBinarySha256"]) {
+        $expectedNodeSha = ([string]$rtObj.nodeBinarySha256).Trim().ToLowerInvariant()
+    }
+    if ($expectedNodeSha -notmatch '^[a-f0-9]{64}$') {
+        throw "${FailureCode}: runtime-manifest.json missing valid nodeExeSha256."
+    }
+    $actualNodeSha = (Get-FileHash -LiteralPath $nodeExePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actualNodeSha -ne $expectedNodeSha) {
+        throw "${FailureCode}: Runtime\Node\node.exe SHA-256 mismatch (expected $expectedNodeSha, got $actualNodeSha)."
+    }
+    $actualWinswSha = (Get-FileHash -LiteralPath $winswPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $expWinTop = ""
+    if ($null -ne $rtObj.PSObject.Properties["winswSha256"] -and -not [string]::IsNullOrWhiteSpace([string]$rtObj.winswSha256)) {
+        $expWinTop = ([string]$rtObj.winswSha256).Trim().ToLowerInvariant()
+        if ($expWinTop -notmatch '^[a-f0-9]{64}$') {
+            throw "${FailureCode}: runtime-manifest.json winswSha256 is not a valid 64-hex SHA-256 digest."
+        }
+    }
+    $expWinNested = ""
+    if ($null -ne $rtObj.PSObject.Properties["winsw"] -and $null -ne $rtObj.winsw) {
+        if ($null -eq $rtObj.winsw.PSObject.Properties["sha256"] -or [string]::IsNullOrWhiteSpace([string]$rtObj.winsw.sha256)) {
+            throw "${FailureCode}: runtime-manifest.json winsw.sha256 is missing."
+        }
+        $expWinNested = ([string]$rtObj.winsw.sha256).Trim().ToLowerInvariant()
+        if ($expWinNested -notmatch '^[a-f0-9]{64}$') {
+            throw "${FailureCode}: runtime-manifest.json winsw.sha256 is not a valid 64-hex SHA-256 digest."
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($expWinTop) -and -not [string]::IsNullOrWhiteSpace($expWinNested) -and $expWinTop -ne $expWinNested) {
+        throw "${FailureCode}: runtime-manifest.json winswSha256 '$expWinTop' disagrees with winsw.sha256 '$expWinNested'."
+    }
+    $expWinSha = if (-not [string]::IsNullOrWhiteSpace($expWinNested)) { $expWinNested } else { $expWinTop }
+    if (-not [string]::IsNullOrWhiteSpace($expWinSha) -and $actualWinswSha -ne $expWinSha) {
+        throw "${FailureCode}: Service\WinSW\SamAttV2Standalone.exe SHA-256 mismatch (expected $expWinSha, got $actualWinswSha)."
+    }
+    if (Test-Path -LiteralPath $rootRtPath -PathType Leaf) {
+        $rootRtObj = (Get-Content -LiteralPath $rootRtPath -Raw -Encoding UTF8) | ConvertFrom-Json
+        $rootNodeSha = if ($null -ne $rootRtObj.PSObject.Properties["nodeExeSha256"]) { ([string]$rootRtObj.nodeExeSha256).Trim().ToLowerInvariant() } else { "" }
+        if (-not [string]::IsNullOrWhiteSpace($rootNodeSha) -and $rootNodeSha -ne $actualNodeSha) {
+            throw "${FailureCode}: Root runtime-manifest.json nodeExeSha256 '$rootNodeSha' disagrees with actual '$actualNodeSha'."
+        }
+        $rootWinSha = ""
+        if ($null -ne $rootRtObj.PSObject.Properties["winsw"] -and $null -ne $rootRtObj.winsw -and $null -ne $rootRtObj.winsw.PSObject.Properties["sha256"]) {
+            $rootWinSha = ([string]$rootRtObj.winsw.sha256).Trim().ToLowerInvariant()
+        } elseif ($null -ne $rootRtObj.PSObject.Properties["winswSha256"]) {
+            $rootWinSha = ([string]$rootRtObj.winswSha256).Trim().ToLowerInvariant()
+        }
+        if (-not [string]::IsNullOrWhiteSpace($rootWinSha) -and $rootWinSha -ne $actualWinswSha) {
+            throw "${FailureCode}: Root runtime-manifest.json winsw SHA-256 '$rootWinSha' disagrees with actual '$actualWinswSha'."
+        }
+    }
+    return [PSCustomObject]@{
+        Ok            = $true
+        NodeVersion   = [string]$rtObj.nodeVersion
+        NodeArch      = [string]$rtObj.nodeArch
+        NodeExeSha256 = $actualNodeSha
+        WinswSha256   = $actualWinswSha
+    }
+}
+
+function Resolve-SamAttPackageDeploymentMode {
+    param(
+        [Parameter(Mandatory = $true)][string]$RootDir,
+        [string]$ExpectedCommitSha = "",
+        [string]$FailureCode = "REQUIRED_SOURCE_FILE_MISSING"
+    )
+    if ([string]::IsNullOrWhiteSpace($RootDir) -or (-not (Test-Path -LiteralPath $RootDir -PathType Container))) {
+        throw "${FailureCode}: Package root '$RootDir' does not exist."
+    }
+    Assert-SamAttPathNoReparsePointHierarchy -TargetPath $RootDir -FailureCode $FailureCode
+
+    $relManPath = Join-Path $RootDir "release-manifest.json"
+    $relMan = $null
+    if (Test-Path -LiteralPath $relManPath -PathType Leaf) {
+        Assert-SamAttPathNoReparsePointHierarchy -TargetPath $relManPath -FailureCode $FailureCode
+        try {
+            $relText = [System.IO.File]::ReadAllText($relManPath, [System.Text.Encoding]::UTF8)
+            if ($relText.Length -gt 0 -and $relText[0] -eq [char]0xFEFF) {
+                $relText = $relText.Substring(1)
+            }
+            $relMan = $relText | ConvertFrom-Json
+        } catch {
+            throw "INVALID_RELEASE_MANIFEST: Malformed release-manifest.json in '$RootDir': $($_.Exception.Message)"
+        }
+    }
+
+    $hasViteConfig = Test-Path -LiteralPath (Join-Path $RootDir "vite.config.ts") -PathType Leaf
+    $hasRootIndex  = Test-Path -LiteralPath (Join-Path $RootDir "index.html") -PathType Leaf
+    $hasSourceMarkers = ($hasViteConfig -and $hasRootIndex)
+
+    $isPrebuiltDeclared = ($null -ne $relMan) -and ($null -ne $relMan.PSObject.Properties["prebuilt"]) -and ($relMan.prebuilt -eq $true)
+    if ($isPrebuiltDeclared) {
+        if ($null -eq $relMan.PSObject.Properties["autoUpdate"] -or ($relMan.autoUpdate -ne $false)) {
+            throw "PREBUILT_AUTO_UPDATE_FORBIDDEN: Prebuilt release-manifest.json must explicitly declare autoUpdate=false."
+        }
+        $manCommit = if ($null -ne $relMan.PSObject.Properties["commitSha"]) { ([string]$relMan.commitSha).Trim().ToLowerInvariant() } else { "" }
+        if ($manCommit -notmatch '^[a-f0-9]{40}$') {
+            throw "COMMIT_MISMATCH: Prebuilt release-manifest.json missing valid 40-char commitSha."
+        }
+        if (-not [string]::IsNullOrWhiteSpace($ExpectedCommitSha) -and $manCommit -ne $ExpectedCommitSha.Trim().ToLowerInvariant()) {
+            throw "COMMIT_MISMATCH: Prebuilt release-manifest commitSha '$manCommit' != expected '$ExpectedCommitSha'."
+        }
+
+        [void](Assert-SamAttDistAssetsComplete -RootDir $RootDir)
+
+        $hasSelfContained = (
+            ($null -ne $relMan.PSObject.Properties["selfContained"] -and ($relMan.selfContained -eq $true)) -or
+            (Test-Path -LiteralPath (Join-Path $RootDir "Runtime\Node")) -or
+            (Test-Path -LiteralPath (Join-Path $RootDir "Service\WinSW")) -or
+            (Test-Path -LiteralPath (Join-Path $RootDir "dependency-manifest.json"))
+        )
+        [void](Assert-SamAttFileIntegrityManifestValid -RootDir $RootDir -RequireSelfContainedEntries:$hasSelfContained)
+        if ($hasSelfContained) {
+            [void](Assert-SamAttPrivateRuntimeManifestValid -RootDir $RootDir)
+            foreach ($nmPkg in @("dotenv", "express", "mysql2", "tsx")) {
+                $pkgLeaf = Join-Path $RootDir ("node_modules\" + $nmPkg + "\package.json")
+                if (-not (Test-Path -LiteralPath $pkgLeaf -PathType Leaf)) {
+                    throw "PREBUILT_RUNTIME_MODULES_MISSING: Required runtime package '$nmPkg' missing in self-contained node_modules."
+                }
+            }
+        }
+
+        $migDir = Join-Path $RootDir "database\migrations"
+        if (-not (Test-Path -LiteralPath $migDir -PathType Container)) {
+            throw "PREBUILT_MIGRATIONS_MISSING: Prebuilt package '$RootDir' missing database\migrations directory."
+        }
+        Assert-SamAttPathNoReparsePointHierarchy -TargetPath $migDir -FailureCode "PREBUILT_MIGRATIONS_MISSING"
+        $migSqlFiles = @(Get-ChildItem -LiteralPath $migDir -File | Where-Object { $_.Extension -ieq ".sql" })
+        if ($migSqlFiles.Count -eq 0) {
+            throw "PREBUILT_MIGRATIONS_MISSING: Prebuilt package '$RootDir' contains zero .sql files in database\migrations."
+        }
+
+        $modeName = if ($hasSelfContained) { "VERIFIED_SELF_CONTAINED" } else { "VERIFIED_PREBUILT" }
+        $assertMode = if ($hasSelfContained) { "SELF_CONTAINED" } else { "PREBUILT" }
+        return [PSCustomObject]@{
+            Mode            = $modeName
+            AssertMode      = $assertMode
+            IsPrebuilt      = $true
+            IsSelfContained = $hasSelfContained
+            CommitSha       = $manCommit
+            Version         = if ($null -ne $relMan.PSObject.Properties["version"]) { [string]$relMan.version } else { "" }
+        }
+    }
+
+    if (-not $hasSourceMarkers) {
+        throw "${FailureCode}: Missing required source files (vite.config.ts, index.html) in '$RootDir' and release-manifest.json does not declare verified prebuilt metadata."
+    }
+
+    return [PSCustomObject]@{
+        Mode            = "SOURCE_BUILD"
+        AssertMode      = "SOURCE"
+        IsPrebuilt      = $false
+        IsSelfContained = $false
+        CommitSha       = if ($null -ne $relMan -and $null -ne $relMan.PSObject.Properties["commitSha"]) { ([string]$relMan.commitSha).Trim().ToLowerInvariant() } else { "" }
+        Version         = if ($null -ne $relMan -and $null -ne $relMan.PSObject.Properties["version"]) { [string]$relMan.version } else { "" }
+    }
+}
+
+function Test-SamAttPrebuiltBootSmoke {
+    param(
+        [Parameter(Mandatory = $true)][string]$NodeExe,
+        [Parameter(Mandatory = $true)][string]$AppRootDir,
+        [string]$LogFilePath = "",
+        [string]$FailureCode = "PREBUILT_BOOT_SMOKE_FAILED"
+    )
+    $loaderPath = Join-Path $AppRootDir "node_modules\tsx\dist\loader.mjs"
+    if (-not (Test-Path -LiteralPath $loaderPath -PathType Leaf)) {
+        throw "${FailureCode}: Missing tsx loader at '$loaderPath'."
+    }
+    $loaderUri = ConvertTo-SamAttNodeFileUri -Path $loaderPath
+    $appTsPath = Join-Path $AppRootDir "backend\src\app.ts"
+    if (-not (Test-Path -LiteralPath $appTsPath -PathType Leaf)) {
+        throw "${FailureCode}: Missing backend\src\app.ts at '$appTsPath'."
+    }
+    $appTsUri = ConvertTo-SamAttNodeFileUri -Path $appTsPath
+    $smokeCode = "import { createExpressApp } from '" + $appTsUri + "'; const app = createExpressApp({ serveStaticBuild: true }); if (typeof app !== 'function') { process.exit(2); } process.stdout.write('PREBUILT_BOOT_SMOKE_OK');"
+    $snap = Save-SamAttProcessEnvSnapshot -Names @("NODE_ENV", "SAM_ATT_TEST_ISOLATION", "SAM_ATT_DB_ENGINE", "JWT_SECRET", "SAM_ATT_ENV_PATH")
+    try {
+        [System.Environment]::SetEnvironmentVariable("NODE_ENV", "test", "Process")
+        [System.Environment]::SetEnvironmentVariable("SAM_ATT_TEST_ISOLATION", "true", "Process")
+        [System.Environment]::SetEnvironmentVariable("SAM_ATT_DB_ENGINE", "sqlite_sandbox", "Process")
+        [System.Environment]::SetEnvironmentVariable("JWT_SECRET", "smoke_probe_ephemeral_secret_value_32b_ok", "Process")
+        [System.Environment]::SetEnvironmentVariable("SAM_ATT_ENV_PATH", $null, "Process")
+        $res = Invoke-SamAttNativeCommand -Executable $NodeExe -Arguments @("--import", $loaderUri, "--input-type=module", "-e", $smokeCode) -WorkingDirectory $AppRootDir -LogFilePath $LogFilePath -FailureCode $FailureCode
+        if (($res.StdOut -as [string]) -notmatch 'PREBUILT_BOOT_SMOKE_OK') {
+            throw "${FailureCode}: Offline boot smoke check did not emit PREBUILT_BOOT_SMOKE_OK."
+        }
+    } finally {
+        Restore-SamAttProcessEnvSnapshot -Snapshot $snap
+    }
+}
+
 function Assert-SamAttScannerTimeCliIntegrity {
     param(
         [Parameter(Mandatory = $true)][string]$RootDir,
@@ -533,7 +936,9 @@ function Assert-SamAttRequiredFilesComplete {
         [switch]$RequireDist,
         [string]$FailureCode = "REQUIRED_SOURCE_FILE_MISSING",
         [ValidateSet("AUTO", "SCANNER_TIME_CAPABLE", "LEGACY_PRE_SCANNER_TIME", "UNKNOWN_OR_UNTRUSTED")]
-        [string]$ReleaseCapability = "AUTO"
+        [string]$ReleaseCapability = "AUTO",
+        [ValidateSet("AUTO", "SOURCE", "PREBUILT", "SELF_CONTAINED")]
+        [string]$PackageMode = "AUTO"
     )
     if ($ReleaseCapability -eq "UNKNOWN_OR_UNTRUSTED") {
         throw "ROLLBACK_RELEASE_CAPABILITY_UNTRUSTED: Cannot verify files for UNKNOWN_OR_UNTRUSTED release in '$RootDir'."
@@ -541,14 +946,59 @@ function Assert-SamAttRequiredFilesComplete {
     if (-not (Test-Path -LiteralPath $RootDir)) {
         throw "${FailureCode}: Target root '$RootDir' does not exist."
     }
+
+    $effectivePackageMode = $PackageMode
+    if ($effectivePackageMode -eq "AUTO") {
+        $relManCandidate = Join-Path $RootDir "release-manifest.json"
+        if (Test-Path -LiteralPath $relManCandidate -PathType Leaf) {
+            try {
+                $relRaw = [System.IO.File]::ReadAllText($relManCandidate, [System.Text.Encoding]::UTF8)
+                if ($relRaw.Length -gt 0 -and $relRaw[0] -eq [char]0xFEFF) {
+                    $relRaw = $relRaw.Substring(1)
+                }
+                $relObj = $relRaw | ConvertFrom-Json
+                if ($null -ne $relObj -and $null -ne $relObj.PSObject.Properties["prebuilt"] -and ($relObj.prebuilt -eq $true)) {
+                    $hasScDirs = (
+                        ($null -ne $relObj.PSObject.Properties["selfContained"] -and ($relObj.selfContained -eq $true)) -or
+                        (Test-Path -LiteralPath (Join-Path $RootDir "Runtime\Node")) -or
+                        (Test-Path -LiteralPath (Join-Path $RootDir "Service\WinSW"))
+                    )
+                    $effectivePackageMode = if ($hasScDirs) { "SELF_CONTAINED" } else { "PREBUILT" }
+                }
+            } catch {
+                $effectivePackageMode = "SOURCE"
+            }
+        }
+        if ($effectivePackageMode -eq "AUTO") {
+            $effectivePackageMode = "SOURCE"
+        }
+    }
+
     $required = New-Object System.Collections.Generic.List[string]
-    foreach ($item in (Get-SamAttRequiredSourceFiles)) {
-        [void]$required.Add($item)
+    if ($effectivePackageMode -eq "PREBUILT" -or $effectivePackageMode -eq "SELF_CONTAINED") {
+        foreach ($item in (Get-SamAttRequiredPrebuiltFiles)) {
+            [void]$required.Add($item)
+        }
+        if ($effectivePackageMode -eq "SELF_CONTAINED") {
+            foreach ($scItem in @(
+                "Runtime/Node/node.exe",
+                "Runtime/Node/runtime-manifest.json",
+                "Service/WinSW/SamAttV2Standalone.exe",
+                "dependency-manifest.json"
+            )) {
+                [void]$required.Add($scItem)
+            }
+        }
+    } else {
+        foreach ($item in (Get-SamAttRequiredSourceFiles)) {
+            [void]$required.Add($item)
+        }
+        if ($RequireDist) {
+            [void]$required.Add("dist/index.html")
+            [void]$required.Add("release-manifest.json")
+        }
     }
-    if ($RequireDist) {
-        [void]$required.Add("dist/index.html")
-        [void]$required.Add("release-manifest.json")
-    }
+
     if (Test-Path -LiteralPath (Join-Path $RootDir "ScannerReader") -PathType Container) {
         if ($ReleaseCapability -eq "LEGACY_PRE_SCANNER_TIME") {
             foreach ($legacyScannerFile in @(
@@ -583,6 +1033,13 @@ function Assert-SamAttRequiredFilesComplete {
     }
     if ($missing.Count -gt 0) {
         throw "${FailureCode}: Missing required file(s) in '$RootDir': $($missing -join ', ')"
+    }
+
+    if ($effectivePackageMode -eq "PREBUILT" -or $effectivePackageMode -eq "SELF_CONTAINED") {
+        [void](Assert-SamAttDistAssetsComplete -RootDir $RootDir -FailureCode $FailureCode)
+        if ($effectivePackageMode -eq "SELF_CONTAINED") {
+            [void](Assert-SamAttPrivateRuntimeManifestValid -RootDir $RootDir -FailureCode $FailureCode)
+        }
     }
 
     Assert-SamAttScannerTimeCliIntegrity -RootDir $RootDir -FailureCode $FailureCode -ReleaseCapability $ReleaseCapability
@@ -2819,6 +3276,7 @@ function Test-SamAttPowerShellParameterContracts {
         "scripts\Stage_Build_Sam_Att.ps1",
         "scripts\UpdateWorker.ps1",
         "scripts\Register_UpdateWorker.ps1",
+        "scripts\Upgrade_Production_Safe.ps1",
         "scripts\Build_SamDev_V14_Package_CI.ps1",
         "scripts\Test_Windows_Upgrade_CI.ps1",
         "scripts\Build_Verify_Release_CI.ps1",

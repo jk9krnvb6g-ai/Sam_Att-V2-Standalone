@@ -35,6 +35,20 @@ export interface StagedFileDigest {
   sizeBytes: number;
 }
 
+export type PackageDeploymentMode =
+  | 'SOURCE_BUILD'
+  | 'VERIFIED_PREBUILT'
+  | 'VERIFIED_SELF_CONTAINED';
+
+export interface PackageModeClassification {
+  mode: PackageDeploymentMode;
+  prebuilt: boolean;
+  selfContained: boolean;
+  hasSourceMarkers: boolean;
+  commitSha: string | null;
+  version: string | null;
+}
+
 export interface StagedVerificationRecord {
   schemaVersion: 1;
   releaseId: string;
@@ -50,6 +64,10 @@ export interface StagedVerificationRecord {
   activeAppHasGit: boolean;
   dbPreflightPassed: boolean;
   minSchemaVersion: string;
+  packageMode?: PackageDeploymentMode;
+  prebuiltVerified?: boolean;
+  selfContained?: boolean;
+  fileIntegrityManifestVerified?: boolean;
   metadataVerificationMode?: 'MODERN_AUTHORITATIVE' | 'LEGACY_COMPATIBILITY_AUTHORIZED';
   provenanceVerified?: boolean;
   scannerManifestVerified?: boolean;
@@ -69,6 +87,7 @@ export interface StageReleaseInput {
   verifiedSourceCommitSha?: string;
   buildIdentity?: { username?: string; userSid?: string | null };
   runBuildSteps?: (stagedAppDir: string) => Promise<void> | void;
+  requireFrontendBuildMarkers?: boolean;
   runCandidateDbPreflight?: (stagedAppDir: string, minSchemaVersion: string) => Promise<{
     ok: boolean;
     pendingMigrations: string[];
@@ -315,6 +334,709 @@ export const DEFAULT_EXCLUDED_STAGE_TOP_DIRS = [
   'Tools',
   'tests',
 ] as const;
+
+export const PREBUILT_EXCLUDED_STAGE_TOP_DIRS = [
+  '.git',
+  '.github',
+  'Config',
+  'Certs',
+  'Logs',
+  'Tools',
+  'tests',
+] as const;
+
+export const REQUIRED_PREBUILT_BASE_FILES = [
+  'package.json',
+  'server.ts',
+  'release-manifest.json',
+  'approved-releases.json',
+  'build-provenance.json',
+  'file-integrity-manifest.json',
+  'dist/index.html',
+  'backend/src/app.ts',
+  'backend/src/server.ts',
+  'backend/src/config/env.ts',
+  'backend/src/config/release.ts',
+  'backend/src/database/adapter.ts',
+  'backend/src/database/cli-preflight.ts',
+  'backend/src/modules/deployment/cli-stage.ts',
+  'backend/src/modules/deployment/isolatedStaging.ts',
+  'backend/src/modules/deployment/releasePolicy.ts',
+  'Config/application.config.example.json',
+  'Config/winsw-sam-att.template.xml',
+] as const;
+
+export const REQUIRED_SELF_CONTAINED_FILES = [
+  'Runtime/Node/node.exe',
+  'Runtime/Node/runtime-manifest.json',
+  'Service/WinSW/SamAttV2Standalone.exe',
+  'dependency-manifest.json',
+] as const;
+
+export const REQUIRED_PREBUILT_RUNTIME_MODULES = [
+  'dotenv',
+  'express',
+  'mysql2',
+  'tsx',
+] as const;
+
+export function extractLocalDistAssetRefs(distIndexHtml: string): string[] {
+  const html = String(distIndexHtml || '');
+  const refs = new Set<string>();
+  const attrRe = /<(?:script|link)\b[^>]*(?:src|href)\s*=\s*(?:"([^"]+)"|'([^']+)')[^>]*>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = attrRe.exec(html)) !== null) {
+    const rawVal = String(match[1] ?? match[2] ?? '').trim();
+    if (!rawVal) continue;
+    const lower = rawVal.toLowerCase();
+    if (
+      lower.startsWith('http://') ||
+      lower.startsWith('https://') ||
+      lower.startsWith('//') ||
+      lower.startsWith('data:') ||
+      lower.startsWith('blob:') ||
+      lower.startsWith('mailto:') ||
+      rawVal.startsWith('#')
+    ) {
+      continue;
+    }
+    const cleanTarget = rawVal.split('#')[0].split('?')[0].trim();
+    if (!cleanTarget) continue;
+    let rel = cleanTarget.replace(/\\/g, '/');
+    if (rel.startsWith('/Sam_Att/')) {
+      rel = rel.slice('/Sam_Att/'.length);
+    } else if (rel.startsWith('./')) {
+      rel = rel.slice(2);
+    } else if (rel.startsWith('/')) {
+      rel = rel.slice(1);
+    }
+    if (!rel) continue;
+    if (
+      rel.includes('\0') ||
+      rel.split('/').some((seg) => seg === '..' || seg === '.') ||
+      /^[a-zA-Z]:/.test(rel)
+    ) {
+      throw makeError(
+        'PREBUILT_DIST_ASSET_MISSING',
+        `PREBUILT_DIST_ASSET_MISSING: Unsafe local asset reference '${rawVal}' in dist/index.html`,
+        422
+      );
+    }
+    refs.add(rel);
+  }
+  return Array.from(refs).sort();
+}
+
+export function assertDistBundleComplete(rootDir: string): {
+  indexHtmlPath: string;
+  verifiedAssets: string[];
+} {
+  const resolvedRoot = path.resolve(rootDir);
+  const distDir = assertPathConfinedInside(
+    resolvedRoot,
+    path.join(resolvedRoot, 'dist'),
+    'PREBUILT_DIST_INDEX_MISSING'
+  );
+  const indexHtmlPath = assertPathConfinedInside(
+    distDir,
+    path.join(distDir, 'index.html'),
+    'PREBUILT_DIST_INDEX_MISSING'
+  );
+  if (!fs.existsSync(indexHtmlPath)) {
+    throw makeError(
+      'PREBUILT_DIST_INDEX_MISSING',
+      `PREBUILT_DIST_INDEX_MISSING: Missing prebuilt frontend entrypoint 'dist/index.html' in '${rootDir}'`,
+      422
+    );
+  }
+  assertNoReparsePoint(distDir, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+  assertNoReparsePoint(indexHtmlPath, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+  const st = fs.lstatSync(indexHtmlPath);
+  if (!st.isFile() || st.size <= 0) {
+    throw makeError(
+      'PREBUILT_DIST_INDEX_MISSING',
+      `PREBUILT_DIST_INDEX_MISSING: 'dist/index.html' is empty or not a regular file in '${rootDir}'`,
+      422
+    );
+  }
+  const html = fs.readFileSync(indexHtmlPath, 'utf8');
+  if (!/(<html|<script|<div)/i.test(html)) {
+    throw makeError(
+      'PREBUILT_DIST_INDEX_MISSING',
+      `PREBUILT_DIST_INDEX_MISSING: 'dist/index.html' does not appear to be valid HTML in '${rootDir}'`,
+      422
+    );
+  }
+  const assetRefs = extractLocalDistAssetRefs(html);
+  for (const assetRel of assetRefs) {
+    const assetPath = assertPathConfinedInside(
+      distDir,
+      path.join(distDir, ...assetRel.split('/')),
+      'PREBUILT_DIST_ASSET_MISSING'
+    );
+    if (!fs.existsSync(assetPath)) {
+      throw makeError(
+        'PREBUILT_DIST_ASSET_MISSING',
+        `PREBUILT_DIST_ASSET_MISSING: dist/index.html references missing asset '${assetRel}'`,
+        422
+      );
+    }
+    assertNoReparsePoint(assetPath, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+    const assetSt = fs.lstatSync(assetPath);
+    if (!assetSt.isFile() || assetSt.size <= 0) {
+      throw makeError(
+        'PREBUILT_DIST_ASSET_MISSING',
+        `PREBUILT_DIST_ASSET_MISSING: Referenced dist asset '${assetRel}' is empty or not a regular file`,
+        422
+      );
+    }
+  }
+  return { indexHtmlPath, verifiedAssets: assetRefs };
+}
+
+export function verifyFileIntegrityManifest(
+  rootDir: string,
+  options?: { requireSelfContainedEntries?: boolean }
+): { fileCount: number; verifiedPaths: string[] } {
+  const resolvedRoot = path.resolve(rootDir);
+  const manifestPath = assertPathConfinedInside(
+    resolvedRoot,
+    path.join(resolvedRoot, 'file-integrity-manifest.json'),
+    'INVALID_INTEGRITY_MANIFEST'
+  );
+  if (!fs.existsSync(manifestPath)) {
+    throw makeError(
+      'INVALID_INTEGRITY_MANIFEST',
+      `INVALID_INTEGRITY_MANIFEST: Missing file-integrity-manifest.json in '${rootDir}'`,
+      422
+    );
+  }
+  assertNoReparsePoint(manifestPath, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+  let parsed: Record<string, unknown>;
+  try {
+    const raw = fs.readFileSync(manifestPath, 'utf8').replace(/^\uFEFF/, '');
+    const obj = JSON.parse(raw);
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+      throw new Error('Root must be JSON object');
+    }
+    parsed = obj as Record<string, unknown>;
+  } catch (err: unknown) {
+    throw makeError(
+      'INVALID_INTEGRITY_MANIFEST',
+      `INVALID_INTEGRITY_MANIFEST: Malformed file-integrity-manifest.json (${err instanceof Error ? err.message : String(err)})`,
+      422
+    );
+  }
+  if (parsed.schemaVersion !== 1 || parsed.algorithm !== 'SHA-256') {
+    throw makeError(
+      'INVALID_INTEGRITY_MANIFEST',
+      'INVALID_INTEGRITY_MANIFEST: file-integrity-manifest.json must declare schemaVersion=1 and algorithm="SHA-256"',
+      422
+    );
+  }
+  const filesObj = parsed.files;
+  if (!filesObj || typeof filesObj !== 'object' || Array.isArray(filesObj)) {
+    throw makeError(
+      'INVALID_INTEGRITY_MANIFEST',
+      'INVALID_INTEGRITY_MANIFEST: file-integrity-manifest.json "files" must be a non-empty object',
+      422
+    );
+  }
+  const entries = Object.entries(filesObj as Record<string, unknown>);
+  if (entries.length === 0) {
+    throw makeError(
+      'INVALID_INTEGRITY_MANIFEST',
+      'INVALID_INTEGRITY_MANIFEST: file-integrity-manifest.json contains zero file entries',
+      422
+    );
+  }
+  if (typeof parsed.fileCount === 'number' && parsed.fileCount !== entries.length) {
+    throw makeError(
+      'INVALID_INTEGRITY_MANIFEST',
+      `INVALID_INTEGRITY_MANIFEST: fileCount (${parsed.fileCount}) does not match files entry count (${entries.length})`,
+      422
+    );
+  }
+
+  const entryMap = new Map<string, string>();
+  for (const [rawRel, rawHash] of entries) {
+    const cleanRel = String(rawRel || '').replace(/\\/g, '/');
+    if (
+      !cleanRel ||
+      cleanRel.includes('\0') ||
+      cleanRel.startsWith('/') ||
+      /^[a-zA-Z]:/.test(cleanRel) ||
+      cleanRel.split('/').some((seg) => seg === '..' || seg === '.')
+    ) {
+      throw makeError(
+        'INVALID_INTEGRITY_MANIFEST',
+        `INVALID_INTEGRITY_MANIFEST: Invalid path '${rawRel}' in file-integrity-manifest.json`,
+        422
+      );
+    }
+    if (FORBIDDEN_ARTIFACT_FILE_PATTERNS.some((re) => re.test(cleanRel))) {
+      throw makeError(
+        'UNEXPECTED_FORBIDDEN_FILE_IN_ARTIFACT',
+        `UNEXPECTED_FORBIDDEN_FILE_IN_ARTIFACT: Forbidden secret path '${cleanRel}' listed in file-integrity-manifest.json`,
+        422
+      );
+    }
+    const expectedHash = typeof rawHash === 'string' ? rawHash.trim().toLowerCase() : '';
+    if (!SHA256_64_HEX_RE.test(expectedHash)) {
+      throw makeError(
+        'INVALID_INTEGRITY_MANIFEST',
+        `INVALID_INTEGRITY_MANIFEST: Invalid SHA-256 digest for '${cleanRel}' in file-integrity-manifest.json`,
+        422
+      );
+    }
+    const fullTarget = assertPathConfinedInside(
+      resolvedRoot,
+      path.join(resolvedRoot, ...cleanRel.split('/')),
+      'INVALID_INTEGRITY_MANIFEST'
+    );
+    if (!fs.existsSync(fullTarget)) {
+      throw makeError(
+        'PREBUILT_INTEGRITY_HASH_MISMATCH',
+        `PREBUILT_INTEGRITY_HASH_MISMATCH: Listed file '${cleanRel}' is missing from '${rootDir}'`,
+        403
+      );
+    }
+    const actualHash = computeFileSha256(fullTarget);
+    if (actualHash !== expectedHash) {
+      throw makeError(
+        'PREBUILT_INTEGRITY_HASH_MISMATCH',
+        `PREBUILT_INTEGRITY_HASH_MISMATCH: SHA-256 mismatch for '${cleanRel}' (expected ${expectedHash}, got ${actualHash})`,
+        403
+      );
+    }
+    entryMap.set(cleanRel, expectedHash);
+  }
+
+  const mandatoryEntries = [
+    'package.json',
+    'server.ts',
+    'release-manifest.json',
+    'approved-releases.json',
+    'build-provenance.json',
+    'dist/index.html',
+    'Config/application.config.example.json',
+    'Config/winsw-sam-att.template.xml',
+  ];
+  if (options?.requireSelfContainedEntries) {
+    mandatoryEntries.push(
+      'Runtime/Node/node.exe',
+      'Runtime/Node/runtime-manifest.json',
+      'Service/WinSW/SamAttV2Standalone.exe',
+      'dependency-manifest.json'
+    );
+  }
+  const missingManifestEntries = mandatoryEntries.filter((rel) => !entryMap.has(rel));
+  if (missingManifestEntries.length > 0) {
+    throw makeError(
+      'INVALID_INTEGRITY_MANIFEST',
+      `INVALID_INTEGRITY_MANIFEST: file-integrity-manifest.json missing mandatory entries: ${missingManifestEntries.join(', ')}`,
+      422
+    );
+  }
+
+  return {
+    fileCount: entries.length,
+    verifiedPaths: Array.from(entryMap.keys()),
+  };
+}
+
+export function verifyPrivateRuntimeManifest(rootDir: string): {
+  nodeVersion: string;
+  nodeArch: string;
+  nodeExeSha256: string;
+  winswSha256: string | null;
+} {
+  const resolvedRoot = path.resolve(rootDir);
+  const nodeExePath = path.join(resolvedRoot, 'Runtime', 'Node', 'node.exe');
+  const runtimeManifestPath = path.join(resolvedRoot, 'Runtime', 'Node', 'runtime-manifest.json');
+  const rootRuntimeManifestPath = path.join(resolvedRoot, 'runtime-manifest.json');
+  const winswPath = path.join(resolvedRoot, 'Service', 'WinSW', 'SamAttV2Standalone.exe');
+
+  if (!fs.existsSync(nodeExePath) || !fs.existsSync(runtimeManifestPath) || !fs.existsSync(winswPath)) {
+    throw makeError(
+      'PRIVATE_RUNTIME_MISSING',
+      `PRIVATE_RUNTIME_MISSING: Self-contained package '${rootDir}' is missing Runtime/Node/node.exe, Runtime/Node/runtime-manifest.json, or Service/WinSW/SamAttV2Standalone.exe`,
+      422
+    );
+  }
+  assertNoReparsePoint(nodeExePath, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+  assertNoReparsePoint(runtimeManifestPath, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+  assertNoReparsePoint(winswPath, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+
+  let manifestObj: Record<string, unknown>;
+  try {
+    const rawBytes = fs.readFileSync(runtimeManifestPath);
+    if (rawBytes.length >= 3 && rawBytes[0] === 0xef && rawBytes[1] === 0xbb && rawBytes[2] === 0xbf) {
+      throw new Error('UTF-8 BOM forbidden in runtime-manifest.json');
+    }
+    const parsed = JSON.parse(rawBytes.toString('utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('runtime-manifest.json must be JSON object');
+    }
+    manifestObj = parsed as Record<string, unknown>;
+  } catch (err: unknown) {
+    throw makeError(
+      'PRIVATE_RUNTIME_HASH_MISMATCH',
+      `PRIVATE_RUNTIME_HASH_MISMATCH: Invalid Runtime/Node/runtime-manifest.json (${err instanceof Error ? err.message : String(err)})`,
+      422
+    );
+  }
+
+  const expectedNodeSha = String(
+    manifestObj.nodeExeSha256 || manifestObj.nodeBinarySha256 || ''
+  ).trim().toLowerCase();
+  if (!SHA256_64_HEX_RE.test(expectedNodeSha)) {
+    throw makeError(
+      'PRIVATE_RUNTIME_HASH_MISMATCH',
+      'PRIVATE_RUNTIME_HASH_MISMATCH: runtime-manifest.json missing valid nodeExeSha256',
+      422
+    );
+  }
+  const actualNodeSha = computeFileSha256(nodeExePath);
+  if (actualNodeSha !== expectedNodeSha) {
+    throw makeError(
+      'PRIVATE_RUNTIME_HASH_MISMATCH',
+      `PRIVATE_RUNTIME_HASH_MISMATCH: Runtime/Node/node.exe SHA-256 mismatch (expected ${expectedNodeSha}, got ${actualNodeSha})`,
+      403
+    );
+  }
+
+  const verifiedWinswSha = computeFileSha256(winswPath);
+  const extractWinswSha = (obj: Record<string, unknown>, label: string): string => {
+    const topSha =
+      typeof obj.winswSha256 === 'string' && obj.winswSha256.trim()
+        ? obj.winswSha256.trim().toLowerCase()
+        : '';
+    let nestedSha = '';
+    if (obj.winsw !== undefined && obj.winsw !== null) {
+      if (typeof obj.winsw !== 'object' || Array.isArray(obj.winsw)) {
+        throw makeError(
+          'PRIVATE_RUNTIME_HASH_MISMATCH',
+          `PRIVATE_RUNTIME_HASH_MISMATCH: ${label} has malformed winsw section`,
+          422
+        );
+      }
+      const wObj = obj.winsw as Record<string, unknown>;
+      nestedSha = typeof wObj.sha256 === 'string' ? wObj.sha256.trim().toLowerCase() : '';
+      if (!SHA256_64_HEX_RE.test(nestedSha)) {
+        throw makeError(
+          'PRIVATE_RUNTIME_HASH_MISMATCH',
+          `PRIVATE_RUNTIME_HASH_MISMATCH: ${label} winsw.sha256 missing or invalid 64-hex digest`,
+          422
+        );
+      }
+    }
+    if (topSha && !SHA256_64_HEX_RE.test(topSha)) {
+      throw makeError(
+        'PRIVATE_RUNTIME_HASH_MISMATCH',
+        `PRIVATE_RUNTIME_HASH_MISMATCH: ${label} winswSha256 is not a valid 64-hex digest`,
+        422
+      );
+    }
+    if (topSha && nestedSha && topSha !== nestedSha) {
+      throw makeError(
+        'PRIVATE_RUNTIME_HASH_MISMATCH',
+        `PRIVATE_RUNTIME_HASH_MISMATCH: ${label} winswSha256 (${topSha}) disagrees with winsw.sha256 (${nestedSha})`,
+        403
+      );
+    }
+    return nestedSha || topSha;
+  };
+
+  const declaredWinswSha = extractWinswSha(manifestObj, 'Runtime/Node/runtime-manifest.json');
+  if (declaredWinswSha && verifiedWinswSha !== declaredWinswSha) {
+    throw makeError(
+      'PRIVATE_RUNTIME_HASH_MISMATCH',
+      `PRIVATE_RUNTIME_HASH_MISMATCH: Service/WinSW/SamAttV2Standalone.exe SHA-256 mismatch (expected ${declaredWinswSha}, got ${verifiedWinswSha})`,
+      403
+    );
+  }
+  if (fs.existsSync(rootRuntimeManifestPath)) {
+    assertNoReparsePoint(rootRuntimeManifestPath, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+    const rootParsed = JSON.parse(fs.readFileSync(rootRuntimeManifestPath, 'utf8').replace(/^\uFEFF/, '')) as Record<string, unknown>;
+    const rootNodeSha = String(rootParsed.nodeExeSha256 || rootParsed.nodeBinarySha256 || '').trim().toLowerCase();
+    if (rootNodeSha && rootNodeSha !== actualNodeSha) {
+      throw makeError(
+        'PRIVATE_RUNTIME_HASH_MISMATCH',
+        `PRIVATE_RUNTIME_HASH_MISMATCH: Root runtime-manifest.json disagrees with Runtime/Node/node.exe SHA-256`,
+        403
+      );
+    }
+    const rootWinswSha = extractWinswSha(rootParsed, 'runtime-manifest.json');
+    if (rootWinswSha && rootWinswSha !== verifiedWinswSha) {
+      throw makeError(
+        'PRIVATE_RUNTIME_HASH_MISMATCH',
+        `PRIVATE_RUNTIME_HASH_MISMATCH: Root runtime-manifest.json disagrees with Service/WinSW/SamAttV2Standalone.exe SHA-256`,
+        403
+      );
+    }
+  }
+
+  return {
+    nodeVersion: String(manifestObj.nodeVersion || ''),
+    nodeArch: String(manifestObj.nodeArch || ''),
+    nodeExeSha256: actualNodeSha,
+    winswSha256: verifiedWinswSha,
+  };
+}
+
+export function verifyProductionNodeModulesPresent(rootDir: string): { packages: string[] } {
+  const resolvedRoot = path.resolve(rootDir);
+  const nmDir = path.join(resolvedRoot, 'node_modules');
+  if (!fs.existsSync(nmDir)) {
+    throw makeError(
+      'PREBUILT_RUNTIME_MODULES_MISSING',
+      `PREBUILT_RUNTIME_MODULES_MISSING: Missing node_modules directory in self-contained package '${rootDir}'`,
+      422
+    );
+  }
+  assertNoReparsePoint(nmDir, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+  const verified: string[] = [];
+  for (const pkg of REQUIRED_PREBUILT_RUNTIME_MODULES) {
+    const pkgJsonPath = path.join(nmDir, pkg, 'package.json');
+    if (!fs.existsSync(pkgJsonPath)) {
+      throw makeError(
+        'PREBUILT_RUNTIME_MODULES_MISSING',
+        `PREBUILT_RUNTIME_MODULES_MISSING: Required runtime package '${pkg}' missing in '${nmDir}'`,
+        422
+      );
+    }
+    assertNoReparsePoint(pkgJsonPath, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+    verified.push(pkg);
+  }
+  return { packages: verified };
+}
+
+export function classifyAndVerifyPackageMode(params: {
+  packageRoot: string;
+  expectedCommitSha?: string;
+  requireFrontendBuildMarkers?: boolean;
+}): PackageModeClassification {
+  const resolvedRoot = path.resolve(params.packageRoot);
+  if (!fs.existsSync(resolvedRoot)) {
+    throw makeError('SOURCE_DIR_MISSING', `SOURCE_DIR_MISSING: Package root '${resolvedRoot}' not found`, 404);
+  }
+  assertNoReparsePoint(resolvedRoot, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+
+  const releaseManifestPath = path.join(resolvedRoot, 'release-manifest.json');
+  let rawReleaseManifest: Record<string, unknown> | null = null;
+  if (fs.existsSync(releaseManifestPath)) {
+    assertNoReparsePoint(releaseManifestPath, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+    try {
+      const parsed = JSON.parse(fs.readFileSync(releaseManifestPath, 'utf8').replace(/^\uFEFF/, ''));
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('release-manifest.json must be a JSON object');
+      }
+      rawReleaseManifest = parsed as Record<string, unknown>;
+    } catch (err: unknown) {
+      throw makeError(
+        'INVALID_RELEASE_MANIFEST',
+        `INVALID_RELEASE_MANIFEST: Malformed release-manifest.json in '${resolvedRoot}' (${err instanceof Error ? err.message : String(err)})`,
+        422
+      );
+    }
+  }
+
+  const hasViteConfig = fs.existsSync(path.join(resolvedRoot, 'vite.config.ts'));
+  const hasRootIndex = fs.existsSync(path.join(resolvedRoot, 'index.html'));
+  const hasSourceMarkers = hasViteConfig && hasRootIndex;
+
+  if (rawReleaseManifest && rawReleaseManifest.prebuilt === true) {
+    if (rawReleaseManifest.autoUpdate !== false) {
+      throw makeError(
+        'PREBUILT_AUTO_UPDATE_FORBIDDEN',
+        'PREBUILT_AUTO_UPDATE_FORBIDDEN: Prebuilt release-manifest.json must explicitly set autoUpdate=false',
+        403
+      );
+    }
+    const manifestCommit = String(rawReleaseManifest.commitSha || '').trim().toLowerCase();
+    if (!COMMIT_40_HEX_RE.test(manifestCommit)) {
+      throw makeError(
+        'COMMIT_MISMATCH',
+        'COMMIT_MISMATCH: Prebuilt release-manifest.json missing valid 40-char commitSha',
+        422
+      );
+    }
+    if (params.expectedCommitSha && manifestCommit !== params.expectedCommitSha.trim().toLowerCase()) {
+      throw makeError(
+        'COMMIT_MISMATCH',
+        `COMMIT_MISMATCH: Prebuilt release-manifest commitSha '${manifestCommit}' != expected '${params.expectedCommitSha}'`,
+        403
+      );
+    }
+
+    const provenancePath = path.join(resolvedRoot, 'build-provenance.json');
+    if (!fs.existsSync(provenancePath)) {
+      throw makeError(
+        'PROVENANCE_REQUIRED',
+        `PROVENANCE_REQUIRED: Prebuilt package '${resolvedRoot}' missing build-provenance.json`,
+        422
+      );
+    }
+    assertNoReparsePoint(provenancePath, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+    const provObj = JSON.parse(fs.readFileSync(provenancePath, 'utf8').replace(/^\uFEFF/, '')) as Record<string, unknown>;
+    const provCommit = String(provObj.commitSha || provObj.sourceCommitSha || '').trim().toLowerCase();
+    if (
+      params.expectedCommitSha &&
+      (!COMMIT_40_HEX_RE.test(provCommit) || provCommit !== params.expectedCommitSha.trim().toLowerCase())
+    ) {
+      throw makeError(
+        'PROVENANCE_MISMATCH',
+        `PROVENANCE_MISMATCH: build-provenance.json commit '${provCommit}' != expected '${params.expectedCommitSha}'`,
+        403
+      );
+    }
+
+    assertDistBundleComplete(resolvedRoot);
+
+    const hasSelfContainedDirs =
+      rawReleaseManifest.selfContained === true ||
+      fs.existsSync(path.join(resolvedRoot, 'Runtime', 'Node')) ||
+      fs.existsSync(path.join(resolvedRoot, 'Service', 'WinSW')) ||
+      fs.existsSync(path.join(resolvedRoot, 'dependency-manifest.json'));
+
+    verifyFileIntegrityManifest(resolvedRoot, {
+      requireSelfContainedEntries: hasSelfContainedDirs,
+    });
+
+    if (hasSelfContainedDirs) {
+      verifyPrivateRuntimeManifest(resolvedRoot);
+      verifyProductionNodeModulesPresent(resolvedRoot);
+    }
+
+    const migrationsDir = path.join(resolvedRoot, 'database', 'migrations');
+    if (!fs.existsSync(migrationsDir) || !fs.statSync(migrationsDir).isDirectory()) {
+      throw makeError(
+        'PREBUILT_MIGRATIONS_MISSING',
+        `PREBUILT_MIGRATIONS_MISSING: Prebuilt package '${resolvedRoot}' is missing database/migrations directory`,
+        422
+      );
+    }
+    assertNoReparsePoint(migrationsDir, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+    const migrationSqlFiles = fs
+      .readdirSync(migrationsDir)
+      .filter((name) => name.toLowerCase().endsWith('.sql'));
+    if (migrationSqlFiles.length === 0) {
+      throw makeError(
+        'PREBUILT_MIGRATIONS_MISSING',
+        `PREBUILT_MIGRATIONS_MISSING: Prebuilt package '${resolvedRoot}' has no .sql files in database/migrations`,
+        422
+      );
+    }
+
+    const scannerReaderDir = path.join(resolvedRoot, 'ScannerReader');
+    if (fs.existsSync(scannerReaderDir)) {
+      assertNoReparsePoint(scannerReaderDir, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+      const scannerManPath = path.join(scannerReaderDir, 'ScannerTimeCli.manifest.json');
+      if (fs.existsSync(scannerManPath)) {
+        assertNoReparsePoint(scannerManPath, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
+        let scObj: Record<string, unknown>;
+        try {
+          const parsedSc = JSON.parse(fs.readFileSync(scannerManPath, 'utf8').replace(/^\uFEFF/, ''));
+          if (!parsedSc || typeof parsedSc !== 'object' || Array.isArray(parsedSc)) {
+            throw new Error('ScannerTimeCli.manifest.json must be JSON object');
+          }
+          scObj = parsedSc as Record<string, unknown>;
+        } catch (err: unknown) {
+          throw makeError(
+            'SCANNER_MANIFEST_MISMATCH',
+            `SCANNER_MANIFEST_MISMATCH: Malformed ScannerReader/ScannerTimeCli.manifest.json (${err instanceof Error ? err.message : String(err)})`,
+            422
+          );
+        }
+        const checkScannerFileHash = (fileName: string, expectedHash: string) => {
+          const cleanName = String(fileName || '').replace(/\\/g, '/').replace(/^\/+/, '');
+          const cleanHash = String(expectedHash || '').trim().toLowerCase();
+          if (!cleanName || cleanName.includes('..') || !SHA256_64_HEX_RE.test(cleanHash)) {
+            throw makeError(
+              'SCANNER_MANIFEST_MISMATCH',
+              `SCANNER_MANIFEST_MISMATCH: Invalid file entry '${fileName}' in ScannerTimeCli.manifest.json`,
+              422
+            );
+          }
+          const targetFile = assertPathConfinedInside(
+            scannerReaderDir,
+            path.join(scannerReaderDir, cleanName),
+            'SCANNER_MANIFEST_MISMATCH'
+          );
+          if (!fs.existsSync(targetFile)) {
+            throw makeError(
+              'SCANNER_MANIFEST_MISMATCH',
+              `SCANNER_MANIFEST_MISMATCH: Missing ScannerReader file '${cleanName}' declared in ScannerTimeCli.manifest.json`,
+              422
+            );
+          }
+          const actualHash = computeFileSha256(targetFile);
+          if (actualHash !== cleanHash) {
+            throw makeError(
+              'SCANNER_MANIFEST_MISMATCH',
+              `SCANNER_MANIFEST_MISMATCH: Hash mismatch for ScannerReader/${cleanName} (expected ${cleanHash}, got ${actualHash})`,
+              403
+            );
+          }
+        };
+        if (Array.isArray(scObj.files)) {
+          for (const entry of scObj.files) {
+            if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+              const rec = entry as Record<string, unknown>;
+              const fn = String(rec.fileName || rec.path || rec.name || '');
+              const sh = String(rec.sha256 || '');
+              if (fn && sh) checkScannerFileHash(fn, sh);
+            }
+          }
+        } else if (scObj.files && typeof scObj.files === 'object') {
+          for (const [fn, meta] of Object.entries(scObj.files as Record<string, unknown>)) {
+            if (typeof meta === 'string') {
+              checkScannerFileHash(fn, meta);
+            } else if (meta && typeof meta === 'object' && !Array.isArray(meta)) {
+              const sh = String((meta as Record<string, unknown>).sha256 || '');
+              if (sh) checkScannerFileHash(fn, sh);
+            }
+          }
+        }
+      }
+    }
+
+    assertRequiredSourceFilesPresent(resolvedRoot, ['dist/index.html', 'release-manifest.json']);
+
+    return {
+      mode: hasSelfContainedDirs ? 'VERIFIED_SELF_CONTAINED' : 'VERIFIED_PREBUILT',
+      prebuilt: true,
+      selfContained: hasSelfContainedDirs,
+      hasSourceMarkers,
+      commitSha: manifestCommit,
+      version: typeof rawReleaseManifest.version === 'string' ? rawReleaseManifest.version.trim() : null,
+    };
+  }
+
+  const mustRequireFrontendMarkers =
+    params.requireFrontendBuildMarkers === true ||
+    fs.existsSync(path.join(resolvedRoot, 'frontend'));
+  assertRequiredSourceFilesPresent(
+    resolvedRoot,
+    mustRequireFrontendMarkers ? ['vite.config.ts', 'index.html'] : []
+  );
+
+  return {
+    mode: 'SOURCE_BUILD',
+    prebuilt: false,
+    selfContained: false,
+    hasSourceMarkers,
+    commitSha:
+      rawReleaseManifest && typeof rawReleaseManifest.commitSha === 'string'
+        ? rawReleaseManifest.commitSha.trim().toLowerCase()
+        : null,
+    version:
+      rawReleaseManifest && typeof rawReleaseManifest.version === 'string'
+        ? rawReleaseManifest.version.trim()
+        : null,
+  };
+}
 
 export const APPROVED_CONFIG_TEMPLATE_FILES = [
   'Config/application.config.example.json',
@@ -1008,8 +1730,15 @@ function copyDirectoryTreeClean(
 /**
  * ลบเฉพาะไฟล์ Application ใน Active App โดยคง Config\, Certs\, Logs\, node_modules\ ไว้
  */
-function syncVerifiedFilesPreservingProtected(srcAppDir: string, activeAppDir: string): void {
-  const protectedTopLower = new Set(['config', 'certs', 'logs', 'node_modules']);
+function syncVerifiedFilesPreservingProtected(
+  srcAppDir: string,
+  activeAppDir: string,
+  options?: { preserveSourceNodeModules?: boolean }
+): void {
+  const preserveSourceNm = Boolean(options?.preserveSourceNodeModules && fs.existsSync(path.join(srcAppDir, 'node_modules')));
+  const protectedTopLower = preserveSourceNm
+    ? new Set(['config', 'certs', 'logs'])
+    : new Set(['config', 'certs', 'logs', 'node_modules']);
   assertNoReparsePoint(srcAppDir, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
   assertNoReparsePoint(activeAppDir, 'SYMLINK_OR_JUNCTION_FORBIDDEN');
 
@@ -1023,7 +1752,10 @@ function syncVerifiedFilesPreservingProtected(srcAppDir: string, activeAppDir: s
     fs.mkdirSync(activeAppDir, { recursive: true });
   }
 
-  copyDirectoryTreeClean(srcAppDir, activeAppDir, new Set(DEFAULT_EXCLUDED_STAGE_TOP_DIRS));
+  const excludedTopDirs = preserveSourceNm
+    ? new Set(PREBUILT_EXCLUDED_STAGE_TOP_DIRS)
+    : new Set(DEFAULT_EXCLUDED_STAGE_TOP_DIRS);
+  copyDirectoryTreeClean(srcAppDir, activeAppDir, excludedTopDirs);
 }
 
 function readSourceCommitSha(sourceDirectory: string, explicitCommit?: string): string {
@@ -1126,6 +1858,13 @@ export async function stageAndVerifyRelease(input: StageReleaseInput & {
     );
   }
 
+  // Classify deployment mode strictly from verified metadata + actual artifact contents (never filename)
+  const sourceClassification = classifyAndVerifyPackageMode({
+    packageRoot: input.sourceDirectory,
+    expectedCommitSha: approvedEntry.commitSha,
+    requireFrontendBuildMarkers: input.requireFrontendBuildMarkers,
+  });
+
   const releaseFolderName = (input.releaseId || `${approvedEntry.id}_${Date.now()}`).replace(/[^a-zA-Z0-9._-]/g, '_');
   const stagedReleaseDir = assertPathConfinedInside(
     resolvedStagingRoot,
@@ -1139,15 +1878,36 @@ export async function stageAndVerifyRelease(input: StageReleaseInput & {
   }
   fs.mkdirSync(stagedAppDir, { recursive: true });
 
-  // Copy source files into isolated staging/app (excluding .git, .github, Tools, tests, node_modules, and active protected secrets)
-  copyDirectoryTreeClean(input.sourceDirectory, stagedAppDir, new Set(DEFAULT_EXCLUDED_STAGE_TOP_DIRS));
-  copyApprovedConfigTemplates(input.sourceDirectory, stagedAppDir, { requireAll: false });
-  assertNoForbiddenUnexpectedFilesInSource(stagedAppDir);
-  assertRequiredSourceFilesPresent(stagedAppDir);
+  const isPrebuiltMode =
+    sourceClassification.mode === 'VERIFIED_PREBUILT' ||
+    sourceClassification.mode === 'VERIFIED_SELF_CONTAINED';
 
-  // Run build/typecheck/lint/test steps ONLY inside isolated staging directory
-  if (input.runBuildSteps) {
-    await input.runBuildSteps(stagedAppDir);
+  if (isPrebuiltMode) {
+    // Copy prebuilt / self-contained tree preserving verified node_modules, Runtime, Service, dist, and approved Config templates
+    copyDirectoryTreeClean(input.sourceDirectory, stagedAppDir, new Set(PREBUILT_EXCLUDED_STAGE_TOP_DIRS));
+    copyApprovedConfigTemplates(input.sourceDirectory, stagedAppDir, { requireAll: true });
+    assertNoForbiddenUnexpectedFilesInSource(stagedAppDir, new Set(PREBUILT_EXCLUDED_STAGE_TOP_DIRS));
+    assertRequiredSourceFilesPresent(stagedAppDir, ['dist/index.html', 'release-manifest.json']);
+    classifyAndVerifyPackageMode({
+      packageRoot: stagedAppDir,
+      expectedCommitSha: approvedEntry.commitSha,
+    });
+  } else {
+    // Path A: Copy source files into isolated staging/app (excluding node_modules, .git, Config secrets, etc.)
+    copyDirectoryTreeClean(input.sourceDirectory, stagedAppDir, new Set(DEFAULT_EXCLUDED_STAGE_TOP_DIRS));
+    copyApprovedConfigTemplates(input.sourceDirectory, stagedAppDir, { requireAll: false });
+    assertNoForbiddenUnexpectedFilesInSource(stagedAppDir);
+    const needFrontendSourceMarkers =
+      input.requireFrontendBuildMarkers === true || fs.existsSync(path.join(stagedAppDir, 'frontend'));
+    assertRequiredSourceFilesPresent(
+      stagedAppDir,
+      needFrontendSourceMarkers ? ['vite.config.ts', 'index.html'] : []
+    );
+
+    // Run build/typecheck/lint/test steps ONLY inside isolated staging directory for Path A source builds
+    if (input.runBuildSteps) {
+      await input.runBuildSteps(stagedAppDir);
+    }
   }
 
   // Run candidate read-only database compatibility preflight
@@ -1200,18 +1960,21 @@ export async function stageAndVerifyRelease(input: StageReleaseInput & {
     }
   }
 
-  // Write authoritative release-manifest.json derived from VERIFIED commit SHA & VERIFIED artifact SHA-256
-  writeReleaseManifest(
-    {
-      serviceName: 'Sam_Att V2 Standalone',
-      version: pkgVersion,
-      releaseId: approvedEntry.id,
-      commitSha: verifiedSourceCommit,
-      buildTimestamp: new Date().toISOString(),
-      provenance: `isolated-staging:${approvedEntry.provenance}:sha256=${actualArtifactSha}`,
-    },
-    path.join(stagedAppDir, 'release-manifest.json')
-  );
+  // For Path A source builds, write authoritative release-manifest.json.
+  // For Path B prebuilt packages, preserve the integrity-manifest-signed release-manifest.json byte-for-byte.
+  if (!isPrebuiltMode) {
+    writeReleaseManifest(
+      {
+        serviceName: 'Sam_Att V2 Standalone',
+        version: pkgVersion,
+        releaseId: approvedEntry.id,
+        commitSha: verifiedSourceCommit,
+        buildTimestamp: new Date().toISOString(),
+        provenance: `isolated-staging:${approvedEntry.provenance}:sha256=${actualArtifactSha}`,
+      },
+      path.join(stagedAppDir, 'release-manifest.json')
+    );
+  }
 
   const fileDigests = collectDirectoryDigests(stagedAppDir, new Set(DEFAULT_EXCLUDED_STAGE_TOP_DIRS), {
     includeApprovedConfigTemplates: true,
@@ -1232,6 +1995,10 @@ export async function stageAndVerifyRelease(input: StageReleaseInput & {
     activeAppHasGit: fs.existsSync(path.join(resolvedActive, '.git')),
     dbPreflightPassed: true,
     minSchemaVersion: approvedEntry.minSchemaVersion,
+    packageMode: sourceClassification.mode,
+    prebuiltVerified: isPrebuiltMode,
+    selfContained: sourceClassification.selfContained,
+    fileIntegrityManifestVerified: isPrebuiltMode,
     fileCount: fileDigests.length,
     files: fileDigests,
   };
@@ -1348,8 +2115,24 @@ export function verifyStagedReleaseIntegrity(params: {
   if (!manifest || manifest.commitSha.toLowerCase() !== approvedEntry.commitSha.toLowerCase()) {
     throw makeError('MANIFEST_COMMIT_MISMATCH', 'release-manifest.json ใน Staging ไม่ตรงกับ commitSha ที่อนุมัติ', 403);
   }
-  assertNoForbiddenUnexpectedFilesInSource(stagedAppDir);
-  assertRequiredSourceFilesPresent(stagedAppDir);
+  const declaredMode = verification.packageMode || 'SOURCE_BUILD';
+  if (declaredMode === 'VERIFIED_PREBUILT' || declaredMode === 'VERIFIED_SELF_CONTAINED') {
+    assertNoForbiddenUnexpectedFilesInSource(stagedAppDir, new Set(PREBUILT_EXCLUDED_STAGE_TOP_DIRS));
+    const reVerified = classifyAndVerifyPackageMode({
+      packageRoot: stagedAppDir,
+      expectedCommitSha: approvedEntry.commitSha,
+    });
+    if (declaredMode === 'VERIFIED_SELF_CONTAINED' && reVerified.mode !== 'VERIFIED_SELF_CONTAINED') {
+      throw makeError(
+        'PRIVATE_RUNTIME_MISSING',
+        'PRIVATE_RUNTIME_MISSING: Staged self-contained release lost verified self-contained artifacts',
+        403
+      );
+    }
+  } else {
+    assertNoForbiddenUnexpectedFilesInSource(stagedAppDir);
+    assertRequiredSourceFilesPresent(stagedAppDir);
+  }
 
   return { approvedEntry, verification, stagedAppDir };
 }
@@ -1688,7 +2471,11 @@ export async function activateVerifiedReleaseFromStaging(params: {
       await params.stopService();
     }
 
-    syncVerifiedFilesPreservingProtected(stagedAppDir, params.activeAppDir);
+    syncVerifiedFilesPreservingProtected(stagedAppDir, params.activeAppDir, {
+      preserveSourceNodeModules:
+        verification.packageMode === 'VERIFIED_PREBUILT' ||
+        verification.packageMode === 'VERIFIED_SELF_CONTAINED',
+    });
 
     const installedManifest = readReleaseManifest(path.join(params.activeAppDir, 'release-manifest.json'));
     if (!installedManifest || installedManifest.commitSha.toLowerCase() !== approvedEntry.commitSha.toLowerCase()) {

@@ -39,7 +39,10 @@ import { hrWorkCenterRouter } from './modules/hr/workCenter.ts';
 import { automationRouter } from './modules/automation/routes.ts';
 import { notificationsRouter } from './modules/notifications/routes.ts';
 
-export function createExpressApp(options?: { serveStaticBuild?: boolean }): Express {
+export function createExpressApp(options?: {
+  serveStaticBuild?: boolean;
+  waitUntilReady?: () => Promise<void>;
+}): Express {
   const app = express();
   const cfg = loadConfig();
 
@@ -48,6 +51,20 @@ export function createExpressApp(options?: { serveStaticBuild?: boolean }): Expr
 
   // แนบรหัสอ้างอิงคำขอ (X-Request-Id) และจำกัดขนาดอัปโหลดเฉพาะ endpoint แพ็กเกจไม่เกิน 64MB (ส่วนอื่นสูงสุด 5MB)
   app.use(attachRequestId);
+  if (options?.waitUntilReady) {
+    const waitUntilReady = options.waitUntilReady;
+    app.use((req, _res, next) => {
+      const needsDb =
+        req.path.startsWith(cfg.apiBasePath) ||
+        req.path.startsWith('/api/') ||
+        req.path === '/Sam_Att/health';
+      if (!needsDb || req.path === `${cfg.apiBasePath}/health/live`) {
+        next();
+        return;
+      }
+      waitUntilReady().then(() => next(), next);
+    });
+  }
   app.use(`${cfg.apiBasePath}/management/packages/upload`, express.json({ limit: '64mb' }));
   app.use(express.json({ limit: '5mb' }));
 

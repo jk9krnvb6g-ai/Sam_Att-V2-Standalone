@@ -2571,6 +2571,90 @@ try {
             $global:LASTEXITCODE = 0
             Write-Host "[PASS] Regression Gate 7m (7m-01 .. 7m-08): PS 5.1 provenance binding, metadata, non-.git forward-only enforcement & signing context isolation (a..e) verified!" -ForegroundColor Green
 
+            # 7n. Prebuilt Deployment Compatibility V1.0 Regression Gate on Windows PowerShell 5.1
+            Write-Host "=== [Win CI Regression Gate 7n] Dual-Mode Prebuilt Classification, Manifest/Dist Checks & Upgrade_Production_Safe.ps1 AST ===" -ForegroundColor Cyan
+            $upgradeSafePs1 = Join-Path $WorkspaceRoot "scripts\Upgrade_Production_Safe.ps1"
+            $upgSafeAst = Test-SamAttScriptParamBlockAst -ScriptPath $upgradeSafePs1 -ExpectedParameters @("SamAttRoot", "BackupRootDir", "DeploymentsDir", "SourceArchivePath", "ApprovedReleaseId", "ApprovedReleasesPath", "TargetCommit", "DryRun") -RequireParamBlock -RequireAscii -FailureCode "UPGRADE_SAFE_AST_INVALID"
+            Assert-Condition ($upgSafeAst.Ok -and $upgSafeAst.HasParamBlock -and $upgSafeAst.ParseErrorCount -eq 0) "7n-01: Upgrade_Production_Safe.ps1 must pass PS 5.1 AST + 7-bit ASCII validation"
+
+            $pbStageProbe = Join-Path $ciTemp "gate7n_prebuilt_probe"
+            New-Item -ItemType Directory -Path (Join-Path $pbStageProbe "backend\src\config"), (Join-Path $pbStageProbe "backend\src\database"), (Join-Path $pbStageProbe "backend\src\modules\deployment"), (Join-Path $pbStageProbe "database\migrations"), (Join-Path $pbStageProbe "dist\assets"), (Join-Path $pbStageProbe "Config") -Force | Out-Null
+            Copy-Item -LiteralPath (Join-Path $WorkspaceRoot "Config\application.config.example.json") -Destination (Join-Path $pbStageProbe "Config\application.config.example.json") -Force
+            Copy-Item -LiteralPath (Join-Path $WorkspaceRoot "Config\winsw-sam-att.template.xml") -Destination (Join-Path $pbStageProbe "Config\winsw-sam-att.template.xml") -Force
+            Copy-Item -LiteralPath (Join-Path $WorkspaceRoot "database\migrations\008_department_shift_submissions.sql") -Destination (Join-Path $pbStageProbe "database\migrations\008_department_shift_submissions.sql") -Force
+            $utf8NoBom7n = New-Object System.Text.UTF8Encoding($false)
+            [System.IO.File]::WriteAllText((Join-Path $pbStageProbe "package.json"), '{"name":"sam-att-v2-standalone","version":"2.0.0"}', $utf8NoBom7n)
+            [System.IO.File]::WriteAllText((Join-Path $pbStageProbe "server.ts"), 'export const ok = true;', $utf8NoBom7n)
+            [System.IO.File]::WriteAllText((Join-Path $pbStageProbe "approved-releases.json"), '{"autoUpdate":false,"approvedReleases":[]}', $utf8NoBom7n)
+            [System.IO.File]::WriteAllText((Join-Path $pbStageProbe "build-provenance.json"), ("{`"commitSha`":`"$targetCommit`"}"), $utf8NoBom7n)
+            [System.IO.File]::WriteAllText((Join-Path $pbStageProbe "backend\src\app.ts"), 'export const createExpressApp = () => ({});', $utf8NoBom7n)
+            [System.IO.File]::WriteAllText((Join-Path $pbStageProbe "backend\src\server.ts"), 'export const s = 1;', $utf8NoBom7n)
+            [System.IO.File]::WriteAllText((Join-Path $pbStageProbe "backend\src\config\env.ts"), 'export const e = 1;', $utf8NoBom7n)
+            [System.IO.File]::WriteAllText((Join-Path $pbStageProbe "backend\src\config\release.ts"), 'export const r = 1;', $utf8NoBom7n)
+            [System.IO.File]::WriteAllText((Join-Path $pbStageProbe "backend\src\database\adapter.ts"), 'export const d = 1;', $utf8NoBom7n)
+            [System.IO.File]::WriteAllText((Join-Path $pbStageProbe "backend\src\database\cli-preflight.ts"), 'export const p = 1;', $utf8NoBom7n)
+            [System.IO.File]::WriteAllText((Join-Path $pbStageProbe "backend\src\modules\deployment\cli-stage.ts"), 'export const c = 1;', $utf8NoBom7n)
+            [System.IO.File]::WriteAllText((Join-Path $pbStageProbe "backend\src\modules\deployment\isolatedStaging.ts"), 'export const i = 1;', $utf8NoBom7n)
+            [System.IO.File]::WriteAllText((Join-Path $pbStageProbe "backend\src\modules\deployment\releasePolicy.ts"), 'export const rp = 1;', $utf8NoBom7n)
+            [System.IO.File]::WriteAllText((Join-Path $pbStageProbe "dist\index.html"), '<!doctype html><html><body><script type="module" src="./assets/index.js"></script></body></html>', $utf8NoBom7n)
+            [System.IO.File]::WriteAllText((Join-Path $pbStageProbe "dist\assets\index.js"), 'console.log("ok");', $utf8NoBom7n)
+            [System.IO.File]::WriteAllText((Join-Path $pbStageProbe "release-manifest.json"), ("{`"schemaVersion`":1,`"version`":`"2.0.0`",`"commitSha`":`"$targetCommit`",`"prebuilt`":true,`"selfContained`":false,`"autoUpdate`":false}"), $utf8NoBom7n)
+            $pbMap7n = [ordered]@{}
+            foreach ($pf7n in @(Get-ChildItem -LiteralPath $pbStageProbe -Recurse -File | Sort-Object FullName)) {
+                $rel7n = $pf7n.FullName.Substring($pbStageProbe.Length).TrimStart('\', '/').Replace('\', '/')
+                $pbMap7n[$rel7n] = (Get-FileHash -LiteralPath $pf7n.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            }
+            $pbIntJson = ([ordered]@{ schemaVersion = 1; algorithm = "SHA-256"; fileCount = $pbMap7n.Count; files = $pbMap7n } | ConvertTo-Json -Depth 4) + "`n"
+            [System.IO.File]::WriteAllText((Join-Path $pbStageProbe "file-integrity-manifest.json"), $pbIntJson, $utf8NoBom7n)
+
+            $pbClass7n = Resolve-SamAttPackageDeploymentMode -RootDir $pbStageProbe -ExpectedCommitSha $targetCommit -FailureCode "GATE7N_PREBUILT_FAIL"
+            Assert-Condition ($pbClass7n.Mode -eq "VERIFIED_PREBUILT" -and $pbClass7n.IsPrebuilt) "7n-02: Prebuilt fixture without vite.config.ts/index.html must classify as VERIFIED_PREBUILT"
+            Assert-SamAttRequiredFilesComplete -RootDir $pbStageProbe -RequireDist -PackageMode AUTO -FailureCode "GATE7N_REQ_FAIL"
+
+            # Negative 7n-a: tamper server.ts vs file-integrity-manifest.json -> PREBUILT_INTEGRITY_HASH_MISMATCH
+            [System.IO.File]::WriteAllText((Join-Path $pbStageProbe "server.ts"), 'export const tampered = true;', $utf8NoBom7n)
+            [void](Invoke-WinCiExpectedNegativeAction -SiteName "Gate7n:ManifestTamper" -RequiredErrorPatterns @("PREBUILT_INTEGRITY_HASH_MISMATCH") -Action {
+                Assert-SamAttFileIntegrityManifestValid -RootDir $pbStageProbe
+            })
+
+            # Negative 7n-b: nested winsw.sha256 tamper -> PRIVATE_RUNTIME_HASH_MISMATCH
+            $rtProbe7n = Join-Path $ciTemp "gate7n_rt_probe"
+            New-Item -ItemType Directory -Path (Join-Path $rtProbe7n "Runtime\Node"), (Join-Path $rtProbe7n "Service\WinSW") -Force | Out-Null
+            [System.IO.File]::WriteAllText((Join-Path $rtProbe7n "Runtime\Node\node.exe"), "stub-node-binary", $utf8NoBom7n)
+            [System.IO.File]::WriteAllText((Join-Path $rtProbe7n "Service\WinSW\SamAttV2Standalone.exe"), "stub-winsw-binary", $utf8NoBom7n)
+            $stubNodeSha7n = (Get-FileHash -LiteralPath (Join-Path $rtProbe7n "Runtime\Node\node.exe") -Algorithm SHA256).Hash.ToLowerInvariant()
+            $stubWinSha7n  = (Get-FileHash -LiteralPath (Join-Path $rtProbe7n "Service\WinSW\SamAttV2Standalone.exe") -Algorithm SHA256).Hash.ToLowerInvariant()
+            $rtManOk7n = ([ordered]@{ nodeVersion = "v26.13.1"; nodeArch = "x64"; nodeExeSha256 = $stubNodeSha7n; winsw = [ordered]@{ sha256 = $stubWinSha7n } } | ConvertTo-Json -Depth 4)
+            [System.IO.File]::WriteAllText((Join-Path $rtProbe7n "Runtime\Node\runtime-manifest.json"), $rtManOk7n, $utf8NoBom7n)
+            $rtRes7n = Assert-SamAttPrivateRuntimeManifestValid -RootDir $rtProbe7n
+            Assert-Condition ($rtRes7n.Ok -eq $true -and $rtRes7n.WinswSha256 -eq $stubWinSha7n) "7n-03: Nested winsw.sha256 must verify cleanly"
+            [System.IO.File]::WriteAllText((Join-Path $rtProbe7n "Service\WinSW\SamAttV2Standalone.exe"), "tampered-winsw-binary", $utf8NoBom7n)
+            [void](Invoke-WinCiExpectedNegativeAction -SiteName "Gate7n:WinswNestedHashTamper" -RequiredErrorPatterns @("PRIVATE_RUNTIME_HASH_MISMATCH") -Action {
+                Assert-SamAttPrivateRuntimeManifestValid -RootDir $rtProbe7n
+            })
+
+            # Negative 7n-c: tamper dist asset -> PREBUILT_DIST_ASSET_MISSING; missing dist/index.html -> PREBUILT_DIST_INDEX_MISSING
+            Remove-Item -LiteralPath (Join-Path $pbStageProbe "dist\assets\index.js") -Force
+            [void](Invoke-WinCiExpectedNegativeAction -SiteName "Gate7n:MissingDistAsset" -RequiredErrorPatterns @("PREBUILT_DIST_ASSET_MISSING") -Action {
+                Assert-SamAttDistAssetsComplete -RootDir $pbStageProbe
+            })
+            Remove-Item -LiteralPath (Join-Path $pbStageProbe "dist\index.html") -Force
+            [void](Invoke-WinCiExpectedNegativeAction -SiteName "Gate7n:MissingDistIndex" -RequiredErrorPatterns @("PREBUILT_DIST_INDEX_MISSING") -Action {
+                Assert-SamAttDistAssetsComplete -RootDir $pbStageProbe
+            })
+
+            # 7n-04: Upgrade_Production_Safe.ps1 -DryRun -Json executes cleanly under PS 5.1
+            $upgDryRes = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
+                "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                "-File", $upgradeSafePs1,
+                "-SamAttRoot", $prodRoot,
+                "-DeploymentsDir", $deployRoot,
+                "-DryRun", "-Json"
+            ) -WorkingDirectory $WorkspaceRoot -FailureCode "GATE7N_UPGRADE_SAFE_DRYRUN_FAILED"
+            $upgDryObj = ($upgDryRes.StdOut | Out-String).Trim() | ConvertFrom-Json
+            Assert-Condition ($upgDryObj.ok -eq $true -and $upgDryObj.dryRun -eq $true -and $upgDryObj.standaloneSafe -eq $true) "7n-04: Upgrade_Production_Safe.ps1 -DryRun -Json must return ok=true, dryRun=true, standaloneSafe=true"
+            Write-Host "[PASS] Regression Gate 7n: Prebuilt deployment compatibility, winsw.sha256, manifest/dist guards & Upgrade_Production_Safe.ps1 verified!" -ForegroundColor Green
+
             $stageOuterBodyPassed = $true
             $upgradeSuiteAllPassed = $true
     } finally {

@@ -396,8 +396,16 @@ try {
         -StagedDirPath $canonicalStagedDir `
         -LogFilePath $LogFilePath
     Write-SamAttDeployLog -Message "Final Activation ancestry verified: relation=$($activationAncestryObj.relation) method=$($activationAncestryObj.method) initialInstall=$($activationAncestryObj.initialInstall)" -LogFilePath $LogFilePath -Level "INFO"
-    Assert-SamAttRequiredFilesComplete -RootDir $verifiedAppDir -RequireDist -FailureCode "REQUIRED_SOURCE_FILE_MISSING"
+    Assert-SamAttRequiredFilesComplete -RootDir $verifiedAppDir -RequireDist -PackageMode AUTO -FailureCode "REQUIRED_SOURCE_FILE_MISSING"
     Assert-SamAttNoForbiddenRepoArtifacts -RootDir $verifiedAppDir -FailureCode "FORBIDDEN_CI_ARTIFACT_IN_STAGING"
+    $verifiedRelManPath = Join-Path $verifiedAppDir "release-manifest.json"
+    if (Test-Path -LiteralPath $verifiedRelManPath -PathType Leaf) {
+        $verifiedRelMan = (Get-Content -LiteralPath $verifiedRelManPath -Raw -Encoding UTF8) | ConvertFrom-Json
+        if ($null -ne $verifiedRelMan -and $null -ne $verifiedRelMan.PSObject.Properties["prebuilt"] -and ($verifiedRelMan.prebuilt -eq $true)) {
+            $isScRel = ($null -ne $verifiedRelMan.PSObject.Properties["selfContained"] -and ($verifiedRelMan.selfContained -eq $true))
+            [void](Assert-SamAttFileIntegrityManifestValid -RootDir $verifiedAppDir -RequireSelfContainedEntries:$isScRel -FailureCode "INVALID_INTEGRITY_MANIFEST")
+        }
+    }
 
     $lifecycleLockModule = Join-Path $scriptsDir "LifecycleLock.ps1"
     if ((-not (Test-Path -LiteralPath $lifecycleLockModule -PathType Leaf)) -and (-not $toolkitHasScriptsDir)) {
@@ -461,8 +469,13 @@ try {
         # Step 4: Mirror Verified Staged Application into Active AppDir using root-scoped exclusions ONLY
         Write-SamAttDeployLog -Message "[4/6] Activating verified release '$verifiedReleaseId' ($verifiedCommit) into $AppDir..." -LogFilePath $LogFilePath -Level "STEP"
         Invoke-SamAttRobocopyMirror -SourceDir $verifiedAppDir -DestDir $AppDir -Mirror -LogFilePath $LogFilePath -FailureCode "ACTIVATION_ROBOCOPY_FAILED"
-        Assert-SamAttRequiredFilesComplete -RootDir $AppDir -RequireDist -FailureCode "ACTIVATION_SOURCE_INCOMPLETE"
+        Assert-SamAttRequiredFilesComplete -RootDir $AppDir -RequireDist -PackageMode AUTO -FailureCode "ACTIVATION_SOURCE_INCOMPLETE"
         Assert-SamAttNoForbiddenRepoArtifacts -RootDir $AppDir -FailureCode "FORBIDDEN_CI_ARTIFACT_IN_PRODUCTION"
+        $stagedPrivateNodeDir = Join-Path $verifiedAppDir "Runtime\Node"
+        $rootPrivateNodeDir   = Join-Path $SamAttRoot "Runtime\Node"
+        if ((Test-Path -LiteralPath $stagedPrivateNodeDir -PathType Container) -and (Test-Path -LiteralPath $rootPrivateNodeDir -PathType Container)) {
+            Invoke-SamAttRobocopyMirror -SourceDir $stagedPrivateNodeDir -DestDir $rootPrivateNodeDir -Mirror -LogFilePath $LogFilePath -FailureCode "ACTIVATION_RUNTIME_SYNC_FAILED"
+        }
         [void](Initialize-SamAttScannerStateDirectory -SamAttRoot $SamAttRoot -ServiceName $ServiceName -LogFilePath $LogFilePath)
 
         # Verify Config\.env & Certs preserved byte-for-byte

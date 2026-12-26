@@ -238,7 +238,11 @@ export function configureHttpServerTimeouts<T extends http.Server | https.Server
 
 export async function gracefulShutdownServers(
   signal: string,
-  servers: { httpsServer?: https.Server; previewServer?: http.Server },
+  servers: {
+    httpsServer?: https.Server;
+    previewServer?: http.Server;
+    viteServer?: { close: () => Promise<void> };
+  },
   options?: { drainTimeoutMs?: number }
 ): Promise<void> {
   appLogger.info('SERVER_SHUTDOWN_INITIATED', `Received ${signal}. Stopping Sam_Att V2 Standalone gracefully...`, {
@@ -283,7 +287,11 @@ export async function gracefulShutdownServers(
       }
     });
 
-  await Promise.all([closeServer(servers.httpsServer), closeServer(servers.previewServer)]);
+  await Promise.all([
+    closeServer(servers.httpsServer),
+    closeServer(servers.previewServer),
+    servers.viteServer ? servers.viteServer.close().catch(() => {}) : Promise.resolve(),
+  ]);
   await closeDatabaseConnections();
   appLogger.info('SERVER_SHUTDOWN_COMPLETED', 'Sam_Att V2 Standalone shut down cleanly.', { signal });
 }
@@ -302,62 +310,118 @@ export async function startStandaloneServers(): Promise<{
   }
   const cfg = loadConfig();
 
-  // ขั้นตอนที่ 1: เตรียมใบรับรอง HTTPS เฉพาะโหมดพัฒนา/ทดสอบ (ในโหมด Production จะไม่สร้างใบรับรองอัตโนมัติ)
-  ensureTlsCertificates(cfg.tlsCertPath, cfg.tlsKeyPath, cfg.nodeEnv);
-
-  // ขั้นตอนที่ 2: ตรวจสอบความถูกต้องของค่าตั้งค่าและคู่ใบรับรอง TLS ก่อนเปิด Listener (Fail-Closed Production Validation)
-  validateProductionConfig(cfg);
-
-  // ขั้นตอนที่ 3: ตรวจสอบสถานะฐานข้อมูลแบบ Read-Only (MySQL Production/Standalone ห้ามแก้ Schema หรือ Insert ข้อมูลอัตโนมัติตอน Startup)
-  await runMigrations({ startupReadOnlyOnMysql: true });
-  await ensureBaselineSystemCatalog({ startupReadOnlyOnMysql: true });
-
-  if (cfg.dataMode === 'DEMO' && cfg.nodeEnv !== 'production' && cfg.dbEngine === 'sqlite_sandbox') {
-    const demoSeed = await seedDemoSyntheticData();
-    if (demoSeed.seeded) {
-      await reprocessAttendanceRange({
-        dateFrom: '2026-11-12',
-        dateTo: '2026-11-13',
-        referenceNowBkk: '2026-11-13 18:00:00',
-        actorUsername: 'system_demo_startup',
-      });
-    }
-  }
-
-  // ขั้นตอนที่ 4: เริ่มต้น Background Scheduler สำหรับดึงข้อมูลสแกนนิ้วอัตโนมัติ (ใน Production เริ่มในโหมด Standby เว้นแต่เปิด SCANNER_AUTO_SCHEDULER_ENABLED=true)
-  startAutomaticScannerScheduler();
-
-  // ขั้นตอนที่ 4.5: กู้คืนสถานะงานที่ค้างจากรอบก่อนและเริ่มตัวจับเวลา Central Automation Engine (ทุกกฎปิดเป็นค่าเริ่มต้น)
-  recoverAutomationEngineAfterRestart();
-  startAutomationEngineTicker();
-
   const distPath = path.resolve(process.cwd(), 'dist');
   const hasBuiltDist = fs.existsSync(path.join(distPath, 'index.html'));
 
-  // ขั้นตอนที่ 5: สร้างอินสแตนซ์ของ Express Application
-  // สำคัญ: ในโหมด development ต้องให้ Vite Middleware เสิร์ฟโค้ดล่าสุดเสมอ ห้ามเอา dist/ เก่ามาบัง
-  const app = createExpressApp({
-    serveStaticBuild: cfg.nodeEnv !== 'development' && hasBuiltDist,
-  });
+  const initializeDatabaseAndSchedulers = async () => {
+    // ขั้นตอนที่ 3: ตรวจสอบสถานะฐานข้อมูลแบบ Read-Only (MySQL Production/Standalone ห้ามแก้ Schema หรือ Insert ข้อมูลอัตโนมัติตอน Startup)
+    await runMigrations({ startupReadOnlyOnMysql: true });
+    await ensureBaselineSystemCatalog({ startupReadOnlyOnMysql: true });
 
-  // ขั้นตอนที่ 6: ในโหมดพัฒนา (Development) ให้เชื่อมต่อ Vite Middleware (Production และ Isolated CI Test เสิร์ฟ dist/ โดยไม่พึ่งพา Vite)
+    if (cfg.dataMode === 'DEMO' && cfg.nodeEnv !== 'production' && cfg.dbEngine === 'sqlite_sandbox') {
+      const demoSeed = await seedDemoSyntheticData();
+      if (demoSeed.seeded) {
+        await reprocessAttendanceRange({
+          dateFrom: '2026-11-12',
+          dateTo: '2026-11-13',
+          referenceNowBkk: '2026-11-13 18:00:00',
+          actorUsername: 'system_demo_startup',
+        });
+      }
+    }
+
+    // ขั้นตอนที่ 4: เริ่มต้น Background Scheduler สำหรับดึงข้อมูลสแกนนิ้วอัตโนมัติ (ใน Production เริ่มในโหมด Standby เว้นแต่เปิด SCANNER_AUTO_SCHEDULER_ENABLED=true)
+    startAutomaticScannerScheduler();
+
+    // ขั้นตอนที่ 4.5: กู้คืนสถานะงานที่ค้างจากรอบก่อนและเริ่มตัวจับเวลา Central Automation Engine (ทุกกฎปิดเป็นค่าเริ่มต้น)
+    recoverAutomationEngineAfterRestart();
+    startAutomationEngineTicker();
+  };
+
+  let app: express.Express;
+  let previewServer: http.Server | undefined;
+  let viteServer: { close: () => Promise<void> } | undefined;
+
   if (cfg.nodeEnv === 'development') {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
+    // ในโหมด Development: ตรวจสอบค่าตั้งค่าเบื้องต้น แล้วเริ่มเตรียมฐานข้อมูล, TLS และ Vite แบบขนาน
+    // พร้อมเปิดพอร์ต Preview (3000) ทันทีเพื่อไม่ให้การตรวจจับความพร้อม (Readiness Timeout) ล้มเหลวเมื่อ Cold Start
+    validateProductionConfig(cfg);
+    const dbInitPromise = initializeDatabaseAndSchedulers();
+    const tlsInitPromise = Promise.resolve().then(() =>
+      ensureTlsCertificates(cfg.tlsCertPath, cfg.tlsKeyPath, cfg.nodeEnv)
+    );
+
+    app = createExpressApp({
+      serveStaticBuild: cfg.nodeEnv !== 'development' && hasBuiltDist,
+      waitUntilReady: () => dbInitPromise,
     });
-    app.use(vite.middlewares);
+
+    if (cfg.nodeEnv === 'development' && cfg.previewHttpPort !== cfg.port) {
+      previewServer = configureHttpServerTimeouts(http.createServer(app));
+    }
+
+    const viteInitPromise = (async () => {
+      const { createServer: createViteServer } = await import('vite');
+      const vite = await createViteServer({
+        server: {
+          middlewareMode: true,
+          hmr: process.env.DISABLE_HMR === 'true' ? false : previewServer ? { server: previewServer } : true,
+        },
+        appType: 'spa',
+      });
+      viteServer = vite;
+      return vite;
+    })();
+
+    app.use((req, res, next) => {
+      viteInitPromise.then((vite) => vite.middlewares(req, res, next)).catch(next);
+    });
 
     const rootIndexPath = path.resolve(process.cwd(), 'index.html');
     app.get(['/', '/shift-submit', '/shift-submit/*'], async (req, res, next) => {
       try {
+        const vite = await viteInitPromise;
         const template = fs.readFileSync(rootIndexPath, 'utf8');
         const html = await vite.transformIndexHtml(req.originalUrl, template);
         res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').end(html);
       } catch (err) {
         next(err);
       }
+    });
+
+    if (previewServer) {
+      await new Promise<void>((resolve, reject) => {
+        const onError = (err: Error) => reject(err);
+        previewServer!.once('error', onError);
+        previewServer!.listen(cfg.previewHttpPort, '0.0.0.0', () => {
+          previewServer!.off('error', onError);
+          console.log(
+            `[Sam_Att V2 Standalone] Preview bridge listening on http://0.0.0.0:${cfg.previewHttpPort}`
+          );
+          resolve();
+        });
+      });
+    }
+
+    try {
+      await Promise.all([dbInitPromise, tlsInitPromise, viteInitPromise]);
+    } catch (err) {
+      await gracefulShutdownServers('STARTUP_ERROR', { previewServer, viteServer }).catch(() => {});
+      throw err;
+    }
+  } else {
+    // ขั้นตอนที่ 1: เตรียมใบรับรอง HTTPS เฉพาะโหมดพัฒนา/ทดสอบ (ในโหมด Production จะไม่สร้างใบรับรองอัตโนมัติ)
+    ensureTlsCertificates(cfg.tlsCertPath, cfg.tlsKeyPath, cfg.nodeEnv);
+
+    // ขั้นตอนที่ 2: ตรวจสอบความถูกต้องของค่าตั้งค่าและคู่ใบรับรอง TLS ก่อนเปิด Listener (Fail-Closed Production Validation)
+    validateProductionConfig(cfg);
+
+    await initializeDatabaseAndSchedulers();
+
+    // ขั้นตอนที่ 5: สร้างอินสแตนซ์ของ Express Application
+    // สำคัญ: ในโหมด development ต้องให้ Vite Middleware เสิร์ฟโค้ดล่าสุดเสมอ ห้ามเอา dist/ เก่ามาบัง
+    app = createExpressApp({
+      serveStaticBuild: cfg.nodeEnv !== 'development' && hasBuiltDist,
     });
   }
 
@@ -386,29 +450,12 @@ export async function startStandaloneServers(): Promise<{
     });
   });
 
-  // ขั้นตอนที่ 8: ในสภาพแวดล้อมพรีวิว (Port 3000) เปิด HTTP Bridge เฉพาะโหมด Development
-  let previewServer: http.Server | undefined;
-  if (cfg.nodeEnv === 'development' && cfg.previewHttpPort !== cfg.port) {
-    previewServer = configureHttpServerTimeouts(http.createServer(app));
-    await new Promise<void>((resolve, reject) => {
-      const onError = (err: Error) => reject(err);
-      previewServer!.once('error', onError);
-      previewServer!.listen(cfg.previewHttpPort, '0.0.0.0', () => {
-        previewServer!.off('error', onError);
-        console.log(
-          `[Sam_Att V2 Standalone] Preview bridge listening on http://0.0.0.0:${cfg.previewHttpPort}`
-        );
-        resolve();
-      });
-    });
-  }
-
   const isUnitTestRunner =
     process.execArgv.includes('--test') || process.argv.some((arg) => arg.endsWith('.test.ts'));
   if (!shutdownHandlersRegistered && !isUnitTestRunner) {
     shutdownHandlersRegistered = true;
     const onSignal = (sig: string) => {
-      gracefulShutdownServers(sig, { httpsServer, previewServer })
+      gracefulShutdownServers(sig, { httpsServer, previewServer, viteServer })
         .catch(() => {})
         .finally(() => {
           process.exit(0);

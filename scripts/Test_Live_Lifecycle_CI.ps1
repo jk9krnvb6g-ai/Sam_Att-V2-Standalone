@@ -999,6 +999,121 @@ try {
         & (Join-Path $spaceAppRoot "Backup.ps1") -BackupType Application -ApplicationRoot $spaceAppRoot -MinimumFreeSpaceMB 99999999
     }
 
+    # -------------------------------------------------------------------------
+    # LIVE-12: Controlled Prebuilt Staging (Path B) Using Actual CI-Generated Self-Contained Artifact
+    # -------------------------------------------------------------------------
+    $resolvedZipSha12 = (Get-FileHash -LiteralPath $resolvedZip -Algorithm SHA256).Hash.ToLowerInvariant()
+    $resolvedZipProv12 = "$resolvedZip.provenance.json"
+    Assert-LiveCondition (Test-Path -LiteralPath $resolvedZipProv12 -PathType Leaf) "LIVE-12: Archive-bound provenance sidecar '$resolvedZipProv12' must exist alongside CI self-contained ZIP"
+    $zipProvObj12 = ([System.IO.File]::ReadAllText($resolvedZipProv12, $utf8NoBom)) | ConvertFrom-Json
+    Assert-LiveCondition (([string]$zipProvObj12.releasePackageSha256).Trim().ToLowerInvariant() -eq $resolvedZipSha12) "LIVE-12: Archive-bound provenance sidecar releasePackageSha256 must match CI ZIP SHA-256"
+
+    $extRelMan12 = ([System.IO.File]::ReadAllText((Join-Path $extractVerify "release-manifest.json"), $utf8NoBom)) | ConvertFrom-Json
+    $live12Commit = ([string]$extRelMan12.commitSha).Trim().ToLowerInvariant()
+    Assert-LiveCondition ($live12Commit -match '^[a-f0-9]{40}$') "LIVE-12: Extracted CI artifact release-manifest.json must declare 40-hex commitSha"
+
+    $live12Root       = Join-Path $ciLiveRoot "live12_prebuilt_stage"
+    $live12SamRoot    = Join-Path $live12Root "Sam_Att"
+    $live12DeployDir  = Join-Path $live12Root "Deployments"
+    $live12CfgDir     = Join-Path $live12SamRoot "Config"
+    $live12CertsDir   = Join-Path $live12SamRoot "Certs"
+    $live12DataDir    = Join-Path $live12SamRoot "Data"
+    $live12AppDir     = Join-Path $live12SamRoot "App"
+    New-Item -ItemType Directory -Path $live12CfgDir, $live12CertsDir, $live12DataDir, $live12AppDir, $live12DeployDir -Force | Out-Null
+
+    $live12SqlitePath = (Join-Path $live12DataDir "live12_preflight.sqlite").Replace('\', '/')
+    $live12EnvPath    = Join-Path $live12CfgDir ".env"
+    $live12EnvContent = @(
+        "NODE_ENV=development",
+        "SAM_ATT_DB_ENGINE=sqlite_sandbox",
+        "SAM_ATT_DATA_MODE=DEMO",
+        "SAM_ATT_SQLITE_PATH=$live12SqlitePath",
+        'JWT_SECRET="live12_prebuilt_stage_ephemeral_secret_32b_ok"',
+        'SAM_ATT_DB_PASSWORD="Live12#Protected#Secret"'
+    ) -join "`r`n"
+    [System.IO.File]::WriteAllText($live12EnvPath, ($live12EnvContent + "`r`n"), $utf8NoBom)
+    $live12PreEnvSha = (Get-FileHash -LiteralPath $live12EnvPath -Algorithm SHA256).Hash.ToLowerInvariant()
+
+    # Initialize SQLite schema using the CI artifact's own private Node.js runtime
+    $live12PrivNode = Join-Path $extractVerify "Runtime\Node\node.exe"
+    $live12TsxLoaderUri = (New-Object System.Uri((Join-Path $extractVerify "node_modules\tsx\dist\loader.mjs"))).AbsoluteUri
+    $live12PrevEnvPath = $env:SAM_ATT_ENV_PATH
+    try {
+        $env:SAM_ATT_ENV_PATH = $live12EnvPath
+        $migInitOut12 = & $live12PrivNode --import $live12TsxLoaderUri (Join-Path $extractVerify "backend\src\database\cli-migrate.ts") 2>&1
+        Assert-LiveCondition ($LASTEXITCODE -eq 0) "LIVE-12: SQLite preflight DB init failed: $($migInitOut12 -join ' ')"
+    } finally {
+        $env:SAM_ATT_ENV_PATH = $live12PrevEnvPath
+    }
+
+    $live12PolicyPath = Join-Path $live12DeployDir "approved-releases.json"
+    $live12PolicyObj = [ordered]@{
+        schemaVersion     = 1
+        autoUpdate        = $false
+        allowedRepository = "jk9krnvb6g-ai/Sam_Att-V2-Standalone"
+        allowedBranch     = "main"
+        updatedAt         = (Get-Date).ToUniversalTime().ToString("o")
+        approvedReleases  = @(
+            [ordered]@{
+                id                = "rel-live12-selfcontained"
+                version           = [string]$extRelMan12.version
+                releaseTag        = ("v" + [string]$extRelMan12.version)
+                commitSha         = $live12Commit
+                artifactSha256    = $resolvedZipSha12
+                minSchemaVersion  = "006"
+                publishedAt       = (Get-Date).ToUniversalTime().ToString("o")
+                provenance        = "github-actions:live12-ci-selfcontained"
+                notesThai         = "LIVE-12 actual CI self-contained artifact Path B staging test"
+                rollbackAllowed   = $true
+                releaseCapability = "SCANNER_TIME_CAPABLE"
+            }
+        )
+    }
+    [System.IO.File]::WriteAllText($live12PolicyPath, (($live12PolicyObj | ConvertTo-Json -Depth 6) + "`n"), $utf8NoBom)
+
+    # Verify Upgrade_Production_Safe.ps1 -DryRun -Json from extracted CI artifact
+    $upgSafeCi12 = Join-Path $extractVerify "scripts\Upgrade_Production_Safe.ps1"
+    Assert-LiveCondition (Test-Path -LiteralPath $upgSafeCi12 -PathType Leaf) "LIVE-12: Extracted CI artifact must include scripts\Upgrade_Production_Safe.ps1"
+    $upgDryProc12 = Invoke-CiNativeProcessSafe -Executable $ps51Exe -Arguments @(
+        "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+        "-File", $upgSafeCi12,
+        "-SamAttRoot", $live12SamRoot,
+        "-DeploymentsDir", $live12DeployDir,
+        "-SourceArchivePath", $resolvedZip,
+        "-ApprovedReleaseId", "rel-live12-selfcontained",
+        "-ApprovedReleasesPath", $live12PolicyPath,
+        "-TargetCommit", $live12Commit,
+        "-DryRun", "-Json"
+    ) -WorkingDirectory $extractVerify -FailureCode "LIVE12_UPGRADE_SAFE_DRYRUN_FAILED"
+    Assert-LiveCondition ($upgDryProc12.ExitCode -eq 0) "LIVE-12: Upgrade_Production_Safe.ps1 -DryRun failed (Exit=$($upgDryProc12.ExitCode)): $($upgDryProc12.StdErr)"
+    $upgDryJson12 = $upgDryProc12.StdOut | ConvertFrom-Json
+    Assert-LiveCondition ($upgDryJson12.ok -eq $true -and $upgDryJson12.dryRun -eq $true) "LIVE-12: Upgrade_Production_Safe.ps1 -DryRun must return ok=true, dryRun=true"
+
+    # Run Stage_Build_Sam_Att.ps1 Path B directly against the actual CI-generated self-contained ZIP
+    $stageResult12 = Join-Path $live12Root "live12_stage_result.json"
+    $stageProc12 = Invoke-CiNativeProcessSafe -Executable $ps51Exe -Arguments @(
+        "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+        "-File", (Join-Path $extractVerify "scripts\Stage_Build_Sam_Att.ps1"),
+        "-SamAttRoot", $live12SamRoot,
+        "-DeploymentsDir", $live12DeployDir,
+        "-ApprovedReleasesPath", $live12PolicyPath,
+        "-ApprovedReleaseId", "rel-live12-selfcontained",
+        "-TargetCommit", $live12Commit,
+        "-SourceArchivePath", $resolvedZip,
+        "-NodeExecutablePath", $live12PrivNode,
+        "-ResultJsonPath", $stageResult12
+    ) -WorkingDirectory $extractVerify -FailureCode "LIVE12_STAGE_BUILD_FAILED"
+    if ($stageProc12.ExitCode -ne 0) {
+        Write-Host ("[DIAG] LIVE-12 Stage_Build_Sam_Att.ps1 StdOut:`n" + (Protect-CiDiagnosticOutput -Text $stageProc12.StdOut)) -ForegroundColor Yellow
+        Write-Host ("[DIAG] LIVE-12 Stage_Build_Sam_Att.ps1 StdErr:`n" + (Protect-CiDiagnosticOutput -Text $stageProc12.StdErr)) -ForegroundColor Yellow
+    }
+    Assert-LiveCondition ($stageProc12.ExitCode -eq 0 -and (Test-Path -LiteralPath $stageResult12 -PathType Leaf)) "LIVE-12: Stage_Build_Sam_Att.ps1 Path B against actual CI self-contained ZIP must succeed"
+    $stageMeta12 = ([System.IO.File]::ReadAllText($stageResult12, $utf8NoBom)) | ConvertFrom-Json
+    Assert-LiveCondition ($stageMeta12.packageMode -eq "VERIFIED_SELF_CONTAINED" -and $stageMeta12.isPrebuilt -eq $true) "LIVE-12: Stage_Build_Sam_Att.ps1 must classify actual CI artifact as VERIFIED_SELF_CONTAINED"
+    $live12PostEnvSha = (Get-FileHash -LiteralPath $live12EnvPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    Assert-LiveCondition ($live12PostEnvSha -eq $live12PreEnvSha) "LIVE-12: Isolated Path B staging must leave Config\.env byte-for-byte untouched"
+    Write-Host "[PASS] LIVE-12: Controlled Path B isolated staging & Upgrade_Production_Safe.ps1 verified against actual CI self-contained ZIP." -ForegroundColor Green
+
     Write-Host "=== ALL SAM-DEV V1.4 LIVE WINDOWS LIFECYCLE & NEGATIVE TESTS PASSED ===" -ForegroundColor Green
 } catch {
     if ($null -ne $livePaths -and (Test-Path -LiteralPath $livePaths.ApplicationRoot -PathType Container)) {

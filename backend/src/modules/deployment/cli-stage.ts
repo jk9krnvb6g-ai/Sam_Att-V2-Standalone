@@ -21,11 +21,13 @@ import {
 } from './releasePolicy.ts';
 import {
   assertNonSystemBuildIdentity,
+  classifyAndVerifyPackageMode,
   collectDirectoryDigests,
   computeFileSha256,
   DEFAULT_EXCLUDED_STAGE_TOP_DIRS,
   verifyRollbackCandidateAgainstPolicy,
   verifyStagedReleaseIntegrity,
+  type PackageDeploymentMode,
   type StagedVerificationRecord,
 } from './isolatedStaging.ts';
 import {
@@ -94,6 +96,24 @@ async function main(): Promise<void> {
           allowedBranch: policyStatus.policy.allowedBranch,
         }) + '\n'
       );
+      process.exit(0);
+    }
+
+    if (mode === 'classify-package') {
+      const packageDir = readArg('--package-dir');
+      const releaseId = readArg('--release-id');
+      const expectedCommitArg = readArg('--commit-sha');
+      let expectedCommitSha = expectedCommitArg ? expectedCommitArg.toLowerCase() : undefined;
+      if (releaseId) {
+        const entry = verifyApprovedReleaseForUpdate(policyStatus, releaseId);
+        expectedCommitSha = entry.commitSha.toLowerCase();
+      }
+      const classification = classifyAndVerifyPackageMode({
+        packageRoot: packageDir,
+        expectedCommitSha,
+        requireFrontendBuildMarkers: !hasFlag('--allow-minimal-source'),
+      });
+      process.stdout.write(JSON.stringify({ ok: true, ...classification }) + '\n');
       process.exit(0);
     }
 
@@ -307,6 +327,8 @@ async function main(): Promise<void> {
       const metadataModeRaw = readArg('--metadata-mode');
       const provenanceVerifiedRaw = readArg('--provenance-verified');
       const scannerManifestVerifiedRaw = readArg('--scanner-manifest-verified');
+      const packageModeRaw = readArg('--package-mode');
+      const fileIntegrityVerifiedRaw = readArg('--file-integrity-verified');
       const ancestryProofFile = readArg('--ancestry-proof-file');
 
       const builder = assertNonSystemBuildIdentity({
@@ -339,17 +361,31 @@ async function main(): Promise<void> {
         }
       }
 
-      writeReleaseManifest(
-        {
-          serviceName: 'Sam_Att V2 Standalone',
-          version,
-          releaseId: entry.id,
-          commitSha,
-          buildTimestamp: new Date().toISOString(),
-          provenance: `isolated-staging:${provenance}:sha256=${artifactSha}`,
-        },
-        path.join(stagedAppDir, 'release-manifest.json')
-      );
+      const packageMode: PackageDeploymentMode | undefined =
+        packageModeRaw === 'VERIFIED_SELF_CONTAINED'
+          ? 'VERIFIED_SELF_CONTAINED'
+          : packageModeRaw === 'VERIFIED_PREBUILT'
+            ? 'VERIFIED_PREBUILT'
+            : packageModeRaw === 'SOURCE_BUILD'
+              ? 'SOURCE_BUILD'
+              : undefined;
+      const isPrebuiltMode =
+        packageMode === 'VERIFIED_PREBUILT' || packageMode === 'VERIFIED_SELF_CONTAINED';
+
+      const manifestPathInStage = path.join(stagedAppDir, 'release-manifest.json');
+      if (!isPrebuiltMode || !fs.existsSync(manifestPathInStage)) {
+        writeReleaseManifest(
+          {
+            serviceName: 'Sam_Att V2 Standalone',
+            version,
+            releaseId: entry.id,
+            commitSha,
+            buildTimestamp: new Date().toISOString(),
+            provenance: `isolated-staging:${provenance}:sha256=${artifactSha}`,
+          },
+          manifestPathInStage
+        );
+      }
 
       const files = collectDirectoryDigests(stagedAppDir, new Set(DEFAULT_EXCLUDED_STAGE_TOP_DIRS), {
         includeApprovedConfigTemplates: true,
@@ -376,6 +412,9 @@ async function main(): Promise<void> {
         activeAppHasGit: activeAppDir ? fs.existsSync(path.join(activeAppDir, '.git')) : false,
         dbPreflightPassed: true,
         minSchemaVersion: entry.minSchemaVersion,
+        ...(packageMode ? { packageMode } : {}),
+        ...(isPrebuiltMode ? { prebuiltVerified: true, selfContained: packageMode === 'VERIFIED_SELF_CONTAINED' } : {}),
+        ...(fileIntegrityVerifiedRaw ? { fileIntegrityManifestVerified: fileIntegrityVerifiedRaw === 'true' } : {}),
         ...(metadataVerificationMode ? { metadataVerificationMode } : {}),
         ...(provenanceVerifiedRaw ? { provenanceVerified: provenanceVerifiedRaw === 'true' } : {}),
         ...(scannerManifestVerifiedRaw ? { scannerManifestVerified: scannerManifestVerifiedRaw === 'true' } : {}),
@@ -389,7 +428,7 @@ async function main(): Promise<void> {
       const verSha = crypto.createHash('sha256').update(verJson, 'utf8').digest('hex').toLowerCase();
       fs.writeFileSync(`${verPath}.sha256`, `${verSha}  staged-verification.json\n`, 'utf8');
 
-      process.stdout.write(JSON.stringify({ ok: true, verificationPath: verPath, fileCount: files.length }) + '\n');
+      process.stdout.write(JSON.stringify({ ok: true, verificationPath: verPath, fileCount: files.length, packageMode: packageMode || 'SOURCE_BUILD' }) + '\n');
       process.exit(0);
     }
 
@@ -410,6 +449,9 @@ async function main(): Promise<void> {
           version: result.verification.version,
           stagedAppDir: result.stagedAppDir,
           fileCount: result.verification.fileCount,
+          packageMode: result.verification.packageMode || 'SOURCE_BUILD',
+          prebuiltVerified: Boolean(result.verification.prebuiltVerified),
+          selfContained: Boolean(result.verification.selfContained),
           metadataVerificationMode: result.verification.metadataVerificationMode || null,
           hasAncestryProof: Boolean(result.verification.ancestryProof),
         }) + '\n'

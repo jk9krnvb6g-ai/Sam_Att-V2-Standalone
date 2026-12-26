@@ -3453,6 +3453,27 @@ jobs:
       );
     }
   });
+
+  await t.test('38. MASTER HOTFIX PREBUILT DEPLOYMENT COMPATIBILITY V1.0: CI AST wiring, archive-bound provenance sidecars, Gate 7n & LIVE-12 controlled Path B staging', () => {
+    const buildV14Src = fs.readFileSync(path.resolve(repoRoot, 'scripts/Build_SamDev_V14_Package_CI.ps1'), 'utf8');
+    const liveCiSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/Test_Live_Lifecycle_CI.ps1'), 'utf8');
+    const upgradeCiSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/Test_Windows_Upgrade_CI.ps1'), 'utf8');
+
+    assert.ok(ciYaml.includes('"scripts\\Upgrade_Production_Safe.ps1"'), '.github/workflows/ci.yml must AST-check scripts\\Upgrade_Production_Safe.ps1');
+    assert.ok(buildV14Src.includes('"scripts\\Upgrade_Production_Safe.ps1"'), 'Build_SamDev_V14_Package_CI.ps1 must AST-check scripts\\Upgrade_Production_Safe.ps1');
+    assert.ok(
+      buildV14Src.includes('.provenance.json') && buildV14Src.includes('build-provenance-selfcontained.json') && buildV14Src.includes('if (-not (Test-Path -LiteralPath $sharedProvDst -PathType Leaf))'),
+      'Build_SamDev_V14_Package_CI.ps1 must emit archive-bound provenance sidecars without overwriting existing source build-provenance.json'
+    );
+    assert.ok(
+      upgradeCiSrc.includes('Gate7n:WinswNestedHashTamper') && upgradeCiSrc.includes('GATE7N_UPGRADE_SAFE_DRYRUN_FAILED'),
+      'Test_Windows_Upgrade_CI.ps1 Gate 7n must test nested winsw.sha256 tamper and Upgrade_Production_Safe.ps1 -DryRun'
+    );
+    assert.ok(
+      liveCiSrc.includes('LIVE-12') && liveCiSrc.includes('VERIFIED_SELF_CONTAINED') && liveCiSrc.includes('LIVE12_STAGE_BUILD_FAILED'),
+      'Test_Live_Lifecycle_CI.ps1 must execute LIVE-12 controlled Path B staging against actual CI-generated self-contained ZIP'
+    );
+  });
 });
 
 

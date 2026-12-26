@@ -61,6 +61,11 @@ if (Test-IsSystemIdentity) {
     throw "BUILD_AS_SYSTEM_FORBIDDEN: Stage_Build_Sam_Att.ps1 must never run as NT AUTHORITY\SYSTEM (S-1-5-18). Use unprivileged SamAttBuilder."
 }
 
+$rootResolverHelper = Join-Path $PSScriptRoot "RootResolver.ps1"
+if (Test-Path -LiteralPath $rootResolverHelper -PathType Leaf) {
+    . $rootResolverHelper
+}
+
 $bootstrapHelper = Join-Path $PSScriptRoot "BootstrapRuntime.ps1"
 if (-not (Test-Path -LiteralPath $bootstrapHelper)) {
     throw "BOOTSTRAP_HELPER_MISSING: Could not find scripts\BootstrapRuntime.ps1"
@@ -638,24 +643,51 @@ function Ensure-SamAttBootstrapVerifierRuntime {
     $toolkitPkg   = Join-Path $ToolkitRoot "package.json"
 
     if ($null -ne $existing) {
+        $existingSupportsClassify = $false
+        if (Test-Path -LiteralPath $existing.CliStagePath -PathType Leaf) {
+            $existingSupportsClassify = [bool](Select-String -LiteralPath $existing.CliStagePath -SimpleMatch "classify-package" -Quiet)
+        }
+        $toolkitSupportsClassify = $false
+        if (Test-Path -LiteralPath $toolkitCli -PathType Leaf) {
+            $toolkitSupportsClassify = [bool](Select-String -LiteralPath $toolkitCli -SimpleMatch "classify-package" -Quiet)
+        }
         $canCheckModules = ($existing.RuntimeDir -ne $ToolkitRoot) -or (Test-Path -LiteralPath (Join-Path $ToolkitRoot "node_modules\tsx\dist\loader.mjs"))
-        if ($canCheckModules) {
+        if ($canCheckModules -and ($existingSupportsClassify -or (-not $toolkitSupportsClassify))) {
             Test-SamAttNodeModuleIsolation -NodeExe $NodeRuntime.NodeExe -ExpectedAppDir $existing.RuntimeDir -PackagesToCheck @("tsx", "dotenv") -LogFilePath $LogFilePath
             return $existing
         }
+        Write-SamAttDeployLog -Message "Existing verifier runtime at '$($existing.RuntimeDir)' lacks prebuilt classify-package support; refreshing isolated bootstrap runtime from trusted toolkit '$ToolkitRoot'..." -LogFilePath $LogFilePath -Level "WARN"
     }
 
-    if (-not (Test-Path -LiteralPath $toolkitPkg) -or -not (Test-Path -LiteralPath $toolkitLock) -or -not (Test-Path -LiteralPath $toolkitCli)) {
+    $toolkitIsPrebuilt = $false
+    $toolkitRelManifest = Join-Path $ToolkitRoot "release-manifest.json"
+    if (Test-Path -LiteralPath $toolkitRelManifest -PathType Leaf) {
+        try {
+            $tkMan = (Get-Content -LiteralPath $toolkitRelManifest -Raw -Encoding UTF8) | ConvertFrom-Json
+            if ($null -ne $tkMan -and $null -ne $tkMan.PSObject.Properties["prebuilt"] -and ($tkMan.prebuilt -eq $true)) {
+                $toolkitIsPrebuilt = $true
+            }
+        } catch {}
+    }
+
+    if ((-not $toolkitIsPrebuilt) -and ((-not (Test-Path -LiteralPath $toolkitPkg)) -or (-not (Test-Path -LiteralPath $toolkitLock)) -or (-not (Test-Path -LiteralPath $toolkitCli)))) {
         throw "BOOTSTRAP_SOURCE_MISSING: Cannot bootstrap verifier runtime because ToolkitRoot '$ToolkitRoot' is missing package.json, package-lock.json, or cli-stage.ts."
+    }
+    if ($toolkitIsPrebuilt -and (-not (Test-Path -LiteralPath $toolkitCli))) {
+        throw "BOOTSTRAP_SOURCE_MISSING: Prebuilt ToolkitRoot '$ToolkitRoot' is missing backend\src\modules\deployment\cli-stage.ts."
     }
 
     $bootstrapDir = Join-Path $DeploymentsDir "bootstrap\runtime"
     $bootstrapStamp = Join-Path $bootstrapDir ".bootstrap-stamp.json"
-    $desiredLockSha = (Get-FileHash -LiteralPath $toolkitLock -Algorithm SHA256).Hash.ToLowerInvariant()
+    $desiredLockSha = if (Test-Path -LiteralPath $toolkitLock -PathType Leaf) {
+        (Get-FileHash -LiteralPath $toolkitLock -Algorithm SHA256).Hash.ToLowerInvariant()
+    } else {
+        (Get-FileHash -LiteralPath $toolkitPkg -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
     $desiredCliSha  = (Get-FileHash -LiteralPath $toolkitCli -Algorithm SHA256).Hash.ToLowerInvariant()
 
     $needsBootstrapInstall = $true
-    if ((Test-SamAttRuntimeComplete -CandidateDir $bootstrapDir) -and (Test-Path -LiteralPath $bootstrapStamp)) {
+    if ((Test-Path -LiteralPath $bootstrapStamp) -and (Test-SamAttRuntimeComplete -CandidateDir $bootstrapDir)) {
         try {
             $stampObj = Get-Content -LiteralPath $bootstrapStamp -Raw -Encoding UTF8 | ConvertFrom-Json
             if ($stampObj.lockSha256 -eq $desiredLockSha -and $stampObj.cliSha256 -eq $desiredCliSha) {
@@ -666,16 +698,21 @@ function Ensure-SamAttBootstrapVerifierRuntime {
 
     if ($needsBootstrapInstall) {
         Write-SamAttDeployLog -Message "Bootstrapping isolated verifier runtime at $bootstrapDir (SAM-DEV V1.2 P0-02)..." -LogFilePath $LogFilePath -Level "STEP"
-        Invoke-SamAttRobocopyMirror -SourceDir $ToolkitRoot -DestDir $bootstrapDir -Mirror -ExcludeNodeModules -LogFilePath $LogFilePath -FailureCode "BOOTSTRAP_MIRROR_FAILED"
-        Assert-SamAttRequiredFilesComplete -RootDir $bootstrapDir -FailureCode "BOOTSTRAP_SOURCE_INCOMPLETE"
-        Invoke-SamAttCleanDevInstall -NodeRuntime $NodeRuntime -TargetAppDir $bootstrapDir -LogFilePath $LogFilePath -FailureCode "BOOTSTRAP_NPM_CI_FAILED"
+        if ($toolkitIsPrebuilt -and (Test-SamAttRuntimeComplete -CandidateDir $ToolkitRoot)) {
+            Invoke-SamAttRobocopyMirror -SourceDir $ToolkitRoot -DestDir $bootstrapDir -Mirror -LogFilePath $LogFilePath -FailureCode "BOOTSTRAP_MIRROR_FAILED"
+            Assert-SamAttRequiredFilesComplete -RootDir $bootstrapDir -PackageMode AUTO -FailureCode "BOOTSTRAP_SOURCE_INCOMPLETE"
+        } else {
+            Invoke-SamAttRobocopyMirror -SourceDir $ToolkitRoot -DestDir $bootstrapDir -Mirror -ExcludeNodeModules -LogFilePath $LogFilePath -FailureCode "BOOTSTRAP_MIRROR_FAILED"
+            Assert-SamAttRequiredFilesComplete -RootDir $bootstrapDir -FailureCode "BOOTSTRAP_SOURCE_INCOMPLETE"
+            Invoke-SamAttCleanDevInstall -NodeRuntime $NodeRuntime -TargetAppDir $bootstrapDir -LogFilePath $LogFilePath -FailureCode "BOOTSTRAP_NPM_CI_FAILED"
+        }
         Test-SamAttNodeModuleIsolation -NodeExe $NodeRuntime.NodeExe -ExpectedAppDir $bootstrapDir -PackagesToCheck @("tsx", "dotenv") -LogFilePath $LogFilePath
         $stampPayload = [ordered]@{
             createdAt  = (Get-Date).ToUniversalTime().ToString("o")
             lockSha256 = $desiredLockSha
             cliSha256  = $desiredCliSha
         }
-        [System.IO.File]::WriteAllText($bootstrapStamp, (($stampPayload | ConvertTo-Json -Depth 3) + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText($bootstrapStamp, (($stampPayload | ConvertTo-Json -Depth 3) + "`r`n"), (New-Object System.Text.UTF8Encoding($false)))
     }
 
     $verified = Resolve-SamAttTrustedVerifierRuntime -SamAttRoot $SamAttRoot -DeploymentsDir $DeploymentsDir -ToolkitRoot $ToolkitRoot
@@ -1007,9 +1044,39 @@ if (-not [string]::IsNullOrWhiteSpace($SourceDirectory)) {
     if (-not (Test-Path -LiteralPath (Join-Path $SourceDirectory "package.json"))) {
         throw "SOURCE_DIR_INVALID: '$SourceDirectory' does not contain package.json."
     }
-    Invoke-SamAttRobocopyMirror -SourceDir $SourceDirectory -DestDir $stagedSrcDir -ExcludeNodeModules -IncludeApprovedConfigTemplates -LogFilePath $LogFilePath -FailureCode "SOURCE_COPY_FAILED"
+    $srcDirPrebuilt = $false
+    $srcDirManifestPath = Join-Path $SourceDirectory "release-manifest.json"
+    if (Test-Path -LiteralPath $srcDirManifestPath -PathType Leaf) {
+        try {
+            $srcDirManObj = (Get-Content -LiteralPath $srcDirManifestPath -Raw -Encoding UTF8) | ConvertFrom-Json
+            if ($null -ne $srcDirManObj -and $null -ne $srcDirManObj.PSObject.Properties["prebuilt"] -and ($srcDirManObj.prebuilt -eq $true)) {
+                $srcDirPrebuilt = $true
+            }
+        } catch {}
+    }
+    if ($srcDirPrebuilt) {
+        Invoke-SamAttRobocopyMirror -SourceDir $SourceDirectory -DestDir $stagedSrcDir -IncludeApprovedConfigTemplates -LogFilePath $LogFilePath -FailureCode "SOURCE_COPY_FAILED"
+    } else {
+        Invoke-SamAttRobocopyMirror -SourceDir $SourceDirectory -DestDir $stagedSrcDir -ExcludeNodeModules -IncludeApprovedConfigTemplates -LogFilePath $LogFilePath -FailureCode "SOURCE_COPY_FAILED"
+    }
 } else {
     if ($resolvedArchivePath -match '\.zip$') {
+        if ($null -ne (Get-Command -Name "Assert-SamAttZipEntriesSafe" -CommandType Function -ErrorAction SilentlyContinue)) {
+            [void](Assert-SamAttZipEntriesSafe -ZipPath $resolvedArchivePath -FailureCode "ARCHIVE_UNSAFE_ZIP_ENTRY")
+        } else {
+            Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyContinue
+            $zipChk = [System.IO.Compression.ZipFile]::OpenRead($resolvedArchivePath)
+            try {
+                foreach ($zEntry in $zipChk.Entries) {
+                    $zName = [string]$zEntry.FullName
+                    if ($zName.Contains("..") -or $zName.StartsWith("/") -or $zName.StartsWith("\") -or $zName -match '^[a-zA-Z]:') {
+                        throw "ARCHIVE_UNSAFE_ZIP_ENTRY: Unsafe ZIP path entry '$zName' in '$resolvedArchivePath'."
+                    }
+                }
+            } finally {
+                $zipChk.Dispose()
+            }
+        }
         $prevProg = $ProgressPreference
         try {
             $ProgressPreference = "SilentlyContinue"
@@ -1023,12 +1090,33 @@ if (-not [string]::IsNullOrWhiteSpace($SourceDirectory)) {
     $topEntries = @(Get-ChildItem -LiteralPath $stagedSrcDir -Force)
     if ($topEntries.Count -eq 1 -and $topEntries[0].PSIsContainer -and -not (Test-Path -LiteralPath (Join-Path $stagedSrcDir "package.json"))) {
         $innerDir = $topEntries[0].FullName
-        Invoke-SamAttRobocopyMirror -SourceDir $innerDir -DestDir $stagedSrcDir -ExcludeNodeModules -IncludeApprovedConfigTemplates -LogFilePath $LogFilePath -FailureCode "ARCHIVE_PROMOTE_FAILED"
+        $innerPrebuilt = $false
+        $innerManPath = Join-Path $innerDir "release-manifest.json"
+        if (Test-Path -LiteralPath $innerManPath -PathType Leaf) {
+            try {
+                $innerManObj = (Get-Content -LiteralPath $innerManPath -Raw -Encoding UTF8) | ConvertFrom-Json
+                if ($null -ne $innerManObj -and $null -ne $innerManObj.PSObject.Properties["prebuilt"] -and ($innerManObj.prebuilt -eq $true)) {
+                    $innerPrebuilt = $true
+                }
+            } catch {}
+        }
+        if ($innerPrebuilt) {
+            Invoke-SamAttRobocopyMirror -SourceDir $innerDir -DestDir $stagedSrcDir -IncludeApprovedConfigTemplates -LogFilePath $LogFilePath -FailureCode "ARCHIVE_PROMOTE_FAILED"
+        } else {
+            Invoke-SamAttRobocopyMirror -SourceDir $innerDir -DestDir $stagedSrcDir -ExcludeNodeModules -IncludeApprovedConfigTemplates -LogFilePath $LogFilePath -FailureCode "ARCHIVE_PROMOTE_FAILED"
+        }
         Remove-Item -LiteralPath $innerDir -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
 
-Assert-SamAttRequiredFilesComplete -RootDir $stagedSrcDir -FailureCode "REQUIRED_SOURCE_FILE_MISSING"
+# Dual-mode package classification from verified metadata and actual contents (never archive filename)
+$pkgClassification = Resolve-SamAttPackageDeploymentMode -RootDir $stagedSrcDir -ExpectedCommitSha $TargetCommit -FailureCode "REQUIRED_SOURCE_FILE_MISSING"
+$classifyCliRaw = Invoke-SamAttCliStage -NodeExe $nodeRuntime.NodeExe -VerifierRuntime $verifierRuntime -CliArgs @("classify-package", "--package-dir", $stagedSrcDir, "--policy", $ApprovedReleasesPath, "--release-id", $ApprovedReleaseId) -LogFilePath $LogFilePath -FailureCode "PACKAGE_CLASSIFICATION_FAILED"
+$classifyCliObj = $classifyCliRaw | ConvertFrom-Json
+if ([string]$classifyCliObj.mode -ne [string]$pkgClassification.Mode) {
+    throw "PACKAGE_CLASSIFICATION_MISMATCH: Classifier disagreed (PS=$($pkgClassification.Mode), TS=$($classifyCliObj.mode))."
+}
+Assert-SamAttRequiredFilesComplete -RootDir $stagedSrcDir -PackageMode $pkgClassification.AssertMode -FailureCode "REQUIRED_SOURCE_FILE_MISSING"
 
 $srcManifestPath = Join-Path $stagedSrcDir "release-manifest.json"
 if (Test-Path -LiteralPath $srcManifestPath) {
@@ -1057,14 +1145,25 @@ $metadataVerifyResult = Assert-SamAttProvenanceAndScannerManifest `
     -AllowLegacyWithoutExternalMetadata:$allowLegacyMode `
     -LogFilePath $LogFilePath
 
-Write-SamAttDeployLog -Message "[Stage 2/6] Mirroring clean application source into $stagedAppDir (root-scoped exclusions + allowlisted Config templates)..." -LogFilePath $LogFilePath -Level "STEP"
-Invoke-SamAttRobocopyMirror -SourceDir $stagedSrcDir -DestDir $stagedAppDir -Mirror -ExcludeNodeModules -IncludeApprovedConfigTemplates -RequireApprovedConfigTemplates:(-not $allowLegacyMode) -LogFilePath $LogFilePath -FailureCode "STAGE_MIRROR_FAILED"
-Assert-SamAttRequiredFilesComplete -RootDir $stagedAppDir -FailureCode "REQUIRED_SOURCE_FILE_MISSING"
-if (-not $allowLegacyMode) {
-    Assert-SamAttApprovedConfigTemplatesComplete -RootDir $stagedAppDir -ForbidExtraConfigFiles -FailureCode "REQUIRED_CONFIG_TEMPLATE_MISSING"
+Write-SamAttDeployLog -Message "[Stage 2/6] Mirroring application artifacts into $stagedAppDir (PackageMode=$($pkgClassification.Mode))..." -LogFilePath $LogFilePath -Level "STEP"
+if ($pkgClassification.IsPrebuilt) {
+    Invoke-SamAttRobocopyMirror -SourceDir $stagedSrcDir -DestDir $stagedAppDir -Mirror -IncludeApprovedConfigTemplates -RequireApprovedConfigTemplates:(-not $allowLegacyMode) -LogFilePath $LogFilePath -FailureCode "STAGE_MIRROR_FAILED"
+    Assert-SamAttRequiredFilesComplete -RootDir $stagedAppDir -RequireDist -PackageMode $pkgClassification.AssertMode -FailureCode "REQUIRED_SOURCE_FILE_MISSING"
+    if (-not $allowLegacyMode) {
+        Assert-SamAttApprovedConfigTemplatesComplete -RootDir $stagedAppDir -ForbidExtraConfigFiles -FailureCode "REQUIRED_CONFIG_TEMPLATE_MISSING"
+    }
+    Assert-SamAttNoForbiddenRepoArtifacts -RootDir $stagedAppDir -FailureCode "FORBIDDEN_CI_ARTIFACT_IN_STAGING"
+    Assert-SamAttSnapshotParity -SourceDir $stagedSrcDir -TargetDir $stagedAppDir -IncludeApprovedConfigTemplates:(-not $allowLegacyMode) -FailureCode "STAGE_SOURCE_PARITY_FAILED"
+    [void](Assert-SamAttFileIntegrityManifestValid -RootDir $stagedAppDir -RequireSelfContainedEntries:($pkgClassification.IsSelfContained) -FailureCode "INVALID_INTEGRITY_MANIFEST")
+} else {
+    Invoke-SamAttRobocopyMirror -SourceDir $stagedSrcDir -DestDir $stagedAppDir -Mirror -ExcludeNodeModules -IncludeApprovedConfigTemplates -RequireApprovedConfigTemplates:(-not $allowLegacyMode) -LogFilePath $LogFilePath -FailureCode "STAGE_MIRROR_FAILED"
+    Assert-SamAttRequiredFilesComplete -RootDir $stagedAppDir -PackageMode SOURCE -FailureCode "REQUIRED_SOURCE_FILE_MISSING"
+    if (-not $allowLegacyMode) {
+        Assert-SamAttApprovedConfigTemplatesComplete -RootDir $stagedAppDir -ForbidExtraConfigFiles -FailureCode "REQUIRED_CONFIG_TEMPLATE_MISSING"
+    }
+    Assert-SamAttNoForbiddenRepoArtifacts -RootDir $stagedAppDir -FailureCode "FORBIDDEN_CI_ARTIFACT_IN_STAGING"
+    Assert-SamAttSnapshotParity -SourceDir $stagedSrcDir -TargetDir $stagedAppDir -IncludeApprovedConfigTemplates:(-not $allowLegacyMode) -FailureCode "STAGE_SOURCE_PARITY_FAILED"
 }
-Assert-SamAttNoForbiddenRepoArtifacts -RootDir $stagedAppDir -FailureCode "FORBIDDEN_CI_ARTIFACT_IN_STAGING"
-Assert-SamAttSnapshotParity -SourceDir $stagedSrcDir -TargetDir $stagedAppDir -IncludeApprovedConfigTemplates:(-not $allowLegacyMode) -FailureCode "STAGE_SOURCE_PARITY_FAILED"
 
 $stagedVersion = [string]$approvedEntry.version
 $stagedPkgPath = Join-Path $stagedAppDir "package.json"
@@ -1075,38 +1174,64 @@ if (Test-Path -LiteralPath $stagedPkgPath) {
 
 Push-Location $stagedAppDir
 try {
-    Write-SamAttDeployLog -Message "[Stage 3/6] Running npm ci --include=dev in isolated Staging..." -LogFilePath $LogFilePath -Level "STEP"
-    Invoke-SamAttCleanDevInstall -NodeRuntime $nodeRuntime -TargetAppDir $stagedAppDir -LogFilePath $LogFilePath -FailureCode "STAGING_NPM_CI_FAILED"
-    Assert-BuildToolchainPresent -NodeExe $nodeRuntime.NodeExe -AppRootDir $stagedAppDir -LogFilePath $LogFilePath
-
-    $stagedTsxLoader    = Join-Path $stagedAppDir "node_modules\tsx\dist\loader.mjs"
-    $stagedTsxLoaderUri = ConvertTo-SamAttNodeFileUri -Path $stagedTsxLoader
-    $stagedCli          = Join-Path $stagedAppDir "backend\src\modules\deployment\cli-stage.ts"
-
-    Write-SamAttDeployLog -Message "[Stage 4/6] Running TypeScript Typecheck & Lint in Staging..." -LogFilePath $LogFilePath -Level "STEP"
-    [void](Invoke-SamAttPackageCommand -NodeRuntime $nodeRuntime -Arguments @("run", "typecheck") -WorkingDirectory $stagedAppDir -LogFilePath $LogFilePath -StreamToConsole -FailureCode "STAGING_TYPECHECK_FAILED")
-    [void](Invoke-SamAttPackageCommand -NodeRuntime $nodeRuntime -Arguments @("run", "lint") -WorkingDirectory $stagedAppDir -LogFilePath $LogFilePath -StreamToConsole -FailureCode "STAGING_LINT_FAILED")
-
-    if (-not $SkipTests) {
-        $testSandbox = New-SamAttIsolatedTestSandbox -NodeExe $nodeRuntime.NodeExe -Prefix "sam_att_stage_test"
-        Write-SamAttDeployLog -Message "[Stage 4b/6] Running Automated Tests in Isolated OS Temp Sandbox ($($testSandbox.SandboxDir))..." -LogFilePath $LogFilePath -Level "STEP"
-        try {
-            [void](Invoke-SamAttPackageCommand -NodeRuntime $nodeRuntime -Arguments @("test") -WorkingDirectory $stagedAppDir -LogFilePath $LogFilePath -StreamToConsole -FailureCode "STAGING_TEST_FAILED")
-        } finally {
-            Close-SamAttIsolatedTestSandbox -Sandbox $testSandbox
+    $verificationNodeExe = $nodeRuntime.NodeExe
+    if ($pkgClassification.IsPrebuilt) {
+        Write-SamAttDeployLog -Message "[Stage 3/6] Verified Prebuilt Path B ($($pkgClassification.Mode)): skipping dev npm ci & Vite build; validating runtime dependencies & dist assets..." -LogFilePath $LogFilePath -Level "STEP"
+        [void](Assert-SamAttDistAssetsComplete -RootDir $stagedAppDir -FailureCode "PREBUILT_DIST_ASSET_MISSING")
+        if ($pkgClassification.IsSelfContained) {
+            [void](Assert-SamAttPrivateRuntimeManifestValid -RootDir $stagedAppDir -FailureCode "PRIVATE_RUNTIME_HASH_MISMATCH")
+            $stagedPrivateNode = Join-Path $stagedAppDir "Runtime\Node\node.exe"
+            if ((Test-Path -LiteralPath $stagedPrivateNode -PathType Leaf) -and ((Get-Item -LiteralPath $stagedPrivateNode -Force).Length -gt 1048576)) {
+                $verificationNodeExe = $stagedPrivateNode
+            }
+            Test-SamAttNodeModuleIsolation -NodeExe $verificationNodeExe -ExpectedAppDir $stagedAppDir -PackagesToCheck @("dotenv", "express", "mysql2", "tsx") -LogFilePath $LogFilePath
         }
-    }
+        $stagedTsxLoader    = Join-Path $stagedAppDir "node_modules\tsx\dist\loader.mjs"
+        $stagedTsxLoaderUri = if (Test-Path -LiteralPath $stagedTsxLoader -PathType Leaf) {
+            ConvertTo-SamAttNodeFileUri -Path $stagedTsxLoader
+        } else {
+            ConvertTo-SamAttNodeFileUri -Path $verifierRuntime.TsxLoaderPath
+        }
+        $stagedCli          = Join-Path $stagedAppDir "backend\src\modules\deployment\cli-stage.ts"
 
-    Write-SamAttDeployLog -Message "[Stage 4c/6] Running Production Vite Build in Staging..." -LogFilePath $LogFilePath -Level "STEP"
-    $buildEnvSnap = Save-SamAttProcessEnvSnapshot -Names @("NODE_ENV")
-    try {
-        $env:NODE_ENV = "production"
-        [void](Invoke-SamAttPackageCommand -NodeRuntime $nodeRuntime -Arguments @("run", "build") -WorkingDirectory $stagedAppDir -LogFilePath $LogFilePath -StreamToConsole -FailureCode "STAGING_BUILD_FAILED")
-    } finally {
-        Restore-SamAttProcessEnvSnapshot -Snapshot $buildEnvSnap
-    }
-    if (-not (Test-Path -LiteralPath (Join-Path $stagedAppDir "dist\index.html") -PathType Leaf)) {
-        throw "STAGING_BUILD_INCOMPLETE: dist\index.html was not produced by Vite build in '$stagedAppDir'."
+        Write-SamAttDeployLog -Message "[Stage 4/6] Running Offline Prebuilt Boot Smoke Verification in Staging..." -LogFilePath $LogFilePath -Level "STEP"
+        if (Test-Path -LiteralPath $stagedTsxLoader -PathType Leaf) {
+            Test-SamAttPrebuiltBootSmoke -NodeExe $verificationNodeExe -AppRootDir $stagedAppDir -LogFilePath $LogFilePath -FailureCode "PREBUILT_BOOT_SMOKE_FAILED"
+        }
+    } else {
+        Write-SamAttDeployLog -Message "[Stage 3/6] Running npm ci --include=dev in isolated Staging..." -LogFilePath $LogFilePath -Level "STEP"
+        Invoke-SamAttCleanDevInstall -NodeRuntime $nodeRuntime -TargetAppDir $stagedAppDir -LogFilePath $LogFilePath -FailureCode "STAGING_NPM_CI_FAILED"
+        Assert-BuildToolchainPresent -NodeExe $nodeRuntime.NodeExe -AppRootDir $stagedAppDir -LogFilePath $LogFilePath
+
+        $stagedTsxLoader    = Join-Path $stagedAppDir "node_modules\tsx\dist\loader.mjs"
+        $stagedTsxLoaderUri = ConvertTo-SamAttNodeFileUri -Path $stagedTsxLoader
+        $stagedCli          = Join-Path $stagedAppDir "backend\src\modules\deployment\cli-stage.ts"
+
+        Write-SamAttDeployLog -Message "[Stage 4/6] Running TypeScript Typecheck & Lint in Staging..." -LogFilePath $LogFilePath -Level "STEP"
+        [void](Invoke-SamAttPackageCommand -NodeRuntime $nodeRuntime -Arguments @("run", "typecheck") -WorkingDirectory $stagedAppDir -LogFilePath $LogFilePath -StreamToConsole -FailureCode "STAGING_TYPECHECK_FAILED")
+        [void](Invoke-SamAttPackageCommand -NodeRuntime $nodeRuntime -Arguments @("run", "lint") -WorkingDirectory $stagedAppDir -LogFilePath $LogFilePath -StreamToConsole -FailureCode "STAGING_LINT_FAILED")
+
+        if (-not $SkipTests) {
+            $testSandbox = New-SamAttIsolatedTestSandbox -NodeExe $nodeRuntime.NodeExe -Prefix "sam_att_stage_test"
+            Write-SamAttDeployLog -Message "[Stage 4b/6] Running Automated Tests in Isolated OS Temp Sandbox ($($testSandbox.SandboxDir))..." -LogFilePath $LogFilePath -Level "STEP"
+            try {
+                [void](Invoke-SamAttPackageCommand -NodeRuntime $nodeRuntime -Arguments @("test") -WorkingDirectory $stagedAppDir -LogFilePath $LogFilePath -StreamToConsole -FailureCode "STAGING_TEST_FAILED")
+            } finally {
+                Close-SamAttIsolatedTestSandbox -Sandbox $testSandbox
+            }
+        }
+
+        Write-SamAttDeployLog -Message "[Stage 4c/6] Running Production Vite Build in Staging..." -LogFilePath $LogFilePath -Level "STEP"
+        $buildEnvSnap = Save-SamAttProcessEnvSnapshot -Names @("NODE_ENV")
+        try {
+            $env:NODE_ENV = "production"
+            [void](Invoke-SamAttPackageCommand -NodeRuntime $nodeRuntime -Arguments @("run", "build") -WorkingDirectory $stagedAppDir -LogFilePath $LogFilePath -StreamToConsole -FailureCode "STAGING_BUILD_FAILED")
+        } finally {
+            Restore-SamAttProcessEnvSnapshot -Snapshot $buildEnvSnap
+        }
+        if (-not (Test-Path -LiteralPath (Join-Path $stagedAppDir "dist\index.html") -PathType Leaf)) {
+            throw "STAGING_BUILD_INCOMPLETE: dist\index.html was not produced by Vite build in '$stagedAppDir'."
+        }
     }
 
     Write-SamAttDeployLog -Message "[Stage 5/6] Running Candidate Read-Only DB Compatibility Preflight (no DDL)..." -LogFilePath $LogFilePath -Level "STEP"
@@ -1123,7 +1248,7 @@ try {
             Remove-Item Env:SAM_ATT_DB_ENGINE -ErrorAction SilentlyContinue
             Remove-Item Env:SAM_ATT_SQLITE_PATH -ErrorAction SilentlyContinue
             Remove-Item Env:SAM_ATT_TEST_ISOLATION -ErrorAction SilentlyContinue
-            $preflightRes = Invoke-SamAttNativeCommand -Executable $nodeRuntime.NodeExe -Arguments @("--import", $stagedTsxLoaderUri, "backend/src/database/cli-preflight.ts", "--json") -WorkingDirectory $stagedAppDir -LogFilePath $LogFilePath -AllowNonZeroExit -FailureCode "STAGING_DB_PREFLIGHT_FAILED"
+            $preflightRes = Invoke-SamAttNativeCommand -Executable $verificationNodeExe -Arguments @("--import", $stagedTsxLoaderUri, "backend/src/database/cli-preflight.ts", "--json") -WorkingDirectory $stagedAppDir -LogFilePath $LogFilePath -AllowNonZeroExit -FailureCode "STAGING_DB_PREFLIGHT_FAILED"
             $preflightObj = $null
             if (-not [string]::IsNullOrWhiteSpace($preflightRes.StdOut)) {
                 try { $preflightObj = ($preflightRes.StdOut | Out-String) | ConvertFrom-Json } catch {}
@@ -1163,6 +1288,8 @@ try {
         "--active-app-dir", $AppDir,
         "--builder-user", $builderName,
         "--builder-sid", $builderSid,
+        "--package-mode", $pkgClassification.Mode,
+        "--file-integrity-verified", ($(if ($pkgClassification.IsPrebuilt) { "true" } else { "false" })),
         "--metadata-mode", $metadataVerifyResult.Mode,
         "--provenance-verified", ($(if ($metadataVerifyResult.ProvenanceVerified) { "true" } else { "false" })),
         "--scanner-manifest-verified", ($(if ($metadataVerifyResult.ScannerManifestVerified) { "true" } else { "false" }))
@@ -1170,7 +1297,7 @@ try {
     if (Test-Path -LiteralPath $stageAncestryProofPath -PathType Leaf) {
         $writeArgs += @("--ancestry-proof-file", $stageAncestryProofPath)
     }
-    [void](Invoke-SamAttNativeCommand -Executable $nodeRuntime.NodeExe -Arguments $writeArgs -WorkingDirectory $stagedAppDir -LogFilePath $LogFilePath -FailureCode "STAGED_VERIFICATION_WRITE_FAILED")
+    [void](Invoke-SamAttNativeCommand -Executable $verificationNodeExe -Arguments $writeArgs -WorkingDirectory $stagedAppDir -LogFilePath $LogFilePath -FailureCode "STAGED_VERIFICATION_WRITE_FAILED")
 } finally {
     Pop-Location
 }
@@ -1184,6 +1311,9 @@ $outPayload = [ordered]@{
     artifactSha256           = $actualArchiveSha
     version                  = $stagedVersion
     builtAsSystem            = $false
+    packageMode              = $pkgClassification.Mode
+    prebuiltVerified         = [bool]$pkgClassification.IsPrebuilt
+    selfContained            = [bool]$pkgClassification.IsSelfContained
     metadataVerificationMode = $metadataVerifyResult.Mode
     provenanceVerified       = [bool]$metadataVerifyResult.ProvenanceVerified
     scannerManifestVerified  = [bool]$metadataVerifyResult.ScannerManifestVerified
