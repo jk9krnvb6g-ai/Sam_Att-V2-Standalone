@@ -2656,17 +2656,80 @@ try {
                 Assert-SamAttDistAssetsComplete -RootDir $pbStageProbe
             })
 
-            # 7n-04a: Upgrade_Production_Safe.ps1 -DryRun -Json MUST fail closed (exit 1) when archive/policy preconditions are missing (no stub ok=true)
-            $upgDryFailRes = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
-                "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                "-File", $upgradeSafePs1,
+            # Helper: verify unified fail-closed DryRun JSON contract on Windows PowerShell 5.1
+            function Assert-Gate7nDryRunFailClosed {
+                param(
+                    [Parameter(Mandatory = $true)][string]$CaseId,
+                    [Parameter(Mandatory = $true)][string[]]$ScriptArguments,
+                    [Parameter(Mandatory = $true)][string[]]$ExpectedFailedChecks,
+                    [bool]$ExpectedReadOnlyVerified = $true,
+                    [string]$ExpectedErrorCode = "",
+                    [string]$ExpectedDetailPattern = ""
+                )
+                $res = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments (@(
+                    "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                    "-File", $upgradeSafePs1
+                ) + $ScriptArguments + @("-DryRun", "-Json")) -WorkingDirectory $WorkspaceRoot -AllowNonZeroExit -FailureCode ("GATE7N_DRYRUN_NEG_" + ($CaseId -replace '[^A-Za-z0-9_]', '_'))
+                $exitCode = [int]$res.ExitCode
+                $global:LASTEXITCODE = 0
+                $rawOut = ($res.StdOut | Out-String).Trim()
+                $rawErr = ($res.StdErr | Out-String).Trim()
+                $diagSnap = "ExitCode=$exitCode; StdOut=[$rawOut]; StdErr=[$rawErr]"
+                Assert-Condition ($exitCode -eq 1) "${CaseId}: DryRun fail-closed must exit 1 ($diagSnap)"
+                Assert-Condition (-not [string]::IsNullOrWhiteSpace($rawOut)) "${CaseId}: DryRun fail-closed StdOut must contain JSON, not empty output ($diagSnap)"
+                Assert-Condition ($rawOut.StartsWith("{") -and $rawOut.EndsWith("}")) "${CaseId}: DryRun -Json StdOut must be a single clean JSON object with no mixed logs ($diagSnap)"
+                $parsed = $null
+                try {
+                    $parsed = $rawOut | ConvertFrom-Json
+                } catch {
+                    Assert-Condition $false "${CaseId}: DryRun StdOut is not valid JSON ($($_.Exception.Message)): $diagSnap"
+                }
+                Assert-Condition ($null -ne $parsed) "${CaseId}: Parsed DryRun JSON must not be null ($diagSnap)"
+                Assert-Condition ($parsed.ok -eq $false -and $parsed.dryRun -eq $true -and $parsed.allPreconditionsVerified -eq $false) "${CaseId}: DryRun fail-closed JSON must report ok=false, dryRun=true, allPreconditionsVerified=false ($diagSnap)"
+                $fcList = @($parsed.failedChecks)
+                Assert-Condition ($fcList.Count -gt 0) "${CaseId}: DryRun fail-closed JSON must report non-empty failedChecks ($diagSnap)"
+                foreach ($expFc in $ExpectedFailedChecks) {
+                    Assert-Condition ($fcList -contains $expFc) "${CaseId}: failedChecks must include '$expFc' (got [$($fcList -join ', ')]): $diagSnap"
+                }
+                Assert-Condition ($null -ne $parsed.checks) "${CaseId}: DryRun JSON must include checks object ($diagSnap)"
+                foreach ($reqCheckKey in @("approvedReleasePolicy", "releaseIdAndCommitSha", "artifactSha256", "archiveStructureAndPathSafety", "packageClassification", "releaseManifest", "buildProvenance", "fileIntegrityManifest", "distAssets", "privateRuntimeAndWinSW", "migrationInventoryAndPreflight", "lifecycleLockAvailability")) {
+                    Assert-Condition ($null -ne $parsed.checks.PSObject.Properties[$reqCheckKey]) "${CaseId}: DryRun checks object missing '$reqCheckKey' ($diagSnap)"
+                }
+                Assert-Condition ($parsed.readOnlyVerified -is [bool] -and $parsed.readOnlyVerified -eq $ExpectedReadOnlyVerified) "${CaseId}: DryRun readOnlyVerified must equal $ExpectedReadOnlyVerified (got '$($parsed.readOnlyVerified)'): $diagSnap"
+                if (-not [string]::IsNullOrWhiteSpace($ExpectedErrorCode)) {
+                    Assert-Condition ([string]$parsed.errorCode -eq $ExpectedErrorCode) "${CaseId}: Expected errorCode '$ExpectedErrorCode', got '$($parsed.errorCode)' ($diagSnap)"
+                }
+                if (-not [string]::IsNullOrWhiteSpace($ExpectedDetailPattern)) {
+                    $detailCorpus = [string]$parsed.error
+                    foreach ($expFc in $ExpectedFailedChecks) {
+                        if ($null -ne $parsed.checks.PSObject.Properties[$expFc] -and $null -ne $parsed.checks.$expFc.PSObject.Properties["detail"]) {
+                            $detailCorpus += " " + [string]$parsed.checks.$expFc.detail
+                        }
+                    }
+                    Assert-Condition ($detailCorpus -match $ExpectedDetailPattern) "${CaseId}: Expected failure detail matching '$ExpectedDetailPattern' (got '$detailCorpus'): $diagSnap"
+                }
+                foreach ($secTok in @("gate7n_real_dryrun_ephemeral_secret_32bytes_ok", "ci_upgrade_test_signing_secret_minimum_32_bytes_ok", 'Keep#Protected$Password123')) {
+                    Assert-Condition ((-not $rawOut.Contains($secTok)) -and (-not $rawErr.Contains($secTok))) "${CaseId}: DryRun output must NEVER leak raw secrets!"
+                }
+                return $parsed
+            }
+
+            # 7n-04a: Upgrade_Production_Safe.ps1 -DryRun -Json MUST fail closed (exit 1) when archive/releaseId preconditions are missing (no stub ok=true)
+            $upgDryFailObj = Assert-Gate7nDryRunFailClosed -CaseId "7n-04a" -ScriptArguments @(
                 "-SamAttRoot", $prodRoot,
-                "-DeploymentsDir", $deployRoot,
-                "-DryRun", "-Json"
-            ) -WorkingDirectory $WorkspaceRoot -AllowNonZeroExit -FailureCode "GATE7N_UPGRADE_SAFE_DRYRUN_FAIL_CHECK"
-            Assert-Condition ($upgDryFailRes.ExitCode -eq 1) "7n-04a: Upgrade_Production_Safe.ps1 -DryRun -Json without archive/releaseId must exit 1 (got $($upgDryFailRes.ExitCode))"
-            $upgDryFailObj = ($upgDryFailRes.StdOut | Out-String).Trim() | ConvertFrom-Json
-            Assert-Condition ($upgDryFailObj.ok -eq $false -and $upgDryFailObj.dryRun -eq $true -and $upgDryFailObj.allPreconditionsVerified -eq $false -and @($upgDryFailObj.failedChecks).Count -gt 0) "7n-04a: DryRun fail-closed JSON must report ok=false, allPreconditionsVerified=false, and non-empty failedChecks"
+                "-DeploymentsDir", $prodDeploy
+            ) -ExpectedFailedChecks @("approvedReleasePolicy", "artifactSha256") -ExpectedReadOnlyVerified $true
+
+            # 7n-04a-early: CI #157 regression guard - empty -DeploymentsDir "" and floating ref MUST still emit parseable fail-closed DryRun JSON (never empty stdout)
+            [void](Assert-Gate7nDryRunFailClosed -CaseId "7n-04a-empty-deployments" -ScriptArguments @(
+                "-SamAttRoot", $prodRoot,
+                "-DeploymentsDir", ""
+            ) -ExpectedFailedChecks @("preValidation") -ExpectedReadOnlyVerified $false -ExpectedErrorCode "INVALID_REQUIRED_PATH")
+            [void](Assert-Gate7nDryRunFailClosed -CaseId "7n-04a-floating-ref" -ScriptArguments @(
+                "-SamAttRoot", $prodRoot,
+                "-DeploymentsDir", $prodDeploy,
+                "-TargetCommit", "main"
+            ) -ExpectedFailedChecks @("preValidation") -ExpectedReadOnlyVerified $false -ExpectedErrorCode "FLOATING_REF_FORBIDDEN")
 
             # 7n-04b: Real 12-check read-only DryRun PASS against a valid prebuilt ZIP + isolated SQLite DB with ZERO host mutations
             $dry7nRoot = Join-Path $ciTemp "gate7n_real_dryrun"
@@ -2681,6 +2744,7 @@ try {
             [System.IO.File]::WriteAllText((Join-Path $dry7nDep "bootstrap\runtime\sentinel_boot.txt"), "boot-preupgrade-v1", $utf8NoBom7n)
 
             $dry7nSqlite = (Join-Path $dry7nSam "Data\dry7n.sqlite").Replace('\', '/')
+            $dry7nSqliteWin = Join-Path $dry7nSam "Data\dry7n.sqlite"
             $dry7nEnvPath = Join-Path $dry7nSam "Config\.env"
             $dry7nEnvBody = @(
                 "NODE_ENV=development",
@@ -2756,9 +2820,12 @@ try {
             }
             [System.IO.File]::WriteAllText($dry7nPolicyPath, (($dry7nPolicyObj | ConvertTo-Json -Depth 6) + "`n"), $utf8NoBom7n)
 
-            $preWorkerSha7n = (Get-FileHash -LiteralPath (Join-Path $dry7nDep "worker\sentinel_worker.txt") -Algorithm SHA256).Hash.ToLowerInvariant()
+            $preWorkerSha7n    = (Get-FileHash -LiteralPath (Join-Path $dry7nDep "worker\sentinel_worker.txt") -Algorithm SHA256).Hash.ToLowerInvariant()
             $preBootStampSha7n = (Get-FileHash -LiteralPath (Join-Path $dry7nDep "bootstrap\runtime\.bootstrap-stamp.json") -Algorithm SHA256).Hash.ToLowerInvariant()
-            $preBootFileSha7n = (Get-FileHash -LiteralPath (Join-Path $dry7nDep "bootstrap\runtime\sentinel_boot.txt") -Algorithm SHA256).Hash.ToLowerInvariant()
+            $preBootFileSha7n  = (Get-FileHash -LiteralPath (Join-Path $dry7nDep "bootstrap\runtime\sentinel_boot.txt") -Algorithm SHA256).Hash.ToLowerInvariant()
+            $preEnvSha7n       = (Get-FileHash -LiteralPath $dry7nEnvPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            $prePolicySha7n    = (Get-FileHash -LiteralPath $dry7nPolicyPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            $preSqliteSha7n    = (Get-FileHash -LiteralPath $dry7nSqliteWin -Algorithm SHA256).Hash.ToLowerInvariant()
 
             $upgDryPassRes = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
                 "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
@@ -2773,11 +2840,257 @@ try {
                 "-NodeExecutablePath", $nodeInfo.NodeExe,
                 "-DryRun", "-Json"
             ) -WorkingDirectory $WorkspaceRoot -FailureCode "GATE7N_UPGRADE_SAFE_DRYRUN_FAILED"
-            $upgDryObj = ($upgDryPassRes.StdOut | Out-String).Trim() | ConvertFrom-Json
-            Assert-Condition ($upgDryPassRes.ExitCode -eq 0 -and $upgDryObj.ok -eq $true -and $upgDryObj.dryRun -eq $true -and $upgDryObj.readOnlyVerified -eq $true -and $upgDryObj.allPreconditionsVerified -eq $true) "7n-04b: Real 12-check DryRun must pass with ok=true, readOnlyVerified=true, allPreconditionsVerified=true"
+            $upgDryRawOut = ($upgDryPassRes.StdOut | Out-String).Trim()
+            Assert-Condition ($upgDryRawOut.StartsWith("{") -and $upgDryRawOut.EndsWith("}")) "7n-04b: Real DryRun -Json StdOut must be a single clean JSON object"
+            $upgDryObj = $upgDryRawOut | ConvertFrom-Json
+            Assert-Condition ($upgDryPassRes.ExitCode -eq 0 -and $upgDryObj.ok -eq $true -and $upgDryObj.dryRun -eq $true -and $upgDryObj.readOnlyVerified -eq $true -and $upgDryObj.allPreconditionsVerified -eq $true -and @($upgDryObj.failedChecks).Count -eq 0) "7n-04b: Real 12-check DryRun must pass with ok=true, dryRun=true, readOnlyVerified=true, allPreconditionsVerified=true, failedChecks=[]"
+            foreach ($req12Key in @("approvedReleasePolicy", "releaseIdAndCommitSha", "artifactSha256", "archiveStructureAndPathSafety", "packageClassification", "releaseManifest", "buildProvenance", "fileIntegrityManifest", "distAssets", "privateRuntimeAndWinSW", "migrationInventoryAndPreflight", "lifecycleLockAvailability")) {
+                Assert-Condition ($upgDryObj.checks.$req12Key.ok -eq $true) "7n-04b: DryRun precondition '$req12Key' must report ok=true"
+            }
             Assert-Condition ($upgDryObj.checks.buildProvenance.sidecarChecked -eq $true -and $upgDryObj.checks.migrationInventoryAndPreflight.currentSchemaVersion -eq "008" -and $upgDryObj.checks.lifecycleLockAvailability.status -eq "AVAILABLE") "7n-04b: DryRun must verify provenance sidecar, read-only DB schema 008, and read-only lock availability"
             Assert-Condition (-not (Test-Path -LiteralPath (Join-Path $dry7nDep "lifecycle.lock"))) "7n-04b: DryRun must NEVER create lifecycle.lock"
             Assert-Condition (-not (Test-Path -LiteralPath (Join-Path $dry7nDep "logs"))) "7n-04b: DryRun must NEVER create logs directory in DeploymentsDir"
+            Assert-Condition ((Get-FileHash -LiteralPath $dry7nEnvPath -Algorithm SHA256).Hash.ToLowerInvariant() -eq $preEnvSha7n) "7n-04b: DryRun must leave Config\.env byte-for-byte untouched"
+            Assert-Condition ((Get-FileHash -LiteralPath $dry7nPolicyPath -Algorithm SHA256).Hash.ToLowerInvariant() -eq $prePolicySha7n) "7n-04b: DryRun must leave approved-releases.json byte-for-byte untouched"
+            Assert-Condition ((Get-FileHash -LiteralPath $dry7nSqliteWin -Algorithm SHA256).Hash.ToLowerInvariant() -eq $preSqliteSha7n) "7n-04b: DryRun must leave SQLite database byte-for-byte untouched"
+            Assert-Condition ((Get-FileHash -LiteralPath (Join-Path $dry7nDep "worker\sentinel_worker.txt") -Algorithm SHA256).Hash.ToLowerInvariant() -eq $preWorkerSha7n) "7n-04b: DryRun must leave Worker untouched"
+            Assert-Condition ((Get-FileHash -LiteralPath (Join-Path $dry7nDep "bootstrap\runtime\.bootstrap-stamp.json") -Algorithm SHA256).Hash.ToLowerInvariant() -eq $preBootStampSha7n) "7n-04b: DryRun must leave Bootstrap untouched"
+
+            # 7n-04c: Full Negative DryRun Matrix (V1.0.4 Section 05 - all must return fail-closed JSON + Exit 1 + zero host mutation)
+            $negMatDir = Join-Path $dry7nRoot "neg_matrix"
+            New-Item -ItemType Directory -Path $negMatDir -Force | Out-Null
+
+            # 7n-04c-01: Missing Archive
+            [void](Assert-Gate7nDryRunFailClosed -CaseId "7n-04c-01-MissingArchive" -ScriptArguments @(
+                "-SamAttRoot", $dry7nSam, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak,
+                "-SourceArchivePath", (Join-Path $negMatDir "does_not_exist.zip"),
+                "-ApprovedReleaseId", "rel-gate7n-prebuilt", "-ApprovedReleasesPath", $dry7nPolicyPath, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe
+            ) -ExpectedFailedChecks @("artifactSha256") -ExpectedReadOnlyVerified $true -ExpectedDetailPattern "ARTIFACT_ARCHIVE_REQUIRED")
+
+            # 7n-04c-02: Missing ApprovedReleaseId
+            [void](Assert-Gate7nDryRunFailClosed -CaseId "7n-04c-02-MissingReleaseId" -ScriptArguments @(
+                "-SamAttRoot", $dry7nSam, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak,
+                "-SourceArchivePath", $dry7nZip,
+                "-ApprovedReleaseId", "", "-ApprovedReleasesPath", $dry7nPolicyPath, "-NodeExecutablePath", $nodeInfo.NodeExe
+            ) -ExpectedFailedChecks @("approvedReleasePolicy") -ExpectedReadOnlyVerified $true -ExpectedDetailPattern "APPROVED_RELEASE_ID_REQUIRED")
+
+            # 7n-04c-03: Missing Policy
+            [void](Assert-Gate7nDryRunFailClosed -CaseId "7n-04c-03-MissingPolicy" -ScriptArguments @(
+                "-SamAttRoot", $dry7nSam, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak,
+                "-SourceArchivePath", $dry7nZip,
+                "-ApprovedReleaseId", "rel-gate7n-prebuilt", "-ApprovedReleasesPath", (Join-Path $negMatDir "missing-policy.json"), "-NodeExecutablePath", $nodeInfo.NodeExe
+            ) -ExpectedFailedChecks @("approvedReleasePolicy") -ExpectedReadOnlyVerified $true -ExpectedDetailPattern "POLICY_MISSING")
+
+            # 7n-04c-04: Unapproved Release
+            [void](Assert-Gate7nDryRunFailClosed -CaseId "7n-04c-04-UnapprovedRelease" -ScriptArguments @(
+                "-SamAttRoot", $dry7nSam, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak,
+                "-SourceArchivePath", $dry7nZip,
+                "-ApprovedReleaseId", "rel-not-approved-999", "-ApprovedReleasesPath", $dry7nPolicyPath, "-NodeExecutablePath", $nodeInfo.NodeExe
+            ) -ExpectedFailedChecks @("approvedReleasePolicy") -ExpectedReadOnlyVerified $true -ExpectedDetailPattern "RELEASE_NOT_APPROVED")
+
+            # 7n-04c-05: Invalid Artifact SHA256
+            $badShaZip7n = Join-Path $negMatDir "bad_sha.zip"
+            Copy-Item -LiteralPath $dry7nZip -Destination $badShaZip7n -Force
+            Add-Content -LiteralPath $badShaZip7n -Value "tamper7n" -NoNewline
+            [void](Assert-Gate7nDryRunFailClosed -CaseId "7n-04c-05-InvalidSha256" -ScriptArguments @(
+                "-SamAttRoot", $dry7nSam, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak,
+                "-SourceArchivePath", $badShaZip7n,
+                "-ApprovedReleaseId", "rel-gate7n-prebuilt", "-ApprovedReleasesPath", $dry7nPolicyPath, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe
+            ) -ExpectedFailedChecks @("artifactSha256") -ExpectedReadOnlyVerified $true -ExpectedDetailPattern "ARTIFACT_SHA256_MISMATCH")
+
+            # Helper to write a matching policy file for a negative test ZIP so execution reaches deeper checks (4..10)
+            function New-Gate7nNegPolicy {
+                param([string]$ZipPath, [string]$OutPolicyPath, [string]$RelId = "rel-neg-7n")
+                $zSha = (Get-FileHash -LiteralPath $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+                $pObj = [ordered]@{
+                    schemaVersion = 1
+                    autoUpdate = $false
+                    allowedRepository = "jk9krnvb6g-ai/Sam_Att-V2-Standalone"
+                    approvedReleases = @(
+                        [ordered]@{
+                            id = $RelId
+                            version = "2.1.19"
+                            commitSha = $targetCommit
+                            artifactSha256 = $zSha
+                            minSchemaVersion = "006"
+                            rollbackAllowed = $true
+                        }
+                    )
+                }
+                [System.IO.File]::WriteAllText($OutPolicyPath, (($pObj | ConvertTo-Json -Depth 6) + "`n"), $utf8NoBom7n)
+            }
+
+            # 7n-04c-06: Corrupted ZIP
+            $corruptZip7n = Join-Path $negMatDir "corrupt.zip"
+            [System.IO.File]::WriteAllText($corruptZip7n, "NOT_A_VALID_ZIP_ARCHIVE_BYTES", $utf8NoBom7n)
+            $corruptPol7n = Join-Path $negMatDir "corrupt_policy.json"
+            New-Gate7nNegPolicy -ZipPath $corruptZip7n -OutPolicyPath $corruptPol7n
+            [void](Assert-Gate7nDryRunFailClosed -CaseId "7n-04c-06-CorruptedZip" -ScriptArguments @(
+                "-SamAttRoot", $dry7nSam, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak,
+                "-SourceArchivePath", $corruptZip7n,
+                "-ApprovedReleaseId", "rel-neg-7n", "-ApprovedReleasesPath", $corruptPol7n, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe
+            ) -ExpectedFailedChecks @("archiveStructureAndPathSafety") -ExpectedReadOnlyVerified $true)
+
+            # 7n-04c-07: ZIP Path Traversal Protection (../evil_escape.txt)
+            $travZip7n = Join-Path $negMatDir "traversal.zip"
+            $travStream7n = [System.IO.File]::Open($travZip7n, [System.IO.FileMode]::Create)
+            try {
+                $travArc7n = New-Object System.IO.Compression.ZipArchive($travStream7n, [System.IO.Compression.ZipArchiveMode]::Create, $false)
+                try {
+                    $travEnt7n = $travArc7n.CreateEntry("../evil_escape.txt")
+                    $travSw7n = New-Object System.IO.StreamWriter($travEnt7n.Open())
+                    try { $travSw7n.Write("escape-attempt") } finally { $travSw7n.Dispose() }
+                } finally { $travArc7n.Dispose() }
+            } finally { $travStream7n.Dispose() }
+            $travPol7n = Join-Path $negMatDir "traversal_policy.json"
+            New-Gate7nNegPolicy -ZipPath $travZip7n -OutPolicyPath $travPol7n
+            [void](Assert-Gate7nDryRunFailClosed -CaseId "7n-04c-07-ZipTraversal" -ScriptArguments @(
+                "-SamAttRoot", $dry7nSam, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak,
+                "-SourceArchivePath", $travZip7n,
+                "-ApprovedReleaseId", "rel-neg-7n", "-ApprovedReleasesPath", $travPol7n, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe
+            ) -ExpectedFailedChecks @("archiveStructureAndPathSafety") -ExpectedReadOnlyVerified $true -ExpectedDetailPattern "UPGRADE_ZIP_UNSAFE")
+
+            # Lightweight base package for fast checks 8/9/10 negative ZIPs (no node_modules needed to verify Check 8/9/10 failures)
+            function New-Gate7nLightNegZip {
+                param([string]$CaseName, [scriptblock]$Mutator)
+                $dirN = Join-Path $negMatDir ("pkg_" + $CaseName)
+                New-Item -ItemType Directory -Path (Join-Path $dirN "dist\assets"), (Join-Path $dirN "database\migrations"), (Join-Path $dirN "Config") -Force | Out-Null
+                [System.IO.File]::WriteAllText((Join-Path $dirN "package.json"), '{"name":"sam-att-v2-standalone","version":"2.1.19"}', $utf8NoBom7n)
+                [System.IO.File]::WriteAllText((Join-Path $dirN "server.ts"), 'export const ok = true;', $utf8NoBom7n)
+                [System.IO.File]::WriteAllText((Join-Path $dirN "build-provenance.json"), ("{`"commitSha`":`"$targetCommit`"}"), $utf8NoBom7n)
+                [System.IO.File]::WriteAllText((Join-Path $dirN "release-manifest.json"), ("{`"schemaVersion`":1,`"version`":`"2.1.19`",`"commitSha`":`"$targetCommit`",`"prebuilt`":true,`"selfContained`":false,`"autoUpdate`":false}"), $utf8NoBom7n)
+                [System.IO.File]::WriteAllText((Join-Path $dirN "dist\index.html"), '<!doctype html><html><body><script type="module" src="./assets/app.js"></script></body></html>', $utf8NoBom7n)
+                [System.IO.File]::WriteAllText((Join-Path $dirN "dist\assets\app.js"), 'console.log("ok");', $utf8NoBom7n)
+                Copy-Item -LiteralPath (Join-Path $WorkspaceRoot "database\migrations\008_department_shift_submissions.sql") -Destination (Join-Path $dirN "database\migrations\008_department_shift_submissions.sql") -Force
+                $mN = [ordered]@{}
+                foreach ($fN in @(Get-ChildItem -LiteralPath $dirN -Recurse -File | Sort-Object FullName)) {
+                    $rN = Get-SamAttCanonicalRelativePath -BaseDir $dirN -FullPath $fN.FullName -FailureCode "GATE7N_NEG_REL"
+                    $mN[$rN] = (Get-FileHash -LiteralPath $fN.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+                }
+                [System.IO.File]::WriteAllText((Join-Path $dirN "file-integrity-manifest.json"), (([ordered]@{ schemaVersion = 1; algorithm = "SHA-256"; fileCount = $mN.Count; files = $mN } | ConvertTo-Json -Depth 4) + "`n"), $utf8NoBom7n)
+                & $Mutator $dirN
+                $zipN = Join-Path $negMatDir ($CaseName + ".zip")
+                [System.IO.Compression.ZipFile]::CreateFromDirectory($dirN, $zipN)
+                $polN = Join-Path $negMatDir ($CaseName + "_policy.json")
+                New-Gate7nNegPolicy -ZipPath $zipN -OutPolicyPath $polN
+                return [PSCustomObject]@{ ZipPath = $zipN; PolicyPath = $polN }
+            }
+
+            # 7n-04c-08: Invalid File Integrity Manifest (tampered file inside archive)
+            $n08 = New-Gate7nLightNegZip -CaseName "bad_integrity" -Mutator {
+                param($d)
+                [System.IO.File]::WriteAllText((Join-Path $d "server.ts"), 'export const tampered = true;', $utf8NoBom7n)
+            }
+            [void](Assert-Gate7nDryRunFailClosed -CaseId "7n-04c-08-InvalidIntegrityManifest" -ScriptArguments @(
+                "-SamAttRoot", $dry7nSam, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak,
+                "-SourceArchivePath", $n08.ZipPath,
+                "-ApprovedReleaseId", "rel-neg-7n", "-ApprovedReleasesPath", $n08.PolicyPath, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe
+            ) -ExpectedFailedChecks @("fileIntegrityManifest") -ExpectedReadOnlyVerified $true -ExpectedDetailPattern "PREBUILT_INTEGRITY_HASH_MISMATCH")
+
+            # 7n-04c-09: Missing dist/index.html
+            $n09 = New-Gate7nLightNegZip -CaseName "missing_dist_index" -Mutator {
+                param($d)
+                Remove-Item -LiteralPath (Join-Path $d "dist\index.html") -Force
+            }
+            [void](Assert-Gate7nDryRunFailClosed -CaseId "7n-04c-09-MissingDistIndex" -ScriptArguments @(
+                "-SamAttRoot", $dry7nSam, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak,
+                "-SourceArchivePath", $n09.ZipPath,
+                "-ApprovedReleaseId", "rel-neg-7n", "-ApprovedReleasesPath", $n09.PolicyPath, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe
+            ) -ExpectedFailedChecks @("distAssets") -ExpectedReadOnlyVerified $true -ExpectedDetailPattern "PREBUILT_DIST_INDEX_MISSING")
+
+            # 7n-04c-10: Missing dist referenced asset
+            $n10 = New-Gate7nLightNegZip -CaseName "missing_dist_asset" -Mutator {
+                param($d)
+                Remove-Item -LiteralPath (Join-Path $d "dist\assets\app.js") -Force
+            }
+            [void](Assert-Gate7nDryRunFailClosed -CaseId "7n-04c-10-MissingDistAsset" -ScriptArguments @(
+                "-SamAttRoot", $dry7nSam, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak,
+                "-SourceArchivePath", $n10.ZipPath,
+                "-ApprovedReleaseId", "rel-neg-7n", "-ApprovedReleasesPath", $n10.PolicyPath, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe
+            ) -ExpectedFailedChecks @("distAssets") -ExpectedReadOnlyVerified $true -ExpectedDetailPattern "PREBUILT_DIST_ASSET_MISSING")
+
+            # 7n-04c-11: Invalid Private Runtime (selfContained=true with tampered node.exe hash)
+            $n11 = New-Gate7nLightNegZip -CaseName "invalid_private_runtime" -Mutator {
+                param($d)
+                [System.IO.File]::WriteAllText((Join-Path $d "release-manifest.json"), ("{`"schemaVersion`":1,`"version`":`"2.1.19`",`"commitSha`":`"$targetCommit`",`"prebuilt`":true,`"selfContained`":true,`"autoUpdate`":false}"), $utf8NoBom7n)
+                New-Item -ItemType Directory -Path (Join-Path $d "Runtime\Node"), (Join-Path $d "Service\WinSW") -Force | Out-Null
+                [System.IO.File]::WriteAllText((Join-Path $d "Runtime\Node\node.exe"), "tampered-private-node", $utf8NoBom7n)
+                [System.IO.File]::WriteAllText((Join-Path $d "Service\WinSW\SamAttV2Standalone.exe"), "stub-winsw", $utf8NoBom7n)
+                $badRtMan = ([ordered]@{ nodeVersion = "v26.13.1"; nodeArch = "x64"; nodeExeSha256 = ("0" * 64); winsw = [ordered]@{ sha256 = ("1" * 64) } } | ConvertTo-Json -Depth 4)
+                [System.IO.File]::WriteAllText((Join-Path $d "Runtime\Node\runtime-manifest.json"), $badRtMan, $utf8NoBom7n)
+            }
+            [void](Assert-Gate7nDryRunFailClosed -CaseId "7n-04c-11-InvalidPrivateRuntime" -ScriptArguments @(
+                "-SamAttRoot", $dry7nSam, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak,
+                "-SourceArchivePath", $n11.ZipPath,
+                "-ApprovedReleaseId", "rel-neg-7n", "-ApprovedReleasesPath", $n11.PolicyPath, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe
+            ) -ExpectedFailedChecks @("privateRuntimeAndWinSW") -ExpectedReadOnlyVerified $true -ExpectedDetailPattern "PRIVATE_RUNTIME_HASH_MISMATCH")
+
+            # 7n-04c-12: Non-descendant Commit (installed App\release-manifest.json has unrelated commit with no valid ancestry proof)
+            $ndSam7n = Join-Path $negMatDir "non_desc_sam"
+            New-Item -ItemType Directory -Path (Join-Path $ndSam7n "App"), (Join-Path $ndSam7n "Config") -Force | Out-Null
+            Copy-Item -LiteralPath $dry7nEnvPath -Destination (Join-Path $ndSam7n "Config\.env") -Force
+            $unrelatedCommit7n = ("b" * 40)
+            [System.IO.File]::WriteAllText((Join-Path $ndSam7n "App\release-manifest.json"), (([ordered]@{ serviceName = "Sam_Att V2 Standalone"; version = "2.0.0"; releaseId = "v2.0.0-bbbbbbbb"; commitSha = $unrelatedCommit7n; buildTimestamp = "2026-12-01T00:00:00.000Z"; provenance = "gate7n-non-descendant" } | ConvertTo-Json -Depth 4) + "`n"), $utf8NoBom7n)
+            [void](Assert-Gate7nDryRunFailClosed -CaseId "7n-04c-12-NonDescendantCommit" -ScriptArguments @(
+                "-SamAttRoot", $ndSam7n, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak,
+                "-SourceArchivePath", $dry7nZip,
+                "-ApprovedReleaseId", "rel-gate7n-prebuilt", "-ApprovedReleasesPath", $dry7nPolicyPath, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe
+            ) -ExpectedFailedChecks @("releaseIdAndCommitSha") -ExpectedReadOnlyVerified $true -ExpectedDetailPattern "ORDERING_UNPROVABLE|INVALID_ANCESTRY_PROOF|HISTORY_DIVERGED|DOWNGRADE_NOT_ALLOWED")
+
+            # 7n-04c-13: Pending Migration (DB at schema 007 without -ApproveSchemaMigration -> must fail closed with zero DDL)
+            $pendSam7n = Join-Path $negMatDir "pending_mig_sam"
+            $pendMig007Dir = Join-Path $negMatDir "mig_001_007"
+            New-Item -ItemType Directory -Path (Join-Path $pendSam7n "Config"), (Join-Path $pendSam7n "Data"), $pendMig007Dir -Force | Out-Null
+            $mig007SrcFiles = @(Get-ChildItem -LiteralPath (Join-Path $WorkspaceRoot "database\migrations") -File | Where-Object { $_.Extension -ieq ".sql" -and (-not $_.Name.StartsWith("008_")) } | Sort-Object Name)
+            foreach ($mf07 in $mig007SrcFiles) {
+                Copy-Item -LiteralPath $mf07.FullName -Destination (Join-Path $pendMig007Dir $mf07.Name) -Force
+            }
+            $pendSqliteWin = Join-Path $pendSam7n "Data\pending007.sqlite"
+            $pendSqlitePosix = $pendSqliteWin.Replace('\', '/')
+            $pendEnvPath = Join-Path $pendSam7n "Config\.env"
+            $pendEnvBody = @(
+                "NODE_ENV=development",
+                "SAM_ATT_DB_ENGINE=sqlite_sandbox",
+                "SAM_ATT_DATA_MODE=REAL",
+                "SAM_ATT_SQLITE_PATH=$pendSqlitePosix",
+                'JWT_SECRET="gate7n_real_dryrun_ephemeral_secret_32bytes_ok"'
+            ) -join "`r`n"
+            [System.IO.File]::WriteAllText($pendEnvPath, ($pendEnvBody + "`r`n"), $utf8NoBom7n)
+            $pendSeedSnap = Save-SamAttProcessEnvSnapshot -Names @("SAM_ATT_ENV_PATH", "SAM_ATT_DB_ENGINE", "SAM_ATT_SQLITE_PATH", "SAM_ATT_TEST_ISOLATION")
+            try {
+                [System.Environment]::SetEnvironmentVariable("SAM_ATT_ENV_PATH", $pendEnvPath, "Process")
+                [System.Environment]::SetEnvironmentVariable("SAM_ATT_DB_ENGINE", $null, "Process")
+                [System.Environment]::SetEnvironmentVariable("SAM_ATT_SQLITE_PATH", $null, "Process")
+                [System.Environment]::SetEnvironmentVariable("SAM_ATT_TEST_ISOLATION", "1", "Process")
+                $pendCsv = (@($mig007SrcFiles | ForEach-Object { $_.Name })) -join ","
+                $seed007Res = Invoke-SamAttNativeCommand -Executable $nodeInfo.NodeExe -Arguments @("--import", $dry7nTsxUri, "backend/src/database/cli-migrate.ts", ("--migrations-dir=" + $pendMig007Dir), ("--approved-migrations=" + $pendCsv), "--no-seed", "--json") -WorkingDirectory $WorkspaceRoot -FailureCode "GATE7N_SEED_007_FAILED"
+                Assert-Condition ($seed007Res.ExitCode -eq 0) "7n-04c-13: Seeding schema 007 DB failed"
+            } finally {
+                Restore-SamAttProcessEnvSnapshot -Snapshot $pendSeedSnap
+            }
+            $prePend007Sha = (Get-FileHash -LiteralPath $pendSqliteWin -Algorithm SHA256).Hash.ToLowerInvariant()
+            [void](Assert-Gate7nDryRunFailClosed -CaseId "7n-04c-13-PendingMigration" -ScriptArguments @(
+                "-SamAttRoot", $pendSam7n, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak,
+                "-SourceArchivePath", $dry7nZip,
+                "-ApprovedReleaseId", "rel-gate7n-prebuilt", "-ApprovedReleasesPath", $dry7nPolicyPath, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe
+            ) -ExpectedFailedChecks @("migrationInventoryAndPreflight") -ExpectedReadOnlyVerified $true -ExpectedDetailPattern "MIGRATION_APPROVAL_REQUIRED")
+            Assert-Condition ((Get-FileHash -LiteralPath $pendSqliteWin -Algorithm SHA256).Hash.ToLowerInvariant() -eq $prePend007Sha) "7n-04c-13: Pending migration DryRun must execute ZERO DDL and leave schema 007 DB untouched"
+
+            # 7n-04c-14: Database Preflight Failure (missing Config\.env)
+            $noEnvSam7n = Join-Path $negMatDir "no_env_sam"
+            New-Item -ItemType Directory -Path $noEnvSam7n -Force | Out-Null
+            [void](Assert-Gate7nDryRunFailClosed -CaseId "7n-04c-14-DbPreflightFailure" -ScriptArguments @(
+                "-SamAttRoot", $noEnvSam7n, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak,
+                "-SourceArchivePath", $dry7nZip,
+                "-ApprovedReleaseId", "rel-gate7n-prebuilt", "-ApprovedReleasesPath", $dry7nPolicyPath, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe
+            ) -ExpectedFailedChecks @("migrationInventoryAndPreflight") -ExpectedReadOnlyVerified $true -ExpectedDetailPattern "CONFIG_ENV_MISSING")
+
+            # Verify zero host mutations across the entire Negative DryRun Matrix
+            Assert-Condition (-not (Test-Path -LiteralPath (Join-Path $dry7nDep "lifecycle.lock"))) "7n-04c: Negative DryRun matrix must NEVER create lifecycle.lock"
+            Assert-Condition (-not (Test-Path -LiteralPath (Join-Path $dry7nDep "logs"))) "7n-04c: Negative DryRun matrix must NEVER create logs directory"
+            Assert-Condition ((Get-FileHash -LiteralPath $dry7nSqliteWin -Algorithm SHA256).Hash.ToLowerInvariant() -eq $preSqliteSha7n) "7n-04c: Negative DryRun matrix must leave primary SQLite DB untouched"
+            Assert-Condition ((Get-FileHash -LiteralPath (Join-Path $dry7nDep "worker\sentinel_worker.txt") -Algorithm SHA256).Hash.ToLowerInvariant() -eq $preWorkerSha7n) "7n-04c: Negative DryRun matrix must leave Worker untouched"
+            Assert-Condition ((Get-FileHash -LiteralPath (Join-Path $dry7nDep "bootstrap\runtime\.bootstrap-stamp.json") -Algorithm SHA256).Hash.ToLowerInvariant() -eq $preBootStampSha7n) "7n-04c: Negative DryRun matrix must leave Bootstrap untouched"
 
             # 7n-05: Injected failure after Worker + Bootstrap mutation MUST restore BOTH Worker and Bootstrap with verified SHA-256 hashes
             $upgFaultRes = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
@@ -2795,14 +3108,16 @@ try {
                 "-AllowTestFaultInjection",
                 "-Json"
             ) -WorkingDirectory $WorkspaceRoot -AllowNonZeroExit -FailureCode "GATE7N_FAULT_RECOVERY_CHECK"
-            Assert-Condition ($upgFaultRes.ExitCode -eq 1) "7n-05: Injected failure must exit 1 (got $($upgFaultRes.ExitCode))"
+            $upgFaultExit = [int]$upgFaultRes.ExitCode
+            $global:LASTEXITCODE = 0
+            Assert-Condition ($upgFaultExit -eq 1) "7n-05: Injected failure must exit 1 (got $upgFaultExit)"
             $upgFaultObj = ($upgFaultRes.StdOut | Out-String).Trim() | ConvertFrom-Json
             Assert-Condition ($upgFaultObj.ok -eq $false -and $upgFaultObj.recovery.attempted -eq $true -and $upgFaultObj.recovery.ok -eq $true -and $upgFaultObj.recovery.allHashesVerified -eq $true -and $upgFaultObj.recovery.worker.ok -eq $true -and $upgFaultObj.recovery.bootstrap.ok -eq $true) "7n-05: Failure recovery must restore and SHA-256 verify BOTH Worker and Bootstrap"
             Assert-Condition ((Get-FileHash -LiteralPath (Join-Path $dry7nDep "worker\sentinel_worker.txt") -Algorithm SHA256).Hash.ToLowerInvariant() -eq $preWorkerSha7n) "7n-05: Worker file must match pre-upgrade SHA-256 byte-for-byte after rollback"
             Assert-Condition ((Get-FileHash -LiteralPath (Join-Path $dry7nDep "bootstrap\runtime\.bootstrap-stamp.json") -Algorithm SHA256).Hash.ToLowerInvariant() -eq $preBootStampSha7n) "7n-05: Bootstrap .bootstrap-stamp.json must be restored byte-for-byte after rollback"
             Assert-Condition ((Get-FileHash -LiteralPath (Join-Path $dry7nDep "bootstrap\runtime\sentinel_boot.txt") -Algorithm SHA256).Hash.ToLowerInvariant() -eq $preBootFileSha7n) "7n-05: Bootstrap sentinel file must match pre-upgrade SHA-256 byte-for-byte after rollback"
             Assert-Condition (-not (Test-Path -LiteralPath (Join-Path $dry7nDep "lifecycle.lock"))) "7n-05: Owned lifecycle.lock must be cleanly released in finally after rollback"
-            Write-Host "[PASS] Regression Gate 7n: Prebuilt deployment compatibility, real 12-check DryRun, and hash-verified Worker+Bootstrap recovery verified!" -ForegroundColor Green
+            Write-Host "[PASS] Regression Gate 7n: Prebuilt deployment compatibility, fail-closed DryRun JSON matrix (7n-04a..7n-04c-14), real 12-check DryRun, and hash-verified Worker+Bootstrap recovery verified!" -ForegroundColor Green
 
             $stageOuterBodyPassed = $true
             $upgradeSuiteAllPassed = $true

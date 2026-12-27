@@ -3538,6 +3538,71 @@ jobs:
         liveCiSrc.includes('LIVE13_RECOVERY_EXEC'),
       'Test_Live_Lifecycle_CI.ps1 must execute LIVE-12 and LIVE-13 end-to-end against actual CI-generated self-contained ZIP'
     );
+
+    // V1.0.4: Fail-closed DryRun JSON contract, genuine pre/post readOnlyVerified proof, and Gate 7n Negative Matrix guards
+    const upgradeCiBuf = fs.readFileSync(path.resolve(repoRoot, 'scripts/Test_Windows_Upgrade_CI.ps1'));
+    assert.equal(
+      upgradeCiBuf[0] === 0xef && upgradeCiBuf[1] === 0xbb && upgradeCiBuf[2] === 0xbf,
+      false,
+      'scripts/Test_Windows_Upgrade_CI.ps1 must not contain UTF-8 BOM'
+    );
+    for (let i = 0; i < upgradeCiBuf.length; i++) {
+      assert.ok(
+        upgradeCiBuf[i] <= 0x7f,
+        `scripts/Test_Windows_Upgrade_CI.ps1 must be strict 7-bit ASCII (byte 0x${upgradeCiBuf[i].toString(16)} at offset ${i})`
+      );
+    }
+    assert.equal(
+      upgradeCiSrc.includes('$deployRoot'),
+      false,
+      'scripts/Test_Windows_Upgrade_CI.ps1 must NEVER reference undefined variable $deployRoot (CI #157 7n-04a regression guard)'
+    );
+    assert.equal(
+      /readOnlyVerified\s*=\s*\$true\b/.test(upgSafeSrc),
+      false,
+      'scripts/Upgrade_Production_Safe.ps1 must NEVER hardcode readOnlyVerified = $true; it must compute readOnlyVerified from real pre/post host fingerprints'
+    );
+    for (const v104Token of [
+      'function Write-SamAttDryRunResultAndExit',
+      'function Exit-SamAttPreValidationFailure',
+      'function Get-SamAttReadOnlyHostFingerprint',
+      'function Compare-SamAttReadOnlyHostFingerprints',
+      'function ConvertTo-SamAttSafeStringArray',
+      'function Protect-SamAttUpgradeOutputText',
+      'DRYRUN_READONLY_VIOLATION',
+      'INVALID_REQUIRED_PATH',
+      'FAIL_MIGRATION_APPROVAL_REQUIRED',
+      'ConvertTo-Json -Depth 10',
+    ]) {
+      assert.ok(
+        upgSafeSrc.includes(v104Token),
+        `scripts/Upgrade_Production_Safe.ps1 missing V1.0.4 fail-closed DryRun contract token: ${v104Token}`
+      );
+    }
+    for (const gate7nV104Marker of [
+      'function Assert-Gate7nDryRunFailClosed',
+      '7n-04a-empty-deployments',
+      '7n-04a-floating-ref',
+      '7n-04c-01-MissingArchive',
+      '7n-04c-02-MissingReleaseId',
+      '7n-04c-03-MissingPolicy',
+      '7n-04c-04-UnapprovedRelease',
+      '7n-04c-05-InvalidSha256',
+      '7n-04c-06-CorruptedZip',
+      '7n-04c-07-ZipTraversal',
+      '7n-04c-08-InvalidIntegrityManifest',
+      '7n-04c-09-MissingDistIndex',
+      '7n-04c-10-MissingDistAsset',
+      '7n-04c-11-InvalidPrivateRuntime',
+      '7n-04c-12-NonDescendantCommit',
+      '7n-04c-13-PendingMigration',
+      '7n-04c-14-DbPreflightFailure',
+    ]) {
+      assert.ok(
+        upgradeCiSrc.includes(gate7nV104Marker),
+        `scripts/Test_Windows_Upgrade_CI.ps1 Gate 7n missing V1.0.4 negative DryRun matrix case: ${gate7nV104Marker}`
+      );
+    }
   });
 });
 

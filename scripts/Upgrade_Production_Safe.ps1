@@ -52,6 +52,227 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$isDryRunMode = ($DryRun -or $WhatIfPreference)
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+function Protect-SamAttUpgradeOutputText {
+    param([string]$Text = "")
+    if ([string]::IsNullOrWhiteSpace($Text)) { return "" }
+    $s = [string]$Text
+    if ($null -ne (Get-Command -Name "Protect-SamAttLogText" -CommandType Function -ErrorAction SilentlyContinue)) {
+        try {
+            $s = Protect-SamAttLogText -Text $s
+        } catch {}
+    }
+    $s = [regex]::Replace($s, '(?i)(JWT_SECRET|SAM_ATT_DB_PASSWORD|DB_PASSWORD|SAM_ATT_ANCESTRY_PROOF_SECRET|GITHUB_TOKEN|API_KEY|PASSWORD|SECRET|TOKEN)\s*([=:])\s*("[^"]*"|''[^'']*''|[^\s,;]+)', '$1$2[REDACTED]')
+    $s = [regex]::Replace($s, '(?i)(Authorization\s*:\s*Bearer\s+)[^\s,;"]+', '$1[REDACTED]')
+    return $s
+}
+
+function New-SamAttEmptyPreconditionChecks {
+    param(
+        [string]$Status = "NOT_RUN",
+        [string]$Detail = ""
+    )
+    $safeDetail = Protect-SamAttUpgradeOutputText -Text $Detail
+    return [ordered]@{
+        approvedReleasePolicy          = [ordered]@{ ok = $false; status = $Status; detail = $safeDetail }
+        releaseIdAndCommitSha          = [ordered]@{ ok = $false; status = $Status; detail = $safeDetail }
+        artifactSha256                 = [ordered]@{ ok = $false; status = $Status; detail = $safeDetail }
+        archiveStructureAndPathSafety  = [ordered]@{ ok = $false; status = $Status; detail = $safeDetail }
+        packageClassification          = [ordered]@{ ok = $false; status = $Status; detail = $safeDetail }
+        releaseManifest                = [ordered]@{ ok = $false; status = $Status; detail = $safeDetail }
+        buildProvenance                = [ordered]@{ ok = $false; status = $Status; detail = $safeDetail }
+        fileIntegrityManifest          = [ordered]@{ ok = $false; status = $Status; detail = $safeDetail }
+        distAssets                     = [ordered]@{ ok = $false; status = $Status; detail = $safeDetail }
+        privateRuntimeAndWinSW         = [ordered]@{ ok = $false; status = $Status; detail = $safeDetail }
+        migrationInventoryAndPreflight = [ordered]@{ ok = $false; status = $Status; detail = $safeDetail }
+        lifecycleLockAvailability      = [ordered]@{ ok = $false; status = $Status; detail = $safeDetail }
+    }
+}
+
+function ConvertTo-SamAttSafeStringArray {
+    param([object]$Items)
+    $list = New-Object System.Collections.Generic.List[string]
+    if ($null -ne $Items) {
+        foreach ($it in @($Items)) {
+            if ($null -ne $it) {
+                $sv = [string]$it
+                if (-not [string]::IsNullOrWhiteSpace($sv)) {
+                    [void]$list.Add($sv)
+                }
+            }
+        }
+    }
+    return ,([string[]]$list.ToArray())
+}
+
+function Write-SamAttDryRunResultAndExit {
+    param(
+        [bool]$Ok,
+        [bool]$AllPreconditionsVerified,
+        [bool]$ReadOnlyVerified,
+        [AllowEmptyCollection()][string[]]$ReadOnlyMutations = @(),
+        [AllowEmptyCollection()][string[]]$FailedChecks = @(),
+        $Checks = $null,
+        [AllowEmptyString()][AllowNull()][string]$ErrorCode = "",
+        [AllowEmptyString()][AllowNull()][string]$ErrorMessage = "",
+        [AllowEmptyString()][AllowNull()][string]$LoadedBootstrapPath = "",
+        [AllowEmptyString()][AllowNull()][string]$ExpectedCommit = "",
+        [AllowEmptyString()][AllowNull()][string]$PackageMode = "UNVERIFIED",
+        [AllowEmptyString()][AllowNull()][string]$CurrentSchemaVersion = "",
+        [AllowEmptyCollection()][string[]]$PendingMigrations = @(),
+        [AllowEmptyString()][AllowNull()][string]$Migration008Status = "UNKNOWN",
+        [AllowEmptyString()][AllowNull()][string]$DatabaseBackupRiskStatus = "NOT_EVALUATED"
+    )
+    $safeError = Protect-SamAttUpgradeOutputText -Text $ErrorMessage
+    if ($null -eq $Checks) {
+        $Checks = New-SamAttEmptyPreconditionChecks -Status "BLOCKED" -Detail $safeError
+    } else {
+        foreach ($ckKey in @($Checks.Keys)) {
+            if ($null -ne $Checks[$ckKey] -and $Checks[$ckKey].Contains("detail")) {
+                $Checks[$ckKey]["detail"] = Protect-SamAttUpgradeOutputText -Text ([string]$Checks[$ckKey]["detail"])
+            }
+        }
+    }
+
+    $mutArr = ConvertTo-SamAttSafeStringArray -Items $ReadOnlyMutations
+    $failList = New-Object System.Collections.Generic.List[string]
+    foreach ($fcItem in (ConvertTo-SamAttSafeStringArray -Items $FailedChecks)) {
+        if (-not $failList.Contains($fcItem)) {
+            [void]$failList.Add($fcItem)
+        }
+    }
+    if ((-not $ReadOnlyVerified) -and ($mutArr.Count -gt 0)) {
+        $Ok = $false
+        $AllPreconditionsVerified = $false
+        if (-not $failList.Contains("readOnlyIntegrity")) {
+            [void]$failList.Add("readOnlyIntegrity")
+        }
+        if ([string]::IsNullOrWhiteSpace($ErrorCode)) {
+            $ErrorCode = "DRYRUN_READONLY_VIOLATION"
+        }
+        if ([string]::IsNullOrWhiteSpace($safeError)) {
+            $safeError = ("DRYRUN_READONLY_VIOLATION: Host paths mutated during DryRun: {0}" -f ($mutArr -join ", "))
+        }
+    }
+
+    $effectiveAllOk = ($Ok -and $AllPreconditionsVerified -and $ReadOnlyVerified -and ($failList.Count -eq 0))
+    if (-not $effectiveAllOk) {
+        $Ok = $false
+        $AllPreconditionsVerified = $false
+        if ($failList.Count -eq 0) {
+            [void]$failList.Add("dryRunPreValidation")
+        }
+        if ([string]::IsNullOrWhiteSpace($ErrorCode)) {
+            $ErrorCode = "DRYRUN_PRECONDITIONS_FAILED"
+        }
+        if ([string]::IsNullOrWhiteSpace($safeError)) {
+            $firstFailed = $failList[0]
+            $firstDetail = ""
+            if ($Checks.Contains($firstFailed) -and $null -ne $Checks[$firstFailed] -and $Checks[$firstFailed].Contains("detail")) {
+                $firstDetail = [string]$Checks[$firstFailed]["detail"]
+            }
+            $safeError = if (-not [string]::IsNullOrWhiteSpace($firstDetail)) {
+                $firstDetail
+            } else {
+                ("DRYRUN_PRECONDITIONS_FAILED: Preconditions failed: {0}" -f ($failList.ToArray() -join ", "))
+            }
+        }
+    } else {
+        $ErrorCode = ""
+        $safeError = ""
+    }
+
+    $failedArr = [string[]]$failList.ToArray()
+    $pendingArr = ConvertTo-SamAttSafeStringArray -Items $PendingMigrations
+    $approvedMigArr = ConvertTo-SamAttSafeStringArray -Items $ApprovedMigrations
+
+    $dryResult = [ordered]@{
+        ok                       = [bool]$effectiveAllOk
+        dryRun                   = [bool]$true
+        standaloneSafe           = [bool]$true
+        readOnlyVerified         = [bool]$ReadOnlyVerified
+        readOnlyMutations        = [string[]]$mutArr
+        allPreconditionsVerified = [bool]$effectiveAllOk
+        failedChecks             = [string[]]$failedArr
+        errorCode                = [string]$ErrorCode
+        error                    = [string]$safeError
+        loadedBootstrapPath      = [string]$LoadedBootstrapPath
+        samAttRoot               = [string]$SamAttRoot
+        deploymentsDir           = [string]$DeploymentsDir
+        backupRootDir            = [string]$BackupRootDir
+        sourceArchivePath        = [string]$SourceArchivePath
+        approvedReleaseId        = [string]$ApprovedReleaseId
+        approvedReleasesPath     = [string]$ApprovedReleasesPath
+        targetCommit             = if (-not [string]::IsNullOrWhiteSpace($ExpectedCommit)) { [string]$ExpectedCommit } else { [string]$TargetCommit }
+        packageMode              = [string]$PackageMode
+        migrationPlan            = [ordered]@{
+            currentSchemaVersion     = [string]$CurrentSchemaVersion
+            pendingMigrations        = [string[]]$pendingArr
+            migration008Status       = [string]$Migration008Status
+            approvalRequired         = [bool]($pendingArr.Count -gt 0)
+            approvalProvided         = [bool]$ApproveSchemaMigration
+            approvedMigrations       = [string[]]$approvedMigArr
+            databaseBackupRiskStatus = [string]$DatabaseBackupRiskStatus
+            willExecuteMigration008  = [bool]($pendingArr -contains "008_department_shift_submissions.sql")
+            executedInDryRun         = [bool]$false
+        }
+        preservesProtected       = [string[]]@("Config\.env", "Certs\server.crt", "Certs\server.key", "Database (read-only in DryRun)")
+        checks                   = $Checks
+    }
+
+    if ($Json) {
+        Write-Output ($dryResult | ConvertTo-Json -Depth 10)
+    } else {
+        if ($effectiveAllOk) {
+            Write-Host ("[DRY-RUN PASS] All 12 preconditions verified read-only (Mode=$($dryResult.packageMode), Schema=$CurrentSchemaVersion, Pending=$($pendingArr -join ',')).") -ForegroundColor Green
+        } else {
+            Write-Host ("[DRY-RUN FAIL] Preconditions failed: $($failedArr -join ', ')") -ForegroundColor Red
+            if (-not [string]::IsNullOrWhiteSpace($safeError)) {
+                Write-Host ("  - error: {0}" -f $safeError) -ForegroundColor Red
+            }
+            foreach ($fc in $failedArr) {
+                if ($Checks.Contains($fc) -and $null -ne $Checks[$fc] -and $Checks[$fc].Contains("detail") -and (-not [string]::IsNullOrWhiteSpace([string]$Checks[$fc]["detail"]))) {
+                    Write-Host ("  - {0}: {1}" -f $fc, $Checks[$fc]["detail"]) -ForegroundColor Red
+                }
+            }
+        }
+    }
+
+    if ($effectiveAllOk) {
+        exit 0
+    }
+    exit 1
+}
+
+function Exit-SamAttPreValidationFailure {
+    param(
+        [Parameter(Mandatory = $true)][string]$FailureCode,
+        [Parameter(Mandatory = $true)][string]$Message,
+        [string]$LoadedBootstrapPath = ""
+    )
+    $fullMsg = "${FailureCode}: ${Message}"
+    if ($isDryRunMode) {
+        $blockedChecks = New-SamAttEmptyPreconditionChecks -Status "BLOCKED" -Detail $fullMsg
+        $earlyFailed = New-Object System.Collections.Generic.List[string]
+        [void]$earlyFailed.Add("preValidation")
+        foreach ($bk in $blockedChecks.Keys) {
+            [void]$earlyFailed.Add([string]$bk)
+        }
+        Write-SamAttDryRunResultAndExit `
+            -Ok $false `
+            -AllPreconditionsVerified $false `
+            -ReadOnlyVerified $false `
+            -ReadOnlyMutations @() `
+            -FailedChecks ([string[]]$earlyFailed.ToArray()) `
+            -Checks $blockedChecks `
+            -ErrorCode $FailureCode `
+            -ErrorMessage $fullMsg `
+            -LoadedBootstrapPath $LoadedBootstrapPath
+    }
+    throw $fullMsg
+}
 
 function Test-SamAttUpgradeIsSystemIdentity {
     try {
@@ -72,101 +293,117 @@ function Test-SamAttUpgradeIsSystemIdentity {
 }
 
 if (Test-SamAttUpgradeIsSystemIdentity) {
-    throw "BUILD_AS_SYSTEM_FORBIDDEN: Upgrade_Production_Safe.ps1 must never run as NT AUTHORITY\SYSTEM (S-1-5-18). Run as unprivileged operator or SamAttBuilder."
+    Exit-SamAttPreValidationFailure -FailureCode "BUILD_AS_SYSTEM_FORBIDDEN" -Message "Upgrade_Production_Safe.ps1 must never run as NT AUTHORITY\SYSTEM (S-1-5-18). Run as unprivileged operator or SamAttBuilder."
 }
 
 foreach ($candidateRef in @($TargetCommit, $ApprovedReleaseId)) {
     if (-not [string]::IsNullOrWhiteSpace($candidateRef)) {
         $trimmedRef = $candidateRef.Trim()
         if ($trimmedRef -match '^(?i)(main|master|latest|head|origin/main|origin/master|prod|production|develop|dev)$') {
-            throw "FLOATING_REF_FORBIDDEN: Production upgrade prohibits floating reference '$trimmedRef'."
+            Exit-SamAttPreValidationFailure -FailureCode "FLOATING_REF_FORBIDDEN" -Message "Production upgrade prohibits floating reference '$trimmedRef'."
         }
     }
 }
 
-$isDryRunMode = ($DryRun -or $WhatIfPreference)
-$unifiedUpdateDir = Join-Path $SamAttRoot "Update"
-$unifiedBackupsDir = Join-Path $SamAttRoot "Backups"
-$unifiedManifest = Join-Path $SamAttRoot "application-manifest.json"
-$useUnifiedLayout = (Test-Path -LiteralPath $unifiedManifest -PathType Leaf) -or ((Test-Path -LiteralPath $unifiedUpdateDir -PathType Container) -and ($DeploymentsDir -eq "D:\Deployments\Sam_Att"))
-if ($useUnifiedLayout) {
-    if ($DeploymentsDir -eq "D:\Deployments\Sam_Att") { $DeploymentsDir = $unifiedUpdateDir }
-    if ($BackupRootDir -eq "D:\Backups\Sam_Att") { $BackupRootDir = $unifiedBackupsDir }
+if ([string]::IsNullOrWhiteSpace($SamAttRoot)) {
+    Exit-SamAttPreValidationFailure -FailureCode "INVALID_REQUIRED_PATH" -Message "-SamAttRoot must be a non-empty valid directory path."
+}
+if ([string]::IsNullOrWhiteSpace($DeploymentsDir)) {
+    Exit-SamAttPreValidationFailure -FailureCode "INVALID_REQUIRED_PATH" -Message "-DeploymentsDir must be a non-empty valid directory path."
+}
+if ([string]::IsNullOrWhiteSpace($BackupRootDir)) {
+    Exit-SamAttPreValidationFailure -FailureCode "INVALID_REQUIRED_PATH" -Message "-BackupRootDir must be a non-empty valid directory path."
 }
 
-if (-not [string]::IsNullOrWhiteSpace($FaultInjectStage)) {
-    $normRootCheck = [System.IO.Path]::GetFullPath($SamAttRoot).TrimEnd('\', '/')
-    if ((-not $AllowTestFaultInjection) -or ($normRootCheck -ieq "D:\WebApps\Sam_Att")) {
-        throw "FAULT_INJECTION_FORBIDDEN_IN_PRODUCTION: -FaultInjectStage is strictly prohibited for production root '$SamAttRoot'."
+try {
+    $unifiedUpdateDir = Join-Path $SamAttRoot "Update"
+    $unifiedBackupsDir = Join-Path $SamAttRoot "Backups"
+    $unifiedManifest = Join-Path $SamAttRoot "application-manifest.json"
+    $useUnifiedLayout = (Test-Path -LiteralPath $unifiedManifest -PathType Leaf) -or ((Test-Path -LiteralPath $unifiedUpdateDir -PathType Container) -and ($DeploymentsDir -eq "D:\Deployments\Sam_Att"))
+    if ($useUnifiedLayout) {
+        if ($DeploymentsDir -eq "D:\Deployments\Sam_Att") { $DeploymentsDir = $unifiedUpdateDir }
+        if ($BackupRootDir -eq "D:\Backups\Sam_Att") { $BackupRootDir = $unifiedBackupsDir }
     }
-}
 
-$AppDir       = Join-Path $SamAttRoot "App"
-$ConfigDir    = Join-Path $SamAttRoot "Config"
-$CertsDir     = Join-Path $SamAttRoot "Certs"
-$EnvFile      = Join-Path $ConfigDir ".env"
-$CertFile     = Join-Path $CertsDir "server.crt"
-$KeyFile      = Join-Path $CertsDir "server.key"
-$LogsRootDir  = Join-Path $DeploymentsDir "logs"
-$WorkerDir    = Join-Path $DeploymentsDir "worker"
-$BootstrapDir = Join-Path $DeploymentsDir "bootstrap\runtime"
-$LockFilePath = Join-Path $DeploymentsDir "lifecycle.lock"
+    if (-not [string]::IsNullOrWhiteSpace($FaultInjectStage)) {
+        $normRootCheck = [System.IO.Path]::GetFullPath($SamAttRoot).TrimEnd('\', '/')
+        if ((-not $AllowTestFaultInjection) -or ($normRootCheck -ieq "D:\WebApps\Sam_Att")) {
+            Exit-SamAttPreValidationFailure -FailureCode "FAULT_INJECTION_FORBIDDEN_IN_PRODUCTION" -Message "-FaultInjectStage is strictly prohibited for production root '$SamAttRoot'."
+        }
+    }
+
+    $AppDir       = Join-Path $SamAttRoot "App"
+    $ConfigDir    = Join-Path $SamAttRoot "Config"
+    $CertsDir     = Join-Path $SamAttRoot "Certs"
+    $EnvFile      = Join-Path $ConfigDir ".env"
+    $CertFile     = Join-Path $CertsDir "server.crt"
+    $KeyFile      = Join-Path $CertsDir "server.key"
+    $LogsRootDir  = Join-Path $DeploymentsDir "logs"
+    $WorkerDir    = Join-Path $DeploymentsDir "worker"
+    $BootstrapDir = Join-Path $DeploymentsDir "bootstrap\runtime"
+    $LockFilePath = Join-Path $DeploymentsDir "lifecycle.lock"
+} catch {
+    Exit-SamAttPreValidationFailure -FailureCode "INVALID_REQUIRED_PATH" -Message ("Failed to initialize deployment paths: {0}" -f $_.Exception.Message)
+}
 
 $isInScriptsDir = ((Split-Path -Leaf $PSScriptRoot) -ieq "scripts")
 $scriptsDir = if ($isInScriptsDir) { $PSScriptRoot } else { Join-Path $PSScriptRoot "scripts" }
-$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 # Load local RootResolver / BootstrapRuntime when present (tolerates older cd04898 BootstrapRuntime.ps1)
-foreach ($rrCand in @((Join-Path $scriptsDir "RootResolver.ps1"), (Join-Path $WorkerDir "scripts\RootResolver.ps1"), (Join-Path $AppDir "scripts\RootResolver.ps1"))) {
-    if (Test-Path -LiteralPath $rrCand -PathType Leaf) {
-        . $rrCand
-        break
-    }
-}
 $loadedBootstrapPath = ""
-foreach ($brCand in @((Join-Path $scriptsDir "BootstrapRuntime.ps1"), (Join-Path $WorkerDir "scripts\BootstrapRuntime.ps1"), (Join-Path $AppDir "scripts\BootstrapRuntime.ps1"))) {
-    if (Test-Path -LiteralPath $brCand -PathType Leaf) {
-        . $brCand
-        $loadedBootstrapPath = $brCand
-        break
-    }
-}
-
-# Load trusted host LifecycleLock module early (read-only inspection uses it in DryRun too)
 $trustedLockModule = ""
-foreach ($lmCand in @(
-    (Join-Path $scriptsDir "LifecycleLock.ps1"),
-    (Join-Path $WorkerDir "scripts\LifecycleLock.ps1"),
-    (Join-Path $AppDir "scripts\LifecycleLock.ps1")
-)) {
-    if (Test-Path -LiteralPath $lmCand -PathType Leaf) {
-        $trustedLockModule = $lmCand
-        break
+try {
+    foreach ($rrCand in @((Join-Path $scriptsDir "RootResolver.ps1"), (Join-Path $WorkerDir "scripts\RootResolver.ps1"), (Join-Path $AppDir "scripts\RootResolver.ps1"))) {
+        if (Test-Path -LiteralPath $rrCand -PathType Leaf) {
+            . $rrCand
+            break
+        }
     }
-}
-if (-not [string]::IsNullOrWhiteSpace($trustedLockModule)) {
-    . $trustedLockModule
+    foreach ($brCand in @((Join-Path $scriptsDir "BootstrapRuntime.ps1"), (Join-Path $WorkerDir "scripts\BootstrapRuntime.ps1"), (Join-Path $AppDir "scripts\BootstrapRuntime.ps1"))) {
+        if (Test-Path -LiteralPath $brCand -PathType Leaf) {
+            . $brCand
+            $loadedBootstrapPath = $brCand
+            break
+        }
+    }
+    # Load trusted host LifecycleLock module early (read-only inspection uses it in DryRun too)
+    foreach ($lmCand in @(
+        (Join-Path $scriptsDir "LifecycleLock.ps1"),
+        (Join-Path $WorkerDir "scripts\LifecycleLock.ps1"),
+        (Join-Path $AppDir "scripts\LifecycleLock.ps1")
+    )) {
+        if (Test-Path -LiteralPath $lmCand -PathType Leaf) {
+            $trustedLockModule = $lmCand
+            break
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($trustedLockModule)) {
+        . $trustedLockModule
+    }
+} catch {
+    Exit-SamAttPreValidationFailure -FailureCode "BOOTSTRAP_MODULE_LOAD_FAILED" -Message ("Failed to load helper modules: {0}" -f $_.Exception.Message) -LoadedBootstrapPath $loadedBootstrapPath
 }
 
-# Self-contained PS 5.1 fallback helpers so Upgrade_Production_Safe.ps1 works standalone on cd04898 hosts
-if ($null -eq (Get-Command -Name "Write-SamAttDeployLog" -CommandType Function -ErrorAction SilentlyContinue)) {
-    function Write-SamAttDeployLog {
-        param(
-            [Parameter(Mandatory = $true)][string]$Message,
-            [string]$LogFilePath = "",
-            [string]$Level = "INFO"
-        )
-        $line = ("[{0}] [{1}] {2}" -f (Get-Date).ToUniversalTime().ToString("o"), $Level, $Message)
-        if (-not [string]::IsNullOrWhiteSpace($LogFilePath)) {
+# Always enforce strict stdout hygiene in -Json mode and strict zero-write hygiene in -DryRun mode
+function Write-SamAttDeployLog {
+    param(
+        [Parameter(Mandatory = $true)][string]$Message,
+        [string]$LogFilePath = "",
+        [string]$Level = "INFO"
+    )
+    $safeMsg = Protect-SamAttUpgradeOutputText -Text $Message
+    $line = ("[{0}] [{1}] {2}" -f (Get-Date).ToUniversalTime().ToString("o"), $Level, $safeMsg)
+    if ((-not $isDryRunMode) -and (-not [string]::IsNullOrWhiteSpace($LogFilePath))) {
+        try {
             $logDir = Split-Path -Parent $LogFilePath
             if (-not [string]::IsNullOrWhiteSpace($logDir) -and (-not (Test-Path -LiteralPath $logDir))) {
                 New-Item -ItemType Directory -Path $logDir -Force | Out-Null
             }
-            Add-Content -LiteralPath $LogFilePath -Value $line -Encoding UTF8 -ErrorAction SilentlyContinue
-        }
-        if (-not $Json) {
-            Write-Host $line
-        }
+            [System.IO.File]::AppendAllText($LogFilePath, ($line + "`r`n"), $utf8NoBom)
+        } catch {}
+    }
+    if (-not $Json) {
+        Write-Host $line
     }
 }
 
@@ -900,29 +1137,35 @@ function Invoke-SamAttVerifyAllPreconditions {
             }
             $ctx.expectedCommit = $expCommit
 
-            $ancestryDetail = "No existing installed release-manifest.json or verifier; initial/fresh baseline."
+            $ancestryDetail = "No existing installed release-manifest.json; initial/fresh baseline."
             $installedManifestPath = Join-Path $AppDir "release-manifest.json"
-            if (
-                (Test-Path -LiteralPath $installedManifestPath -PathType Leaf) -and
-                ($null -ne (Get-Command -Name "Resolve-SamAttTrustedVerifierRuntime" -CommandType Function -ErrorAction SilentlyContinue)) -and
-                ($null -ne (Get-Command -Name "Invoke-SamAttForwardAncestryCheck" -CommandType Function -ErrorAction SilentlyContinue))
-            ) {
-                $hostVerifier = Resolve-SamAttTrustedVerifierRuntime -SamAttRoot $SamAttRoot -DeploymentsDir $DeploymentsDir -PreferWorkerFirst
-                if ($null -ne $hostVerifier) {
-                    $hostNodeExe = Resolve-SamAttUpgradeNodeRuntime -ExplicitNodeExe $NodeExecutablePath
-                    if (-not [string]::IsNullOrWhiteSpace($hostNodeExe)) {
-                        $ancRes = Invoke-SamAttForwardAncestryCheck `
-                            -NodeExe $hostNodeExe `
-                            -VerifierRuntime $hostVerifier `
-                            -ApprovedReleasesPath $ApprovedReleasesPath `
-                            -AppDir $AppDir `
-                            -TargetCommit $expCommit `
-                            -ApprovedReleaseId $ApprovedReleaseId `
-                            -EnvFilePath $EnvFile `
-                            -ProofFilePath $AncestryProofPath `
-                            -LogFilePath $(if ($IsDryRun) { "" } else { $LogFilePath })
-                        $ancestryDetail = ("Forward-only ancestry verified via installed verifier ({0})." -f $ancRes.relation)
+            if (Test-Path -LiteralPath $installedManifestPath -PathType Leaf) {
+                $toolkitParentDir = Split-Path -Parent $scriptsDir
+                if (
+                    ($null -ne (Get-Command -Name "Resolve-SamAttTrustedVerifierRuntime" -CommandType Function -ErrorAction SilentlyContinue)) -and
+                    ($null -ne (Get-Command -Name "Invoke-SamAttForwardAncestryCheck" -CommandType Function -ErrorAction SilentlyContinue))
+                ) {
+                    $hostVerifier = Resolve-SamAttTrustedVerifierRuntime -SamAttRoot $SamAttRoot -DeploymentsDir $DeploymentsDir -ToolkitRoot $toolkitParentDir -PreferWorkerFirst
+                    if ($null -eq $hostVerifier) {
+                        throw "ORDERING_UNPROVABLE: Existing App\release-manifest.json found, but no trusted verifier runtime is available to prove forward-only commit ancestry."
                     }
+                    $hostNodeExe = Resolve-SamAttUpgradeNodeRuntime -ExplicitNodeExe $NodeExecutablePath
+                    if ([string]::IsNullOrWhiteSpace($hostNodeExe)) {
+                        throw "ORDERING_UNPROVABLE: Existing App\release-manifest.json found, but no verified Node.js runtime is available to prove forward-only commit ancestry."
+                    }
+                    $ancRes = Invoke-SamAttForwardAncestryCheck `
+                        -NodeExe $hostNodeExe `
+                        -VerifierRuntime $hostVerifier `
+                        -ApprovedReleasesPath $ApprovedReleasesPath `
+                        -AppDir $AppDir `
+                        -TargetCommit $expCommit `
+                        -ApprovedReleaseId $ApprovedReleaseId `
+                        -EnvFilePath $EnvFile `
+                        -ProofFilePath $AncestryProofPath `
+                        -LogFilePath $(if ($IsDryRun) { "" } else { $LogFilePath })
+                    $ancestryDetail = ("Forward-only ancestry verified via installed verifier ({0})." -f $ancRes.relation)
+                } else {
+                    throw "ORDERING_UNPROVABLE: Existing App\release-manifest.json found, but forward-only ancestry verification functions are unavailable."
                 }
             }
             $checks.releaseIdAndCommitSha = [ordered]@{
@@ -940,11 +1183,14 @@ function Invoke-SamAttVerifyAllPreconditions {
     }
 
     # Check 3: Artifact SHA-256
-    if ($checks.approvedReleasePolicy.ok) {
+    if ([string]::IsNullOrWhiteSpace($SourceArchivePath) -or (-not (Test-Path -LiteralPath $SourceArchivePath -PathType Leaf))) {
+        $checks.artifactSha256 = [ordered]@{
+            ok     = $false
+            status = "FAIL"
+            detail = "ARTIFACT_ARCHIVE_REQUIRED: Specify -SourceArchivePath pointing to the verified release ZIP package."
+        }
+    } elseif ($checks.approvedReleasePolicy.ok) {
         try {
-            if ([string]::IsNullOrWhiteSpace($SourceArchivePath) -or (-not (Test-Path -LiteralPath $SourceArchivePath -PathType Leaf))) {
-                throw "ARTIFACT_ARCHIVE_REQUIRED: Specify -SourceArchivePath pointing to the verified release ZIP package."
-            }
             Assert-SamAttPathNoReparsePointHierarchy -TargetPath $SourceArchivePath -FailureCode "UPGRADE_PATH_UNSAFE"
             Assert-SamAttPathNoReparsePointHierarchy -TargetPath $SamAttRoot -FailureCode "UPGRADE_PATH_UNSAFE"
             $expZipSha = ([string]$ctx.approvedEntry.artifactSha256).Trim().ToLowerInvariant()
@@ -1200,6 +1446,17 @@ function Invoke-SamAttVerifyAllPreconditions {
             if (-not (Test-Path -LiteralPath $EnvFile -PathType Leaf)) {
                 throw "CONFIG_ENV_MISSING: Protected environment file '$EnvFile' not found; cannot verify database schema compatibility."
             }
+            if ($IsDryRun) {
+                $envRawPre = [System.IO.File]::ReadAllText($EnvFile, [System.Text.Encoding]::UTF8)
+                $mEngPre = [regex]::Match($envRawPre, '(?m)^\s*SAM_ATT_DB_ENGINE\s*=\s*(.+?)\s*$')
+                $mSqlPre = [regex]::Match($envRawPre, '(?m)^\s*SAM_ATT_SQLITE_PATH\s*=\s*(.+?)\s*$')
+                if ($mEngPre.Success -and ($mEngPre.Groups[1].Value.Trim().Trim('"').Trim("'") -ieq "sqlite_sandbox") -and $mSqlPre.Success) {
+                    $sqPrePath = $mSqlPre.Groups[1].Value.Trim().Trim('"').Trim("'")
+                    if ((-not [string]::IsNullOrWhiteSpace($sqPrePath)) -and (-not (Test-Path -LiteralPath $sqPrePath -PathType Leaf))) {
+                        throw "DB_CONNECTIVITY_FAILED: Configured SQLite database file '$sqPrePath' does not exist (DryRun refuses to create a new database file)."
+                    }
+                }
+            }
             if ([string]::IsNullOrWhiteSpace($nodeForPreflight) -or (-not (Test-Path -LiteralPath $tsxLoaderPath -PathType Leaf))) {
                 throw "DB_PREFLIGHT_RUNTIME_MISSING: Missing Node.js runtime or tsx loader in verified package for read-only DB inspection."
             }
@@ -1275,27 +1532,55 @@ function Invoke-SamAttVerifyAllPreconditions {
                 $ctx.databaseBackupRiskStatus = "BACKUP_OR_RISK_ACK_REQUIRED"
             }
 
-            $unapprovedPending = @()
+            $unapprovedPendingList = New-Object System.Collections.Generic.List[string]
             foreach ($pf in $pendingList) {
                 if ($ApprovedMigrations -notcontains $pf) {
-                    $unapprovedPending += $pf
+                    [void]$unapprovedPendingList.Add([string]$pf)
                 }
             }
+            $unapprovedPending = [string[]]$unapprovedPendingList.ToArray()
             $approvalReady = ($pendingList.Count -eq 0) -or ($ApproveSchemaMigration -and $unapprovedPending.Count -eq 0 -and ($DatabaseBackupVerified -or $AcknowledgeNoDatabaseBackup))
 
+            $migCheckOk = $true
+            $migCheckStatus = "PASS_SCHEMA_UP_TO_DATE"
+            $migCheckDetail = "Database schema ($curSchemaVer) is already up to date; no pending migrations."
+            if ($pendingList.Count -gt 0) {
+                if ($approvalReady) {
+                    $migCheckOk = $true
+                    $migCheckStatus = "PASS_PENDING_MIGRATION_APPROVED"
+                    $migCheckDetail = ("Database schema ({0}) has explicitly approved pending migration(s): {1}. DryRun executed zero DDL." -f $curSchemaVer, ($pendingList -join ", "))
+                } elseif ($IsDryRun) {
+                    $migCheckOk = $false
+                    if (-not $ApproveSchemaMigration) {
+                        $migCheckStatus = "FAIL_MIGRATION_APPROVAL_REQUIRED"
+                        $migCheckDetail = ("MIGRATION_APPROVAL_REQUIRED: Database schema ({0}) has pending migration(s) [{1}] without -ApproveSchemaMigration. DryRun executed zero DDL." -f $curSchemaVer, ($pendingList -join ", "))
+                    } elseif ($unapprovedPending.Count -gt 0) {
+                        $migCheckStatus = "FAIL_MIGRATION_APPROVAL_MISMATCH"
+                        $migCheckDetail = ("MIGRATION_APPROVAL_MISMATCH: Pending migration(s) [{0}] not listed in -ApprovedMigrations. DryRun executed zero DDL." -f ($unapprovedPending -join ", "))
+                    } else {
+                        $migCheckStatus = "FAIL_DATABASE_BACKUP_ACK_REQUIRED"
+                        $migCheckDetail = ("DATABASE_BACKUP_ACK_REQUIRED: Pending migration(s) [{0}] require -DatabaseBackupVerified or -AcknowledgeNoDatabaseBackup. DryRun executed zero DDL." -f ($pendingList -join ", "))
+                    }
+                } else {
+                    $migCheckOk = $true
+                    $migCheckStatus = "PASS_PENDING_MIGRATION_REQUIRES_APPROVAL"
+                    $migCheckDetail = ("Database schema ({0}) has pending migration(s): {1}." -f $curSchemaVer, ($pendingList -join ", "))
+                }
+            }
+
             $checks.migrationInventoryAndPreflight = [ordered]@{
-                ok                       = $true
-                status                   = if ($pendingList.Count -eq 0) { "PASS_SCHEMA_UP_TO_DATE" } elseif ($approvalReady) { "PASS_PENDING_MIGRATION_APPROVED" } else { "PASS_PENDING_MIGRATION_REQUIRES_APPROVAL" }
-                migrationFilesCount      = $ctx.migrationFiles.Count
-                currentSchemaVersion     = $curSchemaVer
-                appliedVersions          = $appliedVers
-                pendingMigrations        = $pendingList
-                checksumMismatchesCount  = $mismatches.Count
-                migration008Status       = $ctx.migration008Status
-                databaseBackupRiskStatus = $ctx.databaseBackupRiskStatus
-                approvalReadyForLiveRun  = $approvalReady
-                unapprovedPending        = $unapprovedPending
-                detail                   = if ($pendingList.Count -eq 0) { "Database schema ($curSchemaVer) is already up to date; no pending migrations." } else { ("Database schema ($curSchemaVer) has pending migration(s): {0}. DryRun executed zero DDL." -f ($pendingList -join ", ")) }
+                ok                       = [bool]$migCheckOk
+                status                   = $migCheckStatus
+                migrationFilesCount      = [int]$ctx.migrationFiles.Count
+                currentSchemaVersion     = [string]$curSchemaVer
+                appliedVersions          = [string[]](ConvertTo-SamAttSafeStringArray -Items $appliedVers)
+                pendingMigrations        = [string[]](ConvertTo-SamAttSafeStringArray -Items $pendingList)
+                checksumMismatchesCount  = [int]$mismatches.Count
+                migration008Status       = [string]$ctx.migration008Status
+                databaseBackupRiskStatus = [string]$ctx.databaseBackupRiskStatus
+                approvalReadyForLiveRun  = [bool]$approvalReady
+                unapprovedPending        = [string[]]$unapprovedPending
+                detail                   = $migCheckDetail
             }
         } catch {
             $checks.migrationInventoryAndPreflight = [ordered]@{ ok = $false; status = "FAIL"; detail = $_.Exception.Message }
@@ -1309,7 +1594,115 @@ function Invoke-SamAttVerifyAllPreconditions {
     return $ctx
 }
 
-[void](Assert-SamAttCoHostedIsolation -CandidatePath $SamAttRoot -ServiceName $ServiceName -HttpsPort $HttpsPort)
+function Get-SamAttSingleFileFingerprint {
+    param([string]$FilePath)
+    if ([string]::IsNullOrWhiteSpace($FilePath) -or (-not (Test-Path -LiteralPath $FilePath -PathType Leaf))) {
+        return "MISSING"
+    }
+    $fi = Get-Item -LiteralPath $FilePath -Force
+    $sha = (Get-FileHash -LiteralPath $FilePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    return ("FILE:{0}:{1}" -f $fi.Length, $sha)
+}
+
+function Get-SamAttDirectorySummaryFingerprint {
+    param([string]$DirPath)
+    if ([string]::IsNullOrWhiteSpace($DirPath) -or (-not (Test-Path -LiteralPath $DirPath -PathType Container))) {
+        return "MISSING"
+    }
+    $files = @(Get-ChildItem -LiteralPath $DirPath -Recurse -File -Force -ErrorAction SilentlyContinue)
+    $count = $files.Count
+    [Int64]$totalBytes = 0
+    [Int64]$maxTicks = 0
+    foreach ($f in $files) {
+        $totalBytes += [Int64]$f.Length
+        $t = [Int64]$f.LastWriteTimeUtc.Ticks
+        if ($t -gt $maxTicks) { $maxTicks = $t }
+    }
+    return ("DIR:{0}:{1}:{2}" -f $count, $totalBytes, $maxTicks)
+}
+
+function Get-SamAttReadOnlyHostFingerprint {
+    param(
+        [string]$PolicyPath = ""
+    )
+    $fp = [ordered]@{}
+    $fp["envFile"]             = Get-SamAttSingleFileFingerprint -FilePath $EnvFile
+    $fp["certFile"]            = Get-SamAttSingleFileFingerprint -FilePath $CertFile
+    $fp["keyFile"]             = Get-SamAttSingleFileFingerprint -FilePath $KeyFile
+    $fp["appManifest"]         = Get-SamAttSingleFileFingerprint -FilePath (Join-Path $AppDir "release-manifest.json")
+    $fp["appPackageJson"]      = Get-SamAttSingleFileFingerprint -FilePath (Join-Path $AppDir "package.json")
+    $fp["appDirSummary"]       = Get-SamAttDirectorySummaryFingerprint -DirPath $AppDir
+    $fp["approvedPolicy"]      = Get-SamAttSingleFileFingerprint -FilePath $PolicyPath
+    $fp["bootstrapStamp"]      = Get-SamAttSingleFileFingerprint -FilePath (Join-Path $BootstrapDir ".bootstrap-stamp.json")
+    $fp["bootstrapDirSummary"] = Get-SamAttDirectorySummaryFingerprint -DirPath $BootstrapDir
+    $fp["logsDirSummary"]      = Get-SamAttDirectorySummaryFingerprint -DirPath $LogsRootDir
+    $fp["lifecycleLock"]       = Get-SamAttSingleFileFingerprint -FilePath $LockFilePath
+
+    if (Test-Path -LiteralPath $WorkerDir -PathType Container) {
+        $wMap = Get-SamAttDirectoryFileHashMap -DirectoryPath $WorkerDir
+        $wParts = New-Object System.Collections.Generic.List[string]
+        foreach ($wk in $wMap.Keys) {
+            [void]$wParts.Add(("{0}={1}" -f $wk, $wMap[$wk]))
+        }
+        $fp["workerHashMap"] = ("WORKER:" + ($wParts.ToArray() -join "|"))
+    } else {
+        $fp["workerHashMap"] = "MISSING"
+    }
+
+    # If Config\.env configures a local SQLite database file, fingerprint DB + WAL/SHM read-only
+    if (Test-Path -LiteralPath $EnvFile -PathType Leaf) {
+        try {
+            $rawEnvTxt = [System.IO.File]::ReadAllText($EnvFile, [System.Text.Encoding]::UTF8)
+            $mSql = [regex]::Match($rawEnvTxt, '(?m)^\s*SAM_ATT_SQLITE_PATH\s*=\s*(.+?)\s*$')
+            if ($mSql.Success) {
+                $sqRaw = $mSql.Groups[1].Value.Trim().Trim('"').Trim("'")
+                if (-not [string]::IsNullOrWhiteSpace($sqRaw)) {
+                    $fp["sqliteDb"]  = Get-SamAttSingleFileFingerprint -FilePath $sqRaw
+                    $fp["sqliteWal"] = Get-SamAttSingleFileFingerprint -FilePath ($sqRaw + "-wal")
+                    $fp["sqliteShm"] = Get-SamAttSingleFileFingerprint -FilePath ($sqRaw + "-shm")
+                }
+            }
+        } catch {}
+    }
+
+    return $fp
+}
+
+function Compare-SamAttReadOnlyHostFingerprints {
+    param(
+        $Before,
+        $After
+    )
+    if ($null -eq $Before -or $null -eq $After) {
+        return [PSCustomObject]@{
+            Verified  = $false
+            Mutations = [string[]]@("FINGERPRINT_UNAVAILABLE")
+        }
+    }
+    $mutations = New-Object System.Collections.Generic.List[string]
+    foreach ($k in $Before.Keys) {
+        if (-not $After.Contains($k)) {
+            [void]$mutations.Add(("REMOVED_KEY:" + $k))
+        } elseif ([string]$Before[$k] -ne [string]$After[$k]) {
+            [void]$mutations.Add(("MUTATED:" + $k))
+        }
+    }
+    foreach ($k2 in $After.Keys) {
+        if (-not $Before.Contains($k2)) {
+            [void]$mutations.Add(("ADDED_KEY:" + $k2))
+        }
+    }
+    return [PSCustomObject]@{
+        Verified  = ($mutations.Count -eq 0)
+        Mutations = [string[]]$mutations.ToArray()
+    }
+}
+
+try {
+    [void](Assert-SamAttCoHostedIsolation -CandidatePath $SamAttRoot -ServiceName $ServiceName -HttpsPort $HttpsPort)
+} catch {
+    Exit-SamAttPreValidationFailure -FailureCode "COHOSTED_ISOLATION_VIOLATION" -Message $_.Exception.Message -LoadedBootstrapPath $loadedBootstrapPath
+}
 
 if ([string]::IsNullOrWhiteSpace($ApprovedReleasesPath)) {
     $policyCandidates = @(
@@ -1330,68 +1723,94 @@ if ([string]::IsNullOrWhiteSpace($ApprovedReleasesPath)) {
 # =============================================================================
 if ($isDryRunMode) {
     $dryTempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("sam_att_dryrun_" + [Guid]::NewGuid().ToString("N").Substring(0, 10))
+    $preDryFp = $null
+    $verifyCtx = $null
+    $dryCaughtError = ""
+    $dryCaughtCode = ""
     try {
+        $preDryFp = Get-SamAttReadOnlyHostFingerprint -PolicyPath $ApprovedReleasesPath
         $verifyCtx = Invoke-SamAttVerifyAllPreconditions -TempExtractRoot $dryTempRoot -IsDryRun
-        $failedChecks = @()
-        foreach ($k in $verifyCtx.checks.Keys) {
-            if (-not $verifyCtx.checks[$k].ok) {
-                $failedChecks += $k
-            }
-        }
-        $allOk = ($failedChecks.Count -eq 0)
-        $dryResult = [ordered]@{
-            ok                      = $allOk
-            dryRun                  = $true
-            standaloneSafe          = $true
-            readOnlyVerified        = $true
-            allPreconditionsVerified = $allOk
-            failedChecks            = $failedChecks
-            loadedBootstrapPath     = $loadedBootstrapPath
-            samAttRoot              = $SamAttRoot
-            deploymentsDir          = $DeploymentsDir
-            backupRootDir           = $BackupRootDir
-            sourceArchivePath       = $SourceArchivePath
-            approvedReleaseId       = $ApprovedReleaseId
-            approvedReleasesPath    = $ApprovedReleasesPath
-            targetCommit            = if (-not [string]::IsNullOrWhiteSpace($verifyCtx.expectedCommit)) { $verifyCtx.expectedCommit } else { $TargetCommit }
-            packageMode             = if ($null -ne $verifyCtx.classification) { [string]$verifyCtx.classification.Mode } else { "UNVERIFIED" }
-            migrationPlan           = [ordered]@{
-                currentSchemaVersion     = $verifyCtx.currentSchemaVersion
-                pendingMigrations        = $verifyCtx.pendingMigrations
-                migration008Status       = $verifyCtx.migration008Status
-                approvalRequired         = ($verifyCtx.pendingMigrations.Count -gt 0)
-                approvalProvided         = [bool]$ApproveSchemaMigration
-                approvedMigrations       = @($ApprovedMigrations)
-                databaseBackupRiskStatus = $verifyCtx.databaseBackupRiskStatus
-                willExecuteMigration008  = ($verifyCtx.pendingMigrations -contains "008_department_shift_submissions.sql")
-                executedInDryRun         = $false
-            }
-            preservesProtected      = @("Config\.env", "Certs\server.crt", "Certs\server.key", "Database (read-only in DryRun)")
-            checks                  = $verifyCtx.checks
-        }
-        if ($Json) {
-            Write-Output ($dryResult | ConvertTo-Json -Depth 8)
-        } else {
-            if ($allOk) {
-                Write-Host ("[DRY-RUN PASS] All 12 preconditions verified read-only (Mode=$($dryResult.packageMode), Schema=$($verifyCtx.currentSchemaVersion), Pending=$($verifyCtx.pendingMigrations -join ',')).") -ForegroundColor Green
-            } else {
-                Write-Host ("[DRY-RUN FAIL] Preconditions failed: $($failedChecks -join ', ')") -ForegroundColor Red
-                foreach ($fc in $failedChecks) {
-                    Write-Host ("  - {0}: {1}" -f $fc, $verifyCtx.checks[$fc].detail) -ForegroundColor Red
-                }
-            }
-        }
-        if (-not $allOk) {
-            $dryExitCode = 1
-        } else {
-            $dryExitCode = 0
-        }
+    } catch {
+        $dryCaughtCode = "DRYRUN_UNEXPECTED_EXCEPTION"
+        $dryCaughtError = ("DRYRUN_UNEXPECTED_EXCEPTION: {0}" -f $_.Exception.Message)
     } finally {
-        if (Test-Path -LiteralPath $dryTempRoot) {
+        if (-not [string]::IsNullOrWhiteSpace($dryTempRoot) -and (Test-Path -LiteralPath $dryTempRoot)) {
             Remove-Item -LiteralPath $dryTempRoot -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
-    exit $dryExitCode
+
+    $roVerified = $false
+    $roMutations = [string[]]@()
+    if ($null -ne $preDryFp) {
+        try {
+            $postDryFp = Get-SamAttReadOnlyHostFingerprint -PolicyPath $ApprovedReleasesPath
+            $roCmp = Compare-SamAttReadOnlyHostFingerprints -Before $preDryFp -After $postDryFp
+            $roVerified = [bool]$roCmp.Verified
+            $roMutations = [string[]]$roCmp.Mutations
+        } catch {
+            $roVerified = $false
+            $roMutations = [string[]]@("READONLY_VERIFICATION_ERROR")
+        }
+    }
+
+    if ($null -eq $verifyCtx) {
+        $errChecks = New-SamAttEmptyPreconditionChecks -Status "FAIL" -Detail $dryCaughtError
+        $errFailed = New-Object System.Collections.Generic.List[string]
+        [void]$errFailed.Add("dryRunExecution")
+        foreach ($ek in $errChecks.Keys) {
+            [void]$errFailed.Add([string]$ek)
+        }
+        Write-SamAttDryRunResultAndExit `
+            -Ok $false `
+            -AllPreconditionsVerified $false `
+            -ReadOnlyVerified $roVerified `
+            -ReadOnlyMutations $roMutations `
+            -FailedChecks ([string[]]$errFailed.ToArray()) `
+            -Checks $errChecks `
+            -ErrorCode $dryCaughtCode `
+            -ErrorMessage $dryCaughtError `
+            -LoadedBootstrapPath $loadedBootstrapPath
+    }
+
+    $failedList = New-Object System.Collections.Generic.List[string]
+    foreach ($k in $verifyCtx.checks.Keys) {
+        if (-not $verifyCtx.checks[$k].ok) {
+            [void]$failedList.Add([string]$k)
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($dryCaughtError)) {
+        [void]$failedList.Add("dryRunExecution")
+    }
+    $allChecksOk = ($failedList.Count -eq 0) -and [string]::IsNullOrWhiteSpace($dryCaughtError)
+    $derivedErrCode = $dryCaughtCode
+    $derivedErrMsg = $dryCaughtError
+    if (-not $allChecksOk -and [string]::IsNullOrWhiteSpace($derivedErrMsg)) {
+        $firstFailedKey = $failedList[0]
+        $firstFailedDetail = [string]$verifyCtx.checks[$firstFailedKey].detail
+        $derivedErrMsg = $firstFailedDetail
+        if ($firstFailedDetail -match '^([A-Z0-9_]+):') {
+            $derivedErrCode = $Matches[1]
+        } else {
+            $derivedErrCode = "DRYRUN_PRECONDITIONS_FAILED"
+        }
+    }
+
+    Write-SamAttDryRunResultAndExit `
+        -Ok ($allChecksOk -and $roVerified) `
+        -AllPreconditionsVerified $allChecksOk `
+        -ReadOnlyVerified $roVerified `
+        -ReadOnlyMutations $roMutations `
+        -FailedChecks ([string[]]$failedList.ToArray()) `
+        -Checks $verifyCtx.checks `
+        -ErrorCode $derivedErrCode `
+        -ErrorMessage $derivedErrMsg `
+        -LoadedBootstrapPath $loadedBootstrapPath `
+        -ExpectedCommit ([string]$verifyCtx.expectedCommit) `
+        -PackageMode $(if ($null -ne $verifyCtx.classification) { [string]$verifyCtx.classification.Mode } else { "UNVERIFIED" }) `
+        -CurrentSchemaVersion ([string]$verifyCtx.currentSchemaVersion) `
+        -PendingMigrations ([string[]](ConvertTo-SamAttSafeStringArray -Items $verifyCtx.pendingMigrations)) `
+        -Migration008Status ([string]$verifyCtx.migration008Status) `
+        -DatabaseBackupRiskStatus ([string]$verifyCtx.databaseBackupRiskStatus)
 }
 
 # =============================================================================
