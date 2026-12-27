@@ -1,4 +1,5 @@
-import { loadConfig } from '../config/env.ts';
+import path from 'path';
+import { loadConfig, reloadEnvConfig } from '../config/env.ts';
 import {
   inspectMigrationsDetailedReadOnly,
   reconcileAppliedMigrationsReadOnlyAndRecord,
@@ -26,7 +27,28 @@ function parseStringArg(argv: string[], prefix: string): string | undefined {
   return raw ? raw : undefined;
 }
 
+function buildEffectiveDatabaseDiagnostics(migrationsDir?: string) {
+  const cfg = loadConfig();
+  return {
+    engine: cfg.dbEngine,
+    dataMode: cfg.dataMode,
+    sqlitePath: cfg.dbEngine === 'sqlite_sandbox' ? cfg.samAttDb.sqlitePath : null,
+    envFilePath: process.env.SAM_ATT_ENV_PATH?.trim() || null,
+    migrationsDir: migrationsDir
+      ? path.resolve(migrationsDir)
+      : path.resolve(process.cwd(), 'database/migrations'),
+  };
+}
+
 async function runCli(): Promise<number> {
+  // Align with backend/src/server.ts HOTFIX #07.6 startup boundary:
+  // In automated test mode (NODE_ENV=test / SAM_ATT_TEST_ISOLATION=true), env.ts intentionally skips
+  // import-time reload, so standalone CLI entrypoints explicitly load SAM_ATT_ENV_PATH when provided
+  // (while preserving override: false so explicit process.env overrides win and UNSAFE_TEST_ENV_PATH stays enforced).
+  if (process.env.SAM_ATT_ENV_PATH?.trim()) {
+    reloadEnvConfig({ override: false });
+  }
+
   const isCheckOnly = process.argv.includes('--check-only');
   const isVerifySchemaOnly = process.argv.includes('--verify-schema');
   const isReconcile = process.argv.includes('--reconcile');
@@ -36,10 +58,11 @@ async function runCli(): Promise<number> {
   const approvedFiles = parseCsvArg(process.argv, '--approved-migrations=');
   const reconcileFiles = parseCsvArg(process.argv, '--files=');
   const migrationsDir = parseStringArg(process.argv, '--migrations-dir=');
+  const effectiveDatabase = buildEffectiveDatabaseDiagnostics(migrationsDir);
 
   if (isCheckOnly) {
     const detailed = await inspectMigrationsDetailedReadOnly({ migrationsDir });
-    console.log(JSON.stringify(detailed));
+    console.log(JSON.stringify({ ...detailed, effectiveDatabase }));
     if (detailed.checksumMismatches.length > 0) {
       return 2;
     }
@@ -59,6 +82,7 @@ async function runCli(): Promise<number> {
         checksumMismatches: detailed.checksumMismatches,
         schemaVerification: detailed.schemaVerification,
         schemaDrift: detailed.schemaDrift,
+        effectiveDatabase,
       })
     );
     if (
@@ -81,6 +105,7 @@ async function runCli(): Promise<number> {
           commandHint: 'npm run db:reconcile -- --confirm',
           pendingFiles: preview.pendingFiles,
           schemaDrift: preview.schemaDrift,
+          effectiveDatabase,
         }, null, 2)
       );
       return preview.pendingFiles.length > 0 ? 1 : 0;
@@ -103,7 +128,7 @@ async function runCli(): Promise<number> {
     forceRunInProductionCli: true,
   });
   if (isJson) {
-    console.log(JSON.stringify({ ok: true, migrationResult: result, seeded: !isNoSeed }));
+    console.log(JSON.stringify({ ok: true, migrationResult: result, seeded: !isNoSeed, effectiveDatabase }));
   } else {
     console.log('[db:migrate] Migrations completed:', JSON.stringify(result));
   }

@@ -18,6 +18,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 
+import { formatEnvFileValue } from '../src/config/env.ts';
 import { loadApprovedReleasePolicy } from '../src/modules/deployment/releasePolicy.ts';
 import {
   activateVerifiedReleaseFromStaging,
@@ -35,6 +36,97 @@ const REPO_ROOT = process.cwd();
 
 function toEsmImportUrl(filePath: string): string {
   return pathToFileURL(path.resolve(filePath)).href;
+}
+
+const ISOLATED_DB_ENV_STRIP_KEYS = new Set([
+  'NODE_ENV',
+  'DB_ENGINE',
+  'DATABASE_URL',
+  'DEMO_MODE_ENABLED',
+  'SAM_ATT_ENV_PATH',
+  'SAM_ATT_TEST_ISOLATION',
+  'SAM_ATT_DB_ENGINE',
+  'SAM_ATT_DB_HOST',
+  'SAM_ATT_DB_PORT',
+  'SAM_ATT_DB_NAME',
+  'SAM_ATT_DB_USER',
+  'SAM_ATT_DB_PASSWORD',
+  'SAM_ATT_SQLITE_PATH',
+  'SAM_ATT_DATA_MODE',
+  'SAM_ATT_AUTO_MIGRATE',
+  'JWT_SECRET',
+  'SCANNER_INGEST_SHARED_TOKEN',
+]);
+
+function buildIsolatedDatabaseCliEnv(options: {
+  envPath: string;
+  dbPath?: string;
+  jwtSecret: string;
+  omitDirectSqliteEnv?: boolean;
+}): NodeJS.ProcessEnv {
+  const nextEnv: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (!ISOLATED_DB_ENV_STRIP_KEYS.has(k.toUpperCase())) {
+      nextEnv[k] = v;
+    }
+  }
+  nextEnv.NODE_ENV = 'test';
+  nextEnv.SAM_ATT_TEST_ISOLATION = 'true';
+  nextEnv.SAM_ATT_ENV_PATH = path.resolve(options.envPath);
+  nextEnv.JWT_SECRET = options.jwtSecret;
+  nextEnv.SCANNER_INGEST_SHARED_TOKEN = 'v103_isolated_scanner_token_min_24_chars_ok';
+  if (!options.omitDirectSqliteEnv && options.dbPath) {
+    nextEnv.SAM_ATT_DB_ENGINE = 'sqlite_sandbox';
+    nextEnv.SAM_ATT_DATA_MODE = 'REAL';
+    nextEnv.SAM_ATT_SQLITE_PATH = path.resolve(options.dbPath);
+  }
+  return nextEnv;
+}
+
+function sanitizeCliDiagOutput(raw: string): string {
+  return raw
+    .replace(/(JWT_SECRET|SCANNER_INGEST_SHARED_TOKEN|SAM_ATT_DB_PASSWORD)=([^\s"']+)/gi, '$1=[REDACTED]')
+    .replace(/case[ABC]_isolated_test_secret_[a-z0-9_]+/gi, '[REDACTED_SECRET]')
+    .replace(/v103_isolated_scanner_token_[a-z0-9_]+/gi, '[REDACTED_SECRET]')
+    .slice(-1500);
+}
+
+function runBoundedIsolatedCli(
+  label: string,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  expectedStatus: number | null,
+  timeoutMs = 45_000
+): { res: ReturnType<typeof spawnSync>; durationMs: number } {
+  const startedAt = Date.now();
+  const res = spawnSync(process.execPath, args, {
+    cwd: REPO_ROOT,
+    env,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: timeoutMs,
+    maxBuffer: 4 * 1024 * 1024,
+  });
+  const durationMs = Date.now() - startedAt;
+  const errObj = res.error as NodeJS.ErrnoException | undefined;
+  const diag = `${label} diagnostics=${JSON.stringify({
+    status: res.status,
+    signal: res.signal,
+    errorCode: errObj?.code || null,
+    durationMs,
+    timeoutMs,
+    envFilePath: env.SAM_ATT_ENV_PATH || null,
+    configuredSqlitePath: env.SAM_ATT_SQLITE_PATH || null,
+    stdoutTail: sanitizeCliDiagOutput(String(res.stdout || '')),
+    stderrTail: sanitizeCliDiagOutput(String(res.stderr || '')),
+  })}`;
+  assert.equal(res.error, undefined, `${label}: child process error/timeout — ${diag}`);
+  assert.equal(res.signal, null, `${label}: child process killed by signal — ${diag}`);
+  assert.notEqual(res.status, null, `${label}: null exit status — ${diag}`);
+  if (expectedStatus !== null) {
+    assert.equal(res.status, expectedStatus, `${label}: expected exit code ${expectedStatus}, got ${res.status} — ${diag}`);
+  }
+  return { res, durationMs };
 }
 
 function sha256File(filePath: string): string {
@@ -1279,87 +1371,101 @@ test('SAM-DEV V1.4 Prebuilt & Self-Contained Deployment Compatibility (Scenarios
     await t.test('Scenario 16 (Case A): Isolated DB already at schema 008 passes read-only check, full table/column/index verification, and preflight with zero DDL', () => {
       const caseADir = path.join(tmpDir, 'caseA-already-008');
       fs.mkdirSync(caseADir, { recursive: true });
-      const dbPath = path.join(caseADir, 'caseA.sqlite');
-      const envPath = path.join(caseADir, '.env');
+      const dbPath = path.resolve(path.join(caseADir, 'caseA.sqlite'));
+      const envPath = path.resolve(path.join(caseADir, '.env'));
       fs.writeFileSync(
         envPath,
         [
-          'NODE_ENV=development',
+          'NODE_ENV=test',
+          'SAM_ATT_TEST_ISOLATION=true',
           'SAM_ATT_DB_ENGINE=sqlite_sandbox',
           'SAM_ATT_DATA_MODE=REAL',
-          `SAM_ATT_SQLITE_PATH=${dbPath}`,
+          `SAM_ATT_SQLITE_PATH=${formatEnvFileValue(dbPath)}`,
           'JWT_SECRET=caseA_isolated_test_secret_minimum_32_bytes_ok',
         ].join('\n') + '\n',
         'utf8'
       );
 
-      const cliEnv: NodeJS.ProcessEnv = {
-        ...process.env,
-        SAM_ATT_ENV_PATH: envPath,
-        SAM_ATT_TEST_ISOLATION: '1',
-      };
-      delete cliEnv.SAM_ATT_DB_ENGINE;
-      delete cliEnv.SAM_ATT_SQLITE_PATH;
-      delete cliEnv.SAM_ATT_AUTO_MIGRATE;
+      // Explicitly test the CI #156 .env-only resolution contract under NODE_ENV=test + SAM_ATT_TEST_ISOLATION=true:
+      // SAM_ATT_SQLITE_PATH is intentionally omitted from child process.env and MUST be loaded from SAM_ATT_ENV_PATH.
+      const cliEnv = buildIsolatedDatabaseCliEnv({
+        envPath,
+        dbPath,
+        jwtSecret: 'caseA_isolated_test_secret_minimum_32_bytes_ok',
+        omitDirectSqliteEnv: true,
+      });
 
       const tsxLoaderUrl = toEsmImportUrl(path.resolve(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'loader.mjs'));
       const migrateCli = path.resolve(REPO_ROOT, 'backend', 'src', 'database', 'cli-migrate.ts');
       const preflightCli = path.resolve(REPO_ROOT, 'backend', 'src', 'database', 'cli-preflight.ts');
 
-      // Seed DB to schema 008 cleanly
-      const initRes = spawnSync(process.execPath, ['--import', tsxLoaderUrl, migrateCli, '--no-seed', '--json'], {
-        cwd: REPO_ROOT,
-        env: cliEnv,
-        encoding: 'utf8',
-      });
-      assert.equal(initRes.status, 0, `Case A init failed: ${initRes.stderr} ${initRes.stdout}`);
+      // Seed isolated DB to schema 008 cleanly
+      const { res: initRes } = runBoundedIsolatedCli(
+        'Scenario16-init',
+        ['--import', tsxLoaderUrl, migrateCli, '--no-seed', '--json'],
+        cliEnv,
+        0
+      );
+      const initObj = JSON.parse(String(initRes.stdout || '').trim());
+      assert.equal(initObj.ok, true);
+      assert.equal(initObj.effectiveDatabase.engine, 'sqlite_sandbox');
+      assert.equal(
+        path.resolve(initObj.effectiveDatabase.sqlitePath),
+        dbPath,
+        'Scenario 16 cli-migrate must open the exact isolated caseA.sqlite path resolved from SAM_ATT_ENV_PATH (never shared default DB)'
+      );
+      assert.equal(path.resolve(initObj.effectiveDatabase.envFilePath), envPath);
+      assert.equal(fs.existsSync(dbPath), true, `Isolated SQLite file must exist on disk at ${dbPath}`);
 
       const readSchemaVersion = (): number => {
-        const res = spawnSync(
-          process.execPath,
+        const { res } = runBoundedIsolatedCli(
+          'Scenario16-readSchemaVersion',
           [
             '-e',
             `const { DatabaseSync } = require('node:sqlite'); const db = new DatabaseSync(${JSON.stringify(dbPath)}, { readOnly: true }); const row = db.prepare('PRAGMA schema_version').get(); console.log(String(row.schema_version)); db.close();`,
           ],
-          { cwd: REPO_ROOT, encoding: 'utf8' }
+          cliEnv,
+          0
         );
-        assert.equal(res.status, 0, `PRAGMA schema_version read failed: ${res.stderr}`);
-        return Number(res.stdout.trim());
+        return Number(String(res.stdout || '').trim());
       };
       const schemaVersionBefore = readSchemaVersion();
 
-      // Step 2-3: Read-only check-only reports schema 008 applied and 0 pending
-      const checkRes = spawnSync(process.execPath, ['--import', tsxLoaderUrl, migrateCli, '--check-only'], {
-        cwd: REPO_ROOT,
-        env: cliEnv,
-        encoding: 'utf8',
-      });
-      assert.equal(checkRes.status, 0, `Case A check-only failed: ${checkRes.stderr}`);
-      const checkObj = JSON.parse(checkRes.stdout.trim());
+      // Step 2-3: Read-only check-only reports schema 008 applied and 0 pending on exact isolated DB
+      const { res: checkRes } = runBoundedIsolatedCli(
+        'Scenario16-checkOnly',
+        ['--import', tsxLoaderUrl, migrateCli, '--check-only'],
+        cliEnv,
+        0
+      );
+      const checkObj = JSON.parse(String(checkRes.stdout || '').trim());
+      assert.equal(path.resolve(checkObj.effectiveDatabase.sqlitePath), dbPath);
       assert.ok(checkObj.appliedVersions.includes('008'), 'Case A must report version 008 applied');
       assert.deepEqual(checkObj.pendingFiles, [], 'Case A must report zero pending migrations');
       assert.deepEqual(checkObj.checksumMismatches, []);
 
       // Re-running cli-migrate on an already-008 DB must execute ZERO DDL and apply nothing
-      const rerunRes = spawnSync(process.execPath, ['--import', tsxLoaderUrl, migrateCli, '--no-seed', '--json'], {
-        cwd: REPO_ROOT,
-        env: cliEnv,
-        encoding: 'utf8',
-      });
-      assert.equal(rerunRes.status, 0, `Case A idempotent rerun failed: ${rerunRes.stderr} ${rerunRes.stdout}`);
-      const rerunObj = JSON.parse(rerunRes.stdout.trim());
+      const { res: rerunRes } = runBoundedIsolatedCli(
+        'Scenario16-idempotentRerun',
+        ['--import', tsxLoaderUrl, migrateCli, '--no-seed', '--json'],
+        cliEnv,
+        0
+      );
+      const rerunObj = JSON.parse(String(rerunRes.stdout || '').trim());
       assert.equal(rerunObj.ok, true);
+      assert.equal(path.resolve(rerunObj.effectiveDatabase.sqlitePath), dbPath);
       assert.deepEqual(rerunObj.migrationResult.applied, [], 'Case A already at schema 008 must apply zero migrations');
 
       // Step 7: Verify tables, columns, AND all 10 Migration 008 indexes with exact columns, order, and uniqueness
-      const verifyRes = spawnSync(process.execPath, ['--import', tsxLoaderUrl, migrateCli, '--verify-schema'], {
-        cwd: REPO_ROOT,
-        env: cliEnv,
-        encoding: 'utf8',
-      });
-      assert.equal(verifyRes.status, 0, `Case A verify-schema failed: ${verifyRes.stdout} ${verifyRes.stderr}`);
-      const verifyObj = JSON.parse(verifyRes.stdout.trim());
+      const { res: verifyRes } = runBoundedIsolatedCli(
+        'Scenario16-verifySchema',
+        ['--import', tsxLoaderUrl, migrateCli, '--verify-schema'],
+        cliEnv,
+        0
+      );
+      const verifyObj = JSON.parse(String(verifyRes.stdout || '').trim());
       assert.equal(verifyObj.ok, true);
+      assert.equal(path.resolve(verifyObj.effectiveDatabase.sqlitePath), dbPath);
       assert.deepEqual(verifyObj.schemaVerification.missingTables, []);
       assert.deepEqual(verifyObj.schemaVerification.missingIndexes, []);
       assert.deepEqual(verifyObj.schemaVerification.mismatchedIndexes || [], []);
@@ -1391,15 +1497,16 @@ test('SAM-DEV V1.4 Prebuilt & Self-Contained Deployment Compatibility (Scenarios
         assert.deepEqual(entry.actualColumns, spec.columns, `Case A index ${spec.key} column list/order mismatch`);
       }
 
-      // Preflight passes cleanly and SQLite schema_version remained unchanged (zero DDL executed)
-      const pfRes = spawnSync(process.execPath, ['--import', tsxLoaderUrl, preflightCli, '--json'], {
-        cwd: REPO_ROOT,
-        env: cliEnv,
-        encoding: 'utf8',
-      });
-      assert.equal(pfRes.status, 0, `Case A preflight failed: ${pfRes.stdout} ${pfRes.stderr}`);
-      const pfObj = JSON.parse(pfRes.stdout.trim());
+      // Preflight passes cleanly on exact isolated DB and SQLite schema_version remained unchanged (zero DDL executed)
+      const { res: pfRes } = runBoundedIsolatedCli(
+        'Scenario16-preflight',
+        ['--import', tsxLoaderUrl, preflightCli, '--json'],
+        cliEnv,
+        0
+      );
+      const pfObj = JSON.parse(String(pfRes.stdout || '').trim());
       assert.equal(pfObj.ok, true);
+      assert.equal(path.resolve(pfObj.effectiveSqlitePath), dbPath);
       assert.deepEqual(pfObj.pendingMigrations, []);
       assert.equal(readSchemaVersion(), schemaVersionBefore, 'Case A must execute ZERO DDL on an already-008 database');
     });
@@ -1407,28 +1514,26 @@ test('SAM-DEV V1.4 Prebuilt & Self-Contained Deployment Compatibility (Scenarios
     await t.test('Scenario 17 (Case B): Isolated DB at schema 007 detects Migration 008 pending, applies approved 008 preserving existing rows, strictly verifies tables/columns/indexes (name, column order, unique, no autoindex bypass)', () => {
       const caseBDir = path.join(tmpDir, 'caseB-007-to-008');
       fs.mkdirSync(caseBDir, { recursive: true });
-      const dbPath = path.join(caseBDir, 'caseB.sqlite');
-      const envPath = path.join(caseBDir, '.env');
+      const dbPath = path.resolve(path.join(caseBDir, 'caseB.sqlite'));
+      const envPath = path.resolve(path.join(caseBDir, '.env'));
       fs.writeFileSync(
         envPath,
         [
-          'NODE_ENV=development',
+          'NODE_ENV=test',
+          'SAM_ATT_TEST_ISOLATION=true',
           'SAM_ATT_DB_ENGINE=sqlite_sandbox',
           'SAM_ATT_DATA_MODE=REAL',
-          `SAM_ATT_SQLITE_PATH=${dbPath}`,
+          `SAM_ATT_SQLITE_PATH=${formatEnvFileValue(dbPath)}`,
           'JWT_SECRET=caseB_isolated_test_secret_minimum_32_bytes_ok',
         ].join('\n') + '\n',
         'utf8'
       );
 
-      const cliEnv: NodeJS.ProcessEnv = {
-        ...process.env,
-        SAM_ATT_ENV_PATH: envPath,
-        SAM_ATT_TEST_ISOLATION: '1',
-      };
-      delete cliEnv.SAM_ATT_DB_ENGINE;
-      delete cliEnv.SAM_ATT_SQLITE_PATH;
-      delete cliEnv.SAM_ATT_AUTO_MIGRATE;
+      const cliEnv = buildIsolatedDatabaseCliEnv({
+        envPath,
+        dbPath,
+        jwtSecret: 'caseB_isolated_test_secret_minimum_32_bytes_ok',
+      });
 
       const tsxLoaderUrl = toEsmImportUrl(path.resolve(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'loader.mjs'));
       const migrateCli = path.resolve(REPO_ROOT, 'backend', 'src', 'database', 'cli-migrate.ts');
@@ -1444,8 +1549,8 @@ test('SAM-DEV V1.4 Prebuilt & Self-Contained Deployment Compatibility (Scenarios
       }
 
       // Initialize DB strictly at schema 007 using isolated 001..007 migrations dir
-      const init007 = spawnSync(
-        process.execPath,
+      const { res: init007 } = runBoundedIsolatedCli(
+        'Scenario17-init007',
         [
           '--import',
           tsxLoaderUrl,
@@ -1455,111 +1560,120 @@ test('SAM-DEV V1.4 Prebuilt & Self-Contained Deployment Compatibility (Scenarios
           '--no-seed',
           '--json',
         ],
-        { cwd: REPO_ROOT, env: cliEnv, encoding: 'utf8' }
+        cliEnv,
+        0
       );
-      assert.equal(init007.status, 0, `Case B init 007 failed: ${init007.stderr} ${init007.stdout}`);
+      const init007Obj = JSON.parse(String(init007.stdout || '').trim());
+      assert.equal(path.resolve(init007Obj.effectiveDatabase.sqlitePath), dbPath);
+      assert.equal(fs.existsSync(dbPath), true, `Case B isolated SQLite file must exist at ${dbPath}`);
 
-      // Insert sentinel user record to guarantee Migration 008 does NOT alter unrelated existing rows (using built-in node:sqlite)
-      const seedSentinel = spawnSync(
-        process.execPath,
+      // Insert sentinel user record into exact isolated caseB.sqlite to guarantee Migration 008 does NOT alter unrelated existing rows
+      runBoundedIsolatedCli(
+        'Scenario17-seedSentinel',
         [
           '-e',
           `const { DatabaseSync } = require('node:sqlite'); const db = new DatabaseSync(${JSON.stringify(dbPath)}); db.prepare("INSERT INTO users (username, password_hash, display_name, role, is_active) VALUES ('sentinel_hr', 'hash_keep_exact', 'Sentinel User', 'RESPONSIBLE_STAFF', 1)").run(); db.close();`,
         ],
-        { cwd: REPO_ROOT, encoding: 'utf8' }
+        cliEnv,
+        0
       );
-      assert.equal(seedSentinel.status, 0, `Case B sentinel insert failed: ${seedSentinel.stderr}`);
 
-      // Read-only check detects 008 pending
-      const preCheck = spawnSync(process.execPath, ['--import', tsxLoaderUrl, migrateCli, '--check-only'], {
-        cwd: REPO_ROOT,
-        env: cliEnv,
-        encoding: 'utf8',
-      });
-      assert.equal(preCheck.status, 0);
-      const preCheckObj = JSON.parse(preCheck.stdout.trim());
+      // Read-only check detects 008 pending on isolated caseB.sqlite
+      const { res: preCheck } = runBoundedIsolatedCli(
+        'Scenario17-preCheck',
+        ['--import', tsxLoaderUrl, migrateCli, '--check-only'],
+        cliEnv,
+        0
+      );
+      const preCheckObj = JSON.parse(String(preCheck.stdout || '').trim());
+      assert.equal(path.resolve(preCheckObj.effectiveDatabase.sqlitePath), dbPath);
       assert.deepEqual(preCheckObj.pendingFiles, ['008_department_shift_submissions.sql']);
       assert.equal(preCheckObj.appliedVersions.includes('008'), false);
 
       // Preflight BEFORE approved migration detects pending 008 (what Stage_Build_Sam_Att.ps1 blocks as DB_SCHEMA_CHANGE_BLOCKED)
-      const pfBefore = spawnSync(process.execPath, ['--import', tsxLoaderUrl, preflightCli, '--json'], {
-        cwd: REPO_ROOT,
-        env: cliEnv,
-        encoding: 'utf8',
-      });
-      const pfBeforeObj = JSON.parse(pfBefore.stdout.trim());
+      const { res: pfBefore } = runBoundedIsolatedCli(
+        'Scenario17-preflightBefore',
+        ['--import', tsxLoaderUrl, preflightCli, '--json'],
+        cliEnv,
+        1
+      );
+      const pfBeforeObj = JSON.parse(String(pfBefore.stdout || '').trim());
+      assert.equal(path.resolve(pfBeforeObj.effectiveSqlitePath), dbPath);
       assert.deepEqual(pfBeforeObj.pendingMigrations, ['008_department_shift_submissions.sql']);
 
       // Execute ONLY approved Migration 008 (--no-seed)
-      const apply008 = spawnSync(
-        process.execPath,
+      const { res: apply008 } = runBoundedIsolatedCli(
+        'Scenario17-apply008',
         ['--import', tsxLoaderUrl, migrateCli, '--approved-migrations=008_department_shift_submissions.sql', '--no-seed', '--json'],
-        { cwd: REPO_ROOT, env: cliEnv, encoding: 'utf8' }
+        cliEnv,
+        0
       );
-      assert.equal(apply008.status, 0, `Case B apply 008 failed: ${apply008.stderr} ${apply008.stdout}`);
-      const applyObj = JSON.parse(apply008.stdout.trim());
+      const applyObj = JSON.parse(String(apply008.stdout || '').trim());
       assert.equal(applyObj.ok, true);
+      assert.equal(path.resolve(applyObj.effectiveDatabase.sqlitePath), dbPath);
       assert.deepEqual(applyObj.migrationResult.applied, ['008_department_shift_submissions.sql']);
 
       // Post-apply verify-schema & preflight both PASS
-      const postVerify = spawnSync(process.execPath, ['--import', tsxLoaderUrl, migrateCli, '--verify-schema'], {
-        cwd: REPO_ROOT,
-        env: cliEnv,
-        encoding: 'utf8',
-      });
-      assert.equal(postVerify.status, 0, `Case B post verify failed: ${postVerify.stdout} ${postVerify.stderr}`);
-      const postVerifyObj = JSON.parse(postVerify.stdout.trim());
+      const { res: postVerify } = runBoundedIsolatedCli(
+        'Scenario17-postVerify',
+        ['--import', tsxLoaderUrl, migrateCli, '--verify-schema'],
+        cliEnv,
+        0
+      );
+      const postVerifyObj = JSON.parse(String(postVerify.stdout || '').trim());
       assert.equal(postVerifyObj.ok, true);
+      assert.equal(path.resolve(postVerifyObj.effectiveDatabase.sqlitePath), dbPath);
       assert.ok(postVerifyObj.appliedVersions.includes('008'));
       assert.deepEqual(postVerifyObj.schemaVerification.missingIndexes, []);
       assert.deepEqual(postVerifyObj.schemaVerification.mismatchedIndexes || [], []);
 
-      const pfAfter = spawnSync(process.execPath, ['--import', tsxLoaderUrl, preflightCli, '--json'], {
-        cwd: REPO_ROOT,
-        env: cliEnv,
-        encoding: 'utf8',
-      });
-      assert.equal(pfAfter.status, 0, `Case B post preflight failed: ${pfAfter.stdout} ${pfAfter.stderr}`);
-      const pfAfterObj = JSON.parse(pfAfter.stdout.trim());
+      const { res: pfAfter } = runBoundedIsolatedCli(
+        'Scenario17-preflightAfter',
+        ['--import', tsxLoaderUrl, preflightCli, '--json'],
+        cliEnv,
+        0
+      );
+      const pfAfterObj = JSON.parse(String(pfAfter.stdout || '').trim());
       assert.equal(pfAfterObj.ok, true);
+      assert.equal(path.resolve(pfAfterObj.effectiveSqlitePath), dbPath);
       assert.deepEqual(pfAfterObj.pendingMigrations, []);
 
       // Verify sentinel row preserved intact with default can_submit_department_shift = 0
-      const checkSentinel = spawnSync(
-        process.execPath,
+      const { res: checkSentinel } = runBoundedIsolatedCli(
+        'Scenario17-checkSentinel',
         [
           '-e',
           `const { DatabaseSync } = require('node:sqlite'); const db = new DatabaseSync(${JSON.stringify(dbPath)}); const row = db.prepare("SELECT username, password_hash, display_name, can_submit_department_shift FROM users WHERE username = 'sentinel_hr'").get(); console.log(JSON.stringify(row)); db.close();`,
         ],
-        { cwd: REPO_ROOT, encoding: 'utf8' }
+        cliEnv,
+        0
       );
-      assert.equal(checkSentinel.status, 0, `Case B sentinel check failed: ${checkSentinel.stderr}`);
-      const sentinelRow = JSON.parse(checkSentinel.stdout.trim());
+      const sentinelRow = JSON.parse(String(checkSentinel.stdout || '').trim());
       assert.equal(sentinelRow.password_hash, 'hash_keep_exact');
       assert.equal(sentinelRow.display_name, 'Sentinel User');
       assert.equal(sentinelRow.can_submit_department_shift, 0);
 
       const execSqliteOnCaseB = (sql: string) => {
-        const r = spawnSync(
-          process.execPath,
+        runBoundedIsolatedCli(
+          'Scenario17-execSqlite',
           [
             '-e',
             `const { DatabaseSync } = require('node:sqlite'); const db = new DatabaseSync(${JSON.stringify(dbPath)}); db.exec(${JSON.stringify(sql)}); db.close();`,
           ],
-          { cwd: REPO_ROOT, encoding: 'utf8' }
+          cliEnv,
+          0
         );
-        assert.equal(r.status, 0, `SQLite exec failed (${sql}): ${r.stderr}`);
       };
 
       // Negative index check 1: dropping a Migration 008 index must cause --verify-schema to FAIL CLOSED (MISSING)
       execSqliteOnCaseB('DROP INDEX idx_ssb_period_status;');
-      const verifyAfterDrop = spawnSync(process.execPath, ['--import', tsxLoaderUrl, migrateCli, '--verify-schema'], {
-        cwd: REPO_ROOT,
-        env: cliEnv,
-        encoding: 'utf8',
-      });
-      assert.equal(verifyAfterDrop.status, 1, 'Missing Migration 008 index must cause --verify-schema to exit 1');
-      const dropVerifyObj = JSON.parse(verifyAfterDrop.stdout.trim());
+      const { res: verifyAfterDrop } = runBoundedIsolatedCli(
+        'Scenario17-negDropIndex',
+        ['--import', tsxLoaderUrl, migrateCli, '--verify-schema'],
+        cliEnv,
+        1
+      );
+      const dropVerifyObj = JSON.parse(String(verifyAfterDrop.stdout || '').trim());
       assert.equal(dropVerifyObj.ok, false);
       assert.ok(
         (dropVerifyObj.schemaVerification.missingIndexes || []).includes('shift_submission_batches.idx_ssb_period_status'),
@@ -1570,13 +1684,13 @@ test('SAM-DEV V1.4 Prebuilt & Self-Contained Deployment Compatibility (Scenarios
       execSqliteOnCaseB(
         'CREATE INDEX idx_ssb_period_status ON shift_submission_batches (status, period_ym, processing_status);'
       );
-      const verifyWrongOrder = spawnSync(process.execPath, ['--import', tsxLoaderUrl, migrateCli, '--verify-schema'], {
-        cwd: REPO_ROOT,
-        env: cliEnv,
-        encoding: 'utf8',
-      });
-      assert.equal(verifyWrongOrder.status, 1, 'Wrong index column order must cause --verify-schema to exit 1');
-      const wrongOrderObj = JSON.parse(verifyWrongOrder.stdout.trim());
+      const { res: verifyWrongOrder } = runBoundedIsolatedCli(
+        'Scenario17-negWrongOrder',
+        ['--import', tsxLoaderUrl, migrateCli, '--verify-schema'],
+        cliEnv,
+        1
+      );
+      const wrongOrderObj = JSON.parse(String(verifyWrongOrder.stdout || '').trim());
       assert.equal(wrongOrderObj.ok, false);
       assert.ok(
         (wrongOrderObj.schemaVerification.mismatchedIndexes || []).includes('shift_submission_batches.idx_ssb_period_status'),
@@ -1591,13 +1705,13 @@ test('SAM-DEV V1.4 Prebuilt & Self-Contained Deployment Compatibility (Scenarios
       execSqliteOnCaseB(
         'DROP INDEX uq_ssb_idempotency; CREATE INDEX uq_ssb_idempotency ON shift_submission_batches (idempotency_key);'
       );
-      const verifyNonUnique = spawnSync(process.execPath, ['--import', tsxLoaderUrl, migrateCli, '--verify-schema'], {
-        cwd: REPO_ROOT,
-        env: cliEnv,
-        encoding: 'utf8',
-      });
-      assert.equal(verifyNonUnique.status, 1, 'Non-unique index masquerading as UNIQUE must cause --verify-schema to exit 1');
-      const nonUniqueObj = JSON.parse(verifyNonUnique.stdout.trim());
+      const { res: verifyNonUnique } = runBoundedIsolatedCli(
+        'Scenario17-negNonUnique',
+        ['--import', tsxLoaderUrl, migrateCli, '--verify-schema'],
+        cliEnv,
+        1
+      );
+      const nonUniqueObj = JSON.parse(String(verifyNonUnique.stdout || '').trim());
       assert.equal(nonUniqueObj.ok, false);
       assert.ok(
         (nonUniqueObj.schemaVerification.mismatchedIndexes || []).includes('shift_submission_batches.uq_ssb_idempotency'),
@@ -1609,15 +1723,21 @@ test('SAM-DEV V1.4 Prebuilt & Self-Contained Deployment Compatibility (Scenarios
       );
 
       // Negative index check 4: SQLite sqlite_autoindex_* must NEVER substitute for an expected named unique index
-      const autoIdxCheck = spawnSync(
-        process.execPath,
+      const { res: autoIdxCheck } = runBoundedIsolatedCli(
+        'Scenario17-negAutoIndex',
         [
           '--import',
           tsxLoaderUrl,
           '-e',
-          `import { DatabaseSync } from 'node:sqlite';
+          `import path from 'node:path';
+           import { DatabaseSync } from 'node:sqlite';
+           import { loadConfig } from './backend/src/config/env.ts';
            import { verifyMigrationSchemaPostApply, closeDatabaseConnections } from './backend/src/database/adapter.ts';
            (async () => {
+             const effectivePath = path.resolve(loadConfig().samAttDb.sqlitePath);
+             if (effectivePath !== path.resolve(${JSON.stringify(dbPath)})) {
+               throw new Error('ISOLATION_MISMATCH: ' + effectivePath);
+             }
              const db = new DatabaseSync(${JSON.stringify(dbPath)});
              db.exec('CREATE TABLE IF NOT EXISTS autoindex_neg_probe (code TEXT PRIMARY KEY, val TEXT UNIQUE)');
              db.close();
@@ -1638,10 +1758,10 @@ test('SAM-DEV V1.4 Prebuilt & Self-Contained Deployment Compatibility (Scenarios
              console.log(JSON.stringify(res));
            })();`,
         ],
-        { cwd: REPO_ROOT, env: cliEnv, encoding: 'utf8' }
+        cliEnv,
+        0
       );
-      assert.equal(autoIdxCheck.status, 0, `Autoindex probe subprocess failed: ${autoIdxCheck.stderr}`);
-      const autoIdxObj = JSON.parse(autoIdxCheck.stdout.trim());
+      const autoIdxObj = JSON.parse(String(autoIdxCheck.stdout || '').trim());
       assert.equal(autoIdxObj.ok, false, 'sqlite_autoindex_* MUST NEVER automatically satisfy a required named UNIQUE index');
       assert.ok(
         (autoIdxObj.missingIndexes || []).includes('autoindex_neg_probe.uq_autoindex_neg_probe_val'),
@@ -1649,34 +1769,33 @@ test('SAM-DEV V1.4 Prebuilt & Self-Contained Deployment Compatibility (Scenarios
       );
     });
 
-    await t.test('Scenario 18 (Case C): Migration 008 simulated failure does NOT record version 008 and leaves --verify-schema failing closed', () => {
+    await t.test('Scenario 18 (Case C): Migration 008 simulated failure does NOT record version 008, rolls back SQLite DDL atomically, closes connections, and rejects production activation fail-closed', async () => {
       const caseCDir = path.join(tmpDir, 'caseC-mig008-failure');
       fs.mkdirSync(caseCDir, { recursive: true });
-      const dbPath = path.join(caseCDir, 'caseC.sqlite');
-      const envPath = path.join(caseCDir, '.env');
+      const dbPath = path.resolve(path.join(caseCDir, 'caseC.sqlite'));
+      const envPath = path.resolve(path.join(caseCDir, '.env'));
       fs.writeFileSync(
         envPath,
         [
-          'NODE_ENV=development',
+          'NODE_ENV=test',
+          'SAM_ATT_TEST_ISOLATION=true',
           'SAM_ATT_DB_ENGINE=sqlite_sandbox',
           'SAM_ATT_DATA_MODE=REAL',
-          `SAM_ATT_SQLITE_PATH=${dbPath}`,
+          `SAM_ATT_SQLITE_PATH=${formatEnvFileValue(dbPath)}`,
           'JWT_SECRET=caseC_isolated_test_secret_minimum_32_bytes_ok',
         ].join('\n') + '\n',
         'utf8'
       );
 
-      const cliEnv: NodeJS.ProcessEnv = {
-        ...process.env,
-        SAM_ATT_ENV_PATH: envPath,
-        SAM_ATT_TEST_ISOLATION: '1',
-      };
-      delete cliEnv.SAM_ATT_DB_ENGINE;
-      delete cliEnv.SAM_ATT_SQLITE_PATH;
-      delete cliEnv.SAM_ATT_AUTO_MIGRATE;
+      const cliEnv = buildIsolatedDatabaseCliEnv({
+        envPath,
+        dbPath,
+        jwtSecret: 'caseC_isolated_test_secret_minimum_32_bytes_ok',
+      });
 
       const tsxLoaderUrl = toEsmImportUrl(path.resolve(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'loader.mjs'));
       const migrateCli = path.resolve(REPO_ROOT, 'backend', 'src', 'database', 'cli-migrate.ts');
+      const preflightCli = path.resolve(REPO_ROOT, 'backend', 'src', 'database', 'cli-preflight.ts');
       const mig007DirC = path.join(caseCDir, 'migrations_007');
       fs.mkdirSync(mig007DirC, { recursive: true });
       const migFiles001To007 = fs
@@ -1687,8 +1806,8 @@ test('SAM-DEV V1.4 Prebuilt & Self-Contained Deployment Compatibility (Scenarios
         fs.copyFileSync(path.resolve(REPO_ROOT, 'database', 'migrations', mf), path.join(mig007DirC, mf));
       }
 
-      const init007 = spawnSync(
-        process.execPath,
+      const { res: init007 } = runBoundedIsolatedCli(
+        'Scenario18-init007',
         [
           '--import',
           tsxLoaderUrl,
@@ -1698,20 +1817,44 @@ test('SAM-DEV V1.4 Prebuilt & Self-Contained Deployment Compatibility (Scenarios
           '--no-seed',
           '--json',
         ],
-        { cwd: REPO_ROOT, env: cliEnv, encoding: 'utf8' }
+        cliEnv,
+        0
       );
-      assert.equal(init007.status, 0, `Case C init 007 failed: ${init007.stderr}`);
+      const init007Obj = JSON.parse(String(init007.stdout || '').trim());
+      assert.equal(path.resolve(init007Obj.effectiveDatabase.sqlitePath), dbPath);
+      assert.equal(fs.existsSync(dbPath), true);
+
+      // Confirm pre-failure state on isolated caseC.sqlite: 008 MUST be pending before failure simulation
+      const { res: preCheckC } = runBoundedIsolatedCli(
+        'Scenario18-preCheck',
+        ['--import', tsxLoaderUrl, migrateCli, '--check-only'],
+        cliEnv,
+        0
+      );
+      const preCheckCObj = JSON.parse(String(preCheckC.stdout || '').trim());
+      assert.equal(path.resolve(preCheckCObj.effectiveDatabase.sqlitePath), dbPath);
+      assert.deepEqual(preCheckCObj.pendingFiles, ['008_department_shift_submissions.sql']);
+      assert.equal(preCheckCObj.appliedVersions.includes('008'), false);
 
       // Simulate mid-execution failure on Migration 008 statement 2 via runMigrations({ simulateFailureAtStatement: 2 })
-      const failRun = spawnSync(
-        process.execPath,
+      // NOTE: On SQLite, DDL inside BEGIN IMMEDIATE ... ROLLBACK rolls back atomically.
+      // MariaDB DDL causes implicit commits and therefore requires DB backup/restore on partial failure (MariaDB = NOT_VERIFIED here).
+      const { res: failRun } = runBoundedIsolatedCli(
+        'Scenario18-simFailure',
         [
           '--import',
           tsxLoaderUrl,
           '-e',
-          `import { runMigrations, closeDatabaseConnections } from './backend/src/database/adapter.ts';
+          `import path from 'node:path';
+           import { loadConfig, reloadEnvConfig } from './backend/src/config/env.ts';
+           import { runMigrations, closeDatabaseConnections } from './backend/src/database/adapter.ts';
            (async () => {
              try {
+               if (process.env.SAM_ATT_ENV_PATH?.trim()) reloadEnvConfig({ override: false });
+               const effectivePath = path.resolve(loadConfig().samAttDb.sqlitePath);
+               if (effectivePath !== path.resolve(${JSON.stringify(dbPath)})) {
+                 throw new Error('ISOLATION_MISMATCH: ' + effectivePath);
+               }
                await runMigrations({ approvedFiles: ['008_department_shift_submissions.sql'], simulateFailureAtStatement: 2, forceRunInProductionCli: true });
                process.exitCode = 0;
              } catch (err) {
@@ -1722,20 +1865,99 @@ test('SAM-DEV V1.4 Prebuilt & Self-Contained Deployment Compatibility (Scenarios
              }
            })();`,
         ],
-        { cwd: REPO_ROOT, env: cliEnv, encoding: 'utf8' }
+        cliEnv,
+        1
       );
-      assert.equal(failRun.status, 1, 'Simulated Migration 008 failure must fail closed with non-zero exit');
+      assert.match(
+        String(failRun.stderr || ''),
+        /SIMULATED_MIGRATION_STATEMENT_FAILURE/,
+        'Scenario 18 must fail specifically on SIMULATED_MIGRATION_STATEMENT_FAILURE'
+      );
 
       // Verify 008 was NOT recorded in schema_migrations and --verify-schema fails closed
-      const postFailVerify = spawnSync(process.execPath, ['--import', tsxLoaderUrl, migrateCli, '--verify-schema'], {
-        cwd: REPO_ROOT,
-        env: cliEnv,
-        encoding: 'utf8',
-      });
-      assert.equal(postFailVerify.status, 1, 'Verify-schema after failed Migration 008 must exit 1');
-      const postFailObj = JSON.parse(postFailVerify.stdout.trim());
+      const { res: postFailVerify } = runBoundedIsolatedCli(
+        'Scenario18-postFailVerify',
+        ['--import', tsxLoaderUrl, migrateCli, '--verify-schema'],
+        cliEnv,
+        1
+      );
+      const postFailObj = JSON.parse(String(postFailVerify.stdout || '').trim());
       assert.equal(postFailObj.ok, false);
+      assert.equal(path.resolve(postFailObj.effectiveDatabase.sqlitePath), dbPath);
       assert.equal(postFailObj.appliedVersions.includes('008'), false, 'Failed Migration 008 must NEVER be recorded as applied');
+      assert.ok(
+        (postFailObj.pendingFiles || []).includes('008_department_shift_submissions.sql'),
+        'Migration 008 must remain pending after simulated failure'
+      );
+
+      // Verify SQLite atomic DDL rollback left zero partial Migration 008 tables on caseC.sqlite
+      const { res: inspectTablesC } = runBoundedIsolatedCli(
+        'Scenario18-sqliteAtomicRollbackCheck',
+        [
+          '-e',
+          `const { DatabaseSync } = require('node:sqlite'); const db = new DatabaseSync(${JSON.stringify(dbPath)}, { readOnly: true }); const rows = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('departments','shift_submission_batches','shift_submission_items','hr_shift_batch_runs')").all(); console.log(JSON.stringify(rows.map(r => r.name))); db.close();`,
+        ],
+        cliEnv,
+        0
+      );
+      assert.deepEqual(
+        JSON.parse(String(inspectTablesC.stdout || '').trim()),
+        [],
+        'SQLite transactional migration must roll back partial Migration 008 DDL atomically on failure'
+      );
+
+      // Verify cli-preflight.ts --json fails closed and stageAndVerifyRelease rejects activation (CANDIDATE_DB_PREFLIGHT_FAILED)
+      const { res: pfAfterFail } = runBoundedIsolatedCli(
+        'Scenario18-preflightFailClosed',
+        ['--import', tsxLoaderUrl, preflightCli, '--json'],
+        cliEnv,
+        1
+      );
+      const pfAfterFailObj = JSON.parse(String(pfAfterFail.stdout || '').trim());
+      assert.equal(pfAfterFailObj.ok, false);
+      assert.equal(path.resolve(pfAfterFailObj.effectiveSqlitePath), dbPath);
+      assert.ok(
+        (pfAfterFailObj.pendingMigrations || []).includes('008_department_shift_submissions.sql'),
+        'Preflight must report Migration 008 still pending after failure'
+      );
+
+      const archiveC = path.join(caseCDir, 'caseC.zip');
+      fs.writeFileSync(archiveC, 'caseC-zip', 'utf8');
+      const commitShaC = 'e956f411b21d8936a250b02c1e7b25967e1f74cb';
+      const pkgDirC = path.join(caseCDir, 'pkg');
+      const activeAppC = path.join(caseCDir, 'active');
+      writeFileEnsureDir(path.join(activeAppC, 'marker.txt'), 'caseC-active-untouched');
+      const { policyPath: policyPathC } = createReleasePackageFixture({
+        dir: pkgDirC,
+        mode: 'VERIFIED_SELF_CONTAINED',
+        releaseId: 'rel-caseC-fail',
+        version: '2.1.20',
+        commitSha: commitShaC,
+        archiveSha256: sha256File(archiveC),
+      });
+      process.env.SAM_ATT_APPROVED_RELEASES_FILE = policyPathC;
+      const policyStatusC = loadApprovedReleasePolicy();
+      await assert.rejects(
+        () =>
+          stageAndVerifyRelease({
+            policyStatus: policyStatusC,
+            approvedReleaseId: 'rel-caseC-fail',
+            stagingRootDir: path.join(caseCDir, 'stage'),
+            activeAppDir: activeAppC,
+            sourceDirectory: pkgDirC,
+            artifactArchivePath: archiveC,
+            verifiedSourceCommitSha: commitShaC,
+            runCandidateDbPreflight: async () => ({
+              ok: Boolean(pfAfterFailObj.ok),
+              pendingMigrations: pfAfterFailObj.pendingMigrations || [],
+              checksumMismatches: [],
+              appliedVersions: pfAfterFailObj.appliedSchemaVersions || [],
+              errors: pfAfterFailObj.errors || ['MIGRATION_008_FAILED'],
+            }),
+          }),
+        (err: any) => err?.code === 'CANDIDATE_DB_PREFLIGHT_FAILED'
+      );
+      assert.equal(fs.readFileSync(path.join(activeAppC, 'marker.txt'), 'utf8'), 'caseC-active-untouched');
     });
 
     await t.test('Scenario 19 (Cases H & I): Activation / HealthCheck failure automatically rolls back ActiveApp and preserves Config/.env and Certs/*', async () => {

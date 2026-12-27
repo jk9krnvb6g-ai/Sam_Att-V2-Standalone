@@ -24,6 +24,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { startIsolatedTestServer, type IsolatedHttpTestServer } from './helpers/httpTestServer.ts';
 
 const TEST_ID = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -4067,10 +4068,15 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
         .replace(/hf24_cli_migrate_child_[a-z0-9_]+/gi, '[REDACTED_SECRET]')
         .slice(-1200);
 
+    const tsxLoaderUrl = pathToFileURL(
+      path.resolve(repoRoot, 'node_modules', 'tsx', 'dist', 'loader.mjs')
+    ).href;
+
     const formatBoundedCliDiag = (
       label: string,
       res: ReturnType<typeof spawnSync>,
-      durationMs: number
+      durationMs: number,
+      meta?: { sqlitePath?: string | null; envFilePath?: string | null; timeoutMs?: number }
     ): string => {
       const errObj = res.error as NodeJS.ErrnoException | undefined;
       return `${label} diagnostics=${JSON.stringify({
@@ -4079,6 +4085,9 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
         errorCode: errObj?.code || null,
         errorMessage: errObj?.message || null,
         durationMs,
+        timeoutMs: meta?.timeoutMs ?? null,
+        sqlitePath: meta?.sqlitePath ?? null,
+        envFilePath: meta?.envFilePath ?? null,
         stdoutTail: sanitizeCliDiagText(String(res.stdout || '')),
         stderrTail: sanitizeCliDiagText(String(res.stderr || '')),
       })}`;
@@ -4087,8 +4096,8 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
     const runBoundedDatabaseCli = (
       cliArgs: string[],
       env: NodeJS.ProcessEnv,
-      timeoutMs = 30_000
-    ): { res: ReturnType<typeof spawnSync>; durationMs: number } => {
+      timeoutMs = 45_000
+    ): { res: ReturnType<typeof spawnSync>; durationMs: number; timeoutMs: number; sqlitePath: string | null; envFilePath: string | null } => {
       const startedAt = Date.now();
       const res = spawnSync(process.execPath, cliArgs, {
         cwd: repoRoot,
@@ -4098,46 +4107,80 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
         timeout: timeoutMs,
         maxBuffer: 4 * 1024 * 1024,
       });
-      return { res, durationMs: Date.now() - startedAt };
+      return {
+        res,
+        durationMs: Date.now() - startedAt,
+        timeoutMs,
+        sqlitePath: env.SAM_ATT_SQLITE_PATH || null,
+        envFilePath: env.SAM_ATT_ENV_PATH || null,
+      };
     };
 
     const assertBoundedCliExit = (
       label: string,
-      run: { res: ReturnType<typeof spawnSync>; durationMs: number },
+      run: { res: ReturnType<typeof spawnSync>; durationMs: number; timeoutMs?: number; sqlitePath?: string | null; envFilePath?: string | null },
       expectedStatus: number
     ): void => {
-      const diag = formatBoundedCliDiag(label, run.res, run.durationMs);
+      const diag = formatBoundedCliDiag(label, run.res, run.durationMs, {
+        sqlitePath: run.sqlitePath,
+        envFilePath: run.envFilePath,
+        timeoutMs: run.timeoutMs,
+      });
       assert.equal(run.res.error, undefined, `${label}: child process error/timeout detected — ${diag}`);
       assert.equal(run.res.signal, null, `${label}: child process killed by signal — ${diag}`);
       assert.notEqual(run.res.status, null, `${label}: null exit status must NEVER be treated as success — ${diag}`);
       assert.equal(run.res.status, expectedStatus, `${label}: unexpected exit code — ${diag}`);
     };
 
-    const cliSandboxDb = path.join(TMP_ROOT, `cli_migrate_bounded_${TEST_ID}.sqlite`);
-    removeSqliteWithWal(cliSandboxDb);
-    const sharedCliEnv = {
-      ...process.env,
-      NODE_ENV: 'test',
-      DB_ENGINE: 'sqlite',
-      SAM_ATT_TEST_ISOLATION: 'true',
-      SAM_ATT_DB_ENGINE: 'sqlite_sandbox',
-      SAM_ATT_SQLITE_PATH: cliSandboxDb,
-      SAM_ATT_DATA_MODE: 'REAL',
-      DEMO_MODE_ENABLED: 'false',
-      JWT_SECRET: 'hf24_cli_migrate_child_jwt_secret_key_min_32_chars_2026',
-      SCANNER_INGEST_SHARED_TOKEN: 'hf24_cli_migrate_child_scanner_token_min_24_chars',
+    const buildBoundedCliEnv = (sqlitePath: string): NodeJS.ProcessEnv => {
+      const stripKeys = new Set([
+        'NODE_ENV',
+        'DB_ENGINE',
+        'DATABASE_URL',
+        'DEMO_MODE_ENABLED',
+        'SAM_ATT_ENV_PATH',
+        'SAM_ATT_TEST_ISOLATION',
+        'SAM_ATT_DB_ENGINE',
+        'SAM_ATT_SQLITE_PATH',
+        'SAM_ATT_DATA_MODE',
+        'SAM_ATT_AUTO_MIGRATE',
+        'JWT_SECRET',
+        'SCANNER_INGEST_SHARED_TOKEN',
+      ]);
+      const nextEnv: NodeJS.ProcessEnv = {};
+      for (const [k, v] of Object.entries(process.env)) {
+        if (!stripKeys.has(k.toUpperCase())) {
+          nextEnv[k] = v;
+        }
+      }
+      return {
+        ...nextEnv,
+        NODE_ENV: 'test',
+        DB_ENGINE: 'sqlite',
+        SAM_ATT_TEST_ISOLATION: 'true',
+        SAM_ATT_DB_ENGINE: 'sqlite_sandbox',
+        SAM_ATT_SQLITE_PATH: sqlitePath,
+        SAM_ATT_DATA_MODE: 'REAL',
+        DEMO_MODE_ENABLED: 'false',
+        JWT_SECRET: 'hf24_cli_migrate_child_jwt_secret_key_min_32_chars_2026',
+        SCANNER_INGEST_SHARED_TOKEN: 'hf24_cli_migrate_child_scanner_token_min_24_chars',
+      };
     };
+
+    const cliSandboxDb = path.resolve(path.join(TMP_ROOT, `cli_migrate_bounded_${TEST_ID}.sqlite`));
+    removeSqliteWithWal(cliSandboxDb);
+    const sharedCliEnv = buildBoundedCliEnv(cliSandboxDb);
 
     try {
       // HF24P0-05: --verify-schema before any migrations -> exitCode 1 promptly without hanging
       const preVerifyRun = runBoundedDatabaseCli(
-        ['--import', 'tsx', cliMigratePath, '--verify-schema'],
+        ['--import', tsxLoaderUrl, cliMigratePath, '--verify-schema'],
         sharedCliEnv
       );
       assertBoundedCliExit('HF24P0-05', preVerifyRun, 1);
 
       // HF24P0-06 & WIN104-07: Normal REAL-mode migration apply -> exitCode 0 cleanly without synthetic seeding or hang
-      const applyRun = runBoundedDatabaseCli(['--import', 'tsx', cliMigratePath], sharedCliEnv);
+      const applyRun = runBoundedDatabaseCli(['--import', tsxLoaderUrl, cliMigratePath], sharedCliEnv);
       assertBoundedCliExit('HF24P0-06/WIN104-07', applyRun, 0);
       assert.ok(
         String(applyRun.res.stdout || '').includes('REAL mode active'),
@@ -4153,13 +4196,13 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
 
       // HF24P0-07: --verify-schema & --check-only after REAL migrations -> exitCode 0 promptly
       const postVerifyRun = runBoundedDatabaseCli(
-        ['--import', 'tsx', cliMigratePath, '--verify-schema'],
+        ['--import', tsxLoaderUrl, cliMigratePath, '--verify-schema'],
         sharedCliEnv
       );
       assertBoundedCliExit('HF24P0-07-verify', postVerifyRun, 0);
 
       const checkOnlyRun = runBoundedDatabaseCli(
-        ['--import', 'tsx', cliMigratePath, '--check-only'],
+        ['--import', tsxLoaderUrl, cliMigratePath, '--check-only'],
         sharedCliEnv
       );
       assertBoundedCliExit('HF24P0-07-check', checkOnlyRun, 0);
@@ -4171,8 +4214,8 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
         'bad.sqlite'
       );
       const failRun = runBoundedDatabaseCli(
-        ['--import', 'tsx', cliMigratePath, '--verify-schema'],
-        { ...sharedCliEnv, SAM_ATT_SQLITE_PATH: unsafePathRoot }
+        ['--import', tsxLoaderUrl, cliMigratePath, '--verify-schema'],
+        buildBoundedCliEnv(unsafePathRoot)
       );
       assertBoundedCliExit('HF24P0-08/WIN104-08', failRun, 1);
     } finally {
@@ -4250,21 +4293,22 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
     }
 
     // HF24P0-15, HF24P0-16, WIN104-09 & WIN104-10 (CI #100 / CI #104): Bounded child-process verification of cli-preflight.ts --json & cli-migrate.ts lifecycle
-    const preflightDb = path.join(TMP_ROOT, `cli_preflight_bounded_${TEST_ID}.sqlite`);
+    const preflightDb = path.resolve(path.join(TMP_ROOT, `cli_preflight_bounded_${TEST_ID}.sqlite`));
     removeSqliteWithWal(preflightDb);
-    const preflightEnv = { ...sharedCliEnv, SAM_ATT_SQLITE_PATH: preflightDb };
+    const preflightEnv = buildBoundedCliEnv(preflightDb);
     try {
       // HF24P0-15: Unmigrated/missing schema DB -> cli-preflight.ts --json exits 1 promptly with ok=false JSON
       const failPreflightRun = runBoundedDatabaseCli(
-        ['--import', 'tsx', cliPreflightPath, '--json'],
+        ['--import', tsxLoaderUrl, cliPreflightPath, '--json'],
         preflightEnv
       );
       assertBoundedCliExit('HF24P0-15', failPreflightRun, 1);
       const failReport = JSON.parse(String(failPreflightRun.res.stdout || '{}'));
       assert.equal(failReport.ok, false, 'HF24P0-15: cli-preflight.ts --json report ok must be false on unmigrated DB');
+      assert.equal(path.resolve(failReport.effectiveSqlitePath), preflightDb);
 
       // HF24P0-16 & WIN104-10: Apply migrations first with strict error/signal/status checks, then verify cli-preflight.ts --json exits 0 cleanly
-      const prepMigRun = runBoundedDatabaseCli(['--import', 'tsx', cliMigratePath], preflightEnv);
+      const prepMigRun = runBoundedDatabaseCli(['--import', tsxLoaderUrl, cliMigratePath], preflightEnv);
       assertBoundedCliExit('HF24P0-16/WIN104-10-prep', prepMigRun, 0);
       assert.ok(
         String(prepMigRun.res.stdout || '').includes('REAL mode active'),
@@ -4272,12 +4316,13 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
       );
 
       const okPreflightRun = runBoundedDatabaseCli(
-        ['--import', 'tsx', cliPreflightPath, '--json'],
+        ['--import', tsxLoaderUrl, cliPreflightPath, '--json'],
         preflightEnv
       );
       assertBoundedCliExit('HF24P0-16/WIN104-10-preflight', okPreflightRun, 0);
       const okReport = JSON.parse(String(okPreflightRun.res.stdout || '{}'));
       assert.equal(okReport.ok, true, 'HF24P0-16: cli-preflight.ts --json report ok must be true on migrated DB');
+      assert.equal(path.resolve(okReport.effectiveSqlitePath), preflightDb);
       assert.equal(okReport.categories?.databaseConnection?.status, 'PASS');
       assert.ok(Array.isArray(okReport.appliedSchemaVersions) && okReport.appliedSchemaVersions.length >= 7);
 

@@ -71,7 +71,16 @@ export interface DbTransactionContext {
 
 let mysqlPool: mysql.Pool | null = null;
 let sqliteDb: DatabaseSync | null = null;
+let sqliteDbValidatedPath: string | null = null;
 let simulatedDown = false;
+
+function resolveFastDbEngine(): 'mysql' | 'sqlite_sandbox' {
+  const explicit = process.env.SAM_ATT_DB_ENGINE?.trim();
+  if (explicit === 'mysql' || explicit === 'sqlite_sandbox') {
+    return explicit;
+  }
+  return (process.env.NODE_ENV || 'development') === 'production' ? 'mysql' : 'sqlite_sandbox';
+}
 
 export function setSimulatedDatabaseDown(down: boolean): void {
   simulatedDown = down;
@@ -94,6 +103,22 @@ function isSqliteConnectionUnavailableError(message: string): boolean {
 }
 
 function getSqliteInstance(): DatabaseSync {
+  const nodeEnv = process.env.NODE_ENV || 'development';
+  const fastEngine = resolveFastDbEngine();
+  if (nodeEnv === 'production' || fastEngine === 'mysql') {
+    throw new DatabaseUnavailableError(
+      'REAL_MODE_SQLITE_FALLBACK_FORBIDDEN: ห้ามใช้ SQLite เป็น Fallback ในโหมด Production หรือเมื่อตั้งค่า SAM_ATT_DB_ENGINE=mysql'
+    );
+  }
+  const rawEnvSqlitePath = process.env.SAM_ATT_SQLITE_PATH?.trim() || '';
+  if (
+    sqliteDb &&
+    sqliteDbValidatedPath !== null &&
+    (!rawEnvSqlitePath || path.resolve(process.cwd(), rawEnvSqlitePath) === sqliteDbValidatedPath)
+  ) {
+    return sqliteDb;
+  }
+
   const cfg = loadConfig();
   if (cfg.nodeEnv === 'production' || cfg.dbEngine === 'mysql') {
     throw new DatabaseUnavailableError(
@@ -111,7 +136,9 @@ function getSqliteInstance(): DatabaseSync {
     sqliteDb = new DatabaseSync(cfg.samAttDb.sqlitePath);
     sqliteDb.exec('PRAGMA foreign_keys = ON;');
     sqliteDb.exec('PRAGMA journal_mode = WAL;');
+    sqliteDb.exec('PRAGMA synchronous = NORMAL;');
     sqliteDb.exec('PRAGMA busy_timeout = 5000;');
+    sqliteDbValidatedPath = cfg.samAttDb.sqlitePath;
   }
   return sqliteDb;
 }
@@ -125,6 +152,7 @@ export function resetSqliteInstanceForTests(customSqlitePath?: string): void {
     }
     sqliteDb = null;
   }
+  sqliteDbValidatedPath = null;
   if (customSqlitePath) {
     process.env.SAM_ATT_SQLITE_PATH = customSqlitePath;
   }
@@ -143,6 +171,7 @@ export async function closeDatabaseConnections(): Promise<void> {
   if (sqliteDb) {
     const dbToClose = sqliteDb;
     sqliteDb = null;
+    sqliteDbValidatedPath = null;
     try {
       dbToClose.exec('PRAGMA wal_checkpoint(TRUNCATE);');
     } catch {
@@ -268,8 +297,7 @@ export async function dbQuery<T = Record<string, unknown>>(
   }
 
   const safeParams = params.map((p) => (p === undefined ? null : p));
-  const cfg = loadConfig();
-  if (cfg.dbEngine === 'mysql') {
+  if (resolveFastDbEngine() === 'mysql') {
     try {
       const pool = await getMysqlPool();
       const [rows] = await pool.execute(sql, safeParams as any[]);
@@ -308,8 +336,7 @@ export async function dbExecute(sql: string, params: unknown[] = []): Promise<Qu
   assertRawScansImmutable(sql);
 
   const safeParams = params.map((p) => (p === undefined ? null : p));
-  const cfg = loadConfig();
-  if (cfg.dbEngine === 'mysql') {
+  if (resolveFastDbEngine() === 'mysql') {
     try {
       const pool = await getMysqlPool();
       const [result] = await pool.execute(sql, safeParams as any[]);
@@ -768,8 +795,8 @@ export async function getTableColumnsMetadata(tableName: string): Promise<Map<st
     return result;
   }
 
-  const cfg = loadConfig();
-  if (cfg.dbEngine === 'mysql') {
+  if (resolveFastDbEngine() === 'mysql') {
+    const cfg = loadConfig();
     try {
       const pool = await getMysqlPool();
       const [rows] = await pool.execute(
@@ -854,8 +881,8 @@ export async function getTableIndexesMetadata(tableName: string): Promise<Map<st
   if (!/^[a-zA-Z0-9_]+$/.test(tableName)) {
     return indexes;
   }
-  const cfg = loadConfig();
-  if (cfg.dbEngine === 'mysql') {
+  if (resolveFastDbEngine() === 'mysql') {
+    const cfg = loadConfig();
     try {
       const pool = await getMysqlPool();
       const [rows] = await pool.execute(
@@ -995,9 +1022,9 @@ export async function listExistingTableNames(): Promise<Set<string>> {
   if (simulatedDown) {
     throw new DatabaseUnavailableError('Simulated database outage');
   }
-  const cfg = loadConfig();
   const set = new Set<string>();
-  if (cfg.dbEngine === 'mysql') {
+  if (resolveFastDbEngine() === 'mysql') {
+    const cfg = loadConfig();
     try {
       const pool = await getMysqlPool();
       const [rows] = await pool.execute(
@@ -1030,8 +1057,7 @@ export async function listExistingTableNames(): Promise<Set<string>> {
 export async function verifyMigrationSchemaPostApply(
   impacts: ParsedMigrationImpact[]
 ): Promise<SchemaVerificationResult> {
-  const cfg = loadConfig();
-  const engine: 'mysql' | 'sqlite' = cfg.dbEngine === 'mysql' ? 'mysql' : 'sqlite';
+  const engine: 'mysql' | 'sqlite' = resolveFastDbEngine() === 'mysql' ? 'mysql' : 'sqlite';
   const existingTables = await listExistingTableNames();
   const verifiedTables: string[] = [];
   const missingTables: string[] = [];
@@ -1636,45 +1662,71 @@ export async function runMigrations(
     const rawSql = fs.readFileSync(filePath, 'utf8');
     const sqliteStatements = convertMysqlDdlToSqliteStatements(rawSql);
 
-    for (let idx = 0; idx < sqliteStatements.length; idx++) {
-      const stmt = sqliteStatements[idx];
-      if (options.simulateFailureAtStatement !== undefined && idx === options.simulateFailureAtStatement) {
-        throw new Error(`SIMULATED_MIGRATION_STATEMENT_FAILURE: ล้มเหลวที่คำสั่งลำดับ ${idx + 1} ของ ${file}`);
-      }
-      try {
-        db.exec(stmt);
-      } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
-        if (/^ALTER\s+TABLE\b/i.test(stmt) && /duplicate column name/i.test(msg)) {
-          const safe = await verifyDuplicateColumnSafe(stmt, 'sqlite');
-          if (safe) continue;
+    // Execute each SQLite migration file atomically inside a single transaction.
+    // This guarantees transactional DDL rollback on SQLite AND eliminates hundreds of
+    // per-statement NTFS WAL fsyncs on Windows CI (note: MariaDB DDL implicitly commits).
+    let startedSqliteTx = false;
+    try {
+      db.exec('BEGIN IMMEDIATE;');
+      startedSqliteTx = true;
+    } catch {
+      startedSqliteTx = false;
+    }
+
+    try {
+      for (let idx = 0; idx < sqliteStatements.length; idx++) {
+        const stmt = sqliteStatements[idx];
+        if (options.simulateFailureAtStatement !== undefined && idx === options.simulateFailureAtStatement) {
+          throw new Error(`SIMULATED_MIGRATION_STATEMENT_FAILURE: ล้มเหลวที่คำสั่งลำดับ ${idx + 1} ของ ${file}`);
         }
-        throw err;
+        try {
+          db.exec(stmt);
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (/^ALTER\s+TABLE\b/i.test(stmt) && /duplicate column name/i.test(msg)) {
+            const safe = await verifyDuplicateColumnSafe(stmt, 'sqlite');
+            if (safe) continue;
+          }
+          throw err;
+        }
       }
-    }
 
-    if (verifySchemaPostApply) {
-      const verification = await verifyMigrationSchemaPostApply([impact]);
-      if (!verification.ok) {
-        const err = new Error(
-          `POST_MIGRATION_SCHEMA_VERIFICATION_FAILED: ตรวจสอบโครงสร้างหลังรัน ${file} ไม่ผ่าน (${verification.errors.join('; ')})`
-        ) as Error & { code?: string };
-        err.code = 'POST_MIGRATION_SCHEMA_VERIFICATION_FAILED';
-        throw err;
+      if (verifySchemaPostApply) {
+        const verification = await verifyMigrationSchemaPostApply([impact]);
+        if (!verification.ok) {
+          const err = new Error(
+            `POST_MIGRATION_SCHEMA_VERIFICATION_FAILED: ตรวจสอบโครงสร้างหลังรัน ${file} ไม่ผ่าน (${verification.errors.join('; ')})`
+          ) as Error & { code?: string };
+          err.code = 'POST_MIGRATION_SCHEMA_VERIFICATION_FAILED';
+          throw err;
+        }
       }
-    }
 
-    const existing = await dbQuery<{ version: string }>(
-      'SELECT version FROM schema_migrations WHERE version = ?',
-      [impact.version]
-    );
-    if (existing.length === 0) {
-      await dbExecute(
-        'INSERT INTO schema_migrations (version, filename, checksum) VALUES (?, ?, ?)',
-        [impact.version, file, impact.checksum]
+      const existing = await dbQuery<{ version: string }>(
+        'SELECT version FROM schema_migrations WHERE version = ?',
+        [impact.version]
       );
-      applied.push(file);
-      appliedImpacts.push(impact);
+      if (existing.length === 0) {
+        await dbExecute(
+          'INSERT INTO schema_migrations (version, filename, checksum) VALUES (?, ?, ?)',
+          [impact.version, file, impact.checksum]
+        );
+        applied.push(file);
+        appliedImpacts.push(impact);
+      }
+      if (startedSqliteTx) {
+        db.exec('COMMIT;');
+        startedSqliteTx = false;
+      }
+    } catch (err: unknown) {
+      if (startedSqliteTx) {
+        try {
+          db.exec('ROLLBACK;');
+        } catch {
+          // ignore rollback error if transaction already aborted
+        }
+      }
+      throw err;
     }
   }
 
@@ -1868,6 +1920,19 @@ export async function ensureBaselineSystemCatalog(
     (cfg.nodeEnv !== 'production' && cfg.dbEngine === 'sqlite_sandbox') ||
     isExplicitMigrateCli;
 
+  // Batch SQLite baseline catalog DDL/DML writes into a single transaction to eliminate
+  // dozens of individual NTFS WAL fsyncs during CLI migration & test bootstrap on Windows.
+  let baselineSqliteTxStarted = false;
+  if (cfg.dbEngine === 'sqlite_sandbox') {
+    try {
+      getSqliteInstance().exec('BEGIN IMMEDIATE;');
+      baselineSqliteTxStarted = true;
+    } catch {
+      baselineSqliteTxStarted = false;
+    }
+  }
+
+  try {
   if (allowAdditiveStartupDdl) {
     // 0. Safe additive schema upgrades for dev/test or explicit CLI migrate (skip existing columns first to avoid Duplicate column logs)
     const additiveAlterStatements = [
@@ -2646,6 +2711,20 @@ export async function ensureBaselineSystemCatalog(
       [hashPassword(initialAdminPassword)]
     );
   }
+  if (baselineSqliteTxStarted) {
+    getSqliteInstance().exec('COMMIT;');
+    baselineSqliteTxStarted = false;
+  }
+  } catch (err: unknown) {
+    if (baselineSqliteTxStarted) {
+      try {
+        getSqliteInstance().exec('ROLLBACK;');
+      } catch {
+        // ignore rollback error if transaction already aborted
+      }
+    }
+    throw err;
+  }
 }
 
 /**
@@ -3198,6 +3277,8 @@ export interface ProductionDatabasePreflightReport {
   characterSet: string | null;
   collation: string | null;
   timezone: string | null;
+  effectiveSqlitePath?: string | null;
+  envFilePath?: string | null;
   requiredTablesExpected: string[];
   existingTablesCount: number;
   missingTables: string[];
@@ -3510,6 +3591,8 @@ export async function runProductionDatabasePreflightReadOnly(): Promise<Producti
     characterSet,
     collation,
     timezone,
+    effectiveSqlitePath: cfg.dbEngine === 'sqlite_sandbox' ? cfg.samAttDb.sqlitePath : null,
+    envFilePath: process.env.SAM_ATT_ENV_PATH?.trim() || null,
     requiredTablesExpected: [...REQUIRED_PRODUCTION_TABLES],
     existingTablesCount,
     missingTables,

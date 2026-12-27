@@ -11,6 +11,7 @@
  * - ทำงานแบบ Read-Only (SELECT เท่านั้น) ห้ามสร้าง แก้ไข หรือลบตาราง/ข้อมูลใดๆ เด็ดขาด
  * - ปกปิดข้อมูลความลับทุกชนิดในผลลัพธ์
  */
+import { reloadEnvConfig } from '../config/env.ts';
 import { runProductionDatabasePreflightReadOnly, closeDatabaseConnections } from './adapter.ts';
 import { redactSecretsFromText } from '../utils/logger.ts';
 
@@ -18,6 +19,9 @@ async function main(): Promise<void> {
   const jsonOnly = process.argv.includes('--json');
   let exitCode = 1;
   try {
+    if (process.env.SAM_ATT_ENV_PATH?.trim()) {
+      reloadEnvConfig({ override: false });
+    }
     const report = await runProductionDatabasePreflightReadOnly();
     const safeReportJson = redactSecretsFromText(JSON.stringify(report, null, 2));
 
