@@ -898,6 +898,20 @@ jobs:
             throw "Repository CI compliance test suite (npm run test:ci) failed with exit code $LASTEXITCODE"
           }
 
+      - name: Targeted Windows PowerShell 5.1 Gate 7n Acceptance (3x Repeat, V1.0.6)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ciNodeExe = (Get-Command node).Source
+          $ciNodeVer = (& $ciNodeExe -v).Trim()
+          if ($ciNodeVer -ne "v26.13.1") {
+            throw "GATE7N_TARGETED_NODE_VERSION_MISMATCH: Expected CI Node.js v26.13.1, got $ciNodeVer"
+          }
+          & .\scripts\Test_Gate7n_Targeted_CI.ps1 -WorkspaceRoot $PWD.Path -NodeExecutablePath $ciNodeExe -ExpectedNodeVersion "v26.13.1" -Iterations 3
+          if ($LASTEXITCODE -ne 0) {
+            throw "GATE7N_TARGETED_CI_FAILED: scripts\Test_Gate7n_Targeted_CI.ps1 failed with exit code $LASTEXITCODE"
+          }
+
       - name: Validate Windows PowerShell 5.1 AST Parsing, Atomic Lifecycle Lock Concurrency, Stale Recovery, Fail-Closed Corrupt Guard, DryRun, HealthCheck & Backup/Rollback Integrity
         shell: powershell
         run: |
@@ -935,6 +949,7 @@ jobs:
             "scripts\Build_SamDev_V14_Package_CI.ps1",
             "scripts\Test_Live_Lifecycle_CI.ps1",
             "scripts\Test_Sandbox_Contract_Precheck_CI.ps1",
+            "scripts\Test_Gate7n_Targeted_CI.ps1",
             "scripts\Test_Windows_Upgrade_CI.ps1",
             "scripts\Build_Verify_Release_CI.ps1",
             "tests\ci\Test_Reconcile_Recovery_CI.ps1"

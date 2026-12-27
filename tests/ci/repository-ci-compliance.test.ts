@@ -3755,6 +3755,113 @@ jobs:
       roundTripSampleArgs,
       'Format-WindowsArgvString must round-trip all 8 Windows argv edge cases losslessly through CommandLineToArgvW rules'
     );
+
+    // V1.0.6: Node.js argv round-trip indexing (slice(1) for node -e, slice(2) for script file), PS 5.1 JSON object parsing, and Targeted Gate 7n CI harness
+    assert.equal(
+      upgradeCiSrc.includes('@(($nodeArgvRes.StdOut | Out-String).Trim() | ConvertFrom-Json)'),
+      false,
+      'scripts/Test_Windows_Upgrade_CI.ps1 must NEVER wrap top-level ConvertFrom-Json array output in @(...) on PS 5.1 (CI #159 regression guard)'
+    );
+    assert.equal(
+      upgradeCiSrc.includes('console.log(JSON.stringify(process.argv.slice(2).map('),
+      false,
+      'scripts/Test_Windows_Upgrade_CI.ps1 must NOT use process.argv.slice(2) with node -e -- (user args begin at slice(1))'
+    );
+    for (const v106Marker of [
+      'const args = process.argv.slice(1);',
+      'const args = process.argv.slice(2);',
+      'probe_argv_roundtrip.cjs',
+      'Node-Eval',
+      'Node-Script',
+      '[int]$nodeArgvObj.argc -eq $nodeArgvProbeInputs.Count',
+    ]) {
+      assert.ok(
+        upgradeCiSrc.includes(v106Marker),
+        `scripts/Test_Windows_Upgrade_CI.ps1 missing V1.0.6 dual-mode Node argv round-trip marker: ${v106Marker}`
+      );
+    }
+
+    const targetedGate7nPath = path.resolve(repoRoot, 'scripts/Test_Gate7n_Targeted_CI.ps1');
+    assert.equal(fs.existsSync(targetedGate7nPath), true, 'Missing scripts/Test_Gate7n_Targeted_CI.ps1');
+    const targetedGate7nBuf = fs.readFileSync(targetedGate7nPath);
+    const targetedGate7nSrc = targetedGate7nBuf.toString('utf8');
+    assert.equal(
+      targetedGate7nBuf[0] === 0xef && targetedGate7nBuf[1] === 0xbb && targetedGate7nBuf[2] === 0xbf,
+      false,
+      'scripts/Test_Gate7n_Targeted_CI.ps1 must not contain UTF-8 BOM'
+    );
+    for (let i = 0; i < targetedGate7nBuf.length; i++) {
+      assert.ok(
+        targetedGate7nBuf[i] <= 0x7f,
+        `scripts/Test_Gate7n_Targeted_CI.ps1 must be strict 7-bit ASCII (byte 0x${targetedGate7nBuf[i].toString(16)} at offset ${i})`
+      );
+    }
+    assert.equal(targetedGate7nSrc.includes('::new('), false, 'scripts/Test_Gate7n_Targeted_CI.ps1 must not use ::new( syntax');
+    assert.ok(
+      targetedGate7nSrc.includes('[int]$Iterations = 3') &&
+        targetedGate7nSrc.includes('const args = process.argv.slice(1);') &&
+        targetedGate7nSrc.includes('const args = process.argv.slice(2);') &&
+        targetedGate7nSrc.includes('7n-04c-14-DbPreflightFailure') &&
+        targetedGate7nSrc.includes('AfterWorkerBootstrapRefresh'),
+      'scripts/Test_Gate7n_Targeted_CI.ps1 must execute full Gate 7n matrix (3x default) with both Node argv modes'
+    );
+    assert.ok(
+      ciYaml.includes('"scripts\\Test_Gate7n_Targeted_CI.ps1"') &&
+        ciYaml.includes('scripts\\Test_Gate7n_Targeted_CI.ps1 -WorkspaceRoot $PWD.Path -NodeExecutablePath $ciNodeExe -ExpectedNodeVersion "v26.13.1" -Iterations 3') &&
+        ciYaml.includes('GATE7N_TARGETED_CI_FAILED'),
+      '.github/workflows/ci.yml must AST-validate and run targeted 3x Gate 7n acceptance before the full Windows Upgrade Harness'
+    );
+    assert.ok(
+      ciYaml.indexOf('Targeted Windows PowerShell 5.1 Gate 7n Acceptance (3x Repeat, V1.0.6)') <
+        ciYaml.indexOf('Run Real Windows Production Upgrade Pipeline Regression Harness'),
+      '.github/workflows/ci.yml must run Targeted Gate 7n strictly BEFORE full Upgrade Harness without replacing it'
+    );
+
+    // Live Node.js child_process round-trip verification for BOTH invocation modes (node -e -- and node probe.cjs)
+    const node8Cases = [
+      '',
+      '   ',
+      'C:\\Program Files\\Sam Att\\Deploy Dir',
+      'arg "quoted" value',
+      'C:\\Dir With Space\\',
+      'C:\\PlainDir\\',
+      'D:\\WebApps\\Sam_Att',
+      'C:\\Temp\\SamAtt_\u0e17\u0e14\u0e2a\u0e2d\u0e1a_\u03b1\u03b2',
+    ];
+    const evalProbeJs =
+      'const args = process.argv.slice(1); console.log(JSON.stringify({ mode: "eval", argc: args.length, argv: args.map(s => Buffer.from(s, "utf8").toString("base64")) }));';
+    const evalProc = spawnSync(process.execPath, ['-e', evalProbeJs, '--', ...node8Cases], { encoding: 'utf8' });
+    assert.equal(evalProc.status, 0, `node -e argv probe must exit 0: ${evalProc.stderr}`);
+    const evalParsed = JSON.parse((evalProc.stdout || '').trim());
+    assert.equal(evalParsed.mode, 'eval');
+    assert.equal(evalParsed.argc, 8);
+    assert.equal(evalParsed.argv.length, 8);
+    assert.deepEqual(
+      evalParsed.argv.map((b: string) => Buffer.from(b, 'base64').toString('utf8')),
+      node8Cases
+    );
+
+    const tmpProbeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sam-att-v106-argv-'));
+    try {
+      const probeCjs = path.join(tmpProbeDir, 'probe_argv_roundtrip.cjs');
+      fs.writeFileSync(
+        probeCjs,
+        'const args = process.argv.slice(2);\nconsole.log(JSON.stringify({ mode: "script", argc: args.length, argv: args.map(s => Buffer.from(s, "utf8").toString("base64")) }));\n',
+        'utf8'
+      );
+      const scriptProc = spawnSync(process.execPath, [probeCjs, ...node8Cases], { encoding: 'utf8' });
+      assert.equal(scriptProc.status, 0, `node probe.cjs argv probe must exit 0: ${scriptProc.stderr}`);
+      const scriptParsed = JSON.parse((scriptProc.stdout || '').trim());
+      assert.equal(scriptParsed.mode, 'script');
+      assert.equal(scriptParsed.argc, 8);
+      assert.equal(scriptParsed.argv.length, 8);
+      assert.deepEqual(
+        scriptParsed.argv.map((b: string) => Buffer.from(b, 'base64').toString('utf8')),
+        node8Cases
+      );
+    } finally {
+      fs.rmSync(tmpProbeDir, { recursive: true, force: true });
+    }
   });
 });
 

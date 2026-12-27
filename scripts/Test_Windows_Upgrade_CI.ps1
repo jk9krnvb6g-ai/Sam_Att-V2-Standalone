@@ -2794,7 +2794,12 @@ try {
                 $decodedVal = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([string]$psArgvObj.$ak))
                 Assert-Condition ($decodedVal -ceq $expectedArgvMap7n[$ak]) ("7n-04a-argv-roundtrip (PS51): Argument '{0}' mismatch (expected len={1}, got len={2})" -f $ak, $expectedArgvMap7n[$ak].Length, $decodedVal.Length)
             }
-            $nodeArgvJs = 'console.log(JSON.stringify(process.argv.slice(2).map(s => Buffer.from(s, "utf8").toString("base64"))));'
+            # Mode 1: node -e SCRIPT -- ARGUMENTS (user arguments begin at process.argv.slice(1))
+            $nodeEvalArgvJs = 'const args = process.argv.slice(1); console.log(JSON.stringify({ mode: "eval", argc: args.length, argv: args.map(s => Buffer.from(s, "utf8").toString("base64")) }));'
+            # Mode 2: node probe.cjs ARGUMENTS (user arguments begin at process.argv.slice(2))
+            $nodeScriptProbePath = Join-Path $argvProbeDir "probe_argv_roundtrip.cjs"
+            $nodeScriptProbeSrc = 'const args = process.argv.slice(2);' + "`n" + 'console.log(JSON.stringify({ mode: "script", argc: args.length, argv: args.map(s => Buffer.from(s, "utf8").toString("base64")) }));' + "`n"
+            [System.IO.File]::WriteAllText($nodeScriptProbePath, $nodeScriptProbeSrc, $utf8NoBom7n)
             $nodeArgvProbeInputs = @(
                 $expectedArgvMap7n.EmptyVal,
                 $expectedArgvMap7n.SpaceOnlyVal,
@@ -2805,12 +2810,28 @@ try {
                 $expectedArgvMap7n.WinAbsPath,
                 $expectedArgvMap7n.UnicodePath
             )
-            $nodeArgvRes = Invoke-SamAttNativeCommand -Executable $nodeInfo.NodeExe -Arguments (@("-e", $nodeArgvJs, "--") + $nodeArgvProbeInputs) -WorkingDirectory $WorkspaceRoot -FailureCode "GATE7N_ARGV_ROUNDTRIP_NODE_FAILED"
-            $nodeArgvArr = @(($nodeArgvRes.StdOut | Out-String).Trim() | ConvertFrom-Json)
-            Assert-Condition ($nodeArgvArr.Count -eq $nodeArgvProbeInputs.Count) ("7n-04a-argv-roundtrip (Node): Expected $($nodeArgvProbeInputs.Count) argv elements, got $($nodeArgvArr.Count)")
-            for ($ai = 0; $ai -lt $nodeArgvProbeInputs.Count; $ai++) {
-                $decNodeVal = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([string]$nodeArgvArr[$ai]))
-                Assert-Condition ($decNodeVal -ceq $nodeArgvProbeInputs[$ai]) ("7n-04a-argv-roundtrip (Node): argv[$ai] mismatch (expected len=$($nodeArgvProbeInputs[$ai].Length), got len=$($decNodeVal.Length))")
+            foreach ($nodeProbeMode in @(
+                @{ Label = "Node-Eval"; ExpectedMode = "eval"; Args = (@("-e", $nodeEvalArgvJs, "--") + $nodeArgvProbeInputs) },
+                @{ Label = "Node-Script"; ExpectedMode = "script"; Args = (@($nodeScriptProbePath) + $nodeArgvProbeInputs) }
+            )) {
+                $nodeArgvRes = Invoke-SamAttNativeCommand -Executable $nodeInfo.NodeExe -Arguments $nodeProbeMode.Args -WorkingDirectory $WorkspaceRoot -AllowNonZeroExit -FailureCode ("GATE7N_ARGV_ROUNDTRIP_" + ($nodeProbeMode.ExpectedMode.ToUpperInvariant()))
+                $nodeExitCode = [int]$nodeArgvRes.ExitCode
+                $global:LASTEXITCODE = 0
+                $nodeRawOut = ($nodeArgvRes.StdOut | Out-String).Trim()
+                $nodeRawErr = ($nodeArgvRes.StdErr | Out-String).Trim()
+                $nodeDiag = "Mode=$($nodeProbeMode.Label); ExitCode=$nodeExitCode; StdOut=[$nodeRawOut]; StdErr=[$nodeRawErr]"
+                Assert-Condition ($nodeExitCode -eq 0) "7n-04a-argv-roundtrip ($($nodeProbeMode.Label)): Node.js probe must exit 0 ($nodeDiag)"
+                Assert-Condition ($nodeRawOut.StartsWith("{") -and $nodeRawOut.EndsWith("}")) "7n-04a-argv-roundtrip ($($nodeProbeMode.Label)): Node.js probe must output a structured JSON object ($nodeDiag)"
+                $nodeArgvObj = $nodeRawOut | ConvertFrom-Json
+                Assert-Condition ($null -ne $nodeArgvObj -and ([string]$nodeArgvObj.mode -eq $nodeProbeMode.ExpectedMode)) "7n-04a-argv-roundtrip ($($nodeProbeMode.Label)): JSON mode mismatch ($nodeDiag)"
+                Assert-Condition ([int]$nodeArgvObj.argc -eq $nodeArgvProbeInputs.Count) "7n-04a-argv-roundtrip ($($nodeProbeMode.Label)): Expected argc=$($nodeArgvProbeInputs.Count), got '$($nodeArgvObj.argc)' ($nodeDiag)"
+                $nodeArgvList = @($nodeArgvObj.argv)
+                Assert-Condition ($nodeArgvList.Count -eq $nodeArgvProbeInputs.Count) "7n-04a-argv-roundtrip ($($nodeProbeMode.Label)): Expected $($nodeArgvProbeInputs.Count) argv elements, got $($nodeArgvList.Count) ($nodeDiag)"
+                for ($ai = 0; $ai -lt $nodeArgvProbeInputs.Count; $ai++) {
+                    $b64Item = [string]$nodeArgvList[$ai]
+                    $decNodeVal = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b64Item))
+                    Assert-Condition ($decNodeVal -ceq $nodeArgvProbeInputs[$ai]) ("7n-04a-argv-roundtrip ({0}): argv[{1}] mismatch (expected len={2}, got len={3}; {4})" -f $nodeProbeMode.Label, $ai, $nodeArgvProbeInputs[$ai].Length, $decNodeVal.Length, $nodeDiag)
+                }
             }
 
             # 7n-04b: Real 12-check read-only DryRun PASS against a valid prebuilt ZIP + isolated SQLite DB with ZERO host mutations
