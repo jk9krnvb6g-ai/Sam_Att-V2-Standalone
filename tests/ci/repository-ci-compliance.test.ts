@@ -3862,6 +3862,60 @@ jobs:
     } finally {
       fs.rmSync(tmpProbeDir, { recursive: true, force: true });
     }
+
+    // V1.0.7: Scoped Robocopy exclusions (AppRoot vs SourceSubtree), VerifiedFileCount > 0 parity, package completeness, copy policy regression tests, and dispatchable Gate 7n workflow
+    for (const v107BootMarker of [
+      '[ValidateSet("AppRoot", "SourceSubtree")]',
+      '[string]$CopyScope = "AppRoot"',
+      'function Assert-SamAttPrebuiltPackageComplete',
+      'VerifiedFileCount = $verifiedCount',
+      'Duplicate normalized path',
+      '"CopyScope"',
+    ]) {
+      assert.ok(
+        bootstrapSrc38.includes(v107BootMarker),
+        `scripts/BootstrapRuntime.ps1 missing V1.0.7 marker: ${v107BootMarker}`
+      );
+    }
+    assert.ok(
+      upgSafeSrc.includes('file-integrity-manifest.json verified 0 file entries (must be > 0)') &&
+        upgSafeSrc.includes('VerifiedFileCount = $vCount') &&
+        upgSafeSrc.includes('Duplicate normalized path') &&
+        upgSafeSrc.includes('[string]$CopyScope = "AppRoot"'),
+      'scripts/Upgrade_Production_Safe.ps1 must fail closed on 0 verified manifest entries, preserve VerifiedFileCount/FileCount parity, reject duplicate paths, and support scoped CopyScope'
+    );
+    for (const [label, scriptSrc] of [
+      ['scripts/Test_Gate7n_Targeted_CI.ps1', targetedGate7nSrc],
+      ['scripts/Test_Windows_Upgrade_CI.ps1', upgradeCiSrc],
+    ] as const) {
+      for (const marker of [
+        '-CopyScope SourceSubtree',
+        '7n-02c-copy-policy',
+        'Assert-SamAttPrebuiltPackageComplete',
+        'verifiedFileCount -gt 0',
+        '7n-04c-08b-EmptyIntegrityManifest',
+        'DuplicateNormalizedPath',
+      ]) {
+        assert.ok(scriptSrc.includes(marker), `${label} missing V1.0.7 regression marker: ${marker}`);
+      }
+      assert.equal(
+        /Invoke-SamAttRobocopyMirror\s+-SourceDir\s+\(Join-Path\s+\$WorkspaceRoot\s+"backend\\src"\)(?![^\r\n]*-CopyScope\s+SourceSubtree)/.test(
+          scriptSrc
+        ),
+        false,
+        `${label} must NEVER copy backend\\src without -CopyScope SourceSubtree (prevents AppRoot Config exclusion from stripping backend\\src\\config\\env.ts)`
+      );
+    }
+    const targetedWfPath = path.resolve(repoRoot, '.github/workflows/gate7n-targeted.yml');
+    assert.equal(fs.existsSync(targetedWfPath), true, 'Missing .github/workflows/gate7n-targeted.yml');
+    const targetedWfSrc = fs.readFileSync(targetedWfPath, 'utf8');
+    assert.ok(
+      targetedWfSrc.includes('workflow_dispatch:') &&
+        targetedWfSrc.includes('runs-on: windows-latest') &&
+        targetedWfSrc.includes("node-version: '26.13.1'") &&
+        targetedWfSrc.includes('Test_Gate7n_Targeted_CI.ps1'),
+      '.github/workflows/gate7n-targeted.yml must provide independently dispatchable Windows PS 5.1 Targeted Gate 7n verification'
+    );
   });
 });
 

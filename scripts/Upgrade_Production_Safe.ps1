@@ -492,17 +492,34 @@ if ($null -eq (Get-Command -Name "Invoke-SamAttRobocopyMirror" -CommandType Func
         param(
             [Parameter(Mandatory = $true)][string]$SourceDir,
             [Parameter(Mandatory = $true)][string]$DestDir,
+            [ValidateSet("AppRoot", "SourceSubtree")]
+            [string]$CopyScope = "AppRoot",
             [switch]$Mirror,
             [switch]$IncludeApprovedConfigTemplates,
+            [string[]]$ExcludeFilePatterns = @(".env", ".env.local", ".env.production", "*.key", "*.crt", "*.pem", "*.pfx", "*.p12", "id_rsa", "*.sqlite", "*.sqlite-wal", "*.sqlite-shm"),
             [string]$LogFilePath = "",
             [string]$FailureCode = "ROBOCOPY_FAILED"
         )
         if (-not (Test-Path -LiteralPath $DestDir)) {
             New-Item -ItemType Directory -Path $DestDir -Force | Out-Null
         }
-        $rcArgs = @($SourceDir, $DestDir)
+        $srcCan = [System.IO.Path]::GetFullPath($SourceDir).TrimEnd('\', '/')
+        $dstCan = [System.IO.Path]::GetFullPath($DestDir).TrimEnd('\', '/')
+        $exclNames = @(".git", ".github")
+        if ($CopyScope -eq "AppRoot") {
+            $exclNames = @(".git", ".github", "Config", "Certs", "Logs", "logs", "Tools", "tests", "State")
+        }
+        $xdList = @()
+        foreach ($en in $exclNames) {
+            $xdList += (Join-Path $srcCan $en)
+            $xdList += (Join-Path $dstCan $en)
+        }
+        $rcArgs = @($srcCan, $dstCan)
         if ($Mirror) { $rcArgs += "/MIR" } else { $rcArgs += "/E" }
-        $rcArgs += @("/R:2", "/W:1", "/NFL", "/NDL", "/NJH", "/NJS", "/NP")
+        $rcArgs += @("/XJ", "/R:2", "/W:1")
+        if ($xdList.Count -gt 0) { $rcArgs += @("/XD") + $xdList }
+        if ($null -ne $ExcludeFilePatterns -and $ExcludeFilePatterns.Count -gt 0) { $rcArgs += @("/XF") + $ExcludeFilePatterns }
+        $rcArgs += @("/NFL", "/NDL", "/NJH", "/NJS", "/NP")
         & robocopy.exe @rcArgs | Out-Null
         if ($LASTEXITCODE -gt 7) {
             throw "${FailureCode}: robocopy exited with code $LASTEXITCODE ($SourceDir -> $DestDir)."
@@ -913,7 +930,19 @@ function Invoke-SamAttUpgradeVerifyDistAssets {
 function Invoke-SamAttUpgradeVerifyFileIntegrity {
     param([Parameter(Mandatory = $true)][string]$PackageRoot)
     if ($null -ne (Get-Command -Name "Assert-SamAttFileIntegrityManifestValid" -CommandType Function -ErrorAction SilentlyContinue)) {
-        return (Assert-SamAttFileIntegrityManifestValid -RootDir $PackageRoot)
+        $delegatedRes = Assert-SamAttFileIntegrityManifestValid -RootDir $PackageRoot
+        $vCount = 0
+        if ($null -ne $delegatedRes) {
+            if ($null -ne $delegatedRes.PSObject.Properties["VerifiedFileCount"]) {
+                $vCount = [int]$delegatedRes.VerifiedFileCount
+            } elseif ($null -ne $delegatedRes.PSObject.Properties["FileCount"]) {
+                $vCount = [int]$delegatedRes.FileCount
+            }
+        }
+        if ($vCount -le 0) {
+            throw "INVALID_INTEGRITY_MANIFEST: file-integrity-manifest.json verified 0 file entries (must be > 0)."
+        }
+        return [PSCustomObject]@{ Ok = $true; FileCount = $vCount; VerifiedFileCount = $vCount }
     }
     $intPath = Join-Path $PackageRoot "file-integrity-manifest.json"
     if (-not (Test-Path -LiteralPath $intPath -PathType Leaf)) {
@@ -926,14 +955,19 @@ function Invoke-SamAttUpgradeVerifyFileIntegrity {
     $rootCanonical = (Resolve-SamAttUpgradeCanonicalLongPath -Path $PackageRoot).TrimEnd('\', '/')
     $rootPrefix = $rootCanonical + [System.IO.Path]::DirectorySeparatorChar
     $props = @($intObj.files.PSObject.Properties)
-    if ($props.Count -eq 0 -or ($null -ne $intObj.PSObject.Properties["fileCount"] -and [int]$intObj.fileCount -ne $props.Count)) {
-        throw "INVALID_INTEGRITY_MANIFEST: file-integrity-manifest.json fileCount mismatch."
+    if ($props.Count -le 0 -or ($null -ne $intObj.PSObject.Properties["fileCount"] -and ([int]$intObj.fileCount -le 0 -or [int]$intObj.fileCount -ne $props.Count))) {
+        throw "INVALID_INTEGRITY_MANIFEST: file-integrity-manifest.json fileCount mismatch or empty manifest."
     }
+    $seenCi = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $verifiedCount = 0
     foreach ($p in $props) {
         $relF = ([string]$p.Name).Replace('\', '/')
         $expH = ([string]$p.Value).Trim().ToLowerInvariant()
-        if ($relF.Contains("..") -or $relF.StartsWith("/") -or $relF -match '^[a-zA-Z]:' -or $expH -notmatch '^[a-f0-9]{64}$') {
+        if ([string]::IsNullOrWhiteSpace($relF) -or $relF -ne $relF.Trim() -or $relF.Contains("..") -or $relF.StartsWith("/") -or $relF.EndsWith("/") -or $relF.StartsWith("./") -or $relF.Contains("//") -or $relF -match '^[a-zA-Z]:' -or $expH -notmatch '^[a-f0-9]{64}$') {
             throw "INVALID_INTEGRITY_MANIFEST: Unsafe entry '$relF' in file-integrity-manifest.json."
+        }
+        if (-not $seenCi.Add($relF)) {
+            throw "INVALID_INTEGRITY_MANIFEST: Duplicate normalized path '$relF' in file-integrity-manifest.json."
         }
         if ($relF -match '(?i)(^|/)\.env(\.production|\.local)?$|\.(pem|key|pfx|p12)$|(^|/)id_rsa$') {
             throw "UNEXPECTED_FORBIDDEN_FILE_IN_ARTIFACT: Forbidden secret path '$relF' in file-integrity-manifest.json."
@@ -946,8 +980,12 @@ function Invoke-SamAttUpgradeVerifyFileIntegrity {
         if ($actH -ne $expH) {
             throw "PREBUILT_INTEGRITY_HASH_MISMATCH: SHA-256 mismatch for '$relF'."
         }
+        $verifiedCount++
     }
-    return [PSCustomObject]@{ Ok = $true; VerifiedFileCount = $props.Count }
+    if ($verifiedCount -le 0 -or $verifiedCount -ne $props.Count) {
+        throw "INVALID_INTEGRITY_MANIFEST: Verified file count ($verifiedCount) does not match manifest count ($($props.Count))."
+    }
+    return [PSCustomObject]@{ Ok = $true; FileCount = $verifiedCount; VerifiedFileCount = $verifiedCount }
 }
 
 function Invoke-SamAttUpgradeVerifyPrivateRuntime {
@@ -1334,15 +1372,25 @@ function Invoke-SamAttVerifyAllPreconditions {
         # Check 8: File-Integrity Manifest
         try {
             $intRes = Invoke-SamAttUpgradeVerifyFileIntegrity -PackageRoot $pkgRoot
-            $verifiedFilesCount = if ($null -ne $intRes -and $null -ne $intRes.PSObject.Properties["VerifiedFileCount"]) { [int]$intRes.VerifiedFileCount } else { 0 }
+            $verifiedFilesCount = 0
+            if ($null -ne $intRes) {
+                if ($null -ne $intRes.PSObject.Properties["VerifiedFileCount"]) {
+                    $verifiedFilesCount = [int]$intRes.VerifiedFileCount
+                } elseif ($null -ne $intRes.PSObject.Properties["FileCount"]) {
+                    $verifiedFilesCount = [int]$intRes.FileCount
+                }
+            }
+            if ($verifiedFilesCount -le 0) {
+                throw "INVALID_INTEGRITY_MANIFEST: file-integrity-manifest.json verified 0 file entries (must be > 0)."
+            }
             $checks.fileIntegrityManifest = [ordered]@{
                 ok                = $true
                 status            = "PASS"
                 verifiedFileCount = $verifiedFilesCount
-                detail            = "file-integrity-manifest.json SHA-256 verification passed."
+                detail            = ("file-integrity-manifest.json SHA-256 verification passed ({0} files verified)." -f $verifiedFilesCount)
             }
         } catch {
-            $checks.fileIntegrityManifest = [ordered]@{ ok = $false; status = "FAIL"; detail = $_.Exception.Message }
+            $checks.fileIntegrityManifest = [ordered]@{ ok = $false; status = "FAIL"; verifiedFileCount = 0; detail = $_.Exception.Message }
         }
 
         # Check 9: dist/index.html + Referenced Assets

@@ -589,18 +589,26 @@ function Assert-SamAttFileIntegrityManifestValid {
     $canonicalRootNoSlash = (Resolve-SamAttCanonicalLongPath -Path $RootDir).TrimEnd('\', '/')
     $canonicalRoot = $canonicalRootNoSlash + [System.IO.Path]::DirectorySeparatorChar
     $props = @($parsed.files.PSObject.Properties)
-    if ($props.Count -eq 0) {
+    if ($props.Count -le 0) {
         throw "${FailureCode}: file-integrity-manifest.json contains zero file entries."
     }
-    if ($null -ne $parsed.PSObject.Properties["fileCount"] -and [int]$parsed.fileCount -ne $props.Count) {
-        throw "${FailureCode}: fileCount ($($parsed.fileCount)) does not match actual entries ($($props.Count))."
+    if ($null -ne $parsed.PSObject.Properties["fileCount"]) {
+        if ([int]$parsed.fileCount -le 0 -or [int]$parsed.fileCount -ne $props.Count) {
+            throw "${FailureCode}: fileCount ($($parsed.fileCount)) does not match actual entries ($($props.Count))."
+        }
     }
     $entrySet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+    $entrySetCi = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $verifiedCount = 0
     foreach ($p in $props) {
-        $rel = ([string]$p.Name).Replace('\', '/')
+        $relRaw = [string]$p.Name
+        $rel = $relRaw.Replace('\', '/')
         $expectedSha = ([string]$p.Value).Trim().ToLowerInvariant()
-        if ([string]::IsNullOrWhiteSpace($rel) -or $rel.StartsWith("/") -or $rel -match '^[a-zA-Z]:' -or $rel.Contains("..") -or ($rel.IndexOf([char]0) -ge 0)) {
+        if ([string]::IsNullOrWhiteSpace($rel) -or $rel -ne $rel.Trim() -or $rel.StartsWith("/") -or $rel.EndsWith("/") -or $rel.StartsWith("./") -or $rel.Contains("//") -or $rel -match '^[a-zA-Z]:' -or $rel.Contains("..") -or ($rel.IndexOf([char]0) -ge 0)) {
             throw "${FailureCode}: Invalid relative path '$($p.Name)' in file-integrity-manifest.json."
+        }
+        if (-not $entrySetCi.Add($rel)) {
+            throw "${FailureCode}: Duplicate normalized path '$rel' in file-integrity-manifest.json."
         }
         if ($rel -match '(?i)(^|/)\.env(\.production|\.local)?$|\.(pem|key|pfx|p12)$|(^|/)id_rsa$') {
             throw "UNEXPECTED_FORBIDDEN_FILE_IN_ARTIFACT: Forbidden secret path '$rel' listed in file-integrity-manifest.json."
@@ -621,6 +629,10 @@ function Assert-SamAttFileIntegrityManifestValid {
             throw "PREBUILT_INTEGRITY_HASH_MISMATCH: SHA-256 mismatch for '$rel' (expected $expectedSha, got $actualSha)."
         }
         [void]$entrySet.Add($rel)
+        $verifiedCount++
+    }
+    if ($verifiedCount -le 0 -or $verifiedCount -ne $props.Count) {
+        throw "${FailureCode}: Verified entry count ($verifiedCount) does not match manifest count ($($props.Count))."
     }
 
     $mandatoryEntries = New-Object System.Collections.Generic.List[string]
@@ -652,8 +664,130 @@ function Assert-SamAttFileIntegrityManifestValid {
         }
     }
     return [PSCustomObject]@{
-        Ok        = $true
-        FileCount = $props.Count
+        Ok                = $true
+        FileCount         = $verifiedCount
+        VerifiedFileCount = $verifiedCount
+    }
+}
+
+function Assert-SamAttPrebuiltPackageComplete {
+    param(
+        [Parameter(Mandatory = $true)][string]$PackageRoot,
+        [string]$ExpectedSourceRoot = "",
+        [switch]$RequireRuntimeModules,
+        [string]$FailureCode = "PREBUILT_PACKAGE_INCOMPLETE"
+    )
+    if (-not (Test-Path -LiteralPath $PackageRoot -PathType Container)) {
+        throw "${FailureCode}: Package root '$PackageRoot' does not exist."
+    }
+
+    $requiredBackendFiles = @(
+        "package.json",
+        "server.ts",
+        "backend/src/app.ts",
+        "backend/src/server.ts",
+        "backend/src/config/env.ts",
+        "backend/src/config/release.ts",
+        "backend/src/database/adapter.ts",
+        "backend/src/database/cli-migrate.ts",
+        "backend/src/database/cli-preflight.ts",
+        "backend/src/utils/logger.ts",
+        "backend/src/modules/deployment/cli-stage.ts",
+        "backend/src/modules/deployment/isolatedStaging.ts",
+        "backend/src/modules/deployment/releasePolicy.ts"
+    )
+    $requiredMigrations = @(
+        "database/migrations/001_initial_schema.sql",
+        "database/migrations/002_attendance_matching_engine.sql",
+        "database/migrations/003_historical_import_and_mapping.sql",
+        "database/migrations/004_default_shift_templates.sql",
+        "database/migrations/005_default_shift_by_personnel_type.sql",
+        "database/migrations/006_part_b_governance.sql",
+        "database/migrations/007_smart_shift_and_holiday_management.sql",
+        "database/migrations/008_department_shift_submissions.sql"
+    )
+    $requiredMetadataFiles = @(
+        "release-manifest.json",
+        "build-provenance.json",
+        "approved-releases.json",
+        "file-integrity-manifest.json",
+        "Config/application.config.example.json",
+        "Config/winsw-sam-att.template.xml"
+    )
+
+    $checkedSourceCount = 0
+    foreach ($relPath in ($requiredBackendFiles + $requiredMigrations)) {
+        $pkgFile = Join-Path $PackageRoot ($relPath.Replace('/', '\'))
+        if (-not (Test-Path -LiteralPath $pkgFile -PathType Leaf)) {
+            throw "${FailureCode}: Required package file missing: '$relPath'."
+        }
+        $pkgInfo = Get-Item -LiteralPath $pkgFile -Force
+        if ($pkgInfo.Length -le 0) {
+            throw "${FailureCode}: Required package file is empty: '$relPath'."
+        }
+        if (-not [string]::IsNullOrWhiteSpace($ExpectedSourceRoot)) {
+            $srcFile = Join-Path $ExpectedSourceRoot ($relPath.Replace('/', '\'))
+            if (-not (Test-Path -LiteralPath $srcFile -PathType Leaf)) {
+                throw "${FailureCode}: Expected source file missing in workspace: '$relPath'."
+            }
+            $srcSha = (Get-FileHash -LiteralPath $srcFile -Algorithm SHA256).Hash.ToLowerInvariant()
+            $pkgSha = (Get-FileHash -LiteralPath $pkgFile -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($srcSha -ne $pkgSha) {
+                throw "${FailureCode}: SHA-256 parity mismatch for '$relPath' (source=$srcSha, package=$pkgSha)."
+            }
+        }
+        $checkedSourceCount++
+    }
+
+    foreach ($metaRel in $requiredMetadataFiles) {
+        $metaFull = Join-Path $PackageRoot ($metaRel.Replace('/', '\'))
+        if (-not (Test-Path -LiteralPath $metaFull -PathType Leaf)) {
+            throw "${FailureCode}: Required package metadata missing: '$metaRel'."
+        }
+    }
+
+    Assert-SamAttApprovedConfigTemplatesComplete -RootDir $PackageRoot -ForbidExtraConfigFiles -FailureCode $FailureCode
+    [void](Assert-SamAttDistAssetsComplete -RootDir $PackageRoot -FailureCode $FailureCode)
+    $intCheck = Assert-SamAttFileIntegrityManifestValid -RootDir $PackageRoot -FailureCode $FailureCode
+    if ([int]$intCheck.VerifiedFileCount -le 0) {
+        throw "${FailureCode}: file-integrity-manifest.json reported VerifiedFileCount=$($intCheck.VerifiedFileCount) (must be > 0)."
+    }
+
+    # Verify manifest explicitly tracks critical backend config & migration entrypoints
+    $intRaw = [System.IO.File]::ReadAllText((Join-Path $PackageRoot "file-integrity-manifest.json"), [System.Text.Encoding]::UTF8)
+    if ($intRaw.Length -gt 0 -and $intRaw[0] -eq [char]0xFEFF) { $intRaw = $intRaw.Substring(1) }
+    $intParsed = $intRaw | ConvertFrom-Json
+    foreach ($mustTrack in @(
+        "backend/src/config/env.ts",
+        "backend/src/config/release.ts",
+        "backend/src/database/adapter.ts",
+        "backend/src/database/cli-migrate.ts",
+        "backend/src/database/cli-preflight.ts",
+        "database/migrations/008_department_shift_submissions.sql"
+    )) {
+        if ($null -eq $intParsed.files.PSObject.Properties[$mustTrack]) {
+            throw "${FailureCode}: file-integrity-manifest.json is missing required backend/migration entry '$mustTrack'."
+        }
+    }
+
+    if ($RequireRuntimeModules) {
+        foreach ($rtMod in @(
+            "node_modules/tsx/dist/loader.mjs",
+            "node_modules/dotenv/package.json",
+            "node_modules/mysql2/package.json"
+        )) {
+            $rtFull = Join-Path $PackageRoot ($rtMod.Replace('/', '\'))
+            if (-not (Test-Path -LiteralPath $rtFull -PathType Leaf)) {
+                throw "${FailureCode}: Required runtime module missing from package: '$rtMod'."
+            }
+        }
+    }
+
+    return [PSCustomObject]@{
+        Ok                  = $true
+        VerifiedFileCount   = [int]$intCheck.VerifiedFileCount
+        VerifiedSourceFiles = $checkedSourceCount
+        VerifiedMigrations  = $requiredMigrations.Count
     }
 }
 
@@ -1537,17 +1671,22 @@ function Invoke-SamAttRobocopyMirror {
     param(
         [Parameter(Mandatory = $true)][string]$SourceDir,
         [Parameter(Mandatory = $true)][string]$DestDir,
+        [ValidateSet("AppRoot", "SourceSubtree")]
+        [string]$CopyScope = "AppRoot",
         [switch]$Mirror,
         [switch]$ExcludeNodeModules,
         [switch]$IncludeApprovedConfigTemplates,
         [switch]$RequireApprovedConfigTemplates,
         [string[]]$ExtraExcludeRootDirs = @(),
-        [string[]]$ExcludeFilePatterns = @(".env", ".env.local", ".env.production", "*.key", "*.crt", "*.sqlite", "*.sqlite-wal", "*.sqlite-shm"),
+        [string[]]$ExcludeFilePatterns = @(".env", ".env.local", ".env.production", "*.key", "*.crt", "*.pem", "*.pfx", "*.p12", "id_rsa", "*.sqlite", "*.sqlite-wal", "*.sqlite-shm"),
         [string]$LogFilePath = "",
         [string]$FailureCode = "ROBOCOPY_FAILED"
     )
     if (-not (Test-Path -LiteralPath $SourceDir)) {
         throw "${FailureCode}: SourceDir '$SourceDir' does not exist."
+    }
+    if ($CopyScope -eq "SourceSubtree" -and ($IncludeApprovedConfigTemplates -or $RequireApprovedConfigTemplates)) {
+        throw "${FailureCode}: -IncludeApprovedConfigTemplates/-RequireApprovedConfigTemplates is only permitted when -CopyScope is AppRoot."
     }
     if (-not (Test-Path -LiteralPath $DestDir)) {
         New-Item -ItemType Directory -Path $DestDir -Force | Out-Null
@@ -1556,14 +1695,23 @@ function Invoke-SamAttRobocopyMirror {
     $srcCanonical = [System.IO.Path]::GetFullPath($SourceDir).TrimEnd('\', '/')
     $dstCanonical = [System.IO.Path]::GetFullPath($DestDir).TrimEnd('\', '/')
 
-    # Root-scoped absolute directory exclusions ONLY:
-    # Passing bare names like "Config" or "Logs" causes case-insensitive recursive exclusion of backend\src\config\ !
-    # Root Config remains unconditionally excluded from Robocopy; approved templates are copied ONLY via explicit opt-in allowlist.
+    # Scoped root-anchored directory exclusions:
+    # - AppRoot (default): excludes root Config, Certs, Logs, State, Tools, tests, .git, .github from Robocopy.
+    #   Root Config remains unconditionally excluded from Robocopy; approved templates are copied ONLY via explicit opt-in allowlist.
+    # - SourceSubtree: for copying nested subtrees (e.g. backend\src, database\migrations, scripts, node_modules\<pkg>),
+    #   avoids treating nested source directories like backend\src\config as App Root Config while still excluding .git/.github
+    #   and all secret/DB file patterns via /XF.
     $rootExcludedNames = New-Object System.Collections.Generic.List[string]
-    foreach ($name in @(".git", ".github", "Config", "Certs", "Logs", "logs", "Tools", "tests")) {
-        [void]$rootExcludedNames.Add($name)
+    if ($CopyScope -eq "AppRoot") {
+        foreach ($name in @(".git", ".github", "Config", "Certs", "Logs", "logs", "Tools", "tests")) {
+            [void]$rootExcludedNames.Add($name)
+        }
+        [void]$rootExcludedNames.Add("State")
+    } else {
+        foreach ($name in @(".git", ".github")) {
+            [void]$rootExcludedNames.Add($name)
+        }
     }
-    [void]$rootExcludedNames.Add("State")
     if ($ExcludeNodeModules) {
         [void]$rootExcludedNames.Add("node_modules")
     }
@@ -1610,7 +1758,7 @@ function Invoke-SamAttRobocopyMirror {
     if ($roboRes.ExitCode -ge 8) {
         throw "${FailureCode}: Robocopy failed with exit code $($roboRes.ExitCode).`n$($roboRes.SafeOut)`n$($roboRes.SafeErr)"
     }
-    if ($IncludeApprovedConfigTemplates) {
+    if ($CopyScope -eq "AppRoot" -and $IncludeApprovedConfigTemplates) {
         [void](Copy-SamAttApprovedConfigTemplates -SourceDir $srcCanonical -DestDir $dstCanonical -RequireAll:$RequireApprovedConfigTemplates -LogFilePath $LogFilePath -FailureCode $FailureCode)
     }
     $global:LASTEXITCODE = 0
@@ -3470,7 +3618,7 @@ function Test-SamAttPowerShellParameterContracts {
     }
 
     $roboCmd = Get-Command -Name "Invoke-SamAttRobocopyMirror" -CommandType Function -ErrorAction Stop
-    foreach ($reqParam in @("SourceDir", "DestDir", "Mirror", "ExcludeNodeModules", "IncludeApprovedConfigTemplates", "RequireApprovedConfigTemplates", "ExtraExcludeRootDirs", "ExcludeFilePatterns", "LogFilePath", "FailureCode")) {
+    foreach ($reqParam in @("SourceDir", "DestDir", "CopyScope", "Mirror", "ExcludeNodeModules", "IncludeApprovedConfigTemplates", "RequireApprovedConfigTemplates", "ExtraExcludeRootDirs", "ExcludeFilePatterns", "LogFilePath", "FailureCode")) {
         if (-not $roboCmd.Parameters.ContainsKey($reqParam)) {
             throw "POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Invoke-SamAttRobocopyMirror is missing required parameter '-$reqParam'."
         }

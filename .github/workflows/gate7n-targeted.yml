@@ -1,0 +1,75 @@
+name: Targeted Windows Gate 7n Acceptance (PS 5.1, 3x Repeat)
+
+on:
+  workflow_dispatch:
+    inputs:
+      iterations:
+        description: 'Number of consecutive Targeted Gate 7n iterations (1-10)'
+        required: false
+        default: '3'
+        type: string
+
+jobs:
+  targeted-windows-gate7n:
+    name: Targeted Windows PowerShell 5.1 Gate 7n (Node.js v26.13.1)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository (Full History)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Early Workflow PowerShell AST Validation Gate
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $astGateScript = Join-Path $PWD "scripts\Test_Workflow_PowerShell_Ast.ps1"
+          if (-not (Test-Path -LiteralPath $astGateScript -PathType Leaf)) {
+            throw "WORKFLOW_AST_GATE_SCRIPT_MISSING: $astGateScript not found."
+          }
+          & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $astGateScript -RepoRoot $PWD.Path
+          if ($LASTEXITCODE -ne 0) {
+            throw "WORKFLOW_POWERSHELL_AST_GATE_FAILED: scripts\Test_Workflow_PowerShell_Ast.ps1 exited with code $LASTEXITCODE"
+          }
+
+      - name: Set up Production Node.js v26.13.1 on Windows
+        uses: actions/setup-node@v4
+        with:
+          node-version: '26.13.1'
+          cache: 'npm'
+
+      - name: Verify Exact Production Node.js Runtime (v26.13.1)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $activeNodeVersion = (node -v).Trim()
+          Write-Host "Active Node.js path: $((Get-Command node).Source)"
+          Write-Host "Active Node.js version: $activeNodeVersion"
+          if ($activeNodeVersion -ne "v26.13.1") {
+            throw "Expected exact production Node.js runtime v26.13.1 on Windows runner, but got $activeNodeVersion"
+          }
+
+      - name: Install dependencies cleanly (npm ci)
+        run: npm ci
+
+      - name: Run Targeted Windows PowerShell 5.1 Gate 7n Acceptance (V1.0.7)
+        shell: powershell
+        env:
+          GATE7N_ITERATIONS: ${{ inputs.iterations || '3' }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ciNodeExe = (Get-Command node).Source
+          $iterCount = 3
+          if (-not [string]::IsNullOrWhiteSpace($env:GATE7N_ITERATIONS)) {
+            $parsedIter = 0
+            if ([int]::TryParse($env:GATE7N_ITERATIONS.Trim(), [ref]$parsedIter) -and $parsedIter -ge 1 -and $parsedIter -le 10) {
+              $iterCount = $parsedIter
+            } else {
+              throw "GATE7N_INVALID_ITERATIONS: Expected integer 1..10, got '$($env:GATE7N_ITERATIONS)'."
+            }
+          }
+          & .\scripts\Test_Gate7n_Targeted_CI.ps1 -WorkspaceRoot $PWD.Path -NodeExecutablePath $ciNodeExe -ExpectedNodeVersion "v26.13.1" -Iterations $iterCount
+          if ($LASTEXITCODE -ne 0) {
+            throw "GATE7N_TARGETED_CI_FAILED: scripts\Test_Gate7n_Targeted_CI.ps1 failed with exit code $LASTEXITCODE"
+          }

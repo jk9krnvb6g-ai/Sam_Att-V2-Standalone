@@ -1,12 +1,13 @@
 <#
 .SYNOPSIS
-    Sam_Att V2 Standalone - Targeted Windows PowerShell 5.1 Gate 7n Acceptance Harness (V1.0.6)
+    Sam_Att V2 Standalone - Targeted Windows PowerShell 5.1 Gate 7n Acceptance Harness (V1.0.7)
 .DESCRIPTION
-    Executes the complete Gate 7n Prebuilt Deployment Compatibility, Empty/Whitespace Argument Transport,
-    Dual-Mode Node.js Argv Round-Trip (node -e & node probe.cjs), 12-Check Real Read-Only DryRun,
-    14-Case Negative DryRun Matrix, and Worker+Bootstrap Failure Recovery suite independently before
-    the full Windows Upgrade Regression Harness (default 3 consecutive iterations).
-    Does NOT replace, skip, or weaken Full CI.
+    Executes the complete Gate 7n Prebuilt Deployment Compatibility, Scoped Robocopy Copy Policy,
+    Package Completeness (Pre-ZIP & Post-Extract + Isolated cli-migrate/cli-preflight),
+    Empty/Whitespace Argument Transport, Dual-Mode Node.js Argv Round-Trip (node -e & node probe.cjs),
+    12-Check Real Read-Only DryRun (with VerifiedFileCount > 0), 15-Case Negative DryRun Matrix,
+    and Worker+Bootstrap Failure Recovery suite independently before the full Windows Upgrade Regression Harness
+    (default 3 consecutive iterations). Does NOT replace, skip, or weaken Full CI.
 #>
 [CmdletBinding()]
 param(
@@ -145,7 +146,7 @@ function Assert-Targeted7nDryRunFailClosed {
     return $parsed
 }
 
-Write-Host ("=== [Targeted Windows Gate 7n Acceptance V1.0.6] Node={0} ({1}), Commit={2}, Iterations={3} ===" -f $nodeInfo.NodeExe, $nodeInfo.NodeVersion, $targetCommit, $Iterations) -ForegroundColor Cyan
+Write-Host ("=== [Targeted Windows Gate 7n Acceptance V1.0.7] Node={0} ({1}), Commit={2}, Iterations={3} ===" -f $nodeInfo.NodeExe, $nodeInfo.NodeVersion, $targetCommit, $Iterations) -ForegroundColor Cyan
 
 $allIterationsPassed = $false
 
@@ -202,14 +203,106 @@ for ($iter = 1; $iter -le $Iterations; $iter++) {
         $longApprovedChild = Resolve-SamAttCanonicalLongPath -Path (Join-Path $pbStageProbe "approved-releases.json")
         $relFromShortBase = Get-SamAttCanonicalRelativePath -BaseDir $pbStageProbeShort -FullPath $longApprovedChild -FailureCode "GATE7N_SHORTPATH_REL_ERROR"
         Assert-Targeted7nCondition ($relFromShortBase -ceq "approved-releases.json") "7n-02b: Short-path base vs long-path child mismatch (got '$relFromShortBase')"
-        Assert-Targeted7nCondition ((Assert-SamAttFileIntegrityManifestValid -RootDir $pbStageProbeShort).Ok -eq $true) "7n-02b: Manifest validation with short-path RootDir failed"
+        $intValid7n = Assert-SamAttFileIntegrityManifestValid -RootDir $pbStageProbeShort
+        Assert-Targeted7nCondition ($intValid7n.Ok -eq $true -and [int]$intValid7n.VerifiedFileCount -gt 0 -and [int]$intValid7n.VerifiedFileCount -eq $pbMap7n.Count -and [int]$intValid7n.FileCount -eq $pbMap7n.Count) ("7n-02b: Manifest validation with short-path RootDir must report exact VerifiedFileCount=$($pbMap7n.Count) (got VerifiedFileCount=$($intValid7n.VerifiedFileCount), FileCount=$($intValid7n.FileCount))")
         Invoke-Targeted7nExpectedNegative -SiteName "7n-02b:OutsideBase" -RequiredErrorPatterns @("RELATIVE_PATH_BASE_MISMATCH") -Action {
             Get-SamAttCanonicalRelativePath -BaseDir $pbStageProbe -FullPath (Join-Path $WorkspaceRoot "package.json")
         }
 
+        # 7n-a: Expanded File Integrity Manifest negative matrix (tampered, empty, malformed hash, missing file, duplicate normalized path, traversal)
+        $origServerContent7n = [System.IO.File]::ReadAllText((Join-Path $pbStageProbe "server.ts"), [System.Text.Encoding]::UTF8)
+        $origManifestContent7n = [System.IO.File]::ReadAllText((Join-Path $pbStageProbe "file-integrity-manifest.json"), [System.Text.Encoding]::UTF8)
         [System.IO.File]::WriteAllText((Join-Path $pbStageProbe "server.ts"), 'export const tampered = true;', $utf8NoBom7n)
         Invoke-Targeted7nExpectedNegative -SiteName "7n-a:ManifestTamper" -RequiredErrorPatterns @("PREBUILT_INTEGRITY_HASH_MISMATCH") -Action {
             Assert-SamAttFileIntegrityManifestValid -RootDir $pbStageProbe
+        }
+        [System.IO.File]::WriteAllText((Join-Path $pbStageProbe "server.ts"), $origServerContent7n, $utf8NoBom7n)
+
+        [System.IO.File]::WriteAllText((Join-Path $pbStageProbe "file-integrity-manifest.json"), '{"schemaVersion":1,"algorithm":"SHA-256","fileCount":0,"files":{}}', $utf8NoBom7n)
+        Invoke-Targeted7nExpectedNegative -SiteName "7n-a2:EmptyManifest" -RequiredErrorPatterns @("INVALID_INTEGRITY_MANIFEST") -Action {
+            Assert-SamAttFileIntegrityManifestValid -RootDir $pbStageProbe
+        }
+
+        [System.IO.File]::WriteAllText((Join-Path $pbStageProbe "file-integrity-manifest.json"), '{"schemaVersion":1,"algorithm":"SHA-256","fileCount":1,"files":{"server.ts":"not-a-valid-sha256"}}', $utf8NoBom7n)
+        Invoke-Targeted7nExpectedNegative -SiteName "7n-a3:MalformedHash" -RequiredErrorPatterns @("INVALID_INTEGRITY_MANIFEST") -Action {
+            Assert-SamAttFileIntegrityManifestValid -RootDir $pbStageProbe
+        }
+
+        $missingFileSha7n = ("a" * 64)
+        [System.IO.File]::WriteAllText((Join-Path $pbStageProbe "file-integrity-manifest.json"), ("{`"schemaVersion`":1,`"algorithm`":`"SHA-256`",`"fileCount`":1,`"files`":{`"does-not-exist.ts`":`"$missingFileSha7n`"}}"), $utf8NoBom7n)
+        Invoke-Targeted7nExpectedNegative -SiteName "7n-a4:MissingListedFile" -RequiredErrorPatterns @("PREBUILT_INTEGRITY_HASH_MISMATCH") -Action {
+            Assert-SamAttFileIntegrityManifestValid -RootDir $pbStageProbe
+        }
+
+        $appSha7n = $pbMap7n["backend/src/app.ts"]
+        [System.IO.File]::WriteAllText((Join-Path $pbStageProbe "file-integrity-manifest.json"), ("{`"schemaVersion`":1,`"algorithm`":`"SHA-256`",`"fileCount`":2,`"files`":{`"backend/src/app.ts`":`"$appSha7n`",`"backend\\src\\app.ts`":`"$appSha7n`"}}"), $utf8NoBom7n)
+        Invoke-Targeted7nExpectedNegative -SiteName "7n-a5:DuplicateNormalizedPath" -RequiredErrorPatterns @("INVALID_INTEGRITY_MANIFEST") -Action {
+            Assert-SamAttFileIntegrityManifestValid -RootDir $pbStageProbe
+        }
+
+        [System.IO.File]::WriteAllText((Join-Path $pbStageProbe "file-integrity-manifest.json"), ("{`"schemaVersion`":1,`"algorithm`":`"SHA-256`",`"fileCount`":1,`"files`":{`"../escape.txt`":`"$missingFileSha7n`"}}"), $utf8NoBom7n)
+        Invoke-Targeted7nExpectedNegative -SiteName "7n-a6:TraversalPath" -RequiredErrorPatterns @("INVALID_INTEGRITY_MANIFEST") -Action {
+            Assert-SamAttFileIntegrityManifestValid -RootDir $pbStageProbe
+        }
+        [System.IO.File]::WriteAllText((Join-Path $pbStageProbe "file-integrity-manifest.json"), $origManifestContent7n, $utf8NoBom7n)
+
+        # 7n-02c-copy-policy: V1.0.7 Scoped Robocopy Regression Tests (AppRoot protection vs SourceSubtree backend\src\config preservation)
+        $cpTestRoot = Join-Path $iterTemp "gate7n_copy_policy"
+        $cpSrcRoot  = Join-Path $cpTestRoot "src_app"
+        $cpDstApp   = Join-Path $cpTestRoot "dst_app"
+        $cpDstSub   = Join-Path $cpTestRoot "dst_backend_src"
+        New-Item -ItemType Directory -Path (Join-Path $cpSrcRoot "Config"), (Join-Path $cpSrcRoot "Certs"), (Join-Path $cpSrcRoot "Logs"), (Join-Path $cpSrcRoot "State"), (Join-Path $cpSrcRoot "Data"), (Join-Path $cpSrcRoot "backend\src\config\nested"), (Join-Path $cpSrcRoot "backend\src\database"), (Join-Path $cpDstApp "Config"), (Join-Path $cpDstApp "Certs") -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $cpSrcRoot "Config\.env"), "JWT_SECRET=source_secret_must_never_copy`r`n", $utf8NoBom7n)
+        [System.IO.File]::WriteAllText((Join-Path $cpSrcRoot "Certs\server.key"), "SOURCE-PRIVATE-KEY-NEVER-COPY", $utf8NoBom7n)
+        [System.IO.File]::WriteAllText((Join-Path $cpSrcRoot "Certs\server.pem"), "SOURCE-PEM-NEVER-COPY", $utf8NoBom7n)
+        [System.IO.File]::WriteAllText((Join-Path $cpSrcRoot "Logs\app.log"), "runtime-log-line", $utf8NoBom7n)
+        [System.IO.File]::WriteAllText((Join-Path $cpSrcRoot "State\scanner.lock"), "runtime-lock", $utf8NoBom7n)
+        [System.IO.File]::WriteAllText((Join-Path $cpSrcRoot "Data\prod.sqlite"), "sqlite-bytes", $utf8NoBom7n)
+        [System.IO.File]::WriteAllText((Join-Path $cpSrcRoot "Data\prod.sqlite-wal"), "sqlite-wal-bytes", $utf8NoBom7n)
+        [System.IO.File]::WriteAllText((Join-Path $cpSrcRoot "backend\src\config\env.ts"), "export const loadConfig = () => ({ ok: true });", $utf8NoBom7n)
+        [System.IO.File]::WriteAllText((Join-Path $cpSrcRoot "backend\src\config\release.ts"), "export const releaseInfo = 'v2';", $utf8NoBom7n)
+        [System.IO.File]::WriteAllText((Join-Path $cpSrcRoot "backend\src\config\nested\deep.ts"), "export const deep = 42;", $utf8NoBom7n)
+        [System.IO.File]::WriteAllText((Join-Path $cpSrcRoot "backend\src\database\cli-migrate.ts"), "export const migrate = true;", $utf8NoBom7n)
+        [System.IO.File]::WriteAllText((Join-Path $cpSrcRoot "backend\src\config\.env"), "STRAY_SECRET=must_be_excluded", $utf8NoBom7n)
+        [System.IO.File]::WriteAllText((Join-Path $cpSrcRoot "backend\src\config\leak.key"), "STRAY_KEY=must_be_excluded", $utf8NoBom7n)
+        [System.IO.File]::WriteAllText((Join-Path $cpSrcRoot "backend\src\config\temp.sqlite"), "STRAY_DB=must_be_excluded", $utf8NoBom7n)
+        [System.IO.File]::WriteAllText((Join-Path $cpDstApp "Config\.env"), "JWT_SECRET=existing_prod_config_must_stay_untouched`r`n", $utf8NoBom7n)
+        [System.IO.File]::WriteAllText((Join-Path $cpDstApp "Certs\server.key"), "EXISTING-PROD-KEY-UNTOUCHED", $utf8NoBom7n)
+        $preDstEnvSha7n = (Get-FileHash -LiteralPath (Join-Path $cpDstApp "Config\.env") -Algorithm SHA256).Hash.ToLowerInvariant()
+        $preDstKeySha7n = (Get-FileHash -LiteralPath (Join-Path $cpDstApp "Certs\server.key") -Algorithm SHA256).Hash.ToLowerInvariant()
+        $srcEnvTsSha7n  = (Get-FileHash -LiteralPath (Join-Path $cpSrcRoot "backend\src\config\env.ts") -Algorithm SHA256).Hash.ToLowerInvariant()
+        $srcRelTsSha7n  = (Get-FileHash -LiteralPath (Join-Path $cpSrcRoot "backend\src\config\release.ts") -Algorithm SHA256).Hash.ToLowerInvariant()
+        $srcDeepTsSha7n = (Get-FileHash -LiteralPath (Join-Path $cpSrcRoot "backend\src\config\nested\deep.ts") -Algorithm SHA256).Hash.ToLowerInvariant()
+
+        # Copy Policy A: AppRoot mode protects destination Config/.env & Certs/server.key, excludes Logs/State/Data/*.sqlite, preserves backend\src\config\*
+        Invoke-SamAttRobocopyMirror -SourceDir $cpSrcRoot -DestDir $cpDstApp -CopyScope AppRoot -Mirror -FailureCode "GATE7N_COPY_POLICY_APPROOT"
+        Assert-Targeted7nCondition ((Get-FileHash -LiteralPath (Join-Path $cpDstApp "Config\.env") -Algorithm SHA256).Hash.ToLowerInvariant() -eq $preDstEnvSha7n) "7n-02c: AppRoot copy must leave destination Config\.env untouched"
+        Assert-Targeted7nCondition ((Get-FileHash -LiteralPath (Join-Path $cpDstApp "Certs\server.key") -Algorithm SHA256).Hash.ToLowerInvariant() -eq $preDstKeySha7n) "7n-02c: AppRoot copy must leave destination Certs\server.key untouched"
+        Assert-Targeted7nCondition (-not (Test-Path -LiteralPath (Join-Path $cpDstApp "Certs\server.pem"))) "7n-02c: AppRoot copy must exclude Certs\server.pem"
+        Assert-Targeted7nCondition (-not (Test-Path -LiteralPath (Join-Path $cpDstApp "Logs\app.log"))) "7n-02c: AppRoot copy must exclude root Logs"
+        Assert-Targeted7nCondition (-not (Test-Path -LiteralPath (Join-Path $cpDstApp "State\scanner.lock"))) "7n-02c: AppRoot copy must exclude root State"
+        Assert-Targeted7nCondition (-not (Test-Path -LiteralPath (Join-Path $cpDstApp "Data\prod.sqlite"))) "7n-02c: AppRoot copy must exclude SQLite DB files"
+        Assert-Targeted7nCondition (-not (Test-Path -LiteralPath (Join-Path $cpDstApp "Data\prod.sqlite-wal"))) "7n-02c: AppRoot copy must exclude SQLite WAL files"
+        Assert-Targeted7nCondition ((Get-FileHash -LiteralPath (Join-Path $cpDstApp "backend\src\config\env.ts") -Algorithm SHA256).Hash.ToLowerInvariant() -eq $srcEnvTsSha7n) "7n-02c: AppRoot copy must preserve backend\src\config\env.ts with exact SHA-256"
+        Assert-Targeted7nCondition ((Get-FileHash -LiteralPath (Join-Path $cpDstApp "backend\src\config\release.ts") -Algorithm SHA256).Hash.ToLowerInvariant() -eq $srcRelTsSha7n) "7n-02c: AppRoot copy must preserve backend\src\config\release.ts with exact SHA-256"
+        Assert-Targeted7nCondition ((Get-FileHash -LiteralPath (Join-Path $cpDstApp "backend\src\config\nested\deep.ts") -Algorithm SHA256).Hash.ToLowerInvariant() -eq $srcDeepTsSha7n) "7n-02c: AppRoot copy must preserve nested backend\src\config\nested\deep.ts"
+        Assert-Targeted7nCondition (-not (Test-Path -LiteralPath (Join-Path $cpDstApp "backend\src\config\.env"))) "7n-02c: AppRoot copy must exclude stray .env inside source tree"
+        Assert-Targeted7nCondition (-not (Test-Path -LiteralPath (Join-Path $cpDstApp "backend\src\config\leak.key"))) "7n-02c: AppRoot copy must exclude stray .key inside source tree"
+        Assert-Targeted7nCondition (-not (Test-Path -LiteralPath (Join-Path $cpDstApp "backend\src\config\temp.sqlite"))) "7n-02c: AppRoot copy must exclude stray .sqlite inside source tree"
+
+        # Copy Policy B: SourceSubtree mode copies backend\src\config\* without accidental Config exclusion while still blocking secrets & sqlite files
+        Invoke-SamAttRobocopyMirror -SourceDir (Join-Path $cpSrcRoot "backend\src") -DestDir $cpDstSub -CopyScope SourceSubtree -Mirror -FailureCode "GATE7N_COPY_POLICY_SUBTREE"
+        Assert-Targeted7nCondition ((Get-FileHash -LiteralPath (Join-Path $cpDstSub "config\env.ts") -Algorithm SHA256).Hash.ToLowerInvariant() -eq $srcEnvTsSha7n) "7n-02c: SourceSubtree copy of backend\src must preserve config\env.ts with exact SHA-256"
+        Assert-Targeted7nCondition ((Get-FileHash -LiteralPath (Join-Path $cpDstSub "config\release.ts") -Algorithm SHA256).Hash.ToLowerInvariant() -eq $srcRelTsSha7n) "7n-02c: SourceSubtree copy of backend\src must preserve config\release.ts with exact SHA-256"
+        Assert-Targeted7nCondition ((Get-FileHash -LiteralPath (Join-Path $cpDstSub "config\nested\deep.ts") -Algorithm SHA256).Hash.ToLowerInvariant() -eq $srcDeepTsSha7n) "7n-02c: SourceSubtree copy of backend\src must preserve nested config\nested\deep.ts"
+        Assert-Targeted7nCondition (Test-Path -LiteralPath (Join-Path $cpDstSub "database\cli-migrate.ts") -PathType Leaf) "7n-02c: SourceSubtree copy must preserve database\cli-migrate.ts"
+        Assert-Targeted7nCondition (-not (Test-Path -LiteralPath (Join-Path $cpDstSub "config\.env"))) "7n-02c: SourceSubtree copy must STILL exclude stray .env secret files"
+        Assert-Targeted7nCondition (-not (Test-Path -LiteralPath (Join-Path $cpDstSub "config\leak.key"))) "7n-02c: SourceSubtree copy must STILL exclude stray .key secret files"
+        Assert-Targeted7nCondition (-not (Test-Path -LiteralPath (Join-Path $cpDstSub "config\temp.sqlite"))) "7n-02c: SourceSubtree copy must STILL exclude stray .sqlite files"
+
+        # Copy Policy C: Fail closed when combining -CopyScope SourceSubtree with -IncludeApprovedConfigTemplates
+        Invoke-Targeted7nExpectedNegative -SiteName "7n-02c:InvalidSubtreeTemplates" -RequiredErrorPatterns @("CopyScope is AppRoot") -Action {
+            Invoke-SamAttRobocopyMirror -SourceDir (Join-Path $cpSrcRoot "backend\src") -DestDir $cpDstSub -CopyScope SourceSubtree -IncludeApprovedConfigTemplates -FailureCode "GATE7N_COPY_POLICY_GUARD"
         }
 
         $rtProbe7n = Join-Path $iterTemp "gate7n_rt_probe"
@@ -235,7 +328,7 @@ for ($iter = 1; $iter -le $Iterations; $iter++) {
         Invoke-Targeted7nExpectedNegative -SiteName "7n-c:MissingDistIndex" -RequiredErrorPatterns @("PREBUILT_DIST_INDEX_MISSING") -Action {
             Assert-SamAttDistAssetsComplete -RootDir $pbStageProbe
         }
-        Write-Host ("[PASS] [Iter {0}/{1}] 7n-02 / 7n-02b / 7n-a / 7n-b / 7n-c Classification, Canonical Paths, Integrity, WinSW & Dist Checks" -f $iter, $Iterations) -ForegroundColor Green
+        Write-Host ("[PASS] [Iter {0}/{1}] 7n-02 / 7n-02b / 7n-02c-copy-policy / 7n-a(1..6) / 7n-b / 7n-c Verified" -f $iter, $Iterations) -ForegroundColor Green
 
         # 7n-04a: Original negative DryRun + empty/whitespace deployments + floating ref
         $emptyProdRoot = Join-Path $iterTemp "empty_prod_root"
@@ -403,9 +496,9 @@ for ($iter = 1; $iter -le $Iterations; $iter++) {
         Copy-Item -LiteralPath (Join-Path $WorkspaceRoot "server.ts") -Destination (Join-Path $dry7nPkg "server.ts") -Force
         Copy-Item -LiteralPath (Join-Path $WorkspaceRoot "Config\application.config.example.json") -Destination (Join-Path $dry7nPkg "Config\application.config.example.json") -Force
         Copy-Item -LiteralPath (Join-Path $WorkspaceRoot "Config\winsw-sam-att.template.xml") -Destination (Join-Path $dry7nPkg "Config\winsw-sam-att.template.xml") -Force
-        Invoke-SamAttRobocopyMirror -SourceDir (Join-Path $WorkspaceRoot "backend\src") -DestDir (Join-Path $dry7nPkg "backend\src") -Mirror -FailureCode "GATE7N_TARGETED_COPY_BACKEND"
-        Invoke-SamAttRobocopyMirror -SourceDir (Join-Path $WorkspaceRoot "database\migrations") -DestDir (Join-Path $dry7nPkg "database\migrations") -Mirror -FailureCode "GATE7N_TARGETED_COPY_MIG"
-        Invoke-SamAttRobocopyMirror -SourceDir (Join-Path $WorkspaceRoot "scripts") -DestDir (Join-Path $dry7nPkg "scripts") -Mirror -FailureCode "GATE7N_TARGETED_COPY_SCRIPTS"
+        Invoke-SamAttRobocopyMirror -SourceDir (Join-Path $WorkspaceRoot "backend\src") -DestDir (Join-Path $dry7nPkg "backend\src") -CopyScope SourceSubtree -Mirror -FailureCode "GATE7N_TARGETED_COPY_BACKEND"
+        Invoke-SamAttRobocopyMirror -SourceDir (Join-Path $WorkspaceRoot "database\migrations") -DestDir (Join-Path $dry7nPkg "database\migrations") -CopyScope SourceSubtree -Mirror -FailureCode "GATE7N_TARGETED_COPY_MIG"
+        Invoke-SamAttRobocopyMirror -SourceDir (Join-Path $WorkspaceRoot "scripts") -DestDir (Join-Path $dry7nPkg "scripts") -CopyScope SourceSubtree -Mirror -FailureCode "GATE7N_TARGETED_COPY_SCRIPTS"
         [System.IO.File]::WriteAllText((Join-Path $dry7nPkg "dist\index.html"), '<!doctype html><html><body><script type="module" src="./assets/app.js"></script></body></html>', $utf8NoBom7n)
         [System.IO.File]::WriteAllText((Join-Path $dry7nPkg "dist\assets\app.js"), 'console.log("gate7n");', $utf8NoBom7n)
         [System.IO.File]::WriteAllText((Join-Path $dry7nPkg "approved-releases.json"), '{"autoUpdate":false,"approvedReleases":[]}', $utf8NoBom7n)
@@ -452,14 +545,43 @@ for ($iter = 1; $iter -le $Iterations; $iter++) {
         foreach ($nmCopy in @($nmTopDirs7n | Sort-Object)) {
             $nmSrcPath = Join-Path $nmRoot7n $nmCopy
             if (Test-Path -LiteralPath $nmSrcPath -PathType Container) {
-                Invoke-SamAttRobocopyMirror -SourceDir $nmSrcPath -DestDir (Join-Path $dry7nPkg ("node_modules\" + $nmCopy)) -Mirror -FailureCode "GATE7N_TARGETED_COPY_NM"
+                Invoke-SamAttRobocopyMirror -SourceDir $nmSrcPath -DestDir (Join-Path $dry7nPkg ("node_modules\" + $nmCopy)) -CopyScope SourceSubtree -Mirror -FailureCode "GATE7N_TARGETED_COPY_NM"
             }
         }
+
+        # V1.0.7 Section 05: Verify complete package BEFORE ZIP creation (SHA-256 parity + backend/src/config/env.ts + migrations 001..008 + runtime modules)
+        $preZipComplete7n = Assert-SamAttPrebuiltPackageComplete -PackageRoot $dry7nPkg -ExpectedSourceRoot $WorkspaceRoot -RequireRuntimeModules -FailureCode "GATE7N_TARGETED_PREZIP_INCOMPLETE"
+        Assert-Targeted7nCondition ($preZipComplete7n.Ok -eq $true -and [int]$preZipComplete7n.VerifiedFileCount -eq $dry7nMap.Count -and [int]$preZipComplete7n.VerifiedFileCount -gt 0) "7n-04b: Pre-ZIP package completeness check must verify all $($dry7nMap.Count) manifest entries"
 
         $dry7nZip = Join-Path $dry7nRoot "gate7n_prebuilt.zip"
         [System.IO.Compression.ZipFile]::CreateFromDirectory($dry7nPkg, $dry7nZip)
         $dry7nZipSha = (Get-FileHash -LiteralPath $dry7nZip -Algorithm SHA256).Hash.ToLowerInvariant()
         [System.IO.File]::WriteAllText("$dry7nZip.provenance.json", ("{`"commitSha`":`"$targetCommit`",`"releasePackageSha256`":`"$dry7nZipSha`"}"), $utf8NoBom7n)
+
+        # V1.0.7 Section 05: Extract ZIP into clean isolated directory and verify completeness + live read-only cli-migrate & cli-preflight from extracted package
+        $dry7nVerifyExtract = Join-Path $dry7nRoot "verify_extracted_pkg"
+        [System.IO.Compression.ZipFile]::ExtractToDirectory($dry7nZip, $dry7nVerifyExtract)
+        $postExtComplete7n = Assert-SamAttPrebuiltPackageComplete -PackageRoot $dry7nVerifyExtract -ExpectedSourceRoot $WorkspaceRoot -RequireRuntimeModules -FailureCode "GATE7N_TARGETED_EXTRACTED_INCOMPLETE"
+        Assert-Targeted7nCondition ($postExtComplete7n.Ok -eq $true -and [int]$postExtComplete7n.VerifiedFileCount -eq $dry7nMap.Count) "7n-04b: Post-extract package completeness check must verify all $($dry7nMap.Count) manifest entries"
+        $extTsxUri7n = ConvertTo-SamAttNodeFileUri -Path (Join-Path $dry7nVerifyExtract "node_modules\tsx\dist\loader.mjs")
+        $extMigPath7n = Join-Path $dry7nVerifyExtract "backend\src\database\cli-migrate.ts"
+        $extPrePath7n = Join-Path $dry7nVerifyExtract "backend\src\database\cli-preflight.ts"
+        $extProbeSnap7n = Save-SamAttProcessEnvSnapshot -Names @("SAM_ATT_ENV_PATH", "SAM_ATT_DB_ENGINE", "SAM_ATT_SQLITE_PATH", "SAM_ATT_TEST_ISOLATION")
+        try {
+            [System.Environment]::SetEnvironmentVariable("SAM_ATT_ENV_PATH", $dry7nEnvPath, "Process")
+            [System.Environment]::SetEnvironmentVariable("SAM_ATT_DB_ENGINE", $null, "Process")
+            [System.Environment]::SetEnvironmentVariable("SAM_ATT_SQLITE_PATH", $null, "Process")
+            [System.Environment]::SetEnvironmentVariable("SAM_ATT_TEST_ISOLATION", "1", "Process")
+            $extMigRes7n = Invoke-SamAttNativeCommand -Executable $nodeInfo.NodeExe -Arguments @("--import", $extTsxUri7n, $extMigPath7n, "--check-only", "--json") -WorkingDirectory $dry7nVerifyExtract -FailureCode "GATE7N_TARGETED_EXTRACTED_MIG_CHECK_FAILED"
+            $extMigObj7n = ($extMigRes7n.StdOut | Out-String).Trim() | ConvertFrom-Json
+            Assert-Targeted7nCondition ($extMigRes7n.ExitCode -eq 0 -and $extMigObj7n.schemaVerification.ok -eq $true -and $extMigObj7n.hasPendingMigrations -eq $false -and @($extMigObj7n.pendingFiles).Count -eq 0 -and (@($extMigObj7n.appliedVersions) -contains "008")) "7n-04b: Isolated extracted cli-migrate --check-only must pass with schema 008 and 0 pending migrations"
+            $extPreRes7n = Invoke-SamAttNativeCommand -Executable $nodeInfo.NodeExe -Arguments @("--import", $extTsxUri7n, $extPrePath7n, "--json") -WorkingDirectory $dry7nVerifyExtract -FailureCode "GATE7N_TARGETED_EXTRACTED_PREFLIGHT_FAILED"
+            $extPreObj7n = ($extPreRes7n.StdOut | Out-String).Trim() | ConvertFrom-Json
+            Assert-Targeted7nCondition ($extPreRes7n.ExitCode -eq 0 -and $extPreObj7n.ok -eq $true -and @($extPreObj7n.pendingMigrations).Count -eq 0) "7n-04b: Isolated extracted cli-preflight --json must pass with ok=true and 0 pending migrations"
+        } finally {
+            Restore-SamAttProcessEnvSnapshot -Snapshot $extProbeSnap7n
+        }
+        Remove-Item -LiteralPath $dry7nVerifyExtract -Recurse -Force
 
         $dry7nPolicyPath = Join-Path $dry7nDep "approved-releases.json"
         $dry7nPolicyObj = [ordered]@{
@@ -506,13 +628,14 @@ for ($iter = 1; $iter -le $Iterations; $iter++) {
         foreach ($req12Key in @("approvedReleasePolicy", "releaseIdAndCommitSha", "artifactSha256", "archiveStructureAndPathSafety", "packageClassification", "releaseManifest", "buildProvenance", "fileIntegrityManifest", "distAssets", "privateRuntimeAndWinSW", "migrationInventoryAndPreflight", "lifecycleLockAvailability")) {
             Assert-Targeted7nCondition ($upgDryObj.checks.$req12Key.ok -eq $true) "7n-04b: DryRun precondition '$req12Key' must report ok=true"
         }
-        Assert-Targeted7nCondition ($upgDryObj.checks.buildProvenance.sidecarChecked -eq $true -and $upgDryObj.checks.migrationInventoryAndPreflight.currentSchemaVersion -eq "008" -and $upgDryObj.checks.lifecycleLockAvailability.status -eq "AVAILABLE") "7n-04b: DryRun must verify sidecar, schema 008, and lock AVAILABLE"
+        Assert-Targeted7nCondition ([int]$upgDryObj.checks.fileIntegrityManifest.verifiedFileCount -gt 0 -and [int]$upgDryObj.checks.fileIntegrityManifest.verifiedFileCount -eq $dry7nMap.Count) ("7n-04b: DryRun fileIntegrityManifest.verifiedFileCount must equal $($dry7nMap.Count) (> 0), got '$($upgDryObj.checks.fileIntegrityManifest.verifiedFileCount)'")
+        Assert-Targeted7nCondition ($upgDryObj.checks.buildProvenance.sidecarChecked -eq $true -and $upgDryObj.checks.migrationInventoryAndPreflight.currentSchemaVersion -eq "008" -and @($upgDryObj.checks.migrationInventoryAndPreflight.pendingMigrations).Count -eq 0 -and $upgDryObj.checks.lifecycleLockAvailability.status -eq "AVAILABLE") "7n-04b: DryRun must verify sidecar, schema 008, 0 pending migrations, and lock AVAILABLE"
         Assert-Targeted7nCondition (-not (Test-Path -LiteralPath (Join-Path $dry7nDep "lifecycle.lock"))) "7n-04b: Must not create lifecycle.lock"
         Assert-Targeted7nCondition (-not (Test-Path -LiteralPath (Join-Path $dry7nDep "logs"))) "7n-04b: Must not create logs dir"
         Assert-Targeted7nCondition ((Get-FileHash -LiteralPath $dry7nEnvPath -Algorithm SHA256).Hash.ToLowerInvariant() -eq $preEnvSha7n) "7n-04b: Config\.env untouched"
         Assert-Targeted7nCondition ((Get-FileHash -LiteralPath $dry7nPolicyPath -Algorithm SHA256).Hash.ToLowerInvariant() -eq $prePolicySha7n) "7n-04b: Policy untouched"
         Assert-Targeted7nCondition ((Get-FileHash -LiteralPath $dry7nSqliteWin -Algorithm SHA256).Hash.ToLowerInvariant() -eq $preSqliteSha7n) "7n-04b: SQLite DB untouched"
-        Write-Host ("[PASS] [Iter {0}/{1}] 7n-04b Positive 12-Check Read-Only DryRun (Zero Host Mutations)" -f $iter, $Iterations) -ForegroundColor Green
+        Write-Host ("[PASS] [Iter {0}/{1}] 7n-04b Positive 12-Check Read-Only DryRun (VerifiedFileCount={2}, Zero Host Mutations)" -f $iter, $Iterations, [int]$upgDryObj.checks.fileIntegrityManifest.verifiedFileCount) -ForegroundColor Green
 
         # 7n-04c-01 .. 7n-04c-14: Complete 14-case Negative DryRun Matrix
         $negMatDir = Join-Path $dry7nRoot "neg_matrix"
@@ -596,6 +719,10 @@ for ($iter = 1; $iter -le $Iterations; $iter++) {
 
         $n08 = New-Targeted7nLightNegZip -CaseName "bad_integrity" -Mutator { param($d); [System.IO.File]::WriteAllText((Join-Path $d "server.ts"), 'export const tampered = true;', $utf8NoBom7n) }
         [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-08-InvalidIntegrityManifest" -ScriptArguments @("-SamAttRoot", $dry7nSam, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $n08.ZipPath, "-ApprovedReleaseId", "rel-neg-7n", "-ApprovedReleasesPath", $n08.PolicyPath, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe) -ExpectedFailedChecks @("fileIntegrityManifest") -ExpectedReadOnlyVerified $true -ExpectedDetailPattern "PREBUILT_INTEGRITY_HASH_MISMATCH")
+
+        $n08b = New-Targeted7nLightNegZip -CaseName "empty_integrity" -Mutator { param($d); [System.IO.File]::WriteAllText((Join-Path $d "file-integrity-manifest.json"), '{"schemaVersion":1,"algorithm":"SHA-256","fileCount":0,"files":{}}', $utf8NoBom7n) }
+        $n08bRes = Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-08b-EmptyIntegrityManifest" -ScriptArguments @("-SamAttRoot", $dry7nSam, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $n08b.ZipPath, "-ApprovedReleaseId", "rel-neg-7n", "-ApprovedReleasesPath", $n08b.PolicyPath, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe) -ExpectedFailedChecks @("fileIntegrityManifest") -ExpectedReadOnlyVerified $true -ExpectedDetailPattern "INVALID_INTEGRITY_MANIFEST"
+        Assert-Targeted7nCondition ([int]$n08bRes.checks.fileIntegrityManifest.verifiedFileCount -eq 0) "7n-04c-08b: Empty manifest failure must report verifiedFileCount=0"
 
         $n09 = New-Targeted7nLightNegZip -CaseName "missing_dist_index" -Mutator { param($d); Remove-Item -LiteralPath (Join-Path $d "dist\index.html") -Force }
         [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-09-MissingDistIndex" -ScriptArguments @("-SamAttRoot", $dry7nSam, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $n09.ZipPath, "-ApprovedReleaseId", "rel-neg-7n", "-ApprovedReleasesPath", $n09.PolicyPath, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe) -ExpectedFailedChecks @("distAssets") -ExpectedReadOnlyVerified $true -ExpectedDetailPattern "PREBUILT_DIST_INDEX_MISSING")
@@ -720,5 +847,5 @@ if (-not $allIterationsPassed) {
 if ($LASTEXITCODE -ne 0) {
     throw "GATE7N_TARGETED_UNEXPECTED_LASTEXITCODE: Unexpected non-zero LASTEXITCODE ($LASTEXITCODE) remained at completion."
 }
-Write-Host ("[PASS] Targeted Windows Gate 7n Acceptance V1.0.6 completed {0}/{0} iterations with ZERO failures." -f $Iterations) -ForegroundColor Green
+Write-Host ("[PASS] Targeted Windows Gate 7n Acceptance V1.0.7 completed {0}/{0} iterations with ZERO failures." -f $Iterations) -ForegroundColor Green
 exit 0
