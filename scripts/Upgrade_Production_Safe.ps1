@@ -28,19 +28,19 @@
 #>
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
-    [string]$SamAttRoot = "D:\WebApps\Sam_Att",
-    [string]$BackupRootDir = "D:\Backups\Sam_Att",
-    [string]$DeploymentsDir = "D:\Deployments\Sam_Att",
+    [AllowEmptyString()][string]$SamAttRoot = "D:\WebApps\Sam_Att",
+    [AllowEmptyString()][string]$BackupRootDir = "D:\Backups\Sam_Att",
+    [AllowEmptyString()][string]$DeploymentsDir = "D:\Deployments\Sam_Att",
     [string]$ServiceName = "SamAttV2Standalone",
     [string]$HostName = "10.2.0.23",
     [int]$HttpsPort = 4101,
-    [string]$SourceArchivePath = "",
-    [string]$ApprovedReleaseId = "",
-    [string]$ApprovedReleasesPath = "",
-    [string]$TargetCommit = "",
-    [string]$NodeExecutablePath = "",
-    [string]$AncestryProofPath = "",
-    [string]$LogFilePath = "",
+    [AllowEmptyString()][string]$SourceArchivePath = "",
+    [AllowEmptyString()][string]$ApprovedReleaseId = "",
+    [AllowEmptyString()][string]$ApprovedReleasesPath = "",
+    [AllowEmptyString()][string]$TargetCommit = "",
+    [AllowEmptyString()][string]$NodeExecutablePath = "",
+    [AllowEmptyString()][string]$AncestryProofPath = "",
+    [AllowEmptyString()][string]$LogFilePath = "",
     [switch]$ApproveSchemaMigration,
     [string[]]$ApprovedMigrations = @("008_department_shift_submissions.sql"),
     [switch]$DatabaseBackupVerified,
@@ -771,7 +771,7 @@ function Restore-SamAttDirectoryHashSnapshot {
 }
 
 function ConvertTo-SamAttProcessArgString {
-    param([string[]]$Arguments)
+    param([AllowEmptyString()][AllowEmptyCollection()][string[]]$Arguments = @())
     $parts = New-Object System.Collections.Generic.List[string]
     foreach ($arg in $Arguments) {
         if ($null -eq $arg) {
@@ -795,7 +795,7 @@ function ConvertTo-SamAttProcessArgString {
 function Invoke-SamAttNodeCliWithEnv {
     param(
         [Parameter(Mandatory = $true)][string]$NodeExe,
-        [Parameter(Mandatory = $true)][string[]]$Arguments,
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string[]]$Arguments,
         [Parameter(Mandatory = $true)][string]$WorkingDirectory,
         [string]$EnvFilePath = ""
     )

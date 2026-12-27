@@ -57,7 +57,7 @@ function Write-SamAttDeployLog {
 }
 
 function Format-WindowsArgvString {
-    param([string[]]$Arguments = @())
+    param([AllowEmptyString()][AllowEmptyCollection()][string[]]$Arguments = @())
     if ($null -eq $Arguments -or $Arguments.Count -eq 0) { return "" }
     $parts = New-Object System.Collections.Generic.List[string]
     foreach ($rawArg in $Arguments) {
@@ -98,7 +98,7 @@ function Format-WindowsArgvString {
 function Invoke-SamAttNativeCommand {
     param(
         [Parameter(Mandatory = $true)][string]$Executable,
-        [string[]]$Arguments = @(),
+        [AllowEmptyString()][AllowEmptyCollection()][string[]]$Arguments = @(),
         [Parameter(Mandatory = $true)][string]$WorkingDirectory,
         [string]$LogFilePath = "",
         [switch]$StreamToConsole,

@@ -3582,7 +3582,9 @@ jobs:
     for (const gate7nV104Marker of [
       'function Assert-Gate7nDryRunFailClosed',
       '7n-04a-empty-deployments',
+      '7n-04a-whitespace-deployments',
       '7n-04a-floating-ref',
+      '7n-04a-argv-roundtrip',
       '7n-04c-01-MissingArchive',
       '7n-04c-02-MissingReleaseId',
       '7n-04c-03-MissingPolicy',
@@ -3600,9 +3602,159 @@ jobs:
     ]) {
       assert.ok(
         upgradeCiSrc.includes(gate7nV104Marker),
-        `scripts/Test_Windows_Upgrade_CI.ps1 Gate 7n missing V1.0.4 negative DryRun matrix case: ${gate7nV104Marker}`
+        `scripts/Test_Windows_Upgrade_CI.ps1 Gate 7n missing V1.0.4/V1.0.5 matrix case: ${gate7nV104Marker}`
       );
     }
+
+    // V1.0.5: PowerShell 5.1 empty-string argument transport, System.IO.Compression assembly load & mysql2 transitive deps in 7n-04b
+    assert.ok(
+      upgradeCiSrc.includes('[Parameter(Mandatory = $true)][AllowEmptyString()][string[]]$ScriptArguments'),
+      'scripts/Test_Windows_Upgrade_CI.ps1 Assert-Gate7nDryRunFailClosed MUST declare [Parameter(Mandatory = $true)][AllowEmptyString()][string[]]$ScriptArguments (CI #158 regression guard)'
+    );
+    assert.ok(
+      upgradeCiSrc.includes('Add-Type -AssemblyName System.IO.Compression') &&
+        upgradeCiSrc.indexOf('Add-Type -AssemblyName System.IO.Compression') <
+          upgradeCiSrc.indexOf('New-Object System.IO.Compression.ZipArchive'),
+      'scripts/Test_Windows_Upgrade_CI.ps1 Gate 7n-04c-07 must load System.IO.Compression assembly before constructing ZipArchive on Windows PowerShell 5.1'
+    );
+    assert.ok(
+      upgradeCiSrc.includes('"mysql2"') && upgradeCiSrc.includes('nmTopDirs7n'),
+      'scripts/Test_Windows_Upgrade_CI.ps1 Gate 7n-04b must copy mysql2 and transitive dependencies into dry7nPkg\\node_modules for isolated cli-migrate/cli-preflight execution'
+    );
+    const bootstrapBuf38 = fs.readFileSync(path.resolve(repoRoot, 'scripts/BootstrapRuntime.ps1'));
+    assert.equal(
+      bootstrapBuf38[0] === 0xef && bootstrapBuf38[1] === 0xbb && bootstrapBuf38[2] === 0xbf,
+      false,
+      'scripts/BootstrapRuntime.ps1 must not contain UTF-8 BOM'
+    );
+    for (let i = 0; i < bootstrapBuf38.length; i++) {
+      assert.ok(
+        bootstrapBuf38[i] <= 0x7f,
+        `scripts/BootstrapRuntime.ps1 must be strict 7-bit ASCII (byte 0x${bootstrapBuf38[i].toString(16)} at offset ${i})`
+      );
+    }
+    assert.ok(
+      bootstrapSrc38.includes('param([AllowEmptyString()][AllowEmptyCollection()][string[]]$Arguments = @())') &&
+        bootstrapSrc38.includes('[AllowEmptyString()][AllowEmptyCollection()][string[]]$Arguments = @(),'),
+      'scripts/BootstrapRuntime.ps1 Format-WindowsArgvString and Invoke-SamAttNativeCommand must explicitly allow empty string arguments and empty collections'
+    );
+    for (const allowEmptyParam of [
+      '[AllowEmptyString()][string]$SamAttRoot',
+      '[AllowEmptyString()][string]$BackupRootDir',
+      '[AllowEmptyString()][string]$DeploymentsDir',
+      '[AllowEmptyString()][string]$ApprovedReleaseId',
+      '[Parameter(Mandatory = $true)][AllowEmptyString()][string[]]$Arguments',
+    ]) {
+      assert.ok(
+        upgSafeSrc.includes(allowEmptyParam),
+        `scripts/Upgrade_Production_Safe.ps1 must declare ${allowEmptyParam} so empty arguments reach fail-closed validation cleanly`
+      );
+    }
+
+    // V1.0.5: Exact algorithmic verification of Format-WindowsArgvString -> CommandLineToArgvW round-trip across all 8 edge classes
+    function formatWindowsArgvJs(args: string[]): string {
+      if (!args || args.length === 0) return '';
+      const parts: string[] = [];
+      for (const rawArg of args) {
+        const a = String(rawArg ?? '');
+        if (a === '') {
+          parts.push('""');
+        } else if (!/[\s"]/.test(a)) {
+          parts.push(a);
+        } else {
+          let out = '"';
+          let bsCount = 0;
+          for (let i = 0; i < a.length; i++) {
+            const ch = a[i];
+            if (ch === '\\') {
+              bsCount++;
+            } else if (ch === '"') {
+              out += '\\'.repeat(bsCount * 2 + 1) + '"';
+              bsCount = 0;
+            } else {
+              if (bsCount > 0) {
+                out += '\\'.repeat(bsCount);
+                bsCount = 0;
+              }
+              out += ch;
+            }
+          }
+          if (bsCount > 0) {
+            out += '\\'.repeat(bsCount * 2);
+          }
+          out += '"';
+          parts.push(out);
+        }
+      }
+      return parts.join(' ');
+    }
+    function parseWindowsCommandLineJs(cmd: string): string[] {
+      const out: string[] = [];
+      let i = 0;
+      while (i < cmd.length) {
+        while (i < cmd.length && (cmd[i] === ' ' || cmd[i] === '\t')) i++;
+        if (i >= cmd.length) break;
+        let arg = '';
+        let inQuotes = false;
+        while (i < cmd.length) {
+          if (!inQuotes && (cmd[i] === ' ' || cmd[i] === '\t')) break;
+          if (cmd[i] === '\\') {
+            let bs = 0;
+            while (i < cmd.length && cmd[i] === '\\') {
+              bs++;
+              i++;
+            }
+            if (i < cmd.length && cmd[i] === '"') {
+              arg += '\\'.repeat(Math.floor(bs / 2));
+              if (bs % 2 === 1) {
+                arg += '"';
+                i++;
+              } else {
+                inQuotes = !inQuotes;
+                i++;
+              }
+            } else {
+              arg += '\\'.repeat(bs);
+            }
+          } else if (cmd[i] === '"') {
+            inQuotes = !inQuotes;
+            i++;
+          } else {
+            arg += cmd[i];
+            i++;
+          }
+        }
+        out.push(arg);
+      }
+      return out;
+    }
+    const roundTripSampleArgs = [
+      '-SamAttRoot',
+      'D:\\WebApps\\Sam_Att',
+      '-DeploymentsDir',
+      '',
+      '-SpaceOnly',
+      '   ',
+      '-SpacedPath',
+      'C:\\Program Files\\Sam Att\\Deploy Dir',
+      '-QuotedVal',
+      'arg "quoted" value',
+      '-TrailingSlashSpaced',
+      'C:\\Dir With Space\\',
+      '-TrailingSlashPlain',
+      'C:\\PlainDir\\',
+      '-UnicodePath',
+      'C:\\Temp\\SamAtt_\u0e17\u0e14\u0e2a\u0e2d\u0e1a_\u03b1\u03b2',
+      '-DryRun',
+      '-Json',
+    ];
+    const encodedCmdLine = formatWindowsArgvJs(roundTripSampleArgs);
+    assert.ok(encodedCmdLine.includes('-DeploymentsDir "" -SpaceOnly "   "'), 'Empty and whitespace-only args must be serialized as "" and "   "');
+    assert.deepEqual(
+      parseWindowsCommandLineJs(encodedCmdLine),
+      roundTripSampleArgs,
+      'Format-WindowsArgvString must round-trip all 8 Windows argv edge cases losslessly through CommandLineToArgvW rules'
+    );
   });
 });
 

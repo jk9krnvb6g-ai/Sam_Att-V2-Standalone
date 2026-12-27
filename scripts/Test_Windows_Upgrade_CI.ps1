@@ -2660,7 +2660,7 @@ try {
             function Assert-Gate7nDryRunFailClosed {
                 param(
                     [Parameter(Mandatory = $true)][string]$CaseId,
-                    [Parameter(Mandatory = $true)][string[]]$ScriptArguments,
+                    [Parameter(Mandatory = $true)][AllowEmptyString()][string[]]$ScriptArguments,
                     [Parameter(Mandatory = $true)][string[]]$ExpectedFailedChecks,
                     [bool]$ExpectedReadOnlyVerified = $true,
                     [string]$ExpectedErrorCode = "",
@@ -2720,16 +2720,98 @@ try {
                 "-DeploymentsDir", $prodDeploy
             ) -ExpectedFailedChecks @("approvedReleasePolicy", "artifactSha256") -ExpectedReadOnlyVerified $true
 
-            # 7n-04a-early: CI #157 regression guard - empty -DeploymentsDir "" and floating ref MUST still emit parseable fail-closed DryRun JSON (never empty stdout)
+            # 7n-04a-early: CI #157 / #158 regression guard - empty/whitespace -DeploymentsDir and floating ref MUST reach Upgrade_Production_Safe.ps1 and emit parseable fail-closed DryRun JSON
             [void](Assert-Gate7nDryRunFailClosed -CaseId "7n-04a-empty-deployments" -ScriptArguments @(
                 "-SamAttRoot", $prodRoot,
                 "-DeploymentsDir", ""
+            ) -ExpectedFailedChecks @("preValidation") -ExpectedReadOnlyVerified $false -ExpectedErrorCode "INVALID_REQUIRED_PATH")
+            [void](Assert-Gate7nDryRunFailClosed -CaseId "7n-04a-whitespace-deployments" -ScriptArguments @(
+                "-SamAttRoot", $prodRoot,
+                "-DeploymentsDir", "   "
             ) -ExpectedFailedChecks @("preValidation") -ExpectedReadOnlyVerified $false -ExpectedErrorCode "INVALID_REQUIRED_PATH")
             [void](Assert-Gate7nDryRunFailClosed -CaseId "7n-04a-floating-ref" -ScriptArguments @(
                 "-SamAttRoot", $prodRoot,
                 "-DeploymentsDir", $prodDeploy,
                 "-TargetCommit", "main"
             ) -ExpectedFailedChecks @("preValidation") -ExpectedReadOnlyVerified $false -ExpectedErrorCode "FLOATING_REF_FORBIDDEN")
+
+            # 7n-04a-argv-roundtrip: V1.0.5 native argument transport round-trip verification across Format-WindowsArgvString -> ProcessStartInfo -> powershell.exe -File & node.exe
+            $argvProbeDir = Join-Path $ciTemp "gate7n_argv_roundtrip"
+            New-Item -ItemType Directory -Path $argvProbeDir -Force | Out-Null
+            $argvProbePs1 = Join-Path $argvProbeDir "probe_argv_roundtrip.ps1"
+            $argvProbeSrc = @(
+                'param(',
+                '    [AllowEmptyString()][string]$EmptyVal = "DEFAULT_NOT_BOUND",',
+                '    [AllowEmptyString()][string]$SpaceOnlyVal = "DEFAULT_NOT_BOUND",',
+                '    [AllowEmptyString()][string]$SpacedPath = "DEFAULT_NOT_BOUND",',
+                '    [AllowEmptyString()][string]$QuotedVal = "DEFAULT_NOT_BOUND",',
+                '    [AllowEmptyString()][string]$TrailingSlashSpaced = "DEFAULT_NOT_BOUND",',
+                '    [AllowEmptyString()][string]$TrailingSlashPlain = "DEFAULT_NOT_BOUND",',
+                '    [AllowEmptyString()][string]$WinAbsPath = "DEFAULT_NOT_BOUND",',
+                '    [AllowEmptyString()][string]$UnicodePath = "DEFAULT_NOT_BOUND",',
+                '    [AllowEmptyString()][string]$OptionalVal = "OPTIONAL_DEFAULT_SENTINEL"',
+                ')',
+                '$b64 = [ordered]@{',
+                '    EmptyVal            = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($EmptyVal))',
+                '    SpaceOnlyVal        = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($SpaceOnlyVal))',
+                '    SpacedPath          = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($SpacedPath))',
+                '    QuotedVal           = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($QuotedVal))',
+                '    TrailingSlashSpaced = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($TrailingSlashSpaced))',
+                '    TrailingSlashPlain  = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($TrailingSlashPlain))',
+                '    WinAbsPath          = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($WinAbsPath))',
+                '    UnicodePath         = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($UnicodePath))',
+                '    OptionalVal         = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($OptionalVal))',
+                '}',
+                'Write-Output ($b64 | ConvertTo-Json -Compress)'
+            ) -join "`r`n"
+            [System.IO.File]::WriteAllText($argvProbePs1, ($argvProbeSrc + "`r`n"), $utf8NoBom7n)
+            $unicodeTestPath7n = "C:\Temp\SamAtt_" + [char]0x0E17 + [char]0x0E14 + [char]0x0E2A + [char]0x0E2D + [char]0x0E1A + "_" + [char]0x03B1 + [char]0x03B2
+            $expectedArgvMap7n = [ordered]@{
+                EmptyVal            = ""
+                SpaceOnlyVal        = "   "
+                SpacedPath          = "C:\Program Files\Sam Att\Deploy Dir"
+                QuotedVal           = 'arg "quoted" value'
+                TrailingSlashSpaced = "C:\Dir With Space\"
+                TrailingSlashPlain  = "C:\PlainDir\"
+                WinAbsPath          = "D:\WebApps\Sam_Att"
+                UnicodePath         = $unicodeTestPath7n
+                OptionalVal         = "OPTIONAL_DEFAULT_SENTINEL"
+            }
+            $psArgvProbeRes = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
+                "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                "-File", $argvProbePs1,
+                "-EmptyVal", $expectedArgvMap7n.EmptyVal,
+                "-SpaceOnlyVal", $expectedArgvMap7n.SpaceOnlyVal,
+                "-SpacedPath", $expectedArgvMap7n.SpacedPath,
+                "-QuotedVal", $expectedArgvMap7n.QuotedVal,
+                "-TrailingSlashSpaced", $expectedArgvMap7n.TrailingSlashSpaced,
+                "-TrailingSlashPlain", $expectedArgvMap7n.TrailingSlashPlain,
+                "-WinAbsPath", $expectedArgvMap7n.WinAbsPath,
+                "-UnicodePath", $expectedArgvMap7n.UnicodePath
+            ) -WorkingDirectory $WorkspaceRoot -FailureCode "GATE7N_ARGV_ROUNDTRIP_PS_FAILED"
+            $psArgvObj = ($psArgvProbeRes.StdOut | Out-String).Trim() | ConvertFrom-Json
+            foreach ($ak in $expectedArgvMap7n.Keys) {
+                $decodedVal = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([string]$psArgvObj.$ak))
+                Assert-Condition ($decodedVal -ceq $expectedArgvMap7n[$ak]) ("7n-04a-argv-roundtrip (PS51): Argument '{0}' mismatch (expected len={1}, got len={2})" -f $ak, $expectedArgvMap7n[$ak].Length, $decodedVal.Length)
+            }
+            $nodeArgvJs = 'console.log(JSON.stringify(process.argv.slice(2).map(s => Buffer.from(s, "utf8").toString("base64"))));'
+            $nodeArgvProbeInputs = @(
+                $expectedArgvMap7n.EmptyVal,
+                $expectedArgvMap7n.SpaceOnlyVal,
+                $expectedArgvMap7n.SpacedPath,
+                $expectedArgvMap7n.QuotedVal,
+                $expectedArgvMap7n.TrailingSlashSpaced,
+                $expectedArgvMap7n.TrailingSlashPlain,
+                $expectedArgvMap7n.WinAbsPath,
+                $expectedArgvMap7n.UnicodePath
+            )
+            $nodeArgvRes = Invoke-SamAttNativeCommand -Executable $nodeInfo.NodeExe -Arguments (@("-e", $nodeArgvJs, "--") + $nodeArgvProbeInputs) -WorkingDirectory $WorkspaceRoot -FailureCode "GATE7N_ARGV_ROUNDTRIP_NODE_FAILED"
+            $nodeArgvArr = @(($nodeArgvRes.StdOut | Out-String).Trim() | ConvertFrom-Json)
+            Assert-Condition ($nodeArgvArr.Count -eq $nodeArgvProbeInputs.Count) ("7n-04a-argv-roundtrip (Node): Expected $($nodeArgvProbeInputs.Count) argv elements, got $($nodeArgvArr.Count)")
+            for ($ai = 0; $ai -lt $nodeArgvProbeInputs.Count; $ai++) {
+                $decNodeVal = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([string]$nodeArgvArr[$ai]))
+                Assert-Condition ($decNodeVal -ceq $nodeArgvProbeInputs[$ai]) ("7n-04a-argv-roundtrip (Node): argv[$ai] mismatch (expected len=$($nodeArgvProbeInputs[$ai].Length), got len=$($decNodeVal.Length))")
+            }
 
             # 7n-04b: Real 12-check read-only DryRun PASS against a valid prebuilt ZIP + isolated SQLite DB with ZERO host mutations
             $dry7nRoot = Join-Path $ciTemp "gate7n_real_dryrun"
@@ -2789,9 +2871,41 @@ try {
                 $dry7nMap[$relD] = (Get-FileHash -LiteralPath $pfD.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             }
             [System.IO.File]::WriteAllText((Join-Path $dry7nPkg "file-integrity-manifest.json"), (([ordered]@{ schemaVersion = 1; algorithm = "SHA-256"; fileCount = $dry7nMap.Count; files = $dry7nMap } | ConvertTo-Json -Depth 4) + "`n"), $utf8NoBom7n)
-            # Copy minimal node_modules needed by cli-migrate/cli-preflight (tsx + better-sqlite3 + dotenv + bindings + file-uri-to-path)
-            foreach ($nmCopy in @("tsx", "esbuild", "@esbuild", "get-tsconfig", "resolve-pkg-maps", "dotenv", "better-sqlite3", "bindings", "file-uri-to-path", "prebuild-install")) {
-                $nmSrcPath = Join-Path $WorkspaceRoot ("node_modules\" + $nmCopy)
+            # Copy minimal transitive node_modules needed by cli-migrate/cli-preflight (tsx + dotenv + mysql2 + better-sqlite3 and transitive deps)
+            $nmRoot7n = Join-Path $WorkspaceRoot "node_modules"
+            $nmSeen7n = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+            $nmQueue7n = New-Object System.Collections.Generic.Queue[string]
+            foreach ($nmSeed in @("tsx", "esbuild", "@esbuild", "get-tsconfig", "resolve-pkg-maps", "dotenv", "mysql2", "better-sqlite3", "bindings", "file-uri-to-path", "prebuild-install")) {
+                $nmQueue7n.Enqueue($nmSeed)
+            }
+            $nmTopDirs7n = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+            while ($nmQueue7n.Count -gt 0) {
+                $nmPkg = $nmQueue7n.Dequeue()
+                if (-not $nmSeen7n.Add($nmPkg)) { continue }
+                $nmPkgRel = $nmPkg.Replace('/', '\')
+                $nmPkgPath = Join-Path $nmRoot7n $nmPkgRel
+                if (-not (Test-Path -LiteralPath $nmPkgPath -PathType Container)) { continue }
+                $topEntry = if ($nmPkg.StartsWith("@")) { ($nmPkg -split '/')[0] } else { $nmPkg }
+                [void]$nmTopDirs7n.Add($topEntry)
+                $nmPjPath = Join-Path $nmPkgPath "package.json"
+                if (Test-Path -LiteralPath $nmPjPath -PathType Leaf) {
+                    try {
+                        $nmPjObj = ([System.IO.File]::ReadAllText($nmPjPath, [System.Text.Encoding]::UTF8)) | ConvertFrom-Json
+                        foreach ($depSec in @("dependencies", "optionalDependencies")) {
+                            if ($null -ne $nmPjObj.PSObject.Properties[$depSec] -and $null -ne $nmPjObj.$depSec) {
+                                foreach ($dp in @($nmPjObj.$depSec.PSObject.Properties)) {
+                                    $dpName = [string]$dp.Name
+                                    if (-not [string]::IsNullOrWhiteSpace($dpName) -and (-not $nmSeen7n.Contains($dpName))) {
+                                        $nmQueue7n.Enqueue($dpName)
+                                    }
+                                }
+                            }
+                        }
+                    } catch {}
+                }
+            }
+            foreach ($nmCopy in ($nmTopDirs7n | Sort-Object)) {
+                $nmSrcPath = Join-Path $nmRoot7n $nmCopy
                 if (Test-Path -LiteralPath $nmSrcPath -PathType Container) {
                     Invoke-SamAttRobocopyMirror -SourceDir $nmSrcPath -DestDir (Join-Path $dry7nPkg ("node_modules\" + $nmCopy)) -Mirror -FailureCode "GATE7N_COPY_NM"
                 }
@@ -2932,6 +3046,8 @@ try {
             ) -ExpectedFailedChecks @("archiveStructureAndPathSafety") -ExpectedReadOnlyVerified $true)
 
             # 7n-04c-07: ZIP Path Traversal Protection (../evil_escape.txt)
+            Add-Type -AssemblyName System.IO.Compression
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
             $travZip7n = Join-Path $negMatDir "traversal.zip"
             $travStream7n = [System.IO.File]::Open($travZip7n, [System.IO.FileMode]::Create)
             try {
