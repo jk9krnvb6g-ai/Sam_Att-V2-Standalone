@@ -1901,6 +1901,8 @@ function Invoke-SamAttForwardAncestryCheck {
         [AllowEmptyString()][AllowNull()][string]$RequestFilePath = "",
         [AllowEmptyString()][AllowNull()][string]$StagedDirPath = "",
         [AllowEmptyString()][AllowNull()][string]$OutProofPath = "",
+        [AllowEmptyString()][AllowNull()][string]$GitRepoDir = "",
+        [switch]$NoGitHubCompare,
         [AllowEmptyString()][AllowNull()][string]$LogFilePath = ""
     )
     if ($null -eq $VerifierRuntime -or [string]::IsNullOrWhiteSpace([string]$VerifierRuntime.RuntimeDir)) {
@@ -1942,6 +1944,12 @@ function Invoke-SamAttForwardAncestryCheck {
     if (-not [string]::IsNullOrWhiteSpace($OutProofPath)) {
         $cliArgs += @("--out-proof", $OutProofPath)
     }
+    if (-not [string]::IsNullOrWhiteSpace($GitRepoDir)) {
+        $cliArgs += @("--git-repo-dir", $GitRepoDir)
+    }
+    if ($NoGitHubCompare) {
+        $cliArgs += "--no-github-compare"
+    }
 
     Push-Location $runtimeDir
     try {
@@ -1955,6 +1963,18 @@ function Invoke-SamAttForwardAncestryCheck {
                     $parsed = $candidateText | ConvertFrom-Json
                     if ($null -ne $parsed) { break }
                 } catch {}
+                $candLines = @($candidateText -split "`r?`n")
+                for ($li = $candLines.Count - 1; $li -ge 0; $li--) {
+                    $ln = [string]$candLines[$li]
+                    if ($null -ne $ln) { $ln = $ln.Trim() }
+                    if ($ln.StartsWith("{") -and $ln.EndsWith("}")) {
+                        try {
+                            $parsed = $ln | ConvertFrom-Json
+                            if ($null -ne $parsed) { break }
+                        } catch {}
+                    }
+                }
+                if ($null -ne $parsed) { break }
             }
         }
         $verRtSource = ""
@@ -1985,7 +2005,7 @@ function Invoke-SamAttForwardAncestryCheck {
                 $errCode = ([string]$parsed.errorCode).Trim()
             } else {
                 $combinedErr = "$stdOutText $stdErrText"
-                foreach ($known in @("INVALID_INSTALLATION_IDENTITY", "NO_UPDATE_AVAILABLE", "DOWNGRADE_NOT_ALLOWED", "HISTORY_DIVERGED", "INVALID_ANCESTRY_PROOF", "ORDERING_UNPROVABLE")) {
+                foreach ($known in @("INVALID_RELEASE_PROVENANCE", "INVALID_INSTALLATION_IDENTITY", "NO_UPDATE_AVAILABLE", "DOWNGRADE_NOT_ALLOWED", "HISTORY_DIVERGED", "INVALID_ANCESTRY_PROOF", "ORDERING_UNPROVABLE")) {
                     if ($combinedErr -match $known) {
                         $errCode = $known
                         break
@@ -3491,7 +3511,8 @@ function Test-SamAttPowerShellParameterContracts {
     $moduleOnlyScripts = @(
         "scripts\BootstrapRuntime.ps1",
         "scripts\ReleaseIdentity.ps1",
-        "scripts\LifecycleLock.ps1"
+        "scripts\LifecycleLock.ps1",
+        "scripts\Gate7nFixtureHelper.ps1"
     )
     $requiredScripts = @(
         "scripts\Install.ps1",
@@ -3507,11 +3528,13 @@ function Test-SamAttPowerShellParameterContracts {
         "scripts\Generate_ScannerTimeCli_Manifest.ps1",
         "scripts\BootstrapRuntime.ps1",
         "scripts\ReleaseIdentity.ps1",
+        "scripts\Gate7nFixtureHelper.ps1",
         "scripts\Stage_Build_Sam_Att.ps1",
         "scripts\UpdateWorker.ps1",
         "scripts\Register_UpdateWorker.ps1",
         "scripts\Upgrade_Production_Safe.ps1",
         "scripts\Build_SamDev_V14_Package_CI.ps1",
+        "scripts\Test_Gate7n_Targeted_CI.ps1",
         "scripts\Test_Windows_Upgrade_CI.ps1",
         "scripts\Build_Verify_Release_CI.ps1",
         "scripts\migration\Install_Sam_Att.ps1",
@@ -3635,6 +3658,13 @@ function Test-SamAttPowerShellParameterContracts {
     foreach ($reqParam in @("RootDir", "ForbidExtraConfigFiles", "FailureCode")) {
         if (-not $assertTplCmd.Parameters.ContainsKey($reqParam)) {
             throw "POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Assert-SamAttApprovedConfigTemplatesComplete is missing required parameter '-$reqParam'."
+        }
+    }
+
+    $fwdAncCmd = Get-Command -Name "Invoke-SamAttForwardAncestryCheck" -CommandType Function -ErrorAction Stop
+    foreach ($reqParam in @("NodeExe", "VerifierRuntime", "ApprovedReleasesPath", "AppDir", "TargetCommit", "ApprovedReleaseId", "EnvFilePath", "ProofFilePath", "GitRepoDir", "NoGitHubCompare")) {
+        if (-not $fwdAncCmd.Parameters.ContainsKey($reqParam)) {
+            throw "POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Invoke-SamAttForwardAncestryCheck is missing required parameter '-$reqParam'."
         }
     }
 

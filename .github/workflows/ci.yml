@@ -898,7 +898,7 @@ jobs:
             throw "Repository CI compliance test suite (npm run test:ci) failed with exit code $LASTEXITCODE"
           }
 
-      - name: Targeted Windows PowerShell 5.1 Gate 7n Acceptance (3x Repeat, V1.0.6)
+      - name: Targeted Windows PowerShell 5.1 Gate 7n Acceptance (3x Repeat, V1.0.8)
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
@@ -949,6 +949,7 @@ jobs:
             "scripts\Build_SamDev_V14_Package_CI.ps1",
             "scripts\Test_Live_Lifecycle_CI.ps1",
             "scripts\Test_Sandbox_Contract_Precheck_CI.ps1",
+            "scripts\Gate7nFixtureHelper.ps1",
             "scripts\Test_Gate7n_Targeted_CI.ps1",
             "scripts\Test_Windows_Upgrade_CI.ps1",
             "scripts\Build_Verify_Release_CI.ps1",
@@ -970,7 +971,7 @@ jobs:
             if ($errors.Count -gt 0) {
               throw "PowerShell 5.1 AST Parse failed in ${rel}: $($errors[0].Message)"
             }
-            if ($rel -notin @("scripts\LifecycleLock.ps1", "scripts\BootstrapRuntime.ps1", "scripts\ReleaseIdentity.ps1")) {
+            if ($rel -notin @("scripts\LifecycleLock.ps1", "scripts\BootstrapRuntime.ps1", "scripts\ReleaseIdentity.ps1", "scripts\Gate7nFixtureHelper.ps1")) {
               if ($null -eq $parsedAst.ParamBlock) {
                 throw "POWERSHELL_PARAM_BLOCK_MISSING: $rel must declare a script-level param(...) block before executable statements"
               }

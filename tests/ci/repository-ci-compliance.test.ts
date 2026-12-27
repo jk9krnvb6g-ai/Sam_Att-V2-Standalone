@@ -3596,8 +3596,20 @@ jobs:
       '7n-04c-09-MissingDistIndex',
       '7n-04c-10-MissingDistAsset',
       '7n-04c-11-InvalidPrivateRuntime',
-      '7n-04c-12-NonDescendantCommit',
+      '7n-04c-12a-InvalidProvenanceMissing',
+      '7n-04c-12a2-InvalidProvenanceShort',
+      '7n-04c-12b-UnknownCommitUnprovable',
+      '7n-04c-12c-InvalidAncestryProofTampered',
+      '7n-04c-12c2-InvalidAncestryProofWrongBinding',
+      '7n-04c-12d-GenuineDivergedHistory',
+      '7n-04c-12e-GenuineDowngradeAttempt',
+      '7n-04c-12f-ValidForwardDescendantGit',
+      '7n-04c-12f2-ValidForwardDescendantBoundProof',
+      '7n-04c-12g-SameCommitPolicy',
       '7n-04c-13-PendingMigration',
+      '7n-04c-13b-MissingBackupAck',
+      '7n-04c-13c-ApprovedPendingDryRun',
+      '7n-04c-13d-MigrationFailureIsolation',
       '7n-04c-14-DbPreflightFailure',
     ]) {
       assert.ok(
@@ -3812,7 +3824,7 @@ jobs:
       '.github/workflows/ci.yml must AST-validate and run targeted 3x Gate 7n acceptance before the full Windows Upgrade Harness'
     );
     assert.ok(
-      ciYaml.indexOf('Targeted Windows PowerShell 5.1 Gate 7n Acceptance (3x Repeat, V1.0.6)') <
+      ciYaml.indexOf('Targeted Windows PowerShell 5.1 Gate 7n Acceptance (3x Repeat, V1.0.8)') <
         ciYaml.indexOf('Run Real Windows Production Upgrade Pipeline Regression Harness'),
       '.github/workflows/ci.yml must run Targeted Gate 7n strictly BEFORE full Upgrade Harness without replacing it'
     );
@@ -3916,6 +3928,391 @@ jobs:
         targetedWfSrc.includes('Test_Gate7n_Targeted_CI.ps1'),
       '.github/workflows/gate7n-targeted.yml must provide independently dispatchable Windows PS 5.1 Targeted Gate 7n verification'
     );
+
+    // V1.0.8: Authentic Release Provenance, Deterministic Real Git Commit Ancestry & Live cli-stage.ts Matrix Verification
+    const fixtureHelperPath = path.resolve(repoRoot, 'scripts/Gate7nFixtureHelper.ps1');
+    assert.equal(fs.existsSync(fixtureHelperPath), true, 'Missing shared scripts/Gate7nFixtureHelper.ps1');
+    const fixtureHelperBuf = fs.readFileSync(fixtureHelperPath);
+    const fixtureHelperSrc = fixtureHelperBuf.toString('utf8');
+    assert.equal(
+      fixtureHelperBuf[0] === 0xef && fixtureHelperBuf[1] === 0xbb && fixtureHelperBuf[2] === 0xbf,
+      false,
+      'scripts/Gate7nFixtureHelper.ps1 must not contain UTF-8 BOM'
+    );
+    for (let i = 0; i < fixtureHelperBuf.length; i++) {
+      assert.ok(
+        fixtureHelperBuf[i] <= 0x7f,
+        `scripts/Gate7nFixtureHelper.ps1 must be strict 7-bit ASCII (byte 0x${fixtureHelperBuf[i].toString(16)} at offset ${i})`
+      );
+    }
+    assert.equal(fixtureHelperSrc.includes('::new('), false, 'scripts/Gate7nFixtureHelper.ps1 must not use ::new( syntax');
+    for (const helperFn of [
+      'function New-SamAttGate7nGitHistoryFixture',
+      'function Write-SamAttGate7nApprovedReleasesPolicy',
+      'function Write-SamAttGate7nInstalledReleaseManifest',
+      'function New-SamAttGate7nPrebuiltZipVariant',
+      'function New-SamAttGate7nSignedAncestryProof',
+      'function New-SamAttGate7nLightNegZipFixture',
+    ]) {
+      assert.ok(fixtureHelperSrc.includes(helperFn), `scripts/Gate7nFixtureHelper.ps1 missing ${helperFn}`);
+    }
+    assert.ok(
+      ciYaml.includes('"scripts\\Gate7nFixtureHelper.ps1"') &&
+        bootstrapSrc38.includes('"scripts\\Gate7nFixtureHelper.ps1"') &&
+        bootstrapSrc38.includes('[string]$GitRepoDir = ""') &&
+        bootstrapSrc38.includes('[switch]$NoGitHubCompare'),
+      'scripts/Gate7nFixtureHelper.ps1 and GitRepoDir/NoGitHubCompare forwarding must be registered in ci.yml and BootstrapRuntime.ps1'
+    );
+    assert.ok(
+      upgSafeSrc.includes('[AllowEmptyString()][string]$GitRepoDir = ""') &&
+        upgSafeSrc.includes('[switch]$NoGitHubCompare') &&
+        upgSafeSrc.includes('INVALID_RELEASE_PROVENANCE') &&
+        upgSafeSrc.includes('$ancInvokeParams["GitRepoDir"] = $GitRepoDir') &&
+        upgSafeSrc.includes('$ancInvokeParams["NoGitHubCompare"] = $true'),
+      'scripts/Upgrade_Production_Safe.ps1 must enforce INVALID_RELEASE_PROVENANCE in Check 1 and forward -GitRepoDir/-NoGitHubCompare to Check 2 ancestry verification'
+    );
+
+    for (const [label, scriptSrc] of [
+      ['scripts/Test_Gate7n_Targeted_CI.ps1', targetedGate7nSrc],
+      ['scripts/Test_Windows_Upgrade_CI.ps1', upgradeCiSrc],
+    ] as const) {
+      assert.ok(
+        scriptSrc.includes('Gate7nFixtureHelper.ps1') &&
+          scriptSrc.includes('New-SamAttGate7nGitHistoryFixture') &&
+          scriptSrc.includes('New-SamAttGate7nSignedAncestryProof'),
+        `${label} must dot-source and use scripts/Gate7nFixtureHelper.ps1 for deterministic Git ancestry & provenance fixtures`
+      );
+      const gate7nStartIdx = scriptSrc.indexOf('7n-04a-empty-deployments');
+      const gate7nSlice = gate7nStartIdx >= 0 ? scriptSrc.slice(gate7nStartIdx) : scriptSrc;
+      assert.equal(
+        scriptSrc.includes('gate7n-non-descendant') ||
+          scriptSrc.includes('7n-04c-12-NonDescendantCommit') ||
+          gate7nSlice.includes('("b" * 40)'),
+        false,
+        `${label} must NOT retain synthetic placeholder non-descendant commit fixtures in Gate 7n (CI #161 root cause)`
+      );
+      for (const v108Case of [
+        '7n-04c-12a-InvalidProvenanceMissing',
+        '7n-04c-12a2-InvalidProvenanceShort',
+        '7n-04c-12b-UnknownCommitUnprovable',
+        '7n-04c-12c-InvalidAncestryProofTampered',
+        '7n-04c-12c2-InvalidAncestryProofWrongBinding',
+        '7n-04c-12d-GenuineDivergedHistory',
+        '7n-04c-12e-GenuineDowngradeAttempt',
+        '7n-04c-12f-ValidForwardDescendantGit',
+        '7n-04c-12f2-ValidForwardDescendantBoundProof',
+        '7n-04c-12g-SameCommitPolicy',
+        '7n-04c-13b-MissingBackupAck',
+        '7n-04c-13c-ApprovedPendingDryRun',
+        '7n-04c-13d-MigrationFailureIsolation',
+      ]) {
+        assert.ok(scriptSrc.includes(v108Case), `${label} missing V1.0.8 test case: ${v108Case}`);
+      }
+    }
+
+    // Live empirical Node.js + real Git verification of cli-stage.ts provenance & commit ancestry matrix (Cases A-G)
+    const tsxLoaderPath = path.resolve(repoRoot, 'node_modules', 'tsx', 'dist', 'loader.mjs');
+    const cliStagePath = path.resolve(repoRoot, 'backend', 'src', 'modules', 'deployment', 'cli-stage.ts');
+    assert.equal(fs.existsSync(tsxLoaderPath), true, 'Missing tsx ESM loader for live cli-stage.ts test');
+    assert.equal(fs.existsSync(cliStagePath), true, 'Missing backend/src/modules/deployment/cli-stage.ts');
+
+    const tmpV108Dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sam-att-v108-ancestry-'));
+    try {
+      const gitDir = path.join(tmpV108Dir, 'git-repo');
+      const appDir = path.join(tmpV108Dir, 'App');
+      const cfgDir = path.join(tmpV108Dir, 'Config');
+      fs.mkdirSync(gitDir, { recursive: true });
+      fs.mkdirSync(appDir, { recursive: true });
+      fs.mkdirSync(cfgDir, { recursive: true });
+
+      const runGit = (args: string[]): string => {
+        const res = spawnSync('git', args, { cwd: gitDir, encoding: 'utf8' });
+        assert.equal(res.status, 0, `git ${args.join(' ')} failed: ${res.stderr}`);
+        return (res.stdout || '').trim();
+      };
+      runGit(['init']);
+      runGit(['config', 'user.email', 'ci-v108@sam-att.local']);
+      runGit(['config', 'user.name', 'SamAtt V108 CI']);
+
+      const commitFile = (name: string, content: string, msg: string): string => {
+        fs.writeFileSync(path.join(gitDir, name), content, 'utf8');
+        runGit(['add', name]);
+        runGit(['commit', '-m', msg]);
+        return runGit(['rev-parse', 'HEAD']).toLowerCase();
+      };
+
+      const commonAncestor = commitFile('history.txt', 'v0-common\n', 'chore: common ancestor');
+      const activeInstalled = commitFile('history.txt', 'v1-active\n', 'chore: active installed');
+      const forwardDescendant = commitFile('history.txt', 'v2-forward\n', 'chore: forward descendant');
+      runGit(['checkout', '-b', 'diverged-branch', commonAncestor]);
+      const divergedCommit = commitFile('diverged.txt', 'v-diverged\n', 'chore: diverged branch commit');
+      const unknownCommit = 'd'.repeat(40);
+      const fakeSha256 = 'a'.repeat(64);
+      const allowedRepo = 'jk9krnvb6g-ai/Sam_Att-V2-Standalone';
+
+      fs.writeFileSync(
+        path.join(appDir, 'release-manifest.json'),
+        JSON.stringify(
+          {
+            serviceName: 'Sam_Att V2 Standalone',
+            version: '2.0.0',
+            releaseId: 'rel-v108-active',
+            commitSha: activeInstalled,
+            buildTimestamp: '2026-04-01T00:00:00Z',
+            provenance: 'github-actions-ci-v108-active',
+          },
+          null,
+          2
+        ) + '\n',
+        'utf8'
+      );
+      const envFilePath = path.join(cfgDir, '.env');
+      fs.writeFileSync(envFilePath, 'JWT_SECRET=sam-att-v108-live-ancestry-secret-0123456789abcdef\n', 'utf8');
+
+      const writePolicyFile = (
+        fileName: string,
+        releaseId: string,
+        commitSha: string,
+        provenanceMode: 'valid' | 'missing' | 'short'
+      ): string => {
+        const entry: Record<string, unknown> = {
+          id: releaseId,
+          version: '2.0.0',
+          commitSha,
+          releaseTag: `v2.0.0-${releaseId}`,
+          allowedBranch: 'main',
+          publishedAt: '2026-04-01T00:00:00Z',
+          releaseCapability: 'SCANNER_TIME_V1',
+          rollbackAllowed: true,
+          approved: true,
+          minSchemaVersion: '008',
+          artifactSha256: fakeSha256,
+        };
+        if (provenanceMode === 'valid') {
+          entry.provenance = `github-actions-ci:v108:${releaseId}`;
+        } else if (provenanceMode === 'short') {
+          entry.provenance = 'ab';
+        }
+        const pPath = path.join(tmpV108Dir, fileName);
+        fs.writeFileSync(
+          pPath,
+          JSON.stringify(
+            {
+              schemaVersion: 1,
+              allowedRepository: allowedRepo,
+              allowedBranch: 'main',
+              approvedReleases: [entry],
+            },
+            null,
+            2
+          ) + '\n',
+          'utf8'
+        );
+        return pPath;
+      };
+
+      const parseLastJsonLine = (text: string): Record<string, unknown> | null => {
+        const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+        for (let i = lines.length - 1; i >= 0; i--) {
+          if (lines[i].startsWith('{') && lines[i].endsWith('}')) {
+            try {
+              return JSON.parse(lines[i]) as Record<string, unknown>;
+            } catch {
+              // continue scanning earlier lines
+            }
+          }
+        }
+        return null;
+      };
+
+      const runCliStage = (args: string[]) => {
+        const proc = spawnSync(
+          process.execPath,
+          ['--import', pathToFileURL(tsxLoaderPath).href, cliStagePath, ...args],
+          { encoding: 'utf8' }
+        );
+        const rawOut = (proc.stdout || '').trim();
+        const rawErr = (proc.stderr || '').trim();
+        const parsed = parseLastJsonLine(rawOut) || parseLastJsonLine(rawErr);
+        return { status: proc.status, parsed, rawOut, rawErr };
+      };
+
+      // Case A1 & A2: Invalid release provenance (missing & <3 chars) MUST fail with INVALID_RELEASE_PROVENANCE
+      const polMissingProv = writePolicyFile('pol-missing-prov.json', 'rel-a1', forwardDescendant, 'missing');
+      const resA1 = runCliStage([
+        'verify-ancestry',
+        '--policy', polMissingProv,
+        '--app-dir', appDir,
+        '--release-id', 'rel-a1',
+        '--target-commit', forwardDescendant,
+        '--git-repo-dir', gitDir,
+        '--no-github-compare',
+      ]);
+      assert.equal(resA1.status, 1, 'Case A1 missing provenance must exit 1');
+      assert.equal(resA1.parsed?.errorCode, 'INVALID_RELEASE_PROVENANCE');
+
+      const polShortProv = writePolicyFile('pol-short-prov.json', 'rel-a2', forwardDescendant, 'short');
+      const resA2 = runCliStage([
+        'verify-ancestry',
+        '--policy', polShortProv,
+        '--app-dir', appDir,
+        '--release-id', 'rel-a2',
+        '--target-commit', forwardDescendant,
+        '--git-repo-dir', gitDir,
+        '--no-github-compare',
+      ]);
+      assert.equal(resA2.status, 1, 'Case A2 short provenance must exit 1');
+      assert.equal(resA2.parsed?.errorCode, 'INVALID_RELEASE_PROVENANCE');
+
+      // Case B: Authentic provenance + unknown commit -> ORDERING_UNPROVABLE
+      const polUnknown = writePolicyFile('pol-unknown.json', 'rel-b', unknownCommit, 'valid');
+      const resB = runCliStage([
+        'verify-ancestry',
+        '--policy', polUnknown,
+        '--app-dir', appDir,
+        '--release-id', 'rel-b',
+        '--target-commit', unknownCommit,
+        '--git-repo-dir', gitDir,
+        '--no-github-compare',
+      ]);
+      assert.equal(resB.status, 1, 'Case B unknown commit must exit 1');
+      assert.equal(resB.parsed?.errorCode, 'ORDERING_UNPROVABLE');
+
+      // Case F1: Authentic provenance + valid forward descendant via real Git merge-base -> PASS (GIT_MERGE_BASE)
+      const polFwd = writePolicyFile('pol-fwd.json', 'rel-f', forwardDescendant, 'valid');
+      const resF1 = runCliStage([
+        'verify-ancestry',
+        '--policy', polFwd,
+        '--app-dir', appDir,
+        '--release-id', 'rel-f',
+        '--target-commit', forwardDescendant,
+        '--git-repo-dir', gitDir,
+        '--env-file', envFilePath,
+        '--no-github-compare',
+      ]);
+      assert.equal(resF1.status, 0, `Case F1 forward descendant via Git must exit 0: ${resF1.rawErr}`);
+      assert.equal(resF1.parsed?.ok, true);
+      assert.equal(resF1.parsed?.relation, 'FORWARD_DESCENDANT');
+      assert.equal(resF1.parsed?.method, 'GIT_MERGE_BASE');
+
+      // Create real signed bound ancestry proofs for F2, C1 (tampered), and C2 (wrong binding)
+      const validProofPath = path.join(tmpV108Dir, 'valid-proof.json');
+      const mkValidProof = runCliStage([
+        'create-ancestry-proof',
+        '--policy', polFwd,
+        '--installed-commit', activeInstalled,
+        '--target-commit', forwardDescendant,
+        '--git-repo-dir', gitDir,
+        '--env-file', envFilePath,
+        '--out', validProofPath,
+        '--no-github-compare',
+      ]);
+      assert.equal(mkValidProof.status, 0, `create-ancestry-proof valid must exit 0: ${mkValidProof.rawErr}`);
+
+      // Case F2: Authentic provenance + signed bound proof (no --git-repo-dir, offline) -> PASS (BOUND_PROOF)
+      const resF2 = runCliStage([
+        'verify-ancestry',
+        '--policy', polFwd,
+        '--app-dir', appDir,
+        '--release-id', 'rel-f',
+        '--target-commit', forwardDescendant,
+        '--proof-file', validProofPath,
+        '--env-file', envFilePath,
+        '--no-github-compare',
+      ]);
+      assert.equal(resF2.status, 0, `Case F2 forward descendant via signed bound proof must exit 0: ${resF2.rawErr}`);
+      assert.equal(resF2.parsed?.ok, true);
+      assert.equal(resF2.parsed?.relation, 'FORWARD_DESCENDANT');
+      assert.equal(resF2.parsed?.method, 'BOUND_PROOF');
+
+      // Case C1: Tampered HMAC signature -> INVALID_ANCESTRY_PROOF
+      const tamperedProofObj = JSON.parse(fs.readFileSync(validProofPath, 'utf8'));
+      tamperedProofObj.hmacSignature = '0'.repeat(64);
+      const tamperedProofPath = path.join(tmpV108Dir, 'tampered-proof.json');
+      fs.writeFileSync(tamperedProofPath, JSON.stringify(tamperedProofObj, null, 2) + '\n', 'utf8');
+      const resC1 = runCliStage([
+        'verify-ancestry',
+        '--policy', polFwd,
+        '--app-dir', appDir,
+        '--release-id', 'rel-f',
+        '--target-commit', forwardDescendant,
+        '--proof-file', tamperedProofPath,
+        '--env-file', envFilePath,
+        '--no-github-compare',
+      ]);
+      assert.equal(resC1.status, 1, 'Case C1 tampered HMAC proof must exit 1');
+      assert.equal(resC1.parsed?.errorCode, 'INVALID_ANCESTRY_PROOF');
+
+      // Case C2: Valid HMAC proof signed for wrong commit pair (commonAncestor -> activeInstalled) -> INVALID_ANCESTRY_PROOF
+      const wrongBindProofPath = path.join(tmpV108Dir, 'wrong-bind-proof.json');
+      const mkWrongBind = runCliStage([
+        'create-ancestry-proof',
+        '--policy', polFwd,
+        '--installed-commit', commonAncestor,
+        '--target-commit', activeInstalled,
+        '--git-repo-dir', gitDir,
+        '--env-file', envFilePath,
+        '--out', wrongBindProofPath,
+        '--no-github-compare',
+      ]);
+      assert.equal(mkWrongBind.status, 0, `create-ancestry-proof wrong-bind must exit 0: ${mkWrongBind.rawErr}`);
+      const resC2 = runCliStage([
+        'verify-ancestry',
+        '--policy', polFwd,
+        '--app-dir', appDir,
+        '--release-id', 'rel-f',
+        '--target-commit', forwardDescendant,
+        '--proof-file', wrongBindProofPath,
+        '--env-file', envFilePath,
+        '--no-github-compare',
+      ]);
+      assert.equal(resC2.status, 1, 'Case C2 wrong commit binding proof must exit 1');
+      assert.equal(resC2.parsed?.errorCode, 'INVALID_ANCESTRY_PROOF');
+
+      // Case D: Authentic provenance + genuine diverged branch commit -> HISTORY_DIVERGED
+      const polDiverged = writePolicyFile('pol-diverged.json', 'rel-d', divergedCommit, 'valid');
+      const resD = runCliStage([
+        'verify-ancestry',
+        '--policy', polDiverged,
+        '--app-dir', appDir,
+        '--release-id', 'rel-d',
+        '--target-commit', divergedCommit,
+        '--git-repo-dir', gitDir,
+        '--no-github-compare',
+      ]);
+      assert.equal(resD.status, 1, 'Case D diverged commit must exit 1');
+      assert.equal(resD.parsed?.errorCode, 'HISTORY_DIVERGED');
+
+      // Case E: Authentic provenance + genuine older ancestor commit -> DOWNGRADE_NOT_ALLOWED
+      const polDowngrade = writePolicyFile('pol-downgrade.json', 'rel-e', commonAncestor, 'valid');
+      const resE = runCliStage([
+        'verify-ancestry',
+        '--policy', polDowngrade,
+        '--app-dir', appDir,
+        '--release-id', 'rel-e',
+        '--target-commit', commonAncestor,
+        '--git-repo-dir', gitDir,
+        '--no-github-compare',
+      ]);
+      assert.equal(resE.status, 1, 'Case E older ancestor commit must exit 1');
+      assert.equal(resE.parsed?.errorCode, 'DOWNGRADE_NOT_ALLOWED');
+
+      // Case G: Authentic provenance + same commit -> NO_UPDATE_AVAILABLE
+      const polSame = writePolicyFile('pol-same.json', 'rel-g', activeInstalled, 'valid');
+      const resG = runCliStage([
+        'verify-ancestry',
+        '--policy', polSame,
+        '--app-dir', appDir,
+        '--release-id', 'rel-g',
+        '--target-commit', activeInstalled,
+        '--git-repo-dir', gitDir,
+        '--no-github-compare',
+      ]);
+      assert.equal(resG.status, 1, 'Case G same commit must exit 1');
+      assert.equal(resG.parsed?.errorCode, 'NO_UPDATE_AVAILABLE');
+    } finally {
+      fs.rmSync(tmpV108Dir, { recursive: true, force: true });
+    }
   });
 });
 

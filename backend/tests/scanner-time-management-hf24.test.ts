@@ -2641,6 +2641,9 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
     const lifecycleLockDefs = extractDefinedFunctions(
       fs.readFileSync(path.join(repoRoot, 'scripts', 'LifecycleLock.ps1'), 'utf8')
     );
+    const gate7nFixtureHelperDefs = extractDefinedFunctions(
+      fs.readFileSync(path.join(repoRoot, 'scripts', 'Gate7nFixtureHelper.ps1'), 'utf8')
+    );
 
     // HF2433-01: Every *-SamAtt* and *-AtomicLifecycleLock symbol referenced in any PS1 resolves in the script or its dot-sourced modules
     const unresolved: Array<{ file: string; fn: string }> = [];
@@ -2658,6 +2661,9 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
       }
       if (content.includes('LifecycleLock.ps1')) {
         for (const fn of lifecycleLockDefs) visible.add(fn);
+      }
+      if (content.includes('Gate7nFixtureHelper.ps1')) {
+        for (const fn of gate7nFixtureHelperDefs) visible.add(fn);
       }
       const callRe = /\b([A-Za-z]+-(?:SamAtt[A-Za-z0-9]+|AtomicLifecycleLock))\b/g;
       let match: RegExpExecArray | null;
@@ -2935,6 +2941,7 @@ test('HOTFIX #24, #24.1, #24.2, #24.3 & #24.3.1 FINAL — Scanner Time Managemen
       path.join('scripts', 'RootResolver.ps1'),
       path.join('scripts', 'ReleaseIdentity.ps1'),
       path.join('scripts', 'LifecycleLock.ps1'),
+      path.join('scripts', 'Gate7nFixtureHelper.ps1'),
     ]);
     for (const dir of psDirs) {
       if (!fs.existsSync(dir)) continue;

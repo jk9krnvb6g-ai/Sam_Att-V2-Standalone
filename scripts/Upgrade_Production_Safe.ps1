@@ -40,6 +40,8 @@ param(
     [AllowEmptyString()][string]$TargetCommit = "",
     [AllowEmptyString()][string]$NodeExecutablePath = "",
     [AllowEmptyString()][string]$AncestryProofPath = "",
+    [AllowEmptyString()][string]$GitRepoDir = "",
+    [switch]$NoGitHubCompare,
     [AllowEmptyString()][string]$LogFilePath = "",
     [switch]$ApproveSchemaMigration,
     [string[]]$ApprovedMigrations = @("008_department_shift_submissions.sql"),
@@ -1040,29 +1042,55 @@ function Invoke-SamAttReadOnlyLifecycleLockCheck {
             detail    = "No active lifecycle.lock present (read-only check)."
         }
     }
-    $meta = $null
+    $metaData = $null
     if ($null -ne (Get-Command -Name "Read-LifecycleLockMetadataSafe" -CommandType Function -ErrorAction SilentlyContinue)) {
-        $meta = Read-LifecycleLockMetadataSafe -LockFilePath $LockPath
+        $lockRead = Read-LifecycleLockMetadataSafe -LockFilePath $LockPath
+        if ($null -ne $lockRead -and [string]$lockRead.status -eq "VALID" -and $null -ne $lockRead.data) {
+            $metaData = $lockRead.data
+        }
     } else {
         try {
-            $meta = Read-SamAttJsonFileNoBom -Path $LockPath
+            $metaData = Read-SamAttJsonFileNoBom -Path $LockPath
         } catch {}
     }
-    if ($null -eq $meta) {
+    if ($null -eq $metaData) {
         return [ordered]@{
             ok        = $false
             status    = "UNREADABLE_LOCK"
             lockPath  = $LockPath
             lockFound = $true
-            detail    = "Existing lifecycle.lock could not be parsed cleanly (read-only check; not modified)."
+            detail    = "LIFECYCLE_LOCK_UNREADABLE: Existing lifecycle.lock could not be parsed cleanly (read-only check; not modified)."
         }
+    }
+    $lockOwnerPid = 0
+    if ($null -ne $metaData.PSObject.Properties["pid"] -and $null -ne $metaData.pid) {
+        $lockOwnerPid = [int]$metaData.pid
+    } elseif ($null -ne $metaData.PSObject.Properties["ownerPid"] -and $null -ne $metaData.ownerPid) {
+        $lockOwnerPid = [int]$metaData.ownerPid
+    }
+    if ($lockOwnerPid -le 0) {
+        return [ordered]@{
+            ok        = $false
+            status    = "UNREADABLE_LOCK"
+            lockPath  = $LockPath
+            lockFound = $true
+            detail    = "LIFECYCLE_LOCK_UNREADABLE: Existing lifecycle.lock is missing a valid owner PID (read-only check; not modified)."
+        }
+    }
+    $lockOwnerStart = ""
+    if ($null -ne $metaData.PSObject.Properties["ownerStartTimeUtc"] -and $null -ne $metaData.ownerStartTimeUtc) {
+        $lockOwnerStart = [string]$metaData.ownerStartTimeUtc
+    }
+    $lockOperation = ""
+    if ($null -ne $metaData.PSObject.Properties["operation"] -and $null -ne $metaData.operation) {
+        $lockOperation = [string]$metaData.operation
     }
     $ownerAlive = $false
     if ($null -ne (Get-Command -Name "Test-LockOwnerProcessAlive" -CommandType Function -ErrorAction SilentlyContinue)) {
-        $ownerAlive = Test-LockOwnerProcessAlive -OwnerPid ([int]$meta.ownerPid) -RecordedStartTimeUtc ([string]$meta.ownerStartTimeUtc)
+        $ownerAlive = Test-LockOwnerProcessAlive -OwnerPid $lockOwnerPid -RecordedStartTimeUtc $lockOwnerStart
     } else {
         try {
-            $pObj = Get-Process -Id ([int]$meta.ownerPid) -ErrorAction SilentlyContinue
+            $pObj = Get-Process -Id $lockOwnerPid -ErrorAction SilentlyContinue
             $ownerAlive = ($null -ne $pObj)
         } catch {
             $ownerAlive = $false
@@ -1074,9 +1102,9 @@ function Invoke-SamAttReadOnlyLifecycleLockCheck {
             status    = "LOCKED_BY_ACTIVE_PROCESS"
             lockPath  = $LockPath
             lockFound = $true
-            ownerPid  = [int]$meta.ownerPid
-            operation = [string]$meta.operation
-            detail    = ("Active lifecycle lock held by PID {0} (Operation={1})." -f $meta.ownerPid, $meta.operation)
+            ownerPid  = $lockOwnerPid
+            operation = $lockOperation
+            detail    = ("LIFECYCLE_LOCK_ACTIVE: Active lifecycle lock held by PID {0} (Operation={1})." -f $lockOwnerPid, $lockOperation)
         }
     }
     return [ordered]@{
@@ -1084,8 +1112,8 @@ function Invoke-SamAttReadOnlyLifecycleLockCheck {
         status    = "STALE_LOCK_DETECTED_RECLAIMABLE"
         lockPath  = $LockPath
         lockFound = $true
-        ownerPid  = [int]$meta.ownerPid
-        operation = [string]$meta.operation
+        ownerPid  = $lockOwnerPid
+        operation = $lockOperation
         detail    = "Stale lifecycle.lock detected (owner PID not alive); left untouched during read-only check."
     }
 }
@@ -1150,6 +1178,13 @@ function Invoke-SamAttVerifyAllPreconditions {
         if ($null -eq $approvedEntry) {
             throw "RELEASE_NOT_APPROVED: ReleaseId '$ApprovedReleaseId' is not present in approved-releases.json."
         }
+        $entryProv = ""
+        if ($null -ne $approvedEntry.PSObject.Properties["provenance"] -and $null -ne $approvedEntry.provenance) {
+            $entryProv = ([string]$approvedEntry.provenance).Trim()
+        }
+        if ($entryProv.Length -lt 3) {
+            throw "INVALID_RELEASE_PROVENANCE: Approved release '$ApprovedReleaseId' is missing valid provenance in approved-releases.json."
+        }
         $ctx.approvedEntry = $approvedEntry
         $checks.approvedReleasePolicy = [ordered]@{
             ok                = $true
@@ -1157,7 +1192,8 @@ function Invoke-SamAttVerifyAllPreconditions {
             policyPath        = $ApprovedReleasesPath
             autoUpdate        = $false
             approvedReleaseId = $ApprovedReleaseId.Trim()
-            detail            = "Approved release policy valid and autoUpdate=false."
+            provenance        = $entryProv
+            detail            = "Approved release policy valid, provenance present, and autoUpdate=false."
         }
     } catch {
         $checks.approvedReleasePolicy = [ordered]@{ ok = $false; status = "FAIL"; detail = $_.Exception.Message }
@@ -1176,12 +1212,15 @@ function Invoke-SamAttVerifyAllPreconditions {
             $ctx.expectedCommit = $expCommit
 
             $ancestryDetail = "No existing installed release-manifest.json; initial/fresh baseline."
+            $ancestryRelation = "INITIAL_INSTALL"
+            $ancestryMethod = "INITIAL_INSTALL"
             $installedManifestPath = Join-Path $AppDir "release-manifest.json"
             if (Test-Path -LiteralPath $installedManifestPath -PathType Leaf) {
                 $toolkitParentDir = Split-Path -Parent $scriptsDir
+                $ancCmd = Get-Command -Name "Invoke-SamAttForwardAncestryCheck" -CommandType Function -ErrorAction SilentlyContinue
                 if (
                     ($null -ne (Get-Command -Name "Resolve-SamAttTrustedVerifierRuntime" -CommandType Function -ErrorAction SilentlyContinue)) -and
-                    ($null -ne (Get-Command -Name "Invoke-SamAttForwardAncestryCheck" -CommandType Function -ErrorAction SilentlyContinue))
+                    ($null -ne $ancCmd)
                 ) {
                     $hostVerifier = Resolve-SamAttTrustedVerifierRuntime -SamAttRoot $SamAttRoot -DeploymentsDir $DeploymentsDir -ToolkitRoot $toolkitParentDir -PreferWorkerFirst
                     if ($null -eq $hostVerifier) {
@@ -1191,27 +1230,39 @@ function Invoke-SamAttVerifyAllPreconditions {
                     if ([string]::IsNullOrWhiteSpace($hostNodeExe)) {
                         throw "ORDERING_UNPROVABLE: Existing App\release-manifest.json found, but no verified Node.js runtime is available to prove forward-only commit ancestry."
                     }
-                    $ancRes = Invoke-SamAttForwardAncestryCheck `
-                        -NodeExe $hostNodeExe `
-                        -VerifierRuntime $hostVerifier `
-                        -ApprovedReleasesPath $ApprovedReleasesPath `
-                        -AppDir $AppDir `
-                        -TargetCommit $expCommit `
-                        -ApprovedReleaseId $ApprovedReleaseId `
-                        -EnvFilePath $EnvFile `
-                        -ProofFilePath $AncestryProofPath `
-                        -LogFilePath $(if ($IsDryRun) { "" } else { $LogFilePath })
-                    $ancestryDetail = ("Forward-only ancestry verified via installed verifier ({0})." -f $ancRes.relation)
+                    $ancInvokeParams = @{
+                        NodeExe              = $hostNodeExe
+                        VerifierRuntime      = $hostVerifier
+                        ApprovedReleasesPath = $ApprovedReleasesPath
+                        AppDir               = $AppDir
+                        TargetCommit         = $expCommit
+                        ApprovedReleaseId    = $ApprovedReleaseId
+                        EnvFilePath          = $EnvFile
+                        ProofFilePath        = $AncestryProofPath
+                        LogFilePath          = $(if ($IsDryRun) { "" } else { $LogFilePath })
+                    }
+                    if ($ancCmd.Parameters.ContainsKey("GitRepoDir") -and (-not [string]::IsNullOrWhiteSpace($GitRepoDir))) {
+                        $ancInvokeParams["GitRepoDir"] = $GitRepoDir
+                    }
+                    if ($ancCmd.Parameters.ContainsKey("NoGitHubCompare") -and $NoGitHubCompare) {
+                        $ancInvokeParams["NoGitHubCompare"] = $true
+                    }
+                    $ancRes = Invoke-SamAttForwardAncestryCheck @ancInvokeParams
+                    $ancestryRelation = [string]$ancRes.relation
+                    $ancestryMethod = [string]$ancRes.method
+                    $ancestryDetail = ("Forward-only ancestry verified via installed verifier ({0}, method={1})." -f $ancestryRelation, $ancestryMethod)
                 } else {
                     throw "ORDERING_UNPROVABLE: Existing App\release-manifest.json found, but forward-only ancestry verification functions are unavailable."
                 }
             }
             $checks.releaseIdAndCommitSha = [ordered]@{
-                ok        = $true
-                status    = "PASS"
-                releaseId = $ApprovedReleaseId.Trim()
-                commitSha = $expCommit
-                detail    = $ancestryDetail
+                ok               = $true
+                status           = "PASS"
+                releaseId        = $ApprovedReleaseId.Trim()
+                commitSha        = $expCommit
+                ancestryRelation = $ancestryRelation
+                ancestryMethod   = $ancestryMethod
+                detail           = $ancestryDetail
             }
         } catch {
             $checks.releaseIdAndCommitSha = [ordered]@{ ok = $false; status = "FAIL"; detail = $_.Exception.Message }
