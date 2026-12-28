@@ -2103,6 +2103,196 @@ test('SAM-DEV V1.4 Prebuilt & Self-Contained Deployment Compatibility (Scenarios
         );
       }
     });
+
+    await t.test('Scenario 21 (V1.0.11): Staging Result JSON Contract truth table, 10 negative fail-closed cases, and PS producer/consumer parity', () => {
+      type StagingResultContractPayload = {
+        ok?: unknown;
+        stagedReleaseDir?: unknown;
+        stagedAppDir?: unknown;
+        approvedRelease?: unknown;
+        commitSha?: unknown;
+        artifactSha256?: unknown;
+        version?: unknown;
+        builtAsSystem?: unknown;
+        packageMode?: unknown;
+        prebuiltVerified?: unknown;
+        selfContained?: unknown;
+        metadataVerificationMode?: unknown;
+        provenanceVerified?: unknown;
+        scannerManifestVerified?: unknown;
+        logFilePath?: unknown;
+      };
+
+      function validateStagingResultContractTs(
+        payload: unknown,
+        opts: {
+          expectedPackageMode?: string;
+          expectedCommitSha?: string;
+          expectedArtifactSha256?: string;
+          requireProvenanceVerified?: boolean;
+          requireScannerManifestVerified?: boolean;
+        } = {}
+      ): void {
+        if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+          throw new Error('STAGING_CONTRACT_MISSING_FIELD: payload must be JSON object');
+        }
+        const obj = payload as Record<string, unknown>;
+        const required = [
+          'ok',
+          'stagedReleaseDir',
+          'stagedAppDir',
+          'approvedRelease',
+          'commitSha',
+          'artifactSha256',
+          'version',
+          'builtAsSystem',
+          'packageMode',
+          'prebuiltVerified',
+          'selfContained',
+          'metadataVerificationMode',
+          'provenanceVerified',
+          'scannerManifestVerified',
+          'logFilePath',
+        ];
+        const missing = required.filter((k) => !Object.prototype.hasOwnProperty.call(obj, k));
+        if (missing.length > 0) {
+          throw new Error(`STAGING_CONTRACT_MISSING_FIELD: missing ${missing.join(', ')}`);
+        }
+        for (const bp of ['ok', 'builtAsSystem', 'prebuiltVerified', 'selfContained', 'provenanceVerified', 'scannerManifestVerified']) {
+          if (typeof obj[bp] !== 'boolean') {
+            throw new Error(`STAGING_CONTRACT_INVALID_BOOL_TYPE: ${bp}`);
+          }
+        }
+        if (obj.ok !== true || obj.builtAsSystem !== false) {
+          throw new Error('STAGING_CONTRACT_INTEGRITY_FAILED: ok must be true and builtAsSystem must be false');
+        }
+        for (const sp of ['stagedReleaseDir', 'stagedAppDir', 'approvedRelease', 'commitSha', 'artifactSha256', 'version', 'packageMode', 'metadataVerificationMode', 'logFilePath']) {
+          if (typeof obj[sp] !== 'string' || String(obj[sp]).trim() === '') {
+            throw new Error(`STAGING_CONTRACT_MISSING_FIELD: ${sp} must be non-empty string`);
+          }
+        }
+        const mode = String(obj.packageMode);
+        if (!['SOURCE_BUILD', 'VERIFIED_PREBUILT', 'VERIFIED_SELF_CONTAINED'].includes(mode)) {
+          throw new Error(`STAGING_CONTRACT_UNKNOWN_PACKAGE_MODE: ${mode}`);
+        }
+        const metaMode = String(obj.metadataVerificationMode);
+        if (!['MODERN_AUTHORITATIVE', 'LEGACY_COMPATIBILITY_AUTHORIZED'].includes(metaMode)) {
+          throw new Error(`STAGING_CONTRACT_PROVENANCE_FAILED: invalid metadataVerificationMode ${metaMode}`);
+        }
+        if (mode === 'SOURCE_BUILD' && (obj.prebuiltVerified !== false || obj.selfContained !== false)) {
+          throw new Error('STAGING_CONTRACT_CONTRADICTION: SOURCE_BUILD must have prebuiltVerified=false, selfContained=false');
+        }
+        if (mode === 'VERIFIED_PREBUILT' && (obj.prebuiltVerified !== true || obj.selfContained !== false)) {
+          throw new Error('STAGING_CONTRACT_CONTRADICTION: VERIFIED_PREBUILT must have prebuiltVerified=true, selfContained=false');
+        }
+        if (mode === 'VERIFIED_SELF_CONTAINED' && (obj.prebuiltVerified !== true || obj.selfContained !== true)) {
+          throw new Error('STAGING_CONTRACT_CONTRADICTION: VERIFIED_SELF_CONTAINED must have prebuiltVerified=true, selfContained=true');
+        }
+        const cSha = String(obj.commitSha).trim().toLowerCase();
+        const aSha = String(obj.artifactSha256).trim().toLowerCase();
+        if (!/^[a-f0-9]{40}$/.test(cSha) || !/^[a-f0-9]{64}$/.test(aSha)) {
+          throw new Error('STAGING_CONTRACT_INTEGRITY_FAILED: invalid commitSha or artifactSha256');
+        }
+        if (opts.requireProvenanceVerified && obj.provenanceVerified !== true) {
+          throw new Error('STAGING_CONTRACT_PROVENANCE_FAILED: provenanceVerified must be true');
+        }
+        if (opts.requireScannerManifestVerified && obj.scannerManifestVerified !== true) {
+          throw new Error('STAGING_CONTRACT_PROVENANCE_FAILED: scannerManifestVerified must be true');
+        }
+        if (opts.expectedPackageMode && mode !== opts.expectedPackageMode) {
+          throw new Error('STAGING_CONTRACT_STALE_MISMATCH: packageMode mismatch');
+        }
+        if (opts.expectedCommitSha && cSha !== opts.expectedCommitSha.trim().toLowerCase()) {
+          throw new Error('STAGING_CONTRACT_STALE_MISMATCH: commitSha mismatch');
+        }
+        if (opts.expectedArtifactSha256 && aSha !== opts.expectedArtifactSha256.trim().toLowerCase()) {
+          throw new Error('STAGING_CONTRACT_STALE_MISMATCH: artifactSha256 mismatch');
+        }
+      }
+
+      const validCommit = '1111111111111111111111111111111111111111';
+      const validSha256 = 'a'.repeat(64);
+      const makePayload = (overrides: StagingResultContractPayload = {}): Record<string, unknown> => ({
+        ok: true,
+        stagedReleaseDir: 'C:\\Staging\\rel_1',
+        stagedAppDir: 'C:\\Staging\\rel_1\\app',
+        approvedRelease: 'rel-v1011',
+        commitSha: validCommit,
+        artifactSha256: validSha256,
+        version: '2.1.18',
+        builtAsSystem: false,
+        packageMode: 'VERIFIED_SELF_CONTAINED',
+        prebuiltVerified: true,
+        selfContained: true,
+        metadataVerificationMode: 'MODERN_AUTHORITATIVE',
+        provenanceVerified: true,
+        scannerManifestVerified: true,
+        logFilePath: 'C:\\Logs\\stage.log',
+        ...overrides,
+      });
+
+      // 3 positive classification modes
+      assert.doesNotThrow(() =>
+        validateStagingResultContractTs(makePayload({ packageMode: 'SOURCE_BUILD', prebuiltVerified: false, selfContained: false }), {
+          expectedPackageMode: 'SOURCE_BUILD',
+          expectedCommitSha: validCommit,
+          expectedArtifactSha256: validSha256,
+          requireProvenanceVerified: true,
+          requireScannerManifestVerified: true,
+        })
+      );
+      assert.doesNotThrow(() =>
+        validateStagingResultContractTs(makePayload({ packageMode: 'VERIFIED_PREBUILT', prebuiltVerified: true, selfContained: false }), {
+          expectedPackageMode: 'VERIFIED_PREBUILT',
+        })
+      );
+      assert.doesNotThrow(() =>
+        validateStagingResultContractTs(makePayload({ packageMode: 'VERIFIED_SELF_CONTAINED', prebuiltVerified: true, selfContained: true }), {
+          expectedPackageMode: 'VERIFIED_SELF_CONTAINED',
+        })
+      );
+
+      // 10 negative cases
+      const missingPkgMode = makePayload();
+      delete missingPkgMode.packageMode;
+      assert.throws(() => validateStagingResultContractTs(missingPkgMode), /STAGING_CONTRACT_MISSING_FIELD/);
+
+      const missingPb = makePayload();
+      delete missingPb.prebuiltVerified;
+      assert.throws(() => validateStagingResultContractTs(missingPb), /STAGING_CONTRACT_MISSING_FIELD/);
+
+      const missingSc = makePayload();
+      delete missingSc.selfContained;
+      assert.throws(() => validateStagingResultContractTs(missingSc), /STAGING_CONTRACT_MISSING_FIELD/);
+
+      assert.throws(() => validateStagingResultContractTs(makePayload({ prebuiltVerified: null })), /STAGING_CONTRACT_INVALID_BOOL_TYPE/);
+      assert.throws(() => validateStagingResultContractTs(makePayload({ prebuiltVerified: 'true' })), /STAGING_CONTRACT_INVALID_BOOL_TYPE/);
+      assert.throws(
+        () => validateStagingResultContractTs(makePayload({ packageMode: 'VERIFIED_SELF_CONTAINED', prebuiltVerified: true, selfContained: false })),
+        /STAGING_CONTRACT_CONTRADICTION/
+      );
+      assert.throws(
+        () => validateStagingResultContractTs(makePayload({ packageMode: 'UNKNOWN_MODE' })),
+        /STAGING_CONTRACT_UNKNOWN_PACKAGE_MODE/
+      );
+      assert.throws(() => validateStagingResultContractTs(makePayload({ ok: false })), /STAGING_CONTRACT_INTEGRITY_FAILED/);
+      assert.throws(
+        () => validateStagingResultContractTs(makePayload({ provenanceVerified: false }), { requireProvenanceVerified: true }),
+        /STAGING_CONTRACT_PROVENANCE_FAILED/
+      );
+      assert.throws(
+        () => validateStagingResultContractTs(makePayload({ commitSha: '2'.repeat(40) }), { expectedCommitSha: validCommit }),
+        /STAGING_CONTRACT_STALE_MISMATCH/
+      );
+
+      // Static PS producer vs consumer parity across repository
+      const stagePs1 = fs.readFileSync(path.resolve(REPO_ROOT, 'scripts', 'Stage_Build_Sam_Att.ps1'), 'utf8');
+      const livePs1 = fs.readFileSync(path.resolve(REPO_ROOT, 'scripts', 'Test_Live_Lifecycle_CI.ps1'), 'utf8');
+      assert.ok(stagePs1.includes('prebuiltVerified         = [bool]$pkgClassification.IsPrebuilt'));
+      assert.ok(stagePs1.includes('selfContained            = [bool]$pkgClassification.IsSelfContained'));
+      assert.equal(/stageMeta\w*\s*\.\s*isPrebuilt\b/i.test(livePs1), false, 'Test_Live_Lifecycle_CI.ps1 must never read non-existent isPrebuilt on stage result JSON');
+      assert.ok(livePs1.includes('$stageMeta12.prebuiltVerified -is [bool]') && livePs1.includes('Assert-SamAttStagingResultContract'));
+    });
   } finally {
     if (prevPolicyEnv === undefined) {
       delete process.env.SAM_ATT_APPROVED_RELEASES_FILE;

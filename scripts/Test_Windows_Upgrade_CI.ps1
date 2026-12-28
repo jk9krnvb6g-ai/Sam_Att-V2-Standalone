@@ -540,6 +540,7 @@ try {
         Assert-CiAncestryProofUnchanged -StageLabel "AfterStageBuildTest6"
 
         $stageMeta = (Get-Content -LiteralPath $stageResPath -Raw -Encoding UTF8) | ConvertFrom-Json
+        [void](Assert-SamAttStagingResultContract -StageResult $stageMeta -ExpectedCommitSha $targetCommit -ExpectedArtifactSha256 $releaseZipSha -RequireProvenanceVerified -RequireExistingDirectories -Context "WinCiUpgrade-Test6" -FailureCode "WINCI_TEST6_STAGING_CONTRACT_FAILED")
         Assert-Condition ($stageMeta.commitSha -eq $targetCommit) "Staged commitSha mismatch"
         Assert-Condition ($stageMeta.artifactSha256 -eq $releaseZipSha) "Staged artifactSha256 mismatch"
         Assert-Condition ($stageMeta.metadataVerificationMode -eq "MODERN_AUTHORITATIVE" -and $stageMeta.provenanceVerified -eq $true) "Stage 6/7 must verify modern provenance metadata"
@@ -2089,6 +2090,7 @@ try {
             & $stageScriptClean -SamAttRoot $extProdRoot -DeploymentsDir $extDeploy -ApprovedReleasesPath $extPolicyPath -ApprovedReleaseId "rel-ext-ok" -SourceArchivePath $extOkZip -AncestryProofPath $extAncestryProofPath -NodeExecutablePath $nodeInfo.NodeExe -LogFilePath $extStageLog -ResultJsonPath $extStageRes
             Assert-Condition ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $extStageRes)) "Stage_Build_Sam_Att.ps1 WITHOUT -SkipTests must PASS when DeploymentsDir & parent SAM_ATT_ENV_PATH are outside os.tmpdir()"
             $extStageMeta = (Get-Content -LiteralPath $extStageRes -Raw -Encoding UTF8) | ConvertFrom-Json
+            [void](Assert-SamAttStagingResultContract -StageResult $extStageMeta -ExpectedCommitSha $targetCommit -ExpectedArtifactSha256 $extOkZipSha -RequireProvenanceVerified -RequireExistingDirectories -Context "WinCiUpgrade-Test9c" -FailureCode "WINCI_TEST9C_STAGING_CONTRACT_FAILED")
             Assert-SamAttNoForbiddenRepoArtifacts -RootDir ([string]$extStageMeta.stagedAppDir) -FailureCode "FORBIDDEN_CI_ARTIFACT_IN_STAGING"
 
             $extLogText = Get-Content -LiteralPath $extStageLog -Raw -Encoding UTF8

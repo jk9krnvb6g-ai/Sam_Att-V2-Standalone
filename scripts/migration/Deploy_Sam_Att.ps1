@@ -342,6 +342,18 @@ try {
             throw "ISOLATED_STAGING_FAILED: Staging failed before touching Active App or Service (ExitCode=$LASTEXITCODE). See log: $LogFilePath"
         }
         $stageMeta = (Get-Content -LiteralPath $stageResultJson -Raw -Encoding UTF8) | ConvertFrom-Json
+        if ($null -ne (Get-Command -Name "Assert-SamAttStagingResultContract" -CommandType Function -ErrorAction SilentlyContinue)) {
+            [void](Assert-SamAttStagingResultContract `
+                -StageResult $stageMeta `
+                -ExpectedCommitSha $TargetCommit `
+                -RequireExistingDirectories `
+                -Context "Deploy_Sam_Att" `
+                -FailureCode "STAGING_RESULT_CONTRACT_INVALID")
+        } else {
+            if ($null -eq $stageMeta -or (-not ($stageMeta.ok -is [bool])) -or (-not $stageMeta.ok) -or (-not ($stageMeta.prebuiltVerified -is [bool])) -or (-not ($stageMeta.selfContained -is [bool]))) {
+                throw "STAGING_RESULT_CONTRACT_INVALID: Deploy_Sam_Att received invalid staging result contract."
+            }
+        }
         $StagedReleaseDir = [string]$stageMeta.stagedReleaseDir
     }
 

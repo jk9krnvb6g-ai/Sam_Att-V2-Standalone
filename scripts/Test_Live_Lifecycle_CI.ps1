@@ -1132,6 +1132,7 @@ try {
 
     # Run Stage_Build_Sam_Att.ps1 Path B directly against the actual CI-generated self-contained ZIP
     $stageResult12 = Join-Path $live12Root "live12_stage_result.json"
+    $stageLog12    = Join-Path $live12Root "live12_stage_build.log"
     $stageProc12 = Invoke-CiNativeProcessSafe -Executable $ps51Exe -Arguments @(
         "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
         "-File", (Join-Path $extractVerify "scripts\Stage_Build_Sam_Att.ps1"),
@@ -1142,18 +1143,53 @@ try {
         "-TargetCommit", $live12Commit,
         "-SourceArchivePath", $resolvedZip,
         "-NodeExecutablePath", $live12PrivNode,
+        "-LogFilePath", $stageLog12,
         "-ResultJsonPath", $stageResult12
     ) -WorkingDirectory $extractVerify -FailureCode "LIVE12_STAGE_BUILD_FAILED"
     if ($stageProc12.ExitCode -ne 0) {
         Write-Host ("[DIAG] LIVE-12 Stage_Build_Sam_Att.ps1 StdOut:`n" + (Protect-CiDiagnosticOutput -Text $stageProc12.StdOut)) -ForegroundColor Yellow
         Write-Host ("[DIAG] LIVE-12 Stage_Build_Sam_Att.ps1 StdErr:`n" + (Protect-CiDiagnosticOutput -Text $stageProc12.StdErr)) -ForegroundColor Yellow
     }
-    Assert-LiveCondition ($stageProc12.ExitCode -eq 0 -and (Test-Path -LiteralPath $stageResult12 -PathType Leaf)) "LIVE-12: Stage_Build_Sam_Att.ps1 Path B against actual CI self-contained ZIP must succeed"
+    Assert-LiveCondition ($stageProc12.ExitCode -eq 0) "LIVE-12: Stage_Build_Sam_Att.ps1 exited with $($stageProc12.ExitCode) instead of 0"
+    Assert-LiveCondition (Test-Path -LiteralPath $stageResult12 -PathType Leaf) "LIVE-12: Stage_Build_Sam_Att.ps1 did not produce ResultJsonPath '$stageResult12'"
+
     $stageMeta12 = ([System.IO.File]::ReadAllText($stageResult12, $utf8NoBom)) | ConvertFrom-Json
-    Assert-LiveCondition ($stageMeta12.packageMode -eq "VERIFIED_SELF_CONTAINED" -and $stageMeta12.isPrebuilt -eq $true) "LIVE-12: Stage_Build_Sam_Att.ps1 must classify actual CI artifact as VERIFIED_SELF_CONTAINED"
+    $diag12 = Get-SamAttStagingResultDiagnostics -StageResult $stageMeta12 -ExitCode $stageProc12.ExitCode -ResultJsonPath $stageResult12
+    Write-Host ("[DIAG] LIVE-12 Staging Result Contract: {0}" -f $diag12.FormattedSummary) -ForegroundColor DarkCyan
+
+    Assert-LiveCondition ($null -ne $stageMeta12) "LIVE-12: Parsed live12_stage_result.json must not be null"
+    Assert-LiveCondition ($stageMeta12.ok -is [bool] -and $stageMeta12.ok -eq $true) "LIVE-12: Stage_Build_Sam_Att.ps1 result field 'ok' must be [bool] true (got $($diag12.FormattedSummary))"
+    Assert-LiveCondition ($stageMeta12.builtAsSystem -is [bool] -and $stageMeta12.builtAsSystem -eq $false) "LIVE-12: Stage_Build_Sam_Att.ps1 result field 'builtAsSystem' must be [bool] false (got $($diag12.FormattedSummary))"
+    Assert-LiveCondition ($stageMeta12.packageMode -ceq "VERIFIED_SELF_CONTAINED") "LIVE-12: Stage_Build_Sam_Att.ps1 result field 'packageMode' must equal 'VERIFIED_SELF_CONTAINED' (got '$($diag12.PackageMode)')"
+    Assert-LiveCondition ($stageMeta12.prebuiltVerified -is [bool] -and $stageMeta12.prebuiltVerified -eq $true) "LIVE-12: Stage_Build_Sam_Att.ps1 result field 'prebuiltVerified' must be [bool] true (got $($diag12.PrebuiltVerified) [$($diag12.PrebuiltVerifiedType)])"
+    Assert-LiveCondition ($stageMeta12.selfContained -is [bool] -and $stageMeta12.selfContained -eq $true) "LIVE-12: Stage_Build_Sam_Att.ps1 result field 'selfContained' must be [bool] true (got $($diag12.SelfContained) [$($diag12.SelfContainedType)])"
+    Assert-LiveCondition ($stageMeta12.metadataVerificationMode -ceq "MODERN_AUTHORITATIVE") "LIVE-12: Stage_Build_Sam_Att.ps1 result field 'metadataVerificationMode' must equal 'MODERN_AUTHORITATIVE' (got '$($diag12.MetadataVerificationMode)')"
+    Assert-LiveCondition ($stageMeta12.provenanceVerified -is [bool] -and $stageMeta12.provenanceVerified -eq $true) "LIVE-12: Stage_Build_Sam_Att.ps1 result field 'provenanceVerified' must be [bool] true (got $($diag12.ProvenanceVerified))"
+    Assert-LiveCondition ($stageMeta12.scannerManifestVerified -is [bool] -and $stageMeta12.scannerManifestVerified -eq $true) "LIVE-12: Stage_Build_Sam_Att.ps1 result field 'scannerManifestVerified' must be [bool] true (got $($diag12.ScannerManifestVerified))"
+    Assert-LiveCondition (([string]$stageMeta12.commitSha).Trim().ToLowerInvariant() -ceq $live12Commit) "LIVE-12: Stage_Build_Sam_Att.ps1 result field 'commitSha' must equal '$live12Commit' (got '$($diag12.CommitSha)')"
+    Assert-LiveCondition (([string]$stageMeta12.artifactSha256).Trim().ToLowerInvariant() -ceq $resolvedZipSha12) "LIVE-12: Stage_Build_Sam_Att.ps1 result field 'artifactSha256' must equal '$resolvedZipSha12' (got '$($diag12.ArtifactSha256)')"
+    [void](Assert-SamAttStagingResultContract `
+        -StageResult $stageMeta12 `
+        -ExpectedPackageMode "VERIFIED_SELF_CONTAINED" `
+        -ExpectedCommitSha $live12Commit `
+        -ExpectedArtifactSha256 $resolvedZipSha12 `
+        -RequireProvenanceVerified `
+        -RequireScannerManifestVerified `
+        -RequireExistingDirectories `
+        -Context "LIVE-12" `
+        -FailureCode "LIVE12_STAGING_CONTRACT_FAILED")
+
+    Assert-LiveCondition (Test-Path -LiteralPath $stageLog12 -PathType Leaf) "LIVE-12: Expected staging log file at '$stageLog12'"
+    $stageLogText12 = [System.IO.File]::ReadAllText($stageLog12, $utf8NoBom)
+    Assert-LiveCondition ($stageLogText12.Contains("[Stage 3/6] Verified Prebuilt Path B")) "LIVE-12: Path B staging log must confirm Verified Prebuilt Path B execution"
+    Assert-LiveCondition (-not $stageLogText12.Contains("[Stage 4c/6] Running Production Vite Build")) "LIVE-12: Path B staging log must NOT execute source vite build"
+    Assert-LiveCondition (-not $stageLogText12.Contains("npm ci --include=dev")) "LIVE-12: Path B staging log must NOT run source npm ci --include=dev"
+
     $live12PostEnvSha = (Get-FileHash -LiteralPath $live12EnvPath -Algorithm SHA256).Hash.ToLowerInvariant()
     Assert-LiveCondition ($live12PostEnvSha -eq $live12PreEnvSha) "LIVE-12: Isolated Path B staging must leave Config\.env byte-for-byte untouched"
-    Write-Host "[PASS] LIVE-12: Controlled Path B isolated staging & real 12-check DryRun (incl. Cases D, E, G) verified against actual CI self-contained ZIP." -ForegroundColor Green
+    $svcBeforeLive13 = Get-Service -Name $TestServiceName -ErrorAction SilentlyContinue
+    Assert-LiveCondition ($null -ne $svcBeforeLive13 -and $svcBeforeLive13.Status -eq [System.ServiceProcess.ServiceControllerStatus]::Running) "LIVE-12: Isolated Path B staging must leave active live WinSW service '$TestServiceName' Running and untouched"
+    Write-Host "[PASS] LIVE-12: Controlled Path B isolated staging, strict Result JSON Contract, & real 12-check DryRun (incl. Cases D, E, G) verified against actual CI self-contained ZIP." -ForegroundColor Green
 
     # -------------------------------------------------------------------------
     # LIVE-13: Full End-to-End Upgrade_Production_Safe.ps1 Lifecycle on Live WinSW Service
@@ -1268,7 +1304,7 @@ try {
     }
     Assert-LiveCondition ($caseB3Proc.ExitCode -eq 0) "LIVE-13 Case B-3: Full live Upgrade_Production_Safe.ps1 (007->008 + WinSW restart + HealthCheck) failed"
     $caseB3Obj = $caseB3Proc.StdOut | ConvertFrom-Json
-    Assert-LiveCondition ($caseB3Obj.ok -eq $true -and $caseB3Obj.packageMode -eq "VERIFIED_SELF_CONTAINED" -and ($caseB3Obj.migrationSummary.executedMigrations -contains "008_department_shift_submissions.sql") -and ($caseB3Obj.migrationSummary.verifiedAppliedVersions -contains "008") -and $caseB3Obj.migrationSummary.databaseBackupRiskStatus -eq "EXPLICITLY_SKIPPED_ACKNOWLEDGED_BY_OPERATOR") "LIVE-13 Case B-3: Migration 008 execution, version 008 verification, and backup-risk acknowledgement must be recorded"
+    Assert-LiveCondition ($caseB3Obj.ok -eq $true -and $caseB3Obj.protectedUntouched -is [bool] -and $caseB3Obj.protectedUntouched -eq $true -and $caseB3Obj.packageMode -ceq "VERIFIED_SELF_CONTAINED" -and ([string]$caseB3Obj.commitSha).Trim().ToLowerInvariant() -ceq $live12Commit -and ([string]$caseB3Obj.artifactSha256).Trim().ToLowerInvariant() -ceq $resolvedZipSha12 -and ($caseB3Obj.migrationSummary.executedMigrations -contains "008_department_shift_submissions.sql") -and ($caseB3Obj.migrationSummary.verifiedAppliedVersions -contains "008") -and $caseB3Obj.migrationSummary.databaseBackupRiskStatus -eq "EXPLICITLY_SKIPPED_ACKNOWLEDGED_BY_OPERATOR") "LIVE-13 Case B-3: Migration 008 execution, version 008 verification, commit/artifact parity, and backup-risk acknowledgement must be recorded"
     Assert-LiveCondition ((Get-FileHash -LiteralPath $livePaths.EnvFilePath -Algorithm SHA256).Hash.ToLowerInvariant() -eq $live13PreEnvSha) "LIVE-13 Case B-3: Config\.env must remain byte-for-byte untouched"
     Assert-LiveCondition ((Get-FileHash -LiteralPath $livePaths.TlsCertPath -Algorithm SHA256).Hash.ToLowerInvariant() -eq $live13PreCertSha) "LIVE-13 Case B-3: Certs\server.crt must remain byte-for-byte untouched"
     Assert-LiveCondition ((Get-FileHash -LiteralPath $livePaths.TlsKeyPath -Algorithm SHA256).Hash.ToLowerInvariant() -eq $live13PreKeySha) "LIVE-13 Case B-3: Certs\server.key must remain byte-for-byte untouched"
@@ -1306,7 +1342,15 @@ try {
     ) + $live13AncestryArgs) -WorkingDirectory $extractVerify -FailureCode "LIVE13_CASEA_EXEC"
     Assert-LiveCondition ($caseAProc.ExitCode -eq 0) "LIVE-13 Case A: Live Upgrade_Production_Safe.ps1 when DB is already at schema 008 must succeed"
     $caseAObj = $caseAProc.StdOut | ConvertFrom-Json
-    Assert-LiveCondition ($caseAObj.ok -eq $true -and @($caseAObj.migrationSummary.executedMigrations).Count -eq 0 -and $caseAObj.migrationSummary.skippedReason -eq "ALREADY_APPLIED_AT_SCHEMA_008") "LIVE-13 Case A: Schema 008 already applied must skip DDL cleanly and pass full Path B + ActivateOnly + HealthCheck"
+    Assert-LiveCondition ($caseAObj.ok -eq $true -and $caseAObj.protectedUntouched -is [bool] -and $caseAObj.protectedUntouched -eq $true -and $caseAObj.packageMode -ceq "VERIFIED_SELF_CONTAINED" -and ([string]$caseAObj.commitSha).Trim().ToLowerInvariant() -ceq $live12Commit -and ([string]$caseAObj.artifactSha256).Trim().ToLowerInvariant() -ceq $resolvedZipSha12 -and @($caseAObj.migrationSummary.executedMigrations).Count -eq 0 -and $caseAObj.migrationSummary.skippedReason -eq "ALREADY_APPLIED_AT_SCHEMA_008") "LIVE-13 Case A: Schema 008 already applied must skip DDL cleanly, confirm VERIFIED_SELF_CONTAINED commit/artifact parity, and pass full Path B + ActivateOnly + HealthCheck"
+    Assert-LiveCondition ((Get-FileHash -LiteralPath $livePaths.EnvFilePath -Algorithm SHA256).Hash.ToLowerInvariant() -eq $live13PreEnvSha) "LIVE-13 Case A: Config\.env must remain byte-for-byte untouched"
+    Assert-LiveCondition ((Get-FileHash -LiteralPath $livePaths.TlsCertPath -Algorithm SHA256).Hash.ToLowerInvariant() -eq $live13PreCertSha) "LIVE-13 Case A: Certs\server.crt must remain byte-for-byte untouched"
+    Assert-LiveCondition ((Get-FileHash -LiteralPath $livePaths.TlsKeyPath -Algorithm SHA256).Hash.ToLowerInvariant() -eq $live13PreKeySha) "LIVE-13 Case A: Certs\server.key must remain byte-for-byte untouched"
+    $live13FinalSvc = Get-Service -Name $TestServiceName -ErrorAction SilentlyContinue
+    Assert-LiveCondition ($null -ne $live13FinalSvc -and $live13FinalSvc.Status -eq [System.ServiceProcess.ServiceControllerStatus]::Running) "LIVE-13 Case A: Live WinSW service '$TestServiceName' must remain Running after upgrade"
+    $live13FinalNode = Join-Path $livePaths.RuntimeNodeDir "node.exe"
+    $live13FinalHealth = Test-SamAttHttpsHealthViaPrivateNode -NodeExecutablePath $live13FinalNode -TlsCertPath $livePaths.TlsCertPath -HttpsPort $TestHttpsPort -TempDir $ciLiveRoot
+    Assert-LiveCondition ($live13FinalHealth.Ready -eq $true -and $live13FinalHealth.StatusCode -eq 200 -and $live13FinalHealth.StatusField -eq "OK") "LIVE-13 Case A: Post-upgrade HTTPS GET /api/Sam_Att/health must return HTTP 200 OK (got HTTP=$($live13FinalHealth.StatusCode) Err=$($live13FinalHealth.Error))"
     Write-Host "[PASS] LIVE-13: Full end-to-end Upgrade_Production_Safe.ps1 (Cases A, B-1/2/3, Worker+Bootstrap hash-verified rollback, WinSW restart & strict HealthCheck) verified under Windows PowerShell 5.1." -ForegroundColor Green
 
     Write-Host "=== ALL SAM-DEV V1.4 LIVE WINDOWS LIFECYCLE & NEGATIVE TESTS PASSED ===" -ForegroundColor Green

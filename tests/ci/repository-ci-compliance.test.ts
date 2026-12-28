@@ -3828,7 +3828,7 @@ jobs:
       '.github/workflows/ci.yml must AST-validate and run targeted 3x Gate 7n acceptance before the full Windows Upgrade Harness'
     );
     assert.ok(
-      ciYaml.indexOf('Targeted Windows PowerShell 5.1 Gate 7n Acceptance (3x Repeat, V1.0.9)') <
+      ciYaml.indexOf('Targeted Windows PowerShell 5.1 Gate 7n Acceptance (3x Repeat)') <
         ciYaml.indexOf('Run Real Windows Production Upgrade Pipeline Regression Harness'),
       '.github/workflows/ci.yml must run Targeted Gate 7n strictly BEFORE full Upgrade Harness without replacing it'
     );
@@ -4000,8 +4000,8 @@ jobs:
       'scripts/Upgrade_Production_Safe.ps1 must enforce INVALID_RELEASE_PROVENANCE in Check 1, harden -GitRepoDir against reparse points, and audit customGitRepoUsed/githubCompareDisabled in Check 2'
     );
     assert.ok(
-      targetedWfSrc.includes('Acceptance (V1.0.9)'),
-      '.github/workflows/gate7n-targeted.yml must label V1.0.9 acceptance step'
+      targetedWfSrc.includes('Run Targeted Windows PowerShell 5.1 Gate 7n Acceptance'),
+      '.github/workflows/gate7n-targeted.yml must label Targeted Windows Gate 7n Acceptance step'
     );
 
     for (const [label, scriptSrc] of [
@@ -4464,6 +4464,112 @@ jobs:
         cliPreSrc.includes('redactSecretsFromText') &&
         cliPreSrc.includes('effectiveEnvironment'),
       'cli-preflight.ts must surface redacted diagnostic and effective environment telemetry'
+    );
+  });
+
+  await t.test('40. Master Hotfix V1.0.11: Staging Result JSON Contract parity, LIVE-12/LIVE-13 hardening & targeted contract acceptance remain enforced', () => {
+    const readPs = (rel: string) => {
+      const full = path.resolve(repoRoot, rel);
+      assert.equal(fs.existsSync(full), true, `Missing required script: ${rel}`);
+      const buf = fs.readFileSync(full);
+      assert.equal(buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf, false, `${rel} must not have UTF-8 BOM`);
+      for (let i = 0; i < buf.length; i++) {
+        assert.ok(buf[i] <= 0x7f, `${rel} must remain 7-bit ASCII (byte 0x${buf[i].toString(16)} at ${i})`);
+      }
+      const text = buf.toString('utf8');
+      if (['scripts/Test_Live_Lifecycle_CI.ps1', 'scripts/migration/Deploy_Sam_Att.ps1', 'scripts/Upgrade_Production_Safe.ps1', 'scripts/Test_Staging_Contract_And_Live_CI.ps1'].includes(rel)) {
+        assert.equal(text.includes('::new('), false, `${rel} must use New-Object instead of ::new(`);
+      }
+      return text;
+    };
+
+    const bootstrapSrc = readPs('scripts/BootstrapRuntime.ps1');
+    const stageBuildSrc = readPs('scripts/Stage_Build_Sam_Att.ps1');
+    const liveCiSrc = readPs('scripts/Test_Live_Lifecycle_CI.ps1');
+    const deploySrc = readPs('scripts/migration/Deploy_Sam_Att.ps1');
+    const upgSafeSrc = readPs('scripts/Upgrade_Production_Safe.ps1');
+    const upgradeCiSrc = readPs('scripts/Test_Windows_Upgrade_CI.ps1');
+    const contractCiSrc = readPs('scripts/Test_Staging_Contract_And_Live_CI.ps1');
+    const ciYaml = fs.readFileSync(path.resolve(repoRoot, '.github/workflows/ci.yml'), 'utf8');
+
+    // Shared validator & diagnostics helpers in BootstrapRuntime.ps1
+    for (const marker of [
+      'function Get-SamAttStagingResultDiagnostics',
+      'function Assert-SamAttStagingResultContract',
+      'STAGING_CONTRACT_MISSING_FIELD',
+      'STAGING_CONTRACT_INVALID_BOOL_TYPE',
+      'STAGING_CONTRACT_UNKNOWN_PACKAGE_MODE',
+      'STAGING_CONTRACT_CONTRADICTION',
+      'STAGING_CONTRACT_INTEGRITY_FAILED',
+      'STAGING_CONTRACT_PROVENANCE_FAILED',
+      'STAGING_CONTRACT_STALE_MISMATCH',
+    ]) {
+      assert.ok(bootstrapSrc.includes(marker), `BootstrapRuntime.ps1 missing V1.0.11 staging contract marker: ${marker}`);
+    }
+
+    // Producer canonical schema preserved
+    for (const prodField of [
+      'packageMode              = $pkgClassification.Mode',
+      'prebuiltVerified         = [bool]$pkgClassification.IsPrebuilt',
+      'selfContained            = [bool]$pkgClassification.IsSelfContained',
+      'metadataVerificationMode = $metadataVerifyResult.Mode',
+      'provenanceVerified       = [bool]$metadataVerifyResult.ProvenanceVerified',
+      'scannerManifestVerified  = [bool]$metadataVerifyResult.ScannerManifestVerified',
+    ]) {
+      assert.ok(stageBuildSrc.includes(prodField), `Stage_Build_Sam_Att.ps1 must preserve canonical result field: ${prodField}`);
+    }
+
+    // Consumer fix in LIVE-12 & hardened consumers across Deploy_Sam_Att / Upgrade_Production_Safe / Test_Windows_Upgrade_CI
+    assert.equal(
+      /stageMeta\w*\s*\.\s*isPrebuilt\b/i.test(liveCiSrc),
+      false,
+      'Test_Live_Lifecycle_CI.ps1 must NEVER reference non-existent .isPrebuilt on staging result JSON'
+    );
+    assert.equal(/stageMeta\w*\s*\.\s*isPrebuilt\b/i.test(deploySrc), false, 'Deploy_Sam_Att.ps1 must not reference .isPrebuilt');
+    assert.equal(/stageMeta\w*\s*\.\s*isPrebuilt\b/i.test(upgSafeSrc), false, 'Upgrade_Production_Safe.ps1 must not reference .isPrebuilt');
+
+    for (const liveMarker of [
+      'Get-SamAttStagingResultDiagnostics',
+      '$stageMeta12.prebuiltVerified -is [bool]',
+      '$stageMeta12.selfContained -is [bool]',
+      'Assert-SamAttStagingResultContract',
+      '[Stage 3/6] Verified Prebuilt Path B',
+      '[Stage 4c/6] Running Production Vite Build',
+      '$caseAObj.packageMode -ceq "VERIFIED_SELF_CONTAINED"',
+    ]) {
+      assert.ok(liveCiSrc.includes(liveMarker), `Test_Live_Lifecycle_CI.ps1 missing LIVE-12/LIVE-13 contract/diagnostic marker: ${liveMarker}`);
+    }
+
+    assert.ok(deploySrc.includes('Assert-SamAttStagingResultContract'), 'Deploy_Sam_Att.ps1 must validate Assert-SamAttStagingResultContract');
+    assert.ok(upgSafeSrc.includes('Assert-SamAttStagingResultContract'), 'Upgrade_Production_Safe.ps1 must validate Assert-SamAttStagingResultContract');
+    assert.ok(
+      upgradeCiSrc.includes('WINCI_TEST6_STAGING_CONTRACT_FAILED') && upgradeCiSrc.includes('WINCI_TEST9C_STAGING_CONTRACT_FAILED'),
+      'Test_Windows_Upgrade_CI.ps1 must validate Assert-SamAttStagingResultContract on Tests 6/7 and 9c'
+    );
+
+    // Targeted contract harness covers 3 positive modes & all 10 negative cases + optional live subset
+    for (const cMarker of [
+      'SC-NEG-01-MissingPackageMode',
+      'SC-NEG-02-MissingPrebuiltVerified',
+      'SC-NEG-03-MissingSelfContained',
+      'SC-NEG-04-NullBooleanField',
+      'SC-NEG-05a-StringBooleanType',
+      'SC-NEG-06a-ContradictionSourceWithPrebuilt',
+      'SC-NEG-07-UnknownPackageMode',
+      'SC-NEG-08a-OkFalse',
+      'SC-NEG-09a-ProvenanceFalse',
+      'SC-NEG-10a-StaleCommitMismatch',
+      '-RunLiveLifecycleSubset',
+    ]) {
+      assert.ok(contractCiSrc.includes(cMarker), `Test_Staging_Contract_And_Live_CI.ps1 missing marker: ${cMarker}`);
+    }
+
+    // CI workflow registers & executes staging contract harness
+    assert.ok(
+      ciYaml.includes('"scripts\\Test_Staging_Contract_And_Live_CI.ps1"') &&
+        ciYaml.includes('Targeted Staging Result JSON Contract Acceptance (V1.0.11)') &&
+        ciYaml.includes('Execute Targeted Staging Result JSON Contract Live Subset (Self-Contained Artifact Path B)'),
+      '.github/workflows/ci.yml must AST-validate and execute Test_Staging_Contract_And_Live_CI.ps1'
     );
   });
 });

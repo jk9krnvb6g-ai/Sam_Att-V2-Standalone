@@ -2139,6 +2139,23 @@ try {
         throw "UPGRADE_STAGING_FAILED: Stage_Build_Sam_Att.ps1 failed (ExitCode=$LASTEXITCODE)."
     }
     $stageMeta = Read-SamAttJsonFileNoBom -Path $stageResultPath
+    if ($null -ne (Get-Command -Name "Assert-SamAttStagingResultContract" -CommandType Function -ErrorAction SilentlyContinue)) {
+        [void](Assert-SamAttStagingResultContract `
+            -StageResult $stageMeta `
+            -ExpectedPackageMode ([string]$pkgClassification.Mode) `
+            -ExpectedCommitSha $TargetCommit `
+            -ExpectedArtifactSha256 $actualZipSha `
+            -RequireExistingDirectories `
+            -Context "Upgrade_Production_Safe" `
+            -FailureCode "STAGING_RESULT_CONTRACT_INVALID")
+    } else {
+        if ($null -eq $stageMeta -or (-not ($stageMeta.ok -is [bool])) -or (-not $stageMeta.ok) -or (-not ($stageMeta.prebuiltVerified -is [bool])) -or (-not ($stageMeta.selfContained -is [bool])) -or ([string]$stageMeta.packageMode -cne [string]$pkgClassification.Mode)) {
+            throw "STAGING_RESULT_CONTRACT_INVALID: Upgrade_Production_Safe staging result did not match expected classification '$($pkgClassification.Mode)'."
+        }
+        if (([string]$stageMeta.commitSha).Trim().ToLowerInvariant() -cne $TargetCommit -or ([string]$stageMeta.artifactSha256).Trim().ToLowerInvariant() -cne $actualZipSha -or [string]::IsNullOrWhiteSpace([string]$stageMeta.stagedReleaseDir)) {
+            throw "STAGING_RESULT_CONTRACT_INVALID: Upgrade_Production_Safe staging result commit/artifact/stagedReleaseDir mismatch."
+        }
+    }
 
     if ($AllowTestFaultInjection -and $FaultInjectStage -eq "BeforeActivation") {
         throw "FAULT_INJECTED_BEFORE_ACTIVATION: Simulated failure after staging before activation."

@@ -1048,6 +1048,288 @@ function Resolve-SamAttPackageDeploymentMode {
     }
 }
 
+function Get-SamAttStagingResultDiagnostics {
+    param(
+        [Parameter(Mandatory = $false)][object]$StageResult = $null,
+        [int]$ExitCode = -1,
+        [string]$ResultJsonPath = ""
+    )
+    if ($null -eq $StageResult) {
+        return [PSCustomObject]@{
+            ExitCode                 = $ExitCode
+            ResultJsonPath           = $ResultJsonPath
+            IsObject                 = $false
+            PropertyNames            = @()
+            PackageMode              = "<null>"
+            PrebuiltVerified         = "<null>"
+            PrebuiltVerifiedType     = "<null>"
+            SelfContained            = "<null>"
+            SelfContainedType        = "<null>"
+            MetadataVerificationMode = "<null>"
+            ProvenanceVerified       = "<null>"
+            ScannerManifestVerified  = "<null>"
+            CommitSha                = "<null>"
+            ArtifactSha256           = "<null>"
+            FormattedSummary         = ("exitCode={0}; resultJson='{1}'; stageResult=<null>" -f $ExitCode, (Protect-SamAttLogText -Text $ResultJsonPath))
+        }
+    }
+
+    $propNames = @()
+    if ($null -ne $StageResult.PSObject) {
+        $propNames = @($StageResult.PSObject.Properties | ForEach-Object { [string]$_.Name })
+    }
+
+    $getVal = {
+        param([string]$Name)
+        if ($null -ne $StageResult.PSObject -and $null -ne $StageResult.PSObject.Properties[$Name]) {
+            return $StageResult.PSObject.Properties[$Name].Value
+        }
+        return $null
+    }
+    $fmtVal = {
+        param([object]$Val, [string]$PropName)
+        if ($null -eq $StageResult.PSObject -or $null -eq $StageResult.PSObject.Properties[$PropName]) {
+            return "<missing>"
+        }
+        if ($null -eq $Val) {
+            return "<null>"
+        }
+        return (Protect-SamAttLogText -Text ([string]$Val))
+    }
+    $fmtType = {
+        param([object]$Val, [string]$PropName)
+        if ($null -eq $StageResult.PSObject -or $null -eq $StageResult.PSObject.Properties[$PropName]) {
+            return "<missing>"
+        }
+        if ($null -eq $Val) {
+            return "<null>"
+        }
+        return $Val.GetType().FullName
+    }
+
+    $pbVal = & $getVal "prebuiltVerified"
+    $scVal = & $getVal "selfContained"
+    $pvVal = & $getVal "provenanceVerified"
+    $smVal = & $getVal "scannerManifestVerified"
+    $pmStr = & $fmtVal (& $getVal "packageMode") "packageMode"
+    $pbStr = & $fmtVal $pbVal "prebuiltVerified"
+    $pbTyp = & $fmtType $pbVal "prebuiltVerified"
+    $scStr = & $fmtVal $scVal "selfContained"
+    $scTyp = & $fmtType $scVal "selfContained"
+    $mvStr = & $fmtVal (& $getVal "metadataVerificationMode") "metadataVerificationMode"
+    $pvStr = & $fmtVal $pvVal "provenanceVerified"
+    $smStr = & $fmtVal $smVal "scannerManifestVerified"
+    $csStr = & $fmtVal (& $getVal "commitSha") "commitSha"
+    $asStr = & $fmtVal (& $getVal "artifactSha256") "artifactSha256"
+
+    $summary = ("exitCode={0}; packageMode={1}; prebuiltVerified={2}({3}); selfContained={4}({5}); metadataVerificationMode={6}; provenanceVerified={7}; scannerManifestVerified={8}; commitSha={9}; artifactSha256={10}; properties=[{11}]" -f `
+        $ExitCode, $pmStr, $pbStr, $pbTyp, $scStr, $scTyp, $mvStr, $pvStr, $smStr, $csStr, $asStr, ($propNames -join ","))
+
+    return [PSCustomObject]@{
+        ExitCode                 = $ExitCode
+        ResultJsonPath           = $ResultJsonPath
+        IsObject                 = $true
+        PropertyNames            = $propNames
+        PackageMode              = $pmStr
+        PrebuiltVerified         = $pbStr
+        PrebuiltVerifiedType     = $pbTyp
+        SelfContained            = $scStr
+        SelfContainedType        = $scTyp
+        MetadataVerificationMode = $mvStr
+        ProvenanceVerified       = $pvStr
+        ScannerManifestVerified  = $smStr
+        CommitSha                = $csStr
+        ArtifactSha256           = $asStr
+        FormattedSummary         = $summary
+    }
+}
+
+function Assert-SamAttStagingResultContract {
+    param(
+        [Parameter(Mandatory = $false)][object]$StageResult,
+        [string]$ExpectedPackageMode = "",
+        [string]$ExpectedCommitSha = "",
+        [string]$ExpectedArtifactSha256 = "",
+        [switch]$RequireProvenanceVerified,
+        [switch]$RequireScannerManifestVerified,
+        [switch]$RequireExistingDirectories,
+        [string]$Context = "StagingResultConsumer",
+        [string]$FailureCode = "STAGING_RESULT_CONTRACT_INVALID"
+    )
+    if ($null -eq $StageResult) {
+        throw "${FailureCode}: [${Context}] Staging result payload is null (STAGING_CONTRACT_MISSING_FIELD)."
+    }
+    if (-not ($StageResult -is [PSCustomObject]) -and -not ($StageResult -is [System.Collections.IDictionary])) {
+        throw "${FailureCode}: [${Context}] Staging result payload must be a structured JSON object, got '$($StageResult.GetType().FullName)' (STAGING_CONTRACT_INVALID_BOOL_TYPE)."
+    }
+
+    $requiredProps = @(
+        "ok",
+        "stagedReleaseDir",
+        "stagedAppDir",
+        "approvedRelease",
+        "commitSha",
+        "artifactSha256",
+        "version",
+        "builtAsSystem",
+        "packageMode",
+        "prebuiltVerified",
+        "selfContained",
+        "metadataVerificationMode",
+        "provenanceVerified",
+        "scannerManifestVerified",
+        "logFilePath"
+    )
+
+    $missingProps = New-Object System.Collections.Generic.List[string]
+    foreach ($reqProp in $requiredProps) {
+        $hasProp = $false
+        if ($StageResult -is [System.Collections.IDictionary]) {
+            $hasProp = $StageResult.Contains($reqProp)
+        } elseif ($null -ne $StageResult.PSObject) {
+            $hasProp = ($null -ne $StageResult.PSObject.Properties[$reqProp])
+        }
+        if (-not $hasProp) {
+            [void]$missingProps.Add($reqProp)
+        }
+    }
+    if ($missingProps.Count -gt 0) {
+        throw "${FailureCode}: [${Context}] Staging result missing mandatory field(s): $($missingProps -join ', ') (STAGING_CONTRACT_MISSING_FIELD)."
+    }
+
+    $readProp = {
+        param([string]$Name)
+        if ($StageResult -is [System.Collections.IDictionary]) {
+            return $StageResult[$Name]
+        }
+        return $StageResult.PSObject.Properties[$Name].Value
+    }
+
+    $boolProps = @("ok", "builtAsSystem", "prebuiltVerified", "selfContained", "provenanceVerified", "scannerManifestVerified")
+    foreach ($bp in $boolProps) {
+        $bv = & $readProp $bp
+        if ($null -eq $bv) {
+            throw "${FailureCode}: [${Context}] Field '$bp' must be a strict JSON boolean, got <null> (STAGING_CONTRACT_INVALID_BOOL_TYPE)."
+        }
+        if (-not ($bv -is [bool])) {
+            throw "${FailureCode}: [${Context}] Field '$bp' must be [bool], got '$($bv.GetType().FullName)' (value='$(Protect-SamAttLogText -Text ([string]$bv))') (STAGING_CONTRACT_INVALID_BOOL_TYPE)."
+        }
+    }
+
+    $okVal = [bool](& $readProp "ok")
+    $builtAsSystemVal = [bool](& $readProp "builtAsSystem")
+    $prebuiltVal = [bool](& $readProp "prebuiltVerified")
+    $selfContainedVal = [bool](& $readProp "selfContained")
+    $provVal = [bool](& $readProp "provenanceVerified")
+    $scanVal = [bool](& $readProp "scannerManifestVerified")
+
+    if (-not $okVal) {
+        throw "${FailureCode}: [${Context}] Field 'ok' must be true (STAGING_CONTRACT_INTEGRITY_FAILED)."
+    }
+    if ($builtAsSystemVal) {
+        throw "${FailureCode}: [${Context}] Field 'builtAsSystem' must be false (STAGING_CONTRACT_INTEGRITY_FAILED)."
+    }
+
+    $stringProps = @("stagedReleaseDir", "stagedAppDir", "approvedRelease", "commitSha", "artifactSha256", "version", "packageMode", "metadataVerificationMode", "logFilePath")
+    foreach ($sp in $stringProps) {
+        $sv = & $readProp $sp
+        if ($null -eq $sv -or (-not ($sv -is [string]))) {
+            $actualType = if ($null -eq $sv) { "<null>" } else { $sv.GetType().FullName }
+            throw "${FailureCode}: [${Context}] Field '$sp' must be a non-empty string, got '$actualType' (STAGING_CONTRACT_MISSING_FIELD)."
+        }
+        if ([string]::IsNullOrWhiteSpace($sv)) {
+            throw "${FailureCode}: [${Context}] Field '$sp' must not be empty or whitespace (STAGING_CONTRACT_MISSING_FIELD)."
+        }
+    }
+
+    $pkgModeVal = ([string](& $readProp "packageMode")).Trim()
+    if ($pkgModeVal -cnotin @("SOURCE_BUILD", "VERIFIED_PREBUILT", "VERIFIED_SELF_CONTAINED")) {
+        throw "${FailureCode}: [${Context}] Unknown packageMode '$(Protect-SamAttLogText -Text $pkgModeVal)' (STAGING_CONTRACT_UNKNOWN_PACKAGE_MODE)."
+    }
+
+    $metaModeVal = ([string](& $readProp "metadataVerificationMode")).Trim()
+    if ($metaModeVal -cnotin @("MODERN_AUTHORITATIVE", "LEGACY_COMPATIBILITY_AUTHORIZED")) {
+        throw "${FailureCode}: [${Context}] Unknown metadataVerificationMode '$(Protect-SamAttLogText -Text $metaModeVal)' (STAGING_CONTRACT_PROVENANCE_FAILED)."
+    }
+
+    switch ($pkgModeVal) {
+        "SOURCE_BUILD" {
+            if ($prebuiltVal -or $selfContainedVal) {
+                throw "${FailureCode}: [${Context}] Contradictory classification: packageMode=SOURCE_BUILD requires prebuiltVerified=false and selfContained=false (got prebuiltVerified=$prebuiltVal, selfContained=$selfContainedVal) (STAGING_CONTRACT_CONTRADICTION)."
+            }
+        }
+        "VERIFIED_PREBUILT" {
+            if ((-not $prebuiltVal) -or $selfContainedVal) {
+                throw "${FailureCode}: [${Context}] Contradictory classification: packageMode=VERIFIED_PREBUILT requires prebuiltVerified=true and selfContained=false (got prebuiltVerified=$prebuiltVal, selfContained=$selfContainedVal) (STAGING_CONTRACT_CONTRADICTION)."
+            }
+        }
+        "VERIFIED_SELF_CONTAINED" {
+            if ((-not $prebuiltVal) -or (-not $selfContainedVal)) {
+                throw "${FailureCode}: [${Context}] Contradictory classification: packageMode=VERIFIED_SELF_CONTAINED requires prebuiltVerified=true and selfContained=true (got prebuiltVerified=$prebuiltVal, selfContained=$selfContainedVal) (STAGING_CONTRACT_CONTRADICTION)."
+            }
+        }
+    }
+
+    $commitVal = ([string](& $readProp "commitSha")).Trim().ToLowerInvariant()
+    if ($commitVal -notmatch '^[a-f0-9]{40}$') {
+        throw "${FailureCode}: [${Context}] Field 'commitSha' must be 40-hex SHA, got '$(Protect-SamAttLogText -Text $commitVal)' (STAGING_CONTRACT_INTEGRITY_FAILED)."
+    }
+    $artShaVal = ([string](& $readProp "artifactSha256")).Trim().ToLowerInvariant()
+    if ($artShaVal -notmatch '^[a-f0-9]{64}$') {
+        throw "${FailureCode}: [${Context}] Field 'artifactSha256' must be 64-hex SHA-256, got '$(Protect-SamAttLogText -Text $artShaVal)' (STAGING_CONTRACT_INTEGRITY_FAILED)."
+    }
+
+    if ($RequireProvenanceVerified -and (-not $provVal)) {
+        throw "${FailureCode}: [${Context}] Field 'provenanceVerified' must be true (STAGING_CONTRACT_PROVENANCE_FAILED)."
+    }
+    if ($RequireScannerManifestVerified -and (-not $scanVal)) {
+        throw "${FailureCode}: [${Context}] Field 'scannerManifestVerified' must be true (STAGING_CONTRACT_PROVENANCE_FAILED)."
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($ExpectedPackageMode) -and $pkgModeVal -cne $ExpectedPackageMode.Trim()) {
+        throw "${FailureCode}: [${Context}] Expected packageMode '$($ExpectedPackageMode.Trim())', got '$pkgModeVal' (STAGING_CONTRACT_STALE_MISMATCH)."
+    }
+    if (-not [string]::IsNullOrWhiteSpace($ExpectedCommitSha) -and $commitVal -cne $ExpectedCommitSha.Trim().ToLowerInvariant()) {
+        throw "${FailureCode}: [${Context}] Stale/mismatched commitSha '$commitVal' != expected '$($ExpectedCommitSha.Trim().ToLowerInvariant())' (STAGING_CONTRACT_STALE_MISMATCH)."
+    }
+    if (-not [string]::IsNullOrWhiteSpace($ExpectedArtifactSha256) -and $artShaVal -cne $ExpectedArtifactSha256.Trim().ToLowerInvariant()) {
+        throw "${FailureCode}: [${Context}] Stale/mismatched artifactSha256 '$artShaVal' != expected '$($ExpectedArtifactSha256.Trim().ToLowerInvariant())' (STAGING_CONTRACT_STALE_MISMATCH)."
+    }
+
+    $stagedRelDirVal = [string](& $readProp "stagedReleaseDir")
+    $stagedAppDirVal = [string](& $readProp "stagedAppDir")
+    if ($RequireExistingDirectories) {
+        if (-not (Test-Path -LiteralPath $stagedRelDirVal -PathType Container)) {
+            throw "${FailureCode}: [${Context}] stagedReleaseDir '$stagedRelDirVal' does not exist (STAGING_CONTRACT_STALE_MISMATCH)."
+        }
+        if (-not (Test-Path -LiteralPath $stagedAppDirVal -PathType Container)) {
+            throw "${FailureCode}: [${Context}] stagedAppDir '$stagedAppDirVal' does not exist (STAGING_CONTRACT_STALE_MISMATCH)."
+        }
+        $canonRel = [System.IO.Path]::GetFullPath($stagedRelDirVal).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+        $canonApp = [System.IO.Path]::GetFullPath($stagedAppDirVal)
+        if (-not $canonApp.StartsWith($canonRel, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "${FailureCode}: [${Context}] stagedAppDir '$canonApp' escapes stagedReleaseDir '$canonRel' (STAGING_CONTRACT_INTEGRITY_FAILED)."
+        }
+    }
+
+    return [PSCustomObject]@{
+        Ok                       = $true
+        Context                  = $Context
+        PackageMode              = $pkgModeVal
+        PrebuiltVerified         = $prebuiltVal
+        SelfContained            = $selfContainedVal
+        MetadataVerificationMode = $metaModeVal
+        ProvenanceVerified       = $provVal
+        ScannerManifestVerified  = $scanVal
+        CommitSha                = $commitVal
+        ArtifactSha256           = $artShaVal
+        ApprovedRelease          = ([string](& $readProp "approvedRelease")).Trim()
+        StagedReleaseDir         = $stagedRelDirVal
+        StagedAppDir             = $stagedAppDirVal
+    }
+}
+
+
 function Test-SamAttPrebuiltBootSmoke {
     param(
         [Parameter(Mandatory = $true)][string]$NodeExe,

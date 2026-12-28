@@ -898,7 +898,7 @@ jobs:
             throw "Repository CI compliance test suite (npm run test:ci) failed with exit code $LASTEXITCODE"
           }
 
-      - name: Targeted Windows PowerShell 5.1 Gate 7n Acceptance (3x Repeat, V1.0.9)
+      - name: Targeted Windows PowerShell 5.1 Gate 7n Acceptance (3x Repeat)
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
@@ -910,6 +910,15 @@ jobs:
           & .\scripts\Test_Gate7n_Targeted_CI.ps1 -WorkspaceRoot $PWD.Path -NodeExecutablePath $ciNodeExe -ExpectedNodeVersion "v26.13.1" -Iterations 3
           if ($LASTEXITCODE -ne 0) {
             throw "GATE7N_TARGETED_CI_FAILED: scripts\Test_Gate7n_Targeted_CI.ps1 failed with exit code $LASTEXITCODE"
+          }
+
+      - name: Targeted Staging Result JSON Contract Acceptance (V1.0.11)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          & .\scripts\Test_Staging_Contract_And_Live_CI.ps1 -WorkspaceRoot $PWD.Path -Iterations 2
+          if ($LASTEXITCODE -ne 0) {
+            throw "STAGING_CONTRACT_TARGETED_CI_FAILED: scripts\Test_Staging_Contract_And_Live_CI.ps1 failed with exit code $LASTEXITCODE"
           }
 
       - name: Validate Windows PowerShell 5.1 AST Parsing, Atomic Lifecycle Lock Concurrency, Stale Recovery, Fail-Closed Corrupt Guard, DryRun, HealthCheck & Backup/Rollback Integrity
@@ -948,6 +957,7 @@ jobs:
             "scripts\Master_Migrate_SamAtt.ps1",
             "scripts\Build_SamDev_V14_Package_CI.ps1",
             "scripts\Test_Live_Lifecycle_CI.ps1",
+            "scripts\Test_Staging_Contract_And_Live_CI.ps1",
             "scripts\Test_Sandbox_Contract_Precheck_CI.ps1",
             "scripts\Gate7nFixtureHelper.ps1",
             "scripts\Test_Gate7n_Targeted_CI.ps1",
@@ -1910,6 +1920,19 @@ jobs:
           & .\scripts\Build_SamDev_V14_Package_CI.ps1 -WorkspaceRoot $PWD.Path -RunnerTempDir $env:SAM_ATT_GHA_RUNNER_TEMP -CommitSha $env:SAM_ATT_GHA_COMMIT_SHA
           if ($LASTEXITCODE -ne 0) {
             throw "Build_SamDev_V14_Package_CI.ps1 failed with exit code $LASTEXITCODE"
+          }
+          exit 0
+
+      - name: Execute Targeted Staging Result JSON Contract Live Subset (Self-Contained Artifact Path B)
+        shell: powershell
+        env:
+          SAM_ATT_GHA_RUNNER_TEMP: ${{ runner.temp }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $selfContainedZip = Join-Path $env:SAM_ATT_GHA_RUNNER_TEMP "sam_att_ci_release_bundle\sam-att-v2-standalone-samdev-v1.4-windows-selfcontained.zip"
+          & .\scripts\Test_Staging_Contract_And_Live_CI.ps1 -WorkspaceRoot $PWD.Path -RunnerTempDir $env:SAM_ATT_GHA_RUNNER_TEMP -SelfContainedZipPath $selfContainedZip -RunLiveLifecycleSubset
+          if ($LASTEXITCODE -ne 0) {
+            throw "Test_Staging_Contract_And_Live_CI.ps1 live subset failed with exit code $LASTEXITCODE"
           }
           exit 0
 
