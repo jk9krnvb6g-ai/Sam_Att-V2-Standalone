@@ -4353,7 +4353,122 @@ jobs:
       fs.rmSync(tmpV108Dir, { recursive: true, force: true });
     }
   });
+
+  await t.test('39. Master Hotfix V1.0.10: full harness child-process env isolation, shared Gate 7n DB fixture & sanitized diagnostics remain enforced', () => {
+    const bootPath = path.join(repoRoot, 'scripts', 'BootstrapRuntime.ps1');
+    const helperPath = path.join(repoRoot, 'scripts', 'Gate7nFixtureHelper.ps1');
+    const targetedPath = path.join(repoRoot, 'scripts', 'Test_Gate7n_Targeted_CI.ps1');
+    const fullPath = path.join(repoRoot, 'scripts', 'Test_Windows_Upgrade_CI.ps1');
+    const upgSafePath = path.join(repoRoot, 'scripts', 'Upgrade_Production_Safe.ps1');
+    const cliMigratePath = path.join(repoRoot, 'backend', 'src', 'database', 'cli-migrate.ts');
+    const cliPreflightPath = path.join(repoRoot, 'backend', 'src', 'database', 'cli-preflight.ts');
+
+    for (const psPath of [bootPath, helperPath, targetedPath, fullPath, upgSafePath]) {
+      const buf = fs.readFileSync(psPath);
+      const src = buf.toString('utf8');
+      assert.ok(
+        !(buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf),
+        `${path.relative(repoRoot, psPath)} must remain UTF-8 without BOM`
+      );
+      for (let i = 0; i < buf.length; i++) {
+        assert.ok(
+          buf[i] <= 0x7f,
+          `${path.relative(repoRoot, psPath)} must remain strict 7-bit ASCII (byte 0x${buf[i].toString(16)} at offset ${i})`
+        );
+      }
+      assert.equal(src.includes('\uFEFF'), false, `${path.relative(repoRoot, psPath)} must not contain BOM`);
+    }
+    for (const strictPsPath of [helperPath, targetedPath]) {
+      const strictSrc = fs.readFileSync(strictPsPath, 'utf8');
+      assert.equal(strictSrc.includes('::new('), false, `${path.relative(repoRoot, strictPsPath)} must not use ::new( syntax`);
+    }
+
+    const bootSrc = fs.readFileSync(bootPath, 'utf8');
+    const helperSrc = fs.readFileSync(helperPath, 'utf8');
+    const targetedSrc = fs.readFileSync(targetedPath, 'utf8');
+    const fullSrc = fs.readFileSync(fullPath, 'utf8');
+    const upgSafeSrc = fs.readFileSync(upgSafePath, 'utf8');
+    const cliMigSrc = fs.readFileSync(cliMigratePath, 'utf8');
+    const cliPreSrc = fs.readFileSync(cliPreflightPath, 'utf8');
+
+    // BootstrapRuntime child-process env isolation
+    assert.ok(
+      bootSrc.includes('[hashtable]$EnvironmentOverrides = $null') &&
+        bootSrc.includes('[string[]]$ClearEnvironmentVariables = @()') &&
+        bootSrc.includes('[switch]$IsolateSamAttEnvironment') &&
+        bootSrc.includes('$psi.EnvironmentVariables.Remove('),
+      'BootstrapRuntime.ps1 Invoke-SamAttNativeCommand must support case-insensitive child-process env isolation'
+    );
+
+    // Upgrade_Production_Safe case-insensitive env scrubbing including SAM_ATT_DATA_MODE
+    assert.ok(
+      upgSafeSrc.includes('"SAM_ATT_DATA_MODE"') &&
+        upgSafeSrc.includes('StringComparison]::OrdinalIgnoreCase'),
+      'Upgrade_Production_Safe.ps1 Invoke-SamAttNodeCliWithEnv must scrub conflicting env vars case-insensitively'
+    );
+
+    // Shared Gate7nFixtureHelper isolated DB seeding + post-seed verification + sanitized env diagnostics
+    assert.ok(
+      helperSrc.includes('function Get-SamAttGate7nSanitizedEnvDiagnostics') &&
+        helperSrc.includes('function Write-SamAttGate7nEnvDiagnostics') &&
+        helperSrc.includes('function Initialize-SamAttGate7nIsolatedDatabase') &&
+        helperSrc.includes('function Invoke-SamAttGate7nIsolatedNodeDbCheck') &&
+        helperSrc.includes('GATE7N_PARENT_ENV_MUTATED') &&
+        helperSrc.includes('GATE7N_POSTCHECK_WRONG_ENGINE') &&
+        helperSrc.includes('GATE7N_POSTCHECK_PENDING_007'),
+      'Gate7nFixtureHelper.ps1 must expose shared sanitized diagnostics, isolated DB fixture init, and post-seed verification'
+    );
+
+    // Both harnesses MUST use the shared helper instead of ad-hoc inline 4-var Gate 7n seed blocks missing NODE_ENV
+    for (const [label, harnessSrc] of [
+      ['Test_Gate7n_Targeted_CI.ps1', targetedSrc],
+      ['Test_Windows_Upgrade_CI.ps1', fullSrc],
+    ] as const) {
+      assert.ok(
+        harnessSrc.includes('Initialize-SamAttGate7nIsolatedDatabase') &&
+          harnessSrc.includes('Invoke-SamAttGate7nIsolatedNodeDbCheck') &&
+          harnessSrc.includes('Write-SamAttGate7nEnvDiagnostics'),
+        `${label} must use shared Gate7nFixtureHelper DB seeding, extracted package check, and env diagnostics`
+      );
+      assert.equal(
+        harnessSrc.includes('Save-SamAttProcessEnvSnapshot -Names @("SAM_ATT_ENV_PATH", "SAM_ATT_DB_ENGINE", "SAM_ATT_SQLITE_PATH", "SAM_ATT_TEST_ISOLATION")'),
+        false,
+        `${label} must not retain incomplete Gate 7n env snapshot missing NODE_ENV and SAM_ATT_DATA_MODE`
+      );
+    }
+
+    // Full harness emits sanitized env diagnostics at all required boundary transitions
+    for (const marker of [
+      'FullHarness-Test9-Start',
+      'FullHarness-PostTest9-BeforeGate7l',
+      'FullHarness-Gate7l-Start',
+      'FullHarness-Gate7m-Start',
+      'FullHarness-Gate7n-Start',
+      'FullHarness-Before-7n-04b',
+    ]) {
+      assert.ok(
+        fullSrc.includes(marker),
+        `Test_Windows_Upgrade_CI.ps1 must emit sanitized env diagnostics at '${marker}'`
+      );
+    }
+
+    // CLI migrate & preflight surface sanitized internalDiagnosticMessage + effectiveEnvironment with redactSecretsFromText
+    assert.ok(
+      cliMigSrc.includes('internalDiagnosticMessage') &&
+        cliMigSrc.includes('redactSecretsFromText') &&
+        cliMigSrc.includes('effectiveEnvironment'),
+      'cli-migrate.ts must surface redacted diagnostic and effective environment telemetry'
+    );
+    assert.ok(
+      cliPreSrc.includes('internalDiagnosticMessage') &&
+        cliPreSrc.includes('redactSecretsFromText') &&
+        cliPreSrc.includes('effectiveEnvironment'),
+      'cli-preflight.ts must surface redacted diagnostic and effective environment telemetry'
+    );
+  });
 });
+
+
 
 
 

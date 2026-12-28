@@ -12,8 +12,29 @@
  * - ปกปิดข้อมูลความลับทุกชนิดในผลลัพธ์
  */
 import { reloadEnvConfig } from '../config/env.ts';
-import { runProductionDatabasePreflightReadOnly, closeDatabaseConnections } from './adapter.ts';
+import { DatabaseUnavailableError, runProductionDatabasePreflightReadOnly, closeDatabaseConnections } from './adapter.ts';
 import { redactSecretsFromText } from '../utils/logger.ts';
+
+function buildSanitizedPreflightEnvDiagnostics() {
+  const rawEnvPath = process.env.SAM_ATT_ENV_PATH?.trim() || '';
+  const rawSqlitePath = process.env.SAM_ATT_SQLITE_PATH?.trim() || '';
+  return {
+    nodeEnv: process.env.NODE_ENV?.trim() || null,
+    dbEngine: process.env.SAM_ATT_DB_ENGINE?.trim() || null,
+    dataMode: process.env.SAM_ATT_DATA_MODE?.trim() || null,
+    testIsolation: process.env.SAM_ATT_TEST_ISOLATION?.trim() || null,
+    envPathPresent: Boolean(rawEnvPath),
+    envFilePath: rawEnvPath ? redactSecretsFromText(rawEnvPath) : null,
+    sqlitePathSet: Boolean(rawSqlitePath),
+    sqlitePath: rawSqlitePath ? redactSecretsFromText(rawSqlitePath) : null,
+    secretPresence: {
+      jwtSecretSet: Boolean(process.env.JWT_SECRET?.trim()),
+      dbPasswordSet: Boolean(process.env.SAM_ATT_DB_PASSWORD?.trim()),
+      hosofficePasswordSet: Boolean(process.env.HOSOFFICE_DB_PASSWORD?.trim()),
+      githubTokenSet: Boolean(process.env.GITHUB_TOKEN?.trim()),
+    },
+  };
+}
 
 async function main(): Promise<void> {
   const jsonOnly = process.argv.includes('--json');
@@ -23,7 +44,9 @@ async function main(): Promise<void> {
       reloadEnvConfig({ override: false });
     }
     const report = await runProductionDatabasePreflightReadOnly();
-    const safeReportJson = redactSecretsFromText(JSON.stringify(report, null, 2));
+    const effectiveEnvironment = buildSanitizedPreflightEnvDiagnostics();
+    const enrichedReport = { ...report, effectiveEnvironment };
+    const safeReportJson = redactSecretsFromText(JSON.stringify(enrichedReport, null, 2));
 
     if (jsonOnly) {
       console.log(safeReportJson);
@@ -57,13 +80,45 @@ async function main(): Promise<void> {
         }
       }
       console.log('======================================================================');
-      console.log(`PREFLIGHT_JSON_RESULT:${ redactSecretsFromText(JSON.stringify(report)) }`);
+      console.log(`PREFLIGHT_JSON_RESULT:${ redactSecretsFromText(JSON.stringify(enrichedReport)) }`);
     }
 
     exitCode = report.ok ? 0 : 1;
   } catch (err: unknown) {
-    const msg = redactSecretsFromText(err instanceof Error ? err.message : String(err));
-    console.error(`[Sam_Att DB Preflight Fatal] ${msg}`);
+    const safeMsg = redactSecretsFromText(err instanceof Error ? err.message : String(err));
+    const rawInternalDiag =
+      err instanceof DatabaseUnavailableError
+        ? err.internalDiagnosticMessage
+        : err && typeof err === 'object' && 'internalDiagnosticMessage' in err && typeof (err as { internalDiagnosticMessage?: unknown }).internalDiagnosticMessage === 'string'
+          ? (err as { internalDiagnosticMessage: string }).internalDiagnosticMessage
+          : '';
+    const safeInternalDiag = rawInternalDiag ? redactSecretsFromText(rawInternalDiag) : '';
+    const errCode =
+      err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+        ? (err as { code: string }).code
+        : err instanceof Error
+          ? err.name
+          : 'CLI_PREFLIGHT_FATAL';
+    const effectiveEnvironment = buildSanitizedPreflightEnvDiagnostics();
+
+    console.error(`[Sam_Att DB Preflight Fatal] ${safeMsg}`);
+    if (safeInternalDiag) {
+      console.error(`[Sam_Att DB Preflight Diagnostic] ${safeInternalDiag}`);
+    }
+    console.error(`[Sam_Att DB Preflight EffectiveEnv] ${redactSecretsFromText(JSON.stringify(effectiveEnvironment))}`);
+    if (jsonOnly) {
+      console.log(
+        redactSecretsFromText(
+          JSON.stringify({
+            ok: false,
+            error: safeMsg,
+            code: errCode,
+            internalDiagnosticMessage: safeInternalDiag || null,
+            effectiveEnvironment,
+          })
+        )
+      );
+    }
     exitCode = 1;
   } finally {
     await closeDatabaseConnections();
@@ -72,3 +127,4 @@ async function main(): Promise<void> {
 }
 
 void main();
+

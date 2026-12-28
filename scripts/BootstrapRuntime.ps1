@@ -103,7 +103,10 @@ function Invoke-SamAttNativeCommand {
         [string]$LogFilePath = "",
         [switch]$StreamToConsole,
         [string]$FailureCode = "CLI_COMMAND_FAILED",
-        [switch]$AllowNonZeroExit
+        [switch]$AllowNonZeroExit,
+        [hashtable]$EnvironmentOverrides = $null,
+        [AllowEmptyCollection()][string[]]$ClearEnvironmentVariables = @(),
+        [switch]$IsolateSamAttEnvironment
     )
     if (-not (Test-Path -LiteralPath $WorkingDirectory)) {
         throw "WORKING_DIR_NOT_FOUND: WorkingDirectory '$WorkingDirectory' does not exist."
@@ -128,6 +131,79 @@ function Invoke-SamAttNativeCommand {
     $psi.CreateNoWindow = $true
     $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
     $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+
+    if ($IsolateSamAttEnvironment -or ($null -ne $ClearEnvironmentVariables -and $ClearEnvironmentVariables.Count -gt 0) -or ($null -ne $EnvironmentOverrides -and $EnvironmentOverrides.Count -gt 0)) {
+        $clearPatterns = New-Object 'System.Collections.Generic.List[string]'
+        if ($IsolateSamAttEnvironment) {
+            foreach ($defaultIsoVar in @(
+                "NODE_ENV",
+                "SAM_ATT_*",
+                "DB_ENGINE",
+                "DATABASE_URL",
+                "DEMO_MODE_ENABLED",
+                "HOSOFFICE_*",
+                "SCANNER_*",
+                "JWT_SECRET",
+                "GITHUB_TOKEN",
+                "DOTENV_CONFIG_PATH",
+                "npm_config_omit",
+                "NPM_CONFIG_OMIT"
+            )) {
+                [void]$clearPatterns.Add($defaultIsoVar)
+            }
+        }
+        if ($null -ne $ClearEnvironmentVariables) {
+            foreach ($clrPat in $ClearEnvironmentVariables) {
+                if (-not [string]::IsNullOrWhiteSpace([string]$clrPat)) {
+                    [void]$clearPatterns.Add(([string]$clrPat).Trim())
+                }
+            }
+        }
+
+        $overrideKeySet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        if ($null -ne $EnvironmentOverrides) {
+            foreach ($ovk in $EnvironmentOverrides.Keys) {
+                $ovkStr = ([string]$ovk).Trim()
+                if (-not [string]::IsNullOrWhiteSpace($ovkStr)) {
+                    [void]$overrideKeySet.Add($ovkStr)
+                }
+            }
+        }
+
+        $existingEnvKeys = @($psi.EnvironmentVariables.Keys)
+        foreach ($existingKey in $existingEnvKeys) {
+            $ekStr = [string]$existingKey
+            $shouldRemove = $overrideKeySet.Contains($ekStr)
+            if (-not $shouldRemove) {
+                foreach ($pat in $clearPatterns) {
+                    if ($pat.EndsWith("*")) {
+                        $prefix = $pat.Substring(0, $pat.Length - 1)
+                        if ($ekStr.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+                            $shouldRemove = $true
+                            break
+                        }
+                    } elseif ([string]::Equals($ekStr, $pat, [System.StringComparison]::OrdinalIgnoreCase)) {
+                        $shouldRemove = $true
+                        break
+                    }
+                }
+            }
+            if ($shouldRemove -and $psi.EnvironmentVariables.ContainsKey($ekStr)) {
+                $psi.EnvironmentVariables.Remove($ekStr)
+            }
+        }
+
+        if ($null -ne $EnvironmentOverrides) {
+            foreach ($ovk in $EnvironmentOverrides.Keys) {
+                $ovkStr = ([string]$ovk).Trim()
+                if ([string]::IsNullOrWhiteSpace($ovkStr)) { continue }
+                $ovVal = $EnvironmentOverrides[$ovk]
+                if ($null -ne $ovVal) {
+                    $psi.EnvironmentVariables[$ovkStr] = [string]$ovVal
+                }
+            }
+        }
+    }
 
     $proc = New-Object System.Diagnostics.Process
     $proc.StartInfo = $psi

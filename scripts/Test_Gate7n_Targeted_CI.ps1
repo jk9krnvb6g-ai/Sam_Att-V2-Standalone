@@ -483,30 +483,12 @@ for ($iter = 1; $iter -le $Iterations; $iter++) {
         [System.IO.File]::WriteAllText((Join-Path $dry7nDep "bootstrap\runtime\.bootstrap-stamp.json"), '{"commit":"cd04898cb9d94ca67aaa0c2d880c7da73da8c2c4"}', $utf8NoBom7n)
         [System.IO.File]::WriteAllText((Join-Path $dry7nDep "bootstrap\runtime\sentinel_boot.txt"), "boot-preupgrade-v1", $utf8NoBom7n)
 
-        $dry7nSqliteWin = Join-Path $dry7nSam "Data\dry7n.sqlite"
-        $dry7nSqlite = $dry7nSqliteWin.Replace('\', '/')
-        $dry7nEnvPath = Join-Path $dry7nSam "Config\.env"
-        $dry7nEnvBody = @(
-            "NODE_ENV=development",
-            "SAM_ATT_DB_ENGINE=sqlite_sandbox",
-            "SAM_ATT_DATA_MODE=REAL",
-            "SAM_ATT_SQLITE_PATH=$dry7nSqlite",
-            'JWT_SECRET="gate7n_real_dryrun_ephemeral_secret_32bytes_ok"'
-        ) -join "`r`n"
-        [System.IO.File]::WriteAllText($dry7nEnvPath, ($dry7nEnvBody + "`r`n"), $utf8NoBom7n)
-
+        [void](Write-SamAttGate7nEnvDiagnostics -StageLabel ("Targeted-Iter" + $iter + "-Before-7n-04b"))
         $dry7nTsxUri = ConvertTo-SamAttNodeFileUri -Path (Join-Path $WorkspaceRoot "node_modules\tsx\dist\loader.mjs")
-        $dry7nSnap = Save-SamAttProcessEnvSnapshot -Names @("SAM_ATT_ENV_PATH", "SAM_ATT_DB_ENGINE", "SAM_ATT_SQLITE_PATH", "SAM_ATT_TEST_ISOLATION")
-        try {
-            [System.Environment]::SetEnvironmentVariable("SAM_ATT_ENV_PATH", $dry7nEnvPath, "Process")
-            [System.Environment]::SetEnvironmentVariable("SAM_ATT_DB_ENGINE", $null, "Process")
-            [System.Environment]::SetEnvironmentVariable("SAM_ATT_SQLITE_PATH", $null, "Process")
-            [System.Environment]::SetEnvironmentVariable("SAM_ATT_TEST_ISOLATION", "1", "Process")
-            $seedDry7n = Invoke-SamAttNativeCommand -Executable $nodeInfo.NodeExe -Arguments @("--import", $dry7nTsxUri, "backend/src/database/cli-migrate.ts", "--no-seed", "--json") -WorkingDirectory $WorkspaceRoot -FailureCode "GATE7N_TARGETED_SEED_DB_FAILED"
-            Assert-Targeted7nCondition ($seedDry7n.ExitCode -eq 0) "7n-04b: Seeding isolated SQLite DB to schema 008 failed"
-        } finally {
-            Restore-SamAttProcessEnvSnapshot -Snapshot $dry7nSnap
-        }
+        $init008Res = Initialize-SamAttGate7nIsolatedDatabase -NodeExe $nodeInfo.NodeExe -WorkspaceRoot $WorkspaceRoot -SamAttRoot $dry7nSam -SchemaTarget "008" -DatabaseFileName "dry7n.sqlite" -StageLabel ("Targeted-Iter" + $iter + "-7n-04b-008")
+        $dry7nSqliteWin = $init008Res.SqlitePathWin
+        $dry7nSqlite = $init008Res.SqlitePathPosix
+        $dry7nEnvPath = $init008Res.EnvFilePath
 
         $goldenPkg7n = New-SamAttGate7nGoldenPackage -WorkspaceRoot $WorkspaceRoot -OutputDir $dry7nRoot -CommitSha $targetCommit -ReleaseId "rel-gate7n-prebuilt" -Version "2.1.19"
         $dry7nPkg = $goldenPkg7n.PackageDir
@@ -516,29 +498,16 @@ for ($iter = 1; $iter -le $Iterations; $iter++) {
         $goldenZipPreSha7n = (Get-FileHash -LiteralPath $dry7nZip -Algorithm SHA256).Hash.ToLowerInvariant()
         $goldenSnapPre7n = $goldenPkg7n.BaselineSnapshot
 
-        # V1.0.7 Section 05: Extract Golden ZIP into clean isolated directory and verify completeness + live read-only cli-migrate & cli-preflight from extracted package
+        # V1.0.7 / V1.0.10: Extract Golden ZIP into clean isolated directory and verify completeness + live read-only cli-migrate & cli-preflight under explicit child env isolation
         $dry7nVerifyExtract = Join-Path $dry7nRoot "verify_extracted_pkg"
         [System.IO.Compression.ZipFile]::ExtractToDirectory($dry7nZip, $dry7nVerifyExtract)
         $postExtComplete7n = Assert-SamAttPrebuiltPackageComplete -PackageRoot $dry7nVerifyExtract -ExpectedSourceRoot $WorkspaceRoot -RequireRuntimeModules -FailureCode "GATE7N_TARGETED_EXTRACTED_INCOMPLETE"
         Assert-Targeted7nCondition ($postExtComplete7n.Ok -eq $true -and [int]$postExtComplete7n.VerifiedFileCount -eq $dry7nMap.Count) "7n-04b: Post-extract package completeness check must verify all $($dry7nMap.Count) manifest entries"
-        $extTsxUri7n = ConvertTo-SamAttNodeFileUri -Path (Join-Path $dry7nVerifyExtract "node_modules\tsx\dist\loader.mjs")
-        $extMigPath7n = Join-Path $dry7nVerifyExtract "backend\src\database\cli-migrate.ts"
-        $extPrePath7n = Join-Path $dry7nVerifyExtract "backend\src\database\cli-preflight.ts"
-        $extProbeSnap7n = Save-SamAttProcessEnvSnapshot -Names @("SAM_ATT_ENV_PATH", "SAM_ATT_DB_ENGINE", "SAM_ATT_SQLITE_PATH", "SAM_ATT_TEST_ISOLATION")
-        try {
-            [System.Environment]::SetEnvironmentVariable("SAM_ATT_ENV_PATH", $dry7nEnvPath, "Process")
-            [System.Environment]::SetEnvironmentVariable("SAM_ATT_DB_ENGINE", $null, "Process")
-            [System.Environment]::SetEnvironmentVariable("SAM_ATT_SQLITE_PATH", $null, "Process")
-            [System.Environment]::SetEnvironmentVariable("SAM_ATT_TEST_ISOLATION", "1", "Process")
-            $extMigRes7n = Invoke-SamAttNativeCommand -Executable $nodeInfo.NodeExe -Arguments @("--import", $extTsxUri7n, $extMigPath7n, "--check-only", "--json") -WorkingDirectory $dry7nVerifyExtract -FailureCode "GATE7N_TARGETED_EXTRACTED_MIG_CHECK_FAILED"
-            $extMigObj7n = ($extMigRes7n.StdOut | Out-String).Trim() | ConvertFrom-Json
-            Assert-Targeted7nCondition ($extMigRes7n.ExitCode -eq 0 -and $extMigObj7n.schemaVerification.ok -eq $true -and $extMigObj7n.hasPendingMigrations -eq $false -and @($extMigObj7n.pendingFiles).Count -eq 0 -and (@($extMigObj7n.appliedVersions) -contains "008")) "7n-04b: Isolated extracted cli-migrate --check-only must pass with schema 008 and 0 pending migrations"
-            $extPreRes7n = Invoke-SamAttNativeCommand -Executable $nodeInfo.NodeExe -Arguments @("--import", $extTsxUri7n, $extPrePath7n, "--json") -WorkingDirectory $dry7nVerifyExtract -FailureCode "GATE7N_TARGETED_EXTRACTED_PREFLIGHT_FAILED"
-            $extPreObj7n = ($extPreRes7n.StdOut | Out-String).Trim() | ConvertFrom-Json
-            Assert-Targeted7nCondition ($extPreRes7n.ExitCode -eq 0 -and $extPreObj7n.ok -eq $true -and @($extPreObj7n.pendingMigrations).Count -eq 0) "7n-04b: Isolated extracted cli-preflight --json must pass with ok=true and 0 pending migrations"
-        } finally {
-            Restore-SamAttProcessEnvSnapshot -Snapshot $extProbeSnap7n
-        }
+        $extDbCheck7n = Invoke-SamAttGate7nIsolatedNodeDbCheck -NodeExe $nodeInfo.NodeExe -PackageRoot $dry7nVerifyExtract -EnvFilePath $dry7nEnvPath -ExpectedSqlitePath $dry7nSqliteWin -StageLabel ("Targeted-Iter" + $iter + "-7n-04b-Extracted")
+        $extMigObj7n = $extDbCheck7n.MigrateCheck
+        $extPreObj7n = $extDbCheck7n.Preflight
+        Assert-Targeted7nCondition ($extDbCheck7n.ExitCodeMig -eq 0 -and $extMigObj7n.schemaVerification.ok -eq $true -and $extMigObj7n.hasPendingMigrations -eq $false -and @($extMigObj7n.pendingFiles).Count -eq 0 -and (@($extMigObj7n.appliedVersions) -contains "008") -and [string]$extMigObj7n.effectiveDatabase.engine -eq "sqlite_sandbox") "7n-04b: Isolated extracted cli-migrate --check-only must pass with schema 008, sqlite_sandbox engine, and 0 pending migrations"
+        Assert-Targeted7nCondition ($extDbCheck7n.ExitCodePre -eq 0 -and $extPreObj7n.ok -eq $true -and @($extPreObj7n.pendingMigrations).Count -eq 0) "7n-04b: Isolated extracted cli-preflight --json must pass with ok=true and 0 pending migrations"
         Remove-Item -LiteralPath $dry7nVerifyExtract -Recurse -Force
 
         $dry7nPolicyPath = Join-Path $dry7nDep "approved-releases.json"
@@ -772,35 +741,11 @@ for ($iter = 1; $iter -le $Iterations; $iter++) {
         # 7n-04c-13 / 13b / 13c: Pending Migration 008 Approval, Backup-Ack Gate, and Approved DryRun Zero-DDL Contract
         $pendSam7n = Join-Path $negMatDir "pending_mig_sam"
         $pendMig007Dir = Join-Path $negMatDir "mig_001_007"
-        New-Item -ItemType Directory -Path (Join-Path $pendSam7n "Config"), (Join-Path $pendSam7n "Data"), $pendMig007Dir -Force | Out-Null
-        $mig007SrcFiles = @(Get-ChildItem -LiteralPath (Join-Path $WorkspaceRoot "database\migrations") -File | Where-Object { $_.Extension -ieq ".sql" -and (-not $_.Name.StartsWith("008_")) } | Sort-Object Name)
-        foreach ($mf07 in $mig007SrcFiles) {
-            Copy-Item -LiteralPath $mf07.FullName -Destination (Join-Path $pendMig007Dir $mf07.Name) -Force
-        }
-        $pendSqliteWin = Join-Path $pendSam7n "Data\pending007.sqlite"
-        $pendSqlitePosix = $pendSqliteWin.Replace('\', '/')
-        $pendEnvPath = Join-Path $pendSam7n "Config\.env"
-        $pendEnvBody = @(
-            "NODE_ENV=development",
-            "SAM_ATT_DB_ENGINE=sqlite_sandbox",
-            "SAM_ATT_DATA_MODE=REAL",
-            "SAM_ATT_SQLITE_PATH=$pendSqlitePosix",
-            'JWT_SECRET="gate7n_real_dryrun_ephemeral_secret_32bytes_ok"'
-        ) -join "`r`n"
-        [System.IO.File]::WriteAllText($pendEnvPath, ($pendEnvBody + "`r`n"), $utf8NoBom7n)
-        $pendSeedSnap = Save-SamAttProcessEnvSnapshot -Names @("SAM_ATT_ENV_PATH", "SAM_ATT_DB_ENGINE", "SAM_ATT_SQLITE_PATH", "SAM_ATT_TEST_ISOLATION")
-        try {
-            [System.Environment]::SetEnvironmentVariable("SAM_ATT_ENV_PATH", $pendEnvPath, "Process")
-            [System.Environment]::SetEnvironmentVariable("SAM_ATT_DB_ENGINE", $null, "Process")
-            [System.Environment]::SetEnvironmentVariable("SAM_ATT_SQLITE_PATH", $null, "Process")
-            [System.Environment]::SetEnvironmentVariable("SAM_ATT_TEST_ISOLATION", "1", "Process")
-            $pendCsv = (@($mig007SrcFiles | ForEach-Object { $_.Name })) -join ","
-            $seed007Res = Invoke-SamAttNativeCommand -Executable $nodeInfo.NodeExe -Arguments @("--import", $dry7nTsxUri, "backend/src/database/cli-migrate.ts", ("--migrations-dir=" + $pendMig007Dir), ("--approved-migrations=" + $pendCsv), "--no-seed", "--json") -WorkingDirectory $WorkspaceRoot -FailureCode "GATE7N_TARGETED_SEED_007_FAILED"
-            Assert-Targeted7nCondition ($seed007Res.ExitCode -eq 0) "7n-04c-13: Seeding schema 007 DB failed"
-        } finally {
-            Restore-SamAttProcessEnvSnapshot -Snapshot $pendSeedSnap
-        }
-        $prePend007Sha = (Get-FileHash -LiteralPath $pendSqliteWin -Algorithm SHA256).Hash.ToLowerInvariant()
+        $init007Res = Initialize-SamAttGate7nIsolatedDatabase -NodeExe $nodeInfo.NodeExe -WorkspaceRoot $WorkspaceRoot -SamAttRoot $pendSam7n -SchemaTarget "007" -DatabaseFileName "pending007.sqlite" -MigrationsDir $pendMig007Dir -StageLabel ("Targeted-Iter" + $iter + "-7n-04c-13-007")
+        $pendSqliteWin = $init007Res.SqlitePathWin
+        $pendSqlitePosix = $init007Res.SqlitePathPosix
+        $pendEnvPath = $init007Res.EnvFilePath
+        $prePend007Sha = $init007Res.SqliteSha256
         $migUnrelatedPass7n = @("approvedReleasePolicy", "releaseIdAndCommitSha", "artifactSha256", "archiveStructureAndPathSafety", "packageClassification", "releaseManifest", "buildProvenance", "fileIntegrityManifest", "distAssets", "privateRuntimeAndWinSW", "lifecycleLockAvailability")
 
         Invoke-Targeted7nMatrixCase -CaseId "7n-04c-13-PendingMigration" -Body {

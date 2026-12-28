@@ -618,3 +618,438 @@ function New-SamAttGate7nClonedFaultZip {
     }
 }
 
+function Get-SamAttGate7nSanitizedEnvDiagnostics {
+    param(
+        [hashtable]$Overrides = $null
+    )
+    $nonSecretKeys = @(
+        "NODE_ENV",
+        "SAM_ATT_DB_ENGINE",
+        "SAM_ATT_DATA_MODE",
+        "SAM_ATT_TEST_ISOLATION",
+        "SAM_ATT_ENV_PATH",
+        "SAM_ATT_SQLITE_PATH",
+        "SAM_ATT_ROOT",
+        "DOTENV_CONFIG_PATH",
+        "npm_config_omit",
+        "NPM_CONFIG_OMIT"
+    )
+    $secretKeys = @(
+        "JWT_SECRET",
+        "SAM_ATT_DB_PASSWORD",
+        "HOSOFFICE_DB_PASSWORD",
+        "HOSOFFICE_PUSH_WRITE_PASSWORD",
+        "SCANNER_INGEST_SHARED_TOKEN",
+        "SAM_ATT_ANCESTRY_PROOF_SECRET",
+        "GITHUB_TOKEN"
+    )
+
+    $effectiveMap = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $rawProc = [System.Environment]::GetEnvironmentVariables("Process")
+    foreach ($pk in $rawProc.Keys) {
+        $pkStr = [string]$pk
+        if (-not $effectiveMap.ContainsKey($pkStr)) {
+            $effectiveMap[$pkStr] = [string]$rawProc[$pk]
+        }
+    }
+    if ($null -ne $Overrides) {
+        foreach ($ok in $Overrides.Keys) {
+            $okStr = ([string]$ok).Trim()
+            if ([string]::IsNullOrWhiteSpace($okStr)) { continue }
+            $ov = $Overrides[$ok]
+            if ($null -eq $ov) {
+                if ($effectiveMap.ContainsKey($okStr)) {
+                    [void]$effectiveMap.Remove($okStr)
+                }
+            } else {
+                $effectiveMap[$okStr] = [string]$ov
+            }
+        }
+    }
+
+    $nonSecretObj = [ordered]@{}
+    foreach ($nk in $nonSecretKeys) {
+        if ($effectiveMap.ContainsKey($nk) -and (-not [string]::IsNullOrWhiteSpace($effectiveMap[$nk]))) {
+            $nonSecretObj[$nk] = Protect-SamAttLogText -Text $effectiveMap[$nk]
+        } else {
+            $nonSecretObj[$nk] = "<ABSENT>"
+        }
+    }
+
+    $secretPresenceObj = [ordered]@{}
+    foreach ($sk in $secretKeys) {
+        if ($effectiveMap.ContainsKey($sk) -and (-not [string]::IsNullOrWhiteSpace($effectiveMap[$sk]))) {
+            $secretPresenceObj[$sk] = "SET"
+        } else {
+            $secretPresenceObj[$sk] = "ABSENT"
+        }
+    }
+
+    return [PSCustomObject]@{
+        NonSecretValues = [PSCustomObject]$nonSecretObj
+        SecretPresence  = [PSCustomObject]$secretPresenceObj
+    }
+}
+
+function Write-SamAttGate7nEnvDiagnostics {
+    param(
+        [Parameter(Mandatory = $true)][string]$StageLabel,
+        [hashtable]$Overrides = $null,
+        [string]$Note = ""
+    )
+    $diag = Get-SamAttGate7nSanitizedEnvDiagnostics -Overrides $Overrides
+    $parts = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($prop in $diag.NonSecretValues.PSObject.Properties) {
+        [void]$parts.Add(("{0}={1}" -f $prop.Name, $prop.Value))
+    }
+    foreach ($sprop in $diag.SecretPresence.PSObject.Properties) {
+        [void]$parts.Add(("{0}=[{1}]" -f $sprop.Name, $sprop.Value))
+    }
+    $noteSuffix = if (-not [string]::IsNullOrWhiteSpace($Note)) { " Note=" + (Protect-SamAttLogText -Text $Note) } else { "" }
+    $msg = ("[GATE7N-ENV-DIAG] Stage={0} {1}{2}" -f $StageLabel, ($parts -join " "), $noteSuffix)
+    Write-Host (Protect-SamAttLogText -Text $msg) -ForegroundColor DarkCyan
+    return $diag
+}
+
+function Get-SamAttGate7nProcessEnvDigest {
+    $monitored = Get-SamAttTestSandboxEnvVarNames
+    $rawProc = [System.Environment]::GetEnvironmentVariables("Process")
+    $map = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($k in $rawProc.Keys) {
+        $ks = [string]$k
+        if (-not $map.ContainsKey($ks)) {
+            $map[$ks] = [string]$rawProc[$k]
+        }
+    }
+    $items = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($mn in ($monitored | Sort-Object)) {
+        if ($map.ContainsKey($mn)) {
+            $rawVal = $map[$mn]
+            if ($mn -match '(?i)(SECRET|PASSWORD|TOKEN)') {
+                $valSha = Get-SamAttGate7nBytesSha256Hex -Bytes ([System.Text.Encoding]::UTF8.GetBytes([string]$rawVal))
+                [void]$items.Add(("{0}=SET:{1}" -f $mn, $valSha))
+            } else {
+                [void]$items.Add(("{0}=SET:{1}" -f $mn, $rawVal))
+            }
+        } else {
+            [void]$items.Add(("{0}=ABSENT" -f $mn))
+        }
+    }
+    return ($items -join "|")
+}
+
+function Initialize-SamAttGate7nIsolatedDatabase {
+    param(
+        [Parameter(Mandatory = $true)][string]$NodeExe,
+        [Parameter(Mandatory = $true)][string]$WorkspaceRoot,
+        [Parameter(Mandatory = $true)][string]$SamAttRoot,
+        [ValidateSet("007", "008")][string]$SchemaTarget = "008",
+        [string]$DatabaseFileName = "",
+        [string]$MigrationsDir = "",
+        [switch]$SeedDefaultCatalog,
+        [hashtable]$EnvironmentOverrides = $null,
+        [string]$StageLabel = "Gate7n-InitDb"
+    )
+    if ([string]::IsNullOrWhiteSpace($NodeExe) -or (-not (Test-Path -LiteralPath $NodeExe -PathType Leaf))) {
+        throw "GATE7N_FIXTURE_NODE_MISSING: NodeExe '$NodeExe' not found."
+    }
+    if ([string]::IsNullOrWhiteSpace($WorkspaceRoot) -or (-not (Test-Path -LiteralPath $WorkspaceRoot -PathType Container))) {
+        throw "GATE7N_FIXTURE_WORKSPACE_MISSING: WorkspaceRoot '$WorkspaceRoot' not found."
+    }
+
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    $resolvedWs = Resolve-SamAttCanonicalLongPath -Path $WorkspaceRoot
+    $resolvedSamRoot = Resolve-SamAttCanonicalLongPath -Path $SamAttRoot
+    $nodeTmpRoot = Resolve-SamAttCanonicalLongPath -Path (Get-SamAttNodeTempRoot -NodeExe $NodeExe)
+    $tmpPrefix = $nodeTmpRoot.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+    if (-not $resolvedSamRoot.StartsWith($tmpPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "GATE7N_FIXTURE_UNSAFE_ROOT: SamAttRoot '$resolvedSamRoot' must reside inside isolated os.tmpdir() '$nodeTmpRoot'."
+    }
+
+    $effDbFile = if (-not [string]::IsNullOrWhiteSpace($DatabaseFileName)) {
+        $DatabaseFileName.Trim()
+    } elseif ($SchemaTarget -eq "007") {
+        "pending007.sqlite"
+    } else {
+        "dry7n.sqlite"
+    }
+
+    $managedVars = Get-SamAttTestSandboxEnvVarNames
+    $parentSnap = Save-SamAttProcessEnvSnapshot -Names $managedVars
+    $preDigest = Get-SamAttGate7nProcessEnvDigest
+    $dbCreatedHere = $false
+
+    try {
+        $cfgDir = Join-Path $resolvedSamRoot "Config"
+        $dataDir = Join-Path $resolvedSamRoot "Data"
+        New-Item -ItemType Directory -Path $cfgDir, $dataDir -Force | Out-Null
+
+        $sqliteWinPath = Resolve-SamAttCanonicalLongPath -Path (Join-Path $dataDir $effDbFile)
+        $sqlitePosixPath = $sqliteWinPath.Replace('\', '/')
+        $envFilePath = Resolve-SamAttCanonicalLongPath -Path (Join-Path $cfgDir ".env")
+        $tsxLoaderPath = Resolve-SamAttCanonicalLongPath -Path (Join-Path $resolvedWs "node_modules\tsx\dist\loader.mjs")
+        $tsxLoaderUri = ConvertTo-SamAttNodeFileUri -Path $tsxLoaderPath
+        $repoMigDir = Resolve-SamAttCanonicalLongPath -Path (Join-Path $resolvedWs "database\migrations")
+
+        if (Test-Path -LiteralPath $sqliteWinPath -PathType Leaf) {
+            Remove-Item -LiteralPath $sqliteWinPath -Force
+        }
+
+        $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+        try {
+            $jwtBytes = New-Object byte[] 32
+            $rng.GetBytes($jwtBytes)
+            $ephemeralJwt = ([System.BitConverter]::ToString($jwtBytes)).Replace("-", "").ToLowerInvariant()
+        } finally {
+            $rng.Dispose()
+        }
+
+        $envBody = @(
+            "NODE_ENV=development",
+            "SAM_ATT_DB_ENGINE=sqlite_sandbox",
+            "SAM_ATT_DATA_MODE=REAL",
+            "SAM_ATT_SQLITE_PATH=$sqlitePosixPath",
+            "JWT_SECRET=$ephemeralJwt"
+        ) -join "`r`n"
+        [System.IO.File]::WriteAllText($envFilePath, ($envBody + "`r`n"), $utf8NoBom)
+
+        $allRepoMigFiles = @(Get-ChildItem -LiteralPath $repoMigDir -File | Where-Object { $_.Extension -ieq ".sql" } | Sort-Object Name)
+        if ($allRepoMigFiles.Count -eq 0) {
+            throw "GATE7N_FIXTURE_NO_MIGRATIONS: No .sql migrations found in '$repoMigDir'."
+        }
+
+        $applyMigDir = $repoMigDir
+        $approvedMigList = @($allRepoMigFiles | ForEach-Object { $_.Name })
+        $expectedAppliedVers = @("001", "002", "003", "004", "005", "006", "007", "008")
+        $expectedPendingAgainstRepo = @()
+
+        if ($SchemaTarget -eq "007") {
+            $applyMigDir = if (-not [string]::IsNullOrWhiteSpace($MigrationsDir)) {
+                Resolve-SamAttCanonicalLongPath -Path $MigrationsDir
+            } else {
+                Resolve-SamAttCanonicalLongPath -Path (Join-Path $resolvedSamRoot "_mig_001_007")
+            }
+            if (Test-Path -LiteralPath $applyMigDir) {
+                Remove-Item -LiteralPath $applyMigDir -Recurse -Force
+            }
+            New-Item -ItemType Directory -Path $applyMigDir -Force | Out-Null
+            $mig007Files = @($allRepoMigFiles | Where-Object { -not $_.Name.StartsWith("008_") } | Sort-Object Name)
+            foreach ($mf07 in $mig007Files) {
+                Copy-Item -LiteralPath $mf07.FullName -Destination (Join-Path $applyMigDir $mf07.Name) -Force
+            }
+            $approvedMigList = @($mig007Files | ForEach-Object { $_.Name })
+            $expectedAppliedVers = @("001", "002", "003", "004", "005", "006", "007")
+            $expectedPendingAgainstRepo = @("008_department_shift_submissions.sql")
+        } elseif (-not [string]::IsNullOrWhiteSpace($MigrationsDir)) {
+            $applyMigDir = Resolve-SamAttCanonicalLongPath -Path $MigrationsDir
+        }
+
+        $childEnv = @{
+            NODE_ENV               = "test"
+            SAM_ATT_DB_ENGINE      = "sqlite_sandbox"
+            SAM_ATT_DATA_MODE      = "REAL"
+            SAM_ATT_SQLITE_PATH    = $sqlitePosixPath
+            SAM_ATT_ENV_PATH       = $envFilePath
+            SAM_ATT_TEST_ISOLATION = "true"
+            JWT_SECRET             = $ephemeralJwt
+        }
+        if ($null -ne $EnvironmentOverrides) {
+            foreach ($ovKey in $EnvironmentOverrides.Keys) {
+                $ovkStr = ([string]$ovKey).Trim()
+                if ([string]::IsNullOrWhiteSpace($ovkStr)) { continue }
+                $childEnv[$ovkStr] = $EnvironmentOverrides[$ovKey]
+            }
+        }
+
+        [void](Write-SamAttGate7nEnvDiagnostics -StageLabel ("$StageLabel-Parent") -Note ("SchemaTarget=" + $SchemaTarget))
+        [void](Write-SamAttGate7nEnvDiagnostics -StageLabel ("$StageLabel-ChildIsolated") -Overrides $childEnv -Note ("EnvPath=" + $envFilePath))
+
+        $approvedCsv = ($approvedMigList -join ",")
+        $cliMigPath = Resolve-SamAttCanonicalLongPath -Path (Join-Path $resolvedWs "backend\src\database\cli-migrate.ts")
+        $cliPrePath = Resolve-SamAttCanonicalLongPath -Path (Join-Path $resolvedWs "backend\src\database\cli-preflight.ts")
+
+        $migArgs = New-Object 'System.Collections.Generic.List[string]'
+        [void]$migArgs.Add("--import")
+        [void]$migArgs.Add($tsxLoaderUri)
+        [void]$migArgs.Add($cliMigPath)
+        [void]$migArgs.Add(("--migrations-dir=" + $applyMigDir))
+        [void]$migArgs.Add(("--approved-migrations=" + $approvedCsv))
+        if (-not $SeedDefaultCatalog) {
+            [void]$migArgs.Add("--no-seed")
+        }
+        [void]$migArgs.Add("--json")
+
+        $seedRes = Invoke-SamAttNativeCommand `
+            -Executable $NodeExe `
+            -Arguments ($migArgs.ToArray()) `
+            -WorkingDirectory $resolvedWs `
+            -IsolateSamAttEnvironment `
+            -EnvironmentOverrides $childEnv `
+            -FailureCode ("GATE7N_ISOLATED_SEED_" + $SchemaTarget + "_FAILED")
+        $global:LASTEXITCODE = 0
+        $dbCreatedHere = $true
+
+        $seedJson = ($seedRes.StdOut | Out-String).Trim() | ConvertFrom-Json
+        if ($null -eq $seedJson -or $seedJson.ok -ne $true) {
+            throw ("GATE7N_SEED_POSTCHECK_FAILED ({0}): cli-migrate JSON did not report ok=true. StdOut={1} StdErr={2}" -f $StageLabel, $seedRes.SafeOut, $seedRes.SafeErr)
+        }
+
+        if (-not (Test-Path -LiteralPath $sqliteWinPath -PathType Leaf)) {
+            throw "GATE7N_SEED_POSTCHECK_FAILED ($StageLabel): Expected SQLite database file '$sqliteWinPath' does not exist after migration."
+        }
+
+        # Post-seed verification against FULL repository migrations directory to assert exact schema target
+        $verifyRes = Invoke-SamAttNativeCommand `
+            -Executable $NodeExe `
+            -Arguments @("--import", $tsxLoaderUri, $cliMigPath, "--check-only", ("--migrations-dir=" + $repoMigDir), "--json") `
+            -WorkingDirectory $resolvedWs `
+            -IsolateSamAttEnvironment `
+            -EnvironmentOverrides $childEnv `
+            -FailureCode ("GATE7N_POSTSEED_CHECK_" + $SchemaTarget + "_FAILED")
+        $global:LASTEXITCODE = 0
+        $verifyObj = ($verifyRes.StdOut | Out-String).Trim() | ConvertFrom-Json
+
+        $effEngine = [string]$verifyObj.effectiveDatabase.engine
+        $effSqlite = [string]$verifyObj.effectiveDatabase.sqlitePath
+        if ($effEngine -ne "sqlite_sandbox") {
+            throw "GATE7N_POSTCHECK_WRONG_ENGINE ($StageLabel): Expected effective engine 'sqlite_sandbox', got '$effEngine'."
+        }
+        $resolvedEffSqlite = Resolve-SamAttCanonicalLongPath -Path $effSqlite
+        if (-not [string]::Equals($resolvedEffSqlite, $sqliteWinPath, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "GATE7N_POSTCHECK_PATH_MISMATCH ($StageLabel): Effective sqlitePath '$resolvedEffSqlite' != expected '$sqliteWinPath'."
+        }
+
+        $actualVers = @($verifyObj.appliedVersions | ForEach-Object { [string]$_ })
+        $actualPending = @($verifyObj.pendingFiles | ForEach-Object { [string]$_ })
+        $mismatchesCount = @($verifyObj.checksumMismatches).Count
+        if ($mismatchesCount -ne 0) {
+            throw "GATE7N_POSTCHECK_CHECKSUM ($StageLabel): Unexpected migration checksum mismatch count=$mismatchesCount."
+        }
+        foreach ($expV in $expectedAppliedVers) {
+            if (-not ($actualVers -contains $expV)) {
+                throw "GATE7N_POSTCHECK_SCHEMA ($StageLabel): Missing expected applied version '$expV' (actual=[$($actualVers -join ',')])."
+            }
+        }
+        if ($SchemaTarget -eq "007") {
+            if ($actualVers -contains "008") {
+                throw "GATE7N_POSTCHECK_SCHEMA_007 ($StageLabel): Schema 007 fixture must NOT have migration 008 applied."
+            }
+            if (($actualPending.Count -ne 1) -or ($actualPending[0] -ne "008_department_shift_submissions.sql")) {
+                throw ("GATE7N_POSTCHECK_PENDING_007 ($StageLabel): Expected pending=['008_department_shift_submissions.sql'], got [$($actualPending -join ', ')].")
+            }
+        } else {
+            if ($actualPending.Count -ne 0) {
+                throw ("GATE7N_POSTCHECK_PENDING_008 ($StageLabel): Expected 0 pending migrations for schema 008, got [$($actualPending -join ', ')].")
+            }
+            $preRes = Invoke-SamAttNativeCommand `
+                -Executable $NodeExe `
+                -Arguments @("--import", $tsxLoaderUri, $cliPrePath, "--json") `
+                -WorkingDirectory $resolvedWs `
+                -IsolateSamAttEnvironment `
+                -EnvironmentOverrides $childEnv `
+                -FailureCode "GATE7N_POSTSEED_PREFLIGHT_008_FAILED"
+            $global:LASTEXITCODE = 0
+            $preObj = ($preRes.StdOut | Out-String).Trim() | ConvertFrom-Json
+            if ($null -eq $preObj -or $preObj.ok -ne $true -or @($preObj.pendingMigrations).Count -ne 0 -or [int]$preObj.existingTablesCount -lt 5) {
+                throw ("GATE7N_POSTCHECK_PREFLIGHT_008 ($StageLabel): Read-only preflight failed after 008 seed: ok=$($preObj.ok), pending=$($preObj.pendingMigrations), tables=$($preObj.existingTablesCount)")
+            }
+        }
+
+        return [PSCustomObject]@{
+            Ok                = $true
+            SamAttRoot        = $resolvedSamRoot
+            EnvFilePath       = $envFilePath
+            SqlitePathWin     = $sqliteWinPath
+            SqlitePathPosix   = $sqlitePosixPath
+            MigrationsDir     = $applyMigDir
+            SchemaTarget      = $SchemaTarget
+            AppliedVersions   = $actualVers
+            PendingMigrations = $actualPending
+            EffectiveDatabase = $verifyObj.effectiveDatabase
+            EffectiveEnv      = $verifyObj.effectiveEnvironment
+            SqliteSha256      = (Get-FileHash -LiteralPath $sqliteWinPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        }
+    } catch {
+        if ($dbCreatedHere -and (-not [string]::IsNullOrWhiteSpace($sqliteWinPath)) -and (Test-Path -LiteralPath $sqliteWinPath -PathType Leaf)) {
+            Remove-Item -LiteralPath $sqliteWinPath -Force -ErrorAction SilentlyContinue
+        }
+        throw
+    } finally {
+        Restore-SamAttProcessEnvSnapshot -Snapshot $parentSnap
+        $postDigest = Get-SamAttGate7nProcessEnvDigest
+        if ($postDigest -ne $preDigest) {
+            throw "GATE7N_PARENT_ENV_MUTATED ($StageLabel): Parent PowerShell process environment changed during isolated fixture execution!"
+        }
+    }
+}
+
+function Invoke-SamAttGate7nIsolatedNodeDbCheck {
+    param(
+        [Parameter(Mandatory = $true)][string]$NodeExe,
+        [Parameter(Mandatory = $true)][string]$PackageRoot,
+        [Parameter(Mandatory = $true)][string]$EnvFilePath,
+        [string]$ExpectedSqlitePath = "",
+        [string]$StageLabel = "Gate7n-ExtractedNodeCheck"
+    )
+    $resolvedPkg = Resolve-SamAttCanonicalLongPath -Path $PackageRoot
+    $resolvedEnv = Resolve-SamAttCanonicalLongPath -Path $EnvFilePath
+    $tsxLoaderUri = ConvertTo-SamAttNodeFileUri -Path (Join-Path $resolvedPkg "node_modules\tsx\dist\loader.mjs")
+    $migCliPath = Resolve-SamAttCanonicalLongPath -Path (Join-Path $resolvedPkg "backend\src\database\cli-migrate.ts")
+    $preCliPath = Resolve-SamAttCanonicalLongPath -Path (Join-Path $resolvedPkg "backend\src\database\cli-preflight.ts")
+
+    $managedVars = Get-SamAttTestSandboxEnvVarNames
+    $parentSnap = Save-SamAttProcessEnvSnapshot -Names $managedVars
+    $preDigest = Get-SamAttGate7nProcessEnvDigest
+
+    $childEnv = @{
+        NODE_ENV               = "test"
+        SAM_ATT_ENV_PATH       = $resolvedEnv
+        SAM_ATT_TEST_ISOLATION = "true"
+    }
+    try {
+        [void](Write-SamAttGate7nEnvDiagnostics -StageLabel $StageLabel -Overrides $childEnv -Note ("PackageRoot=" + $resolvedPkg))
+
+        $migRes = Invoke-SamAttNativeCommand `
+            -Executable $NodeExe `
+            -Arguments @("--import", $tsxLoaderUri, $migCliPath, "--check-only", "--json") `
+            -WorkingDirectory $resolvedPkg `
+            -IsolateSamAttEnvironment `
+            -EnvironmentOverrides $childEnv `
+            -FailureCode "GATE7N_EXTRACTED_MIG_CHECK_FAILED"
+        $global:LASTEXITCODE = 0
+        $migObj = ($migRes.StdOut | Out-String).Trim() | ConvertFrom-Json
+
+        if (-not [string]::IsNullOrWhiteSpace($ExpectedSqlitePath)) {
+            $expectedCan = Resolve-SamAttCanonicalLongPath -Path $ExpectedSqlitePath
+            $actualCan = Resolve-SamAttCanonicalLongPath -Path ([string]$migObj.effectiveDatabase.sqlitePath)
+            if (-not [string]::Equals($actualCan, $expectedCan, [System.StringComparison]::OrdinalIgnoreCase)) {
+                throw "GATE7N_EXTRACTED_SQLITE_MISMATCH ($StageLabel): Expected '$expectedCan', got '$actualCan'."
+            }
+        }
+
+        $preRes = Invoke-SamAttNativeCommand `
+            -Executable $NodeExe `
+            -Arguments @("--import", $tsxLoaderUri, $preCliPath, "--json") `
+            -WorkingDirectory $resolvedPkg `
+            -IsolateSamAttEnvironment `
+            -EnvironmentOverrides $childEnv `
+            -FailureCode "GATE7N_EXTRACTED_PREFLIGHT_FAILED"
+        $global:LASTEXITCODE = 0
+        $preObj = ($preRes.StdOut | Out-String).Trim() | ConvertFrom-Json
+
+        return [PSCustomObject]@{
+            ExitCodeMig   = $migRes.ExitCode
+            MigrateCheck  = $migObj
+            ExitCodePre   = $preRes.ExitCode
+            Preflight     = $preObj
+        }
+    } finally {
+        Restore-SamAttProcessEnvSnapshot -Snapshot $parentSnap
+        $postDigest = Get-SamAttGate7nProcessEnvDigest
+        if ($postDigest -ne $preDigest) {
+            throw "GATE7N_PARENT_ENV_MUTATED ($StageLabel): Parent PowerShell process environment mutated during extracted DB check!"
+        }
+    }
+}
+
+

@@ -827,19 +827,25 @@ function Invoke-SamAttNodeCliWithEnv {
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
 
-    foreach ($scrubKey in @("SAM_ATT_AUTO_MIGRATE", "SAM_ATT_DB_ENGINE", "SAM_ATT_SQLITE_PATH", "SAM_ATT_TEST_ISOLATION")) {
-        if ($psi.EnvironmentVariables.ContainsKey($scrubKey)) {
-            $psi.EnvironmentVariables.Remove($scrubKey)
+    $scrubTargets = @("SAM_ATT_AUTO_MIGRATE", "SAM_ATT_DB_ENGINE", "SAM_ATT_SQLITE_PATH", "SAM_ATT_TEST_ISOLATION", "SAM_ATT_DATA_MODE", "SAM_ATT_ENV_PATH", "DOTENV_CONFIG_PATH")
+    $existingPsiKeys = @($psi.EnvironmentVariables.Keys)
+    foreach ($ek in $existingPsiKeys) {
+        $ekStr = [string]$ek
+        foreach ($scrubKey in $scrubTargets) {
+            if ([string]::Equals($ekStr, $scrubKey, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $psi.EnvironmentVariables.Remove($ekStr)
+                break
+            }
         }
     }
     if (-not [string]::IsNullOrWhiteSpace($EnvFilePath) -and (Test-Path -LiteralPath $EnvFilePath -PathType Leaf)) {
         $psi.EnvironmentVariables["SAM_ATT_ENV_PATH"] = $EnvFilePath
         $rawEnv = [System.IO.File]::ReadAllText($EnvFilePath, [System.Text.Encoding]::UTF8)
-        if ($rawEnv -match '(?m)^\s*NODE_ENV\s*=') {
-            if ($psi.EnvironmentVariables.ContainsKey("NODE_ENV")) {
-                $psi.EnvironmentVariables.Remove("NODE_ENV")
-            }
-        } else {
+        $nodeEnvKeys = @($psi.EnvironmentVariables.Keys | Where-Object { [string]::Equals([string]$_, "NODE_ENV", [System.StringComparison]::OrdinalIgnoreCase) })
+        foreach ($nek in $nodeEnvKeys) {
+            $psi.EnvironmentVariables.Remove([string]$nek)
+        }
+        if (-not ($rawEnv -match '(?m)^\s*NODE_ENV\s*=')) {
             $psi.EnvironmentVariables["NODE_ENV"] = "production"
         }
     }

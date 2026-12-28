@@ -1,6 +1,8 @@
 import path from 'path';
 import { loadConfig, reloadEnvConfig } from '../config/env.ts';
+import { redactSecretsFromText } from '../utils/logger.ts';
 import {
+  DatabaseUnavailableError,
   inspectMigrationsDetailedReadOnly,
   reconcileAppliedMigrationsReadOnlyAndRecord,
   runMigrations,
@@ -27,17 +29,54 @@ function parseStringArg(argv: string[], prefix: string): string | undefined {
   return raw ? raw : undefined;
 }
 
+function buildSanitizedEffectiveEnvDiagnostics(migrationsDir?: string) {
+  const rawEnvPath = process.env.SAM_ATT_ENV_PATH?.trim() || '';
+  const rawSqlitePath = process.env.SAM_ATT_SQLITE_PATH?.trim() || '';
+  return {
+    nodeEnv: process.env.NODE_ENV?.trim() || null,
+    dbEngine: process.env.SAM_ATT_DB_ENGINE?.trim() || null,
+    dataMode: process.env.SAM_ATT_DATA_MODE?.trim() || null,
+    testIsolation: process.env.SAM_ATT_TEST_ISOLATION?.trim() || null,
+    envPathPresent: Boolean(rawEnvPath),
+    envFilePath: rawEnvPath ? redactSecretsFromText(rawEnvPath) : null,
+    sqlitePathSet: Boolean(rawSqlitePath),
+    sqlitePath: rawSqlitePath ? redactSecretsFromText(rawSqlitePath) : null,
+    migrationsDir: migrationsDir
+      ? path.resolve(migrationsDir)
+      : path.resolve(process.cwd(), 'database/migrations'),
+    secretPresence: {
+      jwtSecretSet: Boolean(process.env.JWT_SECRET?.trim()),
+      dbPasswordSet: Boolean(process.env.SAM_ATT_DB_PASSWORD?.trim()),
+      hosofficePasswordSet: Boolean(process.env.HOSOFFICE_DB_PASSWORD?.trim()),
+      githubTokenSet: Boolean(process.env.GITHUB_TOKEN?.trim()),
+      ancestrySecretSet: Boolean(process.env.SAM_ATT_ANCESTRY_PROOF_SECRET?.trim()),
+      scannerTokenSet: Boolean(process.env.SCANNER_INGEST_SHARED_TOKEN?.trim()),
+    },
+  };
+}
+
 function buildEffectiveDatabaseDiagnostics(migrationsDir?: string) {
   const cfg = loadConfig();
   return {
     engine: cfg.dbEngine,
     dataMode: cfg.dataMode,
-    sqlitePath: cfg.dbEngine === 'sqlite_sandbox' ? cfg.samAttDb.sqlitePath : null,
-    envFilePath: process.env.SAM_ATT_ENV_PATH?.trim() || null,
+    sqlitePath:
+      cfg.dbEngine === 'sqlite_sandbox' ? redactSecretsFromText(cfg.samAttDb.sqlitePath) : null,
+    envFilePath: process.env.SAM_ATT_ENV_PATH?.trim()
+      ? redactSecretsFromText(process.env.SAM_ATT_ENV_PATH.trim())
+      : null,
     migrationsDir: migrationsDir
       ? path.resolve(migrationsDir)
       : path.resolve(process.cwd(), 'database/migrations'),
   };
+}
+
+function buildEffectiveDatabaseDiagnosticsSafe(migrationsDir?: string) {
+  try {
+    return buildEffectiveDatabaseDiagnostics(migrationsDir);
+  } catch {
+    return null;
+  }
 }
 
 async function runCli(): Promise<number> {
@@ -58,11 +97,12 @@ async function runCli(): Promise<number> {
   const approvedFiles = parseCsvArg(process.argv, '--approved-migrations=');
   const reconcileFiles = parseCsvArg(process.argv, '--files=');
   const migrationsDir = parseStringArg(process.argv, '--migrations-dir=');
+  const effectiveEnvironment = buildSanitizedEffectiveEnvDiagnostics(migrationsDir);
   const effectiveDatabase = buildEffectiveDatabaseDiagnostics(migrationsDir);
 
   if (isCheckOnly) {
     const detailed = await inspectMigrationsDetailedReadOnly({ migrationsDir });
-    console.log(JSON.stringify({ ...detailed, effectiveDatabase }));
+    console.log(JSON.stringify({ ...detailed, effectiveDatabase, effectiveEnvironment }));
     if (detailed.checksumMismatches.length > 0) {
       return 2;
     }
@@ -83,6 +123,7 @@ async function runCli(): Promise<number> {
         schemaVerification: detailed.schemaVerification,
         schemaDrift: detailed.schemaDrift,
         effectiveDatabase,
+        effectiveEnvironment,
       })
     );
     if (
@@ -106,6 +147,7 @@ async function runCli(): Promise<number> {
           pendingFiles: preview.pendingFiles,
           schemaDrift: preview.schemaDrift,
           effectiveDatabase,
+          effectiveEnvironment,
         }, null, 2)
       );
       return preview.pendingFiles.length > 0 ? 1 : 0;
@@ -128,7 +170,7 @@ async function runCli(): Promise<number> {
     forceRunInProductionCli: true,
   });
   if (isJson) {
-    console.log(JSON.stringify({ ok: true, migrationResult: result, seeded: !isNoSeed, effectiveDatabase }));
+    console.log(JSON.stringify({ ok: true, migrationResult: result, seeded: !isNoSeed, effectiveDatabase, effectiveEnvironment }));
   } else {
     console.log('[db:migrate] Migrations completed:', JSON.stringify(result));
   }
@@ -157,11 +199,47 @@ async function runCli(): Promise<number> {
 
 async function main(): Promise<void> {
   let exitCode = 1;
+  const migrationsDir = parseStringArg(process.argv, '--migrations-dir=');
+  const isJson = process.argv.includes('--json') || process.argv.includes('--check-only') || process.argv.includes('--verify-schema');
   try {
     exitCode = await runCli();
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    console.error('[db:migrate] Fatal error:', msg);
+    const safeMsg = redactSecretsFromText(err instanceof Error ? err.message : String(err));
+    const rawInternalDiag =
+      err instanceof DatabaseUnavailableError
+        ? err.internalDiagnosticMessage
+        : err && typeof err === 'object' && 'internalDiagnosticMessage' in err && typeof (err as { internalDiagnosticMessage?: unknown }).internalDiagnosticMessage === 'string'
+          ? (err as { internalDiagnosticMessage: string }).internalDiagnosticMessage
+          : '';
+    const safeInternalDiag = rawInternalDiag ? redactSecretsFromText(rawInternalDiag) : '';
+    const errCode =
+      err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+        ? (err as { code: string }).code
+        : err instanceof Error
+          ? err.name
+          : 'CLI_MIGRATE_FATAL';
+    const effectiveEnvironment = buildSanitizedEffectiveEnvDiagnostics(migrationsDir);
+    const effectiveDatabase = buildEffectiveDatabaseDiagnosticsSafe(migrationsDir);
+
+    console.error('[db:migrate] Fatal error:', safeMsg);
+    if (safeInternalDiag) {
+      console.error('[db:migrate] Diagnostic:', safeInternalDiag);
+    }
+    console.error('[db:migrate] EffectiveEnv:', redactSecretsFromText(JSON.stringify(effectiveEnvironment)));
+    if (isJson) {
+      console.log(
+        redactSecretsFromText(
+          JSON.stringify({
+            ok: false,
+            error: safeMsg,
+            code: errCode,
+            internalDiagnosticMessage: safeInternalDiag || null,
+            effectiveDatabase,
+            effectiveEnvironment,
+          })
+        )
+      );
+    }
     exitCode = 1;
   } finally {
     await closeDatabaseConnections();
@@ -170,3 +248,4 @@ async function main(): Promise<void> {
 }
 
 void main();
+
