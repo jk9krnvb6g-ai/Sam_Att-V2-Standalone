@@ -53,7 +53,7 @@ jobs:
       - name: Install dependencies cleanly (npm ci)
         run: npm ci
 
-      - name: Run Targeted Windows PowerShell 5.1 Gate 7n Acceptance (V1.0.8)
+      - name: Run Targeted Windows PowerShell 5.1 Gate 7n Acceptance (V1.0.9)
         shell: powershell
         env:
           GATE7N_ITERATIONS: ${{ inputs.iterations || '3' }}

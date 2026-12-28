@@ -3629,9 +3629,13 @@ jobs:
           upgradeCiSrc.indexOf('New-Object System.IO.Compression.ZipArchive'),
       'scripts/Test_Windows_Upgrade_CI.ps1 Gate 7n-04c-07 must load System.IO.Compression assembly before constructing ZipArchive on Windows PowerShell 5.1'
     );
+    const fixtureHelperEarlySrc = fs.readFileSync(path.resolve(repoRoot, 'scripts/Gate7nFixtureHelper.ps1'), 'utf8');
     assert.ok(
-      upgradeCiSrc.includes('"mysql2"') && upgradeCiSrc.includes('nmTopDirs7n'),
-      'scripts/Test_Windows_Upgrade_CI.ps1 Gate 7n-04b must copy mysql2 and transitive dependencies into dry7nPkg\\node_modules for isolated cli-migrate/cli-preflight execution'
+      fixtureHelperEarlySrc.includes('"mysql2"') &&
+        fixtureHelperEarlySrc.includes('"express"') &&
+        fixtureHelperEarlySrc.includes('nmTopDirs') &&
+        upgradeCiSrc.includes('New-SamAttGate7nGoldenPackage'),
+      'scripts/Gate7nFixtureHelper.ps1 New-SamAttGate7nGoldenPackage (invoked by Test_Windows_Upgrade_CI.ps1 7n-04b) must copy mysql2, express, and transitive dependencies into Golden Package node_modules for isolated cli-migrate/cli-preflight execution'
     );
     const bootstrapBuf38 = fs.readFileSync(path.resolve(repoRoot, 'scripts/BootstrapRuntime.ps1'));
     assert.equal(
@@ -3824,7 +3828,7 @@ jobs:
       '.github/workflows/ci.yml must AST-validate and run targeted 3x Gate 7n acceptance before the full Windows Upgrade Harness'
     );
     assert.ok(
-      ciYaml.indexOf('Targeted Windows PowerShell 5.1 Gate 7n Acceptance (3x Repeat, V1.0.8)') <
+      ciYaml.indexOf('Targeted Windows PowerShell 5.1 Gate 7n Acceptance (3x Repeat, V1.0.9)') <
         ciYaml.indexOf('Run Real Windows Production Upgrade Pipeline Regression Harness'),
       '.github/workflows/ci.yml must run Targeted Gate 7n strictly BEFORE full Upgrade Harness without replacing it'
     );
@@ -3952,10 +3956,31 @@ jobs:
       'function Write-SamAttGate7nInstalledReleaseManifest',
       'function New-SamAttGate7nPrebuiltZipVariant',
       'function New-SamAttGate7nSignedAncestryProof',
-      'function New-SamAttGate7nLightNegZipFixture',
+      'function Get-SamAttGate7nPackageDirectorySnapshot',
+      'function New-SamAttGate7nIntegrityManifest',
+      'function New-SamAttGate7nGoldenPackage',
+      'function New-SamAttGate7nClonedFaultZip',
     ]) {
       assert.ok(fixtureHelperSrc.includes(helperFn), `scripts/Gate7nFixtureHelper.ps1 missing ${helperFn}`);
     }
+    for (const [label, scriptSrc] of [
+      ['scripts/Gate7nFixtureHelper.ps1', fixtureHelperSrc],
+      ['scripts/Test_Gate7n_Targeted_CI.ps1', targetedGate7nSrc],
+      ['scripts/Test_Windows_Upgrade_CI.ps1', upgradeCiSrc],
+    ] as const) {
+      assert.equal(
+        scriptSrc.includes('New-SamAttGate7nLightNegZipFixture'),
+        false,
+        `${label} must NOT retain V1.0.8 incomplete New-SamAttGate7nLightNegZipFixture builder (CI #162 root cause)`
+      );
+    }
+    assert.ok(
+      fixtureHelperSrc.includes('"express"') &&
+        fixtureHelperSrc.includes('Invoke-SamAttRobocopyMirror') &&
+        fixtureHelperSrc.includes('BaselineSnapshot') &&
+        fixtureHelperSrc.includes('Assert-SamAttPrebuiltPackageComplete'),
+      'scripts/Gate7nFixtureHelper.ps1 must construct a complete Golden Package (with express + transitive deps) and verify clone snapshot parity'
+    );
     assert.ok(
       ciYaml.includes('"scripts\\Gate7nFixtureHelper.ps1"') &&
         bootstrapSrc38.includes('"scripts\\Gate7nFixtureHelper.ps1"') &&
@@ -3968,8 +3993,15 @@ jobs:
         upgSafeSrc.includes('[switch]$NoGitHubCompare') &&
         upgSafeSrc.includes('INVALID_RELEASE_PROVENANCE') &&
         upgSafeSrc.includes('$ancInvokeParams["GitRepoDir"] = $GitRepoDir') &&
-        upgSafeSrc.includes('$ancInvokeParams["NoGitHubCompare"] = $true'),
-      'scripts/Upgrade_Production_Safe.ps1 must enforce INVALID_RELEASE_PROVENANCE in Check 1 and forward -GitRepoDir/-NoGitHubCompare to Check 2 ancestry verification'
+        upgSafeSrc.includes('$ancInvokeParams["NoGitHubCompare"] = $true') &&
+        upgSafeSrc.includes('Assert-SamAttPathNoReparsePointHierarchy -TargetPath $GitRepoDir -FailureCode "ORDERING_UNPROVABLE"') &&
+        upgSafeSrc.includes('customGitRepoUsed') &&
+        upgSafeSrc.includes('githubCompareDisabled'),
+      'scripts/Upgrade_Production_Safe.ps1 must enforce INVALID_RELEASE_PROVENANCE in Check 1, harden -GitRepoDir against reparse points, and audit customGitRepoUsed/githubCompareDisabled in Check 2'
+    );
+    assert.ok(
+      targetedWfSrc.includes('Acceptance (V1.0.9)'),
+      '.github/workflows/gate7n-targeted.yml must label V1.0.9 acceptance step'
     );
 
     for (const [label, scriptSrc] of [
@@ -3979,8 +4011,15 @@ jobs:
       assert.ok(
         scriptSrc.includes('Gate7nFixtureHelper.ps1') &&
           scriptSrc.includes('New-SamAttGate7nGitHistoryFixture') &&
-          scriptSrc.includes('New-SamAttGate7nSignedAncestryProof'),
-        `${label} must dot-source and use scripts/Gate7nFixtureHelper.ps1 for deterministic Git ancestry & provenance fixtures`
+          scriptSrc.includes('New-SamAttGate7nSignedAncestryProof') &&
+          scriptSrc.includes('New-SamAttGate7nGoldenPackage') &&
+          scriptSrc.includes('New-SamAttGate7nClonedFaultZip') &&
+          scriptSrc.includes('GATE7N_MATRIX_FAILURES') &&
+          scriptSrc.includes('7n-04c-GoldenPackageImmutability') &&
+          scriptSrc.includes("missing mandatory entry 'dist/index\\.html'") &&
+          scriptSrc.includes('customGitRepoUsed -eq $true') &&
+          scriptSrc.includes('githubCompareDisabled -eq $true'),
+        `${label} must use Golden Package + isolated clone negative helpers, failure collector, immutability guard, exact single-fault contracts, and V1.0.9 git audit assertions`
       );
       const gate7nStartIdx = scriptSrc.indexOf('7n-04a-empty-deployments');
       const gate7nSlice = gate7nStartIdx >= 0 ? scriptSrc.slice(gate7nStartIdx) : scriptSrc;
@@ -4006,7 +4045,7 @@ jobs:
         '7n-04c-13c-ApprovedPendingDryRun',
         '7n-04c-13d-MigrationFailureIsolation',
       ]) {
-        assert.ok(scriptSrc.includes(v108Case), `${label} missing V1.0.8 test case: ${v108Case}`);
+        assert.ok(scriptSrc.includes(v108Case), `${label} missing V1.0.8/V1.0.9 test case: ${v108Case}`);
       }
     }
 

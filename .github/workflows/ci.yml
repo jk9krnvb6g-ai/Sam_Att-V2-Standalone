@@ -898,7 +898,7 @@ jobs:
             throw "Repository CI compliance test suite (npm run test:ci) failed with exit code $LASTEXITCODE"
           }
 
-      - name: Targeted Windows PowerShell 5.1 Gate 7n Acceptance (3x Repeat, V1.0.8)
+      - name: Targeted Windows PowerShell 5.1 Gate 7n Acceptance (3x Repeat, V1.0.9)
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"

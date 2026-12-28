@@ -1230,6 +1230,15 @@ function Invoke-SamAttVerifyAllPreconditions {
                     if ([string]::IsNullOrWhiteSpace($hostNodeExe)) {
                         throw "ORDERING_UNPROVABLE: Existing App\release-manifest.json found, but no verified Node.js runtime is available to prove forward-only commit ancestry."
                     }
+                    if (-not [string]::IsNullOrWhiteSpace($GitRepoDir)) {
+                        if (-not (Test-Path -LiteralPath $GitRepoDir -PathType Container)) {
+                            throw "ORDERING_UNPROVABLE: Specified -GitRepoDir '$GitRepoDir' does not exist."
+                        }
+                        Assert-SamAttPathNoReparsePointHierarchy -TargetPath $GitRepoDir -FailureCode "ORDERING_UNPROVABLE"
+                        if (-not (Test-Path -LiteralPath (Join-Path $GitRepoDir ".git"))) {
+                            throw "ORDERING_UNPROVABLE: Specified -GitRepoDir '$GitRepoDir' does not contain a valid .git directory."
+                        }
+                    }
                     $ancInvokeParams = @{
                         NodeExe              = $hostNodeExe
                         VerifierRuntime      = $hostVerifier
@@ -1256,13 +1265,15 @@ function Invoke-SamAttVerifyAllPreconditions {
                 }
             }
             $checks.releaseIdAndCommitSha = [ordered]@{
-                ok               = $true
-                status           = "PASS"
-                releaseId        = $ApprovedReleaseId.Trim()
-                commitSha        = $expCommit
-                ancestryRelation = $ancestryRelation
-                ancestryMethod   = $ancestryMethod
-                detail           = $ancestryDetail
+                ok                    = $true
+                status                = "PASS"
+                releaseId             = $ApprovedReleaseId.Trim()
+                commitSha             = $expCommit
+                ancestryRelation      = $ancestryRelation
+                ancestryMethod        = $ancestryMethod
+                customGitRepoUsed     = (-not [string]::IsNullOrWhiteSpace($GitRepoDir))
+                githubCompareDisabled = [bool]$NoGitHubCompare
+                detail                = $ancestryDetail
             }
         } catch {
             $checks.releaseIdAndCommitSha = [ordered]@{ ok = $false; status = "FAIL"; detail = $_.Exception.Message }

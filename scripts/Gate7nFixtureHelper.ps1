@@ -1,12 +1,13 @@
 <#
 .SYNOPSIS
-    Sam_Att V2 Standalone - Shared Deterministic Gate 7n Authentic Provenance & Git Ancestry Fixture Helper (V1.0.8)
+    Sam_Att V2 Standalone - Shared Deterministic Gate 7n Golden Package, Cloned Fault & Ancestry Fixture Helper (V1.0.9)
 .DESCRIPTION
     Provides shared, deterministic, offline-safe fixture builders for BOTH
     scripts/Test_Gate7n_Targeted_CI.ps1 and scripts/Test_Windows_Upgrade_CI.ps1 so
     release provenance, approved-releases policy, archive-bound provenance sidecars,
     canonical installed release-manifest.json, real isolated Git commit ancestry graphs,
-    and authentic HMAC-signed BoundForwardAncestryProof objects never drift between harnesses.
+    HMAC-signed BoundForwardAncestryProof objects, immutable Golden Package creation,
+    and isolated single-fault cloned negative ZIPs never drift between harnesses.
     Strict 7-bit ASCII, UTF-8 without BOM, New-Object only, Windows PowerShell 5.1 safe.
 #>
 
@@ -343,16 +344,94 @@ function New-SamAttGate7nSignedAncestryProof {
     return $OutProofPath
 }
 
-function New-SamAttGate7nLightNegZipFixture {
+function Get-SamAttGate7nPackageDirectorySnapshot {
     param(
-        [Parameter(Mandatory = $true)][string]$NegMatDir,
+        [Parameter(Mandatory = $true)][string]$DirectoryPath,
+        [string]$FailureCode = "GATE7N_SNAPSHOT_ERROR"
+    )
+    if (-not (Test-Path -LiteralPath $DirectoryPath -PathType Container)) {
+        throw "${FailureCode}: Snapshot directory '$DirectoryPath' does not exist."
+    }
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    $shaAlg = [System.Security.Cryptography.SHA256]::Create()
+    $map = [ordered]@{}
+    $lines = New-Object System.Collections.Generic.List[string]
+    try {
+        $files = @(Get-ChildItem -LiteralPath $DirectoryPath -Recurse -File | Sort-Object FullName)
+        foreach ($f in $files) {
+            $rel = Get-SamAttCanonicalRelativePath -BaseDir $DirectoryPath -FullPath $f.FullName -FailureCode $FailureCode
+            $stream = [System.IO.File]::OpenRead($f.FullName)
+            try {
+                $hBytes = $shaAlg.ComputeHash($stream)
+            } finally {
+                $stream.Dispose()
+            }
+            $hex = ([System.BitConverter]::ToString($hBytes) -replace '-', '').ToLowerInvariant()
+            $map[$rel] = $hex
+            [void]$lines.Add(("{0}={1}" -f $rel, $hex))
+        }
+    } finally {
+        $shaAlg.Dispose()
+    }
+    $aggText = ($lines.ToArray() -join "`n")
+    $aggSha = Get-SamAttGate7nBytesSha256Hex -Bytes ($utf8NoBom.GetBytes($aggText))
+    return [PSCustomObject]@{
+        FileCount       = $map.Count
+        AggregateSha256 = $aggSha
+        Files           = $map
+    }
+}
+
+function New-SamAttGate7nIntegrityManifest {
+    param(
+        [Parameter(Mandatory = $true)][string]$PackageDir,
+        [string]$FailureCode = "GATE7N_INTEGRITY_BUILD_ERROR"
+    )
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    $shaAlg = [System.Security.Cryptography.SHA256]::Create()
+    $map = [ordered]@{}
+    try {
+        $allFiles = @(Get-ChildItem -LiteralPath $PackageDir -Recurse -File | Sort-Object FullName)
+        foreach ($pf in $allFiles) {
+            $rel = Get-SamAttCanonicalRelativePath -BaseDir $PackageDir -FullPath $pf.FullName -FailureCode $FailureCode
+            if ($rel -eq "file-integrity-manifest.json" -or $rel.StartsWith("node_modules/", [System.StringComparison]::OrdinalIgnoreCase)) {
+                continue
+            }
+            $stream = [System.IO.File]::OpenRead($pf.FullName)
+            try {
+                $hBytes = $shaAlg.ComputeHash($stream)
+            } finally {
+                $stream.Dispose()
+            }
+            $map[$rel] = ([System.BitConverter]::ToString($hBytes) -replace '-', '').ToLowerInvariant()
+        }
+    } finally {
+        $shaAlg.Dispose()
+    }
+    $manifestObj = [ordered]@{
+        schemaVersion = 1
+        algorithm     = "SHA-256"
+        fileCount     = $map.Count
+        files         = $map
+    }
+    $manifestPath = Join-Path $PackageDir "file-integrity-manifest.json"
+    [System.IO.File]::WriteAllText($manifestPath, (($manifestObj | ConvertTo-Json -Depth 4) + "`n"), $utf8NoBom)
+    return [PSCustomObject]@{
+        ManifestPath = $manifestPath
+        FileCount    = $map.Count
+        FileMap      = $map
+    }
+}
+
+function New-SamAttGate7nGoldenPackage {
+    param(
         [Parameter(Mandatory = $true)][string]$WorkspaceRoot,
-        [Parameter(Mandatory = $true)][string]$CaseName,
+        [Parameter(Mandatory = $true)][string]$OutputDir,
         [Parameter(Mandatory = $true)][string]$CommitSha,
-        [scriptblock]$PreManifestMutator = $null,
-        [scriptblock]$PostManifestMutator = $null,
-        [string]$ReleaseId = "rel-neg-7n",
-        [string]$Version = "2.1.19"
+        [string]$ReleaseId = "rel-gate7n-prebuilt",
+        [string]$Version = "2.1.19",
+        [string]$AllowedRepository = "jk9krnvb6g-ai/Sam_Att-V2-Standalone",
+        [string]$AllowedBranch = "main"
     )
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -361,63 +440,181 @@ function New-SamAttGate7nLightNegZipFixture {
     $nowIso = (Get-Date).ToUniversalTime().ToString("o")
     $provTag = "github-actions:windows-latest:" + $normCommit
 
-    $dirN = Join-Path $NegMatDir ("pkg_" + $CaseName)
-    if (Test-Path -LiteralPath $dirN) {
-        Remove-Item -LiteralPath $dirN -Recurse -Force
+    $pkgDir = Join-Path $OutputDir "pkg"
+    if (Test-Path -LiteralPath $pkgDir) {
+        Remove-Item -LiteralPath $pkgDir -Recurse -Force
     }
-    New-Item -ItemType Directory -Path (Join-Path $dirN "dist\assets"), (Join-Path $dirN "database\migrations"), (Join-Path $dirN "Config") -Force | Out-Null
-    [System.IO.File]::WriteAllText((Join-Path $dirN "package.json"), ('{"name":"sam-att-v2-standalone","version":"' + $Version + '"}'), $utf8NoBom)
-    [System.IO.File]::WriteAllText((Join-Path $dirN "server.ts"), 'export const ok = true;', $utf8NoBom)
-    $bpJson = (([ordered]@{
-        schemaVersion   = 1
-        repository      = "jk9krnvb6g-ai/Sam_Att-V2-Standalone"
-        branch          = "main"
-        commitSha       = $normCommit
-        sourceCommitSha = $normCommit
-        provenance      = $provTag
-        generatedAtUtc  = $nowIso
-    } | ConvertTo-Json -Depth 4) + "`n")
-    [System.IO.File]::WriteAllText((Join-Path $dirN "build-provenance.json"), $bpJson, $utf8NoBom)
-    $rmJson = (([ordered]@{
-        schemaVersion  = 1
-        serviceName    = "Sam_Att V2 Standalone"
-        version        = $Version
-        releaseId      = $ReleaseId
-        commitSha      = $normCommit
-        buildTimestamp = $nowIso
-        provenance     = $provTag
-        prebuilt       = $true
-        selfContained  = $false
-        autoUpdate     = $false
-    } | ConvertTo-Json -Depth 4) + "`n")
-    [System.IO.File]::WriteAllText((Join-Path $dirN "release-manifest.json"), $rmJson, $utf8NoBom)
-    [System.IO.File]::WriteAllText((Join-Path $dirN "dist\index.html"), '<!doctype html><html><body><script type="module" src="./assets/app.js"></script></body></html>', $utf8NoBom)
-    [System.IO.File]::WriteAllText((Join-Path $dirN "dist\assets\app.js"), 'console.log("ok");', $utf8NoBom)
-    Copy-Item -LiteralPath (Join-Path $WorkspaceRoot "database\migrations\008_department_shift_submissions.sql") -Destination (Join-Path $dirN "database\migrations\008_department_shift_submissions.sql") -Force
+    New-Item -ItemType Directory -Path (Join-Path $pkgDir "dist\assets"), (Join-Path $pkgDir "Config"), (Join-Path $pkgDir "scripts\migration") -Force | Out-Null
+
+    Copy-Item -LiteralPath (Join-Path $WorkspaceRoot "package.json") -Destination (Join-Path $pkgDir "package.json") -Force
+    Copy-Item -LiteralPath (Join-Path $WorkspaceRoot "server.ts") -Destination (Join-Path $pkgDir "server.ts") -Force
+    Copy-Item -LiteralPath (Join-Path $WorkspaceRoot "Config\application.config.example.json") -Destination (Join-Path $pkgDir "Config\application.config.example.json") -Force
+    Copy-Item -LiteralPath (Join-Path $WorkspaceRoot "Config\winsw-sam-att.template.xml") -Destination (Join-Path $pkgDir "Config\winsw-sam-att.template.xml") -Force
+    Invoke-SamAttRobocopyMirror -SourceDir (Join-Path $WorkspaceRoot "backend\src") -DestDir (Join-Path $pkgDir "backend\src") -CopyScope SourceSubtree -Mirror -FailureCode "GATE7N_GOLDEN_COPY_BACKEND"
+    Invoke-SamAttRobocopyMirror -SourceDir (Join-Path $WorkspaceRoot "database\migrations") -DestDir (Join-Path $pkgDir "database\migrations") -CopyScope SourceSubtree -Mirror -FailureCode "GATE7N_GOLDEN_COPY_MIG"
+    Invoke-SamAttRobocopyMirror -SourceDir (Join-Path $WorkspaceRoot "scripts") -DestDir (Join-Path $pkgDir "scripts") -CopyScope SourceSubtree -Mirror -FailureCode "GATE7N_GOLDEN_COPY_SCRIPTS"
+
+    [System.IO.File]::WriteAllText((Join-Path $pkgDir "dist\index.html"), '<!doctype html><html><body><script type="module" src="./assets/app.js"></script></body></html>', $utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $pkgDir "dist\assets\app.js"), 'console.log("gate7n");', $utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $pkgDir "approved-releases.json"), '{"autoUpdate":false,"approvedReleases":[]}', $utf8NoBom)
+    $bpJson = (([ordered]@{ schemaVersion = 1; repository = $AllowedRepository; branch = $AllowedBranch; commitSha = $normCommit; sourceCommitSha = $normCommit; provenance = $provTag; generatedAtUtc = $nowIso } | ConvertTo-Json -Depth 4) + "`n")
+    [System.IO.File]::WriteAllText((Join-Path $pkgDir "build-provenance.json"), $bpJson, $utf8NoBom)
+    $rmJson = (([ordered]@{ schemaVersion = 1; serviceName = "Sam_Att V2 Standalone"; version = $Version; releaseId = $ReleaseId; commitSha = $normCommit; buildTimestamp = $nowIso; provenance = $provTag; prebuilt = $true; selfContained = $false; autoUpdate = $false } | ConvertTo-Json -Depth 4) + "`n")
+    [System.IO.File]::WriteAllText((Join-Path $pkgDir "release-manifest.json"), $rmJson, $utf8NoBom)
+
+    $intRes = New-SamAttGate7nIntegrityManifest -PackageDir $pkgDir -FailureCode "GATE7N_GOLDEN_RELPATH"
+
+    $nmRoot = Join-Path $WorkspaceRoot "node_modules"
+    $nmSeen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $nmQueue = New-Object System.Collections.Generic.Queue[string]
+    foreach ($nmSeed in @("tsx", "esbuild", "@esbuild", "get-tsconfig", "resolve-pkg-maps", "dotenv", "express", "mysql2", "better-sqlite3", "bindings", "file-uri-to-path", "prebuild-install")) {
+        $nmQueue.Enqueue($nmSeed)
+    }
+    $nmTopDirs = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    while ($nmQueue.Count -gt 0) {
+        $nmPkg = $nmQueue.Dequeue()
+        if (-not $nmSeen.Add($nmPkg)) { continue }
+        $nmPkgPath = Join-Path $nmRoot ($nmPkg.Replace('/', '\'))
+        if (-not (Test-Path -LiteralPath $nmPkgPath -PathType Container)) { continue }
+        $topEntry = if ($nmPkg.StartsWith("@")) { ($nmPkg -split '/')[0] } else { $nmPkg }
+        [void]$nmTopDirs.Add($topEntry)
+        $nmPjPath = Join-Path $nmPkgPath "package.json"
+        if (Test-Path -LiteralPath $nmPjPath -PathType Leaf) {
+            try {
+                $nmPjObj = ([System.IO.File]::ReadAllText($nmPjPath, [System.Text.Encoding]::UTF8)) | ConvertFrom-Json
+                foreach ($depSec in @("dependencies", "optionalDependencies")) {
+                    if ($null -ne $nmPjObj.PSObject.Properties[$depSec] -and $null -ne $nmPjObj.$depSec) {
+                        foreach ($dp in @($nmPjObj.$depSec.PSObject.Properties)) {
+                            $dpName = [string]$dp.Name
+                            if (-not [string]::IsNullOrWhiteSpace($dpName) -and (-not $nmSeen.Contains($dpName))) {
+                                $nmQueue.Enqueue($dpName)
+                            }
+                        }
+                    }
+                }
+            } catch {}
+        }
+    }
+    foreach ($nmCopy in @($nmTopDirs | Sort-Object)) {
+        $nmSrcPath = Join-Path $nmRoot $nmCopy
+        if (Test-Path -LiteralPath $nmSrcPath -PathType Container) {
+            Invoke-SamAttRobocopyMirror -SourceDir $nmSrcPath -DestDir (Join-Path $pkgDir ("node_modules\" + $nmCopy)) -CopyScope SourceSubtree -Mirror -FailureCode "GATE7N_GOLDEN_COPY_NM"
+        }
+    }
+
+    $preZipComplete = Assert-SamAttPrebuiltPackageComplete -PackageRoot $pkgDir -ExpectedSourceRoot $WorkspaceRoot -RequireRuntimeModules -FailureCode "GATE7N_GOLDEN_PREZIP_INCOMPLETE"
+    if (-not ($preZipComplete.Ok -eq $true -and [int]$preZipComplete.VerifiedFileCount -eq [int]$intRes.FileCount -and [int]$preZipComplete.VerifiedFileCount -gt 0)) {
+        throw "GATE7N_GOLDEN_PREZIP_INCOMPLETE: Pre-ZIP completeness count mismatch (verified=$($preZipComplete.VerifiedFileCount), manifest=$($intRes.FileCount))."
+    }
+
+    $zipPath = Join-Path $OutputDir "gate7n_prebuilt.zip"
+    if (Test-Path -LiteralPath $zipPath) {
+        Remove-Item -LiteralPath $zipPath -Force
+    }
+    [System.IO.Compression.ZipFile]::CreateFromDirectory($pkgDir, $zipPath)
+    $zipSha = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $sidecarObj = [ordered]@{
+        schemaVersion        = 1
+        repository           = $AllowedRepository
+        branch               = $AllowedBranch
+        commitSha            = $normCommit
+        sourceCommitSha      = $normCommit
+        releasePackageSha256 = $zipSha
+        provenance           = $provTag
+        generatedAtUtc       = $nowIso
+    }
+    $sidecarPath = "$zipPath.provenance.json"
+    [System.IO.File]::WriteAllText($sidecarPath, (($sidecarObj | ConvertTo-Json -Depth 4) + "`n"), $utf8NoBom)
+
+    $baselineSnap = Get-SamAttGate7nPackageDirectorySnapshot -DirectoryPath $pkgDir -FailureCode "GATE7N_GOLDEN_SNAPSHOT"
+    return [PSCustomObject]@{
+        PackageDir        = $pkgDir
+        ZipPath           = $zipPath
+        ZipSha256         = $zipSha
+        SidecarPath       = $sidecarPath
+        FileMap           = $intRes.FileMap
+        ManifestFileCount = [int]$intRes.FileCount
+        BaselineSnapshot  = $baselineSnap
+        CommitSha         = $normCommit
+        ReleaseId         = $ReleaseId
+        Version           = $Version
+        AllowedRepository = $AllowedRepository
+        AllowedBranch     = $AllowedBranch
+    }
+}
+
+function New-SamAttGate7nClonedFaultZip {
+    param(
+        [Parameter(Mandatory = $true)]$GoldenPackage,
+        [Parameter(Mandatory = $true)][string]$NegMatDir,
+        [Parameter(Mandatory = $true)][string]$CaseName,
+        [string]$ReleaseId = "rel-neg-7n",
+        [scriptblock]$PreManifestMutator = $null,
+        [scriptblock]$PostManifestMutator = $null,
+        [switch]$RebuildIntegrityManifest
+    )
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    $normCommit = ([string]$GoldenPackage.CommitSha).Trim().ToLowerInvariant()
+    $version = [string]$GoldenPackage.Version
+    $allowedRepo = [string]$GoldenPackage.AllowedRepository
+    $allowedBranch = [string]$GoldenPackage.AllowedBranch
+    $nowIso = (Get-Date).ToUniversalTime().ToString("o")
+    $provTag = "github-actions:windows-latest:" + $normCommit
+
+    $cloneDir = Join-Path $NegMatDir ("clone_" + $CaseName)
+    if (Test-Path -LiteralPath $cloneDir) {
+        Remove-Item -LiteralPath $cloneDir -Recurse -Force
+    }
+    Invoke-SamAttRobocopyMirror -SourceDir $GoldenPackage.PackageDir -DestDir $cloneDir -CopyScope SourceSubtree -Mirror -FailureCode ("GATE7N_CLONE_" + $CaseName)
+
+    $clonePreSnap = Get-SamAttGate7nPackageDirectorySnapshot -DirectoryPath $cloneDir -FailureCode ("GATE7N_CLONE_SNAP_" + $CaseName)
+    if ($clonePreSnap.FileCount -ne $GoldenPackage.BaselineSnapshot.FileCount -or $clonePreSnap.AggregateSha256 -ne $GoldenPackage.BaselineSnapshot.AggregateSha256) {
+        throw ("GATE7N_CLONE_PARITY_MISMATCH ({0}): Clone pre-mutation snapshot (files={1}, sha={2}) != Golden baseline (files={3}, sha={4})." -f $CaseName, $clonePreSnap.FileCount, $clonePreSnap.AggregateSha256, $GoldenPackage.BaselineSnapshot.FileCount, $GoldenPackage.BaselineSnapshot.AggregateSha256)
+    }
 
     if ($null -ne $PreManifestMutator) {
-        & $PreManifestMutator $dirN
+        & $PreManifestMutator $cloneDir
     }
-
-    $mN = [ordered]@{}
-    foreach ($fN in @(Get-ChildItem -LiteralPath $dirN -Recurse -File | Sort-Object FullName)) {
-        $rN = Get-SamAttCanonicalRelativePath -BaseDir $dirN -FullPath $fN.FullName -FailureCode "GATE7N_NEG_REL"
-        $mN[$rN] = (Get-FileHash -LiteralPath $fN.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($RebuildIntegrityManifest) {
+        [void](New-SamAttGate7nIntegrityManifest -PackageDir $cloneDir -FailureCode ("GATE7N_CLONE_INT_" + $CaseName))
     }
-    [System.IO.File]::WriteAllText((Join-Path $dirN "file-integrity-manifest.json"), (([ordered]@{ schemaVersion = 1; algorithm = "SHA-256"; fileCount = $mN.Count; files = $mN } | ConvertTo-Json -Depth 4) + "`n"), $utf8NoBom)
-
     if ($null -ne $PostManifestMutator) {
-        & $PostManifestMutator $dirN
+        & $PostManifestMutator $cloneDir
     }
 
-    $zipN = Join-Path $NegMatDir ($CaseName + ".zip")
-    if (Test-Path -LiteralPath $zipN) {
-        Remove-Item -LiteralPath $zipN -Force
+    $zipOut = Join-Path $NegMatDir ($CaseName + ".zip")
+    if (Test-Path -LiteralPath $zipOut) {
+        Remove-Item -LiteralPath $zipOut -Force
     }
-    [System.IO.Compression.ZipFile]::CreateFromDirectory($dirN, $zipN)
-    $zipSha = (Get-FileHash -LiteralPath $zipN -Algorithm SHA256).Hash.ToLowerInvariant()
-    $polN = Join-Path $NegMatDir ($CaseName + "_policy.json")
-    [void](Write-SamAttGate7nApprovedReleasesPolicy -OutPolicyPath $polN -ReleaseId $ReleaseId -CommitSha $normCommit -ArtifactSha256 $zipSha -Version $Version)
-    return [PSCustomObject]@{ ZipPath = $zipN; ZipSha256 = $zipSha; PolicyPath = $polN }
+    [System.IO.Compression.ZipFile]::CreateFromDirectory($cloneDir, $zipOut)
+    $zipSha = (Get-FileHash -LiteralPath $zipOut -Algorithm SHA256).Hash.ToLowerInvariant()
+    $sidecarObj = [ordered]@{
+        schemaVersion        = 1
+        repository           = $allowedRepo
+        branch               = $allowedBranch
+        commitSha            = $normCommit
+        sourceCommitSha      = $normCommit
+        releasePackageSha256 = $zipSha
+        provenance           = $provTag
+        generatedAtUtc       = $nowIso
+    }
+    [System.IO.File]::WriteAllText("$zipOut.provenance.json", (($sidecarObj | ConvertTo-Json -Depth 4) + "`n"), $utf8NoBom)
+
+    $polOut = Join-Path $NegMatDir ($CaseName + "_policy.json")
+    [void](Write-SamAttGate7nApprovedReleasesPolicy -OutPolicyPath $polOut -ReleaseId $ReleaseId -CommitSha $normCommit -ArtifactSha256 $zipSha -Version $version -AllowedRepository $allowedRepo -AllowedBranch $allowedBranch)
+
+    return [PSCustomObject]@{
+        ZipPath               = $zipOut
+        ZipSha256             = $zipSha
+        SidecarPath           = "$zipOut.provenance.json"
+        PolicyPath            = $polOut
+        CloneDir              = $cloneDir
+        BaselineFileCount     = [int]$clonePreSnap.FileCount
+        BaselineAggregateSha  = [string]$clonePreSnap.AggregateSha256
+        ReleaseId             = $ReleaseId
+        CommitSha             = $normCommit
+    }
 }
 

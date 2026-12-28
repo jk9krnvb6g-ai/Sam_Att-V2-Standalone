@@ -1,14 +1,16 @@
 <#
 .SYNOPSIS
-    Sam_Att V2 Standalone - Targeted Windows PowerShell 5.1 Gate 7n Acceptance Harness (V1.0.8)
+    Sam_Att V2 Standalone - Targeted Windows PowerShell 5.1 Gate 7n Acceptance Harness (V1.0.9)
 .DESCRIPTION
     Executes the complete Gate 7n Prebuilt Deployment Compatibility, Scoped Robocopy Copy Policy,
     Package Completeness (Pre-ZIP & Post-Extract + Isolated cli-migrate/cli-preflight),
     Empty/Whitespace Argument Transport, Dual-Mode Node.js Argv Round-Trip (node -e & node probe.cjs),
-    12-Check Real Read-Only DryRun (with VerifiedFileCount > 0), Authentic Release Provenance vs
-    Deterministic Real Git Commit Ancestry Matrix (12a..12g), Negative DryRun & Migration Safety Matrix
-    (01..14 including 13b/13c/13d), and Worker+Bootstrap Failure Recovery suite independently before
-    the full Windows Upgrade Regression Harness (default 3 consecutive iterations).
+    Golden Package Baseline (with express/tsx/dotenv/mysql2/better-sqlite3 transitive node_modules),
+    12-Check Real Read-Only DryRun (with VerifiedFileCount > 0), Cloned Single-Fault Negative Matrix
+    (08, 08b, 09, 10, 11 with exact primary + documented dependent failure classification), Authentic Release
+    Provenance vs Deterministic Real Git Commit Ancestry Matrix (12a..12g), Migration Safety Matrix
+    (13..13d, 14), and Worker+Bootstrap Failure Recovery suite independently before the full Windows
+    Upgrade Regression Harness (default 3 consecutive iterations).
     Does NOT replace, skip, or weaken Full CI.
 #>
 [CmdletBinding()]
@@ -161,7 +163,7 @@ function Assert-Targeted7nDryRunFailClosed {
     return $parsed
 }
 
-Write-Host ("=== [Targeted Windows Gate 7n Acceptance V1.0.8] Node={0} ({1}), Commit={2}, Iterations={3} ===" -f $nodeInfo.NodeExe, $nodeInfo.NodeVersion, $targetCommit, $Iterations) -ForegroundColor Cyan
+Write-Host ("=== [Targeted Windows Gate 7n Acceptance V1.0.9] Node={0} ({1}), Commit={2}, Iterations={3} ===" -f $nodeInfo.NodeExe, $nodeInfo.NodeVersion, $targetCommit, $Iterations) -ForegroundColor Cyan
 
 $allIterationsPassed = $false
 
@@ -506,79 +508,15 @@ for ($iter = 1; $iter -le $Iterations; $iter++) {
             Restore-SamAttProcessEnvSnapshot -Snapshot $dry7nSnap
         }
 
-        New-Item -ItemType Directory -Path (Join-Path $dry7nPkg "dist\assets"), (Join-Path $dry7nPkg "Config"), (Join-Path $dry7nPkg "scripts\migration") -Force | Out-Null
-        Copy-Item -LiteralPath (Join-Path $WorkspaceRoot "package.json") -Destination (Join-Path $dry7nPkg "package.json") -Force
-        Copy-Item -LiteralPath (Join-Path $WorkspaceRoot "server.ts") -Destination (Join-Path $dry7nPkg "server.ts") -Force
-        Copy-Item -LiteralPath (Join-Path $WorkspaceRoot "Config\application.config.example.json") -Destination (Join-Path $dry7nPkg "Config\application.config.example.json") -Force
-        Copy-Item -LiteralPath (Join-Path $WorkspaceRoot "Config\winsw-sam-att.template.xml") -Destination (Join-Path $dry7nPkg "Config\winsw-sam-att.template.xml") -Force
-        Invoke-SamAttRobocopyMirror -SourceDir (Join-Path $WorkspaceRoot "backend\src") -DestDir (Join-Path $dry7nPkg "backend\src") -CopyScope SourceSubtree -Mirror -FailureCode "GATE7N_TARGETED_COPY_BACKEND"
-        Invoke-SamAttRobocopyMirror -SourceDir (Join-Path $WorkspaceRoot "database\migrations") -DestDir (Join-Path $dry7nPkg "database\migrations") -CopyScope SourceSubtree -Mirror -FailureCode "GATE7N_TARGETED_COPY_MIG"
-        Invoke-SamAttRobocopyMirror -SourceDir (Join-Path $WorkspaceRoot "scripts") -DestDir (Join-Path $dry7nPkg "scripts") -CopyScope SourceSubtree -Mirror -FailureCode "GATE7N_TARGETED_COPY_SCRIPTS"
-        $dry7nNowIso = (Get-Date).ToUniversalTime().ToString("o")
-        $dry7nProvTag = "github-actions:windows-latest:" + $targetCommit
-        [System.IO.File]::WriteAllText((Join-Path $dry7nPkg "dist\index.html"), '<!doctype html><html><body><script type="module" src="./assets/app.js"></script></body></html>', $utf8NoBom7n)
-        [System.IO.File]::WriteAllText((Join-Path $dry7nPkg "dist\assets\app.js"), 'console.log("gate7n");', $utf8NoBom7n)
-        [System.IO.File]::WriteAllText((Join-Path $dry7nPkg "approved-releases.json"), '{"autoUpdate":false,"approvedReleases":[]}', $utf8NoBom7n)
-        $dry7nBpJson = (([ordered]@{ schemaVersion = 1; repository = "jk9krnvb6g-ai/Sam_Att-V2-Standalone"; branch = "main"; commitSha = $targetCommit; sourceCommitSha = $targetCommit; provenance = $dry7nProvTag; generatedAtUtc = $dry7nNowIso } | ConvertTo-Json -Depth 4) + "`n")
-        [System.IO.File]::WriteAllText((Join-Path $dry7nPkg "build-provenance.json"), $dry7nBpJson, $utf8NoBom7n)
-        $dry7nRmJson = (([ordered]@{ schemaVersion = 1; serviceName = "Sam_Att V2 Standalone"; version = "2.1.19"; releaseId = "rel-gate7n-prebuilt"; commitSha = $targetCommit; buildTimestamp = $dry7nNowIso; provenance = $dry7nProvTag; prebuilt = $true; selfContained = $false; autoUpdate = $false } | ConvertTo-Json -Depth 4) + "`n")
-        [System.IO.File]::WriteAllText((Join-Path $dry7nPkg "release-manifest.json"), $dry7nRmJson, $utf8NoBom7n)
-        $dry7nMap = [ordered]@{}
-        foreach ($pfD in @(Get-ChildItem -LiteralPath $dry7nPkg -Recurse -File | Sort-Object FullName)) {
-            $relD = Get-SamAttCanonicalRelativePath -BaseDir $dry7nPkg -FullPath $pfD.FullName -FailureCode "GATE7N_TARGETED_DRY_RELPATH"
-            $dry7nMap[$relD] = (Get-FileHash -LiteralPath $pfD.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-        }
-        [System.IO.File]::WriteAllText((Join-Path $dry7nPkg "file-integrity-manifest.json"), (([ordered]@{ schemaVersion = 1; algorithm = "SHA-256"; fileCount = $dry7nMap.Count; files = $dry7nMap } | ConvertTo-Json -Depth 4) + "`n"), $utf8NoBom7n)
+        $goldenPkg7n = New-SamAttGate7nGoldenPackage -WorkspaceRoot $WorkspaceRoot -OutputDir $dry7nRoot -CommitSha $targetCommit -ReleaseId "rel-gate7n-prebuilt" -Version "2.1.19"
+        $dry7nPkg = $goldenPkg7n.PackageDir
+        $dry7nZip = $goldenPkg7n.ZipPath
+        $dry7nZipSha = $goldenPkg7n.ZipSha256
+        $dry7nMap = $goldenPkg7n.FileMap
+        $goldenZipPreSha7n = (Get-FileHash -LiteralPath $dry7nZip -Algorithm SHA256).Hash.ToLowerInvariant()
+        $goldenSnapPre7n = $goldenPkg7n.BaselineSnapshot
 
-        $nmRoot7n = Join-Path $WorkspaceRoot "node_modules"
-        $nmSeen7n = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-        $nmQueue7n = New-Object System.Collections.Generic.Queue[string]
-        foreach ($nmSeed in @("tsx", "esbuild", "@esbuild", "get-tsconfig", "resolve-pkg-maps", "dotenv", "mysql2", "better-sqlite3", "bindings", "file-uri-to-path", "prebuild-install")) {
-            $nmQueue7n.Enqueue($nmSeed)
-        }
-        $nmTopDirs7n = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-        while ($nmQueue7n.Count -gt 0) {
-            $nmPkg = $nmQueue7n.Dequeue()
-            if (-not $nmSeen7n.Add($nmPkg)) { continue }
-            $nmPkgPath = Join-Path $nmRoot7n ($nmPkg.Replace('/', '\'))
-            if (-not (Test-Path -LiteralPath $nmPkgPath -PathType Container)) { continue }
-            $topEntry = if ($nmPkg.StartsWith("@")) { ($nmPkg -split '/')[0] } else { $nmPkg }
-            [void]$nmTopDirs7n.Add($topEntry)
-            $nmPjPath = Join-Path $nmPkgPath "package.json"
-            if (Test-Path -LiteralPath $nmPjPath -PathType Leaf) {
-                try {
-                    $nmPjObj = ([System.IO.File]::ReadAllText($nmPjPath, [System.Text.Encoding]::UTF8)) | ConvertFrom-Json
-                    foreach ($depSec in @("dependencies", "optionalDependencies")) {
-                        if ($null -ne $nmPjObj.PSObject.Properties[$depSec] -and $null -ne $nmPjObj.$depSec) {
-                            foreach ($dp in @($nmPjObj.$depSec.PSObject.Properties)) {
-                                $dpName = [string]$dp.Name
-                                if (-not [string]::IsNullOrWhiteSpace($dpName) -and (-not $nmSeen7n.Contains($dpName))) {
-                                    $nmQueue7n.Enqueue($dpName)
-                                }
-                            }
-                        }
-                    }
-                } catch {}
-            }
-        }
-        foreach ($nmCopy in @($nmTopDirs7n | Sort-Object)) {
-            $nmSrcPath = Join-Path $nmRoot7n $nmCopy
-            if (Test-Path -LiteralPath $nmSrcPath -PathType Container) {
-                Invoke-SamAttRobocopyMirror -SourceDir $nmSrcPath -DestDir (Join-Path $dry7nPkg ("node_modules\" + $nmCopy)) -CopyScope SourceSubtree -Mirror -FailureCode "GATE7N_TARGETED_COPY_NM"
-            }
-        }
-
-        # V1.0.7 Section 05: Verify complete package BEFORE ZIP creation (SHA-256 parity + backend/src/config/env.ts + migrations 001..008 + runtime modules)
-        $preZipComplete7n = Assert-SamAttPrebuiltPackageComplete -PackageRoot $dry7nPkg -ExpectedSourceRoot $WorkspaceRoot -RequireRuntimeModules -FailureCode "GATE7N_TARGETED_PREZIP_INCOMPLETE"
-        Assert-Targeted7nCondition ($preZipComplete7n.Ok -eq $true -and [int]$preZipComplete7n.VerifiedFileCount -eq $dry7nMap.Count -and [int]$preZipComplete7n.VerifiedFileCount -gt 0) "7n-04b: Pre-ZIP package completeness check must verify all $($dry7nMap.Count) manifest entries"
-
-        $dry7nZip = Join-Path $dry7nRoot "gate7n_prebuilt.zip"
-        [System.IO.Compression.ZipFile]::CreateFromDirectory($dry7nPkg, $dry7nZip)
-        $dry7nZipSha = (Get-FileHash -LiteralPath $dry7nZip -Algorithm SHA256).Hash.ToLowerInvariant()
-        $dry7nSidecarJson = (([ordered]@{ schemaVersion = 1; repository = "jk9krnvb6g-ai/Sam_Att-V2-Standalone"; branch = "main"; commitSha = $targetCommit; sourceCommitSha = $targetCommit; releasePackageSha256 = $dry7nZipSha; provenance = $dry7nProvTag; generatedAtUtc = $dry7nNowIso } | ConvertTo-Json -Depth 4) + "`n")
-        [System.IO.File]::WriteAllText("$dry7nZip.provenance.json", $dry7nSidecarJson, $utf8NoBom7n)
-
-        # V1.0.7 Section 05: Extract ZIP into clean isolated directory and verify completeness + live read-only cli-migrate & cli-preflight from extracted package
+        # V1.0.7 Section 05: Extract Golden ZIP into clean isolated directory and verify completeness + live read-only cli-migrate & cli-preflight from extracted package
         $dry7nVerifyExtract = Join-Path $dry7nRoot "verify_extracted_pkg"
         [System.IO.Compression.ZipFile]::ExtractToDirectory($dry7nZip, $dry7nVerifyExtract)
         $postExtComplete7n = Assert-SamAttPrebuiltPackageComplete -PackageRoot $dry7nVerifyExtract -ExpectedSourceRoot $WorkspaceRoot -RequireRuntimeModules -FailureCode "GATE7N_TARGETED_EXTRACTED_INCOMPLETE"
@@ -641,85 +579,144 @@ for ($iter = 1; $iter -le $Iterations; $iter++) {
         Assert-Targeted7nCondition ((Get-FileHash -LiteralPath $dry7nEnvPath -Algorithm SHA256).Hash.ToLowerInvariant() -eq $preEnvSha7n) "7n-04b: Config\.env untouched"
         Assert-Targeted7nCondition ((Get-FileHash -LiteralPath $dry7nPolicyPath -Algorithm SHA256).Hash.ToLowerInvariant() -eq $prePolicySha7n) "7n-04b: Policy untouched"
         Assert-Targeted7nCondition ((Get-FileHash -LiteralPath $dry7nSqliteWin -Algorithm SHA256).Hash.ToLowerInvariant() -eq $preSqliteSha7n) "7n-04b: SQLite DB untouched"
-        Write-Host ("[PASS] [Iter {0}/{1}] 7n-04b Positive 12-Check Read-Only DryRun (VerifiedFileCount={2}, Zero Host Mutations)" -f $iter, $Iterations, [int]$upgDryObj.checks.fileIntegrityManifest.verifiedFileCount) -ForegroundColor Green
+        Write-Host ("[PASS] [Iter {0}/{1}] 7n-04b Golden Package Positive 12-Check Read-Only DryRun (VerifiedFileCount={2}, BaselineFiles={3}, Zero Host Mutations)" -f $iter, $Iterations, [int]$upgDryObj.checks.fileIntegrityManifest.verifiedFileCount, $goldenSnapPre7n.FileCount) -ForegroundColor Green
 
-        # 7n-04c-01 .. 7n-04c-14: Complete Negative DryRun, Provenance, Real Git Commit Ancestry & Migration Safety Matrix (V1.0.8)
+        # 7n-04c-01 .. 7n-04c-14: Complete Isolated Cloned-Golden Negative DryRun, Provenance, Real Git Commit Ancestry & Migration Safety Matrix (V1.0.9)
         $negMatDir = Join-Path $dry7nRoot "neg_matrix"
         New-Item -ItemType Directory -Path $negMatDir -Force | Out-Null
 
-        [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-01-MissingArchive" -ScriptArguments @("-SamAttRoot", $dry7nSam, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", (Join-Path $negMatDir "does_not_exist.zip"), "-ApprovedReleaseId", "rel-gate7n-prebuilt", "-ApprovedReleasesPath", $dry7nPolicyPath, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe) -ExpectedFailedChecks @("artifactSha256") -ExpectedReadOnlyVerified $true -ExpectedErrorCode "ARTIFACT_ARCHIVE_REQUIRED" -ExpectedDetailPattern "ARTIFACT_ARCHIVE_REQUIRED" -MustPassChecks @("approvedReleasePolicy", "releaseIdAndCommitSha", "lifecycleLockAvailability"))
-        [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-02-MissingReleaseId" -ScriptArguments @("-SamAttRoot", $dry7nSam, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $dry7nZip, "-ApprovedReleaseId", "", "-ApprovedReleasesPath", $dry7nPolicyPath, "-NodeExecutablePath", $nodeInfo.NodeExe) -ExpectedFailedChecks @("approvedReleasePolicy") -ExpectedReadOnlyVerified $true -ExpectedErrorCode "APPROVED_RELEASE_ID_REQUIRED" -ExpectedDetailPattern "APPROVED_RELEASE_ID_REQUIRED" -MustPassChecks @("lifecycleLockAvailability"))
-        [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-03-MissingPolicy" -ScriptArguments @("-SamAttRoot", $dry7nSam, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $dry7nZip, "-ApprovedReleaseId", "rel-gate7n-prebuilt", "-ApprovedReleasesPath", (Join-Path $negMatDir "missing-policy.json"), "-NodeExecutablePath", $nodeInfo.NodeExe) -ExpectedFailedChecks @("approvedReleasePolicy") -ExpectedReadOnlyVerified $true -ExpectedErrorCode "POLICY_MISSING" -ExpectedDetailPattern "POLICY_MISSING" -MustPassChecks @("lifecycleLockAvailability"))
-        [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-04-UnapprovedRelease" -ScriptArguments @("-SamAttRoot", $dry7nSam, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $dry7nZip, "-ApprovedReleaseId", "rel-not-approved-999", "-ApprovedReleasesPath", $dry7nPolicyPath, "-NodeExecutablePath", $nodeInfo.NodeExe) -ExpectedFailedChecks @("approvedReleasePolicy") -ExpectedReadOnlyVerified $true -ExpectedErrorCode "RELEASE_NOT_APPROVED" -ExpectedDetailPattern "RELEASE_NOT_APPROVED" -MustPassChecks @("lifecycleLockAvailability"))
-
-        $badShaZip7n = Join-Path $negMatDir "bad_sha.zip"
-        Copy-Item -LiteralPath $dry7nZip -Destination $badShaZip7n -Force
-        Add-Content -LiteralPath $badShaZip7n -Value "tamper7n" -NoNewline
-        [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-05-InvalidSha256" -ScriptArguments @("-SamAttRoot", $dry7nSam, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $badShaZip7n, "-ApprovedReleaseId", "rel-gate7n-prebuilt", "-ApprovedReleasesPath", $dry7nPolicyPath, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe) -ExpectedFailedChecks @("artifactSha256") -ExpectedReadOnlyVerified $true -ExpectedErrorCode "ARTIFACT_SHA256_MISMATCH" -ExpectedDetailPattern "ARTIFACT_SHA256_MISMATCH" -MustPassChecks @("approvedReleasePolicy", "releaseIdAndCommitSha", "lifecycleLockAvailability"))
-
-        $corruptZip7n = Join-Path $negMatDir "corrupt.zip"
-        [System.IO.File]::WriteAllText($corruptZip7n, "NOT_A_VALID_ZIP_ARCHIVE_BYTES", $utf8NoBom7n)
-        $corruptZipSha7n = (Get-FileHash -LiteralPath $corruptZip7n -Algorithm SHA256).Hash.ToLowerInvariant()
-        $corruptPol7n = Join-Path $negMatDir "corrupt_policy.json"
-        [void](Write-SamAttGate7nApprovedReleasesPolicy -OutPolicyPath $corruptPol7n -ReleaseId "rel-neg-7n" -CommitSha $targetCommit -ArtifactSha256 $corruptZipSha7n)
-        [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-06-CorruptedZip" -ScriptArguments @("-SamAttRoot", $dry7nSam, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $corruptZip7n, "-ApprovedReleaseId", "rel-neg-7n", "-ApprovedReleasesPath", $corruptPol7n, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe) -ExpectedFailedChecks @("archiveStructureAndPathSafety") -ExpectedReadOnlyVerified $true -MustPassChecks @("approvedReleasePolicy", "releaseIdAndCommitSha", "artifactSha256", "lifecycleLockAvailability"))
-
-        $travZip7n = Join-Path $negMatDir "traversal.zip"
-        $travStream7n = [System.IO.File]::Open($travZip7n, [System.IO.FileMode]::Create)
-        try {
-            $travArc7n = New-Object System.IO.Compression.ZipArchive($travStream7n, [System.IO.Compression.ZipArchiveMode]::Create, $false)
+        $negMatrixFailures7n = New-Object System.Collections.Generic.List[string]
+        $negMatrixLog7n = New-Object System.Collections.Generic.List[string]
+        function Invoke-Targeted7nMatrixCase {
+            param(
+                [Parameter(Mandatory = $true)][string]$CaseId,
+                [Parameter(Mandatory = $true)][scriptblock]$Body
+            )
             try {
-                $travEnt7n = $travArc7n.CreateEntry("../evil_escape.txt")
-                $travSw7n = New-Object System.IO.StreamWriter($travEnt7n.Open())
-                try { $travSw7n.Write("escape-attempt") } finally { $travSw7n.Dispose() }
-            } finally { $travArc7n.Dispose() }
-        } finally { $travStream7n.Dispose() }
-        $travZipSha7n = (Get-FileHash -LiteralPath $travZip7n -Algorithm SHA256).Hash.ToLowerInvariant()
-        $travPol7n = Join-Path $negMatDir "traversal_policy.json"
-        [void](Write-SamAttGate7nApprovedReleasesPolicy -OutPolicyPath $travPol7n -ReleaseId "rel-neg-7n" -CommitSha $targetCommit -ArtifactSha256 $travZipSha7n)
-        [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-07-ZipTraversal" -ScriptArguments @("-SamAttRoot", $dry7nSam, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $travZip7n, "-ApprovedReleaseId", "rel-neg-7n", "-ApprovedReleasesPath", $travPol7n, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe) -ExpectedFailedChecks @("archiveStructureAndPathSafety") -ExpectedReadOnlyVerified $true -ExpectedErrorCode "UPGRADE_ZIP_UNSAFE" -ExpectedDetailPattern "UPGRADE_ZIP_UNSAFE" -MustPassChecks @("approvedReleasePolicy", "releaseIdAndCommitSha", "artifactSha256", "lifecycleLockAvailability"))
-
-        $n08 = New-SamAttGate7nLightNegZipFixture -NegMatDir $negMatDir -WorkspaceRoot $WorkspaceRoot -CaseName "bad_integrity" -CommitSha $targetCommit -PostManifestMutator { param($d); [System.IO.File]::WriteAllText((Join-Path $d "server.ts"), 'export const tampered = true;', (New-Object System.Text.UTF8Encoding($false))) }
-        [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-08-InvalidIntegrityManifest" -ScriptArguments @("-SamAttRoot", $dry7nSam, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $n08.ZipPath, "-ApprovedReleaseId", "rel-neg-7n", "-ApprovedReleasesPath", $n08.PolicyPath, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe) -ExpectedFailedChecks @("fileIntegrityManifest") -ExpectedReadOnlyVerified $true -ExpectedDetailPattern "PREBUILT_INTEGRITY_HASH_MISMATCH" -MustPassChecks @("approvedReleasePolicy", "releaseIdAndCommitSha", "artifactSha256", "archiveStructureAndPathSafety", "releaseManifest", "buildProvenance"))
-
-        $n08b = New-SamAttGate7nLightNegZipFixture -NegMatDir $negMatDir -WorkspaceRoot $WorkspaceRoot -CaseName "empty_integrity" -CommitSha $targetCommit -PostManifestMutator { param($d); [System.IO.File]::WriteAllText((Join-Path $d "file-integrity-manifest.json"), '{"schemaVersion":1,"algorithm":"SHA-256","fileCount":0,"files":{}}', (New-Object System.Text.UTF8Encoding($false))) }
-        $n08bRes = Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-08b-EmptyIntegrityManifest" -ScriptArguments @("-SamAttRoot", $dry7nSam, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $n08b.ZipPath, "-ApprovedReleaseId", "rel-neg-7n", "-ApprovedReleasesPath", $n08b.PolicyPath, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe) -ExpectedFailedChecks @("fileIntegrityManifest") -ExpectedReadOnlyVerified $true -ExpectedDetailPattern "INVALID_INTEGRITY_MANIFEST" -MustPassChecks @("approvedReleasePolicy", "releaseIdAndCommitSha", "artifactSha256", "archiveStructureAndPathSafety", "releaseManifest", "buildProvenance")
-        Assert-Targeted7nCondition ([int]$n08bRes.checks.fileIntegrityManifest.verifiedFileCount -eq 0) "7n-04c-08b: Empty manifest failure must report verifiedFileCount=0"
-
-        $n09 = New-SamAttGate7nLightNegZipFixture -NegMatDir $negMatDir -WorkspaceRoot $WorkspaceRoot -CaseName "missing_dist_index" -CommitSha $targetCommit -PreManifestMutator { param($d); Remove-Item -LiteralPath (Join-Path $d "dist\index.html") -Force }
-        [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-09-MissingDistIndex" -ScriptArguments @("-SamAttRoot", $dry7nSam, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $n09.ZipPath, "-ApprovedReleaseId", "rel-neg-7n", "-ApprovedReleasesPath", $n09.PolicyPath, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe) -ExpectedFailedChecks @("distAssets") -ExpectedReadOnlyVerified $true -ExpectedDetailPattern "PREBUILT_DIST_INDEX_MISSING" -MustPassChecks @("approvedReleasePolicy", "releaseIdAndCommitSha", "artifactSha256", "archiveStructureAndPathSafety", "releaseManifest", "buildProvenance", "fileIntegrityManifest"))
-
-        $n10 = New-SamAttGate7nLightNegZipFixture -NegMatDir $negMatDir -WorkspaceRoot $WorkspaceRoot -CaseName "missing_dist_asset" -CommitSha $targetCommit -PreManifestMutator { param($d); Remove-Item -LiteralPath (Join-Path $d "dist\assets\app.js") -Force }
-        [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-10-MissingDistAsset" -ScriptArguments @("-SamAttRoot", $dry7nSam, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $n10.ZipPath, "-ApprovedReleaseId", "rel-neg-7n", "-ApprovedReleasesPath", $n10.PolicyPath, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe) -ExpectedFailedChecks @("distAssets") -ExpectedReadOnlyVerified $true -ExpectedDetailPattern "PREBUILT_DIST_ASSET_MISSING" -MustPassChecks @("approvedReleasePolicy", "releaseIdAndCommitSha", "artifactSha256", "archiveStructureAndPathSafety", "releaseManifest", "buildProvenance", "fileIntegrityManifest"))
-
-        $n11 = New-SamAttGate7nLightNegZipFixture -NegMatDir $negMatDir -WorkspaceRoot $WorkspaceRoot -CaseName "invalid_private_runtime" -CommitSha $targetCommit -PreManifestMutator {
-            param($d)
-            $u8 = New-Object System.Text.UTF8Encoding($false)
-            $rmRaw = [System.IO.File]::ReadAllText((Join-Path $d "release-manifest.json"), [System.Text.Encoding]::UTF8) | ConvertFrom-Json
-            $rmRaw.selfContained = $true
-            [System.IO.File]::WriteAllText((Join-Path $d "release-manifest.json"), (($rmRaw | ConvertTo-Json -Depth 4) + "`n"), $u8)
-            New-Item -ItemType Directory -Path (Join-Path $d "Runtime\Node"), (Join-Path $d "Service\WinSW") -Force | Out-Null
-            [System.IO.File]::WriteAllText((Join-Path $d "Runtime\Node\node.exe"), "tampered-private-node", $u8)
-            [System.IO.File]::WriteAllText((Join-Path $d "Service\WinSW\SamAttV2Standalone.exe"), "stub-winsw", $u8)
-            $badRtMan = ([ordered]@{ nodeVersion = "v26.13.1"; nodeArch = "x64"; nodeExeSha256 = ("0" * 64); winsw = [ordered]@{ sha256 = ("1" * 64) } } | ConvertTo-Json -Depth 4)
-            [System.IO.File]::WriteAllText((Join-Path $d "Runtime\Node\runtime-manifest.json"), $badRtMan, $u8)
+                & $Body
+                [void]$negMatrixLog7n.Add("PASS | $CaseId")
+            } catch {
+                $msg = [string]$_.Exception.Message
+                [void]$negMatrixLog7n.Add("FAIL | $CaseId | $msg")
+                [void]$negMatrixFailures7n.Add(("{0}: {1}" -f $CaseId, $msg))
+                Write-Host ("[FAIL] [Iter {0}/{1}] {2}: {3}" -f $iter, $Iterations, $CaseId, $msg) -ForegroundColor Red
+            }
         }
-        [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-11-InvalidPrivateRuntime" -ScriptArguments @("-SamAttRoot", $dry7nSam, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $n11.ZipPath, "-ApprovedReleaseId", "rel-neg-7n", "-ApprovedReleasesPath", $n11.PolicyPath, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe) -ExpectedFailedChecks @("privateRuntimeAndWinSW") -ExpectedReadOnlyVerified $true -ExpectedDetailPattern "PRIVATE_RUNTIME_HASH_MISMATCH" -MustPassChecks @("approvedReleasePolicy", "releaseIdAndCommitSha", "artifactSha256", "archiveStructureAndPathSafety", "releaseManifest", "buildProvenance", "fileIntegrityManifest", "distAssets"))
+
+        Invoke-Targeted7nMatrixCase -CaseId "7n-04c-01-MissingArchive" -Body {
+            [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-01-MissingArchive" -ScriptArguments @("-SamAttRoot", $dry7nSam, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", (Join-Path $negMatDir "does_not_exist.zip"), "-ApprovedReleaseId", "rel-gate7n-prebuilt", "-ApprovedReleasesPath", $dry7nPolicyPath, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe) -ExpectedFailedChecks @("artifactSha256", "archiveStructureAndPathSafety", "packageClassification", "releaseManifest", "buildProvenance", "fileIntegrityManifest", "distAssets", "privateRuntimeAndWinSW", "migrationInventoryAndPreflight") -RequireExactFailedChecks -ExpectedReadOnlyVerified $true -ExpectedErrorCode "ARTIFACT_ARCHIVE_REQUIRED" -ExpectedDetailPattern "ARTIFACT_ARCHIVE_REQUIRED" -MustPassChecks @("approvedReleasePolicy", "releaseIdAndCommitSha", "lifecycleLockAvailability"))
+        }
+        Invoke-Targeted7nMatrixCase -CaseId "7n-04c-02-MissingReleaseId" -Body {
+            [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-02-MissingReleaseId" -ScriptArguments @("-SamAttRoot", $dry7nSam, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $dry7nZip, "-ApprovedReleaseId", "", "-ApprovedReleasesPath", $dry7nPolicyPath, "-NodeExecutablePath", $nodeInfo.NodeExe) -ExpectedFailedChecks @("approvedReleasePolicy", "releaseIdAndCommitSha", "artifactSha256", "archiveStructureAndPathSafety", "packageClassification", "releaseManifest", "buildProvenance", "fileIntegrityManifest", "distAssets", "privateRuntimeAndWinSW", "migrationInventoryAndPreflight") -RequireExactFailedChecks -ExpectedReadOnlyVerified $true -ExpectedErrorCode "APPROVED_RELEASE_ID_REQUIRED" -ExpectedDetailPattern "APPROVED_RELEASE_ID_REQUIRED" -MustPassChecks @("lifecycleLockAvailability"))
+        }
+        Invoke-Targeted7nMatrixCase -CaseId "7n-04c-03-MissingPolicy" -Body {
+            [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-03-MissingPolicy" -ScriptArguments @("-SamAttRoot", $dry7nSam, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $dry7nZip, "-ApprovedReleaseId", "rel-gate7n-prebuilt", "-ApprovedReleasesPath", (Join-Path $negMatDir "missing-policy.json"), "-NodeExecutablePath", $nodeInfo.NodeExe) -ExpectedFailedChecks @("approvedReleasePolicy", "releaseIdAndCommitSha", "artifactSha256", "archiveStructureAndPathSafety", "packageClassification", "releaseManifest", "buildProvenance", "fileIntegrityManifest", "distAssets", "privateRuntimeAndWinSW", "migrationInventoryAndPreflight") -RequireExactFailedChecks -ExpectedReadOnlyVerified $true -ExpectedErrorCode "POLICY_MISSING" -ExpectedDetailPattern "POLICY_MISSING" -MustPassChecks @("lifecycleLockAvailability"))
+        }
+        Invoke-Targeted7nMatrixCase -CaseId "7n-04c-04-UnapprovedRelease" -Body {
+            [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-04-UnapprovedRelease" -ScriptArguments @("-SamAttRoot", $dry7nSam, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $dry7nZip, "-ApprovedReleaseId", "rel-not-approved-999", "-ApprovedReleasesPath", $dry7nPolicyPath, "-NodeExecutablePath", $nodeInfo.NodeExe) -ExpectedFailedChecks @("approvedReleasePolicy", "releaseIdAndCommitSha", "artifactSha256", "archiveStructureAndPathSafety", "packageClassification", "releaseManifest", "buildProvenance", "fileIntegrityManifest", "distAssets", "privateRuntimeAndWinSW", "migrationInventoryAndPreflight") -RequireExactFailedChecks -ExpectedReadOnlyVerified $true -ExpectedErrorCode "RELEASE_NOT_APPROVED" -ExpectedDetailPattern "RELEASE_NOT_APPROVED" -MustPassChecks @("lifecycleLockAvailability"))
+        }
+        Invoke-Targeted7nMatrixCase -CaseId "7n-04c-05-InvalidSha256" -Body {
+            $badShaZip7n = Join-Path $negMatDir "bad_sha.zip"
+            Copy-Item -LiteralPath $dry7nZip -Destination $badShaZip7n -Force
+            Add-Content -LiteralPath $badShaZip7n -Value "tamper7n" -NoNewline
+            [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-05-InvalidSha256" -ScriptArguments @("-SamAttRoot", $dry7nSam, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $badShaZip7n, "-ApprovedReleaseId", "rel-gate7n-prebuilt", "-ApprovedReleasesPath", $dry7nPolicyPath, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe) -ExpectedFailedChecks @("artifactSha256", "archiveStructureAndPathSafety", "packageClassification", "releaseManifest", "buildProvenance", "fileIntegrityManifest", "distAssets", "privateRuntimeAndWinSW", "migrationInventoryAndPreflight") -RequireExactFailedChecks -ExpectedReadOnlyVerified $true -ExpectedErrorCode "ARTIFACT_SHA256_MISMATCH" -ExpectedDetailPattern "ARTIFACT_SHA256_MISMATCH" -MustPassChecks @("approvedReleasePolicy", "releaseIdAndCommitSha", "lifecycleLockAvailability"))
+        }
+        Invoke-Targeted7nMatrixCase -CaseId "7n-04c-06-CorruptedZip" -Body {
+            $corruptZip7n = Join-Path $negMatDir "corrupt.zip"
+            [System.IO.File]::WriteAllText($corruptZip7n, "NOT_A_VALID_ZIP_ARCHIVE_BYTES", $utf8NoBom7n)
+            $corruptZipSha7n = (Get-FileHash -LiteralPath $corruptZip7n -Algorithm SHA256).Hash.ToLowerInvariant()
+            $corruptPol7n = Join-Path $negMatDir "corrupt_policy.json"
+            [void](Write-SamAttGate7nApprovedReleasesPolicy -OutPolicyPath $corruptPol7n -ReleaseId "rel-neg-7n" -CommitSha $targetCommit -ArtifactSha256 $corruptZipSha7n)
+            [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-06-CorruptedZip" -ScriptArguments @("-SamAttRoot", $dry7nSam, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $corruptZip7n, "-ApprovedReleaseId", "rel-neg-7n", "-ApprovedReleasesPath", $corruptPol7n, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe) -ExpectedFailedChecks @("archiveStructureAndPathSafety", "packageClassification", "releaseManifest", "buildProvenance", "fileIntegrityManifest", "distAssets", "privateRuntimeAndWinSW", "migrationInventoryAndPreflight") -RequireExactFailedChecks -ExpectedReadOnlyVerified $true -MustPassChecks @("approvedReleasePolicy", "releaseIdAndCommitSha", "artifactSha256", "lifecycleLockAvailability"))
+        }
+        Invoke-Targeted7nMatrixCase -CaseId "7n-04c-07-ZipTraversal" -Body {
+            $travZip7n = Join-Path $negMatDir "traversal.zip"
+            $travStream7n = [System.IO.File]::Open($travZip7n, [System.IO.FileMode]::Create)
+            try {
+                $travArc7n = New-Object System.IO.Compression.ZipArchive($travStream7n, [System.IO.Compression.ZipArchiveMode]::Create, $false)
+                try {
+                    $travEnt7n = $travArc7n.CreateEntry("../evil_escape.txt")
+                    $travSw7n = New-Object System.IO.StreamWriter($travEnt7n.Open())
+                    try { $travSw7n.Write("escape-attempt") } finally { $travSw7n.Dispose() }
+                } finally { $travArc7n.Dispose() }
+            } finally { $travStream7n.Dispose() }
+            $travZipSha7n = (Get-FileHash -LiteralPath $travZip7n -Algorithm SHA256).Hash.ToLowerInvariant()
+            $travPol7n = Join-Path $negMatDir "traversal_policy.json"
+            [void](Write-SamAttGate7nApprovedReleasesPolicy -OutPolicyPath $travPol7n -ReleaseId "rel-neg-7n" -CommitSha $targetCommit -ArtifactSha256 $travZipSha7n)
+            [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-07-ZipTraversal" -ScriptArguments @("-SamAttRoot", $dry7nSam, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $travZip7n, "-ApprovedReleaseId", "rel-neg-7n", "-ApprovedReleasesPath", $travPol7n, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe) -ExpectedFailedChecks @("archiveStructureAndPathSafety", "packageClassification", "releaseManifest", "buildProvenance", "fileIntegrityManifest", "distAssets", "privateRuntimeAndWinSW", "migrationInventoryAndPreflight") -RequireExactFailedChecks -ExpectedReadOnlyVerified $true -ExpectedErrorCode "UPGRADE_ZIP_UNSAFE" -ExpectedDetailPattern "UPGRADE_ZIP_UNSAFE" -MustPassChecks @("approvedReleasePolicy", "releaseIdAndCommitSha", "artifactSha256", "lifecycleLockAvailability"))
+        }
+
+        # 7n-04c-08 .. 7n-04c-11: Cloned Golden Package Isolated Single-Fault Matrix
+        Invoke-Targeted7nMatrixCase -CaseId "7n-04c-08-InvalidIntegrityManifest" -Body {
+            $n08 = New-SamAttGate7nClonedFaultZip -GoldenPackage $goldenPkg7n -NegMatDir $negMatDir -CaseName "bad_integrity" -PostManifestMutator {
+                param($d)
+                [System.IO.File]::WriteAllText((Join-Path $d "server.ts"), 'export const tampered = true;', (New-Object System.Text.UTF8Encoding($false)))
+            }
+            $n08Res = Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-08-InvalidIntegrityManifest" -ScriptArguments @("-SamAttRoot", $dry7nSam, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $n08.ZipPath, "-ApprovedReleaseId", $n08.ReleaseId, "-ApprovedReleasesPath", $n08.PolicyPath, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe) -ExpectedFailedChecks @("packageClassification", "fileIntegrityManifest") -RequireExactFailedChecks -ExpectedReadOnlyVerified $true -ExpectedErrorCode "PREBUILT_INTEGRITY_HASH_MISMATCH" -ExpectedDetailPattern "PREBUILT_INTEGRITY_HASH_MISMATCH" -MustPassChecks @("approvedReleasePolicy", "releaseIdAndCommitSha", "artifactSha256", "archiveStructureAndPathSafety", "releaseManifest", "buildProvenance", "distAssets", "privateRuntimeAndWinSW", "migrationInventoryAndPreflight", "lifecycleLockAvailability")
+            Assert-Targeted7nCondition ([string]$n08Res.checks.fileIntegrityManifest.detail -match "server\.ts") "7n-04c-08: fileIntegrityManifest failure must identify tampered 'server.ts' (got '$($n08Res.checks.fileIntegrityManifest.detail)')"
+        }
+
+        Invoke-Targeted7nMatrixCase -CaseId "7n-04c-08b-EmptyIntegrityManifest" -Body {
+            $n08b = New-SamAttGate7nClonedFaultZip -GoldenPackage $goldenPkg7n -NegMatDir $negMatDir -CaseName "empty_integrity" -PostManifestMutator {
+                param($d)
+                [System.IO.File]::WriteAllText((Join-Path $d "file-integrity-manifest.json"), '{"schemaVersion":1,"algorithm":"SHA-256","fileCount":0,"files":{}}', (New-Object System.Text.UTF8Encoding($false)))
+            }
+            $n08bRes = Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-08b-EmptyIntegrityManifest" -ScriptArguments @("-SamAttRoot", $dry7nSam, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $n08b.ZipPath, "-ApprovedReleaseId", $n08b.ReleaseId, "-ApprovedReleasesPath", $n08b.PolicyPath, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe) -ExpectedFailedChecks @("packageClassification", "fileIntegrityManifest") -RequireExactFailedChecks -ExpectedReadOnlyVerified $true -ExpectedErrorCode "INVALID_INTEGRITY_MANIFEST" -ExpectedDetailPattern "INVALID_INTEGRITY_MANIFEST" -MustPassChecks @("approvedReleasePolicy", "releaseIdAndCommitSha", "artifactSha256", "archiveStructureAndPathSafety", "releaseManifest", "buildProvenance", "distAssets", "privateRuntimeAndWinSW", "migrationInventoryAndPreflight", "lifecycleLockAvailability")
+            Assert-Targeted7nCondition ([int]$n08bRes.checks.fileIntegrityManifest.verifiedFileCount -eq 0) "7n-04c-08b: Empty manifest failure must report verifiedFileCount=0"
+        }
+
+        Invoke-Targeted7nMatrixCase -CaseId "7n-04c-09-MissingDistIndex" -Body {
+            $n09 = New-SamAttGate7nClonedFaultZip -GoldenPackage $goldenPkg7n -NegMatDir $negMatDir -CaseName "missing_dist_index" -RebuildIntegrityManifest -PreManifestMutator {
+                param($d)
+                Remove-Item -LiteralPath (Join-Path $d "dist\index.html") -Force
+            }
+            # Documented dependency: dist/index.html is a mandatory entry in Assert-SamAttFileIntegrityManifestValid AND checked in Assert-SamAttDistAssetsComplete/Resolve-SamAttPackageDeploymentMode.
+            # Cloning the Golden Package guarantees approved-releases.json, private runtime/tsx, and migrations all remain valid so migrationInventoryAndPreflight and all other 9 checks PASS.
+            $n09Res = Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-09-MissingDistIndex" -ScriptArguments @("-SamAttRoot", $dry7nSam, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $n09.ZipPath, "-ApprovedReleaseId", $n09.ReleaseId, "-ApprovedReleasesPath", $n09.PolicyPath, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe) -ExpectedFailedChecks @("packageClassification", "fileIntegrityManifest", "distAssets") -RequireExactFailedChecks -ExpectedReadOnlyVerified $true -ExpectedErrorCode "PREBUILT_DIST_INDEX_MISSING" -ExpectedDetailPattern "PREBUILT_DIST_INDEX_MISSING" -MustPassChecks @("approvedReleasePolicy", "releaseIdAndCommitSha", "artifactSha256", "archiveStructureAndPathSafety", "releaseManifest", "buildProvenance", "privateRuntimeAndWinSW", "migrationInventoryAndPreflight", "lifecycleLockAvailability")
+            Assert-Targeted7nCondition (([string]$n09Res.checks.fileIntegrityManifest.detail -match "missing mandatory entry 'dist/index\.html'") -and (-not ([string]$n09Res.checks.fileIntegrityManifest.detail -match "approved-releases\.json"))) "7n-04c-09: fileIntegrityManifest documented failure must cite ONLY missing mandatory entry 'dist/index.html' (got '$($n09Res.checks.fileIntegrityManifest.detail)')"
+        }
+
+        Invoke-Targeted7nMatrixCase -CaseId "7n-04c-10-MissingDistAsset" -Body {
+            $n10 = New-SamAttGate7nClonedFaultZip -GoldenPackage $goldenPkg7n -NegMatDir $negMatDir -CaseName "missing_dist_asset" -RebuildIntegrityManifest -PreManifestMutator {
+                param($d)
+                Remove-Item -LiteralPath (Join-Path $d "dist\assets\app.js") -Force
+            }
+            [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-10-MissingDistAsset" -ScriptArguments @("-SamAttRoot", $dry7nSam, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $n10.ZipPath, "-ApprovedReleaseId", $n10.ReleaseId, "-ApprovedReleasesPath", $n10.PolicyPath, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe) -ExpectedFailedChecks @("packageClassification", "distAssets") -RequireExactFailedChecks -ExpectedReadOnlyVerified $true -ExpectedErrorCode "PREBUILT_DIST_ASSET_MISSING" -ExpectedDetailPattern "PREBUILT_DIST_ASSET_MISSING" -MustPassChecks @("approvedReleasePolicy", "releaseIdAndCommitSha", "artifactSha256", "archiveStructureAndPathSafety", "releaseManifest", "buildProvenance", "fileIntegrityManifest", "privateRuntimeAndWinSW", "migrationInventoryAndPreflight", "lifecycleLockAvailability"))
+        }
+
+        Invoke-Targeted7nMatrixCase -CaseId "7n-04c-11-InvalidPrivateRuntime" -Body {
+            $n11 = New-SamAttGate7nClonedFaultZip -GoldenPackage $goldenPkg7n -NegMatDir $negMatDir -CaseName "invalid_private_runtime" -RebuildIntegrityManifest -PreManifestMutator {
+                param($d)
+                $u8 = New-Object System.Text.UTF8Encoding($false)
+                $rmRaw = [System.IO.File]::ReadAllText((Join-Path $d "release-manifest.json"), [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+                $rmRaw.selfContained = $true
+                [System.IO.File]::WriteAllText((Join-Path $d "release-manifest.json"), (($rmRaw | ConvertTo-Json -Depth 4) + "`n"), $u8)
+                New-Item -ItemType Directory -Path (Join-Path $d "Runtime\Node"), (Join-Path $d "Service\WinSW") -Force | Out-Null
+                [System.IO.File]::WriteAllText((Join-Path $d "Runtime\Node\node.exe"), "tampered-private-node", $u8)
+                [System.IO.File]::WriteAllText((Join-Path $d "Service\WinSW\SamAttV2Standalone.exe"), "stub-winsw", $u8)
+                $badRtMan = ([ordered]@{ nodeVersion = "v26.13.1"; nodeArch = "x64"; nodeExeSha256 = ("0" * 64); winsw = [ordered]@{ sha256 = ("1" * 64) } } | ConvertTo-Json -Depth 4)
+                [System.IO.File]::WriteAllText((Join-Path $d "Runtime\Node\runtime-manifest.json"), $badRtMan, $u8)
+                [System.IO.File]::WriteAllText((Join-Path $d "dependency-manifest.json"), '{"schemaVersion":1,"selfContained":true}', $u8)
+            }
+            [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-11-InvalidPrivateRuntime" -ScriptArguments @("-SamAttRoot", $dry7nSam, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $n11.ZipPath, "-ApprovedReleaseId", $n11.ReleaseId, "-ApprovedReleasesPath", $n11.PolicyPath, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe) -ExpectedFailedChecks @("packageClassification", "privateRuntimeAndWinSW") -RequireExactFailedChecks -ExpectedReadOnlyVerified $true -ExpectedErrorCode "PRIVATE_RUNTIME_HASH_MISMATCH" -ExpectedDetailPattern "PRIVATE_RUNTIME_HASH_MISMATCH" -MustPassChecks @("approvedReleasePolicy", "releaseIdAndCommitSha", "artifactSha256", "archiveStructureAndPathSafety", "releaseManifest", "buildProvenance", "fileIntegrityManifest", "distAssets", "migrationInventoryAndPreflight", "lifecycleLockAvailability"))
+        }
 
         # 7n-04c-12a / 12a2: Independent Release Provenance Validation (MUST fail with INVALID_RELEASE_PROVENANCE)
-        $noProvPol7n = Join-Path $negMatDir "missing_provenance_policy.json"
-        [void](Write-SamAttGate7nApprovedReleasesPolicy -OutPolicyPath $noProvPol7n -ReleaseId "rel-gate7n-prebuilt" -CommitSha $targetCommit -ArtifactSha256 $dry7nZipSha -OmitProvenance)
-        [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-12a-InvalidProvenanceMissing" -ScriptArguments @("-SamAttRoot", $dry7nSam, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $dry7nZip, "-ApprovedReleaseId", "rel-gate7n-prebuilt", "-ApprovedReleasesPath", $noProvPol7n, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe) -ExpectedFailedChecks @("approvedReleasePolicy") -ExpectedReadOnlyVerified $true -ExpectedErrorCode "INVALID_RELEASE_PROVENANCE" -ExpectedDetailPattern "INVALID_RELEASE_PROVENANCE" -MustPassChecks @("lifecycleLockAvailability"))
+        Invoke-Targeted7nMatrixCase -CaseId "7n-04c-12a-InvalidProvenanceMissing" -Body {
+            $noProvPol7n = Join-Path $negMatDir "missing_provenance_policy.json"
+            [void](Write-SamAttGate7nApprovedReleasesPolicy -OutPolicyPath $noProvPol7n -ReleaseId "rel-gate7n-prebuilt" -CommitSha $targetCommit -ArtifactSha256 $dry7nZipSha -OmitProvenance)
+            [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-12a-InvalidProvenanceMissing" -ScriptArguments @("-SamAttRoot", $dry7nSam, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $dry7nZip, "-ApprovedReleaseId", "rel-gate7n-prebuilt", "-ApprovedReleasesPath", $noProvPol7n, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe) -ExpectedFailedChecks @("approvedReleasePolicy", "releaseIdAndCommitSha", "artifactSha256", "archiveStructureAndPathSafety", "packageClassification", "releaseManifest", "buildProvenance", "fileIntegrityManifest", "distAssets", "privateRuntimeAndWinSW", "migrationInventoryAndPreflight") -RequireExactFailedChecks -ExpectedReadOnlyVerified $true -ExpectedErrorCode "INVALID_RELEASE_PROVENANCE" -ExpectedDetailPattern "INVALID_RELEASE_PROVENANCE" -MustPassChecks @("lifecycleLockAvailability"))
+            $directProvRes7n = Invoke-SamAttNativeCommand -Executable $nodeInfo.NodeExe -Arguments @("--import", $dry7nTsxUri, (Join-Path $WorkspaceRoot "backend\src\modules\deployment\cli-stage.ts"), "verify-ancestry", "--policy", $noProvPol7n, "--release-id", "rel-gate7n-prebuilt", "--app-dir", (Join-Path $dry7nSam "App"), "--target-commit", $targetCommit, "--no-github-compare") -WorkingDirectory $WorkspaceRoot -AllowNonZeroExit -FailureCode "GATE7N_TARGETED_DIRECT_PROV"
+            $global:LASTEXITCODE = 0
+            $directProvErrObj7n = ($directProvRes7n.StdErr | Out-String).Trim() | ConvertFrom-Json
+            Assert-Targeted7nCondition ($directProvRes7n.ExitCode -eq 1 -and [string]$directProvErrObj7n.errorCode -eq "INVALID_RELEASE_PROVENANCE") "7n-04c-12a: cli-stage.ts verify-ancestry must directly reject missing provenance with INVALID_RELEASE_PROVENANCE"
+        }
 
-        $shortProvPol7n = Join-Path $negMatDir "short_provenance_policy.json"
-        [void](Write-SamAttGate7nApprovedReleasesPolicy -OutPolicyPath $shortProvPol7n -ReleaseId "rel-gate7n-prebuilt" -CommitSha $targetCommit -ArtifactSha256 $dry7nZipSha -UseShortInvalidProvenance)
-        [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-12a2-InvalidProvenanceShort" -ScriptArguments @("-SamAttRoot", $dry7nSam, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $dry7nZip, "-ApprovedReleaseId", "rel-gate7n-prebuilt", "-ApprovedReleasesPath", $shortProvPol7n, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe) -ExpectedFailedChecks @("approvedReleasePolicy") -ExpectedReadOnlyVerified $true -ExpectedErrorCode "INVALID_RELEASE_PROVENANCE" -ExpectedDetailPattern "INVALID_RELEASE_PROVENANCE" -MustPassChecks @("lifecycleLockAvailability"))
-
-        # Direct verifier check: verifyApprovedReleaseForUpdate inside cli-stage.ts MUST also reject missing provenance with INVALID_RELEASE_PROVENANCE
-        $directProvRes7n = Invoke-SamAttNativeCommand -Executable $nodeInfo.NodeExe -Arguments @("--import", $dry7nTsxUri, (Join-Path $WorkspaceRoot "backend\src\modules\deployment\cli-stage.ts"), "verify-ancestry", "--policy", $noProvPol7n, "--release-id", "rel-gate7n-prebuilt", "--app-dir", (Join-Path $dry7nSam "App"), "--target-commit", $targetCommit, "--no-github-compare") -WorkingDirectory $WorkspaceRoot -AllowNonZeroExit -FailureCode "GATE7N_TARGETED_DIRECT_PROV"
-        $global:LASTEXITCODE = 0
-        $directProvErrObj7n = ($directProvRes7n.StdErr | Out-String).Trim() | ConvertFrom-Json
-        Assert-Targeted7nCondition ($directProvRes7n.ExitCode -eq 1 -and [string]$directProvErrObj7n.errorCode -eq "INVALID_RELEASE_PROVENANCE") "7n-04c-12a: cli-stage.ts verify-ancestry must directly reject missing provenance with INVALID_RELEASE_PROVENANCE"
+        Invoke-Targeted7nMatrixCase -CaseId "7n-04c-12a2-InvalidProvenanceShort" -Body {
+            $shortProvPol7n = Join-Path $negMatDir "short_provenance_policy.json"
+            [void](Write-SamAttGate7nApprovedReleasesPolicy -OutPolicyPath $shortProvPol7n -ReleaseId "rel-gate7n-prebuilt" -CommitSha $targetCommit -ArtifactSha256 $dry7nZipSha -UseShortInvalidProvenance)
+            [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-12a2-InvalidProvenanceShort" -ScriptArguments @("-SamAttRoot", $dry7nSam, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $dry7nZip, "-ApprovedReleaseId", "rel-gate7n-prebuilt", "-ApprovedReleasesPath", $shortProvPol7n, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe) -ExpectedFailedChecks @("approvedReleasePolicy", "releaseIdAndCommitSha", "artifactSha256", "archiveStructureAndPathSafety", "packageClassification", "releaseManifest", "buildProvenance", "fileIntegrityManifest", "distAssets", "privateRuntimeAndWinSW", "migrationInventoryAndPreflight") -RequireExactFailedChecks -ExpectedReadOnlyVerified $true -ExpectedErrorCode "INVALID_RELEASE_PROVENANCE" -ExpectedDetailPattern "INVALID_RELEASE_PROVENANCE" -MustPassChecks @("lifecycleLockAvailability"))
+        }
 
         # 7n-04c-12b .. 7n-04c-12g: Deterministic Offline Real Git Commit Ancestry Matrix (authentic release provenance on ALL cases)
         $gitHist7n = New-SamAttGate7nGitHistoryFixture -BaseDir $negMatDir
@@ -734,38 +731,43 @@ for ($iter = 1; $iter -le $Iterations; $iter++) {
         $zipOlder7n   = New-SamAttGate7nPrebuiltZipVariant -BaseZipPath $dry7nZip -BaseManifestMap $dry7nMap -OutZipPath (Join-Path $negMatDir "anc_downgrade.zip") -OutPolicyPath (Join-Path $negMatDir "anc_downgrade_policy.json") -ReleaseId "rel-gate7n-downgrade" -CommitSha $gitHist7n.OlderAncestor
         $zipSame7n    = New-SamAttGate7nPrebuiltZipVariant -BaseZipPath $dry7nZip -BaseManifestMap $dry7nMap -OutZipPath (Join-Path $negMatDir "anc_same.zip") -OutPolicyPath (Join-Path $negMatDir "anc_same_policy.json") -ReleaseId "rel-gate7n-same" -CommitSha $gitHist7n.SameCommit
 
-        # Case B: Unknown / Unverifiable Commit -> ORDERING_UNPROVABLE
-        [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-12b-UnknownCommitUnprovable" -ScriptArguments @("-SamAttRoot", $ancSam7n, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $zipUnknown7n.ZipPath, "-ApprovedReleaseId", $zipUnknown7n.ReleaseId, "-ApprovedReleasesPath", $zipUnknown7n.PolicyPath, "-TargetCommit", $zipUnknown7n.CommitSha, "-NodeExecutablePath", $nodeInfo.NodeExe, "-GitRepoDir", $gitHist7n.RepoDir, "-NoGitHubCompare") -ExpectedFailedChecks @("releaseIdAndCommitSha") -RequireExactFailedChecks -ExpectedReadOnlyVerified $true -ExpectedErrorCode "ORDERING_UNPROVABLE" -ExpectedDetailPattern "ORDERING_UNPROVABLE" -MustPassChecks @("approvedReleasePolicy", "artifactSha256", "fileIntegrityManifest", "distAssets", "migrationInventoryAndPreflight", "lifecycleLockAvailability"))
+        $ancUnrelatedPass7n = @("approvedReleasePolicy", "artifactSha256", "archiveStructureAndPathSafety", "packageClassification", "releaseManifest", "buildProvenance", "fileIntegrityManifest", "distAssets", "privateRuntimeAndWinSW", "migrationInventoryAndPreflight", "lifecycleLockAvailability")
 
-        # Case C1 & C2: Invalid Ancestry Proof (tampered HMAC signature & wrong commit binding) -> INVALID_ANCESTRY_PROOF
+        Invoke-Targeted7nMatrixCase -CaseId "7n-04c-12b-UnknownCommitUnprovable" -Body {
+            [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-12b-UnknownCommitUnprovable" -ScriptArguments @("-SamAttRoot", $ancSam7n, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $zipUnknown7n.ZipPath, "-ApprovedReleaseId", $zipUnknown7n.ReleaseId, "-ApprovedReleasesPath", $zipUnknown7n.PolicyPath, "-TargetCommit", $zipUnknown7n.CommitSha, "-NodeExecutablePath", $nodeInfo.NodeExe, "-GitRepoDir", $gitHist7n.RepoDir, "-NoGitHubCompare") -ExpectedFailedChecks @("releaseIdAndCommitSha") -RequireExactFailedChecks -ExpectedReadOnlyVerified $true -ExpectedErrorCode "ORDERING_UNPROVABLE" -ExpectedDetailPattern "ORDERING_UNPROVABLE" -MustPassChecks $ancUnrelatedPass7n)
+        }
+
         $validFwdProof7n = New-SamAttGate7nSignedAncestryProof -NodeExe $nodeInfo.NodeExe -WorkspaceRoot $WorkspaceRoot -PolicyPath $zipFwd7n.PolicyPath -GitRepoDir $gitHist7n.RepoDir -EnvFilePath (Join-Path $ancSam7n "Config\.env") -InstalledCommitSha $gitHist7n.ActiveInstalled -TargetCommitSha $gitHist7n.ForwardDescendant -OutProofPath (Join-Path $negMatDir "valid_fwd_proof.json")
-        $tamperedProofObj7n = ([System.IO.File]::ReadAllText($validFwdProof7n, [System.Text.Encoding]::UTF8)) | ConvertFrom-Json
-        $tamperedProofObj7n.hmacSignature = ("0" * 64)
-        $tamperedProofPath7n = Join-Path $negMatDir "tampered_fwd_proof.json"
-        [System.IO.File]::WriteAllText($tamperedProofPath7n, (($tamperedProofObj7n | ConvertTo-Json -Depth 6) + "`n"), $utf8NoBom7n)
-        [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-12c-InvalidAncestryProofTampered" -ScriptArguments @("-SamAttRoot", $ancSam7n, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $zipFwd7n.ZipPath, "-ApprovedReleaseId", $zipFwd7n.ReleaseId, "-ApprovedReleasesPath", $zipFwd7n.PolicyPath, "-TargetCommit", $zipFwd7n.CommitSha, "-NodeExecutablePath", $nodeInfo.NodeExe, "-AncestryProofPath", $tamperedProofPath7n, "-NoGitHubCompare") -ExpectedFailedChecks @("releaseIdAndCommitSha") -RequireExactFailedChecks -ExpectedReadOnlyVerified $true -ExpectedErrorCode "INVALID_ANCESTRY_PROOF" -ExpectedDetailPattern "INVALID_ANCESTRY_PROOF" -MustPassChecks @("approvedReleasePolicy", "artifactSha256", "fileIntegrityManifest", "distAssets", "migrationInventoryAndPreflight", "lifecycleLockAvailability"))
-
-        $wrongBindProof7n = New-SamAttGate7nSignedAncestryProof -NodeExe $nodeInfo.NodeExe -WorkspaceRoot $WorkspaceRoot -PolicyPath $zipFwd7n.PolicyPath -GitRepoDir $gitHist7n.RepoDir -EnvFilePath (Join-Path $ancSam7n "Config\.env") -InstalledCommitSha $gitHist7n.CommonAncestor -TargetCommitSha $gitHist7n.ActiveInstalled -OutProofPath (Join-Path $negMatDir "wrong_bind_proof.json")
-        [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-12c2-InvalidAncestryProofWrongBinding" -ScriptArguments @("-SamAttRoot", $ancSam7n, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $zipFwd7n.ZipPath, "-ApprovedReleaseId", $zipFwd7n.ReleaseId, "-ApprovedReleasesPath", $zipFwd7n.PolicyPath, "-TargetCommit", $zipFwd7n.CommitSha, "-NodeExecutablePath", $nodeInfo.NodeExe, "-AncestryProofPath", $wrongBindProof7n, "-NoGitHubCompare") -ExpectedFailedChecks @("releaseIdAndCommitSha") -RequireExactFailedChecks -ExpectedReadOnlyVerified $true -ExpectedErrorCode "INVALID_ANCESTRY_PROOF" -ExpectedDetailPattern "INVALID_ANCESTRY_PROOF" -MustPassChecks @("approvedReleasePolicy", "artifactSha256", "fileIntegrityManifest", "distAssets", "migrationInventoryAndPreflight", "lifecycleLockAvailability"))
-
-        # Case D: Genuine Diverged Git History -> HISTORY_DIVERGED
-        [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-12d-GenuineDivergedHistory" -ScriptArguments @("-SamAttRoot", $ancSam7n, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $zipDiv7n.ZipPath, "-ApprovedReleaseId", $zipDiv7n.ReleaseId, "-ApprovedReleasesPath", $zipDiv7n.PolicyPath, "-TargetCommit", $zipDiv7n.CommitSha, "-NodeExecutablePath", $nodeInfo.NodeExe, "-GitRepoDir", $gitHist7n.RepoDir, "-NoGitHubCompare") -ExpectedFailedChecks @("releaseIdAndCommitSha") -RequireExactFailedChecks -ExpectedReadOnlyVerified $true -ExpectedErrorCode "HISTORY_DIVERGED" -ExpectedDetailPattern "HISTORY_DIVERGED" -MustPassChecks @("approvedReleasePolicy", "artifactSha256", "fileIntegrityManifest", "distAssets", "migrationInventoryAndPreflight", "lifecycleLockAvailability"))
-
-        # Case E: Genuine Downgrade Attempt (Older Ancestor) -> DOWNGRADE_NOT_ALLOWED
-        [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-12e-GenuineDowngradeAttempt" -ScriptArguments @("-SamAttRoot", $ancSam7n, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $zipOlder7n.ZipPath, "-ApprovedReleaseId", $zipOlder7n.ReleaseId, "-ApprovedReleasesPath", $zipOlder7n.PolicyPath, "-TargetCommit", $zipOlder7n.CommitSha, "-NodeExecutablePath", $nodeInfo.NodeExe, "-GitRepoDir", $gitHist7n.RepoDir, "-NoGitHubCompare") -ExpectedFailedChecks @("releaseIdAndCommitSha") -RequireExactFailedChecks -ExpectedReadOnlyVerified $true -ExpectedErrorCode "DOWNGRADE_NOT_ALLOWED" -ExpectedDetailPattern "DOWNGRADE_NOT_ALLOWED" -MustPassChecks @("approvedReleasePolicy", "artifactSha256", "fileIntegrityManifest", "distAssets", "migrationInventoryAndPreflight", "lifecycleLockAvailability"))
-
-        # Case F1: Valid Forward Descendant via real Git merge-base -> PASS (all 12 checks PASS, zero host mutations)
-        $fwdGitRes7n = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $upgradeSafePs1, "-SamAttRoot", $ancSam7n, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $zipFwd7n.ZipPath, "-ApprovedReleaseId", $zipFwd7n.ReleaseId, "-ApprovedReleasesPath", $zipFwd7n.PolicyPath, "-TargetCommit", $zipFwd7n.CommitSha, "-NodeExecutablePath", $nodeInfo.NodeExe, "-GitRepoDir", $gitHist7n.RepoDir, "-NoGitHubCompare", "-DryRun", "-Json") -WorkingDirectory $WorkspaceRoot -FailureCode "GATE7N_TARGETED_12F_GIT_FAILED"
-        $fwdGitObj7n = ($fwdGitRes7n.StdOut | Out-String).Trim() | ConvertFrom-Json
-        Assert-Targeted7nCondition ($fwdGitRes7n.ExitCode -eq 0 -and $fwdGitObj7n.ok -eq $true -and $fwdGitObj7n.allPreconditionsVerified -eq $true -and $fwdGitObj7n.readOnlyVerified -eq $true -and @($fwdGitObj7n.failedChecks).Count -eq 0 -and [string]$fwdGitObj7n.checks.releaseIdAndCommitSha.ancestryRelation -eq "FORWARD_DESCENDANT" -and [string]$fwdGitObj7n.checks.releaseIdAndCommitSha.ancestryMethod -eq "GIT_MERGE_BASE") "7n-04c-12f-ValidForwardDescendantGit: Forward descendant via real Git merge-base must PASS all 12 checks"
-
-        # Case F2: Valid Forward Descendant via signed BoundForwardAncestryProof (no Git repo) -> PASS (all 12 checks PASS)
-        $fwdProofRes7n = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $upgradeSafePs1, "-SamAttRoot", $ancSam7n, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $zipFwd7n.ZipPath, "-ApprovedReleaseId", $zipFwd7n.ReleaseId, "-ApprovedReleasesPath", $zipFwd7n.PolicyPath, "-TargetCommit", $zipFwd7n.CommitSha, "-NodeExecutablePath", $nodeInfo.NodeExe, "-AncestryProofPath", $validFwdProof7n, "-NoGitHubCompare", "-DryRun", "-Json") -WorkingDirectory $WorkspaceRoot -FailureCode "GATE7N_TARGETED_12F2_PROOF_FAILED"
-        $fwdProofObj7n = ($fwdProofRes7n.StdOut | Out-String).Trim() | ConvertFrom-Json
-        Assert-Targeted7nCondition ($fwdProofRes7n.ExitCode -eq 0 -and $fwdProofObj7n.ok -eq $true -and $fwdProofObj7n.allPreconditionsVerified -eq $true -and $fwdProofObj7n.readOnlyVerified -eq $true -and @($fwdProofObj7n.failedChecks).Count -eq 0 -and [string]$fwdProofObj7n.checks.releaseIdAndCommitSha.ancestryRelation -eq "FORWARD_DESCENDANT" -and [string]$fwdProofObj7n.checks.releaseIdAndCommitSha.ancestryMethod -eq "BOUND_PROOF") "7n-04c-12f2-ValidForwardDescendantBoundProof: Forward descendant via signed bound proof must PASS all 12 checks"
-
-        # Case G: Same Commit Policy -> NO_UPDATE_AVAILABLE
-        [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-12g-SameCommitPolicy" -ScriptArguments @("-SamAttRoot", $ancSam7n, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $zipSame7n.ZipPath, "-ApprovedReleaseId", $zipSame7n.ReleaseId, "-ApprovedReleasesPath", $zipSame7n.PolicyPath, "-TargetCommit", $zipSame7n.CommitSha, "-NodeExecutablePath", $nodeInfo.NodeExe, "-GitRepoDir", $gitHist7n.RepoDir, "-NoGitHubCompare") -ExpectedFailedChecks @("releaseIdAndCommitSha") -RequireExactFailedChecks -ExpectedReadOnlyVerified $true -ExpectedErrorCode "NO_UPDATE_AVAILABLE" -ExpectedDetailPattern "NO_UPDATE_AVAILABLE" -MustPassChecks @("approvedReleasePolicy", "artifactSha256", "fileIntegrityManifest", "distAssets", "migrationInventoryAndPreflight", "lifecycleLockAvailability"))
+        Invoke-Targeted7nMatrixCase -CaseId "7n-04c-12c-InvalidAncestryProofTampered" -Body {
+            $tamperedProofObj7n = ([System.IO.File]::ReadAllText($validFwdProof7n, [System.Text.Encoding]::UTF8)) | ConvertFrom-Json
+            $tamperedProofObj7n.hmacSignature = ("0" * 64)
+            $tamperedProofPath7n = Join-Path $negMatDir "tampered_fwd_proof.json"
+            [System.IO.File]::WriteAllText($tamperedProofPath7n, (($tamperedProofObj7n | ConvertTo-Json -Depth 6) + "`n"), $utf8NoBom7n)
+            [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-12c-InvalidAncestryProofTampered" -ScriptArguments @("-SamAttRoot", $ancSam7n, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $zipFwd7n.ZipPath, "-ApprovedReleaseId", $zipFwd7n.ReleaseId, "-ApprovedReleasesPath", $zipFwd7n.PolicyPath, "-TargetCommit", $zipFwd7n.CommitSha, "-NodeExecutablePath", $nodeInfo.NodeExe, "-AncestryProofPath", $tamperedProofPath7n, "-NoGitHubCompare") -ExpectedFailedChecks @("releaseIdAndCommitSha") -RequireExactFailedChecks -ExpectedReadOnlyVerified $true -ExpectedErrorCode "INVALID_ANCESTRY_PROOF" -ExpectedDetailPattern "INVALID_ANCESTRY_PROOF" -MustPassChecks $ancUnrelatedPass7n)
+        }
+        Invoke-Targeted7nMatrixCase -CaseId "7n-04c-12c2-InvalidAncestryProofWrongBinding" -Body {
+            $wrongBindProof7n = New-SamAttGate7nSignedAncestryProof -NodeExe $nodeInfo.NodeExe -WorkspaceRoot $WorkspaceRoot -PolicyPath $zipFwd7n.PolicyPath -GitRepoDir $gitHist7n.RepoDir -EnvFilePath (Join-Path $ancSam7n "Config\.env") -InstalledCommitSha $gitHist7n.CommonAncestor -TargetCommitSha $gitHist7n.ActiveInstalled -OutProofPath (Join-Path $negMatDir "wrong_bind_proof.json")
+            [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-12c2-InvalidAncestryProofWrongBinding" -ScriptArguments @("-SamAttRoot", $ancSam7n, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $zipFwd7n.ZipPath, "-ApprovedReleaseId", $zipFwd7n.ReleaseId, "-ApprovedReleasesPath", $zipFwd7n.PolicyPath, "-TargetCommit", $zipFwd7n.CommitSha, "-NodeExecutablePath", $nodeInfo.NodeExe, "-AncestryProofPath", $wrongBindProof7n, "-NoGitHubCompare") -ExpectedFailedChecks @("releaseIdAndCommitSha") -RequireExactFailedChecks -ExpectedReadOnlyVerified $true -ExpectedErrorCode "INVALID_ANCESTRY_PROOF" -ExpectedDetailPattern "INVALID_ANCESTRY_PROOF" -MustPassChecks $ancUnrelatedPass7n)
+        }
+        Invoke-Targeted7nMatrixCase -CaseId "7n-04c-12d-GenuineDivergedHistory" -Body {
+            [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-12d-GenuineDivergedHistory" -ScriptArguments @("-SamAttRoot", $ancSam7n, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $zipDiv7n.ZipPath, "-ApprovedReleaseId", $zipDiv7n.ReleaseId, "-ApprovedReleasesPath", $zipDiv7n.PolicyPath, "-TargetCommit", $zipDiv7n.CommitSha, "-NodeExecutablePath", $nodeInfo.NodeExe, "-GitRepoDir", $gitHist7n.RepoDir, "-NoGitHubCompare") -ExpectedFailedChecks @("releaseIdAndCommitSha") -RequireExactFailedChecks -ExpectedReadOnlyVerified $true -ExpectedErrorCode "HISTORY_DIVERGED" -ExpectedDetailPattern "HISTORY_DIVERGED" -MustPassChecks $ancUnrelatedPass7n)
+        }
+        Invoke-Targeted7nMatrixCase -CaseId "7n-04c-12e-GenuineDowngradeAttempt" -Body {
+            [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-12e-GenuineDowngradeAttempt" -ScriptArguments @("-SamAttRoot", $ancSam7n, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $zipOlder7n.ZipPath, "-ApprovedReleaseId", $zipOlder7n.ReleaseId, "-ApprovedReleasesPath", $zipOlder7n.PolicyPath, "-TargetCommit", $zipOlder7n.CommitSha, "-NodeExecutablePath", $nodeInfo.NodeExe, "-GitRepoDir", $gitHist7n.RepoDir, "-NoGitHubCompare") -ExpectedFailedChecks @("releaseIdAndCommitSha") -RequireExactFailedChecks -ExpectedReadOnlyVerified $true -ExpectedErrorCode "DOWNGRADE_NOT_ALLOWED" -ExpectedDetailPattern "DOWNGRADE_NOT_ALLOWED" -MustPassChecks $ancUnrelatedPass7n)
+        }
+        Invoke-Targeted7nMatrixCase -CaseId "7n-04c-12f-ValidForwardDescendantGit" -Body {
+            $fwdGitRes7n = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $upgradeSafePs1, "-SamAttRoot", $ancSam7n, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $zipFwd7n.ZipPath, "-ApprovedReleaseId", $zipFwd7n.ReleaseId, "-ApprovedReleasesPath", $zipFwd7n.PolicyPath, "-TargetCommit", $zipFwd7n.CommitSha, "-NodeExecutablePath", $nodeInfo.NodeExe, "-GitRepoDir", $gitHist7n.RepoDir, "-NoGitHubCompare", "-DryRun", "-Json") -WorkingDirectory $WorkspaceRoot -FailureCode "GATE7N_TARGETED_12F_GIT_FAILED"
+            $fwdGitObj7n = ($fwdGitRes7n.StdOut | Out-String).Trim() | ConvertFrom-Json
+            Assert-Targeted7nCondition ($fwdGitRes7n.ExitCode -eq 0 -and $fwdGitObj7n.ok -eq $true -and $fwdGitObj7n.allPreconditionsVerified -eq $true -and $fwdGitObj7n.readOnlyVerified -eq $true -and @($fwdGitObj7n.failedChecks).Count -eq 0 -and [string]$fwdGitObj7n.checks.releaseIdAndCommitSha.ancestryRelation -eq "FORWARD_DESCENDANT" -and [string]$fwdGitObj7n.checks.releaseIdAndCommitSha.ancestryMethod -eq "GIT_MERGE_BASE" -and $fwdGitObj7n.checks.releaseIdAndCommitSha.customGitRepoUsed -eq $true -and $fwdGitObj7n.checks.releaseIdAndCommitSha.githubCompareDisabled -eq $true) "7n-04c-12f-ValidForwardDescendantGit: Forward descendant via real Git merge-base must PASS all 12 checks"
+        }
+        Invoke-Targeted7nMatrixCase -CaseId "7n-04c-12f2-ValidForwardDescendantBoundProof" -Body {
+            $fwdProofRes7n = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $upgradeSafePs1, "-SamAttRoot", $ancSam7n, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $zipFwd7n.ZipPath, "-ApprovedReleaseId", $zipFwd7n.ReleaseId, "-ApprovedReleasesPath", $zipFwd7n.PolicyPath, "-TargetCommit", $zipFwd7n.CommitSha, "-NodeExecutablePath", $nodeInfo.NodeExe, "-AncestryProofPath", $validFwdProof7n, "-NoGitHubCompare", "-DryRun", "-Json") -WorkingDirectory $WorkspaceRoot -FailureCode "GATE7N_TARGETED_12F2_PROOF_FAILED"
+            $fwdProofObj7n = ($fwdProofRes7n.StdOut | Out-String).Trim() | ConvertFrom-Json
+            Assert-Targeted7nCondition ($fwdProofRes7n.ExitCode -eq 0 -and $fwdProofObj7n.ok -eq $true -and $fwdProofObj7n.allPreconditionsVerified -eq $true -and $fwdProofObj7n.readOnlyVerified -eq $true -and @($fwdProofObj7n.failedChecks).Count -eq 0 -and [string]$fwdProofObj7n.checks.releaseIdAndCommitSha.ancestryRelation -eq "FORWARD_DESCENDANT" -and [string]$fwdProofObj7n.checks.releaseIdAndCommitSha.ancestryMethod -eq "BOUND_PROOF") "7n-04c-12f2-ValidForwardDescendantBoundProof: Forward descendant via signed bound proof must PASS all 12 checks"
+        }
+        Invoke-Targeted7nMatrixCase -CaseId "7n-04c-12g-SameCommitPolicy" -Body {
+            [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-12g-SameCommitPolicy" -ScriptArguments @("-SamAttRoot", $ancSam7n, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $zipSame7n.ZipPath, "-ApprovedReleaseId", $zipSame7n.ReleaseId, "-ApprovedReleasesPath", $zipSame7n.PolicyPath, "-TargetCommit", $zipSame7n.CommitSha, "-NodeExecutablePath", $nodeInfo.NodeExe, "-GitRepoDir", $gitHist7n.RepoDir, "-NoGitHubCompare") -ExpectedFailedChecks @("releaseIdAndCommitSha") -RequireExactFailedChecks -ExpectedReadOnlyVerified $true -ExpectedErrorCode "NO_UPDATE_AVAILABLE" -ExpectedDetailPattern "NO_UPDATE_AVAILABLE" -MustPassChecks $ancUnrelatedPass7n)
+        }
 
         # 7n-04c-13 / 13b / 13c: Pending Migration 008 Approval, Backup-Ack Gate, and Approved DryRun Zero-DDL Contract
         $pendSam7n = Join-Path $negMatDir "pending_mig_sam"
@@ -799,25 +801,43 @@ for ($iter = 1; $iter -le $Iterations; $iter++) {
             Restore-SamAttProcessEnvSnapshot -Snapshot $pendSeedSnap
         }
         $prePend007Sha = (Get-FileHash -LiteralPath $pendSqliteWin -Algorithm SHA256).Hash.ToLowerInvariant()
-        [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-13-PendingMigration" -ScriptArguments @("-SamAttRoot", $pendSam7n, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $dry7nZip, "-ApprovedReleaseId", "rel-gate7n-prebuilt", "-ApprovedReleasesPath", $dry7nPolicyPath, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe) -ExpectedFailedChecks @("migrationInventoryAndPreflight") -RequireExactFailedChecks -ExpectedReadOnlyVerified $true -ExpectedErrorCode "MIGRATION_APPROVAL_REQUIRED" -ExpectedDetailPattern "MIGRATION_APPROVAL_REQUIRED")
-        Assert-Targeted7nCondition ((Get-FileHash -LiteralPath $pendSqliteWin -Algorithm SHA256).Hash.ToLowerInvariant() -eq $prePend007Sha) "7n-04c-13: Pending migration DryRun must execute ZERO DDL"
+        $migUnrelatedPass7n = @("approvedReleasePolicy", "releaseIdAndCommitSha", "artifactSha256", "archiveStructureAndPathSafety", "packageClassification", "releaseManifest", "buildProvenance", "fileIntegrityManifest", "distAssets", "privateRuntimeAndWinSW", "lifecycleLockAvailability")
 
-        [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-13b-MissingBackupAck" -ScriptArguments @("-SamAttRoot", $pendSam7n, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $dry7nZip, "-ApprovedReleaseId", "rel-gate7n-prebuilt", "-ApprovedReleasesPath", $dry7nPolicyPath, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe, "-ApproveSchemaMigration", "-ApprovedMigrations", "008_department_shift_submissions.sql") -ExpectedFailedChecks @("migrationInventoryAndPreflight") -RequireExactFailedChecks -ExpectedReadOnlyVerified $true -ExpectedErrorCode "DATABASE_BACKUP_ACK_REQUIRED" -ExpectedDetailPattern "DATABASE_BACKUP_ACK_REQUIRED")
-        Assert-Targeted7nCondition ((Get-FileHash -LiteralPath $pendSqliteWin -Algorithm SHA256).Hash.ToLowerInvariant() -eq $prePend007Sha) "7n-04c-13b: Missing backup ack DryRun must execute ZERO DDL"
-
-        $appPendDryRes7n = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $upgradeSafePs1, "-SamAttRoot", $pendSam7n, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $dry7nZip, "-ApprovedReleaseId", "rel-gate7n-prebuilt", "-ApprovedReleasesPath", $dry7nPolicyPath, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe, "-ApproveSchemaMigration", "-ApprovedMigrations", "008_department_shift_submissions.sql", "-AcknowledgeNoDatabaseBackup", "-DryRun", "-Json") -WorkingDirectory $WorkspaceRoot -FailureCode "GATE7N_TARGETED_13C_DRYRUN_FAILED"
-        $appPendDryObj7n = ($appPendDryRes7n.StdOut | Out-String).Trim() | ConvertFrom-Json
-        Assert-Targeted7nCondition ($appPendDryRes7n.ExitCode -eq 0 -and $appPendDryObj7n.ok -eq $true -and $appPendDryObj7n.readOnlyVerified -eq $true -and $appPendDryObj7n.migrationPlan.executedInDryRun -eq $false -and [string]$appPendDryObj7n.checks.migrationInventoryAndPreflight.status -eq "PASS_PENDING_MIGRATION_APPROVED") "7n-04c-13c-ApprovedPendingDryRun: Approved pending migration DryRun must PASS with zero DDL executed"
-        Assert-Targeted7nCondition ((Get-FileHash -LiteralPath $pendSqliteWin -Algorithm SHA256).Hash.ToLowerInvariant() -eq $prePend007Sha) "7n-04c-13c: Approved pending migration DryRun must leave schema 007 DB untouched"
+        Invoke-Targeted7nMatrixCase -CaseId "7n-04c-13-PendingMigration" -Body {
+            [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-13-PendingMigration" -ScriptArguments @("-SamAttRoot", $pendSam7n, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $dry7nZip, "-ApprovedReleaseId", "rel-gate7n-prebuilt", "-ApprovedReleasesPath", $dry7nPolicyPath, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe) -ExpectedFailedChecks @("migrationInventoryAndPreflight") -RequireExactFailedChecks -ExpectedReadOnlyVerified $true -ExpectedErrorCode "MIGRATION_APPROVAL_REQUIRED" -ExpectedDetailPattern "MIGRATION_APPROVAL_REQUIRED" -MustPassChecks $migUnrelatedPass7n)
+            Assert-Targeted7nCondition ((Get-FileHash -LiteralPath $pendSqliteWin -Algorithm SHA256).Hash.ToLowerInvariant() -eq $prePend007Sha) "7n-04c-13: Pending migration DryRun must execute ZERO DDL"
+        }
+        Invoke-Targeted7nMatrixCase -CaseId "7n-04c-13b-MissingBackupAck" -Body {
+            [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-13b-MissingBackupAck" -ScriptArguments @("-SamAttRoot", $pendSam7n, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $dry7nZip, "-ApprovedReleaseId", "rel-gate7n-prebuilt", "-ApprovedReleasesPath", $dry7nPolicyPath, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe, "-ApproveSchemaMigration", "-ApprovedMigrations", "008_department_shift_submissions.sql") -ExpectedFailedChecks @("migrationInventoryAndPreflight") -RequireExactFailedChecks -ExpectedReadOnlyVerified $true -ExpectedErrorCode "DATABASE_BACKUP_ACK_REQUIRED" -ExpectedDetailPattern "DATABASE_BACKUP_ACK_REQUIRED" -MustPassChecks $migUnrelatedPass7n)
+            Assert-Targeted7nCondition ((Get-FileHash -LiteralPath $pendSqliteWin -Algorithm SHA256).Hash.ToLowerInvariant() -eq $prePend007Sha) "7n-04c-13b: Missing backup ack DryRun must execute ZERO DDL"
+        }
+        Invoke-Targeted7nMatrixCase -CaseId "7n-04c-13c-ApprovedPendingDryRun" -Body {
+            $appPendDryRes7n = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $upgradeSafePs1, "-SamAttRoot", $pendSam7n, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $dry7nZip, "-ApprovedReleaseId", "rel-gate7n-prebuilt", "-ApprovedReleasesPath", $dry7nPolicyPath, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe, "-ApproveSchemaMigration", "-ApprovedMigrations", "008_department_shift_submissions.sql", "-AcknowledgeNoDatabaseBackup", "-DryRun", "-Json") -WorkingDirectory $WorkspaceRoot -FailureCode "GATE7N_TARGETED_13C_DRYRUN_FAILED"
+            $appPendDryObj7n = ($appPendDryRes7n.StdOut | Out-String).Trim() | ConvertFrom-Json
+            Assert-Targeted7nCondition ($appPendDryRes7n.ExitCode -eq 0 -and $appPendDryObj7n.ok -eq $true -and $appPendDryObj7n.readOnlyVerified -eq $true -and $appPendDryObj7n.migrationPlan.executedInDryRun -eq $false -and [string]$appPendDryObj7n.checks.migrationInventoryAndPreflight.status -eq "PASS_PENDING_MIGRATION_APPROVED") "7n-04c-13c-ApprovedPendingDryRun: Approved pending migration DryRun must PASS with zero DDL executed"
+            Assert-Targeted7nCondition ((Get-FileHash -LiteralPath $pendSqliteWin -Algorithm SHA256).Hash.ToLowerInvariant() -eq $prePend007Sha) "7n-04c-13c: Approved pending migration DryRun must leave schema 007 DB untouched"
+        }
 
         $noEnvSam7n = Join-Path $negMatDir "no_env_sam"
         New-Item -ItemType Directory -Path $noEnvSam7n -Force | Out-Null
-        [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-14-DbPreflightFailure" -ScriptArguments @("-SamAttRoot", $noEnvSam7n, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $dry7nZip, "-ApprovedReleaseId", "rel-gate7n-prebuilt", "-ApprovedReleasesPath", $dry7nPolicyPath, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe) -ExpectedFailedChecks @("migrationInventoryAndPreflight") -RequireExactFailedChecks -ExpectedReadOnlyVerified $true -ExpectedErrorCode "CONFIG_ENV_MISSING" -ExpectedDetailPattern "CONFIG_ENV_MISSING")
+        Invoke-Targeted7nMatrixCase -CaseId "7n-04c-14-DbPreflightFailure" -Body {
+            [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-14-DbPreflightFailure" -ScriptArguments @("-SamAttRoot", $noEnvSam7n, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $dry7nZip, "-ApprovedReleaseId", "rel-gate7n-prebuilt", "-ApprovedReleasesPath", $dry7nPolicyPath, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe) -ExpectedFailedChecks @("migrationInventoryAndPreflight") -RequireExactFailedChecks -ExpectedReadOnlyVerified $true -ExpectedErrorCode "CONFIG_ENV_MISSING" -ExpectedDetailPattern "CONFIG_ENV_MISSING" -MustPassChecks $migUnrelatedPass7n)
+        }
+
+        Invoke-Targeted7nMatrixCase -CaseId "7n-04c-GoldenPackageImmutability" -Body {
+            $goldenZipPostSha7n = (Get-FileHash -LiteralPath $dry7nZip -Algorithm SHA256).Hash.ToLowerInvariant()
+            $goldenSnapPost7n = Get-SamAttGate7nPackageDirectorySnapshot -DirectoryPath $dry7nPkg -FailureCode "GATE7N_TARGETED_GOLDEN_POST_SNAP"
+            Assert-Targeted7nCondition ($goldenZipPostSha7n -eq $goldenZipPreSha7n -and $goldenSnapPost7n.FileCount -eq $goldenSnapPre7n.FileCount -and $goldenSnapPost7n.AggregateSha256 -eq $goldenSnapPre7n.AggregateSha256) ("Golden Package must remain 100% immutable across all negative tests (preFiles=$($goldenSnapPre7n.FileCount), postFiles=$($goldenSnapPost7n.FileCount), preZip=$goldenZipPreSha7n, postZip=$goldenZipPostSha7n)")
+        }
+
+        if ($negMatrixFailures7n.Count -gt 0) {
+            throw ("GATE7N_MATRIX_FAILURES ({0} case(s) failed):`n{1}" -f $negMatrixFailures7n.Count, ($negMatrixFailures7n.ToArray() -join "`n"))
+        }
 
         Assert-Targeted7nCondition (-not (Test-Path -LiteralPath (Join-Path $dry7nDep "lifecycle.lock"))) "7n-04c: Negative matrix must not create lifecycle.lock"
         Assert-Targeted7nCondition (-not (Test-Path -LiteralPath (Join-Path $dry7nDep "logs"))) "7n-04c: Negative matrix must not create logs dir"
         Assert-Targeted7nCondition ((Get-FileHash -LiteralPath $dry7nSqliteWin -Algorithm SHA256).Hash.ToLowerInvariant() -eq $preSqliteSha7n) "7n-04c: Primary SQLite DB untouched"
-        Write-Host ("[PASS] [Iter {0}/{1}] 7n-04c-01..14 Provenance, Real Git Commit Ancestry (12a..12g), & Migration DryRun Matrix (Zero Host Mutations)" -f $iter, $Iterations) -ForegroundColor Green
+        Write-Host ("[PASS] [Iter {0}/{1}] 7n-04c-01..14 Cloned Golden Matrix ({2} cases PASS), Provenance, Real Git Ancestry, & Migration DryRun (Zero Host Mutations)" -f $iter, $Iterations, $negMatrixLog7n.Count) -ForegroundColor Green
 
         # 7n-04c-13d: Pre-migration failure isolation (BeforeMigration fault injection leaves DB 007, Worker, Bootstrap untouched & releases lock)
         $pendDep7n = Join-Path $negMatDir "pending_mig_dep"
@@ -912,5 +932,5 @@ if (-not $allIterationsPassed) {
 if ($LASTEXITCODE -ne 0) {
     throw "GATE7N_TARGETED_UNEXPECTED_LASTEXITCODE: Unexpected non-zero LASTEXITCODE ($LASTEXITCODE) remained at completion."
 }
-Write-Host ("[PASS] Targeted Windows Gate 7n Acceptance V1.0.8 completed {0}/{0} iterations with ZERO failures." -f $Iterations) -ForegroundColor Green
+Write-Host ("[PASS] Targeted Windows Gate 7n Acceptance V1.0.9 completed {0}/{0} iterations with ZERO failures." -f $Iterations) -ForegroundColor Green
 exit 0
