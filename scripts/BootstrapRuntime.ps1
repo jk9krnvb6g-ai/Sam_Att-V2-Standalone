@@ -1329,6 +1329,556 @@ function Assert-SamAttStagingResultContract {
     }
 }
 
+function ConvertTo-SamAttUtcIsoString {
+    param($RawTimestamp)
+    if ($null -eq $RawTimestamp) { return "" }
+    try {
+        if ($RawTimestamp -is [datetime]) {
+            return ([datetime]$RawTimestamp).ToUniversalTime().ToString("o")
+        }
+        if ($RawTimestamp -is [datetimeoffset]) {
+            return ([datetimeoffset]$RawTimestamp).ToUniversalTime().ToString("o")
+        }
+        $rawStr = [string]$RawTimestamp
+        if ([string]::IsNullOrWhiteSpace($rawStr)) { return "" }
+        if ($rawStr -match '^\d{14}\.\d{6}[+-]\d{3}$') {
+            return [System.Management.ManagementDateTimeConverter]::ToDateTime($rawStr).ToUniversalTime().ToString("o")
+        }
+        $dto = [datetimeoffset]::MinValue
+        if ([datetimeoffset]::TryParse($rawStr, [ref]$dto)) {
+            return $dto.ToUniversalTime().ToString("o")
+        }
+        return $rawStr.Trim()
+    } catch {
+        return ([string]$RawTimestamp).Trim()
+    }
+}
+
+function Get-SamAttOptionalFileSha256 {
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path) -or (-not (Test-Path -LiteralPath $Path -PathType Leaf))) {
+        return ""
+    }
+    try {
+        return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+    } catch {
+        return ""
+    }
+}
+
+function Get-SamAttScmServiceTransitions {
+    param(
+        [Parameter(Mandatory = $true)][string]$ServiceName,
+        [long]$SinceRecordId = -1,
+        [datetime]$SinceUtc = ([datetime]::MinValue)
+    )
+    $eventsOut = New-Object System.Collections.Generic.List[object]
+    $latestRecordId = [long]-1
+    $available = $false
+    $diagError = ""
+
+    if (-not (Get-Command -Name "Get-WinEvent" -ErrorAction SilentlyContinue)) {
+        return [PSCustomObject]@{
+            Available      = $false
+            ServiceName    = $ServiceName
+            LatestRecordId = [long]-1
+            Events         = @()
+            Error          = "GET_WINEVENT_UNAVAILABLE"
+        }
+    }
+
+    try {
+        $latestProbe = @(Get-WinEvent -FilterHashtable @{ LogName = "System"; ProviderName = "Service Control Manager" } -MaxEvents 1 -ErrorAction SilentlyContinue)
+        if ($latestProbe.Count -gt 0 -and $null -ne $latestProbe[0]) {
+            $latestRecordId = [long]$latestProbe[0].RecordId
+        } else {
+            $latestRecordId = [long]0
+        }
+        $available = $true
+
+        if ($SinceRecordId -ge 0 -or $SinceUtc -gt [datetime]::MinValue) {
+            $filterHash = @{
+                LogName      = "System"
+                ProviderName = "Service Control Manager"
+                Id           = @(7031, 7034, 7035, 7036, 7040)
+            }
+            if ($SinceUtc -gt [datetime]::MinValue -and $SinceRecordId -lt 0) {
+                $filterHash["StartTime"] = $SinceUtc.ToLocalTime()
+            }
+            $rawEvents = @(Get-WinEvent -FilterHashtable $filterHash -MaxEvents 200 -ErrorAction SilentlyContinue)
+            $escapedSvc = [regex]::Escape($ServiceName)
+            foreach ($ev in $rawEvents) {
+                if ($null -eq $ev) { continue }
+                $recId = [long]$ev.RecordId
+                if ($recId -gt $latestRecordId) { $latestRecordId = $recId }
+                if ($SinceRecordId -ge 0 -and $recId -le $SinceRecordId) { continue }
+                $msgText = [string]$ev.Message
+                $matchesProp = $false
+                if ($null -ne $ev.Properties) {
+                    foreach ($pr in $ev.Properties) {
+                        $pval = [string]$pr.Value
+                        if ($pval -ieq $ServiceName -or $pval -imatch ('\b' + $escapedSvc + '\b')) {
+                            $matchesProp = $true
+                            break
+                        }
+                    }
+                }
+                $matchesMsg = (-not [string]::IsNullOrWhiteSpace($msgText)) -and ($msgText -imatch $escapedSvc)
+                if ($matchesProp -or $matchesMsg) {
+                    $evTimeIso = ""
+                    if ($null -ne $ev.TimeCreated) {
+                        $evTimeIso = ([datetime]$ev.TimeCreated).ToUniversalTime().ToString("o")
+                    }
+                    $safeMsg = Protect-SamAttLogText -Text ($msgText.Replace("`r", " ").Replace("`n", " ").Trim())
+                    [void]$eventsOut.Add([PSCustomObject]@{
+                        RecordId       = $recId
+                        EventId        = [int]$ev.Id
+                        TimeCreatedUtc = $evTimeIso
+                        Message        = $safeMsg
+                    })
+                }
+            }
+        }
+    } catch {
+        $diagError = Protect-SamAttLogText -Text ([string]$_.Exception.Message)
+    }
+
+    return [PSCustomObject]@{
+        Available      = $available
+        ServiceName    = $ServiceName
+        LatestRecordId = $latestRecordId
+        Events         = @($eventsOut.ToArray())
+        Error          = $diagError
+    }
+}
+
+function Get-SamAttLiveServiceSnapshot {
+    param(
+        [Parameter(Mandatory = $true)][string]$ServiceName,
+        [string]$ApplicationRoot = "",
+        [int]$HttpsPort = 0,
+        [string]$NodeExecutablePath = "",
+        [string]$TempDir = "",
+        [switch]$IncludeHttpsHealthProbe,
+        [switch]$IncludeScmEvents
+    )
+
+    $capturedAtUtc = (Get-Date).ToUniversalTime().ToString("o")
+    $svcExists = $false
+    $svcStatus = "UNAVAILABLE"
+    $startMode = ""
+    $startName = ""
+    $serviceExePath = ""
+    $winSwPid = 0
+    $winSwCreatedUtc = ""
+    $nodeChildPids = New-Object System.Collections.Generic.List[int]
+    $nodeChildIdentities = New-Object System.Collections.Generic.List[string]
+    $nodeChildPrimaryPid = 0
+    $nodeChildPrimaryCreated = ""
+    $nodeChildExePath = ""
+    $nodeChildCmdSafe = ""
+
+    if (Get-Command -Name "Get-Service" -ErrorAction SilentlyContinue) {
+        $svcObj = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+        if ($null -ne $svcObj) {
+            $svcExists = $true
+            $svcStatus = [string]$svcObj.Status
+        } else {
+            $svcStatus = "NOT_INSTALLED"
+        }
+    }
+
+    $wmiSvc = $null
+    try {
+        $escapedSvcName = $ServiceName.Replace("'", "''")
+        if (Get-Command -Name "Get-CimInstance" -ErrorAction SilentlyContinue) {
+            $wmiSvc = Get-CimInstance -ClassName Win32_Service -Filter ("Name='" + $escapedSvcName + "'") -ErrorAction SilentlyContinue
+        } elseif (Get-Command -Name "Get-WmiObject" -ErrorAction SilentlyContinue) {
+            $wmiSvc = Get-WmiObject -Class Win32_Service -Filter ("Name='" + $escapedSvcName + "'") -ErrorAction SilentlyContinue
+        }
+    } catch {
+        $wmiSvc = $null
+    }
+
+    if ($null -ne $wmiSvc) {
+        $svcExists = $true
+        $startMode = [string]$wmiSvc.StartMode
+        $startName = [string]$wmiSvc.StartName
+        $serviceExePath = ([string]$wmiSvc.PathName).Trim()
+        $winSwPid = [int]$wmiSvc.ProcessId
+        if ($svcStatus -in @("UNAVAILABLE", "NOT_INSTALLED") -and -not [string]::IsNullOrWhiteSpace([string]$wmiSvc.State)) {
+            $svcStatus = [string]$wmiSvc.State
+        }
+    }
+
+    if ($winSwPid -gt 0) {
+        try {
+            $allProcs = $null
+            if (Get-Command -Name "Get-CimInstance" -ErrorAction SilentlyContinue) {
+                $allProcs = @(Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue)
+            } elseif (Get-Command -Name "Get-WmiObject" -ErrorAction SilentlyContinue) {
+                $allProcs = @(Get-WmiObject -Class Win32_Process -ErrorAction SilentlyContinue)
+            }
+            if ($null -ne $allProcs) {
+                $winSwProc = $allProcs | Where-Object { [int]$_.ProcessId -eq $winSwPid } | Select-Object -First 1
+                if ($null -ne $winSwProc) {
+                    $winSwCreatedUtc = ConvertTo-SamAttUtcIsoString -RawTimestamp $winSwProc.CreationDate
+                }
+                $childCandidates = @($allProcs | Where-Object {
+                    ([int]$_.ParentProcessId -eq $winSwPid) -and (([string]$_.Name -ieq "node.exe") -or ([string]$_.Name -ieq "node"))
+                } | Sort-Object ProcessId)
+                foreach ($cp in $childCandidates) {
+                    $cpId = [int]$cp.ProcessId
+                    $cpCreated = ConvertTo-SamAttUtcIsoString -RawTimestamp $cp.CreationDate
+                    $cpExe = ([string]$cp.ExecutablePath).Trim()
+                    [void]$nodeChildPids.Add($cpId)
+                    [void]$nodeChildIdentities.Add(("{0}@{1}" -f $cpId, $cpCreated))
+                    if ($nodeChildPrimaryPid -eq 0) {
+                        $nodeChildPrimaryPid = $cpId
+                        $nodeChildPrimaryCreated = $cpCreated
+                        $nodeChildExePath = $cpExe
+                        $nodeChildCmdSafe = Protect-SamAttLogText -Text ([string]$cp.CommandLine)
+                    }
+                }
+            }
+        } catch {
+            # leave empty if WMI/CIM process query unavailable
+        }
+    }
+
+    $winswConfigPath = ""
+    $activeManifestPath = ""
+    $envFilePath = ""
+    $tlsCertPath = ""
+    $tlsKeyPath = ""
+    if (-not [string]::IsNullOrWhiteSpace($ApplicationRoot)) {
+        foreach ($xmlCand in @(
+            (Join-Path $ApplicationRoot ("Service\WinSW\" + $ServiceName + ".xml")),
+            (Join-Path $ApplicationRoot ("Service\" + $ServiceName + ".xml")),
+            (Join-Path $ApplicationRoot ("Service\Config\" + $ServiceName + ".xml"))
+        )) {
+            if (Test-Path -LiteralPath $xmlCand -PathType Leaf) {
+                $winswConfigPath = $xmlCand
+                break
+            }
+        }
+        $activeManifestPath = Join-Path $ApplicationRoot "App\release-manifest.json"
+        $envFilePath = Join-Path $ApplicationRoot "Config\.env"
+        $tlsCertPath = Join-Path $ApplicationRoot "Certs\server.crt"
+        $tlsKeyPath = Join-Path $ApplicationRoot "Certs\server.key"
+    }
+
+    $winswConfigSha = Get-SamAttOptionalFileSha256 -Path $winswConfigPath
+    $activeManifestSha = Get-SamAttOptionalFileSha256 -Path $activeManifestPath
+    $envFileSha = Get-SamAttOptionalFileSha256 -Path $envFilePath
+    $tlsCertSha = Get-SamAttOptionalFileSha256 -Path $tlsCertPath
+    $tlsKeySha = Get-SamAttOptionalFileSha256 -Path $tlsKeyPath
+
+    $fpInput = ($serviceExePath + "|" + $startMode + "|" + $startName + "|" + $winswConfigSha + "|" + $envFileSha + "|" + $tlsCertSha + "|" + $tlsKeySha)
+    $fpBytes = [System.Text.Encoding]::UTF8.GetBytes($fpInput)
+    $sha256Obj = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $fpHashBytes = $sha256Obj.ComputeHash($fpBytes)
+    } finally {
+        $sha256Obj.Dispose()
+    }
+    $configFingerprint = ([System.BitConverter]::ToString($fpHashBytes)).Replace("-", "").ToLowerInvariant()
+
+    $httpsListenerActive = $false
+    if ($HttpsPort -gt 0) {
+        try {
+            $ipProps = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties()
+            foreach ($ep in $ipProps.GetActiveTcpListeners()) {
+                if ($ep.Port -eq $HttpsPort) {
+                    $httpsListenerActive = $true
+                    break
+                }
+            }
+        } catch {
+            $httpsListenerActive = $false
+        }
+    }
+
+    $healthProbed = $false
+    $httpsHealthReady = $false
+    $httpsHealthStatus = 0
+    $httpsHealthErr = ""
+    if ($IncludeHttpsHealthProbe -and $HttpsPort -gt 0 -and (-not [string]::IsNullOrWhiteSpace($tlsCertPath)) -and (Test-Path -LiteralPath $tlsCertPath -PathType Leaf)) {
+        $probeNode = $NodeExecutablePath
+        if ([string]::IsNullOrWhiteSpace($probeNode) -and (-not [string]::IsNullOrWhiteSpace($ApplicationRoot))) {
+            $candPrivNode = Join-Path $ApplicationRoot "Runtime\Node\node.exe"
+            if (Test-Path -LiteralPath $candPrivNode -PathType Leaf) {
+                $probeNode = $candPrivNode
+            }
+        }
+        if (-not [string]::IsNullOrWhiteSpace($probeNode) -and (Test-Path -LiteralPath $probeNode -PathType Leaf) -and ($null -ne (Get-Command -Name "Test-SamAttHttpsHealthViaPrivateNode" -CommandType Function -ErrorAction SilentlyContinue))) {
+            $healthProbed = $true
+            $hp = Test-SamAttHttpsHealthViaPrivateNode -NodeExecutablePath $probeNode -TlsCertPath $tlsCertPath -HttpsPort $HttpsPort -TempDir $TempDir
+            $httpsHealthReady = ($hp.Ready -eq $true -and $hp.StatusCode -eq 200 -and $hp.StatusField -eq "OK")
+            $httpsHealthStatus = [int]$hp.StatusCode
+            $httpsHealthErr = [string]$hp.Error
+        }
+    }
+
+    $scmAvailable = $false
+    $latestScmRecordId = [long]-1
+    if ($IncludeScmEvents) {
+        $scmInfo = Get-SamAttScmServiceTransitions -ServiceName $ServiceName
+        $scmAvailable = [bool]$scmInfo.Available
+        $latestScmRecordId = [long]$scmInfo.LatestRecordId
+    }
+
+    $shortManSha = if ($activeManifestSha.Length -ge 12) { $activeManifestSha.Substring(0, 12) } else { "<none>" }
+    $shortCfgFp = $configFingerprint.Substring(0, 12)
+    $formattedSummary = ("Service={0} Exists={1} Status={2} WinSWPid={3} WinSWCreated={4} NodePid={5} NodeCreated={6} HttpsPort={7} Listener={8} Health={9}({10}) ManifestSha={11} CfgFp={12} ScmRecId={13}" -f `
+        $ServiceName, $svcExists, $svcStatus, $winSwPid, $(if ($winSwCreatedUtc) { $winSwCreatedUtc } else { "<none>" }), `
+        $nodeChildPrimaryPid, $(if ($nodeChildPrimaryCreated) { $nodeChildPrimaryCreated } else { "<none>" }), `
+        $HttpsPort, $httpsListenerActive, $httpsHealthReady, $httpsHealthStatus, $shortManSha, $shortCfgFp, $latestScmRecordId)
+
+    return [PSCustomObject]@{
+        CapturedAtUtc              = $capturedAtUtc
+        ServiceName                = $ServiceName
+        Exists                     = $svcExists
+        ServiceStatus              = $svcStatus
+        StartMode                  = $startMode
+        StartName                  = $startName
+        ServiceExecutablePath      = $serviceExePath
+        WinSWProcessId             = $winSwPid
+        WinSWProcessCreationUtc    = $winSwCreatedUtc
+        NodeChildProcessIds        = @($nodeChildPids.ToArray())
+        NodeChildIdentities        = ($nodeChildIdentities.ToArray() -join ";")
+        NodeChildProcessId         = $nodeChildPrimaryPid
+        NodeChildCreationUtc       = $nodeChildPrimaryCreated
+        NodeChildExecutablePath    = $nodeChildExePath
+        NodeChildCommandLine       = $nodeChildCmdSafe
+        WinSWConfigPath            = $winswConfigPath
+        WinSWConfigSha256          = $winswConfigSha
+        ActiveAppManifestPath      = $activeManifestPath
+        ActiveAppManifestSha256    = $activeManifestSha
+        EnvFilePath                = $envFilePath
+        EnvFileSha256              = $envFileSha
+        TlsCertPath                = $tlsCertPath
+        TlsCertSha256              = $tlsCertSha
+        TlsKeyPath                 = $tlsKeyPath
+        TlsKeySha256               = $tlsKeySha
+        ConfigFingerprint          = $configFingerprint
+        HttpsPort                  = $HttpsPort
+        HttpsListenerActive        = $httpsListenerActive
+        HttpsHealthProbed          = $healthProbed
+        HttpsHealthReady           = $httpsHealthReady
+        HttpsHealthStatusCode      = $httpsHealthStatus
+        HttpsHealthError           = $httpsHealthErr
+        ScmEventsAvailable         = $scmAvailable
+        LatestScmRecordId          = $latestScmRecordId
+        FormattedSummary           = $formattedSummary
+    }
+}
+
+function Wait-SamAttLiveServiceReady {
+    param(
+        [Parameter(Mandatory = $true)][string]$ServiceName,
+        [Parameter(Mandatory = $true)][string]$ApplicationRoot,
+        [int]$HttpsPort = 0,
+        [string]$ExpectedExecutablePath = "",
+        [string]$NodeExecutablePath = "",
+        [string]$TempDir = "",
+        [int]$TimeoutSeconds = 60,
+        [switch]$RequirePrivateNode,
+        [switch]$RequireHttpsHealth,
+        [string]$FailureCode = "LIVE_SERVICE_PRECONDITION_FAILED"
+    )
+
+    $boundedTimeout = [Math]::Max(5, [Math]::Min(300, $TimeoutSeconds))
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $lastSnap = $null
+    $lastReason = "Not polled yet"
+
+    $expectedPrivNode = ""
+    if ($RequirePrivateNode -and (-not [string]::IsNullOrWhiteSpace($ApplicationRoot))) {
+        $expectedPrivNode = [System.IO.Path]::GetFullPath((Join-Path $ApplicationRoot "Runtime\Node\node.exe"))
+    }
+    $expectedExeNorm = ""
+    if (-not [string]::IsNullOrWhiteSpace($ExpectedExecutablePath)) {
+        $expectedExeNorm = [System.IO.Path]::GetFullPath($ExpectedExecutablePath.Trim().Trim('"'))
+    }
+
+    while ($true) {
+        $lastSnap = Get-SamAttLiveServiceSnapshot `
+            -ServiceName $ServiceName `
+            -ApplicationRoot $ApplicationRoot `
+            -HttpsPort $HttpsPort `
+            -NodeExecutablePath $NodeExecutablePath `
+            -TempDir $TempDir `
+            -IncludeHttpsHealthProbe:$RequireHttpsHealth `
+            -IncludeScmEvents
+
+        $readyNow = $true
+        $lastReason = ""
+
+        if (-not $lastSnap.Exists) {
+            $readyNow = $false
+            $lastReason = "Service '$ServiceName' is not installed"
+        } elseif ($lastSnap.ServiceStatus -cne "Running") {
+            $readyNow = $false
+            $lastReason = "Service status is '$($lastSnap.ServiceStatus)' instead of Running"
+        } elseif ($lastSnap.WinSWProcessId -le 0) {
+            $readyNow = $false
+            $lastReason = "WinSW ProcessId is $($lastSnap.WinSWProcessId)"
+        } elseif ($lastSnap.NodeChildProcessId -le 0) {
+            $readyNow = $false
+            $lastReason = "Child Node.js process is not running under WinSW PID $($lastSnap.WinSWProcessId)"
+        } elseif (-not [string]::IsNullOrWhiteSpace($expectedExeNorm)) {
+            $actualExeRaw = ([string]$lastSnap.ServiceExecutablePath).Trim()
+            $actualExeCandidate = $actualExeRaw.Trim('"')
+            if ($actualExeRaw -match '^"([^"]+)"') { $actualExeCandidate = $Matches[1] }
+            try { $actualExeCandidate = [System.IO.Path]::GetFullPath($actualExeCandidate) } catch {}
+            if ($actualExeCandidate -ine $expectedExeNorm) {
+                $readyNow = $false
+                $lastReason = "Service executable '$actualExeCandidate' != expected '$expectedExeNorm'"
+            }
+        }
+
+        if ($readyNow -and $RequirePrivateNode -and (-not [string]::IsNullOrWhiteSpace($expectedPrivNode))) {
+            $childExeNorm = [string]$lastSnap.NodeChildExecutablePath
+            try {
+                if (-not [string]::IsNullOrWhiteSpace($childExeNorm)) {
+                    $childExeNorm = [System.IO.Path]::GetFullPath($childExeNorm)
+                }
+            } catch {}
+            if ($childExeNorm -ine $expectedPrivNode) {
+                $readyNow = $false
+                $lastReason = "Child Node executable '$childExeNorm' != private runtime '$expectedPrivNode'"
+            }
+        }
+
+        if ($readyNow -and $HttpsPort -gt 0 -and (-not $lastSnap.HttpsListenerActive)) {
+            $readyNow = $false
+            $lastReason = "HTTPS listener on port $HttpsPort is not active yet"
+        }
+
+        if ($readyNow -and $RequireHttpsHealth) {
+            if (-not ($lastSnap.HttpsHealthReady -and $lastSnap.HttpsHealthStatusCode -eq 200)) {
+                $readyNow = $false
+                $lastReason = "HTTPS health endpoint did not return 200 OK (Code=$($lastSnap.HttpsHealthStatusCode), Err=$($lastSnap.HttpsHealthError))"
+            }
+        }
+
+        if ($readyNow) {
+            return $lastSnap
+        }
+
+        if ($sw.Elapsed.TotalSeconds -ge $boundedTimeout) {
+            throw "${FailureCode}: Timed out after ${boundedTimeout}s waiting for service '$ServiceName' readiness: $lastReason ($($lastSnap.FormattedSummary))."
+        }
+        Start-Sleep -Seconds 1
+    }
+}
+
+function Assert-SamAttLiveServiceUnchanged {
+    param(
+        [Parameter(Mandatory = $true)]$BeforeSnapshot,
+        [Parameter(Mandatory = $true)]$AfterSnapshot,
+        [string]$ExpectedStatus = "",
+        [switch]$CheckScmTransitions,
+        [switch]$RequireHealthyIfRunning,
+        [string]$Context = "ServiceIsolationCheck",
+        [string]$FailureCode = "SERVICE_ISOLATION_VIOLATION"
+    )
+
+    if ($null -eq $BeforeSnapshot -or $null -eq $AfterSnapshot) {
+        throw "${FailureCode}: [${Context}] BeforeSnapshot and AfterSnapshot must not be null."
+    }
+    if ($BeforeSnapshot.ServiceName -cne $AfterSnapshot.ServiceName) {
+        throw "${FailureCode}: [${Context}] ServiceName mismatch '$($BeforeSnapshot.ServiceName)' vs '$($AfterSnapshot.ServiceName)'."
+    }
+    $svc = $AfterSnapshot.ServiceName
+    $violations = New-Object System.Collections.Generic.List[string]
+
+    if (-not [string]::IsNullOrWhiteSpace($ExpectedStatus)) {
+        if ($BeforeSnapshot.ServiceStatus -cne $ExpectedStatus) {
+            [void]$violations.Add("BeforeStatus='$($BeforeSnapshot.ServiceStatus)' != ExpectedStatus='$ExpectedStatus'")
+        }
+        if ($AfterSnapshot.ServiceStatus -cne $ExpectedStatus) {
+            [void]$violations.Add("AfterStatus='$($AfterSnapshot.ServiceStatus)' != ExpectedStatus='$ExpectedStatus'")
+        }
+    }
+    if ([bool]$BeforeSnapshot.Exists -ne [bool]$AfterSnapshot.Exists) {
+        [void]$violations.Add("ServiceExists changed ($($BeforeSnapshot.Exists) -> $($AfterSnapshot.Exists))")
+    }
+    if ([string]$BeforeSnapshot.ServiceStatus -cne [string]$AfterSnapshot.ServiceStatus) {
+        [void]$violations.Add("ServiceStatus changed ($($BeforeSnapshot.ServiceStatus) -> $($AfterSnapshot.ServiceStatus))")
+    }
+    if ([string]$BeforeSnapshot.StartMode -cne [string]$AfterSnapshot.StartMode) {
+        [void]$violations.Add("StartMode changed ($($BeforeSnapshot.StartMode) -> $($AfterSnapshot.StartMode))")
+    }
+    if ([string]$BeforeSnapshot.ServiceExecutablePath -cne [string]$AfterSnapshot.ServiceExecutablePath) {
+        [void]$violations.Add("ServiceExecutablePath changed ($($BeforeSnapshot.ServiceExecutablePath) -> $($AfterSnapshot.ServiceExecutablePath))")
+    }
+    if ([int]$BeforeSnapshot.WinSWProcessId -ne [int]$AfterSnapshot.WinSWProcessId) {
+        [void]$violations.Add("WinSWProcessId changed ($($BeforeSnapshot.WinSWProcessId) -> $($AfterSnapshot.WinSWProcessId))")
+    }
+    if ([string]$BeforeSnapshot.WinSWProcessCreationUtc -cne [string]$AfterSnapshot.WinSWProcessCreationUtc) {
+        [void]$violations.Add("WinSWProcessCreationUtc changed ($($BeforeSnapshot.WinSWProcessCreationUtc) -> $($AfterSnapshot.WinSWProcessCreationUtc))")
+    }
+    if ([int]$BeforeSnapshot.NodeChildProcessId -ne [int]$AfterSnapshot.NodeChildProcessId) {
+        [void]$violations.Add("NodeChildProcessId changed ($($BeforeSnapshot.NodeChildProcessId) -> $($AfterSnapshot.NodeChildProcessId))")
+    }
+    if ([string]$BeforeSnapshot.NodeChildIdentities -cne [string]$AfterSnapshot.NodeChildIdentities) {
+        [void]$violations.Add("NodeChildIdentities changed ($($BeforeSnapshot.NodeChildIdentities) -> $($AfterSnapshot.NodeChildIdentities))")
+    }
+    if ([string]$BeforeSnapshot.ConfigFingerprint -cne [string]$AfterSnapshot.ConfigFingerprint) {
+        [void]$violations.Add("ConfigFingerprint changed ($($BeforeSnapshot.ConfigFingerprint) -> $($AfterSnapshot.ConfigFingerprint))")
+    }
+    if ([string]$BeforeSnapshot.ActiveAppManifestSha256 -cne [string]$AfterSnapshot.ActiveAppManifestSha256) {
+        [void]$violations.Add("ActiveAppManifestSha256 changed ($($BeforeSnapshot.ActiveAppManifestSha256) -> $($AfterSnapshot.ActiveAppManifestSha256))")
+    }
+    if ([string]$BeforeSnapshot.EnvFileSha256 -cne [string]$AfterSnapshot.EnvFileSha256) {
+        [void]$violations.Add("EnvFileSha256 changed")
+    }
+    if ([string]$BeforeSnapshot.TlsCertSha256 -cne [string]$AfterSnapshot.TlsCertSha256) {
+        [void]$violations.Add("TlsCertSha256 changed")
+    }
+    if ([string]$BeforeSnapshot.TlsKeySha256 -cne [string]$AfterSnapshot.TlsKeySha256) {
+        [void]$violations.Add("TlsKeySha256 changed")
+    }
+
+    if ($CheckScmTransitions -and ([long]$BeforeSnapshot.LatestScmRecordId -ge 0)) {
+        $scmDelta = Get-SamAttScmServiceTransitions -ServiceName $svc -SinceRecordId ([long]$BeforeSnapshot.LatestScmRecordId)
+        if ($scmDelta.Available -and @($scmDelta.Events).Count -gt 0) {
+            $evDesc = (@($scmDelta.Events | ForEach-Object { "EventId=$($_.EventId)@RecordId=$($_.RecordId)" })) -join ", "
+            [void]$violations.Add("SERVICE_SCM_TRANSITION_DETECTED: $evDesc")
+        }
+    }
+
+    if ($RequireHealthyIfRunning -and ([string]$AfterSnapshot.ServiceStatus -eq "Running")) {
+        if ([int]$AfterSnapshot.WinSWProcessId -le 0) {
+            [void]$violations.Add("Running service '$svc' has invalid WinSWProcessId=$($AfterSnapshot.WinSWProcessId)")
+        }
+        if ([int]$AfterSnapshot.NodeChildProcessId -le 0) {
+            [void]$violations.Add("Running service '$svc' has no active child Node process")
+        }
+        if ([int]$AfterSnapshot.HttpsPort -gt 0 -and (-not [bool]$AfterSnapshot.HttpsListenerActive)) {
+            [void]$violations.Add("Running service '$svc' lost HTTPS listener on port $($AfterSnapshot.HttpsPort)")
+        }
+        if ($AfterSnapshot.HttpsHealthProbed -and (-not ($AfterSnapshot.HttpsHealthReady -and [int]$AfterSnapshot.HttpsHealthStatusCode -eq 200))) {
+            [void]$violations.Add("Running service '$svc' failed HTTPS /api/Sam_Att/health probe (HTTP=$($AfterSnapshot.HttpsHealthStatusCode), Err=$($AfterSnapshot.HttpsHealthError))")
+        }
+    }
+
+    if ($violations.Count -gt 0) {
+        throw "${FailureCode}: [${Context}] Service isolation contract violated for '$svc': $($violations -join '; '). Before=[$($BeforeSnapshot.FormattedSummary)] After=[$($AfterSnapshot.FormattedSummary)]"
+    }
+
+    return [PSCustomObject]@{
+        Ok                 = $true
+        Context            = $Context
+        ServiceName        = $svc
+        ServiceStatus      = $AfterSnapshot.ServiceStatus
+        WinSWProcessId     = $AfterSnapshot.WinSWProcessId
+        NodeChildProcessId = $AfterSnapshot.NodeChildProcessId
+        ConfigFingerprint  = $AfterSnapshot.ConfigFingerprint
+    }
+}
 
 function Test-SamAttPrebuiltBootSmoke {
     param(

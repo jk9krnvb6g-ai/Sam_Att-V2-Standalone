@@ -2293,6 +2293,113 @@ test('SAM-DEV V1.4 Prebuilt & Self-Contained Deployment Compatibility (Scenarios
       assert.equal(/stageMeta\w*\s*\.\s*isPrebuilt\b/i.test(livePs1), false, 'Test_Live_Lifecycle_CI.ps1 must never read non-existent isPrebuilt on stage result JSON');
       assert.ok(livePs1.includes('$stageMeta12.prebuiltVerified -is [bool]') && livePs1.includes('Assert-SamAttStagingResultContract'));
     });
+
+    await t.test('Scenario 22 (V1.0.12): WinSW/Node service isolation contract (Cases A..H, PID-reuse CreationUtc, SCM RecordId, Stopped invariant)', () => {
+      interface ServiceSnapshotModel {
+        serviceName: string;
+        exists: boolean;
+        serviceStatus: string;
+        startMode: string;
+        serviceExecutablePath: string;
+        winSwProcessId: number;
+        winSwProcessCreationUtc: string;
+        nodeChildProcessId: number;
+        nodeChildIdentities: string;
+        configFingerprint: string;
+        activeAppManifestSha256: string;
+        envFileSha256: string;
+        tlsCertSha256: string;
+        tlsKeySha256: string;
+        httpsPort: number;
+        httpsListenerActive: boolean;
+        httpsHealthProbed: boolean;
+        httpsHealthReady: boolean;
+        httpsHealthStatusCode: number;
+        latestScmRecordId: number;
+      }
+
+      const assertServiceIsolationModel = (
+        before: ServiceSnapshotModel,
+        after: ServiceSnapshotModel,
+        opts: {
+          expectedStatus?: string;
+          scmEventsSinceBefore?: Array<{ recordId: number; eventId: number }>;
+          requireHealthyIfRunning?: boolean;
+        } = {}
+      ) => {
+        const violations: string[] = [];
+        if (before.serviceName !== after.serviceName) {
+          throw new Error(`SERVICE_ISOLATION_VIOLATION: ServiceName mismatch`);
+        }
+        if (opts.expectedStatus) {
+          if (before.serviceStatus !== opts.expectedStatus) violations.push(`BeforeStatus=${before.serviceStatus}`);
+          if (after.serviceStatus !== opts.expectedStatus) violations.push(`AfterStatus=${after.serviceStatus}`);
+        }
+        if (before.exists !== after.exists) violations.push('ServiceExists changed');
+        if (before.serviceStatus !== after.serviceStatus) violations.push('ServiceStatus changed');
+        if (before.startMode !== after.startMode) violations.push('StartMode changed');
+        if (before.serviceExecutablePath !== after.serviceExecutablePath) violations.push('ServiceExecutablePath changed');
+        if (before.winSwProcessId !== after.winSwProcessId) violations.push('WinSWProcessId changed');
+        if (before.winSwProcessCreationUtc !== after.winSwProcessCreationUtc) violations.push('WinSWProcessCreationUtc changed');
+        if (before.nodeChildProcessId !== after.nodeChildProcessId) violations.push('NodeChildProcessId changed');
+        if (before.nodeChildIdentities !== after.nodeChildIdentities) violations.push('NodeChildIdentities changed');
+        if (before.configFingerprint !== after.configFingerprint) violations.push('ConfigFingerprint changed');
+        if (before.activeAppManifestSha256 !== after.activeAppManifestSha256) violations.push('ActiveAppManifestSha256 changed');
+        if (before.envFileSha256 !== after.envFileSha256) violations.push('EnvFileSha256 changed');
+        if (before.tlsCertSha256 !== after.tlsCertSha256) violations.push('TlsCertSha256 changed');
+        if (before.tlsKeySha256 !== after.tlsKeySha256) violations.push('TlsKeySha256 changed');
+        const newScm = (opts.scmEventsSinceBefore || []).filter((e) => e.recordId > before.latestScmRecordId);
+        if (newScm.length > 0) violations.push('SERVICE_SCM_TRANSITION_DETECTED');
+        if (opts.requireHealthyIfRunning && after.serviceStatus === 'Running') {
+          if (after.winSwProcessId <= 0 || after.nodeChildProcessId <= 0 || !after.httpsListenerActive || (after.httpsHealthProbed && (!after.httpsHealthReady || after.httpsHealthStatusCode !== 200))) {
+            violations.push('Running service unhealthy');
+          }
+        }
+        if (violations.length > 0) {
+          throw new Error(`SERVICE_ISOLATION_VIOLATION: ${violations.join('; ')}`);
+        }
+        return true;
+      };
+
+      const makeSnap = (overrides: Partial<ServiceSnapshotModel> = {}): ServiceSnapshotModel => ({
+        serviceName: 'SamAttV2CiLive',
+        exists: true,
+        serviceStatus: 'Running',
+        startMode: 'Auto',
+        serviceExecutablePath: '"C:\\Sam_Att\\Service\\WinSW\\SamAttV2CiLive.exe"',
+        winSwProcessId: 4120,
+        winSwProcessCreationUtc: '2026-12-28T07:00:00.0000000Z',
+        nodeChildProcessId: 5120,
+        nodeChildIdentities: '5120@2026-12-28T07:00:01.0000000Z',
+        configFingerprint: 'c'.repeat(64),
+        activeAppManifestSha256: 'd'.repeat(64),
+        envFileSha256: 'e'.repeat(64),
+        tlsCertSha256: 'f'.repeat(64),
+        tlsKeySha256: '9'.repeat(64),
+        httpsPort: 14101,
+        httpsListenerActive: true,
+        httpsHealthProbed: true,
+        httpsHealthReady: true,
+        httpsHealthStatusCode: 200,
+        latestScmRecordId: 500,
+        ...overrides,
+      });
+
+      // Case A: Running + valid untouched passes
+      assert.equal(assertServiceIsolationModel(makeSnap(), makeSnap(), { expectedStatus: 'Running', requireHealthyIfRunning: true }), true);
+      // Case B: Stopped remains Stopped, reject implicit start
+      const stoppedSnap = makeSnap({ serviceStatus: 'Stopped', winSwProcessId: 0, winSwProcessCreationUtc: '', nodeChildProcessId: 0, nodeChildIdentities: '', httpsListenerActive: false, httpsHealthReady: false, httpsHealthStatusCode: 0 });
+      assert.equal(assertServiceIsolationModel(stoppedSnap, { ...stoppedSnap }, { expectedStatus: 'Stopped' }), true);
+      assert.throws(() => assertServiceIsolationModel(stoppedSnap, makeSnap(), { expectedStatus: 'Stopped' }), /SERVICE_ISOLATION_VIOLATION/);
+      // Case C/D/E/F/G: PID reuse (same PID, new CreationUtc), Node swap, Config/Manifest change, SCM EventLog transition
+      assert.throws(() => assertServiceIsolationModel(makeSnap(), makeSnap({ winSwProcessCreationUtc: '2026-12-28T07:01:00.0000000Z' }), { expectedStatus: 'Running' }), /WinSWProcessCreationUtc changed/);
+      assert.throws(() => assertServiceIsolationModel(makeSnap(), makeSnap({ nodeChildProcessId: 6120 }), { expectedStatus: 'Running' }), /NodeChildProcessId changed/);
+      assert.throws(() => assertServiceIsolationModel(makeSnap(), makeSnap({ configFingerprint: '1'.repeat(64) }), { expectedStatus: 'Running' }), /ConfigFingerprint changed/);
+      assert.throws(() => assertServiceIsolationModel(makeSnap(), makeSnap({ activeAppManifestSha256: '2'.repeat(64) }), { expectedStatus: 'Running' }), /ActiveAppManifestSha256 changed/);
+      assert.throws(() => assertServiceIsolationModel(makeSnap(), makeSnap(), { expectedStatus: 'Running', scmEventsSinceBefore: [{ recordId: 501, eventId: 7036 }] }), /SERVICE_SCM_TRANSITION_DETECTED/);
+      // Case H: Unhealthy precondition rejected
+      assert.throws(() => assertServiceIsolationModel(makeSnap({ httpsHealthReady: false, httpsHealthStatusCode: 503 }), makeSnap({ httpsHealthReady: false, httpsHealthStatusCode: 503 }), { expectedStatus: 'Running', requireHealthyIfRunning: true }), /Running service unhealthy/);
+    });
   } finally {
     if (prevPolicyEnv === undefined) {
       delete process.env.SAM_ATT_APPROVED_RELEASES_FILE;

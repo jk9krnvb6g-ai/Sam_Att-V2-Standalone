@@ -153,6 +153,10 @@ if ($null -eq (Get-Command -Name "Assert-SamAttMandatoryFunctionsLoaded" -Comman
     "Invoke-SamAttForwardAncestryCheck",
     "Assert-SamAttRequiredFilesComplete",
     "Assert-SamAttNoForbiddenRepoArtifacts",
+    "Get-SamAttStagingResultDiagnostics",
+    "Assert-SamAttStagingResultContract",
+    "Get-SamAttLiveServiceSnapshot",
+    "Assert-SamAttLiveServiceUnchanged",
     "Invoke-SamAttRobocopyMirror",
     "Invoke-SamAttNativeCommand"
 ))
@@ -350,9 +354,7 @@ try {
                 -Context "Deploy_Sam_Att" `
                 -FailureCode "STAGING_RESULT_CONTRACT_INVALID")
         } else {
-            if ($null -eq $stageMeta -or (-not ($stageMeta.ok -is [bool])) -or (-not $stageMeta.ok) -or (-not ($stageMeta.prebuiltVerified -is [bool])) -or (-not ($stageMeta.selfContained -is [bool]))) {
-                throw "STAGING_RESULT_CONTRACT_INVALID: Deploy_Sam_Att received invalid staging result contract."
-            }
+            throw "UNSUPPORTED_BOOTSTRAP_RUNTIME: Loaded BootstrapRuntime.ps1 lacks mandatory Assert-SamAttStagingResultContract (zero-downgrade policy)."
         }
         $StagedReleaseDir = [string]$stageMeta.stagedReleaseDir
     }

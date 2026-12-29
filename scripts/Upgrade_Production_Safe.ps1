@@ -2149,11 +2149,60 @@ try {
             -Context "Upgrade_Production_Safe" `
             -FailureCode "STAGING_RESULT_CONTRACT_INVALID")
     } else {
-        if ($null -eq $stageMeta -or (-not ($stageMeta.ok -is [bool])) -or (-not $stageMeta.ok) -or (-not ($stageMeta.prebuiltVerified -is [bool])) -or (-not ($stageMeta.selfContained -is [bool])) -or ([string]$stageMeta.packageMode -cne [string]$pkgClassification.Mode)) {
-            throw "STAGING_RESULT_CONTRACT_INVALID: Upgrade_Production_Safe staging result did not match expected classification '$($pkgClassification.Mode)'."
+        if (-not [string]::IsNullOrWhiteSpace($loadedBootstrapPath)) {
+            throw "UNSUPPORTED_BOOTSTRAP_RUNTIME: Loaded BootstrapRuntime.ps1 '$loadedBootstrapPath' lacks mandatory Assert-SamAttStagingResultContract."
         }
-        if (([string]$stageMeta.commitSha).Trim().ToLowerInvariant() -cne $TargetCommit -or ([string]$stageMeta.artifactSha256).Trim().ToLowerInvariant() -cne $actualZipSha -or [string]::IsNullOrWhiteSpace([string]$stageMeta.stagedReleaseDir)) {
-            throw "STAGING_RESULT_CONTRACT_INVALID: Upgrade_Production_Safe staging result commit/artifact/stagedReleaseDir mismatch."
+        if ($null -eq $stageMeta -or (-not ($stageMeta -is [PSCustomObject]) -and -not ($stageMeta -is [System.Collections.IDictionary]))) {
+            throw "STAGING_RESULT_CONTRACT_INVALID: Upgrade_Production_Safe staging result must be a JSON object (STAGING_CONTRACT_MISSING_FIELD)."
+        }
+        $reqFields = @("ok", "stagedReleaseDir", "stagedAppDir", "approvedRelease", "commitSha", "artifactSha256", "version", "builtAsSystem", "packageMode", "prebuiltVerified", "selfContained", "metadataVerificationMode", "provenanceVerified", "scannerManifestVerified", "logFilePath")
+        foreach ($rf in $reqFields) {
+            if ($null -eq $stageMeta.PSObject.Properties[$rf]) {
+                throw "STAGING_RESULT_CONTRACT_INVALID: Standalone fallback missing mandatory staging result field '$rf' (STAGING_CONTRACT_MISSING_FIELD)."
+            }
+        }
+        foreach ($bf in @("ok", "builtAsSystem", "prebuiltVerified", "selfContained", "provenanceVerified", "scannerManifestVerified")) {
+            $bv = $stageMeta.PSObject.Properties[$bf].Value
+            if ($null -eq $bv -or (-not ($bv -is [bool]))) {
+                throw "STAGING_RESULT_CONTRACT_INVALID: Standalone fallback field '$bf' must be a strict JSON boolean (STAGING_CONTRACT_INVALID_BOOL_TYPE)."
+            }
+        }
+        if (-not [bool]$stageMeta.ok -or [bool]$stageMeta.builtAsSystem) {
+            throw "STAGING_RESULT_CONTRACT_INVALID: Staging result must have ok=true and builtAsSystem=false (STAGING_CONTRACT_INTEGRITY_FAILED)."
+        }
+        foreach ($sf in @("stagedReleaseDir", "stagedAppDir", "approvedRelease", "commitSha", "artifactSha256", "version", "packageMode", "metadataVerificationMode", "logFilePath")) {
+            $sv = $stageMeta.PSObject.Properties[$sf].Value
+            if ($null -eq $sv -or (-not ($sv -is [string])) -or [string]::IsNullOrWhiteSpace([string]$sv)) {
+                throw "STAGING_RESULT_CONTRACT_INVALID: Standalone fallback string field '$sf' must be non-empty (STAGING_CONTRACT_MISSING_FIELD)."
+            }
+        }
+        $fbMode = ([string]$stageMeta.packageMode).Trim()
+        if ($fbMode -cnotin @("SOURCE_BUILD", "VERIFIED_PREBUILT", "VERIFIED_SELF_CONTAINED") -or ($fbMode -cne [string]$pkgClassification.Mode)) {
+            throw "STAGING_RESULT_CONTRACT_INVALID: Standalone fallback packageMode '$fbMode' invalid or mismatched expected '$($pkgClassification.Mode)'."
+        }
+        $fbMetaMode = ([string]$stageMeta.metadataVerificationMode).Trim()
+        if ($fbMetaMode -cnotin @("MODERN_AUTHORITATIVE", "LEGACY_COMPATIBILITY_AUTHORIZED")) {
+            throw "STAGING_RESULT_CONTRACT_INVALID: Standalone fallback unknown metadataVerificationMode '$fbMetaMode' (STAGING_CONTRACT_PROVENANCE_FAILED)."
+        }
+        $fbPrebuilt = [bool]$stageMeta.prebuiltVerified
+        $fbSelf = [bool]$stageMeta.selfContained
+        if (($fbMode -eq "SOURCE_BUILD" -and ($fbPrebuilt -or $fbSelf)) -or ($fbMode -eq "VERIFIED_PREBUILT" -and ((-not $fbPrebuilt) -or $fbSelf)) -or ($fbMode -eq "VERIFIED_SELF_CONTAINED" -and ((-not $fbPrebuilt) -or (-not $fbSelf)))) {
+            throw "STAGING_RESULT_CONTRACT_INVALID: Contradictory packageMode='$fbMode', prebuiltVerified=$fbPrebuilt, selfContained=$fbSelf (STAGING_CONTRACT_CONTRADICTION)."
+        }
+        $fbCommit = ([string]$stageMeta.commitSha).Trim().ToLowerInvariant()
+        $fbArtSha = ([string]$stageMeta.artifactSha256).Trim().ToLowerInvariant()
+        if ($fbCommit -cne $TargetCommit -or $fbArtSha -cne $actualZipSha) {
+            throw "STAGING_RESULT_CONTRACT_INVALID: Commit/artifact SHA mismatch (STAGING_CONTRACT_STALE_MISMATCH)."
+        }
+        $fbRelDir = [string]$stageMeta.stagedReleaseDir
+        $fbAppDir = [string]$stageMeta.stagedAppDir
+        if ((-not (Test-Path -LiteralPath $fbRelDir -PathType Container)) -or (-not (Test-Path -LiteralPath $fbAppDir -PathType Container))) {
+            throw "STAGING_RESULT_CONTRACT_INVALID: stagedReleaseDir or stagedAppDir does not exist (STAGING_CONTRACT_STALE_MISMATCH)."
+        }
+        $fbCanonRel = [System.IO.Path]::GetFullPath($fbRelDir).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+        $fbCanonApp = [System.IO.Path]::GetFullPath($fbAppDir)
+        if (-not $fbCanonApp.StartsWith($fbCanonRel, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "STAGING_RESULT_CONTRACT_INVALID: stagedAppDir escapes stagedReleaseDir (STAGING_CONTRACT_INTEGRITY_FAILED)."
         }
     }
 

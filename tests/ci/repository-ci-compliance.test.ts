@@ -4572,6 +4572,97 @@ jobs:
       '.github/workflows/ci.yml must AST-validate and execute Test_Staging_Contract_And_Live_CI.ps1'
     );
   });
+
+  await t.test('41. Master Hotfix V1.0.12: enforces live service lifecycle preconditions, WinSW/Node process & SCM isolation helpers, hardened LIVE-13 invariants, and fail-closed fallbacks', () => {
+    const readPs = (rel: string): string => {
+      const full = path.resolve(repoRoot, rel);
+      const raw = fs.readFileSync(full);
+      assert.equal(
+        raw.length >= 3 && raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf,
+        false,
+        `${rel} must be UTF-8 without BOM`
+      );
+      for (let i = 0; i < raw.length; i++) {
+        assert.ok(raw[i] <= 0x7f, `${rel} contains non-ASCII byte 0x${raw[i].toString(16)} at offset ${i}`);
+      }
+      const text = raw.toString('utf8');
+      if (['scripts/Test_Live_Lifecycle_CI.ps1', 'scripts/migration/Deploy_Sam_Att.ps1', 'scripts/Upgrade_Production_Safe.ps1', 'scripts/Test_Staging_Contract_And_Live_CI.ps1'].includes(rel)) {
+        assert.equal(text.includes('::new('), false, `${rel} must use New-Object instead of ::new(`);
+      }
+      return text;
+    };
+
+    const bootstrapSrc = readPs('scripts/BootstrapRuntime.ps1');
+    const stageBuildSrc = readPs('scripts/Stage_Build_Sam_Att.ps1');
+    const liveCiSrc = readPs('scripts/Test_Live_Lifecycle_CI.ps1');
+    const deploySrc = readPs('scripts/migration/Deploy_Sam_Att.ps1');
+    const upgSafeSrc = readPs('scripts/Upgrade_Production_Safe.ps1');
+    const contractCiSrc = readPs('scripts/Test_Staging_Contract_And_Live_CI.ps1');
+    const ciYaml = fs.readFileSync(path.resolve(repoRoot, '.github/workflows/ci.yml'), 'utf8');
+
+    // Stage_Build_Sam_Att.ps1 must contain zero Windows service control calls
+    assert.equal(/\b(Stop-Service|Start-Service|Restart-Service|sc\.exe)\b/i.test(stageBuildSrc), false, 'Stage_Build_Sam_Att.ps1 must contain zero service control commands');
+
+    // Shared service isolation contract helpers in BootstrapRuntime.ps1
+    for (const helperMarker of [
+      'function Get-SamAttScmServiceTransitions',
+      'function Get-SamAttLiveServiceSnapshot',
+      'function Wait-SamAttLiveServiceReady',
+      'function Assert-SamAttLiveServiceUnchanged',
+      'WinSWProcessCreationUtc',
+      'NodeChildIdentities',
+      'SERVICE_SCM_TRANSITION_DETECTED',
+      'LatestScmRecordId',
+    ]) {
+      assert.ok(bootstrapSrc.includes(helperMarker), `BootstrapRuntime.ps1 missing V1.0.12 service isolation helper: ${helperMarker}`);
+    }
+
+    // LIVE-12 preconditions, timeline checkpoints, Process/SCM isolation, and hardened LIVE-13 checks
+    for (const liveMarker of [
+      'function Write-LiveServiceStateCheckpoint',
+      'After-Explicit-Stop-Before-LIVE-09',
+      'LIVE-12-Precondition-Ready',
+      'Wait-SamAttLiveServiceReady',
+      'LIVE12_PRECONDITION_SERVICE_UNHEALTHY',
+      'LIVE12_DRYRUN_SERVICE_ISOLATION_VIOLATION',
+      'LIVE12_PATHB_SERVICE_ISOLATION_VIOLATION',
+      'LIVE-13-Stopped-For-DB-007-Setup',
+      '$caseB3Obj.migrationSummary.initialSchemaVersion -eq "007"',
+      'verifiedTablesCount',
+      'verifiedIndexesCount',
+      'department_shift_submissions',
+      'databaseRollback',
+      '$caseAObj.migrationSummary.initialSchemaVersion -eq "008"',
+    ]) {
+      assert.ok(liveCiSrc.includes(liveMarker), `Test_Live_Lifecycle_CI.ps1 missing V1.0.12 precondition/isolation/LIVE-13 marker: ${liveMarker}`);
+    }
+
+    // Staging fallback hardening in Deploy_Sam_Att.ps1 and Upgrade_Production_Safe.ps1
+    assert.ok(deploySrc.includes('"Assert-SamAttStagingResultContract"') && deploySrc.includes('UNSUPPORTED_BOOTSTRAP_RUNTIME'), 'Deploy_Sam_Att.ps1 must register & fail closed when Assert-SamAttStagingResultContract is missing');
+    assert.ok(upgSafeSrc.includes('UNSUPPORTED_BOOTSTRAP_RUNTIME') && upgSafeSrc.includes('Standalone fallback missing mandatory staging result field'), 'Upgrade_Production_Safe.ps1 must fail closed without reduced fallback');
+
+    // 8-case Service State Isolation Matrix (Cases A..H) + live active WinSW isolation subset + 3x CI execution
+    for (const matrixMarker of [
+      'SVC-ISO-CASE-A',
+      'SVC-ISO-CASE-B-RejectImplicitStart',
+      'SVC-ISO-CASE-C-DetectPidReuse',
+      'SVC-ISO-CASE-D-DetectNodeChildSwap',
+      'SVC-ISO-CASE-E-DetectConfigDrift',
+      'SVC-ISO-CASE-F-DetectAppManifestDrift',
+      'SVC-ISO-CASE-G-DetectServiceRestart',
+      'SVC-ISO-CASE-H-RejectUnhealthyPrecondition',
+      'LIVE-SVC-ISO-CASE-A-Iter',
+      'LIVE-SVC-ISO-CASE-B-RemainStopped',
+      'LIVE-SVC-ISO-CASE-D',
+      'LIVE-SVC-ISO-CASE-G-DeliberateRestartDetected',
+      'LIVE-SVC-ISO-CASE-H1-MissingServicePrecondition',
+      'LIVE-SVC-ISO-CASE-H2-StoppedServicePrecondition',
+    ]) {
+      assert.ok(contractCiSrc.includes(matrixMarker), `Test_Staging_Contract_And_Live_CI.ps1 missing V1.0.12 matrix marker: ${matrixMarker}`);
+    }
+
+    assert.ok(ciYaml.includes('-Iterations 3 -RunLiveLifecycleSubset'), '.github/workflows/ci.yml must execute targeted live subset across 3 iterations');
+  });
 });
 
 

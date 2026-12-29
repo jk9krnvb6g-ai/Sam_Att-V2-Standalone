@@ -1930,7 +1930,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $selfContainedZip = Join-Path $env:SAM_ATT_GHA_RUNNER_TEMP "sam_att_ci_release_bundle\sam-att-v2-standalone-samdev-v1.4-windows-selfcontained.zip"
-          & .\scripts\Test_Staging_Contract_And_Live_CI.ps1 -WorkspaceRoot $PWD.Path -RunnerTempDir $env:SAM_ATT_GHA_RUNNER_TEMP -SelfContainedZipPath $selfContainedZip -RunLiveLifecycleSubset
+          & .\scripts\Test_Staging_Contract_And_Live_CI.ps1 -WorkspaceRoot $PWD.Path -RunnerTempDir $env:SAM_ATT_GHA_RUNNER_TEMP -SelfContainedZipPath $selfContainedZip -Iterations 3 -RunLiveLifecycleSubset
           if ($LASTEXITCODE -ne 0) {
             throw "Test_Staging_Contract_And_Live_CI.ps1 live subset failed with exit code $LASTEXITCODE"
           }
