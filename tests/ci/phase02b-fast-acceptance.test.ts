@@ -1,0 +1,426 @@
+/**
+ * ============================================================================
+ * Phase 02B & Master CI V2.0 Fast-Feedback Acceptance Suite (< 5s execution)
+ * File: tests/ci/phase02b-fast-acceptance.test.ts
+ * ============================================================================
+ * Validates:
+ * 1. ScannerTimeCli parity & fail-fast contract across workflows & scripts.
+ * 2. All 7 Fail-Closed Forward Ancestry scenarios + Case G reproduction
+ *    (explicit invalid proof MUST fail even when GitHub Compare is available).
+ * 3. Master CI V2.0 Collect-All failure collection, dependency BLOCKED
+ *    propagation, consolidated reports, cache invalidation & strict gate.
+ */
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { pathToFileURL } from 'node:url';
+import {
+  createBoundForwardAncestryProof,
+  verifyForwardUpdateAncestryFailClosed,
+} from '../../backend/src/modules/deployment/releaseSelection.ts';
+import {
+  buildConsolidatedSummary,
+  CI_V2_CATALOG,
+  evaluateQualityGate,
+  runParallelCollectAll,
+  type CiTestResultRecord,
+} from './ci-v2-runner.ts';
+
+const REPO_ROOT = process.cwd();
+
+test('Phase 02B + CI V2.0 Fast-Feedback Suite (Scanner Parity, 7 Ancestry Scenarios + Case G, Collect-All & Quality Gate)', async (t) => {
+  const suiteStart = Date.now();
+  const timings: Record<string, number> = {};
+
+  await t.test('1. Scanner Build Parity, Byte-Exact Manifest & Fail-Fast Preflight Contract', () => {
+    const t0 = Date.now();
+    const expectedSyncSha = '40b7d07642d907328b3c02e054599f7a13a6b58a85df9e2b8fb3ea48a0181db2';
+    const syncExePath = path.join(REPO_ROOT, 'ScannerReader', 'ScannerSyncCli.exe');
+    assert.equal(fs.existsSync(syncExePath), true, 'Missing ScannerReader/ScannerSyncCli.exe');
+    const actualSyncSha = crypto.createHash('sha256').update(fs.readFileSync(syncExePath)).digest('hex');
+    assert.equal(actualSyncSha, expectedSyncSha, 'ScannerSyncCli.exe SHA-256 must remain untouched');
+
+    const manifestPath = path.join(REPO_ROOT, 'ScannerReader', 'ScannerTimeCli.manifest.json');
+    const rawManBytes = fs.readFileSync(manifestPath);
+    assert.equal(rawManBytes[0] === 0xef && rawManBytes[1] === 0xbb && rawManBytes[2] === 0xbf, false, 'Zero UTF-8 BOM in ScannerTimeCli.manifest.json');
+    assert.equal(rawManBytes.includes(13), false, 'Zero CR (0x0D) in ScannerTimeCli.manifest.json');
+    const manifest = JSON.parse(rawManBytes.toString('utf8'));
+    for (const [fileName, meta] of Object.entries(manifest.runtimeArtifacts as Record<string, { sha256: string; sizeBytes: number }>)) {
+      const fPath = path.join(REPO_ROOT, 'ScannerReader', fileName);
+      assert.equal(fs.existsSync(fPath), true, `Missing ScannerReader/${fileName}`);
+      const buf = fs.readFileSync(fPath);
+      assert.equal(buf.length, meta.sizeBytes, `Size mismatch on ScannerReader/${fileName}`);
+      assert.equal(crypto.createHash('sha256').update(buf).digest('hex'), meta.sha256.toLowerCase(), `SHA-256 mismatch on ScannerReader/${fileName}`);
+    }
+
+    // Workflow & preflight consolidation
+    const ciYaml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
+    const targetedYaml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'targeted-live-acceptance.yml'), 'utf8');
+    const collectAllYaml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'ci-v2-collect-all.yml'), 'utf8');
+    const pkgScript = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'Build_SamDev_V14_Package_CI.ps1'), 'utf8');
+    const liveSubsetScript = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'Test_Staging_Contract_And_Live_CI.ps1'), 'utf8');
+    const bootstrapPs1 = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'BootstrapRuntime.ps1'), 'utf8');
+
+    for (const wf of [ciYaml, targetedYaml, collectAllYaml]) {
+      assert.ok(wf.includes('actions/setup-dotnet@v4'), 'Workflow must setup .NET SDK');
+      assert.ok(wf.includes("dotnet-version: '10.0.404'"), 'Workflow must pin .NET 10.0.404');
+      assert.ok(wf.includes('Build_And_Verify_ScannerTimeCli_CI.ps1'), 'Workflow must invoke shared Build_And_Verify_ScannerTimeCli_CI.ps1');
+    }
+    assert.ok(bootstrapPs1.includes('[string]$ExpectedCommitSha = ""') && bootstrapPs1.includes('[switch]$RequireAuthoritativeRole'));
+    assert.ok(pkgScript.includes('SCANNER_MANIFEST_MISMATCH') && pkgScript.includes('-RequireAuthoritativeRole'));
+    assert.ok(liveSubsetScript.includes('SCANNER_MANIFEST_MISMATCH') && liveSubsetScript.includes('-RequireAuthoritativeRole'));
+    timings.scannerParityMs = Date.now() - t0;
+  });
+
+  await t.test('2. Forward Ancestry All 7 Scenarios + Actual Negative Case G CLI Reproduction', async () => {
+    const t0 = Date.now();
+    const tmpDir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'sam_att_p02b_anc_'));
+    const secret = 'phase02b_fast_acceptance_secret_0123456789abcdef';
+    const repoSlug = 'jk9krnvb6g-ai/Sam_Att-V2-Standalone';
+    const installedSha = '1'.repeat(40);
+    const targetSha = '2'.repeat(40);
+    const olderSha = '3'.repeat(40);
+    const divergedSha = '4'.repeat(40);
+
+    try {
+      const appDir = path.join(tmpDir, 'App');
+      fs.mkdirSync(appDir, { recursive: true });
+      fs.writeFileSync(path.join(appDir, 'package.json'), '{"name":"sam-att"}', 'utf8');
+      fs.writeFileSync(path.join(appDir, 'release-manifest.json'), JSON.stringify({ version: '2.1.37', commitSha: installedSha }), 'utf8');
+
+      const validProof = createBoundForwardAncestryProof({
+        repository: repoSlug,
+        installedCommitSha: installedSha,
+        targetCommitSha: targetSha,
+        method: 'GIT_MERGE_BASE',
+        secret,
+      });
+
+      // (a) Valid bound proof -> PASS
+      const resA = await verifyForwardUpdateAncestryFailClosed({
+        appDir,
+        allowedRepository: repoSlug,
+        targetCommitSha: targetSha,
+        passedProof: validProof,
+        secret,
+        allowGitHubCompare: false,
+      });
+      assert.equal(resA.ok, true);
+      assert.equal(resA.method, 'BOUND_PROOF');
+
+      // (b) Tampered bound proof -> FAIL
+      const resB = await verifyForwardUpdateAncestryFailClosed({
+        appDir,
+        allowedRepository: repoSlug,
+        targetCommitSha: targetSha,
+        passedProof: { ...validProof, hmacSignature: 'f'.repeat(64) },
+        secret,
+        allowGitHubCompare: false,
+      });
+      assert.equal(resB.ok, false);
+      assert.equal(resB.errorCode, 'INVALID_ANCESTRY_PROOF');
+
+      // (c) Missing proof + offline -> FAIL ORDERING_UNPROVABLE
+      const resC = await verifyForwardUpdateAncestryFailClosed({
+        appDir,
+        allowedRepository: repoSlug,
+        targetCommitSha: targetSha,
+        secret,
+        allowGitHubCompare: false,
+      });
+      assert.equal(resC.ok, false);
+      assert.equal(resC.errorCode, 'ORDERING_UNPROVABLE');
+
+      // (d) Valid trusted online comparison (GITHUB_COMPARE) without explicit proof -> PASS
+      const resD = await verifyForwardUpdateAncestryFailClosed({
+        appDir,
+        allowedRepository: repoSlug,
+        targetCommitSha: targetSha,
+        secret,
+        allowGitHubCompare: true,
+        customProver: async () => ({
+          relation: 'FORWARD_DESCENDANT',
+          method: 'GITHUB_COMPARE',
+          reasonCode: null,
+          detailThai: 'mocked trusted compare',
+        }),
+      });
+      assert.equal(resD.ok, true);
+      assert.equal(resD.method, 'GITHUB_COMPARE');
+
+      // (e) Offline ordering unprovable -> FAIL ORDERING_UNPROVABLE
+      const resE = await verifyForwardUpdateAncestryFailClosed({
+        appDir,
+        allowedRepository: repoSlug,
+        targetCommitSha: targetSha,
+        secret,
+        allowGitHubCompare: false,
+        customProver: async () => ({
+          relation: 'ORDERING_UNPROVABLE',
+          method: 'NONE',
+          reasonCode: 'ORDERING_UNPROVABLE',
+          detailThai: 'offline',
+        }),
+      });
+      assert.equal(resE.ok, false);
+      assert.equal(resE.errorCode, 'ORDERING_UNPROVABLE');
+
+      // (f) Authentic non-descendant git history (ANCESTOR_OLDER / DIVERGED / IDENTICAL)
+      const resF1 = await verifyForwardUpdateAncestryFailClosed({
+        appDir,
+        allowedRepository: repoSlug,
+        targetCommitSha: olderSha,
+        secret,
+        allowGitHubCompare: false,
+        customProver: async () => ({
+          relation: 'ANCESTOR_OLDER',
+          method: 'GIT_MERGE_BASE',
+          reasonCode: 'DOWNGRADE_NOT_ALLOWED',
+          detailThai: 'older',
+        }),
+      });
+      assert.equal(resF1.ok, false);
+      assert.equal(resF1.errorCode, 'DOWNGRADE_NOT_ALLOWED');
+
+      const resF2 = await verifyForwardUpdateAncestryFailClosed({
+        appDir,
+        allowedRepository: repoSlug,
+        targetCommitSha: divergedSha,
+        secret,
+        allowGitHubCompare: false,
+        customProver: async () => ({
+          relation: 'DIVERGED',
+          method: 'GIT_MERGE_BASE',
+          reasonCode: 'HISTORY_DIVERGED',
+          detailThai: 'diverged',
+        }),
+      });
+      assert.equal(resF2.ok, false);
+      assert.equal(resF2.errorCode, 'HISTORY_DIVERGED');
+
+      // Fake .git directory so local git cross-check runs even when a forged/old validProof is passed
+      const fakeGitDir = path.join(tmpDir, 'fake_repo');
+      fs.mkdirSync(path.join(fakeGitDir, '.git'), { recursive: true });
+      const resF3 = await verifyForwardUpdateAncestryFailClosed({
+        appDir,
+        gitRepoDir: fakeGitDir,
+        allowedRepository: repoSlug,
+        targetCommitSha: olderSha,
+        passedProof: createBoundForwardAncestryProof({
+          repository: repoSlug,
+          installedCommitSha: installedSha,
+          targetCommitSha: olderSha,
+          method: 'GITHUB_COMPARE',
+          secret,
+        }),
+        secret,
+        customProver: async () => ({
+          relation: 'ANCESTOR_OLDER',
+          method: 'GIT_MERGE_BASE',
+          reasonCode: 'DOWNGRADE_NOT_ALLOWED',
+          detailThai: 'authentic non-descendant history overrides proof',
+        }),
+      });
+      assert.equal(resF3.ok, false);
+      assert.equal(resF3.errorCode, 'DOWNGRADE_NOT_ALLOWED');
+
+      // (g) NEGATIVE CASE G REPRODUCTION:
+      // Invalid / tampered / null explicit proof MUST FAIL CLOSED with INVALID_ANCESTRY_PROOF
+      // EVEN WHEN allowGitHubCompare=true AND GitHub Compare prover would return FORWARD_DESCENDANT!
+      let githubCompareInvoked = false;
+      const resG = await verifyForwardUpdateAncestryFailClosed({
+        appDir,
+        allowedRepository: repoSlug,
+        targetCommitSha: targetSha,
+        passedProof: { schemaVersion: 1, relation: 'FORWARD_DESCENDANT', hmacSha256: '0'.repeat(64) },
+        explicitProofSupplied: true,
+        secret,
+        allowGitHubCompare: true,
+        customProver: async () => {
+          githubCompareInvoked = true;
+          return {
+            relation: 'FORWARD_DESCENDANT',
+            method: 'GITHUB_COMPARE',
+            reasonCode: null,
+            detailThai: 'must NEVER bypass invalid explicit proof!',
+          };
+        },
+      });
+      assert.equal(resG.ok, false, 'Negative Case G: Invalid explicit proof must fail closed even with GITHUB_COMPARE enabled');
+      assert.equal(resG.errorCode, 'INVALID_ANCESTRY_PROOF');
+      assert.equal(githubCompareInvoked, false, 'Online GITHUB_COMPARE must never execute to rescue an explicit invalid proof');
+
+      // Also verify `null` JSON explicit proof with explicitProofSupplied=true fails closed
+      const resGNull = await verifyForwardUpdateAncestryFailClosed({
+        appDir,
+        allowedRepository: repoSlug,
+        targetCommitSha: targetSha,
+        passedProof: null,
+        explicitProofSupplied: true,
+        secret,
+        allowGitHubCompare: true,
+        customProver: async () => ({
+          relation: 'FORWARD_DESCENDANT',
+          method: 'GITHUB_COMPARE',
+          reasonCode: null,
+          detailThai: 'must NEVER bypass null explicit proof!',
+        }),
+      });
+      assert.equal(resGNull.ok, false);
+      assert.equal(resGNull.errorCode, 'INVALID_ANCESTRY_PROOF');
+
+      // Actual CLI (`cli-stage.ts verify-ancestry`) Case G reproduction without --no-github-compare
+      const badProofPath = path.join(tmpDir, 'caseG_badproof.json');
+      fs.writeFileSync(badProofPath, '{"schemaVersion":1,"relation":"FORWARD_DESCENDANT","hmacSha256":"0000000000000000000000000000000000000000000000000000000000000000"}', 'utf8');
+      const envPath = path.join(tmpDir, '.env');
+      fs.writeFileSync(envPath, `JWT_SECRET=${secret}\n`, 'utf8');
+      const policyPath = path.join(tmpDir, 'approved-releases.json');
+      fs.writeFileSync(
+        policyPath,
+        JSON.stringify({
+          schemaVersion: 1,
+          autoUpdate: false,
+          allowedRepository: repoSlug,
+          allowedBranch: 'main',
+          approvedReleases: [],
+        }),
+        'utf8'
+      );
+      const tsxLoaderUrl = pathToFileURL(path.resolve(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'loader.mjs')).href;
+      const cliStagePath = path.resolve(REPO_ROOT, 'backend', 'src', 'modules', 'deployment', 'cli-stage.ts');
+      const cliRes = spawnSync(
+        process.execPath,
+        [
+          '--import',
+          tsxLoaderUrl,
+          cliStagePath,
+          'verify-ancestry',
+          '--app-dir',
+          appDir,
+          '--target-commit',
+          targetSha,
+          '--proof-file',
+          badProofPath,
+          '--env-file',
+          envPath,
+          '--policy',
+          policyPath,
+        ],
+        { cwd: REPO_ROOT, encoding: 'utf8' }
+      );
+      assert.notEqual(cliRes.status, 0, 'cli-stage.ts verify-ancestry MUST exit non-zero on Case G bad proof even without --no-github-compare');
+      assert.match(`${cliRes.stdout}\n${cliRes.stderr}`, /INVALID_ANCESTRY_PROOF/);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+    timings.ancestryAndCaseGMs = Date.now() - t0;
+  });
+
+  await t.test('3. Master CI V2.0 Collect-All Engine, Dependency BLOCKED Propagation, Focused Retest & Quality Gate', async () => {
+    const t0 = Date.now();
+    const tmpOut = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'sam_att_p02b_civ2_'));
+    const prevDrill = process.env.SAM_ATT_CI_V2_DIAGNOSTIC_DRILL;
+    process.env.SAM_ATT_CI_V2_DIAGNOSTIC_DRILL = 'true';
+
+    try {
+      // Run fast subset WITH two intentional independent injected failures:
+      // Inject fail on BUILD-01 (upstream of BUILD-02 -> PKG-01 -> STG-01) and SCN-01
+      const { summary, exitCode } = await runParallelCollectAll({
+        repoRoot: REPO_ROOT,
+        outDir: tmpOut,
+        mode: 'diagnostic-collect-all',
+        commitSha: 'a'.repeat(40),
+        artifactSha256: 'b'.repeat(64),
+        selectedGroups: ['ts-lint-frontend-build', 'powershell-compatibility', 'scanner-integrity', 'package-integrity'],
+        injectFailures: ['BUILD-01', 'SCN-01'],
+        dependencyAware: true,
+      });
+
+      assert.equal(exitCode, 1, 'Mandatory quality gate MUST fail when injected failures & blocked tests exist');
+      assert.equal(summary.qualityGate.passed, false);
+      assert.equal(summary.releasePublicationAllowed, false);
+
+      // Verify both injected independent failures were collected (did NOT stop at first!)
+      const byId = new Map(summary.results.map((r) => [r.testId, r]));
+      assert.equal(byId.get('BUILD-01')?.status, 'FAIL');
+      assert.equal(byId.get('SCN-01')?.status, 'FAIL');
+
+      // Verify unrelated independent test PS51-01 continued and PASSED!
+      assert.equal(byId.get('PS51-01')?.status, 'PASS');
+
+      // Verify unsafe downstream dependents BUILD-02 and PKG-01 were marked BLOCKED!
+      assert.equal(byId.get('BUILD-02')?.status, 'BLOCKED');
+      assert.equal(byId.get('PKG-01')?.status, 'BLOCKED');
+
+      // Verify all 5 consolidated report files exist on disk
+      for (const fName of ['ci-summary.json', 'ci-summary.md', 'failed-tests.json', 'blocked-tests.json', 'test-duration-report.json']) {
+        assert.equal(fs.existsSync(path.join(tmpOut, fName)), true, `Missing consolidated report file: ${fName}`);
+      }
+
+      // Verify cache invalidation on commit/artifact change in Focused Retest Mode
+      const retestOutDiffCommit = path.join(tmpOut, 'retest_new_commit');
+      const { summary: invalidatedSummary } = await runParallelCollectAll({
+        repoRoot: REPO_ROOT,
+        outDir: retestOutDiffCommit,
+        mode: 'focused-retest',
+        commitSha: 'c'.repeat(40),
+        artifactSha256: 'b'.repeat(64),
+        previousSummaryPath: path.join(tmpOut, 'ci-summary.json'),
+        failedIds: ['SCN-01'],
+        dependencyAware: true,
+      });
+      assert.equal(invalidatedSummary.invalidatedPreviousResults, true, 'New commit SHA must invalidate previous PASS cache');
+      assert.equal(invalidatedSummary.releasePublicationAllowed, false, 'Focused retest mode must NEVER allow release publication');
+
+      // Verify Final Quality Gate rejects FAIL, BLOCKED, SKIPPED, NOT_VERIFIED, and Missing mandatory tests
+      const makeRec = (id: string, status: CiTestResultRecord['status']): CiTestResultRecord => ({
+        testId: id,
+        testName: id,
+        testGroup: 'app-business-logic',
+        status,
+        mandatory: true,
+        durationMs: 10,
+        commitSha: 'a'.repeat(40),
+        artifactSha256: 'b'.repeat(64),
+        dependencyIds: [],
+        errorCode: status === 'PASS' ? null : `${status}_CODE`,
+        errorMessage: status === 'PASS' ? null : status,
+        expectedResult: 'PASS',
+        actualResult: status,
+        diagnosticLogPath: null,
+        sourceLocation: 'test',
+        reproductionCommand: 'test',
+        sharedRootCauseGroup: null,
+      });
+      const mandatoryIds = CI_V2_CATALOG.filter((c) => c.mandatory).map((c) => c.testId);
+      assert.equal(evaluateQualityGate(mandatoryIds.map((id) => makeRec(id, 'PASS')), mandatoryIds).passed, true);
+      assert.equal(evaluateQualityGate(mandatoryIds.map((id, idx) => makeRec(id, idx === 0 ? 'NOT_VERIFIED' : 'PASS')), mandatoryIds).passed, false);
+      assert.equal(evaluateQualityGate(mandatoryIds.map((id, idx) => makeRec(id, idx === 1 ? 'SKIPPED' : 'PASS')), mandatoryIds).passed, false);
+      assert.equal(evaluateQualityGate(mandatoryIds.slice(1).map((id) => makeRec(id, 'PASS')), mandatoryIds).passed, false);
+
+      // Verify consolidate helper output structure
+      const consolidated = buildConsolidatedSummary({
+        mode: 'final-release-acceptance',
+        commitSha: 'a'.repeat(40),
+        artifactSha256: 'b'.repeat(64),
+        buildConfigHash: 'h',
+        totalDurationMs: 100,
+        results: mandatoryIds.map((id, idx) => makeRec(id, idx === 0 ? 'FAIL' : 'PASS')),
+      });
+      assert.equal(consolidated.summary.qualityGate.passed, false);
+      assert.equal(consolidated.failedTests.length, 1);
+    } finally {
+      if (prevDrill === undefined) delete process.env.SAM_ATT_CI_V2_DIAGNOSTIC_DRILL;
+      else process.env.SAM_ATT_CI_V2_DIAGNOSTIC_DRILL = prevDrill;
+      fs.rmSync(tmpOut, { recursive: true, force: true });
+    }
+    timings.ciV2CollectAllDrillMs = Date.now() - t0;
+  });
+
+  timings.totalSuiteMs = Date.now() - suiteStart;
+  process.stdout.write(`[FAST-TIMING] ${JSON.stringify(timings)}\n`);
+});

@@ -106,7 +106,7 @@ foreach ($relScript in $v14Scripts) {
 }
 Write-Host "[PASS] Verified AST and 7-bit ASCII across $($v14Scripts.Count) SAM-DEV V1.4 scripts." -ForegroundColor Green
 
-# 2. Verify ScannerSyncCli.exe SHA-256 unchanged
+# 2. Verify ScannerSyncCli.exe SHA-256 unchanged & fail-fast ScannerTimeCli commit/manifest preflight BEFORE downloading Node/WinSW or npm ci
 $expectedSyncCliHash = "40b7d07642d907328b3c02e054599f7a13a6b58a85df9e2b8fb3ea48a0181db2"
 $syncCliPath = Join-Path $resolvedWorkspace "ScannerReader\ScannerSyncCli.exe"
 if (-not (Test-Path -LiteralPath $syncCliPath -PathType Leaf)) {
@@ -115,6 +115,23 @@ if (-not (Test-Path -LiteralPath $syncCliPath -PathType Leaf)) {
 $actualSyncCliHash = (Get-FileHash -LiteralPath $syncCliPath -Algorithm SHA256).Hash.ToLowerInvariant()
 if ($actualSyncCliHash -ne $expectedSyncCliHash) {
   throw "SCANNER_SYNC_CLI_MODIFIED: Expected $expectedSyncCliHash, got $actualSyncCliHash"
+}
+
+$preflightCommitSha = if (-not [string]::IsNullOrWhiteSpace($CommitSha)) {
+  $CommitSha.Trim().ToLowerInvariant()
+} elseif (-not [string]::IsNullOrWhiteSpace($env:GITHUB_SHA)) {
+  $env:GITHUB_SHA.Trim().ToLowerInvariant()
+} else {
+  ""
+}
+if ($preflightCommitSha -match '^[a-f0-9]{40}$') {
+  Assert-SamAttScannerTimeCliIntegrity `
+    -RootDir $resolvedWorkspace `
+    -FailureCode "SCANNER_MANIFEST_MISMATCH" `
+    -ReleaseCapability "SCANNER_TIME_CAPABLE" `
+    -ExpectedCommitSha $preflightCommitSha `
+    -RequireAuthoritativeRole
+  Write-Host "[PASS] Early scanner manifest fail-fast preflight verified for commit $preflightCommitSha (CI_AUTHORITATIVE_RELEASE_ARTIFACT)." -ForegroundColor Green
 }
 
 $runtimeConsts = Get-SamAttRuntimeConstants

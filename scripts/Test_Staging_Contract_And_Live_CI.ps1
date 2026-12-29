@@ -26,7 +26,9 @@ param(
     [int]$Iterations = 1,
     [switch]$RunLiveLifecycleSubset,
     [switch]$RunTlsFixtureRegression,
-    [string]$DiagnosticOutputDir = ""
+    [string]$DiagnosticOutputDir = "",
+    [switch]$CollectAllFailures,
+    [string]$ResultOutputDir = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -52,6 +54,104 @@ function Assert-StagingContractCondition {
     )
     if (-not $Condition) {
         throw "STAGING_CONTRACT_CI_FAILED: $Message"
+    }
+}
+
+$script:CollectedCaseResults = New-Object System.Collections.Generic.List[object]
+
+function Invoke-StagingContractCollectedStep {
+    param(
+        [Parameter(Mandatory = $true)][string]$TestId,
+        [Parameter(Mandatory = $true)][string]$TestName,
+        [Parameter(Mandatory = $true)][string]$TestGroup,
+        [string]$ExpectedResult = "PASS",
+        [string[]]$DependencyIds = @(),
+        [string]$CommitSha = "",
+        [string]$ArtifactSha256 = "",
+        [string]$DiagnosticLogPath = "",
+        [bool]$Mandatory = $true,
+        [Parameter(Mandatory = $true)][scriptblock]$Action
+    )
+    $blockedDep = $null
+    foreach ($depId in @($DependencyIds)) {
+        if ([string]::IsNullOrWhiteSpace($depId)) { continue }
+        $depHit = @($script:CollectedCaseResults | Where-Object { $_.testId -eq $depId } | Select-Object -Last 1)
+        if ($depHit.Count -gt 0 -and ($depHit[0].status -eq "FAIL" -or $depHit[0].status -eq "BLOCKED")) {
+            $blockedDep = $depHit[0]
+            break
+        }
+    }
+    if ($null -ne $blockedDep) {
+        $recBlocked = [PSCustomObject]@{
+            testId            = $TestId
+            testName          = $TestName
+            testGroup         = $TestGroup
+            status            = "BLOCKED"
+            mandatory         = $Mandatory
+            durationMs        = 0
+            commitSha         = $CommitSha
+            artifactSha256    = $ArtifactSha256
+            dependencyIds     = @($DependencyIds)
+            errorCode         = "PREREQUISITE_FAILED"
+            errorMessage      = ("Blocked because prerequisite test '{0}' ended with status {1}." -f $blockedDep.testId, $blockedDep.status)
+            expectedResult    = $ExpectedResult
+            actualResult      = ("BLOCKED by {0} ({1})" -f $blockedDep.testId, $blockedDep.errorCode)
+            diagnosticLogPath = if ([string]::IsNullOrWhiteSpace($DiagnosticLogPath)) { $null } else { $DiagnosticLogPath }
+        }
+        [void]$script:CollectedCaseResults.Add($recBlocked)
+        Write-Host ("[BLOCKED] {0} ({1}): {2}" -f $TestId, $TestName, $recBlocked.errorMessage) -ForegroundColor Yellow
+        return
+    }
+
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    try {
+        & $Action
+        $sw.Stop()
+        $recPass = [PSCustomObject]@{
+            testId            = $TestId
+            testName          = $TestName
+            testGroup         = $TestGroup
+            status            = "PASS"
+            mandatory         = $Mandatory
+            durationMs        = [int]$sw.ElapsedMilliseconds
+            commitSha         = $CommitSha
+            artifactSha256    = $ArtifactSha256
+            dependencyIds     = @($DependencyIds)
+            errorCode         = $null
+            errorMessage      = $null
+            expectedResult    = $ExpectedResult
+            actualResult      = $ExpectedResult
+            diagnosticLogPath = if ([string]::IsNullOrWhiteSpace($DiagnosticLogPath)) { $null } else { $DiagnosticLogPath }
+        }
+        [void]$script:CollectedCaseResults.Add($recPass)
+    } catch {
+        $sw.Stop()
+        $msg = $_.Exception.Message
+        $errCode = "STAGING_CASE_FAILED"
+        if ($msg -match '^([A-Z0-9_]{3,}):') {
+            $errCode = $Matches[1]
+        }
+        $recFail = [PSCustomObject]@{
+            testId            = $TestId
+            testName          = $TestName
+            testGroup         = $TestGroup
+            status            = "FAIL"
+            mandatory         = $Mandatory
+            durationMs        = [int]$sw.ElapsedMilliseconds
+            commitSha         = $CommitSha
+            artifactSha256    = $ArtifactSha256
+            dependencyIds     = @($DependencyIds)
+            errorCode         = $errCode
+            errorMessage      = $msg
+            expectedResult    = $ExpectedResult
+            actualResult      = $msg
+            diagnosticLogPath = if ([string]::IsNullOrWhiteSpace($DiagnosticLogPath)) { $null } else { $DiagnosticLogPath }
+        }
+        [void]$script:CollectedCaseResults.Add($recFail)
+        if (-not $CollectAllFailures) {
+            throw
+        }
+        Write-Host ("[FAIL-COLLECTED] {0} ({1}): {2}" -f $TestId, $errCode, $msg) -ForegroundColor Red
     }
 }
 
@@ -603,6 +703,12 @@ if ($RunLiveLifecycleSubset) {
         $zipSha = (Get-FileHash -LiteralPath $resolvedZip -Algorithm SHA256).Hash.ToLowerInvariant()
         $relMan = ([System.IO.File]::ReadAllText((Join-Path $extractDir "release-manifest.json"), $utf8NoBom)) | ConvertFrom-Json
         $commitSha = ([string]$relMan.commitSha).Trim().ToLowerInvariant()
+        Assert-SamAttScannerTimeCliIntegrity `
+            -RootDir $extractDir `
+            -FailureCode "SCANNER_MANIFEST_MISMATCH" `
+            -ReleaseCapability "SCANNER_TIME_CAPABLE" `
+            -ExpectedCommitSha $commitSha `
+            -RequireAuthoritativeRole
         $privNode = Join-Path $extractDir "Runtime\Node\node.exe"
         Assert-StagingContractCondition (Test-Path -LiteralPath $privNode -PathType Leaf) "Targeted LIVE-12: Missing private Runtime\Node\node.exe in '$extractDir'"
         [void](Resolve-SamAttAuthoritativeSandboxRoot -NodeExe $privNode -RequestedTempDir $subsetRoot -RequireRequestedWithinOsTemp -FailureCode "TARGETED_LIVE12_NODE_TEMP_CONTRACT_FAILED")
@@ -896,274 +1002,320 @@ if ($RunLiveLifecycleSubset) {
 
         # Targeted 12-Case Negative Regression Matrix (Cases A..L) leaving active Running WinSW service untouched
         $negSubBefore = Get-SamAttLiveServiceSnapshot -ServiceName $subsetSvcName -ApplicationRoot $samRoot -HttpsPort $subsetHttpsPort -NodeExecutablePath $subsetPrivNode -TempDir $subsetRoot -IncludeHttpsHealthProbe -IncludeScmEvents
+        $script:negACmd = $null
 
         # Negative Case A: Missing / invalid approved release metadata
-        $negACmd = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
-            "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $upgSafeScript,
-            "-SamAttRoot", $samRoot, "-DeploymentsDir", $depDir, "-SourceArchivePath", $resolvedZip,
-            "-ApprovedReleaseId", "rel-unapproved-999", "-ApprovedReleasesPath", $policyPath,
-            "-TargetCommit", $commitSha, "-DryRun", "-Json"
-        ) -WorkingDirectory $extractDir -AllowNonZeroExit -FailureCode "LIVE_NEG_CASEA"
-        $null = Assert-SamAttLiveDryRunResult -ProcessResult $negACmd -ExpectFailure -ExpectedFailurePattern "RELEASE_NOT_APPROVED|approvedReleasePolicy" -DiagnosticOutputPath $(if ($resolvedDiagDir) { Join-Path $resolvedDiagDir "neg_caseA_release.json" } else { "" }) -Context "LIVE-DRYRUN-NEG-CASE-A"
+        Invoke-StagingContractCollectedStep -TestId "LIVE-DRYRUN-NEG-CASE-A" -TestName "Negative Case A: Unapproved Release Metadata Fail-Closed" -TestGroup "negative-acceptance" -ExpectedResult "RELEASE_NOT_APPROVED" -CommitSha $commitSha -ArtifactSha256 $zipSha -DiagnosticLogPath $(if ($resolvedDiagDir) { Join-Path $resolvedDiagDir "neg_caseA_release.json" } else { "" }) -Action {
+            $script:negACmd = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
+                "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $upgSafeScript,
+                "-SamAttRoot", $samRoot, "-DeploymentsDir", $depDir, "-SourceArchivePath", $resolvedZip,
+                "-ApprovedReleaseId", "rel-unapproved-999", "-ApprovedReleasesPath", $policyPath,
+                "-TargetCommit", $commitSha, "-DryRun", "-Json"
+            ) -WorkingDirectory $extractDir -AllowNonZeroExit -FailureCode "LIVE_NEG_CASEA"
+            $null = Assert-SamAttLiveDryRunResult -ProcessResult $script:negACmd -ExpectFailure -ExpectedFailurePattern "RELEASE_NOT_APPROVED|approvedReleasePolicy" -DiagnosticOutputPath $(if ($resolvedDiagDir) { Join-Path $resolvedDiagDir "neg_caseA_release.json" } else { "" }) -Context "LIVE-DRYRUN-NEG-CASE-A"
+        }
 
         # Negative Case B: Invalid provenance sidecar
-        $badProvSubZip = Join-Path $subsetRoot "sub_caseB_badprov.zip"
-        Copy-Item -LiteralPath $resolvedZip -Destination $badProvSubZip -Force
-        [System.IO.File]::WriteAllText("$badProvSubZip.provenance.json", '{"commitSha":"0000000000000000000000000000000000000000","releasePackageSha256":"0000000000000000000000000000000000000000000000000000000000000000"}', $utf8NoBom)
-        $negBArgs = @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $upgSafeScript, "-SamAttRoot", $samRoot, "-DeploymentsDir", $depDir, "-SourceArchivePath", $badProvSubZip, "-ApprovedReleaseId", "rel-targeted-live12", "-ApprovedReleasesPath", $policyPath, "-TargetCommit", $commitSha, "-DryRun", "-Json")
-        if (-not [string]::IsNullOrWhiteSpace($subsetAncestryProofPath)) { $negBArgs += @("-AncestryProofPath", $subsetAncestryProofPath) }
-        $negBCmd = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments $negBArgs -WorkingDirectory $extractDir -AllowNonZeroExit -FailureCode "LIVE_NEG_CASEB"
-        $null = Assert-SamAttLiveDryRunResult -ProcessResult $negBCmd -ExpectFailure -ExpectedFailurePattern "PROVENANCE_|buildProvenance" -DiagnosticOutputPath $(if ($resolvedDiagDir) { Join-Path $resolvedDiagDir "neg_caseB_provenance.json" } else { "" }) -Context "LIVE-DRYRUN-NEG-CASE-B"
+        Invoke-StagingContractCollectedStep -TestId "LIVE-DRYRUN-NEG-CASE-B" -TestName "Negative Case B: Invalid Provenance Sidecar Fail-Closed" -TestGroup "negative-acceptance" -ExpectedResult "PROVENANCE_MISMATCH" -CommitSha $commitSha -ArtifactSha256 $zipSha -DiagnosticLogPath $(if ($resolvedDiagDir) { Join-Path $resolvedDiagDir "neg_caseB_provenance.json" } else { "" }) -Action {
+            $badProvSubZip = Join-Path $subsetRoot "sub_caseB_badprov.zip"
+            Copy-Item -LiteralPath $resolvedZip -Destination $badProvSubZip -Force
+            [System.IO.File]::WriteAllText("$badProvSubZip.provenance.json", '{"commitSha":"0000000000000000000000000000000000000000","releasePackageSha256":"0000000000000000000000000000000000000000000000000000000000000000"}', $utf8NoBom)
+            $negBArgs = @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $upgSafeScript, "-SamAttRoot", $samRoot, "-DeploymentsDir", $depDir, "-SourceArchivePath", $badProvSubZip, "-ApprovedReleaseId", "rel-targeted-live12", "-ApprovedReleasesPath", $policyPath, "-TargetCommit", $commitSha, "-DryRun", "-Json")
+            if (-not [string]::IsNullOrWhiteSpace($subsetAncestryProofPath)) { $negBArgs += @("-AncestryProofPath", $subsetAncestryProofPath) }
+            $negBCmd = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments $negBArgs -WorkingDirectory $extractDir -AllowNonZeroExit -FailureCode "LIVE_NEG_CASEB"
+            $null = Assert-SamAttLiveDryRunResult -ProcessResult $negBCmd -ExpectFailure -ExpectedFailurePattern "PROVENANCE_|buildProvenance" -DiagnosticOutputPath $(if ($resolvedDiagDir) { Join-Path $resolvedDiagDir "neg_caseB_provenance.json" } else { "" }) -Context "LIVE-DRYRUN-NEG-CASE-B"
+        }
 
         # Negative Case C: Artifact SHA-256 mismatch (LIVE-SVC-ISO-CASE-C)
-        $badShaSubZip = Join-Path $subsetRoot "sub_caseC_badsha.zip"
-        Copy-Item -LiteralPath $resolvedZip -Destination $badShaSubZip -Force
-        Add-Content -LiteralPath $badShaSubZip -Value "tamper" -NoNewline
-        $negCArgs = @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $upgSafeScript, "-SamAttRoot", $samRoot, "-DeploymentsDir", $depDir, "-SourceArchivePath", $badShaSubZip, "-ApprovedReleaseId", "rel-targeted-live12", "-ApprovedReleasesPath", $policyPath, "-TargetCommit", $commitSha, "-DryRun", "-Json")
-        if (-not [string]::IsNullOrWhiteSpace($subsetAncestryProofPath)) { $negCArgs += @("-AncestryProofPath", $subsetAncestryProofPath) }
-        $subCaseC = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments $negCArgs -WorkingDirectory $extractDir -AllowNonZeroExit -FailureCode "SUB_CASEC"
-        $null = Assert-SamAttLiveDryRunResult -ProcessResult $subCaseC -ExpectFailure -ExpectedFailurePattern "ARTIFACT_SHA256_MISMATCH|artifactSha256" -DiagnosticOutputPath $(if ($resolvedDiagDir) { Join-Path $resolvedDiagDir "neg_caseC_sha256.json" } else { "" }) -Context "LIVE-SVC-ISO-CASE-C"
+        Invoke-StagingContractCollectedStep -TestId "LIVE-DRYRUN-NEG-CASE-C" -TestName "Negative Case C: Artifact SHA-256 Mismatch Fail-Closed" -TestGroup "negative-acceptance" -ExpectedResult "ARTIFACT_SHA256_MISMATCH" -CommitSha $commitSha -ArtifactSha256 $zipSha -DiagnosticLogPath $(if ($resolvedDiagDir) { Join-Path $resolvedDiagDir "neg_caseC_sha256.json" } else { "" }) -Action {
+            $badShaSubZip = Join-Path $subsetRoot "sub_caseC_badsha.zip"
+            Copy-Item -LiteralPath $resolvedZip -Destination $badShaSubZip -Force
+            Add-Content -LiteralPath $badShaSubZip -Value "tamper" -NoNewline
+            $negCArgs = @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $upgSafeScript, "-SamAttRoot", $samRoot, "-DeploymentsDir", $depDir, "-SourceArchivePath", $badShaSubZip, "-ApprovedReleaseId", "rel-targeted-live12", "-ApprovedReleasesPath", $policyPath, "-TargetCommit", $commitSha, "-DryRun", "-Json")
+            if (-not [string]::IsNullOrWhiteSpace($subsetAncestryProofPath)) { $negCArgs += @("-AncestryProofPath", $subsetAncestryProofPath) }
+            $subCaseC = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments $negCArgs -WorkingDirectory $extractDir -AllowNonZeroExit -FailureCode "SUB_CASEC"
+            $null = Assert-SamAttLiveDryRunResult -ProcessResult $subCaseC -ExpectFailure -ExpectedFailurePattern "ARTIFACT_SHA256_MISMATCH|artifactSha256" -DiagnosticOutputPath $(if ($resolvedDiagDir) { Join-Path $resolvedDiagDir "neg_caseC_sha256.json" } else { "" }) -Context "LIVE-SVC-ISO-CASE-C"
+        }
 
         # Negative Case D: Corrupt internal file-integrity-manifest.json (both DryRun + Stage_Build_Sam_Att fail closed; LIVE-SVC-ISO-CASE-D)
-        $badIntSubZip = Join-Path $subsetRoot "sub_caseD_badmanifest.zip"
-        Copy-Item -LiteralPath $resolvedZip -Destination $badIntSubZip -Force
-        $zBadInt = [System.IO.Compression.ZipFile]::Open($badIntSubZip, [System.IO.Compression.ZipArchiveMode]::Update)
-        try {
-            $manEntry = $zBadInt.GetEntry("file-integrity-manifest.json")
-            if ($null -ne $manEntry) { $manEntry.Delete() }
-            $newManEntry = $zBadInt.CreateEntry("file-integrity-manifest.json")
-            $swBad = New-Object System.IO.StreamWriter($newManEntry.Open(), $utf8NoBom)
-            $swBad.Write('{"schemaVersion":1,"files":{"server.ts":"0000000000000000000000000000000000000000000000000000000000000000"}}')
-            $swBad.Dispose()
-        } finally {
-            $zBadInt.Dispose()
-        }
-        $badIntSha = (Get-FileHash -LiteralPath $badIntSubZip -Algorithm SHA256).Hash.ToLowerInvariant()
-        $badIntPolPath = Join-Path $depDir "approved-releases-caseD.json"
-        $badIntPolObj = [ordered]@{
-            schemaVersion     = 1
-            autoUpdate        = $false
-            allowedRepository = "jk9krnvb6g-ai/Sam_Att-V2-Standalone"
-            allowedBranch     = "main"
-            updatedAt         = (Get-Date).ToUniversalTime().ToString("o")
-            approvedReleases  = @(
-                [ordered]@{
-                    id                = "rel-targeted-caseD"
-                    version           = [string]$relMan.version
-                    releaseTag        = ("v" + [string]$relMan.version)
-                    commitSha         = $commitSha
-                    artifactSha256    = $badIntSha
-                    minSchemaVersion  = "006"
-                    publishedAt       = (Get-Date).ToUniversalTime().ToString("o")
-                    provenance        = "github-actions:targeted-live12-caseD"
-                    rollbackAllowed   = $true
-                    releaseCapability = "SCANNER_TIME_CAPABLE"
-                }
-            )
-        }
-        [System.IO.File]::WriteAllText($badIntPolPath, (($badIntPolObj | ConvertTo-Json -Depth 6) + "`n"), $utf8NoBom)
-        $badIntProvSrc = "$resolvedZip.provenance.json"
-        if (Test-Path -LiteralPath $badIntProvSrc -PathType Leaf) {
-            $provObjD = ([System.IO.File]::ReadAllText($badIntProvSrc, $utf8NoBom)) | ConvertFrom-Json
-            $provObjD.releasePackageSha256 = $badIntSha
-            [System.IO.File]::WriteAllText("$badIntSubZip.provenance.json", (($provObjD | ConvertTo-Json -Depth 6) + "`n"), $utf8NoBom)
-        }
-        $negDArgs = @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $upgSafeScript, "-SamAttRoot", $samRoot, "-DeploymentsDir", $depDir, "-SourceArchivePath", $badIntSubZip, "-ApprovedReleaseId", "rel-targeted-caseD", "-ApprovedReleasesPath", $badIntPolPath, "-TargetCommit", $commitSha, "-DryRun", "-Json")
-        if (-not [string]::IsNullOrWhiteSpace($subsetAncestryProofPath)) { $negDArgs += @("-AncestryProofPath", $subsetAncestryProofPath) }
-        $dryCaseD = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments $negDArgs -WorkingDirectory $extractDir -AllowNonZeroExit -FailureCode "DRY_CASED"
-        $null = Assert-SamAttLiveDryRunResult -ProcessResult $dryCaseD -ExpectFailure -ExpectedFailurePattern "INVALID_INTEGRITY_MANIFEST|PREBUILT_INTEGRITY_HASH_MISMATCH|fileIntegrityManifest" -DiagnosticOutputPath $(if ($resolvedDiagDir) { Join-Path $resolvedDiagDir "neg_caseD_integrity.json" } else { "" }) -Context "LIVE-DRYRUN-NEG-CASE-D"
+        Invoke-StagingContractCollectedStep -TestId "LIVE-DRYRUN-NEG-CASE-D" -TestName "Negative Case D: Corrupt File Integrity Manifest Fail-Closed" -TestGroup "package-integrity" -ExpectedResult "INVALID_INTEGRITY_MANIFEST" -CommitSha $commitSha -ArtifactSha256 $zipSha -DiagnosticLogPath $(if ($resolvedDiagDir) { Join-Path $resolvedDiagDir "neg_caseD_integrity.json" } else { "" }) -Action {
+            $badIntSubZip = Join-Path $subsetRoot "sub_caseD_badmanifest.zip"
+            Copy-Item -LiteralPath $resolvedZip -Destination $badIntSubZip -Force
+            $zBadInt = [System.IO.Compression.ZipFile]::Open($badIntSubZip, [System.IO.Compression.ZipArchiveMode]::Update)
+            try {
+                $manEntry = $zBadInt.GetEntry("file-integrity-manifest.json")
+                if ($null -ne $manEntry) { $manEntry.Delete() }
+                $newManEntry = $zBadInt.CreateEntry("file-integrity-manifest.json")
+                $swBad = New-Object System.IO.StreamWriter($newManEntry.Open(), $utf8NoBom)
+                $swBad.Write('{"schemaVersion":1,"files":{"server.ts":"0000000000000000000000000000000000000000000000000000000000000000"}}')
+                $swBad.Dispose()
+            } finally {
+                $zBadInt.Dispose()
+            }
+            $badIntSha = (Get-FileHash -LiteralPath $badIntSubZip -Algorithm SHA256).Hash.ToLowerInvariant()
+            $badIntPolPath = Join-Path $depDir "approved-releases-caseD.json"
+            $badIntPolObj = [ordered]@{
+                schemaVersion     = 1
+                autoUpdate        = $false
+                allowedRepository = "jk9krnvb6g-ai/Sam_Att-V2-Standalone"
+                allowedBranch     = "main"
+                updatedAt         = (Get-Date).ToUniversalTime().ToString("o")
+                approvedReleases  = @(
+                    [ordered]@{
+                        id                = "rel-targeted-caseD"
+                        version           = [string]$relMan.version
+                        releaseTag        = ("v" + [string]$relMan.version)
+                        commitSha         = $commitSha
+                        artifactSha256    = $badIntSha
+                        minSchemaVersion  = "006"
+                        publishedAt       = (Get-Date).ToUniversalTime().ToString("o")
+                        provenance        = "github-actions:targeted-live12-caseD"
+                        rollbackAllowed   = $true
+                        releaseCapability = "SCANNER_TIME_CAPABLE"
+                    }
+                )
+            }
+            [System.IO.File]::WriteAllText($badIntPolPath, (($badIntPolObj | ConvertTo-Json -Depth 6) + "`n"), $utf8NoBom)
+            $badIntProvSrc = "$resolvedZip.provenance.json"
+            if (Test-Path -LiteralPath $badIntProvSrc -PathType Leaf) {
+                $provObjD = ([System.IO.File]::ReadAllText($badIntProvSrc, $utf8NoBom)) | ConvertFrom-Json
+                $provObjD.releasePackageSha256 = $badIntSha
+                [System.IO.File]::WriteAllText("$badIntSubZip.provenance.json", (($provObjD | ConvertTo-Json -Depth 6) + "`n"), $utf8NoBom)
+            }
+            $negDArgs = @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $upgSafeScript, "-SamAttRoot", $samRoot, "-DeploymentsDir", $depDir, "-SourceArchivePath", $badIntSubZip, "-ApprovedReleaseId", "rel-targeted-caseD", "-ApprovedReleasesPath", $badIntPolPath, "-TargetCommit", $commitSha, "-DryRun", "-Json")
+            if (-not [string]::IsNullOrWhiteSpace($subsetAncestryProofPath)) { $negDArgs += @("-AncestryProofPath", $subsetAncestryProofPath) }
+            $dryCaseD = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments $negDArgs -WorkingDirectory $extractDir -AllowNonZeroExit -FailureCode "DRY_CASED"
+            $null = Assert-SamAttLiveDryRunResult -ProcessResult $dryCaseD -ExpectFailure -ExpectedFailurePattern "INVALID_INTEGRITY_MANIFEST|PREBUILT_INTEGRITY_HASH_MISMATCH|fileIntegrityManifest" -DiagnosticOutputPath $(if ($resolvedDiagDir) { Join-Path $resolvedDiagDir "neg_caseD_integrity.json" } else { "" }) -Context "LIVE-DRYRUN-NEG-CASE-D"
 
-        $subCaseDStageArgs = @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $stageScript, "-SamAttRoot", $samRoot, "-DeploymentsDir", $depDir, "-ApprovedReleasesPath", $badIntPolPath, "-ApprovedReleaseId", "rel-targeted-caseD", "-TargetCommit", $commitSha, "-SourceArchivePath", $badIntSubZip, "-NodeExecutablePath", $privNode, "-LogFilePath", (Join-Path $subsetRoot "sub_caseD.log"), "-ResultJsonPath", (Join-Path $subsetRoot "sub_caseD.json"))
-        if (-not [string]::IsNullOrWhiteSpace($subsetAncestryProofPath)) { $subCaseDStageArgs += @("-AncestryProofPath", $subsetAncestryProofPath) }
-        $subCaseD = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments $subCaseDStageArgs -WorkingDirectory $extractDir -AllowNonZeroExit -FailureCode "SUB_CASED"
-        Assert-StagingContractCondition ($subCaseD.ExitCode -ne 0) "LIVE-SVC-ISO-CASE-D: Corrupted file-integrity-manifest.json must fail closed"
+            $subCaseDStageArgs = @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $stageScript, "-SamAttRoot", $samRoot, "-DeploymentsDir", $depDir, "-ApprovedReleasesPath", $badIntPolPath, "-ApprovedReleaseId", "rel-targeted-caseD", "-TargetCommit", $commitSha, "-SourceArchivePath", $badIntSubZip, "-NodeExecutablePath", $privNode, "-LogFilePath", (Join-Path $subsetRoot "sub_caseD.log"), "-ResultJsonPath", (Join-Path $subsetRoot "sub_caseD.json"))
+            if (-not [string]::IsNullOrWhiteSpace($subsetAncestryProofPath)) { $subCaseDStageArgs += @("-AncestryProofPath", $subsetAncestryProofPath) }
+            $subCaseD = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments $subCaseDStageArgs -WorkingDirectory $extractDir -AllowNonZeroExit -FailureCode "SUB_CASED"
+            Assert-StagingContractCondition ($subCaseD.ExitCode -ne 0) "LIVE-SVC-ISO-CASE-D: Corrupted file-integrity-manifest.json must fail closed"
+        }
 
         # Negative Case E: Isolated SQLite DB at schema 007 without -ApproveSchemaMigration -> MIGRATION_APPROVAL_REQUIRED
-        $caseERoot = Join-Path $subsetRoot "neg_caseE_root"
-        $caseEDepDir = Join-Path $caseERoot "Update"
-        $caseEBackDir = Join-Path $caseERoot "Backups"
-        $caseEMig007Dir = Join-Path $subsetRoot "neg_caseE_mig007"
-        New-Item -ItemType Directory -Path (Join-Path $caseERoot "App"), (Join-Path $caseERoot "Config"), (Join-Path $caseERoot "Certs"), (Join-Path $caseERoot "Data"), $caseEDepDir, $caseEBackDir, $caseEMig007Dir -Force | Out-Null
-        Copy-Item -LiteralPath $subsetPaths.TlsCertPath -Destination (Join-Path $caseERoot "Certs\server.crt") -Force
-        Copy-Item -LiteralPath $subsetPaths.TlsKeyPath -Destination (Join-Path $caseERoot "Certs\server.key") -Force
-        $caseESqlite = (Join-Path $caseERoot "Data\caseE_007.sqlite").Replace('\', '/')
-        $caseEEnvPath = Join-Path $caseERoot "Config\.env"
-        $caseEEnvBody = @(
-            "NODE_ENV=test",
-            "PORT=14129",
-            "SAM_ATT_HTTPS_PORT=14129",
-            "HOST=127.0.0.1",
-            "SAM_ATT_DATA_MODE=REAL",
-            "SAM_ATT_DB_ENGINE=sqlite_sandbox",
-            ("SAM_ATT_SQLITE_PATH=" + $caseESqlite),
-            "SAM_ATT_DB_NAME=samchuk_attendance_v2",
-            ("SAM_ATT_DB_PASSWORD=" + $subsetDbPassword),
-            ("JWT_SECRET=" + $subsetJwtSecret),
-            ("SCANNER_INGEST_SHARED_TOKEN=" + $subsetScannerToken),
-            ("TLS_CERT_PATH=" + (Join-Path $caseERoot "Certs\server.crt")),
-            ("TLS_KEY_PATH=" + (Join-Path $caseERoot "Certs\server.key")),
-            ("SAM_ATT_ROOT=" + $caseERoot),
-            "SAM_ATT_UNIFIED_ROOT=true"
-        ) -join "`r`n"
-        [System.IO.File]::WriteAllText($caseEEnvPath, ($caseEEnvBody + "`r`n"), $utf8NoBom)
-        $mig007SqlFiles = @(Get-ChildItem -LiteralPath (Join-Path $extractDir "database\migrations") -File | Where-Object { $_.Extension -ieq ".sql" -and (-not $_.Name.StartsWith("008_")) } | Sort-Object Name)
-        foreach ($mfE in $mig007SqlFiles) { Copy-Item -LiteralPath $mfE.FullName -Destination (Join-Path $caseEMig007Dir $mfE.Name) -Force }
-        $mig007Csv = (@($mig007SqlFiles | ForEach-Object { $_.Name })) -join ","
-        $seedEProc = Invoke-SamAttNativeCommand -Executable $subsetPrivNode -Arguments @("--import", $subsetTsxUri, $cliMigrateScript, ("--migrations-dir=" + $caseEMig007Dir), ("--approved-migrations=" + $mig007Csv), "--no-seed", "--json") -WorkingDirectory $extractDir -IsolateSamAttEnvironment -EnvironmentOverrides @{ SAM_ATT_ENV_PATH = $caseEEnvPath } -FailureCode "CASEE_SEED_007" -AllowNonZeroExit
-        Assert-StagingContractCondition ($seedEProc.ExitCode -eq 0) "LIVE-DRYRUN-NEG-CASE-E setup: Failed to seed isolated schema 007 SQLite DB"
-        $negEProc = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
-            "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $upgSafeScript,
-            "-SamAttRoot", $caseERoot, "-DeploymentsDir", $caseEDepDir, "-BackupRootDir", $caseEBackDir,
-            "-SourceArchivePath", $resolvedZip, "-ApprovedReleaseId", "rel-targeted-live12",
-            "-ApprovedReleasesPath", $policyPath, "-TargetCommit", $commitSha, "-DryRun", "-Json"
-        ) -WorkingDirectory $extractDir -AllowNonZeroExit -FailureCode "LIVE_NEG_CASEE"
-        $null = Assert-SamAttLiveDryRunResult -ProcessResult $negEProc -ExpectFailure -ExpectedFailurePattern "MIGRATION_APPROVAL_REQUIRED|migrationInventoryAndPreflight" -DiagnosticOutputPath $(if ($resolvedDiagDir) { Join-Path $resolvedDiagDir "neg_caseE_schema007.json" } else { "" }) -Context "LIVE-DRYRUN-NEG-CASE-E"
+        Invoke-StagingContractCollectedStep -TestId "LIVE-DRYRUN-NEG-CASE-E" -TestName "Negative Case E: Unapproved Pending Schema Migration Fail-Closed" -TestGroup "sqlite-migrations" -ExpectedResult "MIGRATION_APPROVAL_REQUIRED" -CommitSha $commitSha -ArtifactSha256 $zipSha -DiagnosticLogPath $(if ($resolvedDiagDir) { Join-Path $resolvedDiagDir "neg_caseE_schema007.json" } else { "" }) -Action {
+            $caseERoot = Join-Path $subsetRoot "neg_caseE_root"
+            $caseEDepDir = Join-Path $caseERoot "Update"
+            $caseEBackDir = Join-Path $caseERoot "Backups"
+            $caseEMig007Dir = Join-Path $subsetRoot "neg_caseE_mig007"
+            New-Item -ItemType Directory -Path (Join-Path $caseERoot "App"), (Join-Path $caseERoot "Config"), (Join-Path $caseERoot "Certs"), (Join-Path $caseERoot "Data"), $caseEDepDir, $caseEBackDir, $caseEMig007Dir -Force | Out-Null
+            Copy-Item -LiteralPath $subsetPaths.TlsCertPath -Destination (Join-Path $caseERoot "Certs\server.crt") -Force
+            Copy-Item -LiteralPath $subsetPaths.TlsKeyPath -Destination (Join-Path $caseERoot "Certs\server.key") -Force
+            $caseESqlite = (Join-Path $caseERoot "Data\caseE_007.sqlite").Replace('\', '/')
+            $caseEEnvPath = Join-Path $caseERoot "Config\.env"
+            $caseEEnvBody = @(
+                "NODE_ENV=test",
+                "PORT=14129",
+                "SAM_ATT_HTTPS_PORT=14129",
+                "HOST=127.0.0.1",
+                "SAM_ATT_DATA_MODE=REAL",
+                "SAM_ATT_DB_ENGINE=sqlite_sandbox",
+                ("SAM_ATT_SQLITE_PATH=" + $caseESqlite),
+                "SAM_ATT_DB_NAME=samchuk_attendance_v2",
+                ("SAM_ATT_DB_PASSWORD=" + $subsetDbPassword),
+                ("JWT_SECRET=" + $subsetJwtSecret),
+                ("SCANNER_INGEST_SHARED_TOKEN=" + $subsetScannerToken),
+                ("TLS_CERT_PATH=" + (Join-Path $caseERoot "Certs\server.crt")),
+                ("TLS_KEY_PATH=" + (Join-Path $caseERoot "Certs\server.key")),
+                ("SAM_ATT_ROOT=" + $caseERoot),
+                "SAM_ATT_UNIFIED_ROOT=true"
+            ) -join "`r`n"
+            [System.IO.File]::WriteAllText($caseEEnvPath, ($caseEEnvBody + "`r`n"), $utf8NoBom)
+            $mig007SqlFiles = @(Get-ChildItem -LiteralPath (Join-Path $extractDir "database\migrations") -File | Where-Object { $_.Extension -ieq ".sql" -and (-not $_.Name.StartsWith("008_")) } | Sort-Object Name)
+            foreach ($mfE in $mig007SqlFiles) { Copy-Item -LiteralPath $mfE.FullName -Destination (Join-Path $caseEMig007Dir $mfE.Name) -Force }
+            $mig007Csv = (@($mig007SqlFiles | ForEach-Object { $_.Name })) -join ","
+            $seedEProc = Invoke-SamAttNativeCommand -Executable $subsetPrivNode -Arguments @("--import", $subsetTsxUri, $cliMigrateScript, ("--migrations-dir=" + $caseEMig007Dir), ("--approved-migrations=" + $mig007Csv), "--no-seed", "--json") -WorkingDirectory $extractDir -IsolateSamAttEnvironment -EnvironmentOverrides @{ SAM_ATT_ENV_PATH = $caseEEnvPath } -FailureCode "CASEE_SEED_007" -AllowNonZeroExit
+            Assert-StagingContractCondition ($seedEProc.ExitCode -eq 0) "LIVE-DRYRUN-NEG-CASE-E setup: Failed to seed isolated schema 007 SQLite DB"
+            $negEProc = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
+                "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $upgSafeScript,
+                "-SamAttRoot", $caseERoot, "-DeploymentsDir", $caseEDepDir, "-BackupRootDir", $caseEBackDir,
+                "-SourceArchivePath", $resolvedZip, "-ApprovedReleaseId", "rel-targeted-live12",
+                "-ApprovedReleasesPath", $policyPath, "-TargetCommit", $commitSha, "-DryRun", "-Json"
+            ) -WorkingDirectory $extractDir -AllowNonZeroExit -FailureCode "LIVE_NEG_CASEE"
+            $null = Assert-SamAttLiveDryRunResult -ProcessResult $negEProc -ExpectFailure -ExpectedFailurePattern "MIGRATION_APPROVAL_REQUIRED|migrationInventoryAndPreflight" -DiagnosticOutputPath $(if ($resolvedDiagDir) { Join-Path $resolvedDiagDir "neg_caseE_schema007.json" } else { "" }) -Context "LIVE-DRYRUN-NEG-CASE-E"
+        }
 
         # Negative Case F: Invalid .env configuration (NODE_ENV=production + sqlite_sandbox forbidden fallback)
-        $caseFRoot = Join-Path $subsetRoot "neg_caseF_root"
-        New-Item -ItemType Directory -Path (Join-Path $caseFRoot "App"), (Join-Path $caseFRoot "Config"), (Join-Path $caseFRoot "Certs"), (Join-Path $caseFRoot "Data"), (Join-Path $caseFRoot "Update"), (Join-Path $caseFRoot "Backups") -Force | Out-Null
-        Copy-Item -LiteralPath $subsetPaths.TlsCertPath -Destination (Join-Path $caseFRoot "Certs\server.crt") -Force
-        Copy-Item -LiteralPath $subsetPaths.TlsKeyPath -Destination (Join-Path $caseFRoot "Certs\server.key") -Force
-        $caseFSqlite = (Join-Path $caseFRoot "Data\caseF.sqlite")
-        Copy-Item -LiteralPath $sqlitePath -Destination $caseFSqlite -Force
-        $caseFEnvBody = @(
-            "NODE_ENV=production",
-            "HTTPS_PORT=14130",
-            "SAM_ATT_DB_ENGINE=sqlite_sandbox",
-            "SAM_ATT_DATA_MODE=DEMO",
-            ("SAM_ATT_SQLITE_PATH=" + $caseFSqlite.Replace('\', '/')),
-            ("SAM_ATT_DB_PASSWORD=" + $subsetDbPassword),
-            ("JWT_SECRET=" + $subsetJwtSecret)
-        ) -join "`r`n"
-        [System.IO.File]::WriteAllText((Join-Path $caseFRoot "Config\.env"), ($caseFEnvBody + "`r`n"), $utf8NoBom)
-        $negFProc = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
-            "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $upgSafeScript,
-            "-SamAttRoot", $caseFRoot, "-DeploymentsDir", (Join-Path $caseFRoot "Update"), "-BackupRootDir", (Join-Path $caseFRoot "Backups"),
-            "-SourceArchivePath", $resolvedZip, "-ApprovedReleaseId", "rel-targeted-live12",
-            "-ApprovedReleasesPath", $policyPath, "-TargetCommit", $commitSha, "-DryRun", "-Json"
-        ) -WorkingDirectory $extractDir -AllowNonZeroExit -FailureCode "LIVE_NEG_CASEF"
-        $null = Assert-SamAttLiveDryRunResult -ProcessResult $negFProc -ExpectFailure -ExpectedFailurePattern "REAL_MODE_SQLITE_FALLBACK_FORBIDDEN|DB_MIGRATION_INSPECTION_FAILED|migrationInventoryAndPreflight" -DiagnosticOutputPath $(if ($resolvedDiagDir) { Join-Path $resolvedDiagDir "neg_caseF_env.json" } else { "" }) -Context "LIVE-DRYRUN-NEG-CASE-F"
-
-        # Negative Case G: Invalid ancestry proof (installed manifest + tampered proof -> fail closed)
-        $caseGRoot = Join-Path $subsetRoot "neg_caseG_root"
-        New-Item -ItemType Directory -Path (Join-Path $caseGRoot "App"), (Join-Path $caseGRoot "Config"), (Join-Path $caseGRoot "Certs"), (Join-Path $caseGRoot "Data"), (Join-Path $caseGRoot "Update"), (Join-Path $caseGRoot "Backups") -Force | Out-Null
-        Copy-Item -LiteralPath $subsetPaths.TlsCertPath -Destination (Join-Path $caseGRoot "Certs\server.crt") -Force
-        Copy-Item -LiteralPath $subsetPaths.TlsKeyPath -Destination (Join-Path $caseGRoot "Certs\server.key") -Force
-        Copy-Item -LiteralPath $sqlitePath -Destination (Join-Path $caseGRoot "Data\caseG.sqlite") -Force
-        $caseGEnvBody = $envBody.Replace($sqlitePath, (Join-Path $caseGRoot "Data\caseG.sqlite").Replace('\', '/')).Replace($subsetPaths.ApplicationRoot, $caseGRoot)
-        [System.IO.File]::WriteAllText((Join-Path $caseGRoot "Config\.env"), ($caseGEnvBody + "`r`n"), $utf8NoBom)
-        $caseGBaseCommit = if (-not [string]::IsNullOrWhiteSpace($subsetBaselinePrevCommit)) { $subsetBaselinePrevCommit } else { ("2" * 40) }
-        $caseGManObj = [ordered]@{
-            serviceName = "Sam_Att V2 Standalone"; version = "2.1.37"; releaseId = "rel-caseg"; commitSha = $caseGBaseCommit; buildTimestamp = (Get-Date).ToUniversalTime().ToString("o"); provenance = "ci-caseg"; autoUpdate = $false
+        Invoke-StagingContractCollectedStep -TestId "LIVE-DRYRUN-NEG-CASE-F" -TestName "Negative Case F: Production SQLite Fallback Forbidden Fail-Closed" -TestGroup "security-approved-release" -ExpectedResult "REAL_MODE_SQLITE_FALLBACK_FORBIDDEN" -CommitSha $commitSha -ArtifactSha256 $zipSha -DiagnosticLogPath $(if ($resolvedDiagDir) { Join-Path $resolvedDiagDir "neg_caseF_env.json" } else { "" }) -Action {
+            $caseFRoot = Join-Path $subsetRoot "neg_caseF_root"
+            New-Item -ItemType Directory -Path (Join-Path $caseFRoot "App"), (Join-Path $caseFRoot "Config"), (Join-Path $caseFRoot "Certs"), (Join-Path $caseFRoot "Data"), (Join-Path $caseFRoot "Update"), (Join-Path $caseFRoot "Backups") -Force | Out-Null
+            Copy-Item -LiteralPath $subsetPaths.TlsCertPath -Destination (Join-Path $caseFRoot "Certs\server.crt") -Force
+            Copy-Item -LiteralPath $subsetPaths.TlsKeyPath -Destination (Join-Path $caseFRoot "Certs\server.key") -Force
+            $caseFSqlite = (Join-Path $caseFRoot "Data\caseF.sqlite")
+            Copy-Item -LiteralPath $sqlitePath -Destination $caseFSqlite -Force
+            $caseFEnvBody = @(
+                "NODE_ENV=production",
+                "HTTPS_PORT=14130",
+                "SAM_ATT_DB_ENGINE=sqlite_sandbox",
+                "SAM_ATT_DATA_MODE=DEMO",
+                ("SAM_ATT_SQLITE_PATH=" + $caseFSqlite.Replace('\', '/')),
+                ("SAM_ATT_DB_PASSWORD=" + $subsetDbPassword),
+                ("JWT_SECRET=" + $subsetJwtSecret)
+            ) -join "`r`n"
+            [System.IO.File]::WriteAllText((Join-Path $caseFRoot "Config\.env"), ($caseFEnvBody + "`r`n"), $utf8NoBom)
+            $negFProc = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
+                "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $upgSafeScript,
+                "-SamAttRoot", $caseFRoot, "-DeploymentsDir", (Join-Path $caseFRoot "Update"), "-BackupRootDir", (Join-Path $caseFRoot "Backups"),
+                "-SourceArchivePath", $resolvedZip, "-ApprovedReleaseId", "rel-targeted-live12",
+                "-ApprovedReleasesPath", $policyPath, "-TargetCommit", $commitSha, "-DryRun", "-Json"
+            ) -WorkingDirectory $extractDir -AllowNonZeroExit -FailureCode "LIVE_NEG_CASEF"
+            $null = Assert-SamAttLiveDryRunResult -ProcessResult $negFProc -ExpectFailure -ExpectedFailurePattern "REAL_MODE_SQLITE_FALLBACK_FORBIDDEN|DB_MIGRATION_INSPECTION_FAILED|migrationInventoryAndPreflight" -DiagnosticOutputPath $(if ($resolvedDiagDir) { Join-Path $resolvedDiagDir "neg_caseF_env.json" } else { "" }) -Context "LIVE-DRYRUN-NEG-CASE-F"
         }
-        [System.IO.File]::WriteAllText((Join-Path $caseGRoot "App\release-manifest.json"), (($caseGManObj | ConvertTo-Json -Depth 4) + "`n"), $utf8NoBom)
-        $caseGBadProof = Join-Path $subsetRoot "neg_caseG_badproof.json"
-        [System.IO.File]::WriteAllText($caseGBadProof, '{"schemaVersion":1,"relation":"FORWARD_DESCENDANT","hmacSha256":"0000000000000000000000000000000000000000000000000000000000000000"}', $utf8NoBom)
-        $negGProc = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
-            "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $upgSafeScript,
-            "-SamAttRoot", $caseGRoot, "-DeploymentsDir", (Join-Path $caseGRoot "Update"), "-BackupRootDir", (Join-Path $caseGRoot "Backups"),
-            "-SourceArchivePath", $resolvedZip, "-ApprovedReleaseId", "rel-targeted-live12",
-            "-ApprovedReleasesPath", $policyPath, "-TargetCommit", $commitSha,
-            "-AncestryProofPath", $caseGBadProof, "-DryRun", "-Json"
-        ) -WorkingDirectory $extractDir -AllowNonZeroExit -FailureCode "LIVE_NEG_CASEG"
-        $null = Assert-SamAttLiveDryRunResult -ProcessResult $negGProc -ExpectFailure -ExpectedFailurePattern "INVALID_ANCESTRY_PROOF|ORDERING_UNPROVABLE|releaseIdAndCommitSha" -DiagnosticOutputPath $(if ($resolvedDiagDir) { Join-Path $resolvedDiagDir "neg_caseG_ancestry.json" } else { "" }) -Context "LIVE-DRYRUN-NEG-CASE-G"
+
+        # Negative Case G: Invalid ancestry proof (installed manifest + tampered proof -> fail closed even if GitHub Compare online)
+        Invoke-StagingContractCollectedStep -TestId "LIVE-DRYRUN-NEG-CASE-G" -TestName "Negative Case G: Tampered Explicit Ancestry Proof Fail-Closed" -TestGroup "git-ancestry-provenance" -ExpectedResult "INVALID_ANCESTRY_PROOF" -CommitSha $commitSha -ArtifactSha256 $zipSha -DiagnosticLogPath $(if ($resolvedDiagDir) { Join-Path $resolvedDiagDir "neg_caseG_ancestry.json" } else { "" }) -Action {
+            $caseGRoot = Join-Path $subsetRoot "neg_caseG_root"
+            New-Item -ItemType Directory -Path (Join-Path $caseGRoot "App"), (Join-Path $caseGRoot "Config"), (Join-Path $caseGRoot "Certs"), (Join-Path $caseGRoot "Data"), (Join-Path $caseGRoot "Update"), (Join-Path $caseGRoot "Backups") -Force | Out-Null
+            Copy-Item -LiteralPath $subsetPaths.TlsCertPath -Destination (Join-Path $caseGRoot "Certs\server.crt") -Force
+            Copy-Item -LiteralPath $subsetPaths.TlsKeyPath -Destination (Join-Path $caseGRoot "Certs\server.key") -Force
+            Copy-Item -LiteralPath $sqlitePath -Destination (Join-Path $caseGRoot "Data\caseG.sqlite") -Force
+            $caseGEnvBody = $envBody.Replace($sqlitePath, (Join-Path $caseGRoot "Data\caseG.sqlite").Replace('\', '/')).Replace($subsetPaths.ApplicationRoot, $caseGRoot)
+            [System.IO.File]::WriteAllText((Join-Path $caseGRoot "Config\.env"), ($caseGEnvBody + "`r`n"), $utf8NoBom)
+            $caseGBaseCommit = if (-not [string]::IsNullOrWhiteSpace($subsetBaselinePrevCommit)) { $subsetBaselinePrevCommit } else { ("2" * 40) }
+            $caseGManObj = [ordered]@{
+                serviceName = "Sam_Att V2 Standalone"; version = "2.1.37"; releaseId = "rel-caseg"; commitSha = $caseGBaseCommit; buildTimestamp = (Get-Date).ToUniversalTime().ToString("o"); provenance = "ci-caseg"; autoUpdate = $false
+            }
+            [System.IO.File]::WriteAllText((Join-Path $caseGRoot "App\release-manifest.json"), (($caseGManObj | ConvertTo-Json -Depth 4) + "`n"), $utf8NoBom)
+            $caseGBadProof = Join-Path $subsetRoot "neg_caseG_badproof.json"
+            [System.IO.File]::WriteAllText($caseGBadProof, '{"schemaVersion":1,"relation":"FORWARD_DESCENDANT","hmacSha256":"0000000000000000000000000000000000000000000000000000000000000000"}', $utf8NoBom)
+            $negGProc = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
+                "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $upgSafeScript,
+                "-SamAttRoot", $caseGRoot, "-DeploymentsDir", (Join-Path $caseGRoot "Update"), "-BackupRootDir", (Join-Path $caseGRoot "Backups"),
+                "-SourceArchivePath", $resolvedZip, "-ApprovedReleaseId", "rel-targeted-live12",
+                "-ApprovedReleasesPath", $policyPath, "-TargetCommit", $commitSha,
+                "-AncestryProofPath", $caseGBadProof, "-DryRun", "-Json"
+            ) -WorkingDirectory $extractDir -AllowNonZeroExit -FailureCode "LIVE_NEG_CASEG"
+            $null = Assert-SamAttLiveDryRunResult -ProcessResult $negGProc -ExpectFailure -ExpectedFailurePattern "INVALID_ANCESTRY_PROOF|ORDERING_UNPROVABLE|releaseIdAndCommitSha" -DiagnosticOutputPath $(if ($resolvedDiagDir) { Join-Path $resolvedDiagDir "neg_caseG_ancestry.json" } else { "" }) -Context "LIVE-DRYRUN-NEG-CASE-G"
+        }
 
         # Negative Case H: Missing private runtime inside self-contained archive (Runtime\Node\node.exe removed, integrity manifest updated so check 10 fires cleanly)
-        $caseHExtract = Join-Path $subsetRoot "neg_caseH_pkg"
-        [System.IO.Compression.ZipFile]::ExtractToDirectory($resolvedZip, $caseHExtract)
-        Remove-Item -LiteralPath (Join-Path $caseHExtract "Runtime\Node\node.exe") -Force
-        $caseHManPath = Join-Path $caseHExtract "file-integrity-manifest.json"
-        if (Test-Path -LiteralPath $caseHManPath -PathType Leaf) {
-            $manObjH = ([System.IO.File]::ReadAllText($caseHManPath, $utf8NoBom)) | ConvertFrom-Json
-            $filesH = [ordered]@{}
-            foreach ($propH in $manObjH.files.PSObject.Properties) {
-                if ($propH.Name -ne "Runtime/Node/node.exe") {
-                    $filesH[$propH.Name] = [string]$propH.Value
+        Invoke-StagingContractCollectedStep -TestId "LIVE-DRYRUN-NEG-CASE-H" -TestName "Negative Case H: Missing Private Runtime Fail-Closed" -TestGroup "package-integrity" -ExpectedResult "PRIVATE_RUNTIME_MISSING" -CommitSha $commitSha -ArtifactSha256 $zipSha -DiagnosticLogPath $(if ($resolvedDiagDir) { Join-Path $resolvedDiagDir "neg_caseH_runtime.json" } else { "" }) -Action {
+            $caseHExtract = Join-Path $subsetRoot "neg_caseH_pkg"
+            [System.IO.Compression.ZipFile]::ExtractToDirectory($resolvedZip, $caseHExtract)
+            Remove-Item -LiteralPath (Join-Path $caseHExtract "Runtime\Node\node.exe") -Force
+            $caseHManPath = Join-Path $caseHExtract "file-integrity-manifest.json"
+            if (Test-Path -LiteralPath $caseHManPath -PathType Leaf) {
+                $manObjH = ([System.IO.File]::ReadAllText($caseHManPath, $utf8NoBom)) | ConvertFrom-Json
+                $filesH = [ordered]@{}
+                foreach ($propH in $manObjH.files.PSObject.Properties) {
+                    if ($propH.Name -ne "Runtime/Node/node.exe") {
+                        $filesH[$propH.Name] = [string]$propH.Value
+                    }
                 }
+                $newManH = [ordered]@{
+                    schemaVersion = [int]$manObjH.schemaVersion
+                    algorithm     = [string]$manObjH.algorithm
+                    generatedAt   = [string]$manObjH.generatedAt
+                    fileCount     = $filesH.Count
+                    files         = $filesH
+                }
+                [System.IO.File]::WriteAllText($caseHManPath, (($newManH | ConvertTo-Json -Depth 6) + "`n"), $utf8NoBom)
             }
-            $newManH = [ordered]@{
-                schemaVersion = [int]$manObjH.schemaVersion
-                algorithm     = [string]$manObjH.algorithm
-                generatedAt   = [string]$manObjH.generatedAt
-                fileCount     = $filesH.Count
-                files         = $filesH
+            $caseHZip = Join-Path $subsetRoot "sub_caseH_missingruntime.zip"
+            [System.IO.Compression.ZipFile]::CreateFromDirectory($caseHExtract, $caseHZip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+            $caseHSha = (Get-FileHash -LiteralPath $caseHZip -Algorithm SHA256).Hash.ToLowerInvariant()
+            $caseHPolPath = Join-Path $depDir "approved-releases-caseH.json"
+            $caseHPolObj = [ordered]@{
+                schemaVersion     = 1; autoUpdate = $false; allowedRepository = "jk9krnvb6g-ai/Sam_Att-V2-Standalone"; allowedBranch = "main"; updatedAt = (Get-Date).ToUniversalTime().ToString("o")
+                approvedReleases  = @([ordered]@{ id = "rel-targeted-caseH"; version = [string]$relMan.version; releaseTag = ("v" + [string]$relMan.version); commitSha = $commitSha; artifactSha256 = $caseHSha; minSchemaVersion = "006"; publishedAt = (Get-Date).ToUniversalTime().ToString("o"); provenance = "github-actions:targeted-live12-caseH"; rollbackAllowed = $true; releaseCapability = "SCANNER_TIME_CAPABLE" })
             }
-            [System.IO.File]::WriteAllText($caseHManPath, (($newManH | ConvertTo-Json -Depth 6) + "`n"), $utf8NoBom)
+            [System.IO.File]::WriteAllText($caseHPolPath, (($caseHPolObj | ConvertTo-Json -Depth 6) + "`n"), $utf8NoBom)
+            if (Test-Path -LiteralPath "$resolvedZip.provenance.json" -PathType Leaf) {
+                $provObjH = ([System.IO.File]::ReadAllText("$resolvedZip.provenance.json", $utf8NoBom)) | ConvertFrom-Json
+                $provObjH.releasePackageSha256 = $caseHSha
+                [System.IO.File]::WriteAllText("$caseHZip.provenance.json", (($provObjH | ConvertTo-Json -Depth 6) + "`n"), $utf8NoBom)
+            }
+            $negHArgs = @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $upgSafeScript, "-SamAttRoot", $samRoot, "-DeploymentsDir", $depDir, "-SourceArchivePath", $caseHZip, "-ApprovedReleaseId", "rel-targeted-caseH", "-ApprovedReleasesPath", $caseHPolPath, "-TargetCommit", $commitSha, "-DryRun", "-Json")
+            if (-not [string]::IsNullOrWhiteSpace($subsetAncestryProofPath)) { $negHArgs += @("-AncestryProofPath", $subsetAncestryProofPath) }
+            $negHProc = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments $negHArgs -WorkingDirectory $extractDir -AllowNonZeroExit -FailureCode "LIVE_NEG_CASEH"
+            $null = Assert-SamAttLiveDryRunResult -ProcessResult $negHProc -ExpectFailure -ExpectedFailurePattern "PRIVATE_RUNTIME_MISSING|privateRuntimeAndWinSW" -DiagnosticOutputPath $(if ($resolvedDiagDir) { Join-Path $resolvedDiagDir "neg_caseH_runtime.json" } else { "" }) -Context "LIVE-DRYRUN-NEG-CASE-H"
         }
-        $caseHZip = Join-Path $subsetRoot "sub_caseH_missingruntime.zip"
-        [System.IO.Compression.ZipFile]::CreateFromDirectory($caseHExtract, $caseHZip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
-        $caseHSha = (Get-FileHash -LiteralPath $caseHZip -Algorithm SHA256).Hash.ToLowerInvariant()
-        $caseHPolPath = Join-Path $depDir "approved-releases-caseH.json"
-        $caseHPolObj = [ordered]@{
-            schemaVersion     = 1; autoUpdate = $false; allowedRepository = "jk9krnvb6g-ai/Sam_Att-V2-Standalone"; allowedBranch = "main"; updatedAt = (Get-Date).ToUniversalTime().ToString("o")
-            approvedReleases  = @([ordered]@{ id = "rel-targeted-caseH"; version = [string]$relMan.version; releaseTag = ("v" + [string]$relMan.version); commitSha = $commitSha; artifactSha256 = $caseHSha; minSchemaVersion = "006"; publishedAt = (Get-Date).ToUniversalTime().ToString("o"); provenance = "github-actions:targeted-live12-caseH"; rollbackAllowed = $true; releaseCapability = "SCANNER_TIME_CAPABLE" })
-        }
-        [System.IO.File]::WriteAllText($caseHPolPath, (($caseHPolObj | ConvertTo-Json -Depth 6) + "`n"), $utf8NoBom)
-        if (Test-Path -LiteralPath "$resolvedZip.provenance.json" -PathType Leaf) {
-            $provObjH = ([System.IO.File]::ReadAllText("$resolvedZip.provenance.json", $utf8NoBom)) | ConvertFrom-Json
-            $provObjH.releasePackageSha256 = $caseHSha
-            [System.IO.File]::WriteAllText("$caseHZip.provenance.json", (($provObjH | ConvertTo-Json -Depth 6) + "`n"), $utf8NoBom)
-        }
-        $negHArgs = @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $upgSafeScript, "-SamAttRoot", $samRoot, "-DeploymentsDir", $depDir, "-SourceArchivePath", $caseHZip, "-ApprovedReleaseId", "rel-targeted-caseH", "-ApprovedReleasesPath", $caseHPolPath, "-TargetCommit", $commitSha, "-DryRun", "-Json")
-        if (-not [string]::IsNullOrWhiteSpace($subsetAncestryProofPath)) { $negHArgs += @("-AncestryProofPath", $subsetAncestryProofPath) }
-        $negHProc = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments $negHArgs -WorkingDirectory $extractDir -AllowNonZeroExit -FailureCode "LIVE_NEG_CASEH"
-        $null = Assert-SamAttLiveDryRunResult -ProcessResult $negHProc -ExpectFailure -ExpectedFailurePattern "PRIVATE_RUNTIME_MISSING|privateRuntimeAndWinSW" -DiagnosticOutputPath $(if ($resolvedDiagDir) { Join-Path $resolvedDiagDir "neg_caseH_runtime.json" } else { "" }) -Context "LIVE-DRYRUN-NEG-CASE-H"
 
         # Negative Cases I, J, K, L verified against live DryRun output/helper contracts
-        Invoke-StagingContractExpectFail -CaseId "LIVE-DRYRUN-NEG-CASE-I-MalformedJson" -ExpectedPattern "MALFORMED_DRYRUN_JSON" -Action {
-            Assert-SamAttLiveDryRunResult -ProcessResult ([PSCustomObject]@{ ExitCode = 1; StdOut = "{malformed"; StdErr = "err" }) -Context "LIVE-DRYRUN-NEG-CASE-I"
+        Invoke-StagingContractCollectedStep -TestId "LIVE-DRYRUN-NEG-CASE-I" -TestName "Negative Case I: Malformed DryRun JSON Rejected" -TestGroup "dryrun-contracts" -ExpectedResult "MALFORMED_DRYRUN_JSON" -CommitSha $commitSha -ArtifactSha256 $zipSha -Action {
+            Invoke-StagingContractExpectFail -CaseId "LIVE-DRYRUN-NEG-CASE-I-MalformedJson" -ExpectedPattern "MALFORMED_DRYRUN_JSON" -Action {
+                Assert-SamAttLiveDryRunResult -ProcessResult ([PSCustomObject]@{ ExitCode = 1; StdOut = "{malformed"; StdErr = "err" }) -Context "LIVE-DRYRUN-NEG-CASE-I"
+            }
         }
-        Invoke-StagingContractExpectFail -CaseId "LIVE-DRYRUN-NEG-CASE-J-NonZeroExitValidJson" -ExpectedPattern "NON_ZERO_EXIT_CODE" -Action {
-            Assert-SamAttLiveDryRunResult -ProcessResult $negACmd -ExpectedCommitSha $commitSha -RequireReadOnlyVerified -RequireAllPreconditionsVerified -Context "LIVE-DRYRUN-NEG-CASE-J"
+        Invoke-StagingContractCollectedStep -TestId "LIVE-DRYRUN-NEG-CASE-J" -TestName "Negative Case J: Non-Zero Exit Valid JSON Rejected" -TestGroup "dryrun-contracts" -ExpectedResult "NON_ZERO_EXIT_CODE" -DependencyIds @("LIVE-DRYRUN-NEG-CASE-A") -CommitSha $commitSha -ArtifactSha256 $zipSha -Action {
+            Invoke-StagingContractExpectFail -CaseId "LIVE-DRYRUN-NEG-CASE-J-NonZeroExitValidJson" -ExpectedPattern "NON_ZERO_EXIT_CODE" -Action {
+                Assert-SamAttLiveDryRunResult -ProcessResult $script:negACmd -ExpectedCommitSha $commitSha -RequireReadOnlyVerified -RequireAllPreconditionsVerified -Context "LIVE-DRYRUN-NEG-CASE-J"
+            }
         }
-        Invoke-StagingContractExpectFail -CaseId "LIVE-DRYRUN-NEG-CASE-K-ExitZeroFailedPrecondition" -ExpectedPattern "NON_EMPTY_FAILED_CHECKS|PRECONDITIONS_NOT_VERIFIED|FALSE_GREEN_OR_FAILED_OK" -Action {
-            $spoofZeroExit = [PSCustomObject]@{ ExitCode = 0; StdOut = $negACmd.StdOut; StdErr = "" }
-            Assert-SamAttLiveDryRunResult -ProcessResult $spoofZeroExit -ExpectedCommitSha $commitSha -RequireReadOnlyVerified -RequireAllPreconditionsVerified -Context "LIVE-DRYRUN-NEG-CASE-K"
+        Invoke-StagingContractCollectedStep -TestId "LIVE-DRYRUN-NEG-CASE-K" -TestName "Negative Case K: Spoofed Zero Exit With Failed Checks Rejected" -TestGroup "dryrun-contracts" -ExpectedResult "NON_EMPTY_FAILED_CHECKS" -DependencyIds @("LIVE-DRYRUN-NEG-CASE-A") -CommitSha $commitSha -ArtifactSha256 $zipSha -Action {
+            Invoke-StagingContractExpectFail -CaseId "LIVE-DRYRUN-NEG-CASE-K-ExitZeroFailedPrecondition" -ExpectedPattern "NON_EMPTY_FAILED_CHECKS|PRECONDITIONS_NOT_VERIFIED|FALSE_GREEN_OR_FAILED_OK" -Action {
+                $spoofZeroExit = [PSCustomObject]@{ ExitCode = 0; StdOut = $script:negACmd.StdOut; StdErr = "" }
+                Assert-SamAttLiveDryRunResult -ProcessResult $spoofZeroExit -ExpectedCommitSha $commitSha -RequireReadOnlyVerified -RequireAllPreconditionsVerified -Context "LIVE-DRYRUN-NEG-CASE-K"
+            }
         }
-        Invoke-StagingContractExpectFail -CaseId "LIVE-DRYRUN-NEG-CASE-L-EmptyStdout" -ExpectedPattern "EMPTY_DRYRUN_STDOUT" -Action {
-            Assert-SamAttLiveDryRunResult -ProcessResult ([PSCustomObject]@{ ExitCode = 0; StdOut = ""; StdErr = "" }) -Context "LIVE-DRYRUN-NEG-CASE-L"
+        Invoke-StagingContractCollectedStep -TestId "LIVE-DRYRUN-NEG-CASE-L" -TestName "Negative Case L: Empty DryRun Stdout Rejected" -TestGroup "dryrun-contracts" -ExpectedResult "EMPTY_DRYRUN_STDOUT" -CommitSha $commitSha -ArtifactSha256 $zipSha -Action {
+            Invoke-StagingContractExpectFail -CaseId "LIVE-DRYRUN-NEG-CASE-L-EmptyStdout" -ExpectedPattern "EMPTY_DRYRUN_STDOUT" -Action {
+                Assert-SamAttLiveDryRunResult -ProcessResult ([PSCustomObject]@{ ExitCode = 0; StdOut = ""; StdErr = "" }) -Context "LIVE-DRYRUN-NEG-CASE-L"
+            }
         }
 
-        $negSubAfter = Get-SamAttLiveServiceSnapshot -ServiceName $subsetSvcName -ApplicationRoot $samRoot -HttpsPort $subsetHttpsPort -NodeExecutablePath $subsetPrivNode -TempDir $subsetRoot -IncludeHttpsHealthProbe -IncludeScmEvents
-        [void](Assert-SamAttLiveServiceUnchanged -BeforeSnapshot $negSubBefore -AfterSnapshot $negSubAfter -ExpectedStatus "Running" -CheckScmTransitions -RequireHealthyIfRunning -Context "LIVE-SVC-ISO-CASES-CDEF")
+        Invoke-StagingContractCollectedStep -TestId "LIVE-SVC-ISO-CASES-CDEF" -TestName "Service Isolation Preserved Across Negative Cases A..L" -TestGroup "service-isolation" -ExpectedResult "Running" -CommitSha $commitSha -ArtifactSha256 $zipSha -Action {
+            $negSubAfter = Get-SamAttLiveServiceSnapshot -ServiceName $subsetSvcName -ApplicationRoot $samRoot -HttpsPort $subsetHttpsPort -NodeExecutablePath $subsetPrivNode -TempDir $subsetRoot -IncludeHttpsHealthProbe -IncludeScmEvents
+            [void](Assert-SamAttLiveServiceUnchanged -BeforeSnapshot $negSubBefore -AfterSnapshot $negSubAfter -ExpectedStatus "Running" -CheckScmTransitions -RequireHealthyIfRunning -Context "LIVE-SVC-ISO-CASES-CDEF")
+        }
 
         # Live Case B & Case H2: Stop service -> Path B staging must leave it Stopped (no implicit start!), and Wait-SamAttLiveServiceReady rejects Stopped precondition
-        & (Join-Path $samRoot "Manage.ps1") -ApplicationRoot $samRoot -Action Stop -ServiceName $subsetSvcName -Json | Out-Null
-        Assert-StagingContractCondition ($LASTEXITCODE -eq 0) "Targeted subset Stop failed"
-        $stoppedPre = Get-SamAttLiveServiceSnapshot -ServiceName $subsetSvcName -ApplicationRoot $samRoot -HttpsPort $subsetHttpsPort -NodeExecutablePath $subsetPrivNode -TempDir $subsetRoot -IncludeScmEvents
-        Assert-StagingContractCondition ($stoppedPre.ServiceStatus -eq "Stopped" -and $stoppedPre.WinSWProcessId -eq 0) "LIVE-SVC-ISO-CASE-B: Service must be Stopped prior to staging test"
+        Invoke-StagingContractCollectedStep -TestId "LIVE-SVC-ISO-CASE-B-H2" -TestName "Service Isolation Case B (Stopped Remains Stopped) & Case H2" -TestGroup "service-isolation" -ExpectedResult "Stopped" -CommitSha $commitSha -ArtifactSha256 $zipSha -Action {
+            & (Join-Path $samRoot "Manage.ps1") -ApplicationRoot $samRoot -Action Stop -ServiceName $subsetSvcName -Json | Out-Null
+            Assert-StagingContractCondition ($LASTEXITCODE -eq 0) "Targeted subset Stop failed"
+            $stoppedPre = Get-SamAttLiveServiceSnapshot -ServiceName $subsetSvcName -ApplicationRoot $samRoot -HttpsPort $subsetHttpsPort -NodeExecutablePath $subsetPrivNode -TempDir $subsetRoot -IncludeScmEvents
+            Assert-StagingContractCondition ($stoppedPre.ServiceStatus -eq "Stopped" -and $stoppedPre.WinSWProcessId -eq 0) "LIVE-SVC-ISO-CASE-B: Service must be Stopped prior to staging test"
 
-        $stageStopRes = Join-Path $subsetRoot "targeted_stage_stopped.json"
-        $stageStopLog = Join-Path $subsetRoot "targeted_stage_stopped.log"
-        $stageStopArgs = @(
-            "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-            "-File", $stageScript,
-            "-SamAttRoot", $samRoot, "-DeploymentsDir", $depDir,
-            "-ApprovedReleasesPath", $policyPath, "-ApprovedReleaseId", "rel-targeted-live12",
-            "-TargetCommit", $commitSha, "-SourceArchivePath", $resolvedZip,
-            "-NodeExecutablePath", $privNode,
-            "-LogFilePath", $stageStopLog, "-ResultJsonPath", $stageStopRes
-        )
-        if (-not [string]::IsNullOrWhiteSpace($subsetAncestryProofPath)) {
-            $stageStopArgs += @("-AncestryProofPath", $subsetAncestryProofPath)
-        }
-        $stageStoppedProc = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments $stageStopArgs -WorkingDirectory $extractDir -FailureCode "TARGETED_LIVE_STAGE_STOPPED"
-        Assert-StagingContractCondition ($stageStoppedProc.ExitCode -eq 0) "LIVE-SVC-ISO-CASE-B staging failed"
-        $stoppedPost = Get-SamAttLiveServiceSnapshot -ServiceName $subsetSvcName -ApplicationRoot $samRoot -HttpsPort $subsetHttpsPort -NodeExecutablePath $subsetPrivNode -TempDir $subsetRoot -IncludeScmEvents
-        [void](Assert-SamAttLiveServiceUnchanged -BeforeSnapshot $stoppedPre -AfterSnapshot $stoppedPost -ExpectedStatus "Stopped" -CheckScmTransitions -Context "LIVE-SVC-ISO-CASE-B-RemainStopped")
-        Invoke-StagingContractExpectFail -CaseId "LIVE-SVC-ISO-CASE-H2-StoppedServicePrecondition" -ExpectedPattern "LIVE_SERVICE_PRECONDITION_FAILED" -Action {
-            [void](Wait-SamAttLiveServiceReady -ServiceName $subsetSvcName -ApplicationRoot $samRoot -HttpsPort $subsetHttpsPort -TimeoutSeconds 5 -RequirePrivateNode -RequireHttpsHealth)
+            $stageStopRes = Join-Path $subsetRoot "targeted_stage_stopped.json"
+            $stageStopLog = Join-Path $subsetRoot "targeted_stage_stopped.log"
+            $stageStopArgs = @(
+                "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                "-File", $stageScript,
+                "-SamAttRoot", $samRoot, "-DeploymentsDir", $depDir,
+                "-ApprovedReleasesPath", $policyPath, "-ApprovedReleaseId", "rel-targeted-live12",
+                "-TargetCommit", $commitSha, "-SourceArchivePath", $resolvedZip,
+                "-NodeExecutablePath", $privNode,
+                "-LogFilePath", $stageStopLog, "-ResultJsonPath", $stageStopRes
+            )
+            if (-not [string]::IsNullOrWhiteSpace($subsetAncestryProofPath)) {
+                $stageStopArgs += @("-AncestryProofPath", $subsetAncestryProofPath)
+            }
+            $stageStoppedProc = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments $stageStopArgs -WorkingDirectory $extractDir -FailureCode "TARGETED_LIVE_STAGE_STOPPED"
+            Assert-StagingContractCondition ($stageStoppedProc.ExitCode -eq 0) "LIVE-SVC-ISO-CASE-B staging failed"
+            $stoppedPost = Get-SamAttLiveServiceSnapshot -ServiceName $subsetSvcName -ApplicationRoot $samRoot -HttpsPort $subsetHttpsPort -NodeExecutablePath $subsetPrivNode -TempDir $subsetRoot -IncludeScmEvents
+            [void](Assert-SamAttLiveServiceUnchanged -BeforeSnapshot $stoppedPre -AfterSnapshot $stoppedPost -ExpectedStatus "Stopped" -CheckScmTransitions -Context "LIVE-SVC-ISO-CASE-B-RemainStopped")
+            Invoke-StagingContractExpectFail -CaseId "LIVE-SVC-ISO-CASE-H2-StoppedServicePrecondition" -ExpectedPattern "LIVE_SERVICE_PRECONDITION_FAILED" -Action {
+                [void](Wait-SamAttLiveServiceReady -ServiceName $subsetSvcName -ApplicationRoot $samRoot -HttpsPort $subsetHttpsPort -TimeoutSeconds 5 -RequirePrivateNode -RequireHttpsHealth)
+            }
         }
 
         # Live Case G: Start cleanly, then deliberately restart service -> Assert-SamAttLiveServiceUnchanged MUST detect restart & fail closed!
-        & (Join-Path $samRoot "Manage.ps1") -ApplicationRoot $samRoot -Action Start -ServiceName $subsetSvcName -Json | Out-Null
-        Assert-StagingContractCondition ($LASTEXITCODE -eq 0) "Targeted subset Start for Case G failed"
-        $beforeDeliberateRestart = Wait-SamAttLiveServiceReady -ServiceName $subsetSvcName -ApplicationRoot $samRoot -HttpsPort $subsetHttpsPort -ExpectedExecutablePath $expectedSubsetExe -NodeExecutablePath $subsetPrivNode -TempDir $subsetRoot -TimeoutSeconds 60 -RequirePrivateNode -RequireHttpsHealth -FailureCode "TARGETED_SUBSET_CASEG_START"
-        & (Join-Path $samRoot "Manage.ps1") -ApplicationRoot $samRoot -Action Restart -ServiceName $subsetSvcName -Json | Out-Null
-        Assert-StagingContractCondition ($LASTEXITCODE -eq 0) "Targeted subset Restart for Case G failed"
-        $afterDeliberateRestart = Wait-SamAttLiveServiceReady -ServiceName $subsetSvcName -ApplicationRoot $samRoot -HttpsPort $subsetHttpsPort -ExpectedExecutablePath $expectedSubsetExe -NodeExecutablePath $subsetPrivNode -TempDir $subsetRoot -TimeoutSeconds 60 -RequirePrivateNode -RequireHttpsHealth -FailureCode "TARGETED_SUBSET_CASEG_RESTART"
-        Invoke-StagingContractExpectFail -CaseId "LIVE-SVC-ISO-CASE-G-DeliberateRestartDetected" -ExpectedPattern "SERVICE_ISOLATION_VIOLATION" -Action {
-            [void](Assert-SamAttLiveServiceUnchanged -BeforeSnapshot $beforeDeliberateRestart -AfterSnapshot $afterDeliberateRestart -ExpectedStatus "Running" -CheckScmTransitions -RequireHealthyIfRunning -Context "LIVE-SVC-ISO-CASE-G")
+        Invoke-StagingContractCollectedStep -TestId "LIVE-SVC-ISO-CASE-G" -TestName "Service Isolation Case G (Deliberate Restart Detected)" -TestGroup "service-isolation" -ExpectedResult "SERVICE_ISOLATION_VIOLATION" -CommitSha $commitSha -ArtifactSha256 $zipSha -Action {
+            & (Join-Path $samRoot "Manage.ps1") -ApplicationRoot $samRoot -Action Start -ServiceName $subsetSvcName -Json | Out-Null
+            Assert-StagingContractCondition ($LASTEXITCODE -eq 0) "Targeted subset Start for Case G failed"
+            $beforeDeliberateRestart = Wait-SamAttLiveServiceReady -ServiceName $subsetSvcName -ApplicationRoot $samRoot -HttpsPort $subsetHttpsPort -ExpectedExecutablePath $expectedSubsetExe -NodeExecutablePath $subsetPrivNode -TempDir $subsetRoot -TimeoutSeconds 60 -RequirePrivateNode -RequireHttpsHealth -FailureCode "TARGETED_SUBSET_CASEG_START"
+            & (Join-Path $samRoot "Manage.ps1") -ApplicationRoot $samRoot -Action Restart -ServiceName $subsetSvcName -Json | Out-Null
+            Assert-StagingContractCondition ($LASTEXITCODE -eq 0) "Targeted subset Restart for Case G failed"
+            $afterDeliberateRestart = Wait-SamAttLiveServiceReady -ServiceName $subsetSvcName -ApplicationRoot $samRoot -HttpsPort $subsetHttpsPort -ExpectedExecutablePath $expectedSubsetExe -NodeExecutablePath $subsetPrivNode -TempDir $subsetRoot -TimeoutSeconds 60 -RequirePrivateNode -RequireHttpsHealth -FailureCode "TARGETED_SUBSET_CASEG_RESTART"
+            Invoke-StagingContractExpectFail -CaseId "LIVE-SVC-ISO-CASE-G-DeliberateRestartDetected" -ExpectedPattern "SERVICE_ISOLATION_VIOLATION" -Action {
+                [void](Assert-SamAttLiveServiceUnchanged -BeforeSnapshot $beforeDeliberateRestart -AfterSnapshot $afterDeliberateRestart -ExpectedStatus "Running" -CheckScmTransitions -RequireHealthyIfRunning -Context "LIVE-SVC-ISO-CASE-G")
+            }
+        }
+
+        if (-not [string]::IsNullOrWhiteSpace($ResultOutputDir)) {
+            $resDirResolved = [System.IO.Path]::GetFullPath($ResultOutputDir)
+            if (-not (Test-Path -LiteralPath $resDirResolved -PathType Container)) {
+                New-Item -ItemType Directory -Path $resDirResolved -Force | Out-Null
+            }
+            $resOutFile = Join-Path $resDirResolved "staging-contract-live-subset.results.json"
+            [System.IO.File]::WriteAllText($resOutFile, ((@($script:CollectedCaseResults.ToArray()) | ConvertTo-Json -Depth 6) + "`n"), $utf8NoBom)
+        }
+
+        $failedCollected = @($script:CollectedCaseResults | Where-Object { $_.status -ne "PASS" })
+        if ($failedCollected.Count -gt 0) {
+            $failSummary = ($failedCollected | ForEach-Object { "{0}={1}({2})" -f $_.testId, $_.status, $_.errorCode }) -join "; "
+            throw "STAGING_CONTRACT_COLLECTED_FAILURES: $($failedCollected.Count) check(s) failed/blocked in collected mode: $failSummary"
         }
 
         Write-Host "[PASS] Targeted LIVE-12 active WinSW service isolation suite (Cases A..L, ${Iterations}x DryRun + Path B) passed." -ForegroundColor Green

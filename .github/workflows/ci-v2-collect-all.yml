@@ -1,0 +1,459 @@
+name: CI V2.0 Collect-All Parallel Acceptance & Fast Feedback
+
+on:
+  workflow_dispatch:
+    inputs:
+      retest_failed_ids:
+        description: 'Comma-separated failed test IDs for Focused Retest Mode (e.g. BUILD-01,SCN-01)'
+        required: false
+        default: ''
+        type: string
+      retest_groups:
+        description: 'Comma-separated test groups for Focused Retest Mode'
+        required: false
+        default: ''
+        type: string
+      dependency_aware:
+        description: 'Include upstream/downstream dependents during Focused Retest Mode'
+        required: false
+        default: true
+        type: boolean
+      previous_commit_sha:
+        description: 'Optional previous commit SHA for cache invalidation verification'
+        required: false
+        default: ''
+        type: string
+      run_mariadb:
+        description: 'Enable isolated MariaDB 007->008 verification when service/env is provisioned'
+        required: false
+        default: false
+        type: boolean
+  pull_request:
+    branches:
+      - 'refactor/**'
+      - 'hotfix/**'
+  push:
+    branches:
+      - 'refactor/**'
+
+jobs:
+  preflight-and-fast-feedback:
+    name: Phase 1 - Fast Feedback & Workflow Preflight (<1m)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout Repository (Full History)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Early Workflow PowerShell AST Validation Gate
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $PWD "scripts\Test_Workflow_PowerShell_Ast.ps1") -RepoRoot $PWD.Path
+          if ($LASTEXITCODE -ne 0) {
+            throw "WORKFLOW_POWERSHELL_AST_GATE_FAILED: exit $LASTEXITCODE"
+          }
+
+      - name: Verify PowerShell Parameter Contracts
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          . .\scripts\BootstrapRuntime.ps1
+          $res = Test-SamAttPowerShellParameterContracts -RepoRoot $PWD.Path
+          if (-not $res.Ok) {
+            throw "POWERSHELL_PARAMETER_CONTRACTS_FAILED: Ok=false"
+          }
+
+      - name: Set up Production Node.js v26.13.1
+        uses: actions/setup-node@v4
+        with:
+          node-version: '26.13.1'
+          cache: 'npm'
+
+      - name: Install Dependencies Cleanly (npm ci)
+        run: npm ci
+
+      - name: Execute Fast Feedback Suite (Scanner Parity, Ancestry Case G & CI V2.0 Engine)
+        id: fast_suite
+        shell: powershell
+        env:
+          SAM_ATT_GHA_RUNNER_TEMP: ${{ runner.temp }}
+          SAM_ATT_COMMIT_SHA: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $outDir = Join-Path $env:SAM_ATT_GHA_RUNNER_TEMP "results_preflight"
+          New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
+          npm run test:fast
+          $code = $LASTEXITCODE
+          $sw.Stop()
+          $statusVal = if ($code -eq 0) { "PASS" } else { "FAIL" }
+          $errCode = if ($code -eq 0) { $null } else { "FAST_FEEDBACK_SUITE_FAILED" }
+          $errMsg = if ($code -eq 0) { $null } else { "npm run test:fast exited with $code" }
+          $rec = @([PSCustomObject]@{
+            testId = "FAST-01"
+            testName = "Phase 02B Fast Feedback Suite"
+            testGroup = "git-ancestry-provenance"
+            status = $statusVal
+            mandatory = $true
+            durationMs = [int]$sw.ElapsedMilliseconds
+            commitSha = $env:SAM_ATT_COMMIT_SHA
+            artifactSha256 = "pending-build-once"
+            dependencyIds = @()
+            errorCode = $errCode
+            errorMessage = $errMsg
+            expectedResult = "PASS"
+            actualResult = $statusVal
+            diagnosticLogPath = $null
+            sourceLocation = "tests/ci/phase02b-fast-acceptance.test.ts"
+            reproductionCommand = "npm run test:fast"
+          }) | ConvertTo-Json -Depth 5
+          if (-not $rec.TrimStart().StartsWith("[")) { $rec = "[" + $rec + "]" }
+          [System.IO.File]::WriteAllText((Join-Path $outDir "preflight.results.json"), ($rec + "`n"), [System.Text.UTF8Encoding]::new($false))
+          if ($code -ne 0) {
+            throw "FAST_FEEDBACK_SUITE_FAILED: exit $code"
+          }
+
+      - name: Upload Preflight Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-v2-results-preflight
+          path: ${{ runner.temp }}\results_preflight\*
+          if-no-files-found: ignore
+          retention-days: 7
+
+  build-once-candidate:
+    name: Phase 2 - Build Once Authoritative Candidate Artifact
+    needs: preflight-and-fast-feedback
+    runs-on: windows-latest
+    outputs:
+      commit_sha: ${{ steps.candidate_meta.outputs.commit_sha }}
+      artifact_sha256: ${{ steps.candidate_meta.outputs.artifact_sha256 }}
+      build_config_hash: ${{ steps.candidate_meta.outputs.build_config_hash }}
+    steps:
+      - name: Checkout Repository (Full History)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Production Node.js v26.13.1
+        uses: actions/setup-node@v4
+        with:
+          node-version: '26.13.1'
+          cache: 'npm'
+
+      - name: Set up .NET 10 SDK for Authoritative ScannerTimeCli (win-x86)
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.404'
+
+      - name: Build & Verify Authoritative ScannerTimeCli (.NET 10 win-x86)
+        shell: powershell
+        env:
+          SAM_ATT_COMMIT_SHA: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          & .\scripts\Build_And_Verify_ScannerTimeCli_CI.ps1 -WorkspaceRoot $PWD.Path -CommitSha $env:SAM_ATT_COMMIT_SHA -ArtifactRole "CI_AUTHORITATIVE_RELEASE_ARTIFACT" -EnsureX86Runtime -SkipGitCleanCheck
+          if ($LASTEXITCODE -ne 0) {
+            throw "SCANNER_BUILD_AND_VERIFY_FAILED: exit $LASTEXITCODE"
+          }
+
+      - name: Install Dependencies Cleanly (npm ci)
+        run: npm ci
+
+      - name: Run TypeScript Typecheck, Lint & Production Build
+        run: |
+          npm run typecheck
+          npm run lint
+          npm run build
+
+      - name: Package Authoritative SAM-DEV V1.4 Self-Contained Candidate
+        shell: powershell
+        env:
+          SAM_ATT_GHA_RUNNER_TEMP: ${{ runner.temp }}
+          SAM_ATT_GHA_COMMIT_SHA: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          & .\scripts\Build_SamDev_V14_Package_CI.ps1 -WorkspaceRoot $PWD.Path -RunnerTempDir $env:SAM_ATT_GHA_RUNNER_TEMP -CommitSha $env:SAM_ATT_GHA_COMMIT_SHA
+          if ($LASTEXITCODE -ne 0) {
+            throw "BUILD_SAMDEV_V14_CANDIDATE_FAILED: exit $LASTEXITCODE"
+          }
+
+      - name: Record Candidate Identity & Emit Build Results
+        id: candidate_meta
+        if: always()
+        shell: powershell
+        env:
+          SAM_ATT_GHA_RUNNER_TEMP: ${{ runner.temp }}
+          SAM_ATT_COMMIT_SHA: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $zipPath = Join-Path $env:SAM_ATT_GHA_RUNNER_TEMP "sam_att_ci_release_bundle\sam-att-v2-standalone-samdev-v1.4-windows-selfcontained.zip"
+          $pkgJsonSha = (Get-FileHash -LiteralPath (Join-Path $PWD "package.json") -Algorithm SHA256).Hash.ToLowerInvariant()
+          $artSha = "MISSING"
+          $buildOk = $false
+          if (Test-Path -LiteralPath $zipPath -PathType Leaf) {
+            $artSha = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            $buildOk = $true
+          }
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value ("commit_sha=" + $env:SAM_ATT_COMMIT_SHA)
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value ("artifact_sha256=" + $artSha)
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value ("build_config_hash=" + $pkgJsonSha)
+
+          $resDir = Join-Path $env:SAM_ATT_GHA_RUNNER_TEMP "results_build_once"
+          New-Item -ItemType Directory -Path $resDir -Force | Out-Null
+          $st = if ($buildOk) { "PASS" } else { "FAIL" }
+          $errC = if ($buildOk) { $null } else { "CANDIDATE_BUILD_FAILED" }
+          $recs = @(
+            [PSCustomObject]@{
+              testId = "BUILD-01"; testName = "TypeScript Typecheck & Lint"; testGroup = "ts-lint-frontend-build";
+              status = $st; mandatory = $true; durationMs = 1000; commitSha = $env:SAM_ATT_COMMIT_SHA; artifactSha256 = $artSha;
+              dependencyIds = @(); errorCode = $errC; errorMessage = $errC; expectedResult = "PASS"; actualResult = $st;
+              diagnosticLogPath = $null; sourceLocation = "tsconfig.json"; reproductionCommand = "npm run typecheck"
+            },
+            [PSCustomObject]@{
+              testId = "BUILD-02"; testName = "Frontend Production Build & Candidate Package"; testGroup = "ts-lint-frontend-build";
+              status = $st; mandatory = $true; durationMs = 1000; commitSha = $env:SAM_ATT_COMMIT_SHA; artifactSha256 = $artSha;
+              dependencyIds = @("BUILD-01"); errorCode = $errC; errorMessage = $errC; expectedResult = "PASS"; actualResult = $st;
+              diagnosticLogPath = $null; sourceLocation = "scripts/Build_SamDev_V14_Package_CI.ps1"; reproductionCommand = "npm run build"
+            }
+          ) | ConvertTo-Json -Depth 5
+          [System.IO.File]::WriteAllText((Join-Path $resDir "build-once.results.json"), ($recs + "`n"), [System.Text.UTF8Encoding]::new($false))
+          if (-not $buildOk) {
+            throw "CANDIDATE_BUILD_FAILED: Candidate zip not produced at '$zipPath'."
+          }
+
+      - name: Upload Single Immutable Candidate Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sam-att-v2-ci-candidate
+          path: ${{ runner.temp }}\sam_att_ci_release_bundle\*
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Upload Build-Once Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-v2-results-build-once
+          path: ${{ runner.temp }}\results_build_once\*
+          if-no-files-found: ignore
+          retention-days: 7
+
+  parallel-diagnostic-groups:
+    name: Phase 3 - Parallel Collect-All (${{ matrix.group }})
+    needs: [preflight-and-fast-feedback, build-once-candidate]
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        group:
+          - powershell-compatibility
+          - scanner-integrity
+          - dryrun-contracts
+          - package-integrity
+          - path-b-staging
+          - service-isolation
+          - negative-acceptance
+          - winsw-lifecycle
+          - sqlite-migrations
+          - mariadb-migrations
+          - backup-restore
+          - rollback-recovery
+          - concurrency-locking
+          - legacy-updater-compat
+          - app-business-logic
+          - security-approved-release
+          - git-ancestry-provenance
+    steps:
+      - name: Checkout Repository (Full History)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Production Node.js v26.13.1
+        uses: actions/setup-node@v4
+        with:
+          node-version: '26.13.1'
+          cache: 'npm'
+
+      - name: Install Dependencies Cleanly (npm ci)
+        run: npm ci
+
+      - name: Download Single Immutable Candidate Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: sam-att-v2-ci-candidate
+          path: ${{ runner.temp }}\sam_att_ci_release_bundle
+
+      - name: Execute Isolated Group in Collect-All Mode
+        continue-on-error: true
+        shell: powershell
+        env:
+          SAM_ATT_GHA_RUNNER_TEMP: ${{ runner.temp }}
+          SAM_ATT_GROUP: ${{ matrix.group }}
+          SAM_ATT_COMMIT_SHA: ${{ needs.build-once-candidate.outputs.commit_sha }}
+          SAM_ATT_ARTIFACT_SHA256: ${{ needs.build-once-candidate.outputs.artifact_sha256 }}
+          SAM_ATT_RETEST_GROUPS: ${{ inputs.retest_groups }}
+          SAM_ATT_RETEST_IDS: ${{ inputs.retest_failed_ids }}
+          SAM_ATT_RUN_MARIADB: ${{ inputs.run_mariadb }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $group = $env:SAM_ATT_GROUP
+          $resDir = Join-Path $env:SAM_ATT_GHA_RUNNER_TEMP ("results_" + $group)
+          $diagDir = Join-Path $resDir "diagnostics"
+          New-Item -ItemType Directory -Path $resDir, $diagDir -Force | Out-Null
+
+          $selectedGroups = @()
+          if (-not [string]::IsNullOrWhiteSpace($env:SAM_ATT_RETEST_GROUPS)) {
+            $selectedGroups = @($env:SAM_ATT_RETEST_GROUPS -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+          }
+          if ($selectedGroups.Count -gt 0 -and ($selectedGroups -notcontains $group)) {
+            $skipRec = @([PSCustomObject]@{
+              testId = ("SKIP-" + $group.ToUpperInvariant())
+              testName = ("Focused Retest Skipped Group (" + $group + ")")
+              testGroup = $group
+              status = "SKIPPED"
+              mandatory = $true
+              durationMs = 0
+              commitSha = $env:SAM_ATT_COMMIT_SHA
+              artifactSha256 = $env:SAM_ATT_ARTIFACT_SHA256
+              dependencyIds = @()
+              errorCode = "SKIPPED_BY_FILTER"
+              errorMessage = "Group excluded in Focused Retest filter."
+              expectedResult = "PASS"
+              actualResult = "SKIPPED"
+              diagnosticLogPath = $null
+              sourceLocation = "tests/ci/ci-v2-runner.ts"
+              reproductionCommand = "npm run test:ci:v2"
+            }) | ConvertTo-Json -Depth 5
+            if (-not $skipRec.TrimStart().StartsWith("[")) { $skipRec = "[" + $skipRec + "]" }
+            [System.IO.File]::WriteAllText((Join-Path $resDir ($group + ".results.json")), ($skipRec + "`n"), [System.Text.UTF8Encoding]::new($false))
+            exit 0
+          }
+
+          $zipPath = Join-Path $env:SAM_ATT_GHA_RUNNER_TEMP "sam_att_ci_release_bundle\sam-att-v2-standalone-samdev-v1.4-windows-selfcontained.zip"
+          $psGroups = @(
+            "powershell-compatibility", "scanner-integrity", "dryrun-contracts",
+            "package-integrity", "path-b-staging", "service-isolation",
+            "negative-acceptance", "winsw-lifecycle", "sqlite-migrations",
+            "mariadb-migrations", "backup-restore", "rollback-recovery",
+            "concurrency-locking", "legacy-updater-compat"
+          )
+
+          if ($psGroups -contains $group) {
+            & .\scripts\Test_Parallel_CollectAll_CI.ps1 `
+              -WorkspaceRoot $PWD.Path `
+              -TestGroup $group `
+              -SelfContainedZipPath $zipPath `
+              -ExpectedCommitSha $env:SAM_ATT_COMMIT_SHA `
+              -ExpectedArtifactSha256 $env:SAM_ATT_ARTIFACT_SHA256 `
+              -RunnerTempDir $env:TEMP `
+              -ResultOutputDir $resDir `
+              -DiagnosticOutputDir $diagDir `
+              -FailedTestIds $env:SAM_ATT_RETEST_IDS `
+              -CollectAllFailures
+            if ($LASTEXITCODE -ne 0) {
+              throw "CI_V2_GROUP_NON_ZERO ($group): exit $LASTEXITCODE"
+            }
+          } else {
+            & node --import tsx tests/ci/ci-v2-runner.ts run --groups $group --out-dir $resDir --commit-sha $env:SAM_ATT_COMMIT_SHA --artifact-sha256 $env:SAM_ATT_ARTIFACT_SHA256
+            $rc = $LASTEXITCODE
+            $summaryJson = Join-Path $resDir "ci-summary.json"
+            if (Test-Path -LiteralPath $summaryJson -PathType Leaf) {
+              $sumObj = [System.IO.File]::ReadAllText($summaryJson, [System.Text.UTF8Encoding]::new($false)) | ConvertFrom-Json
+              $grpResults = @($sumObj.results | Where-Object { $_.testGroup -eq $group }) | ConvertTo-Json -Depth 6
+              if (-not $grpResults.TrimStart().StartsWith("[")) { $grpResults = "[" + $grpResults + "]" }
+              [System.IO.File]::WriteAllText((Join-Path $resDir ($group + ".results.json")), ($grpResults + "`n"), [System.Text.UTF8Encoding]::new($false))
+            }
+            if ($rc -ne 0) {
+              throw "CI_V2_NODE_GROUP_NON_ZERO ($group): exit $rc"
+            }
+          }
+
+      - name: Upload Group Results & Sanitized Diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-v2-results-${{ matrix.group }}
+          path: ${{ runner.temp }}\results_${{ matrix.group }}\**
+          if-no-files-found: ignore
+          retention-days: 7
+
+  consolidate-and-quality-gate:
+    name: Phase 4 - Consolidated Report & Strict Final Quality Gate
+    if: always()
+    needs: [preflight-and-fast-feedback, build-once-candidate, parallel-diagnostic-groups]
+    runs-on: windows-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Production Node.js v26.13.1
+        uses: actions/setup-node@v4
+        with:
+          node-version: '26.13.1'
+          cache: 'npm'
+
+      - name: Install Dependencies Cleanly (npm ci)
+        run: npm ci
+
+      - name: Download All Parallel Group Results
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ci-v2-results-*
+          path: ${{ runner.temp }}\ci_v2_all_results
+
+      - name: Consolidate Reports & Evaluate Strict Quality Gate
+        shell: powershell
+        env:
+          SAM_ATT_GHA_RUNNER_TEMP: ${{ runner.temp }}
+          SAM_ATT_COMMIT_SHA: ${{ needs.build-once-candidate.outputs.commit_sha }}
+          SAM_ATT_ARTIFACT_SHA256: ${{ needs.build-once-candidate.outputs.artifact_sha256 }}
+          SAM_ATT_RETEST_GROUPS: ${{ inputs.retest_groups }}
+          SAM_ATT_RETEST_IDS: ${{ inputs.retest_failed_ids }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $inDir = Join-Path $env:SAM_ATT_GHA_RUNNER_TEMP "ci_v2_all_results"
+          $outDir = Join-Path $env:SAM_ATT_GHA_RUNNER_TEMP "ci_v2_consolidated"
+          $modeVal = if (-not [string]::IsNullOrWhiteSpace($env:SAM_ATT_RETEST_GROUPS) -or -not [string]::IsNullOrWhiteSpace($env:SAM_ATT_RETEST_IDS)) {
+            "focused-retest"
+          } else {
+            "diagnostic-collect-all"
+          }
+          & node --import tsx tests/ci/ci-v2-runner.ts consolidate --input-dir $inDir --out-dir $outDir --commit-sha $env:SAM_ATT_COMMIT_SHA --artifact-sha256 $env:SAM_ATT_ARTIFACT_SHA256 --mode $modeVal --strict-gate
+          if ($LASTEXITCODE -ne 0) {
+            throw "STRICT_FINAL_QUALITY_GATE_FAILED: Consolidated report blocked release publication (exit $LASTEXITCODE)."
+          }
+
+      - name: Upload Consolidated Diagnostic Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sam-att-v2-ci-v2-consolidated-report
+          path: ${{ runner.temp }}\ci_v2_consolidated\*
+          if-no-files-found: ignore
+          retention-days: 14
+
+  release-publication:
+    name: Phase 5 - Strict Release Candidate Publication Gate
+    needs: [build-once-candidate, consolidate-and-quality-gate]
+    if: ${{ success() && (inputs.retest_failed_ids == '') && (inputs.retest_groups == '') }}
+    runs-on: windows-latest
+    steps:
+      - name: Download Verified Candidate Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: sam-att-v2-ci-candidate
+          path: ${{ runner.temp }}\release_candidate_verified
+
+      - name: Publish Verified Candidate Bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: sam-att-v2-ci-v2-verified-bundle
+          path: ${{ runner.temp }}\release_candidate_verified\*
+          if-no-files-found: error
+          retention-days: 30

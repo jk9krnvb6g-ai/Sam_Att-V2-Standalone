@@ -645,52 +645,13 @@ jobs:
       - name: Install dependencies cleanly (npm ci)
         run: npm ci
 
+      - name: Execute Fast Feedback Acceptance Suite (Phase 02B & CI V2.0)
+        run: npm run test:fast
+
       - name: Set up .NET 10 SDK for ScannerTimeCli (win-x86)
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.404'
-
-      - name: Ensure 32-bit .NET 10 x86 Runtime Installed at C:\Program Files (x86)\dotnet
-        shell: powershell
-        run: |
-          $ErrorActionPreference = "Stop"
-          $x86DotnetDir = "C:\Program Files (x86)\dotnet"
-          $x86DotnetExe = Join-Path $x86DotnetDir "dotnet.exe"
-          $hasNet10X86 = $false
-          if (Test-Path -LiteralPath $x86DotnetExe -PathType Leaf) {
-            $runtimesOut = (& $x86DotnetExe --list-runtimes 2>&1) | Out-String
-            if ($LASTEXITCODE -eq 0 -and $runtimesOut -match 'Microsoft\.NETCore\.App\s+10\.') {
-              $hasNet10X86 = $true
-            }
-          }
-          if (-not $hasNet10X86) {
-            Write-Host "Installing 32-bit .NET 10 x86 runtime into $x86DotnetDir..." -ForegroundColor Cyan
-            New-Item -ItemType Directory -Path $x86DotnetDir -Force | Out-Null
-            $installScript = Join-Path $env:TEMP "dotnet-install-x86.ps1"
-            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-            Invoke-WebRequest -Uri "https://dot.net/v1/dotnet-install.ps1" -OutFile $installScript -UseBasicParsing
-            & $installScript -Channel "10.0" -Runtime "dotnet" -Architecture "x86" -InstallDir $x86DotnetDir
-            if ($LASTEXITCODE -ne 0) {
-              throw "Failed to install 32-bit .NET 10 x86 runtime via dotnet-install.ps1 (exit $LASTEXITCODE)"
-            }
-          }
-          if (-not (Test-Path -LiteralPath $x86DotnetExe -PathType Leaf)) {
-            throw "DOTNET_X86_RUNTIME_MISSING: $x86DotnetExe not found after setup."
-          }
-          $x86HostBytes = [System.IO.File]::ReadAllBytes($x86DotnetExe)
-          $x86PeOffset = [System.BitConverter]::ToInt32($x86HostBytes, 0x3C)
-          $x86Machine = [System.BitConverter]::ToUInt16($x86HostBytes, $x86PeOffset + 4)
-          if ($x86Machine -ne 0x014C) {
-            throw ("DOTNET_X86_ARCH_MISMATCH: {0} must be 32-bit x86 (0x014c), got 0x{1:X4}" -f $x86DotnetExe, $x86Machine)
-          }
-          $finalRuntimes = (& $x86DotnetExe --list-runtimes 2>&1) | Out-String
-          if ($LASTEXITCODE -ne 0) {
-            throw "DOTNET_X86_LIST_RUNTIMES_FAILED: $x86DotnetExe --list-runtimes exited with code $LASTEXITCODE"
-          }
-          Write-Host "Verified 32-bit .NET x86 host ($x86DotnetExe, PE=0x014c) runtimes:`n$finalRuntimes" -ForegroundColor Green
-          if ($finalRuntimes -notmatch 'Microsoft\.NETCore\.App\s+10\.') {
-            throw "DOTNET_X86_NET10_MISSING: Microsoft.NETCore.App 10.x not listed by $x86DotnetExe"
-          }
 
       - name: Verify PowerShell Parameter Contracts Across Pipeline Scripts (Module 01 / HF243-R01)
         shell: powershell
@@ -707,13 +668,6 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
-          $expectedSyncCliHash = "40b7d07642d907328b3c02e054599f7a13a6b58a85df9e2b8fb3ea48a0181db2"
-          $actualSyncCliHash = (Get-FileHash -LiteralPath (Join-Path $PWD "ScannerReader\ScannerSyncCli.exe") -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($actualSyncCliHash -ne $expectedSyncCliHash) {
-            throw "SCANNER_SYNC_CLI_MODIFIED: ScannerReader\ScannerSyncCli.exe SHA-256 mismatch! Expected $expectedSyncCliHash, got $actualSyncCliHash"
-          }
-          Write-Host "[PASS] ScannerReader\ScannerSyncCli.exe SHA-256 verified unchanged: $actualSyncCliHash" -ForegroundColor Green
-
           $preBuildDirtyGit = @(git status --porcelain)
           if ($LASTEXITCODE -ne 0) {
             throw "GIT_STATUS_FAILED: git status --porcelain before ScannerTimeCli build exited with code $LASTEXITCODE"
@@ -728,137 +682,17 @@ jobs:
           } else {
             (git rev-parse HEAD).Trim().ToLowerInvariant()
           }
-          Write-Host "Authoritative CI Source Commit SHA: $actualCommitSha" -ForegroundColor Cyan
-
           $tempDotnetDir = Join-Path $env:TEMP "sam_att_scannertimecli_ci_authoritative"
-          if (Test-Path -LiteralPath $tempDotnetDir) {
-            Remove-Item -LiteralPath $tempDotnetDir -Recurse -Force -ErrorAction SilentlyContinue
-          }
-          $tempObjDir = Join-Path $tempDotnetDir "obj\"
-          $tempBinDir = Join-Path $tempDotnetDir "bin\"
-          $tempPubDir = Join-Path $tempDotnetDir "publish"
-          $tempCanonicalDir = Join-Path $tempDotnetDir "canonical"
-          $ciProvenancePath = Join-Path $tempDotnetDir "build-provenance.json"
-          New-Item -ItemType Directory -Path $tempObjDir, $tempBinDir, $tempPubDir, $tempCanonicalDir -Force | Out-Null
-
-          # 1. Authoritative CI Build of ScannerTimeCli.csproj (.NET 10 win-x86) ONCE in isolated temp workspace
-          dotnet publish (Join-Path $PWD "ScannerTimeCli\ScannerTimeCli.csproj") -c Release -r win-x86 --self-contained false -p:BaseIntermediateOutputPath="$tempObjDir" -p:BaseOutputPath="$tempBinDir" -o "$tempPubDir"
+          & .\scripts\Build_And_Verify_ScannerTimeCli_CI.ps1 `
+            -WorkspaceRoot $PWD.Path `
+            -CommitSha $actualCommitSha `
+            -ArtifactRole "CI_AUTHORITATIVE_RELEASE_ARTIFACT" `
+            -AuthoritativeTempDir $tempDotnetDir `
+            -EnsureX86Runtime `
+            -SkipGitCleanCheck
           if ($LASTEXITCODE -ne 0) {
-            throw "dotnet publish ScannerTimeCli.csproj failed with exit code $LASTEXITCODE"
+            throw "Build_And_Verify_ScannerTimeCli_CI.ps1 failed with exit code $LASTEXITCODE"
           }
-
-          # 2. Prepare Canonical Artifacts (UTF-8 No BOM + LF for JSON, untouched PE binaries) & Generate Authoritative Manifest
-          & .\scripts\Generate_ScannerTimeCli_Manifest.ps1 `
-            -RepoRoot $PWD.Path `
-            -CiBuildOutputDir $tempPubDir `
-            -CanonicalArtifactDir $tempCanonicalDir `
-            -BuildProvenanceOutputPath $ciProvenancePath `
-            -SourceCommitSha $actualCommitSha `
-            -ArtifactRole "CI_AUTHORITATIVE_RELEASE_ARTIFACT"
-          if ($LASTEXITCODE -ne 0) {
-            throw "Generate_ScannerTimeCli_Manifest.ps1 failed with exit code $LASTEXITCODE"
-          }
-
-          # 3. Verify byte-exact manifest integrity & zero CRLF mutation on ScannerReader\ScannerTimeCli.*
-          $manifestPath = Join-Path $PWD "ScannerReader\ScannerTimeCli.manifest.json"
-          if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
-            throw "SCANNER_TIME_MANIFEST_MISSING: Missing $manifestPath"
-          }
-          $rawManifestBytes = [System.IO.File]::ReadAllBytes($manifestPath)
-          if ($rawManifestBytes.Length -ge 3 -and $rawManifestBytes[0] -eq 0xEF -and $rawManifestBytes[1] -eq 0xBB -and $rawManifestBytes[2] -eq 0xBF) {
-            throw "SCANNER_TIME_MANIFEST_BOM_DETECTED: ScannerTimeCli.manifest.json must be UTF-8 without BOM!"
-          }
-          if ($rawManifestBytes -contains 13) {
-            throw "SCANNER_TIME_MANIFEST_CRLF_DETECTED: ScannerTimeCli.manifest.json contains CR (0x0D) bytes on Windows checkout; canonical LF required!"
-          }
-          $manifestObj = [System.Text.Encoding]::UTF8.GetString($rawManifestBytes) | ConvertFrom-Json
-          foreach ($prop in $manifestObj.runtimeArtifacts.PSObject.Properties) {
-            $fileName = [string]$prop.Name
-            $entry = $prop.Value
-            $targetFile = Join-Path $PWD ("ScannerReader\" + $fileName)
-            if (-not (Test-Path -LiteralPath $targetFile -PathType Leaf)) {
-              throw "SCANNER_TIME_RUNTIME_INCOMPLETE: Missing required artifact $targetFile"
-            }
-            $fileItem = Get-Item -LiteralPath $targetFile -Force
-            if ($fileItem.Length -ne [int64]$entry.sizeBytes) {
-              throw "SCANNER_TIME_ARTIFACT_TAMPERED: Size mismatch for $fileName (expected $($entry.sizeBytes), got $($fileItem.Length))"
-            }
-            $actualHash = (Get-FileHash -LiteralPath $targetFile -Algorithm SHA256).Hash.ToLowerInvariant()
-            if ($actualHash -ne ([string]$entry.sha256).ToLowerInvariant()) {
-              throw "SCANNER_TIME_ARTIFACT_TAMPERED: SHA-256 mismatch for $fileName (expected $($entry.sha256), got $actualHash)"
-            }
-            if ($fileName.EndsWith(".deps.json") -or $fileName.EndsWith(".runtimeconfig.json")) {
-              $rawJsonBytes = [System.IO.File]::ReadAllBytes($targetFile)
-              if ($rawJsonBytes -contains 13) {
-                throw "SCANNER_TIME_ARTIFACT_CRLF_DETECTED: $fileName contains CR (0x0D) bytes on Windows checkout; .gitattributes must enforce LF!"
-              }
-            }
-          }
-          Write-Host "[PASS] All ScannerReader\ScannerTimeCli.* artifacts verified byte-exact against authoritative ScannerTimeCli.manifest.json (zero CRLF mutation)." -ForegroundColor Green
-
-          # 4. Verify 100% byte-for-byte correspondence between Canonical Artifact Directory and ScannerReader\
-          #    and verify PE binaries (.exe, .dll) in Canonical Artifact Directory are 100% identical to raw dotnet publish output
-          foreach ($peBin in @("ScannerTimeCli.exe", "ScannerTimeCli.dll")) {
-            $rawBinSha = (Get-FileHash -LiteralPath (Join-Path $tempPubDir $peBin) -Algorithm SHA256).Hash.ToLowerInvariant()
-            $canBinSha = (Get-FileHash -LiteralPath (Join-Path $tempCanonicalDir $peBin) -Algorithm SHA256).Hash.ToLowerInvariant()
-            if ($rawBinSha -ne $canBinSha) {
-              throw "SCANNER_TIME_BINARY_MUTATED: Canonical binary $peBin ($canBinSha) differs from raw publish binary ($rawBinSha)"
-            }
-          }
-          foreach ($artifact in @("ScannerTimeCli.exe", "ScannerTimeCli.dll", "ScannerTimeCli.deps.json", "ScannerTimeCli.runtimeconfig.json", "ScannerTimeCli.manifest.json")) {
-            $canonicalFile = Join-Path $tempCanonicalDir $artifact
-            if (-not (Test-Path -LiteralPath $canonicalFile -PathType Leaf)) {
-              throw "Missing canonical ScannerTimeCli artifact: $canonicalFile"
-            }
-            $deployedFile = Join-Path $PWD ("ScannerReader\" + $artifact)
-            $canonicalLen = (Get-Item -LiteralPath $canonicalFile -Force).Length
-            $deployedLen = (Get-Item -LiteralPath $deployedFile -Force).Length
-            $canonicalSha = (Get-FileHash -LiteralPath $canonicalFile -Algorithm SHA256).Hash.ToLowerInvariant()
-            $deployedSha = (Get-FileHash -LiteralPath $deployedFile -Algorithm SHA256).Hash.ToLowerInvariant()
-            if ($canonicalLen -ne $deployedLen -or $canonicalSha -ne $deployedSha) {
-              throw "SCANNER_TIME_CI_BUILD_MISMATCH: Canonical CI artifact $artifact (size=$canonicalLen, sha256=$canonicalSha) does not match ScannerReader\$artifact (size=$deployedLen, sha256=$deployedSha)"
-            }
-          }
-          Write-Host "[PASS] Canonical CI artifacts match ScannerReader\ScannerTimeCli.* 100% byte-for-byte." -ForegroundColor Green
-
-          # 5. Verify 32-bit x86 PE header (0x014C) across all native and managed scanner binaries
-          foreach ($peTarget in @(
-            (Join-Path $tempPubDir "ScannerTimeCli.exe"),
-            (Join-Path $tempPubDir "ScannerTimeCli.dll"),
-            (Join-Path $PWD "ScannerReader\ScannerTimeCli.exe"),
-            (Join-Path $PWD "ScannerReader\ScannerTimeCli.dll"),
-            (Join-Path $PWD "ScannerReader\ScannerSyncCli.exe"),
-            (Join-Path $PWD "ScannerReader\FK623Attend.dll")
-          )) {
-            $bytes = [System.IO.File]::ReadAllBytes($peTarget)
-            $peOffset = [System.BitConverter]::ToInt32($bytes, 0x3C)
-            $machine = [System.BitConverter]::ToUInt16($bytes, $peOffset + 4)
-            if ($machine -ne 0x014C) {
-              throw ("PE_ARCH_MISMATCH: {0} must be 32-bit x86 (0x014c), got 0x{1:X4}" -f $peTarget, $machine)
-            }
-          }
-
-          # 6. Execute 32-bit x86 native smoke tests (--version, --help, --smoke-test)
-          $env:DOTNET_ROOT_X86 = "C:\Program Files (x86)\dotnet"
-          ${env:DOTNET_ROOT(x86)} = "C:\Program Files (x86)\dotnet"
-          $scannerTimeExePath = Join-Path $PWD "ScannerReader\ScannerTimeCli.exe"
-          foreach ($smokeFlag in @("--version", "--help", "--smoke-test")) {
-            $smokeOut = (& $scannerTimeExePath $smokeFlag) | Out-String
-            if ($LASTEXITCODE -ne 0) {
-              throw "ScannerTimeCli.exe 32-bit Windows runtime smoke test ($smokeFlag) failed with exit code $LASTEXITCODE"
-            }
-            $smokeObj = $smokeOut.Trim() | ConvertFrom-Json
-            if ($smokeObj.ok -ne $true -or $smokeObj.mode -ne "SmokeTest") {
-              throw "ScannerTimeCli.exe runtime smoke test ($smokeFlag) returned unexpected JSON: $smokeOut"
-            }
-            if ($smokeObj.processArchitecture -ne "x86" -or [int]$smokeObj.pointerSizeBits -ne 32) {
-              throw "ScannerTimeCli.exe did not execute as 32-bit x86 process (processArchitecture=$($smokeObj.processArchitecture), pointerSizeBits=$($smokeObj.pointerSizeBits)): $smokeOut"
-            }
-            if ($smokeObj.sdkDependenciesVerified -ne $true -or $smokeObj.nativeSdkLoadVerified -ne $true) {
-              throw "ScannerTimeCli.exe failed 32-bit native SDK DLL load verification: $smokeOut"
-            }
-          }
-          Write-Host "[PASS] ScannerTimeCli.exe executed natively on Windows 32-bit .NET 10 x86 runtime (--version, --help, --smoke-test: processArchitecture=x86, pointerSizeBits=32, nativeSdkLoadVerified=true)." -ForegroundColor Green
 
           $unexpectedDirtyGit = @(git status --porcelain | Where-Object { $_ -notmatch 'ScannerReader/ScannerTimeCli\.' })
           if ($LASTEXITCODE -ne 0) {
@@ -966,6 +800,8 @@ jobs:
             "scripts\Register_UpdateWorker.ps1",
             "scripts\Master_Migrate_SamAtt.ps1",
             "scripts\Build_SamDev_V14_Package_CI.ps1",
+            "scripts\Build_And_Verify_ScannerTimeCli_CI.ps1",
+            "scripts\Test_Parallel_CollectAll_CI.ps1",
             "scripts\Test_Live_Lifecycle_CI.ps1",
             "scripts\Test_Staging_Contract_And_Live_CI.ps1",
             "scripts\Test_Sandbox_Contract_Precheck_CI.ps1",

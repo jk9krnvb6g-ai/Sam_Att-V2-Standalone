@@ -760,6 +760,7 @@ export async function verifyForwardUpdateAncestryFailClosed(params: {
   gitRepoDir?: string | null;
   envFilePath?: string | null;
   passedProof?: unknown;
+  explicitProofSupplied?: boolean;
   allowGitHubCompare?: boolean;
   customProver?: CustomAncestryProver;
   secret?: string | null;
@@ -845,10 +846,125 @@ export async function verifyForwardUpdateAncestryFailClosed(params: {
     };
   }
 
+  const hasExplicitProof =
+    params.explicitProofSupplied === true || (params.passedProof !== undefined && params.passedProof !== null);
   const gitCwd =
     params.gitRepoDir && fs.existsSync(path.join(path.resolve(params.gitRepoDir), '.git'))
       ? path.resolve(params.gitRepoDir)
       : resolvedAppDir;
+  const hasLocalGit = fs.existsSync(path.join(gitCwd, '.git'));
+
+  // Negative Case G: When an explicit proof artifact is supplied, verify it fail-closed FIRST.
+  // Online GitHub Compare or external provers must NEVER mask a tampered/invalid/mismatched explicit proof.
+  if (hasExplicitProof) {
+    const check = verifyBoundForwardAncestryProof({
+      proof: params.passedProof,
+      expectedRepository: params.allowedRepository,
+      expectedInstalledCommitSha: installedCommit,
+      expectedTargetCommitSha: targetCommit,
+      secret: params.secret,
+      envFilePath: params.envFilePath,
+      requireHmac: true,
+    });
+    if (!check.ok || !check.proof) {
+      return {
+        ok: false,
+        initialInstall: false,
+        errorCode: check.errorCode || 'INVALID_ANCESTRY_PROOF',
+        message: check.message,
+        installedCommitSha: installedCommit,
+        targetCommitSha: targetCommit,
+        relation: 'ORDERING_UNPROVABLE',
+        method: 'NONE',
+        boundProof: null,
+        diagnostics: check.diagnostics,
+      };
+    }
+
+    if (hasLocalGit) {
+      let localGitProof: CommitAncestryProof;
+      try {
+        localGitProof = await proveCommitAncestry({
+          baseCommit: installedCommit,
+          headCommit: targetCommit,
+          cwd: gitCwd,
+          allowGitHubCompare: false,
+          customProver: params.customProver,
+        });
+      } catch (err: unknown) {
+        return {
+          ok: false,
+          initialInstall: false,
+          errorCode: 'ORDERING_UNPROVABLE',
+          message: `ORDERING_UNPROVABLE: Local git ancestry cross-check threw an error (${err instanceof Error ? err.message : String(err)}). Fail-closed.`,
+          installedCommitSha: installedCommit,
+          targetCommitSha: targetCommit,
+          relation: 'ORDERING_UNPROVABLE',
+          method: 'NONE',
+          boundProof: null,
+          diagnostics: check.diagnostics,
+        };
+      }
+
+      if (localGitProof.relation === 'ANCESTOR_OLDER') {
+        return {
+          ok: false,
+          initialInstall: false,
+          errorCode: 'DOWNGRADE_NOT_ALLOWED',
+          message: `DOWNGRADE_NOT_ALLOWED: Target commit '${targetCommit}' is older than installed commit '${installedCommit}'. Use Rollback instead.`,
+          installedCommitSha: installedCommit,
+          targetCommitSha: targetCommit,
+          relation: 'ANCESTOR_OLDER',
+          method: localGitProof.method,
+          boundProof: null,
+          diagnostics: check.diagnostics,
+        };
+      }
+
+      if (localGitProof.relation === 'DIVERGED') {
+        return {
+          ok: false,
+          initialInstall: false,
+          errorCode: 'HISTORY_DIVERGED',
+          message: `HISTORY_DIVERGED: Target commit '${targetCommit}' has diverged from installed commit '${installedCommit}'.`,
+          installedCommitSha: installedCommit,
+          targetCommitSha: targetCommit,
+          relation: 'DIVERGED',
+          method: localGitProof.method,
+          boundProof: null,
+          diagnostics: check.diagnostics,
+        };
+      }
+
+      if (localGitProof.relation === 'IDENTICAL') {
+        return {
+          ok: false,
+          initialInstall: false,
+          errorCode: 'NO_UPDATE_AVAILABLE',
+          message: `NO_UPDATE_AVAILABLE: Target commit '${targetCommit}' is identical to installed commit '${installedCommit}'.`,
+          installedCommitSha: installedCommit,
+          targetCommitSha: targetCommit,
+          relation: 'IDENTICAL',
+          method: localGitProof.method,
+          boundProof: null,
+          diagnostics: check.diagnostics,
+        };
+      }
+    }
+
+    return {
+      ok: true,
+      initialInstall: false,
+      errorCode: null,
+      message: `Verified bound cryptographic forward ancestry proof (${installedCommit.slice(0, 8)} -> ${targetCommit.slice(0, 8)}, origin=${check.proof.method}).`,
+      installedCommitSha: installedCommit,
+      targetCommitSha: targetCommit,
+      relation: 'FORWARD_DESCENDANT',
+      method: 'BOUND_PROOF',
+      boundProof: check.proof,
+      diagnostics: check.diagnostics,
+    };
+  }
 
   let liveProof: CommitAncestryProof;
   try {
@@ -936,46 +1052,6 @@ export async function verifyForwardUpdateAncestryFailClosed(params: {
       relation: 'FORWARD_DESCENDANT',
       method: methodUsed,
       boundProof: bound,
-    };
-  }
-
-  // Live proof returned ORDERING_UNPROVABLE (e.g., .git absent + offline/air-gapped host).
-  // Accept transferred cryptographic proof ONLY if strictly bound to exact installedCommitSha + targetCommitSha + repository + valid HMAC.
-  if (params.passedProof !== undefined && params.passedProof !== null) {
-    const check = verifyBoundForwardAncestryProof({
-      proof: params.passedProof,
-      expectedRepository: params.allowedRepository,
-      expectedInstalledCommitSha: installedCommit,
-      expectedTargetCommitSha: targetCommit,
-      secret: params.secret,
-      envFilePath: params.envFilePath,
-      requireHmac: true,
-    });
-    if (check.ok && check.proof) {
-      return {
-        ok: true,
-        initialInstall: false,
-        errorCode: null,
-        message: `Verified bound cryptographic forward ancestry proof (${installedCommit.slice(0, 8)} -> ${targetCommit.slice(0, 8)}, origin=${check.proof.method}).`,
-        installedCommitSha: installedCommit,
-        targetCommitSha: targetCommit,
-        relation: 'FORWARD_DESCENDANT',
-        method: 'BOUND_PROOF',
-        boundProof: check.proof,
-        diagnostics: check.diagnostics,
-      };
-    }
-    return {
-      ok: false,
-      initialInstall: false,
-      errorCode: check.errorCode || 'INVALID_ANCESTRY_PROOF',
-      message: check.message,
-      installedCommitSha: installedCommit,
-      targetCommitSha: targetCommit,
-      relation: 'ORDERING_UNPROVABLE',
-      method: 'NONE',
-      boundProof: null,
-      diagnostics: check.diagnostics,
     };
   }
 

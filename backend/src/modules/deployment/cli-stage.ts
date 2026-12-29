@@ -149,6 +149,7 @@ async function main(): Promise<void> {
       }
 
       let passedProof: unknown = undefined;
+      let explicitProofSupplied = false;
       const proofFile = readArg('--proof-file');
       const requestFile = readArg('--request-file');
       const stagedDir = readArg('--staged-dir');
@@ -158,6 +159,7 @@ async function main(): Promise<void> {
 
       let proofFileSha256: string | null = null;
       if (proofFile) {
+        explicitProofSupplied = true;
         if (!fs.existsSync(proofFile)) {
           throw Object.assign(new Error(`INVALID_ANCESTRY_PROOF: Proof file '${proofFile}' not found`), {
             code: 'INVALID_ANCESTRY_PROOF',
@@ -175,12 +177,14 @@ async function main(): Promise<void> {
         const reqObj = readJsonFileOrNull(requestFile);
         if (reqObj && 'ancestryProof' in reqObj && reqObj.ancestryProof !== undefined) {
           passedProof = reqObj.ancestryProof;
+          explicitProofSupplied = true;
         }
       } else if (stagedDir) {
         const stagedVerPath = path.join(path.resolve(stagedDir), 'staged-verification.json');
         const stagedObj = readJsonFileOrNull(stagedVerPath);
         if (stagedObj && 'ancestryProof' in stagedObj && stagedObj.ancestryProof !== undefined) {
           passedProof = stagedObj.ancestryProof;
+          explicitProofSupplied = true;
         }
       }
 
@@ -192,6 +196,7 @@ async function main(): Promise<void> {
         gitRepoDir,
         envFilePath: envFile,
         passedProof,
+        explicitProofSupplied,
         allowGitHubCompare,
       });
 

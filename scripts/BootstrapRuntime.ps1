@@ -1945,7 +1945,9 @@ function Assert-SamAttScannerTimeCliIntegrity {
         [Parameter(Mandatory = $true)][string]$RootDir,
         [string]$FailureCode = "SCANNER_TIME_ARTIFACT_TAMPERED",
         [ValidateSet("AUTO", "SCANNER_TIME_CAPABLE", "LEGACY_PRE_SCANNER_TIME", "UNKNOWN_OR_UNTRUSTED")]
-        [string]$ReleaseCapability = "AUTO"
+        [string]$ReleaseCapability = "AUTO",
+        [string]$ExpectedCommitSha = "",
+        [switch]$RequireAuthoritativeRole
     )
     if ($ReleaseCapability -eq "UNKNOWN_OR_UNTRUSTED") {
         throw "ROLLBACK_RELEASE_CAPABILITY_UNTRUSTED: Release capability classification is UNKNOWN_OR_UNTRUSTED for '$RootDir'."
@@ -1988,6 +1990,32 @@ function Assert-SamAttScannerTimeCliIntegrity {
     $manifest = $manifestRaw | ConvertFrom-Json
     if ($null -eq $manifest -or $null -eq $manifest.runtimeArtifacts) {
         throw "${FailureCode}: Invalid or corrupt ScannerTimeCli.manifest.json in '$scannerReaderDir'."
+    }
+
+    if ($RequireAuthoritativeRole) {
+        $topRole = if ($null -ne $manifest.PSObject.Properties["artifactRole"]) { [string]$manifest.artifactRole } else { "" }
+        $provRole = if ($null -ne $manifest.buildProvenance -and $null -ne $manifest.buildProvenance.PSObject.Properties["artifactRole"]) { [string]$manifest.buildProvenance.artifactRole } else { $topRole }
+        if ($topRole.Trim() -ne "CI_AUTHORITATIVE_RELEASE_ARTIFACT" -or $provRole.Trim() -ne "CI_AUTHORITATIVE_RELEASE_ARTIFACT") {
+            throw "${FailureCode}: ScannerTimeCli.manifest.json artifactRole must be 'CI_AUTHORITATIVE_RELEASE_ARTIFACT' (got top='$topRole', provenance='$provRole')."
+        }
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($ExpectedCommitSha)) {
+        $normExpectedCommit = $ExpectedCommitSha.Trim().ToLowerInvariant()
+        if ($normExpectedCommit -notmatch '^[a-f0-9]{40}$') {
+            throw "${FailureCode}: ExpectedCommitSha '$ExpectedCommitSha' is not a valid 40-hex commit SHA."
+        }
+        $manifestCommit = ""
+        if ($null -ne $manifest.buildProvenance -and $null -ne $manifest.buildProvenance.PSObject.Properties["sourceCommitSha"]) {
+            $manifestCommit = ([string]$manifest.buildProvenance.sourceCommitSha).Trim().ToLowerInvariant()
+        } elseif ($null -ne $manifest.PSObject.Properties["sourceCommitSha"]) {
+            $manifestCommit = ([string]$manifest.sourceCommitSha).Trim().ToLowerInvariant()
+        } elseif ($null -ne $manifest.PSObject.Properties["commitSha"]) {
+            $manifestCommit = ([string]$manifest.commitSha).Trim().ToLowerInvariant()
+        }
+        if ([string]::IsNullOrWhiteSpace($manifestCommit) -or $manifestCommit -ne $normExpectedCommit) {
+            throw "${FailureCode}: ScannerTimeCli.manifest.json commit provenance '$manifestCommit' does not match expected commit '$normExpectedCommit'."
+        }
     }
 
     $allEntries = New-Object System.Collections.Generic.List[object]
@@ -4753,6 +4781,8 @@ function Test-SamAttPowerShellParameterContracts {
         "scripts\Register_UpdateWorker.ps1",
         "scripts\Upgrade_Production_Safe.ps1",
         "scripts\Build_SamDev_V14_Package_CI.ps1",
+        "scripts\Build_And_Verify_ScannerTimeCli_CI.ps1",
+        "scripts\Test_Parallel_CollectAll_CI.ps1",
         "scripts\Test_Gate7n_Targeted_CI.ps1",
         "scripts\Test_Windows_Upgrade_CI.ps1",
         "scripts\Build_Verify_Release_CI.ps1",
@@ -4891,6 +4921,13 @@ function Test-SamAttPowerShellParameterContracts {
     foreach ($reqParam in @("ProcessResult", "ExpectedCommitSha", "ExpectedPackageMode", "RequireReadOnlyVerified", "RequireAllPreconditionsVerified", "ExpectFailure", "ExpectedFailurePattern", "DiagnosticOutputPath", "Context", "FailureCode")) {
         if (-not $dryRunAssertCmd.Parameters.ContainsKey($reqParam)) {
             throw "POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Assert-SamAttLiveDryRunResult is missing required parameter '-$reqParam'."
+        }
+    }
+
+    $scannerIntegrityCmd = Get-Command -Name "Assert-SamAttScannerTimeCliIntegrity" -CommandType Function -ErrorAction Stop
+    foreach ($reqParam in @("RootDir", "FailureCode", "ReleaseCapability", "ExpectedCommitSha", "RequireAuthoritativeRole")) {
+        if (-not $scannerIntegrityCmd.Parameters.ContainsKey($reqParam)) {
+            throw "POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Assert-SamAttScannerTimeCliIntegrity is missing required parameter '-$reqParam'."
         }
     }
 

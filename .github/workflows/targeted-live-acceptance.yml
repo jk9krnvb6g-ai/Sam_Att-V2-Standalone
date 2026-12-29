@@ -90,6 +90,30 @@ jobs:
       - name: Install dependencies cleanly (npm ci)
         run: npm ci
 
+      - name: Execute Fast Feedback Acceptance Suite (Phase 02B & CI V2.0)
+        run: npm run test:fast
+
+      - name: Set up .NET 10 SDK for Authoritative ScannerTimeCli (win-x86)
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.404'
+
+      - name: Build & Verify Authoritative ScannerTimeCli (.NET 10 win-x86) Before Packaging
+        shell: powershell
+        env:
+          SAM_ATT_GHA_COMMIT_SHA: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          & .\scripts\Build_And_Verify_ScannerTimeCli_CI.ps1 `
+            -WorkspaceRoot $PWD.Path `
+            -CommitSha $env:SAM_ATT_GHA_COMMIT_SHA `
+            -ArtifactRole "CI_AUTHORITATIVE_RELEASE_ARTIFACT" `
+            -EnsureX86Runtime `
+            -SkipGitCleanCheck
+          if ($LASTEXITCODE -ne 0) {
+            throw "Build_And_Verify_ScannerTimeCli_CI.ps1 failed with exit code $LASTEXITCODE"
+          }
+
       - name: Build production frontend bundle (npm run build)
         run: npm run build
 

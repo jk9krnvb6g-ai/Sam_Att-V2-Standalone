@@ -31,8 +31,12 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
   const ciYamlLf = ciYaml.replace(/\r\n/g, '\n');
   const releaseCiPath = path.resolve(repoRoot, 'scripts', 'Build_Verify_Release_CI.ps1');
   assert.equal(fs.existsSync(releaseCiPath), true, 'Missing extracted CI release & Module 04/05 script scripts/Build_Verify_Release_CI.ps1');
+  const scannerCiPath = path.resolve(repoRoot, 'scripts', 'Build_And_Verify_ScannerTimeCli_CI.ps1');
+  assert.equal(fs.existsSync(scannerCiPath), true, 'Missing shared ScannerTimeCli CI contract scripts/Build_And_Verify_ScannerTimeCli_CI.ps1');
   const releaseCiSrc = fs.readFileSync(releaseCiPath, 'utf8');
-  const ciAndReleaseSrc = `${ciYaml}\n${releaseCiSrc}`;
+  const scannerCiSrc = fs.readFileSync(scannerCiPath, 'utf8');
+  const ciAndReleaseSrc = `${ciYaml}\n${releaseCiSrc}\n${scannerCiSrc}`;
+  const ciAndScannerBuildSrc = `${ciYaml}\n${scannerCiSrc}`;
   const ciHarnessSrc = fs.readFileSync(ciHarnessPath, 'utf8');
   const pkgJson = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
 
@@ -218,27 +222,28 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
     assert.ok(
       ciYaml.includes('actions/setup-dotnet@v4') &&
         ciYaml.includes("dotnet-version: '10.0.404'") &&
-        ciYaml.includes('C:\\Program Files (x86)\\dotnet') &&
-        ciYaml.includes('ScannerTimeCli\\ScannerTimeCli.csproj') &&
-        ciYaml.includes('scripts\\Generate_ScannerTimeCli_Manifest.ps1') &&
-        ciYaml.includes('CI_AUTHORITATIVE_RELEASE_ARTIFACT') &&
-        ciYaml.includes('build-provenance.json') &&
-        ciYaml.includes('ScannerReader\\ScannerTimeCli.manifest.json') &&
-        ciYaml.includes('ScannerReader\\ScannerTimeCli.exe') &&
-        ciYaml.includes('SCANNER_TIME_CI_BUILD_MISMATCH') &&
-        ciYaml.includes('processArchitecture') &&
-        ciYaml.includes('pointerSizeBits') &&
-        ciYaml.includes('nativeSdkLoadVerified') &&
-        ciYaml.includes('SmokeTest') &&
-        ciYaml.includes('40b7d07642d907328b3c02e054599f7a13a6b58a85df9e2b8fb3ea48a0181db2') &&
-        ciYaml.includes('0x014C') &&
+        ciYaml.includes('Build_And_Verify_ScannerTimeCli_CI.ps1') &&
+        ciAndScannerBuildSrc.includes('C:\\Program Files (x86)\\dotnet') &&
+        ciAndScannerBuildSrc.includes('ScannerTimeCli\\ScannerTimeCli.csproj') &&
+        ciAndScannerBuildSrc.includes('scripts\\Generate_ScannerTimeCli_Manifest.ps1') &&
+        ciAndScannerBuildSrc.includes('CI_AUTHORITATIVE_RELEASE_ARTIFACT') &&
+        ciAndScannerBuildSrc.includes('build-provenance.json') &&
+        ciAndScannerBuildSrc.includes('ScannerReader\\ScannerTimeCli.manifest.json') &&
+        ciAndScannerBuildSrc.includes('ScannerReader\\ScannerTimeCli.exe') &&
+        ciAndScannerBuildSrc.includes('SCANNER_TIME_CI_BUILD_MISMATCH') &&
+        ciAndScannerBuildSrc.includes('processArchitecture') &&
+        ciAndScannerBuildSrc.includes('pointerSizeBits') &&
+        ciAndScannerBuildSrc.includes('nativeSdkLoadVerified') &&
+        ciAndScannerBuildSrc.includes('SmokeTest') &&
+        ciAndScannerBuildSrc.includes('40b7d07642d907328b3c02e054599f7a13a6b58a85df9e2b8fb3ea48a0181db2') &&
+        ciAndScannerBuildSrc.includes('0x014C') &&
         ciAndReleaseSrc.includes('Initialize-SamAttScannerStateDirectory') &&
         ciAndReleaseSrc.includes('Resolve-SamAttReleaseCapabilityClassification') &&
         ciAndReleaseSrc.includes('LEGACY_PRE_SCANNER_TIME') &&
         ciAndReleaseSrc.includes('ROLLBACK_SCANNER_ARTIFACT_TAMPERED') &&
         ciYaml.includes('actions/upload-artifact@v4') &&
         ciYaml.includes('sam-att-v2-win-x86-release-bundle'),
-      '.github/workflows/ci.yml and scripts/Build_Verify_Release_CI.ps1 must implement HOTFIX #24.3 Authoritative CI Build Model, Generate_ScannerTimeCli_Manifest.ps1, 32-bit x86 runtime smoke tests, pre-HF24 State directory upgrade test, backward-compatible rollback tests, and actions/upload-artifact@v4 release bundle upload'
+      '.github/workflows/ci.yml, scripts/Build_And_Verify_ScannerTimeCli_CI.ps1 and scripts/Build_Verify_Release_CI.ps1 must implement HOTFIX #24.3 Authoritative CI Build Model, Generate_ScannerTimeCli_Manifest.ps1, 32-bit x86 runtime smoke tests, pre-HF24 State directory upgrade test, backward-compatible rollback tests, and actions/upload-artifact@v4 release bundle upload'
     );
   });
 
@@ -246,7 +251,7 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
     assert.ok(
       ciYaml.includes('fetch-depth: 0') &&
         ciYaml.includes('Test-SamAttPowerShellParameterContracts') &&
-        ciYaml.includes('-CanonicalArtifactDir $tempCanonicalDir') &&
+        ciAndScannerBuildSrc.includes('-CanonicalArtifactDir $tempCanonicalDir') &&
         !ciYaml.includes('-BaseCommitSha "bc229631826f8e86afdfe1be06f834f367b8c95a"') &&
         ciAndReleaseSrc.includes('$dryStateRes.AclVerified') &&
         ciAndReleaseSrc.includes('$dryStateRes.WriteVerified') &&
@@ -255,13 +260,13 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
         ciAndReleaseSrc.includes('8b7eebea6017c72a85c2b6d4c9a9d8e20159502d') &&
         ciAndReleaseSrc.includes('git worktree add --detach') &&
         ciAndReleaseSrc.includes('Test-SamAttRollbackDatabaseCompatibility'),
-      '.github/workflows/ci.yml and scripts/Build_Verify_Release_CI.ps1 must enforce HOTFIX #24.3.1 full git history fetch-depth: 0, PowerShell parameter contract AST validation, -CanonicalArtifactDir byte correspondence, DryRun ACL contract checks, and authentic historical git worktree rollback checks'
+      '.github/workflows/ci.yml, scripts/Build_And_Verify_ScannerTimeCli_CI.ps1 and scripts/Build_Verify_Release_CI.ps1 must enforce HOTFIX #24.3.1 full git history fetch-depth: 0, PowerShell parameter contract AST validation, -CanonicalArtifactDir byte correspondence, DryRun ACL contract checks, and authentic historical git worktree rollback checks'
     );
 
     assert.equal(
       /-LiteralPath\s+(?:"[^"\r\n]*\*[^"\r\n]*"|'[^'\r\n]*\*[^'\r\n]*'|[^\s"'\r\n]*\*[^\s"'\r\n]*)/.test(ciAndReleaseSrc),
       false,
-      '.github/workflows/ci.yml and scripts/Build_Verify_Release_CI.ps1 must never pass wildcard * to -LiteralPath'
+      '.github/workflows/ci.yml, scripts/Build_And_Verify_ScannerTimeCli_CI.ps1 and scripts/Build_Verify_Release_CI.ps1 must never pass wildcard * to -LiteralPath'
     );
   });
 
@@ -590,9 +595,9 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
       releaseCiSrc.includes('EXTRACTED_NEG_CLEANUP_FAILED') &&
         releaseCiSrc.includes('Module04:ExtractedNegProbe') &&
         releaseCiSrc.includes('MODULE0405_UNEXPECTED_LASTEXITCODE') &&
-        ciYaml.includes('DOTNET_X86_LIST_RUNTIMES_FAILED') &&
+        ciAndScannerBuildSrc.includes('DOTNET_X86_LIST_RUNTIMES_FAILED') &&
         ciYaml.includes('GIT_STATUS_FAILED'),
-      'ci.yml and scripts/Build_Verify_Release_CI.ps1 must isolate Module 04 extracted negative probe, check native tool exit codes, and guard Module 04/05 completion boundary'
+      'ci.yml, scripts/Build_And_Verify_ScannerTimeCli_CI.ps1, and scripts/Build_Verify_Release_CI.ps1 must isolate Module 04 extracted negative probe, check native tool exit codes, and guard Module 04/05 completion boundary'
     );
 
     // Shared production helper Invoke-SamAttNativeCommand remains unweakened
@@ -768,8 +773,8 @@ test('Repository CI Compliance Suite (Workflow, CI-Only Recovery Harness & HOTFI
         ciAndReleaseSrc.includes('$env:TEMP') &&
         ciAndReleaseSrc.includes('$env:GITHUB_SHA') &&
         ciAndReleaseSrc.includes('$global:LASTEXITCODE = 0') &&
-        ciYaml.includes('${env:DOTNET_ROOT(x86)}'),
-      'scripts/Build_Verify_Release_CI.ps1 and .github/workflows/ci.yml must use braced #${dryIter}: while preserving valid scoped references'
+        ciAndScannerBuildSrc.includes('${env:DOTNET_ROOT(x86)}'),
+      'scripts/Build_Verify_Release_CI.ps1, scripts/Build_And_Verify_ScannerTimeCli_CI.ps1, and .github/workflows/ci.yml must use braced #${dryIter}: while preserving valid scoped references'
     );
 
     // Real YAML AST parser audit across ALL .github/workflows/*.yml and *.yaml files
@@ -5178,6 +5183,117 @@ jobs:
     } finally {
       fs.rmSync(sandboxTmpRoot, { recursive: true, force: true });
       fs.rmSync(outsideBaseDir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('45. DEPLOYMENT REFACTOR V2.0 PHASE 02B & MASTER CI V2.0: Shared Authoritative Scanner Contract, Case G Early Fail-Closed Guard, Collect-All Parallel Workflow & Strict Final Quality Gate', () => {
+    const collectAllWfPath = path.resolve(repoRoot, '.github', 'workflows', 'ci-v2-collect-all.yml');
+    const targetedWfPath = path.resolve(repoRoot, '.github', 'workflows', 'targeted-live-acceptance.yml');
+    const parallelPsPath = path.resolve(repoRoot, 'scripts', 'Test_Parallel_CollectAll_CI.ps1');
+    const v2RunnerPath = path.resolve(repoRoot, 'tests', 'ci', 'ci-v2-runner.ts');
+    const fastSuitePath = path.resolve(repoRoot, 'tests', 'ci', 'phase02b-fast-acceptance.test.ts');
+    const releaseSelPath = path.resolve(repoRoot, 'backend', 'src', 'modules', 'deployment', 'releaseSelection.ts');
+    const cliStagePath = path.resolve(repoRoot, 'backend', 'src', 'modules', 'deployment', 'cli-stage.ts');
+    const stagingContractCiPath = path.resolve(repoRoot, 'scripts', 'Test_Staging_Contract_And_Live_CI.ps1');
+    const buildPkgCiPath = path.resolve(repoRoot, 'scripts', 'Build_SamDev_V14_Package_CI.ps1');
+
+    for (const reqFile of [
+      collectAllWfPath,
+      targetedWfPath,
+      scannerCiPath,
+      parallelPsPath,
+      v2RunnerPath,
+      fastSuitePath,
+    ]) {
+      assert.equal(fs.existsSync(reqFile), true, `Missing Phase 02B / CI V2.0 file: ${path.relative(repoRoot, reqFile)}`);
+    }
+
+    const collectAllWfSrc = fs.readFileSync(collectAllWfPath, 'utf8');
+    const targetedWfSrc = fs.readFileSync(targetedWfPath, 'utf8');
+    const freshCiYaml = fs.readFileSync(ciYamlPath, 'utf8');
+    const parallelPsSrc = fs.readFileSync(parallelPsPath, 'utf8');
+    const releaseSelSrc = fs.readFileSync(releaseSelPath, 'utf8');
+    const cliStageSrc = fs.readFileSync(cliStagePath, 'utf8');
+    const stagingContractCiSrc = fs.readFileSync(stagingContractCiPath, 'utf8');
+    const buildPkgCiSrc = fs.readFileSync(buildPkgCiPath, 'utf8');
+
+    // 1. All 3 workflows consolidate onto shared Build_And_Verify_ScannerTimeCli_CI.ps1 (.NET 10.0.404 win-x86) + npm run test:fast
+    for (const [wfName, wfSrc] of [
+      ['ci.yml', freshCiYaml],
+      ['targeted-live-acceptance.yml', targetedWfSrc],
+      ['ci-v2-collect-all.yml', collectAllWfSrc],
+    ] as const) {
+      assert.ok(wfSrc.includes('actions/setup-dotnet@v4'), `${wfName} must use actions/setup-dotnet@v4`);
+      assert.ok(wfSrc.includes("dotnet-version: '10.0.404'"), `${wfName} must pin .NET 10.0.404`);
+      assert.ok(
+        wfSrc.includes('scripts\\Build_And_Verify_ScannerTimeCli_CI.ps1'),
+        `${wfName} must invoke shared Build_And_Verify_ScannerTimeCli_CI.ps1`
+      );
+      assert.ok(wfSrc.includes('npm run test:fast'), `${wfName} must execute fast-feedback suite npm run test:fast`);
+    }
+
+    // ci.yml still registers new scripts in AST check & preserves zero continue-on-error
+    assert.ok(freshCiYaml.includes('"scripts\\Build_And_Verify_ScannerTimeCli_CI.ps1"'));
+    assert.ok(freshCiYaml.includes('"scripts\\Test_Parallel_CollectAll_CI.ps1"'));
+    assert.equal(/^\s*continue-on-error\s*:/m.test(freshCiYaml), false);
+
+    // 2. Early fail-fast scanner manifest preflight in package builder & live subset runner
+    assert.ok(
+      buildPkgCiSrc.includes('-ExpectedCommitSha $preflightCommitSha') &&
+        buildPkgCiSrc.includes('-RequireAuthoritativeRole') &&
+        buildPkgCiSrc.includes('SCANNER_MANIFEST_MISMATCH'),
+      'Build_SamDev_V14_Package_CI.ps1 must fail fast before Node/WinSW downloads on SCANNER_MANIFEST_MISMATCH'
+    );
+    assert.ok(
+      stagingContractCiSrc.includes('-RootDir $extractDir') &&
+        stagingContractCiSrc.includes('Assert-SamAttScannerTimeCliIntegrity') &&
+        stagingContractCiSrc.includes('-RequireAuthoritativeRole') &&
+        stagingContractCiSrc.includes('[switch]$CollectAllFailures') &&
+        stagingContractCiSrc.includes('staging-contract-live-subset.results.json'),
+      'Test_Staging_Contract_And_Live_CI.ps1 must preflight ScannerTimeCli manifest and support -CollectAllFailures JSON output'
+    );
+
+    // 3. Negative Case G fail-closed fix before online GITHUB_COMPARE fallback
+    assert.ok(
+      releaseSelSrc.includes('explicitProofSupplied?: boolean') &&
+        releaseSelSrc.includes('params.explicitProofSupplied') &&
+        cliStageSrc.includes('explicitProofSupplied'),
+      'releaseSelection.ts and cli-stage.ts must enforce fail-closed explicit proof verification before GITHUB_COMPARE fallback (Case G)'
+    );
+
+    // 4. ci-v2-collect-all.yml parses cleanly, respects expression limits, and enforces strict Final Quality Gate
+    const doc = YAML.parseDocument(collectAllWfSrc);
+    assert.equal(doc.errors.length, 0, '.github/workflows/ci-v2-collect-all.yml must parse cleanly as YAML');
+    YAML.visit(doc, {
+      Scalar(_k, node) {
+        if (typeof node.value === 'string' && node.value.includes('${{')) {
+          assert.ok(
+            node.value.length < 1000,
+            `YAML expression scalar in ci-v2-collect-all.yml must stay < 1000 chars (got ${node.value.length})`
+          );
+        }
+      },
+    });
+    for (const marker of [
+      'preflight-and-fast-feedback',
+      'build-once-candidate',
+      'parallel-diagnostic-groups',
+      'fail-fast: false',
+      'consolidate-and-quality-gate',
+      '--strict-gate',
+      'release-publication',
+      'retest_failed_ids',
+      'retest_groups',
+    ]) {
+      assert.ok(collectAllWfSrc.includes(marker), `.github/workflows/ci-v2-collect-all.yml missing required marker: ${marker}`);
+    }
+
+    // 5. Test_Parallel_CollectAll_CI.ps1 7-bit ASCII, no BOM, and canonical catalog IDs
+    const psBuf = fs.readFileSync(parallelPsPath);
+    assert.equal(psBuf[0] === 0xef && psBuf[1] === 0xbb && psBuf[2] === 0xbf, false, 'Test_Parallel_CollectAll_CI.ps1 must have no BOM');
+    assert.equal(/[^\x00-\x7F]/.test(parallelPsSrc), false, 'Test_Parallel_CollectAll_CI.ps1 must be 7-bit ASCII');
+    for (const cid of ['PKG-01', 'STG-01', 'ISO-01', 'NEG-01', 'WIN-01', 'SQL-01', 'MDB-01', 'BKP-01', 'RBK-01', 'LCK-01', 'LEG-01']) {
+      assert.ok(parallelPsSrc.includes(`"${cid}"`), `Test_Parallel_CollectAll_CI.ps1 missing canonical catalog ID ${cid}`);
     }
   });
 });
