@@ -456,7 +456,13 @@ console.log('CERT_GENERATED_OK');
 
 Write-Host "=== SAM-DEV V1.4 Live Windows Lifecycle & Negative Test Suite ===" -ForegroundColor Cyan
 
-$ciLiveRoot = Join-Path $RunnerTempDir ("samdev_v14_live_" + [Guid]::NewGuid().ToString("N"))
+$ciLiveSandbox = Resolve-SamAttAuthoritativeSandboxRoot `
+    -RequestedTempDir $RunnerTempDir `
+    -SandboxPrefix "samdev_v14_live" `
+    -FailureCode "LIVE_CI_TEMP_CONTRACT_FAILED"
+$ciLiveRoot = $ciLiveSandbox.SandboxDir
+$ciLivePreDiag = Get-SamAttTempContractDiagnostics -RequestedTempDir $RunnerTempDir -SandboxRoot $ciLiveRoot
+Write-SamAttTempContractDiagnostics -Diagnostics $ciLivePreDiag -Context "LiveLifecycle-PreExtract"
 $spaceAppRoot = Join-Path $ciLiveRoot "Hospital Apps\Sam Att Live Test"
 $legacyRoot = Join-Path $ciLiveRoot "Legacy MultiRoot\Sam_Att"
 $migratedRoot = Join-Path $ciLiveRoot "Unified Target\Sam Att Migrated"
@@ -476,6 +482,12 @@ try {
     $extractVerify = Join-Path $ciLiveRoot "extract_live01"
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [System.IO.Compression.ZipFile]::ExtractToDirectory($resolvedZip, $extractVerify)
+    $ciExtractPrivNode = Join-Path $extractVerify "Runtime\Node\node.exe"
+    if (Test-Path -LiteralPath $ciExtractPrivNode -PathType Leaf) {
+        [void](Resolve-SamAttAuthoritativeSandboxRoot -NodeExe $ciExtractPrivNode -RequestedTempDir $ciLiveRoot -RequireRequestedWithinOsTemp -FailureCode "LIVE_CI_NODE_TEMP_CONTRACT_FAILED")
+        $ciPostExtractDiag = Get-SamAttTempContractDiagnostics -NodeExe $ciExtractPrivNode -RequestedTempDir $RunnerTempDir -SandboxRoot $ciLiveRoot
+        Write-SamAttTempContractDiagnostics -Diagnostics $ciPostExtractDiag -Context "LiveLifecycle-PostExtract"
+    }
 
     if ($TestScope -eq "All") {
 
@@ -1156,14 +1168,18 @@ try {
     # Initialize SQLite schema using the CI artifact's own private Node.js runtime
     $live12PrivNode = Join-Path $extractVerify "Runtime\Node\node.exe"
     $live12TsxLoaderUri = ConvertTo-SamAttNodeFileUri -Path (Join-Path $extractVerify "node_modules\tsx\dist\loader.mjs")
-    $live12PrevEnvPath = $env:SAM_ATT_ENV_PATH
-    try {
-        $env:SAM_ATT_ENV_PATH = $live12EnvPath
-        $migInitOut12 = & $live12PrivNode --import $live12TsxLoaderUri (Join-Path $extractVerify "backend\src\database\cli-migrate.ts") 2>&1
-        Assert-LiveCondition ($LASTEXITCODE -eq 0) "LIVE-12: SQLite preflight DB init failed: $($migInitOut12 -join ' ')"
-    } finally {
-        $env:SAM_ATT_ENV_PATH = $live12PrevEnvPath
-    }
+    $live12TempDiag = Get-SamAttTempContractDiagnostics -NodeExe $live12PrivNode -RequestedTempDir $RunnerTempDir -SandboxRoot $ciLiveRoot -EnvFilePath $live12EnvPath -SqlitePath $live12SqlitePath -NodeEnvValue "development"
+    Write-SamAttTempContractDiagnostics -Diagnostics $live12TempDiag -Context "LIVE-12-PreMigrate"
+    Assert-LiveCondition ($live12TempDiag.EnvFileWithinAuthoritativeOsTemp -and $live12TempDiag.SqliteWithinAuthoritativeOsTemp) "LIVE-12: live12EnvPath and live12SqlitePath must reside inside authoritative os.tmpdir() '$($live12TempDiag.AuthoritativeOsTempRoot)'"
+    $migInitOut12 = Invoke-SamAttNativeCommand `
+        -Executable $live12PrivNode `
+        -Arguments @("--import", $live12TsxLoaderUri, (Join-Path $extractVerify "backend\src\database\cli-migrate.ts")) `
+        -WorkingDirectory $extractVerify `
+        -IsolateSamAttEnvironment `
+        -EnvironmentOverrides @{ SAM_ATT_ENV_PATH = $live12EnvPath } `
+        -FailureCode "LIVE12_SQLITE_INIT_FAILED" `
+        -AllowNonZeroExit
+    Assert-LiveCondition ($migInitOut12.ExitCode -eq 0) "LIVE-12: SQLite preflight DB init failed: $(Protect-CiDiagnosticOutput -Text $migInitOut12.StdErr)"
 
     $live12PolicyPath = Join-Path $live12DeployDir "approved-releases.json"
     $live12PolicyObj = [ordered]@{
@@ -1478,6 +1494,9 @@ try {
         Copy-Item -LiteralPath $mf13.FullName -Destination (Join-Path $live13Mig007Dir $mf13.Name) -Force
     }
     $mig001To007Csv = (@($mig001To007Files | ForEach-Object { $_.Name })) -join ","
+    $live13TempDiag = Get-SamAttTempContractDiagnostics -NodeExe $live12PrivNode -RequestedTempDir $RunnerTempDir -SandboxRoot $ciLiveRoot -EnvFilePath $livePaths.EnvFilePath -SqlitePath $sqliteDbPath -NodeEnvValue "test"
+    Write-SamAttTempContractDiagnostics -Diagnostics $live13TempDiag -Context "LIVE-13-PreSeed"
+    Assert-LiveCondition ($live13TempDiag.EnvFileWithinAuthoritativeOsTemp -and $live13TempDiag.SqliteWithinAuthoritativeOsTemp) "LIVE-13: EnvFilePath and SqlitePath must reside inside authoritative os.tmpdir() '$($live13TempDiag.AuthoritativeOsTempRoot)'"
     $seed007Proc = Invoke-SamAttNativeCommand `
         -Executable $live12PrivNode `
         -Arguments @("--import", $live12TsxLoaderUri, (Join-Path $extractVerify "backend\src\database\cli-migrate.ts"), ("--migrations-dir=" + $live13Mig007Dir), ("--approved-migrations=" + $mig001To007Csv), "--no-seed", "--json") `

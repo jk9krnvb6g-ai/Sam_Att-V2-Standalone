@@ -587,9 +587,13 @@ if ($RunLiveLifecycleSubset) {
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $ps51Exe = Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe"
-    $subsetRootRaw = Join-Path $RunnerTempDir ("sam_att_targeted_live12_" + [Guid]::NewGuid().ToString("N").Substring(0, 8))
-    New-Item -ItemType Directory -Path $subsetRootRaw -Force | Out-Null
-    $subsetRoot = Resolve-SamAttCanonicalLongPath -Path $subsetRootRaw
+    $subsetSandboxResolution = Resolve-SamAttAuthoritativeSandboxRoot `
+        -RequestedTempDir $RunnerTempDir `
+        -SandboxPrefix "sam_att_targeted_live12" `
+        -FailureCode "TARGETED_LIVE12_TEMP_CONTRACT_FAILED"
+    $subsetRoot = $subsetSandboxResolution.SandboxDir
+    $preSubsetTempDiag = Get-SamAttTempContractDiagnostics -RequestedTempDir $RunnerTempDir -SandboxRoot $subsetRoot
+    Write-SamAttTempContractDiagnostics -Diagnostics $preSubsetTempDiag -Context "Targeted-LIVE12-PreExtract"
     $subsetSvcName = "SamAttV2CiSubset"
     $subsetHttpsPort = 14125
 
@@ -601,6 +605,7 @@ if ($RunLiveLifecycleSubset) {
         $commitSha = ([string]$relMan.commitSha).Trim().ToLowerInvariant()
         $privNode = Join-Path $extractDir "Runtime\Node\node.exe"
         Assert-StagingContractCondition (Test-Path -LiteralPath $privNode -PathType Leaf) "Targeted LIVE-12: Missing private Runtime\Node\node.exe in '$extractDir'"
+        [void](Resolve-SamAttAuthoritativeSandboxRoot -NodeExe $privNode -RequestedTempDir $subsetRoot -RequireRequestedWithinOsTemp -FailureCode "TARGETED_LIVE12_NODE_TEMP_CONTRACT_FAILED")
 
         # Live Case H Precondition 1: Non-existent service MUST fail Wait-SamAttLiveServiceReady cleanly
         $samRoot = Join-Path $subsetRoot "Sam_Att"
@@ -669,6 +674,15 @@ if ($RunLiveLifecycleSubset) {
             "SAM_ATT_UNIFIED_ROOT=true"
         ) -join "`r`n"
         [System.IO.File]::WriteAllText($subsetPaths.EnvFilePath, ($envBody + "`r`n"), $utf8NoBom)
+        $subsetNodeTempDiag = Get-SamAttTempContractDiagnostics `
+            -NodeExe $subsetPrivNode `
+            -RequestedTempDir $RunnerTempDir `
+            -SandboxRoot $subsetRoot `
+            -EnvFilePath $subsetPaths.EnvFilePath `
+            -SqlitePath $sqlitePath `
+            -NodeEnvValue "test"
+        Write-SamAttTempContractDiagnostics -Diagnostics $subsetNodeTempDiag -Context "Targeted-LIVE12-EnvContract"
+        Assert-StagingContractCondition ($subsetNodeTempDiag.EnvFileWithinAuthoritativeOsTemp -and $subsetNodeTempDiag.SqliteWithinAuthoritativeOsTemp) "Targeted LIVE-12: EnvFilePath and SqlitePath must reside inside authoritative os.tmpdir() '$($subsetNodeTempDiag.AuthoritativeOsTempRoot)'"
 
         $repairRes = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
             "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",

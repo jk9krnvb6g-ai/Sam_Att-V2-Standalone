@@ -124,7 +124,7 @@ jobs:
           $selfContainedZip = Join-Path $env:SAM_ATT_GHA_RUNNER_TEMP "sam_att_ci_release_bundle\sam-att-v2-standalone-samdev-v1.4-windows-selfcontained.zip"
           $diagDir = Join-Path $env:SAM_ATT_GHA_RUNNER_TEMP "sam_att_targeted_live_diagnostics"
           New-Item -ItemType Directory -Path $diagDir -Force | Out-Null
-          & .\scripts\Test_Staging_Contract_And_Live_CI.ps1 -WorkspaceRoot $PWD.Path -RunnerTempDir $env:SAM_ATT_GHA_RUNNER_TEMP -SelfContainedZipPath $selfContainedZip -Iterations $iterCount -RunLiveLifecycleSubset -DiagnosticOutputDir $diagDir
+          & .\scripts\Test_Staging_Contract_And_Live_CI.ps1 -WorkspaceRoot $PWD.Path -RunnerTempDir $env:TEMP -SelfContainedZipPath $selfContainedZip -Iterations $iterCount -RunLiveLifecycleSubset -DiagnosticOutputDir $diagDir
           if ($LASTEXITCODE -ne 0) {
             throw "TARGETED_LIVE12_ACCEPTANCE_FAILED: Test_Staging_Contract_And_Live_CI.ps1 failed with exit code $LASTEXITCODE"
           }
@@ -142,7 +142,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $selfContainedZip = Join-Path $env:SAM_ATT_GHA_RUNNER_TEMP "sam_att_ci_release_bundle\sam-att-v2-standalone-samdev-v1.4-windows-selfcontained.zip"
-          & .\scripts\Test_Live_Lifecycle_CI.ps1 -WorkspaceRoot $PWD.Path -RunnerTempDir $env:SAM_ATT_GHA_RUNNER_TEMP -SelfContainedZipPath $selfContainedZip -TestScope Live13MigrationOnly
+          & .\scripts\Test_Live_Lifecycle_CI.ps1 -WorkspaceRoot $PWD.Path -RunnerTempDir $env:TEMP -SelfContainedZipPath $selfContainedZip -TestScope Live13MigrationOnly
           if ($LASTEXITCODE -ne 0) {
             throw "TARGETED_LIVE13_ACCEPTANCE_FAILED: Test_Live_Lifecycle_CI.ps1 Live13MigrationOnly failed with exit code $LASTEXITCODE"
           }

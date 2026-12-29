@@ -203,6 +203,32 @@ function Invoke-SamAttNativeCommand {
                 }
             }
         }
+
+        if ($IsolateSamAttEnvironment) {
+            $callerClearsTemp = $false
+            $callerClearsTmp = $false
+            $callerClearsTmpDir = $false
+            foreach ($clrPatCheck in $clearPatterns) {
+                if ([string]::Equals([string]$clrPatCheck, "TEMP", [System.StringComparison]::OrdinalIgnoreCase)) { $callerClearsTemp = $true }
+                if ([string]::Equals([string]$clrPatCheck, "TMP", [System.StringComparison]::OrdinalIgnoreCase)) { $callerClearsTmp = $true }
+                if ([string]::Equals([string]$clrPatCheck, "TMPDIR", [System.StringComparison]::OrdinalIgnoreCase)) { $callerClearsTmpDir = $true }
+            }
+            $hostOsTempRaw = [System.IO.Path]::GetTempPath()
+            $hostOsTempCanon = Resolve-SamAttCanonicalLongPath -Path $hostOsTempRaw
+            $isWinHost = Test-SamAttIsWindowsPlatform
+            if (($isWinHost -and $hostOsTempCanon.Length -gt 3) -or ((-not $isWinHost) -and $hostOsTempCanon.Length -gt 1)) {
+                $hostOsTempCanon = $hostOsTempCanon.TrimEnd('\', '/')
+            }
+            if ((-not $overrideKeySet.Contains("TEMP")) -and (-not $callerClearsTemp)) {
+                $psi.EnvironmentVariables["TEMP"] = $hostOsTempCanon
+            }
+            if ((-not $overrideKeySet.Contains("TMP")) -and (-not $callerClearsTmp)) {
+                $psi.EnvironmentVariables["TMP"] = $hostOsTempCanon
+            }
+            if ((-not $isWinHost) -and (-not $overrideKeySet.Contains("TMPDIR")) -and (-not $callerClearsTmpDir)) {
+                $psi.EnvironmentVariables["TMPDIR"] = $hostOsTempCanon
+            }
+        }
     }
 
     $proc = New-Object System.Diagnostics.Process
@@ -2957,6 +2983,291 @@ function Get-SamAttNodeTempRoot {
         New-Item -ItemType Directory -Path $resolvedTmp -Force | Out-Null
     }
     return $resolvedTmp
+}
+
+function Test-SamAttPathWithinBaseDir {
+    param(
+        [Parameter(Mandatory = $true)][string]$BaseDir,
+        [Parameter(Mandatory = $true)][string]$CandidatePath
+    )
+    if ([string]::IsNullOrWhiteSpace($BaseDir) -or [string]::IsNullOrWhiteSpace($CandidatePath)) {
+        return $false
+    }
+    $isWin = Test-SamAttIsWindowsPlatform
+    $cmp = if ($isWin) { [System.StringComparison]::OrdinalIgnoreCase } else { [System.StringComparison]::Ordinal }
+    $canonBase = Resolve-SamAttCanonicalLongPath -Path $BaseDir
+    $canonCandidate = Resolve-SamAttCanonicalLongPath -Path $CandidatePath
+    if (($isWin -and $canonBase.Length -gt 3) -or ((-not $isWin) -and $canonBase.Length -gt 1)) {
+        $canonBase = $canonBase.TrimEnd('\', '/')
+    }
+    if (($isWin -and $canonCandidate.Length -gt 3) -or ((-not $isWin) -and $canonCandidate.Length -gt 1)) {
+        $canonCandidate = $canonCandidate.TrimEnd('\', '/')
+    }
+    if ([string]::Equals($canonCandidate, $canonBase, $cmp)) {
+        return $true
+    }
+    $sep = [System.IO.Path]::DirectorySeparatorChar
+    $basePrefix = if ($canonBase.EndsWith([string]$sep)) { $canonBase } else { $canonBase + $sep }
+    return $canonCandidate.StartsWith($basePrefix, $cmp)
+}
+
+function Get-SamAttTempContractDiagnostics {
+    param(
+        [string]$NodeExe = "",
+        [string]$RequestedTempDir = "",
+        [string]$SandboxRoot = "",
+        [string]$EnvFilePath = "",
+        [string]$SqlitePath = "",
+        [string]$NodeEnvValue = ""
+    )
+    $isWin = Test-SamAttIsWindowsPlatform
+    $cmp = if ($isWin) { [System.StringComparison]::OrdinalIgnoreCase } else { [System.StringComparison]::Ordinal }
+
+    $rawDotNetTemp = [System.IO.Path]::GetTempPath()
+    $canonDotNetTemp = Resolve-SamAttCanonicalLongPath -Path $rawDotNetTemp
+    if (($isWin -and $canonDotNetTemp.Length -gt 3) -or ((-not $isWin) -and $canonDotNetTemp.Length -gt 1)) {
+        $canonDotNetTemp = $canonDotNetTemp.TrimEnd('\', '/')
+    }
+
+    $envTempRaw = if ($null -ne $env:TEMP) { [string]$env:TEMP } else { "" }
+    $envTmpRaw = if ($null -ne $env:TMP) { [string]$env:TMP } else { "" }
+    $canonEnvTemp = ""
+    $canonEnvTmp = ""
+    if (-not [string]::IsNullOrWhiteSpace($envTempRaw)) {
+        try {
+            $canonEnvTemp = Resolve-SamAttCanonicalLongPath -Path $envTempRaw
+            if (($isWin -and $canonEnvTemp.Length -gt 3) -or ((-not $isWin) -and $canonEnvTemp.Length -gt 1)) {
+                $canonEnvTemp = $canonEnvTemp.TrimEnd('\', '/')
+            }
+        } catch {}
+    }
+    if (-not [string]::IsNullOrWhiteSpace($envTmpRaw)) {
+        try {
+            $canonEnvTmp = Resolve-SamAttCanonicalLongPath -Path $envTmpRaw
+            if (($isWin -and $canonEnvTmp.Length -gt 3) -or ((-not $isWin) -and $canonEnvTmp.Length -gt 1)) {
+                $canonEnvTmp = $canonEnvTmp.TrimEnd('\', '/')
+            }
+        } catch {}
+    }
+    $tempTmpAligned = $true
+    if (-not [string]::IsNullOrWhiteSpace($canonEnvTemp) -and (-not [string]::IsNullOrWhiteSpace($canonEnvTmp))) {
+        $tempTmpAligned = [string]::Equals($canonEnvTemp, $canonEnvTmp, $cmp)
+    }
+
+    $runnerTempRaw = if ($null -ne $env:RUNNER_TEMP) { [string]$env:RUNNER_TEMP } else { "" }
+    $ghaRunnerTempRaw = if ($null -ne $env:SAM_ATT_GHA_RUNNER_TEMP) { [string]$env:SAM_ATT_GHA_RUNNER_TEMP } else { "" }
+
+    $nodeOsTmpdir = ""
+    if (-not [string]::IsNullOrWhiteSpace($NodeExe) -and (Test-Path -LiteralPath $NodeExe -PathType Leaf)) {
+        $rawNodeTmp = Get-SamAttNodeTempRoot -NodeExe $NodeExe
+        $nodeOsTmpdir = Resolve-SamAttCanonicalLongPath -Path $rawNodeTmp
+        if (($isWin -and $nodeOsTmpdir.Length -gt 3) -or ((-not $isWin) -and $nodeOsTmpdir.Length -gt 1)) {
+            $nodeOsTmpdir = $nodeOsTmpdir.TrimEnd('\', '/')
+        }
+    }
+
+    $authoritativeOsTempRoot = if (-not [string]::IsNullOrWhiteSpace($nodeOsTmpdir)) { $nodeOsTmpdir } else { $canonDotNetTemp }
+    Assert-SamAttPathNoReparsePointHierarchy -TargetPath $authoritativeOsTempRoot -FailureCode "UNSAFE_AUTHORITATIVE_TEMP_ROOT"
+    $osTempMismatch = $false
+    if (-not [string]::IsNullOrWhiteSpace($nodeOsTmpdir)) {
+        $osTempMismatch = -not [string]::Equals($nodeOsTmpdir, $canonDotNetTemp, $cmp)
+    }
+
+    $canonReqTemp = ""
+    $reqWithinAuth = $false
+    if (-not [string]::IsNullOrWhiteSpace($RequestedTempDir)) {
+        try {
+            $canonReqTemp = Resolve-SamAttCanonicalLongPath -Path $RequestedTempDir
+            if (($isWin -and $canonReqTemp.Length -gt 3) -or ((-not $isWin) -and $canonReqTemp.Length -gt 1)) {
+                $canonReqTemp = $canonReqTemp.TrimEnd('\', '/')
+            }
+            $reqWithinAuth = Test-SamAttPathWithinBaseDir -BaseDir $authoritativeOsTempRoot -CandidatePath $canonReqTemp
+        } catch {}
+    }
+
+    $canonSandbox = ""
+    $sandboxWithinAuth = $false
+    if (-not [string]::IsNullOrWhiteSpace($SandboxRoot)) {
+        try {
+            $canonSandbox = Resolve-SamAttCanonicalLongPath -Path $SandboxRoot
+            if (($isWin -and $canonSandbox.Length -gt 3) -or ((-not $isWin) -and $canonSandbox.Length -gt 1)) {
+                $canonSandbox = $canonSandbox.TrimEnd('\', '/')
+            }
+            $sandboxWithinAuth = Test-SamAttPathWithinBaseDir -BaseDir $authoritativeOsTempRoot -CandidatePath $canonSandbox
+        } catch {}
+    }
+
+    $canonEnvFile = ""
+    $envFileWithinAuth = $false
+    if (-not [string]::IsNullOrWhiteSpace($EnvFilePath)) {
+        try {
+            $canonEnvFile = Resolve-SamAttCanonicalLongPath -Path $EnvFilePath
+            $envFileWithinAuth = Test-SamAttPathWithinBaseDir -BaseDir $authoritativeOsTempRoot -CandidatePath $canonEnvFile
+        } catch {}
+    }
+
+    $canonSqlite = ""
+    $sqliteWithinAuth = $false
+    if (-not [string]::IsNullOrWhiteSpace($SqlitePath)) {
+        try {
+            $canonSqlite = Resolve-SamAttCanonicalLongPath -Path $SqlitePath
+            $sqliteWithinAuth = Test-SamAttPathWithinBaseDir -BaseDir $authoritativeOsTempRoot -CandidatePath $canonSqlite
+        } catch {}
+    }
+
+    $summaryParts = New-Object 'System.Collections.Generic.List[string]'
+    [void]$summaryParts.Add(("AuthoritativeOsTempRoot='{0}'" -f $authoritativeOsTempRoot))
+    [void]$summaryParts.Add(("DotNetGetTempPath='{0}'" -f $canonDotNetTemp))
+    if (-not [string]::IsNullOrWhiteSpace($nodeOsTmpdir)) {
+        [void]$summaryParts.Add(("NodeOsTmpdir='{0}'" -f $nodeOsTmpdir))
+    }
+    [void]$summaryParts.Add(("EnvTemp='{0}'" -f $envTempRaw))
+    [void]$summaryParts.Add(("EnvTmp='{0}'" -f $envTmpRaw))
+    [void]$summaryParts.Add(("TempTmpAligned={0}" -f $tempTmpAligned))
+    if (-not [string]::IsNullOrWhiteSpace($runnerTempRaw)) {
+        [void]$summaryParts.Add(("RunnerTemp='{0}'" -f $runnerTempRaw))
+    }
+    if (-not [string]::IsNullOrWhiteSpace($ghaRunnerTempRaw)) {
+        [void]$summaryParts.Add(("GhaRunnerTemp='{0}'" -f $ghaRunnerTempRaw))
+    }
+    if (-not [string]::IsNullOrWhiteSpace($RequestedTempDir)) {
+        [void]$summaryParts.Add(("RequestedTempDir='{0}'(WithinOsTemp={1})" -f $canonReqTemp, $reqWithinAuth))
+    }
+    if (-not [string]::IsNullOrWhiteSpace($SandboxRoot)) {
+        [void]$summaryParts.Add(("SandboxRoot='{0}'(WithinOsTemp={1})" -f $canonSandbox, $sandboxWithinAuth))
+    }
+    if (-not [string]::IsNullOrWhiteSpace($EnvFilePath)) {
+        [void]$summaryParts.Add(("ResolvedSamAttEnvPath='{0}'(WithinOsTemp={1})" -f $canonEnvFile, $envFileWithinAuth))
+    }
+    if (-not [string]::IsNullOrWhiteSpace($SqlitePath)) {
+        [void]$summaryParts.Add(("ResolvedSamAttSqlitePath='{0}'(WithinOsTemp={1})" -f $canonSqlite, $sqliteWithinAuth))
+    }
+    if (-not [string]::IsNullOrWhiteSpace($NodeEnvValue)) {
+        [void]$summaryParts.Add(("NODE_ENV='{0}'" -f $NodeEnvValue))
+    }
+
+    return [PSCustomObject]@{
+        RawDotNetTempPath                     = $rawDotNetTemp
+        CanonicalDotNetTempRoot               = $canonDotNetTemp
+        EnvTemp                               = $envTempRaw
+        CanonicalEnvTemp                      = $canonEnvTemp
+        EnvTmp                                = $envTmpRaw
+        CanonicalEnvTmp                       = $canonEnvTmp
+        TempTmpAligned                        = $tempTmpAligned
+        RunnerTemp                            = $runnerTempRaw
+        GhaRunnerTemp                         = $ghaRunnerTempRaw
+        NodeOsTmpdir                          = $nodeOsTmpdir
+        AuthoritativeOsTempRoot               = $authoritativeOsTempRoot
+        OsTempMismatch                        = $osTempMismatch
+        RequestedTempDir                      = $RequestedTempDir
+        CanonicalRequestedTempDir             = $canonReqTemp
+        RequestedTempWithinAuthoritativeOsTemp = $reqWithinAuth
+        SandboxRoot                           = $SandboxRoot
+        CanonicalSandboxRoot                  = $canonSandbox
+        SandboxWithinAuthoritativeOsTemp      = $sandboxWithinAuth
+        EnvFilePath                           = $EnvFilePath
+        CanonicalEnvFilePath                  = $canonEnvFile
+        EnvFileWithinAuthoritativeOsTemp      = $envFileWithinAuth
+        SqlitePath                            = $SqlitePath
+        CanonicalSqlitePath                   = $canonSqlite
+        SqliteWithinAuthoritativeOsTemp       = $sqliteWithinAuth
+        NodeEnvValue                          = $NodeEnvValue
+        FormattedSummary                      = ($summaryParts -join "; ")
+    }
+}
+
+function Write-SamAttTempContractDiagnostics {
+    param(
+        [Parameter(Mandatory = $true)]$Diagnostics,
+        [string]$Context = "TempContract"
+    )
+    $safeLine = Protect-SamAttDryRunDiagnosticText -Text ([string]$Diagnostics.FormattedSummary) -MaxLength 0
+    Write-Host ("[TEMP-CONTRACT-DIAG][{0}] {1}" -f $Context, $safeLine) -ForegroundColor DarkCyan
+}
+
+function Resolve-SamAttAuthoritativeSandboxRoot {
+    param(
+        [string]$RequestedTempDir = "",
+        [string]$NodeExe = "",
+        [string]$SandboxPrefix = "",
+        [switch]$RequireRequestedWithinOsTemp,
+        [string]$FailureCode = "TEMP_SANDBOX_CONTRACT_FAILED"
+    )
+    $isWin = Test-SamAttIsWindowsPlatform
+    $diag = Get-SamAttTempContractDiagnostics -NodeExe $NodeExe -RequestedTempDir $RequestedTempDir
+    $authOsTemp = $diag.AuthoritativeOsTempRoot
+    if (-not (Test-Path -LiteralPath $authOsTemp -PathType Container)) {
+        New-Item -ItemType Directory -Path $authOsTemp -Force | Out-Null
+    }
+    Assert-SamAttPathNoReparsePointHierarchy -TargetPath $authOsTemp -FailureCode "${FailureCode}_REPARSE_POINT"
+
+    $sandboxBaseRoot = $authOsTemp
+    $canonReq = ""
+    $reqWithinAuth = $true
+    $redirected = $false
+    $resolutionMode = "AUTHORITATIVE_OS_TEMP"
+
+    if (-not [string]::IsNullOrWhiteSpace($RequestedTempDir)) {
+        if ($RequestedTempDir -match '(?:^|[\\/])\.\.(?:$|[\\/])') {
+            throw "${FailureCode}_TRAVERSAL: RequestedTempDir '$RequestedTempDir' must not contain relative '..' traversal segments."
+        }
+        $reqFull = [System.IO.Path]::GetFullPath($RequestedTempDir)
+        Assert-SamAttPathNoReparsePointHierarchy -TargetPath $reqFull -FailureCode "${FailureCode}_REPARSE_POINT"
+        $canonReq = Resolve-SamAttCanonicalLongPath -Path $reqFull
+        if (($isWin -and $canonReq.Length -gt 3) -or ((-not $isWin) -and $canonReq.Length -gt 1)) {
+            $canonReq = $canonReq.TrimEnd('\', '/')
+        }
+        $reqWithinAuth = Test-SamAttPathWithinBaseDir -BaseDir $authOsTemp -CandidatePath $canonReq
+        if ($reqWithinAuth) {
+            $sandboxBaseRoot = $canonReq
+            $resolutionMode = "REQUESTED_WITHIN_OS_TEMP"
+        } else {
+            if ($RequireRequestedWithinOsTemp) {
+                throw "${FailureCode}_OUTSIDE_OS_TEMP: RequestedTempDir '$canonReq' must reside inside authoritative OS temp root '$authOsTemp'."
+            }
+            $redirected = $true
+            $sandboxBaseRoot = $authOsTemp
+            $resolutionMode = "REDIRECTED_TO_AUTHORITATIVE_OS_TEMP"
+            Write-Host ("[TEMP-CONTRACT-WARN] RequestedTempDir '{0}' resides outside authoritative OS temp root '{1}'; anchoring isolated Node/SQLite sandbox inside '{1}'." -f $canonReq, $authOsTemp) -ForegroundColor Yellow
+        }
+    }
+
+    if (-not (Test-Path -LiteralPath $sandboxBaseRoot -PathType Container)) {
+        New-Item -ItemType Directory -Path $sandboxBaseRoot -Force | Out-Null
+    }
+    Assert-SamAttPathNoReparsePointHierarchy -TargetPath $sandboxBaseRoot -FailureCode "${FailureCode}_REPARSE_POINT"
+    if (-not (Test-SamAttPathWithinBaseDir -BaseDir $authOsTemp -CandidatePath $sandboxBaseRoot)) {
+        throw "${FailureCode}_UNSAFE_SANDBOX_BASE: Resolved sandbox base '$sandboxBaseRoot' escaped authoritative OS temp root '$authOsTemp'."
+    }
+
+    $sandboxDir = $sandboxBaseRoot
+    if (-not [string]::IsNullOrWhiteSpace($SandboxPrefix)) {
+        $safePrefix = ($SandboxPrefix -replace '[^a-zA-Z0-9._-]', '_')
+        if ([string]::IsNullOrWhiteSpace($safePrefix)) { $safePrefix = "sam_att_sandbox" }
+        $rawSandboxDir = Join-Path $sandboxBaseRoot ($safePrefix + "_" + [Guid]::NewGuid().ToString("N").Substring(0, 8))
+        New-Item -ItemType Directory -Path $rawSandboxDir -Force | Out-Null
+        Assert-SamAttPathNoReparsePointHierarchy -TargetPath $rawSandboxDir -FailureCode "${FailureCode}_REPARSE_POINT"
+        $sandboxDir = Resolve-SamAttCanonicalLongPath -Path $rawSandboxDir
+        if (($isWin -and $sandboxDir.Length -gt 3) -or ((-not $isWin) -and $sandboxDir.Length -gt 1)) {
+            $sandboxDir = $sandboxDir.TrimEnd('\', '/')
+        }
+        if (-not (Test-SamAttPathWithinBaseDir -BaseDir $authOsTemp -CandidatePath $sandboxDir)) {
+            throw "${FailureCode}_UNSAFE_SANDBOX_DIR: Created sandbox directory '$sandboxDir' escaped authoritative OS temp root '$authOsTemp'."
+        }
+    }
+
+    return [PSCustomObject]@{
+        AuthoritativeOsTempRoot              = $authOsTemp
+        DotNetTempRoot                       = $diag.CanonicalDotNetTempRoot
+        NodeTempRoot                         = $diag.NodeOsTmpdir
+        RequestedTempDir                     = $RequestedTempDir
+        CanonicalRequestedTempDir            = $canonReq
+        RequestedWithinAuthoritativeOsTemp   = $reqWithinAuth
+        RedirectedFromOutsideTemp            = $redirected
+        ResolutionMode                       = $resolutionMode
+        SandboxBaseRoot                      = $sandboxBaseRoot
+        SandboxDir                           = $sandboxDir
+    }
 }
 
 function Test-SamAttIsWindowsPlatform {

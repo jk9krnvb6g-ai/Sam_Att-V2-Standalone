@@ -4878,13 +4878,306 @@ jobs:
       '.github/workflows/ci.yml must capture -DiagnosticOutputDir and upload sanitized failure diagnostics'
     );
   });
+
+  await t.test('44. Deployment Refactor V2.0 Phase 02: unified os.tmpdir() contract, harness/workflow alignment, and fail-closed security invariants', () => {
+    const readUtf8NoBom = (rel: string): string => {
+      const full = path.resolve(repoRoot, rel);
+      assert.ok(fs.existsSync(full), `Missing file: ${rel}`);
+      const raw = fs.readFileSync(full);
+      assert.equal(raw.length >= 3 && raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf, false, `${rel} must not have UTF-8 BOM`);
+      if (rel.toLowerCase().endsWith('.ps1')) {
+        for (let i = 0; i < raw.length; i++) {
+          assert.ok(raw[i] <= 0x7f, `${rel} contains non-ASCII byte 0x${raw[i].toString(16)} at offset ${i}`);
+        }
+      }
+      return raw.toString('utf8');
+    };
+
+    const bootstrapSrc = readUtf8NoBom('scripts/BootstrapRuntime.ps1');
+    const stagingCiSrc = readUtf8NoBom('scripts/Test_Staging_Contract_And_Live_CI.ps1');
+    const liveCiSrc = readUtf8NoBom('scripts/Test_Live_Lifecycle_CI.ps1');
+    const targetedWfSrc = readUtf8NoBom('.github/workflows/targeted-live-acceptance.yml');
+    const mainCiWfSrc = readUtf8NoBom('.github/workflows/ci.yml');
+
+    // Static script & workflow Phase 02 contract checks
+    for (const marker of [
+      'function Test-SamAttPathWithinBaseDir',
+      'function Get-SamAttTempContractDiagnostics',
+      'function Write-SamAttTempContractDiagnostics',
+      'function Resolve-SamAttAuthoritativeSandboxRoot',
+      'REDIRECTED_TO_AUTHORITATIVE_OS_TEMP',
+      'REQUESTED_WITHIN_OS_TEMP',
+      'TEMP-CONTRACT-DIAG',
+      'hostOsTempCanon',
+    ]) {
+      assert.ok(bootstrapSrc.includes(marker), `BootstrapRuntime.ps1 missing Phase 02 temp-contract marker: ${marker}`);
+    }
+
+    assert.equal(stagingCiSrc.includes('::new('), false, 'Test_Staging_Contract_And_Live_CI.ps1 must strictly use New-Object');
+    assert.equal(liveCiSrc.includes('::new('), false, 'Test_Live_Lifecycle_CI.ps1 must strictly use New-Object');
+
+    for (const marker of [
+      'Resolve-SamAttAuthoritativeSandboxRoot',
+      'Get-SamAttTempContractDiagnostics',
+      'Write-SamAttTempContractDiagnostics',
+      'TARGETED_LIVE12_TEMP_CONTRACT_FAILED',
+      'TARGETED_LIVE12_NODE_TEMP_CONTRACT_FAILED',
+      'Targeted-LIVE12-EnvContract',
+    ]) {
+      assert.ok(stagingCiSrc.includes(marker), `Test_Staging_Contract_And_Live_CI.ps1 missing Phase 02 marker: ${marker}`);
+    }
+
+    for (const marker of [
+      'Resolve-SamAttAuthoritativeSandboxRoot',
+      'Get-SamAttTempContractDiagnostics',
+      'Write-SamAttTempContractDiagnostics',
+      'LIVE_CI_TEMP_CONTRACT_FAILED',
+      'LIVE_CI_NODE_TEMP_CONTRACT_FAILED',
+      'LIVE-12-PreMigrate',
+      'LIVE-13-PreSeed',
+    ]) {
+      assert.ok(liveCiSrc.includes(marker), `Test_Live_Lifecycle_CI.ps1 missing Phase 02 marker: ${marker}`);
+    }
+
+    // Both workflows pass -RunnerTempDir $env:TEMP to live/subset sandboxes while preserving runner.temp artifact upload paths
+    assert.ok(
+      targetedWfSrc.includes('Test_Staging_Contract_And_Live_CI.ps1 -WorkspaceRoot $PWD.Path -RunnerTempDir $env:TEMP -SelfContainedZipPath $selfContainedZip -Iterations $iterCount -RunLiveLifecycleSubset -DiagnosticOutputDir $diagDir'),
+      '.github/workflows/targeted-live-acceptance.yml must pass -RunnerTempDir $env:TEMP to Test_Staging_Contract_And_Live_CI.ps1 -RunLiveLifecycleSubset'
+    );
+    assert.ok(
+      targetedWfSrc.includes('Test_Live_Lifecycle_CI.ps1 -WorkspaceRoot $PWD.Path -RunnerTempDir $env:TEMP -SelfContainedZipPath $selfContainedZip -TestScope Live13MigrationOnly'),
+      '.github/workflows/targeted-live-acceptance.yml must pass -RunnerTempDir $env:TEMP to Test_Live_Lifecycle_CI.ps1'
+    );
+    assert.equal(
+      targetedWfSrc.includes('Test_Staging_Contract_And_Live_CI.ps1 -WorkspaceRoot $PWD.Path -RunnerTempDir $env:SAM_ATT_GHA_RUNNER_TEMP'),
+      false,
+      '.github/workflows/targeted-live-acceptance.yml must NOT pass runner.temp as -RunnerTempDir to Test_Staging_Contract_And_Live_CI.ps1'
+    );
+    assert.equal(
+      targetedWfSrc.includes('Test_Live_Lifecycle_CI.ps1 -WorkspaceRoot $PWD.Path -RunnerTempDir $env:SAM_ATT_GHA_RUNNER_TEMP'),
+      false,
+      '.github/workflows/targeted-live-acceptance.yml must NOT pass runner.temp as -RunnerTempDir to Test_Live_Lifecycle_CI.ps1'
+    );
+
+    assert.ok(
+      mainCiWfSrc.includes('Test_Staging_Contract_And_Live_CI.ps1 -WorkspaceRoot $PWD.Path -RunnerTempDir $env:TEMP -SelfContainedZipPath $selfContainedZip -Iterations 3 -RunLiveLifecycleSubset -DiagnosticOutputDir $targetedDiagDir'),
+      '.github/workflows/ci.yml must pass -RunnerTempDir $env:TEMP to Test_Staging_Contract_And_Live_CI.ps1 -RunLiveLifecycleSubset'
+    );
+    assert.ok(
+      mainCiWfSrc.includes('Test_Live_Lifecycle_CI.ps1 -WorkspaceRoot $PWD.Path -RunnerTempDir $env:TEMP -SelfContainedZipPath $selfContainedZip'),
+      '.github/workflows/ci.yml must pass -RunnerTempDir $env:TEMP to Test_Live_Lifecycle_CI.ps1'
+    );
+
+    // Runtime child-process security & migration invariant matrix (executed against actual cli-migrate.ts & cli-preflight.ts)
+    const osTmpCanon = fs.realpathSync(os.tmpdir());
+    const sandboxTmpRoot = fs.mkdtempSync(path.join(osTmpCanon, 'sam_att_phase02_tmp_'));
+    const altParentCandidates = ['/var/tmp', path.dirname(osTmpCanon), repoRoot].filter((cand) => {
+      try {
+        if (!fs.existsSync(cand)) return false;
+        const real = fs.realpathSync(cand);
+        return real !== osTmpCanon && !real.startsWith(osTmpCanon + path.sep);
+      } catch {
+        return false;
+      }
+    });
+    assert.ok(altParentCandidates.length > 0, 'Need an alternate directory outside os.tmpdir() to test fail-closed guards');
+    const outsideBaseDir = fs.mkdtempSync(path.join(altParentCandidates[0], 'sam_att_phase02_out_'));
+
+    const tsxLoaderUrl = pathToFileURL(path.resolve(repoRoot, 'node_modules', 'tsx', 'dist', 'loader.mjs')).href;
+    const cliMigratePath = path.resolve(repoRoot, 'backend', 'src', 'database', 'cli-migrate.ts');
+    const cliPreflightPath = path.resolve(repoRoot, 'backend', 'src', 'database', 'cli-preflight.ts');
+    const migrationsDir = path.resolve(repoRoot, 'database', 'migrations');
+    const cleanBaseEnv: NodeJS.ProcessEnv = { ...process.env };
+    for (const k of [
+      'NODE_ENV',
+      'SAM_ATT_ENV_PATH',
+      'SAM_ATT_DB_ENGINE',
+      'SAM_ATT_SQLITE_PATH',
+      'SAM_ATT_DATA_MODE',
+      'SAM_ATT_TEST_ISOLATION',
+      'SAM_ATT_ROOT',
+      'JWT_SECRET',
+      'SCANNER_INGEST_SHARED_TOKEN',
+      'SAM_ATT_DB_PASSWORD',
+      'DATABASE_URL',
+    ]) {
+      delete cleanBaseEnv[k];
+    }
+
+    const writeEnv = (filePath: string, lines: string[]) => {
+      fs.mkdirSync(path.dirname(filePath), { recursive: true });
+      fs.writeFileSync(filePath, lines.join('\n') + '\n', 'utf8');
+    };
+
+    const runCliMigrate = (args: string[], envOverrides: NodeJS.ProcessEnv) =>
+      spawnSync(process.execPath, ['--import', tsxLoaderUrl, cliMigratePath, ...args], {
+        cwd: repoRoot,
+        env: { ...cleanBaseEnv, ...envOverrides },
+        encoding: 'utf8',
+      });
+
+    const runCliPreflight = (args: string[], envOverrides: NodeJS.ProcessEnv) =>
+      spawnSync(process.execPath, ['--import', tsxLoaderUrl, cliPreflightPath, ...args], {
+        cwd: repoRoot,
+        env: { ...cleanBaseEnv, ...envOverrides },
+        encoding: 'utf8',
+      });
+
+    try {
+      const validEnvPath = path.join(sandboxTmpRoot, 'valid', 'Config', '.env');
+      const validDbPath = path.join(sandboxTmpRoot, 'valid', 'Data', 'phase02.sqlite').replace(/\\/g, '/');
+      const jwt = 'p2'.repeat(24);
+      const tok = 't2'.repeat(24);
+
+      writeEnv(validEnvPath, [
+        'NODE_ENV=test',
+        'PORT=14125',
+        'SAM_ATT_HTTPS_PORT=14125',
+        'HOST=127.0.0.1',
+        'SAM_ATT_DATA_MODE=REAL',
+        'SAM_ATT_DB_ENGINE=sqlite_sandbox',
+        `SAM_ATT_SQLITE_PATH=${validDbPath}`,
+        'SAM_ATT_DB_NAME=samchuk_attendance_v2',
+        `JWT_SECRET=${jwt}`,
+        `SCANNER_INGEST_SHARED_TOKEN=${tok}`,
+      ]);
+
+      // 1. Valid isolated .env & SQLite inside os.tmpdir() accepted (schema 008 init + no-op check)
+      const initValid = runCliMigrate([`--migrations-dir=${migrationsDir}`, '--no-seed', '--json'], { SAM_ATT_ENV_PATH: validEnvPath });
+      assert.equal(initValid.status, 0, `Valid isolated sandbox init failed: ${initValid.stderr}`);
+
+      // Child env isolation: even if parent passes poisoned NODE_ENV=production or DB_ENGINE=mysql, explicit isolated .env with SAM_ATT_ENV_PATH & clean spawn stays isolated
+      const chkValid = runCliMigrate(['--check-only', `--migrations-dir=${migrationsDir}`, '--json'], { SAM_ATT_ENV_PATH: validEnvPath });
+      assert.equal(chkValid.status, 0, `Schema 008 --check-only failed: ${chkValid.stderr}`);
+      const chkValidJson = JSON.parse(chkValid.stdout.trim());
+      assert.ok(chkValidJson.appliedVersions.includes('008'));
+      assert.deepEqual(chkValidJson.pendingFiles, []);
+
+      const preValid = runCliPreflight(['--json'], { SAM_ATT_ENV_PATH: validEnvPath });
+      assert.equal(preValid.status, 0, `Schema 008 cli-preflight failed: ${preValid.stderr}`);
+      assert.equal(JSON.parse(preValid.stdout.trim()).ok, true);
+
+      // 2. .env outside os.tmpdir() (simulated runner.temp / repo / production path) -> UNSAFE_TEST_ENV_PATH
+      const outsideEnvPath = path.join(outsideBaseDir, 'Sam_Att', 'Config', '.env');
+      const outsideDbPath = path.join(outsideBaseDir, 'Sam_Att', 'Data', 'outside.sqlite').replace(/\\/g, '/');
+      writeEnv(outsideEnvPath, [
+        'NODE_ENV=test',
+        'SAM_ATT_DATA_MODE=REAL',
+        'SAM_ATT_DB_ENGINE=sqlite_sandbox',
+        `SAM_ATT_SQLITE_PATH=${outsideDbPath}`,
+        `JWT_SECRET=${jwt}`,
+        `SCANNER_INGEST_SHARED_TOKEN=${tok}`,
+      ]);
+      const resOutsideEnv = runCliMigrate(['--check-only', `--migrations-dir=${migrationsDir}`, '--json'], { SAM_ATT_ENV_PATH: outsideEnvPath });
+      assert.notEqual(resOutsideEnv.status, 0, 'Outside os.tmpdir() SAM_ATT_ENV_PATH must fail closed');
+      assert.match(`${resOutsideEnv.stdout}\n${resOutsideEnv.stderr}`, /UNSAFE_TEST_ENV_PATH/);
+
+      // 3. Valid os.tmpdir() .env pointing to SQLite outside os.tmpdir() -> UNSAFE_TEST_SQLITE_PATH
+      const badSqliteEnvPath = path.join(sandboxTmpRoot, 'bad_sqlite', '.env');
+      writeEnv(badSqliteEnvPath, [
+        'NODE_ENV=test',
+        'SAM_ATT_DATA_MODE=REAL',
+        'SAM_ATT_DB_ENGINE=sqlite_sandbox',
+        `SAM_ATT_SQLITE_PATH=${outsideDbPath}`,
+        `JWT_SECRET=${jwt}`,
+        `SCANNER_INGEST_SHARED_TOKEN=${tok}`,
+      ]);
+      const resBadSqlite = runCliMigrate(['--check-only', `--migrations-dir=${migrationsDir}`, '--json'], { SAM_ATT_ENV_PATH: badSqliteEnvPath });
+      assert.notEqual(resBadSqlite.status, 0, 'Outside os.tmpdir() SAM_ATT_SQLITE_PATH must fail closed');
+      assert.match(`${resBadSqlite.stdout}\n${resBadSqlite.stderr}`, /UNSAFE_TEST_SQLITE_PATH/);
+
+      // 4. Traversal escaping os.tmpdir() -> rejected cleanly
+      const relEscape = path.relative(path.join(sandboxTmpRoot, 'trav'), outsideEnvPath);
+      const traversalEnvPath = path.join(sandboxTmpRoot, 'trav', relEscape);
+      const resTraversalEnv = runCliMigrate(['--check-only', `--migrations-dir=${migrationsDir}`, '--json'], { SAM_ATT_ENV_PATH: traversalEnvPath });
+      assert.notEqual(resTraversalEnv.status, 0, 'Traversal SAM_ATT_ENV_PATH must fail closed');
+      assert.match(`${resTraversalEnv.stdout}\n${resTraversalEnv.stderr}`, /UNSAFE_TEST_ENV_PATH/);
+
+      const traversalSqliteEnvPath = path.join(sandboxTmpRoot, 'trav_sql', '.env');
+      const relDbEscape = path.relative(repoRoot, outsideDbPath).replace(/\\/g, '/');
+      writeEnv(traversalSqliteEnvPath, [
+        'NODE_ENV=test',
+        'SAM_ATT_DATA_MODE=REAL',
+        'SAM_ATT_DB_ENGINE=sqlite_sandbox',
+        `SAM_ATT_SQLITE_PATH=${relDbEscape}`,
+        `JWT_SECRET=${jwt}`,
+        `SCANNER_INGEST_SHARED_TOKEN=${tok}`,
+      ]);
+      const resTraversalSqlite = runCliMigrate(['--check-only', `--migrations-dir=${migrationsDir}`, '--json'], { SAM_ATT_ENV_PATH: traversalSqliteEnvPath });
+      assert.notEqual(resTraversalSqlite.status, 0, 'Traversal SAM_ATT_SQLITE_PATH must fail closed');
+      assert.match(`${resTraversalSqlite.stdout}\n${resTraversalSqlite.stderr}`, /UNSAFE_TEST_SQLITE_PATH/);
+
+      // 5. Symlink escape inside os.tmpdir() pointing outside os.tmpdir() -> rejected cleanly via realpathSync
+      const symlinkEnvPath = path.join(sandboxTmpRoot, 'symlink_escape.env');
+      try {
+        fs.symlinkSync(outsideEnvPath, symlinkEnvPath);
+        const resSymEnv = runCliMigrate(['--check-only', `--migrations-dir=${migrationsDir}`, '--json'], { SAM_ATT_ENV_PATH: symlinkEnvPath });
+        assert.notEqual(resSymEnv.status, 0, 'Symlink escape SAM_ATT_ENV_PATH must fail closed');
+        assert.match(`${resSymEnv.stdout}\n${resSymEnv.stderr}`, /UNSAFE_TEST_ENV_PATH/);
+      } catch (err: any) {
+        if (!['EPERM', 'EACCES', 'ENOSYS'].includes(err?.code)) throw err;
+      }
+
+      // 6. Production MySQL fail-closed preserved (NODE_ENV=production + sqlite_sandbox forbidden)
+      const prodSqliteEnvPath = path.join(sandboxTmpRoot, 'prod_sqlite', '.env');
+      writeEnv(prodSqliteEnvPath, [
+        'NODE_ENV=production',
+        'SAM_ATT_DATA_MODE=DEMO',
+        'SAM_ATT_DB_ENGINE=sqlite_sandbox',
+        `SAM_ATT_SQLITE_PATH=${validDbPath}`,
+        `JWT_SECRET=${jwt}`,
+        `SCANNER_INGEST_SHARED_TOKEN=${tok}`,
+      ]);
+      const resProdSqlite = runCliMigrate(['--check-only', `--migrations-dir=${migrationsDir}`, '--json'], { SAM_ATT_ENV_PATH: prodSqliteEnvPath });
+      assert.notEqual(resProdSqlite.status, 0, 'NODE_ENV=production + sqlite_sandbox must remain forbidden');
+      assert.match(`${resProdSqlite.stdout}\n${resProdSqlite.stderr}`, /REAL_MODE_SQLITE_FALLBACK_FORBIDDEN/);
+
+      // 7. Schema 007 -> 008 upgrade path preserved cleanly inside authoritative os.tmpdir() sandbox
+      const mig007StageDir = path.join(sandboxTmpRoot, 'mig007_only');
+      fs.mkdirSync(mig007StageDir, { recursive: true });
+      const sql001To007 = fs
+        .readdirSync(migrationsDir)
+        .filter((f) => f.endsWith('.sql') && !f.startsWith('008_'))
+        .sort();
+      for (const f of sql001To007) {
+        fs.copyFileSync(path.join(migrationsDir, f), path.join(mig007StageDir, f));
+      }
+      const mig007EnvPath = path.join(sandboxTmpRoot, 'mig007', '.env');
+      const mig007DbPath = path.join(sandboxTmpRoot, 'mig007', 'schema007.sqlite').replace(/\\/g, '/');
+      writeEnv(mig007EnvPath, [
+        'NODE_ENV=test',
+        'SAM_ATT_DATA_MODE=REAL',
+        'SAM_ATT_DB_ENGINE=sqlite_sandbox',
+        `SAM_ATT_SQLITE_PATH=${mig007DbPath}`,
+        'SAM_ATT_DB_NAME=samchuk_attendance_v2',
+        `JWT_SECRET=${jwt}`,
+        `SCANNER_INGEST_SHARED_TOKEN=${tok}`,
+      ]);
+      const seed007 = runCliMigrate([`--migrations-dir=${mig007StageDir}`, `--approved-migrations=${sql001To007.join(',')}`, '--no-seed', '--json'], {
+        SAM_ATT_ENV_PATH: mig007EnvPath,
+      });
+      assert.equal(seed007.status, 0, `Seed 001..007 failed: ${seed007.stderr}`);
+
+      const pre007 = runCliPreflight(['--json'], { SAM_ATT_ENV_PATH: mig007EnvPath });
+      assert.equal(pre007.status, 1);
+      const pre007Obj = JSON.parse(pre007.stdout.trim());
+      assert.ok(pre007Obj.pendingMigrations.includes('008_department_shift_submissions.sql'));
+
+      const upgrade008 = runCliMigrate(
+        [`--migrations-dir=${migrationsDir}`, '--approved-migrations=008_department_shift_submissions.sql', '--no-seed', '--json'],
+        { SAM_ATT_ENV_PATH: mig007EnvPath }
+      );
+      assert.equal(upgrade008.status, 0, `Upgrade 007->008 failed: ${upgrade008.stderr}`);
+
+      const verify008 = runCliMigrate(['--verify-schema', '--json'], { SAM_ATT_ENV_PATH: mig007EnvPath });
+      assert.equal(verify008.status, 0, `Schema 008 verification failed: ${verify008.stderr}`);
+      const verify008Obj = JSON.parse(verify008.stdout.trim());
+      assert.equal(verify008Obj.schemaVerification.ok, true);
+      assert.ok(verify008Obj.appliedVersions.includes('008'));
+      assert.deepEqual(verify008Obj.pendingFiles, []);
+    } finally {
+      fs.rmSync(sandboxTmpRoot, { recursive: true, force: true });
+      fs.rmSync(outsideBaseDir, { recursive: true, force: true });
+    }
+  });
 });
-
-
-
-
-
-
-
-
-
