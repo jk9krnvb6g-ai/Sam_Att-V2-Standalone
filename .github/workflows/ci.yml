@@ -1940,11 +1940,22 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $selfContainedZip = Join-Path $env:SAM_ATT_GHA_RUNNER_TEMP "sam_att_ci_release_bundle\sam-att-v2-standalone-samdev-v1.4-windows-selfcontained.zip"
-          & .\scripts\Test_Staging_Contract_And_Live_CI.ps1 -WorkspaceRoot $PWD.Path -RunnerTempDir $env:SAM_ATT_GHA_RUNNER_TEMP -SelfContainedZipPath $selfContainedZip -Iterations 3 -RunLiveLifecycleSubset
+          $targetedDiagDir = Join-Path $env:SAM_ATT_GHA_RUNNER_TEMP "sam_att_targeted_live_diagnostics"
+          New-Item -ItemType Directory -Path $targetedDiagDir -Force | Out-Null
+          & .\scripts\Test_Staging_Contract_And_Live_CI.ps1 -WorkspaceRoot $PWD.Path -RunnerTempDir $env:SAM_ATT_GHA_RUNNER_TEMP -SelfContainedZipPath $selfContainedZip -Iterations 3 -RunLiveLifecycleSubset -DiagnosticOutputDir $targetedDiagDir
           if ($LASTEXITCODE -ne 0) {
             throw "Test_Staging_Contract_And_Live_CI.ps1 live subset failed with exit code $LASTEXITCODE"
           }
           exit 0
+
+      - name: Upload Sanitized Targeted Live Subset Diagnostics on Failure (V1.0.14)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sam-att-v2-targeted-live-diagnostics-ci
+          path: ${{ runner.temp }}\sam_att_targeted_live_diagnostics\*
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Execute Live Windows Self-Contained Lifecycle, WinSW Service, Backup/Restore, Migration & Negative Tests
         shell: powershell

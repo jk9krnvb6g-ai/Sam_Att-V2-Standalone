@@ -2500,6 +2500,269 @@ test('SAM-DEV V1.4 Prebuilt & Self-Contained Deployment Compatibility (Scenarios
       assert.notEqual(badKeyRes.status, 0);
       assert.ok(badKeyRes.stderr.includes('INVALID_KEY_PEM_HEADER'));
     });
+
+    await t.test('Scenario 24 (V1.0.14): Targeted LIVE-12 DryRun result contract, secret redaction, and .env / BOUND_PROOF parity', () => {
+      const redactDryRunDiagnosticText = (text: string): string => {
+        if (!text) return '';
+        return text
+          .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, '[REDACTED_PRIVATE_KEY]')
+          .replace(
+            /\b(SAM_ATT_ANCESTRY_PROOF_SECRET|SAM_ATT_DB_PASSWORD|HOSOFFICE_DB_PASSWORD|SCANNER_INGEST_SHARED_TOKEN|JWT_SECRET|GITHUB_TOKEN|GH_TOKEN|password|secret|token|authorization)\b\s*([:=])\s*([^\r\n\s"']+|"[^"]*"|'[^']*')/gi,
+            '$1$2***REDACTED***'
+          )
+          .replace(/\b(github_pat_[A-Za-z0-9_]{10,}|gh[pous]_[A-Za-z0-9_]{10,})\b/gi, '***REDACTED***');
+      };
+
+      const requiredChecks = [
+        'approvedReleasePolicy',
+        'releaseIdAndCommitSha',
+        'artifactSha256',
+        'archiveStructureAndPathSafety',
+        'packageClassification',
+        'releaseManifest',
+        'buildProvenance',
+        'fileIntegrityManifest',
+        'distAssets',
+        'privateRuntimeAndWinSW',
+        'migrationInventoryAndPreflight',
+        'lifecycleLockAvailability',
+      ] as const;
+
+      const makeChecks = (overrideKey?: string, overrideOk = true, overrideStatus = 'PASS', overrideDetail = 'Verified') => {
+        const out: Record<string, { ok: boolean; status: string; detail: string }> = {};
+        for (const k of requiredChecks) {
+          const st =
+            k === 'lifecycleLockAvailability'
+              ? 'AVAILABLE'
+              : k === 'migrationInventoryAndPreflight'
+                ? 'PASS_SCHEMA_UP_TO_DATE'
+                : 'PASS';
+          out[k] = { ok: true, status: st, detail: 'Verified' };
+        }
+        if (overrideKey) {
+          out[overrideKey] = { ok: overrideOk, status: overrideStatus, detail: overrideDetail };
+        }
+        return out;
+      };
+
+      const assertDryRunContract = (
+        proc: { exitCode: number; stdout: string; stderr: string },
+        opts: { expectFailure?: boolean; expectedPattern?: RegExp; expectedCommit?: string; expectedMode?: string } = {}
+      ) => {
+        if (!proc.stdout || !proc.stdout.trim()) {
+          throw new Error('EMPTY_DRYRUN_STDOUT: DryRun process emitted empty stdout.');
+        }
+        let parsed: Record<string, any>;
+        try {
+          parsed = JSON.parse(proc.stdout.trim());
+        } catch (err) {
+          throw new Error(`MALFORMED_DRYRUN_JSON: ${(err as Error).message}`);
+        }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('MALFORMED_DRYRUN_JSON: DryRun JSON root must be an object.');
+        }
+        for (const reqField of [
+          'ok',
+          'dryRun',
+          'readOnlyVerified',
+          'allPreconditionsVerified',
+          'failedChecks',
+          'errorCode',
+          'error',
+          'targetCommit',
+          'packageMode',
+          'migrationPlan',
+          'checks',
+        ]) {
+          if (!(reqField in parsed)) {
+            throw new Error(`MISSING_MANDATORY_FIELDS: Missing '${reqField}'.`);
+          }
+        }
+        for (const chkKey of requiredChecks) {
+          if (!parsed.checks || !(chkKey in parsed.checks)) {
+            throw new Error(`MISSING_MANDATORY_CHECK_KEYS: Missing check '${chkKey}'.`);
+          }
+        }
+        if (typeof parsed.ok !== 'boolean' || typeof parsed.dryRun !== 'boolean' || typeof parsed.readOnlyVerified !== 'boolean' || typeof parsed.allPreconditionsVerified !== 'boolean') {
+          throw new Error('INVALID_BOOLEAN_TYPE: DryRun flags must be strict booleans.');
+        }
+        if (!parsed.dryRun) {
+          throw new Error('DRYRUN_FLAG_FALSE: dryRun must be true.');
+        }
+
+        const safeError = redactDryRunDiagnosticText(String(parsed.error || ''));
+        if (opts.expectFailure) {
+          if (proc.exitCode === 0) throw new Error('UNEXPECTED_ZERO_EXIT_ON_NEGATIVE');
+          if (parsed.ok) throw new Error('UNEXPECTED_OK_TRUE_ON_NEGATIVE');
+          if (opts.expectedPattern) {
+            const corpus = [parsed.errorCode, safeError, ...(parsed.failedChecks || [])].join(' | ');
+            if (!opts.expectedPattern.test(corpus)) {
+              throw new Error(`UNEXPECTED_FAILURE_PATTERN: ${corpus}`);
+            }
+          }
+          return { parsed, safeError };
+        }
+
+        if (proc.exitCode !== 0) {
+          throw new Error(`NON_ZERO_EXIT_CODE: Exit=${proc.exitCode} errorCode=${parsed.errorCode} error=${safeError}`);
+        }
+        if (!parsed.ok) {
+          throw new Error(`FALSE_GREEN_OR_FAILED_OK: errorCode=${parsed.errorCode}`);
+        }
+        if (!parsed.allPreconditionsVerified) {
+          throw new Error('PRECONDITIONS_NOT_VERIFIED');
+        }
+        if (!parsed.readOnlyVerified) {
+          throw new Error('READONLY_NOT_VERIFIED');
+        }
+        if (Array.isArray(parsed.failedChecks) && parsed.failedChecks.length > 0) {
+          throw new Error(`NON_EMPTY_FAILED_CHECKS: ${parsed.failedChecks.join(',')}`);
+        }
+        for (const ck of requiredChecks) {
+          const entry = parsed.checks[ck];
+          if (!entry.ok || !entry.status || /^(FAIL|BLOCKED|NOT_RUN|UNREADABLE|LOCKED)/.test(entry.status)) {
+            throw new Error(`CHECK_NOT_PASS: ${ck}(${entry.status})`);
+          }
+        }
+        if (opts.expectedCommit && String(parsed.targetCommit).toLowerCase() !== opts.expectedCommit.toLowerCase()) {
+          throw new Error(`COMMIT_MISMATCH: ${parsed.targetCommit}`);
+        }
+        if (opts.expectedMode && parsed.packageMode !== opts.expectedMode) {
+          throw new Error(`PACKAGE_MODE_MISMATCH: ${parsed.packageMode}`);
+        }
+        return { parsed, safeError };
+      };
+
+      const validCommit = 'a'.repeat(40);
+      const validPayload = {
+        ok: true,
+        dryRun: true,
+        readOnlyVerified: true,
+        allPreconditionsVerified: true,
+        failedChecks: [],
+        errorCode: '',
+        error: '',
+        targetCommit: validCommit,
+        packageMode: 'VERIFIED_SELF_CONTAINED',
+        migrationPlan: { currentSchemaVersion: '008', pendingMigrations: [], migration008Status: 'ALREADY_APPLIED' },
+        checks: makeChecks(),
+      };
+
+      // Positive contract including AVAILABLE & PASS_SCHEMA_UP_TO_DATE statuses
+      const posOut = assertDryRunContract(
+        { exitCode: 0, stdout: JSON.stringify(validPayload), stderr: '' },
+        { expectedCommit: validCommit, expectedMode: 'VERIFIED_SELF_CONTAINED' }
+      );
+      assert.equal(posOut.parsed.ok, true);
+
+      // Secret redaction check
+      const redacted = redactDryRunDiagnosticText(
+        'JWT_SECRET=MyJwt999 SCANNER_INGEST_SHARED_TOKEN="MyScan888" ghp_AbCdEfGhIjKlMnOpQrStUvWx'
+      );
+      assert.equal(redacted.includes('MyJwt999'), false);
+      assert.equal(redacted.includes('MyScan888'), false);
+      assert.equal(redacted.includes('ghp_AbCdEfGh'), false);
+
+      // Case I: Malformed JSON
+      assert.throws(() => assertDryRunContract({ exitCode: 1, stdout: '{broken', stderr: '' }), /MALFORMED_DRYRUN_JSON/);
+      // Case J: Non-zero exit with valid failure JSON
+      const failPayload = {
+        ...validPayload,
+        ok: false,
+        allPreconditionsVerified: false,
+        failedChecks: ['buildProvenance'],
+        errorCode: 'PROVENANCE_MISMATCH',
+        error: 'JWT_SECRET=SecretLeakInCaseJ mismatch',
+        checks: makeChecks('buildProvenance', false, 'FAIL', 'PROVENANCE_MISMATCH: sidecar invalid'),
+      };
+      assert.throws(
+        () => assertDryRunContract({ exitCode: 1, stdout: JSON.stringify(failPayload), stderr: '' }),
+        /NON_ZERO_EXIT_CODE/
+      );
+      const negJ = assertDryRunContract(
+        { exitCode: 1, stdout: JSON.stringify(failPayload), stderr: '' },
+        { expectFailure: true, expectedPattern: /PROVENANCE_MISMATCH/ }
+      );
+      assert.equal(negJ.safeError.includes('SecretLeakInCaseJ'), false);
+      // Case K: Exit 0 with failed precondition rejected as false green
+      assert.throws(
+        () => assertDryRunContract({ exitCode: 0, stdout: JSON.stringify(failPayload), stderr: '' }),
+        /FALSE_GREEN_OR_FAILED_OK/
+      );
+      // Case L: Empty stdout / missing fields rejected
+      assert.throws(() => assertDryRunContract({ exitCode: 0, stdout: '   ', stderr: '' }), /EMPTY_DRYRUN_STDOUT/);
+      assert.throws(
+        () => assertDryRunContract({ exitCode: 0, stdout: JSON.stringify({ ok: true, dryRun: true }), stderr: '' }),
+        /MISSING_MANDATORY_FIELDS/
+      );
+
+      // Live CLI parity reproduction: broken CI #167 .env vs fixed V1.0.14 .env against clean schema-008 SQLite DB
+      const s24Dir = fs.mkdtempSync(path.join(tmpDir, 's24-parity-'));
+      const migsDir = path.resolve(REPO_ROOT, 'database', 'migrations');
+      const tsxLoaderUrl = pathToFileURL(path.resolve(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'loader.mjs')).href;
+      const cliMigratePath = path.resolve(REPO_ROOT, 'backend', 'src', 'database', 'cli-migrate.ts');
+      const cleanEnv: NodeJS.ProcessEnv = { ...process.env };
+      for (const k of ['NODE_ENV', 'SAM_ATT_DB_ENGINE', 'SAM_ATT_SQLITE_PATH', 'SAM_ATT_DATA_MODE', 'SAM_ATT_TEST_ISOLATION', 'SAM_ATT_ENV_PATH', 'JWT_SECRET', 'SCANNER_INGEST_SHARED_TOKEN']) {
+        delete cleanEnv[k];
+      }
+
+      const dbPath = path.join(s24Dir, 's24.sqlite').replace(/\\/g, '/');
+      const fixedEnvPath = path.join(s24Dir, 'fixed.env');
+      fs.writeFileSync(
+        fixedEnvPath,
+        [
+          'NODE_ENV=test',
+          'PORT=14125',
+          'SAM_ATT_HTTPS_PORT=14125',
+          'HOST=127.0.0.1',
+          'SAM_ATT_DATA_MODE=REAL',
+          'SAM_ATT_DB_ENGINE=sqlite_sandbox',
+          `SAM_ATT_SQLITE_PATH=${dbPath}`,
+          'SAM_ATT_DB_NAME=samchuk_attendance_v2',
+          `JWT_SECRET=${'a'.repeat(48)}`,
+          `SCANNER_INGEST_SHARED_TOKEN=${'b'.repeat(48)}`,
+        ].join('\n') + '\n',
+        'utf8'
+      );
+      const initFixed = spawnSync(
+        process.execPath,
+        ['--import', tsxLoaderUrl, cliMigratePath, `--migrations-dir=${migsDir}`, '--no-seed', '--json'],
+        { cwd: REPO_ROOT, env: { ...cleanEnv, SAM_ATT_ENV_PATH: fixedEnvPath }, encoding: 'utf8' }
+      );
+      assert.equal(initFixed.status, 0, `Fixed LIVE-12 .env must initialize schema 008: ${initFixed.stderr}`);
+
+      const chkFixed = spawnSync(
+        process.execPath,
+        ['--import', tsxLoaderUrl, cliMigratePath, '--check-only', `--migrations-dir=${migsDir}`, '--json'],
+        { cwd: REPO_ROOT, env: { ...cleanEnv, SAM_ATT_ENV_PATH: fixedEnvPath }, encoding: 'utf8' }
+      );
+      assert.equal(chkFixed.status, 0, `Fixed LIVE-12 .env --check-only failed: ${chkFixed.stderr}`);
+      const chkObj = JSON.parse(chkFixed.stdout.trim());
+      assert.ok(Array.isArray(chkObj.appliedVersions) && chkObj.appliedVersions.includes('008'));
+      assert.deepEqual(chkObj.pendingFiles, []);
+
+      // Broken CI #167 .env must fail closed with REAL_MODE_SQLITE_FALLBACK_FORBIDDEN
+      const brokenEnvPath = path.join(s24Dir, 'broken_167.env');
+      fs.writeFileSync(
+        brokenEnvPath,
+        [
+          'NODE_ENV=production',
+          'HTTPS_PORT=14125',
+          'SAM_ATT_DB_ENGINE=sqlite_sandbox',
+          'SAM_ATT_DATA_MODE=DEMO',
+          `SAM_ATT_SQLITE_PATH=${dbPath}`,
+          `JWT_SECRET=${'c'.repeat(48)}`,
+        ].join('\n') + '\n',
+        'utf8'
+      );
+      const chkBroken = spawnSync(
+        process.execPath,
+        ['--import', tsxLoaderUrl, cliMigratePath, '--check-only', `--migrations-dir=${migsDir}`, '--json'],
+        { cwd: REPO_ROOT, env: { ...cleanEnv, SAM_ATT_ENV_PATH: brokenEnvPath }, encoding: 'utf8' }
+      );
+      assert.notEqual(chkBroken.status, 0, 'Broken NODE_ENV=production + sqlite_sandbox .env must fail closed');
+      assert.match(`${chkBroken.stdout}\n${chkBroken.stderr}`, /REAL_MODE_SQLITE_FALLBACK_FORBIDDEN/);
+    });
   } finally {
     if (prevPolicyEnv === undefined) {
       delete process.env.SAM_ATT_APPROVED_RELEASES_FILE;

@@ -4781,7 +4781,105 @@ jobs:
     assert.ok(ciYaml.includes('-Iterations 3 -RunTlsFixtureRegression'), '.github/workflows/ci.yml must run -Iterations 3 -RunTlsFixtureRegression');
     assert.ok(tlsStepIdx < gate7nIdx && tlsStepIdx < fullUpgradeIdx, 'TLS fixture regression step must run BEFORE Gate 7n and full upgrade harness');
   });
+
+  await t.test('43. Master Hotfix V1.0.14: enforces Assert-SamAttLiveDryRunResult sanitized diagnostics, LIVE-12 .env/BOUND_PROOF parity, 12-case negative matrix (Cases A..L), and targeted-live-acceptance workflow', () => {
+    const readAsciiNoBom = (rel: string): string => {
+      const full = path.resolve(repoRoot, rel);
+      assert.ok(fs.existsSync(full), `Required file missing: ${rel}`);
+      const raw = fs.readFileSync(full);
+      assert.equal(raw.length >= 3 && raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf, false, `${rel} must be UTF-8 without BOM`);
+      if (rel.toLowerCase().endsWith('.ps1')) {
+        for (let i = 0; i < raw.length; i++) {
+          assert.ok(raw[i] <= 0x7f, `${rel} contains non-ASCII byte 0x${raw[i].toString(16)} at offset ${i}`);
+        }
+      }
+      return raw.toString('utf8');
+    };
+
+    const bootstrapSrc = readAsciiNoBom('scripts/BootstrapRuntime.ps1');
+    const contractCiSrc = readAsciiNoBom('scripts/Test_Staging_Contract_And_Live_CI.ps1');
+    const ciYaml = readAsciiNoBom('.github/workflows/ci.yml');
+    const targetedWorkflow = readAsciiNoBom('.github/workflows/targeted-live-acceptance.yml');
+
+    assert.equal(contractCiSrc.includes('::new('), false, 'Test_Staging_Contract_And_Live_CI.ps1 must strictly use New-Object');
+
+    // BootstrapRuntime.ps1 exports Protect-SamAttDryRunDiagnosticText & Assert-SamAttLiveDryRunResult with 12-check schema
+    for (const marker of [
+      'function Protect-SamAttDryRunDiagnosticText',
+      'function Assert-SamAttLiveDryRunResult',
+      'Get-Command -Name "Assert-SamAttLiveDryRunResult"',
+      'DRYRUN_PROCESS_RESULT_NULL',
+      'EMPTY_DRYRUN_STDOUT',
+      'MALFORMED_DRYRUN_JSON',
+      'MISSING_MANDATORY_FIELDS',
+      'MISSING_MANDATORY_CHECK_KEYS',
+      'NON_ZERO_EXIT_CODE',
+      'FALSE_GREEN_OR_FAILED_OK',
+      'migrationInventoryAndPreflight',
+      'lifecycleLockAvailability',
+    ]) {
+      assert.ok(bootstrapSrc.includes(marker), `BootstrapRuntime.ps1 missing V1.0.14 DryRun diagnostics marker: ${marker}`);
+    }
+
+    // Test_Staging_Contract_And_Live_CI.ps1 enforces LIVE-12 fixture parity, separate DryRun + Path B isolation, and all 12 Cases A..L
+    for (const marker of [
+      '[string]$DiagnosticOutputDir = ""',
+      '"NODE_ENV=test"',
+      '("SAM_ATT_HTTPS_PORT=" + $subsetHttpsPort)',
+      '"SAM_ATT_DATA_MODE=REAL"',
+      '("SCANNER_INGEST_SHARED_TOKEN=" + $subsetScannerToken)',
+      'create-ancestry-proof',
+      'Assert-SamAttLiveDryRunResult',
+      'LIVE-SVC-ISO-DRYRUN-Iter',
+      'LIVE-SVC-ISO-CASE-A-Iter',
+      'LIVE-DRYRUN-NEG-CASE-A',
+      'LIVE-DRYRUN-NEG-CASE-B',
+      'LIVE-SVC-ISO-CASE-C',
+      'LIVE-DRYRUN-NEG-CASE-D',
+      'LIVE-SVC-ISO-CASE-D',
+      'LIVE-DRYRUN-NEG-CASE-E',
+      'LIVE-DRYRUN-NEG-CASE-F',
+      'LIVE-DRYRUN-NEG-CASE-G',
+      'LIVE-DRYRUN-NEG-CASE-H',
+      'LIVE-DRYRUN-NEG-CASE-I',
+      'LIVE-DRYRUN-NEG-CASE-J',
+      'LIVE-DRYRUN-NEG-CASE-K',
+      'LIVE-DRYRUN-NEG-CASE-L',
+    ]) {
+      assert.ok(contractCiSrc.includes(marker), `Test_Staging_Contract_And_Live_CI.ps1 missing V1.0.14 marker: ${marker}`);
+    }
+    const envBodyMatch = contractCiSrc.match(/\$envBody = @\([\s\S]*?\[System\.IO\.File\]::WriteAllText\(\$subsetPaths\.EnvFilePath/);
+    assert.ok(envBodyMatch && envBodyMatch[0], 'Test_Staging_Contract_And_Live_CI.ps1 must define positive $envBody');
+    assert.equal(envBodyMatch[0].includes('SAM_ATT_DATA_MODE=DEMO'), false, 'Positive LIVE-12 baseline $envBody must NOT configure SAM_ATT_DATA_MODE=DEMO');
+    assert.equal(envBodyMatch[0].includes('NODE_ENV=production'), false, 'Positive LIVE-12 baseline $envBody must NOT configure NODE_ENV=production');
+    assert.ok(contractCiSrc.includes('$caseFEnvBody'), 'Test_Staging_Contract_And_Live_CI.ps1 must include Negative Case F invalid .env fixture');
+
+    // Targeted workflow configuration & explicit non-production marking
+    for (const wfMarker of [
+      'workflow_dispatch:',
+      'runs-on: windows-latest',
+      'fetch-depth: 0',
+      'Test_Workflow_PowerShell_Ast.ps1',
+      "node-version: '26.13.1'",
+      '-RunTlsFixtureRegression',
+      'Build_SamDev_V14_Package_CI.ps1',
+      '-RunLiveLifecycleSubset -DiagnosticOutputDir',
+      '-TestScope Live13MigrationOnly',
+      'sam-att-v2-targeted-live-diagnostics',
+      'NOT PRODUCTION-APPROVED',
+    ]) {
+      assert.ok(targetedWorkflow.includes(wfMarker), `.github/workflows/targeted-live-acceptance.yml missing marker: ${wfMarker}`);
+    }
+
+    // Main CI workflow uploads sanitized diagnostics on failure
+    assert.ok(
+      ciYaml.includes('-RunLiveLifecycleSubset -DiagnosticOutputDir') &&
+        ciYaml.includes('sam-att-v2-targeted-live-diagnostics-ci'),
+      '.github/workflows/ci.yml must capture -DiagnosticOutputDir and upload sanitized failure diagnostics'
+    );
+  });
 });
+
 
 
 

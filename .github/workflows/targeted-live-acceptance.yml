@@ -1,0 +1,157 @@
+name: Targeted Live Deployment Acceptance (Diagnostic / Pre-Merge Only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      iterations:
+        description: 'Number of consecutive Targeted LIVE-12 DryRun + Path B iterations (1-5)'
+        required: false
+        default: '3'
+        type: string
+      run_live13_migration:
+        description: 'Also run Targeted LIVE-13 Migration 007->008 Acceptance (true/false)'
+        required: false
+        default: 'true'
+        type: string
+
+jobs:
+  targeted-live-acceptance:
+    name: Targeted Windows LIVE-12 & LIVE-13 Acceptance (PS 5.1, Node v26.13.1 - Not Production Approved)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository (Full History)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Early Workflow PowerShell AST Validation Gate
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $astGateScript = Join-Path $PWD "scripts\Test_Workflow_PowerShell_Ast.ps1"
+          if (-not (Test-Path -LiteralPath $astGateScript -PathType Leaf)) {
+            throw "WORKFLOW_AST_GATE_SCRIPT_MISSING: $astGateScript not found."
+          }
+          & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $astGateScript -RepoRoot $PWD.Path
+          if ($LASTEXITCODE -ne 0) {
+            throw "WORKFLOW_POWERSHELL_AST_GATE_FAILED: scripts\Test_Workflow_PowerShell_Ast.ps1 exited with code $LASTEXITCODE"
+          }
+
+      - name: Verify PowerShell Parameter Contracts (V1.0.14)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          . .\scripts\BootstrapRuntime.ps1
+          $contractRes = Test-SamAttPowerShellParameterContracts -RepoRoot $PWD.Path
+          if (-not $contractRes.Ok) {
+            throw "POWERSHELL_PARAMETER_CONTRACTS_FAILED: Test-SamAttPowerShellParameterContracts returned Ok=false."
+          }
+          Write-Host "[PASS] Verified PowerShell parameter contracts across $($contractRes.CheckedCount) scripts." -ForegroundColor Green
+
+      - name: Set up Production Node.js v26.13.1 on Windows
+        uses: actions/setup-node@v4
+        with:
+          node-version: '26.13.1'
+          cache: 'npm'
+
+      - name: Verify Exact Production Node.js Runtime (v26.13.1)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $activeNodeVersion = (node -v).Trim()
+          Write-Host "Active Node.js path: $((Get-Command node).Source)"
+          Write-Host "Active Node.js version: $activeNodeVersion"
+          if ($activeNodeVersion -ne "v26.13.1") {
+            throw "Expected exact production Node.js runtime v26.13.1 on Windows runner, but got $activeNodeVersion"
+          }
+
+      - name: Early Windows PowerShell 5.1 TLS Fixture Regression Acceptance
+        shell: powershell
+        env:
+          TARGETED_ITERATIONS: ${{ inputs.iterations || '3' }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ciNodeExe = (Get-Command node).Source
+          $iterCount = 3
+          if (-not [string]::IsNullOrWhiteSpace($env:TARGETED_ITERATIONS)) {
+            $parsedIter = 0
+            if ([int]::TryParse($env:TARGETED_ITERATIONS.Trim(), [ref]$parsedIter) -and $parsedIter -ge 1 -and $parsedIter -le 5) {
+              $iterCount = $parsedIter
+            } else {
+              throw "TARGETED_INVALID_ITERATIONS: Expected integer 1..5, got '$($env:TARGETED_ITERATIONS)'."
+            }
+          }
+          & .\scripts\Test_Staging_Contract_And_Live_CI.ps1 -WorkspaceRoot $PWD.Path -RunnerTempDir $env:TEMP -NodeExecutablePath $ciNodeExe -Iterations $iterCount -RunTlsFixtureRegression
+          if ($LASTEXITCODE -ne 0) {
+            throw "TARGETED_TLS_REGRESSION_FAILED: Test_Staging_Contract_And_Live_CI.ps1 -RunTlsFixtureRegression exited with code $LASTEXITCODE"
+          }
+
+      - name: Install dependencies cleanly (npm ci)
+        run: npm ci
+
+      - name: Build production frontend bundle (npm run build)
+        run: npm run build
+
+      - name: Build SAM-DEV V1.4 Self-Contained Candidate Package (Non-Production Diagnostic Build)
+        shell: powershell
+        env:
+          SAM_ATT_GHA_RUNNER_TEMP: ${{ runner.temp }}
+          SAM_ATT_GHA_COMMIT_SHA: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          & .\scripts\Build_SamDev_V14_Package_CI.ps1 -WorkspaceRoot $PWD.Path -RunnerTempDir $env:SAM_ATT_GHA_RUNNER_TEMP -CommitSha $env:SAM_ATT_GHA_COMMIT_SHA
+          if ($LASTEXITCODE -ne 0) {
+            throw "Build_SamDev_V14_Package_CI.ps1 failed with exit code $LASTEXITCODE"
+          }
+
+      - name: Execute Targeted LIVE-12 DryRun + Path B + 12-Case Negative Acceptance
+        shell: powershell
+        env:
+          SAM_ATT_GHA_RUNNER_TEMP: ${{ runner.temp }}
+          TARGETED_ITERATIONS: ${{ inputs.iterations || '3' }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $iterCount = 3
+          if (-not [string]::IsNullOrWhiteSpace($env:TARGETED_ITERATIONS)) {
+            $parsedIter = 0
+            if ([int]::TryParse($env:TARGETED_ITERATIONS.Trim(), [ref]$parsedIter) -and $parsedIter -ge 1 -and $parsedIter -le 5) {
+              $iterCount = $parsedIter
+            } else {
+              throw "TARGETED_INVALID_ITERATIONS: Expected integer 1..5, got '$($env:TARGETED_ITERATIONS)'."
+            }
+          }
+          $selfContainedZip = Join-Path $env:SAM_ATT_GHA_RUNNER_TEMP "sam_att_ci_release_bundle\sam-att-v2-standalone-samdev-v1.4-windows-selfcontained.zip"
+          $diagDir = Join-Path $env:SAM_ATT_GHA_RUNNER_TEMP "sam_att_targeted_live_diagnostics"
+          New-Item -ItemType Directory -Path $diagDir -Force | Out-Null
+          & .\scripts\Test_Staging_Contract_And_Live_CI.ps1 -WorkspaceRoot $PWD.Path -RunnerTempDir $env:SAM_ATT_GHA_RUNNER_TEMP -SelfContainedZipPath $selfContainedZip -Iterations $iterCount -RunLiveLifecycleSubset -DiagnosticOutputDir $diagDir
+          if ($LASTEXITCODE -ne 0) {
+            throw "TARGETED_LIVE12_ACCEPTANCE_FAILED: Test_Staging_Contract_And_Live_CI.ps1 failed with exit code $LASTEXITCODE"
+          }
+          if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_STEP_SUMMARY)) {
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "### Targeted Live Acceptance (Diagnostic / Pre-Merge Only)"
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "- Classification: DIAGNOSTIC CANDIDATE ONLY (NOT PRODUCTION-APPROVED RELEASE)"
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value ("- LIVE-12 Targeted DryRun + Path B Iterations: {0}/{0} PASS" -f $iterCount)
+          }
+
+      - name: Execute Targeted LIVE-13 Migration 007->008 Acceptance
+        if: ${{ inputs.run_live13_migration != 'false' }}
+        shell: powershell
+        env:
+          SAM_ATT_GHA_RUNNER_TEMP: ${{ runner.temp }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $selfContainedZip = Join-Path $env:SAM_ATT_GHA_RUNNER_TEMP "sam_att_ci_release_bundle\sam-att-v2-standalone-samdev-v1.4-windows-selfcontained.zip"
+          & .\scripts\Test_Live_Lifecycle_CI.ps1 -WorkspaceRoot $PWD.Path -RunnerTempDir $env:SAM_ATT_GHA_RUNNER_TEMP -SelfContainedZipPath $selfContainedZip -TestScope Live13MigrationOnly
+          if ($LASTEXITCODE -ne 0) {
+            throw "TARGETED_LIVE13_ACCEPTANCE_FAILED: Test_Live_Lifecycle_CI.ps1 Live13MigrationOnly failed with exit code $LASTEXITCODE"
+          }
+
+      - name: Upload Sanitized Targeted Live Diagnostic Bundle (Not Production Approved)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sam-att-v2-targeted-live-diagnostics
+          path: ${{ runner.temp }}\sam_att_targeted_live_diagnostics\*
+          if-no-files-found: ignore
+          retention-days: 7

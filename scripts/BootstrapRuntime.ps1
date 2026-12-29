@@ -4576,6 +4576,13 @@ function Test-SamAttPowerShellParameterContracts {
         }
     }
 
+    $dryRunAssertCmd = Get-Command -Name "Assert-SamAttLiveDryRunResult" -CommandType Function -ErrorAction Stop
+    foreach ($reqParam in @("ProcessResult", "ExpectedCommitSha", "ExpectedPackageMode", "RequireReadOnlyVerified", "RequireAllPreconditionsVerified", "ExpectFailure", "ExpectedFailurePattern", "DiagnosticOutputPath", "Context", "FailureCode")) {
+        if (-not $dryRunAssertCmd.Parameters.ContainsKey($reqParam)) {
+            throw "POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Assert-SamAttLiveDryRunResult is missing required parameter '-$reqParam'."
+        }
+    }
+
     return [PSCustomObject]@{
         Ok              = $true
         VerifiedScripts = $verifiedScripts
@@ -5283,6 +5290,392 @@ function Test-SamAttPs51CryptoApiCompatibility {
         BannedApis   = $bannedApis
     }
 }
+
+function Protect-SamAttDryRunDiagnosticText {
+    [CmdletBinding()]
+    param(
+        [AllowEmptyString()][string]$Text = "",
+        [int]$MaxLength = 4000
+    )
+    if ([string]::IsNullOrWhiteSpace($Text)) { return "" }
+    $clean = [string]$Text
+    $clean = Protect-SamAttTlsDiagnosticText -Text $clean
+    $clean = [System.Text.RegularExpressions.Regex]::Replace(
+        $clean,
+        '(?i)\b(SAM_ATT_ANCESTRY_PROOF_SECRET|SAM_ATT_DB_PASSWORD|HOSOFFICE_DB_PASSWORD|SCANNER_INGEST_SHARED_TOKEN|JWT_SECRET|GITHUB_TOKEN|GH_TOKEN|AUTH_TOKEN|COOKIE|SET-COOKIE)\b\s*([:=])\s*([^\r\n\s"'']+|"[^"]*"|''[^'']*'')',
+        '$1$2***REDACTED***'
+    )
+    $clean = [System.Text.RegularExpressions.Regex]::Replace(
+        $clean,
+        '(?i)"(jwtSecret|dbPassword|hosofficePassword|githubToken|ancestryProofSecret|scannerToken|password|secret|token|authorization)"\s*:\s*"[^"]*"',
+        '"$1":"***REDACTED***"'
+    )
+    $clean = [System.Text.RegularExpressions.Regex]::Replace(
+        $clean,
+        '(?i)\b(github_pat_[A-Za-z0-9_]{10,}|gh[pous]_[A-Za-z0-9_]{10,})',
+        '***REDACTED***'
+    )
+    if ($MaxLength -gt 0 -and $clean.Length -gt $MaxLength) {
+        $clean = $clean.Substring(0, $MaxLength) + "... [TRUNCATED]"
+    }
+    return $clean.Trim()
+}
+
+function Assert-SamAttLiveDryRunResult {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $false)][object]$ProcessResult,
+        [string]$ExpectedCommitSha = "",
+        [string]$ExpectedPackageMode = "",
+        [switch]$RequireReadOnlyVerified,
+        [switch]$RequireAllPreconditionsVerified,
+        [switch]$ExpectFailure,
+        [string]$ExpectedFailurePattern = "",
+        [string]$DiagnosticOutputPath = "",
+        [string]$Context = "LiveDryRun",
+        [string]$FailureCode = "LIVE_DRYRUN_CONTRACT_FAILED",
+        [int]$DurationMs = -1
+    )
+
+    $readDynProp = {
+        param([object]$Obj, [string]$PropName)
+        if ($null -eq $Obj) { return $null }
+        if ($Obj -is [System.Collections.IDictionary]) {
+            if ($Obj.Contains($PropName)) { return $Obj[$PropName] }
+            return $null
+        }
+        if ($null -ne $Obj.PSObject -and $null -ne $Obj.PSObject.Properties[$PropName]) {
+            return $Obj.PSObject.Properties[$PropName].Value
+        }
+        return $null
+    }
+    $hasDynProp = {
+        param([object]$Obj, [string]$PropName)
+        if ($null -eq $Obj) { return $false }
+        if ($Obj -is [System.Collections.IDictionary]) { return $Obj.Contains($PropName) }
+        if ($null -ne $Obj.PSObject) { return ($null -ne $Obj.PSObject.Properties[$PropName]) }
+        return $false
+    }
+
+    $exitCodeVal = [int]-1
+    $rawStdOut = ""
+    $rawStdErr = ""
+    $effectiveDurationMs = $DurationMs
+    if ($null -ne $ProcessResult) {
+        $rawExit = & $readDynProp $ProcessResult "ExitCode"
+        if ($null -ne $rawExit) { $exitCodeVal = [int]$rawExit }
+        $rawStdOut = [string](& $readDynProp $ProcessResult "StdOut")
+        $rawStdErr = [string](& $readDynProp $ProcessResult "StdErr")
+        if ($effectiveDurationMs -lt 0) {
+            $rawDur = & $readDynProp $ProcessResult "DurationMs"
+            if ($null -ne $rawDur) { $effectiveDurationMs = [int]$rawDur }
+        }
+    }
+
+    $safeStdOut = Protect-SamAttDryRunDiagnosticText -Text $rawStdOut -MaxLength 6000
+    $safeStdErr = Protect-SamAttDryRunDiagnosticText -Text $rawStdErr -MaxLength 4000
+
+    $parsed = $null
+    $parseError = ""
+    $trimmedStdOut = if ($null -eq $rawStdOut) { "" } else { $rawStdOut.Trim() }
+    if (-not [string]::IsNullOrWhiteSpace($trimmedStdOut)) {
+        try {
+            $candidateParsed = $trimmedStdOut | ConvertFrom-Json
+            if ($null -ne $candidateParsed -and (($candidateParsed -is [PSCustomObject]) -or ($candidateParsed -is [System.Collections.IDictionary]))) {
+                $parsed = $candidateParsed
+            } else {
+                $parseError = "Parsed stdout JSON is not an object."
+            }
+        } catch {
+            $parseError = [string]$_.Exception.Message
+        }
+    }
+
+    $requiredTopFields = @(
+        "ok",
+        "dryRun",
+        "readOnlyVerified",
+        "allPreconditionsVerified",
+        "failedChecks",
+        "errorCode",
+        "error",
+        "targetCommit",
+        "packageMode",
+        "migrationPlan",
+        "checks"
+    )
+    $requiredCheckKeys = @(
+        "approvedReleasePolicy",
+        "releaseIdAndCommitSha",
+        "artifactSha256",
+        "archiveStructureAndPathSafety",
+        "packageClassification",
+        "releaseManifest",
+        "buildProvenance",
+        "fileIntegrityManifest",
+        "distAssets",
+        "privateRuntimeAndWinSW",
+        "migrationInventoryAndPreflight",
+        "lifecycleLockAvailability"
+    )
+
+    $missingTopFields = New-Object System.Collections.Generic.List[string]
+    $missingCheckKeys = New-Object System.Collections.Generic.List[string]
+    $nonPassingChecks = New-Object System.Collections.Generic.List[object]
+    $checksDiagMap = New-Object System.Collections.Specialized.OrderedDictionary
+
+    if ($null -ne $parsed) {
+        foreach ($tf in $requiredTopFields) {
+            if (-not (& $hasDynProp $parsed $tf)) {
+                [void]$missingTopFields.Add($tf)
+            }
+        }
+        $checksObj = & $readDynProp $parsed "checks"
+        if ($null -ne $checksObj) {
+            foreach ($ck in $requiredCheckKeys) {
+                if (-not (& $hasDynProp $checksObj $ck)) {
+                    [void]$missingCheckKeys.Add($ck)
+                    continue
+                }
+                $cVal = & $readDynProp $checksObj $ck
+                $cOkRaw = & $readDynProp $cVal "ok"
+                $cOkBool = ($null -ne $cOkRaw -and ($cOkRaw -is [bool]) -and [bool]$cOkRaw)
+                $cStatus = [string](& $readDynProp $cVal "status")
+                $cDetail = Protect-SamAttDryRunDiagnosticText -Text ([string](& $readDynProp $cVal "detail")) -MaxLength 600
+                $cSummary = [ordered]@{
+                    ok     = $cOkBool
+                    status = $cStatus
+                    detail = $cDetail
+                }
+                $checksDiagMap[$ck] = $cSummary
+                $isCheckStatusHealthy = ($cOkBool -and (-not [string]::IsNullOrWhiteSpace($cStatus)) -and ($cStatus -notmatch '^(FAIL|BLOCKED|NOT_RUN|UNREADABLE|LOCKED)'))
+                if (-not $isCheckStatusHealthy) {
+                    [void]$nonPassingChecks.Add([PSCustomObject]@{
+                        name   = $ck
+                        ok     = $cOkBool
+                        status = $cStatus
+                        detail = $cDetail
+                    })
+                }
+            }
+        } else {
+            foreach ($ck in $requiredCheckKeys) {
+                [void]$missingCheckKeys.Add($ck)
+            }
+        }
+    }
+
+    $okRaw = & $readDynProp $parsed "ok"
+    $dryRunRaw = & $readDynProp $parsed "dryRun"
+    $roRaw = & $readDynProp $parsed "readOnlyVerified"
+    $allPreRaw = & $readDynProp $parsed "allPreconditionsVerified"
+    $failedChecksRaw = & $readDynProp $parsed "failedChecks"
+    $failedChecksArr = New-Object System.Collections.Generic.List[string]
+    if ($null -ne $failedChecksRaw) {
+        foreach ($fcItem in @($failedChecksRaw)) {
+            if ($null -ne $fcItem -and (-not [string]::IsNullOrWhiteSpace([string]$fcItem))) {
+                [void]$failedChecksArr.Add([string]$fcItem)
+            }
+        }
+    }
+    $errCodeVal = [string](& $readDynProp $parsed "errorCode")
+    $errMsgSafe = Protect-SamAttDryRunDiagnosticText -Text ([string](& $readDynProp $parsed "error")) -MaxLength 1000
+    $pkgModeVal = [string](& $readDynProp $parsed "packageMode")
+    $targetCommitVal = [string](& $readDynProp $parsed "targetCommit")
+    $migPlanObj = & $readDynProp $parsed "migrationPlan"
+    $curSchemaVal = [string](& $readDynProp $migPlanObj "currentSchemaVersion")
+    $mig008Val = [string](& $readDynProp $migPlanObj "migration008Status")
+    $pendingMigsRaw = & $readDynProp $migPlanObj "pendingMigrations"
+    $pendingMigsArr = @()
+    if ($null -ne $pendingMigsRaw) {
+        $pendingMigsArr = @($pendingMigsRaw | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    }
+    $backupRiskVal = [string](& $readDynProp $migPlanObj "databaseBackupRiskStatus")
+
+    $diagObject = [ordered]@{
+        context                  = $Context
+        capturedAtUtc            = (Get-Date).ToUniversalTime().ToString("o")
+        expectFailure            = [bool]$ExpectFailure
+        exitCode                 = $exitCodeVal
+        durationMs               = $effectiveDurationMs
+        jsonParsed               = ($null -ne $parsed)
+        parseError               = $parseError
+        ok                       = $okRaw
+        dryRun                   = $dryRunRaw
+        readOnlyVerified         = $roRaw
+        allPreconditionsVerified = $allPreRaw
+        packageMode              = $pkgModeVal
+        targetCommit             = $targetCommitVal
+        errorCode                = $errCodeVal
+        error                    = $errMsgSafe
+        failedChecks             = [string[]]$failedChecksArr.ToArray()
+        missingTopLevelFields    = [string[]]$missingTopFields.ToArray()
+        missingCheckKeys         = [string[]]$missingCheckKeys.ToArray()
+        currentSchemaVersion     = $curSchemaVal
+        pendingMigrations        = [string[]]$pendingMigsArr
+        migration008Status       = $mig008Val
+        databaseBackupRiskStatus = $backupRiskVal
+        checks                   = $checksDiagMap
+        stdErrExcerpt            = $safeStdErr
+        stdOutExcerpt            = $safeStdOut
+    }
+
+    $violations = New-Object System.Collections.Generic.List[string]
+    if ($null -eq $ProcessResult) {
+        [void]$violations.Add("DRYRUN_PROCESS_RESULT_NULL: DryRun process result object is null.")
+    }
+    if ([string]::IsNullOrWhiteSpace($trimmedStdOut)) {
+        [void]$violations.Add("EMPTY_DRYRUN_STDOUT: DryRun process emitted empty stdout.")
+    }
+    if ($null -eq $parsed) {
+        $pe = if ([string]::IsNullOrWhiteSpace($parseError)) { "Stdout is not a valid JSON object." } else { $parseError }
+        [void]$violations.Add(("MALFORMED_DRYRUN_JSON: Failed to parse DryRun JSON output ({0})." -f $pe))
+    } else {
+        if ($missingTopFields.Count -gt 0) {
+            [void]$violations.Add(("MISSING_MANDATORY_FIELDS: DryRun JSON missing field(s): {0}." -f ($missingTopFields -join ", ")))
+        }
+        if ($missingCheckKeys.Count -gt 0) {
+            [void]$violations.Add(("MISSING_MANDATORY_CHECK_KEYS: DryRun JSON checks object missing key(s): {0}." -f ($missingCheckKeys -join ", ")))
+        }
+        foreach ($boolPair in @(
+            @{ Name = "ok"; Val = $okRaw },
+            @{ Name = "dryRun"; Val = $dryRunRaw },
+            @{ Name = "readOnlyVerified"; Val = $roRaw },
+            @{ Name = "allPreconditionsVerified"; Val = $allPreRaw }
+        )) {
+            if ($null -eq $boolPair.Val -or (-not ($boolPair.Val -is [bool]))) {
+                $tName = if ($null -eq $boolPair.Val) { "<null>" } else { $boolPair.Val.GetType().FullName }
+                [void]$violations.Add(("INVALID_BOOLEAN_TYPE: Field '{0}' must be [bool], got '{1}'." -f $boolPair.Name, $tName))
+            }
+        }
+        if (($dryRunRaw -is [bool]) -and (-not [bool]$dryRunRaw)) {
+            [void]$violations.Add("DRYRUN_FLAG_FALSE: Field 'dryRun' must be true.")
+        }
+
+        if ($ExpectFailure) {
+            if ($exitCodeVal -eq 0) {
+                [void]$violations.Add("UNEXPECTED_ZERO_EXIT_ON_NEGATIVE: Negative DryRun unexpectedly exited with code 0.")
+            }
+            if (($okRaw -is [bool]) -and [bool]$okRaw) {
+                [void]$violations.Add("UNEXPECTED_OK_TRUE_ON_NEGATIVE: Negative DryRun returned ok=true.")
+            }
+            if (($allPreRaw -is [bool]) -and [bool]$allPreRaw) {
+                [void]$violations.Add("UNEXPECTED_PRECONDITIONS_TRUE_ON_NEGATIVE: Negative DryRun returned allPreconditionsVerified=true.")
+            }
+            if ($failedChecksArr.Count -eq 0 -and [string]::IsNullOrWhiteSpace($errCodeVal) -and [string]::IsNullOrWhiteSpace($errMsgSafe)) {
+                [void]$violations.Add("NEGATIVE_MISSING_FAILURE_DETAILS: Negative DryRun failed without failedChecks, errorCode, or error message.")
+            }
+            if (-not [string]::IsNullOrWhiteSpace($ExpectedFailurePattern)) {
+                $searchSegments = New-Object System.Collections.Generic.List[string]
+                [void]$searchSegments.Add($errCodeVal)
+                [void]$searchSegments.Add($errMsgSafe)
+                [void]$searchSegments.Add(($failedChecksArr -join " "))
+                foreach ($np in $nonPassingChecks) {
+                    [void]$searchSegments.Add(("{0} {1} {2}" -f $np.name, $np.status, $np.detail))
+                }
+                $combinedSearch = ($searchSegments -join " | ")
+                if ($combinedSearch -notmatch $ExpectedFailurePattern) {
+                    [void]$violations.Add(("UNEXPECTED_FAILURE_PATTERN: Expected failure matching '{0}', got errorCode='{1}', failedChecks=[{2}], error='{3}'." -f $ExpectedFailurePattern, $errCodeVal, ($failedChecksArr -join ","), $errMsgSafe))
+                }
+            }
+        } else {
+            if ($exitCodeVal -ne 0) {
+                [void]$violations.Add(("NON_ZERO_EXIT_CODE: Positive DryRun exited with code {0} (errorCode='{1}', failedChecks=[{2}])." -f $exitCodeVal, $errCodeVal, ($failedChecksArr -join ",")))
+            }
+            if (($okRaw -is [bool]) -and (-not [bool]$okRaw)) {
+                [void]$violations.Add(("FALSE_GREEN_OR_FAILED_OK: Positive DryRun returned ok=false (exitCode={0}, errorCode='{1}')." -f $exitCodeVal, $errCodeVal))
+            }
+            if (($allPreRaw -is [bool]) -and (-not [bool]$allPreRaw)) {
+                [void]$violations.Add(("PRECONDITIONS_NOT_VERIFIED: Positive DryRun returned allPreconditionsVerified=false (failedChecks=[{0}])." -f ($failedChecksArr -join ",")))
+            }
+            if ($RequireReadOnlyVerified -and ($roRaw -is [bool]) -and (-not [bool]$roRaw)) {
+                [void]$violations.Add("READONLY_NOT_VERIFIED: Positive DryRun returned readOnlyVerified=false.")
+            }
+            if ($failedChecksArr.Count -gt 0) {
+                [void]$violations.Add(("NON_EMPTY_FAILED_CHECKS: Positive DryRun returned non-empty failedChecks=[{0}]." -f ($failedChecksArr -join ",")))
+            }
+            if ($nonPassingChecks.Count -gt 0) {
+                $npNames = @($nonPassingChecks | ForEach-Object { "{0}({1})" -f $_.name, $_.status }) -join ", "
+                [void]$violations.Add(("CHECK_NOT_PASS: Positive DryRun has non-PASS check(s): {0}." -f $npNames))
+            }
+            if (-not [string]::IsNullOrWhiteSpace($ExpectedCommitSha)) {
+                $expCommitNorm = $ExpectedCommitSha.Trim().ToLowerInvariant()
+                $actCommitNorm = $targetCommitVal.Trim().ToLowerInvariant()
+                if ($actCommitNorm -ne $expCommitNorm) {
+                    [void]$violations.Add(("COMMIT_MISMATCH: Expected targetCommit '{0}', got '{1}'." -f $expCommitNorm, $actCommitNorm))
+                }
+            }
+            if (-not [string]::IsNullOrWhiteSpace($ExpectedPackageMode)) {
+                $expModeNorm = $ExpectedPackageMode.Trim()
+                $actModeNorm = $pkgModeVal.Trim()
+                if ($actModeNorm -cne $expModeNorm) {
+                    [void]$violations.Add(("PACKAGE_MODE_MISMATCH: Expected packageMode '{0}', got '{1}'." -f $expModeNorm, $actModeNorm))
+                }
+            }
+        }
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($DiagnosticOutputPath)) {
+        try {
+            $diagParent = Split-Path -Parent $DiagnosticOutputPath
+            if (-not [string]::IsNullOrWhiteSpace($diagParent) -and (-not (Test-Path -LiteralPath $diagParent))) {
+                New-Item -ItemType Directory -Path $diagParent -Force | Out-Null
+            }
+            $utf8NoBomDiag = New-Object System.Text.UTF8Encoding($false)
+            [System.IO.File]::WriteAllText($DiagnosticOutputPath, (($diagObject | ConvertTo-Json -Depth 8) + "`n"), $utf8NoBomDiag)
+        } catch {
+            Write-Host ("[WARN][DryRun][{0}] Unable to write sanitized diagnostic JSON to '{1}': {2}" -f $Context, $DiagnosticOutputPath, $_.Exception.Message) -ForegroundColor Yellow
+        }
+    }
+
+    if ($violations.Count -gt 0) {
+        Write-Host ("=== [DRY-RUN DIAGNOSTIC REPORT :: {0}] ===" -f $Context) -ForegroundColor Yellow
+        Write-Host ("  ExitCode={0} | DurationMs={1} | JsonParsed={2} | ExpectFailure={3}" -f $exitCodeVal, $effectiveDurationMs, ($null -ne $parsed), [bool]$ExpectFailure) -ForegroundColor Yellow
+        if (-not [string]::IsNullOrWhiteSpace($parseError)) {
+            Write-Host ("  ParseError: {0}" -f (Protect-SamAttDryRunDiagnosticText -Text $parseError -MaxLength 500)) -ForegroundColor Yellow
+        }
+        Write-Host ("  Flags: ok={0} dryRun={1} readOnlyVerified={2} allPreconditionsVerified={3}" -f $okRaw, $dryRunRaw, $roRaw, $allPreRaw) -ForegroundColor Yellow
+        Write-Host ("  TargetCommit={0} | PackageMode={1} | Schema={2} | Migration008={3}" -f $targetCommitVal, $pkgModeVal, $curSchemaVal, $mig008Val) -ForegroundColor Yellow
+        Write-Host ("  ErrorCode={0} | FailedChecks=[{1}]" -f $errCodeVal, ($failedChecksArr -join ", ")) -ForegroundColor Yellow
+        if (-not [string]::IsNullOrWhiteSpace($errMsgSafe)) {
+            Write-Host ("  Error: {0}" -f $errMsgSafe) -ForegroundColor Yellow
+        }
+        if ($nonPassingChecks.Count -gt 0) {
+            Write-Host "  Non-passing checks:" -ForegroundColor Yellow
+            foreach ($npc in $nonPassingChecks) {
+                Write-Host ("    - {0}: status={1} ok={2} detail={3}" -f $npc.name, $npc.status, $npc.ok, $npc.detail) -ForegroundColor Yellow
+            }
+        }
+        if (-not [string]::IsNullOrWhiteSpace($safeStdErr)) {
+            Write-Host ("  StdErr (sanitized):`n{0}" -f $safeStdErr) -ForegroundColor Yellow
+        }
+        if (-not [string]::IsNullOrWhiteSpace($safeStdOut)) {
+            Write-Host ("  StdOut (sanitized):`n{0}" -f $safeStdOut) -ForegroundColor DarkYellow
+        }
+        Write-Host "=== [END DRY-RUN DIAGNOSTIC REPORT] ===" -ForegroundColor Yellow
+        throw ("{0}: [{1}] {2}" -f $FailureCode, $Context, ($violations -join " | "))
+    }
+
+    return [PSCustomObject]@{
+        Ok                       = $true
+        Context                  = $Context
+        ExitCode                 = $exitCodeVal
+        DurationMs               = $effectiveDurationMs
+        PackageMode              = $pkgModeVal
+        TargetCommit             = $targetCommitVal
+        ReadOnlyVerified         = [bool]$roRaw
+        AllPreconditionsVerified = [bool]$allPreRaw
+        ErrorCode                = $errCodeVal
+        ErrorMessage             = $errMsgSafe
+        FailedChecks             = [string[]]$failedChecksArr.ToArray()
+        CurrentSchemaVersion     = $curSchemaVal
+        PendingMigrations        = [string[]]$pendingMigsArr
+        Migration008Status       = $mig008Val
+        DiagnosticObject         = $diagObject
+        ParsedResult             = $parsed
+    }
+}
+
 
 
 
