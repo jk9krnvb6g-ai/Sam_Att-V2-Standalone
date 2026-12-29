@@ -431,6 +431,21 @@ test('Phase 02B + CI V2.0 Fast-Feedback Suite (Scanner Parity, 7 Ancestry Scenar
       assert.equal(collectAllYaml.includes('durationMs = 1000'), false, 'ci-v2-collect-all.yml must not emit hardcoded durationMs = 1000');
       assert.ok(collectAllYaml.includes('candidate_build_ok'), 'ci-v2-collect-all.yml must track explicit per-step candidate_build_ok');
       assert.ok(collectAllYaml.includes('-BuildFailedUpstream'), 'ci-v2-collect-all.yml must pass -BuildFailedUpstream to collect-all worker');
+      assert.ok(collectAllYaml.includes('Test_Workflow_PowerShell_Ast.ps1') && collectAllYaml.includes('-RunSelfTests'), 'ci-v2-collect-all.yml must run Test_Workflow_PowerShell_Ast.ps1 -RunSelfTests');
+
+      // Verify Test_Workflow_PowerShell_Ast.ps1 uses context-aware expression detection (no naive raw-text Contains) and validates itself
+      const astGateSrc = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'Test_Workflow_PowerShell_Ast.ps1'), 'utf8');
+      assert.equal(astGateSrc.includes("$psSource.Contains('${{')"), false, 'Test_Workflow_PowerShell_Ast.ps1 must not use naive raw-text $psSource.Contains on .ps1 scripts');
+      for (const marker of [
+        'function Find-SamAttUnresolvedGitHubExpressionsInScript',
+        'function Get-SamAttSourceLocationFromOffset',
+        'TokenKind]::Comment',
+        'TokenKind]::HereStringLiteral',
+        'ST-09:',
+        'scripts/Test_Workflow_PowerShell_Ast.ps1',
+      ]) {
+        assert.ok(astGateSrc.includes(marker), `Test_Workflow_PowerShell_Ast.ps1 missing context-aware validator marker: ${marker}`);
+      }
 
       // Verify consolidate helper output structure
       const consolidated = buildConsolidatedSummary({

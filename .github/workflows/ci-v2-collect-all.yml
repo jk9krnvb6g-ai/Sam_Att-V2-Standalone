@@ -62,7 +62,7 @@ jobs:
           $errCode = $null
           $errMsg = $null
           try {
-            & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $PWD "scripts\Test_Workflow_PowerShell_Ast.ps1") -RepoRoot $PWD.Path
+            & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $PWD "scripts\Test_Workflow_PowerShell_Ast.ps1") -RepoRoot $PWD.Path -RunSelfTests
             if ($LASTEXITCODE -ne 0) {
               throw "WORKFLOW_POWERSHELL_AST_GATE_FAILED: exit $LASTEXITCODE"
             }
@@ -79,7 +79,7 @@ jobs:
             commitSha = $env:SAM_ATT_COMMIT_SHA; artifactSha256 = "pending-build-once"; dependencyIds = @();
             errorCode = $errCode; errorMessage = $errMsg; expectedResult = "PASS"; actualResult = $statusVal;
             diagnosticLogPath = $null; sourceLocation = "scripts/Test_Workflow_PowerShell_Ast.ps1";
-            reproductionCommand = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/Test_Workflow_PowerShell_Ast.ps1 -RepoRoot ."
+            reproductionCommand = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/Test_Workflow_PowerShell_Ast.ps1 -RepoRoot . -RunSelfTests"
           }) -Depth 5
           if (-not $rec.TrimStart().StartsWith("[")) { $rec = "[" + $rec + "]" }
           [System.IO.File]::WriteAllText((Join-Path $outDir "ast-gate.results.json"), ($rec + "`n"), $utf8NoBom)

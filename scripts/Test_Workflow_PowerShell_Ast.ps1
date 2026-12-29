@@ -593,9 +593,166 @@ function Format-SamAttWorkflowAstHumanDiagnostic {
         [void]$lines.Add("  Step=$($pf.StepName)")
         [void]$lines.Add("  ErrorId=$($pf.ErrorId)")
         [void]$lines.Add("  Line=$($pf.Line) (WorkflowLine~$($pf.WorkflowLine)), Column=$($pf.Column)")
+        if (-not [string]::IsNullOrWhiteSpace([string]$pf.ExtentText)) {
+            [void]$lines.Add("  Context=$($pf.ExtentText)")
+        }
         [void]$lines.Add("  Message=$($pf.Message)")
     }
     return ($lines.ToArray() -join [Environment]::NewLine)
+}
+
+function Get-SamAttSourceLocationFromOffset {
+    param(
+        [Parameter(Mandatory = $true)][string]$SourceText,
+        [Parameter(Mandatory = $true)][int]$Offset
+    )
+
+    $safeOffset = [Math]::Max(0, [Math]::Min($Offset, $SourceText.Length))
+    $lineNum = 1
+    $lineStart = 0
+    for ($k = 0; $k -lt $safeOffset; $k++) {
+        if ($SourceText[$k] -eq "`n") {
+            $lineNum++
+            $lineStart = $k + 1
+        }
+    }
+    $colNum = ($safeOffset - $lineStart) + 1
+    $lineEnd = $SourceText.Length
+    for ($k = $lineStart; $k -lt $SourceText.Length; $k++) {
+        if ($SourceText[$k] -eq "`r" -or $SourceText[$k] -eq "`n") {
+            $lineEnd = $k
+            break
+        }
+    }
+    $lineText = $SourceText.Substring($lineStart, $lineEnd - $lineStart).Trim()
+    if ($lineText.Length -gt 160) {
+        $lineText = $lineText.Substring(0, 157) + "..."
+    }
+    return [PSCustomObject]@{
+        Line     = $lineNum
+        Column   = $colNum
+        LineText = $lineText
+    }
+}
+
+function Find-SamAttUnresolvedGitHubExpressionsInScript {
+    param(
+        [Parameter(Mandatory = $true)][string]$ScriptText,
+        [object[]]$Tokens = @(),
+        [string]$RelativePath = ""
+    )
+
+    $findings = New-Object System.Collections.Generic.List[object]
+    $openMarker = '$' + '{{'
+    if ([string]::IsNullOrEmpty($ScriptText) -or (-not $ScriptText.Contains($openMarker))) {
+        return @($findings.ToArray())
+    }
+
+    $searchIdx = 0
+    while ($searchIdx -lt $ScriptText.Length) {
+        $idx = $ScriptText.IndexOf($openMarker, $searchIdx, [System.StringComparison]::Ordinal)
+        if ($idx -lt 0) { break }
+
+        $enclosingTok = $null
+        foreach ($tok in @($Tokens)) {
+            if ($null -eq $tok -or $tok.Kind -eq [System.Management.Automation.Language.TokenKind]::EndOfInput) {
+                continue
+            }
+            if ($tok.Extent.StartOffset -le $idx -and $idx -lt $tok.Extent.EndOffset) {
+                $enclosingTok = $tok
+                break
+            }
+        }
+
+        # 1. Comments (# ... or <# ... #>) are non-executable documentation
+        if ($null -ne $enclosingTok -and $enclosingTok.Kind -eq [System.Management.Automation.Language.TokenKind]::Comment) {
+            $searchIdx = [Math]::Max($idx + 3, $enclosingTok.Extent.EndOffset)
+            continue
+        }
+
+        $isStringTok = ($null -ne $enclosingTok) -and ($enclosingTok.Kind -in @(
+            [System.Management.Automation.Language.TokenKind]::StringLiteral,
+            [System.Management.Automation.Language.TokenKind]::HereStringLiteral,
+            [System.Management.Automation.Language.TokenKind]::StringExpandable,
+            [System.Management.Automation.Language.TokenKind]::HereStringExpandable
+        ))
+
+        if ($isStringTok) {
+            $tokStart = $enclosingTok.Extent.StartOffset
+            $tokText = $enclosingTok.Extent.Text
+            $relInTok = $idx - $tokStart
+            $closeInTok = $tokText.IndexOf('}}', $relInTok + 3, [System.StringComparison]::Ordinal)
+
+            # 2a. Bare validator prefix/marker pattern (no closing '}}' in this string token)
+            if ($closeInTok -lt 0) {
+                $searchIdx = $idx + 3
+                continue
+            }
+
+            $exprRaw = $tokText.Substring($relInTok, ($closeInTok + 2) - $relInTok)
+            $exprBody = $tokText.Substring($relInTok + 3, $closeInTok - ($relInTok + 3)).Trim()
+
+            # 2b. Diagnostic or documentation placeholder ('${{ ... }}' or empty '${{ }}')
+            if ([string]::IsNullOrWhiteSpace($exprBody) -or $exprBody -eq '...') {
+                $searchIdx = $tokStart + $closeInTok + 2
+                continue
+            }
+
+            # 2c. Embedded GitHub Actions YAML workflow test fixture in single-quoted here-string (@' ... '@)
+            if ($enclosingTok.Kind -eq [System.Management.Automation.Language.TokenKind]::HereStringLiteral) {
+                $hereVal = [string]$enclosingTok.Value
+                $isYamlWorkflowFixture = ($hereVal -match '(?m)^\s*jobs\s*:') -and (($hereVal -match '(?m)^\s*steps\s*:') -or ($hereVal -match '(?m)^\s*runs-on\s*:') -or ($hereVal -match '(?m)^\s*run\s*:'))
+                if ($isYamlWorkflowFixture) {
+                    $searchIdx = $enclosingTok.Extent.EndOffset
+                    continue
+                }
+            }
+
+            # 2d. Backtick-escaped literal inside expandable PowerShell diagnostic string ("`${{ ... }}")
+            if ($enclosingTok.Kind -in @([System.Management.Automation.Language.TokenKind]::StringExpandable, [System.Management.Automation.Language.TokenKind]::HereStringExpandable)) {
+                $btCount = 0
+                $p = $relInTok - 1
+                while ($p -ge 0 -and $tokText[$p] -eq '`') {
+                    $btCount++
+                    $p--
+                }
+                if (($btCount % 2) -eq 1) {
+                    $searchIdx = $tokStart + $closeInTok + 2
+                    continue
+                }
+            }
+
+            $loc = Get-SamAttSourceLocationFromOffset -SourceText $ScriptText -Offset $idx
+            [void]$findings.Add([PSCustomObject]@{
+                Line       = $loc.Line
+                Column     = $loc.Column
+                ExtentText = $exprRaw
+                LineText   = $loc.LineText
+                Context    = ("string literal {0} at line {1}, column {2} ({3})" -f $exprRaw, $loc.Line, $loc.Column, $loc.LineText)
+            })
+            $searchIdx = $tokStart + $closeInTok + 2
+            continue
+        }
+
+        # 3. Executable PowerShell code outside comments and string literals
+        $closeAbs = $ScriptText.IndexOf('}}', $idx + 3, [System.StringComparison]::Ordinal)
+        $exprRawExec = if ($closeAbs -ge 0 -and ($closeAbs - $idx) -le 160 -and $ScriptText.Substring($idx, ($closeAbs + 2) - $idx) -notmatch '[\r\n]') {
+            $ScriptText.Substring($idx, ($closeAbs + 2) - $idx)
+        } else {
+            $openMarker
+        }
+        $locExec = Get-SamAttSourceLocationFromOffset -SourceText $ScriptText -Offset $idx
+        [void]$findings.Add([PSCustomObject]@{
+            Line       = $locExec.Line
+            Column     = $locExec.Column
+            ExtentText = $exprRawExec
+            LineText   = $locExec.LineText
+            Context    = ("executable code {0} at line {1}, column {2} ({3})" -f $exprRawExec, $locExec.Line, $locExec.Column, $locExec.LineText)
+        })
+        $searchIdx = if ($closeAbs -ge 0 -and $exprRawExec -ne $openMarker) { $closeAbs + 2 } else { $idx + 3 }
+    }
+
+    return @($findings.ToArray())
 }
 
 function Test-SamAttAstFailureDiagnosticContract {
@@ -896,7 +1053,9 @@ function Invoke-SamAttWorkflowPowerShellAstValidation {
             }
 
             $psSource = [System.IO.File]::ReadAllText($psFull, [System.Text.UTF8Encoding]::new($false))
-            if ($psSource -match '[^\x00-\x7F]') {
+            $nonAsciiMatch = [regex]::Match($psSource, '[^\x00-\x7F]')
+            if ($nonAsciiMatch.Success) {
+                $naLoc = Get-SamAttSourceLocationFromOffset -SourceText $psSource -Offset $nonAsciiMatch.Index
                 [void]$parseFailures.Add([PSCustomObject]@{
                     WorkflowFile = $relPsPath
                     JobId        = $psJobId
@@ -904,30 +1063,16 @@ function Invoke-SamAttWorkflowPowerShellAstValidation {
                     StepIndex    = $checkedScripts
                     StepName     = $psFileName
                     ErrorId      = "NonAsciiCharacterForbidden"
-                    Line         = 1
-                    Column       = 1
-                    WorkflowLine = 1
-                    Message      = "PowerShell script '$relPsPath' must be 100% 7-bit ASCII for Windows PowerShell 5.1."
-                    ExtentText   = "NonAscii"
-                })
-            }
-            if ($psSource.Contains('${{')) {
-                [void]$parseFailures.Add([PSCustomObject]@{
-                    WorkflowFile = $relPsPath
-                    JobId        = $psJobId
-                    JobName      = $psJobName
-                    StepIndex    = $checkedScripts
-                    StepName     = $psFileName
-                    ErrorId      = "UnresolvedGitHubActionsExpression"
-                    Line         = 1
-                    Column       = 1
-                    WorkflowLine = 1
-                    Message      = "External PowerShell script '$relPsPath' must not contain unresolved GitHub Actions `${{ ... }} expression syntax."
-                    ExtentText   = '${{'
+                    Line         = $naLoc.Line
+                    Column       = $naLoc.Column
+                    WorkflowLine = $naLoc.Line
+                    Message      = "PowerShell script '$relPsPath' must be 100% 7-bit ASCII for Windows PowerShell 5.1 (line $($naLoc.Line), column $($naLoc.Column))."
+                    ExtentText   = $naLoc.LineText
                 })
             }
             $forbiddenEncCall = "[System.Text.Encoding" + "]::new("
-            if ($psSource -match [regex]::Escape($forbiddenEncCall)) {
+            foreach ($encMatch in @([regex]::Matches($psSource, [regex]::Escape($forbiddenEncCall)))) {
+                $encLoc = Get-SamAttSourceLocationFromOffset -SourceText $psSource -Offset $encMatch.Index
                 [void]$parseFailures.Add([PSCustomObject]@{
                     WorkflowFile = $relPsPath
                     JobId        = $psJobId
@@ -935,17 +1080,35 @@ function Invoke-SamAttWorkflowPowerShellAstValidation {
                     StepIndex    = $checkedScripts
                     StepName     = $psFileName
                     ErrorId      = "ForbiddenEncodingConstructor"
-                    Line         = 1
-                    Column       = 1
-                    WorkflowLine = 1
-                    Message      = ("PowerShell script '$relPsPath' calls forbidden abstract " + $forbiddenEncCall + ").")
-                    ExtentText   = $forbiddenEncCall
+                    Line         = $encLoc.Line
+                    Column       = $encLoc.Column
+                    WorkflowLine = $encLoc.Line
+                    Message      = ("PowerShell script '$relPsPath' calls forbidden abstract " + $forbiddenEncCall + ") at line $($encLoc.Line), column $($encLoc.Column).")
+                    ExtentText   = $encLoc.LineText
                 })
             }
 
             $psTokens = $null
             $psErrors = $null
             $psAst = [System.Management.Automation.Language.Parser]::ParseFile($psFull, [ref]$psTokens, [ref]$psErrors)
+
+            $unresolvedExprs = Find-SamAttUnresolvedGitHubExpressionsInScript -ScriptText $psSource -Tokens $psTokens -RelativePath $relPsPath
+            foreach ($ux in @($unresolvedExprs)) {
+                [void]$parseFailures.Add([PSCustomObject]@{
+                    WorkflowFile = $relPsPath
+                    JobId        = $psJobId
+                    JobName      = $psJobName
+                    StepIndex    = $checkedScripts
+                    StepName     = $psFileName
+                    ErrorId      = "UnresolvedGitHubActionsExpression"
+                    Line         = [int]$ux.Line
+                    Column       = [int]$ux.Column
+                    WorkflowLine = [int]$ux.Line
+                    Message      = "External PowerShell script '$relPsPath' contains unresolved GitHub Actions expression in $($ux.Context)."
+                    ExtentText   = [string]$ux.ExtentText
+                })
+            }
+
             if ($null -ne $psErrors -and $psErrors.Count -gt 0) {
                 foreach ($err in $psErrors) {
                     [void]$parseFailures.Add([PSCustomObject]@{
@@ -1113,12 +1276,15 @@ Write-Host "Env=$a Global=$LASTEXITCODE Script=$script:sampleFlag"
     }
     [void]$results.Add("ST-03: Valid scoped variables (`$env:, `$global:, `$script:) pass AST parser")
 
-    # Self-Test 4: All existing repository workflow PowerShell blocks parse cleanly
+    # Self-Test 4: All existing repository workflow PowerShell blocks and .ps1 scripts (including this validator itself) parse cleanly
     $repoAstRes = Invoke-SamAttWorkflowPowerShellAstValidation -RepoRoot $RepoRoot
-    if (-not $repoAstRes.Ok -or $repoAstRes.CheckedBlockCount -lt 10 -or $repoAstRes.ParseErrorCount -ne 0) {
-        throw "SELF_TEST_4_FAILED: Repository workflow AST check returned unexpected result."
+    if (-not $repoAstRes.Ok -or $repoAstRes.CheckedBlockCount -lt 10 -or $repoAstRes.CheckedScriptCount -lt 40 -or $repoAstRes.ParseErrorCount -ne 0) {
+        throw "SELF_TEST_4_FAILED: Repository workflow & script AST check returned unexpected result."
     }
-    [void]$results.Add("ST-04: Repository workflows parsed cleanly ($($repoAstRes.CheckedBlockCount) blocks across $($repoAstRes.CheckedFileCount) files)")
+    if (@($repoAstRes.ScriptFiles) -notcontains "scripts/Test_Workflow_PowerShell_Ast.ps1") {
+        throw "SELF_TEST_4_FAILED: Validator self-file scripts/Test_Workflow_PowerShell_Ast.ps1 must NOT be excluded from AST validation."
+    }
+    [void]$results.Add("ST-04: Repository workflows and scripts (including validator self-check) parsed cleanly ($($repoAstRes.CheckedBlockCount) checks across $($repoAstRes.CheckedFileCount) workflows, $($repoAstRes.CheckedScriptCount) scripts)")
 
     # Self-Tests 5, 6 & 7: Malformed workflow rejection (JSON + normalized human text), GH expressions + multiline YAML, and diagnostic wrapping/negative contract matrix
     $selfTmp = Join-Path ([System.IO.Path]::GetTempPath()) ("sam_att_wf_ast_selftest_" + [Guid]::NewGuid().ToString("N"))
@@ -1355,6 +1521,87 @@ jobs:
             throw "SELF_TEST_8_FAILED: Expected collect-all .ps1 AST scan to report BOTH scripts/broken_one.ps1 and scripts/broken_two.ps1, got: $($failedFiles -join ', ')"
         }
         [void]$results.Add("ST-08: Collect-all .ps1 AST scan reported all multiple invalid files without stopping early")
+
+        # Self-Test 9: Context-aware GitHub Actions expression detection (legitimate examples PASS; unresolved executable expressions FAIL; all collected)
+        $exprOpen = '$' + '{{'
+        $ctxPassRepo = Join-Path $selfTmp "ctx_expr_pass_repo"
+        $ctxPassWfDir = Join-Path $ctxPassRepo ".github\workflows"
+        $ctxPassScriptsDir = Join-Path $ctxPassRepo "scripts"
+        New-Item -ItemType Directory -Path $ctxPassWfDir, $ctxPassScriptsDir -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $ctxPassWfDir "ok.yml"), "name: Ok`non: [push]`njobs:`n  ok:`n    runs-on: windows-latest`n    steps:`n      - run: Write-Host 'ok'`n", [System.Text.UTF8Encoding]::new($false))
+        $validCtxLines = @(
+            'param([string]$Root = "")',
+            ("# Comment mentioning " + $exprOpen + " github.sha }} cleanly"),
+            ("<# Block comment with " + $exprOpen + " runner.temp }} cleanly #>"),
+            ('$marker = ''' + $exprOpen + ''''),
+            ('$diagPlaceholder = "External script must not contain `' + $exprOpen + ' ... }} syntax."'),
+            ('$singlePlaceholder = ''Placeholder ' + $exprOpen + ' ... }}'''),
+            ('$escapedExample = "Example literal `' + $exprOpen + ' github.sha }} in message."'),
+            '$wfFixture = @''',
+            'name: Fixture',
+            'on: [push]',
+            'jobs:',
+            '  probe:',
+            '    runs-on: windows-latest',
+            '    steps:',
+            '      - run: |',
+            ('          $sha = ''' + $exprOpen + ' github.sha }}'''),
+            '''@',
+            '$dryIter = 3',
+            '$validBraced = "Iter #${dryIter}: $env:TEMP"',
+            'Write-Output $validBraced'
+        )
+        [System.IO.File]::WriteAllText((Join-Path $ctxPassScriptsDir "valid_expressions_and_comments.ps1"), (($validCtxLines -join "`n") + "`n"), [System.Text.UTF8Encoding]::new($false))
+        $ctxPassRes = Invoke-SamAttWorkflowPowerShellAstValidation -RepoRoot $ctxPassRepo -ReturnResultObject
+        if (-not $ctxPassRes.Ok -or $ctxPassRes.ParseErrorCount -ne 0) {
+            throw "SELF_TEST_9_FAILED: Legitimate comments, patterns, diagnostic strings, and YAML fixtures raised false positive: $($ctxPassRes.HumanReadableDiagnostic)"
+        }
+
+        $ctxFailRepo = Join-Path $selfTmp "ctx_expr_fail_repo"
+        $ctxFailWfDir = Join-Path $ctxFailRepo ".github\workflows"
+        $ctxFailScriptsDir = Join-Path $ctxFailRepo "scripts"
+        New-Item -ItemType Directory -Path $ctxFailWfDir, $ctxFailScriptsDir -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $ctxFailWfDir "ok.yml"), "name: Ok`non: [push]`njobs:`n  ok:`n    runs-on: windows-latest`n    steps:`n      - run: Write-Host 'ok'`n", [System.Text.UTF8Encoding]::new($false))
+        $badCtxLines = @(
+            'param([string]$Root = "")',
+            ('$sha = ' + $exprOpen + ' github.sha }}'),
+            ('if (' + $exprOpen + ' inputs.flag }}) { Write-Host "ok" }'),
+            ('$tmp = "' + $exprOpen + ' runner.temp }}\probe"'),
+            ('$single = ''' + $exprOpen + ' github.actor }}'''),
+            'throw "Broken #$dryIter: syntax"'
+        )
+        [System.IO.File]::WriteAllText((Join-Path $ctxFailScriptsDir "bad_exec_expr.ps1"), (($badCtxLines -join "`n") + "`n"), [System.Text.UTF8Encoding]::new($false))
+        $ctxFailRes = Invoke-SamAttWorkflowPowerShellAstValidation -RepoRoot $ctxFailRepo -ReturnResultObject
+        if ($ctxFailRes.Ok) {
+            throw "SELF_TEST_9_FAILED: Unresolved executable expressions in bad_exec_expr.ps1 unexpectedly passed."
+        }
+        $unresFailures = @($ctxFailRes.Failures | Where-Object { $_.ErrorId -eq "UnresolvedGitHubActionsExpression" })
+        $unresLines = @($unresFailures | ForEach-Object { [int]$_.Line })
+        foreach ($expectedLn in @(2, 3, 4, 5)) {
+            if ($unresLines -notcontains $expectedLn) {
+                throw "SELF_TEST_9_FAILED: Expected UnresolvedGitHubActionsExpression at line $expectedLn, got lines=[$($unresLines -join ',')]. Diagnostic: $($ctxFailRes.HumanReadableDiagnostic)"
+            }
+        }
+        foreach ($uf in $unresFailures) {
+            if ([int]$uf.Column -le 1 -or [string]::IsNullOrWhiteSpace([string]$uf.ExtentText)) {
+                throw "SELF_TEST_9_FAILED: Expected exact Column > 1 and non-empty ExtentText context on UnresolvedGitHubActionsExpression (line=$($uf.Line), col=$($uf.Column))."
+            }
+        }
+        $syntaxErrs = @($ctxFailRes.Failures | Where-Object { $_.ErrorId -eq "InvalidVariableReferenceWithDrive" -and [int]$_.Line -eq 6 })
+        if ($syntaxErrs.Count -eq 0) {
+            throw "SELF_TEST_9_FAILED: Expected InvalidVariableReferenceWithDrive on line 6 to be collected alongside UnresolvedGitHubActionsExpression failures."
+        }
+
+        $ctxChildJson = Join-Path $selfTmp "ctx_fail_diag.json"
+        $ctxProc = Invoke-SamAttWorkflowAstChildProcess -PowerShellExe $psExe -ScriptPath $GateScriptPath -WorkingDirectory $ctxFailRepo -ArgumentsLine ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -RepoRoot "{1}" -IncludeJsonOutput -JsonDiagnosticsPath "{2}"' -f $GateScriptPath, $ctxFailRepo, $ctxChildJson)
+        if ($ctxProc.ExitCode -eq 0) {
+            throw "SELF_TEST_9_FAILED: Child process must exit non-zero on unresolved executable expression."
+        }
+        $ctxJsonObj = ([System.IO.File]::ReadAllText($ctxChildJson, [System.Text.UTF8Encoding]::new($false))) | ConvertFrom-Json
+        if ([bool]$ctxJsonObj.Ok -ne $false -or [int]$ctxJsonObj.ParseErrorCount -lt 5) {
+            throw "SELF_TEST_9_FAILED: Expected Ok=false and ParseErrorCount >= 5 in JSON diagnostic output."
+        }
+        [void]$results.Add("ST-09: Context-aware expression validation passed legitimate examples and collected all unresolved executable expressions + syntax errors with exact line/column/context")
 
         $selfOk = $true
     } finally {

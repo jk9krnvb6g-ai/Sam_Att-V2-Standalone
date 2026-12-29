@@ -5301,9 +5301,18 @@ jobs:
     // 6. Comprehensive collect-all AST validation & early parameter contracts before npm ci / setup-dotnet across all workflows
     const astGateSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts', 'Test_Workflow_PowerShell_Ast.ps1'), 'utf8');
     const bootstrapPsSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts', 'BootstrapRuntime.ps1'), 'utf8');
+    assert.equal(
+      astGateSrc.includes("$psSource.Contains('${{')"),
+      false,
+      'Test_Workflow_PowerShell_Ast.ps1 must not use naive raw-text $psSource.Contains on .ps1 scripts'
+    );
     assert.ok(
-      astGateSrc.includes('$sortedPsEntries') && astGateSrc.includes('ST-08:'),
-      'Test_Workflow_PowerShell_Ast.ps1 must validate all repo .ps1 files in collect-all mode and include ST-08 self-test'
+      astGateSrc.includes('$sortedPsEntries') &&
+        astGateSrc.includes('ST-08:') &&
+        astGateSrc.includes('ST-09:') &&
+        astGateSrc.includes('Find-SamAttUnresolvedGitHubExpressionsInScript') &&
+        astGateSrc.includes('Get-SamAttSourceLocationFromOffset'),
+      'Test_Workflow_PowerShell_Ast.ps1 must validate all repo .ps1 files with context-aware expression detection and include ST-08 + ST-09 self-tests'
     );
     assert.ok(
       bootstrapPsSrc.includes('$contractErrors = New-Object System.Collections.Generic.List[string]') &&
@@ -5330,6 +5339,7 @@ jobs:
     assert.equal(collectAllWfSrc.includes('[System.Text.UTF8Encoding]::new($false)'), false, 'ci-v2-collect-all.yml must use New-Object System.Text.UTF8Encoding($false) for PS 5.1 safety');
     assert.ok(
       collectAllWfSrc.includes('candidate_build_ok') &&
+        collectAllWfSrc.includes('Test_Workflow_PowerShell_Ast.ps1") -RepoRoot $PWD.Path -RunSelfTests') &&
         collectAllWfSrc.includes('BUILD-LINT-01') &&
         collectAllWfSrc.includes('BUILD-PKG-01') &&
         collectAllWfSrc.includes('if: ${{ !cancelled() }}') &&
