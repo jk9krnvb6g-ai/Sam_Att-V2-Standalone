@@ -632,6 +632,16 @@ jobs:
             throw "WIN108_EARLY_SANDBOX_PRECHECK_FAILED: Test_Sandbox_Contract_Precheck_CI.ps1 failed with exit code $LASTEXITCODE"
           }
 
+      - name: Windows PowerShell 5.1 TLS Fixture Regression Acceptance (V1.0.13)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ciNodeExe = (Get-Command node).Source
+          & .\scripts\Test_Staging_Contract_And_Live_CI.ps1 -WorkspaceRoot $PWD.Path -RunnerTempDir $env:TEMP -NodeExecutablePath $ciNodeExe -Iterations 3 -RunTlsFixtureRegression
+          if ($LASTEXITCODE -ne 0) {
+            throw "WIN_PS51_TLS_FIXTURE_ACCEPTANCE_FAILED: Test_Staging_Contract_And_Live_CI.ps1 -RunTlsFixtureRegression failed with exit code $LASTEXITCODE"
+          }
+
       - name: Install dependencies cleanly (npm ci)
         run: npm ci
 
@@ -912,7 +922,7 @@ jobs:
             throw "GATE7N_TARGETED_CI_FAILED: scripts\Test_Gate7n_Targeted_CI.ps1 failed with exit code $LASTEXITCODE"
           }
 
-      - name: Targeted Staging Result JSON Contract Acceptance (V1.0.11)
+      - name: Targeted Staging Result JSON Contract Acceptance (V1.0.13)
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"

@@ -4889,6 +4889,402 @@ function ConvertFrom-SamAttDotEnvSafe {
     return $map
 }
 
+function Protect-SamAttTlsDiagnosticText {
+    param([AllowEmptyString()][string]$Text)
+    if ([string]::IsNullOrWhiteSpace($Text)) { return "" }
+    $clean = [System.Text.RegularExpressions.Regex]::Replace(
+        $Text,
+        '-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----',
+        '[REDACTED_PRIVATE_KEY]'
+    )
+    if (Get-Command Protect-SamAttLogText -CommandType Function -ErrorAction SilentlyContinue) {
+        $clean = Protect-SamAttLogText -Text $clean
+    }
+    return $clean.Trim()
+}
+
+function Test-SamAttTlsFixtureViaNode {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$NodeExe,
+        [Parameter(Mandatory = $true)][string]$CertPath,
+        [Parameter(Mandatory = $true)][string]$KeyPath,
+        [string]$TempDir = "",
+        [switch]$VerifyHttpsHandshake,
+        [string]$FailureCode = "TLS_FIXTURE_VERIFICATION_FAILED"
+    )
+    if ([string]::IsNullOrWhiteSpace($NodeExe) -or (-not [System.IO.Path]::IsPathRooted($NodeExe)) -or (-not (Test-Path -LiteralPath $NodeExe -PathType Leaf))) {
+        throw "${FailureCode}: Absolute Node.js executable not found at '$NodeExe'."
+    }
+    if ([string]::IsNullOrWhiteSpace($CertPath) -or (-not (Test-Path -LiteralPath $CertPath -PathType Leaf))) {
+        throw "${FailureCode}: Certificate file missing at '$CertPath'."
+    }
+    if ([string]::IsNullOrWhiteSpace($KeyPath) -or (-not (Test-Path -LiteralPath $KeyPath -PathType Leaf))) {
+        throw "${FailureCode}: Private key file missing at '$KeyPath'."
+    }
+    $certLen = (Get-Item -LiteralPath $CertPath).Length
+    $keyLen = (Get-Item -LiteralPath $KeyPath).Length
+    if ($certLen -le 0 -or $keyLen -le 0) {
+        throw "${FailureCode}: Generated TLS fixture is empty (certBytes=$certLen, keyBytes=$keyLen)."
+    }
+
+    $effectiveTempDir = if (-not [string]::IsNullOrWhiteSpace($TempDir)) { $TempDir } else { [System.IO.Path]::GetTempPath() }
+    if (-not (Test-Path -LiteralPath $effectiveTempDir -PathType Container)) {
+        New-Item -ItemType Directory -Path $effectiveTempDir -Force | Out-Null
+    }
+    $utf8NoBomLocal = New-Object System.Text.UTF8Encoding($false)
+    $verifyScriptPath = Join-Path $effectiveTempDir ("sam_att_tls_verify_" + [Guid]::NewGuid().ToString("N") + ".js")
+    $verifyJs = @'
+'use strict';
+const fs = require('fs');
+const crypto = require('crypto');
+const tls = require('tls');
+const https = require('https');
+
+const args = process.argv.slice(2);
+const certPath = args[0];
+const keyPath = args[1];
+const verifyHandshake = args.includes('--verify-handshake');
+
+if (!certPath || !keyPath) {
+  console.error('MISSING_VERIFY_ARGUMENTS');
+  process.exit(2);
+}
+
+const certPem = fs.readFileSync(certPath, 'utf8');
+const keyPem = fs.readFileSync(keyPath, 'utf8');
+if (!certPem.trim() || !keyPem.trim()) {
+  console.error('EMPTY_TLS_FIXTURE_CONTENT');
+  process.exit(3);
+}
+if (!certPem.includes('-----BEGIN CERTIFICATE-----')) {
+  console.error('INVALID_CERT_PEM_HEADER');
+  process.exit(3);
+}
+if (!/-----BEGIN (?:RSA |EC )?PRIVATE KEY-----/.test(keyPem)) {
+  console.error('INVALID_KEY_PEM_HEADER');
+  process.exit(3);
+}
+
+const x509 = new crypto.X509Certificate(certPem);
+const privateKey = crypto.createPrivateKey(keyPem);
+if (!x509.checkPrivateKey(privateKey)) {
+  console.error('CERT_PRIVATE_KEY_MISMATCH');
+  process.exit(4);
+}
+
+const subject = String(x509.subject || '');
+if (!/(?:^|[\r\n,])\s*CN\s*=\s*localhost\b/i.test(subject)) {
+  console.error('CERT_SUBJECT_NOT_LOCALHOST:' + subject);
+  process.exit(5);
+}
+
+const san = String(x509.subjectAltName || '');
+if (!/\bDNS\s*:\s*localhost\b/i.test(san)) {
+  console.error('CERT_SAN_MISSING_LOCALHOST:' + san);
+  process.exit(5);
+}
+if (typeof x509.checkHost === 'function' && !x509.checkHost('localhost')) {
+  console.error('CERT_CHECKHOST_FAILED:' + san);
+  process.exit(5);
+}
+
+const nowMs = Date.now();
+const validFromMs = Date.parse(x509.validFrom);
+const validToMs = Date.parse(x509.validTo);
+if (!Number.isFinite(validFromMs) || !Number.isFinite(validToMs) || nowMs < validFromMs || nowMs >= validToMs) {
+  console.error('CERT_VALIDITY_WINDOW_INVALID:' + x509.validFrom + '..' + x509.validTo);
+  process.exit(6);
+}
+
+tls.createSecureContext({ cert: certPem, key: keyPem });
+
+function emitVerified(handshakeStatus) {
+  console.log(
+    'TLS_FIXTURE_VERIFIED|' +
+      subject.replace(/\r?\n/g, ',') +
+      '|' +
+      san +
+      '|' +
+      x509.validFrom +
+      '|' +
+      x509.validTo +
+      '|SHA256=' +
+      x509.fingerprint256 +
+      '|HANDSHAKE=' +
+      handshakeStatus
+  );
+}
+
+if (!verifyHandshake) {
+  emitVerified('SKIPPED');
+  process.exit(0);
+}
+
+const server = https.createServer({ cert: certPem, key: keyPem }, (req, res) => {
+  res.writeHead(200, { 'content-type': 'application/json' });
+  res.end(JSON.stringify({ ok: true, tls: 'VERIFIED', path: req.url || '/' }));
+});
+
+server.on('error', (err) => {
+  console.error('TLS_HANDSHAKE_SERVER_ERROR:' + (err && err.message ? err.message : String(err)));
+  process.exit(7);
+});
+
+server.listen(0, '127.0.0.1', () => {
+  const addr = server.address();
+  const port = addr && typeof addr === 'object' ? addr.port : 0;
+  const req = https.request(
+    {
+      host: '127.0.0.1',
+      port,
+      path: '/tls-fixture-handshake',
+      method: 'GET',
+      ca: [certPem],
+      rejectUnauthorized: true,
+      servername: 'localhost',
+      timeout: 5000
+    },
+    (res) => {
+      const peer = res.socket && typeof res.socket.getPeerCertificate === 'function' ? res.socket.getPeerCertificate() : null;
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => {
+        body += chunk;
+      });
+      res.on('end', () => {
+        server.close(() => {
+          if (res.statusCode !== 200) {
+            console.error('TLS_HANDSHAKE_HTTP_STATUS_INVALID:' + res.statusCode);
+            process.exit(8);
+          }
+          if (!peer || peer.fingerprint256 !== x509.fingerprint256) {
+            console.error('TLS_HANDSHAKE_PEER_MISMATCH');
+            process.exit(8);
+          }
+          emitVerified('HTTP_200');
+          process.exit(0);
+        });
+      });
+    }
+  );
+  req.on('timeout', () => {
+    req.destroy(new Error('HTTPS handshake timeout'));
+  });
+  req.on('error', (err) => {
+    server.close(() => {
+      console.error('TLS_HANDSHAKE_REQUEST_ERROR:' + (err && err.message ? err.message : String(err)));
+      process.exit(9);
+    });
+  });
+  req.end();
+});
+'@
+
+    $nodeArgs = New-Object System.Collections.Generic.List[string]
+    [void]$nodeArgs.Add($verifyScriptPath)
+    [void]$nodeArgs.Add([System.IO.Path]::GetFullPath($CertPath))
+    [void]$nodeArgs.Add([System.IO.Path]::GetFullPath($KeyPath))
+    if ($VerifyHttpsHandshake) {
+        [void]$nodeArgs.Add("--verify-handshake")
+    }
+
+    try {
+        [System.IO.File]::WriteAllText($verifyScriptPath, ($verifyJs.Replace("`r`n", "`n") + "`n"), $utf8NoBomLocal)
+        $res = Invoke-SamAttNativeCommand -Executable ([System.IO.Path]::GetFullPath($NodeExe)) -Arguments $nodeArgs.ToArray() -WorkingDirectory $effectiveTempDir -AllowNonZeroExit -FailureCode $FailureCode
+        $safeOut = Protect-SamAttTlsDiagnosticText -Text $res.StdOut
+        $safeErr = Protect-SamAttTlsDiagnosticText -Text $res.StdErr
+        if ($res.ExitCode -ne 0 -or ($res.StdOut -notmatch 'TLS_FIXTURE_VERIFIED\|')) {
+            throw "${FailureCode}: TLS fixture verification failed (Exit=$($res.ExitCode)). StdOut=$safeOut StdErr=$safeErr"
+        }
+        return [PSCustomObject]@{
+            Ok             = $true
+            Summary        = $safeOut
+            CertPath       = [System.IO.Path]::GetFullPath($CertPath)
+            KeyPath        = [System.IO.Path]::GetFullPath($KeyPath)
+            HandshakeTested = [bool]$VerifyHttpsHandshake
+        }
+    } finally {
+        if (Test-Path -LiteralPath $verifyScriptPath -PathType Leaf) {
+            Remove-Item -LiteralPath $verifyScriptPath -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+function New-SamAttSelfSignedTlsFixtureViaNode {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$NodeExe,
+        [Parameter(Mandatory = $true)][string]$CertPath,
+        [Parameter(Mandatory = $true)][string]$KeyPath,
+        [string]$TempDir = "",
+        [switch]$VerifyHttpsHandshake,
+        [string]$FailureCode = "TLS_FIXTURE_GENERATION_FAILED"
+    )
+    if ([string]::IsNullOrWhiteSpace($NodeExe) -or (-not [System.IO.Path]::IsPathRooted($NodeExe)) -or (-not (Test-Path -LiteralPath $NodeExe -PathType Leaf))) {
+        throw "${FailureCode}: Absolute Node.js executable not found at '$NodeExe'."
+    }
+    if ([string]::IsNullOrWhiteSpace($CertPath) -or [string]::IsNullOrWhiteSpace($KeyPath)) {
+        throw "${FailureCode}: CertPath and KeyPath are required."
+    }
+
+    $resolvedNodeExe = [System.IO.Path]::GetFullPath($NodeExe)
+    $resolvedCertPath = [System.IO.Path]::GetFullPath($CertPath)
+    $resolvedKeyPath = [System.IO.Path]::GetFullPath($KeyPath)
+    $certParent = Split-Path -Parent $resolvedCertPath
+    $keyParent = Split-Path -Parent $resolvedKeyPath
+    if (-not (Test-Path -LiteralPath $certParent -PathType Container)) {
+        throw "${FailureCode}: Certificate output directory not found at '$certParent'."
+    }
+    if (-not (Test-Path -LiteralPath $keyParent -PathType Container)) {
+        throw "${FailureCode}: Private key output directory not found at '$keyParent'."
+    }
+
+    $effectiveTempDir = if (-not [string]::IsNullOrWhiteSpace($TempDir)) { $TempDir } else { [System.IO.Path]::GetTempPath() }
+    if (-not (Test-Path -LiteralPath $effectiveTempDir -PathType Container)) {
+        New-Item -ItemType Directory -Path $effectiveTempDir -Force | Out-Null
+    }
+
+    $utf8NoBomLocal = New-Object System.Text.UTF8Encoding($false)
+    $certExistedBefore = Test-Path -LiteralPath $resolvedCertPath -PathType Leaf
+    $keyExistedBefore = Test-Path -LiteralPath $resolvedKeyPath -PathType Leaf
+    $tempScriptPath = Join-Path $effectiveTempDir ("sam_att_tls_gen_" + [Guid]::NewGuid().ToString("N") + ".js")
+    $succeeded = $false
+
+    $certGenJs = @'
+'use strict';
+const fs = require('fs');
+const crypto = require('crypto');
+
+const [certP, keyP] = process.argv.slice(2);
+if (!certP || !keyP) {
+  console.error('MISSING_CERT_OR_KEY_PATH');
+  process.exit(2);
+}
+
+const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', {
+  modulusLength: 2048,
+  publicKeyEncoding: { type: 'spki', format: 'der' },
+  privateKeyEncoding: { type: 'pkcs8', format: 'pem' }
+});
+fs.writeFileSync(keyP, privateKey, 'utf8');
+
+const encLen = (n) => (n < 128 ? Buffer.from([n]) : (n <= 255 ? Buffer.from([0x81, n]) : Buffer.from([0x82, (n >> 8) & 255, n & 255])));
+const tag = (t, b) => Buffer.concat([Buffer.from([t]), encLen(b.length), b]);
+const seq = (a) => tag(0x30, Buffer.concat(a));
+const set = (a) => tag(0x31, Buffer.concat(a));
+const intB = (b) => {
+  let s = b;
+  while (s.length > 1 && s[0] === 0 && (s[1] & 0x80) === 0) s = s.subarray(1);
+  if (s[0] & 0x80) s = Buffer.concat([Buffer.from([0]), s]);
+  return tag(0x02, s);
+};
+const oid = (a) => tag(0x06, Buffer.from(a));
+const utf = (s) => tag(0x0c, Buffer.from(s, 'utf8'));
+const utc = (d) => tag(0x17, Buffer.from(d.toISOString().replace(/[-:T]/g, '').slice(2, 14) + 'Z', 'ascii'));
+
+const serial = crypto.randomBytes(8);
+serial[0] = (serial[0] & 0x7f) | 0x01;
+const alg = seq([oid([0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b]), tag(0x05, Buffer.alloc(0))]);
+const name = seq([set([seq([oid([0x55, 0x04, 0x03]), utf('localhost')])])]);
+const sanValue = seq([
+  tag(0x82, Buffer.from('localhost', 'ascii')),
+  tag(0x87, Buffer.from([127, 0, 0, 1]))
+]);
+const sanExt = seq([oid([0x55, 0x1d, 0x11]), tag(0x04, sanValue)]);
+const exts = tag(0xa3, seq([sanExt]));
+const now = new Date(Date.now() - 300000);
+const later = new Date(Date.now() + 86400000 * 365);
+const tbs = seq([
+  tag(0xa0, intB(Buffer.from([2]))),
+  intB(serial),
+  alg,
+  name,
+  seq([utc(now), utc(later)]),
+  name,
+  publicKey,
+  exts
+]);
+const sig = crypto.sign('sha256', tbs, privateKey);
+const der = seq([tbs, alg, tag(0x03, Buffer.concat([Buffer.from([0]), sig]))]);
+const pem = '-----BEGIN CERTIFICATE-----\n' + der.toString('base64').match(/.{1,64}/g).join('\n') + '\n-----END CERTIFICATE-----\n';
+fs.writeFileSync(certP, pem, 'utf8');
+console.log('CERT_GENERATED_OK');
+'@
+
+    try {
+        [System.IO.File]::WriteAllText($tempScriptPath, ($certGenJs.Replace("`r`n", "`n") + "`n"), $utf8NoBomLocal)
+        $genRes = Invoke-SamAttNativeCommand -Executable $resolvedNodeExe -Arguments @($tempScriptPath, $resolvedCertPath, $resolvedKeyPath) -WorkingDirectory $effectiveTempDir -AllowNonZeroExit -FailureCode $FailureCode
+        if ($genRes.ExitCode -ne 0 -or ($genRes.StdOut -notmatch 'CERT_GENERATED_OK')) {
+            $safeOut = Protect-SamAttTlsDiagnosticText -Text $genRes.StdOut
+            $safeErr = Protect-SamAttTlsDiagnosticText -Text $genRes.StdErr
+            throw "${FailureCode}: Node.js TLS generator exited with code $($genRes.ExitCode). StdOut=$safeOut StdErr=$safeErr"
+        }
+        $verifyRes = Test-SamAttTlsFixtureViaNode -NodeExe $resolvedNodeExe -CertPath $resolvedCertPath -KeyPath $resolvedKeyPath -TempDir $effectiveTempDir -VerifyHttpsHandshake:$VerifyHttpsHandshake -FailureCode $FailureCode
+        $succeeded = $true
+        return $verifyRes
+    } finally {
+        if (Test-Path -LiteralPath $tempScriptPath -PathType Leaf) {
+            Remove-Item -LiteralPath $tempScriptPath -Force -ErrorAction SilentlyContinue
+        }
+        if (-not $succeeded) {
+            if ((-not $certExistedBefore) -and (Test-Path -LiteralPath $resolvedCertPath -PathType Leaf)) {
+                Remove-Item -LiteralPath $resolvedCertPath -Force -ErrorAction SilentlyContinue
+            }
+            if ((-not $keyExistedBefore) -and (Test-Path -LiteralPath $resolvedKeyPath -PathType Leaf)) {
+                Remove-Item -LiteralPath $resolvedKeyPath -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+}
+
+function Test-SamAttPs51CryptoApiCompatibility {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$RepoRoot,
+        [string]$FailureCode = "PS51_UNSUPPORTED_CRYPTO_API"
+    )
+    if ([string]::IsNullOrWhiteSpace($RepoRoot) -or (-not (Test-Path -LiteralPath $RepoRoot -PathType Container))) {
+        throw "${FailureCode}: RepoRoot '$RepoRoot' not found."
+    }
+    $resolvedRoot = [System.IO.Path]::GetFullPath($RepoRoot).TrimEnd('\', '/')
+    $bannedApis = @(
+        ('ExportPkcs8' + 'PrivateKey'),
+        ('ExportRSA' + 'PrivateKey'),
+        ('ExportCertificate' + 'Pem'),
+        ('ExportPkcs8' + 'PrivateKeyPem'),
+        ('ImportFrom' + 'Pem'),
+        ('CreateFrom' + 'Pem'),
+        ('Export' + 'Parameters')
+    )
+    $psFiles = @(
+        Get-ChildItem -LiteralPath (Join-Path $resolvedRoot "scripts") -Filter "*.ps1" -Recurse -File
+    )
+    $ciDir = Join-Path $resolvedRoot "tests\ci"
+    if (Test-Path -LiteralPath $ciDir -PathType Container) {
+        $psFiles += @(Get-ChildItem -LiteralPath $ciDir -Filter "*.ps1" -Recurse -File)
+    }
+    $violations = New-Object System.Collections.Generic.List[string]
+    foreach ($f in $psFiles) {
+        $txt = [System.IO.File]::ReadAllText($f.FullName, [System.Text.Encoding]::UTF8)
+        $rel = $f.FullName.Substring($resolvedRoot.Length).TrimStart('\', '/')
+        foreach ($api in $bannedApis) {
+            if ($txt -match ('\b' + [regex]::Escape($api) + '\b')) {
+                [void]$violations.Add(("{0}:{1}" -f $rel, $api))
+            }
+        }
+    }
+    if ($violations.Count -gt 0) {
+        throw "${FailureCode}: Forbidden .NET Core/8+ cryptography API(s) found in PowerShell scripts: $($violations -join ', ')"
+    }
+    return [PSCustomObject]@{
+        Ok           = $true
+        CheckedCount = $psFiles.Count
+        BannedApis   = $bannedApis
+    }
+}
+
+
 
 
 

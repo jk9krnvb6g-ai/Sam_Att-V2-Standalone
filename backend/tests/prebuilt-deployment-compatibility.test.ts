@@ -19,6 +19,7 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 import { formatEnvFileValue } from '../src/config/env.ts';
+import { parseMigrationSqlFile, REQUIRED_PRODUCTION_TABLES } from '../src/database/adapter.ts';
 import { loadApprovedReleasePolicy } from '../src/modules/deployment/releasePolicy.ts';
 import {
   activateVerifiedReleaseFromStaging,
@@ -2399,6 +2400,105 @@ test('SAM-DEV V1.4 Prebuilt & Self-Contained Deployment Compatibility (Scenarios
       assert.throws(() => assertServiceIsolationModel(makeSnap(), makeSnap(), { expectedStatus: 'Running', scmEventsSinceBefore: [{ recordId: 501, eventId: 7036 }] }), /SERVICE_SCM_TRANSITION_DETECTED/);
       // Case H: Unhealthy precondition rejected
       assert.throws(() => assertServiceIsolationModel(makeSnap({ httpsHealthReady: false, httpsHealthStatusCode: 503 }), makeSnap({ httpsHealthReady: false, httpsHealthStatusCode: 503 }), { expectedStatus: 'Running', requireHealthyIfRunning: true }), /Running service unhealthy/);
+    });
+
+    await t.test('Scenario 23 (V1.0.13): Authoritative Migration 008 schema inventory & PowerShell 5.1-compatible TLS fixture handshake contracts', () => {
+      const mig008Path = path.resolve(REPO_ROOT, 'database', 'migrations', '008_department_shift_submissions.sql');
+      const mig008Impact = parseMigrationSqlFile(mig008Path, '008_department_shift_submissions.sql');
+
+      assert.deepEqual(
+        mig008Impact.tablesCreated,
+        ['departments', 'shift_submission_batches', 'shift_submission_items', 'hr_shift_batch_runs'],
+        'Migration 008 must create exact 4 authoritative tables'
+      );
+      assert.equal(
+        mig008Impact.tablesCreated.includes('department_shift_submissions'),
+        false,
+        'Phantom table department_shift_submissions must never be expected from Migration 008'
+      );
+      assert.equal(
+        (REQUIRED_PRODUCTION_TABLES as readonly string[]).includes('department_shift_submissions'),
+        false,
+        'REQUIRED_PRODUCTION_TABLES must not contain phantom department_shift_submissions'
+      );
+      for (const reqTable of ['departments', 'shift_submission_batches', 'shift_submission_items', 'hr_shift_batch_runs']) {
+        assert.ok(
+          (REQUIRED_PRODUCTION_TABLES as readonly string[]).includes(reqTable),
+          `REQUIRED_PRODUCTION_TABLES must contain Migration 008 table '${reqTable}'`
+        );
+      }
+
+      const addedCols = mig008Impact.columnsAdded.map((c) => `${c.table}.${c.column}`);
+      assert.ok(addedCols.includes('users.can_submit_department_shift'), 'Migration 008 must add users.can_submit_department_shift');
+
+      const expected008Indexes = [
+        'idx_departments_active_name',
+        'uq_ssb_dept_rev',
+        'uq_ssb_active_slot',
+        'uq_ssb_idempotency',
+        'idx_ssb_period_status',
+        'idx_ssb_dept_period',
+        'idx_ssi_batch_valid',
+        'idx_ssi_person_date',
+        'uq_hsbr_idempotency',
+        'idx_hsbr_period_created',
+      ];
+      const parsedIndexNames = mig008Impact.indexesExpected.map((idx) => idx.indexName);
+      for (const expectedIdx of expected008Indexes) {
+        assert.ok(parsedIndexNames.includes(expectedIdx), `Migration 008 must declare expected index '${expectedIdx}'`);
+      }
+
+      // Live Node.js execution of BootstrapRuntime.ps1 TLS generator & verifier scripts
+      const bootstrapPs1 = fs.readFileSync(path.resolve(REPO_ROOT, 'scripts', 'BootstrapRuntime.ps1'), 'utf8');
+      const genMatch = bootstrapPs1.match(/\$certGenJs = @'\r?\n([\s\S]*?)\r?\n'@/);
+      const verMatch = bootstrapPs1.match(/\$verifyJs = @'\r?\n([\s\S]*?)\r?\n'@/);
+      assert.ok(genMatch && genMatch[1], 'BootstrapRuntime.ps1 must define $certGenJs here-string');
+      assert.ok(verMatch && verMatch[1], 'BootstrapRuntime.ps1 must define $verifyJs here-string');
+
+      const s23Dir = fs.mkdtempSync(path.join(tmpDir, 's23 tls space '));
+      const genScript = path.join(s23Dir, 'tls gen.js');
+      const verScript = path.join(s23Dir, 'tls verify.js');
+      fs.writeFileSync(genScript, `${genMatch[1].replace(/\r\n/g, '\n')}\n`, 'utf8');
+      fs.writeFileSync(verScript, `${verMatch[1].replace(/\r\n/g, '\n')}\n`, 'utf8');
+
+      const certA = path.join(s23Dir, 'server A.crt');
+      const keyA = path.join(s23Dir, 'server A.key');
+      const certB = path.join(s23Dir, 'server B.crt');
+      const keyB = path.join(s23Dir, 'server B.key');
+
+      const gA = spawnSync(process.execPath, [genScript, certA, keyA], { encoding: 'utf8' });
+      assert.equal(gA.status, 0, `TLS generator failed: ${gA.stderr}`);
+      assert.ok(gA.stdout.includes('CERT_GENERATED_OK'));
+
+      const gB = spawnSync(process.execPath, [genScript, certB, keyB], { encoding: 'utf8' });
+      assert.equal(gB.status, 0, `Second TLS generator failed: ${gB.stderr}`);
+
+      const vA = spawnSync(process.execPath, [verScript, certA, keyA, '--verify-handshake'], { encoding: 'utf8' });
+      assert.equal(vA.status, 0, `TLS verifier + handshake failed: ${vA.stdout} ${vA.stderr}`);
+      assert.ok(vA.stdout.includes('TLS_FIXTURE_VERIFIED|'));
+      assert.ok(vA.stdout.includes('HANDSHAKE=HTTP_200'));
+
+      const certPemA = fs.readFileSync(certA, 'utf8');
+      const x509A = new crypto.X509Certificate(certPemA);
+      assert.match(x509A.subjectAltName || '', /\bDNS\s*:\s*localhost\b/i, 'Generated certificate must contain DNS:localhost SAN');
+      assert.equal(x509A.checkHost('localhost'), 'localhost', 'Generated certificate checkHost("localhost") must pass');
+
+      // Negative: mismatched cert/key + corrupt headers
+      const mismatchRes = spawnSync(process.execPath, [verScript, certA, keyB], { encoding: 'utf8' });
+      assert.notEqual(mismatchRes.status, 0);
+      assert.ok(mismatchRes.stderr.includes('CERT_PRIVATE_KEY_MISMATCH'));
+
+      const badCert = path.join(s23Dir, 'bad.crt');
+      fs.writeFileSync(badCert, 'NOT_A_CERT\n', 'utf8');
+      const badCertRes = spawnSync(process.execPath, [verScript, badCert, keyA], { encoding: 'utf8' });
+      assert.notEqual(badCertRes.status, 0);
+      assert.ok(badCertRes.stderr.includes('INVALID_CERT_PEM_HEADER'));
+
+      const badKey = path.join(s23Dir, 'bad.key');
+      fs.writeFileSync(badKey, 'NOT_A_KEY\n', 'utf8');
+      const badKeyRes = spawnSync(process.execPath, [verScript, certA, badKey], { encoding: 'utf8' });
+      assert.notEqual(badKeyRes.status, 0);
+      assert.ok(badKeyRes.stderr.includes('INVALID_KEY_PEM_HEADER'));
     });
   } finally {
     if (prevPolicyEnv === undefined) {

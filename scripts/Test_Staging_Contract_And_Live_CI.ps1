@@ -1,28 +1,30 @@
 <#
 .SYNOPSIS
-    Sam_Att V2 Standalone - Targeted Staging Result JSON Contract & Live Lifecycle Subset Harness (V1.0.11)
+    Sam_Att V2 Standalone - Targeted Staging Result JSON Contract, TLS Fixture & Live Lifecycle Subset Harness (V1.0.13)
 .DESCRIPTION
-    Reproduces and guards the LIVE-12 Staging Result JSON contract under Windows PowerShell 5.1:
+    Reproduces and guards LIVE-12 Staging Result JSON contract, PowerShell 5.1 + Node.js TLS fixture compatibility,
+    and active WinSW service state isolation under Windows PowerShell 5.1:
     1. Verifies 7-bit ASCII, UTF-8 without BOM, New-Object compliance, PS 5.1 AST param-block compliance,
-       and zero stale '.isPrebuilt' consumption of Stage_Build_Sam_Att.ps1 ResultJsonPath across consumers.
-    2. Exercises positive Staging Result JSON contracts across all three deployment modes:
-       SOURCE_BUILD (false/false), VERIFIED_PREBUILT (true/false), VERIFIED_SELF_CONTAINED (true/true).
-    3. Exercises all 10 negative fail-closed contract cases through real PS 5.1 ConvertTo-Json / ConvertFrom-Json:
-       missing packageMode, missing prebuiltVerified, missing selfContained, null boolean fields,
-       incorrect field types, contradictory classification fields, unknown packageMode, invalid integrity
-       verification, invalid provenance verification, and stale/mismatched result JSON.
-    4. When -RunLiveLifecycleSubset is supplied alongside -SelfContainedZipPath, runs an isolated
-       LIVE-12 prebuilt DryRun (12 checks) + Stage_Build_Sam_Att.ps1 Path B staging + strict
-       Assert-SamAttStagingResultContract validation against the real self-contained CI artifact.
+       zero .NET Core-only cryptography APIs, and zero stale '.isPrebuilt' consumption across consumers.
+    2. When -RunTlsFixtureRegression is supplied, executes rapid standalone Windows PowerShell 5.1 + Node.js
+       TLS fixture acceptance (RSA PKCS#8 + X.509 v3 DNS:localhost SAN, live HTTPS handshake, negative
+       mismatched/corrupt key fail-closed detection, and strict temp cleanup across configured iterations).
+    3. Exercises positive Staging Result JSON contracts across all three deployment modes and all 10 negative cases,
+       plus 8-case WinSW/Node Service State Isolation Matrix (Cases A..H).
+    4. When -RunLiveLifecycleSubset is supplied alongside -SelfContainedZipPath, runs isolated WinSW service setup
+       (via PS 5.1-compatible Node TLS fixture), LIVE-12 prebuilt DryRun, Stage_Build_Sam_Att.ps1 Path B staging,
+       and strict service isolation verification against the real self-contained CI artifact.
 #>
 [CmdletBinding()]
 param(
     [string]$WorkspaceRoot = (Split-Path -Parent $PSScriptRoot),
     [string]$SelfContainedZipPath = "",
+    [string]$NodeExecutablePath = "",
     [string]$RunnerTempDir = $env:TEMP,
     [ValidateRange(1, 5)]
     [int]$Iterations = 1,
-    [switch]$RunLiveLifecycleSubset
+    [switch]$RunLiveLifecycleSubset,
+    [switch]$RunTlsFixtureRegression
 )
 
 $ErrorActionPreference = "Stop"
@@ -216,7 +218,106 @@ Assert-StagingContractCondition (-not ($deploySrc -match 'stageMeta\s*\.\s*isPre
 Assert-StagingContractCondition (-not ($upgSafeSrc -match 'stageMeta\s*\.\s*isPrebuilt')) "Upgrade_Production_Safe.ps1 must not read stageMeta.isPrebuilt"
 Assert-StagingContractCondition ($deploySrc.Contains("Assert-SamAttStagingResultContract") -and $upgSafeSrc.Contains("Assert-SamAttStagingResultContract")) "Deploy_Sam_Att.ps1 and Upgrade_Production_Safe.ps1 must enforce Assert-SamAttStagingResultContract"
 Assert-StagingContractCondition ($deploySrc.Contains("UNSUPPORTED_BOOTSTRAP_RUNTIME") -and $upgSafeSrc.Contains("UNSUPPORTED_BOOTSTRAP_RUNTIME")) "Deploy_Sam_Att.ps1 and Upgrade_Production_Safe.ps1 must reject unsupported BootstrapRuntime helpers cleanly"
-Write-Host "[PASS] Static AST, 7-bit ASCII, UTF-8 no-BOM, staging contract, & service isolation parity checks succeeded." -ForegroundColor Green
+$cryptoAudit = Test-SamAttPs51CryptoApiCompatibility -RepoRoot $resolvedWorkspace -FailureCode "STAGING_CONTRACT_PS51_CRYPTO_FORBIDDEN"
+Assert-StagingContractCondition ($cryptoAudit.Ok -and $cryptoAudit.CheckedCount -ge 10) "PowerShell 5.1 cryptography API audit must verify all .ps1 scripts"
+Write-Host ("[PASS] Static AST, 7-bit ASCII, UTF-8 no-BOM, PS 5.1 crypto API audit ({0} scripts), staging contract, & service isolation parity checks succeeded." -f $cryptoAudit.CheckedCount) -ForegroundColor Green
+
+function Resolve-StagingContractNodeExe {
+    param([string]$ExplicitPath = "")
+    if (-not [string]::IsNullOrWhiteSpace($ExplicitPath)) {
+        $fullExplicit = [System.IO.Path]::GetFullPath($ExplicitPath)
+        Assert-StagingContractCondition (Test-Path -LiteralPath $fullExplicit -PathType Leaf) "Explicit -NodeExecutablePath not found at '$fullExplicit'"
+        return $fullExplicit
+    }
+    $cmdNode = Get-Command node -ErrorAction SilentlyContinue
+    if ($null -ne $cmdNode -and (-not [string]::IsNullOrWhiteSpace($cmdNode.Source)) -and (Test-Path -LiteralPath $cmdNode.Source -PathType Leaf)) {
+        return [System.IO.Path]::GetFullPath($cmdNode.Source)
+    }
+    throw "TLS_FIXTURE_NODE_MISSING: Node.js executable not found; pass -NodeExecutablePath."
+}
+
+function Invoke-Ps51TlsFixtureRegressionAcceptance {
+    param(
+        [Parameter(Mandatory = $true)][string]$NodeExe,
+        [Parameter(Mandatory = $true)][string]$WorkBaseDir,
+        [int]$RunIterations = 3
+    )
+    Write-Host ("=== [Windows PowerShell 5.1 TLS Fixture Regression Acceptance V1.0.13] PSVersion={0} CLR={1} Iterations={2} ===" -f $PSVersionTable.PSVersion, $PSVersionTable.CLRVersion, $RunIterations) -ForegroundColor Cyan
+    if ($PSVersionTable.PSVersion.Major -lt 5 -or ($PSVersionTable.PSVersion.Major -eq 5 -and $PSVersionTable.PSVersion.Minor -lt 1)) {
+        throw ("PS51_TLS_UNSUPPORTED_VERSION: Expected Windows PowerShell 5.1+, got {0}" -f $PSVersionTable.PSVersion)
+    }
+    $nodeVerRes = Invoke-SamAttNativeCommand -Executable $NodeExe -Arguments @("-v") -WorkingDirectory (Split-Path -Parent $NodeExe) -FailureCode "PS51_TLS_NODE_VERSION"
+    Write-Host ("TLS Fixture Node.js Runtime: {0} ({1})" -f $NodeExe, ($nodeVerRes.StdOut | Out-String).Trim()) -ForegroundColor DarkCyan
+
+    $tlsRegRoot = Join-Path $WorkBaseDir ("sam_att_tls_reg_" + [Guid]::NewGuid().ToString("N").Substring(0, 8))
+    New-Item -ItemType Directory -Path $tlsRegRoot -Force | Out-Null
+    $allTlsOk = $false
+    try {
+        $prodPolicyShaPre = (Get-FileHash -LiteralPath (Join-Path $resolvedWorkspace "approved-releases.json") -Algorithm SHA256).Hash.ToLowerInvariant()
+        for ($tIter = 1; $tIter -le $RunIterations; $tIter++) {
+            $iterDir = Join-Path $tlsRegRoot ("iter_" + $tIter + " with space")
+            New-Item -ItemType Directory -Path $iterDir -Force | Out-Null
+            $certA = Join-Path $iterDir "server.crt"
+            $keyA = Join-Path $iterDir "server.key"
+            $certB = Join-Path $iterDir "other.crt"
+            $keyB = Join-Path $iterDir "other.key"
+            $corruptCert = Join-Path $iterDir "corrupt.crt"
+            $corruptKey = Join-Path $iterDir "corrupt.key"
+
+            $verA = New-SamAttSelfSignedTlsFixtureViaNode -NodeExe $NodeExe -CertPath $certA -KeyPath $keyA -TempDir $iterDir -VerifyHttpsHandshake -FailureCode ("PS51_TLS_REG_ITER" + $tIter)
+            Assert-StagingContractCondition ($verA.Ok -and $verA.HandshakeTested -and $verA.Summary.Contains("DNS:localhost") -and $verA.Summary.Contains("HANDSHAKE=HTTP_200")) "TLS fixture iteration $tIter must verify SAN DNS:localhost and HTTP_200 HTTPS handshake"
+
+            # Verify PEM headers & zero sensitive key leak in summary
+            $keyText = [System.IO.File]::ReadAllText($keyA, $utf8NoBom)
+            $certText = [System.IO.File]::ReadAllText($certA, $utf8NoBom)
+            Assert-StagingContractCondition ($certText.Contains("-----BEGIN CERTIFICATE-----") -and $keyText.Contains("-----BEGIN PRIVATE KEY-----")) "Generated TLS files must be valid PEM"
+            Assert-StagingContractCondition (-not $verA.Summary.Contains("BEGIN PRIVATE KEY")) "TLS diagnostics must never leak private key body"
+
+            # Negative 1: Mismatched keypair MUST fail closed
+            $null = New-SamAttSelfSignedTlsFixtureViaNode -NodeExe $NodeExe -CertPath $certB -KeyPath $keyB -TempDir $iterDir -FailureCode ("PS51_TLS_REG_PAIRB_ITER" + $tIter)
+            Invoke-StagingContractExpectFail -CaseId ("PS51-TLS-NEG-Mismatch-Iter" + $tIter) -ExpectedPattern "CERT_PRIVATE_KEY_MISMATCH" -Action {
+                [void](Test-SamAttTlsFixtureViaNode -NodeExe $NodeExe -CertPath $certA -KeyPath $keyB -TempDir $iterDir -VerifyHttpsHandshake -FailureCode "PS51_TLS_MISMATCH_DETECTED")
+            }
+
+            # Negative 2: Corrupt certificate PEM MUST fail closed
+            [System.IO.File]::WriteAllText($corruptCert, "INVALID_CERT_DATA`n", $utf8NoBom)
+            Invoke-StagingContractExpectFail -CaseId ("PS51-TLS-NEG-CorruptCert-Iter" + $tIter) -ExpectedPattern "INVALID_CERT_PEM_HEADER" -Action {
+                [void](Test-SamAttTlsFixtureViaNode -NodeExe $NodeExe -CertPath $corruptCert -KeyPath $keyA -TempDir $iterDir -FailureCode "PS51_TLS_CORRUPT_CERT")
+            }
+
+            # Negative 3: Corrupt key PEM MUST fail closed
+            [System.IO.File]::WriteAllText($corruptKey, "INVALID_KEY_DATA`n", $utf8NoBom)
+            Invoke-StagingContractExpectFail -CaseId ("PS51-TLS-NEG-CorruptKey-Iter" + $tIter) -ExpectedPattern "INVALID_KEY_PEM_HEADER" -Action {
+                [void](Test-SamAttTlsFixtureViaNode -NodeExe $NodeExe -CertPath $certA -KeyPath $corruptKey -TempDir $iterDir -FailureCode "PS51_TLS_CORRUPT_KEY")
+            }
+
+            # Verify no lingering temp sam_att_tls_* scripts in iterDir
+            $lingeringScripts = @(Get-ChildItem -LiteralPath $iterDir -Filter "sam_att_tls_*.js" -ErrorAction SilentlyContinue)
+            Assert-StagingContractCondition ($lingeringScripts.Count -eq 0) "TLS fixture temporary JS helper scripts must be cleaned up deterministically"
+            Write-Host ("[PASS] PS 5.1 TLS Fixture Regression Iter {0}/{1}: {2}" -f $tIter, $RunIterations, $verA.Summary) -ForegroundColor Green
+        }
+        $prodPolicyShaPost = (Get-FileHash -LiteralPath (Join-Path $resolvedWorkspace "approved-releases.json") -Algorithm SHA256).Hash.ToLowerInvariant()
+        Assert-StagingContractCondition ($prodPolicyShaPre -eq $prodPolicyShaPost) "TLS fixture regression must never mutate repository approved-releases.json"
+        $allTlsOk = $true
+    } finally {
+        if (Test-Path -LiteralPath $tlsRegRoot) {
+            Remove-Item -LiteralPath $tlsRegRoot -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+    if (-not $allTlsOk -or (Test-Path -LiteralPath $tlsRegRoot)) {
+        throw "PS51_TLS_CLEANUP_FAILED: TLS regression temp directory remained at '$tlsRegRoot'."
+    }
+    Write-Host ("[PASS] Windows PowerShell 5.1 TLS Fixture Regression Acceptance ({0}/{0} iterations, SAN DNS:localhost, live HTTPS handshake, negative mismatch fail-closed, deterministic cleanup) passed." -f $RunIterations) -ForegroundColor Green
+}
+
+if ($RunTlsFixtureRegression) {
+    $tlsNode = Resolve-StagingContractNodeExe -ExplicitPath $NodeExecutablePath
+    Invoke-Ps51TlsFixtureRegressionAcceptance -NodeExe $tlsNode -WorkBaseDir $RunnerTempDir -RunIterations $Iterations
+    if (-not $RunLiveLifecycleSubset) {
+        Write-Host "=== WINDOWS POWERSHELL 5.1 TLS FIXTURE ACCEPTANCE PASSED ===" -ForegroundColor Green
+        exit 0
+    }
+}
 
 $validCommit = "1111111111111111111111111111111111111111"
 $validSha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -441,24 +542,15 @@ if ($RunLiveLifecycleSubset) {
         Assert-StagingContractCondition ($freshRes.ExitCode -eq 0) "Targeted LIVE-12 subset Fresh install failed"
 
         $subsetPrivNode = Join-Path $subsetPaths.RuntimeNodeDir "node.exe"
-        # Use Win32 Cert creation directly via PS 5.1 exportable self-signed PFX/RSA so WinSW Node TLS matches Install.ps1
-        $tmpPfx = Join-Path $subsetRoot "subset_tls.pfx"
-        $tmpPfxPwd = ConvertTo-SecureString -String "SubsetTls#2026" -Force -AsPlainText
-        $psCert = New-SelfSignedCertificate -DnsName "localhost" -CertStoreLocation "Cert:\CurrentUser\My" -KeyExportPolicy Exportable -NotAfter (Get-Date).AddDays(7)
-        try {
-            Export-PfxCertificate -Cert $psCert -FilePath $tmpPfx -Password $tmpPfxPwd | Out-Null
-            $pfxStore = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($tmpPfx, "SubsetTls#2026", [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::Exportable)
-            $certPemOut = "-----BEGIN CERTIFICATE-----`n" + [Convert]::ToBase64String($pfxStore.RawData, [System.Base64FormattingOptions]::InsertLineBreaks) + "`n-----END CERTIFICATE-----`n"
-            [System.IO.File]::WriteAllText($subsetPaths.TlsCertPath, $certPemOut, $utf8NoBom)
-            $rsaPriv = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($pfxStore)
-            $pkcs8Bytes = $rsaPriv.ExportPkcs8PrivateKey()
-            $keyPemOut = "-----BEGIN PRIVATE KEY-----`n" + [Convert]::ToBase64String($pkcs8Bytes, [System.Base64FormattingOptions]::InsertLineBreaks) + "`n-----END PRIVATE KEY-----`n"
-            [System.IO.File]::WriteAllText($subsetPaths.TlsKeyPath, $keyPemOut, $utf8NoBom)
-            $pfxStore.Dispose()
-        } finally {
-            Remove-Item -LiteralPath ("Cert:\CurrentUser\My\" + $psCert.Thumbprint) -Force -ErrorAction SilentlyContinue
-            if (Test-Path -LiteralPath $tmpPfx -PathType Leaf) { Remove-Item -LiteralPath $tmpPfx -Force -ErrorAction SilentlyContinue }
-        }
+        # Generate PS 5.1-compatible RSA PKCS#8 + X.509 v3 DNS:localhost SAN TLS fixture using verified private Node.js runtime
+        $subsetTlsVerify = New-SamAttSelfSignedTlsFixtureViaNode `
+            -NodeExe $subsetPrivNode `
+            -CertPath $subsetPaths.TlsCertPath `
+            -KeyPath $subsetPaths.TlsKeyPath `
+            -TempDir $subsetRoot `
+            -VerifyHttpsHandshake `
+            -FailureCode "TARGETED_SUBSET_TLS_FIXTURE_FAILED"
+        Write-Host ("[PASS] Targeted subset TLS fixture verified ({0})." -f $subsetTlsVerify.Summary) -ForegroundColor DarkCyan
 
         $sqlitePath = (Join-Path $subsetPaths.DataDir "targeted_live_subset.sqlite").Replace('\', '/')
         $envBody = @(

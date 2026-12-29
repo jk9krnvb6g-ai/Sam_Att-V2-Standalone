@@ -5,7 +5,8 @@ param(
     [Parameter(Mandatory = $true)][string]$SelfContainedZipPath,
     [int]$TestHttpsPort = 14101,
     [string]$TestServiceName = "SamAttV2CiLive",
-    [string]$TestLegacyServiceName = "SamAttV2CiLegacy"
+    [string]$TestLegacyServiceName = "SamAttV2CiLegacy",
+    [ValidateSet("All", "Live13MigrationOnly")][string]$TestScope = "All"
 )
 
 $ErrorActionPreference = "Stop"
@@ -189,7 +190,8 @@ function Test-CiTlsFixtureWithPrivateNode {
         [Parameter(Mandatory = $true)][string]$NodeExe,
         [Parameter(Mandatory = $true)][string]$CertPath,
         [Parameter(Mandatory = $true)][string]$KeyPath,
-        [string]$TempDir = ""
+        [string]$TempDir = "",
+        [switch]$VerifyHttpsHandshake
     )
     if ([string]::IsNullOrWhiteSpace($NodeExe) -or (-not [System.IO.Path]::IsPathRooted($NodeExe)) -or (-not (Test-Path -LiteralPath $NodeExe -PathType Leaf))) {
         throw "LIVE_CI_CERT_GEN_FAILED: Absolute private Node.js executable not found at '$NodeExe'."
@@ -216,8 +218,12 @@ function Test-CiTlsFixtureWithPrivateNode {
 const fs = require('fs');
 const crypto = require('crypto');
 const tls = require('tls');
+const https = require('https');
 
-const [certPath, keyPath] = process.argv.slice(2);
+const args = process.argv.slice(2);
+const certPath = args[0];
+const keyPath = args[1];
+const verifyHandshake = args.includes('--verify-handshake');
 if (!certPath || !keyPath) {
   console.error('MISSING_VERIFY_ARGUMENTS');
   process.exit(2);
@@ -243,21 +249,75 @@ if (!/(?:^|[\r\n,])\s*CN\s*=\s*localhost\b/i.test(subject)) {
   process.exit(5);
 }
 
+const san = String(x509.subjectAltName || '');
+if (!/\bDNS:localhost\b/i.test(san) || (typeof x509.checkHost === 'function' && !x509.checkHost('localhost'))) {
+  console.error('CERT_SAN_LOCALHOST_MISSING:' + san);
+  process.exit(6);
+}
+
 const nowMs = Date.now();
 const validFromMs = Date.parse(x509.validFrom);
 const validToMs = Date.parse(x509.validTo);
 if (!Number.isFinite(validFromMs) || !Number.isFinite(validToMs) || nowMs < validFromMs || nowMs >= validToMs) {
   console.error('CERT_VALIDITY_WINDOW_INVALID:' + x509.validFrom + '..' + x509.validTo);
-  process.exit(6);
+  process.exit(7);
 }
 
 tls.createSecureContext({ cert: certPem, key: keyPem });
-console.log('TLS_FIXTURE_VERIFIED|' + subject.replace(/\r?\n/g, ',') + '|' + x509.validFrom + '|' + x509.validTo);
+
+const summaryPrefix = 'TLS_FIXTURE_VERIFIED|' + subject.replace(/\r?\n/g, ',') + '|' + san + '|' + x509.validFrom + '|' + x509.validTo;
+if (!verifyHandshake) {
+  console.log(summaryPrefix);
+  process.exit(0);
+}
+
+const server = https.createServer({ cert: certPem, key: keyPem }, (_req, res) => {
+  res.writeHead(200, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify({ ok: true }));
+});
+server.listen(0, '127.0.0.1', () => {
+  const addr = server.address();
+  const req = https.request(
+    {
+      host: '127.0.0.1',
+      port: addr.port,
+      path: '/',
+      method: 'GET',
+      ca: certPem,
+      servername: 'localhost',
+      rejectUnauthorized: true
+    },
+    (res) => {
+      res.resume();
+      res.on('end', () => {
+        server.close(() => {
+          if (res.statusCode !== 200) {
+            console.error('HTTPS_HANDSHAKE_BAD_STATUS:' + String(res.statusCode));
+            process.exit(8);
+          }
+          console.log(summaryPrefix + '|HANDSHAKE=HTTP_200');
+          process.exit(0);
+        });
+      });
+    }
+  );
+  req.on('error', (err) => {
+    server.close(() => {
+      console.error('HTTPS_HANDSHAKE_ERROR:' + (err && err.message ? err.message : String(err)));
+      process.exit(9);
+    });
+  });
+  req.end();
+});
 '@
 
     try {
         [System.IO.File]::WriteAllText($verifyScriptPath, ($verifyJs.Replace("`r`n", "`n") + "`n"), $utf8NoBom)
-        $res = Invoke-CiNativeProcessSafe -Executable $NodeExe -Arguments @($verifyScriptPath, [System.IO.Path]::GetFullPath($CertPath), [System.IO.Path]::GetFullPath($KeyPath)) -WorkingDirectory $effectiveTempDir -FailureCode "LIVE_CI_CERT_GEN_FAILED"
+        $verifyArgs = @($verifyScriptPath, [System.IO.Path]::GetFullPath($CertPath), [System.IO.Path]::GetFullPath($KeyPath))
+        if ($VerifyHttpsHandshake) {
+            $verifyArgs += "--verify-handshake"
+        }
+        $res = Invoke-CiNativeProcessSafe -Executable $NodeExe -Arguments $verifyArgs -WorkingDirectory $effectiveTempDir -FailureCode "LIVE_CI_CERT_GEN_FAILED"
         if ($res.ExitCode -ne 0 -or ($res.StdOut -notmatch 'TLS_FIXTURE_VERIFIED\|')) {
             $safeOut = Protect-CiDiagnosticOutput -Text $res.StdOut
             $safeErr = Protect-CiDiagnosticOutput -Text $res.StdErr
@@ -275,7 +335,8 @@ function New-CiSelfSignedCertViaNode {
         [Parameter(Mandatory = $true)][string]$NodeExe,
         [Parameter(Mandatory = $true)][string]$CertPath,
         [Parameter(Mandatory = $true)][string]$KeyPath,
-        [string]$TempDir = ""
+        [string]$TempDir = "",
+        [switch]$VerifyHttpsHandshake
     )
     if ([string]::IsNullOrWhiteSpace($NodeExe) -or (-not [System.IO.Path]::IsPathRooted($NodeExe)) -or (-not (Test-Path -LiteralPath $NodeExe -PathType Leaf))) {
         throw "LIVE_CI_CERT_GEN_FAILED: Absolute private Node.js executable not found at '$NodeExe'."
@@ -344,6 +405,13 @@ const alg = seq([oid([0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b]), ta
 const name = seq([set([seq([oid([0x55, 0x04, 0x03]), utf('localhost')])])]);
 const now = new Date(Date.now() - 300000);
 const later = new Date(Date.now() + 86400000 * 365);
+const sanExt = seq([
+  oid([0x55, 0x1d, 0x11]),
+  tag(0x04, seq([
+    tag(0x82, Buffer.from('localhost', 'ascii')),
+    tag(0x87, Buffer.from([127, 0, 0, 1]))
+  ]))
+]);
 const tbs = seq([
   tag(0xa0, intB(Buffer.from([2]))),
   intB(serial),
@@ -351,7 +419,8 @@ const tbs = seq([
   name,
   seq([utc(now), utc(later)]),
   name,
-  publicKey
+  publicKey,
+  tag(0xa3, seq([sanExt]))
 ]);
 const sig = crypto.sign('sha256', tbs, privateKey);
 const der = seq([tbs, alg, tag(0x03, Buffer.concat([Buffer.from([0]), sig]))]);
@@ -368,7 +437,7 @@ console.log('CERT_GENERATED_OK');
             $safeErr = Protect-CiDiagnosticOutput -Text $res.StdErr
             throw "LIVE_CI_CERT_GEN_FAILED: Private Node.js certificate generator exited with code $($res.ExitCode). StdOut=$safeOut StdErr=$safeErr"
         }
-        Test-CiTlsFixtureWithPrivateNode -NodeExe $resolvedNodeExe -CertPath $resolvedCertPath -KeyPath $resolvedKeyPath -TempDir $effectiveTempDir
+        Test-CiTlsFixtureWithPrivateNode -NodeExe $resolvedNodeExe -CertPath $resolvedCertPath -KeyPath $resolvedKeyPath -TempDir $effectiveTempDir -VerifyHttpsHandshake:$VerifyHttpsHandshake
         $succeeded = $true
     } finally {
         if (Test-Path -LiteralPath $tempScriptPath -PathType Leaf) {
@@ -407,6 +476,8 @@ try {
     $extractVerify = Join-Path $ciLiveRoot "extract_live01"
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [System.IO.Compression.ZipFile]::ExtractToDirectory($resolvedZip, $extractVerify)
+
+    if ($TestScope -eq "All") {
 
     foreach ($reqRel in @(
         "Runtime\Node\node.exe",
@@ -1260,6 +1331,117 @@ try {
         -Context "LIVE-12-PathB-Staging" `
         -FailureCode "LIVE12_PATHB_SERVICE_ISOLATION_VIOLATION")
     Write-Host "[PASS] LIVE-12: Controlled Path B isolated staging, strict Result JSON Contract, active WinSW/Node process isolation, & real 12-check DryRun verified." -ForegroundColor Green
+    } else {
+        Write-Host "=== Running Targeted Live Migration Scope (Live13MigrationOnly) ===" -ForegroundColor Cyan
+        $ps51Exe = Join-Path $PSHOME "powershell.exe"
+        $live12PrivNode = Join-Path $extractVerify "Runtime\Node\node.exe"
+        $live12TsxLoaderUri = ConvertTo-SamAttNodeFileUri -Path (Join-Path $extractVerify "node_modules\tsx\dist\loader.mjs")
+        $upgSafeCi12 = Join-Path $extractVerify "scripts\Upgrade_Production_Safe.ps1"
+        Assert-LiveCondition (Test-Path -LiteralPath $live12PrivNode -PathType Leaf) "LIVE13_ONLY: Missing private Node.exe in extracted CI package"
+        Assert-LiveCondition (Test-Path -LiteralPath $upgSafeCi12 -PathType Leaf) "LIVE13_ONLY: Missing scripts\Upgrade_Production_Safe.ps1 in extracted CI package"
+
+        $resolvedZipSha12 = (Get-FileHash -LiteralPath $resolvedZip -Algorithm SHA256).Hash.ToLowerInvariant()
+        $extRelMan12 = ([System.IO.File]::ReadAllText((Join-Path $extractVerify "release-manifest.json"), $utf8NoBom)) | ConvertFrom-Json
+        $live12Commit = ([string]$extRelMan12.commitSha).Trim().ToLowerInvariant()
+        Assert-LiveCondition ($live12Commit -match '^[a-f0-9]{40}$') "LIVE13_ONLY: Extracted CI artifact release-manifest.json must declare 40-hex commitSha"
+
+        $livePaths = Get-SamAttUnifiedPaths -ApplicationRoot $spaceAppRoot -CallerScriptRoot $resolvedWorkspace
+        New-Item -ItemType Directory -Path $livePaths.CertsDir -Force | Out-Null
+        New-SamAttSelfSignedTlsFixtureViaNode -NodeExe $live12PrivNode -CertPath $livePaths.TlsCertPath -KeyPath $livePaths.TlsKeyPath -TempDir $ciLiveRoot -VerifyHttpsHandshake
+        $sqliteDbPath = Join-Path $livePaths.DataDir "ci_live_test.sqlite"
+
+        $jwtSecret = ([Guid]::NewGuid().ToString("N") + [Guid]::NewGuid().ToString("N"))
+        $scannerTok = ([Guid]::NewGuid().ToString("N") + [Guid]::NewGuid().ToString("N"))
+        $envLines13 = @(
+            "NODE_ENV=test",
+            ("PORT=" + $TestHttpsPort),
+            ("SAM_ATT_HTTPS_PORT=" + $TestHttpsPort),
+            "SAM_ATT_DATA_MODE=REAL",
+            "SAM_ATT_DB_ENGINE=sqlite_sandbox",
+            ("SAM_ATT_SQLITE_PATH=" + $sqliteDbPath),
+            "SAM_ATT_DB_NAME=samchuk_attendance_v2",
+            ("JWT_SECRET=" + $jwtSecret),
+            ("SCANNER_INGEST_SHARED_TOKEN=" + $scannerTok),
+            ("TLS_CERT_PATH=" + $livePaths.TlsCertPath),
+            ("TLS_KEY_PATH=" + $livePaths.TlsKeyPath),
+            ("SAM_ATT_ROOT=" + $livePaths.ApplicationRoot),
+            "SAM_ATT_UNIFIED_ROOT=true"
+        ) -join "`n"
+
+        if (Test-Path -LiteralPath $spaceAppRoot) {
+            Remove-Item -LiteralPath $spaceAppRoot -Recurse -Force
+        }
+        $freshOnlyProc = Invoke-CiNativeProcessSafe -Executable $ps51Exe -Arguments @(
+            "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+            "-File", (Join-Path $extractVerify "Install.ps1"),
+            "-InstallMode", "Fresh",
+            "-ApplicationRoot", $spaceAppRoot,
+            "-SourcePackagePath", $resolvedZip,
+            "-ServiceName", $TestServiceName,
+            "-HttpsPort", [string]$TestHttpsPort,
+            "-DbEngine", "sqlite_sandbox",
+            "-ConfirmDatabaseTarget", "-SkipServiceRegistration", "-NonInteractive", "-Json"
+        ) -WorkingDirectory $extractVerify -FailureCode "LIVE13_ONLY_FRESH_INSTALL"
+        Assert-LiveCondition ($freshOnlyProc.ExitCode -eq 0) "LIVE13_ONLY: Fresh Install.ps1 failed (Exit=$($freshOnlyProc.ExitCode)): $(Protect-CiDiagnosticOutput -Text $freshOnlyProc.StdErr)"
+
+        New-SamAttSelfSignedTlsFixtureViaNode -NodeExe $live12PrivNode -CertPath $livePaths.TlsCertPath -KeyPath $livePaths.TlsKeyPath -TempDir $ciLiveRoot -VerifyHttpsHandshake
+        [System.IO.File]::WriteAllText($livePaths.EnvFilePath, ($envLines13 + "`n"), $utf8NoBom)
+
+        $repairOnlyProc = Invoke-CiNativeProcessSafe -Executable $ps51Exe -Arguments @(
+            "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+            "-File", (Join-Path $extractVerify "Install.ps1"),
+            "-InstallMode", "Repair",
+            "-ApplicationRoot", $spaceAppRoot,
+            "-SourcePackageDir", $extractVerify,
+            "-ServiceName", $TestServiceName,
+            "-HttpsPort", [string]$TestHttpsPort,
+            "-DbEngine", "sqlite_sandbox",
+            "-ServiceAccount", "NT AUTHORITY\LocalSystem",
+            "-ConfirmDatabaseTarget", "-NonInteractive", "-Json"
+        ) -WorkingDirectory $extractVerify -FailureCode "LIVE13_ONLY_REPAIR_INSTALL"
+        Assert-LiveCondition ($repairOnlyProc.ExitCode -eq 0) "LIVE13_ONLY: Repair Install.ps1 failed (Exit=$($repairOnlyProc.ExitCode)): $(Protect-CiDiagnosticOutput -Text $repairOnlyProc.StdErr)"
+
+        $installedPrivateNode = Join-Path $livePaths.RuntimeNodeDir "node.exe"
+        $expectedLiveWinSwExe = Join-Path $livePaths.ServiceWinSWDir ($TestServiceName + ".exe")
+        $live12PolicyDir = Join-Path $ciLiveRoot "live13_only_policy"
+        New-Item -ItemType Directory -Path $live12PolicyDir -Force | Out-Null
+        $live12PolicyPath = Join-Path $live12PolicyDir "approved-releases.json"
+        $live12PolicyObj = [ordered]@{
+            schemaVersion     = 1
+            autoUpdate        = $false
+            allowedRepository = "jk9krnvb6g-ai/Sam_Att-V2-Standalone"
+            allowedBranch     = "main"
+            updatedAt         = (Get-Date).ToUniversalTime().ToString("o")
+            approvedReleases  = @(
+                [ordered]@{
+                    id                = "rel-live12-selfcontained"
+                    version           = [string]$extRelMan12.version
+                    releaseTag        = ("v" + [string]$extRelMan12.version)
+                    commitSha         = $live12Commit
+                    artifactSha256    = $resolvedZipSha12
+                    minSchemaVersion  = "006"
+                    publishedAt       = (Get-Date).ToUniversalTime().ToString("o")
+                    provenance        = "github-actions:live13-only-ci"
+                    notesThai         = "LIVE-13 targeted migration & recovery acceptance"
+                    rollbackAllowed   = $true
+                    releaseCapability = "SCANNER_TIME_CAPABLE"
+                }
+            )
+        }
+        [System.IO.File]::WriteAllText($live12PolicyPath, (($live12PolicyObj | ConvertTo-Json -Depth 6) + "`n"), $utf8NoBom)
+
+        $live12AfterPathBSnap = Wait-SamAttLiveServiceReady `
+            -ServiceName $TestServiceName `
+            -ApplicationRoot $spaceAppRoot `
+            -HttpsPort $TestHttpsPort `
+            -ExpectedExecutablePath $expectedLiveWinSwExe `
+            -NodeExecutablePath $installedPrivateNode `
+            -TempDir $ciLiveRoot `
+            -TimeoutSeconds 60 `
+            -RequirePrivateNode `
+            -RequireHttpsHealth `
+            -FailureCode "LIVE13_ONLY_PRECONDITION_SERVICE_UNHEALTHY"
+    }
 
     # -------------------------------------------------------------------------
     # LIVE-13: Full End-to-End Upgrade_Production_Safe.ps1 Lifecycle on Live WinSW Service
@@ -1284,8 +1466,10 @@ try {
     Assert-LiveCondition ($LASTEXITCODE -eq 0) "LIVE-13: Stopping '$TestServiceName' prior to schema 007 DB setup failed"
     $svcStopped13 = Write-LiveServiceStateCheckpoint -Milestone "LIVE-13-Stopped-For-DB-007-Setup" -ServiceName $TestServiceName -ApplicationRoot $spaceAppRoot -HttpsPort $TestHttpsPort -NodeExecutablePath $installedPrivateNode -TempDir $ciLiveRoot
     Assert-LiveCondition ($svcStopped13.ServiceStatus -eq "Stopped" -and $svcStopped13.WinSWProcessId -eq 0) "LIVE-13: Service '$TestServiceName' must reach Stopped state before deleting SQLite file"
-    if (Test-Path -LiteralPath $sqliteDbPath -PathType Leaf) {
-        Remove-Item -LiteralPath $sqliteDbPath -Force
+    foreach ($dbCleanPath in @($sqliteDbPath, ($sqliteDbPath + "-wal"), ($sqliteDbPath + "-shm"))) {
+        if (Test-Path -LiteralPath $dbCleanPath -PathType Leaf) {
+            Remove-Item -LiteralPath $dbCleanPath -Force
+        }
     }
     $live13Mig007Dir = Join-Path $ciLiveRoot "live13_migrations_007"
     New-Item -ItemType Directory -Path $live13Mig007Dir -Force | Out-Null
@@ -1325,9 +1509,20 @@ try {
         -EnvironmentOverrides @{ SAM_ATT_ENV_PATH = $livePaths.EnvFilePath } `
         -FailureCode "LIVE13_PREFLIGHT_007_FAILED" `
         -AllowNonZeroExit
-    Assert-LiveCondition ($pre007Proc.ExitCode -eq 0) "LIVE-13: cli-preflight --json on baseline 007 DB failed"
     $pre007Obj = $pre007Proc.StdOut | ConvertFrom-Json
-    Assert-LiveCondition ($pre007Obj.ok -eq $true -and (@($pre007Obj.pendingMigrations) -contains "008_department_shift_submissions.sql")) "LIVE-13: Preflight must detect pending migration 008_department_shift_submissions.sql before upgrade"
+    Assert-LiveCondition ($pre007Proc.ExitCode -eq 1 -and $pre007Obj.ok -eq $false -and $pre007Obj.categories.databaseConnection.status -eq "PASS" -and (@($pre007Obj.pendingMigrations) -contains "008_department_shift_submissions.sql") -and (@($pre007Obj.missingTables) -contains "departments")) "LIVE-13: Pre-008 preflight must report DB connectivity PASS and detect pending migration 008_department_shift_submissions.sql + missing 008 tables before upgrade"
+
+    $chk007Proc = Invoke-SamAttNativeCommand `
+        -Executable $live12PrivNode `
+        -Arguments @("--import", $live12TsxLoaderUri, (Join-Path $extractVerify "backend\src\database\cli-migrate.ts"), "--check-only", "--json") `
+        -WorkingDirectory $extractVerify `
+        -IsolateSamAttEnvironment `
+        -EnvironmentOverrides @{ SAM_ATT_ENV_PATH = $livePaths.EnvFilePath } `
+        -FailureCode "LIVE13_CHECK_ONLY_007_FAILED" `
+        -AllowNonZeroExit
+    Assert-LiveCondition ($chk007Proc.ExitCode -eq 0) "LIVE-13: cli-migrate --check-only on baseline 007 DB must succeed"
+    $chk007Obj = $chk007Proc.StdOut | ConvertFrom-Json
+    Assert-LiveCondition ((@($chk007Obj.pendingFiles) -contains "008_department_shift_submissions.sql") -and (-not (@($chk007Obj.appliedVersions) -contains "008"))) "LIVE-13: cli-migrate --check-only must confirm 008_department_shift_submissions.sql is pending on baseline 007 DB"
 
     $live13PreEnvSha   = (Get-FileHash -LiteralPath $livePaths.EnvFilePath -Algorithm SHA256).Hash.ToLowerInvariant()
     $live13PreCertSha  = (Get-FileHash -LiteralPath $livePaths.TlsCertPath -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -1374,7 +1569,7 @@ try {
     Assert-LiveCondition ($caseB1Proc.ExitCode -eq 1 -and $caseB1Obj.ok -eq $false -and ($caseB1Obj.error -match "MIGRATION_APPROVAL_REQUIRED")) "LIVE-13 Case B-1: Pending Migration 008 without -ApproveSchemaMigration must fail closed with MIGRATION_APPROVAL_REQUIRED"
     $postB1Pre = Invoke-SamAttNativeCommand -Executable $live12PrivNode -Arguments @("--import", $live12TsxLoaderUri, (Join-Path $extractVerify "backend\src\database\cli-preflight.ts"), "--json") -WorkingDirectory $extractVerify -IsolateSamAttEnvironment -EnvironmentOverrides @{ SAM_ATT_ENV_PATH = $livePaths.EnvFilePath } -FailureCode "LIVE13_CASEB1_PREFLIGHT" -AllowNonZeroExit
     $postB1PreObj = $postB1Pre.StdOut | ConvertFrom-Json
-    Assert-LiveCondition ($postB1Pre.ExitCode -eq 0 -and (@($postB1PreObj.pendingMigrations) -contains "008_department_shift_submissions.sql")) "LIVE-13 Case B-1: DB must remain untouched at schema 007 after refusal"
+    Assert-LiveCondition ($postB1Pre.ExitCode -eq 1 -and $postB1PreObj.ok -eq $false -and (@($postB1PreObj.pendingMigrations) -contains "008_department_shift_submissions.sql") -and (@($postB1PreObj.missingTables) -contains "departments")) "LIVE-13 Case B-1: DB must remain untouched at schema 007 after refusal"
 
     # Case B-2: Refusal without -AcknowledgeNoDatabaseBackup or -DatabaseBackupVerified
     $caseB2Proc = Invoke-CiNativeProcessSafe -Executable $ps51Exe -Arguments (@(
@@ -1390,7 +1585,7 @@ try {
     Assert-LiveCondition ($caseB2Proc.ExitCode -eq 1 -and $caseB2Obj.ok -eq $false -and ($caseB2Obj.error -match "DATABASE_BACKUP_ACK_REQUIRED")) "LIVE-13 Case B-2: Pending Migration 008 without backup acknowledgement must fail closed with DATABASE_BACKUP_ACK_REQUIRED"
     $postB2Pre = Invoke-SamAttNativeCommand -Executable $live12PrivNode -Arguments @("--import", $live12TsxLoaderUri, (Join-Path $extractVerify "backend\src\database\cli-preflight.ts"), "--json") -WorkingDirectory $extractVerify -IsolateSamAttEnvironment -EnvironmentOverrides @{ SAM_ATT_ENV_PATH = $livePaths.EnvFilePath } -FailureCode "LIVE13_CASEB2_PREFLIGHT" -AllowNonZeroExit
     $postB2PreObj = $postB2Pre.StdOut | ConvertFrom-Json
-    Assert-LiveCondition ($postB2Pre.ExitCode -eq 0 -and (@($postB2PreObj.pendingMigrations) -contains "008_department_shift_submissions.sql")) "LIVE-13 Case B-2: DB must remain untouched at schema 007 after refusal"
+    Assert-LiveCondition ($postB2Pre.ExitCode -eq 1 -and $postB2PreObj.ok -eq $false -and (@($postB2PreObj.pendingMigrations) -contains "008_department_shift_submissions.sql") -and (@($postB2PreObj.missingTables) -contains "departments")) "LIVE-13 Case B-2: DB must remain untouched at schema 007 after refusal"
 
     # Case B-3 (Full Live 007 -> 008 Upgrade + Path B Staging + ActivateOnly + Real WinSW Restart + Strict HealthCheck)
     $caseB3Proc = Invoke-CiNativeProcessSafe -Executable $ps51Exe -Arguments (@(
@@ -1423,7 +1618,23 @@ try {
     $postB3MigVerProc = Invoke-SamAttNativeCommand -Executable $live12PrivNode -Arguments @("--import", $live12TsxLoaderUri, (Join-Path $extractVerify "backend\src\database\cli-migrate.ts"), "--verify-schema", "--json") -WorkingDirectory $extractVerify -IsolateSamAttEnvironment -EnvironmentOverrides @{ SAM_ATT_ENV_PATH = $livePaths.EnvFilePath } -FailureCode "LIVE13_CASEB3_SCHEMA_VERIFY" -AllowNonZeroExit
     Assert-LiveCondition ($postB3MigVerProc.ExitCode -eq 0) "LIVE-13 Case B-3: Independent cli-migrate --verify-schema must pass after 007->008 migration"
     $postB3MigVerObj = $postB3MigVerProc.StdOut | ConvertFrom-Json
-    Assert-LiveCondition ($postB3MigVerObj.schemaVerification.ok -eq $true -and ($postB3MigVerObj.appliedVersions -contains "008") -and $postB3MigVerObj.hasPendingMigrations -eq $false -and ($postB3MigVerObj.schemaVerification.verifiedTables -contains "department_shift_submissions") -and @($postB3MigVerObj.schemaVerification.verifiedIndexes).Count -gt 0) "LIVE-13 Case B-3: Independent schema verification must confirm table 'department_shift_submissions' and indexes"
+    Assert-LiveCondition ($postB3MigVerObj.ok -eq $true -and $postB3MigVerObj.schemaVerification.ok -eq $true -and (@($postB3MigVerObj.appliedVersions) -contains "008") -and @($postB3MigVerObj.pendingFiles).Count -eq 0 -and @($postB3MigVerObj.checksumMismatches).Count -eq 0) "LIVE-13 Case B-3: Independent schema verification must confirm applied version 008, zero pendingFiles, and zero checksum mismatches"
+    foreach ($req008Table in @("departments", "shift_submission_batches", "shift_submission_items", "hr_shift_batch_runs")) {
+        Assert-LiveCondition (@($postB3MigVerObj.schemaVerification.verifiedTables) -contains $req008Table) "LIVE-13 Case B-3: Independent schema verification must confirm Migration 008 table '$req008Table'"
+    }
+    Assert-LiveCondition (@($postB3MigVerObj.schemaVerification.missingTables).Count -eq 0) "LIVE-13 Case B-3: Independent schema verification must report zero missingTables"
+    $canSubmitColOk = @($postB3MigVerObj.schemaVerification.verifiedColumns | Where-Object { $_.table -eq "users" -and $_.column -eq "can_submit_department_shift" -and $_.status -eq "OK" }).Count -eq 1
+    Assert-LiveCondition $canSubmitColOk "LIVE-13 Case B-3: Independent schema verification must confirm column users.can_submit_department_shift with status OK"
+    foreach ($req008Idx in @("idx_departments_active_name", "uq_ssb_dept_rev", "uq_ssb_active_slot", "uq_ssb_idempotency", "idx_ssb_period_status", "idx_ssb_dept_period", "idx_ssi_batch_valid", "idx_ssi_person_date", "uq_hsbr_idempotency", "idx_hsbr_period_created")) {
+        $idxMatchedOk = @($postB3MigVerObj.schemaVerification.verifiedIndexes | Where-Object { $_.indexName -eq $req008Idx -and $_.status -eq "OK" }).Count -eq 1
+        Assert-LiveCondition $idxMatchedOk "LIVE-13 Case B-3: Independent schema verification must confirm Migration 008 index '$req008Idx' with status OK"
+    }
+    Assert-LiveCondition (@($postB3MigVerObj.schemaVerification.missingIndexes).Count -eq 0 -and @($postB3MigVerObj.schemaVerification.mismatchedIndexes).Count -eq 0) "LIVE-13 Case B-3: Independent schema verification must report zero missingIndexes and zero mismatchedIndexes"
+
+    $postB3PreProc = Invoke-SamAttNativeCommand -Executable $live12PrivNode -Arguments @("--import", $live12TsxLoaderUri, (Join-Path $extractVerify "backend\src\database\cli-preflight.ts"), "--json") -WorkingDirectory $extractVerify -IsolateSamAttEnvironment -EnvironmentOverrides @{ SAM_ATT_ENV_PATH = $livePaths.EnvFilePath } -FailureCode "LIVE13_CASEB3_PREFLIGHT" -AllowNonZeroExit
+    Assert-LiveCondition ($postB3PreProc.ExitCode -eq 0) "LIVE-13 Case B-3: Independent cli-preflight --json must exit 0 after 007->008 migration"
+    $postB3PreObj = $postB3PreProc.StdOut | ConvertFrom-Json
+    Assert-LiveCondition ($postB3PreObj.ok -eq $true -and @($postB3PreObj.missingTables).Count -eq 0 -and @($postB3PreObj.missingColumns).Count -eq 0 -and @($postB3PreObj.pendingMigrations).Count -eq 0) "LIVE-13 Case B-3: Post-008 preflight must report ok=true with zero missingTables, missingColumns, and pendingMigrations"
 
     $postB3SvcSnap = Wait-SamAttLiveServiceReady `
         -ServiceName $TestServiceName `
@@ -1442,6 +1653,10 @@ try {
     # Reset installed release-manifest.json back to ancestor commit (DB remains at 008) for Recovery & Case A forward-only runs
     if ($prevCommit13 -match '^[a-f0-9]{40}$' -and $prevCommit13 -ne $live12Commit) {
         [System.IO.File]::WriteAllText($live13InstalledManifest, $prevManifest13Json, $utf8NoBom)
+    } else {
+        if (Test-Path -LiteralPath $live13InstalledManifest -PathType Leaf) {
+            Remove-Item -LiteralPath $live13InstalledManifest -Force
+        }
     }
 
     # Case H/Recovery: Inject failure after Worker+Bootstrap refresh and verify BOTH restore with verified SHA-256 hashes (no false DB rollback claim)
@@ -1466,6 +1681,8 @@ try {
     Assert-LiveCondition ((Get-FileHash -LiteralPath $livePaths.EnvFilePath -Algorithm SHA256).Hash.ToLowerInvariant() -eq $live13PreEnvSha) "LIVE-13 Recovery: Config\.env must remain byte-for-byte untouched"
     $postRecMigVerProc = Invoke-SamAttNativeCommand -Executable $live12PrivNode -Arguments @("--import", $live12TsxLoaderUri, (Join-Path $extractVerify "backend\src\database\cli-migrate.ts"), "--verify-schema", "--json") -WorkingDirectory $extractVerify -IsolateSamAttEnvironment -EnvironmentOverrides @{ SAM_ATT_ENV_PATH = $livePaths.EnvFilePath } -FailureCode "LIVE13_RECOVERY_SCHEMA_VERIFY" -AllowNonZeroExit
     Assert-LiveCondition ($postRecMigVerProc.ExitCode -eq 0) "LIVE-13 Recovery: Database schema 008 must remain compatible and intact after failure rollback"
+    $postRecMigVerObj = $postRecMigVerProc.StdOut | ConvertFrom-Json
+    Assert-LiveCondition ($postRecMigVerObj.ok -eq $true -and (@($postRecMigVerObj.appliedVersions) -contains "008") -and @($postRecMigVerObj.pendingFiles).Count -eq 0) "LIVE-13 Recovery: Schema verification after rollback must still confirm applied version 008 and zero pendingFiles"
     [void](Write-LiveServiceStateCheckpoint -Milestone "After-LIVE-13-Recovery" -ServiceName $TestServiceName -ApplicationRoot $spaceAppRoot -HttpsPort $TestHttpsPort -NodeExecutablePath $installedPrivateNode -TempDir $ciLiveRoot -IncludeHttpsHealthProbe)
 
     # Case A: Re-run live Upgrade_Production_Safe.ps1 when DB is ALREADY at schema 008 (no -ApproveSchemaMigration required)

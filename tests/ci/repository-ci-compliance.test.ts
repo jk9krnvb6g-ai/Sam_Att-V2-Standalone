@@ -4567,7 +4567,7 @@ jobs:
     // CI workflow registers & executes staging contract harness
     assert.ok(
       ciYaml.includes('"scripts\\Test_Staging_Contract_And_Live_CI.ps1"') &&
-        ciYaml.includes('Targeted Staging Result JSON Contract Acceptance (V1.0.11)') &&
+        ciYaml.includes('Targeted Staging Result JSON Contract Acceptance (V1.0.13)') &&
         ciYaml.includes('Execute Targeted Staging Result JSON Contract Live Subset (Self-Contained Artifact Path B)'),
       '.github/workflows/ci.yml must AST-validate and execute Test_Staging_Contract_And_Live_CI.ps1'
     );
@@ -4662,6 +4662,124 @@ jobs:
     }
 
     assert.ok(ciYaml.includes('-Iterations 3 -RunLiveLifecycleSubset'), '.github/workflows/ci.yml must execute targeted live subset across 3 iterations');
+  });
+
+  await t.test('42. Master Hotfix V1.0.13: enforces repo-wide Windows PowerShell 5.1 cryptography compatibility, early TLS fixture regression, Live13MigrationOnly scope, and authoritative Migration 008 LIVE-13 contract parity', () => {
+    const psFiles: string[] = [];
+    const walkPs1 = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walkPs1(full);
+        } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.ps1')) {
+          psFiles.push(full);
+        }
+      }
+    };
+    walkPs1(path.resolve(repoRoot, 'scripts'));
+    walkPs1(path.resolve(repoRoot, 'tests', 'ci'));
+    assert.ok(psFiles.length >= 25, `Expected at least 25 PowerShell scripts under scripts/ and tests/ci/, got ${psFiles.length}`);
+
+    const bannedDotNetCoreApis = [
+      'ExportPkcs8PrivateKey',
+      'ExportRSAPrivateKey',
+      'ExportCertificatePem',
+      'ExportPkcs8PrivateKeyPem',
+      'ImportFromPem',
+      'CreateFromPem',
+      'ExportParameters',
+    ];
+    for (const full of psFiles) {
+      const rel = path.relative(repoRoot, full);
+      const raw = fs.readFileSync(full);
+      assert.equal(
+        raw.length >= 3 && raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf,
+        false,
+        `${rel} must be UTF-8 without BOM`
+      );
+      for (let i = 0; i < raw.length; i++) {
+        assert.ok(raw[i] <= 0x7f, `${rel} contains non-ASCII byte 0x${raw[i].toString(16)} at offset ${i}`);
+      }
+      const text = raw.toString('utf8');
+      const normalizedRel = rel.replace(/\\/g, '/');
+      if (['scripts/Test_Live_Lifecycle_CI.ps1', 'scripts/migration/Deploy_Sam_Att.ps1', 'scripts/Upgrade_Production_Safe.ps1', 'scripts/Test_Staging_Contract_And_Live_CI.ps1'].includes(normalizedRel)) {
+        assert.equal(text.includes('::new('), false, `${rel} must use New-Object instead of ::new(`);
+      }
+      for (const bannedApi of bannedDotNetCoreApis) {
+        assert.equal(
+          new RegExp(`\\b${bannedApi}\\b`).test(text),
+          false,
+          `${rel} contains .NET Core-only cryptography API '${bannedApi}' incompatible with Windows PowerShell 5.1`
+        );
+      }
+    }
+
+    const bootstrapSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts', 'BootstrapRuntime.ps1'), 'utf8');
+    const contractCiSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts', 'Test_Staging_Contract_And_Live_CI.ps1'), 'utf8');
+    const liveCiSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts', 'Test_Live_Lifecycle_CI.ps1'), 'utf8');
+    const ciYaml = fs.readFileSync(path.resolve(repoRoot, '.github/workflows/ci.yml'), 'utf8');
+
+    for (const helperFn of [
+      'function Protect-SamAttTlsDiagnosticText',
+      'function Test-SamAttTlsFixtureViaNode',
+      'function New-SamAttSelfSignedTlsFixtureViaNode',
+      'function Test-SamAttPs51CryptoApiCompatibility',
+    ]) {
+      assert.ok(bootstrapSrc.includes(helperFn), `BootstrapRuntime.ps1 missing V1.0.13 TLS helper: ${helperFn}`);
+    }
+
+    assert.ok(
+      contractCiSrc.includes('-RunTlsFixtureRegression') &&
+        contractCiSrc.includes('Invoke-Ps51TlsFixtureRegressionAcceptance') &&
+        contractCiSrc.includes('New-SamAttSelfSignedTlsFixtureViaNode') &&
+        contractCiSrc.includes('Test-SamAttPs51CryptoApiCompatibility'),
+      'Test_Staging_Contract_And_Live_CI.ps1 must support -RunTlsFixtureRegression and use New-SamAttSelfSignedTlsFixtureViaNode'
+    );
+    assert.equal(
+      /\bNew-SelfSignedCertificate\b/i.test(contractCiSrc),
+      false,
+      'Test_Staging_Contract_And_Live_CI.ps1 must NOT use New-SelfSignedCertificate or PFX/.NET RSA export APIs'
+    );
+
+    // Test_Live_Lifecycle_CI.ps1 supports Live13MigrationOnly & checks exact Migration 008 schema + preflight contract
+    assert.ok(
+      liveCiSrc.includes('[ValidateSet("All", "Live13MigrationOnly")][string]$TestScope = "All"') &&
+        liveCiSrc.includes('$TestScope -eq "All"'),
+      'Test_Live_Lifecycle_CI.ps1 must support -TestScope All / Live13MigrationOnly'
+    );
+    assert.equal(
+      liveCiSrc.includes('verifiedTables -contains "department_shift_submissions"'),
+      false,
+      'Test_Live_Lifecycle_CI.ps1 must NOT assert nonexistent table department_shift_submissions'
+    );
+    assert.equal(
+      liveCiSrc.includes('hasPendingMigrations'),
+      false,
+      'Test_Live_Lifecycle_CI.ps1 must NOT read non-existent property hasPendingMigrations on cli-migrate --verify-schema JSON'
+    );
+    for (const marker of [
+      '"departments"',
+      '"shift_submission_batches"',
+      '"shift_submission_items"',
+      '"hr_shift_batch_runs"',
+      'can_submit_department_shift',
+      'idx_departments_active_name',
+      'uq_hsbr_idempotency',
+      'idx_hsbr_period_created',
+      'cli-migrate.ts"), "--check-only"',
+      '@($postB3MigVerObj.pendingFiles).Count -eq 0',
+      'LIVE13_CASEB3_PREFLIGHT',
+    ]) {
+      assert.ok(liveCiSrc.includes(marker), `Test_Live_Lifecycle_CI.ps1 missing V1.0.13 Migration 008 assertion marker: ${marker}`);
+    }
+
+    // CI workflow executes early TLS fixture regression BEFORE Gate 7n and full upgrade pipeline
+    const tlsStepIdx = ciYaml.indexOf('Windows PowerShell 5.1 TLS Fixture Regression Acceptance (V1.0.13)');
+    const gate7nIdx = ciYaml.indexOf('Targeted Windows PowerShell 5.1 Gate 7n Acceptance (3x Repeat)');
+    const fullUpgradeIdx = ciYaml.indexOf('Run Real Windows Production Upgrade Pipeline Regression Harness (P0-01 to P0-09)');
+    assert.ok(tlsStepIdx > 0, '.github/workflows/ci.yml must include Windows PowerShell 5.1 TLS Fixture Regression Acceptance (V1.0.13)');
+    assert.ok(ciYaml.includes('-Iterations 3 -RunTlsFixtureRegression'), '.github/workflows/ci.yml must run -Iterations 3 -RunTlsFixtureRegression');
+    assert.ok(tlsStepIdx < gate7nIdx && tlsStepIdx < fullUpgradeIdx, 'TLS fixture regression step must run BEFORE Gate 7n and full upgrade harness');
   });
 });
 
