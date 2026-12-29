@@ -398,9 +398,19 @@ export function evaluateQualityGate(
   results: CiTestResultRecord[],
   expectedMandatoryIds: string[]
 ): CiConsolidatedSummary['qualityGate'] {
+  const severity: Record<CiTestStatus, number> = {
+    FAIL: 4,
+    BLOCKED: 3,
+    NOT_VERIFIED: 2,
+    SKIPPED: 1,
+    PASS: 0,
+  };
   const byId = new Map<string, CiTestResultRecord>();
   for (const r of results) {
-    byId.set(r.testId, r);
+    const prev = byId.get(r.testId);
+    if (!prev || severity[r.status] > severity[prev.status]) {
+      byId.set(r.testId, r);
+    }
   }
   const missingMandatoryIds: string[] = [];
   const failedMandatoryIds: string[] = [];
@@ -421,13 +431,13 @@ export function evaluateQualityGate(
     else if (rec.status === 'NOT_VERIFIED') notVerifiedMandatoryIds.push(id);
   }
 
-  for (const rec of results) {
+  for (const [id, rec] of byId.entries()) {
     if (!rec.mandatory) continue;
-    if (expectedMandatoryIds.includes(rec.testId)) continue;
-    if (rec.status === 'FAIL') failedMandatoryIds.push(rec.testId);
-    else if (rec.status === 'BLOCKED') blockedMandatoryIds.push(rec.testId);
-    else if (rec.status === 'SKIPPED') skippedMandatoryIds.push(rec.testId);
-    else if (rec.status === 'NOT_VERIFIED') notVerifiedMandatoryIds.push(rec.testId);
+    if (expectedMandatoryIds.includes(id)) continue;
+    if (rec.status === 'FAIL') failedMandatoryIds.push(id);
+    else if (rec.status === 'BLOCKED') blockedMandatoryIds.push(id);
+    else if (rec.status === 'SKIPPED') skippedMandatoryIds.push(id);
+    else if (rec.status === 'NOT_VERIFIED') notVerifiedMandatoryIds.push(id);
   }
 
   const passed =

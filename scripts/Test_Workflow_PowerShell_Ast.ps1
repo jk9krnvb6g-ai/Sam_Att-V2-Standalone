@@ -830,36 +830,130 @@ function Invoke-SamAttWorkflowPowerShellAstValidation {
             }
         }
 
-        # Validate extracted CI release packaging / Module 04 / Module 05 script when present in repository
-        $extReleaseCiPath = Join-Path $resolvedRoot "scripts\Build_Verify_Release_CI.ps1"
-        if (Test-Path -LiteralPath $extReleaseCiPath -PathType Leaf) {
-            $extSource = [System.IO.File]::ReadAllText($extReleaseCiPath, [System.Text.UTF8Encoding]::new($false))
-            if ($extSource.Contains('${{')) {
+        # Validate ALL PowerShell scripts (.ps1) across repository directories in collect-all mode (never stop at first invalid file)
+        $psModuleOnlyRelPaths = @(
+            "scripts/BootstrapRuntime.ps1",
+            "scripts/ReleaseIdentity.ps1",
+            "scripts/LifecycleLock.ps1",
+            "scripts/Gate7nFixtureHelper.ps1"
+        )
+        $psSearchRoots = New-Object System.Collections.Generic.List[object]
+        $psSearchRoots.Add([PSCustomObject]@{ Path = $resolvedRoot; Recurse = $false })
+        foreach ($subRel in @("deployment", "scripts", "tests\ci")) {
+            $subFull = Join-Path $resolvedRoot $subRel
+            if (Test-Path -LiteralPath $subFull -PathType Container) {
+                $psSearchRoots.Add([PSCustomObject]@{ Path = $subFull; Recurse = $true })
+            }
+        }
+        $seenPsPaths = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
+        $discoveredPsList = New-Object System.Collections.Generic.List[object]
+        foreach ($sr in $psSearchRoots) {
+            $foundItems = if ($sr.Recurse) {
+                Get-ChildItem -LiteralPath $sr.Path -Filter "*.ps1" -File -Recurse -ErrorAction SilentlyContinue
+            } else {
+                Get-ChildItem -LiteralPath $sr.Path -Filter "*.ps1" -File -ErrorAction SilentlyContinue
+            }
+            foreach ($fi in @($foundItems)) {
+                $fullNorm = [System.IO.Path]::GetFullPath($fi.FullName)
+                if ($fullNorm -match '(?i)[\\/]node_modules[\\/]') { continue }
+                if ($seenPsPaths.Add($fullNorm)) {
+                    $relPs = $fullNorm.Substring($resolvedRoot.Length).TrimStart('\', '/').Replace('\', '/')
+                    [void]$discoveredPsList.Add([PSCustomObject]@{
+                        FileInfo = $fi
+                        FullPath = $fullNorm
+                        RelPath  = $relPs
+                    })
+                }
+            }
+        }
+        $sortedPsEntries = @($discoveredPsList | Sort-Object RelPath)
+        $checkedScripts = 0
+
+        foreach ($psEntry in $sortedPsEntries) {
+            $checkedScripts++
+            $checkedBlocks++
+            $psFull = [string]$psEntry.FullPath
+            $relPsPath = [string]$psEntry.RelPath
+            $psFileName = [string]$psEntry.FileInfo.Name
+            $psJobId = if ($relPsPath -eq "scripts/Build_Verify_Release_CI.ps1") { "build-and-test" } else { "powershell-script" }
+            $psJobName = if ($relPsPath -eq "scripts/Build_Verify_Release_CI.ps1") { "build-and-test (Extracted Release CI Script)" } else { "powershell-script ($relPsPath)" }
+
+            $psBytes = [System.IO.File]::ReadAllBytes($psFull)
+            if ($psBytes.Length -ge 3 -and $psBytes[0] -eq 0xEF -and $psBytes[1] -eq 0xBB -and $psBytes[2] -eq 0xBF) {
                 [void]$parseFailures.Add([PSCustomObject]@{
-                    WorkflowFile = "scripts/Build_Verify_Release_CI.ps1"
-                    JobId        = "build-and-test"
-                    JobName      = "build-and-test (Extracted Release CI Script)"
-                    StepIndex    = 1
-                    StepName     = "Build_Verify_Release_CI.ps1"
+                    WorkflowFile = $relPsPath
+                    JobId        = $psJobId
+                    JobName      = $psJobName
+                    StepIndex    = $checkedScripts
+                    StepName     = $psFileName
+                    ErrorId      = "Utf8BomForbidden"
+                    Line         = 1
+                    Column       = 1
+                    WorkflowLine = 1
+                    Message      = "PowerShell script '$relPsPath' must be UTF-8 without BOM."
+                    ExtentText   = "BOM"
+                })
+            }
+
+            $psSource = [System.IO.File]::ReadAllText($psFull, [System.Text.UTF8Encoding]::new($false))
+            if ($psSource -match '[^\x00-\x7F]') {
+                [void]$parseFailures.Add([PSCustomObject]@{
+                    WorkflowFile = $relPsPath
+                    JobId        = $psJobId
+                    JobName      = $psJobName
+                    StepIndex    = $checkedScripts
+                    StepName     = $psFileName
+                    ErrorId      = "NonAsciiCharacterForbidden"
+                    Line         = 1
+                    Column       = 1
+                    WorkflowLine = 1
+                    Message      = "PowerShell script '$relPsPath' must be 100% 7-bit ASCII for Windows PowerShell 5.1."
+                    ExtentText   = "NonAscii"
+                })
+            }
+            if ($psSource.Contains('${{')) {
+                [void]$parseFailures.Add([PSCustomObject]@{
+                    WorkflowFile = $relPsPath
+                    JobId        = $psJobId
+                    JobName      = $psJobName
+                    StepIndex    = $checkedScripts
+                    StepName     = $psFileName
                     ErrorId      = "UnresolvedGitHubActionsExpression"
                     Line         = 1
                     Column       = 1
                     WorkflowLine = 1
-                    Message      = "External PowerShell script scripts/Build_Verify_Release_CI.ps1 must not contain unresolved GitHub Actions `${{ ... }} expression syntax."
+                    Message      = "External PowerShell script '$relPsPath' must not contain unresolved GitHub Actions `${{ ... }} expression syntax."
                     ExtentText   = '${{'
                 })
             }
-            $extTokens = $null
-            $extErrors = $null
-            $extAst = [System.Management.Automation.Language.Parser]::ParseFile($extReleaseCiPath, [ref]$extTokens, [ref]$extErrors)
-            if ($null -ne $extErrors -and $extErrors.Count -gt 0) {
-                foreach ($err in $extErrors) {
+            $forbiddenEncCall = "[System.Text.Encoding" + "]::new("
+            if ($psSource -match [regex]::Escape($forbiddenEncCall)) {
+                [void]$parseFailures.Add([PSCustomObject]@{
+                    WorkflowFile = $relPsPath
+                    JobId        = $psJobId
+                    JobName      = $psJobName
+                    StepIndex    = $checkedScripts
+                    StepName     = $psFileName
+                    ErrorId      = "ForbiddenEncodingConstructor"
+                    Line         = 1
+                    Column       = 1
+                    WorkflowLine = 1
+                    Message      = ("PowerShell script '$relPsPath' calls forbidden abstract " + $forbiddenEncCall + ").")
+                    ExtentText   = $forbiddenEncCall
+                })
+            }
+
+            $psTokens = $null
+            $psErrors = $null
+            $psAst = [System.Management.Automation.Language.Parser]::ParseFile($psFull, [ref]$psTokens, [ref]$psErrors)
+            if ($null -ne $psErrors -and $psErrors.Count -gt 0) {
+                foreach ($err in $psErrors) {
                     [void]$parseFailures.Add([PSCustomObject]@{
-                        WorkflowFile = "scripts/Build_Verify_Release_CI.ps1"
-                        JobId        = "build-and-test"
-                        JobName      = "build-and-test (Extracted Release CI Script)"
-                        StepIndex    = 1
-                        StepName     = "Build_Verify_Release_CI.ps1"
+                        WorkflowFile = $relPsPath
+                        JobId        = $psJobId
+                        JobName      = $psJobName
+                        StepIndex    = $checkedScripts
+                        StepName     = $psFileName
                         ErrorId      = [string]$err.ErrorId
                         Line         = [int]$err.Extent.StartLineNumber
                         Column       = [int]$err.Extent.StartColumnNumber
@@ -868,20 +962,43 @@ function Invoke-SamAttWorkflowPowerShellAstValidation {
                         ExtentText   = [string]$err.Extent.Text
                     })
                 }
-            } elseif ($null -eq $extAst -or $null -eq $extAst.ParamBlock) {
-                [void]$parseFailures.Add([PSCustomObject]@{
-                    WorkflowFile = "scripts/Build_Verify_Release_CI.ps1"
-                    JobId        = "build-and-test"
-                    JobName      = "build-and-test (Extracted Release CI Script)"
-                    StepIndex    = 1
-                    StepName     = "Build_Verify_Release_CI.ps1"
-                    ErrorId      = "MissingParamBlock"
-                    Line         = 1
-                    Column       = 1
-                    WorkflowLine = 1
-                    Message      = "scripts/Build_Verify_Release_CI.ps1 must declare a top-level param(...) block."
-                    ExtentText   = "param"
-                })
+            } elseif ($psModuleOnlyRelPaths -notcontains $relPsPath) {
+                if ($null -eq $psAst -or $null -eq $psAst.ParamBlock) {
+                    [void]$parseFailures.Add([PSCustomObject]@{
+                        WorkflowFile = $relPsPath
+                        JobId        = $psJobId
+                        JobName      = $psJobName
+                        StepIndex    = $checkedScripts
+                        StepName     = $psFileName
+                        ErrorId      = "MissingParamBlock"
+                        Line         = 1
+                        Column       = 1
+                        WorkflowLine = 1
+                        Message      = "$relPsPath must declare a top-level param(...) block."
+                        ExtentText   = "param"
+                    })
+                } else {
+                    foreach ($blk in @($psAst.DynamicParamBlock, $psAst.BeginBlock, $psAst.ProcessBlock, $psAst.EndBlock)) {
+                        if ($null -eq $blk -or $null -eq $blk.Statements) { continue }
+                        foreach ($stmt in @($blk.Statements)) {
+                            if ($stmt.Extent.StartOffset -lt $psAst.ParamBlock.Extent.StartOffset) {
+                                [void]$parseFailures.Add([PSCustomObject]@{
+                                    WorkflowFile = $relPsPath
+                                    JobId        = $psJobId
+                                    JobName      = $psJobName
+                                    StepIndex    = $checkedScripts
+                                    StepName     = $psFileName
+                                    ErrorId      = "ExecutableBeforeParamBlock"
+                                    Line         = [int]$stmt.Extent.StartLineNumber
+                                    Column       = [int]$stmt.Extent.StartColumnNumber
+                                    WorkflowLine = [int]$stmt.Extent.StartLineNumber
+                                    Message      = "Executable statement precedes script-level param(...) in '$relPsPath'."
+                                    ExtentText   = [string]$stmt.Extent.Text
+                                })
+                            }
+                        }
+                    }
+                }
             }
         }
         $validationBodyOk = $true
@@ -915,9 +1032,11 @@ function Invoke-SamAttWorkflowPowerShellAstValidation {
         Ok                      = ($parseFailures.Count -eq 0)
         FailureCode             = if ($parseFailures.Count -gt 0) { $FailureCode } else { "" }
         CheckedFileCount        = $wfFiles.Count
+        CheckedScriptCount      = $checkedScripts
         CheckedBlockCount       = $checkedBlocks
         ParseErrorCount         = $parseFailures.Count
         WorkflowFiles           = @($wfFiles | ForEach-Object { $_.Name })
+        ScriptFiles             = @($sortedPsEntries | ForEach-Object { $_.RelPath })
         Failures                = @($parseFailures.ToArray())
         HumanReadableDiagnostic = $humanDiag
     }
@@ -1221,6 +1340,22 @@ jobs:
         }
         [void]$results.Add("ST-07: Verified JSON + single-line/CRLF/LF/multi-space/4-width wrapping and 16 fail-closed negative diagnostic assertions")
 
+        # Self-Test 8: Collect-All across multiple invalid .ps1 files without stopping at first failure
+        $multiPsRepo = Join-Path $selfTmp "multi_broken_ps_repo"
+        $multiWfDir = Join-Path $multiPsRepo ".github\workflows"
+        $multiScriptsDir = Join-Path $multiPsRepo "scripts"
+        New-Item -ItemType Directory -Path $multiWfDir, $multiScriptsDir -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $multiWfDir "ok.yml"), "name: Ok`non: [push]`njobs:`n  ok:`n    runs-on: windows-latest`n    steps:`n      - run: Write-Host 'ok'`n", [System.Text.UTF8Encoding]::new($false))
+        $badFnProbe = "Write-Group" + "Results()"
+        [System.IO.File]::WriteAllText((Join-Path $multiScriptsDir "broken_one.ps1"), ("param([string]`$Root)`n`$x = " + $badFnProbe + "`n"), [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $multiScriptsDir "broken_two.ps1"), "param([string]`$Root)`nthrow `"Error #`$dryIter: invalid`"`n", [System.Text.UTF8Encoding]::new($false))
+        $multiRes = Invoke-SamAttWorkflowPowerShellAstValidation -RepoRoot $multiPsRepo -ReturnResultObject
+        $failedFiles = @($multiRes.Failures | ForEach-Object { $_.WorkflowFile } | Select-Object -Unique)
+        if ($multiRes.Ok -or ($failedFiles -notcontains "scripts/broken_one.ps1") -or ($failedFiles -notcontains "scripts/broken_two.ps1")) {
+            throw "SELF_TEST_8_FAILED: Expected collect-all .ps1 AST scan to report BOTH scripts/broken_one.ps1 and scripts/broken_two.ps1, got: $($failedFiles -join ', ')"
+        }
+        [void]$results.Add("ST-08: Collect-all .ps1 AST scan reported all multiple invalid files without stopping early")
+
         $selfOk = $true
     } finally {
         if (Test-Path -LiteralPath $selfTmp) {
@@ -1265,16 +1400,18 @@ $astResult = Invoke-SamAttWorkflowPowerShellAstValidation -RepoRoot $resolvedRep
 
 if (-not $astResult.Ok) {
     $failurePayload = [PSCustomObject]@{
-        Ok                = $false
-        FailureCode       = $astResult.FailureCode
-        PSVersion         = [string]$PSVersionTable.PSVersion
-        CheckedFileCount  = $astResult.CheckedFileCount
-        CheckedBlockCount = $astResult.CheckedBlockCount
-        ParseErrorCount   = $astResult.ParseErrorCount
-        WorkflowFiles     = $astResult.WorkflowFiles
-        Failures          = $astResult.Failures
-        SelfTestsPassed   = $null
-        SelfTestSummary   = @()
+        Ok                 = $false
+        FailureCode        = $astResult.FailureCode
+        PSVersion          = [string]$PSVersionTable.PSVersion
+        CheckedFileCount   = $astResult.CheckedFileCount
+        CheckedScriptCount = $astResult.CheckedScriptCount
+        CheckedBlockCount  = $astResult.CheckedBlockCount
+        ParseErrorCount    = $astResult.ParseErrorCount
+        WorkflowFiles      = $astResult.WorkflowFiles
+        ScriptFiles        = $astResult.ScriptFiles
+        Failures           = $astResult.Failures
+        SelfTestsPassed    = $null
+        SelfTestSummary    = @()
     }
     $failureJson = $failurePayload | ConvertTo-Json -Depth 6 -Compress
     if (-not [string]::IsNullOrWhiteSpace($JsonDiagnosticsPath)) {
@@ -1298,16 +1435,18 @@ if ((Test-Path -LiteralPath variable:\LASTEXITCODE) -and ([int]$LASTEXITCODE -ne
 }
 
 $outputPayload = [PSCustomObject]@{
-    Ok                = $true
-    FailureCode       = ""
-    PSVersion         = [string]$PSVersionTable.PSVersion
-    CheckedFileCount  = $astResult.CheckedFileCount
-    CheckedBlockCount = $astResult.CheckedBlockCount
-    ParseErrorCount   = 0
-    WorkflowFiles     = $astResult.WorkflowFiles
-    Failures          = @()
-    SelfTestsPassed   = if ($RunSelfTests) { [bool]$selfTestResult.Ok } else { $null }
-    SelfTestSummary   = if ($RunSelfTests) { $selfTestResult.Checks } else { @() }
+    Ok                 = $true
+    FailureCode        = ""
+    PSVersion          = [string]$PSVersionTable.PSVersion
+    CheckedFileCount   = $astResult.CheckedFileCount
+    CheckedScriptCount = $astResult.CheckedScriptCount
+    CheckedBlockCount  = $astResult.CheckedBlockCount
+    ParseErrorCount    = 0
+    WorkflowFiles      = $astResult.WorkflowFiles
+    ScriptFiles        = $astResult.ScriptFiles
+    Failures           = @()
+    SelfTestsPassed    = if ($RunSelfTests) { [bool]$selfTestResult.Ok } else { $null }
+    SelfTestSummary    = if ($RunSelfTests) { $selfTestResult.Checks } else { @() }
 }
 $outputJson = $outputPayload | ConvertTo-Json -Depth 6 -Compress
 if (-not [string]::IsNullOrWhiteSpace($JsonDiagnosticsPath)) {
@@ -1317,7 +1456,7 @@ if (-not [string]::IsNullOrWhiteSpace($JsonDiagnosticsPath)) {
 if ($IncludeJsonOutput) {
     [Console]::Out.WriteLine($outputJson)
 } else {
-    Write-Host ("[PASS] Workflow PowerShell 5.1 AST Validation Gate: {0} block(s) across {1} workflow file(s) parsed cleanly (PS={2})." -f $astResult.CheckedBlockCount, $astResult.CheckedFileCount, $PSVersionTable.PSVersion) -ForegroundColor Green
+    Write-Host ("[PASS] Workflow & Scripts PowerShell 5.1 AST Validation Gate: {0} block(s)/script(s) ({1} workflow(s), {2} .ps1 script(s)) parsed cleanly (PS={3})." -f $astResult.CheckedBlockCount, $astResult.CheckedFileCount, $astResult.CheckedScriptCount, $PSVersionTable.PSVersion) -ForegroundColor Green
     if ($RunSelfTests) {
         foreach ($chk in $selfTestResult.Checks) {
             Write-Host "  [PASS] $chk" -ForegroundColor Green

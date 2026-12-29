@@ -4693,7 +4693,7 @@ function Test-SamAttScriptParamBlockAst {
     }
 
     if ($null -ne $parseErrors -and $parseErrors.Count -gt 0) {
-        $errMsg = ($parseErrors | ForEach-Object { $_.Message }) -join "; "
+        $errMsg = ($parseErrors | ForEach-Object { "[L{0}:C{1} {2}] {3}" -f $_.Extent.StartLineNumber, $_.Extent.StartColumnNumber, $_.ErrorId, $_.Message }) -join "; "
         throw "${FailureCode}: PowerShell parser errors in '${label}': $errMsg"
     }
     if ($null -eq $ast) {
@@ -4761,7 +4761,9 @@ function Test-SamAttPowerShellParameterContracts {
         "scripts\LifecycleLock.ps1",
         "scripts\Gate7nFixtureHelper.ps1"
     )
-    $requiredScripts = @(
+    $requiredScripts = New-Object System.Collections.Generic.List[string]
+    foreach ($reqItem in @(
+        "deployment\Deploy_Sam_Att.ps1",
         "scripts\Install.ps1",
         "scripts\Configure.ps1",
         "scripts\Manage.ps1",
@@ -4772,9 +4774,11 @@ function Test-SamAttPowerShellParameterContracts {
         "scripts\HealthCheck.ps1",
         "scripts\Uninstall.ps1",
         "scripts\RootResolver.ps1",
+        "scripts\Master_Migrate_SamAtt.ps1",
         "scripts\Generate_ScannerTimeCli_Manifest.ps1",
         "scripts\BootstrapRuntime.ps1",
         "scripts\ReleaseIdentity.ps1",
+        "scripts\LifecycleLock.ps1",
         "scripts\Gate7nFixtureHelper.ps1",
         "scripts\Stage_Build_Sam_Att.ps1",
         "scripts\UpdateWorker.ps1",
@@ -4784,7 +4788,11 @@ function Test-SamAttPowerShellParameterContracts {
         "scripts\Build_And_Verify_ScannerTimeCli_CI.ps1",
         "scripts\Test_Parallel_CollectAll_CI.ps1",
         "scripts\Test_Gate7n_Targeted_CI.ps1",
+        "scripts\Test_Live_Lifecycle_CI.ps1",
+        "scripts\Test_Sandbox_Contract_Precheck_CI.ps1",
+        "scripts\Test_Staging_Contract_And_Live_CI.ps1",
         "scripts\Test_Windows_Upgrade_CI.ps1",
+        "scripts\Test_Workflow_PowerShell_Ast.ps1",
         "scripts\Build_Verify_Release_CI.ps1",
         "scripts\migration\Install_Sam_Att.ps1",
         "scripts\migration\Deploy_Sam_Att.ps1",
@@ -4794,141 +4802,115 @@ function Test-SamAttPowerShellParameterContracts {
         "scripts\migration\Preflight_Sam_Att.ps1",
         "scripts\migration\Check_Sam_Att.ps1",
         "scripts\migration\HealthCheck_Sam_Att.ps1",
-        "scripts\migration\Reconcile_BackupMetadata_Sam_Att.ps1"
-    )
+        "scripts\migration\Reconcile_BackupMetadata_Sam_Att.ps1",
+        "tests\ci\Test_Reconcile_Recovery_CI.ps1"
+    )) {
+        [void]$requiredScripts.Add($reqItem)
+    }
 
+    # Include any additional .ps1 scripts anywhere in deployment/, scripts/, or tests/ci/ without stopping early
+    foreach ($extraRootRel in @("deployment", "scripts", "tests\ci")) {
+        $extraRoot = Join-Path $RepoRoot $extraRootRel
+        if (Test-Path -LiteralPath $extraRoot -PathType Container) {
+            foreach ($psItem in @(Get-ChildItem -LiteralPath $extraRoot -Filter "*.ps1" -File -Recurse -ErrorAction SilentlyContinue)) {
+                $relItem = $psItem.FullName.Substring($RepoRoot.Length).TrimStart('\', '/').Replace('/', '\')
+                if ($requiredScripts -notcontains $relItem) {
+                    [void]$requiredScripts.Add($relItem)
+                }
+            }
+        }
+    }
+
+    $contractErrors = New-Object System.Collections.Generic.List[string]
     $verifiedScripts = @()
     foreach ($relPath in $requiredScripts) {
         $fullPath = Join-Path $RepoRoot $relPath
         if (-not (Test-Path -LiteralPath $fullPath -PathType Leaf)) {
-            throw "POWERSHELL_CONTRACT_SCRIPT_MISSING: Required PowerShell script '$relPath' not found at '$fullPath'."
+            [void]$contractErrors.Add("POWERSHELL_CONTRACT_SCRIPT_MISSING: Required PowerShell script '$relPath' not found at '$fullPath'.")
+            continue
         }
         $requireTopParam = ($moduleOnlyScripts -notcontains $relPath)
-        [void](Test-SamAttScriptParamBlockAst -ScriptPath $fullPath -RequireParamBlock:$requireTopParam -RequireAscii -FailureCode "POWERSHELL_SYNTAX_ERROR")
+        try {
+            [void](Test-SamAttScriptParamBlockAst -ScriptPath $fullPath -RequireParamBlock:$requireTopParam -RequireAscii -FailureCode "POWERSHELL_SYNTAX_ERROR")
+        } catch {
+            [void]$contractErrors.Add($_.Exception.Message)
+            continue
+        }
 
         $rawContent = Get-Content -LiteralPath $fullPath -Raw -Encoding UTF8
         if ($rawContent -match '-LiteralPath\s+(?:"[^"\r\n]*\*[^"\r\n]*"|''[^''\r\n]*\*[^''\r\n]*''|[^\s"''\r\n]*\*[^\s"''\r\n]*)') {
-            throw "POWERSHELL_WILDCARD_LITERALPATH_FORBIDDEN: Script '$relPath' uses wildcard '*' in -LiteralPath argument."
+            [void]$contractErrors.Add("POWERSHELL_WILDCARD_LITERALPATH_FORBIDDEN: Script '$relPath' uses wildcard '*' in -LiteralPath argument.")
+            continue
         }
         $verifiedScripts += $relPath
     }
 
     # Verify Generate_ScannerTimeCli_Manifest.ps1 parameter contract via Get-Command
     $genManifestPath = Join-Path $RepoRoot "scripts\Generate_ScannerTimeCli_Manifest.ps1"
-    $genCmd = Get-Command -Name $genManifestPath -ErrorAction Stop
-    foreach ($reqParam in @(
-        "RepoRoot",
-        "CiBuildOutputDir",
-        "CanonicalArtifactDir",
-        "BuildProvenanceOutputPath",
-        "SourceCommitSha",
-        "BaseCommitSha",
-        "ArtifactRole",
-        "ReleaseVersion",
-        "HotfixId"
-    )) {
-        if (-not $genCmd.Parameters.ContainsKey($reqParam)) {
-            throw "POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Generate_ScannerTimeCli_Manifest.ps1 is missing required parameter '-$reqParam'."
+    if (Test-Path -LiteralPath $genManifestPath -PathType Leaf) {
+        try {
+            $genCmd = Get-Command -Name $genManifestPath -ErrorAction Stop
+            foreach ($reqParam in @(
+                "RepoRoot",
+                "CiBuildOutputDir",
+                "CanonicalArtifactDir",
+                "BuildProvenanceOutputPath",
+                "SourceCommitSha",
+                "BaseCommitSha",
+                "ArtifactRole",
+                "ReleaseVersion",
+                "HotfixId"
+            )) {
+                if (-not $genCmd.Parameters.ContainsKey($reqParam)) {
+                    [void]$contractErrors.Add("POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Generate_ScannerTimeCli_Manifest.ps1 is missing required parameter '-$reqParam'.")
+                }
+            }
+        } catch {
+            [void]$contractErrors.Add("POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Unable to inspect Generate_ScannerTimeCli_Manifest.ps1: $($_.Exception.Message)")
         }
     }
 
-    # Verify Initialize-SamAttScannerStateDirectory, Assert-SamAttCoHostedIsolation, Assert-SamAttMandatoryFunctionsLoaded, Assert-SamAttScannerOperationsQuiescent, and Test-SamAttScriptParamBlockAst parameter contracts
-    $coHostedCmd = Get-Command -Name "Assert-SamAttCoHostedIsolation" -CommandType Function -ErrorAction Stop
-    foreach ($reqParam in @("CandidatePath", "ServiceName", "HttpsPort", "FailureCode")) {
-        if (-not $coHostedCmd.Parameters.ContainsKey($reqParam)) {
-            throw "POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Assert-SamAttCoHostedIsolation is missing required parameter '-$reqParam'."
+    $functionContracts = @(
+        @{ Name = "Assert-SamAttCoHostedIsolation"; Params = @("CandidatePath", "ServiceName", "HttpsPort", "FailureCode") },
+        @{ Name = "Assert-SamAttMandatoryFunctionsLoaded"; Params = @("FunctionNames", "Context", "FailureCode") },
+        @{ Name = "Resolve-SamAttPrincipalSecurityIdentifier"; Params = @("AccountName", "CustomSidMap") },
+        @{ Name = "Test-SamAttDirectoryAccessRulesCompliant"; Params = @("DirectoryPath", "DirectorySecurity", "AccessRules", "ServiceSid", "RequiredServiceAccess", "RequireInheritanceToChildren", "CustomSidMap", "FailureCode") },
+        @{ Name = "Initialize-SamAttScannerStateDirectory"; Params = @("SamAttRoot", "ServiceName", "ServiceAccount", "DryRun", "SimulateAclVerificationFailure", "VerifyServiceIdentityProbe", "FailureCode", "LogFilePath") },
+        @{ Name = "Assert-SamAttStateDirectoryResultContract"; Params = @("Result", "ExpectedDryRun", "Context", "BootstrapPath", "FailureCode") },
+        @{ Name = "Assert-SamAttScannerOperationsQuiescent"; Params = @("SamAttRoot", "FailureCode", "LogFilePath") },
+        @{ Name = "Test-SamAttScriptParamBlockAst"; Params = @("ScriptPath", "ScriptText", "ExpectedParameters", "RequireParamBlock", "RequireAscii", "FailureCode") },
+        @{ Name = "Invoke-SamAttRobocopyMirror"; Params = @("SourceDir", "DestDir", "CopyScope", "Mirror", "ExcludeNodeModules", "IncludeApprovedConfigTemplates", "RequireApprovedConfigTemplates", "ExtraExcludeRootDirs", "ExcludeFilePatterns", "LogFilePath", "FailureCode") },
+        @{ Name = "Copy-SamAttApprovedConfigTemplates"; Params = @("SourceDir", "DestDir", "RequireAll", "LogFilePath", "FailureCode") },
+        @{ Name = "Assert-SamAttApprovedConfigTemplatesComplete"; Params = @("RootDir", "ForbidExtraConfigFiles", "FailureCode") },
+        @{ Name = "Invoke-SamAttForwardAncestryCheck"; Params = @("NodeExe", "VerifierRuntime", "ApprovedReleasesPath", "AppDir", "TargetCommit", "ApprovedReleaseId", "EnvFilePath", "ProofFilePath", "GitRepoDir", "NoGitHubCompare") },
+        @{ Name = "Assert-SamAttScannerTimeCliIntegrity"; Params = @("RootDir", "FailureCode", "ReleaseCapability", "ExpectedCommitSha", "RequireAuthoritativeRole") }
+    )
+    foreach ($fc in $functionContracts) {
+        $fnCmd = Get-Command -Name $fc.Name -CommandType Function -ErrorAction SilentlyContinue
+        if ($null -eq $fnCmd) {
+            [void]$contractErrors.Add("POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Function '$($fc.Name)' is missing.")
+            continue
+        }
+        foreach ($reqParam in @($fc.Params)) {
+            if (-not $fnCmd.Parameters.ContainsKey($reqParam)) {
+                [void]$contractErrors.Add("POWERSHELL_PARAMETER_CONTRACT_MISMATCH: $($fc.Name) is missing required parameter '-$reqParam'.")
+            }
         }
     }
 
-    $mandatoryCheckCmd = Get-Command -Name "Assert-SamAttMandatoryFunctionsLoaded" -CommandType Function -ErrorAction Stop
-    foreach ($reqParam in @("FunctionNames", "Context", "FailureCode")) {
-        if (-not $mandatoryCheckCmd.Parameters.ContainsKey($reqParam)) {
-            throw "POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Assert-SamAttMandatoryFunctionsLoaded is missing required parameter '-$reqParam'."
+    $dryRunAssertCmd = Get-Command -Name "Assert-SamAttLiveDryRunResult" -CommandType Function -ErrorAction SilentlyContinue
+    if ($null -eq $dryRunAssertCmd) {
+        [void]$contractErrors.Add("POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Function 'Assert-SamAttLiveDryRunResult' is missing.")
+    } else {
+        foreach ($reqParam in @("ProcessResult", "ExpectedCommitSha", "ExpectedPackageMode", "RequireReadOnlyVerified", "RequireAllPreconditionsVerified", "ExpectFailure", "ExpectedFailurePattern", "DiagnosticOutputPath", "Context", "FailureCode")) {
+            if (-not $dryRunAssertCmd.Parameters.ContainsKey($reqParam)) {
+                [void]$contractErrors.Add("POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Assert-SamAttLiveDryRunResult is missing required parameter '-$reqParam'.")
+            }
         }
     }
 
-    $sidCmd = Get-Command -Name "Resolve-SamAttPrincipalSecurityIdentifier" -CommandType Function -ErrorAction Stop
-    foreach ($reqParam in @("AccountName", "CustomSidMap")) {
-        if (-not $sidCmd.Parameters.ContainsKey($reqParam)) {
-            throw "POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Resolve-SamAttPrincipalSecurityIdentifier is missing required parameter '-$reqParam'."
-        }
-    }
-
-    $aclCmd = Get-Command -Name "Test-SamAttDirectoryAccessRulesCompliant" -CommandType Function -ErrorAction Stop
-    foreach ($reqParam in @("DirectoryPath", "DirectorySecurity", "AccessRules", "ServiceSid", "RequiredServiceAccess", "RequireInheritanceToChildren", "CustomSidMap", "FailureCode")) {
-        if (-not $aclCmd.Parameters.ContainsKey($reqParam)) {
-            throw "POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Test-SamAttDirectoryAccessRulesCompliant is missing required parameter '-$reqParam'."
-        }
-    }
-
-    $initCmd = Get-Command -Name "Initialize-SamAttScannerStateDirectory" -CommandType Function -ErrorAction Stop
-    foreach ($reqParam in @("SamAttRoot", "ServiceName", "ServiceAccount", "DryRun", "SimulateAclVerificationFailure", "VerifyServiceIdentityProbe", "FailureCode", "LogFilePath")) {
-        if (-not $initCmd.Parameters.ContainsKey($reqParam)) {
-            throw "POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Initialize-SamAttScannerStateDirectory is missing required parameter '-$reqParam'."
-        }
-    }
-
-    $contractCmd = Get-Command -Name "Assert-SamAttStateDirectoryResultContract" -CommandType Function -ErrorAction Stop
-    foreach ($reqParam in @("Result", "ExpectedDryRun", "Context", "BootstrapPath", "FailureCode")) {
-        if (-not $contractCmd.Parameters.ContainsKey($reqParam)) {
-            throw "POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Assert-SamAttStateDirectoryResultContract is missing required parameter '-$reqParam'."
-        }
-    }
-
-    $quiescentCmd = Get-Command -Name "Assert-SamAttScannerOperationsQuiescent" -CommandType Function -ErrorAction Stop
-    foreach ($reqParam in @("SamAttRoot", "FailureCode", "LogFilePath")) {
-        if (-not $quiescentCmd.Parameters.ContainsKey($reqParam)) {
-            throw "POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Assert-SamAttScannerOperationsQuiescent is missing required parameter '-$reqParam'."
-        }
-    }
-
-    $astCheckCmd = Get-Command -Name "Test-SamAttScriptParamBlockAst" -CommandType Function -ErrorAction Stop
-    foreach ($reqParam in @("ScriptPath", "ScriptText", "ExpectedParameters", "RequireParamBlock", "RequireAscii", "FailureCode")) {
-        if (-not $astCheckCmd.Parameters.ContainsKey($reqParam)) {
-            throw "POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Test-SamAttScriptParamBlockAst is missing required parameter '-$reqParam'."
-        }
-    }
-
-    $roboCmd = Get-Command -Name "Invoke-SamAttRobocopyMirror" -CommandType Function -ErrorAction Stop
-    foreach ($reqParam in @("SourceDir", "DestDir", "CopyScope", "Mirror", "ExcludeNodeModules", "IncludeApprovedConfigTemplates", "RequireApprovedConfigTemplates", "ExtraExcludeRootDirs", "ExcludeFilePatterns", "LogFilePath", "FailureCode")) {
-        if (-not $roboCmd.Parameters.ContainsKey($reqParam)) {
-            throw "POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Invoke-SamAttRobocopyMirror is missing required parameter '-$reqParam'."
-        }
-    }
-
-    $copyTplCmd = Get-Command -Name "Copy-SamAttApprovedConfigTemplates" -CommandType Function -ErrorAction Stop
-    foreach ($reqParam in @("SourceDir", "DestDir", "RequireAll", "LogFilePath", "FailureCode")) {
-        if (-not $copyTplCmd.Parameters.ContainsKey($reqParam)) {
-            throw "POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Copy-SamAttApprovedConfigTemplates is missing required parameter '-$reqParam'."
-        }
-    }
-
-    $assertTplCmd = Get-Command -Name "Assert-SamAttApprovedConfigTemplatesComplete" -CommandType Function -ErrorAction Stop
-    foreach ($reqParam in @("RootDir", "ForbidExtraConfigFiles", "FailureCode")) {
-        if (-not $assertTplCmd.Parameters.ContainsKey($reqParam)) {
-            throw "POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Assert-SamAttApprovedConfigTemplatesComplete is missing required parameter '-$reqParam'."
-        }
-    }
-
-    $fwdAncCmd = Get-Command -Name "Invoke-SamAttForwardAncestryCheck" -CommandType Function -ErrorAction Stop
-    foreach ($reqParam in @("NodeExe", "VerifierRuntime", "ApprovedReleasesPath", "AppDir", "TargetCommit", "ApprovedReleaseId", "EnvFilePath", "ProofFilePath", "GitRepoDir", "NoGitHubCompare")) {
-        if (-not $fwdAncCmd.Parameters.ContainsKey($reqParam)) {
-            throw "POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Invoke-SamAttForwardAncestryCheck is missing required parameter '-$reqParam'."
-        }
-    }
-
-    $dryRunAssertCmd = Get-Command -Name "Assert-SamAttLiveDryRunResult" -CommandType Function -ErrorAction Stop
-    foreach ($reqParam in @("ProcessResult", "ExpectedCommitSha", "ExpectedPackageMode", "RequireReadOnlyVerified", "RequireAllPreconditionsVerified", "ExpectFailure", "ExpectedFailurePattern", "DiagnosticOutputPath", "Context", "FailureCode")) {
-        if (-not $dryRunAssertCmd.Parameters.ContainsKey($reqParam)) {
-            throw "POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Assert-SamAttLiveDryRunResult is missing required parameter '-$reqParam'."
-        }
-    }
-
-    $scannerIntegrityCmd = Get-Command -Name "Assert-SamAttScannerTimeCliIntegrity" -CommandType Function -ErrorAction Stop
-    foreach ($reqParam in @("RootDir", "FailureCode", "ReleaseCapability", "ExpectedCommitSha", "RequireAuthoritativeRole")) {
-        if (-not $scannerIntegrityCmd.Parameters.ContainsKey($reqParam)) {
-            throw "POWERSHELL_PARAMETER_CONTRACT_MISMATCH: Assert-SamAttScannerTimeCliIntegrity is missing required parameter '-$reqParam'."
-        }
+    if ($contractErrors.Count -gt 0) {
+        throw ("POWERSHELL_PARAMETER_CONTRACT_FAILED ({0} error(s)):`n - {1}" -f $contractErrors.Count, ($contractErrors.ToArray() -join "`n - "))
     }
 
     return [PSCustomObject]@{

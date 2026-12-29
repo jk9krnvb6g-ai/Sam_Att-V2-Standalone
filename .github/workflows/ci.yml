@@ -101,6 +101,16 @@ jobs:
           }
           Write-Host "[PASS] Verified $($docFiles.Count) canonical docs/ files are UTF-8 (no BOM) with LF-only line endings." -ForegroundColor Green
 
+      - name: Verify PowerShell Parameter Contracts Across Pipeline Scripts (Module 01 / HF243-R01)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          . .\scripts\BootstrapRuntime.ps1
+          $contractRes = Test-SamAttPowerShellParameterContracts -RepoRoot $PWD.Path
+          if (-not $contractRes.Ok) {
+            throw "PowerShell Parameter Contract Verification failed."
+          }
+          Write-Host "[PASS] Verified PowerShell parameter contracts across $($contractRes.CheckedCount) scripts." -ForegroundColor Green
 
       - name: Early Gate — Windows PowerShell 5.1 Normalization, DryRun Contract, Dependency Fail-Closed & Negative Exit Isolation (HF24.3.10)
         shell: powershell
@@ -652,17 +662,6 @@ jobs:
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.404'
-
-      - name: Verify PowerShell Parameter Contracts Across Pipeline Scripts (Module 01 / HF243-R01)
-        shell: powershell
-        run: |
-          $ErrorActionPreference = "Stop"
-          . .\scripts\BootstrapRuntime.ps1
-          $contractRes = Test-SamAttPowerShellParameterContracts -RepoRoot $PWD.Path
-          if (-not $contractRes.Ok) {
-            throw "PowerShell Parameter Contract Verification failed."
-          }
-          Write-Host "[PASS] Verified PowerShell parameter contracts across $($contractRes.CheckedCount) scripts." -ForegroundColor Green
 
       - name: Build & Verify ScannerTimeCli (.NET 10 win-x86), Byte-Exact Manifest SHA-256, CI Build Correspondence, 32-bit x86 Exe Smoke Test & ScannerSyncCli.exe SHA-256 Unchanged
         shell: powershell

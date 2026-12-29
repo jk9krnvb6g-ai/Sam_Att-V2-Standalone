@@ -5288,12 +5288,54 @@ jobs:
       assert.ok(collectAllWfSrc.includes(marker), `.github/workflows/ci-v2-collect-all.yml missing required marker: ${marker}`);
     }
 
-    // 5. Test_Parallel_CollectAll_CI.ps1 7-bit ASCII, no BOM, and canonical catalog IDs
+    // 5. Test_Parallel_CollectAll_CI.ps1 7-bit ASCII, no BOM, zero Write-GroupResults() syntax bug, and canonical catalog IDs
     const psBuf = fs.readFileSync(parallelPsPath);
     assert.equal(psBuf[0] === 0xef && psBuf[1] === 0xbb && psBuf[2] === 0xbf, false, 'Test_Parallel_CollectAll_CI.ps1 must have no BOM');
     assert.equal(/[^\x00-\x7F]/.test(parallelPsSrc), false, 'Test_Parallel_CollectAll_CI.ps1 must be 7-bit ASCII');
+    assert.equal(parallelPsSrc.includes('Write-GroupResults()'), false, 'Test_Parallel_CollectAll_CI.ps1 must NOT contain invalid Write-GroupResults() call');
+    assert.ok(parallelPsSrc.includes('$BuildFailedUpstream'), 'Test_Parallel_CollectAll_CI.ps1 must support -BuildFailedUpstream blocking');
     for (const cid of ['PKG-01', 'STG-01', 'ISO-01', 'NEG-01', 'WIN-01', 'SQL-01', 'MDB-01', 'BKP-01', 'RBK-01', 'LCK-01', 'LEG-01']) {
       assert.ok(parallelPsSrc.includes(`"${cid}"`), `Test_Parallel_CollectAll_CI.ps1 missing canonical catalog ID ${cid}`);
     }
+
+    // 6. Comprehensive collect-all AST validation & early parameter contracts before npm ci / setup-dotnet across all workflows
+    const astGateSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts', 'Test_Workflow_PowerShell_Ast.ps1'), 'utf8');
+    const bootstrapPsSrc = fs.readFileSync(path.resolve(repoRoot, 'scripts', 'BootstrapRuntime.ps1'), 'utf8');
+    assert.ok(
+      astGateSrc.includes('$sortedPsEntries') && astGateSrc.includes('ST-08:'),
+      'Test_Workflow_PowerShell_Ast.ps1 must validate all repo .ps1 files in collect-all mode and include ST-08 self-test'
+    );
+    assert.ok(
+      bootstrapPsSrc.includes('$contractErrors = New-Object System.Collections.Generic.List[string]') &&
+        bootstrapPsSrc.includes('POWERSHELL_PARAMETER_CONTRACT_FAILED'),
+      'BootstrapRuntime.ps1 Test-SamAttPowerShellParameterContracts must collect all errors before throwing'
+    );
+    for (const [wfName, wfSrc] of [
+      ['ci.yml', freshCiYaml],
+      ['targeted-live-acceptance.yml', targetedWfSrc],
+      ['ci-v2-collect-all.yml', collectAllWfSrc],
+    ] as const) {
+      const paramContractIdx = wfSrc.indexOf('Test-SamAttPowerShellParameterContracts');
+      const nodeSetupIdx = wfSrc.indexOf('Set up Production Node.js');
+      const npmCiIdx = wfSrc.indexOf('run: npm ci');
+      const dotnetIdx = wfSrc.indexOf('actions/setup-dotnet@v4');
+      assert.ok(
+        paramContractIdx > 0 && paramContractIdx < nodeSetupIdx && paramContractIdx < npmCiIdx && paramContractIdx < dotnetIdx,
+        `${wfName} must execute Test-SamAttPowerShellParameterContracts BEFORE Node setup, npm ci, and .NET SDK setup`
+      );
+    }
+
+    // 7. ci-v2-collect-all.yml must never hardcode durationMs=1000 or infer build success purely from ZIP existence
+    assert.equal(collectAllWfSrc.includes('durationMs = 1000'), false, 'ci-v2-collect-all.yml must measure real Stopwatch durationMs');
+    assert.equal(collectAllWfSrc.includes('[System.Text.UTF8Encoding]::new($false)'), false, 'ci-v2-collect-all.yml must use New-Object System.Text.UTF8Encoding($false) for PS 5.1 safety');
+    assert.ok(
+      collectAllWfSrc.includes('candidate_build_ok') &&
+        collectAllWfSrc.includes('BUILD-LINT-01') &&
+        collectAllWfSrc.includes('BUILD-PKG-01') &&
+        collectAllWfSrc.includes('if: ${{ !cancelled() }}') &&
+        stagingContractCiSrc.includes('SC-NEG-MATRIX-ITER') &&
+        stagingContractCiSrc.includes('TLS-FIXTURE-REG'),
+      'ci-v2-collect-all.yml and Test_Staging_Contract_And_Live_CI.ps1 must track explicit build/test results and real timings in collect-all mode'
+    );
   });
 });

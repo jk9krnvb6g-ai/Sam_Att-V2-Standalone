@@ -46,24 +46,84 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Early Workflow PowerShell AST Validation Gate
+      - name: Early Workflow & Scripts PowerShell AST Validation Gate
+        continue-on-error: true
         shell: powershell
+        env:
+          SAM_ATT_GHA_RUNNER_TEMP: ${{ runner.temp }}
+          SAM_ATT_COMMIT_SHA: ${{ github.sha }}
         run: |
           $ErrorActionPreference = "Stop"
-          & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $PWD "scripts\Test_Workflow_PowerShell_Ast.ps1") -RepoRoot $PWD.Path
-          if ($LASTEXITCODE -ne 0) {
-            throw "WORKFLOW_POWERSHELL_AST_GATE_FAILED: exit $LASTEXITCODE"
+          $outDir = Join-Path $env:SAM_ATT_GHA_RUNNER_TEMP "results_preflight"
+          New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
+          $statusVal = "PASS"
+          $errCode = $null
+          $errMsg = $null
+          try {
+            & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $PWD "scripts\Test_Workflow_PowerShell_Ast.ps1") -RepoRoot $PWD.Path
+            if ($LASTEXITCODE -ne 0) {
+              throw "WORKFLOW_POWERSHELL_AST_GATE_FAILED: exit $LASTEXITCODE"
+            }
+          } catch {
+            $statusVal = "FAIL"
+            $errCode = "WORKFLOW_POWERSHELL_AST_GATE_FAILED"
+            $errMsg = $_.Exception.Message
+          } finally {
+            $sw.Stop()
           }
+          $rec = ConvertTo-Json -InputObject @([PSCustomObject]@{
+            testId = "AST-PS-01"; testName = "All Workflow & Repo .ps1 PowerShell 5.1 AST Gate"; testGroup = "powershell-compatibility";
+            status = $statusVal; mandatory = $true; durationMs = [int]$sw.ElapsedMilliseconds;
+            commitSha = $env:SAM_ATT_COMMIT_SHA; artifactSha256 = "pending-build-once"; dependencyIds = @();
+            errorCode = $errCode; errorMessage = $errMsg; expectedResult = "PASS"; actualResult = $statusVal;
+            diagnosticLogPath = $null; sourceLocation = "scripts/Test_Workflow_PowerShell_Ast.ps1";
+            reproductionCommand = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/Test_Workflow_PowerShell_Ast.ps1 -RepoRoot ."
+          }) -Depth 5
+          if (-not $rec.TrimStart().StartsWith("[")) { $rec = "[" + $rec + "]" }
+          [System.IO.File]::WriteAllText((Join-Path $outDir "ast-gate.results.json"), ($rec + "`n"), $utf8NoBom)
+          if ($statusVal -ne "PASS") { throw $errMsg }
 
-      - name: Verify PowerShell Parameter Contracts
+      - name: Verify PowerShell Parameter Contracts (All Pipeline Scripts)
+        continue-on-error: true
         shell: powershell
+        env:
+          SAM_ATT_GHA_RUNNER_TEMP: ${{ runner.temp }}
+          SAM_ATT_COMMIT_SHA: ${{ github.sha }}
         run: |
           $ErrorActionPreference = "Stop"
-          . .\scripts\BootstrapRuntime.ps1
-          $res = Test-SamAttPowerShellParameterContracts -RepoRoot $PWD.Path
-          if (-not $res.Ok) {
-            throw "POWERSHELL_PARAMETER_CONTRACTS_FAILED: Ok=false"
+          $outDir = Join-Path $env:SAM_ATT_GHA_RUNNER_TEMP "results_preflight"
+          New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
+          $statusVal = "PASS"
+          $errCode = $null
+          $errMsg = $null
+          try {
+            . .\scripts\BootstrapRuntime.ps1
+            $res = Test-SamAttPowerShellParameterContracts -RepoRoot $PWD.Path
+            if (-not $res.Ok) {
+              throw "POWERSHELL_PARAMETER_CONTRACTS_FAILED: Ok=false"
+            }
+          } catch {
+            $statusVal = "FAIL"
+            $errCode = "POWERSHELL_PARAMETER_CONTRACTS_FAILED"
+            $errMsg = $_.Exception.Message
+          } finally {
+            $sw.Stop()
           }
+          $rec = ConvertTo-Json -InputObject @([PSCustomObject]@{
+            testId = "CONTRACT-PS-01"; testName = "PowerShell Parameter & AST Collect-All Contracts"; testGroup = "powershell-compatibility";
+            status = $statusVal; mandatory = $true; durationMs = [int]$sw.ElapsedMilliseconds;
+            commitSha = $env:SAM_ATT_COMMIT_SHA; artifactSha256 = "pending-build-once"; dependencyIds = @();
+            errorCode = $errCode; errorMessage = $errMsg; expectedResult = "PASS"; actualResult = $statusVal;
+            diagnosticLogPath = $null; sourceLocation = "scripts/BootstrapRuntime.ps1";
+            reproductionCommand = "powershell -NoProfile -Command "". .\scripts\BootstrapRuntime.ps1; Test-SamAttPowerShellParameterContracts -RepoRoot ."""
+          }) -Depth 5
+          if (-not $rec.TrimStart().StartsWith("[")) { $rec = "[" + $rec + "]" }
+          [System.IO.File]::WriteAllText((Join-Path $outDir "param-contracts.results.json"), ($rec + "`n"), $utf8NoBom)
+          if ($statusVal -ne "PASS") { throw $errMsg }
 
       - name: Set up Production Node.js v26.13.1
         uses: actions/setup-node@v4
@@ -76,6 +136,7 @@ jobs:
 
       - name: Execute Fast Feedback Suite (Scanner Parity, Ancestry Case G & CI V2.0 Engine)
         id: fast_suite
+        continue-on-error: true
         shell: powershell
         env:
           SAM_ATT_GHA_RUNNER_TEMP: ${{ runner.temp }}
@@ -84,6 +145,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           $outDir = Join-Path $env:SAM_ATT_GHA_RUNNER_TEMP "results_preflight"
           New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
           $sw = [System.Diagnostics.Stopwatch]::StartNew()
           npm run test:fast
           $code = $LASTEXITCODE
@@ -91,26 +153,16 @@ jobs:
           $statusVal = if ($code -eq 0) { "PASS" } else { "FAIL" }
           $errCode = if ($code -eq 0) { $null } else { "FAST_FEEDBACK_SUITE_FAILED" }
           $errMsg = if ($code -eq 0) { $null } else { "npm run test:fast exited with $code" }
-          $rec = @([PSCustomObject]@{
-            testId = "FAST-01"
-            testName = "Phase 02B Fast Feedback Suite"
-            testGroup = "git-ancestry-provenance"
-            status = $statusVal
-            mandatory = $true
-            durationMs = [int]$sw.ElapsedMilliseconds
-            commitSha = $env:SAM_ATT_COMMIT_SHA
-            artifactSha256 = "pending-build-once"
-            dependencyIds = @()
-            errorCode = $errCode
-            errorMessage = $errMsg
-            expectedResult = "PASS"
-            actualResult = $statusVal
-            diagnosticLogPath = $null
-            sourceLocation = "tests/ci/phase02b-fast-acceptance.test.ts"
+          $rec = ConvertTo-Json -InputObject @([PSCustomObject]@{
+            testId = "FAST-01"; testName = "Phase 02B Fast Feedback Suite"; testGroup = "git-ancestry-provenance";
+            status = $statusVal; mandatory = $true; durationMs = [int]$sw.ElapsedMilliseconds;
+            commitSha = $env:SAM_ATT_COMMIT_SHA; artifactSha256 = "pending-build-once"; dependencyIds = @();
+            errorCode = $errCode; errorMessage = $errMsg; expectedResult = "PASS"; actualResult = $statusVal;
+            diagnosticLogPath = $null; sourceLocation = "tests/ci/phase02b-fast-acceptance.test.ts";
             reproductionCommand = "npm run test:fast"
-          }) | ConvertTo-Json -Depth 5
+          }) -Depth 5
           if (-not $rec.TrimStart().StartsWith("[")) { $rec = "[" + $rec + "]" }
-          [System.IO.File]::WriteAllText((Join-Path $outDir "preflight.results.json"), ($rec + "`n"), [System.Text.UTF8Encoding]::new($false))
+          [System.IO.File]::WriteAllText((Join-Path $outDir "fast-feedback.results.json"), ($rec + "`n"), $utf8NoBom)
           if ($code -ne 0) {
             throw "FAST_FEEDBACK_SUITE_FAILED: exit $code"
           }
@@ -124,14 +176,36 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      - name: Finalize Phase 1 Preflight Collect-All Outcome
+        if: always()
+        shell: powershell
+        env:
+          SAM_ATT_GHA_RUNNER_TEMP: ${{ runner.temp }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $outDir = Join-Path $env:SAM_ATT_GHA_RUNNER_TEMP "results_preflight"
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          $failedIds = New-Object System.Collections.Generic.List[string]
+          foreach ($rf in @(Get-ChildItem -LiteralPath $outDir -Filter "*.results.json" -ErrorAction SilentlyContinue)) {
+            $arr = [System.IO.File]::ReadAllText($rf.FullName, $utf8NoBom) | ConvertFrom-Json
+            foreach ($item in @($arr)) {
+              if ($item.status -ne "PASS") { [void]$failedIds.Add(("{0}={1}" -f $item.testId, $item.status)) }
+            }
+          }
+          if ($failedIds.Count -gt 0) {
+            throw ("PHASE1_PREFLIGHT_COLLECTED_FAILURES: " + ($failedIds -join ", "))
+          }
+
   build-once-candidate:
     name: Phase 2 - Build Once Authoritative Candidate Artifact
     needs: preflight-and-fast-feedback
+    if: ${{ !cancelled() }}
     runs-on: windows-latest
     outputs:
       commit_sha: ${{ steps.candidate_meta.outputs.commit_sha }}
       artifact_sha256: ${{ steps.candidate_meta.outputs.artifact_sha256 }}
       build_config_hash: ${{ steps.candidate_meta.outputs.build_config_hash }}
+      candidate_build_ok: ${{ steps.candidate_meta.outputs.candidate_build_ok }}
     steps:
       - name: Checkout Repository (Full History)
         uses: actions/checkout@v4
@@ -150,38 +224,193 @@ jobs:
           dotnet-version: '10.0.404'
 
       - name: Build & Verify Authoritative ScannerTimeCli (.NET 10 win-x86)
+        continue-on-error: true
         shell: powershell
         env:
+          SAM_ATT_GHA_RUNNER_TEMP: ${{ runner.temp }}
           SAM_ATT_COMMIT_SHA: ${{ github.sha }}
         run: |
           $ErrorActionPreference = "Stop"
-          & .\scripts\Build_And_Verify_ScannerTimeCli_CI.ps1 -WorkspaceRoot $PWD.Path -CommitSha $env:SAM_ATT_COMMIT_SHA -ArtifactRole "CI_AUTHORITATIVE_RELEASE_ARTIFACT" -EnsureX86Runtime -SkipGitCleanCheck
-          if ($LASTEXITCODE -ne 0) {
-            throw "SCANNER_BUILD_AND_VERIFY_FAILED: exit $LASTEXITCODE"
+          $resDir = Join-Path $env:SAM_ATT_GHA_RUNNER_TEMP "results_build_once"
+          New-Item -ItemType Directory -Path $resDir -Force | Out-Null
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
+          $st = "PASS"; $errC = $null; $errM = $null
+          try {
+            & .\scripts\Build_And_Verify_ScannerTimeCli_CI.ps1 -WorkspaceRoot $PWD.Path -CommitSha $env:SAM_ATT_COMMIT_SHA -ArtifactRole "CI_AUTHORITATIVE_RELEASE_ARTIFACT" -EnsureX86Runtime -SkipGitCleanCheck
+            if ($LASTEXITCODE -ne 0) { throw "SCANNER_BUILD_AND_VERIFY_FAILED: exit $LASTEXITCODE" }
+          } catch {
+            $st = "FAIL"; $errC = "SCANNER_BUILD_AND_VERIFY_FAILED"; $errM = $_.Exception.Message
+          } finally {
+            $sw.Stop()
           }
+          $json = ConvertTo-Json -InputObject @([PSCustomObject]@{
+            testId = "SCN-BUILD-01"; testName = "Authoritative ScannerTimeCli (.NET 10 win-x86) Build"; testGroup = "scanner-integrity";
+            status = $st; mandatory = $true; durationMs = [int]$sw.ElapsedMilliseconds;
+            commitSha = $env:SAM_ATT_COMMIT_SHA; artifactSha256 = "pending-build-once"; dependencyIds = @();
+            errorCode = $errC; errorMessage = $errM; expectedResult = "PASS"; actualResult = $st;
+            diagnosticLogPath = $null; sourceLocation = "scripts/Build_And_Verify_ScannerTimeCli_CI.ps1";
+            reproductionCommand = "powershell -File scripts/Build_And_Verify_ScannerTimeCli_CI.ps1 -WorkspaceRoot . -EnsureX86Runtime"
+          }) -Depth 5
+          if (-not $json.TrimStart().StartsWith("[")) { $json = "[" + $json + "]" }
+          [System.IO.File]::WriteAllText((Join-Path $resDir "scn-build.results.json"), ($json + "`n"), $utf8NoBom)
+          if ($st -ne "PASS") { throw $errM }
 
       - name: Install Dependencies Cleanly (npm ci)
         run: npm ci
 
-      - name: Run TypeScript Typecheck, Lint & Production Build
+      - name: Run TypeScript Typecheck (BUILD-01)
+        continue-on-error: true
+        shell: powershell
+        env:
+          SAM_ATT_GHA_RUNNER_TEMP: ${{ runner.temp }}
+          SAM_ATT_COMMIT_SHA: ${{ github.sha }}
         run: |
+          $ErrorActionPreference = "Stop"
+          $resDir = Join-Path $env:SAM_ATT_GHA_RUNNER_TEMP "results_build_once"
+          New-Item -ItemType Directory -Path $resDir -Force | Out-Null
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
           npm run typecheck
-          npm run lint
-          npm run build
+          $rc = $LASTEXITCODE
+          $sw.Stop()
+          $st = if ($rc -eq 0) { "PASS" } else { "FAIL" }
+          $errC = if ($rc -eq 0) { $null } else { "TYPECHECK_FAILED" }
+          $errM = if ($rc -eq 0) { $null } else { "npm run typecheck exited with $rc" }
+          $json = ConvertTo-Json -InputObject @([PSCustomObject]@{
+            testId = "BUILD-01"; testName = "TypeScript Typecheck (tsc --noEmit)"; testGroup = "ts-lint-frontend-build";
+            status = $st; mandatory = $true; durationMs = [int]$sw.ElapsedMilliseconds;
+            commitSha = $env:SAM_ATT_COMMIT_SHA; artifactSha256 = "pending-build-once"; dependencyIds = @();
+            errorCode = $errC; errorMessage = $errM; expectedResult = "PASS"; actualResult = $st;
+            diagnosticLogPath = $null; sourceLocation = "tsconfig.json"; reproductionCommand = "npm run typecheck"
+          }) -Depth 5
+          if (-not $json.TrimStart().StartsWith("[")) { $json = "[" + $json + "]" }
+          [System.IO.File]::WriteAllText((Join-Path $resDir "build-01.results.json"), ($json + "`n"), $utf8NoBom)
+          if ($rc -ne 0) { throw $errM }
 
-      - name: Package Authoritative SAM-DEV V1.4 Self-Contained Candidate
+      - name: Run Repository Lint (BUILD-LINT-01)
+        continue-on-error: true
+        shell: powershell
+        env:
+          SAM_ATT_GHA_RUNNER_TEMP: ${{ runner.temp }}
+          SAM_ATT_COMMIT_SHA: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $resDir = Join-Path $env:SAM_ATT_GHA_RUNNER_TEMP "results_build_once"
+          New-Item -ItemType Directory -Path $resDir -Force | Out-Null
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
+          npm run lint
+          $rc = $LASTEXITCODE
+          $sw.Stop()
+          $st = if ($rc -eq 0) { "PASS" } else { "FAIL" }
+          $errC = if ($rc -eq 0) { $null } else { "LINT_FAILED" }
+          $errM = if ($rc -eq 0) { $null } else { "npm run lint exited with $rc" }
+          $json = ConvertTo-Json -InputObject @([PSCustomObject]@{
+            testId = "BUILD-LINT-01"; testName = "Repository Lint Check"; testGroup = "ts-lint-frontend-build";
+            status = $st; mandatory = $true; durationMs = [int]$sw.ElapsedMilliseconds;
+            commitSha = $env:SAM_ATT_COMMIT_SHA; artifactSha256 = "pending-build-once"; dependencyIds = @();
+            errorCode = $errC; errorMessage = $errM; expectedResult = "PASS"; actualResult = $st;
+            diagnosticLogPath = $null; sourceLocation = "package.json"; reproductionCommand = "npm run lint"
+          }) -Depth 5
+          if (-not $json.TrimStart().StartsWith("[")) { $json = "[" + $json + "]" }
+          [System.IO.File]::WriteAllText((Join-Path $resDir "build-lint-01.results.json"), ($json + "`n"), $utf8NoBom)
+          if ($rc -ne 0) { throw $errM }
+
+      - name: Run Production Frontend Build (BUILD-02)
+        continue-on-error: true
+        shell: powershell
+        env:
+          SAM_ATT_GHA_RUNNER_TEMP: ${{ runner.temp }}
+          SAM_ATT_COMMIT_SHA: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $resDir = Join-Path $env:SAM_ATT_GHA_RUNNER_TEMP "results_build_once"
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          $b01Path = Join-Path $resDir "build-01.results.json"
+          $b01Ok = (Test-Path -LiteralPath $b01Path -PathType Leaf) -and ((@(([System.IO.File]::ReadAllText($b01Path, $utf8NoBom) | ConvertFrom-Json))[0]).status -eq "PASS")
+          if (-not $b01Ok) {
+            $blk = ConvertTo-Json -InputObject @([PSCustomObject]@{
+              testId = "BUILD-02"; testName = "Authoritative Production Frontend Build (vite build)"; testGroup = "ts-lint-frontend-build";
+              status = "BLOCKED"; mandatory = $true; durationMs = 0; commitSha = $env:SAM_ATT_COMMIT_SHA; artifactSha256 = "UPSTREAM_BUILD_FAILED";
+              dependencyIds = @("BUILD-01"); errorCode = "PREREQUISITE_FAILED"; errorMessage = "Blocked because BUILD-01 did not pass.";
+              expectedResult = "PASS"; actualResult = "BLOCKED by BUILD-01"; diagnosticLogPath = $null;
+              sourceLocation = "vite.config.ts"; reproductionCommand = "npm run build"
+            }) -Depth 5
+            if (-not $blk.TrimStart().StartsWith("[")) { $blk = "[" + $blk + "]" }
+            [System.IO.File]::WriteAllText((Join-Path $resDir "build-02.results.json"), ($blk + "`n"), $utf8NoBom)
+            throw "BUILD_02_BLOCKED_BY_BUILD_01"
+          }
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
+          npm run build
+          $rc = $LASTEXITCODE
+          $sw.Stop()
+          $st = if ($rc -eq 0) { "PASS" } else { "FAIL" }
+          $errC = if ($rc -eq 0) { $null } else { "FRONTEND_BUILD_FAILED" }
+          $errM = if ($rc -eq 0) { $null } else { "npm run build exited with $rc" }
+          $json = ConvertTo-Json -InputObject @([PSCustomObject]@{
+            testId = "BUILD-02"; testName = "Authoritative Production Frontend Build (vite build)"; testGroup = "ts-lint-frontend-build";
+            status = $st; mandatory = $true; durationMs = [int]$sw.ElapsedMilliseconds;
+            commitSha = $env:SAM_ATT_COMMIT_SHA; artifactSha256 = "pending-build-once"; dependencyIds = @("BUILD-01");
+            errorCode = $errC; errorMessage = $errM; expectedResult = "PASS"; actualResult = $st;
+            diagnosticLogPath = $null; sourceLocation = "vite.config.ts"; reproductionCommand = "npm run build"
+          }) -Depth 5
+          if (-not $json.TrimStart().StartsWith("[")) { $json = "[" + $json + "]" }
+          [System.IO.File]::WriteAllText((Join-Path $resDir "build-02.results.json"), ($json + "`n"), $utf8NoBom)
+          if ($rc -ne 0) { throw $errM }
+
+      - name: Package Authoritative SAM-DEV V1.4 Self-Contained Candidate (BUILD-PKG-01)
+        continue-on-error: true
         shell: powershell
         env:
           SAM_ATT_GHA_RUNNER_TEMP: ${{ runner.temp }}
           SAM_ATT_GHA_COMMIT_SHA: ${{ github.sha }}
         run: |
           $ErrorActionPreference = "Stop"
-          & .\scripts\Build_SamDev_V14_Package_CI.ps1 -WorkspaceRoot $PWD.Path -RunnerTempDir $env:SAM_ATT_GHA_RUNNER_TEMP -CommitSha $env:SAM_ATT_GHA_COMMIT_SHA
-          if ($LASTEXITCODE -ne 0) {
-            throw "BUILD_SAMDEV_V14_CANDIDATE_FAILED: exit $LASTEXITCODE"
+          $resDir = Join-Path $env:SAM_ATT_GHA_RUNNER_TEMP "results_build_once"
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          $scnPath = Join-Path $resDir "scn-build.results.json"
+          $b02Path = Join-Path $resDir "build-02.results.json"
+          $lintPath = Join-Path $resDir "build-lint-01.results.json"
+          $scnOk = (Test-Path -LiteralPath $scnPath -PathType Leaf) -and ((@(([System.IO.File]::ReadAllText($scnPath, $utf8NoBom) | ConvertFrom-Json))[0]).status -eq "PASS")
+          $b02Ok = (Test-Path -LiteralPath $b02Path -PathType Leaf) -and ((@(([System.IO.File]::ReadAllText($b02Path, $utf8NoBom) | ConvertFrom-Json))[0]).status -eq "PASS")
+          $lintOk = (Test-Path -LiteralPath $lintPath -PathType Leaf) -and ((@(([System.IO.File]::ReadAllText($lintPath, $utf8NoBom) | ConvertFrom-Json))[0]).status -eq "PASS")
+          if (-not ($scnOk -and $b02Ok -and $lintOk)) {
+            $blk = ConvertTo-Json -InputObject @([PSCustomObject]@{
+              testId = "BUILD-PKG-01"; testName = "SAM-DEV V1.4 Self-Contained Candidate Packaging"; testGroup = "ts-lint-frontend-build";
+              status = "BLOCKED"; mandatory = $true; durationMs = 0; commitSha = $env:SAM_ATT_GHA_COMMIT_SHA; artifactSha256 = "UPSTREAM_BUILD_FAILED";
+              dependencyIds = @("SCN-BUILD-01", "BUILD-02", "BUILD-LINT-01"); errorCode = "PREREQUISITE_FAILED";
+              errorMessage = "Blocked because ScannerTimeCli build, lint, or vite build failed."; expectedResult = "PASS";
+              actualResult = "BLOCKED by build prerequisite"; diagnosticLogPath = $null;
+              sourceLocation = "scripts/Build_SamDev_V14_Package_CI.ps1"; reproductionCommand = "powershell -File scripts/Build_SamDev_V14_Package_CI.ps1"
+            }) -Depth 5
+            if (-not $blk.TrimStart().StartsWith("[")) { $blk = "[" + $blk + "]" }
+            [System.IO.File]::WriteAllText((Join-Path $resDir "build-pkg-01.results.json"), ($blk + "`n"), $utf8NoBom)
+            throw "BUILD_PKG_01_BLOCKED_BY_UPSTREAM_BUILD"
           }
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
+          $st = "PASS"; $errC = $null; $errM = $null
+          try {
+            & .\scripts\Build_SamDev_V14_Package_CI.ps1 -WorkspaceRoot $PWD.Path -RunnerTempDir $env:SAM_ATT_GHA_RUNNER_TEMP -CommitSha $env:SAM_ATT_GHA_COMMIT_SHA
+            if ($LASTEXITCODE -ne 0) { throw "BUILD_SAMDEV_V14_CANDIDATE_FAILED: exit $LASTEXITCODE" }
+          } catch {
+            $st = "FAIL"; $errC = "BUILD_SAMDEV_V14_CANDIDATE_FAILED"; $errM = $_.Exception.Message
+          } finally {
+            $sw.Stop()
+          }
+          $json = ConvertTo-Json -InputObject @([PSCustomObject]@{
+            testId = "BUILD-PKG-01"; testName = "SAM-DEV V1.4 Self-Contained Candidate Packaging"; testGroup = "ts-lint-frontend-build";
+            status = $st; mandatory = $true; durationMs = [int]$sw.ElapsedMilliseconds;
+            commitSha = $env:SAM_ATT_COMMIT_SHA; artifactSha256 = "pending-build-once"; dependencyIds = @("SCN-BUILD-01", "BUILD-02", "BUILD-LINT-01");
+            errorCode = $errC; errorMessage = $errM; expectedResult = "PASS"; actualResult = $st;
+            diagnosticLogPath = $null; sourceLocation = "scripts/Build_SamDev_V14_Package_CI.ps1";
+            reproductionCommand = "powershell -File scripts/Build_SamDev_V14_Package_CI.ps1"
+          }) -Depth 5
+          if (-not $json.TrimStart().StartsWith("[")) { $json = "[" + $json + "]" }
+          [System.IO.File]::WriteAllText((Join-Path $resDir "build-pkg-01.results.json"), ($json + "`n"), $utf8NoBom)
+          if ($st -ne "PASS") { throw $errM }
 
-      - name: Record Candidate Identity & Emit Build Results
+      - name: Record Candidate Identity & Finalize Build Status
         id: candidate_meta
         if: always()
         shell: powershell
@@ -191,47 +420,52 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $zipPath = Join-Path $env:SAM_ATT_GHA_RUNNER_TEMP "sam_att_ci_release_bundle\sam-att-v2-standalone-samdev-v1.4-windows-selfcontained.zip"
+          $resDir = Join-Path $env:SAM_ATT_GHA_RUNNER_TEMP "results_build_once"
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
           $pkgJsonSha = (Get-FileHash -LiteralPath (Join-Path $PWD "package.json") -Algorithm SHA256).Hash.ToLowerInvariant()
-          $artSha = "MISSING"
-          $buildOk = $false
-          if (Test-Path -LiteralPath $zipPath -PathType Leaf) {
-            $artSha = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
-            $buildOk = $true
+
+          $requiredBuildFiles = @("scn-build.results.json", "build-01.results.json", "build-lint-01.results.json", "build-02.results.json", "build-pkg-01.results.json")
+          $allBuildStepsPassed = $true
+          $nonPassBuildSteps = New-Object System.Collections.Generic.List[string]
+          foreach ($bf in $requiredBuildFiles) {
+            $bfPath = Join-Path $resDir $bf
+            if (-not (Test-Path -LiteralPath $bfPath -PathType Leaf)) {
+              $allBuildStepsPassed = $false
+              [void]$nonPassBuildSteps.Add("${bf}=MISSING")
+              continue
+            }
+            $arr = [System.IO.File]::ReadAllText($bfPath, $utf8NoBom) | ConvertFrom-Json
+            foreach ($rec in @($arr)) {
+              if ($rec.status -ne "PASS") {
+                $allBuildStepsPassed = $false
+                [void]$nonPassBuildSteps.Add(("{0}={1}" -f $rec.testId, $rec.status))
+              }
+            }
+          }
+
+          $zipExists = (Test-Path -LiteralPath $zipPath -PathType Leaf)
+          $candidateBuildOk = ($allBuildStepsPassed -and $zipExists)
+          $artSha = if ($candidateBuildOk) {
+            (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          } else {
+            "UPSTREAM_BUILD_FAILED"
           }
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value ("commit_sha=" + $env:SAM_ATT_COMMIT_SHA)
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value ("artifact_sha256=" + $artSha)
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value ("build_config_hash=" + $pkgJsonSha)
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value ("candidate_build_ok=" + $(if ($candidateBuildOk) { "true" } else { "false" }))
 
-          $resDir = Join-Path $env:SAM_ATT_GHA_RUNNER_TEMP "results_build_once"
-          New-Item -ItemType Directory -Path $resDir -Force | Out-Null
-          $st = if ($buildOk) { "PASS" } else { "FAIL" }
-          $errC = if ($buildOk) { $null } else { "CANDIDATE_BUILD_FAILED" }
-          $recs = @(
-            [PSCustomObject]@{
-              testId = "BUILD-01"; testName = "TypeScript Typecheck & Lint"; testGroup = "ts-lint-frontend-build";
-              status = $st; mandatory = $true; durationMs = 1000; commitSha = $env:SAM_ATT_COMMIT_SHA; artifactSha256 = $artSha;
-              dependencyIds = @(); errorCode = $errC; errorMessage = $errC; expectedResult = "PASS"; actualResult = $st;
-              diagnosticLogPath = $null; sourceLocation = "tsconfig.json"; reproductionCommand = "npm run typecheck"
-            },
-            [PSCustomObject]@{
-              testId = "BUILD-02"; testName = "Frontend Production Build & Candidate Package"; testGroup = "ts-lint-frontend-build";
-              status = $st; mandatory = $true; durationMs = 1000; commitSha = $env:SAM_ATT_COMMIT_SHA; artifactSha256 = $artSha;
-              dependencyIds = @("BUILD-01"); errorCode = $errC; errorMessage = $errC; expectedResult = "PASS"; actualResult = $st;
-              diagnosticLogPath = $null; sourceLocation = "scripts/Build_SamDev_V14_Package_CI.ps1"; reproductionCommand = "npm run build"
-            }
-          ) | ConvertTo-Json -Depth 5
-          [System.IO.File]::WriteAllText((Join-Path $resDir "build-once.results.json"), ($recs + "`n"), [System.Text.UTF8Encoding]::new($false))
-          if (-not $buildOk) {
-            throw "CANDIDATE_BUILD_FAILED: Candidate zip not produced at '$zipPath'."
+          if (-not $candidateBuildOk) {
+            throw ("CANDIDATE_BUILD_FAILED: allStepsPassed={0}, zipExists={1}, issues=[{2}]" -f $allBuildStepsPassed, $zipExists, ($nonPassBuildSteps -join ", "))
           }
 
       - name: Upload Single Immutable Candidate Artifact
-        if: always()
+        if: ${{ always() && steps.candidate_meta.outputs.candidate_build_ok == 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: sam-att-v2-ci-candidate
           path: ${{ runner.temp }}\sam_att_ci_release_bundle\*
-          if-no-files-found: ignore
+          if-no-files-found: error
           retention-days: 7
 
       - name: Upload Build-Once Results
@@ -246,6 +480,7 @@ jobs:
   parallel-diagnostic-groups:
     name: Phase 3 - Parallel Collect-All (${{ matrix.group }})
     needs: [preflight-and-fast-feedback, build-once-candidate]
+    if: ${{ !cancelled() }}
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -284,6 +519,7 @@ jobs:
         run: npm ci
 
       - name: Download Single Immutable Candidate Artifact
+        if: ${{ needs.build-once-candidate.outputs.candidate_build_ok == 'true' }}
         uses: actions/download-artifact@v4
         with:
           name: sam-att-v2-ci-candidate
@@ -297,6 +533,7 @@ jobs:
           SAM_ATT_GROUP: ${{ matrix.group }}
           SAM_ATT_COMMIT_SHA: ${{ needs.build-once-candidate.outputs.commit_sha }}
           SAM_ATT_ARTIFACT_SHA256: ${{ needs.build-once-candidate.outputs.artifact_sha256 }}
+          SAM_ATT_CANDIDATE_OK: ${{ needs.build-once-candidate.outputs.candidate_build_ok }}
           SAM_ATT_RETEST_GROUPS: ${{ inputs.retest_groups }}
           SAM_ATT_RETEST_IDS: ${{ inputs.retest_failed_ids }}
           SAM_ATT_RUN_MARIADB: ${{ inputs.run_mariadb }}
@@ -306,13 +543,14 @@ jobs:
           $resDir = Join-Path $env:SAM_ATT_GHA_RUNNER_TEMP ("results_" + $group)
           $diagDir = Join-Path $resDir "diagnostics"
           New-Item -ItemType Directory -Path $resDir, $diagDir -Force | Out-Null
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
           $selectedGroups = @()
           if (-not [string]::IsNullOrWhiteSpace($env:SAM_ATT_RETEST_GROUPS)) {
             $selectedGroups = @($env:SAM_ATT_RETEST_GROUPS -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
           }
           if ($selectedGroups.Count -gt 0 -and ($selectedGroups -notcontains $group)) {
-            $skipRec = @([PSCustomObject]@{
+            $skipRec = ConvertTo-Json -InputObject @([PSCustomObject]@{
               testId = ("SKIP-" + $group.ToUpperInvariant())
               testName = ("Focused Retest Skipped Group (" + $group + ")")
               testGroup = $group
@@ -329,9 +567,9 @@ jobs:
               diagnosticLogPath = $null
               sourceLocation = "tests/ci/ci-v2-runner.ts"
               reproductionCommand = "npm run test:ci:v2"
-            }) | ConvertTo-Json -Depth 5
+            }) -Depth 5
             if (-not $skipRec.TrimStart().StartsWith("[")) { $skipRec = "[" + $skipRec + "]" }
-            [System.IO.File]::WriteAllText((Join-Path $resDir ($group + ".results.json")), ($skipRec + "`n"), [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::WriteAllText((Join-Path $resDir ($group + ".results.json")), ($skipRec + "`n"), $utf8NoBom)
             exit 0
           }
 
@@ -345,6 +583,7 @@ jobs:
           )
 
           if ($psGroups -contains $group) {
+            $buildUpstreamFailed = ($env:SAM_ATT_CANDIDATE_OK -ne "true")
             & .\scripts\Test_Parallel_CollectAll_CI.ps1 `
               -WorkspaceRoot $PWD.Path `
               -TestGroup $group `
@@ -355,19 +594,20 @@ jobs:
               -ResultOutputDir $resDir `
               -DiagnosticOutputDir $diagDir `
               -FailedTestIds $env:SAM_ATT_RETEST_IDS `
-              -CollectAllFailures
+              -CollectAllFailures `
+              -BuildFailedUpstream:$buildUpstreamFailed
             if ($LASTEXITCODE -ne 0) {
               throw "CI_V2_GROUP_NON_ZERO ($group): exit $LASTEXITCODE"
             }
           } else {
-            & node --import tsx tests/ci/ci-v2-runner.ts run --groups $group --out-dir $resDir --commit-sha $env:SAM_ATT_COMMIT_SHA --artifact-sha256 $env:SAM_ATT_ARTIFACT_SHA256
+            & node --import tsx tests/ci/ci-v2-runner.ts run --groups $group --out-dir $resDir --commit-sha $env:SAM_ATT_COMMIT_SHA --artifact-sha256 $env:SAM_ATT_ARTIFACT_SHA256 --dependency-aware
             $rc = $LASTEXITCODE
             $summaryJson = Join-Path $resDir "ci-summary.json"
             if (Test-Path -LiteralPath $summaryJson -PathType Leaf) {
-              $sumObj = [System.IO.File]::ReadAllText($summaryJson, [System.Text.UTF8Encoding]::new($false)) | ConvertFrom-Json
-              $grpResults = @($sumObj.results | Where-Object { $_.testGroup -eq $group }) | ConvertTo-Json -Depth 6
+              $sumObj = [System.IO.File]::ReadAllText($summaryJson, $utf8NoBom) | ConvertFrom-Json
+              $grpResults = ConvertTo-Json -InputObject @($sumObj.results | Where-Object { $_.testGroup -eq $group }) -Depth 6
               if (-not $grpResults.TrimStart().StartsWith("[")) { $grpResults = "[" + $grpResults + "]" }
-              [System.IO.File]::WriteAllText((Join-Path $resDir ($group + ".results.json")), ($grpResults + "`n"), [System.Text.UTF8Encoding]::new($false))
+              [System.IO.File]::WriteAllText((Join-Path $resDir ($group + ".results.json")), ($grpResults + "`n"), $utf8NoBom)
             }
             if ($rc -ne 0) {
               throw "CI_V2_NODE_GROUP_NON_ZERO ($group): exit $rc"
@@ -441,7 +681,7 @@ jobs:
   release-publication:
     name: Phase 5 - Strict Release Candidate Publication Gate
     needs: [build-once-candidate, consolidate-and-quality-gate]
-    if: ${{ success() && (inputs.retest_failed_ids == '') && (inputs.retest_groups == '') }}
+    if: ${{ success() && needs.build-once-candidate.outputs.candidate_build_ok == 'true' && (inputs.retest_failed_ids == '') && (inputs.retest_groups == '') }}
     runs-on: windows-latest
     steps:
       - name: Download Verified Candidate Artifact

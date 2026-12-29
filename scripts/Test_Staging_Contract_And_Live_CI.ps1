@@ -28,7 +28,8 @@ param(
     [switch]$RunTlsFixtureRegression,
     [string]$DiagnosticOutputDir = "",
     [switch]$CollectAllFailures,
-    [string]$ResultOutputDir = ""
+    [string]$ResultOutputDir = "",
+    [string]$TestIdPrefix = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -59,6 +60,25 @@ function Assert-StagingContractCondition {
 
 $script:CollectedCaseResults = New-Object System.Collections.Generic.List[object]
 
+function Write-StagingCollectedResultsJson {
+    param(
+        [Parameter(Mandatory = $true)][string]$FileName
+    )
+    if ([string]::IsNullOrWhiteSpace($ResultOutputDir)) { return }
+    $resDirResolved = [System.IO.Path]::GetFullPath($ResultOutputDir)
+    if (-not (Test-Path -LiteralPath $resDirResolved -PathType Container)) {
+        New-Item -ItemType Directory -Path $resDirResolved -Force | Out-Null
+    }
+    $resOutFile = Join-Path $resDirResolved $FileName
+    $arrJson = (@($script:CollectedCaseResults.ToArray()) | ConvertTo-Json -Depth 6)
+    if ($script:CollectedCaseResults.Count -eq 1 -and -not $arrJson.TrimStart().StartsWith("[")) {
+        $arrJson = "[" + $arrJson + "]"
+    } elseif ($script:CollectedCaseResults.Count -eq 0) {
+        $arrJson = "[]"
+    }
+    [System.IO.File]::WriteAllText($resOutFile, ($arrJson + "`n"), $utf8NoBom)
+}
+
 function Invoke-StagingContractCollectedStep {
     param(
         [Parameter(Mandatory = $true)][string]$TestId,
@@ -72,8 +92,14 @@ function Invoke-StagingContractCollectedStep {
         [bool]$Mandatory = $true,
         [Parameter(Mandatory = $true)][scriptblock]$Action
     )
+    $effectiveTestId = if ([string]::IsNullOrWhiteSpace($TestIdPrefix) -or $TestId.StartsWith($TestIdPrefix)) { $TestId } else { $TestIdPrefix + $TestId }
+    $effectiveDeps = @($DependencyIds | ForEach-Object {
+        if ([string]::IsNullOrWhiteSpace($_)) { $_ }
+        elseif ([string]::IsNullOrWhiteSpace($TestIdPrefix) -or $_.StartsWith($TestIdPrefix)) { $_ }
+        else { $TestIdPrefix + $_ }
+    })
     $blockedDep = $null
-    foreach ($depId in @($DependencyIds)) {
+    foreach ($depId in @($effectiveDeps)) {
         if ([string]::IsNullOrWhiteSpace($depId)) { continue }
         $depHit = @($script:CollectedCaseResults | Where-Object { $_.testId -eq $depId } | Select-Object -Last 1)
         if ($depHit.Count -gt 0 -and ($depHit[0].status -eq "FAIL" -or $depHit[0].status -eq "BLOCKED")) {
@@ -83,7 +109,7 @@ function Invoke-StagingContractCollectedStep {
     }
     if ($null -ne $blockedDep) {
         $recBlocked = [PSCustomObject]@{
-            testId            = $TestId
+            testId            = $effectiveTestId
             testName          = $TestName
             testGroup         = $TestGroup
             status            = "BLOCKED"
@@ -91,15 +117,17 @@ function Invoke-StagingContractCollectedStep {
             durationMs        = 0
             commitSha         = $CommitSha
             artifactSha256    = $ArtifactSha256
-            dependencyIds     = @($DependencyIds)
+            dependencyIds     = @($effectiveDeps)
             errorCode         = "PREREQUISITE_FAILED"
             errorMessage      = ("Blocked because prerequisite test '{0}' ended with status {1}." -f $blockedDep.testId, $blockedDep.status)
             expectedResult    = $ExpectedResult
             actualResult      = ("BLOCKED by {0} ({1})" -f $blockedDep.testId, $blockedDep.errorCode)
             diagnosticLogPath = if ([string]::IsNullOrWhiteSpace($DiagnosticLogPath)) { $null } else { $DiagnosticLogPath }
+            sourceLocation    = "scripts/Test_Staging_Contract_And_Live_CI.ps1"
+            reproductionCommand = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/Test_Staging_Contract_And_Live_CI.ps1 -CollectAllFailures"
         }
         [void]$script:CollectedCaseResults.Add($recBlocked)
-        Write-Host ("[BLOCKED] {0} ({1}): {2}" -f $TestId, $TestName, $recBlocked.errorMessage) -ForegroundColor Yellow
+        Write-Host ("[BLOCKED] {0} ({1}): {2}" -f $effectiveTestId, $TestName, $recBlocked.errorMessage) -ForegroundColor Yellow
         return
     }
 
@@ -108,7 +136,7 @@ function Invoke-StagingContractCollectedStep {
         & $Action
         $sw.Stop()
         $recPass = [PSCustomObject]@{
-            testId            = $TestId
+            testId            = $effectiveTestId
             testName          = $TestName
             testGroup         = $TestGroup
             status            = "PASS"
@@ -116,12 +144,14 @@ function Invoke-StagingContractCollectedStep {
             durationMs        = [int]$sw.ElapsedMilliseconds
             commitSha         = $CommitSha
             artifactSha256    = $ArtifactSha256
-            dependencyIds     = @($DependencyIds)
+            dependencyIds     = @($effectiveDeps)
             errorCode         = $null
             errorMessage      = $null
             expectedResult    = $ExpectedResult
             actualResult      = $ExpectedResult
             diagnosticLogPath = if ([string]::IsNullOrWhiteSpace($DiagnosticLogPath)) { $null } else { $DiagnosticLogPath }
+            sourceLocation    = "scripts/Test_Staging_Contract_And_Live_CI.ps1"
+            reproductionCommand = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/Test_Staging_Contract_And_Live_CI.ps1 -CollectAllFailures"
         }
         [void]$script:CollectedCaseResults.Add($recPass)
     } catch {
@@ -132,7 +162,7 @@ function Invoke-StagingContractCollectedStep {
             $errCode = $Matches[1]
         }
         $recFail = [PSCustomObject]@{
-            testId            = $TestId
+            testId            = $effectiveTestId
             testName          = $TestName
             testGroup         = $TestGroup
             status            = "FAIL"
@@ -140,18 +170,20 @@ function Invoke-StagingContractCollectedStep {
             durationMs        = [int]$sw.ElapsedMilliseconds
             commitSha         = $CommitSha
             artifactSha256    = $ArtifactSha256
-            dependencyIds     = @($DependencyIds)
+            dependencyIds     = @($effectiveDeps)
             errorCode         = $errCode
             errorMessage      = $msg
             expectedResult    = $ExpectedResult
             actualResult      = $msg
             diagnosticLogPath = if ([string]::IsNullOrWhiteSpace($DiagnosticLogPath)) { $null } else { $DiagnosticLogPath }
+            sourceLocation    = "scripts/Test_Staging_Contract_And_Live_CI.ps1"
+            reproductionCommand = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/Test_Staging_Contract_And_Live_CI.ps1 -CollectAllFailures"
         }
         [void]$script:CollectedCaseResults.Add($recFail)
         if (-not $CollectAllFailures) {
             throw
         }
-        Write-Host ("[FAIL-COLLECTED] {0} ({1}): {2}" -f $TestId, $errCode, $msg) -ForegroundColor Red
+        Write-Host ("[FAIL-COLLECTED] {0} ({1}): {2}" -f $effectiveTestId, $errCode, $msg) -ForegroundColor Red
     }
 }
 
@@ -413,9 +445,17 @@ function Invoke-Ps51TlsFixtureRegressionAcceptance {
 }
 
 if ($RunTlsFixtureRegression) {
-    $tlsNode = Resolve-StagingContractNodeExe -ExplicitPath $NodeExecutablePath
-    Invoke-Ps51TlsFixtureRegressionAcceptance -NodeExe $tlsNode -WorkBaseDir $RunnerTempDir -RunIterations $Iterations
+    Invoke-StagingContractCollectedStep -TestId "TLS-FIXTURE-REG" -TestName "PS 5.1 TLS Fixture Regression Acceptance" -TestGroup "powershell-compatibility" -Action {
+        $tlsNode = Resolve-StagingContractNodeExe -ExplicitPath $NodeExecutablePath
+        Invoke-Ps51TlsFixtureRegressionAcceptance -NodeExe $tlsNode -WorkBaseDir $RunnerTempDir -RunIterations $Iterations
+    }
     if (-not $RunLiveLifecycleSubset) {
+        Write-StagingCollectedResultsJson -FileName "tls-regression.results.json"
+        $failedTls = @($script:CollectedCaseResults | Where-Object { $_.status -ne "PASS" })
+        if ($failedTls.Count -gt 0) {
+            $failSummary = ($failedTls | ForEach-Object { "{0}={1}({2})" -f $_.testId, $_.status, $_.errorCode }) -join "; "
+            throw "STAGING_CONTRACT_COLLECTED_FAILURES: $($failedTls.Count) TLS check(s) failed: $failSummary"
+        }
         Write-Host "=== WINDOWS POWERSHELL 5.1 TLS FIXTURE ACCEPTANCE PASSED ===" -ForegroundColor Green
         exit 0
     }
@@ -427,23 +467,27 @@ $validSha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 for ($iter = 1; $iter -le $Iterations; $iter++) {
     Write-Host ("--- [Contract & Service Isolation Matrix Iteration {0}/{1}] ---" -f $iter, $Iterations) -ForegroundColor Cyan
 
-    # Positive 1: SOURCE_BUILD -> false / false
-    $posSource = ConvertThrough-Ps51Json -PayloadObject (New-ValidStagingResultMap -PackageMode "SOURCE_BUILD" -PrebuiltVerified $false -SelfContained $false)
-    $resSource = Assert-SamAttStagingResultContract -StageResult $posSource -ExpectedPackageMode "SOURCE_BUILD" -ExpectedCommitSha $validCommit -ExpectedArtifactSha256 $validSha256 -RequireProvenanceVerified -RequireScannerManifestVerified -Context "ContractTest-POS-SOURCE"
-    Assert-StagingContractCondition ($resSource.Ok -and $resSource.PackageMode -eq "SOURCE_BUILD" -and (-not $resSource.PrebuiltVerified) -and (-not $resSource.SelfContained)) "SC-POS-01 failed"
+    Invoke-StagingContractCollectedStep -TestId ("SC-POS-MATRIX-ITER" + $iter) -TestName ("Positive Staging Contract Matrix (Iter " + $iter + ")") -TestGroup "dryrun-contracts" -Action {
+        # Positive 1: SOURCE_BUILD -> false / false
+        $posSource = ConvertThrough-Ps51Json -PayloadObject (New-ValidStagingResultMap -PackageMode "SOURCE_BUILD" -PrebuiltVerified $false -SelfContained $false)
+        $resSource = Assert-SamAttStagingResultContract -StageResult $posSource -ExpectedPackageMode "SOURCE_BUILD" -ExpectedCommitSha $validCommit -ExpectedArtifactSha256 $validSha256 -RequireProvenanceVerified -RequireScannerManifestVerified -Context "ContractTest-POS-SOURCE"
+        Assert-StagingContractCondition ($resSource.Ok -and $resSource.PackageMode -eq "SOURCE_BUILD" -and (-not $resSource.PrebuiltVerified) -and (-not $resSource.SelfContained)) "SC-POS-01 failed"
 
-    # Positive 2: VERIFIED_PREBUILT -> true / false
-    $posPrebuilt = ConvertThrough-Ps51Json -PayloadObject (New-ValidStagingResultMap -PackageMode "VERIFIED_PREBUILT" -PrebuiltVerified $true -SelfContained $false)
-    $resPrebuilt = Assert-SamAttStagingResultContract -StageResult $posPrebuilt -ExpectedPackageMode "VERIFIED_PREBUILT" -ExpectedCommitSha $validCommit -ExpectedArtifactSha256 $validSha256 -RequireProvenanceVerified -RequireScannerManifestVerified -Context "ContractTest-POS-PREBUILT"
-    Assert-StagingContractCondition ($resPrebuilt.Ok -and $resPrebuilt.PackageMode -eq "VERIFIED_PREBUILT" -and $resPrebuilt.PrebuiltVerified -and (-not $resPrebuilt.SelfContained)) "SC-POS-02 failed"
+        # Positive 2: VERIFIED_PREBUILT -> true / false
+        $posPrebuilt = ConvertThrough-Ps51Json -PayloadObject (New-ValidStagingResultMap -PackageMode "VERIFIED_PREBUILT" -PrebuiltVerified $true -SelfContained $false)
+        $resPrebuilt = Assert-SamAttStagingResultContract -StageResult $posPrebuilt -ExpectedPackageMode "VERIFIED_PREBUILT" -ExpectedCommitSha $validCommit -ExpectedArtifactSha256 $validSha256 -RequireProvenanceVerified -RequireScannerManifestVerified -Context "ContractTest-POS-PREBUILT"
+        Assert-StagingContractCondition ($resPrebuilt.Ok -and $resPrebuilt.PackageMode -eq "VERIFIED_PREBUILT" -and $resPrebuilt.PrebuiltVerified -and (-not $resPrebuilt.SelfContained)) "SC-POS-02 failed"
 
-    # Positive 3: VERIFIED_SELF_CONTAINED -> true / true (+ sanitized diagnostics check)
-    $posSelf = ConvertThrough-Ps51Json -PayloadObject (New-ValidStagingResultMap -PackageMode "VERIFIED_SELF_CONTAINED" -PrebuiltVerified $true -SelfContained $true -LogFilePath "C:\Logs\stage_secret=RawLeakValue123.log")
-    $resSelf = Assert-SamAttStagingResultContract -StageResult $posSelf -ExpectedPackageMode "VERIFIED_SELF_CONTAINED" -ExpectedCommitSha $validCommit -ExpectedArtifactSha256 $validSha256 -RequireProvenanceVerified -RequireScannerManifestVerified -Context "ContractTest-POS-SELF"
-    Assert-StagingContractCondition ($resSelf.Ok -and $resSelf.PackageMode -eq "VERIFIED_SELF_CONTAINED" -and $resSelf.PrebuiltVerified -and $resSelf.SelfContained) "SC-POS-03 failed"
-    $diagSelf = Get-SamAttStagingResultDiagnostics -StageResult $posSelf -ExitCode 0 -ResultJsonPath "C:\temp\token=ShouldRedact999.json"
-    Assert-StagingContractCondition ($diagSelf.FormattedSummary.Contains("packageMode=VERIFIED_SELF_CONTAINED") -and $diagSelf.FormattedSummary.Contains("prebuiltVerified=True(System.Boolean)") -and $diagSelf.FormattedSummary.Contains("selfContained=True(System.Boolean)") -and (-not $diagSelf.FormattedSummary.Contains("ShouldRedact999"))) "SC-POS-03 diagnostics formatting/redaction check failed"
-    Write-Host "[PASS] Positive staging contract matrix (SOURCE_BUILD, VERIFIED_PREBUILT, VERIFIED_SELF_CONTAINED) passed." -ForegroundColor Green
+        # Positive 3: VERIFIED_SELF_CONTAINED -> true / true (+ sanitized diagnostics check)
+        $posSelf = ConvertThrough-Ps51Json -PayloadObject (New-ValidStagingResultMap -PackageMode "VERIFIED_SELF_CONTAINED" -PrebuiltVerified $true -SelfContained $true -LogFilePath "C:\Logs\stage_secret=RawLeakValue123.log")
+        $resSelf = Assert-SamAttStagingResultContract -StageResult $posSelf -ExpectedPackageMode "VERIFIED_SELF_CONTAINED" -ExpectedCommitSha $validCommit -ExpectedArtifactSha256 $validSha256 -RequireProvenanceVerified -RequireScannerManifestVerified -Context "ContractTest-POS-SELF"
+        Assert-StagingContractCondition ($resSelf.Ok -and $resSelf.PackageMode -eq "VERIFIED_SELF_CONTAINED" -and $resSelf.PrebuiltVerified -and $resSelf.SelfContained) "SC-POS-03 failed"
+        $diagSelf = Get-SamAttStagingResultDiagnostics -StageResult $posSelf -ExitCode 0 -ResultJsonPath "C:\temp\token=ShouldRedact999.json"
+        Assert-StagingContractCondition ($diagSelf.FormattedSummary.Contains("packageMode=VERIFIED_SELF_CONTAINED") -and $diagSelf.FormattedSummary.Contains("prebuiltVerified=True(System.Boolean)") -and $diagSelf.FormattedSummary.Contains("selfContained=True(System.Boolean)") -and (-not $diagSelf.FormattedSummary.Contains("ShouldRedact999"))) "SC-POS-03 diagnostics formatting/redaction check failed"
+        Write-Host "[PASS] Positive staging contract matrix (SOURCE_BUILD, VERIFIED_PREBUILT, VERIFIED_SELF_CONTAINED) passed." -ForegroundColor Green
+    }
+
+    Invoke-StagingContractCollectedStep -TestId ("SC-NEG-MATRIX-ITER" + $iter) -TestName ("Negative Staging Contract Matrix SC-NEG-01..10 (Iter " + $iter + ")") -TestGroup "dryrun-contracts" -Action {
 
     # 10 Negative cases
     $m1 = New-ValidStagingResultMap; $m1.Remove("packageMode")
@@ -537,7 +581,9 @@ for ($iter = 1; $iter -le $Iterations; $iter++) {
     Invoke-StagingContractExpectFail -CaseId "SC-NEG-10c-ExpectedModeMismatch" -ExpectedPattern "STAGING_CONTRACT_STALE_MISMATCH" -Action {
         Assert-SamAttStagingResultContract -StageResult $n10c -ExpectedPackageMode "VERIFIED_SELF_CONTAINED" -Context "SC-NEG-10c"
     }
+    }
 
+    Invoke-StagingContractCollectedStep -TestId ("SVC-ISO-MATRIX-ITER" + $iter) -TestName ("Service Isolation Contract Matrix A..H (Iter " + $iter + ")") -TestGroup "service-isolation" -Action {
     # 8-Case Service State Isolation Contract Matrix (Cases A..H)
     $snapRunBefore = New-TestServiceSnapshot
     $snapRunAfterValid = New-TestServiceSnapshot
@@ -582,7 +628,9 @@ for ($iter = 1; $iter -le $Iterations; $iter++) {
         Assert-SamAttLiveServiceUnchanged -BeforeSnapshot $snapUnhealthy -AfterSnapshot $snapUnhealthy -ExpectedStatus "Running" -RequireHealthyIfRunning -Context "SVC-ISO-CASE-H"
     }
     Write-Host "[PASS] Service State Isolation Contract Matrix (Cases A..H) passed for iteration $iter/$Iterations." -ForegroundColor Green
+    }
 
+    Invoke-StagingContractCollectedStep -TestId ("DRYRUN-UNIT-MATRIX-ITER" + $iter) -TestName ("DryRun Unit Matrix Positive & Cases I..L (Iter " + $iter + ")") -TestGroup "dryrun-contracts" -Action {
     # DryRun Result Contract & Sanitization Unit Matrix (Positive + Cases I, J, K, L)
     $buildDryRunJsonPayload = {
         param(
@@ -667,6 +715,16 @@ for ($iter = 1; $iter -le $Iterations; $iter++) {
         Assert-SamAttLiveDryRunResult -ProcessResult ([PSCustomObject]@{ ExitCode = 0; StdOut = '{"ok":true,"dryRun":true}'; StdErr = "" }) -Context "DRYRUN-UNIT-CASE-L-FIELDS"
     }
     Write-Host "[PASS] DryRun Result Contract & Diagnostic Redaction Unit Matrix passed for iteration $iter/$Iterations." -ForegroundColor Green
+    }
+}
+
+if (-not $RunLiveLifecycleSubset) {
+    Write-StagingCollectedResultsJson -FileName "staging-contract-matrix.results.json"
+    $failedMatrix = @($script:CollectedCaseResults | Where-Object { $_.status -ne "PASS" })
+    if ($failedMatrix.Count -gt 0) {
+        $failSummary = ($failedMatrix | ForEach-Object { "{0}={1}({2})" -f $_.testId, $_.status, $_.errorCode }) -join "; "
+        throw "STAGING_CONTRACT_COLLECTED_FAILURES: $($failedMatrix.Count) matrix check(s) failed: $failSummary"
+    }
 }
 
 if ($RunLiveLifecycleSubset) {
@@ -1303,14 +1361,7 @@ if ($RunLiveLifecycleSubset) {
             }
         }
 
-        if (-not [string]::IsNullOrWhiteSpace($ResultOutputDir)) {
-            $resDirResolved = [System.IO.Path]::GetFullPath($ResultOutputDir)
-            if (-not (Test-Path -LiteralPath $resDirResolved -PathType Container)) {
-                New-Item -ItemType Directory -Path $resDirResolved -Force | Out-Null
-            }
-            $resOutFile = Join-Path $resDirResolved "staging-contract-live-subset.results.json"
-            [System.IO.File]::WriteAllText($resOutFile, ((@($script:CollectedCaseResults.ToArray()) | ConvertTo-Json -Depth 6) + "`n"), $utf8NoBom)
-        }
+        Write-StagingCollectedResultsJson -FileName "staging-contract-live-subset.results.json"
 
         $failedCollected = @($script:CollectedCaseResults | Where-Object { $_.status -ne "PASS" })
         if ($failedCollected.Count -gt 0) {

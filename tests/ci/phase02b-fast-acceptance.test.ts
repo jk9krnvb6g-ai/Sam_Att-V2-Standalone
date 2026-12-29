@@ -401,6 +401,36 @@ test('Phase 02B + CI V2.0 Fast-Feedback Suite (Scanner Parity, 7 Ancestry Scenar
       assert.equal(evaluateQualityGate(mandatoryIds.map((id, idx) => makeRec(id, idx === 0 ? 'NOT_VERIFIED' : 'PASS')), mandatoryIds).passed, false);
       assert.equal(evaluateQualityGate(mandatoryIds.map((id, idx) => makeRec(id, idx === 1 ? 'SKIPPED' : 'PASS')), mandatoryIds).passed, false);
       assert.equal(evaluateQualityGate(mandatoryIds.slice(1).map((id) => makeRec(id, 'PASS')), mandatoryIds).passed, false);
+      // Duplicate testId must preserve worst status (FAIL beats later PASS)
+      const dupRecs = [...mandatoryIds.map((id) => makeRec(id, 'PASS')), makeRec(mandatoryIds[0], 'FAIL'), makeRec(mandatoryIds[0], 'PASS')];
+      assert.equal(evaluateQualityGate(dupRecs, mandatoryIds).passed, false);
+
+      // Verify zero Verb-Noun() PowerShell empty-parens call defects (including Write-GroupResults()) across all .ps1 files
+      const walkPs1 = (dir: string): string[] => {
+        if (!fs.existsSync(dir)) return [];
+        const out: string[] = [];
+        for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+          if (ent.name === 'node_modules' || ent.name === '.git') continue;
+          const full = path.join(dir, ent.name);
+          if (ent.isDirectory()) out.push(...walkPs1(full));
+          else if (ent.isFile() && ent.name.endsWith('.ps1')) out.push(full);
+        }
+        return out;
+      };
+      const allPs1 = [...walkPs1(path.join(REPO_ROOT, 'scripts')), ...walkPs1(path.join(REPO_ROOT, 'deployment')), ...walkPs1(path.join(REPO_ROOT, 'tests', 'ci'))];
+      assert.ok(allPs1.length >= 40);
+      for (const psPath of allPs1) {
+        const txt = fs.readFileSync(psPath, 'utf8');
+        const rel = path.relative(REPO_ROOT, psPath);
+        assert.equal(txt.includes('Write-GroupResults()'), false, `${rel} must not contain invalid Write-GroupResults() call`);
+        assert.equal(/\b(?:Write|Get|Set|Test|Assert|Invoke|New|Remove|Add|Resolve|Copy|Wait|Start|Stop|Convert|Protect|Format|Normalize|Finalize)-[A-Za-z0-9]+\(\)/.test(txt), false, `${rel} must not invoke PowerShell cmdlet/function with empty ()`);
+      }
+
+      // Verify ci-v2-collect-all.yml zero hardcoded durationMs = 1000 & explicit candidate_build_ok gate
+      const collectAllYaml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'ci-v2-collect-all.yml'), 'utf8');
+      assert.equal(collectAllYaml.includes('durationMs = 1000'), false, 'ci-v2-collect-all.yml must not emit hardcoded durationMs = 1000');
+      assert.ok(collectAllYaml.includes('candidate_build_ok'), 'ci-v2-collect-all.yml must track explicit per-step candidate_build_ok');
+      assert.ok(collectAllYaml.includes('-BuildFailedUpstream'), 'ci-v2-collect-all.yml must pass -BuildFailedUpstream to collect-all worker');
 
       // Verify consolidate helper output structure
       const consolidated = buildConsolidatedSummary({

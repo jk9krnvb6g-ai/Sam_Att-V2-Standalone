@@ -21,7 +21,8 @@ param(
     [string]$FailedTestIds = "",
     [ValidateRange(1, 5)]
     [int]$Iterations = 1,
-    [switch]$CollectAllFailures
+    [switch]$CollectAllFailures,
+    [switch]$BuildFailedUpstream
 )
 
 $ErrorActionPreference = "Stop"
@@ -137,6 +138,12 @@ function Invoke-CollectedCheck {
     }
 }
 
+function Test-UpstreamCandidateBlocked {
+    if ($BuildFailedUpstream) { return $true }
+    if ($ExpectedArtifactSha256 -eq "MISSING" -or $ExpectedArtifactSha256 -eq "UPSTREAM_BUILD_FAILED") { return $true }
+    return $false
+}
+
 function Assert-CandidateArtifactIdentity {
     if ([string]::IsNullOrWhiteSpace($SelfContainedZipPath) -or (-not (Test-Path -LiteralPath $SelfContainedZipPath -PathType Leaf))) {
         throw "ARTIFACT_MISSING: Self-contained candidate artifact not found at '$SelfContainedZipPath'."
@@ -159,7 +166,8 @@ switch ($TestGroup) {
         }
         Invoke-CollectedCheck -TestId "PS51-02" -TestName "TLS Fixture & PS 5.1 Runtime Precheck" -SourceLoc "scripts/Test_Staging_Contract_And_Live_CI.ps1" -Action {
             $nodeExe = (Get-Command node).Source
-            & (Join-Path $resolvedWorkspace "scripts\Test_Staging_Contract_And_Live_CI.ps1") -WorkspaceRoot $resolvedWorkspace -RunnerTempDir $RunnerTempDir -NodeExecutablePath $nodeExe -Iterations $Iterations -RunTlsFixtureRegression
+            $subsetResultDir = Join-Path $resDir "subset_cases"
+            & (Join-Path $resolvedWorkspace "scripts\Test_Staging_Contract_And_Live_CI.ps1") -WorkspaceRoot $resolvedWorkspace -RunnerTempDir $RunnerTempDir -NodeExecutablePath $nodeExe -Iterations $Iterations -RunTlsFixtureRegression -CollectAllFailures:$CollectAllFailures -DiagnosticOutputDir $diagDir -ResultOutputDir $subsetResultDir -TestIdPrefix "PS51-"
             if ($LASTEXITCODE -ne 0) { throw "TLS_FIXTURE_REGRESSION_FAILED: exit $LASTEXITCODE" }
         }
     }
@@ -171,7 +179,8 @@ switch ($TestGroup) {
     }
     "dryrun-contracts" {
         Invoke-CollectedCheck -TestId "DRY-01" -TestName "Staging JSON Contract & DryRun Matrix" -SourceLoc "scripts/Test_Staging_Contract_And_Live_CI.ps1" -Action {
-            & (Join-Path $resolvedWorkspace "scripts\Test_Staging_Contract_And_Live_CI.ps1") -WorkspaceRoot $resolvedWorkspace -RunnerTempDir $RunnerTempDir -Iterations $Iterations
+            $subsetResultDir = Join-Path $resDir "subset_cases"
+            & (Join-Path $resolvedWorkspace "scripts\Test_Staging_Contract_And_Live_CI.ps1") -WorkspaceRoot $resolvedWorkspace -RunnerTempDir $RunnerTempDir -Iterations $Iterations -CollectAllFailures:$CollectAllFailures -DiagnosticOutputDir $diagDir -ResultOutputDir $subsetResultDir -TestIdPrefix "DRY-"
             if ($LASTEXITCODE -ne 0) { throw "DRYRUN_CONTRACT_FAILED: exit $LASTEXITCODE" }
         }
     }
@@ -185,22 +194,32 @@ switch ($TestGroup) {
         }
         $canonId = $canonIdMap[$TestGroup]
         $artCheckId = "ART-VERIFY-" + $canonId
-        Invoke-CollectedCheck -TestId $artCheckId -TestName ("Candidate Artifact Verification (" + $TestGroup + ")") -SourceLoc "scripts/Test_Parallel_CollectAll_CI.ps1" -Action {
-            Assert-CandidateArtifactIdentity
-        }
-        Invoke-CollectedCheck -TestId $canonId -TestName ("Isolated Windows Live Subset (" + $TestGroup + ")") -DependencyIds @($artCheckId) -SourceLoc "scripts/Test_Staging_Contract_And_Live_CI.ps1" -Action {
-            $subsetResultDir = Join-Path $resDir "subset_cases"
-            & (Join-Path $resolvedWorkspace "scripts\Test_Staging_Contract_And_Live_CI.ps1") -WorkspaceRoot $resolvedWorkspace -RunnerTempDir $RunnerTempDir -SelfContainedZipPath $SelfContainedZipPath -Iterations $Iterations -RunLiveLifecycleSubset -CollectAllFailures:$CollectAllFailures -DiagnosticOutputDir $diagDir -ResultOutputDir $subsetResultDir
-            if ($LASTEXITCODE -ne 0) { throw "LIVE_SUBSET_FAILED: exit $LASTEXITCODE" }
+        if (Test-UpstreamCandidateBlocked) {
+            Add-GroupResult -TestId $artCheckId -TestName ("Candidate Artifact Verification (" + $TestGroup + ")") -Status "BLOCKED" -DurationMs 0 -DependencyIds @("BUILD-02") -ErrorCode "PREREQUISITE_FAILED" -ErrorMessage "Blocked because upstream build-once candidate failed or was not produced." -ExpectedResult "Verified self-contained candidate archive" -ActualResult "BLOCKED by BUILD-02 (upstream candidate unavailable)" -SourceLoc "scripts/Test_Parallel_CollectAll_CI.ps1"
+            Add-GroupResult -TestId $canonId -TestName ("Isolated Windows Live Subset (" + $TestGroup + ")") -Status "BLOCKED" -DurationMs 0 -DependencyIds @($artCheckId) -ErrorCode "PREREQUISITE_FAILED" -ErrorMessage "Blocked because upstream candidate artifact is unavailable." -ExpectedResult "PASS" -ActualResult ("BLOCKED by " + $artCheckId) -SourceLoc "scripts/Test_Staging_Contract_And_Live_CI.ps1"
+        } else {
+            Invoke-CollectedCheck -TestId $artCheckId -TestName ("Candidate Artifact Verification (" + $TestGroup + ")") -SourceLoc "scripts/Test_Parallel_CollectAll_CI.ps1" -Action {
+                Assert-CandidateArtifactIdentity
+            }
+            Invoke-CollectedCheck -TestId $canonId -TestName ("Isolated Windows Live Subset (" + $TestGroup + ")") -DependencyIds @($artCheckId) -SourceLoc "scripts/Test_Staging_Contract_And_Live_CI.ps1" -Action {
+                $subsetResultDir = Join-Path $resDir "subset_cases"
+                & (Join-Path $resolvedWorkspace "scripts\Test_Staging_Contract_And_Live_CI.ps1") -WorkspaceRoot $resolvedWorkspace -RunnerTempDir $RunnerTempDir -SelfContainedZipPath $SelfContainedZipPath -Iterations $Iterations -RunLiveLifecycleSubset -CollectAllFailures:$CollectAllFailures -DiagnosticOutputDir $diagDir -ResultOutputDir $subsetResultDir -TestIdPrefix ($canonId + "-")
+                if ($LASTEXITCODE -ne 0) { throw "LIVE_SUBSET_FAILED: exit $LASTEXITCODE" }
+            }
         }
     }
     "sqlite-migrations" {
-        Invoke-CollectedCheck -TestId "ART-VERIFY-SQL" -TestName "Candidate Artifact Identity Check for SQLite Live13" -SourceLoc "scripts/Test_Parallel_CollectAll_CI.ps1" -Action {
-            Assert-CandidateArtifactIdentity
-        }
-        Invoke-CollectedCheck -TestId "SQL-01" -TestName "LIVE-13 Isolated SQLite Schema 007->008 Migration & Rollback" -DependencyIds @("ART-VERIFY-SQL") -SourceLoc "scripts/Test_Live_Lifecycle_CI.ps1" -Action {
-            & (Join-Path $resolvedWorkspace "scripts\Test_Live_Lifecycle_CI.ps1") -WorkspaceRoot $resolvedWorkspace -RunnerTempDir $RunnerTempDir -SelfContainedZipPath $SelfContainedZipPath -TestScope Live13MigrationOnly -TestHttpsPort 14131 -TestServiceName "SamAttV2CiLiveSql" -TestLegacyServiceName "SamAttV2CiLegSql"
-            if ($LASTEXITCODE -ne 0) { throw "SQLITE_LIVE13_FAILED: exit $LASTEXITCODE" }
+        if (Test-UpstreamCandidateBlocked) {
+            Add-GroupResult -TestId "ART-VERIFY-SQL" -TestName "Candidate Artifact Identity Check for SQLite Live13" -Status "BLOCKED" -DurationMs 0 -DependencyIds @("BUILD-02") -ErrorCode "PREREQUISITE_FAILED" -ErrorMessage "Blocked because upstream build-once candidate failed or was not produced." -ExpectedResult "Verified self-contained candidate archive" -ActualResult "BLOCKED by BUILD-02 (upstream candidate unavailable)" -SourceLoc "scripts/Test_Parallel_CollectAll_CI.ps1"
+            Add-GroupResult -TestId "SQL-01" -TestName "LIVE-13 Isolated SQLite Schema 007->008 Migration & Rollback" -Status "BLOCKED" -DurationMs 0 -DependencyIds @("ART-VERIFY-SQL") -ErrorCode "PREREQUISITE_FAILED" -ErrorMessage "Blocked because upstream candidate artifact is unavailable." -ExpectedResult "PASS" -ActualResult "BLOCKED by ART-VERIFY-SQL" -SourceLoc "scripts/Test_Live_Lifecycle_CI.ps1"
+        } else {
+            Invoke-CollectedCheck -TestId "ART-VERIFY-SQL" -TestName "Candidate Artifact Identity Check for SQLite Live13" -SourceLoc "scripts/Test_Parallel_CollectAll_CI.ps1" -Action {
+                Assert-CandidateArtifactIdentity
+            }
+            Invoke-CollectedCheck -TestId "SQL-01" -TestName "LIVE-13 Isolated SQLite Schema 007->008 Migration & Rollback" -DependencyIds @("ART-VERIFY-SQL") -SourceLoc "scripts/Test_Live_Lifecycle_CI.ps1" -Action {
+                & (Join-Path $resolvedWorkspace "scripts\Test_Live_Lifecycle_CI.ps1") -WorkspaceRoot $resolvedWorkspace -RunnerTempDir $RunnerTempDir -SelfContainedZipPath $SelfContainedZipPath -TestScope Live13MigrationOnly -TestHttpsPort 14131 -TestServiceName "SamAttV2CiLiveSql" -TestLegacyServiceName "SamAttV2CiLegSql"
+                if ($LASTEXITCODE -ne 0) { throw "SQLITE_LIVE13_FAILED: exit $LASTEXITCODE" }
+            }
         }
     }
     "mariadb-migrations" {
@@ -233,7 +252,7 @@ switch ($TestGroup) {
     }
 }
 
-$writtenPath = Write-GroupResults()
+$writtenPath = Write-GroupResults
 Write-Host ("[CI-V2] Wrote group results for '{0}' to {1}" -f $TestGroup, $writtenPath) -ForegroundColor Cyan
 
 $nonPassing = @($results | Where-Object { $_.status -ne "PASS" -and $_.mandatory -eq $true })
