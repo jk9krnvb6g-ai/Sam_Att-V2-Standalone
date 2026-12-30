@@ -1409,7 +1409,7 @@ function Inspect-SamAttMigration008BackwardCompatibility {
         }
     }
 
-    $expectedSha = "b66ac74ee11d46351cdcc4105092ca55554a25476c9a36cd3251cee6fabdfc5a"
+    $expectedSha = "28bb7660efd2513b3e06bcae3b53621c85818dd2deaf395a3ef33c68fc215eed"
     if ($normSha -ne $expectedSha) {
         return [PSCustomObject]@{
             ok                      = $false

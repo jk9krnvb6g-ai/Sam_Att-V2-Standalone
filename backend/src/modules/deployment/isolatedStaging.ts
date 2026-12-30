@@ -3334,7 +3334,7 @@ export function analyzeMigration007BackwardCompatibility(
 }
 
 const EXPECTED_MIGRATION_008_NORMALIZED_SHA256 =
-  'b66ac74ee11d46351cdcc4105092ca55554a25476c9a36cd3251cee6fabdfc5a';
+  '28bb7660efd2513b3e06bcae3b53621c85818dd2deaf395a3ef33c68fc215eed';
 
 export function analyzeMigration008BackwardCompatibility(
   migration008FilePath?: string

@@ -3414,7 +3414,7 @@ jobs:
     // Verify ReleaseIdentity.ps1 defines Inspect-SamAttMigration008BackwardCompatibility with exact normalized SHA-256 of 008 SQL
     const raw008Sql = fs.readFileSync(mig008Path, 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
     const expected008Sha = crypto.createHash('sha256').update(raw008Sql, 'utf8').digest('hex').toLowerCase();
-    assert.equal(expected008Sha, 'b66ac74ee11d46351cdcc4105092ca55554a25476c9a36cd3251cee6fabdfc5a');
+    assert.equal(expected008Sha, '28bb7660efd2513b3e06bcae3b53621c85818dd2deaf395a3ef33c68fc215eed');
 
     for (const marker of [
       'function Inspect-SamAttMigration008BackwardCompatibility',

@@ -10,7 +10,9 @@ on:
     paths:
       - 'database/**'
       - 'backend/src/database/**'
+      - 'backend/src/modules/shifts/submissions.ts'
       - 'scripts/Migrate.ps1'
+      - 'scripts/Test_Parallel_CollectAll_CI.ps1'
       - '.github/workflows/database-acceptance.yml'
   push:
     branches:
@@ -19,7 +21,9 @@ on:
     paths:
       - 'database/**'
       - 'backend/src/database/**'
+      - 'backend/src/modules/shifts/submissions.ts'
       - 'scripts/Migrate.ps1'
+      - 'scripts/Test_Parallel_CollectAll_CI.ps1'
       - '.github/workflows/database-acceptance.yml'
 
 jobs:

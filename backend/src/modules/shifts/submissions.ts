@@ -1217,7 +1217,7 @@ shiftSubmissionsRouter.post('/shift-submissions/my-department/process', requireA
       for (const item of evaluation.items) {
         await tx.execute(
           `INSERT INTO shift_submission_items (
-            batch_id, row_number, person_id, full_name, department_code, work_date,
+            batch_id, \`row_number\`, person_id, full_name, department_code, work_date,
             shift_code, shift_id, shift_name, start_time, end_time, note,
             is_clear_day_off, valid, status, error_code, error_message, conflict_action
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -1249,7 +1249,7 @@ shiftSubmissionsRouter.post('/shift-submissions/my-department/process', requireA
         [batchId]
       );
       const savedItems = await tx.query<Record<string, unknown>>(
-        'SELECT * FROM shift_submission_items WHERE batch_id = ? ORDER BY row_number ASC, id ASC',
+        'SELECT * FROM shift_submission_items WHERE batch_id = ? ORDER BY `row_number` ASC, id ASC',
         [batchId]
       );
       return {
@@ -1363,7 +1363,7 @@ shiftSubmissionsRouter.post('/shift-submissions/my-department/submit', requireAu
 
       // Live re-validation inside transaction before commit
       const draftItems = await tx.query<Record<string, unknown>>(
-        'SELECT * FROM shift_submission_items WHERE batch_id = ? ORDER BY row_number ASC, id ASC',
+        'SELECT * FROM shift_submission_items WHERE batch_id = ? ORDER BY `row_number` ASC, id ASC',
         [draftBatchId]
       );
       const reEval = await evaluateDepartmentSubmissionRows(
@@ -1688,7 +1688,7 @@ shiftSubmissionsRouter.get(
       let items: Array<ReturnType<typeof summarizeItemRow>> = [];
       if (activeRaw) {
         const rawItems = await dbQuery<Record<string, unknown>>(
-          'SELECT * FROM shift_submission_items WHERE batch_id = ? ORDER BY row_number ASC, id ASC',
+          'SELECT * FROM shift_submission_items WHERE batch_id = ? ORDER BY `row_number` ASC, id ASC',
           [activeRaw.id]
         );
         items = rawItems.map(summarizeItemRow);
@@ -1775,7 +1775,7 @@ shiftSubmissionsRouter.post(
           }
 
           const rawItems = await tx.query<Record<string, unknown>>(
-            'SELECT * FROM shift_submission_items WHERE batch_id = ? ORDER BY row_number ASC, id ASC',
+            'SELECT * FROM shift_submission_items WHERE batch_id = ? ORDER BY `row_number` ASC, id ASC',
             [batchId]
           );
 
@@ -1816,7 +1816,7 @@ shiftSubmissionsRouter.post(
           for (const item of evaluated.items) {
             await tx.execute(
               `INSERT INTO shift_submission_items (
-                batch_id, row_number, person_id, full_name, department_code, work_date,
+                batch_id, \`row_number\`, person_id, full_name, department_code, work_date,
                 shift_code, shift_id, shift_name, start_time, end_time, note,
                 is_clear_day_off, valid, status, error_code, error_message, conflict_action
               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -2174,7 +2174,7 @@ shiftSubmissionsRouter.post(
           const fileName = String(batchMeta.file_name || 'dept_schedule.xlsx');
 
           const rawItems = await tx.query<Record<string, unknown>>(
-            'SELECT * FROM shift_submission_items WHERE batch_id = ? AND valid = 1 ORDER BY row_number ASC, id ASC',
+            'SELECT * FROM shift_submission_items WHERE batch_id = ? AND valid = 1 ORDER BY `row_number` ASC, id ASC',
             [bId]
           );
 
@@ -2557,7 +2557,7 @@ shiftSubmissionsRouter.get('/shift-submissions/:id/result', requireAuth, async (
     }
 
     const rawItems = await dbQuery<Record<string, unknown>>(
-      'SELECT * FROM shift_submission_items WHERE batch_id = ? ORDER BY row_number ASC, id ASC',
+      'SELECT * FROM shift_submission_items WHERE batch_id = ? ORDER BY `row_number` ASC, id ASC',
       [batchId]
     );
 

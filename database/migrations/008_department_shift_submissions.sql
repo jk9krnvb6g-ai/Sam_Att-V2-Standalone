@@ -66,7 +66,7 @@ CREATE TABLE IF NOT EXISTS shift_submission_batches (
 CREATE TABLE IF NOT EXISTS shift_submission_items (
   id INT AUTO_INCREMENT PRIMARY KEY,
   batch_id INT NOT NULL,
-  row_number INT NOT NULL,
+  `row_number` INT NOT NULL,
   person_id VARCHAR(64) NOT NULL,
   full_name VARCHAR(200) NULL,
   department_code VARCHAR(64) NULL,
@@ -84,7 +84,7 @@ CREATE TABLE IF NOT EXISTS shift_submission_items (
   error_message VARCHAR(500) NULL,
   conflict_action VARCHAR(32) NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  INDEX idx_ssi_batch_valid (batch_id, valid, row_number),
+  INDEX idx_ssi_batch_valid (batch_id, valid, `row_number`),
   INDEX idx_ssi_person_date (person_id, work_date),
   CONSTRAINT fk_ssi_batch FOREIGN KEY (batch_id) REFERENCES shift_submission_batches(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

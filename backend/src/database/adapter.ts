@@ -561,6 +561,7 @@ export interface DetailedMigrationInspection {
     checksum: string;
     fileChecksum: string | null;
     checksumMatch: boolean;
+    legacyCompatibleChecksum?: boolean;
     appliedAt: string | null;
   }>;
   pendingDetails: Array<
@@ -1172,6 +1173,24 @@ export async function verifyMigrationSchemaPostApply(
   };
 }
 
+const MIGRATION_008_COMPATIBLE_CHECKSUMS: Readonly<{
+  filename: string;
+  currentNormalizedSha256: string;
+  currentValidChecksums: readonly string[];
+  legacyCompatibleChecksums: readonly string[];
+}> = {
+  filename: '008_department_shift_submissions.sql',
+  currentNormalizedSha256: '28bb7660efd2513b3e06bcae3b53621c85818dd2deaf395a3ef33c68fc215eed',
+  currentValidChecksums: [
+    '28bb7660efd2513b3e06bcae3b53621c85818dd2deaf395a3ef33c68fc215eed',
+    'fd4208df1cc4d097cf34b550b3a812df77d90418d8355c617774bcadc4f1d4dd',
+  ],
+  legacyCompatibleChecksums: [
+    'b66ac74ee11d46351cdcc4105092ca55554a25476c9a36cd3251cee6fabdfc5a',
+    '42672cfb5af1fc92899c0e49fba85a33ca228943cd439d8faef5c69b07050763',
+  ],
+};
+
 export async function inspectMigrationsDetailedReadOnly(options?: {
   migrationsDir?: string;
 }): Promise<DetailedMigrationInspection> {
@@ -1254,8 +1273,34 @@ export async function inspectMigrationsDetailedReadOnly(options?: {
       recordedChecksum === 'initial' ||
       recordedChecksum === 'bootstrap' ||
       recordedChecksum === 'legacy';
-    const checksumMatch =
-      !fileChecksum || isPlaceholderChecksum || recordedChecksum.toLowerCase() === fileChecksum.toLowerCase();
+    const recordedLower = recordedChecksum.toLowerCase();
+    let checksumMatch =
+      !fileChecksum || isPlaceholderChecksum || recordedLower === fileChecksum.toLowerCase();
+    let legacyCompatibleChecksum = false;
+
+    if (
+      !checksumMatch &&
+      fileChecksum &&
+      parsed?.filename === MIGRATION_008_COMPATIBLE_CHECKSUMS.filename
+    ) {
+      const mig008DiskPath = path.join(migrationsDir, parsed.filename);
+      if (fs.existsSync(mig008DiskPath)) {
+        const diskNormSql = fs
+          .readFileSync(mig008DiskPath, 'utf8')
+          .replace(/^\uFEFF/, '')
+          .replace(/\r\n/g, '\n')
+          .replace(/\r/g, '\n');
+        const diskNormSha = crypto.createHash('sha256').update(diskNormSql, 'utf8').digest('hex').toLowerCase();
+        if (diskNormSha === MIGRATION_008_COMPATIBLE_CHECKSUMS.currentNormalizedSha256) {
+          if (MIGRATION_008_COMPATIBLE_CHECKSUMS.currentValidChecksums.includes(recordedLower)) {
+            checksumMatch = true;
+          } else if (MIGRATION_008_COMPATIBLE_CHECKSUMS.legacyCompatibleChecksums.includes(recordedLower)) {
+            checksumMatch = true;
+            legacyCompatibleChecksum = true;
+          }
+        }
+      }
+    }
 
     if (!checksumMatch && fileChecksum) {
       checksumMismatches.push({
@@ -1272,6 +1317,7 @@ export async function inspectMigrationsDetailedReadOnly(options?: {
       checksum: recordedChecksum,
       fileChecksum,
       checksumMatch,
+      ...(legacyCompatibleChecksum ? { legacyCompatibleChecksum: true } : {}),
       appliedAt: row.applied_at ? String(row.applied_at) : null,
     });
 
@@ -1399,7 +1445,7 @@ export async function inspectMigrationsDetailedReadOnly(options?: {
 
     pendingDetails.push({
       ...parsed,
-      partiallyApplied: existingColumnsCount > 0 && parsed.columnsAdded.length > 0,
+      partiallyApplied: hasAnyAppliedEvidence && !exactSchemaMatch,
       existingColumnsCount,
       schemaConflicts,
     });
@@ -2336,7 +2382,7 @@ export async function ensureBaselineSystemCatalog(
       CREATE TABLE IF NOT EXISTS shift_submission_items (
         id INT AUTO_INCREMENT PRIMARY KEY,
         batch_id INT NOT NULL,
-        row_number INT NOT NULL,
+        \`row_number\` INT NOT NULL,
         person_id VARCHAR(64) NOT NULL,
         full_name VARCHAR(200) NULL,
         department_code VARCHAR(64) NULL,
@@ -2354,7 +2400,7 @@ export async function ensureBaselineSystemCatalog(
         error_message VARCHAR(500) NULL,
         conflict_action VARCHAR(32) NULL,
         created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-        INDEX idx_ssi_batch_valid (batch_id, valid, row_number),
+        INDEX idx_ssi_batch_valid (batch_id, valid, \`row_number\`),
         INDEX idx_ssi_person_date (person_id, work_date),
         CONSTRAINT fk_ssi_batch FOREIGN KEY (batch_id) REFERENCES shift_submission_batches(id)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
@@ -3385,6 +3431,7 @@ export const REQUIRED_PRODUCTION_COLUMNS: Array<{ table: string; column: string 
   { table: 'shift_submission_batches', column: 'period_ym' },
   { table: 'shift_submission_batches', column: 'department_code' },
   { table: 'shift_submission_items', column: 'batch_id' },
+  { table: 'shift_submission_items', column: 'row_number' },
   { table: 'hr_shift_batch_runs', column: 'period_ym' },
   { table: 'personnel', column: 'person_id' },
   { table: 'personnel', column: 'fingle_id' },
@@ -3622,9 +3669,11 @@ export async function runProductionDatabasePreflightReadOnly(): Promise<Producti
         detail:
           schemaStatus === 'PASS'
             ? `บันทึก schema_migrations ครบ ${appliedMigrationsCount} ฉบับ`
-            : schemaStatus === 'WARN' && schemaDriftDetected
-              ? `ตรวจพบ Schema Drift (${driftFiles.join(', ') || pendingMigrations.join(', ')}) — โครงสร้างตารางมีอยู่แล้วแต่ยังไม่มีแถวใน schema_migrations (แนะนำ npm run db:reconcile -- --confirm)`
-              : `สถานะ Schema ไม่สมบูรณ์ (${pendingMigrations.length} pending, ${checksumMismatchesCount} checksum mismatch)`,
+            : schemaStatus === 'WARN' && driftFiles.length > 0
+              ? `ตรวจพบ Schema Drift (${driftFiles.join(', ')}) — โครงสร้างตารางมีอยู่แล้วแต่ยังไม่มีแถวใน schema_migrations (แนะนำ npm run db:reconcile -- --confirm)`
+              : schemaDriftDetected
+                ? `ตรวจพบ Partial Migration (${pendingMigrations.join(', ')}) — โครงสร้างยังไม่ครบถ้วน ต้องรัน Approved Migration Recovery (npm run db:migrate)`
+                : `สถานะ Schema ไม่สมบูรณ์ (${pendingMigrations.length} pending, ${checksumMismatchesCount} checksum mismatch)`,
       },
       coreApplicationReadiness: {
         status: missingTables.length === 0 && missingColumns.length === 0 ? 'PASS' : 'FAIL',
