@@ -12,8 +12,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-export const VALID_CI_TEST_STATUSES = ['PASS', 'FAIL', 'BLOCKED', 'SKIPPED', 'NOT_VERIFIED'] as const;
+export const VALID_CI_TEST_STATUSES = ['PASS', 'FAIL', 'BLOCKED', 'SKIPPED', 'NOT_VERIFIED', 'NOT_APPLICABLE'] as const;
 export type CiTestStatus = (typeof VALID_CI_TEST_STATUSES)[number];
+
+export const VALID_CI_SCOPES = ['app-deploy', 'database', 'full'] as const;
+export type CiScope = (typeof VALID_CI_SCOPES)[number];
 
 export interface CiTestResultRecord {
   testId: string;
@@ -39,6 +42,7 @@ export interface CiConsolidatedSummary {
   schemaVersion: 1;
   generatedAt: string;
   mode: 'diagnostic-collect-all' | 'focused-retest' | 'final-release-acceptance';
+  ciScope: CiScope;
   commitSha: string;
   artifactSha256: string;
   buildConfigHash: string;
@@ -57,6 +61,8 @@ export interface CiConsolidatedSummary {
     blockedMandatoryIds: string[];
     skippedMandatoryIds: string[];
     notVerifiedMandatoryIds: string[];
+    notApplicableMandatoryIds: string[];
+    invalidNotApplicableMandatoryIds: string[];
   };
   counts: {
     total: number;
@@ -65,6 +71,7 @@ export interface CiConsolidatedSummary {
     blocked: number;
     skipped: number;
     notVerified: number;
+    notApplicable: number;
   };
   rootCauseGroups: Array<{
     rootCauseGroup: string;
@@ -395,15 +402,25 @@ function classifySharedRootCause(errorCode: string | null, errorMessage: string 
   return `ROOT_CAUSE_${errorCode || 'GENERAL_FAILURE'}`;
 }
 
+export function isNotApplicableAllowedForTest(testId: string, ciScope: CiScope): boolean {
+  if (ciScope !== 'app-deploy') {
+    return false;
+  }
+  const def = CI_V2_CATALOG.find((c) => c.testId === testId);
+  return def?.platformRequirement === 'mariadb';
+}
+
 export function evaluateQualityGate(
   results: CiTestResultRecord[],
-  expectedMandatoryIds: string[]
+  expectedMandatoryIds: string[],
+  ciScope: CiScope = 'app-deploy'
 ): CiConsolidatedSummary['qualityGate'] {
   const severity: Record<CiTestStatus, number> = {
-    FAIL: 4,
-    BLOCKED: 3,
-    NOT_VERIFIED: 2,
-    SKIPPED: 1,
+    FAIL: 5,
+    BLOCKED: 4,
+    NOT_VERIFIED: 3,
+    SKIPPED: 2,
+    NOT_APPLICABLE: 1,
     PASS: 0,
   };
   const byId = new Map<string, CiTestResultRecord>();
@@ -418,6 +435,8 @@ export function evaluateQualityGate(
   const blockedMandatoryIds: string[] = [];
   const skippedMandatoryIds: string[] = [];
   const notVerifiedMandatoryIds: string[] = [];
+  const notApplicableMandatoryIds: string[] = [];
+  const invalidNotApplicableMandatoryIds: string[] = [];
 
   for (const id of expectedMandatoryIds) {
     const rec = byId.get(id);
@@ -429,6 +448,12 @@ export function evaluateQualityGate(
     else if (rec.status === 'BLOCKED') blockedMandatoryIds.push(id);
     else if (rec.status === 'SKIPPED') skippedMandatoryIds.push(id);
     else if (rec.status === 'NOT_VERIFIED') notVerifiedMandatoryIds.push(id);
+    else if (rec.status === 'NOT_APPLICABLE') {
+      notApplicableMandatoryIds.push(id);
+      if (!isNotApplicableAllowedForTest(id, ciScope)) {
+        invalidNotApplicableMandatoryIds.push(id);
+      }
+    }
   }
 
   for (const [id, rec] of byId.entries()) {
@@ -438,6 +463,12 @@ export function evaluateQualityGate(
     else if (rec.status === 'BLOCKED') blockedMandatoryIds.push(id);
     else if (rec.status === 'SKIPPED') skippedMandatoryIds.push(id);
     else if (rec.status === 'NOT_VERIFIED') notVerifiedMandatoryIds.push(id);
+    else if (rec.status === 'NOT_APPLICABLE') {
+      notApplicableMandatoryIds.push(id);
+      if (!isNotApplicableAllowedForTest(id, ciScope)) {
+        invalidNotApplicableMandatoryIds.push(id);
+      }
+    }
   }
 
   const passed =
@@ -445,13 +476,15 @@ export function evaluateQualityGate(
     failedMandatoryIds.length === 0 &&
     blockedMandatoryIds.length === 0 &&
     skippedMandatoryIds.length === 0 &&
-    notVerifiedMandatoryIds.length === 0;
+    notVerifiedMandatoryIds.length === 0 &&
+    invalidNotApplicableMandatoryIds.length === 0;
 
   let reasonCode: string | null = null;
   if (!passed) {
     if (failedMandatoryIds.length > 0) reasonCode = 'MANDATORY_TESTS_FAILED';
     else if (blockedMandatoryIds.length > 0) reasonCode = 'MANDATORY_TESTS_BLOCKED';
     else if (notVerifiedMandatoryIds.length > 0) reasonCode = 'MANDATORY_TESTS_NOT_VERIFIED';
+    else if (invalidNotApplicableMandatoryIds.length > 0) reasonCode = 'MANDATORY_TESTS_NOT_APPLICABLE';
     else if (skippedMandatoryIds.length > 0) reasonCode = 'MANDATORY_TESTS_SKIPPED';
     else if (missingMandatoryIds.length > 0) reasonCode = 'MANDATORY_TESTS_MISSING';
   }
@@ -465,11 +498,14 @@ export function evaluateQualityGate(
     blockedMandatoryIds,
     skippedMandatoryIds,
     notVerifiedMandatoryIds,
+    notApplicableMandatoryIds,
+    invalidNotApplicableMandatoryIds,
   };
 }
 
 export function buildConsolidatedSummary(params: {
   mode: CiConsolidatedSummary['mode'];
+  ciScope?: CiScope;
   commitSha: string;
   artifactSha256: string;
   buildConfigHash: string;
@@ -491,16 +527,22 @@ export function buildConsolidatedSummary(params: {
     slowestTests: Array<{ testId: string; testGroup: string; durationMs: number; status: CiTestStatus }>;
   };
 } {
-  const enriched = params.results.map((r) => ({
-    ...r,
-    sharedRootCauseGroup:
-      r.status === 'PASS' ? null : r.sharedRootCauseGroup || classifySharedRootCause(r.errorCode, r.errorMessage),
-  }));
+  const ciScope: CiScope = params.ciScope || 'app-deploy';
+  const enriched = params.results.map((r) => {
+    const allowedNa = r.status === 'NOT_APPLICABLE' && isNotApplicableAllowedForTest(r.testId, ciScope);
+    return {
+      ...r,
+      sharedRootCauseGroup:
+        r.status === 'PASS' || allowedNa
+          ? null
+          : r.sharedRootCauseGroup || classifySharedRootCause(r.errorCode, r.errorMessage),
+    };
+  });
 
   const expectedIds =
     params.expectedMandatoryIds ?? CI_V2_CATALOG.filter((c) => c.mandatory).map((c) => c.testId);
 
-  const qualityGate = evaluateQualityGate(enriched, expectedIds);
+  const qualityGate = evaluateQualityGate(enriched, expectedIds, ciScope);
 
   const counts = {
     total: enriched.length,
@@ -509,11 +551,13 @@ export function buildConsolidatedSummary(params: {
     blocked: enriched.filter((r) => r.status === 'BLOCKED').length,
     skipped: enriched.filter((r) => r.status === 'SKIPPED').length,
     notVerified: enriched.filter((r) => r.status === 'NOT_VERIFIED').length,
+    notApplicable: enriched.filter((r) => r.status === 'NOT_APPLICABLE').length,
   };
 
   const rootCauseMap = new Map<string, { errorCodes: Set<string>; testIds: string[] }>();
   for (const r of enriched) {
     if (r.status === 'PASS') continue;
+    if (r.status === 'NOT_APPLICABLE' && isNotApplicableAllowedForTest(r.testId, ciScope)) continue;
     const grp = r.sharedRootCauseGroup || 'ROOT_CAUSE_UNCLASSIFIED';
     const entry = rootCauseMap.get(grp) || { errorCodes: new Set<string>(), testIds: [] };
     if (r.errorCode) entry.errorCodes.add(r.errorCode);
@@ -546,6 +590,7 @@ export function buildConsolidatedSummary(params: {
     schemaVersion: 1,
     generatedAt: new Date().toISOString(),
     mode: params.mode,
+    ciScope,
     commitSha: params.commitSha,
     artifactSha256: params.artifactSha256,
     buildConfigHash: params.buildConfigHash,
@@ -564,11 +609,12 @@ export function buildConsolidatedSummary(params: {
   const lines: string[] = [
     `# SAM_ATT V2 Standalone — CI V2.0 Consolidated Report (${params.mode})`,
     '',
+    `- **CI Scope**: \`${ciScope}\``,
     `- **Commit SHA**: \`${params.commitSha}\``,
     `- **Artifact SHA-256**: \`${params.artifactSha256}\``,
     `- **Quality Gate**: **${qualityGate.passed ? 'PASS' : `FAIL (${qualityGate.reasonCode})`}**`,
     `- **Release Publication Allowed**: **${summary.releasePublicationAllowed ? 'YES' : 'NO (BLOCKED)'}**`,
-    `- **Counts**: PASS=${counts.pass}, FAIL=${counts.fail}, BLOCKED=${counts.blocked}, NOT_VERIFIED=${counts.notVerified}, SKIPPED=${counts.skipped} (Total=${counts.total})`,
+    `- **Counts**: PASS=${counts.pass}, NOT_APPLICABLE=${counts.notApplicable}, FAIL=${counts.fail}, BLOCKED=${counts.blocked}, NOT_VERIFIED=${counts.notVerified}, SKIPPED=${counts.skipped} (Total=${counts.total})`,
     `- **Wall-Clock Duration**: ${params.totalDurationMs} ms (Estimated Sequential Baseline: ${sequentialEstimate} ms)`,
     '',
     '## Test Results',
@@ -677,8 +723,9 @@ async function executeDefinition(params: {
   commitSha: string;
   artifactSha256: string;
   injectedFailures: Set<string>;
+  ciScope: CiScope;
 }): Promise<CiTestResultRecord> {
-  const { def, repoRoot, sandboxRoot, logDir, commitSha, artifactSha256, injectedFailures } = params;
+  const { def, repoRoot, sandboxRoot, logDir, commitSha, artifactSha256, injectedFailures, ciScope } = params;
   const isoDir = path.join(sandboxRoot, def.testId);
   fs.mkdirSync(isoDir, { recursive: true });
   const logPath = path.join(logDir, `${def.testId}.log`);
@@ -731,6 +778,28 @@ async function executeDefinition(params: {
   }
 
   if (def.platformRequirement === 'mariadb' && !process.env.SAM_ATT_MARIADB_TEST_URL) {
+    if (ciScope === 'app-deploy') {
+      return {
+        testId: def.testId,
+        testName: def.testName,
+        testGroup: def.testGroup,
+        status: 'NOT_APPLICABLE',
+        mandatory: def.mandatory,
+        durationMs: 0,
+        commitSha,
+        artifactSha256,
+        dependencyIds: def.dependencyIds,
+        errorCode: 'MARIADB_NOT_APPLICABLE_IN_APP_DEPLOY_SCOPE',
+        errorMessage:
+          'MariaDB runtime verification is out of scope for ordinary application/deployment CI (ciScope=app-deploy). Conditional MariaDB acceptance runs in .github/workflows/database-acceptance.yml.',
+        expectedResult: 'NOT_APPLICABLE in app-deploy scope',
+        actualResult: 'NOT_APPLICABLE (ciScope=app-deploy)',
+        diagnosticLogPath: null,
+        sourceLocation: def.sourceLocation,
+        reproductionCommand: def.reproductionCommand,
+        sharedRootCauseGroup: null,
+      };
+    }
     return {
       testId: def.testId,
       testName: def.testName,
@@ -840,6 +909,7 @@ export async function runParallelCollectAll(options: {
   repoRoot: string;
   outDir: string;
   mode: CiConsolidatedSummary['mode'];
+  ciScope?: CiScope;
   commitSha?: string;
   artifactSha256?: string;
   concurrency?: number;
@@ -851,6 +921,7 @@ export async function runParallelCollectAll(options: {
   fastOnly?: boolean;
 }): Promise<{ summary: CiConsolidatedSummary; exitCode: number }> {
   const startedAll = Date.now();
+  const ciScope: CiScope = options.ciScope || 'app-deploy';
   const buildConfigHash = computeRepoStateHash(options.repoRoot);
   const commitSha = options.commitSha || process.env.GITHUB_SHA || 'uncommitted-local-workspace';
   const artifactSha256 = options.artifactSha256 || buildConfigHash;
@@ -997,6 +1068,7 @@ export async function runParallelCollectAll(options: {
             commitSha,
             artifactSha256,
             injectedFailures: injectedSet,
+            ciScope,
           });
           resultsById.set(rem.testId, r);
         }
@@ -1015,6 +1087,7 @@ export async function runParallelCollectAll(options: {
               commitSha,
               artifactSha256,
               injectedFailures: injectedSet,
+              ciScope,
             })
           )
         );
@@ -1034,6 +1107,7 @@ export async function runParallelCollectAll(options: {
   const orderedResults = targetDefs.map((d) => resultsById.get(d.testId)!);
   const bundle = buildConsolidatedSummary({
     mode: options.mode,
+    ciScope,
     commitSha,
     artifactSha256,
     buildConfigHash,
@@ -1125,11 +1199,13 @@ export function consolidateResultArtifacts(params: {
   commitSha: string;
   artifactSha256: string;
   mode: CiConsolidatedSummary['mode'];
+  ciScope?: CiScope;
   repoRoot: string;
   totalDurationMs?: number;
   expectedMandatoryIds?: string[];
   strictGate?: boolean;
 }): { bundle: ReturnType<typeof buildConsolidatedSummary>; exitCode: number } {
+  const ciScope: CiScope = params.ciScope || 'app-deploy';
   const inputDirResolved = params.inputDir ? path.resolve(params.repoRoot, params.inputDir) : '';
   const merged: CiTestResultRecord[] = [];
   const validStatusSet = new Set<string>(VALID_CI_TEST_STATUSES);
@@ -1306,6 +1382,7 @@ export function consolidateResultArtifacts(params: {
 
   const bundle = buildConsolidatedSummary({
     mode: params.mode,
+    ciScope,
     commitSha: params.commitSha,
     artifactSha256: params.artifactSha256,
     buildConfigHash: computeRepoStateHash(params.repoRoot),
@@ -1338,10 +1415,29 @@ export function isCliEntrypoint(argv1: string | undefined, moduleUrl: string): b
   }
 }
 
+function parseCiScopeArg(raw: string): CiScope {
+  const trimmed = String(raw || '').trim().toLowerCase();
+  if (!trimmed) {
+    const envScope = String(process.env.SAM_ATT_CI_SCOPE || '').trim().toLowerCase();
+    if ((VALID_CI_SCOPES as readonly string[]).includes(envScope)) {
+      return envScope as CiScope;
+    }
+    if (String(process.env.SAM_ATT_RUN_MARIADB || '').trim().toLowerCase() === 'true') {
+      return 'full';
+    }
+    return 'app-deploy';
+  }
+  if (!(VALID_CI_SCOPES as readonly string[]).includes(trimmed)) {
+    throw new Error(`INVALID_CI_SCOPE: Unsupported --ci-scope '${raw}'. Expected one of: ${VALID_CI_SCOPES.join(', ')}.`);
+  }
+  return trimmed as CiScope;
+}
+
 async function main(): Promise<void> {
   const cmd = String(process.argv[2] || 'run').trim();
   const repoRoot = process.cwd();
   const outDir = path.resolve(repoRoot, readArg('--out-dir') || path.join(os.tmpdir(), 'sam_att_ci_v2_reports'));
+  const ciScope = parseCiScopeArg(readArg('--ci-scope'));
 
   if (cmd === 'consolidate') {
     const inputArg = readArg('--input-dir');
@@ -1357,6 +1453,7 @@ async function main(): Promise<void> {
       commitSha,
       artifactSha256: artifactSha,
       mode: modeRaw,
+      ciScope,
       repoRoot,
       totalDurationMs: totalMsArg,
       strictGate,
@@ -1368,6 +1465,7 @@ async function main(): Promise<void> {
     process.stdout.write(
       JSON.stringify({
         ok: bundle.summary.qualityGate.passed,
+        ciScope: bundle.summary.ciScope,
         releasePublicationAllowed: bundle.summary.releasePublicationAllowed,
         counts: bundle.summary.counts,
         qualityGate: bundle.summary.qualityGate,
@@ -1399,6 +1497,7 @@ async function main(): Promise<void> {
     repoRoot,
     outDir,
     mode,
+    ciScope,
     commitSha: readArg('--commit-sha') || undefined,
     artifactSha256: readArg('--artifact-sha256') || undefined,
     selectedGroups,
@@ -1413,6 +1512,7 @@ async function main(): Promise<void> {
     JSON.stringify(
       {
         mode: summary.mode,
+        ciScope: summary.ciScope,
         totalDurationMs: summary.totalDurationMs,
         sequentialBaselineEstimateMs: summary.sequentialBaselineEstimateMs,
         parallelSpeedupFactor: summary.parallelSpeedupFactor,

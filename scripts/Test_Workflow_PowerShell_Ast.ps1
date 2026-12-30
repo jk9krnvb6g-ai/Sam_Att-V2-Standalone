@@ -1697,7 +1697,7 @@ $outputPayload = [PSCustomObject]@{
 }
 $outputJson = $outputPayload | ConvertTo-Json -Depth 6 -Compress
 if (-not [string]::IsNullOrWhiteSpace($JsonDiagnosticsPath)) {
-    [System.IO.File]::WriteAllText($JsonDiagnosticsPath, ($outputJson + "`n"), [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText($JsonDiagnosticsPath, ($outputJson + "`n"), (New-Object System.Text.UTF8Encoding($false)))
 }
 
 if ($IncludeJsonOutput) {
@@ -1711,3 +1711,5 @@ if ($IncludeJsonOutput) {
     }
 }
 
+$global:LASTEXITCODE = 0
+exit 0

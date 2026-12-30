@@ -451,6 +451,65 @@ test('Phase 02B + CI V2.0 Fast-Feedback Suite (Scanner Parity, 7 Ancestry Scenar
       );
       assert.equal(evaluateQualityGate(spoofedMandatory, mandatoryIds).passed, false, 'mandatory=false spoof must not bypass quality gate');
 
+      // Scope-aware NOT_APPLICABLE rules: ONLY MDB-01 under ciScope='app-deploy' may be NOT_APPLICABLE; NOT_VERIFIED is NEVER allowed
+      const mdbNotVerRecs = mandatoryIds.map((id) => makeRec(id, id === 'MDB-01' ? 'NOT_VERIFIED' : 'PASS'));
+      const mdbNvGate = evaluateQualityGate(mdbNotVerRecs, mandatoryIds, 'app-deploy');
+      assert.equal(mdbNvGate.passed, false, 'MDB-01 NOT_VERIFIED must still fail even in app-deploy scope');
+      assert.equal(mdbNvGate.reasonCode, 'MANDATORY_TESTS_NOT_VERIFIED');
+
+      const mdbNaRecs = mandatoryIds.map((id) => makeRec(id, id === 'MDB-01' ? 'NOT_APPLICABLE' : 'PASS'));
+      const mdbNaAppGate = evaluateQualityGate(mdbNaRecs, mandatoryIds, 'app-deploy');
+      assert.equal(mdbNaAppGate.passed, true, 'MDB-01 NOT_APPLICABLE must be permitted in app-deploy scope');
+      assert.deepEqual(mdbNaAppGate.notApplicableMandatoryIds, ['MDB-01']);
+      assert.deepEqual(mdbNaAppGate.invalidNotApplicableMandatoryIds, []);
+
+      for (const strictScope of ['database', 'full'] as const) {
+        const strictGate = evaluateQualityGate(mdbNaRecs, mandatoryIds, strictScope);
+        assert.equal(strictGate.passed, false, `MDB-01 NOT_APPLICABLE must fail in ${strictScope} scope`);
+        assert.equal(strictGate.reasonCode, 'MANDATORY_TESTS_NOT_APPLICABLE');
+        assert.deepEqual(strictGate.invalidNotApplicableMandatoryIds, ['MDB-01']);
+      }
+
+      const spoofedBuildNa = mandatoryIds.map((id) => makeRec(id, id === 'BUILD-01' ? 'NOT_APPLICABLE' : 'PASS'));
+      const spoofedBuildGate = evaluateQualityGate(spoofedBuildNa, mandatoryIds, 'app-deploy');
+      assert.equal(spoofedBuildGate.passed, false, 'Non-MariaDB test BUILD-01 must NEVER be allowed as NOT_APPLICABLE');
+      assert.equal(spoofedBuildGate.reasonCode, 'MANDATORY_TESTS_NOT_APPLICABLE');
+      assert.deepEqual(spoofedBuildGate.invalidNotApplicableMandatoryIds, ['BUILD-01']);
+
+      // Verify runParallelCollectAll emits NOT_APPLICABLE (never PASS) for MDB-01 in app-deploy scope without SAM_ATT_MARIADB_TEST_URL
+      const prevMdbUrl = process.env.SAM_ATT_MARIADB_TEST_URL;
+      delete process.env.SAM_ATT_MARIADB_TEST_URL;
+      try {
+        const mdbAppRun = await runParallelCollectAll({
+          repoRoot: REPO_ROOT,
+          outDir: path.join(tmpOut, 'mdb_scope_app'),
+          mode: 'diagnostic-collect-all',
+          ciScope: 'app-deploy',
+          commitSha: 'a'.repeat(40),
+          artifactSha256: 'b'.repeat(64),
+          selectedGroups: ['mariadb-migrations'],
+        });
+        const mdbAppRec = mdbAppRun.summary.results.find((r) => r.testId === 'MDB-01');
+        assert.equal(mdbAppRec?.status, 'NOT_APPLICABLE');
+        assert.notEqual(mdbAppRec?.status, 'PASS');
+
+        const mdbDbRun = await runParallelCollectAll({
+          repoRoot: REPO_ROOT,
+          outDir: path.join(tmpOut, 'mdb_scope_db'),
+          mode: 'diagnostic-collect-all',
+          ciScope: 'database',
+          commitSha: 'a'.repeat(40),
+          artifactSha256: 'b'.repeat(64),
+          selectedGroups: ['mariadb-migrations'],
+        });
+        const mdbDbRec = mdbDbRun.summary.results.find((r) => r.testId === 'MDB-01');
+        assert.equal(mdbDbRec?.status, 'NOT_VERIFIED');
+        assert.equal(mdbDbRun.exitCode, 1);
+      } finally {
+        if (prevMdbUrl === undefined) delete process.env.SAM_ATT_MARIADB_TEST_URL;
+        else process.env.SAM_ATT_MARIADB_TEST_URL = prevMdbUrl;
+      }
+
       // Verify isCliEntrypoint resolves across absolute/relative paths cleanly
       const runnerAbs = path.resolve(REPO_ROOT, 'tests', 'ci', 'ci-v2-runner.ts');
       const runnerUrl = pathToFileURL(runnerAbs).href;
@@ -481,9 +540,10 @@ test('Phase 02B + CI V2.0 Fast-Feedback Suite (Scanner Parity, 7 Ancestry Scenar
         assert.equal(/\b(?:Write|Get|Set|Test|Assert|Invoke|New|Remove|Add|Resolve|Copy|Wait|Start|Stop|Convert|Protect|Format|Normalize|Finalize)-[A-Za-z0-9]+\(\)/.test(txt), false, `${rel} must not invoke PowerShell cmdlet/function with empty ()`);
       }
 
-      // Verify ci-v2-collect-all.yml zero hardcoded durationMs = 1000 & explicit candidate_build_ok + Phase 4/5 strict gate
+      // Verify ci-v2-collect-all.yml zero hardcoded durationMs = 1000, app-deploy scope separation & Phase 4/5 strict gate
       const collectAllYaml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'ci-v2-collect-all.yml'), 'utf8');
       assert.equal(collectAllYaml.includes('durationMs = 1000'), false, 'ci-v2-collect-all.yml must not emit hardcoded durationMs = 1000');
+      assert.equal(collectAllYaml.includes('Provision Isolated Ephemeral MariaDB Server'), false, 'ci-v2-collect-all.yml must NOT provision mandatory MariaDB in ordinary app-deploy CI');
       assert.ok(collectAllYaml.includes('candidate_build_ok'), 'ci-v2-collect-all.yml must track explicit per-step candidate_build_ok');
       assert.ok(collectAllYaml.includes('-BuildFailedUpstream'), 'ci-v2-collect-all.yml must pass -BuildFailedUpstream to collect-all worker');
       assert.ok(collectAllYaml.includes('Test_Workflow_PowerShell_Ast.ps1') && collectAllYaml.includes('-RunSelfTests'), 'ci-v2-collect-all.yml must run Test_Workflow_PowerShell_Ast.ps1 -RunSelfTests');
@@ -492,11 +552,26 @@ test('Phase 02B + CI V2.0 Fast-Feedback Suite (Scanner Parity, 7 Ancestry Scenar
         'release_publication_allowed:',
         "needs.consolidate-and-quality-gate.outputs.quality_gate_passed == 'true'",
         "needs.consolidate-and-quality-gate.outputs.release_publication_allowed == 'true'",
-        'Provision Isolated Ephemeral MariaDB Server',
+        '--ci-scope app-deploy',
+        '-CiScope "app-deploy"',
         'PUBLICATION_BLOCKED:',
       ]) {
         assert.ok(collectAllYaml.includes(gateMarker), `ci-v2-collect-all.yml missing Phase 4/5 gate marker: ${gateMarker}`);
       }
+
+      // Verify separated conditional database-acceptance.yml retains isolated 127.0.0.1:3307 MariaDB verification
+      const dbAcceptancePath = path.join(REPO_ROOT, '.github', 'workflows', 'database-acceptance.yml');
+      assert.equal(fs.existsSync(dbAcceptancePath), true, 'Missing .github/workflows/database-acceptance.yml');
+      const dbAcceptanceYaml = fs.readFileSync(dbAcceptancePath, 'utf8');
+      for (const dbMarker of [
+        'Provision Isolated Ephemeral MariaDB Server (127.0.0.1:3307)',
+        '-CiScope "database"',
+        'Stop & Clean Isolated Ephemeral MariaDB Server',
+        'MDB-01',
+      ]) {
+        assert.ok(dbAcceptanceYaml.includes(dbMarker), `database-acceptance.yml missing marker: ${dbMarker}`);
+      }
+      assert.equal(dbAcceptanceYaml.includes('10.1.0.201'), false, 'database-acceptance.yml must NEVER reference production DB server 10.1.0.201');
 
       // Verify Test_Workflow_PowerShell_Ast.ps1 uses context-aware expression detection (no naive raw-text Contains) and validates itself
       const astGateSrc = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'Test_Workflow_PowerShell_Ast.ps1'), 'utf8');
@@ -653,6 +728,107 @@ test('Phase 02B + CI V2.0 Fast-Feedback Suite (Scanner Parity, 7 Ancestry Scenar
       const passJson = JSON.parse(cliPassRes.stdout.trim());
       assert.equal(passJson.ok, true);
       assert.equal(passJson.releasePublicationAllowed, true);
+
+      // CLI consolidate --strict-gate with MDB-01=NOT_APPLICABLE: passes in app-deploy, blocked in database
+      const cliInMdbNa = path.join(tmpOut, 'cli_in_mdb_na');
+      fs.mkdirSync(cliInMdbNa, { recursive: true });
+      fs.writeFileSync(
+        path.join(cliInMdbNa, 'all.results.json'),
+        JSON.stringify(mandatoryIds.map((id) => makeRec(id, id === 'MDB-01' ? 'NOT_APPLICABLE' : 'PASS'))),
+        'utf8'
+      );
+      const cliNaAppRes = spawnSync(
+        process.execPath,
+        [
+          '--import',
+          tsxLoaderUrl,
+          runnerAbs,
+          'consolidate',
+          '--input-dir',
+          cliInMdbNa,
+          '--out-dir',
+          path.join(tmpOut, 'cli_out_mdb_na_app'),
+          '--commit-sha',
+          commitOk,
+          '--artifact-sha256',
+          artOk,
+          '--mode',
+          'diagnostic-collect-all',
+          '--ci-scope',
+          'app-deploy',
+          '--strict-gate',
+        ],
+        { cwd: REPO_ROOT, encoding: 'utf8' }
+      );
+      assert.equal(cliNaAppRes.status, 0, `consolidate --strict-gate --ci-scope app-deploy MUST exit 0 when only MDB-01 is NOT_APPLICABLE (stderr=${cliNaAppRes.stderr})`);
+      const naAppJson = JSON.parse(cliNaAppRes.stdout.trim());
+      assert.equal(naAppJson.ok, true);
+      assert.equal(naAppJson.releasePublicationAllowed, true);
+      assert.equal(naAppJson.counts.notApplicable, 1);
+
+      const cliNaDbRes = spawnSync(
+        process.execPath,
+        [
+          '--import',
+          tsxLoaderUrl,
+          runnerAbs,
+          'consolidate',
+          '--input-dir',
+          cliInMdbNa,
+          '--out-dir',
+          path.join(tmpOut, 'cli_out_mdb_na_db'),
+          '--commit-sha',
+          commitOk,
+          '--artifact-sha256',
+          artOk,
+          '--mode',
+          'diagnostic-collect-all',
+          '--ci-scope',
+          'database',
+          '--strict-gate',
+        ],
+        { cwd: REPO_ROOT, encoding: 'utf8' }
+      );
+      assert.equal(cliNaDbRes.status, 1, 'consolidate --strict-gate --ci-scope database MUST exit 1 when MDB-01 is NOT_APPLICABLE');
+      const naDbJson = JSON.parse(cliNaDbRes.stdout.trim());
+      assert.equal(naDbJson.ok, false);
+      assert.equal(naDbJson.releasePublicationAllowed, false);
+
+      // Spoofing BUILD-01 as NOT_APPLICABLE in app-deploy scope MUST exit 1
+      const cliInBuildNa = path.join(tmpOut, 'cli_in_build_na');
+      fs.mkdirSync(cliInBuildNa, { recursive: true });
+      fs.writeFileSync(
+        path.join(cliInBuildNa, 'all.results.json'),
+        JSON.stringify(mandatoryIds.map((id) => makeRec(id, id === 'BUILD-01' ? 'NOT_APPLICABLE' : 'PASS'))),
+        'utf8'
+      );
+      const cliBuildNaRes = spawnSync(
+        process.execPath,
+        [
+          '--import',
+          tsxLoaderUrl,
+          runnerAbs,
+          'consolidate',
+          '--input-dir',
+          cliInBuildNa,
+          '--out-dir',
+          path.join(tmpOut, 'cli_out_build_na'),
+          '--commit-sha',
+          commitOk,
+          '--artifact-sha256',
+          artOk,
+          '--mode',
+          'diagnostic-collect-all',
+          '--ci-scope',
+          'app-deploy',
+          '--strict-gate',
+        ],
+        { cwd: REPO_ROOT, encoding: 'utf8' }
+      );
+      assert.equal(cliBuildNaRes.status, 1, 'consolidate --strict-gate MUST reject spoofed BUILD-01=NOT_APPLICABLE even in app-deploy scope');
+      const buildNaJson = JSON.parse(cliBuildNaRes.stdout.trim());
+      assert.equal(buildNaJson.ok, false);
+      assert.equal(buildNaJson.releasePublicationAllowed, false);
     } finally {
       if (prevDrill === undefined) delete process.env.SAM_ATT_CI_V2_DIAGNOSTIC_DRILL;
       else process.env.SAM_ATT_CI_V2_DIAGNOSTIC_DRILL = prevDrill;

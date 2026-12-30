@@ -5348,4 +5348,103 @@ jobs:
       'ci-v2-collect-all.yml and Test_Staging_Contract_And_Live_CI.ps1 must track explicit build/test results and real timings in collect-all mode'
     );
   });
+
+  await t.test('46. MASTER CI V2.0 SCOPE CORRECTION & CONSOLIDATED FIXES: App-Deploy vs Conditional MariaDB Acceptance, PS 5.1 AST/LASTEXITCODE, Provenance & Ephemeral Root CA', () => {
+    const dbWfPath = path.resolve(repoRoot, '.github', 'workflows', 'database-acceptance.yml');
+    const collectAllWfPath = path.resolve(repoRoot, '.github', 'workflows', 'ci-v2-collect-all.yml');
+    const astGatePath = path.resolve(repoRoot, 'scripts', 'Test_Workflow_PowerShell_Ast.ps1');
+    const parallelPsPath = path.resolve(repoRoot, 'scripts', 'Test_Parallel_CollectAll_CI.ps1');
+    const buildPkgCiPath = path.resolve(repoRoot, 'scripts', 'Build_SamDev_V14_Package_CI.ps1');
+    const liveLifecyclePath = path.resolve(repoRoot, 'scripts', 'Test_Live_Lifecycle_CI.ps1');
+
+    assert.equal(fs.existsSync(dbWfPath), true, 'Missing .github/workflows/database-acceptance.yml');
+    const dbWfSrc = fs.readFileSync(dbWfPath, 'utf8');
+    const collectAllWfSrc = fs.readFileSync(collectAllWfPath, 'utf8');
+    const astGateSrc = fs.readFileSync(astGatePath, 'utf8');
+    const parallelPsSrc = fs.readFileSync(parallelPsPath, 'utf8');
+    const buildPkgCiSrc = fs.readFileSync(buildPkgCiPath, 'utf8');
+    const liveLifecycleSrc = fs.readFileSync(liveLifecyclePath, 'utf8');
+
+    // 1. All .github/workflows/*.yml parse cleanly, stay 7-bit ASCII without BOM, and avoid PS Core ::new(
+    const wfDir = path.resolve(repoRoot, '.github', 'workflows');
+    const ymlFiles = fs.readdirSync(wfDir).filter((f) => f.endsWith('.yml') || f.endsWith('.yaml'));
+    assert.ok(ymlFiles.includes('database-acceptance.yml'));
+    for (const wfFile of ymlFiles) {
+      const full = path.join(wfDir, wfFile);
+      const rawBuf = fs.readFileSync(full);
+      const rawTxt = rawBuf.toString('utf8');
+      assert.equal(rawBuf[0] === 0xef && rawBuf[1] === 0xbb && rawBuf[2] === 0xbf, false, `${wfFile} must have no UTF-8 BOM`);
+      if (wfFile !== 'ci.yml') {
+        assert.equal(/[^\x00-\x7F]/.test(rawTxt), false, `${wfFile} must be strictly 7-bit ASCII`);
+        assert.equal(rawTxt.includes('[System.Text.UTF8Encoding]::new($false)'), false, `${wfFile} must not use ::new(`);
+      }
+      const wfDoc = YAML.parseDocument(rawTxt);
+      assert.equal(wfDoc.errors.length, 0, `${wfFile} must parse cleanly as YAML`);
+      YAML.visit(wfDoc, {
+        Pair(_k, pair) {
+          if (YAML.isScalar(pair.key) && pair.key.value === 'run' && YAML.isScalar(pair.value) && typeof pair.value.value === 'string') {
+            assert.equal(/[^\x00-\x7F]/.test(pair.value.value), false, `${wfFile} executable run block must be strictly 7-bit ASCII`);
+          }
+        },
+        Scalar(_k, node) {
+          if (typeof node.value === 'string' && node.value.includes('${{')) {
+            assert.ok(node.value.length < 1000, `${wfFile} expression scalar must remain < 1000 chars`);
+          }
+        },
+      });
+    }
+
+    // 2. database-acceptance.yml ordering, isolated 127.0.0.1:3307 binding, strict MDB-01=PASS enforcement & zero prod DB leakage
+    const dbAstIdx = dbWfSrc.indexOf('Test_Workflow_PowerShell_Ast.ps1');
+    const dbParamIdx = dbWfSrc.indexOf('Test-SamAttPowerShellParameterContracts');
+    const dbNodeIdx = dbWfSrc.indexOf('Set up Production Node.js');
+    const dbNpmIdx = dbWfSrc.indexOf('run: npm ci');
+    assert.ok(
+      dbAstIdx > 0 && dbParamIdx > dbAstIdx && dbParamIdx < dbNodeIdx && dbNodeIdx < dbNpmIdx,
+      'database-acceptance.yml must run AST validation and parameter contracts BEFORE Node setup and npm ci'
+    );
+    assert.equal(dbWfSrc.includes('10.1.0.201'), false, 'database-acceptance.yml must never touch external DB 10.1.0.201');
+    assert.ok(dbWfSrc.includes('--bind-address=127.0.0.1') && dbWfSrc.includes('--port=3307'));
+    assert.ok(dbWfSrc.includes('-CiScope "database"') && dbWfSrc.includes('$mdb.status -ne "PASS"'));
+
+    // 3. ci-v2-collect-all.yml scope separation (app-deploy, no inline MariaDB provisioning, qualityGate.reasonCode reporting)
+    assert.equal(collectAllWfSrc.includes('Provision Isolated Ephemeral MariaDB Server'), false);
+    assert.ok(
+      collectAllWfSrc.includes('--ci-scope app-deploy') &&
+        collectAllWfSrc.includes('-CiScope "app-deploy"') &&
+        collectAllWfSrc.includes('qualityGate.reasonCode') &&
+        collectAllWfSrc.includes('$sum.ciScope -eq "app-deploy"'),
+      'ci-v2-collect-all.yml must enforce app-deploy scope and strict qualityGate reasonCode reporting'
+    );
+
+    // 4. PS51-01 LASTEXITCODE & New-Object UTF8Encoding fix
+    assert.ok(astGateSrc.includes('New-Object System.Text.UTF8Encoding($false)'));
+    assert.ok(/\$global:LASTEXITCODE\s*=\s*0\s*\r?\n\s*exit 0\s*$/.test(astGateSrc), 'Test_Workflow_PowerShell_Ast.ps1 must end cleanly with $global:LASTEXITCODE = 0 and exit 0');
+
+    // 5. Test_Parallel_CollectAll_CI.ps1 -CiScope, safe LASTEXITCODE checks & NOT_APPLICABLE solely in app-deploy
+    assert.ok(
+      parallelPsSrc.includes('[string]$CiScope = ""') &&
+        parallelPsSrc.includes('$null -ne $LASTEXITCODE') &&
+        parallelPsSrc.includes('MARIADB_NOT_APPLICABLE_IN_APP_DEPLOY_SCOPE') &&
+        parallelPsSrc.includes('"NOT_APPLICABLE"'),
+      'Test_Parallel_CollectAll_CI.ps1 must support -CiScope, null-safe LASTEXITCODE checks, and app-deploy NOT_APPLICABLE semantics'
+    );
+
+    // 6. BUILD-PKG-01 provenance packageVersion/builtAt & Invoke-SamAttNativeCommand smoke boot
+    assert.ok(
+      buildPkgCiSrc.includes('packageVersion = [string]$pkgObj.version') &&
+        buildPkgCiSrc.includes('builtAt = $builtTimestampUtc') &&
+        buildPkgCiSrc.includes('Invoke-SamAttNativeCommand -Executable $extractedNodeExe'),
+      'Build_SamDev_V14_Package_CI.ps1 must populate packageVersion/builtAt in provenance and avoid PS 5.1 2>&1 NativeCommandError'
+    );
+
+    // 7. LIVE-13 ephemeral LocalMachine\Root cert trust & cleanup in finally
+    assert.equal(liveLifecycleSrc.includes('::new('), false, 'Test_Live_Lifecycle_CI.ps1 must use New-Object for PS 5.1 compatibility');
+    assert.ok(
+      liveLifecycleSrc.includes('function Import-CiTestCertToLocalMachineRoot') &&
+        liveLifecycleSrc.includes('function Remove-CiTestCertsFromLocalMachineRoot') &&
+        liveLifecycleSrc.includes('finally {'),
+      'Test_Live_Lifecycle_CI.ps1 must import generated CI test Root CA certs during test execution and remove them in finally'
+    );
+  });
 });

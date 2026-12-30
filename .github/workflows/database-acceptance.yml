@@ -1,0 +1,224 @@
+name: Conditional Isolated MariaDB Database Acceptance
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches:
+      - 'main'
+      - 'refactor/**'
+      - 'hotfix/**'
+    paths:
+      - 'database/**'
+      - 'backend/src/database/**'
+      - 'scripts/Migrate.ps1'
+      - '.github/workflows/database-acceptance.yml'
+  push:
+    branches:
+      - 'main'
+      - 'refactor/**'
+    paths:
+      - 'database/**'
+      - 'backend/src/database/**'
+      - 'scripts/Migrate.ps1'
+      - '.github/workflows/database-acceptance.yml'
+
+jobs:
+  mariadb-runtime-acceptance:
+    name: Isolated Ephemeral MariaDB 007->008 Runtime & Safety Acceptance
+    runs-on: windows-latest
+    steps:
+      - name: Checkout Repository (Full History)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Early Workflow & Scripts PowerShell AST Validation Gate
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $PWD "scripts\Test_Workflow_PowerShell_Ast.ps1") -RepoRoot $PWD.Path -RunSelfTests
+          if ($LASTEXITCODE -ne 0) {
+            throw "WORKFLOW_POWERSHELL_AST_GATE_FAILED: exit $LASTEXITCODE"
+          }
+
+      - name: Verify PowerShell Parameter Contracts (All Pipeline Scripts)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          . .\scripts\BootstrapRuntime.ps1
+          $res = Test-SamAttPowerShellParameterContracts -RepoRoot $PWD.Path
+          if (-not $res.Ok) {
+            throw "POWERSHELL_PARAMETER_CONTRACTS_FAILED: Ok=false"
+          }
+
+      - name: Set up Production Node.js v26.13.1
+        uses: actions/setup-node@v4
+        with:
+          node-version: '26.13.1'
+          cache: 'npm'
+
+      - name: Install Dependencies Cleanly (npm ci)
+        run: npm ci
+
+      - name: Run Database Safety & SQLite Migration Isolation Baseline
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          node --import tsx --test backend/tests/gate7n-fixture-isolation.test.ts
+          if ($LASTEXITCODE -ne 0) {
+            throw "SQLITE_DATABASE_SAFETY_FAILED: exit $LASTEXITCODE"
+          }
+
+      - name: Provision Isolated Ephemeral MariaDB Server (127.0.0.1:3307)
+        shell: powershell
+        env:
+          SAM_ATT_GHA_RUNNER_TEMP: ${{ runner.temp }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $mdbBase = Join-Path $env:SAM_ATT_GHA_RUNNER_TEMP "mariadb_ci_3307"
+          $mdbData = Join-Path $mdbBase "data"
+          New-Item -ItemType Directory -Path $mdbBase -Force | Out-Null
+
+          $mdbBinDir = $null
+          foreach ($cand in @("mariadbd.exe", "mysqld.exe")) {
+            $cmd = Get-Command $cand -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($null -ne $cmd) { $mdbBinDir = Split-Path -Parent $cmd.Source; break }
+          }
+          if ([string]::IsNullOrWhiteSpace($mdbBinDir)) {
+            if (Get-Command choco -ErrorAction SilentlyContinue) {
+              & choco install mariadb --yes --no-progress --params="'/NoService'" | Out-Null
+              foreach ($pat in @("C:\Program Files\MariaDB*", "C:\ProgramData\chocolatey\lib\mariadb*")) {
+                foreach ($dir in @(Get-Item $pat -ErrorAction SilentlyContinue)) {
+                  $exe = Get-ChildItem -Path $dir.FullName -Filter "mariadbd.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+                  if ($null -eq $exe) { $exe = Get-ChildItem -Path $dir.FullName -Filter "mysqld.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1 }
+                  if ($null -ne $exe) { $mdbBinDir = $exe.DirectoryName; break }
+                }
+                if (-not [string]::IsNullOrWhiteSpace($mdbBinDir)) { break }
+              }
+            }
+          }
+          if ([string]::IsNullOrWhiteSpace($mdbBinDir)) {
+            throw "MARIADB_PROVISIONING_FAILED: Could not locate or install MariaDB binaries on isolated CI runner."
+          }
+
+          $installDbExe = Join-Path $mdbBinDir "mariadb-install-db.exe"
+          if (-not (Test-Path -LiteralPath $installDbExe -PathType Leaf)) { $installDbExe = Join-Path $mdbBinDir "mysql_install_db.exe" }
+          $serverExe = Join-Path $mdbBinDir "mariadbd.exe"
+          if (-not (Test-Path -LiteralPath $serverExe -PathType Leaf)) { $serverExe = Join-Path $mdbBinDir "mysqld.exe" }
+          $clientExe = Join-Path $mdbBinDir "mariadb.exe"
+          if (-not (Test-Path -LiteralPath $clientExe -PathType Leaf)) { $clientExe = Join-Path $mdbBinDir "mysql.exe" }
+          if (-not (Test-Path -LiteralPath $installDbExe -PathType Leaf) -or -not (Test-Path -LiteralPath $serverExe -PathType Leaf) -or -not (Test-Path -LiteralPath $clientExe -PathType Leaf)) {
+            throw "MARIADB_PROVISIONING_FAILED: Required MariaDB executables missing under '$mdbBinDir'."
+          }
+
+          if (Test-Path -LiteralPath $mdbData) { Remove-Item -LiteralPath $mdbData -Recurse -Force -ErrorAction SilentlyContinue }
+          & $installDbExe ("--datadir=" + $mdbData) "--default-user"
+          if ($LASTEXITCODE -ne 0) { throw "MARIADB_INIT_DATA_FAILED: exit $LASTEXITCODE" }
+
+          $pidFile = Join-Path $mdbBase "mariadb_3307.pid"
+          $logFile = Join-Path $mdbBase "mariadb_3307.err"
+          $proc = Start-Process -FilePath $serverExe -ArgumentList @(
+            "--no-defaults",
+            ("--datadir=" + $mdbData),
+            "--port=3307",
+            "--bind-address=127.0.0.1",
+            "--character-set-server=utf8mb4",
+            "--collation-server=utf8mb4_unicode_ci",
+            ("--pid-file=" + $pidFile),
+            ("--log-error=" + $logFile)
+          ) -PassThru -WindowStyle Hidden
+
+          $ready = $false
+          for ($i = 0; $i -lt 30; $i++) {
+            Start-Sleep -Seconds 1
+            & $clientExe --host=127.0.0.1 --port=3307 --user=root -e "SELECT 1;" 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) { $ready = $true; break }
+          }
+          if (-not $ready) {
+            throw "MARIADB_PROVISIONING_TIMEOUT: Isolated MariaDB instance on 127.0.0.1:3307 did not become ready."
+          }
+
+          $ciUser = "sam_att_ci"
+          $ciPass = ("CiMdb_" + [Guid]::NewGuid().ToString("N")).Substring(0, 24)
+          $grantSql = @(
+            ("CREATE USER IF NOT EXISTS '{0}'@'127.0.0.1' IDENTIFIED BY '{1}'" -f $ciUser, $ciPass),
+            ("CREATE USER IF NOT EXISTS '{0}'@'localhost' IDENTIFIED BY '{1}'" -f $ciUser, $ciPass),
+            ("GRANT ALL PRIVILEGES ON *.* TO '{0}'@'127.0.0.1' WITH GRANT OPTION" -f $ciUser),
+            ("GRANT ALL PRIVILEGES ON *.* TO '{0}'@'localhost' WITH GRANT OPTION" -f $ciUser),
+            "FLUSH PRIVILEGES"
+          ) -join "; "
+          $grantSql = $grantSql + ";"
+          & $clientExe --host=127.0.0.1 --port=3307 --user=root -e $grantSql
+          if ($LASTEXITCODE -ne 0) {
+            throw "MARIADB_USER_PROVISIONING_FAILED: exit $LASTEXITCODE"
+          }
+
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $mdbBinDir
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ("SAM_ATT_MARIADB_PID=" + $proc.Id)
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ("SAM_ATT_MARIADB_TEST_URL=mysql://" + $ciUser + ":" + $ciPass + "@127.0.0.1:3307/samchuk_attendance_v2")
+
+      - name: Execute Isolated MariaDB 007->008 Migration Verification (MDB-01)
+        shell: powershell
+        env:
+          SAM_ATT_GHA_RUNNER_TEMP: ${{ runner.temp }}
+          SAM_ATT_COMMIT_SHA: ${{ github.sha }}
+          SAM_ATT_CI_SCOPE: 'database'
+          SAM_ATT_RUN_MARIADB: 'true'
+        run: |
+          $ErrorActionPreference = "Stop"
+          $resDir = Join-Path $env:SAM_ATT_GHA_RUNNER_TEMP "results_mariadb_acceptance"
+          $diagDir = Join-Path $resDir "diagnostics"
+          New-Item -ItemType Directory -Path $resDir, $diagDir -Force | Out-Null
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+          $global:LASTEXITCODE = 0
+          & .\scripts\Test_Parallel_CollectAll_CI.ps1 `
+            -WorkspaceRoot $PWD.Path `
+            -TestGroup "mariadb-migrations" `
+            -ExpectedCommitSha $env:SAM_ATT_COMMIT_SHA `
+            -RunnerTempDir $env:TEMP `
+            -ResultOutputDir $resDir `
+            -DiagnosticOutputDir $diagDir `
+            -CiScope "database" `
+            -CollectAllFailures
+          if ($LASTEXITCODE -ne 0) {
+            throw "MARIADB_ACCEPTANCE_FAILED: Test_Parallel_CollectAll_CI.ps1 exited with $LASTEXITCODE"
+          }
+
+          $resJsonPath = Join-Path $resDir "mariadb-migrations.results.json"
+          if (-not (Test-Path -LiteralPath $resJsonPath -PathType Leaf)) {
+            throw "MARIADB_RESULT_MISSING: Expected '$resJsonPath'."
+          }
+          $records = @(([System.IO.File]::ReadAllText($resJsonPath, $utf8NoBom)) | ConvertFrom-Json)
+          $mdb = $records | Where-Object { $_.testId -eq "MDB-01" } | Select-Object -Last 1
+          if ($null -eq $mdb -or $mdb.status -ne "PASS") {
+            $st = if ($null -eq $mdb) { "MISSING" } else { $mdb.status }
+            throw "MARIADB_ACCEPTANCE_NOT_PASSED: MDB-01 must strictly PASS in database workflow (got $st)."
+          }
+
+      - name: Stop & Clean Isolated Ephemeral MariaDB Server
+        if: always()
+        shell: powershell
+        env:
+          SAM_ATT_GHA_RUNNER_TEMP: ${{ runner.temp }}
+        run: |
+          $ErrorActionPreference = "Continue"
+          if (-not [string]::IsNullOrWhiteSpace($env:SAM_ATT_MARIADB_PID)) {
+            $pidNum = 0
+            if ([int]::TryParse($env:SAM_ATT_MARIADB_PID, [ref]$pidNum) -and $pidNum -gt 0) {
+              Stop-Process -Id $pidNum -Force -ErrorAction SilentlyContinue
+            }
+          }
+          $mdbBase = Join-Path $env:SAM_ATT_GHA_RUNNER_TEMP "mariadb_ci_3307"
+          if (Test-Path -LiteralPath $mdbBase) {
+            Remove-Item -LiteralPath $mdbBase -Recurse -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Upload MariaDB Acceptance Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-v2-results-mariadb-acceptance
+          path: ${{ runner.temp }}\results_mariadb_acceptance\**
+          if-no-files-found: ignore
+          retention-days: 7

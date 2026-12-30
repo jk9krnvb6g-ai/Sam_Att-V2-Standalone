@@ -454,6 +454,57 @@ console.log('CERT_GENERATED_OK');
     }
 }
 
+$script:CiTrustedTestCertThumbprints = New-Object System.Collections.Generic.List[string]
+
+function Import-CiTestCertToLocalMachineRoot {
+    param([Parameter(Mandatory = $true)][string]$CertPath)
+    $resolvedCert = [System.IO.Path]::GetFullPath($CertPath)
+    if (-not (Test-Path -LiteralPath $resolvedCert -PathType Leaf)) {
+        throw "LIVE_CI_CERT_TRUST_MISSING: Cannot trust missing test certificate '$resolvedCert'."
+    }
+    $certObj = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($resolvedCert)
+    $store = New-Object System.Security.Cryptography.X509Certificates.X509Store("Root", "LocalMachine")
+    try {
+        $thumb = ([string]$certObj.Thumbprint).Trim().ToUpperInvariant()
+        if ([string]::IsNullOrWhiteSpace($thumb)) {
+            throw "LIVE_CI_CERT_TRUST_INVALID: Test certificate '$resolvedCert' has empty thumbprint."
+        }
+        $store.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
+        $existing = $store.Certificates.Find([System.Security.Cryptography.X509Certificates.X509FindType]::FindByThumbprint, $thumb, $false)
+        if ($existing.Count -eq 0) {
+            [void]$store.Add($certObj)
+            if (-not $script:CiTrustedTestCertThumbprints.Contains($thumb)) {
+                [void]$script:CiTrustedTestCertThumbprints.Add($thumb)
+            }
+        }
+    } finally {
+        try { $store.Close() } catch {}
+        try { $certObj.Reset() } catch {}
+    }
+}
+
+function Remove-CiTestCertsFromLocalMachineRoot {
+    if ($null -eq $script:CiTrustedTestCertThumbprints -or $script:CiTrustedTestCertThumbprints.Count -eq 0) {
+        return
+    }
+    $store = New-Object System.Security.Cryptography.X509Certificates.X509Store("Root", "LocalMachine")
+    try {
+        $store.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
+        foreach ($thumb in @($script:CiTrustedTestCertThumbprints)) {
+            if ([string]::IsNullOrWhiteSpace($thumb)) { continue }
+            $matches = $store.Certificates.Find([System.Security.Cryptography.X509Certificates.X509FindType]::FindByThumbprint, $thumb, $false)
+            foreach ($m in @($matches)) {
+                try { $store.Remove($m) } catch {}
+            }
+        }
+    } catch {
+        # best effort cleanup in finally
+    } finally {
+        try { $store.Close() } catch {}
+        $script:CiTrustedTestCertThumbprints.Clear()
+    }
+}
+
 Write-Host "=== SAM-DEV V1.4 Live Windows Lifecycle & Negative Test Suite ===" -ForegroundColor Cyan
 
 $ciLiveSandbox = Resolve-SamAttAuthoritativeSandboxRoot `
@@ -470,6 +521,7 @@ $inPlaceRoot = Join-Path $ciLiveRoot "InPlace Target\Sam Att InPlace"
 $masterRoot = Join-Path $ciLiveRoot "Master Target\Sam Att Master"
 
 $tcpBlocker = $null
+$livePaths = $null
 try {
     New-Item -ItemType Directory -Path $ciLiveRoot -Force | Out-Null
 
@@ -678,6 +730,7 @@ try {
     $livePaths = Get-SamAttUnifiedPaths -ApplicationRoot $spaceAppRoot -CallerScriptRoot $resolvedWorkspace
     New-Item -ItemType Directory -Path $livePaths.CertsDir -Force | Out-Null
     New-CiSelfSignedCertViaNode -NodeExe $privNode -CertPath $livePaths.TlsCertPath -KeyPath $livePaths.TlsKeyPath -TempDir $ciLiveRoot
+    Import-CiTestCertToLocalMachineRoot -CertPath $livePaths.TlsCertPath
     $sqliteDbPath = Join-Path $livePaths.DataDir "ci_live_test.sqlite"
 
     $jwtSecret = ([Guid]::NewGuid().ToString("N") + [Guid]::NewGuid().ToString("N"))
@@ -726,6 +779,7 @@ try {
 
     # Provision TLS cert/key + real Config/.env for isolated SQLite sandbox, then execute Install.ps1 -InstallMode Repair WITH REAL WinSW Service Registration & Start!
     New-CiSelfSignedCertViaNode -NodeExe $privNode -CertPath $livePaths.TlsCertPath -KeyPath $livePaths.TlsKeyPath -TempDir $ciLiveRoot
+    Import-CiTestCertToLocalMachineRoot -CertPath $livePaths.TlsCertPath
     [System.IO.File]::WriteAllText($livePaths.EnvFilePath, ($envLines + "`n"), $utf8NoBom)
 
     $ps51Exe = Join-Path $PSHOME "powershell.exe"
@@ -1364,6 +1418,7 @@ try {
         $livePaths = Get-SamAttUnifiedPaths -ApplicationRoot $spaceAppRoot -CallerScriptRoot $resolvedWorkspace
         New-Item -ItemType Directory -Path $livePaths.CertsDir -Force | Out-Null
         New-SamAttSelfSignedTlsFixtureViaNode -NodeExe $live12PrivNode -CertPath $livePaths.TlsCertPath -KeyPath $livePaths.TlsKeyPath -TempDir $ciLiveRoot -VerifyHttpsHandshake
+        Import-CiTestCertToLocalMachineRoot -CertPath $livePaths.TlsCertPath
         $sqliteDbPath = Join-Path $livePaths.DataDir "ci_live_test.sqlite"
 
         $jwtSecret = ([Guid]::NewGuid().ToString("N") + [Guid]::NewGuid().ToString("N"))
@@ -1401,6 +1456,7 @@ try {
         Assert-LiveCondition ($freshOnlyProc.ExitCode -eq 0) "LIVE13_ONLY: Fresh Install.ps1 failed (Exit=$($freshOnlyProc.ExitCode)): $(Protect-CiDiagnosticOutput -Text $freshOnlyProc.StdErr)"
 
         New-SamAttSelfSignedTlsFixtureViaNode -NodeExe $live12PrivNode -CertPath $livePaths.TlsCertPath -KeyPath $livePaths.TlsKeyPath -TempDir $ciLiveRoot -VerifyHttpsHandshake
+        Import-CiTestCertToLocalMachineRoot -CertPath $livePaths.TlsCertPath
         [System.IO.File]::WriteAllText($livePaths.EnvFilePath, ($envLines13 + "`n"), $utf8NoBom)
 
         $repairOnlyProc = Invoke-CiNativeProcessSafe -Executable $ps51Exe -Arguments @(
@@ -1802,6 +1858,7 @@ try {
             # best effort cleanup
         }
     }
+    Remove-CiTestCertsFromLocalMachineRoot
     if (Test-Path -LiteralPath $ciLiveRoot) {
         Remove-Item -LiteralPath $ciLiveRoot -Recurse -Force -ErrorAction SilentlyContinue
     }

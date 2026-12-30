@@ -19,6 +19,8 @@ param(
     [string]$ResultOutputDir = "",
     [string]$DiagnosticOutputDir = "",
     [string]$FailedTestIds = "",
+    [ValidateSet("", "app-deploy", "database", "full")]
+    [string]$CiScope = "",
     [ValidateRange(1, 5)]
     [int]$Iterations = 1,
     [switch]$CollectAllFailures,
@@ -26,6 +28,17 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+$effectiveCiScope = if (-not [string]::IsNullOrWhiteSpace($CiScope)) {
+    $CiScope.Trim().ToLowerInvariant()
+} elseif (-not [string]::IsNullOrWhiteSpace([string]$env:SAM_ATT_CI_SCOPE)) {
+    ([string]$env:SAM_ATT_CI_SCOPE).Trim().ToLowerInvariant()
+} else {
+    "app-deploy"
+}
+if ($effectiveCiScope -notin @("app-deploy", "database", "full")) {
+    throw "INVALID_CI_SCOPE: Unsupported CI scope '$effectiveCiScope'."
+}
 
 $resolvedWorkspace = [System.IO.Path]::GetFullPath($WorkspaceRoot).TrimEnd('\', '/')
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
@@ -183,16 +196,23 @@ try {
     switch ($TestGroup) {
         "powershell-compatibility" {
             Invoke-CollectedCheck -TestId "PS51-01" -TestName "Workflow & Scripts PS 5.1 AST + Parameter Contracts" -SourceLoc "scripts/Test_Workflow_PowerShell_Ast.ps1" -Action {
+                $global:LASTEXITCODE = 0
                 & (Join-Path $resolvedWorkspace "scripts\Test_Workflow_PowerShell_Ast.ps1") -RepoRoot $resolvedWorkspace -RunSelfTests
-                if ($LASTEXITCODE -ne 0) { throw "WORKFLOW_POWERSHELL_AST_GATE_FAILED: exit $LASTEXITCODE" }
+                if ((Test-Path -LiteralPath variable:\LASTEXITCODE) -and ($null -ne $LASTEXITCODE) -and ([int]$LASTEXITCODE -ne 0)) {
+                    throw "WORKFLOW_POWERSHELL_AST_GATE_FAILED: exit $LASTEXITCODE"
+                }
+                $global:LASTEXITCODE = 0
                 $contractRes = Test-SamAttPowerShellParameterContracts -RepoRoot $resolvedWorkspace
                 if (-not $contractRes.Ok) { throw "POWERSHELL_PARAMETER_CONTRACTS_FAILED: Ok=false" }
             }
             Invoke-CollectedCheck -TestId "PS51-02" -TestName "TLS Fixture & PS 5.1 Runtime Precheck" -SourceLoc "scripts/Test_Staging_Contract_And_Live_CI.ps1" -Action {
                 $nodeExe = (Get-Command node).Source
                 $subsetResultDir = Join-Path $resDir "subset_cases"
+                $global:LASTEXITCODE = 0
                 & (Join-Path $resolvedWorkspace "scripts\Test_Staging_Contract_And_Live_CI.ps1") -WorkspaceRoot $resolvedWorkspace -RunnerTempDir $RunnerTempDir -NodeExecutablePath $nodeExe -ExpectedCommitSha $ExpectedCommitSha -ExpectedArtifactSha256 $ExpectedArtifactSha256 -Iterations $Iterations -RunTlsFixtureRegression -CollectAllFailures:$CollectAllFailures -DiagnosticOutputDir $diagDir -ResultOutputDir $subsetResultDir -TestIdPrefix "PS51-"
-                if ($LASTEXITCODE -ne 0) { throw "TLS_FIXTURE_REGRESSION_FAILED: exit $LASTEXITCODE" }
+                if ((Test-Path -LiteralPath variable:\LASTEXITCODE) -and ($null -ne $LASTEXITCODE) -and ([int]$LASTEXITCODE -ne 0)) {
+                    throw "TLS_FIXTURE_REGRESSION_FAILED: exit $LASTEXITCODE"
+                }
             }
         }
         "scanner-integrity" {
@@ -304,8 +324,11 @@ try {
         "dryrun-contracts" {
             Invoke-CollectedCheck -TestId "DRY-01" -TestName "Staging JSON Contract & DryRun Matrix" -SourceLoc "scripts/Test_Staging_Contract_And_Live_CI.ps1" -Action {
                 $subsetResultDir = Join-Path $resDir "subset_cases"
+                $global:LASTEXITCODE = 0
                 & (Join-Path $resolvedWorkspace "scripts\Test_Staging_Contract_And_Live_CI.ps1") -WorkspaceRoot $resolvedWorkspace -RunnerTempDir $RunnerTempDir -ExpectedCommitSha $ExpectedCommitSha -ExpectedArtifactSha256 $ExpectedArtifactSha256 -Iterations $Iterations -CollectAllFailures:$CollectAllFailures -DiagnosticOutputDir $diagDir -ResultOutputDir $subsetResultDir -TestIdPrefix "DRY-"
-                if ($LASTEXITCODE -ne 0) { throw "DRYRUN_CONTRACT_FAILED: exit $LASTEXITCODE" }
+                if ((Test-Path -LiteralPath variable:\LASTEXITCODE) -and ($null -ne $LASTEXITCODE) -and ([int]$LASTEXITCODE -ne 0)) {
+                    throw "DRYRUN_CONTRACT_FAILED: exit $LASTEXITCODE"
+                }
             }
         }
         { $_ -in @("package-integrity", "path-b-staging", "service-isolation", "negative-acceptance", "winsw-lifecycle") } {
@@ -327,8 +350,11 @@ try {
                 }
                 Invoke-CollectedCheck -TestId $canonId -TestName ("Isolated Windows Live Subset (" + $TestGroup + ")") -DependencyIds @($artCheckId) -SourceLoc "scripts/Test_Staging_Contract_And_Live_CI.ps1" -Action {
                     $subsetResultDir = Join-Path $resDir "subset_cases"
+                    $global:LASTEXITCODE = 0
                     & (Join-Path $resolvedWorkspace "scripts\Test_Staging_Contract_And_Live_CI.ps1") -WorkspaceRoot $resolvedWorkspace -RunnerTempDir $RunnerTempDir -SelfContainedZipPath $SelfContainedZipPath -ExpectedCommitSha $ExpectedCommitSha -ExpectedArtifactSha256 $ExpectedArtifactSha256 -Iterations $Iterations -RunLiveLifecycleSubset -CollectAllFailures:$CollectAllFailures -DiagnosticOutputDir $diagDir -ResultOutputDir $subsetResultDir -TestIdPrefix ($canonId + "-")
-                    if ($LASTEXITCODE -ne 0) { throw "LIVE_SUBSET_FAILED: exit $LASTEXITCODE" }
+                    if ((Test-Path -LiteralPath variable:\LASTEXITCODE) -and ($null -ne $LASTEXITCODE) -and ([int]$LASTEXITCODE -ne 0)) {
+                        throw "LIVE_SUBSET_FAILED: exit $LASTEXITCODE"
+                    }
                 }
             }
         }
@@ -341,15 +367,20 @@ try {
                     Assert-CandidateArtifactIdentity
                 }
                 Invoke-CollectedCheck -TestId "SQL-01" -TestName "LIVE-13 Isolated SQLite Schema 007->008 Migration & Rollback" -DependencyIds @("ART-VERIFY-SQL") -SourceLoc "scripts/Test_Live_Lifecycle_CI.ps1" -Action {
+                    $global:LASTEXITCODE = 0
                     & (Join-Path $resolvedWorkspace "scripts\Test_Live_Lifecycle_CI.ps1") -WorkspaceRoot $resolvedWorkspace -RunnerTempDir $RunnerTempDir -SelfContainedZipPath $SelfContainedZipPath -TestScope Live13MigrationOnly -TestHttpsPort 14131 -TestServiceName "SamAttV2CiLiveSql" -TestLegacyServiceName "SamAttV2CiLegSql"
-                    if ($LASTEXITCODE -ne 0) { throw "SQLITE_LIVE13_FAILED: exit $LASTEXITCODE" }
+                    if ((Test-Path -LiteralPath variable:\LASTEXITCODE) -and ($null -ne $LASTEXITCODE) -and ([int]$LASTEXITCODE -ne 0)) {
+                        throw "SQLITE_LIVE13_FAILED: exit $LASTEXITCODE"
+                    }
                 }
             }
         }
         "mariadb-migrations" {
             $runMariaRequested = ([string]$env:SAM_ATT_RUN_MARIADB).Trim().ToLowerInvariant() -eq "true"
-            if (-not $runMariaRequested) {
-                Add-GroupResult -TestId "MDB-01" -TestName "Real MariaDB 007->008 Migration Verification" -Status "NOT_VERIFIED" -DurationMs 0 -DependencyIds @("SQL-01") -ErrorCode "MARIADB_NOT_REQUESTED" -ErrorMessage "MariaDB verification was not requested (run_mariadb=false); SQLite MUST NOT be substituted for MariaDB." -ExpectedResult "MariaDB schema 007->008 upgrade PASS" -ActualResult "NOT_VERIFIED (run_mariadb=false)" -SourceLoc "database/migrations"
+            if ($effectiveCiScope -eq "app-deploy" -and (-not $runMariaRequested)) {
+                Add-GroupResult -TestId "MDB-01" -TestName "Real MariaDB 007->008 Migration Verification" -Status "NOT_APPLICABLE" -DurationMs 0 -DependencyIds @("SQL-01") -ErrorCode "MARIADB_NOT_APPLICABLE_IN_APP_DEPLOY_SCOPE" -ErrorMessage "MariaDB runtime verification is out of scope for ordinary application/deployment CI (ciScope=app-deploy). Conditional isolated MariaDB verification runs via .github/workflows/database-acceptance.yml when database files change or workflow_dispatch is triggered." -ExpectedResult "NOT_APPLICABLE in app-deploy scope (conditional DB workflow)" -ActualResult "NOT_APPLICABLE (ciScope=app-deploy)" -SourceLoc "database/migrations"
+            } elseif (-not $runMariaRequested) {
+                Add-GroupResult -TestId "MDB-01" -TestName "Real MariaDB 007->008 Migration Verification" -Status "NOT_VERIFIED" -DurationMs 0 -DependencyIds @("SQL-01") -ErrorCode "MARIADB_NOT_REQUESTED" -ErrorMessage ("MariaDB verification is required in ciScope '{0}' but SAM_ATT_RUN_MARIADB is false; SQLite MUST NOT be substituted for MariaDB." -f $effectiveCiScope) -ExpectedResult "MariaDB schema 007->008 upgrade PASS" -ActualResult "NOT_VERIFIED (run_mariadb=false)" -SourceLoc "database/migrations"
             } else {
                 Invoke-CollectedCheck -TestId "MDB-01" -TestName "Real MariaDB 007->008 Migration Verification" -DependencyIds @("SQL-01") -SourceLoc "backend/src/database/cli-migrate.ts" -Action {
                     $mdbUrl = [string]$env:SAM_ATT_MARIADB_TEST_URL
@@ -478,8 +509,11 @@ try {
             $targetScope = $scopeMap[$TestGroup]
             Invoke-CollectedCheck -TestId $canonUpgId -TestName ("Windows Upgrade & Recovery Matrix (" + $TestGroup + ")") -SourceLoc "scripts/Test_Windows_Upgrade_CI.ps1" -Action {
                 $nodeExe = (Get-Command node).Source
+                $global:LASTEXITCODE = 0
                 & (Join-Path $resolvedWorkspace "scripts\Test_Windows_Upgrade_CI.ps1") -WorkspaceRoot $resolvedWorkspace -NodeExecutablePath $nodeExe -ExpectedNodeVersion "v26.13.1" -TestGroupScope $targetScope
-                if ($LASTEXITCODE -ne 0) { throw "WINDOWS_UPGRADE_HARNESS_FAILED: exit $LASTEXITCODE" }
+                if ((Test-Path -LiteralPath variable:\LASTEXITCODE) -and ($null -ne $LASTEXITCODE) -and ([int]$LASTEXITCODE -ne 0)) {
+                    throw "WINDOWS_UPGRADE_HARNESS_FAILED: exit $LASTEXITCODE"
+                }
             }
         }
         default {
@@ -502,7 +536,11 @@ if (-not [string]::IsNullOrWhiteSpace($groupUnhandledErr) -and -not $CollectAllF
     throw $groupUnhandledErr
 }
 
-$nonPassing = @($results | Where-Object { $_.status -ne "PASS" -and $_.mandatory -eq $true })
+$nonPassing = @($results | Where-Object {
+    $_.mandatory -eq $true -and
+    $_.status -ne "PASS" -and
+    (-not ($effectiveCiScope -eq "app-deploy" -and $_.status -eq "NOT_APPLICABLE" -and $_.testId -eq "MDB-01"))
+})
 if ($nonPassing.Count -gt 0 -and -not $CollectAllFailures) {
     $codes = ($nonPassing | ForEach-Object { "{0}={1}" -f $_.testId, $_.status }) -join ", "
     throw "CI_V2_GROUP_FAILED ($TestGroup): Mandatory checks failed/blocked: $codes"
@@ -511,4 +549,5 @@ if ($nonPassing.Count -gt 0) {
     Write-Host ("[CI-V2] Group '{0}' recorded {1} non-passing mandatory check(s) in collected output." -f $TestGroup, $nonPassing.Count) -ForegroundColor Yellow
     exit 1
 }
+$global:LASTEXITCODE = 0
 exit 0

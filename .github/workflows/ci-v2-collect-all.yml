@@ -23,11 +23,6 @@ on:
         required: false
         default: ''
         type: string
-      run_mariadb:
-        description: 'Enable isolated MariaDB 007->008 verification when service/env is provisioned'
-        required: false
-        default: false
-        type: boolean
   pull_request:
     branches:
       - 'refactor/**'
@@ -525,95 +520,6 @@ jobs:
           name: sam-att-v2-ci-candidate
           path: ${{ runner.temp }}\sam_att_ci_release_bundle
 
-      - name: Provision Isolated Ephemeral MariaDB Server (Port 3307)
-        if: ${{ matrix.group == 'mariadb-migrations' && inputs.run_mariadb == true }}
-        shell: powershell
-        env:
-          SAM_ATT_GHA_RUNNER_TEMP: ${{ runner.temp }}
-        run: |
-          $ErrorActionPreference = "Stop"
-          $mdbBase = Join-Path $env:SAM_ATT_GHA_RUNNER_TEMP "mariadb_ci_3307"
-          $mdbData = Join-Path $mdbBase "data"
-          New-Item -ItemType Directory -Path $mdbBase -Force | Out-Null
-
-          $mdbBinDir = $null
-          foreach ($cand in @("mariadbd.exe", "mysqld.exe")) {
-            $cmd = Get-Command $cand -ErrorAction SilentlyContinue | Select-Object -First 1
-            if ($null -ne $cmd) { $mdbBinDir = Split-Path -Parent $cmd.Source; break }
-          }
-          if ([string]::IsNullOrWhiteSpace($mdbBinDir)) {
-            if (Get-Command choco -ErrorAction SilentlyContinue) {
-              & choco install mariadb --yes --no-progress --params="'/NoService'" | Out-Null
-              foreach ($pat in @("C:\Program Files\MariaDB*", "C:\ProgramData\chocolatey\lib\mariadb*")) {
-                foreach ($dir in @(Get-Item $pat -ErrorAction SilentlyContinue)) {
-                  $exe = Get-ChildItem -Path $dir.FullName -Filter "mariadbd.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-                  if ($null -eq $exe) { $exe = Get-ChildItem -Path $dir.FullName -Filter "mysqld.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1 }
-                  if ($null -ne $exe) { $mdbBinDir = $exe.DirectoryName; break }
-                }
-                if (-not [string]::IsNullOrWhiteSpace($mdbBinDir)) { break }
-              }
-            }
-          }
-          if ([string]::IsNullOrWhiteSpace($mdbBinDir)) {
-            throw "MARIADB_PROVISIONING_FAILED: Could not locate or install MariaDB binaries on isolated CI runner."
-          }
-
-          $installDbExe = Join-Path $mdbBinDir "mariadb-install-db.exe"
-          if (-not (Test-Path -LiteralPath $installDbExe -PathType Leaf)) { $installDbExe = Join-Path $mdbBinDir "mysql_install_db.exe" }
-          $serverExe = Join-Path $mdbBinDir "mariadbd.exe"
-          if (-not (Test-Path -LiteralPath $serverExe -PathType Leaf)) { $serverExe = Join-Path $mdbBinDir "mysqld.exe" }
-          $clientExe = Join-Path $mdbBinDir "mariadb.exe"
-          if (-not (Test-Path -LiteralPath $clientExe -PathType Leaf)) { $clientExe = Join-Path $mdbBinDir "mysql.exe" }
-          if (-not (Test-Path -LiteralPath $installDbExe -PathType Leaf) -or -not (Test-Path -LiteralPath $serverExe -PathType Leaf) -or -not (Test-Path -LiteralPath $clientExe -PathType Leaf)) {
-            throw "MARIADB_PROVISIONING_FAILED: Required MariaDB executables missing under '$mdbBinDir'."
-          }
-
-          if (Test-Path -LiteralPath $mdbData) { Remove-Item -LiteralPath $mdbData -Recurse -Force -ErrorAction SilentlyContinue }
-          & $installDbExe ("--datadir=" + $mdbData) "--default-user"
-          if ($LASTEXITCODE -ne 0) { throw "MARIADB_INIT_DATA_FAILED: exit $LASTEXITCODE" }
-
-          $pidFile = Join-Path $mdbBase "mariadb_3307.pid"
-          $logFile = Join-Path $mdbBase "mariadb_3307.err"
-          $proc = Start-Process -FilePath $serverExe -ArgumentList @(
-            "--no-defaults",
-            ("--datadir=" + $mdbData),
-            "--port=3307",
-            "--bind-address=127.0.0.1",
-            "--character-set-server=utf8mb4",
-            "--collation-server=utf8mb4_unicode_ci",
-            ("--pid-file=" + $pidFile),
-            ("--log-error=" + $logFile)
-          ) -PassThru -WindowStyle Hidden
-
-          $ready = $false
-          for ($i = 0; $i -lt 30; $i++) {
-            Start-Sleep -Seconds 1
-            & $clientExe --host=127.0.0.1 --port=3307 --user=root -e "SELECT 1;" 2>$null | Out-Null
-            if ($LASTEXITCODE -eq 0) { $ready = $true; break }
-          }
-          if (-not $ready) {
-            throw "MARIADB_PROVISIONING_TIMEOUT: Isolated MariaDB instance on 127.0.0.1:3307 did not become ready."
-          }
-
-          $ciUser = "sam_att_ci"
-          $ciPass = ("CiMdb_" + [Guid]::NewGuid().ToString("N")).Substring(0, 24)
-          $grantSql = @(
-            ("CREATE USER IF NOT EXISTS '{0}'@'127.0.0.1' IDENTIFIED BY '{1}'" -f $ciUser, $ciPass),
-            ("CREATE USER IF NOT EXISTS '{0}'@'localhost' IDENTIFIED BY '{1}'" -f $ciUser, $ciPass),
-            ("GRANT ALL PRIVILEGES ON *.* TO '{0}'@'127.0.0.1' WITH GRANT OPTION" -f $ciUser),
-            ("GRANT ALL PRIVILEGES ON *.* TO '{0}'@'localhost' WITH GRANT OPTION" -f $ciUser),
-            "FLUSH PRIVILEGES"
-          ) -join "; "
-          $grantSql = $grantSql + ";"
-          & $clientExe --host=127.0.0.1 --port=3307 --user=root -e $grantSql
-          if ($LASTEXITCODE -ne 0) {
-            throw "MARIADB_USER_PROVISIONING_FAILED: exit $LASTEXITCODE"
-          }
-
-          Add-Content -LiteralPath $env:GITHUB_PATH -Value $mdbBinDir
-          Add-Content -LiteralPath $env:GITHUB_ENV -Value ("SAM_ATT_MARIADB_PID=" + $proc.Id)
-          Add-Content -LiteralPath $env:GITHUB_ENV -Value ("SAM_ATT_MARIADB_TEST_URL=mysql://" + $ciUser + ":" + $ciPass + "@127.0.0.1:3307/samchuk_attendance_v2")
-
       - name: Execute Isolated Group in Collect-All Mode
         continue-on-error: true
         shell: powershell
@@ -625,7 +531,8 @@ jobs:
           SAM_ATT_CANDIDATE_OK: ${{ needs.build-once-candidate.outputs.candidate_build_ok }}
           SAM_ATT_RETEST_GROUPS: ${{ inputs.retest_groups }}
           SAM_ATT_RETEST_IDS: ${{ inputs.retest_failed_ids }}
-          SAM_ATT_RUN_MARIADB: ${{ inputs.run_mariadb }}
+          SAM_ATT_CI_SCOPE: 'app-deploy'
+          SAM_ATT_RUN_MARIADB: 'false'
         run: |
           $ErrorActionPreference = "Stop"
           $group = $env:SAM_ATT_GROUP
@@ -683,6 +590,7 @@ jobs:
               -ResultOutputDir $resDir `
               -DiagnosticOutputDir $diagDir `
               -FailedTestIds $env:SAM_ATT_RETEST_IDS `
+              -CiScope "app-deploy" `
               -CollectAllFailures `
               -BuildFailedUpstream:$buildUpstreamFailed
             if ($LASTEXITCODE -ne 0) {
@@ -691,7 +599,7 @@ jobs:
           } else {
             $nodeGroupFile = Join-Path $resDir ($group + ".results.json")
             $nodeSw = [System.Diagnostics.Stopwatch]::StartNew()
-            & node --import tsx tests/ci/ci-v2-runner.ts run --groups $group --out-dir $resDir --commit-sha $env:SAM_ATT_COMMIT_SHA --artifact-sha256 $env:SAM_ATT_ARTIFACT_SHA256 --dependency-aware
+            & node --import tsx tests/ci/ci-v2-runner.ts run --groups $group --ci-scope app-deploy --out-dir $resDir --commit-sha $env:SAM_ATT_COMMIT_SHA --artifact-sha256 $env:SAM_ATT_ARTIFACT_SHA256 --dependency-aware
             $rc = $LASTEXITCODE
             $nodeSw.Stop()
             $summaryJson = Join-Path $resDir "ci-summary.json"
@@ -731,24 +639,6 @@ jobs:
             if ($rc -ne 0) {
               throw "CI_V2_NODE_GROUP_NON_ZERO ($group): exit $rc"
             }
-          }
-
-      - name: Stop & Clean Isolated Ephemeral MariaDB Server
-        if: ${{ always() && matrix.group == 'mariadb-migrations' && inputs.run_mariadb == true }}
-        shell: powershell
-        env:
-          SAM_ATT_GHA_RUNNER_TEMP: ${{ runner.temp }}
-        run: |
-          $ErrorActionPreference = "Continue"
-          if (-not [string]::IsNullOrWhiteSpace($env:SAM_ATT_MARIADB_PID)) {
-            $pidNum = 0
-            if ([int]::TryParse($env:SAM_ATT_MARIADB_PID, [ref]$pidNum) -and $pidNum -gt 0) {
-              Stop-Process -Id $pidNum -Force -ErrorAction SilentlyContinue
-            }
-          }
-          $mdbBase = Join-Path $env:SAM_ATT_GHA_RUNNER_TEMP "mariadb_ci_3307"
-          if (Test-Path -LiteralPath $mdbBase) {
-            Remove-Item -LiteralPath $mdbBase -Recurse -Force -ErrorAction SilentlyContinue
           }
 
       - name: Upload Group Results & Sanitized Diagnostics
@@ -817,7 +707,7 @@ jobs:
           $gateRc = 1
           $gateReason = "UNKNOWN_QUALITY_GATE_STATE"
           try {
-            & node --import tsx tests/ci/ci-v2-runner.ts consolidate --input-dir $inDir --out-dir $outDir --commit-sha $env:SAM_ATT_COMMIT_SHA --artifact-sha256 $env:SAM_ATT_ARTIFACT_SHA256 --mode $modeVal --strict-gate
+            & node --import tsx tests/ci/ci-v2-runner.ts consolidate --input-dir $inDir --out-dir $outDir --commit-sha $env:SAM_ATT_COMMIT_SHA --artifact-sha256 $env:SAM_ATT_ARTIFACT_SHA256 --mode $modeVal --ci-scope app-deploy --strict-gate
             $gateRc = $LASTEXITCODE
             $summaryPath = Join-Path $outDir "ci-summary.json"
             if (Test-Path -LiteralPath $summaryPath -PathType Leaf) {
@@ -826,7 +716,7 @@ jobs:
               $gatePassed = ($gateRc -eq 0 -and $sumObj.qualityGate.passed -eq $true -and $upstreamJobsOk)
               $pubAllowed = ($gatePassed -and $sumObj.releasePublicationAllowed -eq $true)
               if (-not $gatePassed) {
-                $gateReason = ("qualityGate.passed={0}; exit={1}; preflight={2}; build={3}; reasons=[{4}]" -f $sumObj.qualityGate.passed, $gateRc, $env:SAM_ATT_PREFLIGHT_RESULT, $env:SAM_ATT_BUILD_RESULT, (@($sumObj.qualityGate.blockingReasons) -join " | "))
+                $gateReason = ("qualityGate.passed={0}; reasonCode={1}; exit={2}; preflight={3}; build={4}" -f $sumObj.qualityGate.passed, $sumObj.qualityGate.reasonCode, $gateRc, $env:SAM_ATT_PREFLIGHT_RESULT, $env:SAM_ATT_BUILD_RESULT)
               } else {
                 $gateReason = "PASS"
               }
@@ -895,10 +785,14 @@ jobs:
           if ($sum.commitSha -ne $env:SAM_ATT_COMMIT_SHA -or $sum.artifactSha256 -ne $env:SAM_ATT_ARTIFACT_SHA256) {
             throw "PUBLICATION_BLOCKED: Candidate provenance mismatch between build-once and consolidated summary."
           }
-          $nonPass = @($sum.results | Where-Object { $_.status -ne "PASS" })
+          $permittedNotApplicableIds = if ($sum.ciScope -eq "app-deploy") { @("MDB-01") } else { @() }
+          $nonPass = @($sum.results | Where-Object {
+            $_.status -ne "PASS" -and
+            (-not ($_.status -eq "NOT_APPLICABLE" -and ($permittedNotApplicableIds -contains $_.testId)))
+          })
           if ($nonPass.Count -gt 0) {
             $badList = ($nonPass | ForEach-Object { "{0}={1}" -f $_.testId, $_.status }) -join ", "
-            throw ("PUBLICATION_BLOCKED: Non-passing tests present in consolidated summary: " + $badList)
+            throw ("PUBLICATION_BLOCKED: Non-passing or unauthorized tests present in consolidated summary: " + $badList)
           }
 
       - name: Download Verified Candidate Artifact

@@ -300,11 +300,11 @@ try {
   if (-not (Test-Path -LiteralPath $privateNodeExe -PathType Leaf)) {
     throw "SAMDEV_V14_PRIVATE_NODE_MISSING: Missing staged private runtime at $privateNodeExe"
   }
-  $nodeProbeOut = (& $privateNodeExe -p "process.version + '|' + process.arch" 2>&1)
-  if ($LASTEXITCODE -ne 0) {
-    throw "SAMDEV_V14_PRIVATE_NODE_EXEC_FAILED: Private node.exe failed version/arch probe (Exit=$LASTEXITCODE)."
+  $nodeProbeRes = Invoke-SamAttNativeCommand -Executable $privateNodeExe -Arguments @("-p", "process.version + '|' + process.arch") -WorkingDirectory $stageRuntimeNodeDir -FailureCode "SAMDEV_V14_PRIVATE_NODE_EXEC_FAILED" -AllowNonZeroExit
+  if ($nodeProbeRes.ExitCode -ne 0) {
+    throw "SAMDEV_V14_PRIVATE_NODE_EXEC_FAILED: Private node.exe failed version/arch probe (Exit=$($nodeProbeRes.ExitCode)): $($nodeProbeRes.StdErr)"
   }
-  $nodeProbeStr = ([string]($nodeProbeOut | Select-Object -Last 1)).Trim()
+  $nodeProbeStr = ([string]$nodeProbeRes.StdOut).Trim()
   $expectedProbeStr = $runtimeConsts.TargetNodeVersion + "|" + $runtimeConsts.TargetNodeArch
   if ($nodeProbeStr -ne $expectedProbeStr) {
     throw "SAMDEV_V14_PRIVATE_NODE_MISMATCH: Expected '$expectedProbeStr', got '$nodeProbeStr'."
@@ -532,12 +532,16 @@ try {
   }
   [System.IO.File]::WriteAllText((Join-Path $stageDir "release-manifest.json"), (($relManifest | ConvertTo-Json -Depth 4) + "`n"), $utf8NoBom)
 
+  $builtTimestampUtc = [DateTime]::UtcNow.ToString("o")
   $provenanceObj = [ordered]@{
     schemaVersion = 1
     architectureStandard = "SAM-DEV V1.4"
     builder = "Build_SamDev_V14_Package_CI.ps1"
     commitSha = $resolvedCommit
-    generatedAt = [DateTime]::UtcNow.ToString("o")
+    sourceCommitSha = $resolvedCommit
+    packageVersion = [string]$pkgObj.version
+    builtAt = $builtTimestampUtc
+    generatedAt = $builtTimestampUtc
     nodeRuntime = [ordered]@{
       version = $runtimeConsts.TargetNodeVersion
       arch = $runtimeConsts.TargetNodeArch
@@ -712,14 +716,15 @@ try {
     }
 
     $smokeCode = "import('express').then(()=>import('mysql2')).then(()=>import('dotenv')).then(()=>import('./backend/src/app.ts')).then((m)=>{ if(typeof m.createExpressApp!=='function') process.exit(2); console.log('OFFLINE_PRIVATE_BOOT_OK|' + process.version + '|' + process.arch + '|' + process.execPath); }).catch((e)=>{ console.error(e); process.exit(1); });"
-    $smokeOut = (& $extractedNodeExe --import tsx -e $smokeCode 2>&1)
-    if ($LASTEXITCODE -ne 0) {
-      throw "SAMDEV_V14_OFFLINE_PRIVATE_BOOT_FAILED: Private runtime offline smoke test failed (Exit=$LASTEXITCODE): $($smokeOut -join ' ')"
+    $smokeRes = Invoke-SamAttNativeCommand -Executable $extractedNodeExe -Arguments @("--import", "tsx", "-e", $smokeCode) -WorkingDirectory $verifyExtractDir -FailureCode "SAMDEV_V14_OFFLINE_PRIVATE_BOOT_FAILED" -AllowNonZeroExit
+    if ($smokeRes.ExitCode -ne 0) {
+      throw "SAMDEV_V14_OFFLINE_PRIVATE_BOOT_FAILED: Private runtime offline smoke test failed (Exit=$($smokeRes.ExitCode)): $($smokeRes.StdOut) $($smokeRes.StdErr)"
     }
-    $smokeText = ($smokeOut -join "`n")
+    $smokeText = ($smokeRes.StdOut + "`n" + $smokeRes.StdErr)
     if ($smokeText -notmatch 'OFFLINE_PRIVATE_BOOT_OK\|v26\.13\.1\|x64\|') {
       throw "SAMDEV_V14_OFFLINE_PRIVATE_BOOT_UNEXPECTED: Unexpected smoke output: $smokeText"
     }
+    $global:LASTEXITCODE = 0
 
     # Regression check: Child Windows PowerShell 5.1 host executes via absolute path without adding its directory to PATH
     $psProbeRes = Invoke-SamAttNativeCommand -Executable $WindowsPowerShellExe -Arguments @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", 'Write-Output (''PS51_ISOLATED_OK|'' + $PSVersionTable.PSEdition + ''|'' + $PSVersionTable.PSVersion.Major + ''.'' + $PSVersionTable.PSVersion.Minor + ''|'' + $env:PATH)') -WorkingDirectory $verifyExtractDir -FailureCode "SAMDEV_V14_ISOLATED_PS51_HOST_FAILED"
