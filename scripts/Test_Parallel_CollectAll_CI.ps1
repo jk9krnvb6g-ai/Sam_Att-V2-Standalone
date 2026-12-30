@@ -156,104 +156,351 @@ function Assert-CandidateArtifactIdentity {
     }
 }
 
-switch ($TestGroup) {
-    "powershell-compatibility" {
-        Invoke-CollectedCheck -TestId "PS51-01" -TestName "Workflow & Scripts PS 5.1 AST + Parameter Contracts" -SourceLoc "scripts/Test_Workflow_PowerShell_Ast.ps1" -Action {
-            & (Join-Path $resolvedWorkspace "scripts\Test_Workflow_PowerShell_Ast.ps1") -RepoRoot $resolvedWorkspace
-            if ($LASTEXITCODE -ne 0) { throw "WORKFLOW_POWERSHELL_AST_GATE_FAILED: exit $LASTEXITCODE" }
-            $contractRes = Test-SamAttPowerShellParameterContracts -RepoRoot $resolvedWorkspace
-            if (-not $contractRes.Ok) { throw "POWERSHELL_PARAMETER_CONTRACTS_FAILED: Ok=false" }
-        }
-        Invoke-CollectedCheck -TestId "PS51-02" -TestName "TLS Fixture & PS 5.1 Runtime Precheck" -SourceLoc "scripts/Test_Staging_Contract_And_Live_CI.ps1" -Action {
-            $nodeExe = (Get-Command node).Source
-            $subsetResultDir = Join-Path $resDir "subset_cases"
-            & (Join-Path $resolvedWorkspace "scripts\Test_Staging_Contract_And_Live_CI.ps1") -WorkspaceRoot $resolvedWorkspace -RunnerTempDir $RunnerTempDir -NodeExecutablePath $nodeExe -Iterations $Iterations -RunTlsFixtureRegression -CollectAllFailures:$CollectAllFailures -DiagnosticOutputDir $diagDir -ResultOutputDir $subsetResultDir -TestIdPrefix "PS51-"
-            if ($LASTEXITCODE -ne 0) { throw "TLS_FIXTURE_REGRESSION_FAILED: exit $LASTEXITCODE" }
-        }
+function Resolve-DefaultGroupTestId {
+    param([string]$GroupName)
+    $map = @{
+        "powershell-compatibility" = "PS51-01"
+        "scanner-integrity"        = "SCN-01"
+        "dryrun-contracts"         = "DRY-01"
+        "package-integrity"        = "PKG-01"
+        "path-b-staging"           = "STG-01"
+        "service-isolation"        = "ISO-01"
+        "negative-acceptance"      = "NEG-01"
+        "winsw-lifecycle"          = "WIN-01"
+        "sqlite-migrations"        = "SQL-01"
+        "mariadb-migrations"       = "MDB-01"
+        "backup-restore"           = "BKP-01"
+        "rollback-recovery"        = "RBK-01"
+        "concurrency-locking"      = "LCK-01"
+        "legacy-updater-compat"    = "LEG-01"
     }
-    "scanner-integrity" {
-        Invoke-CollectedCheck -TestId "SCN-01" -TestName "ScannerSyncCli Preserved & Authoritative ScannerTimeCli Manifest Parity" -SourceLoc "scripts/Build_And_Verify_ScannerTimeCli_CI.ps1" -Action {
-            & (Join-Path $resolvedWorkspace "scripts\Build_And_Verify_ScannerTimeCli_CI.ps1") -WorkspaceRoot $resolvedWorkspace -CommitSha $ExpectedCommitSha -PreflightOnly
-            if ($LASTEXITCODE -ne 0) { throw "SCANNER_MANIFEST_MISMATCH: Preflight failed with exit $LASTEXITCODE" }
-        }
-    }
-    "dryrun-contracts" {
-        Invoke-CollectedCheck -TestId "DRY-01" -TestName "Staging JSON Contract & DryRun Matrix" -SourceLoc "scripts/Test_Staging_Contract_And_Live_CI.ps1" -Action {
-            $subsetResultDir = Join-Path $resDir "subset_cases"
-            & (Join-Path $resolvedWorkspace "scripts\Test_Staging_Contract_And_Live_CI.ps1") -WorkspaceRoot $resolvedWorkspace -RunnerTempDir $RunnerTempDir -Iterations $Iterations -CollectAllFailures:$CollectAllFailures -DiagnosticOutputDir $diagDir -ResultOutputDir $subsetResultDir -TestIdPrefix "DRY-"
-            if ($LASTEXITCODE -ne 0) { throw "DRYRUN_CONTRACT_FAILED: exit $LASTEXITCODE" }
-        }
-    }
-    { $_ -in @("package-integrity", "path-b-staging", "service-isolation", "negative-acceptance", "winsw-lifecycle") } {
-        $canonIdMap = @{
-            "package-integrity"   = "PKG-01"
-            "path-b-staging"      = "STG-01"
-            "service-isolation"   = "ISO-01"
-            "negative-acceptance" = "NEG-01"
-            "winsw-lifecycle"     = "WIN-01"
-        }
-        $canonId = $canonIdMap[$TestGroup]
-        $artCheckId = "ART-VERIFY-" + $canonId
-        if (Test-UpstreamCandidateBlocked) {
-            Add-GroupResult -TestId $artCheckId -TestName ("Candidate Artifact Verification (" + $TestGroup + ")") -Status "BLOCKED" -DurationMs 0 -DependencyIds @("BUILD-02") -ErrorCode "PREREQUISITE_FAILED" -ErrorMessage "Blocked because upstream build-once candidate failed or was not produced." -ExpectedResult "Verified self-contained candidate archive" -ActualResult "BLOCKED by BUILD-02 (upstream candidate unavailable)" -SourceLoc "scripts/Test_Parallel_CollectAll_CI.ps1"
-            Add-GroupResult -TestId $canonId -TestName ("Isolated Windows Live Subset (" + $TestGroup + ")") -Status "BLOCKED" -DurationMs 0 -DependencyIds @($artCheckId) -ErrorCode "PREREQUISITE_FAILED" -ErrorMessage "Blocked because upstream candidate artifact is unavailable." -ExpectedResult "PASS" -ActualResult ("BLOCKED by " + $artCheckId) -SourceLoc "scripts/Test_Staging_Contract_And_Live_CI.ps1"
-        } else {
-            Invoke-CollectedCheck -TestId $artCheckId -TestName ("Candidate Artifact Verification (" + $TestGroup + ")") -SourceLoc "scripts/Test_Parallel_CollectAll_CI.ps1" -Action {
-                Assert-CandidateArtifactIdentity
-            }
-            Invoke-CollectedCheck -TestId $canonId -TestName ("Isolated Windows Live Subset (" + $TestGroup + ")") -DependencyIds @($artCheckId) -SourceLoc "scripts/Test_Staging_Contract_And_Live_CI.ps1" -Action {
-                $subsetResultDir = Join-Path $resDir "subset_cases"
-                & (Join-Path $resolvedWorkspace "scripts\Test_Staging_Contract_And_Live_CI.ps1") -WorkspaceRoot $resolvedWorkspace -RunnerTempDir $RunnerTempDir -SelfContainedZipPath $SelfContainedZipPath -Iterations $Iterations -RunLiveLifecycleSubset -CollectAllFailures:$CollectAllFailures -DiagnosticOutputDir $diagDir -ResultOutputDir $subsetResultDir -TestIdPrefix ($canonId + "-")
-                if ($LASTEXITCODE -ne 0) { throw "LIVE_SUBSET_FAILED: exit $LASTEXITCODE" }
-            }
-        }
-    }
-    "sqlite-migrations" {
-        if (Test-UpstreamCandidateBlocked) {
-            Add-GroupResult -TestId "ART-VERIFY-SQL" -TestName "Candidate Artifact Identity Check for SQLite Live13" -Status "BLOCKED" -DurationMs 0 -DependencyIds @("BUILD-02") -ErrorCode "PREREQUISITE_FAILED" -ErrorMessage "Blocked because upstream build-once candidate failed or was not produced." -ExpectedResult "Verified self-contained candidate archive" -ActualResult "BLOCKED by BUILD-02 (upstream candidate unavailable)" -SourceLoc "scripts/Test_Parallel_CollectAll_CI.ps1"
-            Add-GroupResult -TestId "SQL-01" -TestName "LIVE-13 Isolated SQLite Schema 007->008 Migration & Rollback" -Status "BLOCKED" -DurationMs 0 -DependencyIds @("ART-VERIFY-SQL") -ErrorCode "PREREQUISITE_FAILED" -ErrorMessage "Blocked because upstream candidate artifact is unavailable." -ExpectedResult "PASS" -ActualResult "BLOCKED by ART-VERIFY-SQL" -SourceLoc "scripts/Test_Live_Lifecycle_CI.ps1"
-        } else {
-            Invoke-CollectedCheck -TestId "ART-VERIFY-SQL" -TestName "Candidate Artifact Identity Check for SQLite Live13" -SourceLoc "scripts/Test_Parallel_CollectAll_CI.ps1" -Action {
-                Assert-CandidateArtifactIdentity
-            }
-            Invoke-CollectedCheck -TestId "SQL-01" -TestName "LIVE-13 Isolated SQLite Schema 007->008 Migration & Rollback" -DependencyIds @("ART-VERIFY-SQL") -SourceLoc "scripts/Test_Live_Lifecycle_CI.ps1" -Action {
-                & (Join-Path $resolvedWorkspace "scripts\Test_Live_Lifecycle_CI.ps1") -WorkspaceRoot $resolvedWorkspace -RunnerTempDir $RunnerTempDir -SelfContainedZipPath $SelfContainedZipPath -TestScope Live13MigrationOnly -TestHttpsPort 14131 -TestServiceName "SamAttV2CiLiveSql" -TestLegacyServiceName "SamAttV2CiLegSql"
-                if ($LASTEXITCODE -ne 0) { throw "SQLITE_LIVE13_FAILED: exit $LASTEXITCODE" }
-            }
-        }
-    }
-    "mariadb-migrations" {
-        $hasMariaDb = (-not [string]::IsNullOrWhiteSpace($env:SAM_ATT_MARIADB_TEST_URL)) -or ($null -ne (Get-Command mysql -ErrorAction SilentlyContinue)) -or ($null -ne (Get-Command mariadb -ErrorAction SilentlyContinue))
-        if (-not $hasMariaDb) {
-            Add-GroupResult -TestId "MDB-01" -TestName "Real MariaDB 007->008 Migration Verification" -Status "NOT_VERIFIED" -DurationMs 0 -ErrorCode "MARIADB_INSTANCE_UNAVAILABLE" -ErrorMessage "No isolated MariaDB service or SAM_ATT_MARIADB_TEST_URL available on this runner." -ExpectedResult "MariaDB schema 007->008 upgrade PASS" -ActualResult "NOT_VERIFIED (MariaDB unavailable)" -SourceLoc "database/migrations"
-        } else {
-            Invoke-CollectedCheck -TestId "MDB-01" -TestName "Real MariaDB 007->008 Migration Verification" -SourceLoc "backend/src/database/cli-migrate.ts" -Action {
-                node --import tsx backend/src/database/cli-migrate.ts --verify-schema --json
-                if ($LASTEXITCODE -ne 0) { throw "MARIADB_MIGRATION_VERIFICATION_FAILED: exit $LASTEXITCODE" }
-            }
-        }
-    }
-    { $_ -in @("backup-restore", "rollback-recovery", "concurrency-locking", "legacy-updater-compat") } {
-        $upgIdMap = @{
-            "backup-restore"        = "BKP-01"
-            "rollback-recovery"     = "RBK-01"
-            "concurrency-locking"   = "LCK-01"
-            "legacy-updater-compat" = "LEG-01"
-        }
-        $canonUpgId = $upgIdMap[$TestGroup]
-        Invoke-CollectedCheck -TestId $canonUpgId -TestName ("Windows Upgrade & Recovery Matrix (" + $TestGroup + ")") -SourceLoc "scripts/Test_Windows_Upgrade_CI.ps1" -Action {
-            $nodeExe = (Get-Command node).Source
-            & (Join-Path $resolvedWorkspace "scripts\Test_Windows_Upgrade_CI.ps1") -WorkspaceRoot $resolvedWorkspace -NodeExecutablePath $nodeExe -ExpectedNodeVersion "v26.13.1"
-            if ($LASTEXITCODE -ne 0) { throw "WINDOWS_UPGRADE_HARNESS_FAILED: exit $LASTEXITCODE" }
-        }
-    }
-    default {
-        throw "UNKNOWN_TEST_GROUP: Unsupported TestGroup '$TestGroup'."
-    }
+    if ($map.ContainsKey($GroupName)) { return $map[$GroupName] }
+    return ("UNHANDLED-" + $GroupName.ToUpperInvariant())
 }
 
-$writtenPath = Write-GroupResults
-Write-Host ("[CI-V2] Wrote group results for '{0}' to {1}" -f $TestGroup, $writtenPath) -ForegroundColor Cyan
+$groupUnhandledErr = $null
+try {
+    switch ($TestGroup) {
+        "powershell-compatibility" {
+            Invoke-CollectedCheck -TestId "PS51-01" -TestName "Workflow & Scripts PS 5.1 AST + Parameter Contracts" -SourceLoc "scripts/Test_Workflow_PowerShell_Ast.ps1" -Action {
+                & (Join-Path $resolvedWorkspace "scripts\Test_Workflow_PowerShell_Ast.ps1") -RepoRoot $resolvedWorkspace -RunSelfTests
+                if ($LASTEXITCODE -ne 0) { throw "WORKFLOW_POWERSHELL_AST_GATE_FAILED: exit $LASTEXITCODE" }
+                $contractRes = Test-SamAttPowerShellParameterContracts -RepoRoot $resolvedWorkspace
+                if (-not $contractRes.Ok) { throw "POWERSHELL_PARAMETER_CONTRACTS_FAILED: Ok=false" }
+            }
+            Invoke-CollectedCheck -TestId "PS51-02" -TestName "TLS Fixture & PS 5.1 Runtime Precheck" -SourceLoc "scripts/Test_Staging_Contract_And_Live_CI.ps1" -Action {
+                $nodeExe = (Get-Command node).Source
+                $subsetResultDir = Join-Path $resDir "subset_cases"
+                & (Join-Path $resolvedWorkspace "scripts\Test_Staging_Contract_And_Live_CI.ps1") -WorkspaceRoot $resolvedWorkspace -RunnerTempDir $RunnerTempDir -NodeExecutablePath $nodeExe -ExpectedCommitSha $ExpectedCommitSha -ExpectedArtifactSha256 $ExpectedArtifactSha256 -Iterations $Iterations -RunTlsFixtureRegression -CollectAllFailures:$CollectAllFailures -DiagnosticOutputDir $diagDir -ResultOutputDir $subsetResultDir -TestIdPrefix "PS51-"
+                if ($LASTEXITCODE -ne 0) { throw "TLS_FIXTURE_REGRESSION_FAILED: exit $LASTEXITCODE" }
+            }
+        }
+        "scanner-integrity" {
+            if (Test-UpstreamCandidateBlocked) {
+                Add-GroupResult -TestId "SCN-01" -TestName "ScannerSyncCli Preserved & Authoritative ScannerTimeCli Manifest Parity" -Status "BLOCKED" -DurationMs 0 -DependencyIds @("BUILD-02") -ErrorCode "PREREQUISITE_FAILED" -ErrorMessage "Blocked because upstream build-once candidate failed or was not produced." -ExpectedResult "Verified authoritative ScannerTimeCli & preserved ScannerSyncCli in candidate package" -ActualResult "BLOCKED by BUILD-02 (upstream candidate unavailable)" -SourceLoc "scripts/Build_And_Verify_ScannerTimeCli_CI.ps1"
+            } else {
+                Invoke-CollectedCheck -TestId "SCN-01" -TestName "ScannerSyncCli Preserved & Authoritative ScannerTimeCli Manifest Parity" -DependencyIds @("BUILD-02") -SourceLoc "scripts/Build_And_Verify_ScannerTimeCli_CI.ps1" -Action {
+                    Assert-CandidateArtifactIdentity
+                    $expectedSyncHash = "40b7d07642d907328b3c02e054599f7a13a6b58a85df9e2b8fb3ea48a0181db2"
+                    $wsSyncCli = Join-Path $resolvedWorkspace "ScannerReader\ScannerSyncCli.exe"
+                    if (-not (Test-Path -LiteralPath $wsSyncCli -PathType Leaf)) {
+                        throw "SCANNER_SYNC_CLI_MISSING: Missing workspace ScannerReader\ScannerSyncCli.exe"
+                    }
+                    $wsSyncHash = (Get-FileHash -LiteralPath $wsSyncCli -Algorithm SHA256).Hash.ToLowerInvariant()
+                    if ($wsSyncHash -ne $expectedSyncHash) {
+                        throw "SCANNER_SYNC_CLI_MODIFIED: Workspace ScannerSyncCli.exe SHA-256 mismatch ($wsSyncHash != $expectedSyncHash)"
+                    }
+
+                    Add-Type -AssemblyName System.IO.Compression.FileSystem
+                    $scnTmp = Join-Path $RunnerTempDir ("ci_v2_scn_verify_" + [Guid]::NewGuid().ToString("N").Substring(0, 8))
+                    New-Item -ItemType Directory -Path $scnTmp -Force | Out-Null
+                    try {
+                        $zipArch = [System.IO.Compression.ZipFile]::OpenRead($SelfContainedZipPath)
+                        try {
+                            foreach ($entry in $zipArch.Entries) {
+                                if ([string]::IsNullOrEmpty($entry.Name)) { continue }
+                                $relUnix = $entry.FullName.Replace('\', '/')
+                                if ($relUnix.StartsWith("ScannerReader/", [System.StringComparison]::OrdinalIgnoreCase) -or $relUnix -eq "build-provenance.json" -or $relUnix -eq "release-manifest.json") {
+                                    $dstPath = Join-Path $scnTmp ($relUnix.Replace('/', '\'))
+                                    $dstParent = Split-Path -Parent $dstPath
+                                    if (-not (Test-Path -LiteralPath $dstParent -PathType Container)) {
+                                        New-Item -ItemType Directory -Path $dstParent -Force | Out-Null
+                                    }
+                                    [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $dstPath, $true)
+                                }
+                            }
+                        } finally {
+                            $zipArch.Dispose()
+                        }
+
+                        $pkgSyncCli = Join-Path $scnTmp "ScannerReader\ScannerSyncCli.exe"
+                        if (-not (Test-Path -LiteralPath $pkgSyncCli -PathType Leaf)) {
+                            throw "SCANNER_SYNC_CLI_MISSING: Missing ScannerReader\ScannerSyncCli.exe inside candidate package"
+                        }
+                        $pkgSyncHash = (Get-FileHash -LiteralPath $pkgSyncCli -Algorithm SHA256).Hash.ToLowerInvariant()
+                        if ($pkgSyncHash -ne $expectedSyncHash) {
+                            throw "SCANNER_SYNC_CLI_MODIFIED: Packaged ScannerSyncCli.exe SHA-256 mismatch ($pkgSyncHash != $expectedSyncHash)"
+                        }
+
+                        $pkgManPath = Join-Path $scnTmp "ScannerReader\ScannerTimeCli.manifest.json"
+                        if (-not (Test-Path -LiteralPath $pkgManPath -PathType Leaf)) {
+                            throw "SCANNER_MANIFEST_MISSING: Candidate package missing ScannerReader\ScannerTimeCli.manifest.json"
+                        }
+                        $rawManBytes = [System.IO.File]::ReadAllBytes($pkgManPath)
+                        if ($rawManBytes.Length -ge 3 -and $rawManBytes[0] -eq 0xEF -and $rawManBytes[1] -eq 0xBB -and $rawManBytes[2] -eq 0xBF) {
+                            throw "SCANNER_MANIFEST_BOM_DETECTED: Packaged ScannerTimeCli.manifest.json must not contain UTF-8 BOM"
+                        }
+                        if ($rawManBytes -contains 13) {
+                            throw "SCANNER_MANIFEST_CRLF_DETECTED: Packaged ScannerTimeCli.manifest.json contains CR (0x0D) bytes"
+                        }
+
+                        $normalizedCommit = if (-not [string]::IsNullOrWhiteSpace($ExpectedCommitSha)) { $ExpectedCommitSha.Trim().ToLowerInvariant() } else { "" }
+                        Assert-SamAttScannerTimeCliIntegrity `
+                            -RootDir $scnTmp `
+                            -FailureCode "SCANNER_MANIFEST_MISMATCH" `
+                            -ReleaseCapability "SCANNER_TIME_CAPABLE" `
+                            -ExpectedCommitSha $normalizedCommit `
+                            -RequireAuthoritativeRole
+
+                        foreach ($peName in @("ScannerTimeCli.exe", "ScannerTimeCli.dll", "ScannerSyncCli.exe", "FK623Attend.dll")) {
+                            $peFile = Join-Path $scnTmp ("ScannerReader\" + $peName)
+                            if (-not (Test-Path -LiteralPath $peFile -PathType Leaf)) {
+                                throw "SCANNER_BINARY_MISSING: Missing ScannerReader\$peName in candidate package"
+                            }
+                            $peBytes = [System.IO.File]::ReadAllBytes($peFile)
+                            $peOff = [System.BitConverter]::ToInt32($peBytes, 0x3C)
+                            $peMach = [System.BitConverter]::ToUInt16($peBytes, $peOff + 4)
+                            if ($peMach -ne 0x014C) {
+                                throw ("PE_ARCH_MISMATCH: Packaged ScannerReader\{0} must be 32-bit x86 (0x014C), got 0x{1:X4}" -f $peName, $peMach)
+                            }
+                        }
+
+                        if (-not [string]::IsNullOrWhiteSpace($normalizedCommit)) {
+                            $relManPath = Join-Path $scnTmp "release-manifest.json"
+                            if (Test-Path -LiteralPath $relManPath -PathType Leaf) {
+                                $relManObj = ([System.IO.File]::ReadAllText($relManPath, $utf8NoBom)) | ConvertFrom-Json
+                                $relCommit = [string]$relManObj.commitSha
+                                if ($relCommit.Trim().ToLowerInvariant() -ne $normalizedCommit) {
+                                    throw "SCANNER_MANIFEST_MISMATCH: Packaged release-manifest.json commitSha '$relCommit' != expected '$normalizedCommit'"
+                                }
+                            }
+                            $provPath = Join-Path $scnTmp "build-provenance.json"
+                            if (Test-Path -LiteralPath $provPath -PathType Leaf) {
+                                $provObj = ([System.IO.File]::ReadAllText($provPath, $utf8NoBom)) | ConvertFrom-Json
+                                $provCommit = if ($provObj.commitSha) { [string]$provObj.commitSha } elseif ($provObj.sourceCommitSha) { [string]$provObj.sourceCommitSha } else { "" }
+                                if ($provCommit.Trim().ToLowerInvariant() -ne $normalizedCommit) {
+                                    throw "SCANNER_MANIFEST_MISMATCH: Packaged build-provenance.json commit '$provCommit' != expected '$normalizedCommit'"
+                                }
+                            }
+                        }
+                    } finally {
+                        if (Test-Path -LiteralPath $scnTmp) {
+                            Remove-Item -LiteralPath $scnTmp -Recurse -Force -ErrorAction SilentlyContinue
+                        }
+                    }
+                }
+            }
+        }
+        "dryrun-contracts" {
+            Invoke-CollectedCheck -TestId "DRY-01" -TestName "Staging JSON Contract & DryRun Matrix" -SourceLoc "scripts/Test_Staging_Contract_And_Live_CI.ps1" -Action {
+                $subsetResultDir = Join-Path $resDir "subset_cases"
+                & (Join-Path $resolvedWorkspace "scripts\Test_Staging_Contract_And_Live_CI.ps1") -WorkspaceRoot $resolvedWorkspace -RunnerTempDir $RunnerTempDir -ExpectedCommitSha $ExpectedCommitSha -ExpectedArtifactSha256 $ExpectedArtifactSha256 -Iterations $Iterations -CollectAllFailures:$CollectAllFailures -DiagnosticOutputDir $diagDir -ResultOutputDir $subsetResultDir -TestIdPrefix "DRY-"
+                if ($LASTEXITCODE -ne 0) { throw "DRYRUN_CONTRACT_FAILED: exit $LASTEXITCODE" }
+            }
+        }
+        { $_ -in @("package-integrity", "path-b-staging", "service-isolation", "negative-acceptance", "winsw-lifecycle") } {
+            $canonIdMap = @{
+                "package-integrity"   = "PKG-01"
+                "path-b-staging"      = "STG-01"
+                "service-isolation"   = "ISO-01"
+                "negative-acceptance" = "NEG-01"
+                "winsw-lifecycle"     = "WIN-01"
+            }
+            $canonId = $canonIdMap[$TestGroup]
+            $artCheckId = "ART-VERIFY-" + $canonId
+            if (Test-UpstreamCandidateBlocked) {
+                Add-GroupResult -TestId $artCheckId -TestName ("Candidate Artifact Verification (" + $TestGroup + ")") -Status "BLOCKED" -DurationMs 0 -DependencyIds @("BUILD-02") -ErrorCode "PREREQUISITE_FAILED" -ErrorMessage "Blocked because upstream build-once candidate failed or was not produced." -ExpectedResult "Verified self-contained candidate archive" -ActualResult "BLOCKED by BUILD-02 (upstream candidate unavailable)" -SourceLoc "scripts/Test_Parallel_CollectAll_CI.ps1"
+                Add-GroupResult -TestId $canonId -TestName ("Isolated Windows Live Subset (" + $TestGroup + ")") -Status "BLOCKED" -DurationMs 0 -DependencyIds @($artCheckId) -ErrorCode "PREREQUISITE_FAILED" -ErrorMessage "Blocked because upstream candidate artifact is unavailable." -ExpectedResult "PASS" -ActualResult ("BLOCKED by " + $artCheckId) -SourceLoc "scripts/Test_Staging_Contract_And_Live_CI.ps1"
+            } else {
+                Invoke-CollectedCheck -TestId $artCheckId -TestName ("Candidate Artifact Verification (" + $TestGroup + ")") -SourceLoc "scripts/Test_Parallel_CollectAll_CI.ps1" -Action {
+                    Assert-CandidateArtifactIdentity
+                }
+                Invoke-CollectedCheck -TestId $canonId -TestName ("Isolated Windows Live Subset (" + $TestGroup + ")") -DependencyIds @($artCheckId) -SourceLoc "scripts/Test_Staging_Contract_And_Live_CI.ps1" -Action {
+                    $subsetResultDir = Join-Path $resDir "subset_cases"
+                    & (Join-Path $resolvedWorkspace "scripts\Test_Staging_Contract_And_Live_CI.ps1") -WorkspaceRoot $resolvedWorkspace -RunnerTempDir $RunnerTempDir -SelfContainedZipPath $SelfContainedZipPath -ExpectedCommitSha $ExpectedCommitSha -ExpectedArtifactSha256 $ExpectedArtifactSha256 -Iterations $Iterations -RunLiveLifecycleSubset -CollectAllFailures:$CollectAllFailures -DiagnosticOutputDir $diagDir -ResultOutputDir $subsetResultDir -TestIdPrefix ($canonId + "-")
+                    if ($LASTEXITCODE -ne 0) { throw "LIVE_SUBSET_FAILED: exit $LASTEXITCODE" }
+                }
+            }
+        }
+        "sqlite-migrations" {
+            if (Test-UpstreamCandidateBlocked) {
+                Add-GroupResult -TestId "ART-VERIFY-SQL" -TestName "Candidate Artifact Identity Check for SQLite Live13" -Status "BLOCKED" -DurationMs 0 -DependencyIds @("BUILD-02") -ErrorCode "PREREQUISITE_FAILED" -ErrorMessage "Blocked because upstream build-once candidate failed or was not produced." -ExpectedResult "Verified self-contained candidate archive" -ActualResult "BLOCKED by BUILD-02 (upstream candidate unavailable)" -SourceLoc "scripts/Test_Parallel_CollectAll_CI.ps1"
+                Add-GroupResult -TestId "SQL-01" -TestName "LIVE-13 Isolated SQLite Schema 007->008 Migration & Rollback" -Status "BLOCKED" -DurationMs 0 -DependencyIds @("ART-VERIFY-SQL") -ErrorCode "PREREQUISITE_FAILED" -ErrorMessage "Blocked because upstream candidate artifact is unavailable." -ExpectedResult "PASS" -ActualResult "BLOCKED by ART-VERIFY-SQL" -SourceLoc "scripts/Test_Live_Lifecycle_CI.ps1"
+            } else {
+                Invoke-CollectedCheck -TestId "ART-VERIFY-SQL" -TestName "Candidate Artifact Identity Check for SQLite Live13" -SourceLoc "scripts/Test_Parallel_CollectAll_CI.ps1" -Action {
+                    Assert-CandidateArtifactIdentity
+                }
+                Invoke-CollectedCheck -TestId "SQL-01" -TestName "LIVE-13 Isolated SQLite Schema 007->008 Migration & Rollback" -DependencyIds @("ART-VERIFY-SQL") -SourceLoc "scripts/Test_Live_Lifecycle_CI.ps1" -Action {
+                    & (Join-Path $resolvedWorkspace "scripts\Test_Live_Lifecycle_CI.ps1") -WorkspaceRoot $resolvedWorkspace -RunnerTempDir $RunnerTempDir -SelfContainedZipPath $SelfContainedZipPath -TestScope Live13MigrationOnly -TestHttpsPort 14131 -TestServiceName "SamAttV2CiLiveSql" -TestLegacyServiceName "SamAttV2CiLegSql"
+                    if ($LASTEXITCODE -ne 0) { throw "SQLITE_LIVE13_FAILED: exit $LASTEXITCODE" }
+                }
+            }
+        }
+        "mariadb-migrations" {
+            $runMariaRequested = ([string]$env:SAM_ATT_RUN_MARIADB).Trim().ToLowerInvariant() -eq "true"
+            if (-not $runMariaRequested) {
+                Add-GroupResult -TestId "MDB-01" -TestName "Real MariaDB 007->008 Migration Verification" -Status "NOT_VERIFIED" -DurationMs 0 -DependencyIds @("SQL-01") -ErrorCode "MARIADB_NOT_REQUESTED" -ErrorMessage "MariaDB verification was not requested (run_mariadb=false); SQLite MUST NOT be substituted for MariaDB." -ExpectedResult "MariaDB schema 007->008 upgrade PASS" -ActualResult "NOT_VERIFIED (run_mariadb=false)" -SourceLoc "database/migrations"
+            } else {
+                Invoke-CollectedCheck -TestId "MDB-01" -TestName "Real MariaDB 007->008 Migration Verification" -DependencyIds @("SQL-01") -SourceLoc "backend/src/database/cli-migrate.ts" -Action {
+                    $mdbUrl = [string]$env:SAM_ATT_MARIADB_TEST_URL
+                    if ([string]::IsNullOrWhiteSpace($mdbUrl)) {
+                        throw "MARIADB_INSTANCE_UNAVAILABLE: run_mariadb=true but SAM_ATT_MARIADB_TEST_URL is not configured."
+                    }
+                    $parsedUri = [System.Uri]$mdbUrl
+                    $mdbHost = $parsedUri.Host
+                    if ($mdbHost -notin @("127.0.0.1", "localhost")) {
+                        throw "MARIADB_ISOLATION_VIOLATION: Refusing non-local MariaDB host '$mdbHost'; only isolated 127.0.0.1/localhost is permitted."
+                    }
+                    $mdbPort = if ($parsedUri.Port -gt 0) { [string]$parsedUri.Port } else { "3306" }
+                    $mdbDb = $parsedUri.AbsolutePath.Trim('/')
+                    $userParts = $parsedUri.UserInfo -split ':', 2
+                    $mdbUser = [System.Uri]::UnescapeDataString($userParts[0])
+                    $mdbPass = if ($userParts.Count -gt 1) { [System.Uri]::UnescapeDataString($userParts[1]) } else { "" }
+                    if ([string]::IsNullOrWhiteSpace($mdbDb) -or [string]::IsNullOrWhiteSpace($mdbUser)) {
+                        throw "MARIADB_INSTANCE_UNAVAILABLE: SAM_ATT_MARIADB_TEST_URL is missing database name or credentials."
+                    }
+
+                    $nodeExe = (Get-Command node -ErrorAction Stop).Source
+                    $tsxUri = ConvertTo-SamAttNodeFileUri -Path (Join-Path $resolvedWorkspace "node_modules\tsx\dist\loader.mjs")
+                    $mdbTmp = Join-Path $RunnerTempDir ("ci_v2_mariadb_" + [Guid]::NewGuid().ToString("N").Substring(0, 8))
+                    $mdbMig007Dir = Join-Path $mdbTmp "migrations_007"
+                    New-Item -ItemType Directory -Path $mdbTmp, $mdbMig007Dir -Force | Out-Null
+
+                    $mdbClient = Get-Command mariadb -ErrorAction SilentlyContinue
+                    if ($null -eq $mdbClient) { $mdbClient = Get-Command mysql -ErrorAction SilentlyContinue }
+
+                    $mdbEnvSnap = Save-SamAttProcessEnvSnapshot -Names @("NODE_ENV", "SAM_ATT_TEST_ISOLATION", "SAM_ATT_ENV_PATH", "SAM_ATT_DB_ENGINE", "SAM_ATT_DATA_MODE", "SAM_ATT_DB_HOST", "SAM_ATT_DB_PORT", "SAM_ATT_DB_NAME", "SAM_ATT_DB_USER", "SAM_ATT_DB_PASSWORD", "SAM_ATT_SQLITE_PATH", "SAM_ATT_ROOT")
+                    try {
+                        $mdbEnvPath = Join-Path $mdbTmp ".env.mariadb.ci"
+                        $mdbJwt = ("ci_mariadb_jwt_secret_" + [Guid]::NewGuid().ToString("N") + [Guid]::NewGuid().ToString("N")).Substring(0, 48)
+                        $mdbEnvLines = @(
+                            "NODE_ENV=development",
+                            "SAM_ATT_DB_ENGINE=mysql",
+                            "SAM_ATT_DATA_MODE=REAL",
+                            ("SAM_ATT_DB_HOST=" + $mdbHost),
+                            ("SAM_ATT_DB_PORT=" + $mdbPort),
+                            ("SAM_ATT_DB_NAME=" + $mdbDb),
+                            ("SAM_ATT_DB_USER=" + $mdbUser),
+                            ("SAM_ATT_DB_PASSWORD=" + $mdbPass),
+                            ("JWT_SECRET=" + $mdbJwt)
+                        ) -join "`n"
+                        [System.IO.File]::WriteAllText($mdbEnvPath, ($mdbEnvLines + "`n"), $utf8NoBom)
+
+                        if ($null -ne $mdbClient) {
+                            $env:MYSQL_PWD = $mdbPass
+                            try {
+                                & $mdbClient.Source --host=$mdbHost --port=$mdbPort --user=$mdbUser -e ("DROP DATABASE IF EXISTS ``{0}``; CREATE DATABASE ``{0}`` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;" -f $mdbDb)
+                                if ($LASTEXITCODE -ne 0) {
+                                    throw "MARIADB_INSTANCE_UNAVAILABLE: Unable to reset isolated database '$mdbDb' on ${mdbHost}:${mdbPort} (exit $LASTEXITCODE)."
+                                }
+                            } finally {
+                                Remove-Item Env:MYSQL_PWD -ErrorAction SilentlyContinue
+                            }
+                        }
+
+                        foreach ($mf in @(Get-ChildItem -LiteralPath (Join-Path $resolvedWorkspace "database\migrations") -File | Where-Object { $_.Extension -ieq ".sql" -and (-not $_.Name.StartsWith("008_")) } | Sort-Object Name)) {
+                            Copy-Item -LiteralPath $mf.FullName -Destination (Join-Path $mdbMig007Dir $mf.Name) -Force
+                        }
+                        $mig007Names = (@(Get-ChildItem -LiteralPath $mdbMig007Dir -File | Sort-Object Name | ForEach-Object { $_.Name })) -join ","
+
+                        [System.Environment]::SetEnvironmentVariable("SAM_ATT_TEST_ISOLATION", $null, "Process")
+                        [System.Environment]::SetEnvironmentVariable("SAM_ATT_SQLITE_PATH", $null, "Process")
+                        [System.Environment]::SetEnvironmentVariable("SAM_ATT_ROOT", $null, "Process")
+                        [System.Environment]::SetEnvironmentVariable("NODE_ENV", "development", "Process")
+                        [System.Environment]::SetEnvironmentVariable("SAM_ATT_ENV_PATH", $mdbEnvPath, "Process")
+
+                        $cliMigrate = Join-Path $resolvedWorkspace "backend\src\database\cli-migrate.ts"
+                        $cliPreflight = Join-Path $resolvedWorkspace "backend\src\database\cli-preflight.ts"
+
+                        # 1. Seed 001..007 baseline on real isolated MariaDB
+                        $seedRes = Invoke-SamAttNativeCommand -Executable $nodeExe -Arguments @("--import", $tsxUri, $cliMigrate, ("--migrations-dir=" + $mdbMig007Dir), ("--approved-migrations=" + $mig007Names), "--no-seed", "--json") -WorkingDirectory $resolvedWorkspace -FailureCode "MARIADB_SEED_007_FAILED"
+                        if ($seedRes.ExitCode -ne 0) { throw "MARIADB_SEED_007_FAILED: $($seedRes.StdErr)" }
+
+                        # 2. Confirm 008 is detected as pending before migration
+                        $pre008 = Invoke-SamAttNativeCommand -Executable $nodeExe -Arguments @("--import", $tsxUri, $cliPreflight, "--json") -WorkingDirectory $resolvedWorkspace -FailureCode "MARIADB_PRE008_PREFLIGHT" -AllowNonZeroExit
+                        $preObj = ($pre008.StdOut | Out-String).Trim() | ConvertFrom-Json
+                        if (-not ($preObj.pendingMigrations -contains "008_department_shift_submissions.sql")) {
+                            throw "MARIADB_PRE008_MISMATCH: Expected pending 008_department_shift_submissions.sql before upgrade"
+                        }
+
+                        # 3. Execute 007 -> 008 upgrade
+                        $upgRes = Invoke-SamAttNativeCommand -Executable $nodeExe -Arguments @("--import", $tsxUri, $cliMigrate, "--approved-migrations=008_department_shift_submissions.sql", "--no-seed", "--json") -WorkingDirectory $resolvedWorkspace -FailureCode "MARIADB_UPGRADE_008_FAILED"
+                        if ($upgRes.ExitCode -ne 0) { throw "MARIADB_UPGRADE_008_FAILED: $($upgRes.StdErr)" }
+
+                        # 4. Verify schema 008 (tables, users.can_submit_department_shift, 10 indexes, 0 pending)
+                        $verRes = Invoke-SamAttNativeCommand -Executable $nodeExe -Arguments @("--import", $tsxUri, $cliMigrate, "--verify-schema", "--json") -WorkingDirectory $resolvedWorkspace -FailureCode "MARIADB_VERIFY_008_FAILED"
+                        $verObj = ($verRes.StdOut | Out-String).Trim() | ConvertFrom-Json
+                        if ($verRes.ExitCode -ne 0 -or $verObj.ok -ne $true -or -not ($verObj.appliedVersions -contains "008") -or @($verObj.pendingFiles).Count -ne 0) {
+                            throw "MARIADB_VERIFY_008_FAILED: Schema verification post-008 failed"
+                        }
+
+                        # 5. Re-run 008 idempotently
+                        $idemRes = Invoke-SamAttNativeCommand -Executable $nodeExe -Arguments @("--import", $tsxUri, $cliMigrate, "--check-only", "--json") -WorkingDirectory $resolvedWorkspace -FailureCode "MARIADB_IDEMPOTENT_CHECK_FAILED"
+                        $idemObj = ($idemRes.StdOut | Out-String).Trim() | ConvertFrom-Json
+                        if (@($idemObj.pendingFiles).Count -ne 0) {
+                            throw "MARIADB_IDEMPOTENT_CHECK_FAILED: Pending files non-zero after 008"
+                        }
+                    } finally {
+                        if ($null -ne $mdbClient) {
+                            $env:MYSQL_PWD = $mdbPass
+                            try { & $mdbClient.Source --host=$mdbHost --port=$mdbPort --user=$mdbUser -e ("DROP DATABASE IF EXISTS ``{0}``;" -f $mdbDb) 2>$null | Out-Null } catch {} finally { Remove-Item Env:MYSQL_PWD -ErrorAction SilentlyContinue }
+                        }
+                        Restore-SamAttProcessEnvSnapshot -Snapshot $mdbEnvSnap
+                        if (Test-Path -LiteralPath $mdbTmp) { Remove-Item -LiteralPath $mdbTmp -Recurse -Force -ErrorAction SilentlyContinue }
+                    }
+                }
+            }
+        }
+        { $_ -in @("backup-restore", "rollback-recovery", "concurrency-locking", "legacy-updater-compat") } {
+            $upgIdMap = @{
+                "backup-restore"        = "BKP-01"
+                "rollback-recovery"     = "RBK-01"
+                "concurrency-locking"   = "LCK-01"
+                "legacy-updater-compat" = "LEG-01"
+            }
+            $scopeMap = @{
+                "backup-restore"        = "BackupRestore"
+                "rollback-recovery"     = "RollbackRecovery"
+                "concurrency-locking"   = "ConcurrencyLocking"
+                "legacy-updater-compat" = "LegacyUpdaterCompat"
+            }
+            $canonUpgId = $upgIdMap[$TestGroup]
+            $targetScope = $scopeMap[$TestGroup]
+            Invoke-CollectedCheck -TestId $canonUpgId -TestName ("Windows Upgrade & Recovery Matrix (" + $TestGroup + ")") -SourceLoc "scripts/Test_Windows_Upgrade_CI.ps1" -Action {
+                $nodeExe = (Get-Command node).Source
+                & (Join-Path $resolvedWorkspace "scripts\Test_Windows_Upgrade_CI.ps1") -WorkspaceRoot $resolvedWorkspace -NodeExecutablePath $nodeExe -ExpectedNodeVersion "v26.13.1" -TestGroupScope $targetScope
+                if ($LASTEXITCODE -ne 0) { throw "WINDOWS_UPGRADE_HARNESS_FAILED: exit $LASTEXITCODE" }
+            }
+        }
+        default {
+            throw "UNKNOWN_TEST_GROUP: Unsupported TestGroup '$TestGroup'."
+        }
+    }
+} catch {
+    $groupUnhandledErr = $_.Exception.Message
+} finally {
+    if ($results.Count -eq 0) {
+        $fallbackId = Resolve-DefaultGroupTestId -GroupName $TestGroup
+        $fallbackMsg = if (-not [string]::IsNullOrWhiteSpace($groupUnhandledErr)) { $groupUnhandledErr } else { "Group '$TestGroup' finished without emitting any result records." }
+        Add-GroupResult -TestId $fallbackId -TestName ("Group Execution Guard (" + $TestGroup + ")") -Status "FAIL" -DurationMs 0 -ErrorCode "UNHANDLED_GROUP_EXCEPTION" -ErrorMessage $fallbackMsg -ExpectedResult "PASS" -ActualResult $fallbackMsg -SourceLoc "scripts/Test_Parallel_CollectAll_CI.ps1"
+    }
+    $writtenPath = Write-GroupResults
+    Write-Host ("[CI-V2] Wrote group results for '{0}' to {1}" -f $TestGroup, $writtenPath) -ForegroundColor Cyan
+}
+
+if (-not [string]::IsNullOrWhiteSpace($groupUnhandledErr) -and -not $CollectAllFailures) {
+    throw $groupUnhandledErr
+}
 
 $nonPassing = @($results | Where-Object { $_.status -ne "PASS" -and $_.mandatory -eq $true })
 if ($nonPassing.Count -gt 0 -and -not $CollectAllFailures) {

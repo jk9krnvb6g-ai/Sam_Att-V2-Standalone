@@ -29,7 +29,9 @@ param(
     [string]$DiagnosticOutputDir = "",
     [switch]$CollectAllFailures,
     [string]$ResultOutputDir = "",
-    [string]$TestIdPrefix = ""
+    [string]$TestIdPrefix = "",
+    [string]$ExpectedCommitSha = "",
+    [string]$ExpectedArtifactSha256 = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -107,6 +109,8 @@ function Invoke-StagingContractCollectedStep {
             break
         }
     }
+    $effectiveCommitSha = if (-not [string]::IsNullOrWhiteSpace($CommitSha)) { $CommitSha } else { $ExpectedCommitSha }
+    $effectiveArtifactSha = if (-not [string]::IsNullOrWhiteSpace($ArtifactSha256)) { $ArtifactSha256 } else { $ExpectedArtifactSha256 }
     if ($null -ne $blockedDep) {
         $recBlocked = [PSCustomObject]@{
             testId            = $effectiveTestId
@@ -115,8 +119,8 @@ function Invoke-StagingContractCollectedStep {
             status            = "BLOCKED"
             mandatory         = $Mandatory
             durationMs        = 0
-            commitSha         = $CommitSha
-            artifactSha256    = $ArtifactSha256
+            commitSha         = $effectiveCommitSha
+            artifactSha256    = $effectiveArtifactSha
             dependencyIds     = @($effectiveDeps)
             errorCode         = "PREREQUISITE_FAILED"
             errorMessage      = ("Blocked because prerequisite test '{0}' ended with status {1}." -f $blockedDep.testId, $blockedDep.status)
@@ -142,8 +146,8 @@ function Invoke-StagingContractCollectedStep {
             status            = "PASS"
             mandatory         = $Mandatory
             durationMs        = [int]$sw.ElapsedMilliseconds
-            commitSha         = $CommitSha
-            artifactSha256    = $ArtifactSha256
+            commitSha         = $effectiveCommitSha
+            artifactSha256    = $effectiveArtifactSha
             dependencyIds     = @($effectiveDeps)
             errorCode         = $null
             errorMessage      = $null
@@ -168,8 +172,8 @@ function Invoke-StagingContractCollectedStep {
             status            = "FAIL"
             mandatory         = $Mandatory
             durationMs        = [int]$sw.ElapsedMilliseconds
-            commitSha         = $CommitSha
-            artifactSha256    = $ArtifactSha256
+            commitSha         = $effectiveCommitSha
+            artifactSha256    = $effectiveArtifactSha
             dependencyIds     = @($effectiveDeps)
             errorCode         = $errCode
             errorMessage      = $msg
@@ -183,6 +187,7 @@ function Invoke-StagingContractCollectedStep {
         if (-not $CollectAllFailures) {
             throw
         }
+        $global:LASTEXITCODE = 0
         Write-Host ("[FAIL-COLLECTED] {0} ({1}): {2}" -f $effectiveTestId, $errCode, $msg) -ForegroundColor Red
     }
 }
@@ -203,6 +208,7 @@ function Invoke-StagingContractExpectFail {
     }
     Assert-StagingContractCondition $failed "${CaseId}: Expected validator to fail closed matching '$ExpectedPattern', but it succeeded."
     Assert-StagingContractCondition ($caughtMsg -match $ExpectedPattern) "${CaseId}: Expected error matching '$ExpectedPattern', got '$caughtMsg'"
+    $global:LASTEXITCODE = 0
     Write-Host "[PASS] $CaseId rejected cleanly: $caughtMsg" -ForegroundColor Green
 }
 
@@ -457,6 +463,7 @@ if ($RunTlsFixtureRegression) {
             throw "STAGING_CONTRACT_COLLECTED_FAILURES: $($failedTls.Count) TLS check(s) failed: $failSummary"
         }
         Write-Host "=== WINDOWS POWERSHELL 5.1 TLS FIXTURE ACCEPTANCE PASSED ===" -ForegroundColor Green
+        $global:LASTEXITCODE = 0
         exit 0
     }
 }
@@ -920,6 +927,35 @@ if ($RunLiveLifecycleSubset) {
                 $subsetBaselinePrevCommit = $prevRaw
             }
         }
+        $subsetPolicyPath = Join-Path $depDir "approved-releases.json"
+        function New-SubsetFreshAncestryProof {
+            param([string]$StageLabel = "Initial")
+            if ([string]::IsNullOrWhiteSpace($subsetBaselinePrevCommit)) { return }
+            $proofOutPath = Join-Path $depDir "targeted_live12_ancestry_proof.json"
+            $proofGenArgs = @(
+                "--import", $subsetTsxUri, $cliStageScript, "create-ancestry-proof",
+                "--installed-commit", $subsetBaselinePrevCommit,
+                "--target-commit", $commitSha,
+                "--git-repo-dir", $resolvedWorkspace,
+                "--env-file", $subsetPaths.EnvFilePath,
+                "--out", $proofOutPath,
+                "--no-github-compare"
+            )
+            if (Test-Path -LiteralPath $subsetPolicyPath -PathType Leaf) {
+                $proofGenArgs += @("--policy", $subsetPolicyPath)
+            }
+            $proofGenProc = Invoke-SamAttNativeCommand `
+                -Executable $subsetPrivNode `
+                -Arguments $proofGenArgs `
+                -WorkingDirectory $extractDir `
+                -IsolateSamAttEnvironment `
+                -EnvironmentOverrides @{ SAM_ATT_ENV_PATH = $subsetPaths.EnvFilePath } `
+                -FailureCode "TARGETED_SUBSET_PROOF_GEN_FAILED" `
+                -AllowNonZeroExit
+            Assert-StagingContractCondition ($proofGenProc.ExitCode -eq 0 -and (Test-Path -LiteralPath $proofOutPath -PathType Leaf)) ("Targeted LIVE-12 BOUND_PROOF generation failed ($StageLabel): {0}" -f (Protect-SamAttDryRunDiagnosticText -Text $proofGenProc.StdErr))
+            return $proofOutPath
+        }
+
         if (-not [string]::IsNullOrWhiteSpace($subsetBaselinePrevCommit)) {
             $baseAppManObj = [ordered]@{
                 serviceName    = "Sam_Att V2 Standalone"
@@ -931,24 +967,7 @@ if ($RunLiveLifecycleSubset) {
                 autoUpdate     = $false
             }
             [System.IO.File]::WriteAllText($subsetPaths.ReleaseManifestPath, (($baseAppManObj | ConvertTo-Json -Depth 4) + "`n"), $utf8NoBom)
-            $subsetAncestryProofPath = Join-Path $depDir "targeted_live12_ancestry_proof.json"
-            $proofGenProc = Invoke-SamAttNativeCommand `
-                -Executable $subsetPrivNode `
-                -Arguments @(
-                    "--import", $subsetTsxUri, $cliStageScript, "create-ancestry-proof",
-                    "--installed-commit", $subsetBaselinePrevCommit,
-                    "--target-commit", $commitSha,
-                    "--git-repo-dir", $resolvedWorkspace,
-                    "--env-file", $subsetPaths.EnvFilePath,
-                    "--out", $subsetAncestryProofPath,
-                    "--no-github-compare"
-                ) `
-                -WorkingDirectory $extractDir `
-                -IsolateSamAttEnvironment `
-                -EnvironmentOverrides @{ SAM_ATT_ENV_PATH = $subsetPaths.EnvFilePath } `
-                -FailureCode "TARGETED_SUBSET_PROOF_GEN_FAILED" `
-                -AllowNonZeroExit
-            Assert-StagingContractCondition ($proofGenProc.ExitCode -eq 0 -and (Test-Path -LiteralPath $subsetAncestryProofPath -PathType Leaf)) ("Targeted LIVE-12 BOUND_PROOF generation failed: {0}" -f (Protect-SamAttDryRunDiagnosticText -Text $proofGenProc.StdErr))
+            $subsetAncestryProofPath = New-SubsetFreshAncestryProof -StageLabel "Baseline"
             Write-Host ("[PASS] Targeted LIVE-12 forward ancestry fixture ready (HEAD~1={0} -> HEAD={1}, BOUND_PROOF)." -f $subsetBaselinePrevCommit.Substring(0, 8), $commitSha.Substring(0, 8)) -ForegroundColor DarkCyan
         } else {
             if (Test-Path -LiteralPath $subsetPaths.ReleaseManifestPath -PathType Leaf) {
@@ -957,7 +976,7 @@ if ($RunLiveLifecycleSubset) {
             Write-Host "[INFO] Targeted LIVE-12 single-commit checkout detected; using INITIAL_INSTALL ancestry baseline." -ForegroundColor DarkCyan
         }
 
-        $policyPath = Join-Path $depDir "approved-releases.json"
+        $policyPath = $subsetPolicyPath
         $policyObj = [ordered]@{
             schemaVersion     = 1
             autoUpdate        = $false
@@ -987,6 +1006,9 @@ if ($RunLiveLifecycleSubset) {
 
         # Case A (Running Active WinSW + Valid Release): Nx consecutive DryRun + Path B staging isolation iterations
         for ($liveIter = 1; $liveIter -le $Iterations; $liveIter++) {
+            if (-not [string]::IsNullOrWhiteSpace($subsetBaselinePrevCommit)) {
+                $subsetAncestryProofPath = New-SubsetFreshAncestryProof -StageLabel ("DryRunPathB-Iter" + $liveIter)
+            }
             $beforeDrySnap = Get-SamAttLiveServiceSnapshot -ServiceName $subsetSvcName -ApplicationRoot $samRoot -HttpsPort $subsetHttpsPort -NodeExecutablePath $subsetPrivNode -TempDir $subsetRoot -IncludeHttpsHealthProbe -IncludeScmEvents
             $dryArgs = @(
                 "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
@@ -1059,6 +1081,9 @@ if ($RunLiveLifecycleSubset) {
         Assert-StagingContractCondition ((Get-FileHash -LiteralPath $subsetPaths.EnvFilePath -Algorithm SHA256).Hash.ToLowerInvariant() -eq $preEnvSha) "Targeted LIVE-12 must leave Config\.env untouched"
 
         # Targeted 12-Case Negative Regression Matrix (Cases A..L) leaving active Running WinSW service untouched
+        if (-not [string]::IsNullOrWhiteSpace($subsetBaselinePrevCommit)) {
+            $subsetAncestryProofPath = New-SubsetFreshAncestryProof -StageLabel "NegativeMatrix"
+        }
         $negSubBefore = Get-SamAttLiveServiceSnapshot -ServiceName $subsetSvcName -ApplicationRoot $samRoot -HttpsPort $subsetHttpsPort -NodeExecutablePath $subsetPrivNode -TempDir $subsetRoot -IncludeHttpsHealthProbe -IncludeScmEvents
         $script:negACmd = $null
 
@@ -1325,6 +1350,9 @@ if ($RunLiveLifecycleSubset) {
             $stoppedPre = Get-SamAttLiveServiceSnapshot -ServiceName $subsetSvcName -ApplicationRoot $samRoot -HttpsPort $subsetHttpsPort -NodeExecutablePath $subsetPrivNode -TempDir $subsetRoot -IncludeScmEvents
             Assert-StagingContractCondition ($stoppedPre.ServiceStatus -eq "Stopped" -and $stoppedPre.WinSWProcessId -eq 0) "LIVE-SVC-ISO-CASE-B: Service must be Stopped prior to staging test"
 
+            if (-not [string]::IsNullOrWhiteSpace($subsetBaselinePrevCommit)) {
+                $subsetAncestryProofPath = New-SubsetFreshAncestryProof -StageLabel "CaseBH2Stopped"
+            }
             $stageStopRes = Join-Path $subsetRoot "targeted_stage_stopped.json"
             $stageStopLog = Join-Path $subsetRoot "targeted_stage_stopped.log"
             $stageStopArgs = @(
@@ -1389,4 +1417,5 @@ if ($RunLiveLifecycleSubset) {
 }
 
 Write-Host "=== ALL STAGING RESULT JSON CONTRACT & SERVICE ISOLATION ACCEPTANCE CHECKS PASSED ===" -ForegroundColor Green
+$global:LASTEXITCODE = 0
 exit 0

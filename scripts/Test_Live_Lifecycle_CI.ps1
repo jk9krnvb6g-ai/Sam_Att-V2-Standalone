@@ -1554,6 +1554,34 @@ try {
     $live13AncestryProofPath = Join-Path $live13UpdateDir "live13_ancestry_proof.json"
     $live13InstalledManifest = Join-Path $livePaths.AppDir "release-manifest.json"
     $live13AncestryArgs = @()
+    function New-Live13FreshAncestryProof {
+        param([string]$StageLabel = "Initial")
+        if (-not ($prevCommit13 -match '^[a-f0-9]{40}$' -and $prevCommit13 -ne $live12Commit)) {
+            return @()
+        }
+        $proofGenProc13 = Invoke-SamAttNativeCommand `
+            -Executable $live12PrivNode `
+            -Arguments @(
+                "--import", $live12TsxLoaderUri,
+                (Join-Path $extractVerify "backend\src\modules\deployment\cli-stage.ts"),
+                "create-ancestry-proof",
+                "--policy", $live13PolicyPath,
+                "--installed-commit", $prevCommit13,
+                "--target-commit", $live12Commit,
+                "--git-repo-dir", $resolvedWorkspace,
+                "--env-file", $livePaths.EnvFilePath,
+                "--out", $live13AncestryProofPath,
+                "--no-github-compare"
+            ) `
+            -WorkingDirectory $extractVerify `
+            -IsolateSamAttEnvironment `
+            -EnvironmentOverrides @{ SAM_ATT_ENV_PATH = $livePaths.EnvFilePath } `
+            -FailureCode "LIVE13_PROOF_GEN_FAILED" `
+            -AllowNonZeroExit
+        Assert-LiveCondition ($proofGenProc13.ExitCode -eq 0 -and (Test-Path -LiteralPath $live13AncestryProofPath -PathType Leaf)) "LIVE-13 ($StageLabel): Creating signed forward-only ancestry proof failed: $($proofGenProc13.StdErr) $($proofGenProc13.StdOut)"
+        return @("-AncestryProofPath", $live13AncestryProofPath)
+    }
+
     if ($prevCommit13 -match '^[a-f0-9]{40}$' -and $prevCommit13 -ne $live12Commit) {
         $prevManifest13Json = ([ordered]@{
             serviceName    = "Sam_Att V2 Standalone"
@@ -1565,9 +1593,7 @@ try {
             autoUpdate     = $false
         } | ConvertTo-Json -Depth 4) + "`n"
         [System.IO.File]::WriteAllText($live13InstalledManifest, $prevManifest13Json, $utf8NoBom)
-        $proofGenOut13 = & $live12PrivNode --import $live12TsxLoaderUri (Join-Path $extractVerify "backend\src\modules\deployment\cli-stage.ts") "create-ancestry-proof" "--installed-commit" $prevCommit13 "--target-commit" $live12Commit "--git-repo-dir" $resolvedWorkspace "--env-file" $livePaths.EnvFilePath "--out" $live13AncestryProofPath "--no-github-compare" 2>&1
-        Assert-LiveCondition ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $live13AncestryProofPath -PathType Leaf)) "LIVE-13: Creating signed forward-only ancestry proof failed: $($proofGenOut13 -join ' ')"
-        $live13AncestryArgs = @("-AncestryProofPath", $live13AncestryProofPath)
+        $live13AncestryArgs = New-Live13FreshAncestryProof -StageLabel "CaseB1"
     } else {
         # Shallow clone without HEAD~1: remove installed release-manifest.json so baseline acts as initial install
         if (Test-Path -LiteralPath $live13InstalledManifest -PathType Leaf) {
@@ -1607,6 +1633,7 @@ try {
     Assert-LiveCondition ($postB2Pre.ExitCode -eq 1 -and $postB2PreObj.ok -eq $false -and (@($postB2PreObj.pendingMigrations) -contains "008_department_shift_submissions.sql") -and (@($postB2PreObj.missingTables) -contains "departments")) "LIVE-13 Case B-2: DB must remain untouched at schema 007 after refusal"
 
     # Case B-3 (Full Live 007 -> 008 Upgrade + Path B Staging + ActivateOnly + Real WinSW Restart + Strict HealthCheck)
+    $live13AncestryArgs = New-Live13FreshAncestryProof -StageLabel "CaseB3"
     $caseB3Proc = Invoke-CiNativeProcessSafe -Executable $ps51Exe -Arguments (@(
         "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
         "-File", $upgSafeCi12,
@@ -1681,6 +1708,7 @@ try {
     # Case H/Recovery: Inject failure after Worker+Bootstrap refresh and verify BOTH restore with verified SHA-256 hashes (no false DB rollback claim)
     [System.IO.File]::WriteAllText((Join-Path $live13WorkerDir "live13_worker_marker.txt"), "pre-upgrade-worker-state", $utf8NoBom)
     [System.IO.File]::WriteAllText((Join-Path $live13BootDir ".bootstrap-stamp.json"), '{"commit":"cd04898cb9d94ca67aaa0c2d880c7da73da8c2c4"}', $utf8NoBom)
+    $live13AncestryArgs = New-Live13FreshAncestryProof -StageLabel "CaseRecovery"
     $caseRecProc = Invoke-CiNativeProcessSafe -Executable $ps51Exe -Arguments (@(
         "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
         "-File", $upgSafeCi12,
@@ -1705,6 +1733,7 @@ try {
     [void](Write-LiveServiceStateCheckpoint -Milestone "After-LIVE-13-Recovery" -ServiceName $TestServiceName -ApplicationRoot $spaceAppRoot -HttpsPort $TestHttpsPort -NodeExecutablePath $installedPrivateNode -TempDir $ciLiveRoot -IncludeHttpsHealthProbe)
 
     # Case A: Re-run live Upgrade_Production_Safe.ps1 when DB is ALREADY at schema 008 (no -ApproveSchemaMigration required)
+    $live13AncestryArgs = New-Live13FreshAncestryProof -StageLabel "CaseA"
     $caseAProc = Invoke-CiNativeProcessSafe -Executable $ps51Exe -Arguments (@(
         "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
         "-File", $upgSafeCi12,
@@ -1778,4 +1807,5 @@ try {
     }
 }
 
+$global:LASTEXITCODE = 0
 exit 0

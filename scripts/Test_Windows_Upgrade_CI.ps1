@@ -15,7 +15,9 @@
 param(
     [string]$WorkspaceRoot = (Split-Path -Parent $PSScriptRoot),
     [string]$NodeExecutablePath = "",
-    [string]$ExpectedNodeVersion = ""
+    [string]$ExpectedNodeVersion = "",
+    [ValidateSet("All", "BackupRestore", "RollbackRecovery", "ConcurrencyLocking", "LegacyUpdaterCompat")]
+    [string]$TestGroupScope = "All"
 )
 
 $ErrorActionPreference = "Stop"
@@ -126,6 +128,7 @@ function Invoke-WinCiExpectedNegativeAction {
 
 $upgradeSuiteAllPassed = $false
 try {
+    if ($TestGroupScope -in @("All", "BackupRestore", "LegacyUpdaterCompat")) {
     Write-Host "=== [Win CI Upgrade Test 1/7] Root-Scoped Robocopy Parity & Backup/Rollback Nested Config Preservation ===" -ForegroundColor Cyan
     $roboSrc = Join-Path $ciTemp "robo_src"
     $roboDst = Join-Path $ciTemp "robo_dst"
@@ -273,28 +276,32 @@ try {
     }
 
     Write-Host "[PASS] Test 1/7: Root-scoped Robocopy, allowlisted Config templates, and HF06 PS 5.1 XML/JSON validation matrix verified." -ForegroundColor Green
+    }
 
+    if ($TestGroupScope -in @("All", "LegacyUpdaterCompat")) {
     Write-Host "=== [Win CI Upgrade Test 2/7] PS 5.1 Native Command Stderr-at-Exit-0 & Secret Redaction ===" -ForegroundColor Cyan
     $cmdLog = Join-Path $ciTemp "logs\native_cmd.log"
     $okRes = Invoke-SamAttNativeCommand -Executable $nodeInfo.NodeExe -Arguments @("-e", "console.error('npm warn deprecated foo'); process.stdout.write('CLEAN_OK');") -WorkingDirectory $WorkspaceRoot -LogFilePath $cmdLog
     Assert-Condition ($okRes.ExitCode -eq 0 -and $okRes.StdOut -eq "CLEAN_OK") "Stderr warning at ExitCode=0 must succeed in PS 5.1"
 
     $neg2Res = Invoke-WinCiExpectedNegativeAction -SiteName "Test2/7:SIM_TS_FAIL" -RequiredErrorPatterns @("SIM_TS_FAIL", "TS2304") -ForbiddenOutputPatterns @("MyTopSecretValue999") -Action {
-        [void](Invoke-SamAttNativeCommand -Executable $nodeInfo.NodeExe -Arguments @("-e", "console.log('src/app.ts(10,5): error TS2304: Cannot find name Foo'); console.error('JWT_SECRET=MyTopSecretValue999'); process.exit(2);") -WorkingDirectory $WorkspaceRoot -LogFilePath $cmdLog -FailureCode "SIM_TS_FAIL")
+        [void](Invoke-SamAttNativeCommand -Executable $nodeInfo.NodeExe -Arguments @("-e", "console.log('[SIMULATED_NEGATIVE_FIXTURE] src/app.ts(10,5): error TS2304: Cannot find name Foo'); console.error('JWT_SECRET=MyTopSecretValue999'); process.exit(2);") -WorkingDirectory $WorkspaceRoot -LogFilePath $cmdLog -FailureCode "SIM_TS_FAIL")
     }
     $errCaught = ($neg2Res.Threw -and ($neg2Res.CaughtMessage -match "SIM_TS_FAIL") -and ($neg2Res.CaughtMessage -match "TS2304") -and ($neg2Res.CaughtMessage -notmatch "MyTopSecretValue999"))
     Assert-Condition $errCaught "Non-zero native exit must expose TS error while redacting JWT_SECRET"
     $logBody = Get-Content -LiteralPath $cmdLog -Raw -Encoding UTF8
     Assert-Condition (($logBody -notmatch "MyTopSecretValue999") -and ($logBody -match "\*\*\*REDACTED\*\*\*")) "Log file must redact secrets"
     Write-Host "[PASS] Test 2/7: PS 5.1 native command handling & log secret redaction verified." -ForegroundColor Green
+    }
 
-    Write-Host "=== [Win CI Upgrade Test 3/7] Working Directory & Node Module Resolution Isolation (Decoy Cross-App) ===" -ForegroundColor Cyan
     $decoyRoot = Join-Path $ciTemp "Procurement\App"
     $decoyTsx  = Join-Path $decoyRoot "node_modules\tsx\dist"
     New-Item -ItemType Directory -Path $decoyTsx -Force | Out-Null
     Set-Content -Path (Join-Path $decoyRoot "package.json") -Value '{"name":"decoy-procurement","version":"1.0.0"}' -Encoding ASCII
     Set-Content -Path (Join-Path $decoyRoot "node_modules\tsx\package.json") -Value '{"name":"tsx","version":"0.0.0-decoy","exports":{"./package.json":"./package.json"}}' -Encoding ASCII
 
+    if ($TestGroupScope -in @("All", "LegacyUpdaterCompat")) {
+    Write-Host "=== [Win CI Upgrade Test 3/7] Working Directory & Node Module Resolution Isolation (Decoy Cross-App) ===" -ForegroundColor Cyan
     $isolatedEmptyApp = Join-Path $ciTemp "MissingModulesApp"
     New-Item -ItemType Directory -Path $isolatedEmptyApp -Force | Out-Null
     Set-Content -Path (Join-Path $isolatedEmptyApp "package.json") -Value '{"name":"missing","version":"1.0.0"}' -Encoding ASCII
@@ -307,6 +314,7 @@ try {
     Assert-Condition $missingBlocked "Test-SamAttNodeModuleIsolation must fail if package is not inside ExpectedAppDir\node_modules"
     Test-SamAttNodeModuleIsolation -NodeExe $nodeInfo.NodeExe -ExpectedAppDir $WorkspaceRoot -PackagesToCheck @("tsx", "dotenv", "typescript", "vite", "esbuild")
     Write-Host "[PASS] Test 3/7: Cross-app module resolution confinement verified." -ForegroundColor Green
+    }
 
     Write-Host "=== [Win CI Upgrade Test 4/7] Prepare Clean Toolkit, Existing Legacy App (No .git / No cli-stage.ts), & Signed Release Archive ===" -ForegroundColor Cyan
     $cleanToolkitDir = Join-Path $ciTemp "CleanToolkit"
@@ -453,40 +461,47 @@ try {
 
     # Generate real cryptographically bound forward ancestry proof from isolated Git fixture history
     $ciAncestryProofPath = Join-Path $ciTemp "ci_upgrade_ancestry_proof.json"
-    $ciProofCreateEnvSnap = Save-SamAttProcessEnvSnapshot -Names @(
-        "SAM_ATT_ANCESTRY_PROOF_SECRET", "JWT_SECRET", "SAM_ATT_ENV_PATH", "NODE_ENV",
-        "SAM_ATT_TEST_ISOLATION", "SAM_ATT_ROOT", "SAM_ATT_APPROVED_RELEASES_FILE", "GITHUB_TOKEN"
-    )
-    $ciProofCreateRes = $null
-    try {
-        foreach ($scrubVar in @("SAM_ATT_ANCESTRY_PROOF_SECRET", "JWT_SECRET", "SAM_ATT_ENV_PATH", "NODE_ENV", "SAM_ATT_TEST_ISOLATION", "SAM_ATT_ROOT", "SAM_ATT_APPROVED_RELEASES_FILE", "GITHUB_TOKEN")) {
-            [System.Environment]::SetEnvironmentVariable($scrubVar, $null, "Process")
+    $script:ciAncestryProofSha256 = ""
+    function New-CiFreshAncestryProof {
+        param([string]$StageLabel = "Initial")
+        $ciProofCreateEnvSnap = Save-SamAttProcessEnvSnapshot -Names @(
+            "SAM_ATT_ANCESTRY_PROOF_SECRET", "JWT_SECRET", "SAM_ATT_ENV_PATH", "NODE_ENV",
+            "SAM_ATT_TEST_ISOLATION", "SAM_ATT_ROOT", "SAM_ATT_APPROVED_RELEASES_FILE", "GITHUB_TOKEN"
+        )
+        $ciProofCreateRes = $null
+        try {
+            foreach ($scrubVar in @("SAM_ATT_ANCESTRY_PROOF_SECRET", "JWT_SECRET", "SAM_ATT_ENV_PATH", "NODE_ENV", "SAM_ATT_TEST_ISOLATION", "SAM_ATT_ROOT", "SAM_ATT_APPROVED_RELEASES_FILE", "GITHUB_TOKEN")) {
+                [System.Environment]::SetEnvironmentVariable($scrubVar, $null, "Process")
+            }
+            $ciProofCreateRes = Invoke-SamAttNativeCommand -Executable $nodeInfo.NodeExe -Arguments @(
+                "--import", $wsTsxLoaderUri,
+                "backend/src/modules/deployment/cli-stage.ts",
+                "create-ancestry-proof",
+                "--policy", $policyPath,
+                "--installed-commit", $installedCommit,
+                "--target-commit", $targetCommit,
+                "--git-repo-dir", $ciHistoryRepo,
+                "--env-file", $prodEnvFilePath,
+                "--no-github-compare",
+                "--out", $ciAncestryProofPath
+            ) -WorkingDirectory $WorkspaceRoot -FailureCode "CI_ANCESTRY_PROOF_CREATE_FAILED"
+        } finally {
+            Restore-SamAttProcessEnvSnapshot -Snapshot $ciProofCreateEnvSnap
         }
-        $ciProofCreateRes = Invoke-SamAttNativeCommand -Executable $nodeInfo.NodeExe -Arguments @(
-            "--import", $wsTsxLoaderUri,
-            "backend/src/modules/deployment/cli-stage.ts",
-            "create-ancestry-proof",
-            "--policy", $policyPath,
-            "--installed-commit", $installedCommit,
-            "--target-commit", $targetCommit,
-            "--git-repo-dir", $ciHistoryRepo,
-            "--env-file", $prodEnvFilePath,
-            "--no-github-compare",
-            "--out", $ciAncestryProofPath
-        ) -WorkingDirectory $WorkspaceRoot -FailureCode "CI_ANCESTRY_PROOF_CREATE_FAILED"
-    } finally {
-        Restore-SamAttProcessEnvSnapshot -Snapshot $ciProofCreateEnvSnap
+        $freshSha = (Get-FileHash -LiteralPath $ciAncestryProofPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        $script:ciAncestryProofSha256 = $freshSha
+        $ciProofCreateJson = ($ciProofCreateRes.StdOut | Out-String).Trim() | ConvertFrom-Json
+        Assert-Condition ($null -ne $ciProofCreateJson -and $ciProofCreateJson.ok -eq $true -and $ciProofCreateJson.diagnostics.signingContextSource -eq "EXPLICIT_ENV_FILE:JWT_SECRET") "Proof creation ($StageLabel) must resolve signing context authoritatively from explicit prodEnvFilePath (got $($ciProofCreateJson.diagnostics.signingContextSource))"
+        Assert-Condition ($ciProofCreateJson.diagnostics.proofFileSha256 -eq $freshSha) "Proof creation ($StageLabel) SHA-256 must match written proof file byte-for-byte"
     }
-    $ciAncestryProofSha256 = (Get-FileHash -LiteralPath $ciAncestryProofPath -Algorithm SHA256).Hash.ToLowerInvariant()
-    $ciProofCreateJson = ($ciProofCreateRes.StdOut | Out-String).Trim() | ConvertFrom-Json
-    Assert-Condition ($null -ne $ciProofCreateJson -and $ciProofCreateJson.ok -eq $true -and $ciProofCreateJson.diagnostics.signingContextSource -eq "EXPLICIT_ENV_FILE:JWT_SECRET") "Proof creation must resolve signing context authoritatively from explicit prodEnvFilePath (got $($ciProofCreateJson.diagnostics.signingContextSource))"
-    Assert-Condition ($ciProofCreateJson.diagnostics.proofFileSha256 -eq $ciAncestryProofSha256) "Proof creation SHA-256 must match written proof file byte-for-byte"
     function Assert-CiAncestryProofUnchanged {
         param([Parameter(Mandatory = $true)][string]$StageLabel)
         Assert-Condition (Test-Path -LiteralPath $ciAncestryProofPath -PathType Leaf) "Ancestry proof file missing at stage '$StageLabel': $ciAncestryProofPath"
         $actualProofSha = (Get-FileHash -LiteralPath $ciAncestryProofPath -Algorithm SHA256).Hash.ToLowerInvariant()
-        Assert-Condition ($actualProofSha -eq $ciAncestryProofSha256) "ANCESTRY_PROOF_MUTATED at '$StageLabel': expected SHA-256 '$ciAncestryProofSha256', got '$actualProofSha'"
+        Assert-Condition ($actualProofSha -eq $script:ciAncestryProofSha256) "ANCESTRY_PROOF_MUTATED at '$StageLabel': expected SHA-256 '$($script:ciAncestryProofSha256)', got '$actualProofSha'"
     }
+    New-CiFreshAncestryProof -StageLabel "Initial"
+    $ciAncestryProofSha256 = $script:ciAncestryProofSha256
     Assert-CiAncestryProofUnchanged -StageLabel "AfterProofCreation"
 
     Set-Content -Path (Join-Path $prodApp "package.json") -Value '{"name":"sam-att-v2-standalone","version":"2.0.0"}' -Encoding ASCII
@@ -510,6 +525,7 @@ try {
     Push-Location $decoyRoot
     $stageOuterBodyPassed = $false
     try {
+        if ($TestGroupScope -in @("All", "LegacyUpdaterCompat")) {
         # 5a. Tampered archive must fail closed with ARTIFACT_SHA256_MISMATCH
         $neg5aRes = Invoke-WinCiExpectedNegativeAction -SiteName "Test5a:TamperedArchive" -RequiredErrorPatterns @("ARTIFACT_SHA256_MISMATCH|RELEASE_POLICY_VERIFICATION_FAILED") -Action {
             & $stageScriptClean -SamAttRoot $prodRoot -DeploymentsDir $prodDeploy -ApprovedReleasesPath $policyPath -ApprovedReleaseId "rel-ci-upgrade" -SourceArchivePath $tamperedZip -NodeExecutablePath $nodeInfo.NodeExe -SkipTests
@@ -518,6 +534,8 @@ try {
         Assert-Condition $tamperRejected "Tampered archive must be rejected fail-closed even when running from clean checkout + legacy App"
 
         # 5b. Missing archive (moving cached zip temporarily away) must fail closed with ARTIFACT_ARCHIVE_REQUIRED
+        New-CiFreshAncestryProof -StageLabel "BeforeTest5b"
+        $ciAncestryProofSha256 = $script:ciAncestryProofSha256
         $renamedZip = "$releaseZip.hidden"
         Move-Item -LiteralPath $releaseZip -Destination $renamedZip -Force
         $neg5bRes = $null
@@ -530,8 +548,11 @@ try {
         }
         $missingZipRejected = ($null -ne $neg5bRes -and $neg5bRes.Threw -and ($neg5bRes.CaughtMessage -match "ARTIFACT_ARCHIVE_REQUIRED"))
         Assert-Condition $missingZipRejected "Missing archive must fail closed with ARTIFACT_ARCHIVE_REQUIRED (never synthesize expected SHA)"
+        }
 
         Write-Host "=== [Win CI Upgrade Test 6/7] End-to-End Clean Bootstrap + npm ci --include=dev (under NODE_ENV=production & npm_config_omit=dev) + Typecheck/Lint/Build ===" -ForegroundColor Cyan
+        New-CiFreshAncestryProof -StageLabel "BeforeStageBuildTest6"
+        $ciAncestryProofSha256 = $script:ciAncestryProofSha256
         Assert-CiAncestryProofUnchanged -StageLabel "BeforeStageBuildTest6"
         $stageResPath = Join-Path $ciTemp "stage_ok_result.json"
         $stageLogPath = Join-Path $prodDeploy "logs\ci_stage_e2e.log"
@@ -1744,18 +1765,33 @@ try {
             }
 
             $extAncestryProofPath = Join-Path $extRoot "ext_ancestry_proof.json"
-            [void](Invoke-SamAttNativeCommand -Executable $nodeInfo.NodeExe -Arguments @(
-                "--import", $wsTsxLoaderUri,
-                "backend/src/modules/deployment/cli-stage.ts",
-                "create-ancestry-proof",
-                "--policy", $extPolicyPath,
-                "--installed-commit", $installedCommit,
-                "--target-commit", $targetCommit,
-                "--git-repo-dir", $ciHistoryRepo,
-                "--env-file", $extCfgEnv,
-                "--no-github-compare",
-                "--out", $extAncestryProofPath
-            ) -WorkingDirectory $WorkspaceRoot -FailureCode "CI_EXT_ANCESTRY_PROOF_CREATE_FAILED")
+            function New-ExtFreshAncestryProof {
+                param([string]$StageLabel = "Initial")
+                $extProofSnap = Save-SamAttProcessEnvSnapshot -Names @(
+                    "SAM_ATT_ANCESTRY_PROOF_SECRET", "JWT_SECRET", "SAM_ATT_ENV_PATH", "NODE_ENV",
+                    "SAM_ATT_TEST_ISOLATION", "SAM_ATT_ROOT", "SAM_ATT_APPROVED_RELEASES_FILE", "GITHUB_TOKEN"
+                )
+                try {
+                    foreach ($scrubVar in @("SAM_ATT_ANCESTRY_PROOF_SECRET", "JWT_SECRET", "SAM_ATT_ENV_PATH", "NODE_ENV", "SAM_ATT_TEST_ISOLATION", "SAM_ATT_ROOT", "SAM_ATT_APPROVED_RELEASES_FILE", "GITHUB_TOKEN")) {
+                        [System.Environment]::SetEnvironmentVariable($scrubVar, $null, "Process")
+                    }
+                    [void](Invoke-SamAttNativeCommand -Executable $nodeInfo.NodeExe -Arguments @(
+                        "--import", $wsTsxLoaderUri,
+                        "backend/src/modules/deployment/cli-stage.ts",
+                        "create-ancestry-proof",
+                        "--policy", $extPolicyPath,
+                        "--installed-commit", $installedCommit,
+                        "--target-commit", $targetCommit,
+                        "--git-repo-dir", $ciHistoryRepo,
+                        "--env-file", $extCfgEnv,
+                        "--no-github-compare",
+                        "--out", $extAncestryProofPath
+                    ) -WorkingDirectory $WorkspaceRoot -FailureCode "CI_EXT_ANCESTRY_PROOF_CREATE_FAILED")
+                } finally {
+                    Restore-SamAttProcessEnvSnapshot -Snapshot $extProofSnap
+                }
+            }
+            New-ExtFreshAncestryProof -StageLabel "Initial"
 
             Set-Content -Path (Join-Path $extProdApp "package.json") -Value '{"name":"sam-att-v2-standalone","version":"1.9.9"}' -Encoding ASCII
             Set-Content -Path (Join-Path $extProdApp "server.ts") -Value '// active app baseline' -Encoding ASCII
@@ -2085,6 +2121,7 @@ try {
             }
 
             # 9c. Execute REAL Stage_Build_Sam_Att.ps1 WITHOUT -SkipTests against non-temp external directories & polluted production shell
+            New-ExtFreshAncestryProof -StageLabel "BeforeTest9c"
             $extStageLog = Join-Path $extDeploy "logs\ci_ext_stage_full_tests.log"
             $extStageRes = Join-Path $extRoot "ext_stage_res.json"
             & $stageScriptClean -SamAttRoot $extProdRoot -DeploymentsDir $extDeploy -ApprovedReleasesPath $extPolicyPath -ApprovedReleaseId "rel-ext-ok" -SourceArchivePath $extOkZip -AncestryProofPath $extAncestryProofPath -NodeExecutablePath $nodeInfo.NodeExe -LogFilePath $extStageLog -ResultJsonPath $extStageRes
@@ -2115,6 +2152,7 @@ try {
             }
 
             # 9d. Simulated Failing Stage 4b Test: fail closed BEFORE Stage 4c/5/6, clean temp sandbox, restore caller env, leave Active App untouched, and isolate expected non-zero LASTEXITCODE
+            New-ExtFreshAncestryProof -StageLabel "BeforeTest9d"
             $extFailLog = Join-Path $extDeploy "logs\ci_ext_stage_fail_test.log"
             $neg9dRes = Invoke-WinCiExpectedNegativeAction -SiteName "Test9d:Stage4bExpectedFail" -RequiredErrorPatterns @("STAGING_TEST_FAILED") -Action {
                 & $stageScriptClean -SamAttRoot $extProdRoot -DeploymentsDir $extDeploy -ApprovedReleasesPath $extPolicyPath -ApprovedReleaseId "rel-ext-fail" -SourceArchivePath $extFailZip -AncestryProofPath $extAncestryProofPath -NodeExecutablePath $nodeInfo.NodeExe -LogFilePath $extFailLog
@@ -2366,7 +2404,7 @@ try {
             }
 
             # 7l-08: Validate real scripts\Test_Windows_Upgrade_CI.ps1 ParamBlock AST, zero finally/catch exit 0, and expected negative isolation markers
-            $selfCiAst = Test-SamAttScriptParamBlockAst -ScriptPath $PSCommandPath -ExpectedParameters @("WorkspaceRoot", "NodeExecutablePath", "ExpectedNodeVersion") -RequireParamBlock -RequireAscii -FailureCode "SELF_UPGRADE_CI_AST_INVALID"
+            $selfCiAst = Test-SamAttScriptParamBlockAst -ScriptPath $PSCommandPath -ExpectedParameters @("WorkspaceRoot", "NodeExecutablePath", "ExpectedNodeVersion", "TestGroupScope") -RequireParamBlock -RequireAscii -FailureCode "SELF_UPGRADE_CI_AST_INVALID"
             Assert-Condition ($selfCiAst.Ok -and $selfCiAst.HasParamBlock -and $selfCiAst.ParseErrorCount -eq 0) "7l-08: Test_Windows_Upgrade_CI.ps1 must pass full PS 5.1 AST + 7-bit ASCII validation"
             $selfCiText = [System.IO.File]::ReadAllText($PSCommandPath, [System.Text.UTF8Encoding]::new($false))
             Assert-Condition ($selfCiText -notmatch '(?is)\b(?:finally|catch)\s*\{[^}]*\bexit\s+0\b') "7l-08: Test_Windows_Upgrade_CI.ps1 must never place exit 0 inside finally or catch"
@@ -2376,6 +2414,8 @@ try {
             Assert-CiAncestryProofUnchanged -StageLabel "BeforeGate7m"
 
             # 7m. CI #103/CI #107 Regression Gate: PS 5.1 Provenance Binding, Modern/Legacy Metadata Verification, Non-.git Forward-Only Enforcement & Signing Context Isolation
+            New-CiFreshAncestryProof -StageLabel "BeforeGate7m"
+            $ciAncestryProofSha256 = $script:ciAncestryProofSha256
             Write-Host "=== [Win CI Regression Gate 7m] PS 5.1 Provenance Binding, Metadata Contract, Forward-Only Protection & Signing Isolation ===" -ForegroundColor Cyan
             [void](Write-SamAttGate7nEnvDiagnostics -StageLabel "FullHarness-Gate7m-Start")
             $ci103ProbeDir = Join-Path $ciTemp "ci103_probe"

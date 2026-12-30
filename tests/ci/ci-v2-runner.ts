@@ -10,9 +10,10 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
-export type CiTestStatus = 'PASS' | 'FAIL' | 'BLOCKED' | 'SKIPPED' | 'NOT_VERIFIED';
+export const VALID_CI_TEST_STATUSES = ['PASS', 'FAIL', 'BLOCKED', 'SKIPPED', 'NOT_VERIFIED'] as const;
+export type CiTestStatus = (typeof VALID_CI_TEST_STATUSES)[number];
 
 export interface CiTestResultRecord {
   testId: string;
@@ -424,7 +425,6 @@ export function evaluateQualityGate(
       missingMandatoryIds.push(id);
       continue;
     }
-    if (!rec.mandatory) continue;
     if (rec.status === 'FAIL') failedMandatoryIds.push(id);
     else if (rec.status === 'BLOCKED') blockedMandatoryIds.push(id);
     else if (rec.status === 'SKIPPED') skippedMandatoryIds.push(id);
@@ -1068,13 +1068,274 @@ function hasFlag(flag: string): boolean {
 
 function collectJsonFilesRecursive(dir: string): string[] {
   const out: string[] = [];
-  if (!fs.existsSync(dir)) return out;
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+  if (!dir || !fs.existsSync(dir)) return out;
+  const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+  for (const entry of entries) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) out.push(...collectJsonFilesRecursive(full));
     else if (entry.isFile() && entry.name.endsWith('.results.json')) out.push(full);
   }
   return out;
+}
+
+const PRE_PACKAGING_TEST_IDS = new Set([
+  'AST-PS-01',
+  'CONTRACT-PS-01',
+  'FAST-01',
+  'SCN-BUILD-01',
+  'BUILD-01',
+  'BUILD-LINT-01',
+  'BUILD-02',
+  'BUILD-PKG-01',
+]);
+
+function makeConsolidateSyntheticFailure(params: {
+  testId: string;
+  testName: string;
+  errorCode: string;
+  errorMessage: string;
+  commitSha: string;
+  artifactSha256: string;
+  sourceLocation: string;
+}): CiTestResultRecord {
+  return {
+    testId: params.testId,
+    testName: params.testName,
+    testGroup: 'ci-consolidation-gate',
+    status: 'FAIL',
+    mandatory: true,
+    durationMs: 0,
+    commitSha: params.commitSha,
+    artifactSha256: params.artifactSha256,
+    dependencyIds: [],
+    errorCode: params.errorCode,
+    errorMessage: params.errorMessage,
+    expectedResult: 'Valid complete Collect-All result artifact(s)',
+    actualResult: `${params.errorCode}: ${params.errorMessage}`,
+    diagnosticLogPath: null,
+    sourceLocation: params.sourceLocation,
+    reproductionCommand: 'node --import tsx tests/ci/ci-v2-runner.ts consolidate --strict-gate',
+    sharedRootCauseGroup: 'ROOT_CAUSE_CONSOLIDATION_GATE_FAILURE',
+  };
+}
+
+export function consolidateResultArtifacts(params: {
+  inputDir: string;
+  outDir: string;
+  commitSha: string;
+  artifactSha256: string;
+  mode: CiConsolidatedSummary['mode'];
+  repoRoot: string;
+  totalDurationMs?: number;
+  expectedMandatoryIds?: string[];
+  strictGate?: boolean;
+}): { bundle: ReturnType<typeof buildConsolidatedSummary>; exitCode: number } {
+  const inputDirResolved = params.inputDir ? path.resolve(params.repoRoot, params.inputDir) : '';
+  const merged: CiTestResultRecord[] = [];
+  const validStatusSet = new Set<string>(VALID_CI_TEST_STATUSES);
+  const expectedCommit = String(params.commitSha || '').trim().toLowerCase();
+  const expectedArtifact = String(params.artifactSha256 || '').trim().toLowerCase();
+  const enforceCommit = expectedCommit.length > 0 && expectedCommit !== 'unknown';
+  const enforceArtifact =
+    expectedArtifact.length > 0 &&
+    expectedArtifact !== 'unknown' &&
+    expectedArtifact !== 'missing' &&
+    expectedArtifact !== 'upstream_build_failed';
+
+  if (!inputDirResolved || !fs.existsSync(inputDirResolved)) {
+    merged.push(
+      makeConsolidateSyntheticFailure({
+        testId: 'CONSOLIDATE-MISSING-INPUT',
+        testName: 'Collect-All Results Input Directory Existence Check',
+        errorCode: 'MISSING_COLLECT_ALL_RESULTS',
+        errorMessage: `Collect-All results directory does not exist: '${inputDirResolved || '(empty)'}'.`,
+        commitSha: params.commitSha,
+        artifactSha256: params.artifactSha256,
+        sourceLocation: inputDirResolved || 'input-dir',
+      })
+    );
+  } else {
+    const jsonFiles = collectJsonFilesRecursive(inputDirResolved);
+    if (jsonFiles.length === 0) {
+      merged.push(
+        makeConsolidateSyntheticFailure({
+          testId: 'CONSOLIDATE-NO-ARTIFACTS',
+          testName: 'Collect-All *.results.json Artifacts Presence Check',
+          errorCode: 'MISSING_COLLECT_ALL_RESULTS',
+          errorMessage: `No *.results.json result artifacts found under '${inputDirResolved}'.`,
+          commitSha: params.commitSha,
+          artifactSha256: params.artifactSha256,
+          sourceLocation: inputDirResolved,
+        })
+      );
+    }
+
+    for (let fileIdx = 0; fileIdx < jsonFiles.length; fileIdx++) {
+      const file = jsonFiles[fileIdx];
+      const relFile = path.relative(inputDirResolved, file) || path.basename(file);
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+      } catch (err) {
+        merged.push(
+          makeConsolidateSyntheticFailure({
+            testId: `CONSOLIDATE-MALFORMED-${fileIdx + 1}`,
+            testName: `Parse Result Artifact (${relFile})`,
+            errorCode: 'MALFORMED_RESULT_ARTIFACT',
+            errorMessage: `Malformed JSON in '${relFile}': ${err instanceof Error ? err.message : String(err)}`,
+            commitSha: params.commitSha,
+            artifactSha256: params.artifactSha256,
+            sourceLocation: relFile,
+          })
+        );
+        continue;
+      }
+
+      const arr = Array.isArray(parsed) ? parsed : parsed && typeof parsed === 'object' ? [parsed] : [];
+      if (!Array.isArray(parsed) || arr.length === 0) {
+        merged.push(
+          makeConsolidateSyntheticFailure({
+            testId: `CONSOLIDATE-EMPTY-${fileIdx + 1}`,
+            testName: `Validate Non-Empty Result Artifact (${relFile})`,
+            errorCode: 'EMPTY_RESULT_ARTIFACT',
+            errorMessage: `Result artifact '${relFile}' must be a non-empty JSON array of test result records.`,
+            commitSha: params.commitSha,
+            artifactSha256: params.artifactSha256,
+            sourceLocation: relFile,
+          })
+        );
+        continue;
+      }
+
+      for (let itemIdx = 0; itemIdx < arr.length; itemIdx++) {
+        const raw = arr[itemIdx];
+        if (!raw || typeof raw !== 'object') {
+          merged.push(
+            makeConsolidateSyntheticFailure({
+              testId: `CONSOLIDATE-INVALID-ITEM-${fileIdx + 1}-${itemIdx + 1}`,
+              testName: `Validate Result Item (${relFile}[${itemIdx}])`,
+              errorCode: 'EMPTY_RESULT_ARTIFACT',
+              errorMessage: `Entry ${itemIdx} in '${relFile}' is not an object.`,
+              commitSha: params.commitSha,
+              artifactSha256: params.artifactSha256,
+              sourceLocation: relFile,
+            })
+          );
+          continue;
+        }
+        const item = raw as Record<string, unknown>;
+        const testId = typeof item.testId === 'string' ? item.testId.trim() : '';
+        const testGroup = typeof item.testGroup === 'string' ? item.testGroup.trim() : '';
+        const rawStatus = typeof item.status === 'string' ? item.status.trim() : '';
+        if (!testId || !testGroup) {
+          merged.push(
+            makeConsolidateSyntheticFailure({
+              testId: testId || `CONSOLIDATE-MISSING-FIELDS-${fileIdx + 1}-${itemIdx + 1}`,
+              testName: typeof item.testName === 'string' && item.testName ? item.testName : `Result Schema Check (${relFile}[${itemIdx}])`,
+              errorCode: 'EMPTY_RESULT_ARTIFACT',
+              errorMessage: `Entry ${itemIdx} in '${relFile}' is missing required non-empty 'testId' or 'testGroup'.`,
+              commitSha: params.commitSha,
+              artifactSha256: params.artifactSha256,
+              sourceLocation: relFile,
+            })
+          );
+          continue;
+        }
+
+        let status = rawStatus as CiTestStatus;
+        let errorCode = typeof item.errorCode === 'string' && item.errorCode.trim() ? item.errorCode.trim() : null;
+        let errorMessage = typeof item.errorMessage === 'string' && item.errorMessage.trim() ? item.errorMessage.trim() : null;
+        let actualResult = typeof item.actualResult === 'string' ? item.actualResult : rawStatus;
+
+        if (!validStatusSet.has(rawStatus)) {
+          status = 'FAIL';
+          errorCode = 'INVALID_RESULT_STATUS';
+          errorMessage = `Result '${testId}' in '${relFile}' reported unsupported status '${rawStatus || '(empty)'}'.`;
+          actualResult = errorMessage;
+        } else {
+          const itemCommit = typeof item.commitSha === 'string' ? item.commitSha.trim().toLowerCase() : '';
+          const itemArtifact = typeof item.artifactSha256 === 'string' ? item.artifactSha256.trim().toLowerCase() : '';
+          const commitMismatch = enforceCommit && itemCommit !== expectedCommit;
+          const allowPrePackagingPlaceholder =
+            PRE_PACKAGING_TEST_IDS.has(testId) &&
+            (itemArtifact === 'pending-build-once' || itemArtifact === 'upstream_build_failed');
+          const allowUpstreamBlockedPlaceholder =
+            status === 'BLOCKED' &&
+            (itemArtifact === 'upstream_build_failed' || itemArtifact === 'missing' || itemArtifact === '');
+          const artifactMismatch =
+            enforceArtifact &&
+            !allowPrePackagingPlaceholder &&
+            !allowUpstreamBlockedPlaceholder &&
+            itemArtifact !== expectedArtifact;
+
+          if (commitMismatch || artifactMismatch) {
+            status = 'FAIL';
+            errorCode = 'RESULT_PROVENANCE_MISMATCH';
+            errorMessage = `Result '${testId}' provenance mismatch in '${relFile}' (commit='${itemCommit || '(empty)'}' expected='${expectedCommit}', artifact='${itemArtifact || '(empty)'}' expected='${expectedArtifact}').`;
+            actualResult = errorMessage;
+          }
+        }
+
+        merged.push({
+          testId,
+          testName: typeof item.testName === 'string' && item.testName ? item.testName : testId,
+          testGroup,
+          status,
+          mandatory: typeof item.mandatory === 'boolean' ? item.mandatory : true,
+          durationMs: typeof item.durationMs === 'number' && Number.isFinite(item.durationMs) ? item.durationMs : 0,
+          commitSha: typeof item.commitSha === 'string' ? item.commitSha : '',
+          artifactSha256: typeof item.artifactSha256 === 'string' ? item.artifactSha256 : '',
+          dependencyIds: Array.isArray(item.dependencyIds) ? item.dependencyIds.map(String) : [],
+          errorCode,
+          errorMessage,
+          expectedResult: typeof item.expectedResult === 'string' ? item.expectedResult : 'PASS',
+          actualResult,
+          diagnosticLogPath: typeof item.diagnosticLogPath === 'string' ? item.diagnosticLogPath : null,
+          sourceLocation: (typeof item.sourceLocation === 'string' && item.sourceLocation) || relFile,
+          reproductionCommand: typeof item.reproductionCommand === 'string' ? item.reproductionCommand : '',
+          sharedRootCauseGroup: typeof item.sharedRootCauseGroup === 'string' ? item.sharedRootCauseGroup : null,
+        });
+      }
+    }
+  }
+
+  const totalMs =
+    typeof params.totalDurationMs === 'number' && Number.isFinite(params.totalDurationMs) && params.totalDurationMs > 0
+      ? params.totalDurationMs
+      : merged.reduce((a, r) => Math.max(a, r.durationMs), 0);
+
+  const bundle = buildConsolidatedSummary({
+    mode: params.mode,
+    commitSha: params.commitSha,
+    artifactSha256: params.artifactSha256,
+    buildConfigHash: computeRepoStateHash(params.repoRoot),
+    totalDurationMs: totalMs,
+    results: merged,
+    expectedMandatoryIds: params.expectedMandatoryIds,
+  });
+  writeReportBundle(params.outDir, bundle);
+  const exitCode = params.strictGate && !bundle.summary.qualityGate.passed ? 1 : 0;
+  return { bundle, exitCode };
+}
+
+export function isCliEntrypoint(argv1: string | undefined, moduleUrl: string): boolean {
+  if (!argv1) return false;
+  try {
+    const scriptPath = path.resolve(fileURLToPath(moduleUrl));
+    const invokedPath = path.resolve(argv1);
+    const norm = (p: string): string => {
+      let resolved = p;
+      try {
+        resolved = fs.realpathSync(p);
+      } catch {
+        // Fallback to path.resolve if path doesn't exist in synthetic unit test
+      }
+      return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+    };
+    return norm(scriptPath) === norm(invokedPath);
+  } catch {
+    return false;
+  }
 }
 
 async function main(): Promise<void> {
@@ -1083,44 +1344,36 @@ async function main(): Promise<void> {
   const outDir = path.resolve(repoRoot, readArg('--out-dir') || path.join(os.tmpdir(), 'sam_att_ci_v2_reports'));
 
   if (cmd === 'consolidate') {
-    const inputDir = path.resolve(repoRoot, readArg('--input-dir'));
+    const inputArg = readArg('--input-dir');
     const commitSha = readArg('--commit-sha') || process.env.GITHUB_SHA || 'unknown';
     const artifactSha = readArg('--artifact-sha256') || 'unknown';
     const modeRaw = (readArg('--mode') || 'diagnostic-collect-all') as CiConsolidatedSummary['mode'];
     const strictGate = hasFlag('--strict-gate');
+    const totalMsArg = Number(readArg('--total-duration-ms') || 0) || undefined;
 
-    const jsonFiles = collectJsonFilesRecursive(inputDir);
-    const merged: CiTestResultRecord[] = [];
-    for (const file of jsonFiles) {
-      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-      const arr = Array.isArray(parsed) ? parsed : [parsed];
-      for (const item of arr) {
-        if (item && typeof item === 'object' && item.testId) {
-          merged.push({
-            ...item,
-            sourceLocation: item.sourceLocation || 'ci-runner',
-            reproductionCommand: item.reproductionCommand || '',
-            sharedRootCauseGroup: item.sharedRootCauseGroup || null,
-          });
-        }
-      }
-    }
-
-    const totalMs = Number(readArg('--total-duration-ms') || 0) || merged.reduce((a, r) => Math.max(a, r.durationMs), 0);
-    const bundle = buildConsolidatedSummary({
-      mode: modeRaw,
+    const { bundle, exitCode } = consolidateResultArtifacts({
+      inputDir: inputArg,
+      outDir,
       commitSha,
       artifactSha256: artifactSha,
-      buildConfigHash: computeRepoStateHash(repoRoot),
-      totalDurationMs: totalMs,
-      results: merged,
+      mode: modeRaw,
+      repoRoot,
+      totalDurationMs: totalMsArg,
+      strictGate,
     });
-    writeReportBundle(outDir, bundle);
+
     if (process.env.GITHUB_STEP_SUMMARY) {
       fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, bundle.markdown, 'utf8');
     }
-    process.stdout.write(JSON.stringify({ ok: bundle.summary.qualityGate.passed, counts: bundle.summary.counts, qualityGate: bundle.summary.qualityGate }) + '\n');
-    process.exit(strictGate && !bundle.summary.qualityGate.passed ? 1 : 0);
+    process.stdout.write(
+      JSON.stringify({
+        ok: bundle.summary.qualityGate.passed,
+        releasePublicationAllowed: bundle.summary.releasePublicationAllowed,
+        counts: bundle.summary.counts,
+        qualityGate: bundle.summary.qualityGate,
+      }) + '\n'
+    );
+    process.exit(exitCode);
   }
 
   const fastOnly = hasFlag('--fast') || cmd === 'fast';
@@ -1174,7 +1427,7 @@ async function main(): Promise<void> {
   process.exit(exitCode);
 }
 
-const isEntrypoint = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname);
+const isEntrypoint = isCliEntrypoint(process.argv[1], import.meta.url);
 if (isEntrypoint) {
   main().catch((err) => {
     process.stderr.write(`${err instanceof Error ? err.stack || err.message : String(err)}\n`);

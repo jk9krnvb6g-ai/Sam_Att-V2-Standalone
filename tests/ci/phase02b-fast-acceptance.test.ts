@@ -20,12 +20,15 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import {
   createBoundForwardAncestryProof,
+  verifyBoundForwardAncestryProof,
   verifyForwardUpdateAncestryFailClosed,
 } from '../../backend/src/modules/deployment/releaseSelection.ts';
 import {
   buildConsolidatedSummary,
   CI_V2_CATALOG,
+  consolidateResultArtifacts,
   evaluateQualityGate,
+  isCliEntrypoint,
   runParallelCollectAll,
   type CiTestResultRecord,
 } from './ci-v2-runner.ts';
@@ -111,6 +114,44 @@ test('Phase 02B + CI V2.0 Fast-Feedback Suite (Scanner Parity, 7 Ancestry Scenar
       });
       assert.equal(resA.ok, true);
       assert.equal(resA.method, 'BOUND_PROOF');
+
+      // (a2) 60-minute ancestry proof expiry boundary MUST remain enforced (CI #172 ~68m regression guard)
+      const nowAnchor = Date.UTC(2026, 11, 29, 12, 0, 0);
+      const freshTimedProof = createBoundForwardAncestryProof({
+        repository: repoSlug,
+        installedCommitSha: installedSha,
+        targetCommitSha: targetSha,
+        method: 'GIT_MERGE_BASE',
+        secret,
+        verifiedAt: new Date(nowAnchor - 5 * 60_000).toISOString(),
+      });
+      const expired68mProof = createBoundForwardAncestryProof({
+        repository: repoSlug,
+        installedCommitSha: installedSha,
+        targetCommitSha: targetSha,
+        method: 'GIT_MERGE_BASE',
+        secret,
+        verifiedAt: new Date(nowAnchor - 68 * 60_000).toISOString(),
+      });
+      const freshTimedCheck = verifyBoundForwardAncestryProof({
+        proof: freshTimedProof,
+        expectedRepository: repoSlug,
+        expectedInstalledCommitSha: installedSha,
+        expectedTargetCommitSha: targetSha,
+        secret,
+        nowMs: nowAnchor,
+      });
+      assert.equal(freshTimedCheck.ok, true, 'Fresh 5-minute proof must pass');
+      const expiredTimedCheck = verifyBoundForwardAncestryProof({
+        proof: expired68mProof,
+        expectedRepository: repoSlug,
+        expectedInstalledCommitSha: installedSha,
+        expectedTargetCommitSha: targetSha,
+        secret,
+        nowMs: nowAnchor,
+      });
+      assert.equal(expiredTimedCheck.ok, false, '68-minute expired ancestry proof MUST fail closed');
+      assert.equal(expiredTimedCheck.errorCode, 'INVALID_ANCESTRY_PROOF');
 
       // (b) Tampered bound proof -> FAIL
       const resB = await verifyForwardUpdateAncestryFailClosed({
@@ -404,6 +445,20 @@ test('Phase 02B + CI V2.0 Fast-Feedback Suite (Scanner Parity, 7 Ancestry Scenar
       // Duplicate testId must preserve worst status (FAIL beats later PASS)
       const dupRecs = [...mandatoryIds.map((id) => makeRec(id, 'PASS')), makeRec(mandatoryIds[0], 'FAIL'), makeRec(mandatoryIds[0], 'PASS')];
       assert.equal(evaluateQualityGate(dupRecs, mandatoryIds).passed, false);
+      // Spoofing mandatory=false on a mandatory catalog ID cannot bypass quality gate
+      const spoofedMandatory = mandatoryIds.map((id, idx) =>
+        idx === 0 ? { ...makeRec(id, 'NOT_VERIFIED'), mandatory: false } : makeRec(id, 'PASS')
+      );
+      assert.equal(evaluateQualityGate(spoofedMandatory, mandatoryIds).passed, false, 'mandatory=false spoof must not bypass quality gate');
+
+      // Verify isCliEntrypoint resolves across absolute/relative paths cleanly
+      const runnerAbs = path.resolve(REPO_ROOT, 'tests', 'ci', 'ci-v2-runner.ts');
+      const runnerUrl = pathToFileURL(runnerAbs).href;
+      assert.equal(isCliEntrypoint(runnerAbs, runnerUrl), true);
+      assert.equal(isCliEntrypoint('tests/ci/ci-v2-runner.ts', runnerUrl), true);
+      assert.equal(isCliEntrypoint(path.resolve(REPO_ROOT, 'tests', 'ci', 'other.ts'), runnerUrl), false);
+      const runnerSrc = fs.readFileSync(runnerAbs, 'utf8');
+      assert.equal(runnerSrc.includes('new URL(import.meta.url).pathname'), false, 'ci-v2-runner.ts must use fileURLToPath instead of URL.pathname');
 
       // Verify zero Verb-Noun() PowerShell empty-parens call defects (including Write-GroupResults()) across all .ps1 files
       const walkPs1 = (dir: string): string[] => {
@@ -426,12 +481,22 @@ test('Phase 02B + CI V2.0 Fast-Feedback Suite (Scanner Parity, 7 Ancestry Scenar
         assert.equal(/\b(?:Write|Get|Set|Test|Assert|Invoke|New|Remove|Add|Resolve|Copy|Wait|Start|Stop|Convert|Protect|Format|Normalize|Finalize)-[A-Za-z0-9]+\(\)/.test(txt), false, `${rel} must not invoke PowerShell cmdlet/function with empty ()`);
       }
 
-      // Verify ci-v2-collect-all.yml zero hardcoded durationMs = 1000 & explicit candidate_build_ok gate
+      // Verify ci-v2-collect-all.yml zero hardcoded durationMs = 1000 & explicit candidate_build_ok + Phase 4/5 strict gate
       const collectAllYaml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'ci-v2-collect-all.yml'), 'utf8');
       assert.equal(collectAllYaml.includes('durationMs = 1000'), false, 'ci-v2-collect-all.yml must not emit hardcoded durationMs = 1000');
       assert.ok(collectAllYaml.includes('candidate_build_ok'), 'ci-v2-collect-all.yml must track explicit per-step candidate_build_ok');
       assert.ok(collectAllYaml.includes('-BuildFailedUpstream'), 'ci-v2-collect-all.yml must pass -BuildFailedUpstream to collect-all worker');
       assert.ok(collectAllYaml.includes('Test_Workflow_PowerShell_Ast.ps1') && collectAllYaml.includes('-RunSelfTests'), 'ci-v2-collect-all.yml must run Test_Workflow_PowerShell_Ast.ps1 -RunSelfTests');
+      for (const gateMarker of [
+        'quality_gate_passed:',
+        'release_publication_allowed:',
+        "needs.consolidate-and-quality-gate.outputs.quality_gate_passed == 'true'",
+        "needs.consolidate-and-quality-gate.outputs.release_publication_allowed == 'true'",
+        'Provision Isolated Ephemeral MariaDB Server',
+        'PUBLICATION_BLOCKED:',
+      ]) {
+        assert.ok(collectAllYaml.includes(gateMarker), `ci-v2-collect-all.yml missing Phase 4/5 gate marker: ${gateMarker}`);
+      }
 
       // Verify Test_Workflow_PowerShell_Ast.ps1 uses context-aware expression detection (no naive raw-text Contains) and validates itself
       const astGateSrc = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'Test_Workflow_PowerShell_Ast.ps1'), 'utf8');
@@ -447,7 +512,7 @@ test('Phase 02B + CI V2.0 Fast-Feedback Suite (Scanner Parity, 7 Ancestry Scenar
         assert.ok(astGateSrc.includes(marker), `Test_Workflow_PowerShell_Ast.ps1 missing context-aware validator marker: ${marker}`);
       }
 
-      // Verify consolidate helper output structure
+      // Verify consolidate helper output structure + fail-closed error conditions & CLI subprocess --strict-gate
       const consolidated = buildConsolidatedSummary({
         mode: 'final-release-acceptance',
         commitSha: 'a'.repeat(40),
@@ -458,6 +523,136 @@ test('Phase 02B + CI V2.0 Fast-Feedback Suite (Scanner Parity, 7 Ancestry Scenar
       });
       assert.equal(consolidated.summary.qualityGate.passed, false);
       assert.equal(consolidated.failedTests.length, 1);
+
+      const commitOk = 'a'.repeat(40);
+      const artOk = 'b'.repeat(64);
+      const missingOut = path.join(tmpOut, 'consolidate_missing_dir');
+      const missingRes = consolidateResultArtifacts({
+        inputDir: path.join(tmpOut, 'does_not_exist'),
+        outDir: missingOut,
+        commitSha: commitOk,
+        artifactSha256: artOk,
+        mode: 'diagnostic-collect-all',
+        repoRoot: REPO_ROOT,
+        strictGate: true,
+      });
+      assert.equal(missingRes.exitCode, 1);
+      assert.equal(missingRes.bundle.summary.releasePublicationAllowed, false);
+      assert.ok(missingRes.bundle.failedTests.some((f) => f.errorCode === 'MISSING_COLLECT_ALL_RESULTS'));
+      assert.equal(fs.existsSync(path.join(missingOut, 'ci-summary.json')), true);
+
+      const malformedIn = path.join(tmpOut, 'consolidate_malformed_in');
+      fs.mkdirSync(malformedIn, { recursive: true });
+      fs.writeFileSync(path.join(malformedIn, 'bad.results.json'), '{not-valid-json', 'utf8');
+      const malRes = consolidateResultArtifacts({
+        inputDir: malformedIn,
+        outDir: path.join(tmpOut, 'consolidate_malformed_out'),
+        commitSha: commitOk,
+        artifactSha256: artOk,
+        mode: 'diagnostic-collect-all',
+        repoRoot: REPO_ROOT,
+        strictGate: true,
+      });
+      assert.equal(malRes.exitCode, 1);
+      assert.ok(malRes.bundle.failedTests.some((f) => f.errorCode === 'MALFORMED_RESULT_ARTIFACT'));
+
+      const badRecIn = path.join(tmpOut, 'consolidate_bad_records_in');
+      fs.mkdirSync(badRecIn, { recursive: true });
+      fs.writeFileSync(path.join(badRecIn, 'empty.results.json'), '[]', 'utf8');
+      fs.writeFileSync(
+        path.join(badRecIn, 'all.results.json'),
+        JSON.stringify([
+          { ...makeRec('BUILD-01', 'PASS'), status: 'UNKNOWN' },
+          { ...makeRec('PKG-01', 'PASS'), commitSha: 'd'.repeat(40) },
+          ...mandatoryIds.filter((id) => id !== 'BUILD-01' && id !== 'PKG-01').map((id) => makeRec(id, 'PASS')),
+        ]),
+        'utf8'
+      );
+      const badRecRes = consolidateResultArtifacts({
+        inputDir: badRecIn,
+        outDir: path.join(tmpOut, 'consolidate_bad_records_out'),
+        commitSha: commitOk,
+        artifactSha256: artOk,
+        mode: 'diagnostic-collect-all',
+        repoRoot: REPO_ROOT,
+        strictGate: true,
+      });
+      assert.equal(badRecRes.exitCode, 1);
+      assert.ok(badRecRes.bundle.failedTests.some((f) => f.errorCode === 'EMPTY_RESULT_ARTIFACT'));
+      assert.ok(badRecRes.bundle.failedTests.some((f) => f.errorCode === 'INVALID_RESULT_STATUS'));
+      assert.ok(badRecRes.bundle.failedTests.some((f) => f.errorCode === 'RESULT_PROVENANCE_MISMATCH'));
+
+      // Real CLI consolidate --strict-gate: NOT_VERIFIED blocks release, full PASS allows release
+      const tsxLoaderUrl = pathToFileURL(path.resolve(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'loader.mjs')).href;
+      const cliInMdbNotVer = path.join(tmpOut, 'cli_in_mdb_nv');
+      fs.mkdirSync(cliInMdbNotVer, { recursive: true });
+      fs.writeFileSync(
+        path.join(cliInMdbNotVer, 'all.results.json'),
+        JSON.stringify(
+          mandatoryIds.map((id) =>
+            id === 'MDB-01' ? makeRec(id, 'NOT_VERIFIED') : makeRec(id, 'PASS')
+          )
+        ),
+        'utf8'
+      );
+      const cliMdbNvRes = spawnSync(
+        process.execPath,
+        [
+          '--import',
+          tsxLoaderUrl,
+          runnerAbs,
+          'consolidate',
+          '--input-dir',
+          cliInMdbNotVer,
+          '--out-dir',
+          path.join(tmpOut, 'cli_out_mdb_nv'),
+          '--commit-sha',
+          commitOk,
+          '--artifact-sha256',
+          artOk,
+          '--mode',
+          'diagnostic-collect-all',
+          '--strict-gate',
+        ],
+        { cwd: REPO_ROOT, encoding: 'utf8' }
+      );
+      assert.equal(cliMdbNvRes.status, 1, `consolidate --strict-gate MUST exit 1 when MDB-01 is NOT_VERIFIED (stdout=${cliMdbNvRes.stdout})`);
+      const nvJson = JSON.parse(cliMdbNvRes.stdout.trim());
+      assert.equal(nvJson.ok, false);
+      assert.equal(nvJson.releasePublicationAllowed, false);
+
+      const cliInAllPass = path.join(tmpOut, 'cli_in_all_pass');
+      fs.mkdirSync(cliInAllPass, { recursive: true });
+      fs.writeFileSync(
+        path.join(cliInAllPass, 'all.results.json'),
+        JSON.stringify(mandatoryIds.map((id) => makeRec(id, 'PASS'))),
+        'utf8'
+      );
+      const cliPassRes = spawnSync(
+        process.execPath,
+        [
+          '--import',
+          tsxLoaderUrl,
+          runnerAbs,
+          'consolidate',
+          '--input-dir',
+          cliInAllPass,
+          '--out-dir',
+          path.join(tmpOut, 'cli_out_all_pass'),
+          '--commit-sha',
+          commitOk,
+          '--artifact-sha256',
+          artOk,
+          '--mode',
+          'diagnostic-collect-all',
+          '--strict-gate',
+        ],
+        { cwd: REPO_ROOT, encoding: 'utf8' }
+      );
+      assert.equal(cliPassRes.status, 0, `consolidate --strict-gate MUST exit 0 when all mandatory tests PASS (stderr=${cliPassRes.stderr})`);
+      const passJson = JSON.parse(cliPassRes.stdout.trim());
+      assert.equal(passJson.ok, true);
+      assert.equal(passJson.releasePublicationAllowed, true);
     } finally {
       if (prevDrill === undefined) delete process.env.SAM_ATT_CI_V2_DIAGNOSTIC_DRILL;
       else process.env.SAM_ATT_CI_V2_DIAGNOSTIC_DRILL = prevDrill;
