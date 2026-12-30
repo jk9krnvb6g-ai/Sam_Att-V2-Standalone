@@ -36,6 +36,13 @@ if (-not (Test-Path -LiteralPath $lockEnginePath -PathType Leaf)) { throw "LIFEC
 . $rootResolverPath
 . $lockEnginePath
 
+$prevManageJsonSuppress = $null
+$manageJsonSuppressActive = $false
+if ($Json) {
+    $prevManageJsonSuppress = Enter-SamAttJsonStdoutSuppression
+    $manageJsonSuppressActive = $true
+}
+
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $isDryRun = ($DryRun -or $WhatIfPreference)
 $paths = Get-SamAttUnifiedPaths -ApplicationRoot $ApplicationRoot -CallerScriptRoot $scriptRoot
@@ -120,5 +127,8 @@ try {
 } finally {
     if ($null -ne $lockHandle) {
         Release-AtomicLifecycleLock -Path $paths.LifecycleLockPath -LockHandle $lockHandle
+    }
+    if ($manageJsonSuppressActive) {
+        Exit-SamAttJsonStdoutSuppression -PreviousValue $prevManageJsonSuppress
     }
 }

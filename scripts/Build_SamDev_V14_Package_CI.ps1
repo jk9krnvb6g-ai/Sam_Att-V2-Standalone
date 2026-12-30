@@ -474,8 +474,8 @@ try {
   try {
     # Strict self-contained staged package DryRun (NO -AllowLegacySystemRuntime: verifies staged Runtime\Node\node.exe + runtime-manifest.json)
     $stageInstallRaw = & $WindowsPowerShellExe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $stageDir "Install.ps1") -InstallMode Fresh -ApplicationRoot $spaceInstallRoot -ConfirmDatabaseTarget -NonInteractive -DryRun -Json
-    if ($LASTEXITCODE -ne 0) { throw "SAMDEV_V14_PKG_ROOT_INSTALL_DRYRUN_FAILED: Exit=$LASTEXITCODE" }
-    $stageInstallObj = ($stageInstallRaw -join "`n") | ConvertFrom-Json
+    $stageInstallExit = $LASTEXITCODE
+    $stageInstallObj = ConvertFrom-SamAttStrictJsonOutput -Text ($stageInstallRaw -join "`n") -ExitCode $stageInstallExit -RequireObject -ThrowOnNonZeroExit -Context "SAMDEV_V14_PKG_ROOT_INSTALL_DRYRUN" -FailureCode "SAMDEV_V14_PKG_ROOT_INSTALL_JSON"
     if ((-not $stageInstallObj.ok) -or (-not $stageInstallObj.selfContained) -or (-not $stageInstallObj.nodeRuntime.IsPrivate) -or (-not $stageInstallObj.nodeRuntime.ManifestVerified)) {
       throw "SAMDEV_V14_PKG_ROOT_INSTALL_NOT_SELF_CONTAINED: Staged Install.ps1 DryRun did not validate private Runtime\Node\node.exe and runtime-manifest.json."
     }
@@ -741,10 +741,8 @@ try {
 
     # Verify extracted ZIP runs strict Install.ps1 -DryRun using ONLY its bundled private Node.js runtime & runtime-manifest.json (NO -AllowLegacySystemRuntime, zero system Node fallback)
     $extDryRaw = & $WindowsPowerShellExe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $verifyExtractDir "Install.ps1") -InstallMode Fresh -ApplicationRoot $spaceInstallRoot -ConfirmDatabaseTarget -NonInteractive -DryRun -Json
-    if ($LASTEXITCODE -ne 0) {
-      throw "SAMDEV_V14_EXTRACT_INSTALL_DRYRUN_FAILED: Extracted self-contained Install.ps1 -DryRun failed with Exit=$LASTEXITCODE"
-    }
-    $extDryObj = ($extDryRaw -join "`n") | ConvertFrom-Json
+    $extDryExit = $LASTEXITCODE
+    $extDryObj = ConvertFrom-SamAttStrictJsonOutput -Text ($extDryRaw -join "`n") -ExitCode $extDryExit -RequireObject -ThrowOnNonZeroExit -Context "SAMDEV_V14_EXTRACT_INSTALL_DRYRUN" -FailureCode "SAMDEV_V14_EXTRACT_INSTALL_JSON"
     $resolvedExtNode = [System.IO.Path]::GetFullPath($extractedNodeExe)
     $resolvedDryNode = if ($null -ne $extDryObj.nodeRuntime -and (-not [string]::IsNullOrWhiteSpace([string]$extDryObj.nodeRuntime.ExecutablePath))) { [System.IO.Path]::GetFullPath([string]$extDryObj.nodeRuntime.ExecutablePath) } else { "" }
     if ((-not $extDryObj.ok) -or (-not $extDryObj.selfContained) -or (-not $extDryObj.nodeRuntime.IsPrivate) -or (-not $extDryObj.nodeRuntime.ManifestVerified) -or (-not $resolvedDryNode.Equals($resolvedExtNode, [System.StringComparison]::OrdinalIgnoreCase))) {

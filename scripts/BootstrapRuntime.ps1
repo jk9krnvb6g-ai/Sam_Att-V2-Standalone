@@ -25,6 +25,25 @@ function Protect-SamAttLogText {
     return $s
 }
 
+function Test-SamAttJsonStdoutSuppressed {
+    return ($env:SAM_ATT_JSON_STDOUT_SUPPRESS -eq "1")
+}
+
+function Enter-SamAttJsonStdoutSuppression {
+    $previousValue = $env:SAM_ATT_JSON_STDOUT_SUPPRESS
+    $env:SAM_ATT_JSON_STDOUT_SUPPRESS = "1"
+    return $previousValue
+}
+
+function Exit-SamAttJsonStdoutSuppression {
+    param([AllowNull()][string]$PreviousValue = $null)
+    if ([string]::IsNullOrEmpty($PreviousValue)) {
+        Remove-Item Env:SAM_ATT_JSON_STDOUT_SUPPRESS -ErrorAction SilentlyContinue
+    } else {
+        $env:SAM_ATT_JSON_STDOUT_SUPPRESS = $PreviousValue
+    }
+}
+
 function Write-SamAttDeployLog {
     param(
         [Parameter(Mandatory = $true)][string]$Message,
@@ -41,19 +60,22 @@ function Write-SamAttDeployLog {
             if (-not [string]::IsNullOrWhiteSpace($dir) -and -not (Test-Path -LiteralPath $dir)) {
                 New-Item -ItemType Directory -Path $dir -Force | Out-Null
             }
-            [System.IO.File]::AppendAllText($LogFilePath, ($line + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+            $utf8NoBomLog = New-Object System.Text.UTF8Encoding($false)
+            [System.IO.File]::AppendAllText($LogFilePath, ($line + "`r`n"), $utf8NoBomLog)
         } catch {
             # Best-effort file log write; console output still emitted below
         }
     }
-    $color = switch ($Level) {
-        "ERROR"   { "Red" }
-        "WARN"    { "Yellow" }
-        "SUCCESS" { "Green" }
-        "STEP"    { "Cyan" }
-        default   { "Gray" }
+    if (-not (Test-SamAttJsonStdoutSuppressed)) {
+        $color = switch ($Level) {
+            "ERROR"   { "Red" }
+            "WARN"    { "Yellow" }
+            "SUCCESS" { "Green" }
+            "STEP"    { "Cyan" }
+            default   { "Gray" }
+        }
+        Write-Host $safeMsg -ForegroundColor $color
     }
-    Write-Host $safeMsg -ForegroundColor $color
 }
 
 function Format-WindowsArgvString {
@@ -268,7 +290,7 @@ function Invoke-SamAttNativeCommand {
         [System.IO.File]::AppendAllText($LogFilePath, (($logBlock -join "`r`n") + "`r`n"), [System.Text.UTF8Encoding]::new($false))
     }
 
-    if ($StreamToConsole) {
+    if ($StreamToConsole -and (-not (Test-SamAttJsonStdoutSuppressed))) {
         if (-not [string]::IsNullOrWhiteSpace($safeStdout)) {
             Write-Host $safeStdout.TrimEnd()
         }
@@ -279,7 +301,7 @@ function Invoke-SamAttNativeCommand {
     }
 
     if ($exitCode -ne 0 -and -not $AllowNonZeroExit) {
-        if (-not $StreamToConsole) {
+        if ((-not $StreamToConsole) -and (-not (Test-SamAttJsonStdoutSuppressed))) {
             if (-not [string]::IsNullOrWhiteSpace($safeStdout)) { Write-Host $safeStdout.TrimEnd() -ForegroundColor Red }
             if (-not [string]::IsNullOrWhiteSpace($safeStderr)) { Write-Host $safeStderr.TrimEnd() -ForegroundColor Red }
         }
@@ -294,6 +316,97 @@ function Invoke-SamAttNativeCommand {
         SafeOut  = $safeStdout
         SafeErr  = $safeStderr
     }
+}
+
+function ConvertFrom-SamAttStrictJsonOutput {
+    param(
+        [AllowNull()][object]$ProcessResult = $null,
+        [AllowEmptyString()][AllowNull()][string]$Text = "",
+        [Nullable[int]]$ExitCode = $null,
+        [AllowEmptyCollection()][string[]]$RequiredFields = @(),
+        [switch]$RequireObject,
+        [switch]$ThrowOnNonZeroExit,
+        [string]$Context = "JsonCli",
+        [string]$FailureCode = "INVALID_JSON_OUTPUT"
+    )
+    $rawText = if ($null -ne $ProcessResult -and $null -ne $ProcessResult.PSObject.Properties["StdOut"]) {
+        [string]$ProcessResult.StdOut
+    } else {
+        [string]$Text
+    }
+    $effExitCode = if ($null -ne $ProcessResult -and $null -ne $ProcessResult.PSObject.Properties["ExitCode"] -and $null -ne $ProcessResult.ExitCode) {
+        [int]$ProcessResult.ExitCode
+    } elseif ($null -ne $ExitCode) {
+        [int]$ExitCode
+    } else {
+        $null
+    }
+    $exitDisplay = if ($null -ne $effExitCode) { [string]$effExitCode } else { "unknown" }
+
+    if ([string]::IsNullOrWhiteSpace($rawText)) {
+        throw "${FailureCode}_EMPTY (${Context}): Command produced empty stdout (ExitCode=${exitDisplay})."
+    }
+
+    $trimmed = $rawText.Trim()
+    $looksLikeSingleObject = ($trimmed.StartsWith("{") -and $trimmed.EndsWith("}"))
+    $looksLikeSingleArray  = ($trimmed.StartsWith("[") -and $trimmed.EndsWith("]"))
+    if (-not ($looksLikeSingleObject -or $looksLikeSingleArray)) {
+        $preview = Protect-SamAttLogText -Text $trimmed
+        if ($preview.Length -gt 240) { $preview = $preview.Substring(0, 240) + "..." }
+        throw "${FailureCode}_MIXED_STDOUT (${Context}): Stdout contains non-JSON text or mixed console output (ExitCode=${exitDisplay}): $preview"
+    }
+    if ($RequireObject -and (-not $looksLikeSingleObject)) {
+        throw "${FailureCode}_NOT_OBJECT (${Context}): Expected a single JSON object on stdout (ExitCode=${exitDisplay})."
+    }
+
+    $parsed = $null
+    try {
+        $parsed = $trimmed | ConvertFrom-Json -ErrorAction Stop
+    } catch {
+        $preview = Protect-SamAttLogText -Text $trimmed
+        if ($preview.Length -gt 240) { $preview = $preview.Substring(0, 240) + "..." }
+        throw "${FailureCode}_MALFORMED (${Context}): Failed to parse single valid JSON document from stdout (ExitCode=${exitDisplay}): $($_.Exception.Message) | Preview=$preview"
+    }
+
+    if ($null -eq $parsed) {
+        throw "${FailureCode}_NULL (${Context}): Parsed JSON payload is null (ExitCode=${exitDisplay})."
+    }
+    if ($RequireObject -and (($parsed -is [System.Array]) -or (-not ($parsed -is [PSCustomObject] -or $parsed -is [System.Collections.IDictionary])))) {
+        throw "${FailureCode}_NOT_OBJECT (${Context}): Parsed JSON root value is not a single object (ExitCode=${exitDisplay})."
+    }
+
+    if ($null -ne $RequiredFields -and $RequiredFields.Count -gt 0) {
+        foreach ($rf in $RequiredFields) {
+            if ([string]::IsNullOrWhiteSpace($rf)) { continue }
+            $hasField = $false
+            if ($parsed -is [System.Collections.IDictionary]) {
+                $hasField = $parsed.Contains($rf)
+            } elseif ($null -ne $parsed.PSObject) {
+                $hasField = ($null -ne $parsed.PSObject.Properties[$rf])
+            }
+            if (-not $hasField) {
+                throw "${FailureCode}_MISSING_FIELD (${Context}): Parsed JSON payload is missing mandatory field '$rf' (ExitCode=${exitDisplay})."
+            }
+        }
+    }
+
+    $okProp = if ($parsed -is [System.Collections.IDictionary]) {
+        if ($parsed.Contains("ok")) { $parsed["ok"] } else { $null }
+    } elseif ($null -ne $parsed.PSObject -and $null -ne $parsed.PSObject.Properties["ok"]) {
+        $parsed.PSObject.Properties["ok"].Value
+    } else {
+        $null
+    }
+
+    if (($null -ne $effExitCode) -and ($effExitCode -eq 0) -and ($okProp -is [bool]) -and (-not $okProp)) {
+        throw "${FailureCode}_EXIT_OK_MISMATCH (${Context}): Process exited 0 while JSON reported ok=false."
+    }
+
+    if ($ThrowOnNonZeroExit -and ($null -ne $effExitCode) -and ($effExitCode -ne 0)) {
+        throw "${FailureCode}_NONZERO_EXIT (${Context}): Process exited with code ${effExitCode}."
+    }
+
+    return $parsed
 }
 
 function ConvertTo-SamAttNodeFileUri {
@@ -1796,7 +1909,7 @@ function Wait-SamAttLiveServiceReady {
         if ($sw.Elapsed.TotalSeconds -ge $boundedTimeout) {
             throw "${FailureCode}: Timed out after ${boundedTimeout}s waiting for service '$ServiceName' readiness: $lastReason ($($lastSnap.FormattedSummary))."
         }
-        Start-Sleep -Seconds 1
+        Start-Sleep -Milliseconds 300
     }
 }
 
@@ -2755,7 +2868,7 @@ process.stdout.write(JSON.stringify(out));
     try {
         $probeArgs = @("-e", $probeScript, $canonicalApp) + $PackagesToCheck
         $res = Invoke-SamAttNativeCommand -Executable $NodeExe -Arguments $probeArgs -WorkingDirectory $canonicalApp -LogFilePath $LogFilePath -FailureCode "MODULE_ISOLATION_PROBE_FAILED"
-        $resolvedMap = ($res.StdOut | Out-String) | ConvertFrom-Json
+        $resolvedMap = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $res -RequireObject -ThrowOnNonZeroExit -Context "ModuleIsolationProbe" -FailureCode "MODULE_ISOLATION_JSON"
         foreach ($pkg in $PackagesToCheck) {
             $resolvedPath = [string]$resolvedMap.$pkg
             if ([string]::IsNullOrWhiteSpace($resolvedPath)) {
@@ -3209,8 +3322,10 @@ function Write-SamAttTempContractDiagnostics {
         [Parameter(Mandatory = $true)]$Diagnostics,
         [string]$Context = "TempContract"
     )
-    $safeLine = Protect-SamAttDryRunDiagnosticText -Text ([string]$Diagnostics.FormattedSummary) -MaxLength 0
-    Write-Host ("[TEMP-CONTRACT-DIAG][{0}] {1}" -f $Context, $safeLine) -ForegroundColor DarkCyan
+    if (-not (Test-SamAttJsonStdoutSuppressed)) {
+        $safeLine = Protect-SamAttDryRunDiagnosticText -Text ([string]$Diagnostics.FormattedSummary) -MaxLength 0
+        Write-Host ("[TEMP-CONTRACT-DIAG][{0}] {1}" -f $Context, $safeLine) -ForegroundColor DarkCyan
+    }
 }
 
 function Resolve-SamAttAuthoritativeSandboxRoot {
@@ -3256,7 +3371,9 @@ function Resolve-SamAttAuthoritativeSandboxRoot {
             $redirected = $true
             $sandboxBaseRoot = $authOsTemp
             $resolutionMode = "REDIRECTED_TO_AUTHORITATIVE_OS_TEMP"
-            Write-Host ("[TEMP-CONTRACT-WARN] RequestedTempDir '{0}' resides outside authoritative OS temp root '{1}'; anchoring isolated Node/SQLite sandbox inside '{1}'." -f $canonReq, $authOsTemp) -ForegroundColor Yellow
+            if (-not (Test-SamAttJsonStdoutSuppressed)) {
+                Write-Host ("[TEMP-CONTRACT-WARN] RequestedTempDir '{0}' resides outside authoritative OS temp root '{1}'; anchoring isolated Node/SQLite sandbox inside '{1}'." -f $canonReq, $authOsTemp) -ForegroundColor Yellow
+            }
         }
     }
 
@@ -4883,7 +5000,11 @@ function Test-SamAttPowerShellParameterContracts {
         @{ Name = "Copy-SamAttApprovedConfigTemplates"; Params = @("SourceDir", "DestDir", "RequireAll", "LogFilePath", "FailureCode") },
         @{ Name = "Assert-SamAttApprovedConfigTemplatesComplete"; Params = @("RootDir", "ForbidExtraConfigFiles", "FailureCode") },
         @{ Name = "Invoke-SamAttForwardAncestryCheck"; Params = @("NodeExe", "VerifierRuntime", "ApprovedReleasesPath", "AppDir", "TargetCommit", "ApprovedReleaseId", "EnvFilePath", "ProofFilePath", "GitRepoDir", "NoGitHubCompare") },
-        @{ Name = "Assert-SamAttScannerTimeCliIntegrity"; Params = @("RootDir", "FailureCode", "ReleaseCapability", "ExpectedCommitSha", "RequireAuthoritativeRole") }
+        @{ Name = "Assert-SamAttScannerTimeCliIntegrity"; Params = @("RootDir", "FailureCode", "ReleaseCapability", "ExpectedCommitSha", "RequireAuthoritativeRole") },
+        @{ Name = "Test-SamAttJsonStdoutSuppressed"; Params = @() },
+        @{ Name = "Enter-SamAttJsonStdoutSuppression"; Params = @() },
+        @{ Name = "Exit-SamAttJsonStdoutSuppression"; Params = @("PreviousValue") },
+        @{ Name = "ConvertFrom-SamAttStrictJsonOutput"; Params = @("ProcessResult", "Text", "ExitCode", "RequiredFields", "RequireObject", "ThrowOnNonZeroExit", "Context", "FailureCode") }
     )
     foreach ($fc in $functionContracts) {
         $fnCmd = Get-Command -Name $fc.Name -CommandType Function -ErrorAction SilentlyContinue
@@ -5709,15 +5830,19 @@ function Assert-SamAttLiveDryRunResult {
     $parseError = ""
     $trimmedStdOut = if ($null -eq $rawStdOut) { "" } else { $rawStdOut.Trim() }
     if (-not [string]::IsNullOrWhiteSpace($trimmedStdOut)) {
-        try {
-            $candidateParsed = $trimmedStdOut | ConvertFrom-Json
-            if ($null -ne $candidateParsed -and (($candidateParsed -is [PSCustomObject]) -or ($candidateParsed -is [System.Collections.IDictionary]))) {
-                $parsed = $candidateParsed
-            } else {
-                $parseError = "Parsed stdout JSON is not an object."
+        if (-not ($trimmedStdOut.StartsWith("{") -and $trimmedStdOut.EndsWith("}"))) {
+            $parseError = "Mixed non-JSON console output detected on DryRun stdout."
+        } else {
+            try {
+                $candidateParsed = $trimmedStdOut | ConvertFrom-Json
+                if ($null -ne $candidateParsed -and (-not ($candidateParsed -is [System.Array])) -and (($candidateParsed -is [PSCustomObject]) -or ($candidateParsed -is [System.Collections.IDictionary]))) {
+                    $parsed = $candidateParsed
+                } else {
+                    $parseError = "Parsed stdout JSON is not a single object."
+                }
+            } catch {
+                $parseError = [string]$_.Exception.Message
             }
-        } catch {
-            $parseError = [string]$_.Exception.Message
         }
     }
 

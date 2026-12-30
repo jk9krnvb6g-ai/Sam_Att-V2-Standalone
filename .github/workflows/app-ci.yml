@@ -1,0 +1,116 @@
+name: Tier 1 Application CI (Fast 5-10m)
+
+on:
+  pull_request:
+    branches:
+      - 'main'
+      - 'refactor/**'
+      - 'hotfix/**'
+    paths:
+      - 'App/**'
+      - 'backend/**'
+      - 'src/**'
+      - 'shared/**'
+      - 'scripts/**'
+      - 'tests/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'tsconfig.json'
+      - 'vite.config.ts'
+      - '.github/workflows/app-ci.yml'
+  push:
+    branches:
+      - 'main'
+      - 'refactor/**'
+      - 'hotfix/**'
+    paths:
+      - 'App/**'
+      - 'backend/**'
+      - 'src/**'
+      - 'shared/**'
+      - 'scripts/**'
+      - 'tests/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'tsconfig.json'
+      - 'vite.config.ts'
+      - '.github/workflows/app-ci.yml'
+  workflow_dispatch:
+
+jobs:
+  powershell-ast-and-contracts:
+    name: PS 5.1 AST & Parameter Contracts (<1m)
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Validate Repo PowerShell 5.1 AST & Workflows
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $PWD "scripts\Test_Workflow_PowerShell_Ast.ps1") -RepoRoot $PWD.Path -RunSelfTests
+          if ($LASTEXITCODE -ne 0) {
+            throw "APP_CI_PS_AST_FAILED: exit $LASTEXITCODE"
+          }
+
+      - name: Verify PowerShell Parameter Contracts
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          . .\scripts\BootstrapRuntime.ps1
+          $res = Test-SamAttPowerShellParameterContracts -RepoRoot $PWD.Path
+          if (-not $res.Ok) {
+            throw "APP_CI_PARAM_CONTRACT_FAILED"
+          }
+
+  app-build-and-tests:
+    name: Application Build, Typecheck & Tests (5-10m)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout Repository (Full History)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Production Node.js v26.13.1
+        uses: actions/setup-node@v4
+        with:
+          node-version: '26.13.1'
+          cache: 'npm'
+
+      - name: Cache node_modules
+        id: nm_cache
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: ${{ runner.os }}-node-26.13.1-nm-${{ hashFiles('package-lock.json') }}
+
+      - name: Install Dependencies (npm ci)
+        if: steps.nm_cache.outputs.cache-hit != 'true'
+        run: npm ci
+
+      - name: Run TypeScript Typecheck & Lint
+        run: |
+          npm run typecheck
+          npm run lint
+
+      - name: Run Fast Feedback & CI Compliance Suites
+        run: |
+          npm run test:fast
+          npm run test:ci
+
+      - name: Run Application & JSON Contract Unit Suites
+        env:
+          NODE_ENV: test
+          SAM_ATT_TEST_ISOLATION: 'true'
+          SAM_ATT_DB_ENGINE: sqlite_sandbox
+          SAM_ATT_DATA_MODE: REAL
+          JWT_SECRET: app-ci-ephemeral-jwt-secret-key-for-isolated-testing-only-11223344
+          SCANNER_INGEST_SHARED_TOKEN: app-ci-ephemeral-scanner-token-isolated-1122334455
+        run: npm test
+
+      - name: Verify Production Vite Build
+        run: npm run build

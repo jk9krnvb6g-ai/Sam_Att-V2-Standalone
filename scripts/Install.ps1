@@ -56,6 +56,13 @@ if (-not (Test-Path -LiteralPath $lockEnginePath -PathType Leaf)) { throw "LIFEC
 . $rootResolverPath
 . $lockEnginePath
 
+$prevInstallJsonSuppress = $null
+$installJsonSuppressActive = $false
+if ($Json) {
+    $prevInstallJsonSuppress = Enter-SamAttJsonStdoutSuppression
+    $installJsonSuppressActive = $true
+}
+
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $isDryRun = ($DryRun -or $WhatIfPreference)
 $paths = Get-SamAttUnifiedPaths -ApplicationRoot $ApplicationRoot -CallerScriptRoot $scriptRoot
@@ -532,5 +539,8 @@ try {
     }
     if (-not [string]::IsNullOrWhiteSpace($tempExtractDir) -and (Test-Path -LiteralPath $tempExtractDir)) {
         Remove-Item -LiteralPath $tempExtractDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if ($installJsonSuppressActive) {
+        Exit-SamAttJsonStdoutSuppression -PreviousValue $prevInstallJsonSuppress
     }
 }

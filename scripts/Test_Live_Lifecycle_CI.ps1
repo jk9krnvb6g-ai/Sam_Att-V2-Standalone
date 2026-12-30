@@ -812,7 +812,7 @@ try {
         Write-Host $diagOnFail.FormattedReport -ForegroundColor Yellow
     }
     Assert-LiveCondition ($repairProc.ExitCode -eq 0) "LIVE-03b: Live Repair Install with real WinSW registration/start failed (Exit=$($repairProc.ExitCode)): $(Protect-SamAttDiagnosticText -Text $repairProc.StdErr)"
-    $repairObj = $repairProc.StdOut | ConvertFrom-Json
+    $repairObj = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $repairProc -RequireObject -Context "LIVE-03b Install.ps1 -Json" -FailureCode "LIVE03B_JSON_CONTRACT_FAILED"
     Assert-LiveCondition ($repairObj.ok -eq $true -and $repairObj.serviceRegistered -eq $true -and $repairObj.serviceStatus -eq "Running" -and $repairObj.httpsListenerActive -eq $true -and $repairObj.httpsHealthVerified -eq $true -and $repairObj.httpsHealthStatusCode -eq 200) "LIVE-03b: Real WinSW service must be registered, Running, listening on HTTPS port $TestHttpsPort, and serving HTTPS /api/Sam_Att/health HTTP 200 OK"
 
     # Independent live HTTPS /api/Sam_Att/health verification against installed server.crt via installed private Node.js
@@ -858,37 +858,44 @@ try {
     # -------------------------------------------------------------------------
     # LIVE-04 & LIVE-05: Manage.ps1, HealthCheck.ps1, Configure.ps1
     # -------------------------------------------------------------------------
-    $hcOut = & (Join-Path $spaceAppRoot "HealthCheck.ps1") -ApplicationRoot $spaceAppRoot -ServiceName $TestServiceName -HttpsPort $TestHttpsPort -RequirePrivateRuntime -SkipHttpProbe -Json
-    Assert-LiveCondition ($LASTEXITCODE -eq 0) "LIVE-04: HealthCheck.ps1 -RequirePrivateRuntime failed"
-    $hcObj = ($hcOut -join "`n") | ConvertFrom-Json
+    $hcOut = (& (Join-Path $spaceAppRoot "HealthCheck.ps1") -ApplicationRoot $spaceAppRoot -ServiceName $TestServiceName -HttpsPort $TestHttpsPort -RequirePrivateRuntime -SkipHttpProbe -Json | Out-String)
+    $hcExit04 = $LASTEXITCODE
+    Assert-LiveCondition ($hcExit04 -eq 0) "LIVE-04: HealthCheck.ps1 -RequirePrivateRuntime failed"
+    $hcObj = ConvertFrom-SamAttStrictJsonOutput -Text $hcOut -ExitCode $hcExit04 -RequireObject -Context "LIVE-04 HealthCheck.ps1 -Json" -FailureCode "LIVE04_HEALTHCHECK_JSON_FAILED"
     Assert-LiveCondition ($hcObj.healthy -eq $true -and $hcObj.runtime.IsPrivate -eq $true -and $hcObj.serviceStatus -eq "Running") "LIVE-04: HealthCheck must report healthy=true, IsPrivate=true, Running"
 
-    $mngStatus = (& (Join-Path $spaceAppRoot "Manage.ps1") -ApplicationRoot $spaceAppRoot -Action Status -ServiceName $TestServiceName -Json | Out-String) | ConvertFrom-Json
+    $mngRaw = (& (Join-Path $spaceAppRoot "Manage.ps1") -ApplicationRoot $spaceAppRoot -Action Status -ServiceName $TestServiceName -Json | Out-String)
+    $mngStatus = ConvertFrom-SamAttStrictJsonOutput -Text $mngRaw -ExitCode $LASTEXITCODE -RequireObject -Context "LIVE-04 Manage.ps1 Status -Json" -FailureCode "LIVE04_MANAGE_JSON_FAILED"
     Assert-LiveCondition ($mngStatus.serviceStatus -eq "Running" -and $mngStatus.policyValid -eq $true -and $mngStatus.autoUpdateDisabled -eq $true -and $mngStatus.privateRuntimeActive -eq $true) "LIVE-04: Manage.ps1 Status must verify Running + PrivateRuntime + autoUpdate=false"
 
     & (Join-Path $spaceAppRoot "Manage.ps1") -ApplicationRoot $spaceAppRoot -Action Restart -ServiceName $TestServiceName -Json | Out-Null
     Assert-LiveCondition ($LASTEXITCODE -eq 0) "LIVE-04: Manage.ps1 Restart failed"
 
-    $cfgVal = (& (Join-Path $spaceAppRoot "Configure.ps1") -ApplicationRoot $spaceAppRoot -Mode Validate -ServiceName $TestServiceName -HttpsPort $TestHttpsPort -Json | Out-String) | ConvertFrom-Json
+    $cfgRaw = (& (Join-Path $spaceAppRoot "Configure.ps1") -ApplicationRoot $spaceAppRoot -Mode Validate -ServiceName $TestServiceName -HttpsPort $TestHttpsPort -Json | Out-String)
+    $cfgVal = ConvertFrom-SamAttStrictJsonOutput -Text $cfgRaw -ExitCode $LASTEXITCODE -RequireObject -Context "LIVE-05 Configure.ps1 Validate -Json" -FailureCode "LIVE05_CONFIG_JSON_FAILED"
     Assert-LiveCondition ($cfgVal.valid -eq $true -and $cfgVal.secretConfiguredMap.JWT_SECRET -eq $true) "LIVE-05: Configure.ps1 Validate must pass"
     Write-Host "[PASS] LIVE-04/05: Manage.ps1, HealthCheck.ps1 (-RequirePrivateRuntime), and Configure.ps1 verified live." -ForegroundColor Green
 
     # -------------------------------------------------------------------------
     # LIVE-06, LIVE-07, LIVE-08: Backup.ps1 (Plain + Encrypted + Protected) & Restore.ps1
     # -------------------------------------------------------------------------
-    $bkPlainOut = (& (Join-Path $spaceAppRoot "Backup.ps1") -BackupType Full -ApplicationRoot $spaceAppRoot -ProtectSnapshot -RetentionCount 1 -Json | Out-String) | ConvertFrom-Json
+    $bkPlainRaw = (& (Join-Path $spaceAppRoot "Backup.ps1") -BackupType Full -ApplicationRoot $spaceAppRoot -ProtectSnapshot -RetentionCount 1 -Json | Out-String)
+    $bkPlainOut = ConvertFrom-SamAttStrictJsonOutput -Text $bkPlainRaw -ExitCode $LASTEXITCODE -RequireObject -Context "LIVE-06 Backup.ps1 Full -Json" -FailureCode "LIVE06_BACKUP_JSON_FAILED"
     Assert-LiveCondition ($bkPlainOut.ok -eq $true -and (Test-Path -LiteralPath $bkPlainOut.archivePath) -and (Test-Path -LiteralPath ($bkPlainOut.archivePath + ".protected"))) "LIVE-06: Protected Full backup must create archive and .protected marker"
 
     Start-Sleep -Seconds 2
-    $bkEncOut = (& (Join-Path $spaceAppRoot "Backup.ps1") -BackupType Application -ApplicationRoot $spaceAppRoot -Encrypt -RetentionCount 1 -Json | Out-String) | ConvertFrom-Json
+    $bkEncRaw = (& (Join-Path $spaceAppRoot "Backup.ps1") -BackupType Application -ApplicationRoot $spaceAppRoot -Encrypt -RetentionCount 1 -Json | Out-String)
+    $bkEncOut = ConvertFrom-SamAttStrictJsonOutput -Text $bkEncRaw -ExitCode $LASTEXITCODE -RequireObject -Context "LIVE-06 Backup.ps1 Encrypted -Json" -FailureCode "LIVE06_ENC_BACKUP_JSON_FAILED"
     Assert-LiveCondition ($bkEncOut.ok -eq $true -and $bkEncOut.encrypted -eq $true -and (Test-Path -LiteralPath $bkEncOut.archivePath)) "LIVE-06: Encrypted Application backup must succeed"
     # Verify protected full backup survived retention
     Assert-LiveCondition (Test-Path -LiteralPath $bkPlainOut.archivePath) "LIVE-06: Protected snapshot must NOT be deleted by retention cleanup"
 
-    $rstIsoOut = (& (Join-Path $spaceAppRoot "Restore.ps1") -Mode IsolatedRecoveryTest -BackupPath $bkPlainOut.archivePath -ApplicationRoot $spaceAppRoot -TargetDatabase "sam_att_ci_recovery_iso" -Json | Out-String) | ConvertFrom-Json
+    $rstIsoRaw = (& (Join-Path $spaceAppRoot "Restore.ps1") -Mode IsolatedRecoveryTest -BackupPath $bkPlainOut.archivePath -ApplicationRoot $spaceAppRoot -TargetDatabase "sam_att_ci_recovery_iso" -Json | Out-String)
+    $rstIsoOut = ConvertFrom-SamAttStrictJsonOutput -Text $rstIsoRaw -ExitCode $LASTEXITCODE -RequireObject -Context "LIVE-07 Restore.ps1 IsolatedRecoveryTest -Json" -FailureCode "LIVE07_ISO_RESTORE_JSON_FAILED"
     Assert-LiveCondition ($rstIsoOut.ok -eq $true -and $rstIsoOut.recoveryVerified -eq $true -and $rstIsoOut.isolatedDbVerified -eq $true -and $rstIsoOut.liveSystemModified -eq $false) "LIVE-07: IsolatedRecoveryTest must verify archive + isolated SQLite DB without mutating live system"
 
-    $rstEncVerify = (& (Join-Path $spaceAppRoot "Restore.ps1") -Mode Verify -BackupPath $bkEncOut.archivePath -ApplicationRoot $spaceAppRoot -Json | Out-String) | ConvertFrom-Json
+    $rstEncRaw = (& (Join-Path $spaceAppRoot "Restore.ps1") -Mode Verify -BackupPath $bkEncOut.archivePath -ApplicationRoot $spaceAppRoot -Json | Out-String)
+    $rstEncVerify = ConvertFrom-SamAttStrictJsonOutput -Text $rstEncRaw -ExitCode $LASTEXITCODE -RequireObject -Context "LIVE-07 Restore.ps1 Verify Encrypted -Json" -FailureCode "LIVE07_ENC_VERIFY_JSON_FAILED"
     Assert-LiveCondition ($rstEncVerify.ok -eq $true -and $rstEncVerify.encrypted -eq $true -and $rstEncVerify.sha256Verified -eq $true) "LIVE-07: Encrypted backup Verify must succeed"
 
     # Modify marker file in live App dir, then RestoreApplication and confirm restoration + service restart!
@@ -1016,7 +1023,7 @@ try {
         }
     }
     Assert-LiveCondition ($live11Proc.ExitCode -eq 0) "LIVE-11: Approved Master_Migrate_SamAtt.ps1 failed (Exit=$($live11Proc.ExitCode))"
-    $masterObj = ($live11Proc.StdOut) | ConvertFrom-Json
+    $masterObj = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $live11Proc -RequireObject -Context "LIVE-11 Master_Migrate_SamAtt.ps1 -Json" -FailureCode "LIVE11_JSON_CONTRACT_FAILED"
     $live11ManualStep = @($masterObj.steps | Where-Object { $_.stepId -eq "STEP_07_MANUAL" }) | Select-Object -First 1
     Assert-LiveCondition ($masterObj.overallStatus -eq "PASS") "LIVE-11: Master Migration overallStatus must be PASS"
     Assert-LiveCondition ($null -ne $live11ManualStep -and $live11ManualStep.status -eq "MANUAL_REQUIRED") "LIVE-11: STEP_07_MANUAL must honestly report MANUAL_REQUIRED"
@@ -1275,7 +1282,7 @@ try {
         "-DryRun", "-Json"
     ) -WorkingDirectory $extractVerify -FailureCode "LIVE12_UPGRADE_SAFE_DRYRUN_FAILED"
     Assert-LiveCondition ($upgDryProc12.ExitCode -eq 0) "LIVE-12: Upgrade_Production_Safe.ps1 -DryRun failed (Exit=$($upgDryProc12.ExitCode)): $($upgDryProc12.StdErr)"
-    $upgDryJson12 = $upgDryProc12.StdOut | ConvertFrom-Json
+    $upgDryJson12 = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $upgDryProc12 -RequireObject -Context "LIVE-12 Upgrade_Production_Safe.ps1 -DryRun -Json" -FailureCode "LIVE12_DRYRUN_JSON_FAILED"
     Assert-LiveCondition ($upgDryJson12.ok -eq $true -and $upgDryJson12.dryRun -eq $true -and $upgDryJson12.readOnlyVerified -eq $true -and $upgDryJson12.allPreconditionsVerified -eq $true -and $upgDryJson12.packageMode -eq "VERIFIED_SELF_CONTAINED") "LIVE-12: Upgrade_Production_Safe.ps1 -DryRun must verify all 12 checks and classify VERIFIED_SELF_CONTAINED"
     Assert-LiveCondition ($upgDryJson12.checks.buildProvenance.sidecarChecked -eq $true -and $upgDryJson12.checks.migrationInventoryAndPreflight.currentSchemaVersion -eq "008" -and (-not (Test-Path -LiteralPath (Join-Path $live12DeployDir "lifecycle.lock")))) "LIVE-12: DryRun must verify archive provenance sidecar, schema 008, and leave lifecycle.lock absent"
 
@@ -1291,7 +1298,7 @@ try {
         "-SourceArchivePath", $badShaZip12, "-ApprovedReleaseId", "rel-live12-selfcontained",
         "-ApprovedReleasesPath", $live12PolicyPath, "-TargetCommit", $live12Commit, "-DryRun", "-Json"
     ) -WorkingDirectory $extractVerify -FailureCode "LIVE12_CASED_EXEC"
-    $caseDJson = $caseDProc.StdOut | ConvertFrom-Json
+    $caseDJson = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $caseDProc -RequireObject -Context "LIVE-12 Case D -Json" -FailureCode "LIVE12_CASED_JSON_FAILED"
     Assert-LiveCondition ($caseDProc.ExitCode -eq 1 -and $caseDJson.ok -eq $false -and ($caseDJson.failedChecks -contains "artifactSha256")) "LIVE-12 Case D: Invalid artifact SHA-256 must fail closed in DryRun"
 
     # Case E: Tampered provenance sidecar -> DryRun exit 1 with buildProvenance failed
@@ -1305,7 +1312,7 @@ try {
         "-SourceArchivePath", $caseEZip, "-ApprovedReleaseId", "rel-live12-selfcontained",
         "-ApprovedReleasesPath", $live12PolicyPath, "-TargetCommit", $live12Commit, "-DryRun", "-Json"
     ) -WorkingDirectory $extractVerify -FailureCode "LIVE12_CASEE_EXEC"
-    $caseEJson = $caseEProc.StdOut | ConvertFrom-Json
+    $caseEJson = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $caseEProc -RequireObject -Context "LIVE-12 Case E -Json" -FailureCode "LIVE12_CASEE_JSON_FAILED"
     Assert-LiveCondition ($caseEProc.ExitCode -eq 1 -and $caseEJson.ok -eq $false -and ($caseEJson.failedChecks -contains "buildProvenance")) "LIVE-12 Case E: Tampered provenance sidecar must fail closed in DryRun"
 
     # Case G: Unapproved release ID -> DryRun exit 1 with approvedReleasePolicy failed
@@ -1316,7 +1323,7 @@ try {
         "-SourceArchivePath", $resolvedZip, "-ApprovedReleaseId", "rel-unapproved-999",
         "-ApprovedReleasesPath", $live12PolicyPath, "-TargetCommit", $live12Commit, "-DryRun", "-Json"
     ) -WorkingDirectory $extractVerify -FailureCode "LIVE12_CASEG_EXEC"
-    $caseGJson = $caseGProc.StdOut | ConvertFrom-Json
+    $caseGJson = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $caseGProc -RequireObject -Context "LIVE-12 Case G -Json" -FailureCode "LIVE12_CASEG_JSON_FAILED"
     Assert-LiveCondition ($caseGProc.ExitCode -eq 1 -and $caseGJson.ok -eq $false -and ($caseGJson.failedChecks -contains "approvedReleasePolicy")) "LIVE-12 Case G: Unapproved release ID must fail closed in DryRun"
 
     $live12PostDrySnap = Write-LiveServiceStateCheckpoint -Milestone "LIVE-12-After-DryRun-And-Negatives" -ServiceName $TestServiceName -ApplicationRoot $spaceAppRoot -HttpsPort $TestHttpsPort -NodeExecutablePath $installedPrivateNode -TempDir $ciLiveRoot -IncludeHttpsHealthProbe -IncludeScmEvents
@@ -1573,7 +1580,7 @@ try {
         -FailureCode "LIVE13_VERIFY_007_FAILED" `
         -AllowNonZeroExit
     Assert-LiveCondition ($ver007Proc.ExitCode -eq 0) "LIVE-13: cli-migrate --verify-schema on baseline 007 DB failed"
-    $ver007Obj = $ver007Proc.StdOut | ConvertFrom-Json
+    $ver007Obj = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $ver007Proc -RequireObject -Context "LIVE-13 cli-migrate --verify-schema 007" -FailureCode "LIVE13_VERIFY_007_JSON_FAILED"
     Assert-LiveCondition ((@($ver007Obj.appliedVersions) -contains "007") -and (-not (@($ver007Obj.appliedVersions) -contains "008"))) "LIVE-13: Baseline DB must contain applied version 007 and NOT 008"
 
     $pre007Proc = Invoke-SamAttNativeCommand `
@@ -1584,7 +1591,7 @@ try {
         -EnvironmentOverrides @{ SAM_ATT_ENV_PATH = $livePaths.EnvFilePath } `
         -FailureCode "LIVE13_PREFLIGHT_007_FAILED" `
         -AllowNonZeroExit
-    $pre007Obj = $pre007Proc.StdOut | ConvertFrom-Json
+    $pre007Obj = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $pre007Proc -RequireObject -Context "LIVE-13 cli-preflight 007" -FailureCode "LIVE13_PREFLIGHT_007_JSON_FAILED"
     Assert-LiveCondition ($pre007Proc.ExitCode -eq 1 -and $pre007Obj.ok -eq $false -and $pre007Obj.categories.databaseConnection.status -eq "PASS" -and (@($pre007Obj.pendingMigrations) -contains "008_department_shift_submissions.sql") -and (@($pre007Obj.missingTables) -contains "departments")) "LIVE-13: Pre-008 preflight must report DB connectivity PASS and detect pending migration 008_department_shift_submissions.sql + missing 008 tables before upgrade"
 
     $chk007Proc = Invoke-SamAttNativeCommand `
@@ -1596,7 +1603,7 @@ try {
         -FailureCode "LIVE13_CHECK_ONLY_007_FAILED" `
         -AllowNonZeroExit
     Assert-LiveCondition ($chk007Proc.ExitCode -eq 0) "LIVE-13: cli-migrate --check-only on baseline 007 DB must succeed"
-    $chk007Obj = $chk007Proc.StdOut | ConvertFrom-Json
+    $chk007Obj = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $chk007Proc -RequireObject -Context "LIVE-13 cli-migrate --check-only 007" -FailureCode "LIVE13_CHECK_ONLY_007_JSON_FAILED"
     Assert-LiveCondition ((@($chk007Obj.pendingFiles) -contains "008_department_shift_submissions.sql") -and (-not (@($chk007Obj.appliedVersions) -contains "008"))) "LIVE-13: cli-migrate --check-only must confirm 008_department_shift_submissions.sql is pending on baseline 007 DB"
 
     $live13PreEnvSha   = (Get-FileHash -LiteralPath $livePaths.EnvFilePath -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -1666,10 +1673,10 @@ try {
         "-SourceArchivePath", $resolvedZip, "-ApprovedReleaseId", "rel-live12-selfcontained",
         "-ApprovedReleasesPath", $live13PolicyPath, "-TargetCommit", $live12Commit, "-Json"
     ) + $live13AncestryArgs) -WorkingDirectory $extractVerify -FailureCode "LIVE13_CASEB1_EXEC"
-    $caseB1Obj = $caseB1Proc.StdOut | ConvertFrom-Json
+    $caseB1Obj = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $caseB1Proc -RequireObject -Context "LIVE-13 Case B-1 Upgrade_Production_Safe.ps1 -Json" -FailureCode "LIVE13_CASEB1_JSON_FAILED"
     Assert-LiveCondition ($caseB1Proc.ExitCode -eq 1 -and $caseB1Obj.ok -eq $false -and ($caseB1Obj.error -match "MIGRATION_APPROVAL_REQUIRED")) "LIVE-13 Case B-1: Pending Migration 008 without -ApproveSchemaMigration must fail closed with MIGRATION_APPROVAL_REQUIRED"
     $postB1Pre = Invoke-SamAttNativeCommand -Executable $live12PrivNode -Arguments @("--import", $live12TsxLoaderUri, (Join-Path $extractVerify "backend\src\database\cli-preflight.ts"), "--json") -WorkingDirectory $extractVerify -IsolateSamAttEnvironment -EnvironmentOverrides @{ SAM_ATT_ENV_PATH = $livePaths.EnvFilePath } -FailureCode "LIVE13_CASEB1_PREFLIGHT" -AllowNonZeroExit
-    $postB1PreObj = $postB1Pre.StdOut | ConvertFrom-Json
+    $postB1PreObj = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $postB1Pre -RequireObject -Context "LIVE-13 Case B-1 cli-preflight" -FailureCode "LIVE13_CASEB1_PREFLIGHT_JSON_FAILED"
     Assert-LiveCondition ($postB1Pre.ExitCode -eq 1 -and $postB1PreObj.ok -eq $false -and (@($postB1PreObj.pendingMigrations) -contains "008_department_shift_submissions.sql") -and (@($postB1PreObj.missingTables) -contains "departments")) "LIVE-13 Case B-1: DB must remain untouched at schema 007 after refusal"
 
     # Case B-2: Refusal without -AcknowledgeNoDatabaseBackup or -DatabaseBackupVerified
@@ -1682,10 +1689,10 @@ try {
         "-ApprovedReleasesPath", $live13PolicyPath, "-TargetCommit", $live12Commit,
         "-ApproveSchemaMigration", "-ApprovedMigrations", "008_department_shift_submissions.sql", "-Json"
     ) + $live13AncestryArgs) -WorkingDirectory $extractVerify -FailureCode "LIVE13_CASEB2_EXEC"
-    $caseB2Obj = $caseB2Proc.StdOut | ConvertFrom-Json
+    $caseB2Obj = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $caseB2Proc -RequireObject -Context "LIVE-13 Case B-2 Upgrade_Production_Safe.ps1 -Json" -FailureCode "LIVE13_CASEB2_JSON_FAILED"
     Assert-LiveCondition ($caseB2Proc.ExitCode -eq 1 -and $caseB2Obj.ok -eq $false -and ($caseB2Obj.error -match "DATABASE_BACKUP_ACK_REQUIRED")) "LIVE-13 Case B-2: Pending Migration 008 without backup acknowledgement must fail closed with DATABASE_BACKUP_ACK_REQUIRED"
     $postB2Pre = Invoke-SamAttNativeCommand -Executable $live12PrivNode -Arguments @("--import", $live12TsxLoaderUri, (Join-Path $extractVerify "backend\src\database\cli-preflight.ts"), "--json") -WorkingDirectory $extractVerify -IsolateSamAttEnvironment -EnvironmentOverrides @{ SAM_ATT_ENV_PATH = $livePaths.EnvFilePath } -FailureCode "LIVE13_CASEB2_PREFLIGHT" -AllowNonZeroExit
-    $postB2PreObj = $postB2Pre.StdOut | ConvertFrom-Json
+    $postB2PreObj = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $postB2Pre -RequireObject -Context "LIVE-13 Case B-2 cli-preflight" -FailureCode "LIVE13_CASEB2_PREFLIGHT_JSON_FAILED"
     Assert-LiveCondition ($postB2Pre.ExitCode -eq 1 -and $postB2PreObj.ok -eq $false -and (@($postB2PreObj.pendingMigrations) -contains "008_department_shift_submissions.sql") -and (@($postB2PreObj.missingTables) -contains "departments")) "LIVE-13 Case B-2: DB must remain untouched at schema 007 after refusal"
 
     # Case B-3 (Full Live 007 -> 008 Upgrade + Path B Staging + ActivateOnly + Real WinSW Restart + Strict HealthCheck)
@@ -1705,7 +1712,7 @@ try {
         Write-Host ("[DIAG] LIVE-13 Case B-3 StdErr:`n" + (Protect-CiDiagnosticOutput -Text $caseB3Proc.StdErr)) -ForegroundColor Yellow
     }
     Assert-LiveCondition ($caseB3Proc.ExitCode -eq 0) "LIVE-13 Case B-3: Full live Upgrade_Production_Safe.ps1 (007->008 + WinSW restart + HealthCheck) failed"
-    $caseB3Obj = $caseB3Proc.StdOut | ConvertFrom-Json
+    $caseB3Obj = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $caseB3Proc -RequireObject -Context "LIVE-13 Case B-3 Upgrade_Production_Safe.ps1 -Json" -FailureCode "LIVE13_CASEB3_JSON_FAILED"
     Assert-LiveCondition ($caseB3Obj.ok -eq $true -and $caseB3Obj.protectedUntouched -is [bool] -and $caseB3Obj.protectedUntouched -eq $true -and $caseB3Obj.packageMode -ceq "VERIFIED_SELF_CONTAINED" -and ([string]$caseB3Obj.commitSha).Trim().ToLowerInvariant() -ceq $live12Commit -and ([string]$caseB3Obj.artifactSha256).Trim().ToLowerInvariant() -ceq $resolvedZipSha12 -and $caseB3Obj.migrationSummary.initialSchemaVersion -eq "007" -and ($caseB3Obj.migrationSummary.executedMigrations -contains "008_department_shift_submissions.sql") -and ($caseB3Obj.migrationSummary.verifiedAppliedVersions -contains "008") -and [int]$caseB3Obj.migrationSummary.verifiedTablesCount -gt 0 -and [int]$caseB3Obj.migrationSummary.verifiedIndexesCount -gt 0 -and $caseB3Obj.migrationSummary.databaseBackupRiskStatus -eq "EXPLICITLY_SKIPPED_ACKNOWLEDGED_BY_OPERATOR") "LIVE-13 Case B-3: Migration 008 execution, version/table/index verification, commit/artifact parity, and backup-risk acknowledgement must be recorded"
     Assert-LiveCondition ((-not [string]::IsNullOrWhiteSpace([string]$caseB3Obj.updaterBackupDir)) -and (Test-Path -LiteralPath ([string]$caseB3Obj.updaterBackupDir) -PathType Container)) "LIVE-13 Case B-3: updaterBackupDir must exist"
     Assert-LiveCondition (@(Get-ChildItem -LiteralPath $live13BackupsDir -Directory -ErrorAction SilentlyContinue).Count -ge 1) "LIVE-13 Case B-3: Application snapshot backup directory must exist under Backups"
@@ -1719,7 +1726,7 @@ try {
 
     $postB3MigVerProc = Invoke-SamAttNativeCommand -Executable $live12PrivNode -Arguments @("--import", $live12TsxLoaderUri, (Join-Path $extractVerify "backend\src\database\cli-migrate.ts"), "--verify-schema", "--json") -WorkingDirectory $extractVerify -IsolateSamAttEnvironment -EnvironmentOverrides @{ SAM_ATT_ENV_PATH = $livePaths.EnvFilePath } -FailureCode "LIVE13_CASEB3_SCHEMA_VERIFY" -AllowNonZeroExit
     Assert-LiveCondition ($postB3MigVerProc.ExitCode -eq 0) "LIVE-13 Case B-3: Independent cli-migrate --verify-schema must pass after 007->008 migration"
-    $postB3MigVerObj = $postB3MigVerProc.StdOut | ConvertFrom-Json
+    $postB3MigVerObj = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $postB3MigVerProc -RequireObject -Context "LIVE-13 Case B-3 cli-migrate --verify-schema" -FailureCode "LIVE13_CASEB3_SCHEMA_JSON_FAILED"
     Assert-LiveCondition ($postB3MigVerObj.ok -eq $true -and $postB3MigVerObj.schemaVerification.ok -eq $true -and (@($postB3MigVerObj.appliedVersions) -contains "008") -and @($postB3MigVerObj.pendingFiles).Count -eq 0 -and @($postB3MigVerObj.checksumMismatches).Count -eq 0) "LIVE-13 Case B-3: Independent schema verification must confirm applied version 008, zero pendingFiles, and zero checksum mismatches"
     foreach ($req008Table in @("departments", "shift_submission_batches", "shift_submission_items", "hr_shift_batch_runs")) {
         Assert-LiveCondition (@($postB3MigVerObj.schemaVerification.verifiedTables) -contains $req008Table) "LIVE-13 Case B-3: Independent schema verification must confirm Migration 008 table '$req008Table'"
@@ -1735,7 +1742,7 @@ try {
 
     $postB3PreProc = Invoke-SamAttNativeCommand -Executable $live12PrivNode -Arguments @("--import", $live12TsxLoaderUri, (Join-Path $extractVerify "backend\src\database\cli-preflight.ts"), "--json") -WorkingDirectory $extractVerify -IsolateSamAttEnvironment -EnvironmentOverrides @{ SAM_ATT_ENV_PATH = $livePaths.EnvFilePath } -FailureCode "LIVE13_CASEB3_PREFLIGHT" -AllowNonZeroExit
     Assert-LiveCondition ($postB3PreProc.ExitCode -eq 0) "LIVE-13 Case B-3: Independent cli-preflight --json must exit 0 after 007->008 migration"
-    $postB3PreObj = $postB3PreProc.StdOut | ConvertFrom-Json
+    $postB3PreObj = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $postB3PreProc -RequireObject -Context "LIVE-13 Case B-3 cli-preflight post" -FailureCode "LIVE13_CASEB3_PREFLIGHT_JSON_FAILED"
     Assert-LiveCondition ($postB3PreObj.ok -eq $true -and @($postB3PreObj.missingTables).Count -eq 0 -and @($postB3PreObj.missingColumns).Count -eq 0 -and @($postB3PreObj.pendingMigrations).Count -eq 0) "LIVE-13 Case B-3: Post-008 preflight must report ok=true with zero missingTables, missingColumns, and pendingMigrations"
 
     $postB3SvcSnap = Wait-SamAttLiveServiceReady `
@@ -1774,7 +1781,7 @@ try {
         "-ApprovedReleasesPath", $live13PolicyPath, "-TargetCommit", $live12Commit,
         "-FaultInjectStage", "AfterWorkerBootstrapRefresh", "-AllowTestFaultInjection", "-Json"
     ) + $live13AncestryArgs) -WorkingDirectory $extractVerify -FailureCode "LIVE13_RECOVERY_EXEC"
-    $caseRecObj = $caseRecProc.StdOut | ConvertFrom-Json
+    $caseRecObj = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $caseRecProc -RequireObject -Context "LIVE-13 Recovery Upgrade_Production_Safe.ps1 -Json" -FailureCode "LIVE13_RECOVERY_JSON_FAILED"
     Assert-LiveCondition ($caseRecProc.ExitCode -eq 1 -and $caseRecObj.ok -eq $false -and $caseRecObj.recovery.attempted -eq $true -and $caseRecObj.recovery.ok -eq $true -and $caseRecObj.recovery.allHashesVerified -eq $true -and [int]$caseRecObj.recovery.worker.verifiedFileCount -gt 0 -and [int]$caseRecObj.recovery.bootstrap.verifiedFileCount -gt 0 -and (-not [string]::IsNullOrWhiteSpace([string]$caseRecObj.recovery.reportPath)) -and (Test-Path -LiteralPath ([string]$caseRecObj.recovery.reportPath) -PathType Leaf)) "LIVE-13 Recovery: Injected failure must restore & SHA-256 verify BOTH Worker and Bootstrap with report written"
     $recReportRaw = [System.IO.File]::ReadAllText([string]$caseRecObj.recovery.reportPath, $utf8NoBom)
     Assert-LiveCondition (-not ($recReportRaw -match '"databaseRollback"\s*:\s*true|"dbRolledBack"\s*:\s*true')) "LIVE-13 Recovery: Recovery report must never falsely claim automated database rollback"
@@ -1784,7 +1791,7 @@ try {
     Assert-LiveCondition ((Get-FileHash -LiteralPath $livePaths.EnvFilePath -Algorithm SHA256).Hash.ToLowerInvariant() -eq $live13PreEnvSha) "LIVE-13 Recovery: Config\.env must remain byte-for-byte untouched"
     $postRecMigVerProc = Invoke-SamAttNativeCommand -Executable $live12PrivNode -Arguments @("--import", $live12TsxLoaderUri, (Join-Path $extractVerify "backend\src\database\cli-migrate.ts"), "--verify-schema", "--json") -WorkingDirectory $extractVerify -IsolateSamAttEnvironment -EnvironmentOverrides @{ SAM_ATT_ENV_PATH = $livePaths.EnvFilePath } -FailureCode "LIVE13_RECOVERY_SCHEMA_VERIFY" -AllowNonZeroExit
     Assert-LiveCondition ($postRecMigVerProc.ExitCode -eq 0) "LIVE-13 Recovery: Database schema 008 must remain compatible and intact after failure rollback"
-    $postRecMigVerObj = $postRecMigVerProc.StdOut | ConvertFrom-Json
+    $postRecMigVerObj = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $postRecMigVerProc -RequireObject -Context "LIVE-13 Recovery cli-migrate --verify-schema" -FailureCode "LIVE13_RECOVERY_SCHEMA_JSON_FAILED"
     Assert-LiveCondition ($postRecMigVerObj.ok -eq $true -and (@($postRecMigVerObj.appliedVersions) -contains "008") -and @($postRecMigVerObj.pendingFiles).Count -eq 0) "LIVE-13 Recovery: Schema verification after rollback must still confirm applied version 008 and zero pendingFiles"
     [void](Write-LiveServiceStateCheckpoint -Milestone "After-LIVE-13-Recovery" -ServiceName $TestServiceName -ApplicationRoot $spaceAppRoot -HttpsPort $TestHttpsPort -NodeExecutablePath $installedPrivateNode -TempDir $ciLiveRoot -IncludeHttpsHealthProbe)
 
@@ -1799,7 +1806,7 @@ try {
         "-ApprovedReleasesPath", $live13PolicyPath, "-TargetCommit", $live12Commit, "-Json"
     ) + $live13AncestryArgs) -WorkingDirectory $extractVerify -FailureCode "LIVE13_CASEA_EXEC"
     Assert-LiveCondition ($caseAProc.ExitCode -eq 0) "LIVE-13 Case A: Live Upgrade_Production_Safe.ps1 when DB is already at schema 008 must succeed"
-    $caseAObj = $caseAProc.StdOut | ConvertFrom-Json
+    $caseAObj = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $caseAProc -RequireObject -Context "LIVE-13 Case A Upgrade_Production_Safe.ps1 -Json" -FailureCode "LIVE13_CASEA_JSON_FAILED"
     Assert-LiveCondition ($caseAObj.ok -eq $true -and $caseAObj.protectedUntouched -is [bool] -and $caseAObj.protectedUntouched -eq $true -and $caseAObj.packageMode -ceq "VERIFIED_SELF_CONTAINED" -and ([string]$caseAObj.commitSha).Trim().ToLowerInvariant() -ceq $live12Commit -and ([string]$caseAObj.artifactSha256).Trim().ToLowerInvariant() -ceq $resolvedZipSha12 -and $caseAObj.migrationSummary.initialSchemaVersion -eq "008" -and @($caseAObj.migrationSummary.executedMigrations).Count -eq 0 -and $caseAObj.migrationSummary.skippedReason -eq "ALREADY_APPLIED_AT_SCHEMA_008") "LIVE-13 Case A: Schema 008 already applied must skip DDL cleanly, confirm VERIFIED_SELF_CONTAINED commit/artifact parity, and pass full Path B + ActivateOnly + HealthCheck"
     $caseAInstalledMan = ([System.IO.File]::ReadAllText($live13InstalledManifest, $utf8NoBom)) | ConvertFrom-Json
     Assert-LiveCondition (([string]$caseAInstalledMan.commitSha).Trim().ToLowerInvariant() -ceq $live12Commit) "LIVE-13 Case A: Installed release-manifest.json commitSha must match target '$live12Commit'"
@@ -1849,10 +1856,15 @@ try {
             if ($null -ne $sClean) {
                 if ($sClean.Status -ne [System.ServiceProcess.ServiceControllerStatus]::Stopped) {
                     Stop-Service -Name $svcToClean -Force -ErrorAction SilentlyContinue
-                    Start-Sleep -Seconds 2
+                    $cleanSw = [System.Diagnostics.Stopwatch]::StartNew()
+                    while ($cleanSw.Elapsed.TotalSeconds -lt 10) {
+                        $curClean = Get-Service -Name $svcToClean -ErrorAction SilentlyContinue
+                        if ($null -eq $curClean -or $curClean.Status -eq [System.ServiceProcess.ServiceControllerStatus]::Stopped) { break }
+                        Start-Sleep -Milliseconds 250
+                    }
                 }
                 & sc.exe delete $svcToClean 2>&1 | Out-Null
-                Start-Sleep -Seconds 1
+                Start-Sleep -Milliseconds 250
             }
         } catch {
             # best effort cleanup

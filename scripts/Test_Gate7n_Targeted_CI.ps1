@@ -115,15 +115,12 @@ function Assert-Targeted7nDryRunFailClosed {
     $safeErr = Protect-SamAttLogText -Text $rawErr
     $diagSnap = "ExitCode=$exitCode; StdOut=[$safeOut]; StdErr=[$safeErr]"
     Assert-Targeted7nCondition ($exitCode -eq 1) "${CaseId}: DryRun fail-closed must exit 1 ($diagSnap)"
-    Assert-Targeted7nCondition (-not [string]::IsNullOrWhiteSpace($rawOut)) "${CaseId}: DryRun fail-closed StdOut must contain JSON ($diagSnap)"
-    Assert-Targeted7nCondition ($rawOut.StartsWith("{") -and $rawOut.EndsWith("}")) "${CaseId}: DryRun -Json StdOut must be a single clean JSON object ($diagSnap)"
     $parsed = $null
     try {
-        $parsed = $rawOut | ConvertFrom-Json
+        $parsed = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $res -RequireObject -Context $CaseId -FailureCode "DRYRUN_NEG_JSON"
     } catch {
-        Assert-Targeted7nCondition $false "${CaseId}: DryRun StdOut is not valid JSON ($($_.Exception.Message)): $diagSnap"
+        Assert-Targeted7nCondition $false "${CaseId}: DryRun StdOut is not strictly valid single JSON object ($($_.Exception.Message)): $diagSnap"
     }
-    Assert-Targeted7nCondition ($null -ne $parsed) "${CaseId}: Parsed DryRun JSON must not be null ($diagSnap)"
     Assert-Targeted7nCondition ($parsed.ok -eq $false -and $parsed.dryRun -eq $true -and $parsed.allPreconditionsVerified -eq $false) "${CaseId}: DryRun fail-closed JSON must report ok=false, dryRun=true, allPreconditionsVerified=false ($diagSnap)"
     $fcList = @($parsed.failedChecks)
     Assert-Targeted7nCondition ($fcList.Count -gt 0) "${CaseId}: DryRun fail-closed JSON must report non-empty failedChecks ($diagSnap)"
@@ -426,7 +423,7 @@ for ($iter = 1; $iter -le $Iterations; $iter++) {
             "-WinAbsPath", $expectedArgvMap7n.WinAbsPath,
             "-UnicodePath", $expectedArgvMap7n.UnicodePath
         ) -WorkingDirectory $WorkspaceRoot -FailureCode "GATE7N_TARGETED_ARGV_PS_FAILED"
-        $psArgvObj = ($psArgvProbeRes.StdOut | Out-String).Trim() | ConvertFrom-Json
+        $psArgvObj = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $psArgvProbeRes -RequireObject -ThrowOnNonZeroExit -Context "7n-04a-argv-roundtrip-PS51" -FailureCode "GATE7N_TARGETED_ARGV_PS_JSON"
         foreach ($ak in $expectedArgvMap7n.Keys) {
             $decodedVal = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([string]$psArgvObj.$ak))
             Assert-Targeted7nCondition ($decodedVal -ceq $expectedArgvMap7n[$ak]) ("7n-04a-argv-roundtrip (PS51): Argument '{0}' mismatch (expected len={1}, got len={2})" -f $ak, $expectedArgvMap7n[$ak].Length, $decodedVal.Length)
@@ -457,8 +454,7 @@ for ($iter = 1; $iter -le $Iterations; $iter++) {
             $nodeRawErr = ($nodeArgvRes.StdErr | Out-String).Trim()
             $nodeDiag = "Mode=$($nodeProbeMode.Label); ExitCode=$nodeExitCode; StdOut=[$nodeRawOut]; StdErr=[$nodeRawErr]"
             Assert-Targeted7nCondition ($nodeExitCode -eq 0) "7n-04a-argv-roundtrip ($($nodeProbeMode.Label)): Node.js probe must exit 0 ($nodeDiag)"
-            Assert-Targeted7nCondition ($nodeRawOut.StartsWith("{") -and $nodeRawOut.EndsWith("}")) "7n-04a-argv-roundtrip ($($nodeProbeMode.Label)): Node.js probe must output a structured JSON object ($nodeDiag)"
-            $nodeArgvObj = $nodeRawOut | ConvertFrom-Json
+            $nodeArgvObj = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $nodeArgvRes -RequireObject -ThrowOnNonZeroExit -Context ("7n-04a-argv-roundtrip-" + $nodeProbeMode.Label) -FailureCode "GATE7N_TARGETED_ARGV_NODE_JSON"
             Assert-Targeted7nCondition ($null -ne $nodeArgvObj -and ([string]$nodeArgvObj.mode -eq $nodeProbeMode.ExpectedMode)) "7n-04a-argv-roundtrip ($($nodeProbeMode.Label)): JSON mode mismatch ($nodeDiag)"
             Assert-Targeted7nCondition ([int]$nodeArgvObj.argc -eq $nodeArgvProbeInputs.Count) "7n-04a-argv-roundtrip ($($nodeProbeMode.Label)): Expected argc=$($nodeArgvProbeInputs.Count), got '$($nodeArgvObj.argc)' ($nodeDiag)"
             $nodeArgvList = @($nodeArgvObj.argv)
@@ -533,9 +529,7 @@ for ($iter = 1; $iter -le $Iterations; $iter++) {
             "-NodeExecutablePath", $nodeInfo.NodeExe,
             "-DryRun", "-Json"
         ) -WorkingDirectory $WorkspaceRoot -FailureCode "GATE7N_TARGETED_DRYRUN_PASS_FAILED"
-        $upgDryRawOut = ($upgDryPassRes.StdOut | Out-String).Trim()
-        Assert-Targeted7nCondition ($upgDryRawOut.StartsWith("{") -and $upgDryRawOut.EndsWith("}")) "7n-04b: Real DryRun -Json StdOut must be a single clean JSON object"
-        $upgDryObj = $upgDryRawOut | ConvertFrom-Json
+        $upgDryObj = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $upgDryPassRes -RequireObject -ThrowOnNonZeroExit -Context "7n-04b-Targeted-DryRun" -FailureCode "GATE7N_TARGETED_DRYRUN_JSON"
         Assert-Targeted7nCondition ($upgDryPassRes.ExitCode -eq 0 -and $upgDryObj.ok -eq $true -and $upgDryObj.dryRun -eq $true -and $upgDryObj.readOnlyVerified -eq $true -and $upgDryObj.allPreconditionsVerified -eq $true -and @($upgDryObj.failedChecks).Count -eq 0) "7n-04b: Real 12-check DryRun must pass cleanly"
         foreach ($req12Key in @("approvedReleasePolicy", "releaseIdAndCommitSha", "artifactSha256", "archiveStructureAndPathSafety", "packageClassification", "releaseManifest", "buildProvenance", "fileIntegrityManifest", "distAssets", "privateRuntimeAndWinSW", "migrationInventoryAndPreflight", "lifecycleLockAvailability")) {
             Assert-Targeted7nCondition ($upgDryObj.checks.$req12Key.ok -eq $true) "7n-04b: DryRun precondition '$req12Key' must report ok=true"
@@ -677,7 +671,7 @@ for ($iter = 1; $iter -le $Iterations; $iter++) {
             [void](Assert-Targeted7nDryRunFailClosed -CaseId "7n-04c-12a-InvalidProvenanceMissing" -ScriptArguments @("-SamAttRoot", $dry7nSam, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $dry7nZip, "-ApprovedReleaseId", "rel-gate7n-prebuilt", "-ApprovedReleasesPath", $noProvPol7n, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe) -ExpectedFailedChecks @("approvedReleasePolicy", "releaseIdAndCommitSha", "artifactSha256", "archiveStructureAndPathSafety", "packageClassification", "releaseManifest", "buildProvenance", "fileIntegrityManifest", "distAssets", "privateRuntimeAndWinSW", "migrationInventoryAndPreflight") -RequireExactFailedChecks -ExpectedReadOnlyVerified $true -ExpectedErrorCode "INVALID_RELEASE_PROVENANCE" -ExpectedDetailPattern "INVALID_RELEASE_PROVENANCE" -MustPassChecks @("lifecycleLockAvailability"))
             $directProvRes7n = Invoke-SamAttNativeCommand -Executable $nodeInfo.NodeExe -Arguments @("--import", $dry7nTsxUri, (Join-Path $WorkspaceRoot "backend\src\modules\deployment\cli-stage.ts"), "verify-ancestry", "--policy", $noProvPol7n, "--release-id", "rel-gate7n-prebuilt", "--app-dir", (Join-Path $dry7nSam "App"), "--target-commit", $targetCommit, "--no-github-compare") -WorkingDirectory $WorkspaceRoot -AllowNonZeroExit -FailureCode "GATE7N_TARGETED_DIRECT_PROV"
             $global:LASTEXITCODE = 0
-            $directProvErrObj7n = ($directProvRes7n.StdErr | Out-String).Trim() | ConvertFrom-Json
+            $directProvErrObj7n = ConvertFrom-SamAttStrictJsonOutput -Text $directProvRes7n.StdErr -ExitCode $directProvRes7n.ExitCode -RequireObject -Context "7n-04c-12a-cli-stage" -FailureCode "GATE7N_TARGETED_DIRECT_PROV_JSON"
             Assert-Targeted7nCondition ($directProvRes7n.ExitCode -eq 1 -and [string]$directProvErrObj7n.errorCode -eq "INVALID_RELEASE_PROVENANCE") "7n-04c-12a: cli-stage.ts verify-ancestry must directly reject missing provenance with INVALID_RELEASE_PROVENANCE"
         }
 
@@ -726,12 +720,12 @@ for ($iter = 1; $iter -le $Iterations; $iter++) {
         }
         Invoke-Targeted7nMatrixCase -CaseId "7n-04c-12f-ValidForwardDescendantGit" -Body {
             $fwdGitRes7n = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $upgradeSafePs1, "-SamAttRoot", $ancSam7n, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $zipFwd7n.ZipPath, "-ApprovedReleaseId", $zipFwd7n.ReleaseId, "-ApprovedReleasesPath", $zipFwd7n.PolicyPath, "-TargetCommit", $zipFwd7n.CommitSha, "-NodeExecutablePath", $nodeInfo.NodeExe, "-GitRepoDir", $gitHist7n.RepoDir, "-NoGitHubCompare", "-DryRun", "-Json") -WorkingDirectory $WorkspaceRoot -FailureCode "GATE7N_TARGETED_12F_GIT_FAILED"
-            $fwdGitObj7n = ($fwdGitRes7n.StdOut | Out-String).Trim() | ConvertFrom-Json
+            $fwdGitObj7n = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $fwdGitRes7n -RequireObject -ThrowOnNonZeroExit -Context "7n-04c-12f-Git" -FailureCode "GATE7N_TARGETED_12F_JSON"
             Assert-Targeted7nCondition ($fwdGitRes7n.ExitCode -eq 0 -and $fwdGitObj7n.ok -eq $true -and $fwdGitObj7n.allPreconditionsVerified -eq $true -and $fwdGitObj7n.readOnlyVerified -eq $true -and @($fwdGitObj7n.failedChecks).Count -eq 0 -and [string]$fwdGitObj7n.checks.releaseIdAndCommitSha.ancestryRelation -eq "FORWARD_DESCENDANT" -and [string]$fwdGitObj7n.checks.releaseIdAndCommitSha.ancestryMethod -eq "GIT_MERGE_BASE" -and $fwdGitObj7n.checks.releaseIdAndCommitSha.customGitRepoUsed -eq $true -and $fwdGitObj7n.checks.releaseIdAndCommitSha.githubCompareDisabled -eq $true) "7n-04c-12f-ValidForwardDescendantGit: Forward descendant via real Git merge-base must PASS all 12 checks"
         }
         Invoke-Targeted7nMatrixCase -CaseId "7n-04c-12f2-ValidForwardDescendantBoundProof" -Body {
             $fwdProofRes7n = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $upgradeSafePs1, "-SamAttRoot", $ancSam7n, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $zipFwd7n.ZipPath, "-ApprovedReleaseId", $zipFwd7n.ReleaseId, "-ApprovedReleasesPath", $zipFwd7n.PolicyPath, "-TargetCommit", $zipFwd7n.CommitSha, "-NodeExecutablePath", $nodeInfo.NodeExe, "-AncestryProofPath", $validFwdProof7n, "-NoGitHubCompare", "-DryRun", "-Json") -WorkingDirectory $WorkspaceRoot -FailureCode "GATE7N_TARGETED_12F2_PROOF_FAILED"
-            $fwdProofObj7n = ($fwdProofRes7n.StdOut | Out-String).Trim() | ConvertFrom-Json
+            $fwdProofObj7n = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $fwdProofRes7n -RequireObject -ThrowOnNonZeroExit -Context "7n-04c-12f2-Proof" -FailureCode "GATE7N_TARGETED_12F2_JSON"
             Assert-Targeted7nCondition ($fwdProofRes7n.ExitCode -eq 0 -and $fwdProofObj7n.ok -eq $true -and $fwdProofObj7n.allPreconditionsVerified -eq $true -and $fwdProofObj7n.readOnlyVerified -eq $true -and @($fwdProofObj7n.failedChecks).Count -eq 0 -and [string]$fwdProofObj7n.checks.releaseIdAndCommitSha.ancestryRelation -eq "FORWARD_DESCENDANT" -and [string]$fwdProofObj7n.checks.releaseIdAndCommitSha.ancestryMethod -eq "BOUND_PROOF") "7n-04c-12f2-ValidForwardDescendantBoundProof: Forward descendant via signed bound proof must PASS all 12 checks"
         }
         Invoke-Targeted7nMatrixCase -CaseId "7n-04c-12g-SameCommitPolicy" -Body {
@@ -758,7 +752,7 @@ for ($iter = 1; $iter -le $Iterations; $iter++) {
         }
         Invoke-Targeted7nMatrixCase -CaseId "7n-04c-13c-ApprovedPendingDryRun" -Body {
             $appPendDryRes7n = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $upgradeSafePs1, "-SamAttRoot", $pendSam7n, "-DeploymentsDir", $dry7nDep, "-BackupRootDir", $dry7nBak, "-SourceArchivePath", $dry7nZip, "-ApprovedReleaseId", "rel-gate7n-prebuilt", "-ApprovedReleasesPath", $dry7nPolicyPath, "-TargetCommit", $targetCommit, "-NodeExecutablePath", $nodeInfo.NodeExe, "-ApproveSchemaMigration", "-ApprovedMigrations", "008_department_shift_submissions.sql", "-AcknowledgeNoDatabaseBackup", "-DryRun", "-Json") -WorkingDirectory $WorkspaceRoot -FailureCode "GATE7N_TARGETED_13C_DRYRUN_FAILED"
-            $appPendDryObj7n = ($appPendDryRes7n.StdOut | Out-String).Trim() | ConvertFrom-Json
+            $appPendDryObj7n = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $appPendDryRes7n -RequireObject -ThrowOnNonZeroExit -Context "7n-04c-13c-ApprovedPending" -FailureCode "GATE7N_TARGETED_13C_JSON"
             Assert-Targeted7nCondition ($appPendDryRes7n.ExitCode -eq 0 -and $appPendDryObj7n.ok -eq $true -and $appPendDryObj7n.readOnlyVerified -eq $true -and $appPendDryObj7n.migrationPlan.executedInDryRun -eq $false -and [string]$appPendDryObj7n.checks.migrationInventoryAndPreflight.status -eq "PASS_PENDING_MIGRATION_APPROVED") "7n-04c-13c-ApprovedPendingDryRun: Approved pending migration DryRun must PASS with zero DDL executed"
             Assert-Targeted7nCondition ((Get-FileHash -LiteralPath $pendSqliteWin -Algorithm SHA256).Hash.ToLowerInvariant() -eq $prePend007Sha) "7n-04c-13c: Approved pending migration DryRun must leave schema 007 DB untouched"
         }
@@ -812,7 +806,7 @@ for ($iter = 1; $iter -le $Iterations; $iter++) {
         ) -WorkingDirectory $WorkspaceRoot -AllowNonZeroExit -FailureCode "GATE7N_TARGETED_13D_MIG_FAULT"
         $migFaultExit7n = [int]$migFaultRes7n.ExitCode
         $global:LASTEXITCODE = 0
-        $migFaultObj7n = ($migFaultRes7n.StdOut | Out-String).Trim() | ConvertFrom-Json
+        $migFaultObj7n = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $migFaultRes7n -RequireObject -Context "7n-04c-13d-BeforeMigFault" -FailureCode "GATE7N_TARGETED_13D_JSON"
         Assert-Targeted7nCondition ($migFaultExit7n -eq 1 -and $migFaultObj7n.ok -eq $false -and ([string]$migFaultObj7n.error -match "FAULT_INJECTED_BEFORE_MIGRATION")) "7n-04c-13d-MigrationFailureIsolation: BeforeMigration fault injection must fail closed cleanly"
         Assert-Targeted7nCondition ((Get-FileHash -LiteralPath $pendSqliteWin -Algorithm SHA256).Hash.ToLowerInvariant() -eq $prePend007Sha) "7n-04c-13d: BeforeMigration fault must leave schema 007 SQLite DB untouched"
         Assert-Targeted7nCondition ((Get-FileHash -LiteralPath (Join-Path $pendDep7n "worker\sentinel_worker.txt") -Algorithm SHA256).Hash.ToLowerInvariant() -eq $preMigWorkerSha7n) "7n-04c-13d: BeforeMigration fault must leave Worker untouched"
@@ -839,7 +833,7 @@ for ($iter = 1; $iter -le $Iterations; $iter++) {
         $upgFaultExit = [int]$upgFaultRes.ExitCode
         $global:LASTEXITCODE = 0
         Assert-Targeted7nCondition ($upgFaultExit -eq 1) "7n-05: Injected failure must exit 1 (got $upgFaultExit)"
-        $upgFaultObj = ($upgFaultRes.StdOut | Out-String).Trim() | ConvertFrom-Json
+        $upgFaultObj = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $upgFaultRes -RequireObject -Context "7n-05-FaultRecovery" -FailureCode "GATE7N_TARGETED_7N05_JSON"
         Assert-Targeted7nCondition ($upgFaultObj.ok -eq $false -and $upgFaultObj.recovery.attempted -eq $true -and $upgFaultObj.recovery.ok -eq $true -and $upgFaultObj.recovery.allHashesVerified -eq $true -and $upgFaultObj.recovery.worker.ok -eq $true -and $upgFaultObj.recovery.bootstrap.ok -eq $true) "7n-05: Failure recovery must restore and SHA-256 verify BOTH Worker and Bootstrap"
         Assert-Targeted7nCondition ((Get-FileHash -LiteralPath (Join-Path $dry7nDep "worker\sentinel_worker.txt") -Algorithm SHA256).Hash.ToLowerInvariant() -eq $preWorkerSha7n) "7n-05: Worker sentinel restored"
         Assert-Targeted7nCondition ((Get-FileHash -LiteralPath (Join-Path $dry7nDep "bootstrap\runtime\.bootstrap-stamp.json") -Algorithm SHA256).Hash.ToLowerInvariant() -eq $preBootStampSha7n) "7n-05: Bootstrap stamp restored"

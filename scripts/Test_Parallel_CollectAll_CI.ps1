@@ -350,8 +350,16 @@ try {
                 }
                 Invoke-CollectedCheck -TestId $canonId -TestName ("Isolated Windows Live Subset (" + $TestGroup + ")") -DependencyIds @($artCheckId) -SourceLoc "scripts/Test_Staging_Contract_And_Live_CI.ps1" -Action {
                     $subsetResultDir = Join-Path $resDir "subset_cases"
+                    $subsetScopeMap = @{
+                        "package-integrity"   = "PackageIntegrity"
+                        "path-b-staging"      = "PathBStaging"
+                        "service-isolation"   = "ServiceIsolation"
+                        "negative-acceptance" = "NegativeAcceptance"
+                        "winsw-lifecycle"     = "WinSwLifecycle"
+                    }
+                    $resolvedSubsetScope = $subsetScopeMap[$TestGroup]
                     $global:LASTEXITCODE = 0
-                    & (Join-Path $resolvedWorkspace "scripts\Test_Staging_Contract_And_Live_CI.ps1") -WorkspaceRoot $resolvedWorkspace -RunnerTempDir $RunnerTempDir -SelfContainedZipPath $SelfContainedZipPath -ExpectedCommitSha $ExpectedCommitSha -ExpectedArtifactSha256 $ExpectedArtifactSha256 -Iterations $Iterations -RunLiveLifecycleSubset -CollectAllFailures:$CollectAllFailures -DiagnosticOutputDir $diagDir -ResultOutputDir $subsetResultDir -TestIdPrefix ($canonId + "-")
+                    & (Join-Path $resolvedWorkspace "scripts\Test_Staging_Contract_And_Live_CI.ps1") -WorkspaceRoot $resolvedWorkspace -RunnerTempDir $RunnerTempDir -SelfContainedZipPath $SelfContainedZipPath -ExpectedCommitSha $ExpectedCommitSha -ExpectedArtifactSha256 $ExpectedArtifactSha256 -Iterations $Iterations -SubsetScope $resolvedSubsetScope -RunLiveLifecycleSubset -CollectAllFailures:$CollectAllFailures -DiagnosticOutputDir $diagDir -ResultOutputDir $subsetResultDir -TestIdPrefix ($canonId + "-")
                     if ((Test-Path -LiteralPath variable:\LASTEXITCODE) -and ($null -ne $LASTEXITCODE) -and ([int]$LASTEXITCODE -ne 0)) {
                         throw "LIVE_SUBSET_FAILED: exit $LASTEXITCODE"
                     }
@@ -459,7 +467,7 @@ try {
 
                         # 2. Confirm 008 is detected as pending before migration
                         $pre008 = Invoke-SamAttNativeCommand -Executable $nodeExe -Arguments @("--import", $tsxUri, $cliPreflight, "--json") -WorkingDirectory $resolvedWorkspace -FailureCode "MARIADB_PRE008_PREFLIGHT" -AllowNonZeroExit
-                        $preObj = ($pre008.StdOut | Out-String).Trim() | ConvertFrom-Json
+                        $preObj = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $pre008 -RequireObject -Context "MariaDB-Pre008-Preflight" -FailureCode "MARIADB_PRE008_JSON"
                         if (-not ($preObj.pendingMigrations -contains "008_department_shift_submissions.sql")) {
                             throw "MARIADB_PRE008_MISMATCH: Expected pending 008_department_shift_submissions.sql before upgrade"
                         }
@@ -470,14 +478,14 @@ try {
 
                         # 4. Verify schema 008 (tables, users.can_submit_department_shift, 10 indexes, 0 pending)
                         $verRes = Invoke-SamAttNativeCommand -Executable $nodeExe -Arguments @("--import", $tsxUri, $cliMigrate, "--verify-schema", "--json") -WorkingDirectory $resolvedWorkspace -FailureCode "MARIADB_VERIFY_008_FAILED"
-                        $verObj = ($verRes.StdOut | Out-String).Trim() | ConvertFrom-Json
+                        $verObj = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $verRes -RequireObject -ThrowOnNonZeroExit -Context "MariaDB-Verify008" -FailureCode "MARIADB_VERIFY008_JSON"
                         if ($verRes.ExitCode -ne 0 -or $verObj.ok -ne $true -or -not ($verObj.appliedVersions -contains "008") -or @($verObj.pendingFiles).Count -ne 0) {
                             throw "MARIADB_VERIFY_008_FAILED: Schema verification post-008 failed"
                         }
 
                         # 5. Re-run 008 idempotently
                         $idemRes = Invoke-SamAttNativeCommand -Executable $nodeExe -Arguments @("--import", $tsxUri, $cliMigrate, "--check-only", "--json") -WorkingDirectory $resolvedWorkspace -FailureCode "MARIADB_IDEMPOTENT_CHECK_FAILED"
-                        $idemObj = ($idemRes.StdOut | Out-String).Trim() | ConvertFrom-Json
+                        $idemObj = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $idemRes -RequireObject -ThrowOnNonZeroExit -Context "MariaDB-Idempotent008" -FailureCode "MARIADB_IDEMPOTENT_JSON"
                         if (@($idemObj.pendingFiles).Count -ne 0) {
                             throw "MARIADB_IDEMPOTENT_CHECK_FAILED: Pending files non-zero after 008"
                         }

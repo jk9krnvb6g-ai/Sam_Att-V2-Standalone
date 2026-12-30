@@ -38,6 +38,23 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$prevStageJsonStdoutSuppress = $env:SAM_ATT_JSON_STDOUT_SUPPRESS
+$stageJsonStdoutActive = $false
+if ($Json) {
+    $env:SAM_ATT_JSON_STDOUT_SUPPRESS = "1"
+    $stageJsonStdoutActive = $true
+}
+
+function Restore-SamAttStageJsonStdoutSuppress {
+    if ($script:stageJsonStdoutActive) {
+        if ([string]::IsNullOrEmpty($script:prevStageJsonStdoutSuppress)) {
+            Remove-Item Env:SAM_ATT_JSON_STDOUT_SUPPRESS -ErrorAction SilentlyContinue
+        } else {
+            $env:SAM_ATT_JSON_STDOUT_SUPPRESS = $script:prevStageJsonStdoutSuppress
+        }
+        $script:stageJsonStdoutActive = $false
+    }
+}
 
 function Test-IsSystemIdentity {
     try {
@@ -769,9 +786,10 @@ if ($isDryRunMode) {
     }
     if ($Json) {
         Write-Output ($dryPayload | ConvertTo-Json -Depth 4)
-    } else {
+    } elseif (-not (Test-SamAttJsonStdoutSuppressed)) {
         Write-Host "[DRY-RUN] $($dryPayload.message)" -ForegroundColor Yellow
     }
+    Restore-SamAttStageJsonStdoutSuppress
     exit 0
 }
 
@@ -1251,7 +1269,7 @@ try {
             $preflightRes = Invoke-SamAttNativeCommand -Executable $verificationNodeExe -Arguments @("--import", $stagedTsxLoaderUri, "backend/src/database/cli-preflight.ts", "--json") -WorkingDirectory $stagedAppDir -LogFilePath $LogFilePath -AllowNonZeroExit -FailureCode "STAGING_DB_PREFLIGHT_FAILED"
             $preflightObj = $null
             if (-not [string]::IsNullOrWhiteSpace($preflightRes.StdOut)) {
-                try { $preflightObj = ($preflightRes.StdOut | Out-String) | ConvertFrom-Json } catch {}
+                $preflightObj = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $preflightRes -RequireObject -Context "StageBuild-DbPreflight" -FailureCode "STAGING_DB_PREFLIGHT_JSON"
             }
             $hasPendingMigrations = ($null -ne $preflightObj) -and ($null -ne $preflightObj.PSObject.Properties["pendingMigrations"]) -and ($null -ne $preflightObj.pendingMigrations) -and (@($preflightObj.pendingMigrations).Count -gt 0)
             if ($hasPendingMigrations) {
@@ -1339,6 +1357,24 @@ if ($Json -and [string]::IsNullOrWhiteSpace($ResultJsonPath)) {
     $stageErrMsg = $_.Exception.Message
     Write-SamAttDeployLog -Message "[ERROR] Isolated staging aborted before touching Active App or Service: $stageErrMsg" -LogFilePath $LogFilePath -Level "ERROR"
     Write-SamAttDeployLog -Message "[SUMMARY] Outcome=STAGING_ABORTED | ActiveApp=UNTOUCHED | Database=UNTOUCHED | Service=UNTOUCHED | Log=$LogFilePath" -LogFilePath $LogFilePath -Level "ERROR"
+    if ($Json -and [string]::IsNullOrWhiteSpace($ResultJsonPath)) {
+        $safeStageErr = Protect-SamAttLogText -Text $stageErrMsg
+        $stageErrCode = "STAGING_FAILED"
+        if ($safeStageErr -match '^([A-Z][A-Z0-9_]+)\s*:') {
+            $stageErrCode = $Matches[1]
+        }
+        $errPayload = [ordered]@{
+            ok          = $false
+            errorCode   = $stageErrCode
+            error       = $safeStageErr
+            logFilePath = $LogFilePath
+        }
+        Write-Output ($errPayload | ConvertTo-Json -Depth 5)
+        Restore-SamAttStageJsonStdoutSuppress
+        exit 1
+    }
     throw
+} finally {
+    Restore-SamAttStageJsonStdoutSuppress
 }
 exit 0

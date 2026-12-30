@@ -59,6 +59,13 @@ if (-not (Test-Path -LiteralPath $lockEnginePath -PathType Leaf)) { throw "LIFEC
 . $rootResolverPath
 . $lockEnginePath
 
+$prevMasterJsonSuppress = $null
+$masterJsonSuppressActive = $false
+if ($Json) {
+    $prevMasterJsonSuppress = Enter-SamAttJsonStdoutSuppression
+    $masterJsonSuppressActive = $true
+}
+
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $paths = Get-SamAttUnifiedPaths -ApplicationRoot $TargetRoot -CallerScriptRoot $scriptRoot
 
@@ -480,6 +487,10 @@ if ($Json) {
     $finalReport | ConvertTo-Json -Depth 8
 } else {
     Write-SamAttDeployLog -Message "Master Migration Engine completed with status=$overallStatus (Report=$effectiveMdReport)" -Level $(if ($overallStatus -eq "PASS") { "SUCCESS" } elseif ($overallStatus -eq "BLOCKED") { "WARN" } else { "ERROR" })
+}
+
+if ($masterJsonSuppressActive) {
+    Exit-SamAttJsonStdoutSuppression -PreviousValue $prevMasterJsonSuppress
 }
 
 exit $exitCode

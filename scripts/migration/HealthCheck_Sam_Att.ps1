@@ -83,7 +83,7 @@ if ($SkipServiceCheck -and -not $DiagnosticMode) {
             errorCode = "SKIP_SERVICE_CHECK_FORBIDDEN_IN_PRODUCTION"
             errors    = @($errMsg)
         } | ConvertTo-Json -Depth 6)
-    } else {
+    } elseif ($env:SAM_ATT_JSON_STDOUT_SUPPRESS -ne "1") {
         Write-Host "[FAIL] $errMsg" -ForegroundColor Red
     }
     exit 1
@@ -327,10 +327,11 @@ function Test-ProcessBelongsToServiceTree {
 
 $errors = @()
 
+try {
 if (-not [string]::IsNullOrWhiteSpace($TrustInternalCaCertPath)) {
     try {
         $importedThumb = Import-InternalRootCaSafely -CertFilePath $TrustInternalCaCertPath
-        if (-not $Json) {
+        if (-not $Json -and ($env:SAM_ATT_JSON_STDOUT_SUPPRESS -ne "1")) {
             Write-Host "[OK] Imported Internal CA certificate into LocalMachine\Root (Thumbprint: $importedThumb)" -ForegroundColor Green
         }
     } catch {
@@ -551,7 +552,7 @@ $report = @{
 
 if ($Json) {
     Write-Output ($report | ConvertTo-Json -Depth 7)
-} else {
+} elseif ($env:SAM_ATT_JSON_STDOUT_SUPPRESS -ne "1") {
     Write-Host "=================================================================" -ForegroundColor Cyan
     Write-Host " Sam_Att V2 Standalone - Strict Production Health Check" -ForegroundColor Cyan
     Write-Host "=================================================================" -ForegroundColor Cyan
@@ -581,3 +582,16 @@ if (-not $overallOk) {
     exit 1
 }
 exit 0
+} catch {
+    $hcErrMsg = $_.Exception.Message
+    if ($Json) {
+        Write-Output (@{
+            ok        = $false
+            timestamp = (Get-Date).ToString("o")
+            errorCode = "HEALTHCHECK_RUNTIME_ERROR"
+            errors    = @($hcErrMsg)
+        } | ConvertTo-Json -Depth 6)
+        exit 1
+    }
+    throw
+}

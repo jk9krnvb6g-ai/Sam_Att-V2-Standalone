@@ -736,7 +736,7 @@ try {
                     Update-DeployJobStateFile -JobId $jobId -Status "FAILED" -ErrorCode "DB_PREFLIGHT_FAILED" -ErrorMessage "Database preflight failed." -ProgressPercent 100
                     continue
                 }
-                $preflightObj = $preflightRes.StdOut | ConvertFrom-Json
+                $preflightObj = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $preflightRes -RequireObject -ThrowOnNonZeroExit -Context "UpdateWorker-DbPreflight" -FailureCode "WORKER_DB_PREFLIGHT_JSON"
                 $hasWorkerPending = ($null -ne $preflightObj) -and ($null -ne $preflightObj.PSObject.Properties["pendingMigrations"]) -and ($null -ne $preflightObj.pendingMigrations) -and (@($preflightObj.pendingMigrations).Count -gt 0)
                 if ($hasWorkerPending) {
                     Append-WorkerReplayLedger -RequestId $reqId -Nonce $nonce -Outcome "REJECTED_DB_SCHEMA"

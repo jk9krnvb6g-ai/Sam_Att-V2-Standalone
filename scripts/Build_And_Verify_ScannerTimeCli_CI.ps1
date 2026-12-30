@@ -227,11 +227,9 @@ try {
     ${env:DOTNET_ROOT(x86)} = "C:\Program Files (x86)\dotnet"
     $scannerTimeExePath = Join-Path $resolvedWorkspace "ScannerReader\ScannerTimeCli.exe"
     foreach ($smokeFlag in @("--version", "--help", "--smoke-test")) {
-        $smokeOut = (& $scannerTimeExePath $smokeFlag) | Out-String
-        if ($LASTEXITCODE -ne 0) {
-            throw "ScannerTimeCli.exe 32-bit Windows runtime smoke test ($smokeFlag) failed with exit code $LASTEXITCODE"
-        }
-        $smokeObj = $smokeOut.Trim() | ConvertFrom-Json
+        $smokeRes = Invoke-SamAttNativeCommand -Executable $scannerTimeExePath -Arguments @($smokeFlag) -WorkingDirectory $resolvedWorkspace -FailureCode ("SCANNER_SMOKE_" + ($smokeFlag -replace '[^A-Za-z0-9]', '').ToUpperInvariant())
+        $smokeOut = [string]$smokeRes.StdOut
+        $smokeObj = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $smokeRes -RequireObject -ThrowOnNonZeroExit -Context ("ScannerTimeCli-" + $smokeFlag) -FailureCode "SCANNER_SMOKE_JSON"
         if ($smokeObj.ok -ne $true -or $smokeObj.mode -ne "SmokeTest") {
             throw "ScannerTimeCli.exe runtime smoke test ($smokeFlag) returned unexpected JSON: $smokeOut"
         }

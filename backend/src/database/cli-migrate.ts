@@ -157,7 +157,11 @@ async function runCli(): Promise<number> {
       targetFiles: reconcileFiles,
       migrationsDir,
     });
-    console.log('[db:reconcile] Completed:', JSON.stringify(reconciled));
+    if (isJson) {
+      console.log(JSON.stringify(reconciled));
+    } else {
+      console.log('[db:reconcile] Completed:', JSON.stringify(reconciled));
+    }
     return 0;
   }
 

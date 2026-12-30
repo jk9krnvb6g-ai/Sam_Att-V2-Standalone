@@ -31,7 +31,9 @@ param(
     [string]$ResultOutputDir = "",
     [string]$TestIdPrefix = "",
     [string]$ExpectedCommitSha = "",
-    [string]$ExpectedArtifactSha256 = ""
+    [string]$ExpectedArtifactSha256 = "",
+    [ValidateSet("All", "PackageIntegrity", "PathBStaging", "ServiceIsolation", "NegativeAcceptance", "WinSwLifecycle")]
+    [string]$SubsetScope = "All"
 )
 
 $ErrorActionPreference = "Stop"
@@ -470,7 +472,9 @@ if ($RunTlsFixtureRegression) {
 
 $validCommit = "1111111111111111111111111111111111111111"
 $validSha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+$runTopContractMatrices = (-not $RunLiveLifecycleSubset) -or ($SubsetScope -eq "All")
 
+if ($runTopContractMatrices) {
 for ($iter = 1; $iter -le $Iterations; $iter++) {
     Write-Host ("--- [Contract & Service Isolation Matrix Iteration {0}/{1}] ---" -f $iter, $Iterations) -ForegroundColor Cyan
 
@@ -724,6 +728,7 @@ for ($iter = 1; $iter -le $Iterations; $iter++) {
     Write-Host "[PASS] DryRun Result Contract & Diagnostic Redaction Unit Matrix passed for iteration $iter/$Iterations." -ForegroundColor Green
     }
 }
+}
 
 if (-not $RunLiveLifecycleSubset) {
     Write-StagingCollectedResultsJson -FileName "staging-contract-matrix.results.json"
@@ -778,22 +783,39 @@ if ($RunLiveLifecycleSubset) {
         Assert-StagingContractCondition (Test-Path -LiteralPath $privNode -PathType Leaf) "Targeted LIVE-12: Missing private Runtime\Node\node.exe in '$extractDir'"
         [void](Resolve-SamAttAuthoritativeSandboxRoot -NodeExe $privNode -RequestedTempDir $subsetRoot -RequireRequestedWithinOsTemp -FailureCode "TARGETED_LIVE12_NODE_TEMP_CONTRACT_FAILED")
 
-        # Live Case H Precondition 1: Non-existent service MUST fail Wait-SamAttLiveServiceReady cleanly
+        $needWinSwService = ($SubsetScope -in @("All", "ServiceIsolation", "WinSwLifecycle"))
+        $needPositiveDryRun = ($SubsetScope -in @("All", "ServiceIsolation", "WinSwLifecycle"))
+        $needPathBStaging = ($SubsetScope -in @("All", "PathBStaging", "ServiceIsolation"))
+        $needPkgIntegrityCases = ($SubsetScope -in @("All", "PackageIntegrity"))
+        $needNegAcceptanceCases = ($SubsetScope -in @("All", "NegativeAcceptance"))
+        $needDryRunUnitNegCases = ($SubsetScope -in @("All", "NegativeAcceptance"))
+        $needServiceIsoCases = ($SubsetScope -in @("All", "ServiceIsolation"))
+
         $samRoot = Join-Path $subsetRoot "Sam_Att"
         $subsetPaths = Get-SamAttUnifiedPaths -ApplicationRoot $samRoot
-        Invoke-StagingContractExpectFail -CaseId "LIVE-SVC-ISO-CASE-H1-MissingServicePrecondition" -ExpectedPattern "LIVE_SERVICE_PRECONDITION_FAILED" -Action {
-            [void](Wait-SamAttLiveServiceReady -ServiceName $subsetSvcName -ApplicationRoot $samRoot -HttpsPort $subsetHttpsPort -TimeoutSeconds 5 -RequirePrivateNode -RequireHttpsHealth)
-        }
-
-        # Clean up any stale subset service before fresh install
-        $existingSubSvc = Get-Service -Name $subsetSvcName -ErrorAction SilentlyContinue
-        if ($null -ne $existingSubSvc) {
-            if ($existingSubSvc.Status -ne [System.ServiceProcess.ServiceControllerStatus]::Stopped) {
-                Stop-Service -Name $subsetSvcName -Force -ErrorAction SilentlyContinue
-                Start-Sleep -Seconds 2
+        if ($needWinSwService) {
+            # Live Case H Precondition 1: Non-existent service MUST fail Wait-SamAttLiveServiceReady cleanly
+            Invoke-StagingContractExpectFail -CaseId "LIVE-SVC-ISO-CASE-H1-MissingServicePrecondition" -ExpectedPattern "LIVE_SERVICE_PRECONDITION_FAILED" -Action {
+                [void](Wait-SamAttLiveServiceReady -ServiceName $subsetSvcName -ApplicationRoot $samRoot -HttpsPort $subsetHttpsPort -TimeoutSeconds 5 -RequirePrivateNode -RequireHttpsHealth)
             }
-            & sc.exe delete $subsetSvcName 2>&1 | Out-Null
-            Start-Sleep -Seconds 1
+
+            # Clean up any stale subset service before fresh install
+            $existingSubSvc = Get-Service -Name $subsetSvcName -ErrorAction SilentlyContinue
+            if ($null -ne $existingSubSvc) {
+                if ($existingSubSvc.Status -ne [System.ServiceProcess.ServiceControllerStatus]::Stopped) {
+                    Stop-Service -Name $subsetSvcName -Force -ErrorAction SilentlyContinue
+                    for ($swWait = 0; $swWait -lt 40; $swWait++) {
+                        Start-Sleep -Milliseconds 250
+                        $curSub = Get-Service -Name $subsetSvcName -ErrorAction SilentlyContinue
+                        if ($null -eq $curSub -or $curSub.Status -eq [System.ServiceProcess.ServiceControllerStatus]::Stopped) { break }
+                    }
+                }
+                & sc.exe delete $subsetSvcName 2>&1 | Out-Null
+                for ($delWait = 0; $delWait -lt 20; $delWait++) {
+                    Start-Sleep -Milliseconds 250
+                    if ($null -eq (Get-Service -Name $subsetSvcName -ErrorAction SilentlyContinue)) { break }
+                }
+            }
         }
 
         # Install isolated WinSW service + cert + .env + start real Windows Service
@@ -855,34 +877,36 @@ if ($RunLiveLifecycleSubset) {
         Write-SamAttTempContractDiagnostics -Diagnostics $subsetNodeTempDiag -Context "Targeted-LIVE12-EnvContract"
         Assert-StagingContractCondition ($subsetNodeTempDiag.EnvFileWithinAuthoritativeOsTemp -and $subsetNodeTempDiag.SqliteWithinAuthoritativeOsTemp) "Targeted LIVE-12: EnvFilePath and SqlitePath must reside inside authoritative os.tmpdir() '$($subsetNodeTempDiag.AuthoritativeOsTempRoot)'"
 
-        $repairRes = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
-            "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-            "-File", (Join-Path $extractDir "Install.ps1"),
-            "-InstallMode", "Repair",
-            "-ApplicationRoot", $samRoot,
-            "-SourcePackageDir", $extractDir,
-            "-ServiceName", $subsetSvcName,
-            "-HttpsPort", ([string]$subsetHttpsPort),
-            "-DbEngine", "sqlite_sandbox",
-            "-ServiceAccount", "NT AUTHORITY\LocalSystem",
-            "-ConfirmDatabaseTarget",
-            "-NonInteractive", "-Json"
-        ) -WorkingDirectory $extractDir -FailureCode "TARGETED_SUBSET_REPAIR_INSTALL"
-        Assert-StagingContractCondition ($repairRes.ExitCode -eq 0) "Targeted LIVE-12 Repair Install with WinSW registration failed"
-
         $expectedSubsetExe = Join-Path $subsetPaths.ServiceWinSWDir ($subsetSvcName + ".exe")
-        $liveBaseSnap = Wait-SamAttLiveServiceReady `
-            -ServiceName $subsetSvcName `
-            -ApplicationRoot $samRoot `
-            -HttpsPort $subsetHttpsPort `
-            -ExpectedExecutablePath $expectedSubsetExe `
-            -NodeExecutablePath $subsetPrivNode `
-            -TempDir $subsetRoot `
-            -TimeoutSeconds 60 `
-            -RequirePrivateNode `
-            -RequireHttpsHealth `
-            -FailureCode "TARGETED_SUBSET_PRECONDITION_FAILED"
-        Write-Host ("[TIMELINE][Subset-Baseline-Ready] {0}" -f $liveBaseSnap.FormattedSummary) -ForegroundColor DarkCyan
+        if ($needWinSwService) {
+            $repairRes = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
+                "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                "-File", (Join-Path $extractDir "Install.ps1"),
+                "-InstallMode", "Repair",
+                "-ApplicationRoot", $samRoot,
+                "-SourcePackageDir", $extractDir,
+                "-ServiceName", $subsetSvcName,
+                "-HttpsPort", ([string]$subsetHttpsPort),
+                "-DbEngine", "sqlite_sandbox",
+                "-ServiceAccount", "NT AUTHORITY\LocalSystem",
+                "-ConfirmDatabaseTarget",
+                "-NonInteractive", "-Json"
+            ) -WorkingDirectory $extractDir -FailureCode "TARGETED_SUBSET_REPAIR_INSTALL"
+            Assert-StagingContractCondition ($repairRes.ExitCode -eq 0) "Targeted LIVE-12 Repair Install with WinSW registration failed"
+
+            $liveBaseSnap = Wait-SamAttLiveServiceReady `
+                -ServiceName $subsetSvcName `
+                -ApplicationRoot $samRoot `
+                -HttpsPort $subsetHttpsPort `
+                -ExpectedExecutablePath $expectedSubsetExe `
+                -NodeExecutablePath $subsetPrivNode `
+                -TempDir $subsetRoot `
+                -TimeoutSeconds 60 `
+                -RequirePrivateNode `
+                -RequireHttpsHealth `
+                -FailureCode "TARGETED_SUBSET_PRECONDITION_FAILED"
+            Write-Host ("[TIMELINE][Subset-Baseline-Ready] {0}" -f $liveBaseSnap.FormattedSummary) -ForegroundColor DarkCyan
+        }
 
         # Verify SQLite DB schema baseline parity (schema 008 initialized & readable read-only)
         $subsetTsxLoader = Join-Path $extractDir "node_modules\tsx\dist\loader.mjs"
@@ -911,7 +935,7 @@ if ($RunLiveLifecycleSubset) {
             -FailureCode "TARGETED_SUBSET_DB_BASELINE_CHECK_FAILED" `
             -AllowNonZeroExit
         Assert-StagingContractCondition ($chkBaseDbProc.ExitCode -eq 0) ("Targeted LIVE-12 baseline schema check failed: {0}" -f (Protect-SamAttDryRunDiagnosticText -Text $chkBaseDbProc.StdErr))
-        $chkBaseObj = $chkBaseDbProc.StdOut | ConvertFrom-Json
+        $chkBaseObj = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $chkBaseDbProc -RequireObject -ThrowOnNonZeroExit -Context "Targeted-LIVE12-BaselineSchemaCheck" -FailureCode "TARGETED_SUBSET_DB_BASELINE_JSON"
         Assert-StagingContractCondition ((@($chkBaseObj.appliedVersions) -contains "008") -and (@($chkBaseObj.pendingFiles).Count -eq 0)) "Targeted LIVE-12 baseline SQLite schema must be at 008 with 0 pending migrations"
 
         $depDir = Join-Path $subsetRoot "Deployments"
@@ -1005,89 +1029,103 @@ if ($RunLiveLifecycleSubset) {
         $preEnvSha = (Get-FileHash -LiteralPath $subsetPaths.EnvFilePath -Algorithm SHA256).Hash.ToLowerInvariant()
 
         # Case A (Running Active WinSW + Valid Release): Nx consecutive DryRun + Path B staging isolation iterations
-        for ($liveIter = 1; $liveIter -le $Iterations; $liveIter++) {
-            if (-not [string]::IsNullOrWhiteSpace($subsetBaselinePrevCommit)) {
-                $subsetAncestryProofPath = New-SubsetFreshAncestryProof -StageLabel ("DryRunPathB-Iter" + $liveIter)
-            }
-            $beforeDrySnap = Get-SamAttLiveServiceSnapshot -ServiceName $subsetSvcName -ApplicationRoot $samRoot -HttpsPort $subsetHttpsPort -NodeExecutablePath $subsetPrivNode -TempDir $subsetRoot -IncludeHttpsHealthProbe -IncludeScmEvents
-            $dryArgs = @(
-                "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                "-File", $upgSafeScript,
-                "-SamAttRoot", $samRoot, "-DeploymentsDir", $depDir,
-                "-SourceArchivePath", $resolvedZip, "-ApprovedReleaseId", "rel-targeted-live12",
-                "-ApprovedReleasesPath", $policyPath, "-TargetCommit", $commitSha,
-                "-ServiceName", $subsetSvcName, "-HttpsPort", ([string]$subsetHttpsPort),
-                "-DryRun", "-Json"
-            )
-            if (-not [string]::IsNullOrWhiteSpace($subsetAncestryProofPath)) {
-                $dryArgs += @("-AncestryProofPath", $subsetAncestryProofPath)
-            }
-            $drySw = [System.Diagnostics.Stopwatch]::StartNew()
-            $dryRes = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments $dryArgs -WorkingDirectory $extractDir -FailureCode ("TARGETED_LIVE_DRYRUN_ITER" + $liveIter) -AllowNonZeroExit
-            $drySw.Stop()
-            $dryProcObj = [PSCustomObject]@{
-                ExitCode   = $dryRes.ExitCode
-                StdOut     = $dryRes.StdOut
-                StdErr     = $dryRes.StdErr
-                DurationMs = [int]$drySw.ElapsedMilliseconds
-            }
-            $dryDiagFile = if (-not [string]::IsNullOrWhiteSpace($resolvedDiagDir)) { Join-Path $resolvedDiagDir ("targeted_live12_dryrun_iter" + $liveIter + ".json") } else { "" }
-            $dryVerified = Assert-SamAttLiveDryRunResult `
-                -ProcessResult $dryProcObj `
-                -ExpectedCommitSha $commitSha `
-                -ExpectedPackageMode "VERIFIED_SELF_CONTAINED" `
-                -RequireReadOnlyVerified `
-                -RequireAllPreconditionsVerified `
-                -DiagnosticOutputPath $dryDiagFile `
-                -Context ("Targeted-LIVE-12-DryRun-Iter" + $liveIter) `
-                -FailureCode ("TARGETED_LIVE_DRYRUN_ITER" + $liveIter)
-            Assert-StagingContractCondition ($dryVerified.CurrentSchemaVersion -eq "008" -and (@($dryVerified.PendingMigrations).Count -eq 0)) ("Targeted LIVE-12 Iter $liveIter DryRun must observe schema 008 with 0 pending migrations")
+        if ($needPositiveDryRun -or $needPathBStaging) {
+            for ($liveIter = 1; $liveIter -le $Iterations; $liveIter++) {
+                if (-not [string]::IsNullOrWhiteSpace($subsetBaselinePrevCommit)) {
+                    $subsetAncestryProofPath = New-SubsetFreshAncestryProof -StageLabel ("DryRunPathB-Iter" + $liveIter)
+                }
+                $beforeDrySnap = if ($needWinSwService) { Get-SamAttLiveServiceSnapshot -ServiceName $subsetSvcName -ApplicationRoot $samRoot -HttpsPort $subsetHttpsPort -NodeExecutablePath $subsetPrivNode -TempDir $subsetRoot -IncludeHttpsHealthProbe -IncludeScmEvents } else { $null }
+                $afterDrySnap = $beforeDrySnap
+                if ($needPositiveDryRun) {
+                    Invoke-StagingContractCollectedStep -TestId ("LIVE-WINSW-DRYRUN-ITER" + $liveIter) -TestName ("Live WinSW DryRun 12-Check Acceptance (Iter " + $liveIter + ")") -TestGroup "winsw-lifecycle" -ExpectedResult "PASS" -CommitSha $commitSha -ArtifactSha256 $zipSha -Action {
+                        $dryArgs = @(
+                            "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                            "-File", $upgSafeScript,
+                            "-SamAttRoot", $samRoot, "-DeploymentsDir", $depDir,
+                            "-SourceArchivePath", $resolvedZip, "-ApprovedReleaseId", "rel-targeted-live12",
+                            "-ApprovedReleasesPath", $policyPath, "-TargetCommit", $commitSha,
+                            "-ServiceName", $subsetSvcName, "-HttpsPort", ([string]$subsetHttpsPort),
+                            "-DryRun", "-Json"
+                        )
+                        if (-not [string]::IsNullOrWhiteSpace($subsetAncestryProofPath)) {
+                            $dryArgs += @("-AncestryProofPath", $subsetAncestryProofPath)
+                        }
+                        $drySw = [System.Diagnostics.Stopwatch]::StartNew()
+                        $dryRes = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments $dryArgs -WorkingDirectory $extractDir -FailureCode ("TARGETED_LIVE_DRYRUN_ITER" + $liveIter) -AllowNonZeroExit
+                        $drySw.Stop()
+                        $dryProcObj = [PSCustomObject]@{
+                            ExitCode   = $dryRes.ExitCode
+                            StdOut     = $dryRes.StdOut
+                            StdErr     = $dryRes.StdErr
+                            DurationMs = [int]$drySw.ElapsedMilliseconds
+                        }
+                        $dryDiagFile = if (-not [string]::IsNullOrWhiteSpace($resolvedDiagDir)) { Join-Path $resolvedDiagDir ("targeted_live12_dryrun_iter" + $liveIter + ".json") } else { "" }
+                        $dryVerified = Assert-SamAttLiveDryRunResult `
+                            -ProcessResult $dryProcObj `
+                            -ExpectedCommitSha $commitSha `
+                            -ExpectedPackageMode "VERIFIED_SELF_CONTAINED" `
+                            -RequireReadOnlyVerified `
+                            -RequireAllPreconditionsVerified `
+                            -DiagnosticOutputPath $dryDiagFile `
+                            -Context ("Targeted-LIVE-12-DryRun-Iter" + $liveIter) `
+                            -FailureCode ("TARGETED_LIVE_DRYRUN_ITER" + $liveIter)
+                        Assert-StagingContractCondition ($dryVerified.CurrentSchemaVersion -eq "008" -and (@($dryVerified.PendingMigrations).Count -eq 0)) ("Targeted LIVE-12 Iter $liveIter DryRun must observe schema 008 with 0 pending migrations")
 
-            $afterDrySnap = Get-SamAttLiveServiceSnapshot -ServiceName $subsetSvcName -ApplicationRoot $samRoot -HttpsPort $subsetHttpsPort -NodeExecutablePath $subsetPrivNode -TempDir $subsetRoot -IncludeHttpsHealthProbe -IncludeScmEvents
-            [void](Assert-SamAttLiveServiceUnchanged -BeforeSnapshot $beforeDrySnap -AfterSnapshot $afterDrySnap -ExpectedStatus "Running" -CheckScmTransitions -RequireHealthyIfRunning -Context ("LIVE-SVC-ISO-DRYRUN-Iter" + $liveIter))
-            Write-Host ("[PASS] Targeted LIVE-12 DryRun Iter {0}/{1}: 12/12 checks PASS, Mode={2}, Schema={3}, DurationMs={4}" -f $liveIter, $Iterations, $dryVerified.PackageMode, $dryVerified.CurrentSchemaVersion, $dryVerified.DurationMs) -ForegroundColor Green
+                        $afterDrySnap = Get-SamAttLiveServiceSnapshot -ServiceName $subsetSvcName -ApplicationRoot $samRoot -HttpsPort $subsetHttpsPort -NodeExecutablePath $subsetPrivNode -TempDir $subsetRoot -IncludeHttpsHealthProbe -IncludeScmEvents
+                        [void](Assert-SamAttLiveServiceUnchanged -BeforeSnapshot $beforeDrySnap -AfterSnapshot $afterDrySnap -ExpectedStatus "Running" -CheckScmTransitions -RequireHealthyIfRunning -Context ("LIVE-SVC-ISO-DRYRUN-Iter" + $liveIter))
+                        Write-Host ("[PASS] Targeted LIVE-12 DryRun Iter {0}/{1}: 12/12 checks PASS, Mode={2}, Schema={3}, DurationMs={4}" -f $liveIter, $Iterations, $dryVerified.PackageMode, $dryVerified.CurrentSchemaVersion, $dryVerified.DurationMs) -ForegroundColor Green
+                    }
+                }
 
-            $stageResPath = Join-Path $subsetRoot ("targeted_stage_result_iter" + $liveIter + ".json")
-            $stageLogPath = Join-Path $subsetRoot ("targeted_stage_iter" + $liveIter + ".log")
-            $stageArgs = @(
-                "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                "-File", $stageScript,
-                "-SamAttRoot", $samRoot, "-DeploymentsDir", $depDir,
-                "-ApprovedReleasesPath", $policyPath, "-ApprovedReleaseId", "rel-targeted-live12",
-                "-TargetCommit", $commitSha, "-SourceArchivePath", $resolvedZip,
-                "-NodeExecutablePath", $privNode,
-                "-LogFilePath", $stageLogPath, "-ResultJsonPath", $stageResPath
-            )
-            if (-not [string]::IsNullOrWhiteSpace($subsetAncestryProofPath)) {
-                $stageArgs += @("-AncestryProofPath", $subsetAncestryProofPath)
+                if ($needPathBStaging) {
+                    Invoke-StagingContractCollectedStep -TestId ("LIVE-PATHB-STAGING-ITER" + $liveIter) -TestName ("Live Path B Prebuilt Staging Verification (Iter " + $liveIter + ")") -TestGroup "path-b-staging" -ExpectedResult "PASS" -CommitSha $commitSha -ArtifactSha256 $zipSha -Action {
+                        $stageResPath = Join-Path $subsetRoot ("targeted_stage_result_iter" + $liveIter + ".json")
+                        $stageLogPath = Join-Path $subsetRoot ("targeted_stage_iter" + $liveIter + ".log")
+                        $stageArgs = @(
+                            "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                            "-File", $stageScript,
+                            "-SamAttRoot", $samRoot, "-DeploymentsDir", $depDir,
+                            "-ApprovedReleasesPath", $policyPath, "-ApprovedReleaseId", "rel-targeted-live12",
+                            "-TargetCommit", $commitSha, "-SourceArchivePath", $resolvedZip,
+                            "-NodeExecutablePath", $privNode,
+                            "-LogFilePath", $stageLogPath, "-ResultJsonPath", $stageResPath
+                        )
+                        if (-not [string]::IsNullOrWhiteSpace($subsetAncestryProofPath)) {
+                            $stageArgs += @("-AncestryProofPath", $subsetAncestryProofPath)
+                        }
+                        $stageRes = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments $stageArgs -WorkingDirectory $extractDir -FailureCode ("TARGETED_LIVE_STAGE_ITER" + $liveIter)
+                        $stageObj = ([System.IO.File]::ReadAllText($stageResPath, $utf8NoBom)) | ConvertFrom-Json
+                        [void](Assert-SamAttStagingResultContract -StageResult $stageObj -ExpectedPackageMode "VERIFIED_SELF_CONTAINED" -ExpectedCommitSha $commitSha -ExpectedArtifactSha256 $zipSha -RequireProvenanceVerified -RequireScannerManifestVerified -RequireExistingDirectories -Context ("Targeted-LIVE-12-Iter" + $liveIter) -FailureCode "TARGETED_LIVE12_CONTRACT_FAILED")
+                        $logTxt = [System.IO.File]::ReadAllText($stageLogPath, $utf8NoBom)
+                        Assert-StagingContractCondition ($logTxt.Contains("[Stage 3/6] Verified Prebuilt Path B")) "Targeted LIVE-12 Iter $liveIter must execute Path B"
+                        Assert-StagingContractCondition (-not $logTxt.Contains("[Stage 4c/6] Running Production Vite Build")) "Targeted LIVE-12 Iter $liveIter must skip source vite build"
+                        Assert-StagingContractCondition (-not $logTxt.Contains("npm ci --include=dev")) "Targeted LIVE-12 Iter $liveIter must skip npm ci"
+
+                        if (-not [string]::IsNullOrWhiteSpace($resolvedDiagDir)) {
+                            Copy-Item -LiteralPath $stageResPath -Destination (Join-Path $resolvedDiagDir ("targeted_stage_result_iter" + $liveIter + ".json")) -Force
+                            [System.IO.File]::WriteAllText((Join-Path $resolvedDiagDir ("targeted_stage_iter" + $liveIter + ".log")), (Protect-SamAttDryRunDiagnosticText -Text $logTxt -MaxLength 0), $utf8NoBom)
+                        }
+
+                        if ($needWinSwService) {
+                            $afterIterSnap = Get-SamAttLiveServiceSnapshot -ServiceName $subsetSvcName -ApplicationRoot $samRoot -HttpsPort $subsetHttpsPort -NodeExecutablePath $subsetPrivNode -TempDir $subsetRoot -IncludeHttpsHealthProbe -IncludeScmEvents
+                            [void](Assert-SamAttLiveServiceUnchanged -BeforeSnapshot $afterDrySnap -AfterSnapshot $afterIterSnap -ExpectedStatus "Running" -CheckScmTransitions -RequireHealthyIfRunning -Context ("LIVE-SVC-ISO-CASE-A-Iter" + $liveIter))
+                            Write-Host ("[PASS] LIVE-SVC-ISO-CASE-A Iter {0}/{1}: Active WinSW service untouched ({2})." -f $liveIter, $Iterations, $afterIterSnap.FormattedSummary) -ForegroundColor Green
+                        }
+                    }
+                }
             }
-            $stageRes = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments $stageArgs -WorkingDirectory $extractDir -FailureCode ("TARGETED_LIVE_STAGE_ITER" + $liveIter)
-            $stageObj = ([System.IO.File]::ReadAllText($stageResPath, $utf8NoBom)) | ConvertFrom-Json
-            [void](Assert-SamAttStagingResultContract -StageResult $stageObj -ExpectedPackageMode "VERIFIED_SELF_CONTAINED" -ExpectedCommitSha $commitSha -ExpectedArtifactSha256 $zipSha -RequireProvenanceVerified -RequireScannerManifestVerified -RequireExistingDirectories -Context ("Targeted-LIVE-12-Iter" + $liveIter) -FailureCode "TARGETED_LIVE12_CONTRACT_FAILED")
-            $logTxt = [System.IO.File]::ReadAllText($stageLogPath, $utf8NoBom)
-            Assert-StagingContractCondition ($logTxt.Contains("[Stage 3/6] Verified Prebuilt Path B")) "Targeted LIVE-12 Iter $liveIter must execute Path B"
-            Assert-StagingContractCondition (-not $logTxt.Contains("[Stage 4c/6] Running Production Vite Build")) "Targeted LIVE-12 Iter $liveIter must skip source vite build"
-            Assert-StagingContractCondition (-not $logTxt.Contains("npm ci --include=dev")) "Targeted LIVE-12 Iter $liveIter must skip npm ci"
-
-            if (-not [string]::IsNullOrWhiteSpace($resolvedDiagDir)) {
-                Copy-Item -LiteralPath $stageResPath -Destination (Join-Path $resolvedDiagDir ("targeted_stage_result_iter" + $liveIter + ".json")) -Force
-                [System.IO.File]::WriteAllText((Join-Path $resolvedDiagDir ("targeted_stage_iter" + $liveIter + ".log")), (Protect-SamAttDryRunDiagnosticText -Text $logTxt -MaxLength 0), $utf8NoBom)
-            }
-
-            $afterIterSnap = Get-SamAttLiveServiceSnapshot -ServiceName $subsetSvcName -ApplicationRoot $samRoot -HttpsPort $subsetHttpsPort -NodeExecutablePath $subsetPrivNode -TempDir $subsetRoot -IncludeHttpsHealthProbe -IncludeScmEvents
-            [void](Assert-SamAttLiveServiceUnchanged -BeforeSnapshot $afterDrySnap -AfterSnapshot $afterIterSnap -ExpectedStatus "Running" -CheckScmTransitions -RequireHealthyIfRunning -Context ("LIVE-SVC-ISO-CASE-A-Iter" + $liveIter))
-            Write-Host ("[PASS] LIVE-SVC-ISO-CASE-A Iter {0}/{1}: Active WinSW service untouched ({2})." -f $liveIter, $Iterations, $afterIterSnap.FormattedSummary) -ForegroundColor Green
+            Assert-StagingContractCondition ((Get-FileHash -LiteralPath $subsetPaths.EnvFilePath -Algorithm SHA256).Hash.ToLowerInvariant() -eq $preEnvSha) "Targeted LIVE-12 must leave Config\.env untouched"
         }
-        Assert-StagingContractCondition ((Get-FileHash -LiteralPath $subsetPaths.EnvFilePath -Algorithm SHA256).Hash.ToLowerInvariant() -eq $preEnvSha) "Targeted LIVE-12 must leave Config\.env untouched"
 
         # Targeted 12-Case Negative Regression Matrix (Cases A..L) leaving active Running WinSW service untouched
         if (-not [string]::IsNullOrWhiteSpace($subsetBaselinePrevCommit)) {
             $subsetAncestryProofPath = New-SubsetFreshAncestryProof -StageLabel "NegativeMatrix"
         }
-        $negSubBefore = Get-SamAttLiveServiceSnapshot -ServiceName $subsetSvcName -ApplicationRoot $samRoot -HttpsPort $subsetHttpsPort -NodeExecutablePath $subsetPrivNode -TempDir $subsetRoot -IncludeHttpsHealthProbe -IncludeScmEvents
+        $negSubBefore = if ($needServiceIsoCases -and $needWinSwService) { Get-SamAttLiveServiceSnapshot -ServiceName $subsetSvcName -ApplicationRoot $samRoot -HttpsPort $subsetHttpsPort -NodeExecutablePath $subsetPrivNode -TempDir $subsetRoot -IncludeHttpsHealthProbe -IncludeScmEvents } else { $null }
         $script:negACmd = $null
 
         # Negative Case A: Missing / invalid approved release metadata
+        if ($needNegAcceptanceCases) {
         Invoke-StagingContractCollectedStep -TestId "LIVE-DRYRUN-NEG-CASE-A" -TestName "Negative Case A: Unapproved Release Metadata Fail-Closed" -TestGroup "negative-acceptance" -ExpectedResult "RELEASE_NOT_APPROVED" -CommitSha $commitSha -ArtifactSha256 $zipSha -DiagnosticLogPath $(if ($resolvedDiagDir) { Join-Path $resolvedDiagDir "neg_caseA_release.json" } else { "" }) -Action {
             $script:negACmd = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments @(
                 "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $upgSafeScript,
@@ -1119,8 +1157,10 @@ if ($RunLiveLifecycleSubset) {
             $subCaseC = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments $negCArgs -WorkingDirectory $extractDir -AllowNonZeroExit -FailureCode "SUB_CASEC"
             $null = Assert-SamAttLiveDryRunResult -ProcessResult $subCaseC -ExpectFailure -ExpectedFailurePattern "ARTIFACT_SHA256_MISMATCH|artifactSha256" -DiagnosticOutputPath $(if ($resolvedDiagDir) { Join-Path $resolvedDiagDir "neg_caseC_sha256.json" } else { "" }) -Context "LIVE-SVC-ISO-CASE-C"
         }
+        }
 
         # Negative Case D: Corrupt internal file-integrity-manifest.json (both DryRun + Stage_Build_Sam_Att fail closed; LIVE-SVC-ISO-CASE-D)
+        if ($needPkgIntegrityCases) {
         Invoke-StagingContractCollectedStep -TestId "LIVE-DRYRUN-NEG-CASE-D" -TestName "Negative Case D: Corrupt File Integrity Manifest Fail-Closed" -TestGroup "package-integrity" -ExpectedResult "INVALID_INTEGRITY_MANIFEST" -CommitSha $commitSha -ArtifactSha256 $zipSha -DiagnosticLogPath $(if ($resolvedDiagDir) { Join-Path $resolvedDiagDir "neg_caseD_integrity.json" } else { "" }) -Action {
             $badIntSubZip = Join-Path $subsetRoot "sub_caseD_badmanifest.zip"
             Copy-Item -LiteralPath $resolvedZip -Destination $badIntSubZip -Force
@@ -1175,8 +1215,10 @@ if ($RunLiveLifecycleSubset) {
             $subCaseD = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments $subCaseDStageArgs -WorkingDirectory $extractDir -AllowNonZeroExit -FailureCode "SUB_CASED"
             Assert-StagingContractCondition ($subCaseD.ExitCode -ne 0) "LIVE-SVC-ISO-CASE-D: Corrupted file-integrity-manifest.json must fail closed"
         }
+        }
 
         # Negative Case E: Isolated SQLite DB at schema 007 without -ApproveSchemaMigration -> MIGRATION_APPROVAL_REQUIRED
+        if ($needNegAcceptanceCases) {
         Invoke-StagingContractCollectedStep -TestId "LIVE-DRYRUN-NEG-CASE-E" -TestName "Negative Case E: Unapproved Pending Schema Migration Fail-Closed" -TestGroup "sqlite-migrations" -ExpectedResult "MIGRATION_APPROVAL_REQUIRED" -CommitSha $commitSha -ArtifactSha256 $zipSha -DiagnosticLogPath $(if ($resolvedDiagDir) { Join-Path $resolvedDiagDir "neg_caseE_schema007.json" } else { "" }) -Action {
             $caseERoot = Join-Path $subsetRoot "neg_caseE_root"
             $caseEDepDir = Join-Path $caseERoot "Update"
@@ -1271,8 +1313,10 @@ if ($RunLiveLifecycleSubset) {
             ) -WorkingDirectory $extractDir -AllowNonZeroExit -FailureCode "LIVE_NEG_CASEG"
             $null = Assert-SamAttLiveDryRunResult -ProcessResult $negGProc -ExpectFailure -ExpectedFailurePattern "INVALID_ANCESTRY_PROOF|ORDERING_UNPROVABLE|releaseIdAndCommitSha" -DiagnosticOutputPath $(if ($resolvedDiagDir) { Join-Path $resolvedDiagDir "neg_caseG_ancestry.json" } else { "" }) -Context "LIVE-DRYRUN-NEG-CASE-G"
         }
+        }
 
         # Negative Case H: Missing private runtime inside self-contained archive (Runtime\Node\node.exe removed, integrity manifest updated so check 10 fires cleanly)
+        if ($needPkgIntegrityCases) {
         Invoke-StagingContractCollectedStep -TestId "LIVE-DRYRUN-NEG-CASE-H" -TestName "Negative Case H: Missing Private Runtime Fail-Closed" -TestGroup "package-integrity" -ExpectedResult "PRIVATE_RUNTIME_MISSING" -CommitSha $commitSha -ArtifactSha256 $zipSha -DiagnosticLogPath $(if ($resolvedDiagDir) { Join-Path $resolvedDiagDir "neg_caseH_runtime.json" } else { "" }) -Action {
             $caseHExtract = Join-Path $subsetRoot "neg_caseH_pkg"
             [System.IO.Compression.ZipFile]::ExtractToDirectory($resolvedZip, $caseHExtract)
@@ -1314,8 +1358,10 @@ if ($RunLiveLifecycleSubset) {
             $negHProc = Invoke-SamAttNativeCommand -Executable $ps51Exe -Arguments $negHArgs -WorkingDirectory $extractDir -AllowNonZeroExit -FailureCode "LIVE_NEG_CASEH"
             $null = Assert-SamAttLiveDryRunResult -ProcessResult $negHProc -ExpectFailure -ExpectedFailurePattern "PRIVATE_RUNTIME_MISSING|privateRuntimeAndWinSW" -DiagnosticOutputPath $(if ($resolvedDiagDir) { Join-Path $resolvedDiagDir "neg_caseH_runtime.json" } else { "" }) -Context "LIVE-DRYRUN-NEG-CASE-H"
         }
+        }
 
         # Negative Cases I, J, K, L verified against live DryRun output/helper contracts
+        if ($needDryRunUnitNegCases) {
         Invoke-StagingContractCollectedStep -TestId "LIVE-DRYRUN-NEG-CASE-I" -TestName "Negative Case I: Malformed DryRun JSON Rejected" -TestGroup "dryrun-contracts" -ExpectedResult "MALFORMED_DRYRUN_JSON" -CommitSha $commitSha -ArtifactSha256 $zipSha -Action {
             Invoke-StagingContractExpectFail -CaseId "LIVE-DRYRUN-NEG-CASE-I-MalformedJson" -ExpectedPattern "MALFORMED_DRYRUN_JSON" -Action {
                 Assert-SamAttLiveDryRunResult -ProcessResult ([PSCustomObject]@{ ExitCode = 1; StdOut = "{malformed"; StdErr = "err" }) -Context "LIVE-DRYRUN-NEG-CASE-I"
@@ -1337,7 +1383,9 @@ if ($RunLiveLifecycleSubset) {
                 Assert-SamAttLiveDryRunResult -ProcessResult ([PSCustomObject]@{ ExitCode = 0; StdOut = ""; StdErr = "" }) -Context "LIVE-DRYRUN-NEG-CASE-L"
             }
         }
+        }
 
+        if ($needServiceIsoCases) {
         Invoke-StagingContractCollectedStep -TestId "LIVE-SVC-ISO-CASES-CDEF" -TestName "Service Isolation Preserved Across Negative Cases A..L" -TestGroup "service-isolation" -ExpectedResult "Running" -CommitSha $commitSha -ArtifactSha256 $zipSha -Action {
             $negSubAfter = Get-SamAttLiveServiceSnapshot -ServiceName $subsetSvcName -ApplicationRoot $samRoot -HttpsPort $subsetHttpsPort -NodeExecutablePath $subsetPrivNode -TempDir $subsetRoot -IncludeHttpsHealthProbe -IncludeScmEvents
             [void](Assert-SamAttLiveServiceUnchanged -BeforeSnapshot $negSubBefore -AfterSnapshot $negSubAfter -ExpectedStatus "Running" -CheckScmTransitions -RequireHealthyIfRunning -Context "LIVE-SVC-ISO-CASES-CDEF")
@@ -1388,6 +1436,7 @@ if ($RunLiveLifecycleSubset) {
                 [void](Assert-SamAttLiveServiceUnchanged -BeforeSnapshot $beforeDeliberateRestart -AfterSnapshot $afterDeliberateRestart -ExpectedStatus "Running" -CheckScmTransitions -RequireHealthyIfRunning -Context "LIVE-SVC-ISO-CASE-G")
             }
         }
+        }
 
         Write-StagingCollectedResultsJson -FileName "staging-contract-live-subset.results.json"
 
@@ -1404,10 +1453,17 @@ if ($RunLiveLifecycleSubset) {
             if ($null -ne $cleanSvc) {
                 if ($cleanSvc.Status -ne [System.ServiceProcess.ServiceControllerStatus]::Stopped) {
                     Stop-Service -Name $subsetSvcName -Force -ErrorAction SilentlyContinue
-                    Start-Sleep -Seconds 2
+                    for ($finWait = 0; $finWait -lt 40; $finWait++) {
+                        Start-Sleep -Milliseconds 250
+                        $curFin = Get-Service -Name $subsetSvcName -ErrorAction SilentlyContinue
+                        if ($null -eq $curFin -or $curFin.Status -eq [System.ServiceProcess.ServiceControllerStatus]::Stopped) { break }
+                    }
                 }
                 & sc.exe delete $subsetSvcName 2>&1 | Out-Null
-                Start-Sleep -Seconds 1
+                for ($finDel = 0; $finDel -lt 20; $finDel++) {
+                    Start-Sleep -Milliseconds 250
+                    if ($null -eq (Get-Service -Name $subsetSvcName -ErrorAction SilentlyContinue)) { break }
+                }
             }
         } catch {}
         if (Test-Path -LiteralPath $subsetRoot) {

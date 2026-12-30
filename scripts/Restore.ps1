@@ -47,6 +47,13 @@ if (-not (Test-Path -LiteralPath $lockEnginePath -PathType Leaf)) { throw "LIFEC
 . $rootResolverPath
 . $lockEnginePath
 
+$prevRestoreJsonSuppress = $null
+$restoreJsonSuppressActive = $false
+if ($Json) {
+    $prevRestoreJsonSuppress = Enter-SamAttJsonStdoutSuppression
+    $restoreJsonSuppressActive = $true
+}
+
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $effectiveAppRoot = if (-not [string]::IsNullOrWhiteSpace($TargetRoot)) { $TargetRoot } else { $ApplicationRoot }
 $paths = Get-SamAttUnifiedPaths -ApplicationRoot $effectiveAppRoot -CallerScriptRoot $scriptRoot
@@ -404,8 +411,9 @@ try {
     if ($svcStopped) {
         Start-Service -Name $ServiceName -ErrorAction Stop
         $restartedOk = $false
-        for ($r = 0; $r -lt 20; $r++) {
-            Start-Sleep -Seconds 1
+        $restartSw = [System.Diagnostics.Stopwatch]::StartNew()
+        while ($restartSw.Elapsed.TotalSeconds -lt 20) {
+            Start-Sleep -Milliseconds 250
             $svcAfter = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
             if ($null -ne $svcAfter -and $svcAfter.Status -eq [System.ServiceProcess.ServiceControllerStatus]::Running) {
                 $restartedOk = $true
@@ -431,5 +439,8 @@ try {
     }
     if ($null -ne $lockHandle) {
         Release-AtomicLifecycleLock -Path $paths.LifecycleLockPath -LockHandle $lockHandle
+    }
+    if ($restoreJsonSuppressActive) {
+        Exit-SamAttJsonStdoutSuppression -PreviousValue $prevRestoreJsonSuppress
     }
 }

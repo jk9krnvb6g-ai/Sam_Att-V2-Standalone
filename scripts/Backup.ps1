@@ -44,6 +44,13 @@ if (-not (Test-Path -LiteralPath $lockEnginePath -PathType Leaf)) { throw "LIFEC
 . $rootResolverPath
 . $lockEnginePath
 
+$prevV14BackupJsonSuppress = $null
+$v14BackupJsonSuppressActive = $false
+if ($Json) {
+    $prevV14BackupJsonSuppress = Enter-SamAttJsonStdoutSuppression
+    $v14BackupJsonSuppressActive = $true
+}
+
 if ($RetentionCount -lt 1 -or $RetentionCount -gt 365) {
     throw "INVALID_RETENTION_COUNT: RetentionCount must be between 1 and 365."
 }
@@ -391,5 +398,8 @@ try {
     }
     if ($null -ne $lockHandle) {
         Release-AtomicLifecycleLock -Path $paths.LifecycleLockPath -LockHandle $lockHandle
+    }
+    if ($v14BackupJsonSuppressActive) {
+        Exit-SamAttJsonStdoutSuppression -PreviousValue $prevV14BackupJsonSuppress
     }
 }

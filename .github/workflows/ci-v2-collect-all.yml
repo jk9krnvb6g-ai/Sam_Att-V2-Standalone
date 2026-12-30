@@ -360,6 +360,7 @@ jobs:
         env:
           SAM_ATT_GHA_RUNNER_TEMP: ${{ runner.temp }}
           SAM_ATT_GHA_COMMIT_SHA: ${{ github.sha }}
+          SAM_ATT_COMMIT_SHA: ${{ github.sha }}
         run: |
           $ErrorActionPreference = "Stop"
           $resDir = Join-Path $env:SAM_ATT_GHA_RUNNER_TEMP "results_build_once"
@@ -373,7 +374,7 @@ jobs:
           if (-not ($scnOk -and $b02Ok -and $lintOk)) {
             $blk = ConvertTo-Json -InputObject @([PSCustomObject]@{
               testId = "BUILD-PKG-01"; testName = "SAM-DEV V1.4 Self-Contained Candidate Packaging"; testGroup = "ts-lint-frontend-build";
-              status = "BLOCKED"; mandatory = $true; durationMs = 0; commitSha = $env:SAM_ATT_GHA_COMMIT_SHA; artifactSha256 = "UPSTREAM_BUILD_FAILED";
+              status = "BLOCKED"; mandatory = $true; durationMs = 0; commitSha = $env:SAM_ATT_COMMIT_SHA; artifactSha256 = "UPSTREAM_BUILD_FAILED";
               dependencyIds = @("SCN-BUILD-01", "BUILD-02", "BUILD-LINT-01"); errorCode = "PREREQUISITE_FAILED";
               errorMessage = "Blocked because ScannerTimeCli build, lint, or vite build failed."; expectedResult = "PASS";
               actualResult = "BLOCKED by build prerequisite"; diagnosticLogPath = $null;
@@ -386,7 +387,7 @@ jobs:
           $sw = [System.Diagnostics.Stopwatch]::StartNew()
           $st = "PASS"; $errC = $null; $errM = $null
           try {
-            & .\scripts\Build_SamDev_V14_Package_CI.ps1 -WorkspaceRoot $PWD.Path -RunnerTempDir $env:SAM_ATT_GHA_RUNNER_TEMP -CommitSha $env:SAM_ATT_GHA_COMMIT_SHA
+            & .\scripts\Build_SamDev_V14_Package_CI.ps1 -WorkspaceRoot $PWD.Path -RunnerTempDir $env:SAM_ATT_GHA_RUNNER_TEMP -CommitSha $env:SAM_ATT_COMMIT_SHA
             if ($LASTEXITCODE -ne 0) { throw "BUILD_SAMDEV_V14_CANDIDATE_FAILED: exit $LASTEXITCODE" }
           } catch {
             $st = "FAIL"; $errC = "BUILD_SAMDEV_V14_CANDIDATE_FAILED"; $errM = $_.Exception.Message
@@ -510,7 +511,15 @@ jobs:
           node-version: '26.13.1'
           cache: 'npm'
 
+      - name: Cache node_modules
+        id: nm_cache
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: ${{ runner.os }}-node-26.13.1-nm-${{ hashFiles('package-lock.json') }}
+
       - name: Install Dependencies Cleanly (npm ci)
+        if: steps.nm_cache.outputs.cache-hit != 'true'
         run: npm ci
 
       - name: Download Single Immutable Candidate Artifact
@@ -668,7 +677,15 @@ jobs:
           node-version: '26.13.1'
           cache: 'npm'
 
+      - name: Cache node_modules
+        id: nm_cache
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: ${{ runner.os }}-node-26.13.1-nm-${{ hashFiles('package-lock.json') }}
+
       - name: Install Dependencies Cleanly (npm ci)
+        if: steps.nm_cache.outputs.cache-hit != 'true'
         run: npm ci
 
       - name: Download All Parallel Group Results

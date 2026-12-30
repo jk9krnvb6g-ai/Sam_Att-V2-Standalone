@@ -56,6 +56,23 @@ param(
 $ErrorActionPreference = "Stop"
 $isDryRunMode = ($DryRun -or $WhatIfPreference)
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$prevJsonStdoutSuppress = $env:SAM_ATT_JSON_STDOUT_SUPPRESS
+$jsonStdoutSuppressActive = $false
+if ($Json) {
+    $env:SAM_ATT_JSON_STDOUT_SUPPRESS = "1"
+    $jsonStdoutSuppressActive = $true
+}
+
+function Restore-SamAttUpgradeJsonStdoutSuppress {
+    if ($script:jsonStdoutSuppressActive) {
+        if ([string]::IsNullOrEmpty($script:prevJsonStdoutSuppress)) {
+            Remove-Item Env:SAM_ATT_JSON_STDOUT_SUPPRESS -ErrorAction SilentlyContinue
+        } else {
+            $env:SAM_ATT_JSON_STDOUT_SUPPRESS = $script:prevJsonStdoutSuppress
+        }
+        $script:jsonStdoutSuppressActive = $false
+    }
+}
 
 function Protect-SamAttUpgradeOutputText {
     param([string]$Text = "")
@@ -242,6 +259,7 @@ function Write-SamAttDryRunResultAndExit {
         }
     }
 
+    Restore-SamAttUpgradeJsonStdoutSuppress
     if ($effectiveAllOk) {
         exit 0
     }
@@ -273,6 +291,20 @@ function Exit-SamAttPreValidationFailure {
             -ErrorMessage $fullMsg `
             -LoadedBootstrapPath $LoadedBootstrapPath
     }
+    if ($Json) {
+        $safePreErr = Protect-SamAttUpgradeOutputText -Text $fullMsg
+        $preErrObj = [ordered]@{
+            ok          = $false
+            errorCode   = $FailureCode
+            error       = $safePreErr
+            recovery    = $null
+            logFilePath = $LogFilePath
+        }
+        Write-Output ($preErrObj | ConvertTo-Json -Depth 8)
+        Restore-SamAttUpgradeJsonStdoutSuppress
+        exit 1
+    }
+    Restore-SamAttUpgradeJsonStdoutSuppress
     throw $fullMsg
 }
 
@@ -863,23 +895,46 @@ function Invoke-SamAttNodeCliWithEnv {
     }
 }
 
-function ConvertFrom-SamAttLastJsonLine {
-    param([string]$Text)
-    if ([string]::IsNullOrWhiteSpace($Text)) { return $null }
-    $trimmed = $Text.Trim()
-    try {
-        return ($trimmed | ConvertFrom-Json)
-    } catch {}
-    $lines = $trimmed -split "`r?`n"
-    for ($i = $lines.Length - 1; $i -ge 0; $i--) {
-        $ln = $lines[$i].Trim()
-        if ($ln.StartsWith("{") -and $ln.EndsWith("}")) {
-            try {
-                return ($ln | ConvertFrom-Json)
-            } catch {}
-        }
+function ConvertFrom-SamAttUpgradeStrictJson {
+    param(
+        [AllowNull()][object]$ProcessResult = $null,
+        [AllowEmptyString()][AllowNull()][string]$Text = "",
+        [string]$Context = "UpgradeCli"
+    )
+    if ($null -ne (Get-Command -Name "ConvertFrom-SamAttStrictJsonOutput" -CommandType Function -ErrorAction SilentlyContinue)) {
+        return ConvertFrom-SamAttStrictJsonOutput -ProcessResult $ProcessResult -Text $Text -RequireObject -Context $Context -FailureCode "INVALID_CLI_JSON_OUTPUT"
     }
-    return $null
+    $rawText = if ($null -ne $ProcessResult -and $null -ne $ProcessResult.PSObject.Properties["StdOut"]) {
+        [string]$ProcessResult.StdOut
+    } else {
+        [string]$Text
+    }
+    $exitCode = if ($null -ne $ProcessResult -and $null -ne $ProcessResult.PSObject.Properties["ExitCode"] -and $null -ne $ProcessResult.ExitCode) {
+        [int]$ProcessResult.ExitCode
+    } else {
+        $null
+    }
+    if ([string]::IsNullOrWhiteSpace($rawText)) {
+        throw "INVALID_CLI_JSON_OUTPUT_EMPTY (${Context}): Command produced empty stdout (ExitCode=$exitCode)."
+    }
+    $trimmed = $rawText.Trim()
+    if (-not ($trimmed.StartsWith("{") -and $trimmed.EndsWith("}"))) {
+        $safePreview = Protect-SamAttUpgradeOutputText -Text $trimmed
+        if ($safePreview.Length -gt 240) { $safePreview = $safePreview.Substring(0, 240) + "..." }
+        throw "INVALID_CLI_JSON_OUTPUT_MIXED_STDOUT (${Context}): Stdout contains non-JSON text or mixed console output: $safePreview"
+    }
+    try {
+        $parsed = $trimmed | ConvertFrom-Json -ErrorAction Stop
+    } catch {
+        throw "INVALID_CLI_JSON_OUTPUT_MALFORMED (${Context}): Failed to parse single valid JSON object from stdout: $($_.Exception.Message)"
+    }
+    if ($null -eq $parsed) {
+        throw "INVALID_CLI_JSON_OUTPUT_NULL (${Context}): Parsed JSON payload is null."
+    }
+    if (($null -ne $exitCode) -and ($exitCode -eq 0) -and ($null -ne $parsed.PSObject.Properties["ok"]) -and ($parsed.ok -is [bool]) -and (-not $parsed.ok)) {
+        throw "INVALID_CLI_JSON_OUTPUT_EXIT_OK_MISMATCH (${Context}): Process exited 0 while JSON reported ok=false."
+    }
+    return $parsed
 }
 
 function Resolve-SamAttUpgradeNodeRuntime {
@@ -1580,20 +1635,17 @@ function Invoke-SamAttVerifyAllPreconditions {
 
             # Read-only check 1: cli-migrate.ts --check-only
             $checkOnlyProc = Invoke-SamAttNodeCliWithEnv -NodeExe $nodeForPreflight -Arguments @("--import", $tsxLoaderUri, $cliMigrateRel, "--check-only", ("--migrations-dir=" + $migDir)) -WorkingDirectory $pkgRoot -EnvFilePath $EnvFile
-            $checkOnlyObj = ConvertFrom-SamAttLastJsonLine -Text $checkOnlyProc.StdOut
             if ($checkOnlyProc.ExitCode -eq 2) {
                 throw ("MIGRATION_CHECKSUM_MISMATCH: Existing applied migration checksum mismatch detected during read-only inspection.")
             }
-            if ($checkOnlyProc.ExitCode -ne 0 -or $null -eq $checkOnlyObj) {
+            $checkOnlyObj = ConvertFrom-SamAttUpgradeStrictJson -ProcessResult $checkOnlyProc -Context "cli-migrate --check-only"
+            if ($checkOnlyProc.ExitCode -ne 0) {
                 throw ("DB_MIGRATION_INSPECTION_FAILED: Read-only cli-migrate --check-only failed (ExitCode={0}): {1}" -f $checkOnlyProc.ExitCode, ($checkOnlyProc.StdErr.Trim()))
             }
 
             # Read-only check 2: cli-preflight.ts --json
             $preflightProc = Invoke-SamAttNodeCliWithEnv -NodeExe $nodeForPreflight -Arguments @("--import", $tsxLoaderUri, $cliPreflightRel, "--json") -WorkingDirectory $pkgRoot -EnvFilePath $EnvFile
-            $preflightObj = ConvertFrom-SamAttLastJsonLine -Text $preflightProc.StdOut
-            if ($null -eq $preflightObj) {
-                throw ("DB_PREFLIGHT_UNREADABLE: Read-only cli-preflight.ts returned non-JSON output (ExitCode={0}): {1}" -f $preflightProc.ExitCode, ($preflightProc.StdErr.Trim()))
-            }
+            $preflightObj = ConvertFrom-SamAttUpgradeStrictJson -ProcessResult $preflightProc -Context "cli-preflight --json"
             $connFailed = ($null -ne $preflightObj.PSObject.Properties["databaseReachable"] -and $preflightObj.databaseReachable -eq $false)
             if ($connFailed) {
                 throw "DB_CONNECTIVITY_FAILED: Database is unreachable during read-only preflight."
@@ -2045,8 +2097,8 @@ try {
             -Arguments @("--import", $tsxLoaderUri, "backend/src/database/cli-migrate.ts", ("--approved-migrations=" + $approvedCsv), ("--migrations-dir=" + $migDir), "--no-seed", "--json") `
             -WorkingDirectory $pkgRoot `
             -EnvFilePath $EnvFile
-        $migExecObj = ConvertFrom-SamAttLastJsonLine -Text $migExecProc.StdOut
-        if ($migExecProc.ExitCode -ne 0 -or $null -eq $migExecObj -or (-not $migExecObj.ok)) {
+        $migExecObj = ConvertFrom-SamAttUpgradeStrictJson -ProcessResult $migExecProc -Context "cli-migrate --json"
+        if ($migExecProc.ExitCode -ne 0 -or (-not $migExecObj.ok)) {
             throw ("MIGRATION_EXECUTION_FAILED: Approved migration execution failed (ExitCode={0}): {1} {2}" -f $migExecProc.ExitCode, $migExecProc.StdOut.Trim(), $migExecProc.StdErr.Trim())
         }
         $migrationExecutedFiles = @($pendingMigrations)
@@ -2062,8 +2114,8 @@ try {
         -Arguments @("--import", $tsxLoaderUri, "backend/src/database/cli-migrate.ts", "--verify-schema", ("--migrations-dir=" + $migDir)) `
         -WorkingDirectory $pkgRoot `
         -EnvFilePath $EnvFile
-    $migrationPostVerifyObj = ConvertFrom-SamAttLastJsonLine -Text $verifySchemaProc.StdOut
-    if ($verifySchemaProc.ExitCode -ne 0 -or $null -eq $migrationPostVerifyObj -or (-not $migrationPostVerifyObj.ok)) {
+    $migrationPostVerifyObj = ConvertFrom-SamAttUpgradeStrictJson -ProcessResult $verifySchemaProc -Context "cli-migrate --verify-schema"
+    if ($verifySchemaProc.ExitCode -ne 0 -or (-not $migrationPostVerifyObj.ok)) {
         throw ("POST_MIGRATION_SCHEMA_VERIFY_FAILED: cli-migrate --verify-schema failed (ExitCode={0}): {1} {2}" -f $verifySchemaProc.ExitCode, $verifySchemaProc.StdOut.Trim(), $verifySchemaProc.StdErr.Trim())
     }
     $postAppliedVers = @($migrationPostVerifyObj.appliedVersions | ForEach-Object { [string]$_ })
@@ -2078,8 +2130,8 @@ try {
         -Arguments @("--import", $tsxLoaderUri, "backend/src/database/cli-preflight.ts", "--json") `
         -WorkingDirectory $pkgRoot `
         -EnvFilePath $EnvFile
-    $postPreflightObj = ConvertFrom-SamAttLastJsonLine -Text $postPreflightProc.StdOut
-    if ($postPreflightProc.ExitCode -ne 0 -or $null -eq $postPreflightObj -or (-not $postPreflightObj.ok) -or (@($postPreflightObj.pendingMigrations).Count -gt 0)) {
+    $postPreflightObj = ConvertFrom-SamAttUpgradeStrictJson -ProcessResult $postPreflightProc -Context "cli-preflight post --json"
+    if ($postPreflightProc.ExitCode -ne 0 -or (-not $postPreflightObj.ok) -or (@($postPreflightObj.pendingMigrations).Count -gt 0)) {
         throw ("POST_MIGRATION_PREFLIGHT_FAILED: cli-preflight.ts failed after migration (ExitCode={0}): {1}" -f $postPreflightProc.ExitCode, $postPreflightProc.StdOut.Trim())
     }
     Write-SamAttDeployLog -Message ("[Step 7/9] Schema verification PASS: AppliedVersions=[{0}], VerifiedTables={1}, VerifiedIndexes={2}, Pending=0" -f ($postAppliedVers -join ","), @($migrationPostVerifyObj.schemaVerification.verifiedTables).Count, @($migrationPostVerifyObj.schemaVerification.verifiedIndexes).Count) -LogFilePath $LogFilePath -Level "INFO"
@@ -2315,9 +2367,15 @@ try {
         }
     }
     if ($Json) {
+        $safePrimaryErr = Protect-SamAttUpgradeOutputText -Text $primaryError
+        $errCode = "UPGRADE_FAILED"
+        if ($safePrimaryErr -match '^([A-Z][A-Z0-9_]+)\s*:') {
+            $errCode = $Matches[1]
+        }
         $errOut = [ordered]@{
             ok          = $false
-            error       = $primaryError
+            errorCode   = $errCode
+            error       = $safePrimaryErr
             recovery    = $recoveryReport
             logFilePath = $LogFilePath
         }
@@ -2337,6 +2395,7 @@ try {
     if (Test-Path -LiteralPath $tempExtractRoot) {
         Remove-Item -LiteralPath $tempExtractRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
+    Restore-SamAttUpgradeJsonStdoutSuppress
 }
 if ($scriptExitCode -ne 0) {
     exit $scriptExitCode

@@ -889,7 +889,7 @@ function Initialize-SamAttGate7nIsolatedDatabase {
         $global:LASTEXITCODE = 0
         $dbCreatedHere = $true
 
-        $seedJson = ($seedRes.StdOut | Out-String).Trim() | ConvertFrom-Json
+        $seedJson = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $seedRes -RequireObject -ThrowOnNonZeroExit -Context ("Gate7nFixture-Seed-" + $StageLabel) -FailureCode "GATE7N_SEED_JSON"
         if ($null -eq $seedJson -or $seedJson.ok -ne $true) {
             throw ("GATE7N_SEED_POSTCHECK_FAILED ({0}): cli-migrate JSON did not report ok=true. StdOut={1} StdErr={2}" -f $StageLabel, $seedRes.SafeOut, $seedRes.SafeErr)
         }
@@ -907,7 +907,7 @@ function Initialize-SamAttGate7nIsolatedDatabase {
             -EnvironmentOverrides $childEnv `
             -FailureCode ("GATE7N_POSTSEED_CHECK_" + $SchemaTarget + "_FAILED")
         $global:LASTEXITCODE = 0
-        $verifyObj = ($verifyRes.StdOut | Out-String).Trim() | ConvertFrom-Json
+        $verifyObj = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $verifyRes -RequireObject -ThrowOnNonZeroExit -Context ("Gate7nFixture-PostSeedCheck-" + $StageLabel) -FailureCode "GATE7N_POSTSEED_JSON"
 
         $effEngine = [string]$verifyObj.effectiveDatabase.engine
         $effSqlite = [string]$verifyObj.effectiveDatabase.sqlitePath
@@ -949,7 +949,7 @@ function Initialize-SamAttGate7nIsolatedDatabase {
                 -EnvironmentOverrides $childEnv `
                 -FailureCode "GATE7N_POSTSEED_PREFLIGHT_008_FAILED"
             $global:LASTEXITCODE = 0
-            $preObj = ($preRes.StdOut | Out-String).Trim() | ConvertFrom-Json
+            $preObj = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $preRes -RequireObject -ThrowOnNonZeroExit -Context ("Gate7nFixture-PostSeedPreflight-" + $StageLabel) -FailureCode "GATE7N_POSTSEED_PREFLIGHT_JSON"
             if ($null -eq $preObj -or $preObj.ok -ne $true -or @($preObj.pendingMigrations).Count -ne 0 -or [int]$preObj.existingTablesCount -lt 5) {
                 throw ("GATE7N_POSTCHECK_PREFLIGHT_008 ($StageLabel): Read-only preflight failed after 008 seed: ok=$($preObj.ok), pending=$($preObj.pendingMigrations), tables=$($preObj.existingTablesCount)")
             }
@@ -1017,7 +1017,7 @@ function Invoke-SamAttGate7nIsolatedNodeDbCheck {
             -EnvironmentOverrides $childEnv `
             -FailureCode "GATE7N_EXTRACTED_MIG_CHECK_FAILED"
         $global:LASTEXITCODE = 0
-        $migObj = ($migRes.StdOut | Out-String).Trim() | ConvertFrom-Json
+        $migObj = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $migRes -RequireObject -ThrowOnNonZeroExit -Context ("Gate7nFixture-ExtractedMig-" + $StageLabel) -FailureCode "GATE7N_EXTRACTED_MIG_JSON"
 
         if (-not [string]::IsNullOrWhiteSpace($ExpectedSqlitePath)) {
             $expectedCan = Resolve-SamAttCanonicalLongPath -Path $ExpectedSqlitePath
@@ -1035,7 +1035,7 @@ function Invoke-SamAttGate7nIsolatedNodeDbCheck {
             -EnvironmentOverrides $childEnv `
             -FailureCode "GATE7N_EXTRACTED_PREFLIGHT_FAILED"
         $global:LASTEXITCODE = 0
-        $preObj = ($preRes.StdOut | Out-String).Trim() | ConvertFrom-Json
+        $preObj = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $preRes -RequireObject -ThrowOnNonZeroExit -Context ("Gate7nFixture-ExtractedPreflight-" + $StageLabel) -FailureCode "GATE7N_EXTRACTED_PREFLIGHT_JSON"
 
         return [PSCustomObject]@{
             ExitCodeMig   = $migRes.ExitCode

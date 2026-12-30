@@ -81,8 +81,10 @@ if ($HttpsPort -ne 4101) {
 
 function Write-StepHeader {
     param([string]$Step, [string]$Message)
-    Write-Host ""
-    Write-Host "[$Step] $Message" -ForegroundColor Cyan
+    if ($env:SAM_ATT_JSON_STDOUT_SUPPRESS -ne "1") {
+        Write-Host ""
+        Write-Host "[$Step] $Message" -ForegroundColor Cyan
+    }
 }
 
 function Resolve-NodeExecutable {
@@ -848,8 +850,15 @@ try {
             Write-Host "  Registered Windows Service '$ServiceName'" -ForegroundColor Green
         }
         Start-Service -Name $ServiceName -ErrorAction Stop
-        Write-Host "  Started Windows Service '$ServiceName'" -ForegroundColor Green
-        Start-Sleep -Seconds 5
+        $instStartSw = [System.Diagnostics.Stopwatch]::StartNew()
+        while ($instStartSw.Elapsed.TotalSeconds -lt 20) {
+            $curInstSvc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+            if ($null -ne $curInstSvc -and $curInstSvc.Status -eq "Running") { break }
+            Start-Sleep -Milliseconds 250
+        }
+        if ($env:SAM_ATT_JSON_STDOUT_SUPPRESS -ne "1") {
+            Write-Host "  Started Windows Service '$ServiceName'" -ForegroundColor Green
+        }
     } else {
         throw "WINSW_BINARY_MISSING: WinSW binary not found at $targetExePath. Place WinSW-x64.exe as $targetExePath and run Install_Sam_Att.ps1 -Mode Repair."
     }

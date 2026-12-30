@@ -207,7 +207,9 @@ if (-not [string]::IsNullOrWhiteSpace($TargetCommit)) {
 }
 
 if ($isDryRunMode) {
-    Write-Host "[DRY-RUN] Would acquire shared lifecycle lock ($LockFilePath), verify isolated staging ($StagingRoot), snapshot $AppDir to $BackupRootDir, activate verified release preserving Config\.env and Certs, verify release-manifest.json commit, restart $ServiceName, and run strict HealthCheck on https://${HostName}:${HttpsPort}." -ForegroundColor Yellow
+    if (-not (Test-SamAttJsonStdoutSuppressed)) {
+        Write-Host "[DRY-RUN] Would acquire shared lifecycle lock ($LockFilePath), verify isolated staging ($StagingRoot), snapshot $AppDir to $BackupRootDir, activate verified release preserving Config\.env and Certs, verify release-manifest.json commit, restart $ServiceName, and run strict HealthCheck on https://${HostName}:${HttpsPort}." -ForegroundColor Yellow
+    }
     exit 0
 }
 
@@ -477,7 +479,12 @@ try {
         if ($svc.Status -eq "Running") {
             Stop-Service -Name $ServiceName -Force -ErrorAction Stop
             $serviceStoppedForActivation = $true
-            Start-Sleep -Seconds 3
+            $stopSw = [System.Diagnostics.Stopwatch]::StartNew()
+            while ($stopSw.Elapsed.TotalSeconds -lt 15) {
+                $curSvcStop = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+                if ($null -eq $curSvcStop -or $curSvcStop.Status -eq "Stopped") { break }
+                Start-Sleep -Milliseconds 250
+            }
         }
 
         # Step 4: Mirror Verified Staged Application into Active AppDir using root-scoped exclusions ONLY
@@ -518,7 +525,12 @@ try {
         Write-SamAttDeployLog -Message "[5/6] Starting Windows Service '$ServiceName'..." -LogFilePath $LogFilePath -Level "STEP"
         Start-Service -Name $ServiceName -ErrorAction Stop
         $serviceStoppedForActivation = $false
-        Start-Sleep -Seconds 5
+        $startSw = [System.Diagnostics.Stopwatch]::StartNew()
+        while ($startSw.Elapsed.TotalSeconds -lt 20) {
+            $curSvcStart = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+            if ($null -ne $curSvcStart -and $curSvcStart.Status -eq "Running") { break }
+            Start-Sleep -Milliseconds 250
+        }
 
         # Step 6: Strict Post-Activation HealthCheck
         Write-SamAttDeployLog -Message "[6/6] Running Strict Production Health Check..." -LogFilePath $LogFilePath -Level "STEP"
@@ -540,9 +552,19 @@ try {
             ExpectedVersion = $verifiedVersion
             ExpectedCommit  = $verifiedCommit
         }
-        & $healthScript @hcParams
-        if ($LASTEXITCODE -ne 0) {
-            throw "POST_DEPLOY_HEALTHCHECK_FAILED: Strict HealthCheck failed after activating commit $verifiedCommit."
+        if (Test-SamAttJsonStdoutSuppressed) {
+            $hcParams["Json"] = $true
+            $hcRawOut = (& $healthScript @hcParams) | Out-String
+            $hcExitCode = $LASTEXITCODE
+            $hcParsed = ConvertFrom-SamAttStrictJsonOutput -Text $hcRawOut -ExitCode $hcExitCode -RequireObject -Context "Deploy_Sam_Att -> HealthCheck_Sam_Att" -FailureCode "POST_DEPLOY_HEALTHCHECK_JSON_INVALID"
+            if ($hcExitCode -ne 0 -or (-not $hcParsed.ok)) {
+                throw "POST_DEPLOY_HEALTHCHECK_FAILED: Strict HealthCheck failed after activating commit $verifiedCommit (ExitCode=$hcExitCode)."
+            }
+        } else {
+            & $healthScript @hcParams
+            if ($LASTEXITCODE -ne 0) {
+                throw "POST_DEPLOY_HEALTHCHECK_FAILED: Strict HealthCheck failed after activating commit $verifiedCommit."
+            }
         }
 
         Write-SamAttDeployLog -Message "[PASS] Activated and verified release '$verifiedReleaseId' (Version=$verifiedVersion, Commit=$verifiedCommit)." -LogFilePath $LogFilePath -Level "SUCCESS"

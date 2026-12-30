@@ -126,6 +126,13 @@ if ($null -eq (Get-Command -Name "Assert-SamAttMandatoryFunctionsLoaded" -Comman
 ))
 [void](Assert-SamAttCoHostedIsolation -CandidatePath $SamAttRoot)
 
+$prevBackupJsonSuppress = $null
+$backupJsonSuppressActive = $false
+if ($Json) {
+    $prevBackupJsonSuppress = Enter-SamAttJsonStdoutSuppression
+    $backupJsonSuppressActive = $true
+}
+
 if ($isDryRunMode) {
     $dryReport = @{
         ok            = $true
@@ -137,8 +144,11 @@ if ($isDryRunMode) {
     }
     if ($Json) {
         Write-Output ($dryReport | ConvertTo-Json -Depth 5)
-    } else {
+    } elseif (-not (Test-SamAttJsonStdoutSuppressed)) {
         Write-Host "[DRY-RUN] $($dryReport.message)" -ForegroundColor Yellow
+    }
+    if ($backupJsonSuppressActive) {
+        Exit-SamAttJsonStdoutSuppression -PreviousValue $prevBackupJsonSuppress
     }
     exit 0
 }
@@ -309,10 +319,13 @@ try {
 
     if ($Json -and [string]::IsNullOrWhiteSpace($ResultJsonPath)) {
         Write-Output $manifestJsonText
-    } else {
+    } elseif (-not (Test-SamAttJsonStdoutSuppressed)) {
         Write-Host "[OK] Created Application Snapshot: $snapshotDir (Version=$pkgVersion, ReleaseId=$releaseId, Commit=$commitSha, Source=$($installedIdentity.releaseIdentitySource), Files=$($fileManifestList.Count), ManifestSHA256=$manifestHash)" -ForegroundColor Green
     }
     exit 0
 } finally {
     Release-AtomicLifecycleLock -Path $LockFilePath -LockHandle $lockHandle
+    if ($backupJsonSuppressActive) {
+        Exit-SamAttJsonStdoutSuppression -PreviousValue $prevBackupJsonSuppress
+    }
 }

@@ -270,7 +270,9 @@ if ($RequireApprovedRelease) {
 }
 
 if ($isDryRunMode) {
-    Write-Host "[DRY-RUN] Verified snapshot integrity ($($verifiedSnapshot.verifiedFiles) files SHA-256 matched, Capability=$($capClass.Classification)) for $SnapshotDir (Version=$snapVersion, Commit=$snapCommit). Would restore to $AppDir without modifying Config\.env, Certs, or MySQL database." -ForegroundColor Yellow
+    if (-not (Test-SamAttJsonStdoutSuppressed)) {
+        Write-Host "[DRY-RUN] Verified snapshot integrity ($($verifiedSnapshot.verifiedFiles) files SHA-256 matched, Capability=$($capClass.Classification)) for $SnapshotDir (Version=$snapVersion, Commit=$snapCommit). Would restore to $AppDir without modifying Config\.env, Certs, or MySQL database." -ForegroundColor Yellow
+    }
     exit 0
 }
 
@@ -290,13 +292,13 @@ if (-not (Test-Path -LiteralPath $lifecycleLockModule -PathType Leaf)) {
 $lockHandle = Acquire-AtomicLifecycleLock -Path $LockFilePath -Operation "ROLLBACK" -InheritedLockId $ParentLockId
 
 try {
-    Write-Host "=================================================================" -ForegroundColor Yellow
-    Write-Host " Sam_Att V2 Standalone - Application-Only Rollback" -ForegroundColor Yellow
-    Write-Host " Snapshot   : $SnapshotDir" -ForegroundColor Yellow
-    Write-Host " Version    : $snapVersion (Commit: $snapCommit)" -ForegroundColor Yellow
-    Write-Host " Capability : $($capClass.Classification)" -ForegroundColor Yellow
-    Write-Host " Verified   : $($verifiedSnapshot.verifiedFiles) files passed SHA-256 integrity check" -ForegroundColor Green
-    Write-Host "=================================================================" -ForegroundColor Yellow
+    Write-SamAttDeployLog -Message "=================================================================" -Level "INFO"
+    Write-SamAttDeployLog -Message " Sam_Att V2 Standalone - Application-Only Rollback" -Level "INFO"
+    Write-SamAttDeployLog -Message " Snapshot   : $SnapshotDir" -Level "INFO"
+    Write-SamAttDeployLog -Message " Version    : $snapVersion (Commit: $snapCommit)" -Level "INFO"
+    Write-SamAttDeployLog -Message " Capability : $($capClass.Classification)" -Level "INFO"
+    Write-SamAttDeployLog -Message " Verified   : $($verifiedSnapshot.verifiedFiles) files passed SHA-256 integrity check" -Level "SUCCESS"
+    Write-SamAttDeployLog -Message "=================================================================" -Level "INFO"
 
     Assert-SamAttScannerOperationsQuiescent -SamAttRoot $SamAttRoot -FailureCode "ROLLBACK_BLOCKED_ACTIVE_SCANNER_OPERATION"
     [void](Initialize-SamAttScannerStateDirectory -SamAttRoot $SamAttRoot -ServiceName $ServiceName)
@@ -312,16 +314,21 @@ try {
     if (-not $SkipServiceRestart) {
         $svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
         if ($null -ne $svc -and $svc.Status -eq "Running") {
-            Write-Host "[1/4] Stopping Windows Service '$ServiceName'..." -ForegroundColor Cyan
+            Write-SamAttDeployLog -Message "[1/4] Stopping Windows Service '$ServiceName'..." -Level "STEP"
             Stop-Service -Name $ServiceName -Force -ErrorAction Stop
-            Start-Sleep -Seconds 3
+            $rbStopSw = [System.Diagnostics.Stopwatch]::StartNew()
+            while ($rbStopSw.Elapsed.TotalSeconds -lt 15) {
+                $curRbStop = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+                if ($null -eq $curRbStop -or $curRbStop.Status -eq "Stopped") { break }
+                Start-Sleep -Milliseconds 250
+            }
         } else {
-            Write-Host "[1/4] Windows Service '$ServiceName' is not running." -ForegroundColor Gray
+            Write-SamAttDeployLog -Message "[1/4] Windows Service '$ServiceName' is not running." -Level "INFO"
         }
     }
 
     # 2. Restore application files to AppDir using strictly root-scoped exclusions (preserve node_modules, Config\.env, and Certs)
-    Write-Host "[2/4] Restoring verified application files to $AppDir..." -ForegroundColor Cyan
+    Write-SamAttDeployLog -Message "[2/4] Restoring verified application files to $AppDir..." -Level "STEP"
     if (-not (Test-Path $AppDir)) {
         New-Item -ItemType Directory -Path $AppDir -Force | Out-Null
     }
@@ -353,9 +360,14 @@ try {
     if (-not $SkipServiceRestart) {
         $svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
         if ($null -ne $svc) {
-            Write-Host "[3/4] Starting Windows Service '$ServiceName'..." -ForegroundColor Cyan
+            Write-SamAttDeployLog -Message "[3/4] Starting Windows Service '$ServiceName'..." -Level "STEP"
             Start-Service -Name $ServiceName -ErrorAction Stop
-            Start-Sleep -Seconds 5
+            $rbStartSw = [System.Diagnostics.Stopwatch]::StartNew()
+            while ($rbStartSw.Elapsed.TotalSeconds -lt 20) {
+                $curRbStart = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+                if ($null -ne $curRbStart -and $curRbStart.Status -eq "Running") { break }
+                Start-Sleep -Milliseconds 250
+            }
         }
     }
 
@@ -368,7 +380,7 @@ try {
         $healthScript = Join-Path $AppDir "HealthCheck_Sam_Att.ps1"
     }
     if ((Test-Path -LiteralPath $healthScript -PathType Leaf) -and -not $SkipServiceRestart) {
-        Write-Host "[4/4] Verifying strict system health after rollback..." -ForegroundColor Cyan
+        Write-SamAttDeployLog -Message "[4/4] Verifying strict system health after rollback..." -Level "STEP"
         $hcParams = @{
             HostName    = $HostName
             Port        = $HttpsPort
@@ -377,13 +389,23 @@ try {
         }
         if (-not [string]::IsNullOrWhiteSpace($snapVersion)) { $hcParams["ExpectedVersion"] = $snapVersion }
         if (Test-SamAttValidCommitHex -Value $snapCommit) { $hcParams["ExpectedCommit"] = $snapCommit }
-        & $healthScript @hcParams
-        if ($LASTEXITCODE -ne 0) {
-            throw "ROLLBACK_HEALTHCHECK_FAILED: Health check failed after restoring snapshot $SnapshotDir"
+        if (Test-SamAttJsonStdoutSuppressed) {
+            $hcParams["Json"] = $true
+            $hcRbOut = (& $healthScript @hcParams) | Out-String
+            $hcRbExit = $LASTEXITCODE
+            $hcRbParsed = ConvertFrom-SamAttStrictJsonOutput -Text $hcRbOut -ExitCode $hcRbExit -RequireObject -Context "Rollback_Sam_Att -> HealthCheck_Sam_Att" -FailureCode "ROLLBACK_HEALTHCHECK_JSON_INVALID"
+            if ($hcRbExit -ne 0 -or (-not $hcRbParsed.ok)) {
+                throw "ROLLBACK_HEALTHCHECK_FAILED: Health check failed after restoring snapshot $SnapshotDir"
+            }
+        } else {
+            & $healthScript @hcParams
+            if ($LASTEXITCODE -ne 0) {
+                throw "ROLLBACK_HEALTHCHECK_FAILED: Health check failed after restoring snapshot $SnapshotDir"
+            }
         }
     }
 
-    Write-Host "[PASS] Application rollback completed safely. Database, Config\.env, and Certs were not modified." -ForegroundColor Green
+    Write-SamAttDeployLog -Message "[PASS] Application rollback completed safely. Database, Config\.env, and Certs were not modified." -Level "SUCCESS"
     exit 0
 } finally {
     Release-AtomicLifecycleLock -Path $LockFilePath -LockHandle $lockHandle

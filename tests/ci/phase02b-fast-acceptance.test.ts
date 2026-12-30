@@ -18,6 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
+import YAML from 'yaml';
 import {
   createBoundForwardAncestryProof,
   verifyBoundForwardAncestryProof,
@@ -835,6 +836,98 @@ test('Phase 02B + CI V2.0 Fast-Feedback Suite (Scanner Parity, 7 Ancestry Scenar
       fs.rmSync(tmpOut, { recursive: true, force: true });
     }
     timings.ciV2CollectAllDrillMs = Date.now() - t0;
+  });
+
+  await t.test('4. BUILD-PKG-01 Provenance, 3 CI Execution Tiers & Workflow YAML/ASCII Hygiene', () => {
+    // 4a. BUILD-PKG-01 provenance fix + app-deploy NOT_APPLICABLE semantics
+    const collectAllWf = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'ci-v2-collect-all.yml'), 'utf8');
+    const buildPkgSection = collectAllWf.slice(
+      collectAllWf.indexOf('BUILD-PKG-01'),
+      collectAllWf.indexOf('actions/upload-artifact@v4', collectAllWf.indexOf('BUILD-PKG-01'))
+    );
+    assert.ok(
+      buildPkgSection.includes('SAM_ATT_COMMIT_SHA: ${{ github.sha }}'),
+      'BUILD-PKG-01 pre-packaging step must export SAM_ATT_COMMIT_SHA to match candidate provenance'
+    );
+
+    const tmpConsDir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'sam_att_cons_pkg01_'));
+    try {
+      const inDir = path.join(tmpConsDir, 'in');
+      const outDir = path.join(tmpConsDir, 'out');
+      fs.mkdirSync(inDir, { recursive: true });
+      const commitSha = 'a'.repeat(40);
+      const artifactSha256 = 'b'.repeat(64);
+      const buildPreflightRecords = [
+        {
+          testId: 'BUILD-PKG-01',
+          testName: 'Package Pre-Assembly Gate',
+          testGroup: 'package-integrity',
+          status: 'PASS',
+          mandatory: true,
+          durationMs: 1200,
+          commitSha,
+          artifactSha256: 'pending-build-once',
+          dependencyIds: [],
+          errorCode: null,
+          errorMessage: null,
+          expectedResult: 'PASS',
+          actualResult: 'PASS',
+          diagnosticLogPath: null,
+          sourceLocation: 'scripts/Build_SamDev_V14_Package_CI.ps1',
+          reproductionCommand: 'npm run build',
+        },
+        {
+          testId: 'MDB-01',
+          testName: 'Real MariaDB 007->008 Migration Verification',
+          testGroup: 'mariadb-migrations',
+          status: 'NOT_APPLICABLE',
+          mandatory: true,
+          durationMs: 0,
+          commitSha,
+          artifactSha256,
+          dependencyIds: ['SQL-01'],
+          errorCode: 'MARIADB_NOT_APPLICABLE_IN_APP_DEPLOY_SCOPE',
+          errorMessage: 'Not applicable in app-deploy scope',
+          expectedResult: 'NOT_APPLICABLE in app-deploy scope',
+          actualResult: 'NOT_APPLICABLE (ciScope=app-deploy)',
+          diagnosticLogPath: null,
+          sourceLocation: 'database/migrations',
+          reproductionCommand: 'gh workflow run database-acceptance.yml',
+        },
+      ];
+      fs.writeFileSync(path.join(inDir, 'pkg01.results.json'), JSON.stringify(buildPreflightRecords), 'utf8');
+      const summary = consolidateResultArtifacts({
+        inputDir: inDir,
+        outDir,
+        commitSha,
+        artifactSha256,
+        mode: 'diagnostic-collect-all',
+        ciScope: 'app-deploy',
+        repoRoot: REPO_ROOT,
+      });
+      const pkgRec = summary.bundle.summary.results.find((r) => r.testId === 'BUILD-PKG-01');
+      assert.ok(pkgRec, 'BUILD-PKG-01 must exist in consolidated summary');
+      assert.equal(pkgRec.status, 'PASS', `BUILD-PKG-01 expected PASS, got ${pkgRec.status}: ${pkgRec.errorMessage}`);
+      const mdbRec = summary.bundle.summary.results.find((r) => r.testId === 'MDB-01');
+      assert.equal(mdbRec?.status, 'NOT_APPLICABLE');
+    } finally {
+      fs.rmSync(tmpConsDir, { recursive: true, force: true });
+    }
+
+    // 4b. 3 CI Execution Tiers & YAML/ASCII/no-BOM validation
+    const appCiPath = path.join(REPO_ROOT, '.github', 'workflows', 'app-ci.yml');
+    assert.equal(fs.existsSync(appCiPath), true, 'Tier 1 Application CI workflow (.github/workflows/app-ci.yml) must exist');
+    for (const wfName of ['app-ci.yml', 'ci-v2-collect-all.yml', 'ci.yml', 'database-acceptance.yml']) {
+      const wfPath = path.join(REPO_ROOT, '.github', 'workflows', wfName);
+      const rawBuf = fs.readFileSync(wfPath);
+      const rawText = rawBuf.toString('utf8');
+      assert.equal(rawBuf[0] === 0xef && rawBuf[1] === 0xbb && rawBuf[2] === 0xbf, false, `${wfName} must have no UTF-8 BOM`);
+      if (wfName !== 'ci.yml') {
+        assert.equal(/[^\x00-\x7F]/.test(rawText), false, `${wfName} must remain strictly 7-bit ASCII`);
+      }
+      const parsedYaml = YAML.parseDocument(rawText);
+      assert.equal(parsedYaml.errors.length, 0, `${wfName} must parse cleanly as YAML`);
+    }
   });
 
   timings.totalSuiteMs = Date.now() - suiteStart;

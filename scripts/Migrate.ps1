@@ -57,6 +57,13 @@ if (-not (Test-Path -LiteralPath $lockEnginePath -PathType Leaf)) { throw "LIFEC
 . $rootResolverPath
 . $lockEnginePath
 
+$prevMigrateJsonSuppress = $null
+$migrateJsonSuppressActive = $false
+if ($Json) {
+    $prevMigrateJsonSuppress = Enter-SamAttJsonStdoutSuppression
+    $migrateJsonSuppressActive = $true
+}
+
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $effectiveRoot = if (-not [string]::IsNullOrWhiteSpace($TargetRoot)) { $TargetRoot } else { $ApplicationRoot }
 $paths = Get-SamAttUnifiedPaths -ApplicationRoot $effectiveRoot -CallerScriptRoot $scriptRoot
@@ -657,5 +664,8 @@ try {
     }
     if (-not [string]::IsNullOrWhiteSpace($inPlaceStageDir) -and (Test-Path -LiteralPath $inPlaceStageDir)) {
         Remove-Item -LiteralPath $inPlaceStageDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if ($migrateJsonSuppressActive) {
+        Exit-SamAttJsonStdoutSuppression -PreviousValue $prevMigrateJsonSuppress
     }
 }
